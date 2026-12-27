@@ -28,6 +28,7 @@ import type { SubMesh } from "@babylonjs/core/Meshes/subMesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
+import { OPERATION_SPECS } from "./constants.ts";
 import {
   applyOperationColorGrading,
   includeMeshInGlow,
@@ -82,7 +83,10 @@ interface NestRig {
   readonly z: number;
   readonly root: TransformNode;
   readonly aliveGroup: TransformNode;
-  readonly craterMesh: Mesh;
+  readonly craterRoot: TransformNode;
+  readonly craterFallbacks: AbstractMesh[];
+  craterInstance: ModelInstance | null;
+  craterUsingModel: boolean;
   readonly coreGlow: Mesh;
   readonly corruptionApron: InstancedMesh | null;
   readonly apronBaseScale: number;
@@ -170,6 +174,48 @@ interface BarracksTerminalRig {
   usingModel: boolean;
 }
 
+interface ClassLockerRig {
+  readonly root: TransformNode;
+  readonly x: number;
+  readonly z: number;
+  readonly fallbacks: AbstractMesh[];
+  instance: ModelInstance | null;
+  usingModel: boolean;
+}
+
+interface HubAmmoCrateRig {
+  readonly root: TransformNode;
+  readonly fallbacks: AbstractMesh[];
+  instance: ModelInstance | null;
+  usingModel: boolean;
+}
+
+interface BarrierRig {
+  readonly id: string;
+  readonly x: number;
+  readonly z: number;
+  readonly root: TransformNode;
+  readonly fallbacks: AbstractMesh[];
+  instance: ModelInstance | null;
+  usingModel: boolean;
+}
+
+interface ExtractionFlareRig {
+  readonly index: number;
+  readonly root: TransformNode;
+  readonly flameMesh: InstancedMesh;
+  readonly fallbacks: AbstractMesh[];
+  instance: ModelInstance | null;
+  usingModel: boolean;
+}
+
+interface FlareSmokeSlot {
+  readonly mesh: InstancedMesh;
+  readonly phase: number;
+  readonly baseYaw: number;
+  readonly speed: number;
+}
+
 interface HubPerimeterGateRig {
   readonly root: TransformNode;
   readonly leftArm: TransformNode;
@@ -221,7 +267,16 @@ interface ExtractionRig {
   readonly ringMesh: Mesh;
   readonly ringMat: StandardMaterial;
   readonly beamMesh: Mesh;
+  readonly flareRigs: ExtractionFlareRig[];
   readonly flareMeshes: InstancedMesh[];
+  readonly flareSmokeSlots: FlareSmokeSlot[];
+  readonly chopperRoot: TransformNode;
+  readonly chopperFallbacks: AbstractMesh[];
+  chopperFallbackRotor: AbstractMesh | null;
+  chopperInstance: ModelInstance | null;
+  chopperUsingModel: boolean;
+  mainRotor: TransformNode | null;
+  tailRotor: TransformNode | null;
   lastVisible: boolean | null;
   lastInside: boolean | null;
 }
@@ -288,6 +343,34 @@ function pushThinInstanceMatrix(
 function freezeNode(node: TransformNode): void {
   node.computeWorldMatrix(true);
   node.freezeWorldMatrix();
+}
+
+/**
+ * Conjugates world-space ThinInstance matrices (`T_desired`) by a glTF child mesh's
+ * local-to-root transform (`M_local`) so that `finalWorld = M_local * T_thin` in GLSL
+ * (Babylon row-major `T_thin * M_local`) equals `(v * M_local) * T_desired` with
+ * exact left-handed world positions and preserved determinant/winding.
+ */
+function conjugateThinInstanceMatrices(source: Float32Array, meshWorld: Matrix): Float32Array {
+  const out = new Float32Array(source.length);
+  if (meshWorld.isIdentity()) {
+    out.set(source);
+    return out;
+  }
+  const meshWorldInv = meshWorld.clone().invert();
+  const desired = new Matrix();
+  const temp = new Matrix();
+  const result = new Matrix();
+  for (let offset = 0; offset + 16 <= source.length; offset += 16) {
+    Matrix.FromArrayToRef(source, offset, desired);
+    meshWorld.multiplyToRef(desired, temp);
+    temp.multiplyToRef(meshWorldInv, result);
+    const m = result.m;
+    for (let i = 0; i < 16; i += 1) {
+      out[offset + i] = m[i] ?? 0;
+    }
+  }
+  return out;
 }
 
 /**
@@ -491,6 +574,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
   private readonly pylonFallbackProtos: Mesh[] = [];
   private readonly pylonFallbackMaterials: StandardMaterial[] = [];
   private readonly nestFallbackMaterials: StandardMaterial[] = [];
+  private readonly nestCraterFallbackMaterials: StandardMaterial[] = [];
   private readonly barrelFallbackProtos: Mesh[] = [];
   private readonly barrelFallbackMaterials: StandardMaterial[] = [];
   private readonly crateFallbackProtos: Mesh[] = [];
@@ -501,6 +585,17 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
   private readonly sandbagFallbackProtos: Mesh[] = [];
   private readonly sandbagFallbackMaterials: StandardMaterial[] = [];
   private readonly barracksTerminalFallbackMaterials: StandardMaterial[] = [];
+  private readonly classLockerFallbackMaterials: StandardMaterial[] = [];
+  private readonly hubAmmoFallbackMaterials: StandardMaterial[] = [];
+  private readonly barrierFallbackMaterials: StandardMaterial[] = [];
+  private readonly flareFallbackProtos: Mesh[] = [];
+  private readonly flareFallbackMaterials: StandardMaterial[] = [];
+  private readonly chopperFallbackMaterials: StandardMaterial[] = [];
+  private readonly boulderFallbackMeshes: AbstractMesh[] = [];
+  private readonly boulderFallbackProtos: Mesh[] = [];
+  private readonly boulderFallbackMaterials: StandardMaterial[] = [];
+  private readonly fallenLogFallbackProtos: Mesh[] = [];
+  private readonly fallenLogFallbackMaterials: StandardMaterial[] = [];
 
   private readonly pineRigs: PineRig[] = [];
   private readonly pylonRigs: PylonRig[] = [];
@@ -510,7 +605,16 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
   private readonly tendrilArchRigs: TendrilArchRig[] = [];
   private readonly wreckRigs: WreckRig[] = [];
   private readonly sandbagRigs: SandbagRig[] = [];
+  private readonly barrierRigs: BarrierRig[] = [];
   private barracksTerminalRig: BarracksTerminalRig | null = null;
+  private classLockerRig: ClassLockerRig | null = null;
+  private hubAmmoCrateRig: HubAmmoCrateRig | null = null;
+  private boulderBatchInstance: ModelInstance | null = null;
+  private fallenLogBatchInstance: ModelInstance | null = null;
+  private boulderMatrices: Float32Array | null = null;
+  private fallenLogMatrices: Float32Array | null = null;
+  private beaconHaloAmberProto: Mesh | null = null;
+  private beaconHaloRedProto: Mesh | null = null;
   private hubGate: HubPerimeterGateRig | null = null;
   private readonly rainStreaks: RainStreakSlot[] = [];
   private readonly emberMotes: EmberMoteSlot[] = [];
@@ -1577,6 +1681,635 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     return tex;
   }
 
+  /**
+   * 2x2 atlas of ragged Pacific Northwest conifer silhouettes (Douglas Fir, Coastal Hemlock,
+   * Old-Growth Cedar, Understory Spruce) for alpha-tested crossed-plane skyline cards.
+   */
+  private createConiferSilhouetteTexture(): DynamicTexture | null {
+    if (!canCreateProceduralTexture(this.scene)) {
+      return null;
+    }
+    const size = 256;
+    const half = size / 2;
+    const tex = new DynamicTexture(
+      "toxic-tex-conifer-cards",
+      { width: size, height: size },
+      this.scene,
+      true,
+    );
+    const ctx = tex.getContext();
+    const img = ctx.getImageData(0, 0, size, size);
+    const data = img.data;
+
+    interface ConiferSpec {
+      readonly qx: number;
+      readonly qy: number;
+      readonly lean: number;
+      readonly widthScale: number;
+      readonly boughFreq: number;
+      readonly droop: number;
+      readonly seed: number;
+      readonly splitTop: boolean;
+    }
+
+    const specs: readonly ConiferSpec[] = [
+      {
+        qx: 0,
+        qy: 0,
+        lean: 0.04,
+        widthScale: 0.86,
+        boughFreq: 7.4,
+        droop: 0.14,
+        seed: 1.7,
+        splitTop: false,
+      },
+      {
+        qx: 1,
+        qy: 0,
+        lean: -0.09,
+        widthScale: 0.92,
+        boughFreq: 6.2,
+        droop: 0.19,
+        seed: 4.3,
+        splitTop: false,
+      },
+      {
+        qx: 0,
+        qy: 1,
+        lean: 0.03,
+        widthScale: 0.98,
+        boughFreq: 6.8,
+        droop: 0.16,
+        seed: 7.9,
+        splitTop: true,
+      },
+      {
+        qx: 1,
+        qy: 1,
+        lean: -0.04,
+        widthScale: 1.04,
+        boughFreq: 5.5,
+        droop: 0.12,
+        seed: 11.1,
+        splitTop: true,
+      },
+    ];
+
+    for (const sp of specs) {
+      const x0 = sp.qx * half;
+      const y0 = sp.qy * half;
+      for (let ly = 0; ly < half; ly += 1) {
+        const v = ly / (half - 1);
+        const edgeV = Math.min(ly, half - 1 - ly);
+        for (let lx = 0; lx < half; lx += 1) {
+          const edgeH = Math.min(lx, half - 1 - lx);
+          const idx = ((y0 + ly) * size + (x0 + lx)) * 4;
+          if (edgeH < 2 || edgeV < 2) {
+            data[idx] = 0;
+            data[idx + 1] = 0;
+            data[idx + 2] = 0;
+            data[idx + 3] = 0;
+            continue;
+          }
+
+          const u = (lx / (half - 1)) * 2 - 1;
+          const spineX = sp.lean * (1 - v) + Math.sin(v * 3.8 + sp.seed) * 0.028;
+          const dx = u - spineX;
+          const absDx = Math.abs(dx);
+          const sideSign = dx >= 0 ? 1 : -1;
+
+          const trunkHalf = 0.035 + 0.045 * Math.pow(v, 1.4);
+          const inTrunk = v > 0.1 && absDx < trunkHalf;
+
+          const vCrown = (v - 0.05) / 0.85;
+          let inFoliage = false;
+          let shade = 0.5;
+          if (vCrown >= 0 && vCrown <= 1) {
+            const envelope =
+              sp.widthScale *
+              Math.pow(vCrown, 0.72) *
+              (1 - 0.14 * Math.pow(Math.max(0, vCrown - 0.82) / 0.18, 2));
+            const droopShift = vCrown - absDx * sp.droop;
+            const tierWave = Math.sin(droopShift * Math.PI * sp.boughFreq + sp.seed);
+            const asym =
+              0.84 +
+              0.22 *
+                Math.sin(droopShift * Math.PI * (sp.boughFreq * 0.55) + sideSign * 1.4 + sp.seed);
+            const needleJitter =
+              0.08 * Math.sin(u * 29 + v * 41 + sp.seed) +
+              0.055 * Math.cos(u * 47 - v * 33 + sp.seed * 1.7);
+            const reach =
+              envelope * asym * (0.64 + 0.42 * Math.max(0, tierWave + 0.32)) + needleJitter;
+
+            let secondaryReach = 0;
+            if (sp.splitTop && vCrown > 0.14) {
+              const secDx = Math.abs(u - (spineX + 0.24 * (sp.qx === 0 ? 1 : -1)));
+              const secV = (vCrown - 0.14) / 0.86;
+              const secEnv = 0.54 * Math.pow(secV, 0.78);
+              if (secDx < secEnv * (0.72 + 0.3 * Math.sin(secV * 18 + sp.seed))) {
+                secondaryReach = 1;
+              }
+            }
+
+            const notch =
+              absDx > 0.16 &&
+              vCrown < 0.78 &&
+              tierWave < -0.58 &&
+              Math.sin(u * 19 + v * 27 + sp.seed) > 0.15;
+
+            if ((absDx < reach && !notch) || secondaryReach > 0) {
+              inFoliage = true;
+              const edgeFrac = reach > 0.01 ? Math.min(1, absDx / reach) : 1;
+              shade = 0.28 + (1 - vCrown) * 0.36 + edgeFrac * 0.24 + (tierWave * 0.5 + 0.5) * 0.16;
+            }
+          }
+
+          if (inFoliage) {
+            data[idx] = Math.min(255, Math.round(18 + shade * 28));
+            data[idx + 1] = Math.min(255, Math.round(36 + shade * 46));
+            data[idx + 2] = Math.min(255, Math.round(40 + shade * 48));
+            data[idx + 3] = 255;
+          } else if (inTrunk) {
+            data[idx] = 24;
+            data[idx + 1] = 22;
+            data[idx + 2] = 20;
+            data[idx + 3] = 255;
+          } else {
+            data[idx] = 0;
+            data[idx + 1] = 0;
+            data[idx + 2] = 0;
+            data[idx + 3] = 0;
+          }
+        }
+      }
+    }
+
+    ctx.putImageData(img, 0, 0);
+    tex.hasAlpha = true;
+    tex.getAlphaFromRGB = false;
+    tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+    tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+    tex.anisotropicFilteringLevel = 1;
+    tex.update(true);
+    this.ownedTextures.push(tex);
+    return tex;
+  }
+
+  private createFlareFlameTexture(): DynamicTexture | null {
+    if (!canCreateProceduralTexture(this.scene)) {
+      return null;
+    }
+    const size = 64;
+    const tex = new DynamicTexture(
+      "toxic-tex-flare-flame",
+      { width: size, height: size },
+      this.scene,
+      true,
+    );
+    const ctx = tex.getContext();
+    const img = ctx.getImageData(0, 0, size, size);
+    const data = img.data;
+
+    for (let y = 0; y < size; y += 1) {
+      const v = y / (size - 1);
+      const ny = (v - 0.72) / 0.72;
+      for (let x = 0; x < size; x += 1) {
+        const u = x / (size - 1);
+        const nx = (u - 0.5) * 2;
+        const tongue =
+          Math.sin(v * 11.5 + u * 6.0) * 0.14 * (1 - v) +
+          Math.cos(v * 17.0 - u * 4.5) * 0.08 * (1 - v);
+        const widthProfile = 0.24 + Math.pow(v, 0.75) * 0.66;
+        const r = Math.hypot((nx + tongue) / widthProfile, ny * 0.92);
+        const alpha = r >= 1 ? 0 : Math.pow(1 - r, 1.85);
+        const hotCore = Math.pow(alpha, 1.5);
+        const idx = (y * size + x) * 4;
+        data[idx] = 255;
+        data[idx + 1] = Math.min(255, Math.round(92 + hotCore * 160));
+        data[idx + 2] = Math.min(255, Math.round(18 + hotCore * 180));
+        data[idx + 3] = Math.max(0, Math.min(255, Math.round(alpha * 255)));
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    tex.hasAlpha = true;
+    tex.getAlphaFromRGB = false;
+    tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+    tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+    tex.update(true);
+    this.ownedTextures.push(tex);
+    return tex;
+  }
+
+  private createFlareSmokeTexture(): DynamicTexture | null {
+    if (!canCreateProceduralTexture(this.scene)) {
+      return null;
+    }
+    const size = 64;
+    const tex = new DynamicTexture(
+      "toxic-tex-flare-smoke",
+      { width: size, height: size },
+      this.scene,
+      true,
+    );
+    const ctx = tex.getContext();
+    const img = ctx.getImageData(0, 0, size, size);
+    const data = img.data;
+
+    for (let y = 0; y < size; y += 1) {
+      const ny = (y / (size - 1)) * 2 - 1;
+      for (let x = 0; x < size; x += 1) {
+        const nx = (x / (size - 1)) * 2 - 1;
+        const swirl = 0.16 * Math.sin(nx * 4.8 + ny * 3.6) + 0.11 * Math.cos(nx * 3.1 - ny * 5.2);
+        const r = Math.hypot(nx * 1.05 + swirl * 0.45, ny * 0.95 - swirl * 0.35);
+        const alpha = r >= 1 ? 0 : Math.pow(1 - r, 2.0) * (0.78 + 0.22 * (1 - ny * 0.5));
+        const shade = Math.round(28 + (1 - r) * 26);
+        const idx = (y * size + x) * 4;
+        data[idx] = shade;
+        data[idx + 1] = shade + 3;
+        data[idx + 2] = shade + 6;
+        data[idx + 3] = Math.max(0, Math.min(255, Math.round(alpha * 255)));
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    tex.hasAlpha = true;
+    tex.getAlphaFromRGB = false;
+    tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+    tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+    tex.update(true);
+    this.ownedTextures.push(tex);
+    return tex;
+  }
+
+  private createRadialHaloTexture(
+    name: string,
+    rCol: number,
+    gCol: number,
+    bCol: number,
+    withStarGlint = false,
+  ): DynamicTexture | null {
+    if (!canCreateProceduralTexture(this.scene)) {
+      return null;
+    }
+    const size = 64;
+    const tex = new DynamicTexture(name, { width: size, height: size }, this.scene, true);
+    const ctx = tex.getContext();
+    const img = ctx.getImageData(0, 0, size, size);
+    const data = img.data;
+
+    for (let y = 0; y < size; y += 1) {
+      const ny = (y / (size - 1)) * 2 - 1;
+      for (let x = 0; x < size; x += 1) {
+        const nx = (x / (size - 1)) * 2 - 1;
+        const r = Math.hypot(nx, ny);
+        let alpha = r >= 1 ? 0 : Math.pow(1 - r, 2.35);
+        if (withStarGlint && r < 0.95) {
+          const crossH = Math.exp(-Math.abs(ny) * 14) * Math.max(0, 1 - Math.abs(nx));
+          const crossV = Math.exp(-Math.abs(nx) * 14) * Math.max(0, 1 - Math.abs(ny));
+          alpha = Math.min(1, alpha + (crossH * 0.42 + crossV * 0.28) * (1 - r));
+        }
+        const core = Math.pow(alpha, 1.8);
+        const idx = (y * size + x) * 4;
+        data[idx] = Math.min(255, Math.round(rCol + (255 - rCol) * core * 0.65));
+        data[idx + 1] = Math.min(255, Math.round(gCol + (255 - gCol) * core * 0.65));
+        data[idx + 2] = Math.min(255, Math.round(bCol + (255 - bCol) * core * 0.55));
+        data[idx + 3] = Math.max(0, Math.min(255, Math.round(alpha * 255)));
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    tex.hasAlpha = true;
+    tex.getAlphaFromRGB = false;
+    tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+    tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+    tex.update(true);
+    this.ownedTextures.push(tex);
+    return tex;
+  }
+
+  private createCrateStencilTexture(): DynamicTexture | null {
+    if (!canCreateProceduralTexture(this.scene)) {
+      return null;
+    }
+    const size = 128;
+    const tex = new DynamicTexture(
+      "toxic-tex-crate-stencil",
+      { width: size, height: size },
+      this.scene,
+      true,
+    );
+    const ctx = tex.getContext();
+    const img = ctx.getImageData(0, 0, size, size);
+    const data = img.data;
+
+    for (let y = 0; y < size; y += 1) {
+      const ny = (y / (size - 1)) * 2 - 1;
+      for (let x = 0; x < size; x += 1) {
+        const nx = (x / (size - 1)) * 2 - 1;
+        const r = Math.hypot(nx, ny);
+        const ang = Math.atan2(ny, nx);
+        let alpha = 0;
+        const dashWave = Math.cos(ang * 4);
+        if (r > 0.74 && r < 0.88 && dashWave > -0.45) {
+          const ringEdge = Math.min((r - 0.74) / 0.03, (0.88 - r) / 0.03, 1);
+          const gapEdge = Math.min(1, (dashWave + 0.45) / 0.16);
+          alpha = ringEdge * gapEdge * 0.82;
+        }
+        if (r > 0.62 && r < 0.74 && Math.abs(Math.sin(ang * 2)) > 0.94) {
+          alpha = Math.max(alpha, 0.55);
+        }
+        const idx = (y * size + x) * 4;
+        data[idx] = 66;
+        data[idx + 1] = 218;
+        data[idx + 2] = 104;
+        data[idx + 3] = Math.max(0, Math.min(255, Math.round(alpha * 255)));
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    tex.hasAlpha = true;
+    tex.getAlphaFromRGB = false;
+    tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+    tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+    tex.update(true);
+    this.ownedTextures.push(tex);
+    return tex;
+  }
+
+  private createExtractionBeamTexture(): DynamicTexture | null {
+    if (!canCreateProceduralTexture(this.scene)) {
+      return null;
+    }
+    const width = 64;
+    const height = 128;
+    const tex = new DynamicTexture(
+      "toxic-tex-extraction-beam",
+      { width, height },
+      this.scene,
+      true,
+    );
+    const ctx = tex.getContext();
+    const img = ctx.getImageData(0, 0, width, height);
+    const data = img.data;
+
+    for (let y = 0; y < height; y += 1) {
+      const v = y / (height - 1);
+      const topFade = Math.pow(v, 1.9);
+      const baseFade = v > 0.88 ? Math.max(0, (1 - v) / 0.12) : 1;
+      for (let x = 0; x < width; x += 1) {
+        const u = x / width;
+        const shafts =
+          0.66 +
+          0.2 * Math.sin(u * Math.PI * 6 + v * 2.2) +
+          0.14 * Math.cos(u * Math.PI * 10 - v * 3.0);
+        const alpha = Math.max(0, Math.min(1, topFade * baseFade * shafts));
+        const byte = Math.round(alpha * 255);
+        const idx = (y * width + x) * 4;
+        data[idx] = byte;
+        data[idx + 1] = byte;
+        data[idx + 2] = byte;
+        data[idx + 3] = byte;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    tex.hasAlpha = true;
+    tex.getAlphaFromRGB = false;
+    tex.wrapU = Texture.WRAP_ADDRESSMODE;
+    tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+    tex.update(true);
+    this.ownedTextures.push(tex);
+    return tex;
+  }
+
+  private createExtractionRingStencilTexture(): DynamicTexture | null {
+    if (!canCreateProceduralTexture(this.scene)) {
+      return null;
+    }
+    const size = 256;
+    const tex = new DynamicTexture(
+      "toxic-tex-extraction-ring",
+      { width: size, height: size },
+      this.scene,
+      true,
+    );
+    const ctx = tex.getContext();
+    const img = ctx.getImageData(0, 0, size, size);
+    const data = img.data;
+
+    for (let y = 0; y < size; y += 1) {
+      const ny = (y / (size - 1)) * 2 - 1;
+      for (let x = 0; x < size; x += 1) {
+        const nx = (x / (size - 1)) * 2 - 1;
+        const r = Math.hypot(nx, ny);
+        const ang = Math.atan2(ny, nx);
+        let alpha = 0;
+
+        const dash = Math.cos(ang * 16);
+        if (r > 0.84 && r < 0.95 && dash > -0.35) {
+          const rFade = Math.min((r - 0.84) / 0.02, (0.95 - r) / 0.02, 1);
+          const dFade = Math.min(1, (dash + 0.35) / 0.14);
+          alpha = rFade * dFade * 0.92;
+        }
+        if (r > 0.785 && r < 0.818) {
+          const innerFade = Math.min((r - 0.785) / 0.008, (0.818 - r) / 0.008, 1);
+          alpha = Math.max(alpha, innerFade * 0.55);
+        }
+        if (r > 0.68 && r <= 0.85) {
+          const glow = Math.pow((r - 0.68) / 0.17, 2.2) * 0.24;
+          alpha = Math.max(alpha, glow);
+        }
+        const cardinal = Math.max(Math.abs(Math.cos(ang * 2)), 0);
+        if (r > 0.7 && r < 0.84 && cardinal > 0.992) {
+          alpha = Math.max(alpha, 0.88);
+        }
+
+        const byte = Math.max(0, Math.min(255, Math.round(alpha * 255)));
+        const idx = (y * size + x) * 4;
+        data[idx] = byte;
+        data[idx + 1] = byte;
+        data[idx + 2] = byte;
+        data[idx + 3] = byte;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    tex.hasAlpha = true;
+    tex.getAlphaFromRGB = false;
+    tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+    tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+    tex.update(true);
+    this.ownedTextures.push(tex);
+    return tex;
+  }
+
+  private createSparkBurstTexture(): DynamicTexture | null {
+    if (!canCreateProceduralTexture(this.scene)) {
+      return null;
+    }
+    const size = 64;
+    const tex = new DynamicTexture(
+      "toxic-tex-spark-burst",
+      { width: size, height: size },
+      this.scene,
+      true,
+    );
+    const ctx = tex.getContext();
+    const img = ctx.getImageData(0, 0, size, size);
+    const data = img.data;
+
+    for (let y = 0; y < size; y += 1) {
+      const ny = (y / (size - 1)) * 2 - 1;
+      for (let x = 0; x < size; x += 1) {
+        const nx = (x / (size - 1)) * 2 - 1;
+        const r = Math.hypot(nx, ny);
+        const ang = Math.atan2(ny, nx);
+        let alpha = 0;
+        if (r < 1) {
+          const core = Math.pow(Math.max(0, 1 - r * 2.1), 2.2);
+          const rays =
+            Math.pow(Math.abs(Math.cos(ang * 5 + 0.3)), 10) * 0.72 +
+            Math.pow(Math.abs(Math.sin(ang * 8 - 0.7)), 14) * 0.58;
+          const streak = rays * Math.pow(1 - r, 1.35);
+          alpha = Math.min(1, core + streak);
+        }
+        const hot = Math.pow(alpha, 1.4);
+        const idx = (y * size + x) * 4;
+        data[idx] = 255;
+        data[idx + 1] = Math.min(255, Math.round(150 + hot * 105));
+        data[idx + 2] = Math.min(255, Math.round(35 + hot * 195));
+        data[idx + 3] = Math.max(0, Math.min(255, Math.round(alpha * 255)));
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    tex.hasAlpha = true;
+    tex.getAlphaFromRGB = false;
+    tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+    tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+    tex.update(true);
+    this.ownedTextures.push(tex);
+    return tex;
+  }
+
+  private getOrCreateBeaconHaloProto(tone: "amber" | "red"): Mesh {
+    if (tone === "amber" && this.beaconHaloAmberProto) {
+      return this.beaconHaloAmberProto;
+    }
+    if (tone === "red" && this.beaconHaloRedProto) {
+      return this.beaconHaloRedProto;
+    }
+    const isAmber = tone === "amber";
+    const tex = this.createRadialHaloTexture(
+      isAmber ? "toxic-tex-beacon-halo-amber" : "toxic-tex-beacon-halo-red",
+      255,
+      isAmber ? 182 : 64,
+      isAmber ? 58 : 48,
+      true,
+    );
+    const mat = this.makeEmissiveMat(
+      isAmber ? "toxic-beacon-halo-amber-mat" : "toxic-beacon-halo-red-mat",
+      isAmber ? "#FFBA3A" : "#FF3830",
+      {
+        emissiveTexture: tex,
+        opacityTexture: tex,
+        alpha: 0.42,
+        alphaMode: Constants.ALPHA_ADD,
+        backFaceCulling: false,
+        disableDepthWrite: true,
+      },
+    );
+    const parts: Mesh[] = [];
+    for (let i = 0; i < 2; i += 1) {
+      const plane = CreatePlane(
+        `beacon-halo-part-${tone}-${String(i)}`,
+        { width: 1, height: 1 },
+        this.scene,
+      );
+      plane.rotation.y = i * Math.PI * 0.5;
+      plane.computeWorldMatrix(true);
+      parts.push(plane);
+    }
+    const proto = Mesh.MergeMeshes(parts, true, true, undefined, false, false) ?? parts[0];
+    if (!proto) {
+      throw new Error(`Failed to create beacon halo proto ${tone}`);
+    }
+    proto.name = `toxic-beacon-halo-${tone}-proto`;
+    proto.material = mat;
+    proto.isVisible = false;
+    proto.isPickable = false;
+    this.excludeFromGlow(proto);
+    this.ownedMeshes.push(proto);
+    if (isAmber) {
+      this.beaconHaloAmberProto = proto;
+    } else {
+      this.beaconHaloRedProto = proto;
+    }
+    return proto;
+  }
+
+  /**
+   * Appends a compact industrial dark-steel lamp cage (mounting collar, top weather cap, and
+   * two crossed wire guard hoops) into `cageMeshes` (merged for 0 extra draw calls!) and
+   * optionally attaches a subtle soft additive halo sprite around the bulb.
+   */
+  private addBeaconCageGeometry(
+    id: string,
+    parent: TransformNode | null,
+    x: number,
+    y: number,
+    z: number,
+    radius: number,
+    cageMeshes: Mesh[],
+    haloTone?: "amber" | "red",
+  ): void {
+    const collar = CreateCylinder(
+      `${id}-cage-base`,
+      {
+        height: radius * 0.55,
+        diameterTop: radius * 1.65,
+        diameterBottom: radius * 2.0,
+        tessellation: 8,
+      },
+      this.scene,
+    );
+    collar.parent = parent;
+    collar.position.set(x, y - radius * 0.95, z);
+    cageMeshes.push(collar);
+
+    const cap = CreateCylinder(
+      `${id}-cage-cap`,
+      {
+        height: radius * 0.34,
+        diameterTop: radius * 1.45,
+        diameterBottom: radius * 1.9,
+        tessellation: 8,
+      },
+      this.scene,
+    );
+    cap.parent = parent;
+    cap.position.set(x, y + radius * 1.02, z);
+    cageMeshes.push(cap);
+
+    for (let i = 0; i < 2; i += 1) {
+      const hoop = CreateTorus(
+        `${id}-cage-hoop-${String(i)}`,
+        { diameter: radius * 2.35, thickness: Math.max(0.032, radius * 0.16), tessellation: 10 },
+        this.scene,
+      );
+      hoop.parent = parent;
+      hoop.position.set(x, y, z);
+      hoop.rotation.x = Math.PI * 0.5;
+      hoop.rotation.y = i * Math.PI * 0.5;
+      cageMeshes.push(hoop);
+    }
+
+    if (haloTone) {
+      const haloProto = this.getOrCreateBeaconHaloProto(haloTone);
+      const halo = haloProto.createInstance(`${id}-halo`);
+      halo.parent = parent ?? this.worldRoot;
+      halo.position.set(x, y, z);
+      const haloSize = radius * 6.2;
+      halo.scaling.set(haloSize, haloSize, haloSize);
+      freezeMesh(halo);
+      this.ownedMeshes.push(halo);
+    }
+  }
+
   private createTerrainConformedPatch(
     name: string,
     cx: number,
@@ -2318,22 +3051,22 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
   }
 
   private buildPerimeterCliffs(): void {
-    // Distant perimeter crags omit bumpTexture to eliminate unnecessary fragment-shader tangent-space math
+    // Matte rough dark basalt perimeter crags (low specular eliminates glossy grey cones)
     const cliffMat = this.makeLitMat("toxic-cliff-mat", "#17212B", {
       diffuseTexture: this.textures?.cliffDiffuse ?? null,
-      textureTintHex: "#627382",
-      specularHex: "#364A58",
-      specularPower: 26,
+      textureTintHex: "#556472",
+      specularHex: "#141B22",
+      specularPower: 8,
       maxLights: 2,
     });
 
-    // 3 smooth-shaded darker basalt crag prototypes (10-12-sided, 3 subdivisions: eliminates PS1 pyramids!)
+    // 3 smooth-shaded rougher basalt crag prototypes (10-12-sided, 3 subdivisions)
     const cragTallProto = CreateCylinder(
       "toxic-crag-tall-proto",
-      { height: 1, diameterTop: 0.52, diameterBottom: 1.24, tessellation: 12, subdivisions: 3 },
+      { height: 1, diameterTop: 0.48, diameterBottom: 1.26, tessellation: 12, subdivisions: 3 },
       this.scene,
     );
-    sculptCraggyRockMesh(cragTallProto, 0.13, 0.06, 1.3, 0, true);
+    sculptCraggyRockMesh(cragTallProto, 0.17, 0.08, 1.3, 0, true);
     cragTallProto.material = cliffMat;
     cragTallProto.isVisible = false;
     cragTallProto.isPickable = false;
@@ -2341,10 +3074,10 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
     const cragRidgeProto = CreateCylinder(
       "toxic-crag-ridge-proto",
-      { height: 1, diameterTop: 0.78, diameterBottom: 1.36, tessellation: 12, subdivisions: 3 },
+      { height: 1, diameterTop: 0.74, diameterBottom: 1.38, tessellation: 12, subdivisions: 3 },
       this.scene,
     );
-    sculptCraggyRockMesh(cragRidgeProto, 0.15, 0.07, 3.7, 0, true);
+    sculptCraggyRockMesh(cragRidgeProto, 0.19, 0.09, 3.7, 0, true);
     cragRidgeProto.material = cliffMat;
     cragRidgeProto.isVisible = false;
     cragRidgeProto.isPickable = false;
@@ -2352,10 +3085,10 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
     const cragSpireProto = CreateCylinder(
       "toxic-crag-spire-proto",
-      { height: 1, diameterTop: 0.36, diameterBottom: 1.14, tessellation: 10, subdivisions: 3 },
+      { height: 1, diameterTop: 0.34, diameterBottom: 1.18, tessellation: 10, subdivisions: 3 },
       this.scene,
     );
-    sculptCraggyRockMesh(cragSpireProto, 0.16, 0.075, 6.1, 0, true);
+    sculptCraggyRockMesh(cragSpireProto, 0.21, 0.095, 6.1, 0, true);
     cragSpireProto.material = cliffMat;
     cragSpireProto.isVisible = false;
     cragSpireProto.isPickable = false;
@@ -2382,83 +3115,65 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     this.excludeFromGlow(distantRidgeBand);
     this.ownedMeshes.push(distantRidgeBand);
 
+    // Feathered alpha-tested crossed-plane Pacific Northwest conifer silhouette cards (ThinInstance)
+    const coniferAtlasTex = this.createConiferSilhouetteTexture();
     const distantFirDarkMat = this.makeLitMat("toxic-distant-pine-mat", "#0F1E22", {
+      diffuseTexture: coniferAtlasTex,
+      textureTintHex: "#B8D0D4",
+      alphaCutOff: 0.44,
+      backFaceCulling: false,
       emissiveHex: "#060F12",
       specular: 0.02,
       maxLights: 1,
     });
     const distantFirMidMat = this.makeLitMat("toxic-distant-pine-mid-mat", "#172A2E", {
+      diffuseTexture: coniferAtlasTex,
+      textureTintHex: "#D4E8EC",
+      alphaCutOff: 0.44,
+      backFaceCulling: false,
       emissiveHex: "#0A1519",
       specular: 0.02,
       maxLights: 1,
     });
 
-    interface FirBoughTier {
-      readonly y: number;
-      readonly h: number;
-      readonly rBot: number;
-      readonly rTop: number;
-      readonly ox: number;
-      readonly oz: number;
-      readonly stretchX: number;
-      readonly stretchZ: number;
-      readonly tiltX: number;
-      readonly tiltZ: number;
-    }
-
-    const buildOrganicFirProto = (
+    const buildConiferCardProto = (
       name: string,
-      seed: number,
       mat: StandardMaterial,
-      trunkHeight: number,
-      leanX: number,
-      leanZ: number,
-      tiers: readonly FirBoughTier[],
+      width: number,
+      height: number,
+      qx: 0 | 1,
+      qy: 0 | 1,
     ): Mesh => {
-      const sRng = createRng(seed);
-      const parts: Mesh[] = [];
-      const trunk = CreateCylinder(
-        `${name}-tr`,
-        { height: trunkHeight, diameterTop: 0.14, diameterBottom: 0.62, tessellation: 5 },
-        this.scene,
-      );
-      trunk.position.set(leanX * 0.4, trunkHeight * 0.5, leanZ * 0.4);
-      trunk.rotation.set(leanZ * 0.07, 0, -leanX * 0.07);
-      trunk.computeWorldMatrix(true);
-      parts.push(trunk);
+      const u0 = qx * 0.5 + 0.01;
+      const u1 = (qx + 1) * 0.5 - 0.01;
+      // Babylon DynamicTexture UV v = 1 is image top (ly = 0), v = 0 is image bottom (ly = size - 1)
+      const vTop = qy === 0 ? 0.99 : 0.49;
+      const vBot = qy === 0 ? 0.51 : 0.01;
 
-      // Ragged 3-tier asymmetric drooping PNW Douglas fir & coastal hemlock silhouette tiers
-      for (let i = 0; i < tiers.length; i += 1) {
-        const tier = tiers[i];
-        if (!tier) continue;
-        const bough = CreateCylinder(
-          `${name}-b-${String(i)}`,
-          {
-            height: tier.h,
-            diameterTop: tier.rTop * 2,
-            diameterBottom: tier.rBot * 2,
-            tessellation: 6,
-            subdivisions: 1,
-          },
-          this.scene,
-        );
-        sculptCraggyRockMesh(bough, 0.3, 0.16, seed + i * 3.17, 0.28);
-        bough.position.set(
-          tier.ox + (sRng() - 0.5) * 0.32,
-          tier.y,
-          tier.oz + (sRng() - 0.5) * 0.32,
-        );
-        bough.scaling.set(tier.stretchX, 1, tier.stretchZ);
-        bough.rotation.set(
-          tier.tiltX + (sRng() - 0.5) * 0.14,
-          sRng() * Math.PI * 2,
-          tier.tiltZ + (sRng() - 0.5) * 0.14,
-        );
-        bough.computeWorldMatrix(true);
-        parts.push(bough);
+      const planes: Mesh[] = [];
+      for (let i = 0; i < 2; i += 1) {
+        const card = CreatePlane(`${name}-card-${String(i)}`, { width, height }, this.scene);
+        const uvs = card.getVerticesData(VertexBuffer.UVKind);
+        if (uvs) {
+          const mapped = new Float32Array(uvs.length);
+          for (let k = 0; k < uvs.length; k += 2) {
+            const u = uvs[k] ?? 0;
+            const v = uvs[k + 1] ?? 0;
+            mapped[k] = u0 + u * (u1 - u0);
+            mapped[k + 1] = vBot + v * (vTop - vBot);
+          }
+          card.setVerticesData(VertexBuffer.UVKind, mapped);
+        }
+        card.position.y = height * 0.5;
+        card.rotation.y = i * Math.PI * 0.5;
+        card.computeWorldMatrix(true);
+        planes.push(card);
       }
 
-      const merged = Mesh.MergeMeshes(parts, true, true, undefined, false, false) ?? trunk;
+      const merged = Mesh.MergeMeshes(planes, true, true, undefined, false, false) ?? planes[0];
+      if (!merged) {
+        throw new Error(`Failed to merge conifer card prototype ${name}`);
+      }
       merged.name = name;
       merged.material = mat;
       merged.isVisible = false;
@@ -2468,178 +3183,14 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     };
 
     const distantPineProtos: readonly Mesh[] = [
-      // 1. Tall broken-crown Douglas fir spire with ragged 3-tier asymmetric skirts
-      buildOrganicFirProto("toxic-distant-pine-proto", 30101, distantFirDarkMat, 12.2, 0.3, -0.2, [
-        {
-          y: 3.4,
-          h: 4.6,
-          rBot: 3.05,
-          rTop: 1.35,
-          ox: 0.44,
-          oz: -0.26,
-          stretchX: 1.26,
-          stretchZ: 0.9,
-          tiltX: 0.08,
-          tiltZ: -0.15,
-        },
-        {
-          y: 6.9,
-          h: 4.2,
-          rBot: 2.15,
-          rTop: 0.78,
-          ox: -0.32,
-          oz: 0.28,
-          stretchX: 0.94,
-          stretchZ: 1.18,
-          tiltX: -0.1,
-          tiltZ: 0.11,
-        },
-        {
-          y: 10.3,
-          h: 3.8,
-          rBot: 1.25,
-          rTop: 0.1,
-          ox: 0.18,
-          oz: -0.14,
-          stretchX: 1.06,
-          stretchZ: 0.92,
-          tiltX: 0.07,
-          tiltZ: -0.1,
-        },
-      ]),
-      // 2. Wind-swept coastal hemlock leaning with ragged 3-tier side-heavy boughs
-      buildOrganicFirProto(
-        "toxic-distant-pine-proto-b",
-        30223,
-        distantFirMidMat,
-        10.6,
-        -0.5,
-        0.35,
-        [
-          {
-            y: 3.0,
-            h: 4.2,
-            rBot: 3.1,
-            rTop: 1.35,
-            ox: -0.68,
-            oz: 0.34,
-            stretchX: 1.32,
-            stretchZ: 0.92,
-            tiltX: -0.14,
-            tiltZ: 0.18,
-          },
-          {
-            y: 6.2,
-            h: 3.8,
-            rBot: 2.1,
-            rTop: 0.82,
-            ox: -0.22,
-            oz: -0.24,
-            stretchX: 1.14,
-            stretchZ: 0.88,
-            tiltX: 0.09,
-            tiltZ: 0.16,
-          },
-          {
-            y: 9.1,
-            h: 3.4,
-            rBot: 1.22,
-            rTop: 0.12,
-            ox: -0.42,
-            oz: 0.22,
-            stretchX: 0.96,
-            stretchZ: 1.1,
-            tiltX: -0.11,
-            tiltZ: 0.2,
-          },
-        ],
-      ),
-      // 3. Broad old-growth double-crown conifer massif (3 ragged tiers)
-      buildOrganicFirProto(
-        "toxic-distant-pine-proto-c",
-        30409,
-        distantFirDarkMat,
-        11.4,
-        0.2,
-        0.25,
-        [
-          {
-            y: 3.5,
-            h: 4.8,
-            rBot: 3.45,
-            rTop: 1.55,
-            ox: 0.28,
-            oz: 0.36,
-            stretchX: 1.28,
-            stretchZ: 1.08,
-            tiltX: 0.09,
-            tiltZ: -0.11,
-          },
-          {
-            y: 6.9,
-            h: 4.0,
-            rBot: 2.35,
-            rTop: 0.94,
-            ox: -0.48,
-            oz: -0.22,
-            stretchX: 1.1,
-            stretchZ: 0.96,
-            tiltX: -0.11,
-            tiltZ: 0.12,
-          },
-          {
-            y: 9.8,
-            h: 3.6,
-            rBot: 1.34,
-            rTop: 0.16,
-            ox: 0.24,
-            oz: 0.26,
-            stretchX: 0.96,
-            stretchZ: 1.08,
-            tiltX: 0.08,
-            tiltZ: -0.1,
-          },
-        ],
-      ),
-      // 4. Low ragged understory fir cluster filling gaps between tall canopy trunks (3 tiers)
-      buildOrganicFirProto("toxic-distant-pine-proto-d", 30671, distantFirMidMat, 8.4, -0.2, -0.3, [
-        {
-          y: 2.5,
-          h: 3.6,
-          rBot: 2.75,
-          rTop: 1.28,
-          ox: 0.45,
-          oz: -0.35,
-          stretchX: 1.24,
-          stretchZ: 1.06,
-          tiltX: 0.11,
-          tiltZ: -0.14,
-        },
-        {
-          y: 5.0,
-          h: 3.2,
-          rBot: 1.9,
-          rTop: 0.8,
-          ox: -0.38,
-          oz: 0.32,
-          stretchX: 1.06,
-          stretchZ: 1.14,
-          tiltX: -0.12,
-          tiltZ: 0.13,
-        },
-        {
-          y: 7.2,
-          h: 2.8,
-          rBot: 1.05,
-          rTop: 0.18,
-          ox: 0.2,
-          oz: -0.18,
-          stretchX: 0.94,
-          stretchZ: 1.04,
-          tiltX: 0.09,
-          tiltZ: -0.1,
-        },
-      ]),
+      // 1. Tall ragged Douglas Fir spire silhouette card
+      buildConiferCardProto("toxic-distant-pine-proto", distantFirDarkMat, 7.6, 13.4, 0, 0),
+      // 2. Wind-swept Coastal Hemlock silhouette card
+      buildConiferCardProto("toxic-distant-pine-proto-b", distantFirMidMat, 7.4, 11.8, 1, 0),
+      // 3. Broad Old-Growth Cedar double-crown silhouette card
+      buildConiferCardProto("toxic-distant-pine-proto-c", distantFirDarkMat, 8.2, 12.6, 0, 1),
+      // 4. Dense ragged Understory Spruce silhouette card
+      buildConiferCardProto("toxic-distant-pine-proto-d", distantFirMidMat, 6.8, 9.6, 1, 1),
     ];
 
     const rng = createRng(31019);
@@ -2785,27 +3336,61 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     }
 
     // Distant atmospheric horizon skyline landmarks (1 merged silhouette draw call):
-    // NW Industrial Power Plant (twin hyperbolic cooling towers + reactor dome + crane) + NE Rural Gothic Chapel
+    // NW Industrial Power Plant (twin hyperbolic cooling towers w/ V-column cutouts + reactor dome + open lattice crane) + NE Rural Gothic Chapel
     const skylineMat = this.makeEmissiveMat("toxic-skyline-landmarks-mat", "#1A333C");
     const skylineParts: Mesh[] = [];
+    const skylineTempRoot = new TransformNode("skyline-truss-tmp", this.scene);
 
-    // 1. NW Power Plant Twin Hyperbolic Cooling Towers at (-48, 126) & (-26, 131)
+    // 1. NW Power Plant Twin Hyperbolic Cooling Towers at (-48, 126) & (-26, 131) with open V-column base cutouts
+    const aviationSpecs: { readonly x: number; readonly y: number; readonly z: number }[] = [];
     for (const [tx, tz, scale] of [
       [-48, 126, 1.05],
       [-26, 131, 0.92],
     ] as const) {
+      const skirtY = 4.2 * scale;
+      const lowerH = 13.4 * scale;
       const lower = CreateCylinder(
         `skyline-tower-lo-${String(tx)}`,
         {
-          height: 16 * scale,
+          height: lowerH,
           diameterTop: 12.2 * scale,
-          diameterBottom: 19.6 * scale,
+          diameterBottom: 18.8 * scale,
           tessellation: 14,
         },
         this.scene,
       );
-      lower.position.set(tx, 9 * scale, tz);
+      lower.position.set(tx, skirtY + lowerH * 0.5, tz);
       skylineParts.push(lower);
+
+      // Open V-column lattice legs elevating the hyperbolic shell above air-intake base cutouts
+      const colPairs = 10;
+      const topR = 9.1 * scale;
+      const botR = 9.9 * scale;
+      for (let c = 0; c < colPairs; c += 1) {
+        const a0 = (c / colPairs) * Math.PI * 2;
+        const aMid = ((c + 0.5) / colPairs) * Math.PI * 2;
+        const a1 = ((c + 1) / colPairs) * Math.PI * 2;
+        this.addStrut(
+          `skyline-tower-vleg-a-${String(tx)}-${String(c)}`,
+          new Vector3(tx + Math.cos(a0) * botR, 0, tz + Math.sin(a0) * botR),
+          new Vector3(tx + Math.cos(aMid) * topR, skirtY + 0.4, tz + Math.sin(aMid) * topR),
+          0.62 * scale,
+          skylineMat,
+          skylineTempRoot,
+          false,
+          skylineParts,
+        );
+        this.addStrut(
+          `skyline-tower-vleg-b-${String(tx)}-${String(c)}`,
+          new Vector3(tx + Math.cos(a1) * botR, 0, tz + Math.sin(a1) * botR),
+          new Vector3(tx + Math.cos(aMid) * topR, skirtY + 0.4, tz + Math.sin(aMid) * topR),
+          0.62 * scale,
+          skylineMat,
+          skylineTempRoot,
+          false,
+          skylineParts,
+        );
+      }
 
       const upper = CreateCylinder(
         `skyline-tower-hi-${String(tx)}`,
@@ -2817,11 +3402,14 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         },
         this.scene,
       );
-      upper.position.set(tx, 24.5 * scale, tz);
+      upper.position.set(tx, skirtY + lowerH + 7.5 * scale, tz);
       skylineParts.push(upper);
+
+      // Crimson aviation warning dot perched on each cooling tower rim
+      aviationSpecs.push({ x: tx, y: skirtY + lowerH + 15.2 * scale, z: tz });
     }
 
-    // Reactor containment dome & industrial crane arm beside the cooling towers
+    // Reactor containment dome beside the cooling towers
     const domeBase = CreateCylinder(
       "skyline-reactor-base",
       { height: 14, diameter: 16, tessellation: 14 },
@@ -2838,22 +3426,136 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     domeCap.position.set(-64, 15, 124);
     skylineParts.push(domeCap);
 
-    const craneMast = CreateBox(
-      "skyline-crane-mast",
-      { width: 1.4, height: 28, depth: 1.4 },
-      this.scene,
-    );
-    craneMast.position.set(-12, 16, 126);
-    skylineParts.push(craneMast);
+    // Open lattice industrial tower crane (4 corner chords + diagonal X-truss mast & jib boom)
+    const craneX = -12;
+    const craneZ = 126;
+    const mastTopY = 30.2;
+    const mastHalf = 0.85;
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const chord = CreateBox(
+          `skyline-crane-chord-${String(sx)}-${String(sz)}`,
+          { width: 0.24, height: mastTopY, depth: 0.24 },
+          this.scene,
+        );
+        chord.position.set(craneX + sx * mastHalf, mastTopY * 0.5, craneZ + sz * mastHalf);
+        skylineParts.push(chord);
+      }
+    }
+    const mastBays = 7;
+    const mastBayH = mastTopY / mastBays;
+    for (let b = 0; b < mastBays; b += 1) {
+      const y0 = b * mastBayH;
+      const y1 = (b + 1) * mastBayH;
+      this.addStrut(
+        `skyline-crane-md-${String(b)}`,
+        new Vector3(craneX - mastHalf, y0, craneZ - mastHalf),
+        new Vector3(craneX + mastHalf, y1, craneZ - mastHalf),
+        0.18,
+        skylineMat,
+        skylineTempRoot,
+        false,
+        skylineParts,
+      );
+      this.addStrut(
+        `skyline-crane-mh-${String(b)}`,
+        new Vector3(craneX - mastHalf, y1, craneZ - mastHalf),
+        new Vector3(craneX + mastHalf, y1, craneZ - mastHalf),
+        0.2,
+        skylineMat,
+        skylineTempRoot,
+        false,
+        skylineParts,
+      );
+    }
 
-    const craneBoom = CreateBox(
-      "skyline-crane-boom",
-      { width: 20, height: 1.1, depth: 1.1 },
-      this.scene,
+    // Open triangular lattice jib boom sloping gently upward from counter-jib to tip
+    const boomStartX = craneX - 6.5;
+    const boomEndX = craneX + 15.5;
+    const boomSlope = 0.18;
+    const boomY = (x: number): number => 28.4 + (x - craneX) * boomSlope;
+    const boomH = 1.45;
+    this.addStrut(
+      "skyline-crane-boom-lo",
+      new Vector3(boomStartX, boomY(boomStartX), craneZ),
+      new Vector3(boomEndX, boomY(boomEndX), craneZ),
+      0.26,
+      skylineMat,
+      skylineTempRoot,
+      false,
+      skylineParts,
     );
-    craneBoom.position.set(-6, 29.5, 126);
-    craneBoom.rotation.z = 0.18;
-    skylineParts.push(craneBoom);
+    this.addStrut(
+      "skyline-crane-boom-hi",
+      new Vector3(boomStartX + 0.8, boomY(boomStartX + 0.8) + boomH, craneZ),
+      new Vector3(boomEndX - 0.8, boomY(boomEndX - 0.8) + boomH * 0.65, craneZ),
+      0.24,
+      skylineMat,
+      skylineTempRoot,
+      false,
+      skylineParts,
+    );
+    const boomBays = 6;
+    for (let b = 0; b < boomBays; b += 1) {
+      const x0 = boomStartX + (b / boomBays) * (boomEndX - boomStartX);
+      const x1 = boomStartX + ((b + 1) / boomBays) * (boomEndX - boomStartX);
+      this.addStrut(
+        `skyline-crane-bd-${String(b)}`,
+        new Vector3(x0, boomY(x0), craneZ),
+        new Vector3(x1, boomY(x1) + boomH * 0.82, craneZ),
+        0.16,
+        skylineMat,
+        skylineTempRoot,
+        false,
+        skylineParts,
+      );
+    }
+    // Crane apex A-frame & suspension guy cables
+    const apexPt = new Vector3(craneX, mastTopY + 3.6, craneZ);
+    this.addStrut(
+      "skyline-crane-apex-l",
+      new Vector3(craneX - mastHalf, mastTopY, craneZ),
+      apexPt,
+      0.22,
+      skylineMat,
+      skylineTempRoot,
+      false,
+      skylineParts,
+    );
+    this.addStrut(
+      "skyline-crane-apex-r",
+      new Vector3(craneX + mastHalf, mastTopY, craneZ),
+      apexPt,
+      0.22,
+      skylineMat,
+      skylineTempRoot,
+      false,
+      skylineParts,
+    );
+    this.addStrut(
+      "skyline-crane-guy-front",
+      apexPt,
+      new Vector3(boomEndX - 2.4, boomY(boomEndX - 2.4) + boomH * 0.65, craneZ),
+      0.14,
+      skylineMat,
+      skylineTempRoot,
+      false,
+      skylineParts,
+    );
+    this.addStrut(
+      "skyline-crane-guy-back",
+      apexPt,
+      new Vector3(boomStartX + 0.6, boomY(boomStartX + 0.6) + boomH, craneZ),
+      0.14,
+      skylineMat,
+      skylineTempRoot,
+      false,
+      skylineParts,
+    );
+
+    // Crimson aviation warning dots atop crane apex & boom tip
+    aviationSpecs.push({ x: craneX, y: mastTopY + 4.1, z: craneZ });
+    aviationSpecs.push({ x: boomEndX, y: boomY(boomEndX) + 0.6, z: craneZ });
 
     // 2. NE Rural Gothic Chapel & Tall Steeple Spire at (50, 122)
     const chapelNave = CreateBox(
@@ -2895,8 +3597,33 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       skylineParts,
       skylineMat,
     );
+    skylineTempRoot.dispose();
     if (mergedSkyline) {
       this.excludeFromGlow(mergedSkyline);
+    }
+
+    // 4 crisp crimson aviation warning light dots atop twin cooling towers & crane (1 merged draw call, 0 lights!)
+    const skylineAviationMat = this.makeEmissiveMat("toxic-skyline-aviation-mat", "#FF2A2A");
+    const aviationDots: Mesh[] = [];
+    for (let i = 0; i < aviationSpecs.length; i += 1) {
+      const sp = aviationSpecs[i];
+      if (!sp) continue;
+      const dot = CreateSphere(
+        `skyline-aviation-dot-${String(i)}`,
+        { diameter: 0.92, segments: 6 },
+        this.scene,
+      );
+      dot.position.set(sp.x, sp.y, sp.z);
+      aviationDots.push(dot);
+    }
+    const mergedAviation = this.mergeStaticGroup(
+      "toxic-skyline-aviation-lights",
+      aviationDots,
+      skylineAviationMat,
+    );
+    if (mergedAviation) {
+      mergedAviation.applyFog = false;
+      this.includeInGlow(mergedAviation);
     }
   }
 
@@ -2926,12 +3653,15 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       emissiveHex: "#0C1822",
       maxLights: 2,
     });
-    const barrierMat = this.makeLitMat("toxic-barrier-mat", "#5B6673", {
+    const barrierMat = this.makeLitMat("fb-barrier-concrete-mat", "#5B6673", {
       diffuseTexture: this.textures?.barrierDiffuse ?? null,
       specular: 0.15,
       maxLights: 2,
+      bucket: this.barrierFallbackMaterials,
     });
-    const hazardOrangeMat = this.makeEmissiveMat("toxic-reflector-orange", "#FF6B1A");
+    const hazardOrangeMat = this.makeEmissiveMat("fb-barrier-orange-mat", "#FF6B1A", {
+      bucket: this.barrierFallbackMaterials,
+    });
     const beaconAmberMat = this.makeEmissiveMat("toxic-building-amber", "#F59E20");
 
     const wallMeshes: Mesh[] = [];
@@ -2939,8 +3669,6 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     const steelTrimMeshes: Mesh[] = [];
     const concretePlinthMeshes: Mesh[] = [];
     const windowGrateMeshes: Mesh[] = [];
-    const barrierMeshes: Mesh[] = [];
-    const hazardOrangeMeshes: Mesh[] = [];
     const beaconAmberMeshes: Mesh[] = [];
 
     for (const box of this.layout.colliders) {
@@ -3002,6 +3730,58 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
           steelTrimMeshes.push(pilaster);
         }
       } else if (box.kind === "building") {
+        if (box.height <= 1.35) {
+          // Grounded concrete pump foundation platform (e.g. drill-pad-w/e) — zero windows/awnings so drill rigs stand exposed atop!
+          const skirtH = 1.4;
+          const padSlab = CreateBox(
+            `collider-${box.id}`,
+            { width: w, height: box.height + skirtH, depth: d },
+            this.scene,
+          );
+          padSlab.parent = this.worldRoot;
+          padSlab.position.set(cx, baseY + (box.height - skirtH) * 0.5, cz);
+          concretePlinthMeshes.push(padSlab);
+
+          const padCap = CreateBox(
+            `pad-cap-${box.id}`,
+            { width: w + 0.34, height: 0.18, depth: d + 0.34 },
+            this.scene,
+          );
+          padCap.parent = this.worldRoot;
+          padCap.position.set(cx, baseY + box.height - 0.06, cz);
+          steelTrimMeshes.push(padCap);
+
+          // Corner steel anchor bollards & side pump manifold conduits
+          for (const sx of [-1, 1]) {
+            for (const sz of [-1, 1]) {
+              const bollard = CreateCylinder(
+                `pad-bollard-${box.id}-${String(sx)}-${String(sz)}`,
+                { height: box.height + 0.45, diameter: 0.34, tessellation: 8 },
+                this.scene,
+              );
+              bollard.parent = this.worldRoot;
+              bollard.position.set(
+                cx + sx * (w * 0.5 - 0.22),
+                baseY + (box.height + 0.2) * 0.5,
+                cz + sz * (d * 0.5 - 0.22),
+              );
+              steelTrimMeshes.push(bollard);
+            }
+          }
+          for (const sz of [-1.4, 1.4]) {
+            const conduit = CreateCylinder(
+              `pad-conduit-${box.id}-${String(sz)}`,
+              { height: w + 0.65, diameter: 0.24, tessellation: 8 },
+              this.scene,
+            );
+            conduit.parent = this.worldRoot;
+            conduit.position.set(cx, baseY + box.height * 0.55, cz + sz);
+            conduit.rotation.z = Math.PI * 0.5;
+            steelTrimMeshes.push(conduit);
+          }
+          continue;
+        }
+
         const mesh = CreateBox(
           `collider-${box.id}`,
           { width: w, height: box.height, depth: d },
@@ -3096,53 +3876,78 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
           steelTrimMeshes.push(vent);
         }
 
-        // Amber aviation warning beacon on short rooftop mast
+        // Caged amber warning beacon on short rooftop mast + soft additive halo
         const mast = CreateCylinder(
           `bldg-lamp-mast-${box.id}`,
-          { height: 0.8, diameter: 0.1, tessellation: 6 },
+          { height: 0.72, diameter: 0.1, tessellation: 6 },
           this.scene,
         );
         mast.parent = this.worldRoot;
-        mast.position.set(cx, baseY + box.height + 0.72, cz);
+        mast.position.set(cx, baseY + box.height + 0.68, cz);
         steelTrimMeshes.push(mast);
 
+        const lampY = baseY + box.height + 1.14;
+        this.addBeaconCageGeometry(
+          `bldg-lamp-${box.id}`,
+          this.worldRoot,
+          cx,
+          lampY,
+          cz,
+          0.19,
+          steelTrimMeshes,
+          "amber",
+        );
         const lamp = CreateSphere(
           `bldg-lamp-${box.id}`,
-          { diameter: 0.42, segments: 6 },
+          { diameter: 0.28, segments: 6 },
           this.scene,
         );
         lamp.parent = this.worldRoot;
-        lamp.position.set(cx, baseY + box.height + 1.18, cz);
+        lamp.position.set(cx, lampY, cz);
         beaconAmberMeshes.push(lamp);
       } else {
-        // Jersey barrier grounded with buried base skirt
-        const mesh = CreateBox(
-          `collider-${box.id}`,
-          { width: w, height: box.height + 0.36, depth: d },
-          this.scene,
-        );
-        mesh.parent = this.worldRoot;
-        mesh.position.set(cx, baseY + (box.height - 0.36) * 0.5, cz);
-        barrierMeshes.push(mesh);
+        // Tapered concrete New Jersey barrier (swaps cleanly to jersey-barrier.glb in rebuildFromModels)
+        const rotated = d > w;
+        const spanW = rotated ? d : w;
+        const spanD = rotated ? w : d;
+        const root = new TransformNode(`barrier-root-${box.id}`, this.scene);
+        root.parent = this.worldRoot;
+        root.position.set(cx, baseY - 0.04, cz);
+        root.rotation.y = rotated ? Math.PI * 0.5 : 0;
+        root.scaling.set(spanW / 6.0, Math.min(1.05, box.height / 1.32), spanD / 1.489);
+        freezeNode(root);
+        this.ownedNodes.push(root);
 
-        // Tapered Jersey barrier cap + high-contrast orange safety reflector strip
-        const cap = CreateBox(
-          `barrier-cap-${box.id}`,
-          { width: w - 0.12, height: 0.22, depth: d * 0.65 },
+        const fbBody = CreateBox(
+          `fb-barrier-body-${box.id}`,
+          { width: 6.0, height: 1.32, depth: 1.48 },
           this.scene,
         );
-        cap.parent = this.worldRoot;
-        cap.position.set(cx, baseY + box.height + 0.08, cz);
-        barrierMeshes.push(cap);
+        fbBody.parent = root;
+        fbBody.position.y = 0.66;
+        fbBody.material = barrierMat;
+        freezeMesh(fbBody);
+        this.addStaticShadowCaster(fbBody, cx, cz);
 
-        const strip = CreateBox(
-          `barrier-strip-${box.id}`,
-          { width: w * 0.84, height: 0.16, depth: d + 0.08 },
+        const fbStrip = CreateBox(
+          `fb-barrier-strip-${box.id}`,
+          { width: 5.0, height: 0.15, depth: 1.54 },
           this.scene,
         );
-        strip.parent = this.worldRoot;
-        strip.position.set(cx, baseY + box.height * 0.76, cz);
-        hazardOrangeMeshes.push(strip);
+        fbStrip.parent = root;
+        fbStrip.position.y = 1.02;
+        fbStrip.material = hazardOrangeMat;
+        freezeMesh(fbStrip);
+
+        this.barrierRigs.push({
+          id: box.id,
+          x: cx,
+          z: cz,
+          root,
+          fallbacks: [fbBody, fbStrip],
+          instance: null,
+          usingModel: false,
+        });
       }
     }
 
@@ -3157,10 +3962,6 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     });
     this.mergeStaticGroup("static-colliders-plinths", concretePlinthMeshes, concretePlinthMat);
     this.mergeStaticGroup("static-colliders-windows", windowGrateMeshes, windowGrateMat);
-    this.mergeStaticGroup("static-colliders-barriers", barrierMeshes, barrierMat, {
-      castShadows: true,
-    });
-    this.mergeStaticGroup("static-colliders-hazard-orange", hazardOrangeMeshes, hazardOrangeMat);
     const mergedAmberBeacons = this.mergeStaticGroup(
       "static-colliders-beacons-amber",
       beaconAmberMeshes,
@@ -3199,9 +4000,10 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       specular: 0.14,
       maxLights: 2,
     });
-    const oliveLockerMat = this.makeLitMat("hub-locker-olive-mat", "#364434", {
+    const fbLockerOliveMat = this.makeLitMat("fb-locker-olive-mat", "#364434", {
       specular: 0.26,
       maxLights: 2,
+      bucket: this.classLockerFallbackMaterials,
     });
     const hazardMat = this.makeLitMat("hub-gate-hazard-mat", "#E0A82E", {
       diffuseTexture: this.textures?.gateHazardDiffuse ?? null,
@@ -3228,13 +4030,26 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       alphaMode: Constants.ALPHA_ADD,
       disableDepthWrite: true,
     });
-    const ammoLidMat = this.makeLitMat("hub-ammo-lid-mat", "#2A3426", {
+    const fbAmmoBodyMat = this.makeLitMat("fb-hub-ammo-olive-mat", "#364434", {
+      specular: 0.26,
+      maxLights: 2,
+      bucket: this.hubAmmoFallbackMaterials,
+    });
+    const fbAmmoLidMat = this.makeLitMat("fb-hub-ammo-lid-mat", "#2A3426", {
       specular: 0.28,
       specularPower: 34,
       maxLights: 2,
+      bucket: this.hubAmmoFallbackMaterials,
+    });
+    const fbAmmoClaspMat = this.makeLitMat("fb-hub-ammo-clasp-mat", "#1D232A", {
+      specular: 0.36,
+      maxLights: 2,
+      bucket: this.hubAmmoFallbackMaterials,
     });
     const cyanStripMat = this.makeEmissiveMat("hub-cyan-strip-mat", "#3DE8FF");
-    const greenAmmoMat = this.makeEmissiveMat("hub-ammo-glow-mat", "#46D962");
+    const fbAmmoGlowMat = this.makeEmissiveMat("fb-hub-ammo-glow-mat", "#46D962", {
+      bucket: this.hubAmmoFallbackMaterials,
+    });
 
     // Cullable Zone 1 Hub interior group (hidden when player advances into Valley Zones 2-4, z > -18)
     const hubInteriorRoot = new TransformNode("hub-interior-root", this.scene);
@@ -3551,7 +4366,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       usingModel: false,
     };
 
-    // --- 2. Class Locker & Armory Alcove at (-13.2, +2.40, -74.0) facing East ---
+    // --- 2. Class Locker & Armory Alcove at (-13.2, +2.40, -74.0) facing East (+X) ---
     const lx = this.layout.hubStations.locker.x;
     const lz = this.layout.hubStations.locker.z;
     const ly = sampleTerrainHeight(lx, lz);
@@ -3565,22 +4380,36 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     lockerPad.position.set(lx, ly - 0.04, lz);
     concreteMeshes.push(lockerPad);
 
-    const lockerMeshes: Mesh[] = [];
-    for (const dz of [-1.25, 0, 1.25]) {
+    // Root rotated +PI/2 so class-locker.glb (+Z front) faces East (+X) cleanly under the backlit banner
+    const lockerRoot = new TransformNode("hub-class-locker-root", this.scene);
+    lockerRoot.parent = hubInteriorRoot;
+    lockerRoot.position.set(lx - 0.35, ly + 0.08, lz);
+    lockerRoot.rotation.y = Math.PI * 0.5;
+    freezeNode(lockerRoot);
+    this.ownedNodes.push(lockerRoot);
+
+    const lockerFallbacks: AbstractMesh[] = [];
+    for (const dx of [-1.25, 0, 1.25]) {
       const cabinet = CreateBox(
-        `hub-locker-cab-${String(dz)}`,
-        { width: 0.95, height: 2.25, depth: 1.12 },
+        `fb-hub-locker-cab-${String(dx)}`,
+        { width: 1.12, height: 2.25, depth: 0.95 },
         this.scene,
       );
-      cabinet.parent = this.worldRoot;
-      cabinet.position.set(lx - 0.35, ly + 1.16, lz + dz);
-      lockerMeshes.push(cabinet);
+      cabinet.parent = lockerRoot;
+      cabinet.position.set(dx, 1.125, 0);
+      cabinet.material = fbLockerOliveMat;
+      freezeMesh(cabinet);
+      this.addStaticShadowCaster(cabinet, lx, lz);
+      lockerFallbacks.push(cabinet);
     }
-    this.mergeStaticGroup("hub-class-lockers", lockerMeshes, oliveLockerMat, {
-      castShadows: true,
-      shadowCenter: { x: lx, z: lz },
-      parent: hubInteriorRoot,
-    });
+    this.classLockerRig = {
+      root: lockerRoot,
+      x: lx,
+      z: lz,
+      fallbacks: lockerFallbacks,
+      instance: null,
+      usingModel: false,
+    };
 
     const lockerCanopy = CreateBox(
       "hub-locker-canopy",
@@ -3689,38 +4518,45 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       }
     }
 
-    // Grounded olive-drab military ammo supply crate w/ weathered metal lid & slim green status strip
+    // Range Ammo Bench crate (swaps cleanly to scaled supply-crate.glb in rebuildFromModels)
+    const hubAmmoRoot = new TransformNode("hub-ammo-crate-root", this.scene);
+    hubAmmoRoot.parent = hubInteriorRoot;
+    hubAmmoRoot.position.set(ax, ay + 0.99, az);
+    freezeNode(hubAmmoRoot);
+    this.ownedNodes.push(hubAmmoRoot);
+
     const ammoBoxBody = CreateBox(
       "hub-ammo-supply-box",
       { width: 0.92, height: 0.44, depth: 0.54 },
       this.scene,
     );
-    ammoBoxBody.parent = hubInteriorRoot;
-    ammoBoxBody.position.set(ax, ay + 1.2, az);
-    ammoBoxBody.material = oliveLockerMat;
+    ammoBoxBody.parent = hubAmmoRoot;
+    ammoBoxBody.position.set(0, 0.21, 0);
+    ammoBoxBody.material = fbAmmoBodyMat;
     freezeMesh(ammoBoxBody);
-    this.ownedMeshes.push(ammoBoxBody);
 
     const ammoBoxLid = CreateBox(
       "hub-ammo-supply-lid",
       { width: 0.96, height: 0.1, depth: 0.58 },
       this.scene,
     );
-    ammoBoxLid.parent = hubInteriorRoot;
-    ammoBoxLid.position.set(ax, ay + 1.44, az);
-    ammoBoxLid.material = ammoLidMat;
+    ammoBoxLid.parent = hubAmmoRoot;
+    ammoBoxLid.position.set(0, 0.45, 0);
+    ammoBoxLid.material = fbAmmoLidMat;
     freezeMesh(ammoBoxLid);
-    this.ownedMeshes.push(ammoBoxLid);
 
+    const ammoFallbacks: AbstractMesh[] = [ammoBoxBody, ammoBoxLid];
     for (const claspX of [-0.28, 0.28]) {
       const clasp = CreateBox(
         `hub-ammo-clasp-${String(claspX)}`,
         { width: 0.06, height: 0.12, depth: 0.04 },
         this.scene,
       );
-      clasp.parent = this.worldRoot;
-      clasp.position.set(ax + claspX, ay + 1.41, az - 0.29);
-      darkMeshes.push(clasp);
+      clasp.parent = hubAmmoRoot;
+      clasp.position.set(claspX, 0.42, -0.29);
+      clasp.material = fbAmmoClaspMat;
+      freezeMesh(clasp);
+      ammoFallbacks.push(clasp);
     }
 
     const ammoBoxGlow = CreateBox(
@@ -3728,12 +4564,19 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       { width: 0.36, height: 0.042, depth: 0.032 },
       this.scene,
     );
-    ammoBoxGlow.parent = hubInteriorRoot;
-    ammoBoxGlow.position.set(ax, ay + 1.43, az - 0.295);
-    ammoBoxGlow.material = greenAmmoMat;
+    ammoBoxGlow.parent = hubAmmoRoot;
+    ammoBoxGlow.position.set(0, 0.44, -0.295);
+    ammoBoxGlow.material = fbAmmoGlowMat;
     freezeMesh(ammoBoxGlow);
     this.excludeFromGlow(ammoBoxGlow);
-    this.ownedMeshes.push(ammoBoxGlow);
+    ammoFallbacks.push(ammoBoxGlow);
+
+    this.hubAmmoCrateRig = {
+      root: hubAmmoRoot,
+      fallbacks: ammoFallbacks,
+      instance: null,
+      usingModel: false,
+    };
 
     // --- 3b. 360° Fortified Outpost Perimeter Walls (merged into concrete/wall/dark groups: 0 extra draw calls & 0 lights!) ---
     const addOutpostPerimeterWall = (
@@ -3968,13 +4811,28 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       freezeMesh(pylon);
       this.ownedMeshes.push(pylon);
 
+      // Build cage in hubGateRoot-local space (unparented before MergeMeshes) so parent: hubGateRoot never doubles the transform
+      const lampCageParts: Mesh[] = [];
+      this.addBeaconCageGeometry(
+        `hub-gate-lamp-${sideTag}`,
+        null,
+        side * gateHalf,
+        4.04,
+        0,
+        0.19,
+        lampCageParts,
+      );
+      this.mergeStaticGroup(`hub-gate-lamp-cage-${sideTag}`, lampCageParts, darkSteelMat, {
+        parent: hubGateRoot,
+      });
+
       const lamp = CreateSphere(
         `hub-gate-lamp-${sideTag}`,
-        { diameter: 0.4, segments: 6 },
+        { diameter: 0.28, segments: 6 },
         this.scene,
       );
       lamp.parent = hubGateRoot;
-      lamp.position.set(side * gateHalf, 4.02, 0);
+      lamp.position.set(side * gateHalf, 4.04, 0);
       lamp.material = hubGateLampMat;
       freezeMesh(lamp);
       this.includeInGlow(lamp);
@@ -4455,17 +5313,44 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     pylonBandProto.isPickable = false;
     this.pylonFallbackProtos.push(pylonBandProto);
 
-    const pylonHaloMat = this.makeEmissiveMat("pylon-beacon-halo-mat", "#FFCC55", {
-      alpha: 0.78,
-    });
-    const pylonHaloProto = CreateTorus(
-      "pylon-halo-proto",
-      { diameter: 1.15, thickness: 0.1, tessellation: 14 },
-      this.scene,
+    // Soft additive warm-amber strobe flare tucked inside winch-pylon.glb's top lamp cage (y = 2.26m)
+    const pylonStrobeTex = this.createRadialHaloTexture(
+      "toxic-tex-pylon-strobe",
+      255,
+      196,
+      78,
+      true,
     );
+    const pylonHaloMat = this.makeEmissiveMat("pylon-beacon-halo-mat", "#FFCC55", {
+      emissiveTexture: pylonStrobeTex,
+      opacityTexture: pylonStrobeTex,
+      alpha: 0.84,
+      alphaMode: Constants.ALPHA_ADD,
+      backFaceCulling: false,
+      disableDepthWrite: true,
+    });
+    const pylonStrobeParts: Mesh[] = [];
+    for (let i = 0; i < 2; i += 1) {
+      const plane = CreatePlane(
+        `pylon-halo-part-${String(i)}`,
+        { width: 0.62, height: 0.62 },
+        this.scene,
+      );
+      plane.rotation.y = i * Math.PI * 0.5;
+      plane.computeWorldMatrix(true);
+      pylonStrobeParts.push(plane);
+    }
+    const pylonHaloProto =
+      Mesh.MergeMeshes(pylonStrobeParts, true, true, undefined, false, false) ??
+      pylonStrobeParts[0];
+    if (!pylonHaloProto) {
+      throw new Error("Failed to build pylon strobe flare prototype");
+    }
+    pylonHaloProto.name = "pylon-halo-proto";
     pylonHaloProto.material = pylonHaloMat;
     pylonHaloProto.isVisible = false;
     pylonHaloProto.isPickable = false;
+    this.includeInGlow(pylonHaloProto);
     this.ownedMeshes.push(pylonHaloProto);
 
     for (const anchor of this.layout.winchAnchors) {
@@ -4492,7 +5377,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
       const beaconRing = pylonHaloProto.createInstance(`pylon-halo-${anchor.id}`);
       beaconRing.parent = root;
-      beaconRing.position.y = 2.48;
+      beaconRing.position.y = 2.26;
       beaconRing.isPickable = false;
       this.ownedMeshes.push(beaconRing);
 
@@ -4852,6 +5737,17 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     spire.position.y = towerH + 1.25;
     steelMeshes.push(spire);
 
+    this.addBeaconCageGeometry(
+      `tower-beacon-${prop.id}`,
+      root,
+      0,
+      towerH + 2.65,
+      0,
+      0.28,
+      darkMeshes,
+      "red",
+    );
+
     this.mergeStaticGroup(`tower-steel-${prop.id}`, steelMeshes, steelMat, {
       castShadows: true,
       shadowCenter: { x: prop.x, z: prop.z },
@@ -4863,7 +5759,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
     const beacon = CreateSphere(
       `tower-beacon-${prop.id}`,
-      { diameter: 0.62, segments: 8 },
+      { diameter: 0.42, segments: 8 },
       this.scene,
     );
     beacon.parent = root;
@@ -5002,9 +5898,20 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     amberMat: StandardMaterial,
   ): void {
     const dy = sampleTerrainHeight(prop.x, prop.z);
+    // Seat drill rig cleanly atop any underlying low concrete pump foundation pad (drill-pad-w/e)
+    const pumpPad = this.layout.colliders.find(
+      (c) =>
+        c.kind === "building" &&
+        c.height <= 1.35 &&
+        prop.x >= c.minX &&
+        prop.x <= c.maxX &&
+        prop.z >= c.minZ &&
+        prop.z <= c.maxZ,
+    );
+    const padTopOffset = pumpPad ? pumpPad.height - 0.12 : 0;
     const root = new TransformNode(`drill-rig-${prop.id}`, this.scene);
     root.parent = this.worldRoot;
-    root.position.set(prop.x, dy, prop.z);
+    root.position.set(prop.x, dy + padTopOffset, prop.z);
     root.rotation.y = prop.yaw;
     root.scaling.set(prop.scale, prop.scale, prop.scale);
     freezeNode(root);
@@ -5124,6 +6031,17 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     motor.position.y = 1.4;
     darkMeshes.push(motor);
 
+    this.addBeaconCageGeometry(
+      `drill-beacon-${prop.id}`,
+      root,
+      0,
+      derrickH + 0.85,
+      0,
+      0.26,
+      darkMeshes,
+      "amber",
+    );
+
     this.mergeStaticGroup(`drill-steel-${prop.id}`, steelMeshes, steelMat, {
       castShadows: true,
       shadowCenter: { x: prop.x, z: prop.z },
@@ -5135,7 +6053,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
     const beacon = CreateSphere(
       `drill-beacon-${prop.id}`,
-      { diameter: 0.62, segments: 6 },
+      { diameter: 0.4, segments: 6 },
       this.scene,
     );
     beacon.parent = root;
@@ -5500,12 +6418,13 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       }
     }
 
-    // 3. Instanced Moss-Crusted Wet Boulders & Fallen Logs (secondary scatter omits bumpTexture & receiveShadows)
+    // 3. Fallback Moss-Crusted Wet Boulders & Fallen Logs (swapped to 1-draw ThinInstance .glb batches in rebuildFromModels)
     const boulderMat = this.makeLitMat("toxic-boulder-mat", "#2B343E", {
       diffuseTexture: this.textures?.cliffDiffuse ?? null,
       specularHex: "#556A7A",
       specularPower: 34,
       maxLights: 2,
+      bucket: this.boulderFallbackMaterials,
     });
     const boulderA = CreateSphere(
       "toxic-boulder-a-proto",
@@ -5516,7 +6435,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     boulderA.material = boulderMat;
     boulderA.isVisible = false;
     boulderA.isPickable = false;
-    this.ownedMeshes.push(boulderA);
+    this.boulderFallbackProtos.push(boulderA);
 
     const boulderB = CreateSphere(
       "toxic-boulder-b-proto",
@@ -5527,12 +6446,13 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     boulderB.material = boulderMat;
     boulderB.isVisible = false;
     boulderB.isPickable = false;
-    this.ownedMeshes.push(boulderB);
+    this.boulderFallbackProtos.push(boulderB);
 
     const logMat = this.makeLitMat("toxic-fallen-log-mat", "#3D3125", {
       diffuseTexture: this.textures?.woodDiffuse ?? null,
       specular: 0.12,
       maxLights: 2,
+      bucket: this.fallenLogFallbackMaterials,
     });
     const logProto = CreateCylinder(
       "toxic-fallen-log-proto",
@@ -5542,20 +6462,40 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     logProto.material = logMat;
     logProto.isVisible = false;
     logProto.isPickable = false;
-    this.ownedMeshes.push(logProto);
+    this.fallenLogFallbackProtos.push(logProto);
 
     // Deterministic solid boulders from WorldLayout (1:1 match with worldData colliders)
+    const boulderMatrices: number[] = [];
     for (const boulder of this.layout.boulders) {
       const proto = boulder.variant === 0 ? boulderA : boulderB;
       const by = sampleTerrainHeight(boulder.x, boulder.z);
+      const posY = by + boulder.scaleY * 0.2;
       const inst = proto.createInstance(`scatter-${boulder.id}`);
       inst.parent = this.worldRoot;
-      inst.position.set(boulder.x, by + boulder.scaleY * 0.2, boulder.z);
+      inst.position.set(boulder.x, posY, boulder.z);
       inst.rotation.set(0, boulder.yaw, 0);
       inst.scaling.set(boulder.scaleX, boulder.scaleY, boulder.scaleZ);
       freezeMesh(inst);
-      this.ownedMeshes.push(inst);
+      this.boulderFallbackMeshes.push(inst);
+
+      pushThinInstanceMatrix(
+        boulderMatrices,
+        boulder.x,
+        posY,
+        boulder.z,
+        0,
+        boulder.yaw,
+        0,
+        boulder.scaleX,
+        boulder.scaleY,
+        boulder.scaleZ,
+        scaleScratch,
+        posScratch,
+        quatScratch,
+        matScratch,
+      );
     }
+    this.boulderMatrices = boulderMatrices.length > 0 ? new Float32Array(boulderMatrices) : null;
 
     // Half-buried fallen marsh logs along mud edges & crater outskirts (ThinInstance batch = 1 draw, 1 scene node)
     const logMatrices: number[] = [];
@@ -5584,10 +6524,11 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         );
       }
     }
-    if (logMatrices.length > 0) {
+    this.fallenLogMatrices = logMatrices.length > 0 ? new Float32Array(logMatrices) : null;
+    if (this.fallenLogMatrices) {
       logProto.parent = this.worldRoot;
       logProto.isVisible = true;
-      logProto.thinInstanceSetBuffer("matrix", new Float32Array(logMatrices), 16, true);
+      logProto.thinInstanceSetBuffer("matrix", new Float32Array(this.fallenLogMatrices), 16, true);
       logProto.thinInstanceRefreshBoundingInfo(false);
       freezeMesh(logProto);
     }
@@ -5629,7 +6570,15 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       maxLights: 3,
     });
     const statusMat = this.makeEmissiveMat("blast-gate-status-mat", "#FF2E2E", { freeze: false });
-    const sparkMat = this.makeEmissiveMat("blast-gate-spark-mat", "#FFAE2B");
+    const sparkTex = this.createSparkBurstTexture();
+    const sparkMat = this.makeEmissiveMat("blast-gate-spark-mat", "#FFAE2B", {
+      emissiveTexture: sparkTex,
+      opacityTexture: sparkTex,
+      alpha: 0.95,
+      alphaMode: Constants.ALPHA_ADD,
+      backFaceCulling: false,
+      disableDepthWrite: true,
+    });
 
     // Static reinforced concrete gatehouse pylons + overhead industrial gantry frame (merged by material)
     const baseY = sampleTerrainHeight(cx, cz);
@@ -5803,10 +6752,32 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     const leftLeaf = buildLeaf(-1);
     const rightLeaf = buildLeaf(1);
 
-    // Central status beacon mounted on gantry above gate
+    // Central caged status beacon mounted on gantry above gate (merged in root-local space so parent = root never doubles transform!)
+    const statusCageParts: Mesh[] = [];
+    this.addBeaconCageGeometry(
+      "blast-gate-status",
+      null,
+      0,
+      height + 0.55,
+      -0.55,
+      0.28,
+      statusCageParts,
+    );
+    for (const part of statusCageParts) {
+      part.computeWorldMatrix(true);
+    }
+    const mergedStatusCage = Mesh.MergeMeshes(statusCageParts, true, true, undefined, false, false);
+    if (mergedStatusCage) {
+      mergedStatusCage.name = "blast-gate-status-cage";
+      mergedStatusCage.parent = root;
+      mergedStatusCage.material = gateRibMat;
+      mergedStatusCage.isPickable = false;
+      this.ownedMeshes.push(mergedStatusCage);
+    }
+
     const statusLamp = CreateSphere(
       "blast-gate-status-lamp",
-      { diameter: 0.72, segments: 8 },
+      { diameter: 0.44, segments: 8 },
       this.scene,
     );
     statusLamp.parent = root;
@@ -5822,18 +6793,17 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     sparksNode.setEnabled(false);
     this.ownedNodes.push(sparksNode);
 
+    // Crossed-quad radial welding spark-burst sprite (replaces chunky CreateBox bars!)
     const sparkParts: Mesh[] = [];
-    for (let i = 0; i < 4; i += 1) {
-      const ang = (i / 4) * Math.PI * 2 + 0.4;
-      const spark = CreateBox(
+    for (let i = 0; i < 3; i += 1) {
+      const quad = CreatePlane(
         `blast-gate-spark-${String(i)}`,
-        { width: 0.16, height: 0.16, depth: 0.9 },
+        { width: 1.65, height: 1.65 },
         this.scene,
       );
-      spark.position.set(Math.cos(ang) * 0.45, Math.sin(ang) * 0.45, -0.35);
-      spark.rotation.set(Math.sin(ang) * 0.5, Math.cos(ang) * 0.5, ang);
-      spark.computeWorldMatrix(true);
-      sparkParts.push(spark);
+      quad.rotation.set(i === 2 ? 0.42 : 0.14, (i / 3) * Math.PI, i * 0.52);
+      quad.computeWorldMatrix(true);
+      sparkParts.push(quad);
     }
     const mergedSparks = Mesh.MergeMeshes(sparkParts, true, true, undefined, false, false);
     if (mergedSparks) {
@@ -5872,10 +6842,12 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       specularPower: 52,
       emissiveHex: "#1E0406",
       maxLights: 2,
+      bucket: this.nestCraterFallbackMaterials,
     });
     const craterCoreMat = this.makeEmissiveMat("nest-crater-core-mat", "#CC2414", {
       alpha: 0.72,
       disableDepthWrite: true,
+      bucket: this.nestCraterFallbackMaterials,
     });
     // Translucent additive magma-crimson core glow (replaces opaque lime-green sphere!)
     const coreMat = this.makeEmissiveMat("nest-core-glow-mat", "#FF3A18", {
@@ -5956,31 +6928,35 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         this.ownedMeshes.push(corruptionApron);
       }
 
-      // Destroyed smoking crimson-cracked obsidian crater remnant
+      // Destroyed smoking crimson-cracked obsidian crater remnant (swaps cleanly to sludge-nest-crater.glb)
+      const craterRoot = new TransformNode(`nest-crater-root-${spawn.id}`, this.scene);
+      craterRoot.parent = root;
+      craterRoot.position.set(0, 0, 0);
+      freezeNode(craterRoot);
+      craterRoot.setEnabled(false);
+      this.ownedNodes.push(craterRoot);
+
       const craterMesh = CreateTorus(
         `nest-crater-${spawn.id}`,
         { diameter: 4.4, thickness: 0.82, tessellation: 14 },
         this.scene,
       );
-      craterMesh.parent = root;
+      craterMesh.parent = craterRoot;
       craterMesh.position.y = 0.22;
       craterMesh.material = craterMat;
       freezeMesh(craterMesh);
-      craterMesh.setEnabled(false);
-      this.ownedMeshes.push(craterMesh);
 
       const craterCore = CreateDisc(
         `nest-crater-core-${spawn.id}`,
         { radius: 1.75, tessellation: 12 },
         this.scene,
       );
-      craterCore.parent = craterMesh;
+      craterCore.parent = craterRoot;
       craterCore.rotation.x = Math.PI * 0.5;
-      craterCore.position.y = 0.02;
+      craterCore.position.y = 0.24;
       craterCore.material = craterCoreMat;
       freezeMesh(craterCore);
       this.includeInGlow(craterCore);
-      this.ownedMeshes.push(craterCore);
 
       this.nestRigs.push({
         id: spawn.id,
@@ -5988,7 +6964,10 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         z: spawn.z,
         root,
         aliveGroup,
-        craterMesh,
+        craterRoot,
+        craterFallbacks: [craterMesh, craterCore],
+        craterInstance: null,
+        craterUsingModel: false,
         coreGlow,
         corruptionApron,
         apronBaseScale,
@@ -6075,7 +7054,14 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       bucket: this.crateFallbackMaterials,
     });
     const beaconMat = this.makeEmissiveMat("crate-beacon-mat", "#32D94E", {
-      alpha: 0.85,
+      alpha: 0.92,
+    });
+    const crateStencilTex = this.createCrateStencilTexture();
+    const crateStencilMat = this.makeEmissiveMat("crate-stencil-mat", "#32D94E", {
+      emissiveTexture: crateStencilTex,
+      opacityTexture: crateStencilTex,
+      alpha: crateStencilTex ? 0.52 : 0.22,
+      disableDepthWrite: true,
     });
 
     const bodyProto = CreateBox(
@@ -6098,15 +7084,29 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     lidProto.isPickable = false;
     this.crateFallbackProtos.push(lidProto);
 
-    const crateBeaconProto = CreateTorus(
+    // Subtle recessed emerald latch-LED strip on front face of supply-crate.glb (replaces floating torus!)
+    const crateBeaconProto = CreateBox(
       "crate-beacon-proto",
-      { diameter: 1.4, thickness: 0.08, tessellation: 14 },
+      { width: 0.26, height: 0.048, depth: 0.045 },
       this.scene,
     );
     crateBeaconProto.material = beaconMat;
     crateBeaconProto.isVisible = false;
     crateBeaconProto.isPickable = false;
+    this.includeInGlow(crateBeaconProto);
     this.ownedMeshes.push(crateBeaconProto);
+
+    // Grounded stenciled tactical supply-pad ring decal (1 draw call across all crates)
+    const crateStencilProto = CreateGround(
+      "crate-stencil-proto",
+      { width: 2.45, height: 2.45, subdivisions: 1, updatable: false },
+      this.scene,
+    );
+    crateStencilProto.material = crateStencilMat;
+    crateStencilProto.isVisible = false;
+    crateStencilProto.isPickable = false;
+    this.excludeFromGlow(crateStencilProto);
+    this.ownedMeshes.push(crateStencilProto);
 
     for (const spawn of this.layout.crateSpawns) {
       const cy = sampleTerrainHeight(spawn.x, spawn.z);
@@ -6126,9 +7126,15 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       lid.position.y = 0.92;
       freezeMesh(lid);
 
+      const stencilRing = crateStencilProto.createInstance(`crate-stencil-${spawn.id}`);
+      stencilRing.parent = root;
+      stencilRing.position.y = 0.05;
+      freezeMesh(stencilRing);
+      this.ownedMeshes.push(stencilRing);
+
       const beaconRing = crateBeaconProto.createInstance(`crate-beacon-${spawn.id}`);
       beaconRing.parent = root;
-      beaconRing.position.y = 1.65;
+      beaconRing.position.set(0, 0.68, -0.54);
       beaconRing.isPickable = false;
       this.ownedMeshes.push(beaconRing);
 
@@ -6156,24 +7162,48 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     root.setEnabled(false);
     this.ownedNodes.push(root);
 
+    // Ground-flush stenciled extraction perimeter ring (unfrozen mat for amber/cyan dynamic tinting)
+    const ringStencilTex = this.createExtractionRingStencilTexture();
     const ringMat = this.makeEmissiveMat("extraction-ring-mat", "#F59E20", {
-      alpha: 0.85,
+      opacityTexture: ringStencilTex,
+      alpha: 0.88,
+      alphaMode: Constants.ALPHA_ADD,
+      disableDepthWrite: true,
       freeze: false,
     });
+    const beamTex = this.createExtractionBeamTexture();
     const beamMat = this.makeEmissiveMat("extraction-beam-mat", "#3DE8FF", {
-      alpha: 0.2,
+      opacityTexture: beamTex,
+      alpha: 0.28,
+      alphaMode: Constants.ALPHA_ADD,
       backFaceCulling: false,
       disableDepthWrite: true,
     });
-    const flareMat = this.makeEmissiveMat("extraction-flare-mat", "#FF8A1F");
+    const flareFlameTex = this.createFlareFlameTexture();
+    const flareMat = this.makeEmissiveMat("extraction-flare-mat", "#FF8A1F", {
+      emissiveTexture: flareFlameTex,
+      opacityTexture: flareFlameTex,
+      alpha: 0.94,
+      alphaMode: Constants.ALPHA_ADD,
+      backFaceCulling: false,
+      disableDepthWrite: true,
+    });
+    const flareSmokeTex = this.createFlareSmokeTexture();
+    const flareSmokeMat = this.makeEmissiveMat("extraction-flare-smoke-mat", "#262B30", {
+      emissiveTexture: flareSmokeTex,
+      opacityTexture: flareSmokeTex,
+      alpha: 0.44,
+      backFaceCulling: false,
+      disableDepthWrite: true,
+    });
 
-    const ringMesh = CreateTorus(
+    const ringMesh = CreateGround(
       "extraction-zone-ring",
-      { diameter: radius * 2, thickness: 0.34, tessellation: 36 },
+      { width: radius * 2.08, height: radius * 2.08, subdivisions: 1, updatable: false },
       this.scene,
     );
     ringMesh.parent = root;
-    ringMesh.position.y = 0.22;
+    ringMesh.position.y = 0.036;
     ringMesh.material = ringMat;
     ringMesh.isPickable = false;
     this.includeInGlow(ringMesh);
@@ -6181,46 +7211,193 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
     const beamMesh = CreateCylinder(
       "extraction-sky-beam",
-      { height: 48, diameterTop: 2.2, diameterBottom: 4.8, tessellation: 14, cap: Mesh.NO_CAP },
+      { height: 44, diameterTop: 3.4, diameterBottom: 5.4, tessellation: 20, cap: Mesh.NO_CAP },
       this.scene,
     );
     beamMesh.parent = root;
-    beamMesh.position.y = 24;
+    beamMesh.position.y = 22;
     beamMesh.material = beamMat;
     beamMesh.isPickable = false;
     this.excludeFromGlow(beamMesh);
     this.ownedMeshes.push(beamMesh);
 
-    // 4 burning amber dusk flares marking helipad corners
-    const flareProto = CreateCylinder(
-      "extraction-flare-proto",
-      { height: 1.5, diameterTop: 0.08, diameterBottom: 0.65, tessellation: 8 },
+    // 4 corner helipad-flare.glb tripod canisters + non-billboarded crossed-quad flames & rising dark smoke wisps
+    const fbFlareBodyMat = this.makeLitMat("fb-flare-canister-mat", "#8C2218", {
+      specular: 0.24,
+      maxLights: 2,
+      bucket: this.flareFallbackMaterials,
+    });
+    const fbFlareCanisterProto = CreateCylinder(
+      "fb-flare-canister-proto",
+      { height: 0.38, diameterTop: 0.12, diameterBottom: 0.2, tessellation: 8 },
       this.scene,
     );
+    fbFlareCanisterProto.material = fbFlareBodyMat;
+    fbFlareCanisterProto.isVisible = false;
+    fbFlareCanisterProto.isPickable = false;
+    this.flareFallbackProtos.push(fbFlareCanisterProto);
+
+    const flameParts: Mesh[] = [];
+    for (let q = 0; q < 2; q += 1) {
+      const quad = CreatePlane(
+        `extraction-flare-quad-${String(q)}`,
+        { width: 0.56, height: 0.78 },
+        this.scene,
+      );
+      quad.position.y = 0.34;
+      quad.rotation.y = q * Math.PI * 0.5;
+      quad.computeWorldMatrix(true);
+      flameParts.push(quad);
+    }
+    const flareProto =
+      Mesh.MergeMeshes(flameParts, true, true, undefined, false, false) ?? flameParts[0];
+    if (!flareProto) {
+      throw new Error("Failed to build extraction flare flame prototype");
+    }
+    flareProto.name = "extraction-flare-proto";
     flareProto.material = flareMat;
     flareProto.isVisible = false;
     flareProto.isPickable = false;
     this.includeInGlow(flareProto);
     this.ownedMeshes.push(flareProto);
 
+    const smokeParts: Mesh[] = [];
+    for (let q = 0; q < 2; q += 1) {
+      const quad = CreatePlane(
+        `extraction-flare-smoke-quad-${String(q)}`,
+        { width: 0.72, height: 0.92 },
+        this.scene,
+      );
+      quad.rotation.y = q * Math.PI * 0.5;
+      quad.computeWorldMatrix(true);
+      smokeParts.push(quad);
+    }
+    const smokeProto =
+      Mesh.MergeMeshes(smokeParts, true, true, undefined, false, false) ?? smokeParts[0];
+    if (!smokeProto) {
+      throw new Error("Failed to build extraction flare smoke prototype");
+    }
+    smokeProto.name = "extraction-flare-smoke-proto";
+    smokeProto.material = flareSmokeMat;
+    smokeProto.isVisible = false;
+    smokeProto.isPickable = false;
+    this.excludeFromGlow(smokeProto);
+    this.ownedMeshes.push(smokeProto);
+
+    const flareRigs: ExtractionFlareRig[] = [];
     const flareMeshes: InstancedMesh[] = [];
+    const flareSmokeSlots: FlareSmokeSlot[] = [];
     const flareAngles = [0.78, 2.35, 3.92, 5.5];
     for (let i = 0; i < flareAngles.length; i += 1) {
       const ang = flareAngles[i] ?? 0;
+      const fx = Math.cos(ang) * 11.2;
+      const fz = Math.sin(ang) * 11.2;
+      const flareRoot = new TransformNode(`extraction-flare-root-${String(i)}`, this.scene);
+      flareRoot.parent = root;
+      flareRoot.position.set(fx, 0, fz);
+      flareRoot.rotation.y = ang + Math.PI * 0.5;
+      freezeNode(flareRoot);
+      this.ownedNodes.push(flareRoot);
+
+      const fbCanister = fbFlareCanisterProto.createInstance(`fb-flare-canister-${String(i)}`);
+      fbCanister.parent = flareRoot;
+      fbCanister.position.y = 0.19;
+      freezeMesh(fbCanister);
+
       const flare = flareProto.createInstance(`extraction-flare-${String(i)}`);
-      flare.parent = root;
-      flare.position.set(Math.cos(ang) * 11.2, 0.78, Math.sin(ang) * 11.2);
+      flare.parent = flareRoot;
+      flare.position.set(0, 0.38, 0);
       flare.isPickable = false;
       this.ownedMeshes.push(flare);
       flareMeshes.push(flare);
+
+      // 2 staggered rising dark smoke wisps per corner flare (8 instances = 1 draw call!)
+      for (let s = 0; s < 2; s += 1) {
+        const wisp = smokeProto.createInstance(`extraction-flare-smoke-${String(i)}-${String(s)}`);
+        wisp.parent = flareRoot;
+        wisp.position.set(0, 0.9 + s * 1.1, 0);
+        wisp.isPickable = false;
+        this.ownedMeshes.push(wisp);
+        flareSmokeSlots.push({
+          mesh: wisp,
+          phase: i * 0.23 + s * 0.5,
+          baseYaw: ang + s * 1.1,
+          speed: 0.42 + (i % 2) * 0.06,
+        });
+      }
+
+      flareRigs.push({
+        index: i,
+        root: flareRoot,
+        flameMesh: flare,
+        fallbacks: [fbCanister],
+        instance: null,
+        usingModel: false,
+      });
     }
+
+    // Descending military rescue gunship (extraction-chopper.glb with animated MainRotor & TailRotor)
+    const chopperRoot = new TransformNode("extraction-chopper-root", this.scene);
+    chopperRoot.parent = root;
+    chopperRoot.position.set(0, 26, 0);
+    chopperRoot.rotation.set(0, Math.PI, 0);
+    this.ownedNodes.push(chopperRoot);
+
+    const fbChopperBodyMat = this.makeLitMat("fb-chopper-body-mat", "#2F3C30", {
+      specular: 0.28,
+      maxLights: 2,
+      bucket: this.chopperFallbackMaterials,
+    });
+    const fbChopperRotorMat = this.makeLitMat("fb-chopper-rotor-mat", "#1B2126", {
+      specular: 0.34,
+      maxLights: 2,
+      bucket: this.chopperFallbackMaterials,
+    });
+    const fbChopperBody = CreateBox(
+      "fb-chopper-body",
+      { width: 2.6, height: 2.1, depth: 6.4 },
+      this.scene,
+    );
+    fbChopperBody.parent = chopperRoot;
+    fbChopperBody.position.set(0, 1.45, 0);
+    fbChopperBody.material = fbChopperBodyMat;
+    fbChopperBody.isPickable = false;
+
+    const fbChopperTail = CreateBox(
+      "fb-chopper-tail",
+      { width: 0.72, height: 0.72, depth: 5.2 },
+      this.scene,
+    );
+    fbChopperTail.parent = chopperRoot;
+    fbChopperTail.position.set(0, 1.7, -5.2);
+    fbChopperTail.material = fbChopperBodyMat;
+    fbChopperTail.isPickable = false;
+
+    const fbChopperRotor = CreateBox(
+      "fb-chopper-rotor",
+      { width: 10.4, height: 0.08, depth: 0.38 },
+      this.scene,
+    );
+    fbChopperRotor.parent = chopperRoot;
+    fbChopperRotor.position.set(0, 3.25, 0.2);
+    fbChopperRotor.material = fbChopperRotorMat;
+    fbChopperRotor.isPickable = false;
 
     return {
       root,
       ringMesh,
       ringMat,
       beamMesh,
+      flareRigs,
       flareMeshes,
+      flareSmokeSlots,
+      chopperRoot,
+      chopperFallbacks: [fbChopperBody, fbChopperTail, fbChopperRotor],
+      chopperFallbackRotor: fbChopperRotor,
+      chopperInstance: null,
+      chopperUsingModel: false,
+      mainRotor: null,
+      tailRotor: null,
       lastVisible: null,
       lastInside: null,
     };
@@ -6509,6 +7686,27 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       ) {
         this.disposeFallbackResources(this.crateFallbackProtos, this.crateFallbackMaterials);
       }
+
+      // 5b. Range Ammo Bench scaled supply-crate.glb
+      if (this.hubAmmoCrateRig && !this.hubAmmoCrateRig.usingModel) {
+        const rig = this.hubAmmoCrateRig;
+        const inst = this.catalog.instantiate("supply-crate", {
+          namePrefix: "glb-hub-ammo-crate",
+          freezeWorldMatrix: false,
+        });
+        if (inst) {
+          inst.root.parent = rig.root;
+          inst.root.position.set(0, 0, 0);
+          inst.root.scaling.set(0.62, 0.58, 0.58);
+          inst.freeze();
+          rig.instance = inst;
+          rig.usingModel = true;
+          this.unregisterAndDisposeFallbacks(rig.fallbacks);
+          if (this.hubAmmoFallbackMaterials.length > 0) {
+            this.disposeFallbackResources([], this.hubAmmoFallbackMaterials);
+          }
+        }
+      }
     }
 
     // 6. Colossal Sludge Tendril Arches (authored 9.5m tall x 15.8m wide, bottom-center pivot)
@@ -6616,6 +7814,241 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         }
       }
     }
+
+    // 10. Outpost Armory Class Locker (class-locker.glb)
+    if (
+      this.classLockerRig &&
+      !this.classLockerRig.usingModel &&
+      this.catalog.isLoaded("class-locker")
+    ) {
+      const rig = this.classLockerRig;
+      const inst = this.catalog.instantiate("class-locker", {
+        namePrefix: "glb-class-locker",
+        freezeWorldMatrix: false,
+      });
+      if (inst) {
+        inst.root.parent = rig.root;
+        inst.root.position.set(0, 0, 0);
+        inst.freeze();
+        this.registerModelInstanceShadows(inst, rig.x, rig.z);
+        for (const child of inst.root.getChildMeshes(false)) {
+          if (/badge|lamp|glow|strip|screen|led/i.test(child.name)) {
+            this.includeInGlow(child);
+          }
+        }
+        rig.instance = inst;
+        rig.usingModel = true;
+        this.unregisterAndDisposeFallbacks(rig.fallbacks);
+        if (this.classLockerFallbackMaterials.length > 0) {
+          this.disposeFallbackResources([], this.classLockerFallbackMaterials);
+        }
+      }
+    }
+
+    // 11. Tapered Concrete New Jersey Barriers (jersey-barrier.glb)
+    if (this.catalog.isLoaded("jersey-barrier")) {
+      for (const rig of this.barrierRigs) {
+        if (rig.usingModel) continue;
+        const inst = this.catalog.instantiate("jersey-barrier", {
+          namePrefix: `glb-barrier-${rig.id}`,
+          freezeWorldMatrix: false,
+        });
+        if (!inst) continue;
+        inst.root.parent = rig.root;
+        inst.root.position.set(0, 0, 0);
+        inst.freeze();
+        this.registerModelInstanceShadows(inst, rig.x, rig.z);
+        rig.instance = inst;
+        rig.usingModel = true;
+        this.unregisterAndDisposeFallbacks(rig.fallbacks);
+      }
+      if (
+        this.barrierFallbackMaterials.length > 0 &&
+        this.barrierRigs.every((rig) => rig.usingModel)
+      ) {
+        this.disposeFallbackResources([], this.barrierFallbackMaterials);
+      }
+    }
+
+    // 12. Helipad Corner Road-Flare Tripod Canisters (helipad-flare.glb)
+    if (this.extraction && this.catalog.isLoaded("helipad-flare")) {
+      const flareRigs = this.extraction.flareRigs;
+      for (const rig of flareRigs) {
+        if (rig.usingModel) continue;
+        const inst = this.catalog.instantiate("helipad-flare", {
+          namePrefix: `glb-extraction-flare-${String(rig.index)}`,
+          freezeWorldMatrix: false,
+        });
+        if (!inst) continue;
+        inst.root.parent = rig.root;
+        inst.root.position.set(0, 0, 0);
+        inst.freeze();
+        rig.instance = inst;
+        rig.usingModel = true;
+        this.unregisterAndDisposeFallbacks(rig.fallbacks);
+      }
+      if (
+        (this.flareFallbackProtos.length > 0 || this.flareFallbackMaterials.length > 0) &&
+        flareRigs.every((rig) => rig.usingModel)
+      ) {
+        this.disposeFallbackResources(this.flareFallbackProtos, this.flareFallbackMaterials);
+      }
+    }
+
+    // 13. Descending Rescue Helicopter (extraction-chopper.glb w/ articulated MainRotor & TailRotor)
+    if (
+      this.extraction &&
+      !this.extraction.chopperUsingModel &&
+      this.catalog.isLoaded("extraction-chopper")
+    ) {
+      const ext = this.extraction;
+      const inst = this.catalog.instantiate("extraction-chopper", {
+        namePrefix: "glb-extraction-chopper",
+        freezeWorldMatrix: false,
+      });
+      if (inst) {
+        inst.root.parent = ext.chopperRoot;
+        inst.root.position.set(0, 0, 0);
+        const childNodes = inst.root.getChildTransformNodes(false);
+        const childMeshes = inst.root.getChildMeshes(false);
+        const findRotor = (partName: string): TransformNode | null => {
+          const suffix = `_${partName}`;
+          const tn = childNodes.find((n) => n.name === partName || n.name.endsWith(suffix));
+          if (tn) return tn;
+          const meshNode = childMeshes.find((m) => m.name === partName || m.name.endsWith(suffix));
+          return meshNode ?? null;
+        };
+        const mainRotor = findRotor("MainRotor");
+        if (mainRotor) {
+          mainRotor.rotationQuaternion = null;
+        }
+        const tailRotor = findRotor("TailRotor");
+        if (tailRotor) {
+          tailRotor.rotationQuaternion = null;
+        }
+        for (const child of childMeshes) {
+          if (/beacon|light|lamp|searchlight|glow|nav/i.test(child.name)) {
+            this.includeInGlow(child);
+          }
+        }
+        ext.chopperInstance = inst;
+        ext.chopperUsingModel = true;
+        ext.mainRotor = mainRotor;
+        ext.tailRotor = tailRotor;
+        ext.chopperFallbackRotor = null;
+        this.unregisterAndDisposeFallbacks(ext.chopperFallbacks);
+        if (this.chopperFallbackMaterials.length > 0) {
+          this.disposeFallbackResources([], this.chopperFallbackMaterials);
+        }
+      }
+    }
+
+    // 14. Destroyed Sludge Nest Blast Craters (sludge-nest-crater.glb)
+    if (this.catalog.isLoaded("sludge-nest-crater")) {
+      for (const rig of this.nestRigs) {
+        if (rig.craterUsingModel) continue;
+        const inst = this.catalog.instantiate("sludge-nest-crater", {
+          namePrefix: `glb-nest-crater-${rig.id}`,
+          freezeWorldMatrix: false,
+        });
+        if (!inst) continue;
+        inst.root.parent = rig.craterRoot;
+        inst.root.position.set(0, 0, 0);
+        for (const child of inst.root.getChildMeshes(false)) {
+          if (/magma|ember|fissure|core|glow|lava/i.test(child.name)) {
+            this.includeInGlow(child);
+          }
+        }
+        inst.freeze();
+        rig.craterInstance = inst;
+        rig.craterUsingModel = true;
+        this.unregisterAndDisposeFallbacks(rig.craterFallbacks);
+      }
+      if (
+        this.nestCraterFallbackMaterials.length > 0 &&
+        this.nestRigs.every((rig) => rig.craterUsingModel)
+      ) {
+        this.disposeFallbackResources([], this.nestCraterFallbackMaterials);
+      }
+    }
+
+    // 15. ThinInstance-Batched Mossy Basalt Boulders (mossy-boulder.glb: 1 mesh, 1 mat -> 1 draw call!)
+    if (
+      !this.boulderBatchInstance &&
+      this.boulderMatrices &&
+      this.boulderMatrices.length > 0 &&
+      this.catalog.isLoaded("mossy-boulder")
+    ) {
+      const inst = this.catalog.instantiate("mossy-boulder", {
+        namePrefix: "glb-mossy-boulder-batch",
+        doNotInstantiate: true,
+        freezeWorldMatrix: false,
+      });
+      if (inst) {
+        const childMeshes = inst.root.getChildMeshes(false);
+        const targetMesh =
+          childMeshes.find((m): m is Mesh => m instanceof Mesh && m.getTotalVertices() > 0) ??
+          [...childMeshes].reverse().find((m): m is Mesh => m instanceof Mesh);
+        if (targetMesh) {
+          inst.root.parent = this.worldRoot;
+          inst.root.position.set(0, 0, 0);
+          inst.root.computeWorldMatrix(true);
+          const meshWorld = targetMesh.computeWorldMatrix(true);
+          const conjugated = conjugateThinInstanceMatrices(this.boulderMatrices, meshWorld);
+          targetMesh.name = "glb-mossy-boulder-batch";
+          targetMesh.isVisible = true;
+          targetMesh.isPickable = false;
+          targetMesh.thinInstanceSetBuffer("matrix", conjugated, 16, true);
+          targetMesh.thinInstanceRefreshBoundingInfo(false);
+          inst.freeze();
+          this.boulderBatchInstance = inst;
+          this.unregisterAndDisposeFallbacks(this.boulderFallbackMeshes);
+          this.disposeFallbackResources(this.boulderFallbackProtos, this.boulderFallbackMaterials);
+        } else {
+          inst.dispose();
+        }
+      }
+    }
+
+    // 16. ThinInstance-Batched Fallen Mossy Spruce Logs (fallen-log.glb: 1 mesh, 1 mat -> 1 draw call!)
+    if (
+      !this.fallenLogBatchInstance &&
+      this.fallenLogMatrices &&
+      this.fallenLogMatrices.length > 0 &&
+      this.catalog.isLoaded("fallen-log")
+    ) {
+      const inst = this.catalog.instantiate("fallen-log", {
+        namePrefix: "glb-fallen-log-batch",
+        doNotInstantiate: true,
+        freezeWorldMatrix: false,
+      });
+      if (inst) {
+        const childMeshes = inst.root.getChildMeshes(false);
+        const targetMesh =
+          childMeshes.find((m): m is Mesh => m instanceof Mesh && m.getTotalVertices() > 0) ??
+          [...childMeshes].reverse().find((m): m is Mesh => m instanceof Mesh);
+        if (targetMesh) {
+          inst.root.parent = this.worldRoot;
+          inst.root.position.set(0, 0, 0);
+          inst.root.computeWorldMatrix(true);
+          const meshWorld = targetMesh.computeWorldMatrix(true);
+          const conjugated = conjugateThinInstanceMatrices(this.fallenLogMatrices, meshWorld);
+          targetMesh.name = "glb-fallen-log-batch";
+          targetMesh.isVisible = true;
+          targetMesh.isPickable = false;
+          targetMesh.thinInstanceSetBuffer("matrix", conjugated, 16, true);
+          targetMesh.thinInstanceRefreshBoundingInfo(false);
+          inst.freeze();
+          this.fallenLogBatchInstance = inst;
+          this.disposeFallbackResources(
+            this.fallenLogFallbackProtos,
+            this.fallenLogFallbackMaterials,
+          );
+        } else {
+          inst.dispose();
+        }
+      }
+    }
   }
 
   sync(sim: SludgeSquadSimulation): void {
@@ -6631,6 +8064,8 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       gate.lastOpen = null;
       extraction.lastVisible = null;
       extraction.lastInside = null;
+      extraction.chopperRoot.position.set(0, 26, 0);
+      extraction.chopperRoot.rotation.set(0, Math.PI, 0);
       if (this.hubGate) {
         this.hubGate.lastClosed = null;
         this.hubGate.lastSlideFactor = -1;
@@ -6785,14 +8220,15 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       }
     }
 
-    // 4. Winch Pylon beacon pulse (highlights active winch anchor!)
+    // 4. Winch Pylon internal strobe-cage flare pulse (highlights active winch anchor!)
     for (let i = 0; i < this.pylonRigs.length; i += 1) {
       const pylon = this.pylonRigs[i];
       if (!pylon) continue;
       const locked = veh.winchActive && veh.winchAnchorId === pylon.anchor.id;
-      const pulse = locked ? 1.45 + Math.sin(t * 16) * 0.25 : 0.95 + Math.sin(t * 3.2 + i) * 0.12;
+      const pulse = locked
+        ? 1.35 + Math.sin(t * 16) * 0.25
+        : 0.72 + 0.32 * (0.5 + 0.5 * Math.sin(t * 3.4 + i * 1.3));
       pylon.beaconRing.scaling.set(pulse, pulse, pulse);
-      pylon.beaconRing.rotation.y = t * (locked ? 5.2 : 1.1) + i;
     }
 
     // 5. Sludge Tendril Nests (pre-spawn surge pulse + smooth 1s collapse animation into crimson-cracked crater)
@@ -6806,7 +8242,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         if (rig.lastDestroyed !== false || rig.collapseUnfrozen) {
           rig.lastDestroyed = false;
           rig.aliveGroup.setEnabled(true);
-          rig.craterMesh.setEnabled(false);
+          rig.craterRoot.setEnabled(false);
           if (rig.collapseUnfrozen) {
             rig.collapseUnfrozen = false;
             rig.aliveGroup.position.set(0, 0, 0);
@@ -6837,8 +8273,8 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       } else if (state.collapseSec > 0) {
         // Active 1.0s collapse & sink animation before hiding aliveGroup
         rig.lastDestroyed = true;
-        if (!rig.craterMesh.isEnabled()) {
-          rig.craterMesh.setEnabled(true);
+        if (!rig.craterRoot.isEnabled()) {
+          rig.craterRoot.setEnabled(true);
         }
         if (!rig.aliveGroup.isEnabled()) {
           rig.aliveGroup.setEnabled(true);
@@ -6873,7 +8309,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         if (rig.lastDestroyed !== true || rig.aliveGroup.isEnabled()) {
           rig.lastDestroyed = true;
           rig.aliveGroup.setEnabled(false);
-          rig.craterMesh.setEnabled(true);
+          rig.craterRoot.setEnabled(true);
         }
         if (rig.corruptionApron) {
           const settled = rig.apronBaseScale * 0.48;
@@ -6912,13 +8348,13 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         rig.root.setEnabled(showCrate);
       }
       if (showCrate) {
-        rig.beaconRing.rotation.y = t * 2.2 + i;
-        rig.beaconRing.position.y = 1.62 + Math.sin(t * 3.6 + i) * 0.14;
+        const ledPulse = 0.84 + 0.26 * (0.5 + 0.5 * Math.sin(t * 4.2 + i * 1.5));
+        rig.beaconRing.scaling.set(1, ledPulse, 1);
       }
     }
 
-    // 8. Extraction Helipad Ring, Flares & Sky Beacon
-    const showExtraction = sim.stage === "extraction";
+    // 8. Extraction Helipad Stencil Ring, Corner Road Flares + Smoke, Feathered Sky-Beam & Descending Chopper
+    const showExtraction = sim.stage === "extraction" || sim.mode === "victory";
     if (extraction.lastVisible !== showExtraction) {
       extraction.lastVisible = showExtraction;
       extraction.root.setEnabled(showExtraction);
@@ -6930,13 +8366,60 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
           sim.extractionInside ? this.extractInsideColor : this.extractOutsideColor,
         );
       }
-      const beamPulse = 0.88 + Math.sin(t * 5.5) * 0.14;
+      const beamPulse = 0.9 + Math.sin(t * 4.8) * 0.1;
       extraction.beamMesh.scaling.set(beamPulse, 1, beamPulse);
+
       for (let i = 0; i < extraction.flareMeshes.length; i += 1) {
         const flare = extraction.flareMeshes[i];
         if (!flare) continue;
-        const fy = 0.85 + Math.sin(t * 18 + i * 1.9) * 0.25;
-        flare.scaling.set(1, fy, 1);
+        const fx = 0.88 + Math.sin(t * 14.5 + i * 2.1) * 0.12;
+        const fy = 0.84 + Math.sin(t * 19.2 + i * 1.9) * 0.22 + Math.cos(t * 31.4 + i) * 0.08;
+        flare.scaling.set(fx, fy, fx);
+      }
+
+      for (let i = 0; i < extraction.flareSmokeSlots.length; i += 1) {
+        const slot = extraction.flareSmokeSlots[i];
+        if (!slot) continue;
+        const cycle = (((t * slot.speed + slot.phase) % 1) + 1) % 1;
+        const riseY = 0.68 + cycle * 2.65;
+        const drift = cycle * 0.72;
+        const wispScale = 0.52 + cycle * 1.25;
+        slot.mesh.position.set(
+          Math.sin(t * 1.6 + slot.baseYaw) * 0.14 - drift * 0.55,
+          riseY,
+          Math.cos(t * 1.4 + slot.baseYaw) * 0.14 + drift * 0.45,
+        );
+        slot.mesh.rotation.y = slot.baseYaw + cycle * 1.1;
+        slot.mesh.scaling.set(wispScale, wispScale * (0.9 + cycle * 0.25), wispScale);
+      }
+
+      // Smooth extraction-chopper.glb descent (y = 26m -> 6.5m) + gentle hover bank/bob + fast rotor spin
+      const totalExtractSec = Math.max(1, OPERATION_SPECS[sim.operationId].extractionDurationSec);
+      const progress =
+        sim.mode === "victory"
+          ? 1
+          : Math.max(0, Math.min(1, 1 - sim.extractionRemainingSec / totalExtractSec));
+      const eased = 1 - Math.pow(1 - progress, 2.2);
+      const hoverBob = Math.sin(t * 2.1) * 0.35;
+      const chopperY = 26.0 - (26.0 - 6.5) * eased + hoverBob;
+      const approachDrift = 1 - eased;
+      extraction.chopperRoot.position.set(
+        Math.sin(t * 0.75) * (0.45 + approachDrift * 2.4),
+        chopperY,
+        Math.cos(t * 0.62) * (0.35 + approachDrift * 1.8),
+      );
+      extraction.chopperRoot.rotation.set(
+        0.045 + Math.sin(t * 1.3) * 0.038,
+        Math.PI + Math.sin(t * 0.5) * 0.08,
+        Math.cos(t * 1.1) * 0.052,
+      );
+      if (extraction.mainRotor) {
+        extraction.mainRotor.rotation.y = t * 26;
+      } else if (extraction.chopperFallbackRotor) {
+        extraction.chopperFallbackRotor.rotation.y = t * 26;
+      }
+      if (extraction.tailRotor) {
+        extraction.tailRotor.rotation.x = t * 42;
       }
     }
 
@@ -7077,7 +8560,10 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     for (const rig of this.nestRigs) {
       rig.instance?.dispose();
       rig.instance = null;
+      rig.craterInstance?.dispose();
+      rig.craterInstance = null;
       this.unregisterAndDisposeFallbacks(rig.fallbacks);
+      this.unregisterAndDisposeFallbacks(rig.craterFallbacks);
     }
     this.nestRigs.length = 0;
 
@@ -7123,6 +8609,52 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       this.barracksTerminalRig = null;
     }
 
+    if (this.classLockerRig) {
+      this.classLockerRig.instance?.dispose();
+      this.classLockerRig.instance = null;
+      this.unregisterAndDisposeFallbacks(this.classLockerRig.fallbacks);
+      this.classLockerRig = null;
+    }
+
+    if (this.hubAmmoCrateRig) {
+      this.hubAmmoCrateRig.instance?.dispose();
+      this.hubAmmoCrateRig.instance = null;
+      this.unregisterAndDisposeFallbacks(this.hubAmmoCrateRig.fallbacks);
+      this.hubAmmoCrateRig = null;
+    }
+
+    for (const rig of this.barrierRigs) {
+      rig.instance?.dispose();
+      rig.instance = null;
+      this.unregisterAndDisposeFallbacks(rig.fallbacks);
+    }
+    this.barrierRigs.length = 0;
+
+    if (this.extraction) {
+      for (const flareRig of this.extraction.flareRigs) {
+        flareRig.instance?.dispose();
+        flareRig.instance = null;
+        this.unregisterAndDisposeFallbacks(flareRig.fallbacks);
+      }
+      this.extraction.flareRigs.length = 0;
+      this.extraction.flareSmokeSlots.length = 0;
+      this.extraction.chopperInstance?.dispose();
+      this.extraction.chopperInstance = null;
+      this.extraction.mainRotor = null;
+      this.extraction.tailRotor = null;
+      this.extraction.chopperFallbackRotor = null;
+      this.unregisterAndDisposeFallbacks(this.extraction.chopperFallbacks);
+    }
+
+    this.boulderBatchInstance?.dispose();
+    this.boulderBatchInstance = null;
+    this.fallenLogBatchInstance?.dispose();
+    this.fallenLogBatchInstance = null;
+    this.boulderMatrices = null;
+    this.fallenLogMatrices = null;
+    this.beaconHaloAmberProto = null;
+    this.beaconHaloRedProto = null;
+
     this.rainStreaks.length = 0;
     this.emberMotes.length = 0;
     this.sludgeBlisters.length = 0;
@@ -7138,12 +8670,21 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     this.disposeFallbackResources(this.pineFallbackProtos, this.pineFallbackMaterials);
     this.disposeFallbackResources(this.pylonFallbackProtos, this.pylonFallbackMaterials);
     this.disposeFallbackResources([], this.nestFallbackMaterials);
+    this.disposeFallbackResources([], this.nestCraterFallbackMaterials);
     this.disposeFallbackResources(this.barrelFallbackProtos, this.barrelFallbackMaterials);
     this.disposeFallbackResources(this.crateFallbackProtos, this.crateFallbackMaterials);
     this.disposeFallbackResources([], this.tendrilArchFallbackMaterials);
     this.disposeFallbackResources(this.wreckFallbackProtos, this.wreckFallbackMaterials);
     this.disposeFallbackResources(this.sandbagFallbackProtos, this.sandbagFallbackMaterials);
     this.disposeFallbackResources([], this.barracksTerminalFallbackMaterials);
+    this.disposeFallbackResources([], this.classLockerFallbackMaterials);
+    this.disposeFallbackResources([], this.hubAmmoFallbackMaterials);
+    this.disposeFallbackResources([], this.barrierFallbackMaterials);
+    this.disposeFallbackResources(this.flareFallbackProtos, this.flareFallbackMaterials);
+    this.disposeFallbackResources([], this.chopperFallbackMaterials);
+    this.unregisterAndDisposeFallbacks(this.boulderFallbackMeshes);
+    this.disposeFallbackResources(this.boulderFallbackProtos, this.boulderFallbackMaterials);
+    this.disposeFallbackResources(this.fallenLogFallbackProtos, this.fallenLogFallbackMaterials);
 
     for (const mesh of this.ownedMeshes) {
       mesh.dispose();

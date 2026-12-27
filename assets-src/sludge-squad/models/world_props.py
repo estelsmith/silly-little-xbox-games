@@ -20,6 +20,17 @@ Variants (via params["variant"]):
                         wet obsidian-tar braids arcing high over the valley road, weeping tar
                         filaments, glowing arterial crimson veins, and hanging ruby bio-pods
                         (pivot: bottom-center, 9.5m).
+  - "sludge-nest-crater": Destroyed Sludge Nest blast crater (~4.9m wide): torn jagged glossy
+                        obsidian-tar volcano rim with severed smoking tendril stumps, ash-crusted
+                        ejecta debris rocks, and a recessed cracked glowing-magma volcanic basin
+                        (pivot: bottom-center, 4.9m max extent).
+  - "mossy-boulder":    Single-mesh, single-material sculpted PNW wet basalt boulder with mossy
+                        olive-green top-cap patina and mud-stained base for 1-draw ThinInstance
+                        batching (pivot: center, 1.55m max extent, 1 mesh, 1 material).
+  - "fallen-log":       Single-mesh, single-material gnarled weathered PNW cedar/spruce log
+                        oriented along Blender Z with furrowed wet mossy bark, broken branch
+                        stubs, and jagged splintered hollow ends for 1-draw ThinInstance
+                        batching (pivot: center, 4.2m max extent, 1 mesh, 1 material).
 """
 
 from __future__ import annotations
@@ -134,6 +145,66 @@ def merge_tmp(bm: bmesh.types.BMesh, tmp: bmesh.types.BMesh) -> None:
         except ValueError:
             pass
     tmp.free()
+
+
+def merge_tmp_with_uvs(bm: bmesh.types.BMesh, tmp: bmesh.types.BMesh) -> None:
+    """Merge `tmp` into `bm` while preserving active UV coordinates."""
+    src_uv = tmp.loops.layers.uv.active
+    dst_uv = bm.loops.layers.uv.verify() if src_uv is not None else None
+    tmp.verts.index_update()
+    vert_map = {v.index: bm.verts.new(v.co) for v in tmp.verts}
+    for f in tmp.faces:
+        try:
+            nf = bm.faces.new([vert_map[v.index] for v in f.verts])
+            if src_uv is not None and dst_uv is not None:
+                for sl, dl in zip(f.loops, nf.loops):
+                    dl[dst_uv].uv = sl[src_uv].uv.copy()
+        except ValueError:
+            pass
+    tmp.free()
+
+
+def apply_cylindrical_with_planar_caps_uvs(
+    bm: bmesh.types.BMesh,
+    *,
+    scale_u: float = 2.0,
+    scale_v: float = 1.0,
+    z_min: float = 0.0,
+    z_max: float = 1.18,
+    cap_scale: float = 0.90,
+    cap_offset_u: float = 0.50,
+    cap_offset_v: float = 0.63,
+) -> None:
+    """Apply cylindrical UVs on side walls and distortion-free planar XY UVs on top/bottom caps."""
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.normal_update()
+    uv_layer = bm.loops.layers.uv.verify()
+    inv_span = 1.0 / max(1e-5, z_max - z_min)
+    inv_two_pi = 1.0 / (2.0 * math.pi)
+    half_u = 0.5 * abs(scale_u)
+
+    for face in bm.faces:
+        if abs(face.normal.z) > 0.7:
+            for loop in face.loops:
+                co = loop.vert.co
+                loop[uv_layer].uv = (
+                    co.x * cap_scale + cap_offset_u,
+                    co.y * cap_scale + cap_offset_v,
+                )
+        else:
+            coords: list[tuple[float, float]] = []
+            for loop in face.loops:
+                co = loop.vert.co
+                u = (math.atan2(co.y, co.x) * inv_two_pi + 0.5) * scale_u
+                v = ((co.z - z_min) * inv_span) * scale_v
+                coords.append((u, v))
+            if len(coords) >= 3 and half_u > 1e-6:
+                u_vals = [c[0] for c in coords]
+                if max(u_vals) - min(u_vals) > half_u:
+                    mid_u = (max(u_vals) + min(u_vals)) * 0.5
+                    coords = [(u + scale_u if u < mid_u else u, v) for u, v in coords]
+            for loop, uv in zip(face.loops, coords):
+                loop[uv_layer].uv = uv
 
 
 def add_box(
@@ -1314,26 +1385,36 @@ def build_explosive_barrel(bpy: Any) -> None:
         (0.788, 0.382),
         (0.814, 0.356),
         (1.142, 0.356),
-        # Top rolled chime rim & recessed deck
+        # Top rolled chime rim, recessed deck & stamped circular stiffening rib
         (1.154, 0.372),
         (1.176, 0.372),
         (1.180, 0.356),
         (1.144, 0.340),
-        (1.144, 0.220),
+        (1.144, 0.258),
+        (1.151, 0.244),
+        (1.151, 0.224),
+        (1.144, 0.210),
     ]
     add_lathe_z(bm_red, drum_profile, segments=22, cap_bottom=True, cap_top=True)
+    # Planar XY UVs on horizontal top/bottom deck faces (abs(normal.z) > 0.7) eliminate radial
+    # UV-stretch striping while preserving seamless cylindrical UVs on the drum walls!
+    apply_cylindrical_with_planar_caps_uvs(
+        bm_red,
+        scale_u=2.0,
+        scale_v=1.0,
+        z_min=0.0,
+        z_max=1.18,
+        cap_scale=0.90,
+        cap_offset_u=0.50,
+        cap_offset_v=0.63,
+    )
     new_mesh_object(
         bpy,
         "ExplosiveBarrelBody",
         bm_red,
         mat_red,
         smooth_angle_deg=44.0,
-        uv_mode="cylindrical",
-        uv_axis="Z",
-        uv_scale_u=2.0,
-        uv_scale_v=1.0,
-        uv_z_min=0.0,
-        uv_z_max=1.18,
+        uv_mode="none",
     )
 
     # --- 2. Hazard-Yellow Midsection Warning Stripe ---
@@ -1854,6 +1935,791 @@ def build_tendril_arch(bpy: Any) -> None:
     new_mesh_object(bpy, "TendrilArchEmberKnots", bm_ember, mat_ember, smooth_angle_deg=65.0)
 
 
+# ==============================================================================
+# 7. SLUDGE NEST CRATER (targetMaxExtent: 4.9, <= 2,600 tris, <= 5 mats, <= 220 KB)
+# ==============================================================================
+
+
+def gen_crater_magma_basin_maps(
+    size: int = 256,
+    seed: int = 75,
+) -> tuple[Any, Any]:
+    """Cracked cooled obsidian volcanic crust over blazing crimson-amber magma fissures."""
+    yv, xv = np.mgrid[0:size, 0:size].astype(np.float32) / float(size)
+    dx = (xv - 0.5) * 2.0
+    dy = (yv - 0.5) * 2.0
+    rad = np.sqrt(dx * dx + dy * dy)
+
+    f1, edge = pbr._gen_worley(size, seed, cells=6)
+    _, edge_fine = pbr._gen_worley(size, seed + 1, cells=13)
+    n_crust = pbr.gen_fbm(size, seed + 2, octaves=4, base_freq=6)
+    n_heat = pbr.gen_fbm(size, seed + 3, octaves=3, base_freq=4)
+
+    # Center-biased heat intensity so magma glows hottest in the sunken fissure pit
+    radial_heat = np.clip(1.18 - rad * 0.85, 0.12, 1.0)
+    crack_main = 1.0 - pbr._smoothstep(0.015, 0.145, edge)
+    crack_sub = (1.0 - pbr._smoothstep(0.010, 0.085, edge_fine)) * 0.65
+    fissure = np.clip((crack_main + crack_sub) * (0.55 + 0.55 * n_heat) * radial_heat, 0.0, 1.0)
+    hot_core = np.clip((1.0 - pbr._smoothstep(0.004, 0.055, edge)) * radial_heat, 0.0, 1.0)
+
+    # Very dark cooled volcanic crust (stays near-black even when albedo drives emission!)
+    albedo = pbr._lerp_rgb((0.020, 0.022, 0.028), (0.060, 0.048, 0.052), f1 * 0.55 + n_crust * 0.45)
+    # Deep crimson magma rim -> blazing vermilion -> white-amber hot center seams
+    albedo = pbr._mix_rgb(albedo, (0.78, 0.06, 0.04), pbr._smoothstep(0.18, 0.58, fissure) * 0.90)
+    albedo = pbr._mix_rgb(albedo, (1.00, 0.28, 0.05), pbr._smoothstep(0.45, 0.82, fissure) * 0.96)
+    albedo = pbr._mix_rgb(albedo, (1.00, 0.64, 0.18), hot_core * 0.90)
+
+    bump = np.clip(0.68 - crack_main * 0.54 - crack_sub * 0.24 + (n_crust - 0.5) * 0.24, 0.0, 1.0).astype(
+        np.float32
+    )
+    return np.clip(albedo, 0.0, 1.0).astype(np.float32), bump
+
+
+def add_faceted_ejecta_rock(
+    bm: bmesh.types.BMesh,
+    center: tuple[float, float, float],
+    rx: float,
+    ry: float,
+    rz: float,
+    yaw: float,
+    seed: float,
+) -> None:
+    """Compact angular blasted ejecta chunk seated cleanly at z = 0 (36 tris/rock)."""
+    tmp = bmesh.new()
+    segs = 6
+    z_rings = [(0.0, 0.92), (rz * 0.48, 1.04), (rz, 0.46)]
+    rings: list[list[bmesh.types.BMVert]] = []
+    for r_idx, (z_val, rad_s) in enumerate(z_rings):
+        ring: list[bmesh.types.BMVert] = []
+        for s in range(segs):
+            ang = (2.0 * math.pi * s) / segs + r_idx * 0.22
+            jit = 0.80 + 0.34 * (0.5 + 0.5 * math.sin(seed * 3.1 + s * 2.3 + r_idx * 1.7))
+            lx = math.cos(ang) * rx * rad_s * jit
+            ly = math.sin(ang) * ry * rad_s * jit
+            lz = 0.0 if r_idx == 0 else z_val * (0.86 + 0.24 * math.cos(seed + s * 1.9))
+            ring.append(tmp.verts.new((lx, ly, max(0.0, lz))))
+        rings.append(ring)
+    for k in range(len(rings) - 1):
+        for s in range(segs):
+            sn = (s + 1) % segs
+            try:
+                tmp.faces.new((rings[k][s], rings[k][sn], rings[k + 1][sn], rings[k + 1][s]))
+            except ValueError:
+                pass
+    try:
+        tmp.faces.new(list(reversed(rings[0])))
+        tmp.faces.new(rings[-1])
+    except ValueError:
+        pass
+    xform = Matrix.Translation(Vector(center)) @ Euler((0.0, 0.0, yaw), "XYZ").to_matrix().to_4x4()
+    bmesh.ops.transform(tmp, matrix=xform, verts=tmp.verts)
+    bmesh.ops.recalc_face_normals(tmp, faces=tmp.faces)
+    merge_tmp(bm, tmp)
+
+
+def build_sludge_nest_crater(bpy: Any) -> None:
+    """Destroyed Sludge Nest blast crater (4.9m wide, bottom-center pivot): torn jagged glossy
+    obsidian-tar rim with severed smoking tendril stumps, ash-crusted blast debris rocks, and a
+    recessed cracked glowing-magma volcanic basin."""
+    # 5 materials (<= 5 budget), lean JPEG packing comfortably <= 220 KB
+    tar_alb, _, tar_bump = pbr.gen_flowing_sludge_tar_maps(
+        size=256,
+        seed=73,
+        vein_color=(0.90, 0.12, 0.08),
+        amber_accent=(1.0, 0.40, 0.10),
+        vein_density=0.52,
+        roughness_min=0.12,
+        roughness_max=0.22,
+    )
+    mat_tar = pbr.make_pbr_textured_material(
+        "CraterObsidianTar",
+        tar_alb,
+        bump_map=tar_bump,
+        bump_strength=0.44,
+        metallic=0.10,
+        roughness=0.18,
+        jpeg_quality=72,
+    )
+    ash_base, _, _ = pbr.gen_concrete_grime_maps(size=256, seed=74, mud_base=0.68)
+    ash_tint = np.array([0.44, 0.42, 0.43], dtype=np.float32)
+    ash_alb = np.clip(ash_base * ash_tint[None, None, :], 0.0, 1.0)
+    mat_ash = pbr.make_pbr_textured_material(
+        "CraterCharredAsh",
+        ash_alb,
+        metallic=0.06,
+        roughness=0.86,
+        jpeg_quality=72,
+    )
+    mat_obsidian = make_material(
+        bpy, "CraterFracturedObsidian", "#0D1117", roughness=0.13, metallic=0.14
+    )
+    magma_alb, magma_bump = gen_crater_magma_basin_maps(size=256, seed=75)
+    mat_magma = pbr.make_pbr_textured_material(
+        "CraterMagmaBasin",
+        magma_alb,
+        bump_map=magma_bump,
+        bump_strength=0.40,
+        metallic=0.06,
+        roughness=0.26,
+        jpeg_quality=74,
+    )
+    # Drive Emission Color from magma albedo so cooled obsidian stays dark while fissures blaze!
+    m_nt = mat_magma.node_tree
+    m_bsdf = m_nt.nodes.get("Principled BSDF")
+    m_tex = next(
+        (n for n in m_nt.nodes if n.type == "TEX_IMAGE" and n.image and "_albedo" in n.image.name),
+        None,
+    )
+    if m_bsdf is not None and m_tex is not None and "Emission Color" in m_bsdf.inputs:
+        m_nt.links.new(m_tex.outputs["Color"], m_bsdf.inputs["Emission Color"])
+        if "Emission Strength" in m_bsdf.inputs:
+            m_bsdf.inputs["Emission Strength"].default_value = 1.9
+    mat_ember = make_material(
+        bpy,
+        "CraterMoltenEmber",
+        "#FF4616",
+        roughness=0.18,
+        metallic=0.0,
+        emission_hex="#FF340E",
+        emission_strength=2.3,
+    )
+
+    # --- 1. Torn Jagged Glossy Obsidian-Tar Crater Rim Mound + Severed Tendril Stumps ---
+    bm_tar = bmesh.new()
+    segs = 22
+    # Asymmetric volcano-rim profile: outer skirt grounded strictly at z=0 -> torn jagged crest ->
+    # steep inward crater wall down into the sunken volcanic basin.
+    rim_profile = [
+        # (base_z, base_r, r_jag_amp, z_jag_amp)
+        (0.00, 2.34, 0.10, 0.00),
+        (0.16, 2.12, 0.11, 0.04),
+        (0.42, 1.84, 0.12, 0.08),
+        (0.68, 1.62, 0.14, 0.14),
+        (0.76, 1.46, 0.14, 0.18),  # jagged blown-out rim crest
+        (0.56, 1.26, 0.10, 0.10),
+        (0.28, 1.08, 0.08, 0.04),
+        (0.14, 0.92, 0.06, 0.00),
+    ]
+    tmp_rim = bmesh.new()
+    rim_rings: list[list[bmesh.types.BMVert]] = []
+    for k, (bz, br, r_amp, z_amp) in enumerate(rim_profile):
+        ring: list[bmesh.types.BMVert] = []
+        for s in range(segs):
+            ang = (2.0 * math.pi * s) / segs
+            # Multi-harmonic organic rupture modulation (zero smooth torus look!)
+            jag = (
+                0.55 * math.sin(ang * 3.0 + 0.4)
+                + 0.35 * math.cos(ang * 5.0 - 0.9)
+                + 0.25 * math.sin(ang * 7.0 + 1.3 + k * 0.18)
+            )
+            r = br * (1.0 + r_amp * jag)
+            z = bz + z_amp * jag
+            if k == 0:
+                z = 0.0
+            ring.append(tmp_rim.verts.new((math.cos(ang) * r, math.sin(ang) * r, max(0.0, z))))
+        rim_rings.append(ring)
+    for k in range(len(rim_rings) - 1):
+        for s in range(segs):
+            sn = (s + 1) % segs
+            try:
+                tmp_rim.faces.new(
+                    (rim_rings[k][s], rim_rings[k][sn], rim_rings[k + 1][sn], rim_rings[k + 1][s])
+                )
+            except ValueError:
+                pass
+    try:
+        tmp_rim.faces.new(list(reversed(rim_rings[0])))
+        tmp_rim.faces.new(rim_rings[-1])
+    except ValueError:
+        pass
+    bmesh.ops.recalc_face_normals(tmp_rim, faces=tmp_rim.faces)
+    merge_tmp(bm_tar, tmp_rim)
+
+    # 7 gnarled creeping obsidian root toes gripping outward into the mud
+    for i in range(7):
+        ang = (2.0 * math.pi * i) / 7.0 + 0.28
+        sway = 0.15 if i % 2 == 0 else -0.15
+        root_pts = [
+            (math.cos(ang) * 1.48, math.sin(ang) * 1.48, 0.56),
+            (math.cos(ang + sway * 0.5) * 1.92, math.sin(ang + sway * 0.5) * 1.92, 0.28),
+            (math.cos(ang - sway * 0.3) * 2.38, math.sin(ang - sway * 0.3) * 2.38, 0.03),
+        ]
+        add_swept_tube(
+            bm_tar,
+            root_pts,
+            [0.24, 0.17, 0.065],
+            segments=6,
+            ridge_amp=0.16,
+            ridge_freq=3,
+            phase=i * 0.9,
+        )
+
+    # 6 severed smoking tendril stumps blasted apart around the crater rim
+    stump_tips: list[tuple[float, float, float]] = []
+    for i in range(6):
+        ang = (2.0 * math.pi * i) / 6.0 + 0.22 + (0.14 if i % 2 else -0.10)
+        ca, sa = math.cos(ang), math.sin(ang)
+        twist = 1.0 if i % 2 == 0 else -1.0
+        stump_h = 1.18 + (i % 3) * 0.18
+        r0 = 1.50
+        r1 = 1.72 + (i % 2) * 0.14
+        r2 = 1.88 + (i % 3) * 0.10
+        a1 = ang + twist * 0.12
+        a2 = ang + twist * 0.22
+        pts = [
+            (ca * r0, sa * r0, 0.38),
+            (math.cos(a1) * r1, math.sin(a1) * r1, stump_h * 0.68),
+            (math.cos(a2) * r2, math.sin(a2) * r2, stump_h),
+        ]
+        rads = [0.30, 0.22, 0.135]
+        add_swept_tube(
+            bm_tar,
+            pts,
+            rads,
+            segments=7,
+            ridge_amp=0.18,
+            ridge_freq=4,
+            twist_rate=2.4 * twist,
+            phase=i * 1.1,
+        )
+        stump_tips.append(pts[-1])
+
+    new_mesh_object(
+        bpy, "CraterVolcanoRim", bm_tar, mat_tar, smooth_angle_deg=56.0, uv_mode="box", uv_scale=0.42
+    )
+
+    # --- 2. Jagged Glossy Obsidian Rim Shards & Torn Stump Splinters ---
+    bm_obs = bmesh.new()
+    for i in range(10):
+        ang = (2.0 * math.pi * i) / 10.0 + (0.09 if i % 2 else -0.07)
+        ca, sa = math.cos(ang), math.sin(ang)
+        r_b = 1.38 + (i % 3) * 0.16
+        z_b = 0.44 + (i % 2) * 0.14
+        h = 0.46 + (i % 3) * 0.16
+        add_crystal_shard(
+            bm_obs,
+            (ca * r_b, sa * r_b, z_b),
+            (ca * (r_b + 0.28), sa * (r_b + 0.28), z_b + h),
+            radius=0.11 + (i % 2) * 0.03,
+            sides=5,
+        )
+    # Torn charred obsidian crown splinters crowning the severed tendril stumps
+    for idx, (tx, ty, tz) in enumerate(stump_tips):
+        out = Vector((tx, ty, 0.0)).normalized()
+        side = Vector((-out.y, out.x, 0.0))
+        for k, s_off in enumerate((-0.07, 0.07)):
+            base = (tx + side.x * s_off, ty + side.y * s_off, tz - 0.08)
+            tip = (
+                tx + out.x * 0.10 + side.x * (s_off * 1.5),
+                ty + out.y * 0.10 + side.y * (s_off * 1.5),
+                tz + 0.16 + ((idx + k) % 2) * 0.08,
+            )
+            add_crystal_shard(bm_obs, base, tip, radius=0.055, sides=4)
+    new_mesh_object(bpy, "CraterObsidianShards", bm_obs, mat_obsidian, smooth_angle_deg=38.0)
+
+    # --- 3. Ash-Crusted Blast Ejecta Debris Rocks Breaking Up the Outer Skirt ---
+    bm_ash = bmesh.new()
+    ejecta_specs = [
+        (0.18, 2.18, 0.26, 0.22, 0.24),
+        (0.95, 2.26, 0.20, 0.18, 0.19),
+        (1.68, 2.14, 0.28, 0.21, 0.25),
+        (2.42, 2.24, 0.22, 0.19, 0.20),
+        (3.25, 2.20, 0.27, 0.23, 0.24),
+        (4.10, 2.16, 0.21, 0.17, 0.18),
+        (4.92, 2.22, 0.25, 0.22, 0.22),
+        (5.65, 2.15, 0.20, 0.18, 0.19),
+    ]
+    for idx, (ang, dist, rx, ry, rz) in enumerate(ejecta_specs):
+        add_faceted_ejecta_rock(
+            bm_ash,
+            (math.cos(ang) * dist, math.sin(ang) * dist, 0.0),
+            rx,
+            ry,
+            rz,
+            ang + 0.6,
+            seed=float(idx) + 1.3,
+        )
+    new_mesh_object(
+        bpy, "CraterDebrisRocks", bm_ash, mat_ash, smooth_angle_deg=36.0, uv_mode="box", uv_scale=1.1
+    )
+
+    # --- 4. Recessed Cracked Glowing-Magma Volcanic Basin Floor ---
+    bm_magma = bmesh.new()
+    b_segs = 18
+    rad_rings = [0.0, 0.42, 0.84, 1.24]
+    center_v = bm_magma.verts.new((0.0, 0.0, 0.22))
+    m_rings: list[list[bmesh.types.BMVert]] = []
+    for r_i, rad in enumerate(rad_rings[1:]):
+        ring = []
+        for s in range(b_segs):
+            ang = (2.0 * math.pi * s) / b_segs
+            wave = 0.04 * math.sin(ang * 4.0 + r_i * 1.1) + 0.025 * math.cos(ang * 7.0)
+            z = 0.21 + 0.05 * (r_i / 2.0) + wave
+            ring.append(bm_magma.verts.new((math.cos(ang) * rad, math.sin(ang) * rad, z)))
+        m_rings.append(ring)
+    for s in range(b_segs):
+        sn = (s + 1) % b_segs
+        try:
+            bm_magma.faces.new((center_v, m_rings[0][s], m_rings[0][sn]))
+        except ValueError:
+            pass
+    for k in range(len(m_rings) - 1):
+        for s in range(b_segs):
+            sn = (s + 1) % b_segs
+            try:
+                bm_magma.faces.new(
+                    (m_rings[k][s], m_rings[k][sn], m_rings[k + 1][sn], m_rings[k + 1][s])
+                )
+            except ValueError:
+                pass
+    bmesh.ops.recalc_face_normals(bm_magma, faces=bm_magma.faces)
+    uv_layer = bm_magma.loops.layers.uv.verify()
+    for f in bm_magma.faces:
+        for l in f.loops:
+            l[uv_layer].uv = (l.vert.co.x / 2.55 + 0.5, l.vert.co.y / 2.55 + 0.5)
+    new_mesh_object(bpy, "CraterMagmaBasin", bm_magma, mat_magma, smooth_angle_deg=52.0, uv_mode="none")
+
+    # --- 5. Glowing Molten Fissure Ridges & Smoldering Severed Stump Cores ---
+    bm_ember = bmesh.new()
+    for i in range(5):
+        ang = (2.0 * math.pi * i) / 5.0 + 0.35
+        sway = 0.24 if i % 2 == 0 else -0.22
+        f_pts = [
+            (math.cos(ang) * 0.10, math.sin(ang) * 0.10, 0.24),
+            (math.cos(ang + sway) * 0.56, math.sin(ang + sway) * 0.56, 0.25),
+            (math.cos(ang - sway * 0.4) * 1.04, math.sin(ang - sway * 0.4) * 1.04, 0.28),
+        ]
+        add_swept_tube(bm_ember, f_pts, [0.068, 0.052, 0.028], segments=5)
+    # Smoldering glowing molten heart inside the snapped top of each severed tendril stump
+    for tx, ty, tz in stump_tips:
+        add_lathe_z(
+            bm_ember,
+            [(tz - 0.06, 0.082), (tz - 0.01, 0.092), (tz + 0.035, 0.056)],
+            segments=7,
+            loc=(tx, ty, 0.0),
+            cap_bottom=False,
+            cap_top=True,
+        )
+    new_mesh_object(bpy, "CraterEmberFissures", bm_ember, mat_ember, smooth_angle_deg=60.0)
+
+
+# ==============================================================================
+# 8. MOSSY BOULDER (1 MESH, 1 MAT for ThinInstance, targetMaxExtent: 1.55, <= 1,100 tris)
+# ==============================================================================
+
+
+def gen_mossy_basalt_maps(
+    size: int = 256,
+    seed: int = 181,
+) -> tuple[Any, Any, Any]:
+    """Two-zone single-material Pacific Northwest mossy wet basalt texture atlas:
+      - Lower half (v in [0.00, 0.50]): mud-stained base -> wet dark fractured slate basalt -> mossy shoulder.
+      - Upper half (v in [0.50, 1.00]): planar top-cap wet basalt crowned with lush damp olive-green moss.
+    """
+    yv, xv = np.mgrid[0:size, 0:size].astype(np.float32) / float(size)
+    n_rock = pbr.gen_fbm(size, seed, octaves=4, base_freq=5)
+    n_grit = pbr.gen_fbm(size, seed + 1, octaves=3, base_freq=18)
+    n_strata = pbr._gen_aniso_fbm(size, seed + 2, freq_y=16, freq_x=4, octaves=3)
+    n_moss = pbr.gen_fbm(size, seed + 3, octaves=4, base_freq=6)
+    f1, edge = pbr._gen_worley(size, seed + 4, cells=7)
+
+    # Dark wet Pacific Northwest slate-basalt base with fractured crevices
+    rock_val = np.clip(n_rock * 0.50 + n_strata * 0.25 + n_grit * 0.25, 0.0, 1.0)
+    basalt = pbr._lerp_rgb((0.10, 0.12, 0.14), (0.27, 0.30, 0.33), rock_val)
+    cracks = (1.0 - pbr._smoothstep(0.015, 0.085, edge)) * 0.72
+    basalt = pbr._mix_rgb(basalt, (0.045, 0.055, 0.065), cracks)
+    # Subtle pale silver-sage rock lichen flecks
+    lichen = pbr._smoothstep(0.76, 0.90, n_grit * 0.55 + (1.0 - f1) * 0.45) * 0.36
+    basalt = pbr._mix_rgb(basalt, (0.36, 0.41, 0.36), lichen)
+
+    moss_col = pbr._lerp_rgb((0.11, 0.19, 0.08), (0.28, 0.39, 0.16), n_moss * 0.65 + n_grit * 0.35)
+    mud_col = pbr._lerp_rgb((0.12, 0.09, 0.065), (0.23, 0.17, 0.11), n_rock)
+
+    # Zone mask: v < 0.50 = vertical side/base band, v >= 0.50 = planar mossy top-cap region
+    top_zone = pbr._smoothstep(0.49, 0.52, yv)
+
+    # Side band (v in [0.00, 0.50]): mud at very bottom (v < 0.18), moss creeping down shoulder (v > 0.36)
+    v_side = np.clip(yv / 0.50, 0.0, 1.0)
+    side_mud = pbr._smoothstep(0.42, 0.76, (1.0 - v_side * 2.15) * 0.78 + n_rock * 0.48) * (1.0 - top_zone)
+    side_moss = (
+        pbr._smoothstep(0.48, 0.78, (v_side - 0.48) * 1.45 + n_moss * 0.58)
+        * (1.0 - top_zone)
+        * (1.0 - cracks * 0.5)
+    )
+
+    # Top cap zone (v in [0.50, 1.00]): heavy organic olive-green moss cushion with exposed wet rock patches
+    top_moss = pbr._smoothstep(0.32, 0.66, n_moss * 0.76 + (1.0 - cracks) * 0.24) * top_zone
+
+    moss_total = np.clip(side_moss * 0.85 + top_moss * 0.92, 0.0, 1.0)
+    albedo = pbr._mix_rgb(basalt, mud_col, side_mud * 0.88)
+    albedo = pbr._mix_rgb(albedo, moss_col, moss_total)
+
+    rough = (
+        0.66
+        + (n_grit - 0.5) * 0.14
+        - side_mud * 0.18
+        + moss_total * 0.22
+        - cracks * 0.10
+    )
+    rough = np.clip(rough, 0.42, 0.94).astype(np.float32)
+
+    bump = np.clip(
+        0.54
+        + (n_strata - 0.5) * 0.28
+        + (n_grit - 0.5) * 0.24
+        - cracks * 0.44
+        + moss_total * 0.16,
+        0.0,
+        1.0,
+    ).astype(np.float32)
+    return np.clip(albedo, 0.0, 1.0).astype(np.float32), rough, bump
+
+
+def build_mossy_boulder(bpy: Any) -> None:
+    """Single-mesh, single-material sculpted PNW wet basalt boulder (1.55m extent, center pivot)
+    for 1-draw-call ThinInstance batching: fractured basalt strata, craggy beveled facets, mossy
+    olive-green top cap, and mud-stained base."""
+    # STRICTLY 1 material (maxMaterials: 1)
+    alb, rough, bump = gen_mossy_basalt_maps(size=256, seed=181)
+    mat_boulder = pbr.make_pbr_textured_material(
+        "PNWMossyBasalt",
+        alb,
+        roughness_map=rough,
+        bump_map=bump,
+        bump_strength=0.46,
+        metallic=0.04,
+        jpeg_quality=78,
+    )
+
+    # Subdivided cube (cuts=7 => 6 * 64 * 2 = 768 tris, cleanly below 1,100 maxTriangles!)
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1.0)
+    bmesh.ops.subdivide_edges(bm, edges=list(bm.edges), cuts=7, use_grid_fill=True)
+
+    # Fracture cleavage planes (unit_normal, clip_dist) giving crisp natural PNW basalt rock faces
+    cleave_planes = [
+        (Vector((0.68, 0.52, 0.52)).normalized(), 0.56),
+        (Vector((-0.74, 0.36, 0.56)).normalized(), 0.58),
+        (Vector((0.18, -0.82, 0.54)).normalized(), 0.54),
+        (Vector((-0.42, -0.68, -0.26)).normalized(), 0.60),
+        (Vector((0.76, -0.44, -0.18)).normalized(), 0.59),
+    ]
+
+    for v in bm.verts:
+        d = v.co.normalized()
+        # Multi-frequency organic crag displacement + layered horizontal basalt strata
+        crag = (
+            0.13 * math.sin(d.x * 3.1 + d.y * 2.4 + 0.6)
+            + 0.09 * math.cos(d.y * 4.3 - d.z * 3.7 - 0.8)
+            + 0.06 * math.sin(d.z * 5.8 + d.x * 4.9 + 1.4)
+            + 0.04 * math.cos((d.x - d.y) * 7.2 + d.z * 6.4)
+        )
+        strata = 0.035 * math.sin(d.z * 11.0 + d.x * 2.2)
+        r = 0.72 * (1.0 + crag + strata)
+
+        # Asymmetric grounded boulder proportions
+        p = Vector((d.x * r * 1.10, d.y * r * 0.94, d.z * r * 0.82))
+
+        # Apply smooth-beveled rock cleavage planes so boulder has natural flat fracture facets
+        for pn, pd in cleave_planes:
+            proj = p.dot(pn)
+            if proj > pd:
+                excess = proj - pd
+                # Soft-flatten excess by 72% so fracture ledges stay natural & crisp
+                p -= pn * (excess * 0.72)
+
+        # Gently flatten bottom seat so boulder anchors convincingly into valley mud
+        if p.z < -0.42:
+            p.z = -0.42 + (p.z + 0.42) * 0.26
+        v.co = p
+
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.normal_update()
+
+    # Compute extents for clean two-zone UV projection (mossy top-cap + mud-base/basalt sides)
+    xs = [v.co.x for v in bm.verts]
+    ys = [v.co.y for v in bm.verts]
+    zs = [v.co.z for v in bm.verts]
+    x_min, x_max = min(xs), max(xs)
+    y_min, y_max = min(ys), max(ys)
+    z_min, z_max = min(zs), max(zs)
+    x_span = max(1e-5, x_max - x_min)
+    y_span = max(1e-5, y_max - y_min)
+    z_span = max(1e-5, z_max - z_min)
+
+    uv_layer = bm.loops.layers.uv.verify()
+    for face in bm.faces:
+        n = face.normal
+        if n.z >= 0.52:
+            # Top-facing moss cap -> upper texture zone v in [0.54, 0.96] (zero radial distortion!)
+            for loop in face.loops:
+                co = loop.vert.co
+                u = 0.04 + ((co.x - x_min) / x_span) * 0.92
+                v = 0.54 + ((co.y - y_min) / y_span) * 0.42
+                loop[uv_layer].uv = (u, v)
+        elif n.z <= -0.52:
+            # Bottom-facing underside -> lower mud-base strip v in [0.02, 0.14]
+            for loop in face.loops:
+                co = loop.vert.co
+                u = 0.04 + ((co.x - x_min) / x_span) * 0.92
+                v = 0.02 + ((co.y - y_min) / y_span) * 0.12
+                loop[uv_layer].uv = (u, v)
+        else:
+            # Craggy side walls -> triplanar horizontal U + height-mapped V in [0.02, 0.47]
+            use_y = abs(n.x) >= abs(n.y)
+            for loop in face.loops:
+                co = loop.vert.co
+                u = ((co.y - y_min) / y_span if use_y else (co.x - x_min) / x_span) * 1.15
+                z_norm = max(0.0, min(1.0, (co.z - z_min) / z_span))
+                v = 0.02 + z_norm * 0.45
+                loop[uv_layer].uv = (u, v)
+
+    # STRICTLY 1 mesh object!
+    new_mesh_object(
+        bpy, "MossyBoulder", bm, mat_boulder, smooth_angle_deg=38.0, uv_mode="none"
+    )
+
+
+# ==============================================================================
+# 9. FALLEN LOG (1 MESH, 1 MAT for ThinInstance, Blender-Z, targetMaxExtent: 4.2, <= 1,300 tris)
+# ==============================================================================
+
+
+def gen_fallen_log_bark_maps(
+    size: int = 256,
+    seed: int = 191,
+) -> tuple[Any, Any, Any]:
+    """Two-region single-material PNW fallen cedar/spruce log texture atlas:
+      - u in [0.00, 0.78]: deeply furrowed wet bark with lush olive-green top moss streaks.
+      - u in [0.78, 1.00]: exposed splintered weathered pale heartwood & dark rotted hollow wood.
+    """
+    yv, xv = np.mgrid[0:size, 0:size].astype(np.float32) / float(size)
+    bark_alb, bark_rough, bark_bump = pbr.gen_bark_maps(size=size, seed=seed, moss=0.45)
+
+    # Enhance lush PNW olive-green moss streaks along upper-flank bark band (u in [0.20, 0.56])
+    n_moss = pbr.gen_fbm(size, seed + 5, octaves=4, base_freq=6)
+    n_streak = pbr._gen_aniso_fbm(size, seed + 6, freq_y=4, freq_x=14, octaves=3)
+    top_flank = np.exp(-(((xv - 0.38) / 0.17) ** 2)).astype(np.float32)
+    extra_moss = pbr._smoothstep(0.38, 0.74, n_moss * 0.62 + n_streak * 0.38) * top_flank
+    moss_col = pbr._lerp_rgb((0.12, 0.22, 0.08), (0.30, 0.42, 0.16), n_moss)
+    bark_alb = pbr._mix_rgb(bark_alb, moss_col, extra_moss * 0.82)
+    bark_rough = np.clip(bark_rough + extra_moss * 0.08, 0.56, 0.95).astype(np.float32)
+
+    # Splintered exposed heartwood & rotted hollow core region (u in [0.78, 1.00])
+    n_grain = pbr._gen_aniso_fbm(size, seed + 8, freq_y=4, freq_x=28, octaves=3)
+    n_rot = pbr.gen_fbm(size, seed + 9, octaves=4, base_freq=7)
+    u_wood = np.clip((xv - 0.78) / 0.22, 0.0, 1.0)
+    # Outer splinter edge (u_wood < 0.55) = pale weathered ochre wood; inner cavity (u_wood > 0.65) = dark rot
+    heartwood = pbr._lerp_rgb((0.28, 0.21, 0.13), (0.50, 0.39, 0.25), n_grain * 0.65 + n_rot * 0.35)
+    hollow_rot = pbr._lerp_rgb((0.06, 0.045, 0.035), (0.14, 0.10, 0.07), n_rot)
+    rot_blend = pbr._smoothstep(0.45, 0.80, u_wood)
+    wood_alb = pbr._mix_rgb(heartwood, hollow_rot, rot_blend)
+    wood_rough = np.clip(0.82 + rot_blend * 0.10 + (n_grain - 0.5) * 0.08, 0.68, 0.96).astype(
+        np.float32
+    )
+    wood_bump = np.clip(0.45 + (n_grain - 0.5) * 0.46 - rot_blend * 0.18, 0.0, 1.0).astype(
+        np.float32
+    )
+
+    wood_zone = pbr._smoothstep(0.765, 0.790, xv)
+    albedo = pbr._mix_rgb(bark_alb, wood_alb, wood_zone)
+    rough = (bark_rough * (1.0 - wood_zone) + wood_rough * wood_zone).astype(np.float32)
+    bump = (bark_bump * (1.0 - wood_zone) + wood_bump * wood_zone).astype(np.float32)
+    return np.clip(albedo, 0.0, 1.0).astype(np.float32), rough, bump
+
+
+def build_fallen_log(bpy: Any) -> None:
+    """Single-mesh, single-material gnarled weathered PNW fallen cedar/spruce log oriented along
+    Blender Z (z in [-2.1, +2.1], 4.2m long, center pivot) for 1-draw ThinInstance batching."""
+    # STRICTLY 1 material (maxMaterials: 1)
+    alb, rough, bump = gen_fallen_log_bark_maps(size=256, seed=191)
+    mat_log = pbr.make_pbr_textured_material(
+        "PNWFallenLogBark",
+        alb,
+        roughness_map=rough,
+        bump_map=bump,
+        bump_strength=0.50,
+        metallic=0.02,
+        jpeg_quality=78,
+    )
+
+    bm = bmesh.new()
+    bm.loops.layers.uv.verify()
+
+    # --- 1. Main Gnarled Bowed Trunk with Furrowed Bark & Jagged Splintered Hollow Ends ---
+    tmp = bmesh.new()
+    uv_layer = tmp.loops.layers.uv.verify()
+    segs = 14
+    n_rings = 14
+    z_start, z_end = -2.02, 2.02  # splinters extend to exact [-2.10, +2.10] => 4.20m extent!
+
+    def trunk_center_and_rad(t: float) -> tuple[float, float, float, float]:
+        z = z_start + t * (z_end - z_start)
+        cx = 0.068 * math.sin(t * math.pi * 1.45 - 0.35)
+        cy = 0.048 * math.sin(t * math.pi * 2.10 + 0.55) - 0.02 * math.cos(t * math.pi)
+        # Butt flare at t=0 tapering naturally toward crown at t=1
+        base_r = 0.285 - 0.088 * t + 0.032 * ((1.0 - t) ** 3.0)
+        return cx, cy, z, base_r
+
+    outer_rings: list[list[bmesh.types.BMVert]] = []
+    ring_ts: list[float] = []
+    for k in range(n_rings):
+        t = k / (n_rings - 1)
+        ring_ts.append(t)
+        cx, cy, z, base_r = trunk_center_and_rad(t)
+        ring: list[bmesh.types.BMVert] = []
+        for s in range(segs):
+            ang = (2.0 * math.pi * s) / segs
+            # Organic furrowed bark ridges + subtle root buttress flutes near t=0
+            furrow = 0.075 * math.sin(ang * 5.0 + t * 2.4) + 0.042 * math.cos(ang * 3.0 - t * 3.1)
+            butt_flute = 0.14 * ((1.0 - t) ** 2.4) * (0.5 + 0.5 * math.sin(ang * 4.0 + 0.5))
+            r = base_r * (1.0 + furrow + butt_flute)
+            z_off = 0.0
+            if k == 0:
+                # Jagged snapped splinters at butt end (extend to -2.10)
+                splinter = 0.08 * math.sin(s * 2.7 + 0.4) + 0.05 * math.cos(s * 5.1)
+                z_off = -0.055 + splinter
+            elif k == n_rings - 1:
+                # Jagged snapped splinters at top end (extend to +2.10)
+                splinter = 0.08 * math.cos(s * 2.9 - 0.6) + 0.05 * math.sin(s * 4.7)
+                z_off = 0.055 + splinter
+            ring.append(tmp.verts.new((cx + math.cos(ang) * r, cy + math.sin(ang) * r, z + z_off)))
+        outer_rings.append(ring)
+
+    # Outer bark quads -> UV region u in [0.02, 0.74] (mossy upper flank aligned around +Y!)
+    for k in range(n_rings - 1):
+        ra = outer_rings[k]
+        rb = outer_rings[k + 1]
+        va = ring_ts[k] * 2.4
+        vb = ring_ts[k + 1] * 2.4
+        for s in range(segs):
+            sn = (s + 1) % segs
+            ua = 0.02 + (s / segs) * 0.72
+            ub = 0.02 + ((s + 1) / segs) * 0.72
+            try:
+                f = tmp.faces.new((ra[s], ra[sn], rb[sn], rb[s]))
+                for loop, uv in zip(f.loops, ((ua, va), (ub, va), (ub, vb), (ua, vb))):
+                    loop[uv_layer].uv = uv
+            except ValueError:
+                pass
+
+    # Build jagged thick wood rim + recessed hollow rotted wood interior at BOTH snapped ends!
+    def build_hollow_splinter_end(
+        end_ring: list[bmesh.types.BMVert],
+        end_cx: float,
+        end_cy: float,
+        end_z: float,
+        inward_dir: float,
+    ) -> None:
+        lip_ring: list[bmesh.types.BMVert] = []
+        inner_ring: list[bmesh.types.BMVert] = []
+        for s, ov in enumerate(end_ring):
+            dx = ov.co.x - end_cx
+            dy = ov.co.y - end_cy
+            lip_ring.append(
+                tmp.verts.new((end_cx + dx * 0.76, end_cy + dy * 0.76, ov.co.z + inward_dir * 0.025))
+            )
+            inner_ring.append(
+                tmp.verts.new((end_cx + dx * 0.64, end_cy + dy * 0.64, end_z + inward_dir * 0.30))
+            )
+        center_in = tmp.verts.new((end_cx, end_cy, end_z + inward_dir * 0.34))
+
+        for s in range(segs):
+            sn = (s + 1) % segs
+            va = (s / segs) * 1.4
+            vb = ((s + 1) / segs) * 1.4
+            # Splintered pale wood rim ring (u in [0.80, 0.89])
+            if inward_dir < 0.0:
+                verts_rim = (end_ring[s], end_ring[sn], lip_ring[sn], lip_ring[s])
+                verts_in = (lip_ring[s], lip_ring[sn], inner_ring[sn], inner_ring[s])
+                verts_cap = (inner_ring[s], inner_ring[sn], center_in)
+            else:
+                verts_rim = (end_ring[sn], end_ring[s], lip_ring[s], lip_ring[sn])
+                verts_in = (lip_ring[sn], lip_ring[s], inner_ring[s], inner_ring[sn])
+                verts_cap = (inner_ring[sn], inner_ring[s], center_in)
+            try:
+                f_rim = tmp.faces.new(verts_rim)
+                for loop, uv in zip(f_rim.loops, ((0.80, va), (0.80, vb), (0.89, vb), (0.89, va))):
+                    loop[uv_layer].uv = uv
+                f_in = tmp.faces.new(verts_in)
+                for loop, uv in zip(f_in.loops, ((0.89, va), (0.89, vb), (0.98, vb), (0.98, va))):
+                    loop[uv_layer].uv = uv
+                f_cap = tmp.faces.new(verts_cap)
+                for loop, uv in zip(f_cap.loops, ((0.96, va), (0.96, vb), (0.99, (va + vb) * 0.5))):
+                    loop[uv_layer].uv = uv
+            except ValueError:
+                pass
+
+    cx0, cy0, z0, _ = trunk_center_and_rad(0.0)
+    cx1, cy1, z1, _ = trunk_center_and_rad(1.0)
+    build_hollow_splinter_end(outer_rings[0], cx0, cy0, z0, inward_dir=+1.0)
+    build_hollow_splinter_end(outer_rings[-1], cx1, cy1, z1, inward_dir=-1.0)
+
+    bmesh.ops.recalc_face_normals(tmp, faces=tmp.faces)
+    merge_tmp_with_uvs(bm, tmp)
+
+    # --- 2. Four Stubbed Broken Branch Knots with Jagged Snapped Heartwood Tips ---
+    branch_specs = [
+        # (t_along_trunk, radial_ang, length, r_base, r_tip, z_tilt)
+        (0.22, 0.72, 0.38, 0.115, 0.056, 0.18),
+        (0.44, 2.55, 0.44, 0.105, 0.048, 0.24),
+        (0.66, -0.88, 0.34, 0.095, 0.046, 0.16),
+        (0.81, 1.48, 0.28, 0.082, 0.042, 0.20),
+    ]
+    for b_idx, (bt, b_ang, b_len, r0, r1, z_tilt) in enumerate(branch_specs):
+        cx, cy, cz, base_r = trunk_center_and_rad(bt)
+        dir_v = Vector((math.cos(b_ang), math.sin(b_ang), z_tilt)).normalized()
+        p_start = Vector((cx, cy, cz)) + dir_v * (base_r * 0.45)
+        quat = Vector((0.0, 0.0, 1.0)).rotation_difference(dir_v)
+
+        btmp = bmesh.new()
+        buv = btmp.loops.layers.uv.verify()
+        b_segs = 7
+        b_rings: list[list[bmesh.types.BMVert]] = []
+        b_profile = [(0.0, r0 * 1.15), (b_len * 0.45, (r0 + r1) * 0.52), (b_len, r1)]
+        for k, (bz, br) in enumerate(b_profile):
+            ring = []
+            for s in range(b_segs):
+                ang = (2.0 * math.pi * s) / b_segs
+                jit = 1.0 + 0.12 * math.sin(s * 2.5 + b_idx * 1.7 + k)
+                z_snap = (0.042 * math.sin(s * 3.1 + b_idx)) if k == len(b_profile) - 1 else 0.0
+                ring.append(btmp.verts.new((math.cos(ang) * br * jit, math.sin(ang) * br * jit, bz + z_snap)))
+            b_rings.append(ring)
+
+        for k in range(len(b_rings) - 1):
+            for s in range(b_segs):
+                sn = (s + 1) % b_segs
+                ua = 0.04 + (s / b_segs) * 0.66
+                ub = 0.04 + ((s + 1) / b_segs) * 0.66
+                va = k * 0.35
+                vb = (k + 1) * 0.35
+                try:
+                    f = btmp.faces.new((b_rings[k][s], b_rings[k][sn], b_rings[k + 1][sn], b_rings[k + 1][s]))
+                    for loop, uv in zip(f.loops, ((ua, va), (ub, va), (ub, vb), (ua, vb))):
+                        loop[buv].uv = uv
+                except ValueError:
+                    pass
+        # Snapped pale heartwood tip cap (u in [0.80, 0.90])
+        try:
+            f_bot = btmp.faces.new(list(reversed(b_rings[0])))
+            for loop in f_bot.loops:
+                loop[buv].uv = (0.10, 0.10)
+            f_tip = btmp.faces.new(b_rings[-1])
+            for idx_l, loop in enumerate(f_tip.loops):
+                ang = (2.0 * math.pi * idx_l) / b_segs
+                loop[buv].uv = (0.85 + 0.04 * math.cos(ang), 0.50 + 0.25 * math.sin(ang))
+        except ValueError:
+            pass
+
+        xform = Matrix.Translation(p_start) @ quat.to_matrix().to_4x4()
+        bmesh.ops.transform(btmp, matrix=xform, verts=btmp.verts)
+        bmesh.ops.recalc_face_normals(btmp, faces=btmp.faces)
+        merge_tmp_with_uvs(bm, btmp)
+
+    # STRICTLY 1 mesh object!
+    new_mesh_object(bpy, "FallenLog", bm, mat_log, smooth_angle_deg=44.0, uv_mode="none")
+
+
 def build_model(bpy: Any, params: dict[str, Any] | None = None) -> None:
     variant = (params or {}).get("variant", "sludge-nest")
     if variant == "sludge-nest":
@@ -1868,5 +2734,11 @@ def build_model(bpy: Any, params: dict[str, Any] | None = None) -> None:
         build_supply_crate(bpy)
     elif variant == "tendril-arch":
         build_tendril_arch(bpy)
+    elif variant == "sludge-nest-crater":
+        build_sludge_nest_crater(bpy)
+    elif variant == "mossy-boulder":
+        build_mossy_boulder(bpy)
+    elif variant == "fallen-log":
+        build_fallen_log(bpy)
     else:
         raise ValueError(f"Unknown world_props variant: {variant!r}")

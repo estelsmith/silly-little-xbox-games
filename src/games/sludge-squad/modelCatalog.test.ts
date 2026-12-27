@@ -59,6 +59,9 @@ function createMockAssetLoader(
 
     const isZombieModel = srcStr.includes("zombie-");
     const isMaverickModel = srcStr.includes("maverick-truck");
+    const isMaverickHmgModel = srcStr.includes("maverick-hmg-turret");
+    const isFortAutoTurretModel = srcStr.includes("fort-auto-turret");
+    const isChopperModel = srcStr.includes("extraction-chopper");
     const isAssaultRifleModel = srcStr.includes("assault-rifle");
     const isShotgunModel = srcStr.includes("holo-shotgun");
     const isFlamethrowerModel = srcStr.includes("flamethrower");
@@ -103,6 +106,23 @@ function createMockAssetLoader(
           addNode("WheelFR", frPivot);
           addNode("WheelRL");
           addNode("WheelRR");
+        }
+        if (isMaverickHmgModel) {
+          const yawNode = addNode("TurretYaw");
+          const pitchNode = addNode("TurretPitch", yawNode);
+          pitchNode.position.set(0, 0.18, 0);
+          const barrelL = addNode("BarrelL", pitchNode);
+          barrelL.position.set(0.085, 0.04, 0.78);
+          const barrelR = addNode("BarrelR", pitchNode);
+          barrelR.position.set(-0.085, 0.04, 0.78);
+        }
+        if (isFortAutoTurretModel) {
+          const headNode = addNode("TurretHead");
+          headNode.position.set(0, 1.38, 0);
+        }
+        if (isChopperModel) {
+          addNode("MainRotor");
+          addNode("TailRotor");
         }
         if (isAssaultRifleModel) {
           addNode("ARMagazine");
@@ -167,6 +187,17 @@ const EXPECTED_LIGHT_BUDGETS: Readonly<Record<CatalogModelId, number>> = {
   "barracks-terminal": 4,
   "range-target": 2,
   "frag-grenade": 4,
+  "maverick-hmg-turret": 4,
+  "extraction-chopper": 4,
+  "class-locker": 4,
+  "helipad-flare": 2,
+  "fort-shock-coil": 2,
+  "fort-auto-turret": 2,
+  "fort-barbed-wire": 2,
+  "jersey-barrier": 2,
+  "sludge-nest-crater": 2,
+  "mossy-boulder": 2,
+  "fallen-log": 2,
 };
 
 describe("ToxicModelCatalog", () => {
@@ -175,8 +206,8 @@ describe("ToxicModelCatalog", () => {
     const scene = new Scene(engine);
     const catalog = new ToxicModelCatalog(scene);
 
-    expect(TOXIC_MODEL_IDS).toHaveLength(23);
-    expect(catalog.getTotalModelCount()).toBe(23);
+    expect(TOXIC_MODEL_IDS).toHaveLength(34);
+    expect(catalog.getTotalModelCount()).toBe(34);
     expect(catalog.areModelsReady()).toBe(true);
     expect(catalog.getLoadedModelCount()).toBe(0);
 
@@ -194,6 +225,17 @@ describe("ToxicModelCatalog", () => {
       "barracks-terminal",
       "range-target",
       "frag-grenade",
+      "helipad-flare",
+      "fort-shock-coil",
+      "fort-auto-turret",
+      "fort-barbed-wire",
+      "maverick-hmg-turret",
+      "class-locker",
+      "jersey-barrier",
+      "extraction-chopper",
+      "sludge-nest-crater",
+      "mossy-boulder",
+      "fallen-log",
     ] as const) {
       expect(TOXIC_MODEL_IDS).toContain(id);
     }
@@ -214,7 +256,7 @@ describe("ToxicModelCatalog", () => {
     engine.dispose();
   });
 
-  it("loads all 23 models with a mock loader, converts horde/prop PBR to frozen 2-light StandardMaterial, keeps hero PBR at 4 lights, and instantiates cleanly", async () => {
+  it("loads all 34 models with a mock loader, converts horde/prop PBR to frozen 2-light StandardMaterial, keeps hero PBR at 4 lights, and instantiates cleanly", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
@@ -227,9 +269,24 @@ describe("ToxicModelCatalog", () => {
       expect(catalog.areModelsReady()).toBe(true);
     });
 
-    expect(catalog.getLoadedModelCount()).toBe(23);
+    expect(catalog.getLoadedModelCount()).toBe(34);
     expect(onAllLoaded).toHaveBeenCalledOnce();
     expect(HORDE_AND_PROP_IDS.has("frag-grenade")).toBe(false);
+    expect(HORDE_AND_PROP_IDS.has("maverick-hmg-turret")).toBe(false);
+    expect(HORDE_AND_PROP_IDS.has("extraction-chopper")).toBe(false);
+    expect(HORDE_AND_PROP_IDS.has("class-locker")).toBe(false);
+    for (const id of [
+      "helipad-flare",
+      "fort-shock-coil",
+      "fort-auto-turret",
+      "fort-barbed-wire",
+      "jersey-barrier",
+      "sludge-nest-crater",
+      "mossy-boulder",
+      "fallen-log",
+    ] as const) {
+      expect(HORDE_AND_PROP_IDS.has(id)).toBe(true);
+    }
 
     for (const id of TOXIC_MODEL_IDS) {
       expect(catalog.isLoaded(id)).toBe(true);
@@ -373,7 +430,14 @@ describe("ToxicModelCatalog", () => {
     viewmodels.rebuildFromModels();
 
     // Verify M5 static material freezing (viewmodels) & additive flash/flame material settings
-    expect(scene.getMaterialByName("vm-fb-glove")?.isFrozen).toBe(true);
+    expect(scene.getMaterialByName("vm-fb-glove")).toBeNull();
+    expect(scene.getMeshByName("vm-bat-glove")).toBeNull();
+    const batHandsRoot = scene.getTransformNodeByName("vm-bat-hands_root");
+    expect(batHandsRoot).not.toBeNull();
+    for (const mesh of batHandsRoot?.getChildMeshes(false) ?? []) {
+      expect(mesh.renderingGroupId).toBe(1);
+      expect(mesh.isPickable).toBe(false);
+    }
     expect(scene.getMaterialByName("vm-fb-sleeve")).toBeNull();
     for (const flashMatName of [
       "vm-muzzle-mat",
@@ -449,7 +513,11 @@ describe("ToxicModelCatalog", () => {
       expect(scene.getTransformNodeByName(`nest-alive-${firstNest.id}`)?.isWorldMatrixFrozen).toBe(
         true,
       );
-      expect(scene.getMeshByName(`nest-crater-${firstNest.id}`)?.isWorldMatrixFrozen).toBe(true);
+      const nestCraterRoot = scene.getTransformNodeByName(`nest-crater-root-${firstNest.id}`);
+      expect(nestCraterRoot?.isWorldMatrixFrozen).toBe(true);
+      expect(
+        scene.getTransformNodeByName(`glb-nest-crater-${firstNest.id}_root`)?.isWorldMatrixFrozen,
+      ).toBe(true);
       expect(scene.getTransformNodeByName(`glb-${firstNest.id}_root`)?.isWorldMatrixFrozen).toBe(
         true,
       );
@@ -811,7 +879,7 @@ describe("ToxicModelCatalog", () => {
     }
 
     // 2. Load .glb models and swap Maverick: fallbacks disposed, .glb front pivots negate steerAngle & wheels keep +spin
-    await catalog.loadProgressive({ batchSize: 23 });
+    await catalog.loadProgressive({ batchSize: 34 });
     entities.rebuildHeroModels();
 
     expect(scene.getTransformNodeByName("fb-mav-wheel-fl-pivot")).toBeNull();
@@ -1084,15 +1152,15 @@ describe("ToxicModelCatalog", () => {
 
     expect(completed).toBe(true);
     expect(catalog.areModelsReady()).toBe(true);
-    expect(catalog.getLoadedModelCount()).toBe(23);
+    expect(catalog.getLoadedModelCount()).toBe(34);
     expect(onAllLoaded).toHaveBeenCalledOnce();
     expect(HORDE_AND_PROP_IDS.has("frag-grenade")).toBe(false);
-    expect(progressLog).toHaveLength(23);
+    expect(progressLog).toHaveLength(34);
     expect(progressLog[0]?.loaded).toBe(1);
-    expect(progressLog[22]?.loaded).toBe(23);
-    expect(progressLog.every((p) => p.total === 23)).toBe(true);
-    // 23 models in batches of 3 -> 8 batches -> 7 inter-batch yields
-    expect(yieldFrame).toHaveBeenCalledTimes(7);
+    expect(progressLog[33]?.loaded).toBe(34);
+    expect(progressLog.every((p) => p.total === 34)).toBe(true);
+    // 34 models in batches of 3 -> 12 batches -> 11 inter-batch yields
+    expect(yieldFrame).toHaveBeenCalledTimes(11);
 
     catalog.dispose();
 
@@ -1412,7 +1480,7 @@ describe("ToxicModelCatalog", () => {
     });
     const entities = new ToxicEntitiesRenderer(scene, catalog);
 
-    await catalog.loadProgressive({ batchSize: 23 });
+    await catalog.loadProgressive({ batchSize: 34 });
     entities.rebuildFromModels();
 
     // Activate shader warmup: 1 representative slot of each zombie archetype, boss, drone, tracer, explosion, mist, puddle
@@ -1489,7 +1557,7 @@ describe("ToxicModelCatalog", () => {
       shadowCasterRegistrar: mockRegistrar,
     });
 
-    await catalog.loadProgressive({ batchSize: 23 });
+    await catalog.loadProgressive({ batchSize: 34 });
     entities.rebuildFromModels();
 
     // Zero zombies, drone, or range targets registered as shadow casters (only Maverick, Boss, Fortifications)
@@ -1550,7 +1618,7 @@ describe("ToxicModelCatalog", () => {
       },
     });
 
-    await catalog.loadProgressive({ batchSize: 23 });
+    await catalog.loadProgressive({ batchSize: 34 });
     entities.rebuildFromModels();
 
     // 1. Maverick roof HMG flash is a multi-plane TransformNode rig (ZERO CreateSphere yellow balls, excluded from shadow casters)
@@ -1762,7 +1830,7 @@ describe("ToxicModelCatalog", () => {
     });
     const entities = new ToxicEntitiesRenderer(scene, catalog);
 
-    await catalog.loadProgressive({ batchSize: 23 });
+    await catalog.loadProgressive({ batchSize: 34 });
     entities.rebuildFromModels();
 
     // 1. Warmup stages all new E1 VFX rigs & pools, then cleanly disables them
@@ -1938,8 +2006,12 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getMeshByName("maverick-winch-cable-5")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("maverick-winch-lock-ring")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("maverick-winch-hook-spark-0")?.isEnabled()).toBe(true);
-    const barrelL = scene.getMeshByName("maverick-hmg-barrel-l");
-    const barrelR = scene.getMeshByName("maverick-hmg-barrel-r");
+    expect(scene.getMeshByName("maverick-hmg-barrel-l")).toBeNull();
+    expect(scene.getMeshByName("maverick-hmg-barrel-r")).toBeNull();
+    const barrelL = scene.getTransformNodeByName("glb-maverick-hmg_BarrelL");
+    const barrelR = scene.getTransformNodeByName("glb-maverick-hmg_BarrelR");
+    expect(barrelL).not.toBeNull();
+    expect(barrelR).not.toBeNull();
     expect(barrelL?.position.z ?? 99).toBeLessThan((barrelR?.position.z ?? 0) - 0.1);
     expect(scene.getTransformNodeByName("maverick-smoke-node")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("maverick-hood-flame-0")?.isEnabled()).toBe(true);
@@ -2225,6 +2297,194 @@ describe("ToxicModelCatalog", () => {
     expect(brakeMesh0?.scaling.x ?? 0).toBeCloseTo(0.55, 2);
 
     entities.dispose();
+    catalog.dispose();
+    camera.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("swaps Maverick HMG turret, tailgate supply crate & Helipad fortifications to .glb, binds articulated pivots, uses stenciled holo decals & P2-14 VFX upgrades, and disposes with zero leaks", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("fort-hmg-cam", new Vector3(0, 2, -60), scene);
+    scene.activeCamera = camera;
+    const sim = new SludgeSquadSimulation("defender");
+    const catalog = new ToxicModelCatalog(scene, {
+      loader: createMockAssetLoader(),
+      autoLoad: false,
+    });
+    const entities = new ToxicEntitiesRenderer(scene, catalog);
+
+    // 1. Before .glb models load: procedural fallbacks & stenciled ground-flush holo pads exist
+    expect(scene.getMeshByName("maverick-turret-yaw-mesh")).not.toBeNull();
+    expect(scene.getMeshByName("maverick-hmg-barrel-l")).not.toBeNull();
+    expect(scene.getMaterialByName("maverick-turret-merged")).not.toBeNull();
+    expect(scene.getMeshByName("maverick-ammo-box-mesh")).not.toBeNull();
+    expect(scene.getMaterialByName("maverick-ammo-fb-mat")).not.toBeNull();
+
+    // Unbuilt holo pad prototypes are single ground-flush quads (4 verts, zero torus/box posts!)
+    const holoReadyProto = scene.getMeshByName("fort-holo-ready-proto") as Mesh | null;
+    const holoLockedProto = scene.getMeshByName("fort-holo-locked-proto") as Mesh | null;
+    expect(holoReadyProto).not.toBeNull();
+    expect(holoLockedProto).not.toBeNull();
+    expect(holoReadyProto?.getTotalVertices()).toBe(4);
+    expect(holoLockedProto?.getTotalVertices()).toBe(4);
+
+    // P2-14: Defender Barricade collared tripod end posts, Acid Puddle crossed-quad boil sprite, Range Target starburst
+    const postLeft = scene.getMeshByName("barricade-post--2.35") as Mesh | null;
+    const postRight = scene.getMeshByName("barricade-post-2.35") as Mesh | null;
+    expect(postLeft).not.toBeNull();
+    expect(postRight).not.toBeNull();
+    expect(postLeft?.getTotalVertices() ?? 0).toBeGreaterThan(100);
+    expect(postRight?.getTotalVertices() ?? 0).toBeGreaterThan(100);
+
+    const acidBubbleProto = scene.getMeshByName("acid-puddle-bubble-proto") as Mesh | null;
+    const acidBubble0 = scene.getMeshByName("acid-puddle-bubble-0");
+    expect(acidBubbleProto).not.toBeNull();
+    expect(acidBubbleProto?.getTotalVertices()).toBe(12); // 3 crossed quads (non-torus!)
+    expect(acidBubble0?.getClassName()).toBe("InstancedMesh");
+    expect(acidBubble0?.billboardMode).toBe(AbstractMesh.BILLBOARDMODE_NONE);
+
+    const rangeSpark0 = scene.getMeshByName("range-target-spark-0") as Mesh | null;
+    const rangeSparkMat0 = scene.getMaterialByName(
+      "range-target-spark-mat-0",
+    ) as StandardMaterial | null;
+    expect(rangeSpark0).not.toBeNull();
+    expect(rangeSpark0?.getTotalVertices()).toBe(12); // 3 crossed quads starburst (non-sphere!)
+    expect(rangeSparkMat0?.alphaMode).toBe(Constants.ALPHA_ADD);
+
+    // 2. Load all 34 models & swap hero/fortification rigs
+    await catalog.loadProgressive({ batchSize: 34 });
+    entities.rebuildHeroModels();
+
+    // Maverick Roof HMG Turret (.glb): fallbacks disposed, TurretPitch & BarrelL/R bound
+    expect(scene.getMeshByName("maverick-turret-yaw-mesh")).toBeNull();
+    expect(scene.getMeshByName("maverick-turret-pitch-mesh")).toBeNull();
+    expect(scene.getMeshByName("maverick-hmg-barrel-proto")).toBeNull();
+    expect(scene.getMeshByName("maverick-hmg-barrel-l")).toBeNull();
+    expect(scene.getMaterialByName("maverick-turret-merged")).toBeNull();
+
+    const hmgRoot = scene.getTransformNodeByName("glb-maverick-hmg_root");
+    const hmgPitch = scene.getTransformNodeByName("glb-maverick-hmg_TurretPitch");
+    const hmgBarrelL = scene.getTransformNodeByName("glb-maverick-hmg_BarrelL");
+    const hmgBarrelR = scene.getTransformNodeByName("glb-maverick-hmg_BarrelR");
+    expect(hmgRoot?.parent?.name).toBe("maverick-turret-yaw");
+    expect(hmgPitch).not.toBeNull();
+    expect(hmgPitch?.rotationQuaternion).toBeNull();
+    expect(hmgBarrelL).not.toBeNull();
+    expect(hmgBarrelR).not.toBeNull();
+
+    // Maverick Tailgate Supply Crate (.glb): fallback box disposed, scaled supply-crate + recessed LED live
+    expect(scene.getMeshByName("maverick-ammo-box-mesh")).toBeNull();
+    expect(scene.getMaterialByName("maverick-ammo-fb-mat")).toBeNull();
+    const tailgateCrate = scene.getTransformNodeByName("glb-maverick-ammo_root");
+    expect(tailgateCrate?.parent?.name).toBe("maverick-ammo-box-root");
+    expect(tailgateCrate?.scaling.x).toBeCloseTo(0.42, 3);
+    expect(tailgateCrate?.scaling.y).toBeCloseTo(0.48, 3);
+    expect(tailgateCrate?.scaling.z).toBeCloseTo(0.38, 3);
+    const ammoBeaconMat = scene.getMaterialByName(
+      "maverick-ammo-beacon-mat",
+    ) as StandardMaterial | null;
+
+    // Drive Maverick HMG pitch, alternating barrel recoil, muzzle flash & tailgate LED states
+    sim.startMission("defender");
+    sim.vehicle.turretAimPitch = -0.28;
+    sim.vehicle.turretRecoilLeft = 0.85;
+    sim.vehicle.turretRecoilRight = 0.1;
+    sim.vehicle.turretCooldownSec = 0.09;
+    sim.vehicle.ammoBoxCooldownSec = 0;
+    entities.sync(sim, 1 / 60);
+
+    expect(hmgPitch?.rotation.x).toBeCloseTo(-0.28, 4);
+    expect(hmgBarrelL?.position.z).toBeCloseTo(0.78 - 0.85 * 0.14, 4);
+    expect(hmgBarrelR?.position.z).toBeCloseTo(0.78 - 0.1 * 0.14, 4);
+    expect(scene.getTransformNodeByName("maverick-turret-flash")?.position.z).toBeCloseTo(1.5, 3);
+    expect(ammoBeaconMat?.alpha).toBeCloseTo(0.85, 2);
+
+    sim.vehicle.ammoBoxCooldownSec = 18;
+    entities.sync(sim, 1 / 60);
+    expect(ammoBeaconMat?.alpha).toBeCloseTo(0.38, 2);
+
+    // 3. Helipad Fortifications (.glb swaps): shock-coil, auto-turret (TurretHead), barbed-wire
+    const shockSlot = sim.fortifications.find((f) => f.kind === "shock-coil");
+    const turretSlot = sim.fortifications.find((f) => f.kind === "auto-turret");
+    const wireSlot = sim.fortifications.find((f) => f.kind === "barbed-wire");
+    expect(shockSlot).toBeDefined();
+    expect(turretSlot).toBeDefined();
+    expect(wireSlot).toBeDefined();
+
+    if (shockSlot && turretSlot && wireSlot) {
+      // Shock coil: old dome/collars/rails/ring fallbacks & materials disposed, 3 lightningTendrilProto arcs live
+      expect(scene.getTransformNodeByName(`glb-fort-${shockSlot.id}_root`)?.parent?.name).toBe(
+        `fort-built-${shockSlot.id}`,
+      );
+      expect(scene.getMeshByName(`fort-coil-dome-${shockSlot.id}`)).toBeNull();
+      expect(scene.getMeshByName(`fort-coil-collars-${shockSlot.id}`)).toBeNull();
+      expect(scene.getMeshByName(`fort-coil-rails-${shockSlot.id}`)).toBeNull();
+      expect(scene.getMeshByName(`fort-coil-ring-${shockSlot.id}`)).toBeNull();
+      expect(scene.getMaterialByName("fort-fb-coil-steel-mat")).toBeNull();
+      for (let a = 0; a < 3; a += 1) {
+        const arc = scene.getMeshByName(`fort-coil-arc-${shockSlot.id}-${String(a)}`);
+        expect(arc?.getClassName()).toBe("InstancedMesh");
+      }
+
+      // Auto turret: TurretHead bound, fallbacks & materials disposed, swivels with glTF X-reflection (-localYaw)
+      expect(scene.getTransformNodeByName(`glb-fort-${turretSlot.id}_root`)?.parent?.name).toBe(
+        `fort-built-${turretSlot.id}`,
+      );
+      expect(scene.getMeshByName(`fort-turret-base-${turretSlot.id}`)).toBeNull();
+      expect(scene.getMeshByName(`fort-turret-gun-${turretSlot.id}`)).toBeNull();
+      expect(scene.getMeshByName(`fort-turret-sensor-${turretSlot.id}`)).toBeNull();
+      expect(scene.getMaterialByName("fort-fb-turret-merged-mat")).toBeNull();
+      const glbTurretHead = scene.getTransformNodeByName(`glb-fort-${turretSlot.id}_TurretHead`);
+      const flashMountHead = scene.getTransformNodeByName(`fort-turret-head-${turretSlot.id}`);
+      expect(glbTurretHead).not.toBeNull();
+      expect(glbTurretHead?.rotationQuaternion).toBeNull();
+
+      // Barbed wire: old frame & torus coils + fallback materials disposed
+      expect(scene.getTransformNodeByName(`glb-fort-${wireSlot.id}_root`)?.parent?.name).toBe(
+        `fort-built-${wireSlot.id}`,
+      );
+      expect(scene.getMeshByName(`fort-wire-frame-${wireSlot.id}`)).toBeNull();
+      expect(scene.getMeshByName(`fort-wire-coils-${wireSlot.id}`)).toBeNull();
+      expect(scene.getMaterialByName("fort-fb-wire-razor-mat")).toBeNull();
+
+      // Build all 3 & verify live sync (auto-turret -localYaw, flashZ = 1.08, shock-coil arcs enabled)
+      sim.triggerExtractionPhase();
+      shockSlot.built = true;
+      shockSlot.flashSec = 0.18;
+      turretSlot.built = true;
+      turretSlot.turretYaw = turretSlot.yaw + 0.65;
+      turretSlot.flashSec = 0.12;
+      wireSlot.built = true;
+      entities.sync(sim, 1 / 60);
+
+      expect(flashMountHead?.rotation.y).toBeCloseTo(0.65, 4);
+      expect(glbTurretHead?.rotation.y).toBeCloseTo(-0.65, 4);
+      expect(
+        scene.getTransformNodeByName(`fort-turret-flash-${turretSlot.id}`)?.position.z,
+      ).toBeCloseTo(1.08, 3);
+      expect(scene.getMeshByName(`fort-coil-arc-${shockSlot.id}-0`)?.isEnabled()).toBe(true);
+
+      // Warmup stages & cleans up fortifications cleanly
+      entities.setShaderWarmupActive(true);
+      expect(scene.getTransformNodeByName(`fort-built-${shockSlot.id}`)?.isEnabled()).toBe(true);
+      entities.setShaderWarmupActive(false);
+      expect(scene.getTransformNodeByName(`fort-built-${shockSlot.id}`)?.isEnabled()).toBe(false);
+
+      // Zero-leak disposal
+      entities.dispose();
+      expect(scene.getTransformNodeByName("glb-maverick-hmg_root")).toBeNull();
+      expect(scene.getTransformNodeByName("glb-maverick-ammo_root")).toBeNull();
+      expect(scene.getTransformNodeByName(`glb-fort-${shockSlot.id}_root`)).toBeNull();
+      expect(scene.getTransformNodeByName(`glb-fort-${turretSlot.id}_root`)).toBeNull();
+      expect(scene.getTransformNodeByName(`glb-fort-${wireSlot.id}_root`)).toBeNull();
+      expect(scene.getMeshByName("fort-holo-ready-proto")).toBeNull();
+      expect(scene.getMeshByName("acid-puddle-bubble-proto")).toBeNull();
+    } else {
+      entities.dispose();
+    }
+
     catalog.dispose();
     camera.dispose();
     scene.dispose();

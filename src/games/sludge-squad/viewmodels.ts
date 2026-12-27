@@ -6,7 +6,7 @@ import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTextur
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
-import { Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { CreateCylinder } from "@babylonjs/core/Meshes/Builders/cylinderBuilder";
 import { CreatePlane } from "@babylonjs/core/Meshes/Builders/planeBuilder";
@@ -133,6 +133,39 @@ const BALLISTIC_RNG_SEED = 0x54434d31;
 const LOCAL_RIGHT = new Vector3(1, 0, 0);
 const LOCAL_UP = new Vector3(0, 1, 0);
 const LOCAL_FORWARD = new Vector3(0, 0, 1);
+
+// Exact Wonderboy bat handle & tactical-hands HandRight local geometry for shoulder-aimed melee wrist rig
+const BAT_SWING_Y_OFFSET = -0.13;
+const BAT_GRIP_LOCAL = new Vector3(0, 0.035, -0.009);
+const BAT_SHAFT_DIR = new Vector3(0, 0.966, -0.257).normalize();
+const BAT_HAND_GRIP_CAVITY = new Vector3(-0.014, 0.003, 0.018);
+const BAT_HAND_ELBOW_DIR = new Vector3(0.09, -0.122, -0.258).normalize();
+const BAT_HAND_SHAFT_DIR = new Vector3(0, 0.96, 0.28).normalize();
+const BAT_HAND_SHOULDER_CAM = new Vector3(0.58, -0.62, 0.12);
+const BAT_HAND_SCALE = 1.25;
+const BAT_HAND_BASIS_HT = (() => {
+  const hFwd = BAT_HAND_ELBOW_DIR;
+  const hSide = Vector3.Cross(hFwd, BAT_HAND_SHAFT_DIR).normalize();
+  const hUp = Vector3.Cross(hSide, hFwd).normalize();
+  return Matrix.FromValues(
+    hFwd.x,
+    hFwd.y,
+    hFwd.z,
+    0,
+    hSide.x,
+    hSide.y,
+    hSide.z,
+    0,
+    hUp.x,
+    hUp.y,
+    hUp.z,
+    0,
+    0,
+    0,
+    0,
+    1,
+  ).transpose();
+})();
 
 interface FlamePuffSlot {
   readonly mesh: Mesh;
@@ -957,6 +990,7 @@ export class ToxicViewmodelRenderer {
   private readonly viewmodelRoot: TransformNode;
   private readonly gunRigPivot: TransformNode;
   private readonly batRigPivot: TransformNode;
+  private readonly batHandAnchor: TransformNode;
   private readonly offhandThrowRoot: TransformNode;
   private readonly offhandHandAnchor: TransformNode;
   private readonly offhandGrenadeRoot: TransformNode;
@@ -1013,6 +1047,20 @@ export class ToxicViewmodelRenderer {
   private readonly camUpScratch = new Vector3();
   private readonly camForwardScratch = new Vector3();
 
+  // Zero-alloc scratch transforms for shoulder-aimed Wonderboy bat wrist orientation
+  private readonly batQuatScratch = new Quaternion();
+  private readonly batRotMatScratch = new Matrix();
+  private readonly batInvRotMatScratch = new Matrix();
+  private readonly batHandTargetMatScratch = new Matrix();
+  private readonly batHandRotMatScratch = new Matrix();
+  private readonly batHandQuatScratch = new Quaternion();
+  private readonly batPalmCamScratch = new Vector3();
+  private readonly batForearmCamScratch = new Vector3();
+  private readonly batForearmLocalScratch = new Vector3();
+  private readonly batSideScratch = new Vector3();
+  private readonly batUpScratch = new Vector3();
+  private readonly batCavityScratch = new Vector3();
+
   // Zero-alloc 2nd-order spring channels for fluid FPS weapon feel
   private readonly swayYawSpring = createSpringAxis();
   private readonly swayPitchSpring = createSpringAxis();
@@ -1026,8 +1074,12 @@ export class ToxicViewmodelRenderer {
   private readonly slots: Readonly<Record<ViewmodelSlotId, ViewmodelSlotRig>>;
   private readonly handsFallbacks: Mesh[] = [];
   private readonly handsFallbackMaterials: StandardMaterial[] = [];
+  private readonly sharedGloveFallbackMaterials: StandardMaterial[] = [];
   private handsInstance: ModelInstance | null = null;
   private handsUsingModel = false;
+  private readonly batHandFallbacks: Mesh[] = [];
+  private batHandInstance: ModelInstance | null = null;
+  private batHandUsingModel = false;
   private readonly offhandHandFallbacks: Mesh[] = [];
   private readonly offhandHandFallbackMaterials: StandardMaterial[] = [];
   private offhandHandInstance: ModelInstance | null = null;
@@ -1107,6 +1159,9 @@ export class ToxicViewmodelRenderer {
     this.batRigPivot.parent = this.viewmodelRoot;
     this.batRigPivot.setEnabled(false);
 
+    this.batHandAnchor = new TransformNode("toxic-vm-bat-hand-anchor", scene);
+    this.batHandAnchor.parent = this.batRigPivot;
+
     this.offhandThrowRoot = new TransformNode("toxic-vm-offhand-throw-root", scene);
     this.offhandThrowRoot.parent = this.viewmodelRoot;
     this.offhandThrowRoot.setEnabled(false);
@@ -1126,7 +1181,13 @@ export class ToxicViewmodelRenderer {
     const matCrimson = this.makeMat("vm-fb-crimson", "#C92424", 0.3, 4, this.fallbackMaterials);
     const matSteel = this.makeMat("vm-fb-steel", "#94A3B8", 0.5, 4, this.fallbackMaterials);
     const matSleeve = this.makeMat("vm-fb-sleeve", "#262E36", 0.15, 4, this.handsFallbackMaterials);
-    const matGlove = this.makeMat("vm-fb-glove", "#1A1E24", 0.12, 4, this.ownedMaterials);
+    const matGlove = this.makeMat(
+      "vm-fb-glove",
+      "#1A1E24",
+      0.12,
+      4,
+      this.sharedGloveFallbackMaterials,
+    );
 
     // Dedicated tactical hands rig attached to gunRigPivot (swapped to tactical-hands.glb on load)
     this.handsRoot = new TransformNode("vm-slot-tactical-hands", scene);
@@ -1150,14 +1211,14 @@ export class ToxicViewmodelRenderer {
     forearm.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
     this.handsFallbacks.push(forearm);
 
-    // Gloved hand gripping the Wonderboy bat
+    // Fallback gloved hand gripping the Wonderboy bat (swapped to real tactical-hands.glb HandRight on load)
     const batGlove = CreateBox("vm-bat-glove", { width: 0.09, height: 0.1, depth: 0.11 }, scene);
-    batGlove.parent = this.batRigPivot;
+    batGlove.parent = this.batHandAnchor;
     batGlove.position.set(0, -0.01, 0);
     batGlove.material = matGlove;
     batGlove.isPickable = false;
     batGlove.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
-    this.ownedMeshes.push(batGlove);
+    this.batHandFallbacks.push(batGlove);
 
     // Slim contoured offhand tactical fingerless glove + olive-camo sleeve fallback (swapped to real tactical-hands.glb HandLeft)
     const matOffhandSleeve = this.makeMat(
@@ -3357,6 +3418,64 @@ export class ToxicViewmodelRenderer {
       }
     }
 
+    // Swap blocky fallback bat glove box for real tactical-hands.glb HandRight gripping the Wonderboy handle
+    if (!this.batHandUsingModel && this.catalog.isLoaded("tactical-hands")) {
+      const inst = this.catalog.instantiate("tactical-hands", {
+        namePrefix: "vm-bat-hands",
+        freezeWorldMatrix: false,
+        doNotInstantiate: true,
+      });
+      if (inst) {
+        inst.root.parent = this.batHandAnchor;
+        inst.root.position.set(0, 0, 0);
+        inst.root.rotation.set(0, 0, 0);
+        assignViewmodelRenderingGroup(inst.root);
+
+        // Permanently dispose HandLeft so ONLY the tattooed gloved HandRight grips the bat (even during shader warmup)
+        const handL = findModelNode(inst.root, "HandLeft");
+        if (handL) {
+          const leftMeshes = handL.getChildMeshes(false);
+          for (let i = 0; i < leftMeshes.length; i += 1) {
+            leftMeshes[i]?.dispose(false, false);
+          }
+          if (handL instanceof AbstractMesh) {
+            handL.dispose(false, false);
+          } else {
+            handL.setEnabled(false);
+            handL.dispose();
+          }
+        }
+
+        // Zero HandRight local pivot onto batHandAnchor and orient forearm cleanly toward player's lower-right shoulder
+        const handR = findModelNode(inst.root, "HandRight");
+        if (handR) {
+          detachQuaternion(handR);
+          handR.position.set(0, 0, 0);
+        }
+        this.batHandAnchor.scaling.setAll(BAT_HAND_SCALE);
+
+        this.batHandInstance = inst;
+        this.batHandUsingModel = true;
+        this.updateBatHandPose(0.38, 0.1 + BAT_SWING_Y_OFFSET, 0.42, 0.18, -0.48, -0.42);
+
+        for (const fb of this.batHandFallbacks) {
+          fb.dispose();
+        }
+        this.batHandFallbacks.length = 0;
+      }
+    }
+
+    if (
+      this.sharedGloveFallbackMaterials.length > 0 &&
+      this.handsUsingModel &&
+      this.batHandUsingModel
+    ) {
+      for (const mat of this.sharedGloveFallbackMaterials) {
+        mat.dispose();
+      }
+      this.sharedGloveFallbackMaterials.length = 0;
+    }
+
     // Swap primitive offhand throw arm/glove boxes for real tactical-hands.glb HandLeft (matching gun hands 100%)
     if (!this.offhandHandUsingModel && this.catalog.isLoaded("tactical-hands")) {
       const inst = this.catalog.instantiate("tactical-hands", {
@@ -3440,6 +3559,91 @@ export class ToxicViewmodelRenderer {
     }
   }
 
+  private updateBatHandPose(
+    bx: number,
+    by: number,
+    bz: number,
+    batRx: number,
+    batRy: number,
+    batRz: number,
+  ): void {
+    if (!this.batHandUsingModel) {
+      return;
+    }
+
+    Quaternion.RotationYawPitchRollToRef(batRy, batRx, batRz, this.batQuatScratch);
+    this.batQuatScratch.toRotationMatrix(this.batRotMatScratch);
+    this.batRotMatScratch.transposeToRef(this.batInvRotMatScratch);
+
+    // Camera-space position of the Wonderboy bat grip center
+    Vector3.TransformNormalToRef(BAT_GRIP_LOCAL, this.batRotMatScratch, this.batPalmCamScratch);
+    this.batPalmCamScratch.x += bx;
+    this.batPalmCamScratch.y += by;
+    this.batPalmCamScratch.z += bz;
+
+    // Steer forearm from the gripped handle cleanly toward the player's lower-right shoulder so the sleeve cuff stays off-screen
+    this.batForearmCamScratch.set(
+      BAT_HAND_SHOULDER_CAM.x - this.batPalmCamScratch.x,
+      BAT_HAND_SHOULDER_CAM.y - this.batPalmCamScratch.y,
+      BAT_HAND_SHOULDER_CAM.z - this.batPalmCamScratch.z,
+    );
+    if (this.batForearmCamScratch.lengthSquared() < 1e-6) {
+      this.batForearmCamScratch.set(0.5, -0.8, -0.3);
+    }
+    this.batForearmCamScratch.normalize();
+
+    Vector3.TransformNormalToRef(
+      this.batForearmCamScratch,
+      this.batInvRotMatScratch,
+      this.batForearmLocalScratch,
+    );
+    this.batForearmLocalScratch.normalize();
+
+    Vector3.CrossToRef(this.batForearmLocalScratch, BAT_SHAFT_DIR, this.batSideScratch);
+    if (this.batSideScratch.lengthSquared() < 1e-4) {
+      Vector3.CrossToRef(this.batForearmLocalScratch, LOCAL_RIGHT, this.batSideScratch);
+    }
+    this.batSideScratch.normalize();
+    Vector3.CrossToRef(this.batSideScratch, this.batForearmLocalScratch, this.batUpScratch);
+    this.batUpScratch.normalize();
+
+    Matrix.FromValuesToRef(
+      this.batForearmLocalScratch.x,
+      this.batForearmLocalScratch.y,
+      this.batForearmLocalScratch.z,
+      0,
+      this.batSideScratch.x,
+      this.batSideScratch.y,
+      this.batSideScratch.z,
+      0,
+      this.batUpScratch.x,
+      this.batUpScratch.y,
+      this.batUpScratch.z,
+      0,
+      0,
+      0,
+      0,
+      1,
+      this.batHandTargetMatScratch,
+    );
+
+    BAT_HAND_BASIS_HT.multiplyToRef(this.batHandTargetMatScratch, this.batHandRotMatScratch);
+    Quaternion.FromRotationMatrixToRef(this.batHandRotMatScratch, this.batHandQuatScratch);
+    this.batHandAnchor.rotationQuaternion = this.batHandQuatScratch;
+
+    // Lock HandRight's curled finger/thumb grip cavity dead-center onto BAT_GRIP_LOCAL
+    Vector3.TransformNormalToRef(
+      BAT_HAND_GRIP_CAVITY,
+      this.batHandRotMatScratch,
+      this.batCavityScratch,
+    );
+    this.batHandAnchor.position.set(
+      BAT_GRIP_LOCAL.x - this.batCavityScratch.x * BAT_HAND_SCALE,
+      BAT_GRIP_LOCAL.y - this.batCavityScratch.y * BAT_HAND_SCALE,
+      BAT_GRIP_LOCAL.z - this.batCavityScratch.z * BAT_HAND_SCALE,
+    );
+  }
+
   /**
    * Temporarily enables all weapon viewmodels, muzzle flash planes, offhand throw rig, world-space
    * billowing fire stream materials, and 1 slot of each ballistic pool behind the loading overlay so
@@ -3454,6 +3658,7 @@ export class ToxicViewmodelRenderer {
       this.viewmodelRoot.setEnabled(true);
       this.gunRigPivot.setEnabled(true);
       this.batRigPivot.setEnabled(true);
+      this.batHandAnchor.setEnabled(true);
       this.batSlashArcMesh.setEnabled(true);
       this.offhandThrowRoot.setEnabled(true);
       this.offhandGrenadeRoot.setEnabled(true);
@@ -3617,29 +3822,32 @@ export class ToxicViewmodelRenderer {
       const shudder = hitstopActive ? Math.sin(sim.visualTimeSec * 240) * 0.012 : 0;
       const isBackhand = ((player.meleeSwingIndex ?? 0) & 1) === 1;
 
+      let bx: number;
+      let by: number;
+      let bz: number;
+      let batRx: number;
+      let batRy: number;
+      let batRz: number;
       if (isBackhand) {
         // Reverse low-left-to-high-right backhand horizontal slash
-        const bx = lerp(-0.36, 0.38, swingEase) + shudder;
-        const by = lerp(-0.28, 0.06, swingEase) + swingCurve * 0.1 + shudder * 0.6;
-        const bz = 0.42 + swingCurve * 0.17;
-        this.batRigPivot.position.set(bx, by, bz);
-        this.batRigPivot.rotation.set(
-          0.24 + swingCurve * 0.82,
-          lerp(0.82, -0.52, swingEase),
-          lerp(1.42, -0.48, swingEase),
-        );
+        bx = lerp(-0.36, 0.38, swingEase) + shudder;
+        by = lerp(-0.28, 0.06, swingEase) + swingCurve * 0.1 + BAT_SWING_Y_OFFSET + shudder * 0.6;
+        bz = 0.42 + swingCurve * 0.17;
+        batRx = 0.24 + swingCurve * 0.82;
+        batRy = lerp(0.82, -0.52, swingEase);
+        batRz = lerp(1.42, -0.48, swingEase);
       } else {
         // Forehand high-right-to-low-left diagonal power cleave
-        const bx = lerp(0.38, -0.36, swingEase) + shudder;
-        const by = lerp(0.1, -0.34, swingEase) + swingCurve * 0.14 + shudder * 0.6;
-        const bz = 0.42 + swingCurve * 0.18;
-        this.batRigPivot.position.set(bx, by, bz);
-        this.batRigPivot.rotation.set(
-          0.18 + swingCurve * 0.96,
-          lerp(-0.48, 0.88, swingEase),
-          lerp(-0.42, 1.52, swingEase),
-        );
+        bx = lerp(0.38, -0.36, swingEase) + shudder;
+        by = lerp(0.1, -0.34, swingEase) + swingCurve * 0.14 + BAT_SWING_Y_OFFSET + shudder * 0.6;
+        bz = 0.42 + swingCurve * 0.18;
+        batRx = 0.18 + swingCurve * 0.96;
+        batRy = lerp(-0.48, 0.88, swingEase);
+        batRz = lerp(-0.42, 1.52, swingEase);
       }
+      this.batRigPivot.position.set(bx, by, bz);
+      this.batRigPivot.rotation.set(batRx, batRy, batRz);
+      this.updateBatHandPose(bx, by, bz, batRx, batRy, batRz);
 
       // Crimson-white motion-smear slash arc peaking mid-swing (progress 0.22..0.72)
       const slashAlpha = bellCurve(0.22, 0.72, progress) * (hitstopActive ? 1.0 : 0.82);
@@ -3996,6 +4204,17 @@ export class ToxicViewmodelRenderer {
     }
     this.handsFallbackMaterials.length = 0;
 
+    this.batHandInstance?.dispose();
+    this.batHandInstance = null;
+    for (const fb of this.batHandFallbacks) {
+      fb.dispose();
+    }
+    this.batHandFallbacks.length = 0;
+    for (const mat of this.sharedGloveFallbackMaterials) {
+      mat.dispose();
+    }
+    this.sharedGloveFallbackMaterials.length = 0;
+
     this.offhandHandInstance?.dispose();
     this.offhandHandInstance = null;
     for (const fb of this.offhandHandFallbacks) {
@@ -4067,6 +4286,7 @@ export class ToxicViewmodelRenderer {
     this.offhandHandAnchor.dispose();
     this.offhandGrenadeRoot.dispose();
     this.offhandThrowRoot.dispose();
+    this.batHandAnchor.dispose();
     this.batRigPivot.dispose();
     this.gunRigPivot.dispose();
     this.viewmodelRoot.dispose();

@@ -20,7 +20,18 @@ export type ToxicModelId =
   | "wrecked-car"
   | "sandbag-bunker"
   | "barracks-terminal"
-  | "range-target";
+  | "range-target"
+  | "helipad-flare"
+  | "fort-shock-coil"
+  | "fort-auto-turret"
+  | "fort-barbed-wire"
+  | "maverick-hmg-turret"
+  | "class-locker"
+  | "jersey-barrier"
+  | "extraction-chopper"
+  | "sludge-nest-crater"
+  | "mossy-boulder"
+  | "fallen-log";
 
 export type GameMode = "hub" | "playing" | "victory" | "defeat";
 export type HubModalKind = "none" | "barracks" | "locker";

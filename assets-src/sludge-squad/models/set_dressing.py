@@ -89,6 +89,23 @@ def merge_tmp(bm: bmesh.types.BMesh, tmp: bmesh.types.BMesh) -> None:
     tmp.free()
 
 
+def merge_tmp_with_uvs(bm: bmesh.types.BMesh, tmp: bmesh.types.BMesh) -> None:
+    """Merge `tmp` into `bm` while preserving active per-loop UVs."""
+    src_uv = tmp.loops.layers.uv.active
+    dst_uv = bm.loops.layers.uv.verify() if src_uv is not None else None
+    tmp.verts.index_update()
+    vert_map = {v.index: bm.verts.new(v.co) for v in tmp.verts}
+    for f in tmp.faces:
+        try:
+            nf = bm.faces.new([vert_map[v.index] for v in f.verts])
+            if src_uv is not None and dst_uv is not None:
+                for sl, dl in zip(f.loops, nf.loops):
+                    dl[dst_uv].uv = sl[src_uv].uv.copy()
+        except ValueError:
+            pass
+    tmp.free()
+
+
 class MultiMatBMesh:
     """Accumulates sub-meshes with per-face materials & UVs into one multi-material Blender object."""
 
@@ -498,32 +515,63 @@ def add_squat_wreck_wheel(
     merge_tmp(bm_rim, tmp_r)
 
 
+def gen_wreck_body_maps(
+    size: int = 256,
+    seed: int = 151,
+) -> tuple[Any, Any]:
+    """High-contrast scorched 80s automotive sheet-metal albedo + bump: crisp peeling slate-blue
+    enamel, blistered burnt-sienna rust patches, fire-scorch soot blooms, and pitted metal wear."""
+    base_alb, _, base_bump = pbr.gen_painted_armor_maps(
+        size=size, seed=seed, base=(0.26, 0.30, 0.33), mud_bottom=0.52, scratches=0.66
+    )
+    n_rust = pbr.gen_fbm(size, seed + 11, octaves=4, base_freq=7)
+    n_flake = pbr.gen_fbm(size, seed + 12, octaves=4, base_freq=18)
+    n_scorch = pbr.gen_fbm(size, seed + 13, octaves=3, base_freq=5)
+
+    # Sharp-edged blistered burnt-sienna & dark-oxide rust corrosion blooms
+    rust_field = n_rust * 0.65 + n_flake * 0.35
+    rust_edge = pbr._smoothstep(0.50, 0.59, rust_field)
+    rust_deep = pbr._smoothstep(0.60, 0.72, rust_field)
+    rust_col = pbr._lerp_rgb((0.28, 0.11, 0.05), (0.48, 0.20, 0.08), n_flake)
+    albedo = pbr._mix_rgb(base_alb, (0.44, 0.48, 0.52), rust_edge * (1.0 - rust_deep) * 0.45)
+    albedo = pbr._mix_rgb(albedo, rust_col, rust_deep * 0.90)
+
+    # Charred fire-scorch soot patches
+    scorch = pbr._smoothstep(0.64, 0.84, n_scorch * 0.72 + n_flake * 0.28)
+    albedo = pbr._mix_rgb(albedo, (0.07, 0.065, 0.065), scorch * 0.76)
+
+    bump = np.clip(
+        base_bump * 0.65 + (n_flake - 0.5) * 0.35 + rust_deep * 0.24 - rust_edge * 0.12,
+        0.0,
+        1.0,
+    ).astype(np.float32)
+    return np.clip(albedo, 0.0, 1.0).astype(np.float32), bump
+
+
 def build_wrecked_car(bpy: Any) -> None:
     """Burned-out boxy 80s Pacific Northwest utility pickup wreck (4.50m long, facing -Y)."""
     # 6 materials (<= 7 budget)
-    body_alb, _, body_bump = pbr.gen_painted_armor_maps(
-        size=256, seed=151, base=(0.27, 0.30, 0.32), mud_bottom=0.68, scratches=0.60
-    )
+    body_alb, body_bump = gen_wreck_body_maps(size=256, seed=151)
     mat_body = pbr.make_pbr_textured_material(
         "WreckBodyPaint",
         body_alb,
         bump_map=body_bump,
-        bump_strength=0.38,
-        metallic=0.22,
-        roughness=0.68,
-        jpeg_quality=78,
+        bump_strength=0.44,
+        metallic=0.26,
+        roughness=0.66,
+        jpeg_quality=80,
     )
     rust_alb, _, rust_bump = pbr.gen_brushed_metal_maps(
-        size=256, seed=152, base=(0.18, 0.13, 0.11), wear=0.55, rust=0.68
+        size=256, seed=152, base=(0.18, 0.13, 0.11), wear=0.58, rust=0.72
     )
     mat_rust = pbr.make_pbr_textured_material(
         "WreckRustedSteel",
         rust_alb,
         bump_map=rust_bump,
-        bump_strength=0.40,
+        bump_strength=0.42,
         metallic=0.62,
         roughness=0.62,
-        jpeg_quality=78,
+        jpeg_quality=80,
     )
     char_alb, _, _ = pbr.gen_brushed_metal_maps(
         size=256, seed=153, base=(0.08, 0.08, 0.09), wear=0.50, rust=0.42
@@ -557,6 +605,8 @@ def build_wrecked_car(bpy: Any) -> None:
         # Front fender crown + outer flank around wheel arch (-1.36)
         add_box(bm_body, (0.34, 1.38, 0.46), (sx * 0.74, -1.42, 0.74), bevel=0.025)
         add_box(bm_body, (0.14, 0.44, 0.34), (sx * 0.85, -1.94, 0.52), bevel=0.018)
+        # Stamped inner fender apron lip / drip rail framing the open engine bay
+        add_box(bm_body, (0.09, 1.24, 0.05), (sx * 0.56, -1.38, 0.945))
         # Rear pickup bed side walls (y = +0.54 to +2.10)
         add_box(bm_body, (0.18, 1.58, 0.56), (sx * 0.82, 1.32, 0.78), bevel=0.024)
         # Wheel flare eyebrows (front & rear)
@@ -565,8 +615,10 @@ def build_wrecked_car(bpy: Any) -> None:
             add_box(bm_body, (0.09, 0.10, 0.32), (sx * 0.91, wy - 0.38, 0.68), (0.28, 0.0, 0.0))
             add_box(bm_body, (0.09, 0.10, 0.32), (sx * 0.91, wy + 0.38, 0.68), (-0.28, 0.0, 0.0))
 
-    # Front firewall bulkhead & lower nose valance
+    # Front firewall bulkhead, cowl vent panel, radiator core support crossbar & lower nose valance
     add_box(bm_body, (1.66, 0.12, 0.52), (0.0, -0.74, 0.72), bevel=0.02)
+    add_box(bm_body, (1.58, 0.20, 0.07), (0.0, -0.78, 0.965), bevel=0.012)  # stamped cowl deck
+    add_box(bm_body, (1.44, 0.10, 0.09), (0.0, -1.96, 0.925), bevel=0.012)  # radiator core crossbar
     add_box(bm_body, (1.76, 0.16, 0.18), (0.0, -2.06, 0.50), bevel=0.018)
     add_box(bm_body, (1.76, 0.14, 0.12), (0.0, -2.06, 0.92), bevel=0.018)
 
@@ -592,11 +644,33 @@ def build_wrecked_car(bpy: Any) -> None:
     # Rear window header & sill framing the smashed back glass
     add_box(bm_body, (1.48, 0.08, 0.08), (0.04, 0.52, 1.40), (0.0, 0.09, 0.0))
 
-    # Crumpled twisted hood propped askew over engine bay, exposing the charred V8!
-    add_box(bm_body, (1.28, 1.24, 0.07), (-0.10, -1.26, 1.16), (0.36, -0.15, 0.12), bevel=0.022)
+    # Stamped sheet-metal popped hood propped askew over engine bay: outer skin + raised center
+    # power bulge + thick folded perimeter hem lip + underside X-frame reinforcement ribs!
+    tmp_hood = bmesh.new()
+    # Main stamped outer hood skin
+    add_box(tmp_hood, (1.28, 1.24, 0.042), (0.0, 0.0, 0.022), bevel=0.015)
+    # Raised 80s central power-bulge ridge & longitudinal flank creases
+    add_box(tmp_hood, (0.52, 1.04, 0.036), (0.0, 0.02, 0.052), bevel=0.014)
+    for sx in (-0.42, 0.42):
+        add_box(tmp_hood, (0.055, 1.08, 0.018), (sx, 0.0, 0.044))
+    # Folded stamped perimeter hem lip framing all 4 edges so hood reads as real sheet-metal
+    add_box(tmp_hood, (1.28, 0.068, 0.076), (0.0, -0.588, -0.016))  # thick front nose hem
+    add_box(tmp_hood, (1.28, 0.056, 0.062), (0.0, 0.592, -0.010))   # rear cowl edge flange
+    for sx in (-1.0, 1.0):
+        add_box(tmp_hood, (0.066, 1.18, 0.070), (sx * 0.607, 0.0, -0.014))  # side rolled lips
+    # Underside stamped X-frame stiffening ribs visible beneath the propped hood
+    add_box(tmp_hood, (0.055, 1.12, 0.036), (0.0, 0.0, -0.018), (0.0, 0.0, 0.72))
+    add_box(tmp_hood, (0.055, 1.12, 0.036), (0.0, 0.0, -0.018), (0.0, 0.0, -0.72))
+    hood_xform = (
+        Matrix.Translation(Vector((-0.10, -1.26, 1.16)))
+        @ Euler((0.36, -0.15, 0.12), "XYZ").to_matrix().to_4x4()
+    )
+    bmesh.ops.transform(tmp_hood, matrix=hood_xform, verts=tmp_hood.verts)
+    bmesh.ops.recalc_face_normals(tmp_hood, faces=tmp_hood.faces)
+    merge_tmp(bm_body, tmp_hood)
 
     new_mesh_object(
-        bpy, "WreckBodyShell", bm_body, mat_body, smooth_angle_deg=38.0, uv_mode="box", uv_scale=0.55
+        bpy, "WreckBodyShell", bm_body, mat_body, smooth_angle_deg=38.0, uv_mode="box", uv_scale=1.15
     )
 
     # --- 2. Rusted Steel Bumpers, Slatted Grille, Axles, Roll Bar & Steering Column ---
@@ -610,6 +684,9 @@ def build_wrecked_car(bpy: Any) -> None:
         add_box(bm_rust, (1.06, 0.08, 0.028), (0.0, -2.13, gz))
     for sx in (-0.70, 0.70):
         add_box(bm_rust, (0.24, 0.08, 0.20), (sx, -2.11, 0.72), bevel=0.012)
+    # Bent rear hood hinge arms anchoring the popped hood cleanly to the cowl corners
+    add_cylinder_between(bm_rust, (-0.54, -0.78, 0.96), (-0.58, -0.76, 1.24), 0.020, 0.018, segments=6)
+    add_cylinder_between(bm_rust, (0.48, -0.78, 0.96), (0.44, -0.70, 1.38), 0.020, 0.018, segments=6)
     # Ladder frame rails, axles & hanging crooked exhaust pipe underneath
     for sx in (-0.48, 0.48):
         add_box(bm_rust, (0.10, 3.96, 0.12), (sx, 0.0, 0.34))
@@ -651,14 +728,17 @@ def build_wrecked_car(bpy: Any) -> None:
     add_squat_wreck_wheel(bm_tire, bm_rust, (0.84, 1.28), 1.0, radius=0.37, width=0.25, yaw=0.0)
 
     new_mesh_object(
-        bpy, "WreckRustedHardware", bm_rust, mat_rust, smooth_angle_deg=38.0, uv_mode="box", uv_scale=0.9
+        bpy, "WreckRustedHardware", bm_rust, mat_rust, smooth_angle_deg=38.0, uv_mode="box", uv_scale=1.45
     )
     new_mesh_object(
         bpy, "WreckMudTires", bm_tire, mat_tire, smooth_angle_deg=48.0, uv_mode="box", uv_scale=1.6
     )
 
-    # --- 4. Charred V8 Engine Block, Radiator & Scorched Cab Interior ---
+    # --- 4. Charred V8 Engine Block, Radiator, Cowl Louvers & Scorched Cab Interior ---
     bm_char = bmesh.new()
+    # Dark recessed cowl air-intake vent louvers in front of windshield base
+    for lx in (-0.42, -0.18, 0.18, 0.42):
+        add_box(bm_char, (0.18, 0.11, 0.016), (lx, -0.78, 1.002))
     # V8 engine block & twin angled valve covers visible under the twisted hood!
     add_box(bm_char, (0.50, 0.64, 0.40), (0.0, -1.34, 0.64), bevel=0.02)
     add_box(bm_char, (0.20, 0.56, 0.14), (-0.22, -1.34, 0.84), (0.0, 0.45, 0.0), bevel=0.015)
@@ -709,91 +789,156 @@ def build_wrecked_car(bpy: Any) -> None:
 
 
 # ==============================================================================
-# 2. SANDBAG BUNKER (targetMaxExtent: 4.0, 1,400-2,300 tris, <= 5 mats, < 180 KB)
+# 2. SANDBAG BUNKER (targetMaxExtent: 4.0, <= 2,800 tris, <= 5 mats, <= 220 KB)
 # ==============================================================================
+
+
+def gen_sewn_burlap_maps(
+    size: int = 256,
+    seed: int = 121,
+    mud_splatter: float = 0.0,
+) -> tuple[Any, Any]:
+    """Coarse cross-hatched military burlap sandbag texture with sewn end/side seam stitch
+    lines, fabric crease darkening, and optional bottom-course mud splatter."""
+    base_alb, _, base_bump = pbr.gen_burlap_sandbag_maps(size=size, seed=seed)
+    yv, xv = np.mgrid[0:size, 0:size].astype(np.float32) / float(size)
+    n_mud = pbr.gen_fbm(size, seed + 19, octaves=4, base_freq=7)
+
+    # Sewn hemp stitch-seam bands near bag ends (u near 0.06 & 0.94) and mid-belt pinch crease
+    end_seam = ((np.abs(xv - 0.07) < 0.018) | (np.abs(xv - 0.93) < 0.018)).astype(np.float32)
+    stitch_dash = ((np.sin(yv * 56.0 * math.pi) > 0.15)).astype(np.float32)
+    seam_fold = (np.exp(-(((xv - 0.07) / 0.032) ** 2)) + np.exp(-(((xv - 0.93) / 0.032) ** 2))).astype(
+        np.float32
+    )
+    # Subtle side longitudinal hem seam along v ~ 0.0 & 0.5
+    side_seam = (
+        (np.abs(yv - 0.50) < 0.014) | (yv < 0.014) | (yv > 0.986)
+    ).astype(np.float32) * ((np.sin(xv * 48.0 * math.pi) > 0.10).astype(np.float32))
+
+    albedo = pbr._mix_rgb(base_alb, (0.14, 0.11, 0.075), np.clip(seam_fold * 0.45, 0.0, 0.55))
+    albedo = pbr._mix_rgb(albedo, (0.20, 0.16, 0.11), np.clip(end_seam * stitch_dash * 0.72, 0.0, 0.8))
+    albedo = pbr._mix_rgb(albedo, (0.18, 0.14, 0.10), side_seam * 0.55)
+
+    bump = np.clip(
+        base_bump - seam_fold * 0.22 + (end_seam * stitch_dash + side_seam) * 0.26, 0.0, 1.0
+    ).astype(np.float32)
+
+    if mud_splatter > 1e-3:
+        # Heavy wet mud-splattered lower-course burlap staining
+        mud_tint = np.array([0.62, 0.55, 0.46], dtype=np.float32)
+        albedo = np.clip(albedo * mud_tint[None, None, :], 0.0, 1.0)
+        splat = pbr._smoothstep(0.42 - mud_splatter * 0.16, 0.76, n_mud * 0.72 + (1.0 - np.abs(yv - 0.5) * 2.0) * 0.28)
+        mud_col = pbr._lerp_rgb((0.12, 0.09, 0.06), (0.22, 0.17, 0.11), n_mud)
+        albedo = pbr._mix_rgb(albedo, mud_col, splat * 0.72)
+        bump = np.clip(bump + splat * 0.14, 0.0, 1.0).astype(np.float32)
+
+    return np.clip(albedo, 0.0, 1.0).astype(np.float32), bump
 
 
 def add_sandbag(
     bm: bmesh.types.BMesh,
     loc: tuple[float, float, float],
     yaw: float,
-    length: float = 0.66,
-    depth: float = 0.42,
-    height: float = 0.25,
+    length: float = 0.78,
+    depth: float = 0.48,
+    height: float = 0.27,
     pitch: float = 0.0,
     roll: float = 0.0,
     seed_phase: float = 0.0,
+    clamp_ground: bool = False,
 ) -> None:
-    """Build a chunky pillowy cinched burlap sandbag with tapered pinched ends (44 tris/bag)."""
+    """Build a plump, bevel-rounded pillow-loaf burlap sandbag with subtle weight sag,
+    sewn pinched ends, and bag-local UVs so weave & stitched seams align cleanly (76 tris/bag)."""
     tmp = bmesh.new()
-    # 4 longitudinal stations along local X (-length/2 .. +length/2), 6 radial verts per ring
-    x_stations = [-0.50, -0.28, 0.28, 0.50]
-    w_scale = [0.54, 1.02, 1.02, 0.54]
-    h_scale = [0.42, 1.02, 1.02, 0.42]
-    segs = 6
+    uv_layer = tmp.loops.layers.uv.verify()
+
+    # 5 longitudinal stations along local X (-length/2 .. +length/2), 8 radial verts per ring
+    x_stations = [-0.50, -0.37, 0.00, 0.37, 0.50]
+    w_scale = [0.68, 1.00, 1.08, 1.00, 0.68]
+    h_scale = [0.58, 0.96, 1.06, 0.96, 0.58]
+    u_coords = [0.02, 0.16, 0.50, 0.84, 0.98]
+    segs = 8
 
     rings: list[list[bmesh.types.BMVert]] = []
     for idx, (xf, ws, hs) in enumerate(zip(x_stations, w_scale, h_scale)):
-        ring = []
+        ring: list[bmesh.types.BMVert] = []
         lx = xf * length
+        # Natural gravity weight sag: ends drape slightly downward over the seams below
+        sag_z = -0.024 * ((xf * 2.0) ** 2)
         for s in range(segs):
             ang = (2.0 * math.pi * s) / segs + math.pi / segs
             cy = math.cos(ang)
             sz = math.sin(ang)
-            # Flattened pillow cross-section (flat bottom contact, bulging crown)
-            ly = cy * (depth * 0.5) * ws
-            lz = sz * (height * 0.5) * hs
-            if lz < -height * 0.36:
-                lz = -height * 0.36
-            # Subtle organic lumpiness
-            lump = 1.0 + 0.045 * math.sin(seed_phase + idx * 1.9 + s * 1.3)
+            # Soft superellipse pillow profile (plump beveled shoulders, flat weighted belly)
+            sy_pill = math.copysign(abs(cy) ** 0.82, cy)
+            sz_pill = math.copysign(abs(sz) ** 0.86, sz)
+            ly = sy_pill * (depth * 0.5) * ws
+            lz = sz_pill * (height * 0.5) * hs + sag_z
+            if lz < -height * 0.42:
+                lz = -height * 0.42
+            # Subtle organic burlap cloth fullness
+            lump = 1.0 + 0.036 * math.sin(seed_phase + idx * 1.9 + s * 1.3)
             ring.append(tmp.verts.new((lx, ly * lump, lz * lump)))
         rings.append(ring)
 
     for k in range(len(rings) - 1):
+        ua, ub = u_coords[k], u_coords[k + 1]
         for s in range(segs):
             sn = (s + 1) % segs
+            va = s / segs
+            vb = (s + 1) / segs
             try:
-                tmp.faces.new((rings[k][s], rings[k][sn], rings[k + 1][sn], rings[k + 1][s]))
+                f = tmp.faces.new((rings[k][s], rings[k][sn], rings[k + 1][sn], rings[k + 1][s]))
+                for loop, uv in zip(f.loops, ((ua, va), (ua, vb), (ub, vb), (ub, va))):
+                    loop[uv_layer].uv = uv
             except ValueError:
                 pass
     try:
-        tmp.faces.new(list(reversed(rings[0])))
-        tmp.faces.new(rings[-1])
+        f_l = tmp.faces.new(list(reversed(rings[0])))
+        for idx_l, loop in enumerate(f_l.loops):
+            ang = (2.0 * math.pi * idx_l) / segs
+            loop[uv_layer].uv = (0.04 + 0.03 * math.cos(ang), 0.50 + 0.16 * math.sin(ang))
+        f_r = tmp.faces.new(rings[-1])
+        for idx_l, loop in enumerate(f_r.loops):
+            ang = (2.0 * math.pi * idx_l) / segs
+            loop[uv_layer].uv = (0.96 + 0.03 * math.cos(ang), 0.50 + 0.16 * math.sin(ang))
     except ValueError:
         pass
 
     xform = Matrix.Translation(Vector(loc)) @ Euler((pitch, roll, yaw), "XYZ").to_matrix().to_4x4()
     bmesh.ops.transform(tmp, matrix=xform, verts=tmp.verts)
+    if clamp_ground:
+        for v in tmp.verts:
+            if v.co.z < 0.0:
+                v.co.z = 0.0
     bmesh.ops.recalc_face_normals(tmp, faces=tmp.faces)
-    merge_tmp(bm, tmp)
+    merge_tmp_with_uvs(bm, tmp)
 
 
 def build_sandbag_bunker(bpy: Any) -> None:
-    """Curved chest-high (~1.16m tall, 4.0m wide) staggered military burlap sandbag bunker
-    with damp mud lower course and timber/steel revetment stakes."""
+    """Curved chest-high (~1.14m tall, 4.0m wide) military fighting position built from plump,
+    bevel-rounded overlapping burlap sandbags with zero inter-tier gaps, subtle inner earth filler
+    core, mud-splattered bottom course, and weathered timber/steel revetment stakes."""
     # 4 materials (<= 5 budget)
-    burlap_alb, _, burlap_bump = pbr.gen_burlap_sandbag_maps(size=256, seed=121)
+    burlap_alb, burlap_bump = gen_sewn_burlap_maps(size=256, seed=121, mud_splatter=0.0)
     mat_burlap = pbr.make_pbr_textured_material(
         "SandbagBurlapUpper",
         burlap_alb,
         bump_map=burlap_bump,
-        bump_strength=0.45,
+        bump_strength=0.46,
         metallic=0.0,
         roughness=0.88,
-        jpeg_quality=80,
+        jpeg_quality=78,
     )
-    mud_burlap_base, _, mud_burlap_bump = pbr.gen_burlap_sandbag_maps(size=256, seed=122)
-    mud_tint = np.array([0.56, 0.50, 0.42], dtype=np.float32)
-    mud_burlap_alb = np.clip(mud_burlap_base * mud_tint[None, None, :], 0.0, 1.0)
+    mud_burlap_alb, mud_burlap_bump = gen_sewn_burlap_maps(size=256, seed=122, mud_splatter=0.85)
     mat_mud_bag = pbr.make_pbr_textured_material(
         "SandbagMudLower",
         mud_burlap_alb,
         bump_map=mud_burlap_bump,
-        bump_strength=0.42,
+        bump_strength=0.44,
         metallic=0.0,
         roughness=0.82,
-        jpeg_quality=80,
+        jpeg_quality=78,
     )
     timber_alb, _, _ = pbr.gen_bark_maps(size=256, seed=123, moss=0.28)
     mat_timber = pbr.make_pbr_textured_material(
@@ -801,7 +946,7 @@ def build_sandbag_bunker(bpy: Any) -> None:
         timber_alb,
         metallic=0.02,
         roughness=0.86,
-        jpeg_quality=76,
+        jpeg_quality=74,
     )
     steel_alb, _, _ = pbr.gen_brushed_metal_maps(
         size=256, seed=124, base=(0.24, 0.20, 0.17), wear=0.45, rust=0.58
@@ -811,7 +956,7 @@ def build_sandbag_bunker(bpy: Any) -> None:
         steel_alb,
         metallic=0.68,
         roughness=0.58,
-        jpeg_quality=76,
+        jpeg_quality=74,
     )
 
     def arc_point_and_yaw(u: float) -> tuple[float, float, float]:
@@ -823,17 +968,20 @@ def build_sandbag_bunker(bpy: Any) -> None:
         return (x, y, -ang)
 
     bm_lower = bmesh.new()
+    bm_lower.loops.layers.uv.verify()
     bm_upper = bmesh.new()
+    bm_upper.loops.layers.uv.verify()
 
-    # 5 staggered running-bond courses (6 / 5 / 6 / 5 / 6) so every bag bridges the seam below!
+    # 5 tightly overlapping running-bond courses (step = 0.195m, bag height = 0.270m => 0.075m
+    # vertical crush overlap and ~0.08m end-to-end shoulder overlap for ZERO daylight gaps!).
     # Top course omits center 2 bags to form a chest-high tactical rifle firing embrasure.
     course_defs = [
         # (z_center, bag_count, u_margin, depth, height, is_mud_course)
-        (0.098, 6, 0.00, 0.48, 0.26, True),
-        (0.320, 5, 0.08, 0.45, 0.25, False),
-        (0.540, 6, 0.01, 0.43, 0.25, False),
-        (0.760, 5, 0.09, 0.41, 0.25, False),
-        (0.980, 6, 0.03, 0.38, 0.24, False),
+        (0.105, 6, 0.00, 0.52, 0.275, True),
+        (0.295, 5, 0.075, 0.49, 0.270, False),
+        (0.490, 6, 0.008, 0.47, 0.270, False),
+        (0.685, 5, 0.082, 0.45, 0.268, False),
+        (0.880, 6, 0.025, 0.43, 0.260, False),
     ]
 
     bag_idx = 0
@@ -845,41 +993,59 @@ def build_sandbag_bunker(bpy: Any) -> None:
             frac = i / max(1, count - 1)
             u = u_margin + frac * (1.0 - 2.0 * u_margin)
             ax, ay, yaw = arc_point_and_yaw(u)
-            jitter_y = 0.018 * math.sin(bag_idx * 2.7 + c_idx)
-            jitter_p = 0.028 * math.cos(bag_idx * 1.9)
-            jitter_r = 0.032 * math.sin(bag_idx * 3.1)
-            blen = 0.78 if count == 5 else 0.72
+            jitter_y = 0.012 * math.sin(bag_idx * 2.7 + c_idx)
+            jitter_p = 0.018 * math.cos(bag_idx * 1.9)
+            jitter_r = 0.022 * math.sin(bag_idx * 3.1)
+            blen = 0.86 if count == 5 else 0.79
             target_bm = bm_lower if (is_mud or (c_idx == 1 and i in (0, count - 1))) else bm_upper
             add_sandbag(
                 target_bm,
                 (ax, ay + jitter_y, zc),
-                yaw + 0.04 * math.sin(bag_idx * 1.7),
+                yaw + 0.03 * math.sin(bag_idx * 1.7),
                 length=blen,
                 depth=depth,
                 height=height,
                 pitch=jitter_p,
                 roll=jitter_r,
                 seed_phase=float(bag_idx) * 0.85,
+                clamp_ground=(c_idx == 0),
             )
             bag_idx += 1
 
-    # Ground-level reinforcement corner bags flanking the wings
+    # Ground-level mud-splattered reinforcement corner bags flanking the wings
     for sx in (-1.0, 1.0):
         add_sandbag(
             bm_lower,
-            (sx * 1.78, 0.44, 0.098),
-            sx * 0.95,
-            length=0.64,
-            depth=0.44,
-            height=0.25,
+            (sx * 1.76, 0.42, 0.105),
+            sx * 0.92,
+            length=0.70,
+            depth=0.46,
+            height=0.270,
             seed_phase=sx * 3.3,
+            clamp_ground=True,
         )
 
+    # Subtle recessed curved inner earth-sand filler core sealing the heart of the stacked wall
+    # so zero sky slivers can ever peek between overlapping sandbag joints at oblique angles!
+    core_us = [0.06, 0.24, 0.42, 0.58, 0.76, 0.94]
+    for i in range(len(core_us) - 1):
+        u0, u1 = core_us[i], core_us[i + 1]
+        p0x, p0y, _ = arc_point_and_yaw(u0)
+        p1x, p1y, _ = arc_point_and_yaw(u1)
+        seg_len = math.hypot(p1x - p0x, p1y - p0y) + 0.06
+        seg_yaw = math.atan2(p1y - p0y, p1x - p0x)
+        # Keep center embrasure section below course 4 (0.76m) and wings up to 0.84m
+        core_h = 0.74 if i == 2 else 0.84
+        tmp_c = bmesh.new()
+        add_box(tmp_c, (seg_len, 0.24, core_h), ((p0x + p1x) * 0.5, (p0y + p1y) * 0.5, core_h * 0.5), (0.0, 0.0, seg_yaw))
+        pbr.apply_box_uvs(tmp_c, scale=1.4)
+        merge_tmp_with_uvs(bm_lower, tmp_c)
+
     new_mesh_object(
-        bpy, "SandbagBunkerMudBase", bm_lower, mat_mud_bag, smooth_angle_deg=55.0, uv_mode="box", uv_scale=1.6
+        bpy, "SandbagBunkerMudBase", bm_lower, mat_mud_bag, smooth_angle_deg=58.0, uv_mode="none"
     )
     new_mesh_object(
-        bpy, "SandbagBunkerBurlap", bm_upper, mat_burlap, smooth_angle_deg=55.0, uv_mode="box", uv_scale=1.6
+        bpy, "SandbagBunkerBurlap", bm_upper, mat_burlap, smooth_angle_deg=58.0, uv_mode="none"
     )
 
     # --- 3. Weathered Timber Revetment Stakes & Rear Bracing Planks ---
@@ -891,24 +1057,26 @@ def build_sandbag_bunker(bpy: Any) -> None:
         # Offset slightly behind the concave rear face (+Y direction along local normal)
         nx = -math.sin(yaw)
         ny = math.cos(yaw)
-        px = ax + nx * 0.24
-        py = ay + ny * 0.24
+        px = ax + nx * 0.27
+        py = ay + ny * 0.27
         stake_positions.append((px, py))
-        h = 1.18 if idx not in (2, 3, 4) else 0.98
-        add_cylinder_between(bm_timber, (px, py, 0.0), (px, py, h - 0.08), 0.052, 0.046, segments=7)
-        add_cylinder_between(bm_timber, (px, py, h - 0.08), (px, py, h), 0.046, 0.015, segments=7)
+        h = 1.12 if idx not in (2, 3, 4) else 0.92
+        add_cylinder_between(
+            bm_timber, (px, py, 0.0), (px, py, h - 0.07), 0.052, 0.044, segments=6, cap_ends=False
+        )
+        add_cylinder_between(bm_timber, (px, py, h - 0.07), (px, py, h), 0.044, 0.014, segments=6)
 
     # Horizontal timber kick-planks bridging the rear revetment stakes
-    for pz in (0.30, 0.68):
-        for i in range(len(stake_positions) - 1):
+    for pz in (0.28, 0.64):
+        for i in (0, 2, 4):
             p0 = stake_positions[i]
-            p1 = stake_positions[i + 1]
+            p1 = stake_positions[i + 2]
             mid = ((p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5, pz)
             dx = p1[0] - p0[0]
             dy = p1[1] - p0[1]
-            seg_len = math.hypot(dx, dy) + 0.04
+            seg_len = math.hypot(dx, dy) + 0.08
             seg_yaw = math.atan2(dy, dx)
-            add_box(bm_timber, (seg_len, 0.055, 0.14), mid, (0.0, 0.0, seg_yaw), bevel=0.008)
+            add_box(bm_timber, (seg_len, 0.055, 0.14), mid, (0.0, 0.0, seg_yaw))
 
     new_mesh_object(
         bpy, "SandbagTimberRevetment", bm_timber, mat_timber, smooth_angle_deg=44.0, uv_mode="box", uv_scale=1.2
@@ -918,10 +1086,12 @@ def build_sandbag_bunker(bpy: Any) -> None:
     bm_steel = bmesh.new()
     for sx in (-1.0, 1.0):
         ax, ay, _ = arc_point_and_yaw(0.02 if sx < 0 else 0.98)
-        add_box(bm_steel, (0.045, 0.045, 1.14), (ax + sx * 0.26, ay + 0.06, 0.57))
-        add_box(bm_steel, (0.075, 0.020, 1.10), (ax + sx * 0.26, ay + 0.08, 0.55))
+        add_box(bm_steel, (0.045, 0.045, 1.08), (ax + sx * 0.28, ay + 0.06, 0.54))
+        add_box(bm_steel, (0.075, 0.020, 1.04), (ax + sx * 0.28, ay + 0.08, 0.52))
     for px, py in stake_positions:
-        add_cylinder_between(bm_steel, (px, py, 0.66), (px, py, 0.70), 0.060, 0.060, segments=7)
+        add_cylinder_between(
+            bm_steel, (px, py, 0.62), (px, py, 0.66), 0.058, 0.058, segments=6, cap_ends=False
+        )
     new_mesh_object(
         bpy, "SandbagSteelPickets", bm_steel, mat_steel, smooth_angle_deg=35.0, uv_mode="box", uv_scale=2.0
     )

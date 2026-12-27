@@ -570,7 +570,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect(initialState?.["mode"]).toBe("hub");
     expect(initialState?.["hubModal"]).toBe("none");
     expect(initialState?.["operationId"]).toBe("sludge-valley");
-    expect(initialState?.["totalModels"]).toBe(23);
+    expect(initialState?.["totalModels"]).toBe(34);
     expect(initialState?.["totalModels"]).toBe(TOXIC_MODEL_IDS.length);
     expect(initialState?.["modelsReady"]).toBe(true);
     expect(Number(initialState?.["activeLights"])).toBeLessThanOrEqual(4);
@@ -829,7 +829,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     await vi.waitFor(() => {
       expect(debug.getState()?.["modelsReady"]).toBe(true);
     });
-    expect(debug.getState()?.["loadedModels"]).toBe(23);
+    expect(debug.getState()?.["loadedModels"]).toBe(34);
     expect(debug.getState()?.["totalModels"]).toBe(TOXIC_MODEL_IDS.length);
 
     const active = debug.getActive();
@@ -1475,7 +1475,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect(debug.getState()?.["loading"]).toBe(false);
     expect(debug.getState()?.["loadingProgress"]).toBe(1);
     expect(debug.getState()?.["modelsReady"]).toBe(true);
-    expect(debug.getState()?.["loadedModels"]).toBe(23);
+    expect(debug.getState()?.["loadedModels"]).toBe(34);
     expect(debug.getState()?.["loadedModels"]).toBe(TOXIC_MODEL_IDS.length);
     expect(debug.getState()?.["mode"]).toBe("hub");
     expect(loadingOverlay?.classList.contains("visible")).toBe(false);

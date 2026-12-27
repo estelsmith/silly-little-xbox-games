@@ -493,12 +493,15 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(second.scene.textures).toHaveLength(0);
   });
 
-  it("swaps explosive-barrel, supply-crate, and tendril-arch fallbacks to .glb instances without leaking resources", async () => {
+  it("swaps world prop fallbacks (barrels, crates, arches, class-locker, jersey-barriers, helipad-flares, chopper, nest-craters, mossy-boulders, fallen-logs) to .glb instances without leaking resources", async () => {
     const { scene } = createBrowserLikeScene();
     const sim = new SludgeSquadSimulation("strike");
     const layout = sim.world;
 
-    const loader: ModelContainerLoader = (_source, targetScene) => {
+    const loader: ModelContainerLoader = (source, targetScene) => {
+      const srcStr = typeof source === "string" ? source : "";
+      const isChopper = srcStr.includes("extraction-chopper");
+      const isThinBatch = srcStr.includes("mossy-boulder") || srcStr.includes("fallen-log");
       const mat = new PBRMaterial("mock-prop-pbr", targetScene);
       const mesh = new Mesh("mock-prop-mesh", targetScene);
       mesh.material = mat;
@@ -507,12 +510,25 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
         meshes: [mesh],
         instantiateModelsToScene: (nameFn: (n: string) => string) => {
           const rootNode = new TransformNode(nameFn("Root"), targetScene);
+          if (isThinBatch) {
+            // Simulate glTF __root__ X-reflection (diag(-1, 1, 1)) to exercise ThinInstance conjugation
+            rootNode.scaling.set(-1, 1, 1);
+          }
           const childMesh = new Mesh(nameFn("Child"), targetScene);
           childMesh.parent = rootNode;
+          const extraNodes: TransformNode[] = [];
+          if (isChopper) {
+            const mainRotor = new TransformNode(nameFn("MainRotor"), targetScene);
+            mainRotor.parent = rootNode;
+            const tailRotor = new TransformNode(nameFn("TailRotor"), targetScene);
+            tailRotor.parent = rootNode;
+            extraNodes.push(mainRotor, tailRotor);
+          }
           return {
             rootNodes: [rootNode],
             animationGroups: [],
             dispose: () => {
+              for (const n of extraNodes) n.dispose();
               childMesh.dispose();
               rootNode.dispose();
             },
@@ -535,13 +551,21 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     });
     renderer = new ToxicWorldRenderer(scene, layout, catalog);
 
-    // Before async models resolve, procedural fallbacks exist for barrels, crates, arches, wrecks, sandbags & terminal
+    // Before async models resolve, procedural fallbacks exist for all swappable props & scatter
     expect(scene.meshes.some((m) => m.name.startsWith("fb-barrel-body-"))).toBe(true);
     expect(scene.meshes.some((m) => m.name.startsWith("fb-crate-body-"))).toBe(true);
     expect(scene.meshes.some((m) => m.name.startsWith("fb-arch-seg-"))).toBe(true);
     expect(scene.meshes.some((m) => m.name.startsWith("fb-wreck-chassis-"))).toBe(true);
     expect(scene.meshes.some((m) => m.name.startsWith("fb-sandbag-lo-"))).toBe(true);
     expect(scene.meshes.some((m) => m.name === "fb-barracks-terminal-desk")).toBe(true);
+    expect(scene.meshes.some((m) => m.name.startsWith("fb-hub-locker-cab-"))).toBe(true);
+    expect(scene.getMeshByName("hub-ammo-supply-box")).not.toBeNull();
+    expect(scene.meshes.some((m) => m.name.startsWith("fb-barrier-body-"))).toBe(true);
+    expect(scene.meshes.some((m) => m.name.startsWith("fb-flare-canister-"))).toBe(true);
+    expect(scene.getMeshByName("fb-chopper-body")).not.toBeNull();
+    expect(scene.meshes.some((m) => m.name.startsWith("nest-crater-nest-"))).toBe(true);
+    expect(scene.meshes.some((m) => m.name.startsWith("scatter-boulder-"))).toBe(true);
+    expect(scene.getMeshByName("toxic-fallen-log-proto")).not.toBeNull();
 
     await vi.waitFor(() => {
       expect(catalog.areModelsReady()).toBe(true);
@@ -554,18 +578,35 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(scene.meshes.some((m) => m.name.startsWith("fb-wreck-"))).toBe(false);
     expect(scene.meshes.some((m) => m.name.startsWith("fb-sandbag-"))).toBe(false);
     expect(scene.meshes.some((m) => m.name.startsWith("fb-barracks-terminal-"))).toBe(false);
+    expect(scene.meshes.some((m) => m.name.startsWith("fb-hub-locker-"))).toBe(false);
+    expect(scene.getMeshByName("hub-ammo-supply-box")).toBeNull();
+    expect(scene.getMeshByName("hub-ammo-supply-lid")).toBeNull();
+    expect(scene.meshes.some((m) => m.name.startsWith("fb-barrier-"))).toBe(false);
+    expect(scene.meshes.some((m) => m.name.startsWith("fb-flare-canister-"))).toBe(false);
+    expect(scene.getMeshByName("fb-chopper-body")).toBeNull();
+    expect(scene.meshes.some((m) => m.name.startsWith("nest-crater-nest-"))).toBe(false);
+    expect(scene.meshes.some((m) => m.name.startsWith("scatter-boulder-"))).toBe(false);
+    expect(scene.getMeshByName("toxic-fallen-log-proto")).toBeNull();
     expect(scene.materials.some((m) => m.name.startsWith("fb-barrel-"))).toBe(false);
     expect(scene.materials.some((m) => m.name.startsWith("fb-crate-"))).toBe(false);
     expect(scene.materials.some((m) => m.name.startsWith("fb-arch-"))).toBe(false);
     expect(scene.materials.some((m) => m.name.startsWith("fb-wreck-"))).toBe(false);
     expect(scene.materials.some((m) => m.name.startsWith("fb-sandbag-"))).toBe(false);
     expect(scene.materials.some((m) => m.name.startsWith("fb-terminal-"))).toBe(false);
+    expect(scene.materials.some((m) => m.name.startsWith("fb-locker-"))).toBe(false);
+    expect(scene.materials.some((m) => m.name.startsWith("fb-hub-ammo-"))).toBe(false);
+    expect(scene.materials.some((m) => m.name.startsWith("fb-barrier-"))).toBe(false);
+    expect(scene.materials.some((m) => m.name.startsWith("fb-flare-"))).toBe(false);
+    expect(scene.materials.some((m) => m.name.startsWith("fb-chopper-"))).toBe(false);
+    expect(scene.getMaterialByName("nest-crater-mat")).toBeNull();
+    expect(scene.getMaterialByName("toxic-boulder-mat")).toBeNull();
+    expect(scene.getMaterialByName("toxic-fallen-log-mat")).toBeNull();
 
-    // Shared cliff diffuse texture remains intact after disposing tendril arch fallback material (cliffBump removed)
+    // Shared cliff diffuse texture remains intact after disposing tendril arch & boulder fallback materials
     expect(scene.textures.some((t) => t.name === "toxic-tex-cliff-diff")).toBe(true);
     expect(scene.textures.some((t) => t.name === "toxic-tex-cliff-bump")).toBe(false);
 
-    // All barrels, crates, tendril arches, wrecked cars, sandbag bunkers & barracks terminal have live .glb meshes
+    // All barrels, crates, arches, wrecks, sandbags, terminal, locker, bench crate, barriers, flares, chopper, craters & ThinInstance scatter have live .glb meshes
     expect(scene.meshes.filter((m) => m.name.startsWith("glb-barrel-")).length).toBe(
       layout.barrelSpawns.length,
     );
@@ -573,6 +614,9 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
       layout.crateSpawns.length,
     );
     expect(scene.meshes.filter((m) => m.name.startsWith("crate-beacon-crate-")).length).toBe(
+      layout.crateSpawns.length,
+    );
+    expect(scene.meshes.filter((m) => m.name.startsWith("crate-stencil-crate-")).length).toBe(
       layout.crateSpawns.length,
     );
     const tendrilArchCount = layout.props.filter((p) => p.kind === "tendril-arch").length;
@@ -586,6 +630,28 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
       layout.sandbagBunkers.length,
     );
     expect(scene.meshes.filter((m) => m.name.startsWith("glb-barracks-terminal")).length).toBe(1);
+    expect(scene.meshes.filter((m) => m.name.startsWith("glb-class-locker")).length).toBe(1);
+    expect(scene.meshes.filter((m) => m.name.startsWith("glb-hub-ammo-crate")).length).toBe(1);
+    const barrierCount = layout.colliders.filter((c) => c.kind === "barrier").length;
+    expect(scene.meshes.filter((m) => m.name.startsWith("glb-barrier-")).length).toBe(barrierCount);
+    expect(scene.meshes.filter((m) => m.name.startsWith("glb-extraction-flare-")).length).toBe(4);
+    expect(
+      scene.meshes.filter(
+        (m) => m.name.startsWith("extraction-flare-smoke-") && m.getClassName() === "InstancedMesh",
+      ).length,
+    ).toBe(8);
+    expect(scene.getTransformNodeByName("glb-extraction-chopper_root")).not.toBeNull();
+    expect(scene.meshes.filter((m) => m.name.startsWith("glb-nest-crater-")).length).toBe(
+      layout.nestSpawns.length,
+    );
+
+    // ThinInstance mossy-boulder & fallen-log .glb batches (1 draw call each!)
+    const boulderBatch = scene.getMeshByName("glb-mossy-boulder-batch") as Mesh | null;
+    const logBatch = scene.getMeshByName("glb-fallen-log-batch") as Mesh | null;
+    expect(boulderBatch).not.toBeNull();
+    expect(logBatch).not.toBeNull();
+    expect(boulderBatch?.thinInstanceCount).toBe(layout.boulders.length);
+    expect(logBatch?.thinInstanceCount ?? 0).toBeGreaterThan(0);
 
     // Verify sync() hides supply crates in Hub mode and toggles visibility cleanly in mission mode
     renderer.sync(sim);
@@ -604,6 +670,47 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     renderer.sync(sim);
     expect(barrelRoot?.isEnabled()).toBe(false);
     expect(crateRoot?.isEnabled()).toBe(false);
+
+    // Verify Extraction Chopper descends smoothly & spins MainRotor + TailRotor during extraction and victory
+    const chopperRoot = scene.getTransformNodeByName("extraction-chopper-root");
+    const mainRotor = scene.getTransformNodeByName("glb-extraction-chopper_MainRotor");
+    const tailRotor = scene.getTransformNodeByName("glb-extraction-chopper_TailRotor");
+    expect(chopperRoot).not.toBeNull();
+    expect(mainRotor).not.toBeNull();
+    expect(tailRotor).not.toBeNull();
+
+    sim.stage = "extraction";
+    sim.extractionRemainingSec = 35;
+    sim.visualTimeSec = 1.0;
+    renderer.sync(sim);
+    const startY = chopperRoot?.position.y ?? 0;
+    const rotorY1 = mainRotor?.rotation.y ?? 0;
+    const tailX1 = tailRotor?.rotation.x ?? 0;
+    expect(startY).toBeGreaterThan(22);
+
+    sim.extractionRemainingSec = 5;
+    sim.visualTimeSec = 2.0;
+    renderer.sync(sim);
+    const midY = chopperRoot?.position.y ?? 0;
+    expect(midY).toBeLessThan(startY - 12);
+    expect(mainRotor?.rotation.y).not.toBeCloseTo(rotorY1, 2);
+    expect(tailRotor?.rotation.x).not.toBeCloseTo(tailX1, 2);
+
+    // Victory keeps extraction chopper hovering cleanly over the helipad
+    sim.mode = "victory";
+    sim.extractionRemainingSec = 0;
+    sim.visualTimeSec = 3.0;
+    renderer.sync(sim);
+    expect(scene.getTransformNodeByName("extraction-beacon-root")?.isEnabled()).toBe(true);
+    expect(chopperRoot?.position.y ?? 99).toBeLessThan(8.5);
+
+    // World reset restores extraction chopper altitude cleanly
+    sim.worldRevision += 1;
+    sim.mode = "hub";
+    sim.stage = "nests";
+    renderer.sync(sim);
+    expect(scene.getTransformNodeByName("extraction-beacon-root")?.isEnabled()).toBe(false);
+    expect(chopperRoot?.position.y).toBeCloseTo(26, 2);
 
     // Clean disposal leaves zero leaked meshes, materials, procedural textures, or lights
     renderer.dispose();
@@ -1246,6 +1353,89 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
       expect(aliveGroup?.isWorldMatrixFrozen).toBe(true);
       expect(fallbackMound?.isWorldMatrixFrozen).toBe(true);
     }
+
+    renderer.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.textures).toHaveLength(0);
+    expect(scene.lights).toHaveLength(0);
+  });
+
+  it("polishes environment props: feathered conifers, matte crags, caged lamps, drill-rig seating, non-torus pylon/crate beacons, feathered extraction VFX, crossed-quad sparks & skyline aviation lights", () => {
+    const { scene } = createBrowserLikeScene();
+    const sim = new SludgeSquadSimulation("strike");
+    const catalog = new ToxicModelCatalog(scene);
+    const renderer = new ToxicWorldRenderer(scene, sim.world, catalog);
+
+    expect(renderer.getActiveLightCount()).toBeLessThanOrEqual(4);
+
+    // 1. Feathered alpha-tested conifer silhouette cards + matte rough perimeter crags
+    const coniferMat = scene.getMaterialByName("toxic-distant-pine-mat") as StandardMaterial | null;
+    expect(coniferMat?.diffuseTexture).toBeInstanceOf(DynamicTexture);
+    expect(coniferMat?.useAlphaFromDiffuseTexture).toBe(true);
+    expect(coniferMat?.alphaCutOff).toBeGreaterThan(0.3);
+    expect(coniferMat?.backFaceCulling).toBe(false);
+
+    const cliffMat = scene.getMaterialByName("toxic-cliff-mat") as StandardMaterial | null;
+    expect(cliffMat?.specularPower).toBe(8);
+    expect(cliffMat?.specularColor.r ?? 1).toBeLessThan(0.15);
+
+    // 2. Non-torus winch pylon strobe flares (inside cage y=2.26) & grounded crate stencil + latch-LED
+    const pylonHaloMat = scene.getMaterialByName(
+      "pylon-beacon-halo-mat",
+    ) as StandardMaterial | null;
+    expect(pylonHaloMat?.emissiveTexture).toBeInstanceOf(DynamicTexture);
+    expect(pylonHaloMat?.alphaMode).toBe(Constants.ALPHA_ADD);
+    const firstPylon = sim.world.winchAnchors.find((a) => !a.isBlastGate);
+    const pylonHalo = firstPylon ? scene.getMeshByName(`pylon-halo-${firstPylon.id}`) : null;
+    expect(pylonHalo?.position.y).toBeCloseTo(2.26, 2);
+
+    const firstCrate = sim.world.crateSpawns[0];
+    const crateLed = firstCrate ? scene.getMeshByName(`crate-beacon-${firstCrate.id}`) : null;
+    const crateStencil = firstCrate ? scene.getMeshByName(`crate-stencil-${firstCrate.id}`) : null;
+    expect(crateLed?.position.y).toBeCloseTo(0.68, 2);
+    expect(crateLed?.position.z).toBeCloseTo(-0.54, 2);
+    expect(crateStencil?.position.y).toBeCloseTo(0.05, 2);
+
+    // 3. Caged lamps on Outpost Gate & Blast Gate, low concrete drill pads seating drill-rig-w/e cleanly atop
+    expect(scene.getMeshByName("hub-gate-lamp-cage-l")).not.toBeNull();
+    expect(scene.getMeshByName("hub-gate-lamp-cage-r")).not.toBeNull();
+    expect(scene.getMeshByName("blast-gate-status-cage")).not.toBeNull();
+    expect(scene.getMeshByName("toxic-beacon-halo-amber-proto")).not.toBeNull();
+    expect(scene.getMeshByName("toxic-beacon-halo-red-proto")).not.toBeNull();
+
+    const drillRigW = scene.getTransformNodeByName("drill-rig-drill-rig-w");
+    const drillPropW = sim.world.props.find((p) => p.id === "drill-rig-w");
+    expect(drillRigW).not.toBeNull();
+    if (drillRigW && drillPropW) {
+      const groundY = sampleTerrainHeight(drillPropW.x, drillPropW.z);
+      expect(drillRigW.position.y).toBeGreaterThan(groundY + 0.9);
+    }
+
+    // 4. Feathered extraction sky-beam, ground-flush stencil ring, additive flare flames + smoke & crossed-quad blast gate sparks
+    const beamMat = scene.getMaterialByName("extraction-beam-mat") as StandardMaterial | null;
+    expect(beamMat?.opacityTexture).toBeInstanceOf(DynamicTexture);
+    expect(beamMat?.alphaMode).toBe(Constants.ALPHA_ADD);
+
+    const ringMat = scene.getMaterialByName("extraction-ring-mat") as StandardMaterial | null;
+    expect(ringMat?.opacityTexture).toBeInstanceOf(DynamicTexture);
+    expect(ringMat?.isFrozen).toBe(false);
+
+    const flareMat = scene.getMaterialByName("extraction-flare-mat") as StandardMaterial | null;
+    expect(flareMat?.emissiveTexture).toBeInstanceOf(DynamicTexture);
+    expect(flareMat?.emissiveColor.r).toBe(0);
+    expect(flareMat?.emissiveColor.g).toBe(0);
+    expect(flareMat?.emissiveColor.b).toBe(0);
+    expect(flareMat?.alphaMode).toBe(Constants.ALPHA_ADD);
+
+    const sparkMat = scene.getMaterialByName("blast-gate-spark-mat") as StandardMaterial | null;
+    expect(sparkMat?.emissiveTexture).toBeInstanceOf(DynamicTexture);
+    expect(sparkMat?.alphaMode).toBe(Constants.ALPHA_ADD);
+
+    // 5. Far-north skyline aviation warning lights (0 extra lights)
+    expect(scene.getMeshByName("toxic-skyline-aviation-lights")).not.toBeNull();
+    expect(renderer.getActiveLightCount()).toBeLessThanOrEqual(4);
 
     renderer.dispose();
     catalog.dispose();

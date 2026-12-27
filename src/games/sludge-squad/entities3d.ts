@@ -112,6 +112,7 @@ const DRONE_REPAIR_SPARK_COUNT = 4;
 const MAVERICK_SMOKE_PLUME_COUNT = 6;
 const MAVERICK_HOOD_FLAME_COUNT = 2;
 const BOSS_STUN_ARC_COUNT = 2;
+const FORT_SHOCK_ARC_COUNT = 3;
 const BOSS_CHARGE_LANE_SEGMENTS = 10;
 const ATTACK_ANIM_DURATION_SEC = 0.38;
 const NUKER_PROXIMITY_RADIUS = 6.5;
@@ -152,7 +153,9 @@ const WARMUP_EXTRA_NODE_NAMES: readonly string[] = [
   "vm-dropped-mag-0-alt",
   "blast-gate-sparks",
   "nest-crater-nest-1",
+  "nest-crater-root-nest-1",
   "extraction-root",
+  "extraction-chopper-root",
 ];
 const BOSS_GLOW_INCLUDE_RE = /(pustule|eye|glow|core|sac)/i;
 const DRONE_GLOW_INCLUDE_RE = /(optic|eye|lens|glow|sensor)/i;
@@ -194,6 +197,12 @@ const ZOMBIE_MODEL_IDS: Readonly<Record<RegularZombieKind, ToxicModelId>> = {
   sprinter: "zombie-sprinter",
   nuker: "zombie-nuker",
   spitter: "zombie-spitter",
+};
+
+const FORT_MODEL_IDS: Readonly<Record<FortificationKind, ToxicModelId>> = {
+  "barbed-wire": "fort-barbed-wire",
+  "shock-coil": "fort-shock-coil",
+  "auto-turret": "fort-auto-turret",
 };
 
 const BLOOD_KINDS: readonly BloodKind[] = ["crimson", "toxic", "molten"];
@@ -526,10 +535,14 @@ interface FortificationRig {
   readonly holoReadyMesh: InstancedMesh;
   readonly holoLockedMesh: InstancedMesh;
   readonly builtRoot: TransformNode;
+  readonly fallbacks: AbstractMesh[];
   readonly shadowMeshes: AbstractMesh[];
-  readonly shockRing: Mesh | null;
-  readonly shockRingMat: StandardMaterial | null;
-  readonly shockArcs: Mesh[];
+  modelInstance: ModelInstance | null;
+  usingModel: boolean;
+  modelTurretHead: TransformNode | null;
+  shockRing: Mesh | null;
+  shockRingMat: StandardMaterial | null;
+  readonly shockArcs: InstancedMesh[];
   readonly turretHead: TransformNode | null;
   readonly turretFlashRig: MuzzleFlashRig | null;
   turretBarrelSide: number;
@@ -573,6 +586,10 @@ export class ToxicEntitiesRenderer {
   private chargeLaneTex: DynamicTexture | null = null;
   private medicDomeTex: DynamicTexture | null = null;
   private groundFireFlameTex: DynamicTexture | null = null;
+  private fortHoloReadyTex: DynamicTexture | null = null;
+  private fortHoloLockedTex: DynamicTexture | null = null;
+  private acidBoilTex: DynamicTexture | null = null;
+  private rangeSparkTex: DynamicTexture | null = null;
   private lightningTendrilProto!: Mesh;
   private expSparkProto!: Mesh;
 
@@ -591,8 +608,17 @@ export class ToxicEntitiesRenderer {
   private maverickUsingModel = false;
   private turretYawNode!: TransformNode;
   private turretPitchNode!: TransformNode;
-  private turretBarrelLeft!: InstancedMesh;
-  private turretBarrelRight!: InstancedMesh;
+  private readonly turretFallbacks: AbstractMesh[] = [];
+  private readonly turretFallbackMaterials: StandardMaterial[] = [];
+  private turretInstance: ModelInstance | null = null;
+  private turretUsingModel = false;
+  private turretModelPitch: TransformNode | null = null;
+  private turretModelBarrelL: TransformNode | null = null;
+  private turretModelBarrelR: TransformNode | null = null;
+  private turretModelBarrelLBaseZ = 0;
+  private turretModelBarrelRBaseZ = 0;
+  private turretBarrelLeft: InstancedMesh | null = null;
+  private turretBarrelRight: InstancedMesh | null = null;
   private turretFlashRig: MuzzleFlashRig | null = null;
   private lastTurretCooldownSec = 0;
   private turretBarrelSide = 1;
@@ -602,10 +628,14 @@ export class ToxicEntitiesRenderer {
   private readonly brakeBloomMeshes: Mesh[] = [];
   private lastBrakeVisualState: -1 | 0 | 1 | 2 = -1;
   private ammoBoxRoot!: TransformNode;
+  private readonly ammoBoxFallbacks: AbstractMesh[] = [];
+  private readonly ammoBoxFallbackMaterials: StandardMaterial[] = [];
+  private ammoBoxInstance: ModelInstance | null = null;
+  private ammoBoxUsingModel = false;
   private ammoBoxBeaconMesh!: Mesh;
   private ammoBoxBeaconMat!: StandardMaterial;
-  private readonly ammoBoxReadyColor = Color3.FromHexString("#5CFF3B");
-  private readonly ammoBoxCooldownColor = Color3.FromHexString("#475569");
+  private readonly ammoBoxReadyColor = Color3.FromHexString("#2EE66B");
+  private readonly ammoBoxCooldownColor = Color3.FromHexString("#C48A2C");
   private ammoBoxReadyCached: boolean | null = null;
   private headlightConesNode!: TransformNode;
   private headlightConeMat!: StandardMaterial;
@@ -811,6 +841,9 @@ export class ToxicEntitiesRenderer {
   private readonly rangeSparkHitColor = Color3.FromHexString("#FFB833");
   private readonly rangeSparkHeadColor = Color3.FromHexString("#FFF6CC");
   private readonly fortificationRigs: FortificationRig[] = [];
+  private readonly fortBarbedWireFallbackMaterials: StandardMaterial[] = [];
+  private readonly fortShockCoilFallbackMaterials: StandardMaterial[] = [];
+  private readonly fortAutoTurretFallbackMaterials: StandardMaterial[] = [];
   private fortHoloReadyMat: StandardMaterial | null = null;
   private fortHoloLockedMat: StandardMaterial | null = null;
 
@@ -1363,6 +1396,226 @@ export class ToxicEntitiesRenderer {
     return tex;
   }
 
+  /**
+   * 128×128 stenciled ground-flush tactical blueprint decal for unbuilt Helipad Fortification pads:
+   * chamfered corner brackets, dashed inner border, and subtle central reticle (zero solid box posts!).
+   */
+  private createFortHoloPadTexture(
+    name: string,
+    accentRgb: readonly [number, number, number],
+  ): DynamicTexture | null {
+    if (!canCreateProceduralTexture(this.scene)) {
+      return null;
+    }
+    const size = 128;
+    const tex = new DynamicTexture(name, { width: size, height: size }, this.scene, true);
+    const ctx = tex.getContext();
+    const img = ctx.getImageData(0, 0, size, size);
+    const data = img.data;
+    const [ar, ag, ab] = accentRgb;
+    let offset = 0;
+    for (let y = 0; y < size; y += 1) {
+      const ny = ((y + 0.5) / size) * 2 - 1;
+      const ay = Math.abs(ny);
+      for (let x = 0; x < size; x += 1) {
+        const nx = ((x + 0.5) / size) * 2 - 1;
+        const ax = Math.abs(nx);
+        const boxD = Math.max(ax, ay);
+        const chamferD = ax + ay;
+        const r = Math.hypot(nx, ny);
+
+        // Hard outer chamfered octagon clip (no harsh square edges)
+        if (boxD > 0.94 || chamferD > 1.56) {
+          data[offset] = 0;
+          data[offset + 1] = 0;
+          data[offset + 2] = 0;
+          data[offset + 3] = 0;
+          offset += 4;
+          continue;
+        }
+
+        // Bold chamfered outer corner brackets (L-shaped corners + 45° beveled miter)
+        const inCornerZone = ax > 0.52 && ay > 0.52;
+        const onOuterEdge =
+          (boxD >= 0.84 && boxD <= 0.93 && chamferD <= 1.55) ||
+          (chamferD >= 1.44 && chamferD <= 1.55 && boxD <= 0.93);
+        const cornerBracket = inCornerZone && onOuterEdge ? 0.94 : 0;
+
+        // Crisp dashed inner blueprint perimeter frame
+        const onInnerFrame = boxD >= 0.67 && boxD <= 0.72 && chamferD <= 1.32;
+        const dashCoord = ax > ay ? (ny + 1) * 9 : (nx + 1) * 9;
+        const innerDash = onInnerFrame && dashCoord % 1 < 0.58 ? 0.72 : 0;
+
+        // Subtle inner dashed reticle circle + center tactical crosshair ticks
+        const ang = Math.atan2(ny, nx);
+        const circDash = ((ang + Math.PI) / (Math.PI * 2)) * 16;
+        const onCircle = Math.abs(r - 0.38) < 0.025 && circDash % 1 < 0.55 ? 0.58 : 0;
+        const onCross =
+          (ay < 0.022 && ax > 0.14 && ax < 0.3) || (ax < 0.022 && ay > 0.14 && ay < 0.3) ? 0.62 : 0;
+        const centerDot = r < 0.055 ? 0.7 : 0;
+
+        // Faint blueprint tint inside inner frame
+        const innerFill = boxD < 0.67 && chamferD < 1.24 ? 0.085 : 0;
+
+        const alpha = Math.max(
+          innerFill,
+          Math.max(
+            cornerBracket,
+            Math.max(innerDash, Math.max(onCircle, Math.max(onCross, centerDot))),
+          ),
+        );
+        if (alpha <= 0.005) {
+          data[offset] = 0;
+          data[offset + 1] = 0;
+          data[offset + 2] = 0;
+          data[offset + 3] = 0;
+        } else {
+          const boost = cornerBracket > 0 ? 1.12 : 1.0;
+          data[offset] = Math.min(255, Math.round(ar * boost));
+          data[offset + 1] = Math.min(255, Math.round(ag * boost));
+          data[offset + 2] = Math.min(255, Math.round(ab * boost));
+          data[offset + 3] = Math.min(255, Math.round(alpha * 255));
+        }
+        offset += 4;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    tex.update(true);
+    tex.hasAlpha = true;
+    tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+    tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+    return tex;
+  }
+
+  /**
+   * 96×96 bubbling lime-chartreuse acid-boil & caustic fume sprite (replaces bare 14-seg torus).
+   */
+  private createAcidBoilTexture(): DynamicTexture | null {
+    if (!canCreateProceduralTexture(this.scene)) {
+      return null;
+    }
+    const size = 96;
+    const invHalf = 1 / (size * 0.5);
+    const tex = new DynamicTexture(
+      "toxic-tex-acid-boil",
+      { width: size, height: size },
+      this.scene,
+      true,
+    );
+    const ctx = tex.getContext();
+    const img = ctx.getImageData(0, 0, size, size);
+    const data = img.data;
+    const bubbles: readonly [number, number, number][] = [
+      [0.0, 0.06, 0.24],
+      [-0.36, -0.18, 0.17],
+      [0.34, -0.14, 0.16],
+      [-0.18, 0.36, 0.14],
+      [0.24, 0.32, 0.15],
+    ];
+    let offset = 0;
+    for (let y = 0; y < size; y += 1) {
+      const ny = (y + 0.5) * invHalf - 1;
+      for (let x = 0; x < size; x += 1) {
+        const nx = (x + 0.5) * invHalf - 1;
+        const r = Math.hypot(nx, ny);
+        if (r >= 0.96) {
+          data[offset] = 0;
+          data[offset + 1] = 0;
+          data[offset + 2] = 0;
+          data[offset + 3] = 0;
+          offset += 4;
+          continue;
+        }
+        const edgeFade = Math.max(0, Math.min(1, (0.94 - r) / 0.24));
+        const vapor = Math.exp(-r * r * 2.4) * 0.34;
+        const outerRing = Math.exp(-Math.pow((r - 0.64) / 0.11, 2)) * 0.55;
+        let bubbleRim = 0;
+        let bubbleFill = 0;
+        for (let b = 0; b < bubbles.length; b += 1) {
+          const bub = bubbles[b];
+          if (!bub) continue;
+          const d = Math.hypot(nx - bub[0], ny - bub[1]);
+          const rim = Math.exp(-Math.pow((d - bub[2]) / 0.042, 2));
+          const fill = d < bub[2] ? (1 - d / bub[2]) * 0.38 : 0;
+          if (rim > bubbleRim) bubbleRim = rim;
+          if (fill > bubbleFill) bubbleFill = fill;
+        }
+        const alpha = Math.max(
+          0,
+          Math.min(1, (vapor + outerRing + bubbleRim * 0.88 + bubbleFill) * edgeFade),
+        );
+        const hot = Math.min(1, bubbleRim * 0.9 + outerRing * 0.35);
+        data[offset] = Math.min(255, Math.round(92 + hot * 124));
+        data[offset + 1] = Math.min(255, Math.round(218 + hot * 37));
+        data[offset + 2] = Math.min(255, Math.round(32 + hot * 96));
+        data[offset + 3] = Math.round(alpha * 255);
+        offset += 4;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    tex.update(true);
+    tex.hasAlpha = true;
+    tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+    tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+    return tex;
+  }
+
+  /**
+   * 96×96 white-on-alpha 8-ray metallic ricochet spark starburst for Firing Range target hits.
+   */
+  private createRangeSparkTexture(): DynamicTexture | null {
+    if (!canCreateProceduralTexture(this.scene)) {
+      return null;
+    }
+    const size = 96;
+    const invHalf = 1 / (size * 0.5);
+    const tex = new DynamicTexture(
+      "toxic-tex-range-spark",
+      { width: size, height: size },
+      this.scene,
+      true,
+    );
+    const ctx = tex.getContext();
+    const img = ctx.getImageData(0, 0, size, size);
+    const data = img.data;
+    let offset = 0;
+    for (let y = 0; y < size; y += 1) {
+      const ny = (y + 0.5) * invHalf - 1;
+      for (let x = 0; x < size; x += 1) {
+        const nx = (x + 0.5) * invHalf - 1;
+        const r = Math.hypot(nx, ny);
+        if (r >= 0.96) {
+          data[offset] = 0;
+          data[offset + 1] = 0;
+          data[offset + 2] = 0;
+          data[offset + 3] = 0;
+          offset += 4;
+          continue;
+        }
+        const ang = Math.atan2(ny, nx);
+        const majorRays = Math.pow(Math.abs(Math.cos(ang * 2)), 14) * Math.max(0, 1 - r * 1.05);
+        const minorRays =
+          Math.pow(Math.abs(Math.cos(ang * 2 + Math.PI * 0.5)), 18) *
+          0.75 *
+          Math.max(0, 1 - r * 1.25);
+        const core = Math.exp(-r * r * 18) * 1.0;
+        const halo = Math.exp(-r * r * 5.2) * 0.35;
+        const alpha = Math.max(0, Math.min(1, core + halo + majorRays * 0.95 + minorRays));
+        data[offset] = 255;
+        data[offset + 1] = 255;
+        data[offset + 2] = 255;
+        data[offset + 3] = Math.round(alpha * 255);
+        offset += 4;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    tex.update(true);
+    tex.hasAlpha = true;
+    tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+    tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+    return tex;
+  }
+
   private createLightningTendrilProto(): Mesh {
     const mat = this.makeEmissiveMat("lightning-tendril-mat", "#3EE6FF", {
       alpha: 0.94,
@@ -1513,10 +1766,13 @@ export class ToxicEntitiesRenderer {
         }
       }
     }
-    const turretFlashMeshes = this.turretFlashRig?.getMeshes() ?? [];
-    for (const child of this.turretYawNode.getChildMeshes(false)) {
-      if (!turretFlashMeshes.includes(child)) {
-        reg.registerShadowCaster(child, false);
+    if (this.turretInstance) {
+      this.registerHeroShadowCasters(this.turretInstance.root);
+    } else {
+      for (const fb of this.turretFallbacks) {
+        if (fb.isVisible) {
+          reg.registerShadowCaster(fb, false);
+        }
       }
     }
 
@@ -1534,7 +1790,10 @@ export class ToxicEntitiesRenderer {
     // Fortification built structures
     for (let i = 0; i < this.fortificationRigs.length; i += 1) {
       const fort = this.fortificationRigs[i];
-      if (fort) {
+      if (!fort) continue;
+      if (fort.usingModel && fort.modelInstance && fort.kind !== "barbed-wire") {
+        this.registerHeroShadowCasters(fort.modelInstance.root);
+      } else {
         this.registerMeshListShadowCasters(fort.shadowMeshes);
       }
     }
@@ -1549,12 +1808,10 @@ export class ToxicEntitiesRenderer {
       this.unregisterHeroShadowCasters(this.maverickInstance.root);
     }
     this.unregisterMeshListShadowCasters(this.maverickFallbacks);
-    const turretFlashMeshes = this.turretFlashRig?.getMeshes() ?? [];
-    for (const child of this.turretYawNode.getChildMeshes(false)) {
-      if (!turretFlashMeshes.includes(child)) {
-        reg.unregisterShadowCaster(child, false);
-      }
+    if (this.turretInstance) {
+      this.unregisterHeroShadowCasters(this.turretInstance.root);
     }
+    this.unregisterMeshListShadowCasters(this.turretFallbacks);
 
     if (this.bossInstance) {
       this.unregisterHeroShadowCasters(this.bossInstance.root);
@@ -1563,9 +1820,11 @@ export class ToxicEntitiesRenderer {
 
     for (let i = 0; i < this.fortificationRigs.length; i += 1) {
       const fort = this.fortificationRigs[i];
-      if (fort) {
-        this.unregisterMeshListShadowCasters(fort.shadowMeshes);
+      if (!fort) continue;
+      if (fort.modelInstance) {
+        this.unregisterHeroShadowCasters(fort.modelInstance.root);
       }
+      this.unregisterMeshListShadowCasters(fort.shadowMeshes);
     }
   }
 
@@ -1586,6 +1845,16 @@ export class ToxicEntitiesRenderer {
     this.chargeLaneTex = this.createChargeLaneTexture();
     this.medicDomeTex = this.createMedicDomeTexture();
     this.groundFireFlameTex = this.createGroundFireFlameTexture();
+    this.fortHoloReadyTex = this.createFortHoloPadTexture(
+      "toxic-tex-fort-holo-ready",
+      [36, 184, 255],
+    );
+    this.fortHoloLockedTex = this.createFortHoloPadTexture(
+      "toxic-tex-fort-holo-locked",
+      [255, 210, 63],
+    );
+    this.acidBoilTex = this.createAcidBoilTexture();
+    this.rangeSparkTex = this.createRangeSparkTexture();
     this.lightningTendrilProto = this.createLightningTendrilProto();
 
     const sharedSparkTex = this.goreTextures.sparkStreak ?? null;
@@ -1619,10 +1888,11 @@ export class ToxicEntitiesRenderer {
     this.buildMaverickFallbacks();
 
     // Rotating roof HMG turret assembly mounted cleanly on Maverick's cupola swivel ring
-    // Upgraded beveled armor gun-shield w/ viewing slit + ammo feed chute + twin recoiling barrels!
+    // Procedural fallback disposed once UV-PBR maverick-hmg-turret.glb loads!
     const turretMergedMat = this.makeLitMat("maverick-turret-merged", "#FFFFFF", {
       specular: 0.42,
       maxLights: 4,
+      bucket: this.turretFallbackMaterials,
     });
 
     this.turretYawNode = new TransformNode("maverick-turret-yaw", scene);
@@ -1681,7 +1951,7 @@ export class ToxicEntitiesRenderer {
       mergedYaw.parent = this.turretYawNode;
       mergedYaw.material = turretMergedMat;
       mergedYaw.isPickable = false;
-      this.ownedMeshes.push(mergedYaw);
+      this.turretFallbacks.push(mergedYaw);
     }
 
     this.turretPitchNode = new TransformNode("maverick-turret-pitch", scene);
@@ -1740,10 +2010,10 @@ export class ToxicEntitiesRenderer {
       mergedPitch.parent = this.turretPitchNode;
       mergedPitch.material = turretMergedMat;
       mergedPitch.isPickable = false;
-      this.ownedMeshes.push(mergedPitch);
+      this.turretFallbacks.push(mergedPitch);
     }
 
-    // Twin independently recoiling HMG barrels (1 instanced draw call driven by sim.vehicle.turretRecoilLeft/Right)
+    // Twin independently recoiling HMG barrels (fallback disposed when maverick-hmg-turret.glb loads)
     const barrelShaft = CreateCylinder(
       "maverick-hmg-barrel-shaft",
       { height: 1.24, diameterTop: 0.06, diameterBottom: 0.076, tessellation: 8 },
@@ -1768,19 +2038,19 @@ export class ToxicEntitiesRenderer {
     barrelProto.material = turretMergedMat;
     barrelProto.isVisible = false;
     barrelProto.isPickable = false;
-    this.ownedMeshes.push(barrelProto);
+    this.turretFallbacks.push(barrelProto);
 
     this.turretBarrelLeft = barrelProto.createInstance("maverick-hmg-barrel-l");
     this.turretBarrelLeft.parent = this.turretPitchNode;
     this.turretBarrelLeft.position.set(-0.08, 0.04, MAVERICK_BARREL_BASE_Z);
     this.turretBarrelLeft.isPickable = false;
-    this.ownedMeshes.push(this.turretBarrelLeft);
+    this.turretFallbacks.push(this.turretBarrelLeft);
 
     this.turretBarrelRight = barrelProto.createInstance("maverick-hmg-barrel-r");
     this.turretBarrelRight.parent = this.turretPitchNode;
     this.turretBarrelRight.position.set(0.08, 0.04, MAVERICK_BARREL_BASE_Z);
     this.turretBarrelRight.isPickable = false;
-    this.ownedMeshes.push(this.turretBarrelRight);
+    this.turretFallbacks.push(this.turretBarrelRight);
 
     this.turretFlashRig = createMuzzleFlashRig(scene, {
       namePrefix: "maverick-turret-flash",
@@ -1831,8 +2101,14 @@ export class ToxicEntitiesRenderer {
       this.brakeBloomMeshes.push(bloom);
     }
 
-    // Rear tailgate mounted tactical ammo box (merged into 1 static vertex-colored mesh + 1 beacon)
-    this.ammoBoxBeaconMat = this.makeEmissiveMat("maverick-ammo-beacon-mat", "#5CFF3B", {
+    // Rear tailgate mounted tactical supply crate (fallback disposed once supply-crate.glb loads) + recessed status LED
+    const ammoBoxFallbackMat = this.makeLitMat("maverick-ammo-fb-mat", "#FFFFFF", {
+      specular: 0.36,
+      maxLights: 4,
+      bucket: this.ammoBoxFallbackMaterials,
+    });
+    this.ammoBoxBeaconMat = this.makeEmissiveMat("maverick-ammo-beacon-mat", "#2EE66B", {
+      alpha: 0.85,
       freeze: false,
     });
 
@@ -1887,18 +2163,18 @@ export class ToxicEntitiesRenderer {
     if (mergedAmmoBox) {
       mergedAmmoBox.name = "maverick-ammo-box-mesh";
       mergedAmmoBox.parent = this.ammoBoxRoot;
-      mergedAmmoBox.material = turretMergedMat;
+      mergedAmmoBox.material = ammoBoxFallbackMat;
       mergedAmmoBox.isPickable = false;
-      this.ownedMeshes.push(mergedAmmoBox);
+      this.ammoBoxFallbacks.push(mergedAmmoBox);
     }
 
     this.ammoBoxBeaconMesh = CreateBox(
       "maverick-ammo-box-beacon",
-      { width: 0.42, height: 0.065, depth: 0.1 },
+      { width: 0.16, height: 0.022, depth: 0.028 },
       scene,
     );
     this.ammoBoxBeaconMesh.parent = this.ammoBoxRoot;
-    this.ammoBoxBeaconMesh.position.set(0, 0.315, -0.04);
+    this.ammoBoxBeaconMesh.position.set(0, 0.14, -0.205);
     this.ammoBoxBeaconMesh.material = this.ammoBoxBeaconMat;
     this.ammoBoxBeaconMesh.isPickable = false;
     this.ownedMeshes.push(this.ammoBoxBeaconMesh);
@@ -2262,8 +2538,8 @@ export class ToxicEntitiesRenderer {
     this.barricadeRoot.setEnabled(false);
     this.ownedNodes.push(this.barricadeRoot);
 
-    const postMat = this.makeLitMat("barricade-post-mat", "#2B343E", {
-      specular: 0.4,
+    const postMat = this.makeLitMat("barricade-post-mat", "#FFFFFF", {
+      specular: 0.46,
       maxLights: 3,
     });
     const railMat = this.makeEmissiveMat("barricade-rail-mat", "#5CF2FF");
@@ -2281,24 +2557,88 @@ export class ToxicEntitiesRenderer {
     }
 
     for (const sx of [-2.35, 2.35]) {
-      const post = CreateCylinder(
-        `barricade-post-${String(sx)}`,
-        { height: 1.9, diameter: 0.24, tessellation: 8 },
+      // Industrial collared tripod pylon (1 merged draw call per post, grounded cleanly!)
+      const pylonParts: Mesh[] = [];
+
+      const shaft = CreateCylinder(
+        `barricade-shaft-${String(sx)}`,
+        { height: 1.84, diameterTop: 0.21, diameterBottom: 0.26, tessellation: 10 },
         scene,
       );
+      shaft.position.set(0, 0.96, 0);
+      bakeVertexColor(shaft, "#2B343E");
+      shaft.computeWorldMatrix(true);
+      pylonParts.push(shaft);
+
+      const basePlate = CreateCylinder(
+        `barricade-baseplate-${String(sx)}`,
+        { height: 0.08, diameterTop: 0.52, diameterBottom: 0.64, tessellation: 8 },
+        scene,
+      );
+      basePlate.position.set(0, 0.04, 0);
+      bakeVertexColor(basePlate, "#1D242C");
+      basePlate.computeWorldMatrix(true);
+      pylonParts.push(basePlate);
+
+      for (const [cy, dia, h] of [
+        [0.24, 0.34, 0.1],
+        [0.54, 0.32, 0.12],
+        [1.72, 0.3, 0.1],
+        [1.86, 0.34, 0.08],
+      ] as const) {
+        const collar = CreateCylinder(
+          `barricade-collar-${String(sx)}-${String(cy)}`,
+          { height: h, diameter: dia, tessellation: 10 },
+          scene,
+        );
+        collar.position.set(0, cy, 0);
+        bakeVertexColor(collar, "#43505E");
+        collar.computeWorldMatrix(true);
+        pylonParts.push(collar);
+      }
+
+      for (let legIdx = 0; legIdx < 3; legIdx += 1) {
+        const ang = (legIdx / 3) * Math.PI * 2 + (sx < 0 ? 0.35 : Math.PI - 0.35);
+        const ca = Math.cos(ang);
+        const sa = Math.sin(ang);
+        const strut = CreateBox(
+          `barricade-leg-${String(sx)}-${String(legIdx)}`,
+          { width: 0.075, height: 0.58, depth: 0.095 },
+          scene,
+        );
+        strut.position.set(ca * 0.26, 0.27, sa * 0.26);
+        strut.rotation.set(sa * 0.56, 0, -ca * 0.56);
+        bakeVertexColor(strut, "#252E38");
+        strut.computeWorldMatrix(true);
+        pylonParts.push(strut);
+
+        const foot = CreateBox(
+          `barricade-foot-${String(sx)}-${String(legIdx)}`,
+          { width: 0.15, height: 0.06, depth: 0.15 },
+          scene,
+        );
+        foot.position.set(ca * 0.4, 0.03, sa * 0.4);
+        foot.rotation.y = ang;
+        bakeVertexColor(foot, "#1B2129");
+        foot.computeWorldMatrix(true);
+        pylonParts.push(foot);
+      }
+
+      const post = Mesh.MergeMeshes(pylonParts, true, true, undefined, false, false) ?? shaft;
+      post.name = `barricade-post-${String(sx)}`;
       post.parent = this.barricadeRoot;
-      post.position.set(sx, 0.95, 0);
+      post.position.set(sx, 0, 0);
       post.material = postMat;
       post.isPickable = false;
       this.ownedMeshes.push(post);
 
       const emitterOrb = CreateSphere(
         `barricade-emitter-${String(sx)}`,
-        { diameter: 0.28, segments: 8 },
+        { diameter: 0.26, segments: 8 },
         scene,
       );
       emitterOrb.parent = this.barricadeRoot;
-      emitterOrb.position.set(sx, 1.98, 0);
+      emitterOrb.position.set(sx, 2.0, 0);
       emitterOrb.material = railMat;
       emitterOrb.isPickable = false;
       includeMeshInGlow(scene, emitterOrb);
@@ -4719,21 +5059,28 @@ export class ToxicEntitiesRenderer {
 
   private buildAcidPuddlePool(): void {
     const acidTex = this.goreTextures?.acidPuddle ?? null;
-    const bubbleMat = this.makeEmissiveMat("acid-puddle-bubble-mat", "#A6FF52", {
-      alpha: 0.68,
-      backFaceCulling: false,
-    });
+    const bubbleMat = new StandardMaterial("acid-puddle-bubble-mat", this.scene);
+    bubbleMat.disableLighting = true;
+    bubbleMat.backFaceCulling = false;
     bubbleMat.disableDepthWrite = true;
+    bubbleMat.alphaMode = Constants.ALPHA_ADD;
+    bubbleMat.maxSimultaneousLights = 0;
+    if (this.acidBoilTex) {
+      bubbleMat.emissiveTexture = this.acidBoilTex;
+      bubbleMat.opacityTexture = this.acidBoilTex;
+      bubbleMat.emissiveColor = Color3.Black();
+      bubbleMat.alpha = 0.78;
+    } else {
+      bubbleMat.emissiveColor = Color3.FromHexString("#A6FF52");
+      bubbleMat.alpha = 0.68;
+    }
+    bubbleMat.freeze();
+    this.ownedMaterials.push(bubbleMat);
 
-    const bubbleProto = CreateTorus(
-      "acid-puddle-bubble-proto",
-      { diameter: 0.62, thickness: 0.055, tessellation: 14 },
-      this.scene,
-    );
-    bubbleProto.material = bubbleMat;
-    bubbleProto.isVisible = false;
-    bubbleProto.isPickable = false;
-    this.ownedMeshes.push(bubbleProto);
+    // Flat bubbling textured acid-boil crossed-quad + ground-ring sprite (replaces bare 14-seg torus)
+    const bubbleProto = this.createCrossedQuadProto("acid-puddle-bubble-proto", 0.72, bubbleMat, {
+      addHorizontalPlane: true,
+    });
 
     // 1 shared frozen material + 1 instanced ground prototype for all 12 acid puddles!
     const puddleMat = new StandardMaterial("acid-puddle-mat", this.scene);
@@ -4859,21 +5206,42 @@ export class ToxicEntitiesRenderer {
       bullseye.isPickable = false;
 
       const sparkMat = this.makeEmissiveMat(`range-target-spark-mat-${String(i)}`, "#FFB833", {
-        alpha: 0.9,
+        alpha: 0.92,
         backFaceCulling: false,
         freeze: false,
       });
       sparkMat.disableDepthWrite = true;
-      const sparkHalo = CreateSphere(
-        `range-target-spark-${String(i)}`,
-        { diameter: 0.56, segments: 6 },
-        this.scene,
-      );
+      sparkMat.alphaMode = Constants.ALPHA_ADD;
+      sparkMat.maxSimultaneousLights = 0;
+      if (this.rangeSparkTex) {
+        sparkMat.opacityTexture = this.rangeSparkTex;
+      }
+
+      // Crisp 3-plane crossed-quad metallic ricochet spark burst (replaces 6-seg CreateSphere!)
+      const sparkPlaneA = CreatePlane(`range-spark-a-${String(i)}`, { size: 0.76 }, this.scene);
+      sparkPlaneA.computeWorldMatrix(true);
+      const sparkPlaneB = CreatePlane(`range-spark-b-${String(i)}`, { size: 0.76 }, this.scene);
+      sparkPlaneB.rotation.y = Math.PI * 0.5;
+      sparkPlaneB.computeWorldMatrix(true);
+      const sparkPlaneC = CreatePlane(`range-spark-c-${String(i)}`, { size: 0.68 }, this.scene);
+      sparkPlaneC.rotation.set(Math.PI * 0.25, 0, Math.PI * 0.25);
+      sparkPlaneC.computeWorldMatrix(true);
+      const sparkHalo =
+        Mesh.MergeMeshes(
+          [sparkPlaneA, sparkPlaneB, sparkPlaneC],
+          true,
+          true,
+          undefined,
+          false,
+          false,
+        ) ?? sparkPlaneA;
+      sparkHalo.name = `range-target-spark-${String(i)}`;
       sparkHalo.parent = root;
       sparkHalo.position.set(0, 1.18, 0.14);
       sparkHalo.material = sparkMat;
       sparkHalo.isPickable = false;
       sparkHalo.setEnabled(false);
+      includeMeshInGlow(this.scene, sparkHalo);
       this.ownedMeshes.push(sparkHalo);
 
       this.rangeTargetRigs.push({
@@ -4898,88 +5266,97 @@ export class ToxicEntitiesRenderer {
     }
   }
 
-  private createMergedHoloPadProto(name: string, mat: StandardMaterial): Mesh {
-    const parts: Mesh[] = [];
-    const ring = CreateTorus(
-      `${name}-ring`,
-      { diameter: 2.5, thickness: 0.055, tessellation: 20 },
-      this.scene,
-    );
-    ring.position.y = 0.06;
-    ring.computeWorldMatrix(true);
-    parts.push(ring);
-
-    const pad = CreateGround(
-      `${name}-pad`,
-      { width: 2.0, height: 2.0, subdivisions: 1 },
-      this.scene,
-    );
-    pad.position.y = 0.045;
-    pad.computeWorldMatrix(true);
-    parts.push(pad);
-
-    for (let p = 0; p < 4; p += 1) {
-      const ang = (p / 4) * Math.PI * 2 + Math.PI * 0.25;
-      const post = CreateBox(
-        `${name}-post-${String(p)}`,
-        { width: 0.045, height: 0.44, depth: 0.045 },
-        this.scene,
-      );
-      post.position.set(Math.cos(ang) * 1.18, 0.22, Math.sin(ang) * 1.18);
-      post.computeWorldMatrix(true);
-      parts.push(post);
-    }
-
-    const merged = Mesh.MergeMeshes(parts, true, true, undefined, false, false) ?? ring;
-    merged.name = name;
-    merged.material = mat;
-    merged.isVisible = false;
-    merged.isPickable = false;
-    this.excludeFromGlowLayers(merged);
-    this.ownedMeshes.push(merged);
-    return merged;
+  private createHoloPadDecalProto(name: string, mat: StandardMaterial): Mesh {
+    // Crisp ground-flush stenciled tactical blueprint decal (zero vertical box posts, zero torus!)
+    const pad = CreateGround(name, { width: 2.75, height: 2.75, subdivisions: 1 }, this.scene);
+    pad.material = mat;
+    pad.isVisible = false;
+    pad.isPickable = false;
+    this.excludeFromGlowLayers(pad);
+    this.ownedMeshes.push(pad);
+    return pad;
   }
 
   private buildFortifications(): void {
     const slotDefs = createToxicWorldLayout().fortificationSlots;
-    const steelMat = this.makeLitMat("fort-steel-mat", "#283038", {
+    const wireSteelMat = this.makeLitMat("fort-fb-wire-steel-mat", "#283038", {
       specular: 0.48,
       maxLights: 3,
+      bucket: this.fortBarbedWireFallbackMaterials,
     });
-    const razorMat = this.makeLitMat("fort-razor-mat", "#BAC6D2", {
+    const wireRazorMat = this.makeLitMat("fort-fb-wire-razor-mat", "#BAC6D2", {
       specular: 0.78,
       maxLights: 3,
+      bucket: this.fortBarbedWireFallbackMaterials,
     });
-    const copperMat = this.makeLitMat("fort-copper-mat", "#B86B34", {
+    const coilSteelMat = this.makeLitMat("fort-fb-coil-steel-mat", "#283038", {
+      specular: 0.48,
+      maxLights: 3,
+      bucket: this.fortShockCoilFallbackMaterials,
+    });
+    const coilRazorMat = this.makeLitMat("fort-fb-coil-razor-mat", "#BAC6D2", {
+      specular: 0.78,
+      maxLights: 3,
+      bucket: this.fortShockCoilFallbackMaterials,
+    });
+    const coilCopperMat = this.makeLitMat("fort-fb-coil-copper-mat", "#B86B34", {
       specular: 0.62,
       maxLights: 3,
+      bucket: this.fortShockCoilFallbackMaterials,
     });
-    const turretMergedMat = this.makeLitMat("fort-turret-merged-mat", "#FFFFFF", {
+    const coilRailMat = this.makeEmissiveMat("fort-fb-coil-rail-mat", "#32E4FF", {
+      alpha: 0.88,
+      bucket: this.fortShockCoilFallbackMaterials,
+    });
+    const turretMergedMat = this.makeLitMat("fort-fb-turret-merged-mat", "#FFFFFF", {
       specular: 0.4,
       maxLights: 3,
+      bucket: this.fortAutoTurretFallbackMaterials,
     });
-    const sensorMat = this.makeEmissiveMat("fort-turret-sensor-mat", "#FFD23F");
-    const arcMat = this.makeEmissiveMat("fort-shock-arc-mat", "#32E4FF", { alpha: 0.88 });
+    const sensorMat = this.makeEmissiveMat("fort-fb-turret-sensor-mat", "#FFD23F", {
+      bucket: this.fortAutoTurretFallbackMaterials,
+    });
 
-    // 2 shared instanced holo pad prototypes (all unbuilt fortification pads render in 1-2 draws!)
-    this.fortHoloReadyMat = this.makeEmissiveMat("fort-holo-ready-mat", "#2BB8CC", {
-      alpha: 0.22,
-      backFaceCulling: false,
-      freeze: false,
-    });
+    // 2 shared instanced stenciled blueprint ground decal prototypes (1-2 draws for ALL unbuilt pads!)
+    this.fortHoloReadyMat = new StandardMaterial("fort-holo-ready-mat", this.scene);
+    this.fortHoloReadyMat.disableLighting = true;
+    this.fortHoloReadyMat.backFaceCulling = false;
     this.fortHoloReadyMat.disableDepthWrite = true;
-    this.fortHoloLockedMat = this.makeEmissiveMat("fort-holo-locked-mat", "#C48422", {
-      alpha: 0.18,
-      backFaceCulling: false,
-      freeze: false,
-    });
-    this.fortHoloLockedMat.disableDepthWrite = true;
+    this.fortHoloReadyMat.maxSimultaneousLights = 0;
+    this.fortHoloReadyMat.zOffset = -1.6;
+    if (this.fortHoloReadyTex) {
+      this.fortHoloReadyMat.emissiveTexture = this.fortHoloReadyTex;
+      this.fortHoloReadyMat.opacityTexture = this.fortHoloReadyTex;
+      this.fortHoloReadyMat.emissiveColor = Color3.Black();
+      this.fortHoloReadyMat.alpha = 0.72;
+    } else {
+      this.fortHoloReadyMat.emissiveColor = Color3.FromHexString("#24B8FF");
+      this.fortHoloReadyMat.alpha = 0.22;
+    }
+    this.ownedMaterials.push(this.fortHoloReadyMat);
 
-    const holoReadyProto = this.createMergedHoloPadProto(
+    this.fortHoloLockedMat = new StandardMaterial("fort-holo-locked-mat", this.scene);
+    this.fortHoloLockedMat.disableLighting = true;
+    this.fortHoloLockedMat.backFaceCulling = false;
+    this.fortHoloLockedMat.disableDepthWrite = true;
+    this.fortHoloLockedMat.maxSimultaneousLights = 0;
+    this.fortHoloLockedMat.zOffset = -1.6;
+    if (this.fortHoloLockedTex) {
+      this.fortHoloLockedMat.emissiveTexture = this.fortHoloLockedTex;
+      this.fortHoloLockedMat.opacityTexture = this.fortHoloLockedTex;
+      this.fortHoloLockedMat.emissiveColor = Color3.Black();
+      this.fortHoloLockedMat.alpha = 0.58;
+    } else {
+      this.fortHoloLockedMat.emissiveColor = Color3.FromHexString("#FFD23F");
+      this.fortHoloLockedMat.alpha = 0.18;
+    }
+    this.ownedMaterials.push(this.fortHoloLockedMat);
+
+    const holoReadyProto = this.createHoloPadDecalProto(
       "fort-holo-ready-proto",
       this.fortHoloReadyMat,
     );
-    const holoLockedProto = this.createMergedHoloPadProto(
+    const holoLockedProto = this.createHoloPadDecalProto(
       "fort-holo-locked-proto",
       this.fortHoloLockedMat,
     );
@@ -4996,7 +5373,7 @@ export class ToxicEntitiesRenderer {
       root.setEnabled(false);
       this.ownedNodes.push(root);
 
-      // 1. Sleek grounded holographic blueprint pad (instanced single-mesh prototype!)
+      // 1. Ground-flush stenciled tactical blueprint decal pad (instanced single-quad prototype!)
       const holoRoot = new TransformNode(`fort-holo-${def.id}`, this.scene);
       holoRoot.parent = root;
       holoRoot.setEnabled(false);
@@ -5004,31 +5381,34 @@ export class ToxicEntitiesRenderer {
 
       const holoReadyMesh = holoReadyProto.createInstance(`fort-holo-ready-${def.id}`);
       holoReadyMesh.parent = holoRoot;
+      holoReadyMesh.position.y = 0.045;
       holoReadyMesh.isPickable = false;
       holoReadyMesh.setEnabled(false);
       this.ownedMeshes.push(holoReadyMesh);
 
       const holoLockedMesh = holoLockedProto.createInstance(`fort-holo-locked-${def.id}`);
       holoLockedMesh.parent = holoRoot;
+      holoLockedMesh.position.y = 0.045;
       holoLockedMesh.isPickable = false;
       holoLockedMesh.setEnabled(true);
       this.ownedMeshes.push(holoLockedMesh);
 
-      // 2. Built active tactical structure per fortification kind (merged static sub-meshes!)
+      // 2. Built active tactical structure per fortification kind (fallbacks disposed once .glb loads!)
       const builtRoot = new TransformNode(`fort-built-${def.id}`, this.scene);
       builtRoot.parent = root;
       builtRoot.setEnabled(false);
       this.ownedNodes.push(builtRoot);
 
+      const fallbacks: AbstractMesh[] = [];
       const shadowMeshes: AbstractMesh[] = [];
       let shockRing: Mesh | null = null;
       let shockRingMat: StandardMaterial | null = null;
-      const shockArcs: Mesh[] = [];
+      const shockArcs: InstancedMesh[] = [];
       let turretHead: TransformNode | null = null;
       let turretFlashRig: MuzzleFlashRig | null = null;
 
       if (def.kind === "barbed-wire") {
-        // Low crossed steel Czech-hedgehog posts + gleaming silver razor-wire coils (2 merged draws)
+        // Fallback Czech-hedgehog posts + razor coils (disposed once fort-barbed-wire.glb loads)
         const frameParts: Mesh[] = [];
         for (const px of [-1.65, 0, 1.65]) {
           for (const tilt of [-0.55, 0.55]) {
@@ -5056,9 +5436,9 @@ export class ToxicEntitiesRenderer {
         if (mergedFrame) {
           mergedFrame.name = `fort-wire-frame-${def.id}`;
           mergedFrame.parent = builtRoot;
-          mergedFrame.material = steelMat;
+          mergedFrame.material = wireSteelMat;
           mergedFrame.isPickable = false;
-          this.ownedMeshes.push(mergedFrame);
+          fallbacks.push(mergedFrame);
         }
 
         const coilParts: Mesh[] = [];
@@ -5077,12 +5457,12 @@ export class ToxicEntitiesRenderer {
         if (mergedCoils) {
           mergedCoils.name = `fort-wire-coils-${def.id}`;
           mergedCoils.parent = builtRoot;
-          mergedCoils.material = razorMat;
+          mergedCoils.material = wireRazorMat;
           mergedCoils.isPickable = false;
-          this.ownedMeshes.push(mergedCoils);
+          fallbacks.push(mergedCoils);
         }
       } else if (def.kind === "shock-coil") {
-        // Industrial Tesla pylon with merged steel mast, merged copper collars & pulsing cyan ring
+        // Fallback Tesla pylon meshes (disposed once fort-shock-coil.glb loads) + 3 live crackling lightningTendrilProto arcs!
         const plinth = CreateCylinder(
           `fort-coil-plinth-${def.id}`,
           { height: 0.34, diameterTop: 0.96, diameterBottom: 1.24, tessellation: 8 },
@@ -5103,9 +5483,9 @@ export class ToxicEntitiesRenderer {
         if (mergedMast) {
           mergedMast.name = `fort-coil-body-${def.id}`;
           mergedMast.parent = builtRoot;
-          mergedMast.material = steelMat;
+          mergedMast.material = coilSteelMat;
           mergedMast.isPickable = false;
-          this.ownedMeshes.push(mergedMast);
+          fallbacks.push(mergedMast);
           shadowMeshes.push(mergedMast);
         }
 
@@ -5124,9 +5504,9 @@ export class ToxicEntitiesRenderer {
         if (mergedCollars) {
           mergedCollars.name = `fort-coil-collars-${def.id}`;
           mergedCollars.parent = builtRoot;
-          mergedCollars.material = copperMat;
+          mergedCollars.material = coilCopperMat;
           mergedCollars.isPickable = false;
-          this.ownedMeshes.push(mergedCollars);
+          fallbacks.push(mergedCollars);
         }
 
         const dome = CreateSphere(
@@ -5136,14 +5516,15 @@ export class ToxicEntitiesRenderer {
         );
         dome.parent = builtRoot;
         dome.position.y = 2.08;
-        dome.material = razorMat;
+        dome.material = coilRazorMat;
         dome.isPickable = false;
-        this.ownedMeshes.push(dome);
+        fallbacks.push(dome);
         shadowMeshes.push(dome);
 
         shockRingMat = this.makeEmissiveMat(`fort-coil-ring-mat-${def.id}`, "#3DE8FF", {
           alpha: 0.72,
           freeze: false,
+          bucket: this.fortShockCoilFallbackMaterials,
         });
         shockRingMat.disableDepthWrite = true;
         shockRing = CreateTorus(
@@ -5155,24 +5536,9 @@ export class ToxicEntitiesRenderer {
         shockRing.position.y = 1.65;
         shockRing.material = shockRingMat;
         shockRing.isPickable = false;
-        this.ownedMeshes.push(shockRing);
+        fallbacks.push(shockRing);
 
-        for (let a = 0; a < 2; a += 1) {
-          const arc = CreateBox(
-            `fort-coil-arc-${def.id}-${String(a)}`,
-            { width: 0.055, height: 0.75, depth: 0.055 },
-            this.scene,
-          );
-          arc.parent = builtRoot;
-          arc.position.set(a === 0 ? -0.34 : 0.34, 1.85, 0);
-          arc.rotation.z = a === 0 ? 0.48 : -0.48;
-          arc.material = arcMat;
-          arc.isPickable = false;
-          this.ownedMeshes.push(arc);
-          shockArcs.push(arc);
-        }
-
-        // Low ramp-spanning glowing #32E4FF electrified wire rails
+        // Low fallback rails (disposed once fort-shock-coil.glb loads)
         const railParts: Mesh[] = [];
         for (const ry of [0.34, 0.72]) {
           const rail = CreateBox(
@@ -5188,13 +5554,24 @@ export class ToxicEntitiesRenderer {
         if (mergedRails) {
           mergedRails.name = `fort-coil-rails-${def.id}`;
           mergedRails.parent = builtRoot;
-          mergedRails.material = arcMat;
+          mergedRails.material = coilRailMat;
           mergedRails.isPickable = false;
-          includeMeshInGlow(this.scene, mergedRails);
-          this.ownedMeshes.push(mergedRails);
+          fallbacks.push(mergedRails);
+        }
+
+        // 3 live instanced crackling lightningTendrilProto arcs snapping around the Tesla crown & nearby targets (zero CreateBox sticks!)
+        for (let a = 0; a < FORT_SHOCK_ARC_COUNT; a += 1) {
+          const arc = this.lightningTendrilProto.createInstance(
+            `fort-coil-arc-${def.id}-${String(a)}`,
+          );
+          arc.parent = builtRoot;
+          arc.rotationQuaternion = new Quaternion();
+          arc.isPickable = false;
+          this.ownedMeshes.push(arc);
+          shockArcs.push(arc);
         }
       } else {
-        // Compact tripod sentry auto-turret with merged tripod base & merged rotating head
+        // Compact tripod sentry auto-turret (fallback disposed once fort-auto-turret.glb loads)
         const baseParts: Mesh[] = [];
         for (let l = 0; l < 3; l += 1) {
           const ang = (l / 3) * Math.PI * 2;
@@ -5226,7 +5603,7 @@ export class ToxicEntitiesRenderer {
           mergedBase.parent = builtRoot;
           mergedBase.material = turretMergedMat;
           mergedBase.isPickable = false;
-          this.ownedMeshes.push(mergedBase);
+          fallbacks.push(mergedBase);
           shadowMeshes.push(mergedBase);
         }
 
@@ -5274,7 +5651,7 @@ export class ToxicEntitiesRenderer {
           mergedHead.parent = turretHead;
           mergedHead.material = turretMergedMat;
           mergedHead.isPickable = false;
-          this.ownedMeshes.push(mergedHead);
+          fallbacks.push(mergedHead);
           shadowMeshes.push(mergedHead);
         }
 
@@ -5287,8 +5664,7 @@ export class ToxicEntitiesRenderer {
         sensor.position.set(0, 0.18, 0.32);
         sensor.material = sensorMat;
         sensor.isPickable = false;
-        includeMeshInGlow(this.scene, sensor);
-        this.ownedMeshes.push(sensor);
+        fallbacks.push(sensor);
 
         turretFlashRig = createMuzzleFlashRig(this.scene, {
           namePrefix: `fort-turret-flash-${def.id}`,
@@ -5315,7 +5691,11 @@ export class ToxicEntitiesRenderer {
         holoReadyMesh,
         holoLockedMesh,
         builtRoot,
+        fallbacks,
         shadowMeshes,
+        modelInstance: null,
+        usingModel: false,
+        modelTurretHead: null,
         shockRing,
         shockRingMat,
         shockArcs,
@@ -5514,6 +5894,119 @@ export class ToxicEntitiesRenderer {
         this.grenadeFallbackProto = null;
         this.disposeFallbackMaterials(this.grenadeFallbackMaterials);
       }
+    }
+
+    // 6. Maverick Roof Twin-.50 HMG Turret (maverick-hmg-turret.glb; bind TurretPitch, BarrelL, BarrelR)
+    if (!this.turretUsingModel && this.catalog.isLoaded("maverick-hmg-turret")) {
+      const prefix = "glb-maverick-hmg";
+      const inst = this.catalog.instantiate("maverick-hmg-turret", {
+        namePrefix: prefix,
+        freezeWorldMatrix: false,
+      });
+      if (inst) {
+        inst.root.parent = this.turretYawNode;
+        inst.root.position.set(0, 0, 0);
+        inst.root.rotation.set(0, 0, 0);
+        this.turretInstance = inst;
+        this.turretUsingModel = true;
+
+        this.turretModelPitch = detachQuaternion(findModelNode(inst.root, prefix, "TurretPitch"));
+        this.turretModelBarrelL = findModelNode(inst.root, prefix, "BarrelL");
+        this.turretModelBarrelR = findModelNode(inst.root, prefix, "BarrelR");
+        this.turretModelBarrelLBaseZ = this.turretModelBarrelL?.position.z ?? 0;
+        this.turretModelBarrelRBaseZ = this.turretModelBarrelR?.position.z ?? 0;
+
+        this.unregisterMeshListShadowCasters(this.turretFallbacks);
+        for (const fb of this.turretFallbacks) fb.dispose();
+        this.turretFallbacks.length = 0;
+        this.turretBarrelLeft = null;
+        this.turretBarrelRight = null;
+        this.disposeFallbackMaterials(this.turretFallbackMaterials);
+        this.registerHeroShadowCasters(inst.root);
+      }
+    }
+
+    // 7. Maverick Tailgate Supply Crate (scaled supply-crate.glb replacing untextured tailgate box)
+    if (!this.ammoBoxUsingModel && this.catalog.isLoaded("supply-crate")) {
+      const inst = this.catalog.instantiate("supply-crate", {
+        namePrefix: "glb-maverick-ammo",
+        freezeWorldMatrix: false,
+      });
+      if (inst) {
+        inst.root.parent = this.ammoBoxRoot;
+        inst.root.position.set(0, -0.21, 0);
+        inst.root.rotation.set(0, Math.PI, 0);
+        inst.root.scaling.set(0.42, 0.48, 0.38);
+        this.ammoBoxInstance = inst;
+        this.ammoBoxUsingModel = true;
+
+        for (const fb of this.ammoBoxFallbacks) fb.dispose();
+        this.ammoBoxFallbacks.length = 0;
+        this.disposeFallbackMaterials(this.ammoBoxFallbackMaterials);
+      }
+    }
+
+    // 8. Helipad Fortifications (fort-barbed-wire.glb, fort-shock-coil.glb, fort-auto-turret.glb w/ TurretHead pivot)
+    let allBarbedWireReady = true;
+    let allShockCoilReady = true;
+    let allAutoTurretReady = true;
+    for (let i = 0; i < this.fortificationRigs.length; i += 1) {
+      const fort = this.fortificationRigs[i];
+      if (!fort) continue;
+      if (!fort.usingModel) {
+        const modelId = FORT_MODEL_IDS[fort.kind];
+        if (this.catalog.isLoaded(modelId)) {
+          const prefix = `glb-fort-${fort.def.id}`;
+          const inst = this.catalog.instantiate(modelId, {
+            namePrefix: prefix,
+            freezeWorldMatrix: false,
+          });
+          if (inst) {
+            inst.root.parent = fort.builtRoot;
+            inst.root.position.set(0, 0, 0);
+            inst.root.rotation.set(0, 0, 0);
+            fort.modelInstance = inst;
+            fort.usingModel = true;
+
+            if (fort.kind === "auto-turret") {
+              fort.modelTurretHead = detachQuaternion(
+                findModelNode(inst.root, prefix, "TurretHead"),
+              );
+              if (fort.turretHead) {
+                fort.turretHead.position.y = 1.38;
+              }
+              if (fort.turretFlashRig) {
+                fort.turretFlashRig.root.position.set(0.1, 0, 1.08);
+              }
+            } else if (fort.kind === "shock-coil") {
+              fort.shockRing = null;
+              fort.shockRingMat = null;
+            }
+
+            this.unregisterMeshListShadowCasters(fort.shadowMeshes);
+            for (const fb of fort.fallbacks) fb.dispose();
+            fort.fallbacks.length = 0;
+            fort.shadowMeshes.length = 0;
+            if (fort.kind !== "barbed-wire") {
+              this.registerHeroShadowCasters(inst.root);
+            }
+          }
+        }
+      }
+      if (!fort.usingModel) {
+        if (fort.kind === "barbed-wire") allBarbedWireReady = false;
+        else if (fort.kind === "shock-coil") allShockCoilReady = false;
+        else allAutoTurretReady = false;
+      }
+    }
+    if (allBarbedWireReady && this.fortBarbedWireFallbackMaterials.length > 0) {
+      this.disposeFallbackMaterials(this.fortBarbedWireFallbackMaterials);
+    }
+    if (allShockCoilReady && this.fortShockCoilFallbackMaterials.length > 0) {
+      this.disposeFallbackMaterials(this.fortShockCoilFallbackMaterials);
+    }
+    if (allAutoTurretReady && this.fortAutoTurretFallbackMaterials.length > 0) {
+      this.disposeFallbackMaterials(this.fortAutoTurretFallbackMaterials);
     }
   }
 
@@ -5816,6 +6309,11 @@ export class ToxicEntitiesRenderer {
           fort.lastTurretFlash = true;
           fort.turretFlashRig.setEnabled(true);
           fort.turretFlashRig.updatePulse(1.0, 0.4, 1.15, 1.15, 0.85);
+        }
+        const arc0 = fort.shockArcs[0];
+        if (arc0) {
+          this.orientSegment(arc0, 0, 2.22, 0, 0.49, 2.02, 0, 0.9);
+          arc0.setEnabled(true);
         }
       }
 
@@ -6784,8 +7282,24 @@ export class ToxicEntitiesRenderer {
     this.turretPitchNode.rotation.x = v.turretAimPitch;
     const recoilL = Math.max(0, Math.min(1, v.turretRecoilLeft));
     const recoilR = Math.max(0, Math.min(1, v.turretRecoilRight));
-    this.turretBarrelLeft.position.z = MAVERICK_BARREL_BASE_Z - recoilL * 0.14;
-    this.turretBarrelRight.position.z = MAVERICK_BARREL_BASE_Z - recoilR * 0.14;
+    if (this.turretUsingModel) {
+      if (this.turretModelPitch) {
+        this.turretModelPitch.rotation.x = v.turretAimPitch;
+      }
+      if (this.turretModelBarrelL) {
+        this.turretModelBarrelL.position.z = this.turretModelBarrelLBaseZ - recoilL * 0.14;
+      }
+      if (this.turretModelBarrelR) {
+        this.turretModelBarrelR.position.z = this.turretModelBarrelRBaseZ - recoilR * 0.14;
+      }
+    } else {
+      if (this.turretBarrelLeft) {
+        this.turretBarrelLeft.position.z = MAVERICK_BARREL_BASE_Z - recoilL * 0.14;
+      }
+      if (this.turretBarrelRight) {
+        this.turretBarrelRight.position.z = MAVERICK_BARREL_BASE_Z - recoilR * 0.14;
+      }
+    }
 
     const turretFiring = v.turretCooldownSec > 0.045;
     const shotTriggered = v.turretCooldownSec > this.lastTurretCooldownSec + 0.01;
@@ -6799,26 +7313,28 @@ export class ToxicEntitiesRenderer {
         this.turretFlashRig.setEnabled(turretFiring);
       }
       if (turretFiring) {
-        this.turretFlashRig.root.position.set(this.turretBarrelSide * 0.08, 0.04, 1.58);
+        const flashZ = this.turretUsingModel ? 1.5 : 1.58;
+        this.turretFlashRig.root.position.set(this.turretBarrelSide * 0.08, 0.04, flashZ);
         const pulse = 0.88 + Math.abs(Math.sin(t * 72 + this.turretFlashRoll)) * 0.28;
         const lengthScale = 1.15 + Math.abs(Math.cos(t * 58 + this.turretFlashRoll)) * 0.3;
         this.turretFlashRig.updatePulse(pulse, this.turretFlashRoll, lengthScale, 1.35, 0.9);
       }
     }
 
-    // Tailgate ammo box status beacon (bright acid-green when ready, dim slate on 30s cooldown)
+    // Tailgate supply crate recessed status LED (emerald ready vs muted amber recharging)
     const ammoReady = v.ammoBoxCooldownSec <= 0;
     if (this.ammoBoxReadyCached !== ammoReady) {
       this.ammoBoxReadyCached = ammoReady;
       this.ammoBoxBeaconMat.emissiveColor.copyFrom(
         ammoReady ? this.ammoBoxReadyColor : this.ammoBoxCooldownColor,
       );
+      this.ammoBoxBeaconMat.alpha = ammoReady ? 0.85 : 0.38;
     }
     if (ammoReady) {
-      const pulse = 0.92 + Math.sin(t * 5.2) * 0.12;
-      this.ammoBoxBeaconMesh.scaling.set(pulse, 1, pulse);
+      const pulse = 0.94 + Math.sin(t * 4.5) * 0.08;
+      this.ammoBoxBeaconMesh.scaling.set(pulse, 1, 1);
     } else {
-      this.ammoBoxBeaconMesh.scaling.set(0.85, 0.7, 0.85);
+      this.ammoBoxBeaconMesh.scaling.set(0.85, 0.7, 1);
     }
 
     // Headlight volumetric cones, crimson brake-light fog bloom & progressive engine smoke/hood flames
@@ -8433,10 +8949,11 @@ export class ToxicEntitiesRenderer {
         }
         const env = Math.min(1, target.hitFlashSec / 0.18);
         const s =
-          (target.lastHitHeadshot ? 1.15 : 0.85) * (0.65 + env * 0.65 + Math.sin(t * 48) * 0.12);
+          (target.lastHitHeadshot ? 1.2 : 0.9) * (0.65 + env * 0.65 + Math.sin(t * 48) * 0.12);
         rig.sparkHalo.position.set(0, target.lastHitHeadshot ? 1.72 : 1.18, 0.14);
-        rig.sparkHalo.scaling.set(s, s, s * 0.45);
-        rig.sparkMat.alpha = Math.max(0.08, env * 0.92);
+        rig.sparkHalo.rotation.z = t * 6 + i * 1.7;
+        rig.sparkHalo.scaling.set(s, s, s);
+        rig.sparkMat.alpha = Math.max(0.08, env * 0.94);
       }
     }
 
@@ -8453,13 +8970,17 @@ export class ToxicEntitiesRenderer {
     const inHub = sim.mode === "hub";
     const count = Math.min(sim.fortifications.length, this.fortificationRigs.length);
 
-    // Pulse the 2 shared instanced holo materials once per frame instead of per slot
+    // Pulse the 2 shared instanced stenciled holo decal materials once per frame instead of per slot
     if (!inHub) {
       if (this.fortHoloReadyMat) {
-        this.fortHoloReadyMat.alpha = 0.16 + Math.abs(Math.sin(t * 3.4)) * 0.09;
+        this.fortHoloReadyMat.alpha = this.fortHoloReadyTex
+          ? 0.56 + Math.abs(Math.sin(t * 3.4)) * 0.28
+          : 0.16 + Math.abs(Math.sin(t * 3.4)) * 0.09;
       }
       if (this.fortHoloLockedMat) {
-        this.fortHoloLockedMat.alpha = 0.16 + Math.abs(Math.sin(t * 3.4 + 1.1)) * 0.06;
+        this.fortHoloLockedMat.alpha = this.fortHoloLockedTex
+          ? 0.46 + Math.abs(Math.sin(t * 3.4 + 1.1)) * 0.22
+          : 0.16 + Math.abs(Math.sin(t * 3.4 + 1.1)) * 0.06;
       }
     }
 
@@ -8504,24 +9025,89 @@ export class ToxicEntitiesRenderer {
           rig.holoReadyMesh.setEnabled(affordable);
           rig.holoLockedMesh.setEnabled(!affordable);
         }
-        rig.holoRoot.rotation.y = t * 0.35 + i;
+        rig.holoRoot.rotation.y = 0;
       } else if (showBuilt) {
-        if (rig.kind === "shock-coil" && rig.shockRing && rig.shockRingMat) {
+        if (rig.kind === "shock-coil") {
           const flashBoost = slot.flashSec > 0 ? Math.min(1, slot.flashSec / 0.22) : 0;
-          const ringScale = 0.92 + Math.sin(t * 7.2 + i) * 0.14 + flashBoost * 0.95;
-          rig.shockRing.scaling.set(ringScale, 1 + flashBoost * 0.6, ringScale);
-          rig.shockRing.rotation.y = t * 2.8;
-          rig.shockRingMat.alpha = 0.46 + Math.abs(Math.sin(t * 9 + i)) * 0.28 + flashBoost * 0.26;
+          if (rig.shockRing && rig.shockRingMat) {
+            const ringScale = 0.92 + Math.sin(t * 7.2 + i) * 0.14 + flashBoost * 0.95;
+            rig.shockRing.scaling.set(ringScale, 1 + flashBoost * 0.6, ringScale);
+            rig.shockRing.rotation.y = t * 2.8;
+            rig.shockRingMat.alpha =
+              0.46 + Math.abs(Math.sin(t * 9 + i)) * 0.28 + flashBoost * 0.26;
+          }
+
+          // Drive 3 crackling lightningTendrilProto arcs from the Tesla crown to nearby enemies or coil electrodes!
+          const maxShockRangeSq = flashBoost > 0 ? 9.5 * 9.5 : 6.5 * 6.5;
+          const cosInv = Math.cos(-slot.yaw);
+          const sinInv = Math.sin(-slot.yaw);
+          let targetCursor = 0;
+          const enemies = sim.enemies;
+          const stepTick = Math.floor(t * 14 + i * 3);
+
           for (let a = 0; a < rig.shockArcs.length; a += 1) {
             const arc = rig.shockArcs[a];
             if (!arc) continue;
-            const arcS = 0.75 + Math.abs(Math.sin(t * 18 + a * 2.1 + i)) * 0.45 + flashBoost * 0.6;
-            arc.scaling.set(1, arcS, 1);
+
+            // Find next alive nearby target for discharge arc (zero allocations)
+            let foundEnemy: EnemySimState | null = null;
+            while (targetCursor < enemies.length) {
+              const cand = enemies[targetCursor];
+              targetCursor += 1;
+              if (!cand || !cand.alive) continue;
+              const dx = cand.x - slot.x;
+              const dz = cand.z - slot.z;
+              if (dx * dx + dz * dz <= maxShockRangeSq) {
+                foundEnemy = cand;
+                break;
+              }
+            }
+
+            const elecIdx = (stepTick + a * 2) & 3;
+            const elecAng = elecIdx * (Math.PI * 0.5);
+            const sx = a === 0 ? 0 : Math.cos(elecAng) * 0.49;
+            const sy = a === 0 ? 2.22 : 2.02;
+            const sz = a === 0 ? 0 : Math.sin(elecAng) * 0.49;
+
+            let ex: number;
+            let ey: number;
+            let ez: number;
+            if (foundEnemy) {
+              const wx = foundEnemy.x - slot.x;
+              const wz = foundEnemy.z - slot.z;
+              ex = wx * cosInv - wz * sinInv;
+              ez = wx * sinInv + wz * cosInv;
+              ey = Math.max(0.65, foundEnemy.y - rig.cachedY + 1.05);
+            } else if (flashBoost > 0.05) {
+              const lashAng = elecAng + Math.sin(t * 34 + a * 2.4 + i) * 0.7;
+              const lashR = 1.45 + flashBoost * 1.4;
+              ex = Math.cos(lashAng) * lashR;
+              ey = 1.15 + Math.sin(t * 28 + a * 1.9) * 0.65;
+              ez = Math.sin(lashAng) * lashR;
+            } else {
+              // Idle crackling discharge between crown spire, radial electrodes & upper copper collector ring
+              const nextAng = ((elecIdx + 1 + (a & 1)) & 3) * (Math.PI * 0.5);
+              const toCollector = a === 2;
+              const destR = toCollector ? 0.3 : 0.49;
+              ex = Math.cos(nextAng) * destR + Math.sin(t * 32 + a) * 0.06;
+              ey = toCollector ? 1.56 : 2.02 + Math.cos(t * 26 + a) * 0.08;
+              ez = Math.sin(nextAng) * destR + Math.cos(t * 30 + a) * 0.06;
+            }
+
+            const thick = (foundEnemy ? 1.1 : 0.82) + flashBoost * 0.55;
+            const ok = this.orientSegment(arc, sx, sy, sz, ex, ey, ez, thick);
+            if (arc.isEnabled() !== ok) {
+              arc.setEnabled(ok);
+            }
           }
         } else if (rig.kind === "auto-turret" && rig.turretHead) {
           const localYaw =
             slot.turretYaw !== 0 ? slot.turretYaw - slot.yaw : Math.sin(t * 1.4 + i) * 0.75;
           rig.turretHead.rotation.y = localYaw;
+          if (rig.modelTurretHead) {
+            // Babylon glTF __root__ applies M = diag(-1, 1, 1) X-reflection, negating child yaw
+            rig.modelTurretHead.rotation.y = -localYaw;
+          }
           if (rig.turretFlashRig) {
             const flashOn = slot.flashSec > 0;
             if (slot.flashSec > rig.lastFlashSec + 0.01) {
@@ -8534,7 +9120,9 @@ export class ToxicEntitiesRenderer {
               rig.turretFlashRig.setEnabled(flashOn);
             }
             if (flashOn) {
-              rig.turretFlashRig.root.position.set(rig.turretBarrelSide * 0.1, -0.02, 1.22);
+              const flashY = rig.usingModel ? 0 : -0.02;
+              const flashZ = rig.usingModel ? 1.08 : 1.22;
+              rig.turretFlashRig.root.position.set(rig.turretBarrelSide * 0.1, flashY, flashZ);
               const s = 0.85 + Math.abs(Math.sin(t * 64 + rig.turretFlashRoll)) * 0.3;
               const lenScale = 1.05 + Math.abs(Math.cos(t * 52 + rig.turretFlashRoll)) * 0.3;
               rig.turretFlashRig.updatePulse(s, rig.turretFlashRoll, lenScale, 1.15, 0.85);
@@ -9717,12 +10305,13 @@ export class ToxicEntitiesRenderer {
       }
 
       const bubblePhase = (t * 1.45 + puddle.id * 0.37) % 1;
-      const bubbleScale = 0.25 + bubblePhase * 0.95;
-      slot.bubbleRing.scaling.set(bubbleScale, 1 - bubblePhase * 0.5, bubbleScale);
+      const bubbleScale = 0.35 + bubblePhase * 0.85;
+      slot.bubbleRing.scaling.set(bubbleScale, 0.45 + (1 - bubblePhase) * 0.75, bubbleScale);
+      slot.bubbleRing.rotation.y = t * 0.9 + puddle.id * 1.3;
       slot.bubbleRing.position.set(
-        Math.cos(puddle.id * 2.1) * 0.26,
-        0.03 + bubblePhase * 0.05,
-        Math.sin(puddle.id * 1.7) * 0.26,
+        Math.cos(puddle.id * 2.1) * 0.22,
+        0.18 + bubblePhase * 0.22,
+        Math.sin(puddle.id * 1.7) * 0.22,
       );
     }
 
@@ -10042,7 +10631,33 @@ export class ToxicEntitiesRenderer {
     this.turretFlashRig = null;
     for (const fort of this.fortificationRigs) {
       fort.turretFlashRig?.dispose();
+      fort.modelInstance?.dispose();
+      fort.modelInstance = null;
+      fort.modelTurretHead = null;
+      for (const fb of fort.fallbacks) fb.dispose();
+      fort.fallbacks.length = 0;
+      fort.shadowMeshes.length = 0;
     }
+    this.disposeFallbackMaterials(this.fortBarbedWireFallbackMaterials);
+    this.disposeFallbackMaterials(this.fortShockCoilFallbackMaterials);
+    this.disposeFallbackMaterials(this.fortAutoTurretFallbackMaterials);
+
+    this.turretInstance?.dispose();
+    this.turretInstance = null;
+    this.turretModelPitch = null;
+    this.turretModelBarrelL = null;
+    this.turretModelBarrelR = null;
+    this.turretBarrelLeft = null;
+    this.turretBarrelRight = null;
+    for (const fb of this.turretFallbacks) fb.dispose();
+    this.turretFallbacks.length = 0;
+    this.disposeFallbackMaterials(this.turretFallbackMaterials);
+
+    this.ammoBoxInstance?.dispose();
+    this.ammoBoxInstance = null;
+    for (const fb of this.ammoBoxFallbacks) fb.dispose();
+    this.ammoBoxFallbacks.length = 0;
+    this.disposeFallbackMaterials(this.ammoBoxFallbackMaterials);
 
     this.maverickInstance?.dispose();
     this.maverickInstance = null;
@@ -10121,6 +10736,14 @@ export class ToxicEntitiesRenderer {
     this.medicDomeTex = null;
     this.groundFireFlameTex?.dispose();
     this.groundFireFlameTex = null;
+    this.fortHoloReadyTex?.dispose();
+    this.fortHoloReadyTex = null;
+    this.fortHoloLockedTex?.dispose();
+    this.fortHoloLockedTex = null;
+    this.acidBoilTex?.dispose();
+    this.acidBoilTex = null;
+    this.rangeSparkTex?.dispose();
+    this.rangeSparkTex = null;
 
     this.goreTextures?.dispose();
     this.goreTextures = null;

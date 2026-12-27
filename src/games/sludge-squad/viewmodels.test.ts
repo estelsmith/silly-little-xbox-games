@@ -1410,4 +1410,152 @@ describe("ToxicViewmodelRenderer", () => {
     renderer.sync(sim, 1 / 60, createZeroMotion());
     expect(slashArc?.isEnabled()).toBe(false);
   });
+
+  it("swaps Wonderboy bat vm-bat-glove fallback for tactical-hands HandRight, disposes HandLeft & vm-fb-glove, and leaks zero resources", async () => {
+    const { engine, scene, catalog, renderer, baselineCounts } = createRig({
+      withMockModels: true,
+    });
+    cleanups.push(() => {
+      catalog.dispose();
+      scene.dispose();
+      engine.dispose();
+    });
+
+    const batPivot = scene.getTransformNodeByName("toxic-vm-bat-pivot");
+    const batHandAnchor = scene.getTransformNodeByName("toxic-vm-bat-hand-anchor");
+    const fallbackBatGlove = scene.getMeshByName("vm-bat-glove");
+    expect(batPivot).not.toBeNull();
+    expect(batHandAnchor).not.toBeNull();
+    expect(batHandAnchor?.parent).toBe(batPivot);
+    expect(fallbackBatGlove).not.toBeNull();
+    expect(fallbackBatGlove?.parent).toBe(batHandAnchor);
+    expect(fallbackBatGlove?.renderingGroupId).toBe(1);
+    expect(fallbackBatGlove?.isPickable).toBe(false);
+    expect(scene.getMaterialByName("vm-fb-glove")?.isFrozen).toBe(true);
+
+    // Load models & swap in sculpted tactical-hands HandRight on batHandAnchor
+    await catalog.loadProgressive();
+    renderer.rebuildFromModels();
+
+    // Fallback box and shared glove fallback material are disposed cleanly
+    expect(scene.getMeshByName("vm-bat-glove")).toBeNull();
+    expect(scene.getMeshByName("vm-glove")).toBeNull();
+    expect(scene.getMaterialByName("vm-fb-glove")).toBeNull();
+
+    const batHandsRoot = scene.getTransformNodeByName("vm-bat-hands_root");
+    expect(batHandsRoot).not.toBeNull();
+    expect(batHandsRoot?.parent).toBe(batHandAnchor);
+
+    // ONLY HandRight remains under vm-bat-hands; HandLeft is permanently disposed
+    const batHandRight = scene.meshes.find((m) => m.name === "vm-bat-hands_HandRight");
+    expect(batHandRight).toBeDefined();
+    expect(batHandRight?.renderingGroupId).toBe(1);
+    expect(batHandRight?.isPickable).toBe(false);
+    expect(batHandRight?.rotationQuaternion).toBeNull();
+    expect(batHandRight?.position.x).toBe(0);
+    expect(batHandRight?.position.y).toBe(0);
+    expect(batHandRight?.position.z).toBe(0);
+    expect(
+      scene.meshes.find((m) => m.name.startsWith("vm-bat-hands_") && m.name.endsWith("HandLeft")),
+    ).toBeUndefined();
+    expect(
+      scene.transformNodes.find(
+        (n) => n.name.startsWith("vm-bat-hands_") && n.name.endsWith("HandLeft"),
+      ),
+    ).toBeUndefined();
+
+    // Even during shader warmup, batHandAnchor is active and no ghost HandLeft exists
+    renderer.setShaderWarmupActive(true);
+    expect(batPivot?.isEnabled()).toBe(true);
+    expect(batHandAnchor?.isEnabled()).toBe(true);
+    expect(scene.meshes.some((m) => m.name === "vm-bat-hands_HandLeft")).toBe(false);
+    renderer.setShaderWarmupActive(false);
+    expect(batPivot?.isEnabled()).toBe(false);
+
+    // Place camera at origin looking +Z so world space === camera space for exact frustum/grip checks
+    const cam = scene.activeCamera;
+    if (cam) {
+      cam.position.set(0, 0, 0);
+      cam.computeWorldMatrix();
+    }
+    const vmRoot = scene.getTransformNodeByName("toxic-vm-root");
+    const gripCavityLocal = new Vector3(-0.014, 0.003, 0.018);
+    const batGripLocal = new Vector3(0, 0.035, -0.009);
+    const elbowCapLocal = new Vector3(0.09, -0.122, -0.258);
+    const elbowRimOffsets = [
+      new Vector3(0, 0, 0),
+      new Vector3(0.05, 0, 0),
+      new Vector3(-0.05, 0, 0),
+      new Vector3(0, 0.05, 0),
+      new Vector3(0, -0.05, 0),
+      new Vector3(0, 0, 0.05),
+      new Vector3(0, 0, -0.05),
+    ];
+    const tanHalfY = Math.tan(0.96 * 0.5);
+    const tanHalfX = tanHalfY * (1280 / 720);
+
+    // Sweep BOTH forehand (0) and backhand (1) arcs: HandRight locks onto the bat grip while the elbow cap stays clear of camera lens & outside viewport
+    const sim = createTestSim({ mode: "playing" });
+    for (const swingIndex of [0, 1]) {
+      sim.player.meleeSwingIndex = swingIndex;
+      for (let step = 0; step <= 10; step += 1) {
+        const progress = step / 10;
+        sim.player.meleeSwingSec = Math.max(0.001, 0.32 * (1 - progress));
+        renderer.sync(sim, 1 / 60, createZeroMotion());
+        expect(batPivot?.isEnabled()).toBe(true);
+        expect(batHandRight?.isEnabled()).toBe(true);
+
+        vmRoot?.computeWorldMatrix(true);
+        const batWorld = batPivot?.computeWorldMatrix(true);
+        const anchorWorld = batHandAnchor?.computeWorldMatrix(true);
+        expect(batWorld).toBeDefined();
+        expect(anchorWorld).toBeDefined();
+        if (!batWorld || !anchorWorld) {
+          throw new Error("Expected bat & anchor world matrices");
+        }
+
+        const gripExpectedCam = Vector3.TransformCoordinates(batGripLocal, batWorld);
+        const gripActualCam = Vector3.TransformCoordinates(gripCavityLocal, anchorWorld);
+        expect(Vector3.Distance(gripActualCam, gripExpectedCam)).toBeLessThan(0.002);
+
+        const capCenterCam = Vector3.TransformCoordinates(elbowCapLocal, anchorWorld);
+        // Forearm always trails downward (strictly below crosshair) and rightward toward the player's lower-right shoulder
+        expect(capCenterCam.y).toBeLessThan(gripExpectedCam.y - 0.05);
+        expect(capCenterCam.y).toBeLessThan(-0.2);
+        expect(capCenterCam.x).toBeGreaterThan(gripExpectedCam.x);
+
+        for (const rimOff of elbowRimOffsets) {
+          const rimCam = Vector3.TransformCoordinates(elbowCapLocal.add(rimOff), anchorWorld);
+          // Strictly clear of camera near-plane (minZ = 0.08)
+          expect(rimCam.z).toBeGreaterThanOrEqual(0.18);
+          // Cut-off sleeve end-cap never appears inside the 1280x720 viewport or over the crosshair
+          const insideX = Math.abs(rimCam.x) <= rimCam.z * tanHalfX;
+          const insideY = Math.abs(rimCam.y) <= rimCam.z * tanHalfY;
+          expect(insideX && insideY).toBe(false);
+        }
+      }
+    }
+
+    // Dispose returns scene to exact baseline counts (zero leaked meshes/materials/textures/nodes)
+    renderer.dispose();
+    expect(scene.meshes.length).toBe(baselineCounts.meshes);
+    expect(scene.materials.length).toBe(baselineCounts.materials);
+    expect(scene.textures.length).toBe(baselineCounts.textures);
+    expect(scene.transformNodes.length).toBe(baselineCounts.nodes);
+
+    // Fallback-only disposal (when tactical-hands never loads) also leaks zero resources
+    const fallbackRig = createRig({ withMockModels: false });
+    cleanups.push(() => {
+      fallbackRig.catalog.dispose();
+      fallbackRig.scene.dispose();
+      fallbackRig.engine.dispose();
+    });
+    expect(fallbackRig.scene.getMeshByName("vm-bat-glove")).not.toBeNull();
+    expect(fallbackRig.scene.getMaterialByName("vm-fb-glove")).not.toBeNull();
+    fallbackRig.renderer.dispose();
+    expect(fallbackRig.scene.meshes.length).toBe(fallbackRig.baselineCounts.meshes);
+    expect(fallbackRig.scene.materials.length).toBe(fallbackRig.baselineCounts.materials);
+    expect(fallbackRig.scene.textures.length).toBe(fallbackRig.baselineCounts.textures);
+    expect(fallbackRig.scene.transformNodes.length).toBe(fallbackRig.baselineCounts.nodes);
+  });
 });

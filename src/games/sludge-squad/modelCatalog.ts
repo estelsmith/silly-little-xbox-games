@@ -15,16 +15,27 @@ import {
 import {
   ASSAULT_RIFLE_MODEL,
   BARRACKS_TERMINAL_MODEL,
+  CLASS_LOCKER_MODEL,
   DEAD_PINE_MODEL,
   EXPLOSIVE_BARREL_MODEL,
+  EXTRACTION_CHOPPER_MODEL,
+  FALLEN_LOG_MODEL,
   FLAMETHROWER_MODEL,
+  FORT_AUTO_TURRET_MODEL,
+  FORT_BARBED_WIRE_MODEL,
+  FORT_SHOCK_COIL_MODEL,
   FRAG_GRENADE_MODEL,
+  HELIPAD_FLARE_MODEL,
   HOLO_SHOTGUN_MODEL,
+  JERSEY_BARRIER_MODEL,
+  MAVERICK_HMG_TURRET_MODEL,
   MAVERICK_TRUCK_MODEL,
+  MOSSY_BOULDER_MODEL,
   OPERATOR_DRONE_MODEL,
   RANGE_TARGET_MODEL,
   SANDBAG_BUNKER_MODEL,
   SLOB_BOSS_MODEL,
+  SLUDGE_NEST_CRATER_MODEL,
   SLUDGE_NEST_MODEL,
   SUPPLY_CRATE_MODEL,
   TACTICAL_HANDS_MODEL,
@@ -75,6 +86,19 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "range-target", asset: RANGE_TARGET_MODEL, maxSimultaneousLights: 2 },
   // Thrown / viewmodel ordnance prop (full 4-light PBR for crisp metallic highlights)
   { id: "frag-grenade", asset: FRAG_GRENADE_MODEL, maxSimultaneousLights: 4 },
+  // Hero mounted weapon, rescue gunship, and Outpost Class Locker (4-light PBR)
+  { id: "maverick-hmg-turret", asset: MAVERICK_HMG_TURRET_MODEL, maxSimultaneousLights: 4 },
+  { id: "extraction-chopper", asset: EXTRACTION_CHOPPER_MODEL, maxSimultaneousLights: 4 },
+  { id: "class-locker", asset: CLASS_LOCKER_MODEL, maxSimultaneousLights: 4 },
+  // Helipad fortifications, flares, Jersey barriers, nest craters & valley scatter (lean 2-light StandardMaterial)
+  { id: "helipad-flare", asset: HELIPAD_FLARE_MODEL, maxSimultaneousLights: 2 },
+  { id: "fort-shock-coil", asset: FORT_SHOCK_COIL_MODEL, maxSimultaneousLights: 2 },
+  { id: "fort-auto-turret", asset: FORT_AUTO_TURRET_MODEL, maxSimultaneousLights: 2 },
+  { id: "fort-barbed-wire", asset: FORT_BARBED_WIRE_MODEL, maxSimultaneousLights: 2 },
+  { id: "jersey-barrier", asset: JERSEY_BARRIER_MODEL, maxSimultaneousLights: 2 },
+  { id: "sludge-nest-crater", asset: SLUDGE_NEST_CRATER_MODEL, maxSimultaneousLights: 2 },
+  { id: "mossy-boulder", asset: MOSSY_BOULDER_MODEL, maxSimultaneousLights: 2 },
+  { id: "fallen-log", asset: FALLEN_LOG_MODEL, maxSimultaneousLights: 2 },
 ];
 
 export const TOXIC_MODEL_IDS: readonly CatalogModelId[] = CATALOG_SPECS.map((spec) => spec.id);
@@ -92,6 +116,14 @@ export const HORDE_AND_PROP_IDS: ReadonlySet<CatalogModelId> = new Set<CatalogMo
   "sandbag-bunker",
   "tendril-arch",
   "range-target",
+  "helipad-flare",
+  "fort-shock-coil",
+  "fort-auto-turret",
+  "fort-barbed-wire",
+  "jersey-barrier",
+  "sludge-nest-crater",
+  "mossy-boulder",
+  "fallen-log",
 ]);
 
 interface PbrLikeMaterial extends Material {

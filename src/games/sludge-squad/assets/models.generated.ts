@@ -12,17 +12,28 @@
 // @source-hash zombie-sprinter:7c242503f3575be4
 // @source-hash zombie-nuker:a1a2bc8b30372f0f
 // @source-hash zombie-spitter:2cf6a83119f5a79c
-// @source-hash sludge-nest:86ee8a57d2cf1513
-// @source-hash winch-pylon:1a92572a62d3bef7
-// @source-hash dead-pine:55f936bf00d2d947
-// @source-hash explosive-barrel:3740f84d67d94ef4
-// @source-hash supply-crate:8e060640577f003e
-// @source-hash tendril-arch:d7545fd07a3a6415
-// @source-hash wrecked-car:dc9066c3c9a17b35
-// @source-hash sandbag-bunker:55f251a55432ec96
-// @source-hash barracks-terminal:483e8c97ba560c47
-// @source-hash range-target:236ecd76b93797ff
+// @source-hash sludge-nest:b389c3217b68fa12
+// @source-hash winch-pylon:099d55ae08c064e2
+// @source-hash dead-pine:6da5e582b1502781
+// @source-hash explosive-barrel:556802a618ec3138
+// @source-hash supply-crate:719ea7298960fb27
+// @source-hash tendril-arch:322004c3442b8aab
+// @source-hash wrecked-car:5675cf20f1f914d8
+// @source-hash sandbag-bunker:39ae1b1d15d2bd79
+// @source-hash barracks-terminal:5917b3d9f72b9d5d
+// @source-hash range-target:3f805e72d910d04c
 // @source-hash frag-grenade:31883b3cd39c2cf6
+// @source-hash helipad-flare:956b641e17c66e40
+// @source-hash fort-shock-coil:54a9f810520f2b40
+// @source-hash fort-auto-turret:c2267b686cd98c59
+// @source-hash fort-barbed-wire:f3a9ad72081b1e91
+// @source-hash maverick-hmg-turret:2f74faa63e8b86dd
+// @source-hash class-locker:989dc165ddecc695
+// @source-hash jersey-barrier:1ac3bfd8a9b3b264
+// @source-hash extraction-chopper:aed88c8deccc543e
+// @source-hash sludge-nest-crater:6fd83317ba81d687
+// @source-hash mossy-boulder:ece5ad7c3b1dea09
+// @source-hash fallen-log:2f964e9430eb70be
 
 import type { CompiledModelAsset } from "../../../shared/modelAssets.ts";
 import maverickTruckModelUrl from "./maverick-truck.glb";
@@ -48,6 +59,17 @@ import sandbagBunkerModelUrl from "./sandbag-bunker.glb";
 import barracksTerminalModelUrl from "./barracks-terminal.glb";
 import rangeTargetModelUrl from "./range-target.glb";
 import fragGrenadeModelUrl from "./frag-grenade.glb";
+import helipadFlareModelUrl from "./helipad-flare.glb";
+import fortShockCoilModelUrl from "./fort-shock-coil.glb";
+import fortAutoTurretModelUrl from "./fort-auto-turret.glb";
+import fortBarbedWireModelUrl from "./fort-barbed-wire.glb";
+import maverickHmgTurretModelUrl from "./maverick-hmg-turret.glb";
+import classLockerModelUrl from "./class-locker.glb";
+import jerseyBarrierModelUrl from "./jersey-barrier.glb";
+import extractionChopperModelUrl from "./extraction-chopper.glb";
+import sludgeNestCraterModelUrl from "./sludge-nest-crater.glb";
+import mossyBoulderModelUrl from "./mossy-boulder.glb";
+import fallenLogModelUrl from "./fallen-log.glb";
 
 export const MAVERICK_TRUCK_MODEL: CompiledModelAsset = {
   id: "maverick-truck",
@@ -284,7 +306,7 @@ export const EXPLOSIVE_BARREL_MODEL: CompiledModelAsset = {
     height: 1.18,
     depth: 0.761,
   },
-  triangles: 1288,
+  triangles: 1420,
   materials: 5,
   animations: [],
 };
@@ -329,7 +351,7 @@ export const WRECKED_CAR_MODEL: CompiledModelAsset = {
     height: 1.538,
     depth: 4.5,
   },
-  triangles: 2976,
+  triangles: 3316,
   materials: 6,
   animations: [],
 };
@@ -341,10 +363,10 @@ export const SANDBAG_BUNKER_MODEL: CompiledModelAsset = {
   pivot: "bottom-center",
   bounds: {
     width: 4,
-    height: 1.113,
-    depth: 1.11,
+    height: 1.03,
+    depth: 1.137,
   },
-  triangles: 2312,
+  triangles: 2616,
   materials: 4,
   animations: [],
 };
@@ -391,5 +413,170 @@ export const FRAG_GRENADE_MODEL: CompiledModelAsset = {
   },
   triangles: 1406,
   materials: 5,
+  animations: [],
+};
+
+export const HELIPAD_FLARE_MODEL: CompiledModelAsset = {
+  id: "helipad-flare",
+  url: helipadFlareModelUrl,
+  kind: "prop",
+  pivot: "bottom-center",
+  bounds: {
+    width: 0.475,
+    height: 0.42,
+    depth: 0.411,
+  },
+  triangles: 1418,
+  materials: 5,
+  animations: [],
+};
+
+export const FORT_SHOCK_COIL_MODEL: CompiledModelAsset = {
+  id: "fort-shock-coil",
+  url: fortShockCoilModelUrl,
+  kind: "environment",
+  pivot: "bottom-center",
+  bounds: {
+    width: 1.28,
+    height: 2.25,
+    depth: 1.28,
+  },
+  triangles: 3114,
+  materials: 6,
+  animations: [],
+};
+
+export const FORT_AUTO_TURRET_MODEL: CompiledModelAsset = {
+  id: "fort-auto-turret",
+  url: fortAutoTurretModelUrl,
+  kind: "environment",
+  pivot: "bottom-center",
+  bounds: {
+    width: 1.454,
+    height: 1.72,
+    depth: 2.08,
+  },
+  triangles: 2596,
+  materials: 6,
+  animations: [],
+};
+
+export const FORT_BARBED_WIRE_MODEL: CompiledModelAsset = {
+  id: "fort-barbed-wire",
+  url: fortBarbedWireModelUrl,
+  kind: "environment",
+  pivot: "bottom-center",
+  bounds: {
+    width: 3.8,
+    height: 1.207,
+    depth: 1.167,
+  },
+  triangles: 2670,
+  materials: 5,
+  animations: [],
+};
+
+export const MAVERICK_HMG_TURRET_MODEL: CompiledModelAsset = {
+  id: "maverick-hmg-turret",
+  url: maverickHmgTurretModelUrl,
+  kind: "prop",
+  pivot: "preserve",
+  bounds: {
+    width: 1.283,
+    height: 0.635,
+    depth: 1.95,
+  },
+  triangles: 3548,
+  materials: 6,
+  animations: [],
+};
+
+export const CLASS_LOCKER_MODEL: CompiledModelAsset = {
+  id: "class-locker",
+  url: classLockerModelUrl,
+  kind: "environment",
+  pivot: "bottom-center",
+  bounds: {
+    width: 3.7,
+    height: 2.304,
+    depth: 0.972,
+  },
+  triangles: 1988,
+  materials: 6,
+  animations: [],
+};
+
+export const JERSEY_BARRIER_MODEL: CompiledModelAsset = {
+  id: "jersey-barrier",
+  url: jerseyBarrierModelUrl,
+  kind: "environment",
+  pivot: "bottom-center",
+  bounds: {
+    width: 6,
+    height: 1.43,
+    depth: 1.489,
+  },
+  triangles: 1392,
+  materials: 4,
+  animations: [],
+};
+
+export const EXTRACTION_CHOPPER_MODEL: CompiledModelAsset = {
+  id: "extraction-chopper",
+  url: extractionChopperModelUrl,
+  kind: "vehicle",
+  pivot: "bottom-center",
+  bounds: {
+    width: 10.983,
+    height: 3.786,
+    depth: 12.8,
+  },
+  triangles: 4796,
+  materials: 8,
+  animations: [],
+};
+
+export const SLUDGE_NEST_CRATER_MODEL: CompiledModelAsset = {
+  id: "sludge-nest-crater",
+  url: sludgeNestCraterModelUrl,
+  kind: "environment",
+  pivot: "bottom-center",
+  bounds: {
+    width: 4.9,
+    height: 1.817,
+    depth: 4.751,
+  },
+  triangles: 2170,
+  materials: 5,
+  animations: [],
+};
+
+export const MOSSY_BOULDER_MODEL: CompiledModelAsset = {
+  id: "mossy-boulder",
+  url: mossyBoulderModelUrl,
+  kind: "environment",
+  pivot: "center",
+  bounds: {
+    width: 1.55,
+    height: 1.094,
+    depth: 1.356,
+  },
+  triangles: 768,
+  materials: 1,
+  animations: [],
+};
+
+export const FALLEN_LOG_MODEL: CompiledModelAsset = {
+  id: "fallen-log",
+  url: fallenLogModelUrl,
+  kind: "environment",
+  pivot: "center",
+  bounds: {
+    width: 0.845,
+    height: 4.2,
+    depth: 0.795,
+  },
+  triangles: 656,
+  materials: 1,
   animations: [],
 };

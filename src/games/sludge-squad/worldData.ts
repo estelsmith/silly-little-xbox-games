@@ -386,14 +386,14 @@ const COLLIDERS: readonly BoxColliderDef[] = [
     height: 3.6,
     kind: "structure",
   },
-  // Zone 3 Drill Site industrial foundations
+  // Zone 3 Drill Site low concrete pump foundation pads (1.15m tall so drill-rig-w/e derricks & motors sit cleanly atop!)
   {
     id: "drill-pad-w",
     minX: -36,
     maxX: -28,
     minZ: 28,
     maxZ: 36,
-    height: 5.5,
+    height: 1.15,
     kind: "building",
   },
   {
@@ -402,7 +402,7 @@ const COLLIDERS: readonly BoxColliderDef[] = [
     maxX: 36,
     minZ: 22,
     maxZ: 30,
-    height: 5.5,
+    height: 1.15,
     kind: "building",
   },
   // Zone 4 Extraction helipad low cover

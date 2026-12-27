@@ -1150,4 +1150,56 @@ describe("worldData", () => {
       ).toBe(false);
     }
   });
+
+  it("seats drill-rig-w and drill-rig-e cleanly atop low 1.15m concrete pump pads while preserving solid X/Z collision bounds", () => {
+    const layout = createToxicWorldLayout();
+
+    const expectedPads = [
+      {
+        padId: "drill-pad-w",
+        rigId: "drill-rig-w",
+        minX: -36,
+        maxX: -28,
+        minZ: 28,
+        maxZ: 36,
+      },
+      {
+        padId: "drill-pad-e",
+        rigId: "drill-rig-e",
+        minX: 28,
+        maxX: 36,
+        minZ: 22,
+        maxZ: 30,
+      },
+    ] as const;
+
+    for (const spec of expectedPads) {
+      const pad = layout.colliders.find((c) => c.id === spec.padId);
+      expect(pad).toBeDefined();
+      expect(pad?.kind).toBe("building");
+      expect(pad?.walkable).not.toBe(true);
+      expect(pad?.minX).toBe(spec.minX);
+      expect(pad?.maxX).toBe(spec.maxX);
+      expect(pad?.minZ).toBe(spec.minZ);
+      expect(pad?.maxZ).toBe(spec.maxZ);
+      expect(pad?.height).toBeCloseTo(1.15, 4);
+      expect(pad?.height).toBeLessThanOrEqual(1.3);
+
+      const rig = layout.props.find((p) => p.id === spec.rigId);
+      expect(rig).toBeDefined();
+      const centerX = (spec.minX + spec.maxX) * 0.5;
+      const centerZ = (spec.minZ + spec.maxZ) * 0.5;
+      expect(rig?.x).toBe(centerX);
+      expect(rig?.z).toBe(centerZ);
+
+      // Pump pad remains a solid non-walkable obstacle for both player and Maverick
+      const playerHit = resolveCircleWorldCollisions(layout, true, spec.minX + 0.5, centerZ, 0.55);
+      expect(playerHit.collided).toBe(true);
+      expect(playerHit.x).toBeLessThanOrEqual(spec.minX);
+
+      const maverickHit = resolveCircleWorldCollisions(layout, true, spec.maxX - 0.5, centerZ, 2.0);
+      expect(maverickHit.collided).toBe(true);
+      expect(maverickHit.x).toBeGreaterThanOrEqual(spec.maxX);
+    }
+  });
 });

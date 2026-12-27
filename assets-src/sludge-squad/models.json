@@ -255,7 +255,7 @@
       "maxMaterials": 6,
       "params": {
         "variant": "explosive-barrel",
-        "texVersion": 2
+        "texVersion": 3
       },
       "styleNotes": "Ribbed 55-gallon weathered red industrial fuel drum with rolled chimes, rolling hoops, top bung plugs, scuffed hazard-yellow midsection stripe, and industrial grime bands."
     },
@@ -303,7 +303,7 @@
       "maxMaterials": 7,
       "params": {
         "variant": "wrecked-car",
-        "texVersion": 2
+        "texVersion": 3
       },
       "styleNotes": "Burned-out boxy 80s Pacific Northwest pickup/sedan wreck facing -Y: rusted scorched sheet metal body, crushed angled roof pillars, open broken window frames, twisted hood exposing charred V8 engine block, and 4 flat mud-sunk rubber wheels."
     },
@@ -314,12 +314,12 @@
       "pivot": "bottom-center",
       "targetMaxExtent": 4.0,
       "flatShading": false,
-      "maxTriangles": 2400,
-      "maxBytes": 200000,
+      "maxTriangles": 2800,
+      "maxBytes": 220000,
       "maxMaterials": 5,
       "params": {
         "variant": "sandbag-bunker",
-        "texVersion": 2
+        "texVersion": 3
       },
       "styleNotes": "Curved chest-high (~1.16m tall, 4.0m wide) military fighting position built from staggered bulging weathered burlap sandbags with damp mud lower course and dark weathered timber/steel revetment stakes."
     },
@@ -370,6 +370,182 @@
         "texVersion": 1
       },
       "styleNotes": "High-detail PS3-era UV-PBR M67/Mk2 hybrid tactical frag grenade matching Sludge Squad reference with center pivot for smooth mid-air tumbling: faceted cast-iron olive-drab segmented body with metallic edge-wear scratches, high-visibility yellow-lime upper-shoulder caution band with stencil dashes, signature bright crimson (#D92820) curved spring-steel safety spoon lever, machined brushed-steel fuze hex collar and large steel pull-pin ring, and glowing #FF3B1F crimson fuse indicator LED collar and top diode."
+    },
+    {
+      "id": "helipad-flare",
+      "kind": "prop",
+      "source": "models/combat_fortifications.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.42,
+      "flatShading": false,
+      "maxTriangles": 1600,
+      "maxBytes": 150000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "helipad-flare",
+        "texVersion": 1
+      },
+      "styleNotes": "Compact weathered tactical emergency road-flare canister seated in a 3-leg steel wire tripod stand (0.42m tall): scuffed crimson hazard-banded canister tube, ribbed brass/steel striker collar, charred soot nozzle cup, and glowing molten ember tip."
+    },
+    {
+      "id": "fort-shock-coil",
+      "kind": "environment",
+      "source": "models/combat_fortifications.py",
+      "pivot": "bottom-center",
+      "targetHeight": 2.25,
+      "flatShading": false,
+      "maxTriangles": 3600,
+      "maxBytes": 240000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "fort-shock-coil",
+        "texVersion": 1
+      },
+      "styleNotes": "Industrial heavy-duty Tesla Shock Coil fortification (2.25m tall): bolted chamfered concrete plinth with cable conduits, steel lattice pylon core, stacked dark-ceramic ribbed insulator rings, thick copper primary/secondary coil windings, brushed steel toroidal crown capacitor, and hazard-yellow high-voltage casing plates."
+    },
+    {
+      "id": "fort-auto-turret",
+      "kind": "environment",
+      "source": "models/combat_fortifications.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.72,
+      "flatShading": false,
+      "maxTriangles": 3800,
+      "maxBytes": 260000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "fort-auto-turret",
+        "texVersion": 1
+      },
+      "styleNotes": "Automated military tripod sentry gun facing -Y with articulated TurretHead pivot at (0, 0, 1.38): splayed hydraulic steel tripod legs with spiked footpads, armored olive-drab servo pedestal & battery pack, and pivoting TurretHead housing twin heavy perforated gunmetal barrels, side ammo box with brass feed belt, hazard stripe, and amber optical targeting lens."
+    },
+    {
+      "id": "fort-barbed-wire",
+      "kind": "environment",
+      "source": "models/combat_fortifications.py",
+      "pivot": "bottom-center",
+      "targetMaxExtent": 3.8,
+      "flatShading": false,
+      "maxTriangles": 3200,
+      "maxBytes": 220000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "fort-barbed-wire",
+        "texVersion": 1
+      },
+      "styleNotes": "Fortified 3.8m wide military concertina barricade: 3 weathered rusted steel Czech-hedgehog X-frames bolted to a timber/steel horizontal crossbeam with gusset plates, wrapped in dense interlocking helical gleaming galvanized steel razor-wire coils studded with sharp triangular barbs."
+    },
+    {
+      "id": "maverick-hmg-turret",
+      "kind": "prop",
+      "source": "models/combat_fortifications.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 1.95,
+      "flatShading": false,
+      "maxTriangles": 4200,
+      "maxBytes": 280000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "maverick-hmg-turret",
+        "texVersion": 1
+      },
+      "styleNotes": "Maverick 4x4 roof-mounted twin .50-cal HMG turret facing -Y with cupola ring at exact origin (0,0,0) and articulated pivots TurretYaw (0,0,0), TurretPitch (0,0,0.18), BarrelL (0.085,-0.78,0.04), BarrelR (-0.085,-0.78,0.04): scuffed olive beveled armored gun-shield with viewing slit & angled cheek plates, brushed gunmetal twin breech, side ammo drum with brass belt feed chute, perforated cooling jackets, spade grips, and twin heavy barrels with fluted flash hiders."
+    },
+    {
+      "id": "class-locker",
+      "kind": "environment",
+      "source": "models/outpost_and_chopper.py",
+      "pivot": "bottom-center",
+      "targetMaxExtent": 3.7,
+      "flatShading": false,
+      "maxTriangles": 3600,
+      "maxBytes": 260000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "class-locker",
+        "texVersion": 1
+      },
+      "styleNotes": "3-bay tactical military armory Class Locker bank facing -Y (~3.7m wide x 2.3m tall x 0.96m deep): weathered olive-drab steel lockers with louvered upper vent slats, recessed doors with steel handles & padlocks, open wire-mesh center rack displaying stowed tactical rifle, helmet & ammo pouches, scuffed dark kickplate, cyan/amber status badge trim, and overhead conduit rail."
+    },
+    {
+      "id": "jersey-barrier",
+      "kind": "environment",
+      "source": "models/outpost_and_chopper.py",
+      "pivot": "bottom-center",
+      "targetMaxExtent": 6.0,
+      "flatShading": false,
+      "maxTriangles": 2200,
+      "maxBytes": 180000,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "jersey-barrier",
+        "texVersion": 1
+      },
+      "styleNotes": "Interlocking twin-section tapered concrete New Jersey highway barrier (6.0m wide x 1.30m tall x 1.48m base depth) facing -Y: flared lower foot slope, recessed waist bevel, chamfered top crest, twin base drainage scupper notches, mud-splashed pitted concrete UV-PBR, rusted rebar lifting loops, and bolted high-visibility orange/black reflector chevron plates."
+    },
+    {
+      "id": "extraction-chopper",
+      "kind": "vehicle",
+      "source": "models/outpost_and_chopper.py",
+      "pivot": "bottom-center",
+      "targetMaxExtent": 12.8,
+      "flatShading": false,
+      "maxTriangles": 7500,
+      "maxBytes": 380000,
+      "maxMaterials": 9,
+      "params": {
+        "variant": "extraction-chopper",
+        "texVersion": 1
+      },
+      "styleNotes": "Armored 80s military twin-turbine rescue/gunship helicopter facing -Y (12.8m long) with articulated MainRotor at (0,-0.35,3.45) and TailRotor at (0.26,5.85,2.35): weathered riveted olive-drab fuselage, angled tinted cockpit canopy with subtle warm instrument glow, twin turboshaft nacelles & exhaust shrouds, open side troop doors with rescue winch hoist, heavy steel landing skids grounded at z=0, tapered tail boom with stabilizers & vertical fin, nose searchlight pod, and navigation beacons."
+    },
+    {
+      "id": "sludge-nest-crater",
+      "kind": "environment",
+      "source": "models/world_props.py",
+      "pivot": "bottom-center",
+      "targetMaxExtent": 4.9,
+      "flatShading": false,
+      "maxTriangles": 2600,
+      "maxBytes": 220000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "sludge-nest-crater",
+        "texVersion": 1
+      },
+      "styleNotes": "Destroyed Sludge Nest blast crater (4.9m wide): ragged sculpted volcano-rim mound of wet fractured obsidian mud, snapped charred tendril stumps jutting radially from the rim, ash-crusted debris rocks, and a sunken glowing crimson-ember magma fissure pit at center."
+    },
+    {
+      "id": "mossy-boulder",
+      "kind": "environment",
+      "source": "models/world_props.py",
+      "pivot": "center",
+      "targetMaxExtent": 1.55,
+      "flatShading": false,
+      "maxTriangles": 1100,
+      "maxBytes": 120000,
+      "maxMaterials": 1,
+      "params": {
+        "variant": "mossy-boulder",
+        "texVersion": 1
+      },
+      "styleNotes": "Single-mesh, single-material Pacific Northwest mossy wet basalt boulder (1.55m max extent, center pivot) for 1-draw ThinInstance batching: organic fractured strata planes, beveled rocky facets, and UV-PBR dark slate basalt texture with damp olive-green moss patches."
+    },
+    {
+      "id": "fallen-log",
+      "kind": "environment",
+      "source": "models/world_props.py",
+      "pivot": "center",
+      "targetMaxExtent": 4.2,
+      "flatShading": false,
+      "maxTriangles": 1300,
+      "maxBytes": 130000,
+      "maxMaterials": 1,
+      "params": {
+        "variant": "fallen-log",
+        "texVersion": 1
+      },
+      "styleNotes": "Single-mesh, single-material Pacific Northwest fallen mossy spruce log oriented along Blender Z (4.2m long, center pivot) for 1-draw ThinInstance batching: gnarled bowed trunk taper, broken branch stubs, hollow jagged splintered end caps, and furrowed mossy bark UV-PBR."
     }
   ]
 }
