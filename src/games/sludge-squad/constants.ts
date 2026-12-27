@@ -1,0 +1,222 @@
+import type {
+  ClassSpec,
+  CommandoClassId,
+  FortificationKind,
+  OperationId,
+  OperationSpec,
+  WeaponId,
+  WeaponSpec,
+} from "./types.ts";
+
+export const GAME_ID = "sludge-squad";
+export const GAME_TITLE = "Sludge Squad";
+export const STORAGE_KEY = "silly-little-xbox-games:sludge-squad:v1";
+
+export const CLASS_ORDER: readonly CommandoClassId[] = ["strike", "operator", "medic", "defender"];
+
+export const CLASS_SPECS: Readonly<Record<CommandoClassId, ClassSpec>> = {
+  strike: {
+    id: "strike",
+    name: "Strike",
+    mercName: "Walter",
+    roleTag: "ASSAULT / PYRO",
+    accentHex: "#D94A22",
+    skillName: "Kinetic Fireball",
+    skillSummary:
+      "Launches an explosive incendiary orb (7.5m blast, 180 dmg). +15% firearm damage.",
+    skillCooldownSec: 10,
+    maxHp: 100,
+    damageMult: 1.15,
+    reloadSpeedMult: 1,
+    meleeMult: 1,
+    vehicleArmorMult: 1,
+    winchPullMult: 1,
+  },
+  operator: {
+    id: "operator",
+    name: "Operator",
+    mercName: "Ruby",
+    roleTag: "DRONE / MECHANIC",
+    accentHex: "#F59E20",
+    skillName: "Combat/Repair Drone",
+    skillSummary:
+      "Deploys an armed drone for 12s that zaps zombies & repairs Maverick. +30% armor & winch speed.",
+    skillCooldownSec: 14,
+    maxHp: 100,
+    damageMult: 1,
+    reloadSpeedMult: 1,
+    meleeMult: 1,
+    vehicleArmorMult: 1.3,
+    winchPullMult: 1.3,
+  },
+  medic: {
+    id: "medic",
+    name: "Medic",
+    mercName: "Astrid",
+    roleTag: "FIELD SUPPORT",
+    accentHex: "#32D94E",
+    skillName: "Field Heal Pulse",
+    skillSummary:
+      "Restores +55 HP, purges sludge, and knocks back nearby horde. +25 Max HP & +25% reload speed.",
+    skillCooldownSec: 12,
+    maxHp: 125,
+    damageMult: 1,
+    reloadSpeedMult: 1.25,
+    meleeMult: 1,
+    vehicleArmorMult: 1,
+    winchPullMult: 1,
+  },
+  defender: {
+    id: "defender",
+    name: "Defender",
+    mercName: "Cato",
+    roleTag: "BREACHER / MELEE",
+    accentHex: "#3DE8FF",
+    skillName: "Shock Barricade",
+    skillSummary:
+      "Deploys an electrified barrier for 10s that slows & zaps horde. +35% Wonderboy melee power.",
+    skillCooldownSec: 12,
+    maxHp: 100,
+    damageMult: 1,
+    reloadSpeedMult: 1,
+    meleeMult: 1.35,
+    vehicleArmorMult: 1,
+    winchPullMult: 1,
+  },
+};
+
+export const WEAPON_ORDER: readonly WeaponId[] = ["assault-rifle", "holo-shotgun", "flamethrower"];
+
+export const WEAPON_SPECS: Readonly<Record<WeaponId, WeaponSpec>> = {
+  "assault-rifle": {
+    id: "assault-rifle",
+    name: "M4-Tactical AR",
+    shortName: "M4-AR",
+    magSize: 30,
+    maxReserve: 180,
+    fireIntervalSec: 1 / 9.5,
+    reloadSec: 1.55,
+    damage: 26,
+    pellets: 1,
+    range: 95,
+    spreadRad: 0.022,
+    adsSpreadRad: 0.005,
+    knockback: 2.2,
+    automatic: true,
+  },
+  "holo-shotgun": {
+    id: "holo-shotgun",
+    name: "Trench Holo Shotgun",
+    shortName: "SHOTGUN",
+    magSize: 8,
+    maxReserve: 56,
+    fireIntervalSec: 1 / 1.35,
+    reloadSec: 1.85,
+    damage: 18,
+    pellets: 6,
+    range: 32,
+    spreadRad: 0.09,
+    adsSpreadRad: 0.055,
+    knockback: 9.5,
+    automatic: false,
+  },
+  flamethrower: {
+    id: "flamethrower",
+    name: "Sludge-Melter",
+    shortName: "FLAMER",
+    magSize: 60,
+    maxReserve: 180,
+    fireIntervalSec: 1 / 14,
+    reloadSec: 2.1,
+    damage: 16,
+    pellets: 1,
+    range: 17,
+    spreadRad: 0.14,
+    adsSpreadRad: 0.1,
+    knockback: 1.6,
+    automatic: true,
+  },
+};
+
+export const MAX_ACTIVE_ZOMBIES = 32;
+export const MAX_ZOMBIE_CORPSES = 20;
+export const CORPSE_LIFETIME_SEC = 30;
+export const WINCH_MAX_RANGE = 38;
+export const WINCH_GATE_PULL_SEC = 1.6;
+export const BLAST_GATE_HP = 220;
+export const EXTRACTION_DURATION_SEC = 35;
+export const PLAYER_EYE_HEIGHT = 1.68;
+export const CRATE_RESPAWN_SEC = 35;
+export const VEHICLE_INTERACT_RADIUS = 5.4;
+export const VEHICLE_AMMO_BOX_INTERACT_RADIUS = 2.9;
+export const VEHICLE_AMMO_BOX_COOLDOWN_SEC = 30;
+export const NEST_MAX_HP = 450;
+export const SLOB_BOSS_MAX_HP = 1800;
+export const FIXED_DT = 1 / 60;
+export const SHOTGUN_RELOAD_ENTER_SEC = 0.22;
+export const SHOTGUN_RELOAD_SHELL_SEC = 0.42;
+export const SHOTGUN_RELOAD_PUMP_SEC = 0.38;
+
+export const OPERATION_ORDER: readonly OperationId[] = ["sludge-valley", "red-tide", "slob-blitz"];
+
+export const OPERATION_SPECS: Readonly<Record<OperationId, OperationSpec>> = {
+  "sludge-valley": {
+    id: "sludge-valley",
+    code: "OP 01",
+    name: "SLUDGE VALLEY",
+    tagline:
+      "Cold twilight mist over the full 4-zone campaign: purge 3 Nests, slay the Slob Boss, and hold the 35s Extraction.",
+    difficultyTag: "STANDARD",
+    accentHex: "#3DE8FF",
+    swarmMult: 1.0,
+    enemyHpMult: 1.0,
+    enemySpeedMult: 1.0,
+    scoreMult: 1.0,
+    startingSpareParts: 1,
+    skipToBossBlitz: false,
+    extractionDurationSec: 35,
+  },
+  "red-tide": {
+    id: "red-tide",
+    code: "OP 02",
+    name: "RED TIDE NIGHTMARE",
+    tagline:
+      "Rust-amber storm haze: +40% swarm cap & spawn rate, +20% enemy HP, +15% speed, and 1.5x score multiplier.",
+    difficultyTag: "HARDCORE",
+    accentHex: "#E85D2A",
+    swarmMult: 1.4,
+    enemyHpMult: 1.2,
+    enemySpeedMult: 1.15,
+    scoreMult: 1.5,
+    startingSpareParts: 1,
+    skipToBossBlitz: false,
+    extractionDurationSec: 35,
+  },
+  "slob-blitz": {
+    id: "slob-blitz",
+    code: "OP 03",
+    name: "SLOB BLITZ",
+    tagline:
+      "Stormy midnight boss rush at the Drill Site: 4 Spare Parts, 15s mega-wave, immediate Slob Boss, and 25s Extraction.",
+    difficultyTag: "BOSS RUSH",
+    accentHex: "#FF3B5C",
+    swarmMult: 1.2,
+    enemyHpMult: 1.0,
+    enemySpeedMult: 1.05,
+    scoreMult: 1.25,
+    startingSpareParts: 4,
+    skipToBossBlitz: true,
+    extractionDurationSec: 25,
+  },
+};
+
+export const FORTIFICATION_COSTS: Readonly<Record<FortificationKind, number>> = {
+  "barbed-wire": 1,
+  "shock-coil": 2,
+  "auto-turret": 2,
+};
+
+export const RANGE_TARGET_POPUP_SEC = 3.0;
+export const HUB_BARREL_RESPAWN_SEC = 5.0;
+export const ACID_PUDDLE_DURATION_SEC = 7.0;
+export const MAX_ACID_PUDDLES = 12;

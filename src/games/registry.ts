@@ -12,7 +12,7 @@ import scheduleOnePreviewUrl from "./schedule-one/preview.svg";
 import squirrelWithAGunPreviewUrl from "./squirrel-with-a-gun/preview.svg";
 import teardownPreviewUrl from "./teardown/preview.svg";
 import tidewrackRascalsPreviewUrl from "./tidewrack-rascals/preview.svg";
-import toxicCommandoPreviewUrl from "./toxic-commando/preview.svg";
+import sludgeSquadPreviewUrl from "./sludge-squad/preview.svg";
 
 export const games: readonly GameModule[] = [
   {
@@ -121,15 +121,15 @@ export const games: readonly GameModule[] = [
     },
   },
   {
-    id: "toxic-commando",
-    title: "Toxic Commando",
+    id: "sludge-squad",
+    title: "Sludge Squad",
     description:
       "3D 80s horror FPS & off-road horde shooter. Blast glowing-eyed zombies, drive the armored Maverick 4x4 with a steel winch & EMP, and slay the Slob Abomination.",
-    previewImage: toxicCommandoPreviewUrl,
+    previewImage: sludgeSquadPreviewUrl,
     runtime: "babylon",
     async mount(container: HTMLElement, context: CustomGameContext) {
-      const { mountToxicCommando } = await import("./toxic-commando/index.ts");
-      return mountToxicCommando(container, context);
+      const { mountSludgeSquad } = await import("./sludge-squad/index.ts");
+      return mountSludgeSquad(container, context);
     },
   },
   {

@@ -1,0 +1,1485 @@
+import { describe, expect, it, vi } from "vitest";
+import { CLASS_ORDER, OPERATION_ORDER, WEAPON_ORDER } from "./constants.ts";
+import { formatBearingLabel, formatMissionTime, SludgeSquadHud } from "./hud.ts";
+import type { PersistentProgress, ToxicHudActions, ToxicHudSnapshot } from "./types.ts";
+
+class FakeClassList {
+  private readonly set = new Set<string>();
+
+  setFromString(value: string): void {
+    this.set.clear();
+    for (const part of value.split(/\s+/)) {
+      if (part) this.set.add(part);
+    }
+  }
+
+  toString(): string {
+    return [...this.set].join(" ");
+  }
+
+  contains(cls: string): boolean {
+    return this.set.has(cls);
+  }
+
+  toggle(cls: string, force?: boolean): boolean {
+    const next = force ?? !this.set.has(cls);
+    if (next) this.set.add(cls);
+    else this.set.delete(cls);
+    return next;
+  }
+}
+
+interface FakeEventInit {
+  readonly button?: number;
+  readonly detail?: number;
+}
+
+type FakeEventListener = (e: {
+  readonly button?: number;
+  readonly detail?: number;
+  stopPropagation: () => void;
+}) => void;
+
+class FakeElement {
+  readonly tagName: string;
+  readonly ownerDocument: FakeDocument;
+  readonly classList = new FakeClassList();
+  readonly dataset: Record<string, string> = {};
+  readonly style: Record<string, string> = {};
+  readonly attributes = new Map<string, string>();
+  readonly children: FakeElement[] = [];
+  private readonly listeners = new Map<string, FakeEventListener[]>();
+  private _textContent = "";
+  parentNode: FakeElement | null = null;
+  type = "";
+  tabIndex = 0;
+  src = "";
+  alt = "";
+  draggable = false;
+
+  constructor(tagName: string, doc: FakeDocument) {
+    this.tagName = tagName.toUpperCase();
+    this.ownerDocument = doc;
+  }
+
+  get className(): string {
+    return this.classList.toString();
+  }
+
+  set className(val: string) {
+    this.classList.setFromString(val);
+  }
+
+  get textContent(): string {
+    if (this.children.length === 0) return this._textContent;
+    return this._textContent + this.children.map((c) => c.textContent).join("");
+  }
+
+  set textContent(val: string) {
+    this._textContent = val;
+    this.children.length = 0;
+  }
+
+  appendChild<T extends FakeElement>(child: T): T {
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attributes.set(name, value);
+    if (name === "class") {
+      this.className = value;
+    }
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
+  addEventListener(event: string, fn: FakeEventListener): void {
+    const list = this.listeners.get(event) ?? [];
+    list.push(fn);
+    this.listeners.set(event, list);
+  }
+
+  removeEventListener(event: string, fn: FakeEventListener): void {
+    const list = this.listeners.get(event);
+    if (!list) return;
+    const idx = list.indexOf(fn);
+    if (idx >= 0) {
+      list.splice(idx, 1);
+    }
+  }
+
+  dispatch(event: string, init: FakeEventInit = {}): void {
+    for (const fn of [...(this.listeners.get(event) ?? [])]) {
+      fn({ ...init, stopPropagation: () => {} });
+    }
+  }
+
+  clickPrimary(): void {
+    this.dispatch("pointerdown", { button: 0 });
+    this.dispatch("pointerup", { button: 0 });
+    this.dispatch("click", { button: 0, detail: 1 });
+  }
+
+  remove(): void {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.children.indexOf(this);
+    if (idx >= 0) this.parentNode.children.splice(idx, 1);
+    this.parentNode = null;
+  }
+
+  findAll(predicate: (el: FakeElement) => boolean): FakeElement[] {
+    const out: FakeElement[] = [];
+    const walk = (node: FakeElement): void => {
+      if (predicate(node)) out.push(node);
+      for (const c of node.children) walk(c);
+    };
+    walk(this);
+    return out;
+  }
+}
+
+class FakeDocument {
+  readonly head: FakeElement;
+  readonly body: FakeElement;
+
+  constructor() {
+    this.head = new FakeElement("head", this);
+    this.body = new FakeElement("body", this);
+  }
+
+  createElement(tag: string): FakeElement {
+    return new FakeElement(tag, this);
+  }
+
+  createElementNS(_ns: string, tag: string): FakeElement {
+    return new FakeElement(tag, this);
+  }
+}
+
+type MockHudActions = {
+  readonly [K in keyof ToxicHudActions]: ReturnType<typeof vi.fn>;
+};
+
+const DEFAULT_PROGRESS: PersistentProgress = {
+  bestScore: 3450,
+  bestRank: "A",
+  totalKills: 128,
+  missionsCompleted: 3,
+  selectedClass: "strike",
+  selectedOperation: "sludge-valley",
+};
+
+function createMockActions(): MockHudActions {
+  return {
+    onSelectClass: vi.fn(),
+    onSelectOperation: vi.fn(),
+    onDeployMission: vi.fn(),
+    onCloseHubModal: vi.fn(),
+    onResume: vi.fn(),
+    onRestart: vi.fn(),
+    onReturnToHub: vi.fn(),
+    onReturnToLauncher: vi.fn(),
+  };
+}
+
+function createSnapshot(overrides: Partial<ToxicHudSnapshot> = {}): ToxicHudSnapshot {
+  return {
+    mode: "hub",
+    isPaused: false,
+    inputMode: "keyboard-mouse",
+    classId: "strike",
+    stage: "nests",
+    objectiveTitle: "PURGE SLUDGE NESTS (0/3)",
+    objectiveDetail: "Destroy all 3 glowing Sludge Nests in the valley.",
+    objectiveDistanceM: 42,
+    objectiveBearingDeg: 0,
+    nestsDestroyed: 0,
+    nestsTotal: 3,
+    blastGateOpen: false,
+    blastGatePullRatio: 0,
+    bossVisible: false,
+    bossHp: 1800,
+    bossMaxHp: 1800,
+    extractionRemainingSec: 35,
+    extractionTotalSec: 35,
+    extractionInside: false,
+    hp: 100,
+    maxHp: 100,
+    sludgeContamination: 0,
+    inVehicle: false,
+    activeWeapon: "assault-rifle",
+    mag: 30,
+    magSize: 30,
+    reserve: 180,
+    reloadingRatio: 0,
+    grenades: 3,
+    skillCooldownSec: 0,
+    skillDurationSec: 0,
+    skillActiveSec: 0,
+    vehicleArmor: 140,
+    vehicleMaxArmor: 140,
+    vehicleFuel: 100,
+    vehicleMaxFuel: 100,
+    vehicleSpeedKph: 0,
+    vehicleInMud: false,
+    vehicleWinchActive: false,
+    vehicleWinchAvailable: false,
+    vehicleEmpCooldownSec: 0,
+    vehicleDisabledSec: 0,
+    adsBlend: 0,
+    hitMarkerSec: 0,
+    hitMarkerCrit: false,
+    damageFlashSec: 0,
+    screenBloodIntensity: 0,
+    screenBloodSeed: 0,
+    prompt: null,
+    radio: null,
+    stats: {
+      kills: 0,
+      crits: 0,
+      roadkills: 0,
+      meleeKills: 0,
+      damageTaken: 0,
+      elapsedSec: 0,
+    },
+    score: 0,
+    rank: "C",
+    progress: DEFAULT_PROGRESS,
+    activeHordeCount: 0,
+    focusIndex: 0,
+    hubModal: "none",
+    operationId: "sludge-valley",
+    spareParts: 1,
+    rangeHits: 0,
+    rangeHeadshots: 0,
+    bossTelegraph: "none",
+    barracksFocusSection: "operation",
+    loading: null,
+    ...overrides,
+  };
+}
+
+function createHarness(): {
+  doc: FakeDocument;
+  container: FakeElement;
+  root: FakeElement;
+  actions: MockHudActions;
+  hud: SludgeSquadHud;
+} {
+  const doc = new FakeDocument();
+  const container = doc.createElement("div");
+  doc.body.appendChild(container);
+  const actions = createMockActions();
+  const hud = new SludgeSquadHud(container as unknown as HTMLElement, actions);
+  const root = container.children[0];
+  if (!root) {
+    throw new Error("Expected HUD root element to be mounted");
+  }
+  return { doc, container, root, actions, hud };
+}
+
+describe("SludgeSquadHud helpers", () => {
+  it("formats mission elapsed time as MM:SS safely", () => {
+    expect(formatMissionTime(0)).toBe("00:00");
+    expect(formatMissionTime(65.9)).toBe("01:05");
+    expect(formatMissionTime(-12)).toBe("00:00");
+    expect(formatMissionTime(Number.NaN)).toBe("00:00");
+  });
+
+  it("classifies objective bearing directions cleanly", () => {
+    expect(formatBearingLabel(0)).toBe("AHEAD");
+    expect(formatBearingLabel(-18)).toBe("AHEAD");
+    expect(formatBearingLabel(75)).toBe("RIGHT");
+    expect(formatBearingLabel(-80)).toBe("LEFT");
+    expect(formatBearingLabel(172)).toBe("BEHIND");
+    expect(formatBearingLabel(-168)).toBe("BEHIND");
+    expect(formatBearingLabel(Number.NaN)).toBe("AHEAD");
+  });
+});
+
+describe("SludgeSquadHud headless, pointer guards & lifecycle safety", () => {
+  it("handles bare and stub fake containers cleanly without throwing", () => {
+    const actions = createMockActions();
+    const snap = createSnapshot();
+
+    const noDocContainer = {} as unknown as HTMLElement;
+    const hudA = new SludgeSquadHud(noDocContainer, actions);
+    expect(() => {
+      hudA.resize(1280, 720);
+      hudA.update(snap);
+      hudA.dispose();
+    }).not.toThrow();
+
+    const stubDocContainer = {
+      ownerDocument: {
+        createElement: () => ({
+          dataset: {},
+          style: {},
+        }),
+      },
+      appendChild: () => ({}),
+    } as unknown as HTMLElement;
+    const hudB = new SludgeSquadHud(stubDocContainer, actions);
+    expect(() => {
+      hudB.resize(1920, 1080);
+      hudB.update({ ...snap, inputMode: "xbox" });
+      hudB.dispose();
+    }).not.toThrow();
+  });
+
+  it("never injects backdrop-filter CSS, scales cleanly, enforces matched pointer guards & cleans up on dispose()", () => {
+    const { doc, container, root, actions, hud } = createHarness();
+    const styleEl = doc.head.children[0];
+    expect(styleEl).toBeDefined();
+    expect(styleEl?.textContent).not.toContain("backdrop-filter");
+    expect(styleEl?.textContent).not.toContain("border-radius: 10px");
+    expect(styleEl?.textContent).not.toContain("border-radius: 999px");
+    expect(styleEl?.textContent).toContain("--tc-crimson-accent: #dc2626");
+    expect(styleEl?.textContent).toContain("--tc-hp-mint: #2ce66d");
+    expect(styleEl?.textContent).toContain("--tc-obj-gold: #e8c938");
+    expect(styleEl?.textContent).toContain("outline: 2px solid #ffffff");
+
+    // Static title overlay is completely removed in favor of playable Outpost Hub
+    expect(root.findAll((el) => el.dataset["overlay"] === "title")).toHaveLength(0);
+
+    hud.resize(1920, 1080);
+    expect(root.style["transform"]).toContain("scale(1.5)");
+
+    hud.resize(100, 100);
+    expect(root.style["transform"]).toContain("scale(0.25)");
+
+    hud.resize(Number.NaN, Number.NaN);
+    expect(root.style["transform"]).toContain("scale(1)");
+    expect(root.style["transform"]).not.toContain("NaN");
+
+    hud.resize(Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY);
+    expect(root.style["transform"]).toContain("scale(1)");
+
+    const deployBtn = root.findAll((el) => el.dataset["action"] === "deploy-mission")[0];
+    expect(deployBtn).toBeDefined();
+
+    // Stray pointerup without pointerdown must NOT fire (prevents cross-scene click bleed)
+    deployBtn?.dispatch("pointerup", { button: 0 });
+    expect(actions.onDeployMission).not.toHaveBeenCalled();
+
+    // Stray mouse click (detail: 1) without pointerdown must NOT fire
+    deployBtn?.dispatch("click", { button: 0, detail: 1 });
+    expect(actions.onDeployMission).not.toHaveBeenCalled();
+
+    // Right-click (button: 2) must be ignored
+    deployBtn?.dispatch("pointerdown", { button: 2 });
+    deployBtn?.dispatch("pointerup", { button: 2 });
+    deployBtn?.dispatch("click", { button: 2, detail: 1 });
+    expect(actions.onDeployMission).not.toHaveBeenCalled();
+
+    // Drag-off cancel (pointerdown -> pointerleave -> pointerup) must NOT fire
+    deployBtn?.dispatch("pointerdown", { button: 0 });
+    deployBtn?.dispatch("pointerleave");
+    deployBtn?.dispatch("pointerup", { button: 0 });
+    expect(actions.onDeployMission).not.toHaveBeenCalled();
+
+    // Matched pointerdown -> pointerup (+ browser synthetic click) fires exactly ONCE
+    deployBtn?.clickPrimary();
+    expect(actions.onDeployMission).toHaveBeenCalledTimes(1);
+
+    // Keyboard activation (click with detail: 0) fires once
+    deployBtn?.dispatch("click", { button: 0, detail: 0 });
+    expect(actions.onDeployMission).toHaveBeenCalledTimes(2);
+
+    hud.dispose();
+    hud.dispose();
+    expect(container.children).toHaveLength(0);
+    expect(doc.head.children).toHaveLength(0);
+
+    // Clicking detached button after dispose must not invoke callbacks
+    deployBtn?.clickPrimary();
+    expect(actions.onDeployMission).toHaveBeenCalledTimes(2);
+
+    // Post-dispose resize/update safely no-op
+    expect(() => {
+      hud.resize(1280, 720);
+      hud.update(createSnapshot({ inputMode: "xbox" }));
+    }).not.toThrow();
+  });
+});
+
+describe("SludgeSquadHud Playable Outpost Hub, Barracks Terminal & Class Locker", () => {
+  it("renders playable Outpost Hub HUD with live vitals/weapons, hub banner, range counter & hub prompts", () => {
+    const { root, hud } = createHarness();
+    const hubSnap = createSnapshot({
+      mode: "hub",
+      hubModal: "none",
+      operationId: "red-tide",
+      classId: "operator",
+      activeWeapon: "assault-rifle",
+      mag: 24,
+      magSize: 30,
+      reserve: 150,
+      grenades: 3,
+      rangeHits: 0,
+      rangeHeadshots: 0,
+      prompt: { kind: "hub-barracks", label: "OPEN BARRACKS MISSION TERMINAL" },
+    });
+
+    hud.update(hubSnap);
+
+    const playingRoot = root.findAll((el) => el.dataset["hudRoot"] === "playing")[0];
+    const hubBanner = root.findAll((el) => el.dataset["hudField"] === "hub-banner")[0];
+    const hubOpChip = root.findAll((el) => el.dataset["hudField"] === "hub-op-chip")[0];
+    const rangeBadge = root.findAll((el) => el.dataset["hudField"] === "range-badge")[0];
+    const scoreStrip = root.findAll((el) => el.dataset["hudField"] === "score-strip")[0];
+    const spareParts = root.findAll((el) => el.dataset["hudField"] === "spare-parts")[0];
+    const objectiveCard = root.findAll((el) => el.dataset["hudField"] === "objective")[0];
+    const crosshair = root.findAll((el) => el.dataset["hudField"] === "crosshair")[0];
+    const vitalsCard = root.findAll((el) => el.dataset["hudField"] === "vitals")[0];
+    const weaponsCard = root.findAll((el) => el.dataset["hudField"] === "weapons")[0];
+    const promptPill = root.findAll((el) => el.dataset["hudField"] === "prompt")[0];
+    const barracksOverlay = root.findAll((el) => el.dataset["overlay"] === "barracks")[0];
+    const lockerOverlay = root.findAll((el) => el.dataset["overlay"] === "locker")[0];
+
+    expect(playingRoot?.classList.contains("visible")).toBe(true);
+    expect(playingRoot?.classList.contains("hub-mode")).toBe(true);
+    expect(hubBanner?.classList.contains("visible")).toBe(true);
+    expect(hubBanner?.textContent).toContain("OUTPOST HUB • LEON'S RIDGE");
+    expect(hubBanner?.textContent).toContain("VISIT BARRACKS TERMINAL TO DEPLOY");
+    expect(hubBanner?.textContent).toContain("TEST WEAPONS AT FIRING RANGE / CLASS LOCKER");
+    expect(hubBanner?.findAll((el) => el.tagName === "SVG").length).toBeGreaterThanOrEqual(2);
+    expect(hubOpChip?.textContent).toBe("OP 02: RED TIDE NIGHTMARE");
+    expect(rangeBadge?.classList.contains("visible")).toBe(false);
+
+    // Hairline compass is active even in Outpost Hub mode
+    const compassStrip = root.findAll((el) => el.dataset["hudField"] === "compass")[0];
+    expect(compassStrip).toBeDefined();
+    expect(compassStrip?.textContent).toContain("42m AHEAD");
+
+    // Mission-only chrome stays hidden in Hub mode; live gunplay HUD & prompt remain visible
+    expect(scoreStrip?.classList.contains("hidden")).toBe(true);
+    expect(spareParts?.classList.contains("hidden")).toBe(true);
+    expect(objectiveCard?.classList.contains("hidden")).toBe(true);
+    expect(crosshair?.style["display"]).toBe("block");
+    expect(vitalsCard?.textContent).toContain("Ruby • Operator");
+    expect(weaponsCard?.textContent).toContain("M4-Tactical AR");
+    expect(weaponsCard?.findAll((el) => el.tagName === "SVG").length).toBeGreaterThanOrEqual(5);
+    expect(promptPill?.classList.contains("visible")).toBe(true);
+    expect(promptPill?.classList.contains("hub")).toBe(true);
+    expect(promptPill?.textContent).toContain("OPEN BARRACKS MISSION TERMINAL");
+    expect(barracksOverlay?.classList.contains("visible")).toBe(false);
+    expect(lockerOverlay?.classList.contains("visible")).toBe(false);
+
+    // Hitting Firing Range targets shows compact HITS / HEADSHOTS counter with zero churn on repeat
+    hud.update({
+      ...hubSnap,
+      rangeHits: 7,
+      rangeHeadshots: 4,
+      hitMarkerSec: 0.1,
+      hitMarkerCrit: true,
+      inputMode: "xbox",
+      prompt: { kind: "hub-maverick", label: "INSPECT / REV MAVERICK 4x4" },
+    });
+    expect(rangeBadge?.classList.contains("visible")).toBe(true);
+    const rangeStats = root.findAll((el) => el.dataset["hudField"] === "range-stats")[0];
+    expect(rangeStats?.textContent).toBe("HITS: 7 • HEADSHOTS: 4");
+    expect(promptPill?.findAll((el) => el.dataset["xboxGlyph"] === "X")).toHaveLength(1);
+    expect(promptPill?.textContent).toContain("INSPECT / REV MAVERICK 4x4");
+
+    if (rangeStats) rangeStats.textContent = "SENTINEL";
+    hud.update({ ...hubSnap, rangeHits: 7, rangeHeadshots: 4, inputMode: "xbox" });
+    expect(rangeStats?.textContent).toBe("SENTINEL");
+
+    hud.dispose();
+  });
+
+  it("renders Barracks Mission Terminal overlay, dispatches Operation/Class/Deploy/Close actions & tracks 3-row focus", () => {
+    const { root, actions, hud } = createHarness();
+    const barracksSnap = createSnapshot({
+      mode: "hub",
+      hubModal: "barracks",
+      operationId: "sludge-valley",
+      classId: "strike",
+      barracksFocusSection: "operation",
+      focusIndex: 1,
+      inputMode: "keyboard-mouse",
+      damageFlashSec: 0.3,
+      screenBloodIntensity: 0.7,
+      screenBloodSeed: 2,
+    });
+
+    hud.update(barracksSnap);
+
+    const barracksOverlay = root.findAll((el) => el.dataset["overlay"] === "barracks")[0];
+    const playingRoot = root.findAll((el) => el.dataset["hudRoot"] === "playing")[0];
+    const crosshair = root.findAll((el) => el.dataset["hudField"] === "crosshair")[0];
+    const bloodEl = root.findAll((el) => el.dataset["hudField"] === "blood-spatter")[0];
+    expect(barracksOverlay?.classList.contains("visible")).toBe(true);
+    expect(playingRoot?.classList.contains("visible")).toBe(false);
+    expect(crosshair?.style["display"]).toBe("none");
+    expect(bloodEl?.style["opacity"]).toBe("0");
+
+    expect(barracksOverlay?.textContent).toContain("BARRACKS // OPS MISSION TERMINAL");
+    const bestBadge = root.findAll((el) => el.dataset["barracksField"] === "best-badge")[0];
+    expect(bestBadge?.textContent).toContain("3450 PTS • RANK A");
+
+    // Row 1: 3 Operation Cards
+    const opCards = barracksOverlay?.findAll((el) => el.dataset["opId"] !== undefined) ?? [];
+    expect(opCards).toHaveLength(OPERATION_ORDER.length);
+    expect(opCards[0]?.textContent).toContain("OP 01: SLUDGE VALLEY");
+    expect(opCards[0]?.textContent).toContain("1.0× SCORE");
+    expect(opCards[1]?.textContent).toContain("OP 02: RED TIDE NIGHTMARE");
+    expect(opCards[1]?.textContent).toContain("1.5× SCORE");
+    expect(opCards[2]?.textContent).toContain("OP 03: SLOB BLITZ");
+    expect(opCards[2]?.textContent).toContain("1.25× SCORE");
+
+    // Focus ring on Operation card 1 ("red-tide") while "sludge-valley" is selected
+    const opSection = barracksOverlay?.findAll(
+      (el) => el.dataset["barracksSection"] === "operation",
+    )[0];
+    const classSection = barracksOverlay?.findAll(
+      (el) => el.dataset["barracksSection"] === "class",
+    )[0];
+    const opTab = barracksOverlay?.findAll((el) => el.dataset["barracksTab"] === "operation")[0];
+    const classTab = barracksOverlay?.findAll((el) => el.dataset["barracksTab"] === "class")[0];
+    const deployTab = barracksOverlay?.findAll((el) => el.dataset["barracksTab"] === "deploy")[0];
+    expect(opTab?.classList.contains("active")).toBe(true);
+    expect(classTab?.classList.contains("active")).toBe(false);
+    expect(deployTab?.classList.contains("active")).toBe(false);
+    expect(opSection?.classList.contains("focused")).toBe(true);
+    expect(classSection?.classList.contains("focused")).toBe(false);
+    expect(opCards[0]?.classList.contains("selected")).toBe(true);
+    expect(opCards[1]?.classList.contains("tc-focus-ring")).toBe(true);
+    expect(opCards[0]?.classList.contains("tc-focus-ring")).toBe(false);
+
+    for (const opId of OPERATION_ORDER) {
+      const card = opCards.find((el) => el.dataset["opId"] === opId);
+      card?.clickPrimary();
+      expect(actions.onSelectOperation).toHaveBeenCalledWith(opId);
+    }
+
+    // Row 2: 4 Commando Class Cards
+    const classCards = barracksOverlay?.findAll((el) => el.dataset["classId"] !== undefined) ?? [];
+    expect(classCards).toHaveLength(CLASS_ORDER.length);
+    for (const classId of CLASS_ORDER) {
+      const card = classCards.find((el) => el.dataset["classId"] === classId);
+      card?.clickPrimary();
+      expect(actions.onSelectClass).toHaveBeenCalledWith(classId);
+    }
+
+    // Row 3: Deploy button & Close button
+    const deployBtn = barracksOverlay?.findAll(
+      (el) => el.dataset["action"] === "deploy-mission",
+    )[0];
+    expect(deployBtn?.textContent).toBe("DEPLOY ON OPERATION");
+    deployBtn?.clickPrimary();
+    expect(actions.onDeployMission).toHaveBeenCalledTimes(1);
+
+    const closeBtn = barracksOverlay?.findAll((el) => el.dataset["action"] === "close-barracks")[0];
+    closeBtn?.clickPrimary();
+    expect(actions.onCloseHubModal).toHaveBeenCalledTimes(1);
+
+    // KBM hints preserved across focus changes when inputMode is unchanged
+    const hintsEl = root.findAll((el) => el.dataset["barracksField"] === "hints")[0];
+    expect(hintsEl?.findAll((el) => el.dataset["keycap"] === "true").length).toBeGreaterThan(0);
+    expect(hintsEl?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
+    const firstHintChild = hintsEl?.children[0];
+
+    // Move focus to Class row (index 2 = medic)
+    hud.update({
+      ...barracksSnap,
+      barracksFocusSection: "class",
+      classId: "medic",
+      focusIndex: 2,
+    });
+    expect(opTab?.classList.contains("active")).toBe(false);
+    expect(classTab?.classList.contains("active")).toBe(true);
+    expect(opSection?.classList.contains("focused")).toBe(false);
+    expect(classSection?.classList.contains("focused")).toBe(true);
+    expect(classCards[2]?.classList.contains("selected")).toBe(true);
+    expect(classCards[2]?.classList.contains("tc-focus-ring")).toBe(true);
+    expect(deployBtn?.classList.contains("tc-focus-ring")).toBe(false);
+    expect(hintsEl?.children[0]).toBe(firstHintChild);
+
+    // Move focus to Deploy CTA in Xbox mode
+    hud.update({
+      ...barracksSnap,
+      barracksFocusSection: "deploy",
+      focusIndex: 0,
+      inputMode: "xbox",
+    });
+    expect(deployTab?.classList.contains("active")).toBe(true);
+    expect(classSection?.classList.contains("focused")).toBe(false);
+    expect(deployBtn?.classList.contains("selected")).toBe(true);
+    expect(deployBtn?.classList.contains("tc-focus-ring")).toBe(true);
+    expect(hintsEl?.findAll((el) => el.dataset["xboxGlyph"] !== undefined).length).toBeGreaterThan(
+      2,
+    );
+    expect(hintsEl?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
+
+    hud.dispose();
+  });
+
+  it("renders Armory Class Locker overlay for instant Hub class swapping", () => {
+    const { root, actions, hud } = createHarness();
+    const lockerSnap = createSnapshot({
+      mode: "hub",
+      hubModal: "locker",
+      classId: "defender",
+      focusIndex: 3,
+      inputMode: "keyboard-mouse",
+    });
+
+    hud.update(lockerSnap);
+
+    const lockerOverlay = root.findAll((el) => el.dataset["overlay"] === "locker")[0];
+    const playingRoot = root.findAll((el) => el.dataset["hudRoot"] === "playing")[0];
+    const crosshair = root.findAll((el) => el.dataset["hudField"] === "crosshair")[0];
+
+    expect(lockerOverlay?.classList.contains("visible")).toBe(true);
+    expect(playingRoot?.classList.contains("visible")).toBe(false);
+    expect(crosshair?.style["display"]).toBe("none");
+    expect(lockerOverlay?.textContent).toContain("ARMORY // CLASS LOCKER");
+
+    const classCards = lockerOverlay?.findAll((el) => el.dataset["classId"] !== undefined) ?? [];
+    expect(classCards).toHaveLength(CLASS_ORDER.length);
+    const defenderCard = classCards.find((el) => el.dataset["classId"] === "defender");
+    expect(defenderCard?.classList.contains("selected")).toBe(true);
+    expect(defenderCard?.classList.contains("tc-focus-ring")).toBe(true);
+
+    for (const classId of CLASS_ORDER) {
+      const card = classCards.find((el) => el.dataset["classId"] === classId);
+      card?.clickPrimary();
+      expect(actions.onSelectClass).toHaveBeenCalledWith(classId);
+    }
+
+    const closeBtn = lockerOverlay?.findAll((el) => el.dataset["action"] === "close-locker")[0];
+    closeBtn?.clickPrimary();
+    expect(actions.onCloseHubModal).toHaveBeenCalledTimes(1);
+
+    const hintsEl = root.findAll((el) => el.dataset["lockerField"] === "hints")[0];
+    expect(hintsEl?.findAll((el) => el.dataset["keycap"] === "true").length).toBeGreaterThan(0);
+
+    hud.update({ ...lockerSnap, classId: "medic", focusIndex: 2, inputMode: "xbox" });
+    expect(hintsEl?.findAll((el) => el.dataset["xboxGlyph"] !== undefined).length).toBeGreaterThan(
+      2,
+    );
+    expect(hintsEl?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
+
+    hud.dispose();
+  });
+});
+
+describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & End Overlays", () => {
+  it("renders On-Foot Mission HUD: Spare Parts, objective, compass, radio, vitals, reload, crosshair & prompts", () => {
+    const { root, hud } = createHarness();
+    const activeSnap = createSnapshot({
+      mode: "playing",
+      classId: "medic",
+      hp: 30,
+      maxHp: 125,
+      sludgeContamination: 55,
+      spareParts: 3,
+      activeWeapon: "holo-shotgun",
+      mag: 2,
+      magSize: 8,
+      reserve: 40,
+      reloadingRatio: 0.65,
+      grenades: 2,
+      skillCooldownSec: 5.4,
+      skillActiveSec: 0,
+      vehicleDisabledSec: 4.1,
+      blastGateOpen: false,
+      blastGatePullRatio: 0.5,
+      adsBlend: 0.85,
+      hitMarkerSec: 0.12,
+      hitMarkerCrit: true,
+      damageFlashSec: 0.25,
+      prompt: { kind: "build-fortification", label: "DEPLOY SHOCK COIL (2 SPARE PARTS)" },
+      radio: { speaker: "LEON DORSEY", text: "Purge those nests!", remainingSec: 4 },
+    });
+
+    hud.update(activeSnap);
+
+    const playingRoot = root.findAll((el) => el.dataset["hudRoot"] === "playing")[0];
+    const hubBanner = root.findAll((el) => el.dataset["hudField"] === "hub-banner")[0];
+    const spareParts = root.findAll((el) => el.dataset["hudField"] === "spare-parts")[0];
+    expect(playingRoot?.classList.contains("visible")).toBe(true);
+    expect(playingRoot?.classList.contains("hub-mode")).toBe(false);
+    expect(hubBanner?.classList.contains("visible")).toBe(false);
+    expect(spareParts?.classList.contains("hidden")).toBe(false);
+    expect(spareParts?.classList.contains("empty")).toBe(false);
+    expect(spareParts?.textContent).toContain("SPARE PARTS: 3");
+
+    const radioEl = root.findAll((el) => el.dataset["hudField"] === "radio")[0];
+    expect(radioEl?.classList.contains("visible")).toBe(true);
+    expect(radioEl?.textContent).toContain("LEON DORSEY");
+    expect(radioEl?.textContent).toContain("Purge those nests!");
+
+    const gateBar = root.findAll((el) => el.dataset["hudField"] === "gate-bar")[0];
+    expect(gateBar?.classList.contains("visible")).toBe(true);
+    expect(gateBar?.textContent).toContain("50%");
+
+    const sludgeMeter = root.findAll((el) => el.dataset["hudField"] === "sludge-meter")[0];
+    expect(sludgeMeter?.classList.contains("visible")).toBe(true);
+    expect(sludgeMeter?.textContent).toContain("55%");
+
+    const skillPill = root.findAll((el) => el.dataset["hudField"] === "skill-pill")[0];
+    expect(skillPill?.classList.contains("cooldown")).toBe(true);
+    expect(skillPill?.textContent).toContain("COOLDOWN 6s");
+
+    const grenadePill = root.findAll((el) => el.dataset["hudField"] === "grenades")[0];
+    expect(grenadePill?.textContent).toContain("FRAG ×2");
+    expect(grenadePill?.findAll((el) => el.dataset["keycap"] === "true")[0]?.textContent).toBe("G");
+    expect(grenadePill?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
+
+    const recoverBadge = root.findAll((el) => el.dataset["hudField"] === "vehicle-recover")[0];
+    expect(recoverBadge?.classList.contains("visible")).toBe(true);
+    expect(recoverBadge?.textContent).toContain("5s");
+
+    const reloadBar = root.findAll((el) => el.dataset["hudField"] === "reload-bar")[0];
+    expect(reloadBar?.classList.contains("visible")).toBe(true);
+
+    const weaponSlots = root.findAll((el) => el.dataset["weaponSlot"] !== undefined);
+    expect(weaponSlots).toHaveLength(WEAPON_ORDER.length);
+    expect(
+      weaponSlots
+        .find((el) => el.dataset["weaponSlot"] === "holo-shotgun")
+        ?.classList.contains("active"),
+    ).toBe(true);
+
+    const crosshair = root.findAll((el) => el.dataset["hudField"] === "crosshair")[0];
+    expect(crosshair?.classList.contains("ads")).toBe(true);
+
+    const hitmarker = root.findAll((el) => el.dataset["hudField"] === "hitmarker")[0];
+    expect(hitmarker?.classList.contains("visible")).toBe(true);
+    expect(hitmarker?.classList.contains("crit")).toBe(true);
+
+    const damageVig = root.findAll((el) => el.dataset["hudField"] === "damage-vignette")[0];
+    expect(Number(damageVig?.style["opacity"])).toBeGreaterThan(0);
+
+    const promptPill = root.findAll((el) => el.dataset["hudField"] === "prompt")[0];
+    expect(promptPill?.classList.contains("visible")).toBe(true);
+    expect(promptPill?.classList.contains("fortification")).toBe(true);
+    expect(promptPill?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(1);
+    expect(promptPill?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
+
+    // Spend spare parts to 0, clear radio, switch to Xbox winch prompt, activate skill
+    hud.update({
+      ...activeSnap,
+      inputMode: "xbox",
+      spareParts: 0,
+      radio: null,
+      skillActiveSec: 8.2,
+      skillCooldownSec: 0,
+      sludgeContamination: 0,
+      damageFlashSec: 0,
+      hitMarkerSec: 0,
+      prompt: { kind: "winch-gate", label: "HOLD WINCH TO RIP BLAST GATE" },
+    });
+    expect(spareParts?.classList.contains("empty")).toBe(true);
+    expect(spareParts?.textContent).toContain("SPARE PARTS: 0");
+    expect(radioEl?.classList.contains("visible")).toBe(false);
+    expect(radioEl?.textContent).toBe("");
+    expect(skillPill?.classList.contains("active")).toBe(true);
+    expect(skillPill?.textContent).toContain("ACTIVE 9s");
+    expect(sludgeMeter?.classList.contains("visible")).toBe(false);
+    expect(promptPill?.classList.contains("winch")).toBe(true);
+    expect(promptPill?.classList.contains("fortification")).toBe(false);
+    expect(promptPill?.findAll((el) => el.dataset["xboxGlyph"] === "LT")).toHaveLength(1);
+    expect(grenadePill?.findAll((el) => el.dataset["xboxGlyph"] === "LB")).toHaveLength(1);
+    expect(grenadePill?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
+
+    hud.update({ ...activeSnap, prompt: null });
+    expect(promptPill?.classList.contains("visible")).toBe(false);
+
+    hud.dispose();
+  });
+
+  it("switches smoothly between On-Foot HUD and Maverick 4x4 Vehicle HUD with zero DOM recreation", () => {
+    const { root, hud } = createHarness();
+    const drivingSnap = createSnapshot({
+      mode: "playing",
+      classId: "operator",
+      inputMode: "xbox",
+      inVehicle: true,
+      vehicleSpeedKph: 54,
+      vehicleArmor: 120,
+      vehicleMaxArmor: 182,
+      vehicleFuel: 68,
+      vehicleMaxFuel: 100,
+      vehicleInMud: true,
+      vehicleWinchActive: true,
+      vehicleWinchAvailable: true,
+      vehicleEmpCooldownSec: 4.3,
+      objectiveBearingDeg: 10,
+      objectiveDistanceM: 42,
+    });
+
+    hud.update(drivingSnap);
+
+    const onFootVitals = root.findAll((el) => el.dataset["hudField"] === "onfoot-vitals")[0];
+    const vehicleHud = root.findAll((el) => el.dataset["hudField"] === "vehicle-hud")[0];
+    const vehicleControls = root.findAll((el) => el.dataset["hudField"] === "vehicle-controls")[0];
+    const onFootWeapons = root.findAll((el) => el.dataset["hudField"] === "onfoot-weapons")[0];
+    const turretPanel = root.findAll((el) => el.dataset["hudField"] === "turret-panel")[0];
+    const speedEl = root.findAll((el) => el.dataset["hudField"] === "vehicle-speed")[0];
+    const mudBadge = root.findAll((el) => el.dataset["hudField"] === "mud-badge")[0];
+    const winchPill = root.findAll((el) => el.dataset["hudField"] === "winch-pill")[0];
+    const empPill = root.findAll((el) => el.dataset["hudField"] === "emp-pill")[0];
+    const armorGauge = root.findAll((el) => el.dataset["vehicleGauge"] === "armor")[0];
+    const fuelGauge = root.findAll((el) => el.dataset["vehicleGauge"] === "fuel")[0];
+    const turretGauge = root.findAll((el) => el.dataset["vehicleGauge"] === "turret")[0];
+    const armorRing = root.findAll((el) => el.getAttribute("data-gauge-ring") === "armor")[0];
+    const fuelRing = root.findAll((el) => el.getAttribute("data-gauge-ring") === "fuel")[0];
+
+    expect(onFootVitals?.classList.contains("hidden")).toBe(true);
+    expect(vehicleHud?.classList.contains("visible")).toBe(true);
+    expect(vehicleControls?.classList.contains("visible")).toBe(true);
+    expect(onFootWeapons?.classList.contains("hidden")).toBe(true);
+    expect(turretPanel?.classList.contains("visible")).toBe(true);
+    expect(speedEl?.textContent).toBe("54 KPH");
+    expect(mudBadge?.classList.contains("visible")).toBe(true);
+    expect(winchPill?.classList.contains("active")).toBe(true);
+    expect(winchPill?.textContent).toContain("WINCHING");
+    expect(winchPill?.findAll((el) => el.dataset["xboxGlyph"] === "LT")).toHaveLength(1);
+    expect(empPill?.textContent).toContain("EMP 5s");
+    expect(empPill?.findAll((el) => el.classList.contains("tc-emp-diamond-shape"))).toHaveLength(1);
+    expect(turretGauge?.textContent).toContain("∞");
+    expect(armorGauge?.textContent).toContain("66%");
+    expect(fuelGauge?.textContent).toContain("68%");
+    expect(Number(armorRing?.getAttribute("stroke-dashoffset"))).toBeGreaterThan(0);
+    expect(Number(fuelRing?.getAttribute("stroke-dashoffset"))).toBeGreaterThan(0);
+    expect(armorRing?.classList.contains("low")).toBe(false);
+    expect(fuelRing?.classList.contains("low")).toBe(false);
+
+    // Speed ticks preserve winch/emp icon nodes (zero DOM recreation)
+    const winchIconNode = winchPill?.findAll((el) => el.dataset["xboxGlyph"] === "LT")[0];
+    const empIconNode = empPill?.findAll((el) => el.dataset["xboxGlyph"] === "RB")[0];
+    for (const kph of [24, 39, 52, 64]) {
+      hud.update({ ...drivingSnap, vehicleSpeedKph: kph });
+    }
+    expect(speedEl?.textContent).toBe("64 KPH");
+    expect(winchPill?.findAll((el) => el.dataset["xboxGlyph"] === "LT")[0]).toBe(winchIconNode);
+    expect(empPill?.findAll((el) => el.dataset["xboxGlyph"] === "RB")[0]).toBe(empIconNode);
+
+    // Low armor and fuel trigger circular gauge critical tier
+    hud.update({ ...drivingSnap, vehicleArmor: 20, vehicleFuel: 12 });
+    expect(armorRing?.classList.contains("low")).toBe(true);
+    expect(fuelRing?.classList.contains("low")).toBe(true);
+
+    // Hairline compass turns slide pin + rotate arrow + show edge chevrons without rewriting objective text
+    const objCard = root.findAll((el) => el.dataset["hudField"] === "objective")[0];
+    const stageTagEl = objCard?.findAll((el) => el.classList.contains("tc-stage-tag"))[0];
+    const objTitleEl = objCard?.findAll((el) => el.classList.contains("tc-obj-title"))[0];
+    const objDetailEl = objCard?.findAll((el) => el.classList.contains("tc-obj-detail"))[0];
+    const compassPinEl = root.findAll((el) => el.dataset["hudField"] === "compass-pin")[0];
+    const compassArrowEl = root.findAll((el) => el.classList.contains("tc-compass-arrow"))[0];
+    const compassDistEl = root.findAll((el) => el.classList.contains("tc-compass-dist"))[0];
+    if (stageTagEl) stageTagEl.textContent = "SENTINEL_STAGE";
+    if (objTitleEl) objTitleEl.textContent = "SENTINEL_TITLE";
+    if (objDetailEl) objDetailEl.textContent = "SENTINEL_DETAIL";
+
+    hud.update({ ...drivingSnap, objectiveBearingDeg: -170, objectiveDistanceM: 31 });
+    expect(compassPinEl?.style["transform"]).toBe("translateX(-152px)");
+    expect(compassArrowEl?.style["transform"]).toBe("rotate(-170deg)");
+    expect(compassDistEl?.textContent).toBe("31m BEHIND");
+    expect(stageTagEl?.textContent).toBe("SENTINEL_STAGE");
+    expect(objTitleEl?.textContent).toBe("SENTINEL_TITLE");
+    expect(objDetailEl?.textContent).toBe("SENTINEL_DETAIL");
+
+    // Exit mud, release winch, EMP ready, KBM mode (vehicle control strip switches to PC keycaps)
+    hud.update({
+      ...drivingSnap,
+      inputMode: "keyboard-mouse",
+      vehicleInMud: false,
+      vehicleWinchActive: false,
+      vehicleWinchAvailable: true,
+      vehicleEmpCooldownSec: 0,
+    });
+    expect(mudBadge?.classList.contains("visible")).toBe(false);
+    expect(winchPill?.classList.contains("ready")).toBe(true);
+    expect(winchPill?.textContent).toContain("WINCH READY");
+    expect(winchPill?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(1);
+    expect(empPill?.classList.contains("ready")).toBe(true);
+    expect(empPill?.textContent).toContain("EMP READY");
+    expect(
+      vehicleControls?.findAll((el) => el.dataset["keycap"] === "true").length,
+    ).toBeGreaterThanOrEqual(5);
+    expect(vehicleControls?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
+
+    hud.dispose();
+  });
+
+  it("displays Slob Boss health bar, slam/charge telegraph banners & Extraction holdout bar", () => {
+    const { root, hud } = createHarness();
+    const bossSnap = createSnapshot({
+      mode: "playing",
+      stage: "boss",
+      bossVisible: true,
+      bossHp: 1420,
+      bossMaxHp: 1800,
+      bossTelegraph: "none",
+    });
+
+    hud.update(bossSnap);
+    const bossBar = root.findAll((el) => el.dataset["hudField"] === "boss-bar")[0];
+    const bossTelegraph = root.findAll((el) => el.dataset["hudField"] === "boss-telegraph")[0];
+    const extractBar = root.findAll((el) => el.dataset["hudField"] === "extraction-bar")[0];
+
+    expect(bossBar?.classList.contains("visible")).toBe(true);
+    expect(bossBar?.textContent).toContain("1420 / 1800");
+    expect(bossTelegraph?.classList.contains("visible")).toBe(false);
+    expect(extractBar?.classList.contains("visible")).toBe(false);
+
+    // Slam telegraph warning banner
+    hud.update({ ...bossSnap, bossTelegraph: "slam" });
+    expect(bossTelegraph?.classList.contains("visible")).toBe(true);
+    expect(bossTelegraph?.dataset["telegraphKind"]).toBe("slam");
+    expect(bossTelegraph?.textContent).toBe("INCOMING GROUND SLAM — EVADE!");
+
+    // Bull rush charge telegraph warning banner
+    hud.update({ ...bossSnap, bossTelegraph: "charge" });
+    expect(bossTelegraph?.classList.contains("visible")).toBe(true);
+    expect(bossTelegraph?.dataset["telegraphKind"]).toBe("charge");
+    expect(bossTelegraph?.textContent).toBe("SLOB BULL RUSH — DODGE!");
+
+    // Transition to Extraction hides boss bar & telegraph cleanly
+    const extSnap = createSnapshot({
+      mode: "playing",
+      stage: "extraction",
+      bossVisible: false,
+      bossTelegraph: "none",
+      extractionRemainingSec: 18.2,
+      extractionTotalSec: 35,
+      extractionInside: true,
+    });
+    hud.update(extSnap);
+    expect(bossBar?.classList.contains("visible")).toBe(false);
+    expect(bossTelegraph?.classList.contains("visible")).toBe(false);
+    expect(extractBar?.classList.contains("visible")).toBe(true);
+    expect(extractBar?.textContent).toContain("19s");
+    expect(extractBar?.textContent).toContain("HOLDING HELIPAD");
+
+    hud.update({ ...extSnap, extractionInside: false });
+    expect(extractBar?.textContent).toContain("ENTER HELIPAD RING!");
+
+    hud.dispose();
+  });
+
+  it("renders Pause overlay with strict KBM vs Xbox cards and dispatches Resume/Retry/Hub/Launcher actions", () => {
+    const { root, actions, hud } = createHarness();
+    const pausedKbm = createSnapshot({
+      mode: "playing",
+      isPaused: true,
+      classId: "defender",
+      operationId: "slob-blitz",
+      stage: "boss",
+      inputMode: "keyboard-mouse",
+      focusIndex: 2,
+    });
+
+    hud.update(pausedKbm);
+    const pauseOverlay = root.findAll((el) => el.dataset["overlay"] === "paused")[0];
+    const crosshair = root.findAll((el) => el.dataset["hudField"] === "crosshair")[0];
+    const ctrlCard = root.findAll((el) => el.dataset["pauseControlsCard"] === "true")[0];
+    const tipsCard = root.findAll((el) => el.dataset["pauseTipsCard"] === "true")[0];
+
+    expect(pauseOverlay?.classList.contains("visible")).toBe(true);
+    expect(pauseOverlay?.textContent).toContain("MISSION PAUSED");
+    expect(pauseOverlay?.textContent).toContain("OP 03: SLOB BLITZ");
+    expect(crosshair?.style["display"]).toBe("none");
+
+    const ctrlList = ctrlCard?.findAll((el) => el.dataset["inputMode"] !== undefined)[0];
+    expect(ctrlList?.dataset["inputMode"]).toBe("keyboard-mouse");
+    expect(ctrlCard?.findAll((el) => el.dataset["keycap"] === "true").length).toBeGreaterThan(10);
+    expect(ctrlCard?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
+    expect(tipsCard?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
+    expect(tipsCard?.textContent).toContain("FORTIFICATIONS");
+    expect(tipsCard?.textContent).toContain("BARRACKS");
+    const pauseHints = root.findAll((el) => el.dataset["pauseField"] === "hints")[0];
+    expect(pauseHints?.findAll((el) => el.dataset["keycap"] === "true").length).toBeGreaterThan(0);
+    expect(pauseHints?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
+
+    // Switch to Xbox mode: zero keycaps, many Xbox glyphs
+    hud.update({ ...pausedKbm, inputMode: "xbox", focusIndex: 2 });
+    expect(ctrlList?.dataset["inputMode"]).toBe("xbox");
+    expect(ctrlCard?.findAll((el) => el.dataset["xboxGlyph"] !== undefined).length).toBeGreaterThan(
+      10,
+    );
+    expect(ctrlCard?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
+    expect(ctrlCard?.findAll((el) => el.dataset["xboxGlyph"] === "DPAD")).toHaveLength(0);
+    expect(tipsCard?.findAll((el) => el.dataset["xboxGlyph"] !== undefined).length).toBeGreaterThan(
+      3,
+    );
+    expect(tipsCard?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
+    expect(pauseHints?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(3);
+    expect(pauseHints?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
+
+    const resumeBtn = root.findAll((el) => el.dataset["pauseAction"] === "resume")[0];
+    const restartBtn = root.findAll((el) => el.dataset["pauseAction"] === "restart")[0];
+    const hubBtn = root.findAll((el) => el.dataset["pauseAction"] === "hub")[0];
+    const launcherBtn = root.findAll((el) => el.dataset["pauseAction"] === "launcher")[0];
+    expect(hubBtn?.textContent).toBe("RETURN TO OUTPOST HUB");
+    expect(hubBtn?.classList.contains("tc-focus-ring")).toBe(true);
+    expect(resumeBtn?.classList.contains("tc-focus-ring")).toBe(false);
+
+    resumeBtn?.clickPrimary();
+    restartBtn?.clickPrimary();
+    hubBtn?.clickPrimary();
+    launcherBtn?.clickPrimary();
+    expect(actions.onResume).toHaveBeenCalledTimes(1);
+    expect(actions.onRestart).toHaveBeenCalledTimes(1);
+    expect(actions.onReturnToHub).toHaveBeenCalledTimes(1);
+    expect(actions.onReturnToLauncher).toHaveBeenCalledTimes(1);
+
+    // Pausing inside Outpost Hub updates Pause heading cleanly
+    hud.update({ ...pausedKbm, mode: "hub" });
+    expect(pauseOverlay?.textContent).toContain("OUTPOST PAUSED");
+
+    hud.dispose();
+  });
+
+  it("renders Victory and Defeat overlays with Return to Outpost Hub action, rank, stats & zero redundant writes", () => {
+    const { root, actions, hud } = createHarness();
+    const victorySnap = createSnapshot({
+      mode: "victory",
+      inputMode: "xbox",
+      operationId: "red-tide",
+      classId: "strike",
+      score: 4820,
+      rank: "S",
+      stats: {
+        kills: 64,
+        crits: 19,
+        roadkills: 14,
+        meleeKills: 9,
+        damageTaken: 42,
+        elapsedSec: 185,
+      },
+      focusIndex: 1,
+    });
+
+    hud.update(victorySnap);
+    const goOverlay = root.findAll((el) => el.dataset["overlay"] === "gameover")[0];
+    const rankEl = root.findAll((el) => el.dataset["gameoverField"] === "rank")[0];
+    const scoreEl = root.findAll((el) => el.dataset["gameoverField"] === "score")[0];
+    const timeEl = root.findAll((el) => el.dataset["gameoverField"] === "time")[0];
+    const roadkillsEl = root.findAll((el) => el.dataset["gameoverField"] === "roadkills")[0];
+    const goHintsEl = root.findAll((el) => el.dataset["gameoverField"] === "hints")[0];
+
+    expect(goOverlay?.classList.contains("visible")).toBe(true);
+    expect(goOverlay?.textContent).toContain("MISSION COMPLETE");
+    expect(goOverlay?.textContent).toContain("OP 02: RED TIDE NIGHTMARE");
+    expect(rankEl?.textContent).toBe("S");
+    expect(rankEl?.classList.contains("rank-S")).toBe(true);
+    expect(scoreEl?.textContent).toBe("4820 PTS");
+    expect(timeEl?.textContent).toBe("03:05");
+    expect(roadkillsEl?.textContent).toBe("14");
+
+    // Zero redundant DOM writes when snapshot is unchanged
+    const firstGoHintNode = goHintsEl?.children[0];
+    if (scoreEl) scoreEl.textContent = "SENTINEL";
+    hud.update(victorySnap);
+    expect(scoreEl?.textContent).toBe("SENTINEL");
+    expect(goHintsEl?.children[0]).toBe(firstGoHintNode);
+
+    // Click all 3 game-over actions (Retry Operation, Return to Outpost Hub, Return to Launcher)
+    const retryBtn = root.findAll((el) => el.dataset["gameoverAction"] === "retry")[0];
+    const hubBtn = root.findAll((el) => el.dataset["gameoverAction"] === "hub")[0];
+    const launcherBtn = root.findAll((el) => el.dataset["gameoverAction"] === "launcher")[0];
+    expect(retryBtn?.textContent).toBe("RETRY OPERATION");
+    expect(hubBtn?.textContent).toBe("RETURN TO OUTPOST HUB");
+    expect(hubBtn?.classList.contains("tc-focus-ring")).toBe(true);
+
+    retryBtn?.clickPrimary();
+    hubBtn?.clickPrimary();
+    launcherBtn?.clickPrimary();
+    expect(actions.onRestart).toHaveBeenCalledTimes(1);
+    expect(actions.onReturnToHub).toHaveBeenCalledTimes(1);
+    expect(actions.onReturnToLauncher).toHaveBeenCalledTimes(1);
+
+    // Switch to Defeat in KBM mode
+    hud.update({
+      ...victorySnap,
+      mode: "defeat",
+      rank: "C",
+      score: 620,
+      inputMode: "keyboard-mouse",
+      focusIndex: 2,
+    });
+    expect(goOverlay?.textContent).toContain("SQUAD OVERRUN");
+    expect(rankEl?.textContent).toBe("C");
+    expect(launcherBtn?.classList.contains("tc-focus-ring")).toBe(true);
+
+    hud.dispose();
+  });
+
+  it("syncs screen-edge blood spatter opacity & cluster variants cleanly and clears on pause/modal", () => {
+    const { root, hud } = createHarness();
+    const baseSnap = createSnapshot({ mode: "playing" });
+
+    const bloodEl = root.findAll((el) => el.dataset["hudField"] === "blood-spatter")[0];
+    expect(bloodEl).toBeDefined();
+    const clusters = bloodEl?.findAll((el) => el.getAttribute("data-blood-cluster") !== null) ?? [];
+    expect(clusters).toHaveLength(4);
+
+    // Safe default when optional fields are omitted
+    const {
+      screenBloodIntensity: initialIntensity,
+      screenBloodSeed: initialSeed,
+      ...withoutBlood
+    } = baseSnap;
+    expect(initialIntensity).toBe(0);
+    expect(initialSeed).toBe(0);
+    hud.update(withoutBlood);
+    expect(bloodEl?.style["opacity"]).toBe("0");
+    expect(clusters.filter((c) => c.classList.contains("active"))).toHaveLength(0);
+
+    // Light spatter activates 1 cluster selected by seed % 4
+    hud.update({ ...baseSnap, screenBloodIntensity: 0.2, screenBloodSeed: 1 });
+    expect(Number(bloodEl?.style["opacity"])).toBeGreaterThan(0);
+    expect(bloodEl?.dataset["bloodSeed"]).toBe("1");
+    expect(clusters.filter((c) => c.classList.contains("active"))).toHaveLength(1);
+    expect(clusters[1]?.classList.contains("active")).toBe(true);
+
+    // Unchanged quantized intensity + seed performs zero DOM writes
+    if (bloodEl) bloodEl.style["opacity"] = "SENTINEL";
+    hud.update({ ...baseSnap, screenBloodIntensity: 0.2, screenBloodSeed: 1 });
+    expect(bloodEl?.style["opacity"]).toBe("SENTINEL");
+
+    // Heavy drenched spatter activates all 4 perimeter clusters
+    hud.update({ ...baseSnap, screenBloodIntensity: 0.9, screenBloodSeed: 3 });
+    expect(Number(bloodEl?.style["opacity"])).toBeGreaterThan(0.7);
+    expect(clusters.filter((c) => c.classList.contains("active"))).toHaveLength(4);
+
+    // Pausing hides screen blood spatter cleanly
+    hud.update({ ...baseSnap, isPaused: true, screenBloodIntensity: 0.9, screenBloodSeed: 3 });
+    expect(bloodEl?.style["opacity"]).toBe("0");
+    expect(clusters.filter((c) => c.classList.contains("active"))).toHaveLength(0);
+
+    // Restores when unpaused and clears when opening Barracks modal in Hub
+    hud.update({ ...baseSnap, isPaused: false, screenBloodIntensity: 0.6, screenBloodSeed: 2 });
+    expect(Number(bloodEl?.style["opacity"])).toBeGreaterThan(0.4);
+    expect(clusters.filter((c) => c.classList.contains("active"))).toHaveLength(3);
+
+    hud.update({
+      ...baseSnap,
+      mode: "hub",
+      hubModal: "barracks",
+      screenBloodIntensity: 0.6,
+      screenBloodSeed: 2,
+    });
+    expect(bloodEl?.style["opacity"]).toBe("0");
+    expect(clusters.filter((c) => c.classList.contains("active"))).toHaveLength(0);
+
+    hud.dispose();
+  });
+
+  it("renders dedicated Loading Screen overlay and transitions cleanly into playable Outpost Hub", () => {
+    const { doc, root, hud } = createHarness();
+
+    const styleEl = doc.head.children[0];
+    expect(styleEl?.textContent).toContain(".tc-loading-overlay");
+    expect(styleEl?.textContent).not.toContain("backdrop-filter");
+
+    // Start from playing state with active vignettes to ensure loading clears everything
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        damageFlashSec: 0.3,
+        sludgeContamination: 50,
+        screenBloodIntensity: 0.85,
+        screenBloodSeed: 2,
+      }),
+    );
+
+    const loadingOverlay = root.findAll((el) => el.dataset["overlay"] === "loading")[0];
+    const barracksOverlay = root.findAll((el) => el.dataset["overlay"] === "barracks")[0];
+    const lockerOverlay = root.findAll((el) => el.dataset["overlay"] === "locker")[0];
+    const playingRoot = root.findAll((el) => el.dataset["hudRoot"] === "playing")[0];
+    const pauseOverlay = root.findAll((el) => el.dataset["overlay"] === "paused")[0];
+    const goOverlay = root.findAll((el) => el.dataset["overlay"] === "gameover")[0];
+    const crosshair = root.findAll((el) => el.dataset["hudField"] === "crosshair")[0];
+    const damageVig = root.findAll((el) => el.dataset["hudField"] === "damage-vignette")[0];
+    const sludgeVig = root.findAll((el) => el.dataset["hudField"] === "sludge-vignette")[0];
+    const bloodEl = root.findAll((el) => el.dataset["hudField"] === "blood-spatter")[0];
+
+    const stageEl = root.findAll((el) => el.dataset["loadingField"] === "stage")[0];
+    const pctEl = root.findAll((el) => el.dataset["loadingField"] === "pct")[0];
+    const barEl = root.findAll((el) => el.dataset["loadingField"] === "bar")[0];
+    const detailEl = root.findAll((el) => el.dataset["loadingField"] === "detail")[0];
+    const hintsEl = root.findAll((el) => el.dataset["loadingField"] === "hints")[0];
+
+    expect(loadingOverlay?.classList.contains("visible")).toBe(false);
+
+    const loadingSnap = createSnapshot({
+      mode: "hub",
+      hubModal: "none",
+      inputMode: "keyboard-mouse",
+      loading: {
+        active: true,
+        progress: 0.42,
+        stageLabel: "LOADING 3D ARSENAL & HORDE",
+        detailLabel: "Loading 3D models (9/22)...",
+      },
+    });
+    hud.update(loadingSnap);
+
+    expect(loadingOverlay?.classList.contains("visible")).toBe(true);
+    expect(barracksOverlay?.classList.contains("visible")).toBe(false);
+    expect(lockerOverlay?.classList.contains("visible")).toBe(false);
+    expect(playingRoot?.classList.contains("visible")).toBe(false);
+    expect(pauseOverlay?.classList.contains("visible")).toBe(false);
+    expect(goOverlay?.classList.contains("visible")).toBe(false);
+    expect(crosshair?.style["display"]).toBe("none");
+    expect(damageVig?.style["opacity"]).toBe("0");
+    expect(sludgeVig?.style["opacity"]).toBe("0");
+    expect(bloodEl?.style["opacity"]).toBe("0");
+
+    expect(stageEl?.textContent).toBe("LOADING 3D ARSENAL & HORDE");
+    expect(pctEl?.textContent).toBe("42%");
+    expect(barEl?.style["transform"]).toBe("scaleX(0.42)");
+    expect(detailEl?.textContent).toBe("Loading 3D models (9/22)...");
+    expect(hintsEl?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(1);
+
+    // Zero per-frame DOM churn when quantized progress and labels are unchanged
+    const firstHintChild = hintsEl?.children[0];
+    if (stageEl) stageEl.textContent = "SENTINEL_STAGE";
+    if (pctEl) pctEl.textContent = "SENTINEL_PCT";
+    if (barEl) barEl.style["transform"] = "SENTINEL_BAR";
+    if (detailEl) detailEl.textContent = "SENTINEL_DETAIL";
+
+    hud.update({
+      ...loadingSnap,
+      loading: {
+        active: true,
+        progress: 0.421,
+        stageLabel: "LOADING 3D ARSENAL & HORDE",
+        detailLabel: "Loading 3D models (9/22)...",
+      },
+    });
+    expect(stageEl?.textContent).toBe("SENTINEL_STAGE");
+    expect(pctEl?.textContent).toBe("SENTINEL_PCT");
+    expect(barEl?.style["transform"]).toBe("SENTINEL_BAR");
+    expect(detailEl?.textContent).toBe("SENTINEL_DETAIL");
+    expect(hintsEl?.children[0]).toBe(firstHintChild);
+
+    // Switch to Xbox mode, clamp > 1, then non-finite fallback
+    hud.update({
+      ...loadingSnap,
+      inputMode: "xbox",
+      loading: {
+        active: true,
+        progress: 1.4,
+        stageLabel: "WARMING SHADERS",
+        detailLabel: "Ready for Outpost deployment...",
+      },
+    });
+    expect(pctEl?.textContent).toBe("100%");
+    expect(barEl?.style["transform"]).toBe("scaleX(1.00)");
+    expect(hintsEl?.findAll((el) => el.dataset["xboxGlyph"] === "B")).toHaveLength(1);
+
+    hud.update({
+      ...loadingSnap,
+      inputMode: "xbox",
+      loading: {
+        active: true,
+        progress: Number.NaN,
+        stageLabel: "INITIALIZING ENGINE",
+        detailLabel: "Bootstrapping...",
+      },
+    });
+    expect(pctEl?.textContent).toBe("0%");
+    expect(barEl?.style["transform"]).toBe("scaleX(0.00)");
+
+    // Clearing loading transitions directly into live playable Outpost Hub HUD
+    hud.update({ ...loadingSnap, mode: "hub", hubModal: "none", loading: null });
+    expect(loadingOverlay?.classList.contains("visible")).toBe(false);
+    expect(playingRoot?.classList.contains("visible")).toBe(true);
+    expect(playingRoot?.classList.contains("hub-mode")).toBe(true);
+    expect(crosshair?.style["display"]).toBe("block");
+
+    hud.dispose();
+  });
+
+  it("hides vignettes and blood spatter via display:none at opacity 0 and avoids SVG cluster churn on fade ticks", () => {
+    const { doc, root, hud } = createHarness();
+    const styleText = doc.head.children[0]?.textContent ?? "";
+
+    // Telegraph pulse uses compositor-only opacity/transform (no animated box-shadow/border-color)
+    const telegraphMatch = /@keyframes tc-telegraph-pulse\s*\{[\s\S]*?\n\}/.exec(styleText);
+    expect(telegraphMatch?.[0]).toBeDefined();
+    expect(telegraphMatch?.[0]).toContain("opacity");
+    expect(telegraphMatch?.[0]).toContain("transform");
+    expect(telegraphMatch?.[0]).not.toContain("box-shadow");
+    expect(telegraphMatch?.[0]).not.toContain("border-color");
+    expect(styleText).toContain("will-change: transform");
+    expect(styleText).toContain("will-change: opacity");
+    expect(styleText).toContain("contain: layout style paint");
+
+    const baseSnap = createSnapshot({ mode: "playing" });
+    hud.update(baseSnap);
+
+    const damageVig = root.findAll((el) => el.dataset["hudField"] === "damage-vignette")[0];
+    const sludgeVig = root.findAll((el) => el.dataset["hudField"] === "sludge-vignette")[0];
+    const bloodEl = root.findAll((el) => el.dataset["hudField"] === "blood-spatter")[0];
+    const clusters = bloodEl?.findAll((el) => el.getAttribute("data-blood-cluster") !== null) ?? [];
+    expect(clusters).toHaveLength(4);
+
+    // At opacity 0, all full-screen overlays are removed from paint/compositor via display:none
+    expect(damageVig?.style["display"]).toBe("none");
+    expect(sludgeVig?.style["display"]).toBe("none");
+    expect(bloodEl?.style["display"]).toBe("none");
+
+    // Activating vignettes & blood shows them
+    hud.update({
+      ...baseSnap,
+      damageFlashSec: 0.25,
+      sludgeContamination: 40,
+      screenBloodIntensity: 0.92,
+      screenBloodSeed: 2,
+    });
+    expect(damageVig?.style["display"]).toBe("block");
+    expect(sludgeVig?.style["display"]).toBe("block");
+    expect(bloodEl?.style["display"]).toBe("block");
+    expect(clusters.filter((c) => c.classList.contains("active"))).toHaveLength(4);
+
+    // Pure opacity fade tick within the same 4-cluster tier (buckets 23 -> 22 -> 21 -> 20 -> 19)
+    // updates opacity ONLY and never touches cluster classLists or bloodSeed dataset
+    const toggleSpies = clusters.map((c) => vi.spyOn(c.classList, "toggle"));
+    if (bloodEl) bloodEl.dataset["bloodSeed"] = "SENTINEL_SEED";
+    for (const intensity of [0.88, 0.84, 0.8, 0.76]) {
+      hud.update({
+        ...baseSnap,
+        damageFlashSec: 0.2,
+        sludgeContamination: 40,
+        screenBloodIntensity: intensity,
+        screenBloodSeed: 2,
+      });
+    }
+    for (const spy of toggleSpies) {
+      expect(spy).not.toHaveBeenCalled();
+    }
+    expect(bloodEl?.dataset["bloodSeed"]).toBe("SENTINEL_SEED");
+
+    // Clearing returns all overlays cleanly to display:none
+    hud.update({
+      ...baseSnap,
+      damageFlashSec: 0,
+      sludgeContamination: 0,
+      screenBloodIntensity: 0,
+      screenBloodSeed: 2,
+    });
+    expect(damageVig?.style["display"]).toBe("none");
+    expect(sludgeVig?.style["display"]).toBe("none");
+    expect(bloodEl?.style["display"]).toBe("none");
+
+    hud.dispose();
+  });
+
+  it("decouples reload, vitals, compass, and extraction dirty checks so ticks never rewrite unrelated DOM", () => {
+    const { root, hud } = createHarness();
+    const baseSnap = createSnapshot({
+      mode: "playing",
+      stage: "extraction",
+      extractionRemainingSec: 25.8,
+      extractionTotalSec: 35,
+      extractionInside: true,
+      objectiveBearingDeg: 40,
+      classId: "strike",
+      hp: 80,
+      maxHp: 100,
+      sludgeContamination: 20,
+      skillCooldownSec: 6.4,
+      grenades: 2,
+      activeWeapon: "assault-rifle",
+      mag: 12,
+      magSize: 30,
+      reserve: 120,
+      reloadingRatio: 0.2,
+    });
+
+    hud.update(baseSnap);
+
+    // 1. Reload progress ticks must NOT rewrite weapon name, mag, reserve, or weapon slot classes
+    const weaponNameEl = root.findAll((el) => el.classList.contains("tc-weapon-name"))[0];
+    const ammoMagEl = root.findAll((el) => el.classList.contains("tc-ammo-mag"))[0];
+    const ammoResEl = root.findAll((el) => el.classList.contains("tc-ammo-res"))[0];
+    const reloadFillEl = root.findAll((el) => el.classList.contains("reload"))[0];
+    const arSlotEl = root.findAll((el) => el.dataset["weaponSlot"] === "assault-rifle")[0];
+    const slotSpy = arSlotEl ? vi.spyOn(arSlotEl.classList, "toggle") : null;
+
+    if (weaponNameEl) weaponNameEl.textContent = "SENTINEL_WEP";
+    if (ammoMagEl) ammoMagEl.textContent = "SENTINEL_MAG";
+    if (ammoResEl) ammoResEl.textContent = "SENTINEL_RES";
+
+    hud.update({ ...baseSnap, reloadingRatio: 0.65 });
+    expect(reloadFillEl?.style["transform"]).toBe("scaleX(0.65)");
+    expect(weaponNameEl?.textContent).toBe("SENTINEL_WEP");
+    expect(ammoMagEl?.textContent).toBe("SENTINEL_MAG");
+    expect(ammoResEl?.textContent).toBe("SENTINEL_RES");
+    expect(slotSpy).not.toHaveBeenCalled();
+
+    // 2. Vitals skill cooldown ticks must NOT rewrite class tag, HP readout, sludge, or grenades
+    const classTagEl = root.findAll((el) => el.classList.contains("tc-class-tag"))[0];
+    const hpReadoutEl = root.findAll((el) => el.classList.contains("tc-hp-readout"))[0];
+    const skillNameEl = root.findAll((el) => el.classList.contains("tc-skill-name"))[0];
+    const skillStatusEl = root.findAll((el) => el.classList.contains("tc-skill-status"))[0];
+    const grenadeEl = root.findAll((el) => el.dataset["hudField"] === "grenades")[0];
+    const grenadeCountEl = grenadeEl?.children[2];
+
+    if (classTagEl) classTagEl.textContent = "SENTINEL_CLASS";
+    if (hpReadoutEl) hpReadoutEl.textContent = "SENTINEL_HP";
+    if (skillNameEl) skillNameEl.textContent = "SENTINEL_SKILL";
+    if (grenadeCountEl) grenadeCountEl.textContent = "SENTINEL_GREN";
+
+    hud.update({ ...baseSnap, reloadingRatio: 0.65, skillCooldownSec: 4.2 });
+    expect(skillStatusEl?.textContent).toBe("COOLDOWN 5s");
+    expect(classTagEl?.textContent).toBe("SENTINEL_CLASS");
+    expect(hpReadoutEl?.textContent).toBe("SENTINEL_HP");
+    expect(skillNameEl?.textContent).toBe("SENTINEL_SKILL");
+    expect(grenadeCountEl?.textContent).toBe("SENTINEL_GREN");
+
+    // 3. Extraction bar progress ticks within the same whole second must NOT rewrite title/status
+    const extractTitleEl = root.findAll((el) => el.classList.contains("tc-extract-title"))[0];
+    const extractStatusEl = root.findAll((el) => el.classList.contains("tc-extract-status"))[0];
+    const extractFillEl = root.findAll((el) => el.classList.contains("tc-extract-fill"))[0];
+
+    if (extractTitleEl) extractTitleEl.textContent = "SENTINEL_EXT_TITLE";
+    if (extractStatusEl) extractStatusEl.textContent = "SENTINEL_EXT_STATUS";
+
+    hud.update({
+      ...baseSnap,
+      reloadingRatio: 0.65,
+      skillCooldownSec: 4.2,
+      extractionRemainingSec: 25.1,
+    });
+    expect(extractFillEl?.style["transform"]).toBe("scaleX(0.28)");
+    expect(extractTitleEl?.textContent).toBe("SENTINEL_EXT_TITLE");
+    expect(extractStatusEl?.textContent).toBe("SENTINEL_EXT_STATUS");
+
+    // 4. Compass arrow bearing is quantized to 2-degree steps to suppress micro-jitter DOM writes
+    const compassArrowEl = root.findAll((el) => el.classList.contains("tc-compass-arrow"))[0];
+    if (compassArrowEl) compassArrowEl.style["transform"] = "SENTINEL_COMPASS";
+    hud.update({
+      ...baseSnap,
+      reloadingRatio: 0.65,
+      skillCooldownSec: 4.2,
+      extractionRemainingSec: 25.1,
+      objectiveBearingDeg: 40.4,
+    });
+    expect(compassArrowEl?.style["transform"]).toBe("SENTINEL_COMPASS");
+
+    hud.update({
+      ...baseSnap,
+      reloadingRatio: 0.65,
+      skillCooldownSec: 4.2,
+      extractionRemainingSec: 25.1,
+      objectiveBearingDeg: 42.2,
+    });
+    expect(compassArrowEl?.style["transform"]).toBe("rotate(42deg)");
+
+    hud.dispose();
+  });
+});
