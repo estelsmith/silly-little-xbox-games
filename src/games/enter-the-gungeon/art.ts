@@ -86,7 +86,7 @@ type ChamberNumber = 1 | 2 | 3;
 type RoomKindArt = "entry" | "combat" | "chest" | "shop" | "boss";
 type DoorDir = "north" | "south" | "east" | "west";
 
-export interface RoomSecretWallDescriptor {
+interface RoomSecretWallDescriptor {
   readonly dir: DoorDir;
   readonly revealed: boolean;
   readonly opened: boolean;
@@ -142,9 +142,6 @@ export type BulletArtKind =
   | "player-bolt";
 
 export type ShellCasingArtKind = "brass" | "red" | "blue";
-
-export type HudIconArtKind =
-  "heart-full" | "heart-half" | "heart-empty" | "armor" | "blank" | "key" | "casing";
 
 export type OutlineSheetCategory = "prop" | "gun" | "pickup" | "active" | "passive";
 
@@ -2549,12 +2546,11 @@ export function drawRoomCanvas(ctx: CanvasRenderingContext2D, desc: RoomRenderDe
 }
 
 // ============================================================================
-// Cached Procedural Projectile, Shell Casing & HUD Icon Canvases
+// Cached Procedural Projectile & Shell Casing Canvases
 // ============================================================================
 
 const bulletCache = new Map<BulletArtKind, Canvas>();
 const casingCache = new Map<ShellCasingArtKind, Canvas>();
-const hudIconCache = new Map<HudIconArtKind, Canvas>();
 
 export function createBulletGraphic(kind: BulletArtKind): Canvas {
   const existing = bulletCache.get(kind);
@@ -2749,143 +2745,6 @@ export function createShellCasingGraphic(kind: ShellCasingArtKind): Canvas {
   });
 
   casingCache.set(kind, canvas);
-  return canvas;
-}
-
-export function createHudIconCanvas(icon: HudIconArtKind): Canvas {
-  const existing = hudIconCache.get(icon);
-  if (existing) {
-    return existing;
-  }
-
-  const canvas = createCrispCanvas({
-    width: 24,
-    height: 24,
-    cache: true,
-    draw(ctx) {
-      ctx.lineJoin = "round";
-      ctx.lineCap = "round";
-
-      if (icon === "heart-full" || icon === "heart-half" || icon === "heart-empty") {
-        ctx.beginPath();
-        ctx.moveTo(12, 21);
-        ctx.bezierCurveTo(5, 16, 2, 12, 2, 8);
-        ctx.bezierCurveTo(2, 4.5, 5, 2.5, 8, 2.5);
-        ctx.bezierCurveTo(10, 2.5, 11.3, 3.8, 12, 5.5);
-        ctx.bezierCurveTo(12.7, 3.8, 14, 2.5, 16, 2.5);
-        ctx.bezierCurveTo(19, 2.5, 22, 4.5, 22, 8);
-        ctx.bezierCurveTo(22, 12, 19, 16, 12, 21);
-        ctx.closePath();
-
-        ctx.fillStyle = icon === "heart-full" ? "#F01820" : "#241A20";
-        ctx.fill();
-
-        if (icon === "heart-half") {
-          ctx.save();
-          ctx.clip();
-          ctx.fillStyle = "#F01820";
-          ctx.fillRect(0, 0, 12, 24);
-          ctx.restore();
-        }
-
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = INK;
-        ctx.stroke();
-
-        if (icon !== "heart-empty") {
-          ctx.fillStyle = "#FFFFFF";
-          ctx.fillRect(5.5, 6.2, 2.8, 2.2);
-        }
-        return;
-      }
-
-      if (icon === "armor") {
-        ctx.beginPath();
-        ctx.moveTo(12, 2);
-        ctx.lineTo(20.5, 5);
-        ctx.lineTo(20.5, 12.5);
-        ctx.quadraticCurveTo(20.5, 18.5, 12, 22);
-        ctx.quadraticCurveTo(3.5, 18.5, 3.5, 12.5);
-        ctx.lineTo(3.5, 5);
-        ctx.closePath();
-        ctx.fillStyle = "#445F88";
-        ctx.fill();
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = INK;
-        ctx.stroke();
-        ctx.fillStyle = "#E8B824";
-        ctx.fillRect(10, 7, 4, 9);
-        return;
-      }
-
-      if (icon === "blank") {
-        ctx.beginPath();
-        ctx.moveTo(6, 11);
-        ctx.quadraticCurveTo(6, 3, 12, 3);
-        ctx.quadraticCurveTo(18, 3, 18, 11);
-        ctx.lineTo(18, 19);
-        ctx.quadraticCurveTo(18, 21, 12, 21);
-        ctx.quadraticCurveTo(6, 21, 6, 19);
-        ctx.closePath();
-        ctx.fillStyle = "#26B2E7";
-        ctx.fill();
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = INK;
-        ctx.stroke();
-        ctx.fillStyle = "#7BE3FF";
-        ctx.fillRect(7.5, 15.5, 9, 3);
-        ctx.fillStyle = "#FFFFFF";
-        ctx.beginPath();
-        ctx.arc(10.5, 8.5, 2, 0, Math.PI * 2);
-        ctx.fill();
-        return;
-      }
-
-      if (icon === "key") {
-        ctx.save();
-        ctx.translate(12, 12);
-        ctx.rotate(-0.55);
-        ctx.fillStyle = "#CBD5E1";
-        ctx.strokeStyle = INK;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(-5, 0, 5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-        ctx.fillStyle = "#1E2430";
-        ctx.beginPath();
-        ctx.arc(-5, 0, 1.8, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = "#CBD5E1";
-        ctx.fillRect(-0.5, -2.2, 10.5, 4.4);
-        ctx.strokeRect(-0.5, -2.2, 10.5, 4.4);
-        ctx.fillRect(5, 2, 2.5, 3.5);
-        ctx.fillRect(8, 2, 2.5, 2.8);
-        ctx.restore();
-        return;
-      }
-
-      // casing
-      traceRoundedRect(ctx, 6.5, 9, 11, 12, 2);
-      ctx.fillStyle = "#E0A800";
-      ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = INK;
-      ctx.stroke();
-      ctx.fillStyle = "#B8251E";
-      ctx.fillRect(7.5, 14, 9, 4);
-      ctx.beginPath();
-      ctx.moveTo(6.5, 10);
-      ctx.quadraticCurveTo(6.5, 3, 12, 3);
-      ctx.quadraticCurveTo(17.5, 3, 17.5, 10);
-      ctx.closePath();
-      ctx.fillStyle = "#FFE878";
-      ctx.fill();
-      ctx.stroke();
-    },
-  });
-
-  hudIconCache.set(icon, canvas);
   return canvas;
 }
 
@@ -3112,7 +2971,6 @@ export function releaseChestSunbeamCache(): void {
 export function clearGungeonArtCaches(): void {
   bulletCache.clear();
   casingCache.clear();
-  hudIconCache.clear();
   hitFlashCache.clear();
   outlineCache.clear();
   torchGlowCache.clear();

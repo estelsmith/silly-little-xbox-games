@@ -313,7 +313,7 @@ export interface SummonSigilState {
   alive: boolean;
 }
 
-export interface FloorDecalState {
+interface FloorDecalState {
   readonly id: number;
   readonly kind: FloorDecalKind;
   readonly x: number;
