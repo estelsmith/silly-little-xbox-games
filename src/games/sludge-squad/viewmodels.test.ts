@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import { ToxicModelCatalog } from "./modelCatalog.ts";
 import { createMuzzleFlashRig } from "./muzzleFlash.ts";
-import type { GameMode, HubModalKind, PlayerSimState, WeaponId } from "./types.ts";
+import type { CommandoClassId, GameMode, HubModalKind, PlayerSimState, WeaponId } from "./types.ts";
 import { ToxicViewmodelRenderer, type ViewmodelMotionInput } from "./viewmodels.ts";
 import { sampleTerrainHeight } from "./worldData.ts";
 
@@ -17,6 +17,7 @@ interface MutableTestSim {
   worldRevision: number;
   mode: GameMode;
   hubModal?: HubModalKind;
+  classId?: CommandoClassId;
   visualTimeSec: number;
   player: PlayerSimState;
 }
@@ -695,14 +696,19 @@ describe("ToxicViewmodelRenderer", () => {
       beginPath: vi.fn(),
       arc: vi.fn(),
       moveTo: vi.fn(),
+      lineTo: vi.fn(),
       quadraticCurveTo: vi.fn(),
       closePath: vi.fn(),
       fill: vi.fn(),
+      stroke: vi.fn(),
       save: vi.fn(),
       translate: vi.fn(),
       rotate: vi.fn(),
       restore: vi.fn(),
       fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      lineCap: "butt",
       getImageData: vi.fn(() => ({ data: new Uint8ClampedArray(width * height * 4) })),
       putImageData: vi.fn(),
     });
@@ -738,7 +744,7 @@ describe("ToxicViewmodelRenderer", () => {
     const baseNodes = scene.transformNodes.length;
 
     const renderer = new ToxicViewmodelRenderer(scene, camera, catalog);
-    expect(scene.textures.length).toBe(baseTextures + 7);
+    expect(scene.textures.length).toBe(baseTextures + 12);
 
     const weapons: readonly WeaponId[] = ["assault-rifle", "holo-shotgun", "flamethrower"];
     const sim = createTestSim();
@@ -804,6 +810,9 @@ describe("ToxicViewmodelRenderer", () => {
     expect(scene.getMeshByName("vm-flame-spark-0")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("vm-flame-smoke-0")?.isEnabled()).toBe(true);
     expect(scene.getTransformNodeByName("toxic-vm-offhand-throw-root")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("vm-skill-cast-flare")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("vm-skill-cast-core")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("vm-bat-slash-arc")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("vm-shell-ar-0")?.isEnabled()).toBe(true);
     renderer.sync(sim, 1 / 60);
     expect(scene.getTransformNodeByName("vm-muzzle-node")?.isEnabled()).toBe(true);
@@ -815,6 +824,9 @@ describe("ToxicViewmodelRenderer", () => {
     expect(scene.getMeshByName("vm-flame-spark-0")?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("vm-flame-smoke-0")?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName("toxic-vm-offhand-throw-root")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("vm-skill-cast-flare")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("vm-skill-cast-core")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("vm-bat-slash-arc")?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("vm-shell-ar-0")?.isEnabled()).toBe(false);
   });
 
@@ -1179,5 +1191,223 @@ describe("ToxicViewmodelRenderer", () => {
     rigB.dispose();
     rigParent.dispose();
     scene.effectLayers.length = 0;
+  });
+
+  it("animates all 4 class skill offhand casts with distinct palm flares, weapon dip, and clean HandLeft restoration", async () => {
+    const { engine, scene, catalog, renderer, baselineCounts } = createRig({
+      withMockModels: true,
+    });
+    cleanups.push(() => {
+      catalog.dispose();
+      scene.dispose();
+      engine.dispose();
+    });
+
+    await catalog.loadProgressive();
+    renderer.rebuildFromModels();
+
+    const gunPivot = scene.getTransformNodeByName("toxic-vm-gun-pivot");
+    const offhandRoot = scene.getTransformNodeByName("toxic-vm-offhand-throw-root");
+    const offhandGrenade = scene.getTransformNodeByName("toxic-vm-offhand-grenade-root");
+    const flareMesh = scene.getMeshByName("vm-skill-cast-flare");
+    const coreMesh = scene.getMeshByName("vm-skill-cast-core");
+    const handLeftMesh = scene.meshes.find((m) => m.name === "vm-tactical-hands_HandLeft");
+
+    expect(flareMesh?.renderingGroupId).toBe(1);
+    expect(flareMesh?.isPickable).toBe(false);
+    expect(coreMesh?.renderingGroupId).toBe(1);
+    expect(coreMesh?.isPickable).toBe(false);
+
+    const sim = createTestSim({ mode: "playing", classId: "strike" });
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    const restGunY = gunPivot?.position.y ?? 0;
+
+    const classes: readonly CommandoClassId[] = ["strike", "medic", "defender", "operator"];
+    const observedRotZ = new Map<CommandoClassId, number>();
+
+    for (const classId of classes) {
+      sim.classId = classId;
+      sim.player.skillCastDurationSec = 0.42;
+      // Mid-cast (castT = 0.42): offhand HandLeft raised, class-tinted flare active, gun dipped, held grenade hidden
+      sim.player.skillCastTimerSec = 0.42 * (1 - 0.42);
+      sim.visualTimeSec += 0.1;
+      renderer.sync(sim, 1 / 60, createZeroMotion());
+
+      expect(offhandRoot?.isEnabled()).toBe(true);
+      expect(offhandGrenade?.isEnabled()).toBe(false);
+      expect(handLeftMesh?.isEnabled()).toBe(false);
+      expect(flareMesh?.isEnabled()).toBe(true);
+      expect(coreMesh?.isEnabled()).toBe(true);
+      expect(flareMesh?.material?.name).toBe(`vm-skill-${classId}-outer`);
+      expect(coreMesh?.material?.name).toBe(`vm-skill-${classId}-core`);
+      expect(gunPivot?.position.y ?? 0).toBeLessThan(restGunY - 0.08);
+      observedRotZ.set(classId, offhandRoot?.rotation.z ?? 0);
+
+      // Late retract phase (castT = 0.90) runs cleanly without NaN
+      sim.player.skillCastTimerSec = 0.42 * (1 - 0.9);
+      renderer.sync(sim, 1 / 60, createZeroMotion());
+      expect(Number.isFinite(offhandRoot?.position.y ?? Number.NaN)).toBe(true);
+    }
+
+    // Distinct gestures across classes (e.g. Medic palm-up vs Defender downward forearm slam)
+    expect(observedRotZ.get("medic")).not.toBeCloseTo(observedRotZ.get("defender") ?? 0, 2);
+
+    // Grenade throw takes priority over skill cast and hides the skill flare cleanly
+    sim.player.grenadeThrowTimerSec = 0.35;
+    sim.player.skillCastTimerSec = 0.25;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(flareMesh?.isEnabled()).toBe(false);
+    expect(coreMesh?.isEnabled()).toBe(false);
+
+    // Completing both restores gun HandLeft and hides offhand + flare
+    sim.player.grenadeThrowTimerSec = 0;
+    sim.player.skillCastTimerSec = 0;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(offhandRoot?.isEnabled()).toBe(false);
+    expect(flareMesh?.isEnabled()).toBe(false);
+    expect(handLeftMesh?.isEnabled()).toBe(true);
+
+    renderer.dispose();
+    expect(scene.meshes.length).toBe(baselineCounts.meshes);
+    expect(scene.materials.length).toBe(baselineCounts.materials);
+    expect(scene.textures.length).toBe(baselineCounts.textures);
+    expect(scene.transformNodes.length).toBe(baselineCounts.nodes);
+  });
+
+  it("modulates EOTech holo reticle, tinted optical glass, and shotgun tritium sight glow dots cleanly with ADS blend", async () => {
+    const { engine, scene, catalog, renderer } = createRig({ withMockModels: true });
+    cleanups.push(() => {
+      renderer.dispose();
+      catalog.dispose();
+      scene.dispose();
+      engine.dispose();
+    });
+
+    await catalog.loadProgressive();
+    renderer.rebuildFromModels();
+
+    const arGlass = scene.getMeshByName("vm-ar-optic-glass");
+    const arReticle = scene.getMeshByName("vm-ar-holo-reticle");
+    const sgGlass = scene.getMeshByName("vm-sg-optic-glass");
+    const sgReticle = scene.getMeshByName("vm-sg-holo-reticle");
+    const sgTritFront = scene.getMeshByName("vm-sg-tritium-front");
+    const sgTritRearL = scene.getMeshByName("vm-sg-tritium-rear-l");
+    const sgTritRearR = scene.getMeshByName("vm-sg-tritium-rear-r");
+
+    for (const m of [
+      arGlass,
+      arReticle,
+      sgGlass,
+      sgReticle,
+      sgTritFront,
+      sgTritRearL,
+      sgTritRearR,
+    ]) {
+      expect(m).not.toBeNull();
+      expect(m?.renderingGroupId).toBe(1);
+      expect(m?.isPickable).toBe(false);
+    }
+
+    const sim = createTestSim({ mode: "playing" });
+    sim.player.activeWeapon = "assault-rifle";
+    sim.player.adsBlend = 0;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    const arHipVis = arReticle?.visibility ?? 0;
+    const arGlassHipVis = arGlass?.visibility ?? 0;
+
+    // Blend smoothly into full ADS
+    sim.player.adsBlend = 1;
+    for (let i = 0; i < 25; i += 1) {
+      renderer.sync(sim, 1 / 60, createZeroMotion());
+    }
+    expect(arReticle?.visibility ?? 0).toBeGreaterThan(arHipVis + 0.55);
+    expect(arGlass?.visibility ?? 0).toBeGreaterThan(arGlassHipVis + 0.35);
+
+    // Switch to Holo Shotgun and verify holo reticle + 3 cyan-mint tritium glow dots brighten on ADS
+    sim.player.activeWeapon = "holo-shotgun";
+    sim.player.adsBlend = 0;
+    sim.worldRevision += 1;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    const sgHipVis = sgReticle?.visibility ?? 0;
+    const tritHipVis = sgTritFront?.visibility ?? 0;
+
+    sim.player.adsBlend = 1;
+    for (let i = 0; i < 25; i += 1) {
+      renderer.sync(sim, 1 / 60, createZeroMotion());
+    }
+    expect(sgReticle?.visibility ?? 0).toBeGreaterThan(sgHipVis + 0.55);
+    expect(sgTritFront?.visibility ?? 0).toBeGreaterThan(tritHipVis + 0.45);
+    expect(sgTritRearL?.visibility ?? 0).toBeCloseTo(sgTritFront?.visibility ?? 0, 4);
+    expect(sgTritRearR?.visibility ?? 0).toBeCloseTo(sgTritFront?.visibility ?? 0, 4);
+  });
+
+  it("alternates Wonderboy bat forehand vs backhand cleaves with crimson slash streak and honors meleeHitstopSec freeze", () => {
+    const { engine, scene, catalog, renderer } = createRig();
+    cleanups.push(() => {
+      renderer.dispose();
+      catalog.dispose();
+      scene.dispose();
+      engine.dispose();
+    });
+
+    const batPivot = scene.getTransformNodeByName("toxic-vm-bat-pivot");
+    const slashArc = scene.getMeshByName("vm-bat-slash-arc");
+    expect(batPivot).not.toBeNull();
+    expect(slashArc).not.toBeNull();
+    expect(slashArc?.renderingGroupId).toBe(1);
+    expect(slashArc?.isPickable).toBe(false);
+
+    const sim = createTestSim({ mode: "playing" });
+
+    // Swing 0 (forehand high-right -> low-left)
+    sim.player.meleeSwingIndex = 0;
+    sim.player.meleeSwingSec = 0.28; // early progress ~0.125
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    const forehandStartX = batPivot?.position.x ?? 0;
+    const forehandStartY = batPivot?.position.y ?? 0;
+
+    // Mid-swing peaks slash arc
+    sim.player.meleeSwingSec = 0.16; // progress = 0.5
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(slashArc?.isEnabled()).toBe(true);
+    expect(slashArc?.scaling.x ?? 0).toBeGreaterThan(0);
+
+    // Swing 1 (reverse low-left -> high-right backhand slash)
+    sim.player.meleeSwingIndex = 1;
+    sim.player.meleeSwingSec = 0.28;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    const backhandStartX = batPivot?.position.x ?? 0;
+    const backhandStartY = batPivot?.position.y ?? 0;
+    expect(forehandStartX).toBeGreaterThan(0.2);
+    expect(backhandStartX).toBeLessThan(-0.2);
+    expect(forehandStartY).toBeGreaterThan(backhandStartY + 0.15);
+
+    sim.player.meleeSwingSec = 0.16;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(slashArc?.isEnabled()).toBe(true);
+    expect(slashArc?.scaling.x ?? 0).toBeLessThan(0);
+
+    // Hitstop freeze holds swing angle/position across frames while meleeHitstopSec > 0
+    sim.player.meleeSwingSec = 0.18;
+    sim.player.meleeHitstopSec = 0.038;
+    sim.visualTimeSec = 1.0;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    const frozenRotY = batPivot?.rotation.y ?? 0;
+
+    sim.player.meleeSwingSec = 0.12; // raw progress advanced, but hitstop holds pose!
+    sim.player.meleeHitstopSec = 0.02;
+    sim.visualTimeSec = 1.016;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(batPivot?.rotation.y ?? 0).toBeCloseTo(frozenRotY, 4);
+
+    // Once hitstop expires, swing resumes smoothly; when swing ends, slash arc hides cleanly
+    sim.player.meleeHitstopSec = 0;
+    sim.player.meleeSwingSec = 0.05;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(batPivot?.rotation.y ?? 0).not.toBeCloseTo(frozenRotY, 2);
+
+    sim.player.meleeSwingSec = 0;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(slashArc?.isEnabled()).toBe(false);
   });
 });

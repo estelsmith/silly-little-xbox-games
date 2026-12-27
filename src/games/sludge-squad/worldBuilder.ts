@@ -2,6 +2,7 @@ import "@babylonjs/core/Lights/Shadows/shadowGeneratorSceneComponent";
 import "@babylonjs/core/Meshes/instancedMesh";
 import "@babylonjs/core/Meshes/thinInstanceMesh";
 import { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
+import { Constants } from "@babylonjs/core/Engines/constants";
 import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
 import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
 import { PointLight } from "@babylonjs/core/Lights/pointLight";
@@ -22,6 +23,7 @@ import { CreateSphere } from "@babylonjs/core/Meshes/Builders/sphereBuilder";
 import { CreateTorus } from "@babylonjs/core/Meshes/Builders/torusBuilder";
 import type { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
+import { VertexData } from "@babylonjs/core/Meshes/mesh.vertexData";
 import type { SubMesh } from "@babylonjs/core/Meshes/subMesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
@@ -47,6 +49,7 @@ import type {
 import {
   getTendrilArchFootings,
   MARSH_WATER_LEVEL_Y,
+  sampleMudFactor,
   sampleTerrainHeight,
   sampleTerrainNormal,
 } from "./worldData.ts";
@@ -81,10 +84,40 @@ interface NestRig {
   readonly aliveGroup: TransformNode;
   readonly craterMesh: Mesh;
   readonly coreGlow: Mesh;
+  readonly corruptionApron: InstancedMesh | null;
+  readonly apronBaseScale: number;
   readonly fallbacks: AbstractMesh[];
   instance: ModelInstance | null;
   usingModel: boolean;
   lastDestroyed: boolean | null;
+  collapseUnfrozen: boolean;
+}
+
+interface SludgeBlisterSlot {
+  readonly mesh: InstancedMesh;
+  readonly baseRadius: number;
+  readonly period: number;
+  readonly phase: number;
+}
+
+interface GroundMistSlot {
+  readonly mesh: InstancedMesh;
+  readonly baseX: number;
+  readonly baseY: number;
+  readonly baseZ: number;
+  readonly phase: number;
+  readonly driftX: number;
+  readonly driftZ: number;
+  readonly speed: number;
+  readonly baseScaleX: number;
+  readonly baseScaleY: number;
+}
+
+interface WreckFireSlot {
+  readonly mesh: InstancedMesh;
+  readonly phase: number;
+  readonly baseScaleX: number;
+  readonly baseScaleY: number;
 }
 
 interface BarrelRig {
@@ -259,7 +292,8 @@ function freezeNode(node: TransformNode): void {
 
 /**
  * Deterministically perturbs a mesh's vertices using pure position-based trig hashing
- * (so UV seam vertices move identically with zero cracks) and converts to flat-shaded unindexed facets.
+ * (so UV seam vertices move identically with zero cracks). Supports flat-shaded facets
+ * or smooth-shaded basalt contours.
  */
 function sculptCraggyRockMesh(
   mesh: Mesh,
@@ -267,6 +301,7 @@ function sculptCraggyRockMesh(
   ampY: number,
   seed: number,
   taperTop = 0,
+  smoothShaded = false,
 ): void {
   const positions = mesh.getVerticesData(VertexBuffer.PositionKind);
   if (positions) {
@@ -290,6 +325,15 @@ function sculptCraggyRockMesh(
       out[i + 2] = pz * radialScale + dz;
     }
     mesh.setVerticesData(VertexBuffer.PositionKind, out);
+    if (smoothShaded) {
+      const indices = mesh.getIndices();
+      if (indices) {
+        const normals = new Float32Array(out.length);
+        VertexData.ComputeNormals(out, indices, normals);
+        mesh.setVerticesData(VertexBuffer.NormalKind, normals);
+      }
+      return;
+    }
   }
   mesh.convertToFlatShadedMesh();
 }
@@ -305,6 +349,33 @@ const PINE_BOUGH_SHADOW_EXCLUDE_RE = /(bough|twig|branch|leaf|needle|canopy|foli
 const HUB_INTERIOR_CULL_Z = -18;
 const RAIN_STREAK_COUNT = 90;
 const EMBER_MOTE_COUNT = 28;
+const SLUDGE_BLISTER_COUNT = 18;
+const GROUND_MIST_COUNT = 12;
+const LIGHTNING_PERIOD_SEC = 16.0;
+
+/**
+ * Deterministic Pacific Northwest double-bolt storm lightning envelope in [0..1].
+ * Fires inside phase ∈ [11.2, 11.65] of a 16s cycle so t = 0 golden captures stay untouched.
+ */
+function computeStormLightningFlash(visualTimeSec: number): number {
+  const phase =
+    ((visualTimeSec % LIGHTNING_PERIOD_SEC) + LIGHTNING_PERIOD_SEC) % LIGHTNING_PERIOD_SEC;
+  if (phase < 11.2 || phase > 11.65) {
+    return 0;
+  }
+  let flash = 0;
+  // Primary sharp bolt peak at 11.25s
+  if (phase >= 11.2 && phase <= 11.35) {
+    const dt = phase < 11.25 ? (11.25 - phase) / 0.05 : (phase - 11.25) / 0.1;
+    flash = Math.max(flash, Math.max(0, 1 - dt * dt));
+  }
+  // Secondary reverberation bolt peak at 11.50s
+  if (phase >= 11.42 && phase <= 11.65) {
+    const dt = phase < 11.5 ? (11.5 - phase) / 0.08 : (phase - 11.5) / 0.15;
+    flash = Math.max(flash, 0.78 * Math.max(0, 1 - dt * dt));
+  }
+  return flash;
+}
 
 function sortSubMeshesByShaderAndMaterial(a: SubMesh, b: SubMesh): number {
   const effA = a.effect?.uniqueId ?? 0;
@@ -334,18 +405,18 @@ interface AtmospherePreset {
 
 const ATMOSPHERE_PRESETS: Readonly<Record<OperationId, AtmospherePreset>> = {
   "sludge-valley": {
-    clearR: 0.08,
-    clearG: 0.125,
-    clearB: 0.185,
-    fogR: 0.16,
-    fogG: 0.24,
-    fogB: 0.32,
-    fogDensity: 0.0096,
-    moonHex: "#B8DCFA",
-    moonIntensity: 1.06,
-    ambientSkyHex: "#7DA6C8",
-    ambientGroundHex: "#20242A",
-    ambientIntensity: 0.74,
+    clearR: 0.14,
+    clearG: 0.24,
+    clearB: 0.275,
+    fogR: 0.21,
+    fogG: 0.345,
+    fogB: 0.384,
+    fogDensity: 0.0082,
+    moonHex: "#CBE8F5",
+    moonIntensity: 1.1,
+    ambientSkyHex: "#8AC0CC",
+    ambientGroundHex: "#2D3944",
+    ambientIntensity: 0.84,
   },
   "red-tide": {
     clearR: 0.16,
@@ -443,8 +514,16 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
   private hubGate: HubPerimeterGateRig | null = null;
   private readonly rainStreaks: RainStreakSlot[] = [];
   private readonly emberMotes: EmberMoteSlot[] = [];
+  private readonly sludgeBlisters: SludgeBlisterSlot[] = [];
+  private readonly groundMistSlots: GroundMistSlot[] = [];
+  private readonly wreckFireSlots: WreckFireSlot[] = [];
+  private mudSludgeMat: StandardMaterial | null = null;
+  private nestCoreMat: StandardMaterial | null = null;
+  private corruptionApronProto: Mesh | null = null;
+  private horizonMistBandTex: DynamicTexture | null = null;
   private blastGate: BlastGateRig | null = null;
   private extraction: ExtractionRig | null = null;
+  private lightningActive = false;
 
   private readonly fxColorExplosion = Color3.FromHexString("#FF7A14");
   private readonly fxColorEmp = Color3.FromHexString("#3DE8FF");
@@ -470,27 +549,27 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     this.layout = layout;
     this.catalog = catalog;
 
-    // Cold overcast Pacific Northwest twilight mist & clearColor (Refs 03/05/08 silhouettes)
-    scene.clearColor = new Color4(0.08, 0.125, 0.185, 1);
+    // Luminous Pacific Northwest overcast teal-slate mist & clearColor
+    scene.clearColor = new Color4(0.14, 0.24, 0.275, 1);
     scene.fogMode = Scene.FOGMODE_EXP2;
-    scene.fogDensity = 0.0096;
-    scene.fogColor = new Color3(0.16, 0.24, 0.32);
+    scene.fogDensity = 0.0082;
+    scene.fogColor = new Color3(0.21, 0.345, 0.384);
 
-    // 4-light maximum budget (zero extra lights for Barracks/Hub)
+    // 4-light maximum budget (zero extra lights for Barracks/Hub/Lightning)
     this.ambientLight = new HemisphericLight("toxic-hemi", new Vector3(0, 1, 0), scene);
-    this.ambientLight.diffuse = Color3.FromHexString("#7DA6C8");
-    this.ambientLight.groundColor = Color3.FromHexString("#20242A");
-    this.ambientLight.specular = Color3.FromHexString("#54728C");
-    this.ambientLight.intensity = 0.74;
+    this.ambientLight.diffuse = Color3.FromHexString("#8AC0CC");
+    this.ambientLight.groundColor = Color3.FromHexString("#2D3944");
+    this.ambientLight.specular = Color3.FromHexString("#668A98");
+    this.ambientLight.intensity = 0.84;
 
     this.lightDir = new Vector3(-0.42, -0.78, 0.46).normalize();
     this.lightRight = Vector3.Cross(Vector3.Up(), this.lightDir).normalize();
     this.lightUp = Vector3.Cross(this.lightDir, this.lightRight).normalize();
 
     this.moonLight = new DirectionalLight("toxic-moon", this.lightDir.clone(), scene);
-    this.moonLight.diffuse = Color3.FromHexString("#B8DCFA");
-    this.moonLight.specular = Color3.FromHexString("#D8EEFF");
-    this.moonLight.intensity = 1.06;
+    this.moonLight.diffuse = Color3.FromHexString("#CBE8F5");
+    this.moonLight.specular = Color3.FromHexString("#E0F4FC");
+    this.moonLight.intensity = 1.1;
 
     const mavSpawnY = sampleTerrainHeight(layout.maverickSpawn.x, layout.maverickSpawn.z);
     this.headlightGlowLight = new PointLight(
@@ -568,6 +647,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     const preset = ATMOSPHERE_PRESETS[operationId];
     if (this.currentAtmosphere !== operationId) {
       this.currentAtmosphere = operationId;
+      this.lightningActive = false;
       this.scene.clearColor.set(preset.clearR, preset.clearG, preset.clearB, 1);
       this.scene.fogColor.set(preset.fogR, preset.fogG, preset.fogB);
       this.scene.fogDensity = preset.fogDensity;
@@ -897,6 +977,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       readonly emissiveTexture?: BaseTexture | null;
       readonly opacityTexture?: BaseTexture | null;
       readonly alpha?: number;
+      readonly alphaMode?: number;
       readonly backFaceCulling?: boolean;
       readonly disableDepthWrite?: boolean;
       readonly freeze?: boolean;
@@ -920,6 +1001,9 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     }
     if (options.alpha !== undefined) {
       mat.alpha = options.alpha;
+    }
+    if (options.alphaMode !== undefined) {
+      mat.alphaMode = options.alphaMode;
     }
     if (options.backFaceCulling !== undefined) {
       mat.backFaceCulling = options.backFaceCulling;
@@ -1166,6 +1250,333 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     return tex;
   }
 
+  private createFloodlightBeamTexture(): DynamicTexture | null {
+    if (!canCreateProceduralTexture(this.scene)) {
+      return null;
+    }
+    const width = 64;
+    const height = 128;
+    const tex = new DynamicTexture(
+      "toxic-tex-floodlight-beam",
+      { width, height },
+      this.scene,
+      true,
+    );
+    const ctx = tex.getContext();
+    const img = ctx.getImageData(0, 0, width, height);
+    const data = img.data;
+
+    for (let y = 0; y < height; y += 1) {
+      const v = y / (height - 1); // 0 = lamp emitter top, 1 = misty ground fadeout
+      const topFade = v < 0.08 ? v / 0.08 : 1;
+      const botFade = Math.pow(Math.max(0, 1 - v), 2.15);
+      for (let x = 0; x < width; x += 1) {
+        const u = x / width;
+        // Soft atmospheric light-shaft wisps around cylinder circumference
+        const shaft =
+          0.78 +
+          0.14 * Math.sin(u * Math.PI * 6 + v * 1.6) +
+          0.08 * Math.cos(u * Math.PI * 10 - v * 2.2);
+        const alpha = Math.max(0, Math.min(1, topFade * botFade * shaft));
+        const byte = Math.round(alpha * 255);
+        const idx = (y * width + x) * 4;
+        data[idx] = byte;
+        data[idx + 1] = byte;
+        data[idx + 2] = byte;
+        data[idx + 3] = byte;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    tex.hasAlpha = true;
+    tex.getAlphaFromRGB = false;
+    tex.wrapU = Texture.WRAP_ADDRESSMODE;
+    tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+    tex.update(true);
+    this.ownedTextures.push(tex);
+    return tex;
+  }
+
+  private createHorizonMistBandTexture(): DynamicTexture | null {
+    if (!canCreateProceduralTexture(this.scene)) {
+      return null;
+    }
+    const width = 16;
+    const height = 128;
+    const tex = new DynamicTexture(
+      "toxic-tex-horizon-mist-band",
+      { width, height },
+      this.scene,
+      true,
+    );
+    const ctx = tex.getContext();
+    const img = ctx.getImageData(0, 0, width, height);
+    const data = img.data;
+
+    for (let y = 0; y < height; y += 1) {
+      // y = 0 maps to cylinder top rim (v = 1); y = height - 1 maps to bottom rim (v = 0)
+      const t = y / (height - 1);
+      let alpha = 0;
+      if (t > 0.06 && t < 0.96) {
+        if (t < 0.72) {
+          const u = (t - 0.06) / (0.72 - 0.06);
+          const smooth = u * u * (3 - 2 * u);
+          // Extra top-rim cubic feathering dissolves the horizon veil seamlessly into twilight sky
+          alpha = smooth * u;
+        } else {
+          const d = (t - 0.72) / (0.96 - 0.72);
+          alpha = 1 - d * d * (3 - 2 * d);
+        }
+      }
+      const byte = Math.max(0, Math.min(255, Math.round(alpha * 255)));
+      for (let x = 0; x < width; x += 1) {
+        const idx = (y * width + x) * 4;
+        data[idx] = byte;
+        data[idx + 1] = byte;
+        data[idx + 2] = byte;
+        data[idx + 3] = byte;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    tex.hasAlpha = true;
+    tex.getAlphaFromRGB = false;
+    tex.wrapU = Texture.WRAP_ADDRESSMODE;
+    tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+    tex.anisotropicFilteringLevel = 1;
+    tex.update(true);
+    this.ownedTextures.push(tex);
+    return tex;
+  }
+
+  private createWarmWallWashTexture(): DynamicTexture | null {
+    if (!canCreateProceduralTexture(this.scene)) {
+      return null;
+    }
+    const size = 128;
+    const tex = new DynamicTexture(
+      "toxic-tex-barracks-wall-wash",
+      { width: size, height: size },
+      this.scene,
+      true,
+    );
+    const ctx = tex.getContext();
+    const img = ctx.getImageData(0, 0, size, size);
+    const data = img.data;
+
+    for (let y = 0; y < size; y += 1) {
+      const v = y / (size - 1);
+      // Warm ceiling-strip tungsten wash brightest upper-center, feathering gently to all edges
+      const ny = (v - 0.34) / 0.66;
+      const vEdge = Math.min(v, 1 - v);
+      const vMask = vEdge < 0.16 ? (vEdge / 0.16) * (vEdge / 0.16) : 1;
+      for (let x = 0; x < size; x += 1) {
+        const u = x / (size - 1);
+        const nx = (u - 0.5) * 2;
+        const uEdge = Math.min(u, 1 - u);
+        const uMask = uEdge < 0.14 ? (uEdge / 0.14) * (uEdge / 0.14) : 1;
+        const r = Math.hypot(nx * 0.92, ny * 0.95);
+        const falloff = r >= 1 ? 0 : Math.pow(1 - r, 1.95) * uMask * vMask;
+        const idx = (y * size + x) * 4;
+        data[idx] = 255;
+        data[idx + 1] = Math.round(156 + falloff * 52);
+        data[idx + 2] = Math.round(52 + falloff * 46);
+        data[idx + 3] = Math.max(0, Math.min(255, Math.round(falloff * 255)));
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    tex.hasAlpha = true;
+    tex.getAlphaFromRGB = false;
+    tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+    tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+    tex.update(true);
+    this.ownedTextures.push(tex);
+    return tex;
+  }
+
+  private createCorruptionApronTexture(): DynamicTexture | null {
+    if (!canCreateProceduralTexture(this.scene)) {
+      return null;
+    }
+    const size = 128;
+    const tex = new DynamicTexture(
+      "toxic-tex-corruption-apron",
+      { width: size, height: size },
+      this.scene,
+      true,
+    );
+    const ctx = tex.getContext();
+    const img = ctx.getImageData(0, 0, size, size);
+    const data = img.data;
+
+    for (let y = 0; y < size; y += 1) {
+      const ny = (y / (size - 1)) * 2 - 1;
+      for (let x = 0; x < size; x += 1) {
+        const nx = (x / (size - 1)) * 2 - 1;
+        const dist = Math.hypot(nx, ny);
+        const ang = Math.atan2(ny, nx);
+
+        // Creeping radial obsidian tendrils + branching arterial crimson roots
+        const lobes =
+          0.12 * Math.sin(ang * 5 + 0.6) +
+          0.08 * Math.cos(ang * 9 - 1.4) +
+          0.045 * Math.sin(ang * 14 + 2.1);
+        const maxR = 0.84 + lobes;
+        let alpha = 0;
+        if (dist < maxR) {
+          const t = Math.max(0, 1 - dist / Math.max(0.1, maxR));
+          alpha = Math.min(1, Math.pow(t, 0.72) * 1.15);
+        }
+        const edgeDist = Math.min(1 - Math.abs(nx), 1 - Math.abs(ny));
+        if (edgeDist < 0.1) {
+          alpha *= Math.max(0, edgeDist / 0.1);
+        }
+
+        // Radial crimson arterial veins radiating out of the obsidian core
+        const veinWave = Math.abs(Math.sin(ang * 7 + dist * 6.5 + Math.cos(ang * 3) * 0.9));
+        const veinStrength =
+          veinWave < 0.16 && dist > 0.14 && dist < maxR * 0.88
+            ? (1 - veinWave / 0.16) * (1 - dist / maxR)
+            : 0;
+        const coreGlow = dist < 0.36 ? Math.pow(1 - dist / 0.36, 1.8) * 0.65 : 0;
+        const redAmt = Math.min(1, veinStrength * 0.92 + coreGlow);
+
+        const r = Math.round(16 + redAmt * 214);
+        const g = Math.round(18 + redAmt * 24 + coreGlow * 36);
+        const b = Math.round(23 + redAmt * 14);
+        const idx = (y * size + x) * 4;
+        data[idx] = Math.min(255, r);
+        data[idx + 1] = Math.min(255, g);
+        data[idx + 2] = Math.min(255, b);
+        data[idx + 3] = Math.max(0, Math.min(255, Math.round(alpha * 255)));
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    tex.hasAlpha = true;
+    tex.getAlphaFromRGB = false;
+    tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+    tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+    tex.update(true);
+    this.ownedTextures.push(tex);
+    return tex;
+  }
+
+  private createRainStreakTexture(): DynamicTexture | null {
+    if (!canCreateProceduralTexture(this.scene)) {
+      return null;
+    }
+    const width = 8;
+    const height = 32;
+    const tex = new DynamicTexture("toxic-tex-rain-streak", { width, height }, this.scene, true);
+    const ctx = tex.getContext();
+    const img = ctx.getImageData(0, 0, width, height);
+    const data = img.data;
+
+    for (let y = 0; y < height; y += 1) {
+      const v = y / (height - 1);
+      // Tapered top tail brightening toward lower raindrop head
+      const vFade = v < 0.82 ? Math.pow(v / 0.82, 1.35) : Math.max(0, (1 - v) / 0.18);
+      for (let x = 0; x < width; x += 1) {
+        const nx = (x / (width - 1)) * 2 - 1;
+        const hFade = Math.max(0, 1 - nx * nx);
+        const alpha = vFade * hFade;
+        const idx = (y * width + x) * 4;
+        data[idx] = 195;
+        data[idx + 1] = 232;
+        data[idx + 2] = 246;
+        data[idx + 3] = Math.max(0, Math.min(255, Math.round(alpha * 255)));
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    tex.hasAlpha = true;
+    tex.getAlphaFromRGB = false;
+    tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+    tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+    tex.update(true);
+    this.ownedTextures.push(tex);
+    return tex;
+  }
+
+  private createGroundMistTexture(): DynamicTexture | null {
+    if (!canCreateProceduralTexture(this.scene)) {
+      return null;
+    }
+    const size = 64;
+    const tex = new DynamicTexture(
+      "toxic-tex-ground-mist",
+      { width: size, height: size },
+      this.scene,
+      true,
+    );
+    const ctx = tex.getContext();
+    const img = ctx.getImageData(0, 0, size, size);
+    const data = img.data;
+
+    for (let y = 0; y < size; y += 1) {
+      const ny = (y / (size - 1)) * 2 - 1;
+      for (let x = 0; x < size; x += 1) {
+        const nx = (x / (size - 1)) * 2 - 1;
+        const r = Math.hypot(nx * 0.96, ny * 1.15);
+        const wisp = 0.82 + 0.18 * Math.sin(nx * 4.2 + ny * 3.1) * Math.cos(nx * 2.5 - ny * 4.0);
+        const alpha = r >= 1 ? 0 : Math.pow(1 - r, 2.2) * wisp;
+        const idx = (y * size + x) * 4;
+        data[idx] = 122;
+        data[idx + 1] = 176;
+        data[idx + 2] = 186;
+        data[idx + 3] = Math.max(0, Math.min(255, Math.round(alpha * 255)));
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    tex.hasAlpha = true;
+    tex.getAlphaFromRGB = false;
+    tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+    tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+    tex.update(true);
+    this.ownedTextures.push(tex);
+    return tex;
+  }
+
+  private createWreckFireTexture(): DynamicTexture | null {
+    if (!canCreateProceduralTexture(this.scene)) {
+      return null;
+    }
+    const size = 64;
+    const tex = new DynamicTexture(
+      "toxic-tex-wreck-fire",
+      { width: size, height: size },
+      this.scene,
+      true,
+    );
+    const ctx = tex.getContext();
+    const img = ctx.getImageData(0, 0, size, size);
+    const data = img.data;
+
+    for (let y = 0; y < size; y += 1) {
+      const v = y / (size - 1); // 0 = top tongue, 1 = glowing base
+      const ny = (v - 0.68) / 0.68;
+      for (let x = 0; x < size; x += 1) {
+        const u = x / (size - 1);
+        const nx = (u - 0.5) * 2;
+        const wobble = Math.sin(v * 9.5 + u * 5.0) * 0.16 * (1 - v);
+        const widthFactor = 0.55 + v * 0.6;
+        const r = Math.hypot((nx + wobble) / widthFactor, ny * 0.88);
+        const alpha = r >= 1 ? 0 : Math.pow(1 - r, 1.9);
+        const core = Math.pow(alpha, 1.6);
+        const idx = (y * size + x) * 4;
+        data[idx] = 255;
+        data[idx + 1] = Math.round(96 + core * 145);
+        data[idx + 2] = Math.round(16 + core * 96);
+        data[idx + 3] = Math.max(0, Math.min(255, Math.round(alpha * 255)));
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    tex.hasAlpha = true;
+    tex.getAlphaFromRGB = false;
+    tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+    tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+    tex.update(true);
+    this.ownedTextures.push(tex);
+    return tex;
+  }
+
   private createTerrainConformedPatch(
     name: string,
     cx: number,
@@ -1341,9 +1752,11 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     this.scene.autoClear = false;
     this.scene.autoClearDepthAndStencil = true;
 
-    // Subtle misty atmospheric valley horizon veil framing distant cliff & conifer silhouettes
-    const horizonMat = this.makeEmissiveMat("toxic-horizon-band-mat", "#2B4054", {
-      alpha: 0.2,
+    // Luminous Pacific Northwest teal-slate mist veil with vertical feathering (zero top ceiling seam!)
+    this.horizonMistBandTex = this.createHorizonMistBandTexture();
+    const horizonMat = this.makeEmissiveMat("toxic-horizon-band-mat", "#487680", {
+      opacityTexture: this.horizonMistBandTex,
+      alpha: 0.24,
       backFaceCulling: false,
       disableDepthWrite: true,
     });
@@ -1563,28 +1976,30 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       this.fxPointLight.includedOnlyMeshes.push(mergedRoad);
     }
 
-    // Organic wet Pacific Northwest Toxic Mud Bogs & Sunken Glossy Swamp Water Sheen Planes
-    const mudBankMat = this.makeLitMat("toxic-mud-bank-mat", "#261E18", {
+    // Living glossy obsidian-crimson sludge basins & sunken swamp water sheen planes
+    const mudBankMat = this.makeLitMat("toxic-mud-bank-mat", "#221B18", {
       diffuseTexture: this.textures?.mudBankDiffuse ?? null,
-      specularHex: "#495C69",
-      specularPower: 30,
+      specularHex: "#556E7C",
+      specularPower: 34,
       maxLights: 2,
     });
-    const mudSludgeMat = this.makeLitMat("toxic-mud-sludge-mat", "#161B20", {
+    const mudSludgeMat = this.makeLitMat("toxic-mud-sludge-mat", "#14181E", {
       diffuseTexture: this.textures?.mudSludgeDiffuse ?? null,
       bumpTexture: this.textures?.mudSludgeBump ?? null,
-      bumpLevel: 1.0,
-      specularHex: "#82ACC4",
-      specularPower: 86,
-      emissiveHex: "#081210",
+      bumpLevel: 1.1,
+      specularHex: "#9AC8E8",
+      specularPower: 92,
+      emissiveHex: "#1A0406",
       maxLights: 3,
+      freeze: false,
     });
+    this.mudSludgeMat = mudSludgeMat;
     const waterShoreMask = this.createWaterShorelineMaskTexture();
-    const puddleMat = this.makeLitMat("toxic-mud-puddle-mat", "#060C10", {
+    const puddleMat = this.makeLitMat("toxic-mud-puddle-mat", "#070E12", {
       opacityTexture: waterShoreMask,
-      specularHex: "#648498",
-      specularPower: 64,
-      emissiveHex: "#020608",
+      specularHex: "#82B2C8",
+      specularPower: 76,
+      emissiveHex: "#030709",
       alpha: 0.58,
       disableDepthWrite: true,
       maxLights: 2,
@@ -1593,8 +2008,12 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     const mudBankMeshes: Mesh[] = [];
     const mudSludgeMeshes: Mesh[] = [];
     const mudPuddleMeshes: Mesh[] = [];
+    let hasSludgeCraterZone = false;
 
     for (const zone of this.layout.mudZones) {
+      if (zone.id === "sludge-crater") {
+        hasSludgeCraterZone = true;
+      }
       // Terrain-conforming churned wet mud-bank shoreline apron (tucks smoothly into slopes)
       const bank = this.createTerrainConformedPatch(
         `mud-bank-${zone.id}`,
@@ -1609,7 +2028,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       );
       mudBankMeshes.push(bank);
 
-      // Terrain-conforming glossy swirled dark sludge basin
+      // Terrain-conforming glossy swirled obsidian-crimson sludge basin
       const sludge = this.createTerrainConformedPatch(
         `mud-sludge-${zone.id}`,
         zone.x,
@@ -1624,7 +2043,8 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       mudSludgeMeshes.push(sludge);
 
       // Horizontal glossy swamp water sheen plane intersecting the sunken 3D basin for true shorelines!
-      const waterLevelY = zone.id === "drill-pit" ? -0.32 : MARSH_WATER_LEVEL_Y;
+      const waterLevelY =
+        zone.id === "sludge-crater" ? -0.78 : zone.id === "drill-pit" ? -0.32 : MARSH_WATER_LEVEL_Y;
       const waterPlane = CreateGround(
         `mud-water-sheen-${zone.id}`,
         {
@@ -1640,28 +2060,30 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       mudPuddleMeshes.push(waterPlane);
     }
 
-    // Zone 4 Sludge Pit Crater basin (terrain-conforming) + glossy dark toxic water pool at y = -0.78m
-    const craterBase = this.createTerrainConformedPatch(
-      "sludge-pit-basin",
-      0,
-      56,
-      30,
-      17,
-      10,
-      8,
-      0.036,
-      0.16,
-    );
-    mudSludgeMeshes.push(craterBase);
+    // Fallback Zone 4 Sludge Pit Crater basin if not already declared in layout.mudZones
+    if (!hasSludgeCraterZone) {
+      const craterBase = this.createTerrainConformedPatch(
+        "sludge-pit-basin",
+        0,
+        56,
+        30,
+        17,
+        10,
+        8,
+        0.036,
+        0.16,
+      );
+      mudSludgeMeshes.push(craterBase);
 
-    const craterWater = CreateGround(
-      "sludge-pit-water-sheen",
-      { width: 28, height: 15.5, subdivisions: 2, updatable: false },
-      this.scene,
-    );
-    craterWater.parent = this.worldRoot;
-    craterWater.position.set(0, -0.78, 56);
-    mudPuddleMeshes.push(craterWater);
+      const craterWater = CreateGround(
+        "sludge-pit-water-sheen",
+        { width: 28, height: 15.5, subdivisions: 2, updatable: false },
+        this.scene,
+      );
+      craterWater.parent = this.worldRoot;
+      craterWater.position.set(0, -0.78, 56);
+      mudPuddleMeshes.push(craterWater);
+    }
 
     this.mergeStaticGroup("static-mud-banks", mudBankMeshes, mudBankMat);
     this.mergeStaticGroup("static-mud-sludge", mudSludgeMeshes, mudSludgeMat, {
@@ -1669,9 +2091,106 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     });
     this.mergeStaticGroup("static-mud-puddles", mudPuddleMeshes, puddleMat);
 
-    const fissureMat = this.makeEmissiveMat("toxic-fissure-mat", "#36C952", { alpha: 0.62 });
-    const fissureRimMat = this.makeLitMat("toxic-fissure-rim-mat", "#13171B", {
-      specular: 0.25,
+    // 1-draw-call Instanced Bubbling Glossy Obsidian-Tar Sludge Blisters strictly inside wet mud/sludge pools
+    const blisterMat = this.makeLitMat("toxic-sludge-blister-mat", "#14181E", {
+      specularHex: "#607888",
+      specularPower: 72,
+      emissiveHex: "#280408",
+      maxLights: 2,
+    });
+    const blisterProto = CreateSphere(
+      "toxic-sludge-blister-proto",
+      { diameter: 0.92, segments: 8, slice: 0.55 },
+      this.scene,
+    );
+    blisterProto.material = blisterMat;
+    blisterProto.isVisible = false;
+    blisterProto.isPickable = false;
+    this.ownedMeshes.push(blisterProto);
+
+    const blisterRng = createRng(52417);
+    const zones = this.layout.mudZones;
+    const isWetBlisterSpot = (bx: number, bz: number, waterLevelY: number): boolean => {
+      // Strictly exclude the dry central dirt road (|x| < 7.2) and Blast Gate wall sill
+      if (Math.abs(bx) < 7.2 || (bz > 8.5 && bz < 15.5)) {
+        return false;
+      }
+      if (sampleMudFactor(this.layout, bx, bz) < 0.42) {
+        return false;
+      }
+      return sampleTerrainHeight(bx, bz) <= waterLevelY + 0.1;
+    };
+
+    for (let i = 0; i < SLUDGE_BLISTER_COUNT; i += 1) {
+      const zone = zones[i % Math.max(1, zones.length)];
+      if (!zone) continue;
+      const waterLevelY =
+        zone.id === "sludge-crater" ? -0.78 : zone.id === "drill-pit" ? -0.32 : MARSH_WATER_LEVEL_Y;
+      let bx = 0;
+      let bz = 0;
+      let placed = false;
+      for (let attempt = 0; attempt < 48; attempt += 1) {
+        const ang = blisterRng() * Math.PI * 2;
+        const radFrac = 0.16 + Math.sqrt(blisterRng()) * 0.68;
+        const cx = zone.x + Math.cos(ang) * zone.radiusX * radFrac;
+        const cz = zone.z + Math.sin(ang) * zone.radiusZ * radFrac;
+        if (isWetBlisterSpot(cx, cz, waterLevelY)) {
+          bx = cx;
+          bz = cz;
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) {
+        const sideSign = zone.x < 0 ? -1 : zone.x > 0 ? 1 : i % 2 === 0 ? -1 : 1;
+        bx =
+          Math.abs(zone.x) >= 7.2
+            ? zone.x
+            : sideSign * Math.max(7.6, Math.min(zone.radiusX * 0.62, 9.2));
+        bz = zone.z;
+      }
+      const by = Math.max(sampleTerrainHeight(bx, bz) + 0.01, waterLevelY - 0.015);
+      const blister = blisterProto.createInstance(`toxic-sludge-blister-${String(i)}`);
+      blister.parent = this.worldRoot;
+      blister.position.set(bx, by, bz);
+      blister.isPickable = false;
+      this.ownedMeshes.push(blister);
+      this.sludgeBlisters.push({
+        mesh: blister,
+        baseRadius: 0.62 + blisterRng() * 0.66,
+        period: 2.5 + blisterRng() * 1.9,
+        phase: blisterRng(),
+      });
+    }
+
+    // Shared 1-draw-call Instanced Obsidian-Crimson Corruption Apron prototype (for Nests & Tendril Arches)
+    const apronTex = this.createCorruptionApronTexture();
+    const apronMat = this.makeLitMat("toxic-corruption-apron-mat", "#181016", {
+      diffuseTexture: apronTex,
+      opacityTexture: apronTex,
+      specularHex: "#96C4DE",
+      specularPower: 74,
+      emissiveHex: "#2C0509",
+      alpha: apronTex ? 0.94 : 0.72,
+      disableDepthWrite: true,
+      maxLights: 2,
+    });
+    const apronProto = CreateGround(
+      "toxic-corruption-apron-proto",
+      { width: 2, height: 2, subdivisions: 1, updatable: false },
+      this.scene,
+    );
+    apronProto.material = apronMat;
+    apronProto.isVisible = false;
+    apronProto.isPickable = false;
+    this.ownedMeshes.push(apronProto);
+    this.corruptionApronProto = apronProto;
+
+    // Jagged multi-segment volcanic crimson-orange crater fissures (ZERO neon-green!)
+    const fissureMat = this.makeEmissiveMat("toxic-fissure-mat", "#E62218", { alpha: 0.84 });
+    const fissureRimMat = this.makeLitMat("toxic-fissure-rim-mat", "#131418", {
+      specular: 0.34,
+      specularPower: 48,
       maxLights: 2,
     });
     const ex = this.layout.extractionCenter.x;
@@ -1692,35 +2211,50 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     ];
     const fissureRimMeshes: Mesh[] = [];
     const fissureMeshes: Mesh[] = [];
-    const fissureNrm = { x: 0, y: 1, z: 0 };
     for (let i = 0; i < fissureSpecs.length; i += 1) {
       const f = fissureSpecs[i];
       if (!f) continue;
-      const fy = sampleTerrainHeight(f.x, f.z);
-      sampleTerrainNormal(f.x, f.z, fissureNrm);
-      // Dark charred rim + glowing toxic crack core seated firmly onto crater slope
-      const rim = CreateBox(
-        `sludge-fissure-rim-${String(i)}`,
-        { width: 0.7, height: 0.16, depth: f.len + 0.5 },
-        this.scene,
-      );
-      rim.parent = this.worldRoot;
-      rim.position.set(f.x, fy - 0.02, f.z);
-      rim.rotation.y = f.yaw;
-      fissureRimMeshes.push(rim);
+      // 3 jagged heightmap-conformed segments per magma crack so fissures hug slopes organically
+      const segCount = 3;
+      const segLen = f.len / segCount;
+      const dirX = Math.sin(f.yaw);
+      const dirZ = Math.cos(f.yaw);
+      const perpX = Math.cos(f.yaw);
+      const perpZ = -Math.sin(f.yaw);
+      for (let s = 0; s < segCount; s += 1) {
+        const along = (s - 1) * segLen * 0.92;
+        const kink = (s === 1 ? 0.28 : -0.14) * (i % 2 === 0 ? 1 : -1);
+        const sx = f.x + dirX * along + perpX * kink * 0.6;
+        const sz = f.z + dirZ * along + perpZ * kink * 0.6;
+        const sy = sampleTerrainHeight(sx, sz);
+        const segYaw = f.yaw + (s === 1 ? -0.26 : 0.22) * (i % 2 === 0 ? 1 : -1);
 
-      const fissure = CreateBox(
-        `sludge-fissure-${String(i)}`,
-        { width: 0.28, height: 0.16, depth: f.len },
-        this.scene,
-      );
-      fissure.parent = this.worldRoot;
-      fissure.position.set(f.x, fy + 0.01, f.z);
-      fissure.rotation.y = f.yaw;
-      fissureMeshes.push(fissure);
+        const rim = CreateBox(
+          `sludge-fissure-rim-${String(i)}-${String(s)}`,
+          { width: 0.72 - Math.abs(s - 1) * 0.14, height: 0.16, depth: segLen + 0.32 },
+          this.scene,
+        );
+        rim.parent = this.worldRoot;
+        rim.position.set(sx, sy - 0.02, sz);
+        rim.rotation.y = segYaw;
+        fissureRimMeshes.push(rim);
+
+        const fissure = CreateBox(
+          `sludge-fissure-${String(i)}-${String(s)}`,
+          { width: 0.26 - Math.abs(s - 1) * 0.07, height: 0.16, depth: segLen + 0.12 },
+          this.scene,
+        );
+        fissure.parent = this.worldRoot;
+        fissure.position.set(sx, sy + 0.015, sz);
+        fissure.rotation.y = segYaw;
+        fissureMeshes.push(fissure);
+      }
     }
     this.mergeStaticGroup("static-fissure-rims", fissureRimMeshes, fissureRimMat);
-    this.mergeStaticGroup("static-fissures", fissureMeshes, fissureMat);
+    const mergedFissures = this.mergeStaticGroup("static-fissures", fissureMeshes, fissureMat);
+    if (mergedFissures) {
+      this.includeInGlow(mergedFissures);
+    }
 
     // Zone 4 Elevated Extraction Helipad (y = +0.85m plateau with concrete foundation skirt)
     const helipadY = sampleTerrainHeight(ex, ez);
@@ -1785,20 +2319,21 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
   private buildPerimeterCliffs(): void {
     // Distant perimeter crags omit bumpTexture to eliminate unnecessary fragment-shader tangent-space math
-    const cliffMat = this.makeLitMat("toxic-cliff-mat", "#28323D", {
+    const cliffMat = this.makeLitMat("toxic-cliff-mat", "#17212B", {
       diffuseTexture: this.textures?.cliffDiffuse ?? null,
-      specularHex: "#4D6274",
-      specularPower: 32,
+      textureTintHex: "#627382",
+      specularHex: "#364A58",
+      specularPower: 26,
       maxLights: 2,
     });
 
-    // 3 distinct sculpted jagged Pacific Northwest basalt crag prototypes (zero boxy cubes!)
+    // 3 smooth-shaded darker basalt crag prototypes (10-12-sided, 3 subdivisions: eliminates PS1 pyramids!)
     const cragTallProto = CreateCylinder(
       "toxic-crag-tall-proto",
-      { height: 1, diameterTop: 0.42, diameterBottom: 1.18, tessellation: 6, subdivisions: 2 },
+      { height: 1, diameterTop: 0.52, diameterBottom: 1.24, tessellation: 12, subdivisions: 3 },
       this.scene,
     );
-    sculptCraggyRockMesh(cragTallProto, 0.14, 0.07, 1.3);
+    sculptCraggyRockMesh(cragTallProto, 0.13, 0.06, 1.3, 0, true);
     cragTallProto.material = cliffMat;
     cragTallProto.isVisible = false;
     cragTallProto.isPickable = false;
@@ -1806,10 +2341,10 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
     const cragRidgeProto = CreateCylinder(
       "toxic-crag-ridge-proto",
-      { height: 1, diameterTop: 0.68, diameterBottom: 1.32, tessellation: 7, subdivisions: 2 },
+      { height: 1, diameterTop: 0.78, diameterBottom: 1.36, tessellation: 12, subdivisions: 3 },
       this.scene,
     );
-    sculptCraggyRockMesh(cragRidgeProto, 0.16, 0.08, 3.7);
+    sculptCraggyRockMesh(cragRidgeProto, 0.15, 0.07, 3.7, 0, true);
     cragRidgeProto.material = cliffMat;
     cragRidgeProto.isVisible = false;
     cragRidgeProto.isPickable = false;
@@ -1817,10 +2352,10 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
     const cragSpireProto = CreateCylinder(
       "toxic-crag-spire-proto",
-      { height: 1, diameterTop: 0.24, diameterBottom: 1.06, tessellation: 5, subdivisions: 2 },
+      { height: 1, diameterTop: 0.36, diameterBottom: 1.14, tessellation: 10, subdivisions: 3 },
       this.scene,
     );
-    sculptCraggyRockMesh(cragSpireProto, 0.18, 0.09, 6.1);
+    sculptCraggyRockMesh(cragSpireProto, 0.16, 0.075, 6.1, 0, true);
     cragSpireProto.material = cliffMat;
     cragSpireProto.isVisible = false;
     cragSpireProto.isPickable = false;
@@ -1828,9 +2363,10 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
     const cragProtos = [cragTallProto, cragRidgeProto, cragSpireProto];
 
-    // Layered misty distant conifer silhouette skyline (organic ragged PNW fir massif + horizon mist band)
-    const distantRidgeBandMat = this.makeEmissiveMat("toxic-distant-ridge-band-mat", "#13202B", {
-      alpha: 0.36,
+    // Layered misty distant conifer silhouette skyline (vertical-feathered horizon mist band)
+    const distantRidgeBandMat = this.makeEmissiveMat("toxic-distant-ridge-band-mat", "#1E3740", {
+      opacityTexture: this.horizonMistBandTex,
+      alpha: 0.32,
       backFaceCulling: false,
       disableDepthWrite: true,
     });
@@ -1846,13 +2382,13 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     this.excludeFromGlow(distantRidgeBand);
     this.ownedMeshes.push(distantRidgeBand);
 
-    const distantFirDarkMat = this.makeLitMat("toxic-distant-pine-mat", "#0E1A1E", {
-      emissiveHex: "#050B0E",
+    const distantFirDarkMat = this.makeLitMat("toxic-distant-pine-mat", "#0F1E22", {
+      emissiveHex: "#060F12",
       specular: 0.02,
       maxLights: 1,
     });
-    const distantFirMidMat = this.makeLitMat("toxic-distant-pine-mid-mat", "#162628", {
-      emissiveHex: "#081014",
+    const distantFirMidMat = this.makeLitMat("toxic-distant-pine-mid-mat", "#172A2E", {
+      emissiveHex: "#0A1519",
       specular: 0.02,
       maxLights: 1,
     });
@@ -1891,7 +2427,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       trunk.computeWorldMatrix(true);
       parts.push(trunk);
 
-      // Irregular asymmetric drooping PNW Douglas fir & coastal hemlock silhouette tiers (lean 2-tier geometry)
+      // Ragged 3-tier asymmetric drooping PNW Douglas fir & coastal hemlock silhouette tiers
       for (let i = 0; i < tiers.length; i += 1) {
         const tier = tiers[i];
         if (!tier) continue;
@@ -1901,12 +2437,12 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
             height: tier.h,
             diameterTop: tier.rTop * 2,
             diameterBottom: tier.rBot * 2,
-            tessellation: 5,
+            tessellation: 6,
             subdivisions: 1,
           },
           this.scene,
         );
-        sculptCraggyRockMesh(bough, 0.28, 0.15, seed + i * 3.17, 0.28);
+        sculptCraggyRockMesh(bough, 0.3, 0.16, seed + i * 3.17, 0.28);
         bough.position.set(
           tier.ox + (sRng() - 0.5) * 0.32,
           tier.y,
@@ -1932,120 +2468,176 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     };
 
     const distantPineProtos: readonly Mesh[] = [
-      // 1. Tall broken-crown Douglas fir spire with shaggy asymmetric skirts (2 lean tiers)
-      buildOrganicFirProto("toxic-distant-pine-proto", 30101, distantFirDarkMat, 11.4, 0.3, -0.2, [
+      // 1. Tall broken-crown Douglas fir spire with ragged 3-tier asymmetric skirts
+      buildOrganicFirProto("toxic-distant-pine-proto", 30101, distantFirDarkMat, 12.2, 0.3, -0.2, [
         {
-          y: 4.1,
-          h: 5.4,
-          rBot: 2.8,
-          rTop: 0.92,
-          ox: 0.42,
-          oz: -0.28,
-          stretchX: 1.22,
-          stretchZ: 0.88,
+          y: 3.4,
+          h: 4.6,
+          rBot: 3.05,
+          rTop: 1.35,
+          ox: 0.44,
+          oz: -0.26,
+          stretchX: 1.26,
+          stretchZ: 0.9,
           tiltX: 0.08,
-          tiltZ: -0.14,
+          tiltZ: -0.15,
         },
         {
-          y: 8.6,
-          h: 5.0,
-          rBot: 1.65,
-          rTop: 0.14,
-          ox: -0.24,
-          oz: 0.22,
+          y: 6.9,
+          h: 4.2,
+          rBot: 2.15,
+          rTop: 0.78,
+          ox: -0.32,
+          oz: 0.28,
           stretchX: 0.94,
-          stretchZ: 1.14,
+          stretchZ: 1.18,
           tiltX: -0.1,
-          tiltZ: 0.12,
+          tiltZ: 0.11,
         },
-      ]),
-      // 2. Wind-swept coastal hemlock leaning with ragged side-heavy boughs (2 lean tiers)
-      buildOrganicFirProto("toxic-distant-pine-proto-b", 30223, distantFirMidMat, 9.8, -0.5, 0.35, [
         {
-          y: 3.7,
-          h: 5.0,
-          rBot: 2.95,
-          rTop: 1.0,
-          ox: -0.64,
-          oz: 0.32,
-          stretchX: 1.3,
+          y: 10.3,
+          h: 3.8,
+          rBot: 1.25,
+          rTop: 0.1,
+          ox: 0.18,
+          oz: -0.14,
+          stretchX: 1.06,
           stretchZ: 0.92,
-          tiltX: -0.14,
-          tiltZ: 0.18,
-        },
-        {
-          y: 7.8,
-          h: 4.4,
-          rBot: 1.68,
-          rTop: 0.16,
-          ox: -0.35,
-          oz: 0.18,
-          stretchX: 1.12,
-          stretchZ: 0.84,
-          tiltX: -0.12,
-          tiltZ: 0.2,
+          tiltX: 0.07,
+          tiltZ: -0.1,
         },
       ]),
-      // 3. Broad old-growth double-crown conifer massif (2 lean tiers)
+      // 2. Wind-swept coastal hemlock leaning with ragged 3-tier side-heavy boughs
+      buildOrganicFirProto(
+        "toxic-distant-pine-proto-b",
+        30223,
+        distantFirMidMat,
+        10.6,
+        -0.5,
+        0.35,
+        [
+          {
+            y: 3.0,
+            h: 4.2,
+            rBot: 3.1,
+            rTop: 1.35,
+            ox: -0.68,
+            oz: 0.34,
+            stretchX: 1.32,
+            stretchZ: 0.92,
+            tiltX: -0.14,
+            tiltZ: 0.18,
+          },
+          {
+            y: 6.2,
+            h: 3.8,
+            rBot: 2.1,
+            rTop: 0.82,
+            ox: -0.22,
+            oz: -0.24,
+            stretchX: 1.14,
+            stretchZ: 0.88,
+            tiltX: 0.09,
+            tiltZ: 0.16,
+          },
+          {
+            y: 9.1,
+            h: 3.4,
+            rBot: 1.22,
+            rTop: 0.12,
+            ox: -0.42,
+            oz: 0.22,
+            stretchX: 0.96,
+            stretchZ: 1.1,
+            tiltX: -0.11,
+            tiltZ: 0.2,
+          },
+        ],
+      ),
+      // 3. Broad old-growth double-crown conifer massif (3 ragged tiers)
       buildOrganicFirProto(
         "toxic-distant-pine-proto-c",
         30409,
         distantFirDarkMat,
-        10.6,
+        11.4,
         0.2,
         0.25,
         [
           {
-            y: 4.3,
-            h: 5.6,
-            rBot: 3.3,
-            rTop: 1.25,
-            ox: 0.25,
-            oz: 0.35,
-            stretchX: 1.26,
-            stretchZ: 1.06,
+            y: 3.5,
+            h: 4.8,
+            rBot: 3.45,
+            rTop: 1.55,
+            ox: 0.28,
+            oz: 0.36,
+            stretchX: 1.28,
+            stretchZ: 1.08,
             tiltX: 0.09,
             tiltZ: -0.11,
           },
           {
-            y: 8.5,
-            h: 4.6,
-            rBot: 1.75,
-            rTop: 0.22,
-            ox: -0.45,
-            oz: 0.28,
-            stretchX: 1.08,
-            stretchZ: 0.94,
-            tiltX: -0.12,
-            tiltZ: 0.13,
+            y: 6.9,
+            h: 4.0,
+            rBot: 2.35,
+            rTop: 0.94,
+            ox: -0.48,
+            oz: -0.22,
+            stretchX: 1.1,
+            stretchZ: 0.96,
+            tiltX: -0.11,
+            tiltZ: 0.12,
+          },
+          {
+            y: 9.8,
+            h: 3.6,
+            rBot: 1.34,
+            rTop: 0.16,
+            ox: 0.24,
+            oz: 0.26,
+            stretchX: 0.96,
+            stretchZ: 1.08,
+            tiltX: 0.08,
+            tiltZ: -0.1,
           },
         ],
       ),
-      // 4. Low ragged understory fir cluster filling gaps between tall canopy trunks (2 lean tiers)
-      buildOrganicFirProto("toxic-distant-pine-proto-d", 30671, distantFirMidMat, 7.6, -0.2, -0.3, [
+      // 4. Low ragged understory fir cluster filling gaps between tall canopy trunks (3 tiers)
+      buildOrganicFirProto("toxic-distant-pine-proto-d", 30671, distantFirMidMat, 8.4, -0.2, -0.3, [
         {
-          y: 3.1,
-          h: 4.4,
-          rBot: 2.65,
-          rTop: 1.02,
+          y: 2.5,
+          h: 3.6,
+          rBot: 2.75,
+          rTop: 1.28,
           ox: 0.45,
           oz: -0.35,
           stretchX: 1.24,
-          stretchZ: 1.05,
+          stretchZ: 1.06,
           tiltX: 0.11,
           tiltZ: -0.14,
         },
         {
-          y: 6.2,
-          h: 3.8,
-          rBot: 1.5,
-          rTop: 0.24,
-          ox: -0.35,
+          y: 5.0,
+          h: 3.2,
+          rBot: 1.9,
+          rTop: 0.8,
+          ox: -0.38,
           oz: 0.32,
-          stretchX: 1.04,
-          stretchZ: 1.12,
+          stretchX: 1.06,
+          stretchZ: 1.14,
           tiltX: -0.12,
-          tiltZ: 0.14,
+          tiltZ: 0.13,
+        },
+        {
+          y: 7.2,
+          h: 2.8,
+          rBot: 1.05,
+          rTop: 0.18,
+          ox: 0.2,
+          oz: -0.18,
+          stretchX: 0.94,
+          stretchZ: 1.04,
+          tiltX: 0.09,
+          tiltZ: -0.1,
         },
       ]),
     ];
@@ -2190,6 +2782,121 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         proto.thinInstanceRefreshBoundingInfo(false);
         freezeMesh(proto);
       }
+    }
+
+    // Distant atmospheric horizon skyline landmarks (1 merged silhouette draw call):
+    // NW Industrial Power Plant (twin hyperbolic cooling towers + reactor dome + crane) + NE Rural Gothic Chapel
+    const skylineMat = this.makeEmissiveMat("toxic-skyline-landmarks-mat", "#1A333C");
+    const skylineParts: Mesh[] = [];
+
+    // 1. NW Power Plant Twin Hyperbolic Cooling Towers at (-48, 126) & (-26, 131)
+    for (const [tx, tz, scale] of [
+      [-48, 126, 1.05],
+      [-26, 131, 0.92],
+    ] as const) {
+      const lower = CreateCylinder(
+        `skyline-tower-lo-${String(tx)}`,
+        {
+          height: 16 * scale,
+          diameterTop: 12.2 * scale,
+          diameterBottom: 19.6 * scale,
+          tessellation: 14,
+        },
+        this.scene,
+      );
+      lower.position.set(tx, 9 * scale, tz);
+      skylineParts.push(lower);
+
+      const upper = CreateCylinder(
+        `skyline-tower-hi-${String(tx)}`,
+        {
+          height: 15 * scale,
+          diameterTop: 14.4 * scale,
+          diameterBottom: 12.2 * scale,
+          tessellation: 14,
+        },
+        this.scene,
+      );
+      upper.position.set(tx, 24.5 * scale, tz);
+      skylineParts.push(upper);
+    }
+
+    // Reactor containment dome & industrial crane arm beside the cooling towers
+    const domeBase = CreateCylinder(
+      "skyline-reactor-base",
+      { height: 14, diameter: 16, tessellation: 14 },
+      this.scene,
+    );
+    domeBase.position.set(-64, 8, 124);
+    skylineParts.push(domeBase);
+
+    const domeCap = CreateSphere(
+      "skyline-reactor-dome",
+      { diameter: 16, segments: 10, slice: 0.55 },
+      this.scene,
+    );
+    domeCap.position.set(-64, 15, 124);
+    skylineParts.push(domeCap);
+
+    const craneMast = CreateBox(
+      "skyline-crane-mast",
+      { width: 1.4, height: 28, depth: 1.4 },
+      this.scene,
+    );
+    craneMast.position.set(-12, 16, 126);
+    skylineParts.push(craneMast);
+
+    const craneBoom = CreateBox(
+      "skyline-crane-boom",
+      { width: 20, height: 1.1, depth: 1.1 },
+      this.scene,
+    );
+    craneBoom.position.set(-6, 29.5, 126);
+    craneBoom.rotation.z = 0.18;
+    skylineParts.push(craneBoom);
+
+    // 2. NE Rural Gothic Chapel & Tall Steeple Spire at (50, 122)
+    const chapelNave = CreateBox(
+      "skyline-chapel-nave",
+      { width: 16, height: 12, depth: 10 },
+      this.scene,
+    );
+    chapelNave.position.set(50, 8, 122);
+    skylineParts.push(chapelNave);
+
+    const chapelRoof = CreateCylinder(
+      "skyline-chapel-roof",
+      { height: 16.4, diameter: 11.4, tessellation: 3 },
+      this.scene,
+    );
+    chapelRoof.position.set(50, 16.5, 122);
+    chapelRoof.rotation.z = Math.PI * 0.5;
+    skylineParts.push(chapelRoof);
+
+    const steepleTower = CreateBox(
+      "skyline-chapel-tower",
+      { width: 5.4, height: 22, depth: 5.4 },
+      this.scene,
+    );
+    steepleTower.position.set(43, 13, 122);
+    skylineParts.push(steepleTower);
+
+    const steepleSpire = CreateCylinder(
+      "skyline-chapel-spire",
+      { height: 17, diameterTop: 0.2, diameterBottom: 5.8, tessellation: 4 },
+      this.scene,
+    );
+    steepleSpire.position.set(43, 32.5, 122);
+    steepleSpire.rotation.y = Math.PI * 0.25;
+    skylineParts.push(steepleSpire);
+
+    const mergedSkyline = this.mergeStaticGroup(
+      "toxic-skyline-landmarks",
+      skylineParts,
+      skylineMat,
+    );
+    if (mergedSkyline) {
+      this.excludeFromGlow(mergedSkyline);
     }
   }
 
@@ -2504,12 +3211,21 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     });
 
     const warmStripMat = this.makeEmissiveMat("hub-warm-amber-strip-mat", "#FFB64A");
-    const warmBounceMat = this.makeEmissiveMat("hub-warm-bounce-mat", "#6E3E14");
+    const warmWallWashTex = this.createWarmWallWashTexture();
+    const warmBounceMat = this.makeEmissiveMat("hub-warm-bounce-mat", "#FF9A3C", {
+      emissiveTexture: warmWallWashTex,
+      opacityTexture: warmWallWashTex,
+      alpha: 0.34,
+      alphaMode: Constants.ALPHA_ADD,
+      backFaceCulling: false,
+      disableDepthWrite: true,
+    });
     const warmFloorSpillTex = this.createWarmFloorSpillTexture();
     const warmFloorSpillMat = this.makeEmissiveMat("hub-warm-floor-spill-mat", "#FF9838", {
       emissiveTexture: warmFloorSpillTex,
       opacityTexture: warmFloorSpillTex,
-      alpha: 0.22,
+      alpha: 0.24,
+      alphaMode: Constants.ALPHA_ADD,
       disableDepthWrite: true,
     });
     const ammoLidMat = this.makeLitMat("hub-ammo-lid-mat", "#2A3426", {
@@ -2683,26 +3399,28 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       warmMeshes.push(lightBar);
     }
 
-    // Warm backlit interior bounce panels on East & North walls (excluded from harsh glow bloom)
-    const warmWallAccent = CreateBox(
+    // Soft feathered additive warm-tungsten wall-wash decals on East & North interior walls
+    // (corrugated steel siding shows cleanly through warm light — zero flat solid-orange boxes!)
+    const warmWallAccent = CreatePlane(
       "hub-barracks-wall-glow",
-      { width: 0.08, height: 2.75, depth: 7.4 },
+      { width: 7.8, height: 3.1 },
       this.scene,
     );
     warmWallAccent.parent = hubInteriorRoot;
-    warmWallAccent.position.set(bx + bW * 0.5 - wallT - 0.06, by + 1.85, bz);
+    warmWallAccent.position.set(bx + bW * 0.5 - wallT - 0.04, by + 1.95, bz);
+    warmWallAccent.rotation.y = Math.PI * 0.5;
     warmWallAccent.material = warmBounceMat;
     freezeMesh(warmWallAccent);
     this.excludeFromGlow(warmWallAccent);
     this.ownedMeshes.push(warmWallAccent);
 
-    const warmNorthAccent = CreateBox(
+    const warmNorthAccent = CreatePlane(
       "hub-barracks-wall-glow-n",
-      { width: 7.4, height: 2.55, depth: 0.08 },
+      { width: 7.8, height: 3.0 },
       this.scene,
     );
     warmNorthAccent.parent = hubInteriorRoot;
-    warmNorthAccent.position.set(bx + 0.15, by + 1.85, bz + bD * 0.5 - wallT - 0.06);
+    warmNorthAccent.position.set(bx + 0.15, by + 1.95, bz + bD * 0.5 - wallT - 0.04);
     warmNorthAccent.material = warmBounceMat;
     freezeMesh(warmNorthAccent);
     this.excludeFromGlow(warmNorthAccent);
@@ -3457,6 +4175,54 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       });
     }
 
+    // Subtle warm burning ember/firelight glow on 3 key wrecked convoy vehicles (+1 draw call, 0 lights!)
+    const wreckFireTex = this.createWreckFireTexture();
+    const wreckFireMat = this.makeEmissiveMat("toxic-wreck-fire-mat", "#FF6B12", {
+      emissiveTexture: wreckFireTex,
+      opacityTexture: wreckFireTex,
+      alpha: 0.68,
+      alphaMode: Constants.ALPHA_ADD,
+      backFaceCulling: false,
+      disableDepthWrite: true,
+    });
+    const wreckFireProto = CreatePlane(
+      "toxic-wreck-fire-proto",
+      { width: 1.75, height: 1.65 },
+      this.scene,
+    );
+    wreckFireProto.material = wreckFireMat;
+    wreckFireProto.isVisible = false;
+    wreckFireProto.isPickable = false;
+    this.includeInGlow(wreckFireProto);
+    this.ownedMeshes.push(wreckFireProto);
+
+    const burningWreckIndices = [0, 1, 4];
+    for (let b = 0; b < burningWreckIndices.length; b += 1) {
+      const idx = burningWreckIndices[b] ?? 0;
+      const wreck = this.layout.wreckedCars[idx];
+      if (!wreck) continue;
+      const wy = sampleTerrainHeight(wreck.x, wreck.z);
+      const hoodX = wreck.x + Math.sin(wreck.yaw) * 1.05;
+      const hoodZ = wreck.z + Math.cos(wreck.yaw) * 1.05;
+      for (let q = 0; q < 2; q += 1) {
+        const flame = wreckFireProto.createInstance(`toxic-wreck-fire-${wreck.id}-${String(q)}`);
+        flame.parent = this.worldRoot;
+        flame.position.set(hoodX, wy + 1.28, hoodZ);
+        flame.rotation.y = wreck.yaw + q * Math.PI * 0.5 + 0.3;
+        flame.isPickable = false;
+        const sx = 0.88 + (b % 2) * 0.22;
+        const sy = 0.92 + ((b + q) % 2) * 0.2;
+        flame.scaling.set(sx, sy, 1);
+        this.ownedMeshes.push(flame);
+        this.wreckFireSlots.push({
+          mesh: flame,
+          phase: b * 2.15 + q * 1.1,
+          baseScaleX: sx,
+          baseScaleY: sy,
+        });
+      }
+    }
+
     // 2. Curved Weathered Burlap Sandbag Bunkers (Firing Range backstops + Helipad cover)
     const sandbagMat = this.makeLitMat("fb-sandbag-burlap-mat", "#6B614C", {
       specular: 0.08,
@@ -3549,17 +4315,22 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       maxLights: 2,
       bucket: this.tendrilArchFallbackMaterials,
     });
-    const tendrilVeinMat = this.makeEmissiveMat("fb-arch-vein", "#3CE058", {
+    const tendrilVeinMat = this.makeEmissiveMat("fb-arch-vein", "#D91E24", {
       bucket: this.tendrilArchFallbackMaterials,
     });
     const floodLampMat = this.makeEmissiveMat("toxic-flood-lamp", "#E8F8FF");
-    const floodConeOuterMat = this.makeEmissiveMat("toxic-flood-cone-outer", "#9BD5F5", {
-      alpha: 0.042,
+    const floodBeamTex = this.createFloodlightBeamTexture();
+    const floodConeOuterMat = this.makeEmissiveMat("toxic-flood-cone-outer", "#8EC8E6", {
+      opacityTexture: floodBeamTex,
+      alpha: 0.14,
+      alphaMode: Constants.ALPHA_ADD,
       backFaceCulling: false,
       disableDepthWrite: true,
     });
-    const floodConeInnerMat = this.makeEmissiveMat("toxic-flood-cone-inner", "#C4E9FF", {
-      alpha: 0.068,
+    const floodConeInnerMat = this.makeEmissiveMat("toxic-flood-cone-inner", "#CBEAFF", {
+      opacityTexture: floodBeamTex,
+      alpha: 0.2,
+      alphaMode: Constants.ALPHA_ADD,
       backFaceCulling: false,
       disableDepthWrite: true,
     });
@@ -3869,7 +4640,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
     const coneOuter = CreateCylinder(
       "fl-cone-outer-proto",
-      { height: 9.6, diameterTop: 1.5, diameterBottom: 9.2, tessellation: 12, cap: Mesh.NO_CAP },
+      { height: 10.4, diameterTop: 1.45, diameterBottom: 9.8, tessellation: 16, cap: Mesh.NO_CAP },
       this.scene,
     );
     coneOuter.material = coneOuterMat;
@@ -3880,7 +4651,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
     const coneInner = CreateCylinder(
       "fl-cone-inner-proto",
-      { height: 9.2, diameterTop: 0.9, diameterBottom: 5.4, tessellation: 10, cap: Mesh.NO_CAP },
+      { height: 9.8, diameterTop: 0.85, diameterBottom: 5.8, tessellation: 14, cap: Mesh.NO_CAP },
       this.scene,
     );
     coneInner.material = coneInnerMat;
@@ -4460,6 +5231,25 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       instance: null,
       usingModel: false,
     });
+
+    // Instanced obsidian-crimson ground corruption apron anchoring both Tendril Arch footings
+    if (this.corruptionApronProto) {
+      for (const [foot, tag] of [
+        [footL, "l"],
+        [footR, "r"],
+      ] as const) {
+        const fy = sampleTerrainHeight(foot.x, foot.z);
+        const apron = this.corruptionApronProto.createInstance(
+          `corruption-apron-arch-${prop.id}-${tag}`,
+        );
+        apron.parent = this.worldRoot;
+        apron.position.set(foot.x, fy + 0.055, foot.z);
+        apron.rotation.y = prop.yaw + (tag === "l" ? 0.6 : -0.8);
+        apron.scaling.set(3.6 * prop.scale, 1, 3.6 * prop.scale);
+        freezeMesh(apron);
+        this.ownedMeshes.push(apron);
+      }
+    }
   }
 
   /**
@@ -5076,14 +5866,25 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       maxLights: 3,
       bucket: this.nestFallbackMaterials,
     });
-    const craterMat = this.makeLitMat("nest-crater-mat", "#181B1F", {
+    const craterMat = this.makeLitMat("nest-crater-mat", "#161418", {
       diffuseTexture: this.textures?.mudSludgeDiffuse ?? null,
-      specular: 0.18,
+      specularHex: "#82A8BE",
+      specularPower: 52,
+      emissiveHex: "#1E0406",
       maxLights: 2,
     });
-    const coreMat = this.makeEmissiveMat("nest-core-glow-mat", "#5CFF3B", {
-      alpha: 0.85,
+    const craterCoreMat = this.makeEmissiveMat("nest-crater-core-mat", "#CC2414", {
+      alpha: 0.72,
+      disableDepthWrite: true,
     });
+    // Translucent additive magma-crimson core glow (replaces opaque lime-green sphere!)
+    const coreMat = this.makeEmissiveMat("nest-core-glow-mat", "#FF3A18", {
+      alpha: 0.3,
+      alphaMode: Constants.ALPHA_ADD,
+      disableDepthWrite: true,
+      freeze: false,
+    });
+    this.nestCoreMat = coreMat;
 
     for (const spawn of this.layout.nestSpawns) {
       const ny = sampleTerrainHeight(spawn.x, spawn.z);
@@ -5127,10 +5928,10 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         fallbacks.push(tendril);
       }
 
-      // Bioluminescent pulsing core halo visible through fog
+      // Soft additive magma-crimson bio-core halo visible through fog
       const coreGlow = CreateSphere(
         `nest-core-halo-${spawn.id}`,
-        { diameter: 1.45, segments: 10 },
+        { diameter: 1.55, segments: 10 },
         this.scene,
       );
       coreGlow.parent = aliveGroup;
@@ -5140,18 +5941,46 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       this.includeInGlow(coreGlow);
       this.ownedMeshes.push(coreGlow);
 
-      // Destroyed crater remnant
+      // Instanced obsidian-crimson ground corruption apron radiating around the nest
+      const apronBaseScale = 5.4;
+      let corruptionApron: InstancedMesh | null = null;
+      if (this.corruptionApronProto) {
+        corruptionApron = this.corruptionApronProto.createInstance(
+          `corruption-apron-nest-${spawn.id}`,
+        );
+        corruptionApron.parent = root;
+        corruptionApron.position.set(0, 0.135, 0);
+        corruptionApron.rotation.y = (spawn.x * 0.37 + spawn.z * 0.23) % (Math.PI * 2);
+        corruptionApron.scaling.set(apronBaseScale, 1, apronBaseScale);
+        corruptionApron.isPickable = false;
+        this.ownedMeshes.push(corruptionApron);
+      }
+
+      // Destroyed smoking crimson-cracked obsidian crater remnant
       const craterMesh = CreateTorus(
         `nest-crater-${spawn.id}`,
-        { diameter: 4.2, thickness: 0.75, tessellation: 14 },
+        { diameter: 4.4, thickness: 0.82, tessellation: 14 },
         this.scene,
       );
       craterMesh.parent = root;
-      craterMesh.position.y = 0.2;
+      craterMesh.position.y = 0.22;
       craterMesh.material = craterMat;
       freezeMesh(craterMesh);
       craterMesh.setEnabled(false);
       this.ownedMeshes.push(craterMesh);
+
+      const craterCore = CreateDisc(
+        `nest-crater-core-${spawn.id}`,
+        { radius: 1.75, tessellation: 12 },
+        this.scene,
+      );
+      craterCore.parent = craterMesh;
+      craterCore.rotation.x = Math.PI * 0.5;
+      craterCore.position.y = 0.02;
+      craterCore.material = craterCoreMat;
+      freezeMesh(craterCore);
+      this.includeInGlow(craterCore);
+      this.ownedMeshes.push(craterCore);
 
       this.nestRigs.push({
         id: spawn.id,
@@ -5161,10 +5990,13 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         aliveGroup,
         craterMesh,
         coreGlow,
+        corruptionApron,
+        apronBaseScale,
         fallbacks,
         instance: null,
         usingModel: false,
         lastDestroyed: null,
+        collapseUnfrozen: false,
       });
     }
   }
@@ -5400,13 +6232,17 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
    * Zero Math.random(), zero per-frame allocations — stepped purely from sim.visualTimeSec!
    */
   private buildWeatherEffects(): void {
-    // 1. Storm Rain Curtain
-    const rainMat = this.makeEmissiveMat("toxic-rain-streak-mat", "#9BC6E2", {
-      alpha: 0.23,
+    // 1. Angled Pacific Northwest Storm Rain Curtain (90 streaks = 1 draw call)
+    const rainTex = this.createRainStreakTexture();
+    const rainMat = this.makeEmissiveMat("toxic-rain-streak-mat", "#B2DEF0", {
+      emissiveTexture: rainTex,
+      opacityTexture: rainTex,
+      alpha: 0.34,
+      alphaMode: Constants.ALPHA_ADD,
       backFaceCulling: false,
       disableDepthWrite: true,
     });
-    const rainProto = CreatePlane("toxic-rain-proto", { width: 0.032, height: 1.55 }, this.scene);
+    const rainProto = CreatePlane("toxic-rain-proto", { width: 0.046, height: 1.72 }, this.scene);
     rainProto.material = rainMat;
     rainProto.isVisible = false;
     rainProto.isPickable = false;
@@ -5423,14 +6259,14 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       const streak = rainProto.createInstance(`toxic-rain-${String(i)}`);
       streak.parent = this.worldRoot;
       streak.isPickable = false;
-      streak.rotation.set(0.14, angle, -0.09);
+      streak.rotation.set(0.16, angle, -0.11);
       const scaleH = 0.78 + rainRng() * 0.52;
       streak.scaling.set(1, scaleH, 1);
       this.ownedMeshes.push(streak);
       this.rainStreaks.push({ mesh: streak, angle, radius, phaseY, speed });
     }
 
-    // 2. Delicate Floating Ash / Ember Sparks around Sludge Nests, Crater & Outpost Barracks
+    // 2. Delicate Floating Ash / Ember Sparks around Sludge Nests, Crater, Wrecks & Outpost Barracks
     const emberTex = this.createSoftEmberTexture();
     const emberMat = this.makeEmissiveMat("toxic-ember-mote-mat", "#FF8C2A", {
       emissiveTexture: emberTex,
@@ -5457,6 +6293,9 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       ...this.layout.nestSpawns.map((n) => ({ x: n.x, z: n.z, spread: 8.5 })),
       { x: 0, z: 56, spread: 14 },
       { x: 14.5, z: -71.5, spread: 6.5 },
+      ...this.layout.wreckedCars
+        .filter((_, idx) => idx === 0 || idx === 1 || idx === 4)
+        .map((w) => ({ x: w.x, z: w.z, spread: 3.2 })),
     ];
     const emberRng = createRng(88411);
     for (let i = 0; i < EMBER_MOTE_COUNT; i += 1) {
@@ -5481,6 +6320,55 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         speed: 0.45 + emberRng() * 0.5,
         driftFreq: 0.6 + emberRng() * 0.9,
         heightSpan: 2.6 + emberRng() * 2.2,
+      });
+    }
+
+    // 3. Low-Lying Drifting Ground Mist over Marsh Bogs & Zone 4 Sludge Crater (12 billboards = 1 draw call)
+    const mistTex = this.createGroundMistTexture();
+    const mistMat = this.makeEmissiveMat("toxic-ground-mist-mat", "#6A9EA6", {
+      emissiveTexture: mistTex,
+      opacityTexture: mistTex,
+      alpha: 0.16,
+      backFaceCulling: false,
+      disableDepthWrite: true,
+    });
+    const mistProto = CreatePlane("toxic-ground-mist-proto", { width: 1, height: 1 }, this.scene);
+    mistProto.material = mistMat;
+    mistProto.isVisible = false;
+    mistProto.isPickable = false;
+    this.excludeFromGlow(mistProto);
+    this.ownedMeshes.push(mistProto);
+
+    const mistRng = createRng(91237);
+    const mudZones = this.layout.mudZones;
+    for (let i = 0; i < GROUND_MIST_COUNT; i += 1) {
+      const zone = mudZones[i % Math.max(1, mudZones.length)];
+      if (!zone) continue;
+      const ang = mistRng() * Math.PI * 2;
+      const rad = 0.25 + mistRng() * 0.55;
+      const mx = zone.x + Math.cos(ang) * zone.radiusX * rad;
+      const mz = zone.z + Math.sin(ang) * zone.radiusZ * rad;
+      const my = sampleTerrainHeight(mx, mz) + 0.95 + mistRng() * 0.85;
+      const mist = mistProto.createInstance(`toxic-ground-mist-${String(i)}`);
+      mist.parent = this.worldRoot;
+      mist.position.set(mx, my, mz);
+      mist.rotation.set(0, mistRng() * Math.PI, 0);
+      mist.isPickable = false;
+      const sx = 9.5 + mistRng() * 6.5;
+      const sy = 2.6 + mistRng() * 1.4;
+      mist.scaling.set(sx, sy, 1);
+      this.ownedMeshes.push(mist);
+      this.groundMistSlots.push({
+        mesh: mist,
+        baseX: mx,
+        baseY: my,
+        baseZ: mz,
+        phase: mistRng() * Math.PI * 2,
+        driftX: 2.2 + mistRng() * 2.4,
+        driftZ: 1.4 + mistRng() * 1.8,
+        speed: 0.16 + mistRng() * 0.14,
+        baseScaleX: sx,
+        baseScaleY: sy,
       });
     }
   }
@@ -5562,7 +6450,9 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         if (!inst) continue;
         inst.root.parent = rig.aliveGroup;
         inst.root.position.set(0, 0, 0);
-        inst.freeze();
+        if (!rig.collapseUnfrozen) {
+          inst.freeze();
+        }
         this.registerModelInstanceShadows(inst, rig.x, rig.z);
         rig.instance = inst;
         rig.usingModel = true;
@@ -5753,6 +6643,44 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     const t = sim.visualTimeSec;
     const veh = sim.vehicle;
 
+    // 0a. Deterministic Pacific Northwest storm lightning flashes (modulates moonLight + fogColor; 0 extra lights!)
+    const preset = ATMOSPHERE_PRESETS[this.currentAtmosphere ?? "sludge-valley"];
+    const lightningFlash = computeStormLightningFlash(t);
+    if (lightningFlash > 0.001) {
+      this.lightningActive = true;
+      this.moonLight.intensity = preset.moonIntensity + lightningFlash * 1.29;
+      this.ambientLight.intensity = preset.ambientIntensity + lightningFlash * 0.28;
+      const fogBlend = lightningFlash * 0.42;
+      this.scene.fogColor.set(
+        preset.fogR + (0.498 - preset.fogR) * fogBlend,
+        preset.fogG + (0.706 - preset.fogG) * fogBlend,
+        preset.fogB + (0.784 - preset.fogB) * fogBlend,
+      );
+    } else if (this.lightningActive) {
+      this.lightningActive = false;
+      this.moonLight.intensity = preset.moonIntensity;
+      this.ambientLight.intensity = preset.ambientIntensity;
+      this.scene.fogColor.set(preset.fogR, preset.fogG, preset.fogB);
+    }
+
+    // 0b. Living obsidian-crimson sludge UV counter-scroll & arterial ember pulse (puddleMat stays frozen!)
+    if (this.textures?.mudSludgeDiffuse) {
+      this.textures.mudSludgeDiffuse.uOffset = (t * 0.018) % 1;
+      this.textures.mudSludgeDiffuse.vOffset = (t * 0.011) % 1;
+    }
+    if (this.textures?.mudSludgeBump) {
+      this.textures.mudSludgeBump.uOffset = (-t * 0.014) % 1;
+      this.textures.mudSludgeBump.vOffset = (t * 0.016) % 1;
+    }
+    if (this.mudSludgeMat) {
+      const emberPulse = 0.5 + 0.5 * Math.sin(t * 1.9);
+      this.mudSludgeMat.emissiveColor.set(
+        0.08 + emberPulse * 0.09,
+        0.01 + emberPulse * 0.015,
+        0.014 + emberPulse * 0.012,
+      );
+    }
+
     // 0. Texel-snapped PCF shadow frustum centering & distance-culled static shadow casters
     const focusX = sim.player.inVehicle ? veh.x : sim.player.x;
     const focusY = sim.player.inVehicle ? veh.y : sim.player.y;
@@ -5867,22 +6795,98 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       pylon.beaconRing.rotation.y = t * (locked ? 5.2 : 1.1) + i;
     }
 
-    // 5. Sludge Tendril Nests
+    // 5. Sludge Tendril Nests (pre-spawn surge pulse + smooth 1s collapse animation into crimson-cracked crater)
+    let maxNestSurge = 0;
     for (let i = 0; i < this.nestRigs.length; i += 1) {
       const rig = this.nestRigs[i];
       const state = sim.nests[i];
       if (!rig || !state) continue;
 
-      if (rig.lastDestroyed !== state.destroyed) {
-        rig.lastDestroyed = state.destroyed;
-        rig.aliveGroup.setEnabled(!state.destroyed);
-        rig.craterMesh.setEnabled(state.destroyed);
-      }
       if (!state.destroyed) {
+        if (rig.lastDestroyed !== false || rig.collapseUnfrozen) {
+          rig.lastDestroyed = false;
+          rig.aliveGroup.setEnabled(true);
+          rig.craterMesh.setEnabled(false);
+          if (rig.collapseUnfrozen) {
+            rig.collapseUnfrozen = false;
+            rig.aliveGroup.position.set(0, 0, 0);
+            rig.aliveGroup.scaling.set(1, 1, 1);
+            rig.aliveGroup.rotation.set(0, 0, 0);
+            freezeNode(rig.aliveGroup);
+            rig.instance?.freeze();
+            for (const fb of rig.fallbacks) {
+              freezeMesh(fb);
+            }
+          }
+        }
+        const surgeRatio = Math.max(0, Math.min(1, state.surgeSec / 1.2));
+        if (surgeRatio > maxNestSurge) {
+          maxNestSurge = surgeRatio;
+        }
         const hitBoost = state.hitFlashSec > 0 ? 1.35 : 1.0;
-        const pulse = (0.92 + Math.sin(t * 4.5 + i * 1.4) * 0.12) * hitBoost;
+        const pulseFreq = 4.5 + surgeRatio * 12;
+        const baseScale = 0.92 + surgeRatio * 0.62;
+        const pulse =
+          (baseScale + Math.sin(t * pulseFreq + i * 1.4) * (0.12 + surgeRatio * 0.1)) * hitBoost;
         rig.coreGlow.scaling.set(pulse, pulse, pulse);
+        if (rig.corruptionApron) {
+          const apScale =
+            rig.apronBaseScale * (1 + Math.sin(t * 2.2 + i) * 0.04 + surgeRatio * 0.14);
+          rig.corruptionApron.scaling.set(apScale, 1, apScale);
+        }
+      } else if (state.collapseSec > 0) {
+        // Active 1.0s collapse & sink animation before hiding aliveGroup
+        rig.lastDestroyed = true;
+        if (!rig.craterMesh.isEnabled()) {
+          rig.craterMesh.setEnabled(true);
+        }
+        if (!rig.aliveGroup.isEnabled()) {
+          rig.aliveGroup.setEnabled(true);
+        }
+        if (!rig.collapseUnfrozen) {
+          rig.collapseUnfrozen = true;
+          rig.aliveGroup.unfreezeWorldMatrix();
+          if (rig.instance) {
+            rig.instance.root.unfreezeWorldMatrix();
+            for (const child of rig.instance.root.getChildMeshes(false)) {
+              child.unfreezeWorldMatrix();
+            }
+          }
+          for (const fb of rig.fallbacks) {
+            fb.unfreezeWorldMatrix();
+            fb.doNotSyncBoundingInfo = false;
+          }
+        }
+        const c = Math.max(0, Math.min(1, state.collapseSec));
+        rig.aliveGroup.position.set(0, -(1 - c) * 2.6, 0);
+        const sx = 0.25 + c * 0.75 + Math.sin((1 - c) * 28) * 0.06 * c;
+        const sy = Math.max(0.08, c * c);
+        rig.aliveGroup.scaling.set(sx, sy, sx);
+        rig.aliveGroup.rotation.set(0, 0, (1 - c) * 0.28);
+        const glowSc = Math.max(0.05, c * 1.35);
+        rig.coreGlow.scaling.set(glowSc, glowSc, glowSc);
+        if (rig.corruptionApron) {
+          const apScale = rig.apronBaseScale * (0.48 + 0.52 * c);
+          rig.corruptionApron.scaling.set(apScale, 1, apScale);
+        }
+      } else {
+        if (rig.lastDestroyed !== true || rig.aliveGroup.isEnabled()) {
+          rig.lastDestroyed = true;
+          rig.aliveGroup.setEnabled(false);
+          rig.craterMesh.setEnabled(true);
+        }
+        if (rig.corruptionApron) {
+          const settled = rig.apronBaseScale * 0.48;
+          rig.corruptionApron.scaling.set(settled, 1, settled);
+        }
       }
+    }
+    if (this.nestCoreMat) {
+      this.nestCoreMat.emissiveColor.set(
+        1.0,
+        0.22 + maxNestSurge * 0.26,
+        0.09 + maxNestSurge * 0.08,
+      );
     }
 
     // 6. Explosive Red Barrels
@@ -5978,7 +6982,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       );
     }
 
-    // 11. Deterministic Floating Ash / Ember Motes around Nests, Crater & Barracks
+    // 11. Deterministic Floating Ash / Ember Motes around Nests, Crater, Wrecks & Barracks
     for (let i = 0; i < this.emberMotes.length; i += 1) {
       const ember = this.emberMotes[i];
       if (!ember) continue;
@@ -5991,6 +6995,62 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         ember.baseZ + Math.cos(t * ember.driftFreq * 0.82 + ember.phase) * 1.55,
       );
       ember.mesh.rotation.y = t * 1.4 + ember.phase;
+    }
+
+    // 12. Deterministic Bubbling Obsidian-Crimson Sludge Blisters (inflate -> shudder -> pop)
+    for (let i = 0; i < this.sludgeBlisters.length; i += 1) {
+      const b = this.sludgeBlisters[i];
+      if (!b) continue;
+      const u = (((t / b.period + b.phase) % 1) + 1) % 1;
+      let scaleXZ: number;
+      let scaleY: number;
+      if (u < 0.72) {
+        const grow = u / 0.72;
+        const eased = 1 - (1 - grow) * (1 - grow);
+        scaleXZ = b.baseRadius * (0.24 + eased * 0.88);
+        scaleY = b.baseRadius * (0.09 + eased * 0.44);
+      } else if (u < 0.84) {
+        const shudder = Math.sin(t * 46 + i * 2.3) * 0.08;
+        scaleXZ = b.baseRadius * (1.12 + shudder);
+        scaleY = b.baseRadius * (0.53 - shudder * 0.45);
+      } else if (u < 0.91) {
+        const popT = (u - 0.84) / 0.07;
+        scaleXZ = b.baseRadius * (1.18 + popT * 0.25) * (1 - popT);
+        scaleY = b.baseRadius * 0.52 * Math.max(0.02, 1 - popT * 1.25);
+      } else {
+        scaleXZ = 0.02;
+        scaleY = 0.02;
+      }
+      b.mesh.scaling.set(scaleXZ, scaleY, scaleXZ);
+    }
+
+    // 13. Low-Lying Drifting Ground Mist across Marsh Bogs & Sludge Crater
+    for (let i = 0; i < this.groundMistSlots.length; i += 1) {
+      const mist = this.groundMistSlots[i];
+      if (!mist) continue;
+      const wave = t * mist.speed + mist.phase;
+      mist.mesh.position.set(
+        mist.baseX + Math.sin(wave) * mist.driftX,
+        mist.baseY + Math.sin(wave * 1.4) * 0.16,
+        mist.baseZ + Math.cos(wave * 0.85) * mist.driftZ,
+      );
+      const breathe = 0.94 + Math.sin(wave * 0.7) * 0.08;
+      mist.mesh.scaling.set(mist.baseScaleX * breathe, mist.baseScaleY, 1);
+    }
+
+    // 14. Flickering Warm Firelight Glow on Key Wrecked Convoy Vehicles
+    for (let i = 0; i < this.wreckFireSlots.length; i += 1) {
+      const fire = this.wreckFireSlots[i];
+      if (!fire) continue;
+      const flick =
+        0.86 +
+        Math.sin(t * 15.5 + fire.phase) * 0.14 +
+        Math.cos(t * 27.2 + fire.phase * 1.7) * 0.08;
+      fire.mesh.scaling.set(
+        fire.baseScaleX * (0.94 + Math.sin(t * 11 + fire.phase) * 0.08),
+        fire.baseScaleY * flick,
+        1,
+      );
     }
   }
 
@@ -6065,6 +7125,14 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
     this.rainStreaks.length = 0;
     this.emberMotes.length = 0;
+    this.sludgeBlisters.length = 0;
+    this.groundMistSlots.length = 0;
+    this.wreckFireSlots.length = 0;
+    this.mudSludgeMat = null;
+    this.nestCoreMat = null;
+    this.corruptionApronProto = null;
+    this.horizonMistBandTex = null;
+    this.lightningActive = false;
     this.hubGate = null;
 
     this.disposeFallbackResources(this.pineFallbackProtos, this.pineFallbackMaterials);

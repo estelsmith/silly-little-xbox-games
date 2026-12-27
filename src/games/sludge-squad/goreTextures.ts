@@ -79,12 +79,12 @@ interface AcidBubble {
 const GORE_PALETTES: Readonly<Record<BloodKind, GorePalette>> = {
   crimson: {
     seed: 9101,
-    coreRgba: "rgba(74, 4, 8, 0.96)",
-    midRgba: "rgba(142, 11, 18, 0.90)",
-    edgeRgba: "rgba(104, 6, 12, 0)",
-    streakColor: "rgba(128, 9, 16, 0.88)",
-    dropColor: "rgba(154, 12, 20, 0.92)",
-    highlightRgba: "rgba(255, 198, 202, 0.24)",
+    coreRgba: "rgba(142, 10, 14, 0.97)",
+    midRgba: "rgba(196, 20, 24, 0.94)",
+    edgeRgba: "rgba(142, 10, 14, 0)",
+    streakColor: "rgba(182, 16, 22, 0.92)",
+    dropColor: "rgba(224, 24, 34, 0.96)",
+    highlightRgba: "rgba(255, 208, 212, 0.32)",
   },
   toxic: {
     seed: 9203,
@@ -398,12 +398,12 @@ function generateBloodMistTexture(scene: Scene): DynamicTexture {
       const edgeMask = smoothstep01((0.96 - r) / 0.22);
 
       let density =
-        coreFade * (0.42 + 0.88 * cloud) + coreFade * radial * 0.22 - (1 - radial) * 0.18;
-      if (r > 0.28 && speckle > 0.72) {
-        density += (speckle - 0.72) * 1.45 * radial;
+        coreFade * (0.44 + 0.9 * cloud) + coreFade * radial * 0.24 - (1 - radial) * 0.16;
+      if (r > 0.24 && speckle > 0.68) {
+        density += (speckle - 0.68) * 1.75 * radial;
       }
 
-      const alphaF = clamp01(density * edgeMask * 0.88);
+      const alphaF = clamp01(density * edgeMask * 0.9);
       if (alphaF <= 0.004) {
         data[offset] = 0;
         data[offset + 1] = 0;
@@ -413,10 +413,10 @@ function generateBloodMistTexture(scene: Scene): DynamicTexture {
         continue;
       }
 
-      const coreMix = clamp01(coreFade * 0.8 + cloud * 0.25);
-      const red = lerp(146, 86, coreMix) + (speckle - 0.5) * 16;
-      const green = lerp(14, 4, coreMix);
-      const blue = lerp(22, 9, coreMix);
+      const coreMix = clamp01(coreFade * 0.78 + cloud * 0.24);
+      const red = lerp(228, 142, coreMix) + (speckle - 0.5) * 26;
+      const green = lerp(22, 8, coreMix);
+      const blue = lerp(28, 12, coreMix);
 
       data[offset] = clampByte(red);
       data[offset + 1] = clampByte(green);
@@ -606,11 +606,11 @@ function generateBloodPoolAtlasTexture(scene: Scene): DynamicTexture {
           continue;
         }
 
-        // Deep coagulated arterial core -> dark wet crimson rim
+        // Saturated arterial crimson core -> deep wet crimson rim
         const coreWeight = smoothstep01((0.52 - r + edgeNoise * 0.5) / 0.44) * poolStrength;
-        let red = lerp(112, 44, coreWeight) + edgeNoise * 24;
-        let green = lerp(8, 2, coreWeight);
-        let blue = lerp(14, 5, coreWeight);
+        let red = lerp(196, 94, coreWeight) + edgeNoise * 30;
+        let green = lerp(18, 6, coreWeight);
+        let blue = lerp(22, 10, coreWeight);
 
         // Subtle wet glossy moonlight sheen inside the coagulated pool center
         let sheenFactor = 0;
@@ -626,7 +626,7 @@ function generateBloodPoolAtlasTexture(scene: Scene): DynamicTexture {
             const ry = (-dx * sh.sin + dy * sh.cos) * sh.invRy;
             const d = Math.hypot(rx, ry);
             if (d < 1) {
-              const sf = (1 - d * d) * 0.34;
+              const sf = (1 - d * d) * 0.4;
               if (sf > sheenFactor) {
                 sheenFactor = sf;
               }
@@ -634,9 +634,9 @@ function generateBloodPoolAtlasTexture(scene: Scene): DynamicTexture {
           }
         }
 
-        red = lerp(red, 198, sheenFactor);
-        green = lerp(green, 162, sheenFactor);
-        blue = lerp(blue, 174, sheenFactor);
+        red = lerp(red, 232, sheenFactor);
+        green = lerp(green, 178, sheenFactor);
+        blue = lerp(blue, 186, sheenFactor);
 
         const alphaF = clamp01(combined * lerp(0.88, 0.97, coreWeight));
         data[idx] = clampByte(red);

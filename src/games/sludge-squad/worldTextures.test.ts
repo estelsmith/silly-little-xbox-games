@@ -1,5 +1,6 @@
 import type { AssetContainer } from "@babylonjs/core/assetContainer";
 import { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
+import { Constants } from "@babylonjs/core/Engines/constants";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
@@ -14,7 +15,7 @@ import { createGoreTexturePack } from "./goreTextures.ts";
 import { ToxicModelCatalog } from "./modelCatalog.ts";
 import { SludgeSquadSimulation } from "./simulation.ts";
 import { ToxicWorldRenderer } from "./worldBuilder.ts";
-import { sampleTerrainHeight } from "./worldData.ts";
+import { sampleMudFactor, sampleTerrainHeight } from "./worldData.ts";
 import {
   canCreateProceduralTexture,
   createToxicWorldTextures,
@@ -1030,6 +1031,221 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
       renderer.setStaticPaused(false);
     }).not.toThrow();
     dummyNode.dispose();
+
+    renderer.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.textures).toHaveLength(0);
+    expect(scene.lights).toHaveLength(0);
+  });
+
+  it("delivers luminous PNW teal-slate atmosphere, storm lightning, glossy obsidian-crimson sludge, nest surge/collapse, soft floodlights/wall-wash, and landmarks", () => {
+    const { scene } = createBrowserLikeScene();
+    const sim = new SludgeSquadSimulation("strike");
+    const catalog = new ToxicModelCatalog(scene);
+    const renderer = new ToxicWorldRenderer(scene, sim.world, catalog);
+
+    // 1. Glossy obsidian-crimson sludge texture contains arterial crimson veins and zero neon-lime pixels
+    const sludgeMat = scene.getMaterialByName("toxic-mud-sludge-mat") as StandardMaterial | null;
+    expect(sludgeMat).not.toBeNull();
+    expect(sludgeMat?.isFrozen).toBe(false);
+    const sludgeTex = sludgeMat?.diffuseTexture as DynamicTexture | null;
+    const sludgeCtx = sludgeTex?.getContext() as unknown as MockCanvas2DContext;
+    const sludgePixels = sludgeCtx.lastPutImageData?.data ?? new Uint8ClampedArray(0);
+    let crimsonVeinPixels = 0;
+    let neonLimePixels = 0;
+    for (let i = 0; i < sludgePixels.length; i += 4) {
+      const r = sludgePixels[i] ?? 0;
+      const g = sludgePixels[i + 1] ?? 0;
+      if (r > 110 && r > g * 2.2) {
+        crimsonVeinPixels += 1;
+      }
+      if (g > 120 && g > r + 40) {
+        neonLimePixels += 1;
+      }
+    }
+    expect(crimsonVeinPixels).toBeGreaterThan(20);
+    expect(neonLimePixels).toBe(0);
+
+    // 2. Luminous PNW teal-slate fog & deterministic storm lightning flashes (0 extra lights!)
+    expect(scene.fogDensity).toBeCloseTo(0.0082, 4);
+    expect(scene.fogColor.g).toBeGreaterThan(0.3);
+    expect(scene.fogColor.b).toBeGreaterThan(scene.fogColor.r);
+    const moonLight = scene.getLightByName("toxic-moon");
+    const baseMoonIntensity = moonLight?.intensity ?? 0;
+    const baseFogB = scene.fogColor.b;
+
+    sim.visualTimeSec = 0;
+    renderer.sync(sim);
+    expect(moonLight?.intensity).toBeCloseTo(baseMoonIntensity, 3);
+    expect(renderer.getActiveLightCount()).toBeLessThanOrEqual(4);
+
+    // Peak lightning bolt at phase = 11.25s spikes moonLight & lifts fog toward icy cyan-white
+    sim.visualTimeSec = 11.25;
+    renderer.sync(sim);
+    expect(moonLight?.intensity ?? 0).toBeGreaterThan(baseMoonIntensity + 1.0);
+    expect(scene.fogColor.b).toBeGreaterThan(baseFogB + 0.1);
+    expect(renderer.getActiveLightCount()).toBeLessThanOrEqual(4);
+
+    // After bolt ends, exact preset intensity & fogColor restore cleanly
+    sim.visualTimeSec = 12.0;
+    renderer.sync(sim);
+    expect(moonLight?.intensity).toBeCloseTo(baseMoonIntensity, 3);
+    expect(scene.fogColor.b).toBeCloseTo(baseFogB, 3);
+
+    // 3. Living sludge UV counter-scroll, 18 bubbling blisters, corruption aprons, mist, fire & skyline landmarks
+    const u0 = sludgeTex?.uOffset ?? 0;
+    sim.visualTimeSec = 14.5;
+    renderer.sync(sim);
+    expect(sludgeTex?.uOffset).not.toBeCloseTo(u0, 4);
+
+    const blister0 = scene.getMeshByName("toxic-sludge-blister-0");
+    const blister17 = scene.getMeshByName("toxic-sludge-blister-17");
+    expect(blister0?.getClassName()).toBe("InstancedMesh");
+    expect(blister17?.getClassName()).toBe("InstancedMesh");
+
+    // All 18 sludge blisters spawn strictly outside the dry central dirt road (|x| >= 7.0) inside wet mud zones
+    for (let i = 0; i < 18; i += 1) {
+      const blister = scene.getMeshByName(`toxic-sludge-blister-${String(i)}`);
+      expect(blister, `missing sludge blister ${String(i)}`).not.toBeNull();
+      const bx = blister?.position.x ?? 0;
+      const bz = blister?.position.z ?? 0;
+      expect(
+        Math.abs(bx),
+        `blister ${String(i)} spawned on central dirt road`,
+      ).toBeGreaterThanOrEqual(7.0);
+      expect(
+        sampleMudFactor(sim.world, bx, bz),
+        `blister ${String(i)} spawned outside wet mud zone`,
+      ).toBeGreaterThanOrEqual(0.4);
+    }
+    const blisterMat = scene.getMaterialByName(
+      "toxic-sludge-blister-mat",
+    ) as StandardMaterial | null;
+    expect(blisterMat).not.toBeNull();
+    expect(blisterMat?.specularPower).toBe(72);
+    expect(blisterMat?.emissiveColor.r ?? 1).toBeLessThan(0.2);
+
+    // Horizon & distant ridge mist cylinders attach a vertically-feathered opacityTexture (0 at top & bottom rims)
+    const horizonMat = scene.getMaterialByName("toxic-horizon-band-mat") as StandardMaterial | null;
+    const distantRidgeMat = scene.getMaterialByName(
+      "toxic-distant-ridge-band-mat",
+    ) as StandardMaterial | null;
+    expect(horizonMat?.opacityTexture).toBeInstanceOf(DynamicTexture);
+    expect(distantRidgeMat?.opacityTexture).toBe(horizonMat?.opacityTexture);
+    const horizonTex = horizonMat?.opacityTexture as DynamicTexture | null;
+    const horizonCtx = horizonTex?.getContext() as unknown as MockCanvas2DContext;
+    const horizonImg = horizonCtx.lastPutImageData;
+    expect(horizonImg).not.toBeNull();
+    if (horizonImg) {
+      const w = horizonImg.width;
+      const h = horizonImg.height;
+      // Top rim & bottom rim alpha are strictly 0 (no harsh sky ceiling cutoff seam)
+      expect(horizonImg.data[3]).toBe(0);
+      expect(horizonImg.data[(h - 1) * w * 4 + 3]).toBe(0);
+      // Horizon peak row (~72% down) reaches full feather opacity
+      const peakRow = Math.round((h - 1) * 0.72);
+      expect(horizonImg.data[peakRow * w * 4 + 3]).toBeGreaterThan(220);
+    }
+
+    const mist0 = scene.getMeshByName("toxic-ground-mist-0");
+    const mist11 = scene.getMeshByName("toxic-ground-mist-11");
+    expect(mist0?.getClassName()).toBe("InstancedMesh");
+    expect(mist11?.getClassName()).toBe("InstancedMesh");
+
+    expect(scene.getMeshByName("toxic-skyline-landmarks")).not.toBeNull();
+    expect(
+      scene.meshes.filter(
+        (m) => m.name.startsWith("toxic-wreck-fire-") && m.getClassName() === "InstancedMesh",
+      ).length,
+    ).toBe(6);
+    expect(scene.meshes.filter((m) => m.name.startsWith("corruption-apron-nest-")).length).toBe(
+      sim.world.nestSpawns.length,
+    );
+    expect(scene.meshes.filter((m) => m.name.startsWith("corruption-apron-arch-")).length).toBe(
+      sim.world.props.filter((p) => p.kind === "tendril-arch").length * 2,
+    );
+
+    // 4. Soft feathered additive floodlight cones, warm Barracks wall-wash, smooth crags & additive crimson nest halo
+    const floodOuterMat = scene.getMaterialByName(
+      "toxic-flood-cone-outer",
+    ) as StandardMaterial | null;
+    const floodInnerMat = scene.getMaterialByName(
+      "toxic-flood-cone-inner",
+    ) as StandardMaterial | null;
+    expect(floodOuterMat?.opacityTexture).not.toBeNull();
+    expect(floodOuterMat?.alphaMode).toBe(Constants.ALPHA_ADD);
+    expect(floodOuterMat?.disableDepthWrite).toBe(true);
+    expect(floodInnerMat?.opacityTexture).not.toBeNull();
+    expect(floodInnerMat?.alphaMode).toBe(Constants.ALPHA_ADD);
+
+    const wallBounceMat = scene.getMaterialByName("hub-warm-bounce-mat") as StandardMaterial | null;
+    expect(wallBounceMat?.opacityTexture).not.toBeNull();
+    expect(wallBounceMat?.alphaMode).toBe(Constants.ALPHA_ADD);
+    expect(wallBounceMat?.disableDepthWrite).toBe(true);
+
+    const cragProto = scene.getMeshByName("toxic-crag-tall-proto") as Mesh | null;
+    expect(cragProto).not.toBeNull();
+    expect(cragProto?.isUnIndexed).toBe(false);
+
+    const nestCoreMat = scene.getMaterialByName("nest-core-glow-mat") as StandardMaterial | null;
+    expect(nestCoreMat?.alphaMode).toBe(Constants.ALPHA_ADD);
+    expect(nestCoreMat?.alpha).toBeCloseTo(0.3, 2);
+    expect(nestCoreMat?.emissiveColor.r).toBeGreaterThan(nestCoreMat?.emissiveColor.g ?? 1);
+
+    // 5. Nest surge pulse & smooth 1s collapse animation + clean re-freeze on worldRevision reset
+    const firstNest = sim.nests[0];
+    expect(firstNest).toBeDefined();
+    if (firstNest) {
+      const aliveGroup = scene.getTransformNodeByName(`nest-alive-${firstNest.id}`);
+      const fallbackMound = scene.getMeshByName(`fb-nest-mound-${firstNest.id}`);
+      const crater = scene.getMeshByName(`nest-crater-${firstNest.id}`);
+      const coreHalo = scene.getMeshByName(`nest-core-halo-${firstNest.id}`);
+      const apron = scene.getMeshByName(`corruption-apron-nest-${firstNest.id}`);
+
+      firstNest.destroyed = false;
+      firstNest.surgeSec = 0;
+      renderer.sync(sim);
+      const idleHaloScale = coreHalo?.scaling.x ?? 0;
+      const idleApronScale = apron?.scaling.x ?? 0;
+      expect(aliveGroup?.isWorldMatrixFrozen).toBe(true);
+      expect(fallbackMound?.isWorldMatrixFrozen).toBe(true);
+
+      firstNest.surgeSec = 1.1;
+      renderer.sync(sim);
+      expect(coreHalo?.scaling.x ?? 0).toBeGreaterThan(idleHaloScale * 1.25);
+      expect(apron?.scaling.x ?? 0).toBeGreaterThan(idleApronScale);
+
+      // Mid-collapse: aliveGroup & pre-glb fallback meshes unfreeze, sink & crumple while smoking crater appears
+      firstNest.destroyed = true;
+      firstNest.collapseSec = 0.45;
+      renderer.sync(sim);
+      expect(aliveGroup?.isEnabled()).toBe(true);
+      expect(crater?.isEnabled()).toBe(true);
+      expect(aliveGroup?.isWorldMatrixFrozen).toBe(false);
+      expect(fallbackMound?.isWorldMatrixFrozen).toBe(false);
+      expect(aliveGroup?.position.y ?? 0).toBeLessThan(-0.5);
+      expect(aliveGroup?.scaling.y ?? 1).toBeLessThan(0.5);
+
+      // Collapse complete: aliveGroup hides cleanly
+      firstNest.collapseSec = 0;
+      renderer.sync(sim);
+      expect(aliveGroup?.isEnabled()).toBe(false);
+      expect(crater?.isEnabled()).toBe(true);
+
+      // World reset restores aliveGroup transform & re-freezes world matrices on aliveGroup and fallbacks
+      sim.worldRevision += 1;
+      firstNest.destroyed = false;
+      firstNest.collapseSec = 0;
+      firstNest.surgeSec = 0;
+      renderer.sync(sim);
+      expect(aliveGroup?.isEnabled()).toBe(true);
+      expect(aliveGroup?.position.y).toBeCloseTo(0, 4);
+      expect(aliveGroup?.scaling.y).toBeCloseTo(1, 4);
+      expect(aliveGroup?.isWorldMatrixFrozen).toBe(true);
+      expect(fallbackMound?.isWorldMatrixFrozen).toBe(true);
+    }
 
     renderer.dispose();
     catalog.dispose();

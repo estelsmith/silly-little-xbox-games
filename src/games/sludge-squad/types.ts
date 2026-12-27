@@ -100,6 +100,79 @@ export interface RangeTargetState {
   lastHitHeadshot: boolean;
 }
 
+export type BulletImpactSurface = "mud" | "metal" | "flesh" | "sludge";
+export type HitMarkerKind = "hit" | "crit" | "kill";
+
+export interface SludgeEruptionVfxState {
+  readonly id: number;
+  readonly x: number;
+  readonly z: number;
+  readonly radius: number;
+  ttlSec: number;
+  readonly maxTtlSec: number;
+}
+
+export interface GroundFirePatch {
+  readonly id: number;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly radius: number;
+  ttlSec: number;
+  readonly maxTtlSec: number;
+}
+
+export interface BulletImpactVfx {
+  readonly id: number;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly nx: number;
+  readonly ny: number;
+  readonly nz: number;
+  readonly surface: BulletImpactSurface;
+  ttlSec: number;
+  readonly maxTtlSec: number;
+}
+
+export interface DroneRepairBeamState {
+  active: boolean;
+  fromX: number;
+  fromY: number;
+  fromZ: number;
+  toX: number;
+  toY: number;
+  toZ: number;
+}
+
+export interface MedicHealDomeState {
+  active: boolean;
+  x: number;
+  z: number;
+  radius: number;
+  remainingSec: number;
+  maxDurationSec: number;
+}
+
+export interface BossChargeLane {
+  active: boolean;
+  originX: number;
+  originZ: number;
+  dirX: number;
+  dirZ: number;
+  length: number;
+  width: number;
+  progress: number;
+}
+
+export interface KillFeedEntry {
+  readonly id: number;
+  readonly label: string;
+  readonly points: number;
+  readonly isHeadshot: boolean;
+  ttlSec: number;
+}
+
 export interface AcidPuddleVfxState {
   readonly id: number;
   readonly x: number;
@@ -295,18 +368,23 @@ export interface PlayerSimState {
   fireCooldownSec: number;
   meleeSwingSec: number;
   meleeCooldownSec: number;
+  meleeSwingIndex?: number;
+  meleeHitstopSec?: number;
   grenades: number;
   maxGrenades: number;
   grenadeCooldownSec: number;
   grenadeThrowTimerSec: number;
   skillCooldownSec: number;
   skillActiveSec: number;
+  skillCastTimerSec?: number;
+  skillCastDurationSec?: number;
   adsBlend: number;
   sprinting: boolean;
   recoilKick: number;
   damageFlashSec: number;
   hitMarkerSec: number;
   hitMarkerCrit: boolean;
+  hitMarkerKind?: HitMarkerKind;
   walkPhase: number;
   screenBloodSec: number;
   screenBloodIntensity: number;
@@ -347,6 +425,9 @@ export interface VehicleSimState {
   hoodGoreLevel: number;
   wheelSlip: number;
   revTimerSec: number;
+  turretRecoilLeft: number;
+  turretRecoilRight: number;
+  braking: boolean;
 }
 
 export interface EnemySimState {
@@ -375,6 +456,10 @@ export interface EnemySimState {
   staggerPitch: number;
   staggerYaw: number;
   headPopped: boolean;
+  emergeSec: number;
+  emergeDurationSec: number;
+  attackAnimSec: number;
+  dismemberMask: number;
   bossAttackKind:
     "none" | "slam-windup" | "slam-recover" | "charge-windup" | "charge-rush" | "charge-stun";
   bossAttackTimerSec: number;
@@ -393,6 +478,8 @@ export interface NestSimState {
   destroyed: boolean;
   hitFlashSec: number;
   spawnTimerSec: number;
+  surgeSec: number;
+  collapseSec: number;
 }
 
 export interface BarrelSimState {
@@ -667,6 +754,10 @@ export interface ToxicHudSnapshot {
   readonly adsBlend: number;
   readonly hitMarkerSec: number;
   readonly hitMarkerCrit: boolean;
+  readonly hitMarkerKind?: HitMarkerKind;
+  readonly isHealingVignette?: boolean;
+  readonly sludgeCoating?: number;
+  readonly killFeed?: readonly KillFeedEntry[];
   readonly damageFlashSec: number;
   readonly screenBloodIntensity?: number;
   readonly screenBloodSeed?: number;

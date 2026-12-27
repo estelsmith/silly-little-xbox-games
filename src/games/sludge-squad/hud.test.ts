@@ -1640,4 +1640,233 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
 
     hud.dispose();
   });
+
+  it("renders dripping obsidian-crimson sludgeCoating vignette & Medic golden-emerald healing vignette with zero DOM churn", () => {
+    const { doc, root, hud } = createHarness();
+    const styleText = doc.head.children[0]?.textContent ?? "";
+
+    // Zero backdrop-filter / border-radius: 999px guardrails
+    expect(styleText).not.toContain("backdrop-filter");
+    expect(styleText).not.toContain("border-radius: 999px");
+    // Healing pulse keyframes use compositor-only opacity (no animated box-shadow/border-color)
+    const healMatch = /@keyframes tc-heal-pulse\s*\{[\s\S]*?\n\}/.exec(styleText);
+    expect(healMatch?.[0]).toBeDefined();
+    expect(healMatch?.[0]).toContain("opacity");
+    expect(healMatch?.[0]).not.toContain("box-shadow");
+    expect(healMatch?.[0]).not.toContain("border-color");
+    expect(styleText).toContain("rgba(255, 208, 59, 0.22)");
+    expect(styleText).toContain("rgba(44, 230, 109, 0.2)");
+
+    const sludgeVig = root.findAll((el) => el.dataset["hudField"] === "sludge-vignette")[0];
+    const healVig = root.findAll((el) => el.dataset["hudField"] === "heal-vignette")[0];
+    expect(sludgeVig).toBeDefined();
+    expect(healVig).toBeDefined();
+
+    // Dripping obsidian-black tar (#0B0E13 / #090B0E) + arterial crimson vein (#B81422) SVG elements
+    const sludgePaths = sludgeVig?.findAll((el) => el.tagName === "PATH") ?? [];
+    const sludgeEllipses = sludgeVig?.findAll((el) => el.tagName === "ELLIPSE") ?? [];
+    expect(sludgePaths.some((p) => p.getAttribute("fill") === "#0B0E13")).toBe(true);
+    expect(sludgePaths.some((p) => p.getAttribute("stroke") === "#B81422")).toBe(true);
+    expect(sludgeEllipses.some((e) => e.getAttribute("fill") === "#B81422")).toBe(true);
+
+    const baseSnap = createSnapshot({ mode: "playing" });
+    hud.update(baseSnap);
+    expect(sludgeVig?.style["display"]).toBe("none");
+    expect(sludgeVig?.style["opacity"]).toBe("0");
+    expect(healVig?.style["display"]).toBe("none");
+    expect(healVig?.style["opacity"]).toBe("0");
+    expect(healVig?.classList.contains("active")).toBe(false);
+
+    // Threshold <= 0.005 and non-finite sludgeCoating remain hidden
+    hud.update({ ...baseSnap, sludgeCoating: 0.004 });
+    expect(sludgeVig?.style["display"]).toBe("none");
+    hud.update({ ...baseSnap, sludgeCoating: Number.NaN });
+    expect(sludgeVig?.style["display"]).toBe("none");
+
+    // Active obsidian tar coating drives quantized opacity and display:block
+    hud.update({ ...baseSnap, sludgeCoating: 0.65, isHealingVignette: true });
+    expect(sludgeVig?.style["display"]).toBe("block");
+    expect(Number(sludgeVig?.style["opacity"])).toBeGreaterThan(0.5);
+    expect(healVig?.style["display"]).toBe("block");
+    expect(healVig?.style["opacity"]).toBe("1");
+    expect(healVig?.classList.contains("active")).toBe(true);
+
+    // Same quantized sludge bucket & unchanged healing state execute ZERO DOM writes
+    if (sludgeVig) sludgeVig.style["opacity"] = "SENTINEL_SLUDGE";
+    if (healVig) healVig.style["opacity"] = "SENTINEL_HEAL";
+    hud.update({ ...baseSnap, sludgeCoating: 0.66, isHealingVignette: true });
+    expect(sludgeVig?.style["opacity"]).toBe("SENTINEL_SLUDGE");
+    expect(healVig?.style["opacity"]).toBe("SENTINEL_HEAL");
+
+    // Pausing clears both dripping sludge tar and healing vignette cleanly
+    hud.update({ ...baseSnap, isPaused: true, sludgeCoating: 0.9, isHealingVignette: true });
+    expect(sludgeVig?.style["display"]).toBe("none");
+    expect(sludgeVig?.style["opacity"]).toBe("0");
+    expect(healVig?.style["display"]).toBe("none");
+    expect(healVig?.style["opacity"]).toBe("0");
+    expect(healVig?.classList.contains("active")).toBe(false);
+
+    hud.dispose();
+  });
+
+  it("distinguishes hit, crit, and crimson kill-confirm hitmarker states with unobtrusive ADS dot", () => {
+    const { doc, root, hud } = createHarness();
+    const styleText = doc.head.children[0]?.textContent ?? "";
+    expect(styleText).toContain(".tc-crosshair.ads .tc-ch-dot");
+    expect(styleText).toContain("opacity: 0.18");
+
+    const hitmarker = root.findAll((el) => el.dataset["hudField"] === "hitmarker")[0];
+    expect(hitmarker).toBeDefined();
+    expect(hitmarker?.findAll((el) => el.classList.contains("tc-hm-kill-outer"))).toHaveLength(1);
+
+    const baseSnap = createSnapshot({ mode: "playing" });
+
+    // Standard hit -> white X (.visible only)
+    hud.update({ ...baseSnap, hitMarkerSec: 0.14, hitMarkerCrit: false, hitMarkerKind: "hit" });
+    expect(hitmarker?.classList.contains("visible")).toBe(true);
+    expect(hitmarker?.classList.contains("crit")).toBe(false);
+    expect(hitmarker?.classList.contains("kill")).toBe(false);
+    expect(hitmarker?.dataset["hitKind"]).toBe("hit");
+    expect(hitmarker?.style["color"]).toBe("#FFFFFF");
+
+    // Non-lethal crit -> gold-amber X (.visible.crit)
+    hud.update({ ...baseSnap, hitMarkerSec: 0.14, hitMarkerCrit: true, hitMarkerKind: "crit" });
+    expect(hitmarker?.classList.contains("visible")).toBe(true);
+    expect(hitmarker?.classList.contains("crit")).toBe(true);
+    expect(hitmarker?.classList.contains("kill")).toBe(false);
+    expect(hitmarker?.dataset["hitKind"]).toBe("crit");
+    expect(hitmarker?.style["color"]).toBe("#F5B82E");
+
+    // Body kill -> bold arterial crimson expanded X (.visible.kill)
+    hud.update({ ...baseSnap, hitMarkerSec: 0.14, hitMarkerCrit: false, hitMarkerKind: "kill" });
+    expect(hitmarker?.classList.contains("visible")).toBe(true);
+    expect(hitmarker?.classList.contains("crit")).toBe(false);
+    expect(hitmarker?.classList.contains("kill")).toBe(true);
+    expect(hitmarker?.dataset["hitKind"]).toBe("kill");
+    expect(hitmarker?.style["color"]).toBe("#EF4444");
+
+    // Headshot kill -> bold arterial crimson X + CRIT tag (.visible.kill.crit)
+    hud.update({ ...baseSnap, hitMarkerSec: 0.14, hitMarkerCrit: true, hitMarkerKind: "kill" });
+    expect(hitmarker?.classList.contains("visible")).toBe(true);
+    expect(hitmarker?.classList.contains("crit")).toBe(true);
+    expect(hitmarker?.classList.contains("kill")).toBe(true);
+    expect(hitmarker?.dataset["hitKind"]).toBe("kill");
+    expect(hitmarker?.style["color"]).toBe("#EF4444");
+
+    // Unchanged hitmarker state performs zero DOM writes
+    if (hitmarker) hitmarker.style["color"] = "SENTINEL_HM";
+    hud.update({ ...baseSnap, hitMarkerSec: 0.08, hitMarkerCrit: true, hitMarkerKind: "kill" });
+    expect(hitmarker?.style["color"]).toBe("SENTINEL_HM");
+
+    // Clearing hides hitmarker cleanly
+    hud.update({ ...baseSnap, hitMarkerSec: 0, hitMarkerCrit: false, hitMarkerKind: "hit" });
+    expect(hitmarker?.classList.contains("visible")).toBe(false);
+    expect(hitmarker?.classList.contains("crit")).toBe(false);
+    expect(hitmarker?.classList.contains("kill")).toBe(false);
+    expect(hitmarker?.dataset["hitKind"]).toBe("none");
+
+    hud.dispose();
+  });
+
+  it("renders compact 3-row borderless tactical killfeed with persistent DOM slots and zero-churn dirty checks", () => {
+    const { root, hud } = createHarness();
+    const killFeedEl = root.findAll((el) => el.dataset["hudField"] === "killfeed")[0];
+    expect(killFeedEl).toBeDefined();
+
+    const rows = killFeedEl?.findAll((el) => el.dataset["killfeedRow"] !== undefined) ?? [];
+    expect(rows).toHaveLength(3);
+    const initialRowRefs = [...rows];
+
+    const baseSnap = createSnapshot({ mode: "playing", killFeed: [] });
+    hud.update(baseSnap);
+    for (const row of rows) {
+      expect(row.style["display"]).toBe("none");
+      expect(row.style["opacity"]).toBe("0");
+    }
+
+    // Push 2 entries: newest appears in row 0, older in row 1, row 2 stays hidden
+    const entries = [
+      { id: 101, label: "SPITTER HEADSHOT", points: 140, isHeadshot: true, ttlSec: 2.8 },
+      { id: 102, label: "SLOB ABOMINATION", points: 1200, isHeadshot: false, ttlSec: 3.1 },
+    ];
+    hud.update({ ...baseSnap, killFeed: entries });
+
+    const row0Label = rows[0]?.findAll((el) => el.dataset["kfLabel"] === "true")[0];
+    const row0Points = rows[0]?.findAll((el) => el.dataset["kfPoints"] === "true")[0];
+    const row1Label = rows[1]?.findAll((el) => el.dataset["kfLabel"] === "true")[0];
+    const row1Points = rows[1]?.findAll((el) => el.dataset["kfPoints"] === "true")[0];
+
+    expect(rows[0]?.style["display"]).toBe("flex");
+    expect(rows[0]?.style["opacity"]).toBe("1.0");
+    expect(rows[0]?.classList.contains("headshot")).toBe(false);
+    expect(row0Label?.textContent).toBe("SLOB ABOMINATION");
+    expect(row0Points?.textContent).toBe("+1200");
+
+    expect(rows[1]?.style["display"]).toBe("flex");
+    expect(rows[1]?.style["opacity"]).toBe("1.0");
+    expect(rows[1]?.classList.contains("headshot")).toBe(true);
+    expect(row1Label?.textContent).toBe("SPITTER HEADSHOT");
+    expect(row1Points?.textContent).toBe("+140");
+    expect(rows[1]?.findAll((el) => el.tagName === "SVG").length).toBeGreaterThanOrEqual(1);
+
+    expect(rows[2]?.style["display"]).toBe("none");
+
+    // Steady ttlSec tick (> 0.8s) with same entry IDs executes ZERO DOM writes
+    if (row0Label) row0Label.textContent = "SENTINEL_KF_LABEL";
+    if (row0Points) row0Points.textContent = "SENTINEL_KF_PTS";
+    if (rows[0]) rows[0].style["opacity"] = "SENTINEL_KF_OPACITY";
+    hud.update({
+      ...baseSnap,
+      killFeed: [
+        { id: 101, label: "SPITTER HEADSHOT", points: 140, isHeadshot: true, ttlSec: 2.1 },
+        { id: 102, label: "SLOB ABOMINATION", points: 1200, isHeadshot: false, ttlSec: 2.4 },
+      ],
+    });
+    expect(row0Label?.textContent).toBe("SENTINEL_KF_LABEL");
+    expect(row0Points?.textContent).toBe("SENTINEL_KF_PTS");
+    expect(rows[0]?.style["opacity"]).toBe("SENTINEL_KF_OPACITY");
+
+    // Fade-out tick (< 0.8s) updates quantized opacity ONLY without rewriting label/points
+    hud.update({
+      ...baseSnap,
+      killFeed: [
+        { id: 101, label: "SPITTER HEADSHOT", points: 140, isHeadshot: true, ttlSec: 0.4 },
+        { id: 102, label: "SLOB ABOMINATION", points: 1200, isHeadshot: false, ttlSec: 2.2 },
+      ],
+    });
+    expect(rows[1]?.style["opacity"]).toBe("0.5");
+    expect(row0Label?.textContent).toBe("SENTINEL_KF_LABEL");
+
+    // More than 3 entries caps cleanly to 3 newest using the EXACT same persistent row DOM nodes
+    hud.update({
+      ...baseSnap,
+      killFeed: [
+        { id: 100, label: "OLD KILL", points: 40, isHeadshot: false, ttlSec: 0.5 },
+        { id: 101, label: "HEADSHOT", points: 65, isHeadshot: true, ttlSec: 1.5 },
+        { id: 102, label: "ROADKILL", points: 90, isHeadshot: false, ttlSec: 2.0 },
+        { id: 103, label: "NEST PURGED", points: 300, isHeadshot: false, ttlSec: 3.0 },
+      ],
+    });
+    const currentRows = killFeedEl?.findAll((el) => el.dataset["killfeedRow"] !== undefined) ?? [];
+    expect(currentRows).toEqual(initialRowRefs);
+    expect(row0Label?.textContent).toBe("NEST PURGED");
+    expect(row0Points?.textContent).toBe("+300");
+    expect(row1Label?.textContent).toBe("ROADKILL");
+    expect(rows[2]?.findAll((el) => el.dataset["kfLabel"] === "true")[0]?.textContent).toBe(
+      "HEADSHOT",
+    );
+    expect(rows[2]?.classList.contains("headshot")).toBe(true);
+
+    // Pausing hides all killfeed rows cleanly
+    hud.update({
+      ...baseSnap,
+      isPaused: true,
+      killFeed: [{ id: 103, label: "NEST PURGED", points: 300, isHeadshot: false, ttlSec: 3.0 }],
+    });
+    for (const row of rows) {
+      expect(row.style["display"]).toBe("none");
+    }
+
+    hud.dispose();
+  });
 });

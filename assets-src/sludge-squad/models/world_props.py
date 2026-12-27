@@ -1,12 +1,12 @@
 """Procedural Blender generator for Sludge Squad 3D Environment Props.
 
 Variants (via params["variant"]):
-  - "sludge-nest":      Organic gnarled knotted obsidian-sludge tendrils sweeping up and arching
-                        over a crater mound with root buttresses, jagged sludge crystals, and a
-                        pulsating toxic-green & crimson inner biomass core (pivot: bottom-center, 4.8m).
+  - "sludge-nest":      Organic twisting glossy obsidian-tar sinew ribs curving over a dark wet
+                        central spawning maw crater, weeping tar strands, and clustered glowing
+                        magenta-crimson & vermilion-amber bio-sacs (pivot: bottom-center, 4.8m).
   - "dead-pine":        Realistic Pacific Northwest weathered forest conifer with ridged gnarled
-                        trunk, splayed roots, crooked bare lower dead snags, and multi-layered
-                        organic drooping dark-evergreen bough clusters (pivot: bottom-center, 7.2m).
+                        trunk, splayed roots, crooked deadwood snag limbs, hanging swamp moss,
+                        and layered feathery 3-tier drooping conifer fronds (pivot: bottom-center, 7.2m).
   - "winch-pylon":      Chamfered reinforced concrete plinth with anchor bolts, flanged steel winch
                         bollard, diagonal hazard-amber warning collar, forged steel D-ring shackle,
                         and wire-caged glowing amber top strobe beacon (pivot: bottom-center, 2.4m).
@@ -16,9 +16,9 @@ Variants (via params["variant"]):
   - "supply-crate":     Heavy tactical military hard-case ammo trunk (~1.55m x 1.02m) with olive-drab
                         ribbed molded body, beveled lid, rubber corner bumpers, steel toggle latches,
                         side carry handles, and hazard-amber trim strip (pivot: bottom-center, 0.96m).
-  - "tendril-arch":     Colossal ~12m wide organic arch inspired by Ref 04: intertwined gnarled
-                        obsidian-root cables & branches arching high over the valley road, with
-                        jagged fungal ridges and subtle glowing crimson/toxic-green fissure veins
+  - "tendril-arch":     Colossal ~12m wide organic arch inspired by Ref 04: intertwined glossy
+                        wet obsidian-tar braids arcing high over the valley road, weeping tar
+                        filaments, glowing arterial crimson veins, and hanging ruby bio-pods
                         (pivot: bottom-center, 9.5m).
 """
 
@@ -412,258 +412,323 @@ def add_crystal_shard(
 
 
 def build_sludge_nest(bpy: Any) -> None:
-    """Organic gnarled knotted obsidian-sludge tendrils arching over a dark crater mound with
-    ribbed root buttresses, jagged black sludge crystals, and a pulsating bioluminescent
-    toxic-green & crimson inner biomass core."""
-    # 6 materials (<= 8 budget) with wet obsidian-vein & organic pustule UV-PBR textures
-    mound_alb, _, _ = pbr.gen_obsidian_vein_maps(
-        size=256, seed=61, vein_color=(0.75, 0.09, 0.10)
+    """Living obsidian-crimson Sludge Hive: twisting glossy obsidian-tar sinew ribs arched over
+    a dark wet central spawning maw crater, flanked by weeping tar filaments, creeping root
+    buttresses, and clustered glowing magenta-crimson & vermilion-amber bio-sacs (zero neon-green)."""
+    # 5 materials (<= 8 budget), shared flowing obsidian-tar maps to stay comfortably <= 250 KB
+    tar_alb, _, tar_bump = pbr.gen_flowing_sludge_tar_maps(
+        size=256,
+        seed=66,
+        vein_color=(0.92, 0.09, 0.11),
+        amber_accent=(1.0, 0.36, 0.12),
+        vein_density=0.48,
+        roughness_min=0.10,
+        roughness_max=0.18,
     )
-    mat_mound = pbr.make_pbr_textured_material(
-        "SludgeCraterObsidian",
-        mound_alb,
-        metallic=0.24,
-        roughness=0.24,
-        jpeg_quality=76,
+    mat_tar = pbr.make_pbr_textured_material(
+        "SludgeFlowingTar",
+        tar_alb,
+        bump_map=tar_bump,
+        bump_strength=0.44,
+        metallic=0.08,
+        roughness=0.14,
+        jpeg_quality=70,
     )
-    tendril_alb, _, tendril_bump = pbr.gen_obsidian_vein_maps(
-        size=256, seed=62, vein_color=(0.24, 0.72, 0.16)
-    )
-    mat_tendril = pbr.make_pbr_textured_material(
-        "SludgeTendrilBark",
-        tendril_alb,
-        bump_map=tendril_bump,
-        bump_strength=0.38,
-        metallic=0.28,
-        roughness=0.38,
-        jpeg_quality=76,
-    )
-    mat_crystal = make_material(bpy, "SludgeObsidianCrystal", "#1B232B", roughness=0.14, metallic=0.48)
-    flesh_alb, _, _ = pbr.gen_organic_pustule_maps(
-        size=256, seed=85, core=(0.36, 0.10, 0.14), dark=(0.12, 0.05, 0.07)
-    )
-    mat_flesh = pbr.make_pbr_textured_material(
-        "SludgeWetBiomass",
-        flesh_alb,
-        metallic=0.06,
-        roughness=0.24,
-        jpeg_quality=78,
-    )
-    toxic_alb, _, _ = pbr.gen_organic_pustule_maps(
-        size=256, seed=82, core=(0.22, 0.94, 0.16), dark=(0.06, 0.24, 0.05)
-    )
-    mat_toxic = pbr.make_pbr_textured_material(
-        "SludgeToxicCore",
-        toxic_alb,
-        metallic=0.0,
-        roughness=0.18,
-        emission_color=(0.22, 0.96, 0.15),
-        emission_strength=1.85,
-        jpeg_quality=78,
-    )
+    mat_maw = make_material(bpy, "SludgeMawObsidian", "#0E1218", roughness=0.10, metallic=0.12)
+    mat_membrane = make_material(bpy, "SludgeWetMembrane", "#280C12", roughness=0.16, metallic=0.06)
+
     crimson_alb, _, _ = pbr.gen_organic_pustule_maps(
-        size=256, seed=81, core=(0.92, 0.12, 0.16), dark=(0.24, 0.02, 0.04)
+        size=256, seed=81, core=(0.94, 0.15, 0.28), dark=(0.22, 0.02, 0.05)
     )
     mat_crimson = pbr.make_pbr_textured_material(
-        "SludgeCrimsonPustule",
+        "SludgeCrimsonBioSac",
         crimson_alb,
         metallic=0.0,
-        roughness=0.18,
-        emission_color=(0.94, 0.12, 0.22),
-        emission_strength=1.80,
-        jpeg_quality=78,
+        roughness=0.14,
+        emission_color=(0.90, 0.14, 0.28),
+        emission_strength=1.45,
+        jpeg_quality=70,
+    )
+    vermilion_alb, _, _ = pbr.gen_organic_pustule_maps(
+        size=128, seed=86, core=(1.0, 0.36, 0.12), dark=(0.42, 0.04, 0.04)
+    )
+    mat_vermilion = pbr.make_pbr_textured_material(
+        "SludgeVermilionCore",
+        vermilion_alb,
+        metallic=0.0,
+        roughness=0.15,
+        emission_color=(1.0, 0.32, 0.11),
+        emission_strength=1.72,
+        jpeg_quality=72,
     )
 
-    # --- 1. Dark Glossy Sludge Crater Mound + 8 Ribbed Root Buttresses seated at z=0 ---
+    # --- 1. Fluted Obsidian-Tar Crater Basin & 8 Sinuous Creeping Root Buttresses (z=0) ---
     bm_mound = bmesh.new()
     mound_profile = [
-        (0.00, 2.55),
-        (0.28, 2.28),
-        (0.62, 1.88),
-        (0.95, 1.48),
-        (1.18, 1.18),
-        (1.06, 0.85),
-        (0.86, 0.45),
+        (0.00, 2.62),
+        (0.26, 2.34),
+        (0.62, 1.92),
+        (0.98, 1.54),
+        (1.26, 1.32),
+        (1.30, 1.14),
+        (1.12, 0.94),
+        (0.74, 0.78),
+        (0.48, 0.42),
     ]
-    add_lathe_z(bm_mound, mound_profile, segments=22, ridge_amp=0.08, ridge_freq=6)
+    add_lathe_z(
+        bm_mound,
+        mound_profile,
+        segments=20,
+        cap_bottom=True,
+        cap_top=True,
+        ridge_amp=0.09,
+        ridge_freq=7,
+    )
     for i in range(8):
-        ang = (2.0 * math.pi * i) / 8.0 + 0.15
-        ca, sa = math.cos(ang), math.sin(ang)
+        ang = (2.0 * math.pi * i) / 8.0 + 0.16
+        sway = 0.14 if i % 2 == 0 else -0.14
         root_pts = [
-            (ca * 1.10, sa * 1.10, 0.92),
-            (ca * 1.65, sa * 1.65, 0.56),
-            (ca * 2.25, sa * 2.25, 0.22),
-            (ca * 2.75, sa * 2.75, 0.04),
+            (math.cos(ang) * 1.14, math.sin(ang) * 1.14, 1.02),
+            (math.cos(ang + sway * 0.6) * 1.72, math.sin(ang + sway * 0.6) * 1.72, 0.58),
+            (math.cos(ang - sway * 0.4) * 2.32, math.sin(ang - sway * 0.4) * 2.32, 0.22),
+            (math.cos(ang + sway * 0.3) * 2.84, math.sin(ang + sway * 0.3) * 2.84, 0.03),
         ]
         add_swept_tube(
             bm_mound,
             root_pts,
-            [0.34, 0.28, 0.20, 0.08],
-            segments=8,
-            ridge_amp=0.15,
+            [0.34, 0.27, 0.19, 0.075],
+            segments=7,
+            ridge_amp=0.16,
             ridge_freq=3,
-            phase=i * 0.9,
+            phase=i * 0.85,
         )
     new_mesh_object(
-        bpy, "SludgeCraterMound", bm_mound, mat_mound, smooth_angle_deg=65.0, uv_mode="box", uv_scale=0.35
+        bpy, "SludgeCraterMound", bm_mound, mat_tar, smooth_angle_deg=65.0, uv_mode="box", uv_scale=0.36
     )
 
-    # --- 2. Six Colossal Knotted Helical Obsidian Tendrils Arching Overhead ---
+    # --- 2. Six Twisting Obsidian-Tar Sinew Ribs Arching Over Open Spawning Maw ---
     bm_tendril = bmesh.new()
-    tendril_anchor_pts: list[tuple[float, float, float]] = []
+    rib_mid_anchors: list[tuple[float, float, float]] = []
+    rib_upper_anchors: list[tuple[float, float, float]] = []
+    drip_origins: list[tuple[float, float, float]] = []
     for i in range(6):
-        base_ang = (2.0 * math.pi * i) / 6.0 + 0.22
+        base_ang = (2.0 * math.pi * i) / 6.0 + 0.24
         twist_dir = 1.0 if i % 2 == 0 else -1.0
-        h_scale = 1.06 if i % 2 == 0 else 0.92
-        radial_curve = [1.55, 1.98, 2.22, 2.02, 1.48, 0.86, 0.38, 0.18]
-        z_curve = [0.22, 0.95, 1.95, 3.05, 3.98, 4.58, 4.78, 4.38]
-        rads = [0.42, 0.36, 0.31, 0.26, 0.21, 0.15, 0.085, 0.028]
+        h_scale = 1.05 if i % 2 == 0 else 0.91
+        radial_curve = [1.56, 2.02, 2.26, 2.04, 1.56, 1.02, 0.64, 0.46]
+        z_curve = [0.22, 0.96, 1.98, 3.08, 3.96, 4.54, 4.78, 4.44]
+        rads = [0.43, 0.37, 0.31, 0.26, 0.20, 0.145, 0.085, 0.030]
         pts: list[tuple[float, float, float]] = []
         for s in range(len(radial_curve)):
             frac = s / (len(radial_curve) - 1)
-            a = base_ang + twist_dir * (0.48 * frac + 0.12 * math.sin(frac * math.pi * 2.0))
+            a = base_ang + twist_dir * (0.52 * frac + 0.14 * math.sin(frac * math.pi * 2.0))
             r = radial_curve[s]
             z = z_curve[s] * h_scale
             pts.append((math.cos(a) * r, math.sin(a) * r, z))
-        # Record exact point embedded on the tendril surface for anchored crimson pustules!
-        tendril_anchor_pts.append(pts[3])
+        rib_mid_anchors.append(pts[2])
+        rib_upper_anchors.append(pts[3])
+        drip_origins.append(pts[4])
+        drip_origins.append(pts[5])
+
         add_swept_tube(
             bm_tendril,
             pts,
             rads,
-            segments=10,
-            ridge_amp=0.18,
+            segments=9,
+            ridge_amp=0.19,
             ridge_freq=4,
-            twist_rate=4.8 * twist_dir,
-            phase=i * 1.1,
+            twist_rate=5.0 * twist_dir,
+            phase=i * 1.15,
         )
-        # Secondary gnarled thorny offshoot branch near outer elbow
-        a_mid = base_ang + twist_dir * 0.28
+        # Secondary sinuous clawed outer offshoot branch
+        a_mid = base_ang + twist_dir * 0.30
         p_b0 = pts[2]
-        p_b1 = (math.cos(a_mid) * 2.68, math.sin(a_mid) * 2.68, z_curve[2] * h_scale + 0.42)
+        p_b1 = (math.cos(a_mid) * 2.72, math.sin(a_mid) * 2.72, z_curve[2] * h_scale + 0.38)
         p_b2 = (
-            math.cos(a_mid + 0.15 * twist_dir) * 2.95,
-            math.sin(a_mid + 0.15 * twist_dir) * 2.95,
-            z_curve[2] * h_scale + 0.96,
+            math.cos(a_mid + 0.18 * twist_dir) * 2.98,
+            math.sin(a_mid + 0.18 * twist_dir) * 2.98,
+            z_curve[2] * h_scale + 0.94,
         )
-        add_swept_tube(bm_tendril, [p_b0, p_b1, p_b2], [0.18, 0.10, 0.025], segments=7, ridge_amp=0.14, ridge_freq=3)
+        add_swept_tube(bm_tendril, [p_b0, p_b1, p_b2], [0.18, 0.105, 0.025], segments=6, ridge_amp=0.14, ridge_freq=3)
 
-        # Intertwining smaller knot vine wrapping lower tendril trunk
+        # Intertwining muscular sinew cord wrapping lower trunk
         knot_pts = []
         for s in range(6):
             frac = s / 5.0
-            a = base_ang + twist_dir * (0.35 * frac) + 0.18 * math.sin(frac * math.pi * 2.5)
-            r = 1.40 + 0.72 * math.sin(frac * math.pi * 0.85) + 0.12 * math.cos(frac * math.pi * 3.0)
-            z = 0.28 + frac * 2.75 * h_scale
+            a = base_ang + twist_dir * (0.38 * frac) + 0.20 * math.sin(frac * math.pi * 2.4)
+            r = 1.44 + 0.74 * math.sin(frac * math.pi * 0.85) + 0.12 * math.cos(frac * math.pi * 3.0)
+            z = 0.26 + frac * 2.80 * h_scale
             knot_pts.append((math.cos(a) * r, math.sin(a) * r, z))
-        add_swept_tube(bm_tendril, knot_pts, [0.14, 0.12, 0.10, 0.08, 0.055, 0.025], segments=7)
+        add_swept_tube(bm_tendril, knot_pts, [0.145, 0.12, 0.10, 0.08, 0.055, 0.024], segments=6)
 
     new_mesh_object(
-        bpy, "SludgeGnarledTendrils", bm_tendril, mat_tendril, smooth_angle_deg=60.0, uv_mode="box", uv_scale=0.40
+        bpy, "SludgeGnarledTendrils", bm_tendril, mat_tar, smooth_angle_deg=62.0, uv_mode="box", uv_scale=0.40
     )
 
-    # --- 3. Jagged Black Obsidian Sludge Crystals Thrusting from Crater Rim ---
-    bm_crystal = bmesh.new()
-    for i in range(12):
-        ang = (2.0 * math.pi * i) / 12.0 + (0.12 if i % 2 else -0.08)
+    # --- 3. Dark Wet Central Spawning Maw Throat, Rim Fang Spurs & Weeping Tar Drips ---
+    bm_maw = bmesh.new()
+    maw_funnel = [
+        (0.46, 0.56),
+        (0.76, 0.76),
+        (1.06, 0.94),
+        (1.24, 1.04),
+        (1.18, 0.90),
+    ]
+    add_lathe_z(
+        bm_maw,
+        maw_funnel,
+        segments=18,
+        cap_bottom=True,
+        cap_top=False,
+        ridge_amp=0.07,
+        ridge_freq=6,
+    )
+    # Jagged glossy obsidian rim spurs flaring outward from the crater collar
+    for i in range(10):
+        ang = (2.0 * math.pi * i) / 10.0 + (0.10 if i % 2 else -0.09)
         ca, sa = math.cos(ang), math.sin(ang)
-        r_base = 1.35 + (i % 3) * 0.26
-        z_base = 0.42 + (i % 2) * 0.22
-        tilt_out = 0.55 + (i % 3) * 0.24
-        h = 0.85 + (i % 4) * 0.28
+        r_base = 1.38 + (i % 3) * 0.22
+        z_base = 0.44 + (i % 2) * 0.20
+        tilt_out = 0.48 + (i % 3) * 0.22
+        h = 0.78 + (i % 3) * 0.26
         add_crystal_shard(
-            bm_crystal,
+            bm_maw,
             (ca * r_base, sa * r_base, z_base),
             (ca * (r_base + tilt_out), sa * (r_base + tilt_out), z_base + h),
-            radius=0.16 + (i % 3) * 0.04,
+            radius=0.15 + (i % 2) * 0.04,
             sides=5,
         )
-    new_mesh_object(bpy, "SludgeObsidianCrystals", bm_crystal, mat_crystal, smooth_angle_deg=26.0)
+    # Weeping glossy tar filaments dripping down from arching ribs
+    for idx, (dx, dy, dz) in enumerate(drip_origins):
+        drop_len = 0.65 + (idx % 3) * 0.26
+        inward = Vector((-dx, -dy, 0.0))
+        if inward.length > 1e-4:
+            inward.normalize()
+        d_pts = [
+            (dx + inward.x * 0.12, dy + inward.y * 0.12, dz - 0.06),
+            (dx + inward.x * 0.18, dy + inward.y * 0.18, dz - drop_len * 0.55),
+            (dx + inward.x * 0.15, dy + inward.y * 0.15, dz - drop_len),
+        ]
+        add_swept_tube(bm_maw, d_pts, [0.075, 0.036, 0.018], segments=5)
+    new_mesh_object(bpy, "SludgeSpawningMaw", bm_maw, mat_maw, smooth_angle_deg=44.0)
 
-    # --- 4. Wet Dark Organic Biomass Collar & Ribbed Tendons Hugging Core ---
-    bm_flesh = bmesh.new()
-    add_icosphere(
-        bm_flesh, 1.05, (0.0, 0.0, 1.24), scale=(1.15, 1.15, 0.62), subdivisions=2, wobble_amp=0.12, wobble_seed=1.3
-    )
-    for i in range(6):
-        ang = (2.0 * math.pi * i) / 6.0 + 0.5
+    # --- 4. Wet Dark Maroon Maw Lip Collar & Sinew Cradle Tendons ---
+    bm_membrane = bmesh.new()
+    for i in range(8):
+        ang = (2.0 * math.pi * i) / 8.0 + 0.22
         ca, sa = math.cos(ang), math.sin(ang)
         add_icosphere(
-            bm_flesh,
-            0.38,
-            (ca * 0.92, sa * 0.92, 1.15),
-            scale=(1.1, 0.9, 0.85),
+            bm_membrane,
+            0.34 + (i % 2) * 0.06,
+            (ca * 1.06, sa * 1.06, 1.24 + (i % 2) * 0.05),
+            scale=(1.15, 0.92, 0.72),
             subdivisions=1,
-            wobble_amp=0.10,
-            wobble_seed=float(i),
+            wobble_amp=0.12,
+            wobble_seed=float(i) * 1.4,
         )
-        # Organic flesh rib cradling the glowing egg sac
-        add_swept_tube(
-            bm_flesh,
-            [(ca * 0.95, sa * 0.95, 1.18), (ca * 0.86, sa * 0.86, 1.95), (ca * 0.52, sa * 0.52, 2.75)],
-            [0.14, 0.11, 0.06],
-            segments=6,
-        )
-    new_mesh_object(
-        bpy, "SludgeBiomassBase", bm_flesh, mat_flesh, smooth_angle_deg=70.0, uv_mode="box", uv_scale=0.65
-    )
-
-    # --- 5. Pulsating Bioluminescent Toxic-Green Central Egg Core & Ooze Channels ---
-    bm_toxic = bmesh.new()
-    add_icosphere(
-        bm_toxic, 0.86, (0.0, 0.0, 1.88), scale=(0.94, 0.94, 1.34), subdivisions=2, wobble_amp=0.10, wobble_seed=2.4
-    )
-    add_icosphere(
-        bm_toxic, 0.48, (0.0, 0.0, 3.22), scale=(0.90, 0.90, 1.15), subdivisions=2, wobble_amp=0.09, wobble_seed=5.1
-    )
-    add_swept_tube(
-        bm_toxic,
-        [(0.0, 0.0, 2.55), (0.08, -0.05, 2.86), (0.0, 0.0, 3.12)],
-        [0.24, 0.16, 0.22],
-        segments=8,
-    )
     for i in range(6):
-        ang = (2.0 * math.pi * i) / 6.0 + 0.55
+        ang = (2.0 * math.pi * i) / 6.0 + 0.24
         ca, sa = math.cos(ang), math.sin(ang)
-        ooze_pts = [
-            (ca * 0.88, sa * 0.88, 1.04),
-            (ca * 1.48, sa * 1.48, 0.58),
-            (ca * 2.15, sa * 2.15, 0.18),
-            (ca * 2.50, sa * 2.50, 0.06),
-        ]
-        add_swept_tube(bm_toxic, ooze_pts, [0.16, 0.14, 0.11, 0.05], segments=6)
-    new_mesh_object(
-        bpy, "SludgeToxicCore", bm_toxic, mat_toxic, smooth_angle_deg=70.0, uv_mode="box", uv_scale=0.75
-    )
+        add_swept_tube(
+            bm_membrane,
+            [(ca * 1.02, sa * 1.02, 1.20), (ca * 1.38, sa * 1.38, 1.88), (ca * 1.54, sa * 1.54, 2.55)],
+            [0.14, 0.10, 0.045],
+            segments=5,
+        )
+    new_mesh_object(bpy, "SludgeBiomassCollar", bm_membrane, mat_membrane, smooth_angle_deg=68.0)
 
-    # --- 6. Glowing Crimson Corruption Pustule Clusters Anchored Tightly on Core & Tendrils ---
+    # --- 5. Clustered Glossy Magenta-Crimson Bio-Sacs Nested Inside Tar Ribs & Rim ---
     bm_crimson = bmesh.new()
-    for i in range(9):
-        ang = (2.0 * math.pi * i) / 9.0
-        cz = 1.48 + (i % 3) * 0.36
-        rad_out = 0.80 if (i % 3) != 2 else 0.70
+    # Clusters anchored directly onto inner rib spine points (zero floating!)
+    for idx, (ax, ay, az) in enumerate(rib_upper_anchors):
+        inward = Vector((-ax, -ay, 0.0)).normalized()
+        side = Vector((-inward.y, inward.x, 0.0))
         add_icosphere(
             bm_crimson,
-            0.22 + (i % 2) * 0.05,
-            (math.cos(ang) * rad_out, math.sin(ang) * rad_out, cz),
+            0.27 + (idx % 2) * 0.04,
+            (ax + inward.x * 0.16, ay + inward.y * 0.16, az),
+            scale=(1.04, 0.94, 1.18),
             subdivisions=2,
             wobble_amp=0.08,
-            wobble_seed=float(i) * 1.3,
-        )
-    # Anchor upper crimson pustules DIRECTLY onto the exact tendril spine coordinates (zero floating!)
-    for idx, (ax, ay, az) in enumerate(tendril_anchor_pts):
-        inward = Vector((-ax, -ay, 0.0)).normalized() * 0.14
-        add_icosphere(
-            bm_crimson,
-            0.22,
-            (ax + inward.x, ay + inward.y, az),
-            scale=(1.05, 0.90, 1.15),
-            subdivisions=2,
-            wobble_amp=0.07,
             wobble_seed=float(idx) * 2.1,
         )
+        # Companion berry sac nestled right beside primary sac
+        add_icosphere(
+            bm_crimson,
+            0.18,
+            (ax + inward.x * 0.18 + side.x * 0.20, ay + inward.y * 0.18 + side.y * 0.20, az - 0.18),
+            scale=(1.0, 0.92, 1.12),
+            subdivisions=1,
+            wobble_amp=0.07,
+            wobble_seed=float(idx) * 3.1 + 1.0,
+        )
+    for idx, (mx, my, mz) in enumerate(rib_mid_anchors):
+        inward = Vector((-mx, -my, 0.0)).normalized()
+        add_icosphere(
+            bm_crimson,
+            0.22 + (idx % 2) * 0.04,
+            (mx + inward.x * 0.22, my + inward.y * 0.22, mz - 0.10),
+            scale=(1.06, 0.95, 1.10),
+            subdivisions=1,
+            wobble_amp=0.08,
+            wobble_seed=float(idx) * 1.9,
+        )
+    # Staggered ring of glossy magenta-crimson bio-sacs embedded along crater rim collar
+    for i in range(9):
+        ang = (2.0 * math.pi * i) / 9.0 + 0.15
+        rad_out = 1.14 if (i % 2) == 0 else 1.30
+        cz = 1.22 + (i % 3) * 0.14
+        add_icosphere(
+            bm_crimson,
+            0.24 + (i % 2) * 0.05,
+            (math.cos(ang) * rad_out, math.sin(ang) * rad_out, cz),
+            scale=(1.05, 0.95, 1.12),
+            subdivisions=2 if i % 2 == 0 else 1,
+            wobble_amp=0.09,
+            wobble_seed=float(i) * 1.3,
+        )
     new_mesh_object(
-        bpy, "SludgeCrimsonPustules", bm_crimson, mat_crimson, smooth_angle_deg=70.0, uv_mode="box", uv_scale=1.2
+        bpy, "SludgeCrimsonBioSacs", bm_crimson, mat_crimson, smooth_angle_deg=70.0, uv_mode="box", uv_scale=1.15
+    )
+
+    # --- 6. Incandescent Vermilion-Amber Brood Heart Inside Spawning Maw & Arterial Veins ---
+    bm_vermilion = bmesh.new()
+    # Multi-lobed recessed glowing magma-brood cluster peeking up out of the dark spawning maw
+    add_icosphere(
+        bm_vermilion,
+        0.58,
+        (0.0, 0.0, 0.96),
+        scale=(1.08, 1.02, 0.72),
+        subdivisions=2,
+        wobble_amp=0.11,
+        wobble_seed=2.4,
+    )
+    for i in range(5):
+        ang = (2.0 * math.pi * i) / 5.0 + 0.35
+        ca, sa = math.cos(ang), math.sin(ang)
+        add_icosphere(
+            bm_vermilion,
+            0.30 + (i % 2) * 0.06,
+            (ca * 0.44, sa * 0.44, 1.14 + (i % 2) * 0.12),
+            scale=(1.0, 0.92, 1.14),
+            subdivisions=2,
+            wobble_amp=0.09,
+            wobble_seed=float(i) * 2.7,
+        )
+    # 6 glowing arterial crimson-vermilion ooze channels spilling out over rim between roots
+    for i in range(6):
+        ang = (2.0 * math.pi * i) / 6.0 + 0.56
+        ca, sa = math.cos(ang), math.sin(ang)
+        ooze_pts = [
+            (ca * 0.72, sa * 0.72, 1.16),
+            (ca * 1.24, sa * 1.24, 1.18),
+            (ca * 1.76, sa * 1.76, 0.56),
+            (ca * 2.38, sa * 2.38, 0.14),
+            (ca * 2.68, sa * 2.68, 0.05),
+        ]
+        add_swept_tube(bm_vermilion, ooze_pts, [0.11, 0.12, 0.10, 0.075, 0.035], segments=5)
+    new_mesh_object(
+        bpy, "SludgeVermilionCore", bm_vermilion, mat_vermilion, smooth_angle_deg=70.0, uv_mode="box", uv_scale=0.85
     )
 
 
@@ -680,34 +745,58 @@ def add_pine_bough_frond(
     width: float,
     droop: float,
     thickness: float,
+    *,
+    dense: bool = True,
 ) -> None:
-    """Sculpts a lush multi-sub-frond drooping Pacific Northwest conifer bough cluster."""
+    """Sculpts a feathery drooping Pacific Northwest conifer bough with herringbone-fanned
+    slender arched evergreen needle sprays (replacing blocky diamond/kite polyhedra)."""
     fwd = Vector((math.cos(angle_z), math.sin(angle_z), 0.0))
     right = Vector((-math.sin(angle_z), math.cos(angle_z), 0.0))
     up = Vector((0.0, 0.0, 1.0))
 
-    # 3 main spine lobes + 2 fanned lateral side sub-fronds for rich layered silhouette!
-    sub_pads = [
-        # (f0, f1, side_off, yaw_bias, dz0, dz1, lw, lt)
-        (0.05, 0.46, 0.0, 0.0, 0.04, -droop * 0.24, width * 0.85, thickness * 1.05),
-        (0.30, 0.72, -width * 0.42, -0.35, -droop * 0.14, -droop * 0.56, width * 0.58, thickness * 0.82),
-        (0.30, 0.72, width * 0.42, 0.35, -droop * 0.14, -droop * 0.56, width * 0.58, thickness * 0.82),
-        (0.36, 0.80, 0.0, 0.0, -droop * 0.16, -droop * 0.54, width * 0.82, thickness * 0.90),
-        (0.64, 1.05, 0.0, 0.0, -droop * 0.46, -droop * 0.36, width * 0.52, thickness * 0.70),
-    ]
-    for f0, f1, side_off, yaw_bias, dz0, dz1, lw, lt in sub_pads:
+    # Slender herringbone feathery needle-spray specs:
+    # (start_frac, end_frac, side_off_ratio, yaw_rad, droop0, droop1, spray_half_w, spray_thick)
+    if dense:
+        sprays = [
+            # Inner paired flanking sprays (sweeping out & drooping gently)
+            (0.06, 0.50, -0.58, -0.52, -0.02, -0.34, 0.24, 0.42),
+            (0.06, 0.50, 0.58, 0.52, -0.02, -0.34, 0.24, 0.42),
+            # Mid paired feathery lateral sprays
+            (0.28, 0.78, -0.68, -0.44, -0.18, -0.72, 0.22, 0.38),
+            (0.28, 0.78, 0.68, 0.44, -0.18, -0.72, 0.22, 0.38),
+            # Outer forward-chevron sprays creating ragged spruce silhouette tips
+            (0.52, 0.94, -0.38, -0.26, -0.42, -0.84, 0.17, 0.32),
+            (0.52, 0.94, 0.38, 0.26, -0.42, -0.84, 0.17, 0.32),
+            # Central sweeping leader spray with gentle upturned outer conifer tip
+            (0.18, 1.08, 0.0, 0.0, -0.06, -0.66, 0.22, 0.40),
+        ]
+    else:
+        sprays = [
+            (0.06, 0.58, -0.56, -0.48, -0.02, -0.38, 0.24, 0.40),
+            (0.06, 0.58, 0.56, 0.48, -0.02, -0.38, 0.24, 0.40),
+            (0.36, 0.88, -0.40, -0.28, -0.24, -0.68, 0.19, 0.34),
+            (0.36, 0.88, 0.40, 0.28, -0.24, -0.68, 0.19, 0.34),
+            (0.16, 1.06, 0.0, 0.0, -0.04, -0.54, 0.21, 0.38),
+        ]
+
+    for f0, f1, side_r, yaw_bias, d0, d1, sw_ratio, st_ratio in sprays:
         sub_fwd = (fwd * math.cos(yaw_bias) + right * math.sin(yaw_bias)).normalized()
         sub_right = Vector((-sub_fwd.y, sub_fwd.x, 0.0))
-        p0 = root_pt + fwd * (length * f0) + right * (side_off * 0.35) + up * dz0
-        p_tip = root_pt + fwd * (length * f1) + right * side_off + up * dz1
-        p_mid = (p0 + p_tip) * 0.52 + up * (lt * 0.32)
+
+        p0 = root_pt + fwd * (length * f0) + right * (width * side_r * 0.22) + up * (droop * d0)
+        p_tip = root_pt + fwd * (length * f1) + right * (width * side_r) + up * (droop * d1)
+        # Arched spine midpoint biased slightly toward base for natural feathery conifer taper
+        p_mid = p0 * 0.56 + p_tip * 0.44 + up * (thickness * st_ratio * 0.55)
+
+        lw = max(0.045, width * sw_ratio)
+        lt = max(0.024, thickness * st_ratio)
 
         tmp = bmesh.new()
         v_base = tmp.verts.new(p0)
-        v_top = tmp.verts.new(p_mid + up * (lt * 0.82))
-        v_bot = tmp.verts.new(p_mid - up * (lt * 0.50))
-        v_l = tmp.verts.new(p_mid - sub_right * lw - up * (lt * 0.44))
-        v_r = tmp.verts.new(p_mid + sub_right * lw - up * (lt * 0.44))
+        v_top = tmp.verts.new(p_mid + up * (lt * 0.65))
+        v_bot = tmp.verts.new(p_mid - up * (lt * 0.45))
+        v_l = tmp.verts.new(p_mid - sub_right * lw - up * (lt * 0.30))
+        v_r = tmp.verts.new(p_mid + sub_right * lw - up * (lt * 0.30))
         v_tip = tmp.verts.new(p_tip)
 
         for tri in (
@@ -730,29 +819,31 @@ def add_pine_bough_frond(
 def gen_conifer_needle_maps(
     size: int = 256,
     seed: int = 103,
-    deep: tuple[float, float, float] = (0.07, 0.14, 0.11),
-    tip: tuple[float, float, float] = (0.16, 0.26, 0.20),
+    deep: tuple[float, float, float] = (0.06, 0.14, 0.11),
+    tip: tuple[float, float, float] = (0.17, 0.29, 0.23),
 ) -> tuple[Any, Any]:
-    """Deterministic mottled Pacific Northwest conifer needle albedo + bump via pbr.gen_fbm."""
-    coarse = pbr.gen_fbm(size, seed, octaves=4, base_freq=6)
+    """Deterministic feathery herringbone Pacific Northwest conifer needle albedo + bump."""
+    coarse = pbr.gen_fbm(size, seed, octaves=4, base_freq=5)
     fine = pbr.gen_fbm(size, seed + 17, octaves=4, base_freq=22)
-    yy = np.linspace(0.0, 24.0 * math.pi, size, dtype=np.float32)[:, None]
-    xx = np.linspace(0.0, 10.0 * math.pi, size, dtype=np.float32)[None, :]
-    streaks = 0.5 + 0.5 * np.sin(yy + xx * 0.6 + fine * 5.0)
-    mix = np.clip(0.55 * coarse + 0.30 * fine + 0.15 * streaks, 0.0, 1.0)
+    yv, xv = np.mgrid[0:size, 0:size].astype(np.float32) / float(size)
+    # Fine herringbone pine-needle sprays fanning out from central twig axis
+    chevron = np.abs(((xv * 4.0) % 1.0) - 0.5)
+    needles = 0.5 + 0.5 * np.sin((yv * 28.0 + chevron * 18.0 + fine * 1.4) * 2.0 * math.pi)
+    dark_gaps = np.clip((0.5 + 0.5 * np.sin((yv * 11.0 + coarse * 2.2) * 2.0 * math.pi)), 0.0, 1.0)
+    mix = np.clip(0.42 * coarse + 0.26 * fine + 0.22 * needles + 0.10 * dark_gaps, 0.0, 1.0)
     albedo = np.empty((size, size, 3), dtype=np.float32)
     for c in range(3):
         albedo[:, :, c] = np.clip(deep[c] + (tip[c] - deep[c]) * mix, 0.0, 1.0)
-    bump = np.clip(0.50 * fine + 0.35 * streaks + 0.15 * coarse, 0.0, 1.0).astype(np.float32)
+    bump = np.clip(0.42 * needles + 0.38 * fine + 0.20 * coarse, 0.0, 1.0).astype(np.float32)
     return albedo, bump
 
 
 def build_dead_pine(bpy: Any) -> None:
     """Realistic Pacific Northwest weathered forest conifer: tapered ridged/gnarled bark trunk
-    with root flare, crooked bare lower dead snag limbs, and multi-layered organic drooping
-    dark-evergreen bough clusters (7.2m)."""
-    # 4 materials (<= 5 budget) with mossy bark & Pacific Northwest conifer needle UV-PBR textures
-    bark_alb, _, bark_bump = pbr.gen_bark_maps(size=256, seed=101, moss=0.38)
+    with splayed roots, crooked bare deadwood snag limbs, hanging swamp moss wisps, and layered
+    feathery 3-tier drooping evergreen conifer fronds (7.2m)."""
+    # 5 materials (<= 5 budget) with mossy bark, deadwood snags, conifer needles & swamp moss
+    bark_alb, _, bark_bump = pbr.gen_bark_maps(size=256, seed=101, moss=0.40)
     mat_bark = pbr.make_pbr_textured_material(
         "DeadPineBarkDark",
         bark_alb,
@@ -760,38 +851,39 @@ def build_dead_pine(bpy: Any) -> None:
         bump_strength=0.45,
         metallic=0.02,
         roughness=0.90,
-        jpeg_quality=80,
+        jpeg_quality=76,
     )
-    snag_alb, _, _ = pbr.gen_bark_maps(size=256, seed=102, moss=0.14)
+    snag_alb, _, _ = pbr.gen_bark_maps(size=256, seed=102, moss=0.12)
     mat_snag = pbr.make_pbr_textured_material(
         "DeadPineDeadwood",
         snag_alb,
         metallic=0.02,
         roughness=0.86,
-        jpeg_quality=78,
+        jpeg_quality=74,
     )
     deep_alb, deep_bump = gen_conifer_needle_maps(
-        size=256, seed=103, deep=(0.06, 0.13, 0.10), tip=(0.15, 0.25, 0.19)
+        size=256, seed=103, deep=(0.06, 0.14, 0.11), tip=(0.16, 0.28, 0.22)
     )
     mat_deep = pbr.make_pbr_textured_material(
         "DeadPineNeedleDeep",
         deep_alb,
         bump_map=deep_bump,
-        bump_strength=0.36,
+        bump_strength=0.38,
         metallic=0.02,
         roughness=0.78,
-        jpeg_quality=78,
+        jpeg_quality=74,
     )
     frost_alb, _ = gen_conifer_needle_maps(
-        size=256, seed=104, deep=(0.11, 0.20, 0.16), tip=(0.24, 0.35, 0.28)
+        size=256, seed=104, deep=(0.11, 0.21, 0.18), tip=(0.24, 0.37, 0.31)
     )
     mat_frost = pbr.make_pbr_textured_material(
         "DeadPineNeedleFrost",
         frost_alb,
         metallic=0.02,
         roughness=0.74,
-        jpeg_quality=78,
+        jpeg_quality=74,
     )
+    mat_moss = make_material(bpy, "DeadPineSwampMoss", "#4B5D42", roughness=0.90, metallic=0.0)
 
     # --- 1. Ridged Gnarled Tapered Bark Trunk & 5 Splayed Root Flares seated at z=0 ---
     bm_bark = bmesh.new()
@@ -811,17 +903,17 @@ def build_dead_pine(bpy: Any) -> None:
         trunk_pts,
         trunk_rads,
         segments=10,
-        ridge_amp=0.15,
+        ridge_amp=0.16,
         ridge_freq=5,
-        twist_rate=1.6,
+        twist_rate=1.7,
     )
     for i in range(5):
         ang = (2.0 * math.pi * i) / 5.0 + 0.35
         ca, sa = math.cos(ang), math.sin(ang)
         root_pts = [
             (ca * 0.18, sa * 0.18, 0.72),
-            (ca * 0.42, sa * 0.42, 0.28),
-            (ca * 0.76, sa * 0.76, 0.04),
+            (ca * 0.44, sa * 0.44, 0.28),
+            (ca * 0.78, sa * 0.78, 0.04),
         ]
         add_swept_tube(bm_bark, root_pts, [0.16, 0.11, 0.045], segments=7)
     new_mesh_object(
@@ -838,66 +930,96 @@ def build_dead_pine(bpy: Any) -> None:
         uv_z_max=7.2,
     )
 
-    # --- 2. Crooked Bare Lower Dead Snag Limbs & Exposed Bough Skeleton ---
+    # --- 2. Crooked Bare Lower & Broken Upper Deadwood Snag Limbs ---
     bm_snag = bmesh.new()
     snag_chains = [
-        ([(0.06, -0.04, 1.25), (0.68, -0.26, 1.44), (1.32, -0.44, 1.32), (1.58, -0.58, 1.50)], [0.085, 0.058, 0.036, 0.014]),
-        ([(0.68, -0.26, 1.44), (1.04, -0.80, 1.68), (1.26, -1.06, 1.88)], [0.044, 0.026, 0.012]),
-        ([(0.03, 0.01, 1.66), (-0.66, 0.28, 1.82), (-1.32, 0.42, 1.68), (-1.52, 0.56, 1.92)], [0.082, 0.055, 0.034, 0.014]),
-        ([(-0.66, 0.28, 1.82), (-1.06, -0.14, 2.04), (-1.28, -0.32, 2.24)], [0.042, 0.024, 0.012]),
-        ([(0.01, 0.03, 2.06), (0.28, 0.76, 2.22), (0.50, 1.28, 2.10), (0.62, 1.48, 2.26)], [0.072, 0.044, 0.024, 0.012]),
-        ([(0.02, -0.02, 2.38), (-0.42, -0.80, 2.52), (-0.72, -1.28, 2.38)], [0.068, 0.040, 0.014]),
-        ([(0.04, -0.03, 2.66), (0.72, 0.48, 2.54), (1.24, 0.84, 2.32)], [0.058, 0.036, 0.014]),
-        ([(-0.04, 0.05, 3.25), (-0.82, -0.45, 3.10), (-1.28, -0.76, 2.86)], [0.052, 0.032, 0.014]),
+        ([(0.06, -0.04, 1.25), (0.68, -0.26, 1.44), (1.32, -0.44, 1.32), (1.58, -0.58, 1.50)], [0.085, 0.056, 0.034, 0.013]),
+        ([(0.68, -0.26, 1.44), (1.04, -0.80, 1.68), (1.26, -1.06, 1.88)], [0.042, 0.025, 0.011]),
+        ([(0.03, 0.01, 1.66), (-0.66, 0.28, 1.82), (-1.32, 0.42, 1.68), (-1.52, 0.56, 1.92)], [0.082, 0.054, 0.032, 0.013]),
+        ([(-0.66, 0.28, 1.82), (-1.06, -0.14, 2.04), (-1.28, -0.32, 2.24)], [0.040, 0.024, 0.011]),
+        ([(0.01, 0.03, 2.06), (0.28, 0.76, 2.22), (0.50, 1.28, 2.10), (0.62, 1.48, 2.26)], [0.070, 0.042, 0.024, 0.011]),
+        ([(0.02, -0.02, 2.38), (-0.42, -0.80, 2.52), (-0.72, -1.28, 2.38)], [0.065, 0.038, 0.013]),
+        # Exposed gnarled deadwood snags poking cleanly through mid/upper conifer tiers
+        ([(-0.05, 0.06, 3.82), (0.86, 0.62, 3.68), (1.46, 0.94, 3.84)], [0.052, 0.030, 0.012]),
+        ([(-0.06, 0.06, 4.55), (-0.84, -0.52, 4.44), (-1.34, -0.82, 4.62)], [0.046, 0.028, 0.011]),
+        ([(0.03, -0.01, 5.76), (0.52, -0.44, 5.88), (0.86, -0.68, 6.08)], [0.036, 0.022, 0.010]),
     ]
     for pts, rads in snag_chains:
-        add_swept_tube(bm_snag, pts, rads, segments=6)
+        add_swept_tube(bm_snag, pts, rads, segments=5)
     new_mesh_object(
         bpy, "DeadPineSnagLimbs", bm_snag, mat_snag, smooth_angle_deg=50.0, uv_mode="box", uv_scale=1.1
     )
 
-    # --- 3. Multi-Layered Organic Drooping Lower & Mid Evergreen Bough Clusters ---
+    # --- 3. Tier 1 & Lower-Tier 2 Feathery Drooping Evergreen Conifer Fronds ---
     bm_deep = bmesh.new()
+    moss_anchors: list[tuple[float, float, float]] = []
     deep_whorls = [
-        (2.85, (0.01, 0.03), 7, 1.88, 0.56, 0.68, 0.24, 0.15),
-        (3.55, (-0.04, 0.06), 7, 1.66, 0.52, 0.60, 0.22, 0.62),
-        (4.25, (-0.06, 0.06), 6, 1.44, 0.46, 0.52, 0.20, 1.08),
+        # (z_center, (tx, ty), count, bough_len, bough_width, droop, thickness, rot_offset)
+        (2.68, (0.01, 0.03), 6, 2.02, 0.78, 0.72, 0.20, 0.14),
+        (3.42, (-0.04, 0.06), 6, 1.78, 0.70, 0.62, 0.18, 0.68),
+        (4.18, (-0.06, 0.06), 6, 1.52, 0.62, 0.54, 0.16, 1.15),
     ]
-    for zc, (tx, ty), count, blen, bwid, droop, thick, rot_off in deep_whorls:
+    for w_idx, (zc, (tx, ty), count, blen, bwid, droop, thick, rot_off) in enumerate(deep_whorls):
         for k in range(count):
-            ang = rot_off + (2.0 * math.pi * k) / count + 0.14 * math.sin(k * 2.3)
-            var = 0.86 + 0.24 * ((k * 3) % 4) / 3.0
-            root = Vector((tx + math.cos(ang) * 0.12, ty + math.sin(ang) * 0.12, zc + 0.12 * math.cos(k * 1.9)))
-            add_pine_bough_frond(bm_deep, root, ang, blen * var, bwid * var, droop * var, thick)
+            ang = rot_off + (2.0 * math.pi * k) / count + 0.16 * math.sin(k * 2.3 + w_idx)
+            var = 0.86 + 0.24 * ((k * 3 + w_idx) % 4) / 3.0
+            root = Vector((tx + math.cos(ang) * 0.10, ty + math.sin(ang) * 0.10, zc + 0.10 * math.cos(k * 1.9)))
+            add_pine_bough_frond(
+                bm_deep, root, ang, blen * var, bwid * var, droop * var, thick, dense=True
+            )
+            if w_idx < 2 and (k % 2 == w_idx % 2):
+                m_dist = blen * var * 0.58
+                moss_anchors.append(
+                    (
+                        root.x + math.cos(ang) * m_dist,
+                        root.y + math.sin(ang) * m_dist,
+                        root.z - droop * var * 0.34,
+                    )
+                )
     new_mesh_object(
-        bpy, "DeadPineDeepBoughs", bm_deep, mat_deep, smooth_angle_deg=52.0, uv_mode="box", uv_scale=0.85
+        bpy, "DeadPineDeepBoughs", bm_deep, mat_deep, smooth_angle_deg=54.0, uv_mode="box", uv_scale=0.90
     )
 
-    # --- 4. Upper Frosted Twilight-Pine Bough Clusters & Ragged Spire Crown ---
+    # --- 4. Tier 2-Upper & Tier 3 Feathery Twilight-Spire Crown Fronds ---
     bm_frost = bmesh.new()
     upper_whorls = [
-        (4.88, (0.00, 0.02), 6, 1.22, 0.40, 0.44, 0.18, 0.35),
-        (5.48, (0.04, -0.02), 6, 0.96, 0.34, 0.34, 0.16, 0.88),
-        (6.05, (0.03, 0.00), 5, 0.70, 0.27, 0.24, 0.14, 1.35),
-        (6.55, (0.01, 0.00), 5, 0.44, 0.19, 0.15, 0.12, 0.22),
+        (4.88, (0.00, 0.02), 6, 1.28, 0.52, 0.44, 0.15, 0.34, True),
+        (5.52, (0.04, -0.02), 5, 1.00, 0.42, 0.34, 0.13, 0.92, False),
+        (6.10, (0.03, 0.00), 5, 0.72, 0.32, 0.24, 0.11, 1.42, False),
+        (6.62, (0.01, 0.00), 4, 0.46, 0.22, 0.14, 0.09, 0.25, False),
     ]
-    for zc, (tx, ty), count, blen, bwid, droop, thick, rot_off in upper_whorls:
+    for zc, (tx, ty), count, blen, bwid, droop, thick, rot_off, is_dense in upper_whorls:
         for k in range(count):
-            ang = rot_off + (2.0 * math.pi * k) / count + 0.12 * math.cos(k * 2.1)
-            var = 0.88 + 0.20 * ((k * 5) % 3) / 2.0
-            root = Vector((tx + math.cos(ang) * 0.06, ty + math.sin(ang) * 0.06, zc + 0.08 * math.sin(k * 1.7)))
-            add_pine_bough_frond(bm_frost, root, ang, blen * var, bwid * var, droop * var, thick)
+            ang = rot_off + (2.0 * math.pi * k) / count + 0.14 * math.cos(k * 2.1)
+            var = 0.88 + 0.22 * ((k * 5) % 3) / 2.0
+            root = Vector((tx + math.cos(ang) * 0.06, ty + math.sin(ang) * 0.06, zc + 0.07 * math.sin(k * 1.7)))
+            add_pine_bough_frond(
+                bm_frost, root, ang, blen * var, bwid * var, droop * var, thick, dense=is_dense
+            )
     add_swept_tube(
         bm_frost,
         [(0.0, 0.0, 6.72), (0.02, -0.01, 6.98), (0.0, 0.0, 7.20)],
-        [0.18, 0.10, 0.02],
-        segments=7,
-        ridge_amp=0.20,
+        [0.16, 0.09, 0.018],
+        segments=6,
+        ridge_amp=0.22,
         ridge_freq=3,
     )
     new_mesh_object(
-        bpy, "DeadPineUpperBoughs", bm_frost, mat_frost, smooth_angle_deg=52.0, uv_mode="box", uv_scale=0.95
+        bpy, "DeadPineUpperBoughs", bm_frost, mat_frost, smooth_angle_deg=54.0, uv_mode="box", uv_scale=1.0
     )
+
+    # --- 5. Subtle Hanging Pacific Northwest Swamp Moss Wisps Under Lower Boughs ---
+    bm_moss = bmesh.new()
+    for idx, (mx, my, mz) in enumerate(moss_anchors):
+        drop = 0.48 + (idx % 3) * 0.16
+        sway = 0.08 if idx % 2 == 0 else -0.07
+        m_pts = [
+            (mx, my, mz),
+            (mx + sway * 0.6, my - sway * 0.4, mz - drop * 0.52),
+            (mx + sway, my + sway * 0.5, mz - drop),
+        ]
+        add_swept_tube(bm_moss, m_pts, [0.048, 0.032, 0.010], segments=4)
+    new_mesh_object(bpy, "DeadPineSwampMoss", bm_moss, mat_moss, smooth_angle_deg=60.0)
 
 
 # ==============================================================================
@@ -1447,64 +1569,67 @@ def build_supply_crate(bpy: Any) -> None:
 
 
 def build_tendril_arch(bpy: Any) -> None:
-    """Colossal ~12m wide organic arch directly inspired by Ref 04: wide sweeping intertwined
-    gnarled obsidian-root cables & curved dead-wood branches arching high over the valley road,
-    with jagged fungal ridges and subtle glowing crimson & toxic-green fissure veins (9.5m tall)."""
-    # 5 materials (<= 6 budget) with striated obsidian-vein & organic glowing fissure UV-PBR
-    bark_alb, _, bark_bump = pbr.gen_obsidian_vein_maps(
-        size=256, seed=63, vein_color=(0.74, 0.09, 0.10)
+    """Colossal ~12m wide living obsidian-crimson Sludge Arch: intertwined glossy wet obsidian-tar
+    braids & flared root footings arcing high over the valley road, weeping tar filaments, thick
+    pulsing arterial crimson veins, and hanging ruby-magenta bio-pods (9.5m tall, zero neon-green)."""
+    # 5 materials (<= 6 budget), lean texture packing to stay comfortably <= 240 KB
+    tar_alb, _, tar_bump = pbr.gen_flowing_sludge_tar_maps(
+        size=256,
+        seed=67,
+        vein_color=(0.90, 0.10, 0.13),
+        amber_accent=(1.0, 0.36, 0.12),
+        vein_density=0.52,
+        roughness_min=0.11,
+        roughness_max=0.18,
     )
-    mat_bark = pbr.make_pbr_textured_material(
-        "ArchObsidianBark",
-        bark_alb,
-        bump_map=bark_bump,
-        bump_strength=0.42,
-        metallic=0.22,
-        roughness=0.46,
-        jpeg_quality=80,
+    mat_tar = pbr.make_pbr_textured_material(
+        "ArchFlowingObsidianTar",
+        tar_alb,
+        bump_map=tar_bump,
+        bump_strength=0.40,
+        metallic=0.08,
+        roughness=0.15,
+        jpeg_quality=70,
     )
-    root_alb, _, root_bump = pbr.gen_obsidian_vein_maps(
-        size=256, seed=64, vein_color=(0.18, 0.72, 0.14)
-    )
-    mat_root = pbr.make_pbr_textured_material(
-        "ArchCharcoalRoot",
-        root_alb,
-        bump_map=root_bump,
-        bump_strength=0.38,
-        metallic=0.26,
-        roughness=0.38,
-        jpeg_quality=80,
-    )
-    mat_ridge = make_material(bpy, "ArchFungalRidge", "#3B464F", roughness=0.58, metallic=0.14)
+    mat_sinew = make_material(bpy, "ArchWetObsidianSinew", "#131820", roughness=0.14, metallic=0.12)
+
     crimson_alb, _, _ = pbr.gen_organic_pustule_maps(
-        size=256, seed=83, core=(0.90, 0.12, 0.18), dark=(0.24, 0.02, 0.04)
+        size=256, seed=83, core=(0.94, 0.12, 0.18), dark=(0.24, 0.02, 0.04)
     )
     mat_crimson = pbr.make_pbr_textured_material(
-        "ArchCrimsonFissure",
+        "ArchCrimsonArteries",
         crimson_alb,
         metallic=0.0,
-        roughness=0.22,
-        emission_color=(0.95, 0.12, 0.22),
-        emission_strength=1.85,
-        jpeg_quality=78,
+        roughness=0.16,
+        emission_color=(0.92, 0.11, 0.17),
+        emission_strength=1.68,
+        jpeg_quality=70,
     )
-    toxic_alb, _, _ = pbr.gen_organic_pustule_maps(
-        size=256, seed=84, core=(0.20, 0.90, 0.14), dark=(0.05, 0.22, 0.04)
+    ruby_alb, _, _ = pbr.gen_organic_pustule_maps(
+        size=128, seed=87, core=(0.98, 0.16, 0.34), dark=(0.28, 0.02, 0.08)
     )
-    mat_toxic = pbr.make_pbr_textured_material(
-        "ArchToxicFissure",
-        toxic_alb,
+    mat_ruby = pbr.make_pbr_textured_material(
+        "ArchRubyBioPods",
+        ruby_alb,
         metallic=0.0,
-        roughness=0.24,
-        emission_color=(0.24, 0.96, 0.16),
+        roughness=0.14,
+        emission_color=(0.96, 0.15, 0.32),
         emission_strength=1.55,
-        jpeg_quality=78,
+        jpeg_quality=72,
+    )
+    mat_ember = make_material(
+        bpy,
+        "ArchEmberCorePores",
+        "#FF4A1C",
+        roughness=0.16,
+        metallic=0.0,
+        emission_hex="#FF4A1C",
+        emission_strength=1.80,
     )
 
     def arch_centerline(u: float) -> Vector:
         """Broad sweeping natural overpass arch inspired by Ref 04: ~12.4m wide, broad rounded
         shoulders with >6.8m road clearance underneath and organic S-curve depth."""
-        # Wide rounded arch curve using smooth bowed profile
         theta = math.pi * (1.0 - u)
         x = 6.2 * math.cos(theta) + 0.55 * math.sin(2.0 * theta)
         sin_t = max(0.0, math.sin(theta))
@@ -1512,13 +1637,13 @@ def build_tendril_arch(bpy: Any) -> None:
         y = 1.05 * math.sin(math.pi * u * 2.0) + 0.50 * sin_t
         return Vector((x, y, max(0.0, z)))
 
-    # --- 1. Three Colossal Intertwined Braided Main Obsidian Arch Trunks + Secondary Arch Loop ---
-    bm_bark = bmesh.new()
-    n_steps = 26
+    # --- 1. Three Braided Obsidian-Tar Main Trunks, Secondary Crown Loop & Flared Root Footings ---
+    bm_tar = bmesh.new()
+    n_steps = 22
     strand_configs = [
-        (0.0, 2.5, 0.56, 0.72, 0.44),
-        (2.094, 2.5, 0.52, 0.62, 0.36),
-        (4.188, 2.2, 0.48, 0.54, 0.30),
+        (0.0, 2.5, 0.56, 0.74, 0.44),
+        (2.094, 2.5, 0.52, 0.64, 0.36),
+        (4.188, 2.2, 0.48, 0.56, 0.30),
     ]
     for phase, turns, braid_r, r_base, r_mid in strand_configs:
         pts: list[tuple[float, float, float]] = []
@@ -1545,33 +1670,33 @@ def build_tendril_arch(bpy: Any) -> None:
             rads.append(r_mid + (r_base - r_mid) * (edge_t**1.5))
 
         add_swept_tube(
-            bm_bark,
+            bm_tar,
             pts,
             rads,
-            segments=9,
-            ridge_amp=0.16,
+            segments=8,
+            ridge_amp=0.17,
             ridge_freq=4,
-            twist_rate=4.2,
+            twist_rate=4.4,
             phase=phase,
         )
 
-    # Dramatic Ref 04 secondary sweeping side-loop arch branching high over the main crown!
+    # Secondary sweeping crown-loop arch branching high over the main span
     sub_arch_pts: list[tuple[float, float, float]] = []
     sub_arch_rads: list[float] = []
-    for s in range(18):
-        u = 0.06 + 0.84 * (s / 17.0)
+    for s in range(16):
+        u = 0.06 + 0.84 * (s / 15.0)
         c = arch_centerline(u)
-        arc_lift = math.sin(math.pi * (s / 17.0))
+        arc_lift = math.sin(math.pi * (s / 15.0))
         p = Vector((c.x + 0.55 * arc_lift, c.y - 1.55 * arc_lift, c.z + 1.18 * arc_lift))
         sub_arch_pts.append((p.x, p.y, p.z))
         sub_arch_rads.append(0.36 * (1.0 - 0.52 * arc_lift) + 0.16)
-    add_swept_tube(bm_bark, sub_arch_pts, sub_arch_rads, segments=8, ridge_amp=0.15, ridge_freq=3)
+    add_swept_tube(bm_tar, sub_arch_pts, sub_arch_rads, segments=7, ridge_amp=0.15, ridge_freq=3)
 
-    # Third lower sweeping flank buttress arc bridging left shoulder like Ref 04's layered vines!
+    # Lower flank buttress arc bridging left shoulder
     flank_pts: list[tuple[float, float, float]] = []
     flank_rads: list[float] = []
-    for s in range(12):
-        frac = s / 11.0
+    for s in range(11):
+        frac = s / 10.0
         u = 0.04 + 0.42 * frac
         c = arch_centerline(u)
         bow = math.sin(math.pi * frac)
@@ -1580,27 +1705,27 @@ def build_tendril_arch(bpy: Any) -> None:
             p.z = 0.0
         flank_pts.append((p.x, p.y, p.z))
         flank_rads.append(0.38 * (1.0 - 0.55 * frac) + 0.12)
-    add_swept_tube(bm_bark, flank_pts, flank_rads, segments=7, ridge_amp=0.14, ridge_freq=3)
+    add_swept_tube(bm_tar, flank_pts, flank_rads, segments=6, ridge_amp=0.14, ridge_freq=3)
 
-    new_mesh_object(
-        bpy, "TendrilArchMainBraids", bm_bark, mat_bark, smooth_angle_deg=62.0, uv_mode="box", uv_scale=0.22
-    )
-
-    # --- 2. Ground Anchor Root Buttresses, Curved Sweeping Gnarled Branches & Hanging Vines ---
-    bm_root = bmesh.new()
+    # Flared molten-veined obsidian root footings gripping organically into ground
     for side_x in (-6.2, 6.2):
         for k in range(6):
             ang = (2.0 * math.pi * k) / 6.0 + (0.25 if side_x < 0 else -0.35)
-            ca, sa = math.cos(ang), math.sin(ang)
+            sway = 0.16 if k % 2 == 0 else -0.16
             r_pts = [
-                (side_x + ca * 0.45, sa * 0.45, 2.35),
-                (side_x + ca * 1.15, sa * 1.15, 1.18),
-                (side_x + ca * 1.90, sa * 1.90, 0.36),
-                (side_x + ca * 2.45, sa * 2.45, 0.02),
+                (side_x + math.cos(ang) * 0.42, math.sin(ang) * 0.42, 2.40),
+                (side_x + math.cos(ang + sway * 0.5) * 1.18, math.sin(ang + sway * 0.5) * 1.18, 1.16),
+                (side_x + math.cos(ang - sway * 0.3) * 1.98, math.sin(ang - sway * 0.3) * 1.98, 0.34),
+                (side_x + math.cos(ang + sway * 0.2) * 2.65, math.sin(ang + sway * 0.2) * 2.65, 0.02),
             ]
-            add_swept_tube(bm_root, r_pts, [0.40, 0.30, 0.20, 0.07], segments=7, ridge_amp=0.14, ridge_freq=3)
+            add_swept_tube(bm_tar, r_pts, [0.42, 0.32, 0.21, 0.075], segments=6, ridge_amp=0.16, ridge_freq=3)
 
-    # Curved sweeping Ref 04 organic gnarled crown branches (curved arcs, NOT rigid spikes!)
+    new_mesh_object(
+        bpy, "TendrilArchMainBraids", bm_tar, mat_tar, smooth_angle_deg=62.0, uv_mode="box", uv_scale=0.24
+    )
+
+    # --- 2. Sweeping Gnarled Crown Branches, Weeping Hanging Tar Filaments & Dorsal Ridges ---
+    bm_sinew = bmesh.new()
     curved_branches = [
         (0.18, [(-0.7, 0.5, 1.1), (-1.5, 1.1, 1.9), (-2.3, 1.3, 2.1), (-2.8, 1.1, 1.6)], 0.26),
         (0.30, [(-0.4, -0.7, 1.0), (-0.9, -1.4, 1.7), (-1.5, -1.8, 1.9), (-1.9, -1.7, 1.5)], 0.22),
@@ -1617,74 +1742,116 @@ def build_tendril_arch(bpy: Any) -> None:
             b_pts.append((c.x + dx, c.y + dy, c.z + dz))
             frac = (idx + 1) / len(offsets)
             b_rads.append(max(0.025, r0 * (1.0 - frac * 0.88)))
-        add_swept_tube(bm_root, b_pts, b_rads, segments=6)
+        add_swept_tube(bm_sinew, b_pts, b_rads, segments=6)
 
-    # Graceful drooping vine filaments hanging under upper span (well above z=5.5m road clearance!)
-    for idx, u_val in enumerate((0.24, 0.35, 0.46, 0.56, 0.67, 0.76)):
+    # 10 graceful weeping tar filaments hanging beneath arch crown (strictly >= 5.5m road clearance!)
+    hanging_pod_anchors: list[tuple[float, float, float]] = []
+    for idx, u_val in enumerate((0.22, 0.28, 0.34, 0.41, 0.48, 0.54, 0.61, 0.68, 0.74, 0.79)):
         c = arch_centerline(u_val)
-        drop = 1.20 + (idx % 3) * 0.38
-        sway = 0.32 if idx % 2 == 0 else -0.28
+        drop = 1.15 + (idx % 3) * 0.42
+        sway = 0.28 if idx % 2 == 0 else -0.26
+        z_tip = max(5.55, c.z - drop)
         h_pts = [
-            (c.x, c.y, c.z - 0.25),
-            (c.x + sway * 0.5, c.y + 0.22, c.z - drop * 0.55),
-            (c.x + sway, c.y - 0.14, max(5.5, c.z - drop)),
+            (c.x, c.y, c.z - 0.22),
+            (c.x + sway * 0.5, c.y + 0.18, (c.z + z_tip) * 0.5),
+            (c.x + sway, c.y - 0.12, z_tip),
         ]
-        add_swept_tube(bm_root, h_pts, [0.11, 0.055, 0.016], segments=5)
+        add_swept_tube(bm_sinew, h_pts, [0.115, 0.055, 0.018], segments=5)
+        if idx in (1, 3, 4, 5, 7, 8):
+            hanging_pod_anchors.append((c.x + sway * 0.55, c.y + 0.08, max(5.85, c.z - drop * 0.55)))
 
-    new_mesh_object(
-        bpy, "TendrilArchRootsAndBranches", bm_root, mat_root, smooth_angle_deg=58.0, uv_mode="box", uv_scale=0.25
-    )
-
-    # --- 3. Jagged Fungal Ridges & Organic Bark Plates Hugging Arch Shoulders ---
-    bm_ridge = bmesh.new()
-    for i in range(14):
-        u = 0.12 + 0.76 * (i / 13.0)
+    # Jagged glossy obsidian dorsal fin-ridges along arch shoulders
+    for i in range(12):
+        u = 0.12 + 0.76 * (i / 11.0)
         c = arch_centerline(u)
         side_y = 0.42 if i % 2 == 0 else -0.42
-        h_ridge = 0.52 + (i % 3) * 0.20
+        h_ridge = 0.54 + (i % 3) * 0.18
         add_crystal_shard(
-            bm_ridge,
+            bm_sinew,
             (c.x, c.y + side_y * 0.65, c.z + 0.12),
             (c.x + (0.35 if u < 0.5 else -0.35), c.y + side_y * 1.15, c.z + h_ridge),
-            radius=0.19 + (i % 2) * 0.05,
+            radius=0.18 + (i % 2) * 0.04,
             sides=5,
         )
-    new_mesh_object(bpy, "TendrilArchFungalRidges", bm_ridge, mat_ridge, smooth_angle_deg=34.0)
+    new_mesh_object(bpy, "TendrilArchBranchesAndDrips", bm_sinew, mat_sinew, smooth_angle_deg=48.0)
 
-    # --- 4. Subtle Glowing Crimson Fissure Veins Winding Along Arch ---
+    # --- 3. Thick Pulsing Arterial Crimson Veins Winding Along Arch & Root Footings ---
     bm_crimson = bmesh.new()
-    for strand_idx, phase in enumerate((0.8, 3.9)):
+    for strand_idx, phase in enumerate((0.6, 2.7, 4.7)):
         v_pts: list[tuple[float, float, float]] = []
         v_rads: list[float] = []
         for s in range(18):
-            u = 0.08 + 0.84 * (s / 17.0)
+            u = 0.06 + 0.88 * (s / 17.0)
             c = arch_centerline(u)
             ang = phase + u * 2.5 * 2.0 * math.pi
-            r_off = 0.62 if strand_idx == 0 else 0.56
+            r_off = 0.64 if strand_idx == 0 else (0.58 if strand_idx == 1 else 0.54)
             v_pts.append((c.x, c.y + math.cos(ang) * r_off, c.z + math.sin(ang) * r_off))
-            v_rads.append(0.085 + 0.03 * math.sin(u * math.pi * 4.0))
+            v_rads.append(0.110 + 0.032 * math.sin(u * math.pi * 4.0 + strand_idx))
         add_swept_tube(bm_crimson, v_pts, v_rads, segments=5)
-    for side_x in (-5.8, 5.8):
-        add_icosphere(bm_crimson, 0.28, (side_x, 0.55, 1.45), subdivisions=1)
-        add_icosphere(bm_crimson, 0.24, (side_x * 0.90, -0.48, 2.55), subdivisions=1)
+    # Molten arterial crimson veins flaring down both root footings
+    for side_x in (-6.2, 6.2):
+        for k in range(4):
+            ang = (2.0 * math.pi * k) / 4.0 + (0.45 if side_x < 0 else -0.25)
+            ca, sa = math.cos(ang), math.sin(ang)
+            f_pts = [
+                (side_x + ca * 0.55, sa * 0.55, 2.15),
+                (side_x + ca * 1.32, sa * 1.32, 0.96),
+                (side_x + ca * 2.25, sa * 2.25, 0.16),
+            ]
+            add_swept_tube(bm_crimson, f_pts, [0.12, 0.095, 0.045], segments=5)
     new_mesh_object(
         bpy, "TendrilArchCrimsonVeins", bm_crimson, mat_crimson, smooth_angle_deg=65.0, uv_mode="box", uv_scale=0.45
     )
 
-    # --- 5. Subtle Glowing Toxic-Green Fissure Veins ---
-    bm_toxic = bmesh.new()
-    t_pts: list[tuple[float, float, float]] = []
-    t_rads: list[float] = []
-    for s in range(16):
-        u = 0.14 + 0.72 * (s / 15.0)
-        c = arch_centerline(u)
-        ang = 2.3 + u * 2.4 * 2.0 * math.pi
-        t_pts.append((c.x, c.y + math.cos(ang) * 0.58, c.z + math.sin(ang) * 0.58))
-        t_rads.append(0.075 + 0.025 * math.cos(u * math.pi * 3.0))
-    add_swept_tube(bm_toxic, t_pts, t_rads, segments=5)
+    # --- 4. Clustered Glowing Ruby-Magenta Bio-Pods Beneath Arch Crown & Along Shoulders ---
+    bm_ruby = bmesh.new()
+    for idx, (hx, hy, hz) in enumerate(hanging_pod_anchors):
+        add_icosphere(
+            bm_ruby,
+            0.34 + (idx % 2) * 0.06,
+            (hx, hy, hz),
+            scale=(0.88, 0.88, 1.35),
+            subdivisions=2,
+            wobble_amp=0.08,
+            wobble_seed=float(idx) * 1.7,
+        )
+        add_icosphere(
+            bm_ruby,
+            0.22,
+            (hx + 0.24 * (1 if idx % 2 == 0 else -1), hy + 0.14, hz + 0.18),
+            scale=(0.92, 0.88, 1.24),
+            subdivisions=1,
+            wobble_amp=0.07,
+            wobble_seed=float(idx) * 2.3 + 0.8,
+        )
+    # Embedded shoulder & lower-pillar crimson-magenta bio-sac clusters
+    for side_x in (-5.75, 5.75):
+        s_sign = -1.0 if side_x < 0 else 1.0
+        add_icosphere(bm_ruby, 0.34, (side_x, 0.58, 1.65), scale=(1.05, 0.95, 1.18), subdivisions=2, wobble_amp=0.08, wobble_seed=1.2)
+        add_icosphere(bm_ruby, 0.26, (side_x - s_sign * 0.42, -0.52, 2.75), scale=(1.0, 0.92, 1.15), subdivisions=2, wobble_amp=0.08, wobble_seed=2.4)
+        add_icosphere(bm_ruby, 0.22, (side_x - s_sign * 0.24, 0.72, 2.02), subdivisions=1, wobble_amp=0.07, wobble_seed=3.1)
+        add_icosphere(bm_ruby, 0.24, (side_x - s_sign * 0.95, 0.42, 4.15), subdivisions=1, wobble_amp=0.08, wobble_seed=4.5)
     new_mesh_object(
-        bpy, "TendrilArchToxicVeins", bm_toxic, mat_toxic, smooth_angle_deg=65.0, uv_mode="box", uv_scale=0.45
+        bpy, "TendrilArchRubyBioPods", bm_ruby, mat_ruby, smooth_angle_deg=68.0, uv_mode="box", uv_scale=0.85
     )
+
+    # --- 5. Hot Vermilion-Amber Arterial Knots in Footing Clefts & Crown Joints ---
+    bm_ember = bmesh.new()
+    for idx, u_val in enumerate((0.12, 0.26, 0.42, 0.58, 0.74, 0.88)):
+        c = arch_centerline(u_val)
+        side = 0.52 if idx % 2 == 0 else -0.52
+        add_icosphere(
+            bm_ember,
+            0.20 + (idx % 2) * 0.04,
+            (c.x, c.y + side, c.z - 0.12),
+            scale=(1.1, 0.9, 1.1),
+            subdivisions=1,
+            wobble_amp=0.08,
+            wobble_seed=float(idx) * 1.9,
+        )
+    for side_x in (-5.95, 5.95):
+        add_icosphere(bm_ember, 0.22, (side_x, 0.18, 0.95), subdivisions=1, wobble_amp=0.08, wobble_seed=5.2)
+    new_mesh_object(bpy, "TendrilArchEmberKnots", bm_ember, mat_ember, smooth_angle_deg=65.0)
 
 
 def build_model(bpy: Any, params: dict[str, Any] | None = None) -> None:

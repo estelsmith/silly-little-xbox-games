@@ -18,8 +18,10 @@ import type {
   CommandoClassId,
   ContextPrompt,
   GameMode,
+  HitMarkerKind,
   HubModalKind,
   InputDisplayMode,
+  KillFeedEntry,
   MissionRank,
   MissionStage,
   OperationId,
@@ -37,6 +39,9 @@ const GAUGE_RADIUS = 14.5;
 const GAUGE_CIRCUMFERENCE = Number((2 * Math.PI * GAUGE_RADIUS).toFixed(2));
 const PROMPT_RING_RADIUS = 19;
 const PROMPT_RING_CIRCUMFERENCE = Number((2 * Math.PI * PROMPT_RING_RADIUS).toFixed(2));
+const MAX_KILLFEED_ROWS = 3;
+const KILLFEED_FADE_SEC = 0.8;
+const EMPTY_KILL_FEED: readonly KillFeedEntry[] = [];
 
 type TextOrKeyPart = string | { readonly key: string };
 type BarracksFocusSection = ToxicHudSnapshot["barracksFocusSection"];
@@ -287,7 +292,41 @@ const HUD_STYLES = `
   background: radial-gradient(circle at center, rgba(220, 38, 38, 0) 48%, rgba(185, 20, 28, 0.74) 100%);
 }
 .tc-vignette.sludge {
-  background: radial-gradient(circle at center, rgba(44, 230, 109, 0) 58%, rgba(34, 180, 82, 0.46) 100%);
+  background: radial-gradient(
+    ellipse at center,
+    rgba(11, 14, 19, 0) 52%,
+    rgba(11, 14, 19, 0.56) 80%,
+    rgba(184, 20, 34, 0.3) 93%,
+    rgba(9, 11, 14, 0.92) 100%
+  );
+}
+.tc-vignette.sludge svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+@keyframes tc-heal-pulse {
+  0%, 100% {
+    opacity: 0.78;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+.tc-vignette.heal {
+  background: radial-gradient(
+    ellipse at center,
+    rgba(44, 230, 109, 0) 56%,
+    rgba(44, 230, 109, 0.2) 84%,
+    rgba(255, 208, 59, 0.24) 95%,
+    rgba(255, 208, 59, 0.34) 100%
+  );
+  box-shadow:
+    inset 0 0 44px rgba(255, 208, 59, 0.22),
+    inset 0 0 88px rgba(44, 230, 109, 0.2);
+}
+.tc-vignette.heal.active {
+  animation: tc-heal-pulse 1.5s ease-in-out infinite;
 }
 .tc-blood-spatter {
   position: absolute;
@@ -879,6 +918,58 @@ const HUD_STYLES = `
   font-variant-numeric: tabular-nums;
   text-shadow: var(--tc-hud-shadow);
 }
+.tc-killfeed {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  margin-top: 4px;
+  pointer-events: none;
+  contain: layout style;
+}
+.tc-killfeed-row {
+  display: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 1px 7px 1px 12px;
+  background: linear-gradient(270deg, rgba(5, 6, 9, 0.44) 0%, rgba(5, 6, 9, 0) 100%);
+  border-right: 2px solid rgba(239, 68, 68, 0.82);
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+  line-height: 1.15;
+  color: #f5f7fa;
+  text-shadow: var(--tc-hud-shadow);
+  white-space: nowrap;
+  will-change: opacity;
+}
+.tc-killfeed-row.headshot {
+  border-right-color: #e8c938;
+  color: #fef3c7;
+}
+.tc-kf-badge {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.95));
+}
+.tc-killfeed-row.headshot .tc-kf-badge {
+  display: inline-flex;
+}
+.tc-kf-label {
+  color: inherit;
+}
+.tc-kf-points {
+  color: #e8c938;
+  font-variant-numeric: tabular-nums;
+}
+.tc-killfeed-row.headshot .tc-kf-points {
+  color: #f87171;
+}
 
 /* ---- Center Crosshair, Hitmarker & Tactical Context Prompt ---- */
 .tc-crosshair {
@@ -936,8 +1027,8 @@ const HUD_STYLES = `
   opacity: 0;
 }
 .tc-crosshair.ads .tc-ch-dot {
-  opacity: 0.45;
-  background: #dc2626;
+  opacity: 0.18;
+  background: #ef4444;
 }
 .tc-crosshair.vehicle .tc-ch-arm {
   background: rgba(232, 201, 56, 0.92);
@@ -952,9 +1043,24 @@ const HUD_STYLES = `
   margin-top: -17px;
   display: none;
   pointer-events: none;
+  will-change: transform;
+  filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.92));
 }
 .tc-hitmarker.visible {
   display: block;
+}
+.tc-hitmarker.crit {
+  transform: scale(1.08);
+}
+.tc-hitmarker.kill {
+  transform: scale(1.24);
+  filter: drop-shadow(0 0 6px rgba(239, 68, 68, 0.85));
+}
+.tc-hm-kill-outer {
+  opacity: 0;
+}
+.tc-hitmarker.kill .tc-hm-kill-outer {
+  opacity: 1;
 }
 .tc-hitmarker-crit-tag {
   position: absolute;
@@ -966,12 +1072,15 @@ const HUD_STYLES = `
   font-size: 12px;
   font-weight: 900;
   letter-spacing: 1.3px;
-  color: #dc2626;
+  color: #f5b82e;
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.96);
   white-space: nowrap;
 }
 .tc-hitmarker.crit .tc-hitmarker-crit-tag {
   display: block;
+}
+.tc-hitmarker.kill.crit .tc-hitmarker-crit-tag {
+  color: #ef4444;
 }
 .tc-grenade-hazard {
   position: absolute;
@@ -3350,6 +3459,209 @@ function buildBloodSpatterOverlay(doc: Document): {
   return { root, clusters };
 }
 
+function buildSludgeVignetteOverlay(doc: Document): HTMLDivElement {
+  const root = doc.createElement("div");
+  root.className = "tc-vignette sludge";
+  root.dataset["hudField"] = "sludge-vignette";
+
+  const svg = createSvgElement(doc, "svg");
+  svg.setAttribute("viewBox", `0 0 ${String(LOGICAL_W)} ${String(LOGICAL_H)}`);
+  svg.setAttribute("width", String(LOGICAL_W));
+  svg.setAttribute("height", String(LOGICAL_H));
+  svg.setAttribute("aria-hidden", "true");
+
+  // Glossy obsidian-black dripping tar masses hugging outer perimeter & corners
+  // (center 210..1070 x 110..600 stays 100% clear of crosshair and HUD elements)
+  const tarMasses: readonly {
+    readonly d: string;
+    readonly fill: string;
+    readonly opacity: string;
+  }[] = [
+    // Top-left dripping obsidian tar curtain + viscous hanging tendrils
+    {
+      d: "M-8 -8 L244 -8 C236 16 218 22 212 46 C208 62 198 58 196 42 C194 26 178 24 166 44 C156 62 162 108 154 138 C150 150 140 148 140 134 C140 104 134 72 118 66 C98 58 88 86 78 122 C74 138 64 136 64 120 C64 94 46 86 28 112 C16 130 22 174 8 196 C2 206 -4 198 -8 208 Z",
+      fill: "#0B0E13",
+      opacity: "0.94",
+    },
+    // Top-right dripping obsidian tar curtain + hanging tendrils
+    {
+      d: "M1288 -8 L1036 -8 C1046 18 1064 24 1070 50 C1074 66 1084 62 1086 44 C1088 26 1106 24 1118 48 C1128 68 1120 116 1130 148 C1134 160 1144 158 1144 142 C1144 110 1152 78 1168 72 C1186 64 1196 92 1206 130 C1210 144 1220 142 1220 126 C1220 98 1238 92 1254 118 C1266 138 1260 182 1274 204 C1280 212 1284 206 1288 214 Z",
+      fill: "#0B0E13",
+      opacity: "0.94",
+    },
+    // Upper-edge secondary weeping tar drips (flanking compass cleanly)
+    {
+      d: "M272 -6 L312 -6 C306 18 308 58 300 88 C297 98 288 96 289 84 C290 56 282 22 272 -6 Z",
+      fill: "#090B0E",
+      opacity: "0.88",
+    },
+    {
+      d: "M966 -6 L1006 -6 C996 22 988 56 989 86 C990 98 981 100 978 88 C970 58 972 18 966 -6 Z",
+      fill: "#090B0E",
+      opacity: "0.88",
+    },
+    // Bottom-left creeping obsidian sludge corner mass
+    {
+      d: "M-8 728 L236 728 C216 704 192 698 174 676 C158 656 170 638 142 628 C116 618 96 638 72 614 C50 592 48 552 24 536 C12 528 4 538 -8 524 Z",
+      fill: "#090B0E",
+      opacity: "0.92",
+    },
+    // Bottom-right creeping obsidian sludge corner mass
+    {
+      d: "M1288 728 L1044 728 C1064 704 1088 698 1106 676 C1122 656 1110 638 1138 628 C1164 618 1184 638 1208 614 C1230 592 1232 552 1256 536 C1268 528 1276 538 1288 524 Z",
+      fill: "#090B0E",
+      opacity: "0.92",
+    },
+    // Left & right mid-rim creeping tar veins
+    {
+      d: "M-8 264 C18 274 38 292 32 322 C26 346 46 364 34 394 C26 414 10 416 -8 432 Z",
+      fill: "#0B0E13",
+      opacity: "0.86",
+    },
+    {
+      d: "M1288 272 C1262 282 1242 300 1248 330 C1254 354 1234 372 1246 402 C1254 422 1270 424 1288 440 Z",
+      fill: "#0B0E13",
+      opacity: "0.86",
+    },
+  ];
+
+  for (const mass of tarMasses) {
+    const p = createSvgElement(doc, "path");
+    p.setAttribute("d", mass.d);
+    p.setAttribute("fill", mass.fill);
+    p.setAttribute("fill-opacity", mass.opacity);
+    svg.appendChild(p);
+  }
+
+  // Arterial crimson rim veins & fibrous pore streaks glowing through obsidian tar (#B81422)
+  const crimsonVeins: readonly {
+    readonly d: string;
+    readonly width: string;
+    readonly opacity: string;
+  }[] = [
+    {
+      d: "M16 10 C42 26 68 38 72 82 M104 14 C126 32 146 58 147 128 M178 12 C192 22 204 34 206 50",
+      width: "2.4",
+      opacity: "0.82",
+    },
+    {
+      d: "M1264 10 C1238 26 1212 40 1210 88 M1176 14 C1154 34 1136 62 1137 136 M1102 12 C1088 22 1076 34 1074 52",
+      width: "2.4",
+      opacity: "0.82",
+    },
+    {
+      d: "M12 696 C46 672 86 658 136 644 M20 622 C44 628 62 642 78 666",
+      width: "2.2",
+      opacity: "0.76",
+    },
+    {
+      d: "M1268 696 C1234 672 1194 658 1144 644 M1260 622 C1236 628 1218 642 1202 666",
+      width: "2.2",
+      opacity: "0.76",
+    },
+    {
+      d: "M294 8 C295 36 296 62 295 82 M984 8 C983 36 982 64 983 84",
+      width: "1.8",
+      opacity: "0.74",
+    },
+    {
+      d: "M6 294 C20 314 24 348 16 388 M1274 302 C1260 322 1256 356 1264 396",
+      width: "2",
+      opacity: "0.72",
+    },
+  ];
+
+  for (const vein of crimsonVeins) {
+    const p = createSvgElement(doc, "path");
+    p.setAttribute("d", vein.d);
+    p.setAttribute("fill", "none");
+    p.setAttribute("stroke", "#B81422");
+    p.setAttribute("stroke-width", vein.width);
+    p.setAttribute("stroke-linecap", "round");
+    p.setAttribute("stroke-opacity", vein.opacity);
+    svg.appendChild(p);
+  }
+
+  // Wet dielectric sky specular sheen ridges + arterial crimson flecks & hanging tar drops
+  const flecks: readonly {
+    readonly cx: number;
+    readonly cy: number;
+    readonly rx: number;
+    readonly ry: number;
+    readonly fill: string;
+    readonly opacity: string;
+  }[] = [
+    // Viscous hanging tar drops below drip tips
+    { cx: 147, cy: 162, rx: 4.5, ry: 8.5, fill: "#0B0E13", opacity: "0.92" },
+    { cx: 69, cy: 152, rx: 4, ry: 7.5, fill: "#0B0E13", opacity: "0.88" },
+    { cx: 295, cy: 112, rx: 3.5, ry: 6.5, fill: "#090B0E", opacity: "0.86" },
+    { cx: 1137, cy: 172, rx: 4.5, ry: 8.5, fill: "#0B0E13", opacity: "0.92" },
+    { cx: 1213, cy: 158, rx: 4, ry: 7.5, fill: "#0B0E13", opacity: "0.88" },
+    { cx: 983, cy: 114, rx: 3.5, ry: 6.5, fill: "#090B0E", opacity: "0.86" },
+    // Glowing arterial crimson pore flecks (#B81422 / #DC2626)
+    { cx: 92, cy: 48, rx: 4.2, ry: 2.4, fill: "#B81422", opacity: "0.86" },
+    { cx: 152, cy: 96, rx: 2.6, ry: 4.5, fill: "#DC2626", opacity: "0.78" },
+    { cx: 34, cy: 124, rx: 3.2, ry: 2.4, fill: "#B81422", opacity: "0.82" },
+    { cx: 1188, cy: 52, rx: 4.2, ry: 2.4, fill: "#B81422", opacity: "0.86" },
+    { cx: 1132, cy: 102, rx: 2.6, ry: 4.5, fill: "#DC2626", opacity: "0.78" },
+    { cx: 1246, cy: 132, rx: 3.2, ry: 2.4, fill: "#B81422", opacity: "0.82" },
+    { cx: 112, cy: 668, rx: 4.5, ry: 2.6, fill: "#B81422", opacity: "0.8" },
+    { cx: 1168, cy: 668, rx: 4.5, ry: 2.6, fill: "#B81422", opacity: "0.8" },
+    // Glossy wet tar rim highlights
+    { cx: 145, cy: 124, rx: 1.8, ry: 12, fill: "#9AC8E8", opacity: "0.24" },
+    { cx: 1139, cy: 132, rx: 1.8, ry: 12, fill: "#9AC8E8", opacity: "0.24" },
+    { cx: 293, cy: 64, rx: 1.5, ry: 9, fill: "#9AC8E8", opacity: "0.22" },
+    { cx: 985, cy: 66, rx: 1.5, ry: 9, fill: "#9AC8E8", opacity: "0.22" },
+  ];
+
+  for (const fleck of flecks) {
+    const e = createSvgElement(doc, "ellipse");
+    e.setAttribute("cx", String(fleck.cx));
+    e.setAttribute("cy", String(fleck.cy));
+    e.setAttribute("rx", String(fleck.rx));
+    e.setAttribute("ry", String(fleck.ry));
+    e.setAttribute("fill", fleck.fill);
+    e.setAttribute("fill-opacity", fleck.opacity);
+    svg.appendChild(e);
+  }
+
+  root.appendChild(svg);
+  return root;
+}
+
+function buildHeadshotBadgeSvg(doc: Document): Element {
+  const svg = createSvgElement(doc, "svg");
+  svg.setAttribute("viewBox", "0 0 14 14");
+  svg.setAttribute("width", "12");
+  svg.setAttribute("height", "12");
+  svg.setAttribute("aria-hidden", "true");
+
+  const ring = createSvgElement(doc, "circle");
+  ring.setAttribute("cx", "7");
+  ring.setAttribute("cy", "7");
+  ring.setAttribute("r", "4.4");
+  ring.setAttribute("fill", "rgba(184,20,34,0.38)");
+  ring.setAttribute("stroke", "#E8C938");
+  ring.setAttribute("stroke-width", "1.3");
+  svg.appendChild(ring);
+
+  const cross = createSvgElement(doc, "path");
+  cross.setAttribute("d", "M7 0.8 V3.6 M7 10.4 V13.2 M0.8 7 H3.6 M10.4 7 H13.2");
+  cross.setAttribute("stroke", "#EF4444");
+  cross.setAttribute("stroke-width", "1.4");
+  cross.setAttribute("stroke-linecap", "square");
+  svg.appendChild(cross);
+
+  const dot = createSvgElement(doc, "circle");
+  dot.setAttribute("cx", "7");
+  dot.setAttribute("cy", "7");
+  dot.setAttribute("r", "1.3");
+  dot.setAttribute("fill", "#FEF3C7");
+  svg.appendChild(dot);
+
+  return svg;
+}
+
 function buildClassIconSvg(doc: Document, classId: CommandoClassId, size = 22): Element {
   const svg = createSvgElement(doc, "svg");
   svg.setAttribute("viewBox", "0 0 28 28");
@@ -3369,6 +3681,24 @@ function buildHitmarkerSvg(doc: Document): Element {
   svg.setAttribute("viewBox", "0 0 34 34");
   svg.setAttribute("width", "34");
   svg.setAttribute("height", "34");
+
+  const outerGroup = createSvgElement(doc, "g");
+  outerGroup.setAttribute("class", "tc-hm-kill-outer");
+  const outerPaths: readonly string[] = [
+    "M2.5 2.5 L10 10",
+    "M31.5 2.5 L24 10",
+    "M2.5 31.5 L10 24",
+    "M31.5 31.5 L24 24",
+  ];
+  for (const d of outerPaths) {
+    const p = createSvgElement(doc, "path");
+    p.setAttribute("d", d);
+    p.setAttribute("stroke", "#EF4444");
+    p.setAttribute("stroke-width", "2.8");
+    p.setAttribute("stroke-linecap", "square");
+    outerGroup.appendChild(p);
+  }
+  svg.appendChild(outerGroup);
 
   const paths: readonly string[] = ["M6 6 L13 13", "M28 6 L21 13", "M6 28 L13 21", "M28 28 L21 21"];
   for (const d of paths) {
@@ -3460,6 +3790,18 @@ function clampIndex(index: number, count: number): number {
   return Math.max(0, Math.min(count - 1, Math.floor(index)));
 }
 
+interface KillFeedRowSlot {
+  readonly rowEl: HTMLDivElement;
+  readonly labelEl: HTMLSpanElement;
+  readonly pointsEl: HTMLSpanElement;
+  lastVisible: boolean | null;
+  lastId: number;
+  lastLabel: string;
+  lastPoints: number;
+  lastHeadshot: boolean | null;
+  lastOpacityBucket: number;
+}
+
 export class SludgeSquadHud {
   private readonly actions: ToxicHudActions;
   private readonly styleEl: HTMLStyleElement | null;
@@ -3469,6 +3811,7 @@ export class SludgeSquadHud {
   // Vignettes & Screen-Edge Blood Spatter
   private readonly damageVignetteEl: HTMLDivElement | null = null;
   private readonly sludgeVignetteEl: HTMLDivElement | null = null;
+  private readonly healVignetteEl: HTMLDivElement | null = null;
   private readonly bloodSpatterEl: HTMLDivElement | null = null;
   private readonly bloodClusterEls: readonly Element[] = [];
 
@@ -3479,6 +3822,7 @@ export class SludgeSquadHud {
   private readonly killsValEl: HTMLSpanElement | null = null;
   private readonly hordeValEl: HTMLSpanElement | null = null;
   private readonly timeValEl: HTMLSpanElement | null = null;
+  private readonly killFeedRows: readonly KillFeedRowSlot[] = [];
   private readonly sparePartsBadgeEl: HTMLDivElement | null = null;
   private readonly sparePartsValEl: HTMLSpanElement | null = null;
   private readonly radioBannerEl: HTMLDivElement | null = null;
@@ -3690,10 +4034,11 @@ export class SludgeSquadHud {
   private lastChInVehicle: boolean | null = null;
   private lastChWeapon: WeaponId | null = null;
   private lastChAdsBucket = -1;
-  private lastHitState: -1 | 0 | 1 | 2 = -1;
+  private lastHitState: -1 | 0 | 1 | 2 | 3 | 4 = -1;
 
   private lastDamageBucket = -1;
   private lastSludgeBucket = -1;
+  private lastHealVignetteVisible: boolean | null = null;
   private lastBloodBucket = -1;
   private lastBloodSeed = -1;
   private lastBloodActiveCount = -1;
@@ -3817,11 +4162,15 @@ export class SludgeSquadHud {
     root.appendChild(damageVig);
     this.damageVignetteEl = damageVig;
 
-    const sludgeVig = doc.createElement("div");
-    sludgeVig.className = "tc-vignette sludge";
-    sludgeVig.dataset["hudField"] = "sludge-vignette";
+    const sludgeVig = buildSludgeVignetteOverlay(doc);
     root.appendChild(sludgeVig);
     this.sludgeVignetteEl = sludgeVig;
+
+    const healVig = doc.createElement("div");
+    healVig.className = "tc-vignette heal";
+    healVig.dataset["hudField"] = "heal-vignette";
+    root.appendChild(healVig);
+    this.healVignetteEl = healVig;
 
     const bloodSpatter = buildBloodSpatterOverlay(doc);
     root.appendChild(bloodSpatter.root);
@@ -3837,6 +4186,7 @@ export class SludgeSquadHud {
     this.killsValEl = playing.killsVal;
     this.hordeValEl = playing.hordeVal;
     this.timeValEl = playing.timeVal;
+    this.killFeedRows = playing.killFeedRows;
     this.sparePartsBadgeEl = playing.sparePartsBadge;
     this.sparePartsValEl = playing.sparePartsVal;
     this.radioBannerEl = playing.radioBanner;
@@ -4316,6 +4666,47 @@ export class SludgeSquadHud {
     hubStatusWrap.appendChild(hubOpChip);
     hubStatusWrap.appendChild(rangeBadge);
     topRight.appendChild(hubStatusWrap);
+
+    // Compact Borderless Tactical Killfeed (3 pre-allocated persistent rows, zero DOM churn)
+    const killFeedWrap = doc.createElement("div");
+    killFeedWrap.className = "tc-killfeed";
+    killFeedWrap.dataset["hudField"] = "killfeed";
+    const killFeedRows: KillFeedRowSlot[] = [];
+    for (let i = 0; i < MAX_KILLFEED_ROWS; i += 1) {
+      const rowEl = doc.createElement("div");
+      rowEl.className = "tc-killfeed-row";
+      rowEl.dataset["killfeedRow"] = String(i);
+
+      const badgeEl = doc.createElement("span");
+      badgeEl.className = "tc-kf-badge";
+      badgeEl.dataset["kfBadge"] = "headshot";
+      badgeEl.appendChild(buildHeadshotBadgeSvg(doc));
+
+      const labelEl = doc.createElement("span");
+      labelEl.className = "tc-kf-label";
+      labelEl.dataset["kfLabel"] = "true";
+
+      const pointsEl = doc.createElement("span");
+      pointsEl.className = "tc-kf-points";
+      pointsEl.dataset["kfPoints"] = "true";
+
+      rowEl.appendChild(badgeEl);
+      rowEl.appendChild(labelEl);
+      rowEl.appendChild(pointsEl);
+      killFeedWrap.appendChild(rowEl);
+      killFeedRows.push({
+        rowEl,
+        labelEl,
+        pointsEl,
+        lastVisible: null,
+        lastId: -1,
+        lastLabel: "",
+        lastPoints: Number.NaN,
+        lastHeadshot: null,
+        lastOpacityBucket: -1,
+      });
+    }
+    topRight.appendChild(killFeedWrap);
     root.appendChild(topRight);
 
     // Center Crosshair, Hitmarker & Tactical Context Prompt
@@ -4713,6 +5104,7 @@ export class SludgeSquadHud {
       killsVal,
       hordeVal,
       timeVal,
+      killFeedRows,
       sparePartsBadge,
       sparePartsVal,
       radioBanner,
@@ -5627,6 +6019,7 @@ export class SludgeSquadHud {
       this.lastExtractVisible = false;
       this.extractBarEl?.classList.toggle("visible", false);
     }
+    this.clearKillFeed();
   }
 
   private updateLoadingOverlay(
@@ -5697,6 +6090,14 @@ export class SludgeSquadHud {
         this.sludgeVignetteEl.style.display = "none";
       }
     }
+    if (this.lastHealVignetteVisible !== false) {
+      this.lastHealVignetteVisible = false;
+      if (this.healVignetteEl) {
+        this.healVignetteEl.classList.toggle("active", false);
+        this.healVignetteEl.style.opacity = "0";
+        this.healVignetteEl.style.display = "none";
+      }
+    }
     if (this.lastBloodBucket !== 0) {
       this.lastBloodBucket = 0;
       if (this.bloodSpatterEl) {
@@ -5717,6 +6118,78 @@ export class SludgeSquadHud {
       this.lastGrenadeHazardFuseStep = -1;
       this.lastGrenadeHazardUrgent = null;
       this.grenadeHazardEl?.classList.toggle("visible", false);
+    }
+    this.clearKillFeed();
+  }
+
+  private clearKillFeed(): void {
+    for (const slot of this.killFeedRows) {
+      if (slot.lastVisible !== false) {
+        slot.lastVisible = false;
+        slot.lastId = -1;
+        slot.lastOpacityBucket = 0;
+        slot.rowEl.style.display = "none";
+        slot.rowEl.style.opacity = "0";
+      }
+    }
+  }
+
+  private updateKillFeed(entries: readonly KillFeedEntry[] | undefined): void {
+    const list = entries ?? EMPTY_KILL_FEED;
+    const total = list.length;
+    for (let i = 0; i < this.killFeedRows.length; i += 1) {
+      const slot = this.killFeedRows[i];
+      if (!slot) continue;
+      // Display newest entries at top, up to 3 persistent rows
+      const entry = i < total ? list[total - 1 - i] : undefined;
+      const safeTtl = entry && Number.isFinite(entry.ttlSec) ? entry.ttlSec : 0;
+      const visible = entry !== undefined && safeTtl > 0;
+
+      if (!visible) {
+        if (slot.lastVisible !== false) {
+          slot.lastVisible = false;
+          slot.lastId = -1;
+          slot.lastOpacityBucket = 0;
+          slot.rowEl.style.display = "none";
+          slot.rowEl.style.opacity = "0";
+        }
+        continue;
+      }
+
+      if (slot.lastVisible !== true) {
+        slot.lastVisible = true;
+        slot.rowEl.style.display = "flex";
+      }
+
+      if (
+        entry.id !== slot.lastId ||
+        entry.label !== slot.lastLabel ||
+        entry.points !== slot.lastPoints ||
+        entry.isHeadshot !== slot.lastHeadshot
+      ) {
+        slot.lastId = entry.id;
+        if (entry.label !== slot.lastLabel) {
+          slot.lastLabel = entry.label;
+          slot.labelEl.textContent = entry.label;
+        }
+        if (entry.points !== slot.lastPoints) {
+          slot.lastPoints = entry.points;
+          slot.pointsEl.textContent = entry.points > 0 ? `+${String(entry.points)}` : "";
+        }
+        if (entry.isHeadshot !== slot.lastHeadshot) {
+          slot.lastHeadshot = entry.isHeadshot;
+          slot.rowEl.classList.toggle("headshot", entry.isHeadshot);
+        }
+      }
+
+      const opacityBucket =
+        safeTtl >= KILLFEED_FADE_SEC
+          ? 10
+          : Math.max(1, Math.min(10, Math.round((safeTtl / KILLFEED_FADE_SEC) * 10)));
+      if (opacityBucket !== slot.lastOpacityBucket) {
+        slot.lastOpacityBucket = opacityBucket;
+        slot.rowEl.style.opacity = (opacityBucket / 10).toFixed(1);
+      }
     }
   }
 
@@ -5967,6 +6440,7 @@ export class SludgeSquadHud {
       this.lastElapsedFloor = elapsedFloor;
       if (this.timeValEl) this.timeValEl.textContent = formatMissionTime(elapsedFloor);
     }
+    this.updateKillFeed(snapshot.killFeed);
 
     // Bottom-Left Inline Spare Parts
     const safeParts = Math.max(
@@ -6120,18 +6594,34 @@ export class SludgeSquadHud {
       }
     }
 
-    const sludgeBucket = Math.min(10, Math.round(Math.max(0, snapshot.sludgeContamination) / 10));
+    const rawCoating =
+      snapshot.sludgeCoating !== undefined
+        ? snapshot.sludgeCoating
+        : snapshot.sludgeContamination / 100;
+    const safeCoating = Number.isFinite(rawCoating) ? Math.max(0, Math.min(1, rawCoating)) : 0;
+    const sludgeBucket =
+      safeCoating <= 0.005 ? 0 : Math.min(20, Math.max(1, Math.round(safeCoating * 20)));
     if (sludgeBucket !== this.lastSludgeBucket) {
       const firstWrite = this.lastSludgeBucket < 0;
       const prevVisible = this.lastSludgeBucket > 0;
       const nextVisible = sludgeBucket > 0;
       this.lastSludgeBucket = sludgeBucket;
       if (this.sludgeVignetteEl) {
-        const opacity = (sludgeBucket / 10) * 0.75;
+        const opacity = sludgeBucket > 0 ? Math.min(0.88, 0.16 + (sludgeBucket / 20) * 0.72) : 0;
         this.sludgeVignetteEl.style.opacity = opacity > 0 ? opacity.toFixed(2) : "0";
         if (firstWrite || nextVisible !== prevVisible) {
           this.sludgeVignetteEl.style.display = nextVisible ? "block" : "none";
         }
+      }
+    }
+
+    const showHeal = snapshot.isHealingVignette === true;
+    if (showHeal !== this.lastHealVignetteVisible) {
+      this.lastHealVignetteVisible = showHeal;
+      if (this.healVignetteEl) {
+        this.healVignetteEl.classList.toggle("active", showHeal);
+        this.healVignetteEl.style.opacity = showHeal ? "1" : "0";
+        this.healVignetteEl.style.display = showHeal ? "block" : "none";
       }
     }
 
@@ -6231,13 +6721,28 @@ export class SludgeSquadHud {
     }
 
     const hitVisible = snapshot.hitMarkerSec > 0;
-    const hitState: 0 | 1 | 2 = hitVisible ? (snapshot.hitMarkerCrit ? 2 : 1) : 0;
+    const resolvedHitKind: HitMarkerKind =
+      snapshot.hitMarkerKind ?? (snapshot.hitMarkerCrit ? "crit" : "hit");
+    const hitState: 0 | 1 | 2 | 3 | 4 = !hitVisible
+      ? 0
+      : resolvedHitKind === "kill"
+        ? snapshot.hitMarkerCrit
+          ? 4
+          : 3
+        : resolvedHitKind === "crit" || snapshot.hitMarkerCrit
+          ? 2
+          : 1;
     if (hitState !== this.lastHitState) {
       this.lastHitState = hitState;
       if (this.hitmarkerEl) {
+        const isCrit = hitState === 2 || hitState === 4;
+        const isKill = hitState === 3 || hitState === 4;
         this.hitmarkerEl.classList.toggle("visible", hitState !== 0);
-        this.hitmarkerEl.classList.toggle("crit", hitState === 2);
-        this.hitmarkerEl.style.color = hitState === 2 ? "#DC2626" : "#FFFFFF";
+        this.hitmarkerEl.classList.toggle("crit", isCrit);
+        this.hitmarkerEl.classList.toggle("kill", isKill);
+        this.hitmarkerEl.dataset["hitKind"] =
+          hitState === 0 ? "none" : isKill ? "kill" : isCrit ? "crit" : "hit";
+        this.hitmarkerEl.style.color = isKill ? "#EF4444" : isCrit ? "#F5B82E" : "#FFFFFF";
       }
     }
 

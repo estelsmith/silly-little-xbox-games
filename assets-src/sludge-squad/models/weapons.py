@@ -658,23 +658,23 @@ def build_assault_rifle(bpy: Any) -> None:
       - Barrel centerline: z = 0.064, muzzle y = -0.495
       - Optic window center: (0, -0.052, 0.142) -> scaled glTF Y = 0.1296
     """
-    # 6 materials (<= 8 budget) — weathered PS3 PBR textures
+    # 6 materials (<= 8 budget) — lifted brushed gunmetal edge-wear PBR for twilight highlights
     ar_gun_alb, ar_gun_rough, ar_gun_bump = pbr.gen_brushed_metal_maps(
-        size=256, seed=201, base=(0.13, 0.14, 0.16), wear=0.38, rust=0.0
+        size=256, seed=201, base=(0.22, 0.245, 0.28), wear=0.54, rust=0.0
     )
     mat_gun = pbr.make_pbr_textured_material(
         "ARMatteGunmetal",
         ar_gun_alb,
         roughness_map=_half_res_map(ar_gun_rough),
         bump_map=ar_gun_bump,
-        bump_strength=0.28,
-        metallic=0.78,
-        roughness=0.36,
-        jpeg_quality=80,
+        bump_strength=0.34,
+        metallic=0.80,
+        roughness=0.30,
+        jpeg_quality=78,
     )
 
     ar_poly_alb, ar_poly_rough, ar_poly_bump = pbr.gen_brushed_metal_maps(
-        size=256, seed=203, base=(0.09, 0.10, 0.11), wear=0.22
+        size=256, seed=203, base=(0.145, 0.16, 0.185), wear=0.30
     )
     mat_poly = pbr.make_pbr_textured_material(
         "ARPolymerGrip",
@@ -682,13 +682,13 @@ def build_assault_rifle(bpy: Any) -> None:
         roughness_map=_half_res_map(ar_poly_rough),
         bump_map=ar_poly_bump,
         bump_strength=0.34,
-        metallic=0.05,
-        roughness=0.72,
-        jpeg_quality=80,
+        metallic=0.06,
+        roughness=0.66,
+        jpeg_quality=78,
     )
 
     ar_org_alb, ar_org_rough, ar_org_bump = pbr.gen_painted_armor_maps(
-        size=256, seed=202, base=(0.82, 0.27, 0.08), mud_bottom=0.12, scratches=0.38
+        size=256, seed=202, base=(0.82, 0.27, 0.08), mud_bottom=0.12, scratches=0.40
     )
     mat_orange = pbr.make_pbr_textured_material(
         "ARSafetyOrange",
@@ -697,21 +697,21 @@ def build_assault_rifle(bpy: Any) -> None:
         bump_map=ar_org_bump,
         bump_strength=0.30,
         metallic=0.25,
-        roughness=0.45,
-        jpeg_quality=80,
+        roughness=0.44,
+        jpeg_quality=78,
     )
 
     ar_steel_alb, _ar_steel_rough, ar_steel_bump = pbr.gen_brushed_metal_maps(
-        size=128, seed=204, base=(0.42, 0.47, 0.53), wear=0.34, rust=0.0
+        size=128, seed=204, base=(0.50, 0.56, 0.63), wear=0.42, rust=0.0
     )
     mat_steel = pbr.make_pbr_textured_material(
         "ARTacticalSteel",
         ar_steel_alb,
         bump_map=ar_steel_bump,
-        bump_strength=0.22,
-        metallic=0.86,
-        roughness=0.28,
-        jpeg_quality=80,
+        bump_strength=0.24,
+        metallic=0.88,
+        roughness=0.24,
+        jpeg_quality=78,
     )
 
     mat_brass = make_material(bpy, "ARBrassAccent", "#B58D47", roughness=0.30, metallic=0.84)
@@ -734,18 +734,23 @@ def build_assault_rifle(bpy: Any) -> None:
     add_box(bm_gun, (0.044, 0.186, 0.044), (0.0, -0.028, 0.036), bevel=0.004)
     add_box(bm_gun, (0.048, 0.076, 0.052), (0.0, -0.094, 0.028), bevel=0.004)
     add_box(bm_gun, (0.052, 0.082, 0.012), (0.0, -0.095, 0.004))
-    # Brass deflector wedge & forward assist housing on +X side
-    add_box(bm_gun, (0.014, 0.022, 0.018), (0.026, 0.008, 0.068), (0.0, 0.0, 0.28))
+    # Sculpted beveled brass deflector wedge & forward assist housing on +X side
+    add_box(bm_gun, (0.016, 0.024, 0.020), (0.027, 0.009, 0.068), (0.0, 0.0, 0.34), bevel=0.0025)
     add_cylinder_between(
         bm_gun, (0.022, 0.032, 0.064), (0.036, 0.054, 0.060), 0.008, 0.0095, segments=10
     )
-    # Ejection port upper/lower frame ledges on +X side
-    add_box(bm_gun, (0.008, 0.076, 0.006), (0.024, -0.048, 0.078))
-    add_box(bm_gun, (0.008, 0.076, 0.006), (0.024, -0.048, 0.052))
+    # Beveled ejection port frame ledges, hinged dust-cover lip & mag release button on +X side
+    add_box(bm_gun, (0.010, 0.078, 0.007), (0.024, -0.048, 0.078), bevel=0.0015)
+    add_box(bm_gun, (0.010, 0.078, 0.007), (0.024, -0.048, 0.052), bevel=0.0015)
+    add_box(bm_gun, (0.006, 0.072, 0.012), (0.027, -0.048, 0.045), (0.0, 0.25, 0.0))
+    add_box(bm_gun, (0.007, 0.016, 0.010), (0.025, -0.088, 0.036), bevel=0.0015)
     # Receiver takedown pin bosses & fire selector switch
     for py in (0.060, -0.118):
         add_cylinder_between(bm_gun, (-0.025, py, 0.044), (0.025, py, 0.044), 0.0055, 0.0055, segments=8)
     add_box(bm_gun, (0.008, 0.024, 0.007), (-0.025, 0.016, 0.036), (0.35, 0.0, 0.0))
+    # Tactical receiver end-plate & QD sling swivel socket (-X side)
+    add_box(bm_gun, (0.044, 0.012, 0.038), (0.0, 0.084, 0.062), bevel=0.002)
+    add_cylinder_between(bm_gun, (-0.022, 0.084, 0.060), (-0.030, 0.084, 0.060), 0.008, 0.008, segments=8)
 
     # Top Picatinny rail spine (receiver + handguard continuous top rail)
     add_box(bm_gun, (0.028, 0.415, 0.007), (0.0, -0.130, 0.093))
@@ -791,16 +796,16 @@ def build_assault_rifle(bpy: Any) -> None:
         segments=20,
         bevel_depth=0.0025,
     )
-    # Flared front objective hood ring & rear ocular collar
+    # Flared beveled front objective hood ring & rear ocular collar
     add_hollow_tube_y(
         bm_gun,
         y_back=-0.078,
         y_front=-0.096,
         z_center=0.142,
         r_inner=0.0255,
-        r_outer=0.0340,
+        r_outer=0.0345,
         segments=20,
-        bevel_depth=0.0,
+        bevel_depth=0.0018,
     )
     add_hollow_tube_y(
         bm_gun,
@@ -808,16 +813,16 @@ def build_assault_rifle(bpy: Any) -> None:
         y_front=-0.022,
         z_center=0.142,
         r_inner=0.0250,
-        r_outer=0.0335,
+        r_outer=0.0340,
         segments=20,
-        bevel_depth=0.0,
+        bevel_depth=0.0018,
     )
     # Elevation turret (top), windage turret (+X), brightness dial (+X angled)
     add_cylinder_between(bm_gun, (0.0, -0.052, 0.171), (0.0, -0.052, 0.182), 0.010, 0.0095, segments=10)
     add_cylinder_between(bm_gun, (0.030, -0.052, 0.142), (0.041, -0.052, 0.142), 0.0095, 0.009, segments=10)
     add_cylinder_between(bm_gun, (0.022, -0.036, 0.122), (0.036, -0.036, 0.114), 0.010, 0.010, segments=10)
-    # Low-profile rear iron backup sight base behind optic
-    add_box(bm_gun, (0.026, 0.022, 0.012), (0.0, 0.042, 0.102))
+    # Low-profile folded backup rear iron sight base behind optic (below sight window!)
+    add_box(bm_gun, (0.028, 0.024, 0.013), (0.0, 0.042, 0.102), bevel=0.002)
 
     new_mesh_object(bpy, "ARReceiverAndOptic", bm_gun, mat_gun, smooth_angle_deg=36.0, uv_scale=3.8)
 
@@ -968,6 +973,19 @@ def build_assault_rifle(bpy: Any) -> None:
     for by in (-0.034, -0.070):
         add_cylinder_between(bm_steel, (-0.021, by, 0.102), (-0.015, by, 0.102), 0.005, 0.005, segments=6)
     add_box(bm_steel, (0.014, 0.024, 0.012), (0.0, -0.332, 0.103))
+    # Rear QD tactical sling swivel loop on -X receiver plate & under stock (strictly inside y <= 0.270)
+    add_swept_tube(
+        bm_steel,
+        [
+            (-0.028, 0.080, 0.058),
+            (-0.038, 0.088, 0.052),
+            (-0.038, 0.094, 0.038),
+            (-0.028, 0.086, 0.046),
+        ],
+        [0.0026, 0.0026, 0.0026, 0.0026],
+        segments=6,
+    )
+    add_cylinder_between(bm_steel, (-0.016, 0.242, -0.012), (0.016, 0.242, -0.012), 0.004, 0.004, segments=6)
 
     new_mesh_object(bpy, "ARSteelHardware", bm_steel, mat_steel, smooth_angle_deg=34.0, uv_scale=5.5)
 
@@ -1015,60 +1033,59 @@ def build_holo_shotgun(bpy: Any) -> None:
       - Barrel centerline: z = 0.068, muzzle y = -0.535
       - Holo window center: (0, -0.042, 0.148) -> scaled glTF Y = 0.1411
     """
-    # 7 materials (<= 8 budget) — weathered PS3 PBR textures
+    # 8 materials (<= 8 budget) — lifted brushed gunmetal edge-wear + #38F5C8 tritium iron sights
     sg_gun_alb, sg_gun_rough, sg_gun_bump = pbr.gen_brushed_metal_maps(
-        size=256, seed=211, base=(0.14, 0.15, 0.17), wear=0.44, rust=0.06
+        size=256, seed=211, base=(0.225, 0.25, 0.285), wear=0.56, rust=0.05
     )
     mat_gun = pbr.make_pbr_textured_material(
         "ShotgunDarkGunmetal",
         sg_gun_alb,
         roughness_map=_half_res_map(sg_gun_rough),
         bump_map=sg_gun_bump,
-        bump_strength=0.30,
-        metallic=0.80,
-        roughness=0.38,
-        jpeg_quality=80,
+        bump_strength=0.34,
+        metallic=0.82,
+        roughness=0.30,
+        jpeg_quality=74,
     )
 
     sg_poly_alb, sg_poly_rough, sg_poly_bump = pbr.gen_brushed_metal_maps(
-        size=256, seed=213, base=(0.09, 0.10, 0.12), wear=0.24, rust=0.0
+        size=128, seed=213, base=(0.15, 0.165, 0.19), wear=0.30, rust=0.0
     )
     mat_poly = pbr.make_pbr_textured_material(
         "ShotgunPolymerGrip",
         sg_poly_alb,
-        roughness_map=_half_res_map(sg_poly_rough),
+        roughness_map=sg_poly_rough,
         bump_map=sg_poly_bump,
         bump_strength=0.34,
-        metallic=0.05,
-        roughness=0.74,
-        jpeg_quality=80,
+        metallic=0.06,
+        roughness=0.68,
+        jpeg_quality=74,
     )
 
     sg_steel_alb, _sg_steel_rough, sg_steel_bump = pbr.gen_brushed_metal_maps(
-        size=128, seed=214, base=(0.48, 0.53, 0.59), wear=0.34, rust=0.04
+        size=128, seed=214, base=(0.56, 0.62, 0.68), wear=0.40, rust=0.03
     )
     mat_steel = pbr.make_pbr_textured_material(
         "ShotgunChromeSteel",
         sg_steel_alb,
         bump_map=sg_steel_bump,
-        bump_strength=0.22,
-        metallic=0.88,
-        roughness=0.26,
-        jpeg_quality=80,
+        bump_strength=0.24,
+        metallic=0.90,
+        roughness=0.22,
+        jpeg_quality=76,
     )
 
-    sg_tan_alb, sg_tan_rough, sg_tan_bump = pbr.gen_painted_armor_maps(
-        size=256, seed=212, base=(0.66, 0.50, 0.22), mud_bottom=0.15, scratches=0.42
+    sg_tan_alb, _sg_tan_rough, sg_tan_bump = pbr.gen_painted_armor_maps(
+        size=128, seed=212, base=(0.68, 0.52, 0.24), mud_bottom=0.14, scratches=0.44
     )
     mat_tan = pbr.make_pbr_textured_material(
         "ShotgunHazardTan",
         sg_tan_alb,
-        roughness_map=_half_res_map(sg_tan_rough),
         bump_map=sg_tan_bump,
         bump_strength=0.28,
         metallic=0.20,
-        roughness=0.48,
-        jpeg_quality=80,
+        roughness=0.46,
+        jpeg_quality=74,
     )
 
     mat_shell = make_material(bpy, "ShotgunShellRed", "#C41E22", roughness=0.24, metallic=0.05)
@@ -1082,6 +1099,15 @@ def build_holo_shotgun(bpy: Any) -> None:
         emission_hex="#FF4526",
         emission_strength=3.8,
     )
+    mat_tritium = make_material(
+        bpy,
+        "ShotgunTritiumGlow",
+        "#38F5C8",
+        roughness=0.08,
+        metallic=0.0,
+        emission_hex="#38F5C8",
+        emission_strength=4.2,
+    )
 
     # --- 1. Heavy Beveled Receiver, Ventilated Ribbed Shroud & EOTech Outer Hood ---
     bm_gun = bmesh.new()
@@ -1090,7 +1116,7 @@ def build_holo_shotgun(bpy: Any) -> None:
     add_box(bm_gun, (0.046, 0.244, 0.018), (0.0, -0.018, 0.092), bevel=0.004)
     add_box(bm_gun, (0.044, 0.044, 0.052), (0.0, 0.114, 0.044))
 
-    # Ventilated ribbed upper barrel heat shroud (open cooling slots along sides!)
+    # Ventilated ribbed upper barrel heat shroud (open cooling slots + top milled heatshield bridges!)
     add_box(bm_gun, (0.036, 0.340, 0.014), (0.0, -0.312, 0.092), bevel=0.003)
     for sx in (-1.0, 1.0):
         add_box(bm_gun, (0.010, 0.340, 0.016), (sx * 0.024, -0.312, 0.082), (0.0, sx * 0.30, 0.0))
@@ -1098,8 +1124,14 @@ def build_holo_shotgun(bpy: Any) -> None:
         for i in range(8):
             fy = -0.156 - i * 0.044
             add_box(bm_gun, (0.012, 0.016, 0.038), (sx * 0.026, fy, 0.066))
+    for i in range(8):
+        ry = -0.168 - i * 0.040
+        add_box(bm_gun, (0.040, 0.012, 0.007), (0.0, ry, 0.097), bevel=0.0015)
     add_box(bm_gun, (0.056, 0.026, 0.056), (0.0, -0.474, 0.068), bevel=0.005)
-    add_box(bm_gun, (0.046, 0.024, 0.066), (0.0, -0.440, 0.042))
+    add_box(bm_gun, (0.046, 0.024, 0.066), (0.0, -0.440, 0.042), bevel=0.003)
+    # Protective winged front iron-sight ears cradling the front #38F5C8 tritium bead
+    for sx in (-1.0, 1.0):
+        add_box(bm_gun, (0.004, 0.018, 0.020), (sx * 0.0095, -0.474, 0.112), (0.0, sx * 0.12, 0.0))
 
     # --- Ref 08 Signature 100% HOLLOW & SEE-THROUGH EOTech Holo Sight ---
     add_box(bm_gun, (0.048, 0.098, 0.020), (0.0, -0.046, 0.106), bevel=0.003)
@@ -1131,10 +1163,12 @@ def build_holo_shotgun(bpy: Any) -> None:
         corner_segs=2,
         bevel_y=0.0022,
     )
-    # Rear brightness adjustment control pad below sight window
+    # Rear brightness adjustment control pad & twin backup tritium rear-sight posts below sight window
     add_box(bm_gun, (0.036, 0.012, 0.016), (0.0, 0.004, 0.114))
     for sx in (-0.009, 0.009):
         add_box(bm_gun, (0.008, 0.006, 0.008), (sx, 0.010, 0.114))
+    for sx in (-0.014, 0.014):
+        add_box(bm_gun, (0.007, 0.011, 0.016), (sx, 0.014, 0.119), bevel=0.0012)
     add_box(bm_gun, (0.008, 0.036, 0.012), (-0.028, -0.046, 0.106))
 
     # Side shell-carrier saddle backing plate on -X side of receiver
@@ -1158,7 +1192,7 @@ def build_holo_shotgun(bpy: Any) -> None:
     ]
     add_extruded_yz(bm_poly, sg_grip, 0.038, bevel=0.0055)
 
-    # Tactical angled shotgun stock (y_max = 0.272 + 0.011 = 0.283 EXACT!)
+    # Contoured tactical angled shotgun stock with beveled cheek-rest & grooved buttpad (y_max = 0.283 EXACT!)
     sg_stock = [
         (0.094, 0.056),
         (0.264, 0.052),
@@ -1166,7 +1200,11 @@ def build_holo_shotgun(bpy: Any) -> None:
         (0.114, -0.006),
     ]
     add_extruded_yz(bm_poly, sg_stock, 0.042, bevel=0.0055)
+    # Ergonomic contoured cheek-rest comb & recessed side grip flutes
+    add_box(bm_poly, (0.046, 0.108, 0.022), (0.0, 0.188, 0.052), bevel=0.007)
     add_box(bm_poly, (0.046, 0.022, 0.110), (0.0, 0.272, 0.002), bevel=0.004)
+    for idx in range(5):
+        add_box(bm_poly, (0.042, 0.003, 0.010), (0.0, 0.2815, -0.034 + idx * 0.018))
     add_box(bm_poly, (0.022, 0.072, 0.009), (0.0, -0.016, -0.020))
     add_box(bm_poly, (0.022, 0.010, 0.028), (0.0, -0.050, -0.004))
 
@@ -1327,6 +1365,19 @@ def build_holo_shotgun(bpy: Any) -> None:
     add_box(bm_reticle, (0.0014, 0.0024, 0.0052), (0.0, -0.042, 0.1615))
     add_box(bm_reticle, (0.0014, 0.0024, 0.0052), (0.0, -0.042, 0.1345))
     new_mesh_object(bpy, "ShotgunHoloReticle", bm_reticle, mat_reticle, smooth_angle_deg=45.0, uv_mode="none")
+
+    # --- 7. Crisp Glowing #38F5C8 Cyan-Mint Tritium 3-Dot Iron Sights (Front Bead + Twin Rear Dots) ---
+    bm_tritium = bmesh.new()
+    # Front tritium iron-sight bead nestled between protective front sight wings
+    add_cylinder_between(
+        bm_tritium, (0.0, -0.471, 0.114), (0.0, -0.477, 0.114), 0.0030, 0.0030, segments=8
+    )
+    # Twin rear tritium alignment dots mounted cleanly on the rear backup sight posts
+    for sx in (-0.014, 0.014):
+        add_cylinder_between(
+            bm_tritium, (sx, 0.019, 0.121), (sx, 0.013, 0.121), 0.0026, 0.0026, segments=8
+        )
+    new_mesh_object(bpy, "ShotgunTritiumSights", bm_tritium, mat_tritium, smooth_angle_deg=45.0, uv_mode="none")
 
 
 # ==============================================================================
@@ -1853,9 +1904,9 @@ def build_tactical_hands(bpy: Any) -> None:
       - HandRight (trigger hand) sits on Blender -X (pivot (-0.014, 0.018, -0.028)) -> screen-RIGHT.
       - HandLeft (support hand) sits on Blender +X (pivot (+0.024, -0.222, 0.030)) -> screen-LEFT.
     """
-    # 5 materials (<= 6 budget) — ballistic weave, carbon knuckles, tattooed forearms & ripstop sleeves
+    # 6 materials (<= 6 budget) — ballistic weave, carbon knuckles, tattooed forearms, rolled cuffs & watch steel
     th_glv_alb, th_glv_rough, th_glv_bump = pbr.gen_fabric_denim_maps(
-        size=128, seed=240, base=(0.11, 0.13, 0.16), mud=0.15
+        size=128, seed=240, base=(0.16, 0.18, 0.21), mud=0.14
     )
     mat_glove = pbr.make_pbr_textured_material(
         "HandsGloveBlack",
@@ -1864,22 +1915,22 @@ def build_tactical_hands(bpy: Any) -> None:
         bump_map=th_glv_bump,
         bump_strength=0.34,
         metallic=0.06,
-        roughness=0.72,
-        jpeg_quality=80,
+        roughness=0.68,
+        jpeg_quality=78,
     )
 
     th_knk_alb, th_knk_rough, th_knk_bump = pbr.gen_brushed_metal_maps(
-        size=128, seed=242, base=(0.18, 0.21, 0.25), wear=0.25, rust=0.0
+        size=128, seed=242, base=(0.26, 0.30, 0.35), wear=0.38, rust=0.0
     )
     mat_knuckle = pbr.make_pbr_textured_material(
         "HandsKnuckleCarbon",
         th_knk_alb,
         roughness_map=th_knk_rough,
         bump_map=th_knk_bump,
-        bump_strength=0.28,
-        metallic=0.42,
-        roughness=0.36,
-        jpeg_quality=80,
+        bump_strength=0.30,
+        metallic=0.55,
+        roughness=0.30,
+        jpeg_quality=78,
     )
 
     th_skin_alb, th_skin_rough, th_skin_bump = pbr.gen_tactical_skin_tattoo_maps(
@@ -1892,26 +1943,26 @@ def build_tactical_hands(bpy: Any) -> None:
         bump_map=th_skin_bump,
         bump_strength=0.24,
         metallic=0.02,
-        roughness=0.62,
-        jpeg_quality=82,
+        roughness=0.60,
+        jpeg_quality=80,
     )
 
     th_slv_alb, th_slv_rough, th_slv_bump = pbr.gen_fabric_denim_maps(
-        size=256, seed=241, base=(0.14, 0.16, 0.19), mud=0.22
+        size=256, seed=241, base=(0.19, 0.21, 0.24), mud=0.22
     )
     mat_sleeve = pbr.make_pbr_textured_material(
         "HandsSleeveCharcoal",
         th_slv_alb,
         roughness_map=_half_res_map(th_slv_rough),
         bump_map=th_slv_bump,
-        bump_strength=0.34,
+        bump_strength=0.36,
         metallic=0.04,
-        roughness=0.80,
-        jpeg_quality=80,
+        roughness=0.78,
+        jpeg_quality=78,
     )
 
     th_str_alb, _th_str_rough, th_str_bump = pbr.gen_painted_armor_maps(
-        size=128, seed=243, base=(0.28, 0.32, 0.22), mud_bottom=0.22, scratches=0.25
+        size=128, seed=243, base=(0.32, 0.36, 0.24), mud_bottom=0.20, scratches=0.28
     )
     mat_strap = pbr.make_pbr_textured_material(
         "HandsStrapOlive",
@@ -1919,9 +1970,11 @@ def build_tactical_hands(bpy: Any) -> None:
         bump_map=th_str_bump,
         bump_strength=0.26,
         metallic=0.08,
-        roughness=0.76,
-        jpeg_quality=80,
+        roughness=0.74,
+        jpeg_quality=78,
     )
+
+    mat_watch = make_material(bpy, "HandsWatchHardware", "#768492", roughness=0.26, metallic=0.84)
 
     # --- RIGHT TRIGGER HAND (Blender -X -> Babylon screen-RIGHT +X) ---
     bm_r_glove = bmesh.new()
@@ -1929,14 +1982,22 @@ def build_tactical_hands(bpy: Any) -> None:
     bm_r_skin = bmesh.new()
     bm_r_sleeve = bmesh.new()
     bm_r_strap = bmesh.new()
+    bm_r_hw = bmesh.new()
 
+    # Contoured palm & dorsal glove reinforcement
     add_box(bm_r_glove, (0.044, 0.072, 0.076), (-0.014, 0.018, -0.028), (0.28, 0.0, 0.10), bevel=0.012)
-    add_box(bm_r_knuckle, (0.014, 0.056, 0.022), (-0.036, 0.008, -0.014), (0.28, 0.0, 0.10), bevel=0.004)
+    # Sculpted carbon dorsal metacarpal guard + 4 segmented knuckle armor domes
+    add_box(bm_r_knuckle, (0.012, 0.052, 0.020), (-0.035, 0.010, -0.014), (0.28, 0.0, 0.10), bevel=0.0035)
+    for k_idx in range(4):
+        kz = -0.004 - k_idx * 0.017
+        ky = -0.005 + k_idx * 0.005
+        add_box(bm_r_knuckle, (0.014, 0.013, 0.013), (-0.036, ky, kz), (0.28, 0.0, 0.10), bevel=0.003)
+    # Articulated trigger finger, 3 grip fingers & thumb
     add_swept_tube(
         bm_r_glove,
         [(-0.024, -0.008, -0.002), (-0.022, -0.032, 0.002), (-0.008, -0.042, 0.002)],
         [0.010, 0.009, 0.0075],
-        segments=10,
+        segments=8,
     )
     for idx in range(3):
         fz = -0.022 - idx * 0.021
@@ -1945,46 +2006,65 @@ def build_tactical_hands(bpy: Any) -> None:
             bm_r_glove,
             [(-0.028, fy, fz), (-0.012, fy - 0.024, fz - 0.004), (0.016, fy - 0.020, fz - 0.004)],
             [0.010, 0.0095, 0.008],
-            segments=10,
+            segments=8,
         )
     add_swept_tube(
         bm_r_glove,
         [(-0.006, 0.034, -0.004), (0.018, 0.022, 0.010), (0.024, 0.000, 0.016)],
         [0.012, 0.0105, 0.0085],
-        segments=10,
+        segments=8,
     )
+    # Glove wrist cuff + olive Velcro tactical wrist strap + steel D-ring clasp
     add_swept_tube(
         bm_r_glove,
-        [(-0.024, 0.044, -0.046), (-0.042, 0.088, -0.068)],
-        [0.033, 0.035],
-        segments=14,
+        [(-0.024, 0.044, -0.046), (-0.034, 0.066, -0.057), (-0.042, 0.088, -0.068)],
+        [0.033, 0.0355, 0.034],
+        segments=12,
     )
-    add_cylinder_between(bm_r_strap, (-0.034, 0.068, -0.058), (-0.043, 0.088, -0.068), 0.037, 0.037, segments=14)
+    add_cylinder_between(bm_r_strap, (-0.034, 0.068, -0.058), (-0.043, 0.088, -0.068), 0.0375, 0.0375, segments=12)
+    add_box(bm_r_hw, (0.008, 0.018, 0.022), (-0.072, 0.078, -0.062), (0.32, 0.0, 0.35), bevel=0.002)
+
+    # Natural 5-station anatomical forearm contour (wrist -> flexor belly -> cuff tuck)
     add_swept_tube(
         bm_r_skin,
-        [(-0.042, 0.084, -0.066), (-0.066, 0.156, -0.098)],
-        [0.034, 0.040],
-        segments=14,
+        [
+            (-0.042, 0.084, -0.066),
+            (-0.048, 0.102, -0.074),
+            (-0.055, 0.122, -0.083),
+            (-0.061, 0.140, -0.091),
+            (-0.066, 0.156, -0.098),
+        ],
+        [0.033, 0.035, 0.0395, 0.042, 0.040],
+        segments=12,
     )
-    # Rolled thick cuff + sleeve extending cleanly back-and-right into the lower-right corner
+    # Multi-ring folded/rolled ripstop jacket sleeve cuff + smooth tapered rear cuff (exact extent!)
     add_swept_tube(
         bm_r_sleeve,
-        [(-0.062, 0.144, -0.093), (-0.068, 0.160, -0.100), (-0.076, 0.180, -0.110), (-0.104, 0.275, -0.150)],
-        [0.044, 0.052, 0.049, 0.053],
-        segments=14,
+        [
+            (-0.061, 0.142, -0.092),
+            (-0.065, 0.152, -0.096),
+            (-0.071, 0.168, -0.104),
+            (-0.077, 0.184, -0.112),
+            (-0.089, 0.224, -0.130),
+            (-0.101, 0.264, -0.146),
+            (-0.104, 0.275, -0.150),
+        ],
+        [0.042, 0.053, 0.0545, 0.0485, 0.0515, 0.0505, 0.045],
+        segments=12,
     )
 
     apply_aligned_cylindrical_uvs(
         bm_r_skin, (-0.042, 0.084, -0.066), (-0.066, 0.156, -0.098), scale_u=1.0, scale_v=1.0, up_hint=(0.0, 0.0, 1.0)
     )
     apply_aligned_cylindrical_uvs(
-        bm_r_sleeve, (-0.062, 0.144, -0.093), (-0.104, 0.275, -0.150), scale_u=1.4, scale_v=0.92, up_hint=(0.0, 0.0, 1.0)
+        bm_r_sleeve, (-0.061, 0.142, -0.092), (-0.104, 0.275, -0.150), scale_u=1.4, scale_v=0.92, up_hint=(0.0, 0.0, 1.0)
     )
 
     hand_right = MultiMatBMesh()
     hand_right.merge_bm(bm_r_glove, mat_glove, smooth=True, uv_scale=7.5)
     hand_right.merge_bm(bm_r_knuckle, mat_knuckle, smooth=True, uv_scale=9.0)
     hand_right.merge_bm(bm_r_strap, mat_strap, smooth=True, uv_scale=7.0)
+    hand_right.merge_bm(bm_r_hw, mat_watch, smooth=True)
     hand_right.merge_bm(bm_r_skin, mat_skin, smooth=True)
     hand_right.merge_bm(bm_r_sleeve, mat_sleeve, smooth=True)
     hand_right.build_object(
@@ -1997,54 +2077,81 @@ def build_tactical_hands(bpy: Any) -> None:
     bm_l_skin = bmesh.new()
     bm_l_sleeve = bmesh.new()
     bm_l_strap = bmesh.new()
+    bm_l_hw = bmesh.new()
 
     add_box(bm_l_glove, (0.048, 0.074, 0.066), (0.024, -0.222, 0.030), (0.12, 0.25, -0.18), bevel=0.012)
-    add_box(bm_l_knuckle, (0.014, 0.058, 0.022), (0.046, -0.228, 0.036), (0.12, 0.25, -0.18), bevel=0.004)
+    # Sculpted dorsal carbon plate + 4 distinct knuckle armor ridges
+    add_box(bm_l_knuckle, (0.012, 0.056, 0.020), (0.045, -0.226, 0.036), (0.12, 0.25, -0.18), bevel=0.0035)
+    for k_idx in range(4):
+        ky = -0.200 - k_idx * 0.017
+        add_box(bm_l_knuckle, (0.014, 0.013, 0.014), (0.048, ky, 0.034), (0.12, 0.25, -0.18), bevel=0.003)
     for idx in range(4):
         fy = -0.198 - idx * 0.018
         add_swept_tube(
             bm_l_glove,
             [(0.032, fy, 0.018), (-0.002, fy - 0.004, 0.010), (-0.030, fy - 0.004, 0.028)],
             [0.010, 0.0092, 0.008],
-            segments=10,
+            segments=8,
         )
     add_swept_tube(
         bm_l_glove,
         [(0.034, -0.194, 0.046), (0.034, -0.228, 0.068), (0.026, -0.258, 0.076)],
         [0.0125, 0.011, 0.009],
-        segments=10,
+        segments=8,
     )
     add_swept_tube(
         bm_l_glove,
-        [(0.044, -0.192, 0.014), (0.074, -0.146, -0.014)],
-        [0.033, 0.035],
-        segments=14,
+        [(0.044, -0.192, 0.014), (0.059, -0.169, 0.000), (0.074, -0.146, -0.014)],
+        [0.033, 0.0355, 0.034],
+        segments=12,
     )
-    add_cylinder_between(bm_l_strap, (0.062, -0.164, -0.004), (0.076, -0.142, -0.016), 0.038, 0.038, segments=14)
+    # Paracord/olive tactical watch band + rugged octagonal tactical field wristwatch on left wrist!
+    add_cylinder_between(bm_l_strap, (0.062, -0.164, -0.004), (0.076, -0.142, -0.016), 0.0385, 0.0385, segments=12)
+    add_cylinder_between(bm_l_hw, (0.069, -0.153, 0.025), (0.069, -0.153, 0.037), 0.019, 0.0175, segments=8)
+    add_cylinder_between(bm_l_glove, (0.069, -0.153, 0.036), (0.069, -0.153, 0.039), 0.014, 0.014, segments=8)
+    add_box(bm_l_hw, (0.006, 0.007, 0.006), (0.087, -0.153, 0.031))
+
+    # Natural 5-station anatomical left forearm contour
     add_swept_tube(
         bm_l_skin,
-        [(0.072, -0.148, -0.014), (0.126, -0.064, -0.066)],
-        [0.034, 0.041],
-        segments=14,
+        [
+            (0.072, -0.148, -0.014),
+            (0.085, -0.128, -0.027),
+            (0.100, -0.104, -0.041),
+            (0.114, -0.082, -0.055),
+            (0.126, -0.064, -0.066),
+        ],
+        [0.0335, 0.0355, 0.0405, 0.0425, 0.0405],
+        segments=12,
     )
+    # Multi-ring folded/rolled ripstop jacket sleeve cuff + smooth tapered rear cuff (exact extent!)
     add_swept_tube(
         bm_l_sleeve,
-        [(0.118, -0.076, -0.059), (0.132, -0.054, -0.072), (0.148, -0.030, -0.088), (0.210, 0.072, -0.148)],
-        [0.045, 0.054, 0.051, 0.055],
-        segments=14,
+        [
+            (0.117, -0.078, -0.058),
+            (0.125, -0.065, -0.066),
+            (0.136, -0.048, -0.076),
+            (0.150, -0.026, -0.090),
+            (0.178, 0.020, -0.118),
+            (0.202, 0.058, -0.141),
+            (0.210, 0.072, -0.148),
+        ],
+        [0.043, 0.0545, 0.056, 0.050, 0.053, 0.052, 0.046],
+        segments=12,
     )
 
     apply_aligned_cylindrical_uvs(
         bm_l_skin, (0.072, -0.148, -0.014), (0.126, -0.064, -0.066), scale_u=1.0, scale_v=1.0, up_hint=(0.0, 0.0, 1.0)
     )
     apply_aligned_cylindrical_uvs(
-        bm_l_sleeve, (0.118, -0.076, -0.059), (0.210, 0.072, -0.148), scale_u=1.4, scale_v=0.92, up_hint=(0.0, 0.0, 1.0)
+        bm_l_sleeve, (0.117, -0.078, -0.058), (0.210, 0.072, -0.148), scale_u=1.4, scale_v=0.92, up_hint=(0.0, 0.0, 1.0)
     )
 
     hand_left = MultiMatBMesh()
     hand_left.merge_bm(bm_l_glove, mat_glove, smooth=True, uv_scale=7.5)
     hand_left.merge_bm(bm_l_knuckle, mat_knuckle, smooth=True, uv_scale=9.0)
     hand_left.merge_bm(bm_l_strap, mat_strap, smooth=True, uv_scale=7.0)
+    hand_left.merge_bm(bm_l_hw, mat_watch, smooth=True)
     hand_left.merge_bm(bm_l_skin, mat_skin, smooth=True)
     hand_left.merge_bm(bm_l_sleeve, mat_sleeve, smooth=True)
     hand_left.build_object(

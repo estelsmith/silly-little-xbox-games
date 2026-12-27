@@ -201,28 +201,28 @@ export function buildTwilightCubeFaces(
         let b: number;
 
         if (ny >= 0) {
-          // Upper hemisphere: misty teal-blue horizon blending up into deep slate-indigo zenith
-          const elev = Math.pow(ny, 0.58);
-          r = lerp(74, 28, elev);
-          g = lerp(112, 46, elev);
-          b = lerp(138, 74, elev);
+          // Upper hemisphere: luminous Pacific Northwest teal-slate mist horizon blending into brooding storm slate zenith
+          const elev = Math.pow(ny, 0.56);
+          r = lerp(84, 34, elev);
+          g = lerp(138, 60, elev);
+          b = lerp(146, 82, elev);
 
-          // Seamless overcast cloud streaks modulated across the sky dome
+          // Seamless overcast silvery-teal storm cloud rifts modulated across the sky dome
           const cloudWave =
             0.5 +
             0.3 * Math.sin(nx * 4.4 + nz * 3.1 + ny * 2.2) +
             0.2 * Math.cos(nx * 7.8 - nz * 6.5 + 1.1);
-          const cloudStrength = smoothstep01(ny * 3.2) * (1 - smoothstep01((ny - 0.65) / 0.35));
-          const cloudLift = (cloudWave - 0.45) * 18 * cloudStrength;
-          r += cloudLift * 0.78;
-          g += cloudLift * 0.92;
-          b += cloudLift * 1.05;
+          const cloudStrength = smoothstep01(ny * 3.0) * (1 - smoothstep01((ny - 0.68) / 0.32));
+          const cloudLift = (cloudWave - 0.44) * 22 * cloudStrength;
+          r += cloudLift * 0.76;
+          g += cloudLift * 0.96;
+          b += cloudLift * 1.04;
         } else {
           // Lower hemisphere: steep falloff from horizon treeline into dark muddy forest bounce
           const downT = smoothstep01(Math.pow(-ny, 0.55));
           r = lerp(42, 16, downT);
-          g = lerp(56, 20, downT);
-          b = lerp(64, 24, downT);
+          g = lerp(58, 22, downT);
+          b = lerp(66, 26, downT);
 
           // Subtle mossy damp soil variation so downward reflections stay textured
           const mudRipple = 0.5 + 0.5 * Math.sin(nx * 6.2 - nz * 5.4);
@@ -231,19 +231,19 @@ export function buildTwilightCubeFaces(
           b += (mudRipple - 0.5) * 4;
         }
 
-        // Cold misty horizon band glow right near the treeline
-        const horizonBand = Math.exp(-Math.pow((ny - 0.03) / 0.16, 2));
-        r += horizonBand * 16;
-        g += horizonBand * 28;
-        b += horizonBand * 34;
+        // Luminous Pacific Northwest teal-slate horizon mist glow right near the treeline
+        const horizonBand = Math.exp(-Math.pow((ny - 0.03) / 0.17, 2));
+        r += horizonBand * 22;
+        g += horizonBand * 40;
+        b += horizonBand * 42;
 
-        // Crisp upper-front-left moon glint lobe + wider cold silver lunar halo
+        // Crisp upper-front-left moon glint lobe + wider cold silver-teal lunar halo
         const moonDot = Math.max(0, nx * MOON_DIR_X + ny * MOON_DIR_Y + nz * MOON_DIR_Z);
         const moonHalo = Math.pow(moonDot, 6);
         const moonGlint = Math.pow(moonDot, 28);
-        r += moonHalo * 34 + moonGlint * 155;
-        g += moonHalo * 48 + moonGlint * 172;
-        b += moonHalo * 62 + moonGlint * 190;
+        r += moonHalo * 36 + moonGlint * 158;
+        g += moonHalo * 52 + moonGlint * 176;
+        b += moonHalo * 64 + moonGlint * 192;
 
         // Subtle warm amber Outpost floodlight/barracks bounce along southern horizon
         const outpostDot = Math.max(

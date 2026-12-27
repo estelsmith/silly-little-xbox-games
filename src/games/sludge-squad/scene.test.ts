@@ -1,9 +1,14 @@
 import type { AssetContainer } from "@babylonjs/core/assetContainer";
+import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
+import { Constants } from "@babylonjs/core/Engines/constants";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
+import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import { Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { CreatePlane } from "@babylonjs/core/Meshes/Builders/planeBuilder";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
-import type { Scene } from "@babylonjs/core/scene";
+import { Scene } from "@babylonjs/core/scene";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DebugRegistry } from "../../shared/debug.ts";
 import {
@@ -19,6 +24,7 @@ import { GAME_ID, PLAYER_EYE_HEIGHT } from "./constants.ts";
 import { ToxicEntitiesRenderer } from "./entities3d.ts";
 import { mountSludgeSquad } from "./index.ts";
 import { TOXIC_MODEL_IDS } from "./modelCatalog.ts";
+import { createTransparentSubMeshComparator } from "./sceneController.ts";
 import { loadProgress } from "./storage.ts";
 import { ToxicViewmodelRenderer } from "./viewmodels.ts";
 import { ToxicWorldRenderer } from "./worldBuilder.ts";
@@ -2625,5 +2631,195 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect(typeof debug.getState()?.["interactHoldProgress"]).toBe("number");
 
     handle.dispose();
+  });
+
+  it("tracks Strike fireballs & ground fire patches with pooled toxic-fx-flash (<=4 lights) and supports all Phase 4 debug actions with zero camera roll", () => {
+    const { container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const engineRef: { current: NullEngine | null } = { current: null };
+
+    const handle = mountSludgeSquad(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => {
+          const engine = new NullEngine();
+          engineRef.current = engine;
+          return engine;
+        },
+        storage: createMemoryStorage(),
+        startInTitle: false,
+      },
+    );
+
+    const scene = engineRef.current?.scenes[0];
+    expect(scene).toBeDefined();
+    const initialLightCount = scene?.lights.length ?? 0;
+    const actions = debug.getActive()?.actions;
+
+    // Clear initial postTransitionGuardFrames
+    debug.invoke("stepFrame");
+
+    // 1. triggerSkillCast("strike", 0.35) launches fireball & tracks pooled toxic-fx-flash without adding a 5th light
+    actions?.["triggerSkillCast"]?.("strike", 0.35);
+    expect(debug.getState()?.["classId"]).toBe("strike");
+    expect(
+      (debug.getState()?.["player"] as { skillCastTimerSec: number }).skillCastTimerSec,
+    ).toBeGreaterThan(0.2);
+    expect(scene?.lights.length).toBe(initialLightCount);
+    expect(Number(debug.getState()?.["activeLights"])).toBeLessThanOrEqual(4);
+    expect(Number(debug.getState()?.["blastLightIntensity"] ?? 0)).toBeGreaterThan(2.2);
+
+    // 2. triggerSkillCast works for medic / defender / operator cleanly
+    for (const cls of ["medic", "defender", "operator"] as const) {
+      actions?.["triggerSkillCast"]?.(cls, 0.35);
+      expect(debug.getState()?.["classId"]).toBe(cls);
+      expect(
+        (debug.getState()?.["player"] as { skillCastTimerSec: number }).skillCastTimerSec,
+      ).toBeGreaterThan(0.2);
+    }
+
+    // 3. spawnGroundFire spawns patch & softly drives toxic-fx-flash when no blast/fireball is active
+    actions?.["resetRun"]?.();
+    actions?.["spawnGroundFire"]?.(0, -64, 2.6);
+    expect(Number(debug.getState()?.["groundFireCount"])).toBeGreaterThanOrEqual(1);
+    expect(scene?.lights.length).toBe(initialLightCount);
+    expect(Number(debug.getState()?.["activeLights"])).toBeLessThanOrEqual(4);
+    expect(Number(debug.getState()?.["blastLightIntensity"] ?? 0)).toBeGreaterThan(0.8);
+
+    // 4. spawnEmergingHorde populates emerging zombies cleanly
+    const hordeBefore = Number(debug.getState()?.["activeHordeCount"] ?? 0);
+    actions?.["spawnEmergingHorde"]?.(0, -56, 5, 0.45);
+    expect(Number(debug.getState()?.["activeHordeCount"] ?? 0)).toBeGreaterThanOrEqual(
+      hordeBefore + 5,
+    );
+
+    // 5. toggleAds locks ADS on (and persists across stepFrame) then toggles back off
+    const adsOn = actions?.["toggleAds"]?.(true);
+    expect(adsOn).toBe(true);
+    expect((debug.getState()?.["player"] as { adsBlend: number }).adsBlend).toBeCloseTo(1, 2);
+    expect((debug.getState()?.["camera"] as { fov: number }).fov).toBeLessThan(0.7);
+    debug.invoke("stepFrame");
+    expect((debug.getState()?.["player"] as { adsBlend: number }).adsBlend).toBeCloseTo(1, 2);
+
+    const adsOff = actions?.["toggleAds"]?.();
+    expect(adsOff).toBe(false);
+    expect((debug.getState()?.["player"] as { adsBlend: number }).adsBlend).toBeCloseTo(0, 2);
+
+    // 6. triggerEmp enters Maverick if needed and fires EMP blast cleanly (<= 4 active lights)
+    const empTriggered = actions?.["triggerEmp"]?.();
+    expect(empTriggered).toBe(true);
+    expect(debug.getState()?.["inVehicle"]).toBe(true);
+    expect(Number(debug.getState()?.["activeLights"])).toBeLessThanOrEqual(4);
+
+    // 7. triggerBossCharge spawns/triggers Slob Boss bull rush telegraph lane
+    actions?.["exitVehicle"]?.();
+    actions?.["triggerBossCharge"]?.();
+    expect(debug.getState()?.["bossChargeLaneActive"]).toBe(true);
+    const bossInfo = debug.getState()?.["boss"] as { telegraph: string } | null;
+    expect(bossInfo?.telegraph).toBe("charge");
+
+    // 8. Solid melee hit pitch kick strictly preserves zero camera roll & upright upVector
+    actions?.["spawnBoss"]?.(0, 68);
+    actions?.["setPlayerPose"]?.(0, 65.8, 0, -0.2);
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ cancel: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    const cam = scene?.activeCamera;
+    expect(cam?.upVector.x).toBeCloseTo(0, 5);
+    expect(cam?.upVector.y).toBeCloseTo(1, 5);
+    expect(cam?.upVector.z).toBeCloseTo(0, 5);
+    if (cam) {
+      scene.render();
+      const view = cam.getViewMatrix();
+      expect(Math.abs(view.m[4] ?? 0)).toBeLessThan(1e-5);
+    }
+
+    handle.dispose();
+  });
+
+  it("batches same-material ALPHA_ADD and ground-decal submeshes contiguously while keeping ALPHA_COMBINE back-to-front", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("sort-cam", new Vector3(0, 2, 0), scene);
+    camera.computeWorldMatrix();
+
+    const decalMat = new StandardMaterial("maverick-tire-track-mat", scene);
+    decalMat.alphaMode = Constants.ALPHA_COMBINE;
+    decalMat.disableDepthWrite = true;
+
+    const zOffsetDecalMat = new StandardMaterial("blood-decal-test", scene);
+    zOffsetDecalMat.alphaMode = Constants.ALPHA_COMBINE;
+    zOffsetDecalMat.zOffset = -1.5;
+
+    const combineMat = new StandardMaterial("smoke-plume-mat", scene);
+    combineMat.alphaMode = Constants.ALPHA_COMBINE;
+    combineMat.alpha = 0.5;
+
+    const addRainMat = new StandardMaterial("toxic-rain-mat", scene);
+    addRainMat.alphaMode = Constants.ALPHA_ADD;
+
+    const addFlameMat = new StandardMaterial("ground-fire-flame-mat", scene);
+    addFlameMat.alphaMode = Constants.ALPHA_ADD;
+
+    const makePlane = (name: string, z: number, mat: StandardMaterial) => {
+      const m = CreatePlane(name, { size: 1 }, scene);
+      m.position.set(0, 1, z);
+      m.material = mat;
+      m.computeWorldMatrix(true);
+      m.refreshBoundingInfo();
+      return m.subMeshes[0];
+    };
+
+    // Intentionally interleave distances across materials & layers
+    const decalNear = makePlane("decal-near", 3, decalMat);
+    const decalFar = makePlane("decal-far", 40, zOffsetDecalMat);
+    const decalMid = makePlane("decal-mid", 18, decalMat);
+    const smokeNear = makePlane("smoke-near", 5, combineMat);
+    const smokeFar = makePlane("smoke-far", 35, combineMat);
+    const smokeMid = makePlane("smoke-mid", 16, combineMat);
+    const rainNear = makePlane("rain-near", 4, addRainMat);
+    const flameMid = makePlane("flame-mid", 14, addFlameMat);
+    const rainFar = makePlane("rain-far", 38, addRainMat);
+    const flameNear = makePlane("flame-near", 6, addFlameMat);
+
+    const list = [
+      rainNear,
+      smokeNear,
+      flameMid,
+      decalNear,
+      smokeFar,
+      rainFar,
+      decalFar,
+      smokeMid,
+      flameNear,
+      decalMid,
+    ].filter((sm): sm is NonNullable<typeof sm> => sm !== undefined);
+    expect(list).toHaveLength(10);
+
+    const compare = createTransparentSubMeshComparator(camera);
+    list.sort(compare);
+
+    const names = list.map((sm) => sm.getMesh().name);
+
+    // Layer 0 (Ground Decals) renders first, grouped contiguously by material.uniqueId (ignoring distance!)
+    expect(names.slice(0, 3)).toEqual(["decal-near", "decal-mid", "decal-far"]);
+
+    // Layer 1 (ALPHA_COMBINE volumetric smoke) renders middle, strictly back-to-front (far -> mid -> near)
+    expect(names.slice(3, 6)).toEqual(["smoke-far", "smoke-mid", "smoke-near"]);
+
+    // Layer 2 (ALPHA_ADD commutative VFX) renders last, grouped contiguously by material.uniqueId (ignoring distance!)
+    expect(names.slice(6, 10)).toEqual(["rain-near", "rain-far", "flame-mid", "flame-near"]);
+
+    scene.dispose();
+    engine.dispose();
   });
 });

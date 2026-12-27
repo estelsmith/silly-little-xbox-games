@@ -57,15 +57,21 @@ describe("worldData", () => {
     // Firm outpost pad has 0 mud
     expect(sampleMudFactor(layout, 0, -68)).toBe(0);
 
-    // Deep interior of Marsh West, Marsh East, and Drill Pit
+    // Deep interior of Marsh West, Marsh East, Drill Pit, and Zone 4 Sludge Crater
+    expect(layout.mudZones.length).toBe(4);
     expect(sampleMudFactor(layout, -12, -20)).toBeCloseTo(0.78, 3);
     expect(sampleMudFactor(layout, 18, -14)).toBeCloseTo(0.78, 3);
     expect(sampleMudFactor(layout, 0, 30)).toBeCloseTo(0.74, 3);
+    expect(sampleMudFactor(layout, 0, 56)).toBeCloseTo(0.72, 3);
 
-    // Edge tapering near outer west rim of Marsh West (at radius 90%)
+    // Edge tapering near outer west rim of Marsh West and east rim of Zone 4 Sludge Crater
     const edgeSample = sampleMudFactor(layout, -12 - 24 * 0.9, -20);
     expect(edgeSample).toBeGreaterThan(0);
     expect(edgeSample).toBeLessThan(0.78);
+
+    const craterEdgeSample = sampleMudFactor(layout, 14 * 0.9, 56);
+    expect(craterEdgeSample).toBeGreaterThan(0);
+    expect(craterEdgeSample).toBeLessThan(0.72);
   });
 
   it("enforces anti-softlock: every point in every mud bog has a reachable winch pylon <= 34m", () => {

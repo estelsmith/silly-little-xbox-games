@@ -22,7 +22,7 @@ import {
 import { SludgeSquadSimulation } from "./simulation.ts";
 import { DEFAULT_PROGRESS } from "./storage.ts";
 import type { SimInputFrame } from "./types.ts";
-import { sampleTerrainHeight } from "./worldData.ts";
+import { resolveCircleWorldCollisions, sampleTerrainHeight } from "./worldData.ts";
 
 function emptyInput(overrides: Partial<SimInputFrame> = {}): SimInputFrame {
   return {
@@ -2574,5 +2574,566 @@ describe("SludgeSquadSimulation", () => {
     expect(
       sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).grenadeHazard,
     ).toBeNull();
+  });
+
+  it("spawns organic waves & debug emerging hordes from bubbling sludge while keeping instant shootability and nest surge/collapse", () => {
+    const sim = new SludgeSquadSimulation("strike", 501);
+    sim.startMission();
+    sim.godMode = true;
+    sim.enemies = [];
+    sim.sludgeEruptions = [];
+
+    // 1. Default spawnHordeAround keeps emergeSec === 0 for instant combat
+    sim.spawnHordeAround(0, -50, 2, false);
+    expect(sim.enemies.every((e) => e.emergeSec === 0 && e.emergeDurationSec === 0)).toBe(true);
+    expect(sim.sludgeEruptions).toHaveLength(0);
+
+    // 2. spawnEmergingHordeAround spawns mid-emergence zombies with sludgeEruptions that stay stationary yet 100% shootable
+    sim.enemies = [];
+    sim.sludgeEruptions = [];
+    sim.setPlayerPose(-10, -24, 0, 0);
+    sim.spawnEmergingHordeAround(-10, -17, 6, 0.45);
+    expect(sim.enemies.length).toBe(6);
+    expect(sim.sludgeEruptions.length).toBe(6);
+    const emerging = sim.enemies[0];
+    expect(emerging).toBeDefined();
+    if (emerging) {
+      expect(emerging.emergeDurationSec).toBeCloseTo(1.25, 3);
+      expect(emerging.emergeSec).toBeCloseTo(1.25 * 0.55, 2);
+      emerging.x = -10;
+      emerging.z = -18;
+      emerging.hp = 120;
+      const startX = emerging.x;
+      const startZ = emerging.z;
+      // Stationary while clawing out of sludge, yet hitscan-shootable immediately
+      sim.player.adsBlend = 1;
+      sim.player.fireCooldownSec = 0;
+      sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+      expect(emerging.x).toBeCloseTo(startX, 4);
+      expect(emerging.z).toBeCloseTo(startZ, 4);
+      expect(emerging.hp).toBeLessThan(120);
+      // After remaining emerge duration passes, zombie finishes rising and moves toward player
+      stepFrames(sim, 65, emptyInput());
+      expect(emerging.emergeSec).toBe(0);
+      expect(Math.hypot(emerging.x - startX, emerging.z - startZ)).toBeGreaterThan(0.2);
+    }
+
+    // 3. Sludge eruptions cap at 20 and expire after 3.5s
+    sim.enemies = [];
+    sim.sludgeEruptions = [];
+    for (const n of sim.nests) {
+      n.spawnTimerSec = 99;
+    }
+    for (let i = 0; i < 25; i += 1) {
+      sim.enemies = [];
+      sim.spawnEmergingHordeAround(0, -20, 1, 0.2);
+    }
+    expect(sim.sludgeEruptions.length).toBeLessThanOrEqual(20);
+    for (let i = 0; i < 40; i += 1) {
+      sim.step(0.1, emptyInput());
+    }
+    expect(sim.sludgeEruptions.length).toBe(0);
+
+    // 4. Nest surgeSec ramps in final 1.2s before wave spawn and collapseSec decays 1.0 -> 0 on destruction
+    sim.startMission();
+    sim.godMode = true;
+    sim.enemies = [];
+    sim.sludgeEruptions = [];
+    const nest1 = sim.nests[0];
+    expect(nest1).toBeDefined();
+    if (nest1) {
+      sim.setPlayerPose(nest1.x, nest1.z - 12, 0, 0);
+      nest1.spawnTimerSec = 1.0;
+      sim.step(0.2, emptyInput());
+      expect(nest1.surgeSec).toBeGreaterThan(0.2);
+      // Advance through wave trigger -> nest spawns emerging wave & resets surgeSec
+      stepFrames(sim, 10, emptyInput(), 0.1);
+      expect(nest1.surgeSec).toBe(0);
+      expect(sim.enemies.some((e) => e.emergeDurationSec > 0)).toBe(true);
+      expect(sim.sludgeEruptions.length).toBeGreaterThan(0);
+
+      // Destroy all 3 nests -> collapseSec starts at 1.0, decays to 0, killFeed logs NEST PURGED, boss emerges over 1.35s
+      sim.openBlastGate();
+      sim.enemies = [];
+      for (const n of sim.nests) {
+        n.hp = 10;
+      }
+      sim.setPlayerPose(nest1.x, nest1.z - 8, 0, 0);
+      sim.player.adsBlend = 1;
+      sim.player.fireCooldownSec = 0;
+      sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+      expect(nest1.destroyed).toBe(true);
+      expect(nest1.collapseSec).toBeGreaterThan(0.9);
+      expect(sim.killFeed.some((k) => k.label === "NEST PURGED" && k.points === 300)).toBe(true);
+      stepFrames(sim, 12, emptyInput(), 0.1);
+      expect(nest1.collapseSec).toBe(0);
+
+      // Destroy remaining 2 nests -> organic Slob Boss spawns with 1.35s sludge emergence
+      sim.enemies = [];
+      for (const n of sim.nests) {
+        if (n.destroyed) continue;
+        sim.setPlayerPose(n.x, n.z - 8, 0, 0);
+        sim.player.adsBlend = 1;
+        sim.player.fireCooldownSec = 0;
+        sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+      }
+      const boss = sim.enemies.find((e) => e.kind === "slob-boss");
+      expect(boss?.emergeDurationSec).toBeCloseTo(1.35, 3);
+      expect(boss?.emergeSec ?? 0).toBeGreaterThan(1.0);
+    }
+  });
+
+  it("simulates lingering ground fire patches with silent DoT, caps, and wall-respecting flamethrower/explosive triggers", () => {
+    const sim = new SludgeSquadSimulation("strike", 502);
+    sim.startMission();
+    sim.godMode = true;
+    sim.enemies = [];
+
+    // 1. Direct spawnGroundFirePatch deals silent DoT without clobbering active CRIT hitmarker
+    sim.spawnHordeAround(0, -50, 1, false);
+    const victim = sim.enemies[0];
+    expect(victim).toBeDefined();
+    if (victim) {
+      victim.x = 0;
+      victim.z = -50;
+      victim.hp = 80;
+      victim.hitFlashSec = 0;
+      sim.spawnGroundFirePatch(0, -50, 2.5, 4.0);
+      expect(sim.groundFirePatches.length).toBe(1);
+      sim.player.hitMarkerSec = 0.16;
+      sim.player.hitMarkerCrit = true;
+      sim.player.hitMarkerKind = "crit";
+
+      const events = sim.step(FIXED_DT, emptyInput());
+      expect(events.some((e) => e.type === "enemy-hit")).toBe(false);
+      expect(victim.hp).toBeLessThan(80);
+      expect(victim.burnSec).toBeGreaterThanOrEqual(2.4);
+      expect(victim.hitFlashSec).toBe(0);
+      expect(sim.player.hitMarkerCrit).toBe(true);
+      expect(sim.player.hitMarkerKind).toBe("crit");
+    }
+
+    // 2. Cap at 10 patches and expire after TTL
+    for (let i = 0; i < 14; i += 1) {
+      sim.spawnGroundFirePatch(-4 + i * 0.6, -50, 2.0, 2.0);
+    }
+    expect(sim.groundFirePatches.length).toBe(10);
+    stepFrames(sim, 25, emptyInput(), 0.1);
+    expect(sim.groundFirePatches.length).toBe(0);
+
+    // 3. Flamethrower ground skim, Strike Fireball, Explosive Barrel, and Frag Grenade all spawn fire patches
+    sim.setActiveWeapon("flamethrower");
+    sim.setPlayerPose(0, -58, 0, 0.2);
+    sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+    expect(sim.groundFirePatches.length).toBeGreaterThanOrEqual(1);
+
+    sim.groundFirePatches = [];
+    sim.setPlayerPose(0, -60, 0, 0.35);
+    sim.step(FIXED_DT, emptyInput({ skillPressed: true }));
+    stepFrames(sim, 60, emptyInput());
+    expect(sim.groundFirePatches.length).toBeGreaterThanOrEqual(1);
+
+    sim.groundFirePatches = [];
+    sim.setPlayerPose(-16, -28, 0, 0.08);
+    sim.setActiveWeapon("assault-rifle");
+    stepFrames(sim, 8, emptyInput({ fireHeld: true, adsHeld: true }));
+    expect(sim.groundFirePatches.length).toBeGreaterThanOrEqual(1);
+
+    sim.groundFirePatches = [];
+    sim.setPlayerPose(0, -60, 0, 0.35);
+    sim.step(FIXED_DT, emptyInput({ grenadePressed: true }));
+    stepFrames(sim, 140, emptyInput());
+    expect(sim.groundFirePatches.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("classifies bullet surface impacts (flesh, sludge, metal, mud) with normals and respects ring-buffer cap", () => {
+    const sim = new SludgeSquadSimulation("strike", 503);
+    sim.startMission();
+    sim.enemies = [];
+    sim.bulletImpacts = [];
+    sim.player.adsBlend = 1;
+
+    // 1. Flesh impact on zombie
+    sim.setPlayerPose(0, -60, 0, 0.05);
+    sim.spawnHordeAround(0, -52, 1, false);
+    const z = sim.enemies[0];
+    if (z) {
+      z.x = 0;
+      z.z = -52;
+      z.hp = 200;
+    }
+    sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+    expect(sim.bulletImpacts.at(-1)?.surface).toBe("flesh");
+
+    // 2. Metal impact on closed Blast Gate
+    sim.enemies = [];
+    sim.bulletImpacts = [];
+    sim.setPlayerPose(0, 4, 0, 0);
+    sim.player.fireCooldownSec = 0;
+    sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+    expect(sim.bulletImpacts.at(-1)?.surface).toBe("metal");
+
+    // 3. Sludge impact on marsh mud terrain & on Sludge Nest
+    sim.bulletImpacts = [];
+    sim.setPlayerPose(-12, -26, 0, 0.45);
+    sim.player.fireCooldownSec = 0;
+    sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+    const mudSludgeImpact = sim.bulletImpacts.at(-1);
+    expect(mudSludgeImpact?.surface).toBe("sludge");
+    expect(
+      Math.hypot(mudSludgeImpact?.nx ?? 0, mudSludgeImpact?.ny ?? 0, mudSludgeImpact?.nz ?? 0),
+    ).toBeCloseTo(1, 3);
+
+    sim.bulletImpacts = [];
+    const nest1 = sim.nests[0];
+    if (nest1) {
+      sim.setPlayerPose(nest1.x, nest1.z - 8, 0, 0);
+      sim.player.fireCooldownSec = 0;
+      sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+      expect(sim.bulletImpacts.at(-1)?.surface).toBe("sludge");
+    }
+
+    // 4. Mud impact on firm terrain outside mud zones
+    sim.bulletImpacts = [];
+    sim.setPlayerPose(0, -64, 0, 0.48);
+    sim.player.fireCooldownSec = 0;
+    sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+    expect(sim.bulletImpacts.at(-1)?.surface).toBe("mud");
+
+    // 5. Cap at 24 and expire cleanly
+    sim.setActiveWeapon("holo-shotgun");
+    for (let i = 0; i < 6; i += 1) {
+      sim.player.fireCooldownSec = 0;
+      sim.player.ammo["holo-shotgun"].mag = 8;
+      sim.triggerDebugShot();
+    }
+    expect(sim.bulletImpacts.length).toBeLessThanOrEqual(24);
+    stepFrames(sim, 6, emptyInput(), 0.1);
+    expect(sim.bulletImpacts.length).toBe(0);
+  });
+
+  it("drives class skill cast timers, Medic heal dome + healing vignette, Defender barricade pushback + arcs, Operator repair beam, and Boss charge lane", () => {
+    // 1. Medic: cast timer 0.42s, 1-tick exact hp===95 invariant, persistent 4.5s heal dome, HoT + sludge purge + healing vignette
+    const med = new SludgeSquadSimulation("medic", 504);
+    med.startMission();
+    med.enemies = [];
+    med.setPlayerPose(-5, 56, 0, 0); // inside Zone 4 Sludge Crater, clear of Nest 3!
+    med.player.hp = 40;
+    med.player.sludgeContamination = 70;
+    med.step(FIXED_DT, emptyInput({ skillPressed: true }));
+    expect(med.player.hp).toBe(95);
+    expect(med.player.sludgeContamination).toBe(0);
+    expect(med.player.skillCastDurationSec).toBeCloseTo(0.42, 3);
+    expect(med.player.skillCastTimerSec ?? 0).toBeGreaterThan(0.35);
+    expect(med.medicHealDome.active).toBe(true);
+    expect(med.medicHealDome.radius).toBeCloseTo(7.5, 2);
+    const medHudInside = med.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    expect(medHudInside.isHealingVignette).toBe(true);
+
+    // Subsequent ticks inside dome apply gentle HoT and keep sludge purged even in Zone 4 Sludge Crater
+    stepFrames(med, 60, emptyInput());
+    expect(med.player.hp).toBeGreaterThan(95);
+    expect(med.player.sludgeContamination).toBe(0);
+
+    // Moving outside dome disables isHealingVignette and Zone 4 crater coats boots in obsidian sludge
+    med.setPlayerPose(6, 56, 0, 0);
+    const medHudOutside = med.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    expect(medHudOutside.isHealingVignette).toBe(false);
+    stepFrames(med, 60, emptyInput());
+    expect(
+      med.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).sludgeCoating ?? 0,
+    ).toBeGreaterThan(0.05);
+
+    // 2. Defender: Shock Barricade physically blocks regular zombies & fires #7CF6FF arcs
+    const def = new SludgeSquadSimulation("defender", 505);
+    def.startMission();
+    def.godMode = true;
+    def.enemies = [];
+    def.setPlayerPose(0, -60, 0, 0);
+    def.step(FIXED_DT, emptyInput({ skillPressed: true }));
+    expect(def.barricade.active).toBe(true);
+    expect(def.player.skillCastTimerSec ?? 0).toBeGreaterThan(0.35);
+    def.spawnHordeAround(0, def.barricade.z + 1.2, 1, false);
+    const blocked = def.enemies[0];
+    expect(blocked).toBeDefined();
+    if (blocked) {
+      blocked.x = def.barricade.x;
+      blocked.z = def.barricade.z + 1.1;
+      blocked.hp = 400;
+      def.tracers = [];
+      let sawBarricadeArc = false;
+      for (let i = 0; i < 45; i += 1) {
+        def.step(FIXED_DT, emptyInput());
+        if (def.tracers.some((t) => t.colorHex === "#7CF6FF")) {
+          sawBarricadeArc = true;
+        }
+      }
+      // Zombie cannot walk through the barricade plane toward player at z=-60
+      expect(blocked.z).toBeGreaterThanOrEqual(def.barricade.z + 0.425 + blocked.radius - 0.08);
+      expect(sawBarricadeArc).toBe(true);
+    }
+
+    // 3. Operator: Drone repair beam active within 34m when Maverick damaged, off when >34m or full armor
+    const op = new SludgeSquadSimulation("operator", 506);
+    op.startMission();
+    op.enemies = [];
+    op.setVehiclePose(0, -56, 0, 0);
+    op.setPlayerPose(0, -60, 0, 0);
+    op.vehicle.armor = 40;
+    op.step(FIXED_DT, emptyInput({ skillPressed: true }));
+    expect(op.player.skillCastTimerSec ?? 0).toBeGreaterThan(0.35);
+    expect(op.droneRepairBeam.active).toBe(true);
+    expect(op.droneRepairBeam.toX).toBeCloseTo(op.vehicle.x, 3);
+    expect(op.droneRepairBeam.toZ).toBeCloseTo(op.vehicle.z, 3);
+
+    // Move Maverick far away (>34m): visual beam turns off while passive repair stays functional
+    op.setVehiclePose(0, -10, 0, 0);
+    const armorBeforeFar = op.vehicle.armor;
+    op.step(FIXED_DT, emptyInput());
+    expect(op.droneRepairBeam.active).toBe(false);
+    expect(op.vehicle.armor).toBeGreaterThan(armorBeforeFar);
+
+    // 4. Slob Boss: triggerBossCharge populates bossChargeLane through windup & rush, clears after
+    const bossSim = new SludgeSquadSimulation("strike", 507);
+    bossSim.startMission();
+    bossSim.godMode = true;
+    bossSim.enemies = [];
+    bossSim.setPlayerPose(0, 44, 0, 0);
+    bossSim.spawnSlobBossAt(0, 62);
+    bossSim.triggerBossCharge();
+    expect(bossSim.bossChargeLane.active).toBe(true);
+    expect(bossSim.bossChargeLane.length).toBe(18);
+    expect(bossSim.bossChargeLane.width).toBeCloseTo(3.8, 3);
+    expect(bossSim.bossChargeLane.dirZ).toBeLessThan(-0.9);
+    // Advance into rush phase -> progress increases above 0.55
+    stepFrames(bossSim, 60, emptyInput());
+    expect(bossSim.bossChargeLane.active).toBe(true);
+    expect(bossSim.bossChargeLane.progress).toBeGreaterThan(0.55);
+    // Advance past rush into recover -> charge lane turns off
+    stepFrames(bossSim, 110, emptyInput());
+    expect(bossSim.bossChargeLane.active).toBe(false);
+  });
+
+  it("tracks alternating melee cleave, hitstop, dismemberment, HMG barrel recoil, braking, EMP return, kill-confirm hitmarkers, and killfeed", () => {
+    const sim = new SludgeSquadSimulation("strike", 508);
+    sim.startMission();
+    sim.godMode = true;
+    sim.enemies = [];
+    sim.setPlayerPose(0, -60, 0, 0);
+
+    // 1. Alternating Wonderboy bat cleave & hitstop + dismemberment on lethal melee
+    expect(sim.player.meleeSwingIndex).toBe(0);
+    sim.spawnHordeAround(0, -58, 1, false);
+    const m1 = sim.enemies[0];
+    if (m1) {
+      m1.x = 0;
+      m1.z = -58;
+      m1.hp = 40;
+    }
+    sim.step(FIXED_DT, emptyInput({ meleePressed: true }));
+    expect(sim.player.meleeSwingIndex).toBe(1);
+    expect(sim.player.meleeHitstopSec ?? 0).toBeGreaterThan(0);
+    expect(m1?.alive).toBe(false);
+    expect((m1?.dismemberMask ?? 0) & 6).toBeGreaterThan(0);
+    expect(sim.player.hitMarkerKind).toBe("kill");
+    expect(sim.killFeed.at(-1)?.label).toBe("WONDERBOY");
+
+    // Wait for melee cooldown and swing again -> alternates back to 0
+    stepFrames(sim, 45, emptyInput());
+    expect(sim.player.meleeHitstopSec).toBe(0);
+    sim.step(FIXED_DT, emptyInput({ meleePressed: true }));
+    expect(sim.player.meleeSwingIndex).toBe(0);
+
+    // 2. Hitmarker kind distinguishes "hit" (body), "crit" (non-lethal headshot), and "kill" (lethal headshot + head dismember bit)
+    sim.enemies = [];
+    sim.killFeed = [];
+    sim.player.meleeSwingSec = 0;
+    sim.spawnHordeAround(0, -48, 1, false);
+    const target = sim.enemies[0];
+    expect(target).toBeDefined();
+    if (target) {
+      target.x = 0;
+      target.z = -48;
+      target.hp = 200;
+
+      // Body shot -> "hit"
+      sim.setPlayerPose(0, -60, 0, 0.09);
+      sim.player.adsBlend = 1;
+      sim.player.fireCooldownSec = 0;
+      sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+      expect(sim.player.hitMarkerKind).toBe("hit");
+
+      // Non-lethal headshot -> "crit"
+      sim.setPlayerPose(0, -60, 0, 0.01);
+      sim.player.fireCooldownSec = 0;
+      sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+      expect(sim.player.hitMarkerKind).toBe("crit");
+
+      // Lethal headshot -> "kill", headPopped + dismemberMask bit 1, HEADSHOT killfeed
+      target.hp = 10;
+      sim.player.fireCooldownSec = 0;
+      sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+      expect(sim.player.hitMarkerKind).toBe("kill");
+      expect(target.headPopped).toBe(true);
+      expect(target.dismemberMask & 1).toBe(1);
+      const hudKill = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+      expect(hudKill.hitMarkerKind).toBe("kill");
+      expect(hudKill.killFeed?.some((k) => k.label === "HEADSHOT" && k.isHeadshot)).toBe(true);
+    }
+
+    // 3. Killfeed caps at 3 entries and expires after 3.2s
+    for (let i = 0; i < 5; i += 1) {
+      sim.enemies = [];
+      sim.spawnHordeAround(0, -52, 1, false);
+      const kTarget = sim.enemies[0];
+      if (kTarget) {
+        kTarget.x = 0;
+        kTarget.z = -52;
+        kTarget.hp = 5;
+        sim.setPlayerPose(0, -60, 0, 0.06);
+        sim.player.adsBlend = 1;
+        sim.player.fireCooldownSec = 0;
+        sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+      }
+    }
+    expect(sim.killFeed.length).toBe(3);
+    stepFrames(sim, 35, emptyInput(), 0.1);
+    expect(sim.killFeed.length).toBe(0);
+
+    // 4. Maverick roof HMG alternating turretRecoilLeft / turretRecoilRight, braking flag, and public triggerVehicleEmp()
+    sim.setInVehicle(true);
+    sim.setVehiclePose(0, -50, 0, 0);
+    sim.vehicle.turretRecoilLeft = 0;
+    sim.vehicle.turretRecoilRight = 0;
+    sim.debugFireVehicleTurret();
+    const firstRight = sim.vehicle.turretRecoilRight;
+    const firstLeft = sim.vehicle.turretRecoilLeft;
+    expect(firstRight === 1 || firstLeft === 1).toBe(true);
+    sim.debugFireVehicleTurret();
+    expect(sim.vehicle.turretRecoilLeft).toBe(1);
+    expect(sim.vehicle.turretRecoilRight).toBe(1);
+    stepFrames(sim, 12, emptyInput());
+    expect(sim.vehicle.turretRecoilLeft).toBe(0);
+    expect(sim.vehicle.turretRecoilRight).toBe(0);
+
+    // Braking flag on reverse/brake input, false when cruising forward
+    sim.step(FIXED_DT, emptyInput({ moveY: 1 }));
+    expect(sim.vehicle.braking).toBe(true);
+    stepFrames(sim, 20, emptyInput({ moveY: -1 }));
+    expect(sim.vehicle.braking).toBe(false);
+
+    // Public triggerVehicleEmp returns true when ready and false while on cooldown
+    sim.vehicle.empCooldownSec = 0;
+    expect(sim.triggerVehicleEmp()).toBe(true);
+    expect(sim.triggerVehicleEmp()).toBe(false);
+  });
+
+  it("re-clamps zombies against arena bounds and solid colliders after Defender barricade pushback, blocks 0-HP Medic heal ticks, and clears boss emergence on reposition", () => {
+    // 1. Defender barricade deployed right beside the arena perimeter wall with two zombies wedged between them
+    const sim = new SludgeSquadSimulation("defender", 509);
+    sim.startMission();
+    sim.godMode = true;
+    sim.enemies = [];
+
+    const edge = sim.world.arenaHalfExtent;
+    // Place Defender facing east (+X, yaw = Math.PI / 2) so barricade deploys at x ≈ edge - 1.2
+    sim.setPlayerPose(edge - 4.7, -20, Math.PI / 2, 0);
+    sim.step(FIXED_DT, emptyInput({ skillPressed: true }));
+    expect(sim.barricade.active).toBe(true);
+
+    // Wedge two zombies directly between the barricade and the east perimeter boundary so both
+    // movement pushback and pairwise separation pushback collide with the barricade OBB
+    sim.spawnHordeAround(edge - 0.6, -20, 2, false);
+    expect(sim.enemies.length).toBe(2);
+    const zA = sim.enemies[0];
+    const zB = sim.enemies[1];
+    expect(zA).toBeDefined();
+    expect(zB).toBeDefined();
+    if (zA && zB) {
+      zA.hp = 500;
+      zB.hp = 500;
+      zA.x = sim.barricade.x + 0.2;
+      zA.z = sim.barricade.z;
+      zB.x = sim.barricade.x + 0.35;
+      zB.z = sim.barricade.z + 0.2;
+
+      for (let i = 0; i < 30; i += 1) {
+        sim.step(FIXED_DT, emptyInput());
+        for (const z of [zA, zB]) {
+          expect(Math.abs(z.x)).toBeLessThanOrEqual(edge - z.radius + 1e-6);
+          expect(Math.abs(z.z)).toBeLessThanOrEqual(edge - z.radius + 1e-6);
+          const worldCheck = resolveCircleWorldCollisions(
+            sim.world,
+            sim.blastGateOpen,
+            z.x,
+            z.z,
+            z.radius,
+          );
+          expect(worldCheck.collided).toBe(false);
+        }
+      }
+    }
+
+    // 2. Barricade wedged next to the sealed Blast Gate collider cannot push a zombie inside or past the gate
+    const gateCollider = sim.world.colliders.find((c) => c.id === "blast-gate");
+    expect(gateCollider).toBeDefined();
+    if (gateCollider) {
+      const gateSim = new SludgeSquadSimulation("defender", 510);
+      gateSim.startMission();
+      gateSim.godMode = true;
+      gateSim.blastGateOpen = false;
+      gateSim.enemies = [];
+      const gateCenterX = (gateCollider.minX + gateCollider.maxX) * 0.5;
+      const gateFrontZ = gateCollider.minZ;
+      gateSim.setPlayerPose(gateCenterX, gateFrontZ - 4.7, 0, 0);
+      gateSim.step(FIXED_DT, emptyInput({ skillPressed: true }));
+      expect(gateSim.barricade.active).toBe(true);
+
+      gateSim.spawnHordeAround(gateCenterX, gateFrontZ - 0.5, 1, false);
+      const wedged = gateSim.enemies[0];
+      expect(wedged).toBeDefined();
+      if (wedged) {
+        wedged.hp = 500;
+        wedged.x = gateSim.barricade.x;
+        wedged.z = gateSim.barricade.z + 0.25;
+        for (let i = 0; i < 20; i += 1) {
+          gateSim.step(FIXED_DT, emptyInput());
+          expect(wedged.z).toBeLessThanOrEqual(gateFrontZ - wedged.radius + 1e-4);
+          const check = resolveCircleWorldCollisions(
+            gateSim.world,
+            gateSim.blastGateOpen,
+            wedged.x,
+            wedged.z,
+            wedged.radius,
+          );
+          expect(check.collided).toBe(false);
+        }
+      }
+    }
+
+    // 3. Medic heal dome never heals a 0-HP (dead) player
+    const med = new SludgeSquadSimulation("medic", 511);
+    med.startMission();
+    med.enemies = [];
+    med.setPlayerPose(0, -60, 0, 0);
+    med.player.hp = 50;
+    med.step(FIXED_DT, emptyInput({ skillPressed: true }));
+    expect(med.medicHealDome.active).toBe(true);
+    med.player.hp = 0;
+    med.step(FIXED_DT, emptyInput());
+    expect(med.player.hp).toBe(0);
+
+    // 4. Repositioning an existing Slob Boss via spawnSlobBossAt clears lingering emergence timers
+    const bossSim = new SludgeSquadSimulation("strike", 512);
+    bossSim.startMission();
+    bossSim.enemies = [];
+    bossSim.spawnSlobBossAt(0, 62, 1.5);
+    const boss = bossSim.enemies.find((e) => e.kind === "slob-boss" && e.alive);
+    expect(boss).toBeDefined();
+    expect(boss?.emergeSec).toBeGreaterThan(0);
+    expect(boss?.emergeDurationSec).toBeCloseTo(1.5, 3);
+    bossSim.spawnSlobBossAt(4, 66);
+    expect(boss?.emergeSec).toBe(0);
+    expect(boss?.emergeDurationSec).toBe(0);
   });
 });

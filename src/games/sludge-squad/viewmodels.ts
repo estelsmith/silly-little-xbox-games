@@ -17,7 +17,14 @@ import type { Scene } from "@babylonjs/core/scene";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
 import type { ToxicModelCatalog } from "./modelCatalog.ts";
 import { createMuzzleFlashRig, type MuzzleFlashRig } from "./muzzleFlash.ts";
-import type { GameMode, HubModalKind, PlayerSimState, ToxicModelId, WeaponId } from "./types.ts";
+import type {
+  CommandoClassId,
+  GameMode,
+  HubModalKind,
+  PlayerSimState,
+  ToxicModelId,
+  WeaponId,
+} from "./types.ts";
 import { sampleTerrainHeight } from "./worldData.ts";
 
 export interface ViewmodelMotionInput {
@@ -33,6 +40,7 @@ interface ViewmodelSimState {
   readonly worldRevision: number;
   readonly mode: GameMode;
   readonly hubModal?: HubModalKind;
+  readonly classId?: CommandoClassId;
   readonly visualTimeSec: number;
   readonly player: PlayerSimState;
 }
@@ -97,6 +105,7 @@ const MELEE_TOTAL_DURATION_SEC = 0.32;
 const WEAPON_SWAP_CUTOVER = 0.44;
 const GRENADE_THROW_DURATION_SEC = 0.5;
 const OFFHAND_GRENADE_RELEASE_T = 0.06;
+const SKILL_CAST_DURATION_SEC = 0.42;
 const FLASH_TEX_SIZE = 128;
 const GOLDEN_ANGLE_RAD = 2.399963229728653;
 
@@ -661,6 +670,285 @@ function createEmberSparkTexture(scene: Scene): DynamicTexture {
   return tex;
 }
 
+function createSkillFlareTexture(scene: Scene): DynamicTexture {
+  const size = FLASH_TEX_SIZE;
+  const half = size * 0.5;
+  const tex = new DynamicTexture("vm-tex-skill-flare", { width: size, height: size }, scene, false);
+  const ctx = tex.getContext();
+  ctx.clearRect(0, 0, size, size);
+
+  // Soft outer plasma halo
+  const halo = ctx.createRadialGradient(half, half, 2, half, half, half - 6);
+  halo.addColorStop(0.0, "rgba(255, 255, 255, 1.0)");
+  halo.addColorStop(0.22, "rgba(255, 255, 255, 0.85)");
+  halo.addColorStop(0.55, "rgba(220, 240, 255, 0.34)");
+  halo.addColorStop(1.0, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(half, half, half - 6, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 8 crisp radial energy spikes / lightning filaments
+  ctx.save();
+  ctx.translate(half, half);
+  for (let i = 0; i < 8; i += 1) {
+    ctx.rotate(Math.PI * 0.25);
+    const len = i % 2 === 0 ? half - 8 : half - 18;
+    const width = i % 2 === 0 ? 5.5 : 3.5;
+    const spike = ctx.createLinearGradient(0, 0, len, 0);
+    spike.addColorStop(0.0, "rgba(255, 255, 255, 0.95)");
+    spike.addColorStop(0.45, "rgba(255, 255, 255, 0.52)");
+    spike.addColorStop(1.0, "rgba(255, 255, 255, 0)");
+    ctx.fillStyle = spike;
+    ctx.beginPath();
+    ctx.moveTo(0, -width);
+    ctx.quadraticCurveTo(len * 0.45, -width * 0.35, len, 0);
+    ctx.quadraticCurveTo(len * 0.45, width * 0.35, 0, width);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+
+  tex.update(true);
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  return tex;
+}
+
+function createOpticGlassTexture(scene: Scene): DynamicTexture {
+  const size = 64;
+  const half = size * 0.5;
+  const tex = new DynamicTexture("vm-tex-optic-glass", { width: size, height: size }, scene, false);
+  const ctx = tex.getContext();
+  ctx.clearRect(0, 0, size, size);
+
+  // Faint anti-reflective cyan-slate coating stronger at rim, crystal clear at center
+  const coat = ctx.createRadialGradient(half, half, 4, half, half, half - 2);
+  coat.addColorStop(0.0, "rgba(96, 198, 224, 0.14)");
+  coat.addColorStop(0.72, "rgba(86, 188, 218, 0.26)");
+  coat.addColorStop(0.95, "rgba(64, 160, 198, 0.44)");
+  coat.addColorStop(1.0, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = coat;
+  ctx.beginPath();
+  ctx.arc(half, half, half - 2, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Subtle diagonal optical sheen reflection across upper-left glass corner
+  const sheen = ctx.createLinearGradient(8, 8, size - 12, size - 12);
+  sheen.addColorStop(0.0, "rgba(210, 248, 255, 0.36)");
+  sheen.addColorStop(0.28, "rgba(180, 238, 252, 0.12)");
+  sheen.addColorStop(0.55, "rgba(180, 238, 252, 0.0)");
+  sheen.addColorStop(1.0, "rgba(160, 225, 248, 0.16)");
+  ctx.fillStyle = sheen;
+  ctx.beginPath();
+  ctx.arc(half, half, half - 4, 0, Math.PI * 2);
+  ctx.fill();
+
+  tex.update(true);
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  return tex;
+}
+
+function createArHoloReticleTexture(scene: Scene): DynamicTexture {
+  const size = FLASH_TEX_SIZE;
+  const half = size * 0.5;
+  const tex = new DynamicTexture(
+    "vm-tex-ar-holo-reticle",
+    { width: size, height: size },
+    scene,
+    false,
+  );
+  const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+  ctx.clearRect(0, 0, size, size);
+
+  // Soft red holographic bloom around ring and center
+  const glow = ctx.createRadialGradient(half, half, 2, half, half, 42);
+  glow.addColorStop(0.0, "rgba(255, 86, 72, 0.58)");
+  glow.addColorStop(0.22, "rgba(255, 48, 48, 0.18)");
+  glow.addColorStop(0.68, "rgba(255, 48, 48, 0.14)");
+  glow.addColorStop(1.0, "rgba(255, 32, 32, 0)");
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(half, half, 42, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Crisp EOTech-style outer segmented holographic ring (#FF3030)
+  const ringR = 28;
+  ctx.strokeStyle = "rgba(255, 56, 48, 0.92)";
+  ctx.lineWidth = 2.6;
+  ctx.lineCap = "round";
+  const gap = 0.2;
+  for (let i = 0; i < 4; i += 1) {
+    const start = i * Math.PI * 0.5 + gap;
+    const end = (i + 1) * Math.PI * 0.5 - gap;
+    ctx.beginPath();
+    ctx.arc(half, half, ringR, start, end);
+    ctx.stroke();
+  }
+
+  // 4 cardinal micro hash ticks pointing inward
+  ctx.strokeStyle = "rgba(255, 72, 62, 0.96)";
+  ctx.lineWidth = 2.8;
+  const tickInner = ringR - 6;
+  const tickOuter = ringR + 5;
+  const dirs: readonly (readonly [number, number])[] = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+  for (let i = 0; i < dirs.length; i += 1) {
+    const d = dirs[i];
+    if (!d) continue;
+    ctx.beginPath();
+    ctx.moveTo(half + d[0] * tickInner, half + d[1] * tickInner);
+    ctx.lineTo(half + d[0] * tickOuter, half + d[1] * tickOuter);
+    ctx.stroke();
+  }
+
+  // Incandescent 2-MOA crimson center dot
+  const dot = ctx.createRadialGradient(half, half, 0.5, half, half, 6.5);
+  dot.addColorStop(0.0, "rgba(255, 240, 236, 1.0)");
+  dot.addColorStop(0.42, "rgba(255, 48, 48, 0.98)");
+  dot.addColorStop(1.0, "rgba(255, 48, 48, 0)");
+  ctx.fillStyle = dot;
+  ctx.beginPath();
+  ctx.arc(half, half, 6.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  tex.update(true);
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  return tex;
+}
+
+function createShotgunHoloReticleTexture(scene: Scene): DynamicTexture {
+  const size = FLASH_TEX_SIZE;
+  const half = size * 0.5;
+  const tex = new DynamicTexture(
+    "vm-tex-sg-holo-reticle",
+    { width: size, height: size },
+    scene,
+    false,
+  );
+  const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+  ctx.clearRect(0, 0, size, size);
+
+  // Warm crimson holographic ring aura
+  const glow = ctx.createRadialGradient(half, half, 2, half, half, 48);
+  glow.addColorStop(0.0, "rgba(255, 92, 74, 0.56)");
+  glow.addColorStop(0.3, "rgba(255, 48, 48, 0.14)");
+  glow.addColorStop(0.76, "rgba(255, 48, 48, 0.2)");
+  glow.addColorStop(1.0, "rgba(255, 32, 32, 0)");
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(half, half, 48, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Wide 65-MOA EOTech buckshot spread ring
+  const ringR = 34;
+  ctx.strokeStyle = "rgba(255, 58, 46, 0.95)";
+  ctx.lineWidth = 3.2;
+  ctx.lineCap = "round";
+  const gap = 0.16;
+  for (let i = 0; i < 4; i += 1) {
+    const start = i * Math.PI * 0.5 + gap;
+    const end = (i + 1) * Math.PI * 0.5 - gap;
+    ctx.beginPath();
+    ctx.arc(half, half, ringR, start, end);
+    ctx.stroke();
+  }
+
+  // Bold cardinal stadia posts
+  ctx.lineWidth = 3.2;
+  const dirs: readonly (readonly [number, number])[] = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+  for (let i = 0; i < dirs.length; i += 1) {
+    const d = dirs[i];
+    if (!d) continue;
+    ctx.beginPath();
+    ctx.moveTo(half + d[0] * (ringR - 7), half + d[1] * (ringR - 7));
+    ctx.lineTo(half + d[0] * (ringR + 7), half + d[1] * (ringR + 7));
+    ctx.stroke();
+  }
+
+  // Subtle lower cyan-mint #38F5C8 tritium co-witness alignment pips
+  ctx.fillStyle = "rgba(56, 245, 200, 0.85)";
+  ctx.beginPath();
+  ctx.arc(half - 24, half + 42, 3.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(half + 24, half + 42, 3.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Crisp center 1-MOA red dot
+  const dot = ctx.createRadialGradient(half, half, 0.5, half, half, 6.0);
+  dot.addColorStop(0.0, "rgba(255, 244, 240, 1.0)");
+  dot.addColorStop(0.45, "rgba(255, 48, 48, 0.98)");
+  dot.addColorStop(1.0, "rgba(255, 48, 48, 0)");
+  ctx.fillStyle = dot;
+  ctx.beginPath();
+  ctx.arc(half, half, 6.0, 0, Math.PI * 2);
+  ctx.fill();
+
+  tex.update(true);
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  return tex;
+}
+
+function createBatSlashTexture(scene: Scene): DynamicTexture {
+  const width = 128;
+  const height = 64;
+  const tex = new DynamicTexture("vm-tex-bat-slash", { width, height }, scene, false);
+  const ctx = tex.getContext();
+  ctx.clearRect(0, 0, width, height);
+
+  // Curved crimson-white motion-smear crescent sweeping across the quad
+  const grad = ctx.createLinearGradient(8, height * 0.5, width - 8, height * 0.5);
+  grad.addColorStop(0.0, "rgba(220, 28, 44, 0)");
+  grad.addColorStop(0.28, "rgba(235, 36, 52, 0.52)");
+  grad.addColorStop(0.68, "rgba(255, 96, 108, 0.88)");
+  grad.addColorStop(0.92, "rgba(255, 232, 236, 0.95)");
+  grad.addColorStop(1.0, "rgba(255, 255, 255, 0)");
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.moveTo(8, height * 0.72);
+  ctx.quadraticCurveTo(width * 0.52, height * 0.08, width - 6, height * 0.42);
+  ctx.quadraticCurveTo(width * 0.52, height * 0.36, 8, height * 0.72);
+  ctx.closePath();
+  ctx.fill();
+
+  // Bright leading crimson edge streak
+  const core = ctx.createLinearGradient(20, height * 0.5, width - 8, height * 0.42);
+  core.addColorStop(0.0, "rgba(255, 255, 255, 0)");
+  core.addColorStop(0.6, "rgba(255, 198, 206, 0.65)");
+  core.addColorStop(0.92, "rgba(255, 255, 255, 0.95)");
+  core.addColorStop(1.0, "rgba(255, 255, 255, 0)");
+  ctx.fillStyle = core;
+  ctx.beginPath();
+  ctx.moveTo(20, height * 0.62);
+  ctx.quadraticCurveTo(width * 0.54, height * 0.16, width - 8, height * 0.42);
+  ctx.quadraticCurveTo(width * 0.54, height * 0.25, 20, height * 0.62);
+  ctx.closePath();
+  ctx.fill();
+
+  tex.update(true);
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  return tex;
+}
+
 export class ToxicViewmodelRenderer {
   private readonly scene: Scene;
   private readonly camera: Camera;
@@ -679,6 +967,19 @@ export class ToxicViewmodelRenderer {
   private readonly flameNozzleFlare: Mesh;
   private readonly flameNozzleJet: Mesh;
   private readonly flameNozzleMeshes: readonly Mesh[];
+  private readonly skillCastFlareMesh: Mesh;
+  private readonly skillCastCoreMesh: Mesh;
+  private readonly skillFlareMats: Readonly<
+    Record<CommandoClassId, { readonly outer: StandardMaterial; readonly core: StandardMaterial }>
+  >;
+  private readonly arOpticGlassMesh: Mesh;
+  private readonly arHoloReticleMesh: Mesh;
+  private readonly sgOpticGlassMesh: Mesh;
+  private readonly sgHoloReticleMesh: Mesh;
+  private readonly sgTritiumFrontMesh: Mesh;
+  private readonly sgTritiumRearLMesh: Mesh;
+  private readonly sgTritiumRearRMesh: Mesh;
+  private readonly batSlashArcMesh: Mesh;
 
   // World-space billowing flamethrower stream pools (outside camera hierarchy, renderingGroupId = 0)
   private readonly flameStreamRoot: TransformNode;
@@ -775,6 +1076,11 @@ export class ToxicViewmodelRenderer {
   private meleeActiveCached: boolean | null = null;
   private offhandThrowEnabledCached = false;
   private offhandGrenadeEnabledCached = false;
+  private skillFlareEnabledCached = false;
+  private skillFlareClassCached: CommandoClassId | null = null;
+  private batSlashEnabledCached = false;
+  private meleeFrozenProgress: number | null = null;
+  private barrelHeat = 0;
   private muzzleFlashEnabledCached = false;
   private flameModeCached = false;
   private shaderWarmupActive = false;
@@ -1076,14 +1382,190 @@ export class ToxicViewmodelRenderer {
       "wonderboy-bat": batSlot,
     };
 
-    // Lightweight 128x128 procedural Canvas 2D billowing world-space fire textures (headless-safe)
+    // Lightweight 128x128 procedural Canvas 2D billowing world-space fire, optic & cast textures (headless-safe)
     const hasFlashTextures = canCreateFlashTexture(scene);
     const flamePuffTex = hasFlashTextures ? createFlamePuffTexture(scene) : null;
     const smokeWispTex = hasFlashTextures ? createSmokeWispTexture(scene) : null;
     const emberSparkTex = hasFlashTextures ? createEmberSparkTexture(scene) : null;
+    const skillFlareTex = hasFlashTextures ? createSkillFlareTexture(scene) : null;
+    const opticGlassTex = hasFlashTextures ? createOpticGlassTexture(scene) : null;
+    const arHoloReticleTex = hasFlashTextures ? createArHoloReticleTexture(scene) : null;
+    const sgHoloReticleTex = hasFlashTextures ? createShotgunHoloReticleTexture(scene) : null;
+    const batSlashTex = hasFlashTextures ? createBatSlashTexture(scene) : null;
     if (flamePuffTex) this.ownedTextures.push(flamePuffTex);
     if (smokeWispTex) this.ownedTextures.push(smokeWispTex);
     if (emberSparkTex) this.ownedTextures.push(emberSparkTex);
+    if (skillFlareTex) this.ownedTextures.push(skillFlareTex);
+    if (opticGlassTex) this.ownedTextures.push(opticGlassTex);
+    if (arHoloReticleTex) this.ownedTextures.push(arHoloReticleTex);
+    if (sgHoloReticleTex) this.ownedTextures.push(sgHoloReticleTex);
+    if (batSlashTex) this.ownedTextures.push(batSlashTex);
+
+    // Per-class frozen additive materials for offhand skill cast palm energy flares (zero per-frame alloc)
+    this.skillFlareMats = {
+      strike: {
+        outer: this.makeAdditiveFlashMat("vm-skill-strike-outer", "#4FE6FF", 0.92, skillFlareTex),
+        core: this.makeAdditiveFlashMat("vm-skill-strike-core", "#FFB84D", 0.96, skillFlareTex),
+      },
+      medic: {
+        outer: this.makeAdditiveFlashMat("vm-skill-medic-outer", "#FFD03B", 0.9, skillFlareTex),
+        core: this.makeAdditiveFlashMat("vm-skill-medic-core", "#52FF9A", 0.94, skillFlareTex),
+      },
+      defender: {
+        outer: this.makeAdditiveFlashMat("vm-skill-defender-outer", "#24B8FF", 0.92, skillFlareTex),
+        core: this.makeAdditiveFlashMat("vm-skill-defender-core", "#B8F6FF", 0.96, skillFlareTex),
+      },
+      operator: {
+        outer: this.makeAdditiveFlashMat("vm-skill-operator-outer", "#32F5C8", 0.9, skillFlareTex),
+        core: this.makeAdditiveFlashMat("vm-skill-operator-core", "#D4FFF5", 0.95, skillFlareTex),
+      },
+    };
+
+    this.skillCastFlareMesh = CreatePlane("vm-skill-cast-flare", { size: 0.24 }, scene);
+    this.skillCastFlareMesh.parent = this.offhandThrowRoot;
+    this.skillCastFlareMesh.position.set(0.014, 0.024, 0.068);
+    this.skillCastFlareMesh.material = this.skillFlareMats.strike.outer;
+    this.skillCastFlareMesh.isPickable = false;
+    this.skillCastFlareMesh.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.skillCastFlareMesh.setEnabled(false);
+    this.ownedMeshes.push(this.skillCastFlareMesh);
+
+    this.skillCastCoreMesh = CreatePlane("vm-skill-cast-core", { size: 0.13 }, scene);
+    this.skillCastCoreMesh.parent = this.offhandThrowRoot;
+    this.skillCastCoreMesh.position.set(0.014, 0.024, 0.072);
+    this.skillCastCoreMesh.material = this.skillFlareMats.strike.core;
+    this.skillCastCoreMesh.isPickable = false;
+    this.skillCastCoreMesh.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.skillCastCoreMesh.setEnabled(false);
+    this.ownedMeshes.push(this.skillCastCoreMesh);
+
+    // Translucent optical glass lens + glowing red EOTech holographic reticles & shotgun tritium sights
+    const opticGlassMat = new StandardMaterial("vm-optic-glass-mat", scene);
+    opticGlassMat.disableLighting = true;
+    opticGlassMat.needDepthPrePass = false;
+    opticGlassMat.maxSimultaneousLights = 0;
+    opticGlassMat.fogEnabled = false;
+    opticGlassMat.alphaMode = Constants.ALPHA_COMBINE;
+    opticGlassMat.disableDepthWrite = true;
+    opticGlassMat.backFaceCulling = false;
+    opticGlassMat.alpha = 0.16;
+    opticGlassMat.emissiveColor = Color3.FromHexString("#4CC4DF");
+    if (opticGlassTex) {
+      opticGlassMat.opacityTexture = opticGlassTex;
+    }
+    opticGlassMat.freeze();
+    this.ownedMaterials.push(opticGlassMat);
+
+    const arHoloMat = this.makeAdditiveFlashMat(
+      "vm-ar-holo-mat",
+      "#FF3030",
+      0.96,
+      arHoloReticleTex,
+    );
+    const sgHoloMat = this.makeAdditiveFlashMat(
+      "vm-sg-holo-mat",
+      "#FF3030",
+      0.96,
+      sgHoloReticleTex,
+    );
+    const tritiumMat = this.makeAdditiveFlashMat(
+      "vm-sg-tritium-mat",
+      "#38F5C8",
+      0.92,
+      skillFlareTex,
+    );
+    const batSlashMat = this.makeAdditiveFlashMat("vm-bat-slash-mat", "#FF3444", 0.78, batSlashTex);
+
+    // AR optic lens & holographic ring-and-dot reticle aligned dead-center inside hollow AR optic tube (y=0.1298, z=0.048)
+    this.arOpticGlassMesh = CreatePlane(
+      "vm-ar-optic-glass",
+      { width: 0.043, height: 0.043 },
+      scene,
+    );
+    this.arOpticGlassMesh.parent = arSlot.root;
+    this.arOpticGlassMesh.position.set(0, 0.1298, 0.046);
+    this.arOpticGlassMesh.material = opticGlassMat;
+    this.arOpticGlassMesh.isPickable = false;
+    this.arOpticGlassMesh.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.arOpticGlassMesh.visibility = 0.55;
+    this.ownedMeshes.push(this.arOpticGlassMesh);
+
+    this.arHoloReticleMesh = CreatePlane(
+      "vm-ar-holo-reticle",
+      { width: 0.041, height: 0.041 },
+      scene,
+    );
+    this.arHoloReticleMesh.parent = arSlot.root;
+    this.arHoloReticleMesh.position.set(0, 0.1298, 0.0485);
+    this.arHoloReticleMesh.material = arHoloMat;
+    this.arHoloReticleMesh.isPickable = false;
+    this.arHoloReticleMesh.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.arHoloReticleMesh.visibility = 0.35;
+    this.ownedMeshes.push(this.arHoloReticleMesh);
+
+    // Shotgun EOTech holo lens, segmented crimson ring-and-dot reticle, & glowing #38F5C8 3-dot tritium iron-sight auras
+    this.sgOpticGlassMesh = CreatePlane(
+      "vm-sg-optic-glass",
+      { width: 0.042, height: 0.041 },
+      scene,
+    );
+    this.sgOpticGlassMesh.parent = sgSlot.root;
+    this.sgOpticGlassMesh.position.set(0, 0.1411, 0.038);
+    this.sgOpticGlassMesh.material = opticGlassMat;
+    this.sgOpticGlassMesh.isPickable = false;
+    this.sgOpticGlassMesh.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.sgOpticGlassMesh.visibility = 0.55;
+    this.ownedMeshes.push(this.sgOpticGlassMesh);
+
+    this.sgHoloReticleMesh = CreatePlane(
+      "vm-sg-holo-reticle",
+      { width: 0.04, height: 0.04 },
+      scene,
+    );
+    this.sgHoloReticleMesh.parent = sgSlot.root;
+    this.sgHoloReticleMesh.position.set(0, 0.1411, 0.0405);
+    this.sgHoloReticleMesh.material = sgHoloMat;
+    this.sgHoloReticleMesh.isPickable = false;
+    this.sgHoloReticleMesh.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.sgHoloReticleMesh.visibility = 0.35;
+    this.ownedMeshes.push(this.sgHoloReticleMesh);
+
+    this.sgTritiumFrontMesh = CreatePlane("vm-sg-tritium-front", { size: 0.011 }, scene);
+    this.sgTritiumFrontMesh.parent = sgSlot.root;
+    this.sgTritiumFrontMesh.position.set(0, 0.109, 0.449);
+    this.sgTritiumFrontMesh.material = tritiumMat;
+    this.sgTritiumFrontMesh.isPickable = false;
+    this.sgTritiumFrontMesh.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.sgTritiumFrontMesh.visibility = 0.45;
+    this.ownedMeshes.push(this.sgTritiumFrontMesh);
+
+    this.sgTritiumRearLMesh = CreatePlane("vm-sg-tritium-rear-l", { size: 0.0085 }, scene);
+    this.sgTritiumRearLMesh.parent = sgSlot.root;
+    this.sgTritiumRearLMesh.position.set(-0.0134, 0.1155, -0.016);
+    this.sgTritiumRearLMesh.material = tritiumMat;
+    this.sgTritiumRearLMesh.isPickable = false;
+    this.sgTritiumRearLMesh.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.sgTritiumRearLMesh.visibility = 0.45;
+    this.ownedMeshes.push(this.sgTritiumRearLMesh);
+
+    this.sgTritiumRearRMesh = CreatePlane("vm-sg-tritium-rear-r", { size: 0.0085 }, scene);
+    this.sgTritiumRearRMesh.parent = sgSlot.root;
+    this.sgTritiumRearRMesh.position.set(0.0134, 0.1155, -0.016);
+    this.sgTritiumRearRMesh.material = tritiumMat;
+    this.sgTritiumRearRMesh.isPickable = false;
+    this.sgTritiumRearRMesh.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.sgTritiumRearRMesh.visibility = 0.45;
+    this.ownedMeshes.push(this.sgTritiumRearRMesh);
+
+    // Translucent crimson-white motion-smear slash arc peaking mid-swing on Wonderboy bat cleaves
+    this.batSlashArcMesh = CreatePlane("vm-bat-slash-arc", { width: 0.92, height: 0.28 }, scene);
+    this.batSlashArcMesh.parent = this.viewmodelRoot;
+    this.batSlashArcMesh.position.set(0, -0.04, 0.56);
+    this.batSlashArcMesh.material = batSlashMat;
+    this.batSlashArcMesh.isPickable = false;
+    this.batSlashArcMesh.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.batSlashArcMesh.setEnabled(false);
+    this.ownedMeshes.push(this.batSlashArcMesh);
 
     // Upgraded 6-plane additive firearm muzzle flash rig (starburst, axial plumes, compensator side-vents, hot core, spark needles)
     this.muzzleFlashRig = createMuzzleFlashRig(scene, {
@@ -1745,6 +2227,61 @@ export class ToxicViewmodelRenderer {
       this.offhandGrenadeEnabledCached = enabled;
       this.offhandGrenadeRoot.setEnabled(enabled);
     }
+  }
+
+  private setSkillFlareEnabled(enabled: boolean): void {
+    if (this.skillFlareEnabledCached !== enabled) {
+      this.skillFlareEnabledCached = enabled;
+      this.skillCastFlareMesh.setEnabled(enabled);
+      this.skillCastCoreMesh.setEnabled(enabled);
+    }
+  }
+
+  private setBatSlashEnabled(enabled: boolean): void {
+    if (this.batSlashEnabledCached !== enabled) {
+      this.batSlashEnabledCached = enabled;
+      this.batSlashArcMesh.setEnabled(enabled);
+    }
+  }
+
+  private spawnBarrelSmokeWisp(localX: number, localY: number, localZ: number): void {
+    const slot = this.flameSmokePool[this.flameSmokeCursor];
+    this.flameSmokeCursor = (this.flameSmokeCursor + 1) % this.flameSmokePool.length;
+    if (!slot) {
+      return;
+    }
+
+    this.refreshCameraBasis();
+    const camPos = this.camera.position;
+    const right = this.camRightScratch;
+    const up = this.camUpScratch;
+    const fwd = this.camForwardScratch;
+
+    slot.x = camPos.x + right.x * localX + up.x * localY + fwd.x * localZ;
+    slot.y = camPos.y + right.y * localX + up.y * localY + fwd.y * localZ;
+    slot.z = camPos.z + right.z * localX + up.z * localY + fwd.z * localZ;
+
+    slot.vx = fwd.x * 1.4 + right.x * this.nextBallisticSigned() * 0.35;
+    slot.vy = fwd.y * 1.4 + 0.85 + this.nextBallisticRandom() * 0.45;
+    slot.vz = fwd.z * 1.4 + right.z * this.nextBallisticSigned() * 0.35;
+
+    slot.ageSec = 0;
+    slot.maxAgeSec = 0.48 + this.nextBallisticRandom() * 0.18;
+    slot.roll = this.nextBallisticRandom() * Math.PI * 2;
+    slot.spin = this.nextBallisticSigned() * 1.2;
+    slot.sizeScale = 0.24 + this.nextBallisticRandom() * 0.12;
+
+    if (!slot.active) {
+      slot.active = true;
+      this.activeFlameParticleCount += 1;
+    }
+
+    const startSize = 0.14 * slot.sizeScale;
+    slot.mesh.position.set(slot.x, slot.y, slot.z);
+    slot.mesh.rotation.z = slot.roll;
+    slot.mesh.scaling.set(startSize, startSize, 1);
+    slot.mesh.visibility = 0.14;
+    slot.mesh.setEnabled(true);
   }
 
   private setFlameMode(isFlamer: boolean): void {
@@ -2524,10 +3061,10 @@ export class ToxicViewmodelRenderer {
     let orz: number;
 
     if (throwT < 0.24) {
-      // Snappy forward release thrust confined to lower-left quadrant
+      // Snappy forward release thrust lifted slightly to clear bottom-left vitals bar while staying in lower-left quadrant
       const u = easeInOutCubic(throwT / 0.24);
       ox = lerp(-0.38, -0.26, u);
-      oy = lerp(-0.34, -0.18, u);
+      oy = lerp(-0.27, -0.165, u);
       oz = lerp(0.3, 0.44, u);
       orx = lerp(0.34, -0.1, u);
       ory = lerp(0.28, 0.1, u);
@@ -2537,7 +3074,7 @@ export class ToxicViewmodelRenderer {
       const u = easeInOutCubic((throwT - 0.24) / 0.32);
       const whipArc = Math.sin(u * Math.PI);
       ox = lerp(-0.26, -0.22, u);
-      oy = lerp(-0.18, -0.17, u) + whipArc * 0.025;
+      oy = lerp(-0.165, -0.17, u) + whipArc * 0.022;
       oz = lerp(0.44, 0.52, u);
       orx = lerp(-0.1, -0.52, u);
       ory = lerp(0.1, -0.12, u);
@@ -2546,7 +3083,7 @@ export class ToxicViewmodelRenderer {
       // Clean retract back down-left below viewport
       const u = easeInOutCubic((throwT - 0.56) / 0.44);
       ox = lerp(-0.22, -0.42, u);
-      oy = lerp(-0.17, -0.46, u);
+      oy = lerp(-0.17, -0.44, u);
       oz = lerp(0.52, 0.28, u);
       orx = lerp(-0.52, 0.36, u);
       ory = lerp(-0.12, 0.3, u);
@@ -2555,6 +3092,191 @@ export class ToxicViewmodelRenderer {
 
     this.offhandThrowRoot.position.set(ox, oy, oz);
     this.offhandThrowRoot.rotation.set(orx, ory, orz);
+  }
+
+  private animateSkillCast(
+    classId: CommandoClassId,
+    castT: number,
+    visualTimeSec: number,
+    rig: RigPoseOffset,
+  ): void {
+    // Tactile right-hand weapon dip during offhand skill cast (never obstructs center crosshair)
+    const dipIn = castT < 0.2 ? easeInOutCubic(castT / 0.2) : 1;
+    const dipOut = castT > 0.68 ? 1 - easeInOutCubic((castT - 0.68) / 0.32) : 1;
+    const dipArc = Math.max(0, dipIn * dipOut);
+
+    rig.posX += 0.055 * dipArc;
+    rig.posY -= 0.115 * dipArc;
+    rig.posZ -= 0.025 * dipArc;
+    rig.rotX += 0.15 * dipArc;
+    rig.rotZ -= 0.16 * dipArc;
+
+    // Hide gun-mounted HandLeft and show real tactical-hands HandLeft on offhandThrowRoot with class palm flare
+    setSubPartEnabled(this.handLeft, false);
+    this.setOffhandThrowEnabled(true);
+    this.setOffhandGrenadeEnabled(false);
+
+    if (this.skillFlareClassCached !== classId) {
+      this.skillFlareClassCached = classId;
+      const classMats = this.skillFlareMats[classId];
+      this.skillCastFlareMesh.material = classMats.outer;
+      this.skillCastCoreMesh.material = classMats.core;
+    }
+
+    let ox: number;
+    let oy: number;
+    let oz: number;
+    let orx: number;
+    let ory: number;
+    let orz: number;
+    let flarePulse: number;
+    let flareScale: number;
+
+    if (classId === "strike") {
+      // Strike: open-palm cyber-gauntlet kinetic thrust forward with bright cyan-amber plasma flare
+      if (castT < 0.26) {
+        const u = easeInOutCubic(castT / 0.26);
+        ox = lerp(-0.34, -0.18, u);
+        oy = lerp(-0.3, -0.13, u);
+        oz = lerp(0.3, 0.48, u);
+        orx = lerp(0.28, -0.22, u);
+        ory = lerp(0.26, 0.06, u);
+        orz = lerp(-0.2, 0.12, u);
+      } else if (castT < 0.62) {
+        const u = easeInOutCubic((castT - 0.26) / 0.36);
+        const kick = snapCurve(0.26, 0.36, 0.62, castT);
+        ox = lerp(-0.18, -0.2, u);
+        oy = lerp(-0.13, -0.15, u) + kick * 0.028;
+        oz = lerp(0.48, 0.52, u) - kick * 0.04;
+        orx = lerp(-0.22, -0.44, u) - kick * 0.14;
+        ory = lerp(0.06, -0.06, u);
+        orz = lerp(0.12, 0.2, u);
+      } else {
+        const u = easeInOutCubic((castT - 0.62) / 0.38);
+        ox = lerp(-0.2, -0.38, u);
+        oy = lerp(-0.15, -0.42, u);
+        oz = lerp(0.52, 0.28, u);
+        orx = lerp(-0.44, 0.3, u);
+        ory = lerp(-0.06, 0.26, u);
+        orz = lerp(0.2, -0.22, u);
+      }
+      flarePulse = trapezoid(0.08, 0.22, 0.52, 0.78, castT);
+      flareScale = 1.05 + flarePulse * 0.45 + Math.sin(visualTimeSec * 46) * 0.08;
+      this.skillCastFlareMesh.position.set(0.016, 0.024, 0.075);
+      this.skillCastCoreMesh.position.set(0.016, 0.024, 0.08);
+    } else if (classId === "medic") {
+      // Medic: palm-up bio-emitter raise pulsing a warm golden-amber healing beacon
+      if (castT < 0.3) {
+        const u = easeInOutCubic(castT / 0.3);
+        ox = lerp(-0.36, -0.17, u);
+        oy = lerp(-0.32, -0.12, u);
+        oz = lerp(0.3, 0.45, u);
+        orx = lerp(0.24, -0.08, u);
+        ory = lerp(0.22, -0.14, u);
+        orz = lerp(-0.16, 0.44, u);
+      } else if (castT < 0.68) {
+        const u = easeInOutCubic((castT - 0.3) / 0.38);
+        const swell = Math.sin(u * Math.PI);
+        ox = lerp(-0.17, -0.19, u);
+        oy = lerp(-0.12, -0.1, u) + swell * 0.025;
+        oz = lerp(0.45, 0.47, u);
+        orx = lerp(-0.08, -0.2, u);
+        ory = lerp(-0.14, -0.2, u);
+        orz = lerp(0.44, 0.52, u);
+      } else {
+        const u = easeInOutCubic((castT - 0.68) / 0.32);
+        ox = lerp(-0.19, -0.38, u);
+        oy = lerp(-0.1, -0.42, u);
+        oz = lerp(0.47, 0.28, u);
+        orx = lerp(-0.2, 0.28, u);
+        ory = lerp(-0.2, 0.24, u);
+        orz = lerp(0.52, -0.2, u);
+      }
+      flarePulse = trapezoid(0.1, 0.28, 0.6, 0.86, castT);
+      flareScale = 0.95 + flarePulse * 0.5 + Math.sin(visualTimeSec * 28) * 0.07;
+      this.skillCastFlareMesh.position.set(0.012, 0.042, 0.056);
+      this.skillCastCoreMesh.position.set(0.012, 0.042, 0.06);
+    } else if (classId === "defender") {
+      // Defender: heavy forward-downward forearm sweep projecting a cyan-cobalt shield pulse
+      if (castT < 0.24) {
+        const u = easeInOutCubic(castT / 0.24);
+        ox = lerp(-0.34, -0.22, u);
+        oy = lerp(-0.26, -0.08, u);
+        oz = lerp(0.3, 0.42, u);
+        orx = lerp(0.22, -0.34, u);
+        ory = lerp(0.24, -0.06, u);
+        orz = lerp(-0.18, -0.32, u);
+      } else if (castT < 0.6) {
+        const u = easeInOutCubic((castT - 0.24) / 0.36);
+        const slam = snapCurve(0.24, 0.38, 0.6, castT);
+        ox = lerp(-0.22, -0.18, u);
+        oy = lerp(-0.08, -0.22, u) - slam * 0.025;
+        oz = lerp(0.42, 0.51, u) + slam * 0.02;
+        orx = lerp(-0.34, 0.16, u) + slam * 0.12;
+        ory = lerp(-0.06, -0.18, u);
+        orz = lerp(-0.32, 0.08, u);
+      } else {
+        const u = easeInOutCubic((castT - 0.6) / 0.4);
+        ox = lerp(-0.18, -0.38, u);
+        oy = lerp(-0.22, -0.44, u);
+        oz = lerp(0.51, 0.28, u);
+        orx = lerp(0.16, 0.3, u);
+        ory = lerp(-0.18, 0.26, u);
+        orz = lerp(0.08, -0.22, u);
+      }
+      flarePulse = trapezoid(0.14, 0.3, 0.58, 0.84, castT);
+      flareScale = 1.1 + flarePulse * 0.52 + Math.cos(visualTimeSec * 40) * 0.08;
+      this.skillCastFlareMesh.position.set(0.018, 0.016, 0.078);
+      this.skillCastCoreMesh.position.set(0.018, 0.016, 0.082);
+    } else {
+      // Operator: tactical wrist-comm raise & crisp trigger tap emitting a #32F5C8 drone launch pulse
+      const tapFlick = snapCurve(0.32, 0.4, 0.56, castT);
+      if (castT < 0.26) {
+        const u = easeInOutCubic(castT / 0.26);
+        ox = lerp(-0.35, -0.21, u);
+        oy = lerp(-0.32, -0.14, u);
+        oz = lerp(0.28, 0.4, u);
+        orx = lerp(0.28, -0.16, u);
+        ory = lerp(0.24, 0.34, u);
+        orz = lerp(-0.18, 0.24, u);
+      } else if (castT < 0.68) {
+        const u = easeInOutCubic((castT - 0.26) / 0.42);
+        ox = lerp(-0.21, -0.22, u);
+        oy = lerp(-0.14, -0.15, u) - tapFlick * 0.018;
+        oz = lerp(0.4, 0.42, u) + tapFlick * 0.014;
+        orx = lerp(-0.16, -0.18, u) + tapFlick * 0.18;
+        ory = lerp(0.34, 0.3, u);
+        orz = lerp(0.24, 0.28, u) - tapFlick * 0.14;
+      } else {
+        const u = easeInOutCubic((castT - 0.68) / 0.32);
+        ox = lerp(-0.22, -0.38, u);
+        oy = lerp(-0.15, -0.42, u);
+        oz = lerp(0.42, 0.28, u);
+        orx = lerp(-0.18, 0.3, u);
+        ory = lerp(0.3, 0.24, u);
+        orz = lerp(0.28, -0.2, u);
+      }
+      flarePulse = trapezoid(0.18, 0.34, 0.6, 0.84, castT);
+      flareScale = 0.88 + flarePulse * 0.42 + tapFlick * 0.24;
+      this.skillCastFlareMesh.position.set(0.008, 0.028, 0.032);
+      this.skillCastCoreMesh.position.set(0.008, 0.028, 0.036);
+    }
+
+    this.offhandThrowRoot.position.set(ox, oy, oz);
+    this.offhandThrowRoot.rotation.set(orx, ory, orz);
+
+    const showFlare = flarePulse > 0.01;
+    this.setSkillFlareEnabled(showFlare);
+    if (showFlare) {
+      const spin = visualTimeSec * (classId === "strike" ? 9.5 : 5.5);
+      this.skillCastFlareMesh.rotation.z = spin;
+      this.skillCastCoreMesh.rotation.z = -spin * 1.3;
+      this.skillCastFlareMesh.scaling.set(flareScale, flareScale, 1);
+      const coreScale = flareScale * 0.72;
+      this.skillCastCoreMesh.scaling.set(coreScale, coreScale, 1);
+      this.skillCastFlareMesh.visibility = flarePulse * 0.95;
+      this.skillCastCoreMesh.visibility = flarePulse;
+    }
   }
 
   rebuildFromModels(): void {
@@ -2732,8 +3454,11 @@ export class ToxicViewmodelRenderer {
       this.viewmodelRoot.setEnabled(true);
       this.gunRigPivot.setEnabled(true);
       this.batRigPivot.setEnabled(true);
+      this.batSlashArcMesh.setEnabled(true);
       this.offhandThrowRoot.setEnabled(true);
       this.offhandGrenadeRoot.setEnabled(true);
+      this.skillCastFlareMesh.setEnabled(true);
+      this.skillCastCoreMesh.setEnabled(true);
       this.slots["assault-rifle"].root.setEnabled(true);
       this.slots["holo-shotgun"].root.setEnabled(true);
       this.slots.flamethrower.root.setEnabled(true);
@@ -2766,12 +3491,18 @@ export class ToxicViewmodelRenderer {
     this.flameModeCached = false;
     this.offhandThrowEnabledCached = false;
     this.offhandGrenadeEnabledCached = false;
+    this.skillFlareEnabledCached = false;
+    this.skillFlareClassCached = null;
+    this.batSlashEnabledCached = false;
     this.visibleCached = null;
     this.activeGunCached = null;
     this.meleeActiveCached = null;
     this.muzzleFlashRig.setEnabled(false);
     this.offhandThrowRoot.setEnabled(false);
     this.offhandGrenadeRoot.setEnabled(false);
+    this.skillCastFlareMesh.setEnabled(false);
+    this.skillCastCoreMesh.setEnabled(false);
+    this.batSlashArcMesh.setEnabled(false);
     for (const m of this.flameNozzleMeshes) {
       m.setEnabled(false);
     }
@@ -2810,16 +3541,23 @@ export class ToxicViewmodelRenderer {
       this.prevRecoilKick = 0;
       this.shotFlashSeed = 0;
       this.currentFlashRoll = 0;
+      this.meleeFrozenProgress = null;
+      this.barrelHeat = 0;
       this.resetAllSubParts();
       this.resetAllSprings();
       this.clearAllBallistics();
       this.clearFlameStream();
       this.setOffhandThrowEnabled(false);
+      this.setSkillFlareEnabled(false);
+      this.setBatSlashEnabled(false);
     }
 
     // Always advance active world-space ejected shells, dropped magazines, and billowing fire clouds
     this.stepBallistics(dt);
     this.stepFlameStream(dt);
+    if (dt > 0 && this.barrelHeat > 0) {
+      this.barrelHeat = Math.max(0, this.barrelHeat - dt * 0.65);
+    }
 
     const hubModal = sim.hubModal ?? "none";
     const shouldShow =
@@ -2831,7 +3569,10 @@ export class ToxicViewmodelRenderer {
     }
     if (!shouldShow) {
       this.wasFlamingThisStream = false;
+      this.meleeFrozenProgress = null;
       this.setOffhandThrowEnabled(false);
+      this.setSkillFlareEnabled(false);
+      this.setBatSlashEnabled(false);
       return;
     }
 
@@ -2844,24 +3585,77 @@ export class ToxicViewmodelRenderer {
       if (meleeActive && this.subPartsDirty) {
         this.resetAllSubParts();
       }
+      if (!meleeActive) {
+        this.meleeFrozenProgress = null;
+        this.setBatSlashEnabled(false);
+      }
     }
 
     if (meleeActive) {
       this.wasFlamingThisStream = false;
       this.setMuzzleFlashEnabled(false);
       this.setOffhandThrowEnabled(false);
-      // Dramatic Ref 07 diagonal slash swing across center screen with the WONDERBOY studded bat
-      const progress = clamp01(1 - player.meleeSwingSec / MELEE_TOTAL_DURATION_SEC);
+      this.setSkillFlareEnabled(false);
+
+      // Alternating 2-angle Wonderboy bat cleave (0: high-right->low-left power cleave, 1: low-left->high-right backhand slash)
+      // Honor meleeHitstopSec with a crisp ~35ms impact freeze & impact shudder on solid hits
+      const rawProgress = clamp01(1 - player.meleeSwingSec / MELEE_TOTAL_DURATION_SEC);
+      const hitstopActive = (player.meleeHitstopSec ?? 0) > 0;
+      let progress: number;
+      if (hitstopActive) {
+        if (this.meleeFrozenProgress === null) {
+          this.meleeFrozenProgress = clamp(rawProgress, 0.24, 0.64);
+        }
+        progress = this.meleeFrozenProgress;
+      } else {
+        this.meleeFrozenProgress = null;
+        progress = rawProgress;
+      }
+
+      const swingEase = easeInOutCubic(progress);
       const swingCurve = Math.sin(progress * Math.PI);
-      const bx = lerp(0.36, -0.34, progress);
-      const by = -0.3 + swingCurve * 0.18;
-      const bz = 0.42 + swingCurve * 0.16;
-      this.batRigPivot.position.set(bx, by, bz);
-      this.batRigPivot.rotation.set(
-        0.22 + swingCurve * 0.92,
-        lerp(-0.45, 0.85, progress),
-        lerp(-0.35, 1.48, progress),
-      );
+      const shudder = hitstopActive ? Math.sin(sim.visualTimeSec * 240) * 0.012 : 0;
+      const isBackhand = ((player.meleeSwingIndex ?? 0) & 1) === 1;
+
+      if (isBackhand) {
+        // Reverse low-left-to-high-right backhand horizontal slash
+        const bx = lerp(-0.36, 0.38, swingEase) + shudder;
+        const by = lerp(-0.28, 0.06, swingEase) + swingCurve * 0.1 + shudder * 0.6;
+        const bz = 0.42 + swingCurve * 0.17;
+        this.batRigPivot.position.set(bx, by, bz);
+        this.batRigPivot.rotation.set(
+          0.24 + swingCurve * 0.82,
+          lerp(0.82, -0.52, swingEase),
+          lerp(1.42, -0.48, swingEase),
+        );
+      } else {
+        // Forehand high-right-to-low-left diagonal power cleave
+        const bx = lerp(0.38, -0.36, swingEase) + shudder;
+        const by = lerp(0.1, -0.34, swingEase) + swingCurve * 0.14 + shudder * 0.6;
+        const bz = 0.42 + swingCurve * 0.18;
+        this.batRigPivot.position.set(bx, by, bz);
+        this.batRigPivot.rotation.set(
+          0.18 + swingCurve * 0.96,
+          lerp(-0.48, 0.88, swingEase),
+          lerp(-0.42, 1.52, swingEase),
+        );
+      }
+
+      // Crimson-white motion-smear slash arc peaking mid-swing (progress 0.22..0.72)
+      const slashAlpha = bellCurve(0.22, 0.72, progress) * (hitstopActive ? 1.0 : 0.82);
+      const showSlash = slashAlpha > 0.02;
+      this.setBatSlashEnabled(showSlash);
+      if (showSlash) {
+        this.batSlashArcMesh.position.set(
+          isBackhand ? lerp(-0.1, 0.12, progress) : lerp(0.1, -0.12, progress),
+          isBackhand ? -0.06 : -0.03,
+          0.56,
+        );
+        this.batSlashArcMesh.rotation.set(0, 0, isBackhand ? 0.32 : -0.34);
+        const arcScale = 0.88 + slashAlpha * 0.24;
+        this.batSlashArcMesh.scaling.set(isBackhand ? -arcScale : arcScale, arcScale, 1);
+        this.batSlashArcMesh.visibility = clamp01(slashAlpha);
+      }
       return;
     }
 
@@ -2888,12 +3682,29 @@ export class ToxicViewmodelRenderer {
     }
 
     const grenadeActive = player.grenadeThrowTimerSec > 0;
-    // Smooth ADS-to-reload/swap/grenade un-blend so transitions glide cleanly
-    const adsTarget = player.reloadingSec > 0 || swapActive || grenadeActive ? 0 : player.adsBlend;
+    const skillCastActive = !grenadeActive && (player.skillCastTimerSec ?? 0) > 0;
+    // Smooth ADS-to-reload/swap/grenade/skill-cast un-blend so transitions glide cleanly
+    const adsTarget =
+      player.reloadingSec > 0 || swapActive || grenadeActive || skillCastActive
+        ? 0
+        : player.adsBlend;
     const blendRate = Math.min(1, dt * 18);
     this.smoothAds = lerp(this.smoothAds, adsTarget, blendRate || 1);
 
-    // Multi-stage weapon reload, post-shot pump, 2-phase swap, & offhand grenade throw choreography
+    // Modulate EOTech holo reticle, tinted optical glass, and shotgun tritium dot visibility cleanly with ADS blend
+    if (displayWeapon === "assault-rifle") {
+      this.arHoloReticleMesh.visibility = 0.35 + 0.65 * this.smoothAds;
+      this.arOpticGlassMesh.visibility = 0.55 + 0.45 * this.smoothAds;
+    } else if (displayWeapon === "holo-shotgun") {
+      this.sgHoloReticleMesh.visibility = 0.35 + 0.65 * this.smoothAds;
+      this.sgOpticGlassMesh.visibility = 0.55 + 0.45 * this.smoothAds;
+      const tritiumVis = 0.45 + 0.55 * this.smoothAds;
+      this.sgTritiumFrontMesh.visibility = tritiumVis;
+      this.sgTritiumRearLMesh.visibility = tritiumVis;
+      this.sgTritiumRearRMesh.visibility = tritiumVis;
+    }
+
+    // Multi-stage weapon reload, post-shot pump, 2-phase swap, offhand grenade throw & class skill cast choreography
     const rig = this.rigOffsetScratch;
     rig.posX = 0;
     rig.posY = 0;
@@ -2902,9 +3713,10 @@ export class ToxicViewmodelRenderer {
     rig.rotY = 0;
     rig.rotZ = 0;
 
-    if (!grenadeActive) {
+    if (!grenadeActive && !skillCastActive) {
       this.setOffhandThrowEnabled(false);
       this.setOffhandGrenadeEnabled(false);
+      this.setSkillFlareEnabled(false);
     }
 
     if (player.reloadingSec > 0 && !swapActive) {
@@ -2927,7 +3739,7 @@ export class ToxicViewmodelRenderer {
     ) {
       this.subPartsDirty = true;
       this.animateShotgunPostShotPump(player.fireCooldownSec, rig);
-    } else if (this.subPartsDirty && !grenadeActive) {
+    } else if (this.subPartsDirty && !grenadeActive && !skillCastActive) {
       this.resetAllSubParts();
     }
 
@@ -2937,8 +3749,14 @@ export class ToxicViewmodelRenderer {
 
     if (grenadeActive) {
       this.subPartsDirty = true;
+      this.setSkillFlareEnabled(false);
       const throwT = clamp01(1 - player.grenadeThrowTimerSec / GRENADE_THROW_DURATION_SEC);
       this.animateGrenadeThrow(throwT, rig);
+    } else if (skillCastActive) {
+      this.subPartsDirty = true;
+      const castDuration = Math.max(0.05, player.skillCastDurationSec ?? SKILL_CAST_DURATION_SEC);
+      const castT = clamp01(1 - (player.skillCastTimerSec ?? 0) / castDuration);
+      this.animateSkillCast(sim.classId ?? "strike", castT, sim.visualTimeSec, rig);
     }
 
     // 2nd-order critically damped spring weapon feel (zero allocations)
@@ -2986,6 +3804,7 @@ export class ToxicViewmodelRenderer {
       player.reloadingSec <= 0 &&
       !swapActive &&
       !grenadeActive &&
+      !skillCastActive &&
       (!motion || forwardVel >= -0.5);
     const sprintCantVal = stepSpring(this.sprintCantSpring, sprintAllow ? 1 : 0, 10.5, 0.94, dt);
 
@@ -3005,6 +3824,12 @@ export class ToxicViewmodelRenderer {
       this.recoilKickSpring.velocity += spikeDelta * 6.8 * weaponKickMult;
       this.recoilClimbSpring.velocity += spikeDelta * 6.0 * weaponClimbMult;
       this.recoilRattleSpring.velocity += rattleSign * spikeDelta * 4.4 * weaponKickMult;
+      if (!isFlamer) {
+        this.barrelHeat = Math.min(
+          1.2,
+          this.barrelHeat + (displayWeapon === "holo-shotgun" ? 0.55 : 0.25),
+        );
+      }
     }
 
     const recoilKickVal = stepSpring(this.recoilKickSpring, recoil * 0.35, 24.0, 0.78, dt);
@@ -3110,6 +3935,13 @@ export class ToxicViewmodelRenderer {
         const roll = this.currentFlashRoll + Math.sin(sim.visualTimeSec * 58) * 0.08;
 
         this.muzzleFlashRig.updatePulse(scale, roll, lengthScale, ventScale, sparkAlpha);
+        if (newShotSpike && this.barrelHeat >= 0.5) {
+          this.spawnBarrelSmokeWisp(
+            gx + pose.muzzleX,
+            gy + pose.muzzleY + 0.02,
+            gz + pose.muzzleZ + 0.04,
+          );
+        }
       }
     } else {
       this.wasFlamingThisStream = false;
@@ -3137,6 +3969,11 @@ export class ToxicViewmodelRenderer {
     this.flamerTankR = null;
     this.handRight = null;
     this.handLeft = null;
+
+    for (const mesh of this.ownedMeshes) {
+      mesh.dispose();
+    }
+    this.ownedMeshes.length = 0;
 
     for (const slot of Object.values(this.slots)) {
       slot.instance?.dispose();
@@ -3206,11 +4043,6 @@ export class ToxicViewmodelRenderer {
       proto.dispose();
     }
     this.ballisticPrototypes.length = 0;
-
-    for (const mesh of this.ownedMeshes) {
-      mesh.dispose();
-    }
-    this.ownedMeshes.length = 0;
 
     this.muzzleFlashRig.dispose();
 

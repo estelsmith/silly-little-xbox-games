@@ -886,3 +886,63 @@ def gen_tactical_skin_tattoo_maps(
     rough = np.clip(0.58 + (n_pore - 0.5) * 0.12 - grime * 0.08, 0.42, 0.74).astype(np.float32)
     bump = np.clip(0.50 + (n_pore - 0.5) * 0.26 + (n_skin - 0.5) * 0.14, 0.0, 1.0).astype(np.float32)
     return np.clip(albedo, 0.0, 1.0), rough, bump
+
+
+def gen_flowing_sludge_tar_maps(
+    size: int = 256,
+    seed: int = 66,
+    vein_color: tuple[float, float, float] = (0.92, 0.09, 0.10),
+    amber_accent: tuple[float, float, float] = (1.0, 0.35, 0.12),
+    vein_density: float = 0.46,
+    roughness_min: float = 0.10,
+    roughness_max: float = 0.18,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Glossy wet striated obsidian-black flowing tar with domain-warped volcanic crimson
+    and amber-orange arterial subsurface veins (zero artificial Voronoi grid lines)."""
+    yv, xv = np.mgrid[0:size, 0:size].astype(np.float32) / float(size)
+
+    # Periodic domain-warp fields for organic swirling tar sinew flow
+    wx = gen_fbm(size, seed, octaves=3, base_freq=3)
+    wy = gen_fbm(size, seed + 1, octaves=3, base_freq=3)
+    n_flow = _gen_aniso_fbm(size, seed + 2, freq_y=3, freq_x=14, octaves=4)
+    n_fine = gen_fbm(size, seed + 3, octaves=3, base_freq=10)
+
+    u_warp = xv + (wx - 0.5) * 0.26 + 0.055 * np.sin(yv * 2.0 * math.pi + wy * 3.1)
+    v_warp = yv + (wy - 0.5) * 0.18
+
+    # Ropy organic striated sinew bundles (zero polygonal cell grids)
+    strand_a = 0.5 + 0.5 * np.sin((u_warp * 6.0 + wy * 1.35) * 2.0 * math.pi)
+    strand_b = 0.5 + 0.5 * np.sin((u_warp * 13.0 - wx * 1.9 + v_warp * 2.0) * 2.0 * math.pi)
+    sinew = np.clip(strand_a * 0.40 + strand_b * 0.24 + n_flow * 0.36, 0.0, 1.0)
+
+    # Wet obsidian-black base (#10161C in deep troughs -> #261D22 on wet striated ridges)
+    albedo = _lerp_rgb((0.063, 0.086, 0.110), (0.152, 0.116, 0.136), sinew)
+    # Subtle wet charcoal-slate highlight along prominent fibrous sinew crests
+    crest = _smoothstep(0.68, 0.94, sinew) * (0.45 + 0.55 * n_fine)
+    albedo = _mix_rgb(albedo, (0.21, 0.22, 0.25), crest * 0.35)
+
+    # Domain-warped arterial volcanic crimson & amber-orange subsurface veins nestled in troughs
+    ridge_a = 1.0 - np.abs(2.0 * _gen_aniso_fbm(size, seed + 4, freq_y=3, freq_x=7, octaves=4) - 1.0)
+    ridge_b = 1.0 - np.abs(2.0 * gen_fbm(size, seed + 5, octaves=4, base_freq=4) - 1.0)
+    trough_bias = 1.0 - sinew * 0.62
+    vein_field = np.clip((ridge_a * 0.58 + ridge_b * 0.42) * (0.64 + 0.52 * trough_bias), 0.0, 1.0)
+
+    vd = max(0.10, min(0.85, float(vein_density)))
+    subsurface_halo = _smoothstep(0.66 - vd * 0.16, 0.84 - vd * 0.10, vein_field)
+    arterial_core = _smoothstep(0.79 - vd * 0.13, 0.93 - vd * 0.06, vein_field)
+    amber_hot = _smoothstep(0.89 - vd * 0.07, 0.985, vein_field) * _smoothstep(0.42, 0.80, n_fine)
+
+    # Deep subsurface venous crimson (#9A001F) -> volcanic crimson (#EB1618) -> molten amber (#FF5A1E)
+    albedo = _mix_rgb(albedo, (0.60, 0.015, 0.12), subsurface_halo * 0.72)
+    albedo = _mix_rgb(albedo, vein_color, arterial_core * 0.92)
+    albedo = _mix_rgb(albedo, amber_accent, amber_hot * 0.86)
+
+    r_lo = max(0.06, min(0.45, float(roughness_min)))
+    r_hi = max(r_lo + 0.02, min(0.60, float(roughness_max)))
+    rough = r_lo + (r_hi - r_lo) * (1.0 - sinew * 0.72 + (n_fine - 0.5) * 0.25)
+    rough = np.clip(rough - arterial_core * 0.02, r_lo, r_hi).astype(np.float32)
+
+    bump = np.clip(
+        0.22 + sinew * 0.62 + (n_fine - 0.5) * 0.18 - arterial_core * 0.26, 0.0, 1.0
+    ).astype(np.float32)
+    return np.clip(albedo, 0.0, 1.0), rough, bump

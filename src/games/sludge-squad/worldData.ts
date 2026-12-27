@@ -203,6 +203,7 @@ const MUD_ZONES: readonly MudZoneDef[] = [
   { id: "marsh-west", x: -12, z: -20, radiusX: 24, radiusZ: 16, drag: 0.78 },
   { id: "marsh-east", x: 18, z: -14, radiusX: 22, radiusZ: 15, drag: 0.78 },
   { id: "drill-pit", x: 0, z: 30, radiusX: 18, radiusZ: 10, drag: 0.74 },
+  { id: "sludge-crater", x: 0, z: 56, radiusX: 14, radiusZ: 8, drag: 0.72 },
 ];
 
 const WINCH_ANCHORS: readonly WinchAnchorDef[] = [

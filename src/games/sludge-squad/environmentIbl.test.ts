@@ -115,6 +115,19 @@ describe("environmentIbl PS3 Twilight IBL, ACES grading & GlowLayer", () => {
     // Moon glint lobe produces a bright specular hotspot on the upper hemisphere (+Y face)
     expect(maxFaceLuminance(facesA[2])).toBeGreaterThan(175);
 
+    // Horizon faces exhibit luminous Pacific Northwest teal-slate mist (teal G/B lifted well above R)
+    let rSum = 0;
+    let gSum = 0;
+    let bSum = 0;
+    const frontFace = facesA[4];
+    for (let i = 0; i < frontFace.length; i += 4) {
+      rSum += frontFace[i] ?? 0;
+      gSum += frontFace[i + 1] ?? 0;
+      bSum += frontFace[i + 2] ?? 0;
+    }
+    expect(gSum).toBeGreaterThan(rSum * 1.25);
+    expect(bSum).toBeGreaterThan(rSum * 1.35);
+
     // Small size parameter clamps cleanly to at least 2×2
     const tinyFaces = buildTwilightCubeFaces(1);
     expect(tinyFaces).toHaveLength(6);

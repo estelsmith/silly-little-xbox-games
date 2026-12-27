@@ -1,5 +1,7 @@
 import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
+import { Constants } from "@babylonjs/core/Engines/constants";
 import { PointLight } from "@babylonjs/core/Lights/pointLight";
+import type { Material } from "@babylonjs/core/Materials/material";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { SubMesh } from "@babylonjs/core/Meshes/subMesh";
@@ -170,6 +172,92 @@ function sortOpaqueSubMeshesByEffect(a: SubMesh, b: SubMesh): number {
   return matA - matB;
 }
 
+function getTransparentSortLayer(mat: Material | null | undefined): 0 | 1 | 2 {
+  if (!mat) {
+    return 1;
+  }
+  if (mat.alphaMode === Constants.ALPHA_ADD) {
+    return 2;
+  }
+  if (mat.zOffset < 0) {
+    return 0;
+  }
+  if (mat.disableDepthWrite) {
+    const name = mat.name;
+    if (
+      name.includes("tire-track") ||
+      name.includes("blood") ||
+      name.includes("scorch") ||
+      name.includes("apron") ||
+      name.includes("boil") ||
+      name.includes("puddle")
+    ) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+/**
+ * Zero-alloc 3-layer transparent submesh comparator for RenderingGroup 0:
+ * - Layer 0 (Ground Decals: `zOffset < 0` or non-additive `disableDepthWrite` decal pools): sorted by
+ *   `material.uniqueId` -> `renderingMesh.uniqueId` so decal pools batch contiguously.
+ * - Layer 1 (`ALPHA_COMBINE` volumetric smoke/domes/glass): sorted strictly back-to-front by squared
+ *   world distance to `camera.globalPosition` for accurate alpha overlap.
+ * - Layer 2 (`ALPHA_ADD` commutative additive VFX): sorted strictly by `material.uniqueId` ->
+ *   `renderingMesh.uniqueId` so additive pools never interleave or break GPU instanced batching.
+ */
+export function createTransparentSubMeshComparator(camera: {
+  readonly globalPosition: Vector3;
+}): (a: SubMesh, b: SubMesh) => number {
+  return (a: SubMesh, b: SubMesh): number => {
+    const meshA = a.getMesh();
+    const meshB = b.getMesh();
+    if (meshA.alphaIndex !== meshB.alphaIndex) {
+      return meshA.alphaIndex < meshB.alphaIndex ? -1 : 1;
+    }
+
+    const matA = a.getMaterial();
+    const matB = b.getMaterial();
+    const layerA = getTransparentSortLayer(matA);
+    const layerB = getTransparentSortLayer(matB);
+    if (layerA !== layerB) {
+      return layerA - layerB;
+    }
+
+    if (layerA === 1) {
+      const camPos = camera.globalPosition;
+      const centerA = a.getBoundingInfo().boundingSphere.centerWorld;
+      const centerB = b.getBoundingInfo().boundingSphere.centerWorld;
+      const dxA = centerA.x - camPos.x;
+      const dyA = centerA.y - camPos.y;
+      const dzA = centerA.z - camPos.z;
+      const distSqA = dxA * dxA + dyA * dyA + dzA * dzA;
+      const dxB = centerB.x - camPos.x;
+      const dyB = centerB.y - camPos.y;
+      const dzB = centerB.z - camPos.z;
+      const distSqB = dxB * dxB + dyB * dyB + dzB * dzB;
+      if (distSqA < distSqB) {
+        return 1;
+      }
+      if (distSqA > distSqB) {
+        return -1;
+      }
+    }
+
+    const matIdA = matA?.uniqueId ?? -1;
+    const matIdB = matB?.uniqueId ?? -1;
+    if (matIdA !== matIdB) {
+      return matIdA - matIdB;
+    }
+    const renderMeshDiff = a.getRenderingMesh().uniqueId - b.getRenderingMesh().uniqueId;
+    if (renderMeshDiff !== 0) {
+      return renderMeshDiff;
+    }
+    return meshA.uniqueId - meshB.uniqueId;
+  };
+}
+
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
@@ -256,6 +344,7 @@ export class SludgeSquadSceneController {
   private suppressContinuousAudio = false;
   private debugInputModeOverride: InputDisplayMode | null = null;
   private debugCameraOverride: DebugCameraOverride | null = null;
+  private debugAdsOverride: boolean | null = null;
 
   private focusIndex = 0;
   private barracksFocusSection: BarracksFocusSection = "operation";
@@ -278,6 +367,10 @@ export class SludgeSquadSceneController {
   private shakeIntensity = 0;
   private cachedFxPointLight: PointLight | null = null;
   private readonly blastLightColor = Color3.FromHexString("#FF9933");
+  private readonly fireballWarmColor = Color3.FromHexString("#FF8A38");
+  private readonly fireballCyanColor = Color3.FromHexString("#5CE6FF");
+  private readonly fireballLightScratch = Color3.FromHexString("#FF8A38");
+  private readonly groundFireLightColor = Color3.FromHexString("#FF6B1E");
   private blastLightTimerSec = 0;
   private blastLightDurationSec = 0.32;
   private blastLightPeakIntensity = 0;
@@ -288,6 +381,8 @@ export class SludgeSquadSceneController {
   private lastSeenExplosionId = -1;
   private blastFovKickSec = 0;
   private blastFovKickPeak = 0;
+  private meleePitchKickSec = 0;
+  private meleePitchKickPeak = 0;
   private lastWorldRevision = -1;
   private wasPlayerAirborne = false;
   private staticVisualsSynced = false;
@@ -370,7 +465,6 @@ export class SludgeSquadSceneController {
     options.scene.physicsEnabled = false;
     options.scene.animationsEnabled = false;
     options.scene.skipPointerMovePicking = true;
-    options.scene.setRenderingOrder(0, sortOpaqueSubMeshesByEffect, sortOpaqueSubMeshesByEffect);
 
     // Keep RMB mapped to triggerLeft (ADS on foot / Steel Winch in Maverick), restored on dispose
     this.context.input.setMouseRightAsTriggerLeft?.(true);
@@ -451,6 +545,15 @@ export class SludgeSquadSceneController {
       });
       this.viewmodelRenderer = new ToxicViewmodelRenderer(options.scene, this.camera, this.catalog);
     }
+
+    // Install after ToxicWorldRenderer so our 3-layer transparent comparator is never overwritten by worldBuilder
+    const transparentSortCompareFn = createTransparentSubMeshComparator(this.camera);
+    options.scene.setRenderingOrder(
+      0,
+      sortOpaqueSubMeshesByEffect,
+      sortOpaqueSubMeshesByEffect,
+      transparentSortCompareFn,
+    );
 
     // 3. DOM HUD wiring
     const hudActions: ToxicHudActions = {
@@ -810,11 +913,13 @@ export class SludgeSquadSceneController {
       this.shaderWarmupPass = 1;
       this.syncVisualsAndHud(0, true);
       setEntitiesShaderWarmup(this.entitiesRenderer, true);
+      this.viewmodelRenderer.setShaderWarmupActive(true);
 
       await yieldFrame();
       if (this.isStartupCancelled(scene)) {
         this.shaderWarmupPass = 0;
         setEntitiesShaderWarmup(this.entitiesRenderer, false);
+        this.viewmodelRenderer.setShaderWarmupActive(false);
         return;
       }
 
@@ -827,11 +932,13 @@ export class SludgeSquadSceneController {
       if (this.isStartupCancelled(scene)) {
         this.shaderWarmupPass = 0;
         setEntitiesShaderWarmup(this.entitiesRenderer, false);
+        this.viewmodelRenderer.setShaderWarmupActive(false);
         return;
       }
 
       this.shaderWarmupPass = 0;
       setEntitiesShaderWarmup(this.entitiesRenderer, false);
+      this.viewmodelRenderer.setShaderWarmupActive(false);
       this.setLoadingProgress(0.98, "WARMING SHADERS", "Finalizing render pipeline...");
       this.syncVisualsAndHud(0, true);
 
@@ -849,6 +956,7 @@ export class SludgeSquadSceneController {
       if (!this.isStartupCancelled(scene)) {
         this.shaderWarmupPass = 0;
         setEntitiesShaderWarmup(this.entitiesRenderer, false);
+        this.viewmodelRenderer.setShaderWarmupActive(false);
         this.sceneBuilt = true;
         this.isLoading = false;
         this.loadingState = null;
@@ -1022,6 +1130,7 @@ export class SludgeSquadSceneController {
     this.focusIndex = 0;
     this.barracksFocusSection = "operation";
     this.debugCameraOverride = null;
+    this.debugAdsOverride = null;
     this.postTransitionGuardFrames = 1;
     this.pauseInputGuardFrames = 0;
     this.gameOverGuardSec = 0;
@@ -1048,6 +1157,7 @@ export class SludgeSquadSceneController {
     this.focusIndex = 0;
     this.barracksFocusSection = "operation";
     this.debugCameraOverride = null;
+    this.debugAdsOverride = null;
     this.postTransitionGuardFrames = 1;
     this.pauseInputGuardFrames = 0;
     this.gameOverGuardSec = 0;
@@ -1114,6 +1224,8 @@ export class SludgeSquadSceneController {
     this.blastLightPeakIntensity = 0;
     this.blastFovKickSec = 0;
     this.blastFovKickPeak = 0;
+    this.meleePitchKickSec = 0;
+    this.meleePitchKickPeak = 0;
     this.lastSeenExplosionId = -1;
   }
 
@@ -1198,6 +1310,74 @@ export class SludgeSquadSceneController {
     }
 
     if (this.blastLightTimerSec <= 0) {
+      // Reuse existing pooled toxic-fx-flash PointLight (strictly <= 4 active lights) to track active
+      // Strike Kinetic Fireballs or nearby lingering Ground Fire patches when no blast/EMP/muzzle flash owns it
+      const fxLight = this.getFxPointLight();
+      if (!fxLight || fxLight.intensity > 0.01) {
+        return;
+      }
+
+      let nearestFireball: (typeof this.sim.projectiles)[number] | null = null;
+      let nearestFireballDistSq = 36 * 36;
+      const projectiles = this.sim.projectiles;
+      for (let i = 0; i < projectiles.length; i += 1) {
+        const proj = projectiles[i];
+        if (!proj || proj.kind !== "fireball") {
+          continue;
+        }
+        const dx = proj.x - refX;
+        const dz = proj.z - refZ;
+        const distSq = dx * dx + dz * dz;
+        if (distSq < nearestFireballDistSq) {
+          nearestFireballDistSq = distSq;
+          nearestFireball = proj;
+        }
+      }
+
+      if (nearestFireball) {
+        const pulse = 0.5 + 0.5 * Math.sin(this.sim.visualTimeSec * 22);
+        Color3.LerpToRef(
+          this.fireballWarmColor,
+          this.fireballCyanColor,
+          pulse * 0.42,
+          this.fireballLightScratch,
+        );
+        fxLight.position.set(nearestFireball.x, nearestFireball.y + 0.35, nearestFireball.z);
+        fxLight.diffuse.copyFrom(this.fireballLightScratch);
+        fxLight.intensity = 2.8 + Math.sin(this.sim.visualTimeSec * 28) * 0.35;
+        fxLight.range = 14;
+        return;
+      }
+
+      let nearestFirePatch: (typeof this.sim.groundFirePatches)[number] | null = null;
+      let nearestPatchDistSq = 22 * 22;
+      const patches = this.sim.groundFirePatches;
+      for (let i = 0; i < patches.length; i += 1) {
+        const patch = patches[i];
+        if (!patch || patch.ttlSec <= 0) {
+          continue;
+        }
+        const dx = patch.x - refX;
+        const dz = patch.z - refZ;
+        const distSq = dx * dx + dz * dz;
+        if (distSq < nearestPatchDistSq) {
+          nearestPatchDistSq = distSq;
+          nearestFirePatch = patch;
+        }
+      }
+
+      if (nearestFirePatch) {
+        const fadeFactor = clamp(
+          (nearestFirePatch.ttlSec / Math.max(0.5, nearestFirePatch.maxTtlSec)) * 2.2,
+          0.25,
+          1,
+        );
+        const flicker = 1.35 + Math.sin(this.sim.visualTimeSec * 19 + nearestFirePatch.id) * 0.22;
+        fxLight.position.set(nearestFirePatch.x, nearestFirePatch.y + 0.85, nearestFirePatch.z);
+        fxLight.diffuse.copyFrom(this.groundFireLightColor);
+        fxLight.intensity = flicker * fadeFactor;
+        fxLight.range = Math.max(8, nearestFirePatch.radius * 3.8);
+      }
       return;
     }
 
@@ -1440,7 +1620,7 @@ export class SludgeSquadSceneController {
       scratch.aimDeltaYaw = aimDeltaYaw;
       scratch.aimDeltaPitch = aimDeltaPitch;
       scratch.fireHeld = false;
-      scratch.adsHeld = false;
+      scratch.adsHeld = !this.sim.player.inVehicle && this.debugAdsOverride === true;
       scratch.sprintHeld = false;
       scratch.winchHeld = false;
       scratch.jumpPressed = false;
@@ -1518,7 +1698,7 @@ export class SludgeSquadSceneController {
       }
     }
 
-    const adsHeld = !inVehicle && held.triggerLeft;
+    const adsHeld = !inVehicle && (held.triggerLeft || this.debugAdsOverride === true);
     const moveX = Number.isFinite(input.moveX) ? input.moveX : 0;
     const moveY = Number.isFinite(input.moveY) ? input.moveY : 0;
     const moveMag = Math.hypot(moveX, moveY);
@@ -1647,6 +1827,8 @@ export class SludgeSquadSceneController {
         }
         case "melee-swing": {
           if (ev.hitCount > 0) {
+            this.meleePitchKickSec = 0.09;
+            this.meleePitchKickPeak = 0.055;
             this.addCameraShake(0.034, 0.16);
             this.queueRumble(canRumble, 150, 0.78, 0.72);
           } else {
@@ -1963,6 +2145,13 @@ export class SludgeSquadSceneController {
       this.blastFovKickSec = Math.max(0, this.blastFovKickSec - dt);
     }
 
+    let meleePitchKick = 0;
+    if (liveFirstPerson && this.meleePitchKickSec > 0) {
+      const kickT = clamp(this.meleePitchKickSec / 0.09, 0, 1);
+      meleePitchKick = -this.meleePitchKickPeak * Math.sin(kickT * Math.PI);
+      this.meleePitchKickSec = Math.max(0, this.meleePitchKickSec - dt);
+    }
+
     if (this.sim.player.inVehicle) {
       const veh = this.sim.vehicle;
       const pose = computeVehicleChaseCameraPose(
@@ -2008,7 +2197,7 @@ export class SludgeSquadSceneController {
     );
     const warmupYawOffset = this.shaderWarmupPass === 2 ? Math.PI : 0;
     this.camera.rotation.set(
-      player.pitch - player.recoilKick * 0.032 + shakePitch,
+      player.pitch - player.recoilKick * 0.032 + meleePitchKick + shakePitch,
       player.yaw + shakeYaw + warmupYawOffset,
       0,
     );
@@ -2603,6 +2792,98 @@ export class SludgeSquadSceneController {
           this.sim.triggerClassSkill();
           this.syncVisualsAndHud(0);
         },
+        triggerSkillCast: (classId?: unknown, castProgress?: unknown) => {
+          this.ensureLivePlayable();
+          if (this.sim.player.inVehicle) {
+            this.sim.setInVehicle(false);
+          }
+          if (isCommandoClassId(classId)) {
+            if (this.sim.mode === "hub") {
+              this.sim.switchClassInHub(classId);
+            } else {
+              this.sim.setClass(classId);
+            }
+          }
+          this.sim.player.skillCooldownSec = 0;
+          this.sim.triggerClassSkill();
+          if (typeof castProgress === "number" && Number.isFinite(castProgress)) {
+            const dur = Math.max(0.05, this.sim.player.skillCastDurationSec ?? 0.42);
+            const clampedProg = clamp(castProgress, 0, 1);
+            this.sim.player.skillCastTimerSec =
+              clampedProg >= 1 ? 0 : Math.max(0.001, dur * (1 - clampedProg));
+          }
+          this.syncVisualsAndHud(0, true);
+        },
+        spawnEmergingHorde: (
+          cx?: unknown,
+          cz?: unknown,
+          count?: unknown,
+          emergeProgress?: unknown,
+        ) => {
+          this.ensurePlaying();
+          const x =
+            typeof cx === "number" && Number.isFinite(cx)
+              ? cx
+              : this.sim.player.x + Math.sin(this.sim.player.yaw) * 8;
+          const z =
+            typeof cz === "number" && Number.isFinite(cz)
+              ? cz
+              : this.sim.player.z + Math.cos(this.sim.player.yaw) * 8;
+          const n = typeof count === "number" && Number.isFinite(count) ? count : 6;
+          const progress =
+            typeof emergeProgress === "number" && Number.isFinite(emergeProgress)
+              ? clamp(emergeProgress, 0, 0.99)
+              : 0.45;
+          this.sim.spawnEmergingHordeAround(x, z, n, progress);
+          this.syncVisualsAndHud(0, true);
+        },
+        spawnGroundFire: (x?: unknown, z?: unknown, radius?: unknown) => {
+          this.ensureLivePlayable();
+          const px = this.sim.player.inVehicle ? this.sim.vehicle.x : this.sim.player.x;
+          const pz = this.sim.player.inVehicle ? this.sim.vehicle.z : this.sim.player.z;
+          const yaw = this.sim.player.inVehicle ? this.sim.vehicle.yaw : this.sim.player.yaw;
+          const fx = typeof x === "number" && Number.isFinite(x) ? x : px + Math.sin(yaw) * 6;
+          const fz = typeof z === "number" && Number.isFinite(z) ? z : pz + Math.cos(yaw) * 6;
+          const rad = typeof radius === "number" && Number.isFinite(radius) ? radius : 2.4;
+          this.sim.spawnGroundFirePatch(fx, fz, rad);
+          this.syncVisualsAndHud(0, true);
+        },
+        triggerEmp: () => {
+          this.ensurePlaying();
+          if (!this.sim.player.inVehicle) {
+            this.sim.setInVehicle(true);
+          }
+          this.sim.vehicle.disabledSec = 0;
+          this.sim.vehicle.empCooldownSec = 0;
+          const triggered = this.sim.triggerVehicleEmp();
+          this.syncVisualsAndHud(0, true);
+          return triggered;
+        },
+        toggleAds: (enabled?: unknown) => {
+          this.ensureLivePlayable();
+          if (this.sim.player.inVehicle) {
+            this.sim.setInVehicle(false);
+          }
+          const next = typeof enabled === "boolean" ? enabled : this.debugAdsOverride !== true;
+          this.debugAdsOverride = next ? true : null;
+          this.sim.player.adsBlend = next ? 1 : 0;
+          if (next) {
+            this.sim.player.reloadingSec = 0;
+            this.sim.player.reloadDurationSec = 0;
+            this.sim.player.meleeSwingSec = 0;
+            this.sim.player.weaponSwapTimerSec = 0;
+            this.sim.player.weaponSwapDurationSec = 0;
+            this.sim.player.grenadeThrowTimerSec = 0;
+            this.sim.player.skillCastTimerSec = 0;
+          }
+          this.syncVisualsAndHud(0, true);
+          return next;
+        },
+        triggerBossCharge: () => {
+          this.ensurePlaying();
+          this.sim.triggerBossCharge();
+          this.syncVisualsAndHud(0, true);
+        },
         fireShot: () => {
           this.ensureLivePlayable();
           const weapon = this.sim.player.activeWeapon;
@@ -2741,6 +3022,7 @@ export class SludgeSquadSceneController {
         enterVehicle: () => {
           this.ensurePlaying();
           this.debugCameraOverride = null;
+          this.debugAdsOverride = null;
           this.gamepadSprintLatched = false;
           this.sim.setInVehicle(true);
           this.syncVisualsAndHud(0);
@@ -2882,6 +3164,8 @@ export class SludgeSquadSceneController {
           blastGateOpen: this.sim.blastGateOpen,
           nestsDestroyed: snap.nestsDestroyed,
           activeHordeCount: snap.activeHordeCount,
+          groundFireCount: this.sim.groundFirePatches.length,
+          bossChargeLaneActive: this.sim.bossChargeLane.active,
           camera: this.getCamera(),
           player: {
             x: Number(this.sim.player.x.toFixed(2)),
@@ -2894,6 +3178,10 @@ export class SludgeSquadSceneController {
             weaponSwapFrom: this.sim.player.weaponSwapFrom,
             weaponSwapTimerSec: Number(this.sim.player.weaponSwapTimerSec.toFixed(3)),
             grenadeThrowTimerSec: Number(this.sim.player.grenadeThrowTimerSec.toFixed(3)),
+            skillCastTimerSec: Number((this.sim.player.skillCastTimerSec ?? 0).toFixed(3)),
+            adsBlend: Number(this.sim.player.adsBlend.toFixed(3)),
+            meleeSwingIndex: this.sim.player.meleeSwingIndex ?? 0,
+            meleeHitstopSec: Number((this.sim.player.meleeHitstopSec ?? 0).toFixed(3)),
             mag: snap.mag,
             reserve: snap.reserve,
             grenades: this.sim.player.grenades,
@@ -2952,6 +3240,7 @@ export class SludgeSquadSceneController {
     this.savedShadowRefreshRates.clear();
     this.lastAudioSynced = false;
     this.cachedFxPointLight = null;
+    this.debugAdsOverride = null;
     this.resetBlastFlashState();
 
     if (typeof this.canvas.removeEventListener === "function") {
@@ -2968,6 +3257,7 @@ export class SludgeSquadSceneController {
     this.container.style.cursor = "default";
     this.context.debug?.unregister(GAME_ID);
 
+    this.scene.setRenderingOrder(0, null, null, null);
     this.audio.dispose();
     this.hud.dispose();
     this.viewmodelRenderer.dispose();

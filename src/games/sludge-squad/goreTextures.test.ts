@@ -391,6 +391,26 @@ describe("goreTextures PS3 gore & combat VFX texture pack", () => {
     expect(acidG).toBeGreaterThan(acidR * 1.6);
     expect(acidG).toBeGreaterThan(acidB * 2.2);
 
+    // Verify arterial crimson gore mist & blood pool atlas have saturated red dominance
+    const mistCtx = pack.bloodMist?.getContext() as unknown as MockCanvas2DContext;
+    const mistData = mistCtx.lastPutImageData?.data ?? new Uint8ClampedArray(0);
+    let mistR = 0;
+    let mistG = 0;
+    let mistB = 0;
+    let mistCount = 0;
+    for (let i = 0; i < mistData.length; i += 4) {
+      if ((mistData[i + 3] ?? 0) > 64) {
+        mistR += mistData[i] ?? 0;
+        mistG += mistData[i + 1] ?? 0;
+        mistB += mistData[i + 2] ?? 0;
+        mistCount += 1;
+      }
+    }
+    expect(mistCount).toBeGreaterThan(500);
+    expect(mistR / mistCount).toBeGreaterThan(150);
+    expect(mistR).toBeGreaterThan(mistG * 6);
+    expect(mistR).toBeGreaterThan(mistB * 5);
+
     // Idempotent disposal leaves zero leaked textures
     pack.dispose();
     expect(scene.textures).toHaveLength(0);

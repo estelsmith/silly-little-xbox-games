@@ -152,6 +152,7 @@ function convertHordeOrPropPbrToStandard(
   const albedoLinear = pbr.albedoColor ?? Color3.White();
   const albedoSrgb = linearColorToSrgb(albedoLinear, 1);
   const metallic = clamp01(pbr.metallic ?? 0);
+  const roughness = clamp01(pbr.roughness ?? 0.55);
 
   if (albedoTex) {
     albedoTex.anisotropicFilteringLevel = 1;
@@ -164,7 +165,7 @@ function convertHordeOrPropPbrToStandard(
       }
     }
   } else {
-    const diffuseScale = 1 - metallic * 0.35;
+    const diffuseScale = 1 - metallic * 0.32;
     std.diffuseColor = new Color3(
       clamp01(albedoSrgb.r * diffuseScale),
       clamp01(albedoSrgb.g * diffuseScale),
@@ -172,8 +173,36 @@ function convertHordeOrPropPbrToStandard(
     );
   }
 
-  std.specularColor = new Color3(0.08, 0.08, 0.08);
-  std.specularPower = 24;
+  // Roughness-aware wet moonlit specular sheen so glossy tar, wet skin, and metal catch twilight highlights
+  let specR: number;
+  let specG: number;
+  let specB: number;
+  let specPower: number;
+  if (roughness <= 0.25) {
+    specR = 0.46;
+    specG = 0.6;
+    specB = 0.7;
+    specPower = 76;
+  } else if (roughness <= 0.65) {
+    specR = 0.24;
+    specG = 0.28;
+    specB = 0.32;
+    specPower = 36;
+  } else {
+    specR = 0.08;
+    specG = 0.09;
+    specB = 0.1;
+    specPower = 18;
+  }
+  if (metallic > 0.2) {
+    const metalBoost = metallic * 0.14;
+    specR = Math.min(0.65, specR + metalBoost);
+    specG = Math.min(0.68, specG + metalBoost);
+    specB = Math.min(0.74, specB + metalBoost);
+  }
+  std.specularColor = new Color3(specR, specG, specB);
+  std.specularPower = specPower;
+  std.ambientColor = new Color3(0.18, 0.26, 0.3);
 
   const emissiveTex = pbr.emissiveTexture ?? null;
   const emissiveRaw = pbr.emissiveColor ?? Color3.Black();
@@ -210,6 +239,13 @@ function convertHordeOrPropPbrToStandard(
     if (isUnlit && !hasEmissive && !albedoTex) {
       std.emissiveColor = albedoSrgb.clone();
     }
+  } else if (!hasEmissive) {
+    // Subtle cold-teal moonlight rim fill prevents horde & props from crushing into pitch-black silhouettes
+    const albedoLum = albedoTex
+      ? 1
+      : 0.45 + 0.55 * Math.max(albedoSrgb.r, albedoSrgb.g, albedoSrgb.b);
+    const fillScale = 0.72 + 0.28 * albedoLum;
+    std.emissiveColor = new Color3(0.055 * fillScale, 0.076 * fillScale, 0.088 * fillScale);
   }
 
   std.alpha = clamp01(pbr.alpha);

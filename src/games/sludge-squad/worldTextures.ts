@@ -410,6 +410,7 @@ function generateMudSludgePair(scene: Scene): {
   const warpY = createFbmSampler(4, 3, 8221);
   const fbmMain = createFbmSampler(4, 4, 9239);
   const fbmRipples = createFbmSampler(16, 3, 10247);
+  const fbmVeins = createFbmSampler(8, 3, 10939);
   const heights = new Float32Array(size * size);
 
   const diffuse = new DynamicTexture(
@@ -426,38 +427,65 @@ function generateMudSludgePair(scene: Scene): {
     const v = y / size;
     for (let x = 0; x < size; x += 1) {
       const u = x / size;
-      // Domain-warped viscous mud swirls (Ref 03 / 04 / 08 black-brown oily swamp sludge)
-      const wx = (warpX(u, v) - 0.5) * 0.24;
-      const wy = (warpY(u, v) - 0.5) * 0.24;
+      // Domain-warped viscous glossy obsidian-black tar laced with volcanic arterial crimson veins
+      const wx = (warpX(u, v) - 0.5) * 0.28;
+      const wy = (warpY(u, v) - 0.5) * 0.28;
       const swirl = fbmMain(u + wx, v + wy);
-      const ripple = fbmRipples(u + wx * 0.6, v + wy * 0.6);
+      const ripple = fbmRipples(u + wx * 0.65, v + wy * 0.65);
+      const veinField = fbmVeins(u + wx * 0.85, v + wy * 0.85);
+      const fiber = Math.sin((u * 3 + wx * 3.4) * Math.PI * 2 + swirl * 5.6) * 0.5 + 0.5;
 
-      // Deep oil-slicked charcoal-umber mud base
-      let r = lerp(14, 42, swirl);
-      let g = lerp(18, 37, swirl);
-      let b = lerp(21, 31, swirl);
+      // Wet glossy obsidian-black tar base (#10161C -> #281D22) — zero neon-lime!
+      let r = lerp(14, 39, swirl);
+      let g = lerp(19, 29, swirl);
+      let b = lerp(24, 34, swirl);
 
-      // Wet reflective slate-teal puddle sheen in deep basins
-      if (swirl < 0.44) {
-        const puddle = smoothstep((0.44 - swirl) / 0.44);
-        r = lerp(r, 22, puddle * 0.65);
-        g = lerp(g, 36, puddle * 0.62);
-        b = lerp(b, 44, puddle * 0.68);
+      // Fibrous stretched viscous tar sheen ridges
+      r += (fiber - 0.5) * 8;
+      g += (fiber - 0.5) * 6;
+      b += (fiber - 0.5) * 7;
+
+      // Mirror-slick deep obsidian-slate troughs catching teal-slate sky specular
+      if (swirl < 0.42) {
+        const trough = smoothstep((0.42 - swirl) / 0.42);
+        r = lerp(r, 15, trough * 0.68);
+        g = lerp(g, 24, trough * 0.62);
+        b = lerp(b, 30, trough * 0.66);
       }
 
-      // Subtle murky olive-ochre organic bog biofilm & dark rust-blood silt pockets
-      const vein = Math.abs(swirl - 0.56);
-      if (vein < 0.065) {
-        const vt = smoothstep(1 - vein / 0.065);
-        r = lerp(r, 46, vt * 0.42);
-        g = lerp(g, 52, vt * 0.44);
-        b = lerp(b, 28, vt * 0.36);
+      // Organic branching arterial crimson bio-veins (#9A001F -> #EB1618 -> #FF5A1E)
+      let veinRelief = 0;
+      const veinBand = Math.abs(veinField - 0.52);
+      const veinGate = smoothstep(Math.max(0, Math.min(1, (swirl - 0.36) / 0.28)));
+      if (veinBand < 0.056 && veinGate > 0.05) {
+        const outerT = smoothstep(1 - veinBand / 0.056) * veinGate;
+        r = lerp(r, 154, outerT * 0.74);
+        g = lerp(g, 10, outerT * 0.68);
+        b = lerp(b, 31, outerT * 0.64);
+        veinRelief = outerT * 0.22;
+
+        if (veinBand < 0.024) {
+          const coreT = smoothstep(1 - veinBand / 0.024) * veinGate;
+          r = lerp(r, 235, coreT * 0.86);
+          g = lerp(g, 22, coreT * 0.72);
+          b = lerp(b, 24, coreT * 0.62);
+          // Hot volcanic ember-amber arterial nodes along brightest vein intersections
+          if (ripple > 0.64) {
+            const emberT = smoothstep((ripple - 0.64) / 0.36) * coreT;
+            r = lerp(r, 255, emberT * 0.82);
+            g = lerp(g, 90, emberT * 0.78);
+            b = lerp(b, 30, emberT * 0.65);
+          }
+        }
       }
-      if (ripple > 0.72 && swirl > 0.58) {
-        const rust = smoothstep((ripple - 0.72) / 0.28);
-        r = lerp(r, 56, rust * 0.32);
-        g = lerp(g, 24, rust * 0.32);
-        b = lerp(b, 20, rust * 0.28);
+
+      // Recessed ruby-crimson bio-pores dotting the black veined tar carpet
+      if (ripple > 0.76 && swirl > 0.48) {
+        const pore = smoothstep((ripple - 0.76) / 0.24);
+        r = lerp(r, 184, pore * 0.66);
+        g = lerp(g, 18, pore * 0.58);
+        b = lerp(b, 28, pore * 0.54);
+        veinRelief -= pore * 0.16;
       }
 
       const idx = (y * size + x) * 4;
@@ -466,7 +494,7 @@ function generateMudSludgePair(scene: Scene): {
       data[idx + 2] = clampByte(b);
       data[idx + 3] = 255;
 
-      heights[y * size + x] = swirl * 0.62 + ripple * 0.38;
+      heights[y * size + x] = swirl * 0.52 + ripple * 0.32 + fiber * 0.16 + veinRelief;
     }
   }
 
@@ -478,7 +506,7 @@ function generateMudSludgePair(scene: Scene): {
     "toxic-tex-mud-sludge-bump",
     size,
     heights,
-    5.4,
+    6.2,
     4.5,
     4.5,
     1,
@@ -1060,85 +1088,82 @@ function generateSkyDomeTexture(scene: Scene): DynamicTexture {
       let b: number;
 
       if (v <= 0.54) {
-        // Dramatic 80s horror Pacific Northwest night-twilight storm sky:
-        // Deep indigo-charcoal zenith (#0B1320) -> brooding storm cloud deck (#1A293B) ->
-        // glowing cold slate-teal misty horizon (#31495E)
+        // Luminous Pacific Northwest overcast storm sky (smooth zenith -> teal-slate mist horizon):
+        // Brooding storm slate zenith (#182D39) -> misty teal-slate deck (#315662) ->
+        // luminous PNW teal-slate horizon mist (#4E828A)
         const skyT = v / 0.54;
-        const zenithR = 11;
-        const zenithG = 19;
-        const zenithB = 32;
+        const zenithR = 24;
+        const zenithG = 45;
+        const zenithB = 57;
 
-        const midR = 26;
-        const midG = 41;
-        const midB = 59;
+        const midR = 49;
+        const midG = 86;
+        const midB = 98;
 
-        const horizR = 49;
-        const horizG = 73;
-        const horizB = 94;
+        const horizR = 78;
+        const horizG = 130;
+        const horizB = 138;
 
-        if (skyT < 0.6) {
-          const t = smoothstep(skyT / 0.6);
-          r = lerp(zenithR, midR, t);
-          g = lerp(zenithG, midG, t);
-          b = lerp(zenithB, midB, t);
-        } else {
-          const t = smoothstep((skyT - 0.6) / 0.4);
-          r = lerp(midR, horizR, t);
-          g = lerp(midG, horizG, t);
-          b = lerp(midB, horizB, t);
-        }
+        // Smooth continuous cubic blend across zenith -> mid -> horizon (eliminates dark zenith ring band)
+        const s = smoothstep(skyT);
+        const w0 = (1 - s) * (1 - s);
+        const w1 = 2 * (1 - s) * s;
+        const w2 = s * s;
+        r = zenithR * w0 + midR * w1 + horizR * w2;
+        g = zenithG * w0 + midG * w1 + horizG * w2;
+        b = zenithB * w0 + midB * w1 + horizB * w2;
 
-        // Layered storm cloud decks (fade near zenith pole & low horizon mist to avoid pinching)
-        const poleFade = smoothstep(Math.min(1, skyT / 0.16));
+        // Layered storm cloud decks (gentle pole fade eliminates zenith ring pinch)
+        const poleFade = smoothstep(Math.min(1, skyT / 0.24));
         const horizFade = smoothstep(Math.min(1, (1 - skyT) / 0.14));
         const cloudMask = poleFade * horizFade;
         const stormBank = fbmStorm(u * 2, skyT * 1.15);
         const cloud = fbmClouds(u * 2 + (stormBank - 0.5) * 0.12, skyT * 1.45);
         const wisp = fbmWisps(u * 3 + 0.25, skyT * 2.25);
 
-        // Heavy brooding charcoal-navy storm cloud underbellies
-        if (cloud < 0.56) {
-          const dark = smoothstep((0.56 - cloud) / 0.56) * cloudMask;
-          r = lerp(r, 9, dark * 0.66);
-          g = lerp(g, 15, dark * 0.62);
-          b = lerp(b, 25, dark * 0.56);
+        // Soft brooding storm slate cloud underbellies (no pitch-black ceiling crush)
+        if (cloud < 0.54) {
+          const dark = smoothstep((0.54 - cloud) / 0.54) * cloudMask;
+          r = lerp(r, 20, dark * 0.48);
+          g = lerp(g, 38, dark * 0.46);
+          b = lerp(b, 48, dark * 0.42);
         }
 
-        // Cold moonlit silver-teal rifts breaking through the storm ceiling
+        // Luminous pale silvery-teal storm cloud rifts (#84B0B8) silhouetting conifers & landmarks
         const moonAzimuth = Math.cos((u - 0.62) * Math.PI * 2) * 0.5 + 0.5;
-        if (cloud > 0.53) {
-          const silver = smoothstep((cloud - 0.53) / 0.47) * cloudMask * (0.4 + 0.6 * moonAzimuth);
-          r = lerp(r, 78, silver * 0.48);
-          g = lerp(g, 112, silver * 0.52);
-          b = lerp(b, 138, silver * 0.56);
+        if (cloud > 0.5) {
+          const silver = smoothstep((cloud - 0.5) / 0.5) * cloudMask * (0.48 + 0.52 * moonAzimuth);
+          r = lerp(r, 132, silver * 0.62);
+          g = lerp(g, 176, silver * 0.64);
+          b = lerp(b, 184, silver * 0.66);
         }
 
-        // Subtle misty horizon band glow right above the treeline
-        const mistBand = Math.exp(-Math.pow((skyT - 0.93) / 0.11, 2));
-        r += mistBand * 12;
-        g += mistBand * 20;
-        b += mistBand * 25;
+        // Luminous Pacific Northwest teal-slate horizon mist glow (#5A8C90) right above the treeline
+        const mistBand = Math.exp(-Math.pow((skyT - 0.92) / 0.13, 2));
+        r += mistBand * 22;
+        g += mistBand * 36;
+        b += mistBand * 34;
 
-        r += (wisp - 0.5) * 14 * cloudMask;
-        g += (wisp - 0.5) * 17 * cloudMask;
-        b += (wisp - 0.5) * 20 * cloudMask;
+        r += (wisp - 0.5) * 16 * cloudMask;
+        g += (wisp - 0.5) * 20 * cloudMask;
+        b += (wisp - 0.5) * 21 * cloudMask;
 
-        // Overcast cold lunar halo diffusing through high storm clouds
+        // Overcast pale silvery-teal lunar glow diffusing through high storm clouds
         const du = Math.min(Math.abs(u - 0.62), 1 - Math.abs(u - 0.62));
-        const dv = v - 0.25;
+        const dv = v - 0.26;
         const moonDist = Math.hypot(du * 2.2, dv * 2.0);
-        if (moonDist < 0.24) {
-          const glow = Math.pow(1 - moonDist / 0.24, 2.3) * 0.46;
-          r = lerp(r, 158, glow);
-          g = lerp(g, 194, glow);
-          b = lerp(b, 224, glow);
+        if (moonDist < 0.26) {
+          const glow = Math.pow(1 - moonDist / 0.26, 2.2) * 0.52;
+          r = lerp(r, 176, glow);
+          g = lerp(g, 216, glow);
+          b = lerp(b, 226, glow);
         }
       } else {
-        // Below horizon: misty dark Pacific Northwest valley floor blend
+        // Below horizon: misty Pacific Northwest teal-slate valley floor blend
         const groundT = smoothstep((v - 0.54) / 0.46);
-        r = lerp(38, 12, groundT);
-        g = lerp(55, 18, groundT);
-        b = lerp(70, 26, groundT);
+        r = lerp(54, 18, groundT);
+        g = lerp(88, 32, groundT);
+        b = lerp(98, 40, groundT);
       }
 
       const idx = (y * width + x) * 4;
@@ -1152,7 +1177,7 @@ function generateSkyDomeTexture(scene: Scene): DynamicTexture {
 
   // Far misty Pacific Northwest mountain range ridge silhouette
   const horizonY = Math.round(height * 0.515);
-  ctx.fillStyle = "rgba(18, 29, 41, 0.72)";
+  ctx.fillStyle = "rgba(30, 56, 64, 0.62)";
   ctx.beginPath();
   ctx.moveTo(0, height * 0.58);
   for (let x = 0; x <= width; x += 3) {
@@ -1165,8 +1190,8 @@ function generateSkyDomeTexture(scene: Scene): DynamicTexture {
   ctx.closePath();
   ctx.fill();
 
-  // Closer dark volcanic ridge layer
-  ctx.fillStyle = "rgba(13, 22, 32, 0.84)";
+  // Closer dark misty basalt ridge layer
+  ctx.fillStyle = "rgba(21, 41, 48, 0.78)";
   ctx.beginPath();
   ctx.moveTo(0, height * 0.58);
   for (let x = 0; x <= width; x += 3) {
@@ -1181,7 +1206,7 @@ function generateSkyDomeTexture(scene: Scene): DynamicTexture {
 
   // Jagged conifer treeline silhouette tips along horizon rim
   const rng = createRng(26203);
-  ctx.fillStyle = "rgba(10, 17, 25, 0.88)";
+  ctx.fillStyle = "rgba(15, 30, 36, 0.86)";
   for (let x = 0; x < width; x += 2.5) {
     const h = 3.5 + rng() * 10.5;
     const halfW = 1.6 + rng() * 1.4;

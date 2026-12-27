@@ -1,10 +1,12 @@
 import type { AssetContainer } from "@babylonjs/core/assetContainer";
+import { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
 import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
 import { Constants } from "@babylonjs/core/Engines/constants";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
@@ -20,6 +22,7 @@ import { SludgeSquadSimulation } from "./simulation.ts";
 import type { SimInputFrame } from "./types.ts";
 import { ToxicViewmodelRenderer } from "./viewmodels.ts";
 import { ToxicWorldRenderer } from "./worldBuilder.ts";
+import { MARSH_WATER_LEVEL_Y, sampleTerrainHeight } from "./worldData.ts";
 
 const NEUTRAL_INPUT: SimInputFrame = {
   moveX: 0,
@@ -658,6 +661,7 @@ describe("ToxicModelCatalog", () => {
     sim.player.reloadingSec = 0;
     sim.player.weaponSwapTimerSec = 0;
     sim.player.grenadeThrowTimerSec = 0;
+    sim.player.skillCastTimerSec = 0;
     sim.setActiveWeapon("assault-rifle");
     sim.player.adsBlend = 1;
     for (let settle = 0; settle < 6; settle += 1) {
@@ -1665,6 +1669,564 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getMaterialByName("proj-grenade-ground-ring-mat-0")).toBeNull();
 
     catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("applies roughness-aware wet specular sheen and cold-teal moonlight fill to converted horde/prop StandardMaterials", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const containerBySource = new Map<string, AssetContainer>();
+
+    const customLoader = vi.fn((source: string | ArrayBufferView, targetScene: Scene) => {
+      const srcStr = typeof source === "string" ? source : "buf";
+      const wetMat = new PBRMaterial("wet-tar", targetScene);
+      wetMat.roughness = 0.14;
+      wetMat.metallic = 0.08;
+      const skinMat = new PBRMaterial("flesh-mid", targetScene);
+      skinMat.roughness = 0.48;
+      skinMat.metallic = 0.0;
+      const clothMat = new PBRMaterial("cloth-matte", targetScene);
+      clothMat.roughness = 0.85;
+      clothMat.metallic = 0.0;
+
+      const mesh = new Mesh("mock-horde-mesh", targetScene);
+      mesh.material = wetMat;
+      const container = {
+        materials: [wetMat, skinMat, clothMat],
+        meshes: [mesh],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const rootNode = new TransformNode(nameFn("Root"), targetScene);
+          return {
+            rootNodes: [rootNode],
+            animationGroups: [],
+            dispose: () => {
+              rootNode.dispose();
+            },
+          };
+        },
+        dispose: () => {
+          mesh.dispose();
+          wetMat.dispose();
+          skinMat.dispose();
+          clothMat.dispose();
+        },
+      } as unknown as AssetContainer;
+      containerBySource.set(srcStr, container);
+      return Promise.resolve(container);
+    });
+
+    const catalog = new ToxicModelCatalog(scene, { loader: customLoader });
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+
+    const roamerSpec = catalog.getAssetSpec("zombie-roamer");
+    const roamerContainer = roamerSpec ? containerBySource.get(roamerSpec.url) : undefined;
+    const wetStd = roamerContainer?.materials[0] as StandardMaterial | undefined;
+    const skinStd = roamerContainer?.materials[1] as StandardMaterial | undefined;
+    const clothStd = roamerContainer?.materials[2] as StandardMaterial | undefined;
+
+    expect(wetStd).toBeInstanceOf(StandardMaterial);
+    expect(wetStd?.specularPower).toBe(76);
+    expect(wetStd?.specularColor.b ?? 0).toBeGreaterThanOrEqual(0.65);
+    expect(wetStd?.ambientColor.b ?? 0).toBeGreaterThanOrEqual(0.25);
+    expect(wetStd?.emissiveColor.b ?? 0).toBeGreaterThan(0.05);
+    expect(wetStd?.disableLighting).toBe(false);
+    expect(wetStd?.maxSimultaneousLights).toBe(2);
+    expect(wetStd?.bumpTexture).toBeNull();
+    expect(wetStd?.isFrozen).toBe(true);
+
+    expect(skinStd).toBeInstanceOf(StandardMaterial);
+    expect(skinStd?.specularPower).toBe(36);
+    expect(skinStd?.specularColor.r ?? 0).toBeCloseTo(0.24, 2);
+
+    expect(clothStd).toBeInstanceOf(StandardMaterial);
+    expect(clothStd?.specularPower).toBe(18);
+    expect(clothStd?.specularColor.r ?? 0).toBeCloseTo(0.08, 2);
+
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("renders 6-stage sludge emergence, dismemberment, class skill domes, Maverick VFX, ground fire, bullet impacts, Boss charge lane, warmup, and zero-leak disposal", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("e1-cam", new Vector3(0, 2, -60), scene);
+    scene.activeCamera = camera;
+    const sim = new SludgeSquadSimulation("medic");
+    const catalog = new ToxicModelCatalog(scene, {
+      loader: createMockAssetLoader(),
+      autoLoad: false,
+    });
+    const entities = new ToxicEntitiesRenderer(scene, catalog);
+
+    await catalog.loadProgressive({ batchSize: 23 });
+    entities.rebuildFromModels();
+
+    // 1. Warmup stages all new E1 VFX rigs & pools, then cleanly disables them
+    entities.setShaderWarmupActive(true);
+    expect(scene.getTransformNodeByName("medic-heal-dome-root")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("boss-charge-lane")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("operator-drone-repair-beam")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("maverick-emp-dome")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("maverick-emp-bolt-0")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("maverick-winch-lock-ring")?.isEnabled()).toBe(true);
+    const tireTrackMesh = scene.getMeshByName("maverick-tire-track-proto") as Mesh | null;
+    const mudClodMesh = scene.getMeshByName("maverick-mud-clod-proto") as Mesh | null;
+    const groundFireBaseMesh = scene.getMeshByName("ground-fire-base-proto") as Mesh | null;
+    const groundFireFlameMesh = scene.getMeshByName("ground-fire-flame-proto") as Mesh | null;
+    const groundFireEmberMesh = scene.getMeshByName("ground-fire-ember-proto") as Mesh | null;
+
+    expect(tireTrackMesh?.isEnabled()).toBe(true);
+    expect(tireTrackMesh?.thinInstanceCount).toBe(1);
+    expect(mudClodMesh?.isEnabled()).toBe(true);
+    expect(mudClodMesh?.thinInstanceCount).toBe(1);
+    expect(scene.getMeshByName("sludge-boil-0")?.isEnabled()).toBe(true);
+    expect(groundFireBaseMesh?.isEnabled()).toBe(true);
+    expect(groundFireBaseMesh?.thinInstanceCount).toBe(1);
+    expect(groundFireFlameMesh?.thinInstanceCount).toBe(1);
+    expect(groundFireEmberMesh?.thinInstanceCount).toBe(1);
+    expect(scene.getMeshByName("bullet-impact-metal-0")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("bullet-impact-mud-0")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("bullet-impact-flesh-0")?.isEnabled()).toBe(true);
+
+    entities.setShaderWarmupActive(false);
+    expect(scene.getTransformNodeByName("medic-heal-dome-root")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("boss-charge-lane")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("operator-drone-repair-beam")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("maverick-emp-dome")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("maverick-emp-bolt-0")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("maverick-winch-lock-ring")?.isEnabled()).toBe(false);
+    expect(tireTrackMesh?.isEnabled()).toBe(false);
+    expect(tireTrackMesh?.thinInstanceCount).toBe(0);
+    expect(mudClodMesh?.isEnabled()).toBe(false);
+    expect(mudClodMesh?.thinInstanceCount).toBe(0);
+    expect(scene.getMeshByName("sludge-boil-0")?.isEnabled()).toBe(false);
+    expect(groundFireBaseMesh?.isEnabled()).toBe(false);
+    expect(groundFireBaseMesh?.thinInstanceCount).toBe(0);
+    expect(groundFireFlameMesh?.thinInstanceCount).toBe(0);
+    expect(groundFireEmberMesh?.thinInstanceCount).toBe(0);
+    expect(scene.getMeshByName("bullet-impact-metal-0")?.isEnabled()).toBe(false);
+
+    // 2. 6-Stage Sludge Emergence, Boils, Melee Swipe, Nuker Proximity Swell, Directional Stagger & Dismemberment
+    sim.startMission("medic");
+    sim.enemies = [];
+    sim.spawnEmergingHordeAround(0, -45, 2, 0.2);
+    entities.sync(sim, 1 / 60);
+
+    expect(scene.getMeshByName("sludge-boil-0")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("sludge-tar-splash-0-0")?.isEnabled()).toBe(true);
+
+    const emerging = sim.enemies[0];
+    expect(emerging).toBeDefined();
+    if (emerging) {
+      const emKind = emerging.kind;
+      const emRoot = scene.getTransformNodeByName(`glb-zombie-${emKind}-0_root`);
+      const emBody = scene.getTransformNodeByName(`glb-zombie-${emKind}-0_BodyPivot`);
+      const emEyeL = scene.getTransformNodeByName(`glb-zombie-${emKind}-0_EyeL`);
+      const emArmL = scene.getTransformNodeByName(`glb-zombie-${emKind}-0_ArmL`);
+      const emArmR = scene.getTransformNodeByName(`glb-zombie-${emKind}-0_ArmR`);
+
+      // At progress = 0.2: sunken below terrain, eyes not yet ignited
+      expect(emRoot?.position.y ?? 99).toBeLessThan(emerging.y - 0.5);
+      expect(emEyeL?.isEnabled()).toBe(false);
+
+      // At progress = 0.52: eyes ignite with >1.0 peak flare
+      emerging.emergeSec = emerging.emergeDurationSec * (1 - 0.52);
+      entities.sync(sim, 1 / 60);
+      expect(emEyeL?.isEnabled()).toBe(true);
+      expect(emEyeL?.scaling.x ?? 0).toBeGreaterThan(1.1);
+
+      // Fully emerged + hitFlash + attackAnim + arm dismemberment (bit 2 = armL, bit 4 = armR)
+      emerging.emergeSec = 0;
+      emerging.hitFlashSec = 0.15;
+      emerging.attackAnimSec = 0.2;
+      emerging.dismemberMask = 6;
+      entities.sync(sim, 1 / 60);
+      expect(emEyeL?.scaling.x).toBeCloseTo(1, 3);
+      // Directional hit stagger replaces uniform 1.09 balloon scaling
+      expect(emBody?.scaling.x).toBeCloseTo(1, 3);
+      expect(emArmL?.scaling.x).toBeCloseTo(0.01, 3);
+      expect(emArmR?.scaling.x).toBeCloseTo(0.01, 3);
+    }
+
+    // 3. All 4 Class Skills: Medic Dome (+ no green smoke cloud), Defender Hex Shield, Operator Repair Beam, Strike Fireball Lightning
+    sim.medicHealDome.active = true;
+    sim.medicHealDome.x = 0;
+    sim.medicHealDome.z = -48;
+    sim.medicHealDome.radius = 7.5;
+    sim.medicHealDome.remainingSec = 4.0;
+    sim.medicHealDome.maxDurationSec = 4.5;
+    sim.explosions.push({
+      id: 901,
+      x: 0,
+      y: 1.1,
+      z: -48,
+      radius: 9.0,
+      colorHex: "#32D94E",
+      ttlSec: 1.0,
+      maxTtlSec: 1.55,
+    });
+    sim.explosions.push({
+      id: 902,
+      x: 5,
+      y: 1.0,
+      z: -42,
+      radius: 7.5,
+      colorHex: "#FF4A1C",
+      ttlSec: 1.35,
+      maxTtlSec: 1.55,
+    });
+    sim.barricade.active = true;
+    sim.barricade.x = 2;
+    sim.barricade.z = -46;
+    sim.barricade.yaw = 0;
+    sim.barricade.remainingSec = 9.8;
+    sim.drone.active = true;
+    sim.drone.x = -3;
+    sim.drone.y = 3;
+    sim.drone.z = -47;
+    sim.drone.remainingSec = 11.5;
+    sim.droneRepairBeam.active = true;
+    sim.droneRepairBeam.fromX = -3;
+    sim.droneRepairBeam.fromY = 2.85;
+    sim.droneRepairBeam.fromZ = -47;
+    sim.droneRepairBeam.toX = 0;
+    sim.droneRepairBeam.toY = 1.4;
+    sim.droneRepairBeam.toZ = -45;
+
+    entities.sync(sim, 1 / 60);
+
+    expect(scene.getTransformNodeByName("medic-heal-dome-root")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("explosion-smoke-0-0")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("explosion-lightning-1-0")?.isEnabled()).toBe(true);
+    expect(scene.getTransformNodeByName("defender-barricade-root")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("barricade-arc-0")).not.toBeNull();
+    expect(scene.getMeshByName("operator-drone-repair-beam")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("operator-drone-repair-spark-0")?.isEnabled()).toBe(true);
+
+    // 4. Maverick Upgrades: Tire Tracks, EMP Dome + 8 Bolts, Brake Bloom, Catenary Winch, Barrel Recoil, Hood Smoke/Flames
+    sim.vehicle.mudDepth = 0.6;
+    sim.vehicle.speed = 6.0;
+    sim.vehicle.x = 0;
+    sim.vehicle.z = -40;
+    sim.vehicle.braking = true;
+    sim.vehicle.turretRecoilLeft = 1.0;
+    sim.vehicle.turretRecoilRight = 0.0;
+    sim.vehicle.armor = 20;
+    sim.vehicle.empFlashSec = 0.45;
+    sim.vehicle.winchActive = true;
+    sim.vehicle.winchTargetX = 0;
+    sim.vehicle.winchTargetY = 1.2;
+    sim.vehicle.winchTargetZ = -28;
+    entities.sync(sim, 1 / 60);
+
+    // Move forward 1.2m to stamp a persistent mud tire track
+    sim.vehicle.z = -38.8;
+    entities.sync(sim, 1 / 60);
+
+    expect(tireTrackMesh?.isEnabled()).toBe(true);
+    expect(tireTrackMesh?.thinInstanceCount ?? 0).toBeGreaterThan(0);
+    expect(mudClodMesh?.isEnabled()).toBe(true);
+    expect(mudClodMesh?.thinInstanceCount ?? 0).toBeGreaterThanOrEqual(10);
+    expect(scene.getMeshByName("maverick-emp-dome")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("maverick-emp-bolt-7")?.isEnabled()).toBe(true);
+    const brakeMat = scene.getMaterialByName("maverick-brake-bloom-mat") as StandardMaterial | null;
+    expect(brakeMat?.alpha ?? 0).toBeGreaterThan(0.6);
+    expect(scene.getMeshByName("maverick-winch-cable-5")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("maverick-winch-lock-ring")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("maverick-winch-hook-spark-0")?.isEnabled()).toBe(true);
+    const barrelL = scene.getMeshByName("maverick-hmg-barrel-l");
+    const barrelR = scene.getMeshByName("maverick-hmg-barrel-r");
+    expect(barrelL?.position.z ?? 99).toBeLessThan((barrelR?.position.z ?? 0) - 0.1);
+    expect(scene.getTransformNodeByName("maverick-smoke-node")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("maverick-hood-flame-0")?.isEnabled()).toBe(true);
+
+    // 5. Ground Fire Patches, Surface Bullet Impacts & Slob Boss Charge Lane
+    sim.spawnGroundFirePatch(4, -36, 2.5, 5.0);
+    sim.bulletImpacts.push(
+      {
+        id: 1,
+        x: 1,
+        y: 1,
+        z: -35,
+        nx: 0,
+        ny: 1,
+        nz: 0,
+        surface: "metal",
+        ttlSec: 0.2,
+        maxTtlSec: 0.26,
+      },
+      {
+        id: 2,
+        x: 2,
+        y: 0.5,
+        z: -35,
+        nx: 0,
+        ny: 1,
+        nz: 0,
+        surface: "sludge",
+        ttlSec: 0.2,
+        maxTtlSec: 0.26,
+      },
+      {
+        id: 3,
+        x: 3,
+        y: 1.2,
+        z: -35,
+        nx: 0,
+        ny: 0,
+        nz: -1,
+        surface: "flesh",
+        ttlSec: 0.2,
+        maxTtlSec: 0.26,
+      },
+    );
+    sim.spawnSlobBossAt(0, -25);
+    sim.triggerBossCharge();
+    entities.sync(sim, 1 / 60);
+
+    expect(groundFireBaseMesh?.isEnabled()).toBe(true);
+    expect(groundFireBaseMesh?.thinInstanceCount).toBe(1);
+    expect(groundFireFlameMesh?.isEnabled()).toBe(true);
+    expect(groundFireFlameMesh?.thinInstanceCount).toBe(3);
+    expect(groundFireEmberMesh?.isEnabled()).toBe(true);
+    expect(groundFireEmberMesh?.thinInstanceCount).toBe(2);
+    expect(scene.getMeshByName("bullet-impact-metal-0")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("bullet-impact-mud-0")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("bullet-impact-flesh-0")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("boss-charge-lane")?.isEnabled()).toBe(true);
+
+    // 6. Zero-leak disposal of all new meshes, materials, nodes & textures
+    entities.dispose();
+    expect(scene.getTransformNodeByName("medic-heal-dome-root")).toBeNull();
+    expect(scene.getMeshByName("boss-charge-lane")).toBeNull();
+    expect(scene.getMeshByName("maverick-tire-track-proto")).toBeNull();
+    expect(scene.getMeshByName("maverick-mud-clod-proto")).toBeNull();
+    expect(scene.getMeshByName("boss-charge-dust-proto")).toBeNull();
+    expect(scene.getMeshByName("maverick-emp-dome")).toBeNull();
+    expect(scene.getMeshByName("maverick-winch-lock-ring")).toBeNull();
+    expect(scene.getMeshByName("sludge-boil-0")).toBeNull();
+    expect(scene.getMeshByName("ground-fire-base-proto")).toBeNull();
+    expect(scene.getMeshByName("ground-fire-flame-proto")).toBeNull();
+    expect(scene.getMeshByName("ground-fire-ember-proto")).toBeNull();
+    expect(scene.getMeshByName("bullet-impact-metal-0")).toBeNull();
+    expect(scene.getMeshByName("operator-drone-repair-beam")).toBeNull();
+
+    catalog.dispose();
+    camera.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("enforces Phase 4 P1 visual & lifecycle fixes (3-state brake recovery, non-billboarded instanced VFX, Medic frame-0 dome, Defender arc alignment, crater-conforming charge lane, marsh tire track height)", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("p1-fix-cam", new Vector3(0, 2, -60), scene);
+    scene.activeCamera = camera;
+    const sim = new SludgeSquadSimulation("medic");
+    const catalog = new ToxicModelCatalog(scene);
+    const entities = new ToxicEntitiesRenderer(scene, catalog);
+    sim.startMission("medic");
+
+    // 1. Defender curved hex shield sits flush between twin posts (±2.35, z=0) and bows forward (+Z ≈ +0.9m)
+    const shieldMesh = scene.getMeshByName("barricade-shock-field") as Mesh | null;
+    expect(shieldMesh).not.toBeNull();
+    if (shieldMesh) {
+      shieldMesh.computeWorldMatrix(true);
+      const localPos = shieldMesh.getVerticesData(VertexBuffer.PositionKind);
+      expect(localPos).not.toBeNull();
+      if (localPos) {
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minZ = Infinity;
+        let maxZ = -Infinity;
+        const rotY = shieldMesh.rotation.y;
+        const cosR = Math.cos(rotY);
+        const sinR = Math.sin(rotY);
+        const offZ = shieldMesh.position.z;
+        for (let i = 0; i < localPos.length; i += 3) {
+          const lx = localPos[i] ?? 0;
+          const lz = localPos[i + 2] ?? 0;
+          const rx = lx * cosR + lz * sinR;
+          const rz = -lx * sinR + lz * cosR + offZ;
+          if (rx < minX) minX = rx;
+          if (rx > maxX) maxX = rx;
+          if (rz < minZ) minZ = rz;
+          if (rz > maxZ) maxZ = rz;
+        }
+        expect(minX).toBeCloseTo(-2.35, 1);
+        expect(maxX).toBeCloseTo(2.35, 1);
+        expect(minZ).toBeGreaterThanOrEqual(-0.05);
+        expect(maxZ).toBeCloseTo(0.9, 1);
+      }
+    }
+
+    // 2. Pooled transparent VFX use ThinInstance (groundFire, tireTrack, mudClod, bossDust) or non-billboarded InstancedMesh crossed-quads
+    const thinVfxNames = [
+      "ground-fire-base-proto",
+      "ground-fire-flame-proto",
+      "ground-fire-ember-proto",
+      "maverick-tire-track-proto",
+      "maverick-mud-clod-proto",
+      "boss-charge-dust-proto",
+    ];
+    for (const name of thinVfxNames) {
+      const mesh = scene.getMeshByName(name) as Mesh | null;
+      expect(mesh, `missing ${name}`).not.toBeNull();
+      expect(mesh?.thinInstanceCount, `${name} starts idle at 0 thin instances`).toBe(0);
+      expect(mesh?.billboardMode, `${name} must not use billboardMode`).toBe(
+        AbstractMesh.BILLBOARDMODE_NONE,
+      );
+    }
+    expect(scene.getMeshByName("ground-fire-base-0")).toBeNull();
+    expect(scene.getMeshByName("maverick-tire-track-0")).toBeNull();
+    expect(scene.getMeshByName("maverick-mud-clod-0")).toBeNull();
+    const instancedVfxNames = [
+      "maverick-smoke-0",
+      "maverick-hood-flame-0",
+      "medic-heal-mote-0",
+      "bullet-impact-mud-0",
+      "bullet-impact-flesh-0",
+      "blood-mist-crimson-0",
+      "proj-grenade-trail-0-0",
+      "proj-fireball-trail-0-0",
+      "proj-acid-halo-0",
+    ];
+    for (const name of instancedVfxNames) {
+      const mesh = scene.getMeshByName(name);
+      expect(mesh, `missing ${name}`).not.toBeNull();
+      expect(mesh?.getClassName(), `${name} should be InstancedMesh`).toBe("InstancedMesh");
+      expect(mesh?.billboardMode, `${name} must not use billboardMode`).toBe(
+        AbstractMesh.BILLBOARDMODE_NONE,
+      );
+    }
+    const flameProto = scene.getMeshByName("ground-fire-flame-proto") as Mesh | null;
+    expect(flameProto?.getTotalVertices() ?? 0).toBeGreaterThanOrEqual(8);
+
+    // 3. Medic golden-amber bio-dome is immediately visible on cast frame (elapsed === 0)
+    sim.medicHealDome.active = true;
+    sim.medicHealDome.x = 0;
+    sim.medicHealDome.z = -48;
+    sim.medicHealDome.radius = 7.5;
+    sim.medicHealDome.maxDurationSec = 4.5;
+    sim.medicHealDome.remainingSec = 4.5;
+    entities.sync(sim, 1 / 60);
+
+    const domeMat = scene.getMaterialByName("medic-heal-dome-mat") as StandardMaterial | null;
+    const ringMat = scene.getMaterialByName("medic-heal-ring-mat") as StandardMaterial | null;
+    const mote0 = scene.getMeshByName("medic-heal-mote-0");
+    expect(domeMat?.alpha ?? 0).toBeGreaterThanOrEqual(0.14);
+    expect(ringMat?.alpha ?? 0).toBeGreaterThanOrEqual(0.4);
+    expect(mote0?.scaling.x ?? 0).toBeGreaterThan(0.3);
+
+    // 4. Maverick mud tire tracks stamp above MARSH_WATER_LEVEL_Y inside sunken marsh basins
+    const marshX = -12;
+    const marshZ = -20;
+    expect(sampleTerrainHeight(marshX, marshZ)).toBeLessThan(MARSH_WATER_LEVEL_Y);
+    sim.vehicle.disabledSec = 0;
+    sim.vehicle.mudDepth = 0.8;
+    sim.vehicle.speed = 5.5;
+    sim.vehicle.yaw = 0;
+    sim.vehicle.x = marshX;
+    sim.vehicle.z = marshZ - 1.2;
+    entities.sync(sim, 1 / 60);
+    sim.vehicle.z = marshZ + 1.48; // places rear axle right at (marshX, marshZ)
+    entities.sync(sim, 1 / 60);
+
+    const marshTrackMesh = scene.getMeshByName("maverick-tire-track-proto") as Mesh | null;
+    expect(marshTrackMesh?.isEnabled()).toBe(true);
+    expect(marshTrackMesh?.thinInstanceCount).toBe(1);
+    const trackWorldMats = marshTrackMesh?.thinInstanceGetWorldMatrices() ?? [];
+    expect(trackWorldMats.length).toBeGreaterThanOrEqual(1);
+    expect(trackWorldMats[0]?.m[13] ?? -99).toBeGreaterThanOrEqual(MARSH_WATER_LEVEL_Y + 0.05);
+
+    const mudClodThin = scene.getMeshByName("maverick-mud-clod-proto") as Mesh | null;
+    expect(mudClodThin?.isEnabled()).toBe(true);
+    expect(mudClodThin?.thinInstanceCount ?? 0).toBeGreaterThanOrEqual(10);
+
+    // Multiple ground fire patches batch into single ThinInstance meshes per layer (base/flame/ember)
+    sim.spawnGroundFirePatch(-4, -30, 2.2, 5.0);
+    sim.spawnGroundFirePatch(4, -30, 2.5, 5.0);
+    entities.sync(sim, 1 / 60);
+    const gfBase = scene.getMeshByName("ground-fire-base-proto") as Mesh | null;
+    const gfFlame = scene.getMeshByName("ground-fire-flame-proto") as Mesh | null;
+    const gfEmber = scene.getMeshByName("ground-fire-ember-proto") as Mesh | null;
+    expect(marshTrackMesh?.hasThinInstances).toBe(true);
+    expect(mudClodThin?.hasThinInstances).toBe(true);
+    expect(gfBase?.hasThinInstances).toBe(true);
+    expect(gfFlame?.hasThinInstances).toBe(true);
+    expect(gfEmber?.hasThinInstances).toBe(true);
+    expect(gfBase?.thinInstanceCount).toBe(2);
+    expect(gfFlame?.thinInstanceCount).toBe(6);
+    expect(gfEmber?.thinInstanceCount).toBe(4);
+
+    // 5. Slob Boss Bull Rush charge lane conforms multi-segment ribbon vertices above Zone 4 crater terrain
+    sim.bossChargeLane.active = true;
+    sim.bossChargeLane.originX = 0;
+    sim.bossChargeLane.originZ = 66;
+    sim.bossChargeLane.dirX = 0;
+    sim.bossChargeLane.dirZ = -1;
+    sim.bossChargeLane.length = 22;
+    sim.bossChargeLane.width = 4.2;
+    sim.bossChargeLane.progress = 0.4;
+    entities.sync(sim, 1 / 60);
+
+    const laneMesh = scene.getMeshByName("boss-charge-lane") as Mesh | null;
+    expect(laneMesh?.isEnabled()).toBe(true);
+    const laneVerts = laneMesh?.getVerticesData(VertexBuffer.PositionKind);
+    expect(laneVerts?.length).toBe(33 * 3);
+    if (laneVerts) {
+      for (let i = 0; i < laneVerts.length; i += 3) {
+        const vx = laneVerts[i] ?? 0;
+        const vy = laneVerts[i + 1] ?? -99;
+        const vz = laneVerts[i + 2] ?? 0;
+        expect(vy).toBeGreaterThanOrEqual(sampleTerrainHeight(vx, vz) + 0.14);
+      }
+    }
+
+    // 6. Maverick brake-light 3-state cache recovers after Operator Drone repair AND after worldRevision reset
+    const brakeMat = scene.getMaterialByName("maverick-brake-bloom-mat") as StandardMaterial | null;
+    const brakeMesh0 = scene.getMeshByName("maverick-brake-bloom-l");
+    expect(brakeMat).not.toBeNull();
+    expect(brakeMesh0).not.toBeNull();
+
+    // Braking -> flared bright
+    sim.vehicle.disabledSec = 0;
+    sim.vehicle.braking = true;
+    entities.sync(sim, 1 / 60);
+    expect(brakeMat?.alpha ?? 0).toBeGreaterThan(0.6);
+    expect(brakeMesh0?.scaling.x ?? 0).toBeGreaterThan(1.2);
+
+    // Disabled -> dim
+    sim.vehicle.braking = false;
+    sim.vehicle.disabledSec = 5.0;
+    entities.sync(sim, 1 / 60);
+    expect(brakeMat?.alpha ?? 1).toBeCloseTo(0.06, 2);
+    expect(brakeMesh0?.scaling.x ?? 1).toBeCloseTo(0.3, 2);
+
+    // Repaired while NOT braking -> recovers immediately to idle (0.22 / 0.55)
+    sim.vehicle.disabledSec = 0;
+    sim.vehicle.braking = false;
+    entities.sync(sim, 1 / 60);
+    expect(brakeMat?.alpha ?? 0).toBeCloseTo(0.22, 2);
+    expect(brakeMesh0?.scaling.x ?? 0).toBeCloseTo(0.55, 2);
+
+    // Braking -> worldRevision reset while returning to Hub idle -> immediately resets to idle (not stuck bright!)
+    sim.vehicle.braking = true;
+    entities.sync(sim, 1 / 60);
+    expect(brakeMat?.alpha ?? 0).toBeGreaterThan(0.6);
+    sim.worldRevision += 1;
+    sim.vehicle.braking = false;
+    entities.sync(sim, 1 / 60);
+    expect(brakeMat?.alpha ?? 0).toBeCloseTo(0.22, 2);
+    expect(brakeMesh0?.scaling.x ?? 0).toBeCloseTo(0.55, 2);
+
+    entities.dispose();
+    catalog.dispose();
+    camera.dispose();
     scene.dispose();
     engine.dispose();
   });
