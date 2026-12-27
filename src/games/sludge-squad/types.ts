@@ -534,6 +534,7 @@ export interface SimInputFrame {
   readonly jumpPressed: boolean;
   readonly meleePressed: boolean;
   readonly interactOrReloadPressed: boolean;
+  readonly interactOrReloadHeld?: boolean;
   readonly cycleWeaponPressed: boolean;
   readonly selectWeapon: WeaponId | null;
   readonly grenadePressed: boolean;
@@ -588,21 +589,29 @@ export type SimEvent =
       readonly score: number;
     };
 
+export type ContextPromptKind =
+  | "enter-vehicle"
+  | "repair-vehicle"
+  | "vehicle-ammo-box"
+  | "winch-gate"
+  | "winch-mud"
+  | "supply-crate"
+  | "exit-vehicle"
+  | "hub-barracks"
+  | "hub-locker"
+  | "hub-ammo"
+  | "hub-maverick"
+  | "build-fortification";
+
 export interface ContextPrompt {
-  readonly kind:
-    | "enter-vehicle"
-    | "repair-vehicle"
-    | "vehicle-ammo-box"
-    | "winch-gate"
-    | "winch-mud"
-    | "supply-crate"
-    | "exit-vehicle"
-    | "hub-barracks"
-    | "hub-locker"
-    | "hub-ammo"
-    | "hub-maverick"
-    | "build-fortification";
+  readonly kind: ContextPromptKind;
   readonly label: string;
+}
+
+export interface GrenadeHazardIndicator {
+  readonly distanceM: number;
+  readonly bearingDeg: number;
+  readonly fuseRatio: number;
 }
 
 export interface ToxicLoadingState {
@@ -662,6 +671,10 @@ export interface ToxicHudSnapshot {
   readonly screenBloodIntensity?: number;
   readonly screenBloodSeed?: number;
   readonly prompt: ContextPrompt | null;
+  readonly interactHoldProgress?: number;
+  readonly interactHoldKind?: ContextPromptKind | null;
+  readonly interactHoldDurationSec?: number;
+  readonly grenadeHazard?: GrenadeHazardIndicator | null;
   readonly radio: RadioBannerState | null;
   readonly stats: RunStats;
   readonly score: number;

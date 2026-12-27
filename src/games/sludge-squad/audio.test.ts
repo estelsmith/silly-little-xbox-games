@@ -515,6 +515,41 @@ describe("SludgeSquadAudio", () => {
     audio.dispose();
   });
 
+  it("plays vehicle-ignition on enter, vehicle-shutoff on exit, blends v8-engine-loop smoothly, and contains no vehicle-door asset", async () => {
+    const assetIds = AUDIO_ASSET_LIST.map((asset) => asset.id);
+    expect(assetIds).toContain("vehicle-ignition");
+    expect(assetIds).toContain("vehicle-shutoff");
+    expect(assetIds).not.toContain("vehicle-door");
+
+    const fake = createFakeAudioContext("running");
+    const loader = createImmediateMockLoader();
+    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
+
+    audio.unlock();
+    await flushMicrotasks();
+
+    const beforeEnter = fake.bufferSources.length;
+    audio.handleEvents([{ type: "vehicle-toggle", entered: true }]);
+    const enterSrc = fake.bufferSources[beforeEnter];
+    const enterUrl = (enterSrc?.buffer as MockAudioBuffer | null)?.__url ?? "";
+    expect(enterUrl).toMatch(/vehicle-ignition\.mp3/);
+
+    // Rising edge of v8-engine-loop fades in over ~0.35s to blend cleanly under ignition roar
+    const gainsBeforeEngine = fake.gains.length;
+    audio.setEngineLoop(true, 0.0, false, 0);
+    const engineGainNode = fake.gains[gainsBeforeEngine];
+    const fadeInRamp = engineGainNode?.gain.linearRampToValueAtTime.mock.calls.at(-1);
+    expect(fadeInRamp?.[1]).toBeCloseTo(fake.ctx.currentTime + 0.35, 2);
+
+    const beforeExit = fake.bufferSources.length;
+    audio.handleEvents([{ type: "vehicle-toggle", entered: false }]);
+    const exitSrc = fake.bufferSources[beforeExit];
+    const exitUrl = (exitSrc?.buffer as MockAudioBuffer | null)?.__url ?? "";
+    expect(exitUrl).toMatch(/vehicle-shutoff\.mp3/);
+
+    audio.dispose();
+  });
+
   it("plays the M4 ar-shot group pitched down for truck and auto-turret machine gun fire", async () => {
     const fake = createFakeAudioContext("running");
     const loader = createImmediateMockLoader();
@@ -575,9 +610,11 @@ describe("SludgeSquadAudio", () => {
       { type: "fortification-built", kind: "auto-turret" },
       { type: "explosion", x: 0, y: 0, z: 0, kind: "barrel" },
       { type: "emp-blast" },
+      { type: "vehicle-toggle", entered: true },
+      { type: "vehicle-toggle", entered: false },
     ]);
 
-    expect(fake.oscillators.length).toBeGreaterThanOrEqual(12);
+    expect(fake.oscillators.length).toBeGreaterThanOrEqual(14);
     audio.dispose();
   });
 

@@ -163,7 +163,7 @@ const EXPECTED_LIGHT_BUDGETS: Readonly<Record<CatalogModelId, number>> = {
   "sandbag-bunker": 2,
   "barracks-terminal": 4,
   "range-target": 2,
-  "frag-grenade": 2,
+  "frag-grenade": 4,
 };
 
 describe("ToxicModelCatalog", () => {
@@ -226,6 +226,7 @@ describe("ToxicModelCatalog", () => {
 
     expect(catalog.getLoadedModelCount()).toBe(23);
     expect(onAllLoaded).toHaveBeenCalledOnce();
+    expect(HORDE_AND_PROP_IDS.has("frag-grenade")).toBe(false);
 
     for (const id of TOXIC_MODEL_IDS) {
       expect(catalog.isLoaded(id)).toBe(true);
@@ -1081,6 +1082,7 @@ describe("ToxicModelCatalog", () => {
     expect(catalog.areModelsReady()).toBe(true);
     expect(catalog.getLoadedModelCount()).toBe(23);
     expect(onAllLoaded).toHaveBeenCalledOnce();
+    expect(HORDE_AND_PROP_IDS.has("frag-grenade")).toBe(false);
     expect(progressLog).toHaveLength(23);
     expect(progressLog[0]?.loaded).toBe(1);
     expect(progressLog[22]?.loaded).toBe(23);
@@ -1320,12 +1322,16 @@ describe("ToxicModelCatalog", () => {
 
     const grenadeSlot = scene.getTransformNodeByName("proj-grenade-slot-0");
     const grenadeSpin = scene.getTransformNodeByName("proj-grenade-spin-0");
+    const grenadeGroundRing = scene.getMeshByName("proj-grenade-ground-ring-0");
     const fireballSlot = scene.getTransformNodeByName("proj-fireball-slot-0");
     const acidSlot = scene.getTransformNodeByName("proj-acid-spit-slot-0");
     expect(grenadeSlot?.isEnabled()).toBe(true);
     expect(grenadeSlot?.position.z).toBeCloseTo(-45, 3);
-    expect(grenadeSpin?.scaling.x).toBeCloseTo(1.75, 2);
+    expect(grenadeSpin?.scaling.x).toBeCloseTo(2.05, 2);
+    expect(scene.getTransformNodeByName("glb-frag-grenade-0_root")).not.toBeNull();
+    expect(grenadeGroundRing?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("proj-grenade-trail-0-0")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("proj-grenade-trail-0-11")).not.toBeNull();
     expect(fireballSlot?.isEnabled()).toBe(true);
     expect(fireballSlot?.position.x).toBeCloseTo(2, 3);
     expect(scene.getMeshByName("proj-fireball-shell-in-0")).not.toBeNull();
@@ -1364,6 +1370,8 @@ describe("ToxicModelCatalog", () => {
     expect(toxicDecal?.isEnabled()).toBe(false);
     expect(moltenDecal?.isEnabled()).toBe(false);
     expect(grenadeSlot?.isEnabled()).toBe(false);
+    expect(grenadeGroundRing?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("glb-frag-grenade-0_root")).not.toBeNull();
     expect(fireballSlot?.isEnabled()).toBe(false);
     expect(acidSlot?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("blast-scorch-0")?.isEnabled()).toBe(false);
@@ -1375,6 +1383,8 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getMeshByName("blood-decal-crimson-0")).toBeNull();
     expect(scene.getMeshByName("proj-grenade-proto")).toBeNull();
     expect(scene.getTransformNodeByName("proj-grenade-slot-0")).toBeNull();
+    expect(scene.getMeshByName("proj-grenade-ground-ring-0")).toBeNull();
+    expect(scene.getMaterialByName("proj-grenade-ground-ring-mat-0")).toBeNull();
     expect(scene.getTransformNodeByName("glb-frag-grenade-0_root")).toBeNull();
     expect(scene.getMeshByName("blast-scorch-0")).toBeNull();
     expect(scene.getTransformNodeByName("glb-maverick_root")).toBeNull();
@@ -1413,6 +1423,8 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getTransformNodeByName("explosion-slot-0")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("blast-scorch-0")?.isEnabled()).toBe(true);
     expect(scene.getTransformNodeByName("proj-grenade-slot-0")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("proj-grenade-ground-ring-0")?.isEnabled()).toBe(true);
+    expect(scene.getTransformNodeByName("maverick-turret-flash")?.isEnabled()).toBe(true);
     expect(scene.getTransformNodeByName("proj-acid-spit-slot-0")?.isEnabled()).toBe(true);
     expect(scene.getTransformNodeByName("proj-fireball-slot-0")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("blood-mist-crimson-0")?.isEnabled()).toBe(true);
@@ -1435,6 +1447,9 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getTransformNodeByName("explosion-slot-0")?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("blast-scorch-0")?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName("proj-grenade-slot-0")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("proj-grenade-ground-ring-0")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("glb-frag-grenade-0_root")).not.toBeNull();
+    expect(scene.getTransformNodeByName("maverick-turret-flash")?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName("proj-acid-spit-slot-0")?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName("proj-fireball-slot-0")?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("blood-mist-crimson-0")?.isEnabled()).toBe(false);
@@ -1508,6 +1523,147 @@ describe("ToxicModelCatalog", () => {
     }
 
     entities.dispose();
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("renders multi-plane Maverick HMG & auto-turret muzzle flash rigs (zero yellow balls) and high-visibility 3D grenades with ground danger rings", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const sim = new SludgeSquadSimulation("operator");
+    const registeredShadowNames: string[] = [];
+    const catalog = new ToxicModelCatalog(scene, {
+      loader: createMockAssetLoader(),
+      autoLoad: false,
+    });
+    const entities = new ToxicEntitiesRenderer(scene, catalog, {
+      shadowCasterRegistrar: {
+        registerShadowCaster: (node) => {
+          registeredShadowNames.push(node.name);
+        },
+        unregisterShadowCaster: vi.fn(),
+      },
+    });
+
+    await catalog.loadProgressive({ batchSize: 23 });
+    entities.rebuildFromModels();
+
+    // 1. Maverick roof HMG flash is a multi-plane TransformNode rig (ZERO CreateSphere yellow balls, excluded from shadow casters)
+    expect(scene.getMeshByName("maverick-turret-flash")).toBeNull();
+    expect(scene.getMaterialByName("maverick-turret-muzzle-mat")).toBeNull();
+    const mavFlashRoot = scene.getTransformNodeByName("maverick-turret-flash");
+    expect(mavFlashRoot).not.toBeNull();
+    expect(mavFlashRoot?.isEnabled()).toBe(false);
+    for (const suffix of ["star", "plume-h", "plume-v", "vent", "core-glow", "spark"]) {
+      const m = scene.getMeshByName(`maverick-turret-flash-${suffix}`);
+      expect(m).not.toBeNull();
+      expect(m?.isPickable).toBe(false);
+      expect(registeredShadowNames).not.toContain(`maverick-turret-flash-${suffix}`);
+    }
+
+    // Consecutive Maverick roof HMG shots alternate between left/right twin barrels (±0.08) and randomize roll
+    sim.startMission("operator");
+    sim.vehicle.turretCooldownSec = 0.095;
+    entities.sync(sim, 1 / 60);
+    expect(mavFlashRoot?.isEnabled()).toBe(true);
+    const firstBarrelX = mavFlashRoot?.position.x ?? 0;
+    const firstRoll = scene.getMeshByName("maverick-turret-flash-star")?.rotation.z ?? 0;
+    expect(Math.abs(firstBarrelX)).toBeCloseTo(0.08, 4);
+
+    // Cool down slightly then fire a second shot -> barrel X flips sign & roll advances
+    sim.vehicle.turretCooldownSec = 0.02;
+    entities.sync(sim, 1 / 60);
+    expect(mavFlashRoot?.isEnabled()).toBe(false);
+
+    sim.vehicle.turretCooldownSec = 0.095;
+    entities.sync(sim, 1 / 60);
+    expect(mavFlashRoot?.isEnabled()).toBe(true);
+    const secondBarrelX = mavFlashRoot?.position.x ?? 0;
+    const secondRoll = scene.getMeshByName("maverick-turret-flash-star")?.rotation.z ?? 0;
+    expect(secondBarrelX).toBeCloseTo(-firstBarrelX, 4);
+    expect(secondRoll).not.toBeCloseTo(firstRoll, 3);
+
+    // 2. Fortification auto-turret flash is also a multi-plane TransformNode rig (ZERO CreateSphere yellow balls)
+    expect(scene.getMaterialByName("fort-turret-flash-mat")).toBeNull();
+    const autoTurretSlot = sim.fortifications.find((f) => f.kind === "auto-turret");
+    expect(autoTurretSlot).toBeDefined();
+    if (autoTurretSlot) {
+      expect(scene.getMeshByName(`fort-turret-flash-${autoTurretSlot.id}`)).toBeNull();
+      const fortFlashRoot = scene.getTransformNodeByName(`fort-turret-flash-${autoTurretSlot.id}`);
+      expect(fortFlashRoot).not.toBeNull();
+      expect(scene.getMeshByName(`fort-turret-flash-${autoTurretSlot.id}-star`)).not.toBeNull();
+      expect(scene.getMeshByName(`fort-turret-flash-${autoTurretSlot.id}-plume-h`)).not.toBeNull();
+
+      autoTurretSlot.built = true;
+      autoTurretSlot.flashSec = 0.12;
+      sim.triggerExtractionPhase();
+      entities.sync(sim, 1 / 60);
+      expect(fortFlashRoot?.isEnabled()).toBe(true);
+      const fortFirstX = fortFlashRoot?.position.x ?? 0;
+      expect(Math.abs(fortFirstX)).toBeCloseTo(0.1, 4);
+
+      autoTurretSlot.flashSec = 0;
+      entities.sync(sim, 1 / 60);
+      expect(fortFlashRoot?.isEnabled()).toBe(false);
+
+      autoTurretSlot.flashSec = 0.12;
+      entities.sync(sim, 1 / 60);
+      expect(fortFlashRoot?.isEnabled()).toBe(true);
+      expect(fortFlashRoot?.position.x ?? 0).toBeCloseTo(-fortFirstX, 4);
+    }
+
+    // 3. Thrown grenade: 2.05x 3D model survives warmup & sync, glowing beacon + 12 trail pips + terrain-aligned danger ring
+    entities.setShaderWarmupActive(true);
+    entities.setShaderWarmupActive(false);
+    expect(scene.getTransformNodeByName("glb-frag-grenade-0_root")).not.toBeNull();
+
+    sim.projectiles.push({
+      id: 777,
+      kind: "grenade",
+      x: 1,
+      y: 0.4,
+      z: -40,
+      vx: 0,
+      vy: 0,
+      vz: 12,
+      ttlSec: 0.5,
+      fromPlayer: true,
+    });
+    for (let step = 0; step < 14; step += 1) {
+      sim.visualTimeSec += 0.025;
+      entities.sync(sim, 0.025);
+    }
+
+    const gSlot = scene.getTransformNodeByName("proj-grenade-slot-0");
+    const gSpin = scene.getTransformNodeByName("proj-grenade-spin-0");
+    const gBeacon = scene.getMeshByName("proj-grenade-beacon-0");
+    const gRing = scene.getMeshByName("proj-grenade-ground-ring-0");
+    const gRingMat = scene.getMaterialByName(
+      "proj-grenade-ground-ring-mat-0",
+    ) as StandardMaterial | null;
+    expect(gSlot?.isEnabled()).toBe(true);
+    expect(gSpin?.scaling.x).toBeCloseTo(2.05, 2);
+    expect(gBeacon?.parent?.name).toBe("proj-grenade-slot-0");
+    expect(gRing?.isEnabled()).toBe(true);
+    expect(gRing?.scaling.x ?? 0).toBeGreaterThanOrEqual(1.2);
+    expect(gRing?.scaling.x ?? 99).toBeLessThanOrEqual(2.31);
+    expect(gRingMat?.alpha ?? 0).toBeGreaterThanOrEqual(0.24);
+    expect(gRingMat?.alpha ?? 99).toBeLessThanOrEqual(0.75);
+    expect(scene.getMeshByName("proj-grenade-trail-0-11")?.isEnabled()).toBe(true);
+
+    // 4. Clean leak-free disposal of turret flash rigs, grenade danger rings, and models
+    entities.dispose();
+    expect(scene.getTransformNodeByName("maverick-turret-flash")).toBeNull();
+    expect(scene.getMeshByName("maverick-turret-flash-star")).toBeNull();
+    expect(scene.getMaterialByName("maverick-turret-flash-mat")).toBeNull();
+    if (autoTurretSlot) {
+      expect(scene.getTransformNodeByName(`fort-turret-flash-${autoTurretSlot.id}`)).toBeNull();
+      expect(scene.getMeshByName(`fort-turret-flash-${autoTurretSlot.id}-star`)).toBeNull();
+    }
+    expect(scene.getMeshByName("proj-grenade-ground-ring-0")).toBeNull();
+    expect(scene.getMaterialByName("proj-grenade-ground-ring-mat-0")).toBeNull();
+
     catalog.dispose();
     scene.dispose();
     engine.dispose();

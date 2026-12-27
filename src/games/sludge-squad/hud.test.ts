@@ -1000,6 +1000,9 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     const pauseHints = root.findAll((el) => el.dataset["pauseField"] === "hints")[0];
     expect(pauseHints?.findAll((el) => el.dataset["keycap"] === "true").length).toBeGreaterThan(0);
     expect(pauseHints?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
+    expect(pauseHints?.textContent).toContain("W / S");
+    expect(pauseHints?.textContent).toContain("↑ ↓");
+    expect(pauseHints?.textContent).not.toContain("A / D");
 
     // Switch to Xbox mode: zero keycaps, many Xbox glyphs
     hud.update({ ...pausedKbm, inputMode: "xbox", focusIndex: 2 });
@@ -1111,6 +1114,10 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     expect(goOverlay?.textContent).toContain("SQUAD OVERRUN");
     expect(rankEl?.textContent).toBe("C");
     expect(launcherBtn?.classList.contains("tc-focus-ring")).toBe(true);
+    expect(goHintsEl?.textContent).toContain("W / S");
+    expect(goHintsEl?.textContent).toContain("↑ ↓");
+    expect(goHintsEl?.textContent).toContain("Outpost Hub");
+    expect(goHintsEl?.textContent).not.toContain("A / D");
 
     hud.dispose();
   });
@@ -1479,6 +1486,157 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
       objectiveBearingDeg: 42.2,
     });
     expect(compassArrowEl?.style["transform"]).toBe("rotate(42deg)");
+
+    hud.dispose();
+  });
+
+  it("renders box-free circular hold-to-interact SVG ring with quantized strokeDashoffset and zero DOM churn", () => {
+    const { doc, root, hud } = createHarness();
+    const styleText = doc.head.children[0]?.textContent ?? "";
+    expect(styleText).not.toContain("backdrop-filter");
+    expect(styleText).not.toContain("border-radius: 999px");
+    expect(styleText).toContain("flex-direction: column");
+    expect(styleText).toContain(".tc-prompt-badge-slot");
+    expect(styleText).toContain("border-radius: 50%");
+
+    const promptPill = root.findAll((el) => el.dataset["hudField"] === "prompt")[0];
+    const ringSvg = root.findAll((el) => el.dataset["hudField"] === "prompt-hold-ring")[0];
+    const holdArc = root.findAll((el) => el.dataset["hudField"] === "prompt-hold-arc")[0];
+    const badgeSlot = promptPill?.findAll((el) => el.classList.contains("tc-prompt-badge-slot"))[0];
+    const labelEl = promptPill?.findAll((el) => el.classList.contains("tc-prompt-label"))[0];
+
+    expect(promptPill).toBeDefined();
+    expect(ringSvg).toBeDefined();
+    expect(holdArc).toBeDefined();
+    expect(badgeSlot).toBeDefined();
+    expect(labelEl).toBeDefined();
+
+    // Holdable supply crate prompt at 0% -> ring visible, strokeDashoffset at full circumference (119.38)
+    const crateSnap = createSnapshot({
+      mode: "playing",
+      inputMode: "keyboard-mouse",
+      prompt: { kind: "supply-crate", label: "HOLD TO RESUPPLY" },
+      interactHoldKind: "supply-crate",
+      interactHoldDurationSec: 0.8,
+      interactHoldProgress: 0,
+    });
+    hud.update(crateSnap);
+    expect(promptPill?.classList.contains("visible")).toBe(true);
+    expect(ringSvg?.classList.contains("visible")).toBe(true);
+    expect(holdArc?.style["strokeDashoffset"]).toBe("119.38");
+    expect(holdArc?.getAttribute("stroke-dashoffset")).toBe("119.38");
+    expect(badgeSlot?.findAll((el) => el.dataset["keycap"] === "true")[0]?.textContent).toBe("X");
+    expect(labelEl?.textContent).toBe("HOLD TO RESUPPLY");
+
+    // 50% progress -> strokeDashoffset updates to 59.69 without rebuilding badge slot or label
+    const firstBadgeChild = badgeSlot?.children[0];
+    if (labelEl) labelEl.textContent = "SENTINEL_LABEL";
+    hud.update({ ...crateSnap, interactHoldProgress: 0.5 });
+    expect(holdArc?.style["strokeDashoffset"]).toBe("59.69");
+    expect(holdArc?.getAttribute("stroke-dashoffset")).toBe("59.69");
+    expect(badgeSlot?.children[0]).toBe(firstBadgeChild);
+    expect(labelEl?.textContent).toBe("SENTINEL_LABEL");
+
+    // Steady progress within same quantized step -> zero DOM writes on holdArc
+    if (holdArc) holdArc.style["strokeDashoffset"] = "SENTINEL_ARC";
+    hud.update({ ...crateSnap, interactHoldProgress: 0.501 });
+    expect(holdArc?.style["strokeDashoffset"]).toBe("SENTINEL_ARC");
+
+    // 100% progress -> strokeDashoffset updates to 0.00
+    hud.update({ ...crateSnap, interactHoldProgress: 1.0 });
+    expect(holdArc?.style["strokeDashoffset"]).toBe("0.00");
+    expect(holdArc?.getAttribute("stroke-dashoffset")).toBe("0.00");
+
+    // Switching to Xbox renders X glyph inside circular badge while keeping hold ring active
+    hud.update({ ...crateSnap, inputMode: "xbox", interactHoldProgress: 0.75 });
+    expect(badgeSlot?.findAll((el) => el.dataset["xboxGlyph"] === "X")).toHaveLength(1);
+    expect(badgeSlot?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
+    expect(ringSvg?.classList.contains("visible")).toBe(true);
+
+    // Tap-only prompt (hub-barracks, interactHoldDurationSec = 0) hides outer hold ring
+    hud.update(
+      createSnapshot({
+        mode: "hub",
+        inputMode: "keyboard-mouse",
+        prompt: { kind: "hub-barracks", label: "OPEN BARRACKS MISSION TERMINAL" },
+        interactHoldDurationSec: 0,
+        interactHoldProgress: 0,
+      }),
+    );
+    expect(promptPill?.classList.contains("visible")).toBe(true);
+    expect(ringSvg?.classList.contains("visible")).toBe(false);
+    expect(holdArc?.style["strokeDashoffset"]).toBe("119.38");
+
+    // Non-finite progress safely clamps to 0%
+    hud.update({
+      ...crateSnap,
+      interactHoldProgress: Number.NaN,
+    });
+    expect(holdArc?.style["strokeDashoffset"]).toBe("119.38");
+
+    hud.dispose();
+  });
+
+  it("shows and hides live grenade proximity crimson diamond indicator with quantized fuse/bearing updates", () => {
+    const { root, hud } = createHarness();
+    const hazardEl = root.findAll((el) => el.dataset["hudField"] === "grenade-hazard")[0];
+    const distEl = root.findAll((el) => el.dataset["hudField"] === "grenade-hazard-dist")[0];
+    const dirEl = hazardEl?.findAll((el) => el.classList.contains("tc-grenade-hazard-dir"))[0];
+    const diamondEl = hazardEl?.findAll((el) => el.classList.contains("tc-grenade-diamond"))[0];
+
+    expect(hazardEl).toBeDefined();
+    expect(distEl).toBeDefined();
+    expect(dirEl).toBeDefined();
+    expect(diamondEl).toBeDefined();
+
+    // Hidden when grenadeHazard is null/omitted
+    const baseSnap = createSnapshot({ mode: "playing", grenadeHazard: null });
+    hud.update(baseSnap);
+    expect(hazardEl?.classList.contains("visible")).toBe(false);
+
+    // Visible with ahead grenade: shows distance, hides off-center chevron, not urgent yet
+    hud.update({
+      ...baseSnap,
+      grenadeHazard: { distanceM: 4.4, bearingDeg: 6, fuseRatio: 0.25 },
+    });
+    expect(hazardEl?.classList.contains("visible")).toBe(true);
+    expect(hazardEl?.classList.contains("urgent")).toBe(false);
+    expect(distEl?.textContent).toBe("4M");
+    expect(dirEl?.classList.contains("visible")).toBe(false);
+    expect(hazardEl?.style["transform"]).toContain("translateX(");
+    expect(hazardEl?.style["transform"]).toContain("scale(");
+
+    // Steady quantized values produce zero redundant DOM writes
+    if (hazardEl) hazardEl.style["transform"] = "SENTINEL_TRANSFORM";
+    if (distEl) distEl.textContent = "SENTINEL_DIST";
+    hud.update({
+      ...baseSnap,
+      grenadeHazard: { distanceM: 4.3, bearingDeg: 7, fuseRatio: 0.26 },
+    });
+    expect(hazardEl?.style["transform"]).toBe("SENTINEL_TRANSFORM");
+    expect(distEl?.textContent).toBe("SENTINEL_DIST");
+
+    // Off-center urgent grenade shows rotated directional chevron & urgent crimson state
+    hud.update({
+      ...baseSnap,
+      grenadeHazard: { distanceM: 2.1, bearingDeg: -48, fuseRatio: 0.85 },
+    });
+    expect(hazardEl?.classList.contains("urgent")).toBe(true);
+    expect(distEl?.textContent).toBe("2M");
+    expect(dirEl?.classList.contains("visible")).toBe(true);
+    expect(dirEl?.style["transform"]).toBe("rotate(-48deg)");
+
+    // Pausing clears grenade hazard cleanly
+    hud.update({
+      ...baseSnap,
+      isPaused: true,
+      grenadeHazard: { distanceM: 2.1, bearingDeg: -48, fuseRatio: 0.85 },
+    });
+    expect(hazardEl?.classList.contains("visible")).toBe(false);
+
+    // Returning to live play with null hazard keeps it hidden
+    hud.update({ ...baseSnap, isPaused: false, grenadeHazard: null });
+    expect(hazardEl?.classList.contains("visible")).toBe(false);
 
     hud.dispose();
   });

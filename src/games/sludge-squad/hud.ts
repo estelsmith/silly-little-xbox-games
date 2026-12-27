@@ -35,6 +35,8 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const COMPASS_HALF_TRAVEL_PX = 152;
 const GAUGE_RADIUS = 14.5;
 const GAUGE_CIRCUMFERENCE = Number((2 * Math.PI * GAUGE_RADIUS).toFixed(2));
+const PROMPT_RING_RADIUS = 19;
+const PROMPT_RING_CIRCUMFERENCE = Number((2 * Math.PI * PROMPT_RING_RADIUS).toFixed(2));
 
 type TextOrKeyPart = string | { readonly key: string };
 type BarracksFocusSection = ToxicHudSnapshot["barracksFocusSection"];
@@ -136,12 +138,12 @@ const PAUSE_TIPS: readonly PauseTipSpec[] = [
     title: "HELIPAD FORTIFICATIONS • SPARE PARTS",
     accentHex: "#3B82F6",
     xboxTokens: [
-      "Earn Spare Parts from Sludge Nests & Supply Crates. Tap ",
+      "Earn Spare Parts from Sludge Nests & Supply Crates. Hold ",
       { glyph: "X" },
       " on Helipad choke pads to deploy Barbed Wire, Shock Coils & Auto-Turrets.",
     ],
     keyboardParts: [
-      "Earn Spare Parts from Sludge Nests & Supply Crates. Tap ",
+      "Earn Spare Parts from Sludge Nests & Supply Crates. Hold ",
       { key: "R / X" },
       " on Helipad choke pads to deploy Barbed Wire, Shock Coils & Auto-Turrets.",
     ],
@@ -971,41 +973,168 @@ const HUD_STYLES = `
 .tc-hitmarker.crit .tc-hitmarker-crit-tag {
   display: block;
 }
+.tc-grenade-hazard {
+  position: absolute;
+  left: 50%;
+  bottom: 146px;
+  margin-left: -34px;
+  width: 68px;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  pointer-events: none;
+  will-change: transform;
+  contain: layout style;
+}
+.tc-grenade-hazard.visible {
+  display: flex;
+}
+.tc-grenade-diamond-stage {
+  position: relative;
+  width: 46px;
+  height: 46px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.tc-grenade-diamond {
+  position: absolute;
+  width: 32px;
+  height: 32px;
+  transform: rotate(45deg);
+  background: rgba(24, 6, 8, 0.84);
+  border: 2px solid #dc2626;
+  box-shadow: 0 0 10px rgba(220, 38, 38, 0.58);
+}
+.tc-grenade-hazard.urgent .tc-grenade-diamond {
+  border-color: #fca5a5;
+  background: rgba(112, 14, 18, 0.92);
+  box-shadow: 0 0 16px rgba(239, 68, 68, 0.9);
+}
+.tc-grenade-diamond-icon {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.95));
+}
+.tc-grenade-hazard-dir {
+  position: absolute;
+  inset: -6px;
+  display: none;
+  align-items: flex-start;
+  justify-content: center;
+  pointer-events: none;
+  will-change: transform;
+}
+.tc-grenade-hazard-dir.visible {
+  display: flex;
+}
+.tc-grenade-hazard-dist {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.9px;
+  line-height: 1;
+  color: #fecaca;
+  font-variant-numeric: tabular-nums;
+  text-shadow: var(--tc-hud-shadow);
+}
 .tc-prompt-pill {
   position: absolute;
   left: 50%;
-  bottom: 72px;
+  bottom: 84px;
   transform: translateX(-50%);
   display: none;
   align-items: center;
-  gap: 9px;
-  padding: 6px 14px;
-  border-radius: 0;
-  background: rgba(7, 8, 11, 0.86);
-  border: 1px solid rgba(255, 255, 255, 0.24);
-  border-left: 3px solid #f5f7fa;
-  color: #f5f7fa;
+  gap: 10px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  color: #ffffff;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 14px;
-  font-weight: 900;
-  letter-spacing: 1.1px;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.9px;
   text-transform: uppercase;
   white-space: nowrap;
+  pointer-events: none;
+  contain: layout style;
 }
 .tc-prompt-pill.visible {
   display: inline-flex;
 }
-.tc-prompt-pill.winch {
-  border-left-color: #e8c938;
+.tc-prompt-ring-wrap {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.tc-prompt-ring-svg {
+  position: absolute;
+  inset: 0;
+  width: 44px;
+  height: 44px;
+  display: none;
+  pointer-events: none;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.86));
+}
+.tc-prompt-ring-svg.visible {
+  display: block;
+}
+.tc-prompt-badge-slot {
+  position: relative;
+  z-index: 1;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: rgba(14, 16, 20, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.74);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.tc-prompt-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: #ffffff;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0.2px;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
+}
+.tc-prompt-key.compact {
+  font-size: 9.5px;
+  letter-spacing: 0.1px;
+}
+.tc-prompt-label {
+  color: #ffffff;
+  text-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.96),
+    0 0 10px rgba(0, 0, 0, 0.75);
+  line-height: 1.1;
+}
+.tc-prompt-pill.winch .tc-prompt-label {
   color: #fef3c7;
 }
-.tc-prompt-pill.hub {
-  border-left-color: #e8c938;
-  color: #f5f7fa;
+.tc-prompt-pill.hub .tc-prompt-label {
+  color: #ffffff;
 }
-.tc-prompt-pill.fortification {
-  border-left-color: #3b82f6;
-  color: #dbeafe;
+.tc-prompt-pill.fortification .tc-prompt-label {
+  color: #eff6ff;
 }
 
 /* ---- Bottom-Left: Box-Free Floating Player Vitals & Diamond Class Skill ---- */
@@ -2413,17 +2542,17 @@ const HUD_STYLES = `
     radial-gradient(ellipse at 0% 50%, rgba(118, 14, 20, 0.26) 0%, rgba(5, 5, 7, 0) 48%),
     rgba(5, 5, 8, 0.94);
   justify-content: space-between;
-  gap: 16px;
-  padding: 36px 36px 22px;
+  gap: 12px;
+  padding: 24px 36px 20px;
 }
 .tc-gameover-card {
   width: 100%;
   max-width: 920px;
   margin: auto 0;
-  padding: 24px 30px;
+  padding: 20px 28px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 14px;
   border-radius: 0;
   background: rgba(10, 11, 15, 0.94);
   border: 1px solid rgba(255, 255, 255, 0.2);
@@ -2582,16 +2711,29 @@ const HUD_STYLES = `
 }
 .tc-go-actions {
   display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 12px;
-  padding-top: 6px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 9px;
+  width: 100%;
+  max-width: 340px;
+  margin: 4px auto 0;
+  padding-top: 10px;
   border-top: 1px solid rgba(255, 255, 255, 0.14);
 }
 .tc-go-actions .tc-btn {
-  min-width: 218px;
-  padding: 11px 18px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 18px;
   font-size: 16px;
+  letter-spacing: 1.6px;
+  text-align: center;
+}
+.tc-go-actions .tc-btn.selected {
+  position: relative;
+  z-index: 2;
+  background: var(--tc-crimson-fill);
+  color: #ffffff;
+  border-left: 3px solid #dc2626;
 }
 
 /* ---- Dedicated Loading Screen Overlay (Pitch Obsidian + Crimson Horizon) ---- */
@@ -2740,11 +2882,74 @@ function createKeycap(doc: Document, label: string, inline = false): HTMLElement
 function createSvgElement(
   doc: Document,
   tag: "svg" | "g" | "path" | "line" | "circle" | "ellipse" | "rect" | "polygon",
-): Element {
+): SVGElement | HTMLElement {
   if (typeof doc.createElementNS === "function") {
     return doc.createElementNS(SVG_NS, tag);
   }
   return doc.createElement("span");
+}
+
+function buildGrenadeDirChevronSvg(doc: Document): SVGElement | HTMLElement {
+  const svg = createSvgElement(doc, "svg");
+  svg.setAttribute("viewBox", "0 0 12 8");
+  svg.setAttribute("width", "12");
+  svg.setAttribute("height", "8");
+  svg.setAttribute("aria-hidden", "true");
+
+  const arrow = createSvgElement(doc, "polygon");
+  arrow.setAttribute("points", "6,0.5 11.2,7.2 0.8,7.2");
+  arrow.setAttribute("fill", "#DC2626");
+  arrow.setAttribute("stroke", "#FFFFFF");
+  arrow.setAttribute("stroke-width", "0.8");
+  svg.appendChild(arrow);
+  return svg;
+}
+
+function buildPromptHoldRingSvg(doc: Document): {
+  readonly svg: SVGElement | HTMLElement;
+  readonly holdArc: SVGElement | HTMLElement;
+} {
+  const svg = createSvgElement(doc, "svg");
+  svg.setAttribute("class", "tc-prompt-ring-svg");
+  svg.setAttribute("viewBox", "0 0 44 44");
+  svg.setAttribute("width", "44");
+  svg.setAttribute("height", "44");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("data-hud-field", "prompt-hold-ring");
+  svg.dataset["hudField"] = "prompt-hold-ring";
+
+  const track = createSvgElement(doc, "circle");
+  track.setAttribute("cx", "22");
+  track.setAttribute("cy", "22");
+  track.setAttribute("r", String(PROMPT_RING_RADIUS));
+  track.setAttribute("fill", "none");
+  track.setAttribute("stroke", "rgba(255,255,255,0.26)");
+  track.setAttribute("stroke-width", "2.2");
+
+  const caret = createSvgElement(doc, "polygon");
+  caret.setAttribute("points", "22,4.5 19.6,0.8 24.4,0.8");
+  caret.setAttribute("fill", "#FFFFFF");
+
+  const initialOffset = PROMPT_RING_CIRCUMFERENCE.toFixed(2);
+  const holdArc = createSvgElement(doc, "circle");
+  holdArc.setAttribute("cx", "22");
+  holdArc.setAttribute("cy", "22");
+  holdArc.setAttribute("r", String(PROMPT_RING_RADIUS));
+  holdArc.setAttribute("fill", "none");
+  holdArc.setAttribute("stroke", "#FFFFFF");
+  holdArc.setAttribute("stroke-width", "3");
+  holdArc.setAttribute("stroke-linecap", "butt");
+  holdArc.setAttribute("stroke-dasharray", initialOffset);
+  holdArc.setAttribute("stroke-dashoffset", initialOffset);
+  holdArc.setAttribute("transform", "rotate(-90 22 22)");
+  holdArc.setAttribute("data-hud-field", "prompt-hold-arc");
+  holdArc.dataset["hudField"] = "prompt-hold-arc";
+  holdArc.style.strokeDashoffset = initialOffset;
+
+  svg.appendChild(track);
+  svg.appendChild(caret);
+  svg.appendChild(holdArc);
+  return { svg, holdArc };
 }
 
 function buildObjectiveDiamondSvg(doc: Document, primary: boolean, size = 14): Element {
@@ -3198,7 +3403,7 @@ function getPromptBinding(kind: ContextPrompt["kind"]): {
   readonly variant: "winch" | "hub" | "fortification" | "default";
 } {
   if (kind === "winch-gate" || kind === "winch-mud") {
-    return { glyph: "LT", keyLabel: "RMB / E", variant: "winch" };
+    return { glyph: "LT", keyLabel: "RMB", variant: "winch" };
   }
   if (
     kind === "hub-barracks" ||
@@ -3206,12 +3411,30 @@ function getPromptBinding(kind: ContextPrompt["kind"]): {
     kind === "hub-ammo" ||
     kind === "hub-maverick"
   ) {
-    return { glyph: "X", keyLabel: "R / X", variant: "hub" };
+    return { glyph: "X", keyLabel: "X", variant: "hub" };
   }
   if (kind === "build-fortification") {
-    return { glyph: "X", keyLabel: "R / X", variant: "fortification" };
+    return { glyph: "X", keyLabel: "X", variant: "fortification" };
   }
-  return { glyph: "X", keyLabel: "R / X", variant: "default" };
+  return { glyph: "X", keyLabel: "X", variant: "default" };
+}
+
+function appendCircularPromptBadge(
+  doc: Document,
+  slot: HTMLElement,
+  useXbox: boolean,
+  glyph: XboxGlyphId,
+  keyLabel: string,
+): void {
+  if (useXbox) {
+    slot.appendChild(createXboxGlyphElement(doc, glyph, { sizePx: 18 }));
+  } else {
+    const kbd = doc.createElement("kbd");
+    kbd.className = keyLabel.length > 1 ? "tc-prompt-key compact" : "tc-prompt-key";
+    kbd.dataset["keycap"] = "true";
+    kbd.textContent = keyLabel;
+    slot.appendChild(kbd);
+  }
 }
 
 function getClassPassiveChip(spec: ClassSpec): string {
@@ -3291,10 +3514,17 @@ export class SludgeSquadHud {
   private readonly extractStatusEl: HTMLSpanElement | null = null;
   private readonly extractFillEl: HTMLDivElement | null = null;
 
-  // Center reticle, hitmarker & context prompt
+  // Center reticle, hitmarker, grenade proximity hazard & circular hold-to-interact prompt
   private readonly crosshairEl: HTMLDivElement | null = null;
   private readonly hitmarkerEl: HTMLDivElement | null = null;
+  private readonly grenadeHazardEl: HTMLDivElement | null = null;
+  private readonly grenadeHazardDirEl: HTMLSpanElement | null = null;
+  private readonly grenadeHazardDistEl: HTMLSpanElement | null = null;
   private readonly promptPillEl: HTMLDivElement | null = null;
+  private readonly promptRingSvgEl: SVGElement | HTMLElement | null = null;
+  private readonly promptHoldArcEl: SVGElement | HTMLElement | null = null;
+  private readonly promptBadgeSlotEl: HTMLSpanElement | null = null;
+  private readonly promptLabelEl: HTMLSpanElement | null = null;
 
   // Bottom-Left compact vitals
   private readonly vitalsEmblemEl: HTMLDivElement | null = null;
@@ -3468,9 +3698,18 @@ export class SludgeSquadHud {
   private lastBloodSeed = -1;
   private lastBloodActiveCount = -1;
 
+  private lastPromptVisible: boolean | null = null;
   private lastPromptKind: ContextPrompt["kind"] | null | undefined = undefined;
   private lastPromptLabel = "";
   private lastPromptInputMode: InputDisplayMode | null = null;
+  private lastPromptIsHold: boolean | null = null;
+  private lastPromptHoldStep = -1;
+
+  private lastGrenadeHazardVisible: boolean | null = null;
+  private lastGrenadeHazardDist = -1;
+  private lastGrenadeHazardBearing = Number.NaN;
+  private lastGrenadeHazardFuseStep = -1;
+  private lastGrenadeHazardUrgent: boolean | null = null;
 
   private lastVitalsClassId: CommandoClassId | null = null;
   private lastVitalsHp = -1;
@@ -3630,7 +3869,14 @@ export class SludgeSquadHud {
     this.extractFillEl = playing.extractFill;
     this.crosshairEl = playing.crosshair;
     this.hitmarkerEl = playing.hitmarker;
+    this.grenadeHazardEl = playing.grenadeHazard;
+    this.grenadeHazardDirEl = playing.grenadeHazardDir;
+    this.grenadeHazardDistEl = playing.grenadeHazardDist;
     this.promptPillEl = playing.promptPill;
+    this.promptRingSvgEl = playing.promptRingSvg;
+    this.promptHoldArcEl = playing.promptHoldArc;
+    this.promptBadgeSlotEl = playing.promptBadgeSlot;
+    this.promptLabelEl = playing.promptLabel;
     this.vitalsEmblemEl = playing.vitalsEmblem;
     this.classTagEl = playing.classTag;
     this.hpReadoutEl = playing.hpReadout;
@@ -4099,9 +4345,44 @@ export class SludgeSquadHud {
     hitmarker.appendChild(critTag);
     root.appendChild(hitmarker);
 
+    const grenadeHazard = doc.createElement("div");
+    grenadeHazard.className = "tc-grenade-hazard";
+    grenadeHazard.dataset["hudField"] = "grenade-hazard";
+    const grenadeDiamondStage = doc.createElement("div");
+    grenadeDiamondStage.className = "tc-grenade-diamond-stage";
+    const grenadeHazardDir = doc.createElement("span");
+    grenadeHazardDir.className = "tc-grenade-hazard-dir";
+    grenadeHazardDir.appendChild(buildGrenadeDirChevronSvg(doc));
+    const grenadeDiamond = doc.createElement("span");
+    grenadeDiamond.className = "tc-grenade-diamond";
+    const grenadeIcon = doc.createElement("span");
+    grenadeIcon.className = "tc-grenade-diamond-icon";
+    grenadeIcon.appendChild(buildGrenadeSvg(doc));
+    grenadeDiamondStage.appendChild(grenadeHazardDir);
+    grenadeDiamondStage.appendChild(grenadeDiamond);
+    grenadeDiamondStage.appendChild(grenadeIcon);
+    const grenadeHazardDist = doc.createElement("span");
+    grenadeHazardDist.className = "tc-grenade-hazard-dist";
+    grenadeHazardDist.dataset["hudField"] = "grenade-hazard-dist";
+    grenadeHazardDist.textContent = "0M";
+    grenadeHazard.appendChild(grenadeDiamondStage);
+    grenadeHazard.appendChild(grenadeHazardDist);
+    root.appendChild(grenadeHazard);
+
     const promptPill = doc.createElement("div");
     promptPill.className = "tc-prompt-pill";
     promptPill.dataset["hudField"] = "prompt";
+    const promptRingWrap = doc.createElement("div");
+    promptRingWrap.className = "tc-prompt-ring-wrap";
+    const promptHoldRing = buildPromptHoldRingSvg(doc);
+    const promptBadgeSlot = doc.createElement("span");
+    promptBadgeSlot.className = "tc-prompt-badge-slot";
+    promptRingWrap.appendChild(promptHoldRing.svg);
+    promptRingWrap.appendChild(promptBadgeSlot);
+    const promptLabel = doc.createElement("span");
+    promptLabel.className = "tc-prompt-label";
+    promptPill.appendChild(promptRingWrap);
+    promptPill.appendChild(promptLabel);
     root.appendChild(promptPill);
 
     // Bottom-Left: Compact Borderless Player Vitals + Diamond Class Skill + Spare Parts
@@ -4464,7 +4745,14 @@ export class SludgeSquadHud {
       extractFill,
       crosshair,
       hitmarker,
+      grenadeHazard,
+      grenadeHazardDir,
+      grenadeHazardDist,
       promptPill,
+      promptRingSvg: promptHoldRing.svg,
+      promptHoldArc: promptHoldRing.holdArc,
+      promptBadgeSlot,
+      promptLabel,
       vitalsEmblem,
       classTag,
       hpReadout,
@@ -5422,6 +5710,14 @@ export class SludgeSquadHud {
         cluster.classList.toggle("active", false);
       }
     }
+    if (this.lastGrenadeHazardVisible !== false) {
+      this.lastGrenadeHazardVisible = false;
+      this.lastGrenadeHazardDist = -1;
+      this.lastGrenadeHazardBearing = Number.NaN;
+      this.lastGrenadeHazardFuseStep = -1;
+      this.lastGrenadeHazardUrgent = null;
+      this.grenadeHazardEl?.classList.toggle("visible", false);
+    }
   }
 
   private updateCompass(bearingDeg: number, distanceM: number): void {
@@ -5945,35 +6241,136 @@ export class SludgeSquadHud {
       }
     }
 
-    // Tactical Context Prompt Bar
+    // Live Grenade Proximity Crimson Diamond Indicator (zero per-frame DOM churn)
+    const hazard = snapshot.grenadeHazard ?? null;
+    const showHazard = hazard !== null;
+    if (showHazard !== this.lastGrenadeHazardVisible) {
+      this.lastGrenadeHazardVisible = showHazard;
+      this.grenadeHazardEl?.classList.toggle("visible", showHazard);
+      if (!showHazard) {
+        this.lastGrenadeHazardDist = -1;
+        this.lastGrenadeHazardBearing = Number.NaN;
+        this.lastGrenadeHazardFuseStep = -1;
+        this.lastGrenadeHazardUrgent = null;
+      }
+    }
+    if (showHazard) {
+      const distM = Math.max(
+        0,
+        Math.round(Number.isFinite(hazard.distanceM) ? hazard.distanceM : 0),
+      );
+      if (distM !== this.lastGrenadeHazardDist) {
+        this.lastGrenadeHazardDist = distM;
+        if (this.grenadeHazardDistEl) {
+          this.grenadeHazardDistEl.textContent = `${String(distM)}M`;
+        }
+      }
+
+      const safeBearing = Number.isFinite(hazard.bearingDeg) ? hazard.bearingDeg : 0;
+      const bearingStep = Math.round(safeBearing / 6) * 6 || 0;
+      const safeFuse = Number.isFinite(hazard.fuseRatio)
+        ? Math.max(0, Math.min(1, hazard.fuseRatio))
+        : 0;
+      const fuseStep = Math.round(safeFuse * 20);
+      const bearingChanged = bearingStep !== this.lastGrenadeHazardBearing;
+      const fuseChanged = fuseStep !== this.lastGrenadeHazardFuseStep;
+
+      if (bearingChanged || fuseChanged) {
+        this.lastGrenadeHazardBearing = bearingStep;
+        this.lastGrenadeHazardFuseStep = fuseStep;
+        if (this.grenadeHazardEl) {
+          const clampedBearing = Math.max(-90, Math.min(90, bearingStep));
+          const offsetPx = Math.round((clampedBearing / 90) * 64);
+          const fuseNorm = fuseStep / 20;
+          const pulseWave = Math.sin(fuseNorm * Math.PI * 6) * 0.5 + 0.5;
+          const scale = 0.96 + fuseNorm * 0.14 + pulseWave * 0.08 * fuseNorm;
+          this.grenadeHazardEl.style.transform = `translateX(${String(offsetPx)}px) scale(${scale.toFixed(2)})`;
+        }
+        if (bearingChanged && this.grenadeHazardDirEl) {
+          const showDir = Math.abs(bearingStep) > 18;
+          this.grenadeHazardDirEl.classList.toggle("visible", showDir);
+          if (showDir) {
+            this.grenadeHazardDirEl.style.transform = `rotate(${String(bearingStep)}deg)`;
+          }
+        }
+      }
+
+      const urgent = fuseStep >= 13;
+      if (urgent !== this.lastGrenadeHazardUrgent) {
+        this.lastGrenadeHazardUrgent = urgent;
+        this.grenadeHazardEl?.classList.toggle("urgent", urgent);
+      }
+    }
+
+    // Box-Free Circular Hold-to-Interact Context Prompt (zero per-frame DOM churn)
+    const promptVisible = snapshot.prompt !== null;
     const promptKind = snapshot.prompt ? snapshot.prompt.kind : null;
     const promptLabel = snapshot.prompt ? snapshot.prompt.label : "";
+
+    if (promptVisible !== this.lastPromptVisible) {
+      this.lastPromptVisible = promptVisible;
+      this.promptPillEl?.classList.toggle("visible", promptVisible);
+    }
+
     if (
       promptKind !== this.lastPromptKind ||
-      promptLabel !== this.lastPromptLabel ||
       (promptKind !== null && snapshot.inputMode !== this.lastPromptInputMode)
     ) {
+      const kindChanged = promptKind !== this.lastPromptKind;
       this.lastPromptKind = promptKind;
-      this.lastPromptLabel = promptLabel;
       this.lastPromptInputMode = snapshot.inputMode;
-      if (this.promptPillEl) {
-        this.promptPillEl.classList.toggle("visible", snapshot.prompt !== null);
-        this.promptPillEl.textContent = "";
-        if (snapshot.prompt) {
-          const binding = getPromptBinding(snapshot.prompt.kind);
+      if (this.promptPillEl && kindChanged) {
+        if (promptKind !== null) {
+          const binding = getPromptBinding(promptKind);
           this.promptPillEl.classList.toggle("winch", binding.variant === "winch");
           this.promptPillEl.classList.toggle("hub", binding.variant === "hub");
           this.promptPillEl.classList.toggle("fortification", binding.variant === "fortification");
-          const doc = this.promptPillEl.ownerDocument;
-          appendBindingBadge(doc, this.promptPillEl, useXbox, binding.glyph, binding.keyLabel, 18);
-          const lbl = doc.createElement("span");
-          lbl.textContent = snapshot.prompt.label;
-          this.promptPillEl.appendChild(lbl);
         } else {
           this.promptPillEl.classList.toggle("winch", false);
           this.promptPillEl.classList.toggle("hub", false);
           this.promptPillEl.classList.toggle("fortification", false);
         }
+      }
+      if (this.promptBadgeSlotEl) {
+        this.promptBadgeSlotEl.textContent = "";
+        if (promptKind !== null) {
+          const binding = getPromptBinding(promptKind);
+          appendCircularPromptBadge(
+            this.promptBadgeSlotEl.ownerDocument,
+            this.promptBadgeSlotEl,
+            useXbox,
+            binding.glyph,
+            binding.keyLabel,
+          );
+        }
+      }
+    }
+
+    if (promptLabel !== this.lastPromptLabel) {
+      this.lastPromptLabel = promptLabel;
+      if (this.promptLabelEl) {
+        this.promptLabelEl.textContent = promptLabel;
+      }
+    }
+
+    const rawHoldDuration = snapshot.interactHoldDurationSec ?? 0;
+    const isHoldPrompt = promptVisible && Number.isFinite(rawHoldDuration) && rawHoldDuration > 0;
+    if (isHoldPrompt !== this.lastPromptIsHold) {
+      this.lastPromptIsHold = isHoldPrompt;
+      this.promptRingSvgEl?.classList.toggle("visible", isHoldPrompt);
+    }
+
+    const rawHoldProgress = isHoldPrompt ? (snapshot.interactHoldProgress ?? 0) : 0;
+    const clampedHold = Number.isFinite(rawHoldProgress)
+      ? Math.max(0, Math.min(1, rawHoldProgress))
+      : 0;
+    const holdStep = Math.round(clampedHold * 200);
+    if (holdStep !== this.lastPromptHoldStep) {
+      this.lastPromptHoldStep = holdStep;
+      if (this.promptHoldArcEl) {
+        const dashOffset = (PROMPT_RING_CIRCUMFERENCE * (1 - holdStep / 200)).toFixed(2);
+        this.promptHoldArcEl.style.strokeDashoffset = dashOffset;
+        this.promptHoldArcEl.setAttribute("stroke-dashoffset", dashOffset);
       }
     }
 
@@ -6489,7 +6886,7 @@ export class SludgeSquadHud {
           " Resume   ",
           { key: "W / S" },
           " / ",
-          { key: "A / D" },
+          { key: "↑ ↓" },
           " Navigate   ",
           { key: "Enter" },
           " Select",
@@ -6615,7 +7012,9 @@ export class SludgeSquadHud {
         );
       } else {
         this.appendKeyboardHintParts(doc, this.gameOverHintsEl, [
-          { key: "A / D" },
+          { key: "W / S" },
+          " / ",
+          { key: "↑ ↓" },
           " Choose Option   ",
           { key: "Enter" },
           " / ",

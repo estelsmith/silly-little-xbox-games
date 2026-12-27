@@ -940,11 +940,15 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     debug.invoke("stepFrame");
     inputCtrl.setHeld({});
 
-    // Pick up crate #1 at (-7, -62)
-    actions?.["setPlayerPose"]?.(-7, -62, 0, 0);
+    // Pick up crate #1 at (-7, -62): stand adjacent outside solid crate footprint & hold actionSecondary
+    actions?.["setPlayerPose"]?.(-7, -63.6, 0, 0);
     inputCtrl.setJustPressed({ actionSecondary: true });
-    debug.invoke("stepFrame");
-    inputCtrl.setJustPressed({});
+    inputCtrl.setHeld({ actionSecondary: true });
+    for (let i = 0; i < 55; i += 1) {
+      debug.invoke("stepFrame");
+      inputCtrl.setJustPressed({});
+    }
+    inputCtrl.setHeld({});
 
     // Trigger barrel explosion & roadkill via Maverick
     actions?.["enterVehicle"]?.();
@@ -960,8 +964,8 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect(debug.getState()?.["mode"]).toBe("victory");
     expect(loadProgress(storage).missionsCompleted).toBe(1);
 
-    // Navigate game-over overlay -> Return to Outpost Hub
-    inputCtrl.setJustPressed({ right: true });
+    // Navigate game-over overlay (strictly Up/Down) -> Return to Outpost Hub
+    inputCtrl.setJustPressed({ down: true });
     debug.invoke("stepFrame");
     inputCtrl.setJustPressed({ confirm: true });
     debug.invoke("stepFrame");
@@ -2510,6 +2514,115 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect(Number(debug.getState()?.["blastLightIntensity"] ?? 0)).toBeLessThan(
       frozenPeakBlast * 0.55,
     );
+
+    handle.dispose();
+  });
+
+  it("enforces Up/Down-only navigation on Pause & Game Over menus, returns to Hub on Game Over cancel, and drives muzzle bounce & turret/hold debug hooks", () => {
+    const { container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+
+    const handle = mountSludgeSquad(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        storage: createMemoryStorage(),
+        startInTitle: false,
+      },
+    );
+
+    const actions = debug.getActive()?.actions;
+
+    // 1. Pause menu: strictly Up/Down only — Left/Right/D-Pad Left/Right MUST NOT move focus
+    actions?.["openPause"]?.();
+    expect(debug.getState()?.["isPaused"]).toBe(true);
+    expect(debug.getState()?.["focusIndex"]).toBe(0);
+
+    for (const ignored of ["left", "right", "dpadLeft", "dpadRight"] as const) {
+      inputCtrl.setJustPressed({ [ignored]: true });
+      debug.invoke("stepFrame");
+      expect(debug.getState()?.["focusIndex"]).toBe(0);
+    }
+
+    inputCtrl.setJustPressed({ down: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["focusIndex"]).toBe(1);
+
+    inputCtrl.setJustPressed({ dpadDown: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["focusIndex"]).toBe(2);
+
+    inputCtrl.setJustPressed({ up: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["focusIndex"]).toBe(1);
+
+    inputCtrl.setJustPressed({ dpadUp: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["focusIndex"]).toBe(0);
+    inputCtrl.setJustPressed({});
+    actions?.["closePause"]?.();
+
+    // 2. Game Over menu: strictly Up/Down only, and cancel (B/Esc) returns to Outpost Hub (NOT launcher)
+    actions?.["triggerVictory"]?.();
+    expect(debug.getState()?.["mode"]).toBe("victory");
+    expect(debug.getState()?.["focusIndex"]).toBe(0);
+
+    for (const ignored of ["left", "right", "dpadLeft", "dpadRight"] as const) {
+      inputCtrl.setJustPressed({ [ignored]: true });
+      debug.invoke("stepFrame");
+      expect(debug.getState()?.["focusIndex"]).toBe(0);
+    }
+
+    inputCtrl.setJustPressed({ down: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["focusIndex"]).toBe(1);
+
+    inputCtrl.setJustPressed({ up: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["focusIndex"]).toBe(0);
+
+    inputCtrl.setJustPressed({ cancel: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["mode"]).toBe("hub");
+    expect(returnToLauncher).not.toHaveBeenCalled();
+
+    // 3. Dynamic muzzle flash light bounce on AR, Shotgun, and Maverick roof HMG (<= 4 active lights)
+    actions?.["startMission"]?.("strike", "sludge-valley");
+    debug.invoke("stepFrame"); // clear 1-frame postTransitionGuardFrames
+
+    actions?.["setWeapon"]?.("assault-rifle");
+    actions?.["fireMuzzleFlash"]?.();
+    expect(Number(debug.getState()?.["blastLightIntensity"] ?? 0)).toBeGreaterThanOrEqual(1.8);
+    expect(Number(debug.getState()?.["activeLights"])).toBeLessThanOrEqual(4);
+
+    // Explosion light flash takes priority over muzzle flash bounce
+    actions?.["spawnExplosion"]?.();
+    const explosionIntensity = Number(debug.getState()?.["blastLightIntensity"] ?? 0);
+    expect(explosionIntensity).toBeGreaterThan(6);
+    actions?.["fireMuzzleFlash"]?.();
+    expect(Number(debug.getState()?.["blastLightIntensity"] ?? 0)).toBeGreaterThan(6);
+
+    // Clear blast flash, then fire Maverick roof HMG via fireVehicleTurret debug hook
+    actions?.["resetVisualPhase"]?.();
+    actions?.["fireVehicleTurret"]?.();
+    expect(debug.getState()?.["inVehicle"]).toBe(true);
+    expect(Number(debug.getState()?.["blastLightIntensity"] ?? 0)).toBeGreaterThanOrEqual(3.0);
+    expect(Number(debug.getState()?.["activeLights"])).toBeLessThanOrEqual(4);
+
+    // 4. setInteractHoldProgress debug hook executes cleanly
+    actions?.["exitVehicle"]?.();
+    actions?.["setInteractHoldProgress"]?.(0.65);
+    expect(typeof debug.getState()?.["interactHoldProgress"]).toBe("number");
 
     handle.dispose();
   });

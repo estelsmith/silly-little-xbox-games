@@ -141,8 +141,13 @@ interface HubPerimeterGateRig {
   readonly root: TransformNode;
   readonly leftArm: TransformNode;
   readonly rightArm: TransformNode;
+  readonly leftLeaf: TransformNode;
+  readonly rightLeaf: TransformNode;
   readonly lampMat: StandardMaterial;
+  readonly closedLeafOffsetX: number;
+  readonly openSlideDistance: number;
   lastClosed: boolean | null;
+  lastSlideFactor: number;
 }
 
 interface RainStreakSlot {
@@ -3012,6 +3017,147 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     this.excludeFromGlow(ammoBoxGlow);
     this.ownedMeshes.push(ammoBoxGlow);
 
+    // --- 3b. 360° Fortified Outpost Perimeter Walls (merged into concrete/wall/dark groups: 0 extra draw calls & 0 lights!) ---
+    const addOutpostPerimeterWall = (
+      id: string,
+      minX: number,
+      maxX: number,
+      minZ: number,
+      maxZ: number,
+    ): void => {
+      const spanX = maxX - minX;
+      const spanZ = maxZ - minZ;
+      const isHorizontal = spanX >= spanZ;
+      const cx = (minX + maxX) * 0.5;
+      const cz = (minZ + maxZ) * 0.5;
+      const wy = sampleTerrainHeight(cx, cz);
+      const length = isHorizontal ? spanX : spanZ;
+      const thickness = isHorizontal ? spanZ : spanX;
+
+      // Reinforced concrete bastion lower wall (1.45m above terrace + 0.65m buried skirt -> zero floating edges)
+      const concreteH = 1.45;
+      const skirtH = 0.65;
+      const baseWall = CreateBox(
+        `${id}-base`,
+        {
+          width: isHorizontal ? length : thickness,
+          height: concreteH + skirtH,
+          depth: isHorizontal ? thickness : length,
+        },
+        this.scene,
+      );
+      baseWall.parent = this.worldRoot;
+      baseWall.position.set(cx, wy + (concreteH - skirtH) * 0.5, cz);
+      concreteMeshes.push(baseWall);
+
+      // Steel parapet coping ledge along concrete wall top
+      const coping = CreateBox(
+        `${id}-coping`,
+        {
+          width: isHorizontal ? length + 0.08 : thickness + 0.16,
+          height: 0.18,
+          depth: isHorizontal ? thickness + 0.16 : length + 0.08,
+        },
+        this.scene,
+      );
+      coping.parent = this.worldRoot;
+      coping.position.set(cx, wy + concreteH + 0.08, cz);
+      wallMeshes.push(coping);
+
+      // Heavy steel stanchion posts every 4m up to 3.6m
+      const postCount = Math.max(2, Math.round(length / 4.0) + 1);
+      for (let i = 0; i < postCount; i += 1) {
+        const frac = postCount > 1 ? i / (postCount - 1) : 0.5;
+        const along = -length * 0.5 + frac * length;
+        const px = isHorizontal ? cx + along : cx;
+        const pz = isHorizontal ? cz : cz + along;
+        const post = CreateBox(
+          `${id}-post-${String(i)}`,
+          { width: 0.28, height: 3.7, depth: 0.28 },
+          this.scene,
+        );
+        post.parent = this.worldRoot;
+        post.position.set(px, wy + 1.85, pz);
+        darkMeshes.push(post);
+      }
+
+      // Upper horizontal steel security rails (preserving pine-ridge sightlines between bars)
+      for (const ry of [2.15, 2.88, 3.58]) {
+        const rail = CreateBox(
+          `${id}-rail-${String(ry)}`,
+          {
+            width: isHorizontal ? length : 0.12,
+            height: 0.12,
+            depth: isHorizontal ? 0.12 : length,
+          },
+          this.scene,
+        );
+        rail.parent = this.worldRoot;
+        rail.position.set(cx, wy + ry, cz);
+        darkMeshes.push(rail);
+      }
+
+      // Spaced vertical steel security grate bars from 1.55m to 3.60m
+      const barSpacing = 1.0;
+      const barCount = Math.max(1, Math.floor(length / barSpacing) - 1);
+      for (let i = 1; i <= barCount; i += 1) {
+        const along = -length * 0.5 + (i / (barCount + 1)) * length;
+        const px = isHorizontal ? cx + along : cx;
+        const pz = isHorizontal ? cz : cz + along;
+        const bar = CreateBox(
+          `${id}-bar-${String(i)}`,
+          { width: 0.07, height: 2.08, depth: 0.07 },
+          this.scene,
+        );
+        bar.parent = this.worldRoot;
+        bar.position.set(px, wy + 2.58, pz);
+        darkMeshes.push(bar);
+      }
+
+      // Angled top security bracket rail at 3.72m
+      const topGuard = CreateBox(
+        `${id}-top-guard`,
+        {
+          width: isHorizontal ? length : 0.24,
+          height: 0.08,
+          depth: isHorizontal ? 0.24 : length,
+        },
+        this.scene,
+      );
+      topGuard.parent = this.worldRoot;
+      topGuard.position.set(cx, wy + 3.72, cz);
+      if (isHorizontal) {
+        topGuard.rotation.x = cz < -65 ? 0.42 : -0.42;
+      } else {
+        topGuard.rotation.z = cx < 0 ? -0.42 : 0.42;
+      }
+      darkMeshes.push(topGuard);
+    };
+
+    for (const box of this.layout.colliders) {
+      if (box.id.startsWith("outpost-wall-")) {
+        addOutpostPerimeterWall(box.id, box.minX, box.maxX, box.minZ, box.maxZ);
+      }
+    }
+
+    // 4 reinforced steel/concrete corner guard bastions anchoring the 360° perimeter
+    for (const [cx, cz, idx] of [
+      [-24.8, -85.4, 0],
+      [21.0, -85.4, 1],
+      [-24.8, -48.3, 2],
+      [21.0, -48.3, 3],
+    ] as const) {
+      const cy = sampleTerrainHeight(cx, cz);
+      const cornerPost = CreateBox(
+        `outpost-wall-corner-${String(idx)}`,
+        { width: 1.05, height: 4.1, depth: 1.05 },
+        this.scene,
+      );
+      cornerPost.parent = this.worldRoot;
+      cornerPost.position.set(cx, cy + 1.85, cz);
+      wallMeshes.push(cornerPost);
+    }
+
     // Merge Barracks & Hub structural groups cleanly (distance-culled shadow casters around Hub)
     this.mergeStaticGroup("hub-barracks-walls", wallMeshes, steelWallMat, {
       castShadows: true,
@@ -3032,11 +3178,15 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       this.includeInGlow(mergedWarmStrips);
     }
 
-    // --- 4. Hub Perimeter Gate across Outpost ramp opening (z = layout.hubBarrierZ = -48.5) ---
+    // --- 4. Heavy Dual Sliding Barred Steel Hub Front Gate across x in [-5.0, +11.0], z = -48.5 ---
     const gateZ = this.layout.hubBarrierZ;
-    const gateCenterX = 3.0; // Spans between outpost-barrier-w (maxX = -5) and outpost-barrier-e (minX = 11)
+    const gateCenterX = 3.0; // Spans between outpost-wall-nw (maxX = -5.0) and outpost-wall-ne (minX = +11.0)
     const gateSpan = 16.0;
     const gateHalf = gateSpan * 0.5;
+    const leafWidth = 7.9;
+    const leafHeight = 2.9;
+    const closedLeafOffsetX = leafWidth * 0.5;
+    const openSlideDistance = 7.8;
     const gateY = sampleTerrainHeight(gateCenterX, gateZ);
 
     const hubGateRoot = new TransformNode("hub-perimeter-gate-root", this.scene);
@@ -3047,60 +3197,185 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
     const hubGateLampMat = this.makeEmissiveMat("hub-gate-lamp-mat", "#FF6A1A", { freeze: false });
 
-    const buildGateArm = (side: -1 | 1): TransformNode => {
-      // Stanchion post
-      const post = CreateBox(
-        `hub-gate-post-${side < 0 ? "l" : "r"}`,
-        { width: 0.44, height: 1.55, depth: 0.44 },
+    // Overhead gantry beam + sign housing spanning x in [-5.0, +11.0] at y = 3.72m
+    const gantryBeam = CreateBox(
+      "hub-gate-gantry-beam",
+      { width: gateSpan + 1.4, height: 0.44, depth: 0.72 },
+      this.scene,
+    );
+    gantryBeam.parent = hubGateRoot;
+    gantryBeam.position.set(0, 3.72, 0);
+    gantryBeam.material = darkSteelMat;
+    freezeMesh(gantryBeam);
+    this.ownedMeshes.push(gantryBeam);
+
+    const gateSignTex = this.createBacklitSignTexture(
+      "toxic-tex-sign-hub-gate",
+      512,
+      96,
+      "OUTPOST GATE",
+      "DEPLOYMENT EXIT",
+      "#FF8830",
+      "#181410",
+    );
+    const gateSignMat = this.makeEmissiveMat("hub-gate-sign-mat", "#FF8830", {
+      emissiveTexture: gateSignTex,
+    });
+    const gateSignFace = CreatePlane(
+      "hub-gate-sign-face",
+      { width: 5.2, height: 0.88 },
+      this.scene,
+    );
+    gateSignFace.parent = hubGateRoot;
+    gateSignFace.position.set(0, 3.72, -0.38);
+    gateSignFace.material = gateSignMat;
+    freezeMesh(gateSignFace);
+    this.includeInGlow(gateSignFace);
+    this.ownedMeshes.push(gateSignFace);
+
+    const buildGateSide = (
+      side: -1 | 1,
+    ): { readonly arm: TransformNode; readonly leaf: TransformNode } => {
+      const sideTag = side < 0 ? "l" : "r";
+
+      // 3.8m reinforced gatehouse pylon flanking the opening at x = -5.0 / +11.0
+      const pylon = CreateBox(
+        `hub-gate-post-${sideTag}`,
+        { width: 1.0, height: 4.2, depth: 1.56 },
         this.scene,
       );
-      post.parent = hubGateRoot;
-      post.position.set(side * gateHalf, 0.72, 0);
-      post.material = darkSteelMat;
-      freezeMesh(post);
-      this.ownedMeshes.push(post);
+      pylon.parent = hubGateRoot;
+      pylon.position.set(side * gateHalf, 1.7, 0);
+      pylon.material = darkSteelMat;
+      freezeMesh(pylon);
+      this.ownedMeshes.push(pylon);
 
       const lamp = CreateSphere(
-        `hub-gate-lamp-${side < 0 ? "l" : "r"}`,
-        { diameter: 0.34, segments: 6 },
+        `hub-gate-lamp-${sideTag}`,
+        { diameter: 0.4, segments: 6 },
         this.scene,
       );
       lamp.parent = hubGateRoot;
-      lamp.position.set(side * gateHalf, 1.62, 0);
+      lamp.position.set(side * gateHalf, 4.02, 0);
       lamp.material = hubGateLampMat;
       freezeMesh(lamp);
       this.includeInGlow(lamp);
       this.ownedMeshes.push(lamp);
 
-      // Pivoting yellow/black security barrier arm
-      const pivot = new TransformNode(`hub-gate-arm-${side < 0 ? "l" : "r"}`, this.scene);
-      pivot.parent = hubGateRoot;
-      pivot.position.set(side * (gateHalf - 0.15), 1.05, 0);
-      this.ownedNodes.push(pivot);
+      // Compact upper gantry lock-arm pivot on pylon (preserves hub-gate-arm-l/r telemetry & opens cleanly)
+      const armPivot = new TransformNode(`hub-gate-arm-${sideTag}`, this.scene);
+      armPivot.parent = hubGateRoot;
+      armPivot.position.set(side * (gateHalf - 0.32), 3.35, -0.58);
+      this.ownedNodes.push(armPivot);
 
-      const armBeam = CreateBox(
-        `hub-gate-beam-${side < 0 ? "l" : "r"}`,
-        { width: gateHalf - 0.25, height: 0.26, depth: 0.14 },
+      const lockBar = CreateBox(
+        `hub-gate-beam-${sideTag}`,
+        { width: 0.95, height: 0.14, depth: 0.12 },
         this.scene,
       );
-      armBeam.parent = pivot;
-      armBeam.position.set(-side * ((gateHalf - 0.25) * 0.5), 0, 0);
-      armBeam.material = hazardMat;
-      armBeam.isPickable = false;
-      this.ownedMeshes.push(armBeam);
+      lockBar.parent = armPivot;
+      lockBar.position.set(-side * 0.45, 0, 0);
+      lockBar.material = hazardMat;
+      lockBar.isPickable = false;
+      this.ownedMeshes.push(lockBar);
 
-      return pivot;
+      // Heavy sliding armored steel barred security gate leaf (7.9m x 2.9m)
+      // Sits flush at z = -0.55 (inside track behind outpost-wall-nw/ne so retracted leaves never Z-fight!)
+      const leaf = new TransformNode(`hub-gate-leaf-${sideTag}`, this.scene);
+      leaf.parent = hubGateRoot;
+      leaf.position.set(side * closedLeafOffsetX, 0, -0.55);
+      this.ownedNodes.push(leaf);
+
+      // 1.15m armored steel lower kickplate
+      const kickplate = CreateBox(
+        `hub-gate-kickplate-${sideTag}`,
+        { width: leafWidth, height: 1.15, depth: 0.22 },
+        this.scene,
+      );
+      kickplate.parent = leaf;
+      kickplate.position.set(0, 0.575, 0);
+      kickplate.material = steelWallMat;
+      kickplate.isPickable = false;
+      this.ownedMeshes.push(kickplate);
+
+      // Yellow/black industrial hazard stripe band
+      const hazardBand = CreateBox(
+        `hub-gate-hazard-${sideTag}`,
+        { width: leafWidth - 0.14, height: 0.24, depth: 0.26 },
+        this.scene,
+      );
+      hazardBand.parent = leaf;
+      hazardBand.position.set(0, 1.16, 0);
+      hazardBand.material = hazardMat;
+      hazardBand.isPickable = false;
+      this.ownedMeshes.push(hazardBand);
+
+      // Heavy steel perimeter frame + vertical security grate bars up to 2.9m (merged into 1 draw per leaf!)
+      const frameParts: Mesh[] = [];
+      const topHeader = CreateBox(
+        `hub-gate-top-${sideTag}`,
+        { width: leafWidth, height: 0.18, depth: 0.24 },
+        this.scene,
+      );
+      topHeader.position.set(0, leafHeight - 0.09, 0);
+      frameParts.push(topHeader);
+
+      const midRail = CreateBox(
+        `hub-gate-mid-${sideTag}`,
+        { width: leafWidth, height: 0.14, depth: 0.24 },
+        this.scene,
+      );
+      midRail.position.set(0, 2.04, 0);
+      frameParts.push(midRail);
+
+      for (const sx of [-1, 1]) {
+        const stile = CreateBox(
+          `hub-gate-stile-${sideTag}-${String(sx)}`,
+          { width: 0.22, height: leafHeight, depth: 0.26 },
+          this.scene,
+        );
+        stile.position.set(sx * (leafWidth * 0.5 - 0.11), leafHeight * 0.5, 0);
+        frameParts.push(stile);
+      }
+
+      const barCount = 11;
+      for (let b = 0; b < barCount; b += 1) {
+        const bx = -leafWidth * 0.5 + 0.55 + (b / (barCount - 1)) * (leafWidth - 1.1);
+        const grateBar = CreateBox(
+          `hub-gate-bar-${sideTag}-${String(b)}`,
+          { width: 0.08, height: leafHeight - 1.24, depth: 0.08 },
+          this.scene,
+        );
+        grateBar.position.set(bx, 1.24 + (leafHeight - 1.24) * 0.5, 0);
+        frameParts.push(grateBar);
+      }
+
+      const mergedFrame = Mesh.MergeMeshes(frameParts, true, true, undefined, false, false);
+      if (mergedFrame) {
+        mergedFrame.name = `hub-gate-frame-${sideTag}`;
+        mergedFrame.parent = leaf;
+        mergedFrame.material = darkSteelMat;
+        mergedFrame.isPickable = false;
+        this.ownedMeshes.push(mergedFrame);
+      }
+
+      return { arm: armPivot, leaf };
     };
 
-    const leftArm = buildGateArm(-1);
-    const rightArm = buildGateArm(1);
+    const leftSide = buildGateSide(-1);
+    const rightSide = buildGateSide(1);
 
     this.hubGate = {
       root: hubGateRoot,
-      leftArm,
-      rightArm,
+      leftArm: leftSide.arm,
+      rightArm: rightSide.arm,
+      leftLeaf: leftSide.leaf,
+      rightLeaf: rightSide.leaf,
       lampMat: hubGateLampMat,
+      closedLeafOffsetX,
+      openSlideDistance,
       lastClosed: null,
+      lastSlideFactor: -1,
     };
   }
 
@@ -5466,7 +5741,10 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       gate.lastOpen = null;
       extraction.lastVisible = null;
       extraction.lastInside = null;
-      if (this.hubGate) this.hubGate.lastClosed = null;
+      if (this.hubGate) {
+        this.hubGate.lastClosed = null;
+        this.hubGate.lastSlideFactor = -1;
+      }
       for (const nest of this.nestRigs) nest.lastDestroyed = null;
       for (const barrel of this.barrelRigs) barrel.lastExploded = null;
       for (const crate of this.crateRigs) crate.lastAvailable = null;
@@ -5618,16 +5896,18 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       }
     }
 
-    // 7. Supply Crates
+    // 7. Supply Crates (hidden in Hub so crate-1 never blocks or clutters the Firing Range)
+    const inHub = sim.mode === "hub";
     for (let i = 0; i < this.crateRigs.length; i += 1) {
       const rig = this.crateRigs[i];
       const state = sim.crates[i];
       if (!rig || !state) continue;
-      if (rig.lastAvailable !== state.available) {
-        rig.lastAvailable = state.available;
-        rig.root.setEnabled(state.available);
+      const showCrate = !inHub && state.available;
+      if (rig.lastAvailable !== showCrate) {
+        rig.lastAvailable = showCrate;
+        rig.root.setEnabled(showCrate);
       }
-      if (state.available) {
+      if (showCrate) {
         rig.beaconRing.rotation.y = t * 2.2 + i;
         rig.beaconRing.position.y = 1.62 + Math.sin(t * 3.6 + i) * 0.14;
       }
@@ -5656,7 +5936,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       }
     }
 
-    // 9. Hub Perimeter Gate (closed across Outpost ramp in hub, raised open when deployed!)
+    // 9. Hub Perimeter Gate (heavy dual sliding barred steel leaves: closed in Hub, retracted open on deploy!)
     if (this.hubGate) {
       const hubClosed = sim.mode === "hub";
       if (this.hubGate.lastClosed !== hubClosed) {
@@ -5666,6 +5946,22 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         this.hubGate.lampMat.emissiveColor.copyFrom(
           hubClosed ? this.hubGateClosedColor : this.gateOpenColor,
         );
+      }
+      let slideFactor = 0;
+      if (!hubClosed) {
+        if (sim.stats.elapsedSec > 0 && sim.stats.elapsedSec < 0.65) {
+          const u = sim.stats.elapsedSec / 0.65;
+          slideFactor = u * u * (3 - 2 * u);
+        } else {
+          slideFactor = 1;
+        }
+      }
+      if (this.hubGate.lastSlideFactor !== slideFactor) {
+        this.hubGate.lastSlideFactor = slideFactor;
+        const offset =
+          this.hubGate.closedLeafOffsetX + this.hubGate.openSlideDistance * slideFactor;
+        this.hubGate.leftLeaf.position.x = -offset;
+        this.hubGate.rightLeaf.position.x = offset;
       }
     }
 

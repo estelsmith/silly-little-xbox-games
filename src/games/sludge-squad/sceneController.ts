@@ -135,6 +135,26 @@ function setWorldStaticPaused(renderer: StaticPauseCapable, paused: boolean): bo
   return false;
 }
 
+interface HoldAndTurretDebugCapable {
+  debugSetInteractHoldProgress?(progress: number): void;
+  debugFireVehicleTurret?(): void;
+}
+
+function invokeSimDebugSetInteractHoldProgress(
+  sim: HoldAndTurretDebugCapable,
+  progress: number,
+): void {
+  sim.debugSetInteractHoldProgress?.(progress);
+}
+
+function invokeSimDebugFireVehicleTurret(sim: HoldAndTurretDebugCapable): boolean {
+  if (typeof sim.debugFireVehicleTurret === "function") {
+    sim.debugFireVehicleTurret();
+    return true;
+  }
+  return false;
+}
+
 /**
  * Sorts opaque & alpha-test submeshes by compiled GL shader effect then material ID to minimize
  * redundant `gl.useProgram()` switches without affecting transparent back-to-front blending.
@@ -200,6 +220,7 @@ function createEmptySimInput(): MutableSimInputFrame {
     jumpPressed: false,
     meleePressed: false,
     interactOrReloadPressed: false,
+    interactOrReloadHeld: false,
     cycleWeaponPressed: false,
     selectWeapon: null,
     grenadePressed: false,
@@ -1124,6 +1145,26 @@ export class SludgeSquadSceneController {
     this.blastLightRange = Math.max(20, radius * 2.8);
   }
 
+  private triggerMuzzleLightFlash(
+    x: number,
+    y: number,
+    z: number,
+    intensity: number,
+    range: number,
+  ): void {
+    // Never override an active explosion flash
+    if (this.blastLightTimerSec > 0.04) {
+      return;
+    }
+    this.blastLightX = x;
+    this.blastLightY = y;
+    this.blastLightZ = z;
+    this.blastLightDurationSec = 0.065;
+    this.blastLightTimerSec = 0.065;
+    this.blastLightPeakIntensity = intensity;
+    this.blastLightRange = range;
+  }
+
   private syncBlastLightFlash(dtSec: number): void {
     const refX = this.sim.player.inVehicle ? this.sim.vehicle.x : this.sim.player.x;
     const refZ = this.sim.player.inVehicle ? this.sim.vehicle.z : this.sim.player.z;
@@ -1308,12 +1349,12 @@ export class SludgeSquadSceneController {
       return;
     }
 
-    if (jp.left || jp.dpadLeft || jp.up || jp.dpadUp) {
+    if (jp.up || jp.dpadUp) {
       this.focusIndex = (this.focusIndex + 3) % 4;
       this.audio.playUiMove();
       return;
     }
-    if (jp.right || jp.dpadRight || jp.down || jp.dpadDown) {
+    if (jp.down || jp.dpadDown) {
       this.focusIndex = (this.focusIndex + 1) % 4;
       this.audio.playUiMove();
       return;
@@ -1343,16 +1384,17 @@ export class SludgeSquadSceneController {
     }
 
     if (!guardActive && (jp.cancel || jp.pause)) {
-      this.triggerReturnToLauncher();
+      this.audio.playUiBack();
+      this.returnToHub();
       return true;
     }
 
-    if (jp.left || jp.dpadLeft || jp.up || jp.dpadUp) {
+    if (jp.up || jp.dpadUp) {
       this.focusIndex = (this.focusIndex + 2) % 3;
       this.audio.playUiMove();
       return false;
     }
-    if (jp.right || jp.dpadRight || jp.down || jp.dpadDown) {
+    if (jp.down || jp.dpadDown) {
       this.focusIndex = (this.focusIndex + 1) % 3;
       this.audio.playUiMove();
       return false;
@@ -1404,6 +1446,7 @@ export class SludgeSquadSceneController {
       scratch.jumpPressed = false;
       scratch.meleePressed = false;
       scratch.interactOrReloadPressed = false;
+      scratch.interactOrReloadHeld = false;
       scratch.cycleWeaponPressed = false;
       scratch.selectWeapon = null;
       scratch.grenadePressed = false;
@@ -1515,6 +1558,7 @@ export class SludgeSquadSceneController {
     scratch.jumpPressed = !inVehicle && jp.confirm;
     scratch.meleePressed = !inVehicle && jp.cancel && !jp.pause;
     scratch.interactOrReloadPressed = jp.actionSecondary;
+    scratch.interactOrReloadHeld = held.actionSecondary;
     scratch.cycleWeaponPressed = !inVehicle && jp.actionTertiary;
     scratch.selectWeapon = selectWeapon;
     scratch.grenadePressed = !inVehicle && (padJustPressedBumperLeft || kbJustPressedDpadLeft);
@@ -1562,17 +1606,41 @@ export class SludgeSquadSceneController {
         case "weapon-fire": {
           this.viewmodelRenderer.spawnShellCasing(ev.weapon);
           if (ev.weapon === "holo-shotgun") {
+            const p = this.sim.player;
+            this.triggerMuzzleLightFlash(
+              p.x + Math.sin(p.yaw) * 0.9,
+              p.y + PLAYER_EYE_HEIGHT - 0.12,
+              p.z + Math.cos(p.yaw) * 0.9,
+              2.6,
+              9.0,
+            );
             this.addCameraShake(0.032, 0.14);
             this.queueRumble(canRumble, 130, 0.72, 0.65);
           } else if (ev.weapon === "flamethrower") {
             this.queueRumble(canRumble, 55, 0.28, 0.12);
           } else {
+            const p = this.sim.player;
+            this.triggerMuzzleLightFlash(
+              p.x + Math.sin(p.yaw) * 0.9,
+              p.y + PLAYER_EYE_HEIGHT - 0.12,
+              p.z + Math.cos(p.yaw) * 0.9,
+              2.0,
+              7.5,
+            );
             this.addCameraShake(0.008, 0.06);
             this.queueRumble(canRumble, 48, 0.34, 0.18);
           }
           break;
         }
         case "turret-fire": {
+          const v = this.sim.vehicle;
+          this.triggerMuzzleLightFlash(
+            v.x + Math.sin(v.turretYaw) * 1.6,
+            v.y + 2.55,
+            v.z + Math.cos(v.turretYaw) * 1.6,
+            3.4,
+            11.0,
+          );
           this.addCameraShake(0.012, 0.07);
           this.queueRumble(canRumble, 55, 0.42, 0.24);
           break;
@@ -2574,7 +2642,42 @@ export class SludgeSquadSceneController {
           this.sim.player.shotgunPhaseDurationSec = 0;
           this.sim.player.recoilKick = 0.85;
           this.sim.player.fireCooldownSec = 0.08;
+          if (this.sim.player.activeWeapon !== "flamethrower") {
+            const p = this.sim.player;
+            const isShotgun = p.activeWeapon === "holo-shotgun";
+            this.triggerMuzzleLightFlash(
+              p.x + Math.sin(p.yaw) * 0.9,
+              p.y + PLAYER_EYE_HEIGHT - 0.12,
+              p.z + Math.cos(p.yaw) * 0.9,
+              isShotgun ? 2.6 : 2.0,
+              isShotgun ? 9.0 : 7.5,
+            );
+          }
           this.syncVisualsAndHud(0);
+        },
+        setInteractHoldProgress: (progress?: unknown) => {
+          const clamped =
+            typeof progress === "number" && Number.isFinite(progress) ? clamp(progress, 0, 1) : 0;
+          invokeSimDebugSetInteractHoldProgress(this.sim, clamped);
+          this.syncVisualsAndHud(0);
+        },
+        fireVehicleTurret: () => {
+          this.ensurePlaying();
+          if (!this.sim.player.inVehicle) {
+            this.sim.setInVehicle(true);
+          }
+          if (!invokeSimDebugFireVehicleTurret(this.sim)) {
+            this.sim.vehicle.turretCooldownSec = 0.1;
+          }
+          const v = this.sim.vehicle;
+          this.triggerMuzzleLightFlash(
+            v.x + Math.sin(v.turretYaw) * 1.6,
+            v.y + 2.55,
+            v.z + Math.cos(v.turretYaw) * 1.6,
+            3.4,
+            11.0,
+          );
+          this.syncVisualsAndHud(0, true);
         },
         freezeSim: (value?: unknown) => {
           this.frozen = typeof value === "boolean" ? value : !this.frozen;
@@ -2762,6 +2865,8 @@ export class SludgeSquadSceneController {
           rangeHeadshots: this.sim.rangeHeadshots,
           fortificationsBuilt,
           isPaused: this.isPaused,
+          focusIndex: this.focusIndex,
+          interactHoldProgress: Number((snap.interactHoldProgress ?? 0).toFixed(3)),
           frozen: this.frozen,
           debugPanelPaused: this.debugPanelPaused,
           loading: this.isLoading,

@@ -32,12 +32,14 @@ import type {
   BloodKind,
   CommandoClassId,
   ContextPrompt,
+  ContextPromptKind,
   DroneSimState,
   EnemyKind,
   EnemySimState,
   ExplosionVfxState,
   FortificationSlotState,
   GameMode,
+  GrenadeHazardIndicator,
   HubModalKind,
   InputDisplayMode,
   MissionRank,
@@ -82,6 +84,20 @@ const VEHICLE_OBB_HALF_W = 1.28;
 const VEHICLE_OBB_HALF_L = 2.55;
 const BARREL_COLLIDER_RADIUS = 0.65;
 const NEST_COLLIDER_RADIUS = 2.05;
+const CRATE_HALF_W = 0.84;
+const CRATE_HALF_D = 0.54;
+const CRATE_INTERACT_RADIUS = 3.0;
+const HOLD_DURATION_SUPPLY_CRATE_SEC = 0.8;
+const HOLD_DURATION_VEHICLE_AMMO_SEC = 0.65;
+const HOLD_DURATION_ENTER_VEHICLE_SEC = 0.55;
+const HOLD_DURATION_EXIT_VEHICLE_SEC = 0.4;
+const HOLD_DURATION_REPAIR_VEHICLE_SEC = 0.9;
+const HOLD_DURATION_BUILD_FORT_SEC = 0.7;
+const HOLD_DURATION_HUB_AMMO_SEC = 0.55;
+const INTERACT_TAP_RELOAD_MAX_SEC = 0.22;
+const GRENADE_FUSE_SEC = 1.7;
+const GRENADE_GRAVITY = 17.0;
+const GRENADE_HAZARD_RADIUS_M = 14.0;
 const TURRET_PIVOT_HEIGHT = 2.48;
 const TURRET_PIVOT_LOCAL_Z = -0.25;
 const TURRET_MUZZLE_OFFSET = 1.42;
@@ -110,7 +126,7 @@ const VEHICLE_MAX_FUEL = 100;
 const VEHICLE_TOP_SPEED = 18.5;
 const VEHICLE_REVERSE_SPEED = 7.5;
 const VEHICLE_ROADKILL_SPEED = 6.5;
-const VEHICLE_WINCH_PULL_SPEED = 18;
+const VEHICLE_WINCH_PULL_SPEED = 5.0;
 const VEHICLE_DISABLED_RECOVER_SEC = 6;
 const VEHICLE_EMP_COOLDOWN_SEC = 10;
 const VEHICLE_EMP_RADIUS = 13;
@@ -546,10 +562,39 @@ export class SludgeSquadSimulation {
     text: "",
     remainingSec: 0,
   };
-  private readonly hudPromptScratch: { kind: ContextPrompt["kind"]; label: string } = {
+  private readonly hudPromptScratch: { kind: ContextPromptKind; label: string } = {
     kind: "exit-vehicle",
     label: "",
   };
+  private readonly grenadeHazardScratch: {
+    distanceM: number;
+    bearingDeg: number;
+    fuseRatio: number;
+  } = {
+    distanceM: 0,
+    bearingDeg: 0,
+    fuseRatio: 0,
+  };
+  private readonly holdTargetScratch: {
+    kind: ContextPromptKind | null;
+    targetId: string | null;
+    durationSec: number;
+    crate: SupplyCrateSimState | null;
+    fort: FortificationSlotState | null;
+  } = {
+    kind: null,
+    targetId: null,
+    durationSec: 0,
+    crate: null,
+    fort: null,
+  };
+  private interactHoldElapsedSec = 0;
+  private interactHoldKind: ContextPromptKind | null = null;
+  private interactHoldTargetId: string | null = null;
+  private interactHoldRequiredSec = 0;
+  private interactHoldConsumed = false;
+  private interactWasHeld = false;
+  private debugHoldProgressOverride: number | null = null;
   private hudSnapshotScratch: MutableHudSnapshot | null = null;
 
   constructor(
@@ -598,6 +643,9 @@ export class SludgeSquadSimulation {
 
   setHubModal(modal: HubModalKind): void {
     this.hubModal = modal;
+    if (modal !== "none") {
+      this.resetInteractHold(true);
+    }
     if (modal === "barracks") {
       this.barracksFocusSection = "operation";
     }
@@ -866,6 +914,25 @@ export class SludgeSquadSimulation {
     }
 
     const promptOut = this.computeContextPrompt(winchCandidate);
+    const activeHoldDurationSec = this.getPromptHoldDurationSec(promptOut);
+    let interactHoldProgress = 0;
+    let interactHoldKind: ContextPromptKind | null = null;
+    if (
+      this.debugHoldProgressOverride !== null &&
+      promptOut !== null &&
+      activeHoldDurationSec > 0
+    ) {
+      interactHoldProgress = this.debugHoldProgressOverride;
+      interactHoldKind = this.debugHoldProgressOverride > 0 ? promptOut.kind : null;
+    } else if (this.interactHoldKind !== null && this.interactHoldRequiredSec > 0) {
+      interactHoldProgress = clamp(
+        this.interactHoldElapsedSec / this.interactHoldRequiredSec,
+        0,
+        1,
+      );
+      interactHoldKind = this.interactHoldKind;
+    }
+    const grenadeHazardOut = this.computeGrenadeHazard();
     const activeHordeCount = this.countAliveEnemies();
     const resolvedBarracksSection = barracksFocusSection ?? this.barracksFocusSection;
 
@@ -921,6 +988,10 @@ export class SludgeSquadSimulation {
         screenBloodIntensity: this.player.screenBloodIntensity,
         screenBloodSeed: this.player.screenBloodSeed,
         prompt: promptOut,
+        interactHoldProgress,
+        interactHoldKind,
+        interactHoldDurationSec: activeHoldDurationSec,
+        grenadeHazard: grenadeHazardOut,
         radio: radioOut,
         stats: statsOut,
         score,
@@ -989,6 +1060,10 @@ export class SludgeSquadSimulation {
     snap.screenBloodIntensity = this.player.screenBloodIntensity;
     snap.screenBloodSeed = this.player.screenBloodSeed;
     snap.prompt = promptOut;
+    snap.interactHoldProgress = interactHoldProgress;
+    snap.interactHoldKind = interactHoldKind;
+    snap.interactHoldDurationSec = activeHoldDurationSec;
+    snap.grenadeHazard = grenadeHazardOut;
     snap.radio = radioOut;
     snap.stats = statsOut;
     snap.score = score;
@@ -1022,6 +1097,10 @@ export class SludgeSquadSimulation {
     );
     this.player.x = resolved.x;
     this.player.z = resolved.z;
+
+    if (this.interactHoldKind !== null && !this.resolveActiveHoldTarget()) {
+      this.resetInteractHold(false);
+    }
     this.player.y = sampleTerrainHeight(this.player.x, this.player.z);
     this.player.vy = 0;
     this.player.yaw = wrapAngleRad(yaw);
@@ -1063,6 +1142,7 @@ export class SludgeSquadSimulation {
   }
 
   setInVehicle(entered: boolean): void {
+    this.resetInteractHold(false);
     if (entered) {
       if (this.vehicle.disabledSec > 0) {
         this.vehicle.disabledSec = 0;
@@ -1264,6 +1344,23 @@ export class SludgeSquadSimulation {
     this.fireActiveWeapon();
   }
 
+  debugSetInteractHoldProgress(progress: number): void {
+    if (!Number.isFinite(progress) || progress <= 0) {
+      this.debugHoldProgressOverride = null;
+      this.resetInteractHold(false);
+      return;
+    }
+    this.debugHoldProgressOverride = clamp(progress, 0, 1);
+  }
+
+  debugFireVehicleTurret(): void {
+    if (this.mode !== "playing" && this.mode !== "hub") {
+      return;
+    }
+    this.updateVehicleTurretAim();
+    this.fireVehicleTurret();
+  }
+
   debugHitRangeTarget(index = 0, headshot = true): boolean {
     const target = this.rangeTargets[index] ?? this.rangeTargets.find((t) => !t.knockedDown);
     if (!target || target.knockedDown) {
@@ -1289,6 +1386,7 @@ export class SludgeSquadSimulation {
   resetVisualPhase(): void {
     this.visualTimeSec = 0;
     this.cameraShake = 0;
+    this.debugHoldProgressOverride = null;
     this.player.walkPhase = 0;
     this.player.recoilKick = 0;
     this.player.weaponSwapTimerSec = 0;
@@ -1358,6 +1456,8 @@ export class SludgeSquadSimulation {
     this.spareParts = 0;
     this.lootedCrateIds.clear();
     this.pendingEvents.length = 0;
+    this.resetInteractHold(true);
+    this.debugHoldProgressOverride = null;
 
     const spec = CLASS_SPECS[this.classId];
     const spawnY = sampleTerrainHeight(this.world.playerSpawn.x, this.world.playerSpawn.z);
@@ -1619,6 +1719,29 @@ export class SludgeSquadSimulation {
           nest.x,
           nest.z,
           NEST_COLLIDER_RADIUS,
+          this.obstacleScratch,
+        );
+        if (res.collided) {
+          cx = res.x;
+          cz = res.z;
+          collided = true;
+          dynamicPushed = true;
+        }
+      }
+    }
+
+    if (this.mode !== "hub") {
+      for (const crate of this.crates) {
+        if (!crate.available) continue;
+        const res = resolveCircleVsObb(
+          cx,
+          cz,
+          radius,
+          crate.x,
+          crate.z,
+          0,
+          CRATE_HALF_W,
+          CRATE_HALF_D,
           this.obstacleScratch,
         );
         if (res.collided) {
@@ -1935,6 +2058,301 @@ export class SludgeSquadSimulation {
   // On-Foot Controls, Firearms, Melee, Grenades & Skills
   // ============================================================================
 
+  private resetInteractHold(clearConsumed = false): void {
+    this.interactHoldElapsedSec = 0;
+    this.interactHoldKind = null;
+    this.interactHoldTargetId = null;
+    this.interactHoldRequiredSec = 0;
+    if (clearConsumed) {
+      this.interactHoldConsumed = false;
+      this.interactWasHeld = false;
+    }
+  }
+
+  private getPromptHoldDurationSec(prompt: ContextPrompt | null): number {
+    if (!prompt) {
+      return 0;
+    }
+    switch (prompt.kind) {
+      case "supply-crate":
+        return HOLD_DURATION_SUPPLY_CRATE_SEC;
+      case "vehicle-ammo-box":
+        return HOLD_DURATION_VEHICLE_AMMO_SEC;
+      case "enter-vehicle":
+        return HOLD_DURATION_ENTER_VEHICLE_SEC;
+      case "exit-vehicle":
+        return HOLD_DURATION_EXIT_VEHICLE_SEC;
+      case "repair-vehicle":
+        return HOLD_DURATION_REPAIR_VEHICLE_SEC / CLASS_SPECS[this.classId].winchPullMult;
+      case "build-fortification":
+        return HOLD_DURATION_BUILD_FORT_SEC;
+      case "hub-ammo":
+        return HOLD_DURATION_HUB_AMMO_SEC;
+      default:
+        return 0;
+    }
+  }
+
+  private resolveActiveHoldTarget(): {
+    readonly kind: ContextPromptKind;
+    readonly targetId: string;
+    readonly durationSec: number;
+    readonly crate: SupplyCrateSimState | null;
+    readonly fort: FortificationSlotState | null;
+  } | null {
+    const out = this.holdTargetScratch;
+    out.kind = null;
+    out.targetId = null;
+    out.durationSec = 0;
+    out.crate = null;
+    out.fort = null;
+
+    if (this.mode === "hub") {
+      if (this.hubModal !== "none") {
+        return null;
+      }
+      if (this.findActiveHubStation() === "ammo") {
+        out.kind = "hub-ammo";
+        out.targetId = "hub-ammo";
+        out.durationSec = HOLD_DURATION_HUB_AMMO_SEC;
+        return out as {
+          readonly kind: ContextPromptKind;
+          readonly targetId: string;
+          readonly durationSec: number;
+          readonly crate: SupplyCrateSimState | null;
+          readonly fort: FortificationSlotState | null;
+        };
+      }
+      return null;
+    }
+
+    if (this.mode !== "playing") {
+      return null;
+    }
+
+    if (this.player.inVehicle) {
+      out.kind = "exit-vehicle";
+      out.targetId = "maverick-exit";
+      out.durationSec = HOLD_DURATION_EXIT_VEHICLE_SEC;
+      return out as {
+        readonly kind: ContextPromptKind;
+        readonly targetId: string;
+        readonly durationSec: number;
+        readonly crate: SupplyCrateSimState | null;
+        readonly fort: FortificationSlotState | null;
+      };
+    }
+
+    if (this.vehicle.disabledSec > 0) {
+      if (this.canRepairVehicle()) {
+        out.kind = "repair-vehicle";
+        out.targetId = "maverick-repair";
+        out.durationSec =
+          HOLD_DURATION_REPAIR_VEHICLE_SEC / CLASS_SPECS[this.classId].winchPullMult;
+        return out as {
+          readonly kind: ContextPromptKind;
+          readonly targetId: string;
+          readonly durationSec: number;
+          readonly crate: SupplyCrateSimState | null;
+          readonly fort: FortificationSlotState | null;
+        };
+      }
+    } else {
+      if (
+        this.isAtVehicleAmmoBox() &&
+        this.vehicle.ammoBoxCooldownSec <= 0 &&
+        this.equippedWeaponNeedsAmmo()
+      ) {
+        out.kind = "vehicle-ammo-box";
+        out.targetId = "maverick-ammo-box";
+        out.durationSec = HOLD_DURATION_VEHICLE_AMMO_SEC;
+        return out as {
+          readonly kind: ContextPromptKind;
+          readonly targetId: string;
+          readonly durationSec: number;
+          readonly crate: SupplyCrateSimState | null;
+          readonly fort: FortificationSlotState | null;
+        };
+      }
+      if (this.canBoardVehicle()) {
+        out.kind = "enter-vehicle";
+        out.targetId = "maverick-enter";
+        out.durationSec = HOLD_DURATION_ENTER_VEHICLE_SEC;
+        return out as {
+          readonly kind: ContextPromptKind;
+          readonly targetId: string;
+          readonly durationSec: number;
+          readonly crate: SupplyCrateSimState | null;
+          readonly fort: FortificationSlotState | null;
+        };
+      }
+    }
+
+    const nearbyFort = this.findNearbyBuildableFortification(
+      this.player.x,
+      this.player.z,
+      FORTIFICATION_BUILD_RADIUS,
+    );
+    if (nearbyFort) {
+      out.kind = "build-fortification";
+      out.targetId = nearbyFort.id;
+      out.durationSec = HOLD_DURATION_BUILD_FORT_SEC;
+      out.fort = nearbyFort;
+      return out as {
+        readonly kind: ContextPromptKind;
+        readonly targetId: string;
+        readonly durationSec: number;
+        readonly crate: SupplyCrateSimState | null;
+        readonly fort: FortificationSlotState | null;
+      };
+    }
+
+    const nearbyCrate = this.findNearbyAvailableCrate(
+      this.player.x,
+      this.player.z,
+      CRATE_INTERACT_RADIUS,
+    );
+    if (nearbyCrate) {
+      out.kind = "supply-crate";
+      out.targetId = nearbyCrate.id;
+      out.durationSec = HOLD_DURATION_SUPPLY_CRATE_SEC;
+      out.crate = nearbyCrate;
+      return out as {
+        readonly kind: ContextPromptKind;
+        readonly targetId: string;
+        readonly durationSec: number;
+        readonly crate: SupplyCrateSimState | null;
+        readonly fort: FortificationSlotState | null;
+      };
+    }
+
+    return null;
+  }
+
+  /**
+   * Unified Hold-to-Interact + Tap-to-Reload state machine.
+   * Returns true if a mode-changing transition occurred (enter/exit vehicle or Hub modal open).
+   */
+  private stepInteractOrReload(
+    dt: number,
+    input: SimInputFrame,
+    combatInterrupt: boolean,
+  ): boolean {
+    const held = Boolean(input.interactOrReloadHeld);
+
+    if (combatInterrupt) {
+      this.resetInteractHold(false);
+      if (!held) {
+        this.interactHoldConsumed = false;
+      }
+      this.interactWasHeld = held;
+      return false;
+    }
+
+    const target = this.resolveActiveHoldTarget();
+    if (target) {
+      if (held && !this.interactHoldConsumed) {
+        if (
+          target.kind !== this.interactHoldKind ||
+          target.targetId !== this.interactHoldTargetId
+        ) {
+          this.interactHoldElapsedSec = 0;
+        }
+        this.interactHoldKind = target.kind;
+        this.interactHoldTargetId = target.targetId;
+        this.interactHoldRequiredSec = target.durationSec;
+        this.interactHoldElapsedSec += dt;
+
+        if (this.interactHoldElapsedSec >= target.durationSec) {
+          const completedKind = target.kind;
+          const completedCrate = target.crate;
+          const completedFort = target.fort;
+          this.resetInteractHold(false);
+          this.interactHoldConsumed = true;
+          this.interactWasHeld = held;
+
+          switch (completedKind) {
+            case "hub-ammo":
+              this.interactHubStation("ammo");
+              return false;
+            case "repair-vehicle":
+              this.vehicle.disabledSec = 0;
+              this.vehicle.armor = Math.round(this.vehicle.maxArmor * 0.65);
+              this.emit({ type: "pickup-crate" });
+              this.setRadio("MAVERICK", "Field wrench patch complete! Armor restored.", 3.5);
+              return false;
+            case "vehicle-ammo-box":
+              this.tryGrabVehicleAmmoBox();
+              return false;
+            case "enter-vehicle":
+              this.setInVehicle(true);
+              this.emit({ type: "vehicle-toggle", entered: true });
+              return true;
+            case "exit-vehicle":
+              this.setInVehicle(false);
+              this.emit({ type: "vehicle-toggle", entered: false });
+              return true;
+            case "build-fortification":
+              if (completedFort) {
+                this.tryBuildFortification(completedFort);
+              }
+              return false;
+            case "supply-crate":
+              if (completedCrate) {
+                this.collectCrate(completedCrate);
+              }
+              return false;
+            default:
+              return false;
+          }
+        }
+
+        this.interactWasHeld = held;
+        return false;
+      }
+
+      if (!held) {
+        if (
+          (this.interactWasHeld || input.interactOrReloadPressed) &&
+          !this.interactHoldConsumed &&
+          this.interactHoldElapsedSec < INTERACT_TAP_RELOAD_MAX_SEC &&
+          !this.player.inVehicle
+        ) {
+          this.tryStartReload();
+        }
+        this.resetInteractHold(true);
+        return false;
+      }
+
+      // Held while already consumed: wait for release latch
+      this.interactHoldElapsedSec = 0;
+      this.interactHoldKind = null;
+      this.interactHoldTargetId = null;
+      this.interactHoldRequiredSec = 0;
+      this.interactWasHeld = held;
+      return false;
+    }
+
+    // No hold-eligible target active
+    this.resetInteractHold(false);
+    if (!held) {
+      this.interactHoldConsumed = false;
+    }
+    if (input.interactOrReloadPressed && !this.player.inVehicle) {
+      if (this.mode === "hub") {
+        const hubStation = this.findActiveHubStation();
+        if (hubStation === "barracks" || hubStation === "locker") {
+          this.interactHubStation(hubStation);
+          this.interactWasHeld = held;
+          return true;
+        }
+      }
+      this.tryStartReload();
+    }
+    this.interactWasHeld = held;
+    return false;
+  }
+
   private stepOnFootControl(dt: number, input: SimInputFrame): void {
     const aimDeltaYaw = Number.isFinite(input.aimDeltaYaw) ? input.aimDeltaYaw : 0;
     const aimDeltaPitch = Number.isFinite(input.aimDeltaPitch) ? input.aimDeltaPitch : 0;
@@ -1942,56 +2360,26 @@ export class SludgeSquadSimulation {
     this.player.pitch = clamp(this.player.pitch + aimDeltaPitch, -1.25, 1.25, 0);
 
     // Weapon switching
+    let weaponSwapped = false;
     if (input.selectWeapon && input.selectWeapon !== this.player.activeWeapon) {
       this.switchWeapon(input.selectWeapon);
+      weaponSwapped = true;
     } else if (input.cycleWeaponPressed) {
       const currentIdx = WEAPON_ORDER.indexOf(this.player.activeWeapon);
       const nextWeapon = WEAPON_ORDER[(currentIdx + 1) % WEAPON_ORDER.length] ?? "assault-rifle";
       this.switchWeapon(nextWeapon);
+      weaponSwapped = true;
     }
 
-    // Interact / Hub Stations / Fortifications / Repair / Ammo Box / Enter Maverick / Crate / Reload
-    if (input.interactOrReloadPressed) {
-      if (this.mode === "hub") {
-        const hubStation = this.findActiveHubStation();
-        if (hubStation) {
-          this.interactHubStation(hubStation);
-          return;
-        }
-        this.tryStartReload();
-      } else if (this.vehicle.disabledSec > 0 && this.canRepairVehicle()) {
-        this.vehicle.disabledSec = 0;
-        this.vehicle.armor = Math.round(this.vehicle.maxArmor * 0.65);
-        this.emit({ type: "pickup-crate" });
-        this.setRadio("MAVERICK", "Field wrench patch complete! Armor restored.", 3.5);
-      } else if (
-        this.vehicle.disabledSec <= 0 &&
-        this.isAtVehicleAmmoBox() &&
-        this.vehicle.ammoBoxCooldownSec <= 0 &&
-        this.equippedWeaponNeedsAmmo()
-      ) {
-        this.tryGrabVehicleAmmoBox();
-      } else if (this.vehicle.disabledSec <= 0 && this.canBoardVehicle()) {
-        this.setInVehicle(true);
-        this.emit({ type: "vehicle-toggle", entered: true });
-        return;
-      } else {
-        const nearbyFort = this.findNearbyBuildableFortification(
-          this.player.x,
-          this.player.z,
-          FORTIFICATION_BUILD_RADIUS,
-        );
-        if (nearbyFort) {
-          this.tryBuildFortification(nearbyFort);
-        } else {
-          const nearbyCrate = this.findNearbyAvailableCrate(this.player.x, this.player.z, 3.8);
-          if (nearbyCrate) {
-            this.collectCrate(nearbyCrate);
-          } else {
-            this.tryStartReload();
-          }
-        }
-      }
+    // Unified Hold-to-Interact / Instant Hub Terminals / Tap-to-Reload
+    const combatInterrupt =
+      weaponSwapped ||
+      input.fireHeld ||
+      input.meleePressed ||
+      input.grenadePressed ||
+      input.skillPressed;
+    if (this.stepInteractOrReload(dt, input, combatInterrupt)) {
+      return;
     }
 
     // ADS & Sprint
@@ -2061,6 +2449,10 @@ export class SludgeSquadSimulation {
     );
     this.player.x = resolved.x;
     this.player.z = resolved.z;
+
+    if (this.interactHoldKind !== null && !this.resolveActiveHoldTarget()) {
+      this.resetInteractHold(false);
+    }
 
     const terrainY = sampleTerrainHeight(this.player.x, this.player.z);
     const groundY = sampleSupportHeight(
@@ -3056,18 +3448,21 @@ export class SludgeSquadSimulation {
     this.player.grenadeCooldownSec = GRENADE_COOLDOWN_SEC;
     this.player.grenadeThrowTimerSec = GRENADE_THROW_ANIM_SEC;
 
-    const fx = Math.sin(this.player.yaw) * Math.cos(this.player.pitch);
+    const cosPitch = Math.cos(this.player.pitch);
+    const fx = Math.sin(this.player.yaw) * cosPitch;
     const fy = -Math.sin(this.player.pitch);
-    const fz = Math.cos(this.player.yaw) * Math.cos(this.player.pitch);
+    const fz = Math.cos(this.player.yaw) * cosPitch;
+    const rightX = Math.cos(this.player.yaw);
+    const rightZ = -Math.sin(this.player.yaw);
     this.spawnProjectile({
       kind: "grenade",
-      x: this.player.x + fx * 0.8,
-      y: this.player.y + PLAYER_EYE_HEIGHT - 0.15,
-      z: this.player.z + fz * 0.8,
-      vx: fx * 20,
-      vy: fy * 14 + 5.8,
-      vz: fz * 20,
-      ttlSec: 2.2,
+      x: this.player.x + fx * 0.9 - rightX * 0.18,
+      y: this.player.y + PLAYER_EYE_HEIGHT - 0.18,
+      z: this.player.z + fz * 0.9 - rightZ * 0.18,
+      vx: fx * 17.5,
+      vy: fy * 13.0 + 6.2,
+      vz: fz * 17.5,
+      ttlSec: GRENADE_FUSE_SEC,
       fromPlayer: true,
     });
   }
@@ -3161,10 +3556,8 @@ export class SludgeSquadSimulation {
 
   private stepVehicleControl(dt: number, input: SimInputFrame): void {
     this.vehicleGroundedSettled = false;
-    // Exit Maverick
-    if (input.interactOrReloadPressed) {
-      this.setInVehicle(false);
-      this.emit({ type: "vehicle-toggle", entered: false });
+    // Hold-to-Exit Maverick (latched until release so boarding never immediately re-triggers exit)
+    if (this.stepInteractOrReload(dt, input, false)) {
       return;
     }
 
@@ -3186,24 +3579,24 @@ export class SludgeSquadSimulation {
     }
     const fuelSpeedMult = this.vehicle.fuel > 0 ? 1 : 0.35;
 
-    // Mud physics
+    // Mud physics (deep marsh bogs Maverick down to ~3.49 m/s so winching matters!)
     const mud = sampleMudFactor(this.world, this.vehicle.x, this.vehicle.z);
     this.vehicle.inMud = mud > 0.12;
     this.vehicle.mudDepth += (mud - this.vehicle.mudDepth) * Math.min(1, dt * 6);
-    const mudSpeedMult = 1 - mud * 0.78;
+    const mudSpeedMult = Math.max(0.18, 1 - mud * 1.04);
 
     const maxForward = VEHICLE_TOP_SPEED * fuelSpeedMult * mudSpeedMult;
     const maxReverse = VEHICLE_REVERSE_SPEED * fuelSpeedMult * mudSpeedMult;
 
     const prevSpeed = this.vehicle.speed;
     if (throttle > 0.05) {
-      const accel = 16.5 * fuelSpeedMult * (1 - mud * 0.55);
+      const accel = 16.5 * fuelSpeedMult * Math.max(0.28, 1 - mud * 0.85);
       this.vehicle.speed = Math.min(maxForward, this.vehicle.speed + throttle * accel * dt);
     } else if (throttle < -0.05) {
       const brakeOrRev = this.vehicle.speed > 0.5 ? 24 : 11 * fuelSpeedMult;
       this.vehicle.speed = Math.max(-maxReverse, this.vehicle.speed + throttle * brakeOrRev * dt);
     } else {
-      const drag = 5.5 + mud * 12;
+      const drag = 5.5 + mud * 18;
       if (Math.abs(this.vehicle.speed) <= drag * dt) {
         this.vehicle.speed = 0;
       } else {
@@ -3213,7 +3606,7 @@ export class SludgeSquadSimulation {
 
     // Clamp overspeed when entering deep mud without winch
     if (!this.vehicle.winchActive && this.vehicle.speed > maxForward) {
-      this.vehicle.speed = Math.max(maxForward, this.vehicle.speed - dt * 14);
+      this.vehicle.speed = Math.max(maxForward, this.vehicle.speed - dt * 18);
     }
 
     // Steering turns vehicle proportional to speed (turret tracks chassis turn naturally)
@@ -3229,14 +3622,14 @@ export class SludgeSquadSimulation {
       this.vehicle.turretYaw = wrapAngleRad(this.vehicle.turretYaw + yawDelta);
     }
 
-    // Steel Winch (mud extraction & Blast Gate ripping!)
+    // Steel Winch (methodical non-additive cable pull for mud extraction & Blast Gate ripping!)
     let dxMove = Math.sin(this.vehicle.yaw) * this.vehicle.speed * dt;
     let dzMove = Math.cos(this.vehicle.yaw) * this.vehicle.speed * dt;
 
     if (input.winchHeld) {
-      this.stepVehicleWinch(dt, (pullDx, pullDz) => {
-        dxMove += pullDx;
-        dzMove += pullDz;
+      this.stepVehicleWinch(dt, throttle, (pullDx, pullDz) => {
+        dxMove = pullDx;
+        dzMove = pullDz;
       });
     } else if (this.vehicle.winchActive) {
       this.detachWinch();
@@ -3318,7 +3711,11 @@ export class SludgeSquadSimulation {
     }
   }
 
-  private stepVehicleWinch(dt: number, applyPull: (pullDx: number, pullDz: number) => void): void {
+  private stepVehicleWinch(
+    dt: number,
+    throttle: number,
+    setPullMove: (pullDx: number, pullDz: number) => void,
+  ): void {
     const classSpec = CLASS_SPECS[this.classId];
 
     if (!this.vehicle.winchActive || !this.vehicle.winchAnchorId) {
@@ -3363,17 +3760,19 @@ export class SludgeSquadSimulation {
       return;
     }
 
-    // Pulling toward a sturdy winch pylon — overcomes mud completely
+    // Pulling toward a sturdy winch pylon — steady, methodical taut-cable draw without catapulting
     if (dist <= 3.2) {
       this.detachWinch();
       return;
     }
 
-    const pullSpeed = VEHICLE_WINCH_PULL_SPEED * classSpec.winchPullMult;
+    const basePullSpeed = VEHICLE_WINCH_PULL_SPEED * classSpec.winchPullMult;
+    const throttleAssist = Math.max(0, throttle) * 0.5;
+    const pullSpeed = Math.min(basePullSpeed + 0.5, basePullSpeed + throttleAssist);
     const nx = dx / dist;
     const nz = dz / dist;
-    applyPull(nx * pullSpeed * dt, nz * pullSpeed * dt);
-    this.vehicle.speed = Math.max(this.vehicle.speed, pullSpeed * 0.55);
+    setPullMove(nx * pullSpeed * dt, nz * pullSpeed * dt);
+    this.vehicle.speed += (pullSpeed - this.vehicle.speed) * Math.min(1, dt * 6);
 
     const targetYaw = Math.atan2(nx, nz);
     const deltaYaw = wrapAngleRad(targetYaw - this.vehicle.yaw);
@@ -3680,6 +4079,7 @@ export class SludgeSquadSimulation {
       this.vehicle.disabledSec = VEHICLE_DISABLED_RECOVER_SEC;
       this.vehicle.speed = 0;
       this.detachWinch();
+      this.resetInteractHold(false);
       this.pushExplosionVfx(this.vehicle.x, this.vehicle.y + 1.3, this.vehicle.z, 4.5, "#FF5A1F");
       if (this.player.inVehicle) {
         this.setInVehicle(false);
@@ -4077,7 +4477,7 @@ export class SludgeSquadSimulation {
 
       p.ttlSec -= dt;
       if (p.kind === "grenade") {
-        p.vy -= 18 * dt;
+        p.vy -= GRENADE_GRAVITY * dt;
       } else if (p.kind === "acid-spit") {
         p.vy -= 4.5 * dt;
       }
@@ -4087,7 +4487,29 @@ export class SludgeSquadSimulation {
       p.z += p.vz * dt;
 
       const groundY = sampleTerrainHeight(p.x, p.z);
-      let impacted = p.ttlSec <= 0 || p.y <= groundY + 0.12;
+      let impacted = p.ttlSec <= 0;
+
+      if (!impacted && p.y <= groundY + 0.14) {
+        if (p.kind === "grenade") {
+          if (p.vy < -1.8 && p.ttlSec > 0.4) {
+            // Single crisp damped ground bounce before fuse detonation
+            p.y = groundY + 0.14;
+            p.vy = -p.vy * 0.34;
+            p.vx *= 0.55;
+            p.vz *= 0.55;
+            p.ttlSec = Math.min(p.ttlSec, 0.55);
+          } else {
+            // Settle gently on ground with blinking LED & danger ring until fuse hits 0
+            p.y = groundY + 0.12;
+            p.vy = 0;
+            const groundDamp = Math.max(0, 1 - dt * 10);
+            p.vx *= groundDamp;
+            p.vz *= groundDamp;
+          }
+        } else {
+          impacted = true;
+        }
+      }
 
       if (!impacted) {
         const projLimit = this.world.arenaHalfExtent - 0.25;
@@ -4335,8 +4757,6 @@ export class SludgeSquadSimulation {
   }
 
   private stepCrates(dt: number): void {
-    const collectRadius = this.player.inVehicle ? 4.2 : 2.4;
-    const collectRadiusSq = collectRadius * collectRadius;
     for (const crate of this.crates) {
       if (!crate.available) {
         crate.respawnTimerSec -= dt;
@@ -4344,12 +4764,6 @@ export class SludgeSquadSimulation {
           crate.available = true;
           crate.respawnTimerSec = 0;
         }
-        continue;
-      }
-      const dx = crate.x - this.player.x;
-      const dz = crate.z - this.player.z;
-      if (dx * dx + dz * dz <= collectRadiusSq) {
-        this.collectCrate(crate);
       }
     }
   }
@@ -5215,6 +5629,7 @@ export class SludgeSquadSimulation {
     }
     this.mode = victory ? "victory" : "defeat";
     this.detachWinch();
+    this.resetInteractHold(true);
     const { score, rank } = this.computeScoreAndRank();
     this.emit({ type: "mission-end", victory, rank, score });
   }
@@ -5521,7 +5936,40 @@ export class SludgeSquadSimulation {
     return this.objectiveScratch;
   }
 
-  private setPromptScratch(kind: ContextPrompt["kind"], label: string): ContextPrompt {
+  private computeGrenadeHazard(): GrenadeHazardIndicator | null {
+    if (this.mode !== "playing" && this.mode !== "hub") {
+      return null;
+    }
+    let nearest: ProjectileSimState | null = null;
+    let bestDistSq = GRENADE_HAZARD_RADIUS_M * GRENADE_HAZARD_RADIUS_M;
+    for (let i = 0; i < this.projectiles.length; i += 1) {
+      const p = this.projectiles[i];
+      if (!p || p.kind !== "grenade") continue;
+      const dx = p.x - this.player.x;
+      const dz = p.z - this.player.z;
+      const distSq = dx * dx + dz * dz;
+      if (distSq <= bestDistSq) {
+        bestDistSq = distSq;
+        nearest = p;
+      }
+    }
+    if (!nearest) {
+      return null;
+    }
+    const dx = nearest.x - this.player.x;
+    const dz = nearest.z - this.player.z;
+    const dist = Math.sqrt(bestDistSq);
+    const lookYaw = this.player.inVehicle ? this.vehicle.turretYaw : this.player.yaw;
+    const targetYaw = Math.atan2(dx, dz);
+    this.grenadeHazardScratch.distanceM = Math.max(0, Math.round(dist * 10) / 10);
+    this.grenadeHazardScratch.bearingDeg = Math.round(
+      (wrapAngleRad(targetYaw - lookYaw) * 180) / Math.PI,
+    );
+    this.grenadeHazardScratch.fuseRatio = clamp(1 - nearest.ttlSec / GRENADE_FUSE_SEC, 0, 1);
+    return this.grenadeHazardScratch;
+  }
+
+  private setPromptScratch(kind: ContextPromptKind, label: string): ContextPrompt {
     this.hudPromptScratch.kind = kind;
     this.hudPromptScratch.label = label;
     return this.hudPromptScratch;
@@ -5537,7 +5985,7 @@ export class SludgeSquadSimulation {
         return this.setPromptScratch("hub-locker", "Open Class Locker");
       }
       if (station === "ammo") {
-        return this.setPromptScratch("hub-ammo", "Refill Range Ammo & Grenades");
+        return this.setPromptScratch("hub-ammo", "HOLD TO REFILL RANGE AMMO");
       }
       return null;
     }
@@ -5547,6 +5995,9 @@ export class SludgeSquadSimulation {
     }
 
     if (this.player.inVehicle) {
+      if (this.interactHoldKind === "exit-vehicle") {
+        return this.setPromptScratch("exit-vehicle", "HOLD TO EXIT MAVERICK");
+      }
       if (this.vehicle.winchActive) {
         return null;
       }
@@ -5556,12 +6007,12 @@ export class SludgeSquadSimulation {
       if (this.vehicle.inMud && winchCandidate) {
         return this.setPromptScratch("winch-mud", "HOLD WINCH TO PULL FREE");
       }
-      return this.setPromptScratch("exit-vehicle", "EXIT MAVERICK");
+      return this.setPromptScratch("exit-vehicle", "HOLD TO EXIT MAVERICK");
     }
 
     if (this.vehicle.disabledSec > 0) {
       if (this.canRepairVehicle()) {
-        return this.setPromptScratch("repair-vehicle", "REPAIR MAVERICK");
+        return this.setPromptScratch("repair-vehicle", "HOLD TO REPAIR MAVERICK");
       }
     } else {
       if (
@@ -5572,11 +6023,11 @@ export class SludgeSquadSimulation {
         const spec = WEAPON_SPECS[this.player.activeWeapon];
         return this.setPromptScratch(
           "vehicle-ammo-box",
-          `GRAB ${spec.shortName} AMMO (+${String(spec.magSize)})`,
+          `HOLD TO GRAB ${spec.shortName} AMMO (+${String(spec.magSize)})`,
         );
       }
       if (this.canBoardVehicle()) {
-        return this.setPromptScratch("enter-vehicle", "ENTER MAVERICK 4x4");
+        return this.setPromptScratch("enter-vehicle", "HOLD TO ENTER MAVERICK 4x4");
       }
     }
 
@@ -5588,12 +6039,12 @@ export class SludgeSquadSimulation {
     if (nearbyFort) {
       return this.setPromptScratch(
         "build-fortification",
-        `BUILD ${nearbyFort.label.toUpperCase()} (${String(nearbyFort.cost)} PARTS)`,
+        `HOLD TO BUILD ${nearbyFort.label.toUpperCase()} (${String(nearbyFort.cost)} PARTS)`,
       );
     }
 
-    if (this.findNearbyAvailableCrate(this.player.x, this.player.z, 3.8)) {
-      return this.setPromptScratch("supply-crate", "RESUPPLY CRATE");
+    if (this.findNearbyAvailableCrate(this.player.x, this.player.z, CRATE_INTERACT_RADIUS)) {
+      return this.setPromptScratch("supply-crate", "HOLD TO RESUPPLY");
     }
 
     return null;

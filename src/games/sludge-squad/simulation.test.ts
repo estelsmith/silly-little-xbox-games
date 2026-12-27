@@ -37,6 +37,7 @@ function emptyInput(overrides: Partial<SimInputFrame> = {}): SimInputFrame {
     jumpPressed: false,
     meleePressed: false,
     interactOrReloadPressed: false,
+    interactOrReloadHeld: false,
     cycleWeaponPressed: false,
     selectWeapon: null,
     grenadePressed: false,
@@ -55,6 +56,26 @@ function stepFrames(
   const allEvents = [];
   for (let i = 0; i < count; i += 1) {
     allEvents.push(...sim.step(dt, input));
+  }
+  return allEvents;
+}
+
+function holdInteract(sim: SludgeSquadSimulation, durationSec: number, releaseAfter = true) {
+  const frames = Math.ceil(durationSec / FIXED_DT) + 1;
+  const allEvents = [];
+  for (let i = 0; i < frames; i += 1) {
+    allEvents.push(
+      ...sim.step(
+        FIXED_DT,
+        emptyInput({
+          interactOrReloadPressed: i === 0,
+          interactOrReloadHeld: true,
+        }),
+      ),
+    );
+  }
+  if (releaseAfter) {
+    allEvents.push(...sim.step(FIXED_DT, emptyInput({ interactOrReloadHeld: false })));
   }
   return allEvents;
 }
@@ -281,7 +302,7 @@ describe("SludgeSquadSimulation", () => {
     sim.startMission();
     sim.enemies = [];
 
-    // Walk up to Maverick's left side door facing the door and enter
+    // Walk up to Maverick's left side door facing the door and hold X/R to enter
     const vCos = Math.cos(sim.vehicle.yaw);
     const vSin = Math.sin(sim.vehicle.yaw);
     sim.setPlayerPose(
@@ -289,20 +310,27 @@ describe("SludgeSquadSimulation", () => {
       sim.vehicle.z + vSin * 2.2,
       sim.vehicle.yaw + Math.PI * 0.5,
     );
-    const enterEvents = sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    const enterEvents = holdInteract(sim, 0.55);
     expect(sim.player.inVehicle).toBe(true);
     expect(enterEvents.some((e) => e.type === "vehicle-toggle" && e.entered)).toBe(true);
 
-    // Mud bogging slows Maverick, then Winch pulls it forward even at 0 fuel!
+    // Deep mud slows Maverick to ~half speed (<= 4.0 m/s), then methodical Winch pulls it steadily even at 0 fuel!
+    sim.setVehiclePose(-12, -20, 0, 0);
+    sim.vehicle.fuel = 100;
+    stepFrames(sim, 90, emptyInput({ moveY: -1 }));
+    expect(sim.vehicle.inMud).toBe(true);
+    expect(sim.vehicle.speed).toBeLessThanOrEqual(4.0);
+
     sim.setVehiclePose(-12, -20, 0, 0);
     sim.vehicle.fuel = 0;
     stepFrames(sim, 20, emptyInput({ moveY: -1 }));
     expect(sim.vehicle.inMud).toBe(true);
     const boggedZ = sim.vehicle.z;
 
-    const winchEvents = stepFrames(sim, 35, emptyInput({ winchHeld: true }));
+    const winchEvents = stepFrames(sim, 60, emptyInput({ winchHeld: true }));
     expect(winchEvents.some((e) => e.type === "winch-tick")).toBe(true);
     expect(sim.vehicle.z).toBeGreaterThan(boggedZ + 4);
+    expect(sim.vehicle.z).toBeLessThan(boggedZ + 8);
 
     // Release winch cleanly
     sim.step(FIXED_DT, emptyInput({ winchHeld: false }));
@@ -336,13 +364,14 @@ describe("SludgeSquadSimulation", () => {
     expect(empEvents.some((e) => e.type === "emp-blast")).toBe(true);
     expect(sim.vehicle.empFlashSec).toBeGreaterThan(0);
 
-    // Exit Maverick
-    const exitEvents = sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    // Exit Maverick via hold-to-interact
+    const exitEvents = holdInteract(sim, 0.4);
     expect(sim.player.inVehicle).toBe(false);
     expect(exitEvents.some((e) => e.type === "vehicle-toggle" && !e.entered)).toBe(true);
 
     // Vehicle auto-recovery after being disabled (0 armor)
     sim.setInVehicle(true);
+    sim.setVehiclePose(0, -48, 0, 10);
     sim.vehicle.armor = 1;
     // Ram a Slob boss or let enemy break armor
     sim.spawnSlobBossAt(sim.vehicle.x, sim.vehicle.z + 2.5);
@@ -407,26 +436,47 @@ describe("SludgeSquadSimulation", () => {
     expect(hud.score).toBeGreaterThan(0);
   });
 
-  it("handles Defeat, Supply Crate auto-collection & respawn, enemy caps, and debug helpers", () => {
+  it("handles Defeat, Solid Supply Crate hold-to-collect & respawn, enemy caps, and debug helpers", () => {
     const sim = new SludgeSquadSimulation("strike", 33);
     sim.startMission();
     sim.enemies = [];
 
-    // Supply crate pickup & 35s respawn anti-softlock
+    // Supply crate has solid collider, zero proximity auto-collect, hold-to-collect, & 35s respawn
     const crate1 = sim.crates[0];
     expect(crate1?.available).toBe(true);
     sim.player.hp = 30;
     sim.player.grenades = 0;
     sim.player.ammo["assault-rifle"].reserve = 0;
     if (crate1) {
-      sim.setPlayerPose(crate1.x, crate1.z, 0);
+      // Walking straight into crate1 from south is blocked by solid crate collider (halfD = 0.54 + playerR = 0.55 = 1.09m)
+      sim.setPlayerPose(crate1.x, crate1.z - 1.6, 0);
+      stepFrames(sim, 25, emptyInput({ moveY: -1 }));
+      expect(sim.player.z).toBeLessThanOrEqual(crate1.z - 1.05);
+      // Standing adjacent does NOT auto-collect
+      expect(crate1.available).toBe(true);
+      expect(sim.player.hp).toBe(30);
+
+      // Releasing hold early cancels cleanly without looting
+      stepFrames(sim, 20, emptyInput({ interactOrReloadHeld: true }));
+      const midHud = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+      expect(midHud.prompt?.kind).toBe("supply-crate");
+      expect(midHud.interactHoldDurationSec).toBeCloseTo(0.8, 2);
+      expect(midHud.interactHoldProgress ?? 0).toBeGreaterThan(0.3);
+      expect(midHud.interactHoldProgress ?? 0).toBeLessThan(0.9);
+      sim.step(FIXED_DT, emptyInput({ interactOrReloadHeld: false }));
+      expect(
+        sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).interactHoldProgress,
+      ).toBe(0);
+      expect(crate1.available).toBe(true);
+
+      // Completing full 0.80s hold collects crate!
+      const crateEvents = holdInteract(sim, 0.8);
+      expect(crateEvents.some((e) => e.type === "pickup-crate")).toBe(true);
+      expect(crate1.available).toBe(false);
+      expect(sim.player.hp).toBe(70);
+      expect(sim.player.grenades).toBe(2);
+      expect(sim.player.ammo["assault-rifle"].reserve).toBe(180);
     }
-    const crateEvents = sim.step(FIXED_DT, emptyInput());
-    expect(crateEvents.some((e) => e.type === "pickup-crate")).toBe(true);
-    expect(crate1?.available).toBe(false);
-    expect(sim.player.hp).toBe(70);
-    expect(sim.player.grenades).toBe(2);
-    expect(sim.player.ammo["assault-rifle"].reserve).toBe(180);
 
     // Move away and advance 35s -> crate respawns!
     sim.godMode = true;
@@ -474,13 +524,13 @@ describe("SludgeSquadSimulation", () => {
     sim.startMission();
     sim.enemies = [];
 
-    // Disabled Maverick manual hood repair (facing the truck flank/hood)
+    // Disabled Maverick manual hood repair (facing the truck flank/hood, hold X/R 0.90s)
     sim.vehicle.disabledSec = 5;
     sim.vehicle.armor = 0;
     sim.setPlayerPose(sim.vehicle.x - 2, sim.vehicle.z, Math.PI * 0.5);
     const repairHud = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
     expect(repairHud.prompt?.kind).toBe("repair-vehicle");
-    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    holdInteract(sim, 0.9);
     expect(sim.vehicle.disabledSec).toBe(0);
     expect(sim.vehicle.armor).toBeGreaterThan(0);
 
@@ -619,13 +669,14 @@ describe("SludgeSquadSimulation", () => {
       expect(barrel1.exploded).toBe(false);
     }
 
-    // 4. Frag grenade arcs cleanly OVER 1.3m waist-high cover barrier (outpost-barrier-w at z = -48.2)
-    sim.setPlayerPose(-8, -51, 0, -0.35);
+    // 4. Frag grenade arcs cleanly OVER 1.3m waist-high cover barrier (extract-barrier-w at z in [72, 73.5])
+    sim.openBlastGate();
+    sim.setPlayerPose(-15, 69.5, 0, -0.35);
     sim.step(FIXED_DT, emptyInput({ grenadePressed: true }));
-    // Step 15 frames (~0.25s, grenade passes over z = -48.2 at y > 2.2m) — must NOT explode mid-air on barrier
+    // Step 15 frames (~0.25s, grenade passes over z = 72..73.5 well above y = 1.3m) — must NOT explode mid-air on barrier
     const earlyEvents = stepFrames(sim, 15, emptyInput());
     expect(earlyEvents.some((e) => e.type === "explosion" && e.kind === "grenade")).toBe(false);
-    expect(sim.projectiles.some((p) => p.kind === "grenade" && p.z > -47.4)).toBe(true);
+    expect(sim.projectiles.some((p) => p.kind === "grenade" && p.z > 73.5)).toBe(true);
 
     // 5. While Blast Gate is closed and player is south, Nest #2 (north of gate) does not waste horde spawns
     sim.enemies = [];
@@ -937,8 +988,8 @@ describe("SludgeSquadSimulation", () => {
     expect(promptReady?.label).toContain("SHOTGUN");
     expect(promptReady?.label).toContain(`+${String(WEAPON_SPECS["holo-shotgun"].magSize)}`);
 
-    // Interact grabs exactly one clip (8 rounds) for Shotgun ONLY and starts 30s cooldown
-    const grabEvents = sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    // Hold-interact grabs exactly one clip (8 rounds) for Shotgun ONLY and starts 30s cooldown
+    const grabEvents = holdInteract(sim, 0.65);
     expect(sim.player.inVehicle).toBe(false);
     expect(sim.player.ammo["holo-shotgun"].reserve).toBe(10 + WEAPON_SPECS["holo-shotgun"].magSize);
     expect(sim.player.ammo["holo-shotgun"].mag).toBe(4);
@@ -964,7 +1015,7 @@ describe("SludgeSquadSimulation", () => {
     sim.setActiveWeapon("assault-rifle");
     sim.player.ammo["assault-rifle"].mag = 12;
     sim.player.ammo["assault-rifle"].reserve = WEAPON_SPECS["assault-rifle"].maxReserve;
-    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    holdInteract(sim, 0.65);
     expect(sim.player.ammo["assault-rifle"].mag).toBe(WEAPON_SPECS["assault-rifle"].magSize);
     expect(sim.player.ammo["assault-rifle"].reserve).toBe(WEAPON_SPECS["assault-rifle"].maxReserve);
     expect(sim.vehicle.ammoBoxCooldownSec).toBeCloseTo(VEHICLE_AMMO_BOX_COOLDOWN_SEC, 1);
@@ -1350,8 +1401,8 @@ describe("SludgeSquadSimulation", () => {
     expect(Math.abs(sim.vehicle.steerAngle)).toBeGreaterThan(0.2);
     expect(sim.vehicle.speed).toBeGreaterThan(5);
 
-    // Exit Maverick mid-maneuver
-    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    // Exit Maverick mid-maneuver via hold-to-interact
+    holdInteract(sim, 0.4);
     expect(sim.player.inVehicle).toBe(false);
 
     // Step ~1.5s on foot -> pitchTilt, rollTilt, steerAngle, and speed settle cleanly to exact 0
@@ -1505,21 +1556,21 @@ describe("SludgeSquadSimulation", () => {
     sim.setVehiclePose(0, -50, 0, 0);
     sim.player.ammo["assault-rifle"].mag = 20;
 
-    // 1. Left side door facing door (East, yaw = +pi/2) -> enter-vehicle & boards
+    // 1. Left side door facing door (East, yaw = +pi/2) -> enter-vehicle & boards on hold
     sim.setPlayerPose(-2.2, -50, Math.PI * 0.5, 0);
     expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt?.kind).toBe(
       "enter-vehicle",
     );
-    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    holdInteract(sim, 0.55);
     expect(sim.player.inVehicle).toBe(true);
     sim.setInVehicle(false);
 
-    // 2. Right side door facing door (West, yaw = -pi/2) -> enter-vehicle & boards
+    // 2. Right side door facing door (West, yaw = -pi/2) -> enter-vehicle & boards on hold
     sim.setPlayerPose(2.2, -50, -Math.PI * 0.5, 0);
     expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt?.kind).toBe(
       "enter-vehicle",
     );
-    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    holdInteract(sim, 0.55);
     expect(sim.player.inVehicle).toBe(true);
     sim.setInVehicle(false);
 
@@ -1549,7 +1600,7 @@ describe("SludgeSquadSimulation", () => {
     expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt?.kind).toBe(
       "vehicle-ammo-box",
     );
-    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    holdInteract(sim, 0.65);
     expect(sim.player.inVehicle).toBe(false);
     expect(sim.player.ammo["assault-rifle"].reserve).toBe(90);
     expect(sim.vehicle.ammoBoxCooldownSec).toBeGreaterThan(0);
@@ -1560,7 +1611,7 @@ describe("SludgeSquadSimulation", () => {
     expect(sim.player.inVehicle).toBe(false);
     expect(sim.player.reloadingSec).toBeGreaterThan(0);
 
-    // 6. Standing in front of hood facing South (yaw = pi): active -> cannot board; disabled -> repairs!
+    // 6. Standing in front of hood facing South (yaw = pi): active -> cannot board; disabled -> repairs on hold!
     sim.setActiveWeapon("assault-rifle");
     sim.player.ammo["assault-rifle"].mag = 30;
     sim.setPlayerPose(0, -46.8, Math.PI, 0);
@@ -1576,9 +1627,9 @@ describe("SludgeSquadSimulation", () => {
     // Behind rear tailgate while disabled -> cannot repair
     sim.setPlayerPose(0, -53.2, 0, 0);
     expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt).toBeNull();
-    // Back at hood facing truck -> repairs cleanly
+    // Back at hood facing truck -> repairs cleanly on hold
     sim.setPlayerPose(0, -46.8, Math.PI, 0);
-    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    holdInteract(sim, 0.9);
     expect(sim.vehicle.disabledSec).toBe(0);
     expect(sim.vehicle.armor).toBeGreaterThan(0);
   });
@@ -1741,7 +1792,7 @@ describe("SludgeSquadSimulation", () => {
     expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt?.kind).toBe(
       "hub-ammo",
     );
-    const ammoEvents = sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    const ammoEvents = holdInteract(sim, 0.55);
     expect(ammoEvents.some((e) => e.type === "hub-interact" && e.station === "ammo")).toBe(true);
     expect(sim.player.ammo["assault-rifle"].mag).toBe(WEAPON_SPECS["assault-rifle"].magSize);
     expect(sim.player.ammo["assault-rifle"].reserve).toBe(WEAPON_SPECS["assault-rifle"].maxReserve);
@@ -2017,11 +2068,11 @@ describe("SludgeSquadSimulation", () => {
     const crate1 = sim.crates[0];
     expect(crate1).toBeDefined();
     if (crate1) {
-      sim.setPlayerPose(crate1.x, crate1.z, 0, 0);
-      sim.step(FIXED_DT, emptyInput());
+      sim.setPlayerPose(crate1.x, crate1.z - 1.6, 0, 0);
+      holdInteract(sim, 0.8);
       expect(sim.spareParts).toBe(2);
       crate1.available = true;
-      sim.step(FIXED_DT, emptyInput());
+      holdInteract(sim, 0.8);
       expect(sim.spareParts).toBe(2);
     }
 
@@ -2049,16 +2100,16 @@ describe("SludgeSquadSimulation", () => {
     sim.setPlayerPose(wireSlot.x, wireSlot.z - 1.5, 0, 0);
     const fortPrompt = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt;
     expect(fortPrompt?.kind).toBe("build-fortification");
-    const buildEvents = sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    const buildEvents = holdInteract(sim, 0.7);
     expect(wireSlot.built).toBe(true);
     expect(sim.spareParts).toBe(2);
     expect(
       buildEvents.some((e) => e.type === "fortification-built" && e.kind === "barbed-wire"),
     ).toBe(true);
 
-    // Build Shock Coil via interact (cost 2 -> 0 parts remaining) & Auto-Turret via debug helper
+    // Build Shock Coil via hold-interact (cost 2 -> 0 parts remaining) & Auto-Turret via debug helper
     sim.setPlayerPose(coilSlot.x, coilSlot.z - 1.5, 0, 0);
-    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    holdInteract(sim, 0.7);
     expect(coilSlot.built).toBe(true);
     expect(sim.spareParts).toBe(0);
     expect(sim.buildFortification(turretSlot.id)).toBe(true);
@@ -2341,10 +2392,10 @@ describe("SludgeSquadSimulation", () => {
 
     // 3. Barrel explosion: 1.55s VFX TTL, distance-attenuated cameraShake within 24m, zombie launch + gore burst
     sim.setActiveWeapon("assault-rifle");
-    const barrel = sim.barrels.find((b) => b.id === "barrel-1");
+    const barrel = sim.barrels.find((b) => b.id === "barrel-2");
     expect(barrel).toBeDefined();
     if (barrel) {
-      // Spawn a Roamer right next to barrel-1 and aim from 10m away
+      // Spawn a Roamer right next to barrel-2 (clear sightline through open Outpost Gate) and aim from 10m away
       sim.spawnHordeAround(barrel.x, barrel.z, 1, false);
       const victim = sim.enemies[sim.enemies.length - 1];
       if (victim) {
@@ -2389,5 +2440,139 @@ describe("SludgeSquadSimulation", () => {
         expect(sim.cameraShake).toBe(0);
       }
     }
+  });
+
+  it("enforces unified Hold-to-Interact latch, Tap-to-Reload near hold targets, combat cancellation, and debug hooks", () => {
+    const sim = new SludgeSquadSimulation("strike", 401);
+    sim.startMission();
+    sim.godMode = true;
+    sim.enemies = [];
+
+    // 1. Quick tap (< 0.22s) right next to Maverick tailgate triggers Tap-to-Reload instead of grabbing ammo
+    sim.setVehiclePose(0, -50, 0, 0);
+    sim.setPlayerPose(0, -53.2, 0, 0);
+    sim.player.ammo["assault-rifle"].mag = 12;
+    sim.player.ammo["assault-rifle"].reserve = 60;
+    expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt?.kind).toBe(
+      "vehicle-ammo-box",
+    );
+    // Hold for 5 frames (~0.083s < 0.22s), then release -> reloads AR without grabbing tailgate ammo!
+    stepFrames(sim, 5, emptyInput({ interactOrReloadHeld: true }));
+    expect(sim.vehicle.ammoBoxCooldownSec).toBe(0);
+    expect(sim.player.reloadingSec).toBe(0);
+    const tapReleaseEvents = sim.step(FIXED_DT, emptyInput({ interactOrReloadHeld: false }));
+    expect(tapReleaseEvents.some((e) => e.type === "reload-start")).toBe(true);
+    expect(sim.player.reloadingSec).toBeGreaterThan(0);
+    expect(sim.vehicle.ammoBoxCooldownSec).toBe(0);
+
+    // 2. Latch after completing Enter Maverick: keeping button held must NOT immediately trigger Exit!
+    sim.setPlayerPose(-2.2, -50, Math.PI * 0.5, 0);
+    const enterHoldEvents = holdInteract(sim, 0.55, false); // keep held!
+    expect(sim.player.inVehicle).toBe(true);
+    expect(enterHoldEvents.some((e) => e.type === "vehicle-toggle" && e.entered)).toBe(true);
+    // Keep holding for a full second (> 0.40s exit hold) -> latch keeps player inside Maverick!
+    const latchedEvents = stepFrames(sim, 60, emptyInput({ interactOrReloadHeld: true }));
+    expect(sim.player.inVehicle).toBe(true);
+    expect(latchedEvents.some((e) => e.type === "vehicle-toggle")).toBe(false);
+    expect(
+      sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).interactHoldProgress,
+    ).toBe(0);
+    // Release once, then hold 0.40s -> exits cleanly!
+    sim.step(FIXED_DT, emptyInput({ interactOrReloadHeld: false }));
+    const exitEvents = holdInteract(sim, 0.4);
+    expect(sim.player.inVehicle).toBe(false);
+    expect(exitEvents.some((e) => e.type === "vehicle-toggle" && !e.entered)).toBe(true);
+
+    // 3. Firing while holding on a supply crate immediately cancels hold progress
+    const crate1 = sim.crates[0];
+    expect(crate1).toBeDefined();
+    if (crate1) {
+      sim.setPlayerPose(crate1.x, crate1.z - 1.6, 0, 0);
+      stepFrames(sim, 20, emptyInput({ interactOrReloadHeld: true }));
+      expect(
+        sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).interactHoldProgress ?? 0,
+      ).toBeGreaterThan(0.3);
+      sim.step(FIXED_DT, emptyInput({ interactOrReloadHeld: true, fireHeld: true }));
+      expect(
+        sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).interactHoldProgress,
+      ).toBe(0);
+
+      // 4. Frozen Contract C debug hooks: debugSetInteractHoldProgress & debugFireVehicleTurret
+      sim.debugSetInteractHoldProgress(0.62);
+      const dbgHud = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+      expect(dbgHud.interactHoldProgress).toBeCloseTo(0.62, 3);
+      expect(dbgHud.interactHoldKind).toBe("supply-crate");
+      sim.debugSetInteractHoldProgress(0);
+      expect(
+        sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).interactHoldProgress,
+      ).toBe(0);
+    }
+
+    sim.setInVehicle(true);
+    sim.vehicle.turretCooldownSec = 0;
+    sim.tracers = [];
+    sim.debugFireVehicleTurret();
+    expect(sim.vehicle.turretCooldownSec).toBeGreaterThan(0.05);
+    expect(sim.tracers.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("bounces thrown grenades once on terrain before detonation, blocks zombies via solid crates, and populates grenadeHazard HUD indicator", () => {
+    const sim = new SludgeSquadSimulation("strike", 402);
+    sim.startMission();
+    sim.godMode = true;
+    sim.enemies = [];
+
+    // 1. Solid supply crate blocks zombies too (they cannot walk straight through crate-1)
+    const crate1 = sim.crates[0];
+    expect(crate1).toBeDefined();
+    if (crate1) {
+      sim.setPlayerPose(crate1.x, crate1.z + 4.0, Math.PI, 0);
+      sim.spawnHordeAround(crate1.x, crate1.z - 1.5, 1, false);
+      const zombie = sim.enemies[0];
+      if (zombie) {
+        zombie.x = crate1.x;
+        zombie.z = crate1.z - 1.5;
+        stepFrames(sim, 35, emptyInput());
+        // Zombie cannot pass directly through the crate core (|dx| < 0.84 && |dz| < 0.54)
+        const insideCrate =
+          Math.abs(zombie.x - crate1.x) < 0.7 && Math.abs(zombie.z - crate1.z) < 0.45;
+        expect(insideCrate).toBe(false);
+      }
+    }
+
+    // 2. Frag grenade bounces once off terrain, populates grenadeHazard within 14m, and detonates at fuse end
+    sim.enemies = [];
+    sim.setPlayerPose(0, -60, 0, 0.35); // pitch down slightly so it hits flat ground ~10m ahead within 14m hazard range
+    sim.step(FIXED_DT, emptyInput({ grenadePressed: true }));
+    expect(sim.projectiles.some((p) => p.kind === "grenade")).toBe(true);
+
+    // Right after throw, grenadeHazard is populated with distance, bearing ~0 deg, and rising fuseRatio
+    const hudStart = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    expect(hudStart.grenadeHazard).not.toBeNull();
+    expect(hudStart.grenadeHazard?.distanceM ?? 99).toBeLessThan(14);
+    expect(Math.abs(hudStart.grenadeHazard?.bearingDeg ?? 99)).toBeLessThan(20);
+
+    let sawDownward = false;
+    let sawUpwardBounce = false;
+    let exploded = false;
+    for (let i = 0; i < 140; i += 1) {
+      const evs = sim.step(FIXED_DT, emptyInput());
+      if (evs.some((e) => e.type === "explosion" && e.kind === "grenade")) {
+        exploded = true;
+        break;
+      }
+      const g = sim.projectiles.find((p) => p.kind === "grenade");
+      if (g) {
+        if (g.vy < -1.0) sawDownward = true;
+        if (sawDownward && g.vy > 0.5) sawUpwardBounce = true;
+      }
+    }
+    expect(sawDownward).toBe(true);
+    expect(sawUpwardBounce).toBe(true);
+    expect(exploded).toBe(true);
+    // After detonation, grenadeHazard clears back to null
+    expect(
+      sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).grenadeHazard,
+    ).toBeNull();
   });
 });

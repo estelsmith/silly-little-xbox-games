@@ -68,10 +68,10 @@ function clamp(value: number, min: number, max: number): number {
 /**
  * Sample-based Web Audio Engine for Sludge Squad.
  *
- * Uses the shared `SoundBank` runtime (`src/shared/soundAssets.ts`) to play 50 mastered MP3 clips
+ * Uses the shared `SoundBank` runtime (`src/shared/soundAssets.ts`) to play 51 mastered MP3 clips
  * compiled from `assets-src/sludge-squad/audio.json`:
  * - Round-robin TangoFlux firearms, pitched-down M4 mounted MG, metallic reload stages, gore/impacts,
- *   warm concussive grenade & fuel-barrel explosions, and undead vocals
+ *   crisp concussive frag grenade & heavy fuel-barrel explosions, V8 ignition/shutoff, and undead vocals
  * - Seamless stereo V8 engine, mud-churn, and Pacific Northwest rain loops + thunder claps
  * - 4-state ACE-Step 1.5 MLX 80s horror 116 BPM D-minor adaptive soundtrack with crossfading
  * - Built-in subtle convolution reverb, master dynamics compressor, and music ducking on heavy hits
@@ -103,6 +103,7 @@ export class SludgeSquadAudio {
   private thunderTimer: ReturnType<typeof setInterval> | null = null;
 
   private engineWanted = false;
+  private engineLoopWasActive = false;
   private engineSpeedNorm = 0;
   private engineInMud = false;
   private engineRevBoost = 0;
@@ -252,7 +253,8 @@ export class SludgeSquadAudio {
     this.engineRevBoost = clamp(revBoost, 0, 1);
 
     if (!active || this.pageHidden || this.disposed) {
-      this.soundBank.syncLoop("v8-engine-loop", { active: false, gain: 0, fadeSec: 0.14 });
+      this.engineLoopWasActive = false;
+      this.soundBank.syncLoop("v8-engine-loop", { active: false, gain: 0, fadeSec: 0.12 });
       this.soundBank.syncLoop("mud-churn-loop", { active: false, gain: 0, fadeSec: 0.14 });
       return;
     }
@@ -349,6 +351,7 @@ export class SludgeSquadAudio {
     this.preloadStarted = false;
     this.targetMusicState = "silent";
     this.engineWanted = false;
+    this.engineLoopWasActive = false;
     this.rainWanted = false;
     this.stopThunderTimer();
     this.stopFlamerLoop(0.02);
@@ -837,9 +840,9 @@ export class SludgeSquadAudio {
     }
 
     const isFireball = kind === "fireball";
-    const baseGain = isFireball ? 0.78 : kind === "nuker" ? 0.86 : 0.88;
+    const baseGain = isFireball ? 0.78 : kind === "nuker" ? 0.86 : 0.98;
     const baseRate = isFireball ? 1.08 : kind === "nuker" ? 0.92 : 1.0;
-    const baseDuck = isFireball ? 0.14 : 0.18;
+    const baseDuck = isFireball ? 0.14 : kind === "nuker" ? 0.18 : 0.26;
 
     if (
       !this.soundBank.playGroup("grenade-explosion", {
@@ -885,10 +888,31 @@ export class SludgeSquadAudio {
     const ctx = this.getRunningContext();
     if (!ctx) return;
     this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("vehicle-door", {
-      rate: entered ? 0.96 : 1.06,
-      maxConcurrent: 2,
-    });
+    if (entered) {
+      if (
+        !this.soundBank.playClip("vehicle-ignition", {
+          rateJitter: 0.03,
+          sendToReverb: 0.12,
+          maxConcurrent: 1,
+        })
+      ) {
+        this.scheduleUiTone(ctx, 52, 128, 0.28, 0.18, "sawtooth", 0);
+      }
+      return;
+    }
+
+    this.engineLoopWasActive = false;
+    this.soundBank.syncLoop("v8-engine-loop", { active: false, gain: 0, fadeSec: 0.12 });
+    this.soundBank.syncLoop("mud-churn-loop", { active: false, gain: 0, fadeSec: 0.14 });
+    if (
+      !this.soundBank.playClip("vehicle-shutoff", {
+        rateJitter: 0.03,
+        sendToReverb: 0.1,
+        maxConcurrent: 1,
+      })
+    ) {
+      this.scheduleUiTone(ctx, 118, 42, 0.26, 0.16, "sawtooth", 0);
+    }
   }
 
   private playPickupCrate(): void {
@@ -1202,13 +1226,17 @@ export class SludgeSquadAudio {
       ? 0.48 + effectiveThrottle * 0.26
       : 0.38 + effectiveThrottle * 0.34;
 
-    this.soundBank.syncLoop("v8-engine-loop", {
+    const risingFromOff = !this.engineLoopWasActive;
+    const v8Started = this.soundBank.syncLoop("v8-engine-loop", {
       active: true,
       gain: engineGain,
       playbackRate: engineRate,
       lowpassHz: engineCutoff,
-      fadeSec: 0.1,
+      fadeSec: risingFromOff ? 0.35 : 0.1,
     });
+    if (v8Started) {
+      this.engineLoopWasActive = true;
+    }
 
     const mudActive = this.engineInMud && this.engineSpeedNorm > 0.05;
     this.soundBank.syncLoop("mud-churn-loop", {

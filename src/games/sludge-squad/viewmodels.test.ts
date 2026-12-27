@@ -8,6 +8,7 @@ import { Scene } from "@babylonjs/core/scene";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import { ToxicModelCatalog } from "./modelCatalog.ts";
+import { createMuzzleFlashRig } from "./muzzleFlash.ts";
 import type { GameMode, HubModalKind, PlayerSimState, WeaponId } from "./types.ts";
 import { ToxicViewmodelRenderer, type ViewmodelMotionInput } from "./viewmodels.ts";
 import { sampleTerrainHeight } from "./worldData.ts";
@@ -737,7 +738,7 @@ describe("ToxicViewmodelRenderer", () => {
     const baseNodes = scene.transformNodes.length;
 
     const renderer = new ToxicViewmodelRenderer(scene, camera, catalog);
-    expect(scene.textures.length).toBe(baseTextures + 5);
+    expect(scene.textures.length).toBe(baseTextures + 7);
 
     const weapons: readonly WeaponId[] = ["assault-rifle", "holo-shotgun", "flamethrower"];
     const sim = createTestSim();
@@ -894,10 +895,49 @@ describe("ToxicViewmodelRenderer", () => {
 
     const gunPivot = scene.getTransformNodeByName("toxic-vm-gun-pivot");
     const offhandRoot = scene.getTransformNodeByName("toxic-vm-offhand-throw-root");
+    const offhandAnchor = scene.getTransformNodeByName("toxic-vm-offhand-hand-anchor");
     const offhandGrenade = scene.getTransformNodeByName("toxic-vm-offhand-grenade-root");
-    const handLeftMesh = scene.meshes.find((m) => m.name.endsWith("_HandLeft"));
+    const handLeftMesh = scene.meshes.find((m) => m.name === "vm-tactical-hands_HandLeft");
+    const offhandHandLeftMesh = scene.meshes.find((m) => m.name === "vm-offhand-hands_HandLeft");
     expect(offhandRoot?.isEnabled()).toBe(false);
+    expect(offhandAnchor).not.toBeNull();
     expect(offhandGrenade?.isEnabled()).toBe(false);
+    // Real tactical-hands.glb HandLeft replaced all 7 primitive offhand fallback meshes & 5 fallback materials
+    expect(offhandHandLeftMesh).toBeDefined();
+    expect(offhandHandLeftMesh?.position.x).toBe(0);
+    expect(offhandHandLeftMesh?.position.y).toBe(0);
+    expect(offhandHandLeftMesh?.position.z).toBe(0);
+    expect(offhandHandLeftMesh?.rotationQuaternion).toBeNull();
+    expect(
+      scene.meshes.find(
+        (m) => m.name.startsWith("vm-offhand-hands_") && m.name.endsWith("HandRight"),
+      ),
+    ).toBeUndefined();
+    for (const fbName of [
+      "vm-offhand-forearm",
+      "vm-offhand-cuff",
+      "vm-offhand-wrist",
+      "vm-offhand-glove",
+      "vm-offhand-knuckles",
+      "vm-offhand-fingers",
+      "vm-offhand-thumb",
+    ]) {
+      expect(scene.getMeshByName(fbName)).toBeNull();
+    }
+    for (const fbMatName of [
+      "vm-offhand-sleeve-mat",
+      "vm-offhand-cuff-mat",
+      "vm-offhand-skin-mat",
+      "vm-offhand-glove-mat",
+      "vm-offhand-knuckle-mat",
+    ]) {
+      expect(scene.getMaterialByName(fbMatName)).toBeNull();
+    }
+    // Even during shader warmup, no ghost HandRight exists under offhandThrowRoot
+    renderer.setShaderWarmupActive(true);
+    expect(scene.meshes.some((m) => m.name === "vm-offhand-hands_HandRight")).toBe(false);
+    renderer.setShaderWarmupActive(false);
+
     // Real frag-grenade model replaced the procedural fallback meshes
     expect(scene.getMeshByName("vm-offhand-grenade-body")).toBeNull();
     expect(scene.meshes.some((m) => m.name.startsWith("vm-offhand-frag_"))).toBe(true);
@@ -1036,5 +1076,108 @@ describe("ToxicViewmodelRenderer", () => {
     expect(getEnabledMeshesByPrefix(scene, "vm-flame-puff-")).toHaveLength(0);
     expect(getEnabledMeshesByPrefix(scene, "vm-flame-spark-")).toHaveLength(0);
     expect(getEnabledMeshesByPrefix(scene, "vm-flame-smoke-")).toHaveLength(0);
+  });
+
+  it("drives upgraded 6-plane AR/Shotgun muzzle flashes with compensator vents, spark starbursts, and clean multi-rig texture ref-counting", () => {
+    const { engine, scene, catalog, renderer } = createRig();
+    cleanups.push(() => {
+      renderer.dispose();
+      catalog.dispose();
+      scene.dispose();
+      engine.dispose();
+    });
+
+    // All 6 upgraded firearm flash planes exist under vm-muzzle-node
+    const star = scene.getMeshByName("vm-muzzle-star");
+    const plumeH = scene.getMeshByName("vm-muzzle-plume-h");
+    const plumeV = scene.getMeshByName("vm-muzzle-plume-v");
+    const vent = scene.getMeshByName("vm-muzzle-vent");
+    const core = scene.getMeshByName("vm-muzzle-core-glow");
+    const spark = scene.getMeshByName("vm-muzzle-spark");
+    for (const m of [star, plumeH, plumeV, vent, core, spark]) {
+      expect(m).not.toBeNull();
+      expect(m?.renderingGroupId).toBe(1);
+      expect(m?.isPickable).toBe(false);
+    }
+
+    const sim = createTestSim({ mode: "playing" });
+    // AR extended ~60ms flash window (fireCooldownSec > 0.045 && recoil > 0.14)
+    sim.player.activeWeapon = "assault-rifle";
+    sim.player.fireCooldownSec = 0.055;
+    sim.player.recoilKick = 0.2;
+    renderer.sync(sim, 1 / 60);
+    expect(scene.getTransformNodeByName("vm-muzzle-node")?.isEnabled()).toBe(true);
+    const arStarScale = star?.scaling.x ?? 0;
+    const arVentScaleX = vent?.scaling.x ?? 0;
+    const arSparkVis = spark?.visibility ?? 0;
+    const arRoll1 = star?.rotation.z ?? 0;
+
+    // Second AR shot spike randomizes axial roll
+    sim.player.recoilKick = 0.85;
+    sim.player.fireCooldownSec = 0.1;
+    renderer.sync(sim, 1 / 60);
+    expect(star?.rotation.z ?? 0).not.toBeCloseTo(arRoll1, 3);
+
+    // Shotgun produces punchier starburst, wider bilateral side-vent jets, and blazing radial spark needles
+    sim.player.activeWeapon = "holo-shotgun";
+    sim.player.recoilKick = 0.9;
+    sim.player.fireCooldownSec = 0.7;
+    renderer.sync(sim, 1 / 60);
+    expect(star?.scaling.x ?? 0).toBeGreaterThan(arStarScale * 1.25);
+    expect(vent?.scaling.x ?? 0).toBeGreaterThan(arVentScaleX * 1.8);
+    expect(spark?.visibility ?? 0).toBeGreaterThan(0.9);
+    expect(spark?.visibility ?? 0).toBeGreaterThan(arSparkVis);
+
+    // Direct createMuzzleFlashRig contract test (includeInGlow / excludeFromGlow / non-finite pulse / dispose)
+    const includedMeshes: unknown[] = [];
+    const excludedMeshes: unknown[] = [];
+    scene.effectLayers.push({
+      addIncludedOnlyMesh: (m: unknown) => {
+        includedMeshes.push(m);
+      },
+      addExcludedMesh: (m: unknown) => {
+        excludedMeshes.push(m);
+      },
+    } as never);
+
+    const rigParent = new TransformNode("test-turret-parent", scene);
+    const rigA = createMuzzleFlashRig(scene, {
+      namePrefix: "test-hmg-flash",
+      parent: rigParent,
+      starSize: 0.88,
+      plumeLength: 1.3,
+      plumeWidth: 0.44,
+      sideVentWidth: 0.82,
+      sideVentHeight: 0.28,
+      coreSize: 0.42,
+      includeInGlow: true,
+    });
+    const rigB = createMuzzleFlashRig(scene, {
+      namePrefix: "test-excl-flash",
+      parent: rigParent,
+      starSize: 0.4,
+      plumeLength: 0.6,
+      plumeWidth: 0.2,
+      sideVentWidth: 0.35,
+      sideVentHeight: 0.12,
+      coreSize: 0.2,
+      excludeFromGlow: true,
+    });
+
+    expect(rigA.getMeshes()).toHaveLength(6);
+    expect(includedMeshes).toEqual([rigA.starPlane, rigA.coreGlow]);
+    expect(excludedMeshes).toHaveLength(6);
+    expect(rigA.isEnabled()).toBe(false);
+    rigA.setEnabled(true);
+    expect(rigA.isEnabled()).toBe(true);
+    rigA.updatePulse(Number.NaN, Number.POSITIVE_INFINITY, Number.NaN, Number.NaN, Number.NaN);
+    expect(Number.isFinite(rigA.starPlane.scaling.x)).toBe(true);
+    expect(Number.isFinite(rigA.plumeH.position.z)).toBe(true);
+
+    rigA.dispose();
+    rigA.dispose(); // idempotent
+    rigB.dispose();
+    rigParent.dispose();
+    scene.effectLayers.length = 0;
   });
 });

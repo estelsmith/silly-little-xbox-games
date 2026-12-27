@@ -29,13 +29,14 @@
 // @source-hash zombie-death:9f3afdc36a1931a7
 // @source-hash boss-roar:63eba7985f4dff2c
 // @source-hash boss-slam:628f87f974fe7642
-// @source-hash grenade-explosion-1:400dfdb295e1d706
-// @source-hash grenade-explosion-2:4abf8b570b6bb1eb
+// @source-hash grenade-explosion-1:5616522188dba050
+// @source-hash grenade-explosion-2:0a9872fef1add945
 // @source-hash explosion-heavy-1:acd3b242a662af14
 // @source-hash explosion-heavy-2:3497333cb0103ee5
 // @source-hash emp-blast:ac59a6ba8e07b411
 // @source-hash winch-ratchet:9890db26c3970d55
-// @source-hash vehicle-door:4c862ec0c4566b4d
+// @source-hash vehicle-ignition:ce5d0a73ddd626b0
+// @source-hash vehicle-shutoff:1504bb23860fb9c4
 // @source-hash maverick-rev:a00e1e0ba06c2879
 // @source-hash pickup-crate:4c83823a7c986f5c
 // @source-hash fortification-build:5032e0c90c9f29a3
@@ -87,7 +88,8 @@ import explosionHeavy1AudioUrl from "./audio/explosion-heavy-1.mp3";
 import explosionHeavy2AudioUrl from "./audio/explosion-heavy-2.mp3";
 import empBlastAudioUrl from "./audio/emp-blast.mp3";
 import winchRatchetAudioUrl from "./audio/winch-ratchet.mp3";
-import vehicleDoorAudioUrl from "./audio/vehicle-door.mp3";
+import vehicleIgnitionAudioUrl from "./audio/vehicle-ignition.mp3";
+import vehicleShutoffAudioUrl from "./audio/vehicle-shutoff.mp3";
 import maverickRevAudioUrl from "./audio/maverick-rev.mp3";
 import pickupCrateAudioUrl from "./audio/pickup-crate.mp3";
 import fortificationBuildAudioUrl from "./audio/fortification-build.mp3";
@@ -467,12 +469,12 @@ const GRENADE_EXPLOSION_1_AUDIO: CompiledAudioAsset = {
   id: "grenade-explosion-1",
   url: grenadeExplosion1AudioUrl,
   kind: "sfx",
-  durationSec: 2.168,
+  durationSec: 2.299,
   sampleRate: 44100,
   channels: 1,
-  bytes: 26376,
+  bytes: 27943,
   loop: false,
-  gain: 0.85,
+  gain: 0.96,
   group: "grenade-explosion",
 };
 
@@ -480,12 +482,12 @@ const GRENADE_EXPLOSION_2_AUDIO: CompiledAudioAsset = {
   id: "grenade-explosion-2",
   url: grenadeExplosion2AudioUrl,
   kind: "sfx",
-  durationSec: 2.168,
+  durationSec: 2.482,
   sampleRate: 44100,
   channels: 1,
-  bytes: 26376,
+  bytes: 30138,
   loop: false,
-  gain: 0.85,
+  gain: 0.96,
   group: "grenade-explosion",
 };
 
@@ -539,16 +541,28 @@ const WINCH_RATCHET_AUDIO: CompiledAudioAsset = {
   gain: 0.9,
 };
 
-const VEHICLE_DOOR_AUDIO: CompiledAudioAsset = {
-  id: "vehicle-door",
-  url: vehicleDoorAudioUrl,
+const VEHICLE_IGNITION_AUDIO: CompiledAudioAsset = {
+  id: "vehicle-ignition",
+  url: vehicleIgnitionAudioUrl,
   kind: "sfx",
-  durationSec: 0.888,
+  durationSec: 2.194,
   sampleRate: 44100,
   channels: 1,
-  bytes: 11016,
+  bytes: 26689,
   loop: false,
-  gain: 0.95,
+  gain: 0.9,
+};
+
+const VEHICLE_SHUTOFF_AUDIO: CompiledAudioAsset = {
+  id: "vehicle-shutoff",
+  url: vehicleShutoffAudioUrl,
+  kind: "sfx",
+  durationSec: 1.411,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 17285,
+  loop: false,
+  gain: 0.85,
 };
 
 const MAVERICK_REV_AUDIO: CompiledAudioAsset = {
@@ -755,7 +769,8 @@ export const AUDIO_ASSET_LIST: readonly CompiledAudioAsset[] = [
   EXPLOSION_HEAVY_2_AUDIO,
   EMP_BLAST_AUDIO,
   WINCH_RATCHET_AUDIO,
-  VEHICLE_DOOR_AUDIO,
+  VEHICLE_IGNITION_AUDIO,
+  VEHICLE_SHUTOFF_AUDIO,
   MAVERICK_REV_AUDIO,
   PICKUP_CRATE_AUDIO,
   FORTIFICATION_BUILD_AUDIO,

@@ -23,6 +23,7 @@ import { MAX_ACID_PUDDLES, MAX_ACTIVE_ZOMBIES, MAX_ZOMBIE_CORPSES } from "./cons
 import { includeMeshInGlow, type ShadowCasterRegistrar } from "./environmentIbl.ts";
 import { createGoreTexturePack, type GoreTexturePack } from "./goreTextures.ts";
 import type { ToxicModelCatalog } from "./modelCatalog.ts";
+import { createMuzzleFlashRig, type MuzzleFlashRig } from "./muzzleFlash.ts";
 import type { SludgeSquadSimulation } from "./simulation.ts";
 import type {
   BloodBurstVfxState,
@@ -56,12 +57,14 @@ const EXPLOSION_EMBER_COLOR = Color3.FromHexString("#A82208");
 const EXPLOSION_SMOKE_WARM_COLOR = Color3.FromHexString("#B84A14");
 const EXPLOSION_SMOKE_CHARCOAL_COLOR = Color3.FromHexString("#424A58");
 const EXPLOSION_RING_COLOR = Color3.FromHexString("#FFAC48");
-const GRENADE_BEACON_DIM_COLOR = Color3.FromHexString("#C81E12");
-const GRENADE_BEACON_HOT_COLOR = Color3.FromHexString("#FF5A20");
-const GRENADE_MODEL_SCALE = 1.75;
+const GRENADE_BEACON_DIM_COLOR = Color3.FromHexString("#FF2B1F");
+const GRENADE_BEACON_HOT_COLOR = Color3.FromHexString("#FFE08A");
+const GRENADE_MODEL_SCALE = 2.05;
 const MAX_GRENADE_SLOTS = 10;
-const GRENADE_TRAIL_WISPS = 5;
-const GRENADE_TRAIL_LIFE_SEC = 0.28;
+const GRENADE_TRAIL_WISPS = 12;
+const GRENADE_TRAIL_LIFE_SEC = 0.36;
+const GRENADE_TRAIL_EMIT_INTERVAL_SEC = 0.022;
+const GOLDEN_ANGLE_RAD = 2.399963229728653;
 const MAX_ACID_SPIT_SLOTS = 12;
 const ACID_SATELLITE_COUNT = 3;
 const ACID_TRAIL_FLECKS = 6;
@@ -104,7 +107,9 @@ const WARMUP_EXTRA_NODE_NAMES: readonly string[] = [
   "vm-muzzle-star",
   "vm-muzzle-plume-h",
   "vm-muzzle-plume-v",
+  "vm-muzzle-vent",
   "vm-muzzle-core-glow",
+  "vm-muzzle-spark",
   "toxic-vm-flame-stream-root",
   "vm-flame-nozzle-flare",
   "vm-flame-nozzle-jet",
@@ -301,6 +306,8 @@ interface GrenadeProjectileSlot {
   modelInstance: ModelInstance | null;
   readonly beaconMesh: Mesh;
   readonly beaconMat: StandardMaterial;
+  readonly groundRingMesh: Mesh;
+  readonly groundRingMat: StandardMaterial;
   readonly trailMeshes: readonly InstancedMesh[];
   readonly trailX: Float32Array;
   readonly trailY: Float32Array;
@@ -476,7 +483,10 @@ interface FortificationRig {
   readonly shockRingMat: StandardMaterial | null;
   readonly shockArcs: Mesh[];
   readonly turretHead: TransformNode | null;
-  readonly turretFlash: Mesh | null;
+  readonly turretFlashRig: MuzzleFlashRig | null;
+  turretBarrelSide: number;
+  turretFlashRoll: number;
+  lastFlashSec: number;
   rootEnabled: boolean;
   holoEnabled: boolean;
   builtEnabled: boolean;
@@ -525,7 +535,10 @@ export class ToxicEntitiesRenderer {
   private maverickUsingModel = false;
   private turretYawNode!: TransformNode;
   private turretPitchNode!: TransformNode;
-  private turretMuzzleFlash!: Mesh;
+  private turretFlashRig: MuzzleFlashRig | null = null;
+  private lastTurretCooldownSec = 0;
+  private turretBarrelSide = 1;
+  private turretFlashRoll = 0;
   private ammoBoxRoot!: TransformNode;
   private ammoBoxBeaconMesh!: Mesh;
   private ammoBoxBeaconMat!: StandardMaterial;
@@ -950,8 +963,9 @@ export class ToxicEntitiesRenderer {
         }
       }
     }
+    const turretFlashMeshes = this.turretFlashRig?.getMeshes() ?? [];
     for (const child of this.turretYawNode.getChildMeshes(false)) {
-      if (child !== this.turretMuzzleFlash) {
+      if (!turretFlashMeshes.includes(child)) {
         reg.registerShadowCaster(child, false);
       }
     }
@@ -985,8 +999,9 @@ export class ToxicEntitiesRenderer {
       this.unregisterHeroShadowCasters(this.maverickInstance.root);
     }
     this.unregisterMeshListShadowCasters(this.maverickFallbacks);
+    const turretFlashMeshes = this.turretFlashRig?.getMeshes() ?? [];
     for (const child of this.turretYawNode.getChildMeshes(false)) {
-      if (child !== this.turretMuzzleFlash) {
+      if (!turretFlashMeshes.includes(child)) {
         reg.unregisterShadowCaster(child, false);
       }
     }
@@ -1034,7 +1049,6 @@ export class ToxicEntitiesRenderer {
       specular: 0.42,
       maxLights: 4,
     });
-    const muzzleMat = this.makeEmissiveMat("maverick-turret-muzzle-mat", "#FFBC42");
 
     this.turretYawNode = new TransformNode("maverick-turret-yaw", scene);
     this.turretYawNode.parent = this.maverickChassis;
@@ -1134,18 +1148,22 @@ export class ToxicEntitiesRenderer {
       this.ownedMeshes.push(mergedPitch);
     }
 
-    this.turretMuzzleFlash = CreateSphere(
-      "maverick-turret-flash",
-      { diameter: 0.44, segments: 6 },
-      scene,
-    );
-    this.turretMuzzleFlash.parent = this.turretPitchNode;
-    this.turretMuzzleFlash.position.set(0, 0.04, 1.62);
-    this.turretMuzzleFlash.material = muzzleMat;
-    this.turretMuzzleFlash.isPickable = false;
-    this.turretMuzzleFlash.setEnabled(false);
-    includeMeshInGlow(scene, this.turretMuzzleFlash);
-    this.ownedMeshes.push(this.turretMuzzleFlash);
+    this.turretFlashRig = createMuzzleFlashRig(scene, {
+      namePrefix: "maverick-turret-flash",
+      rootNodeName: "maverick-turret-flash",
+      parent: this.turretPitchNode,
+      renderingGroupId: 0,
+      starSize: 0.88,
+      plumeLength: 1.3,
+      plumeWidth: 0.44,
+      sideVentWidth: 0.82,
+      sideVentHeight: 0.28,
+      coreSize: 0.42,
+      sparkSize: 1.15,
+      includeInGlow: true,
+    });
+    this.turretFlashRig.root.position.set(0.08, 0.04, 1.58);
+    this.turretFlashRig.setEnabled(false);
 
     // Rear tailgate mounted tactical ammo box (merged into 1 static vertex-colored mesh + 1 beacon)
     this.ammoBoxBeaconMat = this.makeEmissiveMat("maverick-ammo-beacon-mat", "#5CFF3B", {
@@ -2258,15 +2276,17 @@ export class ToxicEntitiesRenderer {
     grenadeProto.isPickable = false;
     this.grenadeFallbackProto = grenadeProto;
 
-    const grenadeTrailMat = this.makeEmissiveMat("proj-grenade-trail-mat", "#6C7686", {
-      alpha: 0.34,
+    const grenadeTrailMat = this.makeEmissiveMat("proj-grenade-trail-mat", "#FFB45C", {
+      alpha: 0.62,
       backFaceCulling: false,
       freeze: false,
     });
+    grenadeTrailMat.alphaMode = Constants.ALPHA_ADD;
     grenadeTrailMat.disableDepthWrite = true;
     grenadeTrailMat.maxSimultaneousLights = 0;
-    if (smokeTex) {
-      grenadeTrailMat.opacityTexture = smokeTex;
+    const grenadeTrailTex = this.explosionCoreTex ?? smokeTex;
+    if (grenadeTrailTex) {
+      grenadeTrailMat.opacityTexture = grenadeTrailTex;
     }
     grenadeTrailMat.freeze();
     const grenadeTrailProto = CreatePlane("proj-grenade-trail-proto", { size: 1 }, this.scene);
@@ -2292,8 +2312,8 @@ export class ToxicEntitiesRenderer {
       fallbackMesh.parent = spinPivot;
       fallbackMesh.isPickable = false;
 
-      const beaconMat = this.makeEmissiveMat(`proj-grenade-beacon-mat-${String(i)}`, "#FF3B1F", {
-        alpha: 0.36,
+      const beaconMat = this.makeEmissiveMat(`proj-grenade-beacon-mat-${String(i)}`, "#FF2B1F", {
+        alpha: 0.78,
         backFaceCulling: false,
         freeze: false,
       });
@@ -2305,16 +2325,45 @@ export class ToxicEntitiesRenderer {
       }
       const beaconMesh = CreatePlane(
         `proj-grenade-beacon-${String(i)}`,
-        { size: 0.08 },
+        { size: 0.24 },
         this.scene,
       );
-      beaconMesh.parent = spinPivot;
-      beaconMesh.position.set(0, 0.11, 0);
+      beaconMesh.parent = root;
+      beaconMesh.position.set(0, 0.05, 0);
       beaconMesh.billboardMode = AbstractMesh.BILLBOARDMODE_ALL;
       beaconMesh.material = beaconMat;
       beaconMesh.isPickable = false;
-      this.excludeFromGlowLayers(beaconMesh);
+      includeMeshInGlow(this.scene, beaconMesh);
       this.ownedMeshes.push(beaconMesh);
+
+      const groundRingMat = this.makeEmissiveMat(
+        `proj-grenade-ground-ring-mat-${String(i)}`,
+        "#FF341A",
+        {
+          alpha: 0.45,
+          backFaceCulling: false,
+          freeze: false,
+        },
+      );
+      groundRingMat.disableDepthWrite = true;
+      groundRingMat.alphaMode = Constants.ALPHA_ADD;
+      groundRingMat.maxSimultaneousLights = 0;
+      groundRingMat.zOffset = -1.4;
+      if (this.explosionRingTex) {
+        groundRingMat.opacityTexture = this.explosionRingTex;
+      }
+      const groundRingMesh = CreateGround(
+        `proj-grenade-ground-ring-${String(i)}`,
+        { width: 2, height: 2, subdivisions: 1 },
+        this.scene,
+      );
+      groundRingMesh.parent = this.entitiesRoot;
+      groundRingMesh.material = groundRingMat;
+      groundRingMesh.rotationQuaternion = new Quaternion();
+      groundRingMesh.isPickable = false;
+      groundRingMesh.setEnabled(false);
+      includeMeshInGlow(this.scene, groundRingMesh);
+      this.ownedMeshes.push(groundRingMesh);
 
       const trailMeshes: InstancedMesh[] = [];
       for (let w = 0; w < GRENADE_TRAIL_WISPS; w += 1) {
@@ -2338,6 +2387,8 @@ export class ToxicEntitiesRenderer {
         modelInstance: null,
         beaconMesh,
         beaconMat,
+        groundRingMesh,
+        groundRingMat,
         trailMeshes,
         trailX: new Float32Array(GRENADE_TRAIL_WISPS),
         trailY: new Float32Array(GRENADE_TRAIL_WISPS),
@@ -3433,7 +3484,6 @@ export class ToxicEntitiesRenderer {
       maxLights: 3,
     });
     const sensorMat = this.makeEmissiveMat("fort-turret-sensor-mat", "#FFAA22");
-    const flashMat = this.makeEmissiveMat("fort-turret-flash-mat", "#FFD166", { alpha: 0.92 });
     const arcMat = this.makeEmissiveMat("fort-shock-arc-mat", "#74F2FF", { alpha: 0.85 });
 
     // 2 shared instanced holo pad prototypes (all unbuilt fortification pads render in 1-2 draws!)
@@ -3500,7 +3550,7 @@ export class ToxicEntitiesRenderer {
       let shockRingMat: StandardMaterial | null = null;
       const shockArcs: Mesh[] = [];
       let turretHead: TransformNode | null = null;
-      let turretFlash: Mesh | null = null;
+      let turretFlashRig: MuzzleFlashRig | null = null;
 
       if (def.kind === "barbed-wire") {
         // Low crossed steel Czech-hedgehog posts + gleaming silver razor-wire coils (2 merged draws)
@@ -3742,17 +3792,21 @@ export class ToxicEntitiesRenderer {
         sensor.isPickable = false;
         this.ownedMeshes.push(sensor);
 
-        turretFlash = CreateSphere(
-          `fort-turret-flash-${def.id}`,
-          { diameter: 0.34, segments: 6 },
-          this.scene,
-        );
-        turretFlash.parent = turretHead;
-        turretFlash.position.set(0, -0.02, 1.24);
-        turretFlash.material = flashMat;
-        turretFlash.isPickable = false;
-        turretFlash.setEnabled(false);
-        this.ownedMeshes.push(turretFlash);
+        turretFlashRig = createMuzzleFlashRig(this.scene, {
+          namePrefix: `fort-turret-flash-${def.id}`,
+          rootNodeName: `fort-turret-flash-${def.id}`,
+          parent: turretHead,
+          renderingGroupId: 0,
+          starSize: 0.5,
+          plumeLength: 0.72,
+          plumeWidth: 0.26,
+          sideVentWidth: 0.48,
+          sideVentHeight: 0.16,
+          coreSize: 0.24,
+          includeInGlow: true,
+        });
+        turretFlashRig.root.position.set(0.1, -0.02, 1.22);
+        turretFlashRig.setEnabled(false);
       }
 
       this.fortificationRigs.push({
@@ -3768,7 +3822,10 @@ export class ToxicEntitiesRenderer {
         shockRingMat,
         shockArcs,
         turretHead,
-        turretFlash,
+        turretFlashRig,
+        turretBarrelSide: 1,
+        turretFlashRoll: i * 1.1,
+        lastFlashSec: 0,
         rootEnabled: false,
         holoEnabled: false,
         builtEnabled: false,
@@ -4062,16 +4119,6 @@ export class ToxicEntitiesRenderer {
     this.rebuildHeroModels();
 
     if (!this.zombiesUsingModels) {
-      for (const slot of this.grenadeSlots) {
-        slot.modelInstance?.dispose();
-        slot.modelInstance = null;
-        slot.fallbackMesh?.dispose();
-        slot.fallbackMesh = null;
-      }
-      this.grenadeFallbackProto?.dispose();
-      this.grenadeFallbackProto = null;
-      this.disposeFallbackMaterials(this.grenadeFallbackMaterials);
-
       for (const kind of REGULAR_ZOMBIE_KINDS) {
         this.buildZombieModelPoolForKind(kind);
       }
@@ -4176,7 +4223,10 @@ export class ToxicEntitiesRenderer {
       this.winchSparkMesh.setEnabled(true);
       this.empRingMesh.position.set(wx, wy + 0.7, wz);
       this.empRingMesh.setEnabled(true);
-      this.turretMuzzleFlash.setEnabled(true);
+      if (this.turretFlashRig) {
+        this.turretFlashRig.setEnabled(true);
+        this.turretFlashRig.updatePulse(1.0, 0.35, 1.25, 1.35, 0.9);
+      }
 
       // Range target spark + Fortifications (holo ready/locked + built variants + auto-turret flash)
       const rangeRig0 = this.rangeTargetRigs[0];
@@ -4197,9 +4247,10 @@ export class ToxicEntitiesRenderer {
         fort.holoReadyMesh.setEnabled(true);
         fort.holoLockedMesh.setEnabled(true);
         fort.builtRoot.setEnabled(true);
-        if (fort.turretFlash) {
+        if (fort.turretFlashRig) {
           fort.lastTurretFlash = true;
-          fort.turretFlash.setEnabled(true);
+          fort.turretFlashRig.setEnabled(true);
+          fort.turretFlashRig.updatePulse(1.0, 0.4, 1.15, 1.15, 0.85);
         }
       }
 
@@ -4222,10 +4273,13 @@ export class ToxicEntitiesRenderer {
         g0.active = true;
         g0.root.position.set(wx - 0.8, wy + 1.4, wz);
         g0.root.setEnabled(true);
+        g0.groundRingMesh.position.set(wx - 0.8, wy + 0.09, wz);
+        g0.groundRingMesh.scaling.set(1.8, 1, 1.8);
+        g0.groundRingMesh.setEnabled(true);
         const gTrail0 = g0.trailMeshes[0];
         if (gTrail0) {
           gTrail0.position.set(wx - 1.1, wy + 1.35, wz);
-          gTrail0.scaling.set(0.22, 0.22, 0.22);
+          gTrail0.scaling.set(0.2, 0.2, 0.2);
           gTrail0.setEnabled(true);
           g0.trailHasActive = true;
         }
@@ -4399,16 +4453,6 @@ export class ToxicEntitiesRenderer {
     this.warmupVmNodeStates.length = 0;
 
     // Teardown warmup: disable every warmup-staged rig and reset caches so next sync() is clean
-    for (const slot of this.grenadeSlots) {
-      slot.modelInstance?.dispose();
-      slot.modelInstance = null;
-      slot.fallbackMesh?.dispose();
-      slot.fallbackMesh = null;
-    }
-    this.grenadeFallbackProto?.dispose();
-    this.grenadeFallbackProto = null;
-    this.disposeFallbackMaterials(this.grenadeFallbackMaterials);
-
     for (const kind of REGULAR_ZOMBIE_KINDS) {
       for (const slot of this.zombieModelPools[kind]) {
         slot.active = false;
@@ -4450,7 +4494,7 @@ export class ToxicEntitiesRenderer {
     this.winchCableMesh.setEnabled(false);
     this.winchSparkMesh.setEnabled(false);
     this.empRingMesh.setEnabled(false);
-    this.turretMuzzleFlash.setEnabled(false);
+    this.turretFlashRig?.setEnabled(false);
 
     for (const rig of this.rangeTargetRigs) {
       if (rig.lastSparkVisible) {
@@ -4467,14 +4511,15 @@ export class ToxicEntitiesRenderer {
       fort.holoEnabled = false;
       fort.builtEnabled = false;
       fort.lastAffordable = null;
+      fort.lastFlashSec = 0;
       fort.root.setEnabled(false);
       fort.holoRoot.setEnabled(false);
       fort.holoReadyMesh.setEnabled(false);
       fort.holoLockedMesh.setEnabled(false);
       fort.builtRoot.setEnabled(false);
-      if (fort.turretFlash) {
+      if (fort.turretFlashRig) {
         fort.lastTurretFlash = false;
-        fort.turretFlash.setEnabled(false);
+        fort.turretFlashRig.setEnabled(false);
       }
     }
 
@@ -4739,6 +4784,9 @@ export class ToxicEntitiesRenderer {
         slot.active = false;
         slot.root.setEnabled(false);
       }
+      if (slot.groundRingMesh.isEnabled()) {
+        slot.groundRingMesh.setEnabled(false);
+      }
       if (slot.trailHasActive) {
         slot.trailHasActive = false;
         for (const wisp of slot.trailMeshes) {
@@ -4844,15 +4892,9 @@ export class ToxicEntitiesRenderer {
           slot.root.setEnabled(false);
         }
       }
-      for (const slot of this.grenadeSlots) {
-        slot.modelInstance?.dispose();
-        slot.modelInstance = null;
-        slot.fallbackMesh?.dispose();
-        slot.fallbackMesh = null;
-      }
-      this.grenadeFallbackProto?.dispose();
-      this.grenadeFallbackProto = null;
-      this.disposeFallbackMaterials(this.grenadeFallbackMaterials);
+      this.lastTurretCooldownSec = 0;
+      this.turretBarrelSide = 1;
+      this.turretFlashRig?.setEnabled(false);
 
       for (const kind of REGULAR_ZOMBIE_KINDS) {
         for (const slot of this.zombieModelPools[kind]) {
@@ -4936,9 +4978,10 @@ export class ToxicEntitiesRenderer {
       }
       for (const fort of this.fortificationRigs) {
         fort.lastAffordable = null;
-        if (fort.lastTurretFlash && fort.turretFlash) {
+        fort.lastFlashSec = 0;
+        if (fort.lastTurretFlash && fort.turretFlashRig) {
           fort.lastTurretFlash = false;
-          fort.turretFlash.setEnabled(false);
+          fort.turretFlashRig.setEnabled(false);
         }
       }
     }
@@ -5021,12 +5064,22 @@ export class ToxicEntitiesRenderer {
     this.turretYawNode.rotation.y = v.turretAimYaw - v.yaw;
     this.turretPitchNode.rotation.x = v.turretAimPitch;
     const turretFiring = v.turretCooldownSec > 0.045;
-    if (this.turretMuzzleFlash.isEnabled() !== turretFiring) {
-      this.turretMuzzleFlash.setEnabled(turretFiring);
+    const shotTriggered = v.turretCooldownSec > this.lastTurretCooldownSec + 0.01;
+    this.lastTurretCooldownSec = v.turretCooldownSec;
+    if (shotTriggered) {
+      this.turretBarrelSide = -this.turretBarrelSide;
+      this.turretFlashRoll = (this.turretFlashRoll + GOLDEN_ANGLE_RAD) % (Math.PI * 2);
     }
-    if (turretFiring) {
-      const s = 0.85 + Math.sin(t * 60) * 0.3;
-      this.turretMuzzleFlash.scaling.set(s, s, s * 1.4);
+    if (this.turretFlashRig) {
+      if (this.turretFlashRig.isEnabled() !== turretFiring) {
+        this.turretFlashRig.setEnabled(turretFiring);
+      }
+      if (turretFiring) {
+        this.turretFlashRig.root.position.set(this.turretBarrelSide * 0.08, 0.04, 1.58);
+        const pulse = 0.88 + Math.abs(Math.sin(t * 72 + this.turretFlashRoll)) * 0.28;
+        const lengthScale = 1.15 + Math.abs(Math.cos(t * 58 + this.turretFlashRoll)) * 0.3;
+        this.turretFlashRig.updatePulse(pulse, this.turretFlashRoll, lengthScale, 1.35, 0.9);
+      }
     }
 
     // Tailgate ammo box status beacon (bright acid-green when ready, dim slate on 30s cooldown)
@@ -6142,15 +6195,22 @@ export class ToxicEntitiesRenderer {
           const localYaw =
             slot.turretYaw !== 0 ? slot.turretYaw - slot.yaw : Math.sin(t * 1.4 + i) * 0.75;
           rig.turretHead.rotation.y = localYaw;
-          if (rig.turretFlash) {
+          if (rig.turretFlashRig) {
             const flashOn = slot.flashSec > 0;
+            if (slot.flashSec > rig.lastFlashSec + 0.01) {
+              rig.turretBarrelSide = -rig.turretBarrelSide;
+              rig.turretFlashRoll = (rig.turretFlashRoll + GOLDEN_ANGLE_RAD) % (Math.PI * 2);
+            }
+            rig.lastFlashSec = slot.flashSec;
             if (rig.lastTurretFlash !== flashOn) {
               rig.lastTurretFlash = flashOn;
-              rig.turretFlash.setEnabled(flashOn);
+              rig.turretFlashRig.setEnabled(flashOn);
             }
             if (flashOn) {
-              const s = 0.8 + Math.sin(t * 64) * 0.3;
-              rig.turretFlash.scaling.set(s, s, s * 1.45);
+              rig.turretFlashRig.root.position.set(rig.turretBarrelSide * 0.1, -0.02, 1.22);
+              const s = 0.85 + Math.abs(Math.sin(t * 64 + rig.turretFlashRoll)) * 0.3;
+              const lenScale = 1.05 + Math.abs(Math.cos(t * 52 + rig.turretFlashRoll)) * 0.3;
+              rig.turretFlashRig.updatePulse(s, rig.turretFlashRoll, lenScale, 1.15, 0.85);
             }
           }
         }
@@ -6189,10 +6249,11 @@ export class ToxicEntitiesRenderer {
         slot.active = false;
         slot.assignedProjId = -1;
         slot.root.setEnabled(false);
+        slot.groundRingMesh.setEnabled(false);
       }
     }
 
-    // Update active grenades (pin by proj.id so tumble spin & smoke arc persist cleanly)
+    // Update active grenades (pin by proj.id so tumble spin, danger ring & luminous arc persist cleanly)
     for (let i = 0; i < sim.projectiles.length; i += 1) {
       const proj = sim.projectiles[i];
       if (!proj || proj.kind !== "grenade") continue;
@@ -6214,7 +6275,7 @@ export class ToxicEntitiesRenderer {
             slot.assignedProjId = proj.id;
             slot.rotX = (proj.id * 1.37) % (Math.PI * 2);
             slot.rotZ = (proj.id * 0.91) % (Math.PI * 2);
-            slot.trailEmitAccum = 0.04; // emit an immediate trail wisp on launch frame
+            slot.trailEmitAccum = GRENADE_TRAIL_EMIT_INTERVAL_SEC; // emit an immediate trail pip on launch frame
             slot.root.setEnabled(true);
             break;
           }
@@ -6230,24 +6291,47 @@ export class ToxicEntitiesRenderer {
       const yaw = Math.hypot(proj.vx, proj.vz) > 0.1 ? Math.atan2(proj.vx, proj.vz) : 0;
       slot.spinPivot.rotation.set(slot.rotX, yaw, slot.rotZ);
 
-      // Blinking crimson-orange tactical danger beacon aura accelerating near detonation
-      const urgency = Math.max(0, Math.min(1, 1 - proj.ttlSec / 1.8));
-      const blinkFreq = 5.5 + urgency * 13.5;
+      // Crisp blinking crimson fuse LED & soft halo accelerating near detonation
+      const urgency = Math.max(0, Math.min(1, 1 - proj.ttlSec / 1.7));
+      const blinkFreq = 5.5 + urgency * 14.5;
       const pulse = 0.5 + 0.5 * Math.sin(t * blinkFreq * Math.PI * 2 + proj.id);
       const sharpBlink = pulse * pulse;
       Color3.LerpToRef(
         GRENADE_BEACON_DIM_COLOR,
         GRENADE_BEACON_HOT_COLOR,
-        sharpBlink,
+        sharpBlink * 0.72,
         slot.beaconMat.emissiveColor,
       );
-      slot.beaconMat.alpha = 0.28 + sharpBlink * 0.2;
-      const beaconScale = 0.45 + sharpBlink * 0.28 + urgency * 0.12;
+      slot.beaconMat.alpha = 0.72 + sharpBlink * 0.26;
+      const beaconScale = 0.82 + sharpBlink * 0.34 + urgency * 0.14;
       slot.beaconMesh.scaling.set(beaconScale, beaconScale, beaconScale);
 
-      // Spawn thin curling smoke/spark trail wisps along parabolic flight arc
+      // Terrain-aligned pulsing crimson ground danger ring beneath flying & landed grenades
+      const groundY = sampleTerrainHeight(proj.x, proj.z);
+      const heightAboveGround = Math.max(0, proj.y - groundY);
+      const altitudeFactor = Math.max(0.42, 1 - Math.min(1, heightAboveGround / 5.5) * 0.58);
+      const ringRadius = 1.2 + urgency * 0.72 + sharpBlink * 0.38;
+      slot.groundRingMat.alpha = (0.25 + sharpBlink * 0.32 + urgency * 0.15) * altitudeFactor;
+      slot.groundRingMesh.position.set(proj.x, groundY + 0.09, proj.z);
+      slot.groundRingMesh.scaling.set(ringRadius, 1, ringRadius);
+      if (slot.groundRingMesh.rotationQuaternion) {
+        this.orientToTerrainNormal(
+          proj.x,
+          proj.z,
+          t * 0.8 + proj.id * 1.13,
+          slot.groundRingMesh.rotationQuaternion,
+        );
+      }
+      if (!slot.groundRingMesh.isEnabled()) {
+        slot.groundRingMesh.setEnabled(true);
+      }
+
+      // Spawn 12 crisp additive ember/smoke arc pips along parabolic flight trajectory
       slot.trailEmitAccum += dtSec;
-      if (slot.trailEmitAccum >= 0.035) {
+      if (
+        slot.trailEmitAccum >= GRENADE_TRAIL_EMIT_INTERVAL_SEC &&
+        (speed > 0.8 || !slot.trailHasActive)
+      ) {
         slot.trailEmitAccum = 0;
         const wIdx = slot.trailCursor;
         slot.trailCursor = (wIdx + 1) % GRENADE_TRAIL_WISPS;
@@ -6259,7 +6343,7 @@ export class ToxicEntitiesRenderer {
       }
     }
 
-    // Advance & fade grenade smoke trail wisps in world space
+    // Advance & fade grenade luminous arc pips in world space (0.20 -> 0.05)
     for (let i = 0; i < this.grenadeSlots.length; i += 1) {
       const slot = this.grenadeSlots[i];
       if (!slot || !slot.trailHasActive) continue;
@@ -6273,9 +6357,9 @@ export class ToxicEntitiesRenderer {
           anyLive = true;
           const u = age / GRENADE_TRAIL_LIFE_SEC;
           const x = slot.trailX[w] ?? 0;
-          const y = (slot.trailY[w] ?? 0) + age * 0.52;
+          const y = (slot.trailY[w] ?? 0) + age * 0.25;
           const z = slot.trailZ[w] ?? 0;
-          const size = (0.12 + u * 0.24) * (1 - u * 0.65);
+          const size = 0.2 * (1 - u * 0.75);
           if (!wisp.isEnabled()) {
             wisp.setEnabled(true);
           }
@@ -7279,6 +7363,12 @@ export class ToxicEntitiesRenderer {
     this.unregisterAllShadowCasters();
     this.shadowCasterRegistrar = null;
     this.disposed = true;
+
+    this.turretFlashRig?.dispose();
+    this.turretFlashRig = null;
+    for (const fort of this.fortificationRigs) {
+      fort.turretFlashRig?.dispose();
+    }
 
     this.maverickInstance?.dispose();
     this.maverickInstance = null;

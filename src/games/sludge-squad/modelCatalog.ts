@@ -73,8 +73,8 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "sandbag-bunker", asset: SANDBAG_BUNKER_MODEL, maxSimultaneousLights: 2 },
   { id: "barracks-terminal", asset: BARRACKS_TERMINAL_MODEL, maxSimultaneousLights: 4 },
   { id: "range-target", asset: RANGE_TARGET_MODEL, maxSimultaneousLights: 2 },
-  // Thrown / viewmodel ordnance prop (lean 2-light shader budget)
-  { id: "frag-grenade", asset: FRAG_GRENADE_MODEL, maxSimultaneousLights: 2 },
+  // Thrown / viewmodel ordnance prop (full 4-light PBR for crisp metallic highlights)
+  { id: "frag-grenade", asset: FRAG_GRENADE_MODEL, maxSimultaneousLights: 4 },
 ];
 
 export const TOXIC_MODEL_IDS: readonly CatalogModelId[] = CATALOG_SPECS.map((spec) => spec.id);
@@ -92,7 +92,6 @@ export const HORDE_AND_PROP_IDS: ReadonlySet<CatalogModelId> = new Set<CatalogMo
   "sandbag-bunker",
   "tendril-arch",
   "range-target",
-  "frag-grenade",
 ]);
 
 interface PbrLikeMaterial extends Material {

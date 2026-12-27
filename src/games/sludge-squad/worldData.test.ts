@@ -123,22 +123,22 @@ describe("worldData", () => {
     expect(clampedMax.x).toBe(91);
     expect(clampedMax.z).toBe(91);
 
-    // Pushing out when circle center is deep inside a building collider along each face
-    const insideLeft = resolveCircleWorldCollisions(layout, false, -23.5, -69, 0.6);
+    // Pushing out when circle center is deep inside a standalone building collider (drill-pad-w) along each face
+    const insideLeft = resolveCircleWorldCollisions(layout, false, -35.5, 32, 0.6);
     expect(insideLeft.collided).toBe(true);
-    expect(insideLeft.x).toBeLessThanOrEqual(-24);
+    expect(insideLeft.x).toBeLessThanOrEqual(-36);
 
-    const insideRight = resolveCircleWorldCollisions(layout, false, -14.5, -69, 0.6);
+    const insideRight = resolveCircleWorldCollisions(layout, false, -28.5, 32, 0.6);
     expect(insideRight.collided).toBe(true);
-    expect(insideRight.x).toBeGreaterThanOrEqual(-14);
+    expect(insideRight.x).toBeGreaterThanOrEqual(-28);
 
-    const insideBottom = resolveCircleWorldCollisions(layout, false, -19, -73.5, 0.6);
+    const insideBottom = resolveCircleWorldCollisions(layout, false, -32, 28.5, 0.6);
     expect(insideBottom.collided).toBe(true);
-    expect(insideBottom.z).toBeLessThanOrEqual(-74);
+    expect(insideBottom.z).toBeLessThanOrEqual(28);
 
-    const insideTop = resolveCircleWorldCollisions(layout, false, -19, -64.5, 0.6);
+    const insideTop = resolveCircleWorldCollisions(layout, false, -32, 35.5, 0.6);
     expect(insideTop.collided).toBe(true);
-    expect(insideTop.z).toBeGreaterThanOrEqual(-64);
+    expect(insideTop.z).toBeGreaterThanOrEqual(36);
   });
 
   it("prioritizes the closed Blast Gate winch anchor when nearby and ignores it once open", () => {
@@ -1053,5 +1053,95 @@ describe("worldData", () => {
     // NaN/Infinity safety on sampleSupportHeight
     expect(sampleSupportHeight(layout, true, Number.NaN, 0, 0, 0.55)).toBe(0);
     expect(sampleSupportHeight(layout, true, 0, -70, Number.NaN, 0.55)).toBeCloseTo(2.4, 4);
+  });
+
+  it("encloses the Outpost Hub with a watertight 360-degree 3.6m fortified wall perimeter and openable front gate", () => {
+    const layout = createToxicWorldLayout();
+    const terraceY = sampleTerrainHeight(0, -78);
+
+    const wallIds = [
+      "outpost-wall-w",
+      "outpost-wall-e",
+      "outpost-wall-s",
+      "outpost-wall-nw",
+      "outpost-wall-ne",
+    ] as const;
+
+    for (const id of wallIds) {
+      const box = layout.colliders.find((c) => c.id === id);
+      expect(box).toBeDefined();
+      expect(box?.kind).toBe("structure");
+      expect(box?.height).toBeCloseTo(3.6, 3);
+      expect(box?.walkable).not.toBe(true);
+    }
+
+    // Old low walkable outpost-barrier-w/e must be gone (no jump-over loophole!)
+    expect(layout.colliders.find((c) => c.id === "outpost-barrier-w")).toBeUndefined();
+    expect(layout.colliders.find((c) => c.id === "outpost-barrier-e")).toBeUndefined();
+
+    // Sweep every 0.5m along all 5 perimeter walls: zero gaps at ground height AND jumping height
+    for (let z = -85.5; z <= -48.0; z += 0.5) {
+      expect(
+        resolveCircleWorldCollisions(layout, false, -24.8, z, 0.55, undefined, true, terraceY)
+          .collided,
+      ).toBe(true);
+      expect(
+        resolveCircleWorldCollisions(layout, false, -24.8, z, 0.55, undefined, true, terraceY + 1.5)
+          .collided,
+      ).toBe(true);
+      expect(
+        resolveCircleWorldCollisions(layout, false, 21.0, z, 0.55, undefined, true, terraceY)
+          .collided,
+      ).toBe(true);
+      expect(
+        resolveCircleWorldCollisions(layout, false, 21.0, z, 0.55, undefined, true, terraceY + 1.5)
+          .collided,
+      ).toBe(true);
+    }
+    for (let x = -25.0; x <= 21.0; x += 0.5) {
+      expect(
+        resolveCircleWorldCollisions(layout, false, x, -85.4, 0.55, undefined, true, terraceY)
+          .collided,
+      ).toBe(true);
+      expect(
+        resolveCircleWorldCollisions(layout, false, x, -85.4, 0.55, undefined, true, terraceY + 1.5)
+          .collided,
+      ).toBe(true);
+    }
+    for (let x = -25.0; x <= -5.2; x += 0.5) {
+      expect(
+        resolveCircleWorldCollisions(layout, false, x, -48.3, 0.55, undefined, true, terraceY)
+          .collided,
+      ).toBe(true);
+    }
+    for (let x = 11.2; x <= 21.0; x += 0.5) {
+      expect(
+        resolveCircleWorldCollisions(layout, false, x, -48.3, 0.55, undefined, true, terraceY)
+          .collided,
+      ).toBe(true);
+    }
+
+    // Front gate span x in [-4.2, +10.2], z = -48.5: closed in Hub, wide open when deployed
+    for (let x = -4.2; x <= 10.2; x += 2.4) {
+      expect(
+        resolveCircleWorldCollisions(layout, false, x, -48.5, 0.55, undefined, true, terraceY)
+          .collided,
+      ).toBe(true);
+      expect(
+        resolveCircleWorldCollisions(layout, false, x, -48.5, 0.55, undefined, false, terraceY)
+          .collided,
+      ).toBe(false);
+    }
+
+    // Key interior positions (E2E Hub camera, HUB_SPAWN, MAVERICK_SPAWN) remain completely unobstructed
+    for (const [x, z, r] of [
+      [-2.5, -83.5, 0.55],
+      [layout.hubSpawn.x, layout.hubSpawn.z, 0.55],
+      [layout.maverickSpawn.x, layout.maverickSpawn.z, 2.0],
+    ] as const) {
+      expect(
+        resolveCircleWorldCollisions(layout, false, x, z, r, undefined, true, terraceY).collided,
+      ).toBe(false);
+    }
   });
 });

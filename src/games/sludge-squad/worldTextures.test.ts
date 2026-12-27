@@ -586,11 +586,15 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     );
     expect(scene.meshes.filter((m) => m.name.startsWith("glb-barracks-terminal")).length).toBe(1);
 
-    // Verify sync() preserves barrel explosion & crate pickup visibility toggling
+    // Verify sync() hides supply crates in Hub mode and toggles visibility cleanly in mission mode
+    renderer.sync(sim);
+    const crateRoot = scene.getTransformNodeByName("crate-root-crate-1");
+    expect(crateRoot?.isEnabled()).toBe(false);
+
+    sim.startMission();
     renderer.sync(sim);
     const firstBarrel = sim.barrels[0];
     const barrelRoot = scene.getTransformNodeByName(`barrel-root-${firstBarrel?.id ?? "barrel-1"}`);
-    const crateRoot = scene.getTransformNodeByName("crate-root-crate-1");
     expect(barrelRoot?.isEnabled()).toBe(true);
     expect(crateRoot?.isEnabled()).toBe(true);
 
