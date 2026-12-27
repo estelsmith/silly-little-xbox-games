@@ -592,6 +592,7 @@ export class ToxicViewmodelRenderer {
   private arShellCursor = 0;
   private sgShellCursor = 0;
   private droppedMagCursor = 0;
+  private activeBallisticCount = 0;
   private ballisticRngState = BALLISTIC_RNG_SEED;
   private readonly camRightScratch = new Vector3();
   private readonly camUpScratch = new Vector3();
@@ -656,6 +657,7 @@ export class ToxicViewmodelRenderer {
   private meleeActiveCached: boolean | null = null;
   private muzzleFlashEnabledCached = false;
   private flameModeCached = false;
+  private shaderWarmupActive = false;
   private disposed = false;
 
   constructor(scene: Scene, camera: Camera, catalog: ToxicModelCatalog) {
@@ -1080,6 +1082,7 @@ export class ToxicViewmodelRenderer {
     this.arShellCursor = 0;
     this.sgShellCursor = 0;
     this.droppedMagCursor = 0;
+    this.activeBallisticCount = 0;
     this.ballisticRngState = BALLISTIC_RNG_SEED;
   }
 
@@ -1141,7 +1144,10 @@ export class ToxicViewmodelRenderer {
     slot.lifeRemainingSec = BALLISTIC_MAX_LIFE_SEC;
     slot.settled = false;
     slot.usingAlt = false;
-    slot.active = true;
+    if (!slot.active) {
+      slot.active = true;
+      this.activeBallisticCount += 1;
+    }
 
     slot.mesh.position.set(slot.x, slot.y, slot.z);
     slot.mesh.rotation.set(slot.rx, slot.ry, slot.rz);
@@ -1198,7 +1204,10 @@ export class ToxicViewmodelRenderer {
     slot.lifeRemainingSec = BALLISTIC_MAX_LIFE_SEC;
     slot.settled = false;
     slot.usingAlt = isCanister && slot.altMesh !== null;
-    slot.active = true;
+    if (!slot.active) {
+      slot.active = true;
+      this.activeBallisticCount += 1;
+    }
 
     const activeMesh = slot.usingAlt && slot.altMesh ? slot.altMesh : slot.mesh;
     const inactiveMesh = slot.usingAlt ? slot.mesh : slot.altMesh;
@@ -1220,6 +1229,7 @@ export class ToxicViewmodelRenderer {
       if (slot.lifeRemainingSec <= 0) {
         slot.active = false;
         slot.settled = false;
+        this.activeBallisticCount = Math.max(0, this.activeBallisticCount - 1);
         activeMesh.setEnabled(false);
         continue;
       }
@@ -1229,6 +1239,7 @@ export class ToxicViewmodelRenderer {
         if (slot.restTimerSec <= 0) {
           slot.active = false;
           slot.settled = false;
+          this.activeBallisticCount = Math.max(0, this.activeBallisticCount - 1);
           activeMesh.setEnabled(false);
         }
         continue;
@@ -1280,7 +1291,7 @@ export class ToxicViewmodelRenderer {
   }
 
   private stepBallistics(dt: number): void {
-    if (dt <= 0) {
+    if (dt <= 0 || this.activeBallisticCount === 0) {
       return;
     }
     this.stepBallisticPool(this.arShellPool, dt);
@@ -1776,8 +1787,58 @@ export class ToxicViewmodelRenderer {
     }
   }
 
-  sync(sim: ViewmodelSimState, dtSec: number, motion?: ViewmodelMotionInput): void {
+  /**
+   * Temporarily enables all weapon viewmodels, muzzle flash planes, flame cones, and 1 slot of each
+   * ballistic casing/mag pool behind the loading overlay so WebGL compiles their shaders during Stage 5.
+   */
+  public setShaderWarmupActive(active: boolean): void {
     if (this.disposed) {
+      return;
+    }
+    this.shaderWarmupActive = active;
+    if (active) {
+      this.viewmodelRoot.setEnabled(true);
+      this.gunRigPivot.setEnabled(true);
+      this.batRigPivot.setEnabled(true);
+      this.slots["assault-rifle"].root.setEnabled(true);
+      this.slots["holo-shotgun"].root.setEnabled(true);
+      this.slots.flamethrower.root.setEnabled(true);
+      this.muzzleFlashNode.setEnabled(true);
+      this.flameConeMesh.setEnabled(true);
+      this.flameInnerConeMesh.setEnabled(true);
+      for (const m of this.gunFlashMeshes) {
+        m.setEnabled(true);
+      }
+      this.arShellPool[0]?.mesh.setEnabled(true);
+      this.sgShellPool[0]?.mesh.setEnabled(true);
+      this.droppedMagPool[0]?.mesh.setEnabled(true);
+      this.droppedMagPool[0]?.altMesh?.setEnabled(true);
+      return;
+    }
+
+    this.muzzleFlashEnabledCached = false;
+    this.flameModeCached = false;
+    this.visibleCached = null;
+    this.activeGunCached = null;
+    this.meleeActiveCached = null;
+    this.muzzleFlashNode.setEnabled(false);
+    this.flameConeMesh.setEnabled(false);
+    this.flameInnerConeMesh.setEnabled(false);
+    for (const m of this.gunFlashMeshes) {
+      m.setEnabled(true);
+    }
+    this.batRigPivot.setEnabled(false);
+    this.clearAllBallistics();
+    if (this.arShellPool[0]) this.arShellPool[0].mesh.setEnabled(false);
+    if (this.sgShellPool[0]) this.sgShellPool[0].mesh.setEnabled(false);
+    if (this.droppedMagPool[0]) {
+      this.droppedMagPool[0].mesh.setEnabled(false);
+      this.droppedMagPool[0].altMesh?.setEnabled(false);
+    }
+  }
+
+  sync(sim: ViewmodelSimState, dtSec: number, motion?: ViewmodelMotionInput): void {
+    if (this.disposed || this.shaderWarmupActive) {
       return;
     }
 
@@ -1837,17 +1898,17 @@ export class ToxicViewmodelRenderer {
       return;
     }
 
-    // Active firearm slot visibility
+    // Active firearm slot visibility & static weapon pose scale
     const activeWeapon = player.activeWeapon;
+    const pose = WEAPON_POSE_CONFIGS[activeWeapon];
     if (this.activeGunCached !== activeWeapon) {
       this.activeGunCached = activeWeapon;
       this.slots["assault-rifle"].root.setEnabled(activeWeapon === "assault-rifle");
       this.slots["holo-shotgun"].root.setEnabled(activeWeapon === "holo-shotgun");
       this.slots.flamethrower.root.setEnabled(activeWeapon === "flamethrower");
+      this.gunRigPivot.scaling.set(pose.scale, pose.scale, pose.scale);
       this.resetAllSubParts();
     }
-
-    const pose = WEAPON_POSE_CONFIGS[activeWeapon];
     // Smooth ADS-to-reload un-blend so reloading from ADS glides cleanly into the reload cant
     const adsTarget = player.reloadingSec > 0 ? 0 : player.adsBlend;
     const blendRate = Math.min(1, dt * 18);
@@ -2001,7 +2062,6 @@ export class ToxicViewmodelRenderer {
         sprintCantVal * 0.25 +
         rattleRotZ,
     );
-    this.gunRigPivot.scaling.set(pose.scale, pose.scale, pose.scale);
 
     // Translucent additive muzzle flash / flamethrower jet strictly forward of barrel tip
     const firingFlash =

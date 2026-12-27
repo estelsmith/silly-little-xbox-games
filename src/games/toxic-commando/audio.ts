@@ -360,6 +360,9 @@ export class ToxicCommandoAudio {
       case "turret-fire":
         this.playTurretFire();
         break;
+      case "drone-fire":
+        this.playDroneFire();
+        break;
       case "reload-start":
         this.playReloadStart();
         break;
@@ -435,7 +438,7 @@ export class ToxicCommandoAudio {
       if (
         !this.soundBank.playGroup("ar-shot", {
           rateJitter: 0.024,
-          sendToReverb: 0.05,
+          sendToReverb: 0.08,
           maxConcurrent: 2,
         })
       ) {
@@ -448,7 +451,7 @@ export class ToxicCommandoAudio {
       if (
         !this.soundBank.playGroup("shotgun-shot", {
           rateJitter: 0.03,
-          sendToReverb: 0.16,
+          sendToReverb: 0.14,
           duckMusic: 0.22,
           maxConcurrent: 2,
         })
@@ -468,7 +471,7 @@ export class ToxicCommandoAudio {
     if (
       !this.soundBank.playClip("turret-shot", {
         rateJitter: 0.03,
-        sendToReverb: 0.06,
+        sendToReverb: 0.08,
         cooldownSec: 0.06,
         maxConcurrent: 2,
       })
@@ -477,15 +480,27 @@ export class ToxicCommandoAudio {
     }
   }
 
+  private playDroneFire(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    this.ensureAudioGraphReady(ctx);
+    if (
+      !this.soundBank.playClip("drone-shot", {
+        rateJitter: 0.035,
+        sendToReverb: 0.08,
+        cooldownSec: 0.08,
+        maxConcurrent: 2,
+      })
+    ) {
+      this.scheduleUiTone(ctx, 185, 64, 0.06, 0.16, "triangle", 0);
+    }
+  }
+
   private playReloadStart(): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
     this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("reload-mag-out", {
-      gain: 0.72,
-      cooldownSec: 0.12,
-      maxConcurrent: 1,
-    });
+    // Individual reload foley stages emit explicit reload-stage / reload-shell events.
   }
 
   private playReloadStage(

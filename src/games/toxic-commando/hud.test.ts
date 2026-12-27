@@ -1249,4 +1249,184 @@ describe("ToxicCommandoHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause 
 
     hud.dispose();
   });
+
+  it("hides vignettes and blood spatter via display:none at opacity 0 and avoids SVG cluster churn on fade ticks", () => {
+    const { doc, root, hud } = createHarness();
+    const styleText = doc.head.children[0]?.textContent ?? "";
+
+    // Telegraph pulse uses compositor-only opacity/transform (no animated box-shadow/border-color)
+    const telegraphMatch = /@keyframes tc-telegraph-pulse\s*\{[\s\S]*?\n\}/.exec(styleText);
+    expect(telegraphMatch?.[0]).toBeDefined();
+    expect(telegraphMatch?.[0]).toContain("opacity");
+    expect(telegraphMatch?.[0]).toContain("transform");
+    expect(telegraphMatch?.[0]).not.toContain("box-shadow");
+    expect(telegraphMatch?.[0]).not.toContain("border-color");
+    expect(styleText).toContain("will-change: transform");
+    expect(styleText).toContain("will-change: opacity");
+    expect(styleText).toContain("contain: layout style paint");
+
+    const baseSnap = createSnapshot({ mode: "playing" });
+    hud.update(baseSnap);
+
+    const damageVig = root.findAll((el) => el.dataset["hudField"] === "damage-vignette")[0];
+    const sludgeVig = root.findAll((el) => el.dataset["hudField"] === "sludge-vignette")[0];
+    const bloodEl = root.findAll((el) => el.dataset["hudField"] === "blood-spatter")[0];
+    const clusters = bloodEl?.findAll((el) => el.getAttribute("data-blood-cluster") !== null) ?? [];
+    expect(clusters).toHaveLength(4);
+
+    // At opacity 0, all full-screen overlays are removed from paint/compositor via display:none
+    expect(damageVig?.style["display"]).toBe("none");
+    expect(sludgeVig?.style["display"]).toBe("none");
+    expect(bloodEl?.style["display"]).toBe("none");
+
+    // Activating vignettes & blood shows them
+    hud.update({
+      ...baseSnap,
+      damageFlashSec: 0.25,
+      sludgeContamination: 40,
+      screenBloodIntensity: 0.92,
+      screenBloodSeed: 2,
+    });
+    expect(damageVig?.style["display"]).toBe("block");
+    expect(sludgeVig?.style["display"]).toBe("block");
+    expect(bloodEl?.style["display"]).toBe("block");
+    expect(clusters.filter((c) => c.classList.contains("active"))).toHaveLength(4);
+
+    // Pure opacity fade tick within the same 4-cluster tier (buckets 23 -> 22 -> 21 -> 20 -> 19)
+    // updates opacity ONLY and never touches cluster classLists or bloodSeed dataset
+    const toggleSpies = clusters.map((c) => vi.spyOn(c.classList, "toggle"));
+    if (bloodEl) bloodEl.dataset["bloodSeed"] = "SENTINEL_SEED";
+    for (const intensity of [0.88, 0.84, 0.8, 0.76]) {
+      hud.update({
+        ...baseSnap,
+        damageFlashSec: 0.2,
+        sludgeContamination: 40,
+        screenBloodIntensity: intensity,
+        screenBloodSeed: 2,
+      });
+    }
+    for (const spy of toggleSpies) {
+      expect(spy).not.toHaveBeenCalled();
+    }
+    expect(bloodEl?.dataset["bloodSeed"]).toBe("SENTINEL_SEED");
+
+    // Clearing returns all overlays cleanly to display:none
+    hud.update({
+      ...baseSnap,
+      damageFlashSec: 0,
+      sludgeContamination: 0,
+      screenBloodIntensity: 0,
+      screenBloodSeed: 2,
+    });
+    expect(damageVig?.style["display"]).toBe("none");
+    expect(sludgeVig?.style["display"]).toBe("none");
+    expect(bloodEl?.style["display"]).toBe("none");
+
+    hud.dispose();
+  });
+
+  it("decouples reload, vitals, compass, and extraction dirty checks so ticks never rewrite unrelated DOM", () => {
+    const { root, hud } = createHarness();
+    const baseSnap = createSnapshot({
+      mode: "playing",
+      stage: "extraction",
+      extractionRemainingSec: 25.8,
+      extractionTotalSec: 35,
+      extractionInside: true,
+      objectiveBearingDeg: 40,
+      classId: "strike",
+      hp: 80,
+      maxHp: 100,
+      sludgeContamination: 20,
+      skillCooldownSec: 6.4,
+      grenades: 2,
+      activeWeapon: "assault-rifle",
+      mag: 12,
+      magSize: 30,
+      reserve: 120,
+      reloadingRatio: 0.2,
+    });
+
+    hud.update(baseSnap);
+
+    // 1. Reload progress ticks must NOT rewrite weapon name, mag, reserve, or weapon slot classes
+    const weaponNameEl = root.findAll((el) => el.classList.contains("tc-weapon-name"))[0];
+    const ammoMagEl = root.findAll((el) => el.classList.contains("tc-ammo-mag"))[0];
+    const ammoResEl = root.findAll((el) => el.classList.contains("tc-ammo-res"))[0];
+    const reloadFillEl = root.findAll((el) => el.classList.contains("reload"))[0];
+    const arSlotEl = root.findAll((el) => el.dataset["weaponSlot"] === "assault-rifle")[0];
+    const slotSpy = arSlotEl ? vi.spyOn(arSlotEl.classList, "toggle") : null;
+
+    if (weaponNameEl) weaponNameEl.textContent = "SENTINEL_WEP";
+    if (ammoMagEl) ammoMagEl.textContent = "SENTINEL_MAG";
+    if (ammoResEl) ammoResEl.textContent = "SENTINEL_RES";
+
+    hud.update({ ...baseSnap, reloadingRatio: 0.65 });
+    expect(reloadFillEl?.style["transform"]).toBe("scaleX(0.65)");
+    expect(weaponNameEl?.textContent).toBe("SENTINEL_WEP");
+    expect(ammoMagEl?.textContent).toBe("SENTINEL_MAG");
+    expect(ammoResEl?.textContent).toBe("SENTINEL_RES");
+    expect(slotSpy).not.toHaveBeenCalled();
+
+    // 2. Vitals skill cooldown ticks must NOT rewrite class tag, HP readout, sludge, or grenades
+    const classTagEl = root.findAll((el) => el.classList.contains("tc-class-tag"))[0];
+    const hpReadoutEl = root.findAll((el) => el.classList.contains("tc-hp-readout"))[0];
+    const skillNameEl = root.findAll((el) => el.classList.contains("tc-skill-name"))[0];
+    const skillStatusEl = root.findAll((el) => el.classList.contains("tc-skill-status"))[0];
+    const grenadeEl = root.findAll((el) => el.dataset["hudField"] === "grenades")[0];
+    const grenadeCountEl = grenadeEl?.children[1];
+
+    if (classTagEl) classTagEl.textContent = "SENTINEL_CLASS";
+    if (hpReadoutEl) hpReadoutEl.textContent = "SENTINEL_HP";
+    if (skillNameEl) skillNameEl.textContent = "SENTINEL_SKILL";
+    if (grenadeCountEl) grenadeCountEl.textContent = "SENTINEL_GREN";
+
+    hud.update({ ...baseSnap, reloadingRatio: 0.65, skillCooldownSec: 4.2 });
+    expect(skillStatusEl?.textContent).toBe("COOLDOWN 5s");
+    expect(classTagEl?.textContent).toBe("SENTINEL_CLASS");
+    expect(hpReadoutEl?.textContent).toBe("SENTINEL_HP");
+    expect(skillNameEl?.textContent).toBe("SENTINEL_SKILL");
+    expect(grenadeCountEl?.textContent).toBe("SENTINEL_GREN");
+
+    // 3. Extraction bar progress ticks within the same whole second must NOT rewrite title/status
+    const extractTitleEl = root.findAll((el) => el.classList.contains("tc-extract-title"))[0];
+    const extractStatusEl = root.findAll((el) => el.classList.contains("tc-extract-status"))[0];
+    const extractFillEl = root.findAll((el) => el.classList.contains("tc-extract-fill"))[0];
+
+    if (extractTitleEl) extractTitleEl.textContent = "SENTINEL_EXT_TITLE";
+    if (extractStatusEl) extractStatusEl.textContent = "SENTINEL_EXT_STATUS";
+
+    hud.update({
+      ...baseSnap,
+      reloadingRatio: 0.65,
+      skillCooldownSec: 4.2,
+      extractionRemainingSec: 25.1,
+    });
+    expect(extractFillEl?.style["transform"]).toBe("scaleX(0.28)");
+    expect(extractTitleEl?.textContent).toBe("SENTINEL_EXT_TITLE");
+    expect(extractStatusEl?.textContent).toBe("SENTINEL_EXT_STATUS");
+
+    // 4. Compass arrow bearing is quantized to 2-degree steps to suppress micro-jitter DOM writes
+    const compassArrowEl = root.findAll((el) => el.classList.contains("tc-compass-arrow"))[0];
+    if (compassArrowEl) compassArrowEl.style["transform"] = "SENTINEL_COMPASS";
+    hud.update({
+      ...baseSnap,
+      reloadingRatio: 0.65,
+      skillCooldownSec: 4.2,
+      extractionRemainingSec: 25.1,
+      objectiveBearingDeg: 40.4,
+    });
+    expect(compassArrowEl?.style["transform"]).toBe("SENTINEL_COMPASS");
+
+    hud.update({
+      ...baseSnap,
+      reloadingRatio: 0.65,
+      skillCooldownSec: 4.2,
+      extractionRemainingSec: 25.1,
+      objectiveBearingDeg: 42.2,
+    });
+    expect(compassArrowEl?.style["transform"]).toBe("rotate(42deg)");
+
+    hud.dispose();
+  });
 });

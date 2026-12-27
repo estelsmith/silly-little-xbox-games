@@ -2129,4 +2129,54 @@ describe("ToxicCommandoSimulation", () => {
       .map((e) => (e.type === "reload-stage" ? e.stage : ""));
     expect(flStages).toEqual(["tank-hiss", "tank-hiss"]);
   });
+
+  it("separates stacked alive hordes cleanly without displacing settled corpses or clipping walls", () => {
+    const sim = new ToxicCommandoSimulation("strike", 208);
+    sim.startMission();
+    sim.godMode = true;
+    sim.enemies = [];
+    sim.setPlayerPose(0, -68, 0, 0);
+
+    // Spawn 24 zombies clustered tightly near the Blast Gate sill (z = 8.5, closed gate at z = 10.9)
+    sim.spawnHordeAround(0, 8.5, 24, true);
+    for (const enemy of sim.enemies) {
+      enemy.x = 0;
+      enemy.z = 8.5;
+      enemy.y = sampleTerrainHeight(0, 8.5);
+    }
+
+    // Mark 4 of them as settled corpses; they must NOT be pushed by living separation
+    const settledCorpses = sim.enemies.slice(0, 4);
+    for (const corpse of settledCorpses) {
+      corpse.alive = false;
+      corpse.hp = 0;
+      corpse.vx = 0;
+      corpse.vz = 0;
+      corpse.ragdollSec = CORPSE_LIFETIME_SEC;
+      corpse.deathElapsedSec = 2.0;
+    }
+
+    stepFrames(sim, 25, emptyInput());
+
+    const alive = sim.enemies.filter((e) => e.alive);
+    expect(alive.length).toBeGreaterThanOrEqual(18);
+    // Alive zombies must fan out from exact (0, 8.5) and stay grounded on terrain without crossing closed gate
+    let spreadCount = 0;
+    for (const enemy of alive) {
+      if (Math.hypot(enemy.x, enemy.z - 8.5) > 0.2) {
+        spreadCount += 1;
+      }
+      expect(enemy.z).toBeLessThan(10.9);
+      expect(enemy.y).toBeCloseTo(sampleTerrainHeight(enemy.x, enemy.z), 3);
+    }
+    expect(spreadCount).toBeGreaterThanOrEqual(alive.length - 1);
+
+    // Settled corpses stayed stationary at exact (0, 8.5)
+    for (const corpse of settledCorpses) {
+      expect(corpse.x).toBe(0);
+      expect(corpse.z).toBe(8.5);
+      expect(corpse.vx).toBe(0);
+      expect(corpse.vz).toBe(0);
+    }
+  });
 });

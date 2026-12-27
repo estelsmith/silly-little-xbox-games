@@ -3,14 +3,14 @@ import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
 import { Constants } from "@babylonjs/core/Engines/constants";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
-import type { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
 import { describe, expect, it, vi } from "vitest";
 import { ToxicEntitiesRenderer } from "./entities3d.ts";
-import { TOXIC_MODEL_IDS, ToxicModelCatalog } from "./modelCatalog.ts";
+import { HORDE_AND_PROP_IDS, TOXIC_MODEL_IDS, ToxicModelCatalog } from "./modelCatalog.ts";
 import { ToxicCommandoSimulation } from "./simulation.ts";
 import type { SimInputFrame, ToxicModelId } from "./types.ts";
 import { ToxicViewmodelRenderer } from "./viewmodels.ts";
@@ -35,7 +35,10 @@ const NEUTRAL_INPUT: SimInputFrame = {
   empPressed: false,
 };
 
-function createMockAssetLoader(materialBySource?: Map<string, PBRMaterial>) {
+function createMockAssetLoader(
+  materialBySource?: Map<string, PBRMaterial>,
+  containerBySource?: Map<string, AssetContainer>,
+) {
   return vi.fn((source: string | ArrayBufferView, targetScene: Scene) => {
     const mat = new PBRMaterial("mock-pbr", targetScene);
     mat.usePhysicalLightFalloff = true;
@@ -127,6 +130,7 @@ function createMockAssetLoader(materialBySource?: Map<string, PBRMaterial>) {
         mat.dispose();
       },
     } as unknown as AssetContainer;
+    containerBySource?.set(srcStr, container);
     return Promise.resolve(container);
   });
 }
@@ -148,12 +152,12 @@ const EXPECTED_LIGHT_BUDGETS: Readonly<Record<ToxicModelId, number>> = {
   "winch-pylon": 2,
   "dead-pine": 2,
   "explosive-barrel": 2,
-  "supply-crate": 3,
+  "supply-crate": 2,
   "tendril-arch": 2,
   "wrecked-car": 2,
   "sandbag-bunker": 2,
   "barracks-terminal": 4,
-  "range-target": 3,
+  "range-target": 2,
 };
 
 describe("ToxicModelCatalog", () => {
@@ -200,12 +204,13 @@ describe("ToxicModelCatalog", () => {
     engine.dispose();
   });
 
-  it("loads all 22 models with a mock loader, applies 4/3/2 light budgets, and instantiates cleanly", async () => {
+  it("loads all 22 models with a mock loader, converts horde/prop PBR to frozen 2-light StandardMaterial, keeps hero PBR at 4 lights, and instantiates cleanly", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
     const materialBySource = new Map<string, PBRMaterial>();
-    const mockLoader = createMockAssetLoader(materialBySource);
+    const containerBySource = new Map<string, AssetContainer>();
+    const mockLoader = createMockAssetLoader(materialBySource, containerBySource);
 
     const catalog = new ToxicModelCatalog(scene, { loader: mockLoader, onAllLoaded });
     await vi.waitFor(() => {
@@ -218,10 +223,23 @@ describe("ToxicModelCatalog", () => {
     for (const id of TOXIC_MODEL_IDS) {
       expect(catalog.isLoaded(id)).toBe(true);
       const spec = catalog.getAssetSpec(id);
-      const mat = spec ? materialBySource.get(spec.url) : undefined;
-      expect(mat?.usePhysicalLightFalloff).toBe(false);
-      expect(mat?.isFrozen).toBe(true);
-      expect(mat?.maxSimultaneousLights).toBe(EXPECTED_LIGHT_BUDGETS[id]);
+      const container = spec ? containerBySource.get(spec.url) : undefined;
+      const activeMat = container?.materials[0];
+      expect(activeMat).toBeDefined();
+      expect(activeMat?.isFrozen).toBe(true);
+
+      if (HORDE_AND_PROP_IDS.has(id)) {
+        expect(activeMat).toBeInstanceOf(StandardMaterial);
+        const stdMat = activeMat as StandardMaterial;
+        expect(stdMat.maxSimultaneousLights).toBe(2);
+        expect(stdMat.bumpTexture).toBeNull();
+        expect(stdMat.twoSidedLighting).toBe(!stdMat.backFaceCulling);
+      } else {
+        expect(activeMat).toBeInstanceOf(PBRMaterial);
+        const pbrMat = activeMat as PBRMaterial;
+        expect(pbrMat.usePhysicalLightFalloff).toBe(false);
+        expect(pbrMat.maxSimultaneousLights).toBe(EXPECTED_LIGHT_BUDGETS[id]);
+      }
     }
 
     const inst = catalog.instantiate("maverick-truck", { namePrefix: "test-maverick" });
@@ -1317,6 +1335,125 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getTransformNodeByName("glb-zombie-roamer-0_root")).toBeNull();
     expect(scene.getTransformNodeByName("toxic-entities-root")).toBeNull();
 
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("stages representative combat entities during setShaderWarmupActive(true), preserves them across sync, and restores clean state on false", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("warmup-cam", new Vector3(0, 2, -60), scene);
+    scene.activeCamera = camera;
+    const sim = new ToxicCommandoSimulation("operator");
+    const catalog = new ToxicModelCatalog(scene, {
+      loader: createMockAssetLoader(),
+      autoLoad: false,
+    });
+    const entities = new ToxicEntitiesRenderer(scene, catalog);
+
+    await catalog.loadProgressive({ batchSize: 22 });
+    entities.rebuildFromModels();
+
+    // Activate shader warmup: 1 representative slot of each zombie archetype, boss, drone, tracer, explosion, mist, puddle
+    entities.setShaderWarmupActive(true);
+    expect(scene.getTransformNodeByName("glb-zombie-roamer-0_root")?.isEnabled()).toBe(true);
+    expect(scene.getTransformNodeByName("glb-zombie-sprinter-0_root")?.isEnabled()).toBe(true);
+    expect(scene.getTransformNodeByName("glb-zombie-nuker-0_root")?.isEnabled()).toBe(true);
+    expect(scene.getTransformNodeByName("glb-zombie-spitter-0_root")?.isEnabled()).toBe(true);
+    expect(scene.getTransformNodeByName("slob-boss-root")?.isEnabled()).toBe(true);
+    expect(scene.getTransformNodeByName("operator-drone-root")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("tracer-slot-0")?.isEnabled()).toBe(true);
+    expect(scene.getTransformNodeByName("explosion-slot-0")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("blood-mist-crimson-0")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("acid-puddle-slot-0")?.isEnabled()).toBe(true);
+
+    // Calling sync() while warmup is active must keep warmup slots staged & visible
+    sim.enemies = [];
+    entities.sync(sim, 1 / 60);
+    expect(scene.getTransformNodeByName("glb-zombie-roamer-0_root")?.isEnabled()).toBe(true);
+    expect(scene.getTransformNodeByName("slob-boss-root")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("acid-puddle-slot-0")?.isEnabled()).toBe(true);
+
+    // Deactivate shader warmup: cleanly disables all staged slots and restores clean Hub state on next sync
+    entities.setShaderWarmupActive(false);
+    expect(scene.getTransformNodeByName("glb-zombie-roamer-0_root")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("glb-zombie-sprinter-0_root")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("slob-boss-root")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("operator-drone-root")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("tracer-slot-0")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("explosion-slot-0")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("blood-mist-crimson-0")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("acid-puddle-slot-0")?.isEnabled()).toBe(false);
+
+    entities.sync(sim, 1 / 60);
+    expect(scene.getTransformNodeByName("glb-zombie-roamer-0_root")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("slob-boss-root")?.isEnabled()).toBe(false);
+
+    entities.dispose();
+    catalog.dispose();
+    camera.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("pins zombie model slots stably by enemy.id across death/removal and never registers zombie or drone shadow casters", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const sim = new ToxicCommandoSimulation("operator");
+    const registeredNames: string[] = [];
+    const mockRegistrar = {
+      registerShadowCaster: (node: { name: string }) => {
+        registeredNames.push(node.name);
+      },
+      unregisterShadowCaster: vi.fn(),
+    };
+    const catalog = new ToxicModelCatalog(scene, {
+      loader: createMockAssetLoader(),
+      autoLoad: false,
+    });
+    const entities = new ToxicEntitiesRenderer(scene, catalog, {
+      shadowCasterRegistrar: mockRegistrar,
+    });
+
+    await catalog.loadProgressive({ batchSize: 22 });
+    entities.rebuildFromModels();
+
+    // Zero zombies, drone, or range targets registered as shadow casters (only Maverick, Boss, Fortifications)
+    expect(registeredNames.some((n) => n.includes("zombie"))).toBe(false);
+    expect(registeredNames.some((n) => n.includes("drone"))).toBe(false);
+    expect(registeredNames.some((n) => n.includes("range-target"))).toBe(false);
+    expect(registeredNames.some((n) => n.includes("maverick"))).toBe(true);
+    expect(registeredNames.some((n) => n.includes("slob-boss"))).toBe(true);
+
+    // Spawn 2 roamers -> roamer A gets slot 0, roamer B gets slot 1; when roamer A despawns, roamer B stays pinned to slot 1!
+    sim.startMission("operator");
+    sim.enemies = [];
+    sim.spawnHordeAround(0, -50, 1, false);
+    const template = sim.enemies[0];
+    expect(template).toBeDefined();
+    if (template) {
+      const e0 = { ...template, id: 9001, kind: "roamer" as const, x: 1 };
+      const e1 = { ...template, id: 9002, kind: "roamer" as const, x: 9 };
+      sim.enemies = [e0, e1];
+      entities.sync(sim, 1 / 60);
+
+      const slot0 = scene.getTransformNodeByName("glb-zombie-roamer-0_root");
+      const slot1 = scene.getTransformNodeByName("glb-zombie-roamer-1_root");
+      expect(slot0?.isEnabled()).toBe(true);
+      expect(slot0?.position.x).toBeCloseTo(1, 3);
+      expect(slot1?.isEnabled()).toBe(true);
+      expect(slot1?.position.x).toBeCloseTo(9, 3);
+
+      // Remove e0: slot 0 disables while e1 stays stably pinned to slot 1 (no slot reshuffle!)
+      sim.enemies = [e1];
+      entities.sync(sim, 1 / 60);
+      expect(slot0?.isEnabled()).toBe(false);
+      expect(slot1?.isEnabled()).toBe(true);
+      expect(slot1?.position.x).toBeCloseTo(9, 3);
+    }
+
+    entities.dispose();
     catalog.dispose();
     scene.dispose();
     engine.dispose();

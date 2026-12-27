@@ -8,8 +8,10 @@ import type { CustomGameContext, GameRuntimeHandle } from "../../shared/types.ts
 import { GAME_ID } from "./constants.ts";
 import { ToxicCommandoSceneController } from "./sceneController.ts";
 
-const XBOX_MAX_BACKING_WIDTH = 1600;
-const XBOX_MAX_BACKING_HEIGHT = 900;
+const DESKTOP_MAX_BACKING_WIDTH = 1600;
+const DESKTOP_MAX_BACKING_HEIGHT = 900;
+const XBOX_MAX_BACKING_WIDTH = 1280;
+const XBOX_MAX_BACKING_HEIGHT = 720;
 
 export interface MountToxicCommandoOptions {
   readonly engineFactory?: (canvas: HTMLCanvasElement) => AbstractEngine;
@@ -29,13 +31,9 @@ export function mountToxicCommando(
 
   return mountBabylonGame(container, context, {
     gameId: GAME_ID,
-    maxPixelRatio: 1.5,
-    ...(xboxHost
-      ? {
-          maxBackingWidth: XBOX_MAX_BACKING_WIDTH,
-          maxBackingHeight: XBOX_MAX_BACKING_HEIGHT,
-        }
-      : {}),
+    maxPixelRatio: xboxHost ? 1.0 : 1.25,
+    maxBackingWidth: xboxHost ? XBOX_MAX_BACKING_WIDTH : DESKTOP_MAX_BACKING_WIDTH,
+    maxBackingHeight: xboxHost ? XBOX_MAX_BACKING_HEIGHT : DESKTOP_MAX_BACKING_HEIGHT,
     clearColor: new Color4(0.106, 0.141, 0.18, 1),
     engineFactory: options.engineFactory,
     setup({ scene, canvas, fittedWidth, fittedHeight }) {

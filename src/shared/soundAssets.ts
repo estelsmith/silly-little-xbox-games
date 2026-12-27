@@ -73,6 +73,9 @@ interface ActiveLoopTrack {
   readonly gainNode: GainNode;
   readonly filterNode: BiquadFilterNode | null;
   stopTimer: ReturnType<typeof setTimeout> | null;
+  lastTargetGain: number;
+  lastPlaybackRate: number;
+  lastLowpassHz: number;
 }
 
 interface ActiveSfxVoice {
@@ -85,6 +88,9 @@ interface ActiveSfxVoice {
 const DETERMINISTIC_JITTER_STEPS: readonly number[] = [0, 0.55, -0.45, 0.9, -0.8, 0.3, -0.25];
 const DEFAULT_CONCURRENCY = 4;
 const MIN_RAMP_GAIN = 0.0001;
+const LOOP_GAIN_EPSILON = 0.002;
+const LOOP_RATE_EPSILON = 0.002;
+const LOOP_LOWPASS_EPSILON = 2;
 
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) {
@@ -596,18 +602,17 @@ export class SoundBank {
       return false;
     }
 
-    const loaded = groupAssets.filter((asset) => this.buffers.has(asset.id));
-    if (loaded.length === 0) {
-      return false;
+    const len = groupAssets.length;
+    const start = (this.groupCursors.get(group) ?? 0) % len;
+    for (let offset = 0; offset < len; offset += 1) {
+      const idx = (start + offset) % len;
+      const asset = groupAssets[idx];
+      if (asset && this.buffers.has(asset.id)) {
+        this.groupCursors.set(group, (idx + 1) % len);
+        return this.playClip(asset.id, options);
+      }
     }
-
-    const cursor = this.groupCursors.get(group) ?? 0;
-    const selected = loaded[cursor % loaded.length];
-    this.groupCursors.set(group, (cursor + 1) % loaded.length);
-    if (!selected) {
-      return false;
-    }
-    return this.playClip(selected.id, options);
+    return false;
   }
 
   setMusicTrack(clipId: string | null, fadeSec = 1.2): boolean {
@@ -727,32 +732,39 @@ export class SoundBank {
         gainNode,
         filterNode,
         stopTimer: null,
+        lastTargetGain: Number.NaN,
+        lastPlaybackRate: Number.NaN,
+        lastLowpassHz: Number.NaN,
       };
       this.activeLoops.set(clipId, track);
     } else if (track.stopTimer !== null) {
       clearTimeout(track.stopTimer);
       track.stopTimer = null;
+      track.lastTargetGain = Number.NaN;
+      track.lastPlaybackRate = Number.NaN;
+      track.lastLowpassHz = Number.NaN;
     }
 
     const targetGain = clamp(asset.gain * options.gain, 0, 4);
-    rampParamLinear(track.gainNode.gain, targetGain, now, fadeSec);
+    if (!(Math.abs(targetGain - track.lastTargetGain) < LOOP_GAIN_EPSILON)) {
+      track.lastTargetGain = targetGain;
+      rampParamLinear(track.gainNode.gain, targetGain, now, fadeSec);
+    }
 
     if (options.playbackRate !== undefined) {
-      rampParamLinear(
-        track.source.playbackRate,
-        clamp(options.playbackRate, 0.25, 4),
-        now,
-        fadeSec,
-      );
+      const clampedRate = clamp(options.playbackRate, 0.25, 4);
+      if (!(Math.abs(clampedRate - track.lastPlaybackRate) < LOOP_RATE_EPSILON)) {
+        track.lastPlaybackRate = clampedRate;
+        rampParamLinear(track.source.playbackRate, clampedRate, now, fadeSec);
+      }
     }
 
     if (options.lowpassHz !== undefined && track.filterNode) {
-      rampParamLinear(
-        track.filterNode.frequency,
-        clamp(options.lowpassHz, 80, 20000),
-        now,
-        fadeSec,
-      );
+      const clampedHz = clamp(options.lowpassHz, 80, 20000);
+      if (!(Math.abs(clampedHz - track.lastLowpassHz) < LOOP_LOWPASS_EPSILON)) {
+        track.lastLowpassHz = clampedHz;
+        rampParamLinear(track.filterNode.frequency, clampedHz, now, fadeSec);
+      }
     }
 
     return true;
@@ -849,16 +861,16 @@ export class SoundBank {
     ctx: AudioContext | null,
     fadeSec: number,
   ): void {
-    if (track.stopTimer !== null) {
-      clearTimeout(track.stopTimer);
-      track.stopTimer = null;
-    }
     if (!ctx || ctx.state !== "running") {
       this.activeLoops.delete(track.clipId);
       this.cleanupLoopTrack(track);
       return;
     }
+    if (track.stopTimer !== null) {
+      return;
+    }
     const now = ctx.currentTime;
+    track.lastTargetGain = MIN_RAMP_GAIN;
     rampParamLinear(track.gainNode.gain, MIN_RAMP_GAIN, now, fadeSec);
     track.stopTimer = setTimeout(
       () => {

@@ -746,4 +746,58 @@ describe("ToxicViewmodelRenderer", () => {
     expect(scene.meshes.length).toBe(baseMeshes);
     expect(scene.transformNodes.length).toBe(baseNodes);
   });
+
+  it("keeps all viewmodel meshes in renderingGroupId 1 (non-pickable) and skips idle scaling/ballistic churn", async () => {
+    const { engine, scene, catalog, renderer } = createRig({ withMockModels: true });
+    cleanups.push(() => {
+      renderer.dispose();
+      catalog.dispose();
+      scene.dispose();
+      engine.dispose();
+    });
+
+    await catalog.loadProgressive();
+    renderer.rebuildFromModels();
+
+    const vmRoot = scene.getTransformNodeByName("toxic-vm-root");
+    expect(vmRoot).not.toBeNull();
+    const vmMeshes = vmRoot?.getChildMeshes(false) ?? [];
+    expect(vmMeshes.length).toBeGreaterThan(0);
+    for (const mesh of vmMeshes) {
+      expect(mesh.renderingGroupId).toBe(1);
+      expect(mesh.isPickable).toBe(false);
+    }
+
+    const sim = createTestSim({ mode: "playing" });
+    const gunPivot = scene.getTransformNodeByName("toxic-vm-gun-pivot");
+    expect(gunPivot).not.toBeNull();
+
+    // First sync sets initial weapon scale; steady-state syncs with same weapon skip gunRigPivot.scaling.set
+    renderer.sync(sim, 1 / 60);
+    if (gunPivot) {
+      const scaleSpy = vi.spyOn(gunPivot.scaling, "set");
+      renderer.sync(sim, 1 / 60);
+      renderer.sync(sim, 1 / 60);
+      expect(scaleSpy).not.toHaveBeenCalled();
+
+      // Switching weapon updates scaling once
+      sim.player.activeWeapon = "holo-shotgun";
+      renderer.sync(sim, 1 / 60);
+      expect(scaleSpy).toHaveBeenCalledTimes(1);
+      scaleSpy.mockRestore();
+    }
+
+    // Shader warmup enables flash/flame/ballistic pools & preserves them during sync, then cleans up on false
+    renderer.setShaderWarmupActive(true);
+    expect(scene.getTransformNodeByName("vm-muzzle-node")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("vm-flame-cone")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("vm-shell-ar-0")?.isEnabled()).toBe(true);
+    renderer.sync(sim, 1 / 60);
+    expect(scene.getTransformNodeByName("vm-muzzle-node")?.isEnabled()).toBe(true);
+
+    renderer.setShaderWarmupActive(false);
+    expect(scene.getTransformNodeByName("vm-muzzle-node")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("vm-flame-cone")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("vm-shell-ar-0")?.isEnabled()).toBe(false);
+  });
 });

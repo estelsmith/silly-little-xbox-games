@@ -16,9 +16,12 @@ import {
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import { GAME_ID, PLAYER_EYE_HEIGHT } from "./constants.ts";
+import { ToxicEntitiesRenderer } from "./entities3d.ts";
 import { mountToxicCommando } from "./index.ts";
 import { TOXIC_MODEL_IDS } from "./modelCatalog.ts";
 import { loadProgress } from "./storage.ts";
+import { ToxicViewmodelRenderer } from "./viewmodels.ts";
+import { ToxicWorldRenderer } from "./worldBuilder.ts";
 import { sampleTerrainHeight } from "./worldData.ts";
 
 class FakeClassList {
@@ -554,7 +557,7 @@ describe("mountToxicCommando headless NullEngine integration", () => {
 
     const scene = engineRef.current?.scenes[0];
     expect(scene?.shadowsEnabled).toBe(false);
-    expect(scene?.activeCamera?.maxZ).toBe(460);
+    expect(scene?.activeCamera?.maxZ).toBe(295);
 
     const initialState = debug.getState();
     expect(initialState?.["runtime"]).toBe("babylon");
@@ -628,6 +631,7 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     // Move forward, jump, ADS zoom, fire AR, switch weapons, melee, grenade, class skill
     actions?.["spawnHorde"]?.(0, -58, 4);
 
+    inputCtrl.setGamepadConnected(true);
     inputCtrl.setAxes({ moveY: -1, aimX: 0.25, aimY: 0.1 });
     inputCtrl.setHeld({ triggerLeft: true, triggerRight: true });
     for (let i = 0; i < 6; i += 1) {
@@ -639,6 +643,7 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     expect(playerAfterFire.mag).toBeLessThan(30);
     expect((afterFire?.["camera"] as { fov: number }).fov).toBeLessThan(0.95);
     expect(inputCtrl.rumble).toHaveBeenCalled();
+    inputCtrl.setGamepadConnected(false);
 
     // Direct weapon select via D-pad + wheel cycling + Wonderboy bat melee + grenade + skill
     inputCtrl.setHeld({});
@@ -1558,7 +1563,7 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     expect(debug.getActive()).toBeNull();
   });
 
-  it("caps Xbox WebView2 backing resolution at 1600x900 when hosted inside Xbox UWP", () => {
+  it("caps Xbox WebView2 backing resolution at 1280x720 and Desktop backing resolution at 1600x900", () => {
     const originalWindow = Reflect.get(globalThis, "window") as Window | undefined;
     const { container, rawContainer } = installDomHarness();
     rawContainer.clientWidth = 1920;
@@ -1601,9 +1606,40 @@ describe("mountToxicCommando headless NullEngine integration", () => {
       );
 
       const canvasEl = rawContainer.findOne((el) => el.tagName === "CANVAS");
-      expect(canvasEl?.width).toBe(1600);
-      expect(canvasEl?.height).toBe(900);
+      expect(canvasEl?.width).toBe(1280);
+      expect(canvasEl?.height).toBe(720);
       handle.dispose();
+
+      // Desktop high-DPI host (no chrome.webview) caps at 1600x900 (1.25x on 1280x720)
+      Object.defineProperty(globalThis, "window", {
+        configurable: true,
+        writable: true,
+        value: {
+          innerWidth: 1920,
+          innerHeight: 1080,
+          devicePixelRatio: 2,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        },
+      });
+      const desktopHandle = mountToxicCommando(
+        container,
+        {
+          input: inputCtrl.reader,
+          pollInput: () => inputCtrl.reader.getSnapshot(),
+          returnToLauncher: vi.fn(),
+          getAudioContext: () => null,
+        },
+        {
+          engineFactory: () => new NullEngine(),
+          storage: createMemoryStorage(),
+          startInTitle: true,
+        },
+      );
+      const desktopCanvas = rawContainer.findOne((el) => el.tagName === "CANVAS");
+      expect(desktopCanvas?.width).toBe(1600);
+      expect(desktopCanvas?.height).toBe(900);
+      desktopHandle.dispose();
     } finally {
       if (originalWindow === undefined) {
         Reflect.deleteProperty(globalThis, "window");
@@ -2231,6 +2267,145 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     } finally {
       setIntervalSpy.mockRestore();
       clearIntervalSpy.mockRestore();
+    }
+  });
+
+  it("toggles Stage 5 shader warmup, skips redundant 3D sync while paused, skips KBM rumble, and coalesces gamepad rumble", async () => {
+    const { container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const { loader } = createMockModelLoader();
+    const engineRef: { current: NullEngine | null } = { current: null };
+
+    // Spy on Stage 5 setShaderWarmupActive(true -> false) hook on ToxicEntitiesRenderer
+    const warmupCalls: boolean[] = [];
+    const proto = ToxicEntitiesRenderer.prototype as unknown as {
+      setShaderWarmupActive?: (active: boolean) => void;
+    };
+    const origWarmup = proto.setShaderWarmupActive;
+    proto.setShaderWarmupActive = function (this: ToxicEntitiesRenderer, active: boolean) {
+      warmupCalls.push(active);
+      origWarmup?.call(this, active);
+    };
+
+    const worldSyncSpy = vi.spyOn(ToxicWorldRenderer.prototype, "sync");
+    const entitiesSyncSpy = vi.spyOn(ToxicEntitiesRenderer.prototype, "sync");
+    const vmSyncSpy = vi.spyOn(ToxicViewmodelRenderer.prototype, "sync");
+
+    const pendingFrames: (() => void)[] = [];
+    const yieldFrame = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        pendingFrames.push(resolve);
+      });
+
+    try {
+      const handle = mountToxicCommando(
+        container,
+        {
+          input: inputCtrl.reader,
+          pollInput: () => inputCtrl.reader.getSnapshot(),
+          returnToLauncher: vi.fn(),
+          debug,
+          getAudioContext: () => null,
+        },
+        {
+          engineFactory: () => {
+            const engine = new NullEngine();
+            engineRef.current = engine;
+            return engine;
+          },
+          modelLoader: loader,
+          storage: createMemoryStorage(),
+          startInTitle: false,
+          progressiveLoading: true,
+          yieldFrame,
+        },
+      );
+
+      // Advance progressive startup frame by frame, observing Stage 5 warmup passes (forward -> 180 deg behind -> restored)
+      const observedWarmupCameras: { yaw: number; fov: number }[] = [];
+      let guard = 0;
+      while (debug.getState()?.["loading"] === true && guard < 160) {
+        guard += 1;
+        if (warmupCalls.length === 1) {
+          const cam = debug.getState()?.["camera"] as { yaw: number; fov: number } | undefined;
+          if (cam) {
+            observedWarmupCameras.push({ yaw: cam.yaw, fov: cam.fov });
+          }
+        }
+        pendingFrames.shift()?.();
+        await Promise.resolve();
+        await Promise.resolve();
+      }
+      expect(debug.getState()?.["loading"]).toBe(false);
+      expect(warmupCalls).toEqual([true, false]);
+      // Stage 5 ran 2 wide-FOV warmup passes: pass 1 forward (yaw ~ 0), pass 2 rotated 180 deg (yaw ~ pi)
+      expect(observedWarmupCameras.length).toBeGreaterThanOrEqual(2);
+      expect(observedWarmupCameras[0]?.fov).toBeGreaterThan(2.0);
+      expect(Math.abs((observedWarmupCameras[1]?.yaw ?? 0) - Math.PI)).toBeLessThan(0.05);
+      // After warmup completes, camera restores exact normal FPS FOV & Hub facing yaw
+      const finalCam = debug.getState()?.["camera"] as { yaw: number; fov: number };
+      expect(finalCam.fov).toBeCloseTo(0.96, 2);
+      expect(Math.abs(finalCam.yaw)).toBeLessThan(0.05);
+
+      const actions = debug.getActive()?.actions;
+      // Clear 1-frame post-transition guard
+      debug.invoke("stepFrame");
+
+      // 1. KBM firing (gamepadConnected = false) MUST NOT invoke rumble()
+      inputCtrl.setGamepadConnected(false);
+      inputCtrl.rumble.mockClear();
+      actions?.["setPlayerPose"]?.(-16, -28, 0, 0.08);
+      inputCtrl.setHeld({ triggerRight: true, triggerLeft: true });
+      debug.invoke("stepFrame");
+      inputCtrl.setHeld({});
+      expect(inputCtrl.rumble).not.toHaveBeenCalled();
+
+      // 2. Gamepad firing into explosive red barrel triggers weapon-fire + explosion in same tick -> coalesced to 1 rumble!
+      actions?.["resetRun"]?.();
+      debug.invoke("stepFrame");
+      inputCtrl.setGamepadConnected(true);
+      inputCtrl.rumble.mockClear();
+      actions?.["setPlayerPose"]?.(-16, -28, 0, 0.08);
+      inputCtrl.setHeld({ triggerRight: true, triggerLeft: true });
+      debug.invoke("stepFrame");
+      inputCtrl.setHeld({});
+      expect(inputCtrl.rumble).toHaveBeenCalledTimes(1);
+      expect(inputCtrl.rumble).toHaveBeenCalledWith(
+        expect.objectContaining({ durationMs: 340, strongMagnitude: 1.0 }),
+      );
+
+      // 3. Paused frames skip redundant 3D world/entity/viewmodel sync after the first paused sync
+      actions?.["openPause"]?.();
+      expect(debug.getState()?.["isPaused"]).toBe(true);
+      worldSyncSpy.mockClear();
+      entitiesSyncSpy.mockClear();
+      vmSyncSpy.mockClear();
+
+      // Tick controller.update() 6 times while paused
+      for (let i = 0; i < 6; i += 1) {
+        debug.invoke("stepFrame");
+      }
+      // First paused frame syncs once (1), subsequent 5 paused frames skip 3D sync completely!
+      expect(worldSyncSpy).toHaveBeenCalledTimes(1);
+      expect(entitiesSyncSpy).toHaveBeenCalledTimes(1);
+      expect(vmSyncSpy).toHaveBeenCalledTimes(1);
+
+      // Unpausing resumes live 3D sync cleanly
+      actions?.["closePause"]?.();
+      debug.invoke("stepFrame");
+      expect(worldSyncSpy.mock.calls.length).toBeGreaterThan(1);
+
+      handle.dispose();
+    } finally {
+      if (origWarmup === undefined) {
+        Reflect.deleteProperty(proto, "setShaderWarmupActive");
+      } else {
+        proto.setShaderWarmupActive = origWarmup;
+      }
+      worldSyncSpy.mockRestore();
+      entitiesSyncSpy.mockRestore();
+      vmSyncSpy.mockRestore();
     }
   });
 });

@@ -251,6 +251,8 @@ const HUD_STYLES = `
   inset: 0;
   pointer-events: none;
   opacity: 0;
+  display: none;
+  will-change: opacity;
   z-index: 1;
 }
 .tc-vignette.damage {
@@ -264,6 +266,8 @@ const HUD_STYLES = `
   inset: 0;
   pointer-events: none;
   opacity: 0;
+  display: none;
+  will-change: opacity;
   z-index: 1;
 }
 .tc-blood-spatter svg {
@@ -298,6 +302,7 @@ const HUD_STYLES = `
   display: flex;
   flex-direction: column;
   gap: 8px;
+  contain: layout style;
 }
 .tc-score-strip {
   padding: 8px 13px;
@@ -306,6 +311,7 @@ const HUD_STYLES = `
   justify-content: space-between;
   gap: 10px;
   border-left: 4px solid #ff2e88;
+  contain: layout style paint;
 }
 .tc-score-strip.hidden {
   display: none;
@@ -345,6 +351,7 @@ const HUD_STYLES = `
   border: 1.5px solid rgba(245, 158, 32, 0.55);
   border-left: 4px solid #f59e20;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+  contain: layout style paint;
 }
 .tc-spare-parts-badge.hidden {
   display: none;
@@ -377,6 +384,7 @@ const HUD_STYLES = `
   border-left: 4px solid #5cff3b;
   border-color: rgba(92, 255, 59, 0.62);
   background: rgba(10, 18, 16, 0.93);
+  contain: layout style paint;
 }
 .tc-radio-banner.visible {
   display: block;
@@ -419,6 +427,7 @@ const HUD_STYLES = `
   flex-direction: column;
   align-items: center;
   gap: 8px;
+  contain: layout style;
 }
 .tc-hub-banner {
   display: none;
@@ -431,6 +440,7 @@ const HUD_STYLES = `
   border-top: 3px solid #f59e20;
   border-radius: 10px;
   box-shadow: 0 8px 26px rgba(0, 0, 0, 0.58);
+  contain: layout style paint;
 }
 .tc-hub-banner.visible {
   display: flex;
@@ -503,6 +513,7 @@ const HUD_STYLES = `
   display: flex;
   flex-direction: column;
   gap: 4px;
+  contain: layout style paint;
 }
 .tc-objective-card.hidden {
   display: none;
@@ -538,6 +549,8 @@ const HUD_STYLES = `
   font-size: 13px;
   line-height: 1;
   color: #5cff3b;
+  will-change: transform;
+  contain: layout style;
 }
 .tc-obj-title {
   font-size: 18px;
@@ -582,6 +595,8 @@ const HUD_STYLES = `
   width: 100%;
   transform-origin: left center;
   transform: scaleX(0);
+  will-change: transform;
+  contain: layout style;
 }
 .tc-bar-fill.gate {
   background: linear-gradient(90deg, #ff7a14, #ffd24d);
@@ -594,6 +609,7 @@ const HUD_STYLES = `
   border: 2px solid #ff2e88;
   border-radius: 10px;
   box-shadow: 0 0 24px rgba(255, 30, 38, 0.42);
+  contain: layout style paint;
 }
 .tc-boss-bar.visible {
   display: block;
@@ -631,6 +647,8 @@ const HUD_STYLES = `
   background: linear-gradient(90deg, #ff1e26, #ff2e88);
   transform-origin: left center;
   transform: scaleX(1);
+  will-change: transform;
+  contain: layout style;
 }
 .tc-boss-hint {
   margin-top: 4px;
@@ -643,12 +661,12 @@ const HUD_STYLES = `
 }
 @keyframes tc-telegraph-pulse {
   0%, 100% {
-    border-color: #ff2e4c;
-    box-shadow: 0 0 20px rgba(255, 30, 48, 0.65);
+    opacity: 1;
+    transform: scale(1);
   }
   50% {
-    border-color: #ffd24d;
-    box-shadow: 0 0 28px rgba(255, 122, 20, 0.85);
+    opacity: 0.78;
+    transform: scale(1.015);
   }
 }
 .tc-boss-telegraph {
@@ -658,12 +676,14 @@ const HUD_STYLES = `
   border-radius: 9px;
   background: rgba(74, 8, 18, 0.96);
   border: 2px solid #ff2e4c;
+  box-shadow: 0 0 24px rgba(255, 30, 48, 0.72);
   color: #fff1f2;
   font-size: 14px;
   font-weight: 900;
   letter-spacing: 1.8px;
   text-transform: uppercase;
   text-align: center;
+  will-change: transform, opacity;
   animation: tc-telegraph-pulse 0.65s ease-in-out infinite;
 }
 .tc-boss-telegraph.visible {
@@ -677,6 +697,7 @@ const HUD_STYLES = `
   border: 2px solid #3de8ff;
   border-radius: 10px;
   box-shadow: 0 0 22px rgba(61, 232, 255, 0.34);
+  contain: layout style paint;
 }
 .tc-extract-bar.visible {
   display: block;
@@ -717,6 +738,8 @@ const HUD_STYLES = `
   background: linear-gradient(90deg, #3de8ff, #5cff3b);
   transform-origin: left center;
   transform: scaleX(0);
+  will-change: transform;
+  contain: layout style;
 }
 
 /* ---- Center Crosshair, Hitmarker & Context Prompt ---- */
@@ -729,6 +752,8 @@ const HUD_STYLES = `
   margin-left: -22px;
   margin-top: -22px;
   pointer-events: none;
+  will-change: transform;
+  contain: layout style;
 }
 .tc-ch-arm {
   position: absolute;
@@ -858,6 +883,7 @@ const HUD_STYLES = `
   flex-direction: column;
   gap: 9px;
   border-left: 4px solid #5cff3b;
+  contain: layout style paint;
 }
 .tc-vitals-head {
   display: flex;
@@ -898,6 +924,8 @@ const HUD_STYLES = `
   background: linear-gradient(90deg, #22c55e, #5cff3b);
   transform-origin: left center;
   transform: scaleX(1);
+  will-change: transform;
+  contain: layout style;
 }
 .tc-hp-fill.mid {
   background: linear-gradient(90deg, #f59e0b, #fbbf24);
@@ -927,6 +955,8 @@ const HUD_STYLES = `
   background: linear-gradient(90deg, #32d94e, #a3e635);
   transform-origin: left center;
   transform: scaleX(0);
+  will-change: transform;
+  contain: layout style;
 }
 .tc-onfoot-row {
   display: flex;
@@ -1127,6 +1157,7 @@ const HUD_STYLES = `
   width: 356px;
   padding: 12px 15px;
   border-right: 4px solid #ff7a14;
+  contain: layout style paint;
 }
 .tc-onfoot-weapons {
   display: flex;
@@ -2137,6 +2168,7 @@ const HUD_STYLES = `
   transform-origin: left center;
   transform: scaleX(0);
   will-change: transform;
+  contain: layout style;
 }
 .tc-loading-detail {
   font-size: 14px;
@@ -2734,6 +2766,7 @@ export class ToxicCommandoHud {
   private lastSludgeBucket = -1;
   private lastBloodBucket = -1;
   private lastBloodSeed = -1;
+  private lastBloodActiveCount = -1;
 
   private lastPromptKind: ContextPrompt["kind"] | null | undefined = undefined;
   private lastPromptLabel = "";
@@ -2742,11 +2775,14 @@ export class ToxicCommandoHud {
   private lastVitalsClassId: CommandoClassId | null = null;
   private lastVitalsHp = -1;
   private lastVitalsMaxHp = -1;
+  private lastVitalsHpTier: "high" | "mid" | "low" | null = null;
   private lastVitalsSludge = -1;
+  private lastVitalsSludgeVisible: boolean | null = null;
   private lastVitalsInVehicle: boolean | null = null;
   private lastVitalsSkillMode: -1 | 0 | 1 | 2 = -1;
   private lastVitalsSkillSec = -1;
   private lastVitalsGrenades = -1;
+  private lastVitalsRecoverVisible: boolean | null = null;
   private lastVitalsDisabledCeil = -1;
   private lastVitalsIconMode: InputDisplayMode | null = null;
 
@@ -2766,6 +2802,7 @@ export class ToxicCommandoHud {
   private lastWepMag = -1;
   private lastWepMagSize = -1;
   private lastWepReserve = -1;
+  private lastWepReloading: boolean | null = null;
   private lastWepReloadPct = -1;
   private lastWeaponsHintMode: InputDisplayMode | null = null;
 
@@ -4472,19 +4509,25 @@ export class ToxicCommandoHud {
       this.lastDamageBucket = 0;
       if (this.damageVignetteEl) {
         this.damageVignetteEl.style.opacity = "0";
+        this.damageVignetteEl.style.display = "none";
       }
     }
     if (this.lastSludgeBucket !== 0) {
       this.lastSludgeBucket = 0;
       if (this.sludgeVignetteEl) {
         this.sludgeVignetteEl.style.opacity = "0";
+        this.sludgeVignetteEl.style.display = "none";
       }
     }
     if (this.lastBloodBucket !== 0) {
       this.lastBloodBucket = 0;
       if (this.bloodSpatterEl) {
         this.bloodSpatterEl.style.opacity = "0";
+        this.bloodSpatterEl.style.display = "none";
       }
+    }
+    if (this.lastBloodActiveCount !== 0) {
+      this.lastBloodActiveCount = 0;
       for (const cluster of this.bloodClusterEls) {
         cluster.classList.toggle("active", false);
       }
@@ -4748,11 +4791,15 @@ export class ToxicCommandoHud {
       }
     }
 
-    // Compass Chip (updates independently during camera turns and movement)
-    if (snapshot.objectiveBearingDeg !== this.lastCompassBearing) {
-      this.lastCompassBearing = snapshot.objectiveBearingDeg;
+    // Compass Chip (updates independently during camera turns and movement; quantized to 2 deg steps)
+    const safeBearing = Number.isFinite(snapshot.objectiveBearingDeg)
+      ? snapshot.objectiveBearingDeg
+      : 0;
+    const quantizedBearing = Math.round(safeBearing / 2) * 2 || 0;
+    if (quantizedBearing !== this.lastCompassBearing) {
+      this.lastCompassBearing = quantizedBearing;
       if (this.compassArrowEl) {
-        this.compassArrowEl.style.transform = `rotate(${String(snapshot.objectiveBearingDeg)}deg)`;
+        this.compassArrowEl.style.transform = `rotate(${String(quantizedBearing)}deg)`;
       }
     }
     const bearingLabel = formatBearingLabel(snapshot.objectiveBearingDeg);
@@ -4819,44 +4866,44 @@ export class ToxicCommandoHud {
       }
     }
 
-    // Extraction Holdout Bar
+    // Extraction Holdout Bar (decoupled so progress ticks never rewrite title/status DOM)
     const showExtract = snapshot.stage === "extraction";
-    const extRemainCeil = Math.ceil(Math.max(0, snapshot.extractionRemainingSec));
-    const extProgressPct =
-      snapshot.extractionTotalSec > 0
-        ? Math.round(
-            Math.max(
-              0,
-              Math.min(
-                1,
-                (snapshot.extractionTotalSec - snapshot.extractionRemainingSec) /
-                  snapshot.extractionTotalSec,
-              ),
-            ) * 100,
-          )
-        : 0;
-    if (
-      showExtract !== this.lastExtractVisible ||
-      (showExtract &&
-        (extRemainCeil !== this.lastExtractRemainCeil ||
-          snapshot.extractionInside !== this.lastExtractInside ||
-          extProgressPct !== this.lastExtractPct))
-    ) {
+    if (showExtract !== this.lastExtractVisible) {
       this.lastExtractVisible = showExtract;
-      this.lastExtractRemainCeil = extRemainCeil;
-      this.lastExtractInside = snapshot.extractionInside;
-      this.lastExtractPct = extProgressPct;
       this.extractBarEl?.classList.toggle("visible", showExtract);
-      if (showExtract) {
+    }
+    if (showExtract) {
+      const extRemainCeil = Math.ceil(Math.max(0, snapshot.extractionRemainingSec));
+      if (extRemainCeil !== this.lastExtractRemainCeil) {
+        this.lastExtractRemainCeil = extRemainCeil;
         if (this.extractTitleEl) {
           this.extractTitleEl.textContent = `EXTRACTION CHOPPER • ${String(extRemainCeil)}s`;
         }
+      }
+      if (snapshot.extractionInside !== this.lastExtractInside) {
+        this.lastExtractInside = snapshot.extractionInside;
         if (this.extractStatusEl) {
           this.extractStatusEl.textContent = snapshot.extractionInside
             ? "HOLDING HELIPAD"
             : "ENTER HELIPAD RING!";
           this.extractStatusEl.classList.toggle("inside", snapshot.extractionInside);
         }
+      }
+      const extProgressPct =
+        snapshot.extractionTotalSec > 0
+          ? Math.round(
+              Math.max(
+                0,
+                Math.min(
+                  1,
+                  (snapshot.extractionTotalSec - snapshot.extractionRemainingSec) /
+                    snapshot.extractionTotalSec,
+                ),
+              ) * 100,
+            )
+          : 0;
+      if (extProgressPct !== this.lastExtractPct) {
+        this.lastExtractPct = extProgressPct;
         if (this.extractFillEl) {
           this.extractFillEl.style.transform = `scaleX(${(extProgressPct / 100).toFixed(2)})`;
         }
@@ -4867,58 +4914,84 @@ export class ToxicCommandoHud {
   }
 
   private updateLiveHudCommon(snapshot: ToxicHudSnapshot, useXbox: boolean): void {
-    // Damage & Sludge Vignettes
+    // Damage & Sludge Vignettes (hidden via display:none when opacity === 0)
     const dmgBucket = Math.min(20, Math.round(Math.max(0, snapshot.damageFlashSec) * 60));
     if (dmgBucket !== this.lastDamageBucket) {
+      const firstWrite = this.lastDamageBucket < 0;
+      const prevVisible = this.lastDamageBucket > 0;
+      const nextVisible = dmgBucket > 0;
       this.lastDamageBucket = dmgBucket;
       if (this.damageVignetteEl) {
         const opacity = Math.min(1, dmgBucket / 20);
         this.damageVignetteEl.style.opacity = opacity > 0 ? opacity.toFixed(2) : "0";
+        if (firstWrite || nextVisible !== prevVisible) {
+          this.damageVignetteEl.style.display = nextVisible ? "block" : "none";
+        }
       }
     }
 
     const sludgeBucket = Math.min(10, Math.round(Math.max(0, snapshot.sludgeContamination) / 10));
     if (sludgeBucket !== this.lastSludgeBucket) {
+      const firstWrite = this.lastSludgeBucket < 0;
+      const prevVisible = this.lastSludgeBucket > 0;
+      const nextVisible = sludgeBucket > 0;
       this.lastSludgeBucket = sludgeBucket;
       if (this.sludgeVignetteEl) {
         const opacity = (sludgeBucket / 10) * 0.75;
         this.sludgeVignetteEl.style.opacity = opacity > 0 ? opacity.toFixed(2) : "0";
+        if (firstWrite || nextVisible !== prevVisible) {
+          this.sludgeVignetteEl.style.display = nextVisible ? "block" : "none";
+        }
       }
     }
 
-    // Screen-Edge Blood Spatter (quantized updates — zero per-frame DOM churn)
+    // Screen-Edge Blood Spatter (opacity decoupled from SVG cluster class toggles to eliminate fade churn)
     const rawBlood = snapshot.screenBloodIntensity ?? 0;
     const safeBlood = Number.isFinite(rawBlood) ? Math.max(0, Math.min(1, rawBlood)) : 0;
     const bloodBucket = snapshot.isPaused ? 0 : Math.min(25, Math.round(safeBlood * 25));
     const rawSeed = snapshot.screenBloodSeed ?? 0;
     const bloodSeed = Number.isFinite(rawSeed) ? Math.max(0, Math.floor(rawSeed)) : 0;
-    if (
-      bloodBucket !== this.lastBloodBucket ||
-      (bloodBucket > 0 && bloodSeed !== this.lastBloodSeed)
-    ) {
+    if (bloodBucket !== this.lastBloodBucket) {
+      const firstWrite = this.lastBloodBucket < 0;
+      const prevVisible = this.lastBloodBucket > 0;
+      const nextVisible = bloodBucket > 0;
       this.lastBloodBucket = bloodBucket;
-      this.lastBloodSeed = bloodSeed;
       if (this.bloodSpatterEl) {
         const opacity = Math.min(0.92, (bloodBucket / 25) * 0.92);
         this.bloodSpatterEl.style.opacity = opacity > 0 ? opacity.toFixed(2) : "0";
-        this.bloodSpatterEl.dataset["bloodSeed"] = String(bloodSeed);
+        if (firstWrite || nextVisible !== prevVisible) {
+          this.bloodSpatterEl.style.display = nextVisible ? "block" : "none";
+        }
+      }
+    }
+
+    const activeBloodCount =
+      bloodBucket <= 0
+        ? 0
+        : bloodBucket >= 19
+          ? 4
+          : bloodBucket >= 13
+            ? 3
+            : bloodBucket >= 7
+              ? 2
+              : 1;
+    if (
+      activeBloodCount !== this.lastBloodActiveCount ||
+      (activeBloodCount > 0 && bloodSeed !== this.lastBloodSeed)
+    ) {
+      this.lastBloodActiveCount = activeBloodCount;
+      if (activeBloodCount > 0 && bloodSeed !== this.lastBloodSeed) {
+        this.lastBloodSeed = bloodSeed;
+        if (this.bloodSpatterEl) {
+          this.bloodSpatterEl.dataset["bloodSeed"] = String(bloodSeed);
+        }
       }
       const clusterCount = this.bloodClusterEls.length;
       if (clusterCount > 0) {
-        const activeCount =
-          bloodBucket <= 0
-            ? 0
-            : bloodBucket >= 19
-              ? 4
-              : bloodBucket >= 13
-                ? 3
-                : bloodBucket >= 7
-                  ? 2
-                  : 1;
-        const baseIdx = bloodSeed % clusterCount;
+        const baseIdx = Math.max(0, this.lastBloodSeed) % clusterCount;
         for (let i = 0; i < clusterCount; i += 1) {
           const offset = (i - baseIdx + clusterCount) % clusterCount;
-          this.bloodClusterEls[i]?.classList.toggle("active", offset < activeCount);
+          this.bloodClusterEls[i]?.classList.toggle("active", offset < activeBloodCount);
         }
       }
     }
@@ -5018,43 +5091,10 @@ export class ToxicCommandoHud {
   }
 
   private updateVitalsAndVehicle(snapshot: ToxicHudSnapshot, useXbox: boolean): void {
-    const classSpec = CLASS_SPECS[snapshot.classId];
-    const skillMode: 0 | 1 | 2 =
-      snapshot.skillActiveSec > 0 ? 2 : snapshot.skillCooldownSec > 0 ? 1 : 0;
-    const skillSec =
-      skillMode === 2
-        ? Math.ceil(snapshot.skillActiveSec)
-        : skillMode === 1
-          ? Math.ceil(snapshot.skillCooldownSec)
-          : 0;
-    const disabledCeil = Math.ceil(Math.max(0, snapshot.vehicleDisabledSec));
-
-    if (
-      snapshot.classId !== this.lastVitalsClassId ||
-      snapshot.hp !== this.lastVitalsHp ||
-      snapshot.maxHp !== this.lastVitalsMaxHp ||
-      snapshot.sludgeContamination !== this.lastVitalsSludge ||
-      snapshot.inVehicle !== this.lastVitalsInVehicle ||
-      skillMode !== this.lastVitalsSkillMode ||
-      skillSec !== this.lastVitalsSkillSec ||
-      snapshot.grenades !== this.lastVitalsGrenades ||
-      disabledCeil !== this.lastVitalsDisabledCeil ||
-      snapshot.inputMode !== this.lastVitalsIconMode
-    ) {
+    // Class accent, tag & tactical skill name
+    if (snapshot.classId !== this.lastVitalsClassId) {
       this.lastVitalsClassId = snapshot.classId;
-      this.lastVitalsHp = snapshot.hp;
-      this.lastVitalsMaxHp = snapshot.maxHp;
-      this.lastVitalsSludge = snapshot.sludgeContamination;
-      this.lastVitalsInVehicle = snapshot.inVehicle;
-      this.lastVitalsSkillMode = skillMode;
-      this.lastVitalsSkillSec = skillSec;
-      this.lastVitalsGrenades = snapshot.grenades;
-      this.lastVitalsDisabledCeil = disabledCeil;
-
-      const hpRatio =
-        snapshot.maxHp > 0 ? Math.max(0, Math.min(1, snapshot.hp / snapshot.maxHp)) : 0;
-      const hpTier = hpRatio <= 0.3 ? "low" : hpRatio <= 0.6 ? "mid" : "high";
-
+      const classSpec = CLASS_SPECS[snapshot.classId];
       if (this.vitalsCardEl) {
         this.vitalsCardEl.style.borderLeftColor = classSpec.accentHex;
       }
@@ -5062,19 +5102,46 @@ export class ToxicCommandoHud {
         this.classTagEl.textContent = `${classSpec.mercName} • ${classSpec.name}`;
         this.classTagEl.style.color = classSpec.accentHex;
       }
+      if (this.skillNameEl) {
+        this.skillNameEl.textContent = classSpec.skillName;
+      }
+    }
+
+    // HP readout & fill bar
+    if (snapshot.hp !== this.lastVitalsHp || snapshot.maxHp !== this.lastVitalsMaxHp) {
+      this.lastVitalsHp = snapshot.hp;
+      this.lastVitalsMaxHp = snapshot.maxHp;
+      const hpRatio =
+        snapshot.maxHp > 0 ? Math.max(0, Math.min(1, snapshot.hp / snapshot.maxHp)) : 0;
+      const hpTier: "high" | "mid" | "low" =
+        hpRatio <= 0.3 ? "low" : hpRatio <= 0.6 ? "mid" : "high";
       if (this.hpReadoutEl) {
         this.hpReadoutEl.textContent = `${String(snapshot.hp)} / ${String(snapshot.maxHp)}`;
-        this.hpReadoutEl.classList.toggle("mid", hpTier === "mid");
-        this.hpReadoutEl.classList.toggle("low", hpTier === "low");
       }
       if (this.hpFillEl) {
         this.hpFillEl.style.transform = `scaleX(${hpRatio.toFixed(3)})`;
-        this.hpFillEl.classList.toggle("mid", hpTier === "mid");
-        this.hpFillEl.classList.toggle("low", hpTier === "low");
       }
+      if (hpTier !== this.lastVitalsHpTier) {
+        this.lastVitalsHpTier = hpTier;
+        if (this.hpReadoutEl) {
+          this.hpReadoutEl.classList.toggle("mid", hpTier === "mid");
+          this.hpReadoutEl.classList.toggle("low", hpTier === "low");
+        }
+        if (this.hpFillEl) {
+          this.hpFillEl.classList.toggle("mid", hpTier === "mid");
+          this.hpFillEl.classList.toggle("low", hpTier === "low");
+        }
+      }
+    }
 
+    // Sludge contamination meter
+    if (snapshot.sludgeContamination !== this.lastVitalsSludge) {
+      this.lastVitalsSludge = snapshot.sludgeContamination;
       const showSludge = snapshot.sludgeContamination > 0;
-      this.sludgeRowEl?.classList.toggle("visible", showSludge);
+      if (showSludge !== this.lastVitalsSludgeVisible) {
+        this.lastVitalsSludgeVisible = showSludge;
+        this.sludgeRowEl?.classList.toggle("visible", showSludge);
+      }
       if (showSludge) {
         if (this.sludgeValEl) {
           this.sludgeValEl.textContent = `${String(snapshot.sludgeContamination)}%`;
@@ -5084,29 +5151,47 @@ export class ToxicCommandoHud {
           this.sludgeFillEl.style.transform = `scaleX(${sRatio.toFixed(2)})`;
         }
       }
+    }
 
+    // On-foot strip visibility
+    if (snapshot.inVehicle !== this.lastVitalsInVehicle) {
+      this.lastVitalsInVehicle = snapshot.inVehicle;
       this.onFootRowEl?.classList.toggle("hidden", snapshot.inVehicle);
+    }
 
-      if (this.lastVitalsIconMode !== snapshot.inputMode) {
-        this.lastVitalsIconMode = snapshot.inputMode;
-        if (this.skillIconSlotEl) {
-          const doc = this.skillIconSlotEl.ownerDocument;
-          this.skillIconSlotEl.textContent = "";
-          appendBindingBadge(doc, this.skillIconSlotEl, useXbox, "RB", "F", 18);
-        }
-        if (this.grenadeIconSlotEl) {
-          const doc = this.grenadeIconSlotEl.ownerDocument;
-          this.grenadeIconSlotEl.textContent = "";
-          appendBindingBadge(doc, this.grenadeIconSlotEl, useXbox, "LB", "G", 18);
-        }
+    // Input binding icons for skill & grenades
+    if (this.lastVitalsIconMode !== snapshot.inputMode) {
+      this.lastVitalsIconMode = snapshot.inputMode;
+      if (this.skillIconSlotEl) {
+        const doc = this.skillIconSlotEl.ownerDocument;
+        this.skillIconSlotEl.textContent = "";
+        appendBindingBadge(doc, this.skillIconSlotEl, useXbox, "RB", "F", 18);
       }
+      if (this.grenadeIconSlotEl) {
+        const doc = this.grenadeIconSlotEl.ownerDocument;
+        this.grenadeIconSlotEl.textContent = "";
+        appendBindingBadge(doc, this.grenadeIconSlotEl, useXbox, "LB", "G", 18);
+      }
+    }
 
-      if (this.skillNameEl) {
-        this.skillNameEl.textContent = classSpec.skillName;
-      }
-      if (this.skillPillEl && this.skillStatusEl) {
+    // Skill status / cooldown
+    const skillMode: 0 | 1 | 2 =
+      snapshot.skillActiveSec > 0 ? 2 : snapshot.skillCooldownSec > 0 ? 1 : 0;
+    const skillSec =
+      skillMode === 2
+        ? Math.ceil(snapshot.skillActiveSec)
+        : skillMode === 1
+          ? Math.ceil(snapshot.skillCooldownSec)
+          : 0;
+    if (skillMode !== this.lastVitalsSkillMode || skillSec !== this.lastVitalsSkillSec) {
+      const modeChanged = skillMode !== this.lastVitalsSkillMode;
+      this.lastVitalsSkillMode = skillMode;
+      this.lastVitalsSkillSec = skillSec;
+      if (modeChanged && this.skillPillEl) {
         this.skillPillEl.classList.toggle("active", skillMode === 2);
         this.skillPillEl.classList.toggle("cooldown", skillMode === 1);
+      }
+      if (this.skillStatusEl) {
         this.skillStatusEl.textContent =
           skillMode === 2
             ? `ACTIVE ${String(skillSec)}s`
@@ -5114,13 +5199,26 @@ export class ToxicCommandoHud {
               ? `COOLDOWN ${String(skillSec)}s`
               : "READY";
       }
+    }
 
+    // Grenades
+    if (snapshot.grenades !== this.lastVitalsGrenades) {
+      this.lastVitalsGrenades = snapshot.grenades;
       this.grenadePillEl?.classList.toggle("empty", snapshot.grenades <= 0);
       if (this.grenadeCountEl) {
         this.grenadeCountEl.textContent = `FRAG ×${String(snapshot.grenades)}`;
       }
+    }
 
-      const showRecover = !snapshot.inVehicle && disabledCeil > 0;
+    // Maverick auto-recovery badge
+    const disabledCeil = Math.ceil(Math.max(0, snapshot.vehicleDisabledSec));
+    const showRecover = !snapshot.inVehicle && disabledCeil > 0;
+    if (
+      showRecover !== this.lastVitalsRecoverVisible ||
+      (showRecover && disabledCeil !== this.lastVitalsDisabledCeil)
+    ) {
+      this.lastVitalsRecoverVisible = showRecover;
+      this.lastVitalsDisabledCeil = disabledCeil;
       if (this.vehicleRecoverBadgeEl) {
         this.vehicleRecoverBadgeEl.classList.toggle("visible", showRecover);
         if (showRecover) {
@@ -5231,47 +5329,56 @@ export class ToxicCommandoHud {
   }
 
   private updateWeaponsPanel(snapshot: ToxicHudSnapshot, useXbox: boolean): void {
-    const reloadPct = Math.round(Math.max(0, Math.min(1, snapshot.reloadingRatio)) * 100);
-    if (
-      snapshot.inVehicle !== this.lastWepInVehicle ||
-      (!snapshot.inVehicle &&
-        (snapshot.activeWeapon !== this.lastWepActive ||
-          snapshot.mag !== this.lastWepMag ||
-          snapshot.magSize !== this.lastWepMagSize ||
-          snapshot.reserve !== this.lastWepReserve ||
-          reloadPct !== this.lastWepReloadPct))
-    ) {
+    if (snapshot.inVehicle !== this.lastWepInVehicle) {
       this.lastWepInVehicle = snapshot.inVehicle;
       this.onFootWeaponsEl?.classList.toggle("hidden", snapshot.inVehicle);
       this.turretPanelEl?.classList.toggle("visible", snapshot.inVehicle);
+    }
 
-      if (!snapshot.inVehicle) {
+    if (!snapshot.inVehicle) {
+      // Active weapon name & slot highlights
+      if (snapshot.activeWeapon !== this.lastWepActive) {
         this.lastWepActive = snapshot.activeWeapon;
-        this.lastWepMag = snapshot.mag;
-        this.lastWepMagSize = snapshot.magSize;
-        this.lastWepReserve = snapshot.reserve;
-        this.lastWepReloadPct = reloadPct;
-
         const spec = WEAPON_SPECS[snapshot.activeWeapon];
         if (this.weaponNameEl) {
           this.weaponNameEl.textContent = spec.name;
         }
+        for (const [id, slotEl] of this.weaponSlotEls) {
+          slotEl.classList.toggle("active", id === snapshot.activeWeapon);
+        }
+      }
+
+      // Magazine count & low-ammo indicator
+      if (snapshot.mag !== this.lastWepMag || snapshot.magSize !== this.lastWepMagSize) {
+        this.lastWepMag = snapshot.mag;
+        this.lastWepMagSize = snapshot.magSize;
         if (this.ammoMagEl) {
           this.ammoMagEl.textContent = String(snapshot.mag);
           const lowAmmo =
             snapshot.magSize > 0 && snapshot.mag <= Math.ceil(snapshot.magSize * 0.25);
           this.ammoMagEl.classList.toggle("low", lowAmmo);
         }
+      }
+
+      // Reserve ammo count
+      if (snapshot.reserve !== this.lastWepReserve) {
+        this.lastWepReserve = snapshot.reserve;
         if (this.ammoResEl) {
           this.ammoResEl.textContent = String(snapshot.reserve);
         }
-        const reloading = reloadPct > 0;
+      }
+
+      // Reload progress bar
+      const reloadPct = Math.round(Math.max(0, Math.min(1, snapshot.reloadingRatio)) * 100);
+      const reloading = reloadPct > 0;
+      if (reloading !== this.lastWepReloading) {
+        this.lastWepReloading = reloading;
         this.reloadWrapEl?.classList.toggle("visible", reloading);
+      }
+      if (reloadPct !== this.lastWepReloadPct) {
+        this.lastWepReloadPct = reloadPct;
         if (reloading && this.reloadFillEl) {
           this.reloadFillEl.style.transform = `scaleX(${(reloadPct / 100).toFixed(2)})`;
-        }
-        for (const [id, slotEl] of this.weaponSlotEls) {
-          slotEl.classList.toggle("active", id === snapshot.activeWeapon);
         }
       }
     }

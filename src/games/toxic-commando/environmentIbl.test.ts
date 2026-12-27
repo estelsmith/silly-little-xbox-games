@@ -1,3 +1,4 @@
+import "@babylonjs/core/Meshes/instancedMesh";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { GlowLayer } from "@babylonjs/core/Layers/glowLayer";
 import { ImageProcessingConfiguration } from "@babylonjs/core/Materials/imageProcessingConfiguration";
@@ -6,11 +7,13 @@ import {
   InternalTextureSource,
 } from "@babylonjs/core/Materials/Textures/internalTexture";
 import { RawCubeTexture } from "@babylonjs/core/Materials/Textures/rawCubeTexture";
+import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { Scene } from "@babylonjs/core/scene";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   applyOperationColorGrading,
   buildTwilightCubeFaces,
+  includeMeshInGlow,
   setupPs3Environment,
   type ShadowCasterRegistrar,
 } from "./environmentIbl.ts";
@@ -260,7 +263,31 @@ describe("environmentIbl PS3 Twilight IBL, ACES grading & GlowLayer", () => {
     expect(bundle.envTexture?.gammaSpace).toBe(true);
     expect(bundle.glowLayer?.name).toBe("toxic-glow");
     expect(bundle.glowLayer?.intensity).toBeCloseTo(0.52, 3);
+    expect(bundle.glowLayer?.renderingGroupId).toBe(0);
+    expect(bundle.glowLayer?.blurKernelSize).toBe(12);
     expect(scene.effectLayers).toContain(bundle.glowLayer);
+
+    // Verify strict GlowLayer allowlist via includeMeshInGlow (handles Mesh & InstancedMesh, excludes renderingGroupId 1)
+    const emissiveMesh = CreateBox("glow-included", { size: 1 }, scene);
+    const nonEmissiveMesh = CreateBox("glow-not-included", { size: 1 }, scene);
+    const viewmodelMesh = CreateBox("glow-viewmodel", { size: 1 }, scene);
+    viewmodelMesh.renderingGroupId = 1;
+    const protoMesh = CreateBox("glow-proto", { size: 1 }, scene);
+    const instMesh = protoMesh.createInstance("glow-inst");
+
+    includeMeshInGlow(scene, emissiveMesh);
+    includeMeshInGlow(scene, instMesh);
+
+    expect(bundle.glowLayer?.hasMesh(emissiveMesh)).toBe(true);
+    expect(bundle.glowLayer?.hasMesh(protoMesh)).toBe(true);
+    expect(bundle.glowLayer?.hasMesh(nonEmissiveMesh)).toBe(false);
+    expect(bundle.glowLayer?.hasMesh(viewmodelMesh)).toBe(false);
+
+    instMesh.dispose();
+    protoMesh.dispose();
+    viewmodelMesh.dispose();
+    nonEmissiveMesh.dispose();
+    emissiveMesh.dispose();
 
     // Verify ShadowCasterRegistrar interface contract is structurally usable
     const registrar: ShadowCasterRegistrar = {

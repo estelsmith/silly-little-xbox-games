@@ -577,6 +577,7 @@ export class SharedInput implements InputController {
   private readonly queuedNativeButtonMask = new Uint32Array(MAX_GAMEPAD_SLOTS);
   private readonly scratchConsumedNativeMask = new Uint32Array(MAX_GAMEPAD_SLOTS);
   private nativeGamepadCount = 0;
+  private hasPolled = false;
 
   private readonly handleHostMessage = (event: WebView2MessageEvent): void => {
     const count = parseNativeGamepadMessageInto(event.data, this.nativeGamepadPool);
@@ -704,6 +705,7 @@ export class SharedInput implements InputController {
     this.lastActiveBinding = KEYBOARD_BINDING;
     this.mouseRightAsTriggerLeft = true;
     this.connectedGamepadIndices.length = 0;
+    this.hasPolled = false;
     this.handleBlur();
   }
 
@@ -946,6 +948,7 @@ export class SharedInput implements InputController {
     this.snapshot.aimX = this.scratchCombinedAxes.aimX;
     this.snapshot.aimY = this.scratchCombinedAxes.aimY;
     this.snapshot.gamepadConnected = hasConnectedGamepad;
+    this.hasPolled = true;
 
     return this.snapshot;
   }
@@ -987,6 +990,9 @@ export class SharedInput implements InputController {
   rumble(options: RumbleOptions): void {
     if (this.hostBridge) {
       postHostRumble(this.hostBridge, options);
+      return;
+    }
+    if (this.hasPolled && this.connectedGamepadIndices.length === 0) {
       return;
     }
     if (typeof navigator === "undefined" || typeof navigator.getGamepads !== "function") {

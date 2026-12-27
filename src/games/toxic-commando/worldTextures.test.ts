@@ -181,7 +181,6 @@ const TEXTURE_KEYS = [
   "gateDiffuse",
   "gateHazardDiffuse",
   "cliffDiffuse",
-  "cliffBump",
   "woodDiffuse",
   "skyDiffuse",
   "helipadDiffuse",
@@ -203,7 +202,6 @@ const PIXEL_SYNTH_KEYS = [
   "barrierDiffuse",
   "gateDiffuse",
   "cliffDiffuse",
-  "cliffBump",
   "woodDiffuse",
   "skyDiffuse",
   "helipadDiffuse",
@@ -213,7 +211,6 @@ const NORMAL_MAP_KEYS = [
   "terrainBump",
   "roadBump",
   "mudSludgeBump",
-  "cliffBump",
 ] as const satisfies readonly (typeof TEXTURE_KEYS)[number][];
 
 describe("worldTextures procedural texture & normal-map pipeline", () => {
@@ -326,18 +323,20 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(throwing.scene.textures).toHaveLength(0);
   });
 
-  it("generates all 20 procedural diffuse & tangent-space normal maps with expected sampling settings and disposes cleanly", () => {
+  it("generates all 19 procedural diffuse & tangent-space normal maps with selective anisotropy and disposes cleanly", () => {
     const { scene } = createBrowserLikeScene();
 
     expect(canCreateProceduralTexture(scene)).toBe(true);
     const pack = createToxicWorldTextures(scene);
     expect(pack.enabled).toBe(true);
+    expect(pack.cliffBump).toBeNull();
     expect(scene.textures).toHaveLength(TEXTURE_KEYS.length);
 
     for (const key of TEXTURE_KEYS) {
       const tex = pack[key];
       expect(tex).toBeInstanceOf(DynamicTexture);
-      expect(tex?.anisotropicFilteringLevel).toBe(4);
+      const expectedAniso = key === "terrainDiffuse" || key === "roadDiffuse" ? 4 : 1;
+      expect(tex?.anisotropicFilteringLevel).toBe(expectedAniso);
     }
 
     // Verify wrap modes, UV tiling scales, anisotropy, helipad resolution, and alpha flags
@@ -369,7 +368,6 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(pack.gateDiffuse?.uScale).toBe(2);
     expect(pack.gateHazardDiffuse?.uScale).toBe(3);
     expect(pack.cliffDiffuse?.uScale).toBe(2);
-    expect(pack.cliffBump?.uScale).toBe(2);
     expect(pack.woodDiffuse?.vScale).toBe(2);
 
     // Sky dome wraps horizontally and clamps vertically
@@ -562,9 +560,9 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(scene.materials.some((m) => m.name.startsWith("fb-sandbag-"))).toBe(false);
     expect(scene.materials.some((m) => m.name.startsWith("fb-terminal-"))).toBe(false);
 
-    // Shared cliff textures remain intact after disposing tendril arch fallback material
+    // Shared cliff diffuse texture remains intact after disposing tendril arch fallback material (cliffBump removed)
     expect(scene.textures.some((t) => t.name === "toxic-tex-cliff-diff")).toBe(true);
-    expect(scene.textures.some((t) => t.name === "toxic-tex-cliff-bump")).toBe(true);
+    expect(scene.textures.some((t) => t.name === "toxic-tex-cliff-bump")).toBe(false);
 
     // All barrels, crates, tendril arches, wrecked cars, sandbag bunkers & barracks terminal have live .glb meshes
     expect(scene.meshes.filter((m) => m.name.startsWith("glb-barrel-")).length).toBe(
@@ -648,7 +646,7 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(scene.textures).toHaveLength(0);
   });
 
-  it("skips terrainBump and cliffBump when skipHeavyBumps is true while preserving foreground road/sludge bumps", () => {
+  it("skips terrainBump when skipHeavyBumps is true (with cliffBump always null) while preserving foreground road/sludge bumps", () => {
     const { scene } = createBrowserLikeScene();
     const pack = createToxicWorldTextures(scene, { skipHeavyBumps: true });
 
@@ -659,7 +657,7 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(pack.cliffDiffuse).toBeInstanceOf(DynamicTexture);
     expect(pack.roadBump).toBeInstanceOf(DynamicTexture);
     expect(pack.mudSludgeBump).toBeInstanceOf(DynamicTexture);
-    expect(scene.textures).toHaveLength(TEXTURE_KEYS.length - 2);
+    expect(scene.textures).toHaveLength(TEXTURE_KEYS.length - 1);
 
     pack.dispose();
     expect(scene.textures).toHaveLength(0);
@@ -864,7 +862,7 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(deferredCtx.scene.lights).toHaveLength(0);
   });
 
-  it("fixes sky-dome whiteout, builds 96x96 3D vertex-colored terrain, Hub landmarks, weather, and atmosphere presets", () => {
+  it("fixes sky-dome whiteout, builds 64x64 3D vertex-colored terrain, ThinInstance props, Hub landmarks, weather, and atmosphere presets", () => {
     const { scene } = createBrowserLikeScene();
     const sim = new ToxicCommandoSimulation("operator");
     const catalog = new ToxicModelCatalog(scene);
@@ -878,15 +876,15 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(skyMat?.emissiveColor.g).toBe(0);
     expect(skyMat?.emissiveColor.b).toBe(0);
 
-    // 2. Indexed 96x96 smooth terrain with vertex colors, shadows, and 3D heightfield displacement
+    // 2. Indexed 64x64 smooth terrain with vertex colors, shadows, and 3D heightfield displacement
     const ground = scene.getMeshByName("toxic-valley-ground") as Mesh | null;
     expect(ground).not.toBeNull();
     expect(ground?.isUnIndexed).toBe(false);
     expect(ground?.receiveShadows).toBe(true);
     const positions = ground?.getVerticesData(VertexBuffer.PositionKind);
     const colors = ground?.getVerticesData(VertexBuffer.ColorKind);
-    expect(positions?.length).toBe(97 * 97 * 3);
-    expect(colors?.length).toBe(97 * 97 * 4);
+    expect(positions?.length).toBe(65 * 65 * 3);
+    expect(colors?.length).toBe(65 * 65 * 4);
     let minY = Infinity;
     let maxY = -Infinity;
     if (positions) {
@@ -906,6 +904,10 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
 
     // 3. Outpost Hub structures, backlit signs, Hub Perimeter Gate & strict <= 4 lights
     expect(renderer.getActiveLightCount()).toBeLessThanOrEqual(4);
+    // fxPointLight stays permanently enabled (no shader recompile toggles) and restricts includedOnlyMeshes to ground/road/pads
+    const fxLight = scene.getLightByName("toxic-fx-flash");
+    expect(fxLight?.isEnabled()).toBe(true);
+    expect(fxLight?.includedOnlyMeshes.length).toBe(4);
     expect(scene.getMeshByName("hub-barracks-walls")).not.toBeNull();
     expect(scene.getMeshByName("hub-barracks-sign-face")).not.toBeNull();
     expect(scene.getMeshByName("hub-barracks-sign-face-s")).not.toBeNull();
@@ -916,18 +918,35 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(scene.getMeshByName("hub-ammo-supply-lid")).not.toBeNull();
     expect(scene.getTransformNodeByName("hub-barracks-terminal-root")).not.toBeNull();
 
-    // Swamp water sheen uses darkened slate-black material + feathered shoreline opacity mask
+    // Swamp water sheen uses frozen darkened slate-black material + feathered shoreline opacity mask (no animated ripple bump, no receiveShadows)
     const puddleMat = scene.getMaterialByName("toxic-mud-puddle-mat") as StandardMaterial | null;
     expect(puddleMat).not.toBeNull();
     expect(puddleMat?.opacityTexture).not.toBeNull();
+    expect(puddleMat?.bumpTexture).toBeNull();
+    expect(puddleMat?.isFrozen).toBe(true);
     expect(puddleMat?.disableDepthWrite).toBe(true);
     expect(puddleMat?.alpha).toBeCloseTo(0.58, 2);
+    expect(scene.getMeshByName("static-mud-puddles")?.receiveShadows).toBe(false);
 
-    // 4 varied asymmetric distant PNW conifer silhouette prototypes
-    expect(scene.getMeshByName("toxic-distant-pine-proto")).not.toBeNull();
-    expect(scene.getMeshByName("toxic-distant-pine-proto-b")).not.toBeNull();
-    expect(scene.getMeshByName("toxic-distant-pine-proto-c")).not.toBeNull();
-    expect(scene.getMeshByName("toxic-distant-pine-proto-d")).not.toBeNull();
+    // 4 varied asymmetric distant PNW conifer silhouette prototypes batched via ThinInstances
+    const pineA = scene.getMeshByName("toxic-distant-pine-proto") as Mesh | null;
+    const pineB = scene.getMeshByName("toxic-distant-pine-proto-b") as Mesh | null;
+    const pineC = scene.getMeshByName("toxic-distant-pine-proto-c") as Mesh | null;
+    const pineD = scene.getMeshByName("toxic-distant-pine-proto-d") as Mesh | null;
+    expect(pineA).not.toBeNull();
+    expect(pineB).not.toBeNull();
+    expect(pineC).not.toBeNull();
+    expect(pineD).not.toBeNull();
+    const totalRimPines =
+      (pineA?.thinInstanceCount ?? 0) +
+      (pineB?.thinInstanceCount ?? 0) +
+      (pineC?.thinInstanceCount ?? 0) +
+      (pineD?.thinInstanceCount ?? 0);
+    expect(totalRimPines).toBeGreaterThan(200);
+    const reedProto = scene.getMeshByName("toxic-marsh-reed-proto") as Mesh | null;
+    const scrubProto = scene.getMeshByName("toxic-scrub-grass-proto") as Mesh | null;
+    expect(reedProto?.thinInstanceCount ?? 0).toBeGreaterThan(40);
+    expect(scrubProto?.thinInstanceCount ?? 0).toBeGreaterThan(40);
 
     const hubArmL = scene.getTransformNodeByName("hub-gate-arm-l");
     const hubArmR = scene.getTransformNodeByName("hub-gate-arm-r");
@@ -976,11 +995,35 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     renderer.setAtmospherePreset("sludge-valley");
     expect(scene.fogColor.b).toBeGreaterThan(scene.fogColor.r);
 
-    // 6. ShadowCasterRegistrar methods are headless-safe no-ops under NullEngine
+    // 6. ShadowCasterRegistrar, setShadowsPaused/setStaticPaused, infiniteDistance skyDome & Hub interior culling
+    const skyDome = scene.getMeshByName("toxic-sky-dome");
+    expect(skyDome?.infiniteDistance).toBe(true);
+
+    const hubInterior = scene.getTransformNodeByName("hub-interior-root");
+    expect(hubInterior).not.toBeNull();
+    sim.mode = "hub";
+    sim.player.z = -70;
+    renderer.sync(sim);
+    expect(hubInterior?.isEnabled()).toBe(true);
+
+    sim.mode = "playing";
+    sim.player.inVehicle = false;
+    sim.player.z = 10;
+    renderer.sync(sim);
+    expect(hubInterior?.isEnabled()).toBe(false);
+
+    sim.player.z = -30;
+    renderer.sync(sim);
+    expect(hubInterior?.isEnabled()).toBe(true);
+
     const dummyNode = new TransformNode("shadow-test-node", scene);
     expect(() => {
       renderer.registerShadowCaster(dummyNode, true);
       renderer.unregisterShadowCaster(dummyNode, true);
+      renderer.setShadowsPaused(true);
+      renderer.setShadowsPaused(false);
+      renderer.setStaticPaused(true);
+      renderer.setStaticPaused(false);
     }).not.toThrow();
     dummyNode.dispose();
 

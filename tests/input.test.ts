@@ -885,4 +885,54 @@ describe("SharedInput", () => {
 
     input.dispose();
   });
+
+  it("skips synchronous navigator.getGamepads() IPC in rumble() when no gamepad is connected", () => {
+    installMockWindow();
+    const playEffect = vi.fn(() => Promise.resolve());
+    let connectedPad: ReturnType<typeof makeGamepad> | null = null;
+    const getGamepadsSpy = vi.fn(() => (connectedPad ? [connectedPad] : []));
+
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        getGamepads: getGamepadsSpy,
+      },
+    });
+
+    const input = new SharedInput(DEFAULT_DEADZONE);
+
+    // Poll once with no gamepad connected -> 1 getGamepads() call
+    const emptySnap = input.poll();
+    expect(emptySnap.gamepadConnected).toBe(false);
+    expect(getGamepadsSpy).toHaveBeenCalledTimes(1);
+
+    // 10 rumble calls on KBM produce ZERO navigator.getGamepads() IPC calls
+    for (let i = 0; i < 10; i += 1) {
+      input.rumble({ durationMs: 80, weakMagnitude: 0.4, strongMagnitude: 0.6 });
+    }
+    expect(getGamepadsSpy).toHaveBeenCalledTimes(1);
+    expect(playEffect).not.toHaveBeenCalled();
+
+    // Once a gamepad connects on a subsequent poll, rumble() fires playEffect normally
+    connectedPad = makeGamepad({
+      pressedButtons: [0],
+      vibrationActuator: { playEffect },
+    });
+    const connectedSnap = input.poll();
+    expect(connectedSnap.gamepadConnected).toBe(true);
+    expect(getGamepadsSpy).toHaveBeenCalledTimes(2);
+
+    input.rumble({ durationMs: 90, weakMagnitude: 0.5, strongMagnitude: 0.7 });
+    expect(getGamepadsSpy).toHaveBeenCalledTimes(3);
+    expect(playEffect).toHaveBeenCalledOnce();
+
+    // After gamepad disconnects again, rumble() skips getGamepads() again
+    connectedPad = null;
+    input.poll();
+    expect(getGamepadsSpy).toHaveBeenCalledTimes(4);
+    input.rumble({ durationMs: 90, weakMagnitude: 0.5, strongMagnitude: 0.7 });
+    expect(getGamepadsSpy).toHaveBeenCalledTimes(4);
+
+    input.dispose();
+  });
 });

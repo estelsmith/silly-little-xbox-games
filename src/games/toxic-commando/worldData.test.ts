@@ -11,6 +11,7 @@ import {
   resolveCircleWorldCollisions,
   sampleMudFactor,
   sampleTerrainHeight,
+  sampleTerrainHeightAnalytical,
   sampleTerrainNormal,
 } from "./worldData.ts";
 
@@ -710,6 +711,121 @@ describe("worldData", () => {
     for (const bunker of layout.sandbagBunkers) {
       const hit = resolveCircleWorldCollisions(layout, true, bunker.x, bunker.z, 0.55);
       expect(hit.collided).toBe(true);
+    }
+  });
+
+  it("matches bilinear heightfield LUT against analytical heightfield within < 5mm across playable valley, < 3cm on rim cliffs, and < 1e-5 on flat pads", () => {
+    // 21 x 21 = 441 off-grid and on-grid coordinates across the playable valley [-85, 85]
+    let maxPlayableErr = 0;
+    let sampleCount = 0;
+    for (let ix = 0; ix < 21; ix += 1) {
+      const x = -84.37 + ix * 8.437;
+      for (let iz = 0; iz < 21; iz += 1) {
+        const z = -84.23 + iz * 8.423;
+        const lutH = sampleTerrainHeight(x, z);
+        const anaH = sampleTerrainHeightAnalytical(x, z);
+        const err = Math.abs(lutH - anaH);
+        if (err > maxPlayableErr) maxPlayableErr = err;
+        sampleCount += 1;
+        expect(err).toBeLessThan(0.005);
+      }
+    }
+    expect(sampleCount).toBe(441);
+    expect(maxPlayableErr).toBeLessThan(0.005);
+
+    // Steep outer perimeter rim cliffs (z in [-92, -86] & [85, 92]) stay within < 3cm
+    for (const [x, z] of [
+      [-91.37, -91.23],
+      [0.25, -89.75],
+      [45.13, 88.62],
+      [-52.4, 91.2],
+    ] as const) {
+      expect(
+        Math.abs(sampleTerrainHeight(x, z) - sampleTerrainHeightAnalytical(x, z)),
+      ).toBeLessThan(0.03);
+    }
+
+    // Exact match (< 1e-5) on all flat pads (Outpost Terrace, Blast Gate sill, Helipad deck)
+    for (const [x, z] of [
+      [0, -78],
+      [-13.2, -74],
+      [13.8, -71.5],
+      [22, -47],
+      [0, 12],
+      [-10.3, 11.7],
+      [0, 74],
+      [5.37, 71.19],
+    ] as const) {
+      expect(
+        Math.abs(sampleTerrainHeight(x, z) - sampleTerrainHeightAnalytical(x, z)),
+      ).toBeLessThan(1e-5);
+    }
+
+    // Outside [-96, 96] falls back directly to exact analytical height
+    expect(sampleTerrainHeight(110.25, -104.75)).toBe(
+      sampleTerrainHeightAnalytical(110.25, -104.75),
+    );
+  });
+
+  it("maintains spatial-grid collision parity across boxes, Blast Gate states, circles, and rotated OBBs", () => {
+    const layout = createToxicWorldLayout();
+
+    // Verify open points stay collision-free
+    for (const [x, z, r] of [
+      [0, -70, 0.55],
+      [0, -20, 2.0],
+      [0, 0, 1.0],
+      [0, 44, 2.0],
+      [0, 74, 2.0],
+    ] as const) {
+      const res = resolveCircleWorldCollisions(layout, true, x, z, r);
+      expect(res.collided).toBe(false);
+      expect(res.x).toBe(x);
+      expect(res.z).toBe(z);
+    }
+
+    // Verify Blast Gate open vs closed transitions cleanly via spatial grid
+    expect(resolveCircleWorldCollisions(layout, false, 0, 12, 0.55).collided).toBe(true);
+    expect(resolveCircleWorldCollisions(layout, true, 0, 12, 0.55).collided).toBe(false);
+
+    // Verify building edges, pylons, boulders, wrecked cars, and sandbag bunkers all resolve cleanly
+    const bunkerEdge = resolveCircleWorldCollisions(layout, false, -14.05, -69, 0.55);
+    expect(bunkerEdge.collided).toBe(true);
+    expect(bunkerEdge.x).toBeGreaterThanOrEqual(-14 + 0.55 - 1e-4);
+
+    for (const wreck of layout.wreckedCars) {
+      const res = resolveCircleWorldCollisions(layout, true, wreck.x + 0.1, wreck.z - 0.1, 0.55);
+      expect(res.collided).toBe(true);
+      // Resolved point must no longer collide with that OBB
+      const check = resolveCircleVsObb(
+        res.x,
+        res.z,
+        0.54,
+        wreck.x,
+        wreck.z,
+        wreck.yaw,
+        wreck.halfWidth * wreck.scale,
+        wreck.halfLength * wreck.scale,
+        { x: 0, z: 0, collided: false },
+      );
+      expect(check.collided).toBe(false);
+    }
+
+    for (const bunker of layout.sandbagBunkers) {
+      const res = resolveCircleWorldCollisions(layout, true, bunker.x - 0.1, bunker.z + 0.1, 0.55);
+      expect(res.collided).toBe(true);
+      const check = resolveCircleVsObb(
+        res.x,
+        res.z,
+        0.54,
+        bunker.x,
+        bunker.z,
+        bunker.yaw,
+        bunker.halfWidth * bunker.scale,
+        bunker.halfDepth * bunker.scale,
+        { x: 0, z: 0, collided: false },
+      );
+      expect(check.collided).toBe(false);
     }
   });
 });

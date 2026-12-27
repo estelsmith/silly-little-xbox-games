@@ -1,5 +1,6 @@
 import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
+import type { SubMesh } from "@babylonjs/core/Meshes/subMesh";
 import type { Scene } from "@babylonjs/core/scene";
 import type { GameDebugHandle } from "../../shared/debug.ts";
 import { isXboxHostApp } from "../../shared/hostBridge.ts";
@@ -51,6 +52,7 @@ import {
 const BASE_FPS_FOV = 0.96;
 const ADS_FPS_FOV = 0.62;
 const VEHICLE_CHASE_FOV = 1.0;
+const SHADER_WARMUP_FOV = 2.35;
 
 const MOUSE_LOOK_SENSITIVITY = 0.0024;
 const STICK_YAW_RATE = 2.35;
@@ -107,6 +109,43 @@ export interface ToxicCommandoSceneControllerOptions {
   readonly startInTitle?: boolean;
   readonly progressiveLoading?: boolean;
   readonly yieldFrame?: () => Promise<void>;
+}
+
+interface ShaderWarmupCapable {
+  dispose(): void;
+  setShaderWarmupActive?(active: boolean): void;
+}
+
+function setEntitiesShaderWarmup(renderer: ShaderWarmupCapable, active: boolean): void {
+  renderer.setShaderWarmupActive?.(active);
+}
+
+interface StaticPauseCapable {
+  dispose(): void;
+  setStaticPaused?(paused: boolean): void;
+}
+
+function setWorldStaticPaused(renderer: StaticPauseCapable, paused: boolean): boolean {
+  if (typeof renderer.setStaticPaused === "function") {
+    renderer.setStaticPaused(paused);
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Sorts opaque & alpha-test submeshes by compiled GL shader effect then material ID to minimize
+ * redundant `gl.useProgram()` switches without affecting transparent back-to-front blending.
+ */
+function sortOpaqueSubMeshesByEffect(a: SubMesh, b: SubMesh): number {
+  const effA = a.effect?.uniqueId ?? -1;
+  const effB = b.effect?.uniqueId ?? -1;
+  if (effA !== effB) {
+    return effA - effB;
+  }
+  const matA = a.getMaterial()?.uniqueId ?? -1;
+  const matB = b.getMaterial()?.uniqueId ?? -1;
+  return matA - matB;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -177,6 +216,7 @@ export class ToxicCommandoSceneController {
   public readonly audio: ToxicCommandoAudio;
   public readonly hud: ToxicCommandoHud;
 
+  private readonly scene: Scene;
   private readonly canvas: HTMLCanvasElement;
   private readonly container: HTMLElement;
   private readonly context: CustomGameContext;
@@ -215,6 +255,36 @@ export class ToxicCommandoSceneController {
   private shakeIntensity = 0;
   private lastWorldRevision = -1;
   private wasPlayerAirborne = false;
+  private staticVisualsSynced = false;
+  private shaderWarmupPass: 0 | 1 | 2 = 0;
+  private shadowMapsPaused = false;
+  private readonly savedShadowRefreshRates = new Map<number, number>();
+  private cachedPlayerGroundX = Number.NaN;
+  private cachedPlayerGroundZ = Number.NaN;
+  private cachedPlayerGroundY = 0;
+
+  private lastAudioSynced = false;
+  private lastAudioMusic: MusicIntensityState = "silent";
+  private lastAudioEngineActive = false;
+  private lastAudioSpeedBucket = -1;
+  private lastAudioInMud = false;
+  private lastAudioRevBucket = -1;
+  private lastAudioRainActive = false;
+  private lastAudioRainDampened = false;
+  private readonly audioSyncScratch = {
+    music: "silent" as MusicIntensityState,
+    engineActive: false,
+    engineSpeedNorm: 0,
+    engineInMud: false,
+    engineRevBoost: 0,
+    rainActive: false,
+    rainDampened: false,
+  };
+  private readonly rumbleScratch = {
+    durationMs: 0,
+    weakMagnitude: 0,
+    strongMagnitude: 0,
+  };
 
   private readonly chaseCamScratch: VehicleChaseCameraPose = {
     x: 0,
@@ -240,6 +310,7 @@ export class ToxicCommandoSceneController {
   private readonly handleDocumentMouseMove: (event: MouseEvent) => void;
 
   constructor(options: ToxicCommandoSceneControllerOptions) {
+    this.scene = options.scene;
     this.canvas = options.canvas;
     this.container = options.container;
     this.context = options.context;
@@ -262,6 +333,7 @@ export class ToxicCommandoSceneController {
     options.scene.physicsEnabled = false;
     options.scene.animationsEnabled = false;
     options.scene.skipPointerMovePicking = true;
+    options.scene.setRenderingOrder(0, sortOpaqueSubMeshesByEffect, sortOpaqueSubMeshesByEffect);
 
     // Keep RMB mapped to triggerLeft (ADS on foot / Steel Winch in Maverick), restored on dispose
     this.context.input.setMouseRightAsTriggerLeft?.(true);
@@ -274,7 +346,8 @@ export class ToxicCommandoSceneController {
     );
     this.camera.inputs.clear();
     this.camera.minZ = 0.08;
-    this.camera.maxZ = 460;
+    // Tightened far clip plane: safely encloses the 420m-diameter skyDome (radius 210) from Hub (z=-78 -> 288m) & Helipad (z=74 -> 284m)
+    this.camera.maxZ = 295;
     this.camera.fov = BASE_FPS_FOV;
     options.scene.activeCamera = this.camera;
 
@@ -329,6 +402,7 @@ export class ToxicCommandoSceneController {
           this.worldRenderer.rebuildFromModels();
           this.entitiesRenderer.rebuildFromModels();
           this.viewmodelRenderer.rebuildFromModels();
+          this.staticVisualsSynced = false;
         },
       });
       this.worldRenderer = new ToxicWorldRenderer(options.scene, this.sim.world, this.catalog, {
@@ -694,15 +768,35 @@ export class ToxicCommandoSceneController {
       this.entitiesRenderer.finalizeZombieModelPools();
       this.setLoadingProgress(0.94, "WARMING SHADERS", "Compiling WebGL2 shaders...");
 
-      // Stage 5 (0.94 -> 1.00): Warm shaders for 2 frames behind the opaque loading screen
+      // Stage 5 (0.94 -> 1.00): Sync Hub camera & world FIRST, then warm both hemispheres behind opaque loading screen
       this.sceneBuilt = true;
-      this.syncVisualsAndHud(0);
+      this.shaderWarmupPass = 1;
+      this.syncVisualsAndHud(0, true);
+      setEntitiesShaderWarmup(this.entitiesRenderer, true);
 
       await yieldFrame();
       if (this.isStartupCancelled(scene)) {
+        this.shaderWarmupPass = 0;
+        setEntitiesShaderWarmup(this.entitiesRenderer, false);
         return;
       }
+
+      // Warmup Pass 2: rotate 180 deg behind at wide FOV so all rear Hub/valley landmarks compile pre-reveal
+      this.shaderWarmupPass = 2;
+      this.setLoadingProgress(0.96, "WARMING SHADERS", "Compiling valley shaders...");
+      this.syncCamera(0);
+
+      await yieldFrame();
+      if (this.isStartupCancelled(scene)) {
+        this.shaderWarmupPass = 0;
+        setEntitiesShaderWarmup(this.entitiesRenderer, false);
+        return;
+      }
+
+      this.shaderWarmupPass = 0;
+      setEntitiesShaderWarmup(this.entitiesRenderer, false);
       this.setLoadingProgress(0.98, "WARMING SHADERS", "Finalizing render pipeline...");
+      this.syncVisualsAndHud(0, true);
 
       await yieldFrame();
       if (this.isStartupCancelled(scene)) {
@@ -712,14 +806,16 @@ export class ToxicCommandoSceneController {
       this.isLoading = false;
       this.loadingState = null;
       this.postTransitionGuardFrames = 1;
-      this.syncVisualsAndHud(0);
+      this.syncVisualsAndHud(0, true);
     } catch {
       cleanupPendingTextures();
       if (!this.isStartupCancelled(scene)) {
+        this.shaderWarmupPass = 0;
+        setEntitiesShaderWarmup(this.entitiesRenderer, false);
         this.sceneBuilt = true;
         this.isLoading = false;
         this.loadingState = null;
-        this.syncVisualsAndHud(0);
+        this.syncVisualsAndHud(0, true);
       }
     }
   }
@@ -939,6 +1035,7 @@ export class ToxicCommandoSceneController {
       return;
     }
     this.isPaused = paused;
+    this.staticVisualsSynced = false;
     this.focusIndex = 0;
     this.pendingMouseYaw = 0;
     this.pendingMousePitch = 0;
@@ -1322,14 +1419,36 @@ export class ToxicCommandoSceneController {
     return scratch;
   }
 
+  private queueRumble(
+    canRumble: boolean,
+    durationMs: number,
+    weakMagnitude: number,
+    strongMagnitude: number,
+  ): void {
+    if (!canRumble) {
+      return;
+    }
+    if (durationMs > this.rumbleScratch.durationMs) {
+      this.rumbleScratch.durationMs = durationMs;
+    }
+    if (weakMagnitude > this.rumbleScratch.weakMagnitude) {
+      this.rumbleScratch.weakMagnitude = weakMagnitude;
+    }
+    if (strongMagnitude > this.rumbleScratch.strongMagnitude) {
+      this.rumbleScratch.strongMagnitude = strongMagnitude;
+    }
+  }
+
   private handleSimEvents(events: readonly SimEvent[], fromLiveStep = true): void {
     if (events.length === 0) {
       return;
     }
 
     this.audio.handleEvents(events);
-    let rumbledEnemyHit = false;
-    let rumbledRoadkill = false;
+    const canRumble = this.context.input.getSnapshot().gamepadConnected;
+    this.rumbleScratch.durationMs = 0;
+    this.rumbleScratch.weakMagnitude = 0;
+    this.rumbleScratch.strongMagnitude = 0;
 
     for (const ev of events) {
       switch (ev.type) {
@@ -1337,120 +1456,74 @@ export class ToxicCommandoSceneController {
           this.viewmodelRenderer.spawnShellCasing(ev.weapon);
           if (ev.weapon === "holo-shotgun") {
             this.addCameraShake(0.032, 0.14);
-            this.context.input.rumble?.({
-              durationMs: 130,
-              weakMagnitude: 0.72,
-              strongMagnitude: 0.65,
-            });
+            this.queueRumble(canRumble, 130, 0.72, 0.65);
           } else if (ev.weapon === "flamethrower") {
-            this.context.input.rumble?.({
-              durationMs: 55,
-              weakMagnitude: 0.28,
-              strongMagnitude: 0.12,
-            });
+            this.queueRumble(canRumble, 55, 0.28, 0.12);
           } else {
             this.addCameraShake(0.008, 0.06);
-            this.context.input.rumble?.({
-              durationMs: 48,
-              weakMagnitude: 0.34,
-              strongMagnitude: 0.18,
-            });
+            this.queueRumble(canRumble, 48, 0.34, 0.18);
           }
           break;
         }
         case "turret-fire": {
           this.addCameraShake(0.012, 0.07);
-          this.context.input.rumble?.({
-            durationMs: 55,
-            weakMagnitude: 0.42,
-            strongMagnitude: 0.24,
-          });
+          this.queueRumble(canRumble, 55, 0.42, 0.24);
           break;
         }
         case "melee-swing": {
           if (ev.hitCount > 0) {
             this.addCameraShake(0.034, 0.16);
-            this.context.input.rumble?.({
-              durationMs: 150,
-              weakMagnitude: 0.78,
-              strongMagnitude: 0.72,
-            });
+            this.queueRumble(canRumble, 150, 0.78, 0.72);
           } else {
-            this.context.input.rumble?.({
-              durationMs: 65,
-              weakMagnitude: 0.25,
-              strongMagnitude: 0.12,
-            });
+            this.queueRumble(canRumble, 65, 0.25, 0.12);
           }
           break;
         }
         case "enemy-hit": {
-          if (!rumbledEnemyHit || ev.crit) {
-            rumbledEnemyHit = true;
-            this.context.input.rumble?.({
-              durationMs: ev.crit ? 85 : 42,
-              weakMagnitude: ev.crit ? 0.52 : 0.24,
-              strongMagnitude: ev.crit ? 0.32 : 0.08,
-            });
-          }
+          this.queueRumble(
+            canRumble,
+            ev.crit ? 85 : 42,
+            ev.crit ? 0.52 : 0.24,
+            ev.crit ? 0.32 : 0.08,
+          );
           break;
         }
         case "enemy-killed": {
-          if (ev.roadkill && !rumbledRoadkill) {
-            rumbledRoadkill = true;
+          if (ev.roadkill) {
             this.addCameraShake(0.038, 0.18);
-            this.context.input.rumble?.({
-              durationMs: 185,
-              weakMagnitude: 0.7,
-              strongMagnitude: 0.85,
-            });
+            this.queueRumble(canRumble, 185, 0.7, 0.85);
           }
           break;
         }
         case "explosion": {
           const heavy = ev.kind === "gate" || ev.kind === "nest" || ev.kind === "barrel";
           this.addCameraShake(heavy ? 0.075 : 0.048, heavy ? 0.38 : 0.26);
-          this.context.input.rumble?.({
-            durationMs: heavy ? 340 : 220,
-            weakMagnitude: heavy ? 0.9 : 0.68,
-            strongMagnitude: heavy ? 1.0 : 0.78,
-          });
+          this.queueRumble(canRumble, heavy ? 340 : 220, heavy ? 0.9 : 0.68, heavy ? 1.0 : 0.78);
           break;
         }
         case "emp-blast": {
           this.addCameraShake(0.062, 0.3);
-          this.context.input.rumble?.({
-            durationMs: 280,
-            weakMagnitude: 0.92,
-            strongMagnitude: 0.88,
-          });
+          this.queueRumble(canRumble, 280, 0.92, 0.88);
           break;
         }
         case "winch-tick": {
           this.addCameraShake(ev.pullingGate ? 0.022 : 0.01, 0.1);
-          this.context.input.rumble?.({
-            durationMs: 95,
-            weakMagnitude: ev.pullingGate ? 0.62 : 0.35,
-            strongMagnitude: ev.pullingGate ? 0.58 : 0.28,
-          });
+          this.queueRumble(
+            canRumble,
+            95,
+            ev.pullingGate ? 0.62 : 0.35,
+            ev.pullingGate ? 0.58 : 0.28,
+          );
           break;
         }
         case "vehicle-toggle": {
           this.postTransitionGuardFrames = 1;
           this.gamepadSprintLatched = false;
-          this.context.input.rumble?.({
-            durationMs: 90,
-            weakMagnitude: 0.35,
-            strongMagnitude: 0.3,
-          });
+          this.queueRumble(canRumble, 90, 0.35, 0.3);
           break;
         }
         case "reload-shell": {
-          this.context.input.rumble?.({
-            durationMs: 35,
-            weakMagnitude: 0.28,
-            strongMagnitude: 0.14,
-          });
+          this.queueRumble(canRumble, 35, 0.28, 0.14);
           break;
         }
         case "reload-stage": {
@@ -1463,11 +1536,12 @@ export class ToxicCommandoSceneController {
           break;
         }
         case "range-target-hit": {
-          this.context.input.rumble?.({
-            durationMs: ev.headshot ? 80 : 45,
-            weakMagnitude: ev.headshot ? 0.52 : 0.28,
-            strongMagnitude: ev.headshot ? 0.26 : 0.1,
-          });
+          this.queueRumble(
+            canRumble,
+            ev.headshot ? 80 : 45,
+            ev.headshot ? 0.52 : 0.28,
+            ev.headshot ? 0.26 : 0.1,
+          );
           break;
         }
         case "hub-interact": {
@@ -1485,87 +1559,47 @@ export class ToxicCommandoSceneController {
             this.releasePointerLock();
           } else if (ev.station === "maverick") {
             this.addCameraShake(0.014, 0.18);
-            this.context.input.rumble?.({
-              durationMs: 140,
-              weakMagnitude: 0.45,
-              strongMagnitude: 0.42,
-            });
+            this.queueRumble(canRumble, 140, 0.45, 0.42);
           } else {
-            this.context.input.rumble?.({
-              durationMs: 75,
-              weakMagnitude: 0.36,
-              strongMagnitude: 0.16,
-            });
+            this.queueRumble(canRumble, 75, 0.36, 0.16);
           }
           break;
         }
         case "fortification-built": {
-          this.context.input.rumble?.({
-            durationMs: 120,
-            weakMagnitude: 0.56,
-            strongMagnitude: 0.44,
-          });
+          this.queueRumble(canRumble, 120, 0.56, 0.44);
           break;
         }
         case "boss-attack": {
           if (ev.kind === "slam-impact" || ev.kind === "charge-crash") {
             this.addCameraShake(0.082, 0.42);
-            this.context.input.rumble?.({
-              durationMs: 340,
-              weakMagnitude: 0.9,
-              strongMagnitude: 1.0,
-            });
+            this.queueRumble(canRumble, 340, 0.9, 1.0);
           } else {
             this.addCameraShake(0.02, 0.16);
-            this.context.input.rumble?.({
-              durationMs: 110,
-              weakMagnitude: 0.38,
-              strongMagnitude: 0.32,
-            });
+            this.queueRumble(canRumble, 110, 0.38, 0.32);
           }
           break;
         }
         case "pickup-crate": {
-          this.context.input.rumble?.({
-            durationMs: 85,
-            weakMagnitude: 0.4,
-            strongMagnitude: 0.18,
-          });
+          this.queueRumble(canRumble, 85, 0.4, 0.18);
           break;
         }
         case "skill-used": {
           this.addCameraShake(0.022, 0.14);
-          this.context.input.rumble?.({
-            durationMs: 140,
-            weakMagnitude: 0.6,
-            strongMagnitude: 0.45,
-          });
+          this.queueRumble(canRumble, 140, 0.6, 0.45);
           break;
         }
         case "player-hurt": {
           this.addCameraShake(0.045, 0.22);
-          this.context.input.rumble?.({
-            durationMs: 190,
-            weakMagnitude: 0.75,
-            strongMagnitude: 0.85,
-          });
+          this.queueRumble(canRumble, 190, 0.75, 0.85);
           break;
         }
         case "boss-spawned": {
           this.addCameraShake(0.07, 0.45);
-          this.context.input.rumble?.({
-            durationMs: 380,
-            weakMagnitude: 0.85,
-            strongMagnitude: 0.95,
-          });
+          this.queueRumble(canRumble, 380, 0.85, 0.95);
           break;
         }
         case "extraction-started": {
-          this.context.input.rumble?.({
-            durationMs: 220,
-            weakMagnitude: 0.65,
-            strongMagnitude: 0.5,
-          });
+          this.queueRumble(canRumble, 220, 0.65, 0.5);
           break;
         }
         case "mission-end": {
@@ -1583,14 +1617,14 @@ export class ToxicCommandoSceneController {
             operationId: this.sim.operationId,
           });
           saveProgress(this.storage, this.progress);
-          this.context.input.rumble?.({
-            durationMs: 320,
-            weakMagnitude: 0.75,
-            strongMagnitude: ev.victory ? 0.65 : 0.95,
-          });
+          this.queueRumble(canRumble, 320, 0.75, ev.victory ? 0.65 : 0.95);
           break;
         }
       }
+    }
+
+    if (this.rumbleScratch.durationMs > 0) {
+      this.context.input.rumble?.(this.rumbleScratch);
     }
   }
 
@@ -1632,39 +1666,73 @@ export class ToxicCommandoSceneController {
 
   private syncAudioState(): void {
     const musicState = this.computeMusicIntensityState();
-    if (musicState === "silent") {
-      this.audio.syncContinuous({
-        music: "silent",
-        engineActive: false,
-        engineSpeedNorm: 0,
-        engineInMud: false,
-        engineRevBoost: 0,
-        rainActive: false,
-        rainDampened: false,
-      });
+    let engineActive = false;
+    let speedNorm = 0;
+    let inMud = false;
+    let winchBoost = 0;
+    let rainActive = false;
+    let rainDampened = false;
+
+    if (musicState !== "silent") {
+      const drivingEngine =
+        this.sim.mode === "playing" &&
+        this.sim.player.inVehicle &&
+        this.sim.vehicle.disabledSec <= 0;
+      const revBoost =
+        this.sim.vehicle.revTimerSec > 0 ? clamp(this.sim.vehicle.revTimerSec / 1.4, 0.35, 1) : 0;
+      winchBoost =
+        drivingEngine && this.sim.vehicle.winchActive ? Math.max(revBoost, 0.55) : revBoost;
+      engineActive = drivingEngine || revBoost > 0;
+      speedNorm = drivingEngine ? clamp(Math.abs(this.sim.vehicle.speed) / 18.5, 0, 1) : 0;
+      inMud = drivingEngine && this.sim.vehicle.inMud;
+      rainActive = true;
+      rainDampened = this.sim.mode === "hub" || drivingEngine;
+    }
+
+    const speedBucket = engineActive ? Math.round(speedNorm * 25) : 0;
+    const revBucket = engineActive ? Math.round(winchBoost * 20) : 0;
+    if (
+      this.lastAudioSynced &&
+      musicState === this.lastAudioMusic &&
+      engineActive === this.lastAudioEngineActive &&
+      speedBucket === this.lastAudioSpeedBucket &&
+      inMud === this.lastAudioInMud &&
+      revBucket === this.lastAudioRevBucket &&
+      rainActive === this.lastAudioRainActive &&
+      rainDampened === this.lastAudioRainDampened
+    ) {
       return;
     }
 
-    const drivingEngine =
-      this.sim.mode === "playing" && this.sim.player.inVehicle && this.sim.vehicle.disabledSec <= 0;
-    const revBoost =
-      this.sim.vehicle.revTimerSec > 0 ? clamp(this.sim.vehicle.revTimerSec / 1.4, 0.35, 1) : 0;
-    const winchBoost =
-      drivingEngine && this.sim.vehicle.winchActive ? Math.max(revBoost, 0.55) : revBoost;
-    const engineActive = drivingEngine || revBoost > 0;
-    const speedNorm = drivingEngine ? clamp(Math.abs(this.sim.vehicle.speed) / 18.5, 0, 1) : 0;
-    const inMud = drivingEngine && this.sim.vehicle.inMud;
-    const rainDampened = this.sim.mode === "hub" || drivingEngine;
+    this.lastAudioSynced = true;
+    this.lastAudioMusic = musicState;
+    this.lastAudioEngineActive = engineActive;
+    this.lastAudioSpeedBucket = speedBucket;
+    this.lastAudioInMud = inMud;
+    this.lastAudioRevBucket = revBucket;
+    this.lastAudioRainActive = rainActive;
+    this.lastAudioRainDampened = rainDampened;
 
-    this.audio.syncContinuous({
-      music: musicState,
-      engineActive,
-      engineSpeedNorm: speedNorm,
-      engineInMud: inMud,
-      engineRevBoost: winchBoost,
-      rainActive: true,
-      rainDampened,
-    });
+    const payload = this.audioSyncScratch;
+    payload.music = musicState;
+    payload.engineActive = engineActive;
+    payload.engineSpeedNorm = speedNorm;
+    payload.engineInMud = inMud;
+    payload.engineRevBoost = winchBoost;
+    payload.rainActive = rainActive;
+    payload.rainDampened = rainDampened;
+    this.audio.syncContinuous(payload);
+  }
+
+  private getPlayerGroundY(x: number, z: number): number {
+    if (x === this.cachedPlayerGroundX && z === this.cachedPlayerGroundZ) {
+      return this.cachedPlayerGroundY;
+    }
+    const y = sampleTerrainHeight(x, z);
+    this.cachedPlayerGroundX = x;
+    this.cachedPlayerGroundZ = z;
+    this.cachedPlayerGroundY = y;
+    return y;
   }
 
   private syncCamera(dtSec: number): void {
@@ -1725,7 +1793,7 @@ export class ToxicCommandoSceneController {
     this.currentFov =
       dt <= 0 ? targetFov : this.currentFov + (targetFov - this.currentFov) * Math.min(1, dt * 12);
 
-    const playerGroundY = sampleTerrainHeight(player.x, player.z);
+    const playerGroundY = this.getPlayerGroundY(player.x, player.z);
     const onGround = player.y <= playerGroundY + 0.03;
     const bobActive = this.isLiveFirstPersonActive() && onGround;
     const bobAmp = (1 - player.adsBlend * 0.85) * (player.sprinting ? 0.048 : 0.028);
@@ -1739,12 +1807,43 @@ export class ToxicCommandoSceneController {
       player.y + PLAYER_EYE_HEIGHT + bobY,
       player.z + rightZ * bobX,
     );
+    const warmupYawOffset = this.shaderWarmupPass === 2 ? Math.PI : 0;
     this.camera.rotation.set(
       player.pitch - player.recoilKick * 0.032 + shakePitch,
-      player.yaw + shakeYaw,
+      player.yaw + shakeYaw + warmupYawOffset,
       0,
     );
-    this.camera.fov = this.currentFov;
+    this.camera.fov = this.shaderWarmupPass > 0 ? SHADER_WARMUP_FOV : this.currentFov;
+  }
+
+  private syncStaticShadowPause(paused: boolean): void {
+    if (this.shadowMapsPaused === paused) {
+      return;
+    }
+    this.shadowMapsPaused = paused;
+    if (setWorldStaticPaused(this.worldRenderer, paused)) {
+      return;
+    }
+    for (let i = 0; i < this.scene.lights.length; i += 1) {
+      const light = this.scene.lights[i];
+      const shadowMap = light?.getShadowGenerator()?.getShadowMap();
+      if (!shadowMap) {
+        continue;
+      }
+      if (paused) {
+        if (!this.savedShadowRefreshRates.has(shadowMap.uniqueId)) {
+          this.savedShadowRefreshRates.set(shadowMap.uniqueId, shadowMap.refreshRate);
+        }
+        // RenderTargetTexture.REFRESHRATE_RENDER_ONCE === 0: stops redundant shadow passes while static/paused
+        shadowMap.refreshRate = 0;
+      } else {
+        const saved = this.savedShadowRefreshRates.get(shadowMap.uniqueId);
+        if (saved !== undefined) {
+          shadowMap.refreshRate = saved;
+          this.savedShadowRefreshRates.delete(shadowMap.uniqueId);
+        }
+      }
+    }
   }
 
   private syncHudOnly(): void {
@@ -1759,7 +1858,7 @@ export class ToxicCommandoSceneController {
     this.hud.update(snap);
   }
 
-  private syncVisualsAndHud(dtSec: number): void {
+  private syncVisualsAndHud(dtSec: number, forceVisualSync = true): void {
     if (this.disposed) {
       return;
     }
@@ -1770,6 +1869,7 @@ export class ToxicCommandoSceneController {
       return;
     }
 
+    let needsVisualSync = forceVisualSync;
     if (this.sim.worldRevision !== this.lastWorldRevision) {
       this.lastWorldRevision = this.sim.worldRevision;
       this.gamepadSprintLatched = false;
@@ -1777,6 +1877,7 @@ export class ToxicCommandoSceneController {
       this.shakeIntensity = 0;
       this.wasPlayerAirborne = false;
       this.resetVmMotionScratch();
+      needsVisualSync = true;
     }
 
     if (!this.isLiveFirstPersonActive() || this.isPaused || this.debugPanelPaused) {
@@ -1785,7 +1886,14 @@ export class ToxicCommandoSceneController {
 
     this.syncAudioState();
 
-    const visualDt = this.isPaused || this.frozen || this.debugPanelPaused ? 0 : dtSec;
+    const isStaticFrame = this.isPaused || this.frozen || this.debugPanelPaused;
+    this.syncStaticShadowPause(isStaticFrame);
+    if (!needsVisualSync && isStaticFrame && this.staticVisualsSynced) {
+      this.syncHudOnly();
+      return;
+    }
+
+    const visualDt = isStaticFrame ? 0 : dtSec;
     if (visualDt <= 0 || !this.isLiveFirstPersonActive() || this.sim.player.inVehicle) {
       this.resetVmMotionScratch();
     }
@@ -1794,6 +1902,7 @@ export class ToxicCommandoSceneController {
     this.entitiesRenderer.sync(this.sim, visualDt);
     const vmMotion: ViewmodelMotionInput = this.vmMotionScratch;
     this.viewmodelRenderer.sync(this.sim, visualDt, vmMotion);
+    this.staticVisualsSynced = isStaticFrame;
     this.syncHudOnly();
   }
 
@@ -1812,7 +1921,7 @@ export class ToxicCommandoSceneController {
       }
       if (!this.returnedToLauncher) {
         if (this.sceneBuilt) {
-          this.syncVisualsAndHud(0);
+          this.syncVisualsAndHud(0, false);
         } else {
           this.syncHudOnly();
         }
@@ -1856,7 +1965,7 @@ export class ToxicCommandoSceneController {
           const preY = this.sim.player.y;
           const preZ = this.sim.player.z;
           const preVy = this.sim.player.vy;
-          const preAirborne = preY > sampleTerrainHeight(preX, preZ) + 0.05;
+          const preAirborne = preY > this.getPlayerGroundY(preX, preZ) + 0.05;
 
           const simInput = this.buildPlayingSimInput(input, dt);
           const events = this.sim.step(dt, simInput);
@@ -1868,7 +1977,7 @@ export class ToxicCommandoSceneController {
             const vz = (p.z - preZ) * invDt;
             const sinY = Math.sin(p.yaw);
             const cosY = Math.cos(p.yaw);
-            const postGroundY = sampleTerrainHeight(p.x, p.z);
+            const postGroundY = this.getPlayerGroundY(p.x, p.z);
             const onGround = p.y <= postGroundY + 0.04;
             const landedImpulse =
               (this.wasPlayerAirborne || preAirborne) && onGround
@@ -1893,7 +2002,7 @@ export class ToxicCommandoSceneController {
     }
 
     if (!this.returnedToLauncher) {
-      this.syncVisualsAndHud(dt);
+      this.syncVisualsAndHud(dt, false);
     }
   }
 
@@ -1901,6 +2010,7 @@ export class ToxicCommandoSceneController {
     if (this.disposed) {
       return;
     }
+    this.staticVisualsSynced = false;
     this.hud.resize(width, height);
   }
 
@@ -2048,6 +2158,7 @@ export class ToxicCommandoSceneController {
       title: GAME_TITLE,
       onPanelOpenChange: (open: boolean) => {
         this.debugPanelPaused = open;
+        this.staticVisualsSynced = false;
         if (open) {
           this.releasePointerLock();
         }
@@ -2509,6 +2620,11 @@ export class ToxicCommandoSceneController {
     this.debugPanelPaused = false;
     this.isPaused = false;
     this.frozen = false;
+    this.shaderWarmupPass = 0;
+    this.staticVisualsSynced = false;
+    this.shadowMapsPaused = false;
+    this.savedShadowRefreshRates.clear();
+    this.lastAudioSynced = false;
 
     if (typeof this.canvas.removeEventListener === "function") {
       this.canvas.removeEventListener("pointerdown", this.handleCanvasPointerDown);

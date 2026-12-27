@@ -538,6 +538,7 @@ export interface SimInputFrame {
 export type SimEvent =
   | { readonly type: "weapon-fire"; readonly weapon: WeaponId }
   | { readonly type: "turret-fire" }
+  | { readonly type: "drone-fire" }
   | { readonly type: "reload-start" }
   | { readonly type: "reload-shell" }
   | {

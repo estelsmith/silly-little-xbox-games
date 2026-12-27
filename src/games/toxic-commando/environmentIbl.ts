@@ -6,6 +6,7 @@ import { RawCubeTexture } from "@babylonjs/core/Materials/Textures/rawCubeTextur
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
 import { Color4 } from "@babylonjs/core/Maths/math.color";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
+import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { CubeMapToSphericalPolynomialTools } from "@babylonjs/core/Misc/HighDynamicRange/cubemapToSphericalPolynomial";
 import type { Scene } from "@babylonjs/core/scene";
@@ -297,8 +298,35 @@ function canUseWebGlEnvironment(scene: Scene): boolean {
 }
 
 /**
+ * Registers an emissive mesh on all scene GlowLayers via strict allowlist (`addIncludedOnlyMesh`).
+ * Handles both `Mesh` and `InstancedMesh` (registering its `sourceMesh`).
+ */
+export function includeMeshInGlow(scene: Scene, mesh: AbstractMesh): void {
+  const target: Mesh | null =
+    mesh instanceof Mesh
+      ? mesh
+      : mesh.getClassName() === "InstancedMesh"
+        ? ((mesh as unknown as { readonly sourceMesh?: Mesh }).sourceMesh ?? null)
+        : null;
+  if (!target) {
+    return;
+  }
+  const layers = scene.effectLayers;
+  for (let i = 0; i < layers.length; i += 1) {
+    const layer = layers[i];
+    if (
+      layer &&
+      "addIncludedOnlyMesh" in layer &&
+      typeof (layer as { addIncludedOnlyMesh?: unknown }).addIncludedOnlyMesh === "function"
+    ) {
+      (layer as { addIncludedOnlyMesh: (m: Mesh) => void }).addIncludedOnlyMesh(target);
+    }
+  }
+}
+
+/**
  * Initializes the PS3-era PBR Twilight IBL cubemap, ACES filmic color grading,
- * and selective 256px GlowLayer. Safely no-ops GPU allocations under headless `NullEngine`.
+ * and selective 128px GlowLayer (RenderingGroup 0 allowlist). Safely no-ops GPU allocations under headless `NullEngine`.
  */
 export function setupPs3Environment(scene: Scene): Ps3EnvironmentBundle {
   applyOperationColorGrading(scene, "sludge-valley");
@@ -346,10 +374,11 @@ export function setupPs3Environment(scene: Scene): Ps3EnvironmentBundle {
   scene.environmentIntensity = 0.88;
 
   const glowLayer = new GlowLayer("toxic-glow", scene, {
-    mainTextureFixedSize: 256,
-    blurKernelSize: 20,
+    mainTextureFixedSize: 128,
+    blurKernelSize: 12,
   });
   glowLayer.intensity = 0.52;
+  glowLayer.renderingGroupId = 0;
 
   let disposed = false;
   return {

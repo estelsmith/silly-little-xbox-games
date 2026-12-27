@@ -483,4 +483,155 @@ describe("SoundBank", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("stops and cleans up a fading loop even when syncLoop(active: false) is called every frame (no livelock)", async () => {
+    vi.useFakeTimers();
+    try {
+      const bank = new SoundBank([makeAsset("engine", "loop", { gain: 0.8 })], {
+        loader: () => Promise.resolve(makeFakeBuffer(1.5)),
+      });
+      const harness = createMockWebAudioContext();
+      await bank.preload(harness.ctx);
+
+      expect(
+        bank.syncLoop("engine", { active: true, gain: 0.6, playbackRate: 1.0, fadeSec: 0.1 }),
+      ).toBe(true);
+      expect(harness.sources).toHaveLength(1);
+      const firstSource = harness.sources[0];
+      const loopGain = harness.gains[harness.gains.length - 1];
+      loopGain?.gain.linearRampToValueAtTime.mockClear();
+
+      // Call syncLoop(active: false) every 16ms across 20 ticks (320ms total > 140ms stop delay)
+      for (let tick = 0; tick < 20; tick += 1) {
+        expect(bank.syncLoop("engine", { active: false, gain: 0, fadeSec: 0.1 })).toBe(true);
+        vi.advanceTimersByTime(16);
+      }
+
+      // Fade-out ramp was scheduled exactly once and the source actually stopped & disconnected
+      expect(loopGain?.gain.linearRampToValueAtTime).toHaveBeenCalledTimes(1);
+      expect(firstSource?.stop).toHaveBeenCalledTimes(1);
+      expect(firstSource?.disconnect).toHaveBeenCalledTimes(1);
+
+      // Re-activating after stop creates a fresh source cleanly
+      expect(
+        bank.syncLoop("engine", { active: true, gain: 0.5, playbackRate: 1.0, fadeSec: 0.08 }),
+      ).toBe(true);
+      expect(harness.sources).toHaveLength(2);
+
+      // Reviving a loop mid-fade cancels its stop timer and re-ramps gain back up
+      const secondSource = harness.sources[1];
+      const secondGain = harness.gains[harness.gains.length - 1];
+      expect(bank.syncLoop("engine", { active: false, gain: 0, fadeSec: 0.1 })).toBe(true);
+      vi.advanceTimersByTime(40);
+      secondGain?.gain.linearRampToValueAtTime.mockClear();
+      expect(
+        bank.syncLoop("engine", { active: true, gain: 0.5, playbackRate: 1.0, fadeSec: 0.08 }),
+      ).toBe(true);
+      expect(secondGain?.gain.linearRampToValueAtTime).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(300);
+      expect(secondSource?.stop).not.toHaveBeenCalled();
+
+      // Stopping while context is suspended cleans up immediately even if a fade timer was pending
+      expect(bank.syncLoop("engine", { active: false, gain: 0, fadeSec: 0.1 })).toBe(true);
+      harness.setState("suspended");
+      expect(bank.syncLoop("engine", { active: false, gain: 0, fadeSec: 0.1 })).toBe(true);
+      expect(secondSource?.stop).toHaveBeenCalledTimes(1);
+
+      bank.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("skips redundant AudioParam ramps in syncLoop() for sub-epsilon steady-state updates", async () => {
+    const bank = new SoundBank([makeAsset("engine", "loop", { gain: 1.0 })], {
+      loader: () => Promise.resolve(makeFakeBuffer(1.5)),
+    });
+    const harness = createMockWebAudioContext();
+    await bank.preload(harness.ctx);
+
+    expect(
+      bank.syncLoop("engine", {
+        active: true,
+        gain: 0.5,
+        playbackRate: 1.0,
+        lowpassHz: 1200,
+        fadeSec: 0.08,
+      }),
+    ).toBe(true);
+
+    const source = harness.sources[0];
+    const filter = harness.filters[0];
+    const loopGain = harness.gains[harness.gains.length - 1];
+    expect(loopGain?.gain.linearRampToValueAtTime).toHaveBeenCalledTimes(1);
+    expect(source?.playbackRate.linearRampToValueAtTime).toHaveBeenCalledTimes(1);
+    expect(filter?.frequency.linearRampToValueAtTime).toHaveBeenCalledTimes(1);
+
+    loopGain?.gain.linearRampToValueAtTime.mockClear();
+    source?.playbackRate.linearRampToValueAtTime.mockClear();
+    filter?.frequency.linearRampToValueAtTime.mockClear();
+
+    // Sub-epsilon deltas emit ZERO redundant automation ramps
+    for (let i = 0; i < 10; i += 1) {
+      expect(
+        bank.syncLoop("engine", {
+          active: true,
+          gain: 0.5 + (i % 2 === 0 ? 0.001 : -0.001),
+          playbackRate: 1.0 + (i % 2 === 0 ? 0.001 : -0.001),
+          lowpassHz: 1200 + (i % 2 === 0 ? 1 : -1),
+          fadeSec: 0.08,
+        }),
+      ).toBe(true);
+    }
+    expect(loopGain?.gain.linearRampToValueAtTime).not.toHaveBeenCalled();
+    expect(source?.playbackRate.linearRampToValueAtTime).not.toHaveBeenCalled();
+    expect(filter?.frequency.linearRampToValueAtTime).not.toHaveBeenCalled();
+
+    // Real deltas beyond epsilon trigger ramps cleanly
+    expect(
+      bank.syncLoop("engine", {
+        active: true,
+        gain: 0.55,
+        playbackRate: 1.08,
+        lowpassHz: 1260,
+        fadeSec: 0.08,
+      }),
+    ).toBe(true);
+    expect(loopGain?.gain.linearRampToValueAtTime).toHaveBeenCalledTimes(1);
+    expect(source?.playbackRate.linearRampToValueAtTime).toHaveBeenCalledTimes(1);
+    expect(filter?.frequency.linearRampToValueAtTime).toHaveBeenCalledTimes(1);
+
+    bank.dispose();
+  });
+
+  it("round-robins playGroup() across loaded clips while skipping unloaded entries with zero errors", async () => {
+    const buffers = new Map<string, AudioBuffer>([
+      ["/audio/step-1.mp3", makeFakeBuffer(0.3)],
+      ["/audio/step-3.mp3", makeFakeBuffer(0.5)],
+    ]);
+    const assets: readonly CompiledAudioAsset[] = [
+      makeAsset("step-1", "sfx", { group: "steps" }),
+      makeAsset("step-2", "sfx", { group: "steps" }),
+      makeAsset("step-3", "sfx", { group: "steps" }),
+      makeAsset("empty-1", "sfx", { group: "unloaded-group" }),
+    ];
+
+    const bank = new SoundBank(assets, {
+      loader: (url) => Promise.resolve(buffers.get(url) ?? null),
+    });
+    const harness = createMockWebAudioContext();
+    await bank.preload(harness.ctx);
+
+    expect(bank.playGroup("unloaded-group")).toBe(false);
+    expect(bank.playGroup("steps")).toBe(true);
+    expect(bank.playGroup("steps")).toBe(true);
+    expect(bank.playGroup("steps")).toBe(true);
+
+    expect(harness.sources).toHaveLength(3);
+    expect(harness.sources[0]?.buffer).toBe(buffers.get("/audio/step-1.mp3"));
+    expect(harness.sources[1]?.buffer).toBe(buffers.get("/audio/step-3.mp3"));
+    expect(harness.sources[2]?.buffer).toBe(buffers.get("/audio/step-1.mp3"));
+
+    bank.dispose();
+  });
 });

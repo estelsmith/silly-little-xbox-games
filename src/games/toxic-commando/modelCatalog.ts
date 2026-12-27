@@ -1,4 +1,8 @@
+import type { AssetContainer } from "@babylonjs/core/assetContainer";
 import type { Material } from "@babylonjs/core/Materials/material";
+import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import type { BaseTexture } from "@babylonjs/core/Materials/Textures/baseTexture";
+import { Color3 } from "@babylonjs/core/Maths/math.color";
 import type { Scene } from "@babylonjs/core/scene";
 import {
   createManagedModelAsset,
@@ -51,7 +55,7 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "operator-drone", asset: OPERATOR_DRONE_MODEL, maxSimultaneousLights: 4 },
   { id: "slob-boss", asset: SLOB_BOSS_MODEL, maxSimultaneousLights: 4 },
   { id: "sludge-nest", asset: SLUDGE_NEST_MODEL, maxSimultaneousLights: 4 },
-  // Articulated zombie horde & repeated valley props (lean 2–3 light shader budget)
+  // Articulated zombie horde & repeated valley props (lean 2-light shader budget)
   { id: "zombie-roamer", asset: ZOMBIE_ROAMER_MODEL, maxSimultaneousLights: 2 },
   { id: "zombie-sprinter", asset: ZOMBIE_SPRINTER_MODEL, maxSimultaneousLights: 2 },
   { id: "zombie-nuker", asset: ZOMBIE_NUKER_MODEL, maxSimultaneousLights: 2 },
@@ -59,29 +63,180 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "winch-pylon", asset: WINCH_PYLON_MODEL, maxSimultaneousLights: 2 },
   { id: "dead-pine", asset: DEAD_PINE_MODEL, maxSimultaneousLights: 2 },
   { id: "explosive-barrel", asset: EXPLOSIVE_BARREL_MODEL, maxSimultaneousLights: 2 },
-  { id: "supply-crate", asset: SUPPLY_CRATE_MODEL, maxSimultaneousLights: 3 },
+  { id: "supply-crate", asset: SUPPLY_CRATE_MODEL, maxSimultaneousLights: 2 },
   { id: "tendril-arch", asset: TENDRIL_ARCH_MODEL, maxSimultaneousLights: 2 },
   // PS3 Outpost Hub & Sludge Valley set-dressing props
   { id: "wrecked-car", asset: WRECKED_CAR_MODEL, maxSimultaneousLights: 2 },
   { id: "sandbag-bunker", asset: SANDBAG_BUNKER_MODEL, maxSimultaneousLights: 2 },
   { id: "barracks-terminal", asset: BARRACKS_TERMINAL_MODEL, maxSimultaneousLights: 4 },
-  { id: "range-target", asset: RANGE_TARGET_MODEL, maxSimultaneousLights: 3 },
+  { id: "range-target", asset: RANGE_TARGET_MODEL, maxSimultaneousLights: 2 },
 ];
 
 export const TOXIC_MODEL_IDS: readonly ToxicModelId[] = CATALOG_SPECS.map((spec) => spec.id);
 
+export const HORDE_AND_PROP_IDS: ReadonlySet<ToxicModelId> = new Set<ToxicModelId>([
+  "zombie-roamer",
+  "zombie-sprinter",
+  "zombie-nuker",
+  "zombie-spitter",
+  "dead-pine",
+  "winch-pylon",
+  "explosive-barrel",
+  "supply-crate",
+  "wrecked-car",
+  "sandbag-bunker",
+  "tendril-arch",
+  "range-target",
+]);
+
 interface PbrLikeMaterial extends Material {
   usePhysicalLightFalloff?: boolean;
   disableLighting?: boolean;
+  maxSimultaneousLights?: number;
+  albedoColor?: Color3;
+  albedoTexture?: BaseTexture | null;
+  emissiveColor?: Color3;
+  emissiveTexture?: BaseTexture | null;
+  emissiveIntensity?: number;
+  metallic?: number | null;
+  roughness?: number | null;
+  bumpTexture?: BaseTexture | null;
+  disableBumpMap?: boolean;
+  environmentIntensity?: number;
+  useRadianceOcclusion?: boolean;
+  useHorizonOcclusion?: boolean;
+  enableSpecularAntiAliasing?: boolean;
+  twoSidedLighting?: boolean;
+  unlit?: boolean;
+  alphaCutOff?: number;
 }
 
-function normalizeMaterialForScene(material: Material): void {
-  if (material.isFrozen) {
+function clamp01(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return value >= 1 ? 1 : value;
+}
+
+function linearChannelToSrgb(value: number, maxOut = 1): number {
+  if (!Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  if (value <= 0.0031308) {
+    return Math.min(maxOut, 12.92 * value);
+  }
+  return Math.min(maxOut, 1.055 * Math.pow(value, 1 / 2.4) - 0.055);
+}
+
+function linearColorToSrgb(color: Color3, maxOut = 1): Color3 {
+  return new Color3(
+    linearChannelToSrgb(color.r, maxOut),
+    linearChannelToSrgb(color.g, maxOut),
+    linearChannelToSrgb(color.b, maxOut),
+  );
+}
+
+function convertHordeOrPropPbrToStandard(
+  pbr: PbrLikeMaterial,
+  maxLights: number,
+  scene: Scene,
+): StandardMaterial {
+  const std = new StandardMaterial(`${pbr.name || "horde-prop"}_lite`, scene);
+
+  const albedoTex = pbr.albedoTexture ?? null;
+  const albedoLinear = pbr.albedoColor ?? Color3.White();
+  const albedoSrgb = linearColorToSrgb(albedoLinear, 1);
+  const metallic = clamp01(pbr.metallic ?? 0);
+
+  if (albedoTex) {
+    albedoTex.anisotropicFilteringLevel = 1;
+    std.diffuseTexture = albedoTex;
+    std.diffuseColor = albedoSrgb;
+    if (albedoTex.hasAlpha && pbr.transparencyMode !== null && pbr.transparencyMode >= 1) {
+      std.useAlphaFromDiffuseTexture = true;
+      if (typeof pbr.alphaCutOff === "number" && Number.isFinite(pbr.alphaCutOff)) {
+        std.alphaCutOff = pbr.alphaCutOff;
+      }
+    }
+  } else {
+    const diffuseScale = 1 - metallic * 0.35;
+    std.diffuseColor = new Color3(
+      clamp01(albedoSrgb.r * diffuseScale),
+      clamp01(albedoSrgb.g * diffuseScale),
+      clamp01(albedoSrgb.b * diffuseScale),
+    );
+  }
+
+  std.specularColor = new Color3(0.08, 0.08, 0.08);
+  std.specularPower = 24;
+
+  const emissiveTex = pbr.emissiveTexture ?? null;
+  const emissiveRaw = pbr.emissiveColor ?? Color3.Black();
+  const emissiveIntensity =
+    typeof pbr.emissiveIntensity === "number" && Number.isFinite(pbr.emissiveIntensity)
+      ? Math.max(0, pbr.emissiveIntensity)
+      : 1;
+
+  if (emissiveTex) {
+    emissiveTex.anisotropicFilteringLevel = 1;
+    // Babylon adds emissiveColor + emissiveTexture; keep emissiveColor Black to prevent whiteout
+    std.emissiveTexture = emissiveTex;
+    std.emissiveColor = Color3.Black();
+  } else {
+    const emissiveScaled = new Color3(
+      emissiveRaw.r * emissiveIntensity,
+      emissiveRaw.g * emissiveIntensity,
+      emissiveRaw.b * emissiveIntensity,
+    );
+    std.emissiveColor = linearColorToSrgb(emissiveScaled, 2.0);
+  }
+
+  const hasEmissive =
+    emissiveTex !== null ||
+    std.emissiveColor.r > 0.001 ||
+    std.emissiveColor.g > 0.001 ||
+    std.emissiveColor.b > 0.001;
+  const maxAlbedo = Math.max(albedoLinear.r, albedoLinear.g, albedoLinear.b);
+  const isUnlit = Boolean(pbr.unlit);
+  const pureEmissive = !albedoTex && hasEmissive && maxAlbedo < 0.05;
+  if (isUnlit || pureEmissive) {
+    std.disableLighting = true;
+    if (isUnlit && !hasEmissive && !albedoTex) {
+      std.emissiveColor = albedoSrgb.clone();
+    }
+  }
+
+  std.alpha = clamp01(pbr.alpha);
+  if (pbr.transparencyMode !== null) {
+    std.transparencyMode = pbr.transparencyMode;
+  }
+  std.needDepthPrePass = pbr.needDepthPrePass;
+  std.backFaceCulling = pbr.backFaceCulling && !pbr.twoSidedLighting;
+  std.twoSidedLighting = !std.backFaceCulling;
+  std.sideOrientation = pbr.sideOrientation;
+  std.maxSimultaneousLights = Math.min(2, maxLights);
+  std.freeze();
+  return std;
+}
+
+function normalizeMaterialForScene(material: Material, maxLights: number): void {
+  const mat = material as PbrLikeMaterial;
+  const wasFrozen = material.isFrozen;
+  if (
+    wasFrozen &&
+    typeof mat.maxSimultaneousLights === "number" &&
+    mat.maxSimultaneousLights <= maxLights
+  ) {
     return;
   }
-  const mat = material as PbrLikeMaterial;
+  if (wasFrozen) {
+    material.unfreeze();
+  }
   if ("usePhysicalLightFalloff" in mat) {
     mat.usePhysicalLightFalloff = false;
+  }
+  if (typeof mat.maxSimultaneousLights === "number" && mat.maxSimultaneousLights > maxLights) {
+    mat.maxSimultaneousLights = maxLights;
   }
   material.freeze();
 }
@@ -101,6 +256,8 @@ export interface ProgressiveModelLoadOptions {
 export class ToxicModelCatalog {
   private readonly scene: Scene;
   private readonly assets = new Map<ToxicModelId, ManagedModelAsset>();
+  private readonly specById = new Map<ToxicModelId, CatalogEntrySpec>();
+  private readonly convertedMaterials: StandardMaterial[] = [];
   private readonly loadedIds = new Set<ToxicModelId>();
   private readonly onAllLoaded: (() => void) | undefined;
   private readonly skipNetworkLoad: boolean;
@@ -112,6 +269,7 @@ export class ToxicModelCatalog {
     this.onAllLoaded = options.onAllLoaded;
 
     for (const spec of CATALOG_SPECS) {
+      this.specById.set(spec.id, spec);
       this.assets.set(
         spec.id,
         createManagedModelAsset(spec.asset, scene, {
@@ -243,6 +401,76 @@ export class ToxicModelCatalog {
     return true;
   }
 
+  private optimizeContainerMaterials(
+    id: ToxicModelId,
+    container: AssetContainer,
+    maxLights: number,
+  ): void {
+    const isHordeOrProp = HORDE_AND_PROP_IDS.has(id);
+    if (!isHordeOrProp) {
+      for (const mat of container.materials) {
+        normalizeMaterialForScene(mat, maxLights);
+      }
+      return;
+    }
+
+    const replacementMap = new Map<Material, StandardMaterial>();
+    const oldPbrToDispose: PbrLikeMaterial[] = [];
+
+    for (let i = 0; i < container.materials.length; i += 1) {
+      const mat = container.materials[i];
+      if (!mat) {
+        continue;
+      }
+      if (mat.getClassName() === "PBRMaterial") {
+        const pbr = mat as PbrLikeMaterial;
+        const std = convertHordeOrPropPbrToStandard(pbr, maxLights, this.scene);
+        // Detach transferred textures before disposing the source PBRMaterial
+        pbr.albedoTexture = null;
+        pbr.emissiveTexture = null;
+        pbr.bumpTexture = null;
+        replacementMap.set(mat, std);
+        oldPbrToDispose.push(pbr);
+        this.convertedMaterials.push(std);
+        container.materials[i] = std;
+      } else {
+        normalizeMaterialForScene(mat, maxLights);
+      }
+    }
+
+    if (replacementMap.size === 0) {
+      return;
+    }
+
+    for (const mesh of container.meshes) {
+      const current = mesh.material;
+      if (current) {
+        const replacement = replacementMap.get(current);
+        if (replacement) {
+          mesh.material = replacement;
+        }
+      }
+    }
+
+    if (Array.isArray(container.multiMaterials)) {
+      for (const multiMat of container.multiMaterials) {
+        for (let i = 0; i < multiMat.subMaterials.length; i += 1) {
+          const sub = multiMat.subMaterials[i];
+          if (sub) {
+            const replacement = replacementMap.get(sub);
+            if (replacement) {
+              multiMat.subMaterials[i] = replacement;
+            }
+          }
+        }
+      }
+    }
+
+    for (const oldPbr of oldPbrToDispose) {
+      oldPbr.dispose(false, false);
+    }
+  }
+
   private async loadSingleModel(id: ToxicModelId): Promise<boolean> {
     const managed = this.assets.get(id);
     if (!managed) {
@@ -253,10 +481,9 @@ export class ToxicModelCatalog {
       return false;
     }
     const container = managed.getContainer();
+    const maxLights = this.specById.get(id)?.maxSimultaneousLights ?? 2;
     if (container) {
-      for (const mat of container.materials) {
-        normalizeMaterialForScene(mat);
-      }
+      this.optimizeContainerMaterials(id, container, maxLights);
       for (const mesh of container.meshes) {
         mesh.isPickable = false;
       }
@@ -284,6 +511,12 @@ export class ToxicModelCatalog {
       managed.dispose();
     }
     this.assets.clear();
+    for (const mat of this.convertedMaterials) {
+      if (!this.scene.isDisposed) {
+        mat.dispose(false, false);
+      }
+    }
+    this.convertedMaterials.length = 0;
     this.loadedIds.clear();
   }
 }
