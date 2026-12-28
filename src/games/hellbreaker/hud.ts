@@ -1,114 +1,49 @@
+import { appendInlineHintElements, type InlineHintToken } from "../../shared/xboxIcons.ts";
+import { PALETTE, SENTINEL_SHRINE_POS } from "./constants.ts";
+import { HellbreakerHudMenus } from "./hudMenus.ts";
 import {
-  appendInlineHintElements,
-  createXboxGlyphElement,
-  type InlineHintToken,
-  type XboxGlyphId,
-} from "../../shared/xboxIcons.ts";
-import { GAME_TITLE, PALETTE } from "./constants.ts";
+  buildCurrencyIconSvg,
+  buildHellbreakerStyles,
+  buildMeleeSilhouetteSvg,
+  buildShieldRuneIconSvg,
+  buildSlayerPortraitSvg,
+  buildWeaponSilhouetteSvg,
+  createSvgElement,
+  LOGICAL_H,
+  LOGICAL_W,
+  setAttrs,
+} from "./hudStyles.ts";
 import type {
   GameMode,
   HellbreakerHudActions,
   HellbreakerHudRenderState,
-  HellbreakerRecords,
   HudMenuNavInput,
   InputMode,
+  MeleeWeaponId,
+  ReticleStyle,
+  ShieldRuneId,
   ShieldState,
   SlayerPortraitMood,
+  WeaponId,
 } from "./types.ts";
+import { getAmmoForWeapon, MELEE_DEFS, SHIELD_RUNE_DEFS, WEAPON_DEFS } from "./weapons.ts";
 
-const LOGICAL_W = 1280;
-const LOGICAL_H = 720;
-const SVG_NS = "http://www.w3.org/2000/svg";
 const SHIELD_ARC_CIRCUMFERENCE = 2 * Math.PI * 28; // r = 28
+const COMPASS_DOT_COUNT = 11;
+const CARDINAL_LABELS: readonly string[] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
 
-interface MenuButtonBinding {
-  readonly element: HTMLButtonElement;
-  readonly labelEl: HTMLSpanElement;
-  readonly onActivate: () => void;
+function normalizeAngleRad(rad: number): number {
+  let a = rad;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
 }
 
-interface ControlBindingRow {
-  readonly action: string;
-  readonly xbox: readonly InlineHintToken[];
-  readonly kbm: readonly string[];
-}
-
-interface TipRowSpec {
-  readonly title: string;
-  readonly accent: string;
-  readonly xbox: readonly InlineHintToken[];
-  readonly kbm: readonly string[];
-}
-
-const CONTROLS_ROWS: readonly ControlBindingRow[] = [
-  { action: "Move / Auto-Sprint", xbox: [{ glyph: "LS" }], kbm: ["WASD"] },
-  { action: "Look / Aim", xbox: [{ glyph: "RS" }], kbm: ["Mouse"] },
-  { action: "Combat Shotgun", xbox: [{ glyph: "RT" }], kbm: ["LMB"] },
-  { action: "Shield Block & Green Parry", xbox: [{ glyph: "LT" }], kbm: ["RMB", "E"] },
-  { action: "Shield Saw Throw / Recall", xbox: [{ glyph: "LB" }], kbm: ["Shift"] },
-  { action: "Power Gauntlet Melee", xbox: [{ glyph: "RB" }], kbm: ["F"] },
-  { action: "Jump / Heavy Slam", xbox: [{ glyph: "A" }], kbm: ["Space"] },
-  { action: "Pause / Resume", xbox: [{ glyph: "MENU" }], kbm: ["Esc"] },
-];
-
-const COMBAT_TIPS: readonly TipRowSpec[] = [
-  {
-    title: "GREEN HELL SURGE PARRY",
-    accent: PALETTE.parryGreenCore,
-    xbox: [
-      "Tap ",
-      { glyph: "LT" },
-      " as a Green Surge orb or Hell Knight slam lands to reflect 2.5x damage & refill +1 Melee.",
-    ],
-    kbm: [
-      "Tap RMB / E as a Green Surge orb or Hell Knight slam lands to reflect 2.5x damage & refill +1 Melee.",
-    ],
-  },
-  {
-    title: "SHIELD SAW THROW & EMBED",
-    accent: PALETTE.shieldCyan,
-    xbox: [
-      "Press ",
-      { glyph: "LB" },
-      " to cleave Imp Stalkers and embed spinning into Armored Hell Knights for a 2.5s stun.",
-    ],
-    kbm: [
-      "Press Shift to cleave Imp Stalkers and embed spinning into Armored Hell Knights for a 2.5s stun.",
-    ],
-  },
-  {
-    title: "NO-SOFTLOCK COMBAT LOOP",
-    accent: PALETTE.focusEmber,
-    xbox: [
-      "Power Gauntlet hits (",
-      { glyph: "RB" },
-      ") always drop Shotgun shells; burning Shotgun kills drop Armor shards.",
-    ],
-    kbm: [
-      "Power Gauntlet hits (F) always drop Shotgun shells; burning Shotgun kills drop Armor shards.",
-    ],
-  },
-];
-
-function createSvgElement(doc: Document, tag: string): Element {
-  if (typeof doc.createElementNS === "function") {
-    return doc.createElementNS(SVG_NS, tag);
-  }
-  return doc.createElement(tag);
-}
-
-function setAttrs(el: Element, attrs: Readonly<Record<string, string>>): void {
-  for (const [key, value] of Object.entries(attrs)) {
-    el.setAttribute(key, value);
-  }
-}
-
-function formatTime(seconds: number): string {
-  const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
-  const mins = Math.floor(safe / 60);
-  const secs = safe - mins * 60;
-  const secStr = secs < 10 ? `0${secs.toFixed(1)}` : secs.toFixed(1);
-  return `${String(mins)}:${secStr}`;
+function yawToCardinal(yaw: number): string {
+  const safe = Number.isFinite(yaw) ? yaw : 0;
+  const norm = ((safe % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+  const idx = Math.round((norm / (Math.PI * 2)) * 8) % 8;
+  return CARDINAL_LABELS[idx] ?? "N";
 }
 
 function shieldStateLabel(state: ShieldState, parryActive: boolean): string {
@@ -119,6 +54,8 @@ function shieldStateLabel(state: ShieldState, parryActive: boolean): string {
     case "raising":
     case "blocking":
       return "BLOCK";
+    case "charging":
+      return "CHARGE";
     case "thrown":
       return "THROWN";
     case "embedded":
@@ -134,836 +71,160 @@ function isShieldRetracted(state: ShieldState): boolean {
   return state === "thrown" || state === "embedded" || state === "recalling";
 }
 
-function buildStyles(): string {
-  return `
-.hb-hud-root {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  pointer-events: none;
-  user-select: none;
-  font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
-  color: #E7F2F4;
-  z-index: 10;
-}
-.hb-hud-stage {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: ${String(LOGICAL_W)}px;
-  height: ${String(LOGICAL_H)}px;
-  transform-origin: center center;
-  overflow: hidden;
-}
-.hb-hidden {
-  display: none !important;
-}
-.hb-vignette-layer {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-.hb-damage-vignette,
-.hb-lowhp-vignette,
-.hb-parry-vignette {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  transition: opacity 70ms linear;
-}
-.hb-lowhp-vignette {
-  box-shadow: inset 0 0 92px 24px rgba(178, 18, 24, 0.72);
-}
-.hb-lowhp-vignette.is-active {
-  opacity: 1;
-}
-.hb-parry-vignette {
-  box-shadow: inset 0 0 76px 18px rgba(74, 255, 145, 0.62);
-}
-.hb-parry-vignette.is-active {
-  opacity: 1;
-}
-
-/* Playing Combat HUD */
-.hb-playing-hud {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-
-/* Top-Left Objective Tracker (ref-03) */
-.hb-objective-box {
-  position: absolute;
-  left: 64px;
-  top: 36px;
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-}
-.hb-objective-bang {
-  width: 4px;
-  height: 36px;
-  margin-top: 3px;
-  background: linear-gradient(180deg, #B6F7FF 0%, ${PALETTE.hudCyan} 70%, transparent 100%);
-  position: relative;
-  flex-shrink: 0;
-}
-.hb-objective-bang::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  bottom: -6px;
-  width: 4px;
-  height: 4px;
-  background: ${PALETTE.hudCyan};
-}
-.hb-objective-body {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 300px;
-}
-.hb-objective-title {
-  font-family: Georgia, "Times New Roman", serif;
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: #C7F6FC;
-  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.9);
-  line-height: 1.1;
-}
-.hb-objective-sub {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  color: #DCEEF2;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
-}
-.hb-objective-diamond {
-  color: ${PALETTE.hudCyan};
-  font-size: 12px;
-}
-.hb-objective-rule {
-  height: 2px;
-  width: 260px;
-  background: linear-gradient(90deg, rgba(126, 230, 242, 0.72) 0%, rgba(126, 230, 242, 0.16) 80%, transparent 100%);
-}
-.hb-objective-meta {
-  display: flex;
-  gap: 16px;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.09em;
-  color: #9CC8D2;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
-}
-.hb-objective-parries {
-  color: ${PALETTE.parryGreenCore};
-}
-
-/* Top-Center Wave Banner & Toast */
-.hb-wave-banner {
-  position: absolute;
-  left: 50%;
-  top: 46px;
-  transform: translateX(-50%);
-  padding: 8px 34px;
-  background: linear-gradient(90deg, rgba(7, 13, 14, 0) 0%, rgba(11, 20, 22, 0.94) 18%, rgba(11, 20, 22, 0.94) 82%, rgba(7, 13, 14, 0) 100%);
-  border-top: 1px solid rgba(232, 106, 36, 0.85);
-  border-bottom: 1px solid rgba(232, 106, 36, 0.85);
-  font-family: Georgia, "Times New Roman", serif;
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: 0.16em;
-  color: #F6DFC2;
-  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.95);
-  white-space: nowrap;
-}
-.hb-toast-banner {
-  position: absolute;
-  left: 50%;
-  top: 98px;
-  transform: translateX(-50%);
-  padding: 4px 18px;
-  background: rgba(7, 13, 14, 0.9);
-  border: 1px solid rgba(126, 230, 242, 0.45);
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: #DDF7FB;
-}
-.hb-pointer-hint {
-  position: absolute;
-  right: 64px;
-  top: 40px;
-  padding: 6px 14px;
-  background: rgba(7, 13, 14, 0.9);
-  border: 1px solid rgba(232, 106, 36, 0.55);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  color: #EBD8C3;
-}
-
-/* Center Reticle (ref-03) */
-.hb-reticle {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 0;
-  height: 0;
-}
-.hb-reticle-dot {
-  position: absolute;
-  left: -2px;
-  top: -2px;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: #F4FBFF;
-  box-shadow: 0 0 4px rgba(0, 0, 0, 0.9);
-}
-.hb-reticle-arc {
-  position: absolute;
-  top: -16px;
-  width: 10px;
-  height: 32px;
-  border: 2px solid rgba(220, 244, 249, 0.9);
-  box-sizing: border-box;
-}
-.hb-reticle-arc-left {
-  left: -24px;
-  border-right: none;
-  border-radius: 14px 0 0 14px;
-}
-.hb-reticle-arc-right {
-  left: 14px;
-  border-left: none;
-  border-radius: 0 14px 14px 0;
-}
-.hb-reticle-hit {
-  position: absolute;
-  left: -14px;
-  top: -14px;
-  width: 28px;
-  height: 28px;
-  opacity: 0;
-}
-.hb-reticle-hit.is-active {
-  opacity: 1;
-}
-.hb-reticle-parry-ring {
-  position: absolute;
-  left: -26px;
-  top: -26px;
-  width: 52px;
-  height: 52px;
-  border-radius: 50%;
-  border: 3px solid ${PALETTE.parryGreenCore};
-  box-shadow: 0 0 12px rgba(34, 232, 94, 0.85);
-  opacity: 0;
-}
-.hb-reticle-parry-ring.is-active {
-  opacity: 1;
-}
-.hb-reticle-pips {
-  position: absolute;
-  left: -18px;
-  top: 24px;
-  width: 36px;
-  display: flex;
-  justify-content: center;
-  gap: 5px;
-}
-.hb-reticle-pip {
-  width: 6px;
-  height: 11px;
-  border-radius: 50% 50% 42% 42% / 72% 72% 28% 28%;
-  background: rgba(160, 188, 198, 0.25);
-  border: 1px solid rgba(220, 240, 246, 0.45);
-  transform: rotate(12deg);
-}
-.hb-reticle-pip.is-filled {
-  background: #F6FCFF;
-  border-color: #FFFFFF;
-  box-shadow: 0 0 5px rgba(180, 242, 255, 0.65);
-}
-
-/* Bottom-Left Shield Saw Dial (ref-03) */
-.hb-shield-cluster {
-  position: absolute;
-  left: 64px;
-  bottom: 36px;
-  display: flex;
-  align-items: flex-end;
-  gap: 12px;
-}
-.hb-shield-dial-wrap {
-  position: relative;
-  width: 74px;
-  height: 74px;
-}
-.hb-shield-svg {
-  width: 74px;
-  height: 74px;
-  overflow: visible;
-}
-.hb-shield-teeth {
-  transform-origin: 37px 37px;
-  transition: transform 90ms ease-out, opacity 90ms ease-out;
-}
-.hb-shield-teeth.is-retracted {
-  transform: scale(0.68);
-  opacity: 0.35;
-}
-.hb-shield-info {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding-bottom: 4px;
-}
-.hb-shield-status {
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: 0.12em;
-  color: ${PALETTE.shieldCyan};
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
-}
-.hb-shield-status.is-parry {
-  color: ${PALETTE.parryGreenCore};
-}
-.hb-shield-status.is-broken {
-  color: #FF5252;
-}
-.hb-shield-prompts {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  font-weight: 700;
-  color: #CBE2E8;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
-}
-
-/* Bottom-Center Survival Cluster (ref-03) */
-.hb-survival-cluster {
-  position: absolute;
-  left: 50%;
-  bottom: 36px;
-  transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.hb-vital-num {
-  font-family: Georgia, "Times New Roman", serif;
-  font-size: 28px;
-  font-weight: 700;
-  min-width: 52px;
-  line-height: 1;
-  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.95);
-}
-.hb-armor-num {
-  text-align: right;
-  color: #DDFCE8;
-}
-.hb-health-num {
-  text-align: left;
-  color: #E2F3FF;
-}
-.hb-health-num.is-critical {
-  color: #FF5252;
-}
-.hb-chevron-svg {
-  width: 58px;
-  height: 64px;
-  flex-shrink: 0;
-}
-.hb-slayer-portrait {
-  width: 56px;
-  height: 62px;
-  flex-shrink: 0;
-  filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.92));
-}
-
-/* Bottom-Right Melee & Combat Shotgun Cluster (ref-03) */
-.hb-weapon-cluster {
-  position: absolute;
-  right: 64px;
-  bottom: 36px;
-  display: flex;
-  align-items: flex-end;
-  gap: 18px;
-}
-.hb-melee-box {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding-bottom: 2px;
-}
-.hb-melee-pips-col {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 4px;
-}
-.hb-melee-pips {
-  display: flex;
-  gap: 5px;
-}
-.hb-melee-pip {
-  width: 8px;
-  height: 14px;
-  border-radius: 50% 50% 42% 42% / 72% 72% 28% 28%;
-  background: rgba(164, 194, 204, 0.22);
-  border: 1px solid rgba(226, 245, 250, 0.45);
-  transform: rotate(18deg);
-}
-.hb-melee-pip.is-filled {
-  background: #F7FDFF;
-  border-color: #FFFFFF;
-}
-.hb-melee-recharge-track {
-  width: 40px;
-  height: 3px;
-  background: rgba(140, 174, 184, 0.26);
-}
-.hb-melee-recharge-fill {
-  height: 100%;
-  width: 0%;
-  background: #D8F5FC;
-}
-.hb-melee-count {
-  font-family: Georgia, "Times New Roman", serif;
-  font-size: 26px;
-  font-weight: 700;
-  color: #EFF9FC;
-  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.95);
-  line-height: 1;
-}
-.hb-weapon-divider {
-  width: 1px;
-  height: 40px;
-  background: linear-gradient(180deg, transparent 0%, rgba(180, 214, 224, 0.55) 50%, transparent 100%);
-}
-.hb-shotgun-box {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.hb-ammo-count {
-  font-family: Georgia, "Times New Roman", serif;
-  font-size: 32px;
-  font-weight: 700;
-  min-width: 40px;
-  text-align: right;
-  color: #F2FAFC;
-  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.95);
-  line-height: 1;
-}
-.hb-ammo-count.is-low {
-  color: #FFB84D;
-}
-.hb-ammo-count.is-empty {
-  color: #FF4D4D;
-}
-.hb-shotgun-icon-col {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 3px;
-}
-.hb-prompt-inline {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-.hb-keycap {
-  display: inline-block;
-  padding: 2px 6px;
-  border-radius: 3px;
-  background: rgba(12, 22, 26, 0.94);
-  border: 1px solid rgba(196, 224, 232, 0.72);
-  color: #F2FAFC;
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.05em;
-  line-height: 1.2;
-}
-
-/* Overlays & Forged-Ember Sword-Bar Menus (ref-01) */
-.hb-overlay {
-  position: absolute;
-  inset: 0;
-  pointer-events: auto;
-}
-.hb-overlay-title {
-  background: linear-gradient(90deg, rgba(7, 13, 14, 0.92) 0%, rgba(7, 13, 14, 0.74) 36%, rgba(7, 13, 14, 0.14) 68%, rgba(7, 13, 14, 0.0) 100%);
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  padding: 58px 72px 44px 72px;
-  box-sizing: border-box;
-}
-.hb-overlay-modal {
-  background: rgba(7, 13, 14, 0.86);
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  padding: 48px 64px 40px 64px;
-  box-sizing: border-box;
-}
-.hb-brand-block {
-  max-width: 460px;
-}
-.hb-brand-title {
-  margin: 0;
-  font-family: Georgia, "Times New Roman", serif;
-  font-size: 56px;
-  font-weight: 900;
-  letter-spacing: 0.09em;
-  color: #E7D2B3;
-  text-shadow: 0 4px 14px rgba(0, 0, 0, 0.95), 0 0 22px rgba(232, 106, 36, 0.32);
-  line-height: 1.02;
-}
-.hb-brand-sub-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 8px;
-}
-.hb-brand-rule {
-  height: 2px;
-  flex: 1;
-  max-width: 68px;
-  background: linear-gradient(90deg, transparent, ${PALETTE.focusEmber}, transparent);
-}
-.hb-brand-sub {
-  font-family: Georgia, "Times New Roman", serif;
-  font-size: 14px;
-  font-weight: 700;
-  letter-spacing: 0.22em;
-  color: #DF9559;
-  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.95);
-}
-.hb-records-strip {
-  margin-top: 18px;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 18px;
-  padding: 10px 14px;
-  background: rgba(13, 24, 28, 0.9);
-  border-left: 3px solid ${PALETTE.focusEmber};
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: #B4CDD4;
-}
-.hb-records-strip strong {
-  color: #F4EFE6;
-}
-.hb-menu-list {
-  display: flex;
-  flex-direction: column;
-  width: 360px;
-  margin-top: 26px;
-}
-.hb-sword-btn {
-  position: relative;
-  appearance: none;
-  border: none;
-  border-top: 1px solid rgba(148, 178, 188, 0.16);
-  border-bottom: 1px solid rgba(148, 178, 188, 0.16);
-  background: transparent;
-  color: #93ADB6;
-  font-family: Georgia, "Times New Roman", serif;
-  font-size: 19px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-align: left;
-  padding: 13px 22px 13px 26px;
-  cursor: pointer;
-  outline: none;
-  transition: color 90ms ease, background 90ms ease;
-}
-.hb-sword-btn::before {
-  content: "";
-  position: absolute;
-  left: -7px;
-  top: 50%;
-  width: 11px;
-  height: 11px;
-  transform: translateY(-50%) rotate(45deg);
-  background: transparent;
-  border: 1px solid transparent;
-}
-.hb-sword-btn.is-focused {
-  color: #FFF7EC;
-  background: linear-gradient(90deg, rgba(168, 60, 16, 0.74) 0%, rgba(74, 29, 11, 0.62) 58%, rgba(18, 12, 10, 0.08) 100%);
-  border-top: 1px solid ${PALETTE.focusEmber};
-  border-bottom: 1px solid ${PALETTE.focusEmber};
-  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.9);
-}
-.hb-sword-btn.is-focused::before {
-  background: #FFB46E;
-  border-color: ${PALETTE.focusEmber};
-  box-shadow: 0 0 10px ${PALETTE.focusEmber};
-}
-
-/* Pause Layout + Side-by-Side Controls Guide */
-.hb-pause-grid {
-  display: flex;
-  align-items: flex-start;
-  gap: 44px;
-  flex: 1;
-  margin-top: 18px;
-}
-.hb-pause-col {
-  width: 370px;
-  flex-shrink: 0;
-}
-.hb-modal-heading {
-  margin: 0;
-  font-family: Georgia, "Times New Roman", serif;
-  font-size: 40px;
-  font-weight: 900;
-  letter-spacing: 0.14em;
-  color: #EDE1CE;
-  text-shadow: 0 3px 10px rgba(0, 0, 0, 0.95);
-}
-.hb-modal-heading.is-victory {
-  color: #8CF5B4;
-}
-.hb-modal-heading.is-defeat {
-  color: #FF6E5E;
-}
-.hb-modal-sub {
-  margin-top: 6px;
-  font-size: 14px;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  color: #9BC0CA;
-}
-.hb-controls-panel {
-  flex: 1;
-  background: linear-gradient(180deg, rgba(11, 21, 24, 0.96) 0%, rgba(7, 13, 14, 0.95) 100%);
-  border: 1px solid rgba(232, 106, 36, 0.58);
-  padding: 20px 24px;
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.hb-panel-title {
-  font-family: Georgia, "Times New Roman", serif;
-  font-size: 18px;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  color: #F4D2A7;
-  border-bottom: 1px solid rgba(232, 106, 36, 0.42);
-  padding-bottom: 8px;
-}
-.hb-controls-table {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px 20px;
-}
-.hb-control-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 5px 8px;
-  background: rgba(18, 32, 36, 0.85);
-  border-left: 2px solid rgba(126, 230, 242, 0.55);
-  font-size: 13px;
-  color: #DDEEF2;
-}
-.hb-tips-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.hb-tip-card {
-  padding: 8px 12px;
-  background: rgba(15, 26, 30, 0.92);
-  border-left: 3px solid ${PALETTE.focusEmber};
-  font-size: 12px;
-  line-height: 1.4;
-  color: #CBE0E6;
-}
-.hb-tip-title {
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  margin-bottom: 2px;
-}
-
-/* Victory / Defeat Summary Grid */
-.hb-summary-card {
-  max-width: 720px;
-  margin-top: 22px;
-  padding: 18px 22px;
-  background: linear-gradient(180deg, rgba(13, 24, 28, 0.96) 0%, rgba(7, 13, 14, 0.95) 100%);
-  border: 1px solid rgba(232, 106, 36, 0.52);
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 14px;
-}
-.hb-stat-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.hb-stat-label {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  color: #8FB2BC;
-}
-.hb-stat-value {
-  font-family: Georgia, "Times New Roman", serif;
-  font-size: 24px;
-  font-weight: 700;
-  color: #F6F1E8;
-}
-
-/* Footer Hint Bar */
-.hb-hint-footer {
-  display: flex;
-  align-items: center;
-  gap: 24px;
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  color: #C4DAE0;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
-}
-`;
-}
-
 export class HellbreakerHud {
-  private readonly actions: HellbreakerHudActions;
   private readonly doc: Document | null = null;
   private readonly root: HTMLDivElement | null = null;
   private readonly stage: HTMLDivElement | null = null;
+  private readonly menus: HellbreakerHudMenus | null = null;
 
-  // Combat HUD elements
-  private readonly playingHud: HTMLDivElement | null = null;
+  // Vignettes
   private readonly damageVignette: HTMLDivElement | null = null;
   private readonly lowHpVignette: HTMLDivElement | null = null;
   private readonly parryVignette: HTMLDivElement | null = null;
+
+  // Combat HUD container
+  private readonly playingHud: HTMLDivElement | null = null;
+
+  // Top-left objective tracker
+  private readonly objectiveTitleEl: HTMLDivElement | null = null;
   private readonly objectiveSubEl: HTMLSpanElement | null = null;
   private readonly scoreReadoutEl: HTMLSpanElement | null = null;
   private readonly parryReadoutEl: HTMLSpanElement | null = null;
+
+  // Top-center 11-dot compass
+  private readonly compassEl: HTMLDivElement | null = null;
+  private readonly compassBlipEl: HTMLDivElement | null = null;
+  private readonly compassHeadingEl: HTMLDivElement | null = null;
+
+  // Top-center Crimson Trapezoid Boss HP & Violet Stagger Bar
+  private readonly bossHudEl: HTMLDivElement | null = null;
+  private readonly bossHpFillEl: HTMLDivElement | null = null;
+  private readonly bossStaggerFillEl: HTMLDivElement | null = null;
+  private readonly bossNameEl: HTMLDivElement | null = null;
+  private readonly bossPhaseEl: HTMLSpanElement | null = null;
+
+  // Wave 5 Atlan Finisher Meter
+  private readonly atlanMeterEl: HTMLDivElement | null = null;
+  private readonly atlanPctEl: HTMLSpanElement | null = null;
+  private readonly atlanFillEl: HTMLDivElement | null = null;
+  private readonly atlanFinisherCueEl: HTMLSpanElement | null = null;
+  private readonly atlanStompCueEl: HTMLSpanElement | null = null;
+
+  // Top-right Currencies & Life Sigils
+  private readonly goldValEl: HTMLSpanElement | null = null;
+  private readonly rubyValEl: HTMLSpanElement | null = null;
+  private readonly wraithValEl: HTMLSpanElement | null = null;
+  private readonly sigilValEl: HTMLSpanElement | null = null;
+
+  // Ephemeral banners & prompts
   private readonly waveBannerEl: HTMLDivElement | null = null;
   private readonly toastEl: HTMLDivElement | null = null;
   private readonly pointerHintEl: HTMLDivElement | null = null;
+  private readonly shrinePromptEl: HTMLDivElement | null = null;
+  private readonly shrinePromptKeyEl: HTMLSpanElement | null = null;
 
-  // Center reticle
+  // Center dynamic reticle & Glory Strike lock
+  private readonly reticleEl: HTMLDivElement | null = null;
   private readonly reticleArcLeft: HTMLDivElement | null = null;
   private readonly reticleArcRight: HTMLDivElement | null = null;
+  private readonly reticlePlasmaSvg: Element | null = null;
+  private readonly reticlePlasmaRingPath: Element | null = null;
+  private readonly reticleChevronSvg: Element | null = null;
+  private readonly reticleChevronPath: Element | null = null;
+  private readonly reticleBfcSvg: Element | null = null;
   private readonly reticleHitSvg: Element | null = null;
   private readonly reticleHitLine1: Element | null = null;
   private readonly reticleHitLine2: Element | null = null;
   private readonly reticleParryRing: HTMLDivElement | null = null;
   private readonly reticlePips: HTMLDivElement[] = [];
+  private readonly gloryLockEl: HTMLDivElement | null = null;
+  private readonly gloryKeyEl: HTMLSpanElement | null = null;
 
-  // Shield Saw Dial
+  // Bottom-left Shield Saw Dial & Rune badge
   private readonly shieldArcEl: Element | null = null;
   private readonly shieldTeethGroup: Element | null = null;
   private readonly shieldStatusEl: HTMLDivElement | null = null;
+  private readonly shieldChargeBadgeEl: HTMLSpanElement | null = null;
+  private readonly shieldRuneBadgeEl: HTMLDivElement | null = null;
+  private readonly shieldRuneIconHost: HTMLSpanElement | null = null;
+  private readonly shieldRuneNameEl: HTMLSpanElement | null = null;
   private readonly shieldPromptEl: HTMLDivElement | null = null;
 
-  // Bottom-center survival cluster
+  // Bottom-center Survival Cluster
   private readonly armorNumEl: HTMLDivElement | null = null;
   private readonly armorFillRect: Element | null = null;
   private readonly healthNumEl: HTMLDivElement | null = null;
   private readonly healthFillRect: Element | null = null;
   private readonly healthChevronStroke: Element | null = null;
   private readonly portraitSvg: Element | null = null;
-  private readonly portraitMoodLayers = new Map<SlayerPortraitMood, Element>();
+  private readonly portraitMoodLayers: ReadonlyMap<SlayerPortraitMood, Element> = new Map();
 
-  // Bottom-right weapon cluster
+  // Bottom-right Melee & Weapon Cluster
   private readonly meleePips: HTMLDivElement[] = [];
   private readonly meleeCountEl: HTMLDivElement | null = null;
   private readonly meleeRechargeFill: HTMLDivElement | null = null;
+  private readonly meleeIconHost: HTMLSpanElement | null = null;
+  private readonly meleeLabelEl: HTMLDivElement | null = null;
   private readonly meleePromptEl: HTMLDivElement | null = null;
   private readonly ammoCountEl: HTMLDivElement | null = null;
-  private readonly shotgunPromptEl: HTMLDivElement | null = null;
+  private readonly gunSilhouetteHost: HTMLDivElement | null = null;
+  private readonly gunNameEl: HTMLSpanElement | null = null;
+  private readonly variantPromptWrap: HTMLSpanElement | null = null;
+  private readonly variantPromptKeyEl: HTMLSpanElement | null = null;
+  private readonly wheelPromptKeyEl: HTMLSpanElement | null = null;
 
-  // Overlays & Menus
-  private readonly titleOverlay: HTMLDivElement | null = null;
-  private readonly titleRecordsEl: HTMLDivElement | null = null;
-  private readonly titleHintFooter: HTMLDivElement | null = null;
+  // Fallback state when mounted on minimal headless mock DOM
+  private fallbackControlsGuideOpen = false;
+  private fallbackSlidersPanelOpen = false;
+  private fallbackFocusedIndex = 0;
 
-  private readonly pauseOverlay: HTMLDivElement | null = null;
-  private readonly controlsPanel: HTMLDivElement | null = null;
-  private readonly controlsTableEl: HTMLDivElement | null = null;
-  private readonly controlsTipsEl: HTMLDivElement | null = null;
-  private readonly pauseHintFooter: HTMLDivElement | null = null;
-  private readonly muteLabelEl: HTMLSpanElement | null = null;
-
-  private readonly outcomeOverlay: HTMLDivElement | null = null;
-  private readonly outcomeHeadingEl: HTMLHeadingElement | null = null;
-  private readonly outcomeSubEl: HTMLDivElement | null = null;
-  private readonly outcomeStatScore: HTMLDivElement | null = null;
-  private readonly outcomeStatWaves: HTMLDivElement | null = null;
-  private readonly outcomeStatParries: HTMLDivElement | null = null;
-  private readonly outcomeStatTime: HTMLDivElement | null = null;
-  private readonly outcomeStatBest: HTMLDivElement | null = null;
-  private readonly outcomeHintFooter: HTMLDivElement | null = null;
-
-  private readonly menuButtons: Record<Exclude<GameMode, "playing">, MenuButtonBinding[]> = {
-    title: [],
-    paused: [],
-    victory: [],
-    defeat: [],
-  };
-
-  private readonly cleanupListeners: (() => void)[] = [];
-
-  // Logical state & zero-churn caches
+  // Zero-churn caches
   private disposed = false;
-  private focusedIndex = 0;
-  private controlsGuideOpen = false;
   private lastMode: GameMode | null = null;
   private lastInputMode: InputMode | null = null;
+  private lastObjectiveTitle = "";
+  private lastObjectiveSub = "";
+  private lastScore = -1;
+  private lastParries = -1;
+  private lastCompassKey = "";
+  private lastBossActive: boolean | null = null;
+  private lastBossKey = "";
+  private lastAtlanKey = "";
+  private lastCurrencyKey = "";
+  private lastWaveBannerKey = "";
+  private lastToastKey = "";
+  private lastPointerHintVisible = false;
+  private lastShrinePromptVisible = false;
   private lastHp = -1;
   private lastMaxHp = -1;
   private lastArmor = -1;
   private lastMaxArmor = -1;
-  private lastShells = -1;
+  private lastMood: SlayerPortraitMood | null = null;
   private lastShieldPct = -1;
   private lastShieldState: ShieldState | null = null;
   private lastParryActive = false;
+  private lastShieldChargeKey = "";
+  private lastRuneKey = "";
+  private lastEquippedRune: ShieldRuneId | null = null;
   private lastMeleeCharges = -1;
+  private lastMaxMeleeCharges = -1;
   private lastMeleeRechargePct = -1;
-  private lastWave = -1;
-  private lastTotalWaves = -1;
-  private lastEnemiesRemaining = -1;
-  private lastScore = -1;
-  private lastParries = -1;
-  private lastMood: SlayerPortraitMood | null = null;
+  private lastEquippedMelee: MeleeWeaponId | null = null;
+  private lastEquippedWeapon: WeaponId | null = null;
+  private lastAmmoCurrent = -1;
+  private lastAmmoMax = -1;
+  private lastReticleStyle: ReticleStyle | null = null;
   private lastReticleSpreadPx = -1;
+  private lastReticleSpecialKey = "";
   private lastHitState: "none" | "hit" | "kill" = "none";
+  private lastGloryLockVisible = false;
   private lastDamageKey = "";
   private lastLowHp = false;
-  private lastWaveBannerKey = "";
-  private lastToastKey = "";
-  private lastPointerHintVisible = false;
-  private lastMuted: boolean | null = null;
-  private lastRecordsKey = "";
-  private lastOutcomeKey = "";
   private lastWidth = -1;
   private lastHeight = -1;
 
   constructor(container: HTMLElement, actions: HellbreakerHudActions) {
-    this.actions = actions;
-
-    // Minimal mock DOM guard for headless tests (e.g. tests/gameContracts.test.ts)
+    // Minimal mock DOM guard for headless contract tests (tests/gameContracts.test.ts)
     const doc = container.ownerDocument as Document | null | undefined;
     if (
       !doc ||
@@ -983,17 +244,16 @@ export class HellbreakerHud {
     root.dataset["gameHud"] = "hellbreaker";
 
     const styleEl = doc.createElement("style");
-    styleEl.textContent = buildStyles();
+    styleEl.textContent = buildHellbreakerStyles();
     root.appendChild(styleEl);
 
     const stage = doc.createElement("div");
     stage.className = "hb-hud-stage";
     root.appendChild(stage);
-
     this.root = root;
     this.stage = stage;
 
-    // Screen-edge vignettes
+    // 1. Screen-edge vignettes
     const vignetteLayer = doc.createElement("div");
     vignetteLayer.className = "hb-vignette-layer";
     const damageVignette = doc.createElement("div");
@@ -1010,14 +270,14 @@ export class HellbreakerHud {
     this.lowHpVignette = lowHpVignette;
     this.parryVignette = parryVignette;
 
-    // --- Playing Combat HUD ---
+    // 2. Playing Combat HUD
     const playingHud = doc.createElement("div");
     playingHud.className = "hb-playing-hud hb-hidden";
     playingHud.dataset["hud"] = "playing";
     stage.appendChild(playingHud);
     this.playingHud = playingHud;
 
-    // Top-left objective tracker
+    // Top-Left Objective Box
     const objBox = doc.createElement("div");
     objBox.className = "hb-objective-box";
     const objBang = doc.createElement("div");
@@ -1033,7 +293,7 @@ export class HellbreakerHud {
     objDiamond.className = "hb-objective-diamond";
     objDiamond.textContent = "◇";
     const objSubText = doc.createElement("span");
-    objSubText.textContent = "WAVE 1 / 3 · 0 REMAINING";
+    objSubText.textContent = "WAVE 1 / 5 · 0 REMAINING";
     objSubRow.appendChild(objDiamond);
     objSubRow.appendChild(objSubText);
     const objRule = doc.createElement("div");
@@ -1054,11 +314,140 @@ export class HellbreakerHud {
     objBox.appendChild(objBang);
     objBox.appendChild(objBody);
     playingHud.appendChild(objBox);
+    this.objectiveTitleEl = objTitle;
     this.objectiveSubEl = objSubText;
     this.scoreReadoutEl = scoreSpan;
     this.parryReadoutEl = parrySpan;
 
-    // Top-center wave banner, toast & pointer lock hint
+    // Top-Center 11-Dot Exploration Compass (ref-03)
+    const compassEl = doc.createElement("div");
+    compassEl.className = "hb-compass";
+    compassEl.dataset["compass"] = "true";
+    const compassTrack = doc.createElement("div");
+    compassTrack.className = "hb-compass-track";
+    for (let i = 0; i < COMPASS_DOT_COUNT; i += 1) {
+      const dot = doc.createElement("div");
+      dot.className = i === 5 ? "hb-compass-dot is-center" : "hb-compass-dot";
+      compassTrack.appendChild(dot);
+    }
+    const compassBlip = doc.createElement("div");
+    compassBlip.className = "hb-compass-blip hb-hidden";
+    compassBlip.dataset["compassBlip"] = "shrine";
+    compassTrack.appendChild(compassBlip);
+    const compassRule = doc.createElement("div");
+    compassRule.className = "hb-compass-rule";
+    const compassHeading = doc.createElement("div");
+    compassHeading.className = "hb-compass-heading";
+    compassHeading.textContent = "N";
+    compassEl.appendChild(compassTrack);
+    compassEl.appendChild(compassRule);
+    compassEl.appendChild(compassHeading);
+    playingHud.appendChild(compassEl);
+    this.compassEl = compassEl;
+    this.compassBlipEl = compassBlip;
+    this.compassHeadingEl = compassHeading;
+
+    // Top-Center Crimson Angled Trapezoid Boss HP + Violet Stagger Bar (ref-04)
+    const bossHud = doc.createElement("div");
+    bossHud.className = "hb-boss-hud hb-hidden";
+    bossHud.dataset["bossBar"] = "true";
+    const bossHpFrame = doc.createElement("div");
+    bossHpFrame.className = "hb-boss-hp-frame";
+    const bossHpFill = doc.createElement("div");
+    bossHpFill.className = "hb-boss-hp-fill";
+    bossHpFill.dataset["bossHpFill"] = "true";
+    bossHpFrame.appendChild(bossHpFill);
+
+    const bossStaggerFrame = doc.createElement("div");
+    bossStaggerFrame.className = "hb-boss-stagger-frame";
+    const bossStaggerFill = doc.createElement("div");
+    bossStaggerFill.className = "hb-boss-stagger-fill";
+    bossStaggerFill.dataset["bossStaggerFill"] = "true";
+    bossStaggerFrame.appendChild(bossStaggerFill);
+
+    const bossNameRow = doc.createElement("div");
+    bossNameRow.className = "hb-boss-name-row";
+    const bossName = doc.createElement("div");
+    bossName.className = "hb-boss-name";
+    bossName.textContent = "VAGARY CHAMPION";
+    const bossPhase = doc.createElement("span");
+    bossPhase.className = "hb-boss-phase";
+    bossPhase.textContent = "PHASE 1";
+    bossNameRow.appendChild(bossName);
+    bossNameRow.appendChild(bossPhase);
+
+    bossHud.appendChild(bossHpFrame);
+    bossHud.appendChild(bossStaggerFrame);
+    bossHud.appendChild(bossNameRow);
+    playingHud.appendChild(bossHud);
+    this.bossHudEl = bossHud;
+    this.bossHpFillEl = bossHpFill;
+    this.bossStaggerFillEl = bossStaggerFill;
+    this.bossNameEl = bossName;
+    this.bossPhaseEl = bossPhase;
+
+    // Wave 5 Atlan Finisher Meter
+    const atlanMeter = doc.createElement("div");
+    atlanMeter.className = "hb-atlan-meter hb-hidden";
+    atlanMeter.dataset["atlanMeter"] = "true";
+    const atlanHead = doc.createElement("div");
+    atlanHead.className = "hb-atlan-meter-head";
+    const atlanLbl = doc.createElement("span");
+    atlanLbl.textContent = "ATLAN FINISHER";
+    const atlanPct = doc.createElement("span");
+    atlanPct.textContent = "0%";
+    atlanHead.appendChild(atlanLbl);
+    atlanHead.appendChild(atlanPct);
+    const atlanTrack = doc.createElement("div");
+    atlanTrack.className = "hb-atlan-meter-track";
+    const atlanFill = doc.createElement("div");
+    atlanFill.className = "hb-atlan-meter-fill";
+    atlanTrack.appendChild(atlanFill);
+    const atlanActions = doc.createElement("div");
+    atlanActions.className = "hb-atlan-meter-actions";
+    const atlanFinisherCue = doc.createElement("span");
+    atlanFinisherCue.textContent = "ROCKET PUNCH: CHARGING";
+    const atlanStompCue = doc.createElement("span");
+    atlanStompCue.textContent = "EARTH STOMP: READY";
+    atlanActions.appendChild(atlanFinisherCue);
+    atlanActions.appendChild(atlanStompCue);
+    atlanMeter.appendChild(atlanHead);
+    atlanMeter.appendChild(atlanTrack);
+    atlanMeter.appendChild(atlanActions);
+    playingHud.appendChild(atlanMeter);
+    this.atlanMeterEl = atlanMeter;
+    this.atlanPctEl = atlanPct;
+    this.atlanFillEl = atlanFill;
+    this.atlanFinisherCueEl = atlanFinisherCue;
+    this.atlanStompCueEl = atlanStompCue;
+
+    // Top-Right Currencies (Gold, Ruby, Wraithstone) & Life Sigils (ref-03/04)
+    const currencyStrip = doc.createElement("div");
+    currencyStrip.className = "hb-currency-strip";
+    currencyStrip.dataset["currencies"] = "true";
+
+    const addCurrency = (
+      kind: "gold" | "ruby" | "wraithstone" | "life-sigil",
+      cls: string,
+      initial: string,
+    ): HTMLSpanElement => {
+      const wrap = doc.createElement("span");
+      wrap.className = `hb-currency-item ${cls}`;
+      wrap.appendChild(buildCurrencyIconSvg(doc, kind, { size: 18 }));
+      const val = doc.createElement("span");
+      val.dataset["currency"] = kind;
+      val.textContent = initial;
+      wrap.appendChild(val);
+      currencyStrip.appendChild(wrap);
+      return val;
+    };
+    this.goldValEl = addCurrency("gold", "hb-currency-gold", "0");
+    this.rubyValEl = addCurrency("ruby", "hb-currency-ruby", "0");
+    this.wraithValEl = addCurrency("wraithstone", "hb-currency-wraith", "0");
+    this.sigilValEl = addCurrency("life-sigil", "hb-currency-sigil", "1/3");
+    playingHud.appendChild(currencyStrip);
+
+    // Ephemeral banners & non-colliding pointer hint (top: 88px below currency strip)
     const waveBanner = doc.createElement("div");
     waveBanner.className = "hb-wave-banner hb-hidden";
     waveBanner.dataset["banner"] = "wave";
@@ -1077,18 +466,97 @@ export class HellbreakerHud {
     playingHud.appendChild(pointerHint);
     this.pointerHintEl = pointerHint;
 
-    // Center reticle
+    // Sentinel Shrine Proximity Prompt
+    const shrinePrompt = doc.createElement("div");
+    shrinePrompt.className = "hb-shrine-prompt hb-hidden";
+    shrinePrompt.dataset["shrinePrompt"] = "true";
+    const shrinePromptKey = doc.createElement("span");
+    shrinePromptKey.className = "hb-prompt-inline";
+    const shrinePromptText = doc.createElement("span");
+    shrinePromptText.textContent = "OPEN SENTINEL SHRINE";
+    shrinePrompt.appendChild(shrinePromptKey);
+    shrinePrompt.appendChild(shrinePromptText);
+    playingHud.appendChild(shrinePrompt);
+    this.shrinePromptEl = shrinePrompt;
+    this.shrinePromptKeyEl = shrinePromptKey;
+
+    // Center Dynamic Reticle (4 weapon classes + 3-4 melee pips + Glory Strike lock)
     const reticle = doc.createElement("div");
     reticle.className = "hb-reticle";
+    reticle.dataset["reticleStyle"] = "shotgun-arcs";
     const dot = doc.createElement("div");
     dot.className = "hb-reticle-dot";
+
+    // Shotgun / Chainshot arcs
     const arcLeft = doc.createElement("div");
     arcLeft.className = "hb-reticle-arc hb-reticle-arc-left";
     const arcRight = doc.createElement("div");
     arcRight.className = "hb-reticle-arc hb-reticle-arc-right";
+
+    // Segmented cyan Plasma ring (Accelerator / Cycler)
+    const plasmaSvg = createSvgElement(doc, "svg");
+    setAttrs(plasmaSvg, {
+      class: "hb-reticle-plasma hb-hidden",
+      viewBox: "0 0 44 44",
+      "data-reticle-geom": "plasma-ring",
+    });
+    const plasmaPath = createSvgElement(doc, "circle");
+    setAttrs(plasmaPath, {
+      cx: "22",
+      cy: "22",
+      r: "16",
+      fill: "none",
+      stroke: PALETTE.plasmaBlue,
+      "stroke-width": "2.4",
+      "stroke-dasharray": "18 7",
+    });
+    plasmaSvg.appendChild(plasmaPath);
+
+    // Precision Chevron (Shredder / Impaler)
+    const chevronSvg = createSvgElement(doc, "svg");
+    setAttrs(chevronSvg, {
+      class: "hb-reticle-chevron hb-hidden",
+      viewBox: "0 0 48 40",
+      "data-reticle-geom": "precision-chevron",
+    });
+    const chevronPath = createSvgElement(doc, "path");
+    setAttrs(chevronPath, {
+      d: "M4 20 H15 M33 20 H44 M16 26 L24 18 L32 26",
+      fill: "none",
+      stroke: "#E6F8FC",
+      "stroke-width": "2.2",
+    });
+    chevronSvg.appendChild(chevronPath);
+
+    // Wide BFC Halo
+    const bfcSvg = createSvgElement(doc, "svg");
+    setAttrs(bfcSvg, {
+      class: "hb-reticle-bfc hb-hidden",
+      viewBox: "0 0 60 60",
+      "data-reticle-geom": "bfc-halo",
+    });
+    const bfcRing = createSvgElement(doc, "circle");
+    setAttrs(bfcRing, {
+      cx: "30",
+      cy: "30",
+      r: "24",
+      fill: "none",
+      stroke: PALETTE.parryGreenCore,
+      "stroke-width": "2.2",
+      "stroke-dasharray": "24 13",
+    });
+    const bfcTicks = createSvgElement(doc, "path");
+    setAttrs(bfcTicks, {
+      d: "M30 2 V10 M30 50 V58 M2 30 H10 M50 30 H58",
+      stroke: "#C8A4FF",
+      "stroke-width": "2.2",
+    });
+    bfcSvg.appendChild(bfcRing);
+    bfcSvg.appendChild(bfcTicks);
+
+    // Hit / Kill X
     const hitSvg = createSvgElement(doc, "svg");
-    hitSvg.setAttribute("class", "hb-reticle-hit");
-    hitSvg.setAttribute("viewBox", "0 0 28 28");
+    setAttrs(hitSvg, { class: "hb-reticle-hit", viewBox: "0 0 28 28" });
     const hitLine1 = createSvgElement(doc, "line");
     setAttrs(hitLine1, {
       x1: "5",
@@ -1109,38 +577,72 @@ export class HellbreakerHud {
     });
     hitSvg.appendChild(hitLine1);
     hitSvg.appendChild(hitLine2);
+
     const parryRing = doc.createElement("div");
     parryRing.className = "hb-reticle-parry-ring";
+
+    // Up to 4 underslung melee pips at +28px Y
     const reticlePipsWrap = doc.createElement("div");
     reticlePipsWrap.className = "hb-reticle-pips";
-    for (let i = 0; i < 3; i += 1) {
+    for (let i = 0; i < 4; i += 1) {
       const pip = doc.createElement("div");
-      pip.className = "hb-reticle-pip";
+      pip.className = i === 3 ? "hb-reticle-pip hb-hidden" : "hb-reticle-pip";
       reticlePipsWrap.appendChild(pip);
       this.reticlePips.push(pip);
     }
+
     reticle.appendChild(dot);
     reticle.appendChild(arcLeft);
     reticle.appendChild(arcRight);
+    reticle.appendChild(plasmaSvg);
+    reticle.appendChild(chevronSvg);
+    reticle.appendChild(bfcSvg);
     reticle.appendChild(hitSvg);
     reticle.appendChild(parryRing);
     reticle.appendChild(reticlePipsWrap);
     playingHud.appendChild(reticle);
+
+    this.reticleEl = reticle;
     this.reticleArcLeft = arcLeft;
     this.reticleArcRight = arcRight;
+    this.reticlePlasmaSvg = plasmaSvg;
+    this.reticlePlasmaRingPath = plasmaPath;
+    this.reticleChevronSvg = chevronSvg;
+    this.reticleChevronPath = chevronPath;
+    this.reticleBfcSvg = bfcSvg;
     this.reticleHitSvg = hitSvg;
     this.reticleHitLine1 = hitLine1;
     this.reticleHitLine2 = hitLine2;
     this.reticleParryRing = parryRing;
 
-    // Bottom-left Shield Saw Dial
+    // Purple Glory Strike Lock Prompt (U3)
+    const gloryLock = doc.createElement("div");
+    gloryLock.className = "hb-glory-lock hb-hidden";
+    gloryLock.dataset["gloryLock"] = "true";
+    const gloryDiamond = doc.createElement("div");
+    gloryDiamond.className = "hb-glory-diamond";
+    const gloryBadge = doc.createElement("div");
+    gloryBadge.className = "hb-glory-badge";
+    const gloryKey = doc.createElement("span");
+    gloryKey.className = "hb-prompt-inline";
+    const gloryLabel = doc.createElement("span");
+    gloryLabel.textContent = "GLORY STRIKE";
+    gloryBadge.appendChild(gloryKey);
+    gloryBadge.appendChild(gloryLabel);
+    gloryLock.appendChild(gloryDiamond);
+    gloryLock.appendChild(gloryBadge);
+    playingHud.appendChild(gloryLock);
+    this.gloryLockEl = gloryLock;
+    this.gloryKeyEl = gloryKey;
+
+    // Bottom-Left Shield Saw Dial + Active Rune Badge + Shield Charge Cue
     const shieldCluster = doc.createElement("div");
     shieldCluster.className = "hb-shield-cluster";
     const dialWrap = doc.createElement("div");
     dialWrap.className = "hb-shield-dial-wrap";
     const shieldSvg = createSvgElement(doc, "svg");
     setAttrs(shieldSvg, { class: "hb-shield-svg", viewBox: "0 0 74 74" });
-    // 6 outer serrated saw-teeth
+
     const teethGroup = createSvgElement(doc, "g");
     setAttrs(teethGroup, {
       class: "hb-shield-teeth",
@@ -1160,13 +662,13 @@ export class HellbreakerHud {
       teethGroup.appendChild(tooth);
     }
     shieldSvg.appendChild(teethGroup);
-    // Dial dark plate & segmented durability track
+
     const dialPlate = createSvgElement(doc, "circle");
     setAttrs(dialPlate, {
       cx: "37",
       cy: "37",
       r: "31",
-      fill: "rgba(9, 17, 20, 0.92)",
+      fill: "rgba(9, 17, 20, 0.94)",
       stroke: "rgba(117, 222, 238, 0.35)",
       "stroke-width": "1.5",
     });
@@ -1176,7 +678,7 @@ export class HellbreakerHud {
       cy: "37",
       r: "28",
       fill: "none",
-      stroke: "rgba(38, 72, 82, 0.6)",
+      stroke: "rgba(38, 72, 82, 0.65)",
       "stroke-width": "5",
     });
     const dialArc = createSvgElement(doc, "circle");
@@ -1198,13 +700,13 @@ export class HellbreakerHud {
       cy: "37",
       r: "14",
       fill: "none",
-      stroke: "rgba(117, 222, 238, 0.45)",
+      stroke: "rgba(117, 222, 238, 0.48)",
       "stroke-width": "1.5",
     });
     const dialHub = createSvgElement(doc, "path");
     setAttrs(dialHub, {
       d: "M37 21 V53 M21 37 H53",
-      stroke: "rgba(117, 222, 238, 0.3)",
+      stroke: "rgba(117, 222, 238, 0.32)",
       "stroke-width": "1.2",
     });
     shieldSvg.appendChild(dialPlate);
@@ -1216,31 +718,56 @@ export class HellbreakerHud {
 
     const shieldInfo = doc.createElement("div");
     shieldInfo.className = "hb-shield-info";
+    const shieldTopRow = doc.createElement("div");
+    shieldTopRow.className = "hb-shield-top-row";
     const shieldStatus = doc.createElement("div");
     shieldStatus.className = "hb-shield-status";
     shieldStatus.textContent = "READY";
+    const shieldChargeBadge = doc.createElement("span");
+    shieldChargeBadge.className = "hb-shield-charge-badge";
+    shieldChargeBadge.dataset["shieldChargeReady"] = "true";
+    shieldChargeBadge.textContent = "CHARGE";
+    shieldTopRow.appendChild(shieldStatus);
+    shieldTopRow.appendChild(shieldChargeBadge);
+
+    const shieldRuneBadge = doc.createElement("div");
+    shieldRuneBadge.className = "hb-rune-badge";
+    shieldRuneBadge.dataset["shieldRune"] = "ground-fissure";
+    const shieldRuneIconHost = doc.createElement("span");
+    shieldRuneIconHost.className = "hb-prompt-inline";
+    const shieldRuneName = doc.createElement("span");
+    shieldRuneName.textContent = "GROUND FISSURE";
+    shieldRuneBadge.appendChild(shieldRuneIconHost);
+    shieldRuneBadge.appendChild(shieldRuneName);
+
     const shieldPrompts = doc.createElement("div");
     shieldPrompts.className = "hb-shield-prompts";
-    shieldInfo.appendChild(shieldStatus);
+
+    shieldInfo.appendChild(shieldTopRow);
+    shieldInfo.appendChild(shieldRuneBadge);
     shieldInfo.appendChild(shieldPrompts);
     shieldCluster.appendChild(dialWrap);
     shieldCluster.appendChild(shieldInfo);
     playingHud.appendChild(shieldCluster);
+
     this.shieldArcEl = dialArc;
     this.shieldTeethGroup = teethGroup;
     this.shieldStatusEl = shieldStatus;
+    this.shieldChargeBadgeEl = shieldChargeBadge;
+    this.shieldRuneBadgeEl = shieldRuneBadge;
+    this.shieldRuneIconHost = shieldRuneIconHost;
+    this.shieldRuneNameEl = shieldRuneName;
     this.shieldPromptEl = shieldPrompts;
 
-    // Bottom-center Survival Cluster (Armor Chevron + Slayer Portrait + Health Chevron)
+    // Bottom-Center Survival Cluster (Armor Chevron + Slayer Live Portrait + Health Chevron)
     const survival = doc.createElement("div");
     survival.className = "hb-survival-cluster";
-
     const armorNum = doc.createElement("div");
     armorNum.className = "hb-vital-num hb-armor-num";
     armorNum.textContent = "25";
 
     const { svg: armorSvg, fillRect: armorFill } = this.buildChevronSvg(doc, "left");
-    const portraitSvg = this.buildSlayerPortraitSvg(doc);
+    const portrait = buildSlayerPortraitSvg(doc);
     const {
       svg: healthSvg,
       fillRect: healthFill,
@@ -1253,30 +780,34 @@ export class HellbreakerHud {
 
     survival.appendChild(armorNum);
     survival.appendChild(armorSvg);
-    survival.appendChild(portraitSvg);
+    survival.appendChild(portrait.svg);
     survival.appendChild(healthSvg);
     survival.appendChild(healthNum);
     playingHud.appendChild(survival);
+
     this.armorNumEl = armorNum;
     this.armorFillRect = armorFill;
     this.healthNumEl = healthNum;
     this.healthFillRect = healthFill;
     this.healthChevronStroke = healthStroke;
-    this.portraitSvg = portraitSvg;
+    this.portraitSvg = portrait.svg;
+    this.portraitMoodLayers = portrait.moodLayers;
 
-    // Bottom-right Melee & Shotgun Cluster
+    // Bottom-Right Melee & Weapon Cluster
     const weaponCluster = doc.createElement("div");
     weaponCluster.className = "hb-weapon-cluster";
 
     const meleeBox = doc.createElement("div");
     meleeBox.className = "hb-melee-box";
+    const meleeTop = doc.createElement("div");
+    meleeTop.className = "hb-melee-top";
     const meleePipsCol = doc.createElement("div");
     meleePipsCol.className = "hb-melee-pips-col";
     const meleePipsRow = doc.createElement("div");
     meleePipsRow.className = "hb-melee-pips";
-    for (let i = 0; i < 3; i += 1) {
+    for (let i = 0; i < 4; i += 1) {
       const pip = doc.createElement("div");
-      pip.className = "hb-melee-pip";
+      pip.className = i === 3 ? "hb-melee-pip hb-hidden" : "hb-melee-pip";
       meleePipsRow.appendChild(pip);
       this.meleePips.push(pip);
     }
@@ -1291,273 +822,89 @@ export class HellbreakerHud {
     const meleeCount = doc.createElement("div");
     meleeCount.className = "hb-melee-count";
     meleeCount.textContent = "3";
-    const gauntletSvg = this.buildGauntletSvg(doc);
+    const meleeIconHost = doc.createElement("span");
+    meleeIconHost.className = "hb-prompt-inline";
     const meleePrompt = doc.createElement("div");
     meleePrompt.className = "hb-prompt-inline";
-    meleeBox.appendChild(meleePipsCol);
-    meleeBox.appendChild(meleeCount);
-    meleeBox.appendChild(gauntletSvg);
-    meleeBox.appendChild(meleePrompt);
+    meleeTop.appendChild(meleePipsCol);
+    meleeTop.appendChild(meleeCount);
+    meleeTop.appendChild(meleeIconHost);
+    meleeTop.appendChild(meleePrompt);
+    const meleeLabel = doc.createElement("div");
+    meleeLabel.className = "hb-melee-label";
+    meleeLabel.textContent = "POWER GAUNTLET";
+    meleeBox.appendChild(meleeTop);
+    meleeBox.appendChild(meleeLabel);
 
     const divider = doc.createElement("div");
     divider.className = "hb-weapon-divider";
 
-    const shotgunBox = doc.createElement("div");
-    shotgunBox.className = "hb-shotgun-box";
+    const gunBox = doc.createElement("div");
+    gunBox.className = "hb-gun-box";
+    const gunTop = doc.createElement("div");
+    gunTop.className = "hb-gun-top";
     const ammoCount = doc.createElement("div");
     ammoCount.className = "hb-ammo-count";
     ammoCount.textContent = "14";
-    const shotgunCol = doc.createElement("div");
-    shotgunCol.className = "hb-shotgun-icon-col";
-    const shotgunSvg = this.buildShotgunSvg(doc);
-    const shotgunPrompt = doc.createElement("div");
-    shotgunPrompt.className = "hb-prompt-inline";
-    shotgunCol.appendChild(shotgunSvg);
-    shotgunCol.appendChild(shotgunPrompt);
-    shotgunBox.appendChild(ammoCount);
-    shotgunBox.appendChild(shotgunCol);
+    const gunSilhouetteHost = doc.createElement("div");
+    gunSilhouetteHost.className = "hb-gun-silhouette-wrap";
+    gunTop.appendChild(ammoCount);
+    gunTop.appendChild(gunSilhouetteHost);
+
+    const gunMetaRow = doc.createElement("div");
+    gunMetaRow.className = "hb-gun-meta-row";
+    const gunName = doc.createElement("span");
+    gunName.className = "hb-gun-name";
+    gunName.textContent = "COMBAT SHOTGUN";
+    const gunPromptsRow = doc.createElement("div");
+    gunPromptsRow.className = "hb-gun-prompts-row";
+    const variantWrap = doc.createElement("span");
+    variantWrap.className = "hb-prompt-inline";
+    const variantKey = doc.createElement("span");
+    variantKey.className = "hb-prompt-inline";
+    const variantLbl = doc.createElement("span");
+    variantLbl.textContent = "VAR";
+    variantWrap.appendChild(variantKey);
+    variantWrap.appendChild(variantLbl);
+
+    const wheelWrap = doc.createElement("span");
+    wheelWrap.className = "hb-prompt-inline";
+    const wheelKey = doc.createElement("span");
+    wheelKey.className = "hb-prompt-inline";
+    const wheelLbl = doc.createElement("span");
+    wheelLbl.textContent = "WHEEL";
+    wheelWrap.appendChild(wheelKey);
+    wheelWrap.appendChild(wheelLbl);
+
+    gunPromptsRow.appendChild(variantWrap);
+    gunPromptsRow.appendChild(wheelWrap);
+    gunMetaRow.appendChild(gunName);
+    gunMetaRow.appendChild(gunPromptsRow);
+    gunBox.appendChild(gunTop);
+    gunBox.appendChild(gunMetaRow);
 
     weaponCluster.appendChild(meleeBox);
     weaponCluster.appendChild(divider);
-    weaponCluster.appendChild(shotgunBox);
+    weaponCluster.appendChild(gunBox);
     playingHud.appendChild(weaponCluster);
+
     this.meleeCountEl = meleeCount;
     this.meleeRechargeFill = meleeFill;
+    this.meleeIconHost = meleeIconHost;
+    this.meleeLabelEl = meleeLabel;
     this.meleePromptEl = meleePrompt;
     this.ammoCountEl = ammoCount;
-    this.shotgunPromptEl = shotgunPrompt;
+    this.gunSilhouetteHost = gunSilhouetteHost;
+    this.gunNameEl = gunName;
+    this.variantPromptWrap = variantWrap;
+    this.variantPromptKeyEl = variantKey;
+    this.wheelPromptKeyEl = wheelKey;
 
-    // --- Title Overlay (ref-01) ---
-    const titleOverlay = doc.createElement("div");
-    titleOverlay.className = "hb-overlay hb-overlay-title hb-hidden";
-    titleOverlay.dataset["overlay"] = "title";
-    const titleTop = doc.createElement("div");
-    const brandBlock = doc.createElement("div");
-    brandBlock.className = "hb-brand-block";
-    const titleH1 = doc.createElement("h1");
-    titleH1.className = "hb-brand-title";
-    titleH1.textContent = GAME_TITLE;
-    const subRow = doc.createElement("div");
-    subRow.className = "hb-brand-sub-row";
-    const ruleL = doc.createElement("div");
-    ruleL.className = "hb-brand-rule";
-    const subSpan = doc.createElement("span");
-    subSpan.className = "hb-brand-sub";
-    subSpan.textContent = "SENTINEL COURTYARD SIEGE";
-    const ruleR = doc.createElement("div");
-    ruleR.className = "hb-brand-rule";
-    subRow.appendChild(ruleL);
-    subRow.appendChild(subSpan);
-    subRow.appendChild(ruleR);
-    const recordsStrip = doc.createElement("div");
-    recordsStrip.className = "hb-records-strip";
-    brandBlock.appendChild(titleH1);
-    brandBlock.appendChild(subRow);
-    brandBlock.appendChild(recordsStrip);
-
-    const titleMenuList = doc.createElement("div");
-    titleMenuList.className = "hb-menu-list";
-    this.registerMenuButton(doc, titleMenuList, "title", "PLAY SIEGE", () => {
-      this.actions.onStartRun();
-    });
-    this.registerMenuButton(doc, titleMenuList, "title", "RETURN TO LAUNCHER", () => {
-      this.actions.onReturnToLauncher();
-    });
-
-    titleTop.appendChild(brandBlock);
-    titleTop.appendChild(titleMenuList);
-    const titleFooter = doc.createElement("div");
-    titleFooter.className = "hb-hint-footer";
-    titleOverlay.appendChild(titleTop);
-    titleOverlay.appendChild(titleFooter);
-    stage.appendChild(titleOverlay);
-    this.titleOverlay = titleOverlay;
-    this.titleRecordsEl = recordsStrip;
-    this.titleHintFooter = titleFooter;
-
-    // --- Pause Overlay ---
-    const pauseOverlay = doc.createElement("div");
-    pauseOverlay.className = "hb-overlay hb-overlay-modal hb-hidden";
-    pauseOverlay.dataset["overlay"] = "paused";
-    const pauseGrid = doc.createElement("div");
-    pauseGrid.className = "hb-pause-grid";
-    const pauseCol = doc.createElement("div");
-    pauseCol.className = "hb-pause-col";
-    const pauseH = doc.createElement("h2");
-    pauseH.className = "hb-modal-heading";
-    pauseH.textContent = "PAUSED";
-    const pauseSub = doc.createElement("div");
-    pauseSub.className = "hb-modal-sub";
-    pauseSub.textContent = "SENTINEL COURTYARD";
-    const pauseMenuList = doc.createElement("div");
-    pauseMenuList.className = "hb-menu-list";
-    this.registerMenuButton(doc, pauseMenuList, "paused", "RESUME", () => {
-      this.actions.onResume();
-    });
-    this.registerMenuButton(doc, pauseMenuList, "paused", "RESTART SIEGE", () => {
-      this.actions.onRestart();
-    });
-    this.registerMenuButton(doc, pauseMenuList, "paused", "CONTROLS GUIDE", () => {
-      this.setControlsGuideOpen(!this.controlsGuideOpen);
-    });
-    const muteBinding = this.registerMenuButton(doc, pauseMenuList, "paused", "AUDIO: ON", () => {
-      this.actions.onToggleMute();
-    });
-    this.muteLabelEl = muteBinding.labelEl;
-    this.registerMenuButton(doc, pauseMenuList, "paused", "RETURN TO LAUNCHER", () => {
-      this.actions.onReturnToLauncher();
-    });
-    pauseCol.appendChild(pauseH);
-    pauseCol.appendChild(pauseSub);
-    pauseCol.appendChild(pauseMenuList);
-
-    const controlsPanel = doc.createElement("div");
-    controlsPanel.className = "hb-controls-panel hb-hidden";
-    controlsPanel.dataset["panel"] = "controls";
-    const panelTitle = doc.createElement("div");
-    panelTitle.className = "hb-panel-title";
-    panelTitle.textContent = "SLAYER CONTROLS & COMBAT TRIANGLE";
-    const controlsTable = doc.createElement("div");
-    controlsTable.className = "hb-controls-table";
-    const controlsTips = doc.createElement("div");
-    controlsTips.className = "hb-tips-list";
-    controlsPanel.appendChild(panelTitle);
-    controlsPanel.appendChild(controlsTable);
-    controlsPanel.appendChild(controlsTips);
-
-    pauseGrid.appendChild(pauseCol);
-    pauseGrid.appendChild(controlsPanel);
-    const pauseFooter = doc.createElement("div");
-    pauseFooter.className = "hb-hint-footer";
-    pauseOverlay.appendChild(pauseGrid);
-    pauseOverlay.appendChild(pauseFooter);
-    stage.appendChild(pauseOverlay);
-    this.pauseOverlay = pauseOverlay;
-    this.controlsPanel = controlsPanel;
-    this.controlsTableEl = controlsTable;
-    this.controlsTipsEl = controlsTips;
-    this.pauseHintFooter = pauseFooter;
-
-    // --- Victory / Defeat Overlay ---
-    const outcomeOverlay = doc.createElement("div");
-    outcomeOverlay.className = "hb-overlay hb-overlay-modal hb-hidden";
-    outcomeOverlay.dataset["overlay"] = "victory";
-    const outcomeTop = doc.createElement("div");
-    const outcomeHeading = doc.createElement("h2");
-    outcomeHeading.className = "hb-modal-heading";
-    outcomeHeading.textContent = "SIEGE BROKEN";
-    const outcomeSub = doc.createElement("div");
-    outcomeSub.className = "hb-modal-sub";
-    outcomeSub.textContent = "ALL DEMONIC WAVES PURGED";
-    const summaryCard = doc.createElement("div");
-    summaryCard.className = "hb-summary-card";
-    this.outcomeStatScore = this.appendStatCell(doc, summaryCard, "SCORE");
-    this.outcomeStatWaves = this.appendStatCell(doc, summaryCard, "WAVES");
-    this.outcomeStatParries = this.appendStatCell(doc, summaryCard, "GREEN PARRIES");
-    this.outcomeStatTime = this.appendStatCell(doc, summaryCard, "TIME");
-    this.outcomeStatBest = this.appendStatCell(doc, summaryCard, "BEST SCORE");
-
-    const outcomeMenuList = doc.createElement("div");
-    outcomeMenuList.className = "hb-menu-list";
-    const bindOutcome = (label: string, onActivate: () => void): void => {
-      const btn = this.registerMenuButton(doc, outcomeMenuList, "victory", label, onActivate);
-      this.menuButtons.defeat.push(btn);
-    };
-    bindOutcome("PLAY AGAIN", () => {
-      this.actions.onRestart();
-    });
-    bindOutcome("RETURN TO TITLE", () => {
-      this.actions.onReturnToTitle();
-    });
-    bindOutcome("RETURN TO LAUNCHER", () => {
-      this.actions.onReturnToLauncher();
-    });
-
-    outcomeTop.appendChild(outcomeHeading);
-    outcomeTop.appendChild(outcomeSub);
-    outcomeTop.appendChild(summaryCard);
-    outcomeTop.appendChild(outcomeMenuList);
-    const outcomeFooter = doc.createElement("div");
-    outcomeFooter.className = "hb-hint-footer";
-    outcomeOverlay.appendChild(outcomeTop);
-    outcomeOverlay.appendChild(outcomeFooter);
-    stage.appendChild(outcomeOverlay);
-    this.outcomeOverlay = outcomeOverlay;
-    this.outcomeHeadingEl = outcomeHeading;
-    this.outcomeSubEl = outcomeSub;
-    this.outcomeHintFooter = outcomeFooter;
+    // 3. Overlays & Menus (Title, Pause + Controls/Sliders, Sentinel Shrine, Weapon Wheel, Victory/Defeat)
+    this.menus = new HellbreakerHudMenus(doc, stage, actions);
 
     container.appendChild(root);
     this.resize(container.clientWidth || LOGICAL_W, container.clientHeight || LOGICAL_H);
-    this.refreshMenuFocusStyles("title");
-  }
-
-  private appendStatCell(doc: Document, parent: HTMLElement, label: string): HTMLDivElement {
-    const cell = doc.createElement("div");
-    cell.className = "hb-stat-cell";
-    const labelEl = doc.createElement("div");
-    labelEl.className = "hb-stat-label";
-    labelEl.textContent = label;
-    const valEl = doc.createElement("div");
-    valEl.className = "hb-stat-value";
-    valEl.textContent = "0";
-    cell.appendChild(labelEl);
-    cell.appendChild(valEl);
-    parent.appendChild(cell);
-    return valEl;
-  }
-
-  private registerMenuButton(
-    doc: Document,
-    parent: HTMLElement,
-    mode: Exclude<GameMode, "playing">,
-    label: string,
-    onActivate: () => void,
-  ): MenuButtonBinding {
-    const button = doc.createElement("button");
-    button.type = "button";
-    button.className = "hb-sword-btn";
-    const labelSpan = doc.createElement("span");
-    labelSpan.textContent = label;
-    button.appendChild(labelSpan);
-
-    const list = this.menuButtons[mode];
-    const index = list.length;
-
-    const onEnter = (): void => {
-      if (this.disposed) return;
-      this.focusedIndex = index;
-      this.refreshMenuFocusStyles(this.lastMode ?? mode);
-    };
-    const onClick = (ev: Event): void => {
-      if (this.disposed) return;
-      const mouseEv = ev as { button?: number; stopPropagation?: () => void };
-      if (typeof mouseEv.button === "number" && mouseEv.button !== 0) {
-        return;
-      }
-      if (typeof mouseEv.stopPropagation === "function") {
-        mouseEv.stopPropagation();
-      }
-      this.focusedIndex = index;
-      this.refreshMenuFocusStyles(this.lastMode ?? mode);
-      onActivate();
-    };
-
-    if (typeof button.addEventListener === "function") {
-      button.addEventListener("mouseenter", onEnter);
-      button.addEventListener("click", onClick);
-      this.cleanupListeners.push(() => {
-        if (typeof button.removeEventListener === "function") {
-          button.removeEventListener("mouseenter", onEnter);
-          button.removeEventListener("click", onClick);
-        }
-      });
-    }
-
-    parent.appendChild(button);
-    const binding: MenuButtonBinding = { element: button, labelEl: labelSpan, onActivate };
-    list.push(binding);
-    return binding;
   }
 
   private buildChevronSvg(
@@ -1585,23 +932,14 @@ export class HellbreakerHud {
     defs.appendChild(clipPath);
     svg.appendChild(defs);
 
-    // Subtle dark backing pocket
     const pocket = createSvgElement(doc, "polygon");
-    setAttrs(pocket, {
-      points: pocketPoints,
-      fill: "rgba(7, 13, 14, 0.84)",
-    });
+    setAttrs(pocket, { points: pocketPoints, fill: "rgba(7, 13, 14, 0.86)" });
     svg.appendChild(pocket);
 
-    // Chevron track
     const track = createSvgElement(doc, "polygon");
-    setAttrs(track, {
-      points: outerPoints,
-      fill: trackColor,
-    });
+    setAttrs(track, { points: outerPoints, fill: trackColor });
     svg.appendChild(track);
 
-    // Clipped fill bar rising bottom-to-top
     const fillRect = createSvgElement(doc, "rect");
     setAttrs(fillRect, {
       x: "0",
@@ -1613,7 +951,6 @@ export class HellbreakerHud {
     });
     svg.appendChild(fillRect);
 
-    // Outer highlight stroke
     const strokePoly = createSvgElement(doc, "polygon");
     setAttrs(strokePoly, {
       points: outerPoints,
@@ -1623,7 +960,6 @@ export class HellbreakerHud {
     });
     svg.appendChild(strokePoly);
 
-    // Nested armor vest or medical cross icon
     if (isLeft) {
       const vest = createSvgElement(doc, "path");
       setAttrs(vest, {
@@ -1639,7 +975,7 @@ export class HellbreakerHud {
         cx: "18",
         cy: "32",
         r: "8.5",
-        fill: "rgba(7, 13, 14, 0.88)",
+        fill: "rgba(7, 13, 14, 0.9)",
         stroke: PALETTE.healthBlue,
         "stroke-width": "1.4",
       });
@@ -1654,187 +990,6 @@ export class HellbreakerHud {
     }
 
     return { svg, fillRect, strokePoly };
-  }
-
-  private buildSlayerPortraitSvg(doc: Document): Element {
-    const svg = createSvgElement(doc, "svg");
-    setAttrs(svg, {
-      class: "hb-slayer-portrait",
-      viewBox: "0 0 56 62",
-      "data-portrait-mood": "neutral",
-    });
-
-    // Armored collar & face silhouette (monochrome teal-silver ref-03)
-    const backdrop = createSvgElement(doc, "polygon");
-    setAttrs(backdrop, {
-      points: "28,2 50,14 48,46 28,60 8,46 6,14",
-      fill: "rgba(9, 20, 24, 0.92)",
-      stroke: "#5E98AA",
-      "stroke-width": "1.6",
-    });
-    const helm = createSvgElement(doc, "path");
-    setAttrs(helm, {
-      d: "M12 24 C12 11 20 6 28 6 C36 6 44 11 44 24 L42 42 L34 52 H22 L14 42 Z",
-      fill: "#2A4A56",
-      stroke: "#8EC6D6",
-      "stroke-width": "1.3",
-    });
-    const facePlate = createSvgElement(doc, "path");
-    setAttrs(facePlate, {
-      d: "M16 25 H40 L38 40 L32 49 H24 L18 40 Z",
-      fill: "#78B2C4",
-    });
-    const browRidge = createSvgElement(doc, "path");
-    setAttrs(browRidge, {
-      d: "M14 23 L28 27 L42 23 L40 28 L28 31 L16 28 Z",
-      fill: "#162B33",
-    });
-    const chinGuard = createSvgElement(doc, "path");
-    setAttrs(chinGuard, {
-      d: "M21 43 H35 L33 50 H23 Z",
-      fill: "#1E3842",
-    });
-    svg.appendChild(backdrop);
-    svg.appendChild(helm);
-    svg.appendChild(facePlate);
-    svg.appendChild(browRidge);
-    svg.appendChild(chinGuard);
-
-    // Mood-specific expression layers
-    const addMoodLayer = (mood: SlayerPortraitMood, build: (g: Element) => void): void => {
-      const g = createSvgElement(doc, "g");
-      setAttrs(g, { "data-mood-layer": mood, display: mood === "neutral" ? "inline" : "none" });
-      build(g);
-      svg.appendChild(g);
-      this.portraitMoodLayers.set(mood, g);
-    };
-
-    addMoodLayer("neutral", (g) => {
-      const eyes = createSvgElement(doc, "path");
-      setAttrs(eyes, { d: "M19 32 H25 M31 32 H37", stroke: "#E6FAFF", "stroke-width": "2.2" });
-      const mouth = createSvgElement(doc, "path");
-      setAttrs(mouth, { d: "M23 40 H33", stroke: "#18303A", "stroke-width": "2" });
-      g.appendChild(eyes);
-      g.appendChild(mouth);
-    });
-
-    addMoodLayer("firing", (g) => {
-      const eyes = createSvgElement(doc, "path");
-      setAttrs(eyes, {
-        d: "M18 31 L26 33 M38 31 L30 33",
-        stroke: "#FFE4A3",
-        "stroke-width": "2.4",
-      });
-      const grit = createSvgElement(doc, "rect");
-      setAttrs(grit, {
-        x: "22",
-        y: "38",
-        width: "12",
-        height: "4",
-        fill: "#F7FBFF",
-        stroke: "#18303A",
-      });
-      g.appendChild(eyes);
-      g.appendChild(grit);
-    });
-
-    addMoodLayer("parry", (g) => {
-      const visorFlare = createSvgElement(doc, "path");
-      setAttrs(visorFlare, {
-        d: "M16 32 L28 30 L40 32 L28 35 Z",
-        fill: PALETTE.parryGreenCore,
-      });
-      const brow = createSvgElement(doc, "path");
-      setAttrs(brow, { d: "M22 40 H34", stroke: "#C9FFE0", "stroke-width": "2.2" });
-      g.appendChild(visorFlare);
-      g.appendChild(brow);
-    });
-
-    addMoodLayer("hurt", (g) => {
-      const eyes = createSvgElement(doc, "path");
-      setAttrs(eyes, {
-        d: "M19 33 L25 31 M31 31 L37 33",
-        stroke: "#FFD4D4",
-        "stroke-width": "2.2",
-      });
-      const scratch = createSvgElement(doc, "path");
-      setAttrs(scratch, {
-        d: "M17 18 L39 44 M22 16 L41 38",
-        stroke: "#D92B2B",
-        "stroke-width": "2",
-      });
-      g.appendChild(eyes);
-      g.appendChild(scratch);
-    });
-
-    addMoodLayer("critical", (g) => {
-      const glow = createSvgElement(doc, "polygon");
-      setAttrs(glow, {
-        points: "28,4 48,15 46,45 28,58 10,45 8,15",
-        fill: "rgba(217, 36, 36, 0.32)",
-        stroke: "#FF4D4D",
-        "stroke-width": "2",
-      });
-      const eyes = createSvgElement(doc, "path");
-      setAttrs(eyes, { d: "M19 32 H25 M31 32 H37", stroke: "#FF5E5E", "stroke-width": "2.6" });
-      const mouth = createSvgElement(doc, "path");
-      setAttrs(mouth, {
-        d: "M22 41 Q28 37 34 41",
-        fill: "none",
-        stroke: "#FF8585",
-        "stroke-width": "2",
-      });
-      g.appendChild(glow);
-      g.appendChild(eyes);
-      g.appendChild(mouth);
-    });
-
-    addMoodLayer("victory", (g) => {
-      const eyes = createSvgElement(doc, "path");
-      setAttrs(eyes, { d: "M19 32 H25 M31 32 H37", stroke: "#94FFD0", "stroke-width": "2.4" });
-      const mouth = createSvgElement(doc, "path");
-      setAttrs(mouth, {
-        d: "M22 39 Q28 43 34 39",
-        fill: "none",
-        stroke: "#C9FFE6",
-        "stroke-width": "2",
-      });
-      g.appendChild(eyes);
-      g.appendChild(mouth);
-    });
-
-    return svg;
-  }
-
-  private buildGauntletSvg(doc: Document): Element {
-    const svg = createSvgElement(doc, "svg");
-    setAttrs(svg, { width: "30", height: "30", viewBox: "0 0 32 32" });
-    const fist = createSvgElement(doc, "path");
-    setAttrs(fist, {
-      d: "M7 14 L11 8 H22 L26 14 L23 25 H10 Z M11 11 V17 M16 10 V17 M21 11 V17",
-      fill: "#D4EAF0",
-      stroke: "#070D0E",
-      "stroke-width": "1.6",
-    });
-    svg.appendChild(fist);
-    return svg;
-  }
-
-  private buildShotgunSvg(doc: Document): Element {
-    const svg = createSvgElement(doc, "svg");
-    setAttrs(svg, { width: "78", height: "24", viewBox: "0 0 88 26" });
-    const body = createSvgElement(doc, "path");
-    setAttrs(body, {
-      d: "M4 11 H64 L72 8 H84 V14 H64 L54 17 H36 L26 23 H16 L22 16 H4 Z",
-      fill: "#C8DEE4",
-      stroke: "#070D0E",
-      "stroke-width": "1.4",
-    });
-    const rib = createSvgElement(doc, "rect");
-    setAttrs(rib, { x: "30", y: "7", width: "34", height: "2.5", fill: "#EEF9FC" });
-    svg.appendChild(body);
-    svg.appendChild(rib);
-    return svg;
   }
 
   private renderPromptInto(
@@ -1864,37 +1019,10 @@ export class HellbreakerHud {
     }
   }
 
-  private renderFooterHints(
-    footer: HTMLElement | null,
-    inputMode: InputMode,
-    items: readonly { readonly glyph: XboxGlyphId; readonly key: string; readonly label: string }[],
-  ): void {
-    const doc = this.doc;
-    if (!doc || !footer) return;
-    footer.textContent = "";
-    for (const item of items) {
-      const wrap = doc.createElement("span");
-      wrap.className = "hb-prompt-inline";
-      if (inputMode === "gamepad") {
-        wrap.appendChild(createXboxGlyphElement(doc, item.glyph, { sizePx: 20, inline: true }));
-      } else {
-        const keycap = doc.createElement("span");
-        keycap.className = "hb-keycap";
-        keycap.textContent = item.key;
-        wrap.appendChild(keycap);
-      }
-      const txt = doc.createElement("span");
-      txt.textContent = item.label;
-      wrap.appendChild(txt);
-      footer.appendChild(wrap);
-    }
-  }
-
-  private rebuildInputModeElements(inputMode: InputMode): void {
+  private rebuildCombatPrompts(inputMode: InputMode): void {
     const doc = this.doc;
     if (!doc) return;
 
-    // Bottom-left shield throw / block prompts
     if (this.shieldPromptEl) {
       this.shieldPromptEl.textContent = "";
       const throwWrap = doc.createElement("span");
@@ -1915,210 +1043,66 @@ export class HellbreakerHud {
       this.shieldPromptEl.appendChild(blockWrap);
     }
 
-    // Bottom-right melee & shotgun prompts
-    this.renderPromptInto(this.meleePromptEl, inputMode, [{ glyph: "RB" }], ["F"], 20);
-    this.renderPromptInto(this.shotgunPromptEl, inputMode, [{ glyph: "RT" }], ["LMB"], 18);
-
-    // Controls guide table & combat tips
-    if (this.controlsTableEl) {
-      this.controlsTableEl.textContent = "";
-      for (const row of CONTROLS_ROWS) {
-        const rowEl = doc.createElement("div");
-        rowEl.className = "hb-control-row";
-        const actEl = doc.createElement("span");
-        actEl.textContent = row.action;
-        const bindEl = doc.createElement("span");
-        bindEl.className = "hb-prompt-inline";
-        this.renderPromptInto(bindEl, inputMode, row.xbox, row.kbm, 20);
-        rowEl.appendChild(actEl);
-        rowEl.appendChild(bindEl);
-        this.controlsTableEl.appendChild(rowEl);
-      }
-    }
-
-    if (this.controlsTipsEl) {
-      this.controlsTipsEl.textContent = "";
-      for (const tip of COMBAT_TIPS) {
-        const card = doc.createElement("div");
-        card.className = "hb-tip-card";
-        card.style.borderLeftColor = tip.accent;
-        const heading = doc.createElement("div");
-        heading.className = "hb-tip-title";
-        heading.style.color = tip.accent;
-        heading.textContent = tip.title;
-        const body = doc.createElement("div");
-        if (inputMode === "gamepad") {
-          appendInlineHintElements(doc, body, tip.xbox, { sizePx: 18, inline: true });
-        } else {
-          body.textContent = tip.kbm.join(" ");
-        }
-        card.appendChild(heading);
-        card.appendChild(body);
-        this.controlsTipsEl.appendChild(card);
-      }
-    }
-
-    // Overlay footers
-    this.renderFooterHints(this.titleHintFooter, inputMode, [
-      { glyph: "DPAD", key: "W/S", label: "Navigate" },
-      { glyph: "A", key: "ENTER", label: "Select" },
-      { glyph: "B", key: "ESC", label: "Launcher" },
-    ]);
-    this.renderFooterHints(this.pauseHintFooter, inputMode, [
-      { glyph: "DPAD", key: "W/S", label: "Navigate" },
-      { glyph: "A", key: "ENTER", label: "Confirm" },
-      { glyph: "B", key: "ESC", label: "Resume / Close" },
-    ]);
-    this.renderFooterHints(this.outcomeHintFooter, inputMode, [
-      { glyph: "DPAD", key: "W/S", label: "Navigate" },
-      { glyph: "A", key: "ENTER", label: "Confirm" },
-      { glyph: "B", key: "ESC", label: "Title" },
-    ]);
+    this.renderPromptInto(this.meleePromptEl, inputMode, [{ glyph: "RB" }], ["F"], 18);
+    this.renderPromptInto(this.variantPromptKeyEl, inputMode, [{ glyph: "X" }], ["R"], 18);
+    this.renderPromptInto(this.wheelPromptKeyEl, inputMode, [{ glyph: "Y" }], ["Q"], 18);
+    this.renderPromptInto(this.gloryKeyEl, inputMode, [{ glyph: "RB" }], ["F"], 20);
+    this.renderPromptInto(this.shrinePromptKeyEl, inputMode, [{ glyph: "B" }], ["R"], 20);
   }
 
-  private refreshMenuFocusStyles(mode: GameMode): void {
-    if (mode === "playing") return;
-    const list = this.menuButtons[mode];
-    if (list.length === 0) return;
-    const clamped = ((this.focusedIndex % list.length) + list.length) % list.length;
-    this.focusedIndex = clamped;
-    for (let i = 0; i < list.length; i += 1) {
-      const btn = list[i];
-      if (!btn) continue;
-      btn.element.classList.toggle("is-focused", i === clamped);
-    }
-  }
-
-  private renderRecordsStrip(records: HellbreakerRecords): void {
-    const doc = this.doc;
-    const strip = this.titleRecordsEl;
-    if (!doc || !strip) return;
-    const fastest = records.fastestClearSec > 0 ? formatTime(records.fastestClearSec) : "--:--";
-    const key = `${String(records.bestScore)}|${String(records.bestWave)}|${String(records.totalParries)}|${fastest}`;
-    if (key === this.lastRecordsKey) return;
-    this.lastRecordsKey = key;
-
-    strip.textContent = "";
-    const entries: readonly [string, string][] = [
-      ["BEST SCORE", String(records.bestScore)],
-      ["BEST WAVE", `${String(records.bestWave)} / 3`],
-      ["TOTAL PARRIES", String(records.totalParries)],
-      ["FASTEST CLEAR", fastest],
-    ];
-    for (const [label, value] of entries) {
-      const span = doc.createElement("span");
-      span.textContent = `${label} `;
-      const strong = doc.createElement("strong");
-      strong.textContent = value;
-      span.appendChild(strong);
-      strip.appendChild(span);
-    }
+  sync(state: HellbreakerHudRenderState): void {
+    this.render(state);
   }
 
   render(state: HellbreakerHudRenderState): void {
     if (this.disposed || !this.root) return;
 
-    const {
-      snapshot,
-      inputMode,
-      records,
-      pointerLocked,
-      muted,
-      waveBannerText,
-      waveBannerTimer,
-      toastText,
-    } = state;
-    const { mode, player } = snapshot;
+    const { snapshot, inputMode, pointerLocked, waveBannerText, waveBannerTimer, toastText } =
+      state;
+    const { mode, player, boss, atlan, currencies } = snapshot;
 
     // Input mode prompts rebuild (only on change)
     if (this.lastInputMode !== inputMode) {
       this.lastInputMode = inputMode;
       this.root.dataset["inputMode"] = inputMode;
-      this.rebuildInputModeElements(inputMode);
+      this.rebuildCombatPrompts(inputMode);
     }
 
-    // Mode / overlay visibility transitions (only on change)
+    // Mode visibility (hide playingHud strictly whenever mode !== "playing")
     if (this.lastMode !== mode) {
       this.lastMode = mode;
-      this.focusedIndex = 0;
-      if (mode !== "paused") {
-        this.controlsGuideOpen = false;
-        this.controlsPanel?.classList.add("hb-hidden");
-      }
       this.playingHud?.classList.toggle("hb-hidden", mode !== "playing");
-      this.titleOverlay?.classList.toggle("hb-hidden", mode !== "title");
-      this.pauseOverlay?.classList.toggle("hb-hidden", mode !== "paused");
-      const isOutcome = mode === "victory" || mode === "defeat";
-      this.outcomeOverlay?.classList.toggle("hb-hidden", !isOutcome);
-      if (isOutcome && this.outcomeOverlay) {
-        this.outcomeOverlay.dataset["overlay"] = mode;
-        if (this.outcomeHeadingEl) {
-          this.outcomeHeadingEl.textContent =
-            mode === "victory" ? "SIEGE BROKEN" : "FALLEN IN BATTLE";
-          this.outcomeHeadingEl.classList.toggle("is-victory", mode === "victory");
-          this.outcomeHeadingEl.classList.toggle("is-defeat", mode === "defeat");
-        }
-        if (this.outcomeSubEl) {
-          this.outcomeSubEl.textContent =
-            mode === "victory"
-              ? "SENTINEL COURTYARD PURGED OF HELL'S HORDE"
-              : "THE SLAYER HAS FALLEN — RISE AGAIN";
-        }
-      }
-      this.refreshMenuFocusStyles(mode);
     }
 
-    // Mute label in Pause menu
-    if (this.lastMuted !== muted) {
-      this.lastMuted = muted;
-      if (this.muteLabelEl) {
-        this.muteLabelEl.textContent = muted ? "AUDIO: MUTED" : "AUDIO: ON";
-      }
-    }
+    // Sync menus & overlays (Title, Pause/Controls/Sliders, Sentinel Shrine, Weapon Wheel, Outcome)
+    this.menus?.sync(state);
 
-    // Title records strip
-    if (mode === "title") {
-      this.renderRecordsStrip(records);
-    }
-
-    // Outcome summary stats
-    if (mode === "victory" || mode === "defeat") {
-      const clearStr = formatTime(snapshot.elapsedSec);
-      const outcomeKey = `${mode}|${String(snapshot.score)}|${String(snapshot.wave)}|${String(snapshot.parriesCount)}|${clearStr}|${String(records.bestScore)}`;
-      if (outcomeKey !== this.lastOutcomeKey) {
-        this.lastOutcomeKey = outcomeKey;
-        if (this.outcomeStatScore) this.outcomeStatScore.textContent = String(snapshot.score);
-        if (this.outcomeStatWaves) {
-          this.outcomeStatWaves.textContent = `${String(snapshot.wave)} / ${String(snapshot.totalWaves)}`;
-        }
-        if (this.outcomeStatParries)
-          this.outcomeStatParries.textContent = String(snapshot.parriesCount);
-        if (this.outcomeStatTime) this.outcomeStatTime.textContent = clearStr;
-        if (this.outcomeStatBest) {
-          this.outcomeStatBest.textContent = String(Math.max(records.bestScore, snapshot.score));
-        }
-      }
-    }
-
-    // Skip live combat HUD updates & clear vignettes whenever an overlay is active
     if (mode !== "playing") {
       this.setVignettesZero();
       return;
     }
 
-    // Objective & score
-    if (
-      snapshot.wave !== this.lastWave ||
-      snapshot.totalWaves !== this.lastTotalWaves ||
-      snapshot.enemiesRemaining !== this.lastEnemiesRemaining
-    ) {
-      this.lastWave = snapshot.wave;
-      this.lastTotalWaves = snapshot.totalWaves;
-      this.lastEnemiesRemaining = snapshot.enemiesRemaining;
-      if (this.objectiveSubEl) {
-        this.objectiveSubEl.textContent = `WAVE ${String(snapshot.wave)} / ${String(snapshot.totalWaves)} · ${String(snapshot.enemiesRemaining)} REMAINING`;
-      }
+    // --- 1. Top-Left Objective Tracker ---
+    const objTitle = atlan.active
+      ? "DESTROY THE HELL TITAN"
+      : boss.active
+        ? `VANQUISH ${boss.name.toUpperCase()}`
+        : snapshot.wave === 3
+          ? "PURGE THE LEADER WARBAND"
+          : "SLAY THE SIEGE HORDE";
+    if (objTitle !== this.lastObjectiveTitle) {
+      this.lastObjectiveTitle = objTitle;
+      if (this.objectiveTitleEl) this.objectiveTitleEl.textContent = objTitle;
     }
+
+    const objSub = atlan.active
+      ? `WAVE ${String(snapshot.wave)} / ${String(snapshot.totalWaves)} · ATLAN DUEL`
+      : `WAVE ${String(snapshot.wave)} / ${String(snapshot.totalWaves)} · ${String(snapshot.enemiesRemaining)} REMAINING`;
+    if (objSub !== this.lastObjectiveSub) {
+      this.lastObjectiveSub = objSub;
+      if (this.objectiveSubEl) this.objectiveSubEl.textContent = objSub;
+    }
+
     if (snapshot.score !== this.lastScore) {
       this.lastScore = snapshot.score;
       if (this.scoreReadoutEl) this.scoreReadoutEl.textContent = `SCORE ${String(snapshot.score)}`;
@@ -2130,7 +1114,108 @@ export class HellbreakerHud {
       }
     }
 
-    // Wave banner & toast
+    // --- 2. Top-Center 11-Dot Compass <-> Crimson Trapezoid Boss HP + Violet Stagger Bar ---
+    if (boss.active !== this.lastBossActive) {
+      this.lastBossActive = boss.active;
+      this.compassEl?.classList.toggle("hb-hidden", boss.active);
+      this.bossHudEl?.classList.toggle("hb-hidden", !boss.active);
+    }
+
+    if (boss.active) {
+      const hpPct = Math.round(Math.max(0, Math.min(1, boss.hp / Math.max(1, boss.maxHp))) * 100);
+      const stagPct = Math.round(
+        Math.max(0, Math.min(1, boss.stagger / Math.max(1, boss.maxStagger))) * 100,
+      );
+      const bossNameUpper = boss.name.toUpperCase();
+      const phaseLabel = boss.isTitan ? "TITAN" : `PHASE ${String(boss.phase)}`;
+      const bossKey = `${bossNameUpper}|${String(hpPct)}|${String(stagPct)}|${phaseLabel}`;
+      if (bossKey !== this.lastBossKey) {
+        this.lastBossKey = bossKey;
+        if (this.bossHpFillEl) this.bossHpFillEl.style.width = `${String(hpPct)}%`;
+        if (this.bossStaggerFillEl) this.bossStaggerFillEl.style.width = `${String(stagPct)}%`;
+        if (this.bossNameEl) this.bossNameEl.textContent = bossNameUpper;
+        if (this.bossPhaseEl) this.bossPhaseEl.textContent = phaseLabel;
+      }
+    } else {
+      const cardinal = yawToCardinal(player.yaw);
+      const wp = snapshot.activeWaypoint;
+      const targetPos = wp
+        ? { x: wp.x, z: wp.z, kind: wp.kind }
+        : snapshot.shrineAvailable
+          ? { x: SENTINEL_SHRINE_POS.x, z: SENTINEL_SHRINE_POS.z, kind: "shrine" as const }
+          : null;
+      let blipPct = -1;
+      let blipKind = "none";
+      if (targetPos) {
+        const dx = targetPos.x - player.x;
+        const dz = targetPos.z - player.z;
+        const worldAngle = Math.atan2(dx, dz);
+        const rel = normalizeAngleRad(worldAngle - player.yaw);
+        const norm = Math.max(-1, Math.min(1, rel / (Math.PI / 2)));
+        blipPct = Math.round(50 + norm * 46);
+        blipKind = targetPos.kind;
+      }
+      const compassKey = `${cardinal}|${blipKind}|${String(blipPct)}`;
+      if (compassKey !== this.lastCompassKey) {
+        this.lastCompassKey = compassKey;
+        if (this.compassHeadingEl) this.compassHeadingEl.textContent = cardinal;
+        if (this.compassBlipEl) {
+          const showBlip = blipPct >= 0;
+          this.compassBlipEl.classList.toggle("hb-hidden", !showBlip);
+          if (showBlip) {
+            this.compassBlipEl.style.left = `${String(blipPct)}%`;
+            this.compassBlipEl.dataset["compassBlip"] = blipKind;
+            this.compassBlipEl.classList.toggle("is-leader", blipKind === "leader");
+            this.compassBlipEl.classList.toggle("is-boss", blipKind === "boss");
+            this.compassBlipEl.classList.toggle("is-titan", blipKind === "titan");
+          }
+        }
+      }
+    }
+
+    // --- 3. Wave 5 Atlan Finisher Meter ---
+    const atlanPct = atlan.active
+      ? Math.round(
+          Math.max(0, Math.min(1, atlan.specialCharge / Math.max(1, atlan.maxSpecialCharge))) * 100,
+        )
+      : 0;
+    const stompReady = atlan.stompCooldown <= 0;
+    const atlanKey = atlan.active
+      ? `1|${String(atlanPct)}|${atlan.finisherReady ? "1" : "0"}|${stompReady ? "1" : "0"}`
+      : "0";
+    if (atlanKey !== this.lastAtlanKey) {
+      this.lastAtlanKey = atlanKey;
+      this.atlanMeterEl?.classList.toggle("hb-hidden", !atlan.active);
+      if (atlan.active) {
+        this.atlanMeterEl?.classList.toggle("is-ready", atlan.finisherReady);
+        if (this.atlanPctEl) this.atlanPctEl.textContent = `${String(atlanPct)}%`;
+        if (this.atlanFillEl) this.atlanFillEl.style.width = `${String(atlanPct)}%`;
+        if (this.atlanFinisherCueEl) {
+          this.atlanFinisherCueEl.textContent = atlan.finisherReady
+            ? "ROCKET PUNCH: READY!"
+            : "ROCKET PUNCH: CHARGING";
+        }
+        if (this.atlanStompCueEl) {
+          this.atlanStompCueEl.textContent = stompReady
+            ? "EARTH STOMP: READY"
+            : "EARTH STOMP: RECHARGING";
+        }
+      }
+    }
+
+    // --- 4. Top-Right Currencies & Life Sigils ---
+    const currencyKey = `${String(currencies.gold)}|${String(currencies.rubies)}|${String(currencies.wraithstones)}|${String(currencies.lifeSigils)}/${String(currencies.maxLifeSigils)}`;
+    if (currencyKey !== this.lastCurrencyKey) {
+      this.lastCurrencyKey = currencyKey;
+      if (this.goldValEl) this.goldValEl.textContent = String(currencies.gold);
+      if (this.rubyValEl) this.rubyValEl.textContent = String(currencies.rubies);
+      if (this.wraithValEl) this.wraithValEl.textContent = String(currencies.wraithstones);
+      if (this.sigilValEl) {
+        this.sigilValEl.textContent = `${String(currencies.lifeSigils)}/${String(currencies.maxLifeSigils)}`;
+      }
+    }
+
+    // --- 5. Ephemeral Banners, Pointer Hint & Shrine Prompt ---
     const bannerKey = waveBannerText && waveBannerTimer > 0 ? waveBannerText : "";
     if (bannerKey !== this.lastWaveBannerKey) {
       this.lastWaveBannerKey = bannerKey;
@@ -2148,23 +1233,32 @@ export class HellbreakerHud {
       }
     }
 
-    // Pointer-lock hint (only in playing + keyboard-mouse + unlocked)
-    const showPtrHint = inputMode === "keyboard-mouse" && !pointerLocked;
+    const showPtrHint =
+      inputMode === "keyboard-mouse" && !pointerLocked && !snapshot.weaponWheelOpen;
     if (showPtrHint !== this.lastPointerHintVisible) {
       this.lastPointerHintVisible = showPtrHint;
       this.pointerHintEl?.classList.toggle("hb-hidden", !showPtrHint);
     }
 
-    // Health & Armor Chevrons
-    const hpInt = Math.max(0, Math.ceil(player.hp));
-    const maxHp = Math.max(1, player.maxHp);
+    const showShrinePrompt =
+      snapshot.shrineAvailable && snapshot.shrineNearPlayer && !snapshot.weaponWheelOpen;
+    if (showShrinePrompt !== this.lastShrinePromptVisible) {
+      this.lastShrinePromptVisible = showShrinePrompt;
+      this.shrinePromptEl?.classList.toggle("hb-hidden", !showShrinePrompt);
+    }
+
+    // --- 6. Bottom-Center Survival Cluster (Armor & Health Chevrons + Slayer Portrait) ---
+    const activeHp = atlan.active ? atlan.hullHp : player.hp;
+    const activeMaxHp = atlan.active ? atlan.maxHullHp : player.maxHp;
+    const hpInt = Math.max(0, Math.ceil(activeHp));
+    const maxHp = Math.max(1, activeMaxHp);
     if (hpInt !== this.lastHp || maxHp !== this.lastMaxHp) {
       this.lastHp = hpInt;
       this.lastMaxHp = maxHp;
-      const ratio = Math.max(0, Math.min(1, player.hp / maxHp));
+      const ratio = Math.max(0, Math.min(1, activeHp / maxHp));
       const fillH = Math.round(56 * ratio);
       const fillY = 60 - fillH;
-      const isCrit = hpInt <= 25;
+      const isCrit = atlan.active ? ratio <= 0.25 : hpInt <= 25;
       const color = isCrit ? "#FF3B3B" : PALETTE.healthBlue;
       if (this.healthNumEl) {
         this.healthNumEl.textContent = String(hpInt);
@@ -2188,16 +1282,13 @@ export class HellbreakerHud {
       const ratio = Math.max(0, Math.min(1, player.armor / maxArmor));
       const fillH = Math.round(56 * ratio);
       const fillY = 60 - fillH;
-      if (this.armorNumEl) {
-        this.armorNumEl.textContent = String(armorInt);
-      }
+      if (this.armorNumEl) this.armorNumEl.textContent = String(armorInt);
       if (this.armorFillRect) {
         this.armorFillRect.setAttribute("y", String(fillY));
         this.armorFillRect.setAttribute("height", String(fillH));
       }
     }
 
-    // Slayer Live Portrait Mood
     if (player.portraitMood !== this.lastMood) {
       this.lastMood = player.portraitMood;
       this.portraitSvg?.setAttribute("data-portrait-mood", player.portraitMood);
@@ -2206,7 +1297,7 @@ export class HellbreakerHud {
       }
     }
 
-    // Shield Saw Dial & 6 Retractable Saw Teeth
+    // --- 7. Bottom-Left Shield Saw Dial, 6 Retractable Teeth, Charge Cue & Active Rune ---
     const shieldPct = Math.round(
       Math.max(0, Math.min(1, player.shieldHp / Math.max(1, player.maxShieldHp))) * 100,
     );
@@ -2227,7 +1318,9 @@ export class HellbreakerHud {
           ? PALETTE.parryGreenCore
           : player.shieldState === "guard-broken"
             ? "#FF4D4D"
-            : PALETTE.shieldCyan;
+            : player.shieldState === "charging"
+              ? PALETTE.focusEmber
+              : PALETTE.shieldCyan;
         this.shieldArcEl.setAttribute("stroke", arcColor);
       }
       if (this.shieldTeethGroup) {
@@ -2238,25 +1331,78 @@ export class HellbreakerHud {
       if (this.shieldStatusEl) {
         this.shieldStatusEl.textContent = shieldStateLabel(player.shieldState, parryActive);
         this.shieldStatusEl.classList.toggle("is-parry", parryActive);
+        this.shieldStatusEl.classList.toggle(
+          "is-charge",
+          !parryActive && player.shieldState === "charging",
+        );
         this.shieldStatusEl.classList.toggle("is-broken", player.shieldState === "guard-broken");
       }
       this.reticleParryRing?.classList.toggle("is-active", parryActive);
       this.parryVignette?.classList.toggle("is-active", parryActive);
     }
 
-    // Power Gauntlet Melee Pips & Recharge Bar
-    const charges = Math.max(0, Math.min(3, Math.floor(player.meleeCharges)));
-    if (charges !== this.lastMeleeCharges) {
+    const chargeReady = player.shieldCharge.cooldown <= 0 && player.shieldState !== "guard-broken";
+    const chargeKey = player.shieldCharge.active ? "A" : chargeReady ? "R" : "C";
+    if (chargeKey !== this.lastShieldChargeKey) {
+      this.lastShieldChargeKey = chargeKey;
+      if (this.shieldChargeBadgeEl) {
+        this.shieldChargeBadgeEl.dataset["shieldChargeReady"] = chargeReady ? "true" : "false";
+        this.shieldChargeBadgeEl.classList.toggle(
+          "is-cooldown",
+          !chargeReady && !player.shieldCharge.active,
+        );
+        this.shieldChargeBadgeEl.textContent = player.shieldCharge.active
+          ? "RUSHING"
+          : chargeReady
+            ? "CHARGE"
+            : "COOLING";
+      }
+    }
+
+    const runeCooling = player.runeCooldownTimer > 0;
+    const runeKey = `${player.equippedRune}|${runeCooling ? "1" : "0"}`;
+    if (runeKey !== this.lastRuneKey) {
+      this.lastRuneKey = runeKey;
+      if (this.shieldRuneBadgeEl) {
+        this.shieldRuneBadgeEl.dataset["shieldRune"] = player.equippedRune;
+        this.shieldRuneBadgeEl.classList.toggle("is-cooldown", runeCooling);
+      }
+      if (this.lastEquippedRune !== player.equippedRune) {
+        this.lastEquippedRune = player.equippedRune;
+        if (this.shieldRuneIconHost && this.doc) {
+          this.shieldRuneIconHost.textContent = "";
+          this.shieldRuneIconHost.appendChild(
+            buildShieldRuneIconSvg(this.doc, player.equippedRune, { size: 18 }),
+          );
+        }
+        if (this.shieldRuneNameEl) {
+          this.shieldRuneNameEl.textContent =
+            SHIELD_RUNE_DEFS[player.equippedRune].name.toUpperCase();
+        }
+      }
+    }
+
+    // --- 8. Bottom-Right Melee Pips, Active Melee & Active Weapon Silhouette ---
+    const maxCharges = Math.max(1, Math.min(4, Math.floor(player.maxMeleeCharges)));
+    const charges = Math.max(0, Math.min(maxCharges, Math.floor(player.meleeCharges)));
+    if (charges !== this.lastMeleeCharges || maxCharges !== this.lastMaxMeleeCharges) {
       this.lastMeleeCharges = charges;
+      this.lastMaxMeleeCharges = maxCharges;
       if (this.meleeCountEl) this.meleeCountEl.textContent = String(charges);
-      for (let i = 0; i < 3; i += 1) {
+      for (let i = 0; i < 4; i += 1) {
+        const visible = i < maxCharges;
         const filled = i < charges;
+        this.reticlePips[i]?.classList.toggle("hb-hidden", !visible);
         this.reticlePips[i]?.classList.toggle("is-filled", filled);
+        this.meleePips[i]?.classList.toggle("hb-hidden", !visible);
         this.meleePips[i]?.classList.toggle("is-filled", filled);
       }
     }
+
     const rechargePct =
-      charges >= 3 ? 100 : Math.round(Math.max(0, Math.min(1, player.meleeRechargeProgress)) * 100);
+      charges >= maxCharges
+        ? 100
+        : Math.round(Math.max(0, Math.min(1, player.meleeRechargeProgress)) * 100);
     if (rechargePct !== this.lastMeleeRechargePct) {
       this.lastMeleeRechargePct = rechargePct;
       if (this.meleeRechargeFill) {
@@ -2264,25 +1410,86 @@ export class HellbreakerHud {
       }
     }
 
-    // Combat Shotgun Ammo
-    const shells = Math.max(0, Math.floor(player.shells));
-    if (shells !== this.lastShells) {
-      this.lastShells = shells;
-      if (this.ammoCountEl) {
-        this.ammoCountEl.textContent = String(shells);
-        this.ammoCountEl.classList.toggle("is-empty", shells === 0);
-        this.ammoCountEl.classList.toggle("is-low", shells > 0 && shells <= 4);
+    if (player.equippedMelee !== this.lastEquippedMelee) {
+      this.lastEquippedMelee = player.equippedMelee;
+      if (this.meleeIconHost && this.doc) {
+        this.meleeIconHost.textContent = "";
+        this.meleeIconHost.appendChild(
+          buildMeleeSilhouetteSvg(this.doc, player.equippedMelee, { size: 24 }),
+        );
+      }
+      if (this.meleeLabelEl) {
+        this.meleeLabelEl.textContent = MELEE_DEFS[player.equippedMelee].name.toUpperCase();
       }
     }
 
-    // Center Reticle Dynamic Spread & Hit/Kill Markers
-    const spreadPx = Math.round(
-      14 + Math.max(0, player.shotgunRecoil) * 18 + (player.sprinting ? 4 : 0),
-    );
+    if (player.equippedWeapon !== this.lastEquippedWeapon) {
+      this.lastEquippedWeapon = player.equippedWeapon;
+      const def = WEAPON_DEFS[player.equippedWeapon];
+      if (this.gunSilhouetteHost && this.doc) {
+        this.gunSilhouetteHost.textContent = "";
+        this.gunSilhouetteHost.appendChild(
+          buildWeaponSilhouetteSvg(this.doc, player.equippedWeapon, { width: 78, height: 24 }),
+        );
+      }
+      if (this.gunNameEl) {
+        this.gunNameEl.textContent = def.name.toUpperCase();
+      }
+      this.variantPromptWrap?.classList.toggle("hb-hidden", def.variantPair === null);
+    }
+
+    const ammoPool = getAmmoForWeapon(player.ammo, player.equippedWeapon);
+    const ammoCurr = Math.max(0, Math.floor(ammoPool.current));
+    const ammoMax = Math.max(1, Math.floor(ammoPool.max));
+    if (ammoCurr !== this.lastAmmoCurrent || ammoMax !== this.lastAmmoMax) {
+      this.lastAmmoCurrent = ammoCurr;
+      this.lastAmmoMax = ammoMax;
+      if (this.ammoCountEl) {
+        this.ammoCountEl.textContent = String(ammoCurr);
+        this.ammoCountEl.classList.toggle("is-empty", ammoCurr === 0);
+        this.ammoCountEl.classList.toggle(
+          "is-low",
+          ammoCurr > 0 && ammoCurr <= Math.ceil(ammoMax * 0.25),
+        );
+      }
+    }
+
+    // --- 9. Center Weapon-Class Reticle, Hit/Kill Markers & Purple Glory Strike Lock ---
+    const reticleStyle = WEAPON_DEFS[player.equippedWeapon].reticle;
+    if (reticleStyle !== this.lastReticleStyle) {
+      this.lastReticleStyle = reticleStyle;
+      if (this.reticleEl) this.reticleEl.dataset["reticleStyle"] = reticleStyle;
+      const showArcs = reticleStyle === "shotgun-arcs";
+      this.reticleArcLeft?.classList.toggle("hb-hidden", !showArcs);
+      this.reticleArcRight?.classList.toggle("hb-hidden", !showArcs);
+      this.reticlePlasmaSvg?.classList.toggle("hb-hidden", reticleStyle !== "plasma-ring");
+      this.reticleChevronSvg?.classList.toggle("hb-hidden", reticleStyle !== "precision-chevron");
+      this.reticleBfcSvg?.classList.toggle("hb-hidden", reticleStyle !== "bfc-halo");
+    }
+
+    const recoil = Math.max(player.weaponRecoil, player.shotgunRecoil);
+    const spreadPx = Math.round(14 + Math.max(0, recoil) * 18 + (player.sprinting ? 4 : 0));
     if (spreadPx !== this.lastReticleSpreadPx) {
       this.lastReticleSpreadPx = spreadPx;
       if (this.reticleArcLeft) this.reticleArcLeft.style.left = `${String(-(spreadPx + 10))}px`;
       if (this.reticleArcRight) this.reticleArcRight.style.left = `${String(spreadPx)}px`;
+    }
+
+    const chainCharged = player.chainshotParryCharged || player.chainshotCharge >= 0.95;
+    const plasmaHot = player.acceleratorHeat >= 0.65;
+    const specialKey = `${chainCharged ? "1" : "0"}|${plasmaHot ? "1" : "0"}|${player.impalerEmpowered ? "1" : "0"}`;
+    if (specialKey !== this.lastReticleSpecialKey) {
+      this.lastReticleSpecialKey = specialKey;
+      this.reticleArcLeft?.classList.toggle("is-charged", chainCharged);
+      this.reticleArcRight?.classList.toggle("is-charged", chainCharged);
+      this.reticlePlasmaRingPath?.setAttribute(
+        "stroke",
+        plasmaHot ? PALETTE.superheatAmber : PALETTE.plasmaBlue,
+      );
+      this.reticleChevronPath?.setAttribute(
+        "stroke",
+        player.impalerEmpowered ? PALETTE.moraleGold : "#E6F8FC",
+      );
     }
 
     const hitState: "none" | "hit" | "kill" =
@@ -2295,8 +1502,14 @@ export class HellbreakerHud {
       this.reticleHitLine2?.setAttribute("stroke", stroke);
     }
 
-    // Screen-edge directional damage & low-HP vignettes
-    const lowHp = hpInt > 0 && hpInt <= 25;
+    const gloryLocked = player.gloryLockTargetId !== null && !snapshot.weaponWheelOpen;
+    if (gloryLocked !== this.lastGloryLockVisible) {
+      this.lastGloryLockVisible = gloryLocked;
+      this.gloryLockEl?.classList.toggle("hb-hidden", !gloryLocked);
+    }
+
+    // --- 10. Screen-Edge Directional Damage & Low-HP Vignettes ---
+    const lowHp = hpInt > 0 && (atlan.active ? activeHp / maxHp <= 0.25 : hpInt <= 25);
     if (lowHp !== this.lastLowHp) {
       this.lastLowHp = lowHp;
       this.lowHpVignette?.classList.toggle("is-active", lowHp);
@@ -2341,78 +1554,46 @@ export class HellbreakerHud {
   }
 
   handleMenuNav(nav: HudMenuNavInput, mode: GameMode): boolean {
-    if (this.disposed || mode === "playing") {
-      return false;
-    }
-
-    if (nav.cancel) {
-      if (mode === "paused") {
-        if (this.controlsGuideOpen) {
-          this.setControlsGuideOpen(false);
-          return true;
-        }
-        this.actions.onResume();
-        return true;
-      }
-      if (mode === "title") {
-        this.actions.onReturnToLauncher();
-        return true;
-      }
-      this.actions.onReturnToTitle();
-      return true;
-    }
-
-    const list = this.menuButtons[mode];
-    const count = list.length;
-    if (count === 0) {
-      return false;
-    }
-
-    if (nav.up || nav.left) {
-      this.focusedIndex = (this.focusedIndex - 1 + count) % count;
-      this.refreshMenuFocusStyles(mode);
-      return true;
-    }
-
-    if (nav.down || nav.right) {
-      this.focusedIndex = (this.focusedIndex + 1) % count;
-      this.refreshMenuFocusStyles(mode);
-      return true;
-    }
-
-    if (nav.confirm) {
-      const clamped = ((this.focusedIndex % count) + count) % count;
-      this.focusedIndex = clamped;
-      list[clamped]?.onActivate();
-      return true;
-    }
-
-    return false;
+    if (this.disposed || !this.menus) return false;
+    return this.menus.handleMenuNav(nav, mode);
   }
 
   getFocusedMenuIndex(): number {
-    return this.focusedIndex;
+    return this.menus ? this.menus.getFocusedMenuIndex() : this.fallbackFocusedIndex;
   }
 
   setFocusedMenuIndex(index: number): void {
-    const mode = this.lastMode && this.lastMode !== "playing" ? this.lastMode : "title";
-    const count = this.menuButtons[mode].length;
-    if (count === 0) {
-      this.focusedIndex = Math.max(0, Math.floor(index));
+    if (this.menus) {
+      this.menus.setFocusedMenuIndex(index);
       return;
     }
-    const safe = Math.floor(Number.isFinite(index) ? index : 0);
-    this.focusedIndex = ((safe % count) + count) % count;
-    this.refreshMenuFocusStyles(mode);
+    this.fallbackFocusedIndex = Math.max(0, Math.floor(Number.isFinite(index) ? index : 0));
   }
 
   setControlsGuideOpen(open: boolean): void {
-    this.controlsGuideOpen = open;
-    this.controlsPanel?.classList.toggle("hb-hidden", !open);
+    if (this.menus) {
+      this.menus.setControlsGuideOpen(open);
+      return;
+    }
+    this.fallbackControlsGuideOpen = open;
+    if (open) this.fallbackSlidersPanelOpen = false;
   }
 
   isControlsGuideOpen(): boolean {
-    return this.controlsGuideOpen;
+    return this.menus ? this.menus.isControlsGuideOpen() : this.fallbackControlsGuideOpen;
+  }
+
+  setSlidersPanelOpen(open: boolean): void {
+    if (this.menus) {
+      this.menus.setSlidersPanelOpen(open);
+      return;
+    }
+    this.fallbackSlidersPanelOpen = open;
+    if (open) this.fallbackControlsGuideOpen = false;
+  }
+
+  isSlidersPanelOpen(): boolean {
+    return this.menus ? this.menus.isSlidersPanelOpen() : this.fallbackSlidersPanelOpen;
   }
 
   resize(width: number, height: number): void {
@@ -2429,10 +1610,7 @@ export class HellbreakerHud {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    for (const cleanup of this.cleanupListeners) {
-      cleanup();
-    }
-    this.cleanupListeners.length = 0;
+    this.menus?.dispose();
     if (this.root && typeof this.root.remove === "function") {
       this.root.remove();
     }

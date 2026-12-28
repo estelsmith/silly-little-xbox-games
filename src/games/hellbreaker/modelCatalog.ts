@@ -1,0 +1,370 @@
+import type { Light } from "@babylonjs/core/Lights/light";
+import type { Material } from "@babylonjs/core/Materials/material";
+import { Mesh } from "@babylonjs/core/Meshes/mesh";
+import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
+import type { Scene } from "@babylonjs/core/scene";
+import {
+  createManagedModelAsset,
+  type CompiledModelAsset,
+  type ManagedModelAsset,
+  type ModelContainerLoader,
+  type ModelInstance,
+  type ModelInstanceOptions,
+} from "../../shared/modelAssets.ts";
+import {
+  ENEMY_ATLAN_TITAN_MODEL,
+  ENEMY_HELL_KNIGHT_MODEL,
+  ENEMY_IMP_STALKER_MODEL,
+  ENEMY_MANCUBUS_MODEL,
+  ENEMY_SHIELD_SOLDIER_MODEL,
+  ENEMY_VAGARY_BOSS_MODEL,
+  PROP_BRAZIER_MODEL,
+  PROP_GOTHIC_ARCH_MODEL,
+  PROP_SENTINEL_SHRINE_MODEL,
+  PROP_WAR_BANNER_MODEL,
+  SLAYER_DIORAMA_MODEL,
+  VM_ACCELERATOR_MODEL,
+  VM_BFC_MODEL,
+  VM_CHAINSHOT_MODEL,
+  VM_COMBAT_SHOTGUN_MODEL,
+  VM_IMPALER_MODEL,
+  VM_MELEE_FLAIL_MODEL,
+  VM_MELEE_GAUNTLET_MODEL,
+  VM_SHIELD_SAW_MODEL,
+  VM_SHREDDER_MODEL,
+  VM_SUPER_SHOTGUN_MODEL,
+} from "./assets/models.generated.ts";
+import type { HellbreakerModelId } from "./types.ts";
+
+const MAX_SCENE_LIGHTS = 4;
+const DISTANT_SKYBOX_LIGHTS = 2;
+
+interface CatalogEntrySpec {
+  readonly id: HellbreakerModelId;
+  readonly asset: CompiledModelAsset;
+  readonly maxSimultaneousLights: number;
+}
+
+const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
+  // 10 First-person dual-hand viewmodels (4-light budget)
+  { id: "vm-shield-saw", asset: VM_SHIELD_SAW_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
+  {
+    id: "vm-combat-shotgun",
+    asset: VM_COMBAT_SHOTGUN_MODEL,
+    maxSimultaneousLights: MAX_SCENE_LIGHTS,
+  },
+  {
+    id: "vm-super-shotgun",
+    asset: VM_SUPER_SHOTGUN_MODEL,
+    maxSimultaneousLights: MAX_SCENE_LIGHTS,
+  },
+  { id: "vm-accelerator", asset: VM_ACCELERATOR_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
+  { id: "vm-chainshot", asset: VM_CHAINSHOT_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
+  { id: "vm-shredder", asset: VM_SHREDDER_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
+  { id: "vm-impaler", asset: VM_IMPALER_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
+  { id: "vm-bfc", asset: VM_BFC_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
+  { id: "vm-melee-flail", asset: VM_MELEE_FLAIL_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
+  {
+    id: "vm-melee-gauntlet",
+    asset: VM_MELEE_GAUNTLET_MODEL,
+    maxSimultaneousLights: MAX_SCENE_LIGHTS,
+  },
+  // 6 Demon & colossal boss archetypes (enemy-atlan-titan capped at 2 lights for horizon skybox)
+  {
+    id: "enemy-imp-stalker",
+    asset: ENEMY_IMP_STALKER_MODEL,
+    maxSimultaneousLights: MAX_SCENE_LIGHTS,
+  },
+  {
+    id: "enemy-shield-soldier",
+    asset: ENEMY_SHIELD_SOLDIER_MODEL,
+    maxSimultaneousLights: MAX_SCENE_LIGHTS,
+  },
+  {
+    id: "enemy-hell-knight",
+    asset: ENEMY_HELL_KNIGHT_MODEL,
+    maxSimultaneousLights: MAX_SCENE_LIGHTS,
+  },
+  { id: "enemy-mancubus", asset: ENEMY_MANCUBUS_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
+  {
+    id: "enemy-vagary-boss",
+    asset: ENEMY_VAGARY_BOSS_MODEL,
+    maxSimultaneousLights: MAX_SCENE_LIGHTS,
+  },
+  {
+    id: "enemy-atlan-titan",
+    asset: ENEMY_ATLAN_TITAN_MODEL,
+    maxSimultaneousLights: DISTANT_SKYBOX_LIGHTS,
+  },
+  // 5 Sentinel Courtyard gothic props & Title Slayer Diorama
+  {
+    id: "prop-sentinel-shrine",
+    asset: PROP_SENTINEL_SHRINE_MODEL,
+    maxSimultaneousLights: MAX_SCENE_LIGHTS,
+  },
+  {
+    id: "prop-gothic-arch",
+    asset: PROP_GOTHIC_ARCH_MODEL,
+    maxSimultaneousLights: MAX_SCENE_LIGHTS,
+  },
+  { id: "prop-brazier", asset: PROP_BRAZIER_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
+  { id: "prop-war-banner", asset: PROP_WAR_BANNER_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
+  { id: "slayer-diorama", asset: SLAYER_DIORAMA_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
+];
+
+interface LightCappedMaterial extends Material {
+  usePhysicalLightFalloff?: boolean;
+  disableLighting?: boolean;
+  maxSimultaneousLights?: number;
+}
+
+function normalizeMaterialForScene(material: Material, maxLights: number): void {
+  const mat = material as LightCappedMaterial;
+  const clamped = Math.max(1, Math.min(MAX_SCENE_LIGHTS, Math.floor(maxLights)));
+  if ("usePhysicalLightFalloff" in mat) {
+    mat.usePhysicalLightFalloff = false;
+  }
+  const isUnlit = mat.disableLighting === true;
+  if (!isUnlit) {
+    if (material.isFrozen) {
+      material.unfreeze();
+    }
+    if (typeof mat.maxSimultaneousLights === "number") {
+      mat.maxSimultaneousLights = Math.min(mat.maxSimultaneousLights, clamped);
+    }
+  } else if (!material.isFrozen) {
+    material.freeze();
+  }
+}
+
+interface HellbreakerInstanceOptions extends ModelInstanceOptions {
+  readonly parent?: TransformNode;
+}
+
+/**
+ * Manages asynchronous loading, light-budget capping (<= 4 lights), and instancing
+ * for all 21 compiled `.glb` models in `hellbreaker`.
+ */
+export class HellbreakerModelCatalog {
+  static readonly MODEL_IDS: readonly HellbreakerModelId[] = CATALOG_SPECS.map((spec) => spec.id);
+
+  private readonly scene: Scene;
+  private readonly assets = new Map<HellbreakerModelId, ManagedModelAsset>();
+  private readonly maxLightsById = new Map<HellbreakerModelId, number>();
+  private readonly loadedIds = new Set<HellbreakerModelId>();
+  private readonly hasCustomLoader: boolean;
+  private loadAllPromise: Promise<number> | null = null;
+  private disposed = false;
+
+  constructor(scene: Scene, options?: { readonly loader?: ModelContainerLoader }) {
+    this.scene = scene;
+    this.hasCustomLoader = options?.loader !== undefined;
+
+    if (scene.isDisposed) {
+      return;
+    }
+
+    for (let i = 0; i < CATALOG_SPECS.length; i += 1) {
+      const spec = CATALOG_SPECS[i];
+      if (!spec) {
+        continue;
+      }
+      this.maxLightsById.set(spec.id, spec.maxSimultaneousLights);
+      this.assets.set(
+        spec.id,
+        createManagedModelAsset(spec.asset, scene, {
+          maxSimultaneousLights: spec.maxSimultaneousLights,
+          optimizeTexturelessPbr: true,
+          ...(options?.loader ? { loader: options.loader } : {}),
+        }),
+      );
+    }
+  }
+
+  private isInactive(): boolean {
+    return this.disposed || this.scene.isDisposed;
+  }
+
+  ensureAllLoaded(): Promise<number> {
+    if (this.isInactive()) {
+      return Promise.resolve(0);
+    }
+    if (this.loadAllPromise !== null) {
+      return this.loadAllPromise;
+    }
+
+    // In headless NullEngine unit tests without a mock loader, stay synchronous with procedural fallbacks
+    const isHeadless = !this.scene.getEngine().getRenderingCanvas();
+    if (isHeadless && !this.hasCustomLoader) {
+      return Promise.resolve(0);
+    }
+
+    this.loadAllPromise = this.runLoadAll();
+    return this.loadAllPromise;
+  }
+
+  preloadAll(): Promise<number> {
+    return this.ensureAllLoaded();
+  }
+
+  isLoaded(id: HellbreakerModelId): boolean {
+    return this.assets.get(id)?.isLoaded() ?? false;
+  }
+
+  getLoadedCount(): number {
+    return this.loadedIds.size;
+  }
+
+  getTotalCount(): number {
+    return this.assets.size;
+  }
+
+  getAssetSpec(id: HellbreakerModelId): CompiledModelAsset | undefined {
+    return this.assets.get(id)?.asset;
+  }
+
+  instantiate(id: HellbreakerModelId, options?: HellbreakerInstanceOptions): ModelInstance | null {
+    if (this.isInactive()) {
+      return null;
+    }
+    const managed = this.assets.get(id);
+    if (!managed || !managed.isLoaded()) {
+      return null;
+    }
+
+    const defaultMaxLights = this.maxLightsById.get(id) ?? MAX_SCENE_LIGHTS;
+    const clampedLights =
+      options?.maxSimultaneousLights !== undefined
+        ? Math.max(1, Math.min(MAX_SCENE_LIGHTS, Math.floor(options.maxSimultaneousLights)))
+        : undefined;
+
+    const inst = managed.instantiate({
+      ...(options?.namePrefix !== undefined ? { namePrefix: options.namePrefix } : {}),
+      ...(clampedLights !== undefined ? { maxSimultaneousLights: clampedLights } : {}),
+      ...(options?.freezeWorldMatrix !== undefined
+        ? { freezeWorldMatrix: options.freezeWorldMatrix }
+        : {}),
+      ...(options?.doNotInstantiate !== undefined
+        ? { doNotInstantiate: options.doNotInstantiate }
+        : {}),
+    });
+
+    if (!inst) {
+      return null;
+    }
+
+    if (options?.parent) {
+      inst.root.parent = options.parent;
+    }
+
+    const effectiveCap = clampedLights ?? defaultMaxLights;
+    const childMeshes = inst.root.getChildMeshes(false);
+    for (let i = 0; i < childMeshes.length; i += 1) {
+      const mesh = childMeshes[i];
+      if (!mesh) {
+        continue;
+      }
+      mesh.isPickable = false;
+      if (mesh.material) {
+        normalizeMaterialForScene(mesh.material, effectiveCap);
+      }
+    }
+
+    return inst;
+  }
+
+  /**
+   * Resynchronizes `_lightSources` on every loaded `AssetContainer` source mesh whenever
+   * dynamic pooled PointLights toggle enabled/disabled so `InstancedMesh` surfaces stay lit.
+   */
+  resyncContainerLights(light?: Light): void {
+    if (this.isInactive()) {
+      return;
+    }
+    const disposeOnDisable = light ? !light.isEnabled() : true;
+    for (const managed of this.assets.values()) {
+      const container = managed.getContainer();
+      if (!container) {
+        continue;
+      }
+      for (let i = 0; i < container.meshes.length; i += 1) {
+        const mesh = container.meshes[i];
+        if (!mesh) {
+          continue;
+        }
+        if (light) {
+          if (typeof mesh._resyncLightSource === "function") {
+            mesh._resyncLightSource(light);
+          }
+        } else if (typeof mesh._resyncLightSources === "function") {
+          mesh._resyncLightSources();
+        }
+        if (mesh instanceof Mesh && mesh.instances.length > 0) {
+          for (let j = 0; j < mesh.instances.length; j += 1) {
+            const inst = mesh.instances[j];
+            if (inst && typeof inst._markSubMeshesAsLightDirty === "function") {
+              inst._markSubMeshesAsLightDirty(disposeOnDisable);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.loadAllPromise = null;
+    for (const managed of this.assets.values()) {
+      managed.dispose();
+    }
+    this.assets.clear();
+    this.maxLightsById.clear();
+    this.loadedIds.clear();
+  }
+
+  private async runLoadAll(): Promise<number> {
+    await Promise.all(
+      CATALOG_SPECS.map(async (spec) => {
+        if (this.isInactive()) {
+          return;
+        }
+        const managed = this.assets.get(spec.id);
+        if (!managed) {
+          return;
+        }
+        const ok = await managed.ensureLoaded();
+        if (!ok || this.isInactive()) {
+          return;
+        }
+        const container = managed.getContainer();
+        if (container) {
+          for (let i = 0; i < container.materials.length; i += 1) {
+            const mat = container.materials[i];
+            if (mat) {
+              normalizeMaterialForScene(mat, spec.maxSimultaneousLights);
+            }
+          }
+          for (let i = 0; i < container.meshes.length; i += 1) {
+            const mesh = container.meshes[i];
+            if (!mesh) {
+              continue;
+            }
+            mesh.isPickable = false;
+            if (typeof mesh._resyncLightSources === "function") {
+              mesh._resyncLightSources();
+            }
+          }
+        }
+        this.loadedIds.add(spec.id);
+      }),
+    );
+
+    if (this.isInactive()) {
+      return 0;
+    }
+    return this.loadedIds.size;
+  }
+}

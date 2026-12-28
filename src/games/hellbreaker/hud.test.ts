@@ -1,17 +1,28 @@
 import { describe, expect, it, vi } from "vitest";
+import { DEFAULT_DIFFICULTY_SLIDERS } from "./constants.ts";
 import { HellbreakerHud } from "./hud.ts";
+import { buildHellbreakerStyles } from "./hudStyles.ts";
 import type {
+  AmmoPools,
+  AtlanState,
+  BossHudState,
+  CurrencyState,
+  DifficultySliders,
   GameMode,
   HellbreakerHudActions,
   HellbreakerHudRenderState,
   HellbreakerRecords,
   HudMenuNavInput,
   InputMode,
+  MeleeWeaponId,
   PlayerState,
+  ShieldRuneId,
   ShieldState,
   SimSnapshot,
   SlayerPortraitMood,
+  WeaponId,
 } from "./types.ts";
+import { WEAPON_ORDER } from "./weapons.ts";
 
 class FakeClassList {
   private readonly set = new Set<string>();
@@ -165,9 +176,17 @@ function createActions(): HellbreakerHudActions {
     onStartRun: vi.fn(),
     onResume: vi.fn(),
     onRestart: vi.fn(),
+    onRetryWave: vi.fn(),
     onReturnToTitle: vi.fn(),
     onReturnToLauncher: vi.fn(),
     onToggleMute: vi.fn(),
+    onCloseShrine: vi.fn(),
+    onBuyShrineUpgrade: vi.fn(),
+    onEquipMelee: vi.fn(),
+    onEquipRune: vi.fn(),
+    onSelectWeaponWheel: vi.fn(),
+    onChangeSlider: vi.fn(),
+    onApplyDifficultyPreset: vi.fn(),
   };
 }
 
@@ -188,10 +207,30 @@ function makeRenderState(overrides?: {
   waveBannerText?: string | null;
   waveBannerTimer?: number;
   toastText?: string | null;
+  weaponWheelHovered?: WeaponId | null;
   records?: Partial<HellbreakerRecords>;
   snapshot?: Partial<SimSnapshot>;
   player?: Partial<PlayerState>;
+  ammo?: Partial<AmmoPools>;
+  currencies?: Partial<CurrencyState>;
+  sliders?: Partial<DifficultySliders>;
+  boss?: Partial<BossHudState>;
+  atlan?: Partial<AtlanState>;
 }): HellbreakerHudRenderState {
+  const ammo: AmmoPools = {
+    shells: 14,
+    maxShells: 18,
+    spikes: 60,
+    maxSpikes: 90,
+    cells: 80,
+    maxCells: 120,
+    cores: 8,
+    maxCores: 12,
+    bfcBolts: 1,
+    maxBfcBolts: 2,
+    ...overrides?.ammo,
+  };
+
   const player: PlayerState = {
     x: 0,
     y: 0,
@@ -209,8 +248,24 @@ function makeRenderState(overrides?: {
     maxHp: 100,
     armor: 25,
     maxArmor: 50,
-    shells: 14,
-    maxShells: 18,
+    shells: ammo.shells,
+    maxShells: ammo.maxShells,
+    ammo,
+    equippedWeapon: "combat-shotgun",
+    previousWeapon: "super-shotgun",
+    weaponSwapTimer: 0,
+    weaponSwapDuration: 0.32,
+    weaponCooldown: 0,
+    weaponRecoil: 0,
+    acceleratorHeat: 0,
+    chainshotCharge: 0,
+    chainshotParryCharged: false,
+    impalerEmpowered: false,
+    equippedMelee: "gauntlet",
+    unlockedMelees: ["gauntlet"],
+    equippedRune: "ground-fissure",
+    runeCooldownTimer: 0,
+    autoTurretTimer: 0,
     shieldState: "ready",
     shieldHp: 150,
     maxShieldHp: 150,
@@ -218,12 +273,25 @@ function makeRenderState(overrides?: {
     guardBreakTimer: 0,
     parryWindowTimer: 0,
     parryFlashTimer: 0,
+    shieldCharge: {
+      active: false,
+      timer: 0,
+      maxDuration: 0.65,
+      targetEnemyId: null,
+      dirX: 0,
+      dirZ: -1,
+      cooldown: 0,
+    },
     meleeCharges: 3,
     maxMeleeCharges: 3,
     meleeRechargeProgress: 0,
     meleeComboStep: 0,
     meleeAnimTimer: 0,
     meleeAnimDuration: 0.28,
+    gloryStrikeTimer: 0,
+    gloryStrikeTargetId: null,
+    gloryLockTargetId: null,
+    invulnTimer: 0,
     shotgunCooldown: 0,
     shotgunRecoil: 0,
     muzzleFlashTimer: 0,
@@ -237,20 +305,77 @@ function makeRenderState(overrides?: {
     ...overrides?.player,
   };
 
+  const currencies: CurrencyState = {
+    gold: 75,
+    rubies: 1,
+    wraithstones: 0,
+    essenceCount: 0,
+    lifeSigils: 2,
+    maxLifeSigils: 3,
+    ...overrides?.currencies,
+  };
+
+  const sliders: DifficultySliders = {
+    ...DEFAULT_DIFFICULTY_SLIDERS,
+    ...overrides?.sliders,
+  };
+
+  const boss: BossHudState = {
+    active: false,
+    enemyId: null,
+    name: "Vagary Champion",
+    hp: 900,
+    maxHp: 900,
+    stagger: 0,
+    maxStagger: 100,
+    phase: 1,
+    isTitan: false,
+    ...overrides?.boss,
+  };
+
+  const atlan: AtlanState = {
+    active: false,
+    hullHp: 600,
+    maxHullHp: 600,
+    specialCharge: 0,
+    maxSpecialCharge: 100,
+    comboStep: 0,
+    punchAnimTimer: 0,
+    dodgeWindowTimer: 0,
+    dodgeCooldown: 0,
+    stompCooldown: 0,
+    finisherReady: false,
+    titanId: null,
+    ...overrides?.atlan,
+  };
+
   const snapshot: SimSnapshot = {
     worldRevision: 1,
     mode: overrides?.mode ?? "playing",
+    simMode: atlan.active ? "atlan" : "infantry",
+    biomeMood: "siege-rain",
     wave: 1,
-    totalWaves: 3,
+    totalWaves: 5,
     enemiesRemaining: 4,
     enemiesKilled: 2,
     parriesCount: 1,
+    gloryStrikesCount: 2,
     score: 450,
     elapsedSec: 65.4,
     hitstopTimer: 0,
     slowMoTimer: 0,
     timeScale: 1,
     visualClockSec: 1.0,
+    weaponWheelOpen: false,
+    shrineAvailable: false,
+    shrineNearPlayer: false,
+    purchasedUpgrades: [],
+    currencies,
+    sliders,
+    boss,
+    atlan,
+    activeWaypoint: null,
+    brokenObstacleIds: [],
     player,
     thrownShield: {
       active: false,
@@ -269,12 +394,13 @@ function makeRenderState(overrides?: {
     enemies: [],
     projectiles: [],
     pickups: [],
+    hazards: [],
     ...overrides?.snapshot,
   };
 
   const records: HellbreakerRecords = {
     bestScore: 1200,
-    bestWave: 3,
+    bestWave: 5,
     fastestClearSec: 84.2,
     totalParries: 7,
     ...overrides?.records,
@@ -289,6 +415,7 @@ function makeRenderState(overrides?: {
     waveBannerText: overrides?.waveBannerText ?? null,
     waveBannerTimer: overrides?.waveBannerTimer ?? 0,
     toastText: overrides?.toastText ?? null,
+    weaponWheelHovered: overrides?.weaponWheelHovered ?? null,
   };
 }
 
@@ -307,41 +434,79 @@ describe("HellbreakerHud", () => {
     const hud = new HellbreakerHud(minimalContainer, actions);
 
     expect(() => {
-      hud.render(makeRenderState({ mode: "title" }));
+      hud.sync(makeRenderState({ mode: "title" }));
+      hud.render(makeRenderState({ mode: "playing" }));
       hud.resize(1920, 1080);
-      hud.setFocusedMenuIndex(1);
+      hud.setFocusedMenuIndex(2);
+      expect(hud.getFocusedMenuIndex()).toBe(2);
       hud.setControlsGuideOpen(true);
       expect(hud.isControlsGuideOpen()).toBe(true);
+      hud.setSlidersPanelOpen(true);
+      expect(hud.isSlidersPanelOpen()).toBe(true);
+      expect(hud.isControlsGuideOpen()).toBe(false);
       expect(hud.handleMenuNav({ ...EMPTY_NAV, down: true }, "title")).toBe(false);
       hud.dispose();
     }).not.toThrow();
   });
 
-  it("injects CSS with zero backdrop-filter and scales stage cleanly", () => {
+  it("enforces zero backdrop-filter, >=14px 10-foot TV typography, and non-colliding layout CSS", () => {
+    const css = buildHellbreakerStyles();
+    expect(css.toLowerCase()).not.toContain("backdrop-filter");
+
+    // Verify zero microscopic font sizes (< 14px) anywhere in the stylesheet
+    const fontMatches = [...css.matchAll(/font-size:\s*(\d+)px/g)];
+    expect(fontMatches.length).toBeGreaterThan(20);
+    for (const m of fontMatches) {
+      const px = Number(m[1]);
+      expect(px).toBeGreaterThanOrEqual(14);
+    }
+
+    // Verify pointer hint sits cleanly below top-right currency strip
+    expect(css).toContain(".hb-currency-strip");
+    expect(css).toContain("top: 88px;");
+
+    // Verify top-left objective & top-center compass carry solid dark-slate gradient backdrops
+    const objRule = /\.hb-objective-box\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    const compassRule = /\.hb-compass\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(objRule).toContain("linear-gradient(");
+    expect(objRule).toContain("rgba(7, 13, 14");
+    expect(compassRule).toContain("linear-gradient(");
+    expect(compassRule).toContain("rgba(7, 13, 14");
+
+    // Verify bottom-center survival cluster and bottom-right weapon cluster leave >= 48px gap at 1280px
+    const survivalRule = /\.hb-survival-cluster\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    const weaponRule = /\.hb-weapon-cluster\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    const survivalMaxW = Number(/max-width:\s*(\d+)px/.exec(survivalRule)?.[1] ?? "0");
+    const weaponMaxW = Number(/max-width:\s*(\d+)px/.exec(weaponRule)?.[1] ?? "0");
+    const weaponRight = Number(/right:\s*(\d+)px/.exec(weaponRule)?.[1] ?? "0");
+    expect(survivalMaxW).toBeGreaterThan(0);
+    expect(survivalMaxW).toBeLessThanOrEqual(340);
+    expect(weaponMaxW).toBeGreaterThan(0);
+    expect(weaponMaxW).toBeLessThanOrEqual(360);
+    expect(weaponRight).toBe(64);
+    const survivalRightEdge = 640 + survivalMaxW / 2;
+    const weaponLeftEdge = 1280 - weaponRight - weaponMaxW;
+    expect(weaponLeftEdge - survivalRightEdge).toBeGreaterThanOrEqual(48);
+
     const doc = new FakeDocument();
     const container = doc.createElement("div");
     const hud = new HellbreakerHud(container as unknown as HTMLElement, createActions());
 
-    const styleEl = container.findOne((el) => el.tagName === "STYLE");
-    expect(styleEl).not.toBeNull();
-    expect(styleEl?.textContent.toLowerCase()).not.toContain("backdrop-filter");
-
     const stage = container.findOne((el) => el.classList.contains("hb-hud-stage"));
     expect(stage?.style["transform"]).toContain("scale(1.0000)");
-
     hud.resize(1920, 1080);
     expect(stage?.style["transform"]).toContain("scale(1.5000)");
     hud.resize(1920, 1080); // cached no-op
     hud.dispose();
   });
 
-  it("renders Title overlay, records, and supports full menu navigation & mouse clicks", () => {
+  it("renders Title overlay with Difficulty Preset cycling, records, and mouse clicks", () => {
     const doc = new FakeDocument();
     const container = doc.createElement("div");
     const actions = createActions();
     const hud = new HellbreakerHud(container as unknown as HTMLElement, actions);
 
-    hud.render(
+    hud.sync(
       makeRenderState({
         mode: "title",
         records: { bestScore: 0, bestWave: 0, fastestClearSec: 0, totalParries: 0 },
@@ -353,40 +518,37 @@ describe("HellbreakerHud", () => {
     expect(titleOverlay?.classList.contains("hb-hidden")).toBe(false);
     expect(playingHud?.classList.contains("hb-hidden")).toBe(true);
 
-    const recordsStrip = container.findOne((el) => el.classList.contains("hb-records-strip"));
-    expect(recordsStrip?.children.length).toBe(4);
+    const titleButtons = titleOverlay?.findAll((el) => el.tagName === "BUTTON") ?? [];
+    expect(titleButtons.length).toBe(3);
 
-    // Navigate down -> focus index 1 ("RETURN TO LAUNCHER"), wrap -> 0 ("PLAY SIEGE")
+    // Focus 0 -> PLAY SIEGE, Focus 1 -> DIFFICULTY preset, Focus 2 -> RETURN TO LAUNCHER
     expect(hud.getFocusedMenuIndex()).toBe(0);
-    expect(hud.handleMenuNav({ ...EMPTY_NAV, down: true }, "title")).toBe(true);
-    expect(hud.getFocusedMenuIndex()).toBe(1);
-    expect(hud.handleMenuNav({ ...EMPTY_NAV, up: true }, "title")).toBe(true);
-    expect(hud.getFocusedMenuIndex()).toBe(0);
-
-    // Confirm PLAY SIEGE
     expect(hud.handleMenuNav({ ...EMPTY_NAV, confirm: true }, "title")).toBe(true);
     expect(actions.onStartRun).toHaveBeenCalledTimes(1);
 
+    expect(hud.handleMenuNav({ ...EMPTY_NAV, down: true }, "title")).toBe(true);
+    expect(hud.getFocusedMenuIndex()).toBe(1);
+    expect(hud.handleMenuNav({ ...EMPTY_NAV, right: true }, "title")).toBe(true);
+    expect(actions.onApplyDifficultyPreset).toHaveBeenCalledWith("ultra-violence");
+    expect(hud.handleMenuNav({ ...EMPTY_NAV, left: true }, "title")).toBe(true);
+    expect(actions.onApplyDifficultyPreset).toHaveBeenCalledWith("aspiring-slayer");
+
+    // Non-primary click ignored, primary click activates Return to Launcher
+    titleButtons[2]?.dispatch("mouseenter");
+    expect(hud.getFocusedMenuIndex()).toBe(2);
+    titleButtons[2]?.dispatch("click", { button: 2 });
+    expect(actions.onReturnToLauncher).not.toHaveBeenCalled();
+    titleButtons[2]?.dispatch("click", { button: 0, stopPropagation: vi.fn() });
+    expect(actions.onReturnToLauncher).toHaveBeenCalledTimes(1);
+
     // Cancel on title returns to launcher
     expect(hud.handleMenuNav({ ...EMPTY_NAV, cancel: true }, "title")).toBe(true);
-    expect(actions.onReturnToLauncher).toHaveBeenCalledTimes(1);
-
-    // Non-primary mouse click ignored, primary click activates
-    const titleButtons = titleOverlay?.findAll((el) => el.tagName === "BUTTON") ?? [];
-    expect(titleButtons.length).toBe(2);
-    titleButtons[1]?.dispatch("mouseenter");
-    expect(hud.getFocusedMenuIndex()).toBe(1);
-    titleButtons[1]?.dispatch("click", { button: 2 });
-    expect(actions.onReturnToLauncher).toHaveBeenCalledTimes(1);
-    titleButtons[1]?.dispatch("click", { button: 0, stopPropagation: vi.fn() });
     expect(actions.onReturnToLauncher).toHaveBeenCalledTimes(2);
 
-    // Playing mode ignores handleMenuNav
-    expect(hud.handleMenuNav({ ...EMPTY_NAV, confirm: true }, "playing")).toBe(false);
     hud.dispose();
   });
 
-  it("renders combat HUD, retractable saw teeth, all moods, vignettes, and zero per-frame DOM churn", () => {
+  it("renders all combat HUD clusters (compass, boss bar, Atlan meter, currencies, 8 weapons, 4 reticles, 3 melees, 4 runes, Glory lock) with zero per-frame DOM churn", () => {
     const doc = new FakeDocument();
     const container = doc.createElement("div");
     const hud = new HellbreakerHud(container as unknown as HTMLElement, createActions());
@@ -395,20 +557,29 @@ describe("HellbreakerHud", () => {
       mode: "playing",
       inputMode: "keyboard-mouse",
       pointerLocked: false,
-      waveBannerText: "WAVE 1 · IMP STALKERS",
+      waveBannerText: "WAVE 1 · SIEGE VANGUARD",
       waveBannerTimer: 2.0,
       toastText: "+3 SHELLS",
+      currencies: { gold: 120, rubies: 2, wraithstones: 1, lifeSigils: 2, maxLifeSigils: 3 },
+      ammo: { shells: 4, maxShells: 18 },
+      snapshot: {
+        shrineAvailable: true,
+        shrineNearPlayer: true,
+        activeWaypoint: { id: "wp-shrine", label: "Shrine", kind: "shrine", x: 5, y: 0, z: -15 },
+      },
       player: {
         hp: 82,
         armor: 30,
-        shells: 4,
+        yaw: 0.4,
         meleeCharges: 2,
+        maxMeleeCharges: 4,
         meleeRechargeProgress: 0.5,
-        shotgunRecoil: 0.4,
+        weaponRecoil: 0.4,
         sprinting: true,
         hitMarkerTimer: 0.1,
         damageFlashTimer: 0.25,
         damageDirectionRad: Math.PI / 2,
+        gloryLockTargetId: 7,
       },
     });
     hud.render(baseState);
@@ -417,6 +588,14 @@ describe("HellbreakerHud", () => {
     const armorEl = container.findOne((el) => el.classList.contains("hb-armor-num"));
     const ammoEl = container.findOne((el) => el.classList.contains("hb-ammo-count"));
     const teethEl = container.findOne((el) => el.getAttribute("data-shield-teeth") === "true");
+    const compassEl = container.findOne((el) => el.dataset["compass"] === "true");
+    const bossEl = container.findOne((el) => el.dataset["bossBar"] === "true");
+    const gloryEl = container.findOne((el) => el.dataset["gloryLock"] === "true");
+    const shrinePrompt = container.findOne((el) => el.dataset["shrinePrompt"] === "true");
+    const goldEl = container.findOne((el) => el.dataset["currency"] === "gold");
+    const rubyEl = container.findOne((el) => el.dataset["currency"] === "ruby");
+    const wraithEl = container.findOne((el) => el.dataset["currency"] === "wraithstone");
+    const sigilEl = container.findOne((el) => el.dataset["currency"] === "life-sigil");
     const pointerHint = container.findOne((el) => el.classList.contains("hb-pointer-hint"));
 
     expect(hpEl?.textContent).toBe("82");
@@ -424,28 +603,142 @@ describe("HellbreakerHud", () => {
     expect(ammoEl?.textContent).toBe("4");
     expect(ammoEl?.classList.contains("is-low")).toBe(true);
     expect(teethEl?.getAttribute("data-retracted")).toBe("false");
+    expect(compassEl?.classList.contains("hb-hidden")).toBe(false);
+    expect(compassEl?.findAll((el) => el.classList.contains("hb-compass-dot")).length).toBe(11);
+    expect(bossEl?.classList.contains("hb-hidden")).toBe(true);
+    expect(gloryEl?.classList.contains("hb-hidden")).toBe(false);
+    expect(shrinePrompt?.classList.contains("hb-hidden")).toBe(false);
+    expect(goldEl?.textContent).toBe("120");
+    expect(rubyEl?.textContent).toBe("2");
+    expect(wraithEl?.textContent).toBe("1");
+    expect(sigilEl?.textContent).toBe("2/3");
     expect(pointerHint?.classList.contains("hb-hidden")).toBe(false);
 
-    // Second render with identical state must cause ZERO DOM text/attribute churn
-    const hpMutBefore = hpEl?.textMutations ?? 0;
-    const ammoMutBefore = ammoEl?.textMutations ?? 0;
-    const teethAttrBefore = teethEl?.attrMutations ?? 0;
+    // Identical second render must cause ZERO DOM churn
+    const hpMut = hpEl?.textMutations ?? 0;
+    const ammoMut = ammoEl?.textMutations ?? 0;
+    const goldMut = goldEl?.textMutations ?? 0;
+    const teethAttr = teethEl?.attrMutations ?? 0;
     hud.render(baseState);
-    expect(hpEl?.textMutations).toBe(hpMutBefore);
-    expect(ammoEl?.textMutations).toBe(ammoMutBefore);
-    expect(teethEl?.attrMutations).toBe(teethAttrBefore);
+    expect(hpEl?.textMutations).toBe(hpMut);
+    expect(ammoEl?.textMutations).toBe(ammoMut);
+    expect(goldEl?.textMutations).toBe(goldMut);
+    expect(teethEl?.attrMutations).toBe(teethAttr);
 
-    // Shield states & saw teeth retraction + parry + guard-broken
-    const states: ShieldState[] = [
+    // Boss HP & Violet Stagger Bar swaps cleanly with 11-dot Compass
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        snapshot: { wave: 4 },
+        boss: {
+          active: true,
+          enemyId: 99,
+          name: "Vagary Champion",
+          hp: 450,
+          maxHp: 900,
+          stagger: 65,
+          maxStagger: 100,
+          phase: 2,
+          isTitan: false,
+        },
+      }),
+    );
+    expect(compassEl?.classList.contains("hb-hidden")).toBe(true);
+    expect(bossEl?.classList.contains("hb-hidden")).toBe(false);
+    const bossHpFill = container.findOne((el) => el.dataset["bossHpFill"] === "true");
+    const bossStaggerFill = container.findOne((el) => el.dataset["bossStaggerFill"] === "true");
+    expect(bossHpFill?.style["width"]).toBe("50%");
+    expect(bossStaggerFill?.style["width"]).toBe("65%");
+
+    // Wave 5 Atlan Finisher Meter + Hell Titan Boss Bar
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        snapshot: { wave: 5 },
+        boss: {
+          active: true,
+          enemyId: 100,
+          name: "Hell Titan",
+          hp: 1200,
+          maxHp: 2000,
+          stagger: 40,
+          maxStagger: 100,
+          phase: 1,
+          isTitan: true,
+        },
+        atlan: {
+          active: true,
+          hullHp: 420,
+          maxHullHp: 600,
+          specialCharge: 100,
+          maxSpecialCharge: 100,
+          finisherReady: true,
+          stompCooldown: 2.5,
+        },
+      }),
+    );
+    const atlanMeter = container.findOne((el) => el.dataset["atlanMeter"] === "true");
+    expect(atlanMeter?.classList.contains("hb-hidden")).toBe(false);
+    expect(atlanMeter?.classList.contains("is-ready")).toBe(true);
+    expect(hpEl?.textContent).toBe("420");
+
+    // Cycle all 8 firearms, 4 reticles, 3 melees, 4 Shield Runes, 8 Shield states & 7 portrait moods
+    const reticleEl = container.findOne((el) => el.classList.contains("hb-reticle"));
+    for (const weaponId of WEAPON_ORDER) {
+      hud.render(
+        makeRenderState({
+          mode: "playing",
+          player: {
+            equippedWeapon: weaponId,
+            acceleratorHeat: 0.85,
+            chainshotParryCharged: true,
+            impalerEmpowered: true,
+          },
+        }),
+      );
+      expect(
+        container.findOne((el) => el.getAttribute("data-weapon-svg") === weaponId),
+      ).not.toBeNull();
+    }
+    expect(reticleEl?.dataset["reticleStyle"]).toBe("bfc-halo");
+
+    const melees: MeleeWeaponId[] = ["gauntlet", "flail", "dreadmace"];
+    for (const meleeId of melees) {
+      hud.render(makeRenderState({ mode: "playing", player: { equippedMelee: meleeId } }));
+      expect(
+        container.findOne((el) => el.getAttribute("data-melee-svg") === meleeId),
+      ).not.toBeNull();
+    }
+
+    const runes: ShieldRuneId[] = [
+      "ground-fissure",
+      "holy-swarm",
+      "auto-turret",
+      "heaven-splitter",
+    ];
+    for (const runeId of runes) {
+      hud.render(
+        makeRenderState({
+          mode: "playing",
+          player: { equippedRune: runeId, runeCooldownTimer: 1.5 },
+        }),
+      );
+      const badge = container.findOne((el) => el.dataset["shieldRune"] === runeId);
+      expect(badge).not.toBeNull();
+      expect(badge?.classList.contains("is-cooldown")).toBe(true);
+    }
+
+    const shieldStates: ShieldState[] = [
       "raising",
       "blocking",
+      "charging",
       "thrown",
       "embedded",
       "recalling",
       "guard-broken",
       "ready",
     ];
-    for (const shieldState of states) {
+    for (const shieldState of shieldStates) {
       hud.render(
         makeRenderState({
           mode: "playing",
@@ -453,6 +746,15 @@ describe("HellbreakerHud", () => {
             shieldState,
             shieldHp: shieldState === "guard-broken" ? 0 : 120,
             parryFlashTimer: shieldState === "blocking" ? 0.15 : 0,
+            shieldCharge: {
+              active: shieldState === "charging",
+              timer: shieldState === "charging" ? 0.2 : 0,
+              maxDuration: 0.65,
+              targetEnemyId: null,
+              dirX: 0,
+              dirZ: -1,
+              cooldown: shieldState === "ready" ? 0.5 : 0,
+            },
           },
         }),
       );
@@ -461,12 +763,12 @@ describe("HellbreakerHud", () => {
       expect(teethEl?.getAttribute("data-retracted")).toBe(expectedRetracted ? "true" : "false");
     }
 
-    // Critical HP, empty ammo, kill marker & all portrait moods
     const moods: SlayerPortraitMood[] = [
       "neutral",
       "firing",
       "parry",
       "hurt",
+      "bruised",
       "critical",
       "victory",
     ];
@@ -475,13 +777,8 @@ describe("HellbreakerHud", () => {
       hud.render(
         makeRenderState({
           mode: "playing",
-          player: {
-            hp: 18,
-            shells: 0,
-            killMarkerTimer: 0.2,
-            damageFlashTimer: 0,
-            portraitMood: mood,
-          },
+          ammo: { shells: 0 },
+          player: { hp: 18, killMarkerTimer: 0.2, portraitMood: mood },
         }),
       );
       expect(portraitSvg?.getAttribute("data-portrait-mood")).toBe(mood);
@@ -489,107 +786,251 @@ describe("HellbreakerHud", () => {
     expect(hpEl?.classList.contains("is-critical")).toBe(true);
     expect(ammoEl?.classList.contains("is-empty")).toBe(true);
 
-    // Returning to title clears vignettes cleanly
-    hud.render(makeRenderState({ mode: "title" }));
-    const lowHpVig = container.findOne((el) => el.classList.contains("hb-lowhp-vignette"));
-    expect(lowHpVig?.classList.contains("is-active")).toBe(false);
     hud.dispose();
   });
 
-  it("switches dynamically between KBM keycaps and shared Xbox SVG glyphs", () => {
-    const doc = new FakeDocument();
-    const container = doc.createElement("div");
-    const hud = new HellbreakerHud(container as unknown as HTMLElement, createActions());
-
-    hud.render(makeRenderState({ mode: "paused", inputMode: "keyboard-mouse" }));
-    expect(container.findAll((el) => el.classList.contains("hb-keycap")).length).toBeGreaterThan(0);
-    expect(container.findAll((el) => el.tagName === "IMG").length).toBe(0);
-
-    hud.render(makeRenderState({ mode: "paused", inputMode: "gamepad" }));
-    const xboxImgs = container.findAll(
-      (el) => el.tagName === "IMG" && typeof el.dataset["xboxGlyph"] === "string",
-    );
-    expect(xboxImgs.length).toBeGreaterThan(6);
-    const glyphs = new Set(xboxImgs.map((img) => img.dataset["xboxGlyph"]));
-    expect(glyphs.has("LB")).toBe(true);
-    expect(glyphs.has("RB")).toBe(true);
-    expect(glyphs.has("LT")).toBe(true);
-    expect(glyphs.has("RT")).toBe(true);
-    hud.dispose();
-  });
-
-  it("handles Pause menu, Controls Guide toggle, Mute toggle, Victory & Defeat overlays", () => {
+  it("renders 3-Card Sentinel Shrine UI and supports full gamepad/keyboard/mouse upgrade & loadout flows", () => {
     const doc = new FakeDocument();
     const container = doc.createElement("div");
     const actions = createActions();
     const hud = new HellbreakerHud(container as unknown as HTMLElement, actions);
 
-    // Pause menu
-    hud.render(makeRenderState({ mode: "paused", muted: false }));
+    hud.render(
+      makeRenderState({
+        mode: "shrine",
+        currencies: { gold: 150, rubies: 2, wraithstones: 1, lifeSigils: 2, maxLifeSigils: 3 },
+        snapshot: { purchasedUpgrades: ["shotgun-blast", "unlock-flail"] },
+        player: {
+          equippedRune: "ground-fissure",
+          equippedMelee: "gauntlet",
+          unlockedMelees: ["gauntlet", "flail"],
+        },
+      }),
+    );
+
+    const shrineOverlay = container.findOne((el) => el.dataset["overlay"] === "shrine");
+    const playingHud = container.findOne((el) => el.dataset["hud"] === "playing");
+    expect(shrineOverlay?.classList.contains("hb-hidden")).toBe(false);
+    expect(playingHud?.classList.contains("hb-hidden")).toBe(true);
+
+    // 3 hero cards: guns (active), shield & melee (secondary affordable)
+    const gunsCard = container.findOne((el) => el.dataset["shrineCard"] === "guns");
+    const shieldCard = container.findOne((el) => el.dataset["shrineCard"] === "shield");
+    const meleeCard = container.findOne((el) => el.dataset["shrineCard"] === "melee");
+    expect(gunsCard?.classList.contains("is-active")).toBe(true);
+    expect(shieldCard?.classList.contains("is-secondary")).toBe(true);
+    expect(meleeCard?.classList.contains("is-secondary")).toBe(true);
+
+    // Row 0 in guns is owned ("shotgun-blast"); move down to row 1 ("shredder-pincushion") & buy
+    expect(hud.handleMenuNav({ ...EMPTY_NAV, down: true }, "shrine")).toBe(true);
+    expect(hud.handleMenuNav({ ...EMPTY_NAV, confirm: true }, "shrine")).toBe(true);
+    expect(actions.onBuyShrineUpgrade).toHaveBeenCalledWith("shredder-pincushion");
+
+    // Tab right -> SHIELD card, navigate down to rune items (index 4 = ground-fissure, index 5 = holy-swarm)
+    expect(hud.handleMenuNav({ ...EMPTY_NAV, tabRight: true }, "shrine")).toBe(true);
+    expect(shieldCard?.classList.contains("is-active")).toBe(true);
+    for (let i = 0; i < 4; i += 1) {
+      hud.handleMenuNav({ ...EMPTY_NAV, down: true }, "shrine");
+    }
+    expect(hud.handleMenuNav({ ...EMPTY_NAV, confirm: true }, "shrine")).toBe(true);
+    expect(actions.onEquipRune).toHaveBeenCalledWith("holy-swarm");
+
+    // Click Iron Flail button inside MELEE card (unlocked -> calls onEquipMelee)
+    const flailBtn = container.findOne((el) => el.dataset["equipMelee"] === "flail");
+    flailBtn?.dispatch("click", { button: 0 });
+    expect(actions.onEquipMelee).toHaveBeenCalledWith("flail");
+
+    // Click locked Dreadmace -> ignored
+    const maceBtn = container.findOne((el) => el.dataset["equipMelee"] === "dreadmace");
+    maceBtn?.dispatch("click", { button: 0 });
+    expect(actions.onEquipMelee).toHaveBeenCalledTimes(1);
+
+    // Click upgrade row directly + test left/up nav & rune click in Shrine
+    const powerTossBtn = container.findOne((el) => el.dataset["upgradeId"] === "shield-power-toss");
+    powerTossBtn?.dispatch("mouseenter");
+    powerTossBtn?.dispatch("click", { button: 0 });
+    expect(actions.onBuyShrineUpgrade).toHaveBeenCalledWith("shield-power-toss");
+    const turretRuneBtn = container.findOne((el) => el.dataset["equipRune"] === "auto-turret");
+    turretRuneBtn?.dispatch("mouseenter");
+    turretRuneBtn?.dispatch("click", { button: 0 });
+    expect(actions.onEquipRune).toHaveBeenCalledWith("auto-turret");
+    expect(hud.handleMenuNav({ ...EMPTY_NAV, left: true }, "shrine")).toBe(true);
+    expect(hud.handleMenuNav({ ...EMPTY_NAV, up: true }, "shrine")).toBe(true);
+
+    // Cancel closes Shrine
+    expect(hud.handleMenuNav({ ...EMPTY_NAV, cancel: true }, "shrine")).toBe(true);
+    expect(actions.onCloseShrine).toHaveBeenCalledTimes(1);
+
+    // Close button click also closes Shrine
+    const closeBtn = container.findOne((el) => el.dataset["shrineClose"] === "true");
+    closeBtn?.dispatch("click", { button: 0 });
+    expect(actions.onCloseShrine).toHaveBeenCalledTimes(2);
+
+    hud.dispose();
+  });
+
+  it("renders 0.15x Slow-Mo Radial Weapon Wheel with all 8 weapons and melee/rune quick-toggle", () => {
+    const doc = new FakeDocument();
+    const container = doc.createElement("div");
+    const actions = createActions();
+    const hud = new HellbreakerHud(container as unknown as HTMLElement, actions);
+
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        snapshot: { weaponWheelOpen: true },
+        weaponWheelHovered: "accelerator",
+        player: {
+          equippedWeapon: "combat-shotgun",
+          equippedMelee: "gauntlet",
+          unlockedMelees: ["gauntlet", "flail"],
+          equippedRune: "ground-fissure",
+        },
+      }),
+    );
+
+    const wheelOverlay = container.findOne((el) => el.dataset["overlay"] === "weapon-wheel");
+    expect(wheelOverlay?.classList.contains("hb-hidden")).toBe(false);
+    const nodes =
+      wheelOverlay?.findAll((el) => typeof el.dataset["wheelWeapon"] === "string") ?? [];
+    expect(nodes.length).toBe(8);
+
+    // Click Cycler slice
+    const cyclerNode = container.findOne((el) => el.dataset["wheelWeapon"] === "cycler");
+    cyclerNode?.dispatch("click", { button: 0 });
+    expect(actions.onSelectWeaponWheel).toHaveBeenCalledWith("cycler");
+
+    // Quick-toggle Melee & Rune buttons
+    const quickMelee = container.findOne((el) => el.dataset["wheelQuickMelee"] === "true");
+    const quickRune = container.findOne((el) => el.dataset["wheelQuickRune"] === "true");
+    quickMelee?.dispatch("click", { button: 0 });
+    expect(actions.onEquipMelee).toHaveBeenCalledWith("flail");
+    quickRune?.dispatch("click", { button: 0 });
+    expect(actions.onEquipRune).toHaveBeenCalledWith("holy-swarm");
+
+    // D-Pad navigation selects prev/next/confirm weapon while wheel is open
+    cyclerNode?.dispatch("mouseenter");
+    expect(hud.handleMenuNav({ ...EMPTY_NAV, right: true }, "playing")).toBe(true);
+    expect(hud.handleMenuNav({ ...EMPTY_NAV, left: true }, "playing")).toBe(true);
+    expect(hud.handleMenuNav({ ...EMPTY_NAV, confirm: true }, "playing")).toBe(true);
+    expect(actions.onSelectWeaponWheel).toHaveBeenCalledTimes(4);
+
+    // Closed wheel ignores playing nav
+    hud.render(makeRenderState({ mode: "playing", snapshot: { weaponWheelOpen: false } }));
+    expect(hud.handleMenuNav({ ...EMPTY_NAV, confirm: true }, "playing")).toBe(false);
+
+    hud.dispose();
+  });
+
+  it("handles Pause menu, live Difficulty Sliders navigation, Controls Guide, KBM/Xbox glyphs, and Victory/Defeat", () => {
+    const doc = new FakeDocument();
+    const container = doc.createElement("div");
+    const actions = createActions();
+    const hud = new HellbreakerHud(container as unknown as HTMLElement, actions);
+
+    // KBM vs Gamepad glyph switching
+    hud.render(makeRenderState({ mode: "paused", inputMode: "keyboard-mouse", muted: false }));
+    expect(container.findAll((el) => el.classList.contains("hb-keycap")).length).toBeGreaterThan(0);
+    expect(container.findAll((el) => el.tagName === "IMG").length).toBe(0);
+
+    hud.render(makeRenderState({ mode: "paused", inputMode: "gamepad", muted: false }));
+    const xboxImgs = container.findAll(
+      (el) => el.tagName === "IMG" && typeof el.dataset["xboxGlyph"] === "string",
+    );
+    expect(xboxImgs.length).toBeGreaterThan(8);
+    const glyphs = new Set(xboxImgs.map((img) => img.dataset["xboxGlyph"]));
+    expect(glyphs.has("LB")).toBe(true);
+    expect(glyphs.has("RB")).toBe(true);
+    expect(glyphs.has("LT")).toBe(true);
+    expect(glyphs.has("RT")).toBe(true);
+    expect(glyphs.has("Y")).toBe(true);
+    expect(glyphs.has("X")).toBe(true);
+
+    const slidersPanel = container.findOne((el) => el.dataset["panel"] === "sliders");
     const controlsPanel = container.findOne((el) => el.dataset["panel"] === "controls");
+    expect(slidersPanel?.classList.contains("hb-hidden")).toBe(true);
     expect(controlsPanel?.classList.contains("hb-hidden")).toBe(true);
 
-    // Focus item 2 -> CONTROLS GUIDE, confirm opens it
-    hud.setFocusedMenuIndex(2);
+    // Open Difficulty Sliders (index 1)
+    hud.setFocusedMenuIndex(1);
     expect(hud.handleMenuNav({ ...EMPTY_NAV, confirm: true }, "paused")).toBe(true);
-    expect(hud.isControlsGuideOpen()).toBe(true);
-    expect(controlsPanel?.classList.contains("hb-hidden")).toBe(false);
+    expect(hud.isSlidersPanelOpen()).toBe(true);
+    expect(slidersPanel?.classList.contains("hb-hidden")).toBe(false);
 
-    // First cancel closes Controls Guide without calling onResume
+    // Row 0 -> Presets (right cycles preset)
+    expect(hud.handleMenuNav({ ...EMPTY_NAV, right: true }, "paused")).toBe(true);
+    expect(actions.onApplyDifficultyPreset).toHaveBeenCalledWith("ultra-violence");
+
+    // Row 1 -> gameSpeed slider (right increments, left decrements)
+    expect(hud.handleMenuNav({ ...EMPTY_NAV, down: true }, "paused")).toBe(true);
+    expect(hud.handleMenuNav({ ...EMPTY_NAV, right: true }, "paused")).toBe(true);
+    expect(actions.onChangeSlider).toHaveBeenCalledWith("gameSpeed", 1);
+    expect(hud.handleMenuNav({ ...EMPTY_NAV, left: true }, "paused")).toBe(true);
+    expect(actions.onChangeSlider).toHaveBeenCalledWith("gameSpeed", -1);
+
+    // Click + and - buttons on sliders & preset button directly
+    const parryIncBtn = container.findOne((el) => el.dataset["sliderStep"] === "parryWindowTier:1");
+    parryIncBtn?.dispatch("click", { button: 0 });
+    expect(actions.onChangeSlider).toHaveBeenCalledWith("parryWindowTier", 1);
+    const speedDecBtn = container.findOne((el) => el.dataset["sliderStep"] === "gameSpeed:-1");
+    speedDecBtn?.dispatch("click", { button: 0 });
+    expect(actions.onChangeSlider).toHaveBeenCalledWith("gameSpeed", -1);
+    const nightmareBtn = container.findOne((el) => el.dataset["preset"] === "nightmare");
+    nightmareBtn?.dispatch("click", { button: 0 });
+    expect(actions.onApplyDifficultyPreset).toHaveBeenCalledWith("nightmare");
+
+    // Navigate up in Sliders and cancel closes Sliders cleanly
+    expect(hud.handleMenuNav({ ...EMPTY_NAV, up: true }, "paused")).toBe(true);
+    expect(hud.handleMenuNav({ ...EMPTY_NAV, cancel: true }, "paused")).toBe(true);
+    expect(hud.isSlidersPanelOpen()).toBe(false);
+    expect(actions.onResume).not.toHaveBeenCalled();
+
+    // Tab switch opens Sliders then swaps Sliders -> Controls Guide cleanly
+    expect(hud.handleMenuNav({ ...EMPTY_NAV, tabRight: true }, "paused")).toBe(true);
+    expect(hud.isSlidersPanelOpen()).toBe(true);
+    expect(hud.handleMenuNav({ ...EMPTY_NAV, tabRight: true }, "paused")).toBe(true);
+    expect(hud.isControlsGuideOpen()).toBe(true);
+    expect(hud.isSlidersPanelOpen()).toBe(false);
+
+    // First cancel closes Controls Guide without resuming; second cancel resumes
     expect(hud.handleMenuNav({ ...EMPTY_NAV, cancel: true }, "paused")).toBe(true);
     expect(hud.isControlsGuideOpen()).toBe(false);
     expect(actions.onResume).not.toHaveBeenCalled();
-
-    // Second cancel resumes
     expect(hud.handleMenuNav({ ...EMPTY_NAV, cancel: true }, "paused")).toBe(true);
     expect(actions.onResume).toHaveBeenCalledTimes(1);
 
-    // Focus item 3 -> AUDIO toggle
+    // Mute toggle (index 3)
     hud.setFocusedMenuIndex(3);
-    expect(hud.handleMenuNav({ ...EMPTY_NAV, confirm: true }, "paused")).toBe(true);
+    hud.handleMenuNav({ ...EMPTY_NAV, confirm: true }, "paused");
     expect(actions.onToggleMute).toHaveBeenCalledTimes(1);
     hud.render(makeRenderState({ mode: "paused", muted: true }));
-    const mutedBtn = container.findOne((el) => el.textContent === "AUDIO: MUTED");
-    expect(mutedBtn).not.toBeNull();
-
-    // Focus item 1 -> RESTART SIEGE, item 0 -> RESUME, item 4 -> RETURN TO LAUNCHER
-    hud.setFocusedMenuIndex(1);
-    hud.handleMenuNav({ ...EMPTY_NAV, confirm: true }, "paused");
-    expect(actions.onRestart).toHaveBeenCalledTimes(1);
-    hud.setFocusedMenuIndex(0);
-    hud.handleMenuNav({ ...EMPTY_NAV, confirm: true }, "paused");
-    expect(actions.onResume).toHaveBeenCalledTimes(2);
-    hud.setFocusedMenuIndex(4);
-    hud.handleMenuNav({ ...EMPTY_NAV, confirm: true }, "paused");
-    expect(actions.onReturnToLauncher).toHaveBeenCalledTimes(1);
+    expect(container.findOne((el) => el.textContent === "AUDIO: MUTED")).not.toBeNull();
 
     // Victory overlay
-    hud.render(makeRenderState({ mode: "victory", snapshot: { score: 2500, elapsedSec: 128.4 } }));
+    hud.render(makeRenderState({ mode: "victory", snapshot: { score: 3200, elapsedSec: 128.4 } }));
     const outcomeOverlay = container.findOne((el) => el.dataset["overlay"] === "victory");
     expect(outcomeOverlay?.classList.contains("hb-hidden")).toBe(false);
     hud.handleMenuNav({ ...EMPTY_NAV, confirm: true }, "victory");
-    expect(actions.onRestart).toHaveBeenCalledTimes(2);
-    hud.handleMenuNav({ ...EMPTY_NAV, cancel: true }, "victory");
-    expect(actions.onReturnToTitle).toHaveBeenCalledTimes(1);
+    expect(actions.onRestart).toHaveBeenCalledTimes(1);
 
-    // Defeat overlay
+    // Defeat overlay -> index 0 is RETRY WAVE
     hud.render(makeRenderState({ mode: "defeat" }));
     expect(outcomeOverlay?.dataset["overlay"]).toBe("defeat");
-    hud.setFocusedMenuIndex(1);
     hud.handleMenuNav({ ...EMPTY_NAV, confirm: true }, "defeat");
-    expect(actions.onReturnToTitle).toHaveBeenCalledTimes(2);
-    hud.setFocusedMenuIndex(2);
-    hud.handleMenuNav({ ...EMPTY_NAV, confirm: true }, "defeat");
-    expect(actions.onReturnToLauncher).toHaveBeenCalledTimes(2);
+    expect(actions.onRetryWave).toHaveBeenCalledTimes(1);
 
-    // Dispose cleans root from container and makes future nav no-op
+    // Cancel on Defeat returns to Title
+    hud.handleMenuNav({ ...EMPTY_NAV, cancel: true }, "defeat");
+    expect(actions.onReturnToTitle).toHaveBeenCalledTimes(1);
+
+    // Dispose cleans up root
     hud.dispose();
     expect(container.children.length).toBe(0);
     expect(hud.handleMenuNav({ ...EMPTY_NAV, confirm: true }, "defeat")).toBe(false);
-    hud.dispose(); // idempotent
+    hud.dispose();
   });
 
-  it("shows playingHud only during playing mode and clears vignettes and reticle parry ring behind overlays", () => {
+  it("hides playingHud and clears all vignettes & parry ring across every non-playing mode", () => {
     const doc = new FakeDocument();
     const container = doc.createElement("div");
     const hud = new HellbreakerHud(container as unknown as HTMLElement, createActions());
@@ -599,44 +1040,12 @@ describe("HellbreakerHud", () => {
     const lowHpVig = container.findOne((el) => el.classList.contains("hb-lowhp-vignette"));
     const parryVig = container.findOne((el) => el.classList.contains("hb-parry-vignette"));
     const parryRing = container.findOne((el) => el.classList.contains("hb-reticle-parry-ring"));
-    const shieldStatus = container.findOne((el) => el.classList.contains("hb-shield-status"));
 
-    // Title hides playingHud
-    hud.render(makeRenderState({ mode: "title" }));
-    expect(playingHud?.classList.contains("hb-hidden")).toBe(true);
-
-    // Playing shows playingHud and activates damage, low-HP, and parry indicators
-    hud.render(
-      makeRenderState({
-        mode: "playing",
-        player: {
-          hp: 15,
-          shieldState: "ready",
-          shieldHp: 150,
-          damageFlashTimer: 0.3,
-          parryFlashTimer: 0.2,
-        },
-      }),
-    );
-    expect(playingHud?.classList.contains("hb-hidden")).toBe(false);
-    expect(damageVig?.style["opacity"]).not.toBe("0");
-    expect(lowHpVig?.classList.contains("is-active")).toBe(true);
-    expect(parryVig?.classList.contains("is-active")).toBe(true);
-    expect(parryRing?.classList.contains("is-active")).toBe(true);
-    expect(shieldStatus?.textContent).toBe("PARRY");
-
-    // Overlay modes (paused, victory, defeat, title) hide playingHud and clear all vignettes & parry ring
-    for (const overlayMode of ["paused", "victory", "defeat", "title"] as const) {
+    for (const overlayMode of ["title", "paused", "shrine", "victory", "defeat"] as const) {
       hud.render(
         makeRenderState({
           mode: "playing",
-          player: {
-            hp: 15,
-            shieldState: "ready",
-            shieldHp: 150,
-            damageFlashTimer: 0.3,
-            parryFlashTimer: 0.2,
-          },
+          player: { hp: 15, damageFlashTimer: 0.3, parryFlashTimer: 0.2 },
         }),
       );
       expect(playingHud?.classList.contains("hb-hidden")).toBe(false);
@@ -645,13 +1054,7 @@ describe("HellbreakerHud", () => {
       hud.render(
         makeRenderState({
           mode: overlayMode,
-          player: {
-            hp: 15,
-            shieldState: "ready",
-            shieldHp: 150,
-            damageFlashTimer: 0.3,
-            parryFlashTimer: 0.2,
-          },
+          player: { hp: 15, damageFlashTimer: 0.3, parryFlashTimer: 0.2 },
         }),
       );
       expect(playingHud?.classList.contains("hb-hidden")).toBe(true);
@@ -661,24 +1064,41 @@ describe("HellbreakerHud", () => {
       expect(parryRing?.classList.contains("is-active")).toBe(false);
     }
 
-    // Starting a fresh run after returning to title during a parry flash does not retain stale parry ring/status
+    hud.dispose();
+  });
+
+  it("displays R (not E) on the KBM Sentinel Shrine proximity prompt and R/B in the Controls Guide", () => {
+    const doc = new FakeDocument();
+    const container = doc.createElement("div");
+    const hud = new HellbreakerHud(container as unknown as HTMLElement, createActions());
+
     hud.render(
       makeRenderState({
         mode: "playing",
-        player: {
-          hp: 100,
-          shieldState: "ready",
-          shieldHp: 150,
-          damageFlashTimer: 0,
-          parryFlashTimer: 0,
-        },
+        inputMode: "keyboard-mouse",
+        snapshot: { shrineAvailable: true, shrineNearPlayer: true },
       }),
     );
-    expect(playingHud?.classList.contains("hb-hidden")).toBe(false);
-    expect(parryRing?.classList.contains("is-active")).toBe(false);
-    expect(parryVig?.classList.contains("is-active")).toBe(false);
-    expect(shieldStatus?.textContent).toBe("READY");
-    expect(shieldStatus?.classList.contains("is-parry")).toBe(false);
+
+    const shrinePrompt = container.findOne((el) => el.dataset["shrinePrompt"] === "true");
+    expect(shrinePrompt?.classList.contains("hb-hidden")).toBe(false);
+    const promptKeycaps =
+      shrinePrompt
+        ?.findAll((el) => el.classList.contains("hb-keycap"))
+        .map((el) => el.textContent) ?? [];
+    expect(promptKeycaps).toContain("R");
+    expect(promptKeycaps).not.toContain("E");
+
+    const controlRows = container.findAll((el) => el.classList.contains("hb-control-row"));
+    const shrineRow = controlRows.find((row) =>
+      row.children.some((child) => child.textContent === "Sentinel Shrine"),
+    );
+    expect(shrineRow).toBeDefined();
+    const rowKeycaps =
+      shrineRow?.findAll((el) => el.classList.contains("hb-keycap")).map((el) => el.textContent) ??
+      [];
+    expect(rowKeycaps).toEqual(["R", "B"]);
+    expect(rowKeycaps).not.toContain("E");
 
     hud.dispose();
   });

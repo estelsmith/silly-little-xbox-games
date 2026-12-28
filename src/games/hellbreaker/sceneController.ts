@@ -6,11 +6,25 @@ import type { InputSnapshot } from "../../shared/input.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import type { CustomGameContext } from "../../shared/types.ts";
 import { HellbreakerAudio } from "./audio.ts";
-import { GAME_ID, PLAYER_EYE_HEIGHT, PLAYER_MAX_HP, TOTAL_WAVES } from "./constants.ts";
+import {
+  GAME_ID,
+  PLAYER_EYE_HEIGHT,
+  SENTINEL_SHRINE_POS,
+  TOTAL_WAVES,
+  WEAPON_WHEEL_HOLD_SEC,
+} from "./constants.ts";
 import { HellbreakerHud } from "./hud.ts";
 import { EMPTY_FRAME_INPUT, HellbreakerSimulation } from "./simulation.ts";
-import { loadHellbreakerRecords, saveHellbreakerRun } from "./storage.ts";
+import {
+  loadDifficultySliders,
+  loadHellbreakerRecords,
+  saveDifficultySliders,
+  saveHellbreakerRun,
+} from "./storage.ts";
 import type {
+  DifficultyPresetId,
+  DifficultySliderKey,
+  DifficultySliders,
   EnemyAiState,
   EnemyKind,
   FrameInput,
@@ -21,10 +35,15 @@ import type {
   HellbreakerRecords,
   HudMenuNavInput,
   InputMode,
+  MeleeWeaponId,
   ProjectileKind,
+  ShieldRuneId,
+  ShrineUpgradeId,
   SimEvent,
   SimSnapshot,
+  WeaponId,
 } from "./types.ts";
+import { WEAPON_ORDER } from "./weapons.ts";
 import { HellbreakerWorldRenderer } from "./worldRenderer.ts";
 
 const FIXED_STEP_SECONDS = 1 / 60;
@@ -32,14 +51,32 @@ const MOUSE_LOOK_SENSITIVITY = 0.0024;
 const STICK_YAW_SPEED = 2.6;
 const STICK_PITCH_SPEED = 1.9;
 const MAX_MOUSE_DELTA_PX = 160;
+const WHEEL_STICK_DEADZONE = 0.35;
 const WAVE_BANNER_DURATION_SEC = 2.6;
 const TOAST_DURATION_SEC = 2.2;
 const EMPTY_EVENTS: readonly SimEvent[] = [];
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+type NamedDifficultyPresetId = Exclude<DifficultyPresetId, "custom">;
 
-const VALID_GAME_MODES: readonly GameMode[] = ["title", "playing", "paused", "victory", "defeat"];
-const VALID_ENEMY_KINDS: readonly EnemyKind[] = ["imp-stalker", "hell-knight"];
+const VALID_GAME_MODES: readonly GameMode[] = [
+  "title",
+  "playing",
+  "paused",
+  "shrine",
+  "victory",
+  "defeat",
+];
+const VALID_ENEMY_KINDS: readonly EnemyKind[] = [
+  "imp-stalker",
+  "shield-soldier-metal",
+  "shield-soldier-energy",
+  "hell-knight",
+  "mancubus",
+  "leader-demon",
+  "vagary-champion",
+  "hell-titan",
+];
 const VALID_ENEMY_AI_STATES: readonly EnemyAiState[] = [
   "idle",
   "advance",
@@ -48,12 +85,46 @@ const VALID_ENEMY_AI_STATES: readonly EnemyAiState[] = [
   "attack",
   "staggered",
   "embedded",
+  "dazed",
   "dead",
 ];
 const VALID_PROJECTILE_KINDS: readonly ProjectileKind[] = [
   "green-surge",
   "red-fire",
   "reflected-surge",
+  "acid-glob",
+  "plasma-enemy",
+  "chainshot-ball",
+  "bfc-bolt",
+  "holy-dagger",
+  "turret-bolt",
+];
+const VALID_MELEE_IDS: readonly MeleeWeaponId[] = ["gauntlet", "flail", "dreadmace"];
+const VALID_SHIELD_RUNE_IDS: readonly ShieldRuneId[] = [
+  "ground-fissure",
+  "holy-swarm",
+  "auto-turret",
+  "heaven-splitter",
+];
+const VALID_NAMED_PRESETS: readonly NamedDifficultyPresetId[] = [
+  "aspiring-slayer",
+  "hurt-me-plenty",
+  "ultra-violence",
+  "nightmare",
+];
+const VALID_SHRINE_UPGRADES: readonly ShrineUpgradeId[] = [
+  "shotgun-blast",
+  "shredder-pincushion",
+  "plasma-overload-amp",
+  "chainshot-eldritch",
+  "shield-retaliation",
+  "shield-steadfast",
+  "shield-power-toss",
+  "shield-rune-mastery",
+  "gauntlet-fourth-charge",
+  "unlock-flail",
+  "unlock-dreadmace",
+  "melee-capstone",
 ];
 
 function isGameMode(value: unknown): value is GameMode {
@@ -72,6 +143,26 @@ function isProjectileKind(value: unknown): value is ProjectileKind {
   return typeof value === "string" && (VALID_PROJECTILE_KINDS as readonly string[]).includes(value);
 }
 
+function isWeaponId(value: unknown): value is WeaponId {
+  return typeof value === "string" && (WEAPON_ORDER as readonly string[]).includes(value);
+}
+
+function isMeleeWeaponId(value: unknown): value is MeleeWeaponId {
+  return typeof value === "string" && (VALID_MELEE_IDS as readonly string[]).includes(value);
+}
+
+function isShieldRuneId(value: unknown): value is ShieldRuneId {
+  return typeof value === "string" && (VALID_SHIELD_RUNE_IDS as readonly string[]).includes(value);
+}
+
+function isNamedPresetId(value: unknown): value is NamedDifficultyPresetId {
+  return typeof value === "string" && (VALID_NAMED_PRESETS as readonly string[]).includes(value);
+}
+
+function isShrineUpgradeId(value: unknown): value is ShrineUpgradeId {
+  return typeof value === "string" && (VALID_SHRINE_UPGRADES as readonly string[]).includes(value);
+}
+
 function finiteNumber(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
@@ -86,6 +177,19 @@ function applyStickCurve(raw: number): number {
     return 0;
   }
   return Math.sign(raw) * Math.pow(mag, 1.35);
+}
+
+function selectWeaponFromStick(aimX: number, aimY: number): WeaponId | null {
+  const mag = Math.hypot(aimX, aimY);
+  if (mag < WHEEL_STICK_DEADZONE) {
+    return null;
+  }
+  // Matches hudMenus.ts radial layout where index 0 is top (-PI/2), clockwise
+  const rawAngle = Math.atan2(aimY, aimX) + Math.PI / 2;
+  const twoPi = Math.PI * 2;
+  const norm = ((rawAngle % twoPi) + twoPi) % twoPi;
+  const idx = Math.round((norm / twoPi) * WEAPON_ORDER.length) % WEAPON_ORDER.length;
+  return WEAPON_ORDER[idx] ?? null;
 }
 
 function exitPointerLockIfOwned(canvas: HTMLCanvasElement): void {
@@ -145,6 +249,11 @@ export class HellbreakerSceneController {
   private pendingMouseYaw = 0;
   private pendingMousePitch = 0;
 
+  // Weapon Wheel tap-vs-hold state (actionTertiary: Xbox Y / KBM Q)
+  private actionTertiaryHoldSec = 0;
+  private actionTertiaryHeldPrev = false;
+  private weaponWheelHovered: WeaponId | null = null;
+
   // Ephemeral HUD banners
   private waveBannerText: string | null = null;
   private waveBannerTimer = 0;
@@ -160,6 +269,8 @@ export class HellbreakerSceneController {
     right: false,
     confirm: false,
     cancel: false,
+    tabLeft: false,
+    tabRight: false,
   };
   private readonly scratchHudState: Mutable<HellbreakerHudRenderState>;
 
@@ -189,13 +300,26 @@ export class HellbreakerSceneController {
     this.camera.updateUpVectorFromRotation = true;
     options.scene.activeCamera = this.camera;
 
-    // 2. Load persistence, simulation, world renderer, audio & HUD
+    // 2. Load persistence (records + live Difficulty Sliders), simulation, world renderer, audio & HUD
     this.records = loadHellbreakerRecords(this.storage);
+    const initialSliders = loadDifficultySliders(this.storage);
     const startPlaying = options.startInTitle === false;
-    this.sim = new HellbreakerSimulation(startPlaying);
+    this.sim = new HellbreakerSimulation(startPlaying, initialSliders);
     this.worldRenderer = new HellbreakerWorldRenderer(options.scene, this.camera);
     this.audio = new HellbreakerAudio(this.context.getAudioContext);
     this.audio.setCombatActive(startPlaying);
+    this.audio.setMusicState(startPlaying ? "combat" : "title");
+
+    // Non-blocking 21-model .glb preload (instant no-op in headless NullEngine)
+    void this.worldRenderer
+      .preloadModels()
+      .then((count) => {
+        if (!this.disposed && count > 0) {
+          this.syncPresentation(0, EMPTY_EVENTS);
+        }
+      })
+      .catch(() => {});
+
     this.scratchHudState = {
       snapshot: this.sim.getLiveView(),
       inputMode: "keyboard-mouse",
@@ -205,6 +329,7 @@ export class HellbreakerSceneController {
       waveBannerText: null,
       waveBannerTimer: 0,
       toastText: null,
+      weaponWheelHovered: null,
     };
 
     const hudActions: HellbreakerHudActions = {
@@ -222,6 +347,11 @@ export class HellbreakerSceneController {
         this.audio.unlock();
         this.audio.playUiConfirm();
         this.startNewRunFlow();
+      },
+      onRetryWave: () => {
+        this.audio.unlock();
+        this.audio.playUiConfirm();
+        this.retryWaveFlow();
       },
       onReturnToTitle: () => {
         this.audio.unlock();
@@ -241,6 +371,63 @@ export class HellbreakerSceneController {
           this.audio.playUiMove();
         }
         this.syncHudOnly();
+      },
+      onCloseShrine: () => {
+        this.audio.unlock();
+        this.audio.playUiCancel();
+        this.closeShrineFlow();
+      },
+      onBuyShrineUpgrade: (id: ShrineUpgradeId) => {
+        this.audio.unlock();
+        const purchased = this.sim.buyShrineUpgrade(id);
+        if (purchased) {
+          const events = this.sim.consumeEvents();
+          this.handleSimEvents(events);
+          this.syncPresentation(0, events);
+        } else {
+          this.audio.playUiCancel();
+          this.syncHudOnly();
+        }
+      },
+      onEquipMelee: (id: MeleeWeaponId) => {
+        this.audio.unlock();
+        this.sim.equipMelee(id);
+        this.audio.playUiConfirm();
+        this.syncPresentation(0, EMPTY_EVENTS);
+      },
+      onEquipRune: (id: ShieldRuneId) => {
+        this.audio.unlock();
+        this.sim.equipRune(id);
+        this.audio.playUiConfirm();
+        this.syncPresentation(0, EMPTY_EVENTS);
+      },
+      onSelectWeaponWheel: (id: WeaponId) => {
+        this.audio.unlock();
+        this.sim.equipWeapon(id);
+        this.sim.setWeaponWheelOpen(false);
+        this.weaponWheelHovered = null;
+        this.actionTertiaryHoldSec = 0;
+        this.actionTertiaryHeldPrev = false;
+        this.postResumeGuardFrames = 1;
+        this.latchIfTriggerHeld();
+        this.audio.playUiConfirm();
+        this.syncPresentation(0, EMPTY_EVENTS);
+      },
+      onChangeSlider: (key: DifficultySliderKey, delta: number) => {
+        this.audio.unlock();
+        const next = this.sim.changeSlider(key, delta);
+        saveDifficultySliders(next, this.storage);
+        this.audio.playUiMove();
+        this.syncHudOnly();
+      },
+      onApplyDifficultyPreset: (preset: DifficultyPresetId) => {
+        this.audio.unlock();
+        if (preset !== "custom") {
+          const next = this.sim.applyDifficultyPreset(preset);
+          saveDifficultySliders(next, this.storage);
+          this.audio.playUiConfirm();
+          this.syncHudOnly();
+        }
       },
     };
     this.hud = new HellbreakerHud(options.container, hudActions);
@@ -290,9 +477,11 @@ export class HellbreakerSceneController {
         if (!shouldIgnore) {
           this.sim.setMode("paused");
           this.audio.setCombatActive(false);
+          this.audio.setMusicState("title");
           this.suppressNextPauseToggle = true;
           this.pendingMouseYaw = 0;
           this.pendingMousePitch = 0;
+          this.resetWeaponWheelHoldState();
           this.syncPresentation(0, EMPTY_EVENTS);
         }
       } else if (locked) {
@@ -308,7 +497,8 @@ export class HellbreakerSceneController {
         !this.isPointerLocked() ||
         this.debugPanelPaused ||
         this.frozen ||
-        this.sim.getMode() !== "playing"
+        this.sim.getMode() !== "playing" ||
+        this.sim.getLiveView().weaponWheelOpen
       ) {
         return;
       }
@@ -347,7 +537,12 @@ export class HellbreakerSceneController {
   }
 
   private canAcquirePointerLock(): boolean {
-    return this.sim.getMode() === "playing" && !this.debugPanelPaused && !this.frozen;
+    return (
+      this.sim.getMode() === "playing" &&
+      !this.sim.getLiveView().weaponWheelOpen &&
+      !this.debugPanelPaused &&
+      !this.frozen
+    );
   }
 
   private getActiveInputMode(): InputMode {
@@ -359,6 +554,12 @@ export class HellbreakerSceneController {
       return activeBinding.kind === "gamepad" ? "gamepad" : "keyboard-mouse";
     }
     return this.context.input.getSnapshot().gamepadConnected ? "gamepad" : "keyboard-mouse";
+  }
+
+  private resetWeaponWheelHoldState(): void {
+    this.actionTertiaryHoldSec = 0;
+    this.actionTertiaryHeldPrev = false;
+    this.weaponWheelHovered = null;
   }
 
   private releasePointerLock(): void {
@@ -412,6 +613,28 @@ export class HellbreakerSceneController {
     }
   }
 
+  private syncMusicForLiveState(): void {
+    const view = this.sim.getLiveView();
+    if (view.mode === "victory" || view.mode === "defeat") {
+      this.audio.setCombatActive(false);
+      this.audio.setMusicState("none");
+      return;
+    }
+    if (view.mode !== "playing") {
+      this.audio.setCombatActive(false);
+      this.audio.setMusicState("title");
+      return;
+    }
+    this.audio.setCombatActive(true);
+    if (view.simMode === "atlan" || view.atlan.active) {
+      this.audio.setMusicState("atlan");
+    } else if (view.boss.active) {
+      this.audio.setMusicState("boss");
+    } else {
+      this.audio.setMusicState("combat");
+    }
+  }
+
   private persistCurrentRun(victory: boolean): void {
     const snap = this.sim.getLiveView();
     if (this.persistedWorldRevision === snap.worldRevision) {
@@ -436,17 +659,39 @@ export class HellbreakerSceneController {
   private startNewRunFlow(): void {
     this.persistCurrentRun(this.sim.getMode() === "victory");
     this.hud.setControlsGuideOpen(false);
+    this.hud.setSlidersPanelOpen(false);
     this.waveBannerText = null;
     this.waveBannerTimer = 0;
     this.toastText = null;
     this.toastTimer = 0;
     this.pendingMouseYaw = 0;
     this.pendingMousePitch = 0;
+    this.resetWeaponWheelHoldState();
     this.postResumeGuardFrames = 1;
     this.latchIfTriggerHeld();
 
     this.sim.resetRun(true);
-    this.audio.setCombatActive(true);
+    this.syncMusicForLiveState();
+    const events = this.sim.consumeEvents();
+    this.handleSimEvents(events);
+    this.syncPresentation(0, events);
+  }
+
+  private retryWaveFlow(): void {
+    this.hud.setControlsGuideOpen(false);
+    this.hud.setSlidersPanelOpen(false);
+    this.waveBannerText = null;
+    this.waveBannerTimer = 0;
+    this.toastText = null;
+    this.toastTimer = 0;
+    this.pendingMouseYaw = 0;
+    this.pendingMousePitch = 0;
+    this.resetWeaponWheelHoldState();
+    this.postResumeGuardFrames = 1;
+    this.latchIfTriggerHeld();
+
+    this.sim.retryWave();
+    this.syncMusicForLiveState();
     const events = this.sim.consumeEvents();
     this.handleSimEvents(events);
     this.syncPresentation(0, events);
@@ -454,18 +699,32 @@ export class HellbreakerSceneController {
 
   private resumeFromPause(): void {
     this.hud.setControlsGuideOpen(false);
+    this.hud.setSlidersPanelOpen(false);
     this.pendingMouseYaw = 0;
     this.pendingMousePitch = 0;
+    this.resetWeaponWheelHoldState();
     this.postResumeGuardFrames = 1;
     this.latchIfTriggerHeld();
     this.sim.setMode("playing");
-    this.audio.setCombatActive(true);
+    this.syncMusicForLiveState();
+    this.syncPresentation(0, EMPTY_EVENTS);
+  }
+
+  private closeShrineFlow(): void {
+    this.pendingMouseYaw = 0;
+    this.pendingMousePitch = 0;
+    this.resetWeaponWheelHoldState();
+    this.postResumeGuardFrames = 1;
+    this.latchIfTriggerHeld();
+    this.sim.closeShrine();
+    this.syncMusicForLiveState();
     this.syncPresentation(0, EMPTY_EVENTS);
   }
 
   private returnToTitleFlow(): void {
     this.persistCurrentRun(this.sim.getMode() === "victory");
     this.hud.setControlsGuideOpen(false);
+    this.hud.setSlidersPanelOpen(false);
     this.releasePointerLock();
     this.waveBannerText = null;
     this.waveBannerTimer = 0;
@@ -473,9 +732,10 @@ export class HellbreakerSceneController {
     this.toastTimer = 0;
     this.pendingMouseYaw = 0;
     this.pendingMousePitch = 0;
+    this.resetWeaponWheelHoldState();
 
     this.sim.resetRun(false);
-    this.audio.setCombatActive(false);
+    this.syncMusicForLiveState();
     const events = this.sim.consumeEvents();
     this.syncPresentation(0, events);
   }
@@ -488,12 +748,27 @@ export class HellbreakerSceneController {
     this.persistCurrentRun(this.sim.getMode() === "victory");
     this.releasePointerLock();
     this.audio.setCombatActive(false);
+    this.audio.setMusicState("none");
     this.context.returnToLauncher();
   }
 
   private setToast(text: string): void {
     this.toastText = text;
     this.toastTimer = TOAST_DURATION_SEC;
+  }
+
+  private rumble(durationMs: number, strongMagnitude: number, weakMagnitude: number): void {
+    this.context.input.rumble?.({ durationMs, strongMagnitude, weakMagnitude });
+  }
+
+  private enforceGodMode(): void {
+    if (!this.godMode) {
+      return;
+    }
+    const liveView = this.sim.getLiveView();
+    if (liveView.mode === "playing" && liveView.player.hp < liveView.player.maxHp) {
+      this.sim.setPlayerVitals(liveView.player.maxHp);
+    }
   }
 
   private handleSimEvents(events: readonly SimEvent[]): void {
@@ -503,125 +778,209 @@ export class HellbreakerSceneController {
 
     this.audio.handleEvents(events);
 
-    for (const ev of events) {
+    for (let i = 0; i < events.length; i += 1) {
+      const ev = events[i];
+      if (!ev) continue;
+
       switch (ev.kind) {
-        case "shotgun-fire":
-          this.context.input.rumble?.({
-            durationMs: 110,
-            strongMagnitude: 0.65,
-            weakMagnitude: 0.45,
-          });
+        case "weapon-fire":
+          if (ev.weaponId === "bfc") {
+            this.rumble(320, 1.0, 0.9);
+          } else if (ev.weaponId === "super-shotgun") {
+            this.rumble(170, 0.85, 0.65);
+          } else if (ev.weaponId === "chainshot") {
+            this.rumble(ev.charged ? 185 : 110, ev.charged ? 0.88 : 0.58, ev.charged ? 0.72 : 0.45);
+          } else if (ev.weaponId === "combat-shotgun") {
+            this.rumble(110, 0.65, 0.45);
+          } else if (ev.weaponId === "impaler") {
+            this.rumble(105, 0.6, 0.42);
+          } else {
+            this.rumble(55, 0.26, 0.32);
+          }
           break;
 
         case "shield-block":
           if (ev.guardBroken) {
             this.setToast("SHIELD GUARD BROKEN");
-            this.context.input.rumble?.({
-              durationMs: 260,
-              strongMagnitude: 0.9,
-              weakMagnitude: 0.7,
-            });
+            this.rumble(260, 0.9, 0.7);
           } else {
-            this.context.input.rumble?.({
-              durationMs: 85,
-              strongMagnitude: 0.4,
-              weakMagnitude: 0.35,
-            });
+            this.rumble(85, 0.4, 0.35);
           }
           break;
 
         case "shield-parry":
-          this.setToast("HELL SURGE PARRIED · +1 MELEE");
-          this.context.input.rumble?.({
-            durationMs: 190,
-            strongMagnitude: 0.85,
-            weakMagnitude: 0.9,
-          });
+          this.setToast(ev.heavy ? "HEAVY PARRY · +2 MELEE" : "HELL SURGE PARRIED · +1 MELEE");
+          this.rumble(195, 0.88, 0.92);
+          break;
+
+        case "shield-throw":
+          this.rumble(60, 0.3, 0.45);
           break;
 
         case "shield-embed":
           this.setToast("SHIELD SAW EMBEDDED · HEAVY STUNNED");
-          this.context.input.rumble?.({
-            durationMs: 145,
-            strongMagnitude: 0.55,
-            weakMagnitude: 0.75,
-          });
+          this.rumble(145, 0.55, 0.75);
+          break;
+
+        case "shield-catch":
+          this.rumble(50, 0.25, 0.35);
+          break;
+
+        case "shield-charge-start":
+          this.rumble(110, 0.55, 0.65);
+          break;
+
+        case "shield-charge-impact":
+          this.setToast(
+            ev.brokeBarricade ? "BARRICADE SHATTERED · CACHE EXPOSED" : "SHIELD CHARGE SLAM",
+          );
+          this.rumble(210, 0.92, 0.82);
+          break;
+
+        case "barricade-shatter":
+          this.rumble(180, 0.85, 0.7);
           break;
 
         case "melee-swing":
           if (ev.hit) {
-            this.context.input.rumble?.({
-              durationMs: ev.comboStep === 3 ? 165 : 95,
-              strongMagnitude: ev.comboStep === 3 ? 0.8 : 0.45,
-              weakMagnitude: 0.55,
-            });
+            if (ev.meleeId === "dreadmace") {
+              this.rumble(210, 0.95, 0.8);
+            } else if (ev.meleeId === "flail") {
+              this.rumble(140, 0.72, 0.62);
+            } else {
+              this.rumble(ev.comboStep >= 3 ? 165 : 95, ev.comboStep >= 3 ? 0.8 : 0.45, 0.55);
+            }
           }
+          break;
+
+        case "glory-strike":
+          this.setToast("GLORY STRIKE · VITALS & AMMO BURST");
+          this.rumble(220, 0.94, 0.86);
+          break;
+
+        case "armor-superheated":
+          this.setToast("METAL ARMOR SUPERHEATED · SHATTER NOW");
+          break;
+
+        case "armor-shatter":
+          this.setToast("SUPERHEATED ARMOR SHATTERED");
+          this.rumble(200, 0.88, 0.84);
+          break;
+
+        case "plasma-overload":
+          this.setToast("ENERGY SHIELD OVERLOADED · SHOCK CHAIN");
+          this.rumble(190, 0.76, 0.92);
+          break;
+
+        case "pincushion-detonate":
+          this.setToast("PINCUSHION DETONATED");
+          this.rumble(170, 0.78, 0.75);
+          break;
+
+        case "shield-rune-proc":
+          this.rumble(135, 0.62, 0.85);
+          break;
+
+        case "morale-shield-broken":
+          this.setToast("LEADER MORALE SHIELD SHATTERED");
+          this.rumble(220, 0.85, 0.88);
+          break;
+
+        case "boss-phase-shift":
+          this.setToast(`VAGARY CHAMPION · PHASE ${String(ev.phase)}`);
+          this.rumble(240, 0.9, 0.7);
+          break;
+
+        case "life-sigil-revive":
+          this.setToast(`LIFE SIGIL REVIVE · ${String(ev.remaining)} REMAINING`);
+          this.rumble(290, 0.96, 0.9);
+          break;
+
+        case "shrine-upgrade":
+          this.setToast("SENTINEL SHRINE UPGRADE FORGED");
+          this.rumble(130, 0.5, 0.7);
           break;
 
         case "player-land":
           if (ev.heavy) {
-            this.context.input.rumble?.({
-              durationMs: 150,
-              strongMagnitude: 0.75,
-              weakMagnitude: 0.5,
-            });
+            this.rumble(150, 0.75, 0.5);
           }
           break;
 
         case "player-damage":
-          this.context.input.rumble?.({
-            durationMs: 145,
-            strongMagnitude: 0.72,
-            weakMagnitude: 0.42,
-          });
+          this.rumble(145, 0.72, 0.42);
+          break;
+
+        case "atlan-punch":
+          if (ev.hit) {
+            this.rumble(
+              ev.comboStep === 3 ? 230 : 145,
+              ev.comboStep === 3 ? 0.98 : 0.78,
+              ev.comboStep === 3 ? 0.88 : 0.65,
+            );
+          }
+          break;
+
+        case "atlan-perfect-dodge":
+          this.setToast("ATLAN PERFECT DODGE · +40% FINISHER");
+          this.rumble(180, 0.72, 0.9);
+          break;
+
+        case "atlan-stomp":
+          this.setToast("EARTH STOMP · HULL REPAIRED");
+          this.rumble(260, 0.95, 0.82);
+          break;
+
+        case "atlan-finisher":
+          this.setToast("ATLAN ROCKET PUNCH FINISHER");
+          this.rumble(340, 1.0, 0.95);
           break;
 
         case "wave-started":
-          this.waveBannerText = `WAVE ${String(ev.wave)} / ${String(TOTAL_WAVES)} · SENTINEL COURTYARD`;
+          if (ev.isAtlanWave) {
+            this.waveBannerText = `WAVE ${String(ev.wave)} / ${String(TOTAL_WAVES)} · ATLAN MECH VS. HELL TITAN`;
+          } else if (ev.isBossWave) {
+            this.waveBannerText = `WAVE ${String(ev.wave)} / ${String(TOTAL_WAVES)} · VAGARY CHAMPION BOSS`;
+          } else if (ev.wave === 3) {
+            this.waveBannerText = `WAVE ${String(ev.wave)} / ${String(TOTAL_WAVES)} · LEADER DEMON WARBAND`;
+          } else {
+            this.waveBannerText = `WAVE ${String(ev.wave)} / ${String(TOTAL_WAVES)} · SENTINEL COURTYARD`;
+          }
           this.waveBannerTimer = WAVE_BANNER_DURATION_SEC;
           break;
 
         case "run-victory":
-          this.context.input.rumble?.({
-            durationMs: 240,
-            strongMagnitude: 0.5,
-            weakMagnitude: 0.65,
-          });
+          this.rumble(240, 0.5, 0.65);
           this.persistCurrentRun(true);
           this.releasePointerLock();
           this.audio.setCombatActive(false);
+          this.audio.setMusicState("none");
           break;
 
         case "run-defeat":
-          this.context.input.rumble?.({
-            durationMs: 300,
-            strongMagnitude: 0.92,
-            weakMagnitude: 0.62,
-          });
+          this.rumble(300, 0.92, 0.62);
           this.persistCurrentRun(false);
           this.releasePointerLock();
           this.audio.setCombatActive(false);
+          this.audio.setMusicState("none");
           break;
 
-        case "shotgun-dry":
+        case "weapon-dry":
         case "shield-raise":
-        case "shield-throw":
-        case "shield-catch":
+        case "acid-pool-spawn":
         case "player-jump":
+        case "player-mantle":
         case "player-footstep":
         case "enemy-telegraph-green":
+        case "enemy-roar":
+        case "enemy-fireball":
         case "enemy-hit":
         case "pickup-collected":
           break;
       }
     }
 
-    if (this.godMode) {
-      const liveView = this.sim.getLiveView();
-      if (liveView.mode === "playing" && liveView.player.hp < PLAYER_MAX_HP) {
-        this.sim.setPlayerVitals(PLAYER_MAX_HP);
-      }
-    }
+    this.enforceGodMode();
   }
 
   private unlockAudioIfInputActive(snap: InputSnapshot): void {
@@ -634,9 +993,21 @@ export class HellbreakerSceneController {
       jp.triggerLeft ||
       jp.bumperLeft ||
       jp.bumperRight ||
-      jp.actionPrimary
+      jp.actionPrimary ||
+      jp.actionSecondary ||
+      jp.actionTertiary
     ) {
       this.audio.unlock();
+    }
+  }
+
+  private cycleWeaponWheelHover(delta: 1 | -1, fallbackWeapon: WeaponId): void {
+    const cur = this.weaponWheelHovered ?? fallbackWeapon;
+    const idx = Math.max(0, WEAPON_ORDER.indexOf(cur));
+    const next = WEAPON_ORDER[(idx + delta + WEAPON_ORDER.length) % WEAPON_ORDER.length];
+    if (next && next !== this.weaponWheelHovered) {
+      this.weaponWheelHovered = next;
+      this.audio.playUiMove();
     }
   }
 
@@ -645,40 +1016,167 @@ export class HellbreakerSceneController {
     dtSec: number,
     guarded: boolean,
   ): FrameInput {
-    const stickYaw = applyStickCurve(snap.aimX) * STICK_YAW_SPEED * dtSec;
-    const stickPitch = applyStickCurve(snap.aimY) * STICK_PITCH_SPEED * dtSec;
+    const liveView = this.sim.getLiveView();
+    const isInfantry = liveView.simMode === "infantry";
+    const fireLatched = this.fireLatchUntilRelease;
 
-    const yawDelta = this.pendingMouseYaw + stickYaw;
-    const pitchDelta = this.pendingMousePitch + stickPitch;
+    // 1. Weapon Wheel Hold (>= 180ms) vs Quick-Swap Tap (< 180ms) on actionTertiary (Y / Q)
+    let weaponSwapJustPressed = false;
+    let weaponWheelHeld = false;
+    let weaponWheelSelect: WeaponId | null = null;
+
+    if (isInfantry && !guarded) {
+      if (snap.held.actionTertiary) {
+        if (!this.actionTertiaryHeldPrev) {
+          this.actionTertiaryHoldSec = 0;
+        }
+        this.actionTertiaryHoldSec += dtSec;
+        this.actionTertiaryHeldPrev = true;
+        if (this.actionTertiaryHoldSec >= WEAPON_WHEEL_HOLD_SEC) {
+          weaponWheelHeld = true;
+          if (this.weaponWheelHovered === null) {
+            this.weaponWheelHovered = liveView.player.equippedWeapon;
+          }
+          const stickPick = selectWeaponFromStick(snap.aimX, snap.aimY);
+          if (stickPick !== null && stickPick !== this.weaponWheelHovered) {
+            this.weaponWheelHovered = stickPick;
+            this.audio.playUiMove();
+          } else if (snap.justPressed.dpadLeft || snap.justPressed.left) {
+            this.cycleWeaponWheelHover(-1, liveView.player.equippedWeapon);
+          } else if (snap.justPressed.dpadRight || snap.justPressed.right) {
+            this.cycleWeaponWheelHover(1, liveView.player.equippedWeapon);
+          }
+        }
+      } else if (this.actionTertiaryHeldPrev) {
+        if (this.actionTertiaryHoldSec >= WEAPON_WHEEL_HOLD_SEC) {
+          weaponWheelSelect = this.weaponWheelHovered;
+          this.postResumeGuardFrames = 1;
+          this.latchIfTriggerHeld();
+          if (weaponWheelSelect !== null) {
+            this.audio.playUiConfirm();
+          }
+        } else {
+          weaponSwapJustPressed = true;
+        }
+        this.actionTertiaryHoldSec = 0;
+        this.actionTertiaryHeldPrev = false;
+        this.weaponWheelHovered = null;
+      } else if (snap.justPressed.actionTertiary) {
+        // Synthetic single-frame tap (justPressed without held)
+        weaponSwapJustPressed = true;
+      } else if (liveView.weaponWheelOpen) {
+        // Wheel opened externally/via debug: allow D-pad/stick + confirm/cancel
+        const stickPick = selectWeaponFromStick(snap.aimX, snap.aimY);
+        if (stickPick !== null && stickPick !== this.weaponWheelHovered) {
+          this.weaponWheelHovered = stickPick;
+          this.audio.playUiMove();
+        } else if (snap.justPressed.dpadLeft || snap.justPressed.left) {
+          this.cycleWeaponWheelHover(-1, liveView.player.equippedWeapon);
+        } else if (snap.justPressed.dpadRight || snap.justPressed.right) {
+          this.cycleWeaponWheelHover(1, liveView.player.equippedWeapon);
+        } else if (snap.justPressed.confirm) {
+          weaponWheelSelect = this.weaponWheelHovered ?? liveView.player.equippedWeapon;
+          this.weaponWheelHovered = null;
+          this.postResumeGuardFrames = 1;
+          this.latchIfTriggerHeld();
+          this.audio.playUiConfirm();
+        } else if (snap.justPressed.cancel && !snap.justPressed.pause) {
+          this.sim.setWeaponWheelOpen(false);
+          this.weaponWheelHovered = null;
+          this.postResumeGuardFrames = 1;
+          this.audio.playUiCancel();
+        }
+      }
+    } else if (!isInfantry && !guarded && snap.justPressed.actionTertiary) {
+      // In Atlan mode, actionTertiary can also trigger Rocket Punch / Finisher
+      weaponSwapJustPressed = true;
+    }
+
+    const wheelActive = weaponWheelHeld || (liveView.weaponWheelOpen && weaponWheelSelect === null);
+
+    // 2. Camera look (suppressed while Radial Weapon Wheel is open so stick chooses weapons)
+    const stickYaw = wheelActive ? 0 : applyStickCurve(snap.aimX) * STICK_YAW_SPEED * dtSec;
+    const stickPitch = wheelActive ? 0 : applyStickCurve(snap.aimY) * STICK_PITCH_SPEED * dtSec;
+
+    const yawDelta = wheelActive ? 0 : this.pendingMouseYaw + stickYaw;
+    const pitchDelta = wheelActive ? 0 : this.pendingMousePitch + stickPitch;
     this.pendingMouseYaw = 0;
     this.pendingMousePitch = 0;
 
-    const fireLatched = this.fireLatchUntilRelease;
+    // 3. Direct D-Pad weapon class slots (1=Shotgun, 2=Railspike, 3=Plasma/Chainshot, 4=BFC)
+    let directWeaponSlot: 0 | 1 | 2 | 3 | 4 = 0;
+    if (!guarded && !wheelActive && isInfantry) {
+      if (snap.justPressed.dpadUp) {
+        directWeaponSlot = 1;
+      } else if (snap.justPressed.dpadRight) {
+        directWeaponSlot = 2;
+      } else if (snap.justPressed.dpadDown) {
+        directWeaponSlot = 3;
+      } else if (snap.justPressed.dpadLeft) {
+        directWeaponSlot = 4;
+      }
+    }
+
+    // 4. Sentinel Shrine Proximity Interaction vs Weapon Variant Swap
+    const nearShrine = isInfantry && liveView.shrineAvailable && liveView.shrineNearPlayer;
+    const cancelInteract =
+      !guarded && !wheelActive && snap.justPressed.cancel && !snap.justPressed.pause;
+    const secondaryPressed = !guarded && !wheelActive && snap.justPressed.actionSecondary;
+    const interactJustPressed = nearShrine && (cancelInteract || secondaryPressed);
+    const variantSwitchJustPressed = secondaryPressed && !interactJustPressed;
+
+    // 5. Shield Charge (LT + RT / RMB + LMB) takes precedence over weapon fire while blocking
+    const shieldChargeJustPressed =
+      !guarded &&
+      !wheelActive &&
+      !fireLatched &&
+      snap.held.triggerLeft &&
+      snap.justPressed.triggerRight;
+
     const out = this.scratchFrameInput;
     out.moveX = snap.moveX;
     out.moveY = snap.moveY;
     out.yawDelta = yawDelta;
     out.pitchDelta = pitchDelta;
-    out.fireHeld = !fireLatched && !guarded && snap.held.triggerRight;
-    out.fireJustPressed = !fireLatched && !guarded && snap.justPressed.triggerRight;
-    out.blockHeld = snap.held.triggerLeft;
-    out.blockJustPressed = !guarded && snap.justPressed.triggerLeft;
-    out.shieldThrowJustPressed = !guarded && snap.justPressed.bumperLeft;
-    out.meleeJustPressed = !guarded && snap.justPressed.bumperRight;
-    out.jumpJustPressed = !guarded && snap.justPressed.actionPrimary;
+    out.fireHeld =
+      !fireLatched &&
+      !guarded &&
+      !wheelActive &&
+      !shieldChargeJustPressed &&
+      snap.held.triggerRight;
+    out.fireJustPressed =
+      !fireLatched &&
+      !guarded &&
+      !wheelActive &&
+      !shieldChargeJustPressed &&
+      snap.justPressed.triggerRight;
+    out.blockHeld = !wheelActive && snap.held.triggerLeft;
+    out.blockJustPressed = !guarded && !wheelActive && snap.justPressed.triggerLeft;
+    out.shieldThrowJustPressed = !guarded && !wheelActive && snap.justPressed.bumperLeft;
+    out.shieldChargeJustPressed = shieldChargeJustPressed;
+    out.meleeJustPressed = !guarded && !wheelActive && snap.justPressed.bumperRight;
+    out.jumpJustPressed = !guarded && !wheelActive && snap.justPressed.actionPrimary;
+    out.weaponSwapJustPressed = weaponSwapJustPressed;
+    out.weaponWheelHeld = weaponWheelHeld;
+    out.weaponWheelSelect = weaponWheelSelect;
+    out.variantSwitchJustPressed = variantSwitchJustPressed;
+    out.directWeaponSlot = directWeaponSlot;
+    out.interactJustPressed = interactJustPressed;
     return out;
   }
 
   private stepSimulationWithEvents(dtSec: number, frameInput: FrameInput): readonly SimEvent[] {
+    const modeBefore = this.sim.getMode();
     this.sim.step(dtSec, frameInput);
-    if (this.godMode) {
-      const liveView = this.sim.getLiveView();
-      if (liveView.mode === "playing" && liveView.player.hp < PLAYER_MAX_HP) {
-        this.sim.setPlayerVitals(PLAYER_MAX_HP);
-      }
-    }
+    this.enforceGodMode();
     const events = this.sim.consumeEvents();
     this.handleSimEvents(events);
+    if (modeBefore === "playing" && this.sim.getMode() === "shrine") {
+      this.releasePointerLock();
+      this.resetWeaponWheelHoldState();
+      this.audio.playUiConfirm();
+      this.syncMusicForLiveState();
+    }
     return events;
   }
 
@@ -692,6 +1190,7 @@ export class HellbreakerSceneController {
     state.waveBannerText = this.waveBannerText;
     state.waveBannerTimer = this.waveBannerTimer;
     state.toastText = this.toastText;
+    state.weaponWheelHovered = this.weaponWheelHovered;
     return state;
   }
 
@@ -772,10 +1271,12 @@ export class HellbreakerSceneController {
       if (!guarded && snap.justPressed.pause && !this.suppressNextPauseToggle) {
         this.sim.setMode("paused");
         this.audio.setCombatActive(false);
+        this.audio.setMusicState("title");
         this.audio.playUiCancel();
         this.releasePointerLock();
         this.pendingMouseYaw = 0;
         this.pendingMousePitch = 0;
+        this.resetWeaponWheelHoldState();
         this.syncPresentation(0, EMPTY_EVENTS);
         return;
       }
@@ -786,15 +1287,18 @@ export class HellbreakerSceneController {
       return;
     }
 
-    // Non-playing modes (Title, Paused, Victory, Defeat)
+    // Non-playing modes (Title, Paused, Shrine, Victory, Defeat)
     this.pendingMouseYaw = 0;
     this.pendingMousePitch = 0;
+    this.resetWeaponWheelHoldState();
 
     // SharedInput maps Escape to both pause and cancel; suppress cancel too on the
     // pointer-lock-exit frame so Escape never immediately unpauses the game.
     const suppressedPauseEscape = this.suppressNextPauseToggle && snap.justPressed.pause;
     const pauseCancel =
-      mode === "paused" && snap.justPressed.pause && !this.suppressNextPauseToggle;
+      (mode === "paused" || mode === "shrine") &&
+      snap.justPressed.pause &&
+      !this.suppressNextPauseToggle;
     if (suppressedPauseEscape) {
       this.suppressNextPauseToggle = false;
     }
@@ -806,8 +1310,10 @@ export class HellbreakerSceneController {
     nav.right = snap.justPressed.right || snap.justPressed.dpadRight;
     nav.confirm = snap.justPressed.confirm;
     nav.cancel = (!suppressedPauseEscape && snap.justPressed.cancel) || pauseCancel;
+    nav.tabLeft = snap.justPressed.bumperLeft;
+    nav.tabRight = snap.justPressed.bumperRight;
 
-    const navMoved = nav.up || nav.down || nav.left || nav.right;
+    const navMoved = nav.up || nav.down || nav.left || nav.right || nav.tabLeft || nav.tabRight;
     const navHandled = this.hud.handleMenuNav(nav, mode);
     if (navHandled && navMoved) {
       this.audio.playUiMove();
@@ -838,6 +1344,8 @@ export class HellbreakerSceneController {
     const snap = this.sim.getSnapshot();
     return {
       mode: snap.mode,
+      simMode: snap.simMode,
+      biomeMood: snap.biomeMood,
       inputMode: this.getActiveInputMode(),
       frozen: this.frozen,
       worldRevision: snap.worldRevision,
@@ -846,18 +1354,36 @@ export class HellbreakerSceneController {
       enemiesRemaining: snap.enemiesRemaining,
       enemiesKilled: snap.enemiesKilled,
       parriesCount: snap.parriesCount,
+      gloryStrikesCount: snap.gloryStrikesCount,
       score: snap.score,
       hp: snap.player.hp,
+      maxHp: snap.player.maxHp,
       armor: snap.player.armor,
+      maxArmor: snap.player.maxArmor,
       shells: snap.player.shells,
+      equippedWeapon: snap.player.equippedWeapon,
+      equippedMelee: snap.player.equippedMelee,
+      equippedRune: snap.player.equippedRune,
       shieldState: snap.player.shieldState,
       shieldHp: snap.player.shieldHp,
       meleeCharges: snap.player.meleeCharges,
+      gold: snap.currencies.gold,
+      rubies: snap.currencies.rubies,
+      wraithstones: snap.currencies.wraithstones,
+      lifeSigils: snap.currencies.lifeSigils,
+      bossActive: snap.boss.active,
+      bossHp: snap.boss.hp,
+      bossStagger: snap.boss.stagger,
+      weaponWheelOpen: snap.weaponWheelOpen,
+      shrineAvailable: snap.shrineAvailable,
+      atlanActive: snap.atlan.active,
       playerPos: { x: snap.player.x, y: snap.player.y, z: snap.player.z },
       playerYaw: snap.player.yaw,
       playerPitch: snap.player.pitch,
       activeLights: this.worldRenderer.getActiveLightCount(),
+      modelsLoaded: this.worldRenderer.getLoadedModelCount(),
       controlsGuideOpen: this.hud.isControlsGuideOpen(),
+      slidersPanelOpen: this.hud.isSlidersPanelOpen(),
       pointerLocked: this.isPointerLocked(),
       muted: this.audio.isMuted(),
     };
@@ -868,14 +1394,16 @@ export class HellbreakerSceneController {
       const startPlaying = typeof startPlayingArg === "boolean" ? startPlayingArg : true;
       this.persistCurrentRun(this.sim.getMode() === "victory");
       this.hud.setControlsGuideOpen(false);
+      this.hud.setSlidersPanelOpen(false);
       this.waveBannerText = null;
       this.waveBannerTimer = 0;
       this.toastText = null;
       this.toastTimer = 0;
       this.pendingMouseYaw = 0;
       this.pendingMousePitch = 0;
+      this.resetWeaponWheelHoldState();
       this.sim.resetRun(startPlaying);
-      this.audio.setCombatActive(startPlaying);
+      this.syncMusicForLiveState();
       const events = this.sim.consumeEvents();
       this.handleSimEvents(events);
       this.syncPresentation(0, events);
@@ -890,9 +1418,10 @@ export class HellbreakerSceneController {
       }
       if (rawMode !== "paused") {
         this.hud.setControlsGuideOpen(false);
+        this.hud.setSlidersPanelOpen(false);
       }
       this.sim.setMode(rawMode);
-      this.audio.setCombatActive(rawMode === "playing");
+      this.syncMusicForLiveState();
       const events = this.sim.consumeEvents();
       this.handleSimEvents(events);
       this.syncPresentation(0, events);
@@ -914,6 +1443,71 @@ export class HellbreakerSceneController {
       this.sim.forceOutcome(outcome);
       const events = this.sim.consumeEvents();
       this.handleSimEvents(events);
+      this.syncPresentation(0, events);
+    };
+
+    const equipRuneAction = (runeId: unknown): void => {
+      if (!isShieldRuneId(runeId)) {
+        return;
+      }
+      this.sim.equipRune(runeId);
+      this.syncPresentation(0, EMPTY_EVENTS);
+    };
+
+    const setSlidersAction = (partial: unknown): DifficultySliders => {
+      if (!partial || typeof partial !== "object" || Array.isArray(partial)) {
+        return this.sim.getSnapshot().sliders;
+      }
+      const next = this.sim.setSliders(partial);
+      saveDifficultySliders(next, this.storage);
+      this.syncHudOnly();
+      return next;
+    };
+
+    const openWeaponWheelAction = (openArg?: unknown): void => {
+      const open = typeof openArg === "boolean" ? openArg : true;
+      this.sim.setWeaponWheelOpen(open);
+      this.weaponWheelHovered = open ? this.sim.getSnapshot().player.equippedWeapon : null;
+      this.syncPresentation(0, EMPTY_EVENTS);
+    };
+
+    const startBossAction = (): void => {
+      this.sim.startBossShowcase();
+      this.sim.setPlayerPose(0, 0, 4.5, Math.PI, -0.04);
+      this.sim.grantCurrencies(240, 3, 2, 2);
+      // Land one reflected surge into the Vagary so both Crimson HP & Violet Stagger bars are visibly active
+      this.sim.spawnProjectile("reflected-surge", 0, 2.0, -9.8, 0, 0, -28, 180);
+      const events: SimEvent[] = [...this.sim.consumeEvents()];
+      for (let i = 0; i < 4; i += 1) {
+        events.push(...this.stepSimulationWithEvents(FIXED_STEP_SECONDS, EMPTY_FRAME_INPUT));
+      }
+      this.waveBannerText = null;
+      this.waveBannerTimer = 0;
+      this.toastText = null;
+      this.toastTimer = 0;
+      this.sim.resetVisualPhase();
+      this.syncMusicForLiveState();
+      this.syncPresentation(0, events);
+    };
+
+    const startAtlanAction = (): void => {
+      this.sim.startAtlanShowcase();
+      this.sim.setPlayerPose(0, 0, 7.2, Math.PI, -0.14);
+      this.sim.grantCurrencies(320, 4, 2, 2);
+      const punchInput: FrameInput = { ...EMPTY_FRAME_INPUT, fireJustPressed: true };
+      const events: SimEvent[] = [
+        ...this.sim.consumeEvents(),
+        ...this.stepSimulationWithEvents(FIXED_STEP_SECONDS, punchInput),
+      ];
+      for (let i = 0; i < 4; i += 1) {
+        events.push(...this.stepSimulationWithEvents(FIXED_STEP_SECONDS, EMPTY_FRAME_INPUT));
+      }
+      this.waveBannerText = null;
+      this.waveBannerTimer = 0;
+      this.toastText = null;
+      this.toastTimer = 0;
+      this.sim.resetVisualPhase();
+      this.syncMusicForLiveState();
       this.syncPresentation(0, events);
     };
 
@@ -955,15 +1549,29 @@ export class HellbreakerSceneController {
           set: (value: boolean) => {
             this.godMode = value;
             if (value) {
-              this.sim.setPlayerVitals(PLAYER_MAX_HP);
+              this.enforceGodMode();
               this.syncHudOnly();
             }
           },
         },
       ],
       actions: {
+        preloadModels: () => {
+          void this.worldRenderer
+            .preloadModels()
+            .then((count) => {
+              if (!this.disposed && count > 0) {
+                this.syncPresentation(0, EMPTY_EVENTS);
+              }
+            })
+            .catch(() => {});
+          return this.worldRenderer.getLoadedModelCount();
+        },
         startRun: () => {
           resetRunAction(true);
+        },
+        retryWave: () => {
+          this.retryWaveFlow();
         },
         setMode: setModeAction,
         setPaused: (paused: unknown) => {
@@ -1009,6 +1617,89 @@ export class HellbreakerSceneController {
             typeof shieldHp === "number" && Number.isFinite(shieldHp) ? shieldHp : undefined,
           );
           this.syncHudOnly();
+        },
+        equipWeapon: (weaponId: unknown, instant?: unknown) => {
+          if (!isWeaponId(weaponId)) {
+            return;
+          }
+          this.sim.equipWeapon(weaponId, typeof instant === "boolean" ? instant : true);
+          this.syncPresentation(0, EMPTY_EVENTS);
+        },
+        equipMelee: (meleeId: unknown) => {
+          if (!isMeleeWeaponId(meleeId)) {
+            return;
+          }
+          this.sim.equipMelee(meleeId);
+          this.syncPresentation(0, EMPTY_EVENTS);
+        },
+        equipRune: equipRuneAction,
+        equipShieldRune: equipRuneAction,
+        openWeaponWheel: openWeaponWheelAction,
+        setWeaponWheelOpen: (open: unknown) => {
+          if (typeof open === "boolean") {
+            openWeaponWheelAction(open);
+          }
+        },
+        openShrine: () => {
+          if (this.sim.getMode() === "title") {
+            this.sim.resetRun(true);
+            this.sim.consumeEvents();
+          }
+          // Frame the glowing Sentinel Shrine altar cleanly behind the 3-card upgrade UI
+          this.sim.setPlayerPose(
+            SENTINEL_SHRINE_POS.x,
+            0,
+            SENTINEL_SHRINE_POS.z + 5.2,
+            Math.PI,
+            -0.05,
+          );
+          const opened = this.sim.openShrine();
+          if (opened) {
+            this.releasePointerLock();
+            this.syncMusicForLiveState();
+            this.syncPresentation(0, EMPTY_EVENTS);
+          }
+          return opened;
+        },
+        closeShrine: () => {
+          this.closeShrineFlow();
+        },
+        buyUpgrade: (upgradeId: unknown) => {
+          if (!isShrineUpgradeId(upgradeId)) {
+            return false;
+          }
+          const ok = this.sim.buyShrineUpgrade(upgradeId);
+          if (ok) {
+            const events = this.sim.consumeEvents();
+            this.handleSimEvents(events);
+            this.syncPresentation(0, events);
+          }
+          return ok;
+        },
+        grantCurrencies: (
+          gold: unknown,
+          rubies: unknown,
+          wraithstones: unknown,
+          lifeSigils?: unknown,
+        ) => {
+          this.sim.grantCurrencies(
+            finiteNumber(gold, 0),
+            finiteNumber(rubies, 0),
+            finiteNumber(wraithstones, 0),
+            typeof lifeSigils === "number" && Number.isFinite(lifeSigils) ? lifeSigils : undefined,
+          );
+          this.syncHudOnly();
+        },
+        setSliders: setSlidersAction,
+        setDifficultySliders: setSlidersAction,
+        applyDifficultyPreset: (preset: unknown) => {
+          if (!isNamedPresetId(preset)) {
+            return this.sim.getSnapshot().sliders;
+          }
+          const next = this.sim.applyDifficultyPreset(preset);
+          saveDifficultySliders(next, this.storage);
+          this.syncHudOnly();
+          return next;
         },
         spawnEnemy: (kind: unknown, x: unknown, z: unknown, aiState?: unknown) => {
           if (!isEnemyKind(kind)) {
@@ -1060,11 +1751,13 @@ export class HellbreakerSceneController {
         spawnCombatShowcase: () => {
           resetRunAction(true);
           this.sim.clearEnemiesAndProjectiles();
-          this.sim.setPlayerPose(0, 0, 10.5, Math.PI, -0.04);
+          this.sim.setPlayerPose(0, 0, 10.5, Math.PI, 0.04);
           this.sim.setPlayerVitals(88, 32, 12, 150);
-          // Frame an Armored Hell Knight center-right & two Imp Stalkers flanking in front of the Hell Rift
+          this.sim.grantCurrencies(175, 2, 1, 2);
+          // Frame Hell Knight, Plasma Shield Soldier & flanking Imp Stalkers before the Hell Rift
           this.sim.spawnEnemy("hell-knight", 2.4, -1.5, "advance");
-          this.sim.spawnEnemy("imp-stalker", -4.2, -3.5, "windup-green");
+          this.sim.spawnEnemy("shield-soldier-energy", -3.4, -2.2, "advance");
+          this.sim.spawnEnemy("imp-stalker", -5.4, -5.5, "windup-green");
           this.sim.spawnEnemy("imp-stalker", 5.2, -6.0, "windup-red");
           // Mid-air orthogonal projectiles (Green Hell Surge + Red Hell Fire)
           this.sim.spawnProjectile("green-surge", -2.5, 1.55, 2.5, 0.9, 0, 5.2);
@@ -1075,6 +1768,43 @@ export class HellbreakerSceneController {
           this.toastTimer = 0;
           this.sim.resetVisualPhase();
           this.syncPresentation(0, EMPTY_EVENTS);
+        },
+        spawnSuperheatShowcase: () => {
+          resetRunAction(true);
+          this.sim.clearEnemiesAndProjectiles();
+          this.sim.setPlayerPose(0, 0, 9.5, Math.PI, 0.02);
+          this.sim.setPlayerVitals(92, 30, 12, 150);
+          this.sim.grantCurrencies(210, 2, 1, 2);
+          const knightId = this.sim.spawnEnemy("hell-knight", 0, 1.5, "advance");
+          const soldierId = this.sim.spawnEnemy("shield-soldier-metal", -3.4, 4.6, "advance");
+          this.sim.spawnEnemy("imp-stalker", 4.4, -1.8, "advance");
+          // Embed spinning Shield Saw into Hell Knight first, then heat its metal armor white-hot
+          const throwInput: FrameInput = {
+            ...EMPTY_FRAME_INPUT,
+            shieldThrowJustPressed: true,
+          };
+          const events: SimEvent[] = [
+            ...this.stepSimulationWithEvents(FIXED_STEP_SECONDS, throwInput),
+          ];
+          for (let i = 0; i < 12; i += 1) {
+            events.push(...this.stepSimulationWithEvents(FIXED_STEP_SECONDS, EMPTY_FRAME_INPUT));
+            if (this.sim.getSnapshot().thrownShield.embeddedEnemyId !== null) {
+              break;
+            }
+          }
+          if (knightId > 0) {
+            this.sim.superheatEnemy(knightId);
+          }
+          if (soldierId > 0) {
+            this.sim.dazeEnemy(soldierId);
+          }
+          events.push(...this.sim.consumeEvents());
+          this.waveBannerText = null;
+          this.waveBannerTimer = 0;
+          this.toastText = null;
+          this.toastTimer = 0;
+          this.sim.resetVisualPhase();
+          this.syncPresentation(FIXED_STEP_SECONDS, events);
         },
         spawnIncomingParryOrb: () => {
           const p = this.sim.getSnapshot().player;
@@ -1118,6 +1848,19 @@ export class HellbreakerSceneController {
           }
           this.syncPresentation(FIXED_STEP_SECONDS, events);
         },
+        triggerShieldCharge: () => {
+          this.sim.triggerShieldCharge();
+          const events = this.sim.consumeEvents();
+          this.handleSimEvents(events);
+          this.syncPresentation(FIXED_STEP_SECONDS, events);
+        },
+        triggerGloryStrike: () => {
+          const executed = this.sim.triggerGloryStrike();
+          const events = this.sim.consumeEvents();
+          this.handleSimEvents(events);
+          this.syncPresentation(FIXED_STEP_SECONDS, events);
+          return executed;
+        },
         triggerMelee: () => {
           const meleeInput: FrameInput = {
             ...EMPTY_FRAME_INPUT,
@@ -1126,10 +1869,38 @@ export class HellbreakerSceneController {
           const events = this.stepSimulationWithEvents(FIXED_STEP_SECONDS, meleeInput);
           this.syncPresentation(FIXED_STEP_SECONDS, events);
         },
+        superheatEnemy: (enemyId: unknown) => {
+          if (typeof enemyId !== "number" || !Number.isFinite(enemyId)) {
+            return;
+          }
+          this.sim.superheatEnemy(enemyId);
+          const events = this.sim.consumeEvents();
+          this.handleSimEvents(events);
+          this.syncPresentation(0, events);
+        },
+        dazeEnemy: (enemyId: unknown) => {
+          if (typeof enemyId !== "number" || !Number.isFinite(enemyId)) {
+            return;
+          }
+          this.sim.dazeEnemy(enemyId);
+          this.syncPresentation(0, EMPTY_EVENTS);
+        },
+        startLeaderWave: () => {
+          this.sim.startLeaderWave();
+          const events = this.sim.consumeEvents();
+          this.handleSimEvents(events);
+          this.syncMusicForLiveState();
+          this.syncPresentation(0, events);
+        },
+        startBossShowcase: startBossAction,
+        startBossFight: startBossAction,
+        startAtlanShowcase: startAtlanAction,
+        startAtlanClimax: startAtlanAction,
         forceWave: (wave: unknown) => {
           this.sim.forceWave(finiteNumber(wave, 1));
           const events = this.sim.consumeEvents();
           this.handleSimEvents(events);
+          this.syncMusicForLiveState();
           this.syncPresentation(0, events);
         },
         forceOutcome: forceOutcomeAction,
@@ -1142,6 +1913,12 @@ export class HellbreakerSceneController {
         setControlsGuideOpen: (open: unknown) => {
           if (typeof open === "boolean") {
             this.hud.setControlsGuideOpen(open);
+            this.syncHudOnly();
+          }
+        },
+        setSlidersPanelOpen: (open: unknown) => {
+          if (typeof open === "boolean") {
+            this.hud.setSlidersPanelOpen(open);
             this.syncHudOnly();
           }
         },

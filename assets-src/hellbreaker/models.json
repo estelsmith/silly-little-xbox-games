@@ -1,0 +1,322 @@
+{
+  "version": 1,
+  "gameId": "hellbreaker",
+  "styleGuide": "DOOM: The Dark Ages heavy-metal medieval gothic PBR — hammered olive armor, rain-slick basalt, brushed gunmetal, aged bronze filigree, and high-contrast emissive combat focal points.",
+  "models": [
+    {
+      "id": "vm-shield-saw",
+      "kind": "prop",
+      "source": "models/viewmodels_shield_melee.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.9,
+      "flatShading": false,
+      "maxTriangles": 2400,
+      "maxBytes": 196608,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "vm-shield-saw"
+      },
+      "styleNotes": "Domed olive-iron Shield Saw with riveted aged-bronze bevel collar, raised crimson Slayer Mark, 10 curved backward-hooked steel blades on rotatable SawTeethRing, and bolted ForearmHarness."
+    },
+    {
+      "id": "vm-combat-shotgun",
+      "kind": "prop",
+      "source": "models/viewmodels_weapons.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.88,
+      "flatShading": false,
+      "maxTriangles": 2200,
+      "maxBytes": 163840,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "vm-combat-shotgun"
+      },
+      "styleNotes": "Heavy blued cast-iron BarrelShroud with cooling vents, ribbed gunmetal PumpForend, chamfered ReceiverBody, dark oiled WalnutStock, and MuzzlePivot."
+    },
+    {
+      "id": "vm-super-shotgun",
+      "kind": "prop",
+      "source": "models/viewmodels_weapons.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.92,
+      "flatShading": false,
+      "maxTriangles": 2800,
+      "maxBytes": 229376,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "vm-super-shotgun"
+      },
+      "styleNotes": "Baroque double-barrel break-action: wide blued TwinBarrels, brushed silver EngravedBreech, winged brass GoldFiligree hammers/clasps, glowing amber RuneInlay, DarkGrip, and MuzzlePivot."
+    },
+    {
+      "id": "vm-accelerator",
+      "kind": "prop",
+      "source": "models/viewmodels_weapons.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.96,
+      "flatShading": false,
+      "maxTriangles": 2600,
+      "maxBytes": 196608,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "vm-accelerator"
+      },
+      "styleNotes": "Gothic plasma rifle: serrated dark-iron TwinProngs, heavy RibbedCasing, aged-bronze CopperCoils, glowing cyan upper-right PlasmaCylinder, amber HeatVentEmber, and MuzzlePivot."
+    },
+    {
+      "id": "vm-chainshot",
+      "kind": "prop",
+      "source": "models/viewmodels_weapons.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.94,
+      "flatShading": false,
+      "maxTriangles": 2600,
+      "maxBytes": 212992,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "vm-chainshot"
+      },
+      "styleNotes": "Open-top gothic iron LauncherCradle, spiked obsidian ChainSphere with molten crack veins, forged brass TetherChain, side BronzeWinch drum, and MuzzlePivot."
+    },
+    {
+      "id": "vm-shredder",
+      "kind": "prop",
+      "source": "models/viewmodels_weapons.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.96,
+      "flatShading": false,
+      "maxTriangles": 2800,
+      "maxBytes": 229376,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "vm-shredder"
+      },
+      "styleNotes": "Skullcrusher rapid spike-grinder: gunmetal ChuteBody with side mini-skulls, rotating spiked GrinderDrum, twin BrassChains, weathered bone HopperSkull, serrated MuzzleSpikes, and MuzzlePivot."
+    },
+    {
+      "id": "vm-impaler",
+      "kind": "prop",
+      "source": "models/viewmodels_weapons.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 1.02,
+      "flatShading": false,
+      "maxTriangles": 2500,
+      "maxBytes": 196608,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "vm-impaler"
+      },
+      "styleNotes": "Rail-spike precision cannon: battle-scarred RivetedBarrel, arched GothicRails, weathered BrassDrum rotary magazine, protruding steel LoadedSpike, and MuzzlePivot."
+    },
+    {
+      "id": "vm-bfc",
+      "kind": "prop",
+      "source": "models/viewmodels_weapons.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 1.12,
+      "flatShading": false,
+      "maxTriangles": 3000,
+      "maxBytes": 245760,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "vm-bfc"
+      },
+      "styleNotes": "Ballistic Force Crossbow superweapon: ornate iron/bronze CrossbowStock, wide horned dark-steel BowLimbs, glowing cyan TensionCables, winged emerald-gold ColossalBolt, and MuzzlePivot."
+    },
+    {
+      "id": "vm-melee-flail",
+      "kind": "prop",
+      "source": "models/viewmodels_shield_melee.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.85,
+      "flatShading": false,
+      "maxTriangles": 1800,
+      "maxBytes": 147456,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "vm-melee-flail"
+      },
+      "styleNotes": "Heavy spiked morningstar flail: knurled dark-steel IronHaft with leather wrap, 5 interlocking iron ChainSegment links, and 12-spiked molten-slit FlailHead."
+    },
+    {
+      "id": "vm-melee-gauntlet",
+      "kind": "prop",
+      "source": "models/viewmodels_shield_melee.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.56,
+      "flatShading": false,
+      "maxTriangles": 2000,
+      "maxBytes": 163840,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "vm-melee-gauntlet"
+      },
+      "styleNotes": "Gothic Power Gauntlet: articulated gunmetal VambracePlates and clenched fist, 4 pyramidal steel KnuckleSpikes, dark ChainmailUnder sleeve, and glowing crimson HydraulicSlits."
+    },
+    {
+      "id": "enemy-imp-stalker",
+      "kind": "character",
+      "source": "models/enemies_infantry.py",
+      "pivot": "bottom-center",
+      "targetHeight": 2.05,
+      "flatShading": true,
+      "maxTriangles": 2600,
+      "maxBytes": 196608,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "enemy-imp-stalker"
+      },
+      "styleNotes": "Hunched athletic 2.05m Imp Stalker: ribbed charcoal-umber Torso, sweeping curved ivory BoneHorns, blazing molten-orange HeadMaw, clawed ArmLeft/ArmRight with ember fist, digitigrade Legs."
+    },
+    {
+      "id": "enemy-shield-soldier",
+      "kind": "character",
+      "source": "models/enemies_infantry.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.85,
+      "flatShading": true,
+      "maxTriangles": 2800,
+      "maxBytes": 212992,
+      "maxMaterials": 7,
+      "params": {
+        "variant": "enemy-shield-soldier"
+      },
+      "styleNotes": "1.85m corrupted Sentinel phalanx trooper: pale mutated SoldierBody with spiked pauldrons and horned helm, crimson-tipped ArmCannon, glowing amber EnergyTowerShield, and backing MetalArmorShield."
+    },
+    {
+      "id": "enemy-hell-knight",
+      "kind": "character",
+      "source": "models/enemies_infantry.py",
+      "pivot": "bottom-center",
+      "targetHeight": 3.05,
+      "flatShading": true,
+      "maxTriangles": 3600,
+      "maxBytes": 262144,
+      "maxMaterials": 7,
+      "params": {
+        "variant": "enemy-hell-knight"
+      },
+      "styleNotes": "Towering 3.05m Armored Hell Knight: spiked iron DomeHelm with fanged jaw, bright GoldenCrossVisor, blood-streaked SpikedCuirass, glowing-rune RuneGauntlets on ArmLeft/ArmRight, and ClawHands."
+    },
+    {
+      "id": "enemy-mancubus",
+      "kind": "character",
+      "source": "models/enemies_heavies_boss.py",
+      "pivot": "bottom-center",
+      "targetHeight": 3.25,
+      "flatShading": true,
+      "maxTriangles": 3800,
+      "maxBytes": 278528,
+      "maxMaterials": 7,
+      "params": {
+        "variant": "enemy-mancubus"
+      },
+      "styleNotes": "3.25m bloated olive-grey Mancubus: BloatedTorso with abdominal port rings, molten BellyFurnace, corrugated ShoulderManifold, twin rune-etched ArmCannonLeft/ArmCannonRight, and StumpLegs."
+    },
+    {
+      "id": "enemy-vagary-boss",
+      "kind": "character",
+      "source": "models/enemies_heavies_boss.py",
+      "pivot": "bottom-center",
+      "targetHeight": 4.5,
+      "flatShading": false,
+      "maxTriangles": 5800,
+      "maxBytes": 393216,
+      "maxMaterials": 8,
+      "params": {
+        "variant": "enemy-vagary-boss"
+      },
+      "styleNotes": "4.50m gilded biomechanical arachnid Vagary Champion boss: bronze-gold CentaurTorso with chest reactor, 4 spiked SpiderLegsFL/FR/BL/BR, BileCannonArm, ClawArmLeft, and chartreuse AcidSac."
+    },
+    {
+      "id": "enemy-atlan-titan",
+      "kind": "environment",
+      "source": "models/enemies_heavies_boss.py",
+      "pivot": "bottom-center",
+      "targetHeight": 45.0,
+      "flatShading": true,
+      "maxTriangles": 4200,
+      "maxBytes": 294912,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "enemy-atlan-titan"
+      },
+      "styleNotes": "45m horizon dueling colossi: olive-gunmetal horned AtlanMech with cyan chest reactor and crimson beacons facing obsidian HellTitan with magma cracks and jagged war-club."
+    },
+    {
+      "id": "prop-sentinel-shrine",
+      "kind": "prop",
+      "source": "models/world_props_diorama.py",
+      "pivot": "bottom-center",
+      "targetHeight": 3.4,
+      "flatShading": true,
+      "maxTriangles": 2400,
+      "maxBytes": 180224,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "prop-sentinel-shrine"
+      },
+      "styleNotes": "3.40m Sentinel Shrine upgrade altar: octagonal BasaltPlinth, bronze-trimmed pointed GothicArchFrame, golden RuneArchGlow, and suspended golden FloatingEmblem."
+    },
+    {
+      "id": "prop-gothic-arch",
+      "kind": "environment",
+      "source": "models/world_props_diorama.py",
+      "pivot": "bottom-center",
+      "targetHeight": 7.5,
+      "flatShading": true,
+      "maxTriangles": 2600,
+      "maxBytes": 196608,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "prop-gothic-arch"
+      },
+      "styleNotes": "7.50m ruined gothic viaduct arch: chamfered wet basalt StonePillars with iron straps, interlocking PointedVoussoirs, dark-iron SpireFinials, and BronzeReliefTrim."
+    },
+    {
+      "id": "prop-brazier",
+      "kind": "prop",
+      "source": "models/world_props_diorama.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.65,
+      "flatShading": true,
+      "maxTriangles": 1400,
+      "maxBytes": 114688,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "prop-brazier"
+      },
+      "styleNotes": "1.65m gothic arena fire brazier: splayed forged-iron IronTripod with spiked guard ring, riveted BronzeBowl, and glowing jagged EmberBed."
+    },
+    {
+      "id": "prop-war-banner",
+      "kind": "prop",
+      "source": "models/world_props_diorama.py",
+      "pivot": "bottom-center",
+      "targetHeight": 4.2,
+      "flatShading": true,
+      "maxTriangles": 1100,
+      "maxBytes": 98304,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "prop-war-banner"
+      },
+      "styleNotes": "4.20m tattered medieval siege standard: horned forged-iron IronPike, forked wind-curved crimson-ochre TatteredCloth pennant, and faded gold BannerCrest."
+    },
+    {
+      "id": "slayer-diorama",
+      "kind": "character",
+      "source": "models/world_props_diorama.py",
+      "pivot": "bottom-center",
+      "targetHeight": 2.35,
+      "flatShading": false,
+      "maxTriangles": 5400,
+      "maxBytes": 393216,
+      "maxMaterials": 8,
+      "params": {
+        "variant": "slayer-diorama"
+      },
+      "styleNotes": "2.35m live 3D title Slayer diorama: skull-strewn MudSkullPlinth, spiked olive-drab PraetorArmor with crimson chest core, 3-spiked SlayerHelmet, dark FurCape, angled DioramaShield, and dangling DioramaFlail."
+    }
+  ]
+}

@@ -4,8 +4,13 @@ import {
   writeStorageJson,
   type StorageLike,
 } from "../../shared/storage.ts";
-import { STORAGE_KEY } from "./constants.ts";
-import type { HellbreakerRecords } from "./types.ts";
+import { DEFAULT_DIFFICULTY_SLIDERS, SLIDERS_STORAGE_KEY, STORAGE_KEY } from "./constants.ts";
+import type {
+  DifficultyPresetId,
+  DifficultySliders,
+  HellbreakerRecords,
+  SliderTier,
+} from "./types.ts";
 
 export const DEFAULT_RECORDS: HellbreakerRecords = {
   bestScore: 0,
@@ -14,12 +19,97 @@ export const DEFAULT_RECORDS: HellbreakerRecords = {
   totalParries: 0,
 };
 
+const VALID_PRESETS: ReadonlySet<DifficultyPresetId> = new Set<DifficultyPresetId>([
+  "aspiring-slayer",
+  "hurt-me-plenty",
+  "ultra-violence",
+  "nightmare",
+  "custom",
+]);
+
 function sanitizePositiveSeconds(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
     return 0;
   }
   const rounded = Math.round(value * 10) / 10;
   return rounded > 0 ? rounded : 0.1;
+}
+
+function sanitizePreset(value: unknown): DifficultyPresetId {
+  if (typeof value === "string" && VALID_PRESETS.has(value as DifficultyPresetId)) {
+    return value as DifficultyPresetId;
+  }
+  return DEFAULT_DIFFICULTY_SLIDERS.preset;
+}
+
+function sanitizeSteppedFloat(
+  value: unknown,
+  min: number,
+  max: number,
+  step: number,
+  fallback: number,
+): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return fallback;
+  }
+  const clamped = Math.max(min, Math.min(max, value));
+  const stepped = Math.round(clamped / step) * step;
+  const rounded = Math.round(stepped * 100) / 100;
+  return Math.max(min, Math.min(max, rounded));
+}
+
+function sanitizeTier(value: unknown, fallback: SliderTier): SliderTier {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return fallback;
+  }
+  const clamped = Math.max(1, Math.min(5, Math.round(value)));
+  return clamped as SliderTier;
+}
+
+function sanitizeSlidersRecord(raw: unknown): DifficultySliders {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ...DEFAULT_DIFFICULTY_SLIDERS };
+  }
+  const record = raw as Partial<Record<keyof DifficultySliders, unknown>>;
+  return {
+    preset: sanitizePreset(record.preset),
+    gameSpeed: sanitizeSteppedFloat(
+      record.gameSpeed,
+      0.5,
+      1.5,
+      0.1,
+      DEFAULT_DIFFICULTY_SLIDERS.gameSpeed,
+    ),
+    parryWindowTier: sanitizeTier(
+      record.parryWindowTier,
+      DEFAULT_DIFFICULTY_SLIDERS.parryWindowTier,
+    ),
+    projectileSpeedTier: sanitizeTier(
+      record.projectileSpeedTier,
+      DEFAULT_DIFFICULTY_SLIDERS.projectileSpeedTier,
+    ),
+    dazeDurationScale: sanitizeSteppedFloat(
+      record.dazeDurationScale,
+      0.5,
+      1.5,
+      0.1,
+      DEFAULT_DIFFICULTY_SLIDERS.dazeDurationScale,
+    ),
+    damageToPlayerScale: sanitizeSteppedFloat(
+      record.damageToPlayerScale,
+      0.5,
+      5.0,
+      0.25,
+      DEFAULT_DIFFICULTY_SLIDERS.damageToPlayerScale,
+    ),
+    damageToDemonsScale: sanitizeSteppedFloat(
+      record.damageToDemonsScale,
+      0.5,
+      2.0,
+      0.1,
+      DEFAULT_DIFFICULTY_SLIDERS.damageToDemonsScale,
+    ),
+  };
 }
 
 export function loadHellbreakerRecords(storage?: StorageLike | null): HellbreakerRecords {
@@ -78,5 +168,33 @@ export function saveHellbreakerRun(
     totalParries,
   };
   writeStorageJson(STORAGE_KEY, next, storage);
+  return next;
+}
+
+export function loadDifficultySliders(storage?: StorageLike | null): DifficultySliders {
+  const parsed = readStorageJson(SLIDERS_STORAGE_KEY, storage);
+  return sanitizeSlidersRecord(parsed);
+}
+
+export function saveDifficultySliders(
+  sliders: DifficultySliders,
+  storage?: StorageLike | null,
+): DifficultySliders {
+  const existing = loadDifficultySliders(storage);
+  const next = sanitizeSlidersRecord(sliders);
+
+  if (
+    next.preset === existing.preset &&
+    next.gameSpeed === existing.gameSpeed &&
+    next.parryWindowTier === existing.parryWindowTier &&
+    next.projectileSpeedTier === existing.projectileSpeedTier &&
+    next.dazeDurationScale === existing.dazeDurationScale &&
+    next.damageToPlayerScale === existing.damageToPlayerScale &&
+    next.damageToDemonsScale === existing.damageToDemonsScale
+  ) {
+    return existing;
+  }
+
+  writeStorageJson(SLIDERS_STORAGE_KEY, next, storage);
   return next;
 }

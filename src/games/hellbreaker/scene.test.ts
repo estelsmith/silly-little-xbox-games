@@ -11,10 +11,10 @@ import {
   type RumbleOptions,
 } from "../../shared/input.ts";
 import type { StorageLike } from "../../shared/storage.ts";
-import { GAME_ID, PLAYER_MAX_HP } from "./constants.ts";
+import { GAME_ID, PLAYER_MAX_HP, SENTINEL_SHRINE_POS } from "./constants.ts";
 import { mountHellbreaker } from "./index.ts";
 import { HellbreakerSceneController } from "./sceneController.ts";
-import { loadHellbreakerRecords } from "./storage.ts";
+import { loadDifficultySliders, loadHellbreakerRecords, saveDifficultySliders } from "./storage.ts";
 
 class FakeClassList {
   private readonly classes = new Set<string>();
@@ -341,6 +341,7 @@ interface ControllerFixture {
 function createControllerFixture(options?: {
   readonly startInTitle?: boolean;
   readonly omitLastActiveBinding?: boolean;
+  readonly storage?: StorageLike;
 }): ControllerFixture {
   const doc = new FakeDocument();
   const prevDoc = globalThis.document;
@@ -357,7 +358,7 @@ function createControllerFixture(options?: {
   const scene = new Scene(engine);
   const debug = new DebugRegistry();
   const input = createMockInputHarness();
-  const storage = createMemoryStorage();
+  const storage = options?.storage ?? createMemoryStorage();
   const returnToLauncher = vi.fn();
 
   const reader: InputReader = options?.omitLastActiveBinding
@@ -423,7 +424,7 @@ afterEach(() => {
 });
 
 describe("mountHellbreaker & HellbreakerSceneController", () => {
-  it("mounts via mountBabylonGame, updates, resizes, registers debug handle, and cleans up on dispose", () => {
+  it("mounts via mountBabylonGame, loads persisted sliders, updates, resizes, registers debug handle, and cleans up on dispose", () => {
     const doc = new FakeDocument();
     const prevDoc = globalThis.document;
     Object.defineProperty(globalThis, "document", {
@@ -441,6 +442,18 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     const debug = new DebugRegistry();
     const input = createMockInputHarness();
     const storage = createMemoryStorage();
+    saveDifficultySliders(
+      {
+        preset: "ultra-violence",
+        gameSpeed: 1.1,
+        parryWindowTier: 2,
+        projectileSpeedTier: 4,
+        dazeDurationScale: 0.9,
+        damageToPlayerScale: 1.5,
+        damageToDemonsScale: 1.0,
+      },
+      storage,
+    );
     const returnToLauncher = vi.fn();
 
     let createdEngine: NullEngine | null = null;
@@ -466,6 +479,7 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     expect(debug.getActive()?.gameId).toBe(GAME_ID);
     expect(debug.getState()?.["mode"]).toBe("title");
     expect(debug.getState()?.["activeLights"]).toBeLessThanOrEqual(4);
+    expect(debug.getState()?.["modelsLoaded"]).toBe(0);
     expect(input.mouseRightCalls).toEqual([true]);
 
     handle.start();
@@ -534,7 +548,7 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     expect(minimalContainer.style.cursor).toBe("default");
   });
 
-  it("navigates Title -> Playing -> Pause -> Controls Guide -> Mute -> Resume -> Return to Launcher", () => {
+  it("navigates Title -> Playing -> Pause -> Sliders live edit -> Controls Guide -> Mute -> Resume -> Return to Launcher", () => {
     const fx = createControllerFixture({ startInTitle: true });
     activeCleanups.push(() => {
       fx.cleanup();
@@ -544,11 +558,16 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     fx.controller.update(0.05);
     expect(fx.debug.getState()?.["mode"]).toBe("title");
 
-    // Navigate down then up on Title menu, then Confirm PLAY SIEGE
+    // Navigate down to Difficulty preset row (index 1) and step right to cycle preset & persist
     fx.input.setState({ justPressed: { down: true } });
     fx.controller.update(1 / 60);
     expect(fx.controller.hud.getFocusedMenuIndex()).toBe(1);
 
+    fx.input.setState({ justPressed: { right: true } });
+    fx.controller.update(1 / 60);
+    expect(loadDifficultySliders(fx.storage).preset).toBe("ultra-violence");
+
+    // Navigate back up to PLAY SIEGE (index 0) and confirm
     fx.input.setState({ justPressed: { up: true } });
     fx.controller.update(1 / 60);
     expect(fx.controller.hud.getFocusedMenuIndex()).toBe(0);
@@ -572,14 +591,27 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     fx.controller.update(1 / 60);
     expect(fx.debug.getState()?.["mode"]).toBe("paused");
 
-    // Navigate Pause menu to CONTROLS GUIDE (index 2) and toggle it open
+    // Open Difficulty Sliders panel via LB/RB tab switch and step a slider live
+    fx.input.setState({ justPressed: { bumperRight: true } });
+    fx.controller.update(1 / 60);
+    expect(fx.controller.hud.isSlidersPanelOpen()).toBe(true);
+
+    // Move down to Game Speed slider (row 1) and step right -> persists custom slider
     fx.input.setState({ justPressed: { down: true } });
     fx.controller.update(1 / 60);
-    fx.input.setState({ justPressed: { down: true } });
+    const speedBefore = fx.controller.sim.getSnapshot().sliders.gameSpeed;
+    fx.input.setState({ justPressed: { right: true } });
     fx.controller.update(1 / 60);
-    fx.input.setState({ justPressed: { confirm: true } });
+    expect(fx.controller.sim.getSnapshot().sliders.gameSpeed).toBeGreaterThan(speedBefore);
+    expect(loadDifficultySliders(fx.storage).gameSpeed).toBe(
+      fx.controller.sim.getSnapshot().sliders.gameSpeed,
+    );
+
+    // Tab switch to Controls Guide
+    fx.input.setState({ justPressed: { bumperLeft: true } });
     fx.controller.update(1 / 60);
     expect(fx.controller.hud.isControlsGuideOpen()).toBe(true);
+    expect(fx.controller.hud.isSlidersPanelOpen()).toBe(false);
 
     // Cancel closes Controls Guide before resuming
     fx.input.setState({ justPressed: { cancel: true } });
@@ -588,8 +620,7 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     expect(fx.debug.getState()?.["mode"]).toBe("paused");
 
     // Toggle Audio Mute (index 3)
-    fx.input.setState({ justPressed: { down: true } });
-    fx.controller.update(1 / 60);
+    fx.controller.hud.setFocusedMenuIndex(3);
     fx.input.setState({ justPressed: { confirm: true } });
     fx.controller.update(1 / 60);
     expect(fx.debug.getState()?.["muted"]).toBe(true);
@@ -604,17 +635,188 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     fx.controller.update(1 / 60);
     expect(fx.debug.getState()?.["mode"]).toBe("playing");
 
-    // Pause again, then select RETURN TO LAUNCHER (index 4)
+    // Pause again, then select RETURN TO LAUNCHER (index 5)
     fx.input.setState({ justPressed: {} });
     fx.controller.update(1 / 60); // consume post-resume guard
     fx.input.setState({ justPressed: { pause: true } });
     fx.controller.update(1 / 60);
     expect(fx.debug.getState()?.["mode"]).toBe("paused");
 
-    fx.controller.hud.setFocusedMenuIndex(4);
+    fx.controller.hud.setFocusedMenuIndex(5);
     fx.input.setState({ justPressed: { confirm: true } });
     fx.controller.update(1 / 60);
     expect(fx.returnToLauncher).toHaveBeenCalledTimes(1);
+  });
+
+  it("handles Weapon Wheel hold/select, quick-swap tap, D-pad direct slots, variant swap, and Sentinel Shrine flow", () => {
+    const fx = createControllerFixture({ startInTitle: false });
+    activeCleanups.push(() => {
+      fx.cleanup();
+    });
+
+    // Clear enemies so we stay calm & test input flows cleanly
+    fx.debug.getActive()?.actions?.["clearEnemiesAndProjectiles"]?.();
+
+    // 1. Variant swap via actionSecondary (X/R): combat-shotgun -> super-shotgun
+    fx.input.setState({ justPressed: { actionSecondary: true } });
+    fx.controller.update(1 / 60);
+    expect(fx.controller.sim.getSnapshot().player.equippedWeapon).toBe("super-shotgun");
+
+    // 2. Quick-swap tap (< 180ms) via actionTertiary (Y/Q): super-shotgun -> combat-shotgun
+    fx.input.setState({ held: { actionTertiary: true }, justPressed: { actionTertiary: true } });
+    fx.controller.update(0.05);
+    fx.input.setState({ held: {}, justPressed: {} });
+    fx.controller.update(0.05);
+    expect(fx.controller.sim.getSnapshot().player.equippedWeapon).toBe("combat-shotgun");
+
+    // 3. Synthetic single-frame tap (justPressed without held) swaps back
+    fx.input.setState({ held: {}, justPressed: { actionTertiary: true } });
+    fx.controller.update(1 / 60);
+    expect(fx.controller.sim.getSnapshot().player.equippedWeapon).toBe("super-shotgun");
+
+    // 4. Direct weapon class slots via D-Pad (Right = Railspike/shredder, Down = Plasma/accelerator, Left = BFC, Up = Shotgun)
+    fx.input.setState({ held: {}, justPressed: { dpadRight: true } });
+    fx.controller.update(1 / 60);
+    expect(fx.controller.sim.getSnapshot().player.equippedWeapon).toBe("shredder");
+
+    fx.input.setState({ held: {}, justPressed: { dpadDown: true } });
+    fx.controller.update(1 / 60);
+    expect(fx.controller.sim.getSnapshot().player.equippedWeapon).toBe("accelerator");
+
+    fx.input.setState({ held: {}, justPressed: { dpadLeft: true } });
+    fx.controller.update(1 / 60);
+    expect(fx.controller.sim.getSnapshot().player.equippedWeapon).toBe("bfc");
+
+    fx.input.setState({ held: {}, justPressed: { dpadUp: true } });
+    fx.controller.update(1 / 60);
+    expect(fx.controller.sim.getSnapshot().player.equippedWeapon).toBe("combat-shotgun");
+
+    // 5. Hold actionTertiary >= 180ms opens 0.15x Weapon Wheel, right-stick aims at bottom slot (accelerator), release equips it
+    fx.input.setState({ held: { actionTertiary: true }, justPressed: { actionTertiary: true } });
+    fx.controller.update(0.1);
+    fx.input.setState({ held: { actionTertiary: true }, justPressed: {}, aimX: 0, aimY: 1 });
+    fx.controller.update(0.1);
+    expect(fx.controller.sim.getSnapshot().weaponWheelOpen).toBe(true);
+    expect(fx.controller.sim.getSnapshot().timeScale).toBeLessThan(0.5);
+
+    // Release actionTertiary -> selects hovered weapon ("accelerator") & closes wheel with 1-frame guard
+    fx.input.setState({ held: {}, justPressed: {}, aimX: 0, aimY: 0 });
+    fx.controller.update(1 / 60);
+    expect(fx.controller.sim.getSnapshot().weaponWheelOpen).toBe(false);
+    expect(fx.controller.sim.getSnapshot().player.equippedWeapon).toBe("accelerator");
+
+    // Consume 1-frame guard, then test wheel D-pad navigation & cancel close when opened via debug
+    fx.controller.update(1 / 60);
+    fx.debug.getActive()?.actions?.["openWeaponWheel"]?.(true);
+    expect(fx.debug.getState()?.["weaponWheelOpen"]).toBe(true);
+    fx.input.setState({ held: {}, justPressed: { dpadRight: true } });
+    fx.controller.update(1 / 60);
+    fx.input.setState({ held: {}, justPressed: { cancel: true } });
+    fx.controller.update(1 / 60);
+    expect(fx.debug.getState()?.["weaponWheelOpen"]).toBe(false);
+    fx.controller.update(1 / 60);
+
+    // 6. Sentinel Shrine proximity interaction via actionSecondary near SENTINEL_SHRINE_POS
+    fx.debug.getActive()?.actions?.["grantCurrencies"]?.(200, 2, 1, 2);
+    fx.debug
+      .getActive()
+      ?.actions?.["setPlayerPose"]?.(
+        SENTINEL_SHRINE_POS.x,
+        0,
+        SENTINEL_SHRINE_POS.z + 2.0,
+        Math.PI,
+        0,
+      );
+    fx.input.setState({ held: {}, justPressed: { actionSecondary: true } });
+    fx.controller.update(1 / 60);
+    expect(fx.debug.getState()?.["mode"]).toBe("shrine");
+
+    // Purchase first Guns upgrade ("shotgun-blast") via confirm -> deducts 50 gold & triggers upgrade rumble
+    const rumbleBeforeUpgrade = fx.input.rumbleCalls.length;
+    fx.input.setState({ held: {}, justPressed: { confirm: true } });
+    fx.controller.update(1 / 60);
+    expect(fx.debug.getState()?.["gold"]).toBe(150);
+    expect(fx.input.rumbleCalls.length).toBeGreaterThan(rumbleBeforeUpgrade);
+
+    // Switch to SHIELD card via bumperRight and equip rune via click
+    fx.input.setState({ held: {}, justPressed: { bumperRight: true } });
+    fx.controller.update(1 / 60);
+    const runeBtn = fx.container.findOne((el) => el.dataset["equipRune"] === "heaven-splitter");
+    expect(runeBtn).not.toBeNull();
+    runeBtn?.dispatch("click", { button: 0 });
+    expect(fx.debug.getState()?.["equippedRune"]).toBe("heaven-splitter");
+
+    // Close Shrine via Esc/pause -> returns to playing with 1-frame guard
+    fx.input.setState({ held: {}, justPressed: { pause: true } });
+    fx.controller.update(1 / 60);
+    expect(fx.debug.getState()?.["mode"]).toBe("playing");
+  });
+
+  it("executes Shield Charge (LT+RT), Glory Strike, and Atlan Mech climax with distinct dual-motor rumble profiles", () => {
+    const fx = createControllerFixture({ startInTitle: false });
+    activeCleanups.push(() => {
+      fx.cleanup();
+    });
+
+    const actions = fx.debug.getActive()?.actions;
+    actions?.["clearEnemiesAndProjectiles"]?.();
+    actions?.["setPlayerPose"]?.(0, 0, 10, Math.PI, 0);
+    actions?.["spawnEnemy"]?.("imp-stalker", 0, 5, "advance");
+
+    // LT held + RT justPressed triggers Shield Charge (not firearm fire!)
+    const shellsBefore = fx.controller.sim.getSnapshot().player.shells;
+    const rumbleBeforeCharge = fx.input.rumbleCalls.length;
+    fx.input.setState({
+      held: { triggerLeft: true, triggerRight: true },
+      justPressed: { triggerRight: true },
+    });
+    fx.controller.update(1 / 60);
+    expect(fx.controller.sim.getSnapshot().player.shieldCharge.active).toBe(true);
+    expect(fx.controller.sim.getSnapshot().player.shells).toBe(shellsBefore);
+    expect(fx.input.rumbleCalls.length).toBeGreaterThan(rumbleBeforeCharge);
+
+    // Glory Strike on a dazed Hell Knight
+    actions?.["clearEnemiesAndProjectiles"]?.();
+    actions?.["setPlayerPose"]?.(0, 0, 6, Math.PI, 0);
+    const knightId = actions?.["spawnEnemy"]?.("hell-knight", 0, 2.5, "advance") as number;
+    actions?.["dazeEnemy"]?.(knightId);
+    const rumbleBeforeGlory = fx.input.rumbleCalls.length;
+    const executed = actions?.["triggerGloryStrike"]?.();
+    expect(executed).toBe(true);
+    expect(fx.debug.getState()?.["gloryStrikesCount"]).toBe(1);
+    expect(fx.input.rumbleCalls.length).toBeGreaterThan(rumbleBeforeGlory);
+
+    // Superheated showcase & Boss showcase & Atlan climax showcase (verifying pitch sign convention:
+    // negative pitch looks up, positive pitch looks down, matching simGeometry.getLookDirection)
+    actions?.["spawnSuperheatShowcase"]?.();
+    expect(fx.controller.sim.getSnapshot().thrownShield.embeddedEnemyId).not.toBeNull();
+    expect(fx.debug.getState()?.["playerPitch"]).toBeCloseTo(0.02, 5);
+
+    actions?.["startBossFight"]?.();
+    expect(fx.debug.getState()?.["bossActive"]).toBe(true);
+    expect(fx.debug.getState()?.["equippedWeapon"]).toBe("accelerator");
+    expect(fx.debug.getState()?.["playerPitch"]).toBeCloseTo(-0.04, 5);
+
+    const rumbleBeforeAtlan = fx.input.rumbleCalls.length;
+    actions?.["startAtlanClimax"]?.();
+    expect(fx.debug.getState()?.["atlanActive"]).toBe(true);
+    expect(fx.debug.getState()?.["simMode"]).toBe("atlan");
+    expect(fx.debug.getState()?.["playerPitch"]).toBeCloseTo(-0.14, 5);
+    expect(fx.input.rumbleCalls.length).toBeGreaterThan(rumbleBeforeAtlan);
+
+    // Atlan Earth Stomp via bumperLeft & Perfect Dodge via actionPrimary
+    fx.input.setState({ held: {}, justPressed: { bumperLeft: true } });
+    fx.controller.update(1 / 60);
+    fx.input.setState({ held: {}, justPressed: { actionPrimary: true } });
+    fx.controller.update(1 / 60);
+    expect(fx.controller.sim.getSnapshot().atlan.stompCooldown).toBeGreaterThan(0);
+    expect(fx.controller.sim.getSnapshot().atlan.dodgeCooldown).toBeGreaterThan(0);
+
+    // Retry wave flow from defeat
+    actions?.["forceDefeat"]?.();
+    expect(fx.debug.getState()?.["mode"]).toBe("defeat");
+    actions?.["retryWave"]?.();
+    expect(fx.debug.getState()?.["mode"]).toBe("playing");
   });
 
   it("latches shotgun fire on pointer-lock click until LMB release and pauses on Esc pointerlockchange", async () => {
@@ -757,7 +959,7 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     expect(fx.debug.getState()?.["inputMode"]).toBe("gamepad");
     expect(fx.controller.sim.getSnapshot().player.yaw).not.toBeCloseTo(yawBefore, 4);
 
-    // Trigger parry showcase -> emits shield-parry rumble + toast
+    // Trigger parry showcase -> emits shield-parry + shield-rune-proc rumble
     const rumbleBefore = fx.input.rumbleCalls.length;
     fx.debug.getActive()?.actions?.["triggerParryShowcase"]?.();
     expect(fx.input.rumbleCalls.length).toBeGreaterThan(rumbleBefore);
@@ -771,13 +973,30 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     expect(fx.controller.sim.getSnapshot().thrownShield.active).toBe(true);
     expect(fx.input.rumbleCalls.length).toBeGreaterThanOrEqual(rumbleBeforeThrow);
 
-    // Melee hit -> emits melee rumble
+    // Melee hit across gauntlet, flail, and dreadmace -> distinct melee rumbles
     fx.debug.getActive()?.actions?.["clearEnemiesAndProjectiles"]?.();
     fx.debug.getActive()?.actions?.["setPlayerPose"]?.(0, 0, 8, Math.PI, 0);
-    fx.debug.getActive()?.actions?.["spawnEnemy"]?.("imp-stalker", 0, 6.2, "advance");
+    fx.debug.getActive()?.actions?.["spawnEnemy"]?.("hell-knight", 0, 6.0, "advance");
     const rumbleBeforeMelee = fx.input.rumbleCalls.length;
     fx.debug.getActive()?.actions?.["triggerMelee"]?.();
+    fx.debug.getActive()?.actions?.["equipMelee"]?.("flail");
+    fx.debug.getActive()?.actions?.["triggerMelee"]?.();
+    fx.debug.getActive()?.actions?.["equipMelee"]?.("dreadmace");
+    fx.debug.getActive()?.actions?.["triggerMelee"]?.();
     expect(fx.input.rumbleCalls.length).toBeGreaterThan(rumbleBeforeMelee);
+
+    // Fire multiple weapon classes (super-shotgun, bfc, impaler, shredder) -> distinct weapon rumbles
+    fx.input.setState({ aimX: 0, aimY: 0 });
+    for (const weaponId of ["super-shotgun", "bfc", "impaler", "shredder"] as const) {
+      fx.debug.getActive()?.actions?.["equipWeapon"]?.(weaponId, true);
+      fx.input.setState({
+        held: { triggerRight: true },
+        justPressed: { triggerRight: true },
+      });
+      fx.controller.update(1 / 60);
+      fx.input.setState({ held: {}, justPressed: {} });
+      fx.controller.update(0.05);
+    }
 
     // Heavy landing rumble
     fx.debug.getActive()?.actions?.["setPlayerPose"]?.(0, 4.5, 8, Math.PI, 0);
@@ -786,9 +1005,6 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
       fx.debug.getActive()?.actions?.["stepSim"]?.(1 / 60);
     }
     expect(fx.input.rumbleCalls.length).toBeGreaterThan(rumbleBeforeFall);
-
-    // Reset right-stick aim before directional shield tests
-    fx.input.setState({ aimX: 0, aimY: 0 });
 
     // Normal frontal shield block rumble
     fx.debug.getActive()?.actions?.["clearEnemiesAndProjectiles"]?.();
@@ -841,7 +1057,7 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     expect(afterVictory.totalParries).toBe(1);
     expect(afterVictory.fastestClearSec).toBeGreaterThan(0);
 
-    // Return to title via outcome menu cancel (or action) must not double-count parries for same worldRevision
+    // Return to title via outcome menu cancel must not double-count parries for same worldRevision
     fx.input.setState({ justPressed: { cancel: true } });
     fx.controller.update(1 / 60);
     expect(fx.debug.getState()?.["mode"]).toBe("title");
@@ -863,6 +1079,9 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     expect(handle).not.toBeNull();
     const actions = handle?.actions;
 
+    // Preload models action returns loaded count safely in NullEngine
+    expect(actions?.["preloadModels"]?.()).toBe(0);
+
     // Debug panel pause freezes update loop and survives resetRun control
     handle?.onPanelOpenChange?.(true);
     fx.debug.invoke("resetRun");
@@ -882,19 +1101,49 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     fx.debug.invoke("stepFrame");
     expect(fx.controller.sim.getSnapshot().elapsedSec).toBeGreaterThan(elapsedFrozen);
 
-    // godMode keeps HP full
+    // godMode keeps HP full using dynamic maxHp
     fx.debug.invoke("godMode", true);
     actions?.["setPlayerVitals"]?.(30, 10, 5, 100);
     actions?.["stepSim"]?.(1 / 60);
     expect(fx.debug.getState()?.["hp"]).toBe(PLAYER_MAX_HP);
     fx.debug.invoke("godMode", false);
 
-    // Debug actions: spawnCombatShowcase, spawnIncomingParryOrb, setInputMode, setPaused, forceWave, etc.
+    // Debug actions: spawnCombatShowcase, spawnIncomingParryOrb, Shrine, Wheel, Sliders, Leader/Boss/Atlan
     actions?.["spawnCombatShowcase"]?.();
-    expect(fx.debug.getState()?.["enemiesRemaining"]).toBe(3);
+    expect(fx.debug.getState()?.["enemiesRemaining"]).toBe(4);
+    expect(fx.debug.getState()?.["gold"]).toBe(175);
+    expect(fx.debug.getState()?.["playerPitch"]).toBeCloseTo(0.04, 5);
 
     const orbId = actions?.["spawnIncomingParryOrb"]?.();
     expect(typeof orbId).toBe("number");
+
+    actions?.["openShrine"]?.();
+    expect(fx.debug.getState()?.["mode"]).toBe("shrine");
+    expect(fx.debug.getState()?.["playerPitch"]).toBeCloseTo(-0.05, 5);
+    expect(actions?.["buyUpgrade"]?.("shotgun-blast")).toBe(true);
+    expect(actions?.["buyUpgrade"]?.("not-an-upgrade")).toBe(false);
+    actions?.["closeShrine"]?.();
+    expect(fx.debug.getState()?.["mode"]).toBe("playing");
+
+    actions?.["equipWeapon"]?.("chainshot", true);
+    expect(fx.debug.getState()?.["equippedWeapon"]).toBe("chainshot");
+    actions?.["equipRune"]?.("holy-swarm");
+    expect(fx.debug.getState()?.["equippedRune"]).toBe("holy-swarm");
+    actions?.["equipShieldRune"]?.("auto-turret");
+    expect(fx.debug.getState()?.["equippedRune"]).toBe("auto-turret");
+
+    actions?.["setWeaponWheelOpen"]?.(true);
+    expect(fx.debug.getState()?.["weaponWheelOpen"]).toBe(true);
+    const wheelBtn = fx.container.findOne((el) => el.dataset["wheelWeapon"] === "cycler");
+    wheelBtn?.dispatch("click", { button: 0 });
+    expect(fx.debug.getState()?.["equippedWeapon"]).toBe("cycler");
+    expect(fx.debug.getState()?.["weaponWheelOpen"]).toBe(false);
+
+    actions?.["setDifficultySliders"]?.({ gameSpeed: 1.3, parryWindowTier: 5 });
+    expect(fx.controller.sim.getSnapshot().sliders.gameSpeed).toBe(1.3);
+    actions?.["applyDifficultyPreset"]?.("nightmare");
+    expect(fx.controller.sim.getSnapshot().sliders.preset).toBe("nightmare");
+    expect(loadDifficultySliders(fx.storage).preset).toBe("nightmare");
 
     actions?.["setInputMode"]?.("xbox");
     expect(fx.debug.getState()?.["inputMode"]).toBe("gamepad");
@@ -906,12 +1155,21 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     expect(fx.debug.getState()?.["mode"]).toBe("paused");
     actions?.["setControlsGuideOpen"]?.(true);
     expect(fx.debug.getState()?.["controlsGuideOpen"]).toBe(true);
+    actions?.["setSlidersPanelOpen"]?.(true);
+    expect(fx.debug.getState()?.["slidersPanelOpen"]).toBe(true);
+    expect(fx.debug.getState()?.["controlsGuideOpen"]).toBe(false);
     actions?.["setPaused"]?.(false);
     expect(fx.debug.getState()?.["mode"]).toBe("playing");
-    expect(fx.debug.getState()?.["controlsGuideOpen"]).toBe(false);
+    expect(fx.debug.getState()?.["slidersPanelOpen"]).toBe(false);
+
+    actions?.["startLeaderWave"]?.();
+    expect(fx.debug.getState()?.["wave"]).toBe(3);
 
     actions?.["forceWave"]?.(2);
     expect(fx.debug.getState()?.["wave"]).toBe(2);
+
+    actions?.["triggerShieldCharge"]?.();
+    expect(fx.controller.sim.getSnapshot().player.shieldCharge.active).toBe(true);
 
     actions?.["clearBannerAndToast"]?.();
     actions?.["resetVisualPhase"]?.();
@@ -923,6 +1181,13 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     expect(actions?.["spawnProjectile"]?.("invalid", 0, 1, 0, 0, 0, 0)).toBe(-1);
     actions?.["setMode"]?.("not-a-mode");
     actions?.["forceOutcome"]?.("invalid");
+    actions?.["equipWeapon"]?.("invalid");
+    actions?.["equipMelee"]?.("invalid");
+    actions?.["equipRune"]?.("invalid");
+    actions?.["applyDifficultyPreset"]?.("invalid");
+    actions?.["setSliders"]?.("invalid");
+    actions?.["superheatEnemy"]?.("invalid");
+    actions?.["dazeEnemy"]?.("invalid");
 
     // Return to launcher via debug action (idempotent)
     actions?.["returnToLauncher"]?.();
