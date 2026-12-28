@@ -702,6 +702,8 @@ export interface HellbreakerDebugState extends Record<string, unknown> {
   readonly playerPitch: number;
   readonly activeLights: number;
   readonly modelsLoaded: number;
+  readonly riggedEnemies: number;
+  readonly dioramaAnimated: boolean;
   readonly drawCalls: number;
   readonly activeTriangles: number;
   readonly lastFrameMainThreadMs: number;

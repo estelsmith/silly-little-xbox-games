@@ -1225,6 +1225,9 @@ export class HellbreakerSceneController {
       return;
     }
     const snapshot = this.sim.getLiveView();
+    this.worldRenderer.setAnimationsEnabled(
+      !this.frozen && !this.debugPanelPaused && snapshot.mode !== "paused",
+    );
     this.worldRenderer.sync(snapshot, events, dtSec);
     this.audio.update(dtSec, snapshot);
     this.hud.render(this.populateHudState(snapshot));
@@ -1405,6 +1408,8 @@ export class HellbreakerSceneController {
       playerPitch: snap.player.pitch,
       activeLights: telemetry.activeLights,
       modelsLoaded: telemetry.loadedModelCount,
+      riggedEnemies: this.worldRenderer.getRiggedEnemyCount(),
+      dioramaAnimated: this.worldRenderer.isTitleDioramaAnimated(),
       drawCalls: telemetry.drawCalls,
       activeTriangles: telemetry.activeTriangles,
       lastFrameMainThreadMs: telemetry.lastFrameMainThreadMs,
@@ -1609,6 +1614,9 @@ export class HellbreakerSceneController {
           get: () => this.frozen,
           set: (value: boolean) => {
             this.frozen = value;
+            this.worldRenderer.setAnimationsEnabled(
+              !this.frozen && !this.debugPanelPaused && this.sim.getMode() !== "paused",
+            );
             this.syncHudOnly();
           },
         },
@@ -2038,6 +2046,7 @@ export class HellbreakerSceneController {
         resetVisualPhase: () => {
           this.sim.resetVisualPhase();
           this.syncPresentation(0, EMPTY_EVENTS);
+          this.worldRenderer.resetAnimationPhases();
         },
         returnToLauncher: () => {
           this.triggerReturnToLauncher();
@@ -2045,6 +2054,9 @@ export class HellbreakerSceneController {
       },
       onPanelOpenChange: (open: boolean) => {
         this.debugPanelPaused = open;
+        this.worldRenderer.setAnimationsEnabled(
+          !this.frozen && !this.debugPanelPaused && this.sim.getMode() !== "paused",
+        );
         this.audio.setSuspended(open);
         if (open) {
           this.releasePointerLock();
@@ -2062,6 +2074,7 @@ export class HellbreakerSceneController {
     this.disposed = true;
     this.debugPanelPaused = false;
     this.frozen = false;
+    this.worldRenderer.setAnimationsEnabled(true);
 
     if (typeof this.canvas.removeEventListener === "function") {
       this.canvas.removeEventListener("mousedown", this.handleCanvasMouseDown);

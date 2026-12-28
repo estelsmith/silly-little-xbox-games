@@ -235,121 +235,157 @@
       "id": "enemy-imp-stalker",
       "kind": "character",
       "source": "models/ai-raw/enemy-imp-stalker.raw.glb",
-      "editScript": "models/edit_ai_hero.py",
+      "editScript": "models/rig_hellbreaker.py",
       "pivot": "bottom-center",
       "targetHeight": 2.05,
-      "decimateRatio": 0.25,
       "flatShading": false,
+      "exportAnimations": true,
+      "requiredAnimations": ["Idle", "Walk", "Attack"],
       "textureCompression": "auto",
       "maxTriangles": 12000,
-      "maxBytes": 2097152,
+      "maxBytes": 4194304,
       "maxMaterials": 4,
       "params": {
         "maxTextureSize": 512,
         "minIslandFraction": 0.005,
-        "primaryMeshName": "Torso"
+        "primaryMeshName": "Torso",
+        "decimateRatio": 0.25,
+        "targetHeight": 2.05,
+        "pivot": "bottom-center",
+        "rigArchetype": "humanoid",
+        "character": "imp-stalker"
       },
-      "styleNotes": "Hunyuan3D-2.1-mlx PBR 2.05m Gothic Imp Stalker: sinewy charred-crimson demon hide, bone shoulder horns and skull crest, wrist shackles, clawed forearms, KTX2-compressed."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR 2.05m Gothic Imp Stalker: sinewy charred-crimson demon hide, bone shoulder horns and skull crest, wrist shackles, clawed forearms, rigged with Idle/Walk/Attack skeletal clips, KTX2-compressed."
     },
     {
       "id": "enemy-shield-soldier",
       "kind": "character",
       "source": "models/ai-raw/enemy-shield-soldier.raw.glb",
-      "editScript": "models/edit_ai_hero.py",
+      "editScript": "models/rig_hellbreaker.py",
       "pivot": "bottom-center",
       "targetHeight": 1.85,
-      "decimateRatio": 0.25,
       "flatShading": false,
+      "exportAnimations": true,
+      "requiredAnimations": ["Idle", "Walk", "Attack"],
       "textureCompression": "auto",
       "maxTriangles": 12000,
-      "maxBytes": 2097152,
+      "maxBytes": 4194304,
       "maxMaterials": 4,
       "params": {
         "maxTextureSize": 512,
         "minIslandFraction": 0.005,
-        "primaryMeshName": "Torso"
+        "primaryMeshName": "Torso",
+        "decimateRatio": 0.25,
+        "targetHeight": 1.85,
+        "pivot": "bottom-center",
+        "rigArchetype": "humanoid",
+        "character": "shield-soldier"
       },
-      "styleNotes": "Hunyuan3D-2.1-mlx PBR 1.85m Corrupted Sentinel Shield Soldier: horned skull-visored iron helm, gunmetal gothic plate, crimson tabard, dark-iron tower shield and plasma scattergun, KTX2-compressed."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR 1.85m Corrupted Sentinel Shield Soldier: horned skull-visored iron helm, gunmetal gothic plate, crimson tabard, dark-iron tower shield and plasma scattergun, rigged with Idle/Walk/Attack skeletal clips, KTX2-compressed."
     },
     {
       "id": "enemy-hell-knight",
       "kind": "character",
       "source": "models/ai-raw/enemy-hell-knight.raw.glb",
-      "editScript": "models/edit_ai_hero.py",
+      "editScript": "models/rig_hellbreaker.py",
       "pivot": "bottom-center",
       "targetHeight": 3.05,
-      "decimateRatio": 0.38,
       "flatShading": false,
+      "exportAnimations": true,
+      "requiredAnimations": ["Idle", "Walk", "Attack"],
       "textureCompression": "auto",
       "maxTriangles": 18000,
-      "maxBytes": 3145728,
+      "maxBytes": 4194304,
       "maxMaterials": 4,
       "params": {
         "maxTextureSize": 1024,
         "minIslandFraction": 0.005,
-        "primaryMeshName": "Torso"
+        "primaryMeshName": "Torso",
+        "decimateRatio": 0.38,
+        "targetHeight": 3.05,
+        "pivot": "bottom-center",
+        "rigArchetype": "humanoid",
+        "character": "hell-knight"
       },
-      "styleNotes": "Hunyuan3D-2.1-mlx PBR 3.05m Armored Hell Knight: baroque spiked gunmetal & aged-brass cuirass, horned iron greathelm with glowing golden cross visor, muscular crimson demon arms with chained gauntlets, and armored greaves, KTX2-compressed."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR 3.05m Armored Hell Knight: baroque spiked gunmetal & aged-brass cuirass, horned iron greathelm with glowing golden cross visor, muscular crimson demon arms with chained gauntlets, and armored greaves, rigged with Idle/Walk/Attack skeletal clips, KTX2-compressed."
     },
     {
       "id": "enemy-mancubus",
       "kind": "character",
       "source": "models/ai-raw/enemy-mancubus.raw.glb",
-      "editScript": "models/edit_ai_hero.py",
+      "editScript": "models/rig_hellbreaker.py",
       "pivot": "bottom-center",
       "targetHeight": 3.25,
-      "decimateRatio": 0.3,
       "flatShading": false,
+      "exportAnimations": true,
+      "requiredAnimations": ["Idle", "Walk", "Attack"],
       "textureCompression": "auto",
       "maxTriangles": 14000,
-      "maxBytes": 3145728,
+      "maxBytes": 4194304,
       "maxMaterials": 4,
       "params": {
         "maxTextureSize": 1024,
         "minIslandFraction": 0.005,
-        "primaryMeshName": "Torso"
+        "primaryMeshName": "Torso",
+        "decimateRatio": 0.3,
+        "targetHeight": 3.25,
+        "pivot": "bottom-center",
+        "rigArchetype": "humanoid",
+        "character": "mancubus"
       },
-      "styleNotes": "Hunyuan3D-2.1-mlx PBR 3.25m Dark-Medieval Mancubus: armored molten belly furnace grate, rune-etched iron/brass forearm cannons, dorsal exhaust pipes, horned helm, KTX2-compressed."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR 3.25m Dark-Medieval Mancubus: armored molten belly furnace grate, rune-etched iron/brass forearm cannons, dorsal exhaust pipes, horned helm, rigged with Idle/Walk/Attack skeletal clips, KTX2-compressed."
     },
     {
       "id": "enemy-vagary-boss",
       "kind": "character",
       "source": "models/ai-raw/enemy-vagary-boss.raw.glb",
-      "editScript": "models/edit_ai_hero.py",
+      "editScript": "models/rig_hellbreaker.py",
       "pivot": "bottom-center",
       "targetHeight": 4.5,
-      "decimateRatio": 0.36,
       "flatShading": false,
+      "exportAnimations": true,
+      "requiredAnimations": ["Idle", "Walk", "Attack"],
       "textureCompression": "auto",
       "maxTriangles": 18000,
-      "maxBytes": 3145728,
+      "maxBytes": 4194304,
       "maxMaterials": 4,
       "params": {
         "maxTextureSize": 1024,
         "minIslandFraction": 0.005,
-        "primaryMeshName": "Torso"
+        "primaryMeshName": "Torso",
+        "decimateRatio": 0.36,
+        "targetHeight": 4.5,
+        "pivot": "bottom-center",
+        "rigArchetype": "arachnid",
+        "character": "vagary-boss"
       },
-      "styleNotes": "Hunyuan3D-2.1-mlx PBR 4.50m Vagary Champion Boss: four spiked dark-iron/aged-gold arachnid legs, glowing chartreuse-green acid-veined chitin abdomen, crowned gothic demon torso, ornate brass bile mortar cannon, KTX2-compressed."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR 4.50m Vagary Champion Boss: four spiked dark-iron/aged-gold arachnid legs, glowing chartreuse-green acid-veined chitin abdomen, crowned gothic demon torso, ornate brass bile mortar cannon, rigged with 4-leg arachnid Idle/Walk/Attack skeletal clips, KTX2-compressed."
     },
     {
       "id": "enemy-atlan-titan",
       "kind": "environment",
       "source": "models/ai-raw/enemy-atlan-titan.raw.glb",
-      "editScript": "models/edit_ai_hero.py",
+      "editScript": "models/rig_hellbreaker.py",
       "pivot": "bottom-center",
       "targetHeight": 45.0,
-      "decimateRatio": 0.32,
       "flatShading": false,
+      "exportAnimations": true,
+      "requiredAnimations": ["Idle", "Walk", "Attack"],
       "textureCompression": "auto",
       "maxTriangles": 15000,
-      "maxBytes": 3145728,
+      "maxBytes": 4194304,
       "maxMaterials": 4,
       "params": {
         "maxTextureSize": 1024,
         "minIslandFraction": 0.005,
-        "primaryMeshName": "HellTitanTorso"
+        "primaryMeshName": "HellTitanTorso",
+        "decimateRatio": 0.32,
+        "targetHeight": 45.0,
+        "pivot": "bottom-center",
+        "rigArchetype": "humanoid",
+        "character": "atlan-titan"
       },
-      "styleNotes": "Hunyuan3D-2.1-mlx PBR 45m Colossal Hell Titan: charred volcanic basalt armor plates, glowing molten magma chest veins, curved skull horns, war-chains, spiked obsidian war-club, KTX2-compressed."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR 45m Colossal Hell Titan: charred volcanic basalt armor plates, glowing molten magma chest veins, curved skull horns, war-chains, spiked obsidian war-club, rigged with Idle/Walk/Attack skeletal clips, KTX2-compressed."
     },
     {
       "id": "prop-sentinel-shrine",
@@ -435,21 +471,27 @@
       "id": "slayer-diorama",
       "kind": "character",
       "source": "models/ai-raw/slayer-diorama.raw.glb",
-      "editScript": "models/edit_ai_hero.py",
+      "editScript": "models/rig_hellbreaker.py",
       "pivot": "bottom-center",
       "targetHeight": 2.35,
-      "decimateRatio": 0.45,
       "flatShading": false,
+      "exportAnimations": true,
+      "requiredAnimations": ["Idle"],
       "textureCompression": "auto",
       "maxTriangles": 20000,
-      "maxBytes": 3145728,
+      "maxBytes": 4194304,
       "maxMaterials": 4,
       "params": {
         "maxTextureSize": 1024,
         "minIslandFraction": 0.005,
-        "primaryMeshName": "PraetorArmor"
+        "primaryMeshName": "PraetorArmor",
+        "decimateRatio": 0.45,
+        "targetHeight": 2.35,
+        "pivot": "bottom-center",
+        "rigArchetype": "diorama",
+        "character": "slayer-diorama"
       },
-      "styleNotes": "Hunyuan3D-2.1-mlx PBR 2.35m Title Slayer Diorama: olive Praetor plate armor, amber-visored helmet, sculpted black fur cape, serrated Shield Saw, spiked medieval flail, and skull-studded basalt crag plinth, KTX2-compressed."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR 2.35m Title Slayer Diorama: olive Praetor plate armor, amber-visored helmet, sculpted black fur cape, serrated Shield Saw, spiked medieval flail, and skull-studded basalt crag plinth, rigged with 8s heroic look-around Idle animation, KTX2-compressed."
     }
   ]
 }

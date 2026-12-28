@@ -11,17 +11,17 @@
 // @source-hash vm-shredder:2159cf49d66d5a8c
 // @source-hash vm-impaler:2a787795e3770b4d
 // @source-hash vm-bfc:d9ae36641d80a0f2
-// @source-hash enemy-imp-stalker:e634a09c186c0047
-// @source-hash enemy-shield-soldier:8d039fd7302cf11f
-// @source-hash enemy-hell-knight:f4d91e6930e802f6
-// @source-hash enemy-mancubus:79729fa53b32c3ad
-// @source-hash enemy-vagary-boss:2b33639323b22439
-// @source-hash enemy-atlan-titan:14b5f8d3a75d24fc
+// @source-hash enemy-imp-stalker:d857909f00c7c04e
+// @source-hash enemy-shield-soldier:0be763290526e793
+// @source-hash enemy-hell-knight:921d3dbec4f04fb6
+// @source-hash enemy-mancubus:8b6822c049069fe2
+// @source-hash enemy-vagary-boss:9c68130f25627a19
+// @source-hash enemy-atlan-titan:57e93e02f9ba74a0
 // @source-hash prop-sentinel-shrine:19b2b651b5cf923e
 // @source-hash prop-gothic-arch:400be58ba35d44fa
 // @source-hash prop-brazier:afb9a94ebc2b6ccd
 // @source-hash prop-war-banner:99717ebeb79032bd
-// @source-hash slayer-diorama:1eb5795d53696f6e
+// @source-hash slayer-diorama:0ed53bbc7d6d5c4f
 
 import type { CompiledModelAsset } from "../../../shared/modelAssets.ts";
 import vmShieldSawModelUrl from "./vm-shield-saw.glb";
@@ -222,9 +222,9 @@ export const ENEMY_IMP_STALKER_MODEL: CompiledModelAsset = {
     height: 2.05,
     depth: 0.629,
   },
-  triangles: 9995,
+  triangles: 9994,
   materials: 1,
-  animations: [],
+  animations: ["Attack", "Idle", "Walk"],
 };
 
 export const ENEMY_SHIELD_SOLDIER_MODEL: CompiledModelAsset = {
@@ -237,9 +237,9 @@ export const ENEMY_SHIELD_SOLDIER_MODEL: CompiledModelAsset = {
     height: 1.85,
     depth: 0.824,
   },
-  triangles: 9998,
+  triangles: 9996,
   materials: 1,
-  animations: [],
+  animations: ["Attack", "Idle", "Walk"],
 };
 
 export const ENEMY_HELL_KNIGHT_MODEL: CompiledModelAsset = {
@@ -252,9 +252,9 @@ export const ENEMY_HELL_KNIGHT_MODEL: CompiledModelAsset = {
     height: 3.05,
     depth: 0.815,
   },
-  triangles: 15184,
+  triangles: 15182,
   materials: 1,
-  animations: [],
+  animations: ["Attack", "Idle", "Walk"],
 };
 
 export const ENEMY_MANCUBUS_MODEL: CompiledModelAsset = {
@@ -267,9 +267,9 @@ export const ENEMY_MANCUBUS_MODEL: CompiledModelAsset = {
     height: 3.25,
     depth: 1.922,
   },
-  triangles: 11981,
+  triangles: 11979,
   materials: 1,
-  animations: [],
+  animations: ["Attack", "Idle", "Walk"],
 };
 
 export const ENEMY_VAGARY_BOSS_MODEL: CompiledModelAsset = {
@@ -284,7 +284,7 @@ export const ENEMY_VAGARY_BOSS_MODEL: CompiledModelAsset = {
   },
   triangles: 14373,
   materials: 1,
-  animations: [],
+  animations: ["Attack", "Idle", "Walk"],
 };
 
 export const ENEMY_ATLAN_TITAN_MODEL: CompiledModelAsset = {
@@ -297,9 +297,9 @@ export const ENEMY_ATLAN_TITAN_MODEL: CompiledModelAsset = {
     height: 45,
     depth: 24.622,
   },
-  triangles: 12783,
+  triangles: 12782,
   materials: 1,
-  animations: [],
+  animations: ["Attack", "Idle", "Walk"],
 };
 
 export const PROP_SENTINEL_SHRINE_MODEL: CompiledModelAsset = {
@@ -372,7 +372,7 @@ export const SLAYER_DIORAMA_MODEL: CompiledModelAsset = {
     height: 2.35,
     depth: 1.227,
   },
-  triangles: 17680,
+  triangles: 17679,
   materials: 1,
-  animations: [],
+  animations: ["Idle"],
 };

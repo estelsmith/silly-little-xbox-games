@@ -396,6 +396,29 @@ export class HellbreakerWorldRenderer {
     return this.registeredShadowCasters.size;
   }
 
+  public getRiggedEnemyCount(): number {
+    return this.entities.getRiggedEnemyCount();
+  }
+
+  public isTitleDioramaAnimated(): boolean {
+    return this.arena.isTitleDioramaAnimated();
+  }
+
+  public resetAnimationPhases(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.arena.resetAnimationPhases();
+    this.entities.resetAnimationPhases();
+  }
+
+  public setAnimationsEnabled(enabled: boolean): void {
+    if (this.disposed || this.scene.isDisposed) {
+      return;
+    }
+    this.scene.animationsEnabled = enabled;
+  }
+
   private computeDecodedTextureMB(): number {
     const seen = new Set<unknown>();
     let totalBytes = 0;

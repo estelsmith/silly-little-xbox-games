@@ -1,3 +1,4 @@
+import type { AnimationGroup } from "@babylonjs/core/Animations/animationGroup";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
@@ -157,11 +158,81 @@ interface EnemyGlbAttachment {
   readonly modelId: HellbreakerModelId;
   readonly instance: ModelInstance;
   readonly joints: EnemyGlbJoints;
+  readonly hasSkeletalRig: boolean;
+  readonly animIdle: AnimationGroup | null;
+  readonly animWalk: AnimationGroup | null;
+  readonly animAttack: AnimationGroup | null;
+  activeAnimClip: "none" | "idle" | "walk" | "attack";
+  animPhaseSeeded: boolean;
+  lastEnemyId: number | null;
   readonly metalShieldMeshes: readonly AbstractMesh[];
   readonly energyShieldMeshes: readonly AbstractMesh[];
   readonly acidSacMeshes: readonly AbstractMesh[];
   readonly baseOffsetX: number;
   readonly baseOffsetZ: number;
+}
+
+const EMPTY_GLB_JOINTS: EnemyGlbJoints = {
+  torso: null,
+  head: null,
+  leftArm: null,
+  rightArm: null,
+  leftLeg: null,
+  rightLeg: null,
+  spiderLegFL: null,
+  spiderLegFR: null,
+  spiderLegBL: null,
+  spiderLegBR: null,
+  acidSac: null,
+  mandibles: null,
+};
+
+function findNamedAnimationGroup(
+  groups: readonly AnimationGroup[],
+  targetName: "Idle" | "Walk" | "Attack",
+): AnimationGroup | null {
+  const needle = targetName.toLowerCase();
+  const suffixUnderscore = `_${needle}`;
+  const suffixDash = `-${needle}`;
+  const suffixSpace = ` ${needle}`;
+  const suffixDot = `.${needle}`;
+  let fallbackMatch: AnimationGroup | null = null;
+  for (let i = 0; i < groups.length; i += 1) {
+    const ag = groups[i];
+    if (!ag) {
+      continue;
+    }
+    const lower = ag.name.trim().toLowerCase();
+    if (
+      lower === needle ||
+      lower.endsWith(suffixUnderscore) ||
+      lower.endsWith(suffixDash) ||
+      lower.endsWith(suffixSpace) ||
+      lower.endsWith(suffixDot)
+    ) {
+      return ag;
+    }
+    if (!fallbackMatch && lower.includes(needle)) {
+      fallbackMatch = ag;
+    }
+  }
+  return fallbackMatch;
+}
+
+function stopAndResetAnimGroup(ag: AnimationGroup | null): void {
+  if (!ag) {
+    return;
+  }
+  const wasPlaying = ag.isPlaying;
+  ag.stop();
+  if (wasPlaying && typeof ag.goToFrame === "function" && Number.isFinite(ag.from)) {
+    const prevBlending = ag.enableBlending;
+    ag.enableBlending = false;
+    ag.start(false, 1, ag.from, ag.from, false);
+    ag.goToFrame(ag.from);
+    ag.stop();
+    ag.enableBlending = prevBlending;
+  }
 }
 
 interface EnemyFallbackBody {
@@ -1017,6 +1088,63 @@ export class HellbreakerEntities3d {
     return this.thrownWorldPos;
   }
 
+  public getRiggedEnemyCount(): number {
+    let count = 0;
+    for (let i = 0; i < this.enemyPool.length; i += 1) {
+      const rig = this.enemyPool[i];
+      if (!rig || !rig.inUse || !rig.root.isEnabled()) {
+        continue;
+      }
+      for (let j = 0; j < rig.glbList.length; j += 1) {
+        const att = rig.glbList[j];
+        if (att && att.hasSkeletalRig && att.instance.root.isEnabled()) {
+          count += 1;
+          break;
+        }
+      }
+    }
+    return count;
+  }
+
+  public resetAnimationPhases(): void {
+    if (this.disposed) {
+      return;
+    }
+    for (let i = 0; i < this.enemyPool.length; i += 1) {
+      const rig = this.enemyPool[i];
+      if (!rig) {
+        continue;
+      }
+      for (let j = 0; j < rig.glbList.length; j += 1) {
+        const att = rig.glbList[j];
+        if (!att || !att.hasSkeletalRig) {
+          continue;
+        }
+        const activeClip =
+          att.activeAnimClip === "attack"
+            ? att.animAttack
+            : att.activeAnimClip === "walk"
+              ? att.animWalk
+              : att.activeAnimClip === "idle"
+                ? att.animIdle
+                : null;
+        if (
+          activeClip &&
+          typeof activeClip.goToFrame === "function" &&
+          Number.isFinite(activeClip.from)
+        ) {
+          const from = activeClip.from;
+          const to = Number.isFinite(activeClip.to) ? activeClip.to : from;
+          const span = Math.max(0, to - from);
+          // Snap deterministically to a crisp representative pose (stride for Walk, strike for Attack, rest for Idle)
+          const targetFrac =
+            att.activeAnimClip === "walk" ? 0.25 : att.activeAnimClip === "attack" ? 0.5 : 0;
+          activeClip.goToFrame(from + span * targetFrac);
+        }
+      }
+    }
+  }
+
   public flush(): void {
     if (this.disposed) {
       return;
@@ -1026,6 +1154,7 @@ export class HellbreakerEntities3d {
       if (!rig) {
         continue;
       }
+      this.stopRigAnimations(rig);
       rig.deathCollapseTimer = 0;
       rig.activeEnemyId = null;
       rig.inUse = false;
@@ -1071,6 +1200,13 @@ export class HellbreakerEntities3d {
       return;
     }
     this.disposed = true;
+
+    for (let i = 0; i < this.enemyPool.length; i += 1) {
+      const rig = this.enemyPool[i];
+      if (rig) {
+        this.stopRigAnimations(rig);
+      }
+    }
 
     for (let i = 0; i < this.modelInstances.length; i += 1) {
       this.modelInstances[i]?.dispose();
@@ -2007,31 +2143,67 @@ export class HellbreakerEntities3d {
       }
     }
 
+    // Stop any auto-started glTF AnimationGroups so enemy AI state drives playback deterministically
+    for (let i = 0; i < inst.animationGroups.length; i += 1) {
+      inst.animationGroups[i]?.stop();
+    }
+    const animIdle = findNamedAnimationGroup(inst.animationGroups, "Idle");
+    const animWalk = findNamedAnimationGroup(inst.animationGroups, "Walk");
+    const animAttack = findNamedAnimationGroup(inst.animationGroups, "Attack");
+    if (animIdle) {
+      animIdle.enableBlending = true;
+      animIdle.blendingSpeed = 0.14;
+    }
+    if (animWalk) {
+      animWalk.enableBlending = true;
+      animWalk.blendingSpeed = 0.14;
+    }
+    if (animAttack) {
+      animAttack.enableBlending = true;
+      animAttack.blendingSpeed = 0.14;
+    }
+    const hasSkeletalRig =
+      inst.skeletons.length > 0 && (animIdle !== null || animWalk !== null || animAttack !== null);
+
     const isTitan = spec.modelId === "enemy-atlan-titan";
     const isVagary = spec.modelId === "enemy-vagary-boss";
-    const joints: EnemyGlbJoints = {
-      torso: isTitan ? bindJoint(inst.root, "HellTitanTorso") : bindJoint(inst.root, "Torso"),
-      head: isTitan ? bindJoint(inst.root, "HellTitanHead") : bindJoint(inst.root, "Head"),
-      leftArm: isTitan ? bindJoint(inst.root, "HellTitanLeftArm") : bindJoint(inst.root, "LeftArm"),
-      rightArm: isTitan
-        ? bindJoint(inst.root, "HellTitanRightArm")
-        : bindJoint(inst.root, "RightArm"),
-      leftLeg: isTitan ? bindJoint(inst.root, "HellTitanLeftLeg") : bindJoint(inst.root, "LeftLeg"),
-      rightLeg: isTitan
-        ? bindJoint(inst.root, "HellTitanRightLeg")
-        : bindJoint(inst.root, "RightLeg"),
-      spiderLegFL: isVagary ? bindJoint(inst.root, "SpiderLegFL") : null,
-      spiderLegFR: isVagary ? bindJoint(inst.root, "SpiderLegFR") : null,
-      spiderLegBL: isVagary ? bindJoint(inst.root, "SpiderLegBL") : null,
-      spiderLegBR: isVagary ? bindJoint(inst.root, "SpiderLegBR") : null,
-      acidSac: isVagary ? bindJoint(inst.root, "AcidSac") : null,
-      mandibles: isVagary ? bindJoint(inst.root, "Mandibles") : null,
-    };
+    // When skeletally rigged, keep glTF rotationQuaternion tracks intact and let AnimationGroups drive limbs
+    const joints: EnemyGlbJoints = hasSkeletalRig
+      ? EMPTY_GLB_JOINTS
+      : {
+          torso: isTitan ? bindJoint(inst.root, "HellTitanTorso") : bindJoint(inst.root, "Torso"),
+          head: isTitan ? bindJoint(inst.root, "HellTitanHead") : bindJoint(inst.root, "Head"),
+          leftArm: isTitan
+            ? bindJoint(inst.root, "HellTitanLeftArm")
+            : bindJoint(inst.root, "LeftArm"),
+          rightArm: isTitan
+            ? bindJoint(inst.root, "HellTitanRightArm")
+            : bindJoint(inst.root, "RightArm"),
+          leftLeg: isTitan
+            ? bindJoint(inst.root, "HellTitanLeftLeg")
+            : bindJoint(inst.root, "LeftLeg"),
+          rightLeg: isTitan
+            ? bindJoint(inst.root, "HellTitanRightLeg")
+            : bindJoint(inst.root, "RightLeg"),
+          spiderLegFL: isVagary ? bindJoint(inst.root, "SpiderLegFL") : null,
+          spiderLegFR: isVagary ? bindJoint(inst.root, "SpiderLegFR") : null,
+          spiderLegBL: isVagary ? bindJoint(inst.root, "SpiderLegBL") : null,
+          spiderLegBR: isVagary ? bindJoint(inst.root, "SpiderLegBR") : null,
+          acidSac: isVagary ? bindJoint(inst.root, "AcidSac") : null,
+          mandibles: isVagary ? bindJoint(inst.root, "Mandibles") : null,
+        };
 
     const attachment: EnemyGlbAttachment = {
       modelId: spec.modelId,
       instance: inst,
       joints,
+      hasSkeletalRig,
+      animIdle,
+      animWalk,
+      animAttack,
+      activeAnimClip: "none",
+      animPhaseSeeded: false,
+      lastEnemyId: null,
       metalShieldMeshes,
       energyShieldMeshes,
       acidSacMeshes,
@@ -2163,6 +2335,7 @@ export class HellbreakerEntities3d {
         if (!rig) {
           continue;
         }
+        this.stopRigAnimations(rig);
         rig.deathCollapseTimer = 0;
         rig.activeEnemyId = null;
         if (rig.root.isEnabled()) {
@@ -2204,6 +2377,7 @@ export class HellbreakerEntities3d {
       ) {
         rig.deathCollapseTimer = DEATH_COLLAPSE_DURATION_SEC;
         rig.activeEnemyId = null;
+        this.stopRigAnimations(rig);
         this.hideRigOverlays(rig);
       }
 
@@ -2219,6 +2393,7 @@ export class HellbreakerEntities3d {
         }
       }
 
+      this.stopRigAnimations(rig);
       rig.deathCollapseTimer = 0;
       rig.activeEnemyId = null;
       if (rig.root.isEnabled()) {
@@ -2240,19 +2415,25 @@ export class HellbreakerEntities3d {
     rig.root.position.set(e.x, e.y, e.z);
     rig.root.rotation.y = e.yaw;
 
+    // Resolve .glb attachment before computing bodyPivot motion so skeletally rigged enemies
+    // keep their feet strictly grounded (ZERO rigid-mesh bobbing!).
+    const glb = this.ensureGlbForEnemyRig(rig, e.kind);
+    const usingGlb = glb !== null;
+    const usingSkeletalRig = usingGlb && glb.hasSkeletalRig;
+
     // Grounded contact shadow disc
     rig.shadow.scaling.set(r * 1.18, r * 1.18, 1);
 
-    // Subtle walk bob, stagger tilt, attack lunge & crisp hit recoil on bodyPivot
+    // Rigid walk bob applies ONLY to unrigged fallbacks; skeletally rigged enemies drive real strides
     const walkBob =
-      e.aiState === "advance"
+      !usingSkeletalRig && e.aiState === "advance"
         ? Math.abs(Math.sin(e.walkPhase)) * (e.kind === "hell-titan" ? 0.25 : 0.08)
         : 0;
     const isEmbedded = e.aiState === "embedded";
     const isDazed = e.dazeTimer > 0 || e.aiState === "dazed";
     const isStaggered = e.aiState === "staggered" || isEmbedded || isDazed;
     const hitFlash = e.hitFlashTimer > 0;
-    const lungeZ = e.aiState === "attack" ? r * 0.22 : 0;
+    const lungeZ = e.aiState === "attack" ? r * (usingSkeletalRig ? 0.14 : 0.22) : 0;
     const hitRecoilZ = hitFlash ? -Math.min(0.14, r * 0.12) : 0;
     const wobble = isEmbedded
       ? Math.sin(clock * 28) * 0.09
@@ -2263,10 +2444,6 @@ export class HellbreakerEntities3d {
     rig.bodyPivot.position.set(0, walkBob, lungeZ + hitRecoilZ);
     rig.bodyPivot.rotation.set(isStaggered ? -0.1 : hitFlash ? -0.08 : 0, 0, wobble);
 
-    // Toggle .glb attachment vs procedural fallback
-    const glb = this.ensureGlbForEnemyRig(rig, e.kind);
-    const usingGlb = glb !== null;
-
     for (let i = 0; i < rig.glbList.length; i += 1) {
       const att = rig.glbList[i];
       if (!att) {
@@ -2276,42 +2453,48 @@ export class HellbreakerEntities3d {
       if (att.instance.root.isEnabled() !== shouldEnable) {
         att.instance.root.setEnabled(shouldEnable);
       }
-      if (shouldEnable) {
-        const scale = h / spec.glbTargetHeight;
-        att.instance.root.scaling.set(scale, scale, scale);
-        att.instance.root.position.set(att.baseOffsetX * scale, 0, att.baseOffsetZ * scale);
+      if (!shouldEnable) {
+        this.stopAttachmentAnimations(att);
+        continue;
+      }
+      const scale = h / spec.glbTargetHeight;
+      att.instance.root.scaling.set(scale, scale, scale);
+      att.instance.root.position.set(att.baseOffsetX * scale, 0, att.baseOffsetZ * scale);
 
-        // Shield Soldier variant sub-mesh toggle across ALL glTF primitives (MetalArmorShield vs EnergyTowerShield)
-        if (att.metalShieldMeshes.length > 0) {
-          const showMetal = e.kind === "shield-soldier-metal" && e.metalArmor > 0;
-          for (let mIdx = 0; mIdx < att.metalShieldMeshes.length; mIdx += 1) {
-            const mesh = att.metalShieldMeshes[mIdx];
-            if (mesh && mesh.isEnabled() !== showMetal) {
-              mesh.setEnabled(showMetal);
-            }
+      // Shield Soldier variant sub-mesh toggle across ALL glTF primitives (MetalArmorShield vs EnergyTowerShield)
+      if (att.metalShieldMeshes.length > 0) {
+        const showMetal = e.kind === "shield-soldier-metal" && e.metalArmor > 0;
+        for (let mIdx = 0; mIdx < att.metalShieldMeshes.length; mIdx += 1) {
+          const mesh = att.metalShieldMeshes[mIdx];
+          if (mesh && mesh.isEnabled() !== showMetal) {
+            mesh.setEnabled(showMetal);
           }
         }
-        if (att.energyShieldMeshes.length > 0) {
-          const showEnergy = e.kind === "shield-soldier-energy" && e.energyShield > 0;
-          for (let mIdx = 0; mIdx < att.energyShieldMeshes.length; mIdx += 1) {
-            const mesh = att.energyShieldMeshes[mIdx];
-            if (mesh && mesh.isEnabled() !== showEnergy) {
-              mesh.setEnabled(showEnergy);
-            }
+      }
+      if (att.energyShieldMeshes.length > 0) {
+        const showEnergy = e.kind === "shield-soldier-energy" && e.energyShield > 0;
+        for (let mIdx = 0; mIdx < att.energyShieldMeshes.length; mIdx += 1) {
+          const mesh = att.energyShieldMeshes[mIdx];
+          if (mesh && mesh.isEnabled() !== showEnergy) {
+            mesh.setEnabled(showEnergy);
           }
         }
-        // Vagary pulsing Acid Sac weakpoint (joint-driven when bound, fallback to sub-meshes)
-        if (!att.joints.acidSac && att.acidSacMeshes.length > 0) {
-          const sacPulse = 1 + Math.sin(clock * 6.5) * 0.06;
-          for (let mIdx = 0; mIdx < att.acidSacMeshes.length; mIdx += 1) {
-            const mesh = att.acidSacMeshes[mIdx];
-            if (mesh) {
-              mesh.scaling.set(sacPulse, sacPulse, sacPulse);
-            }
+      }
+      // Vagary pulsing Acid Sac weakpoint (joint-driven when bound, fallback to sub-meshes)
+      if (!att.joints.acidSac && att.acidSacMeshes.length > 0) {
+        const sacPulse = 1 + Math.sin(clock * 6.5) * 0.06;
+        for (let mIdx = 0; mIdx < att.acidSacMeshes.length; mIdx += 1) {
+          const mesh = att.acidSacMeshes[mIdx];
+          if (mesh) {
+            mesh.scaling.set(sacPulse, sacPulse, sacPulse);
           }
         }
+      }
 
-        // Articulated per-joint procedural animation (zero allocations!)
+      if (att.hasSkeletalRig) {
+        this.syncSkeletalEnemyAnimation(att, e, isDazed, isStaggered);
+      } else {
+        // Legacy sub-mesh procedural animation for unrigged/procedural models (zero allocations!)
         this.animateGlbEnemyJoints(att, e, clock, isDazed, isStaggered, isEmbedded);
       }
     }
@@ -2529,6 +2712,127 @@ export class HellbreakerEntities3d {
       rig.shockRing.position.set(0, h * 0.52, 0);
       rig.shockRing.scaling.set(r * 1.1 * sPulse, r * 1.1 * sPulse, r * 1.1 * sPulse);
       rig.shockRing.rotation.set(Math.sin(clock * 14) * 0.7, clock * 8, 0.4);
+    }
+  }
+
+  private stopAttachmentAnimations(att: EnemyGlbAttachment): void {
+    if (att.activeAnimClip === "none") {
+      return;
+    }
+    stopAndResetAnimGroup(att.animIdle);
+    if (att.animWalk !== att.animIdle) {
+      stopAndResetAnimGroup(att.animWalk);
+    }
+    if (att.animAttack !== att.animIdle && att.animAttack !== att.animWalk) {
+      stopAndResetAnimGroup(att.animAttack);
+    }
+    att.activeAnimClip = "none";
+    att.animPhaseSeeded = false;
+    att.lastEnemyId = null;
+  }
+
+  private stopRigAnimations(rig: EnemyRig): void {
+    for (let i = 0; i < rig.glbList.length; i += 1) {
+      const att = rig.glbList[i];
+      if (att) {
+        this.stopAttachmentAnimations(att);
+      }
+    }
+  }
+
+  private syncSkeletalEnemyAnimation(
+    att: EnemyGlbAttachment,
+    e: EnemyState,
+    isDazed: boolean,
+    isStaggered: boolean,
+  ): void {
+    if (att.lastEnemyId !== e.id) {
+      att.lastEnemyId = e.id;
+      att.animPhaseSeeded = false;
+    }
+
+    const isAttacking =
+      e.aiState === "windup-green" || e.aiState === "windup-red" || e.aiState === "attack";
+    const isMoving = e.aiState === "advance";
+
+    let desired: "idle" | "walk" | "attack";
+    if (isAttacking && att.animAttack !== null) {
+      desired = "attack";
+    } else if (isMoving && att.animWalk !== null) {
+      desired = "walk";
+    } else if (att.animIdle !== null) {
+      desired = "idle";
+    } else if (att.animWalk !== null) {
+      desired = "walk";
+    } else {
+      desired = "attack";
+    }
+
+    let targetSpeed = 1.0;
+    if (desired === "walk") {
+      if (e.kind === "imp-stalker") {
+        targetSpeed = 1.45;
+      } else if (e.kind === "hell-knight" || e.kind === "leader-demon") {
+        targetSpeed = 1.25;
+      } else if (e.kind === "vagary-champion") {
+        targetSpeed = 1.2;
+      } else if (e.kind === "mancubus") {
+        targetSpeed = 0.95;
+      } else if (e.kind === "hell-titan") {
+        targetSpeed = 0.85;
+      } else {
+        targetSpeed = 1.1;
+      }
+    } else if (desired === "attack") {
+      targetSpeed =
+        e.kind === "imp-stalker" || e.kind === "hell-knight" || e.kind === "leader-demon"
+          ? 1.15
+          : e.kind === "hell-titan"
+            ? 0.95
+            : 1.05;
+    } else if (isDazed || isStaggered) {
+      targetSpeed = 0.65;
+    }
+
+    const targetClip =
+      desired === "attack" ? att.animAttack : desired === "walk" ? att.animWalk : att.animIdle;
+    if (!targetClip) {
+      return;
+    }
+
+    if (desired !== att.activeAnimClip) {
+      const prevClip =
+        att.activeAnimClip === "attack"
+          ? att.animAttack
+          : att.activeAnimClip === "walk"
+            ? att.animWalk
+            : att.activeAnimClip === "idle"
+              ? att.animIdle
+              : null;
+      if (prevClip && prevClip !== targetClip) {
+        prevClip.stop();
+      }
+      const shouldLoop = desired !== "attack";
+      targetClip.speedRatio = targetSpeed;
+      targetClip.start(shouldLoop, targetSpeed);
+
+      // Deterministically stagger initial Idle/Walk frame per enemy ID so demon hordes never step in lockstep
+      if (!att.animPhaseSeeded && desired !== "attack") {
+        const from = Number.isFinite(targetClip.from) ? targetClip.from : 0;
+        const to = Number.isFinite(targetClip.to) ? targetClip.to : 0;
+        const span = to - from;
+        if (span > 0 && typeof targetClip.goToFrame === "function") {
+          const phaseFrac = (((e.id * 0.37) % 1) + 1) % 1;
+          targetClip.goToFrame(from + span * phaseFrac);
+        }
+        att.animPhaseSeeded = true;
+      }
+      att.activeAnimClip = desired;
+    } else {
+      targetClip.speedRatio = targetSpeed;
+      if (desired === "attack" && !targetClip.isPlaying && e.aiState === "attack") {
+        targetClip.start(false, targetSpeed);
+      }
     }
   }
 

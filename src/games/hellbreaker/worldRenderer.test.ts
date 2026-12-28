@@ -1,4 +1,6 @@
+import { AnimationGroup } from "@babylonjs/core/Animations/animationGroup";
 import { AssetContainer } from "@babylonjs/core/assetContainer";
+import { Skeleton } from "@babylonjs/core/Bones/skeleton";
 import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
@@ -7,7 +9,7 @@ import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import { HellbreakerArenaBuilder } from "./arenaBuilder.ts";
 import {
@@ -1721,6 +1723,136 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
 
     renderer.dispose();
     expect(renderer.getShadowCasterCount()).toBe(0);
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("drives skeletal Idle/Walk/Attack clips on rigged enemies without rigid walk-bob hopping", async () => {
+    const { engine, scene, camera } = createHeadlessHarness();
+
+    const clipStarts: Record<string, { loop: boolean; speed: number }[]> = {
+      Idle: [],
+      Walk: [],
+      Attack: [],
+    };
+    let totalStops = 0;
+
+    const riggedLoader: ModelContainerLoader = (source, sc) => {
+      const srcText = typeof source === "string" ? source : "model";
+      const container = new AssetContainer(sc);
+      const meshName = srcText.includes("enemy-atlan-titan")
+        ? "HellTitanTorso"
+        : srcText.includes("slayer-diorama")
+          ? "PraetorArmor"
+          : "Torso";
+      const body = CreateBox(meshName, { size: 1 }, sc);
+      sc.removeMesh(body);
+      container.meshes.push(body);
+
+      const isRiggedEnemy = srcText.includes("enemy-");
+      const isTrackedImp = srcText.includes("enemy-imp-stalker");
+      if (isRiggedEnemy) {
+        const skel = new Skeleton("HB_Skel", "hb-skel", sc);
+        sc.removeSkeleton(skel);
+        container.skeletons.push(skel);
+        for (const clipName of ["Idle", "Walk", "Attack"] as const) {
+          const ag = new AnimationGroup(clipName, sc);
+          sc.removeAnimationGroup(ag);
+          container.animationGroups.push(ag);
+        }
+      } else if (srcText.includes("slayer-diorama")) {
+        const ag = new AnimationGroup("Idle", sc);
+        sc.removeAnimationGroup(ag);
+        container.animationGroups.push(ag);
+      }
+
+      const origInstantiate = container.instantiateModelsToScene.bind(container);
+      container.instantiateModelsToScene = (nameFn, cloneMaterials, options) => {
+        const inst = origInstantiate(nameFn, cloneMaterials, options);
+        if (isTrackedImp) {
+          for (const ag of inst.animationGroups) {
+            const clipKey = ag.name.endsWith("Walk")
+              ? "Walk"
+              : ag.name.endsWith("Attack")
+                ? "Attack"
+                : "Idle";
+            vi.spyOn(ag, "start").mockImplementation((loop = false, speedRatio = 1) => {
+              clipStarts[clipKey]?.push({ loop, speed: speedRatio });
+              return ag;
+            });
+            vi.spyOn(ag, "stop").mockImplementation(() => {
+              totalStops += 1;
+              return ag;
+            });
+          }
+        }
+        return inst;
+      };
+      return Promise.resolve(container);
+    };
+
+    const renderer = new HellbreakerWorldRenderer(scene, camera, { loader: riggedLoader });
+    await renderer.preloadModels();
+    expect(renderer.isTitleDioramaAnimated()).toBe(true);
+
+    // 1. Advancing Imp Stalker plays looping Walk clip with ZERO rigid bodyPivot Y bob!
+    const advancingImp = makeEnemy(1, "imp-stalker", {
+      x: 0,
+      z: -6,
+      aiState: "advance",
+      walkPhase: Math.PI * 0.5, // peak of sin(walkPhase) where legacy walkBob would be > 0
+    });
+    renderer.sync(
+      makeSnapshot({ mode: "playing", visualClockSec: 1.0, enemies: [advancingImp] }),
+      [],
+      0.016,
+    );
+
+    expect(renderer.getRiggedEnemyCount()).toBe(1);
+    expect(clipStarts["Walk"]?.length).toBe(1);
+    expect(clipStarts["Walk"]?.[0]?.loop).toBe(true);
+    expect(clipStarts["Walk"]?.[0]?.speed).toBeGreaterThan(1.2);
+    const bodyPivot = scene.getTransformNodeByName("hb-enemy-body-0");
+    expect(bodyPivot?.position.y).toBe(0);
+
+    // 2. Windup / Attack state switches to Attack clip cleanly
+    const attackingImp = makeEnemy(1, "imp-stalker", {
+      x: 0,
+      z: -5,
+      aiState: "windup-green",
+      stateTimer: 0.4,
+    });
+    renderer.sync(
+      makeSnapshot({ mode: "playing", visualClockSec: 1.2, enemies: [attackingImp] }),
+      [],
+      0.016,
+    );
+    expect(clipStarts["Attack"]?.length).toBe(1);
+    expect(clipStarts["Attack"]?.[0]?.loop).toBe(false);
+
+    // 3. Dazed state switches to slowed Idle clip
+    const dazedImp = makeEnemy(1, "imp-stalker", {
+      x: 0,
+      z: -5,
+      aiState: "dazed",
+      dazeTimer: 2.0,
+    });
+    renderer.sync(
+      makeSnapshot({ mode: "playing", visualClockSec: 1.5, enemies: [dazedImp] }),
+      [],
+      0.016,
+    );
+    expect(clipStarts["Idle"]?.length).toBe(1);
+    expect(clipStarts["Idle"]?.[0]?.speed).toBeCloseTo(0.65, 2);
+
+    // 4. Reset animation phases & entering title mode stops enemy animations cleanly
+    renderer.resetAnimationPhases();
+    const stopsBeforeTitle = totalStops;
+    renderer.sync(makeSnapshot({ mode: "title", visualClockSec: 2.0, enemies: [] }), [], 0.016);
+    expect(renderer.getRiggedEnemyCount()).toBe(0);
+    expect(totalStops).toBeGreaterThan(stopsBeforeTitle);
+
+    renderer.dispose();
     scene.dispose();
     engine.dispose();
   });

@@ -2,6 +2,7 @@ import "@babylonjs/core/Engines/Extensions/engine.rawTexture";
 import type { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
 import type { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
 import type { Material } from "@babylonjs/core/Materials/material";
+import type { AnimationGroup } from "@babylonjs/core/Animations/animationGroup";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
 import { RawCubeTexture } from "@babylonjs/core/Materials/Textures/rawCubeTexture";
@@ -883,10 +884,14 @@ export class HellbreakerArenaBuilder {
   private readonly dioramaRoot: TransformNode;
   private readonly dioramaFallbackRoot: TransformNode;
   private dioramaVisible = false;
+  private dioramaAnimIdle: AnimationGroup | null = null;
+  private dioramaAnimPlaying = false;
 
   // Horizon Atlan Mech vs. Hell Titan silhouettes
   private readonly horizonTitanRoot: TransformNode;
   private readonly horizonTitanFallbackRoot: TransformNode;
+  private horizonTitanAnimIdle: AnimationGroup | null = null;
+  private horizonTitanAnimPlaying = false;
 
   private currentMood: BiomeMood | null = null;
   private lastZoneCullKey: SiegeZoneId | null = null;
@@ -1265,6 +1270,30 @@ export class HellbreakerArenaBuilder {
     return this.dioramaVisible;
   }
 
+  public isTitleDioramaAnimated(): boolean {
+    return this.dioramaAnimIdle !== null;
+  }
+
+  public resetAnimationPhases(): void {
+    if (this.disposed) {
+      return;
+    }
+    if (
+      this.dioramaAnimIdle &&
+      typeof this.dioramaAnimIdle.goToFrame === "function" &&
+      Number.isFinite(this.dioramaAnimIdle.from)
+    ) {
+      this.dioramaAnimIdle.goToFrame(this.dioramaAnimIdle.from);
+    }
+    if (
+      this.horizonTitanAnimIdle &&
+      typeof this.horizonTitanAnimIdle.goToFrame === "function" &&
+      Number.isFinite(this.horizonTitanAnimIdle.from)
+    ) {
+      this.horizonTitanAnimIdle.goToFrame(this.horizonTitanAnimIdle.from);
+    }
+  }
+
   public getCurrentBiomeMood(): BiomeMood | null {
     return this.currentMood;
   }
@@ -1325,6 +1354,21 @@ export class HellbreakerArenaBuilder {
     this.dioramaVisible = visible;
     if (this.dioramaRoot.isEnabled() !== visible) {
       this.dioramaRoot.setEnabled(visible);
+    }
+    if (this.dioramaAnimIdle) {
+      if (visible && !this.dioramaAnimPlaying) {
+        this.dioramaAnimIdle.start(true, 1.0);
+        this.dioramaAnimPlaying = true;
+      } else if (!visible && this.dioramaAnimPlaying) {
+        this.dioramaAnimIdle.stop();
+        if (
+          typeof this.dioramaAnimIdle.goToFrame === "function" &&
+          Number.isFinite(this.dioramaAnimIdle.from)
+        ) {
+          this.dioramaAnimIdle.goToFrame(this.dioramaAnimIdle.from);
+        }
+        this.dioramaAnimPlaying = false;
+      }
     }
   }
 
@@ -1459,6 +1503,30 @@ export class HellbreakerArenaBuilder {
         this.modelInstances.push(inst);
         this.dioramaFallbackRoot.setEnabled(false);
         this.swappedModels.add("slayer-diorama");
+
+        let idleClip: AnimationGroup | null = null;
+        for (let i = 0; i < inst.animationGroups.length; i += 1) {
+          const ag = inst.animationGroups[i];
+          if (!ag) {
+            continue;
+          }
+          ag.stop();
+          const lower = ag.name.trim().toLowerCase();
+          if (lower === "idle" || lower.endsWith("_idle") || lower.includes("idle")) {
+            idleClip = ag;
+          } else if (!idleClip) {
+            idleClip = ag;
+          }
+        }
+        if (idleClip) {
+          idleClip.enableBlending = false;
+          this.dioramaAnimIdle = idleClip;
+          this.dioramaAnimPlaying = false;
+          if (this.dioramaVisible) {
+            idleClip.start(true, 1.0);
+            this.dioramaAnimPlaying = true;
+          }
+        }
       }
     }
 
@@ -1477,6 +1545,23 @@ export class HellbreakerArenaBuilder {
         this.modelInstances.push(inst);
         this.horizonTitanFallbackRoot.setEnabled(false);
         this.swappedModels.add("enemy-atlan-titan");
+
+        let titanIdle: AnimationGroup | null = null;
+        for (let i = 0; i < inst.animationGroups.length; i += 1) {
+          const ag = inst.animationGroups[i];
+          if (!ag) {
+            continue;
+          }
+          ag.stop();
+          const lower = ag.name.trim().toLowerCase();
+          if (lower === "idle" || lower.endsWith("_idle")) {
+            titanIdle = ag;
+          }
+        }
+        if (titanIdle) {
+          this.horizonTitanAnimIdle = titanIdle;
+          this.horizonTitanAnimPlaying = false;
+        }
       }
     }
   }
@@ -1586,7 +1671,18 @@ export class HellbreakerArenaBuilder {
       this.horizonTitanRoot.setEnabled(showHorizonTitan);
     }
     if (showHorizonTitan) {
-      this.horizonTitanRoot.rotation.z = Math.sin(clock * 0.45) * 0.015;
+      if (this.horizonTitanAnimIdle) {
+        this.horizonTitanRoot.rotation.z = 0;
+        if (!this.horizonTitanAnimPlaying) {
+          this.horizonTitanAnimIdle.start(true, 0.55);
+          this.horizonTitanAnimPlaying = true;
+        }
+      } else {
+        this.horizonTitanRoot.rotation.z = Math.sin(clock * 0.45) * 0.015;
+      }
+    } else if (this.horizonTitanAnimIdle && this.horizonTitanAnimPlaying) {
+      this.horizonTitanAnimIdle.stop();
+      this.horizonTitanAnimPlaying = false;
     }
 
     // 5. Flickering courtyard & citadel brazier flames (skip culled zones)
@@ -1657,9 +1753,17 @@ export class HellbreakerArenaBuilder {
       }
     }
 
-    // 8. Heroic Title Screen Slayer Diorama breathing stance angled toward Title camera
+    // 8. Heroic Title Screen Slayer Diorama: rock-solid skull crag plinth + skeletal look-around Idle
     if (this.dioramaVisible && this.dioramaRoot.isEnabled()) {
-      this.dioramaRoot.rotation.y = 0.24 + Math.sin(clock * 0.65) * 0.04;
+      if (this.dioramaAnimIdle) {
+        this.dioramaRoot.rotation.y = 0.24;
+        if (!this.dioramaAnimPlaying) {
+          this.dioramaAnimIdle.start(true, 1.0);
+          this.dioramaAnimPlaying = true;
+        }
+      } else {
+        this.dioramaRoot.rotation.y = 0.24 + Math.sin(clock * 0.65) * 0.04;
+      }
     }
   }
 
@@ -1668,6 +1772,17 @@ export class HellbreakerArenaBuilder {
       return;
     }
     this.disposed = true;
+
+    if (this.dioramaAnimIdle) {
+      this.dioramaAnimIdle.stop();
+      this.dioramaAnimIdle = null;
+      this.dioramaAnimPlaying = false;
+    }
+    if (this.horizonTitanAnimIdle) {
+      this.horizonTitanAnimIdle.stop();
+      this.horizonTitanAnimIdle = null;
+      this.horizonTitanAnimPlaying = false;
+    }
 
     for (let i = 0; i < this.modelInstances.length; i += 1) {
       this.modelInstances[i]?.dispose();

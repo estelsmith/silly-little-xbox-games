@@ -56,6 +56,10 @@ test.describe("Hellbreaker (3D Babylon.js)", () => {
     });
     await waitForAnimationFrames(page, 4);
     await expect(page.locator('[data-overlay="title"]')).toBeVisible();
+    const dioramaAnimated = await page.evaluate(() =>
+      Boolean(window.__GAME_DEBUG__?.getState()?.["dioramaAnimated"]),
+    );
+    expect(dioramaAnimated).toBe(true);
     await expect(page).toHaveScreenshot("01-title.png");
 
     // Live keyboard flow: unfreeze, press Enter to start, move with KeyW, pause & resume with Escape
@@ -114,6 +118,10 @@ test.describe("Hellbreaker (3D Babylon.js)", () => {
       dbg?.invoke("stepFrame");
     });
     await waitForAnimationFrames(page, 4);
+    const combatRiggedCount = await page.evaluate(() =>
+      Number(window.__GAME_DEBUG__?.getState()?.["riggedEnemies"] ?? 0),
+    );
+    expect(combatRiggedCount).toBeGreaterThanOrEqual(3);
     await expect(page.locator('[data-hud="playing"]')).toBeVisible();
     await expect(page.locator('[data-compass="true"]')).toBeVisible();
     await expect(page.locator('[data-currencies="true"]')).toBeVisible();
@@ -206,6 +214,10 @@ test.describe("Hellbreaker (3D Babylon.js)", () => {
     await waitForAnimationFrames(page, 4);
     const bossZone = await page.evaluate(() => window.__GAME_DEBUG__?.getState()?.["activeZone"]);
     expect(bossZone).toBe("citadel");
+    const bossRiggedCount = await page.evaluate(() =>
+      Number(window.__GAME_DEBUG__?.getState()?.["riggedEnemies"] ?? 0),
+    );
+    expect(bossRiggedCount).toBeGreaterThanOrEqual(1);
     await expect(page.locator('[data-boss-bar="true"]')).toBeVisible();
     await expect(page.locator('[data-boss-hp-fill="true"]')).toBeVisible();
     await expect(page.locator('[data-boss-stagger-fill="true"]')).toBeVisible();
@@ -224,6 +236,10 @@ test.describe("Hellbreaker (3D Babylon.js)", () => {
       dbg?.invoke("stepFrame");
     });
     await waitForAnimationFrames(page, 4);
+    const titanRiggedCount = await page.evaluate(() =>
+      Number(window.__GAME_DEBUG__?.getState()?.["riggedEnemies"] ?? 0),
+    );
+    expect(titanRiggedCount).toBeGreaterThanOrEqual(1);
     await expect(page.locator('[data-atlan-visor="true"]')).toBeVisible();
     await expect(page.locator('[data-atlan-controls-left="true"]')).toBeVisible();
     await expect(page.locator('[data-atlan-controls-right="true"]')).toBeVisible();

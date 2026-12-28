@@ -1,3 +1,4 @@
+import { AnimationGroup } from "@babylonjs/core/Animations/animationGroup";
 import { AssetContainer } from "@babylonjs/core/assetContainer";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
@@ -854,5 +855,89 @@ describe("HellbreakerArenaBuilder", () => {
     cat2.dispose();
     sc2.dispose();
     eng2.dispose();
+  });
+
+  it("plays skeletal Idle look-around on Title Slayer Diorama while keeping skull plinth anchored", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+
+    const idleStartCalls: { loop: boolean; speed: number }[] = [];
+    let idleStopCalls = 0;
+    const goToFrameCalls: number[] = [];
+
+    const loader: ModelContainerLoader = (source, sc) => {
+      const srcText = typeof source === "string" ? source : "model";
+      const container = new AssetContainer(sc);
+      const box = CreateBox("PraetorArmor", { size: 1 }, sc);
+      sc.removeMesh(box);
+      container.meshes.push(box);
+
+      if (srcText.includes("slayer-diorama") || srcText.includes("enemy-atlan-titan")) {
+        const idle = new AnimationGroup("Idle", sc);
+        sc.removeAnimationGroup(idle);
+        container.animationGroups.push(idle);
+      }
+
+      const origInstantiate = container.instantiateModelsToScene.bind(container);
+      container.instantiateModelsToScene = (nameFn, cloneMaterials, options) => {
+        const inst = origInstantiate(nameFn, cloneMaterials, options);
+        if (srcText.includes("slayer-diorama")) {
+          const idleAg = inst.animationGroups[0];
+          if (idleAg) {
+            vi.spyOn(idleAg, "start").mockImplementation((loop = false, speedRatio = 1) => {
+              idleStartCalls.push({ loop, speed: speedRatio });
+              return idleAg;
+            });
+            vi.spyOn(idleAg, "stop").mockImplementation(() => {
+              idleStopCalls += 1;
+              return idleAg;
+            });
+            vi.spyOn(idleAg, "goToFrame").mockImplementation((frame: number) => {
+              goToFrameCalls.push(frame);
+              return idleAg;
+            });
+          }
+        }
+        return inst;
+      };
+      return Promise.resolve(container);
+    };
+
+    const catalog = new HellbreakerModelCatalog(scene, { loader });
+    const arena = new HellbreakerArenaBuilder(scene, catalog);
+    arena.setTitleDioramaVisible(true);
+
+    await catalog.ensureAllLoaded();
+    arena.onModelsLoaded();
+
+    expect(arena.isTitleDioramaAnimated()).toBe(true);
+    expect(idleStartCalls.length).toBe(1);
+    expect(idleStartCalls[0]?.loop).toBe(true);
+
+    // Rock-solid skull plinth: dioramaRoot.rotation.y stays locked at 0.24 while skeletal look-around plays
+    const dioramaRoot = scene.getTransformNodeByName("hb-title-diorama-root");
+    arena.update(0.016, makeSnapshot({ mode: "title", visualClockSec: 1.5 }));
+    expect(dioramaRoot?.rotation.y).toBeCloseTo(0.24, 6);
+    arena.update(0.016, makeSnapshot({ mode: "title", visualClockSec: 4.2 }));
+    expect(dioramaRoot?.rotation.y).toBeCloseTo(0.24, 6);
+
+    // Deterministic phase reset for E2E snapshots
+    arena.resetAnimationPhases();
+    expect(goToFrameCalls.length).toBeGreaterThanOrEqual(1);
+
+    // Hiding Title screen stops & resets the diorama look-around animation
+    const stopsBeforeHide = idleStopCalls;
+    arena.setTitleDioramaVisible(false);
+    expect(idleStopCalls).toBeGreaterThan(stopsBeforeHide);
+
+    // Re-showing restarts looping look-around cleanly
+    const startsBeforeShow = idleStartCalls.length;
+    arena.setTitleDioramaVisible(true);
+    expect(idleStartCalls.length).toBe(startsBeforeShow + 1);
+
+    arena.dispose();
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
   });
 });
