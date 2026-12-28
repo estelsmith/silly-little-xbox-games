@@ -97,9 +97,11 @@ spawn subagents. Do NOT edit any files.
    - Runtime-specific guardrails from `AGENTS.md`:
      - **2D Excalibur:** Object pooling, `VecPool`, `createCrispCanvas`, cached graphic names,
        fixed-width scaled HUD bars, `localBounds`, `onDeactivate()` cleanup.
-     - **3D Babylon.js:** `maxSimultaneousLights <= 4`, `disableLighting = true` on pure emissive
-       VFX, frozen static geometry / instancing, shader warmup registration, full `dispose()`,
-       zero `backdrop-filter: blur(...)` on always-visible HUD.
+     - **3D Babylon.js:** Explicit per-mesh `maxSimultaneousLights` (use `includedOnlyMeshes` or
+       `ClusteredLightContainer` if a scene needs >4 dynamic lights; `.setEnabled(false)` idle
+       lights), `disableLighting = true` on pure emissive VFX, frozen static geometry / instancing,
+       shader warmup registration, full `dispose()`, zero `backdrop-filter: blur(...)` on
+       always-visible HUD.
      - **Audio:** Shared `AudioContext` reuse (never `.close()` shared context), `ctx.state ===
 "running"` gating, `yarn audio:build` / `yarn audio:check` compliance.
 3. Write your report to `<SCRATCH_DIR>/<AUDIT_FILENAME>` (e.g., `audit-gameplay.md` or
@@ -148,7 +150,8 @@ subagents. Do NOT edit repository source files—write ONLY `<SCRATCH_DIR>/plan.
    - Exact changes per file with line references, edge cases, and required unit tests (`*.test.ts`).
    - Explicit skill directives whenever a shard touches assets:
      - 2D sprites: `.agents/skills/2d-game-assets/SKILL.md` (`yarn assets:build && yarn assets:check`)
-     - 3D models: `.agents/skills/3d-game-assets/SKILL.md` (`yarn assets3d:build && yarn assets3d:check`)
+     - 3D models: `.agents/skills/3d-game-assets/SKILL.md` (set `"textureCompression": "auto"` in
+       `models.json` whenever models embed textures, then `yarn assets3d:build && yarn assets3d:check`)
      - Audio clips: `.agents/skills/game-audio-assets/SKILL.md` (`yarn audio:generate`,
        `yarn audio:build && yarn audio:check`, side-by-side `<READ_TOOL>` auditioning)
 5. **Non-Negotiable Performance, Memory, Input & Coverage Guardrails:**
@@ -306,7 +309,8 @@ Evaluate strictly against user intent, reference parity, and Xbox 10-foot TV sta
   free of clipping, overlap, or off-screen overflow in both Keyboard/Mouse and Xbox Gamepad states?
 - **Runtime Hygiene:**
   - _3D Babylon.js:_ Check for z-fighting, floating/sinking props, dark/unlit broken PBR, stray
-    invisible walls, active lights `<= 4`, reasonable draw calls, and zero blurry HUD backdrop haze.
+    invisible walls, unused lights disabled / per-mesh light caps respected, reasonable draw calls
+    within `visual-target.md`, and zero blurry HUD backdrop haze.
   - _2D Excalibur:_ Check sprite pivot/rotation centering, crisp `ImageFiltering.Blended` scaling,
     clean layering/z-order, and uncluttered overlays.
 

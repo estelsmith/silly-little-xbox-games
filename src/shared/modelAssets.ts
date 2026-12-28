@@ -1,5 +1,6 @@
 import "@babylonjs/loaders/glTF/2.0/glTFLoader";
 import "@babylonjs/loaders/glTF/2.0/Extensions/KHR_materials_emissive_strength";
+import "@babylonjs/loaders/glTF/2.0/Extensions/KHR_texture_basisu";
 import type { AnimationGroup } from "@babylonjs/core/Animations/animationGroup";
 import type { AssetContainer } from "@babylonjs/core/assetContainer";
 import { LoadAssetContainerAsync } from "@babylonjs/core/Loading/sceneLoader";
@@ -7,8 +8,51 @@ import type { Material } from "@babylonjs/core/Materials/material";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
+import { KhronosTextureContainer2 } from "@babylonjs/core/Misc/khronosTextureContainer2";
 import type { Node as BabylonNode } from "@babylonjs/core/node";
 import type { Scene } from "@babylonjs/core/scene";
+
+const KTX2_BASE_RELATIVE_PATH = "./ktx2/";
+
+function resolveSelfHostedKtx2BaseUrl(baseHref?: string): string {
+  const globalLocation = (globalThis as { readonly location?: { readonly href?: unknown } })
+    .location;
+  const candidateHref =
+    baseHref ?? (typeof globalLocation?.href === "string" ? globalLocation.href : undefined);
+
+  if (candidateHref && /^https?:\/\//i.test(candidateHref)) {
+    try {
+      return new URL(KTX2_BASE_RELATIVE_PATH, candidateHref).href;
+    } catch {
+      return KTX2_BASE_RELATIVE_PATH;
+    }
+  }
+  return KTX2_BASE_RELATIVE_PATH;
+}
+
+/**
+ * Points Babylon.js's KTX2 / Basis Universal decoder and WASM transcoders at
+ * self-hosted files under `public/ktx2/` (copied to `dist/ktx2/`) so GitHub Pages
+ * and Xbox UWP WebView2 never depend on external CDN fetches.
+ */
+export function configureSelfHostedKtx2Decoder(baseHref?: string): string {
+  const baseUrl = resolveSelfHostedKtx2BaseUrl(baseHref);
+  KhronosTextureContainer2.URLConfig = {
+    jsDecoderModule: `${baseUrl}babylon.ktx2Decoder.js`,
+    wasmUASTCToASTC: `${baseUrl}uastc_astc.wasm`,
+    wasmUASTCToBC7: `${baseUrl}uastc_bc7.wasm`,
+    wasmUASTCToRGBA_UNORM: `${baseUrl}uastc_rgba8_unorm_v2.wasm`,
+    wasmUASTCToRGBA_SRGB: `${baseUrl}uastc_rgba8_srgb_v2.wasm`,
+    wasmUASTCToR8_UNORM: `${baseUrl}uastc_r8_unorm.wasm`,
+    wasmUASTCToRG8_UNORM: `${baseUrl}uastc_rg8_unorm.wasm`,
+    jsMSCTranscoder: `${baseUrl}msc_basis_transcoder.js`,
+    wasmMSCTranscoder: `${baseUrl}msc_basis_transcoder.wasm`,
+    wasmZSTDDecoder: `${baseUrl}zstddec.wasm`,
+  };
+  return baseUrl;
+}
+
+configureSelfHostedKtx2Decoder();
 
 export type ModelKind = "prop" | "vehicle" | "character" | "environment";
 export type ModelPivot = "bottom-center" | "center" | "preserve";

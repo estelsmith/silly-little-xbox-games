@@ -19,26 +19,67 @@ games already had textures and normal maps on every model, so stricter checklist
   used).
 - `<PAIR_SCRIPT>`: `<REPO_ROOT>/.agents/skills/game-reference-bible/scripts/blind_pairs.py`.
 
-## 1. Before Production: Budget, Matched Shots, Slice
+## 1. Before Production: Target Hardware, Budget, Matched Shots, Slice
+
+### Target Hardware Profile — Xbox Series X|S (UWP WebView2 + WebGL 2.0)
+
+Our Xbox host (`xbox-uwp/`) publishes via the Xbox Live Creators Program in the **Games** category
+(Game Mode), running Chromium **WebView2** over **ANGLE → D3D11**:
+
+- **Real console headroom:** UWP **Game Mode** receives **5 GB RAM**, **6 exclusive Zen 2 CPU
+  cores** (~`3.6–3.8 GHz`, roughly `60–63%` of Apple M2 Max single-core speed), and **100% RDNA 2
+  GPU access** (**Series S:** `4.01 TFLOPS`, `224 GB/s`; **Series X:** `12.15 TFLOPS`, `560 GB/s`).
+  `src/shared/babylonHost.ts` caps internal 3D backing buffers at `1920×1080` on 4K TVs.
+- **Real WebView2 / WebGL 2.0 bottlenecks (respect these):**
+  1. **Main-thread JS + ANGLE draw-call CPU overhead:** Keep `p95` main-thread work `<= 8.0 ms` on
+     an Apple M2 Max (~`12.8 ms` projected on Series X|S Zen 2, safely inside `16.67 ms` for 60 FPS).
+  2. **Chromium multi-process memory discipline:** WebView2 renderer sandboxes can OOM well below the
+     5 GB UWP container ceiling if textures/buffers leak or bloat unchecked; always `.dispose()`
+     unused resources, share materials/atlases, and prefer GPU-compressed textures (KTX2 / S3TC
+     BC1–BC3 / BPTC BC7, natively supported by Xbox ANGLE D3D11 for 4×–8× lower VRAM) over huge
+     duplicated uncompressed RGBA8 maps.
+  3. **No WebGPU on Xbox UWP** (`requestDevice()` is unavailable on console) and **no CSS
+     `backdrop-filter: blur(...)`** on always-visible HUD over a live 60 FPS WebGL2 canvas (forces
+     per-frame compositor readbacks and blur passes).
+- **NOT hard Xbox Series X|S limits (do NOT self-censor art on these):**
+  - **`activeLights <= 4` is NOT a hardware limit.** `4` is only Babylon.js's default
+    `StandardMaterial.maxSimultaneousLights`. D3D11/ANGLE provides ~14 fragment UBO slots (`6–8`
+    forward lights per hero material is feasible), `light.includedOnlyMeshes` lets a scene use many
+    regional lights while each mesh evaluates `<= 4`, and `@babylonjs/core` v9 supports
+    `ClusteredLightContainer` (Forward+ in WebGL 2.0) for dozens of dynamic point/spot lights.
+  - **`120k–180k` triangles is NOT a Series X|S GPU ceiling.** Series S/X RDNA 2 easily renders
+    **`500k–1M+` static/instanced triangles** at 1080p60 when draw calls and main-thread work stay
+    within budget.
+  - **Lightweight post-processing is NOT off-limits.** At 720p–1080p on Series S/X, Babylon's
+    `DefaultRenderingPipeline` (ACES/AgX tone mapping, half-res bloom, color grading LUT),
+    prefiltered `.env` IBL, `1024–2048px` PCF/CSM shadow maps, and even half-res SSAO2 are
+    affordable—measure their actual frame cost instead of banning them up front.
+  - **There is no documented `250–300 MiB` Xbox VRAM wall** (never cite unverified mobile-Safari
+    memory ceilings as Xbox specs).
 
 Write `<TARGET_FILE>` with the following.
 
 1. **Performance budget.** Set it before any art is made, for the heaviest real gameplay scene (peak
    enemies, VFX, and lights), not a quiet one. Fix the Playwright `deviceScaleFactor` (`1` or `2`)
-   here and keep it identical across every round. Unless the game documents tighter limits, start
-   from:
+   here and keep it identical across every round. Start from these **Xbox Series X|S** dev-machine
+   proxies:
 
-   | Metric (heaviest scene, production-quality settings) | Limit                                                                  |
-   | ---------------------------------------------------- | ---------------------------------------------------------------------- |
-   | p95 frame interval (`rAF` delta)                     | `<= 18.0 ms` (60 FPS with vsync/timer jitter margin; empty page ~16.8) |
-   | p95 main-thread work per frame on the dev machine    | `<= 8.0 ms` (margin for a slower console; **not** raw `rAF` interval)  |
-   | Active lights (3D Babylon.js only)                   | `<= 4`                                                                 |
-   | Draw calls, triangles (3D), decoded texture MB, load | Set per game from the measured baseline                                |
-   - **3D vs 2D metrics:** `active lights` and `triangles` apply only to 3D Babylon.js games. For 2D
-     Excalibur games, record them as `null` (`"2D Excalibur (not applicable)"`) and budget active
-     actors/pools, room redraws, and decoded sprite/canvas texture MB instead.
-   - These limits are **provisional dev-machine proxies**. Nothing in this repo measures a real
-     Xbox.
+   | Metric (heaviest scene, production-quality settings)      | Hard vs. Provisional Limit                                                                           | Notes                                                                                                 |
+   | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+   | **p95 frame interval (`rAF` delta)** _(Hard)_             | `<= 18.0 ms`                                                                                         | 60 FPS with vsync/timer jitter margin (empty Metal page ~16.8 ms)                                     |
+   | **p95 main-thread work per frame (dev machine)** _(Hard)_ | `<= 8.0 ms`                                                                                          | Active CPU inside frame callback (`~12.8 ms` projected on Series X\|S Zen 2; **not** raw `rAF` delta) |
+   | **Frames over `33 ms` (in `>= 20 s` run)** _(Hard)_       | `<= 2–3`                                                                                             | Prevents shader/GC hitches                                                                            |
+   | **Draw calls (3D)** _(Provisional proxy)_                 | `<= 450` (start from baseline; tighten if main-thread nears `8.0 ms`)                                | CPU/ANGLE bound; use instancing/`ThinInstance`/merging for repeated props                             |
+   | **Active triangles (3D)** _(Provisional proxy)_           | `<= 600,000` (static/instanced)                                                                      | Series S/X RDNA 2 handles high static geometry easily; use LODs only when GPU/load time needs it      |
+   | **Lighting (3D)** _(Provisional proxy)_                   | `<= 4` forward lights/mesh default (`<= 6` hero) OR `includedOnlyMeshes` / `ClusteredLightContainer` | Always `.setEnabled(false)` unused dynamic lights; never treat 4 scene lights as a hard hardware cap  |
+   | **Decoded GPU texture memory** _(Provisional proxy)_      | `<= 320 MB` RGBA8+mips (or higher effective res via KTX2/BCn)                                        | Count decoded GPU bytes, not `.glb` file size; keep well clear of WebView2 renderer OOM               |
+   | **Cold scene load time** _(Provisional proxy)_            | `<= 5,000 ms`                                                                                        | Progressive/bounded loading without frame-0 decode spikes                                             |
+   - **3D vs 2D metrics:** `draw calls (3D)`, `active triangles`, and `lighting (3D)` apply only to
+     3D Babylon.js games. For 2D Excalibur games, record them as `null`
+     (`"2D Excalibur (not applicable)"`) and budget active actors/pools, room redraws, and decoded
+     sprite/canvas texture MB instead.
+   - All limits above are **provisional dev-machine proxies** for **Xbox Series X|S**. Nothing in
+     this repo measures a real Xbox console.
 
 2. **Matched shots.** Pick 6–8 images from `refs/` covering the main gameplay view, a hero
    character or enemy, a hero weapon or vehicle, two environments, and combat VFX. For each, specify
@@ -50,9 +91,13 @@ Write `<TARGET_FILE>` with the following.
    of what is achievable. If it is well below target, change the approach (asset source, texturing,
    lighting, composition) before producing the rest.
 
-Spend the budget where it shows. Silhouette, baked textures, lighting, fog, composition, and set
-dressing usually change the picture more per millisecond than extra dynamic lights, post-processing,
-or raw triangles. Use instancing, LODs, texture atlases, and smaller textures on distant props.
+Spend the budget where it shows. Silhouette, lighting, IBL, shadows, tone mapping/bloom, baked
+textures, fog, composition, and set dressing usually change the picture more per millisecond than
+brute-force unbatched draw calls. Use instancing, LODs, texture atlases, and **always set
+`"textureCompression": "auto"` in `assets-src/<game-id>/models.json`** for any 3D game with embedded
+textures so `yarn assets3d:build` compiles them to KTX2 / Basis Universal (`BC7`/`ASTC` in GPU
+VRAM, 4×–8× smaller than uncompressed RGBA8), letting you afford crisp `512–2048px` textures and
+rich hero silhouettes inside budget.
 
 ## 2. Look Gate
 
@@ -148,8 +193,13 @@ Run every round on the same build that produced the captures, and again after an
    is **NEEDS_FIX**, as a P0.
 
 On failure, first remove cost that players cannot see (batching, instancing, culling, LODs, texture
-size, shader and light count). Only then reduce visuals, and re-run the look gate if you do.
-Never raise a budget to make a build pass.
+compression/deduplication, unused lights). Only then reduce visuals, and re-run the look gate if you
+do. **Never** raise the hard frame-time limits (`p95 frame interval <= 18.0 ms`, `p95 main-thread <=
+8.0 ms`, `frames over 33 ms`) to make a build pass. If an overly tight _provisional proxy cap_
+(e.g., an initial guess on triangle count, draw calls, or texture MB) is the only thing blocking a
+visual upgrade while hard frame-time metrics have strong headroom (e.g., `p95 main-thread < 6.0 ms`
+and `p95 frame interval <= 17.5 ms`), you may recalibrate that provisional proxy cap in
+`<TARGET_FILE>` within the Xbox Series X|S guidance in Section 1 and document why.
 
 **Real console check:** always report Xbox performance as **unverified** until the user has run the
 build on their console. Never write "60 FPS on Xbox" from dev-machine numbers. Ask the user to play
@@ -163,9 +213,12 @@ be out of reach. Finish with exactly one status:
 - **TARGET MET:** both gates pass and every pillar reaches the requested target.
 - **CEILING REACHED:** the performance gate passes, but the blind score stops short of the target.
   This needs evidence: at least two genuinely different approaches to the largest remaining
-  difference, each measured, where each either gained under 5 points or broke the performance
-  budget. State whether the limit is **performance** (which metric) or **craft** (assets or tools we
-  could not produce). Craft limits are not WebGL limits, so do not describe them as such.
+  difference, each measured, where each either gained under 5 points or broke the **hard frame-time
+  performance budget**. State whether the limit is **performance** (which measured hard metric) or
+  **craft** (assets or tools we could not produce). Never blame a false/overstated WebGL limit
+  (such as `4` scene lights, `120k–180k` triangles, `48–180 MB` textures, or "no post-processing")
+  as a performance ceiling when hard frame times still have headroom; craft limits are not WebGL
+  limits, so do not describe them as such.
 - **NOT MET:** anything else, including running out of rounds.
 
 Report the blind score next to the original target in all cases. Never lower the target, rescale the

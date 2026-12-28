@@ -30,7 +30,9 @@ export async function composeModelContactSheet(
 
   const kb = (inspection.byteLength / 1024).toFixed(1);
   const dims = `${inspection.bounds.width.toFixed(2)}m x ${inspection.bounds.height.toFixed(2)}m x ${inspection.bounds.depth.toFixed(2)}m`;
-  const statsLine = `${String(inspection.triangleCount)} tris  |  ${String(inspection.vertexCount)} verts  |  ${String(inspection.materialCount)} mats  |  ${dims}  |  ${kb} KB`;
+  const ktx2Tag =
+    inspection.ktx2TextureCount > 0 ? `  |  ${String(inspection.ktx2TextureCount)} KTX2` : "";
+  const statsLine = `${String(inspection.triangleCount)} tris  |  ${String(inspection.vertexCount)} verts  |  ${String(inspection.materialCount)} mats${ktx2Tag}  |  ${dims}  |  ${kb} KB`;
 
   const labelSvgs: string[] = [];
   const composites: OverlayOptions[] = [];

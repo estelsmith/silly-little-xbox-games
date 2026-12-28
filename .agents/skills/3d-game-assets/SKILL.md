@@ -16,11 +16,15 @@ This workspace uses a two-stage 3D asset workflow powered by headless **Blender*
    external `.glb`/`.gltf` meshes under `assets-src/<game-id>/models/` and declare build/budget
    rules in `assets-src/<game-id>/models.json`.
 2. **Compilation & Visual Inspection (local):** Run `yarn assets3d:build` to execute Blender
-   headlessly, normalize scale/pivot/shading, export game-ready `.glb` files into
+   headlessly, normalize scale/pivot/shading, compress embedded PBR textures to **KTX2 / Basis
+   Universal (`KHR_texture_basisu`)** when `textureCompression` is enabled (`"auto"`, `"uastc"`, or
+   `"etc1s"` — **always enable `"textureCompression": "auto"` whenever models embed textures**,
+   especially `512–2048px` maps and parity hill-climbs!), export game-ready `.glb` files into
    `src/games/<game-id>/assets/`, emit typed `models.generated.ts`, and render a 4-angle studio
    contact sheet at `assets-src/<game-id>/.preview/<id>.model.contact.png`.
 3. **Verification (CI-safe, enforced in `yarn verify`):** `yarn assets3d:check` validates every
-   `models.json`, parses `.glb` binaries directly in Node (no Blender required in CI), enforces
+   `models.json`, parses `.glb` binaries directly in Node (no Blender required in CI), verifies KTX2
+   headers & `KHR_texture_basisu` compliance whenever `textureCompression` is enabled, enforces
    triangle/material/byte/animation budgets, checks source-hash freshness against
    `models.generated.ts`, and blocks untracked `.glb`/`.gltf` files in `src/games/*/assets/`.
 
@@ -41,11 +45,24 @@ Never commit raw uncompiled `.glb` or `.gltf` files directly inside `src/games/<
   and surface detail in its `refs/` images. Low-poly and flat shading are style choices for games
   that are meant to look that way, never a default for parity work.
 - **Xbox 10-Foot TV Readability:** Favor strong silhouettes and clear contrast at couch distance.
-- **Budget by Scene, Not Habit:** Set triangle, material, and texture budgets from the game's
-  measured performance budget. Give hero assets seen up close more of it and distant or repeated
-  props less (LODs, instancing, shared atlases, small textures). Baked textures and normal maps
-  usually add more visible detail per millisecond than triangles, but they cost video memory: count
-  decoded size, not file size. The manifest defaults are safety limits, not quality targets.
+- **Budget by Scene, Not Habit (Xbox Series X|S Target):** Set triangle, material, and texture
+  budgets from the game's measured performance budget (Series S/X RDNA 2 handles `500k+` static/
+  instanced triangles and `512–2048px` KTX2-compressed PBR textures cleanly when draw calls and
+  main-thread work stay under budget). Give hero assets seen up close generous geometry/texture
+  detail and use LODs, instancing, shared atlases, and `"textureCompression": "auto"` for repeated
+  props. Count decoded GPU texture size, not `.glb` file size. The manifest defaults (`8k–10k` tris,
+  `512 KB`) are only fallback defaults—override `maxTriangles` and `maxBytes` explicitly in
+  `models.json` whenever hero assets need higher silhouette or texture fidelity.
+- **Use KTX2 / Basis Universal for All Textured Models (`"textureCompression": "auto"`):**
+  Whenever a game's `.glb` models embed albedo, normal, or metallic-roughness textures (and always
+  during visual parity hill-climbs), set `"textureCompression": "auto"` (or `"etc1s"` for ultra-lean
+  diffuse-heavy prop catalogs) at the top level of `assets-src/<game-id>/models.json`. The compiler
+  uses slot-aware encoding (UASTC + `isNormalMap` + linear for normals, UASTC + linear for ORM,
+  UASTC/RDO or ETC1S + sRGB for albedo/emissive, plus pre-baked mipmaps and Zstd supercompression)
+  while automatically leaving textureless `.glb`s untouched. `src/shared/modelAssets.ts` registers
+  `KHR_texture_basisu` and points Babylon.js's decoder at self-hosted WASM files under
+  `public/ktx2/` (copied to `dist/ktx2/`) so Xbox Series X|S ANGLE D3D11 transcodes directly to
+  hardware `BC7`/`BC1` (**4×–8× lower VRAM**) with zero external CDN requests.
 
 ## Step-by-Step Workflow
 
@@ -124,8 +141,9 @@ Iterate on the `.py` script (or `editScript` / `models.json` parameters) and re-
 Import the generated descriptor from `./assets/models.generated.ts` and wrap it with
 `createManagedModelAsset(...)` from `src/shared/modelAssets.ts`:
 
-- Importing `src/shared/modelAssets.ts` automatically registers `@babylonjs/loaders/glTF/2.0/glTFLoader`
-  while keeping `@babylonjs/loaders` lazily code-split out of the launcher and 2D games.
+- Importing `src/shared/modelAssets.ts` automatically registers `@babylonjs/loaders/glTF/2.0/glTFLoader`,
+  `KHR_materials_emissive_strength`, and `KHR_texture_basisu` (with self-hosted `public/ktx2/`
+  transcoders) while keeping `@babylonjs/loaders` lazily code-split out of the launcher and 2D games.
 - Call `await model.ensureLoaded()` once per scene, then `model.instantiate({ namePrefix, maxSimultaneousLights: 4, freezeWorldMatrix })`
   for cheap repeated instances.
 - Always call `instance.dispose()` and `model.dispose()` in the Babylon scene's `onDispose` hook.

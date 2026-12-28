@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { AssetContainer } from "@babylonjs/core/assetContainer";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
@@ -6,9 +8,14 @@ import { Texture } from "@babylonjs/core/Materials/Textures/texture";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { MeshBuilder } from "@babylonjs/core/Meshes/meshBuilder";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
+import { KhronosTextureContainer2 } from "@babylonjs/core/Misc/khronosTextureContainer2";
 import { Scene } from "@babylonjs/core/scene";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createManagedModelAsset, type CompiledModelAsset } from "../src/shared/modelAssets.ts";
+import {
+  configureSelfHostedKtx2Decoder,
+  createManagedModelAsset,
+  type CompiledModelAsset,
+} from "../src/shared/modelAssets.ts";
 
 const SAMPLE_MODEL: CompiledModelAsset = {
   id: "riding-mower",
@@ -348,5 +355,40 @@ describe("ManagedModelAsset", () => {
     modelEmissive.dispose();
     expect(activeScene.materials.includes(stdEmissive)).toBe(false);
     modelTextured.dispose();
+  });
+
+  it("configures Babylon KTX2 decoder to self-hosted subpath URLs backed by public/ktx2 files", () => {
+    const subpathBase = configureSelfHostedKtx2Decoder(
+      "https://estelsmith.github.io/silly-little-xbox-games/index.html",
+    );
+    expect(subpathBase).toBe("https://estelsmith.github.io/silly-little-xbox-games/ktx2/");
+    expect(KhronosTextureContainer2.URLConfig.jsDecoderModule).toBe(
+      "https://estelsmith.github.io/silly-little-xbox-games/ktx2/babylon.ktx2Decoder.js",
+    );
+    expect(KhronosTextureContainer2.URLConfig.wasmUASTCToBC7).toBe(
+      "https://estelsmith.github.io/silly-little-xbox-games/ktx2/uastc_bc7.wasm",
+    );
+    expect(KhronosTextureContainer2.URLConfig.wasmZSTDDecoder).toBe(
+      "https://estelsmith.github.io/silly-little-xbox-games/ktx2/zstddec.wasm",
+    );
+
+    const ktx2Dir = path.resolve(import.meta.dirname, "..", "public", "ktx2");
+    for (const url of Object.values(KhronosTextureContainer2.URLConfig)) {
+      expect(typeof url).toBe("string");
+      expect(url).not.toContain("cdn.babylonjs.com");
+      const filename = path.basename(String(url));
+      const filePath = path.join(ktx2Dir, filename);
+      expect(fs.existsSync(filePath)).toBe(true);
+      if (filename.endsWith(".wasm")) {
+        const bytes = fs.readFileSync(filePath);
+        expect(bytes.subarray(0, 4)).toEqual(Buffer.from([0x00, 0x61, 0x73, 0x6d]));
+      }
+    }
+
+    // Headless / non-HTTP fallback stays relative cleanly without throwing
+    expect(configureSelfHostedKtx2Decoder("about:blank")).toBe("./ktx2/");
+    expect(KhronosTextureContainer2.URLConfig.jsDecoderModule).toBe(
+      "./ktx2/babylon.ktx2Decoder.js",
+    );
   });
 });

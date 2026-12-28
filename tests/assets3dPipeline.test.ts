@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Document, NodeIO } from "@gltf-transform/core";
 import sharp from "sharp";
 import { afterEach, describe, expect, it } from "vitest";
 import { runAssetPipeline } from "../scripts/assets/compiler.ts";
@@ -13,6 +14,10 @@ import {
 } from "../scripts/assets3d/compiler.ts";
 import { composeModelContactSheet } from "../scripts/assets3d/contactSheet.ts";
 import { auditGlbBudgets, parseGlbMetadata } from "../scripts/assets3d/glbInspect.ts";
+import {
+  classifyTextureSlots,
+  compressGlbTexturesToKtx2,
+} from "../scripts/assets3d/ktx2Compress.ts";
 import {
   isContainedRelativePath,
   validateGameModelManifest,
@@ -606,5 +611,235 @@ for (const slug of ["hero_front", "hero_rear", "side_profile", "top_view"]) {
     const fakeBin = path.join(dir, "blender-fake");
     fs.writeFileSync(fakeBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     expect(resolveBlenderBinary(fakeBin)).toBe(fakeBin);
+  });
+
+  it("validates manifest and per-model textureCompression modes and classifies material slots", () => {
+    const manifest = validateGameModelManifest(
+      {
+        version: 1,
+        gameId: "ktx-game",
+        textureCompression: "auto",
+        models: [
+          { id: "hero", kind: "character", source: "models/hero.py" },
+          {
+            id: "crate",
+            kind: "prop",
+            source: "models/crate.py",
+            textureCompression: "etc1s",
+          },
+          {
+            id: "solid",
+            kind: "prop",
+            source: "models/solid.py",
+            textureCompression: "none",
+          },
+        ],
+      },
+      "ktx-game",
+    );
+
+    expect(manifest.textureCompression).toBe("auto");
+    expect(manifest.models[0]?.textureCompression).toBe("auto");
+    expect(manifest.models[1]?.textureCompression).toBe("etc1s");
+    expect(manifest.models[2]?.textureCompression).toBe("none");
+
+    expect(() =>
+      validateGameModelManifest(
+        {
+          version: 1,
+          gameId: "ktx-game",
+          textureCompression: "invalid-codec",
+          models: [],
+        },
+        "ktx-game",
+      ),
+    ).toThrow(/textureCompression/);
+
+    expect(classifyTextureSlots(["normalTexture"])).toBe("normal");
+    expect(classifyTextureSlots(["metallicRoughnessTexture"])).toBe("linear-data");
+    expect(classifyTextureSlots(["occlusionTexture"])).toBe("linear-data");
+    expect(classifyTextureSlots(["baseColorTexture"])).toBe("srgb-color");
+    expect(classifyTextureSlots(["emissiveTexture"])).toBe("srgb-color");
+    expect(classifyTextureSlots([])).toBe("srgb-color");
+  });
+
+  it("compresses embedded PBR textures in a GLB to KTX2 with slot-aware presets and enforces requireKtx2 in check", async () => {
+    // Build a real textured GLB with odd-sized albedo PNG (10x10 -> padded to 12x12),
+    // linear normal PNG (16x16), and linear metallicRoughness PNG (16x16).
+    const albedoPng = await sharp({
+      create: {
+        width: 10,
+        height: 10,
+        channels: 4,
+        background: { r: 210, g: 85, b: 40, alpha: 1 },
+      },
+    })
+      .png()
+      .toBuffer();
+    const normalPng = await sharp({
+      create: {
+        width: 16,
+        height: 16,
+        channels: 4,
+        background: { r: 128, g: 128, b: 255, alpha: 1 },
+      },
+    })
+      .png()
+      .toBuffer();
+    const ormPng = await sharp({
+      create: {
+        width: 16,
+        height: 16,
+        channels: 4,
+        background: { r: 255, g: 180, b: 30, alpha: 1 },
+      },
+    })
+      .png()
+      .toBuffer();
+
+    const doc = new Document();
+    const buffer = doc.createBuffer();
+    const pos = doc
+      .createAccessor("pos")
+      .setType("VEC3")
+      .setArray(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]))
+      .setBuffer(buffer);
+    const uv = doc
+      .createAccessor("uv")
+      .setType("VEC2")
+      .setArray(new Float32Array([0, 0, 1, 0, 0, 1]))
+      .setBuffer(buffer);
+    const indices = doc
+      .createAccessor("idx")
+      .setType("SCALAR")
+      .setArray(new Uint16Array([0, 1, 2]))
+      .setBuffer(buffer);
+
+    const albedoTex = doc
+      .createTexture("albedo")
+      .setMimeType("image/png")
+      .setImage(new Uint8Array(albedoPng));
+    const normalTex = doc
+      .createTexture("normal")
+      .setMimeType("image/png")
+      .setImage(new Uint8Array(normalPng));
+    const ormTex = doc
+      .createTexture("orm")
+      .setMimeType("image/png")
+      .setImage(new Uint8Array(ormPng));
+
+    const mat = doc
+      .createMaterial("PbrMat")
+      .setBaseColorTexture(albedoTex)
+      .setNormalTexture(normalTex)
+      .setMetallicRoughnessTexture(ormTex);
+    const prim = doc
+      .createPrimitive()
+      .setAttribute("POSITION", pos)
+      .setAttribute("TEXCOORD_0", uv)
+      .setIndices(indices)
+      .setMaterial(mat);
+    const mesh = doc.createMesh("Tri").addPrimitive(prim);
+    const node = doc.createNode("Root").setMesh(mesh);
+    doc.createScene("Scene").addChild(node);
+
+    const io = new NodeIO();
+    const rawGlb = await io.writeBinary(doc);
+
+    const rawInspection = parseGlbMetadata(rawGlb);
+    expect(rawInspection.rasterTextureCount).toBe(3);
+    expect(rawInspection.ktx2TextureCount).toBe(0);
+    expect(rawInspection.usesKhrTextureBasisu).toBe(false);
+
+    // Uncompressed raster GLB must fail requireKtx2 audit
+    const rawBudgetErrors = auditGlbBudgets(rawInspection, {
+      label: "[test] pbr-tri",
+      maxTriangles: 100,
+      maxBytes: 256 * 1024,
+      maxMaterials: 4,
+      requireKtx2: true,
+    });
+    expect(rawBudgetErrors.some((e) => e.includes("uncompressed raster texture"))).toBe(true);
+
+    // Compress in both "auto" (UASTC+RDO/Zstd) and "etc1s" (ETC1S albedo + UASTC linear)
+    for (const mode of ["auto", "etc1s"] as const) {
+      const result = await compressGlbTexturesToKtx2(rawGlb, mode);
+      expect(result.compressedTextures).toBe(3);
+      expect(result.skippedTextures).toBe(0);
+
+      const ktxInspection = parseGlbMetadata(result.glbBytes);
+      expect(ktxInspection.ktx2TextureCount).toBe(3);
+      expect(ktxInspection.rasterTextureCount).toBe(0);
+      expect(ktxInspection.usesKhrTextureBasisu).toBe(true);
+      expect(
+        auditGlbBudgets(ktxInspection, {
+          label: `[test] pbr-tri-${mode}`,
+          maxTriangles: 100,
+          maxBytes: 256 * 1024,
+          maxMaterials: 4,
+          requireKtx2: true,
+        }),
+      ).toEqual([]);
+    }
+
+    // Textureless GLB passes through untouched without adding KHR_texture_basisu
+    const untexturedGlb = makeSampleBoxGlb();
+    const untouched = await compressGlbTexturesToKtx2(untexturedGlb, "auto");
+    expect(untouched.compressedTextures).toBe(0);
+    expect(parseGlbMetadata(untouched.glbBytes).usesKhrTextureBasisu).toBe(false);
+
+    // Corrupted KTX2 magic header is rejected by parseGlbMetadata
+    const badKtxGlb = buildSyntheticGlb(
+      {
+        asset: { version: "2.0" },
+        extensionsUsed: ["KHR_texture_basisu"],
+        extensionsRequired: ["KHR_texture_basisu"],
+        buffers: [{ byteLength: 16 }],
+        bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: 16 }],
+        images: [{ mimeType: "image/ktx2", bufferView: 0 }],
+        meshes: [{ primitives: [{ attributes: { POSITION: 0 }, mode: 4 }] }],
+        accessors: [{ count: 3, min: [0, 0, 0], max: [1, 1, 1] }],
+      },
+      new Uint8Array(16).fill(0x55),
+    );
+    expect(() => parseGlbMetadata(badKtxGlb)).toThrow(/missing KTX2 magic header/);
+
+    // Source hash stays identical for default/"none" and changes when KTX2 mode changes
+    const dir = createTempWorkspace();
+    const srcDir = path.join(dir, "assets-src", "h");
+    fs.mkdirSync(path.join(srcDir, "models"), { recursive: true });
+    fs.writeFileSync(path.join(srcDir, "models", "m.py"), "# model\n", "utf8");
+    const mNone = validateGameModelManifest(
+      { version: 1, gameId: "h", models: [{ id: "m", kind: "prop", source: "models/m.py" }] },
+      "h",
+    ).models[0];
+    const mAuto = validateGameModelManifest(
+      {
+        version: 1,
+        gameId: "h",
+        textureCompression: "auto",
+        models: [{ id: "m", kind: "prop", source: "models/m.py" }],
+      },
+      "h",
+    ).models[0];
+    const mEtc1s = validateGameModelManifest(
+      {
+        version: 1,
+        gameId: "h",
+        textureCompression: "etc1s",
+        models: [{ id: "m", kind: "prop", source: "models/m.py" }],
+      },
+      "h",
+    ).models[0];
+    expect(mNone).toBeDefined();
+    expect(mAuto).toBeDefined();
+    expect(mEtc1s).toBeDefined();
+    if (mNone && mAuto && mEtc1s) {
+      const hNone = computeModelSourceHash(srcDir, mNone);
+      const hAuto = computeModelSourceHash(srcDir, mAuto);
+      const hEtc1s = computeModelSourceHash(srcDir, mEtc1s);
+      expect(hNone).not.toBe(hAuto);
+      expect(hAuto).not.toBe(hEtc1s);
+    }
   });
 });

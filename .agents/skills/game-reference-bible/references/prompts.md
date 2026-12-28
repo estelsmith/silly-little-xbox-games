@@ -270,8 +270,10 @@ files—write ONLY `<BIBLE_DIR>/reference-bible.md`.
      specs (referencing exact files in `<BIBLE_DIR>/refs/`).
    - Auditioned audio benchmarks (LUFS, frequency/transient profile, BPM/key) mapped to exact
      `<BIBLE_DIR>/refs/ref-*.mp3` files.
-   - Xbox UWP WebView2 guardrails (`AGENTS.md`: zero `backdrop-filter: blur`, `maxSimultaneousLights
-<= 4` / 2D pooling, `src/shared/input.ts` routing, shared `AudioContext` hygiene).
+   - Xbox Series X|S UWP WebView2 guardrails (`AGENTS.md`: zero `backdrop-filter: blur`, per-mesh
+     `maxSimultaneousLights` capped / unused lights `.setEnabled(false)` / `ClusteredLightContainer`
+     or `includedOnlyMeshes` for multi-light scenes, 2D pooling, `src/shared/input.ts` routing,
+     shared `AudioContext` hygiene).
 5. **Section 4 — Prioritized Parity Roadmap:**
    - Concrete, wave-ordered roadmap of highest-leverage upgrades to climb from Baseline to
      `≥ <TARGET_PARITY>` parity (grouped cleanly into Contracts/Data, 2D/3D Assets, Audio/SoundBank,

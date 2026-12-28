@@ -142,7 +142,9 @@ Create ONLY the Package 3A rendering/world/entity modules listed in `plan.md`. D
 
 - **3D Babylon.js:** Tree-shakeable `@babylonjs/core/...` subpath imports ONLY; `NullEngine`
   headless safety (`!scene.getEngine().getRenderingCanvas() && !loader`); explicit
-  `maxSimultaneousLights` (2–4 max); `.setEnabled(false)` on unused lights; `disableLighting = true`
+  `maxSimultaneousLights` set explicitly per mesh (use `includedOnlyMeshes` or
+  `ClusteredLightContainer` for multi-light scenes); `.setEnabled(false)` on unused lights;
+  `disableLighting = true`
   on pure emissive materials; `ThinInstance`/`createInstance()` for repeated geometry;
   `freezeWorldMatrix()` on static world meshes; pre-allocated scratch `Vector3`/`Color3` (no
   per-frame allocations in `sync()`); complete `dispose()` cleanup.

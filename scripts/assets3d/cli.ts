@@ -2,6 +2,7 @@ import path from "node:path";
 import process from "node:process";
 import type { ModelPivot } from "../../src/shared/modelAssets.ts";
 import { renderStandaloneModel, runModelAssetPipeline } from "./compiler.ts";
+import type { TextureCompressionMode } from "./manifest.ts";
 
 type ParsedCliArgs =
   | {
@@ -21,6 +22,7 @@ type ParsedCliArgs =
       readonly targetMaxExtent?: number;
       readonly flatShading?: boolean;
       readonly renderHero?: boolean;
+      readonly textureCompression?: TextureCompressionMode;
       readonly blenderBin?: string;
     };
 
@@ -79,6 +81,7 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
     let targetMaxExtent: number | undefined;
     let flatShading = false;
     let renderHero = false;
+    let textureCompression: TextureCompressionMode | undefined;
     let blenderBin: string | undefined;
 
     for (let i = 2; i < argv.length; i += 1) {
@@ -115,6 +118,13 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
         flatShading = true;
       } else if (arg === "--hero") {
         renderHero = true;
+      } else if (arg === "--ktx2") {
+        const val = requireArg(argv, i, "--ktx2");
+        if (val !== "none" && val !== "auto" && val !== "uastc" && val !== "etc1s") {
+          throw new Error("--ktx2 must be one of: none, auto, uastc, etc1s");
+        }
+        textureCompression = val;
+        i += 1;
       } else if (arg === "--blender") {
         blenderBin = requireArg(argv, i, "--blender");
         i += 1;
@@ -138,6 +148,7 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
       ...(targetMaxExtent !== undefined ? { targetMaxExtent } : {}),
       flatShading,
       renderHero,
+      ...(textureCompression !== undefined ? { textureCompression } : {}),
       ...(blenderBin !== undefined ? { blenderBin } : {}),
     };
   }
@@ -161,13 +172,20 @@ async function main(): Promise<void> {
       ...(parsed.targetMaxExtent !== undefined ? { targetMaxExtent: parsed.targetMaxExtent } : {}),
       ...(parsed.flatShading !== undefined ? { flatShading: parsed.flatShading } : {}),
       ...(parsed.renderHero !== undefined ? { renderHero: parsed.renderHero } : {}),
+      ...(parsed.textureCompression !== undefined
+        ? { textureCompression: parsed.textureCompression }
+        : {}),
       ...(parsed.blenderBin !== undefined ? { blenderBin: parsed.blenderBin } : {}),
     });
 
     const kb = (rendered.inspection.byteLength / 1024).toFixed(1);
     const { width, height, depth } = rendered.inspection.bounds;
+    const texNote =
+      rendered.inspection.ktx2TextureCount > 0
+        ? `, ${String(rendered.inspection.ktx2TextureCount)} KTX2 tex`
+        : "";
     console.log(
-      `3D model render [${rendered.modelId}]: ${String(rendered.inspection.triangleCount)} tris, ${String(rendered.inspection.materialCount)} mats, ${width.toFixed(2)}x${height.toFixed(2)}x${depth.toFixed(2)}m, ${kb} KB`,
+      `3D model render [${rendered.modelId}]: ${String(rendered.inspection.triangleCount)} tris, ${String(rendered.inspection.materialCount)} mats${texNote}, ${width.toFixed(2)}x${height.toFixed(2)}x${depth.toFixed(2)}m, ${kb} KB`,
     );
     console.log(`  GLB:     ${rendered.glbPath}`);
     console.log(`  Contact: ${rendered.contactSheetPath}`);

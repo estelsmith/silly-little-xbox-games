@@ -8,10 +8,12 @@ import * as prettier from "prettier";
 import type { ModelPivot } from "../../src/shared/modelAssets.ts";
 import { composeModelContactSheet, type TurntableViewInput } from "./contactSheet.ts";
 import { auditGlbBudgets, parseGlbMetadata, type GlbInspection } from "./glbInspect.ts";
+import { compressGlbTexturesToKtx2, KTX2_COMPRESSOR_VERSION } from "./ktx2Compress.ts";
 import {
   validateGameModelManifest,
   type ResolvedGameModelManifest,
   type ResolvedModelManifestEntry,
+  type TextureCompressionMode,
 } from "./manifest.ts";
 
 const MODEL_EXTENSIONS = new Set([".glb", ".gltf"]);
@@ -66,6 +68,7 @@ export interface StandaloneRenderOptions {
   readonly decimateRatio?: number;
   readonly flatShading?: boolean;
   readonly exportAnimations?: boolean;
+  readonly textureCompression?: TextureCompressionMode;
   readonly params?: Readonly<Record<string, unknown>>;
   readonly renderHero?: boolean;
   readonly blenderBin?: string;
@@ -198,6 +201,12 @@ export function computeModelSourceHash(
       decimateRatio: entry.decimateRatio,
       flatShading: entry.flatShading,
       exportAnimations: entry.exportAnimations,
+      ...(entry.textureCompression !== "none"
+        ? {
+            textureCompression: entry.textureCompression,
+            ktx2CompressorVersion: KTX2_COMPRESSOR_VERSION,
+          }
+        : {}),
       doubleSidedMaterials: [...entry.doubleSidedMaterials].sort(),
       params: canonicalizeJsonValue(entry.params),
     }),
@@ -474,7 +483,14 @@ export async function runModelAssetPipeline(
             params: entry.params,
           });
 
-          const glbBytes = fs.readFileSync(outPath);
+          let glbBytes: Uint8Array = fs.readFileSync(outPath);
+          if (entry.textureCompression !== "none") {
+            const compressed = await compressGlbTexturesToKtx2(glbBytes, entry.textureCompression);
+            if (compressed.compressedTextures > 0) {
+              glbBytes = compressed.glbBytes;
+              fs.writeFileSync(outPath, glbBytes);
+            }
+          }
           const inspection = parseGlbMetadata(glbBytes);
           const budgetErrors = auditGlbBudgets(inspection, {
             label: `[${gameId}] ${entry.id}`,
@@ -482,6 +498,7 @@ export async function runModelAssetPipeline(
             maxBytes: entry.maxBytes,
             maxMaterials: entry.maxMaterials,
             requiredAnimations: entry.requiredAnimations,
+            requireKtx2: entry.textureCompression !== "none",
           });
           if (budgetErrors.length > 0) {
             errors.push(...budgetErrors);
@@ -524,6 +541,7 @@ export async function runModelAssetPipeline(
             maxBytes: entry.maxBytes,
             maxMaterials: entry.maxMaterials,
             requiredAnimations: entry.requiredAnimations,
+            requireKtx2: entry.textureCompression !== "none",
           });
           if (budgetErrors.length > 0) {
             errors.push(...budgetErrors);
@@ -690,7 +708,15 @@ export async function renderStandaloneModel(
       params: options.params ?? {},
     });
 
-    const glbBytes = fs.readFileSync(glbPath);
+    let glbBytes: Uint8Array = fs.readFileSync(glbPath);
+    const compressionMode = options.textureCompression ?? "none";
+    if (compressionMode !== "none") {
+      const compressed = await compressGlbTexturesToKtx2(glbBytes, compressionMode);
+      if (compressed.compressedTextures > 0) {
+        glbBytes = compressed.glbBytes;
+        fs.writeFileSync(glbPath, glbBytes);
+      }
+    }
     const inspection = parseGlbMetadata(glbBytes);
     const contactSheet = await readTurntableContactSheet(modelId, tempViewsDir, inspection);
     fs.writeFileSync(contactSheetPath, contactSheet);

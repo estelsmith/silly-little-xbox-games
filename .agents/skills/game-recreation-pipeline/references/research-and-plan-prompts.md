@@ -188,9 +188,10 @@ guardrail in this repository.
    conflicts or interface drift:
    - **Package 1 (Assets & Preview Art):**
      - For 3D: Exact list of 6–12 Blender `.py` models under `assets-src/<GAME_ID>/models/`, exact
-       `models.json` manifest entries (`id`, `kind`, `pivot`, scale, tri/byte/material budgets),
-       exact exported symbol names in `src/games/<GAME_ID>/assets/models.generated.ts`, and
-       `src/games/<GAME_ID>/preview.svg` (`viewBox="0 0 640 360"`).
+       `models.json` manifest entries (`id`, `kind`, `pivot`, scale, tri/byte/material budgets, and
+       `"textureCompression": "auto"` whenever models embed textures), exact exported symbol names
+       in `src/games/<GAME_ID>/assets/models.generated.ts`, and `src/games/<GAME_ID>/preview.svg`
+       (`viewBox="0 0 640 360"`).
      - For 2D: Exact list of sprite assets/animations in `assets-src/<GAME_ID>/manifest.json`
        (cell sizes, `hiDpiScale: 2`, chroma-key colors, anchors, exported symbol names in
        `assets.generated.ts`) or procedural `createCrispCanvas` specs, plus

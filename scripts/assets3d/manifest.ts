@@ -1,6 +1,8 @@
 import path from "node:path";
 import type { ModelKind, ModelPivot } from "../../src/shared/modelAssets.ts";
 
+export type TextureCompressionMode = "none" | "auto" | "uastc" | "etc1s";
+
 export interface ResolvedModelManifestEntry {
   readonly id: string;
   readonly kind: ModelKind;
@@ -13,6 +15,7 @@ export interface ResolvedModelManifestEntry {
   readonly decimateRatio: number;
   readonly flatShading: boolean;
   readonly exportAnimations: boolean;
+  readonly textureCompression: TextureCompressionMode;
   readonly maxTriangles: number;
   readonly maxBytes: number;
   readonly maxMaterials: number;
@@ -26,6 +29,7 @@ export interface ResolvedGameModelManifest {
   readonly version: 1;
   readonly gameId: string;
   readonly styleGuide?: string;
+  readonly textureCompression: TextureCompressionMode;
   readonly models: readonly ResolvedModelManifestEntry[];
 }
 
@@ -41,6 +45,12 @@ const VALID_PIVOTS: ReadonlySet<string> = new Set<ModelPivot>([
   "preserve",
 ]);
 const VALID_SOURCE_EXTENSIONS: ReadonlySet<string> = new Set([".py", ".blend", ".glb", ".gltf"]);
+const VALID_TEXTURE_COMPRESSION_MODES: ReadonlySet<string> = new Set<TextureCompressionMode>([
+  "none",
+  "auto",
+  "uastc",
+  "etc1s",
+]);
 
 const MODEL_ID_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const WINDOWS_DRIVE_PREFIX = /^[a-zA-Z]:/;
@@ -118,7 +128,25 @@ function assertPositiveInt(value: unknown, fieldPath: string): number {
   return value;
 }
 
-function validateModelEntry(raw: unknown, index: number): ResolvedModelManifestEntry {
+function assertTextureCompressionMode(
+  value: unknown,
+  fallback: TextureCompressionMode,
+  fieldPath: string,
+): TextureCompressionMode {
+  if (value === undefined) {
+    return fallback;
+  }
+  if (typeof value !== "string" || !VALID_TEXTURE_COMPRESSION_MODES.has(value)) {
+    throw new Error(`${fieldPath} must be one of: none, auto, uastc, etc1s`);
+  }
+  return value as TextureCompressionMode;
+}
+
+function validateModelEntry(
+  raw: unknown,
+  index: number,
+  defaultTextureCompression: TextureCompressionMode,
+): ResolvedModelManifestEntry {
   const prefix = `models[${String(index)}]`;
   if (!isPlainRecord(raw)) {
     throw new Error(`${prefix} must be an object`);
@@ -219,6 +247,12 @@ function validateModelEntry(raw: unknown, index: number): ResolvedModelManifestE
     throw new Error(`${prefix}.exportAnimations must be a boolean`);
   }
 
+  const textureCompression = assertTextureCompressionMode(
+    raw["textureCompression"],
+    defaultTextureCompression,
+    `${prefix}.textureCompression`,
+  );
+
   const maxTriangles =
     raw["maxTriangles"] === undefined
       ? DEFAULT_MAX_TRIANGLES_BY_KIND[typedKind]
@@ -290,6 +324,7 @@ function validateModelEntry(raw: unknown, index: number): ResolvedModelManifestE
     decimateRatio,
     flatShading,
     exportAnimations,
+    textureCompression,
     maxTriangles,
     maxBytes,
     maxMaterials,
@@ -324,6 +359,12 @@ export function validateGameModelManifest(
     styleGuide = raw["styleGuide"];
   }
 
+  const textureCompression = assertTextureCompressionMode(
+    raw["textureCompression"],
+    "none",
+    "Model manifest textureCompression",
+  );
+
   const rawModels = raw["models"];
   if (!Array.isArray(rawModels)) {
     throw new Error("Model manifest models must be an array");
@@ -332,7 +373,7 @@ export function validateGameModelManifest(
   const models: ResolvedModelManifestEntry[] = [];
   const seenIds = new Set<string>();
   for (let i = 0; i < rawModels.length; i += 1) {
-    const entry = validateModelEntry(rawModels[i], i);
+    const entry = validateModelEntry(rawModels[i], i, textureCompression);
     if (seenIds.has(entry.id)) {
       throw new Error(`Duplicate model id "${entry.id}" in manifest`);
     }
@@ -344,6 +385,7 @@ export function validateGameModelManifest(
     version: 1,
     gameId: expectedGameId,
     ...(styleGuide !== undefined ? { styleGuide } : {}),
+    textureCompression,
     models,
   };
 }

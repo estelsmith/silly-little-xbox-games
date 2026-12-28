@@ -59,6 +59,7 @@ export default tseslint.config(
       "playwright-report/**",
       "test-results/**",
       "xbox-uwp/**",
+      "public/ktx2/**",
     ],
   },
   js.configs.recommended,

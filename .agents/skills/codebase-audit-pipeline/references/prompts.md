@@ -22,8 +22,9 @@ Substitute these placeholders before launching each subagent:
 ```markdown
 You are an independent **Code Correctness, Performance & Memory Auditor** for **`<AREA_NAME>`**
 (`src/games/<GAME_ID>/`, runtime: `<RUNTIME>`). Do NOT spawn subagents. Do NOT edit any repository
-files—your job is a rigorous, actionable read-only audit tailored to **Xbox UWP WebView2** (tight
-unified RAM/VRAM, GPU fill-rate, and 60 FPS budgets).
+files—your job is a rigorous, actionable read-only audit tailored to **Xbox Series X|S UWP
+WebView2** (Creators Program Game Mode: `5 GB` UWP RAM / WebView2 ANGLE D3D11 WebGL 2.0, Zen 2 CPU
+main-thread budget, RDNA 2 GPU at up to `1920×1080`, and locked 60 FPS pacing).
 
 ### Files to Inspect
 
@@ -52,8 +53,10 @@ unified RAM/VRAM, GPU fill-rate, and 60 FPS budgets).
    - Redundant DOM `innerHTML` rebuilds, layout thrashing, or style/text mutations when HUD state
      has not changed.
    - **If 3D Babylon.js:**
-     - `StandardMaterial.maxSimultaneousLights` capped (default 4; enabled 0-intensity lights still
-       burn shader slots—verify `.setEnabled(false)` on unused lights).
+     - `StandardMaterial`/`PBRMaterial` `maxSimultaneousLights` set explicitly per mesh (default 4;
+       enabled 0-intensity lights still burn shader slots—verify `.setEnabled(false)` on unused
+       lights; `includedOnlyMeshes` and Babylon 9 `ClusteredLightContainer` are valid ways to exceed
+       4 scene lights without bloating per-mesh forward shaders).
      - `disableLighting = true` on pure emissive VFX; frozen static world matrices & materials
        (without accidentally freezing dynamically lit `.glb` materials!).
      - `ThinInstance` or `createInstance()` for repeated props; unindexed frozen static terrain
@@ -66,7 +69,7 @@ unified RAM/VRAM, GPU fill-rate, and 60 FPS budgets).
      - Fixed-width left-anchored scaled fill bars (no continuous `Rectangle.width` or `.color`
        mutation), hoisted `Color` constants, `ctx.save()` hoisted outside loops, explicit
        `localBounds` on `onPostDraw`, `VecPool` for deferred WebGL flush.
-3. **Memory, VRAM & Audio Hygiene (Xbox WebView2 Constrained):**
+3. **Memory, VRAM & Audio Hygiene (Xbox Series X|S WebView2):**
    - Every created mesh, instanced mesh, material, texture, `ManagedModelAsset`,
      `ManagedSpriteSheet`, offscreen `Canvas`, pause guide card, ECS scratch array, and DOM root
      disposed on exit AND on run reset / stage transitions (including `flushSceneQueries(this)`
@@ -175,8 +178,10 @@ any repository files.
 
 1. **3D Pipeline & `modelAssets.ts`:**
    - Unnecessary `doubleSided: true` materials, textureless `PBRMaterial` shader overhead vs
-     deduplicated `StandardMaterial`, `KHR_materials_emissive_strength`, `maxSimultaneousLights`
-     capping on instantiated models, `AssetContainer` caching & full disposal, triangle/material/byte
+     deduplicated `StandardMaterial`, `KHR_materials_emissive_strength`, `KHR_texture_basisu` /
+     self-hosted `public/ktx2/` KTX2 compression (`"textureCompression": "auto"` on textured 3D
+     manifests to cut Xbox WebView2 texture VRAM 4×–8×), `maxSimultaneousLights` capping on
+     instantiated models, `AssetContainer` caching & full disposal, triangle/material/byte/KTX2
      budget enforcement in `assets3d:check`.
 2. **2D Pipeline & `spriteAssets.ts`:**
    - Atlas packing efficiency, HiDPI scaling & `ImageFiltering.Blended`, texture memory retention /

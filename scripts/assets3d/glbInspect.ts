@@ -1,6 +1,10 @@
 const GLB_MAGIC = 0x46546c67; // "glTF"
 const GLB_JSON_CHUNK = 0x4e4f534a; // "JSON"
 const GLB_BIN_CHUNK = 0x004e4942; // "BIN\0"
+const KTX2_MAGIC: readonly number[] = [
+  0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a,
+];
+const RASTER_IMAGE_MIMES: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/webp"]);
 
 type Vec3 = readonly [number, number, number];
 type Mat4 = readonly [
@@ -62,14 +66,31 @@ interface GltfBuffer {
   readonly uri?: string;
 }
 
+interface GltfBufferView {
+  readonly buffer?: number;
+  readonly byteOffset?: number;
+  readonly byteLength?: number;
+}
+
+interface GltfImage {
+  readonly name?: string;
+  readonly uri?: string;
+  readonly mimeType?: string;
+  readonly bufferView?: number;
+}
+
 interface GltfDocument {
   readonly asset?: { readonly version?: string; readonly generator?: string };
+  readonly extensionsUsed?: readonly string[];
+  readonly extensionsRequired?: readonly string[];
   readonly scene?: number;
   readonly scenes?: readonly GltfScene[];
   readonly nodes?: readonly GltfNode[];
   readonly meshes?: readonly GltfMesh[];
   readonly accessors?: readonly GltfAccessor[];
   readonly buffers?: readonly GltfBuffer[];
+  readonly bufferViews?: readonly GltfBufferView[];
+  readonly images?: readonly GltfImage[];
   readonly materials?: readonly unknown[];
   readonly textures?: readonly unknown[];
   readonly animations?: readonly GltfAnimation[];
@@ -94,6 +115,9 @@ export interface GlbInspection {
   readonly sceneVertexCount: number;
   readonly materialCount: number;
   readonly textureCount: number;
+  readonly ktx2TextureCount: number;
+  readonly rasterTextureCount: number;
+  readonly usesKhrTextureBasisu: boolean;
   readonly nodeCount: number;
   readonly animationNames: readonly string[];
   readonly nodeNames: readonly string[];
@@ -106,6 +130,7 @@ export interface GlbBudgetOptions {
   readonly maxBytes: number;
   readonly maxMaterials: number;
   readonly requiredAnimations?: readonly string[];
+  readonly requireKtx2?: boolean;
 }
 
 const IDENTITY_MAT4: Mat4 = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
@@ -263,6 +288,8 @@ export function parseGlbMetadata(buffer: Uint8Array): GlbInspection {
   // Validate optional second BIN chunk header & embedded buffer[0].byteLength
   const binChunkOffset = 20 + jsonChunkLength;
   const embeddedBuffer = doc.buffers?.[0];
+  let binDataOffset: number | null = null;
+  let binDataLength = 0;
   if (binChunkOffset < buffer.byteLength) {
     if (binChunkOffset + 8 > buffer.byteLength) {
       throw new Error("Invalid GLB: truncated BIN chunk header");
@@ -284,6 +311,8 @@ export function parseGlbMetadata(buffer: Uint8Array): GlbInspection {
         `Invalid GLB: buffers[0].byteLength (${String(embeddedBuffer.byteLength)}) exceeds BIN chunk length (${String(binChunkLength)})`,
       );
     }
+    binDataOffset = binChunkOffset + 8;
+    binDataLength = binChunkLength;
   } else if (
     embeddedBuffer?.uri === undefined &&
     typeof embeddedBuffer?.byteLength === "number" &&
@@ -299,7 +328,49 @@ export function parseGlbMetadata(buffer: Uint8Array): GlbInspection {
   const nodes = doc.nodes ?? [];
   const materials = doc.materials ?? [];
   const textures = doc.textures ?? [];
+  const images = doc.images ?? [];
+  const bufferViews = doc.bufferViews ?? [];
   const animations = doc.animations ?? [];
+
+  let ktx2TextureCount = 0;
+  let rasterTextureCount = 0;
+  for (let i = 0; i < images.length; i += 1) {
+    const img = images[i];
+    if (!img) continue;
+    const mime = img.mimeType?.toLowerCase();
+    if (mime === "image/ktx2" || img.uri?.toLowerCase().endsWith(".ktx2")) {
+      ktx2TextureCount += 1;
+      if (img.bufferView !== undefined) {
+        const bv = bufferViews[img.bufferView];
+        if (!bv || binDataOffset === null) {
+          throw new Error(`Invalid GLB: KTX2 image[${String(i)}] references missing bufferView`);
+        }
+        const byteOffset = bv.byteOffset ?? 0;
+        const byteLength = bv.byteLength ?? 0;
+        if (byteLength < KTX2_MAGIC.length || byteOffset + byteLength > binDataLength) {
+          throw new Error(
+            `Invalid GLB: KTX2 image[${String(i)}] bufferView out of bounds (${String(byteLength)} bytes)`,
+          );
+        }
+        const sliceOffset = binDataOffset + byteOffset;
+        for (let m = 0; m < KTX2_MAGIC.length; m += 1) {
+          if (buffer[sliceOffset + m] !== KTX2_MAGIC[m]) {
+            throw new Error(`Invalid GLB: KTX2 image[${String(i)}] missing KTX2 magic header`);
+          }
+        }
+      }
+    } else if (
+      (mime !== undefined && RASTER_IMAGE_MIMES.has(mime)) ||
+      img.uri !== undefined ||
+      img.bufferView !== undefined
+    ) {
+      rasterTextureCount += 1;
+    }
+  }
+
+  const usesKhrTextureBasisu =
+    Boolean(doc.extensionsUsed?.includes("KHR_texture_basisu")) ||
+    Boolean(doc.extensionsRequired?.includes("KHR_texture_basisu"));
 
   let primitiveCount = 0;
   let triangleCount = 0;
@@ -452,6 +523,9 @@ export function parseGlbMetadata(buffer: Uint8Array): GlbInspection {
     sceneVertexCount,
     materialCount: materials.length,
     textureCount: textures.length,
+    ktx2TextureCount,
+    rasterTextureCount,
+    usesKhrTextureBasisu,
     nodeCount: nodes.length,
     animationNames,
     nodeNames,
@@ -488,6 +562,19 @@ export function auditGlbBudgets(
   for (const requiredAnim of options.requiredAnimations ?? []) {
     if (!inspection.animationNames.includes(requiredAnim)) {
       errors.push(`${label}: missing required animation "${requiredAnim}"`);
+    }
+  }
+  if (options.requireKtx2) {
+    const totalImages = inspection.ktx2TextureCount + inspection.rasterTextureCount;
+    if (totalImages > 0 && inspection.rasterTextureCount > 0) {
+      errors.push(
+        `${label}: found ${String(inspection.rasterTextureCount)} uncompressed raster texture(s) despite KTX2 textureCompression being enabled — run \`yarn assets3d:build\``,
+      );
+    }
+    if (inspection.ktx2TextureCount > 0 && !inspection.usesKhrTextureBasisu) {
+      errors.push(
+        `${label}: contains KTX2 textures without declaring the KHR_texture_basisu extension`,
+      );
     }
   }
 
