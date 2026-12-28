@@ -1,6 +1,7 @@
 import {
-  ARENA_HALF_SIZE,
+  ATLAN_PLAYER_START_POS,
   BASE_FOV_RAD,
+  BOSS_PIT_PLAYER_START_POS,
   DAZE_BASE_DURATION_SEC,
   GRAVITY,
   HEAVY_LANDING_RADIUS,
@@ -23,6 +24,8 @@ import {
   PLAYER_MAX_HP,
   PLAYER_RADIUS,
   PLAYER_START_ARMOR,
+  PLAYER_START_POS,
+  PLAYER_START_YAW,
   SENTINEL_SHRINE_POS,
   SHIELD_BLOCK_HALF_ANGLE_RAD,
   SHIELD_CHARGE_AOE_RADIUS,
@@ -53,6 +56,14 @@ import {
   GLORY_STRIKE_HITSTOP_SEC,
   GLORY_STRIKE_INVULN_SEC,
   GLORY_STRIKE_RANGE,
+  ZONE_1_HALF_W,
+  ZONE_1_MAX_Z,
+  ZONE_3_BASIN_FLOOR_Y,
+  ZONE_3_MIN_Z,
+  ZONE_GATE_1_AUTO_OPEN_SEC,
+  ZONE_GATE_1_BREACH_DIST,
+  ZONE_GATE_1_Z,
+  ZONE_GATE_2_Z,
 } from "./constants.ts";
 import {
   ENCOUNTER_WAVES,
@@ -84,13 +95,17 @@ import {
   findDestructibleBarricadeHit,
   findMantleTarget,
   finiteOrZero,
+  getBaseFloorY,
   getLookDirection,
   getSupportFloorY,
+  getZoneAtZ,
+  getZoneHalfWidthAtZ,
   normalizeAngle,
   pointHitsObstacle,
   raycastEnemyCylinder,
   raycastObstacleDistance,
   resolveCircleArenaAndObstacles,
+  type ZoneGateState,
 } from "./simGeometry.ts";
 import type {
   AmmoPools,
@@ -116,6 +131,7 @@ import type {
   ShieldChargeState,
   ShieldRuneId,
   ShrineUpgradeId,
+  SiegeZoneId,
   SimEvent,
   SimSnapshot,
   SimulationMode,
@@ -145,9 +161,11 @@ import {
   type DamageResolutionInput,
 } from "./weapons.ts";
 
-const PLAYER_SPAWN_X = 0;
-const PLAYER_SPAWN_Z = 11;
-const PLAYER_SPAWN_YAW = Math.PI;
+const COURTYARD_SPAWN_X = 0;
+const COURTYARD_SPAWN_Z = 11;
+const RAMP_SNAP_TOLERANCE = 0.35;
+const ZONE_GATE_1_TOUCH_BREACH_DIST = 1.8;
+const ZONE_GATE_1_FIRE_BREACH_RANGE = 14.0;
 
 const MAX_DT_SEC = 0.1;
 const MAX_ENEMIES = 24;
@@ -265,6 +283,10 @@ interface MutableSimSnapshot {
   mode: GameMode;
   simMode: SimulationMode;
   biomeMood: BiomeMood;
+  activeZone: SiegeZoneId;
+  zoneGate1Open: boolean;
+  zoneGate2Open: boolean;
+  zoneGate1Breachable: boolean;
   wave: number;
   totalWaves: number;
   enemiesRemaining: number;
@@ -324,6 +346,10 @@ export class HellbreakerSimulation {
   private mode: GameMode = "title";
   private simMode: SimulationMode = "infantry";
   private wave = 1;
+  private zoneGate1Open = false;
+  private zoneGate2Open = false;
+  private zoneGate1Breachable = false;
+  private zoneGate1AutoOpenTimer = 0;
   private enemiesKilled = 0;
   private parriesCount = 0;
   private gloryStrikesCount = 0;
@@ -388,6 +414,10 @@ export class HellbreakerSimulation {
   private readonly tmpXZ: MutableXZ = { x: 0, z: 0 };
   private readonly tmpRayDir = { x: 0, y: 0, z: 0 };
   private readonly pelletHits = new Map<number, PelletHitAccum>();
+  private readonly zoneGatesScratch: { gate1Open: boolean; gate2Open: boolean } = {
+    gate1Open: false,
+    gate2Open: false,
+  };
 
   private readonly liveSnapshot: MutableSimSnapshot;
 
@@ -400,6 +430,10 @@ export class HellbreakerSimulation {
       mode: "title",
       simMode: "infantry",
       biomeMood: "siege-rain",
+      activeZone: "viaduct",
+      zoneGate1Open: false,
+      zoneGate2Open: false,
+      zoneGate1Breachable: false,
       wave: 1,
       totalWaves: TOTAL_WAVES,
       enemiesRemaining: 0,
@@ -463,13 +497,13 @@ export class HellbreakerSimulation {
   private createDefaultPlayer(): MutablePlayer {
     const ammo = { ...createInitialAmmoPools(1) };
     return {
-      x: PLAYER_SPAWN_X,
-      y: 0,
-      z: PLAYER_SPAWN_Z,
+      x: PLAYER_START_POS.x,
+      y: PLAYER_START_POS.y,
+      z: PLAYER_START_POS.z,
       vx: 0,
       vy: 0,
       vz: 0,
-      yaw: PLAYER_SPAWN_YAW,
+      yaw: PLAYER_START_YAW,
       pitch: 0,
       grounded: true,
       sprinting: false,
@@ -583,6 +617,64 @@ export class HellbreakerSimulation {
     });
   }
 
+  private getZoneGates(): ZoneGateState {
+    this.zoneGatesScratch.gate1Open = this.zoneGate1Open;
+    this.zoneGatesScratch.gate2Open = this.zoneGate2Open;
+    return this.zoneGatesScratch;
+  }
+
+  private syncZoneGatesForWave(waveNumber: number): void {
+    this.zoneGate1Open = waveNumber >= 2;
+    this.zoneGate2Open = waveNumber >= 4;
+    this.zoneGate1Breachable = false;
+    this.zoneGate1AutoOpenTimer = 0;
+  }
+
+  public breachGate1(): boolean {
+    if (this.zoneGate1Open) {
+      return false;
+    }
+    this.zoneGate1Open = true;
+    this.zoneGate1Breachable = false;
+    this.zoneGate1AutoOpenTimer = 0;
+    this.player.screenShake = Math.max(this.player.screenShake, 0.42);
+    this.hitstopTimer = Math.max(this.hitstopTimer, 0.05);
+    this.pushEvent({
+      kind: "gate-breached",
+      gate: 1,
+      position: { x: 0, y: 1.5, z: ZONE_GATE_1_Z },
+    });
+    if (
+      this.mode === "playing" &&
+      this.wave === 1 &&
+      this.enemies.length === 0 &&
+      this.autoAdvanceArmed
+    ) {
+      this.wave = 2;
+      this.sinceLastAntiSoftlockSpawnSec = 0;
+      this.spawnWaveEntities(2);
+      this.emitWaveStarted(2);
+    }
+    this.refreshHudMetadata();
+    return true;
+  }
+
+  private openGate2(): void {
+    if (this.zoneGate2Open) {
+      return;
+    }
+    this.zoneGate1Open = true;
+    this.zoneGate2Open = true;
+    this.zoneGate1Breachable = false;
+    this.zoneGate1AutoOpenTimer = 0;
+    this.player.screenShake = Math.max(this.player.screenShake, 0.36);
+    this.pushEvent({
+      kind: "gate-breached",
+      gate: 2,
+      position: { x: 0, y: 1.5, z: ZONE_GATE_2_Z },
+    });
+  }
+
   public startRun(): void {
     this.resetRun(true);
   }
@@ -592,6 +684,10 @@ export class HellbreakerSimulation {
     this.mode = startPlaying ? "playing" : "title";
     this.simMode = "infantry";
     this.wave = 1;
+    this.zoneGate1Open = false;
+    this.zoneGate2Open = false;
+    this.zoneGate1Breachable = false;
+    this.zoneGate1AutoOpenTimer = 0;
     this.enemiesKilled = 0;
     this.parriesCount = 0;
     this.gloryStrikesCount = 0;
@@ -685,7 +781,34 @@ export class HellbreakerSimulation {
     Object.assign(p.ammo, flooredAmmo);
     this.syncPlayerMirrors();
 
-    this.setPlayerPose(PLAYER_SPAWN_X, 0, PLAYER_SPAWN_Z, PLAYER_SPAWN_YAW, 0);
+    this.syncZoneGatesForWave(this.wave);
+    if (this.wave === 1) {
+      this.setPlayerPose(
+        PLAYER_START_POS.x,
+        PLAYER_START_POS.y,
+        PLAYER_START_POS.z,
+        PLAYER_START_YAW,
+        0,
+      );
+    } else if (this.wave === 4) {
+      this.setPlayerPose(
+        BOSS_PIT_PLAYER_START_POS.x,
+        BOSS_PIT_PLAYER_START_POS.y,
+        BOSS_PIT_PLAYER_START_POS.z,
+        PLAYER_START_YAW,
+        -0.04,
+      );
+    } else if (this.wave >= 5) {
+      this.setPlayerPose(
+        ATLAN_PLAYER_START_POS.x,
+        ATLAN_PLAYER_START_POS.y,
+        ATLAN_PLAYER_START_POS.z,
+        PLAYER_START_YAW,
+        -0.14,
+      );
+    } else {
+      this.setPlayerPose(COURTYARD_SPAWN_X, 0, COURTYARD_SPAWN_Z, PLAYER_START_YAW, 0);
+    }
     this.clearEnemiesAndProjectiles();
     this.spawnWaveEntities(this.wave);
     this.emitWaveStarted(this.wave);
@@ -782,6 +905,14 @@ export class HellbreakerSimulation {
       this.waypointScratch.y = leaderEnemy.y + leaderEnemy.height + 0.8;
       this.waypointScratch.z = leaderEnemy.z;
       waypoint = this.waypointScratch;
+    } else if (shrineAvailable && this.zoneGate1Breachable && !this.zoneGate1Open) {
+      this.waypointScratch.id = "gate-1";
+      this.waypointScratch.label = "BREACH IRON SIEGE GATE";
+      this.waypointScratch.kind = "shrine";
+      this.waypointScratch.x = 0;
+      this.waypointScratch.y = 2.6;
+      this.waypointScratch.z = ZONE_GATE_1_Z;
+      waypoint = this.waypointScratch;
     } else if (shrineAvailable && (this.currencies.gold >= 50 || this.currencies.rubies >= 1)) {
       this.waypointScratch.id = "shrine";
       this.waypointScratch.label = "SENTINEL SHRINE";
@@ -793,6 +924,10 @@ export class HellbreakerSimulation {
     }
 
     const view = this.liveSnapshot;
+    view.activeZone = getZoneAtZ(p.z, this.simMode);
+    view.zoneGate1Open = this.zoneGate1Open;
+    view.zoneGate2Open = this.zoneGate2Open;
+    view.zoneGate1Breachable = this.zoneGate1Breachable;
     view.shrineAvailable = shrineAvailable;
     view.shrineNearPlayer = shrineNearPlayer;
     view.activeWaypoint = waypoint;
@@ -810,6 +945,10 @@ export class HellbreakerSimulation {
     view.mode = this.mode;
     view.simMode = this.simMode;
     view.biomeMood = getBiomeMoodForWave(this.wave, this.simMode);
+    view.activeZone = getZoneAtZ(this.player.z, this.simMode);
+    view.zoneGate1Open = this.zoneGate1Open;
+    view.zoneGate2Open = this.zoneGate2Open;
+    view.zoneGate1Breachable = this.zoneGate1Breachable;
     view.wave = this.wave;
     view.totalWaves = TOTAL_WAVES;
     view.enemiesRemaining = this.enemies.length;
@@ -845,6 +984,10 @@ export class HellbreakerSimulation {
       mode: live.mode,
       simMode: live.simMode,
       biomeMood: live.biomeMood,
+      activeZone: live.activeZone,
+      zoneGate1Open: live.zoneGate1Open,
+      zoneGate2Open: live.zoneGate2Open,
+      zoneGate1Breachable: live.zoneGate1Breachable,
       wave: live.wave,
       totalWaves: live.totalWaves,
       enemiesRemaining: live.enemiesRemaining,
@@ -1022,7 +1165,7 @@ export class HellbreakerSimulation {
     }
     this.updatePickups(rawDt, simDt);
     this.updateAntiSoftlockReinforcements(simDt);
-    this.cleanupDeadEnemiesAndAdvanceWave();
+    this.cleanupDeadEnemiesAndAdvanceWave(simDt);
     this.syncPlayerMirrors();
     this.refreshHudMetadata();
     this.updatePortraitMood();
@@ -1274,6 +1417,32 @@ export class HellbreakerSimulation {
       const nextX = p.x + sc.dirX * SHIELD_CHARGE_SPEED * subDt;
       const nextZ = p.z + sc.dirZ * SHIELD_CHARGE_SPEED * subDt;
 
+      // Breachable Iron Siege Gate smash (Zone 1 -> Zone 2 Courtyard)!
+      if (
+        this.zoneGate1Breachable &&
+        !this.zoneGate1Open &&
+        nextZ <= ZONE_GATE_1_Z + PLAYER_RADIUS + 0.6 &&
+        Math.abs(nextX) <= ZONE_1_HALF_W
+      ) {
+        const breachPos: Vec3 = { x: 0, y: 1.5, z: ZONE_GATE_1_Z };
+        this.breachGate1();
+        this.pushEvent({ kind: "shield-charge-impact", position: breachPos, brokeBarricade: true });
+        resolveCircleArenaAndObstacles(
+          nextX,
+          Math.min(nextZ, ZONE_GATE_1_Z - 1.2),
+          p.y,
+          PLAYER_RADIUS,
+          p,
+          this.brokenObstacleSet,
+          this.getZoneGates(),
+        );
+        if (p.grounded) {
+          p.y = getSupportFloorY(p.x, p.z, p.y, PLAYER_RADIUS, this.brokenObstacleSet);
+        }
+        this.finishShieldCharge(blockHeld);
+        return;
+      }
+
       // Destructible barricade shatter!
       const barricade = findDestructibleBarricadeHit(
         nextX,
@@ -1284,7 +1453,11 @@ export class HellbreakerSimulation {
       if (barricade) {
         this.brokenObstacleSet.add(barricade.id);
         this.brokenObstacleList.push(barricade.id);
-        const pos: Vec3 = { x: barricade.x, y: barricade.height * 0.5, z: barricade.z };
+        const pos: Vec3 = {
+          x: barricade.x,
+          y: (barricade.baseY ?? 0) + barricade.height * 0.5,
+          z: barricade.z,
+        };
         this.pushEvent({ kind: "barricade-shatter", obstacleId: barricade.id, position: pos });
         this.pushEvent({ kind: "shield-charge-impact", position: pos, brokeBarricade: true });
         if (barricade.cacheReward === "ruby") {
@@ -1304,7 +1477,18 @@ export class HellbreakerSimulation {
 
       const prevX = p.x;
       const prevZ = p.z;
-      resolveCircleArenaAndObstacles(nextX, nextZ, p.y, PLAYER_RADIUS, p, this.brokenObstacleSet);
+      resolveCircleArenaAndObstacles(
+        nextX,
+        nextZ,
+        p.y,
+        PLAYER_RADIUS,
+        p,
+        this.brokenObstacleSet,
+        this.getZoneGates(),
+      );
+      if (p.grounded) {
+        p.y = getSupportFloorY(p.x, p.z, p.y, PLAYER_RADIUS, this.brokenObstacleSet);
+      }
 
       // Enemy collision along bull-rush
       for (let i = 0; i < this.enemies.length; i += 1) {
@@ -1534,9 +1718,29 @@ export class HellbreakerSimulation {
       ts.traveledDist += subDist;
 
       if (
-        Math.abs(ts.x) >= ARENA_HALF_SIZE - 0.35 ||
-        Math.abs(ts.z) >= ARENA_HALF_SIZE - 0.35 ||
-        ts.y <= 0.12 ||
+        this.zoneGate1Breachable &&
+        !this.zoneGate1Open &&
+        ts.z <= ZONE_GATE_1_Z + 0.5 &&
+        Math.abs(ts.x) <= ZONE_1_HALF_W
+      ) {
+        this.breachGate1();
+        this.beginShieldRecall();
+        return;
+      }
+
+      const minZ = !this.zoneGate1Open
+        ? ZONE_GATE_1_Z + 0.35
+        : !this.zoneGate2Open
+          ? ZONE_GATE_2_Z + 0.35
+          : ZONE_3_MIN_Z + 0.35;
+      const maxZ = ZONE_1_MAX_Z - 0.35;
+      const halfW = getZoneHalfWidthAtZ(ts.z) - 0.35;
+      const floorY = getBaseFloorY(ts.z);
+      if (
+        Math.abs(ts.x) >= halfW ||
+        ts.z <= minZ ||
+        ts.z >= maxZ ||
+        ts.y <= floorY + 0.12 ||
         pointHitsObstacle(ts.x, ts.y, ts.z, 0.35, this.brokenObstacleSet)
       ) {
         this.beginShieldRecall();
@@ -1636,7 +1840,11 @@ export class HellbreakerSimulation {
               PLAYER_RADIUS,
               p,
               this.brokenObstacleSet,
+              this.getZoneGates(),
             );
+            if (p.grounded) {
+              p.y = getSupportFloorY(p.x, p.z, p.y, PLAYER_RADIUS, this.brokenObstacleSet);
+            }
           }
         }
       }
@@ -1718,7 +1926,7 @@ export class HellbreakerSimulation {
         );
         p.x = targetX;
         p.z = targetZ;
-        p.y = mantleObs.height;
+        p.y = (mantleObs.baseY ?? 0) + mantleObs.height;
         p.vy = 0;
         p.grounded = true;
         this.pushEvent({
@@ -1731,9 +1939,17 @@ export class HellbreakerSimulation {
     // Horizontal motion + obstacle/perimeter collision
     const nextX = p.x + p.vx * simDt;
     const nextZ = p.z + p.vz * simDt;
-    resolveCircleArenaAndObstacles(nextX, nextZ, p.y, PLAYER_RADIUS, p, this.brokenObstacleSet);
+    resolveCircleArenaAndObstacles(
+      nextX,
+      nextZ,
+      p.y,
+      PLAYER_RADIUS,
+      p,
+      this.brokenObstacleSet,
+      this.getZoneGates(),
+    );
 
-    // Walkable battlement / ledge support floor & vertical gravity
+    // Walkable battlement / ledge / stepped-ramp support floor & vertical gravity
     const prevY = p.y;
     const prevVy = p.vy;
     const supportAtCurrent = getSupportFloorY(
@@ -1744,8 +1960,13 @@ export class HellbreakerSimulation {
       this.brokenObstacleSet,
     );
 
-    if (p.grounded && p.y > supportAtCurrent + 0.05) {
-      p.grounded = false;
+    if (p.grounded) {
+      if (p.y > supportAtCurrent + RAMP_SNAP_TOLERANCE) {
+        p.grounded = false;
+      } else {
+        p.y = supportAtCurrent;
+        p.vy = 0;
+      }
     }
 
     if (!p.grounded) {
@@ -1774,9 +1995,6 @@ export class HellbreakerSimulation {
           this.applyHeavyLandingShockwave();
         }
       }
-    } else if (p.y < 0) {
-      p.y = 0;
-      p.vy = 0;
     }
 
     // Soft solid separation against live enemies
@@ -1797,7 +2015,11 @@ export class HellbreakerSimulation {
           PLAYER_RADIUS,
           p,
           this.brokenObstacleSet,
+          this.getZoneGates(),
         );
+        if (p.grounded) {
+          p.y = getSupportFloorY(p.x, p.z, p.y, PLAYER_RADIUS, this.brokenObstacleSet);
+        }
       }
     }
 
@@ -2033,6 +2255,17 @@ export class HellbreakerSimulation {
     };
     const centerDir = getLookDirection(p.yaw, p.pitch);
 
+    // Shooting the cracked Iron Siege Gate at close/medium range shatters it cleanly
+    if (
+      this.zoneGate1Breachable &&
+      !this.zoneGate1Open &&
+      p.z >= ZONE_GATE_1_Z &&
+      p.z - ZONE_GATE_1_Z <= ZONE_GATE_1_FIRE_BREACH_RANGE &&
+      centerDir.z < -0.25
+    ) {
+      this.breachGate1();
+    }
+
     if (def.isProjectile) {
       const projKind: ProjectileKind = weaponId === "bfc" ? "bfc-bolt" : "chainshot-ball";
       const speed = weaponId === "bfc" ? 26 : effectiveCharged ? 42 : 32;
@@ -2253,6 +2486,17 @@ export class HellbreakerSimulation {
 
     const fwdX = Math.sin(p.yaw);
     const fwdZ = Math.cos(p.yaw);
+
+    // Heavy Melee against the cracked Iron Siege Gate shatters it cleanly
+    if (
+      this.zoneGate1Breachable &&
+      !this.zoneGate1Open &&
+      p.z >= ZONE_GATE_1_Z - 1 &&
+      p.z - ZONE_GATE_1_Z <= ZONE_GATE_1_BREACH_DIST &&
+      fwdZ < -0.25
+    ) {
+      this.breachGate1();
+    }
 
     let anyHit = false;
     let hitPos: Vec3 = {
@@ -2634,7 +2878,7 @@ export class HellbreakerSimulation {
     // Resolve heaven-splitter strike coordinates before emitting shield-rune-proc so VFX/light
     // strike the nearest live demon instead of the player's shield position.
     let heavenCenterX = sourcePos.x;
-    let heavenCenterY = 0.1;
+    let heavenCenterY = getBaseFloorY(sourcePos.z) + 0.1;
     let heavenCenterZ = sourcePos.z;
     if (runeId === "heaven-splitter") {
       let bestDist = effect.range;
@@ -3050,7 +3294,9 @@ export class HellbreakerSimulation {
               e.radius,
               e,
               this.brokenObstacleSet,
+              this.getZoneGates(),
             );
+            e.y = getBaseFloorY(e.z);
             if (e.aiState !== "embedded" && e.aiState !== "dazed") {
               e.aiState = "staggered";
               e.staggerTimer = Math.max(e.staggerTimer, 1.8);
@@ -3148,7 +3394,9 @@ export class HellbreakerSimulation {
             a.radius,
             a,
             this.brokenObstacleSet,
+            this.getZoneGates(),
           );
+          a.y = getBaseFloorY(a.z);
           resolveCircleArenaAndObstacles(
             b.x + nx * halfPush,
             b.z + nz * halfPush,
@@ -3156,7 +3404,9 @@ export class HellbreakerSimulation {
             b.radius,
             b,
             this.brokenObstacleSet,
+            this.getZoneGates(),
           );
+          b.y = getBaseFloorY(b.z);
         }
       }
     }
@@ -3255,7 +3505,9 @@ export class HellbreakerSimulation {
       enemy.radius,
       enemy,
       this.brokenObstacleSet,
+      this.getZoneGates(),
     );
+    enemy.y = getBaseFloorY(enemy.z);
     enemy.walkPhase += simDt * (enemy.tier === "fodder" ? 7.2 : 5.0);
 
     enemy.stateTimer -= simDt;
@@ -3301,7 +3553,9 @@ export class HellbreakerSimulation {
         enemy.radius,
         enemy,
         this.brokenObstacleSet,
+        this.getZoneGates(),
       );
+      enemy.y = getBaseFloorY(enemy.z);
 
       enemy.stateTimer -= simDt;
       if (enemy.stateTimer <= 0) {
@@ -3412,7 +3666,9 @@ export class HellbreakerSimulation {
       enemy.radius,
       enemy,
       this.brokenObstacleSet,
+      this.getZoneGates(),
     );
+    enemy.y = getBaseFloorY(enemy.z);
     enemy.walkPhase += simDt * 6.0;
   }
 
@@ -3435,7 +3691,7 @@ export class HellbreakerSimulation {
           const speedScale = getProjectileSpeedScale(this.sliders.projectileSpeedTier);
           const specs = buildEnemyAttackProjectiles(
             enemy,
-            { x: this.player.x, y: 4.5, z: this.player.z },
+            { x: this.player.x, y: this.player.y + 4.5, z: this.player.z },
             isGreen,
             speedScale,
           );
@@ -3480,7 +3736,9 @@ export class HellbreakerSimulation {
         enemy.radius,
         enemy,
         this.brokenObstacleSet,
+        this.getZoneGates(),
       );
+      enemy.y = getBaseFloorY(enemy.z);
       enemy.walkPhase += simDt * 3.2;
     }
 
@@ -3537,12 +3795,13 @@ export class HellbreakerSimulation {
     resolveCircleArenaAndObstacles(
       p.x + p.vx * simDt,
       p.z + p.vz * simDt,
-      0,
+      p.y,
       PLAYER_RADIUS * 2.4,
       p,
       this.brokenObstacleSet,
+      this.getZoneGates(),
     );
-    p.y = 0;
+    p.y = getBaseFloorY(p.z);
     p.grounded = true;
     p.moveSpeedNorm = clamp(Math.hypot(p.vx, p.vz) / speed, 0, 1);
 
@@ -3555,11 +3814,13 @@ export class HellbreakerSimulation {
       resolveCircleArenaAndObstacles(
         p.x + dashX * 3.8,
         p.z + dashZ * 3.8,
-        0,
+        p.y,
         PLAYER_RADIUS * 2.4,
         p,
         this.brokenObstacleSet,
+        this.getZoneGates(),
       );
+      p.y = getBaseFloorY(p.z);
     }
 
     const titan = this.enemies.find((e) => e.kind === "hell-titan" && e.aiState !== "dead");
@@ -3580,7 +3841,7 @@ export class HellbreakerSimulation {
       p.screenShake = Math.max(p.screenShake, 0.45);
       const pos: Vec3 = titan
         ? { x: titan.x, y: titan.y + 8, z: titan.z }
-        : { x: p.x + fwdX * 8, y: 6, z: p.z + fwdZ * 8 };
+        : { x: p.x + fwdX * 8, y: p.y + 6, z: p.z + fwdZ * 8 };
       this.pushEvent({ kind: "atlan-finisher", position: pos });
       if (titan && Math.hypot(titan.x - p.x, titan.z - p.z) <= ATLAN_PUNCH_RANGE + 8) {
         this.applyDamageToEnemy(titan, {
@@ -3601,7 +3862,7 @@ export class HellbreakerSimulation {
       at.stompCooldown = ATLAN_STOMP_COOLDOWN_SEC;
       at.hullHp = Math.min(at.maxHullHp, at.hullHp + 140);
       p.screenShake = Math.max(p.screenShake, 0.38);
-      this.pushEvent({ kind: "atlan-stomp", position: { x: p.x, y: 0.5, z: p.z } });
+      this.pushEvent({ kind: "atlan-stomp", position: { x: p.x, y: p.y + 0.5, z: p.z } });
       if (titan && Math.hypot(titan.x - p.x, titan.z - p.z) <= 18 + titan.radius) {
         const res = this.applyDamageToEnemy(titan, {
           rawDamage: 160,
@@ -3630,7 +3891,7 @@ export class HellbreakerSimulation {
           : null;
       const hitPos: Vec3 = hitTitan
         ? { x: hitTitan.x, y: hitTitan.y + 7, z: hitTitan.z }
-        : { x: p.x + fwdX * 6, y: 6, z: p.z + fwdZ * 6 };
+        : { x: p.x + fwdX * 6, y: p.y + 6, z: p.z + fwdZ * 6 };
 
       if (hitTitan) {
         this.applyDamageToEnemy(hitTitan, {
@@ -3669,7 +3930,7 @@ export class HellbreakerSimulation {
     p.hp = at.hullHp;
     p.maxHp = at.maxHullHp;
 
-    this.cleanupDeadEnemiesAndAdvanceWave();
+    this.cleanupDeadEnemiesAndAdvanceWave(simDt);
     this.refreshHudMetadata();
     this.updatePortraitMood();
   }
@@ -3696,7 +3957,7 @@ export class HellbreakerSimulation {
       }
       this.pushEvent({
         kind: "atlan-perfect-dodge",
-        position: { x: p.x, y: 6, z: p.z },
+        position: { x: p.x, y: p.y + 6, z: p.z },
       });
       return;
     }
@@ -3727,7 +3988,17 @@ export class HellbreakerSimulation {
     dps: number,
     life: number,
   ): void {
-    resolveCircleArenaAndObstacles(x, z, 0.1, 0.5, this.tmpXZ, this.brokenObstacleSet);
+    const approxY = getBaseFloorY(z);
+    resolveCircleArenaAndObstacles(
+      x,
+      z,
+      approxY + 0.1,
+      0.5,
+      this.tmpXZ,
+      this.brokenObstacleSet,
+      this.getZoneGates(),
+    );
+    const floorY = getBaseFloorY(this.tmpXZ.z);
     if (this.hazards.length >= MAX_HAZARDS) {
       this.hazards.shift();
     }
@@ -3735,7 +4006,7 @@ export class HellbreakerSimulation {
       id: this.nextEntityId++,
       kind,
       x: this.tmpXZ.x,
-      y: 0.05,
+      y: floorY + 0.05,
       z: this.tmpXZ.z,
       radius,
       dps,
@@ -3745,7 +4016,7 @@ export class HellbreakerSimulation {
     if (kind === "acid-pool") {
       this.pushEvent({
         kind: "acid-pool-spawn",
-        position: { x: this.tmpXZ.x, y: 0.1, z: this.tmpXZ.z },
+        position: { x: this.tmpXZ.x, y: floorY + 0.1, z: this.tmpXZ.z },
       });
     }
   }
@@ -3764,7 +4035,7 @@ export class HellbreakerSimulation {
 
       if (hz.kind === "acid-pool") {
         const dist = Math.hypot(p.x - hz.x, p.z - hz.z);
-        if (dist <= hz.radius + PLAYER_RADIUS && p.y <= 0.6) {
+        if (dist <= hz.radius + PLAYER_RADIUS && p.y <= hz.y + 0.6) {
           this.hazardDamageAccum += hz.dps * simDt;
           if (this.hazardDamageAccum >= 4) {
             const chunk = Math.floor(this.hazardDamageAccum);
@@ -3856,20 +4127,25 @@ export class HellbreakerSimulation {
       proj.z += proj.vz * simDt;
       proj.life -= simDt;
 
+      const minZ = !this.zoneGate1Open
+        ? ZONE_GATE_1_Z
+        : !this.zoneGate2Open
+          ? ZONE_GATE_2_Z
+          : ZONE_3_MIN_Z;
+      const maxZ = ZONE_1_MAX_Z;
+      const halfW = getZoneHalfWidthAtZ(proj.z);
+      const floorY = getBaseFloorY(proj.z);
+      const inArenaXZ = Math.abs(proj.x) < halfW && proj.z > minZ && proj.z < maxZ;
+
       const hitObstacleOrBounds =
         proj.life <= 0 ||
-        Math.abs(proj.x) > ARENA_HALF_SIZE ||
-        Math.abs(proj.z) > ARENA_HALF_SIZE ||
-        proj.y <= 0.1 ||
+        !inArenaXZ ||
+        proj.y <= floorY + 0.1 ||
         proj.y > 22 ||
         pointHitsObstacle(proj.x, proj.y, proj.z, proj.radius * 0.6, this.brokenObstacleSet);
 
       if (hitObstacleOrBounds) {
-        if (
-          proj.kind === "acid-glob" &&
-          Math.abs(proj.x) < ARENA_HALF_SIZE &&
-          Math.abs(proj.z) < ARENA_HALF_SIZE
-        ) {
+        if (proj.kind === "acid-glob" && inArenaXZ) {
           this.spawnHazardZone(
             "acid-pool",
             proj.x,
@@ -4014,7 +4290,17 @@ export class HellbreakerSimulation {
   }
 
   private spawnPickup(kind: PickupKind, x: number, z: number, amount: number): void {
-    resolveCircleArenaAndObstacles(x, z, 0.35, 0.35, this.tmpXZ, this.brokenObstacleSet);
+    const approxY = getBaseFloorY(z);
+    resolveCircleArenaAndObstacles(
+      x,
+      z,
+      approxY + 0.35,
+      0.35,
+      this.tmpXZ,
+      this.brokenObstacleSet,
+      this.getZoneGates(),
+    );
+    const floorY = getBaseFloorY(this.tmpXZ.z);
     if (this.pickups.length >= MAX_PICKUPS) {
       this.pickups.shift();
     }
@@ -4022,7 +4308,7 @@ export class HellbreakerSimulation {
       id: this.nextEntityId++,
       kind,
       x: this.tmpXZ.x,
-      y: 0.45,
+      y: floorY + 0.45,
       z: this.tmpXZ.z,
       amount,
       life: PICKUP_LIFETIME_SEC,
@@ -4163,6 +4449,7 @@ export class HellbreakerSimulation {
         const pull = Math.min(dist, 10.5 * simDt);
         pk.x += (dx / dist) * pull;
         pk.z += (dz / dist) * pull;
+        pk.y = getBaseFloorY(pk.z) + 0.45;
       }
 
       const postDist = Math.hypot(p.x - pk.x, p.z - pk.z);
@@ -4210,7 +4497,7 @@ export class HellbreakerSimulation {
     }
   }
 
-  private cleanupDeadEnemiesAndAdvanceWave(): void {
+  private cleanupDeadEnemiesAndAdvanceWave(simDt: number): void {
     let writeIdx = 0;
     for (let i = 0; i < this.enemies.length; i += 1) {
       const enemy = this.enemies[i];
@@ -4225,7 +4512,27 @@ export class HellbreakerSimulation {
       return;
     }
 
+    // Wave 1 cleared on Outer Rainy Viaduct: arm breachable Iron Siege Gate (z = +18)
+    if (this.wave === 1 && !this.zoneGate1Open) {
+      if (!this.zoneGate1Breachable) {
+        this.zoneGate1Breachable = true;
+        this.zoneGate1AutoOpenTimer = ZONE_GATE_1_AUTO_OPEN_SEC;
+        return;
+      }
+      this.zoneGate1AutoOpenTimer = Math.max(0, this.zoneGate1AutoOpenTimer - simDt);
+      if (
+        this.player.z <= ZONE_GATE_1_Z + ZONE_GATE_1_TOUCH_BREACH_DIST ||
+        this.zoneGate1AutoOpenTimer <= 0
+      ) {
+        this.breachGate1();
+      }
+      return;
+    }
+
     if (this.wave < TOTAL_WAVES) {
+      if (this.wave === 3) {
+        this.openGate2();
+      }
       this.wave += 1;
       this.sinceLastAntiSoftlockSpawnSec = 0;
       this.spawnWaveEntities(this.wave);
@@ -4238,16 +4545,27 @@ export class HellbreakerSimulation {
 
   private enterAtlanWave(): void {
     this.simMode = "atlan";
+    this.zoneGate1Open = true;
+    this.zoneGate2Open = true;
+    this.zoneGate1Breachable = false;
+    this.zoneGate1AutoOpenTimer = 0;
     this.weaponWheelOpen = false;
     this.weaponWheelOpenedByInput = false;
     this.atlan = this.createDefaultAtlan();
     this.atlan.active = true;
     this.player.hp = ATLAN_MAX_HULL_HP;
     this.player.maxHp = ATLAN_MAX_HULL_HP;
-    this.setPlayerPose(0, 0, 12, Math.PI, 0);
+    this.setPlayerPose(
+      ATLAN_PLAYER_START_POS.x,
+      ATLAN_PLAYER_START_POS.y,
+      ATLAN_PLAYER_START_POS.z,
+      PLAYER_START_YAW,
+      0,
+    );
   }
 
   private spawnWaveEntities(waveNumber: number): void {
+    this.syncZoneGatesForWave(waveNumber);
     if (waveNumber >= 5) {
       this.enterAtlanWave();
     } else {
@@ -4525,15 +4843,31 @@ export class HellbreakerSimulation {
   // --- Deterministic Debug & Showcase Helpers ---
 
   public setPlayerPose(x: number, y: number, z: number, yaw: number, pitch: number): void {
-    const cleanY = Math.max(0, finiteOrZero(y));
+    const cleanX = finiteOrZero(x);
+    const cleanZ = finiteOrZero(z);
+    // Teleporting into Zone 2 or Zone 3 automatically unlocks the required siege gate(s)
+    if (cleanZ < ZONE_GATE_2_Z) {
+      this.zoneGate1Open = true;
+      this.zoneGate2Open = true;
+      this.zoneGate1Breachable = false;
+      this.zoneGate1AutoOpenTimer = 0;
+    } else if (cleanZ < ZONE_GATE_1_Z) {
+      this.zoneGate1Open = true;
+      this.zoneGate1Breachable = false;
+      this.zoneGate1AutoOpenTimer = 0;
+    }
+    const approxY = Math.max(getBaseFloorY(cleanZ), finiteOrZero(y));
     resolveCircleArenaAndObstacles(
-      finiteOrZero(x),
-      finiteOrZero(z),
-      cleanY,
+      cleanX,
+      cleanZ,
+      approxY,
       PLAYER_RADIUS,
       this.player,
       this.brokenObstacleSet,
+      this.getZoneGates(),
     );
+    const baseFloorY = getBaseFloorY(this.player.z);
+    const cleanY = Math.max(baseFloorY, finiteOrZero(y));
     this.player.y = cleanY;
     this.player.vx = 0;
     this.player.vy = 0;
@@ -4548,6 +4882,51 @@ export class HellbreakerSimulation {
       this.brokenObstacleSet,
     );
     this.player.grounded = cleanY <= supportY + 0.01;
+    this.refreshHudMetadata();
+  }
+
+  public goToZone(zone: SiegeZoneId): void {
+    this.mode = "playing";
+    if (zone === "viaduct") {
+      this.simMode = "infantry";
+      this.atlan.active = false;
+      this.zoneGate1Open = false;
+      this.zoneGate2Open = false;
+      this.zoneGate1Breachable = false;
+      this.zoneGate1AutoOpenTimer = 0;
+      this.setPlayerPose(
+        PLAYER_START_POS.x,
+        PLAYER_START_POS.y,
+        PLAYER_START_POS.z,
+        PLAYER_START_YAW,
+        0,
+      );
+    } else if (zone === "courtyard") {
+      this.simMode = "infantry";
+      this.atlan.active = false;
+      this.zoneGate1Open = true;
+      this.zoneGate2Open = false;
+      this.zoneGate1Breachable = false;
+      this.zoneGate1AutoOpenTimer = 0;
+      this.setPlayerPose(COURTYARD_SPAWN_X, 0, 10.5, PLAYER_START_YAW, 0);
+    } else if (zone === "citadel") {
+      this.simMode = "infantry";
+      this.atlan.active = false;
+      this.zoneGate1Open = true;
+      this.zoneGate2Open = true;
+      this.zoneGate1Breachable = false;
+      this.zoneGate1AutoOpenTimer = 0;
+      this.setPlayerPose(
+        BOSS_PIT_PLAYER_START_POS.x,
+        BOSS_PIT_PLAYER_START_POS.y,
+        BOSS_PIT_PLAYER_START_POS.z,
+        PLAYER_START_YAW,
+        -0.04,
+      );
+    } else {
+      this.startAtlanShowcase();
+    }
+    this.refreshHudMetadata();
   }
 
   public setPlayerVitals(hp: number, armor?: number, shells?: number, shieldHp?: number): void {
@@ -4740,12 +5119,26 @@ export class HellbreakerSimulation {
   public startBossShowcase(): void {
     this.mode = "playing";
     this.forceWave(4);
-    this.setPlayerPose(0, 0, 10, Math.PI, 0);
+    this.setPlayerPose(
+      BOSS_PIT_PLAYER_START_POS.x,
+      BOSS_PIT_PLAYER_START_POS.y,
+      BOSS_PIT_PLAYER_START_POS.z,
+      PLAYER_START_YAW,
+      -0.04,
+    );
     this.equipWeapon("accelerator", true);
     this.spawnHazardZone(
       "acid-pool",
-      -2.5,
-      -3.5,
+      -3.8,
+      -39.5,
+      ACID_POOL_RADIUS,
+      ACID_POOL_DPS,
+      ACID_POOL_LIFE_SEC,
+    );
+    this.spawnHazardZone(
+      "acid-pool",
+      4.2,
+      -41.0,
       ACID_POOL_RADIUS,
       ACID_POOL_DPS,
       ACID_POOL_LIFE_SEC,
@@ -4756,6 +5149,13 @@ export class HellbreakerSimulation {
   public startAtlanShowcase(): void {
     this.mode = "playing";
     this.forceWave(5);
+    this.setPlayerPose(
+      ATLAN_PLAYER_START_POS.x,
+      ZONE_3_BASIN_FLOOR_Y,
+      ATLAN_PLAYER_START_POS.z,
+      PLAYER_START_YAW,
+      -0.14,
+    );
     this.refreshHudMetadata();
   }
 
@@ -4768,6 +5168,30 @@ export class HellbreakerSimulation {
     this.wave = targetWave;
     this.clearEnemiesAndProjectiles();
     this.spawnWaveEntities(targetWave);
+    if (targetWave === 1 && this.player.z < ZONE_GATE_1_Z + PLAYER_RADIUS) {
+      this.setPlayerPose(
+        PLAYER_START_POS.x,
+        PLAYER_START_POS.y,
+        PLAYER_START_POS.z,
+        PLAYER_START_YAW,
+        0,
+      );
+      this.syncZoneGatesForWave(1);
+    } else if (
+      (targetWave === 2 || targetWave === 3) &&
+      (this.player.z < ZONE_GATE_2_Z + PLAYER_RADIUS || this.player.z > ZONE_GATE_1_Z)
+    ) {
+      this.setPlayerPose(COURTYARD_SPAWN_X, 0, COURTYARD_SPAWN_Z, PLAYER_START_YAW, 0);
+      this.syncZoneGatesForWave(targetWave);
+    } else if (targetWave === 4 && this.player.z > ZONE_GATE_1_Z) {
+      this.setPlayerPose(
+        BOSS_PIT_PLAYER_START_POS.x,
+        BOSS_PIT_PLAYER_START_POS.y,
+        BOSS_PIT_PLAYER_START_POS.z,
+        PLAYER_START_YAW,
+        -0.04,
+      );
+    }
     this.emitWaveStarted(targetWave);
     this.refreshHudMetadata();
     this.updatePortraitMood();

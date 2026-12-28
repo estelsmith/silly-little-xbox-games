@@ -1,7 +1,9 @@
 import { AssetContainer } from "@babylonjs/core/assetContainer";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { PointLight } from "@babylonjs/core/Lights/pointLight";
+import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
@@ -12,6 +14,7 @@ import { HellbreakerModelCatalog } from "./modelCatalog.ts";
 
 function createMockContainerLoader(options?: {
   readonly failIds?: ReadonlySet<string>;
+  readonly usePbr?: boolean;
 }): ModelContainerLoader {
   return (source, scene) => {
     const srcText = typeof source === "string" ? source : "binary";
@@ -24,8 +27,16 @@ function createMockContainerLoader(options?: {
     }
 
     const container = new AssetContainer(scene);
-    const litMat = new StandardMaterial(`mock-lit-${srcText}`, scene);
+    const litMat = options?.usePbr
+      ? new PBRMaterial(`mock-pbr-${srcText}`, scene)
+      : new StandardMaterial(`mock-lit-${srcText}`, scene);
     litMat.maxSimultaneousLights = 8;
+    if (litMat instanceof PBRMaterial) {
+      litMat.usePhysicalLightFalloff = true;
+      litMat.directIntensity = 1.0;
+      litMat.environmentIntensity = 0.5;
+      litMat.ambientColor = Color3.Black();
+    }
     litMat.freeze();
 
     const unlitMat = new StandardMaterial(`mock-unlit-${srcText}`, scene);
@@ -49,13 +60,14 @@ function createMockContainerLoader(options?: {
 }
 
 describe("HellbreakerModelCatalog", () => {
-  it("declares all 21 Hellbreaker models and stays safely synchronous in headless NullEngine without a loader", async () => {
+  it("declares all 22 Hellbreaker models (including vm-atlan-gauntlet) and stays safely synchronous in headless NullEngine", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const catalog = new HellbreakerModelCatalog(scene);
 
-    expect(HellbreakerModelCatalog.MODEL_IDS).toHaveLength(21);
-    expect(catalog.getTotalCount()).toBe(21);
+    expect(HellbreakerModelCatalog.MODEL_IDS).toHaveLength(22);
+    expect(HellbreakerModelCatalog.MODEL_IDS).toContain("vm-atlan-gauntlet");
+    expect(catalog.getTotalCount()).toBe(22);
     expect(catalog.getLoadedCount()).toBe(0);
 
     for (const id of HellbreakerModelCatalog.MODEL_IDS) {
@@ -74,48 +86,53 @@ describe("HellbreakerModelCatalog", () => {
     engine.dispose();
   });
 
-  it("loads all 21 models via injectable loader, caps maxSimultaneousLights <= 4 (<= 2 on skybox titan), and instances cleanly", async () => {
+  it("loads all 22 models via injectable loader, preserves packed PBR materials with fire-vs-storm tuning, and caps lights <= 4 (<= 2 on skybox titan)", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
-    const loader = vi.fn(createMockContainerLoader());
+    const loader = vi.fn(createMockContainerLoader({ usePbr: true }));
     const catalog = new HellbreakerModelCatalog(scene, { loader });
 
     // Coalesced concurrent preloadAll / ensureAllLoaded calls
     const [countA, countB] = await Promise.all([catalog.ensureAllLoaded(), catalog.preloadAll()]);
-    expect(countA).toBe(21);
-    expect(countB).toBe(21);
-    expect(loader).toHaveBeenCalledTimes(21);
-    expect(catalog.getLoadedCount()).toBe(21);
+    expect(countA).toBe(22);
+    expect(countB).toBe(22);
+    expect(loader).toHaveBeenCalledTimes(22);
+    expect(catalog.getLoadedCount()).toBe(22);
 
     for (const id of HellbreakerModelCatalog.MODEL_IDS) {
       expect(catalog.isLoaded(id)).toBe(true);
     }
 
-    // Instantiate viewmodel with parent + oversized light request -> clamped <= 4
+    // Instantiate vm-atlan-gauntlet with oversized light request -> clamped <= 4, PBR preserved & tuned
     const parent = new TransformNode("test-parent", scene);
-    const shieldInst = catalog.instantiate("vm-shield-saw", {
-      namePrefix: "test-shield",
+    const atlanInst = catalog.instantiate("vm-atlan-gauntlet", {
+      namePrefix: "test-atlan",
       parent,
       maxSimultaneousLights: 10,
       freezeWorldMatrix: true,
     });
-    expect(shieldInst).not.toBeNull();
-    expect(shieldInst?.root.parent).toBe(parent);
-    expect(shieldInst?.root.isWorldMatrixFrozen).toBe(true);
+    expect(atlanInst).not.toBeNull();
+    expect(atlanInst?.root.parent).toBe(parent);
+    expect(atlanInst?.root.isWorldMatrixFrozen).toBe(true);
 
-    const shieldMeshes = shieldInst?.root.getChildMeshes(false) ?? [];
-    expect(shieldMeshes.length).toBeGreaterThanOrEqual(2);
-    for (const mesh of shieldMeshes) {
+    const atlanMeshes = atlanInst?.root.getChildMeshes(false) ?? [];
+    expect(atlanMeshes.length).toBeGreaterThanOrEqual(2);
+    let sawPbr = false;
+    for (const mesh of atlanMeshes) {
       expect(mesh.isPickable).toBe(false);
-      if (mesh.material instanceof StandardMaterial) {
-        if (mesh.material.disableLighting) {
-          expect(mesh.material.isFrozen).toBe(true);
-        } else {
-          expect(mesh.material.maxSimultaneousLights).toBeLessThanOrEqual(4);
-          expect(mesh.material.isFrozen).toBe(false);
-        }
+      if (mesh.material instanceof PBRMaterial) {
+        sawPbr = true;
+        expect(mesh.material.usePhysicalLightFalloff).toBe(false);
+        expect(mesh.material.maxSimultaneousLights).toBeLessThanOrEqual(4);
+        expect(mesh.material.directIntensity).toBeGreaterThanOrEqual(1.4);
+        expect(mesh.material.environmentIntensity).toBeGreaterThanOrEqual(0.9);
+        expect(mesh.material.ambientColor.r + mesh.material.ambientColor.g).toBeGreaterThan(0.5);
+        expect(mesh.material.isFrozen).toBe(false);
+      } else if (mesh.material instanceof StandardMaterial && mesh.material.disableLighting) {
+        expect(mesh.material.isFrozen).toBe(true);
       }
     }
+    expect(sawPbr).toBe(true);
 
     // Distant horizon titan defaults to maxSimultaneousLights <= 2
     const titanInst = catalog.instantiate("enemy-atlan-titan", {
@@ -124,7 +141,7 @@ describe("HellbreakerModelCatalog", () => {
     });
     expect(titanInst).not.toBeNull();
     for (const mesh of titanInst?.root.getChildMeshes(false) ?? []) {
-      if (mesh.material instanceof StandardMaterial && !mesh.material.disableLighting) {
+      if (mesh.material instanceof PBRMaterial) {
         expect(mesh.material.maxSimultaneousLights).toBeLessThanOrEqual(2);
       }
     }
@@ -138,7 +155,7 @@ describe("HellbreakerModelCatalog", () => {
       catalog.resyncContainerLights(dynamicLight);
     }).not.toThrow();
 
-    shieldInst?.dispose();
+    atlanInst?.dispose();
     titanInst?.dispose();
     parent.dispose();
     dynamicLight.dispose();
@@ -146,7 +163,7 @@ describe("HellbreakerModelCatalog", () => {
 
     // Post-dispose safety
     expect(await catalog.ensureAllLoaded()).toBe(0);
-    expect(catalog.instantiate("vm-shield-saw")).toBeNull();
+    expect(catalog.instantiate("vm-atlan-gauntlet")).toBeNull();
     expect(() => {
       catalog.resyncContainerLights();
     }).not.toThrow();
@@ -164,16 +181,15 @@ describe("HellbreakerModelCatalog", () => {
     });
 
     const loaded = await catalog.ensureAllLoaded();
-    expect(loaded).toBe(19);
+    expect(loaded).toBe(20);
     expect(catalog.isLoaded("vm-bfc")).toBe(false);
     expect(catalog.isLoaded("prop-brazier")).toBe(false);
-    expect(catalog.isLoaded("vm-shield-saw")).toBe(true);
+    expect(catalog.isLoaded("vm-atlan-gauntlet")).toBe(true);
     expect(catalog.instantiate("vm-bfc")).toBeNull();
 
     catalog.dispose();
     scene.dispose();
 
-    // Constructing against an already-disposed scene is a safe no-op
     const disposedCatalog = new HellbreakerModelCatalog(scene, {
       loader: createMockContainerLoader(),
     });
@@ -182,6 +198,46 @@ describe("HellbreakerModelCatalog", () => {
     expect(disposedCatalog.isLoaded("vm-shield-saw")).toBe(false);
     disposedCatalog.dispose();
 
+    engine.dispose();
+  });
+
+  it("reports incremental loaded count and per-asset isLoaded() during staggered async loading", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const baseLoader = createMockContainerLoader({ usePbr: true });
+    const deferred: (() => void)[] = [];
+
+    const staggeredLoader: ModelContainerLoader = (source, sc) => {
+      const srcText = typeof source === "string" ? source : "binary";
+      if (srcText.includes("slayer-diorama")) {
+        return baseLoader(source, sc);
+      }
+      return new Promise((resolve, reject) => {
+        deferred.push(() => {
+          baseLoader(source, sc).then(resolve, reject);
+        });
+      });
+    };
+
+    const catalog = new HellbreakerModelCatalog(scene, { loader: staggeredLoader });
+    const promise = catalog.ensureAllLoaded();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(catalog.getLoadedCount()).toBe(1);
+    expect(catalog.isLoaded("slayer-diorama")).toBe(true);
+    expect(catalog.isLoaded("prop-sentinel-shrine")).toBe(false);
+
+    for (const release of deferred) {
+      release();
+    }
+    expect(await promise).toBe(22);
+    expect(catalog.getLoadedCount()).toBe(22);
+    expect(catalog.isLoaded("prop-sentinel-shrine")).toBe(true);
+
+    catalog.dispose();
+    scene.dispose();
     engine.dispose();
   });
 });

@@ -9,6 +9,8 @@ import {
   buildCurrencyIconSvg,
   buildMeleeSilhouetteSvg,
   buildShieldRuneIconSvg,
+  buildShrineHeroArtSvg,
+  buildTitleCrestSvg,
   buildWeaponSilhouetteSvg,
 } from "./hudStyles.ts";
 import {
@@ -33,6 +35,7 @@ import type {
   ShieldRuneId,
   ShrineCategory,
   ShrineUpgradeId,
+  SiegeZoneId,
   WeaponId,
 } from "./types.ts";
 import {
@@ -119,6 +122,12 @@ const PRESET_SHORT_LABELS: Readonly<Record<Exclude<DifficultyPresetId, "custom">
 };
 
 const SHRINE_CATEGORIES: readonly ShrineCategory[] = ["guns", "shield", "melee"];
+const SIEGE_ZONE_LABELS: Readonly<Record<SiegeZoneId, string>> = {
+  viaduct: "OUTER VIADUCT",
+  courtyard: "SENTINEL COURTYARD",
+  citadel: "HELL CITADEL PIT",
+  warfront: "TITAN WARFRONT",
+};
 const RUNE_ORDER: readonly ShieldRuneId[] = [
   "ground-fissure",
   "holy-swarm",
@@ -366,7 +375,7 @@ export class HellbreakerHudMenus {
     brandBlock.className = "hb-brand-block";
     const titleH1 = doc.createElement("h1");
     titleH1.className = "hb-brand-title";
-    titleH1.textContent = GAME_TITLE;
+    titleH1.appendChild(buildTitleCrestSvg(doc, GAME_TITLE));
     const subRow = doc.createElement("div");
     subRow.className = "hb-brand-sub-row";
     const ruleL = doc.createElement("div");
@@ -617,17 +626,33 @@ export class HellbreakerHudMenus {
       card.className = "hb-shrine-card";
       card.dataset["shrineCard"] = cat;
 
+      const hero = doc.createElement("div");
+      hero.className = "hb-shrine-hero";
+      hero.dataset["shrineHero"] = cat;
+      hero.appendChild(buildShrineHeroArtSvg(doc, cat));
+      for (const corner of ["is-tl", "is-tr", "is-bl", "is-br"] as const) {
+        const bracket = doc.createElement("div");
+        bracket.className = `hb-shrine-bracket ${corner}`;
+        hero.appendChild(bracket);
+      }
+
       const head = doc.createElement("div");
       head.className = "hb-shrine-card-head";
       const catTitle = doc.createElement("span");
       catTitle.className = "hb-shrine-card-title";
       catTitle.textContent = cat.toUpperCase();
+      head.appendChild(catTitle);
+      hero.appendChild(head);
+
+      const badgeBar = doc.createElement("div");
+      badgeBar.className = "hb-shrine-card-badge-bar";
+      badgeBar.appendChild(buildCurrencyIconSvg(doc, "gold", { size: 14 }));
       const catBadge = doc.createElement("span");
       catBadge.className = "hb-shrine-card-badge";
       catBadge.textContent = "UPGRADES AVAILABLE!";
-      head.appendChild(catTitle);
-      head.appendChild(catBadge);
-      card.appendChild(head);
+      badgeBar.appendChild(catBadge);
+      hero.appendChild(badgeBar);
+      card.appendChild(hero);
 
       const rowsWrap = doc.createElement("div");
       rowsWrap.className = "hb-shrine-rows";
@@ -1340,7 +1365,8 @@ export class HellbreakerHudMenus {
 
   private syncWeaponWheel(state: HellbreakerHudRenderState): void {
     const { snapshot, weaponWheelHovered } = state;
-    const visible = snapshot.mode === "playing" && snapshot.weaponWheelOpen;
+    const visible =
+      snapshot.mode === "playing" && snapshot.weaponWheelOpen && !snapshot.atlan.active;
     const { player } = snapshot;
 
     const hoveredId =
@@ -1526,10 +1552,11 @@ export class HellbreakerHudMenus {
     }
 
     if (mode === "paused") {
-      const waveKey = `${String(snapshot.wave)}/${String(snapshot.totalWaves)}`;
+      const zoneLabel = SIEGE_ZONE_LABELS[snapshot.activeZone];
+      const waveKey = `${zoneLabel}|${String(snapshot.wave)}/${String(snapshot.totalWaves)}`;
       if (waveKey !== this.lastPauseWaveKey) {
         this.lastPauseWaveKey = waveKey;
-        this.pauseSubEl.textContent = `SENTINEL COURTYARD · WAVE ${waveKey}`;
+        this.pauseSubEl.textContent = `${zoneLabel} · WAVE ${String(snapshot.wave)}/${String(snapshot.totalWaves)}`;
       }
     }
 

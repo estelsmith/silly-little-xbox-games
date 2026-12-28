@@ -23,6 +23,7 @@ import type {
   ReticleStyle,
   ShieldRuneId,
   ShieldState,
+  SiegeZoneId,
   SlayerPortraitMood,
   WeaponId,
 } from "./types.ts";
@@ -31,6 +32,14 @@ import { getAmmoForWeapon, MELEE_DEFS, SHIELD_RUNE_DEFS, WEAPON_DEFS } from "./w
 const SHIELD_ARC_CIRCUMFERENCE = 2 * Math.PI * 28; // r = 28
 const COMPASS_DOT_COUNT = 11;
 const CARDINAL_LABELS: readonly string[] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+const ZONE_TRANSITION_TOAST_SEC = 2.4;
+
+const SIEGE_ZONE_LABELS: Readonly<Record<SiegeZoneId, string>> = {
+  viaduct: "OUTER VIADUCT",
+  courtyard: "SENTINEL COURTYARD",
+  citadel: "HELL CITADEL PIT",
+  warfront: "TITAN WARFRONT",
+};
 
 function normalizeAngleRad(rad: number): number {
   let a = rad;
@@ -86,6 +95,7 @@ export class HellbreakerHud {
   private readonly playingHud: HTMLDivElement | null = null;
 
   // Top-left objective tracker
+  private readonly objectiveZoneEl: HTMLDivElement | null = null;
   private readonly objectiveTitleEl: HTMLDivElement | null = null;
   private readonly objectiveSubEl: HTMLSpanElement | null = null;
   private readonly scoreReadoutEl: HTMLSpanElement | null = null;
@@ -103,12 +113,23 @@ export class HellbreakerHud {
   private readonly bossNameEl: HTMLDivElement | null = null;
   private readonly bossPhaseEl: HTMLSpanElement | null = null;
 
-  // Wave 5 Atlan Finisher Meter
+  // Wave 5 Atlan Mech Cockpit Visor Frame, Compact Finisher Meter & Dedicated Control Strips
+  private readonly atlanVisorFrameEl: HTMLDivElement | null = null;
   private readonly atlanMeterEl: HTMLDivElement | null = null;
+  private readonly atlanMeterLblEl: HTMLSpanElement | null = null;
   private readonly atlanPctEl: HTMLSpanElement | null = null;
   private readonly atlanFillEl: HTMLDivElement | null = null;
-  private readonly atlanFinisherCueEl: HTMLSpanElement | null = null;
-  private readonly atlanStompCueEl: HTMLSpanElement | null = null;
+  private readonly atlanControlsLeftEl: HTMLDivElement | null = null;
+  private readonly atlanPunchKeyEl: HTMLSpanElement | null = null;
+  private readonly atlanComboPips: HTMLDivElement[] = [];
+  private readonly atlanDodgeKeyEl: HTMLSpanElement | null = null;
+  private readonly atlanDodgeStateEl: HTMLSpanElement | null = null;
+  private readonly atlanControlsRightEl: HTMLDivElement | null = null;
+  private readonly atlanStompKeyEl: HTMLSpanElement | null = null;
+  private readonly atlanStompStateEl: HTMLSpanElement | null = null;
+  private readonly atlanFinisherKeyEl: HTMLSpanElement | null = null;
+  private readonly atlanFinisherLabelEl: HTMLSpanElement | null = null;
+  private readonly atlanFinisherStateEl: HTMLSpanElement | null = null;
 
   // Top-right Currencies & Life Sigils
   private readonly goldValEl: HTMLSpanElement | null = null;
@@ -122,6 +143,8 @@ export class HellbreakerHud {
   private readonly pointerHintEl: HTMLDivElement | null = null;
   private readonly shrinePromptEl: HTMLDivElement | null = null;
   private readonly shrinePromptKeyEl: HTMLSpanElement | null = null;
+  private readonly breachPromptEl: HTMLDivElement | null = null;
+  private readonly breachPromptKeyEl: HTMLSpanElement | null = null;
 
   // Center dynamic reticle & Glory Strike lock
   private readonly reticleEl: HTMLDivElement | null = null;
@@ -136,11 +159,13 @@ export class HellbreakerHud {
   private readonly reticleHitLine1: Element | null = null;
   private readonly reticleHitLine2: Element | null = null;
   private readonly reticleParryRing: HTMLDivElement | null = null;
+  private readonly reticlePipsWrapEl: HTMLDivElement | null = null;
   private readonly reticlePips: HTMLDivElement[] = [];
   private readonly gloryLockEl: HTMLDivElement | null = null;
   private readonly gloryKeyEl: HTMLSpanElement | null = null;
 
   // Bottom-left Shield Saw Dial & Rune badge
+  private readonly shieldClusterEl: HTMLDivElement | null = null;
   private readonly shieldArcEl: Element | null = null;
   private readonly shieldTeethGroup: Element | null = null;
   private readonly shieldStatusEl: HTMLDivElement | null = null;
@@ -160,6 +185,7 @@ export class HellbreakerHud {
   private readonly portraitMoodLayers: ReadonlyMap<SlayerPortraitMood, Element> = new Map();
 
   // Bottom-right Melee & Weapon Cluster
+  private readonly weaponClusterEl: HTMLDivElement | null = null;
   private readonly meleePips: HTMLDivElement[] = [];
   private readonly meleeCountEl: HTMLDivElement | null = null;
   private readonly meleeRechargeFill: HTMLDivElement | null = null;
@@ -182,6 +208,9 @@ export class HellbreakerHud {
   private disposed = false;
   private lastMode: GameMode | null = null;
   private lastInputMode: InputMode | null = null;
+  private lastAtlanVisorOn: boolean | null = null;
+  private lastAtlanActive: boolean | null = null;
+  private lastActiveZone: SiegeZoneId | null = null;
   private lastObjectiveTitle = "";
   private lastObjectiveSub = "";
   private lastScore = -1;
@@ -195,6 +224,12 @@ export class HellbreakerHud {
   private lastToastKey = "";
   private lastPointerHintVisible = false;
   private lastShrinePromptVisible = false;
+  private lastBreachPromptVisible = false;
+  private lastWorldRevision = -1;
+  private lastGate1Open = false;
+  private lastGate2Open = false;
+  private zoneTransitionToastText = "";
+  private zoneTransitionToastUntilSec = 0;
   private lastHp = -1;
   private lastMaxHp = -1;
   private lastArmor = -1;
@@ -242,6 +277,7 @@ export class HellbreakerHud {
     const root = doc.createElement("div");
     root.className = "hb-hud-root";
     root.dataset["gameHud"] = "hellbreaker";
+    root.dataset["atlanVisor"] = "false";
 
     const styleEl = doc.createElement("style");
     styleEl.textContent = buildHellbreakerStyles();
@@ -277,6 +313,30 @@ export class HellbreakerHud {
     stage.appendChild(playingHud);
     this.playingHud = playingHud;
 
+    // Dedicated Atlan Mech Cockpit Visor Frame (Wave 5 only, zero backdrop-filter)
+    const atlanVisorFrame = doc.createElement("div");
+    atlanVisorFrame.className = "hb-atlan-visor-frame hb-hidden";
+    atlanVisorFrame.dataset["atlanVisorFrame"] = "true";
+    const visorTop = doc.createElement("div");
+    visorTop.className = "hb-atlan-visor-top";
+    const visorBottom = doc.createElement("div");
+    visorBottom.className = "hb-atlan-visor-bottom";
+    const visorLeftRail = doc.createElement("div");
+    visorLeftRail.className = "hb-atlan-visor-rail is-left";
+    const visorRightRail = doc.createElement("div");
+    visorRightRail.className = "hb-atlan-visor-rail is-right";
+    atlanVisorFrame.appendChild(visorTop);
+    atlanVisorFrame.appendChild(visorBottom);
+    atlanVisorFrame.appendChild(visorLeftRail);
+    atlanVisorFrame.appendChild(visorRightRail);
+    for (const corner of ["is-tl", "is-tr", "is-bl", "is-br"] as const) {
+      const bracket = doc.createElement("div");
+      bracket.className = `hb-atlan-bracket ${corner}`;
+      atlanVisorFrame.appendChild(bracket);
+    }
+    playingHud.appendChild(atlanVisorFrame);
+    this.atlanVisorFrameEl = atlanVisorFrame;
+
     // Top-Left Objective Box
     const objBox = doc.createElement("div");
     objBox.className = "hb-objective-box";
@@ -284,6 +344,10 @@ export class HellbreakerHud {
     objBang.className = "hb-objective-bang";
     const objBody = doc.createElement("div");
     objBody.className = "hb-objective-body";
+    const objZone = doc.createElement("div");
+    objZone.className = "hb-objective-zone";
+    objZone.dataset["siegeZone"] = "viaduct";
+    objZone.textContent = SIEGE_ZONE_LABELS.viaduct;
     const objTitle = doc.createElement("div");
     objTitle.className = "hb-objective-title";
     objTitle.textContent = "SLAY THE SIEGE HORDE";
@@ -307,6 +371,7 @@ export class HellbreakerHud {
     parrySpan.textContent = "PARRIES 0";
     objMeta.appendChild(scoreSpan);
     objMeta.appendChild(parrySpan);
+    objBody.appendChild(objZone);
     objBody.appendChild(objTitle);
     objBody.appendChild(objSubRow);
     objBody.appendChild(objRule);
@@ -314,6 +379,7 @@ export class HellbreakerHud {
     objBox.appendChild(objBang);
     objBox.appendChild(objBody);
     playingHud.appendChild(objBox);
+    this.objectiveZoneEl = objZone;
     this.objectiveTitleEl = objTitle;
     this.objectiveSubEl = objSubText;
     this.scoreReadoutEl = scoreSpan;
@@ -386,40 +452,29 @@ export class HellbreakerHud {
     this.bossNameEl = bossName;
     this.bossPhaseEl = bossPhase;
 
-    // Wave 5 Atlan Finisher Meter
+    // Wave 5 Sleek Single-Row Atlan Finisher Bar (height <= 36px, tucked neatly below Boss HP)
     const atlanMeter = doc.createElement("div");
     atlanMeter.className = "hb-atlan-meter hb-hidden";
     atlanMeter.dataset["atlanMeter"] = "true";
-    const atlanHead = doc.createElement("div");
-    atlanHead.className = "hb-atlan-meter-head";
     const atlanLbl = doc.createElement("span");
+    atlanLbl.className = "hb-atlan-meter-label";
     atlanLbl.textContent = "ATLAN FINISHER";
-    const atlanPct = doc.createElement("span");
-    atlanPct.textContent = "0%";
-    atlanHead.appendChild(atlanLbl);
-    atlanHead.appendChild(atlanPct);
     const atlanTrack = doc.createElement("div");
     atlanTrack.className = "hb-atlan-meter-track";
     const atlanFill = doc.createElement("div");
     atlanFill.className = "hb-atlan-meter-fill";
     atlanTrack.appendChild(atlanFill);
-    const atlanActions = doc.createElement("div");
-    atlanActions.className = "hb-atlan-meter-actions";
-    const atlanFinisherCue = doc.createElement("span");
-    atlanFinisherCue.textContent = "ROCKET PUNCH: CHARGING";
-    const atlanStompCue = doc.createElement("span");
-    atlanStompCue.textContent = "EARTH STOMP: READY";
-    atlanActions.appendChild(atlanFinisherCue);
-    atlanActions.appendChild(atlanStompCue);
-    atlanMeter.appendChild(atlanHead);
+    const atlanPct = doc.createElement("span");
+    atlanPct.className = "hb-atlan-meter-pct";
+    atlanPct.textContent = "0%";
+    atlanMeter.appendChild(atlanLbl);
     atlanMeter.appendChild(atlanTrack);
-    atlanMeter.appendChild(atlanActions);
+    atlanMeter.appendChild(atlanPct);
     playingHud.appendChild(atlanMeter);
     this.atlanMeterEl = atlanMeter;
+    this.atlanMeterLblEl = atlanLbl;
     this.atlanPctEl = atlanPct;
     this.atlanFillEl = atlanFill;
-    this.atlanFinisherCueEl = atlanFinisherCue;
-    this.atlanStompCueEl = atlanStompCue;
 
     // Top-Right Currencies (Gold, Ruby, Wraithstone) & Life Sigils (ref-03/04)
     const currencyStrip = doc.createElement("div");
@@ -479,6 +534,20 @@ export class HellbreakerHud {
     playingHud.appendChild(shrinePrompt);
     this.shrinePromptEl = shrinePrompt;
     this.shrinePromptKeyEl = shrinePromptKey;
+
+    // Zone 1 Iron Siege Gate Breach Prompt
+    const breachPrompt = doc.createElement("div");
+    breachPrompt.className = "hb-breach-prompt hb-hidden";
+    breachPrompt.dataset["breachPrompt"] = "true";
+    const breachPromptKey = doc.createElement("span");
+    breachPromptKey.className = "hb-prompt-inline";
+    const breachPromptText = doc.createElement("span");
+    breachPromptText.textContent = "SHIELD CHARGE GATE TO BREACH";
+    breachPrompt.appendChild(breachPromptKey);
+    breachPrompt.appendChild(breachPromptText);
+    playingHud.appendChild(breachPrompt);
+    this.breachPromptEl = breachPrompt;
+    this.breachPromptKeyEl = breachPromptKey;
 
     // Center Dynamic Reticle (4 weapon classes + 3-4 melee pips + Glory Strike lock)
     const reticle = doc.createElement("div");
@@ -584,6 +653,7 @@ export class HellbreakerHud {
     // Up to 4 underslung melee pips at +28px Y
     const reticlePipsWrap = doc.createElement("div");
     reticlePipsWrap.className = "hb-reticle-pips";
+    reticlePipsWrap.dataset["reticlePips"] = "true";
     for (let i = 0; i < 4; i += 1) {
       const pip = doc.createElement("div");
       pip.className = i === 3 ? "hb-reticle-pip hb-hidden" : "hb-reticle-pip";
@@ -614,6 +684,7 @@ export class HellbreakerHud {
     this.reticleHitLine1 = hitLine1;
     this.reticleHitLine2 = hitLine2;
     this.reticleParryRing = parryRing;
+    this.reticlePipsWrapEl = reticlePipsWrap;
 
     // Purple Glory Strike Lock Prompt (U3)
     const gloryLock = doc.createElement("div");
@@ -638,6 +709,7 @@ export class HellbreakerHud {
     // Bottom-Left Shield Saw Dial + Active Rune Badge + Shield Charge Cue
     const shieldCluster = doc.createElement("div");
     shieldCluster.className = "hb-shield-cluster";
+    shieldCluster.dataset["shieldCluster"] = "true";
     const dialWrap = doc.createElement("div");
     dialWrap.className = "hb-shield-dial-wrap";
     const shieldSvg = createSvgElement(doc, "svg");
@@ -750,6 +822,7 @@ export class HellbreakerHud {
     shieldCluster.appendChild(shieldInfo);
     playingHud.appendChild(shieldCluster);
 
+    this.shieldClusterEl = shieldCluster;
     this.shieldArcEl = dialArc;
     this.shieldTeethGroup = teethGroup;
     this.shieldStatusEl = shieldStatus;
@@ -796,6 +869,7 @@ export class HellbreakerHud {
     // Bottom-Right Melee & Weapon Cluster
     const weaponCluster = doc.createElement("div");
     weaponCluster.className = "hb-weapon-cluster";
+    weaponCluster.dataset["weaponCluster"] = "true";
 
     const meleeBox = doc.createElement("div");
     meleeBox.className = "hb-melee-box";
@@ -888,6 +962,7 @@ export class HellbreakerHud {
     weaponCluster.appendChild(gunBox);
     playingHud.appendChild(weaponCluster);
 
+    this.weaponClusterEl = weaponCluster;
     this.meleeCountEl = meleeCount;
     this.meleeRechargeFill = meleeFill;
     this.meleeIconHost = meleeIconHost;
@@ -899,6 +974,101 @@ export class HellbreakerHud {
     this.variantPromptWrap = variantWrap;
     this.variantPromptKeyEl = variantKey;
     this.wheelPromptKeyEl = wheelKey;
+
+    // Dedicated Bottom-Left Compact Single-Row Atlan Drive Strip (Wave 5 only, bottom: 24px)
+    const atlanLeft = doc.createElement("div");
+    atlanLeft.className = "hb-atlan-controls-left hb-hidden";
+    atlanLeft.dataset["atlanControlsLeft"] = "true";
+
+    const punchRow = doc.createElement("div");
+    punchRow.className = "hb-atlan-control-row";
+    const punchKey = doc.createElement("span");
+    punchKey.className = "hb-prompt-inline";
+    const punchLbl = doc.createElement("span");
+    punchLbl.textContent = "PUNCH";
+    const comboPips = doc.createElement("span");
+    comboPips.className = "hb-atlan-combo-pips";
+    for (let i = 0; i < 3; i += 1) {
+      const pip = doc.createElement("div");
+      pip.className = "hb-atlan-combo-pip";
+      comboPips.appendChild(pip);
+      this.atlanComboPips.push(pip);
+    }
+    punchRow.appendChild(punchKey);
+    punchRow.appendChild(punchLbl);
+    punchRow.appendChild(comboPips);
+
+    const atlanLeftDiv = doc.createElement("div");
+    atlanLeftDiv.className = "hb-atlan-strip-divider";
+
+    const dodgeRow = doc.createElement("div");
+    dodgeRow.className = "hb-atlan-control-row";
+    const dodgeKey = doc.createElement("span");
+    dodgeKey.className = "hb-prompt-inline";
+    const dodgeLbl = doc.createElement("span");
+    dodgeLbl.textContent = "DODGE";
+    const dodgeState = doc.createElement("span");
+    dodgeState.className = "hb-atlan-state-pill";
+    dodgeState.textContent = "READY";
+    dodgeRow.appendChild(dodgeKey);
+    dodgeRow.appendChild(dodgeLbl);
+    dodgeRow.appendChild(dodgeState);
+
+    atlanLeft.appendChild(punchRow);
+    atlanLeft.appendChild(atlanLeftDiv);
+    atlanLeft.appendChild(dodgeRow);
+    playingHud.appendChild(atlanLeft);
+
+    this.atlanControlsLeftEl = atlanLeft;
+    this.atlanPunchKeyEl = punchKey;
+    this.atlanDodgeKeyEl = dodgeKey;
+    this.atlanDodgeStateEl = dodgeState;
+
+    // Dedicated Bottom-Right Compact Single-Row Atlan Heavy Strip (Wave 5 only, bottom: 24px)
+    const atlanRight = doc.createElement("div");
+    atlanRight.className = "hb-atlan-controls-right hb-hidden";
+    atlanRight.dataset["atlanControlsRight"] = "true";
+
+    const stompRow = doc.createElement("div");
+    stompRow.className = "hb-atlan-control-row";
+    const stompKey = doc.createElement("span");
+    stompKey.className = "hb-prompt-inline";
+    const stompLbl = doc.createElement("span");
+    stompLbl.textContent = "STOMP";
+    const stompState = doc.createElement("span");
+    stompState.className = "hb-atlan-state-pill";
+    stompState.textContent = "READY";
+    stompRow.appendChild(stompKey);
+    stompRow.appendChild(stompLbl);
+    stompRow.appendChild(stompState);
+
+    const atlanRightDiv = doc.createElement("div");
+    atlanRightDiv.className = "hb-atlan-strip-divider";
+
+    const finisherRow = doc.createElement("div");
+    finisherRow.className = "hb-atlan-control-row";
+    const finisherKey = doc.createElement("span");
+    finisherKey.className = "hb-prompt-inline";
+    const finisherLbl = doc.createElement("span");
+    finisherLbl.textContent = "FINISHER";
+    const finisherState = doc.createElement("span");
+    finisherState.className = "hb-atlan-state-pill is-cooldown";
+    finisherState.textContent = "0%";
+    finisherRow.appendChild(finisherKey);
+    finisherRow.appendChild(finisherLbl);
+    finisherRow.appendChild(finisherState);
+
+    atlanRight.appendChild(stompRow);
+    atlanRight.appendChild(atlanRightDiv);
+    atlanRight.appendChild(finisherRow);
+    playingHud.appendChild(atlanRight);
+
+    this.atlanControlsRightEl = atlanRight;
+    this.atlanStompKeyEl = stompKey;
+    this.atlanStompStateEl = stompState;
+    this.atlanFinisherKeyEl = finisherKey;
+    this.atlanFinisherLabelEl = finisherLbl;
+    this.atlanFinisherStateEl = finisherState;
 
     // 3. Overlays & Menus (Title, Pause + Controls/Sliders, Sentinel Shrine, Weapon Wheel, Victory/Defeat)
     this.menus = new HellbreakerHudMenus(doc, stage, actions);
@@ -1048,6 +1218,17 @@ export class HellbreakerHud {
     this.renderPromptInto(this.wheelPromptKeyEl, inputMode, [{ glyph: "Y" }], ["Q"], 18);
     this.renderPromptInto(this.gloryKeyEl, inputMode, [{ glyph: "RB" }], ["F"], 20);
     this.renderPromptInto(this.shrinePromptKeyEl, inputMode, [{ glyph: "B" }], ["R"], 20);
+    this.renderPromptInto(
+      this.breachPromptKeyEl,
+      inputMode,
+      [{ glyph: "LT" }, "+", { glyph: "RT" }],
+      ["RMB+LMB"],
+      20,
+    );
+    this.renderPromptInto(this.atlanPunchKeyEl, inputMode, [{ glyph: "RT" }], ["LMB"], 18);
+    this.renderPromptInto(this.atlanDodgeKeyEl, inputMode, [{ glyph: "A" }], ["SPACE"], 18);
+    this.renderPromptInto(this.atlanStompKeyEl, inputMode, [{ glyph: "LB" }], ["SHIFT"], 18);
+    this.renderPromptInto(this.atlanFinisherKeyEl, inputMode, [{ glyph: "RB" }], ["F"], 18);
   }
 
   sync(state: HellbreakerHudRenderState): void {
@@ -1074,6 +1255,32 @@ export class HellbreakerHud {
       this.playingHud?.classList.toggle("hb-hidden", mode !== "playing");
     }
 
+    // Track Atlan cockpit visor attribute on HUD root
+    const atlanVisorOn = mode === "playing" && atlan.active;
+    if (atlanVisorOn !== this.lastAtlanVisorOn) {
+      this.lastAtlanVisorOn = atlanVisorOn;
+      this.root.dataset["atlanVisor"] = atlanVisorOn ? "true" : "false";
+    }
+
+    // Track gate-breach transitions within the same run for zone-transition toast
+    if (snapshot.worldRevision !== this.lastWorldRevision) {
+      this.lastWorldRevision = snapshot.worldRevision;
+      this.lastGate1Open = snapshot.zoneGate1Open;
+      this.lastGate2Open = snapshot.zoneGate2Open;
+      this.zoneTransitionToastText = "";
+      this.zoneTransitionToastUntilSec = 0;
+    } else {
+      if (!this.lastGate1Open && snapshot.zoneGate1Open) {
+        this.zoneTransitionToastText = "IRON SIEGE GATE BREACHED · SENTINEL COURTYARD";
+        this.zoneTransitionToastUntilSec = snapshot.visualClockSec + ZONE_TRANSITION_TOAST_SEC;
+      } else if (!this.lastGate2Open && snapshot.zoneGate2Open) {
+        this.zoneTransitionToastText = "OBSIDIAN GATE UNSEALED · HELL CITADEL PIT";
+        this.zoneTransitionToastUntilSec = snapshot.visualClockSec + ZONE_TRANSITION_TOAST_SEC;
+      }
+      this.lastGate1Open = snapshot.zoneGate1Open;
+      this.lastGate2Open = snapshot.zoneGate2Open;
+    }
+
     // Sync menus & overlays (Title, Pause/Controls/Sliders, Sentinel Shrine, Weapon Wheel, Outcome)
     this.menus?.sync(state);
 
@@ -1082,14 +1289,39 @@ export class HellbreakerHud {
       return;
     }
 
-    // --- 1. Top-Left Objective Tracker ---
+    // Toggle infantry vs dedicated Atlan Mech Cockpit HUD isolation
+    if (atlan.active !== this.lastAtlanActive) {
+      this.lastAtlanActive = atlan.active;
+      this.shieldClusterEl?.classList.toggle("hb-hidden", atlan.active);
+      this.weaponClusterEl?.classList.toggle("hb-hidden", atlan.active);
+      this.reticlePipsWrapEl?.classList.toggle("hb-hidden", atlan.active);
+      this.atlanVisorFrameEl?.classList.toggle("hb-hidden", !atlan.active);
+      this.atlanControlsLeftEl?.classList.toggle("hb-hidden", !atlan.active);
+      this.atlanControlsRightEl?.classList.toggle("hb-hidden", !atlan.active);
+      this.lastReticleStyle = null;
+    }
+
+    // --- 1. Top-Left Objective Tracker & Siege Zone Subtitle ---
+    if (snapshot.activeZone !== this.lastActiveZone) {
+      this.lastActiveZone = snapshot.activeZone;
+      if (this.objectiveZoneEl) {
+        this.objectiveZoneEl.dataset["siegeZone"] = snapshot.activeZone;
+        this.objectiveZoneEl.textContent = SIEGE_ZONE_LABELS[snapshot.activeZone];
+        this.objectiveZoneEl.classList.toggle("is-warfront", snapshot.activeZone === "warfront");
+        this.objectiveZoneEl.classList.toggle("is-citadel", snapshot.activeZone === "citadel");
+      }
+    }
+
+    const gate1Ready = snapshot.zoneGate1Breachable && !snapshot.zoneGate1Open;
     const objTitle = atlan.active
       ? "DESTROY THE HELL TITAN"
-      : boss.active
-        ? `VANQUISH ${boss.name.toUpperCase()}`
-        : snapshot.wave === 3
-          ? "PURGE THE LEADER WARBAND"
-          : "SLAY THE SIEGE HORDE";
+      : gate1Ready
+        ? "BREACH IRON SIEGE GATE"
+        : boss.active
+          ? `VANQUISH ${boss.name.toUpperCase()}`
+          : snapshot.wave === 3
+            ? "PURGE THE LEADER WARBAND"
+            : "SLAY THE SIEGE HORDE";
     if (objTitle !== this.lastObjectiveTitle) {
       this.lastObjectiveTitle = objTitle;
       if (this.objectiveTitleEl) this.objectiveTitleEl.textContent = objTitle;
@@ -1097,7 +1329,9 @@ export class HellbreakerHud {
 
     const objSub = atlan.active
       ? `WAVE ${String(snapshot.wave)} / ${String(snapshot.totalWaves)} · ATLAN DUEL`
-      : `WAVE ${String(snapshot.wave)} / ${String(snapshot.totalWaves)} · ${String(snapshot.enemiesRemaining)} REMAINING`;
+      : gate1Ready
+        ? `WAVE ${String(snapshot.wave)} / ${String(snapshot.totalWaves)} · SHATTER GATE SEAL`
+        : `WAVE ${String(snapshot.wave)} / ${String(snapshot.totalWaves)} · ${String(snapshot.enemiesRemaining)} REMAINING`;
     if (objSub !== this.lastObjectiveSub) {
       this.lastObjectiveSub = objSub;
       if (this.objectiveSubEl) this.objectiveSubEl.textContent = objSub;
@@ -1173,32 +1407,71 @@ export class HellbreakerHud {
       }
     }
 
-    // --- 3. Wave 5 Atlan Finisher Meter ---
+    // --- 3. Wave 5 Atlan Finisher Meter & Cockpit Control Strips ---
     const atlanPct = atlan.active
       ? Math.round(
           Math.max(0, Math.min(1, atlan.specialCharge / Math.max(1, atlan.maxSpecialCharge))) * 100,
         )
       : 0;
     const stompReady = atlan.stompCooldown <= 0;
+    const rocketReady = atlan.specialCharge >= 50;
+    const dodgeEvading = atlan.dodgeWindowTimer > 0;
+    const dodgeReady = atlan.dodgeCooldown <= 0;
+    const dodgeState = dodgeEvading ? "E" : dodgeReady ? "R" : "C";
     const atlanKey = atlan.active
-      ? `1|${String(atlanPct)}|${atlan.finisherReady ? "1" : "0"}|${stompReady ? "1" : "0"}`
+      ? `1|${String(atlanPct)}|${atlan.finisherReady ? "1" : "0"}|${rocketReady ? "1" : "0"}|${stompReady ? "1" : "0"}|${String(atlan.comboStep)}|${dodgeState}`
       : "0";
     if (atlanKey !== this.lastAtlanKey) {
       this.lastAtlanKey = atlanKey;
       this.atlanMeterEl?.classList.toggle("hb-hidden", !atlan.active);
       if (atlan.active) {
         this.atlanMeterEl?.classList.toggle("is-ready", atlan.finisherReady);
+        if (this.atlanMeterLblEl) {
+          this.atlanMeterLblEl.textContent = atlan.finisherReady
+            ? "PALM FINISHER READY"
+            : rocketReady
+              ? "ROCKET PUNCH READY"
+              : "ATLAN FINISHER";
+        }
         if (this.atlanPctEl) this.atlanPctEl.textContent = `${String(atlanPct)}%`;
         if (this.atlanFillEl) this.atlanFillEl.style.width = `${String(atlanPct)}%`;
-        if (this.atlanFinisherCueEl) {
-          this.atlanFinisherCueEl.textContent = atlan.finisherReady
-            ? "ROCKET PUNCH: READY!"
-            : "ROCKET PUNCH: CHARGING";
+
+        for (let i = 0; i < this.atlanComboPips.length; i += 1) {
+          this.atlanComboPips[i]?.classList.toggle("is-active", i < atlan.comboStep);
         }
-        if (this.atlanStompCueEl) {
-          this.atlanStompCueEl.textContent = stompReady
-            ? "EARTH STOMP: READY"
-            : "EARTH STOMP: RECHARGING";
+        if (this.atlanDodgeStateEl) {
+          this.atlanDodgeStateEl.textContent = dodgeEvading
+            ? "EVADE"
+            : dodgeReady
+              ? "READY"
+              : "COOLING";
+          this.atlanDodgeStateEl.classList.toggle("is-evade", dodgeEvading);
+          this.atlanDodgeStateEl.classList.toggle("is-cooldown", !dodgeEvading && !dodgeReady);
+        }
+        if (this.atlanStompStateEl) {
+          this.atlanStompStateEl.textContent = stompReady ? "READY" : "COOLING";
+          this.atlanStompStateEl.classList.toggle("is-ready", stompReady);
+          this.atlanStompStateEl.classList.toggle("is-cooldown", !stompReady);
+        }
+        if (this.atlanFinisherLabelEl) {
+          this.atlanFinisherLabelEl.textContent = atlan.finisherReady
+            ? "PALM FINISHER"
+            : "FINISHER";
+        }
+        if (this.atlanFinisherStateEl) {
+          this.atlanFinisherStateEl.textContent = atlan.finisherReady
+            ? "READY"
+            : rocketReady
+              ? "50%+"
+              : `${String(atlanPct)}%`;
+          this.atlanFinisherStateEl.classList.toggle(
+            "is-ready",
+            atlan.finisherReady || rocketReady,
+          );
+          this.atlanFinisherStateEl.classList.toggle(
+            "is-cooldown",
+            !atlan.finisherReady && !rocketReady,
+          );
         }
       }
     }
@@ -1216,7 +1489,8 @@ export class HellbreakerHud {
     }
 
     // --- 5. Ephemeral Banners, Pointer Hint & Shrine Prompt ---
-    const bannerKey = waveBannerText && waveBannerTimer > 0 ? waveBannerText : "";
+    const bannerKey =
+      !snapshot.weaponWheelOpen && waveBannerText && waveBannerTimer > 0 ? waveBannerText : "";
     if (bannerKey !== this.lastWaveBannerKey) {
       this.lastWaveBannerKey = bannerKey;
       if (this.waveBannerEl) {
@@ -1224,7 +1498,12 @@ export class HellbreakerHud {
         if (bannerKey.length > 0) this.waveBannerEl.textContent = bannerKey;
       }
     }
-    const toastKey = toastText ?? "";
+    const activeZoneToast =
+      this.zoneTransitionToastText.length > 0 &&
+      snapshot.visualClockSec < this.zoneTransitionToastUntilSec
+        ? this.zoneTransitionToastText
+        : "";
+    const toastKey = snapshot.weaponWheelOpen ? "" : (toastText ?? activeZoneToast);
     if (toastKey !== this.lastToastKey) {
       this.lastToastKey = toastKey;
       if (this.toastEl) {
@@ -1240,8 +1519,18 @@ export class HellbreakerHud {
       this.pointerHintEl?.classList.toggle("hb-hidden", !showPtrHint);
     }
 
+    const showBreachPrompt = gate1Ready && !snapshot.weaponWheelOpen && !atlan.active;
+    if (showBreachPrompt !== this.lastBreachPromptVisible) {
+      this.lastBreachPromptVisible = showBreachPrompt;
+      this.breachPromptEl?.classList.toggle("hb-hidden", !showBreachPrompt);
+    }
+
     const showShrinePrompt =
-      snapshot.shrineAvailable && snapshot.shrineNearPlayer && !snapshot.weaponWheelOpen;
+      snapshot.shrineAvailable &&
+      snapshot.shrineNearPlayer &&
+      !snapshot.weaponWheelOpen &&
+      !showBreachPrompt &&
+      !atlan.active;
     if (showShrinePrompt !== this.lastShrinePromptVisible) {
       this.lastShrinePromptVisible = showShrinePrompt;
       this.shrinePromptEl?.classList.toggle("hb-hidden", !showShrinePrompt);
@@ -1458,13 +1747,24 @@ export class HellbreakerHud {
     const reticleStyle = WEAPON_DEFS[player.equippedWeapon].reticle;
     if (reticleStyle !== this.lastReticleStyle) {
       this.lastReticleStyle = reticleStyle;
-      if (this.reticleEl) this.reticleEl.dataset["reticleStyle"] = reticleStyle;
-      const showArcs = reticleStyle === "shotgun-arcs";
+      if (this.reticleEl) {
+        this.reticleEl.dataset["reticleStyle"] = atlan.active ? "atlan-mech" : reticleStyle;
+      }
+      const showArcs = !atlan.active && reticleStyle === "shotgun-arcs";
       this.reticleArcLeft?.classList.toggle("hb-hidden", !showArcs);
       this.reticleArcRight?.classList.toggle("hb-hidden", !showArcs);
-      this.reticlePlasmaSvg?.classList.toggle("hb-hidden", reticleStyle !== "plasma-ring");
-      this.reticleChevronSvg?.classList.toggle("hb-hidden", reticleStyle !== "precision-chevron");
-      this.reticleBfcSvg?.classList.toggle("hb-hidden", reticleStyle !== "bfc-halo");
+      this.reticlePlasmaSvg?.classList.toggle(
+        "hb-hidden",
+        atlan.active || reticleStyle !== "plasma-ring",
+      );
+      this.reticleChevronSvg?.classList.toggle(
+        "hb-hidden",
+        atlan.active || reticleStyle !== "precision-chevron",
+      );
+      this.reticleBfcSvg?.classList.toggle(
+        "hb-hidden",
+        atlan.active || reticleStyle !== "bfc-halo",
+      );
     }
 
     const recoil = Math.max(player.weaponRecoil, player.shotgunRecoil);
@@ -1502,7 +1802,8 @@ export class HellbreakerHud {
       this.reticleHitLine2?.setAttribute("stroke", stroke);
     }
 
-    const gloryLocked = player.gloryLockTargetId !== null && !snapshot.weaponWheelOpen;
+    const gloryLocked =
+      player.gloryLockTargetId !== null && !snapshot.weaponWheelOpen && !atlan.active;
     if (gloryLocked !== this.lastGloryLockVisible) {
       this.lastGloryLockVisible = gloryLocked;
       this.gloryLockEl?.classList.toggle("hb-hidden", !gloryLocked);

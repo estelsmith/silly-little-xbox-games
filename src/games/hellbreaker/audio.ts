@@ -857,6 +857,60 @@ export class HellbreakerAudio {
         fallbackCooldownSec = 0.1;
         break;
 
+      case "gate-breached": {
+        const distGain = this.getDistanceGain(event.position, 0.72);
+        const chargeStatus = this.playClip("shield-charge", {
+          gain: 1.15 * distGain,
+          rate: event.gate === 2 ? 0.76 : 0.84,
+          cooldownSec: 0.2,
+          maxConcurrent: 2,
+          rateJitter: 0.02,
+          sendToReverb: 0.24,
+          duckMusic: 0.28,
+        });
+        const shatterStatus = this.playClip("armor-shatter", {
+          gain: 1.2 * distGain,
+          rate: event.gate === 2 ? 0.68 : 0.78,
+          cooldownSec: 0.2,
+          maxConcurrent: 2,
+          rateJitter: 0.03,
+          sendToReverb: 0.26,
+          duckMusic: 0,
+        });
+        const crashStatus = this.playClip("land-heavy", {
+          gain: 1.12 * distGain,
+          rate: 0.72,
+          cooldownSec: 0.2,
+          maxConcurrent: 2,
+          rateJitter: 0.02,
+          sendToReverb: 0.24,
+          duckMusic: 0,
+        });
+        const stingerStatus = this.playClip("stinger-encounter-clear", {
+          gain: 0.72,
+          rate: event.gate === 2 ? 0.82 : 0.94,
+          cooldownSec: 0.35,
+          maxConcurrent: 1,
+          rateJitter: 0,
+          sendToReverb: 0.26,
+          duckMusic: 0.35,
+        });
+        status =
+          chargeStatus === "missing" &&
+          shatterStatus === "missing" &&
+          crashStatus === "missing" &&
+          stingerStatus === "missing"
+            ? "missing"
+            : chargeStatus === "played" ||
+                shatterStatus === "played" ||
+                crashStatus === "played" ||
+                stingerStatus === "played"
+              ? "played"
+              : "throttled";
+        fallbackCooldownSec = 0.2;
+        break;
+      }
+
       case "melee-swing":
         if (event.meleeId === "flail") {
           status = this.playClip("melee-flail", {
@@ -1294,7 +1348,20 @@ export class HellbreakerAudio {
       this.fallbackGain &&
       this.checkFallbackCooldown(ctx, event.kind, fallbackCooldownSec)
     ) {
-      this.fallback.playEvent(ctx, this.fallbackGain, event);
+      if (event.kind === "gate-breached") {
+        this.fallback.playEvent(ctx, this.fallbackGain, {
+          kind: "barricade-shatter",
+          obstacleId: `zone-gate-${String(event.gate)}`,
+          position: event.position,
+        });
+        this.fallback.playEvent(ctx, this.fallbackGain, {
+          kind: "player-land",
+          heavy: true,
+          position: event.position,
+        });
+      } else {
+        this.fallback.playEvent(ctx, this.fallbackGain, event);
+      }
     }
   }
 

@@ -1,21 +1,91 @@
+import "@babylonjs/core/Lights/Shadows/shadowGeneratorSceneComponent";
 import type { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
+import { SceneInstrumentation } from "@babylonjs/core/Instrumentation/sceneInstrumentation";
 import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
 import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
 import { PointLight } from "@babylonjs/core/Lights/pointLight";
+import { ShadowGenerator } from "@babylonjs/core/Lights/Shadows/shadowGenerator";
+import { RenderTargetTexture } from "@babylonjs/core/Materials/Textures/renderTargetTexture";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
+import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
+import type { Observer } from "@babylonjs/core/Misc/observable";
 import type { Scene } from "@babylonjs/core/scene";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import { HellbreakerArenaBuilder, type ArenaLightsRig } from "./arenaBuilder.ts";
 import { BASE_FOV_RAD, PLAYER_EYE_HEIGHT } from "./constants.ts";
 import { HellbreakerEntities3d } from "./entities3d.ts";
 import { HellbreakerModelCatalog } from "./modelCatalog.ts";
-import type { SimEvent, SimSnapshot } from "./types.ts";
+import type { BiomeMood, SimEvent, SimSnapshot } from "./types.ts";
 import { HellbreakerVfx3d } from "./vfx3d.ts";
 import { HellbreakerViewmodels3d } from "./viewmodels3d.ts";
 
 const ATLAN_EYE_HEIGHT = 4.8;
 const TOTAL_LIGHT_BUDGET = 4;
+const SHADOW_MAP_SIZE = 1024;
+const SHADOW_ORTHO_HALF = 24;
+const SHADOW_LIGHT_OFFSET_DIST = 34;
+const GLORY_FOV_SURGE_RAD = (5 * Math.PI) / 180;
+const GLORY_ROLL_MAX_RAD = 0.07;
+const LANDING_FOV_SURGE_RAD = (3.5 * Math.PI) / 180;
+const CHARGE_FOV_SURGE_RAD = (3.0 * Math.PI) / 180;
+
+const FLOOR_RECEIVER_NAMES: readonly string[] = [
+  "hb-viaduct-floor",
+  "hb-courtyard-floor",
+  "hb-citadel-ramp",
+  "hb-citadel-floor",
+];
+
+interface ChiaroscuroPreset {
+  readonly skyDiffuse: Color3;
+  readonly skyGround: Color3;
+  readonly skySpecular: Color3;
+  readonly skyIntensity: number;
+  readonly keyDiffuse: Color3;
+  readonly keySpecular: Color3;
+  readonly keyIntensity: number;
+}
+
+// Dramatic warm firelight (#FFB870 key from front-above-right) vs cool moody storm ambient (#6A8499 / #2A1C16)
+const CHIAROSCURO_PRESETS: Readonly<Record<BiomeMood, ChiaroscuroPreset>> = {
+  "siege-rain": {
+    skyDiffuse: Color3.FromHexString("#6A8499"),
+    skyGround: Color3.FromHexString("#2A1C16"),
+    skySpecular: Color3.FromHexString("#4E667A"),
+    skyIntensity: 0.86,
+    keyDiffuse: Color3.FromHexString("#FFB870"),
+    keySpecular: Color3.FromHexString("#FFE4B5"),
+    keyIntensity: 1.66,
+  },
+  "hell-citadel": {
+    skyDiffuse: Color3.FromHexString("#6E7A90"),
+    skyGround: Color3.FromHexString("#301B14"),
+    skySpecular: Color3.FromHexString("#525E74"),
+    skyIntensity: 0.84,
+    keyDiffuse: Color3.FromHexString("#FFB062"),
+    keySpecular: Color3.FromHexString("#FFDEB0"),
+    keyIntensity: 1.7,
+  },
+  "boss-acid": {
+    skyDiffuse: Color3.FromHexString("#648688"),
+    skyGround: Color3.FromHexString("#2A1C16"),
+    skySpecular: Color3.FromHexString("#4E6E6C"),
+    skyIntensity: 0.84,
+    keyDiffuse: Color3.FromHexString("#FFC26B"),
+    keySpecular: Color3.FromHexString("#FFF0BC"),
+    keyIntensity: 1.72,
+  },
+  "atlan-warfront": {
+    skyDiffuse: Color3.FromHexString("#6A7C96"),
+    skyGround: Color3.FromHexString("#2C1C16"),
+    skySpecular: Color3.FromHexString("#50627C"),
+    skyIntensity: 0.88,
+    keyDiffuse: Color3.FromHexString("#FFB868"),
+    keySpecular: Color3.FromHexString("#FFE8B8"),
+    keyIntensity: 1.76,
+  },
+};
 
 const PARRY_GREEN_LIGHT = Color3.FromHexString("#4BFF88");
 const MUZZLE_AMBER_LIGHT = Color3.FromHexString("#FFB84D");
@@ -33,21 +103,70 @@ export interface HellbreakerRendererTelemetry {
   readonly meshCount: number;
   readonly materialCount: number;
   readonly worldRevision: number;
+  readonly activeTriangles: number;
+  readonly drawCalls: number;
+  readonly lastFrameMainThreadMs: number;
+  readonly decodedTextureMB: number;
 }
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
+function nowMs(): number {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
+
+function canUseWebGlShadows(scene: Scene): boolean {
+  const engine = scene.getEngine();
+  if (!engine.getRenderingCanvas()) {
+    return false;
+  }
+  return Boolean(Reflect.get(engine, "_gl"));
+}
+
+/**
+ * Groups multi-primitive `.glb` character meshes by their instance prefix so each
+ * character registers at most one primary torso mesh as a directional shadow caster.
+ */
+export function getShadowCasterGroupKey(mesh: AbstractMesh): string {
+  const name = mesh.name;
+  if (name.startsWith("hb-ent-glb-")) {
+    const sep = name.indexOf("_");
+    return sep > 0 ? name.slice(0, sep) : name;
+  }
+  return name;
+}
+
+/**
+ * Scores a mesh as a single-caster soft-shadow proxy for its character rig.
+ * Strongly prefers the largest torso / armor body primitive (`Torso`, `HellTitanTorso`,
+ * `PraetorArmor`, `Body`) and rejects plinths, muzzles, and translucent energy shields.
+ */
+export function scoreShadowCasterMesh(mesh: AbstractMesh): number {
+  const lower = mesh.name.toLowerCase();
+  if (lower.includes("plinth") || lower.includes("muzzle") || lower.includes("energytowershield")) {
+    return -1;
+  }
+  const indices = mesh.getTotalIndices();
+  const verts = mesh.getTotalVertices();
+  const geomSize = indices > 0 ? indices : verts;
+  const isPrimaryBody =
+    lower.includes("torso") || lower.includes("praetorarmor") || lower.includes("body");
+  return (isPrimaryBody ? 1_000_000_000 : 0) + geomSize;
+}
+
 /**
  * Thin 3D world renderer orchestrator combining:
- * - `HellbreakerModelCatalog` (21 Blender `.glb` assets, `<= 4` lights/material)
- * - `HellbreakerArenaBuilder` (wet-basalt courtyard, destructible barricades, Shrine, Title Diorama, 4 biome moods)
- * - `HellbreakerViewmodels3d` (dual-hand Shield Saw, 8 firearms, 3 melees, Wave 5 Atlan fists)
- * - `HellbreakerEntities3d` (8 enemy/boss archetypes, 6 orthogonal status overlays, projectiles, pickups, hazards, thrown shield)
- * - `HellbreakerVfx3d` (pooled shockwaves, shrapnel, plasma overload, 4 Shield Runes, atmosphere & waypoints)
+ * - `HellbreakerModelCatalog` (22 Blender `.glb` assets, `<= 4` lights/material)
+ * - `HellbreakerArenaBuilder` (connected 3-zone Gothic Siege, gates, barricades, Shrine, Title Diorama, 4 biome moods)
+ * - `HellbreakerViewmodels3d` (heroic angled Shield Saw, 8 firearms w/ MuzzlePivot, 3 melees, Wave 5 dual Atlan gauntlets)
+ * - `HellbreakerEntities3d` (articulated 8 enemy/boss rigs, 6 status overlays, 3-layer bubbling acid pools, thrown shield)
+ * - `HellbreakerVfx3d` (muzzle smoke/brass casings, tumbling molten armor/gore/gate debris, Shield Runes, atmosphere & waypoints)
  * Enforces a strict Xbox WebView2 4-light rig (2 idle, <= 4 peak), deterministic `worldRevision` VFX flush,
- * and zero per-frame heap allocations in `sync()`.
+ * hardware-accurate render telemetry (`activeTriangles`, `drawCalls`, `lastFrameMainThreadMs`), and zero sync() allocations.
  */
 export class HellbreakerWorldRenderer {
   private readonly scene: Scene;
@@ -65,6 +184,30 @@ export class HellbreakerWorldRenderer {
   private readonly combatFlashLight: PointLight;
   private readonly brazierFocusLight: PointLight;
   private readonly arenaLightsRig: ArenaLightsRig;
+  private shadowGenerator: ShadowGenerator | null = null;
+  private readonly registeredShadowCasters = new Set<AbstractMesh>();
+  private readonly primaryEntityShadowCasters = new Map<
+    string,
+    { readonly mesh: AbstractMesh; readonly score: number }
+  >();
+  private dioramaShadowCaster: AbstractMesh | null = null;
+  private lastShadowMapActive: boolean | null = null;
+  private lastChiaroscuroMood: BiomeMood | null = null;
+
+  // Render telemetry instrumentation (detached strictly in dispose())
+  private readonly instrumentation: SceneInstrumentation;
+  private beforeRenderObserver: Observer<Scene> | null = null;
+  private afterRenderObserver: Observer<Scene> | null = null;
+  private frameRenderStartMs = 0;
+  private lastFrameMainThreadMs = 0;
+  private lastActiveTriangles = 0;
+  private lastDrawCalls = 0;
+
+  // Camera impact punch state (Glory Strike FOV/roll smash + heavy landing / Shield Charge punch)
+  private gloryPunchAmount = 0;
+  private gloryRollSign = 1;
+  private impactPunchAmount = 0;
+  private impactDipAmount = 0;
 
   private combatLightTimer = 0;
   private accentLightTimer = 0;
@@ -72,8 +215,9 @@ export class HellbreakerWorldRenderer {
   private modelsNotifiedCount = 0;
   private disposed = false;
 
-  // Scratch vector for zero-alloc camera look target
+  // Scratch vectors for zero-alloc camera look target & active barrel muzzle position
   private readonly tmpLookTarget = new Vector3();
+  private readonly tmpMuzzlePos = new Vector3();
 
   constructor(
     scene: Scene,
@@ -92,12 +236,34 @@ export class HellbreakerWorldRenderer {
     camera.fov = BASE_FOV_RAD;
 
     // 1. Strict 4-light rig (2 always-on + 2 pooled disabled at rest -> 2 active idle, <= 4 peak)
-    this.skyAmbient = new HemisphericLight("hb-storm-hemi", new Vector3(0.15, 1, 0.2), scene);
+    this.skyAmbient = new HemisphericLight("hb-storm-hemi", new Vector3(-0.18, 1, 0.22), scene);
+    // Warm gold-orange key light shining from front-above-right (-X, +Y, +Z in Babylon LH)
     this.stormKey = new DirectionalLight(
       "hb-rift-dir",
-      new Vector3(0.26, -0.78, 0.56).normalize(),
+      new Vector3(0.42, -0.72, -0.55).normalize(),
       scene,
     );
+    this.stormKey.shadowMinZ = 1;
+    this.stormKey.shadowMaxZ = 88;
+    this.stormKey.autoCalcShadowZBounds = false;
+    this.stormKey.autoUpdateExtends = false;
+    this.stormKey.shadowOrthoScale = 0;
+    this.stormKey.orthoLeft = -SHADOW_ORTHO_HALF;
+    this.stormKey.orthoRight = SHADOW_ORTHO_HALF;
+    this.stormKey.orthoTop = SHADOW_ORTHO_HALF;
+    this.stormKey.orthoBottom = -SHADOW_ORTHO_HALF;
+    this.stormKey.position.set(-14, 24, 18);
+
+    // Lean 1024px PCF ShadowGenerator on existing stormKey (0 extra lights; safely skipped in NullEngine)
+    if (canUseWebGlShadows(scene)) {
+      const sg = new ShadowGenerator(SHADOW_MAP_SIZE, this.stormKey);
+      sg.usePercentageCloserFiltering = true;
+      sg.filteringQuality = ShadowGenerator.QUALITY_LOW;
+      sg.bias = 0.0008;
+      sg.normalBias = 0.022;
+      sg.darkness = 0.28;
+      this.shadowGenerator = sg;
+    }
 
     this.combatFlashLight = new PointLight("hb-action-point", new Vector3(0, 2, 0), scene);
     this.combatFlashLight.range = 18;
@@ -117,13 +283,34 @@ export class HellbreakerWorldRenderer {
     // 2. Initialize modular 3D subsystems
     this.catalog = new HellbreakerModelCatalog(scene, catalogOptions);
     this.arena = new HellbreakerArenaBuilder(scene, this.catalog);
-    this.arena.applyBiomeMood("siege-rain", this.arenaLightsRig);
+    this.applyChiaroscuroLighting("siege-rain");
     this.viewmodels = new HellbreakerViewmodels3d(scene, camera, this.catalog);
     this.entities = new HellbreakerEntities3d(scene, this.catalog);
     this.vfx = new HellbreakerVfx3d(scene);
 
+    // Wire floor shadow receivers + single-torso hero enemy/boss/Slayer Diorama shadow casters
+    this.enableFloorShadowReceivers();
+    this.registerTitleDioramaShadowCasters();
+    this.entities.setShadowCasterCallback((mesh) => {
+      this.registerEntityShadowCaster(mesh);
+    });
+
+    // 3. Hardware-accurate render telemetry (drawCalls, activeTriangles, main-thread frame time)
+    this.instrumentation = new SceneInstrumentation(scene);
+    this.beforeRenderObserver = scene.onBeforeRenderObservable.add(() => {
+      this.frameRenderStartMs = nowMs();
+    });
+    this.afterRenderObserver = scene.onAfterRenderObservable.add(() => {
+      const elapsed = nowMs() - this.frameRenderStartMs;
+      this.lastFrameMainThreadMs = Number.isFinite(elapsed) && elapsed >= 0 ? elapsed : 0;
+      const activeIndices = this.scene.getActiveIndices();
+      this.lastActiveTriangles = activeIndices > 0 ? Math.round(activeIndices / 3) : 0;
+      const counterDraws = Math.round(this.instrumentation.drawCallsCounter.current);
+      this.lastDrawCalls = counterDraws > 0 ? counterDraws : this.scene.getActiveMeshes().length;
+    });
+
     // Automatically start asynchronous .glb preload in real browser/WebView2 runtimes
-    if (scene.getEngine().getRenderingCanvas() !== null) {
+    if (scene.getEngine().getRenderingCanvas()) {
       void this.preloadModels();
     }
   }
@@ -171,7 +358,52 @@ export class HellbreakerWorldRenderer {
     return this.lastWorldRevision;
   }
 
+  public hasShadowGenerator(): boolean {
+    return this.shadowGenerator !== null;
+  }
+
+  public getShadowCasterCount(): number {
+    return this.registeredShadowCasters.size;
+  }
+
+  private computeDecodedTextureMB(): number {
+    const seen = new Set<unknown>();
+    let totalBytes = 0;
+    for (let i = 0; i < this.scene.textures.length; i += 1) {
+      const tex = this.scene.textures[i];
+      if (!tex) {
+        continue;
+      }
+      const internal = tex.getInternalTexture();
+      const dedupeKey: unknown = internal ?? tex;
+      if (seen.has(dedupeKey)) {
+        continue;
+      }
+      seen.add(dedupeKey);
+      const size = tex.getSize();
+      const width = internal && internal.width > 0 ? internal.width : size.width;
+      const height = internal && internal.height > 0 ? internal.height : size.height;
+      if (width <= 0 || height <= 0) {
+        continue;
+      }
+      const faces = internal?.isCube ? 6 : 1;
+      const mipFactor = internal?.generateMipMaps === false ? 1 : 4 / 3;
+      totalBytes += width * height * 4 * faces * mipFactor;
+    }
+    return Math.round((totalBytes / (1024 * 1024)) * 100) / 100;
+  }
+
   public getTelemetry(): HellbreakerRendererTelemetry {
+    const activeIndices = this.scene.getActiveIndices();
+    const activeTriangles =
+      activeIndices > 0 ? Math.round(activeIndices / 3) : this.lastActiveTriangles;
+    const counterDraws = Math.round(this.instrumentation.drawCallsCounter.current);
+    const drawCalls =
+      counterDraws > 0
+        ? counterDraws
+        : this.lastDrawCalls > 0
+          ? this.lastDrawCalls
+          : this.scene.getActiveMeshes().length;
     return {
       activeLights: this.getActiveLightCount(),
       totalLights: Math.min(this.scene.lights.length, TOTAL_LIGHT_BUDGET),
@@ -179,6 +411,10 @@ export class HellbreakerWorldRenderer {
       meshCount: this.scene.meshes.length,
       materialCount: this.scene.materials.length,
       worldRevision: this.lastWorldRevision,
+      activeTriangles,
+      drawCalls,
+      lastFrameMainThreadMs: this.lastFrameMainThreadMs,
+      decodedTextureMB: this.computeDecodedTextureMB(),
     };
   }
 
@@ -194,33 +430,37 @@ export class HellbreakerWorldRenderer {
 
     const safeDt = Number.isFinite(dtSec) && dtSec > 0 ? Math.min(dtSec, 0.1) : 0;
 
-    // Deterministic worldRevision flush for VFX & transient combat lights
+    // Deterministic worldRevision flush for VFX, collapses, camera punches & transient combat lights
     if (snapshot.worldRevision !== this.lastWorldRevision) {
       this.flushTransientState();
       this.lastWorldRevision = snapshot.worldRevision;
     }
 
-    // 1. Dynamic biome lighting mood (O(1) dirty-checked inside arenaBuilder)
-    this.arena.applyBiomeMood(snapshot.biomeMood, this.arenaLightsRig);
+    // 1. Dynamic biome lighting mood + dramatic warm-firelight vs cool-storm chiaroscuro contrast
+    this.applyChiaroscuroLighting(snapshot.biomeMood);
+    this.updateShadowFrustumAnchor(snapshot);
+    this.updateShadowMapActivity(snapshot);
 
-    // 2. Camera framing (Title Slayer Diorama vs Infantry FPS vs Wave 5 Atlan 4.8m cockpit)
+    // 2. Camera framing & combat punches (Title Diorama vs Infantry FPS vs Wave 5 Atlan 4.8m cockpit)
+    this.updateCameraPunches(snapshot, events, safeDt);
     this.updateCamera(snapshot);
 
-    // 3. Arena props, destructible barricades, braziers, Sentinel Shrine, Hell Rift & Diorama
+    // 3. Arena props, 3-zone gates, destructible barricades, braziers, Shrine, Hell Rift & Diorama
     this.arena.update(safeDt, snapshot);
 
-    // 4. Dual-hand first-person viewmodels (or Wave 5 Atlan colossal fists)
+    // 4. Dual-hand first-person viewmodels (or Wave 5 Atlan dual gauntlets)
     this.viewmodels.update(snapshot, safeDt);
+    const hasMuzzle = this.viewmodels.getActiveMuzzleWorldPosition(this.tmpMuzzlePos);
 
-    // 5. Enemies (all 8 archetypes + 6 status overlays), projectiles, pickups, hazards & thrown shield
+    // 5. Articulated enemies (all 8 archetypes + 6 overlays), projectiles, pickups, organic acid pools & thrown shield
     this.entities.sync(snapshot, safeDt);
 
-    // 6. Combat VFX events, atmosphere streaks, and world waypoints
-    this.vfx.handleEvents(events, snapshot);
+    // 6. Combat VFX events (muzzle-anchored tracers/smoke/casings, tumbling debris), atmosphere & waypoints
+    this.vfx.handleEvents(events, snapshot, hasMuzzle ? this.tmpMuzzlePos : null);
     this.vfx.update(snapshot, safeDt);
 
-    // 7. Pooled combat PointLights (strictly <= 4 active lights total)
-    this.updatePooledLights(snapshot, events, safeDt);
+    // 7. Pooled combat PointLights (strictly <= 4 active lights total, snapped to active muzzle on shot)
+    this.updatePooledLights(snapshot, events, safeDt, hasMuzzle ? this.tmpMuzzlePos : null);
   }
 
   public dispose(): void {
@@ -228,6 +468,26 @@ export class HellbreakerWorldRenderer {
       return;
     }
     this.disposed = true;
+
+    if (this.beforeRenderObserver) {
+      this.scene.onBeforeRenderObservable.remove(this.beforeRenderObserver);
+      this.beforeRenderObserver = null;
+    }
+    if (this.afterRenderObserver) {
+      this.scene.onAfterRenderObservable.remove(this.afterRenderObserver);
+      this.afterRenderObserver = null;
+    }
+    this.instrumentation.dispose();
+
+    this.entities.setShadowCasterCallback(null);
+    if (this.shadowGenerator) {
+      this.shadowGenerator.dispose();
+      this.shadowGenerator = null;
+    }
+    this.registeredShadowCasters.clear();
+    this.primaryEntityShadowCasters.clear();
+    this.dioramaShadowCaster = null;
+    this.lastShadowMapActive = null;
 
     this.vfx.dispose();
     this.entities.dispose();
@@ -241,16 +501,177 @@ export class HellbreakerWorldRenderer {
     this.skyAmbient.dispose();
   }
 
+  private applyChiaroscuroLighting(mood: BiomeMood): void {
+    this.arena.applyBiomeMood(mood, this.arenaLightsRig);
+    if (this.lastChiaroscuroMood === mood) {
+      return;
+    }
+    this.lastChiaroscuroMood = mood;
+    const preset = CHIAROSCURO_PRESETS[mood];
+    this.skyAmbient.diffuse.copyFrom(preset.skyDiffuse);
+    this.skyAmbient.groundColor.copyFrom(preset.skyGround);
+    this.skyAmbient.specular.copyFrom(preset.skySpecular);
+    this.skyAmbient.intensity = preset.skyIntensity;
+    this.stormKey.diffuse.copyFrom(preset.keyDiffuse);
+    this.stormKey.specular.copyFrom(preset.keySpecular);
+    this.stormKey.intensity = preset.keyIntensity;
+  }
+
+  private enableFloorShadowReceivers(): void {
+    for (let i = 0; i < FLOOR_RECEIVER_NAMES.length; i += 1) {
+      const name = FLOOR_RECEIVER_NAMES[i];
+      if (!name) {
+        continue;
+      }
+      const mesh = this.scene.getMeshByName(name);
+      if (mesh) {
+        mesh.receiveShadows = true;
+      }
+    }
+  }
+
+  private registerEntityShadowCaster(mesh: AbstractMesh): void {
+    if (!this.shadowGenerator) {
+      return;
+    }
+    const score = scoreShadowCasterMesh(mesh);
+    if (score < 0) {
+      return;
+    }
+    const groupKey = getShadowCasterGroupKey(mesh);
+    const existing = this.primaryEntityShadowCasters.get(groupKey);
+    if (existing) {
+      if (existing.mesh === mesh || score <= existing.score) {
+        return;
+      }
+      this.shadowGenerator.removeShadowCaster(existing.mesh, false);
+      this.registeredShadowCasters.delete(existing.mesh);
+    }
+    this.primaryEntityShadowCasters.set(groupKey, { mesh, score });
+    this.registeredShadowCasters.add(mesh);
+    this.shadowGenerator.addShadowCaster(mesh, false);
+  }
+
+  private registerTitleDioramaShadowCasters(): void {
+    const dioramaRoot = this.scene.getTransformNodeByName("hb-title-diorama-root");
+    if (!dioramaRoot) {
+      return;
+    }
+    const meshes = dioramaRoot.getChildMeshes(false);
+    let hasGlbMeshes = false;
+    for (let i = 0; i < meshes.length; i += 1) {
+      const m = meshes[i];
+      if (!m) {
+        continue;
+      }
+      if (m.name.includes("plinth") || m.name.includes("Plinth")) {
+        m.receiveShadows = true;
+      }
+      if (m.name.includes("hb-diorama-glb")) {
+        hasGlbMeshes = true;
+      }
+    }
+    if (!this.shadowGenerator) {
+      return;
+    }
+    let bestMesh: AbstractMesh | null = null;
+    let bestScore = -1;
+    for (let i = 0; i < meshes.length; i += 1) {
+      const m = meshes[i];
+      if (!m) {
+        continue;
+      }
+      if (hasGlbMeshes && !m.name.includes("hb-diorama-glb")) {
+        continue;
+      }
+      const score = scoreShadowCasterMesh(m);
+      if (score > bestScore) {
+        bestScore = score;
+        bestMesh = m;
+      }
+    }
+    if (bestMesh === this.dioramaShadowCaster) {
+      return;
+    }
+    if (this.dioramaShadowCaster) {
+      this.shadowGenerator.removeShadowCaster(this.dioramaShadowCaster, false);
+      this.registeredShadowCasters.delete(this.dioramaShadowCaster);
+    }
+    this.dioramaShadowCaster = bestMesh;
+    if (bestMesh) {
+      this.registeredShadowCasters.add(bestMesh);
+      this.shadowGenerator.addShadowCaster(bestMesh, false);
+    }
+  }
+
+  private updateShadowMapActivity(snapshot: SimSnapshot): void {
+    if (!this.shadowGenerator) {
+      return;
+    }
+    let hasActiveCasters = false;
+    if (snapshot.mode === "title") {
+      hasActiveCasters = this.dioramaShadowCaster !== null;
+    } else {
+      for (let i = 0; i < snapshot.enemies.length; i += 1) {
+        const e = snapshot.enemies[i];
+        if (e && e.hp > 0 && e.aiState !== "dead") {
+          hasActiveCasters = true;
+          break;
+        }
+      }
+    }
+    if (hasActiveCasters === this.lastShadowMapActive) {
+      return;
+    }
+    this.lastShadowMapActive = hasActiveCasters;
+    const shadowMap = this.shadowGenerator.getShadowMap();
+    if (!shadowMap) {
+      return;
+    }
+    if (hasActiveCasters) {
+      shadowMap.refreshRate = RenderTargetTexture.REFRESHRATE_RENDER_ONEVERYFRAME;
+    } else {
+      shadowMap.refreshRate = RenderTargetTexture.REFRESHRATE_RENDER_ONCE;
+      shadowMap.resetRefreshCounter();
+    }
+  }
+
+  private updateShadowFrustumAnchor(snapshot: SimSnapshot): void {
+    if (!this.shadowGenerator) {
+      return;
+    }
+    const focusX =
+      snapshot.mode === "title"
+        ? HellbreakerArenaBuilder.TITLE_DIORAMA_POS.x
+        : Math.round(snapshot.player.x * 2) * 0.5;
+    const focusY = snapshot.mode === "title" ? 0.5 : Math.round(snapshot.player.y * 2) * 0.5;
+    const focusZ =
+      snapshot.mode === "title"
+        ? HellbreakerArenaBuilder.TITLE_DIORAMA_POS.z
+        : Math.round(snapshot.player.z * 2) * 0.5;
+    const dir = this.stormKey.direction;
+    this.stormKey.position.set(
+      focusX - dir.x * SHADOW_LIGHT_OFFSET_DIST,
+      focusY - dir.y * SHADOW_LIGHT_OFFSET_DIST,
+      focusZ - dir.z * SHADOW_LIGHT_OFFSET_DIST,
+    );
+  }
+
   private notifyModelsLoaded(): void {
     this.modelsNotifiedCount = this.catalog.getLoadedCount();
     this.arena.onModelsLoaded();
     this.viewmodels.onModelsLoaded();
     this.entities.onModelsLoaded();
+    this.registerTitleDioramaShadowCasters();
     this.catalog.resyncContainerLights();
   }
 
   private flushTransientState(): void {
     this.vfx.flush();
+    this.entities.flush();
+    this.gloryPunchAmount = 0;
+    this.impactPunchAmount = 0;
+    this.impactDipAmount = 0;
     this.combatLightTimer = 0;
     this.accentLightTimer = 0;
     this.setPooledLightEnabled(this.combatFlashLight, false);
@@ -266,6 +687,53 @@ export class HellbreakerWorldRenderer {
     light.setEnabled(enabled);
     if (this.catalog.getLoadedCount() > 0) {
       this.catalog.resyncContainerLights(light);
+    }
+  }
+
+  private updateCameraPunches(
+    snapshot: SimSnapshot,
+    events: readonly SimEvent[],
+    dtSec: number,
+  ): void {
+    if (snapshot.mode === "title") {
+      this.gloryPunchAmount = 0;
+      this.impactPunchAmount = 0;
+      this.impactDipAmount = 0;
+      return;
+    }
+
+    for (let i = 0; i < events.length; i += 1) {
+      const ev = events[i];
+      if (!ev) {
+        continue;
+      }
+      if (ev.kind === "glory-strike") {
+        this.gloryRollSign = -this.gloryRollSign;
+        this.gloryPunchAmount = 1;
+      } else if (ev.kind === "player-land" && ev.heavy) {
+        this.impactPunchAmount = Math.max(this.impactPunchAmount, 0.85);
+        this.impactDipAmount = Math.max(this.impactDipAmount, 0.22);
+      } else if (ev.kind === "shield-charge-impact" || ev.kind === "gate-breached") {
+        this.impactPunchAmount = 1;
+        this.impactDipAmount = Math.max(this.impactDipAmount, 0.14);
+      } else if (ev.kind === "atlan-stomp") {
+        this.impactPunchAmount = 1;
+        this.impactDipAmount = Math.max(this.impactDipAmount, 0.32);
+      }
+    }
+
+    if (snapshot.player.gloryStrikeTimer > 0) {
+      const timerRatio = clamp(snapshot.player.gloryStrikeTimer / 0.35, 0.25, 1);
+      this.gloryPunchAmount = Math.max(this.gloryPunchAmount, timerRatio);
+    } else if (this.gloryPunchAmount > 0) {
+      this.gloryPunchAmount = Math.max(0, this.gloryPunchAmount - dtSec * 3.8);
+    }
+
+    if (this.impactPunchAmount > 0) {
+      this.impactPunchAmount = Math.max(0, this.impactPunchAmount - dtSec * 4.2);
+    }
+    if (this.impactDipAmount > 0) {
+      this.impactDipAmount = Math.max(0, this.impactDipAmount - dtSec * 1.4);
     }
   }
 
@@ -285,6 +753,7 @@ export class HellbreakerWorldRenderer {
       this.camera.position.set(camX, camY, camZ);
       this.tmpLookTarget.set(3.4, 1.62, -14.0);
       this.camera.setTarget(this.tmpLookTarget);
+      this.camera.rotation.z = 0;
       this.camera.fov = BASE_FOV_RAD;
       return;
     }
@@ -301,20 +770,33 @@ export class HellbreakerWorldRenderer {
     const shakeX = shake > 0 ? Math.sin(snapshot.visualClockSec * 57) * shake * 0.14 : 0;
     const shakeY = shake > 0 ? Math.cos(snapshot.visualClockSec * 63) * shake * 0.14 : 0;
 
-    const eyeX = p.x + shakeX;
-    const eyeY = p.y + baseEyeHeight + bobY + shakeY;
-    const eyeZ = p.z;
-
-    this.camera.position.set(eyeX, eyeY, eyeZ);
-
     const cosPitch = Math.cos(p.pitch);
     const lookX = Math.sin(p.yaw) * cosPitch;
     const lookY = -Math.sin(p.pitch);
     const lookZ = Math.cos(p.yaw) * cosPitch;
+
+    // Glory Strike forward lunge & heavy landing/Shield Charge camera dip
+    const gloryLunge = this.gloryPunchAmount * 0.28;
+    const eyeX = p.x + shakeX + lookX * gloryLunge;
+    const eyeY = p.y + baseEyeHeight + bobY + shakeY - this.impactDipAmount;
+    const eyeZ = p.z + lookZ * gloryLunge;
+
+    this.camera.position.set(eyeX, eyeY, eyeZ);
+
     this.tmpLookTarget.set(eyeX + lookX, eyeY + lookY, eyeZ + lookZ);
     this.camera.setTarget(this.tmpLookTarget);
 
-    this.camera.fov = p.cameraFovRad > 0.2 ? p.cameraFovRad : BASE_FOV_RAD;
+    // Subtle impact Dutch roll on Glory Strike / Shield Charge (applied after setTarget)
+    const chargeRoll = p.shieldCharge.active ? -0.025 : 0;
+    const gloryRoll = this.gloryPunchAmount * GLORY_ROLL_MAX_RAD * this.gloryRollSign;
+    this.camera.rotation.z = gloryRoll + chargeRoll;
+
+    const baseFov = p.cameraFovRad > 0.2 ? p.cameraFovRad : BASE_FOV_RAD;
+    const fovPunch =
+      this.gloryPunchAmount * GLORY_FOV_SURGE_RAD +
+      this.impactPunchAmount * LANDING_FOV_SURGE_RAD +
+      (p.shieldCharge.active ? CHARGE_FOV_SURGE_RAD : 0);
+    this.camera.fov = baseFov + fovPunch;
   }
 
   private triggerCombatLight(
@@ -353,6 +835,7 @@ export class HellbreakerWorldRenderer {
     snapshot: SimSnapshot,
     events: readonly SimEvent[],
     dtSec: number,
+    muzzleWorldPos: Vector3 | null,
   ): void {
     // 1. Trigger transient lights from combat events
     for (let i = 0; i < events.length; i += 1) {
@@ -379,6 +862,16 @@ export class HellbreakerWorldRenderer {
             SUPERHEAT_WHITE_LIGHT,
             4.6,
             0.26,
+          );
+          break;
+        case "gate-breached":
+          this.triggerCombatLight(
+            ev.position.x,
+            ev.position.y + 1.8,
+            ev.position.z,
+            HEAVY_LAND_LIGHT,
+            4.8,
+            0.34,
           );
           break;
         case "plasma-overload":
@@ -468,14 +961,10 @@ export class HellbreakerWorldRenderer {
           : p.equippedWeapon === "bfc"
             ? PARRY_GREEN_LIGHT
             : MUZZLE_AMBER_LIGHT;
-      this.triggerCombatLight(
-        p.x + Math.sin(p.yaw) * 1.25,
-        p.y + eyeH - 0.1,
-        p.z + Math.cos(p.yaw) * 1.25,
-        flashColor,
-        3.0,
-        0.08,
-      );
+      const mx = muzzleWorldPos ? muzzleWorldPos.x : p.x + Math.sin(p.yaw) * 1.25;
+      const my = muzzleWorldPos ? muzzleWorldPos.y : p.y + eyeH - 0.1;
+      const mz = muzzleWorldPos ? muzzleWorldPos.z : p.z + Math.cos(p.yaw) * 1.25;
+      this.triggerCombatLight(mx, my, mz, flashColor, 3.2, 0.09);
     }
 
     // 3. Thrown / embedded Shield Saw accent light

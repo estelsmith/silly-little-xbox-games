@@ -22,25 +22,53 @@ export const DEFAULT_DIFFICULTY_SLIDERS: DifficultySliders = Object.freeze({
   damageToDemonsScale: 1.0,
 });
 
-// Sentinel Courtyard Arena
+// Connected 3-Zone Gothic Siege Battlefield
+// Zone 1 (Outer Rainy Viaduct):      x in [-14, +14], z in [+18, +48], floorY = 0
+// Zone 2 (Sentinel Courtyard):         x in [-22, +22], z in [-22, +18], floorY = 0
+// Zone 3 (Sunken Hell Citadel Pit):    x in [-24, +24], z in [-60, -22], ramp z in [-28, -22] -> -1.2m
 export const ARENA_HALF_SIZE = 24;
+export const ZONE_1_HALF_W = 14;
+export const ZONE_1_MAX_Z = 48;
+export const ZONE_GATE_1_Z = 18;
+export const ZONE_2_HALF_W = 22;
+export const ZONE_GATE_2_Z = -22;
+export const ZONE_3_HALF_W = 24;
+export const ZONE_3_MIN_Z = -60;
+export const ZONE_3_RAMP_START_Z = -22;
+export const ZONE_3_RAMP_END_Z = -28;
+export const ZONE_3_BASIN_FLOOR_Y = -1.2;
+
 export const PLAYER_RADIUS = 0.55;
 export const PLAYER_EYE_HEIGHT = 1.75;
-export const SENTINEL_SHRINE_POS: Vec3 = Object.freeze({ x: 0, y: 0, z: -19.8 });
+export const PLAYER_START_POS: Vec3 = Object.freeze({ x: 0, y: 0, z: 41.5 });
+export const PLAYER_START_YAW = Math.PI;
+export const BOSS_PIT_PLAYER_START_POS: Vec3 = Object.freeze({
+  x: 0,
+  y: ZONE_3_BASIN_FLOOR_Y,
+  z: -31,
+});
+export const ATLAN_PLAYER_START_POS: Vec3 = Object.freeze({
+  x: 0,
+  y: ZONE_3_BASIN_FLOOR_Y,
+  z: -33,
+});
+export const ZONE_GATE_1_BREACH_DIST = 4.5;
+export const ZONE_GATE_1_AUTO_OPEN_SEC = 2.2;
+export const SENTINEL_SHRINE_POS: Vec3 = Object.freeze({ x: 0, y: 0, z: -18.5 });
 export const SHRINE_INTERACT_RADIUS = 4.2;
 
 export const ARENA_OBSTACLES: readonly ArenaObstacle[] = [
-  // 4 symmetric gothic stone pillars leaving wide central strafe lanes
-  { id: "pillar-nw", kind: "pillar", x: -9.5, z: -9.5, halfW: 1.5, halfD: 1.5, height: 7.5 },
-  { id: "pillar-ne", kind: "pillar", x: 9.5, z: -9.5, halfW: 1.5, halfD: 1.5, height: 7.5 },
-  { id: "pillar-sw", kind: "pillar", x: -9.5, z: 9.5, halfW: 1.5, halfD: 1.5, height: 7.5 },
-  { id: "pillar-se", kind: "pillar", x: 9.5, z: 9.5, halfW: 1.5, halfD: 1.5, height: 7.5 },
-  // 4 destructible perimeter stone barricades guarding hidden caches
+  // Zone 2: 4 carved courtyard stone pillars leaving wide central strafe lanes
+  { id: "pillar-nw", kind: "pillar", x: -10.5, z: -8.5, halfW: 1.5, halfD: 1.5, height: 7.5 },
+  { id: "pillar-ne", kind: "pillar", x: 10.5, z: -8.5, halfW: 1.5, halfD: 1.5, height: 7.5 },
+  { id: "pillar-sw", kind: "pillar", x: -10.5, z: 8.5, halfW: 1.5, halfD: 1.5, height: 7.5 },
+  { id: "pillar-se", kind: "pillar", x: 10.5, z: 8.5, halfW: 1.5, halfD: 1.5, height: 7.5 },
+  // Zone 2: 4 destructible stone barricades guarding hidden caches
   {
     id: "barricade-n",
     kind: "barricade",
     x: 0,
-    z: -16.8,
+    z: -14.5,
     halfW: 2.8,
     halfD: 0.75,
     height: 1.45,
@@ -52,7 +80,7 @@ export const ARENA_OBSTACLES: readonly ArenaObstacle[] = [
     id: "barricade-s",
     kind: "barricade",
     x: 0,
-    z: 16.5,
+    z: 14.5,
     halfW: 2.8,
     halfD: 0.75,
     height: 1.45,
@@ -63,7 +91,7 @@ export const ARENA_OBSTACLES: readonly ArenaObstacle[] = [
   {
     id: "barricade-w",
     kind: "barricade",
-    x: -17.5,
+    x: -16.5,
     z: 0,
     halfW: 0.85,
     halfD: 3.0,
@@ -75,7 +103,7 @@ export const ARENA_OBSTACLES: readonly ArenaObstacle[] = [
   {
     id: "barricade-e",
     kind: "barricade",
-    x: 17.5,
+    x: 16.5,
     z: 0,
     halfW: 0.85,
     halfD: 3.0,
@@ -84,13 +112,13 @@ export const ARENA_OBSTACLES: readonly ArenaObstacle[] = [
     mantleable: true,
     cacheReward: "life-sigil",
   },
-  // 3 elevated 2.75m gothic battlements (north flanks + south wall) for high-ground & heavy landings
+  // Zone 2: 4 elevated 2.75m flanking battlements (clear of x in [-8, +8] Obsidian Gate portal)
   {
     id: "battlement-nw",
     kind: "battlement",
-    x: -12.5,
-    z: -20.5,
-    halfW: 5.5,
+    x: -14.5,
+    z: -19.8,
+    halfW: 5.0,
     halfD: 2.0,
     height: 2.75,
     mantleable: true,
@@ -98,29 +126,39 @@ export const ARENA_OBSTACLES: readonly ArenaObstacle[] = [
   {
     id: "battlement-ne",
     kind: "battlement",
-    x: 12.5,
-    z: -20.5,
-    halfW: 5.5,
+    x: 14.5,
+    z: -19.8,
+    halfW: 5.0,
     halfD: 2.0,
     height: 2.75,
     mantleable: true,
   },
   {
-    id: "battlement-s",
+    id: "battlement-w",
     kind: "battlement",
-    x: 0,
-    z: 20.8,
-    halfW: 7.5,
-    halfD: 2.0,
+    x: -19.8,
+    z: -8.5,
+    halfW: 2.0,
+    halfD: 4.5,
     height: 2.75,
     mantleable: true,
   },
-  // 4 mantleable 1.45m step-ledges bridging floor (0m) -> battlement (2.75m) within <= 1.8m rise
+  {
+    id: "battlement-e",
+    kind: "battlement",
+    x: 19.8,
+    z: -8.5,
+    halfW: 2.0,
+    halfD: 4.5,
+    height: 2.75,
+    mantleable: true,
+  },
+  // Zone 2: 4 mantleable 1.45m step-ledges bridging floor (0m) -> battlement (2.75m) within <= 1.8m rise
   {
     id: "ledge-nw",
     kind: "ledge",
-    x: -12.5,
-    z: -17.4,
+    x: -14.5,
+    z: -16.7,
     halfW: 2.2,
     halfD: 1.1,
     height: 1.45,
@@ -129,44 +167,94 @@ export const ARENA_OBSTACLES: readonly ArenaObstacle[] = [
   {
     id: "ledge-ne",
     kind: "ledge",
-    x: 12.5,
-    z: -17.4,
+    x: 14.5,
+    z: -16.7,
     halfW: 2.2,
     halfD: 1.1,
     height: 1.45,
     mantleable: true,
   },
   {
-    id: "ledge-sw",
+    id: "ledge-w",
     kind: "ledge",
-    x: -6.2,
-    z: 17.7,
-    halfW: 2.0,
-    halfD: 1.1,
+    x: -16.7,
+    z: -8.5,
+    halfW: 1.1,
+    halfD: 2.0,
     height: 1.45,
     mantleable: true,
   },
   {
-    id: "ledge-se",
+    id: "ledge-e",
     kind: "ledge",
-    x: 6.2,
-    z: 17.7,
-    halfW: 2.0,
-    halfD: 1.1,
+    x: 16.7,
+    z: -8.5,
+    halfW: 1.1,
+    halfD: 2.0,
     height: 1.45,
     mantleable: true,
+  },
+  // Zone 3: 4 sunken obsidian boss-pit cover spires (baseY = -1.2m) framing the central boss pit
+  {
+    id: "citadel-pillar-nw",
+    kind: "pillar",
+    x: -15.5,
+    z: -50.5,
+    halfW: 1.6,
+    halfD: 1.6,
+    height: 8.2,
+    baseY: ZONE_3_BASIN_FLOOR_Y,
+  },
+  {
+    id: "citadel-pillar-ne",
+    kind: "pillar",
+    x: 15.5,
+    z: -50.5,
+    halfW: 1.6,
+    halfD: 1.6,
+    height: 8.2,
+    baseY: ZONE_3_BASIN_FLOOR_Y,
+  },
+  {
+    id: "citadel-pillar-sw",
+    kind: "pillar",
+    x: -15.5,
+    z: -36.5,
+    halfW: 1.6,
+    halfD: 1.6,
+    height: 8.2,
+    baseY: ZONE_3_BASIN_FLOOR_Y,
+  },
+  {
+    id: "citadel-pillar-se",
+    kind: "pillar",
+    x: 15.5,
+    z: -36.5,
+    halfW: 1.6,
+    halfD: 1.6,
+    height: 8.2,
+    baseY: ZONE_3_BASIN_FLOOR_Y,
   },
 ];
 
 export const BRAZIER_PLACEMENTS: readonly BrazierPlacement[] = [
-  { x: -12.2, z: -12.2, height: 2.2 },
-  { x: 12.2, z: -12.2, height: 2.2 },
-  { x: -12.2, z: 12.2, height: 2.2 },
-  { x: 12.2, z: 12.2, height: 2.2 },
-  { x: -21.2, z: -8.5, height: 2.6 },
-  { x: 21.2, z: -8.5, height: 2.6 },
-  { x: -21.2, z: 8.5, height: 2.6 },
-  { x: 21.2, z: 8.5, height: 2.6 },
+  // Zone 1: Outer Rainy Viaduct
+  { x: -11.5, z: 40.0, height: 2.2 },
+  { x: 11.5, z: 40.0, height: 2.2 },
+  { x: -11.5, z: 26.0, height: 2.2 },
+  { x: 11.5, z: 26.0, height: 2.2 },
+  // Zone 2: Sentinel Courtyard
+  { x: -12.8, z: 11.5, height: 2.2 },
+  { x: 12.8, z: 11.5, height: 2.2 },
+  { x: -12.8, z: -11.5, height: 2.2 },
+  { x: 12.8, z: -11.5, height: 2.2 },
+  { x: -20.5, z: 4.5, height: 2.6 },
+  { x: 20.5, z: 4.5, height: 2.6 },
+  // Zone 3: Sunken Hell Citadel Boss Pit
+  { x: -18.5, z: -34.0, height: 2.4 },
+  { x: 18.5, z: -34.0, height: 2.4 },
+  { x: -18.5, z: -52.0, height: 2.4 },
+  { x: 18.5, z: -52.0, height: 2.4 },
 ];
 
 // Movement & Camera
@@ -259,43 +347,43 @@ export const KNIGHT_MELEE_RANGE = 2.9;
 export const KNIGHT_MELEE_DAMAGE = 26;
 
 export const WAVE_SPAWNS: readonly (readonly WaveSpawnEntry[])[] = [
-  // Wave 1: Siege Vanguard (Imp Stalkers + Metal & Energy Shield Soldiers)
+  // Wave 1 (Zone 1 — Outer Rainy Viaduct): Siege Vanguard before the Iron Siege Gate
   [
-    { kind: "imp-stalker", x: -6, z: -13 },
-    { kind: "imp-stalker", x: 6, z: -13 },
-    { kind: "shield-soldier-metal", x: -14, z: -4 },
-    { kind: "shield-soldier-energy", x: 14, z: -4 },
-    { kind: "imp-stalker", x: 0, z: -13.5 },
+    { kind: "imp-stalker", x: -5.5, z: 30.5 },
+    { kind: "imp-stalker", x: 5.5, z: 30.5 },
+    { kind: "shield-soldier-metal", x: -8.5, z: 25.0 },
+    { kind: "shield-soldier-energy", x: 8.5, z: 25.0 },
+    { kind: "imp-stalker", x: 0, z: 22.5 },
   ],
-  // Wave 2: Armored Assault (Hell Knight + Mancubus + Shield Soldiers + Imps)
+  // Wave 2 (Zone 2 — Sentinel Courtyard): Armored Assault
   [
-    { kind: "imp-stalker", x: -15.5, z: -13.5 },
-    { kind: "imp-stalker", x: 15.5, z: -13.5 },
-    { kind: "shield-soldier-metal", x: -14, z: 5.5 },
-    { kind: "shield-soldier-energy", x: 14, z: 5.5 },
-    { kind: "hell-knight", x: -4.5, z: -12.5 },
-    { kind: "mancubus", x: 4.5, z: -12.5 },
+    { kind: "imp-stalker", x: -13.5, z: -2.0 },
+    { kind: "imp-stalker", x: 13.5, z: -2.0 },
+    { kind: "shield-soldier-metal", x: -7.0, z: 4.0 },
+    { kind: "shield-soldier-energy", x: 7.0, z: 4.0 },
+    { kind: "hell-knight", x: -4.5, z: -10.5 },
+    { kind: "mancubus", x: 4.5, z: -10.5 },
   ],
-  // Wave 3: Leader Demon Warband (Golden Morale Shield linked to warband)
+  // Wave 3 (Zone 2 — Sentinel Courtyard): Leader Demon Warband (Golden Morale Shield)
   [
-    { kind: "leader-demon", x: 0, z: -12.5, moraleLinkGroupId: 1 },
-    { kind: "hell-knight", x: -5.5, z: -12.5, moraleLinkGroupId: 1 },
-    { kind: "shield-soldier-metal", x: -14, z: -4, moraleLinkGroupId: 1 },
-    { kind: "shield-soldier-energy", x: 14, z: -4, moraleLinkGroupId: 1 },
-    { kind: "imp-stalker", x: -14, z: 5.5, moraleLinkGroupId: 1 },
-    { kind: "imp-stalker", x: 14, z: 5.5, moraleLinkGroupId: 1 },
-    { kind: "mancubus", x: 5.5, z: -12.5 },
+    { kind: "leader-demon", x: 0, z: -10.5, moraleLinkGroupId: 1 },
+    { kind: "hell-knight", x: -5.5, z: -10.5, moraleLinkGroupId: 1 },
+    { kind: "shield-soldier-metal", x: -13.5, z: -1.5, moraleLinkGroupId: 1 },
+    { kind: "shield-soldier-energy", x: 13.5, z: -1.5, moraleLinkGroupId: 1 },
+    { kind: "imp-stalker", x: -13.5, z: 4.5, moraleLinkGroupId: 1 },
+    { kind: "imp-stalker", x: 13.5, z: 4.5, moraleLinkGroupId: 1 },
+    { kind: "mancubus", x: 5.5, z: -10.5 },
   ],
-  // Wave 4: Vagary Champion Boss Encounter
+  // Wave 4 (Zone 3 — Sunken Hell Citadel Boss Pit): Vagary Champion Boss Encounter
   [
-    { kind: "vagary-champion", x: 0, z: -11.5 },
-    { kind: "imp-stalker", x: -14.5, z: -4 },
-    { kind: "imp-stalker", x: 14.5, z: -4 },
-    { kind: "shield-soldier-energy", x: -14, z: 5.5 },
-    { kind: "shield-soldier-metal", x: 14, z: 5.5 },
+    { kind: "vagary-champion", x: 0, z: -46.0 },
+    { kind: "imp-stalker", x: -10.5, z: -42.0 },
+    { kind: "imp-stalker", x: 10.5, z: -42.0 },
+    { kind: "shield-soldier-energy", x: -9.5, z: -36.5 },
+    { kind: "shield-soldier-metal", x: 9.5, z: -36.5 },
   ],
-  // Wave 5: Atlan Mech vs. Hell Titan Climax
-  [{ kind: "hell-titan", x: 0, z: -10 }],
+  // Wave 5 (Zone 3 — Titan Warfront): Atlan Mech vs. Hell Titan Climax
+  [{ kind: "hell-titan", x: 0, z: -48.0 }],
 ];
 
 // Color Tokens (6 Orthogonal Combat Signals + Gothic Metal Palette)

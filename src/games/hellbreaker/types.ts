@@ -12,6 +12,8 @@ export type InputMode = "keyboard-mouse" | "gamepad";
 
 export type BiomeMood = "siege-rain" | "hell-citadel" | "boss-acid" | "atlan-warfront";
 
+export type SiegeZoneId = "viaduct" | "courtyard" | "citadel" | "warfront";
+
 export type WeaponId =
   | "combat-shotgun"
   | "super-shotgun"
@@ -134,6 +136,7 @@ export type HellbreakerModelId =
   | "vm-bfc"
   | "vm-melee-flail"
   | "vm-melee-gauntlet"
+  | "vm-atlan-gauntlet"
   | "enemy-imp-stalker"
   | "enemy-shield-soldier"
   | "enemy-hell-knight"
@@ -235,6 +238,7 @@ export interface ArenaObstacle {
   readonly halfW: number;
   readonly halfD: number;
   readonly height: number;
+  readonly baseY?: number;
   readonly destructible?: boolean;
   readonly mantleable?: boolean;
   readonly cacheReward?: "gold" | "ruby" | "life-sigil";
@@ -505,6 +509,7 @@ export type SimEvent =
       readonly brokeBarricade: boolean;
     }
   | { readonly kind: "barricade-shatter"; readonly obstacleId: string; readonly position: Vec3 }
+  | { readonly kind: "gate-breached"; readonly gate: 1 | 2; readonly position: Vec3 }
   | {
       readonly kind: "melee-swing";
       readonly meleeId: MeleeWeaponId;
@@ -580,6 +585,10 @@ export interface SimSnapshot {
   readonly mode: GameMode;
   readonly simMode: SimulationMode;
   readonly biomeMood: BiomeMood;
+  readonly activeZone: SiegeZoneId;
+  readonly zoneGate1Open: boolean;
+  readonly zoneGate2Open: boolean;
+  readonly zoneGate1Breachable: boolean;
   readonly wave: number;
   readonly totalWaves: number;
   readonly enemiesRemaining: number;
@@ -654,6 +663,9 @@ export interface HellbreakerDebugState extends Record<string, unknown> {
   readonly mode: GameMode;
   readonly simMode: SimulationMode;
   readonly biomeMood: BiomeMood;
+  readonly activeZone: SiegeZoneId;
+  readonly zoneGate1Open: boolean;
+  readonly zoneGate2Open: boolean;
   readonly inputMode: InputMode;
   readonly frozen: boolean;
   readonly worldRevision: number;
@@ -690,6 +702,10 @@ export interface HellbreakerDebugState extends Record<string, unknown> {
   readonly playerPitch: number;
   readonly activeLights: number;
   readonly modelsLoaded: number;
+  readonly drawCalls: number;
+  readonly activeTriangles: number;
+  readonly lastFrameMainThreadMs: number;
+  readonly decodedTextureMB: number;
   readonly controlsGuideOpen: boolean;
   readonly slidersPanelOpen: boolean;
   readonly pointerLocked: boolean;

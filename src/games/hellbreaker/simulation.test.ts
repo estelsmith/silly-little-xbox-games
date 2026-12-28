@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  ARENA_HALF_SIZE,
   ARENA_OBSTACLES,
+  ATLAN_PLAYER_START_POS,
   BASE_FOV_RAD,
+  BOSS_PIT_PLAYER_START_POS,
   HEAVY_LANDING_STAGGER_SEC,
   IMP_MAX_HP,
   IMP_PROJECTILE_DAMAGE,
@@ -14,6 +15,7 @@ import {
   PLAYER_MAX_ARMOR,
   PLAYER_MAX_HP,
   PLAYER_RADIUS,
+  PLAYER_START_POS,
   SENTINEL_SHRINE_POS,
   SHIELD_GUARD_BREAK_SEC,
   SHIELD_MAX_HP,
@@ -29,6 +31,14 @@ import {
   WEAPON_SWAP_CROSS_SEC,
   WEAPON_SWAP_VARIANT_SEC,
   WEAPON_WHEEL_TIME_SCALE,
+  ZONE_1_HALF_W,
+  ZONE_1_MAX_Z,
+  ZONE_3_BASIN_FLOOR_Y,
+  ZONE_3_HALF_W,
+  ZONE_3_MIN_Z,
+  ZONE_GATE_1_AUTO_OPEN_SEC,
+  ZONE_GATE_1_Z,
+  ZONE_GATE_2_Z,
 } from "./constants.ts";
 import { ENEMY_ARCHETYPES } from "./enemies.ts";
 import { getParryWindowSec } from "./progression.ts";
@@ -221,14 +231,22 @@ describe("HellbreakerSimulation", () => {
       expect(knight?.hp).toBeLessThan(ENEMY_ARCHETYPES["hell-knight"].maxHp);
     });
 
-    it("clamps player to arena perimeter and resolves pillar AABB collisions", () => {
+    it("clamps player to 3-zone arena perimeters and resolves pillar AABB collisions", () => {
       const sim = new HellbreakerSimulation(true);
       sim.clearEnemiesAndProjectiles();
 
-      sim.setPlayerPose(50, 0, -50, 0, 0);
+      // Zone 1 Viaduct outer bounds (+X and +Z)
+      sim.setPlayerPose(50, 0, 80, 0, 0);
       let p = sim.getSnapshot().player;
-      expect(p.x).toBeCloseTo(ARENA_HALF_SIZE - PLAYER_RADIUS, 3);
-      expect(p.z).toBeCloseTo(-(ARENA_HALF_SIZE - PLAYER_RADIUS), 3);
+      expect(p.x).toBeCloseTo(ZONE_1_HALF_W - PLAYER_RADIUS, 3);
+      expect(p.z).toBeCloseTo(ZONE_1_MAX_Z - PLAYER_RADIUS, 3);
+
+      // Zone 3 Sunken Boss Pit outer bounds (+X and -Z)
+      sim.setPlayerPose(50, ZONE_3_BASIN_FLOOR_Y, -90, 0, 0);
+      p = sim.getSnapshot().player;
+      expect(p.x).toBeCloseTo(ZONE_3_HALF_W - PLAYER_RADIUS, 3);
+      expect(p.z).toBeCloseTo(ZONE_3_MIN_Z + PLAYER_RADIUS, 3);
+      expect(p.y).toBeCloseTo(ZONE_3_BASIN_FLOOR_Y, 3);
 
       const pillar = ARENA_OBSTACLES[0];
       expect(pillar).toBeDefined();
@@ -1060,8 +1078,8 @@ describe("HellbreakerSimulation", () => {
       expect(s0.boss.isTitan).toBe(true);
       expect(sim.openShrine()).toBe(false); // Shrine unavailable in Atlan mode
 
-      // Position near Hell Titan and execute 3-hit Punch Combo (+15% per hit = 45%)
-      sim.setPlayerPose(0, 0, -2, Math.PI, 0);
+      // Position near Hell Titan in Zone 3 Warfront and execute 3-hit Punch Combo (+15% per hit)
+      sim.setPlayerPose(0, ZONE_3_BASIN_FLOOR_Y, -36, Math.PI, 0);
       const punchEv1 = stepFrames(sim, 1, 1 / 60, makeInput({ fireJustPressed: true }));
       expect(punchEv1.some((e) => e.kind === "atlan-punch" && e.comboStep === 1 && e.hit)).toBe(
         true,
@@ -1076,7 +1094,16 @@ describe("HellbreakerSimulation", () => {
       stepFrames(sim, 5, 1 / 60);
       sim.step(1 / 60, makeInput({ blockJustPressed: true }));
       const pAfterDodge1 = sim.getSnapshot().player;
-      sim.spawnProjectile("green-surge", pAfterDodge1.x, 4.0, pAfterDodge1.z - 0.6, 0, 0, 18, 40);
+      sim.spawnProjectile(
+        "green-surge",
+        pAfterDodge1.x,
+        pAfterDodge1.y + 4.0,
+        pAfterDodge1.z - 0.6,
+        0,
+        0,
+        18,
+        40,
+      );
       const dodgeEv = stepFrames(sim, 3, 1 / 60);
       expect(dodgeEv.some((e) => e.kind === "atlan-perfect-dodge")).toBe(true);
       expect(sim.getSnapshot().atlan.specialCharge).toBe(70);
@@ -1085,7 +1112,16 @@ describe("HellbreakerSimulation", () => {
       stepFrames(sim, 55, 1 / 60);
       sim.step(1 / 60, makeInput({ jumpJustPressed: true }));
       const pAfterDodge2 = sim.getSnapshot().player;
-      sim.spawnProjectile("red-fire", pAfterDodge2.x, 4.0, pAfterDodge2.z - 0.6, 0, 0, 18, 40);
+      sim.spawnProjectile(
+        "red-fire",
+        pAfterDodge2.x,
+        pAfterDodge2.y + 4.0,
+        pAfterDodge2.z - 0.6,
+        0,
+        0,
+        18,
+        40,
+      );
       stepFrames(sim, 8, 1 / 60); // wait out 60ms parry hitstop
       expect(sim.getSnapshot().atlan.finisherReady).toBe(true);
 
@@ -1107,7 +1143,7 @@ describe("HellbreakerSimulation", () => {
       // Finish off Titan -> Run Victory!
       while (sim.getMode() === "playing") {
         sim.setPlayerVitals(1000);
-        sim.setPlayerPose(0, 0, -2, Math.PI, 0);
+        sim.setPlayerPose(0, ZONE_3_BASIN_FLOOR_Y, -36, Math.PI, 0);
         sim.step(1 / 60, makeInput({ fireJustPressed: true }));
         stepFrames(sim, 25, 1 / 60);
       }
@@ -1118,7 +1154,13 @@ describe("HellbreakerSimulation", () => {
     it("resets Atlan Finisher Meter and finisherReady when taking an unblocked hit", () => {
       const sim = new HellbreakerSimulation(true);
       sim.startAtlanShowcase();
-      sim.setPlayerPose(0, 0, -2, Math.PI, 0);
+      sim.setPlayerPose(
+        ATLAN_PLAYER_START_POS.x,
+        ATLAN_PLAYER_START_POS.y,
+        ATLAN_PLAYER_START_POS.z,
+        Math.PI,
+        0,
+      );
 
       // Build charge via two punches (+30%) + two perfect dodges (+80% -> capped at 100%)
       sim.step(1 / 60, makeInput({ fireJustPressed: true }));
@@ -1127,13 +1169,13 @@ describe("HellbreakerSimulation", () => {
       stepFrames(sim, 5, 1 / 60);
       sim.step(1 / 60, makeInput({ blockJustPressed: true }));
       let p = sim.getSnapshot().player;
-      sim.spawnProjectile("green-surge", p.x, 4.0, p.z - 0.6, 0, 0, 18, 40);
+      sim.spawnProjectile("green-surge", p.x, p.y + 4.0, p.z - 0.6, 0, 0, 18, 40);
       stepFrames(sim, 8, 1 / 60);
 
       stepFrames(sim, 50, 1 / 60);
       sim.step(1 / 60, makeInput({ jumpJustPressed: true }));
       p = sim.getSnapshot().player;
-      sim.spawnProjectile("red-fire", p.x, 4.0, p.z - 0.6, 0, 0, 18, 40);
+      sim.spawnProjectile("red-fire", p.x, p.y + 4.0, p.z - 0.6, 0, 0, 18, 40);
       stepFrames(sim, 8, 1 / 60);
       expect(sim.getSnapshot().atlan.specialCharge).toBe(100);
       expect(sim.getSnapshot().atlan.finisherReady).toBe(true);
@@ -1142,7 +1184,7 @@ describe("HellbreakerSimulation", () => {
       stepFrames(sim, 30, 1 / 60);
       const hullBefore = sim.getSnapshot().atlan.hullHp;
       p = sim.getSnapshot().player;
-      sim.spawnProjectile("red-fire", p.x, 4.0, p.z - 0.5, 0, 0, 18, 40);
+      sim.spawnProjectile("red-fire", p.x, p.y + 4.0, p.z - 0.5, 0, 0, 18, 40);
       const hitEv = stepFrames(sim, 5, 1 / 60);
       expect(hitEv.some((e) => e.kind === "player-damage")).toBe(true);
       const afterHit = sim.getSnapshot().atlan;
@@ -1293,10 +1335,10 @@ describe("HellbreakerSimulation", () => {
 
       // Atlan Rocket Punch at >= 50% charge + Atlan defeat path
       sim.startAtlanShowcase();
-      sim.setPlayerPose(0, 0, -2, Math.PI, 0);
+      sim.setPlayerPose(0, ZONE_3_BASIN_FLOOR_Y, -36, Math.PI, 0);
       sim.step(1 / 60, makeInput({ blockJustPressed: true }));
       const pa = sim.getSnapshot().player;
-      sim.spawnProjectile("green-surge", pa.x, 4, pa.z - 0.5, 0, 0, 18, 40);
+      sim.spawnProjectile("green-surge", pa.x, pa.y + 4, pa.z - 0.5, 0, 0, 18, 40);
       stepFrames(sim, 8, 1 / 60); // 40% charge
       sim.step(1 / 60, makeInput({ fireJustPressed: true })); // +15% -> 55%
       stepFrames(sim, 8, 1 / 60);
@@ -1304,11 +1346,202 @@ describe("HellbreakerSimulation", () => {
       expect(sim.consumeEvents().some((e) => e.kind === "atlan-finisher")).toBe(true);
       sim.setPlayerVitals(10);
       const pa2 = sim.getSnapshot().player;
-      sim.spawnProjectile("red-fire", pa2.x, 4, pa2.z - 0.5, 0, 0, 18, 50);
+      sim.spawnProjectile("red-fire", pa2.x, pa2.y + 4, pa2.z - 0.5, 0, 0, 18, 50);
       stepFrames(sim, 5, 1 / 60);
       expect(sim.getMode()).toBe("defeat");
       sim.forceOutcome("defeat");
       expect(sim.getSnapshot().atlan.hullHp).toBe(0);
+    });
+  });
+
+  describe("3-Zone Gothic Siege Progression, Breach Gates & Sunken Boss Pit Ramp", () => {
+    it("starts on Outer Rainy Viaduct behind closed Iron Siege Gate, arms breach on Wave 1 clear, and smashes into Courtyard via Shield Charge", () => {
+      const sim = new HellbreakerSimulation(true);
+      const liveRef = sim.getLiveView();
+      expect(liveRef.activeZone).toBe("viaduct");
+      expect(liveRef.zoneGate1Open).toBe(false);
+      expect(liveRef.zoneGate2Open).toBe(false);
+      expect(liveRef.zoneGate1Breachable).toBe(false);
+      expect(liveRef.player.z).toBeCloseTo(PLAYER_START_POS.z, 3);
+
+      // Cannot sprint north past closed Iron Siege Gate (z = +18)
+      sim.setPlayerPose(0, 0, 20.5, Math.PI, 0);
+      stepFrames(sim, 40, 1 / 60, makeInput({ moveY: -1 }));
+      expect(sim.getLiveView().player.z).toBeGreaterThanOrEqual(
+        ZONE_GATE_1_Z + PLAYER_RADIUS - 0.01,
+      );
+      expect(sim.getLiveView().activeZone).toBe("viaduct");
+
+      // Clear Wave 1 enemies -> arms zoneGate1Breachable without immediately skipping to Wave 2
+      sim.clearEnemiesAndProjectiles();
+      sim.spawnEnemy("imp-stalker", 0, 22, "advance");
+      sim.setPlayerPose(0, 0, 25.5, Math.PI, 0);
+      sim.equipWeapon("super-shotgun", true);
+      sim.step(1 / 60, makeInput({ fireJustPressed: true }));
+      stepFrames(sim, 2, 1 / 60);
+
+      const armed = sim.getLiveView();
+      expect(armed).toBe(liveRef); // zero-alloc live view preserved!
+      expect(armed.wave).toBe(1);
+      expect(armed.zoneGate1Open).toBe(false);
+      expect(armed.zoneGate1Breachable).toBe(true);
+      expect(armed.activeWaypoint?.label).toBe("BREACH IRON SIEGE GATE");
+
+      // Shield Charge smashes through Gate 1 -> emits gate-breached (gate: 1), opens Gate 1, enters Courtyard & starts Wave 2!
+      sim.setPlayerPose(0, 0, 21.5, Math.PI, 0);
+      sim.step(1 / 60, makeInput({ shieldChargeJustPressed: true }));
+      const breachEvents = stepFrames(sim, 20, 1 / 60);
+      expect(breachEvents).toContainEqual({
+        kind: "gate-breached",
+        gate: 1,
+        position: { x: 0, y: 1.5, z: ZONE_GATE_1_Z },
+      });
+      expect(breachEvents).toContainEqual({
+        kind: "wave-started",
+        wave: 2,
+        isBossWave: false,
+        isAtlanWave: false,
+      });
+
+      const afterBreach = sim.getSnapshot();
+      expect(afterBreach.zoneGate1Open).toBe(true);
+      expect(afterBreach.zoneGate1Breachable).toBe(false);
+      expect(afterBreach.wave).toBe(2);
+      expect(afterBreach.activeZone).toBe("courtyard");
+      expect(afterBreach.player.z).toBeLessThan(ZONE_GATE_1_Z);
+    });
+
+    it("supports Gate 1 breach via Heavy Melee, Shotgun blast, Shield Throw, and anti-stall auto-open fallback", () => {
+      // 1. Heavy Melee breach
+      const simMelee = new HellbreakerSimulation(true);
+      simMelee.clearEnemiesAndProjectiles();
+      simMelee.spawnEnemy("imp-stalker", 0, 22, "advance");
+      simMelee.setPlayerPose(0, 0, 25, Math.PI, 0);
+      simMelee.equipWeapon("super-shotgun", true);
+      simMelee.step(1 / 60, makeInput({ fireJustPressed: true }));
+      stepFrames(simMelee, 2, 1 / 60);
+      expect(simMelee.getSnapshot().zoneGate1Breachable).toBe(true);
+
+      simMelee.setPlayerPose(0, 0, 21.0, Math.PI, 0);
+      simMelee.step(1 / 60, makeInput({ meleeJustPressed: true }));
+      const meleeEv = simMelee.consumeEvents();
+      expect(meleeEv.some((e) => e.kind === "gate-breached" && e.gate === 1)).toBe(true);
+      expect(simMelee.getSnapshot().wave).toBe(2);
+
+      // 2. Shotgun blast breach
+      const simFire = new HellbreakerSimulation(true);
+      simFire.clearEnemiesAndProjectiles();
+      simFire.spawnEnemy("imp-stalker", 0, 26, "advance");
+      simFire.setPlayerPose(0, 0, 29, Math.PI, 0);
+      simFire.equipWeapon("super-shotgun", true);
+      simFire.step(1 / 60, makeInput({ fireJustPressed: true }));
+      stepFrames(simFire, 65, 1 / 60);
+      expect(simFire.getSnapshot().zoneGate1Breachable).toBe(true);
+      simFire.step(1 / 60, makeInput({ fireJustPressed: true }));
+      expect(simFire.consumeEvents().some((e) => e.kind === "gate-breached" && e.gate === 1)).toBe(
+        true,
+      );
+      expect(simFire.getSnapshot().zoneGate1Open).toBe(true);
+
+      // 2b. Shield Throw breach
+      const simThrow = new HellbreakerSimulation(true);
+      simThrow.clearEnemiesAndProjectiles();
+      simThrow.spawnEnemy("imp-stalker", 0, 22, "advance");
+      simThrow.setPlayerPose(0, 0, 25, Math.PI, 0);
+      simThrow.equipWeapon("super-shotgun", true);
+      simThrow.step(1 / 60, makeInput({ fireJustPressed: true }));
+      stepFrames(simThrow, 2, 1 / 60);
+      expect(simThrow.getSnapshot().zoneGate1Breachable).toBe(true);
+      simThrow.step(1 / 60, makeInput({ shieldThrowJustPressed: true }));
+      const throwEv = stepFrames(simThrow, 20, 1 / 60);
+      expect(throwEv.some((e) => e.kind === "gate-breached" && e.gate === 1)).toBe(true);
+      expect(simThrow.getSnapshot().zoneGate1Open).toBe(true);
+
+      // 3. Anti-stall auto-open after ZONE_GATE_1_AUTO_OPEN_SEC
+      const simAuto = new HellbreakerSimulation(true);
+      simAuto.clearEnemiesAndProjectiles();
+      simAuto.spawnEnemy("imp-stalker", 0, 34, "advance");
+      simAuto.setPlayerPose(0, 0, 38, Math.PI, 0);
+      simAuto.equipWeapon("super-shotgun", true);
+      simAuto.step(1 / 60, makeInput({ fireJustPressed: true }));
+      stepFrames(simAuto, 2, 1 / 60);
+      expect(simAuto.getSnapshot().zoneGate1Breachable).toBe(true);
+      const autoEv = stepFrames(simAuto, Math.ceil((ZONE_GATE_1_AUTO_OPEN_SEC + 0.2) * 60), 1 / 60);
+      expect(autoEv.some((e) => e.kind === "gate-breached" && e.gate === 1)).toBe(true);
+      expect(simAuto.getSnapshot().zoneGate1Open).toBe(true);
+      expect(simAuto.getSnapshot().wave).toBe(2);
+    });
+
+    it("opens Gate 2 after Wave 3 Leader Demon and supports continuous -1.2m Sunken Boss Pit ramp physics", () => {
+      const sim = new HellbreakerSimulation(true);
+      sim.forceWave(3);
+      expect(sim.getSnapshot().zoneGate1Open).toBe(true);
+      expect(sim.getSnapshot().zoneGate2Open).toBe(false);
+      expect(sim.getSnapshot().activeZone).toBe("courtyard");
+
+      // Closed Gate 2 blocks movement at z = -22 + PLAYER_RADIUS
+      sim.setPlayerPose(0, 0, -20.5, Math.PI, 0);
+      stepFrames(sim, 30, 1 / 60, makeInput({ moveY: -1 }));
+      expect(sim.getSnapshot().player.z).toBeGreaterThanOrEqual(
+        ZONE_GATE_2_Z + PLAYER_RADIUS - 0.01,
+      );
+
+      // Clear Wave 3 -> opens Gate 2, emits gate-breached (gate: 2), spawns Wave 4 Vagary Champion in Zone 3 Boss Pit!
+      sim.clearEnemiesAndProjectiles();
+      sim.spawnEnemy("imp-stalker", 0, -10, "advance");
+      sim.setPlayerPose(0, 0, -6, Math.PI, 0);
+      sim.equipWeapon("super-shotgun", true);
+      sim.step(1 / 60, makeInput({ fireJustPressed: true }));
+      const w4Ev = [...sim.consumeEvents(), ...stepFrames(sim, 2, 1 / 60)];
+      expect(w4Ev).toContainEqual({
+        kind: "gate-breached",
+        gate: 2,
+        position: { x: 0, y: 1.5, z: ZONE_GATE_2_Z },
+      });
+      expect(w4Ev).toContainEqual({
+        kind: "wave-started",
+        wave: 4,
+        isBossWave: true,
+        isAtlanWave: false,
+      });
+
+      const snapW4 = sim.getSnapshot();
+      expect(snapW4.zoneGate2Open).toBe(true);
+      expect(snapW4.wave).toBe(4);
+      const vagary = snapW4.enemies.find((e) => e.kind === "vagary-champion");
+      expect(vagary).toBeDefined();
+      expect(vagary?.y).toBeCloseTo(ZONE_3_BASIN_FLOOR_Y, 4);
+
+      // Walk smoothly down the stepped stone ramp (z = -21 -> -30) keeping grounded & descending to -1.2m
+      sim.clearEnemiesAndProjectiles();
+      sim.setPlayerPose(0, 0, -21, Math.PI, 0);
+      stepFrames(sim, 70, 1 / 60, makeInput({ moveY: -1 }));
+      const inPit = sim.getSnapshot();
+      expect(inPit.activeZone).toBe("citadel");
+      expect(inPit.player.z).toBeLessThan(-28);
+      expect(inPit.player.y).toBeCloseTo(ZONE_3_BASIN_FLOOR_Y, 3);
+      expect(inPit.player.grounded).toBe(true);
+
+      // Walk back up ramp to Courtyard (y = 0)
+      sim.setPlayerPose(0, ZONE_3_BASIN_FLOOR_Y, -29, 0, 0);
+      stepFrames(sim, 70, 1 / 60, makeInput({ moveY: -1 }));
+      const backUp = sim.getSnapshot();
+      expect(backUp.activeZone).toBe("courtyard");
+      expect(backUp.player.y).toBeCloseTo(0, 3);
+      expect(backUp.player.grounded).toBe(true);
+
+      // Verify goToZone across all 4 zones + Boss Pit acid pool flush at -1.15m
+      sim.goToZone("viaduct");
+      expect(sim.getSnapshot().activeZone).toBe("viaduct");
+      sim.goToZone("courtyard");
+      expect(sim.getSnapshot().activeZone).toBe("courtyard");
+      sim.goToZone("citadel");
+      expect(sim.getSnapshot().activeZone).toBe("citadel");
+      expect(sim.getSnapshot().player.z).toBeCloseTo(BOSS_PIT_PLAYER_START_POS.z, 2);
+      expect(sim.getSnapshot().player.y).toBeCloseTo(ZONE_3_BASIN_FLOOR_Y, 3);
+      sim.goToZone("warfront");
+      expect(sim.getSnapshot().activeZone).toBe("warfront");
+      expect(sim.getSnapshot().atlan.active).toBe(true);
     });
   });
 });

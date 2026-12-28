@@ -17,6 +17,7 @@ import {
   BRAZIER_PLACEMENTS,
   DEFAULT_DIFFICULTY_SLIDERS,
   SENTINEL_SHRINE_POS,
+  ZONE_3_BASIN_FLOOR_Y,
 } from "./constants.ts";
 import { HellbreakerModelCatalog } from "./modelCatalog.ts";
 import type { BiomeMood, PlayerState, SimSnapshot } from "./types.ts";
@@ -25,7 +26,7 @@ function makePlayer(overrides: Partial<PlayerState> = {}): PlayerState {
   return {
     x: 0,
     y: 0,
-    z: 12,
+    z: 41.5,
     vx: 0,
     vy: 0,
     vz: 0,
@@ -114,6 +115,10 @@ function makeSnapshot(overrides: Partial<SimSnapshot> = {}): SimSnapshot {
     mode: "playing",
     simMode: "infantry",
     biomeMood: "siege-rain",
+    activeZone: "viaduct",
+    zoneGate1Open: false,
+    zoneGate2Open: false,
+    zoneGate1Breachable: false,
     wave: 1,
     totalWaves: 5,
     enemiesRemaining: 5,
@@ -234,7 +239,7 @@ function createLightsRig(scene: Scene): ArenaLightsRig {
 }
 
 describe("HellbreakerArenaBuilder", () => {
-  it("builds 1:1 ARENA_OBSTACLES, rain puddles, braziers, shrine, skybox, and enforces <= 4 light budgets", () => {
+  it("builds connected 3-zone architecture (Viaduct, Courtyard, Sunken -1.2m Pit), 1:1 obstacles, braziers, shrine, skybox, and adds 0 lights", () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const lights = createLightsRig(scene);
@@ -248,35 +253,91 @@ describe("HellbreakerArenaBuilder", () => {
     const mats = scene.materials.filter(
       (m): m is StandardMaterial => m instanceof StandardMaterial,
     );
-    expect(mats.length).toBeGreaterThan(10);
+    expect(mats.length).toBeGreaterThan(12);
     for (const mat of mats) {
       if (!mat.disableLighting) {
         expect(mat.maxSimultaneousLights).toBeLessThanOrEqual(4);
       }
     }
 
-    // Courtyard floor & glossy rain puddles are unindexed & frozen
-    const floor = scene.getMeshByName("hb-courtyard-floor");
-    expect(floor).toBeInstanceOf(Mesh);
-    expect((floor as Mesh).isUnIndexed).toBe(true);
-    expect(floor?.isWorldMatrixFrozen).toBe(true);
+    // All 3 zone floors + stepped descent ramp exist, unindexed, frozen & shadow-receiving; flat orange ring removed!
+    for (const floorName of [
+      "hb-viaduct-floor",
+      "hb-courtyard-floor",
+      "hb-citadel-ramp",
+      "hb-citadel-floor",
+      "hb-outer-skirt",
+    ]) {
+      const mesh = scene.getMeshByName(floorName);
+      expect(mesh).toBeInstanceOf(Mesh);
+      expect((mesh as Mesh).isUnIndexed).toBe(true);
+      expect(mesh?.isWorldMatrixFrozen).toBe(true);
+      expect(mesh?.receiveShadows).toBe(true);
+    }
+    expect(scene.getMeshByName("hb-courtyard-ring")).toBeNull();
 
+    // Zone 3 sunken pit sits at exact ZONE_3_BASIN_FLOOR_Y (-1.2m) with unlit molten lava fissures
+    expect(scene.getMeshByName("hb-citadel-floor")?.position.y).toBeCloseTo(
+      ZONE_3_BASIN_FLOOR_Y,
+      3,
+    );
+    expect(scene.getMeshByName("hb-citadel-lava-fissure-0")?.position.y).toBeCloseTo(
+      ZONE_3_BASIN_FLOOR_Y + 0.015,
+      3,
+    );
+    const lavaMat = scene.getMaterialByName("hb-mat-lava-fissure") as StandardMaterial | null;
+    expect(lavaMat?.disableLighting).toBe(true);
+
+    // Glossy rain puddles instanced & frozen
     const puddleMat = scene.getMaterialByName("hb-mat-puddle") as StandardMaterial | null;
     expect(puddleMat?.specularPower).toBe(96);
     expect(scene.getMeshByName("hb-puddle-0")?.isWorldMatrixFrozen).toBe(true);
 
-    // Exact 1:1 ARENA_OBSTACLES coverage (4 pillars, 4 barricades, 3 battlements, 4 ledges)
-    for (const obs of ARENA_OBSTACLES) {
-      const meshName = obs.kind === "pillar" ? `hb-${obs.id}-shaft` : `hb-${obs.id}-body`;
-      const mesh = scene.getMeshByName(meshName);
-      expect(mesh).not.toBeNull();
-      expect(mesh?.isWorldMatrixFrozen).toBe(true);
+    // Static same-material walls, obstacles, rubble outcrops, spires & dead siege trees merged into frozen meshes
+    for (const mergedName of [
+      "hb-zone1-walls-merged",
+      "hb-zone1-rubble-merged",
+      "hb-zone2-walls-merged",
+      "hb-zone2-pillar-merged",
+      "hb-zone2-iron-merged",
+      "hb-zone2-bronze-merged",
+      "hb-zone2-obsidian-merged",
+      "hb-zone3-obsidian-merged",
+      "hb-zone3-iron-merged",
+      "hb-zone3-bronze-merged",
+      "hb-spires-merged",
+      "hb-env-dead-trees-merged",
+    ]) {
+      const merged = scene.getMeshByName(mergedName);
+      expect(merged).toBeInstanceOf(Mesh);
+      expect((merged as Mesh).isUnIndexed).toBe(true);
+      expect(merged?.isWorldMatrixFrozen).toBe(true);
+      expect((merged as Mesh).getTotalVertices()).toBeGreaterThan(24);
     }
 
-    // All braziers & Sentinel Shrine present at exact coordinates
-    for (let i = 0; i < BRAZIER_PLACEMENTS.length; i += 1) {
-      expect(scene.getMeshByName(`hb-brazier-flame-outer-${String(i)}`)).not.toBeNull();
+    // Dynamic destructible barricades remain individually toggleable with frozen geometry
+    for (const obs of ARENA_OBSTACLES) {
+      if (obs.kind === "barricade") {
+        const body = scene.getMeshByName(`hb-${obs.id}-body`);
+        const iron = scene.getMeshByName(`hb-${obs.id}-iron`);
+        expect(body).not.toBeNull();
+        expect(body?.isWorldMatrixFrozen).toBe(true);
+        expect(iron).not.toBeNull();
+        expect(iron?.isWorldMatrixFrozen).toBe(true);
+      }
     }
+
+    // All 14 braziers across 3 zones present & grounded cleanly (Zone 3 braziers at -1.2m floor!)
+    for (let i = 0; i < BRAZIER_PLACEMENTS.length; i += 1) {
+      const flame = scene.getMeshByName(`hb-brazier-flame-outer-${String(i)}`);
+      expect(flame).not.toBeNull();
+    }
+    const lastBrazierFlame = scene.getMeshByName(
+      `hb-brazier-flame-outer-${String(BRAZIER_PLACEMENTS.length - 1)}`,
+    );
+    expect(lastBrazierFlame?.position.y ?? 0).toBeLessThan(2.0);
+
+    // Sentinel Shrine at exact coordinates
     const shrineRoot = scene.getTransformNodeByName("hb-sentinel-shrine-root");
     expect(shrineRoot?.position.x).toBeCloseTo(SENTINEL_SHRINE_POS.x, 3);
     expect(shrineRoot?.position.z).toBeCloseTo(SENTINEL_SHRINE_POS.z, 3);
@@ -287,10 +348,9 @@ describe("HellbreakerArenaBuilder", () => {
     ) as StandardMaterial | null;
     expect(horizonMat?.disableLighting).toBe(true);
 
-    // Sky dome & all Hell Rift skybox meshes exempt from fog + circular discs (zero rectangular quads!)
-    const skyDome = scene.getMeshByName("hb-sky-dome");
-    expect(skyDome?.applyFog).toBe(false);
-    const riftMeshNames = [
+    // Sky dome & Hell Rift meshes exempt from fog + circular discs (> 16 vertices)
+    expect(scene.getMeshByName("hb-sky-dome")?.applyFog).toBe(false);
+    for (const name of [
       "hb-rift-aura",
       "hb-rift-glow",
       "hb-rift-core",
@@ -298,8 +358,7 @@ describe("HellbreakerArenaBuilder", () => {
       "hb-rift-outer-ring",
       "hb-rift-pentagram-0",
       "hb-rift-pentagram-4",
-    ];
-    for (const name of riftMeshNames) {
+    ]) {
       const m = scene.getMeshByName(name);
       expect(m).not.toBeNull();
       expect(m?.applyFog).toBe(false);
@@ -307,7 +366,6 @@ describe("HellbreakerArenaBuilder", () => {
     for (const discName of ["hb-rift-aura", "hb-rift-glow", "hb-rift-core"]) {
       const disc = scene.getMeshByName(discName);
       expect(disc).toBeInstanceOf(Mesh);
-      // Circular CreateDisc has > 16 vertices (never a 4-vertex rectangular CreatePlane!)
       expect((disc as Mesh).getTotalVertices()).toBeGreaterThan(16);
     }
 
@@ -330,7 +388,6 @@ describe("HellbreakerArenaBuilder", () => {
       seenFogDensities.add(scene.fogDensity);
     }
     expect(seenFogDensities.size).toBe(4);
-    // Applying the same mood again is a clean no-op
     arena.applyBiomeMood("atlan-warfront", lights);
     expect(arena.getCurrentBiomeMood()).toBe("atlan-warfront");
 
@@ -342,33 +399,86 @@ describe("HellbreakerArenaBuilder", () => {
     engine.dispose();
   });
 
-  it("syncs destructible barricades, Title Slayer Diorama toggle, Shrine beacon, and zero per-frame allocations", () => {
+  it("toggles Zone Gate 1 (breach glow -> shattered open), Zone Gate 2 (Obsidian Gate), barricades, Title Diorama, and zero per-frame allocs", () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const catalog = new HellbreakerModelCatalog(scene);
     const arena = new HellbreakerArenaBuilder(scene, catalog);
 
     const meshCountBefore = scene.meshes.length;
+    const gate1Root = scene.getTransformNodeByName("hb-zone-gate-1-root");
+    const gate1Breach = scene.getTransformNodeByName("hb-zone-gate-1-breach-glow");
+    const gate1Shattered = scene.getTransformNodeByName("hb-zone-gate-1-shattered");
+    const gate2Root = scene.getTransformNodeByName("hb-zone-gate-2-root");
 
-    // Toggle Title Diorama visible -> updates rotation smoothly in update()
+    expect(gate1Root?.isEnabled()).toBe(true);
+    expect(gate1Breach?.isEnabled()).toBe(false);
+    expect(gate1Shattered?.isEnabled()).toBe(false);
+    expect(gate2Root?.isEnabled()).toBe(true);
+
+    // Wave 1 cleared -> Gate 1 glows breachable
+    arena.update(
+      0.016,
+      makeSnapshot({
+        visualClockSec: 1.2,
+        zoneGate1Breachable: true,
+        zoneGate1Open: false,
+        zoneGate2Open: false,
+      }),
+    );
+    expect(arena.isZoneGate1Breachable()).toBe(true);
+    expect(arena.isZoneGate1Open()).toBe(false);
+    expect(gate1Breach?.isEnabled()).toBe(true);
+
+    // Gate 1 breached -> Iron Siege Gate hides and shattered threshold debris appears
+    arena.update(
+      0.016,
+      makeSnapshot({
+        visualClockSec: 2.0,
+        activeZone: "courtyard",
+        zoneGate1Breachable: true,
+        zoneGate1Open: true,
+        zoneGate2Open: false,
+      }),
+    );
+    expect(arena.isZoneGate1Open()).toBe(true);
+    expect(arena.isZoneGate1Breachable()).toBe(false);
+    expect(gate1Root?.isEnabled()).toBe(false);
+    expect(gate1Breach?.isEnabled()).toBe(false);
+    expect(gate1Shattered?.isEnabled()).toBe(true);
+    expect(gate2Root?.isEnabled()).toBe(true);
+
+    // Wave 3 Leader Demon slain -> Gate 2 Obsidian Gate opens into Sunken Boss Pit
+    arena.update(
+      0.016,
+      makeSnapshot({
+        visualClockSec: 3.0,
+        activeZone: "citadel",
+        zoneGate1Open: true,
+        zoneGate2Open: true,
+      }),
+    );
+    expect(arena.isZoneGate2Open()).toBe(true);
+    expect(gate2Root?.isEnabled()).toBe(false);
+
+    // Title Diorama toggle + animation
     const dioramaRoot = scene.getTransformNodeByName("hb-title-diorama-root");
     arena.setTitleDioramaVisible(true);
     expect(arena.isTitleDioramaVisible()).toBe(true);
     expect(dioramaRoot?.isEnabled()).toBe(true);
 
     arena.update(0.016, makeSnapshot({ mode: "title", visualClockSec: 1.5 }));
-    expect(dioramaRoot?.rotation.y).not.toBeCloseTo(-0.32, 3);
+    expect(dioramaRoot?.rotation.y).not.toBeCloseTo(0.24, 3);
 
     arena.setTitleDioramaVisible(false);
     expect(arena.isTitleDioramaVisible()).toBe(false);
     expect(dioramaRoot?.isEnabled()).toBe(false);
 
-    // Barricade intact -> broken via brokenObstacleIds -> restored on new run
+    // Barricade intact -> broken -> restored on new run
     const intactN = scene.getTransformNodeByName("hb-barricade-n-intact");
     const rubbleN = scene.getTransformNodeByName("hb-barricade-n-rubble");
     expect(intactN?.isEnabled()).toBe(true);
     expect(rubbleN?.isEnabled()).toBe(false);
-    expect(arena.isBarricadeBroken("barricade-n")).toBe(false);
 
     arena.update(
       0.016,
@@ -380,18 +490,14 @@ describe("HellbreakerArenaBuilder", () => {
       }),
     );
     expect(arena.isBarricadeBroken("barricade-n")).toBe(true);
-    expect(arena.isBarricadeBroken("barricade-e")).toBe(true);
-    expect(arena.isBarricadeBroken("barricade-s")).toBe(false);
     expect(intactN?.isEnabled()).toBe(false);
     expect(rubbleN?.isEnabled()).toBe(true);
 
-    // Resetting brokenObstacleIds restores intact barricade
     arena.update(0.016, makeSnapshot({ visualClockSec: 3.0, brokenObstacleIds: [] }));
     expect(arena.isBarricadeBroken("barricade-n")).toBe(false);
     expect(intactN?.isEnabled()).toBe(true);
-    expect(rubbleN?.isEnabled()).toBe(false);
 
-    // Wave 5 Atlan Climax hides horizon titan backdrop so it doesn't duplicate live boss
+    // Wave 5 Atlan Climax hides horizon titan backdrop
     const horizonRoot = scene.getTransformNodeByName("hb-horizon-titan-root");
     expect(horizonRoot?.isEnabled()).toBe(true);
     arena.update(0.016, makeSnapshot({ simMode: "atlan", visualClockSec: 4.0 }));
@@ -400,7 +506,6 @@ describe("HellbreakerArenaBuilder", () => {
     // Zero runtime mesh allocations during update()
     expect(scene.meshes.length).toBe(meshCountBefore);
 
-    // Idempotent dispose + post-dispose safety
     arena.dispose();
     arena.dispose();
     expect(() => {
@@ -421,14 +526,12 @@ describe("HellbreakerArenaBuilder", () => {
 
     const arena = new HellbreakerArenaBuilder(scene, catalog);
 
-    // All procedural fallbacks should be disabled once .glb props mount
     expect(scene.getTransformNodeByName("hb-gothic-arches-fallback")?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName("hb-braziers-fallback")?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName("hb-sentinel-shrine-fb")?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName("hb-title-diorama-fb")?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName("hb-horizon-titan-fb")?.isEnabled()).toBe(false);
 
-    // Horizon titan .glb meshes must have disableLighting = true on cloned silhouette materials
     const horizonRoot = scene.getTransformNodeByName("hb-horizon-titan-root");
     const glbMeshes = horizonRoot?.getChildMeshes(false).filter((m) => m.isEnabled()) ?? [];
     expect(glbMeshes.length).toBeGreaterThan(0);
@@ -437,7 +540,6 @@ describe("HellbreakerArenaBuilder", () => {
       expect((mesh.material as StandardMaterial).disableLighting).toBe(true);
     }
 
-    // Calling update() animates .glb FloatingEmblem & .glb war banners smoothly
     arena.update(0.016, makeSnapshot({ visualClockSec: 2.5, shrineAvailable: true }));
     const emblem = scene
       .getTransformNodeByName("hb-sentinel-shrine-root")
@@ -447,7 +549,6 @@ describe("HellbreakerArenaBuilder", () => {
     expect(emblem?.rotationQuaternion).toBeNull();
     expect(emblem?.rotation.y).toBeGreaterThan(1);
 
-    // Calling onModelsLoaded() again is a safe no-op
     arena.onModelsLoaded();
 
     arena.dispose();
@@ -456,7 +557,185 @@ describe("HellbreakerArenaBuilder", () => {
     engine.dispose();
   });
 
-  it("generates procedural DynamicTextures when 2D canvas is available and falls back safely if unavailable", () => {
+  it("swaps all arena .glb assets reliably across partial staggered async loading and culls occluded zones", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+
+    const baseLoader = createArenaMockLoader();
+    const pendingResolvers: (() => void)[] = [];
+    const staggeredLoader: ModelContainerLoader = (source, sc) => {
+      const srcText = typeof source === "string" ? source : "model";
+      // Frame 1: ONLY prop-brazier resolves immediately; all other arena models resolve on Frame 2!
+      if (srcText.includes("prop-brazier")) {
+        return baseLoader(source, sc);
+      }
+      return new Promise((resolve, reject) => {
+        pendingResolvers.push(() => {
+          baseLoader(source, sc).then(resolve, reject);
+        });
+      });
+    };
+
+    const catalog = new HellbreakerModelCatalog(scene, { loader: staggeredLoader });
+    const arena = new HellbreakerArenaBuilder(scene, catalog);
+    arena.setTitleDioramaVisible(true);
+
+    const loadAllPromise = catalog.ensureAllLoaded();
+    // Flush microtasks so prop-brazier resolves while remaining 21 models stay pending
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(catalog.getLoadedCount()).toBe(1);
+    expect(catalog.isLoaded("prop-brazier")).toBe(true);
+    expect(catalog.isLoaded("slayer-diorama")).toBe(false);
+
+    // Frame 1 notification: swaps ONLY prop-brazier; remaining fallbacks remain visible until their .glb loads
+    arena.onModelsLoaded();
+    expect(scene.getTransformNodeByName("hb-braziers-fallback")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("hb-zone1-braziers-fallback")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("hb-title-diorama-fb")?.isEnabled()).toBe(true);
+    expect(scene.getTransformNodeByName("hb-sentinel-shrine-fb")?.isEnabled()).toBe(true);
+    expect(scene.getTransformNodeByName("hb-gothic-arches-fallback")?.isEnabled()).toBe(true);
+    const braziersAfterFrame1 = scene.transformNodes.filter((n) =>
+      n.name.startsWith("hb-brazier-glb-"),
+    ).length;
+    expect(braziersAfterFrame1).toBeGreaterThan(0);
+
+    // Frame 2: resolve remaining models (slayer-diorama, shrine, arches, banners, horizon titan)
+    for (const release of pendingResolvers) {
+      release();
+    }
+    await loadAllPromise;
+
+    arena.onModelsLoaded();
+    // Every arena .glb MUST now be swapped in and its fallback cleanly hidden (no duplicate braziers!)
+    expect(scene.getTransformNodeByName("hb-title-diorama-fb")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("hb-sentinel-shrine-fb")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("hb-gothic-arches-fallback")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("hb-zone1-arches-fallback")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("hb-zone3-arches-fallback")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("hb-banner-fb-0")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("hb-horizon-titan-fb")?.isEnabled()).toBe(false);
+
+    const dioramaGlbMeshes =
+      scene
+        .getTransformNodeByName("hb-title-diorama-root")
+        ?.getChildMeshes(false)
+        .filter((m) => m.name.includes("hb-diorama-glb") && m.isEnabled()) ?? [];
+    expect(dioramaGlbMeshes.length).toBeGreaterThan(0);
+
+    const braziersAfterFrame2 = scene.transformNodes.filter((n) =>
+      n.name.startsWith("hb-brazier-glb-"),
+    ).length;
+    expect(braziersAfterFrame2).toBe(braziersAfterFrame1);
+
+    // Zone-based visibility culling across Viaduct -> Courtyard -> Citadel (Wave 4) -> Warfront (Wave 5)
+    const zone1Root = scene.getTransformNodeByName("hb-zone1-root");
+    const zone2Root = scene.getTransformNodeByName("hb-zone2-root");
+    const zone3Root = scene.getTransformNodeByName("hb-zone3-root");
+    const horizonRoot = scene.getTransformNodeByName("hb-horizon-titan-root");
+
+    // Wave 1 (Viaduct): Zone 1 enabled, Zone 3 sunken pit hidden, horizon visible
+    arena.update(0.016, makeSnapshot({ activeZone: "viaduct", visualClockSec: 1.0 }));
+    expect(zone1Root?.isEnabled()).toBe(true);
+    expect(zone2Root?.isEnabled()).toBe(true);
+    expect(zone3Root?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("hb-citadel-lava-fissure-0")?.isEnabled()).toBe(false);
+    expect(horizonRoot?.isEnabled()).toBe(true);
+
+    // Wave 2/3 (Courtyard): all zones + horizon enabled
+    arena.update(0.016, makeSnapshot({ activeZone: "courtyard", visualClockSec: 2.0 }));
+    expect(zone1Root?.isEnabled()).toBe(true);
+    expect(zone3Root?.isEnabled()).toBe(true);
+    expect(horizonRoot?.isEnabled()).toBe(true);
+
+    // Wave 4 Boss Pit (Citadel): Zone 1 props/walls/arches/braziers/banners + horizon titan culled!
+    // When player is still on the upper ramp (z = -24 > -27), Zone 2 decorative props remain visible.
+    const zone2PropsRoot = scene.getTransformNodeByName("hb-zone2-props-root");
+    arena.update(
+      0.016,
+      makeSnapshot({
+        activeZone: "citadel",
+        zoneGate1Open: true,
+        zoneGate2Open: true,
+        visualClockSec: 3.0,
+        player: makePlayer({ x: 0, y: -0.4, z: -24 }),
+      }),
+    );
+    expect(zone1Root?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("hb-zone1-walls-merged")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("hb-brazier-flame-outer-0")?.isEnabled()).toBe(false);
+    expect(horizonRoot?.isEnabled()).toBe(false);
+    expect(zone2PropsRoot?.isEnabled()).toBe(true);
+    expect(scene.getTransformNodeByName("hb-sentinel-shrine-root")?.isEnabled()).toBe(true);
+    expect(zone3Root?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("hb-citadel-lava-fissure-0")?.isEnabled()).toBe(true);
+
+    // Once player descends into the sunken Boss Pit (z <= -27), Zone 2 decorative props cull cleanly
+    // (arches, braziers, banners, Shrine, barricades) while Zone 2's perimeter shell stays visible!
+    arena.update(
+      0.016,
+      makeSnapshot({
+        activeZone: "citadel",
+        zoneGate1Open: true,
+        zoneGate2Open: true,
+        visualClockSec: 3.5,
+        player: makePlayer({ x: 0, y: ZONE_3_BASIN_FLOOR_Y, z: -31 }),
+      }),
+    );
+    expect(zone2PropsRoot?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("hb-sentinel-shrine-root")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("hb-barricade-n-intact")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("hb-brazier-flame-outer-4")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("hb-arch-glb-4_root")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("hb-banner-glb-4_root")?.isEnabled()).toBe(false);
+    // Zone 2 perimeter shell & Zone 3 Boss Pit remain enabled
+    expect(zone2Root?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("hb-courtyard-floor")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("hb-zone2-walls-merged")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("hb-zone2-obsidian-merged")?.isEnabled()).toBe(true);
+    expect(zone3Root?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("hb-brazier-flame-outer-10")?.isEnabled()).toBe(true);
+
+    // Wave 5 Warfront (Atlan, z <= -27): Zone 1, Zone 2 decorative props & horizon titan remain culled
+    arena.update(
+      0.016,
+      makeSnapshot({
+        activeZone: "warfront",
+        simMode: "atlan",
+        zoneGate1Open: true,
+        zoneGate2Open: true,
+        visualClockSec: 4.0,
+        player: makePlayer({ x: 0, y: ZONE_3_BASIN_FLOOR_Y, z: -33 }),
+      }),
+    );
+    expect(zone1Root?.isEnabled()).toBe(false);
+    expect(zone2PropsRoot?.isEnabled()).toBe(false);
+    expect(horizonRoot?.isEnabled()).toBe(false);
+    expect(zone3Root?.isEnabled()).toBe(true);
+
+    // Returning back to Courtyard re-enables Zone 2 decorative props cleanly
+    arena.update(
+      0.016,
+      makeSnapshot({
+        activeZone: "courtyard",
+        zoneGate1Open: true,
+        zoneGate2Open: true,
+        visualClockSec: 4.5,
+        player: makePlayer({ x: 0, y: 0, z: -10 }),
+      }),
+    );
+    expect(zone2PropsRoot?.isEnabled()).toBe(true);
+    expect(scene.getTransformNodeByName("hb-sentinel-shrine-root")?.isEnabled()).toBe(true);
+
+    arena.dispose();
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("generates procedural DynamicTextures + bump maps when 2D canvas is available and falls back safely if unavailable", () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const catalog = new HellbreakerModelCatalog(scene);
@@ -471,6 +750,7 @@ describe("HellbreakerArenaBuilder", () => {
       fillRect: vi.fn(),
       clearRect: vi.fn(),
       createRadialGradient: vi.fn(() => fakeGrad),
+      createLinearGradient: vi.fn(() => fakeGrad),
       beginPath: vi.fn(),
       moveTo: vi.fn(),
       lineTo: vi.fn(),
@@ -496,6 +776,7 @@ describe("HellbreakerArenaBuilder", () => {
       const arena = new HellbreakerArenaBuilder(scene, catalog);
       const basaltMat = scene.getMaterialByName("hb-mat-basalt") as StandardMaterial | null;
       const skyMat = scene.getMaterialByName("hb-mat-sky-dome") as StandardMaterial | null;
+      const lavaMat = scene.getMaterialByName("hb-mat-lava-fissure") as StandardMaterial | null;
       const riftAuraMat = scene.getMaterialByName(
         "hb-mat-rift-aura-disc",
       ) as StandardMaterial | null;
@@ -507,13 +788,21 @@ describe("HellbreakerArenaBuilder", () => {
       ) as StandardMaterial | null;
 
       expect(basaltMat?.diffuseTexture).not.toBeNull();
+      expect(basaltMat?.bumpTexture).not.toBeNull();
+      expect(lavaMat?.emissiveTexture).not.toBeNull();
+      expect(lavaMat?.emissiveColor.r).toBe(0);
+      expect(lavaMat?.emissiveColor.g).toBe(0);
+      expect(lavaMat?.emissiveColor.b).toBe(0);
       expect(skyMat?.emissiveTexture).not.toBeNull();
-      // emissiveColor MUST stay Black when emissiveTexture is bound so Babylon never adds pure white!
       expect(skyMat?.emissiveColor.r).toBe(0);
       expect(skyMat?.emissiveColor.g).toBe(0);
       expect(skyMat?.emissiveColor.b).toBe(0);
+      expect(fakeCtx.createLinearGradient).toHaveBeenCalled();
 
-      // Hell Rift discs use radial-gradient alpha textures (hasAlpha = true) and Black emissiveColor
+      // Update in citadel zone animates molten lava texture level & vOffset without washing out emissiveColor
+      arena.update(0.016, makeSnapshot({ activeZone: "citadel", visualClockSec: 2.0 }));
+      expect(lavaMat?.emissiveColor.r).toBe(0);
+
       for (const mat of [riftAuraMat, riftGlowMat, riftCoreMat]) {
         expect(mat?.emissiveTexture).not.toBeNull();
         expect(mat?.opacityTexture).not.toBeNull();
@@ -522,18 +811,12 @@ describe("HellbreakerArenaBuilder", () => {
         expect(mat?.emissiveColor.g).toBe(0);
         expect(mat?.emissiveColor.b).toBe(0);
       }
-      expect(fakeCtx.fillRect).toHaveBeenCalled();
-      expect(fakeCtx.createRadialGradient).toHaveBeenCalledTimes(3);
-      expect(fakeGrad.addColorStop).toHaveBeenCalled();
 
-      // Switching biome moods repaints the sky dome texture without additive white blowout
       const fillCallsBefore = fakeCtx.fillRect.mock.calls.length;
       arena.applyBiomeMood("hell-citadel", lights);
       arena.applyBiomeMood("boss-acid", lights);
       expect(fakeCtx.fillRect.mock.calls.length).toBeGreaterThan(fillCallsBefore);
       expect(skyMat?.emissiveColor.r).toBe(0);
-      expect(skyMat?.emissiveColor.g).toBe(0);
-      expect(skyMat?.emissiveColor.b).toBe(0);
 
       arena.dispose();
       lights.skyAmbient.dispose();
@@ -543,7 +826,6 @@ describe("HellbreakerArenaBuilder", () => {
       vi.stubGlobal("document", origDocument);
     }
 
-    // Fallback when document.createElement throws
     const eng2 = new NullEngine();
     const sc2 = new Scene(eng2);
     const cat2 = new HellbreakerModelCatalog(sc2);

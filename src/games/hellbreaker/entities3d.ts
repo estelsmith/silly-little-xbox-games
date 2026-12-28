@@ -1,13 +1,16 @@
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
+import { Texture } from "@babylonjs/core/Materials/Textures/texture";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { CreateCylinder } from "@babylonjs/core/Meshes/Builders/cylinderBuilder";
 import { CreateDisc } from "@babylonjs/core/Meshes/Builders/discBuilder";
+import { CreatePlane } from "@babylonjs/core/Meshes/Builders/planeBuilder";
 import { CreateSphere } from "@babylonjs/core/Meshes/Builders/sphereBuilder";
 import { CreateTorus } from "@babylonjs/core/Meshes/Builders/torusBuilder";
 import { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
-import type { Mesh } from "@babylonjs/core/Meshes/mesh";
+import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
@@ -32,6 +35,21 @@ const MAX_ENEMY_POOL = 24;
 const MAX_PROJECTILE_POOL = 48;
 const MAX_PICKUP_POOL = 32;
 const MAX_HAZARD_POOL = 8;
+const ACID_BUBBLES_PER_POOL = 5;
+const SUPERHEAT_EMBERS_PER_RIG = 4;
+const HIT_SPARKS_PER_RIG = 3;
+const DEATH_COLLAPSE_DURATION_SEC = 0.42;
+const MAX_DEATH_COLLAPSES = 6;
+
+const TRACKED_ENTITY_MODEL_IDS: readonly HellbreakerModelId[] = [
+  "vm-shield-saw",
+  "enemy-imp-stalker",
+  "enemy-shield-soldier",
+  "enemy-hell-knight",
+  "enemy-mancubus",
+  "enemy-vagary-boss",
+  "enemy-atlan-titan",
+];
 
 const EMPTY_ENEMIES: readonly EnemyState[] = [];
 const EMPTY_PROJECTILES: readonly ProjectileState[] = [];
@@ -107,9 +125,38 @@ const ALL_ENEMY_KINDS: readonly EnemyKind[] = [
   "hell-titan",
 ];
 
+interface JointBinding {
+  readonly node: TransformNode;
+  readonly basePosX: number;
+  readonly basePosY: number;
+  readonly basePosZ: number;
+  readonly baseRotX: number;
+  readonly baseRotY: number;
+  readonly baseRotZ: number;
+  readonly baseScaleX: number;
+  readonly baseScaleY: number;
+  readonly baseScaleZ: number;
+}
+
+interface EnemyGlbJoints {
+  readonly torso: JointBinding | null;
+  readonly head: JointBinding | null;
+  readonly leftArm: JointBinding | null;
+  readonly rightArm: JointBinding | null;
+  readonly leftLeg: JointBinding | null;
+  readonly rightLeg: JointBinding | null;
+  readonly spiderLegFL: JointBinding | null;
+  readonly spiderLegFR: JointBinding | null;
+  readonly spiderLegBL: JointBinding | null;
+  readonly spiderLegBR: JointBinding | null;
+  readonly acidSac: JointBinding | null;
+  readonly mandibles: JointBinding | null;
+}
+
 interface EnemyGlbAttachment {
   readonly modelId: HellbreakerModelId;
   readonly instance: ModelInstance;
+  readonly joints: EnemyGlbJoints;
   readonly metalShieldMeshes: readonly AbstractMesh[];
   readonly energyShieldMeshes: readonly AbstractMesh[];
   readonly acidSacMeshes: readonly AbstractMesh[];
@@ -133,25 +180,31 @@ interface EnemyRig {
   readonly index: number;
   readonly root: TransformNode;
   readonly bodyPivot: TransformNode;
-  readonly shadow: Mesh;
-  // Orthogonal status & telegraph overlays (all unlit disableLighting = true except hitRim)
-  readonly telegraphOrb: Mesh;
-  readonly telegraphRing: Mesh;
-  readonly superheatCage: Mesh;
-  readonly energyShieldDome: Mesh;
-  readonly moraleShieldDome: Mesh;
-  readonly moraleShieldRing: Mesh;
-  readonly dazeHalo: Mesh;
-  readonly burnAura: Mesh;
-  readonly shockRing: Mesh;
-  readonly hitRimShell: Mesh;
+  readonly shadow: InstancedMesh;
+  // Orthogonal instanced status & telegraph overlays (zero ugly cylinder cages!)
+  readonly telegraphOrbGreen: InstancedMesh;
+  readonly telegraphOrbRed: InstancedMesh;
+  readonly telegraphRingGreen: InstancedMesh;
+  readonly telegraphRingRed: InstancedMesh;
+  readonly superheatWarmEmbers: readonly InstancedMesh[];
+  readonly superheatHotEmbers: readonly InstancedMesh[];
+  readonly hitSparks: readonly InstancedMesh[];
+  readonly energyShieldDome: InstancedMesh;
+  readonly moraleShieldDome: InstancedMesh;
+  readonly moraleShieldRing: InstancedMesh;
+  readonly dazeHalo: InstancedMesh;
+  readonly burnAura: InstancedMesh;
+  readonly shockRing: InstancedMesh;
   readonly fallbacks: Map<EnemyKind, EnemyFallbackBody>;
   readonly fallbackList: EnemyFallbackBody[];
   readonly glbByModelId: Map<HellbreakerModelId, EnemyGlbAttachment>;
   readonly glbList: EnemyGlbAttachment[];
+  activeEnemyId: number | null;
   activeKind: EnemyKind | null;
   lastTelegraph: "none" | "green" | "red";
   lastSuperheatTier: 0 | 1 | 2;
+  lastHitSparksEnabled: boolean;
+  deathCollapseTimer: number;
   inUse: boolean;
 }
 
@@ -179,17 +232,175 @@ interface PickupRig {
   lastKind: PickupKind | null;
 }
 
+interface AcidBubbleRig {
+  readonly mesh: InstancedMesh;
+  readonly angle: number;
+  readonly radialDist: number;
+  readonly phase: number;
+  readonly speed: number;
+  readonly maxRadius: number;
+}
+
 interface HazardRig {
   readonly root: TransformNode;
   readonly outerDisc: Mesh;
   readonly innerDisc: Mesh;
-  readonly rimTorus: Mesh;
+  readonly bubbles: readonly AcidBubbleRig[];
   inUse: boolean;
   lastKind: "acid-pool" | "fissure-burn" | null;
 }
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
+}
+
+function canCreateProceduralTexture(scene: Scene): boolean {
+  if (!scene.getEngine().getRenderingCanvas() || typeof document === "undefined") {
+    return false;
+  }
+  try {
+    const probe = document.createElement("canvas");
+    probe.width = 4;
+    probe.height = 4;
+    return probe.getContext("2d") !== null;
+  } catch {
+    return false;
+  }
+}
+
+function buildOrganicSplatterTexture(
+  scene: Scene,
+  name: string,
+  kind: "acid-outer" | "acid-core" | "fissure-outer" | "fissure-core",
+): DynamicTexture {
+  const size = 256;
+  const half = size * 0.5;
+  const tex = new DynamicTexture(name, { width: size, height: size }, scene, true);
+  const ctx = tex.getContext();
+  if (typeof ctx.clearRect === "function") {
+    ctx.clearRect(0, 0, size, size);
+  }
+
+  // Paint irregular jagged-edged multi-harmonic splatter puddle (zero flat circular pancake!)
+  const steps = 64;
+  const seedShift =
+    kind === "acid-outer" ? 0.4 : kind === "acid-core" ? 1.9 : kind === "fissure-outer" ? 3.1 : 4.7;
+  const baseRadius = kind === "acid-outer" || kind === "fissure-outer" ? half * 0.78 : half * 0.68;
+
+  ctx.beginPath();
+  for (let i = 0; i <= steps; i += 1) {
+    const a = (i / steps) * Math.PI * 2;
+    const mod =
+      1 +
+      Math.sin(a * 5 + seedShift) * 0.14 +
+      Math.cos(a * 7 - seedShift * 1.4) * 0.09 +
+      Math.sin(a * 11 + seedShift * 2.1) * 0.06;
+    const rad = baseRadius * mod;
+    const x = half + Math.cos(a) * rad;
+    const y = half + Math.sin(a) * rad;
+    if (i === 0) {
+      ctx.moveTo(x, y);
+    } else {
+      ctx.lineTo(x, y);
+    }
+  }
+  ctx.closePath();
+
+  if (typeof ctx.createRadialGradient === "function") {
+    const grad = ctx.createRadialGradient(half, half, 6, half, half, baseRadius * 1.24);
+    if (kind === "acid-outer") {
+      grad.addColorStop(0.0, "rgba(156, 196, 34, 0.92)");
+      grad.addColorStop(0.58, "rgba(116, 152, 24, 0.84)");
+      grad.addColorStop(0.84, "rgba(58, 84, 20, 0.62)");
+      grad.addColorStop(1.0, "rgba(32, 48, 12, 0.0)");
+    } else if (kind === "acid-core") {
+      grad.addColorStop(0.0, "rgba(242, 247, 99, 0.96)");
+      grad.addColorStop(0.46, "rgba(216, 224, 53, 0.90)");
+      grad.addColorStop(0.82, "rgba(156, 196, 34, 0.46)");
+      grad.addColorStop(1.0, "rgba(92, 128, 22, 0.0)");
+    } else if (kind === "fissure-outer") {
+      grad.addColorStop(0.0, "rgba(255, 96, 28, 0.90)");
+      grad.addColorStop(0.62, "rgba(182, 42, 14, 0.72)");
+      grad.addColorStop(1.0, "rgba(80, 14, 6, 0.0)");
+    } else {
+      grad.addColorStop(0.0, "rgba(255, 228, 134, 0.96)");
+      grad.addColorStop(0.55, "rgba(255, 118, 34, 0.82)");
+      grad.addColorStop(1.0, "rgba(170, 34, 10, 0.0)");
+    }
+    ctx.fillStyle = grad;
+  } else {
+    ctx.fillStyle = kind.startsWith("acid") ? "#9CC422" : "#FF5A1A";
+  }
+  ctx.fill();
+
+  // Cellular boiling foam rings inside acid core + irregular wet splatter droplets around outer rim
+  if (kind === "acid-core") {
+    for (let i = 0; i < 14; i += 1) {
+      const a = i * 2.39996;
+      const dist = (0.14 + ((i * 37) % 100) / 210) * baseRadius;
+      const bx = half + Math.cos(a) * dist;
+      const by = half + Math.sin(a) * dist;
+      const br = 5 + (i % 4) * 4;
+      ctx.beginPath();
+      ctx.arc(bx, by, br, 0, Math.PI * 2);
+      ctx.strokeStyle = i % 2 === 0 ? "rgba(250, 255, 160, 0.65)" : "rgba(74, 104, 18, 0.55)";
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+    }
+  } else if (kind === "acid-outer") {
+    for (let i = 0; i < 12; i += 1) {
+      const a = i * 0.54 + 0.2;
+      const dist = baseRadius * (1.02 + (i % 3) * 0.06);
+      const dx = half + Math.cos(a) * dist;
+      const dy = half + Math.sin(a) * dist;
+      const dr = 3.5 + (i % 4) * 2.5;
+      ctx.beginPath();
+      ctx.arc(dx, dy, dr, 0, Math.PI * 2);
+      ctx.fillStyle = i % 2 === 0 ? "rgba(116, 152, 24, 0.68)" : "rgba(58, 84, 20, 0.58)";
+      ctx.fill();
+    }
+  }
+
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  tex.update(true);
+  return tex;
+}
+
+function buildRadialGlowSpriteTexture(
+  scene: Scene,
+  name: string,
+  centerRgba: string,
+  midRgba: string,
+  outerRgba: string,
+): DynamicTexture {
+  const size = 128;
+  const half = size * 0.5;
+  const tex = new DynamicTexture(name, { width: size, height: size }, scene, true);
+  const ctx = tex.getContext();
+  if (typeof ctx.clearRect === "function") {
+    ctx.clearRect(0, 0, size, size);
+  }
+  if (typeof ctx.createRadialGradient === "function") {
+    const grad = ctx.createRadialGradient(half, half, 2, half, half, half * 0.96);
+    grad.addColorStop(0.0, centerRgba);
+    grad.addColorStop(0.32, midRgba);
+    grad.addColorStop(0.68, outerRgba);
+    grad.addColorStop(1.0, "rgba(0, 0, 0, 0.0)");
+    ctx.fillStyle = grad;
+  } else {
+    ctx.fillStyle = midRgba;
+  }
+  ctx.beginPath();
+  ctx.arc(half, half, half * 0.96, 0, Math.PI * 2);
+  ctx.fill();
+
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  tex.update(true);
+  return tex;
 }
 
 function createLitMaterial(
@@ -246,6 +457,63 @@ function findNamedChildMeshes(root: TransformNode, token: string): readonly Abst
   return matches;
 }
 
+function matchesJointToken(name: string, token: string): boolean {
+  if (name.includes("_primitive")) {
+    return false;
+  }
+  return (
+    name === token ||
+    name.endsWith(`_${token}`) ||
+    name.endsWith(`.${token}`) ||
+    name.endsWith(`/${token}`)
+  );
+}
+
+function findJointNode(root: TransformNode, token: string): TransformNode | null {
+  const nodes = root.getChildTransformNodes(false);
+  for (let i = 0; i < nodes.length; i += 1) {
+    const n = nodes[i];
+    if (n && matchesJointToken(n.name, token)) {
+      return n;
+    }
+  }
+  const meshes = root.getChildMeshes(false);
+  for (let i = 0; i < meshes.length; i += 1) {
+    const m = meshes[i];
+    if (m && matchesJointToken(m.name, token)) {
+      return m;
+    }
+  }
+  return null;
+}
+
+function bindJoint(root: TransformNode, token: string): JointBinding | null {
+  const node = findJointNode(root, token);
+  if (!node) {
+    return null;
+  }
+  // CRITICAL Babylon glTF rule: clear rotationQuaternion once during binding so Euler .rotation works cleanly
+  if (node.rotationQuaternion) {
+    const euler = node.rotationQuaternion.toEulerAngles();
+    node.rotationQuaternion = null;
+    node.rotation.copyFrom(euler);
+  } else {
+    node.rotationQuaternion = null;
+  }
+  return {
+    node,
+    basePosX: node.position.x,
+    basePosY: node.position.y,
+    basePosZ: node.position.z,
+    baseRotX: node.rotation.x,
+    baseRotY: node.rotation.y,
+    baseRotZ: node.rotation.z,
+    baseScaleX: node.scaling.x,
+    baseScaleY: node.scaling.y,
+    baseScaleZ: node.scaling.z,
+  };
+}
+
 /**
  * Manages pre-allocated 3D entity pools with smooth `.glb` upgrade from `HellbreakerModelCatalog`:
  * - All 8 enemy & boss archetypes with grounded contact shadows and 6 orthogonal combat telegraphs
@@ -259,6 +527,7 @@ export class HellbreakerEntities3d {
 
   private readonly disposables: { dispose(): void }[] = [];
   private readonly materials: StandardMaterial[] = [];
+  private readonly textures: DynamicTexture[] = [];
   private readonly modelInstances: ModelInstance[] = [];
 
   // Lit enemy & weapon materials (strictly <= 4 simultaneous lights)
@@ -276,32 +545,39 @@ export class HellbreakerEntities3d {
   private readonly matBronze: StandardMaterial;
   private readonly matShieldOlive: StandardMaterial;
   private readonly matHitFlash: StandardMaterial;
-  private readonly matHitRim: StandardMaterial;
 
   // Unlit orthogonal emissive materials (disableLighting = true)
   private readonly matContactShadow: StandardMaterial;
   private readonly matParryCore: StandardMaterial;
-  private readonly matParryHalo: StandardMaterial;
+  private readonly matParryRing: StandardMaterial;
   private readonly matReflectedCore: StandardMaterial;
   private readonly matRedCore: StandardMaterial;
   private readonly matRedHalo: StandardMaterial;
-  private readonly matSuperheatWarm: StandardMaterial;
   private readonly matSuperheatHot: StandardMaterial;
+  private readonly matSuperheatWarmEmber: StandardMaterial;
+  private readonly matSuperheatHotEmber: StandardMaterial;
+  private readonly matHitSpark: StandardMaterial;
   private readonly matEnergyCore: StandardMaterial;
   private readonly matEnergyDome: StandardMaterial;
   private readonly matEnergyTowerPane: StandardMaterial;
+  private readonly matProjHaloParry: StandardMaterial;
+  private readonly matProjHaloRed: StandardMaterial;
+  private readonly matProjHaloEnergy: StandardMaterial;
+  private readonly matProjHaloAcid: StandardMaterial;
+  private readonly matProjHaloBfc: StandardMaterial;
   private readonly matMoraleDome: StandardMaterial;
   private readonly matMoraleRing: StandardMaterial;
   private readonly matDazeViolet: StandardMaterial;
   private readonly matAcidCore: StandardMaterial;
+  private readonly matAcidOuter: StandardMaterial;
   private readonly matAcidPool: StandardMaterial;
+  private readonly matAcidBubble: StandardMaterial;
   private readonly matFissureOuter: StandardMaterial;
   private readonly matFissureCore: StandardMaterial;
   private readonly matKnightVisor: StandardMaterial;
   private readonly matMancubusFurnace: StandardMaterial;
   private readonly matBurnFire: StandardMaterial;
   private readonly matChainIron: StandardMaterial;
-  private readonly matBfcHalo: StandardMaterial;
   private readonly matSlayerMark: StandardMaterial;
   private readonly matShieldCyanAura: StandardMaterial;
 
@@ -331,7 +607,9 @@ export class HellbreakerEntities3d {
   private thrownGlbSawTeethMeshes: readonly AbstractMesh[] = [];
   private readonly thrownWorldPos: { x: number; y: number; z: number } = { x: 0, y: 0, z: 0 };
 
-  private lastLoadedModelCount = 0;
+  private readonly upgradedModelIds = new Set<HellbreakerModelId>();
+  private readonly shadowCasterMeshes: AbstractMesh[] = [];
+  private shadowCasterCallback: ((mesh: AbstractMesh) => void) | null = null;
   private disposed = false;
 
   constructor(scene: Scene, catalog: HellbreakerModelCatalog) {
@@ -426,24 +704,16 @@ export class HellbreakerEntities3d {
         emissiveHex: "#A84A24",
       }),
     );
-    this.matHitRim = this.registerMaterial(
-      createLitMaterial("hb-mat-hit-rim", scene, "#3A322C", {
-        specularHex: "#FFB070",
-        specularPower: 42,
-        emissiveHex: "#B85224",
-        alpha: 0.42,
-      }),
-    );
 
     // Unlit orthogonal status, telegraph, projectile & hazard materials
     this.matContactShadow = this.registerMaterial(
-      createUnlitMaterial("hb-mat-contact-shadow", scene, "#090808", 0.62),
+      createUnlitMaterial("hb-mat-contact-shadow", scene, "#090808", 0.56),
     );
     this.matParryCore = this.registerMaterial(
       createUnlitMaterial("hb-mat-parry-core", scene, PALETTE.parryGreenCore, 1),
     );
-    this.matParryHalo = this.registerMaterial(
-      createUnlitMaterial("hb-mat-parry-halo", scene, PALETTE.parryGreenHalo, 0.56, false),
+    this.matParryRing = this.registerMaterial(
+      createUnlitMaterial("hb-mat-parry-ring", scene, PALETTE.parryGreenCore, 0.48, false),
     );
     this.matReflectedCore = this.registerMaterial(
       createUnlitMaterial("hb-mat-reflected-core", scene, "#D4FFE2", 1),
@@ -452,22 +722,43 @@ export class HellbreakerEntities3d {
       createUnlitMaterial("hb-mat-red-core", scene, PALETTE.redFireCore, 1),
     );
     this.matRedHalo = this.registerMaterial(
-      createUnlitMaterial("hb-mat-red-halo", scene, PALETTE.redFireHalo, 0.6, false),
-    );
-    this.matSuperheatWarm = this.registerMaterial(
-      createUnlitMaterial("hb-mat-superheat-warm", scene, "#FFB84D", 0.24, true),
+      createUnlitMaterial("hb-mat-red-halo", scene, PALETTE.redFireHalo, 0.46, false),
     );
     this.matSuperheatHot = this.registerMaterial(
       createUnlitMaterial("hb-mat-superheat-hot", scene, PALETTE.superheatWhite, 0.34, true),
+    );
+    this.matSuperheatWarmEmber = this.registerMaterial(
+      createUnlitMaterial("hb-mat-superheat-warm-ember", scene, "#FF9A2E", 0.92, false),
+    );
+    this.matSuperheatHotEmber = this.registerMaterial(
+      createUnlitMaterial("hb-mat-superheat-hot-ember", scene, "#FFF4CE", 0.96, false),
+    );
+    this.matHitSpark = this.registerMaterial(
+      createUnlitMaterial("hb-mat-hit-spark", scene, "#FFD48A", 0.94, false),
     );
     this.matEnergyCore = this.registerMaterial(
       createUnlitMaterial("hb-mat-energy-core", scene, PALETTE.plasmaCore, 1),
     );
     this.matEnergyDome = this.registerMaterial(
-      createUnlitMaterial("hb-mat-energy-dome", scene, PALETTE.plasmaBlue, 0.42, false),
+      createUnlitMaterial("hb-mat-energy-dome", scene, PALETTE.plasmaBlue, 0.36, false),
     );
     this.matEnergyTowerPane = this.registerMaterial(
       createUnlitMaterial("hb-mat-energy-tower-pane", scene, PALETTE.plasmaBlue, 0.72, false),
+    );
+    this.matProjHaloParry = this.registerMaterial(
+      createUnlitMaterial("hb-mat-proj-halo-parry", scene, PALETTE.parryGreenHalo, 0.46, false),
+    );
+    this.matProjHaloRed = this.registerMaterial(
+      createUnlitMaterial("hb-mat-proj-halo-red", scene, PALETTE.redFireHalo, 0.5, false),
+    );
+    this.matProjHaloEnergy = this.registerMaterial(
+      createUnlitMaterial("hb-mat-proj-halo-energy", scene, PALETTE.plasmaBlue, 0.48, false),
+    );
+    this.matProjHaloAcid = this.registerMaterial(
+      createUnlitMaterial("hb-mat-proj-halo-acid", scene, PALETTE.acidChartreuse, 0.52, false),
+    );
+    this.matProjHaloBfc = this.registerMaterial(
+      createUnlitMaterial("hb-mat-proj-halo-bfc", scene, PALETTE.parryGreenCore, 0.54, false),
     );
     this.matMoraleDome = this.registerMaterial(
       createUnlitMaterial("hb-mat-morale-dome", scene, PALETTE.currencyGold, 0.36, false),
@@ -481,8 +772,14 @@ export class HellbreakerEntities3d {
     this.matAcidCore = this.registerMaterial(
       createUnlitMaterial("hb-mat-acid-core", scene, PALETTE.acidCore, 1),
     );
+    this.matAcidOuter = this.registerMaterial(
+      createUnlitMaterial("hb-mat-acid-outer", scene, "#5B7418", 0.72, false),
+    );
     this.matAcidPool = this.registerMaterial(
-      createUnlitMaterial("hb-mat-acid-pool", scene, PALETTE.acidChartreuse, 0.78, false),
+      createUnlitMaterial("hb-mat-acid-pool", scene, PALETTE.acidChartreuse, 0.86, false),
+    );
+    this.matAcidBubble = this.registerMaterial(
+      createUnlitMaterial("hb-mat-acid-bubble", scene, "#E6F458", 0.72, true),
     );
     this.matFissureOuter = this.registerMaterial(
       createUnlitMaterial("hb-mat-fissure-outer", scene, PALETTE.hellRiftGlow, 0.74, false),
@@ -490,6 +787,93 @@ export class HellbreakerEntities3d {
     this.matFissureCore = this.registerMaterial(
       createUnlitMaterial("hb-mat-fissure-core", scene, PALETTE.hellRiftCore, 0.94, false),
     );
+
+    if (canCreateProceduralTexture(scene)) {
+      const acidOuterTex = buildOrganicSplatterTexture(scene, "hb-tex-acid-outer", "acid-outer");
+      const acidCoreTex = buildOrganicSplatterTexture(scene, "hb-tex-acid-core", "acid-core");
+      const fissureOuterTex = buildOrganicSplatterTexture(
+        scene,
+        "hb-tex-fissure-outer",
+        "fissure-outer",
+      );
+      const fissureCoreTex = buildOrganicSplatterTexture(
+        scene,
+        "hb-tex-fissure-core",
+        "fissure-core",
+      );
+      this.textures.push(acidOuterTex, acidCoreTex, fissureOuterTex, fissureCoreTex);
+
+      // Babylon StandardMaterial ADDS emissiveColor + emissiveTexture -> emissiveColor stays Black
+      this.matAcidOuter.emissiveTexture = acidOuterTex;
+      this.matAcidOuter.opacityTexture = acidOuterTex;
+      this.matAcidOuter.emissiveColor = Color3.Black();
+      this.matAcidOuter.alpha = 1;
+
+      this.matAcidPool.emissiveTexture = acidCoreTex;
+      this.matAcidPool.opacityTexture = acidCoreTex;
+      this.matAcidPool.emissiveColor = Color3.Black();
+      this.matAcidPool.alpha = 1;
+
+      this.matFissureOuter.emissiveTexture = fissureOuterTex;
+      this.matFissureOuter.opacityTexture = fissureOuterTex;
+      this.matFissureOuter.emissiveColor = Color3.Black();
+      this.matFissureOuter.alpha = 1;
+
+      this.matFissureCore.emissiveTexture = fissureCoreTex;
+      this.matFissureCore.opacityTexture = fissureCoreTex;
+      this.matFissureCore.emissiveColor = Color3.Black();
+      this.matFissureCore.alpha = 1;
+
+      // Soft radial-alpha glowing sprite textures for projectiles (zero solid opaque balls!)
+      const projParryTex = buildRadialGlowSpriteTexture(
+        scene,
+        "hb-tex-proj-halo-parry",
+        "rgba(216, 255, 228, 0.85)",
+        "rgba(96, 255, 152, 0.46)",
+        "rgba(42, 200, 102, 0.12)",
+      );
+      const projRedTex = buildRadialGlowSpriteTexture(
+        scene,
+        "hb-tex-proj-halo-red",
+        "rgba(255, 232, 168, 0.88)",
+        "rgba(255, 118, 42, 0.48)",
+        "rgba(200, 38, 12, 0.14)",
+      );
+      const projEnergyTex = buildRadialGlowSpriteTexture(
+        scene,
+        "hb-tex-proj-halo-energy",
+        "rgba(222, 252, 255, 0.86)",
+        "rgba(92, 210, 235, 0.46)",
+        "rgba(36, 136, 198, 0.12)",
+      );
+      const projAcidTex = buildRadialGlowSpriteTexture(
+        scene,
+        "hb-tex-proj-halo-acid",
+        "rgba(244, 252, 140, 0.86)",
+        "rgba(202, 224, 48, 0.48)",
+        "rgba(116, 156, 24, 0.14)",
+      );
+      const projBfcTex = buildRadialGlowSpriteTexture(
+        scene,
+        "hb-tex-proj-halo-bfc",
+        "rgba(232, 255, 240, 0.92)",
+        "rgba(104, 255, 168, 0.56)",
+        "rgba(58, 204, 226, 0.16)",
+      );
+      this.textures.push(projParryTex, projRedTex, projEnergyTex, projAcidTex, projBfcTex);
+
+      const bindRadialSprite = (mat: StandardMaterial, tex: DynamicTexture): void => {
+        mat.emissiveTexture = tex;
+        mat.opacityTexture = tex;
+        mat.emissiveColor = Color3.Black();
+        mat.alpha = 1;
+      };
+      bindRadialSprite(this.matProjHaloParry, projParryTex);
+      bindRadialSprite(this.matProjHaloRed, projRedTex);
+      bindRadialSprite(this.matProjHaloEnergy, projEnergyTex);
+      bindRadialSprite(this.matProjHaloAcid, projAcidTex);
+      bindRadialSprite(this.matProjHaloBfc, projBfcTex);
+    }
     this.matKnightVisor = this.registerMaterial(
       createUnlitMaterial("hb-mat-knight-visor", scene, PALETTE.knightVisor, 1),
     );
@@ -501,9 +885,6 @@ export class HellbreakerEntities3d {
     );
     this.matChainIron = this.registerMaterial(
       createUnlitMaterial("hb-mat-proj-chainshot", scene, "#FF9A2E", 1),
-    );
-    this.matBfcHalo = this.registerMaterial(
-      createUnlitMaterial("hb-mat-proj-bfc-halo", scene, PALETTE.plasmaBlue, 0.62, false),
     );
     this.matSlayerMark = this.registerMaterial(
       createUnlitMaterial("hb-mat-ent-slayer-mark", scene, PALETTE.slayerMark, 1),
@@ -558,15 +939,43 @@ export class HellbreakerEntities3d {
     }
   }
 
+  public setShadowCasterCallback(cb: ((mesh: AbstractMesh) => void) | null): void {
+    this.shadowCasterCallback = cb;
+    if (!cb || this.disposed) {
+      return;
+    }
+    for (let i = 0; i < this.shadowCasterMeshes.length; i += 1) {
+      const m = this.shadowCasterMeshes[i];
+      if (m) {
+        cb(m);
+      }
+    }
+  }
+
+  private registerShadowCasterMesh(mesh: AbstractMesh): void {
+    this.shadowCasterMeshes.push(mesh);
+    if (this.shadowCasterCallback) {
+      this.shadowCasterCallback(mesh);
+    }
+  }
+
   public onModelsLoaded(): void {
     if (this.disposed) {
       return;
     }
-    const loadedNow = this.catalog.getLoadedCount();
-    if (loadedNow === 0) {
+    if (this.catalog.getLoadedCount() === 0) {
       return;
     }
-    this.lastLoadedModelCount = loadedNow;
+
+    // Track per-archetype .glb upgrades with a Set so async staggered loads never miss an archetype
+    let newlyLoaded = false;
+    for (let i = 0; i < TRACKED_ENTITY_MODEL_IDS.length; i += 1) {
+      const modelId = TRACKED_ENTITY_MODEL_IDS[i];
+      if (modelId && this.catalog.isLoaded(modelId) && !this.upgradedModelIds.has(modelId)) {
+        this.upgradedModelIds.add(modelId);
+        newlyLoaded = true;
+      }
+    }
 
     // 1. Upgrade thrown Shield Saw to vm-shield-saw.glb
     if (!this.thrownGlbInst && this.catalog.isLoaded("vm-shield-saw")) {
@@ -592,13 +1001,15 @@ export class HellbreakerEntities3d {
       }
     }
 
-    // 2. Refresh active enemy rigs so any newly loaded .glb attaches immediately
-    for (let i = 0; i < this.enemyPool.length; i += 1) {
-      const rig = this.enemyPool[i];
-      if (!rig || !rig.inUse || rig.activeKind === null) {
-        continue;
+    // 2. Refresh active enemy rigs whenever any newly-loaded archetype .glb arrives
+    if (newlyLoaded) {
+      for (let i = 0; i < this.enemyPool.length; i += 1) {
+        const rig = this.enemyPool[i];
+        if (!rig || !rig.inUse || rig.activeKind === null) {
+          continue;
+        }
+        this.ensureGlbForEnemyRig(rig, rig.activeKind);
       }
-      this.ensureGlbForEnemyRig(rig, rig.activeKind);
     }
   }
 
@@ -606,21 +1017,43 @@ export class HellbreakerEntities3d {
     return this.thrownWorldPos;
   }
 
+  public flush(): void {
+    if (this.disposed) {
+      return;
+    }
+    for (let i = 0; i < this.enemyPool.length; i += 1) {
+      const rig = this.enemyPool[i];
+      if (!rig) {
+        continue;
+      }
+      rig.deathCollapseTimer = 0;
+      rig.activeEnemyId = null;
+      rig.inUse = false;
+      if (rig.root.isEnabled()) {
+        rig.root.setEnabled(false);
+      }
+    }
+  }
+
   public sync(snapshot: SimSnapshot, dtSec: number): void {
     if (this.disposed) {
       return;
     }
 
-    const loadedCount = this.catalog.getLoadedCount();
-    if (loadedCount > this.lastLoadedModelCount) {
-      this.onModelsLoaded();
+    // Check per-archetype loaded state so no enemy archetype ever stays stuck on fallback
+    for (let i = 0; i < TRACKED_ENTITY_MODEL_IDS.length; i += 1) {
+      const modelId = TRACKED_ENTITY_MODEL_IDS[i];
+      if (modelId && this.catalog.isLoaded(modelId) && !this.upgradedModelIds.has(modelId)) {
+        this.onModelsLoaded();
+        break;
+      }
     }
 
     const safeDt = Number.isFinite(dtSec) && dtSec > 0 ? Math.min(dtSec, 0.1) : 0;
     const clock = snapshot.visualClockSec;
     const isTitle = snapshot.mode === "title";
 
-    this.syncEnemies(isTitle ? EMPTY_ENEMIES : snapshot.enemies, clock);
+    this.syncEnemies(isTitle ? EMPTY_ENEMIES : snapshot.enemies, clock, safeDt, isTitle);
     this.syncProjectiles(isTitle ? EMPTY_PROJECTILES : snapshot.projectiles, clock);
     this.syncPickups(isTitle ? EMPTY_PICKUPS : snapshot.pickups, clock);
     this.syncHazards(isTitle ? EMPTY_HAZARDS : snapshot.hazards, clock);
@@ -649,6 +1082,11 @@ export class HellbreakerEntities3d {
     }
     this.disposables.length = 0;
 
+    for (let i = 0; i < this.textures.length; i += 1) {
+      this.textures[i]?.dispose();
+    }
+    this.textures.length = 0;
+
     for (let i = 0; i < this.materials.length; i += 1) {
       this.materials[i]?.dispose();
     }
@@ -658,6 +1096,9 @@ export class HellbreakerEntities3d {
     this.projectilePool.length = 0;
     this.pickupPool.length = 0;
     this.hazardPool.length = 0;
+    this.upgradedModelIds.clear();
+    this.shadowCasterMeshes.length = 0;
+    this.shadowCasterCallback = null;
     this.thrownGlbInst = null;
     this.thrownGlbSawTeethMeshes = [];
   }
@@ -750,6 +1191,132 @@ export class HellbreakerEntities3d {
   }
 
   private buildEnemyPool(): void {
+    // Shared hidden prototypes so ALL 24 enemy overlays & shadows batch via GPU instancing
+    const shadowProto = this.trackMesh(
+      CreateDisc("hb-enemy-shadow-proto", { radius: 1.0, tessellation: 16 }, this.scene),
+    );
+    shadowProto.material = this.matContactShadow;
+    shadowProto.setEnabled(false);
+
+    const teleOrbGreenProto = this.trackMesh(
+      CreateSphere("hb-enemy-tele-orb-g-proto", { diameter: 0.44, segments: 8 }, this.scene),
+    );
+    teleOrbGreenProto.material = this.matParryCore;
+    teleOrbGreenProto.setEnabled(false);
+
+    const teleOrbRedProto = this.trackMesh(
+      CreateSphere("hb-enemy-tele-orb-r-proto", { diameter: 0.44, segments: 8 }, this.scene),
+    );
+    teleOrbRedProto.material = this.matRedCore;
+    teleOrbRedProto.setEnabled(false);
+
+    const teleRingGreenProto = this.trackMesh(
+      CreateTorus(
+        "hb-enemy-tele-ring-g-proto",
+        { diameter: 1.5, thickness: 0.055, tessellation: 18 },
+        this.scene,
+      ),
+    );
+    teleRingGreenProto.material = this.matParryRing;
+    teleRingGreenProto.setEnabled(false);
+
+    const teleRingRedProto = this.trackMesh(
+      CreateTorus(
+        "hb-enemy-tele-ring-r-proto",
+        { diameter: 1.5, thickness: 0.055, tessellation: 18 },
+        this.scene,
+      ),
+    );
+    teleRingRedProto.material = this.matRedHalo;
+    teleRingRedProto.setEnabled(false);
+
+    const superheatWarmEmberProto = this.trackMesh(
+      CreateBox(
+        "hb-enemy-superheat-warm-ember-proto",
+        { width: 0.085, height: 0.14, depth: 0.085 },
+        this.scene,
+      ),
+    );
+    superheatWarmEmberProto.material = this.matSuperheatWarmEmber;
+    superheatWarmEmberProto.setEnabled(false);
+
+    const superheatHotEmberProto = this.trackMesh(
+      CreateBox(
+        "hb-enemy-superheat-hot-ember-proto",
+        { width: 0.095, height: 0.16, depth: 0.095 },
+        this.scene,
+      ),
+    );
+    superheatHotEmberProto.material = this.matSuperheatHotEmber;
+    superheatHotEmberProto.setEnabled(false);
+
+    const hitSparkProto = this.trackMesh(
+      CreateBox("hb-enemy-hit-spark-proto", { width: 0.05, height: 0.05, depth: 0.28 }, this.scene),
+    );
+    hitSparkProto.material = this.matHitSpark;
+    hitSparkProto.setEnabled(false);
+
+    const energyDomeProto = this.trackMesh(
+      CreateSphere("hb-enemy-energy-shield-proto", { diameter: 2.0, segments: 12 }, this.scene),
+    );
+    energyDomeProto.material = this.matEnergyDome;
+    energyDomeProto.setEnabled(false);
+
+    const moraleDomeProto = this.trackMesh(
+      CreateSphere("hb-enemy-morale-dome-proto", { diameter: 2.35, segments: 12 }, this.scene),
+    );
+    moraleDomeProto.material = this.matMoraleDome;
+    moraleDomeProto.setEnabled(false);
+
+    const moraleRingProto = this.trackMesh(
+      CreateTorus(
+        "hb-enemy-morale-ring-proto",
+        { diameter: 2.5, thickness: 0.07, tessellation: 20 },
+        this.scene,
+      ),
+    );
+    moraleRingProto.material = this.matMoraleRing;
+    moraleRingProto.setEnabled(false);
+
+    const dazeProto = this.trackMesh(
+      CreateTorus(
+        "hb-enemy-daze-proto",
+        { diameter: 1.12, thickness: 0.075, tessellation: 18 },
+        this.scene,
+      ),
+    );
+    dazeProto.material = this.matDazeViolet;
+    dazeProto.setEnabled(false);
+
+    const burnProto = this.trackMesh(
+      CreateCylinder(
+        "hb-enemy-burn-proto",
+        { height: 1.0, diameterTop: 0.16, diameterBottom: 0.84, tessellation: 7 },
+        this.scene,
+      ),
+    );
+    burnProto.material = this.matBurnFire;
+    burnProto.setEnabled(false);
+
+    const shockProto = this.trackMesh(
+      CreateTorus(
+        "hb-enemy-shock-proto",
+        { diameter: 1.45, thickness: 0.05, tessellation: 16 },
+        this.scene,
+      ),
+    );
+    shockProto.material = this.matEnergyCore;
+    shockProto.setEnabled(false);
+
+    const makeInst = (proto: Mesh, name: string, parent: TransformNode): InstancedMesh => {
+      const inst = proto.createInstance(name);
+      inst.isPickable = false;
+      inst.parent = parent;
+      inst.setEnabled(false);
+      this.disposables.push(inst);
+      return inst;
+    };
+
     for (let i = 0; i < MAX_ENEMY_POOL; i += 1) {
       const root = this.trackNode(new TransformNode(`hb-enemy-${String(i)}`, this.scene));
       root.setEnabled(false);
@@ -757,155 +1324,104 @@ export class HellbreakerEntities3d {
       const bodyPivot = this.trackNode(new TransformNode(`hb-enemy-body-${String(i)}`, this.scene));
       bodyPivot.parent = root;
 
-      // Grounded dark contact shadow disc (zero floating entities)
-      const shadow = this.trackMesh(
-        CreateDisc(`hb-enemy-shadow-${String(i)}`, { radius: 1.0, tessellation: 16 }, this.scene),
-      );
-      shadow.parent = root;
+      // Grounded dark contact shadow disc (1 instanced draw call across all enemies)
+      const shadow = makeInst(shadowProto, `hb-enemy-shadow-${String(i)}`, root);
       shadow.position.y = 0.025;
       shadow.rotation.x = Math.PI * 0.5;
-      shadow.material = this.matContactShadow;
+      shadow.setEnabled(true);
 
-      // 1. Telegraph orb + pulsing ring (Green Hell Surge vs Molten Red)
-      const telegraphOrb = this.trackMesh(
-        CreateSphere(`hb-enemy-tele-orb-${String(i)}`, { diameter: 0.52, segments: 8 }, this.scene),
+      // 1. Telegraph orb + pulsing ring (Green Hell Surge vs Molten Red — instanced)
+      const telegraphOrbGreen = makeInst(
+        teleOrbGreenProto,
+        `hb-enemy-tele-orb-g-${String(i)}`,
+        root,
       );
-      telegraphOrb.parent = root;
-      telegraphOrb.material = this.matParryCore;
-      telegraphOrb.setEnabled(false);
-
-      const telegraphRing = this.trackMesh(
-        CreateTorus(
-          `hb-enemy-tele-ring-${String(i)}`,
-          { diameter: 1.65, thickness: 0.09, tessellation: 18 },
-          this.scene,
-        ),
+      const telegraphOrbRed = makeInst(teleOrbRedProto, `hb-enemy-tele-orb-r-${String(i)}`, root);
+      const telegraphRingGreen = makeInst(
+        teleRingGreenProto,
+        `hb-enemy-tele-ring-g-${String(i)}`,
+        root,
       );
-      telegraphRing.parent = root;
-      telegraphRing.material = this.matParryHalo;
-      telegraphRing.setEnabled(false);
-
-      // 2. White-Hot / Amber Superheated Metal Glow Cage
-      const superheatCage = this.trackMesh(
-        CreateCylinder(
-          `hb-enemy-superheat-${String(i)}`,
-          { height: 1.0, diameterTop: 1.4, diameterBottom: 1.2, tessellation: 8 },
-          this.scene,
-        ),
+      const telegraphRingRed = makeInst(
+        teleRingRedProto,
+        `hb-enemy-tele-ring-r-${String(i)}`,
+        root,
       );
-      superheatCage.parent = root;
-      superheatCage.material = this.matSuperheatHot;
-      superheatCage.setEnabled(false);
 
-      // 3. Electric Blue Energy Shield Dome
-      const energyShieldDome = this.trackMesh(
-        CreateSphere(
-          `hb-enemy-energy-shield-${String(i)}`,
-          { diameter: 2.0, segments: 12 },
-          this.scene,
-        ),
+      // 2. Superheated Metal Rising Molten Embers (replaces ugly 8-sided orange cylinder!)
+      const superheatWarmEmbers: InstancedMesh[] = [];
+      const superheatHotEmbers: InstancedMesh[] = [];
+      for (let eIdx = 0; eIdx < SUPERHEAT_EMBERS_PER_RIG; eIdx += 1) {
+        superheatWarmEmbers.push(
+          makeInst(
+            superheatWarmEmberProto,
+            `hb-enemy-superheat-ember-w-${String(i)}-${String(eIdx)}`,
+            root,
+          ),
+        );
+        superheatHotEmbers.push(
+          makeInst(
+            superheatHotEmberProto,
+            `hb-enemy-superheat-ember-h-${String(i)}-${String(eIdx)}`,
+            root,
+          ),
+        );
+      }
+
+      // 3. Tight Molten Impact Sparks on Hit Flash (replaces ugly hitRimShell cylinder!)
+      const hitSparks: InstancedMesh[] = [];
+      for (let hIdx = 0; hIdx < HIT_SPARKS_PER_RIG; hIdx += 1) {
+        hitSparks.push(
+          makeInst(hitSparkProto, `hb-enemy-hit-spark-${String(i)}-${String(hIdx)}`, root),
+        );
+      }
+
+      // 4. Electric Blue Energy Shield Dome
+      const energyShieldDome = makeInst(
+        energyDomeProto,
+        `hb-enemy-energy-shield-${String(i)}`,
+        root,
       );
-      energyShieldDome.parent = root;
-      energyShieldDome.material = this.matEnergyDome;
-      energyShieldDome.setEnabled(false);
 
-      // 4. Golden Morale Shield Dome + Equatorial Halo Ring (Leader Demon)
-      const moraleShieldDome = this.trackMesh(
-        CreateSphere(
-          `hb-enemy-morale-dome-${String(i)}`,
-          { diameter: 2.35, segments: 12 },
-          this.scene,
-        ),
-      );
-      moraleShieldDome.parent = root;
-      moraleShieldDome.material = this.matMoraleDome;
-      moraleShieldDome.setEnabled(false);
+      // 5. Golden Morale Shield Dome + Equatorial Halo Ring (Leader Demon)
+      const moraleShieldDome = makeInst(moraleDomeProto, `hb-enemy-morale-dome-${String(i)}`, root);
+      const moraleShieldRing = makeInst(moraleRingProto, `hb-enemy-morale-ring-${String(i)}`, root);
 
-      const moraleShieldRing = this.trackMesh(
-        CreateTorus(
-          `hb-enemy-morale-ring-${String(i)}`,
-          { diameter: 2.5, thickness: 0.08, tessellation: 20 },
-          this.scene,
-        ),
-      );
-      moraleShieldRing.parent = root;
-      moraleShieldRing.material = this.matMoraleRing;
-      moraleShieldRing.setEnabled(false);
+      // 6. Violet / Purple Dazed Halo (Glory Strike Ready)
+      const dazeHalo = makeInst(dazeProto, `hb-enemy-daze-${String(i)}`, root);
 
-      // 5. Violet / Purple Dazed Halo (Glory Strike Ready)
-      const dazeHalo = this.trackMesh(
-        CreateTorus(
-          `hb-enemy-daze-${String(i)}`,
-          { diameter: 1.25, thickness: 0.1, tessellation: 18 },
-          this.scene,
-        ),
-      );
-      dazeHalo.parent = root;
-      dazeHalo.material = this.matDazeViolet;
-      dazeHalo.setEnabled(false);
+      // 7. Burning Flame Aura & Shocked Electric Ring
+      const burnAura = makeInst(burnProto, `hb-enemy-burn-${String(i)}`, root);
+      const shockRing = makeInst(shockProto, `hb-enemy-shock-${String(i)}`, root);
 
-      // 6. Burning Flame Aura & Shocked Electric Ring
-      const burnAura = this.trackMesh(
-        CreateCylinder(
-          `hb-enemy-burn-${String(i)}`,
-          { height: 1.1, diameterTop: 0.2, diameterBottom: 0.95, tessellation: 7 },
-          this.scene,
-        ),
-      );
-      burnAura.parent = root;
-      burnAura.material = this.matBurnFire;
-      burnAura.setEnabled(false);
-
-      const shockRing = this.trackMesh(
-        CreateTorus(
-          `hb-enemy-shock-${String(i)}`,
-          { diameter: 1.5, thickness: 0.06, tessellation: 16 },
-          this.scene,
-        ),
-      );
-      shockRing.parent = root;
-      shockRing.material = this.matEnergyCore;
-      shockRing.setEnabled(false);
-
-      // 7. Lit Warm-Emissive Hit Flash Rim Shell (preserves armor shading on .glb & fallbacks)
-      const hitRimShell = this.trackMesh(
-        CreateCylinder(
-          `hb-enemy-hit-rim-${String(i)}`,
-          { height: 1.15, diameterTop: 1.35, diameterBottom: 1.15, tessellation: 8 },
-          this.scene,
-        ),
-      );
-      hitRimShell.parent = root;
-      hitRimShell.material = this.matHitRim;
-      hitRimShell.setEnabled(false);
-
-      // Build lightweight procedural fallbacks for each archetype (created lazily on first use?
-      // No — zero per-frame allocations! Pre-create lightweight fallback roots for all 8 kinds?
-      // Wait: 24 * 8 would create many meshes; instead, create fallbacks per-slot ONLY for the kinds
-      // that slot can serve, OR use 1 shared multi-archetype procedural silhouette per slot?
-      // Even better: pre-allocate a tailored archetype-bucketed pool totaling 24 slots!)
       this.enemyPool.push({
         index: i,
         root,
         bodyPivot,
         shadow,
-        telegraphOrb,
-        telegraphRing,
-        superheatCage,
+        telegraphOrbGreen,
+        telegraphOrbRed,
+        telegraphRingGreen,
+        telegraphRingRed,
+        superheatWarmEmbers,
+        superheatHotEmbers,
+        hitSparks,
         energyShieldDome,
         moraleShieldDome,
         moraleShieldRing,
         dazeHalo,
         burnAura,
         shockRing,
-        hitRimShell,
         fallbacks: new Map<EnemyKind, EnemyFallbackBody>(),
         fallbackList: [],
         glbByModelId: new Map<HellbreakerModelId, EnemyGlbAttachment>(),
         glbList: [],
+        activeEnemyId: null,
         activeKind: null,
         lastTelegraph: "none",
         lastSuperheatTier: 0,
+        lastHitSparksEnabled: false,
+        deathCollapseTimer: 0,
         inUse: false,
       });
     }
@@ -954,6 +1470,7 @@ export class HellbreakerEntities3d {
         }
         const fb = this.buildEnemyFallbackBody(rig.bodyPivot, kind, i);
         fb.root.setEnabled(false);
+        this.registerShadowCasterMesh(fb.torso);
         rig.fallbacks.set(kind, fb);
         rig.fallbackList.push(fb);
       }
@@ -1490,9 +2007,31 @@ export class HellbreakerEntities3d {
       }
     }
 
+    const isTitan = spec.modelId === "enemy-atlan-titan";
+    const isVagary = spec.modelId === "enemy-vagary-boss";
+    const joints: EnemyGlbJoints = {
+      torso: isTitan ? bindJoint(inst.root, "HellTitanTorso") : bindJoint(inst.root, "Torso"),
+      head: isTitan ? bindJoint(inst.root, "HellTitanHead") : bindJoint(inst.root, "Head"),
+      leftArm: isTitan ? bindJoint(inst.root, "HellTitanLeftArm") : bindJoint(inst.root, "LeftArm"),
+      rightArm: isTitan
+        ? bindJoint(inst.root, "HellTitanRightArm")
+        : bindJoint(inst.root, "RightArm"),
+      leftLeg: isTitan ? bindJoint(inst.root, "HellTitanLeftLeg") : bindJoint(inst.root, "LeftLeg"),
+      rightLeg: isTitan
+        ? bindJoint(inst.root, "HellTitanRightLeg")
+        : bindJoint(inst.root, "RightLeg"),
+      spiderLegFL: isVagary ? bindJoint(inst.root, "SpiderLegFL") : null,
+      spiderLegFR: isVagary ? bindJoint(inst.root, "SpiderLegFR") : null,
+      spiderLegBL: isVagary ? bindJoint(inst.root, "SpiderLegBL") : null,
+      spiderLegBR: isVagary ? bindJoint(inst.root, "SpiderLegBR") : null,
+      acidSac: isVagary ? bindJoint(inst.root, "AcidSac") : null,
+      mandibles: isVagary ? bindJoint(inst.root, "Mandibles") : null,
+    };
+
     const attachment: EnemyGlbAttachment = {
       modelId: spec.modelId,
       instance: inst,
+      joints,
       metalShieldMeshes,
       energyShieldMeshes,
       acidSacMeshes,
@@ -1503,18 +2042,49 @@ export class HellbreakerEntities3d {
     rig.glbByModelId.set(spec.modelId, attachment);
     rig.glbList.push(attachment);
     this.modelInstances.push(inst);
+
+    // Register solid hero enemy/boss body meshes as directional shadow casters
+    const glbMeshes = inst.root.getChildMeshes(false);
+    for (let i = 0; i < glbMeshes.length; i += 1) {
+      const m = glbMeshes[i];
+      if (!m) {
+        continue;
+      }
+      if (isTitan && m.name.includes("AtlanMech")) {
+        continue;
+      }
+      if (m.name.includes("EnergyTowerShield")) {
+        continue;
+      }
+      this.registerShadowCasterMesh(m);
+    }
+
     return attachment;
   }
 
-  private acquireEnemyRig(kind: EnemyKind): EnemyRig | null {
-    // 1. Prefer an unused rig that already owns the exact fallback kind
+  private acquireEnemyRig(enemyId: number, kind: EnemyKind): EnemyRig | null {
+    // 1. Prefer the rig already bound to this exact enemyId for temporal animation continuity
+    for (let i = 0; i < this.enemyPool.length; i += 1) {
+      const rig = this.enemyPool[i];
+      if (rig && !rig.inUse && rig.activeEnemyId === enemyId && rig.activeKind === kind) {
+        return rig;
+      }
+    }
+    // 2. Prefer an unused, non-collapsing rig that already owns the exact fallback kind
+    for (let i = 0; i < this.enemyPool.length; i += 1) {
+      const rig = this.enemyPool[i];
+      if (rig && !rig.inUse && rig.deathCollapseTimer <= 0 && rig.fallbacks.has(kind)) {
+        return rig;
+      }
+    }
+    // 3. Reclaim a collapsing rig that owns the exact kind if pool is full
     for (let i = 0; i < this.enemyPool.length; i += 1) {
       const rig = this.enemyPool[i];
       if (rig && !rig.inUse && rig.fallbacks.has(kind)) {
         return rig;
       }
     }
-    // 2. Fallback to any unused rig (creating fallback body only if missing — never happens in normal waves)
+    // 4. Fallback to any unused rig (never allocates in normal waves)
     for (let i = 0; i < this.enemyPool.length; i += 1) {
       const rig = this.enemyPool[i];
       if (rig && !rig.inUse) {
@@ -1530,7 +2100,56 @@ export class HellbreakerEntities3d {
     return null;
   }
 
-  private syncEnemies(enemies: readonly EnemyState[], clock: number): void {
+  private hideRigOverlays(rig: EnemyRig): void {
+    if (rig.telegraphOrbGreen.isEnabled()) {
+      rig.telegraphOrbGreen.setEnabled(false);
+      rig.telegraphRingGreen.setEnabled(false);
+    }
+    if (rig.telegraphOrbRed.isEnabled()) {
+      rig.telegraphOrbRed.setEnabled(false);
+      rig.telegraphRingRed.setEnabled(false);
+    }
+    rig.lastTelegraph = "none";
+
+    if (rig.lastSuperheatTier !== 0) {
+      rig.lastSuperheatTier = 0;
+      for (let i = 0; i < rig.superheatWarmEmbers.length; i += 1) {
+        rig.superheatWarmEmbers[i]?.setEnabled(false);
+      }
+      for (let i = 0; i < rig.superheatHotEmbers.length; i += 1) {
+        rig.superheatHotEmbers[i]?.setEnabled(false);
+      }
+    }
+    if (rig.lastHitSparksEnabled) {
+      rig.lastHitSparksEnabled = false;
+      for (let i = 0; i < rig.hitSparks.length; i += 1) {
+        rig.hitSparks[i]?.setEnabled(false);
+      }
+    }
+    if (rig.energyShieldDome.isEnabled()) {
+      rig.energyShieldDome.setEnabled(false);
+    }
+    if (rig.moraleShieldDome.isEnabled()) {
+      rig.moraleShieldDome.setEnabled(false);
+      rig.moraleShieldRing.setEnabled(false);
+    }
+    if (rig.dazeHalo.isEnabled()) {
+      rig.dazeHalo.setEnabled(false);
+    }
+    if (rig.burnAura.isEnabled()) {
+      rig.burnAura.setEnabled(false);
+    }
+    if (rig.shockRing.isEnabled()) {
+      rig.shockRing.setEnabled(false);
+    }
+  }
+
+  private syncEnemies(
+    enemies: readonly EnemyState[],
+    clock: number,
+    dtSec: number,
+    isTitle: boolean,
+  ): void {
     for (let i = 0; i < this.enemyPool.length; i += 1) {
       const rig = this.enemyPool[i];
       if (rig) {
@@ -1538,23 +2157,71 @@ export class HellbreakerEntities3d {
       }
     }
 
+    if (isTitle) {
+      for (let i = 0; i < this.enemyPool.length; i += 1) {
+        const rig = this.enemyPool[i];
+        if (!rig) {
+          continue;
+        }
+        rig.deathCollapseTimer = 0;
+        rig.activeEnemyId = null;
+        if (rig.root.isEnabled()) {
+          rig.root.setEnabled(false);
+        }
+      }
+      return;
+    }
+
     for (let i = 0; i < enemies.length; i += 1) {
       const e = enemies[i];
       if (!e || e.aiState === "dead" || e.hp <= 0) {
         continue;
       }
-      const rig = this.acquireEnemyRig(e.kind);
+      const rig = this.acquireEnemyRig(e.id, e.kind);
       if (!rig) {
         continue;
       }
       rig.inUse = true;
+      rig.activeEnemyId = e.id;
       rig.activeKind = e.kind;
+      rig.deathCollapseTimer = 0;
       this.syncSingleEnemyRig(rig, e, clock);
     }
 
+    // Trigger brief 0.42s physical topple collapse for previously-live enemies that just died
+    let activeCollapses = 0;
     for (let i = 0; i < this.enemyPool.length; i += 1) {
       const rig = this.enemyPool[i];
-      if (rig && !rig.inUse && rig.root.isEnabled()) {
+      if (!rig || rig.inUse) {
+        continue;
+      }
+      if (
+        rig.activeEnemyId !== null &&
+        rig.deathCollapseTimer <= 0 &&
+        dtSec > 0 &&
+        enemies.length > 0 &&
+        activeCollapses < MAX_DEATH_COLLAPSES
+      ) {
+        rig.deathCollapseTimer = DEATH_COLLAPSE_DURATION_SEC;
+        rig.activeEnemyId = null;
+        this.hideRigOverlays(rig);
+      }
+
+      if (rig.deathCollapseTimer > 0 && dtSec > 0) {
+        rig.deathCollapseTimer = Math.max(0, rig.deathCollapseTimer - dtSec);
+        if (rig.deathCollapseTimer > 0 && activeCollapses < MAX_DEATH_COLLAPSES) {
+          activeCollapses += 1;
+          const progress = 1 - rig.deathCollapseTimer / DEATH_COLLAPSE_DURATION_SEC;
+          const eased = progress * progress;
+          rig.bodyPivot.rotation.set(-eased * 1.45, 0, eased * 0.22);
+          rig.bodyPivot.position.set(0, -eased * 0.35, -eased * 0.28);
+          continue;
+        }
+      }
+
+      rig.deathCollapseTimer = 0;
+      rig.activeEnemyId = null;
+      if (rig.root.isEnabled()) {
         rig.root.setEnabled(false);
       }
     }
@@ -1576,7 +2243,7 @@ export class HellbreakerEntities3d {
     // Grounded contact shadow disc
     rig.shadow.scaling.set(r * 1.18, r * 1.18, 1);
 
-    // Subtle walk bob, stagger tilt & attack lunge on bodyPivot
+    // Subtle walk bob, stagger tilt, attack lunge & crisp hit recoil on bodyPivot
     const walkBob =
       e.aiState === "advance"
         ? Math.abs(Math.sin(e.walkPhase)) * (e.kind === "hell-titan" ? 0.25 : 0.08)
@@ -1584,15 +2251,17 @@ export class HellbreakerEntities3d {
     const isEmbedded = e.aiState === "embedded";
     const isDazed = e.dazeTimer > 0 || e.aiState === "dazed";
     const isStaggered = e.aiState === "staggered" || isEmbedded || isDazed;
+    const hitFlash = e.hitFlashTimer > 0;
     const lungeZ = e.aiState === "attack" ? r * 0.22 : 0;
+    const hitRecoilZ = hitFlash ? -Math.min(0.14, r * 0.12) : 0;
     const wobble = isEmbedded
       ? Math.sin(clock * 28) * 0.09
       : isStaggered
         ? Math.sin(clock * 12) * 0.06
         : 0;
 
-    rig.bodyPivot.position.set(0, walkBob, lungeZ);
-    rig.bodyPivot.rotation.set(isStaggered ? -0.1 : 0, 0, wobble);
+    rig.bodyPivot.position.set(0, walkBob, lungeZ + hitRecoilZ);
+    rig.bodyPivot.rotation.set(isStaggered ? -0.1 : hitFlash ? -0.08 : 0, 0, wobble);
 
     // Toggle .glb attachment vs procedural fallback
     const glb = this.ensureGlbForEnemyRig(rig, e.kind);
@@ -1631,8 +2300,8 @@ export class HellbreakerEntities3d {
             }
           }
         }
-        // Vagary pulsing Acid Sac weakpoint across all primitives
-        if (att.acidSacMeshes.length > 0) {
+        // Vagary pulsing Acid Sac weakpoint (joint-driven when bound, fallback to sub-meshes)
+        if (!att.joints.acidSac && att.acidSacMeshes.length > 0) {
           const sacPulse = 1 + Math.sin(clock * 6.5) * 0.06;
           for (let mIdx = 0; mIdx < att.acidSacMeshes.length; mIdx += 1) {
             const mesh = att.acidSacMeshes[mIdx];
@@ -1641,10 +2310,13 @@ export class HellbreakerEntities3d {
             }
           }
         }
+
+        // Articulated per-joint procedural animation (zero allocations!)
+        this.animateGlbEnemyJoints(att, e, clock, isDazed, isStaggered, isEmbedded);
       }
     }
 
-    const hitFlash = e.hitFlashTimer > 0;
+    const sideSign = e.id % 2 === 0 ? 1 : -1;
     for (let i = 0; i < rig.fallbackList.length; i += 1) {
       const fb = rig.fallbackList[i];
       if (!fb) {
@@ -1674,87 +2346,125 @@ export class HellbreakerEntities3d {
             fb.energyShield.setEnabled(showEnergy);
           }
         }
-        // Simple limb swing
+        // Menacing asymmetric battle-ready fallback stance even at t = 0
+        fb.torso.rotation.set(
+          e.kind === "imp-stalker" ? 0.24 : 0.12,
+          0.16 * sideSign,
+          0.04 * sideSign,
+        );
         const swing =
           e.aiState === "windup-green" || e.aiState === "windup-red"
             ? -0.95
             : e.aiState === "attack"
               ? 0.85
-              : Math.sin(e.walkPhase) * 0.35;
+              : Math.sin(e.walkPhase + e.id * 1.1) * 0.28;
         if (fb.leftArm) {
-          fb.leftArm.rotation.x = swing;
+          fb.leftArm.rotation.set(-0.34 + swing, 0, 0.22);
         }
         if (fb.rightArm) {
-          fb.rightArm.rotation.x =
+          fb.rightArm.rotation.set(
             e.kind === "mancubus" || e.kind === "vagary-champion"
-              ? Math.PI * 0.48 + swing * 0.15
-              : -swing * 0.7;
+              ? Math.PI * 0.44 + swing * 0.15
+              : -0.68 - swing * 0.65,
+            0,
+            -0.16,
+          );
         }
       }
     }
 
-    // Lit warm-emissive hit-flash rim shell (visible on hit for .glb and fallback alike)
-    if (rig.hitRimShell.isEnabled() !== hitFlash) {
-      rig.hitRimShell.setEnabled(hitFlash);
+    // Tight localized molten impact sparks on Hit Flash (zero floating orange cylinder!)
+    if (rig.lastHitSparksEnabled !== hitFlash) {
+      rig.lastHitSparksEnabled = hitFlash;
+      for (let hIdx = 0; hIdx < rig.hitSparks.length; hIdx += 1) {
+        rig.hitSparks[hIdx]?.setEnabled(hitFlash);
+      }
     }
     if (hitFlash) {
-      rig.hitRimShell.position.set(0, h * 0.56, 0);
-      rig.hitRimShell.scaling.set(r * 1.08, h * 0.48, r * 1.08);
+      const burstProgress = clamp(1 - e.hitFlashTimer / 0.16, 0.12, 1);
+      const sparkScale = Math.max(0.25, (1.15 - burstProgress * 0.65) * clamp(r * 0.9, 0.65, 2.2));
+      for (let hIdx = 0; hIdx < rig.hitSparks.length; hIdx += 1) {
+        const spark = rig.hitSparks[hIdx];
+        if (!spark) {
+          continue;
+        }
+        const angle = (hIdx / HIT_SPARKS_PER_RIG) * Math.PI * 2 + e.id * 1.3 + burstProgress * 1.4;
+        const spreadR = r * (0.42 + burstProgress * 0.46);
+        const sy = h * (0.52 + (hIdx - 1) * 0.1 + burstProgress * 0.08);
+        spark.position.set(
+          Math.cos(angle) * spreadR,
+          sy,
+          r * 0.52 + Math.sin(angle) * spreadR * 0.35,
+        );
+        spark.rotation.set(-0.35 + hIdx * 0.3, angle, hIdx * 0.9);
+        spark.scaling.set(sparkScale, sparkScale, sparkScale * 1.35);
+      }
     }
 
-    // --- 6 Orthogonal Status & Telegraph Overlays (V4) ---
+    // --- 6 Orthogonal Status & Telegraph Overlays (V4 — all GPU-instanced, zero cylinders!) ---
     // 1. Green Hell Surge vs Molten Red Windup Telegraph
     const teleMode: "none" | "green" | "red" =
       e.aiState === "windup-green" ? "green" : e.aiState === "windup-red" ? "red" : "none";
-    const showTele = teleMode !== "none";
-    if (rig.telegraphOrb.isEnabled() !== showTele) {
-      rig.telegraphOrb.setEnabled(showTele);
-      rig.telegraphRing.setEnabled(showTele);
+    if (teleMode !== rig.lastTelegraph) {
+      rig.lastTelegraph = teleMode;
+      const showGreen = teleMode === "green";
+      const showRed = teleMode === "red";
+      rig.telegraphOrbGreen.setEnabled(showGreen);
+      rig.telegraphRingGreen.setEnabled(showGreen);
+      rig.telegraphOrbRed.setEnabled(showRed);
+      rig.telegraphRingRed.setEnabled(showRed);
     }
-    if (showTele) {
-      if (teleMode !== rig.lastTelegraph) {
-        rig.lastTelegraph = teleMode;
-        rig.telegraphOrb.material = teleMode === "green" ? this.matParryCore : this.matRedCore;
-        rig.telegraphRing.material = teleMode === "green" ? this.matParryHalo : this.matRedHalo;
-      }
-      const pulse = 1 + Math.sin(clock * 22) * 0.2;
+    if (teleMode !== "none") {
+      const pulse = 1 + Math.sin(clock * 22) * 0.18;
       const orbY = h * 0.64;
       const orbZ = r + 0.34;
-      const orbScale = Math.max(1, r * 0.9) * pulse;
-      rig.telegraphOrb.position.set(0, orbY, orbZ);
-      rig.telegraphOrb.scaling.set(orbScale, orbScale, orbScale);
-      rig.telegraphRing.position.set(0, orbY, orbZ);
-      rig.telegraphRing.scaling.set(orbScale * 0.85, orbScale * 0.85, orbScale * 0.85);
-      rig.telegraphRing.rotation.set(Math.PI * 0.5, 0, clock * 5.2);
+      const orbScale = Math.max(0.95, r * 0.85) * pulse;
+      const orb = teleMode === "green" ? rig.telegraphOrbGreen : rig.telegraphOrbRed;
+      const ring = teleMode === "green" ? rig.telegraphRingGreen : rig.telegraphRingRed;
+      orb.position.set(0, orbY, orbZ);
+      orb.scaling.set(orbScale, orbScale, orbScale);
+      ring.position.set(0, orbY, orbZ);
+      ring.scaling.set(orbScale * 0.82, orbScale * 0.82, orbScale * 0.82);
+      ring.rotation.set(Math.PI * 0.5, 0, clock * 5.2);
     }
 
-    // 2. White-Hot Superheated Metal Glow Overlay (progressive warm ramp -> white-hot at superheated)
+    // 2. Superheated Metal Rising Molten Embers (replaces ugly translucent cylinder cage!)
     const superheatTier: 0 | 1 | 2 = e.superheated
       ? 2
       : e.metalArmor > 0 && e.armorHeat >= 0.25
         ? 1
         : 0;
-    const showSuperheat = superheatTier > 0;
-    if (rig.superheatCage.isEnabled() !== showSuperheat) {
-      rig.superheatCage.setEnabled(showSuperheat);
-    }
-    if (showSuperheat) {
-      if (superheatTier !== rig.lastSuperheatTier) {
-        rig.lastSuperheatTier = superheatTier;
-        rig.superheatCage.material =
-          superheatTier === 2 ? this.matSuperheatHot : this.matSuperheatWarm;
+    if (superheatTier !== rig.lastSuperheatTier) {
+      rig.lastSuperheatTier = superheatTier;
+      const showWarm = superheatTier === 1;
+      const showHot = superheatTier === 2;
+      for (let eIdx = 0; eIdx < rig.superheatWarmEmbers.length; eIdx += 1) {
+        rig.superheatWarmEmbers[eIdx]?.setEnabled(showWarm);
       }
-      const heatPulse =
-        superheatTier === 2
-          ? 1.06 + Math.sin(clock * 20) * 0.08
-          : 0.9 + clamp(e.armorHeat, 0, 1) * 0.14;
-      rig.superheatCage.position.set(0, h * 0.56, 0);
-      rig.superheatCage.scaling.set(
-        r * 1.12 * heatPulse,
-        h * 0.44 * heatPulse,
-        r * 1.12 * heatPulse,
-      );
-      rig.superheatCage.rotation.y = clock * (superheatTier === 2 ? 3.5 : 1.2);
+      for (let eIdx = 0; eIdx < rig.superheatHotEmbers.length; eIdx += 1) {
+        rig.superheatHotEmbers[eIdx]?.setEnabled(showHot);
+      }
+    }
+    if (superheatTier > 0) {
+      const activeEmbers = superheatTier === 2 ? rig.superheatHotEmbers : rig.superheatWarmEmbers;
+      const orbitSpeed = superheatTier === 2 ? 3.2 : 1.8;
+      const riseSpeed = superheatTier === 2 ? 0.95 : 0.58;
+      const baseEmberScale = (superheatTier === 2 ? 1.15 : 0.85) * clamp(r * 0.85, 0.7, 2.0);
+      for (let eIdx = 0; eIdx < activeEmbers.length; eIdx += 1) {
+        const ember = activeEmbers[eIdx];
+        if (!ember) {
+          continue;
+        }
+        const cycle = (clock * riseSpeed + eIdx * 0.25 + e.id * 0.17) % 1;
+        const angle = (eIdx / SUPERHEAT_EMBERS_PER_RIG) * Math.PI * 2 + clock * orbitSpeed + e.id;
+        const orbitR = r * (0.62 + Math.sin(cycle * Math.PI) * 0.22);
+        const emberY = h * (0.28 + cycle * 0.72);
+        const envelope = cycle < 0.2 ? cycle / 0.2 : cycle > 0.75 ? (1 - cycle) / 0.25 : 1.0;
+        const s = Math.max(0.18, baseEmberScale * envelope);
+        ember.position.set(Math.cos(angle) * orbitR, emberY, Math.sin(angle) * orbitR);
+        ember.rotation.set(clock * 4 + eIdx, angle, clock * 3);
+        ember.scaling.set(s, s * 1.45, s);
+      }
     }
 
     // 3. Electric Blue Energy Shield Dome (#5CD2EB / #D6F8FF)
@@ -1793,8 +2503,8 @@ export class HellbreakerEntities3d {
       rig.dazeHalo.setEnabled(showDaze);
     }
     if (showDaze) {
-      const dazeScale = (isDazed ? 1.15 : 0.85) * Math.max(0.85, r * 0.95);
-      rig.dazeHalo.position.set(0, h + 0.34 + Math.sin(clock * 8) * 0.06, 0);
+      const dazeScale = (isDazed ? 1.08 : 0.82) * Math.max(0.85, r * 0.9);
+      rig.dazeHalo.position.set(0, h + 0.22 + Math.sin(clock * 8) * 0.05, 0);
       rig.dazeHalo.scaling.set(dazeScale, dazeScale, dazeScale);
       rig.dazeHalo.rotation.set(0.24, clock * (isDazed ? 6.5 : 4.2), 0);
     }
@@ -1822,32 +2532,393 @@ export class HellbreakerEntities3d {
     }
   }
 
+  private animateGlbEnemyJoints(
+    att: EnemyGlbAttachment,
+    e: EnemyState,
+    clock: number,
+    isDazed: boolean,
+    isStaggered: boolean,
+    isEmbedded: boolean,
+  ): void {
+    const j = att.joints;
+    const isMoving = e.aiState === "advance";
+    const isWindup = e.aiState === "windup-green" || e.aiState === "windup-red";
+    const isAttack = e.aiState === "attack";
+    const isHit = e.hitFlashTimer > 0;
+    const windupProgress = isWindup ? clamp(1 - e.stateTimer / 0.85, 0.35, 1) : 0;
+    const sideSign = e.id % 2 === 0 ? 1 : -1;
+    const phaseShift = e.id * 1.37;
+
+    // 1. Vagary Champion (Asymmetric 4-leg arachnid stance even at t=0, pulsing AcidSac, raised pincers)
+    if (e.kind === "vagary-champion") {
+      const skitter = isMoving
+        ? Math.sin(e.walkPhase * 1.4 + phaseShift)
+        : Math.sin(clock * 2.2 + phaseShift) * 0.18;
+      const legAmp = isMoving ? 0.36 : 0.14;
+
+      if (j.spiderLegFL) {
+        if (isWindup) {
+          j.spiderLegFL.node.rotation.set(
+            j.spiderLegFL.baseRotX - 0.56 * windupProgress,
+            j.spiderLegFL.baseRotY,
+            j.spiderLegFL.baseRotZ + 0.28 * windupProgress,
+          );
+        } else {
+          j.spiderLegFL.node.rotation.set(
+            j.spiderLegFL.baseRotX - 0.24 + skitter * legAmp,
+            j.spiderLegFL.baseRotY,
+            j.spiderLegFL.baseRotZ + 0.16 + Math.abs(skitter) * 0.14,
+          );
+        }
+      }
+      if (j.spiderLegFR) {
+        if (isWindup) {
+          j.spiderLegFR.node.rotation.set(
+            j.spiderLegFR.baseRotX - 0.44 * windupProgress,
+            j.spiderLegFR.baseRotY,
+            j.spiderLegFR.baseRotZ - 0.24 * windupProgress,
+          );
+        } else {
+          j.spiderLegFR.node.rotation.set(
+            j.spiderLegFR.baseRotX + 0.16 - skitter * legAmp,
+            j.spiderLegFR.baseRotY,
+            j.spiderLegFR.baseRotZ - 0.12 - Math.abs(skitter) * 0.14,
+          );
+        }
+      }
+      if (j.spiderLegBL) {
+        j.spiderLegBL.node.rotation.set(
+          j.spiderLegBL.baseRotX + 0.22 - skitter * legAmp,
+          j.spiderLegBL.baseRotY,
+          j.spiderLegBL.baseRotZ + 0.14 + Math.abs(skitter) * 0.12,
+        );
+      }
+      if (j.spiderLegBR) {
+        j.spiderLegBR.node.rotation.set(
+          j.spiderLegBR.baseRotX - 0.14 + skitter * legAmp,
+          j.spiderLegBR.baseRotY,
+          j.spiderLegBR.baseRotZ - 0.18 - Math.abs(skitter) * 0.12,
+        );
+      }
+
+      if (j.acidSac) {
+        const sacFreq = isWindup ? 13 : 5.5;
+        const sacAmp = isWindup ? 0.15 : 0.11;
+        const pulse = 1 + Math.sin(clock * sacFreq) * sacAmp;
+        const invY = 1 - (pulse - 1) * 0.45;
+        j.acidSac.node.scaling.set(
+          j.acidSac.baseScaleX * pulse,
+          j.acidSac.baseScaleY * invY,
+          j.acidSac.baseScaleZ * pulse,
+        );
+      }
+
+      if (j.mandibles) {
+        const snap = 0.14 + Math.sin(clock * (isWindup ? 18 : 7.5)) * (isWindup ? 0.3 : 0.16);
+        j.mandibles.node.rotation.set(
+          j.mandibles.baseRotX + snap,
+          j.mandibles.baseRotY + snap * 0.35,
+          j.mandibles.baseRotZ,
+        );
+      }
+
+      let torsoPitch = isWindup ? -0.18 * windupProgress : isAttack ? 0.28 : 0.14;
+      const torsoYaw = 0.16 + skitter * 0.08;
+      const torsoRoll = isDazed ? Math.sin(clock * 5) * 0.12 : -0.05;
+      if (isDazed) {
+        torsoPitch = 0.28;
+      } else if (isStaggered || isEmbedded) {
+        torsoPitch = -0.28;
+      }
+      if (isHit) {
+        torsoPitch -= 0.15;
+      }
+      if (j.torso) {
+        const heave = isMoving ? Math.abs(skitter) * 0.08 : Math.sin(clock * 3.2) * 0.03;
+        j.torso.node.position.set(j.torso.basePosX, j.torso.basePosY + heave, j.torso.basePosZ);
+        j.torso.node.rotation.set(
+          j.torso.baseRotX + torsoPitch,
+          j.torso.baseRotY + torsoYaw,
+          j.torso.baseRotZ + torsoRoll,
+        );
+      }
+      if (j.head) {
+        j.head.node.rotation.set(
+          j.head.baseRotX +
+            (isDazed ? 0.3 : isHit ? -0.2 : isWindup ? -0.14 * windupProgress : -0.1),
+          j.head.baseRotY - torsoYaw * 0.45,
+          j.head.baseRotZ + (isDazed ? Math.sin(clock * 7.5) * 0.22 : 0),
+        );
+      }
+      // Raised asymmetric front pincers & bile-cannon arms even at idle
+      if (j.leftArm) {
+        const lPitch = isWindup
+          ? -(0.92 + windupProgress * 0.5)
+          : isAttack
+            ? 0.65
+            : isDazed
+              ? 0.25
+              : -0.58 - skitter * 0.24;
+        j.leftArm.node.rotation.set(
+          j.leftArm.baseRotX + lPitch,
+          j.leftArm.baseRotY + 0.12,
+          j.leftArm.baseRotZ + 0.2,
+        );
+      }
+      if (j.rightArm) {
+        const rPitch = isWindup
+          ? -(1.02 + windupProgress * 0.52)
+          : isAttack
+            ? 0.55
+            : isDazed
+              ? 0.25
+              : -0.82 + skitter * 0.2;
+        j.rightArm.node.rotation.set(
+          j.rightArm.baseRotX + rPitch,
+          j.rightArm.baseRotY - 0.14,
+          j.rightArm.baseRotZ - 0.14,
+        );
+      }
+      return;
+    }
+
+    // 2. Hell Titan & Bipedal Humanoid Demons — menacing asymmetric combat stances even at t = 0
+    const isTitan = e.kind === "hell-titan";
+    const isImp = e.kind === "imp-stalker";
+    const isMancubus = e.kind === "mancubus";
+    const isShieldSoldier = e.kind === "shield-soldier-metal" || e.kind === "shield-soldier-energy";
+    const hasActiveShield =
+      (e.kind === "shield-soldier-metal" && e.metalArmor > 0) ||
+      (e.kind === "shield-soldier-energy" && e.energyShield > 0);
+
+    // Base staggered combat stride so zero enemies ever stand in symmetrical A-pose at t = 0
+    const stanceStrideL = isImp
+      ? 0.26 * sideSign
+      : isShieldSoldier
+        ? 0.22
+        : isTitan
+          ? 0.18
+          : isMancubus
+            ? 0.18 * sideSign
+            : 0.22 * sideSign;
+    const stanceStrideR = isImp
+      ? -0.24 * sideSign
+      : isShieldSoldier
+        ? -0.2
+        : isTitan
+          ? -0.18
+          : isMancubus
+            ? -0.16 * sideSign
+            : -0.24 * sideSign;
+
+    const stride = isMoving
+      ? Math.sin(e.walkPhase + phaseShift)
+      : Math.sin(clock * 1.9 + phaseShift) * 0.08;
+    const strideAmp = isTitan ? 0.42 : isMancubus ? 0.34 : isImp ? 0.52 : 0.44;
+
+    if (j.leftLeg) {
+      j.leftLeg.node.rotation.set(
+        j.leftLeg.baseRotX + stanceStrideL + stride * strideAmp,
+        j.leftLeg.baseRotY + 0.08,
+        j.leftLeg.baseRotZ + 0.05,
+      );
+    }
+    if (j.rightLeg) {
+      j.rightLeg.node.rotation.set(
+        j.rightLeg.baseRotX + stanceStrideR - stride * strideAmp,
+        j.rightLeg.baseRotY - 0.08,
+        j.rightLeg.baseRotZ - 0.05,
+      );
+    }
+
+    // Torso combat lean, ±0.16..0.18 rad asymmetric twist, windup arch, attack lunge, stagger recoil
+    const bounceAmp = isTitan ? 0.55 : 0.075;
+    const torsoBounce = isMoving
+      ? Math.abs(stride) * bounceAmp
+      : Math.sin(clock * 2.6 + phaseShift) * (isTitan ? 0.16 : 0.025);
+
+    const basePitch = isImp
+      ? 0.28
+      : isShieldSoldier
+        ? 0.12
+        : isMancubus
+          ? 0.14
+          : isTitan
+            ? 0.12
+            : 0.16;
+    const baseYaw = isShieldSoldier
+      ? 0.18
+      : isTitan
+        ? -0.16
+        : isImp
+          ? 0.18 * sideSign
+          : isMancubus
+            ? 0.15 * sideSign
+            : -0.18 * sideSign;
+    const baseRoll = isImp ? 0.06 * sideSign : isShieldSoldier ? 0.04 : -0.05 * sideSign;
+
+    let torsoPitch = basePitch;
+    let torsoYaw = baseYaw + (isMoving ? stride * 0.1 : Math.sin(clock * 1.4 + phaseShift) * 0.03);
+    let torsoRoll = baseRoll;
+
+    if (isDazed) {
+      torsoPitch = 0.28;
+      torsoRoll = Math.sin(clock * 4.8 + phaseShift) * 0.12;
+    } else if (isEmbedded || isStaggered) {
+      torsoPitch = -0.32;
+      torsoRoll = Math.sin(clock * 14 + phaseShift) * 0.08;
+    } else if (isWindup) {
+      torsoPitch = -0.18 * windupProgress;
+      torsoYaw = -0.18 * windupProgress;
+    } else if (isAttack) {
+      torsoPitch = 0.28;
+      torsoYaw = 0.2;
+    }
+    if (isHit) {
+      torsoPitch -= isTitan ? 0.22 : 0.16;
+    }
+
+    if (j.torso) {
+      j.torso.node.position.set(j.torso.basePosX, j.torso.basePosY + torsoBounce, j.torso.basePosZ);
+      j.torso.node.rotation.set(
+        j.torso.baseRotX + torsoPitch,
+        j.torso.baseRotY + torsoYaw,
+        j.torso.baseRotZ + torsoRoll,
+      );
+    }
+
+    // Head tracking counter-pitch (predatory locked gaze), recoil & dazed droop
+    if (j.head) {
+      let headPitch = isDazed
+        ? 0.34
+        : isEmbedded || isStaggered
+          ? -0.24
+          : isWindup
+            ? -0.22 * windupProgress
+            : isAttack
+              ? 0.14
+              : isImp
+                ? -0.18
+                : -0.08;
+      const headYaw = isHit ? Math.sin(clock * 32 + e.id) * 0.16 : -torsoYaw * 0.5;
+      const headRoll = isDazed
+        ? Math.sin(clock * 7 + e.id) * 0.22
+        : isStaggered
+          ? Math.sin(clock * 14 + e.id) * 0.14
+          : -baseRoll * 0.5;
+      if (isHit) {
+        headPitch -= 0.18;
+      }
+      j.head.node.rotation.set(
+        j.head.baseRotX + headPitch,
+        j.head.baseRotY + headYaw,
+        j.head.baseRotZ + headRoll,
+      );
+    }
+
+    // Asymmetric battle-ready arms: weapon arm cocked forward/raised, shield arm angled across chest
+    const baseRightArmPitch = isMancubus
+      ? -0.78
+      : isShieldSoldier
+        ? -0.76
+        : isImp
+          ? -0.72
+          : isTitan
+            ? -0.64
+            : -0.64;
+    const baseRightArmRoll = isImp ? -0.2 : isShieldSoldier ? -0.1 : isMancubus ? -0.12 : -0.16;
+    const baseLeftArmPitch =
+      isShieldSoldier && hasActiveShield
+        ? -0.58
+        : isMancubus
+          ? -0.52
+          : isImp
+            ? -0.36
+            : isTitan
+              ? -0.32
+              : -0.28;
+    const baseLeftArmRoll =
+      isShieldSoldier && hasActiveShield ? 0.22 : isImp ? 0.26 : isMancubus ? 0.14 : 0.2;
+
+    let rightArmPitch = baseRightArmPitch + stride * 0.32;
+    let rightArmRoll = baseRightArmRoll;
+    let leftArmPitch =
+      baseLeftArmPitch - stride * (isShieldSoldier && hasActiveShield ? 0.12 : 0.32);
+    let leftArmRoll = baseLeftArmRoll;
+
+    if (isWindup) {
+      // Overhead war-club / melee / cast windup (< -1.0 rad)
+      rightArmPitch = isTitan ? -(1.15 + windupProgress * 0.48) : -(0.98 + windupProgress * 0.58);
+      rightArmRoll = -0.18 * windupProgress;
+      leftArmPitch =
+        isShieldSoldier && hasActiveShield
+          ? -0.54
+          : isTitan
+            ? -(0.72 + windupProgress * 0.42)
+            : -(0.7 + windupProgress * 0.38);
+      leftArmRoll = 0.16 * windupProgress;
+    } else if (isAttack) {
+      rightArmPitch = isTitan ? 0.68 : 0.78;
+      leftArmPitch = isShieldSoldier && hasActiveShield ? -0.42 : isTitan ? 0.52 : 0.38;
+    } else if (isDazed) {
+      rightArmPitch = 0.24;
+      leftArmPitch = 0.24;
+    } else if (isEmbedded || isStaggered) {
+      rightArmPitch = -0.52;
+      leftArmPitch = -0.46;
+    }
+
+    if (isHit) {
+      rightArmPitch -= 0.16;
+      leftArmPitch -= 0.14;
+    }
+
+    if (j.rightArm) {
+      j.rightArm.node.rotation.set(
+        j.rightArm.baseRotX + rightArmPitch,
+        j.rightArm.baseRotY - 0.1,
+        j.rightArm.baseRotZ + rightArmRoll,
+      );
+    }
+    if (j.leftArm) {
+      j.leftArm.node.rotation.set(
+        j.leftArm.baseRotX + leftArmPitch,
+        j.leftArm.baseRotY + (isShieldSoldier && hasActiveShield ? 0.28 : 0.08),
+        j.leftArm.baseRotZ + leftArmRoll,
+      );
+    }
+  }
+
   private buildProjectilePool(): void {
     for (let i = 0; i < MAX_PROJECTILE_POOL; i += 1) {
       const root = this.trackNode(new TransformNode(`hb-proj-${String(i)}`, this.scene));
       root.setEnabled(false);
 
+      // Compact luminous energy core (no giant opaque flat-color ball!)
       const core = this.trackMesh(
-        CreateSphere(`hb-proj-core-${String(i)}`, { diameter: 0.46, segments: 8 }, this.scene),
+        CreateSphere(`hb-proj-core-${String(i)}`, { diameter: 0.26, segments: 8 }, this.scene),
       );
       core.parent = root;
       core.material = this.matRedCore;
 
+      // Soft radial-alpha billboarded glow sprite halo
       const halo = this.trackMesh(
-        CreateSphere(`hb-proj-halo-${String(i)}`, { diameter: 0.76, segments: 8 }, this.scene),
+        CreatePlane(`hb-proj-halo-${String(i)}`, { size: 1.32 }, this.scene),
       );
       halo.parent = root;
-      halo.material = this.matRedHalo;
+      halo.billboardMode = Mesh.BILLBOARDMODE_ALL;
+      halo.material = this.matProjHaloRed;
 
+      // Sleek thin translucent energy rune ring
       const runeRing = this.trackMesh(
         CreateTorus(
           `hb-proj-ring-${String(i)}`,
-          { diameter: 0.96, thickness: 0.08, tessellation: 14 },
+          { diameter: 0.82, thickness: 0.036, tessellation: 18 },
           this.scene,
         ),
       );
       runeRing.parent = root;
-      runeRing.material = this.matParryCore;
+      runeRing.material = this.matParryRing;
       runeRing.setEnabled(false);
 
       const boltBody = this.trackMesh(
@@ -1939,45 +3010,45 @@ export class HellbreakerEntities3d {
     switch (kind) {
       case "green-surge":
         rig.core.material = this.matParryCore;
-        rig.halo.material = this.matParryHalo;
-        rig.runeRing.material = this.matParryCore;
+        rig.halo.material = this.matProjHaloParry;
+        rig.runeRing.material = this.matParryRing;
         rig.runeRing.setEnabled(true);
         break;
       case "reflected-surge":
         rig.core.material = this.matReflectedCore;
-        rig.halo.material = this.matParryHalo;
-        rig.runeRing.material = this.matParryCore;
+        rig.halo.material = this.matProjHaloParry;
+        rig.runeRing.material = this.matParryRing;
         rig.runeRing.setEnabled(true);
         break;
       case "red-fire":
         rig.core.material = this.matRedCore;
-        rig.halo.material = this.matRedHalo;
+        rig.halo.material = this.matProjHaloRed;
         break;
       case "plasma-enemy":
         rig.core.material = this.matEnergyCore;
-        rig.halo.material = this.matEnergyDome;
+        rig.halo.material = this.matProjHaloEnergy;
         break;
       case "acid-glob":
         rig.core.material = this.matAcidCore;
-        rig.halo.material = this.matAcidPool;
+        rig.halo.material = this.matProjHaloAcid;
         break;
       case "chainshot-ball":
         rig.core.material = charged ? this.matRedCore : this.matChainIron;
-        rig.halo.material = this.matRedHalo;
+        rig.halo.material = this.matProjHaloRed;
         rig.runeRing.material = charged ? this.matSuperheatHot : this.matRedHalo;
         rig.runeRing.setEnabled(true);
         break;
       case "bfc-bolt":
         rig.core.material = this.matParryCore;
-        rig.halo.material = this.matBfcHalo;
-        rig.runeRing.material = this.matParryCore;
+        rig.halo.material = this.matProjHaloBfc;
+        rig.runeRing.material = this.matParryRing;
         rig.runeRing.setEnabled(true);
         rig.boltBody.material = this.matParryCore;
         rig.boltBody.setEnabled(true);
         break;
       case "holy-dagger":
         rig.core.setEnabled(false);
-        rig.halo.material = this.matParryHalo;
+        rig.halo.material = this.matProjHaloParry;
         rig.boltBody.material = this.matMoraleRing;
         rig.boltBody.setEnabled(true);
         break;
@@ -2198,42 +3269,58 @@ export class HellbreakerEntities3d {
   }
 
   private buildHazardPool(): void {
+    // Shared bubble sphere prototype -> all 40 acid bubbles batch into 1 GPU draw call
+    const bubbleProto = this.trackMesh(
+      CreateSphere("hb-hazard-bubble-proto", { diameter: 0.28, segments: 8 }, this.scene),
+    );
+    bubbleProto.material = this.matAcidBubble;
+    bubbleProto.setEnabled(false);
+
     for (let i = 0; i < MAX_HAZARD_POOL; i += 1) {
       const root = this.trackNode(new TransformNode(`hb-hazard-${String(i)}`, this.scene));
       root.setEnabled(false);
 
+      // Layer 1: Organic jagged-edged dark wet caustic rim (#3A5414 -> #9CC422)
       const outerDisc = this.trackMesh(
-        CreateDisc(`hb-hazard-outer-${String(i)}`, { radius: 1.0, tessellation: 20 }, this.scene),
+        CreatePlane(`hb-hazard-outer-${String(i)}`, { width: 2.35, height: 2.35 }, this.scene),
       );
       outerDisc.parent = root;
-      outerDisc.position.y = 0.032;
+      outerDisc.position.y = 0.028;
       outerDisc.rotation.x = Math.PI * 0.5;
-      outerDisc.material = this.matAcidPool;
+      outerDisc.material = this.matAcidOuter;
 
+      // Layer 2: Inner boiling luminous chartreuse caustic cauldron (#D8E035 -> #F2F763)
       const innerDisc = this.trackMesh(
-        CreateDisc(`hb-hazard-inner-${String(i)}`, { radius: 0.62, tessellation: 16 }, this.scene),
+        CreatePlane(`hb-hazard-inner-${String(i)}`, { width: 1.65, height: 1.65 }, this.scene),
       );
       innerDisc.parent = root;
-      innerDisc.position.y = 0.04;
+      innerDisc.position.y = 0.044;
       innerDisc.rotation.x = Math.PI * 0.5;
-      innerDisc.material = this.matAcidCore;
+      innerDisc.material = this.matAcidPool;
 
-      const rimTorus = this.trackMesh(
-        CreateTorus(
-          `hb-hazard-rim-${String(i)}`,
-          { diameter: 1.92, thickness: 0.06, tessellation: 20 },
-          this.scene,
-        ),
-      );
-      rimTorus.parent = root;
-      rimTorus.position.y = 0.045;
-      rimTorus.material = this.matAcidCore;
+      // Layer 3: 5 small rising & popping translucent chartreuse acid bubble spheres
+      const bubbles: AcidBubbleRig[] = [];
+      for (let b = 0; b < ACID_BUBBLES_PER_POOL; b += 1) {
+        const bubble = bubbleProto.createInstance(`hb-hazard-bubble-${String(i)}-${String(b)}`);
+        bubble.isPickable = false;
+        bubble.parent = root;
+        bubble.setEnabled(false);
+        this.disposables.push(bubble);
+        bubbles.push({
+          mesh: bubble,
+          angle: (b / ACID_BUBBLES_PER_POOL) * Math.PI * 2 + i * 0.63,
+          radialDist: 0.2 + ((b * 37 + i * 19) % 100) / 175,
+          phase: b * 0.21 + i * 0.13,
+          speed: 0.72 + (b % 3) * 0.24,
+          maxRadius: 0.65 + (b % 3) * 0.26,
+        });
+      }
 
       this.hazardPool.push({
         root,
         outerDisc,
         innerDisc,
-        rimTorus,
+        bubbles,
         inUse: false,
         lastKind: null,
       });
@@ -2254,28 +3341,61 @@ export class HellbreakerEntities3d {
         rig.root.setEnabled(true);
       }
 
+      const isAcid = hz.kind === "acid-pool";
       if (rig.lastKind !== hz.kind) {
         rig.lastKind = hz.kind;
-        if (hz.kind === "acid-pool") {
-          rig.outerDisc.material = this.matAcidPool;
-          rig.innerDisc.material = this.matAcidCore;
-          rig.rimTorus.material = this.matAcidCore;
+        if (isAcid) {
+          rig.outerDisc.material = this.matAcidOuter;
+          rig.innerDisc.material = this.matAcidPool;
         } else {
           rig.outerDisc.material = this.matFissureOuter;
           rig.innerDisc.material = this.matFissureCore;
-          rig.rimTorus.material = this.matFissureCore;
+        }
+        for (let b = 0; b < rig.bubbles.length; b += 1) {
+          rig.bubbles[b]?.mesh.setEnabled(isAcid);
         }
       }
 
       const lifeFrac = hz.maxLife > 0.01 ? clamp(hz.life / hz.maxLife, 0, 1) : 1;
       const fadeScale = lifeFrac < 0.18 ? lifeFrac / 0.18 : 1;
-      const bubblePulse = 1 + Math.sin(clock * 6.4 + hz.id * 1.7) * 0.06;
+      const boilPulse = 1 + Math.sin(clock * 5.8 + hz.id * 1.7) * 0.07;
       const r = Math.max(0.5, hz.radius) * fadeScale;
 
       rig.root.position.set(hz.x, hz.y, hz.z);
       rig.root.scaling.set(r, 1, r);
-      rig.innerDisc.scaling.set(bubblePulse, bubblePulse, 1);
-      rig.rimTorus.rotation.y = clock * 0.8 + hz.id;
+
+      // Slow organic spin (around local Z since plane lies flat via rotation.x = PI/2) & boil pulse
+      rig.outerDisc.rotation.z = hz.id * 0.9 + Math.sin(clock * 0.45 + hz.id) * 0.08;
+      rig.innerDisc.rotation.z = -clock * 0.35 + hz.id * 1.4;
+      rig.innerDisc.scaling.set(boilPulse, boilPulse, 1);
+
+      // Rising & popping translucent 3D chartreuse bubbles
+      if (isAcid) {
+        const invR = r > 0.01 ? 1 / r : 1;
+        for (let b = 0; b < rig.bubbles.length; b += 1) {
+          const bub = rig.bubbles[b];
+          if (!bub) {
+            continue;
+          }
+          if (!bub.mesh.isEnabled()) {
+            bub.mesh.setEnabled(true);
+          }
+          const cycle = (clock * bub.speed + bub.phase) % 1;
+          const riseY = 0.03 + cycle * 0.38;
+          // Grow smoothly as bubble rises, then snap-pop near apex
+          const popEnvelope =
+            cycle < 0.82 ? Math.sin((cycle / 0.82) * Math.PI * 0.5) : (1 - cycle) / 0.18;
+          const s = Math.max(0.08, bub.maxRadius * popEnvelope * fadeScale);
+          const drift = Math.sin(clock * 3.1 + b * 1.7) * 0.05;
+          bub.mesh.position.set(
+            Math.cos(bub.angle) * bub.radialDist + drift,
+            riseY,
+            Math.sin(bub.angle) * bub.radialDist - drift,
+          );
+          // Compensate parent horizontal scaling so bubbles remain spherical in world space
+          bub.mesh.scaling.set(s * invR, s, s * invR);
+        }
+      }
     }
 
     for (let i = count; i < this.hazardPool.length; i += 1) {

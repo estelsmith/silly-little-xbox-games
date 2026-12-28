@@ -1,4 +1,6 @@
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
+import { Texture } from "@babylonjs/core/Materials/Textures/texture";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
@@ -8,18 +10,21 @@ import { CreateSphere } from "@babylonjs/core/Meshes/Builders/sphereBuilder";
 import { CreateTorus } from "@babylonjs/core/Meshes/Builders/torusBuilder";
 import "@babylonjs/core/Meshes/instancedMesh";
 import type { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
-import type { Mesh } from "@babylonjs/core/Meshes/mesh";
+import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
 import { ARENA_HALF_SIZE, PALETTE } from "./constants.ts";
+import { getBaseFloorY } from "./simGeometry.ts";
 import type { EnemyState, ShieldRuneId, SimEvent, SimSnapshot, Vec3, WeaponId } from "./types.ts";
 
-const MAX_VFX_PARTICLES = 64;
-const MAX_TRACERS = 12;
-const MAX_SHOCKWAVES = 8;
+const MAX_SMOKE_PUFFS = 18;
+const MAX_SHELL_CASINGS = 14;
+const MAX_ARMOR_SHARDS = 16;
+const MAX_GORE_CHUNKS = 14;
+const MAX_GATE_DEBRIS = 16;
 const RAIN_STREAK_COUNT = 40;
 const EMBER_STREAK_COUNT = 48;
-const MIST_CARD_COUNT = 10;
+const MIST_CARD_COUNT = 6;
 const FISSURE_SEGMENTS = 4;
 const HOLY_DAGGER_STREAKS = 4;
 const HEAVEN_ARC_SEGMENTS = 4;
@@ -27,6 +32,7 @@ const CHARGE_SPEEDLINES = 8;
 
 type ParticleStyle =
   | "parry"
+  | "parry-white"
   | "spark"
   | "blood"
   | "fire"
@@ -42,9 +48,43 @@ type ShockwaveStyle =
   "parry" | "landing" | "embed" | "superheat" | "plasma" | "glory" | "sigil" | "gold";
 
 type TracerStyle = "amber" | "cyan" | "molten" | "bfc" | "turret";
+type TracerBucket = "amber" | "cyan" | "molten" | "bfc";
+
+const PARTICLE_POOL_SIZES: Readonly<Record<ParticleStyle, number>> = {
+  parry: 24,
+  "parry-white": 16,
+  spark: 24,
+  blood: 18,
+  fire: 18,
+  daze: 14,
+  superheat: 20,
+  plasma: 18,
+  acid: 14,
+  wood: 14,
+  gold: 18,
+  sigil: 16,
+};
+
+const TRACER_POOL_SIZES: Readonly<Record<TracerBucket, number>> = {
+  amber: 8,
+  cyan: 6,
+  molten: 4,
+  bfc: 4,
+};
+
+const SHOCKWAVE_POOL_SIZES: Readonly<Record<ShockwaveStyle, number>> = {
+  parry: 3,
+  landing: 3,
+  embed: 2,
+  superheat: 2,
+  plasma: 2,
+  glory: 2,
+  sigil: 2,
+  gold: 2,
+};
 
 interface VfxParticleSlot {
-  readonly mesh: Mesh;
+  readonly mesh: InstancedMesh;
   active: boolean;
   age: number;
   life: number;
@@ -54,27 +94,63 @@ interface VfxParticleSlot {
   gravity: number;
   baseScale: number;
   elongate: number;
-  style: ParticleStyle;
+  readonly style: ParticleStyle;
 }
 
 interface TracerSlot {
-  readonly mesh: Mesh;
+  readonly mesh: InstancedMesh;
   active: boolean;
   age: number;
   life: number;
-  style: TracerStyle;
+  readonly bucket: TracerBucket;
   baseThickness: number;
 }
 
 interface ShockwaveSlot {
-  readonly mesh: Mesh;
+  readonly mesh: InstancedMesh;
   active: boolean;
   age: number;
   life: number;
   startScale: number;
   endScale: number;
   flatOnFloor: boolean;
-  style: ShockwaveStyle;
+  readonly style: ShockwaveStyle;
+}
+
+interface InstancedRingPool<T> {
+  readonly slots: T[];
+  cursor: number;
+}
+
+interface SmokePuffSlot {
+  readonly mesh: InstancedMesh;
+  active: boolean;
+  age: number;
+  life: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  startScale: number;
+  endScale: number;
+}
+
+interface PhysicalDebrisSlot {
+  readonly mesh: InstancedMesh;
+  active: boolean;
+  age: number;
+  life: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  vrx: number;
+  vry: number;
+  vrz: number;
+  gravity: number;
+  bounce: number;
+  halfHeight: number;
+  scaleX: number;
+  scaleY: number;
+  scaleZ: number;
 }
 
 interface PlasmaSphereRig {
@@ -110,7 +186,7 @@ interface HeavenSplitterRig {
   readonly root: TransformNode;
   readonly bolt: Mesh;
   readonly aura: Mesh;
-  readonly arcs: readonly Mesh[];
+  readonly arcs: readonly InstancedMesh[];
   readonly halo: Mesh;
   active: boolean;
   age: number;
@@ -147,6 +223,99 @@ function deterministicHash(seed: number): number {
   return x - Math.floor(x);
 }
 
+function canCreateProceduralTexture(scene: Scene): boolean {
+  if (!scene.getEngine().getRenderingCanvas() || typeof document === "undefined") {
+    return false;
+  }
+  try {
+    const probe = document.createElement("canvas");
+    probe.width = 4;
+    probe.height = 4;
+    return probe.getContext("2d") !== null;
+  } catch {
+    return false;
+  }
+}
+
+function buildSoftMistTexture(scene: Scene, name: string): DynamicTexture {
+  const w = 256;
+  const h = 128;
+  const tex = new DynamicTexture(name, { width: w, height: h }, scene, true);
+  const ctx = tex.getContext();
+  if (typeof ctx.clearRect === "function") {
+    ctx.clearRect(0, 0, w, h);
+  }
+  if (typeof ctx.createRadialGradient === "function") {
+    // Layered soft wispy atmospheric fog lobes fading cleanly to zero alpha before card edges
+    const lobes: readonly {
+      readonly cx: number;
+      readonly cy: number;
+      readonly rx: number;
+      readonly ry: number;
+      readonly peak: number;
+    }[] = [
+      { cx: w * 0.5, cy: h * 0.58, rx: w * 0.42, ry: h * 0.36, peak: 0.42 },
+      { cx: w * 0.3, cy: h * 0.54, rx: w * 0.25, ry: h * 0.3, peak: 0.32 },
+      { cx: w * 0.72, cy: h * 0.56, rx: w * 0.24, ry: h * 0.28, peak: 0.3 },
+      { cx: w * 0.46, cy: h * 0.44, rx: w * 0.22, ry: h * 0.24, peak: 0.26 },
+    ];
+    for (let i = 0; i < lobes.length; i += 1) {
+      const lobe = lobes[i];
+      if (!lobe) {
+        continue;
+      }
+      ctx.save();
+      ctx.translate(lobe.cx, lobe.cy);
+      ctx.scale(1, lobe.ry / lobe.rx);
+      const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, lobe.rx);
+      grad.addColorStop(0.0, `rgba(116, 134, 152, ${lobe.peak.toFixed(2)})`);
+      grad.addColorStop(0.5, `rgba(92, 108, 126, ${(lobe.peak * 0.48).toFixed(2)})`);
+      grad.addColorStop(1.0, "rgba(72, 86, 102, 0.0)");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(0, 0, lobe.rx, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  } else {
+    ctx.fillStyle = "rgba(104, 122, 138, 0.28)";
+    ctx.fillRect(24, 24, w - 48, h - 48);
+  }
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  tex.update(true);
+  return tex;
+}
+
+function buildSoftSmokePuffTexture(scene: Scene, name: string): DynamicTexture {
+  const size = 128;
+  const half = size * 0.5;
+  const tex = new DynamicTexture(name, { width: size, height: size }, scene, true);
+  const ctx = tex.getContext();
+  if (typeof ctx.clearRect === "function") {
+    ctx.clearRect(0, 0, size, size);
+  }
+  if (typeof ctx.createRadialGradient === "function") {
+    const grad = ctx.createRadialGradient(half, half, 4, half, half, half * 0.92);
+    grad.addColorStop(0.0, "rgba(154, 162, 170, 0.42)");
+    grad.addColorStop(0.55, "rgba(118, 124, 132, 0.22)");
+    grad.addColorStop(1.0, "rgba(86, 92, 98, 0.0)");
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(half, half, half * 0.92, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    ctx.fillStyle = "rgba(130, 138, 146, 0.3)";
+    ctx.fillRect(16, 16, size - 32, size - 32);
+  }
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  tex.update(true);
+  return tex;
+}
+
 function createUnlitMaterial(
   name: string,
   scene: Scene,
@@ -162,6 +331,15 @@ function createUnlitMaterial(
   mat.alpha = alpha;
   mat.backFaceCulling = backFaceCulling;
   return mat;
+}
+
+function isBallisticWeapon(weaponId: WeaponId): boolean {
+  return (
+    weaponId === "combat-shotgun" ||
+    weaponId === "super-shotgun" ||
+    weaponId === "shredder" ||
+    weaponId === "impaler"
+  );
 }
 
 function getTracerStyleForWeapon(weaponId: WeaponId): {
@@ -200,9 +378,11 @@ export class HellbreakerVfx3d {
   private readonly scene: Scene;
   private readonly disposables: { dispose(): void }[] = [];
   private readonly materials: StandardMaterial[] = [];
+  private readonly textures: DynamicTexture[] = [];
 
   // Particle & shockwave unlit materials (all disableLighting = true)
   private readonly matParry: StandardMaterial;
+  private readonly matParryWhite: StandardMaterial;
   private readonly matSpark: StandardMaterial;
   private readonly matBlood: StandardMaterial;
   private readonly matFire: StandardMaterial;
@@ -232,17 +412,30 @@ export class HellbreakerVfx3d {
   private readonly matHeavenAura: StandardMaterial;
   private readonly matHeavenHalo: StandardMaterial;
   private readonly matWaypointGold: StandardMaterial;
+  private readonly matGunSmoke: StandardMaterial;
+  private readonly matBrassCasing: StandardMaterial;
+  private readonly matMoltenShard: StandardMaterial;
+  private readonly matGoreChunk: StandardMaterial;
+  private readonly matGateIronDebris: StandardMaterial;
 
-  // Pooled combat VFX
+  // Strictly GPU-instanced pooled combat VFX
   private readonly particles: VfxParticleSlot[] = [];
+  private readonly particlePools = new Map<ParticleStyle, InstancedRingPool<VfxParticleSlot>>();
   private readonly tracers: TracerSlot[] = [];
+  private readonly tracerPools = new Map<TracerBucket, InstancedRingPool<TracerSlot>>();
   private readonly shockwaves: ShockwaveSlot[] = [];
+  private readonly shockwavePools = new Map<ShockwaveStyle, InstancedRingPool<ShockwaveSlot>>();
+  private readonly smokePuffs: SmokePuffSlot[] = [];
+  private readonly shellCasings: PhysicalDebrisSlot[] = [];
+  private readonly armorShards: PhysicalDebrisSlot[] = [];
+  private readonly goreChunks: PhysicalDebrisSlot[] = [];
+  private readonly gateDebris: PhysicalDebrisSlot[] = [];
   private readonly plasmaSphere: PlasmaSphereRig;
   private readonly groundFissure: GroundFissureRig;
   private readonly holySwarm: HolySwarmRig;
   private readonly heavenSplitter: HeavenSplitterRig;
   private readonly chargeSpeedlinesRoot: TransformNode;
-  private readonly chargeLines: Mesh[] = [];
+  private readonly chargeLines: InstancedMesh[] = [];
 
   // Atmosphere & world waypoint
   private readonly atmosphereStreaks: AtmosphereStreak[] = [];
@@ -257,9 +450,11 @@ export class HellbreakerVfx3d {
   private readonly tmpVecC = new Vector3();
   private readonly tmpPosScratch: { x: number; y: number; z: number } = { x: 0, y: 0, z: 0 };
 
-  private particleCursor = 0;
-  private tracerCursor = 0;
-  private shockwaveCursor = 0;
+  private smokeCursor = 0;
+  private casingCursor = 0;
+  private armorShardCursor = 0;
+  private goreCursor = 0;
+  private gateDebrisCursor = 0;
   private seedCounter = 1;
   private embedSparkAccum = 0;
   private disposed = false;
@@ -269,7 +464,10 @@ export class HellbreakerVfx3d {
 
     // Unlit emissive VFX materials
     this.matParry = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-parry", scene, PALETTE.parryGreenCore, 1),
+      createUnlitMaterial("hb-vfx-mat-parry", scene, "#72FFA4", 0.96),
+    );
+    this.matParryWhite = this.registerMaterial(
+      createUnlitMaterial("hb-vfx-mat-parry-white", scene, "#E6FFF0", 0.98),
     );
     this.matSpark = this.registerMaterial(
       createUnlitMaterial("hb-vfx-mat-spark", scene, PALETTE.hellRiftCore, 1),
@@ -302,29 +500,30 @@ export class HellbreakerVfx3d {
       createUnlitMaterial("hb-vfx-mat-sigil", scene, PALETTE.sigilEmerald, 1),
     );
 
+    // Crisp thin translucent emerald parry shock ring (alpha <= 0.55 so demon behind reticle stays 100% legible)
     this.matRingParry = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-ring-parry", scene, PALETTE.parryGreenCore, 0.85, false),
+      createUnlitMaterial("hb-vfx-mat-ring-parry", scene, "#58FF96", 0.46, false),
     );
     this.matRingLanding = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-ring-landing", scene, "#FF9447", 0.78, false),
+      createUnlitMaterial("hb-vfx-mat-ring-landing", scene, "#FF9447", 0.58, false),
     );
     this.matRingEmbed = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-ring-embed", scene, PALETTE.shieldCyan, 0.85, false),
+      createUnlitMaterial("hb-vfx-mat-ring-embed", scene, PALETTE.shieldCyan, 0.58, false),
     );
     this.matRingSuperheat = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-ring-superheat", scene, PALETTE.superheatWhite, 0.9, false),
+      createUnlitMaterial("hb-vfx-mat-ring-superheat", scene, PALETTE.superheatWhite, 0.64, false),
     );
     this.matRingPlasma = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-ring-plasma", scene, PALETTE.plasmaBlue, 0.88, false),
+      createUnlitMaterial("hb-vfx-mat-ring-plasma", scene, PALETTE.plasmaBlue, 0.58, false),
     );
     this.matRingGlory = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-ring-glory", scene, PALETTE.dazeViolet, 0.88, false),
+      createUnlitMaterial("hb-vfx-mat-ring-glory", scene, PALETTE.dazeViolet, 0.62, false),
     );
     this.matRingSigil = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-ring-sigil", scene, PALETTE.sigilEmerald, 0.9, false),
+      createUnlitMaterial("hb-vfx-mat-ring-sigil", scene, PALETTE.sigilEmerald, 0.62, false),
     );
     this.matRingGold = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-ring-gold", scene, PALETTE.moraleGold, 0.9, false),
+      createUnlitMaterial("hb-vfx-mat-ring-gold", scene, PALETTE.moraleGold, 0.64, false),
     );
 
     this.matTracerAmber = this.registerMaterial(
@@ -354,6 +553,21 @@ export class HellbreakerVfx3d {
     this.matWaypointGold = this.registerMaterial(
       createUnlitMaterial("hb-vfx-mat-waypoint-gold", scene, PALETTE.waypointGold, 0.94, false),
     );
+    this.matGunSmoke = this.registerMaterial(
+      createUnlitMaterial("hb-vfx-mat-gun-smoke", scene, "#7B828A", 0.28, true),
+    );
+    this.matBrassCasing = this.registerMaterial(
+      createUnlitMaterial("hb-vfx-mat-brass-casing", scene, "#E0B24A", 1, true),
+    );
+    this.matMoltenShard = this.registerMaterial(
+      createUnlitMaterial("hb-vfx-mat-molten-shard", scene, "#FFDD98", 1, true),
+    );
+    this.matGoreChunk = this.registerMaterial(
+      createUnlitMaterial("hb-vfx-mat-gore-chunk", scene, PALETTE.bloodDark, 1, true),
+    );
+    this.matGateIronDebris = this.registerMaterial(
+      createUnlitMaterial("hb-vfx-mat-gate-debris", scene, "#4A4E56", 1, true),
+    );
 
     const rainMat = this.registerMaterial(
       createUnlitMaterial("hb-vfx-mat-rain", scene, "#9CB3C7", 0.16, false),
@@ -362,10 +576,29 @@ export class HellbreakerVfx3d {
       createUnlitMaterial("hb-vfx-mat-ember", scene, "#FF8533", 0.85, false),
     );
     const mistMat = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-mist", scene, "#36404A", 0.14, false),
+      createUnlitMaterial("hb-vfx-mat-mist", scene, "#586878", 0.22, false),
     );
 
+    // Upgrade atmospheric mist & gun smoke with soft radial-alpha textures (zero hard card borders!)
+    if (canCreateProceduralTexture(scene)) {
+      const mistTex = buildSoftMistTexture(scene, "hb-vfx-tex-mist");
+      this.textures.push(mistTex);
+      mistMat.emissiveTexture = mistTex;
+      mistMat.opacityTexture = mistTex;
+      mistMat.emissiveColor = Color3.Black();
+      mistMat.alpha = 0.68;
+
+      const smokeTex = buildSoftSmokePuffTexture(scene, "hb-vfx-tex-smoke");
+      this.textures.push(smokeTex);
+      this.matGunSmoke.emissiveTexture = smokeTex;
+      this.matGunSmoke.opacityTexture = smokeTex;
+      this.matGunSmoke.emissiveColor = Color3.Black();
+      this.matGunSmoke.backFaceCulling = false;
+      this.matGunSmoke.alpha = 0.82;
+    }
+
     this.buildParticleAndTracerPools();
+    this.buildPhysicalDebrisPools();
     this.plasmaSphere = this.buildPlasmaSphere();
     this.groundFissure = this.buildGroundFissureRig();
     this.holySwarm = this.buildHolySwarmRig();
@@ -408,6 +641,17 @@ export class HellbreakerVfx3d {
         sw.mesh.setEnabled(false);
       }
     }
+    for (let i = 0; i < this.smokePuffs.length; i += 1) {
+      const puff = this.smokePuffs[i];
+      if (puff) {
+        puff.active = false;
+        puff.mesh.setEnabled(false);
+      }
+    }
+    this.flushDebrisPool(this.shellCasings);
+    this.flushDebrisPool(this.armorShards);
+    this.flushDebrisPool(this.goreChunks);
+    this.flushDebrisPool(this.gateDebris);
 
     this.plasmaSphere.active = false;
     this.plasmaSphere.mesh.setEnabled(false);
@@ -433,7 +677,11 @@ export class HellbreakerVfx3d {
     this.embedSparkAccum = 0;
   }
 
-  public handleEvents(events: readonly SimEvent[], snapshot: SimSnapshot): void {
+  public handleEvents(
+    events: readonly SimEvent[],
+    snapshot: SimSnapshot,
+    muzzleWorldPos?: Vec3 | null,
+  ): void {
     if (this.disposed) {
       return;
     }
@@ -443,7 +691,7 @@ export class HellbreakerVfx3d {
       if (!ev) {
         continue;
       }
-      this.dispatchEvent(ev, snapshot);
+      this.dispatchEvent(ev, snapshot, muzzleWorldPos ?? null);
     }
   }
 
@@ -458,10 +706,20 @@ export class HellbreakerVfx3d {
     this.updateParticles(safeDt);
     this.updateTracers(safeDt);
     this.updateShockwaves(safeDt);
+    this.updateSmokePuffs(safeDt);
+    this.updatePhysicalDebrisPool(this.shellCasings, safeDt);
+    this.updatePhysicalDebrisPool(this.armorShards, safeDt);
+    this.updatePhysicalDebrisPool(this.goreChunks, safeDt);
+    this.updatePhysicalDebrisPool(this.gateDebris, safeDt);
     this.updateSpecialRigs(safeDt, clock);
     this.updateEmbeddedShieldSparks(snapshot, safeDt);
     this.updateChargeSpeedlines(snapshot, clock);
-    this.updateAtmosphere(clock, snapshot.simMode === "atlan");
+    this.updateAtmosphere(
+      clock,
+      snapshot.simMode === "atlan",
+      snapshot.player.x,
+      snapshot.player.z,
+    );
     this.updateWorldWaypoint(snapshot, clock);
   }
 
@@ -476,14 +734,27 @@ export class HellbreakerVfx3d {
     }
     this.disposables.length = 0;
 
+    for (let i = 0; i < this.textures.length; i += 1) {
+      this.textures[i]?.dispose();
+    }
+    this.textures.length = 0;
+
     for (let i = 0; i < this.materials.length; i += 1) {
       this.materials[i]?.dispose();
     }
     this.materials.length = 0;
 
     this.particles.length = 0;
+    this.particlePools.clear();
     this.tracers.length = 0;
+    this.tracerPools.clear();
     this.shockwaves.length = 0;
+    this.shockwavePools.clear();
+    this.smokePuffs.length = 0;
+    this.shellCasings.length = 0;
+    this.armorShards.length = 0;
+    this.goreChunks.length = 0;
+    this.gateDebris.length = 0;
     this.chargeLines.length = 0;
     this.atmosphereStreaks.length = 0;
     this.mistCards.length = 0;
@@ -514,6 +785,8 @@ export class HellbreakerVfx3d {
     switch (style) {
       case "parry":
         return this.matParry;
+      case "parry-white":
+        return this.matParryWhite;
       case "spark":
         return this.matSpark;
       case "blood":
@@ -558,10 +831,13 @@ export class HellbreakerVfx3d {
     }
   }
 
-  private getTracerMaterial(style: TracerStyle): StandardMaterial {
-    switch (style) {
+  private getTracerBucket(style: TracerStyle): TracerBucket {
+    return style === "turret" ? "amber" : style;
+  }
+
+  private getTracerMaterial(bucket: TracerBucket): StandardMaterial {
+    switch (bucket) {
       case "amber":
-      case "turret":
         return this.matTracerAmber;
       case "cyan":
         return this.matTracerCyan;
@@ -573,67 +849,258 @@ export class HellbreakerVfx3d {
   }
 
   private buildParticleAndTracerPools(): void {
-    for (let i = 0; i < MAX_VFX_PARTICLES; i += 1) {
-      const mesh = this.trackMesh(
-        CreateBox(`hb-vfx-p-${String(i)}`, { width: 0.12, height: 0.12, depth: 0.24 }, this.scene),
+    // 1. Strictly GPU-instanced particle pools (1 draw call per active particle style!)
+    const particleStyles: readonly ParticleStyle[] = [
+      "parry",
+      "parry-white",
+      "spark",
+      "blood",
+      "fire",
+      "daze",
+      "superheat",
+      "plasma",
+      "acid",
+      "wood",
+      "gold",
+      "sigil",
+    ];
+    let pIndex = 0;
+    for (let sIdx = 0; sIdx < particleStyles.length; sIdx += 1) {
+      const style = particleStyles[sIdx];
+      if (!style) {
+        continue;
+      }
+      const count = PARTICLE_POOL_SIZES[style];
+      const proto = this.trackMesh(
+        CreateBox(
+          `hb-vfx-p-proto-${style}`,
+          { width: 0.085, height: 0.085, depth: 0.24 },
+          this.scene,
+        ),
       );
-      mesh.material = this.matSpark;
-      mesh.setEnabled(false);
-      this.particles.push({
-        mesh,
+      proto.material = this.getParticleMaterial(style);
+      proto.setEnabled(false);
+
+      const slots: VfxParticleSlot[] = [];
+      for (let i = 0; i < count; i += 1) {
+        const inst = proto.createInstance(`hb-vfx-p-${String(pIndex)}`);
+        pIndex += 1;
+        inst.isPickable = false;
+        inst.setEnabled(false);
+        this.disposables.push(inst);
+        const slot: VfxParticleSlot = {
+          mesh: inst,
+          active: false,
+          age: 0,
+          life: 0.3,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          gravity: 12,
+          baseScale: 1,
+          elongate: 1,
+          style,
+        };
+        slots.push(slot);
+        this.particles.push(slot);
+      }
+      this.particlePools.set(style, { slots, cursor: 0 });
+    }
+
+    // 2. Strictly GPU-instanced weapon tracer pools (1 draw call per active tracer style!)
+    const tracerBuckets: readonly TracerBucket[] = ["amber", "cyan", "molten", "bfc"];
+    let tIndex = 0;
+    for (let bIdx = 0; bIdx < tracerBuckets.length; bIdx += 1) {
+      const bucket = tracerBuckets[bIdx];
+      if (!bucket) {
+        continue;
+      }
+      const count = TRACER_POOL_SIZES[bucket];
+      const proto = this.trackMesh(
+        CreateBox(
+          `hb-vfx-tracer-proto-${bucket}`,
+          { width: 0.045, height: 0.045, depth: 1.0 },
+          this.scene,
+        ),
+      );
+      proto.material = this.getTracerMaterial(bucket);
+      proto.setEnabled(false);
+
+      const slots: TracerSlot[] = [];
+      for (let i = 0; i < count; i += 1) {
+        const inst = proto.createInstance(`hb-vfx-tracer-${String(tIndex)}`);
+        tIndex += 1;
+        inst.isPickable = false;
+        inst.setEnabled(false);
+        this.disposables.push(inst);
+        const slot: TracerSlot = {
+          mesh: inst,
+          active: false,
+          age: 0,
+          life: 0.09,
+          bucket,
+          baseThickness: 1,
+        };
+        slots.push(slot);
+        this.tracers.push(slot);
+      }
+      this.tracerPools.set(bucket, { slots, cursor: 0 });
+    }
+
+    // 3. Strictly GPU-instanced slim shockwave rings (thickness 0.04 vs old chunky 0.14!)
+    const shockwaveStyles: readonly ShockwaveStyle[] = [
+      "parry",
+      "landing",
+      "embed",
+      "superheat",
+      "plasma",
+      "glory",
+      "sigil",
+      "gold",
+    ];
+    let rIndex = 0;
+    for (let swIdx = 0; swIdx < shockwaveStyles.length; swIdx += 1) {
+      const style = shockwaveStyles[swIdx];
+      if (!style) {
+        continue;
+      }
+      const count = SHOCKWAVE_POOL_SIZES[style];
+      const proto = this.trackMesh(
+        CreateTorus(
+          `hb-vfx-ring-proto-${style}`,
+          { diameter: 1.0, thickness: 0.04, tessellation: 24 },
+          this.scene,
+        ),
+      );
+      proto.material = this.getShockwaveMaterial(style);
+      proto.setEnabled(false);
+
+      const slots: ShockwaveSlot[] = [];
+      for (let i = 0; i < count; i += 1) {
+        const inst = proto.createInstance(`hb-vfx-ring-${String(rIndex)}`);
+        rIndex += 1;
+        inst.isPickable = false;
+        inst.setEnabled(false);
+        this.disposables.push(inst);
+        const slot: ShockwaveSlot = {
+          mesh: inst,
+          active: false,
+          age: 0,
+          life: 0.3,
+          startScale: 0.4,
+          endScale: 3.2,
+          flatOnFloor: true,
+          style,
+        };
+        slots.push(slot);
+        this.shockwaves.push(slot);
+      }
+      this.shockwavePools.set(style, { slots, cursor: 0 });
+    }
+  }
+
+  private buildPhysicalDebrisPools(): void {
+    // 1. Pooled soft radial-alpha billboarded gun smoke puffs (1 instanced draw call)
+    const smokeProto = this.trackMesh(
+      CreatePlane("hb-vfx-smoke-proto", { size: 0.42 }, this.scene),
+    );
+    smokeProto.billboardMode = Mesh.BILLBOARDMODE_ALL;
+    smokeProto.material = this.matGunSmoke;
+    smokeProto.setEnabled(false);
+    for (let i = 0; i < MAX_SMOKE_PUFFS; i += 1) {
+      const inst = smokeProto.createInstance(`hb-vfx-smoke-${String(i)}`);
+      inst.isPickable = false;
+      inst.setEnabled(false);
+      this.disposables.push(inst);
+      this.smokePuffs.push({
+        mesh: inst,
         active: false,
         age: 0,
-        life: 0.3,
+        life: 0.4,
         vx: 0,
         vy: 0,
         vz: 0,
-        gravity: 12,
-        baseScale: 1,
-        elongate: 1,
-        style: "spark",
+        startScale: 0.35,
+        endScale: 1.45,
       });
     }
 
-    for (let i = 0; i < MAX_TRACERS; i += 1) {
-      const mesh = this.trackMesh(
-        CreateBox(
-          `hb-vfx-tracer-${String(i)}`,
-          { width: 0.05, height: 0.05, depth: 1.0 },
-          this.scene,
-        ),
-      );
-      mesh.material = this.matTracerAmber;
-      mesh.setEnabled(false);
-      this.tracers.push({
-        mesh,
+    // 2. Pooled spinning brass shell casings (1 instanced draw call)
+    const casingProto = this.trackMesh(
+      CreateCylinder(
+        "hb-vfx-casing-proto",
+        { height: 0.095, diameter: 0.032, tessellation: 6 },
+        this.scene,
+      ),
+    );
+    casingProto.material = this.matBrassCasing;
+    casingProto.setEnabled(false);
+    this.populateDebrisPool(casingProto, "hb-vfx-casing", MAX_SHELL_CASINGS, this.shellCasings);
+
+    // 3. Pooled tumbling white-hot molten armor shards (16 max, 1 instanced draw call)
+    const shardProto = this.trackMesh(
+      CreateBox("hb-vfx-armor-shard-proto", { width: 0.22, height: 0.07, depth: 0.34 }, this.scene),
+    );
+    shardProto.material = this.matMoltenShard;
+    shardProto.setEnabled(false);
+    this.populateDebrisPool(shardProto, "hb-vfx-armor-shard", MAX_ARMOR_SHARDS, this.armorShards);
+
+    // 4. Pooled tumbling dark arterial gore/bone chunks (14 max, 1 instanced draw call)
+    const goreProto = this.trackMesh(
+      CreateBox("hb-vfx-gore-proto", { width: 0.16, height: 0.14, depth: 0.22 }, this.scene),
+    );
+    goreProto.material = this.matGoreChunk;
+    goreProto.setEnabled(false);
+    this.populateDebrisPool(goreProto, "hb-vfx-gore-chunk", MAX_GORE_CHUNKS, this.goreChunks);
+
+    // 5. Pooled heavy forged-iron gate/barricade debris slabs (16 max, 1 instanced draw call)
+    const gateProto = this.trackMesh(
+      CreateBox("hb-vfx-gate-debris-proto", { width: 0.42, height: 0.18, depth: 0.56 }, this.scene),
+    );
+    gateProto.material = this.matGateIronDebris;
+    gateProto.setEnabled(false);
+    this.populateDebrisPool(gateProto, "hb-vfx-gate-debris", MAX_GATE_DEBRIS, this.gateDebris);
+  }
+
+  private populateDebrisPool(
+    proto: Mesh,
+    prefix: string,
+    count: number,
+    outPool: PhysicalDebrisSlot[],
+  ): void {
+    for (let i = 0; i < count; i += 1) {
+      const inst = proto.createInstance(`${prefix}-${String(i)}`);
+      inst.isPickable = false;
+      inst.setEnabled(false);
+      this.disposables.push(inst);
+      outPool.push({
+        mesh: inst,
         active: false,
         age: 0,
-        life: 0.09,
-        style: "amber",
-        baseThickness: 1,
+        life: 0.75,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        vrx: 0,
+        vry: 0,
+        vrz: 0,
+        gravity: 18,
+        bounce: 0.42,
+        halfHeight: 0.08,
+        scaleX: 1,
+        scaleY: 1,
+        scaleZ: 1,
       });
     }
+  }
 
-    for (let i = 0; i < MAX_SHOCKWAVES; i += 1) {
-      const mesh = this.trackMesh(
-        CreateTorus(
-          `hb-vfx-ring-${String(i)}`,
-          { diameter: 1.0, thickness: 0.14, tessellation: 22 },
-          this.scene,
-        ),
-      );
-      mesh.material = this.matRingParry;
-      mesh.setEnabled(false);
-      this.shockwaves.push({
-        mesh,
-        active: false,
-        age: 0,
-        life: 0.35,
-        startScale: 0.5,
-        endScale: 4.5,
-        flatOnFloor: true,
-        style: "parry",
-      });
+  private flushDebrisPool(pool: readonly PhysicalDebrisSlot[]): void {
+    for (let i = 0; i < pool.length; i += 1) {
+      const slot = pool[i];
+      if (slot) {
+        slot.active = false;
+        slot.mesh.setEnabled(false);
+      }
     }
   }
 
@@ -731,22 +1198,26 @@ export class HellbreakerVfx3d {
     aura.material = this.matHeavenAura;
     aura.setEnabled(false);
 
-    // Jagged offset lightning arc segments crackling around the core beam
-    const arcs: Mesh[] = [];
+    // Jagged offset lightning arc segments crackling around the core beam (1 instanced draw call)
+    const arcProto = this.trackMesh(
+      CreateCylinder(
+        "hb-vfx-rune-heaven-arc-proto",
+        { height: 3.4, diameterTop: 0.07, diameterBottom: 0.13, tessellation: 6 },
+        this.scene,
+      ),
+    );
+    arcProto.material = this.matHeavenCore;
+    arcProto.setEnabled(false);
+    const arcs: InstancedMesh[] = [];
     for (let i = 0; i < HEAVEN_ARC_SEGMENTS; i += 1) {
-      const seg = this.trackMesh(
-        CreateCylinder(
-          `hb-vfx-rune-heaven-arc-${String(i)}`,
-          { height: 3.4, diameterTop: 0.07, diameterBottom: 0.13, tessellation: 6 },
-          this.scene,
-        ),
-      );
+      const seg = arcProto.createInstance(`hb-vfx-rune-heaven-arc-${String(i)}`);
+      seg.isPickable = false;
       const sign = i % 2 === 0 ? 1 : -1;
       seg.parent = root;
       seg.position.set(sign * 0.2, 2.0 + i * 3.1, -sign * 0.14);
       seg.rotation.set(sign * 0.1, i * 0.9, -sign * 0.14);
-      seg.material = this.matHeavenCore;
       seg.setEnabled(false);
+      this.disposables.push(seg);
       arcs.push(seg);
     }
 
@@ -769,18 +1240,30 @@ export class HellbreakerVfx3d {
   private buildChargeSpeedlines(): { readonly root: TransformNode } {
     const root = this.trackNode(new TransformNode("hb-vfx-charge-lines-root", this.scene));
     root.setEnabled(false);
+    const parryLineProto = this.trackMesh(
+      CreateBox("hb-vfx-charge-proto-parry", { width: 0.04, height: 0.04, depth: 2.4 }, this.scene),
+    );
+    parryLineProto.material = this.matParry;
+    parryLineProto.setEnabled(false);
+
+    const plasmaLineProto = this.trackMesh(
+      CreateBox(
+        "hb-vfx-charge-proto-plasma",
+        { width: 0.04, height: 0.04, depth: 2.4 },
+        this.scene,
+      ),
+    );
+    plasmaLineProto.material = this.matPlasma;
+    plasmaLineProto.setEnabled(false);
+
     for (let i = 0; i < CHARGE_SPEEDLINES; i += 1) {
       const angle = (i / CHARGE_SPEEDLINES) * Math.PI * 2;
-      const line = this.trackMesh(
-        CreateBox(
-          `hb-vfx-charge-line-${String(i)}`,
-          { width: 0.04, height: 0.04, depth: 2.4 },
-          this.scene,
-        ),
-      );
+      const proto = i % 2 === 0 ? parryLineProto : plasmaLineProto;
+      const line = proto.createInstance(`hb-vfx-charge-line-${String(i)}`);
+      line.isPickable = false;
       line.parent = root;
       line.position.set(Math.cos(angle) * 1.4, Math.sin(angle) * 0.9 + 1.4, 2.2);
-      line.material = i % 2 === 0 ? this.matParry : this.matPlasma;
+      this.disposables.push(line);
       this.chargeLines.push(line);
     }
     return { root };
@@ -830,8 +1313,9 @@ export class HellbreakerVfx3d {
       });
     }
 
+    // 6 soft radial-alpha drifting low-lying battlefield mist/smoke planes (1 GPU draw call!)
     const mistProto = this.trackMesh(
-      CreatePlane("hb-mist-proto", { width: 9.5, height: 3.6 }, this.scene),
+      CreatePlane("hb-mist-proto", { width: 11.5, height: 3.4 }, this.scene),
     );
     mistProto.material = mistMat;
     mistProto.setEnabled(false);
@@ -842,10 +1326,10 @@ export class HellbreakerVfx3d {
       this.disposables.push(card);
       this.mistCards.push({
         mesh: card,
-        baseAngle: (i / MIST_CARD_COUNT) * Math.PI * 2,
-        radius: ARENA_HALF_SIZE - 3.2,
-        baseY: 1.8 + deterministicHash(i * 23 + 3) * 1.6,
-        speed: 0.03 + deterministicHash(i * 23 + 4) * 0.03,
+        baseAngle: (i / MIST_CARD_COUNT) * Math.PI * 2 + 0.35,
+        radius: 8.5 + (i % 3) * 5.2,
+        baseY: 1.05 + deterministicHash(i * 23 + 3) * 0.9,
+        speed: 0.028 + deterministicHash(i * 23 + 4) * 0.025,
       });
     }
   }
@@ -884,16 +1368,27 @@ export class HellbreakerVfx3d {
     return { root, outer, inner };
   }
 
-  private dispatchEvent(ev: SimEvent, snapshot: SimSnapshot): void {
+  private dispatchEvent(ev: SimEvent, snapshot: SimSnapshot, muzzleWorldPos: Vec3 | null): void {
     switch (ev.kind) {
       case "weapon-fire": {
         const cfg = getTracerStyleForWeapon(ev.weaponId);
+        const origin = muzzleWorldPos ?? ev.origin;
         for (let t = 0; t < cfg.count; t += 1) {
           const jitter = t === 0 ? 0 : (this.nextRand() - 0.5) * 0.28;
           this.tmpPosScratch.x = ev.target.x + jitter;
           this.tmpPosScratch.y = ev.target.y + (t === 0 ? 0 : (this.nextRand() - 0.5) * 0.22);
           this.tmpPosScratch.z = ev.target.z + jitter;
-          this.spawnTracer(ev.origin, this.tmpPosScratch, cfg.style, cfg.thickness);
+          this.spawnTracer(origin, this.tmpPosScratch, cfg.style, cfg.thickness);
+        }
+        // Translucent gun smoke puffs anchored directly at active barrel tip
+        this.spawnGunSmokePuffs(origin, snapshot.player.yaw, ev.weaponId === "bfc" ? 4 : 3);
+        // Spinning brass shell casings ejected rightward from breech on ballistic firearms
+        if (isBallisticWeapon(ev.weaponId)) {
+          this.spawnBrassShellCasings(
+            origin,
+            snapshot.player.yaw,
+            ev.weaponId === "super-shotgun" ? 2 : 1,
+          );
         }
         if (ev.hit) {
           this.spawnParticleBurst(
@@ -912,9 +1407,10 @@ export class HellbreakerVfx3d {
         break;
       }
       case "shield-parry": {
-        this.spawnShockwave(ev.position, "parry", 0.5, ev.heavy ? 5.6 : 4.2, 0.34, false);
-        this.spawnParticleBurst(ev.position, ev.heavy ? 18 : 14, "parry", 9.5, 0.38, 2.2);
-        this.spawnParticleBurst(ev.position, 6, "spark", 7.8, 0.28, 1.8);
+        // Sleek thin translucent emerald shock ring (alpha 0.46) + 24 directional emerald-white sparks!
+        this.spawnShockwave(ev.position, "parry", 0.36, ev.heavy ? 3.0 : 2.4, 0.28, false);
+        this.spawnParticleBurst(ev.position, 16, "parry", 11.4, 0.34, 2.7);
+        this.spawnParticleBurst(ev.position, 8, "parry-white", 12.8, 0.26, 2.9);
         break;
       }
       case "shield-block": {
@@ -956,6 +1452,17 @@ export class HellbreakerVfx3d {
         this.spawnShockwave(ev.position, "landing", 0.6, 4.4, 0.34, true);
         this.spawnParticleBurst(ev.position, 16, "wood", 8.4, 0.48, 1.5);
         this.spawnParticleBurst(ev.position, 8, "spark", 6.5, 0.3, 1.4);
+        this.spawnPhysicalDebrisBurst(this.gateDebris, "gate", ev.position, 8, 7.6, 0.85, 0.72);
+        break;
+      }
+      case "gate-breached": {
+        // Heavy tumbling forged-iron gate slabs + molten spark wave at the breached gate (z = +18 or -22)
+        this.spawnShockwave(ev.position, "superheat", 0.9, 8.2, 0.46, true);
+        this.spawnShockwave(ev.position, "landing", 0.8, 6.4, 0.38, false);
+        this.spawnPhysicalDebrisBurst(this.gateDebris, "gate", ev.position, 16, 11.4, 1.15, 1.1);
+        this.spawnPhysicalDebrisBurst(this.armorShards, "armor", ev.position, 8, 10.2, 0.82, 0.95);
+        this.spawnParticleBurst(ev.position, 16, "spark", 11.2, 0.45, 2.2);
+        this.spawnParticleBurst(ev.position, 12, "fire", 8.6, 0.42, 1.8);
         break;
       }
       case "melee-swing": {
@@ -979,6 +1486,7 @@ export class HellbreakerVfx3d {
         this.spawnShockwave(ev.position, "glory", 0.5, 4.8, 0.36, false);
         this.spawnParticleBurst(ev.position, 14, "daze", 8.5, 0.36, 2.0);
         this.spawnParticleBurst(ev.position, 14, "blood", 7.8, 0.42, 1.5);
+        this.spawnPhysicalDebrisBurst(this.goreChunks, "gore", ev.position, 10, 8.8, 0.86, 1.0);
         break;
       }
       case "armor-superheated": {
@@ -986,8 +1494,9 @@ export class HellbreakerVfx3d {
         break;
       }
       case "armor-shatter": {
-        // Superheated Metal Shatter: radial white-hot / molten shrapnel explosion!
+        // Superheated Metal Shatter: 16 gravity-arcing tumbling white-hot molten armor shards!
         this.spawnShockwave(ev.position, "superheat", 0.6, 6.2, 0.38, true);
+        this.spawnPhysicalDebrisBurst(this.armorShards, "armor", ev.position, 16, 10.6, 0.92, 1.05);
         this.spawnParticleBurst(ev.position, 18, "superheat", 11.2, 0.44, 2.4);
         this.spawnParticleBurst(ev.position, 12, "fire", 8.6, 0.38, 1.8);
         break;
@@ -1043,7 +1552,7 @@ export class HellbreakerVfx3d {
         break;
       }
       case "enemy-hit": {
-        // Dark arterial crimson blood/gore spray (#7D1111)
+        // Dark arterial crimson blood/gore spray & physical tumbling gore/bone chunks (#7D1111)
         this.spawnParticleBurst(
           ev.position,
           ev.killed ? 14 : 6,
@@ -1052,6 +1561,9 @@ export class HellbreakerVfx3d {
           0.36,
           1.4,
         );
+        if (ev.killed) {
+          this.spawnPhysicalDebrisBurst(this.goreChunks, "gore", ev.position, 7, 7.8, 0.78, 0.9);
+        }
         if (ev.burningKill) {
           this.spawnParticleBurst(ev.position, 10, "fire", 6.8, 0.4, 1.6);
         }
@@ -1096,11 +1608,11 @@ export class HellbreakerVfx3d {
 
   private triggerShieldRuneVfx(runeId: ShieldRuneId, origin: Vec3, target: Vec3): void {
     if (runeId === "ground-fissure") {
-      // Advancing molten ground crack beam from origin toward target
+      // Advancing molten ground crack beam from origin toward target (grounded on Zone 3 ramp/basin)
       this.groundFissure.active = true;
       this.groundFissure.age = 0;
       this.groundFissure.life = 0.58;
-      this.groundFissure.root.position.set(origin.x, 0.04, origin.z);
+      this.groundFissure.root.position.set(origin.x, getBaseFloorY(origin.z) + 0.04, origin.z);
       const yaw = Math.atan2(target.x - origin.x, target.z - origin.z);
       this.groundFissure.root.rotation.y = yaw;
       this.groundFissure.root.setEnabled(true);
@@ -1153,10 +1665,11 @@ export class HellbreakerVfx3d {
     }
 
     // heaven-splitter: crisp slim sky-to-ground cyan bolt + jagged arcs + ground shock ring
+    const floorY = getBaseFloorY(target.z);
     this.heavenSplitter.active = true;
     this.heavenSplitter.age = 0;
     this.heavenSplitter.life = 0.42;
-    this.heavenSplitter.root.position.set(target.x, 0, target.z);
+    this.heavenSplitter.root.position.set(target.x, floorY, target.z);
     this.heavenSplitter.root.rotation.y = this.nextRand() * Math.PI * 2;
     this.heavenSplitter.root.setEnabled(true);
     this.heavenSplitter.bolt.scaling.set(1, 1, 1);
@@ -1173,10 +1686,140 @@ export class HellbreakerVfx3d {
     this.heavenSplitter.halo.scaling.set(0.45, 0.4, 0.45);
     this.heavenSplitter.halo.setEnabled(true);
     this.tmpPosScratch.x = target.x;
-    this.tmpPosScratch.y = 0.04;
+    this.tmpPosScratch.y = floorY + 0.04;
     this.tmpPosScratch.z = target.z;
     this.spawnShockwave(this.tmpPosScratch, "gold", 0.5, 4.0, 0.38, true);
     this.spawnParticleBurst(target, 14, "plasma", 9.4, 0.38, 2.2);
+  }
+
+  private spawnGunSmokePuffs(origin: Vec3, playerYaw: number, count: number): void {
+    const fwdX = Math.sin(playerYaw);
+    const fwdZ = Math.cos(playerYaw);
+    const rightX = Math.cos(playerYaw);
+    const rightZ = -Math.sin(playerYaw);
+    for (let i = 0; i < count; i += 1) {
+      const slot = this.smokePuffs[this.smokeCursor];
+      this.smokeCursor = (this.smokeCursor + 1) % this.smokePuffs.length;
+      if (!slot) {
+        continue;
+      }
+      const jitterR = (this.nextRand() - 0.5) * 0.16;
+      const jitterU = (this.nextRand() - 0.3) * 0.12;
+      const fwdSpd = 0.8 + this.nextRand() * 1.1;
+      slot.active = true;
+      slot.age = 0;
+      slot.life = 0.32 + this.nextRand() * 0.22;
+      slot.vx = fwdX * fwdSpd + rightX * (this.nextRand() - 0.5) * 0.7;
+      slot.vy = 0.75 + this.nextRand() * 0.9;
+      slot.vz = fwdZ * fwdSpd + rightZ * (this.nextRand() - 0.5) * 0.7;
+      slot.startScale = 0.28 + this.nextRand() * 0.18;
+      slot.endScale = 1.25 + this.nextRand() * 0.75;
+      slot.mesh.position.set(
+        origin.x + rightX * jitterR + fwdX * 0.05,
+        origin.y + jitterU,
+        origin.z + rightZ * jitterR + fwdZ * 0.05,
+      );
+      slot.mesh.scaling.set(slot.startScale, slot.startScale, slot.startScale);
+      slot.mesh.setEnabled(true);
+    }
+  }
+
+  private spawnBrassShellCasings(origin: Vec3, playerYaw: number, count: number): void {
+    const rightX = Math.cos(playerYaw);
+    const rightZ = -Math.sin(playerYaw);
+    const fwdX = Math.sin(playerYaw);
+    const fwdZ = Math.cos(playerYaw);
+    for (let i = 0; i < count; i += 1) {
+      const slot = this.shellCasings[this.casingCursor];
+      this.casingCursor = (this.casingCursor + 1) % this.shellCasings.length;
+      if (!slot) {
+        continue;
+      }
+      const sideSpd = 2.6 + this.nextRand() * 1.4;
+      const backSpd = -0.6 - this.nextRand() * 0.8;
+      slot.active = true;
+      slot.age = 0;
+      slot.life = 0.9 + this.nextRand() * 0.35;
+      slot.vx = rightX * sideSpd + fwdX * backSpd;
+      slot.vy = 2.2 + this.nextRand() * 1.3;
+      slot.vz = rightZ * sideSpd + fwdZ * backSpd;
+      slot.vrx = 14 + this.nextRand() * 12;
+      slot.vry = 9 + this.nextRand() * 10;
+      slot.vrz = 16 + this.nextRand() * 12;
+      slot.gravity = 16;
+      slot.bounce = 0.44;
+      slot.halfHeight = 0.04;
+      slot.scaleX = 1;
+      slot.scaleY = 1;
+      slot.scaleZ = 1;
+      slot.mesh.position.set(
+        origin.x - fwdX * 0.22 + rightX * (0.04 + i * 0.03),
+        origin.y - 0.02,
+        origin.z - fwdZ * 0.22 + rightZ * (0.04 + i * 0.03),
+      );
+      slot.mesh.rotation.set(this.nextRand() * 3, this.nextRand() * 3, this.nextRand() * 3);
+      slot.mesh.scaling.set(1, 1, 1);
+      slot.mesh.setEnabled(true);
+    }
+  }
+
+  private spawnPhysicalDebrisBurst(
+    pool: readonly PhysicalDebrisSlot[],
+    kind: "armor" | "gore" | "gate",
+    pos: Vec3,
+    count: number,
+    speed: number,
+    life: number,
+    scaleMult: number,
+  ): void {
+    const clampedCount = Math.min(count, pool.length);
+    for (let i = 0; i < clampedCount; i += 1) {
+      let cursor: number;
+      if (kind === "armor") {
+        cursor = this.armorShardCursor;
+        this.armorShardCursor = (this.armorShardCursor + 1) % pool.length;
+      } else if (kind === "gore") {
+        cursor = this.goreCursor;
+        this.goreCursor = (this.goreCursor + 1) % pool.length;
+      } else {
+        cursor = this.gateDebrisCursor;
+        this.gateDebrisCursor = (this.gateDebrisCursor + 1) % pool.length;
+      }
+      const slot = pool[cursor];
+      if (!slot) {
+        continue;
+      }
+
+      const theta = (i / Math.max(1, clampedCount)) * Math.PI * 2 + (this.nextRand() - 0.5) * 0.55;
+      const horizSpd = speed * (0.45 + this.nextRand() * 0.7);
+      const upSpd = speed * (0.38 + this.nextRand() * 0.65);
+
+      slot.active = true;
+      slot.age = 0;
+      slot.life = life * (0.72 + this.nextRand() * 0.48);
+      slot.vx = Math.cos(theta) * horizSpd;
+      slot.vy = upSpd;
+      slot.vz = Math.sin(theta) * horizSpd;
+      slot.vrx = (this.nextRand() - 0.5) * 20;
+      slot.vry = (this.nextRand() - 0.5) * 18;
+      slot.vrz = (this.nextRand() - 0.5) * 20;
+      slot.gravity = kind === "gate" ? 20 : 18;
+      slot.bounce = kind === "gore" ? 0.28 : 0.46;
+      slot.halfHeight = kind === "gate" ? 0.14 : 0.06;
+      slot.scaleX = scaleMult * (0.65 + this.nextRand() * 0.75);
+      slot.scaleY = scaleMult * (0.65 + this.nextRand() * 0.7);
+      slot.scaleZ = scaleMult * (0.7 + this.nextRand() * 0.8);
+
+      const spread = kind === "gate" ? 1.8 : 0.35;
+      slot.mesh.position.set(
+        pos.x + (this.nextRand() - 0.5) * spread,
+        Math.max(getBaseFloorY(pos.z) + 0.15, pos.y + (this.nextRand() - 0.3) * 0.9),
+        pos.z + (this.nextRand() - 0.5) * spread,
+      );
+      slot.mesh.rotation.set(this.nextRand() * 6, this.nextRand() * 6, this.nextRand() * 6);
+      slot.mesh.scaling.set(slot.scaleX, slot.scaleY, slot.scaleZ);
+      slot.mesh.setEnabled(true);
+    }
   }
 
   private spawnParticleBurst(
@@ -1187,17 +1830,24 @@ export class HellbreakerVfx3d {
     life: number,
     elongate: number,
   ): void {
-    const mat = this.getParticleMaterial(style);
+    const pool = this.particlePools.get(style);
+    if (!pool || pool.slots.length === 0) {
+      return;
+    }
+    const isParrySpark = style === "parry" || style === "parry-white";
     for (let i = 0; i < count; i += 1) {
-      const slot = this.particles[this.particleCursor];
-      this.particleCursor = (this.particleCursor + 1) % this.particles.length;
+      const slot = pool.slots[pool.cursor];
+      pool.cursor = (pool.cursor + 1) % pool.slots.length;
       if (!slot) {
         continue;
       }
 
-      const theta = this.nextRand() * Math.PI * 2;
-      const up = 0.25 + this.nextRand() * 0.95;
-      const spd = speed * (0.45 + this.nextRand() * 0.7);
+      const theta = isParrySpark
+        ? (i / Math.max(1, count)) * Math.PI * 2 + (this.nextRand() - 0.5) * 0.26
+        : this.nextRand() * Math.PI * 2;
+      const up = isParrySpark ? -0.25 + this.nextRand() * 1.15 : 0.25 + this.nextRand() * 0.95;
+      const spd =
+        speed * (isParrySpark ? 0.65 + this.nextRand() * 0.55 : 0.45 + this.nextRand() * 0.7);
 
       slot.active = true;
       slot.age = 0;
@@ -1205,14 +1855,14 @@ export class HellbreakerVfx3d {
       slot.vx = Math.cos(theta) * spd;
       slot.vy = up * spd;
       slot.vz = Math.sin(theta) * spd;
-      slot.gravity = style === "blood" || style === "wood" ? 16 : 11;
-      slot.baseScale = style === "superheat" ? 1.25 : 0.75 + this.nextRand() * 0.65;
+      slot.gravity = style === "blood" || style === "wood" ? 16 : isParrySpark ? 8 : 11;
+      slot.baseScale = isParrySpark
+        ? 0.58 + this.nextRand() * 0.42
+        : style === "superheat"
+          ? 1.15
+          : 0.72 + this.nextRand() * 0.6;
       slot.elongate = elongate;
 
-      if (slot.style !== style) {
-        slot.style = style;
-        slot.mesh.material = mat;
-      }
       slot.mesh.position.set(pos.x, pos.y, pos.z);
       slot.mesh.scaling.set(slot.baseScale, slot.baseScale, slot.baseScale * elongate);
       slot.mesh.rotation.set(
@@ -1225,8 +1875,13 @@ export class HellbreakerVfx3d {
   }
 
   private spawnTracer(origin: Vec3, target: Vec3, style: TracerStyle, thickness: number): void {
-    const slot = this.tracers[this.tracerCursor];
-    this.tracerCursor = (this.tracerCursor + 1) % this.tracers.length;
+    const bucket = this.getTracerBucket(style);
+    const pool = this.tracerPools.get(bucket);
+    if (!pool || pool.slots.length === 0) {
+      return;
+    }
+    const slot = pool.slots[pool.cursor];
+    pool.cursor = (pool.cursor + 1) % pool.slots.length;
     if (!slot) {
       return;
     }
@@ -1243,10 +1898,6 @@ export class HellbreakerVfx3d {
     slot.age = 0;
     slot.life = style === "bfc" ? 0.16 : 0.085;
     slot.baseThickness = thickness;
-    if (slot.style !== style) {
-      slot.style = style;
-      slot.mesh.material = this.getTracerMaterial(style);
-    }
 
     slot.mesh.position.set(
       (origin.x + target.x) * 0.5,
@@ -1266,8 +1917,12 @@ export class HellbreakerVfx3d {
     life: number,
     flatOnFloor: boolean,
   ): void {
-    const slot = this.shockwaves[this.shockwaveCursor];
-    this.shockwaveCursor = (this.shockwaveCursor + 1) % this.shockwaves.length;
+    const pool = this.shockwavePools.get(style);
+    if (!pool || pool.slots.length === 0) {
+      return;
+    }
+    const slot = pool.slots[pool.cursor];
+    pool.cursor = (pool.cursor + 1) % pool.slots.length;
     if (!slot) {
       return;
     }
@@ -1278,15 +1933,90 @@ export class HellbreakerVfx3d {
     slot.startScale = startScale;
     slot.endScale = endScale;
     slot.flatOnFloor = flatOnFloor;
-    if (slot.style !== style) {
-      slot.style = style;
-      slot.mesh.material = this.getShockwaveMaterial(style);
-    }
 
-    slot.mesh.position.set(pos.x, flatOnFloor ? Math.max(0.08, pos.y + 0.08) : pos.y, pos.z);
+    const floorY = getBaseFloorY(pos.z);
+    slot.mesh.position.set(
+      pos.x,
+      flatOnFloor ? Math.max(floorY + 0.08, pos.y + 0.08) : pos.y,
+      pos.z,
+    );
     slot.mesh.rotation.set(flatOnFloor ? 0 : Math.PI * 0.5, 0, 0);
     slot.mesh.scaling.set(startScale, flatOnFloor ? 0.65 : startScale, startScale);
     slot.mesh.setEnabled(true);
+  }
+
+  private updateSmokePuffs(dtSec: number): void {
+    for (let i = 0; i < this.smokePuffs.length; i += 1) {
+      const puff = this.smokePuffs[i];
+      if (!puff || !puff.active) {
+        continue;
+      }
+      puff.age += dtSec;
+      if (puff.age >= puff.life) {
+        puff.active = false;
+        puff.mesh.setEnabled(false);
+        continue;
+      }
+      const t = puff.age / puff.life;
+      const drag = Math.max(0.5, 1 - dtSec * 3.2);
+      puff.vx *= drag;
+      puff.vz *= drag;
+      puff.mesh.position.x += puff.vx * dtSec;
+      puff.mesh.position.y += puff.vy * dtSec;
+      puff.mesh.position.z += puff.vz * dtSec;
+      // Expand softly then pinch out cleanly at end of life
+      const grow = lerp(puff.startScale, puff.endScale, Math.sin(t * Math.PI * 0.5));
+      const fade = t > 0.68 ? (1 - t) / 0.32 : 1;
+      const s = Math.max(0.05, grow * fade);
+      puff.mesh.scaling.set(s, s, s);
+    }
+  }
+
+  private updatePhysicalDebrisPool(pool: readonly PhysicalDebrisSlot[], dtSec: number): void {
+    for (let i = 0; i < pool.length; i += 1) {
+      const slot = pool[i];
+      if (!slot || !slot.active) {
+        continue;
+      }
+      slot.age += dtSec;
+      if (slot.age >= slot.life) {
+        slot.active = false;
+        slot.mesh.setEnabled(false);
+        continue;
+      }
+      slot.vy -= slot.gravity * dtSec;
+      const nx = slot.mesh.position.x + slot.vx * dtSec;
+      const nz = slot.mesh.position.z + slot.vz * dtSec;
+      let ny = slot.mesh.position.y + slot.vy * dtSec;
+
+      const floorY = getBaseFloorY(nz) + slot.halfHeight;
+      if (ny < floorY) {
+        ny = floorY;
+        if (slot.vy < -1.2) {
+          slot.vy = -slot.vy * slot.bounce;
+          slot.vx *= 0.68;
+          slot.vz *= 0.68;
+          slot.vrx *= 0.65;
+          slot.vry *= 0.65;
+          slot.vrz *= 0.65;
+        } else {
+          slot.vy = 0;
+          slot.vx *= 0.55;
+          slot.vz *= 0.55;
+        }
+      }
+
+      slot.mesh.position.set(nx, ny, nz);
+      slot.mesh.rotation.x += slot.vrx * dtSec;
+      slot.mesh.rotation.y += slot.vry * dtSec;
+      slot.mesh.rotation.z += slot.vrz * dtSec;
+
+      const t = slot.age / slot.life;
+      if (t > 0.72) {
+        const shrink = Math.max(0.08, (1 - t) / 0.28);
+        slot.mesh.scaling.set(slot.scaleX * shrink, slot.scaleY * shrink, slot.scaleZ * shrink);
+      }
+    }
   }
 
   private updateParticles(dtSec: number): void {
@@ -1303,8 +2033,9 @@ export class HellbreakerVfx3d {
       }
       p.vy -= p.gravity * dtSec;
       p.mesh.position.x += p.vx * dtSec;
-      p.mesh.position.y = Math.max(0.05, p.mesh.position.y + p.vy * dtSec);
       p.mesh.position.z += p.vz * dtSec;
+      const floorY = getBaseFloorY(p.mesh.position.z) + 0.05;
+      p.mesh.position.y = Math.max(floorY, p.mesh.position.y + p.vy * dtSec);
       const remain = 1 - p.age / p.life;
       const s = p.baseScale * remain;
       p.mesh.scaling.set(s, s, s * p.elongate);
@@ -1512,21 +2243,35 @@ export class HellbreakerVfx3d {
     }
   }
 
-  private updateAtmosphere(clock: number, isAtlan: boolean): void {
+  private updateAtmosphere(
+    clock: number,
+    isAtlan: boolean,
+    centerX: number,
+    centerZ: number,
+  ): void {
     const heightSpan = isAtlan ? 24 : 15;
+    const baseFloor = getBaseFloorY(centerZ);
     for (let i = 0; i < this.atmosphereStreaks.length; i += 1) {
       const s = this.atmosphereStreaks[i];
       if (!s) {
         continue;
       }
       if (s.isRain) {
-        const y = heightSpan - ((clock * s.speed + s.heightOffset) % heightSpan);
+        const y = baseFloor + heightSpan - ((clock * s.speed + s.heightOffset) % heightSpan);
         const angle = s.angleOffset + clock * 0.05;
-        s.mesh.position.set(Math.cos(angle) * s.radius, y, Math.sin(angle) * s.radius);
+        s.mesh.position.set(
+          centerX + Math.cos(angle) * s.radius,
+          y,
+          centerZ + Math.sin(angle) * s.radius,
+        );
       } else {
-        const y = 0.4 + ((clock * s.speed + s.heightOffset) % 10.5);
+        const y = baseFloor + 0.4 + ((clock * s.speed + s.heightOffset) % 10.5);
         const angle = s.angleOffset + clock * 0.18 + Math.sin(clock * 0.9 + i) * 0.08;
-        s.mesh.position.set(Math.cos(angle) * s.radius, y, Math.sin(angle) * s.radius);
+        s.mesh.position.set(
+          centerX + Math.cos(angle) * s.radius,
+          y,
+          centerZ + Math.sin(angle) * s.radius,
+        );
         s.mesh.rotation.y = clock * 2.2 + i;
       }
     }
@@ -1537,10 +2282,11 @@ export class HellbreakerVfx3d {
         continue;
       }
       const a = card.baseAngle + clock * card.speed;
-      const x = Math.cos(a) * card.radius;
-      const z = Math.sin(a) * card.radius;
-      card.mesh.position.set(x, card.baseY + Math.sin(clock * 0.6 + i) * 0.25, z);
-      card.mesh.rotation.y = Math.atan2(-x, -z);
+      const x = centerX + Math.cos(a) * card.radius;
+      const z = centerZ + Math.sin(a) * card.radius;
+      const localFloor = getBaseFloorY(z);
+      card.mesh.position.set(x, localFloor + card.baseY + Math.sin(clock * 0.55 + i) * 0.18, z);
+      card.mesh.rotation.y = Math.atan2(centerX - x, centerZ - z);
     }
   }
 

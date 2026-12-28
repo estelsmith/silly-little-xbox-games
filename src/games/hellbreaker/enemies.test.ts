@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
-  ARENA_HALF_SIZE,
   DAZE_BASE_DURATION_SEC,
   DAZE_HP_THRESHOLD,
   IMP_PROJECTILE_SPEED,
   SHIELD_THROW_EMBED_SEC,
   TOTAL_WAVES,
+  ZONE_3_BASIN_FLOOR_Y,
+  ZONE_3_HALF_W,
+  ZONE_3_MIN_Z,
+  ZONE_GATE_1_Z,
+  ZONE_GATE_2_Z,
 } from "./constants.ts";
 import {
   buildEnemyAttackProjectiles,
@@ -163,10 +167,19 @@ describe("hellbreaker enemies — createEnemyState", () => {
     expect(soloLeader.moraleShieldActive).toBe(false);
     expect(linkedImp.moraleShieldActive).toBe(false);
 
-    // Out-of-bounds and NaN coordinates clamp cleanly inside arena bounds
+    // Out-of-bounds and NaN coordinates clamp cleanly inside 3-zone arena bounds with continuous floorY
     const clamped = createEnemyState(4, "mancubus", 99, -99, "advance", null, 2);
-    expect(Math.abs(clamped.x)).toBeLessThanOrEqual(ARENA_HALF_SIZE - clamped.radius + 1e-4);
-    expect(Math.abs(clamped.z)).toBeLessThanOrEqual(ARENA_HALF_SIZE - clamped.radius + 1e-4);
+    expect(Math.abs(clamped.x)).toBeLessThanOrEqual(ZONE_3_HALF_W - clamped.radius + 1e-4);
+    expect(clamped.z).toBeGreaterThanOrEqual(ZONE_3_MIN_Z + clamped.radius - 1e-4);
+    expect(clamped.y).toBeCloseTo(ZONE_3_BASIN_FLOOR_Y, 4);
+
+    // Closed Gate 1 clamps spawn strictly inside Zone 1 Viaduct (y = 0)
+    const gated = createEnemyState(6, "imp-stalker", 0, -5, "advance", null, 0, {
+      gate1Open: false,
+      gate2Open: false,
+    });
+    expect(gated.z).toBeGreaterThanOrEqual(ZONE_GATE_1_Z + gated.radius - 1e-4);
+    expect(gated.y).toBe(0);
 
     const sanitized = createEnemyState(
       5,
@@ -252,9 +265,19 @@ describe("hellbreaker enemies — buildEnemyAttackProjectiles", () => {
     expect(p2Red).toHaveLength(4);
     expect(p3Red).toHaveLength(5);
 
-    // Acid globs descend toward the floor to form persistent acid pools
+    // Acid globs descend toward the floor (including sunken -1.2m Boss Pit floor!)
     const acidShot = p1Red[1];
     expect(acidShot?.vy ?? 0).toBeLessThan(0);
+
+    const sunkenVagary = createEnemyState(11, "vagary-champion", 0, -46, "advance", null, 0);
+    expect(sunkenVagary.y).toBeCloseTo(ZONE_3_BASIN_FLOOR_Y, 4);
+    const sunkenRed = buildEnemyAttackProjectiles(
+      sunkenVagary,
+      { x: 0, y: ZONE_3_BASIN_FLOOR_Y + 1.2, z: -31 },
+      false,
+      1.0,
+    );
+    expect(sunkenRed[1]?.vy ?? 0).toBeLessThan(0);
 
     // Speed increases with boss phase
     const speedP1 = Math.hypot(p1Green[1]?.vx ?? 0, p1Green[1]?.vy ?? 0, p1Green[1]?.vz ?? 0);
@@ -446,8 +469,16 @@ describe("hellbreaker enemies — computeAntiSoftlockFodderSpawns", () => {
     const twoSpawns = computeAntiSoftlockFodderSpawns(4, [boss], 0.9, 0.8, 10.5);
     expect(twoSpawns).toHaveLength(2);
     expect(
-      twoSpawns.every((s) => s.kind === "imp-stalker" && s.moraleLinkGroupId === undefined),
+      twoSpawns.every(
+        (s) => s.kind === "imp-stalker" && s.moraleLinkGroupId === undefined && s.z < ZONE_GATE_2_Z,
+      ),
     ).toBe(true);
+
+    // Wave 1 reinforcements spawn on Outer Rainy Viaduct (z > ZONE_GATE_1_Z)
+    const viaductHeavy = createEnemyState(99, "hell-knight", 0, 26, "advance", null, 0);
+    const viaductSpawns = computeAntiSoftlockFodderSpawns(1, [viaductHeavy], 0.2, 0.1, 12.0);
+    expect(viaductSpawns).toHaveLength(2);
+    expect(viaductSpawns.every((s) => s.z > ZONE_GATE_1_Z)).toBe(true);
 
     // Starved player gets faster 6s cooldown and only spawns up to 2 fodder
     const oneSpawn = computeAntiSoftlockFodderSpawns(4, [boss, oneImp], 0.3, 0.8, 6.5);

@@ -251,6 +251,10 @@ function makeSnapshot(overrides?: {
     mode: overrides?.mode ?? "playing",
     simMode: overrides?.simMode ?? "infantry",
     biomeMood: "siege-rain",
+    activeZone: overrides?.atlanActive ? "warfront" : "viaduct",
+    zoneGate1Open: false,
+    zoneGate2Open: false,
+    zoneGate1Breachable: false,
     wave: 1,
     totalWaves: 5,
     enemiesRemaining: 3,
@@ -492,6 +496,8 @@ function buildAllSimEvents(): SimEvent[] {
     { kind: "shield-charge-start", origin: pos },
     { kind: "shield-charge-impact", position: pos, brokeBarricade: true },
     { kind: "barricade-shatter", obstacleId: "barricade-n", position: pos },
+    { kind: "gate-breached", gate: 1, position: pos },
+    { kind: "gate-breached", gate: 2, position: pos },
     { kind: "melee-swing", meleeId: "gauntlet", comboStep: 1, hit: false, position: pos },
     { kind: "melee-swing", meleeId: "flail", comboStep: 2, hit: true, position: pos },
     { kind: "melee-swing", meleeId: "dreadmace", comboStep: 3, hit: true, position: pos },
@@ -1028,5 +1034,55 @@ describe("HellbreakerAudio", () => {
     expect(farShatter.gain / nearShatter.gain).toBeCloseTo(0.35, 2);
 
     audio.dispose();
+  });
+
+  it("triggers layered metallic gate-shatter audio and fallback crash for gate-breached, strictly gated on ctx.state === 'running'", async () => {
+    // 1. Sampled SoundBank layered combo when running
+    const fake = createFakeAudioContext("running");
+    const loader = vi.fn(() => Promise.resolve(createFakeAudioBuffer(0.6)));
+    const audio = new HellbreakerAudio(() => fake.ctx, { loader });
+    audio.unlock();
+    await flushMicrotasks(20);
+
+    const sourcesBefore = fake.bufferSources.length;
+    const musicDuckGain = fake.gains[3];
+    const ducksBefore = musicDuckGain?.gain.linearRampToValueAtTime.mock.calls.length ?? 0;
+
+    audio.handleEvents([{ kind: "gate-breached", gate: 1, position: { x: 0, y: 0, z: 18 } }]);
+    const newSources = fake.bufferSources.slice(sourcesBefore);
+    // Layered shield-charge + armor-shatter + land-heavy + stinger-encounter-clear (4 one-shots + optional queued title music)
+    const gate1OneShots = newSources.filter((s) => !s.loop);
+    expect(gate1OneShots.length).toBe(4);
+    expect(musicDuckGain?.gain.linearRampToValueAtTime.mock.calls.length).toBeGreaterThan(
+      ducksBefore,
+    );
+    for (const s of gate1OneShots) {
+      s.onended?.(new Event("ended"));
+    }
+
+    // Gate 2 also plays layered combo after cooldown & voice completion
+    fake.raw.currentTime += 1.0;
+    const sourcesBeforeG2 = fake.bufferSources.length;
+    audio.playSimEvent({ kind: "gate-breached", gate: 2, position: { x: 0, y: 0, z: -22 } });
+    expect(fake.bufferSources.slice(sourcesBeforeG2).filter((s) => !s.loop).length).toBe(4);
+    audio.dispose();
+
+    // 2. Procedural fallback heavy crash when buffers are unavailable
+    const fbFake = createFakeAudioContext("running");
+    const fbAudio = new HellbreakerAudio(() => fbFake.ctx, {
+      loader: () => Promise.resolve(null),
+    });
+    fbAudio.handleEvents([{ kind: "gate-breached", gate: 1, position: { x: 0, y: 0, z: 18 } }]);
+    expect(fbFake.oscillators.length).toBeGreaterThanOrEqual(2);
+    expect(fbFake.bufferSources.length).toBeGreaterThanOrEqual(1);
+    fbAudio.dispose();
+
+    // 3. Strictly silent when AudioContext is suspended
+    const suspFake = createFakeAudioContext("suspended");
+    const suspAudio = new HellbreakerAudio(() => suspFake.ctx, { loader });
+    suspAudio.handleEvents([{ kind: "gate-breached", gate: 1, position: { x: 0, y: 0, z: 18 } }]);
+    expect(suspFake.bufferSources.length).toBe(0);
+    expect(suspFake.oscillators.length).toBe(0);
+    suspAudio.dispose();
   });
 });

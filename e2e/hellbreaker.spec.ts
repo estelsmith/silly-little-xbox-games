@@ -10,7 +10,7 @@ import {
 } from "./helpers.ts";
 
 test.describe("Hellbreaker (3D Babylon.js)", () => {
-  test("launches from launcher, waits for all 21 .glb models, exercises live controls, captures 9 deterministic frames, verifies victory & returns to launcher", async ({
+  test("launches from launcher, waits for all 22 .glb models, exercises live controls, captures 9 deterministic frames, verifies victory & returns to launcher", async ({
     page,
   }) => {
     test.setTimeout(150_000);
@@ -29,12 +29,12 @@ test.describe("Hellbreaker (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait cleanly for all 21 compiled Blender .glb models to load before capturing screenshots
+    // Wait cleanly for all 22 compiled Blender .glb models to load before capturing screenshots
     await page.evaluate(() => {
       window.__GAME_DEBUG__?.getActive()?.actions?.["preloadModels"]?.();
     });
     await page.waitForFunction(
-      () => Number(window.__GAME_DEBUG__?.getState()?.["modelsLoaded"] ?? 0) >= 21,
+      () => Number(window.__GAME_DEBUG__?.getState()?.["modelsLoaded"] ?? 0) >= 22,
       undefined,
       { timeout: 30_000 },
     );
@@ -204,6 +204,8 @@ test.describe("Hellbreaker (3D Babylon.js)", () => {
       dbg?.invoke("stepFrame");
     });
     await waitForAnimationFrames(page, 4);
+    const bossZone = await page.evaluate(() => window.__GAME_DEBUG__?.getState()?.["activeZone"]);
+    expect(bossZone).toBe("citadel");
     await expect(page.locator('[data-boss-bar="true"]')).toBeVisible();
     await expect(page.locator('[data-boss-hp-fill="true"]')).toBeVisible();
     await expect(page.locator('[data-boss-stagger-fill="true"]')).toBeVisible();
@@ -212,7 +214,7 @@ test.describe("Hellbreaker (3D Babylon.js)", () => {
     ).toBeVisible();
     await expect(page).toHaveScreenshot("07-vagary-boss.png");
 
-    // 8. Wave 5 Atlan Mech vs. Hell Titan colossal showdown with Atlan dual fists, towering Hell Titan .glb, and Top-Center Atlan Finisher Meter
+    // 8. Wave 5 Atlan Mech vs. Hell Titan colossal showdown with sculpted dual gauntlets, towering Hell Titan .glb, dedicated Atlan Visor HUD & zero infantry cluster bleed
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       const actions = dbg?.getActive()?.actions;
@@ -222,6 +224,12 @@ test.describe("Hellbreaker (3D Babylon.js)", () => {
       dbg?.invoke("stepFrame");
     });
     await waitForAnimationFrames(page, 4);
+    await expect(page.locator('[data-atlan-visor="true"]')).toBeVisible();
+    await expect(page.locator('[data-atlan-controls-left="true"]')).toBeVisible();
+    await expect(page.locator('[data-atlan-controls-right="true"]')).toBeVisible();
+    await expect(page.locator('[data-shield-cluster="true"]')).not.toBeVisible();
+    await expect(page.locator('[data-weapon-cluster="true"]')).not.toBeVisible();
+    await expect(page.locator('[data-reticle-pips="true"]')).not.toBeVisible();
     await expect(page.locator('[data-boss-bar="true"]')).toBeVisible();
     await expect(page.locator('[data-atlan-meter="true"]')).toBeVisible();
     await expect(page).toHaveScreenshot("08-atlan-climax.png");

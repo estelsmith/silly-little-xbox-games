@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { StorageLike } from "../../shared/storage.ts";
 import {
-  ARENA_HALF_SIZE,
   ARENA_OBSTACLES,
   BRAZIER_PLACEMENTS,
   DEFAULT_DIFFICULTY_SLIDERS,
@@ -13,7 +12,10 @@ import {
   STORAGE_KEY,
   TOTAL_WAVES,
   WAVE_SPAWNS,
+  ZONE_1_MAX_Z,
+  ZONE_3_MIN_Z,
 } from "./constants.ts";
+import { getZoneHalfWidthAtZ } from "./simGeometry.ts";
 import {
   DEFAULT_RECORDS,
   loadDifficultySliders,
@@ -343,9 +345,9 @@ describe("hellbreaker arena, palette & 5-wave constants", () => {
     "hell-titan": 2.8,
   };
 
-  it("keeps all 15 obstacles, battlements, step-ledges, shrine, braziers, and 5 wave spawns valid without overlap", () => {
-    expect(ARENA_OBSTACLES).toHaveLength(15);
-    expect(BRAZIER_PLACEMENTS).toHaveLength(8);
+  it("keeps all 20 3-zone obstacles, battlements, step-ledges, shrine, braziers, and 5 wave spawns valid without overlap", () => {
+    expect(ARENA_OBSTACLES).toHaveLength(20);
+    expect(BRAZIER_PLACEMENTS).toHaveLength(14);
     expect(TOTAL_WAVES).toBe(5);
     expect(WAVE_SPAWNS).toHaveLength(TOTAL_WAVES);
 
@@ -361,13 +363,17 @@ describe("hellbreaker arena, palette & 5-wave constants", () => {
     const destructibles = ARENA_OBSTACLES.filter((o) => o.destructible);
     const battlements = ARENA_OBSTACLES.filter((o) => o.kind === "battlement");
     const ledges = ARENA_OBSTACLES.filter((o) => o.kind === "ledge");
+    const pillars = ARENA_OBSTACLES.filter((o) => o.kind === "pillar");
     expect(destructibles).toHaveLength(4);
-    expect(battlements).toHaveLength(3);
+    expect(battlements).toHaveLength(4);
     expect(ledges).toHaveLength(4);
+    expect(pillars).toHaveLength(8);
 
     for (const obs of ARENA_OBSTACLES) {
-      expect(Math.abs(obs.x) + obs.halfW).toBeLessThan(ARENA_HALF_SIZE);
-      expect(Math.abs(obs.z) + obs.halfD).toBeLessThan(ARENA_HALF_SIZE);
+      const zoneHalfW = getZoneHalfWidthAtZ(obs.z);
+      expect(Math.abs(obs.x) + obs.halfW).toBeLessThan(zoneHalfW);
+      expect(obs.z - obs.halfD).toBeGreaterThan(ZONE_3_MIN_Z);
+      expect(obs.z + obs.halfD).toBeLessThan(ZONE_1_MAX_Z);
       // Sentinel Shrine must stay unobstructed
       const shrineOverlapsX = Math.abs(SENTINEL_SHRINE_POS.x - obs.x) < obs.halfW + 1.4;
       const shrineOverlapsZ = Math.abs(SENTINEL_SHRINE_POS.z - obs.z) < obs.halfD + 1.4;
@@ -375,8 +381,9 @@ describe("hellbreaker arena, palette & 5-wave constants", () => {
     }
 
     for (const brazier of BRAZIER_PLACEMENTS) {
-      expect(Math.abs(brazier.x)).toBeLessThan(ARENA_HALF_SIZE);
-      expect(Math.abs(brazier.z)).toBeLessThan(ARENA_HALF_SIZE);
+      expect(Math.abs(brazier.x)).toBeLessThan(getZoneHalfWidthAtZ(brazier.z));
+      expect(brazier.z).toBeGreaterThan(ZONE_3_MIN_Z);
+      expect(brazier.z).toBeLessThan(ZONE_1_MAX_Z);
     }
 
     const seenKinds = new Set<EnemyKind>();
@@ -385,8 +392,9 @@ describe("hellbreaker arena, palette & 5-wave constants", () => {
       for (const spawn of wave) {
         seenKinds.add(spawn.kind);
         const radius = ENEMY_RADIUS_MAP[spawn.kind];
-        expect(Math.abs(spawn.x) + radius).toBeLessThan(ARENA_HALF_SIZE);
-        expect(Math.abs(spawn.z) + radius).toBeLessThan(ARENA_HALF_SIZE);
+        expect(Math.abs(spawn.x) + radius).toBeLessThan(getZoneHalfWidthAtZ(spawn.z));
+        expect(spawn.z - radius).toBeGreaterThan(ZONE_3_MIN_Z);
+        expect(spawn.z + radius).toBeLessThan(ZONE_1_MAX_Z);
         for (const obs of ARENA_OBSTACLES) {
           const overlapsX = Math.abs(spawn.x - obs.x) < obs.halfW + radius;
           const overlapsZ = Math.abs(spawn.z - obs.z) < obs.halfD + radius;

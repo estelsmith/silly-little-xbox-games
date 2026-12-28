@@ -31,6 +31,16 @@ const ALL_WEAPON_IDS: readonly WeaponId[] = [
 
 const ALL_MELEE_IDS: readonly MeleeWeaponId[] = ["gauntlet", "flail", "dreadmace"];
 
+const FIREARM_MODEL_IDS: readonly HellbreakerModelId[] = [
+  "vm-combat-shotgun",
+  "vm-super-shotgun",
+  "vm-shredder",
+  "vm-impaler",
+  "vm-accelerator",
+  "vm-chainshot",
+  "vm-bfc",
+];
+
 interface WeaponSlotSpec {
   readonly id: WeaponId;
   readonly modelId: HellbreakerModelId;
@@ -114,8 +124,13 @@ interface WeaponSlotRig {
   readonly fallbackRoot: TransformNode;
   readonly muzzleLocalPos: Vector3;
   readonly cyclerArcOverlay: TransformNode | null;
+  pumpForend: AbstractMesh | null;
+  pumpRestZ: number;
   grinderDrum: AbstractMesh | null;
   heatVentNode: AbstractMesh | null;
+  chainSphere: AbstractMesh | null;
+  brassDrum: AbstractMesh | null;
+  bowLimbs: AbstractMesh | null;
 }
 
 interface MeleeSlotRig {
@@ -171,11 +186,12 @@ function createUnlitMaterial(
 
 /**
  * Manages camera-parented dual-hand `.glb` viewmodels (with procedural fallbacks):
- * - Left Hand: Shield Saw (`vm-shield-saw`) with HUD-safe framing, spinning/retracting
- *   `SawTeethRing`, slim emerald parry rim glow, Guard Break drop/tilt, and Shield Charge lunge.
- * - Right Hand: All 8 firearms (`0.32–0.38s` swap dip/raise, recoil, `MuzzlePivot` flash,
- *   `Cycler` glowing cyan arc variant) + 3 heavy melee weapons (`gauntlet`, `flail`, `dreadmace`)
- *   + Wave 5 colossal Atlan Mech dual fists.
+ * - Left Hand: Heroic 3/4-angled Shield Saw (`vm-shield-saw`) displaying curved riveted olive-iron
+ *   dome, embossed crimson Slayer's Mark, and spinning razor-hooked `SawTeethRing` clear of HUD.
+ * - Right Hand: All 8 firearms (`0.32–0.38s` swap dip/raise, recoil, animated sub-parts, and
+ *   zero-alloc `getActiveMuzzleWorldPosition(out)`) + 3 heavy melee weapons.
+ * - Wave 5 Atlan Mech: Dual mirrored sculpted hydraulic `.glb` gauntlets (`vm-atlan-gauntlet`)
+ *   driving heavy alternating punches, Perfect Dodge brace, Earth Stomp slam, and Finisher overdrive.
  */
 export class HellbreakerViewmodels3d {
   private readonly scene: Scene;
@@ -214,19 +230,27 @@ export class HellbreakerViewmodels3d {
   private activeDisplayedWeapon: WeaponId = "combat-shotgun";
   private lastFlashKind: "amber" | "cyan" | "emerald" = "amber";
   private shredderDrumAngle = 0;
+  private impalerDrumAngle = 0;
+  private chainSphereAngle = 0;
 
   // Right Hand: 3 Melees
   private readonly meleeRoot: TransformNode;
   private readonly meleeSlots = new Map<MeleeWeaponId, MeleeSlotRig>();
   private activeDisplayedMelee: MeleeWeaponId = "gauntlet";
 
-  // Wave 5 Atlan Mech Colossal Dual Fists
+  // Wave 5 Atlan Mech Dual Sculpted Hydraulic Gauntlets (vm-atlan-gauntlet)
   private readonly atlanRoot: TransformNode;
   private readonly atlanLeftFist: TransformNode;
   private readonly atlanRightFist: TransformNode;
+  private readonly atlanLeftFallback: TransformNode;
+  private readonly atlanRightFallback: TransformNode;
   private readonly matAtlanCyan: StandardMaterial;
+  private atlanLeftReactorNode: AbstractMesh | null = null;
+  private atlanRightReactorNode: AbstractMesh | null = null;
+  private lastAtlanStompCooldown = 0;
+  private atlanStompAnimTimer = 0;
 
-  private modelsSwapped = false;
+  private readonly swappedModels = new Set<HellbreakerModelId>();
   private disposed = false;
 
   constructor(scene: Scene, camera: UniversalCamera, catalog: HellbreakerModelCatalog) {
@@ -333,11 +357,13 @@ export class HellbreakerViewmodels3d {
     this.buildAllMeleeSlots(darkIronMat, bronzeMat, steelMat, dreadEmberMat);
     this.setDisplayedMelee("gauntlet");
 
-    // 4. Wave 5 Atlan Mech Colossal Dual Fists
+    // 4. Wave 5 Atlan Mech Colossal Dual Hydraulic Gauntlets
     const atlan = this.buildAtlanFists(atlanOliveMat, darkIronMat, crimsonBeaconMat);
     this.atlanRoot = atlan.root;
     this.atlanLeftFist = atlan.leftFist;
     this.atlanRightFist = atlan.rightFist;
+    this.atlanLeftFallback = atlan.leftFallback;
+    this.atlanRightFallback = atlan.rightFallback;
     this.atlanRoot.setEnabled(false);
 
     if (catalog.getLoadedCount() > 0) {
@@ -353,26 +379,40 @@ export class HellbreakerViewmodels3d {
     return this.activeDisplayedMelee;
   }
 
-  public onModelsLoaded(): void {
-    if (this.disposed || this.modelsSwapped) {
-      return;
+  /**
+   * Writes the exact world-space `MuzzlePivot` position of the currently displayed infantry
+   * firearm into `out` with zero heap allocations. Returns `false` when hidden/disposed/Atlan.
+   */
+  public getActiveMuzzleWorldPosition(out: Vector3): boolean {
+    if (this.disposed || !this.viewmodelRoot.isEnabled() || !this.infantryRoot.isEnabled()) {
+      return false;
     }
-    if (this.catalog.getLoadedCount() === 0) {
-      return;
+    const slot = this.weaponSlots.get(this.activeDisplayedWeapon);
+    if (!slot) {
+      return false;
     }
-    this.modelsSwapped = true;
+    this.weaponRoot.computeWorldMatrix(true);
+    Vector3.TransformCoordinatesToRef(slot.muzzleLocalPos, this.weaponRoot.getWorldMatrix(), out);
+    return Number.isFinite(out.x) && Number.isFinite(out.y) && Number.isFinite(out.z);
+  }
 
-    // 1. Left Hand: Shield Saw (.glb)
-    if (this.catalog.isLoaded("vm-shield-saw")) {
+  public onModelsLoaded(): void {
+    if (this.disposed || this.catalog.getLoadedCount() === 0) {
+      return;
+    }
+
+    // 1. Left Hand: Shield Saw (.glb) — swapped individually as soon as loaded
+    if (!this.swappedModels.has("vm-shield-saw") && this.catalog.isLoaded("vm-shield-saw")) {
       const inst = this.catalog.instantiate("vm-shield-saw", {
         namePrefix: "hb-vm-shield-glb",
         maxSimultaneousLights: MAX_SIMULTANEOUS_LIGHTS,
         parent: this.shieldVmRoot,
       });
       if (inst) {
-        inst.root.scaling.set(0.62, 0.62, 0.62);
+        inst.root.scaling.set(0.53, 0.53, 0.53);
         this.modelInstances.push(inst);
         this.shieldFallbackRoot.setEnabled(false);
+        this.swappedModels.add("vm-shield-saw");
 
         const sawNode = this.findNamedChild(inst.root, "SawTeethRing");
         if (sawNode) {
@@ -382,56 +422,97 @@ export class HellbreakerViewmodels3d {
       }
     }
 
-    // 2. Right Hand: 8 Firearms (.glb)
-    for (let i = 0; i < ALL_WEAPON_IDS.length; i += 1) {
-      const weaponId = ALL_WEAPON_IDS[i];
-      if (!weaponId) {
+    // 2. Right Hand: 8 Firearms (.glb) — tracked per modelId so shared models (vm-accelerator -> accelerator + cycler) swap together
+    for (let m = 0; m < FIREARM_MODEL_IDS.length; m += 1) {
+      const modelId = FIREARM_MODEL_IDS[m];
+      if (!modelId || this.swappedModels.has(modelId) || !this.catalog.isLoaded(modelId)) {
         continue;
       }
-      const slot = this.weaponSlots.get(weaponId);
-      if (!slot || !this.catalog.isLoaded(slot.spec.modelId)) {
-        continue;
-      }
-      const inst = this.catalog.instantiate(slot.spec.modelId, {
-        namePrefix: `hb-vm-wpn-${weaponId}`,
-        maxSimultaneousLights: MAX_SIMULTANEOUS_LIGHTS,
-        parent: slot.root,
-      });
-      if (!inst) {
-        continue;
-      }
-      const s = slot.spec.glbScale;
-      inst.root.scaling.set(s, s, s);
-      this.modelInstances.push(inst);
-      slot.fallbackRoot.setEnabled(false);
+      let swappedAny = false;
+      for (let i = 0; i < ALL_WEAPON_IDS.length; i += 1) {
+        const weaponId = ALL_WEAPON_IDS[i];
+        if (!weaponId) {
+          continue;
+        }
+        const slot = this.weaponSlots.get(weaponId);
+        if (!slot || slot.spec.modelId !== modelId) {
+          continue;
+        }
+        const inst = this.catalog.instantiate(modelId, {
+          namePrefix: `hb-vm-wpn-${weaponId}`,
+          maxSimultaneousLights: MAX_SIMULTANEOUS_LIGHTS,
+          parent: slot.root,
+        });
+        if (!inst) {
+          continue;
+        }
+        const s = slot.spec.glbScale;
+        inst.root.scaling.set(s, s, s);
+        this.modelInstances.push(inst);
+        slot.fallbackRoot.setEnabled(false);
+        swappedAny = true;
 
-      // Extract exact MuzzlePivot offset from compiled .glb
-      const muzzlePivot = this.findNamedChild(inst.root, "MuzzlePivot");
-      if (muzzlePivot) {
-        muzzlePivot.computeWorldMatrix(true);
-        const bb = muzzlePivot.getBoundingInfo().boundingBox.center;
-        if (Number.isFinite(bb.x) && Number.isFinite(bb.y) && Number.isFinite(bb.z)) {
-          slot.muzzleLocalPos.set(bb.x * s, bb.y * s, Math.max(0.45, Math.abs(bb.z) * s));
+        // Extract exact MuzzlePivot offset from compiled .glb
+        const muzzlePivot = this.findNamedChild(inst.root, "MuzzlePivot");
+        if (muzzlePivot) {
+          muzzlePivot.computeWorldMatrix(true);
+          const bb = muzzlePivot.getBoundingInfo().boundingBox.center;
+          if (Number.isFinite(bb.x) && Number.isFinite(bb.y) && Number.isFinite(bb.z)) {
+            slot.muzzleLocalPos.set(bb.x * s, bb.y * s, Math.max(0.45, Math.abs(bb.z) * s));
+          }
         }
-      }
 
-      if (weaponId === "shredder") {
-        const drum = this.findNamedChild(inst.root, "GrinderDrum");
-        if (drum) {
-          drum.rotationQuaternion = null;
-          slot.grinderDrum = drum;
+        if (weaponId === "combat-shotgun") {
+          const pump = this.findNamedChild(inst.root, "PumpForend");
+          if (pump) {
+            slot.pumpForend = pump;
+            slot.pumpRestZ = pump.position.z;
+          }
+        }
+        if (weaponId === "shredder") {
+          const drum = this.findNamedChild(inst.root, "GrinderDrum");
+          if (drum) {
+            drum.rotationQuaternion = null;
+            slot.grinderDrum = drum;
+          }
+        }
+        if (weaponId === "accelerator" || weaponId === "cycler") {
+          const heat = this.findNamedChild(inst.root, "HeatVentEmber");
+          if (heat) {
+            slot.heatVentNode = heat;
+          }
+        }
+        if (weaponId === "chainshot") {
+          const sphere = this.findNamedChild(inst.root, "ChainSphere");
+          if (sphere) {
+            sphere.rotationQuaternion = null;
+            slot.chainSphere = sphere;
+          }
+        }
+        if (weaponId === "impaler") {
+          const drum = this.findNamedChild(inst.root, "BrassDrum");
+          if (drum) {
+            drum.rotationQuaternion = null;
+            slot.brassDrum = drum;
+          }
+        }
+        if (weaponId === "bfc") {
+          const limbs = this.findNamedChild(inst.root, "BowLimbs");
+          if (limbs) {
+            slot.bowLimbs = limbs;
+          }
         }
       }
-      if (weaponId === "accelerator" || weaponId === "cycler") {
-        const heat = this.findNamedChild(inst.root, "HeatVentEmber");
-        if (heat) {
-          slot.heatVentNode = heat;
-        }
+      if (swappedAny) {
+        this.swappedModels.add(modelId);
       }
     }
 
     // 3. Right Hand: 3 Melees (.glb)
-    if (this.catalog.isLoaded("vm-melee-gauntlet")) {
+    if (
+      !this.swappedModels.has("vm-melee-gauntlet") &&
+      this.catalog.isLoaded("vm-melee-gauntlet")
+    ) {
       const slot = this.meleeSlots.get("gauntlet");
       if (slot) {
         const inst = this.catalog.instantiate("vm-melee-gauntlet", {
@@ -443,11 +524,13 @@ export class HellbreakerViewmodels3d {
           inst.root.scaling.set(0.95, 0.95, 0.95);
           this.modelInstances.push(inst);
           slot.fallbackRoot.setEnabled(false);
+          this.swappedModels.add("vm-melee-gauntlet");
         }
       }
     }
 
-    if (this.catalog.isLoaded("vm-melee-flail")) {
+    if (!this.swappedModels.has("vm-melee-flail") && this.catalog.isLoaded("vm-melee-flail")) {
+      let swappedFlail = false;
       const flailSlot = this.meleeSlots.get("flail");
       if (flailSlot) {
         const inst = this.catalog.instantiate("vm-melee-flail", {
@@ -459,6 +542,7 @@ export class HellbreakerViewmodels3d {
           inst.root.scaling.set(0.92, 0.92, 0.92);
           this.modelInstances.push(inst);
           flailSlot.fallbackRoot.setEnabled(false);
+          swappedFlail = true;
         }
       }
 
@@ -470,11 +554,54 @@ export class HellbreakerViewmodels3d {
           parent: dreadSlot.root,
         });
         if (inst) {
-          // Heavy scaled Dreadmace silhouette with molten dark-iron collar overlay
           inst.root.scaling.set(1.26, 1.26, 1.18);
           this.modelInstances.push(inst);
           dreadSlot.fallbackRoot.setEnabled(false);
+          swappedFlail = true;
         }
+      }
+
+      if (swappedFlail) {
+        this.swappedModels.add("vm-melee-flail");
+      }
+    }
+
+    // 4. Wave 5 Atlan Mech Mirrored Dual Sculpted Hydraulic Gauntlets (vm-atlan-gauntlet .glb)
+    if (
+      !this.swappedModels.has("vm-atlan-gauntlet") &&
+      this.catalog.isLoaded("vm-atlan-gauntlet")
+    ) {
+      let swappedAtlan = false;
+      const leftInst = this.catalog.instantiate("vm-atlan-gauntlet", {
+        namePrefix: "hb-vm-atlan-glb-l",
+        maxSimultaneousLights: MAX_SIMULTANEOUS_LIGHTS,
+        parent: this.atlanLeftFist,
+      });
+      if (leftInst) {
+        // ThumbGuard sits on +X in Babylon space -> inner right side for left gauntlet!
+        leftInst.root.scaling.set(0.92, 0.92, 0.92);
+        this.modelInstances.push(leftInst);
+        this.atlanLeftFallback.setEnabled(false);
+        this.atlanLeftReactorNode = this.findNamedChild(leftInst.root, "ReactorVents");
+        swappedAtlan = true;
+      }
+
+      const rightInst = this.catalog.instantiate("vm-atlan-gauntlet", {
+        namePrefix: "hb-vm-atlan-glb-r",
+        maxSimultaneousLights: MAX_SIMULTANEOUS_LIGHTS,
+        parent: this.atlanRightFist,
+      });
+      if (rightInst) {
+        // Mirrored X flips ThumbGuard to -X -> inner left side for right gauntlet!
+        rightInst.root.scaling.set(-0.92, 0.92, 0.92);
+        this.modelInstances.push(rightInst);
+        this.atlanRightFallback.setEnabled(false);
+        this.atlanRightReactorNode = this.findNamedChild(rightInst.root, "ReactorVents");
+        swappedAtlan = true;
+      }
+
+      if (swappedAtlan) {
+        this.swappedModels.add("vm-atlan-gauntlet");
       }
     }
   }
@@ -502,7 +629,7 @@ export class HellbreakerViewmodels3d {
     }
 
     if (isAtlan) {
-      this.updateAtlanFists(snapshot);
+      this.updateAtlanFists(snapshot, safeDt);
       return;
     }
 
@@ -534,8 +661,11 @@ export class HellbreakerViewmodels3d {
 
     this.weaponSlots.clear();
     this.meleeSlots.clear();
+    this.swappedModels.clear();
     this.muzzleFlashFins.length = 0;
     this.glbSawTeethNode = null;
+    this.atlanLeftReactorNode = null;
+    this.atlanRightReactorNode = null;
   }
 
   private registerMaterial(mat: StandardMaterial): StandardMaterial {
@@ -622,8 +752,8 @@ export class HellbreakerViewmodels3d {
     }
 
     const strideWeight = p.grounded ? clamp(p.moveSpeedNorm, 0, 1) : 0.15;
-    const swayX = Math.cos(p.stridePhase) * 0.02 * strideWeight;
-    const swayY = Math.abs(Math.sin(p.stridePhase)) * -0.024 * strideWeight;
+    const swayX = Math.cos(p.stridePhase) * 0.018 * strideWeight;
+    const swayY = Math.abs(Math.sin(p.stridePhase)) * -0.022 * strideWeight;
 
     const raise = clamp(p.shieldRaiseProgress, 0, 1);
     const broken = p.shieldState === "guard-broken";
@@ -634,40 +764,42 @@ export class HellbreakerViewmodels3d {
       this.shieldFallbackPlate.material = broken ? this.matShieldBroken : this.matShieldPlate;
     }
 
+    // Heroic 3/4 inward angle: front dome (+Z local) rotated ~101°..125° around Y so player
+    // clearly sees the riveted olive-iron dome, aged-bronze bezel, crimson Slayer's Mark,
+    // and spinning razor-hooked SawTeethRing — never a flat dark rear slab!
     if (charging) {
-      // Aggressive forward Shield Charge ram lunge (clear of center reticle)
       const chargeShake = Math.sin(snapshot.visualClockSec * 55) * 0.01;
-      this.shieldVmRoot.position.set(-0.28 + chargeShake, -0.19, 0.94);
-      this.shieldVmRoot.rotation.set(0.06, 0.2, -0.04);
+      this.shieldVmRoot.position.set(-0.28 + chargeShake, -0.16, 0.86);
+      this.shieldVmRoot.rotation.set(-0.06, 1.64, -0.04);
     } else {
-      const brokenDrop = broken ? -0.14 : 0;
+      const brokenDrop = broken ? -0.16 : 0;
       const brokenJitter = broken ? Math.sin(snapshot.visualClockSec * 42) * 0.015 : 0;
 
-      // HUD-safe framing: idle (-0.54, -0.34) clear of Shield Dial -> block (-0.38, -0.21) clear of reticle
+      // HUD-safe framing: idle (-0.46, -0.22) clear of bottom-left prompts -> block (-0.34, -0.17) clear of center reticle
       this.shieldVmRoot.position.set(
-        lerp(-0.54, -0.38, raise) + swayX * (1 - raise * 0.65) + brokenJitter,
-        lerp(-0.34, -0.21, raise) + swayY * (1 - raise * 0.65) + brokenDrop,
-        lerp(0.82, 0.78, raise),
+        lerp(-0.46, -0.34, raise) + swayX * (1 - raise * 0.65) + brokenJitter,
+        lerp(-0.22, -0.17, raise) + swayY * (1 - raise * 0.65) + brokenDrop,
+        lerp(0.74, 0.68, raise),
       );
       this.shieldVmRoot.rotation.set(
-        lerp(0.18, 0.12, raise) + (broken ? 0.22 : 0),
-        lerp(0.62, 0.42, raise),
-        lerp(-0.22, -0.08, raise) + (broken ? -0.28 : 0),
+        lerp(-0.14, -0.08, raise) + (broken ? 0.24 : 0),
+        lerp(1.76, 2.18, raise) + (broken ? -0.28 : 0),
+        lerp(-0.16, -0.06, raise) + (broken ? -0.26 : 0),
       );
     }
 
     const spinRate = charging
-      ? 26
+      ? 28
       : p.parryFlashTimer > 0
-        ? 20
+        ? 24
         : broken
           ? 0.5
           : raise > 0.4
-            ? 12
-            : 4.5;
+            ? 24
+            : 5.5;
     this.shieldSpinAngle += dtSec * spinRate;
 
-    const teethScale = broken ? 0.84 : charging || raise > 0.35 ? 1.06 : 0.96;
+    const teethScale = broken ? 0.84 : charging || raise > 0.35 ? 1.06 : 0.98;
     if (this.glbSawTeethNode) {
       this.glbSawTeethNode.rotation.z = this.shieldSpinAngle;
       this.glbSawTeethNode.scaling.set(teethScale, teethScale, 1);
@@ -714,7 +846,6 @@ export class HellbreakerViewmodels3d {
     const meleeLower = meleeActive ? -0.24 : 0;
     const recoil = clamp(Math.max(p.weaponRecoil, p.shotgunRecoil), 0, 1);
 
-    // Subtle charge vibration on Chainshot
     const chargeShake =
       displayedWeapon === "chainshot" && (p.chainshotCharge > 0.1 || p.chainshotParryCharged)
         ? Math.sin(snapshot.visualClockSec * 48) * 0.008 * Math.max(p.chainshotCharge, 0.5)
@@ -731,8 +862,15 @@ export class HellbreakerViewmodels3d {
       swayX * 0.8,
     );
 
-    // Weapon-specific sub-mesh animation (Shredder drum spin, Accelerator heat pulse, Cycler arc hum)
+    // Weapon-specific sculpted sub-mesh animation
     if (slot) {
+      if (displayedWeapon === "combat-shotgun" && slot.pumpForend) {
+        const pumpPhase =
+          p.weaponCooldown > 0.08 && p.weaponCooldown < 0.42
+            ? Math.sin(((p.weaponCooldown - 0.08) / 0.34) * Math.PI)
+            : 0;
+        slot.pumpForend.position.z = slot.pumpRestZ - pumpPhase * 0.075;
+      }
       if (displayedWeapon === "shredder" && slot.grinderDrum) {
         this.shredderDrumAngle += dtSec * (recoil > 0.05 ? 24 : 2.5);
         slot.grinderDrum.rotation.x = this.shredderDrumAngle;
@@ -743,6 +881,21 @@ export class HellbreakerViewmodels3d {
       ) {
         const heatScale = 1 + clamp(p.acceleratorHeat, 0, 1) * 0.18;
         slot.heatVentNode.scaling.set(heatScale, heatScale, heatScale);
+      }
+      if (displayedWeapon === "chainshot" && slot.chainSphere) {
+        const charge = p.chainshotParryCharged ? 1 : clamp(p.chainshotCharge, 0, 1);
+        this.chainSphereAngle += dtSec * (1.8 + charge * 14);
+        slot.chainSphere.rotation.y = this.chainSphereAngle;
+        const sphereScale = 1 + charge * 0.14;
+        slot.chainSphere.scaling.set(sphereScale, sphereScale, sphereScale);
+      }
+      if (displayedWeapon === "impaler" && slot.brassDrum) {
+        this.impalerDrumAngle += dtSec * (recoil > 0.05 ? 16 : 0.8);
+        slot.brassDrum.rotation.z = this.impalerDrumAngle;
+      }
+      if (displayedWeapon === "bfc" && slot.bowLimbs) {
+        const flex = 1 - recoil * 0.08;
+        slot.bowLimbs.scaling.set(flex, 1, 1 + recoil * 0.06);
       }
       if (slot.cyclerArcOverlay) {
         const arcPulse = 0.92 + Math.sin(snapshot.visualClockSec * 22) * 0.12;
@@ -807,15 +960,37 @@ export class HellbreakerViewmodels3d {
     );
   }
 
-  private updateAtlanFists(snapshot: SimSnapshot): void {
+  private updateAtlanFists(snapshot: SimSnapshot, dtSec: number): void {
     const p = snapshot.player;
     const a = snapshot.atlan;
     const clock = snapshot.visualClockSec;
 
+    // Detect fresh Earth Stomp activation via cooldown jump
+    if (a.stompCooldown > this.lastAtlanStompCooldown + 0.35) {
+      this.atlanStompAnimTimer = 0.42;
+    }
+    this.lastAtlanStompCooldown = a.stompCooldown;
+    if (this.atlanStompAnimTimer > 0) {
+      this.atlanStompAnimTimer = Math.max(0, this.atlanStompAnimTimer - dtSec);
+    }
+
     const gaitWeight = clamp(p.moveSpeedNorm, 0, 1);
-    const gaitY = Math.sin(p.stridePhase * 2) * 0.06 * gaitWeight;
-    const gaitX = Math.cos(p.stridePhase) * 0.04 * gaitWeight;
-    const dodgeOffset = a.dodgeWindowTimer > 0 ? -0.14 : 0;
+    const gaitY = Math.sin(p.stridePhase * 2) * 0.055 * gaitWeight;
+    const gaitX = Math.cos(p.stridePhase) * 0.036 * gaitWeight;
+    const idleBreath = Math.sin(clock * 2.2) * 0.014;
+
+    // Perfect Dodge hydraulic cross-guard brace
+    const dodgeActive = a.dodgeWindowTimer > 0;
+    const dodgeInward = dodgeActive ? 0.16 : 0;
+    const dodgeRaise = dodgeActive ? 0.12 : 0;
+    const dodgeRoll = dodgeActive ? 0.22 : 0;
+
+    // Earth Stomp twin-fist downward slam curve
+    const stompCurve =
+      this.atlanStompAnimTimer > 0 ? Math.sin((1 - this.atlanStompAnimTimer / 0.42) * Math.PI) : 0;
+    const stompDrop = -stompCurve * 0.24;
+    const stompPitch = stompCurve * 0.44;
+    const stompShake = stompCurve > 0.2 ? Math.sin(clock * 65) * 0.014 : 0;
 
     let leftThrust = 0;
     let rightThrust = 0;
@@ -826,36 +1001,53 @@ export class HellbreakerViewmodels3d {
       const progress = clamp(1 - a.punchAnimTimer / 0.34, 0, 1);
       const punch = Math.sin(progress * Math.PI);
       if (a.comboStep === 1) {
-        leftThrust = punch * 0.55;
-        leftTwist = punch * 0.38;
+        leftThrust = punch * 0.62;
+        leftTwist = punch * 0.42;
       } else if (a.comboStep === 2) {
-        rightThrust = punch * 0.58;
-        rightTwist = -punch * 0.38;
+        rightThrust = punch * 0.64;
+        rightTwist = -punch * 0.42;
       } else {
-        // Combo finisher / Rocket Punch double colossal lunge
-        leftThrust = punch * 0.45;
-        rightThrust = punch * 0.68;
-        rightTwist = -punch * 0.45;
+        // Combo finisher / Rocket Punch / Palm Strike twin-piston colossal lunge
+        leftThrust = punch * 0.54;
+        rightThrust = punch * 0.72;
+        leftTwist = punch * 0.24;
+        rightTwist = -punch * 0.48;
       }
     }
 
     this.atlanLeftFist.position.set(
-      -0.68 + gaitX + dodgeOffset + leftThrust * 0.25,
-      -0.46 + gaitY + leftThrust * 0.14,
-      0.86 + leftThrust,
+      -0.58 + dodgeInward + gaitX + leftThrust * 0.26 + stompShake,
+      -0.37 + dodgeRaise + idleBreath + gaitY + leftThrust * 0.14 + stompDrop,
+      0.86 + leftThrust - stompCurve * 0.08,
     );
-    this.atlanLeftFist.rotation.set(-leftThrust * 0.25, 0.28 - leftTwist, -0.14);
+    this.atlanLeftFist.rotation.set(
+      -leftThrust * 0.24 + stompPitch,
+      0.28 - leftTwist,
+      -0.12 - dodgeRoll,
+    );
 
     this.atlanRightFist.position.set(
-      0.68 + gaitX + dodgeOffset - rightThrust * 0.25,
-      -0.46 - gaitY + rightThrust * 0.14,
-      0.86 + rightThrust,
+      0.58 - dodgeInward + gaitX - rightThrust * 0.26 - stompShake,
+      -0.37 + dodgeRaise + idleBreath - gaitY + rightThrust * 0.14 + stompDrop,
+      0.86 + rightThrust - stompCurve * 0.08,
     );
-    this.atlanRightFist.rotation.set(-rightThrust * 0.25, -0.28 - rightTwist, 0.14);
+    this.atlanRightFist.rotation.set(
+      -rightThrust * 0.24 + stompPitch,
+      -0.28 - rightTwist,
+      0.12 + dodgeRoll,
+    );
 
-    // Finisher Ready overdrive glow pulse on cyan piston strips
+    // Finisher Ready overdrive pulse on cyan reactor vents (fallback + sculpted .glb!)
+    const overdrivePulse = a.finisherReady ? 1.0 + Math.sin(clock * 12) * 0.16 : 1.0;
     const glowBoost = a.finisherReady ? 0.85 + Math.sin(clock * 12) * 0.15 : 0.72;
     this.matAtlanCyan.emissiveColor.set(0.36 * glowBoost, 0.88 * glowBoost, 1.0 * glowBoost);
+
+    if (this.atlanLeftReactorNode) {
+      this.atlanLeftReactorNode.scaling.set(overdrivePulse, overdrivePulse, overdrivePulse);
+    }
+    if (this.atlanRightReactorNode) {
+      this.atlanRightReactorNode.scaling.set(overdrivePulse, overdrivePulse, overdrivePulse);
+    }
   }
 
   private buildShieldViewmodel(
@@ -872,7 +1064,8 @@ export class HellbreakerViewmodels3d {
   } {
     const root = this.trackNode(new TransformNode("hb-vm-shield-root", this.scene));
     root.parent = this.infantryRoot;
-    root.position.set(-0.54, -0.34, 0.82);
+    root.position.set(-0.46, -0.22, 0.74);
+    root.rotation.set(-0.14, 1.76, -0.16);
 
     const fallbackRoot = this.trackNode(new TransformNode("hb-vm-shield-fb", this.scene));
     fallbackRoot.parent = root;
@@ -880,7 +1073,7 @@ export class HellbreakerViewmodels3d {
     const plate = this.trackMesh(
       CreateCylinder(
         "hb-vm-shield-plate",
-        { height: 0.06, diameter: 0.56, tessellation: 20 },
+        { height: 0.06, diameter: 0.54, tessellation: 20 },
         this.scene,
       ),
     );
@@ -891,7 +1084,7 @@ export class HellbreakerViewmodels3d {
     const rim = this.trackMesh(
       CreateTorus(
         "hb-vm-shield-rim",
-        { diameter: 0.57, thickness: 0.052, tessellation: 24 },
+        { diameter: 0.55, thickness: 0.052, tessellation: 24 },
         this.scene,
       ),
     );
@@ -899,25 +1092,27 @@ export class HellbreakerViewmodels3d {
     rim.rotation.x = Math.PI * 0.5;
     rim.material = bronzeMat;
 
+    // Front dome boss & embossed crimson Slayer's Mark face +Z (matching vm-shield-saw.glb!)
     const boss = this.trackMesh(
       CreateSphere("hb-vm-shield-boss", { diameter: 0.16, segments: 10 }, this.scene),
     );
     boss.parent = fallbackRoot;
     boss.scaling.z = 0.45;
-    boss.position.z = -0.025;
+    boss.position.z = 0.025;
     boss.material = bronzeMat;
 
     const markV = this.trackMesh(
-      CreateBox("hb-vm-shield-mark-v", { width: 0.045, height: 0.32, depth: 0.075 }, this.scene),
+      CreateBox("hb-vm-shield-mark-v", { width: 0.045, height: 0.3, depth: 0.04 }, this.scene),
     );
     markV.parent = fallbackRoot;
+    markV.position.z = 0.042;
     markV.material = slayerMarkMat;
 
     const markH = this.trackMesh(
-      CreateBox("hb-vm-shield-mark-h", { width: 0.22, height: 0.045, depth: 0.075 }, this.scene),
+      CreateBox("hb-vm-shield-mark-h", { width: 0.2, height: 0.045, depth: 0.04 }, this.scene),
     );
     markH.parent = fallbackRoot;
-    markH.position.y = 0.06;
+    markH.position.set(0, 0.06, 0.042);
     markH.material = slayerMarkMat;
 
     const sawRing = this.trackNode(new TransformNode("hb-vm-shield-saw-ring", this.scene));
@@ -933,7 +1128,7 @@ export class HellbreakerViewmodels3d {
         ),
       );
       tooth.parent = sawRing;
-      tooth.position.set(Math.cos(angle) * 0.315, Math.sin(angle) * 0.315, 0);
+      tooth.position.set(Math.cos(angle) * 0.305, Math.sin(angle) * 0.305, 0);
       tooth.rotation.z = angle - 0.38;
       tooth.material = steelMat;
     }
@@ -942,7 +1137,7 @@ export class HellbreakerViewmodels3d {
     const parryGlow = this.trackMesh(
       CreateTorus(
         "hb-vm-shield-parry-glow",
-        { diameter: 0.58, thickness: 0.022, tessellation: 24 },
+        { diameter: 0.54, thickness: 0.022, tessellation: 24 },
         this.scene,
       ),
     );
@@ -975,7 +1170,6 @@ export class HellbreakerViewmodels3d {
       const fallbackRoot = this.trackNode(new TransformNode(`hb-vm-fb-${id}`, this.scene));
       fallbackRoot.parent = slotRoot;
 
-      // Distinct procedural gothic silhouette per weapon class
       const receiver = this.trackMesh(
         CreateBox(
           `hb-vm-fb-${id}-body`,
@@ -1063,7 +1257,6 @@ export class HellbreakerViewmodels3d {
             ? emeraldMat
             : bronzeMat;
 
-      // Distinct glowing cyan arc rails overlay for Cycler (persists over vm-accelerator .glb!)
       let cyclerArcOverlay: TransformNode | null = null;
       if (id === "cycler") {
         cyclerArcOverlay = this.trackNode(new TransformNode("hb-vm-cycler-arcs", this.scene));
@@ -1095,8 +1288,13 @@ export class HellbreakerViewmodels3d {
           spec.fallbackMuzzle.z,
         ),
         cyclerArcOverlay,
+        pumpForend: null,
+        pumpRestZ: 0,
         grinderDrum: null,
         heatVentNode: null,
+        chainSphere: null,
+        brassDrum: null,
+        bowLimbs: null,
       });
     }
   }
@@ -1219,13 +1417,20 @@ export class HellbreakerViewmodels3d {
     readonly root: TransformNode;
     readonly leftFist: TransformNode;
     readonly rightFist: TransformNode;
+    readonly leftFallback: TransformNode;
+    readonly rightFallback: TransformNode;
   } {
     const root = this.trackNode(new TransformNode("hb-vm-atlan-root", this.scene));
     root.parent = this.viewmodelRoot;
 
-    const makeFist = (side: "l" | "r"): TransformNode => {
+    const makeFist = (
+      side: "l" | "r",
+    ): { readonly fistRoot: TransformNode; readonly fallbackRoot: TransformNode } => {
       const fistRoot = this.trackNode(new TransformNode(`hb-vm-atlan-fist-${side}`, this.scene));
       fistRoot.parent = root;
+
+      const fallbackRoot = this.trackNode(new TransformNode(`hb-vm-atlan-fb-${side}`, this.scene));
+      fallbackRoot.parent = fistRoot;
 
       const forearm = this.trackMesh(
         CreateBox(
@@ -1234,7 +1439,7 @@ export class HellbreakerViewmodels3d {
           this.scene,
         ),
       );
-      forearm.parent = fistRoot;
+      forearm.parent = fallbackRoot;
       forearm.material = atlanOliveMat;
 
       const gauntlet = this.trackMesh(
@@ -1244,7 +1449,7 @@ export class HellbreakerViewmodels3d {
           this.scene,
         ),
       );
-      gauntlet.parent = fistRoot;
+      gauntlet.parent = fallbackRoot;
       gauntlet.position.set(0, 0.04, 0.42);
       gauntlet.material = darkIronMat;
 
@@ -1255,7 +1460,7 @@ export class HellbreakerViewmodels3d {
           this.scene,
         ),
       );
-      reactorStrip.parent = fistRoot;
+      reactorStrip.parent = fallbackRoot;
       reactorStrip.position.set(0, 0.18, 0.16);
       reactorStrip.material = this.matAtlanCyan;
 
@@ -1266,15 +1471,21 @@ export class HellbreakerViewmodels3d {
           this.scene,
         ),
       );
-      beacon.parent = fistRoot;
+      beacon.parent = fallbackRoot;
       beacon.position.set(side === "l" ? -0.18 : 0.18, 0.14, -0.18);
       beacon.material = crimsonBeaconMat;
 
-      return fistRoot;
+      return { fistRoot, fallbackRoot };
     };
 
-    const leftFist = makeFist("l");
-    const rightFist = makeFist("r");
-    return { root, leftFist, rightFist };
+    const left = makeFist("l");
+    const right = makeFist("r");
+    return {
+      root,
+      leftFist: left.fistRoot,
+      rightFist: right.fistRoot,
+      leftFallback: left.fallbackRoot,
+      rightFallback: right.fallbackRoot,
+    };
   }
 }

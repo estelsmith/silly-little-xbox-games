@@ -1,7 +1,7 @@
 {
   "version": 1,
   "gameId": "hellbreaker",
-  "styleGuide": "DOOM: The Dark Ages heavy-metal medieval gothic PBR — hammered olive armor, rain-slick basalt, brushed gunmetal, aged bronze filigree, and high-contrast emissive combat focal points.",
+  "styleGuide": "DOOM: The Dark Ages heavy-metal medieval gothic PBR — sculpted beveled geometry with packed procedural albedo/roughness/normal maps: hammered olive armor, forged dark iron, aged bronze filigree, scarred demon hide, cracked molten obsidian, wet gothic ashlar basalt, and mottled emissive plasma/acid focal points.",
   "models": [
     {
       "id": "vm-shield-saw",
@@ -10,13 +10,58 @@
       "pivot": "preserve",
       "targetMaxExtent": 0.9,
       "flatShading": false,
-      "maxTriangles": 2400,
-      "maxBytes": 196608,
+      "maxTriangles": 4600,
+      "maxBytes": 458752,
       "maxMaterials": 6,
       "params": {
         "variant": "vm-shield-saw"
       },
-      "styleNotes": "Domed olive-iron Shield Saw with riveted aged-bronze bevel collar, raised crimson Slayer Mark, 10 curved backward-hooked steel blades on rotatable SawTeethRing, and bolted ForearmHarness."
+      "styleNotes": "Domed olive-iron ShieldDome with riveted BronzeBevelRing collar, embossed glowing crimson SlayerMark, 10 curved steel blades on rotatable SawTeethRing, and bolted ForearmHarness."
+    },
+    {
+      "id": "vm-melee-flail",
+      "kind": "prop",
+      "source": "models/viewmodels_shield_melee.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.85,
+      "flatShading": false,
+      "maxTriangles": 3800,
+      "maxBytes": 389120,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "vm-melee-flail"
+      },
+      "styleNotes": "Heavy spiked morningstar flail: knurled dark-steel IronHaft with oiled leather grip, interlocking iron ChainSegment links, and 12-spiked molten-slit FlailHead."
+    },
+    {
+      "id": "vm-melee-gauntlet",
+      "kind": "prop",
+      "source": "models/viewmodels_shield_melee.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.56,
+      "flatShading": false,
+      "maxTriangles": 4000,
+      "maxBytes": 389120,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "vm-melee-gauntlet"
+      },
+      "styleNotes": "Gothic Power Gauntlet: articulated gunmetal VambracePlates and clenched fist, pyramidal steel KnuckleSpikes, dark ChainmailUnder sleeve, and glowing crimson HydraulicSlits."
+    },
+    {
+      "id": "vm-atlan-gauntlet",
+      "kind": "prop",
+      "source": "models/viewmodels_shield_melee.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.95,
+      "flatShading": false,
+      "maxTriangles": 4800,
+      "maxBytes": 458752,
+      "maxMaterials": 7,
+      "params": {
+        "variant": "vm-atlan-gauntlet"
+      },
+      "styleNotes": "Colossal Atlan Mech hydraulic combat gauntlet: riveted olive-iron ForearmPlate, twin WristPistons, beveled FistKnuckles with armored ThumbGuard, cyan ReactorVents, and ember ThrusterPorts."
     },
     {
       "id": "vm-combat-shotgun",
@@ -25,8 +70,8 @@
       "pivot": "preserve",
       "targetMaxExtent": 0.88,
       "flatShading": false,
-      "maxTriangles": 2200,
-      "maxBytes": 163840,
+      "maxTriangles": 3800,
+      "maxBytes": 409600,
       "maxMaterials": 5,
       "params": {
         "variant": "vm-combat-shotgun"
@@ -40,8 +85,8 @@
       "pivot": "preserve",
       "targetMaxExtent": 0.92,
       "flatShading": false,
-      "maxTriangles": 2800,
-      "maxBytes": 229376,
+      "maxTriangles": 4600,
+      "maxBytes": 458752,
       "maxMaterials": 6,
       "params": {
         "variant": "vm-super-shotgun"
@@ -55,8 +100,8 @@
       "pivot": "preserve",
       "targetMaxExtent": 0.96,
       "flatShading": false,
-      "maxTriangles": 2600,
-      "maxBytes": 196608,
+      "maxTriangles": 4400,
+      "maxBytes": 430080,
       "maxMaterials": 6,
       "params": {
         "variant": "vm-accelerator"
@@ -70,8 +115,8 @@
       "pivot": "preserve",
       "targetMaxExtent": 0.94,
       "flatShading": false,
-      "maxTriangles": 2600,
-      "maxBytes": 212992,
+      "maxTriangles": 4400,
+      "maxBytes": 430080,
       "maxMaterials": 6,
       "params": {
         "variant": "vm-chainshot"
@@ -85,8 +130,8 @@
       "pivot": "preserve",
       "targetMaxExtent": 0.96,
       "flatShading": false,
-      "maxTriangles": 2800,
-      "maxBytes": 229376,
+      "maxTriangles": 4800,
+      "maxBytes": 458752,
       "maxMaterials": 6,
       "params": {
         "variant": "vm-shredder"
@@ -100,8 +145,8 @@
       "pivot": "preserve",
       "targetMaxExtent": 1.02,
       "flatShading": false,
-      "maxTriangles": 2500,
-      "maxBytes": 196608,
+      "maxTriangles": 4200,
+      "maxBytes": 409600,
       "maxMaterials": 5,
       "params": {
         "variant": "vm-impaler"
@@ -115,8 +160,8 @@
       "pivot": "preserve",
       "targetMaxExtent": 1.12,
       "flatShading": false,
-      "maxTriangles": 3000,
-      "maxBytes": 245760,
+      "maxTriangles": 5200,
+      "maxBytes": 491520,
       "maxMaterials": 6,
       "params": {
         "variant": "vm-bfc"
@@ -124,49 +169,19 @@
       "styleNotes": "Ballistic Force Crossbow superweapon: ornate iron/bronze CrossbowStock, wide horned dark-steel BowLimbs, glowing cyan TensionCables, winged emerald-gold ColossalBolt, and MuzzlePivot."
     },
     {
-      "id": "vm-melee-flail",
-      "kind": "prop",
-      "source": "models/viewmodels_shield_melee.py",
-      "pivot": "preserve",
-      "targetMaxExtent": 0.85,
-      "flatShading": false,
-      "maxTriangles": 1800,
-      "maxBytes": 147456,
-      "maxMaterials": 5,
-      "params": {
-        "variant": "vm-melee-flail"
-      },
-      "styleNotes": "Heavy spiked morningstar flail: knurled dark-steel IronHaft with leather wrap, 5 interlocking iron ChainSegment links, and 12-spiked molten-slit FlailHead."
-    },
-    {
-      "id": "vm-melee-gauntlet",
-      "kind": "prop",
-      "source": "models/viewmodels_shield_melee.py",
-      "pivot": "preserve",
-      "targetMaxExtent": 0.56,
-      "flatShading": false,
-      "maxTriangles": 2000,
-      "maxBytes": 163840,
-      "maxMaterials": 5,
-      "params": {
-        "variant": "vm-melee-gauntlet"
-      },
-      "styleNotes": "Gothic Power Gauntlet: articulated gunmetal VambracePlates and clenched fist, 4 pyramidal steel KnuckleSpikes, dark ChainmailUnder sleeve, and glowing crimson HydraulicSlits."
-    },
-    {
       "id": "enemy-imp-stalker",
       "kind": "character",
       "source": "models/enemies_infantry.py",
       "pivot": "bottom-center",
       "targetHeight": 2.05,
-      "flatShading": true,
-      "maxTriangles": 2600,
-      "maxBytes": 196608,
+      "flatShading": false,
+      "maxTriangles": 4500,
+      "maxBytes": 458752,
       "maxMaterials": 6,
       "params": {
         "variant": "enemy-imp-stalker"
       },
-      "styleNotes": "Hunched athletic 2.05m Imp Stalker: ribbed charcoal-umber Torso, sweeping curved ivory BoneHorns, blazing molten-orange HeadMaw, clawed ArmLeft/ArmRight with ember fist, digitigrade Legs."
+      "styleNotes": "Hunched athletic 2.05m Imp Stalker with articulated joint pivots under ModelRoot: Torso, Head (bone horns + molten maw), LeftArm, RightArm, LeftLeg, RightLeg."
     },
     {
       "id": "enemy-shield-soldier",
@@ -174,14 +189,14 @@
       "source": "models/enemies_infantry.py",
       "pivot": "bottom-center",
       "targetHeight": 1.85,
-      "flatShading": true,
-      "maxTriangles": 2800,
-      "maxBytes": 212992,
+      "flatShading": false,
+      "maxTriangles": 4800,
+      "maxBytes": 458752,
       "maxMaterials": 7,
       "params": {
         "variant": "enemy-shield-soldier"
       },
-      "styleNotes": "1.85m corrupted Sentinel phalanx trooper: pale mutated SoldierBody with spiked pauldrons and horned helm, crimson-tipped ArmCannon, glowing amber EnergyTowerShield, and backing MetalArmorShield."
+      "styleNotes": "1.85m corrupted Sentinel phalanx trooper under ModelRoot: Torso, Head, LeftArm (with MetalArmorShield & EnergyTowerShield), RightArm cannon, LeftLeg, RightLeg."
     },
     {
       "id": "enemy-hell-knight",
@@ -189,14 +204,14 @@
       "source": "models/enemies_infantry.py",
       "pivot": "bottom-center",
       "targetHeight": 3.05,
-      "flatShading": true,
-      "maxTriangles": 3600,
-      "maxBytes": 262144,
+      "flatShading": false,
+      "maxTriangles": 5800,
+      "maxBytes": 491520,
       "maxMaterials": 7,
       "params": {
         "variant": "enemy-hell-knight"
       },
-      "styleNotes": "Towering 3.05m Armored Hell Knight: spiked iron DomeHelm with fanged jaw, bright GoldenCrossVisor, blood-streaked SpikedCuirass, glowing-rune RuneGauntlets on ArmLeft/ArmRight, and ClawHands."
+      "styleNotes": "Towering 3.05m Armored Hell Knight under ModelRoot: sculpted cuirass Torso, horned Head with GoldenCrossVisor, rune-gauntlet LeftArm & RightArm, armored LeftLeg & RightLeg."
     },
     {
       "id": "enemy-mancubus",
@@ -204,14 +219,14 @@
       "source": "models/enemies_heavies_boss.py",
       "pivot": "bottom-center",
       "targetHeight": 3.25,
-      "flatShading": true,
-      "maxTriangles": 3800,
-      "maxBytes": 278528,
+      "flatShading": false,
+      "maxTriangles": 6000,
+      "maxBytes": 491520,
       "maxMaterials": 7,
       "params": {
         "variant": "enemy-mancubus"
       },
-      "styleNotes": "3.25m bloated olive-grey Mancubus: BloatedTorso with abdominal port rings, molten BellyFurnace, corrugated ShoulderManifold, twin rune-etched ArmCannonLeft/ArmCannonRight, and StumpLegs."
+      "styleNotes": "3.25m bloated Mancubus under ModelRoot: Torso with molten BellyFurnace, Head, rune-etched cannon LeftArm & RightArm, heavy LeftLeg & RightLeg."
     },
     {
       "id": "enemy-vagary-boss",
@@ -220,13 +235,13 @@
       "pivot": "bottom-center",
       "targetHeight": 4.5,
       "flatShading": false,
-      "maxTriangles": 5800,
-      "maxBytes": 393216,
+      "maxTriangles": 7500,
+      "maxBytes": 512000,
       "maxMaterials": 8,
       "params": {
         "variant": "enemy-vagary-boss"
       },
-      "styleNotes": "4.50m gilded biomechanical arachnid Vagary Champion boss: bronze-gold CentaurTorso with chest reactor, 4 spiked SpiderLegsFL/FR/BL/BR, BileCannonArm, ClawArmLeft, and chartreuse AcidSac."
+      "styleNotes": "4.50m gilded biomechanical arachnid Vagary Champion under ModelRoot: Torso, Head, Mandibles, LeftArm, RightArm bile cannon, glowing AcidSac, SpiderLegFL, SpiderLegFR, SpiderLegBL, SpiderLegBR."
     },
     {
       "id": "enemy-atlan-titan",
@@ -234,14 +249,14 @@
       "source": "models/enemies_heavies_boss.py",
       "pivot": "bottom-center",
       "targetHeight": 45.0,
-      "flatShading": true,
-      "maxTriangles": 4200,
-      "maxBytes": 294912,
-      "maxMaterials": 6,
+      "flatShading": false,
+      "maxTriangles": 7200,
+      "maxBytes": 512000,
+      "maxMaterials": 7,
       "params": {
         "variant": "enemy-atlan-titan"
       },
-      "styleNotes": "45m horizon dueling colossi: olive-gunmetal horned AtlanMech with cyan chest reactor and crimson beacons facing obsidian HellTitan with magma cracks and jagged war-club."
+      "styleNotes": "45m colossi under ModelRoot: AtlanMech (horizon skybox) + articulated obsidian HellTitan (Torso, Head, LeftArm, RightArm war-club, LeftLeg, RightLeg) with molten cracks."
     },
     {
       "id": "prop-sentinel-shrine",
@@ -249,14 +264,14 @@
       "source": "models/world_props_diorama.py",
       "pivot": "bottom-center",
       "targetHeight": 3.4,
-      "flatShading": true,
-      "maxTriangles": 2400,
-      "maxBytes": 180224,
+      "flatShading": false,
+      "maxTriangles": 3800,
+      "maxBytes": 389120,
       "maxMaterials": 6,
       "params": {
         "variant": "prop-sentinel-shrine"
       },
-      "styleNotes": "3.40m Sentinel Shrine upgrade altar: octagonal BasaltPlinth, bronze-trimmed pointed GothicArchFrame, golden RuneArchGlow, and suspended golden FloatingEmblem."
+      "styleNotes": "3.40m Sentinel Shrine upgrade altar: beveled octagonal BasaltPlinth, bronze-trimmed GothicArchFrame, golden RuneArchGlow, and suspended FloatingEmblem."
     },
     {
       "id": "prop-gothic-arch",
@@ -264,14 +279,14 @@
       "source": "models/world_props_diorama.py",
       "pivot": "bottom-center",
       "targetHeight": 7.5,
-      "flatShading": true,
-      "maxTriangles": 2600,
-      "maxBytes": 196608,
+      "flatShading": false,
+      "maxTriangles": 4200,
+      "maxBytes": 409600,
       "maxMaterials": 5,
       "params": {
         "variant": "prop-gothic-arch"
       },
-      "styleNotes": "7.50m ruined gothic viaduct arch: chamfered wet basalt StonePillars with iron straps, interlocking PointedVoussoirs, dark-iron SpireFinials, and BronzeReliefTrim."
+      "styleNotes": "7.50m ruined gothic viaduct arch: chamfered wet basalt StonePillars, interlocking PointedVoussoirs, dark-iron SpireFinials, and BronzeReliefTrim."
     },
     {
       "id": "prop-brazier",
@@ -279,9 +294,9 @@
       "source": "models/world_props_diorama.py",
       "pivot": "bottom-center",
       "targetHeight": 1.65,
-      "flatShading": true,
-      "maxTriangles": 1400,
-      "maxBytes": 114688,
+      "flatShading": false,
+      "maxTriangles": 2600,
+      "maxBytes": 286720,
       "maxMaterials": 4,
       "params": {
         "variant": "prop-brazier"
@@ -294,14 +309,14 @@
       "source": "models/world_props_diorama.py",
       "pivot": "bottom-center",
       "targetHeight": 4.2,
-      "flatShading": true,
-      "maxTriangles": 1100,
-      "maxBytes": 98304,
+      "flatShading": false,
+      "maxTriangles": 2200,
+      "maxBytes": 245760,
       "maxMaterials": 4,
       "params": {
         "variant": "prop-war-banner"
       },
-      "styleNotes": "4.20m tattered medieval siege standard: horned forged-iron IronPike, forked wind-curved crimson-ochre TatteredCloth pennant, and faded gold BannerCrest."
+      "styleNotes": "4.20m tattered medieval siege standard: horned forged-iron IronPike, forked wind-curved crimson-ochre TatteredCloth pennant, and weathered gold BannerCrest."
     },
     {
       "id": "slayer-diorama",
@@ -310,13 +325,13 @@
       "pivot": "bottom-center",
       "targetHeight": 2.35,
       "flatShading": false,
-      "maxTriangles": 5400,
-      "maxBytes": 393216,
+      "maxTriangles": 7200,
+      "maxBytes": 512000,
       "maxMaterials": 8,
       "params": {
         "variant": "slayer-diorama"
       },
-      "styleNotes": "2.35m live 3D title Slayer diorama: skull-strewn MudSkullPlinth, spiked olive-drab PraetorArmor with crimson chest core, 3-spiked SlayerHelmet, dark FurCape, angled DioramaShield, and dangling DioramaFlail."
+      "styleNotes": "2.35m live 3D title Slayer diorama: skull-strewn jagged rock MudSkullPlinth, contoured PraetorArmor with beveled pauldrons, sculpted SlayerHelmet, draped FurCape, angled DioramaShield, and dangling DioramaFlail."
     }
   ]
 }

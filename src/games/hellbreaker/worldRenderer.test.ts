@@ -16,6 +16,8 @@ import {
   DEFAULT_DIFFICULTY_SLIDERS,
   PLAYER_EYE_HEIGHT,
 } from "./constants.ts";
+import { HellbreakerEntities3d } from "./entities3d.ts";
+import { HellbreakerModelCatalog } from "./modelCatalog.ts";
 import { getLookDirection } from "./simGeometry.ts";
 import type {
   BiomeMood,
@@ -33,7 +35,11 @@ import type {
   ThrownShieldState,
   WeaponId,
 } from "./types.ts";
-import { HellbreakerWorldRenderer } from "./worldRenderer.ts";
+import {
+  getShadowCasterGroupKey,
+  HellbreakerWorldRenderer,
+  scoreShadowCasterMesh,
+} from "./worldRenderer.ts";
 
 function makePlayer(overrides: Partial<PlayerState> = {}): PlayerState {
   return {
@@ -204,6 +210,10 @@ function makeSnapshot(overrides: Partial<SimSnapshot> = {}): SimSnapshot {
     mode: "playing",
     simMode: "infantry",
     biomeMood: "siege-rain",
+    activeZone: "courtyard",
+    zoneGate1Open: true,
+    zoneGate2Open: true,
+    zoneGate1Breachable: false,
     wave: 1,
     totalWaves: 5,
     enemiesRemaining: 4,
@@ -299,15 +309,44 @@ function createMockModelLoader(): ModelContainerLoader {
       addPart("ShieldPlate");
       addPart("SawTeethRing");
     } else if (urlStr.includes("enemy-shield-soldier")) {
-      addPart("SoldierBody");
+      addPart("Torso");
+      addPart("Head");
+      addPart("LeftArm");
+      addPart("RightArm");
+      addPart("LeftLeg");
+      addPart("RightLeg");
       addPart("MetalArmorShield");
       addPart("EnergyTowerShield");
+    } else if (
+      urlStr.includes("enemy-imp-stalker") ||
+      urlStr.includes("enemy-hell-knight") ||
+      urlStr.includes("enemy-mancubus")
+    ) {
+      addPart("Torso");
+      addPart("Head");
+      addPart("LeftArm");
+      addPart("RightArm");
+      addPart("LeftLeg");
+      addPart("RightLeg");
     } else if (urlStr.includes("enemy-vagary-boss")) {
-      addPart("CentaurTorso");
+      addPart("Torso");
+      addPart("Head");
+      addPart("LeftArm");
+      addPart("RightArm");
       addPart("AcidSac");
+      addPart("Mandibles");
+      addPart("SpiderLegFL");
+      addPart("SpiderLegFR");
+      addPart("SpiderLegBL");
+      addPart("SpiderLegBR");
     } else if (urlStr.includes("enemy-atlan-titan")) {
       addPart("AtlanMech", 13.5);
-      addPart("HellTitan", -13.5);
+      addPart("HellTitanTorso", -13.5);
+      addPart("HellTitanHead", -13.5);
+      addPart("HellTitanLeftArm", -13.5);
+      addPart("HellTitanRightArm", -13.5);
+      addPart("HellTitanLeftLeg", -13.5);
+      addPart("HellTitanRightLeg", -13.5);
     } else if (urlStr.includes("prop-sentinel-shrine")) {
       addPart("BasaltPlinth");
       addPart("FloatingEmblem");
@@ -335,6 +374,7 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     expect(renderer.getWorldRevision()).toBe(-1);
     expect(renderer.getLoadedModelCount()).toBe(0);
 
+    scene.render();
     const telemetry = renderer.getTelemetry();
     expect(telemetry.activeLights).toBe(2);
     expect(telemetry.totalLights).toBe(4);
@@ -342,6 +382,10 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     expect(telemetry.meshCount).toBeGreaterThan(20);
     expect(telemetry.materialCount).toBeGreaterThan(20);
     expect(telemetry.worldRevision).toBe(-1);
+    expect(telemetry.activeTriangles).toBeGreaterThanOrEqual(0);
+    expect(telemetry.drawCalls).toBeGreaterThanOrEqual(0);
+    expect(telemetry.lastFrameMainThreadMs).toBeGreaterThanOrEqual(0);
+    expect(Number.isFinite(telemetry.lastFrameMainThreadMs)).toBe(true);
 
     // Every StandardMaterial must either disableLighting or cap maxSimultaneousLights <= 4
     const standardMats = scene.materials.filter(
@@ -629,11 +673,18 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     expect(renderer.getActiveLightCount()).toBeLessThanOrEqual(4);
 
     // Verify orthogonal status & telegraph overlays are active on the appropriate enemy slots
+    // ZERO ugly translucent orange hitRimShell / superheatCage cylinders anywhere in scene!
+    expect(scene.meshes.filter((m) => m.name.startsWith("hb-enemy-hit-rim-"))).toHaveLength(0);
+    expect(scene.meshes.filter((m) => /^hb-enemy-superheat-\d+$/.test(m.name))).toHaveLength(0);
+
     const enabledTelegraphs = scene.meshes.filter(
       (m) => m.name.startsWith("hb-enemy-tele-orb-") && m.isEnabled(),
     );
-    const enabledSuperheat = scene.meshes.filter(
-      (m) => m.name.startsWith("hb-enemy-superheat-") && m.isEnabled(),
+    const enabledSuperheatWarmEmbers = scene.meshes.filter(
+      (m) => m.name.startsWith("hb-enemy-superheat-ember-w-") && m.isEnabled(),
+    );
+    const enabledSuperheatHotEmbers = scene.meshes.filter(
+      (m) => m.name.startsWith("hb-enemy-superheat-ember-h-") && m.isEnabled(),
     );
     const enabledEnergyDomes = scene.meshes.filter(
       (m) => m.name.startsWith("hb-enemy-energy-shield-") && m.isEnabled(),
@@ -650,25 +701,39 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     const enabledShockRings = scene.meshes.filter(
       (m) => m.name.startsWith("hb-enemy-shock-") && m.isEnabled(),
     );
-    const enabledHitRims = scene.meshes.filter(
-      (m) => m.name.startsWith("hb-enemy-hit-rim-") && m.isEnabled(),
+    const enabledHitSparks = scene.meshes.filter(
+      (m) => m.name.startsWith("hb-enemy-hit-spark-") && m.isEnabled(),
     );
 
     expect(enabledTelegraphs.length).toBe(3); // imp green + soldier red + vagary green
-    expect(enabledSuperheat.length).toBe(2); // soldier warm (0.55) + knight superheated (white-hot)
+    expect(enabledSuperheatWarmEmbers.length).toBe(4); // soldier warm (0.55) rising embers
+    expect(enabledSuperheatHotEmbers.length).toBe(4); // superheated knight white-hot rising embers
     expect(enabledEnergyDomes.length).toBe(1); // shield-soldier-energy
     expect(enabledMoraleDomes.length).toBe(1); // leader-demon
     expect(enabledDazeHalos.length).toBe(2); // embedded knight + dazed mancubus
     expect(enabledBurnAuras.length).toBe(1); // burning imp
     expect(enabledShockRings.length).toBe(1); // shocked energy soldier
-    expect(enabledHitRims.length).toBe(1); // hit-flashing imp
+    expect(enabledHitSparks.length).toBe(3); // tight localized impact sparks on hit-flashing imp
 
-    // Persistent chartreuse acid pool & molten fissure burn active (disableLighting = true)
+    // Projectiles use billboarded soft radial-alpha glow planes (not solid opaque spheres)
+    const projHalo0 = scene.getMeshByName("hb-proj-halo-0");
+    expect(projHalo0?.billboardMode).toBe(Mesh.BILLBOARDMODE_ALL);
+
+    // Persistent 3-layer organic bubbling chartreuse acid pool & molten fissure burn active (disableLighting = true)
     expect(scene.getTransformNodeByName("hb-hazard-0")?.isEnabled()).toBe(true);
     expect(scene.getTransformNodeByName("hb-hazard-1")?.isEnabled()).toBe(true);
     expect(
       (scene.getMaterialByName("hb-mat-acid-pool") as StandardMaterial | null)?.disableLighting,
     ).toBe(true);
+    // Acid pool activates all 5 rising/popping translucent chartreuse bubbles; fissure burn disables bubbles
+    const acidBubbles = scene.meshes.filter(
+      (m) => m.name.startsWith("hb-hazard-bubble-0-") && m.isEnabled(),
+    );
+    const fissureBubbles = scene.meshes.filter(
+      (m) => m.name.startsWith("hb-hazard-bubble-1-") && m.isEnabled(),
+    );
+    expect(acidBubbles.length).toBe(5);
+    expect(fissureBubbles.length).toBe(0);
 
     // Embedded Shield Saw canted onto host chest at host.radius + 0.14 along host.yaw
     const thrownNode = scene.getTransformNodeByName("hb-thrown-shield-root");
@@ -765,6 +830,11 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
         position: { x: 0, y: 1.0, z: -16.8 },
       },
       {
+        kind: "gate-breached",
+        gate: 1,
+        position: { x: 0, y: 1.8, z: 18 },
+      },
+      {
         kind: "melee-swing",
         meleeId: "dreadmace",
         comboStep: 3,
@@ -846,6 +916,27 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     expect(heavenHalo?.position.y ?? 99).toBeLessThan(0.25);
     expect(scene.getTransformNodeByName("hb-vfx-charge-lines-root")?.isEnabled()).toBe(true);
 
+    // Physical debris pools activated: gun smoke, brass casings, molten armor shards, gore chunks, gate debris
+    expect(
+      scene.meshes.filter((m) => m.name.startsWith("hb-vfx-smoke-") && m.isEnabled()).length,
+    ).toBeGreaterThan(0);
+    expect(
+      scene.meshes.filter((m) => m.name.startsWith("hb-vfx-casing-") && m.isEnabled()).length,
+    ).toBeGreaterThan(0);
+    expect(
+      scene.meshes.filter((m) => m.name.startsWith("hb-vfx-armor-shard-") && m.isEnabled()).length,
+    ).toBeGreaterThanOrEqual(8);
+    expect(
+      scene.meshes.filter((m) => m.name.startsWith("hb-vfx-gore-chunk-") && m.isEnabled()).length,
+    ).toBeGreaterThan(0);
+    expect(
+      scene.meshes.filter((m) => m.name.startsWith("hb-vfx-gate-debris-") && m.isEnabled()).length,
+    ).toBeGreaterThanOrEqual(8);
+
+    // Glory Strike camera FOV surge + roll punch triggered cleanly
+    expect(camera.fov).toBeGreaterThan(BASE_FOV_RAD + 0.05);
+    expect(Math.abs(camera.rotation.z)).toBeGreaterThan(0.02);
+
     // Step forward so Ground Fissure plates reveal, Holy Swarm arcs, and Heaven Splitter animates
     renderer.sync(makeSnapshot({ worldRevision: 1, visualClockSec: 1.25 }), [], 0.1);
     expect(scene.getMeshByName("hb-vfx-rune-fissure-0")?.isEnabled()).toBe(true);
@@ -897,6 +988,12 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     expect(scene.getMeshByName("hb-vfx-rune-heaven-aura")?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("hb-vfx-rune-heaven-arc-0")?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("hb-vfx-ring-0")?.isEnabled()).toBe(false);
+    expect(
+      scene.meshes.filter((m) => m.name.startsWith("hb-vfx-gate-debris-") && m.isEnabled()).length,
+    ).toBe(0);
+    expect(
+      scene.meshes.filter((m) => m.name.startsWith("hb-vfx-armor-shard-") && m.isEnabled()).length,
+    ).toBe(0);
 
     renderer.dispose();
     scene.dispose();
@@ -913,15 +1010,39 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     expect(renderer.getLoadedModelCount()).toBe(0);
 
     const loaded = await renderer.preloadModels();
-    expect(loaded).toBe(21);
-    expect(renderer.getLoadedModelCount()).toBe(21);
-    expect(renderer.getTelemetry().loadedModelCount).toBe(21);
+    expect(loaded).toBe(22);
+    expect(renderer.getLoadedModelCount()).toBe(22);
+    expect(renderer.getTelemetry().loadedModelCount).toBe(22);
 
     const enemies: EnemyState[] = [
-      makeEnemy(1, "shield-soldier-metal", { x: -4, z: -6, metalArmor: 85, energyShield: 0 }),
-      makeEnemy(2, "shield-soldier-energy", { x: 4, z: -6, metalArmor: 0, energyShield: 95 }),
-      makeEnemy(3, "vagary-champion", { x: 0, z: -10 }),
-      makeEnemy(4, "hell-titan", { x: 0, z: -14 }),
+      makeEnemy(1, "shield-soldier-metal", {
+        x: -4,
+        z: -6,
+        metalArmor: 85,
+        energyShield: 0,
+        aiState: "advance",
+        walkPhase: 0.9,
+      }),
+      makeEnemy(2, "shield-soldier-energy", {
+        x: 4,
+        z: -6,
+        metalArmor: 0,
+        energyShield: 95,
+        aiState: "windup-green",
+        stateTimer: 0.2,
+      }),
+      makeEnemy(3, "vagary-champion", {
+        x: 0,
+        z: -10,
+        aiState: "advance",
+        walkPhase: 0.85,
+      }),
+      makeEnemy(4, "hell-titan", {
+        x: 0,
+        z: -14,
+        aiState: "windup-red",
+        stateTimer: 0.25,
+      }),
     ];
 
     renderer.sync(
@@ -949,17 +1070,41 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     expect(energyMeshes.some((m) => m.isEnabled())).toBe(true);
     expect(energyMeshes.some((m) => !m.isEnabled())).toBe(true);
 
-    // HellTitan isolates HellTitan sub-mesh and disables AtlanMech sub-mesh
+    // Articulated enemy limb animation: moving soldier strides LeftLeg, windup soldier raises RightArm < -0.5 rad
+    const activeRoots = scene.transformNodes.filter(
+      (n) => /^hb-enemy-\d+$/.test(n.name) && n.isEnabled(),
+    );
+    const movingSoldierRoot = activeRoots.find((n) => Math.abs(n.position.x - -4) < 0.05);
+    const windupSoldierRoot = activeRoots.find((n) => Math.abs(n.position.x - 4) < 0.05);
+    const vagaryRoot = activeRoots.find((n) => Math.abs(n.position.z - -10) < 0.05);
+    const movingLeftLeg = movingSoldierRoot
+      ?.getChildMeshes(false)
+      .find((m) => m.name.endsWith("_LeftLeg"));
+    const windupRightArm = windupSoldierRoot
+      ?.getChildMeshes(false)
+      .find((m) => m.name.endsWith("_RightArm"));
+    const vagarySpiderLeg = vagaryRoot
+      ?.getChildMeshes(false)
+      .find((m) => m.name.endsWith("_SpiderLegFL"));
+    expect(movingLeftLeg?.rotationQuaternion).toBeNull();
+    expect(movingLeftLeg?.rotation.x ?? 0).not.toBe(0);
+    expect(windupRightArm?.rotationQuaternion).toBeNull();
+    expect(windupRightArm?.rotation.x ?? 0).toBeLessThan(-0.5);
+    expect(vagarySpiderLeg?.rotation.x ?? 0).not.toBe(0);
+
+    // HellTitan isolates HellTitan articulated sub-meshes, animates war-club arm, and disables AtlanMech
     const titanAtlanMeshes = scene.meshes.filter(
       (m) => m.name.includes("hb-ent-glb-enemy-atlan-titan") && m.name.includes("AtlanMech"),
     );
     const titanDemonMeshes = scene.meshes.filter(
       (m) => m.name.includes("hb-ent-glb-enemy-atlan-titan") && m.name.includes("HellTitan"),
     );
+    const titanClubArm = titanDemonMeshes.find((m) => m.name.endsWith("_HellTitanRightArm"));
     expect(titanAtlanMeshes.length).toBe(1);
     expect(titanAtlanMeshes[0]?.isEnabled()).toBe(false);
-    expect(titanDemonMeshes.length).toBe(1);
-    expect(titanDemonMeshes[0]?.isEnabled()).toBe(true);
+    expect(titanDemonMeshes.length).toBeGreaterThanOrEqual(6);
+    expect(titanDemonMeshes.every((m) => m.isEnabled())).toBe(true);
+    expect(titanClubArm?.rotation.x ?? 0).toBeLessThan(-0.5);
 
     // Idempotent dispose + post-dispose safety
     renderer.dispose();
@@ -1118,16 +1263,17 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     const renderer = new HellbreakerWorldRenderer(scene, camera, {
       loader: gltfMultiPrimitiveLoader,
     });
-    expect(await renderer.preloadModels()).toBe(21);
+    expect(await renderer.preloadModels()).toBe(22);
 
-    // 1. Superheat materials stay translucent (<= 0.4 alpha) so Hell Knight armor stays crisp inside glow
-    const superheatHot = scene.getMaterialByName("hb-mat-superheat-hot") as StandardMaterial | null;
-    const superheatWarm = scene.getMaterialByName(
-      "hb-mat-superheat-warm",
+    // 1. Sleek parry shock ring stays translucent (<= 0.55 alpha) and superheat glow stays subtle
+    const parryRingMat = scene.getMaterialByName(
+      "hb-vfx-mat-ring-parry",
     ) as StandardMaterial | null;
+    expect(parryRingMat).not.toBeNull();
+    expect(parryRingMat?.alpha ?? 1).toBeLessThanOrEqual(0.55);
+    const superheatHot = scene.getMaterialByName("hb-mat-superheat-hot") as StandardMaterial | null;
     expect(superheatHot).not.toBeNull();
     expect(superheatHot?.alpha ?? 1).toBeLessThanOrEqual(0.4);
-    expect(superheatWarm?.alpha ?? 1).toBeLessThanOrEqual(0.4);
 
     // 2. Title mode hides all active enemy rigs even if snapshot.enemies is non-empty
     const metalSoldier = makeEnemy(11, "shield-soldier-metal", {
@@ -1240,6 +1386,341 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     expect(Math.abs(worldCenterZ - hellTitan.z)).toBeLessThan(0.1);
 
     renderer.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("enforces asymmetric battle-ready idle stances at t=0, sleek parry VFX + instanced mist, two-tone lighting, and safe headless ShadowGenerator lifecycle", async () => {
+    const { engine, scene, camera } = createHeadlessHarness();
+    const renderer = new HellbreakerWorldRenderer(scene, camera, {
+      loader: createMockModelLoader(),
+    });
+
+    // Headless NullEngine skips ShadowGenerator safely while keeping <= 4 lights and floor receivers wired
+    expect(renderer.hasShadowGenerator()).toBe(false);
+    expect(renderer.getActiveLightCount()).toBe(2);
+    expect(scene.lights.length).toBe(4);
+    expect(scene.getMeshByName("hb-courtyard-floor")?.receiveShadows).toBe(true);
+    expect(scene.getMeshByName("hb-citadel-floor")?.receiveShadows).toBe(true);
+
+    // 6 instanced low-lying atmospheric mist cards (1 draw call)
+    const mistInstances = scene.meshes.filter((m) => /^hb-mist-\d+$/.test(m.name));
+    expect(mistInstances).toHaveLength(6);
+
+    // Sleek parry VFX: slim translucent emerald ring (alpha <= 0.55) + 24 bright directional emerald-white sparks
+    renderer.sync(
+      makeSnapshot({ worldRevision: 1, visualClockSec: 0 }),
+      [{ kind: "shield-parry", position: { x: 0, y: 1.5, z: 6 }, reflected: true, heavy: true }],
+      0.016,
+    );
+    const parryRingMat = scene.getMaterialByName(
+      "hb-vfx-mat-ring-parry",
+    ) as StandardMaterial | null;
+    expect(parryRingMat?.alpha ?? 1).toBeLessThanOrEqual(0.55);
+    const activeParrySparks = scene.meshes.filter(
+      (m) => m.name.startsWith("hb-vfx-p-") && m.isEnabled(),
+    );
+    expect(activeParrySparks.length).toBe(24);
+
+    // Load all .glb models and verify asymmetric battle-ready stances at idle t = 0, walkPhase = 0
+    expect(await renderer.preloadModels()).toBe(22);
+    const idleEnemies: EnemyState[] = [
+      makeEnemy(10, "imp-stalker", { x: -6, z: -8, aiState: "idle", walkPhase: 0 }),
+      makeEnemy(11, "hell-knight", { x: -2, z: -8, aiState: "idle", walkPhase: 0 }),
+      makeEnemy(12, "shield-soldier-metal", { x: 2, z: -8, aiState: "idle", walkPhase: 0 }),
+      makeEnemy(13, "vagary-champion", { x: 6, z: -12, aiState: "idle", walkPhase: 0 }),
+    ];
+
+    renderer.sync(
+      makeSnapshot({
+        worldRevision: 2,
+        visualClockSec: 0,
+        biomeMood: "boss-acid",
+        enemies: idleEnemies,
+      }),
+      [],
+      0.016,
+    );
+
+    const activeRoots = scene.transformNodes.filter(
+      (n) => /^hb-enemy-\d+$/.test(n.name) && n.isEnabled(),
+    );
+    const impRoot = activeRoots.find((n) => Math.abs(n.position.x - -6) < 0.05);
+    const knightRoot = activeRoots.find((n) => Math.abs(n.position.x - -2) < 0.05);
+    const soldierRoot = activeRoots.find((n) => Math.abs(n.position.x - 2) < 0.05);
+    const vagaryRoot = activeRoots.find((n) => Math.abs(n.position.x - 6) < 0.05);
+
+    const findJoint = (root: TransformNode | undefined, suffix: string) =>
+      root?.getChildMeshes(false).find((m) => m.name.endsWith(suffix));
+
+    // Imp Stalker: predatory crouched forward lean + twisted torso + staggered legs + asymmetric arms
+    const impTorso = findJoint(impRoot, "_Torso");
+    const impLeftArm = findJoint(impRoot, "_LeftArm");
+    const impRightArm = findJoint(impRoot, "_RightArm");
+    const impLeftLeg = findJoint(impRoot, "_LeftLeg");
+    const impRightLeg = findJoint(impRoot, "_RightLeg");
+    expect(impTorso?.rotation.x ?? 0).toBeGreaterThan(0.2);
+    expect(Math.abs(impTorso?.rotation.y ?? 0)).toBeGreaterThanOrEqual(0.14);
+    expect(impLeftLeg?.rotation.x ?? 0).not.toBeCloseTo(impRightLeg?.rotation.x ?? 0, 2);
+    expect(impLeftArm?.rotation.x ?? 0).not.toBeCloseTo(impRightArm?.rotation.x ?? 0, 2);
+
+    // Hell Knight: asymmetric combat twist & cocked weapon arm
+    const knightTorso = findJoint(knightRoot, "_Torso");
+    const knightLeftArm = findJoint(knightRoot, "_LeftArm");
+    const knightRightArm = findJoint(knightRoot, "_RightArm");
+    expect(Math.abs(knightTorso?.rotation.y ?? 0)).toBeGreaterThanOrEqual(0.14);
+    expect(knightRightArm?.rotation.x ?? 0).toBeLessThan(-0.5);
+    expect(knightLeftArm?.rotation.x ?? 0).not.toBeCloseTo(knightRightArm?.rotation.x ?? 0, 2);
+
+    // Shield Soldier: shield arm angled across chest + weapon arm cocked forward
+    const soldierLeftArm = findJoint(soldierRoot, "_LeftArm");
+    const soldierRightArm = findJoint(soldierRoot, "_RightArm");
+    expect(soldierLeftArm?.rotation.x ?? 0).toBeLessThan(-0.4);
+    expect(soldierRightArm?.rotation.x ?? 0).toBeLessThan(-0.6);
+
+    // Vagary Champion: spider legs splayed asymmetrically + raised front pincers at t = 0
+    const vagaryFL = findJoint(vagaryRoot, "_SpiderLegFL");
+    const vagaryFR = findJoint(vagaryRoot, "_SpiderLegFR");
+    const vagaryLeftArm = findJoint(vagaryRoot, "_LeftArm");
+    const vagaryRightArm = findJoint(vagaryRoot, "_RightArm");
+    expect(vagaryFL?.rotation.x ?? 0).not.toBeCloseTo(vagaryFR?.rotation.x ?? 0, 2);
+    expect(vagaryLeftArm?.rotation.x ?? 0).toBeLessThan(-0.4);
+    expect(vagaryRightArm?.rotation.x ?? 0).toBeLessThan(-0.6);
+
+    // Zero active shadow generator leaks after dispose
+    renderer.dispose();
+    expect(renderer.hasShadowGenerator()).toBe(false);
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("verifies HellbreakerEntities3d asymmetric idle stances, per-archetype staggered .glb upgrades, and zero cylinder cages directly", async () => {
+    const { engine, scene } = createHeadlessHarness();
+    const catalog = new HellbreakerModelCatalog(scene, { loader: createMockModelLoader() });
+    const entities = new HellbreakerEntities3d(scene, catalog);
+
+    expect(scene.meshes.filter((m) => m.name.startsWith("hb-enemy-hit-rim-"))).toHaveLength(0);
+    expect(scene.meshes.filter((m) => /^hb-enemy-superheat-\d+$/.test(m.name))).toHaveLength(0);
+
+    // Track shadow casters registered as models upgrade
+    const casters: string[] = [];
+    entities.setShadowCasterCallback((mesh) => {
+      casters.push(mesh.name);
+    });
+    expect(casters.length).toBeGreaterThan(0);
+
+    // Load all .glb models and verify asymmetric stances at idle t = 0, walkPhase = 0
+    expect(await catalog.ensureAllLoaded()).toBe(22);
+    entities.onModelsLoaded();
+
+    const idleEnemies: EnemyState[] = [
+      makeEnemy(20, "imp-stalker", { x: -6, z: -8, aiState: "idle", walkPhase: 0 }),
+      makeEnemy(21, "hell-knight", { x: -2, z: -8, aiState: "idle", walkPhase: 0 }),
+      makeEnemy(22, "shield-soldier-metal", { x: 2, z: -8, aiState: "idle", walkPhase: 0 }),
+      makeEnemy(23, "vagary-champion", { x: 6, z: -12, aiState: "idle", walkPhase: 0 }),
+    ];
+
+    entities.sync(
+      makeSnapshot({
+        worldRevision: 1,
+        visualClockSec: 0,
+        enemies: idleEnemies,
+      }),
+      0.016,
+    );
+
+    const activeRoots = scene.transformNodes.filter(
+      (n) => /^hb-enemy-\d+$/.test(n.name) && n.isEnabled(),
+    );
+    const impRoot = activeRoots.find((n) => Math.abs(n.position.x - -6) < 0.05);
+    const knightRoot = activeRoots.find((n) => Math.abs(n.position.x - -2) < 0.05);
+    const soldierRoot = activeRoots.find((n) => Math.abs(n.position.x - 2) < 0.05);
+    const vagaryRoot = activeRoots.find((n) => Math.abs(n.position.x - 6) < 0.05);
+
+    const findJoint = (root: TransformNode | undefined, suffix: string) =>
+      root?.getChildMeshes(false).find((m) => m.name.endsWith(suffix));
+
+    // Imp Stalker crouched forward lean + torso twist + staggered legs + asymmetric arms
+    const impTorso = findJoint(impRoot, "_Torso");
+    const impLeftArm = findJoint(impRoot, "_LeftArm");
+    const impRightArm = findJoint(impRoot, "_RightArm");
+    const impLeftLeg = findJoint(impRoot, "_LeftLeg");
+    const impRightLeg = findJoint(impRoot, "_RightLeg");
+    expect(impTorso?.rotation.x ?? 0).toBeGreaterThan(0.2);
+    expect(Math.abs(impTorso?.rotation.y ?? 0)).toBeGreaterThanOrEqual(0.14);
+    expect(impLeftLeg?.rotation.x ?? 0).not.toBeCloseTo(impRightLeg?.rotation.x ?? 0, 2);
+    expect(impLeftArm?.rotation.x ?? 0).not.toBeCloseTo(impRightArm?.rotation.x ?? 0, 2);
+
+    // Hell Knight asymmetric stance + raised weapon arm
+    const knightTorso = findJoint(knightRoot, "_Torso");
+    const knightRightArm = findJoint(knightRoot, "_RightArm");
+    const knightLeftArm = findJoint(knightRoot, "_LeftArm");
+    expect(Math.abs(knightTorso?.rotation.y ?? 0)).toBeGreaterThanOrEqual(0.14);
+    expect(knightRightArm?.rotation.x ?? 0).toBeLessThan(-0.5);
+    expect(knightLeftArm?.rotation.x ?? 0).not.toBeCloseTo(knightRightArm?.rotation.x ?? 0, 2);
+
+    // Shield Soldier angled shield arm + cocked weapon arm
+    expect(findJoint(soldierRoot, "_LeftArm")?.rotation.x ?? 0).toBeLessThan(-0.4);
+    expect(findJoint(soldierRoot, "_RightArm")?.rotation.x ?? 0).toBeLessThan(-0.6);
+
+    // Vagary Champion splayed asymmetric spider legs + raised pincers at t = 0
+    const vagaryFL = findJoint(vagaryRoot, "_SpiderLegFL");
+    const vagaryFR = findJoint(vagaryRoot, "_SpiderLegFR");
+    expect(vagaryFL?.rotation.x ?? 0).not.toBeCloseTo(vagaryFR?.rotation.x ?? 0, 2);
+    expect(findJoint(vagaryRoot, "_LeftArm")?.rotation.x ?? 0).toBeLessThan(-0.4);
+    expect(findJoint(vagaryRoot, "_RightArm")?.rotation.x ?? 0).toBeLessThan(-0.6);
+
+    entities.dispose();
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("scores and groups single-torso shadow casters per character rig and rejects plinths/muzzles/energy shields", () => {
+    const { engine, scene } = createHeadlessHarness();
+
+    const vagaryTorsoBig = CreateBox(
+      "hb-ent-glb-enemy-vagary-boss-0_Torso_primitive0",
+      { size: 2 },
+      scene,
+    );
+    const vagaryTorsoSmall = CreateBox(
+      "hb-ent-glb-enemy-vagary-boss-0_Torso_primitive4",
+      { size: 0.2 },
+      scene,
+    );
+    // Simulate glTF primitive triangle-count difference via getTotalIndices
+    const origGetIndices = vagaryTorsoBig.getTotalIndices.bind(vagaryTorsoBig);
+    vagaryTorsoBig.getTotalIndices = () => 2796;
+    vagaryTorsoSmall.getTotalIndices = () => 240;
+
+    const vagaryLeg = CreateBox(
+      "hb-ent-glb-enemy-vagary-boss-0_SpiderLegFL_primitive0",
+      { size: 1 },
+      scene,
+    );
+    vagaryLeg.getTotalIndices = () => 1458;
+
+    const soldierEnergyShield = CreateBox(
+      "hb-ent-glb-enemy-shield-soldier-1_EnergyTowerShield_primitive0",
+      { size: 1 },
+      scene,
+    );
+    const dioramaArmor = CreateBox("hb-diorama-glb_PraetorArmor_primitive1", { size: 1 }, scene);
+    const dioramaPlinth = CreateBox("hb-diorama-glb_MudSkullPlinth_primitive0", { size: 1 }, scene);
+    const fallbackTorso = CreateBox("hb-enemy-fb-imp-stalker-0-torso", { size: 1 }, scene);
+
+    expect(getShadowCasterGroupKey(vagaryTorsoBig)).toBe("hb-ent-glb-enemy-vagary-boss-0");
+    expect(getShadowCasterGroupKey(vagaryTorsoSmall)).toBe("hb-ent-glb-enemy-vagary-boss-0");
+    expect(getShadowCasterGroupKey(vagaryLeg)).toBe("hb-ent-glb-enemy-vagary-boss-0");
+    expect(getShadowCasterGroupKey(fallbackTorso)).toBe("hb-enemy-fb-imp-stalker-0-torso");
+
+    expect(scoreShadowCasterMesh(vagaryTorsoBig)).toBeGreaterThan(
+      scoreShadowCasterMesh(vagaryTorsoSmall),
+    );
+    expect(scoreShadowCasterMesh(vagaryTorsoSmall)).toBeGreaterThan(
+      scoreShadowCasterMesh(vagaryLeg),
+    );
+    expect(scoreShadowCasterMesh(dioramaArmor)).toBeGreaterThan(1_000_000_000);
+    expect(scoreShadowCasterMesh(dioramaPlinth)).toBe(-1);
+    expect(scoreShadowCasterMesh(soldierEnergyShield)).toBe(-1);
+    expect(origGetIndices()).toBeGreaterThan(0);
+
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("registers at most 1 non-recursive primary torso shadow caster per character and pauses shadow map when 0 casters are active", async () => {
+    const { engine, scene, camera } = createHeadlessHarness();
+    const renderer = new HellbreakerWorldRenderer(scene, camera, {
+      loader: createMockModelLoader(),
+    });
+
+    const addedCasters = new Set<string>();
+    const addCalls: Array<{ readonly name: string; readonly includeDescendants: boolean }> = [];
+    const removedNames: string[] = [];
+    const mockShadowMap = {
+      refreshRate: 1,
+      resetRefreshCounterCalls: 0,
+      resetRefreshCounter(): void {
+        this.resetRefreshCounterCalls += 1;
+      },
+    };
+    const mockShadowGen = {
+      addShadowCaster(mesh: { readonly name: string }, includeDescendants?: boolean): void {
+        addedCasters.add(mesh.name);
+        addCalls.push({ name: mesh.name, includeDescendants: Boolean(includeDescendants) });
+      },
+      removeShadowCaster(mesh: { readonly name: string }): void {
+        addedCasters.delete(mesh.name);
+        removedNames.push(mesh.name);
+      },
+      getShadowMap: () => mockShadowMap,
+      dispose(): void {
+        addedCasters.clear();
+      },
+    };
+
+    // Inject mock ShadowGenerator into renderer to verify live shadow-caster pruning & refreshRate gating
+    Reflect.set(renderer, "shadowGenerator", mockShadowGen);
+
+    expect(await renderer.preloadModels()).toBe(22);
+
+    // Sync Wave 4 boss pit with 5 enemies (Vagary + 2 Imps + 2 Shield Soldiers)
+    const wave4Enemies: EnemyState[] = [
+      makeEnemy(1, "vagary-champion", { x: 0, z: -46 }),
+      makeEnemy(2, "imp-stalker", { x: -10, z: -42 }),
+      makeEnemy(3, "imp-stalker", { x: 10, z: -42 }),
+      makeEnemy(4, "shield-soldier-metal", { x: 9, z: -36 }),
+      makeEnemy(5, "shield-soldier-energy", { x: -9, z: -36 }),
+    ];
+    renderer.sync(
+      makeSnapshot({
+        mode: "playing",
+        activeZone: "citadel",
+        enemies: wave4Enemies,
+        player: makePlayer({ x: 0, y: -1.2, z: -31 }),
+      }),
+      [],
+      0.016,
+    );
+
+    // Every addShadowCaster call MUST be non-recursive (includeDescendants === false)
+    expect(addCalls.length).toBeGreaterThan(0);
+    expect(addCalls.every((c) => !c.includeDescendants)).toBe(true);
+
+    // Only 1 shadow caster per .glb enemy instance (5 enemies) + 1 for Title Diorama = 6 total (NOT 100+!)
+    expect(renderer.getShadowCasterCount()).toBe(6);
+    expect(addedCasters.size).toBe(6);
+    // Every enemy caster is its Torso mesh
+    const glbEnemyCasters = [...addedCasters].filter((n) => n.startsWith("hb-ent-glb-"));
+    expect(glbEnemyCasters).toHaveLength(5);
+    expect(glbEnemyCasters.every((n) => n.includes("_Torso"))).toBe(true);
+
+    // Active enemies -> shadow map renders every frame (1)
+    expect(mockShadowMap.refreshRate).toBe(1);
+
+    // Empty arena (0 living enemies) -> shadow map switches to RENDER_ONCE (0) and resets refresh counter
+    renderer.sync(
+      makeSnapshot({
+        mode: "playing",
+        activeZone: "citadel",
+        enemies: [],
+        player: makePlayer({ x: 0, y: -1.2, z: -31 }),
+      }),
+      [],
+      0.016,
+    );
+    expect(mockShadowMap.refreshRate).toBe(0);
+    expect(mockShadowMap.resetRefreshCounterCalls).toBe(1);
+
+    // Title mode -> Diorama caster active -> shadow map resumes every frame (1)
+    renderer.sync(makeSnapshot({ mode: "title", enemies: [] }), [], 0.016);
+    expect(mockShadowMap.refreshRate).toBe(1);
+    expect(removedNames.length).toBeGreaterThanOrEqual(0);
+
+    renderer.dispose();
+    expect(renderer.getShadowCasterCount()).toBe(0);
     scene.dispose();
     engine.dispose();
   });

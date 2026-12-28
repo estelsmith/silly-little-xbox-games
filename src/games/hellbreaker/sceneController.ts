@@ -9,9 +9,11 @@ import { HellbreakerAudio } from "./audio.ts";
 import {
   GAME_ID,
   PLAYER_EYE_HEIGHT,
+  PLAYER_START_POS,
   SENTINEL_SHRINE_POS,
   TOTAL_WAVES,
   WEAPON_WHEEL_HOLD_SEC,
+  ZONE_3_BASIN_FLOOR_Y,
 } from "./constants.ts";
 import { HellbreakerHud } from "./hud.ts";
 import { EMPTY_FRAME_INPUT, HellbreakerSimulation } from "./simulation.ts";
@@ -39,6 +41,7 @@ import type {
   ProjectileKind,
   ShieldRuneId,
   ShrineUpgradeId,
+  SiegeZoneId,
   SimEvent,
   SimSnapshot,
   WeaponId,
@@ -126,6 +129,7 @@ const VALID_SHRINE_UPGRADES: readonly ShrineUpgradeId[] = [
   "unlock-dreadmace",
   "melee-capstone",
 ];
+const VALID_SIEGE_ZONES: readonly SiegeZoneId[] = ["viaduct", "courtyard", "citadel", "warfront"];
 
 function isGameMode(value: unknown): value is GameMode {
   return typeof value === "string" && (VALID_GAME_MODES as readonly string[]).includes(value);
@@ -161,6 +165,10 @@ function isNamedPresetId(value: unknown): value is NamedDifficultyPresetId {
 
 function isShrineUpgradeId(value: unknown): value is ShrineUpgradeId {
   return typeof value === "string" && (VALID_SHRINE_UPGRADES as readonly string[]).includes(value);
+}
+
+function isSiegeZoneId(value: unknown): value is SiegeZoneId {
+  return typeof value === "string" && (VALID_SIEGE_ZONES as readonly string[]).includes(value);
 }
 
 function finiteNumber(value: unknown, fallback: number): number {
@@ -293,7 +301,7 @@ export class HellbreakerSceneController {
     // 1. UniversalCamera with default Babylon camera inputs disabled (100% routed via SharedInput)
     this.camera = new UniversalCamera(
       "hellbreaker-camera",
-      new Vector3(0, PLAYER_EYE_HEIGHT, 11),
+      new Vector3(PLAYER_START_POS.x, PLAYER_START_POS.y + PLAYER_EYE_HEIGHT, PLAYER_START_POS.z),
       options.scene,
     );
     this.camera.inputs.clear();
@@ -841,6 +849,15 @@ export class HellbreakerSceneController {
           this.rumble(180, 0.85, 0.7);
           break;
 
+        case "gate-breached":
+          this.setToast(
+            ev.gate === 1
+              ? "IRON SIEGE GATE BREACHED · SENTINEL COURTYARD"
+              : "OBSIDIAN GATE OPENED · HELL CITADEL PIT",
+          );
+          this.rumble(280, 0.96, 0.88);
+          break;
+
         case "melee-swing":
           if (ev.hit) {
             if (ev.meleeId === "dreadmace") {
@@ -943,6 +960,8 @@ export class HellbreakerSceneController {
             this.waveBannerText = `WAVE ${String(ev.wave)} / ${String(TOTAL_WAVES)} · VAGARY CHAMPION BOSS`;
           } else if (ev.wave === 3) {
             this.waveBannerText = `WAVE ${String(ev.wave)} / ${String(TOTAL_WAVES)} · LEADER DEMON WARBAND`;
+          } else if (ev.wave === 1) {
+            this.waveBannerText = `WAVE ${String(ev.wave)} / ${String(TOTAL_WAVES)} · OUTER RAINY VIADUCT`;
           } else {
             this.waveBannerText = `WAVE ${String(ev.wave)} / ${String(TOTAL_WAVES)} · SENTINEL COURTYARD`;
           }
@@ -1342,10 +1361,14 @@ export class HellbreakerSceneController {
 
   private getDebugState(): HellbreakerDebugState {
     const snap = this.sim.getSnapshot();
+    const telemetry = this.worldRenderer.getTelemetry();
     return {
       mode: snap.mode,
       simMode: snap.simMode,
       biomeMood: snap.biomeMood,
+      activeZone: snap.activeZone,
+      zoneGate1Open: snap.zoneGate1Open,
+      zoneGate2Open: snap.zoneGate2Open,
       inputMode: this.getActiveInputMode(),
       frozen: this.frozen,
       worldRevision: snap.worldRevision,
@@ -1380,8 +1403,12 @@ export class HellbreakerSceneController {
       playerPos: { x: snap.player.x, y: snap.player.y, z: snap.player.z },
       playerYaw: snap.player.yaw,
       playerPitch: snap.player.pitch,
-      activeLights: this.worldRenderer.getActiveLightCount(),
-      modelsLoaded: this.worldRenderer.getLoadedModelCount(),
+      activeLights: telemetry.activeLights,
+      modelsLoaded: telemetry.loadedModelCount,
+      drawCalls: telemetry.drawCalls,
+      activeTriangles: telemetry.activeTriangles,
+      lastFrameMainThreadMs: telemetry.lastFrameMainThreadMs,
+      decodedTextureMB: telemetry.decodedTextureMB,
       controlsGuideOpen: this.hud.isControlsGuideOpen(),
       slidersPanelOpen: this.hud.isSlidersPanelOpen(),
       pointerLocked: this.isPointerLocked(),
@@ -1473,10 +1500,19 @@ export class HellbreakerSceneController {
 
     const startBossAction = (): void => {
       this.sim.startBossShowcase();
-      this.sim.setPlayerPose(0, 0, 4.5, Math.PI, -0.04);
+      this.sim.setPlayerPose(0, ZONE_3_BASIN_FLOOR_Y, -32.0, Math.PI, -0.04);
       this.sim.grantCurrencies(240, 3, 2, 2);
-      // Land one reflected surge into the Vagary so both Crimson HP & Violet Stagger bars are visibly active
-      this.sim.spawnProjectile("reflected-surge", 0, 2.0, -9.8, 0, 0, -28, 180);
+      // Land one reflected surge into the Vagary Champion so both Crimson HP & Violet Stagger bars are visibly active
+      this.sim.spawnProjectile(
+        "reflected-surge",
+        0,
+        ZONE_3_BASIN_FLOOR_Y + 2.0,
+        -43.5,
+        0,
+        0,
+        -28,
+        180,
+      );
       const events: SimEvent[] = [...this.sim.consumeEvents()];
       for (let i = 0; i < 4; i += 1) {
         events.push(...this.stepSimulationWithEvents(FIXED_STEP_SECONDS, EMPTY_FRAME_INPUT));
@@ -1492,7 +1528,7 @@ export class HellbreakerSceneController {
 
     const startAtlanAction = (): void => {
       this.sim.startAtlanShowcase();
-      this.sim.setPlayerPose(0, 0, 7.2, Math.PI, -0.14);
+      this.sim.setPlayerPose(0, ZONE_3_BASIN_FLOOR_Y, -34.0, Math.PI, -0.14);
       this.sim.grantCurrencies(320, 4, 2, 2);
       const punchInput: FrameInput = { ...EMPTY_FRAME_INPUT, fireJustPressed: true };
       const events: SimEvent[] = [
@@ -1509,6 +1545,57 @@ export class HellbreakerSceneController {
       this.sim.resetVisualPhase();
       this.syncMusicForLiveState();
       this.syncPresentation(0, events);
+    };
+
+    const drivePerfBenchmarkAction = (dtArg?: unknown): Record<string, unknown> => {
+      const dt = clamp(finiteNumber(dtArg, FIXED_STEP_SECONDS), 1 / 120, 0.1);
+      let live = this.sim.getLiveView();
+      if (live.mode !== "playing" || live.simMode !== "infantry" || !live.boss.active) {
+        startBossAction();
+        this.godMode = true;
+        live = this.sim.getLiveView();
+      }
+
+      // Keep Boss Pit populated with Vagary Champion + 4 adds + active projectiles & acid pools
+      if (live.enemiesRemaining < 5) {
+        const idx = live.enemiesRemaining;
+        const xOffset = idx % 2 === 0 ? -9.5 : 9.5;
+        const zOffset = -37.5 - (idx % 3) * 2.5;
+        this.sim.spawnEnemy(
+          idx % 2 === 0 ? "imp-stalker" : "shield-soldier-energy",
+          xOffset,
+          zOffset,
+          "advance",
+        );
+      }
+      if (live.player.ammo.cells < 20) {
+        this.sim.setPlayerVitals(live.player.maxHp, live.player.maxArmor, live.player.maxShells);
+        this.sim.equipWeapon("combat-shotgun", true);
+        this.sim.equipWeapon("accelerator", true);
+      }
+
+      const t = live.elapsedSec;
+      const strafeX = Math.sin(t * 1.4) >= 0 ? 0.65 : -0.65;
+      const phaseCycle = Math.floor(t * 2) % 6;
+      const benchInput: FrameInput = {
+        ...EMPTY_FRAME_INPUT,
+        moveX: strafeX,
+        fireHeld: phaseCycle !== 5,
+        fireJustPressed: phaseCycle === 0,
+        blockHeld: phaseCycle === 5,
+        blockJustPressed: phaseCycle === 5,
+      };
+      const events = this.stepSimulationWithEvents(dt, benchInput);
+      this.syncPresentation(dt, events);
+      const after = this.sim.getLiveView();
+      return {
+        elapsedSec: after.elapsedSec,
+        activeZone: after.activeZone,
+        enemiesRemaining: after.enemiesRemaining,
+        projectilesCount: after.projectiles.length,
+        hazardsCount: after.hazards.length,
+        activeLights: this.worldRenderer.getActiveLightCount(),
+      };
     };
 
     return {
@@ -1896,6 +1983,25 @@ export class HellbreakerSceneController {
         startBossFight: startBossAction,
         startAtlanShowcase: startAtlanAction,
         startAtlanClimax: startAtlanAction,
+        goToZone: (zone: unknown) => {
+          if (!isSiegeZoneId(zone)) {
+            return;
+          }
+          this.sim.goToZone(zone);
+          const events = this.sim.consumeEvents();
+          this.handleSimEvents(events);
+          this.syncMusicForLiveState();
+          this.syncPresentation(0, events);
+        },
+        breachGate1: () => {
+          const breached = this.sim.breachGate1();
+          const events = this.sim.consumeEvents();
+          this.handleSimEvents(events);
+          this.syncMusicForLiveState();
+          this.syncPresentation(0, events);
+          return breached;
+        },
+        drivePerfBenchmark: drivePerfBenchmarkAction,
         forceWave: (wave: unknown) => {
           this.sim.forceWave(finiteNumber(wave, 1));
           const events = this.sim.consumeEvents();

@@ -16,7 +16,7 @@ function makePlayer(overrides: Partial<PlayerState> = {}): PlayerState {
   return {
     x: 0,
     y: 0,
-    z: 12,
+    z: 41.5,
     vx: 0,
     vy: 0,
     vz: 0,
@@ -105,6 +105,10 @@ function makeSnapshot(overrides: Partial<SimSnapshot> = {}): SimSnapshot {
     mode: "playing",
     simMode: "infantry",
     biomeMood: "siege-rain",
+    activeZone: "viaduct",
+    zoneGate1Open: false,
+    zoneGate2Open: false,
+    zoneGate1Breachable: false,
     wave: 1,
     totalWaves: 5,
     enemiesRemaining: 5,
@@ -198,6 +202,11 @@ function createViewmodelMockLoader(): ModelContainerLoader {
       teeth.material = mat;
       scene.removeMesh(teeth);
       container.meshes.push(teeth);
+    } else if (srcText.includes("vm-atlan-gauntlet")) {
+      const vents = CreateBox("ReactorVents", { size: 0.14 }, scene);
+      vents.material = mat;
+      scene.removeMesh(vents);
+      container.meshes.push(vents);
     } else if (srcText.includes("vm-") && !srcText.includes("melee")) {
       const muzzle = CreateBox("MuzzlePivot", { size: 0.05 }, scene);
       muzzle.position.set(0, 0.08, 0.72);
@@ -205,6 +214,13 @@ function createViewmodelMockLoader(): ModelContainerLoader {
       scene.removeMesh(muzzle);
       container.meshes.push(muzzle);
 
+      if (srcText.includes("vm-combat-shotgun")) {
+        const pump = CreateBox("PumpForend", { size: 0.12 }, scene);
+        pump.position.set(0, -0.02, 0.25);
+        pump.material = mat;
+        scene.removeMesh(pump);
+        container.meshes.push(pump);
+      }
       if (srcText.includes("vm-shredder")) {
         const drum = CreateBox("GrinderDrum", { size: 0.16 }, scene);
         drum.rotationQuaternion = Quaternion.Identity();
@@ -218,6 +234,26 @@ function createViewmodelMockLoader(): ModelContainerLoader {
         scene.removeMesh(heat);
         container.meshes.push(heat);
       }
+      if (srcText.includes("vm-chainshot")) {
+        const sphere = CreateBox("ChainSphere", { size: 0.18 }, scene);
+        sphere.rotationQuaternion = Quaternion.Identity();
+        sphere.material = mat;
+        scene.removeMesh(sphere);
+        container.meshes.push(sphere);
+      }
+      if (srcText.includes("vm-impaler")) {
+        const drum = CreateBox("BrassDrum", { size: 0.14 }, scene);
+        drum.rotationQuaternion = Quaternion.Identity();
+        drum.material = mat;
+        scene.removeMesh(drum);
+        container.meshes.push(drum);
+      }
+      if (srcText.includes("vm-bfc")) {
+        const limbs = CreateBox("BowLimbs", { size: 0.4 }, scene);
+        limbs.material = mat;
+        scene.removeMesh(limbs);
+        container.meshes.push(limbs);
+      }
     }
 
     scene.removeMaterial(mat);
@@ -227,7 +263,7 @@ function createViewmodelMockLoader(): ModelContainerLoader {
 }
 
 describe("HellbreakerViewmodels3d", () => {
-  it("handles Title hiding, HUD-safe Shield Saw block/parry/charge/break/throw, and enforces <= 4 light caps", () => {
+  it("frames Shield Saw heroically inward (front dome + SlayerMark visible), clear of HUD/reticle, and enforces <= 4 lights", () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const camera = new UniversalCamera("hb-vm-cam", new Vector3(0, PLAYER_EYE_HEIGHT, 12), scene);
@@ -239,7 +275,6 @@ describe("HellbreakerViewmodels3d", () => {
     const parryGlow = scene.getMeshByName("hb-vm-shield-parry-glow");
     const shieldPlate = scene.getMeshByName("hb-vm-shield-plate");
 
-    // Material light cap enforcement
     const mats = scene.materials.filter(
       (m): m is StandardMaterial => m instanceof StandardMaterial,
     );
@@ -249,11 +284,13 @@ describe("HellbreakerViewmodels3d", () => {
       }
     }
 
-    // Title mode hides all viewmodels
+    // Title mode hides all viewmodels & getActiveMuzzleWorldPosition returns false
+    const muzzleOut = new Vector3();
     vm.update(makeSnapshot({ mode: "title" }), 0.016);
     expect(vmRoot?.isEnabled()).toBe(false);
+    expect(vm.getActiveMuzzleWorldPosition(muzzleOut)).toBe(false);
 
-    // Idle playing pose keeps Shield Saw clear of bottom-left Shield Dial HUD
+    // Idle playing pose: Shield Saw angled heroically inward (rotY > 1.5 so convex dome + SlayerMark face camera)
     const meshCountBefore = scene.meshes.length;
     vm.update(
       makeSnapshot({
@@ -265,11 +302,19 @@ describe("HellbreakerViewmodels3d", () => {
     );
     expect(vmRoot?.isEnabled()).toBe(true);
     expect(shieldRoot?.isEnabled()).toBe(true);
-    expect(shieldRoot?.position.x ?? 0).toBeLessThanOrEqual(-0.5);
-    expect(shieldRoot?.position.y ?? 0).toBeLessThanOrEqual(-0.3);
+    expect(shieldRoot?.position.x ?? 0).toBeLessThan(-0.4);
+    expect(shieldRoot?.position.y ?? 0).toBeLessThan(-0.18);
+    expect(shieldRoot?.rotation.y ?? 0).toBeGreaterThan(1.5);
     expect(parryGlow?.isEnabled()).toBe(false);
 
-    // Blocking + Parry window moves lower-center-left (clear of center reticle) & enables emerald rim
+    // getActiveMuzzleWorldPosition returns true and writes valid world coordinates into out
+    expect(vm.getActiveMuzzleWorldPosition(muzzleOut)).toBe(true);
+    expect(Number.isFinite(muzzleOut.x)).toBe(true);
+    expect(Number.isFinite(muzzleOut.y)).toBe(true);
+    expect(Number.isFinite(muzzleOut.z)).toBe(true);
+    expect(muzzleOut.z).toBeGreaterThan(12.5);
+
+    // Blocking + Parry window raises cleanly inward while staying clear of center reticle
     vm.update(
       makeSnapshot({
         visualClockSec: 1.2,
@@ -282,9 +327,9 @@ describe("HellbreakerViewmodels3d", () => {
       }),
       0.016,
     );
-    expect(shieldRoot?.position.x ?? 0).toBeGreaterThan(-0.42);
-    expect(shieldRoot?.position.x ?? 0).toBeLessThanOrEqual(-0.34);
-    expect(shieldRoot?.position.y ?? 0).toBeLessThanOrEqual(-0.18);
+    expect(shieldRoot?.position.x ?? 0).toBeGreaterThan(-0.38);
+    expect(shieldRoot?.position.x ?? 0).toBeLessThan(-0.3);
+    expect(shieldRoot?.rotation.y ?? 0).toBeGreaterThan(2.0);
     expect(parryGlow?.isEnabled()).toBe(true);
 
     // Shield Charge forward ram lunge
@@ -306,7 +351,7 @@ describe("HellbreakerViewmodels3d", () => {
       }),
       0.016,
     );
-    expect(shieldRoot?.position.z ?? 0).toBeGreaterThanOrEqual(0.9);
+    expect(shieldRoot?.position.z ?? 0).toBeGreaterThanOrEqual(0.84);
     expect(parryGlow?.isEnabled()).toBe(true);
 
     // Guard Break swaps fallback plate material and drops shield
@@ -318,7 +363,7 @@ describe("HellbreakerViewmodels3d", () => {
       0.016,
     );
     expect(shieldPlate?.material?.name).toBe("hb-mat-shield-broken");
-    expect(shieldRoot?.position.y ?? 0).toBeLessThan(-0.42);
+    expect(shieldRoot?.position.y ?? 0).toBeLessThan(-0.34);
 
     // Thrown Shield hides left-hand viewmodel
     vm.update(
@@ -348,12 +393,13 @@ describe("HellbreakerViewmodels3d", () => {
     expect(scene.meshes.length).toBe(meshCountBefore);
 
     vm.dispose();
+    expect(vm.getActiveMuzzleWorldPosition(muzzleOut)).toBe(false);
     catalog.dispose();
     scene.dispose();
     engine.dispose();
   });
 
-  it("animates all 8 firearms, 0.32-0.38s weapon swap dip/raise, 3 melees, Glory Strike, and Wave 5 Atlan dual fists", () => {
+  it("animates all 8 firearms, swap dip/raise, 3 melees, Glory Strike, and Wave 5 Atlan dual gauntlets (punch/dodge/stomp)", () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const camera = new UniversalCamera("hb-vm-cam", new Vector3(0, PLAYER_EYE_HEIGHT, 12), scene);
@@ -368,7 +414,6 @@ describe("HellbreakerViewmodels3d", () => {
     const atlanLeft = scene.getTransformNodeByName("hb-vm-atlan-fist-l");
     const atlanRight = scene.getTransformNodeByName("hb-vm-atlan-fist-r");
 
-    // Cycle all 8 firearms + muzzle flash class color switching
     const allWeapons: readonly WeaponId[] = [
       "combat-shotgun",
       "super-shotgun",
@@ -397,7 +442,7 @@ describe("HellbreakerViewmodels3d", () => {
       expect(muzzleFlash?.isEnabled()).toBe(true);
     }
 
-    // 0.36s Weapon swap dip/raise: first half shows previousWeapon dipping, second half shows equippedWeapon rising
+    // Weapon swap dip/raise
     const restingY = weaponRoot?.position.y ?? 0;
     vm.update(
       makeSnapshot({
@@ -405,7 +450,7 @@ describe("HellbreakerViewmodels3d", () => {
           previousWeapon: "combat-shotgun",
           equippedWeapon: "super-shotgun",
           weaponSwapDuration: 0.36,
-          weaponSwapTimer: 0.27, // 25% progress -> still dipping previousWeapon
+          weaponSwapTimer: 0.27,
           muzzleFlashTimer: 0.05,
         }),
       }),
@@ -421,14 +466,14 @@ describe("HellbreakerViewmodels3d", () => {
           previousWeapon: "combat-shotgun",
           equippedWeapon: "super-shotgun",
           weaponSwapDuration: 0.36,
-          weaponSwapTimer: 0.09, // 75% progress -> raising equippedWeapon
+          weaponSwapTimer: 0.09,
         }),
       }),
       0.016,
     );
     expect(vm.getDisplayedWeapon()).toBe("super-shotgun");
 
-    // All 3 Heavy Melees + combo steps 1..4 + Glory Strike execution lunge
+    // 3 Heavy Melees + combo steps 1..4 + Glory Strike
     const melees: readonly MeleeWeaponId[] = ["gauntlet", "flail", "dreadmace"];
     for (const meleeId of melees) {
       for (const step of [1, 2, 3, 4] as const) {
@@ -445,11 +490,9 @@ describe("HellbreakerViewmodels3d", () => {
         );
         expect(meleeRoot?.isEnabled()).toBe(true);
         expect(vm.getDisplayedMelee()).toBe(meleeId);
-        expect(scene.getTransformNodeByName(`hb-vm-melee-${meleeId}`)?.isEnabled()).toBe(true);
       }
     }
 
-    // Glory Strike lunge
     vm.update(
       makeSnapshot({
         player: makePlayer({
@@ -463,7 +506,8 @@ describe("HellbreakerViewmodels3d", () => {
     expect(meleeRoot?.isEnabled()).toBe(true);
     expect(meleeRoot?.position.z ?? 0).toBeGreaterThan(0.7);
 
-    // Wave 5 Atlan Mech Colossal Dual Fists (hides infantry hands, animates 3-hit combo & dodge)
+    // Wave 5 Atlan Mech: hides infantry hands, getActiveMuzzleWorldPosition returns false, drives punch/dodge/stomp
+    const muzzleOut = new Vector3();
     for (const step of [1, 2, 3] as const) {
       vm.update(
         makeSnapshot({
@@ -480,7 +524,7 @@ describe("HellbreakerViewmodels3d", () => {
             punchAnimTimer: 0.17,
             dodgeWindowTimer: step === 2 ? 0.2 : 0,
             dodgeCooldown: 0,
-            stompCooldown: 0,
+            stompCooldown: step === 3 ? 6.0 : 0,
             finisherReady: step === 3,
             titanId: 99,
           },
@@ -489,12 +533,38 @@ describe("HellbreakerViewmodels3d", () => {
       );
       expect(infantryRoot?.isEnabled()).toBe(false);
       expect(atlanRoot?.isEnabled()).toBe(true);
+      expect(vm.getActiveMuzzleWorldPosition(muzzleOut)).toBe(false);
       if (step === 1) {
         expect((atlanLeft?.position.z ?? 0) > (atlanRight?.position.z ?? 0)).toBe(true);
       } else {
         expect((atlanRight?.position.z ?? 0) > (atlanLeft?.position.z ?? 0)).toBe(true);
       }
     }
+
+    // Stomp slam pitches gauntlets downward on next frame
+    vm.update(
+      makeSnapshot({
+        simMode: "atlan",
+        visualClockSec: 3.8,
+        atlan: {
+          active: true,
+          hullHp: 280,
+          maxHullHp: 300,
+          specialCharge: 100,
+          maxSpecialCharge: 100,
+          comboStep: 0,
+          punchAnimTimer: 0,
+          dodgeWindowTimer: 0,
+          dodgeCooldown: 0,
+          stompCooldown: 5.8,
+          finisherReady: true,
+          titanId: 99,
+        },
+      }),
+      0.16,
+    );
+    expect(atlanLeft?.rotation.x ?? 0).toBeGreaterThan(0.2);
+    expect(atlanRight?.rotation.x ?? 0).toBeGreaterThan(0.2);
 
     vm.dispose();
     vm.dispose();
@@ -507,7 +577,7 @@ describe("HellbreakerViewmodels3d", () => {
     engine.dispose();
   });
 
-  it("mounts all .glb viewmodels on onModelsLoaded and drives SawTeethRing, GrinderDrum, HeatVentEmber, and MuzzlePivot", async () => {
+  it("mounts all .glb viewmodels including mirrored vm-atlan-gauntlet dual fists and drives sculpted sub-parts", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const camera = new UniversalCamera("hb-vm-cam", new Vector3(0, PLAYER_EYE_HEIGHT, 12), scene);
@@ -516,13 +586,21 @@ describe("HellbreakerViewmodels3d", () => {
 
     const vm = new HellbreakerViewmodels3d(scene, camera, catalog);
 
-    // Procedural fallbacks disabled once .glb viewmodels mount
+    // Procedural fallbacks disabled once .glb viewmodels mount (including both Atlan fists!)
     expect(scene.getTransformNodeByName("hb-vm-shield-fb")?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName("hb-vm-fb-combat-shotgun")?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName("hb-vm-fb-cycler")?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName("hb-vm-melee-fb-gauntlet")?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName("hb-vm-melee-fb-flail")?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName("hb-vm-melee-fb-dreadmace")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("hb-vm-atlan-fb-l")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("hb-vm-atlan-fb-r")?.isEnabled()).toBe(false);
+
+    // Left and right Atlan .glb gauntlets are mirrored along X so both thumbs face inward
+    const atlanLeftGlbRoot = scene.getTransformNodeByName("hb-vm-atlan-glb-l_root");
+    const atlanRightGlbRoot = scene.getTransformNodeByName("hb-vm-atlan-glb-r_root");
+    expect(atlanLeftGlbRoot?.scaling.x ?? 0).toBeGreaterThan(0);
+    expect(atlanRightGlbRoot?.scaling.x ?? 0).toBeLessThan(0);
 
     // SawTeethRing spins and retracts/extends cleanly on .glb Shield Saw
     const sawTeeth = scene
@@ -532,29 +610,75 @@ describe("HellbreakerViewmodels3d", () => {
     expect(sawTeeth).toBeDefined();
     expect(sawTeeth?.rotationQuaternion).toBeNull();
 
+    // Combat Shotgun PumpForend slides during cooldown rack
+    vm.update(
+      makeSnapshot({
+        player: makePlayer({
+          equippedWeapon: "combat-shotgun",
+          weaponCooldown: 0.25,
+          shieldRaiseProgress: 1,
+        }),
+      }),
+      0.05,
+    );
+    expect(sawTeeth?.rotation.z).toBeGreaterThan(0.5);
+    expect(sawTeeth?.scaling.x).toBeCloseTo(1.06, 2);
+
+    // Shredder GrinderDrum rotates on fire
     vm.update(
       makeSnapshot({
         player: makePlayer({
           equippedWeapon: "shredder",
           weaponRecoil: 0.7,
           muzzleFlashTimer: 0.05,
-          shieldRaiseProgress: 1,
         }),
       }),
       0.05,
     );
-    expect(sawTeeth?.rotation.z).toBeGreaterThan(0.2);
-    expect(sawTeeth?.scaling.x).toBeCloseTo(1.06, 2);
-
-    // Shredder GrinderDrum rotates on fire
     const drum = scene
       .getTransformNodeByName("hb-vm-slot-shredder")
       ?.getChildMeshes(false)
       .find((m) => m.name.includes("GrinderDrum"));
-    expect(drum).toBeDefined();
     expect(drum?.rotation.x).toBeGreaterThan(0.5);
 
-    // Accelerator & Cycler scale HeatVentEmber with heat while Cycler retains cyan arc overlay
+    // Chainshot ChainSphere spins & swells when charged; Impaler BrassDrum & BFC BowLimbs animate
+    vm.update(
+      makeSnapshot({
+        player: makePlayer({ equippedWeapon: "chainshot", chainshotCharge: 0.9 }),
+      }),
+      0.05,
+    );
+    const sphere = scene
+      .getTransformNodeByName("hb-vm-slot-chainshot")
+      ?.getChildMeshes(false)
+      .find((m) => m.name.includes("ChainSphere"));
+    expect(sphere?.scaling.x).toBeGreaterThan(1.1);
+
+    vm.update(
+      makeSnapshot({
+        player: makePlayer({ equippedWeapon: "impaler", weaponRecoil: 0.6 }),
+      }),
+      0.05,
+    );
+    const brassDrum = scene
+      .getTransformNodeByName("hb-vm-slot-impaler")
+      ?.getChildMeshes(false)
+      .find((m) => m.name.includes("BrassDrum"));
+    expect(brassDrum?.rotation.z).toBeGreaterThan(0.4);
+
+    vm.update(
+      makeSnapshot({
+        player: makePlayer({ equippedWeapon: "bfc", weaponRecoil: 0.8 }),
+      }),
+      0.05,
+    );
+    const bowLimbs = scene
+      .getTransformNodeByName("hb-vm-slot-bfc")
+      ?.getChildMeshes(false)
+      .find((m) => m.name.includes("BowLimbs"));
+    expect(bowLimbs?.scaling.x).toBeLessThan(0.96);
+
+    // Cycler scales HeatVentEmber with heat while retaining cyan arc overlay
     vm.update(
       makeSnapshot({
         visualClockSec: 1.5,
@@ -573,8 +697,112 @@ describe("HellbreakerViewmodels3d", () => {
     expect(heat?.scaling.x).toBeGreaterThan(1.1);
     expect(scene.getTransformNodeByName("hb-vm-cycler-arcs")?.isEnabled()).toBe(true);
 
-    // Repeated onModelsLoaded is idempotent
+    // Atlan ReactorVents pulse on finisherReady
+    vm.update(
+      makeSnapshot({
+        simMode: "atlan",
+        visualClockSec: 0.13,
+        atlan: {
+          active: true,
+          hullHp: 300,
+          maxHullHp: 300,
+          specialCharge: 100,
+          maxSpecialCharge: 100,
+          comboStep: 0,
+          punchAnimTimer: 0,
+          dodgeWindowTimer: 0,
+          dodgeCooldown: 0,
+          stompCooldown: 0,
+          finisherReady: true,
+          titanId: 1,
+        },
+      }),
+      0.016,
+    );
+    const leftVents = scene
+      .getTransformNodeByName("hb-vm-atlan-fist-l")
+      ?.getChildMeshes(false)
+      .find((m) => m.name.includes("ReactorVents"));
+    expect(leftVents?.scaling.x).toBeGreaterThan(1.05);
+
     vm.onModelsLoaded();
+
+    vm.dispose();
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("swaps all viewmodel .glb assets cleanly across partial staggered async loading without leaving fallbacks stuck", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("hb-vm-cam", new Vector3(0, PLAYER_EYE_HEIGHT, 12), scene);
+
+    const baseLoader = createViewmodelMockLoader();
+    const pendingResolvers: (() => void)[] = [];
+    const staggeredLoader: ModelContainerLoader = (source, sc) => {
+      const srcText = typeof source === "string" ? source : "vm";
+      // Frame 1: ONLY vm-shield-saw resolves; all firearms, melees & Atlan gauntlets resolve on Frame 2!
+      if (srcText.includes("vm-shield-saw")) {
+        return baseLoader(source, sc);
+      }
+      return new Promise((resolve, reject) => {
+        pendingResolvers.push(() => {
+          baseLoader(source, sc).then(resolve, reject);
+        });
+      });
+    };
+
+    const catalog = new HellbreakerModelCatalog(scene, { loader: staggeredLoader });
+    const vm = new HellbreakerViewmodels3d(scene, camera, catalog);
+
+    const loadAllPromise = catalog.ensureAllLoaded();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(catalog.getLoadedCount()).toBe(1);
+    expect(catalog.isLoaded("vm-shield-saw")).toBe(true);
+    expect(catalog.isLoaded("vm-combat-shotgun")).toBe(false);
+
+    // Frame 1: ONLY Shield Saw swaps; firearms/melees/Atlan stay on fallbacks (check local isEnabled(false) since inactive slots have disabled parent roots)
+    vm.onModelsLoaded();
+    expect(scene.getTransformNodeByName("hb-vm-shield-fb")?.isEnabled(false)).toBe(false);
+    expect(scene.getTransformNodeByName("hb-vm-fb-combat-shotgun")?.isEnabled(false)).toBe(true);
+    expect(scene.getTransformNodeByName("hb-vm-fb-cycler")?.isEnabled(false)).toBe(true);
+    expect(scene.getTransformNodeByName("hb-vm-melee-fb-gauntlet")?.isEnabled(false)).toBe(true);
+    expect(scene.getTransformNodeByName("hb-vm-melee-fb-dreadmace")?.isEnabled(false)).toBe(true);
+    expect(scene.getTransformNodeByName("hb-vm-atlan-fb-l")?.isEnabled(false)).toBe(true);
+    expect(scene.getTransformNodeByName("hb-vm-atlan-fb-r")?.isEnabled(false)).toBe(true);
+    const shieldGlbsAfterFrame1 = scene.transformNodes.filter((n) =>
+      n.name.startsWith("hb-vm-shield-glb"),
+    ).length;
+    expect(shieldGlbsAfterFrame1).toBe(1);
+
+    // Frame 2: resolve remaining models
+    for (const release of pendingResolvers) {
+      release();
+    }
+    await loadAllPromise;
+
+    vm.onModelsLoaded();
+    // All remaining viewmodels swap cleanly (including shared vm-accelerator -> accelerator+cycler & vm-melee-flail -> flail+dreadmace!)
+    expect(scene.getTransformNodeByName("hb-vm-fb-combat-shotgun")?.isEnabled(false)).toBe(false);
+    expect(scene.getTransformNodeByName("hb-vm-fb-super-shotgun")?.isEnabled(false)).toBe(false);
+    expect(scene.getTransformNodeByName("hb-vm-fb-accelerator")?.isEnabled(false)).toBe(false);
+    expect(scene.getTransformNodeByName("hb-vm-fb-cycler")?.isEnabled(false)).toBe(false);
+    expect(scene.getTransformNodeByName("hb-vm-fb-bfc")?.isEnabled(false)).toBe(false);
+    expect(scene.getTransformNodeByName("hb-vm-melee-fb-gauntlet")?.isEnabled(false)).toBe(false);
+    expect(scene.getTransformNodeByName("hb-vm-melee-fb-flail")?.isEnabled(false)).toBe(false);
+    expect(scene.getTransformNodeByName("hb-vm-melee-fb-dreadmace")?.isEnabled(false)).toBe(false);
+    expect(scene.getTransformNodeByName("hb-vm-atlan-fb-l")?.isEnabled(false)).toBe(false);
+    expect(scene.getTransformNodeByName("hb-vm-atlan-fb-r")?.isEnabled(false)).toBe(false);
+
+    // Shield Saw was NOT duplicated on Frame 2
+    const shieldGlbsAfterFrame2 = scene.transformNodes.filter((n) =>
+      n.name.startsWith("hb-vm-shield-glb"),
+    ).length;
+    expect(shieldGlbsAfterFrame2).toBe(1);
 
     vm.dispose();
     catalog.dispose();

@@ -1,5 +1,18 @@
-import { ARENA_HALF_SIZE, ARENA_OBSTACLES, MANTLE_MAX_HEIGHT } from "./constants.ts";
-import type { ArenaObstacle, Vec3 } from "./types.ts";
+import {
+  ARENA_OBSTACLES,
+  MANTLE_MAX_HEIGHT,
+  ZONE_1_HALF_W,
+  ZONE_1_MAX_Z,
+  ZONE_2_HALF_W,
+  ZONE_3_BASIN_FLOOR_Y,
+  ZONE_3_HALF_W,
+  ZONE_3_MIN_Z,
+  ZONE_3_RAMP_END_Z,
+  ZONE_3_RAMP_START_Z,
+  ZONE_GATE_1_Z,
+  ZONE_GATE_2_Z,
+} from "./constants.ts";
+import type { ArenaObstacle, SiegeZoneId, SimulationMode, Vec3 } from "./types.ts";
 
 const TWO_PI = Math.PI * 2;
 const SUPPORT_HEIGHT_TOLERANCE = 0.15;
@@ -15,6 +28,11 @@ const HEADSHOT_HEIGHT_RATIO = 0.75;
 export interface CylinderRayHit {
   readonly dist: number;
   readonly headshot: boolean;
+}
+
+export interface ZoneGateState {
+  readonly gate1Open: boolean;
+  readonly gate2Open: boolean;
 }
 
 export function clamp(v: number, min: number, max: number): number {
@@ -47,6 +65,44 @@ export function getLookDirection(yaw: number, pitch: number): Vec3 {
   };
 }
 
+export function getBaseFloorY(z: number): number {
+  if (z >= ZONE_3_RAMP_START_Z) {
+    return 0;
+  }
+  if (z <= ZONE_3_RAMP_END_Z) {
+    return ZONE_3_BASIN_FLOOR_Y;
+  }
+  const t = (ZONE_3_RAMP_START_Z - z) / (ZONE_3_RAMP_START_Z - ZONE_3_RAMP_END_Z);
+  return ZONE_3_BASIN_FLOOR_Y * t;
+}
+
+export function getZoneHalfWidthAtZ(z: number): number {
+  if (z > ZONE_GATE_1_Z) {
+    return ZONE_1_HALF_W;
+  }
+  if (z >= ZONE_GATE_2_Z) {
+    return ZONE_2_HALF_W;
+  }
+  return ZONE_3_HALF_W;
+}
+
+export function getZoneAtZ(z: number, simMode: SimulationMode = "infantry"): SiegeZoneId {
+  if (simMode === "atlan") {
+    return "warfront";
+  }
+  if (z > ZONE_GATE_1_Z) {
+    return "viaduct";
+  }
+  if (z >= ZONE_GATE_2_Z) {
+    return "courtyard";
+  }
+  return "citadel";
+}
+
+export function getSiegeZoneAtZ(z: number, simMode: SimulationMode = "infantry"): SiegeZoneId {
+  return getZoneAtZ(z, simMode);
+}
+
 export function getSupportFloorY(
   x: number,
   z: number,
@@ -54,7 +110,7 @@ export function getSupportFloorY(
   radius: number,
   brokenObstacleIds: ReadonlySet<string>,
 ): number {
-  let floorY = 0;
+  let floorY = getBaseFloorY(z);
   const footRad = Math.max(0, radius * SUPPORT_FOOT_RADIUS_FACTOR);
   const footRadSq = footRad * footRad;
 
@@ -63,7 +119,8 @@ export function getSupportFloorY(
     if (!obs || !obs.mantleable || brokenObstacleIds.has(obs.id)) {
       continue;
     }
-    if (obs.height <= floorY || currentY + SUPPORT_HEIGHT_TOLERANCE < obs.height) {
+    const obsTopY = (obs.baseY ?? 0) + obs.height;
+    if (obsTopY <= floorY || currentY + SUPPORT_HEIGHT_TOLERANCE < obsTopY) {
       continue;
     }
     const closestX = clamp(x, obs.x - obs.halfW, obs.x + obs.halfW);
@@ -71,7 +128,7 @@ export function getSupportFloorY(
     const dx = x - closestX;
     const dz = z - closestZ;
     if (dx * dx + dz * dz <= footRadSq) {
-      floorY = obs.height;
+      floorY = obsTopY;
     }
   }
 
@@ -107,7 +164,8 @@ export function findMantleTarget(
     if (!obs || !obs.mantleable || brokenObstacleIds.has(obs.id)) {
       continue;
     }
-    const rise = obs.height - y;
+    const obsTopY = (obs.baseY ?? 0) + obs.height;
+    const rise = obsTopY - y;
     if (rise <= MANTLE_MIN_RISE || rise > MANTLE_MAX_HEIGHT + 0.05) {
       continue;
     }
@@ -188,6 +246,7 @@ export function resolveCircleArenaAndObstacles(
   radius: number,
   out: { x: number; z: number },
   brokenObstacleIds?: ReadonlySet<string>,
+  zoneGates?: ZoneGateState,
 ): void {
   let rx = x;
   let rz = z;
@@ -199,7 +258,8 @@ export function resolveCircleArenaAndObstacles(
     if (!obs || brokenObstacleIds?.has(obs.id)) {
       continue;
     }
-    if (y >= obs.height - STANDING_CLEARANCE_EPS) {
+    const obsTopY = (obs.baseY ?? 0) + obs.height;
+    if (y >= obsTopY - STANDING_CLEARANCE_EPS) {
       continue;
     }
 
@@ -239,9 +299,41 @@ export function resolveCircleArenaAndObstacles(
     }
   }
 
-  const limit = Math.max(0, ARENA_HALF_SIZE - r);
-  out.x = clamp(rx, -limit, limit);
-  out.z = clamp(rz, -limit, limit);
+  const gate1Open = zoneGates?.gate1Open ?? true;
+  const gate2Open = zoneGates?.gate2Open ?? true;
+  const minZ = !gate1Open ? ZONE_GATE_1_Z + r : !gate2Open ? ZONE_GATE_2_Z + r : ZONE_3_MIN_Z + r;
+  const maxZ = ZONE_1_MAX_Z - r;
+  rz = clamp(rz, minZ, maxZ);
+
+  // Prevent corner clipping at Zone 2 -> Zone 1 doorway narrowing (z = +18, ±22 -> ±14)
+  const z1HalfLimit = Math.max(0, ZONE_1_HALF_W - r);
+  const z1ShoulderZ = ZONE_GATE_1_Z - r;
+  if (rz > z1ShoulderZ && Math.abs(rx) > z1HalfLimit) {
+    const penZ = rz - z1ShoulderZ;
+    const penX = Math.abs(rx) - z1HalfLimit;
+    if (gate1Open && penZ <= penX) {
+      rz = z1ShoulderZ;
+    } else {
+      rx = clamp(rx, -z1HalfLimit, z1HalfLimit);
+    }
+  }
+
+  // Prevent corner clipping at Zone 3 -> Zone 2 doorway narrowing (z = -22, ±24 -> ±22)
+  const z2HalfLimit = Math.max(0, ZONE_2_HALF_W - r);
+  const z2ShoulderZ = ZONE_GATE_2_Z - r;
+  if (rz > z2ShoulderZ && Math.abs(rx) > z2HalfLimit) {
+    const penZ = rz - z2ShoulderZ;
+    const penX = Math.abs(rx) - z2HalfLimit;
+    if (gate2Open && penZ <= penX) {
+      rz = z2ShoulderZ;
+    } else {
+      rx = clamp(rx, -z2HalfLimit, z2HalfLimit);
+    }
+  }
+
+  const halfLimit = Math.max(0, getZoneHalfWidthAtZ(rz) - r);
+  out.x = clamp(rx, -halfLimit, halfLimit);
+  out.z = rz;
 }
 
 export function pointHitsObstacle(
@@ -256,7 +348,9 @@ export function pointHitsObstacle(
     if (!obs || brokenObstacleIds?.has(obs.id)) {
       continue;
     }
-    if (y < 0 || y > obs.height) {
+    const baseY = obs.baseY ?? 0;
+    const topY = baseY + obs.height;
+    if (y < baseY || y > topY) {
       continue;
     }
     if (
@@ -356,6 +450,8 @@ export function raycastObstacleDistance(
     if (!obs || brokenObstacleIds?.has(obs.id)) {
       continue;
     }
+    const baseY = obs.baseY ?? 0;
+    const topY = baseY + obs.height;
     const t = raycastAabb(
       origin.x,
       origin.y,
@@ -364,10 +460,10 @@ export function raycastObstacleDistance(
       dir.y,
       dir.z,
       obs.x - obs.halfW,
-      0,
+      baseY,
       obs.z - obs.halfD,
       obs.x + obs.halfW,
-      obs.height,
+      topY,
       obs.z + obs.halfD,
       closest,
     );

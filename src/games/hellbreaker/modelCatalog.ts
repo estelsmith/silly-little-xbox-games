@@ -1,5 +1,6 @@
 import type { Light } from "@babylonjs/core/Lights/light";
 import type { Material } from "@babylonjs/core/Materials/material";
+import type { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
@@ -24,6 +25,7 @@ import {
   PROP_WAR_BANNER_MODEL,
   SLAYER_DIORAMA_MODEL,
   VM_ACCELERATOR_MODEL,
+  VM_ATLAN_GAUNTLET_MODEL,
   VM_BFC_MODEL,
   VM_CHAINSHOT_MODEL,
   VM_COMBAT_SHOTGUN_MODEL,
@@ -39,6 +41,10 @@ import type { HellbreakerModelId } from "./types.ts";
 const MAX_SCENE_LIGHTS = 4;
 const DISTANT_SKYBOX_LIGHTS = 2;
 
+const PBR_DIRECT_INTENSITY_MIN = 1.48;
+const PBR_ENV_INTENSITY_MIN = 0.92;
+const PBR_SPECULAR_INTENSITY_MIN = 1.05;
+
 interface CatalogEntrySpec {
   readonly id: HellbreakerModelId;
   readonly asset: CompiledModelAsset;
@@ -46,7 +52,7 @@ interface CatalogEntrySpec {
 }
 
 const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
-  // 10 First-person dual-hand viewmodels (4-light budget)
+  // 11 First-person dual-hand & Atlan Mech viewmodels (4-light budget)
   { id: "vm-shield-saw", asset: VM_SHIELD_SAW_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
   {
     id: "vm-combat-shotgun",
@@ -67,6 +73,11 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   {
     id: "vm-melee-gauntlet",
     asset: VM_MELEE_GAUNTLET_MODEL,
+    maxSimultaneousLights: MAX_SCENE_LIGHTS,
+  },
+  {
+    id: "vm-atlan-gauntlet",
+    asset: VM_ATLAN_GAUNTLET_MODEL,
     maxSimultaneousLights: MAX_SCENE_LIGHTS,
   },
   // 6 Demon & colossal boss archetypes (enemy-atlan-titan capped at 2 lights for horizon skybox)
@@ -96,7 +107,7 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
     asset: ENEMY_ATLAN_TITAN_MODEL,
     maxSimultaneousLights: DISTANT_SKYBOX_LIGHTS,
   },
-  // 5 Sentinel Courtyard gothic props & Title Slayer Diorama
+  // 5 Gothic Siege battlefield props & Title Slayer Diorama
   {
     id: "prop-sentinel-shrine",
     asset: PROP_SENTINEL_SHRINE_MODEL,
@@ -112,25 +123,51 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "slayer-diorama", asset: SLAYER_DIORAMA_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
 ];
 
-interface LightCappedMaterial extends Material {
+interface LightCappedPbrMaterial extends Material {
   usePhysicalLightFalloff?: boolean;
   disableLighting?: boolean;
+  unlit?: boolean;
   maxSimultaneousLights?: number;
+  directIntensity?: number;
+  environmentIntensity?: number;
+  specularIntensity?: number;
+  ambientColor?: Color3;
 }
 
 function normalizeMaterialForScene(material: Material, maxLights: number): void {
-  const mat = material as LightCappedMaterial;
+  const mat = material as LightCappedPbrMaterial;
   const clamped = Math.max(1, Math.min(MAX_SCENE_LIGHTS, Math.floor(maxLights)));
+
   if ("usePhysicalLightFalloff" in mat) {
     mat.usePhysicalLightFalloff = false;
   }
-  const isUnlit = mat.disableLighting === true;
+
+  const isUnlit = mat.disableLighting === true || mat.unlit === true;
   if (!isUnlit) {
     if (material.isFrozen) {
       material.unfreeze();
     }
     if (typeof mat.maxSimultaneousLights === "number") {
       mat.maxSimultaneousLights = Math.min(mat.maxSimultaneousLights, clamped);
+    }
+
+    // Preserve packed PBR albedo/roughness/normal maps while lifting fire-vs-storm specular & shadow fill
+    if (material.getClassName() === "PBRMaterial") {
+      if (typeof mat.directIntensity === "number") {
+        mat.directIntensity = Math.max(mat.directIntensity, PBR_DIRECT_INTENSITY_MIN);
+      }
+      if (typeof mat.environmentIntensity === "number") {
+        mat.environmentIntensity = Math.max(mat.environmentIntensity, PBR_ENV_INTENSITY_MIN);
+      }
+      if (typeof mat.specularIntensity === "number") {
+        mat.specularIntensity = Math.max(mat.specularIntensity, PBR_SPECULAR_INTENSITY_MIN);
+      }
+      if (mat.ambientColor) {
+        const lum = mat.ambientColor.r + mat.ambientColor.g + mat.ambientColor.b;
+        if (lum < 0.05) {
+          mat.ambientColor.set(0.34, 0.38, 0.44);
+        }
+      }
     }
   } else if (!material.isFrozen) {
     material.freeze();
@@ -142,8 +179,8 @@ interface HellbreakerInstanceOptions extends ModelInstanceOptions {
 }
 
 /**
- * Manages asynchronous loading, light-budget capping (<= 4 lights), and instancing
- * for all 21 compiled `.glb` models in `hellbreaker`.
+ * Manages asynchronous loading, packed PBR material tuning, light-budget capping (<= 4 lights),
+ * and instancing for all 22 compiled `.glb` models in `hellbreaker`.
  */
 export class HellbreakerModelCatalog {
   static readonly MODEL_IDS: readonly HellbreakerModelId[] = CATALOG_SPECS.map((spec) => spec.id);
@@ -174,7 +211,7 @@ export class HellbreakerModelCatalog {
         spec.id,
         createManagedModelAsset(spec.asset, scene, {
           maxSimultaneousLights: spec.maxSimultaneousLights,
-          optimizeTexturelessPbr: true,
+          optimizeTexturelessPbr: false,
           ...(options?.loader ? { loader: options.loader } : {}),
         }),
       );

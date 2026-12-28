@@ -18,6 +18,7 @@ import type {
   PlayerState,
   ShieldRuneId,
   ShieldState,
+  SiegeZoneId,
   SimSnapshot,
   SlayerPortraitMood,
   WeaponId,
@@ -354,6 +355,10 @@ function makeRenderState(overrides?: {
     mode: overrides?.mode ?? "playing",
     simMode: atlan.active ? "atlan" : "infantry",
     biomeMood: "siege-rain",
+    activeZone: atlan.active ? "warfront" : "courtyard",
+    zoneGate1Open: true,
+    zoneGate2Open: false,
+    zoneGate1Breachable: false,
     wave: 1,
     totalWaves: 5,
     enemiesRemaining: 4,
@@ -1099,6 +1104,415 @@ describe("HellbreakerHud", () => {
       [];
     expect(rowKeycaps).toEqual(["R", "B"]);
     expect(rowKeycaps).not.toContain("E");
+
+    hud.dispose();
+  });
+
+  it("activates dedicated Atlan Mech Cockpit Visor HUD, hides all infantry clusters, and switches KBM/Xbox glyphs", () => {
+    const doc = new FakeDocument();
+    const container = doc.createElement("div");
+    const hud = new HellbreakerHud(container as unknown as HTMLElement, createActions());
+
+    const root = container.findOne((el) => el.dataset["gameHud"] === "hellbreaker");
+    const visorFrame = container.findOne((el) => el.dataset["atlanVisorFrame"] === "true");
+    const atlanLeft = container.findOne((el) => el.dataset["atlanControlsLeft"] === "true");
+    const atlanRight = container.findOne((el) => el.dataset["atlanControlsRight"] === "true");
+    const shieldCluster = container.findOne((el) => el.dataset["shieldCluster"] === "true");
+    const weaponCluster = container.findOne((el) => el.dataset["weaponCluster"] === "true");
+    const reticlePips = container.findOne((el) => el.dataset["reticlePips"] === "true");
+    const reticleEl = container.findOne((el) => el.classList.contains("hb-reticle"));
+    const gloryLock = container.findOne((el) => el.dataset["gloryLock"] === "true");
+
+    // Infantry mode: visor off, infantry clusters visible, Atlan cockpit controls hidden
+    hud.render(makeRenderState({ mode: "playing", inputMode: "keyboard-mouse" }));
+    expect(root?.dataset["atlanVisor"]).toBe("false");
+    expect(visorFrame?.classList.contains("hb-hidden")).toBe(true);
+    expect(atlanLeft?.classList.contains("hb-hidden")).toBe(true);
+    expect(atlanRight?.classList.contains("hb-hidden")).toBe(true);
+    expect(shieldCluster?.classList.contains("hb-hidden")).toBe(false);
+    expect(weaponCluster?.classList.contains("hb-hidden")).toBe(false);
+    expect(reticlePips?.classList.contains("hb-hidden")).toBe(false);
+
+    // Wave 5 Atlan mode (KBM): visor active on root, all infantry clusters hidden, KBM keycaps rendered
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        inputMode: "keyboard-mouse",
+        snapshot: { wave: 5, activeZone: "warfront", weaponWheelOpen: true },
+        player: { gloryLockTargetId: 42 },
+        boss: {
+          active: true,
+          enemyId: 100,
+          name: "Hell Titan",
+          hp: 1500,
+          maxHp: 2000,
+          stagger: 50,
+          maxStagger: 100,
+          phase: 1,
+          isTitan: true,
+        },
+        atlan: {
+          active: true,
+          hullHp: 520,
+          maxHullHp: 600,
+          specialCharge: 60,
+          maxSpecialCharge: 100,
+          comboStep: 2,
+          dodgeWindowTimer: 0.2,
+          dodgeCooldown: 0.4,
+          stompCooldown: 0,
+          finisherReady: false,
+        },
+      }),
+    );
+
+    expect(root?.dataset["atlanVisor"]).toBe("true");
+    expect(visorFrame?.classList.contains("hb-hidden")).toBe(false);
+    expect(atlanLeft?.classList.contains("hb-hidden")).toBe(false);
+    expect(atlanRight?.classList.contains("hb-hidden")).toBe(false);
+    expect(shieldCluster?.classList.contains("hb-hidden")).toBe(true);
+    expect(weaponCluster?.classList.contains("hb-hidden")).toBe(true);
+    expect(reticlePips?.classList.contains("hb-hidden")).toBe(true);
+    expect(reticleEl?.dataset["reticleStyle"]).toBe("atlan-mech");
+    expect(gloryLock?.classList.contains("hb-hidden")).toBe(true);
+
+    // Weapon wheel must remain hidden in Atlan mode
+    const wheelOverlay = container.findOne((el) => el.dataset["overlay"] === "weapon-wheel");
+    expect(wheelOverlay?.classList.contains("hb-hidden")).toBe(true);
+
+    const kbmLeftKeys =
+      atlanLeft?.findAll((el) => el.classList.contains("hb-keycap")).map((el) => el.textContent) ??
+      [];
+    const kbmRightKeys =
+      atlanRight?.findAll((el) => el.classList.contains("hb-keycap")).map((el) => el.textContent) ??
+      [];
+    expect(kbmLeftKeys).toEqual(["LMB", "SPACE"]);
+    expect(kbmRightKeys).toEqual(["SHIFT", "F"]);
+    expect(atlanLeft?.findAll((el) => el.classList.contains("is-active")).length).toBe(2);
+    expect(atlanLeft?.findOne((el) => el.textContent === "EVADE")).not.toBeNull();
+    expect(atlanRight?.findOne((el) => el.textContent === "50%+")).not.toBeNull();
+
+    // Switch to Xbox Gamepad mode: Atlan strips swap cleanly to RT, A, LB, RB glyphs
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        inputMode: "gamepad",
+        snapshot: { wave: 5, activeZone: "warfront" },
+        atlan: {
+          active: true,
+          hullHp: 520,
+          maxHullHp: 600,
+          specialCharge: 100,
+          maxSpecialCharge: 100,
+          comboStep: 3,
+          dodgeWindowTimer: 0,
+          dodgeCooldown: 0.6,
+          stompCooldown: 3.0,
+          finisherReady: true,
+        },
+      }),
+    );
+
+    const leftXbox =
+      atlanLeft?.findAll((el) => el.tagName === "IMG").map((img) => img.dataset["xboxGlyph"]) ?? [];
+    const rightXbox =
+      atlanRight?.findAll((el) => el.tagName === "IMG").map((img) => img.dataset["xboxGlyph"]) ??
+      [];
+    expect(leftXbox).toEqual(["RT", "A"]);
+    expect(rightXbox).toEqual(["LB", "RB"]);
+    expect(atlanLeft?.findOne((el) => el.textContent === "COOLING")).not.toBeNull();
+    expect(atlanRight?.findOne((el) => el.textContent === "PALM FINISHER")).not.toBeNull();
+
+    // Pausing from Atlan mode clears data-atlan-visor on root
+    hud.render(
+      makeRenderState({
+        mode: "paused",
+        snapshot: { wave: 5, activeZone: "warfront" },
+        atlan: { active: true },
+      }),
+    );
+    expect(root?.dataset["atlanVisor"]).toBe("false");
+    const pauseSub = container.findOne((el) => el.classList.contains("hb-modal-sub"));
+    expect(pauseSub?.textContent).toContain("TITAN WARFRONT");
+
+    hud.dispose();
+  });
+
+  it("renders 3-zone siege subtitles, gate breach prompt in KBM & Xbox modes, and zone-transition toasts", () => {
+    const doc = new FakeDocument();
+    const container = doc.createElement("div");
+    const hud = new HellbreakerHud(container as unknown as HTMLElement, createActions());
+
+    const zoneEl = container.findOne((el) => typeof el.dataset["siegeZone"] === "string");
+    const objTitleEl = container.findOne((el) => el.classList.contains("hb-objective-title"));
+    const breachPrompt = container.findOne((el) => el.dataset["breachPrompt"] === "true");
+    const toastEl = container.findOne((el) => el.dataset["toast"] === "info");
+
+    // Verify all 4 SiegeZoneId labels
+    const expectedZones: readonly [SiegeZoneId, string][] = [
+      ["viaduct", "OUTER VIADUCT"],
+      ["courtyard", "SENTINEL COURTYARD"],
+      ["citadel", "HELL CITADEL PIT"],
+      ["warfront", "TITAN WARFRONT"],
+    ];
+    for (const [zoneId, expectedLabel] of expectedZones) {
+      hud.render(
+        makeRenderState({
+          mode: "playing",
+          snapshot: { activeZone: zoneId, worldRevision: 1 },
+        }),
+      );
+      expect(zoneEl?.dataset["siegeZone"]).toBe(zoneId);
+      expect(zoneEl?.textContent).toBe(expectedLabel);
+    }
+
+    // Zone 1 breachable Iron Siege Gate displays ember breach prompt with KBM & Xbox glyphs
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        inputMode: "keyboard-mouse",
+        snapshot: {
+          worldRevision: 2,
+          activeZone: "viaduct",
+          zoneGate1Open: false,
+          zoneGate2Open: false,
+          zoneGate1Breachable: true,
+          visualClockSec: 10,
+        },
+      }),
+    );
+    expect(objTitleEl?.textContent).toBe("BREACH IRON SIEGE GATE");
+    expect(breachPrompt?.classList.contains("hb-hidden")).toBe(false);
+    const kbmBreachKeys =
+      breachPrompt
+        ?.findAll((el) => el.classList.contains("hb-keycap"))
+        .map((el) => el.textContent) ?? [];
+    expect(kbmBreachKeys).toEqual(["RMB+LMB"]);
+
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        inputMode: "gamepad",
+        snapshot: {
+          worldRevision: 2,
+          activeZone: "viaduct",
+          zoneGate1Open: false,
+          zoneGate2Open: false,
+          zoneGate1Breachable: true,
+          visualClockSec: 10.5,
+        },
+      }),
+    );
+    const xboxBreachGlyphs =
+      breachPrompt?.findAll((el) => el.tagName === "IMG").map((img) => img.dataset["xboxGlyph"]) ??
+      [];
+    expect(xboxBreachGlyphs).toEqual(["LT", "RT"]);
+
+    // Gate 1 breached (same worldRevision): hides breach prompt and fires crisp zone-transition toast
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        inputMode: "gamepad",
+        snapshot: {
+          worldRevision: 2,
+          activeZone: "courtyard",
+          zoneGate1Open: true,
+          zoneGate2Open: false,
+          zoneGate1Breachable: false,
+          visualClockSec: 11.0,
+        },
+      }),
+    );
+    expect(breachPrompt?.classList.contains("hb-hidden")).toBe(true);
+    expect(toastEl?.classList.contains("hb-hidden")).toBe(false);
+    expect(toastEl?.textContent).toContain("SENTINEL COURTYARD");
+
+    // Toast expires after duration elapses
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        inputMode: "gamepad",
+        snapshot: {
+          worldRevision: 2,
+          activeZone: "courtyard",
+          zoneGate1Open: true,
+          zoneGate2Open: false,
+          zoneGate1Breachable: false,
+          visualClockSec: 14.0,
+        },
+      }),
+    );
+    expect(toastEl?.classList.contains("hb-hidden")).toBe(true);
+
+    // Gate 2 breached (same worldRevision): fires Citadel Pit transition toast
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        inputMode: "gamepad",
+        snapshot: {
+          worldRevision: 2,
+          activeZone: "citadel",
+          zoneGate1Open: true,
+          zoneGate2Open: true,
+          zoneGate1Breachable: false,
+          visualClockSec: 15.0,
+        },
+      }),
+    );
+    expect(toastEl?.classList.contains("hb-hidden")).toBe(false);
+    expect(toastEl?.textContent).toContain("HELL CITADEL PIT");
+
+    // New worldRevision resets gate transition toast without spurious banner
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        snapshot: {
+          worldRevision: 3,
+          activeZone: "viaduct",
+          zoneGate1Open: false,
+          zoneGate2Open: false,
+          zoneGate1Breachable: false,
+          visualClockSec: 1.0,
+        },
+      }),
+    );
+    expect(toastEl?.classList.contains("hb-hidden")).toBe(true);
+
+    hud.dispose();
+  });
+
+  it("renders beveled metallic HELLBREAKER title crest and studio-lit Shrine hero showcase art on all 3 cards with zero backdrop-filter", () => {
+    const css = buildHellbreakerStyles();
+    expect(css.toLowerCase()).not.toContain("backdrop-filter");
+
+    const doc = new FakeDocument();
+    const container = doc.createElement("div");
+    const hud = new HellbreakerHud(container as unknown as HTMLElement, createActions());
+
+    // 1. Metallic beveled HELLBREAKER title crest emblem
+    hud.render(makeRenderState({ mode: "title" }));
+    const titleCrest = container.findOne((el) => el.getAttribute("data-title-crest") === "true");
+    expect(titleCrest).not.toBeNull();
+    expect(titleCrest?.tagName).toBe("SVG");
+    const titleText = titleCrest?.findOne((el) => el.getAttribute("data-title-text") === "true");
+    expect(titleText?.textContent).toBe("HELLBREAKER");
+    const stopColors = new Set(
+      titleCrest?.findAll((el) => el.tagName === "STOP").map((s) => s.getAttribute("stop-color")) ??
+        [],
+    );
+    expect(stopColors.has("#D4C3A3")).toBe(true);
+    expect(stopColors.has("#8F775A")).toBe(true);
+    expect(stopColors.has("#3C2F24")).toBe(true);
+
+    // 2. Studio-lit 3-card Sentinel Shrine hero art panels + forged corner brackets
+    hud.render(makeRenderState({ mode: "shrine" }));
+    for (const cat of ["guns", "shield", "melee"] as const) {
+      const heroWrap = container.findOne((el) => el.dataset["shrineHero"] === cat);
+      expect(heroWrap).not.toBeNull();
+      const heroSvg = heroWrap?.findOne((el) => el.getAttribute("data-shrine-hero-art") === cat);
+      expect(heroSvg).not.toBeNull();
+      expect(heroSvg?.tagName).toBe("SVG");
+      expect((heroSvg?.children.length ?? 0) >= 5).toBe(true);
+      const brackets = heroWrap?.findAll((el) => el.classList.contains("hb-shrine-bracket")) ?? [];
+      expect(brackets.length).toBe(4);
+    }
+
+    hud.dispose();
+  });
+
+  it("suppresses zone-transition toasts & wave banners while weaponWheelOpen is true and enforces compact Atlan HUD & subtle parry vignette", () => {
+    const css = buildHellbreakerStyles();
+    expect(css.toLowerCase()).not.toContain("backdrop-filter");
+
+    // Compact Atlan Finisher bar <= 36px height
+    const atlanMeterRule = /\.hb-atlan-meter\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    const meterHeight = Number(/height:\s*(\d+)px/.exec(atlanMeterRule)?.[1] ?? "999");
+    expect(meterHeight).toBeGreaterThan(0);
+    expect(meterHeight).toBeLessThanOrEqual(36);
+    expect(atlanMeterRule).toContain("flex-direction: row");
+
+    // Bottom Atlan control strips tucked at bottom: 24px in compact single-row
+    const atlanControlsRule =
+      /\.hb-atlan-controls-left,\s*\.hb-atlan-controls-right\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(atlanControlsRule).toContain("bottom: 24px");
+    expect(atlanControlsRule).toContain("flex-direction: row");
+
+    // Subtle emerald parry vignette alpha <= 0.16
+    const parryVigRule = /\.hb-parry-vignette\s*\{\s*box-shadow:([^}]*)\}/.exec(css)?.[1] ?? "";
+    const alphaMatch = /rgba\(\s*74,\s*255,\s*145,\s*([\d.]+)\s*\)/.exec(parryVigRule);
+    expect(alphaMatch).not.toBeNull();
+    expect(Number(alphaMatch?.[1] ?? "1")).toBeLessThanOrEqual(0.16);
+
+    const doc = new FakeDocument();
+    const container = doc.createElement("div");
+    const hud = new HellbreakerHud(container as unknown as HTMLElement, createActions());
+
+    const toastEl = container.findOne((el) => el.dataset["toast"] === "info");
+    const waveBannerEl = container.findOne((el) => el.dataset["banner"] === "wave");
+
+    // Seed gate 1 closed, then breach gate 1 so zone-transition toast fires
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        snapshot: {
+          worldRevision: 10,
+          zoneGate1Open: false,
+          visualClockSec: 5.0,
+          weaponWheelOpen: false,
+        },
+      }),
+    );
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        waveBannerText: "WAVE 2 · SENTINEL COURTYARD",
+        waveBannerTimer: 2.0,
+        snapshot: {
+          worldRevision: 10,
+          zoneGate1Open: true,
+          visualClockSec: 5.5,
+          weaponWheelOpen: false,
+        },
+      }),
+    );
+    expect(toastEl?.classList.contains("hb-hidden")).toBe(false);
+    expect(toastEl?.textContent).toContain("IRON SIEGE GATE BREACHED");
+    expect(waveBannerEl?.classList.contains("hb-hidden")).toBe(false);
+
+    // Opening Weapon Wheel cleanly suppresses both zone-transition toast, explicit toastText, and wave banner
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        waveBannerText: "WAVE 2 · SENTINEL COURTYARD",
+        waveBannerTimer: 2.0,
+        toastText: "GATE BREACHED",
+        snapshot: {
+          worldRevision: 10,
+          zoneGate1Open: true,
+          visualClockSec: 6.0,
+          weaponWheelOpen: true,
+        },
+      }),
+    );
+    expect(toastEl?.classList.contains("hb-hidden")).toBe(true);
+    expect(waveBannerEl?.classList.contains("hb-hidden")).toBe(true);
+
+    // Closing Weapon Wheel before expiry restores active toast cleanly
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        waveBannerText: "WAVE 2 · SENTINEL COURTYARD",
+        waveBannerTimer: 2.0,
+        snapshot: {
+          worldRevision: 10,
+          zoneGate1Open: true,
+          visualClockSec: 6.2,
+          weaponWheelOpen: false,
+        },
+      }),
+    );
+    expect(toastEl?.classList.contains("hb-hidden")).toBe(false);
+    expect(waveBannerEl?.classList.contains("hb-hidden")).toBe(false);
 
     hud.dispose();
   });

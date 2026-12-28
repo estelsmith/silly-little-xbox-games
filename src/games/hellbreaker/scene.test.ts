@@ -11,7 +11,7 @@ import {
   type RumbleOptions,
 } from "../../shared/input.ts";
 import type { StorageLike } from "../../shared/storage.ts";
-import { GAME_ID, PLAYER_MAX_HP, SENTINEL_SHRINE_POS } from "./constants.ts";
+import { GAME_ID, PLAYER_MAX_HP, SENTINEL_SHRINE_POS, ZONE_3_BASIN_FLOOR_Y } from "./constants.ts";
 import { mountHellbreaker } from "./index.ts";
 import { HellbreakerSceneController } from "./sceneController.ts";
 import { loadDifficultySliders, loadHellbreakerRecords, saveDifficultySliders } from "./storage.ts";
@@ -796,12 +796,24 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     expect(fx.debug.getState()?.["bossActive"]).toBe(true);
     expect(fx.debug.getState()?.["equippedWeapon"]).toBe("accelerator");
     expect(fx.debug.getState()?.["playerPitch"]).toBeCloseTo(-0.04, 5);
+    expect(fx.debug.getState()?.["activeZone"]).toBe("citadel");
+    expect(fx.debug.getState()?.["zoneGate1Open"]).toBe(true);
+    expect(fx.debug.getState()?.["zoneGate2Open"]).toBe(true);
+    expect((fx.debug.getState()?.["playerPos"] as { y: number }).y).toBeCloseTo(
+      ZONE_3_BASIN_FLOOR_Y,
+      3,
+    );
 
     const rumbleBeforeAtlan = fx.input.rumbleCalls.length;
     actions?.["startAtlanClimax"]?.();
     expect(fx.debug.getState()?.["atlanActive"]).toBe(true);
     expect(fx.debug.getState()?.["simMode"]).toBe("atlan");
+    expect(fx.debug.getState()?.["activeZone"]).toBe("warfront");
     expect(fx.debug.getState()?.["playerPitch"]).toBeCloseTo(-0.14, 5);
+    expect((fx.debug.getState()?.["playerPos"] as { y: number }).y).toBeCloseTo(
+      ZONE_3_BASIN_FLOOR_Y,
+      3,
+    );
     expect(fx.input.rumbleCalls.length).toBeGreaterThan(rumbleBeforeAtlan);
 
     // Atlan Earth Stomp via bumperLeft & Perfect Dodge via actionPrimary
@@ -1167,6 +1179,31 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
 
     actions?.["forceWave"]?.(2);
     expect(fx.debug.getState()?.["wave"]).toBe(2);
+    expect(fx.debug.getState()?.["activeZone"]).toBe("courtyard");
+
+    // 3-zone debug helpers: goToZone, breachGate1, and deterministic Performance Gate driver
+    actions?.["goToZone"]?.("viaduct");
+    expect(fx.debug.getState()?.["activeZone"]).toBe("viaduct");
+    expect(fx.debug.getState()?.["zoneGate1Open"]).toBe(false);
+    const rumbleBeforeBreach = fx.input.rumbleCalls.length;
+    expect(actions?.["breachGate1"]?.()).toBe(true);
+    expect(fx.debug.getState()?.["zoneGate1Open"]).toBe(true);
+    expect(fx.input.rumbleCalls.length).toBeGreaterThan(rumbleBeforeBreach);
+    expect(actions?.["breachGate1"]?.()).toBe(false); // already open
+    actions?.["goToZone"]?.("citadel");
+    expect(fx.debug.getState()?.["activeZone"]).toBe("citadel");
+    actions?.["goToZone"]?.("warfront");
+    expect(fx.debug.getState()?.["activeZone"]).toBe("warfront");
+    actions?.["goToZone"]?.("not-a-zone");
+
+    // Performance Gate driver runs continuous Boss Pit combat cleanly
+    let perfSummary: Record<string, unknown> | undefined;
+    for (let i = 0; i < 15; i += 1) {
+      perfSummary = actions?.["drivePerfBenchmark"]?.(1 / 30) as Record<string, unknown>;
+    }
+    expect(perfSummary?.["activeZone"]).toBe("citadel");
+    expect((perfSummary?.["enemiesRemaining"] as number) >= 4).toBe(true);
+    expect(fx.debug.getState()?.["mode"]).toBe("playing");
 
     actions?.["triggerShieldCharge"]?.();
     expect(fx.controller.sim.getSnapshot().player.shieldCharge.active).toBe(true);

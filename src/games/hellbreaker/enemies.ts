@@ -1,4 +1,5 @@
 import {
+  BOSS_PIT_PLAYER_START_POS,
   DAZE_BASE_DURATION_SEC,
   DAZE_HP_THRESHOLD,
   IMP_HEIGHT,
@@ -12,11 +13,20 @@ import {
   KNIGHT_MELEE_DAMAGE,
   KNIGHT_RADIUS,
   KNIGHT_SPEED,
+  PLAYER_START_POS,
   SHIELD_THROW_EMBED_SEC,
   TOTAL_WAVES,
   WAVE_SPAWNS,
+  ZONE_GATE_1_Z,
+  ZONE_GATE_2_Z,
 } from "./constants.ts";
-import { clamp, finiteOrZero, resolveCircleArenaAndObstacles } from "./simGeometry.ts";
+import {
+  clamp,
+  finiteOrZero,
+  getBaseFloorY,
+  resolveCircleArenaAndObstacles,
+  type ZoneGateState,
+} from "./simGeometry.ts";
 import type {
   BossPhase,
   EnemyAiState,
@@ -85,12 +95,26 @@ const EMPTY_SPAWNS: readonly WaveSpawnEntry[] = Object.freeze([]);
 // Pre-allocated scratch point for obstacle-safe spawn placement
 const spawnScratchXZ = { x: 0, z: 0 };
 
-// Safe perimeter flank coordinates clear of pillars, barricades, and battlements
+// Safe perimeter flank coordinates clear of pillars, barricades, and battlements per siege zone
+const ANTI_SOFTLOCK_VIADUCT_SPOTS: readonly (readonly [number, number])[] = Object.freeze([
+  Object.freeze([-9.0, 26.0] as const),
+  Object.freeze([9.0, 26.0] as const),
+  Object.freeze([-9.0, 34.0] as const),
+  Object.freeze([9.0, 34.0] as const),
+]);
+
 const ANTI_SOFTLOCK_FLANK_SPOTS: readonly (readonly [number, number])[] = Object.freeze([
   Object.freeze([-14.5, -4.0] as const),
   Object.freeze([14.5, -4.0] as const),
   Object.freeze([-14.0, 5.5] as const),
   Object.freeze([14.0, 5.5] as const),
+]);
+
+const ANTI_SOFTLOCK_BOSS_PIT_SPOTS: readonly (readonly [number, number])[] = Object.freeze([
+  Object.freeze([-12.5, -39.0] as const),
+  Object.freeze([12.5, -39.0] as const),
+  Object.freeze([-12.5, -49.0] as const),
+  Object.freeze([12.5, -49.0] as const),
 ]);
 
 // Readable 1993-style horizontal projectile weave patterns (zero per-call pattern allocation)
@@ -374,16 +398,30 @@ export function createEnemyState(
   aiState: EnemyAiState,
   moraleLinkGroupId: number | null,
   spawnIndex: number,
+  zoneGates?: ZoneGateState,
 ): EnemyState {
   const def = ENEMY_ARCHETYPES[kind];
   const cleanX = finiteOrZero(x);
   const cleanZ = finiteOrZero(z);
-  resolveCircleArenaAndObstacles(cleanX, cleanZ, 0, def.radius, spawnScratchXZ);
-
-  const yaw = Math.atan2(
-    DEFAULT_FACE_TARGET_X - spawnScratchXZ.x,
-    DEFAULT_FACE_TARGET_Z - spawnScratchXZ.z,
+  const approxY = getBaseFloorY(cleanZ);
+  resolveCircleArenaAndObstacles(
+    cleanX,
+    cleanZ,
+    approxY,
+    def.radius,
+    spawnScratchXZ,
+    undefined,
+    zoneGates,
   );
+  const floorY = getBaseFloorY(spawnScratchXZ.z);
+
+  const faceTargetZ =
+    spawnScratchXZ.z > ZONE_GATE_1_Z
+      ? PLAYER_START_POS.z
+      : spawnScratchXZ.z < ZONE_GATE_2_Z
+        ? BOSS_PIT_PLAYER_START_POS.z
+        : DEFAULT_FACE_TARGET_Z;
+  const yaw = Math.atan2(DEFAULT_FACE_TARGET_X - spawnScratchXZ.x, faceTargetZ - spawnScratchXZ.z);
   const staggerBucket = Math.abs(Math.floor(finiteOrZero(spawnIndex))) % 4;
 
   let stateTimer = 0;
@@ -417,7 +455,7 @@ export function createEnemyState(
     kind,
     tier: def.tier,
     x: spawnScratchXZ.x,
-    y: 0,
+    y: floorY,
     z: spawnScratchXZ.z,
     yaw,
     radius: def.radius,
@@ -537,8 +575,12 @@ export function buildEnemyAttackProjectiles(
   const startZ = enemy.z + Math.cos(baseYaw) * muzzleDist;
 
   const horizDist = Math.max(1.0, Math.hypot(tx - startX, tz - startZ));
-  const standardAimY = enemy.kind === "hell-titan" ? Math.max(ty, 4.0) : Math.max(ty, 1.15);
-  const acidAimY = Math.max(0.25, ty * 0.35 + 0.25);
+  const targetFloorY = getBaseFloorY(tz);
+  const standardAimY =
+    enemy.kind === "hell-titan"
+      ? Math.max(ty, targetFloorY + 4.0)
+      : Math.max(ty, targetFloorY + 1.15);
+  const acidAimY = targetFloorY + Math.max(0.25, (ty - targetFloorY) * 0.35 + 0.25);
 
   const specs: EnemyProjectileSpec[] = [];
   for (let i = 0; i < pattern.length; i += 1) {
@@ -701,10 +743,16 @@ export function computeAntiSoftlockFodderSpawns(
     return EMPTY_SPAWNS;
   }
 
-  const startSpot = Math.abs(cleanWave + aliveTotal) % ANTI_SOFTLOCK_FLANK_SPOTS.length;
+  const spots =
+    cleanWave === 4
+      ? ANTI_SOFTLOCK_BOSS_PIT_SPOTS
+      : cleanWave === 1
+        ? ANTI_SOFTLOCK_VIADUCT_SPOTS
+        : ANTI_SOFTLOCK_FLANK_SPOTS;
+  const startSpot = Math.abs(cleanWave + aliveTotal) % spots.length;
   const spawns: WaveSpawnEntry[] = [];
   for (let i = 0; i < spawnCount; i += 1) {
-    const spot = ANTI_SOFTLOCK_FLANK_SPOTS[(startSpot + i) % ANTI_SOFTLOCK_FLANK_SPOTS.length];
+    const spot = spots[(startSpot + i) % spots.length];
     if (!spot) continue;
     spawns.push({
       kind: "imp-stalker",
