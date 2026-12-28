@@ -1,0 +1,2108 @@
+import type { AssetContainer } from "@babylonjs/core/assetContainer";
+import { Constants } from "@babylonjs/core/Engines/constants";
+import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
+import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
+import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
+import { PointLight } from "@babylonjs/core/Lights/pointLight";
+import { ShadowGenerator } from "@babylonjs/core/Lights/Shadows/shadowGenerator";
+import { ImageProcessingConfiguration } from "@babylonjs/core/Materials/imageProcessingConfiguration";
+import { Material } from "@babylonjs/core/Materials/material";
+import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import { Color3 } from "@babylonjs/core/Maths/math.color";
+import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
+import { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
+import { Mesh } from "@babylonjs/core/Meshes/mesh";
+import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
+import { Scene } from "@babylonjs/core/scene";
+import { describe, expect, it, vi } from "vitest";
+import {
+  ALL_RESOURCE_IDS,
+  PLAYER_EYE_HEIGHT,
+  PLAYER_SPAWN,
+  SNAP_GRID_SIZE,
+  WATER_Y,
+} from "./constants.ts";
+import { PrimalModelCatalog } from "./modelCatalog.ts";
+import type {
+  PrimalSnapshot,
+  FieldJournalSnapshot,
+  ResourceId,
+  ResourceNodeSnapshot,
+  StructureKind,
+  StructureSnapshot,
+  StructureTier,
+  WeatherKind,
+} from "./types.ts";
+import { PrimalWorldBuilder } from "./worldBuilder.ts";
+import {
+  ARTIFACT_CAVE_SPEC,
+  FIELD_JOURNALS,
+  generateInitialResourceNodes,
+  sampleTerrainHeight,
+} from "./worldData.ts";
+
+function createMockLoader() {
+  return vi.fn((_source: string | ArrayBufferView, targetScene: Scene) => {
+    const container = {
+      materials: [],
+      meshes: [],
+      instantiateModelsToScene: (nameFn: (n: string) => string) => {
+        const rootNode = new TransformNode(nameFn("Root"), targetScene);
+        const flameMesh = new Mesh(nameFn("CampfireFlameOuter"), targetScene);
+        flameMesh.parent = rootNode;
+        const forgeEmber = new Mesh(nameFn("ForgeEmberCore"), targetScene);
+        forgeEmber.parent = rootNode;
+        const noteGlyph = new Mesh(nameFn("NoteCyanGlyph"), targetScene);
+        noteGlyph.parent = rootNode;
+        return {
+          rootNodes: [rootNode],
+          animationGroups: [],
+          dispose: () => {
+            flameMesh.dispose();
+            forgeEmber.dispose();
+            noteGlyph.dispose();
+            rootNode.dispose();
+          },
+        };
+      },
+      dispose: () => {},
+    } as unknown as AssetContainer;
+    return Promise.resolve(container);
+  });
+}
+
+function makeEmptyResources(): Record<ResourceId, number> {
+  const out = {} as Record<ResourceId, number>;
+  for (const id of ALL_RESOURCE_IDS) {
+    out[id] = 0;
+  }
+  return out;
+}
+
+function makeInitialNodes(): readonly ResourceNodeSnapshot[] {
+  return generateInitialResourceNodes().map((spec) => ({
+    id: spec.id,
+    kind: spec.kind,
+    x: spec.x,
+    y: spec.y,
+    z: spec.z,
+    yaw: spec.yaw,
+    scale: spec.scale,
+    hp: spec.maxHp,
+    maxHp: spec.maxHp,
+    depleted: false,
+    hitShake: 0,
+  }));
+}
+
+function makeFieldJournals(discoveredIds: ReadonlySet<string> = new Set()): FieldJournalSnapshot[] {
+  return FIELD_JOURNALS.map((spec) => ({
+    id: spec.id,
+    title: spec.title,
+    author: spec.author,
+    excerpt: spec.excerpt,
+    x: spec.x,
+    y: sampleTerrainHeight(spec.x, spec.z),
+    z: spec.z,
+    yaw: spec.yaw,
+    discovered: discoveredIds.has(spec.id),
+  }));
+}
+
+function makeStructure(
+  id: string,
+  kind: StructureKind,
+  x: number,
+  z: number,
+  overrides: Partial<StructureSnapshot> = {},
+): StructureSnapshot {
+  return {
+    id,
+    kind,
+    tier: "wood",
+    x,
+    y: sampleTerrainHeight(x, z),
+    z,
+    yaw: 0,
+    lit: false,
+    doorOpen: false,
+    fuelSeconds: 0,
+    maxFuelSeconds: 120,
+    hasContainer:
+      kind === "storage-box" ||
+      kind === "campfire" ||
+      kind === "mortar-pestle" ||
+      kind === "refining-forge" ||
+      kind === "smithy",
+    inventory: {},
+    processProgress: 0,
+    ...overrides,
+  };
+}
+
+function createTestSnapshot(overrides: Partial<PrimalSnapshot> = {}): PrimalSnapshot {
+  const spawnY = sampleTerrainHeight(PLAYER_SPAWN.x, PLAYER_SPAWN.z);
+  const cavePedestalY = sampleTerrainHeight(
+    ARTIFACT_CAVE_SPEC.pedestalX,
+    ARTIFACT_CAVE_SPEC.pedestalZ,
+  );
+  return {
+    worldRevision: 1,
+    mode: "playing",
+    activeOverlay: "none",
+    codexTab: "craft",
+    codexSelection: 0,
+    day: 1,
+    timeMinutes: 510,
+    dayPhase: "day",
+    biome: "south-beach",
+    player: {
+      x: PLAYER_SPAWN.x,
+      y: spawnY,
+      z: PLAYER_SPAWN.z,
+      yaw: 0,
+      pitch: 0,
+      onGround: true,
+      inWater: false,
+      sheltered: false,
+      nearFire: false,
+      sprinting: false,
+      hp: 100,
+      maxHp: 100,
+      stamina: 100,
+      maxStamina: 100,
+      food: 100,
+      maxFood: 100,
+      water: 100,
+      maxWater: 100,
+      oxygen: 100,
+      maxOxygen: 100,
+      underwater: false,
+      torpor: 0,
+      maxTorpor: 100,
+      isUnconscious: false,
+      crouching: false,
+      isOverweight: false,
+      hasHomeShelter: false,
+      temperatureC: 24,
+      isCold: false,
+      venomTimer: 0,
+      level: 1,
+      xp: 0,
+      xpToNext: 60,
+      blueprintPoints: 6,
+      hasHideArmor: false,
+      hasFlakArmor: false,
+      hasParasaurSaddle: false,
+      hasApexSaddle: false,
+      hasPick: true,
+      hasMetalPick: false,
+      hasHatchet: true,
+      hasMetalHatchet: false,
+      hasPike: false,
+      hasTorch: true,
+      hasClub: false,
+      hasSlingshot: false,
+      hasTranqBow: false,
+      hasCrossbow: false,
+      selectedSlot: 0,
+      mountedDinoId: null,
+      swingProgress: 0,
+      awakeningProgress: 0,
+      hurtFlash: 0,
+      placementKind: null,
+      placementPos: null,
+      placementValid: false,
+      placementSnapped: false,
+      placementTier: "wood",
+      statPoints: 0,
+      statLevels: { health: 0, stamina: 0, oxygen: 0, weight: 0, melee: 0 },
+      weight: 10,
+      maxWeight: 100,
+      isEncumbered: false,
+      isHot: false,
+      isInjured: false,
+      hasWaterskin: false,
+      waterskinCharges: 0,
+      hasBola: false,
+      bolaCount: 0,
+      placementYawOffset: 0,
+      cameraView: "first-person",
+      xpBoostTimer: 0,
+      rawMeatSpoilTimer: 90,
+      cookedMeatSpoilTimer: 0,
+    },
+    resources: makeEmptyResources(),
+    hotbar: [
+      {
+        index: 0,
+        role: "pick",
+        itemId: "stone-pick",
+        label: "Pick",
+        unlocked: true,
+        count: null,
+        durability: 1,
+      },
+      {
+        index: 1,
+        role: "hatchet",
+        itemId: "stone-hatchet",
+        label: "Hatchet",
+        unlocked: true,
+        count: null,
+        durability: 1,
+      },
+      {
+        index: 2,
+        role: "spear",
+        itemId: "wooden-spear",
+        label: "Spear",
+        unlocked: true,
+        count: 3,
+        durability: 1,
+      },
+      {
+        index: 3,
+        role: "knockout",
+        itemId: "wooden-club",
+        label: "Club",
+        unlocked: true,
+        count: null,
+        durability: 1,
+      },
+      {
+        index: 4,
+        role: "torch",
+        itemId: "torch",
+        label: "Torch",
+        unlocked: true,
+        count: null,
+        durability: 1,
+      },
+      {
+        index: 5,
+        role: "food",
+        itemId: "food",
+        label: "Meat",
+        unlocked: true,
+        count: 4,
+        durability: null,
+      },
+      {
+        index: 6,
+        role: "bola",
+        itemId: "bola",
+        label: "Bola",
+        unlocked: true,
+        count: 2,
+        durability: null,
+      },
+    ],
+    unlockedBlueprints: ["stone-pick", "torch", "campfire"],
+    dinos: [],
+    focusedDinoId: null,
+    nodes: makeInitialNodes(),
+    structures: [],
+    beacons: [],
+    projectiles: [],
+    droppedSpears: [],
+    deathBeacon: { x: 0, y: 0, z: 0, active: false, remainingSeconds: 0 },
+    prompt: { kind: "none", title: "", primaryLabel: "", secondaryLabel: null, targetId: null },
+    milestones: {
+      survivedBuilt: false,
+      masteredBeasts: false,
+      artifactsCollected: 0,
+      artifactsRequired: 3,
+    },
+    whistleMode: "follow",
+    whistleWheelSelection: "follow",
+    whistleMoveTarget: null,
+    activeContainer: null,
+    fieldJournals: makeFieldJournals(),
+    activeJournalBanner: null,
+    artifactCave: {
+      entranceX: ARTIFACT_CAVE_SPEC.entranceX,
+      entranceZ: ARTIFACT_CAVE_SPEC.entranceZ,
+      pedestalX: ARTIFACT_CAVE_SPEC.pedestalX,
+      pedestalY: cavePedestalY,
+      pedestalZ: ARTIFACT_CAVE_SPEC.pedestalZ,
+      artifactReady: true,
+      respawnRemaining: 0,
+    },
+    toast: null,
+    stats: {
+      dinosTamed: 0,
+      dinosDefeated: 0,
+      structuresBuilt: 0,
+      beaconsLooted: 0,
+      deaths: 0,
+      totalScore: 0,
+      rank: "C",
+    },
+    sandboxContinued: false,
+    inCombat: false,
+    nearObelisk: false,
+    hasSavedRun: false,
+    weather: "clear",
+    harvestFeed: [],
+    boss: {
+      active: false,
+      guardianDinoId: null,
+      name: "Obelisk Guardian",
+      hp: 0,
+      maxHp: 0,
+      defeated: false,
+    },
+    ...overrides,
+  };
+}
+
+function withWeather(snapshot: PrimalSnapshot, weather: WeatherKind): PrimalSnapshot {
+  return { ...snapshot, weather };
+}
+
+describe("PrimalWorldBuilder", () => {
+  it("constructs IBL, ACES Filmic tone mapping, shadow-receiving terrain, billboard clouds, Artifact Cave, steady 4-light firelight, and pointLightToggleGeneration", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const catalog = new PrimalModelCatalog(scene);
+    const world = new PrimalWorldBuilder(scene, catalog);
+    const baseSnap = createTestSnapshot();
+
+    // Procedural IBL is created and attached to scene
+    expect(scene.environmentTexture).not.toBeNull();
+    expect(scene.environmentIntensity).toBeGreaterThan(0.5);
+
+    // ACES Filmic tone mapping configured on scene.imageProcessingConfiguration
+    const ip = scene.imageProcessingConfiguration;
+    expect(ip.toneMappingEnabled).toBe(true);
+    expect(ip.toneMappingType).toBe(ImageProcessingConfiguration.TONEMAPPING_ACES);
+    expect(ip.contrast).toBeCloseTo(1.24, 2);
+    expect(ip.exposure).toBeCloseTo(1.08, 2);
+
+    // ShadowGenerator safely skipped in headless NullEngine, while add/removeShadowCaster remain safe no-ops
+    expect(world.hasShadowGenerator()).toBe(false);
+    const casterBox = CreateBox("test-caster", { size: 1 }, scene);
+    world.addShadowCaster(casterBox);
+    world.addShadowCaster(casterBox);
+    world.removeShadowCaster(casterBox);
+    world.removeShadowCaster(casterBox);
+    casterBox.dispose();
+
+    // Terrain mesh is indexed (97x97 = 9,409 verts), world-matrix frozen, textured + normal/specular mapped, receives shadows, and stays unfrozen (4-light)
+    const terrain = scene.getMeshByName("primal-island-terrain");
+    expect(terrain).toBeInstanceOf(Mesh);
+    expect(terrain instanceof Mesh ? terrain.isUnIndexed : true).toBe(false);
+    expect(terrain instanceof Mesh ? terrain.getTotalVertices() : 0).toBe(9409);
+    expect(terrain instanceof Mesh ? terrain.getTotalIndices() : 0).toBe(55296);
+    expect(terrain?.isWorldMatrixFrozen).toBe(true);
+    expect(terrain?.receiveShadows).toBe(true);
+    const terrainMat = terrain?.material as StandardMaterial;
+    expect(terrainMat.diffuseTexture).not.toBeNull();
+    expect(terrainMat.bumpTexture).not.toBeNull();
+    expect(terrainMat.bumpTexture?.level).toBeCloseTo(0.62, 2);
+    expect(terrainMat.specularTexture).not.toBeNull();
+    expect(terrainMat.specularPower).toBe(10);
+    expect(terrainMat.maxSimultaneousLights).toBe(4);
+    expect(terrainMat.isFrozen).toBe(false);
+
+    // Single-mesh distance-filtered ThinInstance ground cover (smooth rounded 8-tri pebbles/shells, alpha-cutout meadow grass, driftwood), billboard clouds (32), sun corona, starfield (160)
+    const pebbles = scene.getMeshByName("primal-beach-pebbles");
+    const grassMesh = scene.getMeshByName("primal-grass-tufts");
+    const driftwood = scene.getMeshByName("primal-beach-driftwood");
+    const clouds = scene.getMeshByName("primal-clouds");
+    const sunCorona = scene.getMeshByName("primal-sun-corona");
+    const starfield = scene.getMeshByName("primal-starfield");
+    expect(pebbles instanceof Mesh ? pebbles.thinInstanceCount : 0).toBeGreaterThanOrEqual(150);
+    expect(pebbles instanceof Mesh ? pebbles.getTotalIndices() / 3 : 0).toBe(8);
+    expect(grassMesh).toBeInstanceOf(Mesh);
+    for (const q of ["nw", "ne", "sw", "se"]) {
+      expect(scene.getMeshByName(`primal-grass-tufts-${q}`)).toBeNull();
+    }
+    expect(grassMesh instanceof Mesh ? grassMesh.thinInstanceCount : 0).toBeGreaterThanOrEqual(200);
+    expect(grassMesh instanceof Mesh ? grassMesh.thinInstanceCount : 0).toBeLessThan(760);
+    expect(driftwood instanceof Mesh ? driftwood.thinInstanceCount : 0).toBeGreaterThanOrEqual(15);
+    expect(clouds instanceof Mesh ? clouds.thinInstanceCount : 0).toBe(32);
+    expect(clouds instanceof Mesh ? clouds.getTotalVertices() : 0).toBe(4);
+    expect(clouds instanceof Mesh ? clouds.getTotalIndices() / 3 : 0).toBe(2);
+    expect(sunCorona).toBeInstanceOf(Mesh);
+    expect(starfield instanceof Mesh ? starfield.thinInstanceCount : 0).toBe(160);
+    expect(starfield instanceof Mesh ? starfield.getTotalIndices() / 3 : 999).toBeLessThanOrEqual(
+      12,
+    );
+    expect(pebbles?.isWorldMatrixFrozen).toBe(true);
+    expect(pebbles?.alwaysSelectAsActiveMesh).toBe(false);
+    expect(driftwood?.isWorldMatrixFrozen).toBe(true);
+    expect(driftwood?.alwaysSelectAsActiveMesh).toBe(false);
+    expect(grassMesh?.isWorldMatrixFrozen).toBe(true);
+    expect(grassMesh?.alwaysSelectAsActiveMesh).toBe(false);
+    expect(grassMesh?.getVerticesData("color")).not.toBeNull();
+    // Each 4-quad crossed star meadow grass clump has 16 vertices (8 triangles)
+    expect(grassMesh instanceof Mesh ? grassMesh.getTotalVertices() : 0).toBe(16);
+    expect(grassMesh instanceof Mesh ? grassMesh.getTotalIndices() / 3 : 0).toBe(8);
+
+    // Artifact Cave shell, crystals, pedestal & floating crystal exist
+    expect(scene.getMeshByName("primal-artifact-cave-shell")?.isWorldMatrixFrozen).toBe(true);
+    expect(scene.getMeshByName("primal-artifact-cave-crystals")?.isWorldMatrixFrozen).toBe(true);
+    expect(scene.getMeshByName("primal-artifact-cave-pedestal")?.isWorldMatrixFrozen).toBe(true);
+    expect(scene.getMeshByName("primal-artifact-cave-crystal")).not.toBeNull();
+
+    // Death Cache backpack exists beneath green Death Beacon
+    expect(scene.getMeshByName("primal-death-backpack")).not.toBeNull();
+    expect(scene.getMeshByName("primal-death-backpack-buckles")).not.toBeNull();
+
+    // Distant Obelisks & shoreline foam
+    expect(scene.getMeshByName("primal-distant-obelisk-red")?.isWorldMatrixFrozen).toBe(true);
+    expect(scene.getMeshByName("primal-distant-obelisk-blue")?.isWorldMatrixFrozen).toBe(true);
+    const ocean = scene.getMeshByName("primal-ocean-water");
+    const foam = scene.getMeshByName("primal-shore-foam");
+    expect(foam?.alphaIndex).toBe(2);
+    expect(foam?.alphaIndex).toBeGreaterThan(ocean?.alphaIndex ?? 0);
+    expect((foam?.material as StandardMaterial | null)?.zOffset).toBe(-3);
+    const foamPositions = foam instanceof Mesh ? foam.getVerticesData("position") : null;
+    expect(foamPositions).not.toBeNull();
+    if (foamPositions) {
+      const rIn = Math.hypot(foamPositions[0] ?? 0, foamPositions[2] ?? 0);
+      const rOut = Math.hypot(foamPositions[3] ?? 0, foamPositions[5] ?? 0);
+      expect(rOut - rIn).toBeCloseTo(5.3, 1);
+      expect(foamPositions[4]).toBeCloseTo(WATER_Y + 0.085, 4);
+    }
+
+    // Batched campfire embers, billboarded smoke & instanced soaring Pteranodons
+    const embersMesh = scene.getMeshByName("primal-campfire-embers");
+    expect(embersMesh instanceof Mesh ? embersMesh.thinInstanceCount : 0).toBe(10);
+    expect(scene.getMeshByName("primal-campfire-smoke-0")).toBeInstanceOf(InstancedMesh);
+    expect(scene.getMeshByName("primal-ptera-body-0")).toBeInstanceOf(InstancedMesh);
+
+    // Steady 4-light rig: all 4 lights stay permanently enabled (intensity = 0 when inactive -> zero shader recompile!)
+    const hemiLight = scene.getLightByName("primal-hemi");
+    const sunLight = scene.getLightByName("primal-sun");
+    const campLight = scene.getLightByName("primal-campfire-light") as PointLight | null;
+    const torchLight = scene.getLightByName("primal-torch-light") as PointLight | null;
+    expect(world.getActiveLightCount()).toBe(4);
+    expect(campLight?.isEnabled()).toBe(true);
+    expect(torchLight?.isEnabled()).toBe(true);
+    expect(campLight?.intensity).toBe(0);
+    expect(torchLight?.intensity).toBe(0);
+    expect(world.isCampfireLightEnabled()).toBe(false);
+    expect(world.isTorchLightEnabled()).toBe(false);
+    expect(world.getPointLightToggleGeneration()).toBe(0);
+
+    // Spy on setEnabled across all 4 lights to guarantee ZERO mid-frame light enable/disable toggles
+    const hemiToggleSpy = hemiLight ? vi.spyOn(hemiLight, "setEnabled") : null;
+    const sunToggleSpy = sunLight ? vi.spyOn(sunLight, "setEnabled") : null;
+    const campToggleSpy = campLight ? vi.spyOn(campLight, "setEnabled") : null;
+    const torchToggleSpy = torchLight ? vi.spyOn(torchLight, "setEnabled") : null;
+
+    // Sync initial nodes (per-type cull radii: distant Highland metal nodes > 66m culled from South Beach; coastal pearls nearby active)
+    world.sync(baseSnap, 0.5);
+    expect(world.getResourceNodeCount()).toBeGreaterThan(100);
+    const metalRock = scene.getMeshByName("primal-metal-node-rock-proto");
+    const pearlCore = scene.getMeshByName("primal-silica-pearl-core-proto");
+    expect(metalRock instanceof Mesh ? metalRock.thinInstanceCount : -1).toBe(0);
+    expect(pearlCore instanceof Mesh ? pearlCore.thinInstanceCount : 0).toBeGreaterThanOrEqual(4);
+    // Moving to Highland Ridge brings gold-veined metal nodes inside their 66m cull radius
+    world.sync({ ...baseSnap, player: { ...baseSnap.player, x: 0, y: 10, z: 34 } }, 0.75);
+    expect(metalRock instanceof Mesh ? metalRock.thinInstanceCount : 0).toBeGreaterThanOrEqual(5);
+    world.sync(baseSnap, 0.9);
+
+    // Day-Night cycle (deep moody night ambient so campfire/torch stand out dramatically)
+    world.sync({ ...baseSnap, timeMinutes: 360 }, 1.0);
+    const dawnB = scene.clearColor.b;
+    world.sync({ ...baseSnap, timeMinutes: 780 }, 1.5);
+    const dayB = scene.clearColor.b;
+    const dayEnv = scene.environmentIntensity;
+    expect(starfield?.isEnabled()).toBe(false);
+    world.sync({ ...baseSnap, timeMinutes: 1095 }, 2.0);
+    const duskR = scene.clearColor.r;
+    world.sync({ ...baseSnap, timeMinutes: 1350 }, 2.5);
+    const nightB = scene.clearColor.b;
+    const nightEnv = scene.environmentIntensity;
+    expect(starfield?.isEnabled()).toBe(true);
+    expect(dayB).toBeGreaterThan(nightB);
+    expect(duskR).toBeGreaterThan(nightB);
+    expect(dawnB).toBeGreaterThan(0);
+    expect(dayEnv).toBeGreaterThan(nightEnv);
+    expect(hemiLight?.intensity ?? 1).toBeLessThanOrEqual(0.22);
+
+    // Night Campfire drives warm amber firelight (range 24, intensity <= 2.45) with ZERO setEnabled toggle
+    const nightCampSnap: PrimalSnapshot = {
+      ...baseSnap,
+      timeMinutes: 1350,
+      structures: [
+        makeStructure("st-camp", "campfire", PLAYER_SPAWN.x + 2, PLAYER_SPAWN.z + 2, { lit: true }),
+        makeStructure("st-hut", "thatch-hut", PLAYER_SPAWN.x - 5, PLAYER_SPAWN.z + 4),
+      ],
+    };
+    world.sync(nightCampSnap, 3.0);
+    expect(world.getStructureCount()).toBe(2);
+    expect(world.isCampfireLightEnabled()).toBe(true);
+    expect(world.getActiveLightCount()).toBe(4);
+    expect(world.getPointLightToggleGeneration()).toBe(1);
+    expect(campLight?.range).toBeCloseTo(24, 2);
+    expect(campLight?.intensity).toBeGreaterThanOrEqual(1.85);
+    expect(campLight?.intensity).toBeLessThanOrEqual(2.45);
+    expect(scene.getTransformNodeByName("primal-campfire-particles-root")?.isEnabled()).toBe(true);
+
+    // Equipping Torch at night raises torchLight intensity (range 20, <= 1.90) with ZERO setEnabled toggle
+    const nightTorchSnap: PrimalSnapshot = {
+      ...nightCampSnap,
+      player: { ...nightCampSnap.player, selectedSlot: 4 },
+    };
+    world.sync(nightTorchSnap, 3.5);
+    expect(world.isTorchLightEnabled()).toBe(true);
+    expect(world.getActiveLightCount()).toBe(4);
+    expect(world.getPointLightToggleGeneration()).toBe(2);
+    expect(torchLight?.range).toBeCloseTo(20, 2);
+    expect(torchLight?.intensity).toBeGreaterThanOrEqual(1.4);
+    expect(torchLight?.intensity).toBeLessThanOrEqual(1.9);
+
+    // Sweep multiple flicker phases at night to guarantee firelight NEVER exceeds caps (2.45 / 1.90)
+    for (let step = 0; step < 25; step += 1) {
+      world.sync(nightTorchSnap, 3.6 + step * 0.13);
+      expect(campLight?.intensity ?? 0).toBeLessThanOrEqual(2.45);
+      expect(torchLight?.intensity ?? 0).toBeLessThanOrEqual(1.9);
+    }
+
+    // Midday sunlight attenuates campfireLight & torchLight gently
+    world.sync({ ...nightTorchSnap, timeMinutes: 780 }, 7.0);
+    expect(campLight?.intensity).toBeLessThanOrEqual(0.8);
+    expect(torchLight?.intensity).toBeLessThanOrEqual(0.5);
+
+    // Move far away & unequip torch -> intensities drop to 0 while all 4 lights remain permanently enabled
+    world.sync(
+      {
+        ...nightCampSnap,
+        player: { ...nightCampSnap.player, x: 0, y: 14.5, z: 60, selectedSlot: 0 },
+      },
+      7.5,
+    );
+    expect(world.isCampfireLightEnabled()).toBe(false);
+    expect(world.isTorchLightEnabled()).toBe(false);
+    expect(campLight?.intensity).toBe(0);
+    expect(torchLight?.intensity).toBe(0);
+    expect(world.getActiveLightCount()).toBe(4);
+    expect(world.getPointLightToggleGeneration()).toBe(4);
+
+    // Rainstorm lightning flash drives sunLight/hemiLight intensity without toggling setEnabled or adding a 5th light
+    world.sync(withWeather(baseSnap, "rain"), 0.06);
+    expect(world.getActiveLightCount()).toBe(4);
+    expect(scene.lights).toHaveLength(4);
+    expect(hemiToggleSpy).not.toHaveBeenCalled();
+    expect(sunToggleSpy).not.toHaveBeenCalled();
+    expect(campToggleSpy).not.toHaveBeenCalled();
+    expect(torchToggleSpy).not.toHaveBeenCalled();
+
+    // Death beacon + backpack & Artifact Cave respawn toggle
+    world.sync(
+      {
+        ...baseSnap,
+        deathBeacon: { x: 4, y: 2, z: -60, active: true, remainingSeconds: 590 },
+        artifactCave: { ...baseSnap.artifactCave, artifactReady: false, respawnRemaining: 80 },
+      },
+      8.0,
+    );
+    expect(scene.getTransformNodeByName("primal-death-beacon-root")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("primal-artifact-cave-crystal")?.isEnabled()).toBe(false);
+
+    // World revision reset & idempotent dispose
+    world.sync({ ...baseSnap, worldRevision: 2, structures: [] }, 8.5);
+    expect(world.getStructureCount()).toBe(0);
+
+    world.dispose();
+    world.dispose();
+    world.rebuildFromModels();
+    world.sync(baseSnap, 9.0);
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("handles underwater fog/caustics/bubbles, rain lightning & wet terrain, modular structures + door pivot, stations, Field Journals & all 11 ghosts", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const catalog = new PrimalModelCatalog(scene);
+    const world = new PrimalWorldBuilder(scene, catalog);
+    const baseSnap = createTestSnapshot({ timeMinutes: 780 });
+
+    world.sync(withWeather(baseSnap, "clear"), 1.0);
+    const rainRoot = scene.getTransformNodeByName("primal-rain-root");
+    const terrainMat = scene.getMeshByName("primal-island-terrain")?.material as StandardMaterial;
+    const waterMat = scene.getMeshByName("primal-ocean-water")?.material as StandardMaterial;
+    const clearFogEnd = scene.fogEnd;
+    const clearEnv = scene.environmentIntensity;
+    expect(rainRoot?.isEnabled()).toBe(false);
+    expect(terrainMat.diffuseColor.r).toBeCloseTo(1, 3);
+
+    // Rainstorm enables rain, darkens wet terrain, and triggers lightning flash on storm cycle peak
+    world.sync(withWeather(baseSnap, "rain"), 0.06);
+    expect(rainRoot?.isEnabled()).toBe(true);
+    expect(scene.fogEnd).toBeLessThan(clearFogEnd);
+    expect(scene.environmentIntensity).toBeLessThan(clearEnv);
+    expect(terrainMat.diffuseColor.r).toBeLessThan(0.85);
+    const flashSkyR = scene.clearColor.r;
+
+    // Between lightning flashes sky returns darker storm slate
+    world.sync(withWeather(baseSnap, "rain"), 2.0);
+    expect(scene.clearColor.r).toBeLessThan(flashSkyR);
+
+    // Dense fog (day & night) restores dry terrain
+    world.sync(withWeather(baseSnap, "fog"), 3.0);
+    expect(rainRoot?.isEnabled()).toBe(false);
+    expect(scene.fogStart).toBe(12);
+    expect(scene.fogEnd).toBe(74);
+    expect(terrainMat.diffuseColor.r).toBeCloseTo(1, 3);
+    world.sync(withWeather({ ...baseSnap, timeMinutes: 1350 }, "fog"), 3.5);
+    expect(scene.fogEnd).toBe(74);
+
+    // Underwater immersion: teal-cobalt fog, caustics, bubbles, Snell ocean underside, rain & torch disabled
+    const underwaterSnap: PrimalSnapshot = {
+      ...baseSnap,
+      weather: "rain",
+      player: {
+        ...baseSnap.player,
+        x: 0,
+        y: -2.4,
+        z: -94,
+        inWater: true,
+        underwater: true,
+        selectedSlot: 4,
+      },
+    };
+    world.sync(underwaterSnap, 4.0);
+    expect(world.isUnderwaterVisualActive()).toBe(true);
+    expect(world.isTorchLightEnabled()).toBe(false);
+    expect(rainRoot?.isEnabled()).toBe(false);
+    expect(scene.fogStart).toBe(4);
+    expect(scene.fogEnd).toBe(38);
+    expect(waterMat.backFaceCulling).toBe(false);
+    expect(scene.getMeshByName("primal-underwater-caustics")?.isEnabled()).toBe(true);
+    expect(scene.getTransformNodeByName("primal-underwater-bubbles-root")?.isEnabled()).toBe(true);
+
+    // Surfacing cleanly restores surface atmosphere & water back-face culling
+    world.sync(baseSnap, 4.5);
+    expect(world.isUnderwaterVisualActive()).toBe(false);
+    expect(waterMat.backFaceCulling).toBe(true);
+    expect(scene.getMeshByName("primal-underwater-caustics")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("primal-underwater-bubbles-root")?.isEnabled()).toBe(false);
+    expect(scene.fogEnd).toBeGreaterThan(150);
+
+    // Render ALL 11 structure kinds (stations + modular tiers + doorframe pivot) & verify lit forge hearth
+    const tiers: readonly StructureTier[] = ["thatch", "wood", "stone"];
+    const allStructures: StructureSnapshot[] = [
+      makeStructure("st-camp", "campfire", 2, -64, { lit: true }),
+      makeStructure("st-hut", "thatch-hut", -6, -64),
+      makeStructure("st-box", "storage-box", 5, -63),
+      makeStructure("st-wood", "wood-shelter", -12, -62),
+      makeStructure("st-mortar", "mortar-pestle", 7, -64),
+      makeStructure("st-forge", "refining-forge", 10, -64, { lit: true }),
+      makeStructure("st-smithy", "smithy", 13, -64),
+      makeStructure("st-found", "foundation", 0, -56, { tier: tiers[0] }),
+      makeStructure("st-wall", "wall", 3.2, -56, { tier: tiers[1] }),
+      makeStructure("st-door", "doorframe", -3.2, -56, { tier: tiers[2], doorOpen: false }),
+      makeStructure("st-roof", "roof", 0, -56, { tier: tiers[1], y: 4.8 }),
+    ];
+    world.sync({ ...baseSnap, structures: allStructures }, 5.0);
+    expect(world.getStructureCount()).toBe(11);
+    expect(scene.getMeshByName("primal-fire-pool-st-camp")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("primal-fb-forge-ember-st-forge")?.isEnabled()).toBe(true);
+    const doorPivot = scene.getTransformNodeByName("primal-mod-door-pivot-st-door");
+    expect(doorPivot).not.toBeNull();
+    expect(doorPivot?.rotation.y).toBeCloseTo(0, 4);
+
+    // Open modular door -> doorPivot smoothly swings open toward -1.48 rad
+    const withDoorOpen = allStructures.map((s) =>
+      s.id === "st-door" ? { ...s, doorOpen: true } : s,
+    );
+    world.sync({ ...baseSnap, structures: withDoorOpen }, 5.2);
+    expect(doorPivot?.rotation.y).toBeLessThan(-0.2);
+
+    // Field Journals: 5 ruin chests start with active cyan aura; discovering note disables aura
+    const firstNote = baseSnap.fieldJournals[0];
+    expect(firstNote).toBeDefined();
+    if (firstNote) {
+      expect(scene.getMeshByName(`primal-note-aura-${firstNote.id}`)?.isEnabled()).toBe(true);
+      world.sync(
+        {
+          ...baseSnap,
+          structures: allStructures,
+          fieldJournals: makeFieldJournals(new Set([firstNote.id])),
+        },
+        5.5,
+      );
+      expect(scene.getMeshByName(`primal-note-aura-${firstNote.id}`)?.isEnabled()).toBe(false);
+    }
+
+    // Demolish all except campfire & extinguished forge -> disposed cleanly
+    world.sync(
+      {
+        ...baseSnap,
+        structures: [
+          makeStructure("st-camp", "campfire", 2, -64, { lit: false }),
+          makeStructure("st-forge", "refining-forge", 10, -64, { lit: false }),
+        ],
+      },
+      6.0,
+    );
+    expect(world.getStructureCount()).toBe(2);
+    expect(scene.getMeshByName("primal-fire-pool-st-camp")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("primal-fb-forge-ember-st-forge")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("primal-mod-door-pivot-st-door")).toBeNull();
+
+    // Sandbox recycled Supply Beacon updates tier materials
+    world.sync(
+      {
+        ...baseSnap,
+        beacons: [
+          {
+            id: "beacon-pad-1",
+            tier: "green",
+            x: 34,
+            z: -16,
+            groundY: 2.0,
+            currentY: 2.0,
+            landed: true,
+            looted: false,
+          },
+        ],
+      },
+      6.2,
+    );
+    expect(scene.getMeshByName("primal-beacon-beam-beacon-pad-1")?.material?.name).toBe(
+      "primal-beacon-green",
+    );
+    world.sync(
+      {
+        ...baseSnap,
+        beacons: [
+          {
+            id: "beacon-pad-1",
+            tier: "gold",
+            x: 34,
+            z: -16,
+            groundY: 2.0,
+            currentY: 18.0,
+            landed: false,
+            looted: false,
+          },
+        ],
+      },
+      6.4,
+    );
+    expect(scene.getMeshByName("primal-beacon-beam-beacon-pad-1")?.material?.name).toBe(
+      "primal-beacon-gold",
+    );
+
+    // Placement Ghost across all 11 StructureKinds + snapped cyan vs valid green vs invalid red tinting
+    const ghostRoot = scene.getTransformNodeByName("primal-placement-ghost-root");
+    const ghostMat = scene.getMaterialByName("primal-placement-ghost-mat") as StandardMaterial;
+    const allKinds: readonly StructureKind[] = [
+      "campfire",
+      "thatch-hut",
+      "storage-box",
+      "wood-shelter",
+      "mortar-pestle",
+      "refining-forge",
+      "smithy",
+      "foundation",
+      "wall",
+      "doorframe",
+      "roof",
+    ];
+    for (let i = 0; i < allKinds.length; i += 1) {
+      const kind = allKinds[i];
+      if (!kind) continue;
+      const valid = i % 3 !== 0;
+      const snapped = i % 3 === 2;
+      world.sync(
+        {
+          ...baseSnap,
+          player: {
+            ...baseSnap.player,
+            placementKind: kind,
+            placementPos: { x: 1, y: 1.85, z: -61 },
+            placementValid: valid,
+            placementSnapped: snapped,
+            placementYawOffset: i * 0.25,
+          },
+        },
+        7.0 + i * 0.1,
+      );
+      expect(ghostRoot?.isEnabled()).toBe(true);
+      if (!valid) {
+        expect(
+          ghostMat.emissiveColor.equalsWithEpsilon(Color3.FromHexString("#ff4b4b"), 0.02),
+        ).toBe(true);
+      } else if (snapped) {
+        expect(
+          ghostMat.emissiveColor.equalsWithEpsilon(Color3.FromHexString("#22f2c8"), 0.02),
+        ).toBe(true);
+      } else {
+        expect(
+          ghostMat.emissiveColor.equalsWithEpsilon(Color3.FromHexString("#3be87a"), 0.02),
+        ).toBe(true);
+      }
+    }
+
+    // Clear placement mode -> ghost disables cleanly
+    world.sync(baseSnap, 9.0);
+    expect(ghostRoot?.isEnabled()).toBe(false);
+
+    world.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.lights).toHaveLength(0);
+    expect(scene.textures).toHaveLength(0);
+    expect(scene.environmentTexture).toBeNull();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("upgrades compiled .glb models (wood-shelter, stations, field-journal, foliage), shakes metal/pearl/palm nodes, and disposes cleanly", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const loader = createMockLoader();
+    const catalog = new PrimalModelCatalog(scene, { loader });
+    const world = new PrimalWorldBuilder(scene, catalog);
+    const baseSnap = createTestSnapshot({
+      structures: [
+        makeStructure("st-camp", "campfire", 2, -64, { lit: true }),
+        makeStructure("st-hut", "thatch-hut", -4, -63),
+        makeStructure("st-wood", "wood-shelter", -10, -62),
+        makeStructure("st-box", "storage-box", 4, -65),
+        makeStructure("st-mortar", "mortar-pestle", 6, -64),
+        makeStructure("st-forge", "refining-forge", 8, -64, { lit: true }),
+        makeStructure("st-smithy", "smithy", 10, -64),
+      ],
+      beacons: [
+        {
+          id: "beacon-pad-1",
+          tier: "blue",
+          x: 34,
+          z: -16,
+          groundY: 2.0,
+          currentY: 12.0,
+          landed: false,
+          looted: false,
+        },
+      ],
+    });
+
+    world.sync(baseSnap, 1.0);
+    const materialCountBeforeUpgrade = scene.materials.length;
+
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+
+    world.rebuildFromModels();
+    world.sync(baseSnap, 2.0);
+    expect(world.getStructureCount()).toBe(7);
+
+    // Dead procedural fallback materials are purged once all 35 .glb models finish loading
+    expect(scene.materials.length).toBeLessThan(materialCountBeforeUpgrade - 10);
+    expect(scene.getMaterialByName("primal-palm-fb-trunk")).toBeNull();
+    expect(scene.getMaterialByName("primal-boulder-mat")).toBeNull();
+    expect(scene.getMaterialByName("primal-camp-fb-stone")).toBeNull();
+    expect(scene.getMaterialByName("primal-hut-fb-thatch")).toBeNull();
+    expect(scene.getMaterialByName("primal-storage-box-wood")).toBeNull();
+    expect(scene.getMaterialByName("primal-station-fb-stone")).toBeNull();
+    expect(scene.getMaterialByName("primal-note-fb-stone")).toBeNull();
+    expect(scene.getMaterialByName("primal-beacon-fb-hull")).toBeNull();
+
+    // Compiled wood-shelter, smithy & mortar-pestle roots exist and are frozen
+    const woodRoot = scene.transformNodes.find(
+      (n) => n.name.includes("st-wood") && n.name.endsWith("_root"),
+    );
+    expect(woodRoot).toBeDefined();
+    expect(woodRoot?.isWorldMatrixFrozen).toBe(true);
+
+    // Shaking palm, metal-node & silica-pearl nodes uses pooled shakers and restores ThinInstance slot on settle
+    const palmNode = baseSnap.nodes.find((n) => n.kind === "palm-tree" && !n.depleted);
+    const metalNode = baseSnap.nodes.find((n) => n.kind === "metal-node" && !n.depleted);
+    const pearlNode = baseSnap.nodes.find((n) => n.kind === "silica-pearl" && !n.depleted);
+    expect(palmNode).toBeDefined();
+    expect(metalNode).toBeDefined();
+    expect(pearlNode).toBeDefined();
+    if (palmNode && metalNode && pearlNode) {
+      const shakeIds = new Set([palmNode.id, metalNode.id, pearlNode.id]);
+      world.sync(
+        {
+          ...baseSnap,
+          nodes: baseSnap.nodes.map((n) => (shakeIds.has(n.id) ? { ...n, hitShake: 0.9 } : n)),
+        },
+        2.25,
+      );
+      const activeShakers = scene.transformNodes.filter(
+        (n) => n.name.startsWith("primal-shaker-") && n.isEnabled(),
+      );
+      expect(activeShakers.length).toBeGreaterThanOrEqual(3);
+
+      // Return to idle -> shakers disable and reset rotation.z
+      world.sync(baseSnap, 2.5);
+      for (const s of activeShakers) {
+        expect(s.isEnabled()).toBe(false);
+        expect(s.rotation.z).toBe(0);
+      }
+
+      // Depleting a palm reduces contact shadow count by 1
+      const shadowsBefore =
+        scene.getMeshByName("primal-prop-shadows") instanceof Mesh
+          ? (scene.getMeshByName("primal-prop-shadows") as Mesh).thinInstanceCount
+          : 0;
+      world.sync(
+        {
+          ...baseSnap,
+          nodes: baseSnap.nodes.map((n) => (n.id === palmNode.id ? { ...n, depleted: true } : n)),
+        },
+        2.75,
+      );
+      const shadowsAfter =
+        scene.getMeshByName("primal-prop-shadows") instanceof Mesh
+          ? (scene.getMeshByName("primal-prop-shadows") as Mesh).thinInstanceCount
+          : 0;
+      expect(shadowsAfter).toBe(shadowsBefore - 1);
+    }
+
+    world.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.lights).toHaveLength(0);
+    expect(scene.textures).toHaveLength(0);
+    expect(scene.environmentTexture).toBeNull();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("sets fogEnabled = false on sunMat and moonMat BEFORE freeze(), avoids redundant disc setEnabled() calls, and disposes cleanly", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const catalog = new PrimalModelCatalog(scene);
+
+    const fogAtFreeze = new Map<string, boolean>();
+    const origFreeze = Reflect.get(StandardMaterial.prototype, "freeze");
+    const freezeSpy = vi.spyOn(StandardMaterial.prototype, "freeze").mockImplementation(function (
+      this: StandardMaterial,
+    ) {
+      if (this.name === "primal-sun-disc-mat" || this.name === "primal-moon-disc-mat") {
+        fogAtFreeze.set(this.name, this.fogEnabled);
+      }
+      origFreeze.call(this);
+    });
+
+    const world = new PrimalWorldBuilder(scene, catalog);
+    freezeSpy.mockRestore();
+
+    expect(fogAtFreeze.get("primal-sun-disc-mat")).toBe(false);
+    expect(fogAtFreeze.get("primal-moon-disc-mat")).toBe(false);
+
+    const sunDisc = scene.getMeshByName("primal-sun-disc");
+    const moonDisc = scene.getMeshByName("primal-moon-disc");
+    expect(sunDisc).not.toBeNull();
+    expect(moonDisc).not.toBeNull();
+    if (!sunDisc || !moonDisc) {
+      throw new Error("Expected sun and moon disc meshes");
+    }
+
+    const baseSnap = createTestSnapshot({ timeMinutes: 780 });
+    world.sync(baseSnap, 0.1);
+
+    const sunSetEnabledSpy = vi.spyOn(sunDisc, "setEnabled");
+    const moonSetEnabledSpy = vi.spyOn(moonDisc, "setEnabled");
+
+    world.sync({ ...baseSnap, timeMinutes: 782 }, 0.2);
+    world.sync({ ...baseSnap, timeMinutes: 784 }, 0.3);
+    expect(sunSetEnabledSpy).not.toHaveBeenCalled();
+    expect(moonSetEnabledSpy).not.toHaveBeenCalled();
+
+    world.sync({ ...baseSnap, timeMinutes: 1350 }, 0.4);
+    expect(sunSetEnabledSpy).toHaveBeenCalledOnce();
+    expect(sunSetEnabledSpy).toHaveBeenCalledWith(false);
+    expect(moonSetEnabledSpy).toHaveBeenCalledOnce();
+    expect(moonSetEnabledSpy).toHaveBeenCalledWith(true);
+
+    world.sync({ ...baseSnap, timeMinutes: 1360 }, 0.5);
+    expect(sunSetEnabledSpy).toHaveBeenCalledOnce();
+    expect(moonSetEnabledSpy).toHaveBeenCalledOnce();
+
+    world.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.lights).toHaveLength(0);
+    expect(scene.textures).toHaveLength(0);
+    expect(scene.environmentTexture).toBeNull();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("tunes high-contrast daytime directional lighting, excludes island-wide ThinInstance foliage/rock shadow casters, and filters dynamic casters within 50m", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const catalog = new PrimalModelCatalog(scene);
+    const world = new PrimalWorldBuilder(scene, catalog);
+    const baseSnap = createTestSnapshot({ timeMinutes: 510 });
+
+    const hemi = scene.getLightByName("primal-hemi");
+    const sun = scene.getLightByName("primal-sun");
+    expect(hemi).toBeInstanceOf(HemisphericLight);
+    expect(sun).toBeInstanceOf(DirectionalLight);
+
+    // Morning & noon high-contrast daylight: crisp lower hemi (~0.42–0.44), bold warm sun (~1.88–1.95), tight +-42m frustum
+    world.sync(baseSnap, 0.1);
+    expect(hemi?.intensity).toBeCloseTo(0.42, 2);
+    expect(sun?.intensity).toBeCloseTo(1.88, 2);
+    if (sun instanceof DirectionalLight) {
+      expect(sun.shadowOrthoScale).toBe(0);
+      expect(sun.orthoLeft).toBe(-42);
+      expect(sun.orthoRight).toBe(42);
+    }
+
+    world.sync({ ...baseSnap, timeMinutes: 780 }, 0.2);
+    expect(hemi?.intensity).toBeCloseTo(0.44, 2);
+    expect(sun?.intensity).toBeCloseTo(1.95, 2);
+
+    // Island-wide ThinInstance resource batches (palms, jungle trees, boulders, bushes) do NOT duplicate into directional shadow map
+    expect(world.getStaticShadowCasterCount()).toBe(0);
+
+    // Placed structures (shelter, modular walls/roofs, stations) register 1 primary hull caster each within 32m
+    const px = baseSnap.player.x;
+    const pz = baseSnap.player.z;
+    const baseStructures: StructureSnapshot[] = [
+      makeStructure("st-hut", "thatch-hut", px + 4, pz + 4),
+      makeStructure("st-wood", "wood-shelter", px - 6, pz + 6),
+      makeStructure("st-wall", "wall", px + 8, pz + 2),
+      makeStructure("st-roof", "roof", px + 8, pz + 2, { y: 4.8 }),
+      makeStructure("st-forge", "refining-forge", px + 10, pz + 4),
+    ];
+    world.sync({ ...baseSnap, structures: baseStructures }, 0.5);
+    const structCasterCount = world.getActiveDynamicShadowCasterCount();
+    expect(structCasterCount).toBe(5);
+
+    // 50m dynamic shadow-caster proximity filter: near active, far & disabled excluded, disposed pruned
+    const nearCaster = CreateBox("caster-near", { size: 1 }, scene);
+    nearCaster.position.set(px + 15, 2, pz + 10);
+    const farCaster = CreateBox("caster-far", { size: 1 }, scene);
+    farCaster.position.set(px + 75, 2, pz);
+    const disabledCaster = CreateBox("caster-disabled", { size: 1 }, scene);
+    disabledCaster.position.set(px + 8, 2, pz + 5);
+    disabledCaster.setEnabled(false);
+
+    world.addShadowCaster(nearCaster);
+    world.addShadowCaster(farCaster);
+    world.addShadowCaster(disabledCaster);
+    world.sync({ ...baseSnap, structures: baseStructures }, 0.8);
+
+    expect(world.isShadowCasterActive(nearCaster)).toBe(true);
+    expect(world.isShadowCasterActive(farCaster)).toBe(false);
+    expect(world.isShadowCasterActive(disabledCaster)).toBe(false);
+    expect(world.getActiveShadowCasterCount()).toBe(
+      world.getStaticShadowCasterCount() + world.getActiveDynamicShadowCasterCount(),
+    );
+
+    // Move player within 50m of farCaster and > 50m from nearCaster -> active set swaps cleanly
+    world.sync(
+      {
+        ...baseSnap,
+        structures: baseStructures,
+        player: { ...baseSnap.player, x: px + 70, z: pz },
+      },
+      1.2,
+    );
+    expect(world.isShadowCasterActive(nearCaster)).toBe(false);
+    expect(world.isShadowCasterActive(farCaster)).toBe(true);
+    expect(world.getActiveDynamicShadowCasterCount()).toBe(1);
+
+    // Disposed caster is pruned automatically on next proximity cadence
+    farCaster.dispose();
+    world.sync(
+      {
+        ...baseSnap,
+        structures: baseStructures,
+        player: { ...baseSnap.player, x: px + 70, z: pz },
+      },
+      1.6,
+    );
+    expect(world.isShadowCasterActive(farCaster)).toBe(false);
+    expect(world.getActiveDynamicShadowCasterCount()).toBe(0);
+
+    // Cleanup test helper meshes and verify zero leaks & <= 4 lights
+    nearCaster.dispose();
+    disabledCaster.dispose();
+    expect(world.getActiveLightCount()).toBeLessThanOrEqual(4);
+
+    world.dispose();
+    catalog.dispose();
+    expect(world.getActiveShadowCasterCount()).toBe(0);
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.lights).toHaveLength(0);
+    expect(scene.textures).toHaveLength(0);
+    expect(scene.environmentTexture).toBeNull();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("drapes 12x12 underwater caustics onto sloped seabed on >2m swim and places pearlescent breath bubbles forward of camera eye", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const catalog = new PrimalModelCatalog(scene);
+    const world = new PrimalWorldBuilder(scene, catalog);
+    const baseSnap = createTestSnapshot({ timeMinutes: 660 });
+
+    const caustics = scene.getMeshByName("primal-underwater-caustics");
+    const causticsMat = scene.getMaterialByName(
+      "primal-underwater-caustics-mat",
+    ) as StandardMaterial;
+    const bubblesRoot = scene.getTransformNodeByName("primal-underwater-bubbles-root");
+    const bubblesMesh = scene.getMeshByName("primal-underwater-bubbles");
+    const bubblesMat = scene.getMaterialByName("primal-underwater-bubble-mat") as StandardMaterial;
+
+    expect(caustics).toBeInstanceOf(Mesh);
+    expect(bubblesMesh).toBeInstanceOf(Mesh);
+    expect(causticsMat.alpha).toBeCloseTo(0.48, 2);
+    expect(causticsMat.alphaMode).toBe(Constants.ALPHA_ADD);
+    expect(bubblesMat.alpha).toBeCloseTo(0.34, 2);
+    expect(bubblesMat.alpha).toBeLessThanOrEqual(0.44);
+    expect(bubblesMat.emissiveFresnelParameters.isEnabled).toBe(true);
+    expect(bubblesMat.specularPower).toBeGreaterThanOrEqual(64);
+    expect(bubblesMat.maxSimultaneousLights).toBeLessThanOrEqual(2);
+    expect(bubblesMat.emissiveColor.equalsWithEpsilon(Color3.FromHexString("#c8faff"), 0.01)).toBe(
+      true,
+    );
+
+    if (!(caustics instanceof Mesh) || !(bubblesMesh instanceof Mesh)) {
+      throw new Error("Expected underwater caustics and bubbles meshes");
+    }
+
+    // 12x12 subdivisions -> 13x13 = 169 vertices (507 position floats)
+    const initialPositions = caustics.getVerticesData("position");
+    expect(initialPositions?.length).toBe(13 * 13 * 3);
+
+    const updateSpy = vi.spyOn(caustics, "updateVerticesData");
+    const underwaterPlayer = {
+      ...baseSnap.player,
+      x: 0,
+      y: -2.4,
+      z: -94,
+      yaw: 0,
+      pitch: -0.1,
+      inWater: true,
+      underwater: true,
+    };
+
+    // Entering underwater immediately drapes caustics onto terrain height + 0.18
+    world.sync({ ...baseSnap, player: underwaterPlayer }, 1.0);
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+
+    const drapedPositions = caustics.getVerticesData("position");
+    expect(drapedPositions).not.toBeNull();
+    if (drapedPositions) {
+      let submergedCount = 0;
+      const anchorX = caustics.position.x;
+      const anchorZ = caustics.position.z;
+      for (let i = 0; i < drapedPositions.length; i += 3) {
+        const lx = drapedPositions[i] ?? 0;
+        const ly = drapedPositions[i + 1] ?? 0;
+        const lz = drapedPositions[i + 2] ?? 0;
+        const groundY = sampleTerrainHeight(anchorX + lx, anchorZ + lz);
+        if (groundY < WATER_Y - 0.12) {
+          submergedCount += 1;
+          expect(ly).toBeCloseTo(Math.min(WATER_Y - 0.12, groundY + 0.18), 3);
+        } else {
+          expect(ly).toBeCloseTo(groundY - 0.35, 3);
+        }
+      }
+      expect(submergedCount).toBeGreaterThan(80);
+    }
+
+    // Small swim (< 2m) reuses draped vertices without re-uploading buffer
+    world.sync({ ...baseSnap, player: { ...underwaterPlayer, x: 0.8, z: -93.4 } }, 1.2);
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+
+    // Larger swim (> 2m) triggers in-place re-drape
+    world.sync({ ...baseSnap, player: { ...underwaterPlayer, x: 3.5, z: -93.4 } }, 1.5);
+    expect(updateSpy).toHaveBeenCalledTimes(2);
+
+    // Rising breath bubbles anchor at camera eye height and lie 1.6–4.5m forward of camera facing
+    const eyeY = Math.max(
+      sampleTerrainHeight(3.5, -93.4) + 0.35,
+      underwaterPlayer.y + PLAYER_EYE_HEIGHT,
+    );
+    expect(bubblesRoot?.position.y).toBeCloseTo(eyeY, 3);
+    const bubbleMatrices = bubblesMesh.thinInstanceGetWorldMatrices();
+    expect(bubbleMatrices).toHaveLength(18);
+    const cosPitch = Math.cos(underwaterPlayer.pitch);
+    const fwdX = Math.sin(underwaterPlayer.yaw) * cosPitch;
+    const fwdZ = Math.cos(underwaterPlayer.yaw) * cosPitch;
+    for (const mat of bubbleMatrices) {
+      const m = mat.m;
+      const bx = m[12] ?? 0;
+      const by = m[13] ?? 0;
+      const bz = m[14] ?? 0;
+      const forwardDist = bx * fwdX + bz * fwdZ;
+      expect(forwardDist).toBeGreaterThanOrEqual(1.5);
+      expect(forwardDist).toBeLessThanOrEqual(4.6);
+      expect(eyeY + by).toBeLessThanOrEqual(WATER_Y - 0.07);
+    }
+
+    updateSpy.mockRestore();
+    world.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.lights).toHaveLength(0);
+    expect(scene.textures).toHaveLength(0);
+    expect(scene.environmentTexture).toBeNull();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("aligns modular placement ghost rotation to exact snapped foundation/edge yaw and tracks placementYawOffset", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const catalog = new PrimalModelCatalog(scene);
+    const world = new PrimalWorldBuilder(scene, catalog);
+    const baseSnap = createTestSnapshot({ timeMinutes: 600 });
+
+    const foundationYaw = 0.65;
+    const fx = 0;
+    const fz = -56;
+    const foundation = makeStructure("st-found-1", "foundation", fx, fz, {
+      tier: "wood",
+      yaw: foundationYaw,
+    });
+    const ghostRoot = scene.getTransformNodeByName("primal-placement-ghost-root");
+    expect(ghostRoot).not.toBeNull();
+
+    const cos = Math.cos(foundationYaw);
+    const sin = Math.sin(foundationYaw);
+    const half = SNAP_GRID_SIZE * 0.5;
+
+    // 1. Wall snapped to East edge of rotated foundation aligns to foundationYaw + PI/2 regardless of player yaw
+    const eastX = fx + half * cos;
+    const eastZ = fz - half * sin;
+    world.sync(
+      {
+        ...baseSnap,
+        structures: [foundation],
+        player: {
+          ...baseSnap.player,
+          yaw: 2.1,
+          placementKind: "wall",
+          placementPos: { x: eastX, y: foundation.y, z: eastZ },
+          placementValid: true,
+          placementSnapped: true,
+          placementYawOffset: 0.4,
+        },
+      },
+      0.5,
+    );
+    const expectedEastYaw = Math.atan2(
+      Math.sin(foundationYaw + Math.PI / 2),
+      Math.cos(foundationYaw + Math.PI / 2),
+    );
+    expect(ghostRoot?.rotation.y).toBeCloseTo(expectedEastYaw, 4);
+
+    // 2. Doorframe snapped to North edge of rotated foundation aligns flush to foundationYaw
+    const northX = fx + half * sin;
+    const northZ = fz + half * cos;
+    world.sync(
+      {
+        ...baseSnap,
+        structures: [foundation],
+        player: {
+          ...baseSnap.player,
+          yaw: -1.4,
+          placementKind: "doorframe",
+          placementPos: { x: northX, y: foundation.y, z: northZ },
+          placementValid: true,
+          placementSnapped: true,
+          placementYawOffset: 0,
+        },
+      },
+      0.7,
+    );
+    expect(ghostRoot?.rotation.y).toBeCloseTo(foundationYaw, 4);
+
+    // 3. Roof snapped atop foundation aligns to foundationYaw
+    world.sync(
+      {
+        ...baseSnap,
+        structures: [foundation],
+        player: {
+          ...baseSnap.player,
+          yaw: 1.9,
+          placementKind: "roof",
+          placementPos: { x: fx, y: foundation.y + 2.8, z: fz },
+          placementValid: true,
+          placementSnapped: true,
+          placementYawOffset: 0.3,
+        },
+      },
+      0.9,
+    );
+    expect(ghostRoot?.rotation.y).toBeCloseTo(foundationYaw, 4);
+
+    // 4. Non-modular structure tracks player.yaw + PI + placementYawOffset when rotated
+    world.sync(
+      {
+        ...baseSnap,
+        structures: [foundation],
+        player: {
+          ...baseSnap.player,
+          yaw: 0.5,
+          placementKind: "wood-shelter",
+          placementPos: { x: 8, y: sampleTerrainHeight(8, -56), z: -56 },
+          placementValid: true,
+          placementSnapped: false,
+          placementYawOffset: 0.75,
+        },
+      },
+      1.1,
+    );
+    expect(ghostRoot?.rotation.y).toBeCloseTo(0.5 + Math.PI + 0.75, 4);
+
+    world.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.lights).toHaveLength(0);
+    expect(scene.textures).toHaveLength(0);
+    expect(scene.environmentTexture).toBeNull();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("renders feathered volumetric billboard cumulus clouds with night alpha dimming and excludes Artifact Cave corridor from dense grass carpet", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const catalog = new PrimalModelCatalog(scene);
+    const world = new PrimalWorldBuilder(scene, catalog);
+    const baseSnap = createTestSnapshot({ timeMinutes: 780 });
+
+    // 1. Billboard cumulus clouds use 256x256 alpha-feathered RawTexture (disableLighting, disableDepthWrite, 2-tri quad × 32 instances = 64 tris)
+    const cloudMesh = scene.getMeshByName("primal-clouds");
+    const cloudMat = scene.getMaterialByName("primal-cloud-mat") as StandardMaterial | null;
+    expect(cloudMesh).toBeInstanceOf(Mesh);
+    expect(cloudMat).toBeInstanceOf(StandardMaterial);
+    expect(cloudMat?.disableLighting).toBe(true);
+    expect(cloudMat?.disableDepthWrite).toBe(true);
+    expect(cloudMat?.diffuseTexture?.name).toBe("primal-cumulus-cloud-tex");
+    expect(cloudMat?.diffuseTexture?.getSize().width).toBe(256);
+    expect(cloudMat?.useAlphaFromDiffuseTexture).toBe(true);
+    expect(cloudMesh instanceof Mesh ? cloudMesh.getTotalIndices() / 3 : 0).toBe(2);
+    expect(cloudMesh instanceof Mesh ? cloudMesh.thinInstanceCount : 0).toBe(32);
+
+    // Sun corona additive glare quad uses 128x128 radial RawTexture
+    const sunCoronaMat = scene.getMaterialByName(
+      "primal-sun-corona-mat",
+    ) as StandardMaterial | null;
+    expect(sunCoronaMat?.diffuseTexture?.name).toBe("primal-sun-corona-tex");
+    expect(sunCoronaMat?.diffuseTexture?.getSize().width).toBe(128);
+    expect(sunCoronaMat?.alphaMode).toBe(Constants.ALPHA_ADD);
+
+    world.sync({ ...baseSnap, timeMinutes: 780 }, 0.2);
+    expect(cloudMat?.alpha).toBeCloseTo(0.92, 2);
+
+    world.sync({ ...baseSnap, timeMinutes: 1350 }, 0.4);
+    expect(cloudMat?.alpha).toBeCloseTo(0.42, 2);
+
+    // 2. Zero grass tufts spawn inside the 9.0m Artifact Cave entrance-to-pedestal corridor on the single primal-grass-tufts mesh
+    // Move player near Artifact Cave so all nearby Highland grass tufts are active within <= 58m
+    world.sync(
+      {
+        ...baseSnap,
+        player: {
+          ...baseSnap.player,
+          x: ARTIFACT_CAVE_SPEC.entranceX,
+          z: ARTIFACT_CAVE_SPEC.entranceZ,
+        },
+      },
+      0.6,
+    );
+    const grassMesh = scene.getMeshByName("primal-grass-tufts");
+    expect(grassMesh).toBeInstanceOf(Mesh);
+    for (const q of ["nw", "ne", "sw", "se"]) {
+      expect(scene.getMeshByName(`primal-grass-tufts-${q}`)).toBeNull();
+    }
+    const ex = ARTIFACT_CAVE_SPEC.entranceX;
+    const ez = ARTIFACT_CAVE_SPEC.entranceZ;
+    const dx = ARTIFACT_CAVE_SPEC.pedestalX - ex;
+    const dz = ARTIFACT_CAVE_SPEC.pedestalZ - ez;
+    const lenSq = dx * dx + dz * dz || 1;
+    if (grassMesh instanceof Mesh) {
+      expect(grassMesh.thinInstanceCount).toBeGreaterThanOrEqual(150);
+      const rawStorage: unknown = Reflect.get(grassMesh, "_thinInstanceDataStorage");
+      const grassBuf: unknown =
+        typeof rawStorage === "object" && rawStorage !== null
+          ? Reflect.get(rawStorage, "matrixData")
+          : null;
+      expect(grassBuf).toBeInstanceOf(Float32Array);
+      if (grassBuf instanceof Float32Array) {
+        expect(grassBuf.length).toBeGreaterThanOrEqual(grassMesh.thinInstanceCount * 16);
+        for (let i = 0; i < grassMesh.thinInstanceCount; i += 1) {
+          const tx = grassBuf[i * 16 + 12] ?? 0;
+          const tz = grassBuf[i * 16 + 14] ?? 0;
+          const tSeg = Math.max(0, Math.min(1, ((tx - ex) * dx + (tz - ez) * dz) / lenSq));
+          const dist = Math.hypot(tx - (ex + dx * tSeg), tz - (ez + dz * tSeg));
+          expect(dist).toBeGreaterThanOrEqual(9.0);
+        }
+      }
+    }
+
+    // 3. Strictly <= 4 active lights and clean zero-leak disposal
+    expect(world.getActiveLightCount()).toBeLessThanOrEqual(4);
+    world.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.lights).toHaveLength(0);
+    expect(scene.textures).toHaveLength(0);
+    expect(scene.environmentTexture).toBeNull();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("renders normal-mapped PBR terrain with dark slate-basalt Artifact Cave floor, dual-scrolling Fresnel ocean, coastal driftwood, and zero leaks on dispose", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const catalog = new PrimalModelCatalog(scene);
+    const world = new PrimalWorldBuilder(scene, catalog);
+    const baseSnap = createTestSnapshot({ timeMinutes: 780 });
+
+    // 1. Terrain 512x512 tiled albedo + tangent-space bumpTexture (level 0.62) + matte specularTexture
+    const terrain = scene.getMeshByName("primal-island-terrain") as Mesh | null;
+    const terrainMat = terrain?.material as StandardMaterial | null;
+    expect(terrainMat?.diffuseTexture?.name).toBe("primal-terrain-albedo-tex");
+    expect(terrainMat?.bumpTexture?.name).toBe("primal-terrain-normal-tex");
+    expect(terrainMat?.bumpTexture?.level).toBeCloseTo(0.62, 2);
+    expect(terrainMat?.specularTexture?.name).toBe("primal-terrain-specular-tex");
+    expect(terrainMat?.diffuseTexture?.getSize().width).toBe(512);
+    expect(terrainMat?.bumpTexture?.getSize().width).toBe(512);
+
+    // Artifact Cave floor vertices near pedestal are painted dark slate-basalt (#2D343B), not olive highland green
+    const terrainPos = terrain?.getVerticesData("position");
+    const terrainCol = terrain?.getVerticesData("color");
+    expect(terrainPos).not.toBeNull();
+    expect(terrainCol).not.toBeNull();
+    if (terrainPos && terrainCol) {
+      let caveVertsChecked = 0;
+      for (let i = 0; i < terrainPos.length / 3; i += 1) {
+        const vx = terrainPos[i * 3] ?? 0;
+        const vz = terrainPos[i * 3 + 2] ?? 0;
+        const distToPedestal = Math.hypot(
+          vx - ARTIFACT_CAVE_SPEC.pedestalX,
+          vz - ARTIFACT_CAVE_SPEC.pedestalZ,
+        );
+        if (distToPedestal < 3.5) {
+          const r = terrainCol[i * 4] ?? 1;
+          const g = terrainCol[i * 4 + 1] ?? 1;
+          const b = terrainCol[i * 4 + 2] ?? 0;
+          expect(r).toBeLessThan(0.24);
+          expect(g).toBeLessThan(0.26);
+          expect(b).toBeGreaterThan(r);
+          caveVertsChecked += 1;
+        }
+      }
+      expect(caveVertsChecked).toBeGreaterThan(0);
+    }
+
+    // 2. Reflective normal-mapped Fresnel ocean with dual-scrolling bumpTexture & specularPower 128
+    const waterMat = scene.getMeshByName("primal-ocean-water")?.material as StandardMaterial | null;
+    expect(waterMat?.bumpTexture?.name).toBe("primal-water-normal-tex");
+    expect(waterMat?.bumpTexture?.getSize().width).toBe(256);
+    expect(waterMat?.specularPower).toBe(128);
+    expect(waterMat?.reflectionTexture).toBe(scene.environmentTexture);
+    expect(waterMat?.reflectionFresnelParameters.isEnabled).toBe(true);
+
+    world.sync(baseSnap, 1.0);
+    const rippleU1 = (waterMat?.diffuseTexture as { uOffset?: number } | null)?.uOffset ?? 0;
+    const normalU1 = (waterMat?.bumpTexture as { uOffset?: number } | null)?.uOffset ?? 0;
+    world.sync(baseSnap, 3.0);
+    const rippleU2 = (waterMat?.diffuseTexture as { uOffset?: number } | null)?.uOffset ?? 0;
+    const normalU2 = (waterMat?.bumpTexture as { uOffset?: number } | null)?.uOffset ?? 0;
+    expect(rippleU2).not.toBeCloseTo(rippleU1, 4);
+    expect(normalU2).not.toBeCloseTo(normalU1, 4);
+
+    // Underwater disables ocean Fresnel reflection cleanly; surfacing restores it
+    world.sync(
+      {
+        ...baseSnap,
+        player: { ...baseSnap.player, y: -2.4, z: -94, inWater: true, underwater: true },
+      },
+      3.5,
+    );
+    expect(waterMat?.reflectionFresnelParameters.isEnabled).toBe(false);
+    world.sync(baseSnap, 4.0);
+    expect(waterMat?.reflectionFresnelParameters.isEnabled).toBe(true);
+
+    // 3. Weathered coastal driftwood logs stay clear of Artifact Cave interior & player spawn
+    const driftwood = scene.getMeshByName("primal-beach-driftwood");
+    expect(driftwood).toBeInstanceOf(Mesh);
+    if (driftwood instanceof Mesh) {
+      const matrices = driftwood.thinInstanceGetWorldMatrices();
+      expect(matrices.length).toBeGreaterThanOrEqual(15);
+      for (const mat of matrices) {
+        const dx = mat.m[12] ?? 0;
+        const dz = mat.m[14] ?? 0;
+        expect(Math.hypot(dx - PLAYER_SPAWN.x, dz - PLAYER_SPAWN.z)).toBeGreaterThanOrEqual(5.4);
+        expect(
+          Math.hypot(dx - ARTIFACT_CAVE_SPEC.pedestalX, dz - ARTIFACT_CAVE_SPEC.pedestalZ),
+        ).toBeGreaterThanOrEqual(9.0);
+      }
+    }
+
+    // 4. Strictly <= 4 active lights and 0 leaked meshes/materials/textures/lights/shadows on dispose()
+    expect(world.getActiveLightCount()).toBeLessThanOrEqual(4);
+    world.dispose();
+    catalog.dispose();
+    expect(world.getActiveShadowCasterCount()).toBe(0);
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.lights).toHaveLength(0);
+    expect(scene.textures).toHaveLength(0);
+    expect(scene.environmentTexture).toBeNull();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("enforces matte terrain specular, deep cobalt-turquoise Fresnel ocean, smooth textured rocks/cave/volcano/tiers, and 2.6m structure grass clearance with zero leaks", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const catalog = new PrimalModelCatalog(scene);
+    const world = new PrimalWorldBuilder(scene, catalog);
+    const baseSnap = createTestSnapshot({ timeMinutes: 510 });
+
+    // 1. Matte dry terrain specular (0.024, 0.022, 0.020), specularPower 10 -> wet rain (0.085, 0.088, 0.095), specularPower 24
+    const terrain = scene.getMeshByName("primal-island-terrain") as Mesh | null;
+    const terrainMat = terrain?.material as StandardMaterial | null;
+    expect(terrain?.isUnIndexed).toBe(false);
+    expect(terrain?.getTotalVertices()).toBe(9409);
+    expect(terrainMat?.specularColor.r).toBeCloseTo(0.024, 3);
+    expect(terrainMat?.specularColor.g).toBeCloseTo(0.022, 3);
+    expect(terrainMat?.specularColor.b).toBeCloseTo(0.02, 3);
+    expect(terrainMat?.specularPower).toBe(10);
+
+    world.sync(withWeather(baseSnap, "rain"), 0.5);
+    expect(terrainMat?.specularColor.r).toBeCloseTo(0.085, 3);
+    expect(terrainMat?.specularColor.g).toBeCloseTo(0.088, 3);
+    expect(terrainMat?.specularColor.b).toBeCloseTo(0.095, 3);
+    expect(terrainMat?.specularPower).toBe(24);
+
+    world.sync(withWeather(baseSnap, "clear"), 1.0);
+    expect(terrainMat?.specularColor.r).toBeCloseTo(0.024, 3);
+    expect(terrainMat?.specularPower).toBe(10);
+
+    // 2. Deep coastal teal-blue ocean (#2e748e morning), dark emissive (#051c28), refined Fresnel (bias 0.04, power 3.4), specular #b8dcff @ 128, narrow foam
+    const waterMesh = scene.getMeshByName("primal-ocean-water") as Mesh | null;
+    const waterMat = waterMesh?.material as StandardMaterial | null;
+    expect(waterMat?.diffuseColor.equalsWithEpsilon(Color3.FromHexString("#2e748e"), 0.01)).toBe(
+      true,
+    );
+    expect(waterMat?.emissiveColor.equalsWithEpsilon(Color3.FromHexString("#051c28"), 0.01)).toBe(
+      true,
+    );
+    expect(waterMat?.specularColor.equalsWithEpsilon(Color3.FromHexString("#b8dcff"), 0.01)).toBe(
+      true,
+    );
+    expect(waterMat?.specularPower).toBe(128);
+    expect(waterMat?.reflectionFresnelParameters.bias).toBeCloseTo(0.04, 3);
+    expect(waterMat?.reflectionFresnelParameters.power).toBeCloseTo(3.4, 2);
+    expect(
+      waterMat?.reflectionFresnelParameters.leftColor.equalsWithEpsilon(
+        Color3.FromHexString("#72acd4"),
+        0.01,
+      ),
+    ).toBe(true);
+    expect(waterMat?.reflectionFresnelParameters.rightColor.r).toBeCloseTo(0.03, 3);
+    expect(waterMat?.reflectionFresnelParameters.rightColor.g).toBeCloseTo(0.06, 3);
+    expect(waterMat?.reflectionFresnelParameters.rightColor.b).toBeCloseTo(0.1, 3);
+
+    const waterCols = waterMesh?.getVerticesData("color");
+    expect(waterCols).not.toBeNull();
+    if (waterCols) {
+      // Corner vertex at (-170, -170) is deep offshore cobalt (#0c2946 -> ~0.047, 0.161, 0.275)
+      expect(waterCols[0]).toBeCloseTo(0.047, 2);
+      expect(waterCols[1]).toBeCloseTo(0.161, 2);
+      expect(waterCols[2]).toBeCloseTo(0.275, 2);
+    }
+
+    const foamMat = scene.getMaterialByName("primal-shore-foam-mat") as StandardMaterial | null;
+    expect(foamMat?.alpha).toBeGreaterThanOrEqual(0.5);
+    expect(foamMat?.alpha).toBeLessThanOrEqual(0.66);
+
+    // 3. Lean sculpted textured pebbles/shells (8 tris), smooth pickup stones, metal ore rock & veins
+    const pebbleMesh = scene.getMeshByName("primal-beach-pebbles") as Mesh | null;
+    expect(pebbleMesh).toBeInstanceOf(Mesh);
+    expect(pebbleMesh?.isUnIndexed).toBe(false);
+    expect(pebbleMesh?.getTotalIndices()).toBe(24);
+    expect((pebbleMesh?.material as StandardMaterial | null)?.diffuseTexture).not.toBeNull();
+    expect((pebbleMesh?.material as StandardMaterial | null)?.bumpTexture).not.toBeNull();
+
+    const smoothRockMeshes = [
+      "primal-beach-stone-proto",
+      "primal-metal-node-rock-proto",
+      "primal-metal-node-vein-proto",
+    ];
+    for (const name of smoothRockMeshes) {
+      const m = scene.getMeshByName(name) as Mesh | null;
+      expect(m).toBeInstanceOf(Mesh);
+      expect(m?.isUnIndexed).toBe(false);
+      expect(m?.getTotalVertices() ?? 0).toBeGreaterThan(30);
+      const mat = m?.material as StandardMaterial | null;
+      expect(mat?.diffuseTexture).not.toBeNull();
+      expect(mat?.bumpTexture).not.toBeNull();
+    }
+    expect(
+      (scene.getMaterialByName("primal-metal-node-vein-mat") as StandardMaterial | null)
+        ?.diffuseTexture?.name,
+    ).toBe("primal-metal-ore-albedo-tex");
+
+    // 4. Alpha-cutout 256x256 tropical meadow grass & fern card + 4-quad star (16 verts) on 1 single mesh + dynamic 2.6m clearance around placed structures
+    const grassMesh = scene.getMeshByName("primal-grass-tufts") as Mesh | null;
+    expect(grassMesh).toBeInstanceOf(Mesh);
+    for (const q of ["nw", "ne", "sw", "se"]) {
+      expect(scene.getMeshByName(`primal-grass-tufts-${q}`)).toBeNull();
+    }
+    const grassMat = grassMesh?.material as StandardMaterial | null;
+    expect(grassMat?.diffuseTexture?.name).toBe("primal-grass-cutout-tex");
+    expect(grassMat?.diffuseTexture?.getSize().width).toBe(256);
+    expect(grassMat?.useAlphaFromDiffuseTexture).toBe(true);
+    expect(grassMat?.transparencyMode).toBe(Material.MATERIAL_ALPHATEST);
+    expect(grassMat?.alphaCutOff).toBeCloseTo(0.42, 2);
+    expect(grassMat?.backFaceCulling).toBe(false);
+    expect(grassMesh?.getVerticesData("uv")?.length).toBe(16 * 2);
+
+    const initialTotalGrass = grassMesh?.thinInstanceCount ?? 0;
+    expect(initialTotalGrass).toBeGreaterThanOrEqual(200);
+    const rawStorage: unknown = grassMesh
+      ? Reflect.get(grassMesh, "_thinInstanceDataStorage")
+      : null;
+    const grassMatrixBuf: unknown =
+      typeof rawStorage === "object" && rawStorage !== null
+        ? Reflect.get(rawStorage, "matrixData")
+        : null;
+    expect(grassMatrixBuf).toBeInstanceOf(Float32Array);
+    if (grassMatrixBuf instanceof Float32Array && grassMesh) {
+      expect(grassMatrixBuf.length).toBeGreaterThanOrEqual(initialTotalGrass * 16);
+      const targetX = grassMatrixBuf[12] ?? 0;
+      const targetZ = grassMatrixBuf[14] ?? 0;
+      const forge = makeStructure("st-forge-clear", "refining-forge", targetX, targetZ, {
+        lit: true,
+      });
+      world.sync({ ...baseSnap, structures: [forge] }, 1.5);
+      const afterClearTotal = grassMesh.thinInstanceCount;
+      expect(afterClearTotal).toBeLessThan(initialTotalGrass);
+      for (let i = 0; i < grassMesh.thinInstanceCount; i += 1) {
+        const gx = grassMatrixBuf[i * 16 + 12] ?? 0;
+        const gz = grassMatrixBuf[i * 16 + 14] ?? 0;
+        expect(Math.hypot(gx - targetX, gz - targetZ)).toBeGreaterThanOrEqual(2.6);
+      }
+
+      // Demolishing the structure restores all nearby grass tufts cleanly
+      world.sync({ ...baseSnap, structures: [] }, 2.0);
+      expect(grassMesh.thinInstanceCount).toBe(initialTotalGrass);
+    }
+
+    // 5. Textured sculpted basalt Artifact Cave, textured volcano & soft smoke, textured modular Thatch & Stone tiers
+    const caveRockMat = scene.getMaterialByName(
+      "primal-artifact-cave-rock-mat",
+    ) as StandardMaterial | null;
+    const cavePedestalMat = scene.getMaterialByName(
+      "primal-artifact-cave-pedestal-mat",
+    ) as StandardMaterial | null;
+    const caveShell = scene.getMeshByName("primal-artifact-cave-shell") as Mesh | null;
+    expect(caveRockMat?.diffuseTexture?.name).toBe("primal-basalt-albedo-tex");
+    expect(caveRockMat?.bumpTexture?.name).toBe("primal-basalt-normal-tex");
+    expect(caveRockMat?.diffuseTexture?.getSize().width).toBe(256);
+    expect(cavePedestalMat?.diffuseTexture?.name).toBe("primal-basalt-albedo-tex");
+    expect(cavePedestalMat?.bumpTexture?.name).toBe("primal-basalt-normal-tex");
+    expect(caveShell?.getTotalVertices() ?? 0).toBeGreaterThan(800);
+
+    const thatchMat = scene.getMaterialByName(
+      "primal-modular-thatch-mat",
+    ) as StandardMaterial | null;
+    const stoneMat = scene.getMaterialByName("primal-modular-stone-mat") as StandardMaterial | null;
+    expect(thatchMat?.diffuseTexture?.name).toBe("primal-thatch-albedo-tex");
+    expect(thatchMat?.bumpTexture?.name).toBe("primal-thatch-bump-tex");
+    expect(stoneMat?.diffuseTexture?.name).toBe("primal-dressed-stone-albedo-tex");
+    expect(stoneMat?.bumpTexture?.name).toBe("primal-dressed-stone-bump-tex");
+
+    const volcanoMat = scene.getMaterialByName("primal-volcano-mat") as StandardMaterial | null;
+    const volcanoSmokeMat = scene.getMaterialByName(
+      "primal-volcano-smoke-mat",
+    ) as StandardMaterial | null;
+    const cloudMat = scene.getMaterialByName("primal-cloud-mat") as StandardMaterial | null;
+    expect(volcanoMat?.diffuseTexture?.name).toBe("primal-basalt-albedo-tex");
+    expect(volcanoMat?.bumpTexture?.name).toBe("primal-basalt-normal-tex");
+    expect(volcanoSmokeMat?.alpha).toBeCloseTo(0.14, 2);
+    expect(volcanoSmokeMat?.disableDepthWrite).toBe(true);
+    expect(cloudMat?.diffuseTexture?.name).toBe("primal-cumulus-cloud-tex");
+    expect(cloudMat?.disableLighting).toBe(true);
+    expect(cloudMat?.emissiveColor.r ?? 0).toBeGreaterThan(0.8);
+
+    // 6. Strictly <= 4 active lights and zero leaked meshes/materials/textures/lights on dispose()
+    expect(world.getActiveLightCount()).toBeLessThanOrEqual(4);
+    world.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.lights).toHaveLength(0);
+    expect(scene.textures).toHaveLength(0);
+    expect(scene.environmentTexture).toBeNull();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("uses single-mesh distance-filtered ThinInstance buffers (zero quadrant clones, full-capacity WebGL-safe sizing, isVisible=false when empty), distance-culls Artifact Cave & Field Journals, and enforces QUALITY_LOW PCF + 1-hull <=32m structure shadows", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+
+    // Rich mock loader with primary opaque hulls + small metal fittings & emissive flames/embers
+    const richLoader = vi.fn((_source: string | ArrayBufferView, targetScene: Scene) => {
+      const container = {
+        materials: [],
+        meshes: [],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const rootNode = new TransformNode(nameFn("Root"), targetScene);
+          const wallMesh = CreateBox(
+            nameFn("MainWallsHull"),
+            { width: 3.6, height: 2.2, depth: 3.4 },
+            targetScene,
+          );
+          wallMesh.parent = rootNode;
+          const roofMesh = CreateBox(
+            nameFn("MainRoofHull"),
+            { width: 4.0, height: 1.0, depth: 4.0 },
+            targetScene,
+          );
+          roofMesh.parent = rootNode;
+          const floorMesh = CreateBox(
+            nameFn("DeckBase"),
+            { width: 3.5, height: 0.25, depth: 3.5 },
+            targetScene,
+          );
+          floorMesh.parent = rootNode;
+          const hingeMesh = CreateBox(
+            nameFn("IronHingeStrap"),
+            { width: 0.15, height: 0.15, depth: 0.15 },
+            targetScene,
+          );
+          hingeMesh.parent = rootNode;
+          const flameMesh = CreateBox(
+            nameFn("CampfireFlameOuter"),
+            { width: 0.3, height: 0.5, depth: 0.3 },
+            targetScene,
+          );
+          flameMesh.parent = rootNode;
+          const forgeEmber = CreateBox(
+            nameFn("ForgeEmberCore"),
+            { width: 0.3, height: 0.3, depth: 0.3 },
+            targetScene,
+          );
+          forgeEmber.parent = rootNode;
+          return {
+            rootNodes: [rootNode],
+            animationGroups: [],
+            dispose: () => {
+              wallMesh.dispose();
+              roofMesh.dispose();
+              floorMesh.dispose();
+              hingeMesh.dispose();
+              flameMesh.dispose();
+              forgeEmber.dispose();
+              rootNode.dispose();
+            },
+          };
+        },
+        dispose: () => {},
+      } as unknown as AssetContainer;
+      return Promise.resolve(container);
+    });
+
+    const getThinInstanceMatrixData = (mesh: Mesh): Float32Array | null => {
+      const storage: unknown = Reflect.get(mesh, "_thinInstanceDataStorage");
+      if (typeof storage !== "object" || storage === null) {
+        return null;
+      }
+      const data: unknown = Reflect.get(storage, "matrixData");
+      return data instanceof Float32Array ? data : null;
+    };
+
+    const catalog = new PrimalModelCatalog(scene, { loader: richLoader });
+    const world = new PrimalWorldBuilder(scene, catalog);
+    const baseSnap = createTestSnapshot({ timeMinutes: 510 });
+
+    // 1. Fast hardware PCF ShadowGenerator config (QUALITY_LOW, frustumEdgeFalloff 0.08, 32m structure cap)
+    const shadowCfg = world.getShadowConfig();
+    expect(shadowCfg.mapSize).toBe(1024);
+    expect(shadowCfg.filteringQuality).toBe(ShadowGenerator.QUALITY_LOW);
+    expect(shadowCfg.frustumEdgeFalloff).toBeCloseTo(0.08, 3);
+    expect(shadowCfg.structureMaxDist).toBe(32);
+    expect(shadowCfg.dynamicMaxDist).toBe(50);
+
+    // 2. Smooth outward-facing beach pebbles (#c8bea8, upward crown normal ny > 0.8) & subdivisions:2 beachStoneProto
+    const pebbleMesh = scene.getMeshByName("primal-beach-pebbles") as Mesh | null;
+    const pebbleMat = pebbleMesh?.material as StandardMaterial | null;
+    const pebbleNorms = pebbleMesh?.getVerticesData("normal");
+    expect(pebbleMesh?.alwaysSelectAsActiveMesh).toBe(false);
+    expect(pebbleMat?.diffuseColor.equalsWithEpsilon(Color3.FromHexString("#c8bea8"), 0.01)).toBe(
+      true,
+    );
+    expect(pebbleNorms).not.toBeNull();
+    // Crown vertex (index 0) normal points strictly upward (+Y) so pebbles never render dark/inverted
+    expect(pebbleNorms?.[1] ?? 0).toBeGreaterThan(0.8);
+    // Rim vertices (indices 1..4) have positive upward normal bias for soft sun-warmed shading
+    for (let vi = 1; vi <= 4; vi += 1) {
+      expect(pebbleNorms?.[vi * 3 + 1] ?? 0).toBeGreaterThan(0.25);
+    }
+    const beachStoneProto = scene.getMeshByName("primal-beach-stone-proto") as Mesh | null;
+    expect(beachStoneProto?.getTotalVertices() ?? 0).toBeGreaterThan(80);
+
+    // 3. Single-mesh grass tufts (zero quadrant clones) with full-capacity buffer & <= 58m radius, ground clutter <= 64m
+    const grassMesh = scene.getMeshByName("primal-grass-tufts") as Mesh | null;
+    expect(grassMesh).toBeInstanceOf(Mesh);
+    for (const q of ["nw", "ne", "sw", "se"]) {
+      expect(scene.getMeshByName(`primal-grass-tufts-${q}`)).toBeNull();
+    }
+    expect(grassMesh?.alwaysSelectAsActiveMesh).toBe(false);
+    if (grassMesh) {
+      const grassBuf = getThinInstanceMatrixData(grassMesh);
+      expect(grassBuf).not.toBeNull();
+      expect(grassBuf?.length ?? 0).toBeGreaterThanOrEqual(grassMesh.thinInstanceCount * 16);
+      if (grassBuf) {
+        for (let i = 0; i < grassMesh.thinInstanceCount; i += 1) {
+          const gx = grassBuf[i * 16 + 12] ?? 0;
+          const gz = grassBuf[i * 16 + 14] ?? 0;
+          expect(Math.hypot(gx - PLAYER_SPAWN.x, gz - PLAYER_SPAWN.z)).toBeLessThanOrEqual(58.01);
+        }
+      }
+    }
+    if (pebbleMesh) {
+      const pebbleBuf = getThinInstanceMatrixData(pebbleMesh);
+      expect(pebbleBuf).not.toBeNull();
+      if (pebbleBuf) {
+        for (let i = 0; i < pebbleMesh.thinInstanceCount; i += 1) {
+          const px = pebbleBuf[i * 16 + 12] ?? 0;
+          const pz = pebbleBuf[i * 16 + 14] ?? 0;
+          expect(Math.hypot(px - PLAYER_SPAWN.x, pz - PLAYER_SPAWN.z)).toBeLessThanOrEqual(64.01);
+        }
+      }
+    }
+
+    // 4. Sync initial nodes + upgrade to compiled .glb -> verify SINGLE-mesh batches (ZERO -q- clones!) & full-capacity buffers
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+    world.rebuildFromModels();
+    world.sync(baseSnap, 0.5);
+
+    const anyQuadrantClone = scene.meshes.filter((m) => m.name.includes("-q-"));
+    expect(anyQuadrantClone).toHaveLength(0);
+
+    const palmBatchMeshes = scene.meshes.filter(
+      (m): m is Mesh =>
+        m instanceof Mesh &&
+        m.name.startsWith("primal-batch-palm-tree") &&
+        m.getTotalVertices() > 0,
+    );
+    expect(palmBatchMeshes.length).toBeGreaterThan(0);
+    const initialPalmCount = palmBatchMeshes[0]?.thinInstanceCount ?? 0;
+    expect(initialPalmCount).toBeGreaterThan(0);
+
+    const propRadiusLimits: readonly (readonly [
+      "palm-tree" | "jungle-tree" | "island-boulder" | "berry-bush",
+      number,
+    ])[] = [
+      ["palm-tree", 96],
+      ["jungle-tree", 82],
+      ["island-boulder", 80],
+      ["berry-bush", 58],
+    ];
+    for (const [prop, maxRadius] of propRadiusLimits) {
+      const batchMeshes = scene.meshes.filter(
+        (m): m is Mesh =>
+          m instanceof Mesh &&
+          m.name.startsWith(`primal-batch-${prop}`) &&
+          m.getTotalVertices() > 0,
+      );
+      expect(batchMeshes.length).toBeGreaterThan(0);
+      for (const bm of batchMeshes) {
+        expect(bm.alwaysSelectAsActiveMesh).toBe(false);
+        const buf = getThinInstanceMatrixData(bm);
+        expect(buf).not.toBeNull();
+        expect(buf?.length ?? 0).toBeGreaterThanOrEqual(bm.thinInstanceCount * 16);
+        expect(bm.isVisible).toBe(bm.thinInstanceCount > 0);
+        if (buf) {
+          for (let i = 0; i < bm.thinInstanceCount; i += 1) {
+            const bx = buf[i * 16 + 12] ?? 0;
+            const bz = buf[i * 16 + 14] ?? 0;
+            expect(Math.hypot(bx - PLAYER_SPAWN.x, bz - PLAYER_SPAWN.z)).toBeLessThanOrEqual(
+              maxRadius + 0.05,
+            );
+          }
+        }
+        if (bm.thinInstanceCount > 0) {
+          const bb = bm.getBoundingInfo().boundingBox;
+          expect(Number.isFinite(bb.minimumWorld.x)).toBe(true);
+          expect(Number.isFinite(bb.maximumWorld.z)).toBe(true);
+        }
+      }
+    }
+    const propShadowsCheck = scene.getMeshByName("primal-prop-shadows") as Mesh | null;
+    if (propShadowsCheck) {
+      const shadowBuf = getThinInstanceMatrixData(propShadowsCheck);
+      expect(shadowBuf).not.toBeNull();
+      if (shadowBuf) {
+        for (let i = 0; i < propShadowsCheck.thinInstanceCount; i += 1) {
+          const sx = shadowBuf[i * 16 + 12] ?? 0;
+          const sz = shadowBuf[i * 16 + 14] ?? 0;
+          expect(Math.hypot(sx - PLAYER_SPAWN.x, sz - PLAYER_SPAWN.z)).toBeLessThanOrEqual(60.01);
+        }
+      }
+    }
+
+    // Small movement (<= 12m) does NOT needlessly re-upload ThinInstance buffers
+    const grassUpdateSpy = grassMesh ? vi.spyOn(grassMesh, "thinInstanceBufferUpdated") : null;
+    world.sync(
+      {
+        ...baseSnap,
+        player: { ...baseSnap.player, x: PLAYER_SPAWN.x + 5, z: PLAYER_SPAWN.z + 4 },
+      },
+      0.6,
+    );
+    expect(grassUpdateSpy).not.toHaveBeenCalled();
+
+    // Moving > 12m updates distance-filtered ThinInstance counts cleanly
+    world.sync(
+      {
+        ...baseSnap,
+        player: { ...baseSnap.player, x: 0, z: 24 },
+      },
+      0.7,
+    );
+    expect(grassUpdateSpy).toHaveBeenCalledTimes(1);
+    grassUpdateSpy?.mockRestore();
+
+    // Moving far off-island (> 200m away) sets activeCount === 0, isVisible = false & keeps full-capacity buffers intact (zero WebGL GL_INVALID_OPERATION)
+    world.sync(
+      {
+        ...baseSnap,
+        player: { ...baseSnap.player, x: 400, z: 400 },
+      },
+      0.75,
+    );
+    const propShadows = scene.getMeshByName("primal-prop-shadows") as Mesh | null;
+    const driftwoodMesh = scene.getMeshByName("primal-beach-driftwood") as Mesh | null;
+    for (const m of [grassMesh, pebbleMesh, driftwoodMesh, propShadows, ...palmBatchMeshes]) {
+      expect(m).toBeInstanceOf(Mesh);
+      if (m instanceof Mesh) {
+        expect(m.thinInstanceCount).toBe(0);
+        expect(m.isVisible).toBe(false);
+        expect(m.isEnabled()).toBe(false);
+        const buf = getThinInstanceMatrixData(m);
+        expect(buf).not.toBeNull();
+        expect(buf?.length ?? 0).toBeGreaterThanOrEqual(16);
+      }
+    }
+
+    // Returning to South Beach restores nearby palms, grass, pebbles, driftwood & prop shadows cleanly
+    world.sync(baseSnap, 0.8);
+    expect(palmBatchMeshes[0]?.thinInstanceCount).toBe(initialPalmCount);
+    expect(palmBatchMeshes[0]?.isVisible).toBe(true);
+    expect(grassMesh?.isVisible).toBe(true);
+    expect(pebbleMesh?.isVisible).toBe(true);
+    expect(driftwoodMesh?.isVisible).toBe(true);
+    expect(propShadows?.isVisible).toBe(true);
+
+    // Depleting a palm decrements activeCount by 1 and keeps bounding box finite & confined to South Beach
+    const palmNode = baseSnap.nodes.find((n) => n.kind === "palm-tree" && n.z < -30);
+    expect(palmNode).toBeDefined();
+    if (palmNode) {
+      world.sync(
+        {
+          ...baseSnap,
+          nodes: baseSnap.nodes.map((n) => (n.id === palmNode.id ? { ...n, depleted: true } : n)),
+        },
+        0.85,
+      );
+      for (const pm of palmBatchMeshes) {
+        expect(pm.thinInstanceCount).toBe(initialPalmCount - 1);
+        const bb = pm.getBoundingInfo().boundingBox;
+        expect(Number.isFinite(bb.maximumWorld.z)).toBe(true);
+        expect(bb.maximumWorld.z).toBeLessThan(-10);
+      }
+    }
+
+    // 5. Artifact Cave distance culling (> 55m disabled on South Beach; <= 55m enabled near cave)
+    const caveRoot = scene.getTransformNodeByName("primal-artifact-cave-root");
+    expect(caveRoot).not.toBeNull();
+    expect(caveRoot?.isEnabled()).toBe(false);
+
+    world.sync(
+      {
+        ...baseSnap,
+        player: {
+          ...baseSnap.player,
+          x: ARTIFACT_CAVE_SPEC.entranceX + 10,
+          z: ARTIFACT_CAVE_SPEC.entranceZ - 10,
+        },
+      },
+      1.0,
+    );
+    expect(caveRoot?.isEnabled()).toBe(true);
+
+    // Move back to South Beach -> cave culls cleanly again; far Field Journals (> 75m) cull while beach note stays enabled
+    world.sync(baseSnap, 1.2);
+    expect(caveRoot?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("primal-note-note-clara-beach")?.isEnabled()).toBe(true);
+    expect(scene.getTransformNodeByName("primal-note-note-finch-obelisk")?.isEnabled()).toBe(false);
+
+    // 6. Primary-hull-only structure shadow casters (max 1 largest hull per shelter/station/crate, skip hinges/flames/embers) + <= 32m proximity gate
+    const px = baseSnap.player.x;
+    const pz = baseSnap.player.z;
+    const structures: StructureSnapshot[] = [
+      makeStructure("st-shelter-near", "wood-shelter", px + 10, pz + 5),
+      makeStructure("st-box-near", "storage-box", px + 12, pz + 6),
+      makeStructure("st-forge-far", "refining-forge", px + 36, pz),
+    ];
+    world.sync({ ...baseSnap, structures }, 1.6);
+
+    // Wood shelter registers ONLY 1 largest opaque hull (MainWallsHull/MainRoofHull), skipping hinges/flames/embers
+    // Storage box registers ONLY 1 largest opaque hull; refining-forge at 36m (> 32m) is excluded!
+    expect(world.getActiveDynamicShadowCasterCount()).toBe(2);
+    const activeCasterMeshes = scene.meshes.filter((m) => world.isShadowCasterActive(m));
+    expect(activeCasterMeshes).toHaveLength(2);
+    for (const cm of activeCasterMeshes) {
+      expect(cm.name).not.toMatch(/Hinge|Strap|Flame|Ember/i);
+      expect(cm.name).not.toContain("st-forge-far");
+    }
+
+    // Move player to px + 16 -> now st-forge-far is 20m away (<= 32m) and activates its 1 primary hull caster
+    world.sync(
+      {
+        ...baseSnap,
+        structures,
+        player: { ...baseSnap.player, x: px + 16, z: pz },
+      },
+      2.0,
+    );
+    expect(world.getActiveDynamicShadowCasterCount()).toBe(3);
+
+    // 7. Strictly 4 active lights and zero leaks on dispose()
+    expect(world.getActiveLightCount()).toBe(4);
+    world.dispose();
+    catalog.dispose();
+    expect(world.getActiveShadowCasterCount()).toBe(0);
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.lights).toHaveLength(0);
+    expect(scene.textures).toHaveLength(0);
+    expect(scene.environmentTexture).toBeNull();
+    scene.dispose();
+    engine.dispose();
+  });
+});

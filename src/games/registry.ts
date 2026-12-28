@@ -1,6 +1,6 @@
 import type { CustomGameContext, GameContext, GameModule } from "../shared/types.ts";
-import arkSurvivalPreviewUrl from "./ark-survival/preview.svg";
-import enterTheGungeonPreviewUrl from "./enter-the-gungeon/preview.svg";
+import primalSurvivalPreviewUrl from "./primal-survival/preview.svg";
+import caliberKeepPreviewUrl from "./caliber-keep/preview.svg";
 import hellbreakerPreviewUrl from "./hellbreaker/preview.svg";
 import highwayInterceptorPreviewUrl from "./highway-interceptor/preview.svg";
 import hoppersCrossingPreviewUrl from "./hoppers-crossing/preview.svg";
@@ -134,26 +134,26 @@ export const games: readonly GameModule[] = [
     },
   },
   {
-    id: "enter-the-gungeon",
-    title: "Enter the Gungeon",
+    id: "caliber-keep",
+    title: "Caliber Keep",
     description:
-      "Bullet-hell dungeon-crawler roguelike. Dodge-roll through neon bullet curtains, flip wooden tables for cover, fire Blanks, loot chests & Bello's Shop, and defeat 3 Chamber Bosses.",
-    previewImage: enterTheGungeonPreviewUrl,
+      "Bullet-hell dungeon-crawler roguelike. Choose from 4 Raiders, dodge-roll through neon bullet curtains, flip wooden tables for cover, fire Blanks, loot chests & Bram's Armory, and defeat 8 Chamber Bosses across 5 procedural Chambers.",
+    previewImage: caliberKeepPreviewUrl,
     async createScene(context: GameContext) {
-      const { createEnterTheGungeonScene } = await import("./enter-the-gungeon/index.ts");
-      return createEnterTheGungeonScene(context);
+      const { createCaliberKeepScene } = await import("./caliber-keep/index.ts");
+      return createCaliberKeepScene(context);
     },
   },
   {
-    id: "ark-survival",
-    title: "ARK: Survival Evolved",
+    id: "primal-survival",
+    title: "Primal Survival",
     description:
-      "3D prehistoric island survival & dinosaur taming. Gather resources, craft primitive gear & thatch shelters, knock out & ride dinosaurs, and ascend the Alien Obelisk.",
-    previewImage: arkSurvivalPreviewUrl,
+      "3D prehistoric island survival & dinosaur taming. Gather resources, craft primitive gear & thatch shelters, knock out & ride dinosaurs, and ascend the Ancient Obelisk.",
+    previewImage: primalSurvivalPreviewUrl,
     runtime: "babylon",
     async mount(container: HTMLElement, context: CustomGameContext) {
-      const { mountArkSurvival } = await import("./ark-survival/index.ts");
-      return mountArkSurvival(container, context);
+      const { mountPrimalSurvival } = await import("./primal-survival/index.ts");
+      return mountPrimalSurvival(container, context);
     },
   },
   {

@@ -1,0 +1,2004 @@
+{
+  "version": 1,
+  "gameId": "caliber-keep",
+  "styleGuide": "Caliber Keep 3/4 top-down chunky pixel-art dungeon aesthetic: crisp 1px #0e0c12 dark outlines, rich 3-tone shading with specular highlights, expressive 2px dot eyes, vibrant metallic brass/crimson/cyan accents, 100% nearest-neighbor integer-scaled pixel crispness legible at 10-foot Xbox TV distance.",
+  "assets": [
+    {
+      "id": "gungeoneers",
+      "kind": "spritesheet",
+      "cellSize": [72, 84],
+      "hiDpiScale": 2,
+      "padding": 4,
+      "anchor": "bottom-center",
+      "scaleMode": "match-base",
+      "format": "png",
+      "columns": 8,
+      "bleed": false,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "marine-idle-0",
+          "source": "marine-idle-0.raw.png"
+        },
+        {
+          "name": "marine-idle-1",
+          "source": "marine-idle-1.raw.png"
+        },
+        {
+          "name": "marine-walk-f-0",
+          "source": "marine-walk-f-0.raw.png"
+        },
+        {
+          "name": "marine-walk-f-1",
+          "source": "marine-walk-f-1.raw.png"
+        },
+        {
+          "name": "marine-walk-f-2",
+          "source": "marine-walk-f-2.raw.png"
+        },
+        {
+          "name": "marine-walk-f-3",
+          "source": "marine-walk-f-3.raw.png"
+        },
+        {
+          "name": "marine-walk-s-0",
+          "source": "marine-walk-s-0.raw.png"
+        },
+        {
+          "name": "marine-walk-s-1",
+          "source": "marine-walk-s-1.raw.png"
+        },
+        {
+          "name": "marine-walk-b-0",
+          "source": "marine-walk-b-0.raw.png"
+        },
+        {
+          "name": "marine-walk-b-1",
+          "source": "marine-walk-b-1.raw.png"
+        },
+        {
+          "name": "marine-walk-b-2",
+          "source": "marine-walk-b-2.raw.png"
+        },
+        {
+          "name": "marine-walk-b-3",
+          "source": "marine-walk-b-3.raw.png"
+        },
+        {
+          "name": "marine-roll-f-0",
+          "source": "marine-roll-f-0.raw.png"
+        },
+        {
+          "name": "marine-roll-f-1",
+          "source": "marine-roll-f-1.raw.png"
+        },
+        {
+          "name": "marine-roll-b-0",
+          "source": "marine-roll-b-0.raw.png"
+        },
+        {
+          "name": "marine-roll-b-1",
+          "source": "marine-roll-b-1.raw.png"
+        },
+        {
+          "name": "hunter-idle-0",
+          "source": "hunter-idle-0.raw.png"
+        },
+        {
+          "name": "hunter-idle-1",
+          "source": "hunter-idle-1.raw.png"
+        },
+        {
+          "name": "hunter-walk-f-0",
+          "source": "hunter-walk-f-0.raw.png"
+        },
+        {
+          "name": "hunter-walk-f-1",
+          "source": "hunter-walk-f-1.raw.png"
+        },
+        {
+          "name": "hunter-walk-f-2",
+          "source": "hunter-walk-f-2.raw.png"
+        },
+        {
+          "name": "hunter-walk-f-3",
+          "source": "hunter-walk-f-3.raw.png"
+        },
+        {
+          "name": "hunter-walk-s-0",
+          "source": "hunter-walk-s-0.raw.png"
+        },
+        {
+          "name": "hunter-walk-s-1",
+          "source": "hunter-walk-s-1.raw.png"
+        },
+        {
+          "name": "hunter-walk-b-0",
+          "source": "hunter-walk-b-0.raw.png"
+        },
+        {
+          "name": "hunter-walk-b-1",
+          "source": "hunter-walk-b-1.raw.png"
+        },
+        {
+          "name": "hunter-walk-b-2",
+          "source": "hunter-walk-b-2.raw.png"
+        },
+        {
+          "name": "hunter-walk-b-3",
+          "source": "hunter-walk-b-3.raw.png"
+        },
+        {
+          "name": "hunter-roll-f-0",
+          "source": "hunter-roll-f-0.raw.png"
+        },
+        {
+          "name": "hunter-roll-f-1",
+          "source": "hunter-roll-f-1.raw.png"
+        },
+        {
+          "name": "hunter-roll-b-0",
+          "source": "hunter-roll-b-0.raw.png"
+        },
+        {
+          "name": "hunter-roll-b-1",
+          "source": "hunter-roll-b-1.raw.png"
+        },
+        {
+          "name": "convict-idle-0",
+          "source": "convict-idle-0.raw.png"
+        },
+        {
+          "name": "convict-idle-1",
+          "source": "convict-idle-1.raw.png"
+        },
+        {
+          "name": "convict-walk-f-0",
+          "source": "convict-walk-f-0.raw.png"
+        },
+        {
+          "name": "convict-walk-f-1",
+          "source": "convict-walk-f-1.raw.png"
+        },
+        {
+          "name": "convict-walk-f-2",
+          "source": "convict-walk-f-2.raw.png"
+        },
+        {
+          "name": "convict-walk-f-3",
+          "source": "convict-walk-f-3.raw.png"
+        },
+        {
+          "name": "convict-walk-s-0",
+          "source": "convict-walk-s-0.raw.png"
+        },
+        {
+          "name": "convict-walk-s-1",
+          "source": "convict-walk-s-1.raw.png"
+        },
+        {
+          "name": "convict-walk-b-0",
+          "source": "convict-walk-b-0.raw.png"
+        },
+        {
+          "name": "convict-walk-b-1",
+          "source": "convict-walk-b-1.raw.png"
+        },
+        {
+          "name": "convict-walk-b-2",
+          "source": "convict-walk-b-2.raw.png"
+        },
+        {
+          "name": "convict-walk-b-3",
+          "source": "convict-walk-b-3.raw.png"
+        },
+        {
+          "name": "convict-roll-f-0",
+          "source": "convict-roll-f-0.raw.png"
+        },
+        {
+          "name": "convict-roll-f-1",
+          "source": "convict-roll-f-1.raw.png"
+        },
+        {
+          "name": "convict-roll-b-0",
+          "source": "convict-roll-b-0.raw.png"
+        },
+        {
+          "name": "convict-roll-b-1",
+          "source": "convict-roll-b-1.raw.png"
+        },
+        {
+          "name": "pilot-idle-0",
+          "source": "pilot-idle-0.raw.png"
+        },
+        {
+          "name": "pilot-idle-1",
+          "source": "pilot-idle-1.raw.png"
+        },
+        {
+          "name": "pilot-walk-f-0",
+          "source": "pilot-walk-f-0.raw.png"
+        },
+        {
+          "name": "pilot-walk-f-1",
+          "source": "pilot-walk-f-1.raw.png"
+        },
+        {
+          "name": "pilot-walk-f-2",
+          "source": "pilot-walk-f-2.raw.png"
+        },
+        {
+          "name": "pilot-walk-f-3",
+          "source": "pilot-walk-f-3.raw.png"
+        },
+        {
+          "name": "pilot-walk-s-0",
+          "source": "pilot-walk-s-0.raw.png"
+        },
+        {
+          "name": "pilot-walk-s-1",
+          "source": "pilot-walk-s-1.raw.png"
+        },
+        {
+          "name": "pilot-walk-b-0",
+          "source": "pilot-walk-b-0.raw.png"
+        },
+        {
+          "name": "pilot-walk-b-1",
+          "source": "pilot-walk-b-1.raw.png"
+        },
+        {
+          "name": "pilot-walk-b-2",
+          "source": "pilot-walk-b-2.raw.png"
+        },
+        {
+          "name": "pilot-walk-b-3",
+          "source": "pilot-walk-b-3.raw.png"
+        },
+        {
+          "name": "pilot-roll-f-0",
+          "source": "pilot-roll-f-0.raw.png"
+        },
+        {
+          "name": "pilot-roll-f-1",
+          "source": "pilot-roll-f-1.raw.png"
+        },
+        {
+          "name": "pilot-roll-b-0",
+          "source": "pilot-roll-b-0.raw.png"
+        },
+        {
+          "name": "pilot-roll-b-1",
+          "source": "pilot-roll-b-1.raw.png"
+        }
+      ],
+      "animations": {
+        "marine-idle": {
+          "frames": [0, 1],
+          "fps": 3,
+          "loop": true
+        },
+        "marine-run": {
+          "frames": [2, 3, 4, 5],
+          "fps": 10,
+          "loop": true
+        },
+        "marine-side-run": {
+          "frames": [6, 7],
+          "fps": 8,
+          "loop": true
+        },
+        "marine-back-idle": {
+          "frames": [8, 9],
+          "fps": 3,
+          "loop": true
+        },
+        "marine-back-run": {
+          "frames": [8, 9, 10, 11],
+          "fps": 10,
+          "loop": true
+        },
+        "marine-roll-front": {
+          "frames": [12, 13],
+          "fps": 8,
+          "loop": false
+        },
+        "marine-roll-back": {
+          "frames": [14, 15],
+          "fps": 8,
+          "loop": false
+        },
+        "marine-roll": {
+          "frames": [12, 13],
+          "fps": 8,
+          "loop": true
+        },
+        "hunter-idle": {
+          "frames": [16, 17],
+          "fps": 3,
+          "loop": true
+        },
+        "hunter-run": {
+          "frames": [18, 19, 20, 21],
+          "fps": 10,
+          "loop": true
+        },
+        "hunter-side-run": {
+          "frames": [22, 23],
+          "fps": 8,
+          "loop": true
+        },
+        "hunter-back-idle": {
+          "frames": [24, 25],
+          "fps": 3,
+          "loop": true
+        },
+        "hunter-back-run": {
+          "frames": [24, 25, 26, 27],
+          "fps": 10,
+          "loop": true
+        },
+        "hunter-roll-front": {
+          "frames": [28, 29],
+          "fps": 8,
+          "loop": false
+        },
+        "hunter-roll-back": {
+          "frames": [30, 31],
+          "fps": 8,
+          "loop": false
+        },
+        "hunter-roll": {
+          "frames": [28, 29],
+          "fps": 8,
+          "loop": true
+        },
+        "convict-idle": {
+          "frames": [32, 33],
+          "fps": 3,
+          "loop": true
+        },
+        "convict-run": {
+          "frames": [34, 35, 36, 37],
+          "fps": 10,
+          "loop": true
+        },
+        "convict-side-run": {
+          "frames": [38, 39],
+          "fps": 8,
+          "loop": true
+        },
+        "convict-back-idle": {
+          "frames": [40, 41],
+          "fps": 3,
+          "loop": true
+        },
+        "convict-back-run": {
+          "frames": [40, 41, 42, 43],
+          "fps": 10,
+          "loop": true
+        },
+        "convict-roll-front": {
+          "frames": [44, 45],
+          "fps": 8,
+          "loop": false
+        },
+        "convict-roll-back": {
+          "frames": [46, 47],
+          "fps": 8,
+          "loop": false
+        },
+        "convict-roll": {
+          "frames": [44, 45],
+          "fps": 8,
+          "loop": true
+        },
+        "pilot-idle": {
+          "frames": [48, 49],
+          "fps": 3,
+          "loop": true
+        },
+        "pilot-run": {
+          "frames": [50, 51, 52, 53],
+          "fps": 10,
+          "loop": true
+        },
+        "pilot-side-run": {
+          "frames": [54, 55],
+          "fps": 8,
+          "loop": true
+        },
+        "pilot-back-idle": {
+          "frames": [56, 57],
+          "fps": 3,
+          "loop": true
+        },
+        "pilot-back-run": {
+          "frames": [56, 57, 58, 59],
+          "fps": 10,
+          "loop": true
+        },
+        "pilot-roll-front": {
+          "frames": [60, 61],
+          "fps": 8,
+          "loop": false
+        },
+        "pilot-roll-back": {
+          "frames": [62, 63],
+          "fps": 8,
+          "loop": false
+        },
+        "pilot-roll": {
+          "frames": [60, 61],
+          "fps": 8,
+          "loop": true
+        }
+      }
+    },
+    {
+      "id": "gundead",
+      "kind": "spritesheet",
+      "cellSize": [72, 84],
+      "hiDpiScale": 2,
+      "padding": 4,
+      "anchor": "bottom-center",
+      "scaleMode": "match-base",
+      "format": "png",
+      "columns": 10,
+      "bleed": false,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "bullet-kin-0",
+          "source": "bullet-kin-0.raw.png"
+        },
+        {
+          "name": "bullet-kin-1",
+          "source": "bullet-kin-1.raw.png"
+        },
+        {
+          "name": "bullet-kin-attack",
+          "source": "bullet-kin-attack.raw.png"
+        },
+        {
+          "name": "bullet-kin-corpse",
+          "source": "bullet-kin-corpse.raw.png"
+        },
+        {
+          "name": "red-shotgun-0",
+          "source": "red-shotgun-0.raw.png"
+        },
+        {
+          "name": "red-shotgun-1",
+          "source": "red-shotgun-1.raw.png"
+        },
+        {
+          "name": "red-shotgun-attack",
+          "source": "red-shotgun-attack.raw.png"
+        },
+        {
+          "name": "red-shotgun-corpse",
+          "source": "red-shotgun-corpse.raw.png"
+        },
+        {
+          "name": "blue-shotgun-0",
+          "source": "blue-shotgun-0.raw.png"
+        },
+        {
+          "name": "blue-shotgun-1",
+          "source": "blue-shotgun-1.raw.png"
+        },
+        {
+          "name": "blue-shotgun-attack",
+          "source": "blue-shotgun-attack.raw.png"
+        },
+        {
+          "name": "blue-shotgun-corpse",
+          "source": "blue-shotgun-corpse.raw.png"
+        },
+        {
+          "name": "bullet-bat-0",
+          "source": "bullet-bat-0.raw.png"
+        },
+        {
+          "name": "bullet-bat-1",
+          "source": "bullet-bat-1.raw.png"
+        },
+        {
+          "name": "bullet-bat-attack",
+          "source": "bullet-bat-attack.raw.png"
+        },
+        {
+          "name": "bullet-bat-corpse",
+          "source": "bullet-bat-corpse.raw.png"
+        },
+        {
+          "name": "bookllet-0",
+          "source": "bookllet-0.raw.png"
+        },
+        {
+          "name": "bookllet-1",
+          "source": "bookllet-1.raw.png"
+        },
+        {
+          "name": "bookllet-attack",
+          "source": "bookllet-attack.raw.png"
+        },
+        {
+          "name": "bookllet-corpse",
+          "source": "bookllet-corpse.raw.png"
+        },
+        {
+          "name": "blobulon-0",
+          "source": "blobulon-0.raw.png"
+        },
+        {
+          "name": "blobulon-1",
+          "source": "blobulon-1.raw.png"
+        },
+        {
+          "name": "blobulon-attack",
+          "source": "blobulon-attack.raw.png"
+        },
+        {
+          "name": "blobulon-corpse",
+          "source": "blobulon-corpse.raw.png"
+        },
+        {
+          "name": "mini-blobulon-0",
+          "source": "mini-blobulon-0.raw.png"
+        },
+        {
+          "name": "mini-blobulon-1",
+          "source": "mini-blobulon-1.raw.png"
+        },
+        {
+          "name": "mini-blobulon-attack",
+          "source": "mini-blobulon-attack.raw.png"
+        },
+        {
+          "name": "mini-blobulon-corpse",
+          "source": "mini-blobulon-corpse.raw.png"
+        },
+        {
+          "name": "gun-nut-0",
+          "source": "gun-nut-0.raw.png"
+        },
+        {
+          "name": "gun-nut-1",
+          "source": "gun-nut-1.raw.png"
+        },
+        {
+          "name": "gun-nut-attack",
+          "source": "gun-nut-attack.raw.png"
+        },
+        {
+          "name": "gun-nut-corpse",
+          "source": "gun-nut-corpse.raw.png"
+        },
+        {
+          "name": "gun-cultist-0",
+          "source": "gun-cultist-0.raw.png"
+        },
+        {
+          "name": "gun-cultist-1",
+          "source": "gun-cultist-1.raw.png"
+        },
+        {
+          "name": "gun-cultist-attack",
+          "source": "gun-cultist-attack.raw.png"
+        },
+        {
+          "name": "gun-cultist-corpse",
+          "source": "gun-cultist-corpse.raw.png"
+        },
+        {
+          "name": "chancellor-0",
+          "source": "chancellor-0.raw.png"
+        },
+        {
+          "name": "chancellor-1",
+          "source": "chancellor-1.raw.png"
+        },
+        {
+          "name": "chancellor-attack",
+          "source": "chancellor-attack.raw.png"
+        },
+        {
+          "name": "chancellor-corpse",
+          "source": "chancellor-corpse.raw.png"
+        },
+        {
+          "name": "pinhead-0",
+          "source": "pinhead-0.raw.png"
+        },
+        {
+          "name": "pinhead-1",
+          "source": "pinhead-1.raw.png"
+        },
+        {
+          "name": "pinhead-attack",
+          "source": "pinhead-attack.raw.png"
+        },
+        {
+          "name": "pinhead-corpse",
+          "source": "pinhead-corpse.raw.png"
+        },
+        {
+          "name": "rubber-kin-0",
+          "source": "rubber-kin-0.raw.png"
+        },
+        {
+          "name": "rubber-kin-1",
+          "source": "rubber-kin-1.raw.png"
+        },
+        {
+          "name": "rubber-kin-attack",
+          "source": "rubber-kin-attack.raw.png"
+        },
+        {
+          "name": "rubber-kin-corpse",
+          "source": "rubber-kin-corpse.raw.png"
+        },
+        {
+          "name": "spent-0",
+          "source": "spent-0.raw.png"
+        },
+        {
+          "name": "spent-1",
+          "source": "spent-1.raw.png"
+        },
+        {
+          "name": "spent-attack",
+          "source": "spent-attack.raw.png"
+        },
+        {
+          "name": "spent-corpse",
+          "source": "spent-corpse.raw.png"
+        },
+        {
+          "name": "cubulon-0",
+          "source": "cubulon-0.raw.png"
+        },
+        {
+          "name": "cubulon-1",
+          "source": "cubulon-1.raw.png"
+        },
+        {
+          "name": "cubulon-attack",
+          "source": "cubulon-attack.raw.png"
+        },
+        {
+          "name": "cubulon-corpse",
+          "source": "cubulon-corpse.raw.png"
+        },
+        {
+          "name": "lead-maiden-0",
+          "source": "lead-maiden-0.raw.png"
+        },
+        {
+          "name": "lead-maiden-1",
+          "source": "lead-maiden-1.raw.png"
+        },
+        {
+          "name": "lead-maiden-attack",
+          "source": "lead-maiden-attack.raw.png"
+        },
+        {
+          "name": "lead-maiden-corpse",
+          "source": "lead-maiden-corpse.raw.png"
+        },
+        {
+          "name": "veteran-kin-0",
+          "source": "veteran-kin-0.raw.png"
+        },
+        {
+          "name": "veteran-kin-1",
+          "source": "veteran-kin-1.raw.png"
+        },
+        {
+          "name": "veteran-kin-attack",
+          "source": "veteran-kin-attack.raw.png"
+        },
+        {
+          "name": "veteran-kin-corpse",
+          "source": "veteran-kin-corpse.raw.png"
+        },
+        {
+          "name": "sniper-shell-0",
+          "source": "sniper-shell-0.raw.png"
+        },
+        {
+          "name": "sniper-shell-1",
+          "source": "sniper-shell-1.raw.png"
+        },
+        {
+          "name": "sniper-shell-attack",
+          "source": "sniper-shell-attack.raw.png"
+        },
+        {
+          "name": "sniper-shell-corpse",
+          "source": "sniper-shell-corpse.raw.png"
+        },
+        {
+          "name": "phaser-spider-0",
+          "source": "phaser-spider-0.raw.png"
+        },
+        {
+          "name": "phaser-spider-1",
+          "source": "phaser-spider-1.raw.png"
+        },
+        {
+          "name": "phaser-spider-attack",
+          "source": "phaser-spider-attack.raw.png"
+        },
+        {
+          "name": "phaser-spider-corpse",
+          "source": "phaser-spider-corpse.raw.png"
+        },
+        {
+          "name": "shelleton-0",
+          "source": "shelleton-0.raw.png"
+        },
+        {
+          "name": "shelleton-1",
+          "source": "shelleton-1.raw.png"
+        },
+        {
+          "name": "shelleton-attack",
+          "source": "shelleton-attack.raw.png"
+        },
+        {
+          "name": "shelleton-corpse",
+          "source": "shelleton-corpse.raw.png"
+        },
+        {
+          "name": "chest-mimic-0",
+          "source": "chest-mimic-0.raw.png"
+        },
+        {
+          "name": "chest-mimic-1",
+          "source": "chest-mimic-1.raw.png"
+        },
+        {
+          "name": "chest-mimic-attack",
+          "source": "chest-mimic-attack.raw.png"
+        },
+        {
+          "name": "chest-mimic-corpse",
+          "source": "chest-mimic-corpse.raw.png"
+        },
+        {
+          "name": "beadie-0",
+          "source": "beadie-0.raw.png"
+        },
+        {
+          "name": "beadie-1",
+          "source": "beadie-1.raw.png"
+        },
+        {
+          "name": "beadie-attack",
+          "source": "beadie-attack.raw.png"
+        },
+        {
+          "name": "beadie-corpse",
+          "source": "beadie-corpse.raw.png"
+        },
+        {
+          "name": "dragun-knife-0",
+          "source": "dragun-knife-0.raw.png"
+        },
+        {
+          "name": "dragun-knife-1",
+          "source": "dragun-knife-1.raw.png"
+        },
+        {
+          "name": "dragun-knife-attack",
+          "source": "dragun-knife-attack.raw.png"
+        },
+        {
+          "name": "dragun-knife-corpse",
+          "source": "dragun-knife-corpse.raw.png"
+        },
+        {
+          "name": "lead-maiden-closed",
+          "source": "lead-maiden-closed.raw.png"
+        },
+        {
+          "name": "shelleton-skull",
+          "source": "shelleton-skull.raw.png"
+        }
+      ],
+      "animations": {
+        "bullet-kin": {
+          "frames": [0, 1],
+          "fps": 6,
+          "loop": true
+        },
+        "bullet-kin-attack": {
+          "frames": [2, 0],
+          "fps": 8,
+          "loop": true
+        },
+        "red-shotgun": {
+          "frames": [4, 5],
+          "fps": 6,
+          "loop": true
+        },
+        "red-shotgun-attack": {
+          "frames": [6, 4],
+          "fps": 8,
+          "loop": true
+        },
+        "blue-shotgun": {
+          "frames": [8, 9],
+          "fps": 6,
+          "loop": true
+        },
+        "blue-shotgun-attack": {
+          "frames": [10, 8],
+          "fps": 8,
+          "loop": true
+        },
+        "bullet-bat": {
+          "frames": [12, 13],
+          "fps": 10,
+          "loop": true
+        },
+        "bullet-bat-attack": {
+          "frames": [14, 12],
+          "fps": 8,
+          "loop": true
+        },
+        "bookllet": {
+          "frames": [16, 17],
+          "fps": 6,
+          "loop": true
+        },
+        "bookllet-attack": {
+          "frames": [18, 16],
+          "fps": 8,
+          "loop": true
+        },
+        "blobulon": {
+          "frames": [20, 21],
+          "fps": 6,
+          "loop": true
+        },
+        "blobulon-attack": {
+          "frames": [22, 20],
+          "fps": 8,
+          "loop": true
+        },
+        "mini-blobulon": {
+          "frames": [24, 25],
+          "fps": 6,
+          "loop": true
+        },
+        "mini-blobulon-attack": {
+          "frames": [26, 24],
+          "fps": 8,
+          "loop": true
+        },
+        "gun-nut": {
+          "frames": [28, 29],
+          "fps": 6,
+          "loop": true
+        },
+        "gun-nut-attack": {
+          "frames": [30, 28],
+          "fps": 8,
+          "loop": true
+        },
+        "gun-cultist": {
+          "frames": [32, 33],
+          "fps": 6,
+          "loop": true
+        },
+        "gun-cultist-attack": {
+          "frames": [34, 32],
+          "fps": 8,
+          "loop": true
+        },
+        "chancellor": {
+          "frames": [36, 37],
+          "fps": 6,
+          "loop": true
+        },
+        "chancellor-attack": {
+          "frames": [38, 36],
+          "fps": 8,
+          "loop": true
+        },
+        "pinhead": {
+          "frames": [40, 41],
+          "fps": 6,
+          "loop": true
+        },
+        "pinhead-attack": {
+          "frames": [42, 40],
+          "fps": 8,
+          "loop": true
+        },
+        "rubber-kin": {
+          "frames": [44, 45],
+          "fps": 6,
+          "loop": true
+        },
+        "rubber-kin-attack": {
+          "frames": [46, 44],
+          "fps": 8,
+          "loop": true
+        },
+        "spent": {
+          "frames": [48, 49],
+          "fps": 6,
+          "loop": true
+        },
+        "spent-attack": {
+          "frames": [50, 48],
+          "fps": 8,
+          "loop": true
+        },
+        "cubulon": {
+          "frames": [52, 53],
+          "fps": 6,
+          "loop": true
+        },
+        "cubulon-attack": {
+          "frames": [54, 52],
+          "fps": 8,
+          "loop": true
+        },
+        "lead-maiden": {
+          "frames": [56, 57],
+          "fps": 6,
+          "loop": true
+        },
+        "lead-maiden-attack": {
+          "frames": [58, 56],
+          "fps": 8,
+          "loop": true
+        },
+        "veteran-kin": {
+          "frames": [60, 61],
+          "fps": 6,
+          "loop": true
+        },
+        "veteran-kin-attack": {
+          "frames": [62, 60],
+          "fps": 8,
+          "loop": true
+        },
+        "sniper-shell": {
+          "frames": [64, 65],
+          "fps": 6,
+          "loop": true
+        },
+        "sniper-shell-attack": {
+          "frames": [66, 64],
+          "fps": 8,
+          "loop": true
+        },
+        "phaser-spider": {
+          "frames": [68, 69],
+          "fps": 6,
+          "loop": true
+        },
+        "phaser-spider-attack": {
+          "frames": [70, 68],
+          "fps": 8,
+          "loop": true
+        },
+        "shelleton": {
+          "frames": [72, 73],
+          "fps": 6,
+          "loop": true
+        },
+        "shelleton-attack": {
+          "frames": [74, 72],
+          "fps": 8,
+          "loop": true
+        },
+        "chest-mimic": {
+          "frames": [76, 77],
+          "fps": 6,
+          "loop": true
+        },
+        "chest-mimic-attack": {
+          "frames": [78, 76],
+          "fps": 8,
+          "loop": true
+        },
+        "beadie": {
+          "frames": [80, 81],
+          "fps": 10,
+          "loop": true
+        },
+        "beadie-attack": {
+          "frames": [82, 80],
+          "fps": 8,
+          "loop": true
+        },
+        "dragun-knife": {
+          "frames": [84, 85],
+          "fps": 6,
+          "loop": true
+        },
+        "dragun-knife-attack": {
+          "frames": [86, 84],
+          "fps": 8,
+          "loop": true
+        }
+      }
+    },
+    {
+      "id": "bosses",
+      "kind": "spritesheet",
+      "cellSize": [192, 192],
+      "hiDpiScale": 2,
+      "padding": 4,
+      "anchor": "bottom-center",
+      "scaleMode": "match-base",
+      "format": "png",
+      "columns": 6,
+      "bleed": false,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "bullet-king-0",
+          "source": "bullet-king-0.raw.png"
+        },
+        {
+          "name": "bullet-king-1",
+          "source": "bullet-king-1.raw.png"
+        },
+        {
+          "name": "bullet-king-attack",
+          "source": "bullet-king-attack.raw.png"
+        },
+        {
+          "name": "trigger-smiley-0",
+          "source": "trigger-smiley-0.raw.png"
+        },
+        {
+          "name": "trigger-smiley-1",
+          "source": "trigger-smiley-1.raw.png"
+        },
+        {
+          "name": "trigger-smiley-attack",
+          "source": "trigger-smiley-attack.raw.png"
+        },
+        {
+          "name": "trigger-shades-0",
+          "source": "trigger-shades-0.raw.png"
+        },
+        {
+          "name": "trigger-shades-1",
+          "source": "trigger-shades-1.raw.png"
+        },
+        {
+          "name": "trigger-shades-attack",
+          "source": "trigger-shades-attack.raw.png"
+        },
+        {
+          "name": "gatling-gull-0",
+          "source": "gatling-gull-0.raw.png"
+        },
+        {
+          "name": "gatling-gull-1",
+          "source": "gatling-gull-1.raw.png"
+        },
+        {
+          "name": "gatling-gull-attack",
+          "source": "gatling-gull-attack.raw.png"
+        },
+        {
+          "name": "beholster-0",
+          "source": "beholster-0.raw.png"
+        },
+        {
+          "name": "beholster-1",
+          "source": "beholster-1.raw.png"
+        },
+        {
+          "name": "beholster-attack",
+          "source": "beholster-attack.raw.png"
+        },
+        {
+          "name": "gorgun-0",
+          "source": "gorgun-0.raw.png"
+        },
+        {
+          "name": "gorgun-1",
+          "source": "gorgun-1.raw.png"
+        },
+        {
+          "name": "gorgun-attack",
+          "source": "gorgun-attack.raw.png"
+        },
+        {
+          "name": "cannonbalrog-0",
+          "source": "cannonbalrog-0.raw.png"
+        },
+        {
+          "name": "cannonbalrog-1",
+          "source": "cannonbalrog-1.raw.png"
+        },
+        {
+          "name": "cannonbalrog-attack",
+          "source": "cannonbalrog-attack.raw.png"
+        },
+        {
+          "name": "kill-pillar-0",
+          "source": "kill-pillar-0.raw.png"
+        },
+        {
+          "name": "kill-pillar-1",
+          "source": "kill-pillar-1.raw.png"
+        },
+        {
+          "name": "kill-pillar-attack",
+          "source": "kill-pillar-attack.raw.png"
+        },
+        {
+          "name": "high-dragun-0",
+          "source": "high-dragun-0.raw.png"
+        },
+        {
+          "name": "high-dragun-1",
+          "source": "high-dragun-1.raw.png"
+        },
+        {
+          "name": "high-dragun-attack",
+          "source": "high-dragun-attack.raw.png"
+        },
+        {
+          "name": "gatling-gull-leap",
+          "source": "gatling-gull-leap.raw.png"
+        },
+        {
+          "name": "cannonbalrog-ball",
+          "source": "cannonbalrog-ball.raw.png"
+        },
+        {
+          "name": "high-dragun-heart",
+          "source": "high-dragun-heart.raw.png"
+        }
+      ],
+      "animations": {
+        "bullet-king": {
+          "frames": [0, 1],
+          "fps": 6,
+          "loop": true
+        },
+        "bullet-king-attack": {
+          "frames": [2, 1],
+          "fps": 8,
+          "loop": true
+        },
+        "trigger-smiley": {
+          "frames": [3, 4],
+          "fps": 6,
+          "loop": true
+        },
+        "trigger-smiley-attack": {
+          "frames": [5, 4],
+          "fps": 8,
+          "loop": true
+        },
+        "trigger-shades": {
+          "frames": [6, 7],
+          "fps": 6,
+          "loop": true
+        },
+        "trigger-shades-attack": {
+          "frames": [8, 7],
+          "fps": 8,
+          "loop": true
+        },
+        "gatling-gull": {
+          "frames": [9, 10],
+          "fps": 6,
+          "loop": true
+        },
+        "gatling-gull-attack": {
+          "frames": [11, 10],
+          "fps": 8,
+          "loop": true
+        },
+        "beholster": {
+          "frames": [12, 13],
+          "fps": 6,
+          "loop": true
+        },
+        "beholster-attack": {
+          "frames": [14, 13],
+          "fps": 8,
+          "loop": true
+        },
+        "gorgun": {
+          "frames": [15, 16],
+          "fps": 6,
+          "loop": true
+        },
+        "gorgun-attack": {
+          "frames": [17, 16],
+          "fps": 8,
+          "loop": true
+        },
+        "cannonbalrog": {
+          "frames": [18, 19],
+          "fps": 6,
+          "loop": true
+        },
+        "cannonbalrog-attack": {
+          "frames": [20, 19],
+          "fps": 8,
+          "loop": true
+        },
+        "kill-pillar": {
+          "frames": [21, 22],
+          "fps": 6,
+          "loop": true
+        },
+        "kill-pillar-attack": {
+          "frames": [23, 22],
+          "fps": 8,
+          "loop": true
+        },
+        "high-dragun": {
+          "frames": [24, 25],
+          "fps": 6,
+          "loop": true
+        },
+        "high-dragun-attack": {
+          "frames": [26, 25],
+          "fps": 8,
+          "loop": true
+        }
+      }
+    },
+    {
+      "id": "boss-portraits",
+      "kind": "spritesheet",
+      "cellSize": [224, 224],
+      "hiDpiScale": 2,
+      "padding": 4,
+      "anchor": "center",
+      "scaleMode": "match-base",
+      "format": "png",
+      "columns": 4,
+      "bleed": false,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "portrait-bullet-king",
+          "source": "portrait-bullet-king.raw.png"
+        },
+        {
+          "name": "portrait-trigger-twins",
+          "source": "portrait-trigger-twins.raw.png"
+        },
+        {
+          "name": "portrait-gatling-gull",
+          "source": "portrait-gatling-gull.raw.png"
+        },
+        {
+          "name": "portrait-beholster",
+          "source": "portrait-beholster.raw.png"
+        },
+        {
+          "name": "portrait-gorgun",
+          "source": "portrait-gorgun.raw.png"
+        },
+        {
+          "name": "portrait-cannonbalrog",
+          "source": "portrait-cannonbalrog.raw.png"
+        },
+        {
+          "name": "portrait-kill-pillars",
+          "source": "portrait-kill-pillars.raw.png"
+        },
+        {
+          "name": "portrait-high-dragun",
+          "source": "portrait-high-dragun.raw.png"
+        },
+        {
+          "name": "portrait-hero-marine",
+          "source": "portrait-hero-marine.raw.png"
+        },
+        {
+          "name": "portrait-hero-hunter",
+          "source": "portrait-hero-hunter.raw.png"
+        },
+        {
+          "name": "portrait-hero-convict",
+          "source": "portrait-hero-convict.raw.png"
+        },
+        {
+          "name": "portrait-hero-pilot",
+          "source": "portrait-hero-pilot.raw.png"
+        }
+      ],
+      "animations": {}
+    },
+    {
+      "id": "guns",
+      "kind": "spritesheet",
+      "cellSize": [72, 40],
+      "hiDpiScale": 2,
+      "padding": 4,
+      "anchor": "center",
+      "scaleMode": "match-base",
+      "format": "png",
+      "columns": 6,
+      "bleed": false,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "marine-sidearm",
+          "source": "marine-sidearm.raw.png"
+        },
+        {
+          "name": "rusty-sidearm",
+          "source": "rusty-sidearm.raw.png"
+        },
+        {
+          "name": "budget-revolver",
+          "source": "budget-revolver.raw.png"
+        },
+        {
+          "name": "rogue-special",
+          "source": "rogue-special.raw.png"
+        },
+        {
+          "name": "crossbow",
+          "source": "crossbow.raw.png"
+        },
+        {
+          "name": "sawed-off",
+          "source": "sawed-off.raw.png"
+        },
+        {
+          "name": "ak-47",
+          "source": "ak-47.raw.png"
+        },
+        {
+          "name": "shotgun-full",
+          "source": "shotgun-full.raw.png"
+        },
+        {
+          "name": "laser-rifle",
+          "source": "laser-rifle.raw.png"
+        },
+        {
+          "name": "rpg-launcher",
+          "source": "rpg-launcher.raw.png"
+        },
+        {
+          "name": "hexagun",
+          "source": "hexagun.raw.png"
+        },
+        {
+          "name": "scrambler",
+          "source": "scrambler.raw.png"
+        },
+        {
+          "name": "demon-head",
+          "source": "demon-head.raw.png"
+        },
+        {
+          "name": "proton-backpack",
+          "source": "proton-backpack.raw.png"
+        },
+        {
+          "name": "flamethrower",
+          "source": "flamethrower.raw.png"
+        },
+        {
+          "name": "mega-douser",
+          "source": "mega-douser.raw.png"
+        },
+        {
+          "name": "megahand",
+          "source": "megahand.raw.png"
+        },
+        {
+          "name": "railgun",
+          "source": "railgun.raw.png"
+        },
+        {
+          "name": "blasphemy",
+          "source": "blasphemy.raw.png"
+        },
+        {
+          "name": "casey",
+          "source": "casey.raw.png"
+        },
+        {
+          "name": "magnum",
+          "source": "magnum.raw.png"
+        },
+        {
+          "name": "thompson",
+          "source": "thompson.raw.png"
+        },
+        {
+          "name": "sniper-rifle",
+          "source": "sniper-rifle.raw.png"
+        },
+        {
+          "name": "shock-rifle",
+          "source": "shock-rifle.raw.png"
+        }
+      ],
+      "animations": {}
+    },
+    {
+      "id": "pickups",
+      "kind": "spritesheet",
+      "cellSize": [48, 48],
+      "hiDpiScale": 2,
+      "padding": 4,
+      "anchor": "center",
+      "scaleMode": "match-base",
+      "format": "png",
+      "columns": 5,
+      "bleed": false,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "heart-full",
+          "source": "heart-full.raw.png"
+        },
+        {
+          "name": "heart-half",
+          "source": "heart-half.raw.png"
+        },
+        {
+          "name": "heart-empty",
+          "source": "heart-empty.raw.png"
+        },
+        {
+          "name": "armor",
+          "source": "armor.raw.png"
+        },
+        {
+          "name": "blank",
+          "source": "blank.raw.png"
+        },
+        {
+          "name": "key",
+          "source": "key.raw.png"
+        },
+        {
+          "name": "casing",
+          "source": "casing.raw.png"
+        },
+        {
+          "name": "ammo-box",
+          "source": "ammo-box.raw.png"
+        },
+        {
+          "name": "spread-ammo-box",
+          "source": "spread-ammo-box.raw.png"
+        },
+        {
+          "name": "master-round",
+          "source": "master-round.raw.png"
+        },
+        {
+          "name": "dog-idle",
+          "source": "dog-idle.raw.png"
+        },
+        {
+          "name": "dog-run",
+          "source": "dog-run.raw.png"
+        },
+        {
+          "name": "hegemony-credit",
+          "source": "hegemony-credit.raw.png"
+        },
+        {
+          "name": "curse-skull",
+          "source": "curse-skull.raw.png"
+        },
+        {
+          "name": "synergy-arrow",
+          "source": "synergy-arrow.raw.png"
+        },
+        {
+          "name": "dog-bark",
+          "source": "dog-bark.raw.png"
+        },
+        {
+          "name": "dog-dig",
+          "source": "dog-dig.raw.png"
+        }
+      ],
+      "animations": {
+        "dog-idle": {
+          "frames": [10],
+          "fps": 4,
+          "loop": true
+        },
+        "dog-run": {
+          "frames": [10, 11],
+          "fps": 8,
+          "loop": true
+        },
+        "dog-bark": {
+          "frames": [15, 10],
+          "fps": 6,
+          "loop": true
+        },
+        "dog-dig": {
+          "frames": [16, 11],
+          "fps": 7,
+          "loop": true
+        }
+      }
+    },
+    {
+      "id": "items",
+      "kind": "spritesheet",
+      "cellSize": [48, 48],
+      "hiDpiScale": 2,
+      "padding": 4,
+      "anchor": "center",
+      "scaleMode": "match-base",
+      "format": "png",
+      "columns": 6,
+      "bleed": false,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "active-supply-drop",
+          "source": "active-supply-drop.raw.png"
+        },
+        {
+          "name": "active-trusty-lockpicks",
+          "source": "active-trusty-lockpicks.raw.png"
+        },
+        {
+          "name": "active-molotov",
+          "source": "active-molotov.raw.png"
+        },
+        {
+          "name": "active-medkit",
+          "source": "active-medkit.raw.png"
+        },
+        {
+          "name": "active-potion-of-lead-skin",
+          "source": "active-potion-of-lead-skin.raw.png"
+        },
+        {
+          "name": "active-bomb",
+          "source": "active-bomb.raw.png"
+        },
+        {
+          "name": "active-ice-cube",
+          "source": "active-ice-cube.raw.png"
+        },
+        {
+          "name": "active-double-vision",
+          "source": "active-double-vision.raw.png"
+        },
+        {
+          "name": "active-elder-blank",
+          "source": "active-elder-blank.raw.png"
+        },
+        {
+          "name": "active-chaff-grenade",
+          "source": "active-chaff-grenade.raw.png"
+        },
+        {
+          "name": "passive-military-training",
+          "source": "passive-military-training.raw.png"
+        },
+        {
+          "name": "passive-dog-sense",
+          "source": "passive-dog-sense.raw.png"
+        },
+        {
+          "name": "passive-enraging-photo",
+          "source": "passive-enraging-photo.raw.png"
+        },
+        {
+          "name": "passive-disarming-personality",
+          "source": "passive-disarming-personality.raw.png"
+        },
+        {
+          "name": "passive-heart-holster",
+          "source": "passive-heart-holster.raw.png"
+        },
+        {
+          "name": "passive-fat-bullets",
+          "source": "passive-fat-bullets.raw.png"
+        },
+        {
+          "name": "passive-scope",
+          "source": "passive-scope.raw.png"
+        },
+        {
+          "name": "passive-shotgun-coffee",
+          "source": "passive-shotgun-coffee.raw.png"
+        },
+        {
+          "name": "passive-omega-bullets",
+          "source": "passive-omega-bullets.raw.png"
+        },
+        {
+          "name": "passive-table-tech-blank",
+          "source": "passive-table-tech-blank.raw.png"
+        },
+        {
+          "name": "passive-bouncy-bullets",
+          "source": "passive-bouncy-bullets.raw.png"
+        },
+        {
+          "name": "passive-armor-vest",
+          "source": "passive-armor-vest.raw.png"
+        },
+        {
+          "name": "passive-master-round",
+          "source": "passive-master-round.raw.png"
+        },
+        {
+          "name": "passive-table-tech-sight",
+          "source": "passive-table-tech-sight.raw.png"
+        },
+        {
+          "name": "passive-table-tech-rage",
+          "source": "passive-table-tech-rage.raw.png"
+        },
+        {
+          "name": "passive-homing-bullets",
+          "source": "passive-homing-bullets.raw.png"
+        },
+        {
+          "name": "passive-heavy-bullets",
+          "source": "passive-heavy-bullets.raw.png"
+        },
+        {
+          "name": "passive-frost-bullets",
+          "source": "passive-frost-bullets.raw.png"
+        },
+        {
+          "name": "passive-battery-bullets",
+          "source": "passive-battery-bullets.raw.png"
+        },
+        {
+          "name": "passive-alpha-bullets",
+          "source": "passive-alpha-bullets.raw.png"
+        },
+        {
+          "name": "passive-cursed-bullets",
+          "source": "passive-cursed-bullets.raw.png"
+        },
+        {
+          "name": "passive-junk",
+          "source": "passive-junk.raw.png"
+        }
+      ],
+      "animations": {}
+    },
+    {
+      "id": "props",
+      "kind": "spritesheet",
+      "cellSize": [88, 72],
+      "hiDpiScale": 2,
+      "padding": 4,
+      "anchor": "center",
+      "scaleMode": "match-base",
+      "format": "png",
+      "columns": 6,
+      "bleed": false,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "table-flat",
+          "source": "table-flat.raw.png"
+        },
+        {
+          "name": "table-flipped",
+          "source": "table-flipped.raw.png"
+        },
+        {
+          "name": "table-flat-vert",
+          "source": "table-flat-vert.raw.png"
+        },
+        {
+          "name": "table-flipped-vert",
+          "source": "table-flipped-vert.raw.png"
+        },
+        {
+          "name": "chest-brown",
+          "source": "chest-brown.raw.png"
+        },
+        {
+          "name": "chest-blue",
+          "source": "chest-blue.raw.png"
+        },
+        {
+          "name": "chest-green",
+          "source": "chest-green.raw.png"
+        },
+        {
+          "name": "chest-red",
+          "source": "chest-red.raw.png"
+        },
+        {
+          "name": "chest-black",
+          "source": "chest-black.raw.png"
+        },
+        {
+          "name": "chest-open",
+          "source": "chest-open.raw.png"
+        },
+        {
+          "name": "chest-brown-open",
+          "source": "chest-brown-open.raw.png"
+        },
+        {
+          "name": "chest-blue-open",
+          "source": "chest-blue-open.raw.png"
+        },
+        {
+          "name": "chest-green-open",
+          "source": "chest-green-open.raw.png"
+        },
+        {
+          "name": "chest-red-open",
+          "source": "chest-red-open.raw.png"
+        },
+        {
+          "name": "chest-black-open",
+          "source": "chest-black-open.raw.png"
+        },
+        {
+          "name": "barrel",
+          "source": "barrel.raw.png"
+        },
+        {
+          "name": "barrel-explosive",
+          "source": "barrel-explosive.raw.png"
+        },
+        {
+          "name": "barrel-water",
+          "source": "barrel-water.raw.png"
+        },
+        {
+          "name": "barrel-poison",
+          "source": "barrel-poison.raw.png"
+        },
+        {
+          "name": "crate",
+          "source": "crate.raw.png"
+        },
+        {
+          "name": "pot",
+          "source": "pot.raw.png"
+        },
+        {
+          "name": "bello",
+          "source": "bello.raw.png"
+        },
+        {
+          "name": "bello-angry",
+          "source": "bello-angry.raw.png"
+        },
+        {
+          "name": "heart-dispenser",
+          "source": "heart-dispenser.raw.png"
+        },
+        {
+          "name": "junk",
+          "source": "junk.raw.png"
+        },
+        {
+          "name": "chest-mimic-blink",
+          "source": "chest-mimic-blink.raw.png"
+        },
+        {
+          "name": "shrine-dice",
+          "source": "shrine-dice.raw.png"
+        },
+        {
+          "name": "shrine-angel",
+          "source": "shrine-angel.raw.png"
+        },
+        {
+          "name": "shrine-cleanse",
+          "source": "shrine-cleanse.raw.png"
+        },
+        {
+          "name": "npc-sell-creep",
+          "source": "npc-sell-creep.raw.png"
+        },
+        {
+          "name": "npc-cursula",
+          "source": "npc-cursula.raw.png"
+        },
+        {
+          "name": "breach-orb-table",
+          "source": "breach-orb-table.raw.png"
+        },
+        {
+          "name": "breach-couch",
+          "source": "breach-couch.raw.png"
+        },
+        {
+          "name": "breach-ox-stand",
+          "source": "breach-ox-stand.raw.png"
+        },
+        {
+          "name": "chest-statue",
+          "source": "chest-statue.raw.png"
+        }
+      ],
+      "animations": {}
+    },
+    {
+      "id": "vfx",
+      "kind": "spritesheet",
+      "cellSize": [96, 96],
+      "hiDpiScale": 2,
+      "padding": 4,
+      "anchor": "center",
+      "scaleMode": "match-base",
+      "format": "png",
+      "columns": 6,
+      "bleed": false,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "fireball-0",
+          "source": "fireball-0.raw.png"
+        },
+        {
+          "name": "fireball-1",
+          "source": "fireball-1.raw.png"
+        },
+        {
+          "name": "fireball-2",
+          "source": "fireball-2.raw.png"
+        },
+        {
+          "name": "fireball-3",
+          "source": "fireball-3.raw.png"
+        },
+        {
+          "name": "smoke-0",
+          "source": "smoke-0.raw.png"
+        },
+        {
+          "name": "smoke-1",
+          "source": "smoke-1.raw.png"
+        },
+        {
+          "name": "smoke-2",
+          "source": "smoke-2.raw.png"
+        },
+        {
+          "name": "goop-fire",
+          "source": "goop-fire.raw.png"
+        },
+        {
+          "name": "goop-water",
+          "source": "goop-water.raw.png"
+        },
+        {
+          "name": "goop-poison",
+          "source": "goop-poison.raw.png"
+        },
+        {
+          "name": "goop-oil",
+          "source": "goop-oil.raw.png"
+        },
+        {
+          "name": "goop-electric",
+          "source": "goop-electric.raw.png"
+        },
+        {
+          "name": "spark-0",
+          "source": "spark-0.raw.png"
+        },
+        {
+          "name": "spark-1",
+          "source": "spark-1.raw.png"
+        },
+        {
+          "name": "mag-brass",
+          "source": "mag-brass.raw.png"
+        },
+        {
+          "name": "mag-red",
+          "source": "mag-red.raw.png"
+        },
+        {
+          "name": "mag-blue",
+          "source": "mag-blue.raw.png"
+        },
+        {
+          "name": "dust-0",
+          "source": "dust-0.raw.png"
+        },
+        {
+          "name": "dust-1",
+          "source": "dust-1.raw.png"
+        },
+        {
+          "name": "slash-0",
+          "source": "slash-0.raw.png"
+        },
+        {
+          "name": "slash-1",
+          "source": "slash-1.raw.png"
+        },
+        {
+          "name": "muzzle-blast-0",
+          "source": "muzzle-blast-0.raw.png",
+          "offset": [8, 0]
+        },
+        {
+          "name": "muzzle-blast-1",
+          "source": "muzzle-blast-1.raw.png",
+          "offset": [10, 0]
+        }
+      ],
+      "animations": {
+        "fireball": {
+          "frames": [0, 1, 2, 3],
+          "fps": 14,
+          "loop": false
+        },
+        "smoke": {
+          "frames": [4, 5, 6],
+          "fps": 10,
+          "loop": false
+        },
+        "spark": {
+          "frames": [12, 13],
+          "fps": 16,
+          "loop": false
+        },
+        "dust": {
+          "frames": [17, 18],
+          "fps": 12,
+          "loop": false
+        },
+        "slash": {
+          "frames": [19, 20],
+          "fps": 18,
+          "loop": false
+        },
+        "muzzle-blast": {
+          "frames": [21, 22],
+          "fps": 22,
+          "loop": false
+        }
+      }
+    }
+  ]
+}

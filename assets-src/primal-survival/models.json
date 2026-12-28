@@ -1,0 +1,542 @@
+{
+  "version": 1,
+  "gameId": "primal-survival",
+  "styleGuide": "Smooth-shaded, UV-mapped PBR prehistoric-meets-sci-fi aesthetic for Primal Survival tuned for 10-foot Xbox TV readability: 11 iconic organic smooth-sculpted Island dinosaurs facing -Y with packed Albedo+Normal+Roughness reptile scales, plumage, keratin armor, marine skin & patagium textures and articulated glTF animations; machined Ancient Relic monoliths with glowing plasma crystal cores; weathered cedar timber, woven thatch & forged-iron bases/stations; lush tropical foliage & stratified coastal boulders; and 10 tactile primitive-to-metal first-person tools.",
+  "models": [
+    {
+      "id": "dodo",
+      "kind": "character",
+      "source": "models/dinos_small.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.92,
+      "flatShading": false,
+      "maxTriangles": 3800,
+      "maxBytes": 600000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "dodo"
+      },
+      "styleNotes": "Plump slate-teal feathered body (#547886), cream belly (#DFD8C4), stubby wings, tufted tail, oversized hooked yellow-amber beak (#EEBE3C), bright yellow eyes, orange webbed feet flush on y=0."
+    },
+    {
+      "id": "dilophosaur",
+      "kind": "character",
+      "source": "models/dinos_small.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.38,
+      "flatShading": false,
+      "exportAnimations": true,
+      "requiredAnimations": ["FrillFlare"],
+      "maxTriangles": 5200,
+      "maxBytes": 720000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "dilophosaur"
+      },
+      "styleNotes": "Agile emerald-teal predator (#367C5E), twin crimson-orange semicircular head crests (#E25230), articulated Dino_FrillL/Dino_FrillR ribbed neck frills with lime-yellow membrane (#BEEE3E) & FrillFlare glTF animation."
+    },
+    {
+      "id": "parasaur",
+      "kind": "character",
+      "source": "models/dinos_herbivores.py",
+      "pivot": "bottom-center",
+      "targetHeight": 2.35,
+      "flatShading": false,
+      "maxTriangles": 6200,
+      "maxBytes": 780000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "parasaur"
+      },
+      "styleNotes": "Iconic swept-back tubular head crest, olive-jade body (#56824C) with flush contoured warm ochre-gold dorsal ridge (#DDA93A), pale cream belly (#DED4AE), broad saddle-ready back, sturdy hind legs, long tapered tail."
+    },
+    {
+      "id": "trike",
+      "kind": "character",
+      "source": "models/dinos_herbivores.py",
+      "pivot": "bottom-center",
+      "targetHeight": 2.65,
+      "flatShading": false,
+      "exportAnimations": true,
+      "requiredAnimations": ["Charge"],
+      "maxTriangles": 7000,
+      "maxBytes": 860000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "trike"
+      },
+      "styleNotes": "Armored stocky quadruped: wide scalloped bone frill edged with ivory studs, 2 long brow horns + 1 nasal horn (#F2E8CC), terracotta-ochre hide (#9A5A3A) with flush dark slate ridge, 4 stout pillar legs & Charge glTF animation."
+    },
+    {
+      "id": "raptor",
+      "kind": "character",
+      "source": "models/dinos_predators.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.85,
+      "flatShading": false,
+      "exportAnimations": true,
+      "requiredAnimations": ["Stride"],
+      "maxTriangles": 6000,
+      "maxBytes": 780000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "raptor"
+      },
+      "styleNotes": "Sleek horizontal sprinting theropod: deep crimson body (#7C3644) with dorsal tiger markings, vibrant sunset-orange head feathers & tail plume (#FA922E), curved ivory sickle claws & looped Stride glTF animation."
+    },
+    {
+      "id": "trex",
+      "kind": "character",
+      "source": "models/dinos_predators.py",
+      "pivot": "bottom-center",
+      "targetHeight": 4.8,
+      "flatShading": false,
+      "exportAnimations": true,
+      "requiredAnimations": ["Roar"],
+      "maxTriangles": 7500,
+      "maxBytes": 900000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "trex"
+      },
+      "styleNotes": "Towering apex predator with welded single-material sub-meshes: massive blocky skull, articulated Dino_Jaw with ivory fangs (#E6DCB8), fiery amber eyes (#FFA628), moss-olive hide (#3D5630), tan osteoderms & Roar glTF animation."
+    },
+    {
+      "id": "pteranodon",
+      "kind": "character",
+      "source": "models/dinos_expanded.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.45,
+      "flatShading": false,
+      "exportAnimations": true,
+      "requiredAnimations": ["WingFlap"],
+      "maxTriangles": 5000,
+      "maxBytes": 720000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "pteranodon"
+      },
+      "styleNotes": "Iconic coastal sky flyer facing -Y: slate-teal body (#4A6F76), swept crimson head crest (#C84B32), long ochre spear beak (#DFA83E), articulated Dino_WingL/Dino_WingR with amber membrane (#C28C4E) & WingFlap glTF animation."
+    },
+    {
+      "id": "stego",
+      "kind": "character",
+      "source": "models/dinos_expanded.py",
+      "pivot": "bottom-center",
+      "targetHeight": 2.85,
+      "flatShading": false,
+      "maxTriangles": 6800,
+      "maxBytes": 850000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "stego"
+      },
+      "styleNotes": "Arched-spine armored Stegosaurus facing -Y: olive-sage hide (#557448), twin alternating rows of tall crimson-ochre diamond dorsal plates (#B85334/#DF9D3A), low beaked head, tall hind legs & 4-spike ivory thagomizer tail."
+    },
+    {
+      "id": "anky",
+      "kind": "character",
+      "source": "models/dinos_expanded.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.75,
+      "flatShading": false,
+      "maxTriangles": 6800,
+      "maxBytes": 850000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "anky"
+      },
+      "styleNotes": "Heavily armored Ankylosaurus facing -Y: rust-iron hide (#7E4E38), wide charcoal dorsal carapace (#4C535A), flaring lateral ivory bone spikes (#EAE0C4), horned triangular skull & heavy fused bony tail club."
+    },
+    {
+      "id": "carno",
+      "kind": "character",
+      "source": "models/dinos_expanded.py",
+      "pivot": "bottom-center",
+      "targetHeight": 3.15,
+      "flatShading": false,
+      "maxTriangles": 6800,
+      "maxBytes": 850000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "carno"
+      },
+      "styleNotes": "Stocky crimson bull-horned Carnotaurus facing -Y: deep rust-crimson hide (#8C332B), stout bulldog snout with articulated Dino_Jaw, twin curved ivory brow horns (#ECE2C4), vestigial stubby arms & long sprinter legs."
+    },
+    {
+      "id": "megalodon",
+      "kind": "character",
+      "source": "models/dinos_expanded.py",
+      "pivot": "bottom-center",
+      "targetHeight": 2.1,
+      "flatShading": false,
+      "maxTriangles": 5500,
+      "maxBytes": 750000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "megalodon"
+      },
+      "styleNotes": "Prehistoric apex ocean shark facing -Y: torpedo slate-blue dorsal hide (#435C6E), silver-white belly (#CBD6DC), towering dorsal fin, broad pectoral fins, 5 dark gill slits, articulated Dino_Jaw with triangular ivory teeth & crescent tail."
+    },
+    {
+      "id": "alien-obelisk",
+      "kind": "environment",
+      "source": "models/landmarks.py",
+      "pivot": "bottom-center",
+      "targetHeight": 24.0,
+      "flatShading": false,
+      "maxTriangles": 6500,
+      "maxBytes": 820000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "alien-obelisk"
+      },
+      "styleNotes": "Hexagonal stepped basalt Tribute Pedestal with 6 outward-tilted angled plaza monoliths at y=0, floating gunmetal faceted spire (#33424F) with tapered Relic ribs, split upper wings, and exposed glowing crystalline emerald-cyan plasma core (#2EE8B8). Zero baked rings (animated rings rendered at runtime)."
+    },
+    {
+      "id": "supply-beacon",
+      "kind": "prop",
+      "source": "models/landmarks.py",
+      "pivot": "bottom-center",
+      "targetHeight": 2.3,
+      "flatShading": false,
+      "maxTriangles": 4200,
+      "maxBytes": 620000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "supply-beacon"
+      },
+      "styleNotes": "Octagonal alien gunmetal supply crate (#3B4D5F) with brushed alloy trim (#889DB0) on 4 splayed landing struts, faceted glowing cyan diamond prism core crystal (#4CE4FF), brushed gold collars, and top telemetry fins."
+    },
+    {
+      "id": "field-journal",
+      "kind": "prop",
+      "source": "models/landmarks.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.05,
+      "flatShading": false,
+      "maxTriangles": 3200,
+      "maxBytes": 560000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "field-journal"
+      },
+      "styleNotes": "Weathered carved stone ruin chest (#697178/#8F8776) with tarnished bronze clasps, ajar lid, glowing cyan Ancient Relic glyph seal (#4FE8FF) & rolled parchment Field Journal scroll (#E6D4A6)."
+    },
+    {
+      "id": "campfire",
+      "kind": "prop",
+      "source": "models/structures.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.72,
+      "flatShading": false,
+      "maxTriangles": 3400,
+      "maxBytes": 580000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "campfire"
+      },
+      "styleNotes": "Ring of 10 rugged grey beach stones (#6C757D), crossed charred timber logs (#5A3E2B), glowing ember bed (#D43A12), and stylized layered flame tongues (CampfireFlameOuter, CampfireFlameInner)."
+    },
+    {
+      "id": "thatch-hut",
+      "kind": "environment",
+      "source": "models/structures.py",
+      "pivot": "bottom-center",
+      "targetHeight": 3.3,
+      "flatShading": false,
+      "maxTriangles": 6200,
+      "maxBytes": 800000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "thatch-hut"
+      },
+      "styleNotes": "Classic Primal Survival beach shelter: raised lashed timber foundation (#7E5636), corner beams & braces, muted warm straw thatch walls (#B8985A) tuned for night firelight without yellow blowout, overhanging shaggy eaves & cozy bedroll."
+    },
+    {
+      "id": "wood-shelter",
+      "kind": "environment",
+      "source": "models/structures.py",
+      "pivot": "bottom-center",
+      "targetHeight": 3.45,
+      "flatShading": false,
+      "maxTriangles": 6500,
+      "maxBytes": 820000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "wood-shelter"
+      },
+      "styleNotes": "Notched horizontal log timber cabin (#7D5636) on elevated pole porch deck with front steps, open plank door (#9E7044), side window, sloped timber shingle roof (#64442A) & forged iron brackets."
+    },
+    {
+      "id": "storage-box",
+      "kind": "prop",
+      "source": "models/stations_metal.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.85,
+      "flatShading": false,
+      "maxTriangles": 3400,
+      "maxBytes": 540000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "storage-box"
+      },
+      "styleNotes": "Notched wooden plank storage chest (#926740 planks, #6B4628 timber posts & skids) with dark forged iron straps & rear hinges (#3F4852) and brass front clasp facing -Y (#D6AE4A)."
+    },
+    {
+      "id": "mortar-pestle",
+      "kind": "prop",
+      "source": "models/stations_metal.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.56,
+      "flatShading": false,
+      "maxTriangles": 2600,
+      "maxBytes": 460000,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "mortar-pestle"
+      },
+      "styleNotes": "Carved dark basalt stone bowl (#5A636B) with rim trim, crushed Sedative green herb paste (#4E9C48) & angled hardwood-and-stone pestle (#8C623B)."
+    },
+    {
+      "id": "refining-forge",
+      "kind": "prop",
+      "source": "models/stations_metal.py",
+      "pivot": "bottom-center",
+      "targetHeight": 2.15,
+      "flatShading": false,
+      "maxTriangles": 4500,
+      "maxBytes": 660000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "refining-forge"
+      },
+      "styleNotes": "Conical mortared stone-and-clay kiln smelter (#6B7279/#926A48) with forged iron bands (#464F59), side wooden bellows & glowing molten coal firemouth (#FF6A14) facing -Y."
+    },
+    {
+      "id": "smithy",
+      "kind": "prop",
+      "source": "models/stations_metal.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.45,
+      "flatShading": false,
+      "maxTriangles": 4800,
+      "maxBytes": 680000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "smithy"
+      },
+      "styleNotes": "Heavy timber blacksmith workbench (#825A36/#5C3C22) topped with forged iron horn anvil (#454F5A), polished steel face (#9AA8B6), hammer, glowing hot ingot (#F28422) & rear tool rack."
+    },
+    {
+      "id": "palm-tree",
+      "kind": "environment",
+      "source": "models/structures.py",
+      "pivot": "bottom-center",
+      "targetHeight": 7.4,
+      "flatShading": false,
+      "maxTriangles": 4200,
+      "maxBytes": 620000,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "palm-tree"
+      },
+      "styleNotes": "Gently curved segmented tropical trunk (#8A6340), 3 brown coconuts beneath crown (#5E3E28), 9 arching serrated emerald palm fronds (#3D8430, #5AA642)."
+    },
+    {
+      "id": "jungle-tree",
+      "kind": "environment",
+      "source": "models/structures.py",
+      "pivot": "bottom-center",
+      "targetHeight": 9.2,
+      "flatShading": false,
+      "maxTriangles": 4800,
+      "maxBytes": 660000,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "jungle-tree"
+      },
+      "styleNotes": "Twisted mossy tropical hardwood trunk (#6B523B) with 4 flared buttress roots flush on y=0, 4 spreading upper boughs, and layered multi-tier broadleaf emerald canopy (#2B622D, #3F8436, #5EA645)."
+    },
+    {
+      "id": "island-boulder",
+      "kind": "environment",
+      "source": "models/structures.py",
+      "pivot": "bottom-center",
+      "targetHeight": 2.1,
+      "flatShading": false,
+      "maxTriangles": 3200,
+      "maxBytes": 520000,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "island-boulder"
+      },
+      "styleNotes": "Chunky multifaceted weathered coastal slate rock boulder (#6B747C) seated flush on y=0 with lighter limestone ridge facets (#929082) and subtle flint-ochre strata (#9C7E5A)."
+    },
+    {
+      "id": "berry-bush",
+      "kind": "environment",
+      "source": "models/structures.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.15,
+      "flatShading": false,
+      "maxTriangles": 3600,
+      "maxBytes": 580000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "berry-bush"
+      },
+      "styleNotes": "Layered dark-green (#2D6B2C) and sunlit emerald (#4C963A) tropical shrub clusters over woody stems (#5E452F), studded cleanly with Crimson Berry (#E03A4A) and Sapphire Berry (#4A6DF0) clusters."
+    },
+    {
+      "id": "stone-pick",
+      "kind": "prop",
+      "source": "models/tools.py",
+      "pivot": "preserve",
+      "targetHeight": 0.56,
+      "flatShading": false,
+      "maxTriangles": 2400,
+      "maxBytes": 420000,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "stone-pick"
+      },
+      "styleNotes": "Primitive Primal Survival Stone Pick centered at grip near origin: curved driftwood handle (#7A5434), rawhide fiber cross-lashing (#CCA974), sharp chipped flint-slate pick blade (#76808A) pointing forward (-Y Blender / +Z glTF)."
+    },
+    {
+      "id": "stone-hatchet",
+      "kind": "prop",
+      "source": "models/tools.py",
+      "pivot": "preserve",
+      "targetHeight": 0.54,
+      "flatShading": false,
+      "maxTriangles": 2400,
+      "maxBytes": 420000,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "stone-hatchet"
+      },
+      "styleNotes": "Chipped wedge flint axe head (#727B84) with bright knapped cutting bit (#A7B0B9) seated in a split wood haft (#7E5634) with rawhide X-lashing (#CBA872), grip near origin, blade facing -Y."
+    },
+    {
+      "id": "metal-pick",
+      "kind": "prop",
+      "source": "models/tools.py",
+      "pivot": "preserve",
+      "targetHeight": 0.58,
+      "flatShading": false,
+      "maxTriangles": 2400,
+      "maxBytes": 420000,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "metal-pick"
+      },
+      "styleNotes": "Forged brushed-steel Primal Survival Metal Pick centered at grip near origin: hardwood shaft (#6D482A), dark leather grip (#4A311E), double-ended steel pickaxe head (#9AAAB8/#CEDAE4) pointing forward (-Y)."
+    },
+    {
+      "id": "metal-hatchet",
+      "kind": "prop",
+      "source": "models/tools.py",
+      "pivot": "preserve",
+      "targetHeight": 0.56,
+      "flatShading": false,
+      "maxTriangles": 2400,
+      "maxBytes": 420000,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "metal-hatchet"
+      },
+      "styleNotes": "Forged brushed-steel Primal Survival Metal Hatchet centered at grip near origin: curved hardwood haft (#6D482A), leather grip (#4A311E), bearded steel axe head (#9AAAB8) with honed bit (#D4E0EA) facing -Y."
+    },
+    {
+      "id": "wooden-spear",
+      "kind": "prop",
+      "source": "models/tools.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 1.38,
+      "flatShading": false,
+      "maxTriangles": 2400,
+      "maxBytes": 420000,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "wooden-spear"
+      },
+      "styleNotes": "Debarked tapered hardwood spear shaft (#855C38) oriented forward (-Y) with rawhide grip & braided cord binding (#CCA974) securing a leaf-shaped chipped flint spearhead (#747E88)."
+    },
+    {
+      "id": "wooden-club",
+      "kind": "prop",
+      "source": "models/tools.py",
+      "pivot": "preserve",
+      "targetHeight": 0.56,
+      "flatShading": false,
+      "maxTriangles": 2400,
+      "maxBytes": 420000,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "wooden-club"
+      },
+      "styleNotes": "Knotted hardwood bludgeon (#7C5230) flaring from rawhide-wrapped grip (#C8A46E) near origin into a heavy knotted club head with bone knockout studs (#DCD0B4)."
+    },
+    {
+      "id": "slingshot",
+      "kind": "prop",
+      "source": "models/tools.py",
+      "pivot": "preserve",
+      "targetHeight": 0.36,
+      "flatShading": false,
+      "maxTriangles": 2600,
+      "maxBytes": 440000,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "slingshot"
+      },
+      "styleNotes": "Y-forked hardwood slingshot (#805836) with leather grip wrap (#B88A52), stretched dark leather bands (#5B3D28), and cupped leather pouch holding a smooth grey river stone (#8B939A)."
+    },
+    {
+      "id": "tranq-bow",
+      "kind": "prop",
+      "source": "models/tools.py",
+      "pivot": "preserve",
+      "targetHeight": 0.86,
+      "flatShading": false,
+      "maxTriangles": 3200,
+      "maxBytes": 500000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "tranq-bow"
+      },
+      "styleNotes": "Curved cedar recurve bow (#8D5632) with leather grip (#C69F68), taut sinew bowstring (#DDD4BE), and knocked Sedative arrow with crimson fletching (#D94B38) and glowing toxic-green arrowhead (#48F058) pointing -Y."
+    },
+    {
+      "id": "torch-item",
+      "kind": "prop",
+      "source": "models/tools.py",
+      "pivot": "preserve",
+      "targetHeight": 0.62,
+      "flatShading": false,
+      "maxTriangles": 2800,
+      "maxBytes": 480000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "torch-item"
+      },
+      "styleNotes": "Leather-wrapped wooden torch (#7B5232, #BFA06C) with flared pronged ember cup (#C83812) and separately named emissive flame cones TorchFlameOuter (#FF6A10) and TorchFlameInner (#FFE658)."
+    },
+    {
+      "id": "bola-item",
+      "kind": "prop",
+      "source": "models/tools.py",
+      "pivot": "preserve",
+      "targetHeight": 0.42,
+      "flatShading": false,
+      "maxTriangles": 2600,
+      "maxBytes": 440000,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "bola-item"
+      },
+      "styleNotes": "Primitive Primal Survival Bola: braided fiber cord grip loop (#C8A670) linked to twin leather-cradled weighted river stones (#7E4F2F pouches, #7D868E stones) with dark hide tie knots."
+    }
+  ]
+}
