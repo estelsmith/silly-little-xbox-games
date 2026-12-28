@@ -62,6 +62,8 @@ function createMockAssetLoader(
     const isZombieModel = srcStr.includes("zombie-");
     const isCharacterModel = srcStr.includes("commando-") || srcStr.includes("npc-leon");
     const isMaverickModel = srcStr.includes("maverick-truck");
+    const isThunderModel = srcStr.includes("vehicle-thunder");
+    const isAmbulanceModel = srcStr.includes("vehicle-ambulance");
     const isMaverickHmgModel = srcStr.includes("maverick-hmg-turret");
     const isFortAutoTurretModel = srcStr.includes("fort-auto-turret");
     const isChopperModel = srcStr.includes("extraction-chopper");
@@ -108,6 +110,15 @@ function createMockAssetLoader(
           if (srcStr.includes("zombie-goon")) {
             addNode("CrystalCrown", headNode);
           }
+          if (srcStr.includes("zombie-skunk")) {
+            addNode("SkunkTank");
+          }
+          if (srcStr.includes("zombie-snare")) {
+            addNode("SnareVines");
+          }
+          if (srcStr.includes("zombie-stalker")) {
+            addNode("StalkerEye", headNode);
+          }
         }
         if (isCharacterModel) {
           const bodyPivot = addNode("BodyPivot");
@@ -126,6 +137,15 @@ function createMockAssetLoader(
           addNode("WheelFR", frPivot);
           addNode("WheelRL");
           addNode("WheelRR");
+        }
+        if (isThunderModel) {
+          const yawNode = addNode("TurretYaw");
+          const pitchNode = addNode("TurretPitch", yawNode);
+          const nozzle = addNode("FlamerNozzle", pitchNode);
+          nozzle.position.set(0, 0, 1.25);
+        }
+        if (isAmbulanceModel) {
+          addNode("StrobeBar");
         }
         if (isMaverickHmgModel) {
           const yawNode = addNode("TurretYaw");
@@ -225,6 +245,17 @@ const EXPECTED_LIGHT_BUDGETS: Readonly<Record<CatalogModelId, number>> = {
   "sludge-nest-crater": 2,
   "mossy-boulder": 2,
   "fallen-log": 2,
+  "vehicle-thunder": 4,
+  "vehicle-ambulance": 4,
+  "vm-smg": 4,
+  "vm-sniper": 4,
+  "vm-sidearm": 4,
+  "vm-katana": 4,
+  "vm-fire-axe": 4,
+  "zombie-skunk": 2,
+  "zombie-snare": 2,
+  "zombie-stalker": 2,
+  "landmark-church": 2,
 };
 
 describe("ToxicModelCatalog", () => {
@@ -233,8 +264,8 @@ describe("ToxicModelCatalog", () => {
     const scene = new Scene(engine);
     const catalog = new ToxicModelCatalog(scene);
 
-    expect(TOXIC_MODEL_IDS).toHaveLength(41);
-    expect(catalog.getTotalModelCount()).toBe(41);
+    expect(TOXIC_MODEL_IDS).toHaveLength(52);
+    expect(catalog.getTotalModelCount()).toBe(52);
     expect(catalog.areModelsReady()).toBe(true);
     expect(catalog.getLoadedModelCount()).toBe(0);
 
@@ -290,7 +321,7 @@ describe("ToxicModelCatalog", () => {
     engine.dispose();
   });
 
-  it("loads all 41 models with a mock loader, converts horde/prop PBR to frozen 2-light StandardMaterial, keeps hero PBR at 4 lights, and instantiates cleanly", async () => {
+  it("loads all 52 models with a mock loader, converts horde/prop PBR to frozen 2-light StandardMaterial, keeps hero PBR at 4 lights, and instantiates cleanly", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
@@ -303,7 +334,7 @@ describe("ToxicModelCatalog", () => {
       expect(catalog.areModelsReady()).toBe(true);
     });
 
-    expect(catalog.getLoadedModelCount()).toBe(41);
+    expect(catalog.getLoadedModelCount()).toBe(52);
     expect(onAllLoaded).toHaveBeenCalledOnce();
     expect(HORDE_AND_PROP_IDS.has("frag-grenade")).toBe(false);
     expect(HORDE_AND_PROP_IDS.has("maverick-hmg-turret")).toBe(false);
@@ -920,7 +951,7 @@ describe("ToxicModelCatalog", () => {
     }
 
     // 2. Load .glb models and swap Maverick: fallbacks disposed, .glb front pivots negate steerAngle & wheels keep +spin
-    await catalog.loadProgressive({ batchSize: 41 });
+    await catalog.loadProgressive({ batchSize: 52 });
     entities.rebuildHeroModels();
 
     expect(scene.getTransformNodeByName("fb-mav-wheel-fl-pivot")).toBeNull();
@@ -1193,15 +1224,15 @@ describe("ToxicModelCatalog", () => {
 
     expect(completed).toBe(true);
     expect(catalog.areModelsReady()).toBe(true);
-    expect(catalog.getLoadedModelCount()).toBe(41);
+    expect(catalog.getLoadedModelCount()).toBe(52);
     expect(onAllLoaded).toHaveBeenCalledOnce();
     expect(HORDE_AND_PROP_IDS.has("frag-grenade")).toBe(false);
-    expect(progressLog).toHaveLength(41);
+    expect(progressLog).toHaveLength(52);
     expect(progressLog[0]?.loaded).toBe(1);
-    expect(progressLog[40]?.loaded).toBe(41);
-    expect(progressLog.every((p) => p.total === 41)).toBe(true);
-    // 41 models in batches of 3 -> 14 batches -> 13 inter-batch yields
-    expect(yieldFrame).toHaveBeenCalledTimes(13);
+    expect(progressLog[51]?.loaded).toBe(52);
+    expect(progressLog.every((p) => p.total === 52)).toBe(true);
+    // 52 models in batches of 3 -> 18 batches -> 17 inter-batch yields
+    expect(yieldFrame).toHaveBeenCalledTimes(17);
 
     catalog.dispose();
 
@@ -1300,6 +1331,9 @@ describe("ToxicModelCatalog", () => {
     entities.buildZombieModelPoolForKind("nuker");
     entities.buildZombieModelPoolForKind("spitter");
     entities.buildZombieModelPoolForKind("goon");
+    entities.buildZombieModelPoolForKind("skunk");
+    entities.buildZombieModelPoolForKind("snare");
+    entities.buildZombieModelPoolForKind("stalker");
     entities.finalizeZombieModelPools();
 
     // Verify right-sized zombie pool capacities (22 + 16 + 10 + 12 + 4 = 64) and fallback disposal
@@ -1536,7 +1570,7 @@ describe("ToxicModelCatalog", () => {
     });
     const entities = new ToxicEntitiesRenderer(scene, catalog);
 
-    await catalog.loadProgressive({ batchSize: 41 });
+    await catalog.loadProgressive({ batchSize: 52 });
     entities.rebuildFromModels();
 
     // Activate shader warmup: 1 representative slot of each zombie archetype, boss, drone, tracer, explosion, mist, puddle
@@ -1613,7 +1647,7 @@ describe("ToxicModelCatalog", () => {
       shadowCasterRegistrar: mockRegistrar,
     });
 
-    await catalog.loadProgressive({ batchSize: 41 });
+    await catalog.loadProgressive({ batchSize: 52 });
     entities.rebuildFromModels();
 
     // Zero zombies, drone, or range targets registered as shadow casters (only Maverick, Boss, Fortifications)
@@ -1674,7 +1708,7 @@ describe("ToxicModelCatalog", () => {
       },
     });
 
-    await catalog.loadProgressive({ batchSize: 41 });
+    await catalog.loadProgressive({ batchSize: 52 });
     entities.rebuildFromModels();
 
     // 1. Maverick roof HMG flash is a multi-plane TransformNode rig (ZERO CreateSphere yellow balls, excluded from shadow casters)
@@ -1888,7 +1922,7 @@ describe("ToxicModelCatalog", () => {
     });
     const entities = new ToxicEntitiesRenderer(scene, catalog);
 
-    await catalog.loadProgressive({ batchSize: 41 });
+    await catalog.loadProgressive({ batchSize: 52 });
     entities.rebuildFromModels();
 
     // 1. Warmup stages all new E1 VFX rigs & pools, then cleanly disables them
@@ -2454,7 +2488,7 @@ describe("ToxicModelCatalog", () => {
     expect(rangeSparkMat0?.alphaMode).toBe(Constants.ALPHA_ADD);
 
     // 2. Load all 41 models & swap hero/fortification rigs
-    await catalog.loadProgressive({ batchSize: 41 });
+    await catalog.loadProgressive({ batchSize: 52 });
     entities.rebuildHeroModels();
 
     // Maverick Roof HMG Turret (.glb): fallbacks disposed, TurretPitch & BarrelL/R bound
@@ -2788,6 +2822,18 @@ describe("ToxicModelCatalog", () => {
         bossChargeDirX: 0,
         bossChargeDirZ: 1,
         alive: true,
+        tankIntact: true,
+        skunkBuffedSec: 0,
+        snareTargetPlayer: false,
+        stalkerTelegraphSec: 0,
+        stalkerTargetX: 0,
+        stalkerTargetY: 0,
+        stalkerTargetZ: 0,
+        clingingSlot: -1,
+        climbingProgress: 0,
+        steerBiasDir: 0,
+        stuckSec: 0,
+        charred: false,
       },
     ];
     entities.sync(sim, 1 / 60);
@@ -2796,7 +2842,7 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getMeshByName("goon-slam-ring-0")?.isEnabled()).toBe(true);
 
     // 2. Load all 41 models and hot-swap Goon + Floodlight Generator rigs
-    await catalog.loadProgressive({ batchSize: 41 });
+    await catalog.loadProgressive({ batchSize: 52 });
     entities.rebuildFromModels();
 
     // Goon .glb rig: CrystalCrown bound, arms raised overhead on goon-slam-windup, slam lunge on goon-slam-recover
@@ -3019,7 +3065,7 @@ describe("ToxicModelCatalog", () => {
     const entities = new ToxicEntitiesRenderer(scene, catalog);
 
     // Load all 41 models & swap to .glb pools BEFORE any Goon slam occurs (triggers disposeZombieFallbacks())
-    await catalog.loadProgressive({ batchSize: 41 });
+    await catalog.loadProgressive({ batchSize: 52 });
     entities.rebuildFromModels();
     expect(scene.getTransformNodeByName("zombie-slot-0")).toBeNull();
 
@@ -3071,6 +3117,18 @@ describe("ToxicModelCatalog", () => {
         bossChargeDirX: 0,
         bossChargeDirZ: 1,
         alive: true,
+        tankIntact: true,
+        skunkBuffedSec: 0,
+        snareTargetPlayer: false,
+        stalkerTelegraphSec: 0,
+        stalkerTargetX: 0,
+        stalkerTargetY: 0,
+        stalkerTargetZ: 0,
+        clingingSlot: -1,
+        climbingProgress: 0,
+        steerBiasDir: 0,
+        stuckSec: 0,
+        charred: false,
       },
     ];
     entities.sync(sim, 1 / 60);
@@ -3212,7 +3270,7 @@ describe("ToxicModelCatalog", () => {
     });
 
     const catalog = new ToxicModelCatalog(scene, { loader: mockLoader, autoLoad: false });
-    await catalog.loadProgressive({ batchSize: 41 });
+    await catalog.loadProgressive({ batchSize: 52 });
 
     const zombieSpec = catalog.getAssetSpec("zombie-roamer");
     const zombieRec = zombieSpec ? recordsBySource.get(zombieSpec.url) : undefined;
@@ -3407,7 +3465,7 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getTransformNodeByName("hub-leon-npc-root")?.isEnabled()).toBe(true);
 
     // Load all 41 models & hot-swap Leon NPC, 4 Commando rigs, and 3-tint Roamer pool
-    await catalog.loadProgressive({ batchSize: 41 });
+    await catalog.loadProgressive({ batchSize: 52 });
     world.rebuildFromModels();
     entities.rebuildHeroModels();
     entities.buildZombieModelPoolForKind("roamer");
@@ -3415,6 +3473,9 @@ describe("ToxicModelCatalog", () => {
     entities.buildZombieModelPoolForKind("nuker");
     entities.buildZombieModelPoolForKind("spitter");
     entities.buildZombieModelPoolForKind("goon");
+    entities.buildZombieModelPoolForKind("skunk");
+    entities.buildZombieModelPoolForKind("snare");
+    entities.buildZombieModelPoolForKind("stalker");
     entities.finalizeZombieModelPools();
 
     // Leon NPC swapped cleanly to npc-leon.glb and disposed procedural fallbacks
@@ -3723,7 +3784,7 @@ describe("ToxicModelCatalog", () => {
 
     const catalog = new ToxicModelCatalog(scene, { loader, autoLoad: false });
     const entities = new ToxicEntitiesRenderer(scene, catalog);
-    await catalog.loadProgressive({ batchSize: 41 });
+    await catalog.loadProgressive({ batchSize: 52 });
     entities.buildZombieModelPoolForKind("roamer");
 
     // Exactly 2 cloned templates (crimson & denim) — never 9 templates across ArmL/ArmR/olive!
@@ -3755,6 +3816,235 @@ describe("ToxicModelCatalog", () => {
     entities.dispose();
     catalog.dispose();
     expect(scene.meshes.filter((m) => m.name.startsWith("roamer-cloth-tpl-"))).toHaveLength(0);
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("renders 3-vehicle fleet, 1P cab pose, specials/clingers/gibs/embers, Gallagher & class morph VFX, fuel cans/bait, and 6-kind fortifications within WebView2 budgets", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const sim = new SludgeSquadSimulation("strike");
+    const catalog = new ToxicModelCatalog(scene, {
+      loader: createMockAssetLoader(),
+      autoLoad: false,
+    });
+    const entities = new ToxicEntitiesRenderer(scene, catalog);
+    const initialLightCount = scene.lights.length;
+
+    await catalog.loadProgressive({ batchSize: 52 });
+    entities.rebuildFromModels();
+
+    sim.startMission("strike");
+    sim.visualTimeSec = 1.5;
+
+    // 1. 3-Vehicle Fleet switching + Thunder flame jet & Afterburner ring + Ambulance strobes & Heal Pulse + 1P Cab pose
+    const maverickAnchor = scene.getTransformNodeByName("maverick-model-anchor");
+    const thunderAnchor = scene.getTransformNodeByName("vehicle-thunder-anchor");
+    const ambulanceAnchor = scene.getTransformNodeByName("vehicle-ambulance-anchor");
+    const cabFrame = scene.getTransformNodeByName("vehicle-cab-frame-root");
+
+    sim.vehicle.kind = "maverick";
+    entities.sync(sim, 1 / 60);
+    expect(maverickAnchor?.isEnabled()).toBe(true);
+    expect(thunderAnchor?.isEnabled()).toBe(false);
+    expect(ambulanceAnchor?.isEnabled()).toBe(false);
+
+    sim.vehicle.kind = "thunder";
+    sim.vehicle.turretCooldownSec = 0.08;
+    sim.vehicle.empFlashSec = 0.4;
+    entities.sync(sim, 1 / 60);
+    entities.sync(sim, 1 / 60);
+    expect(maverickAnchor?.isEnabled()).toBe(false);
+    expect(thunderAnchor?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("thunder-flame-jet-batch")?.isEnabled()).toBe(true);
+
+    sim.vehicle.kind = "ambulance";
+    sim.vehicle.healAuraSec = 1.2;
+    sim.player.inVehicle = true;
+    entities.setVehicleCameraMode("cab");
+    expect(entities.getVehicleCameraMode()).toBe("cab");
+    entities.sync(sim, 1 / 60);
+    expect(ambulanceAnchor?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("ambulance-heal-pulse-ring")?.isEnabled()).toBe(true);
+    expect(cabFrame?.isEnabled()).toBe(true);
+    const cabPose = entities.getVehicleCabCameraPose(sim.vehicle);
+    expect(Number.isFinite(cabPose.x)).toBe(true);
+    expect(cabPose.y).toBeGreaterThan(sim.vehicle.y + 1.4);
+    sim.player.inVehicle = false;
+    entities.setVehicleCameraMode("chase");
+
+    // 2. Fuel Jerrycans (ground & carried) + Bait Grenade beacon
+    sim.fuelCans = [
+      { id: "fc-1", x: 10, y: 0, z: -20, carried: false, consumed: false },
+      { id: "fc-2", x: 12, y: 0, z: -22, carried: true, consumed: false },
+    ];
+    sim.player.carryingFuelCanId = "fc-2";
+    sim.baitLure = { active: true, x: 5, y: 0, z: -15, ttlSec: 6, maxTtlSec: 8 };
+    entities.sync(sim, 1 / 60);
+    expect(scene.getTransformNodeByName("fuel-jerrycan-root-0")?.isEnabled()).toBe(true);
+    expect(scene.getTransformNodeByName("fuel-jerrycan-root-1")?.isEnabled()).toBe(true);
+    expect(scene.getTransformNodeByName("bait-grenade-lure-root")?.isEnabled()).toBe(true);
+
+    // 3. Specials (Skunk tank pop + buff aura, Snare tether, Stalker laser), Clingers, Charred Embers, Flying Gibs, Gallagher wave
+    const makeSpecial = (
+      id: number,
+      kind: "skunk" | "snare" | "stalker" | "roamer",
+      overrides: Partial<(typeof sim.enemies)[number]>,
+    ): (typeof sim.enemies)[number] => ({
+      id,
+      kind,
+      x: sim.player.x + (id - 100) * 2.4,
+      y: sampleTerrainHeight(sim.player.x + (id - 100) * 2.4, sim.player.z + 8),
+      z: sim.player.z + 8,
+      vx: 0,
+      vz: 0,
+      yaw: 0,
+      hp: 150,
+      maxHp: 150,
+      radius: 0.65,
+      height: 1.9,
+      attackCooldownSec: 0,
+      burnSec: 0,
+      hitFlashSec: 0,
+      walkPhase: 0.5,
+      ragdollSec: 0,
+      deathElapsedSec: 0,
+      deathDurationSec: 0.5,
+      deathStyle: "collapse",
+      deathFallDir: -1,
+      staggerSec: 0,
+      staggerPitch: 0,
+      staggerYaw: 0,
+      headPopped: false,
+      emergeSec: 0,
+      emergeDurationSec: 0,
+      attackAnimSec: 0,
+      dismemberMask: 0,
+      bossAttackKind: "none",
+      bossAttackTimerSec: 0,
+      bossChargeDirX: 0,
+      bossChargeDirZ: 1,
+      alive: true,
+      tankIntact: true,
+      skunkBuffedSec: 0,
+      snareTargetPlayer: false,
+      stalkerTelegraphSec: 0,
+      stalkerTargetX: 0,
+      stalkerTargetY: 1,
+      stalkerTargetZ: 0,
+      clingingSlot: -1,
+      climbingProgress: 0,
+      steerBiasDir: 0,
+      stuckSec: 0,
+      charred: false,
+      ...overrides,
+    });
+
+    sim.enemies = [
+      makeSpecial(101, "skunk", { tankIntact: true }),
+      makeSpecial(102, "snare", { snareTargetPlayer: true }),
+      makeSpecial(103, "stalker", {
+        stalkerTelegraphSec: 0.55,
+        stalkerTargetX: sim.player.x,
+        stalkerTargetY: sim.player.y + 1.2,
+        stalkerTargetZ: sim.player.z,
+      }),
+      makeSpecial(104, "roamer", { clingingSlot: 0 }),
+      makeSpecial(105, "roamer", {
+        alive: false,
+        charred: true,
+        ragdollSec: 12,
+        deathElapsedSec: 0.25,
+      }),
+    ];
+    sim.bloodBursts = [
+      {
+        id: 701,
+        x: 2,
+        y: 1.2,
+        z: -16,
+        dirX: 0,
+        dirY: 0.5,
+        dirZ: 1,
+        intensity: 1.85,
+        kind: "crimson",
+        ttlSec: 0.4,
+        maxTtlSec: 0.45,
+      },
+    ];
+    entities.triggerGallagherShockwave(0, -10);
+    entities.sync(sim, 1 / 60);
+
+    expect(scene.getMeshByName("skunk-aura-ring-0")?.isEnabled()).toBe(true);
+    expect(scene.getTransformNodeByName("glb-zombie-skunk-0_SkunkTank")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("snare-vine-tether-0")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("stalker-targeting-laser-0")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("charred-burn-ember-batch")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("flying-limb-gib-batch")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("gallagher-shockwave-ring")?.isEnabled()).toBe(true);
+
+    // Popping Skunk tank hides SkunkTank node and disables buff aura
+    const skunkEnemy = sim.enemies[0];
+    if (skunkEnemy) {
+      skunkEnemy.tankIntact = false;
+    }
+    entities.sync(sim, 1 / 60);
+    expect(scene.getTransformNodeByName("glb-zombie-skunk-0_SkunkTank")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("skunk-aura-ring-0")?.isEnabled()).toBe(false);
+
+    // 4. Class Skill Morph VFX (Aegis Dome, EMP Drone Ring, Overcharge Dome)
+    sim.selectedMorphs.defender = "defender-aegis";
+    sim.barricade.active = true;
+    sim.barricade.remainingSec = 6;
+    sim.selectedMorphs.operator = "operator-emp-drone";
+    sim.drone.active = true;
+    sim.drone.remainingSec = 8;
+    sim.selectedMorphs.medic = "medic-overcharge-dome";
+    sim.medicHealDome.active = true;
+    sim.medicHealDome.remainingSec = 3;
+    entities.sync(sim, 1 / 60);
+    expect(scene.getMeshByName("defender-aegis-dome")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("operator-emp-drone-ring")?.isEnabled()).toBe(true);
+
+    // 5. Dynamic 6-kind Fortification hologram/built cycling, damage tilt, and breached wreckage
+    const fort0 = sim.fortifications[0];
+    expect(fort0).toBeDefined();
+    if (fort0) {
+      sim.player.x = fort0.x;
+      sim.player.z = fort0.z + 2;
+      fort0.built = false;
+      fort0.kind = "saw-trap";
+      entities.sync(sim, 1 / 60);
+      expect(scene.getMeshByName(`fort-holo-3d-${fort0.id}-saw-trap`)?.isEnabled()).toBe(true);
+
+      fort0.built = true;
+      fort0.hp = fort0.maxHp * 0.4;
+      entities.sync(sim, 1 / 60);
+      const builtRoot = scene.getTransformNodeByName(`fort-built-${fort0.id}`);
+      expect(builtRoot?.isEnabled()).toBe(true);
+      expect(Math.abs(builtRoot?.rotation.z ?? 0)).toBeGreaterThan(0.05);
+
+      fort0.kind = "mortar";
+      fort0.flashSec = 0.2;
+      entities.sync(sim, 1 / 60);
+      expect(scene.getTransformNodeByName(`fort-built-alt-${fort0.id}-mortar`)?.isEnabled()).toBe(
+        true,
+      );
+
+      // Breached wreckage silhouette shows while keeping builtRoot disabled & holoRoot enabled
+      fort0.hp = 0;
+      entities.sync(sim, 1 / 60);
+      expect(builtRoot?.isEnabled()).toBe(false);
+      expect(scene.getTransformNodeByName(`fort-holo-${fort0.id}`)?.isEnabled()).toBe(true);
+      expect(scene.getTransformNodeByName(`fort-wreckage-${fort0.id}`)?.isEnabled()).toBe(true);
+    }
+
+    // Xbox WebView2 budget: zero extra dynamic lights added
+    expect(scene.lights.length).toBe(initialLightCount);
+
+    entities.dispose();
+    catalog.dispose();
+    expect(scene.getTransformNodeByName("toxic-entities-root")).toBeNull();
     scene.dispose();
     engine.dispose();
   });

@@ -38,18 +38,69 @@ export type ToxicModelId =
   | "extraction-chopper"
   | "sludge-nest-crater"
   | "mossy-boulder"
-  | "fallen-log";
+  | "fallen-log"
+  | "vehicle-thunder"
+  | "vehicle-ambulance"
+  | "vm-smg"
+  | "vm-sniper"
+  | "vm-sidearm"
+  | "vm-katana"
+  | "vm-fire-axe"
+  | "zombie-skunk"
+  | "zombie-snare"
+  | "zombie-stalker"
+  | "landmark-church";
 
 export type GameMode = "hub" | "playing" | "victory" | "defeat";
 export type HubModalKind = "none" | "barracks" | "locker";
 export type OperationId = "sludge-valley" | "red-tide" | "slob-blitz";
+export type BiomeId = "sludge-valley" | "church-damned" | "neon-motel";
+type MissionTemplateKind = "valley-nests" | "church-siege" | "motel-retrieval";
+export type SkyDomeBiomeId =
+  "hub-sunset" | "sludge-valley" | "church-daylight" | "motel-sunrise" | "cataclysm-crimson";
 export type FortificationKind =
-  "barbed-wire" | "shock-coil" | "auto-turret" | "floodlight-generator";
+  "barbed-wire" | "shock-coil" | "auto-turret" | "floodlight-generator" | "saw-trap" | "mortar";
+export type VehicleKind = "maverick" | "thunder" | "ambulance";
+export type VehicleCameraMode = "chase" | "cab";
 export type MissionStage = "nests" | "boss" | "extraction";
 export type CommandoClassId = "strike" | "operator" | "medic" | "defender";
-export type WeaponId = "assault-rifle" | "holo-shotgun" | "flamethrower";
+export type PrimaryWeaponId = "assault-rifle" | "holo-shotgun" | "keris-smg" | "mk110-sniper";
+export type SecondaryWeaponId = "holo-shotgun" | "casull-revolver";
+export type HeavyWeaponId = "flamethrower" | "thumper-gl";
+export type WeaponId =
+  | "assault-rifle"
+  | "holo-shotgun"
+  | "keris-smg"
+  | "mk110-sniper"
+  | "casull-revolver"
+  | "flamethrower"
+  | "thumper-gl";
+export type MeleeWeaponId = "wonderboy-bat" | "katana" | "fire-axe";
+export type ThrowableKind = "frag" | "molotov" | "bait-grenade";
+export type WeaponRarityTier = 0 | 1 | 2 | 3 | 4;
+export type BarracksTabId = "play" | "class" | "loadout" | "armory";
+export type SludgeEyePhase = "dormant" | "watching" | "surge" | "cataclysm";
+export type SkillMorphId =
+  | "base"
+  | "strike-shatterblast"
+  | "strike-sentinel"
+  | "operator-emp-drone"
+  | "operator-overclock"
+  | "medic-emergency-aid"
+  | "medic-overcharge-dome"
+  | "defender-aegis"
+  | "defender-triad";
 type ShotgunReloadPhase = "none" | "enter" | "shell" | "pump";
-export type EnemyKind = "roamer" | "sprinter" | "nuker" | "spitter" | "goon" | "slob-boss";
+export type EnemyKind =
+  | "roamer"
+  | "sprinter"
+  | "nuker"
+  | "spitter"
+  | "goon"
+  | "skunk"
+  | "snare"
+  | "stalker"
+  | "slob-boss";
 type BossAttackKind =
   | "none"
   | "slam-windup"
@@ -73,6 +124,50 @@ interface Vec3Like {
   readonly z: number;
 }
 
+export interface LoadoutSelection {
+  readonly primary: PrimaryWeaponId;
+  readonly secondary: SecondaryWeaponId;
+  readonly heavy: HeavyWeaponId;
+  readonly melee: MeleeWeaponId;
+  readonly throwable: ThrowableKind;
+}
+
+export interface VehicleSpec {
+  readonly id: VehicleKind;
+  readonly name: string;
+  readonly shortName: string;
+  readonly baseArmor: number;
+  readonly topSpeed: number;
+  readonly weaponLabel: string;
+  readonly specialLabel: string;
+  readonly specialCooldownSec: number;
+  readonly tailgateKind: "ammo" | "medkit";
+}
+
+export interface MeleeWeaponSpec {
+  readonly id: MeleeWeaponId;
+  readonly name: string;
+  readonly shortName: string;
+  readonly damage: number;
+  readonly range: number;
+  readonly arcCos: number;
+  readonly cooldownFreshSec: number;
+  readonly cooldownExhaustedSec: number;
+  readonly staminaCost: number;
+  readonly knockback: number;
+  readonly armorMult: number;
+  readonly dismemberBonus: number;
+  readonly isBladed: boolean;
+}
+
+export interface SkillMorphSpec {
+  readonly id: SkillMorphId;
+  readonly classId: CommandoClassId;
+  readonly unlockLevel: 1 | 5 | 10;
+  readonly name: string;
+  readonly summary: string;
+}
+
 export interface OperationSpec {
   readonly id: OperationId;
   readonly code: string;
@@ -87,6 +182,9 @@ export interface OperationSpec {
   readonly startingSpareParts: number;
   readonly skipToBossBlitz: boolean;
   readonly extractionDurationSec: number;
+  readonly biomeId: BiomeId;
+  readonly missionTemplate: MissionTemplateKind;
+  readonly defaultVehicle: VehicleKind;
 }
 
 export interface FortificationSlotDef {
@@ -101,12 +199,12 @@ export interface FortificationSlotDef {
 
 export interface FortificationSlotState {
   readonly id: string;
-  readonly label: string;
-  readonly kind: FortificationKind;
+  label: string;
+  kind: FortificationKind;
   readonly x: number;
   readonly z: number;
   readonly yaw: number;
-  readonly cost: number;
+  cost: number;
   built: boolean;
   hp: number;
   maxHp: number;
@@ -114,6 +212,10 @@ export interface FortificationSlotState {
   fireCooldownSec: number;
   turretYaw: number;
   flashSec: number;
+  ammo: number;
+  maxAmmo: number;
+  heat: number;
+  overheatedSec: number;
 }
 
 export interface RangeTargetDef {
@@ -433,6 +535,7 @@ export interface BoulderPlacementDef {
 }
 
 export interface WorldLayout {
+  readonly biomeId: BiomeId;
   readonly arenaHalfExtent: number;
   readonly playerSpawn: Vec3Like;
   readonly maverickSpawn: { readonly x: number; readonly z: number; readonly yaw: number };
@@ -461,10 +564,58 @@ export interface WorldLayout {
     readonly hubRespawnSec?: number;
   }[];
   readonly crateSpawns: readonly { readonly id: string; readonly x: number; readonly z: number }[];
+  readonly fuelCanSpawns: readonly {
+    readonly id: string;
+    readonly x: number;
+    readonly z: number;
+  }[];
   readonly props: readonly PropPlacementDef[];
   readonly boulders: readonly BoulderPlacementDef[];
   readonly tendrilArchFootings: readonly CircleColliderDef[];
   readonly sludgeSeedSpawn: Vec3Like;
+}
+
+export interface FuelCanSimState {
+  readonly id: string;
+  x: number;
+  y: number;
+  z: number;
+  carried: boolean;
+  consumed: boolean;
+}
+
+export interface BaitLureState {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  ttlSec: number;
+  maxTtlSec: number;
+}
+
+export interface RepairSkillCheckState {
+  active: boolean;
+  cursor: number;
+  zoneStart: number;
+  zoneEnd: number;
+  speed: number;
+  hits: number;
+  failedFlashSec: number;
+  successFlashSec: number;
+}
+
+export interface CompassPoiMarker {
+  readonly kind: "vehicle" | "crate" | "fuel" | "medkit" | "purple-drop";
+  readonly bearingDeg: number;
+  readonly distanceM: number;
+}
+
+export interface SquadDebriefEntry {
+  readonly name: string;
+  readonly classId: CommandoClassId;
+  readonly isPlayer: boolean;
+  readonly kills: number;
+  readonly revives: number;
 }
 
 export interface WeaponAmmoState {
@@ -532,6 +683,18 @@ export interface PlayerSimState {
   maxMedkits: number;
   hasSludgeSeed: boolean;
   hitIndicator: HitIndicatorState;
+  loadout: LoadoutSelection;
+  equippedMelee: MeleeWeaponId;
+  equippedThrowable: ThrowableKind;
+  crouching: boolean;
+  dodgeSec: number;
+  dodgeCooldownSec: number;
+  dodgeDirX: number;
+  dodgeDirZ: number;
+  carryingFuelCanId: string | null;
+  snaredByEnemyId: number | null;
+  snareBreakHp: number;
+  aimTargetDistanceM: number;
 }
 
 export interface VehicleSimState {
@@ -571,6 +734,11 @@ export interface VehicleSimState {
   turretRecoilLeft: number;
   turretRecoilRight: number;
   braking: boolean;
+  kind: VehicleKind;
+  clingerCount: number;
+  healAuraSec: number;
+  boostSec: number;
+  wrecked: boolean;
 }
 
 export interface EnemySimState {
@@ -608,6 +776,18 @@ export interface EnemySimState {
   bossChargeDirX: number;
   bossChargeDirZ: number;
   alive: boolean;
+  tankIntact: boolean;
+  skunkBuffedSec: number;
+  snareTargetPlayer: boolean;
+  stalkerTelegraphSec: number;
+  stalkerTargetX: number;
+  stalkerTargetY: number;
+  stalkerTargetZ: number;
+  clingingSlot: -1 | 0 | 1 | 2 | 3;
+  climbingProgress: number;
+  steerBiasDir: -1 | 0 | 1;
+  stuckSec: number;
+  charred: boolean;
 }
 
 export interface NestSimState {
@@ -643,7 +823,15 @@ export interface SupplyCrateSimState {
 
 export interface ProjectileSimState {
   readonly id: number;
-  readonly kind: "grenade" | "fireball" | "acid-spit" | "sludge-artillery";
+  readonly kind:
+    | "grenade"
+    | "molotov"
+    | "bait-grenade"
+    | "thumper"
+    | "mortar"
+    | "fireball"
+    | "acid-spit"
+    | "sludge-artillery";
   x: number;
   y: number;
   z: number;
@@ -746,6 +934,16 @@ export interface PersistentProgress {
   readonly audioMuted?: boolean;
   readonly lookSensitivity?: LookSensitivityPreset;
   readonly invertY?: boolean;
+  readonly sludgite?: number;
+  readonly classXp?: Readonly<Record<CommandoClassId, number>>;
+  readonly selectedMorphs?: Readonly<Record<CommandoClassId, SkillMorphId>>;
+  readonly weaponTiers?: Readonly<Partial<Record<WeaponId, WeaponRarityTier>>>;
+  readonly selectedLoadout?: LoadoutSelection;
+  readonly selectedVehicle?: VehicleKind | "auto";
+  readonly sfxVolume?: number;
+  readonly musicVolume?: number;
+  readonly voiceVolume?: number;
+  readonly subtitlesEnabled?: boolean;
 }
 
 export interface RadioBannerState {
@@ -775,6 +973,10 @@ export interface SimInputFrame {
   readonly pingPressed?: boolean;
   readonly medkitPressed?: boolean;
   readonly hornPressed?: boolean;
+  readonly dodgePressed?: boolean;
+  readonly crouchTogglePressed?: boolean;
+  readonly cycleFortificationPressed?: boolean;
+  readonly skillCheckTapPressed?: boolean;
 }
 
 export type SimEvent =
@@ -815,7 +1017,11 @@ export type SimEvent =
   | { readonly type: "weapon-swap"; readonly weapon: WeaponId }
   | { readonly type: "footstep"; readonly surface: FootstepSurface }
   | { readonly type: "sludge-emerge"; readonly x: number; readonly z: number }
-  | { readonly type: "melee-swing"; readonly hitCount: number }
+  | {
+      readonly type: "melee-swing";
+      readonly hitCount: number;
+      readonly meleeWeapon?: MeleeWeaponId;
+    }
   | { readonly type: "enemy-hit"; readonly crit: boolean }
   | { readonly type: "enemy-killed"; readonly kind: EnemyKind; readonly roadkill: boolean }
   | {
@@ -823,7 +1029,17 @@ export type SimEvent =
       readonly x: number;
       readonly y: number;
       readonly z: number;
-      readonly kind: "barrel" | "grenade" | "fireball" | "nuker" | "nest" | "gate";
+      readonly kind:
+        | "barrel"
+        | "grenade"
+        | "molotov"
+        | "thumper"
+        | "mortar"
+        | "fireball"
+        | "nuker"
+        | "nest"
+        | "gate"
+        | "gallagher";
     }
   | { readonly type: "emp-blast" }
   | { readonly type: "winch-tick"; readonly pullingGate: boolean }
@@ -861,7 +1077,26 @@ export type SimEvent =
   | { readonly type: "nuker-tell"; readonly x: number; readonly z: number }
   | { readonly type: "horde-roar"; readonly x: number; readonly z: number }
   | { readonly type: "horror-stinger" }
-  | { readonly type: "shock-zap"; readonly x: number; readonly z: number };
+  | { readonly type: "shock-zap"; readonly x: number; readonly z: number }
+  | {
+      readonly type: "fortification-cycle";
+      readonly slotId: string;
+      readonly kind: FortificationKind;
+    }
+  | { readonly type: "gallagher-shockwave"; readonly x: number; readonly z: number }
+  | { readonly type: "skill-check-result"; readonly success: boolean }
+  | { readonly type: "vehicle-refuel" }
+  | { readonly type: "vehicle-clinger-latch" }
+  | { readonly type: "mud-splash"; readonly x: number; readonly z: number }
+  | { readonly type: "winch-cable-snap" }
+  | { readonly type: "ambulance-heal-pulse"; readonly x: number; readonly z: number }
+  | { readonly type: "molotov-shatter"; readonly x: number; readonly z: number }
+  | { readonly type: "skunk-hiss"; readonly x: number; readonly z: number }
+  | { readonly type: "skunk-tank-pop"; readonly x: number; readonly z: number }
+  | { readonly type: "snare-vine-snap"; readonly x: number; readonly z: number }
+  | { readonly type: "stalker-screech"; readonly x: number; readonly z: number }
+  | { readonly type: "perimeter-alarm" }
+  | { readonly type: "church-bell" };
 
 export type ContextPromptKind =
   | "enter-vehicle"
@@ -877,7 +1112,9 @@ export type ContextPromptKind =
   | "build-fortification"
   | "revive-squadmate"
   | "pickup-sludge-seed"
-  | "repair-fortification";
+  | "repair-fortification"
+  | "pickup-fuel-can"
+  | "refuel-vehicle";
 
 export interface ContextPrompt {
   readonly kind: ContextPromptKind;
@@ -995,6 +1232,43 @@ export interface ToxicHudSnapshot {
   readonly screenReviveMarkers?: readonly ProjectedScreenMarker[];
   readonly hitIndicator?: { readonly bearingDeg: number; readonly intensity: number } | null;
   readonly phaseBanner?: PhaseBannerState | null;
+  readonly biomeId?: BiomeId;
+  readonly vehicleKind?: VehicleKind;
+  readonly vehicleCameraMode?: VehicleCameraMode;
+  readonly vehicleClingerCount?: number;
+  readonly carryingFuelCan?: boolean;
+  readonly equippedSlots?: readonly WeaponId[];
+  readonly equippedMelee?: MeleeWeaponId;
+  readonly equippedThrowable?: ThrowableKind;
+  readonly weaponTiers?: Readonly<Partial<Record<WeaponId, WeaponRarityTier>>>;
+  readonly sniperRangeM?: number;
+  readonly crouching?: boolean;
+  readonly snared?: boolean;
+  readonly nearbyUnbuiltFortKind?: FortificationKind | null;
+  readonly nearbyUnbuiltFortCost?: number;
+  readonly repairSkillCheck?: {
+    readonly active: boolean;
+    readonly cursor: number;
+    readonly zoneStart: number;
+    readonly zoneEnd: number;
+    readonly failedFlashSec: number;
+    readonly successFlashSec: number;
+  } | null;
+  readonly churchWave?: 0 | 1 | 2 | 3;
+  readonly sludgeEyePhase?: SludgeEyePhase;
+  readonly sludgeEyeTimerSec?: number;
+  readonly cataclysmStormActive?: boolean;
+  readonly compassPois?: readonly CompassPoiMarker[];
+  readonly barracksTab?: BarracksTabId;
+  readonly selectedVehicle?: VehicleKind | "auto";
+  readonly jukeboxTrack?: "hub" | "explore" | "horde" | "boss";
+  readonly sfxVolume?: number;
+  readonly musicVolume?: number;
+  readonly voiceVolume?: number;
+  readonly subtitlesEnabled?: boolean;
+  readonly lastEarnedXp?: number;
+  readonly lastEarnedSludgite?: number;
+  readonly squadDebrief?: readonly SquadDebriefEntry[];
 }
 
 export interface ToxicHudActions {
@@ -1009,4 +1283,12 @@ export interface ToxicHudActions {
   readonly onToggleAudioMute?: () => void;
   readonly onCycleLookSensitivity?: (dir?: -1 | 1) => void;
   readonly onToggleInvertY?: () => void;
+  readonly onSelectBarracksTab?: (tab: BarracksTabId) => void;
+  readonly onSelectVehicle?: (vehicle: VehicleKind | "auto") => void;
+  readonly onSelectJukeboxTrack?: (track: "hub" | "explore" | "horde" | "boss") => void;
+  readonly onSelectSkillMorph?: (classId: CommandoClassId, morphId: SkillMorphId) => void;
+  readonly onSelectLoadout?: (partial: Partial<LoadoutSelection>) => void;
+  readonly onUpgradeWeapon?: (weaponId: WeaponId) => void;
+  readonly onAdjustVolume?: (channel: "sfx" | "music" | "voice", delta: number) => void;
+  readonly onToggleSubtitles?: () => void;
 }

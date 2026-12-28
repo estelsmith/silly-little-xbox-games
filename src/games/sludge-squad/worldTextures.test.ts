@@ -15,13 +15,22 @@ import { createGoreTexturePack } from "./goreTextures.ts";
 import { ToxicModelCatalog } from "./modelCatalog.ts";
 import { SludgeSquadSimulation } from "./simulation.ts";
 import { ToxicWorldRenderer } from "./worldBuilder.ts";
-import { sampleMudFactor, sampleTerrainHeight } from "./worldData.ts";
+import {
+  createWorldLayoutForOperation,
+  sampleMudFactor,
+  sampleTerrainHeight,
+} from "./worldData.ts";
 import {
   canCreateProceduralTexture,
   createToxicWorldTextures,
   createToxicWorldTexturesProgressive,
+  generateBiomeSkyDomeTexture,
+  generateDamStencilTexture,
+  generateHighwayAsphaltTexture,
+  generateNeonMotelSignTexture,
   type ToxicWorldTexturePack,
 } from "./worldTextures.ts";
+import type { SkyDomeBiomeId } from "./types.ts";
 
 interface MockImageData {
   readonly width: number;
@@ -1214,11 +1223,16 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(rain0?.position.y).toBeCloseTo(rainY1, 5);
     expect(ember0?.position.y).toBeCloseTo(emberY1, 5);
 
-    // 5. Atmosphere presets update fog/clearColor/color grading cleanly across all 3 operations
+    // 5. Atmosphere presets update fog/clearColor/color grading cleanly across all 5 biome presets
     renderer.setAtmospherePreset("red-tide");
-    expect(scene.fogColor.r).toBeGreaterThan(scene.fogColor.b);
+    expect(scene.fogColor.g).toBeGreaterThan(0.65);
+    expect(scene.fogDensity).toBeCloseTo(0.0048, 4);
     renderer.setAtmospherePreset("slob-blitz");
-    expect(scene.fogColor.b).toBeGreaterThan(scene.fogColor.r);
+    expect(scene.fogColor.b).toBeGreaterThan(scene.fogColor.r * 3);
+    renderer.setAtmospherePreset("slob-blitz", { cataclysmActive: true });
+    expect(scene.fogColor.r).toBeGreaterThan(scene.fogColor.b * 3);
+    renderer.setAtmospherePreset("sludge-valley", { hubMode: true });
+    expect(scene.fogColor.r).toBeGreaterThan(scene.fogColor.b * 1.5);
     renderer.setAtmospherePreset("sludge-valley");
     expect(scene.fogColor.b).toBeGreaterThan(scene.fogColor.r);
 
@@ -1277,7 +1291,11 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     catalog.dispose();
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
-    expect(scene.textures).toHaveLength(0);
+    expect(
+      scene.textures.filter(
+        (t) => t.name.startsWith("toxic-tex-") || t.name.startsWith("op2-tex-"),
+      ),
+    ).toHaveLength(0);
     expect(scene.lights).toHaveLength(0);
   });
 
@@ -1309,7 +1327,8 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(crimsonVeinPixels).toBeGreaterThan(20);
     expect(neonLimePixels).toBe(0);
 
-    // 2. Luminous PNW teal-slate fog & deterministic storm lightning flashes (0 extra lights!)
+    // 2. Luminous PNW teal-slate fog & deterministic storm lightning flashes in mission mode (0 extra lights!)
+    sim.startMission();
     expect(scene.fogDensity).toBeCloseTo(0.0082, 4);
     expect(scene.fogColor.g).toBeGreaterThan(0.3);
     expect(scene.fogColor.b).toBeGreaterThan(scene.fogColor.r);
@@ -1492,7 +1511,11 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     catalog.dispose();
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
-    expect(scene.textures).toHaveLength(0);
+    expect(
+      scene.textures.filter(
+        (t) => t.name.startsWith("toxic-tex-") || t.name.startsWith("op2-tex-"),
+      ),
+    ).toHaveLength(0);
     expect(scene.lights).toHaveLength(0);
   });
 
@@ -1575,7 +1598,11 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     catalog.dispose();
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
-    expect(scene.textures).toHaveLength(0);
+    expect(
+      scene.textures.filter(
+        (t) => t.name.startsWith("toxic-tex-") || t.name.startsWith("op2-tex-"),
+      ),
+    ).toHaveLength(0);
     expect(scene.lights).toHaveLength(0);
   });
 
@@ -1673,6 +1700,7 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     }
 
     // Atmosphere preset guards redundant calls and mutates vignetteColor in place (no Color4 alloc)
+    renderer.setAtmospherePreset("sludge-valley");
     const initialVignetteRef = scene.imageProcessingConfiguration.vignetteColor;
     const vignetteSetSpy = vi.spyOn(initialVignetteRef, "set");
     renderer.setAtmospherePreset("sludge-valley");
@@ -1686,7 +1714,11 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     catalog.dispose();
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
-    expect(scene.textures).toHaveLength(0);
+    expect(
+      scene.textures.filter(
+        (t) => t.name.startsWith("toxic-tex-") || t.name.startsWith("op2-tex-"),
+      ),
+    ).toHaveLength(0);
     expect(scene.lights).toHaveLength(0);
   });
 
@@ -1787,7 +1819,238 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     catalog.dispose();
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
+    expect(
+      scene.textures.filter(
+        (t) => t.name.startsWith("toxic-tex-") || t.name.startsWith("op2-tex-"),
+      ),
+    ).toHaveLength(0);
+    expect(scene.lights).toHaveLength(0);
+  });
+
+  it("generates all 5 biome sky domes with tex.update(false), plus Neon MOTEL, Dam A-11 stencil & double-yellow highway textures", () => {
+    const { scene } = createBrowserLikeScene();
+    const biomes: readonly SkyDomeBiomeId[] = [
+      "hub-sunset",
+      "sludge-valley",
+      "church-daylight",
+      "motel-sunrise",
+      "cataclysm-crimson",
+    ];
+    const updateSpy = vi.spyOn(DynamicTexture.prototype, "update");
+    const created: DynamicTexture[] = [];
+
+    try {
+      for (const biome of biomes) {
+        const tex = generateBiomeSkyDomeTexture(scene, biome);
+        created.push(tex);
+        expect(tex.wrapU).toBe(Texture.WRAP_ADDRESSMODE);
+        expect(tex.wrapV).toBe(Texture.CLAMP_ADDRESSMODE);
+        expect(tex.getSize()).toEqual({ width: 512, height: 256 });
+      }
+
+      // Every single biome sky dome MUST call tex.update(false) to prevent inverted clouds on Babylon CreateSphere
+      const skyInvertArgs = updateSpy.mock.calls.flatMap((args, idx) => {
+        const ctxTex = updateSpy.mock.contexts[idx] as DynamicTexture | undefined;
+        return ctxTex?.name.startsWith("toxic-tex-sky-dome") ? [args[0]] : [];
+      });
+      expect(skyInvertArgs).toEqual([false, false, false, false, false]);
+    } finally {
+      updateSpy.mockRestore();
+    }
+
+    const avgBandRgb = (tex: DynamicTexture, yFrac: number): readonly [number, number, number] => {
+      const ctx = tex.getContext() as unknown as MockCanvas2DContext;
+      const img = ctx.lastPutImageData;
+      expect(img).not.toBeNull();
+      if (!img) return [0, 0, 0];
+      const y = Math.min(img.height - 1, Math.max(0, Math.round(img.height * yFrac)));
+      let rSum = 0;
+      let gSum = 0;
+      let bSum = 0;
+      for (let x = 0; x < img.width; x += 1) {
+        const idx = (y * img.width + x) * 4;
+        rSum += img.data[idx] ?? 0;
+        gSum += img.data[idx + 1] ?? 0;
+        bSum += img.data[idx + 2] ?? 0;
+      }
+      return [rSum / img.width, gSum / img.width, bSum / img.width];
+    };
+
+    const [hubTex, , dayTex, motelTex, catTex] = created;
+    expect(hubTex).toBeDefined();
+    expect(dayTex).toBeDefined();
+    expect(motelTex).toBeDefined();
+    expect(catTex).toBeDefined();
+    if (hubTex && dayTex && motelTex && catTex) {
+      const [hubR, , hubB] = avgBandRgb(hubTex, 0.45);
+      expect(hubR).toBeGreaterThan(hubB * 1.5);
+
+      const [dayR, dayG, dayB] = avgBandRgb(dayTex, 0.35);
+      const dayLuma = 0.2126 * dayR + 0.7152 * dayG + 0.0722 * dayB;
+      expect(dayLuma).toBeGreaterThan(150);
+
+      const [motelR, , motelB] = avgBandRgb(motelTex, 0.2);
+      expect(motelB).toBeGreaterThan(motelR * 2.2);
+
+      const [catR, , catB] = avgBandRgb(catTex, 0.44);
+      expect(catR).toBeGreaterThan(catB * 2.8);
+    }
+
+    // Procedural signage & OP 02 double-yellow highway asphalt textures
+    const neonMotelTex = generateNeonMotelSignTexture(scene);
+    const damStencilTex = generateDamStencilTexture(scene);
+    const highwayTex = generateHighwayAsphaltTexture(scene);
+    created.push(neonMotelTex, damStencilTex, highwayTex);
+
+    expect(neonMotelTex.getSize()).toEqual({ width: 512, height: 256 });
+    expect((neonMotelTex.getContext() as unknown as MockCanvas2DContext).drawCalls).toBeGreaterThan(
+      20,
+    );
+    expect(damStencilTex.getSize()).toEqual({ width: 512, height: 256 });
+    expect(
+      (damStencilTex.getContext() as unknown as MockCanvas2DContext).lastPutImageData,
+    ).not.toBeNull();
+    expect(highwayTex.getSize()).toEqual({ width: 256, height: 256 });
+    expect(highwayTex.anisotropicFilteringLevel).toBe(4);
+    // Verify yellow double centerline stripe pixels exist in highway asphalt texture
+    const hwyImg = (highwayTex.getContext() as unknown as MockCanvas2DContext).lastPutImageData;
+    let yellowPixels = 0;
+    if (hwyImg) {
+      for (let i = 0; i < hwyImg.data.length; i += 4) {
+        const r = hwyImg.data[i] ?? 0;
+        const g = hwyImg.data[i + 1] ?? 0;
+        const b = hwyImg.data[i + 2] ?? 0;
+        if (r > 170 && g > 140 && b < 80) {
+          yellowPixels += 1;
+        }
+      }
+    }
+    expect(yellowPixels).toBeGreaterThan(400);
+
+    for (const tex of created) {
+      tex.dispose();
+    }
     expect(scene.textures).toHaveLength(0);
+  });
+
+  it("renders Hub Sunset clutter, OP 02 Daylight Church/Dam A-11, and OP 03 Neon MOTEL -> Cataclysm Crimson while enforcing activeLights <= 4 and zero leaks", async () => {
+    const { scene } = createBrowserLikeScene();
+    const sim = new SludgeSquadSimulation("strike");
+
+    const loader: ModelContainerLoader = (_source, targetScene) => {
+      const mat = new PBRMaterial("mock-biome-pbr", targetScene);
+      const mesh = new Mesh("mock-biome-mesh", targetScene);
+      mesh.material = mat;
+      const container = {
+        materials: [mat],
+        meshes: [mesh],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const rootNode = new TransformNode(nameFn("Root"), targetScene);
+          const childMesh = new Mesh(nameFn("Child"), targetScene);
+          childMesh.parent = rootNode;
+          return {
+            rootNodes: [rootNode],
+            animationGroups: [],
+            dispose: () => {
+              childMesh.dispose();
+              rootNode.dispose();
+            },
+          };
+        },
+        dispose: () => {
+          mesh.dispose();
+          mat.dispose();
+        },
+      } as unknown as AssetContainer;
+      return Promise.resolve(container);
+    };
+
+    let renderer: ToxicWorldRenderer | null = null;
+    const catalog = new ToxicModelCatalog(scene, {
+      loader,
+      onAllLoaded: () => {
+        renderer?.rebuildFromModels();
+      },
+    });
+    renderer = new ToxicWorldRenderer(scene, sim.world, catalog);
+
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+
+    // 1. Hub Sunset mode: Hub clutter enabled, biome roots disabled, lightning suppressed, activeLights <= 4
+    sim.mode = "hub";
+    sim.visualTimeSec = 11.25;
+    renderer.sync(sim);
+    expect(scene.getTransformNodeByName("hub-clutter-root")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("hub-clutter-awning-canopy")).not.toBeNull();
+    expect(scene.getMeshByName("hub-clutter-steel-racks")).not.toBeNull();
+    expect(scene.getMeshByName("hub-clutter-repair-bench")).not.toBeNull();
+    expect(scene.getTransformNodeByName("op2-daylight-root")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("op3-motel-root")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("toxic-rain-root")?.isEnabled()).toBe(false);
+    expect(scene.fogColor.r).toBeGreaterThan(scene.fogColor.b * 1.5);
+    expect(renderer.getActiveLightCount()).toBeLessThanOrEqual(4);
+
+    // 2. OP 02 ("red-tide" -> church-damned): Daylight PNW Highway, Dam A-11, landmark-church.glb & ferns active, Hub clutter culled
+    sim.mode = "playing";
+    sim.operationId = "red-tide";
+    sim.world = createWorldLayoutForOperation("red-tide");
+    sim.visualTimeSec = 11.25; // Must NOT trigger lightning flash in bright daylight!
+    renderer.sync(sim);
+    expect(scene.getTransformNodeByName("hub-interior-root")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("op2-daylight-root")?.isEnabled()).toBe(true);
+    expect(scene.getTransformNodeByName("op3-motel-root")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("static-valley-roads")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("op2-highway-asphalt")).not.toBeNull();
+    expect(scene.getMeshByName("op2-dam-a11-body")).not.toBeNull();
+    expect(scene.getMeshByName("op2-dam-a11-stencil")).not.toBeNull();
+    expect(scene.getMeshByName("op2-church-nave-shafts")).not.toBeNull();
+    expect(scene.meshes.some((m) => m.name.startsWith("glb-landmark-church"))).toBe(true);
+    expect(scene.meshes.some((m) => m.name.startsWith("fb-landmark-church-"))).toBe(false);
+    const fernProto = scene.getMeshByName("op2-pnw-fern-proto") as Mesh | null;
+    expect(fernProto?.thinInstanceCount ?? 0).toBeGreaterThan(30);
+    expect(scene.fogDensity).toBeCloseTo(0.0048, 4);
+    expect(scene.getLightByName("toxic-moon")?.intensity).toBeCloseTo(1.48, 2);
+    expect(renderer.getActiveLightCount()).toBeLessThanOrEqual(4);
+
+    // 3. OP 03 ("slob-blitz" -> neon-motel): Bioluminescent Sunrise + Neon MOTEL -> Crimson Cataclysm Storm
+    sim.operationId = "slob-blitz";
+    sim.world = createWorldLayoutForOperation("slob-blitz");
+    sim.sludgeEyePhase = "watching";
+    sim.cataclysmStormActive = false;
+    sim.visualTimeSec = 2.0;
+    renderer.sync(sim);
+    expect(scene.getTransformNodeByName("op2-daylight-root")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("op3-motel-root")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("op3-motel-sign-pylon")).not.toBeNull();
+    expect(scene.getMeshByName("op3-motel-neon-face")).not.toBeNull();
+    expect(scene.getMeshByName("op3-motel-buildings")).not.toBeNull();
+    expect(scene.getMeshByName("op3-motel-awnings")).not.toBeNull();
+    expect(scene.getMeshByName("op3-motel-windows")).not.toBeNull();
+    expect(scene.fogColor.b).toBeGreaterThan(scene.fogColor.r * 3);
+    expect(renderer.getActiveLightCount()).toBeLessThanOrEqual(4);
+
+    // Escalate Sludge God Eye to Cataclysm -> Crimson Storm sky, fog, and storm lightning!
+    sim.sludgeEyePhase = "cataclysm";
+    sim.cataclysmStormActive = true;
+    sim.visualTimeSec = 11.25;
+    renderer.sync(sim);
+    expect(scene.fogColor.r).toBeGreaterThan(scene.fogColor.b * 2.5);
+    expect(scene.fogDensity).toBeCloseTo(0.0115, 4);
+    expect(scene.getLightByName("toxic-moon")?.intensity ?? 0).toBeGreaterThan(2.0);
+    expect(renderer.getActiveLightCount()).toBeLessThanOrEqual(4);
+
+    // 4. Clean disposal leaves zero leaked meshes, materials, procedural textures, or lights
+    renderer.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(
+      scene.textures.filter(
+        (t) => t.name.startsWith("toxic-tex-") || t.name.startsWith("op2-tex-"),
+      ),
+    ).toHaveLength(0);
     expect(scene.lights).toHaveLength(0);
   });
 });

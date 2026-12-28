@@ -658,6 +658,182 @@
         "texVersion": 1
       },
       "styleNotes": "Articulated 1.78m UV-PBR Obsidian Group scientist Leon facing -Y grounded at z=0 with BodyPivot, Torso, Head, ArmL, ArmR, LegL, and LegR: weathered white-grey open lab coat over charcoal slacks & dark tie, salt-and-pepper hair & glasses, rugged comms datapad/clipboard with glowing amber screen held in ArmL, and no Sludge-Core medallion."
+    },
+    {
+      "id": "vehicle-thunder",
+      "kind": "vehicle",
+      "source": "models/vehicles_fleet.py",
+      "pivot": "bottom-center",
+      "targetMaxExtent": 5.4,
+      "flatShading": false,
+      "maxTriangles": 7000,
+      "maxBytes": 360000,
+      "maxMaterials": 3,
+      "params": {
+        "variant": "vehicle-thunder",
+        "texVersion": 1
+      },
+      "styleNotes": "UV-Atlas lime-green (#58B838) lifted crew-cab off-road pickup facing -Y grounded at z=0 with mud/gore splatter, winch bullbar, rear-bed rollcage, knobby mud tires, and articulated dual-tank Flamethrower Turret (TurretYaw, TurretPitch, FlamerNozzle)."
+    },
+    {
+      "id": "vehicle-ambulance",
+      "kind": "vehicle",
+      "source": "models/vehicles_fleet.py",
+      "pivot": "bottom-center",
+      "targetMaxExtent": 5.8,
+      "flatShading": false,
+      "maxTriangles": 6000,
+      "maxBytes": 320000,
+      "maxMaterials": 3,
+      "params": {
+        "variant": "vehicle-ambulance",
+        "texVersion": 1
+      },
+      "styleNotes": "UV-Atlas Type-I Rescue Ambulance #274 box medical truck facing -Y grounded at z=0 with weathered white/navy/crimson rescue livery, raised 3D red-cross emblems, armored steel front bumper, dual rear wheels, rear double doors, and emissive roof StrobeBar."
+    },
+    {
+      "id": "vm-smg",
+      "kind": "prop",
+      "source": "models/weapons_wave2.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.54,
+      "flatShading": false,
+      "maxTriangles": 3500,
+      "maxBytes": 220000,
+      "maxMaterials": 3,
+      "params": {
+        "variant": "vm-smg",
+        "texVersion": 1
+      },
+      "styleNotes": "UV-Atlas Keris V10 compact tactical SMG viewmodel pointing -Y with grip at origin: angular drop-bolt chassis, vertical foregrip, extended angled stick mag, short shrouded barrel, folding skeleton stock, and hollow see-through reflex sight."
+    },
+    {
+      "id": "vm-sniper",
+      "kind": "prop",
+      "source": "models/weapons_wave2.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.96,
+      "flatShading": false,
+      "maxTriangles": 4000,
+      "maxBytes": 240000,
+      "maxMaterials": 3,
+      "params": {
+        "variant": "vm-sniper",
+        "texVersion": 1
+      },
+      "styleNotes": "UV-Atlas MK110 long-barrel scoped DMR/sniper rifle viewmodel pointing -Y with grip at origin: fluted steel barrel, baffled muzzle brake, vented M-LOK handguard with folded bipod, adjustable cheek-riser stock, and large tactical scope tube with sapphire lenses."
+    },
+    {
+      "id": "vm-sidearm",
+      "kind": "prop",
+      "source": "models/weapons_wave2.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.34,
+      "flatShading": false,
+      "maxTriangles": 2800,
+      "maxBytes": 180000,
+      "maxMaterials": 3,
+      "params": {
+        "variant": "vm-sidearm",
+        "texVersion": 1
+      },
+      "styleNotes": "UV-Atlas Casull 6 heavy big-bore stainless/matte-black tactical revolver viewmodel pointing -Y with grip at origin: vented-rib underlug barrel, 6-chamber fluted cylinder with brass rims, checkered grip, and compact rail micro-reflex optic."
+    },
+    {
+      "id": "vm-katana",
+      "kind": "prop",
+      "source": "models/weapons_wave2.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.92,
+      "flatShading": false,
+      "maxTriangles": 2400,
+      "maxBytes": 160000,
+      "maxMaterials": 2,
+      "params": {
+        "variant": "vm-katana",
+        "texVersion": 1
+      },
+      "styleNotes": "UV-Atlas sleek tactical combat Katana viewmodel aligned to wonderboy-bat upright -0.26 rad X-tilt with grip at origin: curved brushed-steel blade with hamon edge, octagonal blackened-iron tsuba guard, brass habaki collar, and dark diamond tsuka-ito wrapped hilt."
+    },
+    {
+      "id": "vm-fire-axe",
+      "kind": "prop",
+      "source": "models/weapons_wave2.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.78,
+      "flatShading": false,
+      "maxTriangles": 2400,
+      "maxBytes": 160000,
+      "maxMaterials": 2,
+      "params": {
+        "variant": "vm-fire-axe",
+        "texVersion": 1
+      },
+      "styleNotes": "UV-Atlas heavy rescue Fire Axe viewmodel aligned to wonderboy-bat upright -0.26 rad X-tilt with grip at origin: crimson-painted curved bearded steel axe head with honed silver cutting edge and back pick spike, weathered hickory haft with ribbed black grip tape, and steel pry-bar pommel."
+    },
+    {
+      "id": "zombie-skunk",
+      "kind": "character",
+      "source": "models/specials_wave2.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.82,
+      "flatShading": false,
+      "maxTriangles": 3800,
+      "maxBytes": 240000,
+      "maxMaterials": 2,
+      "params": {
+        "variant": "zombie-skunk",
+        "texVersion": 1
+      },
+      "styleNotes": "UV-Atlas 1.82m bloated hazmat-suited Skunk special infected facing -Y grounded at z=0 with 7-node hierarchy and detachable glowing toxic-green dorsal gas tank (SkunkTank under Torso), weathered #C4A62C yellow bio-suit, and torn respirator gas mask."
+    },
+    {
+      "id": "zombie-snare",
+      "kind": "character",
+      "source": "models/specials_wave2.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.92,
+      "flatShading": false,
+      "maxTriangles": 3600,
+      "maxBytes": 240000,
+      "maxMaterials": 2,
+      "params": {
+        "variant": "zombie-snare",
+        "texVersion": 1
+      },
+      "styleNotes": "UV-Atlas 1.92m tall gaunt hunched Snare rooter special infected facing -Y grounded at z=0 with 7-node hierarchy, coiled obsidian-black tendrils, elongated hooked root claws, and pulsing crimson-violet bioluminescent vines (SnareVines under Torso)."
+    },
+    {
+      "id": "zombie-stalker",
+      "kind": "character",
+      "source": "models/specials_wave2.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.62,
+      "flatShading": false,
+      "maxTriangles": 3400,
+      "maxBytes": 240000,
+      "maxMaterials": 2,
+      "params": {
+        "variant": "zombie-stalker",
+        "texVersion": 1
+      },
+      "styleNotes": "UV-Atlas 1.62m lean crouched Stalker hunter-sniper infected facing -Y grounded at z=0 with 7-node hierarchy, tattered ghillie/coat rags, obsidian armor shards, and blazing crimson glowing ocular sniper visor (StalkerEye under Head)."
+    },
+    {
+      "id": "landmark-church",
+      "kind": "environment",
+      "source": "models/landmarks_wave2.py",
+      "pivot": "bottom-center",
+      "targetHeight": 16.0,
+      "flatShading": false,
+      "maxTriangles": 4000,
+      "maxBytes": 260000,
+      "maxMaterials": 2,
+      "params": {
+        "variant": "landmark-church",
+        "texVersion": 1
+      },
+      "styleNotes": "UV-Atlas 16.0m St. Godard's Gothic Church hero landmark facing -Y grounded at z=0 (2 mats, 2 draw calls): mossy ashlar stone nave with chamfered buttresses, pitched dark slate roof, open pointed archway entrance, stained-glass rose window and side lancets, tall belfry steeple with octagonal spire and wrought-iron cross."
     }
   ]
 }

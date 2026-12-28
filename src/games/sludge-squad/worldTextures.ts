@@ -1,6 +1,7 @@
 import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
 import type { Scene } from "@babylonjs/core/scene";
+import type { SkyDomeBiomeId } from "./types.ts";
 
 export interface ToxicWorldTextureOptions {
   readonly skipHeavyBumps?: boolean;
@@ -1065,21 +1066,276 @@ function generateWoodTexture(scene: Scene): DynamicTexture {
   return configureTexture(tex, { uScale: 1, vScale: 2, anisotropy: 1 });
 }
 
-function generateSkyDomeTexture(scene: Scene): DynamicTexture {
+interface SkyBiomePalette {
+  readonly zenith: readonly [number, number, number];
+  readonly mid: readonly [number, number, number];
+  readonly horizon: readonly [number, number, number];
+  readonly cloudLift: readonly [number, number, number];
+  readonly wispGlow: readonly [number, number, number];
+  readonly mistAdd: readonly [number, number, number];
+  readonly lowerMist: readonly [number, number, number];
+  readonly nadir: readonly [number, number, number];
+  readonly orbU: number;
+  readonly orbV: number;
+  readonly orbRadius: number;
+  readonly orbCoreRadius: number;
+  readonly orbGlow: readonly [number, number, number];
+  readonly orbStrength: number;
+  readonly cloudShadeStrength: number;
+  readonly cloudSeedOffset: number;
+}
+
+const BIOME_SKY_PALETTES: Readonly<
+  Record<Exclude<SkyDomeBiomeId, "sludge-valley">, SkyBiomePalette>
+> = {
+  "hub-sunset": {
+    // Golden-peach Outpost Sunset (#3D3642 zenith -> #A46652 mid -> #E8925A horizon + #FCE4B4 sun band)
+    zenith: [61, 54, 66],
+    mid: [164, 102, 82],
+    horizon: [232, 146, 90],
+    cloudLift: [252, 228, 180],
+    wispGlow: [250, 212, 162],
+    mistAdd: [20, 16, 12],
+    lowerMist: [132, 86, 68],
+    nadir: [34, 24, 28],
+    orbU: 0.56,
+    orbV: 0.43,
+    orbRadius: 0.36,
+    orbCoreRadius: 0.085,
+    orbGlow: [252, 228, 180],
+    orbStrength: 0.56,
+    cloudShadeStrength: 0.16,
+    cloudSeedOffset: 1301,
+  },
+  "church-daylight": {
+    // Crisp bright overcast PNW mountain daylight (#7FA3A8 zenith -> #9BBABA mid -> #B8D0CE horizon)
+    zenith: [127, 163, 168],
+    mid: [155, 186, 186],
+    horizon: [184, 208, 206],
+    cloudLift: [228, 238, 236],
+    wispGlow: [238, 244, 242],
+    mistAdd: [14, 16, 15],
+    lowerMist: [146, 168, 166],
+    nadir: [72, 88, 90],
+    orbU: 0.44,
+    orbV: 0.27,
+    orbRadius: 0.32,
+    orbCoreRadius: 0.06,
+    orbGlow: [246, 250, 244],
+    orbStrength: 0.34,
+    cloudShadeStrength: 0.1,
+    cloudSeedOffset: 2609,
+  },
+  "motel-sunrise": {
+    // Bioluminescent cerulean blue sunrise (#0D344E zenith -> #146894 horizon + #F8DE7E sunrise sun)
+    zenith: [13, 52, 78],
+    mid: [17, 78, 115],
+    horizon: [20, 104, 148],
+    cloudLift: [110, 198, 220],
+    wispGlow: [248, 222, 126],
+    mistAdd: [14, 26, 30],
+    lowerMist: [18, 72, 104],
+    nadir: [10, 28, 44],
+    orbU: 0.5,
+    orbV: 0.43,
+    orbRadius: 0.34,
+    orbCoreRadius: 0.075,
+    orbGlow: [248, 222, 126],
+    orbStrength: 0.78,
+    cloudShadeStrength: 0.15,
+    cloudSeedOffset: 3917,
+  },
+  "cataclysm-crimson": {
+    // Apocalyptic crimson cataclysm storm (#360D12 zenith -> #8E1E1A mid -> #B83024 horizon)
+    zenith: [54, 13, 18],
+    mid: [118, 24, 24],
+    horizon: [184, 48, 36],
+    cloudLift: [232, 84, 48],
+    wispGlow: [255, 118, 56],
+    mistAdd: [22, 12, 8],
+    lowerMist: [122, 28, 24],
+    nadir: [30, 9, 12],
+    orbU: 0.52,
+    orbV: 0.4,
+    orbRadius: 0.35,
+    orbCoreRadius: 0.07,
+    orbGlow: [255, 110, 52],
+    orbStrength: 0.46,
+    cloudShadeStrength: 0.22,
+    cloudSeedOffset: 5227,
+  },
+};
+
+/**
+ * Generates a 512x256 spherical sky-dome texture for any of the 5 biomes.
+ * CRITICAL: Uploads with `tex.update(false)` because Babylon `CreateSphere` uses
+ * `uv.v = 0` at `+Y` zenith and `uv.v = 1` at `-Y` nadir.
+ */
+export function generateBiomeSkyDomeTexture(
+  scene: Scene,
+  biome: SkyDomeBiomeId = "sludge-valley",
+): DynamicTexture {
   const width = 512;
   const height = 256;
-  const fbmClouds = createFbmSampler(8, 4, 24103);
-  const fbmWisps = createFbmSampler(16, 3, 25117);
-  const fbmStorm = createFbmSampler(4, 3, 25771);
 
-  const tex = new DynamicTexture("toxic-tex-sky-dome", { width, height }, scene, true);
+  if (biome === "sludge-valley") {
+    const fbmClouds = createFbmSampler(8, 4, 24103);
+    const fbmWisps = createFbmSampler(16, 3, 25117);
+    const fbmStorm = createFbmSampler(4, 3, 25771);
+
+    const tex = new DynamicTexture("toxic-tex-sky-dome", { width, height }, scene, true);
+    const ctx = tex.getContext();
+    const img = ctx.getImageData(0, 0, width, height);
+    const data = img.data;
+
+    // Babylon CreateSphere uses useOpenGLOrientationForUV = false (uv.v = 0 at +Y zenith,
+    // uv.v = 0.5 at horizon equator, uv.v = 1 at -Y nadir). Uploading with tex.update(false)
+    // maps canvas y = 0 directly to zenith (+Y) and canvas y = height to nadir (-Y).
+    for (let y = 0; y < height; y += 1) {
+      const v = y / height;
+      for (let x = 0; x < width; x += 1) {
+        const u = x / width;
+
+        let r: number;
+        let g: number;
+        let b: number;
+
+        const horizR = 82;
+        const horizG = 133;
+        const horizB = 142;
+
+        if (v <= 0.5) {
+          // Smooth monotonic PNW overcast twilight sky matching ref-world-atmosphere.png:
+          // Brooding zenith (#1C2B3E) -> slate-teal mid-sky (#345764) -> luminous misty horizon (#52858E)
+          const skyT = v / 0.5;
+          const zenithR = 28;
+          const zenithG = 43;
+          const zenithB = 62;
+
+          const midR = 52;
+          const midG = 87;
+          const midB = 100;
+
+          // Smooth cubic smoothstep + quadratic Bezier blend across zenith -> mid -> horizon
+          const s = smoothstep(skyT);
+          const w0 = (1 - s) * (1 - s);
+          const w1 = 2 * (1 - s) * s;
+          const w2 = s * s;
+          r = zenithR * w0 + midR * w1 + horizR * w2;
+          g = zenithG * w0 + midG * w1 + horizG * w2;
+          b = zenithB * w0 + midB * w1 + horizB * w2;
+
+          // Soft high-altitude storm cloud decks & feathered wisps across v = 0.04..0.50 (zero dark shelf)
+          const cloudFadeIn = smoothstep(Math.max(0, Math.min(1, (v - 0.04) / 0.12)));
+          const cloudFadeOut = smoothstep(Math.max(0, Math.min(1, (0.5 - v) / 0.14)));
+          const cloudMask = cloudFadeIn * cloudFadeOut;
+          const stormBank = fbmStorm(u * 2, skyT * 1.15);
+          const cloud = fbmClouds(u * 2 + (stormBank - 0.5) * 0.12, skyT * 1.4);
+          const wisp = fbmWisps(u * 3.5 + (stormBank - 0.5) * 0.18 + 0.25, skyT * 2.4);
+
+          // Gentle atmospheric cloud shading relative to local sky tone (prevents dark horizontal band)
+          if (cloud < 0.52) {
+            const shade = smoothstep((0.52 - cloud) / 0.52) * cloudMask * 0.14;
+            r = lerp(r, r * 0.76, shade);
+            g = lerp(g, g * 0.8, shade);
+            b = lerp(b, b * 0.84, shade);
+          }
+
+          // Luminous pale silvery-teal storm cloud rifts (#8CB8C2)
+          const moonAzimuth = Math.cos((u - 0.62) * Math.PI * 2) * 0.5 + 0.5;
+          if (cloud > 0.5) {
+            const silver =
+              smoothstep((cloud - 0.5) / 0.5) * cloudMask * (0.45 + 0.55 * moonAzimuth);
+            r = lerp(r, 134, silver * 0.34);
+            g = lerp(g, 178, silver * 0.36);
+            b = lerp(b, 188, silver * 0.38);
+          }
+
+          // Soft high-altitude storm cloud wisps feathered smoothly across upper sky (v = 0.04..0.48)
+          const highWispMask =
+            smoothstep(Math.max(0, Math.min(1, (v - 0.04) / 0.09))) *
+            smoothstep(Math.max(0, Math.min(1, (0.48 - v) / 0.16)));
+          if (wisp > 0.52) {
+            const wispGlow = smoothstep((wisp - 0.52) / 0.48) * highWispMask;
+            r = lerp(r, 146, wispGlow * 0.22);
+            g = lerp(g, 188, wispGlow * 0.24);
+            b = lerp(b, 198, wispGlow * 0.26);
+          }
+
+          // Subtle misty texture variation
+          r += (wisp - 0.5) * 7 * cloudMask;
+          g += (wisp - 0.5) * 9 * cloudMask;
+          b += (wisp - 0.5) * 10 * cloudMask;
+
+          // Luminous Pacific Northwest teal-slate horizon mist glow smoothly merging into v = 0.50
+          const mistBand = Math.exp(-Math.pow((v - 0.5) / 0.115, 2));
+          r += mistBand * 16;
+          g += mistBand * 26;
+          b += mistBand * 25;
+
+          // Soft overcast lunar glow diffusing through upper storm cloud deck
+          const du = Math.min(Math.abs(u - 0.62), 1 - Math.abs(u - 0.62));
+          const dv = v - 0.28;
+          const moonDist = Math.hypot(du * 2.0, dv * 1.9);
+          if (moonDist < 0.3) {
+            const glow = Math.pow(1 - moonDist / 0.3, 2.2) * 0.28;
+            r = lerp(r, 172, glow);
+            g = lerp(g, 212, glow);
+            b = lerp(b, 222, glow);
+          }
+        } else {
+          // Below horizon (v = 0.50..1.00): seamless C1 handoff from exact equator mist glow
+          // -> matching horizon mist (#4C7F89) -> deep twilight ground haze (#1D2C3A) with zero hard cutoff
+          const mistT = smoothstep(Math.min(1, (v - 0.5) / 0.14));
+          const groundT = smoothstep(Math.max(0, (v - 0.56) / 0.44));
+          const mistR = lerp(horizR + 16, 76, mistT);
+          const mistG = lerp(horizG + 26, 127, mistT);
+          const mistB = lerp(horizB + 25, 137, mistT);
+          r = lerp(mistR, 29, groundT);
+          g = lerp(mistG, 44, groundT);
+          b = lerp(mistB, 58, groundT);
+        }
+
+        const idx = (y * width + x) * 4;
+        data[idx] = clampByte(r);
+        data[idx + 1] = clampByte(g);
+        data[idx + 2] = clampByte(b);
+        data[idx + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+
+    // invertY = false aligns canvas y = 0 with Babylon CreateSphere's uv.v = 0 (+Y zenith)
+    tex.update(false);
+    return configureTexture(tex, {
+      uScale: 1,
+      vScale: 1,
+      wrapU: Texture.WRAP_ADDRESSMODE,
+      wrapV: Texture.CLAMP_ADDRESSMODE,
+      anisotropy: 1,
+    });
+  }
+
+  const pal = BIOME_SKY_PALETTES[biome];
+  const fbmClouds = createFbmSampler(8, 4, 24103 + pal.cloudSeedOffset);
+  const fbmWisps = createFbmSampler(16, 3, 25117 + pal.cloudSeedOffset);
+  const fbmStorm = createFbmSampler(4, 3, 25771 + pal.cloudSeedOffset);
+
+  const tex = new DynamicTexture(`toxic-tex-sky-dome-${biome}`, { width, height }, scene, true);
   const ctx = tex.getContext();
   const img = ctx.getImageData(0, 0, width, height);
   const data = img.data;
 
-  // Babylon CreateSphere uses useOpenGLOrientationForUV = false (uv.v = 0 at +Y zenith,
-  // uv.v = 0.5 at horizon equator, uv.v = 1 at -Y nadir). Uploading with tex.update(false)
-  // maps canvas y = 0 directly to zenith (+Y) and canvas y = height to nadir (-Y).
+  const [zenR, zenG, zenB] = pal.zenith;
+  const [midR, midG, midB] = pal.mid;
+  const [horR, horG, horB] = pal.horizon;
+  const [liftR, liftG, liftB] = pal.cloudLift;
+  const [wispR, wispG, wispB] = pal.wispGlow;
+  const [mistAddR, mistAddG, mistAddB] = pal.mistAdd;
+  const [lowR, lowG, lowB] = pal.lowerMist;
+  const [nadR, nadG, nadB] = pal.nadir;
+  const [orbR, orbG, orbB] = pal.orbGlow;
+
   for (let y = 0; y < height; y += 1) {
     const v = y / height;
     for (let x = 0; x < width; x += 1) {
@@ -1089,32 +1345,16 @@ function generateSkyDomeTexture(scene: Scene): DynamicTexture {
       let g: number;
       let b: number;
 
-      const horizR = 82;
-      const horizG = 133;
-      const horizB = 142;
-
       if (v <= 0.5) {
-        // Smooth monotonic PNW overcast twilight sky matching ref-world-atmosphere.png:
-        // Brooding zenith (#1C2B3E) -> slate-teal mid-sky (#345764) -> luminous misty horizon (#52858E)
         const skyT = v / 0.5;
-        const zenithR = 28;
-        const zenithG = 43;
-        const zenithB = 62;
-
-        const midR = 52;
-        const midG = 87;
-        const midB = 100;
-
-        // Smooth cubic smoothstep + quadratic Bezier blend across zenith -> mid -> horizon
         const s = smoothstep(skyT);
         const w0 = (1 - s) * (1 - s);
         const w1 = 2 * (1 - s) * s;
         const w2 = s * s;
-        r = zenithR * w0 + midR * w1 + horizR * w2;
-        g = zenithG * w0 + midG * w1 + horizG * w2;
-        b = zenithB * w0 + midB * w1 + horizB * w2;
+        r = zenR * w0 + midR * w1 + horR * w2;
+        g = zenG * w0 + midG * w1 + horG * w2;
+        b = zenB * w0 + midB * w1 + horB * w2;
 
-        // Soft high-altitude storm cloud decks & feathered wisps across v = 0.04..0.50 (zero dark shelf)
         const cloudFadeIn = smoothstep(Math.max(0, Math.min(1, (v - 0.04) / 0.12)));
         const cloudFadeOut = smoothstep(Math.max(0, Math.min(1, (0.5 - v) / 0.14)));
         const cloudMask = cloudFadeIn * cloudFadeOut;
@@ -1122,66 +1362,65 @@ function generateSkyDomeTexture(scene: Scene): DynamicTexture {
         const cloud = fbmClouds(u * 2 + (stormBank - 0.5) * 0.12, skyT * 1.4);
         const wisp = fbmWisps(u * 3.5 + (stormBank - 0.5) * 0.18 + 0.25, skyT * 2.4);
 
-        // Gentle atmospheric cloud shading relative to local sky tone (prevents dark horizontal band)
         if (cloud < 0.52) {
-          const shade = smoothstep((0.52 - cloud) / 0.52) * cloudMask * 0.14;
-          r = lerp(r, r * 0.76, shade);
-          g = lerp(g, g * 0.8, shade);
-          b = lerp(b, b * 0.84, shade);
+          const shade = smoothstep((0.52 - cloud) / 0.52) * cloudMask * pal.cloudShadeStrength;
+          r = lerp(r, r * 0.72, shade);
+          g = lerp(g, g * 0.75, shade);
+          b = lerp(b, b * 0.78, shade);
         }
 
-        // Luminous pale silvery-teal storm cloud rifts (#8CB8C2)
-        const moonAzimuth = Math.cos((u - 0.62) * Math.PI * 2) * 0.5 + 0.5;
-        if (cloud > 0.5) {
-          const silver = smoothstep((cloud - 0.5) / 0.5) * cloudMask * (0.45 + 0.55 * moonAzimuth);
-          r = lerp(r, 134, silver * 0.34);
-          g = lerp(g, 178, silver * 0.36);
-          b = lerp(b, 188, silver * 0.38);
+        const orbAzimuth = Math.cos((u - pal.orbU) * Math.PI * 2) * 0.5 + 0.5;
+        if (cloud > 0.48) {
+          const lift = smoothstep((cloud - 0.48) / 0.52) * cloudMask * (0.4 + 0.6 * orbAzimuth);
+          r = lerp(r, liftR, lift * 0.38);
+          g = lerp(g, liftG, lift * 0.38);
+          b = lerp(b, liftB, lift * 0.38);
         }
 
-        // Soft high-altitude storm cloud wisps feathered smoothly across upper sky (v = 0.04..0.48)
         const highWispMask =
           smoothstep(Math.max(0, Math.min(1, (v - 0.04) / 0.09))) *
-          smoothstep(Math.max(0, Math.min(1, (0.48 - v) / 0.16)));
+          smoothstep(Math.max(0, Math.min(1, (0.48 - v) / 0.15)));
         if (wisp > 0.52) {
-          const wispGlow = smoothstep((wisp - 0.52) / 0.48) * highWispMask;
-          r = lerp(r, 146, wispGlow * 0.22);
-          g = lerp(g, 188, wispGlow * 0.24);
-          b = lerp(b, 198, wispGlow * 0.26);
+          const wg = smoothstep((wisp - 0.52) / 0.48) * highWispMask * (0.45 + 0.55 * orbAzimuth);
+          r = lerp(r, wispR, wg * 0.26);
+          g = lerp(g, wispG, wg * 0.26);
+          b = lerp(b, wispB, wg * 0.26);
         }
 
-        // Subtle misty texture variation
         r += (wisp - 0.5) * 7 * cloudMask;
-        g += (wisp - 0.5) * 9 * cloudMask;
-        b += (wisp - 0.5) * 10 * cloudMask;
+        g += (wisp - 0.5) * 8 * cloudMask;
+        b += (wisp - 0.5) * 8 * cloudMask;
 
-        // Luminous Pacific Northwest teal-slate horizon mist glow smoothly merging into v = 0.50
         const mistBand = Math.exp(-Math.pow((v - 0.5) / 0.115, 2));
-        r += mistBand * 16;
-        g += mistBand * 26;
-        b += mistBand * 25;
+        r += mistBand * mistAddR;
+        g += mistBand * mistAddG;
+        b += mistBand * mistAddB;
 
-        // Soft overcast lunar glow diffusing through upper storm cloud deck
-        const du = Math.min(Math.abs(u - 0.62), 1 - Math.abs(u - 0.62));
-        const dv = v - 0.28;
-        const moonDist = Math.hypot(du * 2.0, dv * 1.9);
-        if (moonDist < 0.3) {
-          const glow = Math.pow(1 - moonDist / 0.3, 2.2) * 0.28;
-          r = lerp(r, 172, glow);
-          g = lerp(g, 212, glow);
-          b = lerp(b, 222, glow);
+        const du = Math.min(Math.abs(u - pal.orbU), 1 - Math.abs(u - pal.orbU));
+        const dv = v - pal.orbV;
+        const orbDist = Math.hypot(du * 2.0, dv * 1.9);
+        if (orbDist < pal.orbRadius) {
+          const corona = Math.pow(1 - orbDist / pal.orbRadius, 2.1) * pal.orbStrength;
+          r = lerp(r, orbR, corona);
+          g = lerp(g, orbG, corona);
+          b = lerp(b, orbB, corona);
+        }
+        if (orbDist < pal.orbCoreRadius) {
+          const core =
+            smoothstep(1 - orbDist / pal.orbCoreRadius) * Math.min(0.92, pal.orbStrength + 0.22);
+          r = lerp(r, Math.min(255, orbR + 18), core);
+          g = lerp(g, Math.min(255, orbG + 18), core);
+          b = lerp(b, Math.min(255, orbB + 20), core);
         }
       } else {
-        // Below horizon (v = 0.50..1.00): seamless C1 handoff from exact equator mist glow
-        // -> matching horizon mist (#4C7F89) -> deep twilight ground haze (#1D2C3A) with zero hard cutoff
         const mistT = smoothstep(Math.min(1, (v - 0.5) / 0.14));
         const groundT = smoothstep(Math.max(0, (v - 0.56) / 0.44));
-        const mistR = lerp(horizR + 16, 76, mistT);
-        const mistG = lerp(horizG + 26, 127, mistT);
-        const mistB = lerp(horizB + 25, 137, mistT);
-        r = lerp(mistR, 29, groundT);
-        g = lerp(mistG, 44, groundT);
-        b = lerp(mistB, 58, groundT);
+        const mistR = lerp(horR + mistAddR, lowR, mistT);
+        const mistG = lerp(horG + mistAddG, lowG, mistT);
+        const mistB = lerp(horB + mistAddB, lowB, mistT);
+        r = lerp(mistR, nadR, groundT);
+        g = lerp(mistG, nadG, groundT);
+        b = lerp(mistB, nadB, groundT);
       }
 
       const idx = (y * width + x) * 4;
@@ -1193,7 +1432,7 @@ function generateSkyDomeTexture(scene: Scene): DynamicTexture {
   }
   ctx.putImageData(img, 0, 0);
 
-  // invertY = false aligns canvas y = 0 with Babylon CreateSphere's uv.v = 0 (+Y zenith)
+  // CRITICAL: invertY = false aligns canvas y = 0 with Babylon CreateSphere's uv.v = 0 (+Y zenith)
   tex.update(false);
   return configureTexture(tex, {
     uScale: 1,
@@ -1202,6 +1441,314 @@ function generateSkyDomeTexture(scene: Scene): DynamicTexture {
     wrapV: Texture.CLAMP_ADDRESSMODE,
     anisotropy: 1,
   });
+}
+
+/**
+ * Generates the retro glowing cyan (#19C8FF) & red-orange (#FF4E2A) roadside Neon MOTEL sign texture.
+ */
+export function generateNeonMotelSignTexture(scene: Scene): DynamicTexture {
+  const width = 512;
+  const height = 256;
+  const rng = createRng(33109);
+  const tex = new DynamicTexture("toxic-tex-neon-motel-sign", { width, height }, scene, true);
+  const ctx = tex.getContext();
+
+  // Weathered rusted dark steel motel signboard cabinet
+  const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
+  bgGrad.addColorStop(0, "#101822");
+  bgGrad.addColorStop(0.55, "#16202A");
+  bgGrad.addColorStop(1, "#0B1016");
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, width, height);
+
+  // Grime & weathered rust streaks across dark metal face
+  for (let i = 0; i < 64; i += 1) {
+    const sx = rng() * width;
+    const sy = rng() * height;
+    const sw = 4 + rng() * 18;
+    const sh = 6 + rng() * 28;
+    ctx.fillStyle = rng() > 0.5 ? "rgba(76, 36, 20, 0.24)" : "rgba(8, 12, 18, 0.32)";
+    ctx.fillRect(sx, sy, sw, sh);
+  }
+
+  // Soft radial cyan & red-orange neon tube back-wash onto cabinet sheet metal
+  const cyanHalo = ctx.createRadialGradient(
+    width * 0.5,
+    height * 0.42,
+    16,
+    width * 0.5,
+    height * 0.42,
+    220,
+  );
+  cyanHalo.addColorStop(0, "rgba(25, 200, 255, 0.44)");
+  cyanHalo.addColorStop(0.55, "rgba(25, 200, 255, 0.14)");
+  cyanHalo.addColorStop(1, "rgba(25, 200, 255, 0)");
+  ctx.fillStyle = cyanHalo;
+  ctx.fillRect(0, 0, width, height);
+
+  const orangeHalo = ctx.createRadialGradient(
+    width * 0.5,
+    height * 0.78,
+    8,
+    width * 0.5,
+    height * 0.78,
+    155,
+  );
+  orangeHalo.addColorStop(0, "rgba(255, 78, 42, 0.5)");
+  orangeHalo.addColorStop(0.55, "rgba(255, 78, 42, 0.16)");
+  orangeHalo.addColorStop(1, "rgba(255, 78, 42, 0)");
+  ctx.fillStyle = orangeHalo;
+  ctx.fillRect(0, 0, width, height);
+
+  // Outer glowing cyan neon frame tubes
+  ctx.strokeStyle = "rgba(25, 200, 255, 0.45)";
+  ctx.lineWidth = 14;
+  ctx.beginPath();
+  ctx.rect(14, 14, width - 28, height - 28);
+  ctx.stroke();
+
+  ctx.strokeStyle = "#19C8FF";
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.rect(14, 14, width - 28, height - 28);
+  ctx.stroke();
+
+  ctx.strokeStyle = "#CCF4FF";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.rect(14, 14, width - 28, height - 28);
+  ctx.stroke();
+
+  // Horizontal red-orange divider bar above VACANCY strip
+  ctx.fillStyle = "rgba(255, 78, 42, 0.42)";
+  ctx.fillRect(34, 160, width - 68, 10);
+  ctx.fillStyle = "#FF4E2A";
+  ctx.fillRect(38, 163, width - 76, 4);
+
+  // Corner starburst / neon indicator nodes
+  for (const [nx, ny] of [
+    [42, 42],
+    [width - 42, 42],
+    [42, height - 42],
+    [width - 42, height - 42],
+  ] as const) {
+    ctx.fillStyle = "#FF4E2A";
+    ctx.beginPath();
+    ctx.arc(nx, ny, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#FFD6C4";
+    ctx.beginPath();
+    ctx.arc(nx, ny, 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Bold glowing neon MOTEL & VACANCY typography
+  const rawCtx = ctx as unknown as {
+    font?: string;
+    textAlign?: string;
+    textBaseline?: string;
+    fillText?: (text: string, x: number, y: number, maxWidth?: number) => void;
+  };
+  if (typeof rawCtx.fillText === "function") {
+    rawCtx.textAlign = "center";
+    rawCtx.textBaseline = "middle";
+
+    // Cyan outer bloom + electric core for "MOTEL"
+    rawCtx.font = '900 108px Impact, "Arial Black", sans-serif';
+    ctx.fillStyle = "rgba(25, 200, 255, 0.45)";
+    rawCtx.fillText("MOTEL", width * 0.5 - 3, height * 0.41, width - 72);
+    rawCtx.fillText("MOTEL", width * 0.5 + 3, height * 0.41, width - 72);
+    ctx.fillStyle = "#19C8FF";
+    rawCtx.fillText("MOTEL", width * 0.5, height * 0.41, width - 72);
+    rawCtx.font = '900 102px Impact, "Arial Black", sans-serif';
+    ctx.fillStyle = "#E0FAFF";
+    rawCtx.fillText("MOTEL", width * 0.5, height * 0.41, width - 76);
+
+    // Red-orange glowing neon "VACANCY" sub-bar
+    rawCtx.font = '900 44px Impact, "Arial Black", sans-serif';
+    ctx.fillStyle = "rgba(255, 78, 42, 0.48)";
+    rawCtx.fillText("VACANCY", width * 0.5 + 2, height * 0.8, width - 96);
+    ctx.fillStyle = "#FF4E2A";
+    rawCtx.fillText("VACANCY", width * 0.5, height * 0.8, width - 96);
+    rawCtx.font = '900 41px Impact, "Arial Black", sans-serif';
+    ctx.fillStyle = "#FFD8C8";
+    rawCtx.fillText("VACANCY", width * 0.5, height * 0.8, width - 100);
+  }
+
+  tex.update(true);
+  return configureTexture(tex, {
+    uScale: 1,
+    vScale: 1,
+    wrapU: Texture.CLAMP_ADDRESSMODE,
+    wrapV: Texture.CLAMP_ADDRESSMODE,
+    anisotropy: 1,
+  });
+}
+
+/**
+ * Generates weathered poured-concrete Containment Dam A-11 stencil facade texture for OP 02.
+ */
+export function generateDamStencilTexture(scene: Scene): DynamicTexture {
+  const width = 512;
+  const height = 256;
+  const fbm = createFbmSampler(8, 3, 34211);
+  const rng = createRng(34259);
+  const tex = new DynamicTexture("toxic-tex-dam-a11-stencil", { width, height }, scene, true);
+  const ctx = tex.getContext();
+  const img = ctx.getImageData(0, 0, width, height);
+  const data = img.data;
+
+  for (let y = 0; y < height; y += 1) {
+    const v = y / height;
+    const baseDamp = v > 0.72 ? smoothstep((v - 0.72) / 0.28) : 0;
+    for (let x = 0; x < width; x += 1) {
+      const u = x / width;
+      const n = fbm(u * 2, v);
+      let r = lerp(112, 148, n);
+      let g = lerp(118, 154, n);
+      let b = lerp(120, 155, n);
+      // Damp moss & spillway mineral darkening near base
+      r = lerp(r, 64, baseDamp * 0.58);
+      g = lerp(g, 74, baseDamp * 0.52);
+      b = lerp(b, 68, baseDamp * 0.56);
+      const idx = (y * width + x) * 4;
+      data[idx] = clampByte(r);
+      data[idx + 1] = clampByte(g);
+      data[idx + 2] = clampByte(b);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // Horizontal concrete pour seams & vertical monolith buttress expansion joints
+  ctx.fillStyle = "rgba(38, 44, 48, 0.45)";
+  for (const py of [48, 108, 168, 224]) {
+    ctx.fillRect(0, py, width, 3);
+  }
+  for (const px of [84, 170, 342, 428]) {
+    ctx.fillRect(px, 0, 4, height);
+  }
+
+  // Vertical spillway rain streaks
+  for (let i = 0; i < 36; i += 1) {
+    const sx = rng() * width;
+    const len = 60 + rng() * 170;
+    const grad = ctx.createLinearGradient(sx, 0, sx, len);
+    grad.addColorStop(0, "rgba(42, 48, 52, 0.34)");
+    grad.addColorStop(1, "rgba(42, 48, 52, 0)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(sx, 0, 2 + rng() * 5, len);
+  }
+
+  // Industrial safety stripe band above stencil
+  ctx.fillStyle = "rgba(42, 48, 52, 0.62)";
+  ctx.fillRect(148, 42, width - 296, 8);
+  ctx.fillStyle = "rgba(212, 164, 44, 0.58)";
+  ctx.fillRect(148, 52, width - 296, 6);
+
+  // Stenciled "A-11" & "CONTAINMENT DAM" typography
+  const rawCtx = ctx as unknown as {
+    font?: string;
+    textAlign?: string;
+    textBaseline?: string;
+    fillText?: (text: string, x: number, y: number, maxWidth?: number) => void;
+  };
+  if (typeof rawCtx.fillText === "function") {
+    rawCtx.textAlign = "center";
+    rawCtx.textBaseline = "middle";
+    rawCtx.font = '900 104px Impact, "Arial Black", sans-serif';
+    ctx.fillStyle = "rgba(36, 44, 48, 0.78)";
+    rawCtx.fillText("A-11", width * 0.5, height * 0.52, width - 160);
+    rawCtx.font = '700 24px "Courier New", monospace';
+    ctx.fillStyle = "rgba(40, 48, 52, 0.72)";
+    rawCtx.fillText("CONTAINMENT DAM", width * 0.5, height * 0.81, width - 140);
+  }
+
+  tex.update(true);
+  return configureTexture(tex, {
+    uScale: 1,
+    vScale: 1,
+    wrapU: Texture.CLAMP_ADDRESSMODE,
+    wrapV: Texture.CLAMP_ADDRESSMODE,
+    anisotropy: 1,
+  });
+}
+
+/**
+ * Generates weathered PNW mountain asphalt highway texture with double-yellow centerline stripes for OP 02.
+ */
+export function generateHighwayAsphaltTexture(scene: Scene): DynamicTexture {
+  const size = 256;
+  const fbm = createFbmSampler(8, 4, 35317);
+  const fbmGrit = createFbmSampler(16, 2, 36341);
+  const tex = new DynamicTexture(
+    "toxic-tex-highway-asphalt",
+    { width: size, height: size },
+    scene,
+    true,
+  );
+  const ctx = tex.getContext();
+  const img = ctx.getImageData(0, 0, size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y += 1) {
+    const v = y / size;
+    for (let x = 0; x < size; x += 1) {
+      const u = x / size;
+      const n = fbm(u, v);
+      const grit = fbmGrit(u, v);
+
+      // Damp slate-charcoal PNW asphalt base
+      let r = lerp(48, 72, n);
+      let g = lerp(52, 76, n);
+      let b = lerp(54, 78, n);
+
+      // Slightly darker twin tire-wear lanes around u = 0.27 and u = 0.73
+      const dLaneL = Math.abs(u - 0.27);
+      const dLaneR = Math.abs(u - 0.73);
+      const laneWear = Math.max(0, 1 - dLaneL / 0.14) + Math.max(0, 1 - dLaneR / 0.14);
+      r -= laneWear * 10;
+      g -= laneWear * 10;
+      b -= laneWear * 9;
+
+      // Mossy gravel highway shoulders along outer 10%
+      const edgeDist = Math.min(u, 1 - u);
+      if (edgeDist < 0.1) {
+        const sh = smoothstep(1 - edgeDist / 0.1);
+        r = lerp(r, 54, sh * 0.72);
+        g = lerp(g, 64, sh * 0.68);
+        b = lerp(b, 44, sh * 0.72);
+      }
+
+      // Crisp weathered white outer shoulder edge lines (u ~ 0.115 & 0.885)
+      const edgeLine = Math.abs(u - 0.115) < 0.014 || Math.abs(u - 0.885) < 0.014;
+      if (edgeLine && grit > 0.22) {
+        const wear = 0.68 + grit * 0.32;
+        r = lerp(r, 206, wear * 0.78);
+        g = lerp(g, 210, wear * 0.78);
+        b = lerp(b, 204, wear * 0.78);
+      }
+
+      // Signature double-yellow PNW mountain highway centerline (u ~ 0.478 & 0.522)
+      const doubleYellow = Math.abs(u - 0.478) < 0.014 || Math.abs(u - 0.522) < 0.014;
+      if (doubleYellow && grit > 0.16) {
+        const paint = 0.74 + grit * 0.26;
+        r = lerp(r, 224, paint * 0.88);
+        g = lerp(g, 182, paint * 0.88);
+        b = lerp(b, 42, paint * 0.88);
+      }
+
+      const grain = (grit - 0.5) * 20;
+      const idx = (y * size + x) * 4;
+      data[idx] = clampByte(r + grain);
+      data[idx + 1] = clampByte(g + grain);
+      data[idx + 2] = clampByte(b + grain * 0.95);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  tex.update(true);
+  return configureTexture(tex, { uScale: 1, vScale: 8, anisotropy: 4 });
 }
 
 function generateHelipadTexture(scene: Scene): DynamicTexture {
@@ -1530,7 +2077,7 @@ export function createToxicWorldTextures(
     cliffDiffuse: track(cliffDiffuse),
     cliffBump: null,
     woodDiffuse: track(generateWoodTexture(scene)),
-    skyDiffuse: track(generateSkyDomeTexture(scene)),
+    skyDiffuse: track(generateBiomeSkyDomeTexture(scene, "sludge-valley")),
     helipadDiffuse: track(generateHelipadTexture(scene)),
     reedDiffuse: track(generateMarshReedTexture(scene)),
     scrubDiffuse: track(generateScrubGrassTexture(scene)),
@@ -1660,7 +2207,7 @@ export async function createToxicWorldTexturesProgressive(
     {
       detail: "Stormy twilight sky dome",
       run: () => {
-        skyDiffuse = track(generateSkyDomeTexture(scene));
+        skyDiffuse = track(generateBiomeSkyDomeTexture(scene, "sludge-valley"));
       },
     },
     {

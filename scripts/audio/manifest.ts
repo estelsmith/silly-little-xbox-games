@@ -33,6 +33,9 @@ export interface ResolvedAudioManifestEntry {
   readonly targetLufs: number | null;
   readonly highpassHz?: number;
   readonly lowpassHz?: number;
+  readonly playbackRate?: number;
+  readonly lowShelfDb?: number;
+  readonly highShelfDb?: number;
   readonly channels: 1 | 2;
   readonly sampleRate: number;
   readonly bitrateKbps: number;
@@ -347,6 +350,45 @@ function validateClipEntry(raw: unknown, index: number): ResolvedAudioManifestEn
     throw new Error(`${prefix}.lowpassHz must be greater than highpassHz`);
   }
 
+  let playbackRate: number | undefined;
+  if (raw["playbackRate"] !== undefined) {
+    if (
+      typeof raw["playbackRate"] !== "number" ||
+      !Number.isFinite(raw["playbackRate"]) ||
+      raw["playbackRate"] < 0.25 ||
+      raw["playbackRate"] > 4.0
+    ) {
+      throw new Error(`${prefix}.playbackRate must be a finite number between 0.25 and 4.0`);
+    }
+    playbackRate = raw["playbackRate"];
+  }
+
+  let lowShelfDb: number | undefined;
+  if (raw["lowShelfDb"] !== undefined) {
+    if (
+      typeof raw["lowShelfDb"] !== "number" ||
+      !Number.isFinite(raw["lowShelfDb"]) ||
+      raw["lowShelfDb"] < -12 ||
+      raw["lowShelfDb"] > 12
+    ) {
+      throw new Error(`${prefix}.lowShelfDb must be a finite number between -12 and 12`);
+    }
+    lowShelfDb = raw["lowShelfDb"];
+  }
+
+  let highShelfDb: number | undefined;
+  if (raw["highShelfDb"] !== undefined) {
+    if (
+      typeof raw["highShelfDb"] !== "number" ||
+      !Number.isFinite(raw["highShelfDb"]) ||
+      raw["highShelfDb"] < -12 ||
+      raw["highShelfDb"] > 12
+    ) {
+      throw new Error(`${prefix}.highShelfDb must be a finite number between -12 and 12`);
+    }
+    highShelfDb = raw["highShelfDb"];
+  }
+
   const rawChannels = raw["channels"] ?? (typedKind === "sfx" ? 1 : 2);
   if (rawChannels !== 1 && rawChannels !== 2) {
     throw new Error(`${prefix}.channels must be 1 or 2`);
@@ -394,6 +436,9 @@ function validateClipEntry(raw: unknown, index: number): ResolvedAudioManifestEn
     targetLufs,
     ...(highpassHz !== undefined ? { highpassHz } : {}),
     ...(lowpassHz !== undefined ? { lowpassHz } : {}),
+    ...(playbackRate !== undefined ? { playbackRate } : {}),
+    ...(lowShelfDb !== undefined ? { lowShelfDb } : {}),
+    ...(highShelfDb !== undefined ? { highShelfDb } : {}),
     channels,
     sampleRate,
     bitrateKbps,

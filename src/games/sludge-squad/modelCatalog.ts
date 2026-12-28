@@ -33,6 +33,7 @@ import {
   HELIPAD_FLARE_MODEL,
   HOLO_SHOTGUN_MODEL,
   JERSEY_BARRIER_MODEL,
+  LANDMARK_CHURCH_MODEL,
   MAVERICK_HMG_TURRET_MODEL,
   MAVERICK_TRUCK_MODEL,
   MOSSY_BOULDER_MODEL,
@@ -46,14 +47,24 @@ import {
   SUPPLY_CRATE_MODEL,
   TACTICAL_HANDS_MODEL,
   TENDRIL_ARCH_MODEL,
+  VEHICLE_AMBULANCE_MODEL,
+  VEHICLE_THUNDER_MODEL,
+  VM_FIRE_AXE_MODEL,
+  VM_KATANA_MODEL,
+  VM_SIDEARM_MODEL,
+  VM_SMG_MODEL,
+  VM_SNIPER_MODEL,
   WINCH_PYLON_MODEL,
   WONDERBOY_BAT_MODEL,
   WRECKED_CAR_MODEL,
   ZOMBIE_GOON_MODEL,
   ZOMBIE_NUKER_MODEL,
   ZOMBIE_ROAMER_MODEL,
+  ZOMBIE_SKUNK_MODEL,
+  ZOMBIE_SNARE_MODEL,
   ZOMBIE_SPITTER_MODEL,
   ZOMBIE_SPRINTER_MODEL,
+  ZOMBIE_STALKER_MODEL,
 } from "./assets/models.generated.ts";
 import type { ToxicModelId } from "./types.ts";
 
@@ -68,10 +79,17 @@ interface CatalogEntrySpec {
 const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   // Hero vehicle, FPS viewmodels, drone, boss, and Sludge Nests (4-light budget)
   { id: "maverick-truck", asset: MAVERICK_TRUCK_MODEL, maxSimultaneousLights: 4 },
+  { id: "vehicle-thunder", asset: VEHICLE_THUNDER_MODEL, maxSimultaneousLights: 4 },
+  { id: "vehicle-ambulance", asset: VEHICLE_AMBULANCE_MODEL, maxSimultaneousLights: 4 },
   { id: "assault-rifle", asset: ASSAULT_RIFLE_MODEL, maxSimultaneousLights: 4 },
   { id: "holo-shotgun", asset: HOLO_SHOTGUN_MODEL, maxSimultaneousLights: 4 },
   { id: "flamethrower", asset: FLAMETHROWER_MODEL, maxSimultaneousLights: 4 },
   { id: "wonderboy-bat", asset: WONDERBOY_BAT_MODEL, maxSimultaneousLights: 4 },
+  { id: "vm-smg", asset: VM_SMG_MODEL, maxSimultaneousLights: 4 },
+  { id: "vm-sniper", asset: VM_SNIPER_MODEL, maxSimultaneousLights: 4 },
+  { id: "vm-sidearm", asset: VM_SIDEARM_MODEL, maxSimultaneousLights: 4 },
+  { id: "vm-katana", asset: VM_KATANA_MODEL, maxSimultaneousLights: 4 },
+  { id: "vm-fire-axe", asset: VM_FIRE_AXE_MODEL, maxSimultaneousLights: 4 },
   { id: "tactical-hands", asset: TACTICAL_HANDS_MODEL, maxSimultaneousLights: 4 },
   { id: "operator-drone", asset: OPERATOR_DRONE_MODEL, maxSimultaneousLights: 4 },
   { id: "slob-boss", asset: SLOB_BOSS_MODEL, maxSimultaneousLights: 4 },
@@ -82,6 +100,9 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "zombie-nuker", asset: ZOMBIE_NUKER_MODEL, maxSimultaneousLights: 2 },
   { id: "zombie-spitter", asset: ZOMBIE_SPITTER_MODEL, maxSimultaneousLights: 2 },
   { id: "zombie-goon", asset: ZOMBIE_GOON_MODEL, maxSimultaneousLights: 2 },
+  { id: "zombie-skunk", asset: ZOMBIE_SKUNK_MODEL, maxSimultaneousLights: 2 },
+  { id: "zombie-snare", asset: ZOMBIE_SNARE_MODEL, maxSimultaneousLights: 2 },
+  { id: "zombie-stalker", asset: ZOMBIE_STALKER_MODEL, maxSimultaneousLights: 2 },
   // Articulated AI Commando squadmates & Outpost Hub scientist NPC (lean 2-light StandardMaterial)
   { id: "commando-walter", asset: COMMANDO_WALTER_MODEL, maxSimultaneousLights: 2 },
   { id: "commando-ruby", asset: COMMANDO_RUBY_MODEL, maxSimultaneousLights: 2 },
@@ -114,6 +135,7 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "sludge-nest-crater", asset: SLUDGE_NEST_CRATER_MODEL, maxSimultaneousLights: 2 },
   { id: "mossy-boulder", asset: MOSSY_BOULDER_MODEL, maxSimultaneousLights: 2 },
   { id: "fallen-log", asset: FALLEN_LOG_MODEL, maxSimultaneousLights: 2 },
+  { id: "landmark-church", asset: LANDMARK_CHURCH_MODEL, maxSimultaneousLights: 2 },
 ];
 
 export const TOXIC_MODEL_IDS: readonly CatalogModelId[] = CATALOG_SPECS.map((spec) => spec.id);
@@ -124,6 +146,9 @@ export const HORDE_AND_PROP_IDS: ReadonlySet<CatalogModelId> = new Set<CatalogMo
   "zombie-nuker",
   "zombie-spitter",
   "zombie-goon",
+  "zombie-skunk",
+  "zombie-snare",
+  "zombie-stalker",
   "commando-walter",
   "commando-ruby",
   "commando-cato",
@@ -146,6 +171,7 @@ export const HORDE_AND_PROP_IDS: ReadonlySet<CatalogModelId> = new Set<CatalogMo
   "sludge-nest-crater",
   "mossy-boulder",
   "fallen-log",
+  "landmark-church",
 ]);
 
 interface PbrLikeMaterial extends Material {

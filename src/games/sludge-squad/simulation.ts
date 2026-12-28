@@ -1,5 +1,6 @@
 import {
   ACID_PUDDLE_DURATION_SEC,
+  ALL_WEAPON_IDS,
   BLAST_GATE_HP,
   BOT_DAMAGE,
   BOT_FIRE_INTERVAL_SEC,
@@ -13,9 +14,13 @@ import {
   COMMANDO_MODEL_BY_CLASS,
   CORPSE_LIFETIME_SEC,
   CRATE_RESPAWN_SEC,
+  DEFAULT_LOADOUT,
   FLOODLIGHT_CRIT_AMP_MULT,
   FLOODLIGHT_DAMAGE_MULT,
   FLOODLIGHT_RADIUS,
+  FORTIFICATION_COSTS,
+  FORTIFICATION_CYCLE_ORDER,
+  FORTIFICATION_MAX_AMMO,
   FORTIFICATION_MAX_HP,
   GOON_BODY_ARMOR_MULT,
   GOON_CROWN_CRIT_MULT,
@@ -31,11 +36,10 @@ import {
   MEDKIT_HEAL_AMOUNT,
   MEDKIT_MAX_CARRY,
   MEDKIT_STARTING_COUNT,
-  MELEE_COOLDOWN_EXHAUSTED_SEC,
-  MELEE_COOLDOWN_FRESH_SEC,
   MELEE_MAX_STAMINA,
   MELEE_STAMINA_REGEN_DELAY_SEC,
   MELEE_STAMINA_REGEN_PER_SEC,
+  MELEE_WEAPON_SPECS,
   NEST_MAX_HP,
   OPERATION_SPECS,
   PING_MAX_RANGE,
@@ -53,6 +57,7 @@ import {
   SHOTGUN_RELOAD_ENTER_SEC,
   SHOTGUN_RELOAD_PUMP_SEC,
   SHOTGUN_RELOAD_SHELL_SEC,
+  SKILL_MORPH_SPECS,
   SLOB_BOSS_MAX_HP,
   SLUDGE_SEED_BONUS_SCORE,
   SLUDGE_SEED_INTERACT_RADIUS,
@@ -60,13 +65,18 @@ import {
   VEHICLE_AMMO_BOX_INTERACT_RADIUS,
   VEHICLE_HORN_COOLDOWN_SEC,
   VEHICLE_INTERACT_RADIUS,
-  WEAPON_ORDER,
+  VEHICLE_SPECS,
+  WEAPON_RARITY_DAMAGE_MULT,
+  WEAPON_RARITY_RELOAD_MULT,
   WEAPON_SPECS,
   WINCH_GATE_PULL_SEC,
   WINCH_MAX_RANGE,
 } from "./constants.ts";
+import { getWeaponUpgradeCost } from "./storage.ts";
 import type {
   AcidPuddleVfxState,
+  BaitLureState,
+  BarracksTabId,
   BarrelSimState,
   BarricadeSimState,
   BloodBurstVfxState,
@@ -77,6 +87,7 @@ import type {
   BulletImpactSurface,
   BulletImpactVfx,
   CommandoClassId,
+  CompassPoiMarker,
   ContextPrompt,
   ContextPromptKind,
   DroneRepairBeamState,
@@ -84,7 +95,9 @@ import type {
   EnemyKind,
   EnemySimState,
   ExplosionVfxState,
+  FortificationKind,
   FortificationSlotState,
+  FuelCanSimState,
   GameMode,
   GrenadeHazardIndicator,
   GroundFirePatch,
@@ -92,6 +105,7 @@ import type {
   HubModalKind,
   InputDisplayMode,
   KillFeedEntry,
+  LoadoutSelection,
   MedicHealDomeState,
   MissionRank,
   MissionStage,
@@ -106,26 +120,33 @@ import type {
   ProjectileSimState,
   RadioBannerState,
   RangeTargetState,
+  RepairSkillCheckState,
   RunStats,
   SimEvent,
   SimInputFrame,
+  SkillMorphId,
   SludgeEruptionVfxState,
+  SludgeEyePhase,
   SludgeSeedState,
+  SquadDebriefEntry,
   SquadmateHudEntry,
   SquadmateSimState,
   SupplyCrateSimState,
   ToxicHudSnapshot,
   TracerVfxState,
+  VehicleCameraMode,
+  VehicleKind,
   VehicleSimState,
   WeaponAmmoState,
   WeaponId,
+  WeaponRarityTier,
   WinchAnchorDef,
   WorldLayout,
 } from "./types.ts";
 import {
   type CircleCollisionResult,
   computeVehicleChaseCameraPose,
-  createToxicWorldLayout,
+  createWorldLayoutForOperation,
   findBestWinchAnchor,
   raycastTerrain,
   resolveCircleVsCircle,
@@ -135,6 +156,7 @@ import {
   sampleSupportHeight,
   sampleTerrainHeight,
   sampleTerrainNormal,
+  setActiveBiome,
   type VehicleChaseCameraPose,
 } from "./worldData.ts";
 
@@ -151,11 +173,48 @@ const HOLD_DURATION_SUPPLY_CRATE_SEC = 0.8;
 const HOLD_DURATION_VEHICLE_AMMO_SEC = 0.65;
 const HOLD_DURATION_ENTER_VEHICLE_SEC = 0.55;
 const HOLD_DURATION_EXIT_VEHICLE_SEC = 0.4;
-const HOLD_DURATION_REPAIR_VEHICLE_SEC = 0.9;
+const HOLD_DURATION_REPAIR_VEHICLE_SEC = 1.8;
+const HOLD_DURATION_REPAIR_VEHICLE_OPERATOR_SEC = 1.35;
+const MAX_PROGRESSION_VALUE = 9_999_999;
 const HOLD_DURATION_BUILD_FORT_SEC = 0.7;
 const HOLD_DURATION_REPAIR_FORT_SEC = 0.7;
 const HOLD_DURATION_SLUDGE_SEED_SEC = 0.55;
 const HOLD_DURATION_HUB_AMMO_SEC = 0.55;
+const HOLD_DURATION_FUEL_CAN_PICKUP_SEC = 0.45;
+const HOLD_DURATION_FUEL_CAN_POUR_SEC = 0.65;
+const FUEL_CAN_INTERACT_RADIUS = 2.8;
+const FUEL_CAN_REFUEL_AMOUNT = 65;
+const SAW_TRAP_RADIUS = 3.4;
+const SAW_TRAP_DPS = 58;
+const MORTAR_MIN_RANGE = 5.0;
+const MORTAR_MAX_RANGE = 38.0;
+const MORTAR_FIRE_INTERVAL_SEC = 3.4;
+const MORTAR_GRAVITY = 14.0;
+const THUMPER_GRAVITY = 15.0;
+const MOLOTOV_GRAVITY = 16.0;
+const BAIT_LURE_DURATION_SEC = 6.0;
+const BAIT_LURE_RADIUS = 24.0;
+const SKUNK_AURA_RADIUS = 7.5;
+const SKUNK_SPEED_MULT = 1.28;
+const SKUNK_INCOMING_DMG_MULT = 0.8;
+const SNARE_RANGE = 7.5;
+const SNARE_BREAK_HP = 65;
+const SNARE_DPS = 6.0;
+const STALKER_TELEGRAPH_SEC = 1.45;
+const STALKER_DAMAGE_PLAYER = 24;
+const STALKER_DAMAGE_VEHICLE = 16;
+const CHURCH_WAVE_DURATION_SEC = 22.0;
+const DODGE_DURATION_SEC = 0.26;
+const DODGE_COOLDOWN_SEC = 1.35;
+const DODGE_SPEED = 13.5;
+const DODGE_STAMINA_COST = 0.8;
+const CLINGER_MAX_COUNT = 4;
+const CLINGER_OFFSETS: readonly (readonly [number, number])[] = [
+  [0, 1.9],
+  [-1.35, 0.2],
+  [1.35, 0.2],
+  [0, -2.0],
+];
 const DRY_FIRE_COOLDOWN_SEC = 0.28;
 const BOT_SKILL_COOLDOWN_SEC = 16.0;
 const FORTIFICATION_MELEE_RADIUS = 3.2;
@@ -214,9 +273,6 @@ const ADS_SPEED = 4.6;
 const WEAPON_SWAP_DURATION_SEC = 0.46;
 const FLAMETHROWER_SWAP_DURATION_SEC = 0.52;
 const WEAPON_SWAP_FIRE_BLOCK_RATIO = 0.45;
-const MELEE_RANGE = 3.6;
-const MELEE_ARC_COS = Math.cos((55 * Math.PI) / 180);
-const MELEE_BASE_DAMAGE = 65;
 const MELEE_DURATION_SEC = 0.32;
 const MAX_GRENADES = 4;
 const GRENADE_COOLDOWN_SEC = 0.9;
@@ -225,14 +281,11 @@ const EXPLOSION_VFX_DURATION_SEC = 1.55;
 const EXPLOSION_SHAKE_RANGE = 24;
 const EXPLOSION_SHAKE_HEAVY = 0.28;
 const EXPLOSION_SHAKE_MEDIUM = 0.22;
-const VEHICLE_BASE_ARMOR = 140;
 const VEHICLE_MAX_FUEL = 100;
-const VEHICLE_TOP_SPEED = 18.5;
 const VEHICLE_REVERSE_SPEED = 7.5;
 const VEHICLE_ROADKILL_SPEED = 6.5;
 const VEHICLE_WINCH_PULL_SPEED = 5.0;
 const VEHICLE_DISABLED_RECOVER_SEC = 6;
-const VEHICLE_EMP_COOLDOWN_SEC = 10;
 const VEHICLE_EMP_RADIUS = 13;
 const VEHICLE_TURRET_INTERVAL_SEC = 1 / 11;
 const VEHICLE_TURRET_DAMAGE = 32;
@@ -347,10 +400,10 @@ function sampleVehicleTerrainSuspension(
 }
 
 function getEnemyBloodKind(kind: EnemyKind): BloodKind {
-  if (kind === "spitter") {
+  if (kind === "spitter" || kind === "skunk" || kind === "snare") {
     return "toxic";
   }
-  if (kind === "nuker" || kind === "goon") {
+  if (kind === "nuker" || kind === "goon" || kind === "stalker") {
     return "molten";
   }
   return "crimson";
@@ -412,6 +465,33 @@ const ENEMY_SPECS: Readonly<Record<EnemyKind, EnemyArchetypeSpec>> = {
     attackRange: 2.6,
     attackCooldownSec: 1.55,
   },
+  skunk: {
+    hp: 110,
+    speed: 4.3,
+    radius: 0.65,
+    height: 1.82,
+    damage: 14,
+    attackRange: 2.0,
+    attackCooldownSec: 1.25,
+  },
+  snare: {
+    hp: 95,
+    speed: 3.8,
+    radius: 0.58,
+    height: 1.92,
+    damage: 10,
+    attackRange: SNARE_RANGE,
+    attackCooldownSec: 4.0,
+  },
+  stalker: {
+    hp: 80,
+    speed: 3.5,
+    radius: 0.52,
+    height: 1.62,
+    damage: STALKER_DAMAGE_PLAYER,
+    attackRange: 44,
+    attackCooldownSec: 3.6,
+  },
   "slob-boss": {
     hp: SLOB_BOSS_MAX_HP,
     speed: 4.5,
@@ -450,9 +530,25 @@ function createInitialAmmo(): Record<WeaponId, WeaponAmmoState> {
       mag: WEAPON_SPECS["holo-shotgun"].magSize,
       reserve: WEAPON_SPECS["holo-shotgun"].maxReserve,
     },
+    "keris-smg": {
+      mag: WEAPON_SPECS["keris-smg"].magSize,
+      reserve: WEAPON_SPECS["keris-smg"].maxReserve,
+    },
+    "mk110-sniper": {
+      mag: WEAPON_SPECS["mk110-sniper"].magSize,
+      reserve: WEAPON_SPECS["mk110-sniper"].maxReserve,
+    },
+    "casull-revolver": {
+      mag: WEAPON_SPECS["casull-revolver"].magSize,
+      reserve: WEAPON_SPECS["casull-revolver"].maxReserve,
+    },
     flamethrower: {
       mag: WEAPON_SPECS.flamethrower.magSize,
       reserve: WEAPON_SPECS.flamethrower.maxReserve,
+    },
+    "thumper-gl": {
+      mag: WEAPON_SPECS["thumper-gl"].magSize,
+      reserve: WEAPON_SPECS["thumper-gl"].maxReserve,
     },
   };
 }
@@ -605,7 +701,42 @@ function rayVsCylinderHit(
 const VEHICLE_AMMO_PROMPT_LABELS: Readonly<Record<WeaponId, string>> = {
   "assault-rifle": `HOLD TO GRAB ${WEAPON_SPECS["assault-rifle"].shortName} AMMO (+${String(WEAPON_SPECS["assault-rifle"].magSize)})`,
   "holo-shotgun": `HOLD TO GRAB ${WEAPON_SPECS["holo-shotgun"].shortName} AMMO (+${String(WEAPON_SPECS["holo-shotgun"].magSize)})`,
+  "keris-smg": `HOLD TO GRAB ${WEAPON_SPECS["keris-smg"].shortName} AMMO (+${String(WEAPON_SPECS["keris-smg"].magSize)})`,
+  "mk110-sniper": `HOLD TO GRAB ${WEAPON_SPECS["mk110-sniper"].shortName} AMMO (+${String(WEAPON_SPECS["mk110-sniper"].magSize)})`,
+  "casull-revolver": `HOLD TO GRAB ${WEAPON_SPECS["casull-revolver"].shortName} AMMO (+${String(WEAPON_SPECS["casull-revolver"].magSize)})`,
   flamethrower: `HOLD TO GRAB ${WEAPON_SPECS.flamethrower.shortName} AMMO (+${String(WEAPON_SPECS.flamethrower.magSize)})`,
+  "thumper-gl": `HOLD TO GRAB ${WEAPON_SPECS["thumper-gl"].shortName} AMMO (+${String(WEAPON_SPECS["thumper-gl"].magSize)})`,
+};
+
+const FORTIFICATION_KIND_LABELS: Readonly<Record<FortificationKind, string>> = {
+  "barbed-wire": "Barbed Wire",
+  "shock-coil": "Shock Coil",
+  "auto-turret": "Auto-Turret",
+  "floodlight-generator": "Floodlight Generator",
+  "saw-trap": "Saw Trap",
+  mortar: "Heavy Mortar",
+};
+
+interface PierceHitCandidate {
+  enemy: EnemySimState | null;
+  dist: number;
+  hitY: number;
+  localY: number;
+}
+
+const PIERCE_HIT_SCRATCH: readonly PierceHitCandidate[] = Array.from({ length: 16 }, () => ({
+  enemy: null,
+  dist: 0,
+  hitY: 0,
+  localY: 0,
+}));
+
+type MutableCompassPoiMarker = {
+  -readonly [K in keyof CompassPoiMarker]: CompassPoiMarker[K];
+};
+
+type MutableSquadDebriefEntry = {
+  -readonly [K in keyof SquadDebriefEntry]: SquadDebriefEntry[K];
 };
 
 type MutableHudSnapshot = {
@@ -613,7 +744,7 @@ type MutableHudSnapshot = {
 };
 
 export class SludgeSquadSimulation {
-  readonly world: WorldLayout;
+  world!: WorldLayout;
   worldRevision = 0;
   mode: GameMode = "hub";
   stage: MissionStage = "nests";
@@ -689,6 +820,100 @@ export class SludgeSquadSimulation {
   godMode = false;
   visualTimeSec = 0;
   cameraShake = 0;
+
+  // Wave 2+3 Frozen Public State
+  churchWave: 0 | 1 | 2 | 3 = 0;
+  churchWaveRemainingSec = 0;
+  sludgeEyePhase: SludgeEyePhase = "dormant";
+  sludgeEyeTimerSec = 0;
+  cataclysmStormActive = false;
+  selectedVehicle: VehicleKind | "auto" = "auto";
+  vehicleCameraMode: VehicleCameraMode = "chase";
+  fuelCans: FuelCanSimState[] = [];
+  baitLure: BaitLureState = {
+    active: false,
+    x: 0,
+    y: 0,
+    z: 0,
+    ttlSec: 0,
+    maxTtlSec: BAIT_LURE_DURATION_SEC,
+  };
+  repairSkillCheck: RepairSkillCheckState = {
+    active: false,
+    cursor: 0,
+    zoneStart: 0.42,
+    zoneEnd: 0.62,
+    speed: 1.15,
+    hits: 0,
+    failedFlashSec: 0,
+    successFlashSec: 0,
+  };
+  barracksTab: BarracksTabId = "play";
+  jukeboxTrack: "hub" | "explore" | "horde" | "boss" = "hub";
+  lastEarnedXp = 0;
+  lastEarnedSludgite = 0;
+  sludgite = 0;
+  classXp: Record<CommandoClassId, number> = {
+    strike: 0,
+    operator: 0,
+    medic: 0,
+    defender: 0,
+  };
+  selectedMorphs: Record<CommandoClassId, SkillMorphId> = {
+    strike: "base",
+    operator: "base",
+    medic: "base",
+    defender: "base",
+  };
+  weaponTiers: Partial<Record<WeaponId, WeaponRarityTier>> = {};
+  private currentLoadout: LoadoutSelection = { ...DEFAULT_LOADOUT };
+  private readonly equippedSlotsScratch: WeaponId[] = [
+    DEFAULT_LOADOUT.primary,
+    DEFAULT_LOADOUT.secondary,
+    DEFAULT_LOADOUT.heavy,
+  ];
+  private runEarnedXp = 0;
+  private runEarnedSludgite = 0;
+  private playerRevives = 0;
+  private readonly botKills: [number, number, number] = [0, 0, 0];
+  private readonly botRevives: [number, number, number] = [0, 0, 0];
+  private sentinelOrbActive = false;
+  private droneEmpPulseTimerSec = 0;
+  private vehicleClingerHullHitCooldownSec = 0;
+  private vehicleMudSplashCooldownSec = 0;
+  private vehicleWasInMud = false;
+  private skunkHissCooldownSec = 0;
+  private churchReinforceTimerSec = 5.5;
+  private cachedChurchWaveNum = -1;
+  private cachedChurchWaveSec = -1;
+  private cachedChurchWaveTitle = "";
+  private cachedChurchWaveDetail = "";
+  private readonly hudRepairSkillCheckScratch = {
+    active: false,
+    cursor: 0,
+    zoneStart: 0.42,
+    zoneEnd: 0.62,
+    failedFlashSec: 0,
+    successFlashSec: 0,
+  };
+  private readonly hudCompassPoisPool: readonly MutableCompassPoiMarker[] = [
+    { kind: "vehicle", bearingDeg: 0, distanceM: 0 },
+    { kind: "crate", bearingDeg: 0, distanceM: 0 },
+    { kind: "fuel", bearingDeg: 0, distanceM: 0 },
+    { kind: "purple-drop", bearingDeg: 0, distanceM: 0 },
+  ];
+  private readonly hudCompassPoisOut: CompassPoiMarker[] = [];
+  private readonly hudSquadDebriefScratch: readonly [
+    MutableSquadDebriefEntry,
+    MutableSquadDebriefEntry,
+    MutableSquadDebriefEntry,
+    MutableSquadDebriefEntry,
+  ] = [
+    { name: "", classId: "strike", isPlayer: true, kills: 0, revives: 0 },
+    { name: "", classId: "operator", isPlayer: false, kills: 0, revives: 0 },
+    { name: "", classId: "medic", isPlayer: false, kills: 0, revives: 0 },
+    { name: "", classId: "defender", isPlayer: false, kills: 0, revives: 0 },
+  ];
 
   private readonly baseSeed: number;
   private rngState: number;
@@ -834,6 +1059,7 @@ export class SludgeSquadSimulation {
     durationSec: number;
     crate: SupplyCrateSimState | null;
     fort: FortificationSlotState | null;
+    fuelCan: FuelCanSimState | null;
     squadmateIndex: number;
   } = {
     kind: null,
@@ -841,6 +1067,7 @@ export class SludgeSquadSimulation {
     durationSec: 0,
     crate: null,
     fort: null,
+    fuelCan: null,
     squadmateIndex: -1,
   };
   private interactHoldElapsedSec = 0;
@@ -857,7 +1084,19 @@ export class SludgeSquadSimulation {
     seed = 0x544f5849,
     initialOperation: OperationId = "sludge-valley",
   ) {
-    this.world = createToxicWorldLayout();
+    this.classId = initialClass;
+    this.operationId = initialOperation;
+    this.baseSeed = seed >>> 0 || 1;
+    this.rngState = this.baseSeed;
+    this.applyWorldForOperation(initialOperation);
+    this.enterHub(initialClass);
+  }
+
+  private applyWorldForOperation(opId: OperationId): void {
+    const op = OPERATION_SPECS[opId];
+    setActiveBiome(op.biomeId);
+    this.world = createWorldLayoutForOperation(opId);
+    this.staticBaseY.clear();
     for (const b of this.world.barrelSpawns) {
       this.staticBaseY.set(b.id, sampleTerrainHeight(b.x, b.z));
     }
@@ -870,11 +1109,9 @@ export class SludgeSquadSimulation {
     for (const f of this.world.fortificationSlots) {
       this.staticBaseY.set(f.id, sampleTerrainHeight(f.x, f.z));
     }
-    this.classId = initialClass;
-    this.operationId = initialOperation;
-    this.baseSeed = seed >>> 0 || 1;
-    this.rngState = this.baseSeed;
-    this.enterHub(initialClass);
+    for (const fc of this.world.fuelCanSpawns) {
+      this.staticBaseY.set(fc.id, sampleTerrainHeight(fc.x, fc.z));
+    }
   }
 
   private getStaticBaseY(id: string, x: number, z: number): number {
@@ -934,6 +1171,7 @@ export class SludgeSquadSimulation {
     if (classId) {
       this.classId = classId;
     }
+    this.applyWorldForOperation("sludge-valley");
     this.resetWorldState("hub");
     this.hubModal = "none";
 
@@ -993,13 +1231,14 @@ export class SludgeSquadSimulation {
       this.operationId = operationId;
     }
     const op = OPERATION_SPECS[this.operationId];
+    this.applyWorldForOperation(this.operationId);
     this.resetWorldState("playing");
     this.hubModal = "none";
     this.spareParts = op.startingSpareParts;
     this.extractionRemainingSec = op.extractionDurationSec;
 
     if (op.skipToBossBlitz) {
-      // OP 03: SLOB BLITZ — Deploy at Drill Site / Crater approach, Blast Gate breached, Nests cleared
+      // OP 03: NEON MOTEL CATACLYSM (SLOB BLITZ) — Deploy in Motel courtyard, Blast Gate breached, Nests cleared
       for (const nest of this.nests) {
         nest.destroyed = true;
         nest.hp = 0;
@@ -1009,6 +1248,9 @@ export class SludgeSquadSimulation {
       this.stage = "boss";
       this.blitzWaveTimerSec = SLOB_BLITZ_WAVE_SEC;
       this.blitzSpawnPulseSec = 2.5;
+      this.sludgeEyePhase = "watching";
+      this.sludgeEyeTimerSec = SLOB_BLITZ_WAVE_SEC;
+      this.cataclysmStormActive = false;
 
       this.setPlayerPose(0, 36, 0, 0);
       this.setVehiclePose(6.2, 36, -0.18, 0);
@@ -1016,7 +1258,7 @@ export class SludgeSquadSimulation {
       this.spawnHordeAround(0, 50, Math.round(7 * op.swarmMult), true, REGULAR_EMERGE_DURATION_SEC);
       this.setRadio(
         "LEON DORSEY",
-        "SLOB BLITZ! 4 Spare Parts loaded — fortify the Helipad before the Mutated Slob hits in 15s!",
+        "NEON MOTEL BLITZ! 4 Spare Parts loaded — fortify the retrieval lot before the Slob hits in 15s!",
         6.5,
       );
       return;
@@ -1039,8 +1281,8 @@ export class SludgeSquadSimulation {
     );
     this.setRadio(
       "LEON DORSEY",
-      this.operationId === "red-tide"
-        ? "RED TIDE NIGHTMARE! Horde is frenzied and armored — purge all 3 Nests and stay alive!"
+      op.missionTemplate === "church-siege"
+        ? "OP 02 CHURCH OF THE DAMNED! Clear the highway blockades and hold St. Godard's Church for Gallagher!"
         : "Welcome to the Toxic Valley! Hop in the Maverick and purge all 3 Sludge Nests.",
       6.5,
     );
@@ -1095,8 +1337,10 @@ export class SludgeSquadSimulation {
     this.stepFortifications(dt);
     this.stepAcidPuddles(dt);
     this.stepGroundFirePatches(dt);
+    this.stepBaitLure(dt);
     this.stepProjectiles(dt);
     this.stepCrates(dt);
+    this.stepSludgeEye(dt);
     this.stepNestsAndSpawners(dt);
     this.stepEnemies(dt);
     this.stepSquadmates(dt);
@@ -1327,6 +1571,36 @@ export class SludgeSquadSimulation {
       phaseBannerOut = this.hudPhaseBannerScratch;
     }
 
+    const nearbyUnbuiltFort =
+      this.mode === "playing" && !this.player.inVehicle && !this.player.downed
+        ? this.findNearbyUnbuiltFortification(
+            this.player.x,
+            this.player.z,
+            FORTIFICATION_BUILD_RADIUS,
+          )
+        : null;
+    const nearbyUnbuiltFortKind = nearbyUnbuiltFort ? nearbyUnbuiltFort.kind : null;
+    const nearbyUnbuiltFortCost = nearbyUnbuiltFort ? nearbyUnbuiltFort.cost : 0;
+
+    let repairSkillCheckOut: ToxicHudSnapshot["repairSkillCheck"] = null;
+    if (
+      this.repairSkillCheck.active ||
+      this.repairSkillCheck.failedFlashSec > 0 ||
+      this.repairSkillCheck.successFlashSec > 0
+    ) {
+      this.hudRepairSkillCheckScratch.active = this.repairSkillCheck.active;
+      this.hudRepairSkillCheckScratch.cursor = this.repairSkillCheck.cursor;
+      this.hudRepairSkillCheckScratch.zoneStart = this.repairSkillCheck.zoneStart;
+      this.hudRepairSkillCheckScratch.zoneEnd = this.repairSkillCheck.zoneEnd;
+      this.hudRepairSkillCheckScratch.failedFlashSec = this.repairSkillCheck.failedFlashSec;
+      this.hudRepairSkillCheckScratch.successFlashSec = this.repairSkillCheck.successFlashSec;
+      repairSkillCheckOut = this.hudRepairSkillCheckScratch;
+    }
+
+    const compassPoisOut = this.populateCompassPois(lookYaw);
+    const squadDebriefOut = this.populateSquadDebrief();
+    const equippedSlotsOut = this.getEquippedWeaponSlots();
+
     let snap = this.hudSnapshotScratch;
     if (!snap) {
       snap = {
@@ -1418,6 +1692,36 @@ export class SludgeSquadSimulation {
         screenReviveMarkers: EMPTY_SCREEN_MARKERS,
         hitIndicator: hitIndicatorOut,
         phaseBanner: phaseBannerOut,
+        biomeId: this.world.biomeId,
+        vehicleKind: this.vehicle.kind,
+        vehicleCameraMode: this.vehicleCameraMode,
+        vehicleClingerCount: this.vehicle.clingerCount,
+        carryingFuelCan: this.player.carryingFuelCanId !== null,
+        equippedSlots: equippedSlotsOut,
+        equippedMelee: this.player.equippedMelee,
+        equippedThrowable: this.player.equippedThrowable,
+        weaponTiers: this.weaponTiers,
+        sniperRangeM: Math.round(this.player.aimTargetDistanceM),
+        crouching: this.player.crouching,
+        snared: this.player.snaredByEnemyId !== null,
+        nearbyUnbuiltFortKind,
+        nearbyUnbuiltFortCost,
+        repairSkillCheck: repairSkillCheckOut,
+        churchWave: this.churchWave,
+        sludgeEyePhase: this.sludgeEyePhase,
+        sludgeEyeTimerSec: Math.max(0, this.sludgeEyeTimerSec),
+        cataclysmStormActive: this.cataclysmStormActive,
+        compassPois: compassPoisOut,
+        barracksTab: this.barracksTab,
+        selectedVehicle: this.selectedVehicle,
+        jukeboxTrack: this.jukeboxTrack,
+        sfxVolume: progress.sfxVolume ?? 1,
+        musicVolume: progress.musicVolume ?? 1,
+        voiceVolume: progress.voiceVolume ?? 1,
+        subtitlesEnabled: progress.subtitlesEnabled ?? true,
+        lastEarnedXp: this.lastEarnedXp,
+        lastEarnedSludgite: this.lastEarnedSludgite,
+        squadDebrief: squadDebriefOut,
       };
       this.hudSnapshotScratch = snap;
       return snap;
@@ -1511,7 +1815,637 @@ export class SludgeSquadSimulation {
     snap.screenReviveMarkers = EMPTY_SCREEN_MARKERS;
     snap.hitIndicator = hitIndicatorOut;
     snap.phaseBanner = phaseBannerOut;
+    snap.biomeId = this.world.biomeId;
+    snap.vehicleKind = this.vehicle.kind;
+    snap.vehicleCameraMode = this.vehicleCameraMode;
+    snap.vehicleClingerCount = this.vehicle.clingerCount;
+    snap.carryingFuelCan = this.player.carryingFuelCanId !== null;
+    snap.equippedSlots = equippedSlotsOut;
+    snap.equippedMelee = this.player.equippedMelee;
+    snap.equippedThrowable = this.player.equippedThrowable;
+    snap.weaponTiers = this.weaponTiers;
+    snap.sniperRangeM = Math.round(this.player.aimTargetDistanceM);
+    snap.crouching = this.player.crouching;
+    snap.snared = this.player.snaredByEnemyId !== null;
+    snap.nearbyUnbuiltFortKind = nearbyUnbuiltFortKind;
+    snap.nearbyUnbuiltFortCost = nearbyUnbuiltFortCost;
+    snap.repairSkillCheck = repairSkillCheckOut;
+    snap.churchWave = this.churchWave;
+    snap.sludgeEyePhase = this.sludgeEyePhase;
+    snap.sludgeEyeTimerSec = Math.max(0, this.sludgeEyeTimerSec);
+    snap.cataclysmStormActive = this.cataclysmStormActive;
+    snap.compassPois = compassPoisOut;
+    snap.barracksTab = this.barracksTab;
+    snap.selectedVehicle = this.selectedVehicle;
+    snap.jukeboxTrack = this.jukeboxTrack;
+    snap.sfxVolume = progress.sfxVolume ?? 1;
+    snap.musicVolume = progress.musicVolume ?? 1;
+    snap.voiceVolume = progress.voiceVolume ?? 1;
+    snap.subtitlesEnabled = progress.subtitlesEnabled ?? true;
+    snap.lastEarnedXp = this.lastEarnedXp;
+    snap.lastEarnedSludgite = this.lastEarnedSludgite;
+    snap.squadDebrief = squadDebriefOut;
     return snap;
+  }
+
+  private populateCompassPois(lookYaw: number): readonly CompassPoiMarker[] {
+    const out = this.hudCompassPoisOut;
+    out.length = 0;
+    if (this.mode !== "playing") {
+      return out;
+    }
+    let idx = 0;
+    // 1. Active Vehicle POI (when on foot)
+    if (!this.player.inVehicle) {
+      const slot = this.hudCompassPoisPool[idx];
+      if (slot) {
+        const dx = this.vehicle.x - this.player.x;
+        const dz = this.vehicle.z - this.player.z;
+        slot.kind = "vehicle";
+        slot.distanceM = Math.round(Math.hypot(dx, dz));
+        slot.bearingDeg = Math.round((wrapAngleRad(Math.atan2(dx, dz) - lookYaw) * 180) / Math.PI);
+        out.push(slot);
+        idx += 1;
+      }
+    }
+    // 2. Nearest Available Supply Crate
+    let bestCrate: SupplyCrateSimState | null = null;
+    let bestCrateDistSq = Infinity;
+    for (let i = 0; i < this.crates.length; i += 1) {
+      const c = this.crates[i];
+      if (!c || !c.available) continue;
+      const dx = c.x - this.player.x;
+      const dz = c.z - this.player.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestCrateDistSq) {
+        bestCrateDistSq = dSq;
+        bestCrate = c;
+      }
+    }
+    if (bestCrate) {
+      const slot = this.hudCompassPoisPool[idx];
+      if (slot) {
+        const dx = bestCrate.x - this.player.x;
+        const dz = bestCrate.z - this.player.z;
+        slot.kind = "crate";
+        slot.distanceM = Math.round(Math.sqrt(bestCrateDistSq));
+        slot.bearingDeg = Math.round((wrapAngleRad(Math.atan2(dx, dz) - lookYaw) * 180) / Math.PI);
+        out.push(slot);
+        idx += 1;
+      }
+    }
+    // 3. Nearest Unconsumed Fuel Jerrycan
+    let bestFuel: FuelCanSimState | null = null;
+    let bestFuelDistSq = Infinity;
+    for (let i = 0; i < this.fuelCans.length; i += 1) {
+      const fc = this.fuelCans[i];
+      if (!fc || fc.consumed || fc.carried) continue;
+      const dx = fc.x - this.player.x;
+      const dz = fc.z - this.player.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestFuelDistSq) {
+        bestFuelDistSq = dSq;
+        bestFuel = fc;
+      }
+    }
+    if (bestFuel) {
+      const slot = this.hudCompassPoisPool[idx];
+      if (slot) {
+        const dx = bestFuel.x - this.player.x;
+        const dz = bestFuel.z - this.player.z;
+        slot.kind = "fuel";
+        slot.distanceM = Math.round(Math.sqrt(bestFuelDistSq));
+        slot.bearingDeg = Math.round((wrapAngleRad(Math.atan2(dx, dz) - lookYaw) * 180) / Math.PI);
+        out.push(slot);
+        idx += 1;
+      }
+    }
+    // 4. Uncollected Sludge Seed ("purple-drop")
+    if (!this.sludgeSeed.collected) {
+      const slot = this.hudCompassPoisPool[idx];
+      if (slot) {
+        const dx = this.sludgeSeed.x - this.player.x;
+        const dz = this.sludgeSeed.z - this.player.z;
+        slot.kind = "purple-drop";
+        slot.distanceM = Math.round(Math.hypot(dx, dz));
+        slot.bearingDeg = Math.round((wrapAngleRad(Math.atan2(dx, dz) - lookYaw) * 180) / Math.PI);
+        out.push(slot);
+      }
+    }
+    return out;
+  }
+
+  private populateSquadDebrief(): readonly SquadDebriefEntry[] {
+    const pSlot = this.hudSquadDebriefScratch[0];
+    const pSpec = CLASS_SPECS[this.classId];
+    pSlot.name = pSpec.mercName;
+    pSlot.classId = this.classId;
+    pSlot.isPlayer = true;
+    pSlot.kills = this.stats.kills;
+    pSlot.revives = this.playerRevives;
+    for (let i = 0; i < 3; i += 1) {
+      const mate = this.squadmates[i];
+      const slot = this.hudSquadDebriefScratch[i + 1];
+      if (!slot) continue;
+      if (mate) {
+        slot.name = mate.mercName;
+        slot.classId = mate.classId;
+        slot.isPlayer = false;
+        slot.kills = this.botKills[i] ?? 0;
+        slot.revives = this.botRevives[i] ?? 0;
+      } else {
+        slot.name = "";
+        slot.classId = "strike";
+        slot.isPlayer = false;
+        slot.kills = 0;
+        slot.revives = 0;
+      }
+    }
+    return this.hudSquadDebriefScratch;
+  }
+
+  // ============================================================================
+  // Wave 2+3 Public API: Fleet, Loadout, Progression, Fortifications & Setpieces
+  // ============================================================================
+
+  applyPersistentProgress(progress: PersistentProgress): void {
+    const rawSludgite = progress.sludgite ?? 0;
+    this.sludgite = Number.isFinite(rawSludgite)
+      ? clamp(Math.floor(rawSludgite), 0, MAX_PROGRESSION_VALUE)
+      : 0;
+    if (progress.classXp) {
+      for (const cid of CLASS_ORDER) {
+        const rawXp = progress.classXp[cid];
+        this.classXp[cid] = Number.isFinite(rawXp)
+          ? clamp(Math.floor(rawXp), 0, MAX_PROGRESSION_VALUE)
+          : 0;
+      }
+    }
+    if (progress.selectedMorphs) {
+      for (const cid of CLASS_ORDER) {
+        this.selectedMorphs[cid] = progress.selectedMorphs[cid];
+      }
+    }
+    this.weaponTiers = {};
+    if (progress.weaponTiers) {
+      for (const wid of ALL_WEAPON_IDS) {
+        const t = progress.weaponTiers[wid];
+        if (t !== undefined) {
+          this.weaponTiers[wid] = t;
+        }
+      }
+    }
+    if (progress.selectedLoadout) {
+      this.setLoadout(progress.selectedLoadout);
+    }
+    if (progress.selectedVehicle) {
+      this.setSelectedVehicle(progress.selectedVehicle);
+    }
+  }
+
+  private resolveActiveVehicleKind(): VehicleKind {
+    if (this.selectedVehicle !== "auto") {
+      return this.selectedVehicle;
+    }
+    return OPERATION_SPECS[this.operationId].defaultVehicle;
+  }
+
+  private applyVehicleKind(kind: VehicleKind, resetArmor = false): void {
+    const vSpec = VEHICLE_SPECS[kind];
+    const classSpec = CLASS_SPECS[this.classId];
+    const nextMaxArmor = Math.round(vSpec.baseArmor * classSpec.vehicleArmorMult);
+    const prevMax = Math.max(1, this.vehicle.maxArmor);
+    const ratio = clamp(this.vehicle.armor / prevMax, 0, 1);
+    this.vehicle.kind = kind;
+    this.vehicle.maxArmor = nextMaxArmor;
+    this.vehicle.armor = resetArmor ? nextMaxArmor : Math.round(nextMaxArmor * ratio);
+  }
+
+  setSelectedVehicle(kind: VehicleKind | "auto"): void {
+    this.selectedVehicle = kind;
+    this.applyVehicleKind(this.resolveActiveVehicleKind(), this.mode === "hub");
+  }
+
+  selectVehicle(kind: VehicleKind | "auto"): void {
+    this.setSelectedVehicle(kind);
+  }
+
+  setVehicleCameraMode(mode: VehicleCameraMode): void {
+    this.vehicleCameraMode = mode;
+  }
+
+  private syncEquippedSlotsScratch(): void {
+    const out = this.equippedSlotsScratch;
+    out.length = 0;
+    out.push(this.currentLoadout.primary);
+    if (this.currentLoadout.secondary !== this.currentLoadout.primary) {
+      out.push(this.currentLoadout.secondary);
+    }
+    if (!out.includes(this.currentLoadout.heavy)) {
+      out.push(this.currentLoadout.heavy);
+    }
+  }
+
+  getEquippedWeaponSlots(): readonly WeaponId[] {
+    return this.equippedSlotsScratch;
+  }
+
+  setLoadout(partial: Partial<LoadoutSelection>): void {
+    this.currentLoadout = {
+      primary: partial.primary ?? this.currentLoadout.primary,
+      secondary: partial.secondary ?? this.currentLoadout.secondary,
+      heavy: partial.heavy ?? this.currentLoadout.heavy,
+      melee: partial.melee ?? this.currentLoadout.melee,
+      throwable: partial.throwable ?? this.currentLoadout.throwable,
+    };
+    this.syncEquippedSlotsScratch();
+    this.player.loadout = { ...this.currentLoadout };
+    this.player.equippedMelee = this.currentLoadout.melee;
+    this.player.equippedThrowable = this.currentLoadout.throwable;
+    if (
+      partial.primary !== undefined ||
+      !this.equippedSlotsScratch.includes(this.player.activeWeapon)
+    ) {
+      this.setActiveWeapon(this.currentLoadout.primary);
+    }
+  }
+
+  setSkillMorph(classId: CommandoClassId, morphId: SkillMorphId): void {
+    const valid =
+      morphId === "base" ||
+      SKILL_MORPH_SPECS.some((spec) => spec.classId === classId && spec.id === morphId);
+    if (!valid) {
+      return;
+    }
+    this.selectedMorphs[classId] = morphId;
+  }
+
+  upgradeWeaponRarity(weaponId: WeaponId): boolean {
+    const currentTier: WeaponRarityTier = this.weaponTiers[weaponId] ?? 0;
+    const cost = getWeaponUpgradeCost(currentTier);
+    if (cost === null || this.sludgite < cost) {
+      return false;
+    }
+    this.sludgite -= cost;
+    this.weaponTiers[weaponId] = (currentTier + 1) as WeaponRarityTier;
+    return true;
+  }
+
+  grantSludgite(amount: number): void {
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return;
+    }
+    this.sludgite = Math.min(MAX_PROGRESSION_VALUE, this.sludgite + Math.floor(amount));
+  }
+
+  grantClassXp(classId: CommandoClassId, xp: number): void {
+    if (!Number.isFinite(xp) || xp <= 0) {
+      return;
+    }
+    this.classXp[classId] = Math.min(MAX_PROGRESSION_VALUE, this.classXp[classId] + Math.floor(xp));
+  }
+
+  private getActiveClassLevel(classId = this.classId): number {
+    const xp = this.classXp[classId];
+    return Math.min(40, 1 + Math.floor(xp / 250));
+  }
+
+  private getWeaponRarityDamageMult(weaponId: WeaponId): number {
+    const tier = this.weaponTiers[weaponId] ?? 0;
+    return WEAPON_RARITY_DAMAGE_MULT[tier];
+  }
+
+  private getWeaponRarityReloadMult(weaponId: WeaponId): number {
+    const tier = this.weaponTiers[weaponId] ?? 0;
+    return WEAPON_RARITY_RELOAD_MULT[tier];
+  }
+
+  cycleNearbyFortificationKind(slotId?: string, explicitKind?: FortificationKind): boolean {
+    const slot = slotId
+      ? (this.fortifications.find((f) => f.id === slotId && !f.built) ?? null)
+      : this.findNearbyUnbuiltFortification(
+          this.player.x,
+          this.player.z,
+          FORTIFICATION_BUILD_RADIUS,
+        );
+    if (!slot || slot.built) {
+      return false;
+    }
+    let nextKind: FortificationKind;
+    if (explicitKind) {
+      nextKind = explicitKind;
+    } else {
+      const idx = FORTIFICATION_CYCLE_ORDER.indexOf(slot.kind);
+      nextKind =
+        FORTIFICATION_CYCLE_ORDER[(idx + 1) % FORTIFICATION_CYCLE_ORDER.length] ?? "auto-turret";
+    }
+    slot.kind = nextKind;
+    slot.cost = FORTIFICATION_COSTS[nextKind];
+    slot.maxHp = FORTIFICATION_MAX_HP[nextKind];
+    slot.hp = slot.maxHp;
+    slot.maxAmmo = FORTIFICATION_MAX_AMMO[nextKind];
+    slot.ammo = slot.maxAmmo;
+    slot.heat = 0;
+    slot.overheatedSec = 0;
+    slot.label = FORTIFICATION_KIND_LABELS[nextKind];
+    this.cachedFortPromptId = "";
+    this.cachedFortPromptCost = -1;
+    this.emit({ type: "fortification-cycle", slotId: slot.id, kind: nextKind });
+    return true;
+  }
+
+  setFortificationAmmo(slotId: string, ammo: number): boolean {
+    const slot = this.fortifications.find((f) => f.id === slotId);
+    if (!slot || slot.maxAmmo <= 0 || !Number.isFinite(ammo)) {
+      return false;
+    }
+    slot.ammo = clamp(Math.floor(ammo), 0, slot.maxAmmo);
+    return true;
+  }
+
+  setChurchWave(wave: 1 | 2 | 3): void {
+    for (const nest of this.nests) {
+      nest.destroyed = true;
+      nest.hp = 0;
+      nest.surgeSec = 0;
+    }
+    this.blastGateOpen = true;
+    this.blastGateHp = 0;
+    this.stage = "boss";
+    this.churchWave = wave;
+    this.churchWaveRemainingSec = CHURCH_WAVE_DURATION_SEC;
+    this.churchReinforceTimerSec = 5.0;
+    this.emit({ type: "church-bell" });
+    this.emit({ type: "horde-roar", x: 0, z: 48 });
+    this.setPhaseBanner(
+      `ST. GODARD'S SIEGE — WAVE ${String(wave)}/3`,
+      wave === 3
+        ? "Mutated Slob breached the courtyard — slay it to arm Gallagher's Shockwave!"
+        : "Defend the church perimeter & fortify the doors!",
+    );
+    this.setRadio(
+      "GALLAGHER",
+      wave === 1
+        ? "Bell's tolling! Wave 1 hitting St. Godard's courtyard — hold the gates!"
+        : wave === 2
+          ? "Wave 2 incoming from the flanks! Keep those fortifications fueled!"
+          : "Final Wave! Mutated Slob at the nave — bring it down so I can fire the shockwave!",
+      5.5,
+      wave === 3,
+    );
+    const op = OPERATION_SPECS[this.operationId];
+    this.spawnHordeAround(
+      -14,
+      44,
+      Math.max(2, Math.round(3 * op.swarmMult)),
+      true,
+      REGULAR_EMERGE_DURATION_SEC,
+    );
+    this.spawnHordeAround(
+      14,
+      44,
+      Math.max(2, Math.round(3 * op.swarmMult)),
+      true,
+      REGULAR_EMERGE_DURATION_SEC,
+    );
+    if (wave === 3 && !this.findActiveBoss()) {
+      this.spawnSlobBossAt(0, 56, BOSS_EMERGE_DURATION_SEC);
+    }
+  }
+
+  triggerGallagherShockwave(): void {
+    const cx = this.world.extractionCenter.x;
+    const cz = this.world.extractionCenter.z;
+    const cy = sampleTerrainHeight(cx, cz) + 1.5;
+    this.pushExplosionVfx(cx, cy, cz, 26, "#38BDF8");
+    this.cameraShake = Math.max(this.cameraShake, 0.32);
+    this.emit({ type: "gallagher-shockwave", x: cx, z: cz });
+    this.emit({ type: "explosion", x: cx, y: cy, z: cz, kind: "gallagher" });
+
+    for (const enemy of this.enemies) {
+      if (!enemy.alive || enemy.kind === "slob-boss") continue;
+      const dx = enemy.x - cx;
+      const dz = enemy.z - cz;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= 34) {
+        const nx = dist > 0.01 ? dx / dist : 0;
+        const nz = dist > 0.01 ? dz / dist : 1;
+        this.damageEnemy(enemy, 999, false, false, false, nx, nz, 22, true);
+      }
+    }
+    this.setPhaseBanner(
+      "GALLAGHER SHOCKWAVE DEPLOYED",
+      "Surrounding horde vaporized — hold the extraction zone!",
+      4.0,
+    );
+    this.setRadio(
+      "GALLAGHER",
+      "Anti-Sludge Shockwave detonated! Courtyard is clear — get to the extraction zone!",
+      5.5,
+      true,
+    );
+  }
+
+  setSludgeEyePhase(phase: SludgeEyePhase): void {
+    this.sludgeEyePhase = phase;
+    this.sludgeEyeTimerSec =
+      phase === "dormant" ? 25 : phase === "watching" ? 15 : phase === "surge" ? 20 : 25;
+    this.cataclysmStormActive = phase === "cataclysm";
+    if (phase === "surge") {
+      this.emit({ type: "perimeter-alarm" });
+      this.emit({ type: "horde-roar", x: this.player.x, z: this.player.z + 18 });
+      this.setPhaseBanner("SLUDGE GOD EYE // SURGE", "Crimson gaze locks on — horde frenzied!");
+    } else if (phase === "cataclysm") {
+      this.emit({ type: "perimeter-alarm" });
+      this.emit({ type: "horror-stinger" });
+      this.setPhaseBanner(
+        "CRIMSON CATACLYSM STORM",
+        "The Sludge God awakens — survive until extraction!",
+        4.2,
+      );
+    }
+  }
+
+  spawnSpecialEnemy(
+    kind: "skunk" | "snare" | "stalker" | "goon",
+    x?: number,
+    z?: number,
+  ): EnemySimState | null {
+    const defaultDist = kind === "stalker" ? 24 : 11;
+    const defaultX = this.player.x + Math.sin(this.player.yaw) * defaultDist;
+    const defaultZ = this.player.z + Math.cos(this.player.yaw) * defaultDist;
+    const spawnX = typeof x === "number" && Number.isFinite(x) ? x : defaultX;
+    const spawnZ = typeof z === "number" && Number.isFinite(z) ? z : defaultZ;
+    const enemy = this.spawnEnemy(kind, spawnX, spawnZ, 0, 0);
+    if (kind === "skunk") {
+      this.emit({ type: "skunk-hiss", x: enemy.x, z: enemy.z });
+    } else if (kind === "snare") {
+      this.emit({ type: "snare-vine-snap", x: enemy.x, z: enemy.z });
+    } else if (kind === "stalker") {
+      this.emit({ type: "stalker-screech", x: enemy.x, z: enemy.z });
+    }
+    return enemy;
+  }
+
+  attachVehicleClinger(count = 1): number {
+    const want = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 1;
+    let attached = 0;
+    for (let k = 0; k < want; k += 1) {
+      const slot = this.findFreeClingerSlot();
+      if (slot === -1) {
+        break;
+      }
+      // Reuse a nearby regular zombie or spawn a roamer directly onto the chassis
+      let candidate: EnemySimState | null = null;
+      for (const e of this.enemies) {
+        if (
+          e.alive &&
+          e.clingingSlot === -1 &&
+          (e.kind === "roamer" || e.kind === "sprinter") &&
+          Math.hypot(e.x - this.vehicle.x, e.z - this.vehicle.z) < 10
+        ) {
+          candidate = e;
+          break;
+        }
+      }
+      if (!candidate) {
+        candidate = this.spawnEnemy("roamer", this.vehicle.x, this.vehicle.z, 0, 0);
+      }
+      candidate.clingingSlot = slot;
+      candidate.climbingProgress = 1;
+      candidate.emergeSec = 0;
+      this.positionClingerOnVehicle(candidate);
+      attached += 1;
+    }
+    if (attached > 0) {
+      this.recountVehicleClingers();
+      this.emit({ type: "vehicle-clinger-latch" });
+    }
+    return attached;
+  }
+
+  spawnFuelCan(x?: number, z?: number): FuelCanSimState {
+    const defaultX = this.player.x + Math.sin(this.player.yaw) * 3.0;
+    const defaultZ = this.player.z + Math.cos(this.player.yaw) * 3.0;
+    const bound = this.world.arenaHalfExtent - 2.0;
+    const cx = clamp(typeof x === "number" && Number.isFinite(x) ? x : defaultX, -bound, bound);
+    const cz = clamp(typeof z === "number" && Number.isFinite(z) ? z : defaultZ, -bound, bound);
+    const can: FuelCanSimState = {
+      id: `fuel-can-${String(this.nextEntityId++)}`,
+      x: cx,
+      y: sampleTerrainHeight(cx, cz),
+      z: cz,
+      carried: false,
+      consumed: false,
+    };
+    this.fuelCans.push(can);
+    return can;
+  }
+
+  giveFuelCan(): boolean {
+    if (this.player.carryingFuelCanId !== null) {
+      return true;
+    }
+    let can = this.fuelCans.find((fc) => !fc.consumed && !fc.carried) ?? null;
+    if (!can) {
+      can = this.spawnFuelCan(this.player.x, this.player.z);
+    }
+    can.carried = true;
+    can.x = this.player.x;
+    can.y = this.player.y + 0.85;
+    can.z = this.player.z;
+    this.player.carryingFuelCanId = can.id;
+    return true;
+  }
+
+  triggerRepairSkillCheck(hitZone?: boolean): boolean {
+    const insideZone =
+      this.repairSkillCheck.cursor >= this.repairSkillCheck.zoneStart &&
+      this.repairSkillCheck.cursor <= this.repairSkillCheck.zoneEnd;
+    const success = hitZone !== undefined ? hitZone : this.repairSkillCheck.active && insideZone;
+    if (success) {
+      this.repairSkillCheck.hits += 1;
+      this.repairSkillCheck.successFlashSec = 0.55;
+      this.repairSkillCheck.failedFlashSec = 0;
+      if (this.interactHoldKind === "repair-vehicle" && this.interactHoldRequiredSec > 0) {
+        this.interactHoldElapsedSec += Math.max(0.35, this.interactHoldRequiredSec * 0.45);
+      }
+      const bonusArmor = Math.round(this.vehicle.maxArmor * 0.15);
+      this.vehicle.armor = Math.min(this.vehicle.maxArmor, this.vehicle.armor + bonusArmor);
+      this.emit({ type: "skill-check-result", success: true });
+      return true;
+    }
+    this.repairSkillCheck.failedFlashSec = 0.55;
+    this.repairSkillCheck.successFlashSec = 0;
+    if (this.interactHoldKind === "repair-vehicle" && this.interactHoldRequiredSec > 0) {
+      this.interactHoldElapsedSec = Math.max(
+        0,
+        this.interactHoldElapsedSec - this.interactHoldRequiredSec * 0.12,
+      );
+    }
+    this.emit({ type: "skill-check-result", success: false });
+    return false;
+  }
+
+  triggerDodge(dirX?: number, dirZ?: number): boolean {
+    if (
+      (this.mode !== "playing" && this.mode !== "hub") ||
+      this.player.inVehicle ||
+      this.player.downed ||
+      this.player.dodgeSec > 0 ||
+      this.player.dodgeCooldownSec > 0 ||
+      this.player.meleeStamina < DODGE_STAMINA_COST
+    ) {
+      return false;
+    }
+    let nx: number;
+    let nz: number;
+    if (
+      typeof dirX === "number" &&
+      typeof dirZ === "number" &&
+      Number.isFinite(dirX) &&
+      Number.isFinite(dirZ) &&
+      Math.hypot(dirX, dirZ) > 0.05
+    ) {
+      const len = Math.hypot(dirX, dirZ);
+      nx = dirX / len;
+      nz = dirZ / len;
+    } else {
+      // Default combat sidestep/backstep away from facing direction
+      nx = -Math.sin(this.player.yaw);
+      nz = -Math.cos(this.player.yaw);
+    }
+    this.player.meleeStamina = Math.max(0, this.player.meleeStamina - DODGE_STAMINA_COST);
+    this.player.meleeStaminaRegenDelaySec = MELEE_STAMINA_REGEN_DELAY_SEC;
+    this.player.dodgeSec = DODGE_DURATION_SEC;
+    this.player.dodgeCooldownSec = DODGE_COOLDOWN_SEC;
+    this.player.dodgeDirX = nx;
+    this.player.dodgeDirZ = nz;
+    this.player.crouching = false;
+    this.player.sprinting = false;
+    return true;
+  }
+
+  setCrouching(enabled: boolean): void {
+    this.player.crouching = enabled;
+    if (this.player.crouching) {
+      this.player.sprinting = false;
+    }
+  }
+
+  setAimTargetDistance(distanceM: number): void {
+    if (!Number.isFinite(distanceM)) {
+      return;
+    }
+    this.player.aimTargetDistanceM = clamp(distanceM, 0, 200);
+  }
+
+  setBarracksTab(tab: BarracksTabId): void {
+    this.barracksTab = tab;
+  }
+
+  setJukeboxTrack(track: "hub" | "explore" | "horde" | "boss"): void {
+    this.jukeboxTrack = track;
   }
 
   // ============================================================================
@@ -1560,7 +2494,12 @@ export class SludgeSquadSimulation {
     this.vehicle.turretPitch = 0;
     this.vehicle.turretAimYaw = this.vehicle.yaw;
     this.vehicle.turretAimPitch = 0.08;
-    this.vehicle.speed = clamp(speed, -VEHICLE_REVERSE_SPEED, VEHICLE_TOP_SPEED, 0);
+    this.vehicle.speed = clamp(
+      speed,
+      -VEHICLE_REVERSE_SPEED,
+      VEHICLE_SPECS[this.vehicle.kind].topSpeed,
+      0,
+    );
     this.applyVehicleTerrainAlignment(this.vehicle);
     const mud = sampleMudFactor(this.world, this.vehicle.x, this.vehicle.z);
     this.vehicle.inMud = mud > 0.12;
@@ -1855,9 +2794,14 @@ export class SludgeSquadSimulation {
     this.blastGateOpen = true;
     this.blastGateHp = 0;
     this.blitzWaveTimerSec = 0;
+    this.churchWave = 0;
+    this.churchWaveRemainingSec = 0;
     this.bossChargeLane.active = false;
     this.bossChargeLane.progress = 0;
     this.stage = "extraction";
+    if (OPERATION_SPECS[this.operationId].missionTemplate === "motel-retrieval") {
+      this.setSludgeEyePhase("cataclysm");
+    }
     const extractSec = OPERATION_SPECS[this.operationId].extractionDurationSec;
     this.extractionRemainingSec = extractSec;
     this.emit({ type: "extraction-started" });
@@ -2043,7 +2987,12 @@ export class SludgeSquadSimulation {
       const priorityBonus =
         enemy.kind === "slob-boss"
           ? 0.03
-          : enemy.kind === "goon" || enemy.kind === "nuker" || enemy.kind === "spitter"
+          : enemy.kind === "goon" ||
+              enemy.kind === "nuker" ||
+              enemy.kind === "spitter" ||
+              enemy.kind === "skunk" ||
+              enemy.kind === "snare" ||
+              enemy.kind === "stalker"
             ? 0.015
             : 0;
       const score = dot + priorityBonus - dist * 0.0002;
@@ -2065,7 +3014,8 @@ export class SludgeSquadSimulation {
       let bestFort: FortificationSlotState | null = null;
       let bestFortScore = -Infinity;
       for (const fort of this.fortifications) {
-        if (fort.built && fort.hp >= fort.maxHp) continue;
+        if (fort.built && fort.hp >= fort.maxHp && (fort.maxAmmo <= 0 || fort.ammo >= fort.maxAmmo))
+          continue;
         const fx = fort.x - ox;
         const fBaseY = this.getStaticBaseY(fort.id, fort.x, fort.z);
         const fy = fBaseY + 1.1 - oy;
@@ -2389,6 +3339,40 @@ export class SludgeSquadSimulation {
     this.bossChargeOriginX = 0;
     this.bossChargeOriginZ = 0;
     this.dryFireCooldownSec = 0;
+    this.churchWave = 0;
+    this.churchWaveRemainingSec = 0;
+    this.churchReinforceTimerSec = 5.5;
+    this.sludgeEyePhase = "dormant";
+    this.sludgeEyeTimerSec = 0;
+    this.cataclysmStormActive = false;
+    this.runEarnedXp = 0;
+    this.runEarnedSludgite = 0;
+    this.playerRevives = 0;
+    this.botKills[0] = 0;
+    this.botKills[1] = 0;
+    this.botKills[2] = 0;
+    this.botRevives[0] = 0;
+    this.botRevives[1] = 0;
+    this.botRevives[2] = 0;
+    this.sentinelOrbActive = false;
+    this.droneEmpPulseTimerSec = 0;
+    this.vehicleClingerHullHitCooldownSec = 0;
+    this.vehicleMudSplashCooldownSec = 0;
+    this.vehicleWasInMud = false;
+    this.skunkHissCooldownSec = 0;
+    this.cachedChurchWaveNum = -1;
+    this.cachedChurchWaveSec = -1;
+    this.cachedFortPromptId = "";
+    this.cachedFortPromptCost = -1;
+    this.cachedFortRepairPromptId = "";
+    this.baitLure.active = false;
+    this.baitLure.ttlSec = 0;
+    this.baitLure.maxTtlSec = BAIT_LURE_DURATION_SEC;
+    this.repairSkillCheck.active = false;
+    this.repairSkillCheck.cursor = 0;
+    this.repairSkillCheck.hits = 0;
+    this.repairSkillCheck.failedFlashSec = 0;
+    this.repairSkillCheck.successFlashSec = 0;
     this.nukerTellEmittedIds.clear();
     this.grenadeBouncedIds.clear();
     this.squadmates = [];
@@ -2410,6 +3394,8 @@ export class SludgeSquadSimulation {
 
     const spec = CLASS_SPECS[this.classId];
     const spawnY = sampleTerrainHeight(this.world.playerSpawn.x, this.world.playerSpawn.z);
+    this.syncEquippedSlotsScratch();
+    const startWeapon = this.currentLoadout.primary;
 
     this.player = {
       x: this.world.playerSpawn.x,
@@ -2423,10 +3409,10 @@ export class SludgeSquadSimulation {
       sludgeContamination: 0,
       inMud: false,
       inVehicle: false,
-      activeWeapon: "assault-rifle",
+      activeWeapon: startWeapon,
       weaponSwapTimerSec: 0,
       weaponSwapDurationSec: 0,
-      weaponSwapFrom: "assault-rifle",
+      weaponSwapFrom: startWeapon,
       ammo: createInitialAmmo(),
       reloadingSec: 0,
       reloadDurationSec: 0,
@@ -2475,9 +3461,23 @@ export class SludgeSquadSimulation {
         ttlSec: 0,
         intensity: 0,
       },
+      loadout: { ...this.currentLoadout },
+      equippedMelee: this.currentLoadout.melee,
+      equippedThrowable: this.currentLoadout.throwable,
+      crouching: false,
+      dodgeSec: 0,
+      dodgeCooldownSec: 0,
+      dodgeDirX: 0,
+      dodgeDirZ: 0,
+      carryingFuelCanId: null,
+      snaredByEnemyId: null,
+      snareBreakHp: 0,
+      aimTargetDistanceM: 0,
     };
 
-    const maxArmor = Math.round(VEHICLE_BASE_ARMOR * spec.vehicleArmorMult);
+    const vehicleKind = this.resolveActiveVehicleKind();
+    const vSpec = VEHICLE_SPECS[vehicleKind];
+    const maxArmor = Math.round(vSpec.baseArmor * spec.vehicleArmorMult);
     this.vehicle = {
       x: this.world.maverickSpawn.x,
       y: sampleTerrainHeight(this.world.maverickSpawn.x, this.world.maverickSpawn.z),
@@ -2515,8 +3515,22 @@ export class SludgeSquadSimulation {
       turretRecoilLeft: 0,
       turretRecoilRight: 0,
       braking: false,
+      kind: vehicleKind,
+      clingerCount: 0,
+      healAuraSec: 0,
+      boostSec: 0,
+      wrecked: false,
     };
     this.applyVehicleTerrainAlignment(this.vehicle);
+
+    this.fuelCans = this.world.fuelCanSpawns.map((fc) => ({
+      id: fc.id,
+      x: fc.x,
+      y: this.getStaticBaseY(fc.id, fc.x, fc.z),
+      z: fc.z,
+      carried: false,
+      consumed: false,
+    }));
 
     this.enemies = [];
     this.nests = this.world.nestSpawns.map((n, index) => ({
@@ -2552,6 +3566,7 @@ export class SludgeSquadSimulation {
 
     this.fortifications = this.world.fortificationSlots.map((slot) => {
       const maxHp = FORTIFICATION_MAX_HP[slot.kind];
+      const maxAmmo = FORTIFICATION_MAX_AMMO[slot.kind];
       return {
         id: slot.id,
         label: slot.label,
@@ -2567,6 +3582,10 @@ export class SludgeSquadSimulation {
         fireCooldownSec: 0,
         turretYaw: slot.yaw,
         flashSec: 0,
+        ammo: maxAmmo,
+        maxAmmo,
+        heat: 0,
+        overheatedSec: 0,
       };
     });
 
@@ -2658,7 +3677,8 @@ export class SludgeSquadSimulation {
     const spec = CLASS_SPECS[this.classId];
     this.player.maxHp = spec.maxHp;
     this.player.hp = spec.maxHp;
-    const maxArmor = Math.round(VEHICLE_BASE_ARMOR * spec.vehicleArmorMult);
+    const vSpec = VEHICLE_SPECS[this.vehicle.kind];
+    const maxArmor = Math.round(vSpec.baseArmor * spec.vehicleArmorMult);
     this.vehicle.maxArmor = maxArmor;
     this.vehicle.armor = maxArmor;
   }
@@ -2855,6 +3875,8 @@ export class SludgeSquadSimulation {
     }
     this.player.grenadeCooldownSec = Math.max(0, this.player.grenadeCooldownSec - dt);
     this.player.grenadeThrowTimerSec = Math.max(0, this.player.grenadeThrowTimerSec - dt);
+    this.player.dodgeSec = Math.max(0, this.player.dodgeSec - dt);
+    this.player.dodgeCooldownSec = Math.max(0, this.player.dodgeCooldownSec - dt);
     this.player.skillCooldownSec = Math.max(0, this.player.skillCooldownSec - dt);
     this.player.skillActiveSec = Math.max(0, this.player.skillActiveSec - dt);
     this.player.skillCastTimerSec = Math.max(0, (this.player.skillCastTimerSec ?? 0) - dt);
@@ -2862,6 +3884,13 @@ export class SludgeSquadSimulation {
     this.player.recoilKick = Math.max(0, this.player.recoilKick - dt * 5.2);
     this.player.damageFlashSec = Math.max(0, this.player.damageFlashSec - dt);
     this.player.hitMarkerSec = Math.max(0, this.player.hitMarkerSec - dt);
+    this.repairSkillCheck.failedFlashSec = Math.max(0, this.repairSkillCheck.failedFlashSec - dt);
+    this.repairSkillCheck.successFlashSec = Math.max(0, this.repairSkillCheck.successFlashSec - dt);
+    this.vehicleClingerHullHitCooldownSec = Math.max(0, this.vehicleClingerHullHitCooldownSec - dt);
+    this.vehicleMudSplashCooldownSec = Math.max(0, this.vehicleMudSplashCooldownSec - dt);
+    this.skunkHissCooldownSec = Math.max(0, this.skunkHissCooldownSec - dt);
+    this.vehicle.healAuraSec = Math.max(0, this.vehicle.healAuraSec - dt);
+    this.vehicle.boostSec = Math.max(0, this.vehicle.boostSec - dt);
     if (this.player.screenBloodSec > 0) {
       const prevSec = this.player.screenBloodSec;
       this.player.screenBloodSec = Math.max(0, prevSec - dt);
@@ -2930,8 +3959,10 @@ export class SludgeSquadSimulation {
     if (this.vehicle.disabledSec > 0) {
       this.vehicle.disabledSec = Math.max(0, this.vehicle.disabledSec - dt);
       if (this.vehicle.disabledSec === 0) {
+        this.vehicle.wrecked = false;
         this.vehicle.armor = Math.round(this.vehicle.maxArmor * 0.45);
-        this.setRadio("MAVERICK", "Emergency repair complete! Maverick back online.", 4.0);
+        const vName = VEHICLE_SPECS[this.vehicle.kind].shortName;
+        this.setRadio(vName, `Emergency repair complete! ${vName} back online.`, 4.0);
       }
     }
 
@@ -3120,7 +4151,7 @@ export class SludgeSquadSimulation {
       return;
     }
     this.cancelReload();
-    for (const weaponId of WEAPON_ORDER) {
+    for (const weaponId of ALL_WEAPON_IDS) {
       const spec = WEAPON_SPECS[weaponId];
       const ammo = this.player.ammo[weaponId];
       ammo.mag = spec.magSize;
@@ -3164,10 +4195,17 @@ export class SludgeSquadSimulation {
     this.interactHoldKind = null;
     this.interactHoldTargetId = null;
     this.interactHoldRequiredSec = 0;
+    this.repairSkillCheck.active = false;
     if (clearConsumed) {
       this.interactHoldConsumed = false;
       this.interactWasHeld = false;
     }
+  }
+
+  private getVehicleRepairHoldDurationSec(): number {
+    return this.classId === "operator"
+      ? HOLD_DURATION_REPAIR_VEHICLE_OPERATOR_SEC
+      : HOLD_DURATION_REPAIR_VEHICLE_SEC;
   }
 
   private getPromptHoldDurationSec(prompt: ContextPrompt | null): number {
@@ -3184,7 +4222,7 @@ export class SludgeSquadSimulation {
       case "exit-vehicle":
         return HOLD_DURATION_EXIT_VEHICLE_SEC;
       case "repair-vehicle":
-        return HOLD_DURATION_REPAIR_VEHICLE_SEC / CLASS_SPECS[this.classId].winchPullMult;
+        return this.getVehicleRepairHoldDurationSec();
       case "build-fortification":
         return HOLD_DURATION_BUILD_FORT_SEC;
       case "repair-fortification":
@@ -3193,6 +4231,10 @@ export class SludgeSquadSimulation {
         return PLAYER_REVIVE_HOLD_SEC;
       case "pickup-sludge-seed":
         return HOLD_DURATION_SLUDGE_SEED_SEC;
+      case "pickup-fuel-can":
+        return HOLD_DURATION_FUEL_CAN_PICKUP_SEC;
+      case "refuel-vehicle":
+        return HOLD_DURATION_FUEL_CAN_POUR_SEC;
       case "hub-ammo":
         return HOLD_DURATION_HUB_AMMO_SEC;
       default:
@@ -3206,6 +4248,7 @@ export class SludgeSquadSimulation {
     readonly durationSec: number;
     readonly crate: SupplyCrateSimState | null;
     readonly fort: FortificationSlotState | null;
+    readonly fuelCan: FuelCanSimState | null;
     readonly squadmateIndex: number;
   } | null {
     const out = this.holdTargetScratch;
@@ -3214,7 +4257,18 @@ export class SludgeSquadSimulation {
     out.durationSec = 0;
     out.crate = null;
     out.fort = null;
+    out.fuelCan = null;
     out.squadmateIndex = -1;
+
+    type ResolvedHoldTarget = {
+      readonly kind: ContextPromptKind;
+      readonly targetId: string;
+      readonly durationSec: number;
+      readonly crate: SupplyCrateSimState | null;
+      readonly fort: FortificationSlotState | null;
+      readonly fuelCan: FuelCanSimState | null;
+      readonly squadmateIndex: number;
+    };
 
     if (this.mode === "hub") {
       if (this.hubModal !== "none") {
@@ -3224,14 +4278,7 @@ export class SludgeSquadSimulation {
         out.kind = "hub-ammo";
         out.targetId = "hub-ammo";
         out.durationSec = HOLD_DURATION_HUB_AMMO_SEC;
-        return out as {
-          readonly kind: ContextPromptKind;
-          readonly targetId: string;
-          readonly durationSec: number;
-          readonly crate: SupplyCrateSimState | null;
-          readonly fort: FortificationSlotState | null;
-          readonly squadmateIndex: number;
-        };
+        return out as ResolvedHoldTarget;
       }
       return null;
     }
@@ -3244,16 +4291,12 @@ export class SludgeSquadSimulation {
       out.kind = "exit-vehicle";
       out.targetId = "maverick-exit";
       out.durationSec = HOLD_DURATION_EXIT_VEHICLE_SEC;
-      return out as {
-        readonly kind: ContextPromptKind;
-        readonly targetId: string;
-        readonly durationSec: number;
-        readonly crate: SupplyCrateSimState | null;
-        readonly fort: FortificationSlotState | null;
-        readonly squadmateIndex: number;
-      };
+      return out as ResolvedHoldTarget;
     }
 
+    // Unified on-foot priority (matches computeContextPrompt 1:1):
+    // revive > sludge-seed > fuel can pour > fuel can pickup > damaged/wrecked vehicle repair >
+    // vehicle ammo box > enter vehicle > fortification repair/reload > fortification build > supply crate
     const downedMate = this.findNearbyDownedSquadmate(
       this.player.x,
       this.player.z,
@@ -3264,75 +4307,58 @@ export class SludgeSquadSimulation {
       out.targetId = `revive-mate-${String(downedMate.index)}`;
       out.durationSec = PLAYER_REVIVE_HOLD_SEC;
       out.squadmateIndex = downedMate.index;
-      return out as {
-        readonly kind: ContextPromptKind;
-        readonly targetId: string;
-        readonly durationSec: number;
-        readonly crate: SupplyCrateSimState | null;
-        readonly fort: FortificationSlotState | null;
-        readonly squadmateIndex: number;
-      };
+      return out as ResolvedHoldTarget;
     }
 
     if (this.isNearSludgeSeed()) {
       out.kind = "pickup-sludge-seed";
       out.targetId = "sludge-seed";
       out.durationSec = HOLD_DURATION_SLUDGE_SEED_SEC;
-      return out as {
-        readonly kind: ContextPromptKind;
-        readonly targetId: string;
-        readonly durationSec: number;
-        readonly crate: SupplyCrateSimState | null;
-        readonly fort: FortificationSlotState | null;
-        readonly squadmateIndex: number;
-      };
+      return out as ResolvedHoldTarget;
     }
 
-    if (this.vehicle.disabledSec > 0) {
-      if (this.canRepairVehicle()) {
-        out.kind = "repair-vehicle";
-        out.targetId = "maverick-repair";
-        out.durationSec =
-          HOLD_DURATION_REPAIR_VEHICLE_SEC / CLASS_SPECS[this.classId].winchPullMult;
-        return out as {
-          readonly kind: ContextPromptKind;
-          readonly targetId: string;
-          readonly durationSec: number;
-          readonly crate: SupplyCrateSimState | null;
-          readonly fort: FortificationSlotState | null;
-          readonly squadmateIndex: number;
-        };
+    // Carrying Fuel Jerrycan near active vehicle -> refuel vehicle!
+    if (this.canRefuelVehicle()) {
+      out.kind = "refuel-vehicle";
+      out.targetId = `refuel-${this.player.carryingFuelCanId ?? "can"}`;
+      out.durationSec = HOLD_DURATION_FUEL_CAN_POUR_SEC;
+      return out as ResolvedHoldTarget;
+    }
+
+    if (this.player.carryingFuelCanId === null) {
+      const nearbyFuel = this.findNearbyFuelCan(
+        this.player.x,
+        this.player.z,
+        FUEL_CAN_INTERACT_RADIUS,
+      );
+      if (nearbyFuel) {
+        out.kind = "pickup-fuel-can";
+        out.targetId = nearbyFuel.id;
+        out.durationSec = HOLD_DURATION_FUEL_CAN_PICKUP_SEC;
+        out.fuelCan = nearbyFuel;
+        return out as ResolvedHoldTarget;
       }
-    } else {
-      if (
-        this.isAtVehicleAmmoBox() &&
-        this.vehicle.ammoBoxCooldownSec <= 0 &&
-        this.equippedWeaponNeedsAmmo()
-      ) {
+    }
+
+    if (this.canRepairVehicle()) {
+      out.kind = "repair-vehicle";
+      out.targetId = this.vehicle.disabledSec > 0 ? "maverick-repair" : "maverick-repair-damaged";
+      out.durationSec = this.getVehicleRepairHoldDurationSec();
+      return out as ResolvedHoldTarget;
+    }
+
+    if (this.vehicle.disabledSec <= 0) {
+      if (this.canUseVehicleTailgateStation()) {
         out.kind = "vehicle-ammo-box";
         out.targetId = "maverick-ammo-box";
         out.durationSec = HOLD_DURATION_VEHICLE_AMMO_SEC;
-        return out as {
-          readonly kind: ContextPromptKind;
-          readonly targetId: string;
-          readonly durationSec: number;
-          readonly crate: SupplyCrateSimState | null;
-          readonly fort: FortificationSlotState | null;
-          readonly squadmateIndex: number;
-        };
+        return out as ResolvedHoldTarget;
       }
       if (this.canBoardVehicle()) {
         out.kind = "enter-vehicle";
         out.targetId = "maverick-enter";
         out.durationSec = HOLD_DURATION_ENTER_VEHICLE_SEC;
-        return out as {
-          readonly kind: ContextPromptKind;
-          readonly targetId: string;
-          readonly durationSec: number;
-          readonly crate: SupplyCrateSimState | null;
-          readonly fort: FortificationSlotState | null;
-          readonly squadmateIndex: number;
-        };
+        return out as ResolvedHoldTarget;
       }
     }
 
@@ -3346,14 +4372,7 @@ export class SludgeSquadSimulation {
       out.targetId = `repair-${repairFort.id}`;
       out.durationSec = HOLD_DURATION_REPAIR_FORT_SEC;
       out.fort = repairFort;
-      return out as {
-        readonly kind: ContextPromptKind;
-        readonly targetId: string;
-        readonly durationSec: number;
-        readonly crate: SupplyCrateSimState | null;
-        readonly fort: FortificationSlotState | null;
-        readonly squadmateIndex: number;
-      };
+      return out as ResolvedHoldTarget;
     }
 
     const nearbyFort = this.findNearbyBuildableFortification(
@@ -3366,14 +4385,7 @@ export class SludgeSquadSimulation {
       out.targetId = nearbyFort.id;
       out.durationSec = HOLD_DURATION_BUILD_FORT_SEC;
       out.fort = nearbyFort;
-      return out as {
-        readonly kind: ContextPromptKind;
-        readonly targetId: string;
-        readonly durationSec: number;
-        readonly crate: SupplyCrateSimState | null;
-        readonly fort: FortificationSlotState | null;
-        readonly squadmateIndex: number;
-      };
+      return out as ResolvedHoldTarget;
     }
 
     const nearbyCrate = this.findNearbyAvailableCrate(
@@ -3386,14 +4398,7 @@ export class SludgeSquadSimulation {
       out.targetId = nearbyCrate.id;
       out.durationSec = HOLD_DURATION_SUPPLY_CRATE_SEC;
       out.crate = nearbyCrate;
-      return out as {
-        readonly kind: ContextPromptKind;
-        readonly targetId: string;
-        readonly durationSec: number;
-        readonly crate: SupplyCrateSimState | null;
-        readonly fort: FortificationSlotState | null;
-        readonly squadmateIndex: number;
-      };
+      return out as ResolvedHoldTarget;
     }
 
     return null;
@@ -3444,11 +4449,31 @@ export class SludgeSquadSimulation {
           }
         }
 
+        if (target.kind === "repair-vehicle") {
+          if (!this.repairSkillCheck.active) {
+            this.repairSkillCheck.active = true;
+            this.repairSkillCheck.cursor = 0;
+            this.repairSkillCheck.hits = 0;
+            const isOp = this.classId === "operator";
+            this.repairSkillCheck.zoneStart = isOp ? 0.38 : 0.42;
+            this.repairSkillCheck.zoneEnd = isOp ? 0.66 : 0.62;
+          }
+          this.repairSkillCheck.cursor =
+            (this.repairSkillCheck.cursor + this.repairSkillCheck.speed * dt) % 1;
+          if (input.skillCheckTapPressed) {
+            this.triggerRepairSkillCheck();
+          }
+        } else if (this.repairSkillCheck.active) {
+          this.repairSkillCheck.active = false;
+        }
+
         if (this.interactHoldElapsedSec >= target.durationSec) {
           const completedKind = target.kind;
           const completedCrate = target.crate;
           const completedFort = target.fort;
+          const completedFuelCan = target.fuelCan;
           const completedSquadIdx = target.squadmateIndex;
+          const skillCheckHits = this.repairSkillCheck.hits;
           this.resetInteractHold(false);
           this.interactHoldConsumed = true;
           this.interactWasHeld = held;
@@ -3464,6 +4489,7 @@ export class SludgeSquadSimulation {
                 mate.bleedoutSec = 0;
                 mate.reviveProgress = 0;
                 mate.hp = Math.round(mate.maxHp * 0.8);
+                this.playerRevives += 1;
                 this.emit({ type: "player-revived", selfRevive: false });
                 this.setRadio(
                   mate.mercName.toUpperCase(),
@@ -3476,16 +4502,55 @@ export class SludgeSquadSimulation {
             case "pickup-sludge-seed":
               this.pickupSludgeSeed();
               return false;
-            case "repair-vehicle":
-              this.vehicle.disabledSec = 0;
-              this.vehicle.armor = Math.round(this.vehicle.maxArmor * 0.65);
-              this.emit({ type: "pickup-crate" });
-              this.setRadio("MAVERICK", "Field wrench patch complete! Armor restored.", 3.5);
+            case "pickup-fuel-can":
+              if (completedFuelCan && !completedFuelCan.consumed && !completedFuelCan.carried) {
+                completedFuelCan.carried = true;
+                this.player.carryingFuelCanId = completedFuelCan.id;
+                this.emit({ type: "pickup-crate" });
+              }
               return false;
+            case "refuel-vehicle":
+              this.pourCarriedFuelCanIntoVehicle();
+              return false;
+            case "repair-vehicle": {
+              const wasWrecked = this.vehicle.disabledSec > 0 || this.vehicle.wrecked;
+              this.vehicle.disabledSec = 0;
+              this.vehicle.wrecked = false;
+              const vName = VEHICLE_SPECS[this.vehicle.kind].shortName;
+              if (wasWrecked) {
+                if (skillCheckHits > 0) {
+                  this.vehicle.armor = Math.min(
+                    this.vehicle.maxArmor,
+                    Math.max(this.vehicle.armor, Math.round(this.vehicle.maxArmor * 0.9)),
+                  );
+                } else if (this.spareParts >= 1) {
+                  this.spareParts -= 1;
+                  this.vehicle.armor = this.vehicle.maxArmor;
+                } else {
+                  this.vehicle.armor = Math.max(
+                    this.vehicle.armor,
+                    Math.round(this.vehicle.maxArmor * 0.65),
+                  );
+                }
+              } else {
+                this.vehicle.armor = Math.min(
+                  this.vehicle.maxArmor,
+                  Math.max(
+                    this.vehicle.armor + Math.round(this.vehicle.maxArmor * 0.35),
+                    Math.round(this.vehicle.maxArmor * 0.85),
+                  ),
+                );
+              }
+              this.repairSkillCheck.hits = 0;
+              this.emit({ type: "pickup-crate" });
+              this.setRadio(vName, "Field wrench patch complete! Armor restored.", 3.5);
+              return false;
+            }
             case "vehicle-ammo-box":
               this.tryGrabVehicleAmmoBox();
               return false;
             case "enter-vehicle":
+              this.dropCarriedFuelCan();
               this.setInVehicle(true);
               this.emit({ type: "vehicle-toggle", entered: true });
               return true;
@@ -3617,14 +4682,27 @@ export class SludgeSquadSimulation {
       this.useMedkit();
     }
 
-    // Weapon switching
+    // Cycle unbuilt fortification kind at pad (Y / Q)
+    if (input.cycleFortificationPressed && this.mode === "playing") {
+      this.cycleNearbyFortificationKind();
+    }
+
+    // Crouch toggle
+    if (input.crouchTogglePressed) {
+      this.setCrouching(!this.player.crouching);
+    }
+
+    // Weapon switching (uses equipped 3-slot loadout!)
     let weaponSwapped = false;
     if (input.selectWeapon && input.selectWeapon !== this.player.activeWeapon) {
+      this.dropCarriedFuelCan();
       this.switchWeapon(input.selectWeapon);
       weaponSwapped = true;
     } else if (input.cycleWeaponPressed) {
-      const currentIdx = WEAPON_ORDER.indexOf(this.player.activeWeapon);
-      const nextWeapon = WEAPON_ORDER[(currentIdx + 1) % WEAPON_ORDER.length] ?? "assault-rifle";
+      this.dropCarriedFuelCan();
+      const slots = this.getEquippedWeaponSlots();
+      const currentIdx = slots.indexOf(this.player.activeWeapon);
+      const nextWeapon = slots[(currentIdx + 1) % Math.max(1, slots.length)] ?? "assault-rifle";
       this.switchWeapon(nextWeapon);
       weaponSwapped = true;
     }
@@ -3659,9 +4737,26 @@ export class SludgeSquadSimulation {
     const forwardInput = clamp(-rawMoveY, -1, 1, 0);
     const strafeInput = clamp(rawMoveX, -1, 1, 0);
     const moveMag = Math.hypot(forwardInput, strafeInput);
+    const sinY = Math.sin(this.player.yaw);
+    const cosY = Math.cos(this.player.yaw);
+
+    // Combat Dodge (directional sidestep/backstep burst with brief i-frame)
+    if (input.dodgePressed) {
+      if (moveMag > 0.1) {
+        const dodgeX = sinY * forwardInput + cosY * strafeInput;
+        const dodgeZ = cosY * forwardInput - sinY * strafeInput;
+        this.triggerDodge(dodgeX, dodgeZ);
+      } else {
+        this.triggerDodge();
+      }
+    }
+
     this.player.sprinting =
       input.sprintHeld &&
       !input.adsHeld &&
+      !this.player.crouching &&
+      this.player.dodgeSec <= 0 &&
+      this.player.carryingFuelCanId === null &&
       this.player.reloadingSec <= 0 &&
       moveMag > 0.1 &&
       forwardInput > 0.1;
@@ -3687,14 +4782,42 @@ export class SludgeSquadSimulation {
     const normStrafe = moveLen > 1 ? strafeInput / moveLen : strafeInput;
     moveLen = Math.min(1, moveLen);
 
-    const baseSpeed =
-      this.player.adsBlend > 0.4 ? ADS_SPEED : this.player.sprinting ? SPRINT_SPEED : WALK_SPEED;
-    const speed = baseSpeed * (1 - mud * 0.45);
-    const sinY = Math.sin(this.player.yaw);
-    const cosY = Math.cos(this.player.yaw);
+    // Snare vine root check
+    const isSnared = this.player.snaredByEnemyId !== null;
+    if (isSnared) {
+      const snareEnemy = this.enemies.find(
+        (e) => e.id === this.player.snaredByEnemyId && e.alive && e.snareTargetPlayer,
+      );
+      if (!snareEnemy) {
+        this.player.snaredByEnemyId = null;
+        this.player.snareBreakHp = 0;
+      } else {
+        this.damagePlayer(SNARE_DPS * dt, false, snareEnemy.x, snareEnemy.z);
+      }
+    }
 
-    const vx = (sinY * normForward + cosY * normStrafe) * speed;
-    const vz = (cosY * normForward - sinY * normStrafe) * speed;
+    let vx: number;
+    let vz: number;
+    if (this.player.snaredByEnemyId !== null) {
+      vx = 0;
+      vz = 0;
+    } else if (this.player.dodgeSec > 0) {
+      vx = this.player.dodgeDirX * DODGE_SPEED;
+      vz = this.player.dodgeDirZ * DODGE_SPEED;
+    } else {
+      const baseSpeed =
+        this.player.adsBlend > 0.4
+          ? ADS_SPEED
+          : this.player.crouching
+            ? WALK_SPEED * 0.62
+            : this.player.sprinting
+              ? SPRINT_SPEED
+              : WALK_SPEED;
+      const carryMult = this.player.carryingFuelCanId !== null ? 0.85 : 1;
+      const speed = baseSpeed * carryMult * (1 - mud * 0.45);
+      vx = (sinY * normForward + cosY * normStrafe) * speed;
+      vz = (cosY * normForward - sinY * normStrafe) * speed;
+    }
     const resolved = this.resolveDynamicCollisions(
       this.player.x + vx * dt,
       this.player.z + vz * dt,
@@ -3707,6 +4830,11 @@ export class SludgeSquadSimulation {
     );
     this.player.x = resolved.x;
     this.player.z = resolved.z;
+    this.syncCarriedFuelCanPose();
+
+    if (this.player.activeWeapon === "mk110-sniper" && this.player.adsBlend > 0.35) {
+      this.updateSniperRangefinder();
+    }
 
     if (this.interactHoldKind !== null && !this.resolveActiveHoldTarget()) {
       this.resetInteractHold(false);
@@ -3757,13 +4885,15 @@ export class SludgeSquadSimulation {
       this.player.vy = 0;
     }
 
-    // Quick Melee ("WONDERBOY" Studded Bat)
+    // Quick Melee (Wonderboy Bat / Tachibana Katana / Heavy Fire Axe)
     if (input.meleePressed && this.player.meleeCooldownSec <= 0) {
+      this.dropCarriedFuelCan();
       this.performMeleeSwing();
     }
 
-    // Frag Grenade
+    // Throwable (Frag / Molotov / Bait Grenade)
     if (input.grenadePressed && this.player.grenades > 0 && this.player.grenadeCooldownSec <= 0) {
+      this.dropCarriedFuelCan();
       this.throwGrenade();
     }
 
@@ -3793,6 +4923,7 @@ export class SludgeSquadSimulation {
       this.player.meleeSwingSec <= 0 &&
       !swapBlockingFire
     ) {
+      this.dropCarriedFuelCan();
       this.fireActiveWeapon();
     }
 
@@ -3941,8 +5072,131 @@ export class SludgeSquadSimulation {
     return dot >= 0.45;
   }
 
+  private findNearbyFuelCan(x: number, z: number, radius: number): FuelCanSimState | null {
+    const rSq = radius * radius;
+    let best: FuelCanSimState | null = null;
+    let bestDistSq = rSq;
+    for (const fc of this.fuelCans) {
+      if (fc.consumed || fc.carried) continue;
+      const dx = fc.x - x;
+      const dz = fc.z - z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq <= bestDistSq) {
+        bestDistSq = dSq;
+        best = fc;
+      }
+    }
+    return best;
+  }
+
+  private canRefuelVehicle(): boolean {
+    if (this.player.carryingFuelCanId === null) {
+      return false;
+    }
+    const dist = Math.hypot(this.player.x - this.vehicle.x, this.player.z - this.vehicle.z);
+    return dist <= VEHICLE_INTERACT_RADIUS;
+  }
+
+  private syncCarriedFuelCanPose(): void {
+    if (this.player.carryingFuelCanId === null) {
+      return;
+    }
+    for (const fc of this.fuelCans) {
+      if (fc.id === this.player.carryingFuelCanId && fc.carried && !fc.consumed) {
+        fc.x = this.player.x + Math.sin(this.player.yaw) * 0.7;
+        fc.z = this.player.z + Math.cos(this.player.yaw) * 0.7;
+        fc.y = this.player.y + 0.85;
+        return;
+      }
+    }
+  }
+
+  private dropCarriedFuelCan(): void {
+    if (this.player.carryingFuelCanId === null) {
+      return;
+    }
+    for (const fc of this.fuelCans) {
+      if (fc.id === this.player.carryingFuelCanId) {
+        fc.carried = false;
+        fc.x = this.player.x + Math.sin(this.player.yaw) * 0.9;
+        fc.z = this.player.z + Math.cos(this.player.yaw) * 0.9;
+        fc.y = sampleTerrainHeight(fc.x, fc.z);
+        break;
+      }
+    }
+    this.player.carryingFuelCanId = null;
+  }
+
+  private pourCarriedFuelCanIntoVehicle(): boolean {
+    if (this.player.carryingFuelCanId === null) {
+      return false;
+    }
+    const can = this.fuelCans.find((fc) => fc.id === this.player.carryingFuelCanId);
+    if (!can || can.consumed) {
+      this.player.carryingFuelCanId = null;
+      return false;
+    }
+    can.carried = false;
+    can.consumed = true;
+    this.player.carryingFuelCanId = null;
+    this.vehicle.fuel = Math.min(this.vehicle.maxFuel, this.vehicle.fuel + FUEL_CAN_REFUEL_AMOUNT);
+    this.emit({ type: "vehicle-refuel" });
+    const vName = VEHICLE_SPECS[this.vehicle.kind].shortName;
+    this.setRadio(vName, `Poured Jerrycan: +${String(FUEL_CAN_REFUEL_AMOUNT)} Fuel restored!`, 3.4);
+    return true;
+  }
+
+  private detonateFuelCan(can: FuelCanSimState): void {
+    if (can.consumed || can.carried) {
+      return;
+    }
+    can.consumed = true;
+    const canY = sampleTerrainHeight(can.x, can.z) + 0.5;
+    this.spawnGroundFirePatch(can.x, can.z, 2.5, 5.0);
+    this.triggerAreaExplosion(can.x, canY, can.z, 6.5, 180, "barrel", "#FF6B1F", true, 18);
+  }
+
+  private updateSniperRangefinder(): void {
+    const ox = this.player.x;
+    const oy =
+      this.player.y + (this.player.crouching ? PLAYER_EYE_HEIGHT - 0.52 : PLAYER_EYE_HEIGHT);
+    const oz = this.player.z;
+    const cosP = Math.cos(this.player.pitch);
+    const dx = Math.sin(this.player.yaw) * cosP;
+    const dy = -Math.sin(this.player.pitch);
+    const dz = Math.cos(this.player.yaw) * cosP;
+    let bestDist = WEAPON_SPECS["mk110-sniper"].range;
+    const tDist = raycastTerrain(ox, oy, oz, dx, dy, dz, bestDist);
+    if (tDist !== null && tDist < bestDist) {
+      bestDist = tDist;
+    }
+    for (const enemy of this.enemies) {
+      if (!enemy.alive) continue;
+      const hit = rayVsCylinderHit(
+        ox,
+        oy,
+        oz,
+        dx,
+        dy,
+        dz,
+        enemy.x,
+        null,
+        enemy.z,
+        enemy.radius + 0.25,
+        enemy.height,
+        bestDist,
+      );
+      if (hit && hit.dist < bestDist) {
+        bestDist = hit.dist;
+      }
+    }
+    this.player.aimTargetDistanceM = bestDist;
+  }
+
   private canRepairVehicle(): boolean {
-    if (this.vehicle.disabledSec <= 0) {
+    const isWrecked = this.vehicle.disabledSec > 0;
+    const isDamaged = !isWrecked && this.vehicle.armor < this.vehicle.maxArmor * 0.75;
+    if (!isWrecked && !isDamaged) {
       return false;
     }
     const distToVehicle = Math.hypot(
@@ -3953,8 +5207,15 @@ export class SludgeSquadSimulation {
       return false;
     }
     const local = this.toVehicleLocal(this.player.x, this.player.z);
-    if (local.z < -1.2 || local.z > 4.0 || Math.abs(local.x) > 3.4) {
-      return false;
+    if (isWrecked) {
+      if (local.z < -1.2 || local.z > 4.0 || Math.abs(local.x) > 3.4) {
+        return false;
+      }
+    } else {
+      // Non-wrecked field repair is strictly at the front hood so side-door boarding never collides
+      if (local.z <= 1.15 || local.z > 4.0 || Math.abs(local.x) > 2.4) {
+        return false;
+      }
     }
     if (distToVehicle < 1e-4) {
       return true;
@@ -3964,7 +5225,19 @@ export class SludgeSquadSimulation {
     const lookX = Math.sin(this.player.yaw);
     const lookZ = Math.cos(this.player.yaw);
     const dotToCenter = (toCenterX * lookX + toCenterZ * lookZ) / distToVehicle;
-    return dotToCenter >= 0.35;
+    return dotToCenter >= -0.25;
+  }
+
+  private canUseVehicleTailgateStation(): boolean {
+    if (!this.isAtVehicleAmmoBox() || this.vehicle.ammoBoxCooldownSec > 0) {
+      return false;
+    }
+    if (this.vehicle.kind === "ambulance") {
+      if (this.player.medkits < this.player.maxMedkits || this.player.hp < this.player.maxHp) {
+        return true;
+      }
+    }
+    return this.equippedWeaponNeedsAmmo();
   }
 
   private equippedWeaponNeedsAmmo(): boolean {
@@ -3974,8 +5247,25 @@ export class SludgeSquadSimulation {
   }
 
   private tryGrabVehicleAmmoBox(): boolean {
-    if (this.vehicle.ammoBoxCooldownSec > 0 || !this.equippedWeaponNeedsAmmo()) {
+    if (this.vehicle.ammoBoxCooldownSec > 0 || !this.canUseVehicleTailgateStation()) {
       return false;
+    }
+    if (
+      this.vehicle.kind === "ambulance" &&
+      (this.player.medkits < this.player.maxMedkits || this.player.hp < this.player.maxHp)
+    ) {
+      this.player.medkits = Math.min(this.player.maxMedkits, this.player.medkits + 1);
+      this.player.hp = Math.max(this.player.hp, Math.min(this.player.maxHp, this.player.hp + 45));
+      this.player.sludgeContamination = 0;
+      this.vehicle.ammoBoxCooldownSec = VEHICLE_AMMO_BOX_COOLDOWN_SEC;
+      this.emit({ type: "ambulance-heal-pulse", x: this.vehicle.x, z: this.vehicle.z });
+      this.emit({ type: "pickup-crate" });
+      this.setRadio(
+        "AMBULANCE",
+        "Rear Med-Station resupply: +1 Medkit & +45 HP restored (30s cooldown).",
+        3.5,
+      );
+      return true;
     }
     const weaponId = this.player.activeWeapon;
     const spec = WEAPON_SPECS[weaponId];
@@ -3998,7 +5288,7 @@ export class SludgeSquadSimulation {
     this.vehicle.ammoBoxCooldownSec = VEHICLE_AMMO_BOX_COOLDOWN_SEC;
     this.emit({ type: "pickup-crate" });
     this.setRadio(
-      "MAVERICK",
+      VEHICLE_SPECS[this.vehicle.kind].shortName,
       `Grabbed +${String(totalAdded)} ${spec.shortName} rounds from tailgate ammo box (30s cooldown).`,
       3.5,
     );
@@ -4029,7 +5319,8 @@ export class SludgeSquadSimulation {
       return false;
     }
     this.reloadStageFlags = 0;
-    const invMult = 1 / CLASS_SPECS[this.classId].reloadSpeedMult;
+    const invMult =
+      this.getWeaponRarityReloadMult(weapon) / CLASS_SPECS[this.classId].reloadSpeedMult;
 
     if (weapon === "holo-shotgun") {
       const shellsNeeded = Math.min(spec.magSize - ammo.mag, ammo.reserve);
@@ -4063,7 +5354,8 @@ export class SludgeSquadSimulation {
     if (p.shotgunReloadPhase !== "none") {
       const spec = WEAPON_SPECS["holo-shotgun"];
       const ammo = p.ammo["holo-shotgun"];
-      const invMult = 1 / CLASS_SPECS[this.classId].reloadSpeedMult;
+      const invMult =
+        this.getWeaponRarityReloadMult("holo-shotgun") / CLASS_SPECS[this.classId].reloadSpeedMult;
       const shellDur = SHOTGUN_RELOAD_SHELL_SEC * invMult;
       const pumpDur = SHOTGUN_RELOAD_PUMP_SEC * invMult;
 
@@ -4119,18 +5411,24 @@ export class SludgeSquadSimulation {
     if (p.reloadingSec > 0) {
       p.reloadingSec = Math.max(0, p.reloadingSec - dt);
       const progress = p.reloadDurationSec > 0 ? 1 - p.reloadingSec / p.reloadDurationSec : 1;
-      if (p.activeWeapon === "assault-rifle") {
+      if (
+        p.activeWeapon === "assault-rifle" ||
+        p.activeWeapon === "keris-smg" ||
+        p.activeWeapon === "mk110-sniper" ||
+        p.activeWeapon === "casull-revolver" ||
+        p.activeWeapon === "thumper-gl"
+      ) {
         if (progress >= 0.2 && (this.reloadStageFlags & 1) === 0) {
           this.reloadStageFlags |= 1;
-          this.emit({ type: "reload-stage", weapon: "assault-rifle", stage: "mag-out" });
+          this.emit({ type: "reload-stage", weapon: p.activeWeapon, stage: "mag-out" });
         }
         if (progress >= 0.58 && (this.reloadStageFlags & 2) === 0) {
           this.reloadStageFlags |= 2;
-          this.emit({ type: "reload-stage", weapon: "assault-rifle", stage: "mag-in" });
+          this.emit({ type: "reload-stage", weapon: p.activeWeapon, stage: "mag-in" });
         }
         if (progress >= 0.78 && (this.reloadStageFlags & 4) === 0) {
           this.reloadStageFlags |= 4;
-          this.emit({ type: "reload-stage", weapon: "assault-rifle", stage: "bolt-rack" });
+          this.emit({ type: "reload-stage", weapon: p.activeWeapon, stage: "bolt-rack" });
         }
       } else if (p.activeWeapon === "flamethrower") {
         if (progress >= 0.22 && (this.reloadStageFlags & 1) === 0) {
@@ -4174,24 +5472,65 @@ export class SludgeSquadSimulation {
 
     ammo.mag -= 1;
     this.player.fireCooldownSec = spec.fireIntervalSec;
+    const baseRecoil =
+      weapon === "holo-shotgun"
+        ? 0.85
+        : weapon === "mk110-sniper" || weapon === "thumper-gl"
+          ? 0.78
+          : weapon === "casull-revolver"
+            ? 0.62
+            : weapon === "keris-smg"
+              ? 0.16
+              : weapon === "flamethrower"
+                ? 0.14
+                : 0.34;
     this.player.recoilKick = clamp(
-      this.player.recoilKick +
-        (weapon === "holo-shotgun" ? 0.85 : weapon === "flamethrower" ? 0.14 : 0.34),
+      this.player.recoilKick + baseRecoil * (this.player.crouching ? 0.5 : 1),
       0,
       1,
     );
     this.emit({ type: "weapon-fire", weapon });
 
     const ox = this.player.x;
-    const oy = this.player.y + PLAYER_EYE_HEIGHT;
+    const oy =
+      this.player.y + (this.player.crouching ? PLAYER_EYE_HEIGHT - 0.52 : PLAYER_EYE_HEIGHT);
     const oz = this.player.z;
     const muzzle = this.computePlayerWeaponMuzzlePos();
     const classSpec = CLASS_SPECS[this.classId];
+    const totalDmgMult = classSpec.damageMult * this.getWeaponRarityDamageMult(weapon);
 
     if (weapon === "flamethrower") {
-      this.fireFlamethrowerCone(ox, oy, oz, spec.damage * classSpec.damageMult, spec.range);
+      this.fireFlamethrowerCone(ox, oy, oz, spec.damage * totalDmgMult, spec.range);
+    } else if (weapon === "thumper-gl") {
+      const cosP = Math.cos(this.player.pitch);
+      const fx = Math.sin(this.player.yaw) * cosP;
+      const fy = -Math.sin(this.player.pitch);
+      const fz = Math.cos(this.player.yaw) * cosP;
+      this.spawnProjectile({
+        kind: "thumper",
+        x: muzzle.x,
+        y: muzzle.y,
+        z: muzzle.z,
+        vx: fx * 28,
+        vy: fy * 24 + 4.2,
+        vz: fz * 28,
+        ttlSec: 2.6,
+        fromPlayer: true,
+      });
     } else {
-      const spread = this.player.adsBlend > 0.5 ? spec.adsSpreadRad : spec.spreadRad;
+      const baseSpread = this.player.adsBlend > 0.5 ? spec.adsSpreadRad : spec.spreadRad;
+      const spread =
+        this.player.crouching && this.player.adsBlend <= 0.5 ? baseSpread * 0.72 : baseSpread;
+      const pierceCount = weapon === "mk110-sniper" ? 2 : 0;
+      const critMultOverride = weapon === "casull-revolver" ? 2.8 : undefined;
+      const tracerColor =
+        weapon === "holo-shotgun"
+          ? "#FFD24D"
+          : weapon === "mk110-sniper"
+            ? "#D8F6FF"
+            : weapon === "casull-revolver"
+              ? "#FFD966"
+              : "#FFE8A3";
       for (let p = 0; p < spec.pellets; p += 1) {
         const yawOffset = (this.nextRandom() - 0.5) * 2 * spread;
         const pitchOffset = (this.nextRandom() - 0.5) * 2 * spread;
@@ -4208,13 +5547,15 @@ export class SludgeSquadSimulation {
           dirY,
           dirZ,
           spec.range,
-          spec.damage * classSpec.damageMult,
+          spec.damage * totalDmgMult,
           spec.knockback,
-          weapon === "holo-shotgun" ? "#FFD24D" : "#FFE8A3",
+          tracerColor,
           muzzle.x,
           muzzle.y,
           muzzle.z,
           weapon === "holo-shotgun",
+          pierceCount,
+          critMultOverride,
         );
       }
     }
@@ -4464,6 +5805,90 @@ export class SludgeSquadSimulation {
     }
   }
 
+  private applyBulletDamageToEnemy(
+    hitEnemy: EnemySimState,
+    hitEnemyY: number,
+    hitEnemyLocalY: number,
+    dx: number,
+    dz: number,
+    damage: number,
+    knockback: number,
+    isShotgun: boolean,
+    critMultOverride?: number,
+  ): void {
+    // Skunk dorsal tank pop check (upper back/shoulder >= 0.62 * height while tankIntact)
+    if (
+      hitEnemy.kind === "skunk" &&
+      hitEnemy.tankIntact &&
+      hitEnemyLocalY >= hitEnemy.height * 0.62
+    ) {
+      hitEnemy.tankIntact = false;
+      hitEnemy.staggerSec = Math.max(hitEnemy.staggerSec, 1.2);
+      hitEnemy.staggerPitch = -0.35;
+      this.emit({ type: "skunk-tank-pop", x: hitEnemy.x, z: hitEnemy.z });
+      this.emit({ type: "skunk-hiss", x: hitEnemy.x, z: hitEnemy.z });
+      this.pushExplosionVfx(hitEnemy.x, hitEnemy.y + 1.4, hitEnemy.z, 4.2, "#A8FF3E");
+      // Strip aura & stagger nearby zombies
+      for (const other of this.enemies) {
+        if (!other.alive || other.id === hitEnemy.id) continue;
+        if (Math.hypot(other.x - hitEnemy.x, other.z - hitEnemy.z) <= SKUNK_AURA_RADIUS + 1.0) {
+          other.skunkBuffedSec = 0;
+          if (other.kind !== "slob-boss") {
+            other.staggerSec = Math.max(other.staggerSec, 0.65);
+          }
+        }
+      }
+      const floodMult = this.getFloodlightDamageMult(hitEnemy.x, hitEnemy.z, true);
+      const horizLen = Math.max(0.01, Math.hypot(dx, dz));
+      this.damageEnemy(
+        hitEnemy,
+        damage * 2.2 * floodMult,
+        true,
+        false,
+        false,
+        dx / horizLen,
+        dz / horizLen,
+        knockback * 1.3,
+        false,
+        hitEnemyY,
+        isShotgun,
+      );
+      return;
+    }
+
+    const bossCritMinY = hitEnemy.bossAttackKind === "charge-stun" ? 1.9 : 2.45;
+    const crit =
+      hitEnemy.kind === "slob-boss"
+        ? hitEnemyLocalY >= bossCritMinY && hitEnemyLocalY <= hitEnemy.height + 0.2
+        : hitEnemyLocalY >= hitEnemy.height * 0.72;
+    const critMult =
+      hitEnemy.kind === "stalker" ? 2.8 : critMultOverride !== undefined ? critMultOverride : 2.5;
+    const baseMult =
+      hitEnemy.kind === "goon"
+        ? crit
+          ? GOON_CROWN_CRIT_MULT
+          : GOON_BODY_ARMOR_MULT
+        : crit
+          ? critMult
+          : 1;
+    const floodMult = this.getFloodlightDamageMult(hitEnemy.x, hitEnemy.z, crit);
+    const finalDamage = damage * baseMult * floodMult;
+    const horizLen = Math.max(0.01, Math.hypot(dx, dz));
+    this.damageEnemy(
+      hitEnemy,
+      finalDamage,
+      crit,
+      false,
+      false,
+      dx / horizLen,
+      dz / horizLen,
+      knockback,
+      false,
+      hitEnemyY,
+      isShotgun,
+    );
+  }
+
   private fireHitscanRay(
     ox: number,
     oy: number,
@@ -4479,11 +5904,16 @@ export class SludgeSquadSimulation {
     tracerOriginY?: number,
     tracerOriginZ?: number,
     isShotgun = false,
+    pierceCount = 0,
+    critMultOverride?: number,
   ): void {
     let bestDist = range;
-    let hitType: "none" | "world" | "gate" | "barrel" | "nest" | "enemy" | "range-target" = "none";
+    let hitType:
+      "none" | "world" | "gate" | "barrel" | "fuel-can" | "nest" | "enemy" | "range-target" =
+      "none";
     let worldHitIsTerrain = false;
     let hitBarrel: BarrelSimState | null = null;
+    let hitFuelCan: FuelCanSimState | null = null;
     let hitNest: NestSimState | null = null;
     let hitEnemy: EnemySimState | null = null;
     let hitRangeTarget: RangeTargetState | null = null;
@@ -4530,7 +5960,7 @@ export class SludgeSquadSimulation {
       }
     }
 
-    // 2. Explosive Red Barrels
+    // 2. Explosive Red Barrels & Dropped Fuel Jerrycans
     for (const barrel of this.barrels) {
       if (barrel.exploded) continue;
       const hit = rayVsCylinderHit(
@@ -4551,6 +5981,29 @@ export class SludgeSquadSimulation {
         bestDist = hit.dist;
         hitType = "barrel";
         hitBarrel = barrel;
+      }
+    }
+
+    for (const can of this.fuelCans) {
+      if (can.consumed || can.carried) continue;
+      const hit = rayVsCylinderHit(
+        ox,
+        oy,
+        oz,
+        dx,
+        dy,
+        dz,
+        can.x,
+        can.y,
+        can.z,
+        0.55,
+        0.95,
+        bestDist,
+      );
+      if (hit && hit.dist < bestDist) {
+        bestDist = hit.dist;
+        hitType = "fuel-can";
+        hitFuelCan = can;
       }
     }
 
@@ -4605,29 +6058,99 @@ export class SludgeSquadSimulation {
       }
     }
 
-    // 4. Alive Enemies & Slob Boss
-    for (const enemy of this.enemies) {
-      if (!enemy.alive) continue;
-      const hit = rayVsCylinderHit(
-        ox,
-        oy,
-        oz,
-        dx,
-        dy,
-        dz,
-        enemy.x,
-        null,
-        enemy.z,
-        enemy.radius + 0.14,
-        enemy.height,
-        bestDist,
-      );
-      if (hit && hit.dist < bestDist) {
-        bestDist = hit.dist;
-        hitType = "enemy";
-        hitEnemy = enemy;
-        hitEnemyY = hit.hitY;
-        hitEnemyLocalY = hit.localY;
+    // 4. Alive Enemies & Slob Boss (supports zero-alloc multi-enemy penetration when pierceCount > 0!)
+    const solidLimitDist = bestDist;
+    let pierceFound = 0;
+    if (pierceCount > 0) {
+      for (const enemy of this.enemies) {
+        if (!enemy.alive) continue;
+        const hit = rayVsCylinderHit(
+          ox,
+          oy,
+          oz,
+          dx,
+          dy,
+          dz,
+          enemy.x,
+          null,
+          enemy.z,
+          enemy.radius + 0.14,
+          enemy.height,
+          solidLimitDist,
+        );
+        if (hit && hit.dist < solidLimitDist) {
+          const slot = PIERCE_HIT_SCRATCH[pierceFound];
+          if (slot) {
+            slot.enemy = enemy;
+            slot.dist = hit.dist;
+            slot.hitY = hit.hitY;
+            slot.localY = hit.localY;
+            pierceFound += 1;
+          }
+          if (pierceFound >= PIERCE_HIT_SCRATCH.length) {
+            break;
+          }
+        }
+      }
+      if (pierceFound > 0) {
+        // Insertion sort small pierce hit list by ascending distance (zero alloc)
+        for (let a = 1; a < pierceFound; a += 1) {
+          const cur = PIERCE_HIT_SCRATCH[a];
+          if (!cur) continue;
+          const curEnemy = cur.enemy;
+          const curDist = cur.dist;
+          const curHitY = cur.hitY;
+          const curLocalY = cur.localY;
+          let b = a - 1;
+          while (b >= 0) {
+            const prev = PIERCE_HIT_SCRATCH[b];
+            const next = PIERCE_HIT_SCRATCH[b + 1];
+            if (!prev || !next || prev.dist <= curDist) break;
+            next.enemy = prev.enemy;
+            next.dist = prev.dist;
+            next.hitY = prev.hitY;
+            next.localY = prev.localY;
+            b -= 1;
+          }
+          const dest = PIERCE_HIT_SCRATCH[b + 1];
+          if (dest) {
+            dest.enemy = curEnemy;
+            dest.dist = curDist;
+            dest.hitY = curHitY;
+            dest.localY = curLocalY;
+          }
+        }
+        const maxHits = Math.min(pierceFound, 1 + pierceCount);
+        const lastHit = PIERCE_HIT_SCRATCH[maxHits - 1];
+        if (lastHit) {
+          bestDist = lastHit.dist;
+          hitType = "enemy";
+        }
+      }
+    } else {
+      for (const enemy of this.enemies) {
+        if (!enemy.alive) continue;
+        const hit = rayVsCylinderHit(
+          ox,
+          oy,
+          oz,
+          dx,
+          dy,
+          dz,
+          enemy.x,
+          null,
+          enemy.z,
+          enemy.radius + 0.14,
+          enemy.height,
+          bestDist,
+        );
+        if (hit && hit.dist < bestDist) {
+          bestDist = hit.dist;
+          hitType = "enemy";
+          hitEnemy = enemy;
+          hitEnemyY = hit.hitY;
+          hitEnemyLocalY = hit.localY;
+        }
       }
     }
 
@@ -4648,7 +6171,12 @@ export class SludgeSquadSimulation {
         impactSurface = "flesh";
       } else if (hitType === "nest") {
         impactSurface = "sludge";
-      } else if (hitType === "gate" || hitType === "barrel" || hitType === "range-target") {
+      } else if (
+        hitType === "gate" ||
+        hitType === "barrel" ||
+        hitType === "fuel-can" ||
+        hitType === "range-target"
+      ) {
         impactSurface = "metal";
       } else if (worldHitIsTerrain) {
         impactSurface = sampleMudFactor(this.world, endX, endZ) > 0.25 ? "sludge" : "mud";
@@ -4664,65 +6192,84 @@ export class SludgeSquadSimulation {
 
     if (hitType === "range-target" && hitRangeTarget) {
       this.hitRangeTarget(hitRangeTarget, hitRangeTargetHeadshot);
+    } else if (hitType === "enemy" && pierceCount > 0 && pierceFound > 0) {
+      const maxHits = Math.min(pierceFound, 1 + pierceCount);
+      for (let k = 0; k < maxHits; k += 1) {
+        const cand = PIERCE_HIT_SCRATCH[k];
+        if (!cand?.enemy || !cand.enemy.alive) continue;
+        const falloff = Math.pow(0.8, k);
+        this.applyBulletDamageToEnemy(
+          cand.enemy,
+          cand.hitY,
+          cand.localY,
+          dx,
+          dz,
+          damage * falloff,
+          knockback,
+          isShotgun,
+          critMultOverride,
+        );
+      }
     } else if (hitType === "enemy" && hitEnemy) {
-      const bossCritMinY = hitEnemy.bossAttackKind === "charge-stun" ? 1.9 : 2.45;
-      const crit =
-        hitEnemy.kind === "slob-boss"
-          ? hitEnemyLocalY >= bossCritMinY && hitEnemyLocalY <= hitEnemy.height + 0.2
-          : hitEnemyLocalY >= hitEnemy.height * 0.72;
-      const baseMult =
-        hitEnemy.kind === "goon"
-          ? crit
-            ? GOON_CROWN_CRIT_MULT
-            : GOON_BODY_ARMOR_MULT
-          : crit
-            ? 2.5
-            : 1;
-      const floodMult = this.getFloodlightDamageMult(hitEnemy.x, hitEnemy.z, crit);
-      const finalDamage = damage * baseMult * floodMult;
-      const horizLen = Math.max(0.01, Math.hypot(dx, dz));
-      this.damageEnemy(
+      this.applyBulletDamageToEnemy(
         hitEnemy,
-        finalDamage,
-        crit,
-        false,
-        false,
-        dx / horizLen,
-        dz / horizLen,
-        knockback,
-        false,
         hitEnemyY,
+        hitEnemyLocalY,
+        dx,
+        dz,
+        damage,
+        knockback,
         isShotgun,
+        critMultOverride,
       );
     } else if (hitType === "nest" && hitNest) {
       this.damageNest(hitNest, damage);
     } else if (hitType === "barrel" && hitBarrel) {
       this.detonateBarrel(hitBarrel);
+    } else if (hitType === "fuel-can" && hitFuelCan) {
+      this.detonateFuelCan(hitFuelCan);
     } else if (hitType === "gate") {
       this.damageBlastGate(damage);
     }
   }
 
   private performMeleeSwing(): void {
+    const meleeId = this.player.equippedMelee;
+    const meleeSpec = MELEE_WEAPON_SPECS[meleeId];
     this.player.meleeSwingSec = MELEE_DURATION_SEC;
-    if (this.player.meleeStamina >= 1) {
-      this.player.meleeStamina = Math.max(0, this.player.meleeStamina - 1);
-      this.player.meleeCooldownSec = MELEE_COOLDOWN_FRESH_SEC;
+    if (this.player.meleeStamina >= meleeSpec.staminaCost) {
+      this.player.meleeStamina = Math.max(0, this.player.meleeStamina - meleeSpec.staminaCost);
+      this.player.meleeCooldownSec = meleeSpec.cooldownFreshSec;
     } else {
       this.player.meleeStamina = 0;
-      this.player.meleeCooldownSec = MELEE_COOLDOWN_EXHAUSTED_SEC;
+      this.player.meleeCooldownSec = meleeSpec.cooldownExhaustedSec;
     }
     this.player.meleeStaminaRegenDelaySec = MELEE_STAMINA_REGEN_DELAY_SEC;
     this.player.meleeSwingIndex = ((this.player.meleeSwingIndex ?? 0) + 1) % 2;
     this.cancelReload();
+
+    // Meleeing while snared hacks directly at the vine root to break free!
+    if (this.player.snaredByEnemyId !== null) {
+      this.player.snareBreakHp = Math.max(0, this.player.snareBreakHp - 35);
+      if (this.player.snareBreakHp <= 0) {
+        for (const e of this.enemies) {
+          if (e.id === this.player.snaredByEnemyId) {
+            e.snareTargetPlayer = false;
+          }
+        }
+        this.player.snaredByEnemyId = null;
+      }
+    }
 
     const ox = this.player.x;
     const oy = this.player.y + PLAYER_EYE_HEIGHT;
     const oz = this.player.z;
     const fx = Math.sin(this.player.yaw);
     const fz = Math.cos(this.player.yaw);
-    const damage = MELEE_BASE_DAMAGE * CLASS_SPECS[this.classId].meleeMult;
-    const knockback = 12 * CLASS_SPECS[this.classId].meleeMult;
+    const baseDamage = meleeSpec.damage * CLASS_SPECS[this.classId].meleeMult;
+    const knockback = meleeSpec.knockback * CLASS_SPECS[this.classId].meleeMult;
+    const range = meleeSpec.range;
+    const arcCos = meleeSpec.arcCos;
 
     let hitCount = 0;
     for (const enemy of this.enemies) {
@@ -4730,9 +6277,9 @@ export class SludgeSquadSimulation {
       const dx = enemy.x - ox;
       const dz = enemy.z - oz;
       const dist = Math.hypot(dx, dz);
-      if (dist > MELEE_RANGE + enemy.radius) continue;
+      if (dist > range + enemy.radius) continue;
       const dot = dist > 0.01 ? (dx * fx + dz * fz) / dist : 1;
-      if (dot >= MELEE_ARC_COS || dist < 1.1) {
+      if (dot >= arcCos || dist < 1.1) {
         const enemyBaseY = sampleTerrainHeight(enemy.x, enemy.z);
         if (
           this.isOccludedByWorld(ox, oy, oz, enemy.x, enemyBaseY + enemy.height * 0.55, enemy.z)
@@ -4743,7 +6290,24 @@ export class SludgeSquadSimulation {
         const nx = dist > 0.01 ? dx / dist : fx;
         const nz = dist > 0.01 ? dz / dist : fz;
         const floodMult = this.getFloodlightDamageMult(enemy.x, enemy.z, false);
-        this.damageEnemy(enemy, damage * floodMult, false, false, true, nx, nz, knockback);
+        const armorPen =
+          enemy.kind === "goon" || enemy.kind === "slob-boss" ? meleeSpec.armorMult : 1.0;
+        const stillAlive = this.damageEnemy(
+          enemy,
+          baseDamage * armorPen * floodMult,
+          false,
+          false,
+          true,
+          nx,
+          nz,
+          knockback,
+        );
+        if (!stillAlive && meleeSpec.dismemberBonus > 0 && enemy.kind !== "slob-boss") {
+          enemy.dismemberMask |= 6;
+        }
+        if (stillAlive && meleeId === "fire-axe" && enemy.kind !== "slob-boss") {
+          enemy.staggerSec = Math.max(enemy.staggerSec, 0.55);
+        }
       }
     }
 
@@ -4752,9 +6316,9 @@ export class SludgeSquadSimulation {
       const dx = barrel.x - ox;
       const dz = barrel.z - oz;
       const dist = Math.hypot(dx, dz);
-      if (dist <= MELEE_RANGE + 0.6) {
+      if (dist <= range + 0.6) {
         const dot = dist > 0.01 ? (dx * fx + dz * fz) / dist : 1;
-        if (dot >= MELEE_ARC_COS || dist < 1.1) {
+        if (dot >= arcCos || dist < 1.1) {
           const barrelBaseY = this.getStaticBaseY(barrel.id, barrel.x, barrel.z);
           if (this.isOccludedByWorld(ox, oy, oz, barrel.x, barrelBaseY + 0.75, barrel.z)) {
             continue;
@@ -4765,15 +6329,29 @@ export class SludgeSquadSimulation {
       }
     }
 
+    for (const can of this.fuelCans) {
+      if (can.consumed || can.carried) continue;
+      const dx = can.x - ox;
+      const dz = can.z - oz;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= range + 0.5) {
+        const dot = dist > 0.01 ? (dx * fx + dz * fz) / dist : 1;
+        if (dot >= arcCos || dist < 1.1) {
+          hitCount += 1;
+          this.detonateFuelCan(can);
+        }
+      }
+    }
+
     if (this.mode === "hub") {
       for (const target of this.rangeTargets) {
         if (target.knockedDown) continue;
         const dx = target.x - ox;
         const dz = target.z - oz;
         const dist = Math.hypot(dx, dz);
-        if (dist <= MELEE_RANGE + 0.6) {
+        if (dist <= range + 0.6) {
           const dot = dist > 0.01 ? (dx * fx + dz * fz) / dist : 1;
-          if (dot >= MELEE_ARC_COS || dist < 1.1) {
+          if (dot >= arcCos || dist < 1.1) {
             const targetBaseY = this.getStaticBaseY(target.id, target.x, target.z);
             if (this.isOccludedByWorld(ox, oy, oz, target.x, targetBaseY + 1.1, target.z)) {
               continue;
@@ -4790,15 +6368,15 @@ export class SludgeSquadSimulation {
       const dx = nest.x - ox;
       const dz = nest.z - oz;
       const dist = Math.hypot(dx, dz);
-      if (dist <= MELEE_RANGE + 2.2) {
+      if (dist <= range + 2.2) {
         const dot = dist > 0.01 ? (dx * fx + dz * fz) / dist : 1;
-        if (dot >= MELEE_ARC_COS || dist < 2.4) {
+        if (dot >= arcCos || dist < 2.4) {
           const nestBaseY = this.getStaticBaseY(nest.id, nest.x, nest.z);
           if (this.isOccludedByWorld(ox, oy, oz, nest.x, nestBaseY + 1.8, nest.z)) {
             continue;
           }
           hitCount += 1;
-          this.damageNest(nest, damage);
+          this.damageNest(nest, baseDamage);
         }
       }
     }
@@ -4808,11 +6386,11 @@ export class SludgeSquadSimulation {
       const dx = closestGateX - ox;
       const dz = this.world.blastGateCenter.z - oz;
       const dist = Math.hypot(dx, dz);
-      if (Math.abs(ox) <= 9.5 && Math.abs(dz) <= MELEE_RANGE + 1.5) {
+      if (Math.abs(ox) <= 9.5 && Math.abs(dz) <= range + 1.5) {
         const dot = dist > 0.01 ? (dx * fx + dz * fz) / dist : 1;
         const gateBaseY = sampleTerrainHeight(closestGateX, this.world.blastGateCenter.z);
         if (
-          (dot >= MELEE_ARC_COS || dist < 1.8) &&
+          (dot >= arcCos || dist < 1.8) &&
           !this.isOccludedByWorld(
             ox,
             oy,
@@ -4824,7 +6402,7 @@ export class SludgeSquadSimulation {
           )
         ) {
           hitCount += 1;
-          this.damageBlastGate(damage);
+          this.damageBlastGate(baseDamage);
         }
       }
     }
@@ -4833,7 +6411,7 @@ export class SludgeSquadSimulation {
       this.player.meleeHitstopSec = MELEE_HITSTOP_SEC;
     }
 
-    this.emit({ type: "melee-swing", hitCount });
+    this.emit({ type: "melee-swing", hitCount, meleeWeapon: meleeId });
   }
 
   private throwGrenade(): void {
@@ -4847,15 +6425,22 @@ export class SludgeSquadSimulation {
     const fz = Math.cos(this.player.yaw) * cosPitch;
     const rightX = Math.cos(this.player.yaw);
     const rightZ = -Math.sin(this.player.yaw);
+    const throwable = this.player.equippedThrowable;
+    const projKind =
+      throwable === "molotov"
+        ? "molotov"
+        : throwable === "bait-grenade"
+          ? "bait-grenade"
+          : "grenade";
     this.spawnProjectile({
-      kind: "grenade",
+      kind: projKind,
       x: this.player.x + fx * 0.9 - rightX * 0.18,
       y: this.player.y + PLAYER_EYE_HEIGHT - 0.18,
       z: this.player.z + fz * 0.9 - rightZ * 0.18,
       vx: fx * 17.5,
       vy: fy * 13.0 + 6.2,
       vz: fz * 17.5,
-      ttlSec: GRENADE_FUSE_SEC,
+      ttlSec: projKind === "grenade" ? GRENADE_FUSE_SEC : 2.5,
       fromPlayer: true,
     });
     this.emit({ type: "grenade-bounce", x: this.player.x, z: this.player.z });
@@ -4863,17 +6448,38 @@ export class SludgeSquadSimulation {
 
   private activateClassSkill(): void {
     const spec = CLASS_SPECS[this.classId];
-    this.player.skillCooldownSec = spec.skillCooldownSec;
+    const morph = this.selectedMorphs[this.classId];
+    const mastery = this.getActiveClassLevel(this.classId) >= 15;
+    const cooldownMult = mastery ? 0.85 : 1.0;
+    const durMult = mastery ? 1.2 : 1.0;
+
+    this.player.skillCooldownSec = spec.skillCooldownSec * cooldownMult;
     this.player.skillCastDurationSec = SKILL_CAST_ANIM_SEC;
     this.player.skillCastTimerSec = SKILL_CAST_ANIM_SEC;
     this.emit({ type: "skill-used", classId: this.classId });
 
     if (this.classId === "strike") {
-      // Walter: Kinetic Fireball
+      // Walter: Kinetic Fireball / Shatterblast Cluster / Plasma Sentinel Orb
+      if (morph === "strike-sentinel") {
+        const fx = Math.sin(this.player.yaw);
+        const fz = Math.cos(this.player.yaw);
+        const dur = 10 * durMult;
+        this.player.skillActiveSec = dur;
+        this.sentinelOrbActive = true;
+        this.drone.active = true;
+        this.drone.remainingSec = dur;
+        this.drone.fireCooldownSec = 0.12;
+        const bound = this.world.arenaHalfExtent - 1.5;
+        this.drone.x = clamp(this.player.x + fx * 3.5, -bound, bound);
+        this.drone.z = clamp(this.player.z + fz * 3.5, -bound, bound);
+        this.drone.y = sampleTerrainHeight(this.drone.x, this.drone.z) + 2.1;
+        this.drone.yaw = this.player.yaw;
+        return;
+      }
       const fx = Math.sin(this.player.yaw) * Math.cos(this.player.pitch);
       const fy = -Math.sin(this.player.pitch);
       const fz = Math.cos(this.player.yaw) * Math.cos(this.player.pitch);
-      this.player.skillActiveSec = 1.2;
+      this.player.skillActiveSec = 1.2 * durMult;
       this.spawnProjectile({
         kind: "fireball",
         x: this.player.x + fx * 0.9,
@@ -4889,14 +6495,17 @@ export class SludgeSquadSimulation {
     }
 
     if (this.classId === "operator") {
-      // Ruby: Combat/Repair Drone positioned as a forward-left wingman so it's clearly visible in FPS view
+      // Ruby: Combat/Repair Drone / EMP Arc Drone / Overclock Telemetry
       const fx = Math.sin(this.player.yaw);
       const fz = Math.cos(this.player.yaw);
       const rightX = Math.cos(this.player.yaw);
       const rightZ = -Math.sin(this.player.yaw);
-      this.player.skillActiveSec = DRONE_DURATION_SEC;
+      const dur = DRONE_DURATION_SEC * durMult;
+      this.player.skillActiveSec = dur;
+      this.sentinelOrbActive = false;
+      this.droneEmpPulseTimerSec = 1.2;
       this.drone.active = true;
-      this.drone.remainingSec = DRONE_DURATION_SEC;
+      this.drone.remainingSec = dur;
       this.drone.fireCooldownSec = 0.15;
       const droneBound = this.world.arenaHalfExtent - 1.5;
       this.drone.x = clamp(this.player.x + fx * 5.4 - rightX * 2.3, -droneBound, droneBound);
@@ -4908,18 +6517,49 @@ export class SludgeSquadSimulation {
     }
 
     if (this.classId === "medic") {
-      // Astrid: Field Heal Pulse + Persistent Golden-Emerald Bio-Dome
-      this.player.skillActiveSec = MEDIC_HEAL_DOME_DURATION_SEC;
-      this.player.hp = Math.max(this.player.hp, Math.min(this.player.maxHp, this.player.hp + 55));
+      // Astrid: Field Heal Pulse / Emergency Aid Surge / Overcharge Dome
+      const domeDur = MEDIC_HEAL_DOME_DURATION_SEC * durMult;
+      const isEmergency = morph === "medic-emergency-aid";
+      const isOvercharge = morph === "medic-overcharge-dome";
+      const healBurst = isEmergency ? 60 : 55;
+      this.player.skillActiveSec = domeDur;
+      this.player.hp = Math.max(
+        this.player.hp,
+        Math.min(isOvercharge ? 140 : this.player.maxHp, this.player.hp + healBurst),
+      );
       this.player.sludgeContamination = 0;
+
+      if (isEmergency) {
+        // Squad-wide +60 HP & instant revive of downed bots within 22m
+        for (const mate of this.squadmates) {
+          const d = Math.hypot(mate.x - this.player.x, mate.z - this.player.z);
+          if (mate.downed && d <= 22) {
+            mate.downed = false;
+            mate.bleedoutSec = 0;
+            mate.reviveProgress = 0;
+            mate.hp = Math.round(mate.maxHp * 0.85);
+            this.playerRevives += 1;
+            this.emit({ type: "player-revived", selfRevive: false });
+          } else if (!mate.downed) {
+            mate.hp = Math.min(mate.maxHp, mate.hp + 60);
+          }
+        }
+      }
+
       this.medicHealDome.active = true;
       this.medicHealDome.x = this.player.x;
       this.medicHealDome.z = this.player.z;
-      this.medicHealDome.radius = MEDIC_HEAL_DOME_RADIUS;
-      this.medicHealDome.remainingSec = MEDIC_HEAL_DOME_DURATION_SEC;
-      this.medicHealDome.maxDurationSec = MEDIC_HEAL_DOME_DURATION_SEC;
+      this.medicHealDome.radius = isOvercharge ? 9.5 : MEDIC_HEAL_DOME_RADIUS;
+      this.medicHealDome.remainingSec = domeDur;
+      this.medicHealDome.maxDurationSec = domeDur;
       this.medicDomeCastTick = true;
-      this.pushExplosionVfx(this.player.x, this.player.y + 1.1, this.player.z, 9.0, "#32D94E");
+      this.pushExplosionVfx(
+        this.player.x,
+        this.player.y + 1.1,
+        this.player.z,
+        isOvercharge ? 10.5 : 9.0,
+        "#32D94E",
+      );
       for (const enemy of this.enemies) {
         if (!enemy.alive) continue;
         const dx = enemy.x - this.player.x;
@@ -4934,9 +6574,19 @@ export class SludgeSquadSimulation {
       return;
     }
 
-    // Cato (defender): Shock Barricade
-    this.player.skillActiveSec = BARRICADE_DURATION_SEC;
+    // Cato (defender): Shock Barricade / Mobile Aegis Dome / Triad Shock Wall
+    const dur = BARRICADE_DURATION_SEC * durMult;
+    this.player.skillActiveSec = dur;
     this.barricadeArcCooldownSec = 0;
+    const isAegis = morph === "defender-aegis";
+    if (isAegis) {
+      this.barricade.active = true;
+      this.barricade.x = this.player.x;
+      this.barricade.z = this.player.z;
+      this.barricade.yaw = this.player.yaw;
+      this.barricade.remainingSec = dur;
+      return;
+    }
     const fx = Math.sin(this.player.yaw);
     const fz = Math.cos(this.player.yaw);
     const resolved = resolveCircleWorldCollisions(
@@ -4951,7 +6601,7 @@ export class SludgeSquadSimulation {
     this.barricade.x = resolved.x;
     this.barricade.z = resolved.z;
     this.barricade.yaw = this.player.yaw;
-    this.barricade.remainingSec = BARRICADE_DURATION_SEC;
+    this.barricade.remainingSec = dur;
   }
 
   // ============================================================================
@@ -4969,6 +6619,9 @@ export class SludgeSquadSimulation {
     }
     if (input.hornPressed && this.vehicle.hornCooldownSec <= 0) {
       this.triggerVehicleHorn();
+    }
+    if (input.crouchTogglePressed) {
+      this.setVehicleCameraMode(this.vehicleCameraMode === "chase" ? "cab" : "chase");
     }
     // Hold-to-Exit Maverick (latched until release so boarding never immediately re-triggers exit)
     if (this.stepInteractOrReload(dt, input, false)) {
@@ -4993,14 +6646,40 @@ export class SludgeSquadSimulation {
     }
     const fuelSpeedMult = this.vehicle.fuel > 0 ? 1 : 0.35;
 
-    // Mud physics (deep marsh bogs Maverick down to ~3.49 m/s so winching matters!)
+    // Mud physics (deep marsh bogs vehicle down so winching matters!)
     const mud = sampleMudFactor(this.world, this.vehicle.x, this.vehicle.z);
     this.vehicle.inMud = mud > 0.12;
     this.vehicle.mudDepth += (mud - this.vehicle.mudDepth) * Math.min(1, dt * 6);
+    if (
+      this.vehicle.inMud &&
+      this.vehicleMudSplashCooldownSec <= 0 &&
+      ((!this.vehicleWasInMud && Math.abs(this.vehicle.speed) > 4.0) ||
+        (Math.abs(throttle) > 0.5 && Math.abs(this.vehicle.speed) > 2.0))
+    ) {
+      this.vehicleMudSplashCooldownSec = 1.25;
+      this.emit({ type: "mud-splash", x: this.vehicle.x, z: this.vehicle.z });
+    }
+    this.vehicleWasInMud = this.vehicle.inMud;
     const mudSpeedMult = Math.max(0.18, 1 - mud * 1.04);
 
-    const maxForward = VEHICLE_TOP_SPEED * fuelSpeedMult * mudSpeedMult;
-    const maxReverse = VEHICLE_REVERSE_SPEED * fuelSpeedMult * mudSpeedMult;
+    const vSpec = VEHICLE_SPECS[this.vehicle.kind];
+    const clingerDrag = Math.max(0.44, 1 - this.vehicle.clingerCount * 0.14);
+    const overclockBoost =
+      this.drone.active &&
+      !this.sentinelOrbActive &&
+      this.classId === "operator" &&
+      this.selectedMorphs.operator === "operator-overclock"
+        ? 1.15
+        : 1.0;
+    const afterburnerBoost = this.vehicle.boostSec > 0 ? 1.35 : 1.0;
+    const maxForward =
+      vSpec.topSpeed *
+      fuelSpeedMult *
+      mudSpeedMult *
+      clingerDrag *
+      overclockBoost *
+      afterburnerBoost;
+    const maxReverse = VEHICLE_REVERSE_SPEED * fuelSpeedMult * mudSpeedMult * clingerDrag;
 
     const prevSpeed = this.vehicle.speed;
     if (throttle > 0.05) {
@@ -5088,13 +6767,22 @@ export class SludgeSquadSimulation {
       ? clamp(mud * (0.45 + throttleEffort * 0.85 + (this.vehicle.winchActive ? 0.45 : 0)), 0, 1)
       : 0;
     const accelSlip =
-      throttleEffort > 0.35 && Math.abs(this.vehicle.speed) < VEHICLE_TOP_SPEED * 0.65
+      throttleEffort > 0.35 && Math.abs(this.vehicle.speed) < vSpec.topSpeed * 0.65
         ? clamp((Math.abs(accelVal) / 18) * 0.65 + Math.abs(steer) * speedNorm * 0.25, 0, 0.85)
         : 0;
     const targetSlip = Math.max(mudSlip, accelSlip);
     this.vehicle.wheelSlip += (targetSlip - this.vehicle.wheelSlip) * Math.min(1, dt * 10);
     if (this.vehicle.wheelSlip < 0.005) {
       this.vehicle.wheelSlip = 0;
+    }
+
+    // Hard high-speed sideswipe shakes clingers off the hull!
+    if (
+      this.vehicle.clingerCount > 0 &&
+      Math.abs(this.vehicle.speed) >= 13.0 &&
+      Math.abs(steer) > 0.6
+    ) {
+      this.peelAllVehicleClingers(45, 16);
     }
 
     // Sync player pose to vehicle
@@ -5153,6 +6841,7 @@ export class SludgeSquadSimulation {
     const dist = Math.hypot(dx, dz);
 
     if (dist > WINCH_MAX_RANGE + 5) {
+      this.emit({ type: "winch-cable-snap" });
       this.detachWinch();
       return false;
     }
@@ -5419,10 +7108,67 @@ export class SludgeSquadSimulation {
   }
 
   private fireVehicleTurret(): void {
-    this.vehicle.turretCooldownSec = VEHICLE_TURRET_INTERVAL_SEC;
+    const vKind = this.vehicle.kind;
+    this.vehicle.turretCooldownSec =
+      vKind === "thunder" ? 1 / 12 : vKind === "ambulance" ? 1 / 9 : VEHICLE_TURRET_INTERVAL_SEC;
     this.emit({ type: "turret-fire", x: this.vehicle.x, z: this.vehicle.z });
 
-    const spread = 0.012;
+    const mudSink = this.vehicle.mudDepth * 0.14;
+    const turretY = this.vehicle.y + TURRET_PIVOT_HEIGHT - mudSink;
+    const turretX = this.vehicle.x + Math.sin(this.vehicle.yaw) * TURRET_PIVOT_LOCAL_Z;
+    const turretZ = this.vehicle.z + Math.cos(this.vehicle.yaw) * TURRET_PIVOT_LOCAL_Z;
+    const classDmgMult = CLASS_SPECS[this.classId].damageMult;
+
+    if (vKind === "thunder") {
+      // Thunder Pyro Pickup: Rear-Bed Heavy Flamethrower Turret (24m cone, ignites horde + ground fire!)
+      this.vehicle.fuel = Math.max(0, this.vehicle.fuel - 0.04);
+      const yaw = this.vehicle.turretAimYaw;
+      const flatFx = Math.sin(yaw);
+      const flatFz = Math.cos(yaw);
+      const flameRange = 24;
+      const rangeSq = flameRange * flameRange;
+      let patchX: number | null = null;
+      let patchZ: number | null = null;
+      for (const enemy of this.enemies) {
+        if (!enemy.alive) continue;
+        const edx = enemy.x - turretX;
+        const edz = enemy.z - turretZ;
+        const dSq = edx * edx + edz * edz;
+        if (dSq > rangeSq) continue;
+        const dist = Math.sqrt(dSq);
+        const dot = dist > 0.01 ? (edx * flatFx + edz * flatFz) / dist : 1;
+        if (dot < 0.86) continue;
+        enemy.burnSec = Math.max(enemy.burnSec, 5.0);
+        if (patchX === null) {
+          patchX = enemy.x;
+          patchZ = enemy.z;
+        }
+        const nx = dist > 0.01 ? edx / dist : flatFx;
+        const nz = dist > 0.01 ? edz / dist : flatFz;
+        this.damageEnemy(enemy, 22 * classDmgMult, false, false, false, nx, nz, 2.2);
+      }
+      const endX = turretX + flatFx * 16;
+      const endZ = turretZ + flatFz * 16;
+      this.pushTracerVfx(
+        turretX,
+        turretY,
+        turretZ,
+        endX,
+        sampleTerrainHeight(endX, endZ) + 0.8,
+        endZ,
+        "#FF6A1A",
+        0.1,
+      );
+      if (this.flamethrowerFirePatchCooldownSec <= 0) {
+        const fx = patchX ?? turretX + flatFx * 11;
+        const fz = patchZ ?? turretZ + flatFz * 11;
+        this.spawnGroundFirePatch(fx, fz, 2.5, 5.2);
+        this.flamethrowerFirePatchCooldownSec = FLAMETHROWER_FIRE_PATCH_COOLDOWN_SEC;
+      }
+      return;
+    }
+
+    const spread = vKind === "ambulance" ? 0.018 : 0.012;
     const yaw = this.vehicle.turretAimYaw + (this.nextRandom() - 0.5) * 2 * spread;
     const pitch = clamp(
       this.vehicle.turretAimPitch + (this.nextRandom() - 0.5) * 2 * spread,
@@ -5432,14 +7178,10 @@ export class SludgeSquadSimulation {
     const dx = Math.sin(yaw) * Math.cos(pitch);
     const dy = -Math.sin(pitch);
     const dz = Math.cos(yaw) * Math.cos(pitch);
-    const damage = VEHICLE_TURRET_DAMAGE * CLASS_SPECS[this.classId].damageMult;
+    const baseDmg = vKind === "ambulance" ? 22 : VEHICLE_TURRET_DAMAGE;
+    const damage = baseDmg * classDmgMult;
 
-    const mudSink = this.vehicle.mudDepth * 0.14;
-    const turretY = this.vehicle.y + TURRET_PIVOT_HEIGHT - mudSink;
-    const turretX = this.vehicle.x + Math.sin(this.vehicle.yaw) * TURRET_PIVOT_LOCAL_Z;
-    const turretZ = this.vehicle.z + Math.cos(this.vehicle.yaw) * TURRET_PIVOT_LOCAL_Z;
-
-    // Alternate left & right twin HMG barrel tips so tracers erupt visibly from the rotating barrels
+    // Alternate left & right twin barrel tips so tracers erupt visibly from the rotating barrels
     const barrelSide = this.turretBarrelParity * 0.08;
     if (this.turretBarrelParity < 0) {
       this.vehicle.turretRecoilLeft = 1;
@@ -5460,14 +7202,72 @@ export class SludgeSquadSimulation {
       dx,
       dy,
       dz,
-      VEHICLE_TURRET_RANGE,
+      vKind === "ambulance" ? 75 : VEHICLE_TURRET_RANGE,
       damage,
-      4.5,
-      "#FFCC55",
+      vKind === "ambulance" ? 2.5 : 4.5,
+      vKind === "ambulance" ? "#7CF6FF" : "#FFCC55",
       muzzleX,
       muzzleY,
       muzzleZ,
     );
+  }
+
+  private findFreeClingerSlot(): -1 | 0 | 1 | 2 | 3 {
+    let mask = 0;
+    for (const e of this.enemies) {
+      if (e.alive && e.clingingSlot >= 0) {
+        mask |= 1 << e.clingingSlot;
+      }
+    }
+    for (let s = 0; s < CLINGER_MAX_COUNT; s += 1) {
+      if ((mask & (1 << s)) === 0) {
+        return s as 0 | 1 | 2 | 3;
+      }
+    }
+    return -1;
+  }
+
+  private recountVehicleClingers(): void {
+    let count = 0;
+    for (const e of this.enemies) {
+      if (e.alive && e.clingingSlot >= 0) {
+        count += 1;
+      }
+    }
+    this.vehicle.clingerCount = count;
+  }
+
+  private positionClingerOnVehicle(enemy: EnemySimState): void {
+    if (enemy.clingingSlot < 0) {
+      return;
+    }
+    const offset = CLINGER_OFFSETS[enemy.clingingSlot] ?? [0, 1.9];
+    const cosY = Math.cos(this.vehicle.yaw);
+    const sinY = Math.sin(this.vehicle.yaw);
+    enemy.x = this.vehicle.x + offset[0] * cosY + offset[1] * sinY;
+    enemy.z = this.vehicle.z - offset[0] * sinY + offset[1] * cosY;
+    enemy.y = this.vehicle.y + 0.55;
+    enemy.yaw = Math.atan2(this.vehicle.x - enemy.x, this.vehicle.z - enemy.z);
+  }
+
+  private peelAllVehicleClingers(damage: number, knockback: number): void {
+    for (const enemy of this.enemies) {
+      if (!enemy.alive || enemy.clingingSlot < 0) continue;
+      enemy.clingingSlot = -1;
+      enemy.climbingProgress = 0;
+      const dx = enemy.x - this.vehicle.x;
+      const dz = enemy.z - this.vehicle.z;
+      const dist = Math.max(0.01, Math.hypot(dx, dz));
+      const nx = dx / dist;
+      const nz = dz / dist;
+      if (damage > 0) {
+        this.damageEnemy(enemy, damage, false, false, false, nx, nz, knockback);
+      } else {
+        enemy.vx += nx * knockback;
+        enemy.vz += nz * knockback;
+      }
+    }
+    this.vehicle.clingerCount = 0;
   }
 
   triggerVehicleEmp(): boolean {
@@ -5478,9 +7278,78 @@ export class SludgeSquadSimulation {
     ) {
       return false;
     }
-    this.vehicle.empCooldownSec = VEHICLE_EMP_COOLDOWN_SEC;
+    const vSpec = VEHICLE_SPECS[this.vehicle.kind];
+    this.vehicle.empCooldownSec = vSpec.specialCooldownSec;
     this.vehicle.empFlashSec = 0.65;
     this.emit({ type: "emp-blast" });
+
+    if (this.vehicle.kind === "thunder") {
+      // Thunder Afterburner Flame Ring + 2.5s speed boost + peels clingers
+      this.vehicle.boostSec = 2.5;
+      this.peelAllVehicleClingers(125, 18);
+      this.pushExplosionVfx(this.vehicle.x, this.vehicle.y + 1.1, this.vehicle.z, 11, "#FF5A1F");
+      for (let a = 0; a < 3; a += 1) {
+        const ang = (a / 3) * Math.PI * 2 + this.vehicle.yaw;
+        this.spawnGroundFirePatch(
+          this.vehicle.x + Math.sin(ang) * 4.2,
+          this.vehicle.z + Math.cos(ang) * 4.2,
+          2.6,
+          5.5,
+        );
+      }
+      for (const enemy of this.enemies) {
+        if (!enemy.alive) continue;
+        const dx = enemy.x - this.vehicle.x;
+        const dz = enemy.z - this.vehicle.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= 11) {
+          enemy.burnSec = Math.max(enemy.burnSec, 5.0);
+          const nx = dist > 0.01 ? dx / dist : 0;
+          const nz = dist > 0.01 ? dz / dist : 1;
+          this.damageEnemy(enemy, 125, false, false, false, nx, nz, 16);
+        }
+      }
+      for (const barrel of this.barrels) {
+        if (barrel.exploded) continue;
+        if (Math.hypot(barrel.x - this.vehicle.x, barrel.z - this.vehicle.z) <= 11) {
+          this.detonateBarrel(barrel);
+        }
+      }
+      return true;
+    }
+
+    if (this.vehicle.kind === "ambulance") {
+      // Ambulance #274 Pulsing Healing Aura (+38 HP & cyan overheal up to 130, peels clingers!)
+      this.vehicle.healAuraSec = 4.0;
+      this.peelAllVehicleClingers(55, 16);
+      this.emit({ type: "ambulance-heal-pulse", x: this.vehicle.x, z: this.vehicle.z });
+      this.pushExplosionVfx(this.vehicle.x, this.vehicle.y + 1.2, this.vehicle.z, 11, "#32D94E");
+      if (!this.player.downed) {
+        const healCap = Math.max(this.player.maxHp, 130);
+        this.player.hp = Math.min(healCap, this.player.hp + 38);
+        this.player.sludgeContamination = 0;
+      }
+      for (const mate of this.squadmates) {
+        if (!mate.downed) {
+          mate.hp = Math.min(mate.maxHp, mate.hp + 38);
+        }
+      }
+      for (const enemy of this.enemies) {
+        if (!enemy.alive) continue;
+        const dx = enemy.x - this.vehicle.x;
+        const dz = enemy.z - this.vehicle.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= 11) {
+          const nx = dist > 0.01 ? dx / dist : 0;
+          const nz = dist > 0.01 ? dz / dist : 1;
+          this.damageEnemy(enemy, 55, false, false, false, nx, nz, 16);
+        }
+      }
+      return true;
+    }
+
+    // Maverick 4x4: EMP Shockwave Blast + peels all clingers!
+    this.peelAllVehicleClingers(110, 18);
     this.pushExplosionVfx(
       this.vehicle.x,
       this.vehicle.y + 1.2,
@@ -5553,7 +7422,9 @@ export class SludgeSquadSimulation {
     this.vehicle.armor = Math.max(0, this.vehicle.armor - amount);
     if (this.vehicle.armor <= 0) {
       this.vehicle.disabledSec = VEHICLE_DISABLED_RECOVER_SEC;
+      this.vehicle.wrecked = true;
       this.vehicle.speed = 0;
+      this.peelAllVehicleClingers(0, 6);
       this.detachWinch();
       this.resetInteractHold(false);
       this.pushExplosionVfx(this.vehicle.x, this.vehicle.y + 1.3, this.vehicle.z, 4.5, "#FF5A1F");
@@ -5561,9 +7432,10 @@ export class SludgeSquadSimulation {
         this.setInVehicle(false);
         this.emit({ type: "vehicle-toggle", entered: false });
       }
+      const vName = VEHICLE_SPECS[this.vehicle.kind].shortName;
       this.setRadio(
-        "MAVERICK",
-        "Armor breached! Ejecting — Maverick auto-recovers in 6s (or repair at hood).",
+        vName,
+        `Armor breached! Ejecting — ${vName} auto-recovers in 6s (or repair at hood).`,
         5.5,
       );
     }
@@ -5630,6 +7502,7 @@ export class SludgeSquadSimulation {
     this.drone.beamFlashSec = Math.max(0, this.drone.beamFlashSec - dt);
     if (!this.drone.active) {
       this.droneRepairBeam.active = false;
+      this.sentinelOrbActive = false;
       return;
     }
 
@@ -5638,62 +7511,96 @@ export class SludgeSquadSimulation {
       this.drone.active = false;
       this.drone.remainingSec = 0;
       this.droneRepairBeam.active = false;
+      this.sentinelOrbActive = false;
       return;
     }
 
-    // Hover as a forward-left wingman beside player/vehicle so the drone stays cleanly framed
-    const fx = Math.sin(this.player.yaw);
-    const fz = Math.cos(this.player.yaw);
-    const rightX = Math.cos(this.player.yaw);
-    const rightZ = -Math.sin(this.player.yaw);
-    const orbitAngle = this.visualTimeSec * 1.9;
-    const anchorX = this.player.x + fx * 5.4 - rightX * 2.3;
-    const anchorZ = this.player.z + fz * 5.4 - rightZ * 2.3;
-    const targetX = anchorX + Math.cos(orbitAngle) * 1.1;
-    const targetZ = anchorZ + Math.sin(orbitAngle) * 1.1;
-    const droneBound = this.world.arenaHalfExtent - 1.5;
-    this.drone.x = clamp(
-      this.drone.x + (targetX - this.drone.x) * Math.min(1, dt * 5),
-      -droneBound,
-      droneBound,
-    );
-    this.drone.z = clamp(
-      this.drone.z + (targetZ - this.drone.z) * Math.min(1, dt * 5),
-      -droneBound,
-      droneBound,
-    );
-    this.drone.y =
-      Math.max(this.player.y, sampleTerrainHeight(this.drone.x, this.drone.z)) +
-      2.65 +
-      Math.sin(this.visualTimeSec * 3.2) * 0.22;
-    this.drone.yaw = wrapAngleRad(this.drone.yaw + dt * 1.8);
+    const opMorph = this.selectedMorphs.operator;
+    const isOverclock = !this.sentinelOrbActive && opMorph === "operator-overclock";
+    const isEmpDrone = !this.sentinelOrbActive && opMorph === "operator-emp-drone";
 
-    // Repair Maverick passively while Operator Drone is active
-    if (this.vehicle.armor < this.vehicle.maxArmor) {
-      this.vehicle.armor = Math.min(
-        this.vehicle.maxArmor,
-        this.vehicle.armor + DRONE_REPAIR_PER_SEC * dt,
+    if (this.sentinelOrbActive) {
+      // Strike Lv 10 Plasma Sentinel Orb stays stationary & rotates scanning for targets
+      this.drone.y =
+        sampleTerrainHeight(this.drone.x, this.drone.z) +
+        2.1 +
+        Math.sin(this.visualTimeSec * 4.5) * 0.16;
+      this.drone.yaw = wrapAngleRad(this.drone.yaw + dt * 3.0);
+      this.droneRepairBeam.active = false;
+    } else {
+      // Hover as a forward-left wingman beside player/vehicle so the drone stays cleanly framed
+      const fx = Math.sin(this.player.yaw);
+      const fz = Math.cos(this.player.yaw);
+      const rightX = Math.cos(this.player.yaw);
+      const rightZ = -Math.sin(this.player.yaw);
+      const orbitAngle = this.visualTimeSec * 1.9;
+      const anchorX = this.player.x + fx * 5.4 - rightX * 2.3;
+      const anchorZ = this.player.z + fz * 5.4 - rightZ * 2.3;
+      const targetX = anchorX + Math.cos(orbitAngle) * 1.1;
+      const targetZ = anchorZ + Math.sin(orbitAngle) * 1.1;
+      const droneBound = this.world.arenaHalfExtent - 1.5;
+      this.drone.x = clamp(
+        this.drone.x + (targetX - this.drone.x) * Math.min(1, dt * 5),
+        -droneBound,
+        droneBound,
       );
-      if (this.vehicle.disabledSec > 0 && this.vehicle.armor >= this.vehicle.maxArmor * 0.35) {
-        this.vehicle.disabledSec = 0;
-      }
-      const distToVehicle = Math.hypot(
-        this.drone.x - this.vehicle.x,
-        this.drone.z - this.vehicle.z,
+      this.drone.z = clamp(
+        this.drone.z + (targetZ - this.drone.z) * Math.min(1, dt * 5),
+        -droneBound,
+        droneBound,
       );
-      if (distToVehicle <= DRONE_REPAIR_BEAM_RANGE) {
-        this.droneRepairBeam.active = true;
-        this.droneRepairBeam.fromX = this.drone.x;
-        this.droneRepairBeam.fromY = this.drone.y - 0.15;
-        this.droneRepairBeam.fromZ = this.drone.z;
-        this.droneRepairBeam.toX = this.vehicle.x;
-        this.droneRepairBeam.toY = this.vehicle.y + 1.4;
-        this.droneRepairBeam.toZ = this.vehicle.z;
+      this.drone.y =
+        Math.max(this.player.y, sampleTerrainHeight(this.drone.x, this.drone.z)) +
+        2.65 +
+        Math.sin(this.visualTimeSec * 3.2) * 0.22;
+      this.drone.yaw = wrapAngleRad(this.drone.yaw + dt * 1.8);
+
+      // Repair active vehicle passively while Operator Drone is active
+      const repairRate = isOverclock ? 22 : DRONE_REPAIR_PER_SEC;
+      if (this.vehicle.armor < this.vehicle.maxArmor) {
+        this.vehicle.armor = Math.min(this.vehicle.maxArmor, this.vehicle.armor + repairRate * dt);
+        if (this.vehicle.disabledSec > 0 && this.vehicle.armor >= this.vehicle.maxArmor * 0.35) {
+          this.vehicle.disabledSec = 0;
+          this.vehicle.wrecked = false;
+        }
+        const distToVehicle = Math.hypot(
+          this.drone.x - this.vehicle.x,
+          this.drone.z - this.vehicle.z,
+        );
+        if (distToVehicle <= DRONE_REPAIR_BEAM_RANGE) {
+          this.droneRepairBeam.active = true;
+          this.droneRepairBeam.fromX = this.drone.x;
+          this.droneRepairBeam.fromY = this.drone.y - 0.15;
+          this.droneRepairBeam.fromZ = this.drone.z;
+          this.droneRepairBeam.toX = this.vehicle.x;
+          this.droneRepairBeam.toY = this.vehicle.y + 1.4;
+          this.droneRepairBeam.toZ = this.vehicle.z;
+        } else {
+          this.droneRepairBeam.active = false;
+        }
       } else {
         this.droneRepairBeam.active = false;
       }
-    } else {
-      this.droneRepairBeam.active = false;
+
+      // Operator Lv 5 EMP Arc Drone pulses radial EMP every 3.5s
+      if (isEmpDrone) {
+        this.droneEmpPulseTimerSec -= dt;
+        if (this.droneEmpPulseTimerSec <= 0) {
+          this.droneEmpPulseTimerSec = 3.5;
+          this.emit({ type: "shock-zap", x: this.drone.x, z: this.drone.z });
+          this.pushExplosionVfx(this.drone.x, this.drone.y - 0.5, this.drone.z, 8.0, "#3DE8FF");
+          for (const e of this.enemies) {
+            if (!e.alive) continue;
+            const d = Math.hypot(e.x - this.drone.x, e.z - this.drone.z);
+            if (d <= 8.0) {
+              if (e.kind !== "slob-boss") {
+                e.staggerSec = Math.max(e.staggerSec, 0.75);
+              }
+              this.damageEnemy(e, 65, false, false, false, 0, 0, 4, true);
+            }
+          }
+        }
+      }
     }
 
     // Zap nearest alive zombie within 22m
@@ -5717,7 +7624,11 @@ export class SludgeSquadSimulation {
 
     if (target) {
       const targetY = target.y + target.height * 0.65;
-      this.drone.fireCooldownSec = DRONE_FIRE_INTERVAL_SEC;
+      this.drone.fireCooldownSec = this.sentinelOrbActive
+        ? 0.28
+        : isOverclock
+          ? DRONE_FIRE_INTERVAL_SEC / 1.5
+          : DRONE_FIRE_INTERVAL_SEC;
       this.drone.beamTargetX = target.x;
       this.drone.beamTargetY = targetY;
       this.drone.beamTargetZ = target.z;
@@ -5731,23 +7642,18 @@ export class SludgeSquadSimulation {
         target.x,
         targetY,
         target.z,
-        "#F59E20",
+        this.sentinelOrbActive ? "#FF5A1F" : isEmpDrone ? "#3DE8FF" : "#F59E20",
         0.1,
       );
       const dx = target.x - this.drone.x;
       const dz = target.z - this.drone.z;
       const dist = Math.max(0.01, Math.sqrt(bestDistSq));
       const floodMult = this.getFloodlightDamageMult(target.x, target.z, false);
-      this.damageEnemy(
-        target,
-        DRONE_DAMAGE * floodMult,
-        false,
-        false,
-        false,
-        dx / dist,
-        dz / dist,
-        2.5,
-      );
+      const shotDmg = this.sentinelOrbActive ? 42 : DRONE_DAMAGE;
+      this.damageEnemy(target, shotDmg * floodMult, false, false, false, dx / dist, dz / dist, 2.5);
+      if (isEmpDrone && target.alive && target.kind !== "slob-boss") {
+        target.staggerSec = Math.max(target.staggerSec, 0.75);
+      }
     }
   }
 
@@ -5762,8 +7668,20 @@ export class SludgeSquadSimulation {
       return;
     }
 
+    const defMorph = this.selectedMorphs.defender;
+    const isAegis = defMorph === "defender-aegis";
+    const isTriad = defMorph === "defender-triad";
+    if (isAegis) {
+      // Mobile player-anchored shield dome moves with Cato
+      this.barricade.x = this.player.x;
+      this.barricade.z = this.player.z;
+      this.barricade.yaw = this.player.yaw;
+    }
+
     this.barricadeArcCooldownSec = Math.max(0, this.barricadeArcCooldownSec - dt);
-    const barricadeRadSq = BARRICADE_RADIUS * BARRICADE_RADIUS;
+    const effRadius = isTriad ? 8.5 : BARRICADE_RADIUS;
+    const effDps = isTriad ? 68 : BARRICADE_DPS;
+    const barricadeRadSq = effRadius * effRadius;
     let arcTarget: EnemySimState | null = null;
     let arcBestDistSq = barricadeRadSq;
     for (const enemy of this.enemies) {
@@ -5776,12 +7694,12 @@ export class SludgeSquadSimulation {
           arcBestDistSq = dSq;
           arcTarget = enemy;
         }
-        this.damageEnemy(enemy, BARRICADE_DPS * dt, false, false, false, 0, 0, 0, true);
+        this.damageEnemy(enemy, effDps * dt, false, false, false, 0, 0, 0, true);
       }
     }
 
     if (arcTarget && arcTarget.alive && this.barricadeArcCooldownSec <= 0) {
-      this.barricadeArcCooldownSec = BARRICADE_ARC_INTERVAL_SEC;
+      this.barricadeArcCooldownSec = isTriad ? 0.25 : BARRICADE_ARC_INTERVAL_SEC;
       const baseY = sampleTerrainHeight(this.barricade.x, this.barricade.z) + 1.45;
       this.emit({ type: "shock-zap", x: this.barricade.x, z: this.barricade.z });
       this.pushTracerVfx(
@@ -5822,10 +7740,61 @@ export class SludgeSquadSimulation {
       this.medicHealDome.remainingSec = 0;
       return;
     }
+    const isOvercharge = this.selectedMorphs.medic === "medic-overcharge-dome";
+    const hotRate = isOvercharge ? 8 : MEDIC_HEAL_DOME_HOT_DPS;
+    const hpCap = isOvercharge ? Math.max(this.player.maxHp, 140) : this.player.maxHp;
     if (this.isPlayerInMedicHealDome()) {
       this.player.sludgeContamination = 0;
-      if (!isCastTick && this.player.hp > 0 && this.player.hp < this.player.maxHp) {
-        this.player.hp = Math.min(this.player.maxHp, this.player.hp + MEDIC_HEAL_DOME_HOT_DPS * dt);
+      if (!isCastTick && this.player.hp > 0 && this.player.hp < hpCap) {
+        this.player.hp = Math.min(hpCap, this.player.hp + hotRate * dt);
+      }
+    }
+    if (isOvercharge) {
+      const rSq = this.medicHealDome.radius * this.medicHealDome.radius;
+      for (const mate of this.squadmates) {
+        if (mate.downed) continue;
+        const dx = mate.x - this.medicHealDome.x;
+        const dz = mate.z - this.medicHealDome.z;
+        if (dx * dx + dz * dz <= rSq) {
+          mate.hp = Math.min(mate.maxHp, mate.hp + hotRate * dt);
+        }
+      }
+    }
+  }
+
+  private stepBaitLure(dt: number): void {
+    if (!this.baitLure.active) {
+      return;
+    }
+    this.baitLure.ttlSec -= dt;
+    if (this.baitLure.ttlSec <= 0) {
+      const lx = this.baitLure.x;
+      const ly = this.baitLure.y + 0.5;
+      const lz = this.baitLure.z;
+      this.baitLure.active = false;
+      this.baitLure.ttlSec = 0;
+      this.triggerAreaExplosion(lx, ly, lz, 6.5, 160, "grenade", "#FF4E6B", false, 18);
+    }
+  }
+
+  private stepSludgeEye(dt: number): void {
+    if (OPERATION_SPECS[this.operationId].missionTemplate !== "motel-retrieval") {
+      return;
+    }
+    if (this.sludgeEyeTimerSec > 0) {
+      this.sludgeEyeTimerSec = Math.max(0, this.sludgeEyeTimerSec - dt);
+      if (this.sludgeEyeTimerSec === 0) {
+        if (this.sludgeEyePhase === "dormant") {
+          this.setSludgeEyePhase("watching");
+        } else if (this.sludgeEyePhase === "watching") {
+          this.setSludgeEyePhase("surge");
+        } else if (this.sludgeEyePhase === "surge") {
+          this.setSludgeEyePhase(this.stage === "extraction" ? "cataclysm" : "watching");
+        } else {
+          // Cataclysm periodic surge pulse
+          this.sludgeEyeTimerSec = 25;
+          this.emit({ type: "perimeter-alarm" });
+        }
       }
     }
   }
@@ -5854,6 +7823,28 @@ export class SludgeSquadSimulation {
   // ============================================================================
   // Helipad Choke-Point Fortifications & Lingering Acid Puddles
   // ============================================================================
+
+  private findNearbyUnbuiltFortification(
+    x: number,
+    z: number,
+    radius: number,
+  ): FortificationSlotState | null {
+    let best: FortificationSlotState | null = null;
+    let bestDistSq = radius * radius;
+    for (const fort of this.fortifications) {
+      if (fort.built) {
+        continue;
+      }
+      const dx = fort.x - x;
+      const dz = fort.z - z;
+      const distSq = dx * dx + dz * dz;
+      if (distSq <= bestDistSq) {
+        bestDistSq = distSq;
+        best = fort;
+      }
+    }
+    return best;
+  }
 
   private findNearbyBuildableFortification(
     x: number,
@@ -5885,7 +7876,8 @@ export class SludgeSquadSimulation {
     let best: FortificationSlotState | null = null;
     let bestDistSq = radius * radius;
     for (const fort of this.fortifications) {
-      if (!fort.built || fort.hp >= fort.maxHp) {
+      const needsAmmo = fort.maxAmmo > 0 && fort.ammo < fort.maxAmmo;
+      if (!fort.built || (fort.hp >= fort.maxHp && !needsAmmo)) {
         continue;
       }
       const dx = fort.x - x;
@@ -5900,13 +7892,22 @@ export class SludgeSquadSimulation {
   }
 
   private repairFortification(slot: FortificationSlotState): boolean {
-    if (!slot.built || slot.hp >= slot.maxHp) {
+    const needsAmmo = slot.maxAmmo > 0 && slot.ammo < slot.maxAmmo;
+    if (!slot.built || (slot.hp >= slot.maxHp && !needsAmmo)) {
       return false;
     }
+    if (slot.maxAmmo > 0 && slot.ammo === 0 && this.spareParts >= 1) {
+      this.spareParts -= 1;
+    }
     slot.hp = slot.maxHp;
+    if (slot.maxAmmo > 0) {
+      slot.ammo = slot.maxAmmo;
+      slot.heat = 0;
+      slot.overheatedSec = 0;
+    }
     slot.flashSec = 0.35;
     this.emit({ type: "fortification-built", kind: slot.kind });
-    this.setRadio("LEON DORSEY", `${slot.label} repaired back to full strength!`, 3.2);
+    this.setRadio("LEON DORSEY", `${slot.label} repaired & reloaded to full strength!`, 3.2);
     return true;
   }
 
@@ -5917,6 +7918,10 @@ export class SludgeSquadSimulation {
     this.spareParts -= slot.cost;
     slot.built = true;
     slot.hp = slot.maxHp;
+    slot.maxAmmo = FORTIFICATION_MAX_AMMO[slot.kind];
+    slot.ammo = slot.maxAmmo;
+    slot.heat = 0;
+    slot.overheatedSec = 0;
     slot.activeSec = 0;
     slot.fireCooldownSec = 0;
     slot.flashSec = 0.35;
@@ -6055,8 +8060,99 @@ export class SludgeSquadSimulation {
         continue;
       }
 
-      // "auto-turret": 360-degree amber tracer bursts every 0.15s at nearest alive enemy within 22m
-      if (fort.fireCooldownSec > 0) {
+      if (fort.kind === "saw-trap") {
+        const sawRadSq = SAW_TRAP_RADIUS * SAW_TRAP_RADIUS;
+        for (const enemy of this.enemies) {
+          if (!enemy.alive) continue;
+          const dx = enemy.x - fort.x;
+          const dz = enemy.z - fort.z;
+          if (dx * dx + dz * dz <= sawRadSq) {
+            fort.flashSec = 0.14;
+            const stillAlive = this.damageEnemy(
+              enemy,
+              SAW_TRAP_DPS * dt,
+              false,
+              false,
+              false,
+              0,
+              0,
+              0,
+              true,
+            );
+            if (!stillAlive && enemy.kind !== "slob-boss") {
+              enemy.dismemberMask |= 6;
+            }
+          }
+        }
+        continue;
+      }
+
+      if (fort.kind === "mortar") {
+        if (fort.ammo <= 0 || fort.fireCooldownSec > 0) {
+          continue;
+        }
+        const minRSq = MORTAR_MIN_RANGE * MORTAR_MIN_RANGE;
+        const maxRSq = MORTAR_MAX_RANGE * MORTAR_MAX_RANGE;
+        let mortarTarget: EnemySimState | null = null;
+        let bestScore = -Infinity;
+        for (const enemy of this.enemies) {
+          if (!enemy.alive) continue;
+          const dx = enemy.x - fort.x;
+          const dz = enemy.z - fort.z;
+          const dSq = dx * dx + dz * dz;
+          if (dSq < minRSq || dSq > maxRSq) continue;
+          const prio =
+            enemy.kind === "slob-boss"
+              ? 50
+              : enemy.kind === "goon" || enemy.kind === "skunk"
+                ? 20
+                : 0;
+          const score = prio - Math.sqrt(dSq) * 0.25;
+          if (score > bestScore) {
+            bestScore = score;
+            mortarTarget = enemy;
+          }
+        }
+        if (mortarTarget) {
+          fort.ammo = Math.max(0, fort.ammo - 1);
+          fort.fireCooldownSec = MORTAR_FIRE_INTERVAL_SEC;
+          fort.flashSec = 0.25;
+          fort.turretYaw = Math.atan2(mortarTarget.x - fort.x, mortarTarget.z - fort.z);
+          const launchY = this.getStaticBaseY(fort.id, fort.x, fort.z) + 1.4;
+          const dx = mortarTarget.x - fort.x;
+          const dz = mortarTarget.z - fort.z;
+          const dist = Math.max(1, Math.hypot(dx, dz));
+          const flightSec = clamp(0.95 + dist * 0.025, 1.1, 2.0);
+          const targetY = sampleTerrainHeight(mortarTarget.x, mortarTarget.z);
+          const vy = clamp(
+            (targetY - launchY + 0.5 * MORTAR_GRAVITY * flightSec * flightSec) / flightSec,
+            6.5,
+            20,
+          );
+          this.spawnProjectile({
+            kind: "mortar",
+            x: fort.x,
+            y: launchY,
+            z: fort.z,
+            vx: dx / flightSec,
+            vy,
+            vz: dz / flightSec,
+            ttlSec: flightSec + 0.8,
+            fromPlayer: true,
+          });
+          this.emit({ type: "turret-fire", x: fort.x, z: fort.z });
+        }
+        continue;
+      }
+
+      // "auto-turret": ammo-limited + overheat tension (180 rds, cools down on overheat)
+      if (fort.overheatedSec > 0) {
+        fort.overheatedSec = Math.max(0, fort.overheatedSec - dt);
+        fort.heat = fort.overheatedSec / 2.8;
+        continue;
+      }
+      fort.heat = Math.max(0, fort.heat - dt * 0.28);
+      if (fort.fireCooldownSec > 0 || (fort.maxAmmo > 0 && fort.ammo <= 0)) {
         continue;
       }
       let target: EnemySimState | null = null;
@@ -6072,6 +8168,13 @@ export class SludgeSquadSimulation {
         }
       }
       if (target) {
+        if (fort.maxAmmo > 0) {
+          fort.ammo = Math.max(0, fort.ammo - 1);
+        }
+        fort.heat = Math.min(1, fort.heat + 0.045);
+        if (fort.heat >= 1) {
+          fort.overheatedSec = 2.8;
+        }
         fort.fireCooldownSec = AUTO_TURRET_INTERVAL_SEC;
         fort.flashSec = 0.1;
         fort.turretYaw = Math.atan2(target.x - fort.x, target.z - fort.z);
@@ -6162,8 +8265,14 @@ export class SludgeSquadSimulation {
       if (!p) continue;
 
       p.ttlSec -= dt;
-      if (p.kind === "grenade") {
+      if (p.kind === "grenade" || p.kind === "bait-grenade") {
         p.vy -= GRENADE_GRAVITY * dt;
+      } else if (p.kind === "molotov") {
+        p.vy -= MOLOTOV_GRAVITY * dt;
+      } else if (p.kind === "thumper") {
+        p.vy -= THUMPER_GRAVITY * dt;
+      } else if (p.kind === "mortar") {
+        p.vy -= MORTAR_GRAVITY * dt;
       } else if (p.kind === "acid-spit") {
         p.vy -= 4.5 * dt;
       } else if (p.kind === "sludge-artillery") {
@@ -6291,19 +8400,92 @@ export class SludgeSquadSimulation {
           false,
           22,
         );
+      } else if (p.kind === "molotov") {
+        this.emit({ type: "molotov-shatter", x: p.x, z: p.z });
+        this.spawnGroundFirePatch(p.x, p.z, 3.6, 8.5);
+        this.spawnGroundFirePatch(p.x + 1.8, p.z + 1.2, 3.0, 8.0);
+        this.spawnGroundFirePatch(p.x - 1.8, p.z - 1.1, 3.0, 8.0);
+        this.triggerAreaExplosion(
+          p.x,
+          Math.max(groundY + 0.4, p.y),
+          p.z,
+          4.5,
+          45,
+          "molotov",
+          "#FF5A1F",
+          true,
+          6,
+        );
+      } else if (p.kind === "bait-grenade") {
+        this.baitLure.active = true;
+        this.baitLure.x = p.x;
+        this.baitLure.y = groundY + 0.15;
+        this.baitLure.z = p.z;
+        this.baitLure.ttlSec = BAIT_LURE_DURATION_SEC;
+        this.baitLure.maxTtlSec = BAIT_LURE_DURATION_SEC;
+        this.emit({ type: "grenade-bounce", x: p.x, z: p.z });
+      } else if (p.kind === "thumper") {
+        const thumperDmg =
+          220 * CLASS_SPECS[this.classId].damageMult * this.getWeaponRarityDamageMult("thumper-gl");
+        this.spawnGroundFirePatch(p.x, p.z, 2.4, 4.2);
+        this.triggerAreaExplosion(
+          p.x,
+          Math.max(groundY + 0.5, p.y),
+          p.z,
+          6.5,
+          thumperDmg,
+          "thumper",
+          "#FF7722",
+          true,
+          20,
+        );
+      } else if (p.kind === "mortar") {
+        this.spawnGroundFirePatch(p.x, p.z, 2.6, 4.0);
+        this.triggerAreaExplosion(
+          p.x,
+          Math.max(groundY + 0.5, p.y),
+          p.z,
+          6.5,
+          210,
+          "mortar",
+          "#FF9A2E",
+          true,
+          22,
+        );
       } else if (p.kind === "fireball") {
+        const masteryMult = this.getActiveClassLevel("strike") >= 15 ? 1.2 : 1.0;
         this.spawnGroundFirePatch(p.x, p.z, 3.0, 5.5);
         this.triggerAreaExplosion(
           p.x,
           Math.max(groundY + 0.5, p.y),
           p.z,
           7.5,
-          180,
+          180 * masteryMult,
           "fireball",
           "#FF4A1C",
           true,
           18,
         );
+        if (this.classId === "strike" && this.selectedMorphs.strike === "strike-shatterblast") {
+          for (let k = 0; k < 3; k += 1) {
+            const ang = (k * Math.PI * 2) / 3;
+            const cx = p.x + Math.cos(ang) * 3.5;
+            const cz = p.z + Math.sin(ang) * 3.5;
+            const cy = sampleTerrainHeight(cx, cz) + 0.5;
+            this.spawnGroundFirePatch(cx, cz, 2.2, 4.5);
+            this.triggerAreaExplosion(
+              cx,
+              cy,
+              cz,
+              4.5,
+              95 * masteryMult,
+              "fireball",
+              "#FF6B1A",
+              true,
+              12,
+            );
+          }
+        }
       } else if (p.kind === "sludge-artillery") {
         // Heavy crimson-obsidian mortar impact + lingering sludge/acid puddle
         this.pushExplosionVfx(
@@ -6352,7 +8534,17 @@ export class SludgeSquadSimulation {
   private applyExplosionCameraShake(
     x: number,
     z: number,
-    kind: "barrel" | "grenade" | "fireball" | "nuker" | "nest" | "gate",
+    kind:
+      | "barrel"
+      | "grenade"
+      | "molotov"
+      | "thumper"
+      | "mortar"
+      | "fireball"
+      | "nuker"
+      | "nest"
+      | "gate"
+      | "gallagher",
   ): void {
     const dist = Math.hypot(this.player.x - x, this.player.z - z);
     if (dist >= EXPLOSION_SHAKE_RANGE) {
@@ -6360,7 +8552,13 @@ export class SludgeSquadSimulation {
     }
     const falloff = 1 - dist / EXPLOSION_SHAKE_RANGE;
     const base =
-      kind === "barrel" || kind === "grenade" || kind === "gate" || kind === "nest"
+      kind === "barrel" ||
+      kind === "grenade" ||
+      kind === "thumper" ||
+      kind === "mortar" ||
+      kind === "gate" ||
+      kind === "nest" ||
+      kind === "gallagher"
         ? EXPLOSION_SHAKE_HEAVY
         : EXPLOSION_SHAKE_MEDIUM;
     this.cameraShake = Math.max(this.cameraShake, base * falloff);
@@ -6372,7 +8570,17 @@ export class SludgeSquadSimulation {
     z: number,
     radius: number,
     damage: number,
-    kind: "barrel" | "grenade" | "fireball" | "nuker" | "nest" | "gate",
+    kind:
+      | "barrel"
+      | "grenade"
+      | "molotov"
+      | "thumper"
+      | "mortar"
+      | "fireball"
+      | "nuker"
+      | "nest"
+      | "gate"
+      | "gallagher",
     colorHex: string,
     ignite: boolean,
     knockback = 16,
@@ -6458,6 +8666,14 @@ export class SludgeSquadSimulation {
       }
     }
 
+    // Chain-detonate dropped Fuel Jerrycans within blast radius
+    for (const can of this.fuelCans) {
+      if (can.consumed || can.carried) continue;
+      if (Math.hypot(can.x - x, can.z - z) <= Math.min(7.5, radius + 0.5)) {
+        this.detonateFuelCan(can);
+      }
+    }
+
     // Nuker explosions also hurt the player/vehicle if close
     if (kind === "nuker") {
       const pDist = Math.hypot(this.player.x - x, this.player.z - z);
@@ -6465,6 +8681,20 @@ export class SludgeSquadSimulation {
         this.damageVehicle(20, x, z);
       } else if (!this.player.inVehicle && pDist <= radius) {
         this.damagePlayer(24, true, x, z);
+      }
+    } else if (
+      (kind === "grenade" || kind === "barrel" || kind === "thumper") &&
+      this.mode === "playing" &&
+      !this.godMode &&
+      !this.player.downed &&
+      !this.player.inVehicle
+    ) {
+      // Attenuated explosive self-damage (skipped inside Outpost Hub Firing Range!)
+      const selfRadius = radius * 0.72;
+      const pDist = Math.hypot(this.player.x - x, this.player.z - z);
+      if (pDist <= selfRadius) {
+        const selfDmg = Math.round(clamp(28 * (1 - pDist / selfRadius), 4, 28));
+        this.damagePlayer(selfDmg, false, x, z);
       }
     }
   }
@@ -6508,7 +8738,7 @@ export class SludgeSquadSimulation {
     this.player.hp = Math.max(this.player.hp, Math.min(this.player.maxHp, this.player.hp + 40));
     this.player.medkits = Math.min(this.player.maxMedkits, this.player.medkits + 1);
     this.player.grenades = Math.min(this.player.maxGrenades, this.player.grenades + 2);
-    for (const weaponId of WEAPON_ORDER) {
+    for (const weaponId of ALL_WEAPON_IDS) {
       const spec = WEAPON_SPECS[weaponId];
       const ammo = this.player.ammo[weaponId];
       ammo.reserve = spec.maxReserve;
@@ -6569,6 +8799,8 @@ export class SludgeSquadSimulation {
       nest.surgeSec = 0;
       nest.collapseSec = 1.0;
       this.spareParts += 1;
+      this.runEarnedSludgite += 25;
+      this.runEarnedXp += 60;
       this.pushKillFeed("NEST PURGED", 300, false);
       const nestY = sampleTerrainHeight(nest.x, nest.z) + 1.5;
       this.triggerAreaExplosion(nest.x, nestY, nest.z, 7.5, 110, "nest", "#5CFF3B", false);
@@ -6584,7 +8816,11 @@ export class SludgeSquadSimulation {
           4.8,
         );
       } else if (this.stage === "nests") {
-        this.spawnSlobBossAt(0, 70, BOSS_EMERGE_DURATION_SEC);
+        if (OPERATION_SPECS[this.operationId].missionTemplate === "church-siege") {
+          this.setChurchWave(1);
+        } else {
+          this.spawnSlobBossAt(0, 70, BOSS_EMERGE_DURATION_SEC);
+        }
       }
     }
   }
@@ -6602,10 +8838,18 @@ export class SludgeSquadSimulation {
     hitY?: number,
     isShotgun = false,
   ): boolean {
-    if (!enemy.alive || amount <= 0) {
+    if (!enemy.alive || !Number.isFinite(amount) || amount <= 0) {
       return enemy.alive;
     }
-    enemy.hp -= amount;
+    const effectiveAmount = enemy.skunkBuffedSec > 0 ? amount * SKUNK_INCOMING_DMG_MULT : amount;
+    enemy.hp -= effectiveAmount;
+    if (enemy.id === this.player.snaredByEnemyId && this.player.snareBreakHp > 0) {
+      this.player.snareBreakHp = Math.max(0, this.player.snareBreakHp - effectiveAmount);
+      if (this.player.snareBreakHp <= 0) {
+        this.player.snaredByEnemyId = null;
+        enemy.snareTargetPlayer = false;
+      }
+    }
     if (!silentHit) {
       enemy.hitFlashSec = 0.14;
       this.player.hitMarkerSec = enemy.hp <= 0 ? 0.22 : 0.16;
@@ -6668,6 +8912,41 @@ export class SludgeSquadSimulation {
         enemy.deathFallDir = enemy.id % 2 === 0 ? -1 : 1;
       }
       enemy.ragdollSec = enemy.kind === "slob-boss" ? 0.65 : CORPSE_LIFETIME_SEC;
+      if (enemy.burnSec > 0) {
+        enemy.charred = true;
+      }
+      if (enemy.clingingSlot >= 0) {
+        enemy.clingingSlot = -1;
+        this.recountVehicleClingers();
+      }
+      if (enemy.id === this.player.snaredByEnemyId) {
+        this.player.snaredByEnemyId = null;
+        this.player.snareBreakHp = 0;
+        enemy.snareTargetPlayer = false;
+      }
+      enemy.stalkerTelegraphSec = 0;
+      // Kills accelerate active class skill recharge (-0.75s regular, -2.5s goon/boss)
+      const rechargeBoost = enemy.kind === "goon" || enemy.kind === "slob-boss" ? 2.5 : 0.75;
+      this.player.skillCooldownSec = Math.max(0, this.player.skillCooldownSec - rechargeBoost);
+
+      // Sludgite drops & Class XP accumulation
+      if (enemy.kind === "slob-boss") {
+        this.runEarnedSludgite += 60;
+        this.runEarnedXp += 180;
+      } else if (
+        enemy.kind === "goon" ||
+        enemy.kind === "nuker" ||
+        enemy.kind === "spitter" ||
+        enemy.kind === "skunk" ||
+        enemy.kind === "snare" ||
+        enemy.kind === "stalker"
+      ) {
+        this.runEarnedSludgite += 8;
+        this.runEarnedXp += 25;
+      } else {
+        this.runEarnedXp += 8;
+      }
+
       this.stats.kills += 1;
       if (enemy.kind === "goon") this.goonKills += 1;
       if (roadkill) this.stats.roadkills += 1;
@@ -6681,13 +8960,25 @@ export class SludgeSquadSimulation {
       } else if (roadkill) {
         this.pushKillFeed("ROADKILL", 90, false);
       } else if (melee) {
-        this.pushKillFeed("WONDERBOY", 70, crit);
+        const meleeLabel =
+          this.player.equippedMelee === "katana"
+            ? "KATANA CLEAVE"
+            : this.player.equippedMelee === "fire-axe"
+              ? "FIRE AXE"
+              : "WONDERBOY";
+        this.pushKillFeed(meleeLabel, 70, crit);
       } else if (crit) {
         this.pushKillFeed("HEADSHOT", 65, true);
       } else if (enemy.kind === "nuker") {
         this.pushKillFeed("NUKER DOWN", 40, false);
       } else if (enemy.kind === "spitter") {
         this.pushKillFeed("SPITTER DOWN", 40, false);
+      } else if (enemy.kind === "skunk") {
+        this.pushKillFeed("SKUNK DOWN", 55, false);
+      } else if (enemy.kind === "snare") {
+        this.pushKillFeed("SNARE DOWN", 55, false);
+      } else if (enemy.kind === "stalker") {
+        this.pushKillFeed("STALKER DOWN", 65, false);
       } else if (enemy.kind === "sprinter") {
         this.pushKillFeed("SPRINTER DOWN", 40, false);
       } else {
@@ -6787,6 +9078,9 @@ export class SludgeSquadSimulation {
           "#FF1E26",
           false,
         );
+        if (OPERATION_SPECS[this.operationId].missionTemplate === "church-siege") {
+          this.triggerGallagherShockwave();
+        }
         this.triggerExtractionPhase();
       }
       return false;
@@ -6850,10 +9144,23 @@ export class SludgeSquadSimulation {
     attackerX?: number,
     attackerZ?: number,
   ): void {
-    if (this.godMode || amount <= 0 || this.mode !== "playing" || this.player.downed) {
+    if (
+      this.godMode ||
+      amount <= 0 ||
+      this.mode !== "playing" ||
+      this.player.downed ||
+      this.player.dodgeSec > 0.06
+    ) {
       return;
     }
-    this.player.hp = Math.max(0, this.player.hp - amount);
+    const aegisMult =
+      this.barricade.active &&
+      this.classId === "defender" &&
+      this.selectedMorphs.defender === "defender-aegis"
+        ? 0.65
+        : 1.0;
+    const finalAmount = Math.max(1, Math.round(amount * aegisMult));
+    this.player.hp = Math.max(0, this.player.hp - finalAmount);
     this.player.damageFlashSec = 0.34;
     if (isZombieMelee) {
       this.splashScreenBlood(0.42, 2.2);
@@ -6870,12 +9177,12 @@ export class SludgeSquadSimulation {
         (wrapAngleRad(worldYaw - lookYaw) * 180) / Math.PI,
       );
       this.player.hitIndicator.ttlSec = HIT_INDICATOR_DURATION_SEC;
-      this.player.hitIndicator.intensity = clamp(0.45 + amount / 40, 0.5, 1.0);
+      this.player.hitIndicator.intensity = clamp(0.45 + finalAmount / 40, 0.5, 1.0);
     }
-    this.stats.damageTaken += amount;
+    this.stats.damageTaken += finalAmount;
     this.emit({
       type: "player-hurt",
-      amount,
+      amount: finalAmount,
       ...(attackerX !== undefined ? { attackerX } : {}),
       ...(attackerZ !== undefined ? { attackerZ } : {}),
     });
@@ -6926,6 +9233,27 @@ export class SludgeSquadSimulation {
     }
 
     if (this.stage === "boss") {
+      if (this.churchWave > 0 && this.churchWaveRemainingSec > 0) {
+        this.churchWaveRemainingSec = Math.max(0, this.churchWaveRemainingSec - dt);
+        this.churchReinforceTimerSec -= dt;
+        if (this.churchReinforceTimerSec <= 0) {
+          this.churchReinforceTimerSec = 5.5 / op.swarmMult;
+          const side = this.nextRandom() > 0.5 ? 16 : -16;
+          this.spawnHordeAround(
+            side,
+            56,
+            Math.max(3, Math.round(4 * op.swarmMult)),
+            true,
+            REGULAR_EMERGE_DURATION_SEC,
+          );
+          this.emit({ type: "horde-roar", x: side, z: 56 });
+        }
+        if (this.churchWaveRemainingSec === 0 && this.churchWave < 3) {
+          this.setChurchWave((this.churchWave + 1) as 1 | 2 | 3);
+        }
+        return;
+      }
+
       if (this.blitzWaveTimerSec > 0) {
         this.blitzWaveTimerSec = Math.max(0, this.blitzWaveTimerSec - dt);
         this.blitzSpawnPulseSec -= dt;
@@ -6996,6 +9324,39 @@ export class SludgeSquadSimulation {
 
   private stepEnemies(dt: number): void {
     const op = OPERATION_SPECS[this.operationId];
+    this.skunkHissCooldownSec = Math.max(0, this.skunkHissCooldownSec - dt);
+    this.vehicleClingerHullHitCooldownSec = Math.max(0, this.vehicleClingerHullHitCooldownSec - dt);
+
+    // Pre-pass: decay Skunk buff timers & propagate intact Skunk 7.5m aura
+    const skunkAuraRadSq = SKUNK_AURA_RADIUS * SKUNK_AURA_RADIUS;
+    for (let i = 0; i < this.enemies.length; i += 1) {
+      const e = this.enemies[i];
+      if (!e || !e.alive) continue;
+      e.skunkBuffedSec = Math.max(0, e.skunkBuffedSec - dt);
+      e.stuckSec = Math.max(0, e.stuckSec - dt);
+    }
+    for (let i = 0; i < this.enemies.length; i += 1) {
+      const skunk = this.enemies[i];
+      if (!skunk || !skunk.alive || skunk.kind !== "skunk" || !skunk.tankIntact) {
+        continue;
+      }
+      let buffedAny = false;
+      for (let j = 0; j < this.enemies.length; j += 1) {
+        if (i === j) continue;
+        const ally = this.enemies[j];
+        if (!ally || !ally.alive || ally.kind === "slob-boss") continue;
+        const adx = ally.x - skunk.x;
+        const adz = ally.z - skunk.z;
+        if (adx * adx + adz * adz <= skunkAuraRadSq) {
+          ally.skunkBuffedSec = Math.max(ally.skunkBuffedSec, 0.35);
+          buffedAny = true;
+        }
+      }
+      if (buffedAny && this.skunkHissCooldownSec <= 0) {
+        this.skunkHissCooldownSec = 3.2;
+        this.emit({ type: "skunk-hiss", x: skunk.x, z: skunk.z });
+      }
+    }
 
     // Periodic rate-limited zombie vocals (~every 2.2-3.8s when alive zombies are within 30m)
     this.zombieVocalTimerSec -= dt;
@@ -7101,6 +9462,115 @@ export class SludgeSquadSimulation {
         continue;
       }
 
+      // Vehicle hull Clinger behavior: rides on vehicle hull and chips armor until peeled off
+      if (enemy.clingingSlot >= 0) {
+        if (!this.player.inVehicle || this.vehicle.disabledSec > 0) {
+          enemy.clingingSlot = -1;
+          this.recountVehicleClingers();
+        } else {
+          this.positionClingerOnVehicle(enemy);
+          enemy.attackAnimSec = ATTACK_ANIM_SEC;
+          if (!this.godMode) {
+            this.vehicle.armor = Math.max(0, this.vehicle.armor - 4.5 * dt);
+            if (this.vehicleClingerHullHitCooldownSec <= 0) {
+              this.vehicleClingerHullHitCooldownSec = 0.9;
+              this.emit({ type: "vehicle-hull-hit", x: enemy.x, z: enemy.z });
+            }
+            if (this.vehicle.armor <= 0) {
+              this.damageVehicle(1, enemy.x, enemy.z);
+            }
+          }
+          continue;
+        }
+      }
+
+      // Natural clinger latch onto slow-moving vehicle hull (or after striking a stopped hull)
+      if (
+        !this.godMode &&
+        this.player.inVehicle &&
+        this.vehicle.disabledSec <= 0 &&
+        Math.abs(this.vehicle.speed) < 8.5 &&
+        (Math.abs(this.vehicle.speed) >= 0.35 || enemy.attackCooldownSec > 0) &&
+        this.vehicle.clingerCount < CLINGER_MAX_COUNT &&
+        (enemy.kind === "roamer" || enemy.kind === "sprinter") &&
+        dist < 3.4
+      ) {
+        const freeSlot = this.findFreeClingerSlot();
+        if (freeSlot >= 0) {
+          enemy.clingingSlot = freeSlot;
+          enemy.climbingProgress = 1;
+          this.positionClingerOnVehicle(enemy);
+          this.recountVehicleClingers();
+          this.emit({ type: "vehicle-clinger-latch" });
+          continue;
+        }
+      }
+
+      // Snare vine-rooting tether maintenance
+      if (enemy.snareTargetPlayer) {
+        if (
+          this.player.snaredByEnemyId !== enemy.id ||
+          this.player.downed ||
+          this.player.inVehicle
+        ) {
+          enemy.snareTargetPlayer = false;
+        } else {
+          enemy.yaw = Math.atan2(dx, dz);
+          this.damagePlayer(SNARE_DPS * dt, false, enemy.x, enemy.z);
+          continue;
+        }
+      }
+
+      // Stalker long-range red-laser sniper telegraph & lethal spike shot
+      if (enemy.kind === "stalker" && enemy.stalkerTelegraphSec > 0) {
+        enemy.stalkerTelegraphSec = Math.max(0, enemy.stalkerTelegraphSec - dt);
+        enemy.yaw = Math.atan2(dx, dz);
+        enemy.stalkerTargetX += (this.player.x - enemy.stalkerTargetX) * Math.min(1, dt * 4.5);
+        enemy.stalkerTargetY = this.player.y + (this.player.inVehicle ? 1.4 : 1.3);
+        enemy.stalkerTargetZ += (this.player.z - enemy.stalkerTargetZ) * Math.min(1, dt * 4.5);
+        if (enemy.stalkerTelegraphSec === 0) {
+          enemy.attackCooldownSec = spec.attackCooldownSec;
+          enemy.attackAnimSec = ATTACK_ANIM_SEC;
+          const startY = enemy.y + 1.55;
+          const occludedWorld = this.isOccludedByWorld(
+            enemy.x,
+            startY,
+            enemy.z,
+            this.player.x,
+            this.player.y + 1.25,
+            this.player.z,
+          );
+          const blockedByBarricade =
+            this.barricade.active &&
+            Math.hypot(this.player.x - this.barricade.x, this.player.z - this.barricade.z) <=
+              BARRICADE_RADIUS * 0.75;
+          this.pushTracerVfx(
+            enemy.x,
+            startY,
+            enemy.z,
+            enemy.stalkerTargetX,
+            enemy.stalkerTargetY,
+            enemy.stalkerTargetZ,
+            "#FF1E3C",
+            0.22,
+          );
+          if (!occludedWorld && !blockedByBarricade) {
+            const aimErr = Math.hypot(
+              this.player.x - enemy.stalkerTargetX,
+              this.player.z - enemy.stalkerTargetZ,
+            );
+            if (aimErr <= (this.player.inVehicle ? 3.2 : 2.1)) {
+              if (this.player.inVehicle) {
+                this.damageVehicle(STALKER_DAMAGE_VEHICLE, enemy.x, enemy.z);
+              } else {
+                this.damagePlayer(STALKER_DAMAGE_PLAYER, false, enemy.x, enemy.z);
+              }
+            }
+          }
+        }
+        continue;
+      }
+
       // Goon (Crystal Brute) telegraphed ground-pound slam state machine
       if (enemy.kind === "goon") {
         if (enemy.bossAttackKind !== "none") {
@@ -7170,7 +9640,24 @@ export class SludgeSquadSimulation {
         }
       }
 
-      enemy.yaw = Math.atan2(dx, dz);
+      // Bait Grenade lure override (pulls non-boss zombies within 24m)
+      let steerTargetX = this.player.x;
+      let steerTargetZ = this.player.z;
+      let luredByBait = false;
+      if (this.baitLure.active && enemy.kind !== "slob-boss") {
+        const bLureDx = this.baitLure.x - enemy.x;
+        const bLureDz = this.baitLure.z - enemy.z;
+        if (bLureDx * bLureDx + bLureDz * bLureDz <= BAIT_LURE_RADIUS * BAIT_LURE_RADIUS) {
+          steerTargetX = this.baitLure.x;
+          steerTargetZ = this.baitLure.z;
+          luredByBait = true;
+        }
+      }
+      const sdx = steerTargetX - enemy.x;
+      const sdz = steerTargetZ - enemy.z;
+      const steerDist = Math.sqrt(sdx * sdx + sdz * sdz);
+
+      enemy.yaw = Math.atan2(sdx, sdz);
 
       const bdx = enemy.x - this.barricade.x;
       const bdz = enemy.z - this.barricade.z;
@@ -7179,16 +9666,39 @@ export class SludgeSquadSimulation {
       const slowMult =
         (slowedByBarricade ? 0.35 : 1) *
         (slowedByWire ? 0.45 : 1) *
-        (enemy.staggerSec > 0 ? 0.35 : 1);
+        (enemy.staggerSec > 0 ? 0.35 : 1) *
+        (enemy.skunkBuffedSec > 0 ? SKUNK_SPEED_MULT : 1);
       const moveSpeed = spec.speed * op.enemySpeedMult * slowMult;
 
-      const stopDist = enemy.kind === "spitter" ? 13 : spec.attackRange * 0.85;
-      if (dist > stopDist && dist > 0.01) {
-        const nx = dx / dist;
-        const nz = dz / dist;
+      const stopDist = luredByBait
+        ? 1.4
+        : enemy.kind === "spitter"
+          ? 13
+          : enemy.kind === "stalker"
+            ? 24
+            : enemy.kind === "snare"
+              ? SNARE_RANGE * 0.88
+              : spec.attackRange * 0.85;
+      if (steerDist > stopDist && steerDist > 0.01) {
+        let dirX = sdx / steerDist;
+        let dirZ = sdz / steerDist;
+        // Blend sticky 2-whisker tangential steering when navigating around pillars/boulders
+        if (enemy.stuckSec > 0 && enemy.steerBiasDir !== 0) {
+          const tanX = -dirZ * enemy.steerBiasDir;
+          const tanZ = dirX * enemy.steerBiasDir;
+          dirX = dirX * 0.35 + tanX * 0.65;
+          dirZ = dirZ * 0.35 + tanZ * 0.65;
+          const dLen = Math.hypot(dirX, dirZ);
+          if (dLen > 1e-4) {
+            dirX /= dLen;
+            dirZ /= dLen;
+          }
+        }
+        const prevX = enemy.x;
+        const prevZ = enemy.z;
         const resolved = this.resolveDynamicCollisions(
-          enemy.x + (nx * moveSpeed + enemy.vx) * dt,
-          enemy.z + (nz * moveSpeed + enemy.vz) * dt,
+          enemy.x + (dirX * moveSpeed + enemy.vx) * dt,
+          enemy.z + (dirZ * moveSpeed + enemy.vz) * dt,
           enemy.radius,
           true,
           true,
@@ -7196,7 +9706,64 @@ export class SludgeSquadSimulation {
         );
         enemy.x = resolved.x;
         enemy.z = resolved.z;
+        const movedDist = Math.hypot(enemy.x - prevX, enemy.z - prevZ);
+        if ((resolved.collided || movedDist < moveSpeed * dt * 0.35) && moveSpeed > 0.5) {
+          // 2-whisker zero-alloc probe at +/-55 deg, 1.6m ahead
+          const baseNx = sdx / steerDist;
+          const baseNz = sdz / steerDist;
+          const cos55 = 0.5735764;
+          const sin55 = 0.819152;
+          const leftRes = resolveCircleWorldCollisions(
+            this.world,
+            this.blastGateOpen,
+            prevX + (baseNx * cos55 - baseNz * sin55) * 1.6,
+            prevZ + (baseNx * sin55 + baseNz * cos55) * 1.6,
+            enemy.radius,
+            this.obstacleScratch,
+          );
+          const leftClear = !leftRes.collided;
+          const rightRes = resolveCircleWorldCollisions(
+            this.world,
+            this.blastGateOpen,
+            prevX + (baseNx * cos55 + baseNz * sin55) * 1.6,
+            prevZ + (-baseNx * sin55 + baseNz * cos55) * 1.6,
+            enemy.radius,
+            this.obstacleScratch,
+          );
+          const rightClear = !rightRes.collided;
+          if (leftClear && !rightClear) {
+            enemy.steerBiasDir = 1;
+          } else if (rightClear && !leftClear) {
+            enemy.steerBiasDir = -1;
+          } else if (enemy.steerBiasDir === 0) {
+            enemy.steerBiasDir = enemy.id % 2 === 0 ? 1 : -1;
+          }
+          enemy.stuckSec = 0.65;
+        }
         enemy.walkPhase += dt * moveSpeed * 1.65;
+      } else if (
+        !luredByBait &&
+        this.player.y - enemy.y > 1.75 &&
+        dist < 4.0 &&
+        enemy.kind !== "spitter" &&
+        enemy.kind !== "stalker"
+      ) {
+        // Walkable-boulder anti-cheese: circle gently rather than stacking inertly underneath
+        const invD = 1 / Math.max(0.01, dist);
+        const orbitDir = enemy.id % 2 === 0 ? 1 : -1;
+        const ox = (-dz * invD * orbitDir - dx * invD * 0.35) * moveSpeed * 0.55;
+        const oz = (dx * invD * orbitDir - dz * invD * 0.35) * moveSpeed * 0.55;
+        const resolved = this.resolveDynamicCollisions(
+          enemy.x + ox * dt,
+          enemy.z + oz * dt,
+          enemy.radius,
+          true,
+          true,
+          true,
+        );
+        enemy.x = resolved.x;
+        enemy.z = resolved.z;
+        enemy.walkPhase += dt * moveSpeed * 1.1;
       } else if (Math.abs(enemy.vx) > 0.05 || Math.abs(enemy.vz) > 0.05) {
         const resolved = this.resolveDynamicCollisions(
           enemy.x + enemy.vx * dt,
@@ -7240,6 +9807,58 @@ export class SludgeSquadSimulation {
       enemy.vz *= Math.max(0, 1 - dt * 6);
 
       enemy.attackCooldownSec = Math.max(0, enemy.attackCooldownSec - dt);
+
+      // Snare vine tether attack (roots player until shot/meleed free or bot rescues)
+      if (enemy.kind === "snare") {
+        if (
+          !luredByBait &&
+          !this.player.inVehicle &&
+          !this.player.downed &&
+          this.player.snaredByEnemyId === null &&
+          dist <= SNARE_RANGE &&
+          enemy.attackCooldownSec <= 0 &&
+          !this.isOccludedByWorld(
+            enemy.x,
+            enemy.y + 1.35,
+            enemy.z,
+            this.player.x,
+            this.player.y + 1.2,
+            this.player.z,
+          )
+        ) {
+          this.player.snaredByEnemyId = enemy.id;
+          this.player.snareBreakHp = SNARE_BREAK_HP;
+          enemy.snareTargetPlayer = true;
+          enemy.attackCooldownSec = spec.attackCooldownSec;
+          enemy.attackAnimSec = ATTACK_ANIM_SEC;
+          this.emit({ type: "snare-vine-snap", x: enemy.x, z: enemy.z });
+        }
+        continue;
+      }
+
+      // Stalker long-range targeting laser acquisition
+      if (enemy.kind === "stalker") {
+        if (
+          !luredByBait &&
+          dist <= spec.attackRange &&
+          enemy.attackCooldownSec <= 0 &&
+          !this.isOccludedByWorld(
+            enemy.x,
+            enemy.y + 1.55,
+            enemy.z,
+            this.player.x,
+            this.player.y + 1.25,
+            this.player.z,
+          )
+        ) {
+          enemy.stalkerTelegraphSec = STALKER_TELEGRAPH_SEC;
+          enemy.stalkerTargetX = this.player.x;
+          enemy.stalkerTargetY = this.player.y + (this.player.inVehicle ? 1.4 : 1.3);
+          enemy.stalkerTargetZ = this.player.z;
+          this.emit({ type: "stalker-screech", x: enemy.x, z: enemy.z });
+        }
+        continue;
+      }
 
       // Spitter ranged acid attack (compensates arc when player is perched on rocks/docks)
       if (enemy.kind === "spitter") {
@@ -7758,6 +10377,18 @@ export class SludgeSquadSimulation {
     this.mode = victory ? "victory" : "defeat";
     this.detachWinch();
     this.resetInteractHold(true);
+    const op = OPERATION_SPECS[this.operationId];
+    const completionSludgite = victory ? Math.round(100 * op.scoreMult) : 20;
+    const completionXp = victory ? Math.round(220 * op.scoreMult) : 60;
+    this.runEarnedSludgite += completionSludgite;
+    this.runEarnedXp += completionXp;
+    this.sludgite = Math.min(MAX_PROGRESSION_VALUE, this.sludgite + this.runEarnedSludgite);
+    this.classXp[this.classId] = Math.min(
+      MAX_PROGRESSION_VALUE,
+      this.classXp[this.classId] + this.runEarnedXp,
+    );
+    this.lastEarnedSludgite = this.runEarnedSludgite;
+    this.lastEarnedXp = this.runEarnedXp;
     const { score, rank } = this.computeScoreAndRankInto(this.scoreRankScratch);
     this.emit({ type: "mission-end", victory, rank, score });
   }
@@ -7811,6 +10442,18 @@ export class SludgeSquadSimulation {
       bossAttackTimerSec: 0,
       bossChargeDirX: 0,
       bossChargeDirZ: 1,
+      tankIntact: kind === "skunk",
+      skunkBuffedSec: 0,
+      snareTargetPlayer: false,
+      stalkerTelegraphSec: 0,
+      stalkerTargetX: 0,
+      stalkerTargetY: 0,
+      stalkerTargetZ: 0,
+      clingingSlot: -1,
+      climbingProgress: 0,
+      steerBiasDir: 0,
+      stuckSec: 0,
+      charred: false,
       alive: true,
     };
     this.enemies.push(enemy);
@@ -7865,11 +10508,29 @@ export class SludgeSquadSimulation {
       (this.stage === "extraction" ||
         this.operationId === "red-tide" ||
         this.countDestroyedNests() >= 1);
+    const extendedSpecials =
+      this.stage !== "nests" ||
+      this.countDestroyedNests() >= 1 ||
+      this.operationId !== "sludge-valley";
     if (goonEligible) {
-      if (roll < 0.12) return "goon";
-      if (roll < 0.24) return "nuker";
-      if (roll < 0.36) return "spitter";
-      if (roll < 0.62) return "sprinter";
+      if (roll < 0.1) return "goon";
+      if (roll < 0.2) return "nuker";
+      if (roll < 0.3) return "spitter";
+      if (extendedSpecials) {
+        if (roll < 0.37) return "skunk";
+        if (roll < 0.43) return "snare";
+        if (roll < 0.49) return "stalker";
+      }
+      if (roll < 0.68) return "sprinter";
+      return "roamer";
+    }
+    if (extendedSpecials) {
+      if (roll < 0.12) return "nuker";
+      if (roll < 0.24) return "spitter";
+      if (roll < 0.32) return "skunk";
+      if (roll < 0.39) return "snare";
+      if (roll < 0.45) return "stalker";
+      if (roll < 0.66) return "sprinter";
       return "roamer";
     }
     if (roll < 0.14) return "nuker";
@@ -8165,7 +10826,24 @@ export class SludgeSquadSimulation {
         }
       }
     } else if (this.stage === "boss") {
-      if (this.blitzWaveTimerSec > 0) {
+      if (this.churchWave > 0 && this.churchWaveRemainingSec > 0) {
+        targetX = this.world.extractionCenter.x;
+        targetZ = this.world.extractionCenter.z;
+        const waveSec = Math.ceil(this.churchWaveRemainingSec);
+        if (this.churchWave !== this.cachedChurchWaveNum) {
+          this.cachedChurchWaveNum = this.churchWave;
+          this.cachedChurchWaveTitle = `ST. GODARD'S SIEGE — WAVE ${String(this.churchWave)}/3`;
+        }
+        if (waveSec !== this.cachedChurchWaveSec) {
+          this.cachedChurchWaveSec = waveSec;
+          this.cachedChurchWaveDetail =
+            this.churchWave < 3
+              ? `Hold the Gothic Church courtyard — ${String(waveSec)}s until next bell`
+              : `Defeat the Slob Boss to trigger the Gallagher Shockwave!`;
+        }
+        title = this.cachedChurchWaveTitle;
+        detail = this.cachedChurchWaveDetail;
+      } else if (this.blitzWaveTimerSec > 0) {
         targetX = 0;
         targetZ = 62;
         title = "SLOB BLITZ // MEGA-WAVE";
@@ -8256,9 +10934,14 @@ export class SludgeSquadSimulation {
       return null;
     }
 
+    const vehicleShort = VEHICLE_SPECS[this.vehicle.kind].shortName;
+    const vehicleFull =
+      this.vehicle.kind === "maverick"
+        ? "MAVERICK 4x4"
+        : VEHICLE_SPECS[this.vehicle.kind].name.toUpperCase();
     if (this.player.inVehicle) {
       if (this.interactHoldKind === "exit-vehicle") {
-        return this.setPromptScratch("exit-vehicle", "HOLD TO EXIT MAVERICK");
+        return this.setPromptScratch("exit-vehicle", `HOLD TO EXIT ${vehicleShort}`);
       }
       if (this.vehicle.winchActive) {
         return null;
@@ -8269,7 +10952,7 @@ export class SludgeSquadSimulation {
       if (this.vehicle.inMud && winchCandidate) {
         return this.setPromptScratch("winch-mud", "HOLD WINCH TO PULL FREE");
       }
-      return this.setPromptScratch("exit-vehicle", "HOLD TO EXIT MAVERICK");
+      return this.setPromptScratch("exit-vehicle", `HOLD TO EXIT ${vehicleShort}`);
     }
 
     const downedMate = this.findNearbyDownedSquadmate(
@@ -8293,23 +10976,33 @@ export class SludgeSquadSimulation {
       return this.setPromptScratch("pickup-sludge-seed", "HOLD TO COLLECT SLUDGE SEED");
     }
 
-    if (this.vehicle.disabledSec > 0) {
-      if (this.canRepairVehicle()) {
-        return this.setPromptScratch("repair-vehicle", "HOLD TO REPAIR MAVERICK");
-      }
-    } else {
-      if (
-        this.isAtVehicleAmmoBox() &&
-        this.vehicle.ammoBoxCooldownSec <= 0 &&
-        this.equippedWeaponNeedsAmmo()
-      ) {
+    if (this.canRefuelVehicle()) {
+      return this.setPromptScratch("refuel-vehicle", "HOLD TO POUR FUEL CAN (+65 FUEL)");
+    }
+
+    if (
+      this.player.carryingFuelCanId === null &&
+      this.findNearbyFuelCan(this.player.x, this.player.z, FUEL_CAN_INTERACT_RADIUS)
+    ) {
+      return this.setPromptScratch("pickup-fuel-can", "HOLD TO PICK UP FUEL CAN");
+    }
+
+    if (this.canRepairVehicle()) {
+      return this.setPromptScratch("repair-vehicle", `HOLD TO REPAIR ${vehicleShort}`);
+    }
+
+    if (this.vehicle.disabledSec <= 0) {
+      if (this.canUseVehicleTailgateStation()) {
+        if (this.vehicle.kind === "ambulance") {
+          return this.setPromptScratch("vehicle-ammo-box", "HOLD TO USE MED-STATION");
+        }
         return this.setPromptScratch(
           "vehicle-ammo-box",
           VEHICLE_AMMO_PROMPT_LABELS[this.player.activeWeapon],
         );
       }
       if (this.canBoardVehicle()) {
-        return this.setPromptScratch("enter-vehicle", "HOLD TO ENTER MAVERICK 4x4");
+        return this.setPromptScratch("enter-vehicle", `HOLD TO ENTER ${vehicleFull}`);
       }
     }
 
@@ -8319,9 +11012,12 @@ export class SludgeSquadSimulation {
       FORTIFICATION_BUILD_RADIUS,
     );
     if (repairFort) {
-      if (repairFort.id !== this.cachedFortRepairPromptId) {
-        this.cachedFortRepairPromptId = repairFort.id;
-        this.cachedFortRepairPromptLabel = `HOLD TO REPAIR ${repairFort.label.toUpperCase()}`;
+      const needsReload = repairFort.maxAmmo > 0 && repairFort.ammo < repairFort.maxAmmo;
+      const verb = needsReload && repairFort.hp >= repairFort.maxHp ? "RELOAD" : "REPAIR";
+      const promptKey = `${repairFort.id}:${verb}`;
+      if (promptKey !== this.cachedFortRepairPromptId) {
+        this.cachedFortRepairPromptId = promptKey;
+        this.cachedFortRepairPromptLabel = `HOLD TO ${verb} ${repairFort.label.toUpperCase()}`;
       }
       return this.setPromptScratch("repair-fortification", this.cachedFortRepairPromptLabel);
     }
@@ -8332,11 +11028,9 @@ export class SludgeSquadSimulation {
       FORTIFICATION_BUILD_RADIUS,
     );
     if (nearbyFort) {
-      if (
-        nearbyFort.id !== this.cachedFortPromptId ||
-        nearbyFort.cost !== this.cachedFortPromptCost
-      ) {
-        this.cachedFortPromptId = nearbyFort.id;
+      const fortKey = `${nearbyFort.id}:${nearbyFort.kind}`;
+      if (fortKey !== this.cachedFortPromptId || nearbyFort.cost !== this.cachedFortPromptCost) {
+        this.cachedFortPromptId = fortKey;
         this.cachedFortPromptCost = nearbyFort.cost;
         this.cachedFortPromptLabel = `HOLD TO BUILD ${nearbyFort.label.toUpperCase()} (${String(nearbyFort.cost)} PARTS)`;
       }
@@ -8713,7 +11407,8 @@ export class SludgeSquadSimulation {
       this.activePing.targetFortId !== null
     ) {
       for (const f of this.fortifications) {
-        if (f.id === this.activePing.targetFortId && (!f.built || f.hp < f.maxHp)) {
+        const needsReload = f.built && f.maxAmmo > 0 && f.ammo < f.maxAmmo;
+        if (f.id === this.activePing.targetFortId && (!f.built || f.hp < f.maxHp || needsReload)) {
           pingedFort = f;
           break;
         }
@@ -8792,30 +11487,42 @@ export class SludgeSquadSimulation {
         mate.y = this.vehicle.y + 0.65;
         mate.yaw = this.vehicle.yaw;
 
-        // Covering tracers from Maverick windows/bed at enemies within 22m
+        // Covering tracers from vehicle windows/bed: prioritize Clingers first, then nearest enemy within 22m
         if (mate.fireCooldownSec <= 0) {
           let target: EnemySimState | null = null;
           let bestDistSq = vehFireRangeSq;
           for (const enemy of this.enemies) {
-            if (!enemy.alive) continue;
-            const edx = enemy.x - mate.x;
-            const edz = enemy.z - mate.z;
-            const dSq = edx * edx + edz * edz;
-            if (dSq < bestDistSq) {
-              bestDistSq = dSq;
-              target = enemy;
+            if (!enemy.alive || enemy.clingingSlot < 0) continue;
+            target = enemy;
+            bestDistSq = Math.max(
+              0.25,
+              (enemy.x - mate.x) * (enemy.x - mate.x) + (enemy.z - mate.z) * (enemy.z - mate.z),
+            );
+            break;
+          }
+          if (!target) {
+            for (const enemy of this.enemies) {
+              if (!enemy.alive) continue;
+              const edx = enemy.x - mate.x;
+              const edz = enemy.z - mate.z;
+              const dSq = edx * edx + edz * edz;
+              if (dSq < bestDistSq) {
+                bestDistSq = dSq;
+                target = enemy;
+              }
             }
           }
           if (
             target &&
-            !this.isOccludedByWorld(
-              mate.x,
-              mate.y + 0.9,
-              mate.z,
-              target.x,
-              target.y + target.height * 0.6,
-              target.z,
-            )
+            (target.clingingSlot >= 0 ||
+              !this.isOccludedByWorld(
+                mate.x,
+                mate.y + 0.9,
+                mate.z,
+                target.x,
+                target.y + target.height * 0.6,
+                target.z,
+              ))
           ) {
             mate.fireCooldownSec = BOT_FIRE_INTERVAL_SEC * 1.15;
             mate.fireFlashSec = 0.1;
@@ -8834,7 +11541,7 @@ export class SludgeSquadSimulation {
               "#FFE8A3",
               0.08,
             );
-            this.damageEnemy(
+            const stillAlive = this.damageEnemy(
               target,
               BOT_DAMAGE * 0.85,
               false,
@@ -8845,6 +11552,9 @@ export class SludgeSquadSimulation {
               1.6,
               true,
             );
+            if (!stillAlive) {
+              this.botKills[mate.index] += 1;
+            }
           } else {
             mate.targetEnemyId = null;
           }
@@ -8892,6 +11602,7 @@ export class SludgeSquadSimulation {
           );
           if (this.player.reviveProgress >= 1) {
             this.revivePlayer(false, mate.mercName);
+            this.botRevives[mate.index] += 1;
             mate.revivingTarget = "none";
           }
         } else {
@@ -8947,6 +11658,7 @@ export class SludgeSquadSimulation {
             downedPeer.bleedoutSec = 0;
             downedPeer.reviveProgress = 0;
             downedPeer.hp = Math.round(downedPeer.maxHp * 0.75);
+            this.botRevives[mate.index] += 1;
             mate.revivingTarget = "none";
             this.emit({ type: "player-revived", selfRevive: false });
             this.setRadio(
@@ -8981,6 +11693,9 @@ export class SludgeSquadSimulation {
             );
             pingedFort.built = true;
             pingedFort.hp = pingedFort.maxHp;
+            pingedFort.ammo = pingedFort.maxAmmo;
+            pingedFort.heat = 0;
+            pingedFort.overheatedSec = 0;
             pingedFort.activeSec = 0;
             pingedFort.fireCooldownSec = 0;
             pingedFort.flashSec = 0.4;
@@ -8992,11 +11707,14 @@ export class SludgeSquadSimulation {
             );
           } else {
             pingedFort.hp = pingedFort.maxHp;
+            pingedFort.ammo = pingedFort.maxAmmo;
+            pingedFort.heat = 0;
+            pingedFort.overheatedSec = 0;
             pingedFort.flashSec = 0.35;
             this.emit({ type: "fortification-built", kind: pingedFort.kind });
             this.setRadio(
               mate.mercName.toUpperCase(),
-              `${pingedFort.label} repaired back to 100%!`,
+              `${pingedFort.label} repaired & reloaded!`,
               3.2,
             );
           }
@@ -9034,10 +11752,19 @@ export class SludgeSquadSimulation {
         }
       }
 
-      // Choose combat target (focus-ping overrides nearest enemy)
+      // Choose combat target (Snare holding player > focus-ping > nearest enemy)
       let combatTarget: EnemySimState | null = null;
       let isFocusPing = false;
-      if (pingedEnemy) {
+      if (this.player.snaredByEnemyId !== null) {
+        for (const e of this.enemies) {
+          if (e.alive && e.id === this.player.snaredByEnemyId) {
+            combatTarget = e;
+            isFocusPing = true;
+            break;
+          }
+        }
+      }
+      if (!combatTarget && pingedEnemy) {
         const pdx = pingedEnemy.x - mate.x;
         const pdz = pingedEnemy.z - mate.z;
         const pDistSq = pdx * pdx + pdz * pdz;
@@ -9107,7 +11834,7 @@ export class SludgeSquadSimulation {
             0.08,
           );
           const floodMult = this.getFloodlightDamageMult(combatTarget.x, combatTarget.z, false);
-          this.damageEnemy(
+          const stillAlive = this.damageEnemy(
             combatTarget,
             BOT_DAMAGE * floodMult,
             false,
@@ -9118,6 +11845,9 @@ export class SludgeSquadSimulation {
             2.0,
             true,
           );
+          if (!stillAlive) {
+            this.botKills[mate.index] += 1;
+          }
         }
         if (combatTarget.alive) {
           this.castSquadmateSkill(mate, combatTarget);

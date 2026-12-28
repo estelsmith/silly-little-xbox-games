@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SoundBank } from "../../shared/soundAssets.ts";
-import { computeStereoPan, type MusicIntensityState, SludgeSquadAudio } from "./audio.ts";
+import {
+  computeStereoPan,
+  computeVehicleTransmission,
+  type MusicIntensityState,
+  SludgeSquadAudio,
+} from "./audio.ts";
 import { AUDIO_ASSET_LIST } from "./assets/audio.generated.ts";
 import type { SimEvent } from "./types.ts";
 
@@ -243,7 +248,7 @@ describe("SludgeSquadAudio", () => {
     await flushMicrotasks();
 
     expect(loader).toHaveBeenCalledTimes(AUDIO_ASSET_LIST.length);
-    expect(AUDIO_ASSET_LIST.length).toBe(86);
+    expect(AUDIO_ASSET_LIST.length).toBe(104);
     expect(fake.convolvers.length).toBe(1);
     expect(fake.compressors.length).toBe(1);
 
@@ -1359,5 +1364,373 @@ describe("SludgeSquadAudio", () => {
       vi.advanceTimersByTime(5000);
     });
     expect(afterDisposeUrls).toHaveLength(0);
+  });
+
+  it("routes all 18 Wave 2/3 compiled clips (104 total), new firearms, bladed melee, special cooldown bypass, setpieces & loops", async () => {
+    vi.useFakeTimers();
+    const fake = createFakeAudioContext("running");
+    const loader = createImmediateMockLoader();
+    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
+
+    const expected18Ids = [
+      "stalker-screech",
+      "skunk-hiss",
+      "snare-vine-snap",
+      "smg-shot-1",
+      "smg-shot-2",
+      "sniper-shot",
+      "gl-thump",
+      "melee-blade-slice",
+      "molotov-shatter",
+      "fire-pool-loop",
+      "mud-splash",
+      "winch-cable-snap",
+      "ambulance-heal-pulse",
+      "perimeter-alarm",
+      "generator-loop",
+      "church-bell",
+      "ambience-daylight-wind",
+      "ambience-church-dusk",
+    ];
+    const assetIds = AUDIO_ASSET_LIST.map((a) => a.id);
+    expect(AUDIO_ASSET_LIST).toHaveLength(104);
+    for (const id of expected18Ids) {
+      expect(assetIds).toContain(id);
+    }
+
+    audio.unlock();
+    await flushMicrotasks();
+    audio.setListenerPosition(0, 0, 0);
+
+    const recordUrls = (fn: () => void): string[] => {
+      const before = fake.bufferSources.length;
+      fn();
+      return fake.bufferSources
+        .slice(before)
+        .map((s) => (s.buffer as MockAudioBuffer | null)?.__url ?? "");
+    };
+
+    // 1. Expanded firearms: keris-smg, mk110-sniper, casull-revolver, thumper-gl
+    expect(
+      recordUrls(() => {
+        audio.handleEvents([{ type: "weapon-fire", weapon: "keris-smg" }]);
+      }).some((u) => /smg-shot-[12]\.mp3/.test(u)),
+    ).toBe(true);
+
+    expect(
+      recordUrls(() => {
+        audio.handleEvents([{ type: "weapon-fire", weapon: "mk110-sniper" }]);
+      }).some((u) => /sniper-shot\.mp3/.test(u)),
+    ).toBe(true);
+
+    const beforeRev = fake.bufferSources.length;
+    audio.handleEvents([{ type: "weapon-fire", weapon: "casull-revolver" }]);
+    const revSrc = fake.bufferSources[beforeRev];
+    expect((revSrc?.buffer as MockAudioBuffer | null)?.__url ?? "").toMatch(/ar-shot-[123]\.mp3/);
+    expect(revSrc?.playbackRate.value ?? 1).toBeLessThan(0.85);
+
+    expect(
+      recordUrls(() => {
+        audio.handleEvents([{ type: "weapon-fire", weapon: "thumper-gl" }]);
+      }).some((u) => /gl-thump\.mp3/.test(u)),
+    ).toBe(true);
+
+    // 2. Bladed melee (katana / fire-axe -> melee-blade-slice) vs blunt bat (-> melee-swing)
+    expect(
+      recordUrls(() => {
+        audio.handleEvents([{ type: "melee-swing", hitCount: 0, meleeWeapon: "katana" }]);
+      }).some((u) => /melee-blade-slice\.mp3/.test(u)),
+    ).toBe(true);
+    expect(
+      recordUrls(() => {
+        audio.handleEvents([{ type: "melee-swing", hitCount: 1, meleeWeapon: "fire-axe" }]);
+      }).some((u) => /melee-blade-slice\.mp3/.test(u)),
+    ).toBe(true);
+    expect(
+      recordUrls(() => {
+        audio.handleEvents([{ type: "melee-swing", hitCount: 0, meleeWeapon: "wonderboy-bat" }]);
+      }).some((u) => /melee-swing\.mp3/.test(u)),
+    ).toBe(true);
+
+    // 3. All special telegraphs bypass ZOMBIE_VOCAL_COOLDOWN_SEC immediately after a Roamer growl
+    for (const src of fake.bufferSources) {
+      src.onended?.({} as Event);
+    }
+    const specialBurst = recordUrls(() => {
+      audio.handleEvents([
+        { type: "zombie-vocal", kind: "roamer", x: -5, z: 0 },
+        { type: "zombie-vocal", kind: "stalker", x: 12, z: 0 },
+        { type: "zombie-vocal", kind: "skunk", x: -12, z: 0 },
+        { type: "zombie-vocal", kind: "snare", x: 8, z: 4 },
+      ]);
+    });
+    expect(specialBurst.some((u) => /zombie-growl-[123]\.mp3/.test(u))).toBe(true);
+    expect(specialBurst.some((u) => /stalker-screech\.mp3/.test(u))).toBe(true);
+    expect(specialBurst.some((u) => /skunk-hiss\.mp3/.test(u))).toBe(true);
+    expect(specialBurst.some((u) => /snare-vine-snap\.mp3/.test(u))).toBe(true);
+
+    // 4. Molotov shatter, vehicle/fort/setpiece cues & new SimEvents
+    const mutableCtx = fake.ctx as unknown as { currentTime: number };
+    mutableCtx.currentTime += 2.0;
+    for (const src of fake.bufferSources) {
+      src.onended?.({} as Event);
+    }
+    const setpieceUrls = recordUrls(() => {
+      audio.handleEvents([
+        { type: "molotov-shatter", x: 6, z: 0 },
+        { type: "mud-splash", x: -4, z: 2 },
+        { type: "winch-cable-snap" },
+        { type: "ambulance-heal-pulse", x: 0, z: 4 },
+        { type: "perimeter-alarm" },
+        { type: "church-bell" },
+        { type: "fortification-built", kind: "saw-trap" },
+        { type: "fortification-built", kind: "mortar" },
+        { type: "fortification-cycle", slotId: "f1", kind: "mortar" },
+        { type: "skill-check-result", success: true },
+        { type: "skill-check-result", success: false },
+        { type: "vehicle-refuel" },
+        { type: "vehicle-clinger-latch" },
+        { type: "gallagher-shockwave", x: 10, z: 10 },
+        { type: "skunk-tank-pop", x: -8, z: 6 },
+      ]);
+      audio.playVehicleRev();
+    });
+    expect(setpieceUrls.some((u) => /molotov-shatter\.mp3/.test(u))).toBe(true);
+    expect(setpieceUrls.some((u) => /mud-splash\.mp3/.test(u))).toBe(true);
+    expect(setpieceUrls.some((u) => /winch-cable-snap\.mp3/.test(u))).toBe(true);
+    expect(setpieceUrls.some((u) => /ambulance-heal-pulse\.mp3/.test(u))).toBe(true);
+    expect(setpieceUrls.some((u) => /perimeter-alarm\.mp3/.test(u))).toBe(true);
+    expect(setpieceUrls.some((u) => /church-bell\.mp3/.test(u))).toBe(true);
+    expect(setpieceUrls.some((u) => /maverick-rev\.mp3/.test(u))).toBe(true);
+
+    // 5. Continuous fire-pool-loop & generator-loop start and stop cleanly
+    const loopUrls = recordUrls(() => {
+      audio.syncContinuous({
+        music: "horde",
+        engineActive: false,
+        engineSpeedNorm: 0,
+        engineInMud: false,
+        firePoolActive: true,
+        generatorActive: true,
+      });
+    });
+    expect(loopUrls.some((u) => /fire-pool-loop\.mp3/.test(u))).toBe(true);
+    expect(loopUrls.some((u) => /generator-loop\.mp3/.test(u))).toBe(true);
+
+    const syncSpy = vi.spyOn(SoundBank.prototype, "syncLoop");
+    audio.syncContinuous({
+      music: "horde",
+      engineActive: false,
+      engineSpeedNorm: 0,
+      engineInMud: false,
+      firePoolActive: false,
+      generatorActive: false,
+    });
+    expect(syncSpy).toHaveBeenCalledWith(
+      "fire-pool-loop",
+      expect.objectContaining({ active: false }),
+    );
+    expect(syncSpy).toHaveBeenCalledWith(
+      "generator-loop",
+      expect.objectContaining({ active: false }),
+    );
+
+    audio.dispose();
+  });
+
+  it("models 3-gear V8 transmission pitch dips, multi-biome ambient crossfades, channel volumes & Outpost Jukebox override", async () => {
+    vi.useFakeTimers();
+    const fake = createFakeAudioContext("running");
+    const loader = createImmediateMockLoader();
+    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
+
+    // 1. Pure 3-gear V8 transmission pitch-dip math
+    const g1Low = computeVehicleTransmission(0.1, false, 0, "maverick");
+    const g1High = computeVehicleTransmission(0.35, false, 0, "maverick");
+    const g2Start = computeVehicleTransmission(0.37, false, 0, "maverick");
+    const g2High = computeVehicleTransmission(0.71, false, 0, "maverick");
+    const g3Start = computeVehicleTransmission(0.73, false, 0, "maverick");
+    const g3Top = computeVehicleTransmission(1.0, false, 0, "maverick");
+    expect(g1Low.gear).toBe(1);
+    expect(g1High.gear).toBe(1);
+    expect(g2Start.gear).toBe(2);
+    expect(g2High.gear).toBe(2);
+    expect(g3Start.gear).toBe(3);
+    expect(g3Top.gear).toBe(3);
+    // Upshift dips: Gear 1->2 and Gear 2->3 visibly dip RPM before climbing again
+    expect(g1High.playbackRate).toBeGreaterThan(g1Low.playbackRate);
+    expect(g2Start.playbackRate).toBeLessThan(g1High.playbackRate);
+    expect(g2High.playbackRate).toBeGreaterThan(g2Start.playbackRate);
+    expect(g3Start.playbackRate).toBeLessThan(g2High.playbackRate);
+    expect(g3Top.playbackRate).toBeGreaterThan(g3Start.playbackRate);
+    // Thunder deeper than Maverick, Ambulance higher than Maverick
+    expect(computeVehicleTransmission(0.5, false, 0, "thunder").playbackRate).toBeLessThan(
+      computeVehicleTransmission(0.5, false, 0, "maverick").playbackRate,
+    );
+    expect(computeVehicleTransmission(0.5, false, 0, "ambulance").playbackRate).toBeGreaterThan(
+      computeVehicleTransmission(0.5, false, 0, "maverick").playbackRate,
+    );
+
+    audio.unlock();
+    await flushMicrotasks();
+
+    // 2. Multi-biome ambient beds crossfade cleanly (rain -> daylight-wind -> church-dusk)
+    const beforeValley = fake.bufferSources.length;
+    audio.syncContinuous({
+      music: "explore",
+      biomeId: "sludge-valley",
+      engineActive: false,
+      engineSpeedNorm: 0,
+      engineInMud: false,
+      rainActive: true,
+      rainDampened: false,
+    });
+    expect(
+      fake.bufferSources
+        .slice(beforeValley)
+        .some((s) => /rain-ambience\.mp3/.test((s.buffer as MockAudioBuffer | null)?.__url ?? "")),
+    ).toBe(true);
+
+    const beforeDaylight = fake.bufferSources.length;
+    audio.syncContinuous({
+      music: "explore",
+      biomeId: "church-damned",
+      engineActive: false,
+      engineSpeedNorm: 0,
+      engineInMud: false,
+      rainActive: true,
+      rainDampened: false,
+    });
+    expect(
+      fake.bufferSources
+        .slice(beforeDaylight)
+        .some((s) =>
+          /ambience-daylight-wind\.mp3/.test((s.buffer as MockAudioBuffer | null)?.__url ?? ""),
+        ),
+    ).toBe(true);
+
+    // No random thunder claps in bright daylight biome
+    const afterDaylight = fake.bufferSources.length;
+    vi.advanceTimersByTime(30000);
+    expect(fake.bufferSources.length).toBe(afterDaylight);
+
+    const beforeMotel = fake.bufferSources.length;
+    audio.syncContinuous({
+      music: "explore",
+      biomeId: "neon-motel",
+      engineActive: false,
+      engineSpeedNorm: 0,
+      engineInMud: false,
+      rainActive: true,
+      rainDampened: false,
+    });
+    expect(
+      fake.bufferSources
+        .slice(beforeMotel)
+        .some((s) =>
+          /ambience-church-dusk\.mp3/.test((s.buffer as MockAudioBuffer | null)?.__url ?? ""),
+        ),
+    ).toBe(true);
+
+    // 3. Independent channel volumes (sfx, music, voice)
+    expect(audio.getChannelVolumes()).toEqual({ sfx: 1, music: 1, voice: 1 });
+    audio.setChannelVolumes({ sfx: 0.7, music: 0.5, voice: 0 });
+    expect(audio.getChannelVolumes()).toEqual({ sfx: 0.7, music: 0.5, voice: 0 });
+
+    // Voice volume 0 silences radio transmission cues cleanly
+    const beforeSilentRadio = fake.bufferSources.length;
+    audio.playRadioTransmission(true);
+    expect(fake.bufferSources.length).toBe(beforeSilentRadio);
+
+    // Restoring voice volume re-enables radio cues
+    audio.setChannelVolumes({ voice: 0.8 });
+    const beforeActiveRadio = fake.bufferSources.length;
+    audio.playRadioTransmission(false);
+    expect(fake.bufferSources.length).toBeGreaterThan(beforeActiveRadio);
+
+    // 4. Outpost Jukebox track override previews tracks while in Hub & reverts on null
+    audio.setMusicIntensity("hub");
+    const beforeJukebox = fake.bufferSources.length;
+    audio.setJukeboxTrack("boss");
+    expect(
+      fake.bufferSources
+        .slice(beforeJukebox)
+        .some((s) => /music-boss\.mp3/.test((s.buffer as MockAudioBuffer | null)?.__url ?? "")),
+    ).toBe(true);
+
+    // syncContinuous with music: "hub" keeps Jukebox override playing
+    const beforeSteadyJuke = fake.bufferSources.length;
+    audio.syncContinuous({
+      music: "hub",
+      biomeId: "sludge-valley",
+      engineActive: false,
+      engineSpeedNorm: 0,
+      engineInMud: false,
+    });
+    expect(
+      fake.bufferSources
+        .slice(beforeSteadyJuke)
+        .some((s) => /music-hub\.mp3/.test((s.buffer as MockAudioBuffer | null)?.__url ?? "")),
+    ).toBe(false);
+
+    // Clearing Jukebox override returns to Hub music
+    const beforeRevert = fake.bufferSources.length;
+    audio.setJukeboxOverride(null);
+    expect(
+      fake.bufferSources
+        .slice(beforeRevert)
+        .some((s) => /music-hub\.mp3/.test((s.buffer as MockAudioBuffer | null)?.__url ?? "")),
+    ).toBe(true);
+
+    // Engine gear tracking updates live across speeds
+    audio.setEngineLoop(true, 0.82, false, 0, "thunder");
+    expect(audio.getCurrentVehicleGear()).toBe(3);
+
+    audio.dispose();
+  });
+
+  it("deduplicates same-tick molotov-shatter and explosion(kind: molotov) events and enforces 0.12s cooldown", async () => {
+    const fake = createFakeAudioContext("running");
+    const mutableCtx = fake.ctx as unknown as { currentTime: number };
+    const loader = createImmediateMockLoader();
+    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
+
+    audio.unlock();
+    await flushMicrotasks();
+    audio.setListenerPosition(0, 0, 0);
+
+    // Same-tick molotov-shatter + explosion(kind: "molotov") triggers molotov-shatter.mp3 exactly once
+    const beforeSameTick = fake.bufferSources.length;
+    audio.handleEvents([
+      { type: "molotov-shatter", x: 6, z: 2 },
+      { type: "explosion", x: 6, y: 0, z: 2, kind: "molotov" },
+    ]);
+    const sameTickUrls = fake.bufferSources
+      .slice(beforeSameTick)
+      .map((s) => (s.buffer as MockAudioBuffer | null)?.__url ?? "");
+    expect(sameTickUrls.filter((u) => /molotov-shatter\.mp3/.test(u))).toHaveLength(1);
+
+    // Reverse order within the 0.12s cooldown window is also suppressed
+    const beforeCooldown = fake.bufferSources.length;
+    mutableCtx.currentTime += 0.05;
+    audio.handleEvents([
+      { type: "explosion", x: -4, y: 0, z: 3, kind: "molotov" },
+      { type: "molotov-shatter", x: -4, z: 3 },
+    ]);
+    expect(fake.bufferSources.length).toBe(beforeCooldown);
+
+    // After the 0.12s cooldown expires, reverse-order pair triggers exactly once
+    mutableCtx.currentTime += 0.15;
+    const beforeAfterCooldown = fake.bufferSources.length;
+    audio.handleEvents([
+      { type: "explosion", x: -4, y: 0, z: 3, kind: "molotov" },
+      { type: "molotov-shatter", x: -4, z: 3 },
+    ]);
+    const afterCooldownUrls = fake.bufferSources
+      .slice(beforeAfterCooldown)
+      .map((s) => (s.buffer as MockAudioBuffer | null)?.__url ?? "");
+    expect(afterCooldownUrls.filter((u) => /molotov-shatter\.mp3/.test(u))).toHaveLength(1);
+
+    audio.dispose();
   });
 });

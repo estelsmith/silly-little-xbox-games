@@ -41,6 +41,17 @@
 // @source-hash commando-cato:15da91eae112fb29
 // @source-hash commando-astrid:32b687fbfed1ac85
 // @source-hash npc-leon:d45418bf476b66a8
+// @source-hash vehicle-thunder:6ba7be99bc2800fa
+// @source-hash vehicle-ambulance:c8b0386108cdb5d6
+// @source-hash vm-smg:5b90a62d6f73186f
+// @source-hash vm-sniper:0c8997d6d77c8c56
+// @source-hash vm-sidearm:184c9b2a3778dfd5
+// @source-hash vm-katana:c48656bbfd6327c7
+// @source-hash vm-fire-axe:0f96f9ecdfc83f95
+// @source-hash zombie-skunk:f7fe7962da1e6256
+// @source-hash zombie-snare:0c8e4a4b6994f6b0
+// @source-hash zombie-stalker:026d8d13dbed51d0
+// @source-hash landmark-church:3ac3c341d20cdb8a
 
 import type { CompiledModelAsset } from "../../../shared/modelAssets.ts";
 import maverickTruckModelUrl from "./maverick-truck.glb";
@@ -84,6 +95,17 @@ import commandoRubyModelUrl from "./commando-ruby.glb";
 import commandoCatoModelUrl from "./commando-cato.glb";
 import commandoAstridModelUrl from "./commando-astrid.glb";
 import npcLeonModelUrl from "./npc-leon.glb";
+import vehicleThunderModelUrl from "./vehicle-thunder.glb";
+import vehicleAmbulanceModelUrl from "./vehicle-ambulance.glb";
+import vmSmgModelUrl from "./vm-smg.glb";
+import vmSniperModelUrl from "./vm-sniper.glb";
+import vmSidearmModelUrl from "./vm-sidearm.glb";
+import vmKatanaModelUrl from "./vm-katana.glb";
+import vmFireAxeModelUrl from "./vm-fire-axe.glb";
+import zombieSkunkModelUrl from "./zombie-skunk.glb";
+import zombieSnareModelUrl from "./zombie-snare.glb";
+import zombieStalkerModelUrl from "./zombie-stalker.glb";
+import landmarkChurchModelUrl from "./landmark-church.glb";
 
 export const MAVERICK_TRUCK_MODEL: CompiledModelAsset = {
   id: "maverick-truck",
@@ -696,6 +718,171 @@ export const NPC_LEON_MODEL: CompiledModelAsset = {
     depth: 0.595,
   },
   triangles: 1956,
+  materials: 2,
+  animations: [],
+};
+
+export const VEHICLE_THUNDER_MODEL: CompiledModelAsset = {
+  id: "vehicle-thunder",
+  url: vehicleThunderModelUrl,
+  kind: "vehicle",
+  pivot: "bottom-center",
+  bounds: {
+    width: 2.356,
+    height: 2.407,
+    depth: 5.4,
+  },
+  triangles: 4176,
+  materials: 3,
+  animations: [],
+};
+
+export const VEHICLE_AMBULANCE_MODEL: CompiledModelAsset = {
+  id: "vehicle-ambulance",
+  url: vehicleAmbulanceModelUrl,
+  kind: "vehicle",
+  pivot: "bottom-center",
+  bounds: {
+    width: 2.372,
+    height: 2.795,
+    depth: 5.8,
+  },
+  triangles: 2948,
+  materials: 3,
+  animations: [],
+};
+
+export const VM_SMG_MODEL: CompiledModelAsset = {
+  id: "vm-smg",
+  url: vmSmgModelUrl,
+  kind: "prop",
+  pivot: "preserve",
+  bounds: {
+    width: 0.075,
+    height: 0.348,
+    depth: 0.54,
+  },
+  triangles: 1072,
+  materials: 2,
+  animations: [],
+};
+
+export const VM_SNIPER_MODEL: CompiledModelAsset = {
+  id: "vm-sniper",
+  url: vmSniperModelUrl,
+  kind: "prop",
+  pivot: "preserve",
+  bounds: {
+    width: 0.09,
+    height: 0.298,
+    depth: 0.96,
+  },
+  triangles: 1620,
+  materials: 3,
+  animations: [],
+};
+
+export const VM_SIDEARM_MODEL: CompiledModelAsset = {
+  id: "vm-sidearm",
+  url: vmSidearmModelUrl,
+  kind: "prop",
+  pivot: "preserve",
+  bounds: {
+    width: 0.057,
+    height: 0.206,
+    depth: 0.34,
+  },
+  triangles: 1096,
+  materials: 2,
+  animations: [],
+};
+
+export const VM_KATANA_MODEL: CompiledModelAsset = {
+  id: "vm-katana",
+  url: vmKatanaModelUrl,
+  kind: "prop",
+  pivot: "preserve",
+  bounds: {
+    width: 0.095,
+    height: 0.92,
+    depth: 0.297,
+  },
+  triangles: 790,
+  materials: 1,
+  animations: [],
+};
+
+export const VM_FIRE_AXE_MODEL: CompiledModelAsset = {
+  id: "vm-fire-axe",
+  url: vmFireAxeModelUrl,
+  kind: "prop",
+  pivot: "preserve",
+  bounds: {
+    width: 0.042,
+    height: 0.78,
+    depth: 0.353,
+  },
+  triangles: 658,
+  materials: 1,
+  animations: [],
+};
+
+export const ZOMBIE_SKUNK_MODEL: CompiledModelAsset = {
+  id: "zombie-skunk",
+  url: zombieSkunkModelUrl,
+  kind: "character",
+  pivot: "bottom-center",
+  bounds: {
+    width: 0.85,
+    height: 1.82,
+    depth: 0.937,
+  },
+  triangles: 2040,
+  materials: 2,
+  animations: [],
+};
+
+export const ZOMBIE_SNARE_MODEL: CompiledModelAsset = {
+  id: "zombie-snare",
+  url: zombieSnareModelUrl,
+  kind: "character",
+  pivot: "bottom-center",
+  bounds: {
+    width: 0.678,
+    height: 1.92,
+    depth: 0.974,
+  },
+  triangles: 1656,
+  materials: 2,
+  animations: [],
+};
+
+export const ZOMBIE_STALKER_MODEL: CompiledModelAsset = {
+  id: "zombie-stalker",
+  url: zombieStalkerModelUrl,
+  kind: "character",
+  pivot: "bottom-center",
+  bounds: {
+    width: 0.663,
+    height: 1.62,
+    depth: 0.979,
+  },
+  triangles: 1166,
+  materials: 2,
+  animations: [],
+};
+
+export const LANDMARK_CHURCH_MODEL: CompiledModelAsset = {
+  id: "landmark-church",
+  url: landmarkChurchModelUrl,
+  kind: "environment",
+  pivot: "bottom-center",
+  bounds: {
+    width: 10.32,
+    height: 16,
+    depth: 17.325,
+  },
+  triangles: 2976,
   materials: 2,
   animations: [],
 };

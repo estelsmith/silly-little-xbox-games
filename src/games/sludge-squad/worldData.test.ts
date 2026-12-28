@@ -1,9 +1,20 @@
-import { describe, expect, it } from "vitest";
-import { HUB_BARREL_RESPAWN_SEC, WINCH_MAX_RANGE } from "./constants.ts";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  FORTIFICATION_COSTS,
+  FORTIFICATION_CYCLE_ORDER,
+  FORTIFICATION_MAX_AMMO,
+  FORTIFICATION_MAX_HP,
+  HUB_BARREL_RESPAWN_SEC,
+  OPERATION_ORDER,
+  OPERATION_SPECS,
+  WINCH_MAX_RANGE,
+} from "./constants.ts";
 import {
   computeVehicleChaseCameraPose,
   createToxicWorldLayout,
+  createWorldLayoutForOperation,
   findBestWinchAnchor,
+  getActiveBiome,
   getTendrilArchFootings,
   MARSH_WATER_LEVEL_Y,
   raycastTerrain,
@@ -15,10 +26,14 @@ import {
   sampleTerrainHeight,
   sampleTerrainHeightAnalytical,
   sampleTerrainNormal,
+  setActiveBiome,
   WALKABLE_PASS_MARGIN,
 } from "./worldData.ts";
 
 describe("worldData", () => {
+  afterEach(() => {
+    setActiveBiome("sludge-valley");
+  });
   it("creates a valid deterministic world layout with collision-free spawns", () => {
     const layout = createToxicWorldLayout();
     expect(layout.nestSpawns.length).toBe(3);
@@ -1255,5 +1270,177 @@ describe("worldData", () => {
         0.55,
       ).collided,
     ).toBe(false);
+  });
+
+  it("provides 3 distinct multi-biome operation layouts with collision-free spawns, fuel cans, fortifications, and landmarks", () => {
+    const valley = createWorldLayoutForOperation("sludge-valley");
+    const church = createWorldLayoutForOperation("red-tide");
+    const motel = createWorldLayoutForOperation("slob-blitz");
+
+    expect(valley).toBe(createToxicWorldLayout());
+    expect(valley.biomeId).toBe("sludge-valley");
+    expect(church.biomeId).toBe("church-damned");
+    expect(motel.biomeId).toBe("neon-motel");
+
+    // Distinct landmark colliders per biome
+    expect(church.colliders.some((c) => c.id === "church-nave-main")).toBe(true);
+    expect(church.colliders.some((c) => c.id === "dam-a11-wall")).toBe(true);
+    expect(church.colliders.some((c) => c.id === "motel-wing-w")).toBe(false);
+
+    expect(motel.colliders.some((c) => c.id === "motel-wing-w")).toBe(true);
+    expect(motel.colliders.some((c) => c.id === "motel-wing-e")).toBe(true);
+    expect(motel.colliders.some((c) => c.id === "motel-sign-pylon")).toBe(true);
+    expect(motel.colliders.some((c) => c.id === "church-nave-main")).toBe(false);
+
+    // Distinct OP 02 & OP 03 fortification pads cover all 6 FortificationKinds
+    expect(church.fortificationSlots.length).toBe(6);
+    expect(motel.fortificationSlots.length).toBe(6);
+    for (const kind of FORTIFICATION_CYCLE_ORDER) {
+      expect(church.fortificationSlots.some((slot) => slot.kind === kind)).toBe(true);
+      expect(motel.fortificationSlots.some((slot) => slot.kind === kind)).toBe(true);
+      expect(FORTIFICATION_COSTS[kind]).toBeGreaterThanOrEqual(1);
+      expect(FORTIFICATION_MAX_HP[kind]).toBeGreaterThan(0);
+      expect(FORTIFICATION_MAX_AMMO[kind]).toBeGreaterThanOrEqual(0);
+    }
+
+    // OP 03 Neon Motel blitz spawn point (0, 36) and north portico corridor are completely clear
+    expect(resolveCircleWorldCollisions(motel, true, 0, 36, 2.0).collided).toBe(false);
+    expect(resolveCircleWorldCollisions(motel, true, 0, 55, 2.0).collided).toBe(false);
+    expect(resolveCircleWorldCollisions(motel, true, 0, 74, 2.0).collided).toBe(false);
+
+    // OP 02 Church sanctuary courtyard & approach corridor are clear
+    expect(resolveCircleWorldCollisions(church, true, 0, 16, 2.0).collided).toBe(false);
+    expect(resolveCircleWorldCollisions(church, true, 0, 48, 2.0).collided).toBe(false);
+
+    for (const opId of OPERATION_ORDER) {
+      const layout = createWorldLayoutForOperation(opId);
+      expect(layout.biomeId).toBe(OPERATION_SPECS[opId].biomeId);
+      expect(layout.fuelCanSpawns.length).toBe(3);
+
+      // Spawns, fuel cans, fortification pads, and sludge seed must be collision-free
+      expect(
+        resolveCircleWorldCollisions(
+          layout,
+          false,
+          layout.playerSpawn.x,
+          layout.playerSpawn.z,
+          0.55,
+        ).collided,
+      ).toBe(false);
+      expect(
+        resolveCircleWorldCollisions(
+          layout,
+          false,
+          layout.maverickSpawn.x,
+          layout.maverickSpawn.z,
+          2.0,
+        ).collided,
+      ).toBe(false);
+      expect(
+        resolveCircleWorldCollisions(
+          layout,
+          false,
+          layout.sludgeSeedSpawn.x,
+          layout.sludgeSeedSpawn.z,
+          0.55,
+        ).collided,
+      ).toBe(false);
+
+      for (const fuel of layout.fuelCanSpawns) {
+        expect(resolveCircleWorldCollisions(layout, true, fuel.x, fuel.z, 0.45).collided).toBe(
+          false,
+        );
+      }
+      for (const slot of layout.fortificationSlots) {
+        expect(resolveCircleWorldCollisions(layout, true, slot.x, slot.z, 0.55).collided).toBe(
+          false,
+        );
+      }
+    }
+  });
+
+  it("enforces anti-softlock across all 3 biomes: every mud zone point has a reachable winch pylon <= 34m", () => {
+    for (const opId of OPERATION_ORDER) {
+      const layout = createWorldLayoutForOperation(opId);
+      const pylons = layout.winchAnchors.filter((a) => !a.isBlastGate);
+      expect(pylons.length).toBeGreaterThanOrEqual(8);
+      expect(layout.mudZones.length).toBeGreaterThanOrEqual(3);
+
+      for (const zone of layout.mudZones) {
+        for (let gx = -1; gx <= 1; gx += 0.25) {
+          for (let gz = -1; gz <= 1; gz += 0.25) {
+            if (gx * gx + gz * gz > 1) continue;
+            const x = zone.x + gx * zone.radiusX;
+            const z = zone.z + gz * zone.radiusZ;
+            let minDist = Infinity;
+            for (const pylon of pylons) {
+              const d = Math.hypot(pylon.x - x, pylon.z - z);
+              if (d < minDist) minDist = d;
+            }
+            expect(minDist).toBeLessThanOrEqual(34);
+            expect(minDist).toBeLessThanOrEqual(WINCH_MAX_RANGE);
+            expect(findBestWinchAnchor(layout, true, x, z, 0)).not.toBeNull();
+          }
+        }
+      }
+    }
+  });
+
+  it("maintains per-biome 385x385 heightfield LUT accuracy (< 5mm), shared Hub terrace, and biome-accurate sampleSupportHeight", () => {
+    const biomes = ["sludge-valley", "church-damned", "neon-motel"] as const;
+
+    for (const biomeId of biomes) {
+      setActiveBiome(biomeId);
+      expect(getActiveBiome()).toBe(biomeId);
+
+      // Shared Hub terrace invariant: +2.40m across all 3 biomes
+      expect(sampleTerrainHeight(0, -78)).toBeCloseTo(2.4, 5);
+      expect(sampleTerrainHeight(13.8, -71.5)).toBeCloseTo(2.4, 5);
+      expect(sampleTerrainHeight(-13.2, -74)).toBeCloseTo(2.4, 5);
+
+      // LUT vs analytical stays < 5mm across playable valley [-85, 85]
+      let maxErr = 0;
+      for (let ix = 0; ix < 21; ix += 1) {
+        const x = -84.37 + ix * 8.437;
+        for (let iz = 0; iz < 21; iz += 1) {
+          const z = -84.23 + iz * 8.423;
+          const lutH = sampleTerrainHeight(x, z);
+          const anaH = sampleTerrainHeightAnalytical(x, z, biomeId);
+          const err = Math.abs(lutH - anaH);
+          if (err > maxErr) maxErr = err;
+          expect(err, `${biomeId} (${String(x)}, ${String(z)})`).toBeLessThan(0.005);
+        }
+      }
+      expect(maxErr).toBeLessThan(0.005);
+    }
+
+    // Distinct biome elevation signatures
+    setActiveBiome("sludge-valley");
+    const valleyCraterY = sampleTerrainHeight(0, 56);
+    setActiveBiome("church-damned");
+    const churchSanctuaryY = sampleTerrainHeight(0, 56);
+    setActiveBiome("neon-motel");
+    const motelCourtyardY = sampleTerrainHeight(0, 36);
+    const motelBasinY = sampleTerrainHeight(0, 44);
+
+    expect(valleyCraterY).toBeCloseTo(-1.1, 2);
+    expect(churchSanctuaryY).toBeCloseTo(1.15, 2);
+    expect(motelCourtyardY).toBeGreaterThan(motelBasinY + 0.4);
+
+    // sampleSupportHeight respects the passed layout's biome even when activeBiomeId differs
+    setActiveBiome("sludge-valley");
+    const churchLayout = createWorldLayoutForOperation("red-tide");
+    const churchCoverY = sampleTerrainHeightAnalytical(-11.5, 48.7, "church-damned") + 1.25;
+    expect(sampleSupportHeight(churchLayout, true, -11.5, 48.7, churchCoverY, 0.55)).toBeCloseTo(
+      churchCoverY,
+      2,
+    );
+
+    const motelLayout = createWorldLayoutForOperation("slob-blitz");
+    const motelBarrierY = sampleTerrainHeightAnalytical(15, 72.75, "neon-motel") + 1.3;
+    expect(sampleSupportHeight(motelLayout, true, 15, 72.75, motelBarrierY, 0.55)).toBeCloseTo(
+      motelBarrierY,
+      2,
+    );
   });
 });

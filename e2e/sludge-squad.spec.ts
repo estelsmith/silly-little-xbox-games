@@ -13,7 +13,7 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
   test("launches into Outpost Hub, tests range & Barracks terminal, exercises live controls, captures 8 deterministic PS3 frames & returns to launcher", async ({
     page,
   }) => {
-    test.setTimeout(180_000);
+    test.setTimeout(240_000);
     const errors = attachErrorCollectors(page);
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
@@ -29,7 +29,7 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait for progressive startup (textures, 3D terrain, 41 PBR .glb models & shader warmup) to finish
+    // Wait for progressive startup (textures, 3D terrain, 52 PBR .glb models & shader warmup) to finish
     await page.waitForFunction(
       () => {
         const state = window.__GAME_DEBUG__?.getState();
@@ -51,8 +51,8 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
       };
     });
     expect(initialMetrics.loading).toBe(false);
-    expect(initialMetrics.loadedModels).toBe(41);
-    expect(initialMetrics.totalModels).toBe(41);
+    expect(initialMetrics.loadedModels).toBe(52);
+    expect(initialMetrics.totalModels).toBe(52);
     expect(initialMetrics.activeLights).toBeLessThanOrEqual(4);
     expect(initialMetrics.mode).toBe("hub");
     expect(initialMetrics.hubModal).toBe("none");
@@ -128,6 +128,18 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
       page.locator('[data-overlay="barracks"] [data-action="deploy-mission"]'),
     ).toBeVisible();
     await expect(page).toHaveScreenshot("hub-barracks-terminal.png");
+
+    // Verify 4-tab Barracks switching (CLASS, LOADOUT, ARMORY, back to PLAY) deterministically
+    for (const tab of ["class", "loadout", "armory", "play"] as const) {
+      await page.evaluate((nextTab) => {
+        window.__GAME_DEBUG__?.getActive()?.actions?.["openBarracksTab"]?.(nextTab);
+      }, tab);
+      await page.waitForFunction(
+        (expected) => window.__GAME_DEBUG__?.getState()?.["barracksTab"] === expected,
+        tab,
+        { timeout: 5_000 },
+      );
+    }
 
     // Click Deploy on Barracks Mission Terminal and verify live transition to Sludge Valley
     await page.locator('[data-overlay="barracks"] [data-action="deploy-mission"]').click();
@@ -425,11 +437,63 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
       return stats ?? null;
     });
     expect(perfStats).not.toBeNull();
-    expect(perfStats?.loadedModels).toBe(41);
-    expect(perfStats?.totalModels).toBe(41);
+    expect(perfStats?.loadedModels).toBe(52);
+    expect(perfStats?.totalModels).toBe(52);
     expect(perfStats?.activeLights ?? 99).toBeLessThanOrEqual(4);
     expect(perfStats?.explosionFireInstances ?? 0).toBeGreaterThan(0);
     expect(perfStats?.explosionSmokeInstances ?? 0).toBeGreaterThan(0);
+
+    // Verify OP 02 Daylight Church + Thunder 1P Cab cam, OP 03 Neon Motel + Cataclysm, Sniper Scope ADS & Special Infected (<= 4 lights)
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      const actions = dbg?.getActive()?.actions;
+      dbg?.invoke("freezeSim", true);
+      actions?.["startOperation"]?.("church-damned", "strike", "thunder");
+      actions?.["enterVehicle"]?.();
+      actions?.["setVehicleCameraMode"]?.("cab");
+    });
+    await waitForAnimationFrames(page, 2);
+    const op2Metrics = await page.evaluate(() => {
+      const state = window.__GAME_DEBUG__?.getState();
+      return {
+        biomeId: state?.["biomeId"],
+        vehicleKind: state?.["vehicleKind"],
+        vehicleCameraMode: state?.["vehicleCameraMode"],
+        activeLights: Number(state?.["activeLights"] ?? 99),
+      };
+    });
+    expect(op2Metrics.biomeId).toBe("church-damned");
+    expect(op2Metrics.vehicleKind).toBe("thunder");
+    expect(op2Metrics.vehicleCameraMode).toBe("cab");
+    expect(op2Metrics.activeLights).toBeLessThanOrEqual(4);
+
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      const actions = dbg?.getActive()?.actions;
+      actions?.["startOperation"]?.("neon-motel", "medic", "ambulance");
+      actions?.["triggerCataclysm"]?.();
+      actions?.["spawnSpecials"]?.();
+      actions?.["setSniperAds"]?.(true);
+    });
+    await waitForAnimationFrames(page, 2);
+    const op3Metrics = await page.evaluate(() => {
+      const state = window.__GAME_DEBUG__?.getState();
+      const cam = state?.["camera"] as { readonly fov?: number } | undefined;
+      return {
+        biomeId: state?.["biomeId"],
+        vehicleKind: state?.["vehicleKind"],
+        cataclysmStormActive: Boolean(state?.["cataclysmStormActive"]),
+        sniperScopeActive: Boolean(state?.["sniperScopeActive"]),
+        fov: cam?.fov ?? 1,
+        activeLights: Number(state?.["activeLights"] ?? 99),
+      };
+    });
+    expect(op3Metrics.biomeId).toBe("neon-motel");
+    expect(op3Metrics.vehicleKind).toBe("ambulance");
+    expect(op3Metrics.cataclysmStormActive).toBe(true);
+    expect(op3Metrics.sniperScopeActive).toBe(true);
+    expect(op3Metrics.fov).toBeLessThan(0.5);
+    expect(op3Metrics.activeLights).toBeLessThanOrEqual(4);
 
     // 8. Mission Victory overlay with S rank, Outpost Hub & Launcher buttons over Extraction Helipad
     await page.evaluate(() => {

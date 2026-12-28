@@ -2,9 +2,19 @@ import type {
   ClassSpec,
   CommandoClassId,
   FortificationKind,
+  HeavyWeaponId,
+  LoadoutSelection,
   LookSensitivityPreset,
+  MeleeWeaponId,
+  MeleeWeaponSpec,
   OperationId,
   OperationSpec,
+  PrimaryWeaponId,
+  SecondaryWeaponId,
+  SkillMorphSpec,
+  ThrowableKind,
+  VehicleKind,
+  VehicleSpec,
   WeaponId,
   WeaponSpec,
 } from "./types.ts";
@@ -88,6 +98,30 @@ export const CLASS_SPECS: Readonly<Record<CommandoClassId, ClassSpec>> = {
 
 export const WEAPON_ORDER: readonly WeaponId[] = ["assault-rifle", "holo-shotgun", "flamethrower"];
 
+export const ALL_WEAPON_IDS: readonly WeaponId[] = [
+  "assault-rifle",
+  "holo-shotgun",
+  "keris-smg",
+  "mk110-sniper",
+  "casull-revolver",
+  "flamethrower",
+  "thumper-gl",
+];
+
+export const PRIMARY_WEAPON_ORDER: readonly PrimaryWeaponId[] = [
+  "assault-rifle",
+  "holo-shotgun",
+  "keris-smg",
+  "mk110-sniper",
+];
+
+export const SECONDARY_WEAPON_ORDER: readonly SecondaryWeaponId[] = [
+  "holo-shotgun",
+  "casull-revolver",
+];
+
+export const HEAVY_WEAPON_ORDER: readonly HeavyWeaponId[] = ["flamethrower", "thumper-gl"];
+
 export const WEAPON_SPECS: Readonly<Record<WeaponId, WeaponSpec>> = {
   "assault-rifle": {
     id: "assault-rifle",
@@ -121,6 +155,54 @@ export const WEAPON_SPECS: Readonly<Record<WeaponId, WeaponSpec>> = {
     knockback: 9.5,
     automatic: false,
   },
+  "keris-smg": {
+    id: "keris-smg",
+    name: "Keris V10 SMG",
+    shortName: "SMG",
+    magSize: 40,
+    maxReserve: 240,
+    fireIntervalSec: 1 / 16.5,
+    reloadSec: 1.45,
+    damage: 16,
+    pellets: 1,
+    range: 58,
+    spreadRad: 0.042,
+    adsSpreadRad: 0.015,
+    knockback: 1.4,
+    automatic: true,
+  },
+  "mk110-sniper": {
+    id: "mk110-sniper",
+    name: "MK110 Scoped Sniper",
+    shortName: "SNIPER",
+    magSize: 8,
+    maxReserve: 48,
+    fireIntervalSec: 1 / 1.25,
+    reloadSec: 2.05,
+    damage: 115,
+    pellets: 1,
+    range: 145,
+    spreadRad: 0.035,
+    adsSpreadRad: 0.0012,
+    knockback: 7.5,
+    automatic: false,
+  },
+  "casull-revolver": {
+    id: "casull-revolver",
+    name: "Casull 6 Revolver",
+    shortName: "REVOLVER",
+    magSize: 6,
+    maxReserve: 48,
+    fireIntervalSec: 1 / 2.4,
+    reloadSec: 1.75,
+    damage: 72,
+    pellets: 1,
+    range: 75,
+    spreadRad: 0.024,
+    adsSpreadRad: 0.004,
+    knockback: 5.5,
+    automatic: false,
+  },
   flamethrower: {
     id: "flamethrower",
     name: "Sludge-Melter",
@@ -137,7 +219,236 @@ export const WEAPON_SPECS: Readonly<Record<WeaponId, WeaponSpec>> = {
     knockback: 1.6,
     automatic: true,
   },
+  "thumper-gl": {
+    id: "thumper-gl",
+    name: "Thumper Break-Action GL",
+    shortName: "THUMPER",
+    magSize: 1,
+    maxReserve: 14,
+    fireIntervalSec: 1,
+    reloadSec: 1.35,
+    damage: 220,
+    pellets: 1,
+    range: 65,
+    spreadRad: 0.018,
+    adsSpreadRad: 0.006,
+    knockback: 14.0,
+    automatic: false,
+  },
 };
+
+export const MELEE_WEAPON_ORDER: readonly MeleeWeaponId[] = ["wonderboy-bat", "katana", "fire-axe"];
+
+export const MELEE_WEAPON_SPECS: Readonly<Record<MeleeWeaponId, MeleeWeaponSpec>> = {
+  "wonderboy-bat": {
+    id: "wonderboy-bat",
+    name: "Wonderboy Bat",
+    shortName: "BAT",
+    damage: 65,
+    range: 3.6,
+    arcCos: Math.cos((55 * Math.PI) / 180),
+    cooldownFreshSec: 0.48,
+    cooldownExhaustedSec: 0.82,
+    staminaCost: 1.0,
+    knockback: 12,
+    armorMult: 1.0,
+    dismemberBonus: 0,
+    isBladed: false,
+  },
+  katana: {
+    id: "katana",
+    name: "Tachibana Katana",
+    shortName: "KATANA",
+    damage: 54,
+    range: 4.1,
+    arcCos: Math.cos((67.5 * Math.PI) / 180),
+    cooldownFreshSec: 0.32,
+    cooldownExhaustedSec: 0.62,
+    staminaCost: 0.7,
+    knockback: 7.5,
+    armorMult: 1.0,
+    dismemberBonus: 0.5,
+    isBladed: true,
+  },
+  "fire-axe": {
+    id: "fire-axe",
+    name: "Heavy Fire Axe",
+    shortName: "FIRE AXE",
+    damage: 115,
+    range: 3.4,
+    arcCos: Math.cos((42.5 * Math.PI) / 180),
+    cooldownFreshSec: 0.68,
+    cooldownExhaustedSec: 1.05,
+    staminaCost: 1.35,
+    knockback: 15,
+    armorMult: 1.25,
+    dismemberBonus: 0.35,
+    isBladed: true,
+  },
+};
+
+export const THROWABLE_ORDER: readonly ThrowableKind[] = ["frag", "molotov", "bait-grenade"];
+
+export const DEFAULT_LOADOUT: LoadoutSelection = {
+  primary: "assault-rifle",
+  secondary: "holo-shotgun",
+  heavy: "flamethrower",
+  melee: "wonderboy-bat",
+  throwable: "frag",
+};
+
+export const VEHICLE_ORDER: readonly VehicleKind[] = ["maverick", "thunder", "ambulance"];
+
+export const VEHICLE_SPECS: Readonly<Record<VehicleKind, VehicleSpec>> = {
+  maverick: {
+    id: "maverick",
+    name: "Maverick 4x4",
+    shortName: "MAVERICK",
+    baseArmor: 140,
+    topSpeed: 18.5,
+    weaponLabel: "TWIN .50 HMG",
+    specialLabel: "EMP BLAST",
+    specialCooldownSec: 10,
+    tailgateKind: "ammo",
+  },
+  thunder: {
+    id: "thunder",
+    name: "Thunder Pyro Pickup",
+    shortName: "THUNDER",
+    baseArmor: 125,
+    topSpeed: 19.6,
+    weaponLabel: "BED FLAMETHROWER",
+    specialLabel: "FLAME RING",
+    specialCooldownSec: 11,
+    tailgateKind: "ammo",
+  },
+  ambulance: {
+    id: "ambulance",
+    name: "Ambulance #274",
+    shortName: "AMBULANCE",
+    baseArmor: 165,
+    topSpeed: 17.2,
+    weaponLabel: "ROOF AUTO-SMG",
+    specialLabel: "HEAL PULSE",
+    specialCooldownSec: 12,
+    tailgateKind: "medkit",
+  },
+};
+
+export const SKILL_MORPH_SPECS: readonly SkillMorphSpec[] = [
+  {
+    id: "base",
+    classId: "strike",
+    unlockLevel: 1,
+    name: "Kinetic Fireball",
+    summary: "Explosive incendiary orb (7.5m blast, 180 dmg).",
+  },
+  {
+    id: "strike-shatterblast",
+    classId: "strike",
+    unlockLevel: 5,
+    name: "Shatterblast Cluster",
+    summary: "Fireball splits on impact into 3 cluster micro-blasts.",
+  },
+  {
+    id: "strike-sentinel",
+    classId: "strike",
+    unlockLevel: 10,
+    name: "Plasma Sentinel Orb",
+    summary: "Deploys a stationary 10s plasma cutter turret orb.",
+  },
+  {
+    id: "base",
+    classId: "operator",
+    unlockLevel: 1,
+    name: "Combat/Repair Drone",
+    summary: "Armed 12s drone zaps horde & repairs active vehicle.",
+  },
+  {
+    id: "operator-emp-drone",
+    classId: "operator",
+    unlockLevel: 5,
+    name: "EMP Arc Drone",
+    summary: "Drone zaps chain-stun specials and pulse EMP every 3.5s.",
+  },
+  {
+    id: "operator-overclock",
+    classId: "operator",
+    unlockLevel: 10,
+    name: "Overclock Telemetry",
+    summary: "+50% drone RoF, +22 armor/s vehicle repair & +15% speed.",
+  },
+  {
+    id: "base",
+    classId: "medic",
+    unlockLevel: 1,
+    name: "Field Heal Pulse",
+    summary: "Restores +55 HP, purges sludge, and deploys a healing dome.",
+  },
+  {
+    id: "medic-emergency-aid",
+    classId: "medic",
+    unlockLevel: 5,
+    name: "Emergency Aid Surge",
+    summary: "Instant squad-wide +60 HP and revives downed bots within 22m.",
+  },
+  {
+    id: "medic-overcharge-dome",
+    classId: "medic",
+    unlockLevel: 10,
+    name: "Overcharge Dome",
+    summary: "Expanded 9.5m dome granting +8 HP/s overheal up to 140 HP.",
+  },
+  {
+    id: "base",
+    classId: "defender",
+    unlockLevel: 1,
+    name: "Shock Barricade",
+    summary: "Deploys a 10s electrified barrier that slows & zaps horde.",
+  },
+  {
+    id: "defender-aegis",
+    classId: "defender",
+    unlockLevel: 5,
+    name: "Mobile Aegis Dome",
+    summary: "Player-anchored shield dome moving with Cato (-35% dmg taken).",
+  },
+  {
+    id: "defender-triad",
+    classId: "defender",
+    unlockLevel: 10,
+    name: "Triad Shock Wall",
+    summary: "Deploys 3 flanking shock barriers with Lightning Round DPS.",
+  },
+];
+
+export const WEAPON_RARITY_LABELS: readonly [string, string, string, string, string] = [
+  "Common",
+  "Uncommon",
+  "Rare",
+  "Epic",
+  "Legendary",
+];
+
+export const WEAPON_RARITY_HEX: readonly [string, string, string, string, string] = [
+  "#E2E8F0",
+  "#2CE66D",
+  "#38BDF8",
+  "#A855F7",
+  "#F59E0B",
+];
+
+export const WEAPON_RARITY_DAMAGE_MULT: readonly [number, number, number, number, number] = [
+  1.0, 1.12, 1.24, 1.38, 1.52,
+];
+
+export const WEAPON_RARITY_RELOAD_MULT: readonly [number, number, number, number, number] = [
+  1.0, 0.94, 0.88, 0.82, 0.76,
+];
+
+export const WEAPON_RARITY_UPGRADE_COSTS: readonly [number, number, number, number] = [
+  40, 80, 140, 220,
+];
 
 export const MAX_ACTIVE_ZOMBIES = 32;
 export const MAX_ZOMBIE_CORPSES = 20;
@@ -176,13 +487,16 @@ export const OPERATION_SPECS: Readonly<Record<OperationId, OperationSpec>> = {
     startingSpareParts: 1,
     skipToBossBlitz: false,
     extractionDurationSec: 35,
+    biomeId: "sludge-valley",
+    missionTemplate: "valley-nests",
+    defaultVehicle: "maverick",
   },
   "red-tide": {
     id: "red-tide",
     code: "OP 02",
-    name: "RED TIDE NIGHTMARE",
+    name: "CHURCH OF THE DAMNED",
     tagline:
-      "Rust-amber storm haze: +40% swarm cap & spawn rate, +20% enemy HP, +15% speed, and 1.5x score multiplier.",
+      "Bright daylight PNW highway & Containment Dam A-11 leading to St. Godard's 3-wave Church Siege, Gallagher Shockwave, and Thunder flame truck (+40% swarm, 1.5x score).",
     difficultyTag: "HARDCORE",
     accentHex: "#E85D2A",
     swarmMult: 1.4,
@@ -192,13 +506,16 @@ export const OPERATION_SPECS: Readonly<Record<OperationId, OperationSpec>> = {
     startingSpareParts: 1,
     skipToBossBlitz: false,
     extractionDurationSec: 35,
+    biomeId: "church-damned",
+    missionTemplate: "church-siege",
+    defaultVehicle: "thunder",
   },
   "slob-blitz": {
     id: "slob-blitz",
     code: "OP 03",
-    name: "SLOB BLITZ",
+    name: "NEON MOTEL CATACLYSM",
     tagline:
-      "Stormy midnight boss rush at the Drill Site: 4 Spare Parts, 15s mega-wave, immediate Slob Boss, and 25s Extraction.",
+      "Bioluminescent sunrise motel retrieval under the Sludge God Eye: 4 Spare Parts, 15s mega-wave, immediate Slob Boss, Ambulance #274, and 25s Crimson Cataclysm Extraction.",
     difficultyTag: "BOSS RUSH",
     accentHex: "#FF3B5C",
     swarmMult: 1.2,
@@ -208,6 +525,9 @@ export const OPERATION_SPECS: Readonly<Record<OperationId, OperationSpec>> = {
     startingSpareParts: 4,
     skipToBossBlitz: true,
     extractionDurationSec: 25,
+    biomeId: "neon-motel",
+    missionTemplate: "motel-retrieval",
+    defaultVehicle: "ambulance",
   },
 };
 
@@ -236,11 +556,22 @@ export const LOOK_SENSITIVITY_MULT: Readonly<Record<LookSensitivityPreset, numbe
   high: 1.45,
 };
 
+export const FORTIFICATION_CYCLE_ORDER: readonly FortificationKind[] = [
+  "auto-turret",
+  "shock-coil",
+  "floodlight-generator",
+  "saw-trap",
+  "mortar",
+  "barbed-wire",
+];
+
 export const FORTIFICATION_COSTS: Readonly<Record<FortificationKind, number>> = {
   "barbed-wire": 1,
   "shock-coil": 2,
   "auto-turret": 2,
   "floodlight-generator": 1,
+  "saw-trap": 2,
+  mortar: 2,
 };
 
 export const RANGE_TARGET_POPUP_SEC = 3.0;
@@ -288,4 +619,15 @@ export const FORTIFICATION_MAX_HP: Readonly<Record<FortificationKind, number>> =
   "shock-coil": 320,
   "auto-turret": 300,
   "floodlight-generator": 280,
+  "saw-trap": 290,
+  mortar: 340,
+};
+
+export const FORTIFICATION_MAX_AMMO: Readonly<Record<FortificationKind, number>> = {
+  "barbed-wire": 0,
+  "shock-coil": 0,
+  "auto-turret": 180,
+  "floodlight-generator": 0,
+  "saw-trap": 0,
+  mortar: 6,
 };

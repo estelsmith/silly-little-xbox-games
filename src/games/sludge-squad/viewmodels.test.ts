@@ -50,7 +50,11 @@ function createTestSim(overrides?: Partial<MutableTestSim>): MutableTestSim {
       ammo: {
         "assault-rifle": { mag: 32, reserve: 160 },
         "holo-shotgun": { mag: 6, reserve: 36 },
+        "keris-smg": { mag: 40, reserve: 200 },
+        "mk110-sniper": { mag: 8, reserve: 40 },
+        "casull-revolver": { mag: 6, reserve: 42 },
         flamethrower: { mag: 80, reserve: 240 },
+        "thumper-gl": { mag: 1, reserve: 12 },
       },
       reloadingSec: 0,
       reloadDurationSec: 0,
@@ -90,6 +94,24 @@ function createTestSim(overrides?: Partial<MutableTestSim>): MutableTestSim {
       maxMedkits: 2,
       hasSludgeSeed: false,
       hitIndicator: { bearingDeg: 0, ttlSec: 0, intensity: 0 },
+      loadout: {
+        primary: "assault-rifle",
+        secondary: "holo-shotgun",
+        heavy: "flamethrower",
+        melee: "wonderboy-bat",
+        throwable: "frag",
+      },
+      equippedMelee: "wonderboy-bat",
+      equippedThrowable: "frag",
+      crouching: false,
+      dodgeSec: 0,
+      dodgeCooldownSec: 0,
+      dodgeDirX: 0,
+      dodgeDirZ: 0,
+      carryingFuelCanId: null,
+      snaredByEnemyId: null,
+      snareBreakHp: 0,
+      aimTargetDistanceM: 25,
     },
     ...overrides,
   };
@@ -140,6 +162,16 @@ function createMockSubPartContainer(scene: Scene, url: string): AssetContainer {
     addPart("HandLeft", true);
   } else if (url.includes("frag-grenade")) {
     addPart("FragGrenadeBody");
+  } else if (url.includes("vm-smg")) {
+    addPart("SmgBody");
+  } else if (url.includes("vm-sniper")) {
+    addPart("SniperBody");
+  } else if (url.includes("vm-sidearm")) {
+    addPart("SidearmBody");
+  } else if (url.includes("vm-katana")) {
+    addPart("KatanaBlade");
+  } else if (url.includes("vm-fire-axe")) {
+    addPart("FireAxeHead");
   } else {
     addPart("WonderboyBat");
   }
@@ -1662,5 +1694,130 @@ describe("ToxicViewmodelRenderer", () => {
     expect(fallbackRig.scene.materials.length).toBe(fallbackRig.baselineCounts.materials);
     expect(fallbackRig.scene.textures.length).toBe(fallbackRig.baselineCounts.textures);
     expect(fallbackRig.scene.transformNodes.length).toBe(fallbackRig.baselineCounts.nodes);
+  });
+
+  it("supports all 7 firearms, 3 melee weapons, sniper ADS scope hiding, and 3 offhand throwables with zero leaks", async () => {
+    const { engine, scene, catalog, renderer, baselineCounts } = createRig({
+      withMockModels: true,
+    });
+    cleanups.push(() => {
+      catalog.dispose();
+      scene.dispose();
+      engine.dispose();
+    });
+
+    await catalog.loadProgressive();
+    renderer.rebuildFromModels();
+
+    const sim = createTestSim({ mode: "playing" });
+    const gunPivot = scene.getTransformNodeByName("toxic-vm-gun-pivot");
+    const batPivot = scene.getTransformNodeByName("toxic-vm-bat-pivot");
+    expect(gunPivot).not.toBeNull();
+    expect(batPivot).not.toBeNull();
+
+    // 1. All 7 firearm viewmodels activate cleanly, including procedural thumper-gl & break-action reloads
+    const allFirearms: readonly WeaponId[] = [
+      "assault-rifle",
+      "holo-shotgun",
+      "keris-smg",
+      "mk110-sniper",
+      "casull-revolver",
+      "flamethrower",
+      "thumper-gl",
+    ];
+    for (const weapon of allFirearms) {
+      sim.player.activeWeapon = weapon;
+      sim.player.adsBlend = 0;
+      sim.player.reloadingSec = 0;
+      sim.player.fireCooldownSec = 0.08;
+      sim.player.recoilKick = 0.65;
+      renderer.sync(sim, 1 / 60, createZeroMotion());
+      expect(gunPivot?.isEnabled()).toBe(true);
+      expect(scene.getTransformNodeByName(`vm-slot-${weapon}`)?.isEnabled()).toBe(true);
+
+      // Exercise reload animation & casing/mag hooks for every firearm
+      sim.player.reloadDurationSec = 1.6;
+      sim.player.reloadingSec = 0.8;
+      renderer.sync(sim, 1 / 60, createZeroMotion());
+      renderer.spawnShellCasing(weapon);
+      renderer.spawnDroppedMag(weapon);
+    }
+    sim.player.reloadingSec = 0;
+    sim.player.fireCooldownSec = 0;
+
+    // 2. MK110 Sniper hides 1P gunRigPivot & muzzle flash cleanly when ADS glass scope is active
+    sim.player.activeWeapon = "mk110-sniper";
+    sim.player.adsBlend = 1;
+    sim.player.recoilKick = 0.5;
+    sim.player.fireCooldownSec = 0.1;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(gunPivot?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("vm-muzzle-node")?.isEnabled()).toBe(false);
+
+    // Dropping out of ADS restores the 1P sniper mesh immediately
+    sim.player.adsBlend = 0;
+    for (let i = 0; i < 20; i += 1) {
+      renderer.sync(sim, 1 / 60, createZeroMotion());
+    }
+    expect(gunPivot?.isEnabled()).toBe(true);
+
+    // 3. All 3 melee viewmodels toggle under batRigPivot based on equippedMelee
+    const allMelees = ["wonderboy-bat", "katana", "fire-axe"] as const;
+    for (const meleeId of allMelees) {
+      sim.player.equippedMelee = meleeId;
+      sim.player.meleeSwingSec = 0.18;
+      renderer.sync(sim, 1 / 60, createZeroMotion());
+      expect(batPivot?.isEnabled()).toBe(true);
+      for (const other of allMelees) {
+        expect(scene.getTransformNodeByName(`vm-slot-${other}`)?.isEnabled()).toBe(
+          other === meleeId,
+        );
+      }
+    }
+    sim.player.meleeSwingSec = 0;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(batPivot?.isEnabled()).toBe(false);
+
+    // 4. All 3 offhand throwables activate their distinct offhand rigs during throw
+    const fragRoot = scene.getTransformNodeByName("toxic-vm-offhand-grenade-root");
+    const molotovRoot = scene.getTransformNodeByName("toxic-vm-offhand-molotov-root");
+    const baitRoot = scene.getTransformNodeByName("toxic-vm-offhand-bait-root");
+    expect(fragRoot).not.toBeNull();
+    expect(molotovRoot).not.toBeNull();
+    expect(baitRoot).not.toBeNull();
+
+    sim.player.equippedThrowable = "frag";
+    sim.player.grenadeThrowTimerSec = 0.49;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(fragRoot?.isEnabled()).toBe(true);
+    expect(molotovRoot?.isEnabled()).toBe(false);
+    expect(baitRoot?.isEnabled()).toBe(false);
+
+    sim.player.equippedThrowable = "molotov";
+    sim.player.grenadeThrowTimerSec = 0.49;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(fragRoot?.isEnabled()).toBe(false);
+    expect(molotovRoot?.isEnabled()).toBe(true);
+    expect(baitRoot?.isEnabled()).toBe(false);
+
+    sim.player.equippedThrowable = "bait-grenade";
+    sim.player.grenadeThrowTimerSec = 0.49;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(fragRoot?.isEnabled()).toBe(false);
+    expect(molotovRoot?.isEnabled()).toBe(false);
+    expect(baitRoot?.isEnabled()).toBe(true);
+
+    sim.player.grenadeThrowTimerSec = 0;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(fragRoot?.isEnabled()).toBe(false);
+    expect(molotovRoot?.isEnabled()).toBe(false);
+    expect(baitRoot?.isEnabled()).toBe(false);
+
+    // Zero resource leaks after exercising all 7 guns, 3 melees, sniper scope, and 3 throwables
+    renderer.dispose();
+    expect(scene.meshes.length).toBe(baselineCounts.meshes);
+    expect(scene.materials.length).toBe(baselineCounts.materials);
+    expect(scene.textures.length).toBe(baselineCounts.textures);
+    expect(scene.transformNodes.length).toBe(baselineCounts.nodes);
   });
 });

@@ -550,13 +550,13 @@ describe("SludgeSquadSimulation", () => {
     sim.startMission();
     sim.enemies = [];
 
-    // Disabled Maverick manual hood repair (facing the truck flank/hood, hold X/R 0.90s)
+    // Disabled Maverick manual hood repair (facing the truck flank/hood, hold R/X 1.80s)
     sim.vehicle.disabledSec = 5;
     sim.vehicle.armor = 0;
     sim.setPlayerPose(sim.vehicle.x - 2, sim.vehicle.z, Math.PI * 0.5);
     const repairHud = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
     expect(repairHud.prompt?.kind).toBe("repair-vehicle");
-    holdInteract(sim, 0.9);
+    holdInteract(sim, 1.8);
     expect(sim.vehicle.disabledSec).toBe(0);
     expect(sim.vehicle.armor).toBeGreaterThan(0);
 
@@ -1657,7 +1657,7 @@ describe("SludgeSquadSimulation", () => {
     expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt).toBeNull();
     // Back at hood facing truck -> repairs cleanly on hold
     sim.setPlayerPose(0, -46.8, Math.PI, 0);
-    holdInteract(sim, 0.9);
+    holdInteract(sim, 1.8);
     expect(sim.vehicle.disabledSec).toBe(0);
     expect(sim.vehicle.armor).toBeGreaterThan(0);
   });
@@ -4314,5 +4314,770 @@ describe("SludgeSquadSimulation", () => {
     expect(sim.squadmates.every((m) => m.inVehicle && m.order === "vehicle")).toBe(true);
     const seatXs = sim.squadmates.map((m) => m.x);
     expect(new Set(seatXs.map((v) => Math.round(v * 100))).size).toBeGreaterThanOrEqual(2);
+  });
+
+  it("supports all 3 multi-biome operations, St. Godard's 3-wave Church Siege + Gallagher Shockwave, and Neon Motel Sludge God Eye Cataclysm (G8/G9)", () => {
+    // OP 01: Sludge Valley
+    const sim = new SludgeSquadSimulation("strike", 901);
+    sim.startMission("strike", "sludge-valley");
+    expect(sim.world.biomeId).toBe("sludge-valley");
+
+    // OP 02: Red Tide -> Bright Daylight PNW Highway & St. Godard's Church 3-Wave Siege
+    sim.startMission("strike", "red-tide");
+    expect(sim.world.biomeId).toBe("church-damned");
+    expect(sim.nests.length).toBeGreaterThan(0);
+
+    // Purging final nest triggers Church Siege Wave 1 with church-bell toll
+    for (let i = 0; i < sim.nests.length; i += 1) {
+      const n = sim.nests[i];
+      if (!n) continue;
+      n.hp = 5;
+      sim.player.fireCooldownSec = 0;
+      sim.setPlayerPose(n.x, n.z - 5, 0, 0);
+      sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+    }
+    expect(sim.stage).toBe("boss");
+    expect(sim.churchWave).toBe(1);
+
+    const hudW1 = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    expect(hudW1.biomeId).toBe("church-damned");
+    expect(hudW1.churchWave).toBe(1);
+    expect(hudW1.objectiveTitle).toContain("ST. GODARD'S SIEGE");
+
+    // Wave 1 -> Wave 2 -> Wave 3 progression emits church-bell and spawns boss on Wave 3
+    sim.churchWaveRemainingSec = 0.01;
+    const w2Ev = sim.step(FIXED_DT, emptyInput());
+    expect(sim.churchWave).toBe(2);
+    expect(w2Ev.some((e) => e.type === "church-bell")).toBe(true);
+
+    sim.churchWaveRemainingSec = 0.01;
+    const w3Ev = sim.step(FIXED_DT, emptyInput());
+    expect(sim.churchWave).toBe(3);
+    expect(w3Ev.some((e) => e.type === "church-bell")).toBe(true);
+    const churchBoss = sim.enemies.find((e) => e.kind === "slob-boss" && e.alive);
+    expect(churchBoss).toBeDefined();
+
+    // Slaying Church Boss fires Gallagher Clearing Shockwave wiping surrounding horde & starts extraction
+    sim.spawnHordeAround(sim.player.x + 4, sim.player.z + 4, 5, false);
+    if (churchBoss) {
+      churchBoss.hp = 1;
+      sim.player.fireCooldownSec = 0;
+      sim.setPlayerPose(churchBoss.x, churchBoss.z - 6, 0, 0);
+      const bossKillEv = sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+      expect(bossKillEv.some((e) => e.type === "gallagher-shockwave")).toBe(true);
+    }
+    expect(sim.stage).toBe("extraction");
+
+    // OP 03: Slob Blitz -> Neon Motel Retrieval & Sludge God Eye Cataclysm Storm
+    sim.startMission("strike", "slob-blitz");
+    expect(sim.world.biomeId).toBe("neon-motel");
+    expect(sim.sludgeEyePhase).toBe("watching");
+    expect(sim.cataclysmStormActive).toBe(false);
+
+    sim.setSludgeEyePhase("dormant");
+    expect(sim.sludgeEyePhase).toBe("dormant");
+
+    sim.setSludgeEyePhase("surge");
+    expect(sim.sludgeEyePhase).toBe("surge");
+
+    sim.triggerExtractionPhase();
+    expect(sim.sludgeEyePhase).toBe("cataclysm");
+    expect(sim.cataclysmStormActive).toBe(true);
+    const motelHud = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    expect(motelHud.biomeId).toBe("neon-motel");
+    expect(motelHud.sludgeEyePhase).toBe("cataclysm");
+    expect(motelHud.cataclysmStormActive).toBe(true);
+  });
+
+  it("supports cycling all 6 player-chosen fortifications, Saw Trap shredder, Auto-Turret ammo/overheat/reload, Mortar shells, and bot respect (G9)", () => {
+    const sim = new SludgeSquadSimulation("operator", 902);
+    sim.startMission("operator", "sludge-valley");
+    sim.enemies = [];
+    sim.spareParts = 12;
+
+    const slot = sim.fortifications[0];
+    expect(slot).toBeDefined();
+    if (!slot) return;
+
+    // Cycle through all 6 fortification kinds using cycleFortificationPressed input
+    sim.setPlayerPose(slot.x, slot.z - 1.2, 0, 0);
+    const seenKinds = new Set<string>([slot.kind]);
+    for (let i = 0; i < 6; i += 1) {
+      sim.step(FIXED_DT, emptyInput({ cycleFortificationPressed: true }));
+      seenKinds.add(slot.kind);
+    }
+    expect(seenKinds.has("barbed-wire")).toBe(true);
+    expect(seenKinds.has("shock-coil")).toBe(true);
+    expect(seenKinds.has("auto-turret")).toBe(true);
+    expect(seenKinds.has("floodlight-generator")).toBe(true);
+    expect(seenKinds.has("saw-trap")).toBe(true);
+    expect(seenKinds.has("mortar")).toBe(true);
+
+    // 1. Saw Trap shreds adjacent horde
+    expect(sim.cycleNearbyFortificationKind(slot.id, "saw-trap")).toBe(true);
+    expect(sim.buildFortification(slot.id)).toBe(true);
+    sim.spawnHordeAround(slot.x + 1.0, slot.z, 1, false, 0);
+    const sawVictim = sim.enemies[sim.enemies.length - 1];
+    expect(sawVictim).toBeDefined();
+    if (!sawVictim) {
+      throw new Error("Expected sawVictim enemy");
+    }
+    sawVictim.x = slot.x + 1.0;
+    sawVictim.z = slot.z;
+    const hpBeforeSaw = sawVictim.hp;
+    stepFrames(sim, 30, emptyInput());
+    expect(sawVictim.hp).toBeLessThan(hpBeforeSaw);
+
+    // 2. Auto-Turret consumes ammo, overheats, and reloads via repair/reload hold
+    const turretSlot = sim.fortifications[1];
+    expect(turretSlot).toBeDefined();
+    if (turretSlot) {
+      expect(sim.cycleNearbyFortificationKind(turretSlot.id, "auto-turret")).toBe(true);
+      expect(sim.buildFortification(turretSlot.id)).toBe(true);
+      expect(turretSlot.maxAmmo).toBeGreaterThan(0);
+      expect(sim.setFortificationAmmo(turretSlot.id, 3)).toBe(true);
+      const target = sim.spawnSpecialEnemy("goon", turretSlot.x, turretSlot.z + 8);
+      expect(target).not.toBeNull();
+      if (!target) {
+        throw new Error("Expected goon target");
+      }
+      stepFrames(sim, 40, emptyInput());
+      expect(turretSlot.ammo).toBeLessThan(3);
+      expect(target.hp).toBeLessThan(target.maxHp);
+
+      // Depleted turret shows RELOAD prompt & refills on hold
+      sim.enemies = [];
+      sim.setFortificationAmmo(turretSlot.id, 0);
+      turretSlot.hp = turretSlot.maxHp;
+      sim.setPlayerPose(turretSlot.x, turretSlot.z - 1.5, 0, 0);
+      const reloadHud = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+      expect(reloadHud.prompt?.kind).toBe("repair-fortification");
+      expect(reloadHud.prompt?.label).toContain("RELOAD");
+      holdInteract(sim, 0.8);
+      expect(turretSlot.ammo).toBe(turretSlot.maxAmmo);
+    }
+
+    // 3. Mortar launches arcing explosive shells at range & bot respects player-chosen kind
+    const mortarSlot = sim.fortifications[2];
+    expect(mortarSlot).toBeDefined();
+    if (mortarSlot) {
+      expect(sim.cycleNearbyFortificationKind(mortarSlot.id, "mortar")).toBe(true);
+      // Ping unbuilt mortar pad -> bot builds it preserving "mortar" kind!
+      sim.setPlayerPose(mortarSlot.x, mortarSlot.z - 5, 0, 0);
+      const builderBot = sim.squadmates[0];
+      if (builderBot) {
+        builderBot.x = mortarSlot.x;
+        builderBot.z = mortarSlot.z - 2.0;
+        builderBot.spareParts = 4;
+      }
+      sim.activePing = {
+        id: 1,
+        kind: "fortification",
+        x: mortarSlot.x,
+        y: 1,
+        z: mortarSlot.z,
+        label: mortarSlot.label,
+        ttlSec: 10,
+        maxTtlSec: 12,
+        targetEnemyId: null,
+        targetFortId: mortarSlot.id,
+      };
+      stepFrames(sim, 45, emptyInput());
+      expect(mortarSlot.built).toBe(true);
+      expect(mortarSlot.kind).toBe("mortar");
+
+      // Mortar fires shell at distant enemy
+      sim.enemies = [];
+      sim.spawnSpecialEnemy("goon", mortarSlot.x, mortarSlot.z + 16);
+      mortarSlot.fireCooldownSec = 0;
+      sim.step(FIXED_DT, emptyInput());
+      expect(sim.projectiles.some((p) => p.kind === "mortar")).toBe(true);
+      expect(mortarSlot.ammo).toBeLessThan(mortarSlot.maxAmmo);
+    }
+  });
+
+  it("simulates 3-vehicle fleet (Maverick, Thunder, Ambulance), 1P/3P camera toggle, Mechanic Skill-Check repair, Fuel Jerrycans, and Vehicle Clingers (G4)", () => {
+    const sim = new SludgeSquadSimulation("operator", 903);
+    sim.startMission("operator", "sludge-valley");
+    sim.enemies = [];
+
+    // 1. Vehicle selection & Thunder rear-bed Flamethrower + Afterburner Flame Ring
+    sim.selectVehicle("thunder");
+    expect(sim.vehicle.kind).toBe("thunder");
+    sim.setInVehicle(true);
+    sim.setVehiclePose(0, -50, 0, 0);
+
+    // Toggle 1P/3P vehicle camera via dpadDown (crouchTogglePressed while seated)
+    expect(sim.vehicleCameraMode).toBe("chase");
+    sim.step(FIXED_DT, emptyInput({ crouchTogglePressed: true }));
+    expect(sim.vehicleCameraMode).toBe("cab");
+    sim.step(FIXED_DT, emptyInput({ crouchTogglePressed: true }));
+    expect(sim.vehicleCameraMode).toBe("chase");
+
+    // Thunder bed flamethrower ignites nearby horde
+    sim.spawnHordeAround(0, -40, 1, false, 0);
+    const burnTarget = sim.enemies[sim.enemies.length - 1];
+    expect(burnTarget).toBeDefined();
+    if (!burnTarget) {
+      throw new Error("Expected burnTarget");
+    }
+    burnTarget.x = 0;
+    burnTarget.z = -40;
+    sim.vehicle.turretYaw = 0;
+    sim.vehicle.turretPitch = 0;
+    sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+    expect(burnTarget.burnSec).toBeGreaterThan(0);
+
+    // Thunder special activates Afterburner boost + Flame Ring
+    expect(sim.triggerVehicleEmp()).toBe(true);
+    expect(sim.vehicle.boostSec).toBeGreaterThan(2.0);
+    expect(sim.groundFirePatches.length).toBeGreaterThan(0);
+
+    // 2. Ambulance #274 Healing Aura + rear Med-Station
+    sim.selectVehicle("ambulance");
+    expect(sim.vehicle.kind).toBe("ambulance");
+    sim.vehicle.empCooldownSec = 0;
+    sim.player.hp = 60;
+    const ambEv = sim.step(FIXED_DT, emptyInput({ empPressed: true }));
+    expect(ambEv.some((e) => e.type === "ambulance-heal-pulse")).toBe(true);
+    expect(sim.player.hp).toBeGreaterThan(90);
+    expect(sim.vehicle.healAuraSec).toBeGreaterThan(0);
+
+    // Ambulance rear tailgate Med-Station heals & restores medkit
+    sim.setInVehicle(false);
+    sim.setVehiclePose(0, -50, 0, 0);
+    sim.player.hp = 70;
+    sim.player.medkits = 0;
+    sim.vehicle.ammoBoxCooldownSec = 0;
+    sim.setPlayerPose(0, -53.6, 0, 0);
+    const medHud = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    expect(medHud.prompt?.kind).toBe("vehicle-ammo-box");
+    expect(medHud.prompt?.label).toContain("MED-STATION");
+    holdInteract(sim, 0.75);
+    expect(sim.player.medkits).toBe(1);
+    expect(sim.player.hp).toBeGreaterThan(70);
+
+    // 3. Vehicle Clingers (attach up to 4, drag speed, chip armor, peeled by EMP)
+    sim.selectVehicle("maverick");
+    sim.setInVehicle(true);
+    sim.setVehiclePose(0, -48, 0, 0);
+    sim.vehicle.empCooldownSec = 0;
+    sim.enemies = [];
+    const attached = sim.attachVehicleClinger(4);
+    expect(attached).toBe(4);
+    expect(sim.vehicle.clingerCount).toBe(4);
+    const armorBeforeClingers = sim.vehicle.armor;
+    stepFrames(sim, 30, emptyInput());
+    expect(sim.vehicle.armor).toBeLessThan(armorBeforeClingers);
+    expect(sim.triggerVehicleEmp()).toBe(true);
+    expect(sim.vehicle.clingerCount).toBe(0);
+
+    // 4. Carryable Fuel Jerrycans (3 spawned, pick up, carry, pour +65 fuel)
+    expect(sim.fuelCans.length).toBeGreaterThanOrEqual(3);
+    sim.setInVehicle(false);
+    sim.vehicle.fuel = 20;
+    const can = sim.spawnFuelCan(4, -48);
+    sim.setPlayerPose(can.x, can.z - 1.0, 0, 0);
+    const pickupHud = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    expect(pickupHud.prompt?.kind).toBe("pickup-fuel-can");
+    holdInteract(sim, 0.55);
+    expect(sim.player.carryingFuelCanId).toBe(can.id);
+    expect(can.carried).toBe(true);
+
+    // Walk to vehicle and pour fuel
+    sim.setPlayerPose(sim.vehicle.x - 2.4, sim.vehicle.z, Math.PI / 2, 0);
+    const pourHud = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    expect(pourHud.prompt?.kind).toBe("refuel-vehicle");
+    holdInteract(sim, 0.75);
+    expect(sim.player.carryingFuelCanId).toBeNull();
+    expect(can.consumed).toBe(true);
+    expect(sim.vehicle.fuel).toBeGreaterThanOrEqual(85);
+
+    // 5. Mechanic Timing Skill-Check Repair (sweet-spot hit awards instant bonus hull)
+    sim.vehicle.armor = 40;
+    sim.spareParts = 3;
+    sim.setPlayerPose(sim.vehicle.x, sim.vehicle.z + 2.8, Math.PI, 0);
+    // Start holding repair to activate skill-check bar
+    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true, interactOrReloadHeld: true }));
+    expect(sim.repairSkillCheck.active).toBe(true);
+    const hitRes = sim.triggerRepairSkillCheck(true);
+    expect(hitRes).toBe(true);
+    expect(sim.vehicle.armor).toBeGreaterThan(60);
+  });
+
+  it("supports all 7 firearms, 3 melees, 3 throwables, crouch/dodge i-frames, and mission-only explosive self-damage (G3)", () => {
+    const sim = new SludgeSquadSimulation("strike", 904);
+    sim.startMission("strike", "sludge-valley");
+    sim.enemies = [];
+
+    // 1. Custom Loadout: Keris SMG, Casull Revolver, Thumper GL, Katana, Molotov
+    sim.setLoadout({
+      primary: "keris-smg",
+      secondary: "casull-revolver",
+      heavy: "thumper-gl",
+      melee: "katana",
+      throwable: "molotov",
+    });
+    expect(sim.getEquippedWeaponSlots()).toEqual(["keris-smg", "casull-revolver", "thumper-gl"]);
+
+    // Keris SMG rapid fire
+    sim.setActiveWeapon("keris-smg");
+    const smgMagBefore = sim.player.ammo["keris-smg"].mag;
+    sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+    expect(sim.player.ammo["keris-smg"].mag).toBe(smgMagBefore - 1);
+
+    // MK110 Sniper 3-enemy line penetration + ADS rangefinder telemetry
+    sim.setLoadout({ primary: "mk110-sniper" });
+    expect(sim.getEquippedWeaponSlots()).toEqual(["mk110-sniper", "casull-revolver", "thumper-gl"]);
+    sim.setActiveWeapon("mk110-sniper");
+    sim.setPlayerPose(0, -60, 0, 0);
+    const spawnRoamer = (x: number, z: number) => {
+      sim.spawnHordeAround(x, z, 1, false, 0);
+      const spawned = sim.enemies[sim.enemies.length - 1];
+      if (!spawned) {
+        throw new Error("Expected roamer");
+      }
+      spawned.x = x;
+      spawned.z = z;
+      return spawned;
+    };
+    const e1 = spawnRoamer(0, -52);
+    const e2 = spawnRoamer(0, -48);
+    const e3 = spawnRoamer(0, -44);
+    sim.player.fireCooldownSec = 0;
+    stepFrames(sim, 3, emptyInput({ adsHeld: true }));
+    sim.step(FIXED_DT, emptyInput({ adsHeld: true, fireHeld: true }));
+    expect(e1.hp).toBeLessThan(e1.maxHp);
+    expect(e2.hp).toBeLessThan(e2.maxHp);
+    expect(e3.hp).toBeLessThan(e3.maxHp);
+    expect(sim.player.aimTargetDistanceM).toBeGreaterThan(0);
+
+    // Casull Revolver high-impact shot
+    sim.setActiveWeapon("casull-revolver");
+    sim.enemies = [];
+    const revTarget = sim.spawnSpecialEnemy("goon", 0, -52);
+    expect(revTarget).not.toBeNull();
+    if (!revTarget) {
+      throw new Error("Expected revTarget");
+    }
+    sim.setPlayerPose(0, -60, 0, 0);
+    sim.player.fireCooldownSec = 0;
+    sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+    expect(revTarget.hp).toBeLessThan(revTarget.maxHp);
+
+    // Thumper GL launches arcing 40mm grenade projectile
+    sim.setActiveWeapon("thumper-gl");
+    sim.player.fireCooldownSec = 0;
+    sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+    expect(sim.projectiles.some((p) => p.kind === "thumper")).toBe(true);
+
+    // 2. Katana & Fire Axe melees
+    sim.enemies = [];
+    const katanaTarget = spawnRoamer(0, -57.8);
+    sim.setPlayerPose(0, -60, 0, 0);
+    const katanaEv = sim.step(FIXED_DT, emptyInput({ meleePressed: true }));
+    expect(
+      katanaEv.some(
+        (e) => e.type === "melee-swing" && e.meleeWeapon === "katana" && e.hitCount > 0,
+      ),
+    ).toBe(true);
+    expect(katanaTarget.hp).toBeLessThan(katanaTarget.maxHp);
+
+    sim.setLoadout({ melee: "fire-axe" });
+    sim.player.meleeCooldownSec = 0;
+    sim.player.meleeSwingSec = 0;
+    const axeTarget = sim.spawnSpecialEnemy("goon", 0, -57.6);
+    expect(axeTarget).not.toBeNull();
+    if (!axeTarget) {
+      throw new Error("Expected axeTarget");
+    }
+    sim.step(FIXED_DT, emptyInput({ meleePressed: true }));
+    expect(axeTarget.hp).toBeLessThan(axeTarget.maxHp);
+    expect(axeTarget.staggerSec).toBeGreaterThan(0);
+
+    // 3. Molotov shatters into fire pool & Bait Grenade lures horde within 24m
+    sim.enemies = [];
+    sim.projectiles = [];
+    sim.groundFirePatches = [];
+    sim.setLoadout({ throwable: "molotov" });
+    sim.player.meleeSwingSec = 0;
+    sim.player.meleeHitstopSec = 0;
+    sim.player.grenades = 3;
+    sim.player.grenadeCooldownSec = 0;
+    sim.step(FIXED_DT, emptyInput({ grenadePressed: true }));
+    expect(sim.projectiles.some((p) => p.kind === "molotov")).toBe(true);
+    const molotovEv = stepFrames(sim, 90, emptyInput());
+    expect(molotovEv.some((e) => e.type === "molotov-shatter")).toBe(true);
+    expect(sim.groundFirePatches.length).toBeGreaterThan(0);
+
+    sim.setLoadout({ throwable: "bait-grenade" });
+    sim.enemies = [];
+    sim.setPlayerPose(0, -60, 0, 0);
+    sim.player.grenadeCooldownSec = 0;
+    sim.step(FIXED_DT, emptyInput({ grenadePressed: true }));
+    expect(sim.projectiles.some((p) => p.kind === "bait-grenade")).toBe(true);
+    stepFrames(sim, 60, emptyInput());
+    expect(sim.baitLure.active).toBe(true);
+    const luredZombie = spawnRoamer(sim.baitLure.x + 8, sim.baitLure.z);
+    const initBaitDist = Math.hypot(luredZombie.x - sim.baitLure.x, luredZombie.z - sim.baitLure.z);
+    stepFrames(sim, 25, emptyInput());
+    const afterBaitDist = Math.hypot(
+      luredZombie.x - sim.baitLure.x,
+      luredZombie.z - sim.baitLure.z,
+    );
+    expect(afterBaitDist).toBeLessThan(initBaitDist);
+
+    // 4. Crouch & Dodge i-frames
+    sim.setCrouching(true);
+    expect(sim.player.crouching).toBe(true);
+    sim.setCrouching(false);
+    expect(sim.triggerDodge(1, 0)).toBe(true);
+    expect(sim.player.dodgeSec).toBeGreaterThan(0.15);
+    const hpBeforeDodgeHit = sim.player.hp;
+    sim.triggerPlayerHurtFrom(5, sim.player.z, 30);
+    expect(sim.player.hp).toBe(hpBeforeDodgeHit);
+
+    // 5. Attenuated explosive self-damage in mission vs skipped in Hub
+    sim.player.dodgeSec = 0;
+    sim.player.hp = 100;
+    const barrel = sim.barrels.find((b) => !b.exploded);
+    if (barrel) {
+      sim.setPlayerPose(barrel.x, barrel.z - 3.0, 0, 0.25);
+      sim.setActiveWeapon("assault-rifle");
+      sim.player.fireCooldownSec = 0;
+      sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+      expect(barrel.exploded).toBe(true);
+      expect(sim.player.hp).toBeLessThan(100);
+      expect(sim.player.hp).toBeGreaterThanOrEqual(72);
+    }
+
+    sim.enterHub("strike");
+    sim.player.hp = 100;
+    const hubBarrel = sim.barrels.find((b) => !b.exploded);
+    if (hubBarrel) {
+      sim.setPlayerPose(hubBarrel.x, hubBarrel.z - 3.0, 0, 0.25);
+      sim.player.fireCooldownSec = 0;
+      sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+      expect(hubBarrel.exploded).toBe(true);
+      expect(sim.player.hp).toBe(100);
+    }
+  });
+
+  it("applies Class XP, all 8 Lv 5/10/15 Skill Morphs, kill-accelerated skill recharge, and Sludgite weapon rarity upgrades (G1/G2)", () => {
+    const sim = new SludgeSquadSimulation("strike", 905);
+    sim.grantSludgite(500);
+    expect(sim.sludgite).toBe(500);
+    expect(sim.upgradeWeaponRarity("assault-rifle")).toBe(true);
+    expect(sim.weaponTiers["assault-rifle"]).toBe(1);
+    expect(sim.sludgite).toBeLessThan(500);
+
+    // Level 15 Mastery reduces cooldown by 15%
+    sim.grantClassXp("strike", 4000);
+    sim.setSkillMorph("strike", "strike-shatterblast");
+    sim.startMission("strike", "sludge-valley");
+    sim.enemies = [];
+    sim.setPlayerPose(0, -60, 0, 0);
+    sim.spawnSpecialEnemy("goon", 0, -50);
+    sim.triggerClassSkill();
+    expect(sim.player.skillCooldownSec).toBeLessThan(14);
+    const shatterEv = stepFrames(sim, 45, emptyInput());
+    expect(shatterEv.filter((e) => e.type === "explosion" && e.kind === "fireball").length).toBe(4);
+
+    // Kill accelerates active skill cooldown (-0.75s regular)
+    const spawnRoamer = (x: number, z: number) => {
+      sim.spawnHordeAround(x, z, 1, false, 0);
+      const spawned = sim.enemies[sim.enemies.length - 1];
+      if (!spawned) {
+        throw new Error("Expected roamer");
+      }
+      spawned.x = x;
+      spawned.z = z;
+      return spawned;
+    };
+    sim.player.skillCooldownSec = 8.0;
+    const killTarget = spawnRoamer(0, -54);
+    killTarget.hp = 1;
+    sim.setPlayerPose(0, -60, 0, 0);
+    sim.player.fireCooldownSec = 0;
+    sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+    expect(sim.player.skillCooldownSec).toBeLessThanOrEqual(7.3);
+
+    // Strike Lv 10 Plasma Sentinel Orb
+    sim.setSkillMorph("strike", "strike-sentinel");
+    sim.player.skillCooldownSec = 0;
+    sim.triggerClassSkill();
+    expect(sim.drone.active).toBe(true);
+
+    // Operator EMP Arc Drone & Overclock
+    sim.startMission("operator", "sludge-valley");
+    sim.setSkillMorph("operator", "operator-emp-drone");
+    sim.enemies = [];
+    const empTarget = spawnRoamer(sim.player.x + 3, sim.player.z + 3);
+    sim.triggerClassSkill();
+    stepFrames(sim, 80, emptyInput());
+    expect(sim.drone.active).toBe(true);
+    expect(empTarget.hp).toBeLessThan(empTarget.maxHp);
+
+    // Medic Emergency Aid revives downed bot & Overcharge Dome heals above 100 up to 140
+    sim.startMission("medic", "sludge-valley");
+    sim.setSkillMorph("medic", "medic-emergency-aid");
+    expect(sim.setSquadmateDowned(0, true)).toBe(true);
+    sim.triggerClassSkill();
+    expect(sim.squadmates[0]?.downed).toBe(false);
+
+    sim.setSkillMorph("medic", "medic-overcharge-dome");
+    sim.player.skillCooldownSec = 0;
+    sim.player.hp = 100;
+    sim.triggerClassSkill();
+    stepFrames(sim, 40, emptyInput());
+    expect(sim.player.hp).toBeGreaterThan(100);
+
+    // Defender Aegis mobile dome follows player & reduces incoming damage by 35%
+    sim.startMission("defender", "sludge-valley");
+    sim.setSkillMorph("defender", "defender-aegis");
+    sim.triggerClassSkill();
+    sim.setPlayerPose(4, -55, 0, 0);
+    sim.step(FIXED_DT, emptyInput());
+    expect(sim.barricade.x).toBeCloseTo(sim.player.x, 1);
+    sim.player.hp = 100;
+    sim.triggerPlayerHurtFrom(4, -50, 20);
+    expect(sim.player.hp).toBe(87); // 20 * 0.65 = 13 dmg
+
+    // Defender Triad wide 8.5m shock perimeter
+    sim.setSkillMorph("defender", "defender-triad");
+    sim.player.skillCooldownSec = 0;
+    sim.enemies = [];
+    sim.setPlayerPose(0, -60, 0, 0);
+    sim.triggerClassSkill();
+    const triadTarget = spawnRoamer(sim.barricade.x + 7.5, sim.barricade.z);
+    stepFrames(sim, 20, emptyInput());
+    expect(triadTarget.hp).toBeLessThan(triadTarget.maxHp);
+
+    // Mission completion commits Sludgite & Class XP rewards
+    const prevSludgite = sim.sludgite;
+    const prevXp = sim.classXp.defender;
+    sim.triggerVictory();
+    expect(sim.lastEarnedSludgite).toBeGreaterThan(0);
+    expect(sim.lastEarnedXp).toBeGreaterThan(0);
+    expect(sim.sludgite).toBeGreaterThan(prevSludgite);
+    expect(sim.classXp.defender).toBeGreaterThan(prevXp);
+  });
+
+  it("simulates Skunk aura + tank pop, Snare vine root + rescue, Stalker laser sniper, 2-whisker avoidance, and zero-alloc HUD snapshot (G7)", () => {
+    const sim = new SludgeSquadSimulation("strike", 906);
+    sim.startMission("strike", "sludge-valley");
+    sim.enemies = [];
+
+    // 1. Skunk buffs nearby ally; dorsal tank hit pops tank & strips aura
+    const spawnRoamer = (x: number, z: number) => {
+      sim.spawnHordeAround(x, z, 1, false, 0);
+      const spawned = sim.enemies[sim.enemies.length - 1];
+      if (!spawned) {
+        throw new Error("Expected roamer");
+      }
+      spawned.x = x;
+      spawned.z = z;
+      return spawned;
+    };
+    const skunk = sim.spawnSpecialEnemy("skunk", 0, -52);
+    expect(skunk).not.toBeNull();
+    if (!skunk) {
+      throw new Error("Expected skunk");
+    }
+    const ally = spawnRoamer(3, -52);
+    expect(skunk.tankIntact).toBe(true);
+    sim.step(FIXED_DT, emptyInput());
+    expect(ally.skunkBuffedSec).toBeGreaterThan(0);
+
+    // Shoot Skunk dorsal tank height to pop it
+    sim.setPlayerPose(0, -58, 0, 0.04);
+    sim.setActiveWeapon("mk110-sniper");
+    sim.player.fireCooldownSec = 0;
+    const popEv = sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+    expect(skunk.tankIntact).toBe(false);
+    expect(popEv.some((e) => e.type === "skunk-hiss")).toBe(true);
+    expect(ally.staggerSec).toBeGreaterThan(0);
+
+    // 2. Snare roots player & melee frees player (or bot prioritizes Snare)
+    sim.enemies = [];
+    sim.setPlayerPose(0, -60, 0, 0);
+    const snare = sim.spawnSpecialEnemy("snare", 0, -55);
+    expect(snare).not.toBeNull();
+    if (!snare) {
+      throw new Error("Expected snare");
+    }
+    snare.attackCooldownSec = 0;
+    const snareEv = sim.step(FIXED_DT, emptyInput());
+    expect(snareEv.some((e) => e.type === "snare-vine-snap")).toBe(true);
+    expect(sim.player.snaredByEnemyId).toBe(snare.id);
+
+    // Two melee swings cut the vine free (35 + 35 >= 65 break HP)
+    sim.player.meleeCooldownSec = 0;
+    sim.step(FIXED_DT, emptyInput({ meleePressed: true }));
+    sim.player.meleeCooldownSec = 0;
+    sim.player.meleeSwingSec = 0;
+    sim.step(FIXED_DT, emptyInput({ meleePressed: true }));
+    expect(sim.player.snaredByEnemyId).toBeNull();
+
+    // 3. Stalker locks 1.45s red laser telegraph and fires lethal spike
+    sim.enemies = [];
+    sim.setPlayerPose(0, -60, 0, 0);
+    const stalker = sim.spawnSpecialEnemy("stalker", 0, -34);
+    expect(stalker).not.toBeNull();
+    if (!stalker) {
+      throw new Error("Expected stalker");
+    }
+    stalker.attackCooldownSec = 0;
+    const stalkerEv = sim.step(FIXED_DT, emptyInput());
+    expect(stalkerEv.some((e) => e.type === "stalker-screech")).toBe(true);
+    expect(stalker.stalkerTelegraphSec).toBeGreaterThan(1.3);
+
+    sim.player.hp = 100;
+    stepFrames(sim, Math.ceil(1.6 / FIXED_DT), emptyInput());
+    expect(sim.player.hp).toBeLessThan(100);
+
+    // 4. 2-Whisker obstacle avoidance steers enemy around a collider
+    sim.enemies = [];
+    const box = sim.world.colliders.find((c) => c.kind !== "blast-gate" && c.minZ < -20);
+    if (box) {
+      const cx = (box.minX + box.maxX) * 0.5;
+      sim.setPlayerPose(cx, box.minZ - 4, 0, 0);
+      const walker = spawnRoamer(cx, box.maxZ + 0.9);
+      stepFrames(sim, 30, emptyInput());
+      expect(walker.stuckSec > 0 || Math.abs(walker.x - cx) > 0.15).toBe(true);
+    }
+
+    // 5. Zero-alloc getHudSnapshot() returns exact same snapshot object & populates new telemetry
+    sim.setBarracksTab("loadout");
+    sim.setJukeboxTrack("boss");
+    const snapA = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    const snapB = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    expect(snapA).toBe(snapB);
+    expect(snapA.compassPois?.length ?? 0).toBeGreaterThan(0);
+    expect(snapA.squadDebrief?.length).toBe(4);
+    expect(snapA.barracksTab).toBe("loadout");
+    expect(snapA.jukeboxTrack).toBe("boss");
+  });
+
+  it("unifies context prompt vs hold priority, relaxes repair cone, uses 1.8s/1.35s repair windows, and guards damageEnemy & progression caps", () => {
+    const sim = new SludgeSquadSimulation("strike", 951);
+    sim.startMission("strike", "sludge-valley");
+    sim.godMode = true;
+    sim.enemies = [];
+    sim.setVehiclePose(0, -50, 0, 0);
+
+    // 1. Revive outranks refuel-vehicle in BOTH prompt and active hold target
+    const fuelCan = sim.spawnFuelCan(0, -50);
+    fuelCan.carried = true;
+    sim.player.carryingFuelCanId = fuelCan.id;
+    const mate = sim.squadmates[0];
+    expect(mate).toBeDefined();
+    if (mate) {
+      mate.downed = true;
+      mate.hp = 0;
+      mate.bleedoutSec = 20;
+      mate.x = -2.2;
+      mate.z = -50;
+    }
+    sim.setPlayerPose(-2.2, -50, Math.PI * 0.5, 0);
+    const revPriorityHud = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    expect(revPriorityHud.prompt?.kind).toBe("revive-squadmate");
+    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true, interactOrReloadHeld: true }));
+    expect(sim.interactHoldKind).toBe("revive-squadmate");
+    sim.step(FIXED_DT, emptyInput());
+    if (mate) {
+      mate.downed = false;
+      mate.hp = mate.maxHp;
+      mate.x = 12;
+      mate.z = -50;
+    }
+
+    // 2. Fuel can pickup next to vehicle side door outranks enter-vehicle in BOTH prompt and hold
+    sim.player.carryingFuelCanId = null;
+    fuelCan.carried = false;
+    fuelCan.consumed = false;
+    fuelCan.x = -2.2;
+    fuelCan.z = -50;
+    sim.setPlayerPose(-2.2, -50, Math.PI * 0.5, 0);
+    const fuelPriorityHud = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    expect(fuelPriorityHud.prompt?.kind).toBe("pickup-fuel-can");
+    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true, interactOrReloadHeld: true }));
+    expect(sim.interactHoldKind).toBe("pickup-fuel-can");
+    sim.step(FIXED_DT, emptyInput());
+    fuelCan.consumed = true;
+
+    // 3. Relaxed damaged vehicle repair facing cone (dotToCenter >= -0.25) outranks nearby 360° fort pad
+    //    and uses 1.8s hold window (Strike) vs 1.35s hold window (Operator)
+    sim.vehicle.armor = Math.round(sim.vehicle.maxArmor * 0.4);
+    sim.spareParts = 4;
+    const fortPad = sim.fortifications[0];
+    expect(fortPad).toBeDefined();
+    if (fortPad) {
+      fortPad.built = false;
+      fortPad.x = 0;
+      fortPad.z = -47.2;
+    }
+    // Stand at front hood (local z = +2.6) facing perpendicular-ish (yaw = +1.72 -> dotToCenter ≈ -0.15)
+    sim.setPlayerPose(0, -47.4, 1.72, 0);
+    const repairHud = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    expect(repairHud.prompt?.kind).toBe("repair-vehicle");
+    expect(repairHud.interactHoldDurationSec).toBeCloseTo(1.8, 2);
+
+    // Holding for 0.9s keeps repair skill-check active (does NOT prematurely finish!)
+    holdInteract(sim, 0.9, false);
+    expect(sim.interactHoldKind).toBe("repair-vehicle");
+    expect(sim.repairSkillCheck.active).toBe(true);
+    expect(sim.vehicle.armor).toBe(Math.round(sim.vehicle.maxArmor * 0.4));
+    // Complete remaining hold
+    holdInteract(sim, 1.0, true);
+    expect(sim.vehicle.armor).toBeGreaterThan(Math.round(sim.vehicle.maxArmor * 0.7));
+
+    // Operator class gets 1.35s repair hold window
+    const opSim = new SludgeSquadSimulation("operator", 952);
+    opSim.startMission("operator", "sludge-valley");
+    opSim.enemies = [];
+    opSim.setVehiclePose(0, -50, 0, 0);
+    opSim.vehicle.armor = Math.round(opSim.vehicle.maxArmor * 0.4);
+    opSim.setPlayerPose(0, -47.4, 1.72, 0);
+    const opRepairHud = opSim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    expect(opRepairHud.prompt?.kind).toBe("repair-vehicle");
+    expect(opRepairHud.interactHoldDurationSec).toBeCloseTo(1.35, 2);
+
+    // 4. damageEnemy ignores NaN, Infinity, 0, and negative amounts
+    sim.spawnHordeAround(0, -35, 1, false, 0);
+    const enemy = sim.enemies[0];
+    expect(enemy).toBeDefined();
+    if (enemy) {
+      const hpBefore = enemy.hp;
+      const internal = sim as unknown as {
+        damageEnemy: (
+          target: typeof enemy,
+          amount: number,
+          crit: boolean,
+          roadkill: boolean,
+          melee: boolean,
+          knockX: number,
+          knockZ: number,
+          knockback: number,
+        ) => boolean;
+      };
+      expect(internal.damageEnemy(enemy, Number.NaN, false, false, false, 0, 1, 0)).toBe(true);
+      expect(
+        internal.damageEnemy(enemy, Number.POSITIVE_INFINITY, false, false, false, 0, 1, 0),
+      ).toBe(true);
+      expect(internal.damageEnemy(enemy, -50, false, false, false, 0, 1, 0)).toBe(true);
+      expect(internal.damageEnemy(enemy, 0, false, false, false, 0, 1, 0)).toBe(true);
+      expect(enemy.alive).toBe(true);
+      expect(enemy.hp).toBe(hpBefore);
+    }
+
+    // 5. Progression sludgite & classXp safely cap at 9,999,999 and reject non-finite values
+    sim.grantSludgite(Number.NaN);
+    sim.grantSludgite(-100);
+    sim.grantSludgite(50_000_000);
+    expect(sim.sludgite).toBe(9_999_999);
+    sim.grantClassXp("strike", Number.POSITIVE_INFINITY);
+    sim.grantClassXp("strike", 50_000_000);
+    expect(sim.classXp.strike).toBe(9_999_999);
   });
 });

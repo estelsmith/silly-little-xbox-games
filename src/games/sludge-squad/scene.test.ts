@@ -22,9 +22,9 @@ import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import { SludgeSquadAudio } from "./audio.ts";
 import { GAME_ID, PLAYER_EYE_HEIGHT } from "./constants.ts";
-import { ToxicEntitiesRenderer } from "./entities3d.ts";
+import { ToxicEntitiesRenderer, VEHICLE_CAB_EYE_OFFSETS } from "./entities3d.ts";
 import { mountSludgeSquad } from "./index.ts";
-import { TOXIC_MODEL_IDS } from "./modelCatalog.ts";
+import { TOXIC_MODEL_IDS, ToxicModelCatalog } from "./modelCatalog.ts";
 import { createTransparentSubMeshComparator } from "./sceneController.ts";
 import { loadProgress } from "./storage.ts";
 import { ToxicViewmodelRenderer } from "./viewmodels.ts";
@@ -571,7 +571,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect(initialState?.["mode"]).toBe("hub");
     expect(initialState?.["hubModal"]).toBe("none");
     expect(initialState?.["operationId"]).toBe("sludge-valley");
-    expect(initialState?.["totalModels"]).toBe(41);
+    expect(initialState?.["totalModels"]).toBe(52);
     expect(initialState?.["totalModels"]).toBe(TOXIC_MODEL_IDS.length);
     expect(initialState?.["modelsReady"]).toBe(true);
     expect(Number(initialState?.["activeLights"])).toBeLessThanOrEqual(4);
@@ -610,11 +610,22 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     debug.invoke("stepFrame");
     expect(debug.getState()?.["classId"]).toBe("strike");
 
+    // LB/RB switches between the 4 Outpost Barracks tabs (PLAY -> CLASS -> PLAY)
     inputCtrl.setJustPressed({ bumperRight: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["barracksTab"]).toBe("class");
+
+    inputCtrl.setJustPressed({ bumperLeft: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["barracksTab"]).toBe("play");
+
+    // Move down to class row, select operator, then move down to Deploy button and press Confirm to deploy
+    inputCtrl.setJustPressed({ down: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ right: true });
     debug.invoke("stepFrame");
     expect(debug.getState()?.["classId"]).toBe("operator");
 
-    // Move down to Deploy button and press Confirm to deploy
     inputCtrl.setJustPressed({ down: true });
     debug.invoke("stepFrame");
     expect(debug.getState()?.["barracksFocusSection"]).toBe("deploy");
@@ -830,7 +841,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     await vi.waitFor(() => {
       expect(debug.getState()?.["modelsReady"]).toBe(true);
     });
-    expect(debug.getState()?.["loadedModels"]).toBe(41);
+    expect(debug.getState()?.["loadedModels"]).toBe(52);
     expect(debug.getState()?.["totalModels"]).toBe(TOXIC_MODEL_IDS.length);
 
     const active = debug.getActive();
@@ -1476,7 +1487,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect(debug.getState()?.["loading"]).toBe(false);
     expect(debug.getState()?.["loadingProgress"]).toBe(1);
     expect(debug.getState()?.["modelsReady"]).toBe(true);
-    expect(debug.getState()?.["loadedModels"]).toBe(41);
+    expect(debug.getState()?.["loadedModels"]).toBe(52);
     expect(debug.getState()?.["loadedModels"]).toBe(TOXIC_MODEL_IDS.length);
     expect(debug.getState()?.["mode"]).toBe("hub");
     expect(loadingOverlay?.classList.contains("visible")).toBe(false);
@@ -2242,7 +2253,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
       expect(debug.getState()?.["spareParts"]).toBe(4);
 
       expect(actions?.["buildFortification"]?.(0)).toBe(true);
-      expect(actions?.["buildFortification"]?.("fort-center-wire")).toBe(true);
+      expect(actions?.["buildFortification"]?.("fort-lot-center")).toBe(true);
       expect(debug.getState()?.["fortificationsBuilt"]).toBe(2);
       expect(debug.getState()?.["spareParts"]).toBe(1);
 
@@ -2869,7 +2880,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     );
 
     const actions1 = debug.getActive()?.actions;
-    expect(debug.getState()?.["totalModels"]).toBe(41);
+    expect(debug.getState()?.["totalModels"]).toBe(52);
     expect(debug.getState()?.["audioMuted"]).toBe(false);
     expect(debug.getState()?.["lookSensitivity"]).toBe("medium");
     expect(debug.getState()?.["invertY"]).toBe(false);
@@ -2922,13 +2933,46 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect(debug.getState()?.["invertY"]).toBe(true);
     expect(loadProgress(storage).invertY).toBe(true);
 
-    // Down from row 6 wraps back to row 0; Up wraps back to row 6
+    // Move through new Pause audio/subtitle rows (7: SFX, 8: MUSIC, 9: VOICE, 10: SUBTITLES)
+    inputCtrl.setJustPressed({ down: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["focusIndex"]).toBe(7);
+    inputCtrl.setJustPressed({ left: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["sfxVolume"]).toBeCloseTo(0.9, 2);
+    expect(loadProgress(storage).sfxVolume).toBeCloseTo(0.9, 2);
+
+    inputCtrl.setJustPressed({ down: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["focusIndex"]).toBe(8);
+    inputCtrl.setJustPressed({ left: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["musicVolume"]).toBeCloseTo(0.9, 2);
+    expect(loadProgress(storage).musicVolume).toBeCloseTo(0.9, 2);
+
+    inputCtrl.setJustPressed({ down: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["focusIndex"]).toBe(9);
+    inputCtrl.setJustPressed({ left: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["voiceVolume"]).toBeCloseTo(0.9, 2);
+    expect(loadProgress(storage).voiceVolume).toBeCloseTo(0.9, 2);
+
+    inputCtrl.setJustPressed({ down: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["focusIndex"]).toBe(10);
+    inputCtrl.setJustPressed({ confirm: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["subtitlesEnabled"]).toBe(false);
+    expect(loadProgress(storage).subtitlesEnabled).toBe(false);
+
+    // Down from row 10 wraps back to row 0; Up wraps back to row 10
     inputCtrl.setJustPressed({ down: true });
     debug.invoke("stepFrame");
     expect(debug.getState()?.["focusIndex"]).toBe(0);
     inputCtrl.setJustPressed({ up: true });
     debug.invoke("stepFrame");
-    expect(debug.getState()?.["focusIndex"]).toBe(6);
+    expect(debug.getState()?.["focusIndex"]).toBe(10);
 
     inputCtrl.setJustPressed({});
     actions1?.["closePause"]?.();
@@ -2958,7 +3002,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
           explosionSmokeInstances: number;
         }
       | undefined;
-    expect(renderStats?.totalModels).toBe(41);
+    expect(renderStats?.totalModels).toBe(52);
     expect(renderStats?.activeLights).toBeLessThanOrEqual(4);
     expect(typeof renderStats?.activeMeshes).toBe("number");
     expect(typeof renderStats?.drawCalls).toBe("number");
@@ -3489,6 +3533,328 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect(callAtDowned?.lowHpActive).toBe(true);
     expect(callAtDowned?.lowHpIntensity).toBe(1);
     syncSpy.mockRestore();
+
+    handle.dispose();
+  });
+
+  it("orchestrates multi-biome switching, 1P Cab/3P Chase vehicle camera toggle, Sniper 24-deg ADS FOV zoom, 4-tab Barracks persistence, and all Wave 3B debug actions with zero disposal leaks", () => {
+    const { doc, container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createChannelAwareInput();
+    const storage = createMemoryStorage();
+    const engineRef: { current: NullEngine | null } = { current: null };
+
+    const handle = mountSludgeSquad(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => {
+          const engine = new NullEngine();
+          engineRef.current = engine;
+          return engine;
+        },
+        storage,
+        startInTitle: true,
+      },
+    );
+
+    const actions = debug.getActive()?.actions;
+    expect(actions).toBeDefined();
+    expect(engineRef.current?.scenes[0]?.activeCamera?.maxZ).toBe(225);
+
+    // 1. 4-tab Outpost Barracks progression, Skill Morph unlock, Loadout, Sludgite Armory upgrade & Jukebox persistence
+    actions?.["openBarracksTab"]?.("class");
+    expect(debug.getState()?.["barracksTab"]).toBe("class");
+
+    const granted = actions?.["grantSludgiteAndXp"]?.(400, 2600, "strike") as
+      { sludgite: number; classId: string; xp: number } | undefined;
+    expect(granted?.sludgite).toBe(400);
+    expect(granted?.xp).toBe(2600);
+    expect(loadProgress(storage).sludgite).toBe(400);
+    expect(loadProgress(storage).classXp?.strike).toBe(2600);
+
+    expect(actions?.["setSkillMorph"]?.("strike", "strike-shatterblast")).toBe(true);
+    expect(loadProgress(storage).selectedMorphs?.strike).toBe("strike-shatterblast");
+
+    actions?.["openBarracksTab"]?.("loadout");
+    expect(debug.getState()?.["barracksTab"]).toBe("loadout");
+    actions?.["setLoadout"]?.({
+      primary: "mk110-sniper",
+      secondary: "casull-revolver",
+      heavy: "thumper-gl",
+      melee: "katana",
+      throwable: "molotov",
+    });
+    expect(debug.getState()?.["equippedMelee"]).toBe("katana");
+    expect(debug.getState()?.["equippedThrowable"]).toBe("molotov");
+    expect(loadProgress(storage).selectedLoadout?.primary).toBe("mk110-sniper");
+
+    actions?.["openBarracksTab"]?.("armory");
+    expect(debug.getState()?.["barracksTab"]).toBe("armory");
+    expect(actions?.["upgradeWeaponTier"]?.("mk110-sniper")).toBe(true);
+    expect(loadProgress(storage).weaponTiers?.["mk110-sniper"]).toBe(1);
+    expect(loadProgress(storage).sludgite).toBe(360);
+
+    expect(actions?.["setJukeboxTrack"]?.("boss")).toBe("boss");
+    expect(debug.getState()?.["jukeboxTrack"]).toBe("boss");
+
+    // 2. Multi-biome operation deployment: OP 02 Daylight Church + Thunder + 1P Cab camera toggle
+    actions?.["startOperation"]?.("church-damned", "strike", "thunder");
+    expect(debug.getState()?.["mode"]).toBe("playing");
+    expect(debug.getState()?.["biomeId"]).toBe("church-damned");
+    expect(debug.getState()?.["vehicleKind"]).toBe("thunder");
+    expect(Number(debug.getState()?.["activeLights"])).toBeLessThanOrEqual(4);
+    expect(engineRef.current?.scenes[0]?.activeCamera?.maxZ).toBe(225);
+
+    actions?.["enterVehicle"]?.();
+    debug.invoke("stepFrame");
+    const chaseCam = debug.getState()?.["camera"] as { x: number; y: number; z: number };
+    expect(debug.getState()?.["vehicleCameraMode"]).toBe("chase");
+
+    // Toggle 1P Cab camera via SharedInput dpadDown (3 on KBM / D-Pad Down on Xbox)
+    inputCtrl.setKeyboard({ justPressed: { dpadDown: true } });
+    debug.invoke("stepFrame");
+    inputCtrl.setKeyboard({});
+    expect(debug.getState()?.["vehicleCameraMode"]).toBe("cab");
+    const cabCam = debug.getState()?.["camera"] as { x: number; y: number; z: number; fov: number };
+    expect(cabCam.y).not.toBeCloseTo(chaseCam.y, 1);
+    expect(cabCam.fov).toBeCloseTo(0.98, 2);
+
+    // Toggle back to 3P Chase via debug action
+    expect(actions?.["setVehicleCameraMode"]?.("chase")).toBe("chase");
+    expect(debug.getState()?.["vehicleCameraMode"]).toBe("chase");
+    expect(actions?.["attachVehicleClinger"]?.(2)).toBeGreaterThanOrEqual(1);
+
+    // Church wave & Gallagher shockwave
+    expect(actions?.["setChurchWave"]?.(2)).toBe(2);
+    actions?.["triggerGallagherShockwave"]?.();
+
+    // 3. OP 03 Neon Motel + Ambulance #274 + Cataclysm Crimson + Sniper 24-deg ADS FOV zoom + Special Infected
+    actions?.["startOperation"]?.("neon-motel", "medic", "ambulance");
+    expect(debug.getState()?.["biomeId"]).toBe("neon-motel");
+    expect(debug.getState()?.["vehicleKind"]).toBe("ambulance");
+    expect(actions?.["triggerCataclysm"]?.()).toBe(true);
+    expect(debug.getState()?.["sludgeEyePhase"]).toBe("cataclysm");
+    expect(debug.getState()?.["cataclysmStormActive"]).toBe(true);
+    expect(Number(debug.getState()?.["activeLights"])).toBeLessThanOrEqual(4);
+
+    // Spawn Skunk, Snare, Stalker and check Sniper ADS FOV zoom & rangefinder
+    const specials = actions?.["spawnSpecials"]?.() as string[];
+    expect(specials).toEqual(["skunk", "snare", "stalker"]);
+
+    actions?.["setSniperAds"]?.(true);
+    const sniperCam = debug.getState()?.["camera"] as { fov: number };
+    expect(debug.getState()?.["activeWeapon"]).toBe("mk110-sniper");
+    expect(debug.getState()?.["sniperScopeActive"]).toBe(true);
+    expect(sniperCam.fov).toBeCloseTo(0.42, 2);
+    expect(Number(debug.getState()?.["sniperRangeM"])).toBeGreaterThan(0);
+
+    // Exit Sniper ADS restores base FPS FOV cleanly
+    actions?.["setSniperAds"]?.(false);
+    expect(debug.getState()?.["sniperScopeActive"]).toBe(false);
+    expect((debug.getState()?.["camera"] as { fov: number }).fov).toBeCloseTo(0.96, 2);
+
+    // Crouch lowers camera eye height & dodge executes cleanly
+    actions?.["setCrouching"]?.(true);
+    const crouchedPlayer = debug.getState()?.["player"] as { y: number; crouching: boolean };
+    expect(crouchedPlayer.crouching).toBe(true);
+    expect((debug.getState()?.["camera"] as { y: number }).y).toBeCloseTo(
+      crouchedPlayer.y + 1.18,
+      1,
+    );
+    expect(typeof actions?.["triggerDodge"]?.()).toBe("boolean");
+
+    // Fortification cycling, ammo override, fuel cans, and repair skill-check
+    expect(actions?.["cycleFortificationKind"]?.(0, "mortar")).toBe(true);
+    actions?.["buildFortification"]?.(0);
+    expect(actions?.["setFortificationAmmo"]?.(0, 4)).toBe(true);
+    expect(actions?.["spawnFuelCan"]?.(0, -60)).toBeTruthy();
+    expect(actions?.["giveFuelCan"]?.()).toBe(true);
+    expect(typeof actions?.["triggerRepairSkillCheck"]?.(true)).toBe("boolean");
+
+    // Clean disposal leaves zero listeners & clears debug handle
+    const canvasEl = rawContainer.findOne((el) => el.tagName === "CANVAS");
+    handle.dispose();
+    expect(debug.getActive()).toBeNull();
+    expect(doc.listeners.get("pointerlockchange") ?? []).toHaveLength(0);
+    expect(doc.listeners.get("mousemove") ?? []).toHaveLength(0);
+    expect(canvasEl?.listeners.get("pointerdown") ?? []).toHaveLength(0);
+  });
+
+  it("positions 1P cab camera cleanly ahead of opaque windshields for all 3 vehicles, disables fallback cabs, and instances special VFX", () => {
+    // 1. Direct verification of VEHICLE_CAB_EYE_OFFSETS & getVehicleCabCameraPose across all 3 vehicles
+    const cabFrontZByVehicle = {
+      maverick: 0.8,
+      thunder: 0.88,
+      ambulance: 1.52,
+    } as const;
+
+    const unitEngine = new NullEngine();
+    const unitScene = new Scene(unitEngine);
+    const unitCatalog = new ToxicModelCatalog(unitScene);
+    const entities = new ToxicEntitiesRenderer(unitScene, unitCatalog);
+
+    for (const kind of ["maverick", "thunder", "ambulance"] as const) {
+      const offset = VEHICLE_CAB_EYE_OFFSETS[kind];
+      // Must sit >= 0.10m forward of each .glb's opaque cab front (> camera.minZ = 0.08m)
+      expect(offset.z).toBeGreaterThanOrEqual(cabFrontZByVehicle[kind] + 0.1);
+      expect(offset.y).toBeGreaterThanOrEqual(1.75);
+
+      const pose = entities.getVehicleCabCameraPose({
+        kind,
+        x: 10,
+        y: 2,
+        z: -20,
+        vx: 0,
+        vz: 0,
+        yaw: 0,
+        speed: 0,
+        steerAngle: 0,
+        wheelSpin: 0,
+        wheelSlip: 0,
+        pitchTilt: 0,
+        rollTilt: 0,
+        armor: 300,
+        maxArmor: 300,
+        fuel: 100,
+        maxFuel: 100,
+        disabledSec: 0,
+        boostSec: 0,
+        boostCooldownSec: 0,
+        empCooldownSec: 0,
+        empFlashSec: 0,
+        healAuraSec: 0,
+        hornCooldownSec: 0,
+        mudDepth: 0.5,
+        braking: false,
+        hoodGoreLevel: 0,
+        turretYaw: 2.5,
+        turretPitch: 0.1,
+        turretAimYaw: 0,
+        turretAimPitch: 0,
+        turretCooldownSec: 0,
+        turretHeat: 0,
+        turretOverheated: false,
+        turretRecoilLeft: 0,
+        turretRecoilRight: 0,
+        ammoBoxCooldownSec: 0,
+        winchActive: false,
+        winchTargetX: 0,
+        winchTargetY: 0,
+        winchTargetZ: 0,
+        winchAnchorId: null,
+        winchPullingGate: false,
+      });
+
+      expect(pose.x).toBeCloseTo(10 + offset.x, 4);
+      // Includes mudSink = mudDepth * 0.14 = 0.07
+      expect(pose.y).toBeCloseTo(2 - 0.07 + offset.y, 4);
+      expect(pose.z).toBeCloseTo(-20 + offset.z, 4);
+      // Lean-out yaw clamped to +/-75 deg (~1.309 rad)
+      expect(pose.yaw).toBeCloseTo((75 * Math.PI) / 180, 4);
+    }
+
+    // Special infected VFX slots share 1 material per effect and stay disabled when idle
+    const skunk0 = unitScene.getMeshByName("skunk-aura-ring-0");
+    const skunk1 = unitScene.getMeshByName("skunk-aura-ring-1");
+    expect(skunk0?.isEnabled()).toBe(false);
+    expect(skunk0?.material).toBe(skunk1?.material);
+
+    const snare0 = unitScene.getMeshByName("snare-vine-tether-0");
+    const snare1 = unitScene.getMeshByName("snare-vine-tether-1");
+    expect(snare0?.isEnabled()).toBe(false);
+    expect(snare0?.material).toBe(snare1?.material);
+
+    const stalker0 = unitScene.getMeshByName("stalker-targeting-laser-0");
+    const stalker1 = unitScene.getMeshByName("stalker-targeting-laser-1");
+    expect(stalker0?.isEnabled()).toBe(false);
+    expect(stalker0?.material).toBe(stalker1?.material);
+
+    entities.dispose();
+    unitCatalog.dispose();
+    unitScene.dispose();
+    unitEngine.dispose();
+
+    // 2. Integration check: sceneController routes 1P cab camera through getVehicleCabCameraPose
+    // for all 3 vehicles, hides fallback cab boxes in cab mode, and disables Maverick brake lights on Thunder/Ambulance
+    const { container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createChannelAwareInput();
+    const storage = createMemoryStorage();
+    const engineRef: { current: NullEngine | null } = { current: null };
+
+    const handle = mountSludgeSquad(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => {
+          const engine = new NullEngine();
+          engineRef.current = engine;
+          return engine;
+        },
+        storage,
+        startInTitle: true,
+      },
+    );
+
+    const actions = debug.getActive()?.actions;
+    const liveScene = engineRef.current?.scenes[0];
+    expect(liveScene).toBeDefined();
+
+    const cases: readonly {
+      readonly op: "sludge-valley" | "church-damned" | "neon-motel";
+      readonly kind: "maverick" | "thunder" | "ambulance";
+      readonly fbCabName: string;
+    }[] = [
+      { op: "sludge-valley", kind: "maverick", fbCabName: "fb-mav-cab" },
+      { op: "church-damned", kind: "thunder", fbCabName: "fb-thunder-cab" },
+      { op: "neon-motel", kind: "ambulance", fbCabName: "fb-ambulance-cab" },
+    ];
+
+    for (const c of cases) {
+      actions?.["startOperation"]?.(c.op, "strike", c.kind);
+      actions?.["enterVehicle"]?.();
+      actions?.["setVehicleCameraMode"]?.("cab");
+      debug.invoke("stepFrame");
+
+      const state = debug.getState();
+      const veh = state?.["vehicle"] as { x: number; y: number; z: number; yaw: number };
+      const cam = state?.["camera"] as { x: number; y: number; z: number };
+      const offset = VEHICLE_CAB_EYE_OFFSETS[c.kind];
+      const cosY = Math.cos(veh.yaw);
+      const sinY = Math.sin(veh.yaw);
+      const expectedX = veh.x + offset.x * cosY + offset.z * sinY;
+      const expectedZ = veh.z - offset.x * sinY + offset.z * cosY;
+
+      expect(cam.x).toBeCloseTo(expectedX, 2);
+      expect(cam.z).toBeCloseTo(expectedZ, 2);
+      expect(cam.y).toBeGreaterThan(veh.y + 1.5);
+
+      const cabFrame = liveScene?.getTransformNodeByName("vehicle-cab-frame-root");
+      expect(cabFrame?.isEnabled()).toBe(true);
+      expect(cabFrame?.position.z).toBeCloseTo(offset.z, 3);
+      expect(liveScene?.getMeshByName(c.fbCabName)?.isEnabled()).toBe(false);
+
+      const brakeLights = liveScene?.getTransformNodeByName("maverick-brake-lights");
+      expect(brakeLights?.isEnabled()).toBe(c.kind === "maverick");
+
+      actions?.["setVehicleCameraMode"]?.("chase");
+      debug.invoke("stepFrame");
+      expect(cabFrame?.isEnabled()).toBe(false);
+      expect(liveScene?.getMeshByName(c.fbCabName)?.isEnabled()).toBe(true);
+    }
 
     handle.dispose();
   });

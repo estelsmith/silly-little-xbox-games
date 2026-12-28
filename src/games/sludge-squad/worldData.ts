@@ -1,11 +1,18 @@
-import { FORTIFICATION_COSTS, HUB_BARREL_RESPAWN_SEC, WINCH_MAX_RANGE } from "./constants.ts";
+import {
+  FORTIFICATION_COSTS,
+  HUB_BARREL_RESPAWN_SEC,
+  OPERATION_SPECS,
+  WINCH_MAX_RANGE,
+} from "./constants.ts";
 import type {
+  BiomeId,
   BoulderPlacementDef,
   BoxColliderDef,
   CircleColliderDef,
   FortificationSlotDef,
   HubStationDef,
   MudZoneDef,
+  OperationId,
   PropPlacementDef,
   RangeTargetDef,
   SandbagPlacementDef,
@@ -45,215 +52,7 @@ const HUB_RANGE_TARGETS: readonly RangeTargetDef[] = [
   { id: "range-target-6", x: -5.5, z: -54, yaw: Math.PI },
 ];
 
-const FORTIFICATION_SLOTS: readonly FortificationSlotDef[] = [
-  {
-    id: "fort-west-ramp",
-    label: "West Ramp Shock Coil",
-    kind: "shock-coil",
-    x: -10.5,
-    z: 65,
-    yaw: -0.45,
-    cost: FORTIFICATION_COSTS["shock-coil"],
-  },
-  {
-    id: "fort-east-ramp",
-    label: "East Ramp Floodlight",
-    kind: "floodlight-generator",
-    x: 10.5,
-    z: 65,
-    yaw: 0.45,
-    cost: FORTIFICATION_COSTS["floodlight-generator"],
-  },
-  {
-    id: "fort-center-wire",
-    label: "Center Barbed Wire",
-    kind: "barbed-wire",
-    x: 0,
-    z: 62.5,
-    yaw: 0,
-    cost: FORTIFICATION_COSTS["barbed-wire"],
-  },
-  {
-    id: "fort-north-turret",
-    label: "North Auto-Turret",
-    kind: "auto-turret",
-    x: -10,
-    z: 79,
-    yaw: 0.65,
-    cost: FORTIFICATION_COSTS["auto-turret"],
-  },
-];
-
-const WRECKED_CARS: readonly WreckPlacementDef[] = [
-  {
-    id: "wreck-ramp-east",
-    x: 13.5,
-    z: -38.5,
-    yaw: -0.62,
-    scale: 1.0,
-    halfWidth: 1.15,
-    halfLength: 2.45,
-  },
-  {
-    id: "wreck-marsh-west-road",
-    x: -11.5,
-    z: -31.0,
-    yaw: 0.48,
-    scale: 1.0,
-    halfWidth: 1.15,
-    halfLength: 2.45,
-  },
-  {
-    id: "wreck-marsh-east",
-    x: 15.5,
-    z: -4.5,
-    yaw: 2.15,
-    scale: 1.0,
-    halfWidth: 1.15,
-    halfLength: 2.45,
-  },
-  {
-    id: "wreck-gate-approach-w",
-    x: -16.0,
-    z: 2.5,
-    yaw: -0.95,
-    scale: 1.0,
-    halfWidth: 1.15,
-    halfLength: 2.45,
-  },
-  {
-    id: "wreck-drill-west",
-    x: -15.5,
-    z: 24.0,
-    yaw: 0.78,
-    scale: 1.0,
-    halfWidth: 1.15,
-    halfLength: 2.45,
-  },
-  {
-    id: "wreck-drill-east",
-    x: 14.5,
-    z: 39.5,
-    yaw: -1.15,
-    scale: 1.0,
-    halfWidth: 1.15,
-    halfLength: 2.45,
-  },
-];
-
-const SANDBAG_BUNKERS: readonly SandbagPlacementDef[] = [
-  // Outpost Hub Firing Range backstop berms & side cover
-  {
-    id: "sandbag-hub-range-w",
-    x: -10.2,
-    z: -51.5,
-    yaw: 0.08,
-    scale: 1.0,
-    halfWidth: 1.95,
-    halfDepth: 0.6,
-  },
-  {
-    id: "sandbag-hub-range-e",
-    x: -6.0,
-    z: -51.5,
-    yaw: -0.06,
-    scale: 1.0,
-    halfWidth: 1.95,
-    halfDepth: 0.6,
-  },
-  {
-    id: "sandbag-hub-bench",
-    x: -11.8,
-    z: -68.0,
-    yaw: 1.48,
-    scale: 0.9,
-    halfWidth: 1.75,
-    halfDepth: 0.55,
-  },
-  // Extraction Helipad perimeter defensive sandbags
-  {
-    id: "sandbag-helipad-sw",
-    x: -6.8,
-    z: 68.5,
-    yaw: 0.55,
-    scale: 1.0,
-    halfWidth: 1.95,
-    halfDepth: 0.6,
-  },
-  {
-    id: "sandbag-helipad-se",
-    x: 6.8,
-    z: 68.5,
-    yaw: -0.55,
-    scale: 1.0,
-    halfWidth: 1.95,
-    halfDepth: 0.6,
-  },
-  {
-    id: "sandbag-helipad-ne",
-    x: 7.5,
-    z: 76.0,
-    yaw: 2.35,
-    scale: 1.0,
-    halfWidth: 1.95,
-    halfDepth: 0.6,
-  },
-];
-
-const MUD_ZONES: readonly MudZoneDef[] = [
-  { id: "marsh-west", x: -12, z: -20, radiusX: 24, radiusZ: 16, drag: 0.78 },
-  { id: "marsh-east", x: 18, z: -14, radiusX: 22, radiusZ: 15, drag: 0.78 },
-  { id: "drill-pit", x: 0, z: 30, radiusX: 18, radiusZ: 10, drag: 0.74 },
-  { id: "sludge-crater", x: 0, z: 56, radiusX: 14, radiusZ: 8, drag: 0.72 },
-];
-
-const WINCH_ANCHORS: readonly WinchAnchorDef[] = [
-  // 6 Black Sludge Marsh pylons ensuring every bog tile is <= 34m from an anchor
-  { id: "pylon-marsh-sw", x: -34, y: 1.8, z: -36 },
-  { id: "pylon-marsh-nw", x: -34, y: 1.8, z: -2 },
-  { id: "pylon-marsh-cs", x: 0, y: 1.8, z: -38 },
-  { id: "pylon-marsh-cn", x: 0, y: 1.8, z: 2 },
-  { id: "pylon-marsh-se", x: 38, y: 1.8, z: -30 },
-  { id: "pylon-marsh-ne", x: 38, y: 1.8, z: 2 },
-  // 2 Ruined Drill Site pylons
-  { id: "pylon-drill-w", x: -20, y: 1.8, z: 40 },
-  { id: "pylon-drill-e", x: 20, y: 1.8, z: 40 },
-  // 2 Sludge Pit pylons
-  { id: "pylon-pit-w", x: -22, y: 1.8, z: 64 },
-  { id: "pylon-pit-e", x: 22, y: 1.8, z: 64 },
-  // Virtual Blast Gate tow anchor (active only while Blast Gate is closed)
-  { id: "blast-gate-anchor", x: 0, y: 1.6, z: 12, isBlastGate: true },
-];
-
-const COLLIDERS: readonly BoxColliderDef[] = [
-  // Zone 3 perimeter wall + central Reinforced Steel Blast Gate
-  {
-    id: "perimeter-wall-west",
-    minX: -92,
-    maxX: -9,
-    minZ: 10.6,
-    maxZ: 13.4,
-    height: 4.2,
-    kind: "wall",
-  },
-  {
-    id: "perimeter-wall-east",
-    minX: 9,
-    maxX: 92,
-    minZ: 10.6,
-    maxZ: 13.4,
-    height: 4.2,
-    kind: "wall",
-  },
-  {
-    id: "blast-gate",
-    minX: -9,
-    maxX: 9,
-    minZ: 10.9,
-    maxZ: 13.1,
-    height: 4.0,
-    kind: "blast-gate",
-  },
+const SHARED_HUB_COLLIDERS: readonly BoxColliderDef[] = [
   // Zone 1 Outpost bunker, Hub structures & north exit barriers
   {
     id: "outpost-bunker-w",
@@ -387,6 +186,227 @@ const COLLIDERS: readonly BoxColliderDef[] = [
     height: 3.6,
     kind: "structure",
   },
+];
+
+const SHARED_HUB_SANDBAGS: readonly SandbagPlacementDef[] = [
+  {
+    id: "sandbag-hub-range-w",
+    x: -10.2,
+    z: -51.5,
+    yaw: 0.08,
+    scale: 1.0,
+    halfWidth: 1.95,
+    halfDepth: 0.6,
+  },
+  {
+    id: "sandbag-hub-range-e",
+    x: -6.0,
+    z: -51.5,
+    yaw: -0.06,
+    scale: 1.0,
+    halfWidth: 1.95,
+    halfDepth: 0.6,
+  },
+  {
+    id: "sandbag-hub-bench",
+    x: -11.8,
+    z: -68.0,
+    yaw: 1.48,
+    scale: 0.9,
+    halfWidth: 1.75,
+    halfDepth: 0.55,
+  },
+];
+
+const SHARED_HUB_PROPS: readonly PropPlacementDef[] = [
+  { id: "outpost-tower-1", x: -19, z: -69, yaw: 0.2, scale: 1, kind: "outpost-tower" },
+  { id: "floodlight-outpost", x: 8, z: -58, yaw: -0.6, scale: 1, kind: "floodlight" },
+  { id: "floodlight-exit", x: -13, z: -46, yaw: 0.4, scale: 1, kind: "floodlight" },
+];
+
+const FORTIFICATION_SLOTS: readonly FortificationSlotDef[] = [
+  {
+    id: "fort-west-ramp",
+    label: "West Ramp Shock Coil",
+    kind: "shock-coil",
+    x: -10.5,
+    z: 65,
+    yaw: -0.45,
+    cost: FORTIFICATION_COSTS["shock-coil"],
+  },
+  {
+    id: "fort-east-ramp",
+    label: "East Ramp Floodlight",
+    kind: "floodlight-generator",
+    x: 10.5,
+    z: 65,
+    yaw: 0.45,
+    cost: FORTIFICATION_COSTS["floodlight-generator"],
+  },
+  {
+    id: "fort-center-wire",
+    label: "Center Barbed Wire",
+    kind: "barbed-wire",
+    x: 0,
+    z: 62.5,
+    yaw: 0,
+    cost: FORTIFICATION_COSTS["barbed-wire"],
+  },
+  {
+    id: "fort-north-turret",
+    label: "North Auto-Turret",
+    kind: "auto-turret",
+    x: -10,
+    z: 79,
+    yaw: 0.65,
+    cost: FORTIFICATION_COSTS["auto-turret"],
+  },
+];
+
+const WRECKED_CARS: readonly WreckPlacementDef[] = [
+  {
+    id: "wreck-ramp-east",
+    x: 13.5,
+    z: -38.5,
+    yaw: -0.62,
+    scale: 1.0,
+    halfWidth: 1.15,
+    halfLength: 2.45,
+  },
+  {
+    id: "wreck-marsh-west-road",
+    x: -11.5,
+    z: -31.0,
+    yaw: 0.48,
+    scale: 1.0,
+    halfWidth: 1.15,
+    halfLength: 2.45,
+  },
+  {
+    id: "wreck-marsh-east",
+    x: 15.5,
+    z: -4.5,
+    yaw: 2.15,
+    scale: 1.0,
+    halfWidth: 1.15,
+    halfLength: 2.45,
+  },
+  {
+    id: "wreck-gate-approach-w",
+    x: -16.0,
+    z: 2.5,
+    yaw: -0.95,
+    scale: 1.0,
+    halfWidth: 1.15,
+    halfLength: 2.45,
+  },
+  {
+    id: "wreck-drill-west",
+    x: -15.5,
+    z: 24.0,
+    yaw: 0.78,
+    scale: 1.0,
+    halfWidth: 1.15,
+    halfLength: 2.45,
+  },
+  {
+    id: "wreck-drill-east",
+    x: 14.5,
+    z: 39.5,
+    yaw: -1.15,
+    scale: 1.0,
+    halfWidth: 1.15,
+    halfLength: 2.45,
+  },
+];
+
+const SANDBAG_BUNKERS: readonly SandbagPlacementDef[] = [
+  ...SHARED_HUB_SANDBAGS,
+  // Extraction Helipad perimeter defensive sandbags
+  {
+    id: "sandbag-helipad-sw",
+    x: -6.8,
+    z: 68.5,
+    yaw: 0.55,
+    scale: 1.0,
+    halfWidth: 1.95,
+    halfDepth: 0.6,
+  },
+  {
+    id: "sandbag-helipad-se",
+    x: 6.8,
+    z: 68.5,
+    yaw: -0.55,
+    scale: 1.0,
+    halfWidth: 1.95,
+    halfDepth: 0.6,
+  },
+  {
+    id: "sandbag-helipad-ne",
+    x: 7.5,
+    z: 76.0,
+    yaw: 2.35,
+    scale: 1.0,
+    halfWidth: 1.95,
+    halfDepth: 0.6,
+  },
+];
+
+const MUD_ZONES: readonly MudZoneDef[] = [
+  { id: "marsh-west", x: -12, z: -20, radiusX: 24, radiusZ: 16, drag: 0.78 },
+  { id: "marsh-east", x: 18, z: -14, radiusX: 22, radiusZ: 15, drag: 0.78 },
+  { id: "drill-pit", x: 0, z: 30, radiusX: 18, radiusZ: 10, drag: 0.74 },
+  { id: "sludge-crater", x: 0, z: 56, radiusX: 14, radiusZ: 8, drag: 0.72 },
+];
+
+const WINCH_ANCHORS: readonly WinchAnchorDef[] = [
+  // 6 Black Sludge Marsh pylons ensuring every bog tile is <= 34m from an anchor
+  { id: "pylon-marsh-sw", x: -34, y: 1.8, z: -36 },
+  { id: "pylon-marsh-nw", x: -34, y: 1.8, z: -2 },
+  { id: "pylon-marsh-cs", x: 0, y: 1.8, z: -38 },
+  { id: "pylon-marsh-cn", x: 0, y: 1.8, z: 2 },
+  { id: "pylon-marsh-se", x: 38, y: 1.8, z: -30 },
+  { id: "pylon-marsh-ne", x: 38, y: 1.8, z: 2 },
+  // 2 Ruined Drill Site pylons
+  { id: "pylon-drill-w", x: -20, y: 1.8, z: 40 },
+  { id: "pylon-drill-e", x: 20, y: 1.8, z: 40 },
+  // 2 Sludge Pit pylons
+  { id: "pylon-pit-w", x: -22, y: 1.8, z: 64 },
+  { id: "pylon-pit-e", x: 22, y: 1.8, z: 64 },
+  // Virtual Blast Gate tow anchor (active only while Blast Gate is closed)
+  { id: "blast-gate-anchor", x: 0, y: 1.6, z: 12, isBlastGate: true },
+];
+
+const COLLIDERS: readonly BoxColliderDef[] = [
+  // Zone 3 perimeter wall + central Reinforced Steel Blast Gate
+  {
+    id: "perimeter-wall-west",
+    minX: -92,
+    maxX: -9,
+    minZ: 10.6,
+    maxZ: 13.4,
+    height: 4.2,
+    kind: "wall",
+  },
+  {
+    id: "perimeter-wall-east",
+    minX: 9,
+    maxX: 92,
+    minZ: 10.6,
+    maxZ: 13.4,
+    height: 4.2,
+    kind: "wall",
+  },
+  {
+    id: "blast-gate",
+    minX: -9,
+    maxX: 9,
+    minZ: 10.9,
+    maxZ: 13.1,
+    height: 4.0,
+    kind: "blast-gate",
+  },
+  ...SHARED_HUB_COLLIDERS,
   // Zone 3 Drill Site low concrete pump foundation pads (1.15m tall so drill-rig-w/e derricks & motors sit cleanly atop!)
   {
     id: "drill-pad-w",
@@ -461,11 +481,14 @@ const CRATE_SPAWNS = [
   { id: "crate-4", x: 24, z: 68 },
 ] as const;
 
+const VALLEY_FUEL_CAN_SPAWNS = [
+  { id: "fuel-valley-ramp", x: -4.2, z: -38.5 },
+  { id: "fuel-valley-marsh", x: 3.5, z: -4.0 },
+  { id: "fuel-valley-depot", x: -4.8, z: 44.0 },
+] as const;
+
 const PROPS: readonly PropPlacementDef[] = [
-  // Outpost & landmarks
-  { id: "outpost-tower-1", x: -19, z: -69, yaw: 0.2, scale: 1, kind: "outpost-tower" },
-  { id: "floodlight-outpost", x: 8, z: -58, yaw: -0.6, scale: 1, kind: "floodlight" },
-  { id: "floodlight-exit", x: -13, z: -46, yaw: 0.4, scale: 1, kind: "floodlight" },
+  ...SHARED_HUB_PROPS,
   { id: "floodlight-gate", x: -12, z: 8, yaw: 0.5, scale: 1, kind: "floodlight" },
   { id: "floodlight-drill", x: 18, z: 36, yaw: -0.9, scale: 1, kind: "floodlight" },
   { id: "floodlight-extract-w", x: -15, z: 76, yaw: 2.3, scale: 1, kind: "floodlight" },
@@ -540,16 +563,38 @@ export function getTendrilArchFootings(
   ];
 }
 
-const TENDRIL_ARCH_PROPS: readonly PropPlacementDef[] = PROPS.filter(
-  (prop) => prop.kind === "tendril-arch",
-);
+function extractTendrilArchFootings(
+  props: readonly PropPlacementDef[],
+): readonly CircleColliderDef[] {
+  return props
+    .filter((prop) => prop.kind === "tendril-arch")
+    .flatMap((prop) => [...getTendrilArchFootings(prop)]);
+}
 
-const TENDRIL_ARCH_FOOTINGS: readonly CircleColliderDef[] = TENDRIL_ARCH_PROPS.flatMap((prop) => [
-  ...getTendrilArchFootings(prop),
-]);
+interface BoulderGenerationInput {
+  readonly seed: number;
+  readonly extractionCenter: { readonly x: number; readonly z: number; readonly radius: number };
+  readonly blastGateCenter: { readonly x: number; readonly z: number; readonly width: number };
+  readonly mudZones: readonly MudZoneDef[];
+  readonly colliders: readonly BoxColliderDef[];
+  readonly nestSpawns: readonly { readonly x: number; readonly z: number }[];
+  readonly barrelSpawns: readonly { readonly x: number; readonly z: number }[];
+  readonly crateSpawns: readonly { readonly x: number; readonly z: number }[];
+  readonly winchAnchors: readonly WinchAnchorDef[];
+  readonly props: readonly PropPlacementDef[];
+  readonly tendrilArchFootings: readonly CircleColliderDef[];
+  readonly wreckedCars: readonly WreckPlacementDef[];
+  readonly sandbagBunkers: readonly SandbagPlacementDef[];
+  readonly fortificationSlots: readonly FortificationSlotDef[];
+  readonly fuelCanSpawns?: readonly { readonly x: number; readonly z: number }[];
+  readonly sludgeSeedPos?: { readonly x: number; readonly z: number };
+  readonly roadCenterX?: (z: number) => number;
+}
 
-function generateDeterministicBoulders(): readonly BoulderPlacementDef[] {
-  const rng = createWorldRng(40779);
+function generateDeterministicBoulders(
+  input: BoulderGenerationInput,
+): readonly BoulderPlacementDef[] {
+  const rng = createWorldRng(input.seed);
   const placed: BoulderPlacementDef[] = [];
 
   const isClearForBoulder = (x: number, z: number, r: number): boolean => {
@@ -557,20 +602,21 @@ function generateDeterministicBoulders(): readonly BoulderPlacementDef[] {
     if (Math.abs(x) > ARENA_HALF_EXTENT - 4.5 - r || Math.abs(z) > ARENA_HALF_EXTENT - 4.5 - r) {
       return false;
     }
-    // Keep central driving road clear (|x| < 6.4)
-    if (Math.abs(x) < 6.4 + r) {
+    // Keep central driving road clear (|x - roadCenterX(z)| < 6.4)
+    const roadX = input.roadCenterX ? input.roadCenterX(z) : 0;
+    if (Math.abs(x - roadX) < 6.4 + r || Math.abs(x) < 6.4 + r) {
       return false;
     }
     // Keep Outpost pad clear (z < -47 && x > -27 && x < 23)
     if (z < -47 + r && x > -27 - r && x < 23 + r) {
       return false;
     }
-    // Keep Extraction Helipad clear (dist < 13.5)
-    if (Math.hypot(x - EXTRACTION_CENTER.x, z - EXTRACTION_CENTER.z) < 13.5 + r) {
+    // Keep Extraction pad clear (dist < 13.5)
+    if (Math.hypot(x - input.extractionCenter.x, z - input.extractionCenter.z) < 13.5 + r) {
       return false;
     }
     // Keep Blast Gate corridor clear (|z - blastGateCenter.z| < 5.5)
-    if (Math.abs(z - BLAST_GATE_CENTER.z) < 5.5 + r) {
+    if (Math.abs(z - input.blastGateCenter.z) < 5.5 + r) {
       return false;
     }
     // Keep player & Maverick spawns clear
@@ -581,7 +627,7 @@ function generateDeterministicBoulders(): readonly BoulderPlacementDef[] {
       return false;
     }
     // Keep all box colliders clear
-    for (const box of COLLIDERS) {
+    for (const box of input.colliders) {
       if (
         x > box.minX - (2.2 + r) &&
         x < box.maxX + (2.2 + r) &&
@@ -591,23 +637,30 @@ function generateDeterministicBoulders(): readonly BoulderPlacementDef[] {
         return false;
       }
     }
-    // Keep Nests, Barrels, Crates, Winch Anchors clear
-    for (const n of NEST_SPAWNS) {
+    // Keep Nests, Barrels, Crates, Winch Anchors, Fuel Cans clear
+    for (const n of input.nestSpawns) {
       if (Math.hypot(x - n.x, z - n.z) < 4.8 + r) return false;
     }
-    for (const b of BARREL_SPAWNS) {
+    for (const b of input.barrelSpawns) {
       if (Math.hypot(x - b.x, z - b.z) < 2.8 + r) return false;
     }
-    for (const c of CRATE_SPAWNS) {
+    for (const c of input.crateSpawns) {
       if (Math.hypot(x - c.x, z - c.z) < 3.2 + r) return false;
     }
-    for (const a of WINCH_ANCHORS) {
+    for (const a of input.winchAnchors) {
       if (Math.hypot(x - a.x, z - a.z) < 3.2 + r) return false;
     }
+    if (input.fuelCanSpawns) {
+      for (const f of input.fuelCanSpawns) {
+        if (Math.hypot(x - f.x, z - f.z) < 2.6 + r) return false;
+      }
+    }
+    if (input.sludgeSeedPos) {
+      if (Math.hypot(x - input.sludgeSeedPos.x, z - input.sludgeSeedPos.z) < 3.0 + r) return false;
+    }
     // Keep static props clear (dead pines, floodlights, structures, tendril-arch center openings)
-    for (const prop of PROPS) {
+    for (const prop of input.props) {
       if (prop.kind === "tendril-arch") {
-        // Keep the entire archway center span & approach drivable
         const dx = x - prop.x;
         const dz = z - prop.z;
         const cosY = Math.cos(prop.yaw);
@@ -635,25 +688,25 @@ function generateDeterministicBoulders(): readonly BoulderPlacementDef[] {
       }
     }
     // Keep tendril-arch footings clear
-    for (const footing of TENDRIL_ARCH_FOOTINGS) {
+    for (const footing of input.tendrilArchFootings) {
       if (Math.hypot(x - footing.x, z - footing.z) < footing.radius + 1.8 + r) {
         return false;
       }
     }
     // Keep wrecked cars, sandbag bunkers, and fortification slots clear
-    for (const wreck of WRECKED_CARS) {
+    for (const wreck of input.wreckedCars) {
       const wreckRadius = Math.hypot(wreck.halfWidth, wreck.halfLength) * wreck.scale;
       if (Math.hypot(x - wreck.x, z - wreck.z) < wreckRadius + 2.0 + r) {
         return false;
       }
     }
-    for (const bunker of SANDBAG_BUNKERS) {
+    for (const bunker of input.sandbagBunkers) {
       const bunkerRadius = Math.hypot(bunker.halfWidth, bunker.halfDepth) * bunker.scale;
       if (Math.hypot(x - bunker.x, z - bunker.z) < bunkerRadius + 1.8 + r) {
         return false;
       }
     }
-    for (const slot of FORTIFICATION_SLOTS) {
+    for (const slot of input.fortificationSlots) {
       if (Math.hypot(x - slot.x, z - slot.z) < 3.2 + r) {
         return false;
       }
@@ -691,7 +744,7 @@ function generateDeterministicBoulders(): readonly BoulderPlacementDef[] {
   };
 
   // Boulders framing mud zone shores
-  for (const zone of MUD_ZONES) {
+  for (const zone of input.mudZones) {
     for (let i = 0; i < 8; i += 1) {
       const ang = (i / 8) * Math.PI * 2 + rng() * 0.4;
       const bx = zone.x + Math.cos(ang) * zone.radiusX * (1.06 + rng() * 0.18);
@@ -710,9 +763,764 @@ function generateDeterministicBoulders(): readonly BoulderPlacementDef[] {
   return placed;
 }
 
-const BOULDERS: readonly BoulderPlacementDef[] = generateDeterministicBoulders();
+const TENDRIL_ARCH_FOOTINGS: readonly CircleColliderDef[] = extractTendrilArchFootings(PROPS);
+
+const BOULDERS: readonly BoulderPlacementDef[] = generateDeterministicBoulders({
+  seed: 40779,
+  extractionCenter: EXTRACTION_CENTER,
+  blastGateCenter: BLAST_GATE_CENTER,
+  mudZones: MUD_ZONES,
+  colliders: COLLIDERS,
+  nestSpawns: NEST_SPAWNS,
+  barrelSpawns: BARREL_SPAWNS,
+  crateSpawns: CRATE_SPAWNS,
+  winchAnchors: WINCH_ANCHORS,
+  props: PROPS,
+  tendrilArchFootings: TENDRIL_ARCH_FOOTINGS,
+  wreckedCars: WRECKED_CARS,
+  sandbagBunkers: SANDBAG_BUNKERS,
+  fortificationSlots: FORTIFICATION_SLOTS,
+});
+
+// ---------------------------------------------------------------------------
+// OP 02: CHURCH OF THE DAMNED ("church-damned") — Daylight PNW Mountain Highway,
+// Containment Dam A-11, and St. Godard's Gothic Church Courtyard
+// ---------------------------------------------------------------------------
+
+function churchHighwayCenterX(z: number): number {
+  const midBlend = smoothstep(-34, -22, z) * (1 - smoothstep(0, 12, z));
+  return 14 * Math.sin((z + 20) * 0.035) * midBlend;
+}
+
+const CHURCH_EXTRACTION_CENTER = { x: 0, z: 48, radius: 14 } as const;
+const CHURCH_BLAST_GATE_CENTER = { x: 0, z: 16, width: 18 } as const;
+
+const CHURCH_FORTIFICATION_SLOTS: readonly FortificationSlotDef[] = [
+  {
+    id: "fort-church-sw",
+    label: "South-West Auto-Turret",
+    kind: "auto-turret",
+    x: -11,
+    z: 38,
+    yaw: -0.35,
+    cost: FORTIFICATION_COSTS["auto-turret"],
+  },
+  {
+    id: "fort-church-se",
+    label: "South-East Shock Coil",
+    kind: "shock-coil",
+    x: 11,
+    z: 38,
+    yaw: 0.35,
+    cost: FORTIFICATION_COSTS["shock-coil"],
+  },
+  {
+    id: "fort-church-gate",
+    label: "Courtyard Saw Trap",
+    kind: "saw-trap",
+    x: 0,
+    z: 36,
+    yaw: 0,
+    cost: FORTIFICATION_COSTS["saw-trap"],
+  },
+  {
+    id: "fort-church-west",
+    label: "West Cloister Floodlight",
+    kind: "floodlight-generator",
+    x: -17,
+    z: 51,
+    yaw: -1.2,
+    cost: FORTIFICATION_COSTS["floodlight-generator"],
+  },
+  {
+    id: "fort-church-east",
+    label: "East Cloister Barbed Wire",
+    kind: "barbed-wire",
+    x: 17,
+    z: 51,
+    yaw: 1.2,
+    cost: FORTIFICATION_COSTS["barbed-wire"],
+  },
+  {
+    id: "fort-church-sanctuary",
+    label: "Sanctuary Mortar",
+    kind: "mortar",
+    x: 0,
+    z: 58,
+    yaw: 0,
+    cost: FORTIFICATION_COSTS.mortar,
+  },
+];
+
+const CHURCH_WRECKED_CARS: readonly WreckPlacementDef[] = [
+  {
+    id: "church-wreck-1",
+    x: 13.5,
+    z: -36.0,
+    yaw: -0.5,
+    scale: 1.0,
+    halfWidth: 1.15,
+    halfLength: 2.45,
+  },
+  {
+    id: "church-wreck-2",
+    x: -14.0,
+    z: -28.0,
+    yaw: 0.65,
+    scale: 1.0,
+    halfWidth: 1.15,
+    halfLength: 2.45,
+  },
+  {
+    id: "church-wreck-3",
+    x: 20.0,
+    z: -14.0,
+    yaw: 1.95,
+    scale: 1.0,
+    halfWidth: 1.15,
+    halfLength: 2.45,
+  },
+  {
+    id: "church-wreck-4",
+    x: -18.5,
+    z: 4.0,
+    yaw: -0.85,
+    scale: 1.0,
+    halfWidth: 1.15,
+    halfLength: 2.45,
+  },
+  {
+    id: "church-wreck-5",
+    x: 16.5,
+    z: 24.5,
+    yaw: 0.9,
+    scale: 1.0,
+    halfWidth: 1.15,
+    halfLength: 2.45,
+  },
+  {
+    id: "church-wreck-6",
+    x: -30.5,
+    z: 46.0,
+    yaw: -1.1,
+    scale: 1.0,
+    halfWidth: 1.15,
+    halfLength: 2.45,
+  },
+];
+
+const CHURCH_SANDBAG_BUNKERS: readonly SandbagPlacementDef[] = [
+  ...SHARED_HUB_SANDBAGS,
+  {
+    id: "sandbag-church-sw",
+    x: -7.5,
+    z: 42.5,
+    yaw: 0.4,
+    scale: 1.0,
+    halfWidth: 1.95,
+    halfDepth: 0.6,
+  },
+  {
+    id: "sandbag-church-se",
+    x: 7.5,
+    z: 42.5,
+    yaw: -0.4,
+    scale: 1.0,
+    halfWidth: 1.95,
+    halfDepth: 0.6,
+  },
+  {
+    id: "sandbag-church-nw",
+    x: -10.5,
+    z: 56.0,
+    yaw: 2.55,
+    scale: 1.0,
+    halfWidth: 1.95,
+    halfDepth: 0.6,
+  },
+  {
+    id: "sandbag-church-ne",
+    x: 10.5,
+    z: 56.0,
+    yaw: -2.55,
+    scale: 1.0,
+    halfWidth: 1.95,
+    halfDepth: 0.6,
+  },
+];
+
+const CHURCH_MUD_ZONES: readonly MudZoneDef[] = [
+  { id: "highway-mud-w", x: -18, z: -16, radiusX: 16, radiusZ: 12, drag: 0.76 },
+  { id: "highway-mud-e", x: 22, z: -4, radiusX: 16, radiusZ: 12, drag: 0.78 },
+  { id: "church-creek-mud", x: -14, z: 26, radiusX: 14, radiusZ: 7, drag: 0.72 },
+];
+
+const CHURCH_WINCH_ANCHORS: readonly WinchAnchorDef[] = [
+  { id: "pylon-hwy-sw", x: -30, y: 1.8, z: -26 },
+  { id: "pylon-hwy-nw", x: -30, y: 1.8, z: -4 },
+  { id: "pylon-hwy-cs", x: -2, y: 1.8, z: -28 },
+  { id: "pylon-hwy-cm", x: -2, y: 1.8, z: -6 },
+  { id: "pylon-hwy-se", x: 34, y: 1.8, z: -16 },
+  { id: "pylon-hwy-ne", x: 34, y: 1.8, z: 8 },
+  { id: "pylon-creek-w", x: -26, y: 1.8, z: 28 },
+  { id: "pylon-creek-e", x: 8, y: 1.8, z: 28 },
+  { id: "pylon-church-w", x: -19, y: 1.8, z: 42 },
+  { id: "pylon-church-e", x: 19, y: 1.8, z: 42 },
+  { id: "blast-gate-anchor", x: 0, y: 1.6, z: 16, isBlastGate: true },
+];
+
+const CHURCH_COLLIDERS: readonly BoxColliderDef[] = [
+  // Highway barricade wall + central steel gate
+  {
+    id: "church-barricade-west",
+    minX: -92,
+    maxX: -9,
+    minZ: 14.6,
+    maxZ: 17.4,
+    height: 4.4,
+    kind: "wall",
+  },
+  {
+    id: "church-barricade-east",
+    minX: 9,
+    maxX: 92,
+    minZ: 14.6,
+    maxZ: 17.4,
+    height: 4.4,
+    kind: "wall",
+  },
+  {
+    id: "blast-gate",
+    minX: -9,
+    maxX: 9,
+    minZ: 14.9,
+    maxZ: 17.1,
+    height: 4.0,
+    kind: "blast-gate",
+  },
+  ...SHARED_HUB_COLLIDERS,
+  // St. Godard's Gothic Church Sanctuary & Cloister courtyard walls
+  {
+    id: "church-nave-main",
+    minX: -10,
+    maxX: 10,
+    minZ: 64,
+    maxZ: 75,
+    height: 14.5,
+    kind: "building",
+  },
+  {
+    id: "church-cloister-w",
+    minX: -24,
+    maxX: -22.2,
+    minZ: 38,
+    maxZ: 62,
+    height: 3.2,
+    kind: "wall",
+  },
+  {
+    id: "church-cloister-e",
+    minX: 22.2,
+    maxX: 24,
+    minZ: 38,
+    maxZ: 62,
+    height: 3.2,
+    kind: "wall",
+  },
+  {
+    id: "church-cover-w",
+    minX: -14,
+    maxX: -9,
+    minZ: 48,
+    maxZ: 49.4,
+    height: 1.25,
+    walkable: true,
+    kind: "barrier",
+  },
+  {
+    id: "church-cover-e",
+    minX: 9,
+    maxX: 14,
+    minZ: 48,
+    maxZ: 49.4,
+    height: 1.25,
+    walkable: true,
+    kind: "barrier",
+  },
+  // Containment Dam A-11 massive north valley retaining wall
+  {
+    id: "dam-a11-wall",
+    minX: -82,
+    maxX: 82,
+    minZ: 80,
+    maxZ: 88,
+    height: 10.5,
+    kind: "structure",
+  },
+];
+
+const CHURCH_NEST_SPAWNS = [
+  { id: "church-nest-1", label: "Highway South Blockade", x: -14, z: -14 },
+  { id: "church-nest-2", label: "Dam Overpass Blockade", x: 16, z: 2 },
+] as const;
+
+const CHURCH_BARREL_SPAWNS: readonly {
+  readonly id: string;
+  readonly x: number;
+  readonly z: number;
+  readonly hubRespawnSec?: number;
+}[] = [
+  { id: "barrel-hub-range", x: -8.0, z: -57.5, hubRespawnSec: HUB_BARREL_RESPAWN_SEC },
+  { id: "church-barrel-1", x: -5.0, z: -42 },
+  { id: "church-barrel-2", x: 8.5, z: -30 },
+  { id: "church-barrel-3", x: -10.5, z: -18 },
+  { id: "church-barrel-4", x: 12.0, z: -6 },
+  { id: "church-barrel-5", x: -5.0, z: 12 },
+  { id: "church-barrel-6", x: 5.0, z: 12 },
+  { id: "church-barrel-7", x: -8.5, z: 32 },
+  { id: "church-barrel-8", x: 8.5, z: 32 },
+  { id: "church-barrel-9", x: -14.0, z: 44 },
+  { id: "church-barrel-10", x: 14.0, z: 44 },
+];
+
+const CHURCH_CRATE_SPAWNS = [
+  { id: "church-crate-1", x: -7, z: -62 },
+  { id: "church-crate-2", x: 24, z: -24 },
+  { id: "church-crate-3", x: -20, z: 22 },
+  { id: "church-crate-4", x: 15, z: 58 },
+] as const;
+
+const CHURCH_FUEL_CAN_SPAWNS = [
+  { id: "fuel-church-ramp", x: -4.5, z: -36.5 },
+  { id: "fuel-church-hwy", x: 8.0, z: -14.0 },
+  { id: "fuel-church-yard", x: -15.5, z: 56.0 },
+] as const;
+
+const CHURCH_PROPS: readonly PropPlacementDef[] = [
+  ...SHARED_HUB_PROPS,
+  { id: "church-floodlight-gate", x: -12, z: 12, yaw: 0.5, scale: 1, kind: "floodlight" },
+  { id: "church-floodlight-sw", x: -19, z: 36, yaw: 0.7, scale: 1, kind: "floodlight" },
+  { id: "church-floodlight-se", x: 19, z: 36, yaw: -0.7, scale: 1, kind: "floodlight" },
+  { id: "church-floodlight-n", x: 15, z: 61, yaw: -2.2, scale: 1, kind: "floodlight" },
+  { id: "church-arch-w", x: -34, z: 66, yaw: 0.35, scale: 1.15, kind: "tendril-arch" },
+  { id: "church-arch-e", x: 34, z: 66, yaw: -0.35, scale: 1.15, kind: "tendril-arch" },
+  // Alpine PNW pines lining the mountain highway & dam canyon
+  { id: "church-pine-1", x: -44, z: -72, yaw: 0.5, scale: 1.1, kind: "dead-pine" },
+  { id: "church-pine-2", x: 36, z: -64, yaw: 1.8, scale: 1.05, kind: "dead-pine" },
+  { id: "church-pine-3", x: -46, z: -34, yaw: 2.3, scale: 1.15, kind: "dead-pine" },
+  { id: "church-pine-4", x: 46, z: -32, yaw: 0.7, scale: 1.12, kind: "dead-pine" },
+  { id: "church-pine-5", x: -48, z: -8, yaw: 1.2, scale: 1.08, kind: "dead-pine" },
+  { id: "church-pine-6", x: 48, z: -4, yaw: 2.6, scale: 1.14, kind: "dead-pine" },
+  { id: "church-pine-7", x: -48, z: 26, yaw: 0.4, scale: 1.18, kind: "dead-pine" },
+  { id: "church-pine-8", x: 48, z: 26, yaw: 1.9, scale: 1.1, kind: "dead-pine" },
+  { id: "church-pine-9", x: -44, z: 52, yaw: 2.7, scale: 1.15, kind: "dead-pine" },
+  { id: "church-pine-10", x: 44, z: 52, yaw: 0.9, scale: 1.12, kind: "dead-pine" },
+  { id: "church-pine-11", x: -56, z: 72, yaw: 1.5, scale: 1.2, kind: "dead-pine" },
+  { id: "church-pine-12", x: 56, z: 72, yaw: 2.1, scale: 1.2, kind: "dead-pine" },
+];
+
+const CHURCH_TENDRIL_FOOTINGS: readonly CircleColliderDef[] =
+  extractTendrilArchFootings(CHURCH_PROPS);
+
+const CHURCH_BOULDERS: readonly BoulderPlacementDef[] = generateDeterministicBoulders({
+  seed: 51823,
+  extractionCenter: CHURCH_EXTRACTION_CENTER,
+  blastGateCenter: CHURCH_BLAST_GATE_CENTER,
+  mudZones: CHURCH_MUD_ZONES,
+  colliders: CHURCH_COLLIDERS,
+  nestSpawns: CHURCH_NEST_SPAWNS,
+  barrelSpawns: CHURCH_BARREL_SPAWNS,
+  crateSpawns: CHURCH_CRATE_SPAWNS,
+  winchAnchors: CHURCH_WINCH_ANCHORS,
+  props: CHURCH_PROPS,
+  tendrilArchFootings: CHURCH_TENDRIL_FOOTINGS,
+  wreckedCars: CHURCH_WRECKED_CARS,
+  sandbagBunkers: CHURCH_SANDBAG_BUNKERS,
+  fortificationSlots: CHURCH_FORTIFICATION_SLOTS,
+  fuelCanSpawns: CHURCH_FUEL_CAN_SPAWNS,
+  sludgeSeedPos: { x: 13.5, z: 31.5 },
+  roadCenterX: churchHighwayCenterX,
+});
+
+// ---------------------------------------------------------------------------
+// OP 03: NEON MOTEL CATACLYSM ("neon-motel") — Bioluminescent Sunrise Valley,
+// U-Shaped Roadside Neon MOTEL Courtyard & North Retrieval Lot
+// ---------------------------------------------------------------------------
+
+const MOTEL_EXTRACTION_CENTER = { x: 0, z: 74, radius: 16 } as const;
+const MOTEL_BLAST_GATE_CENTER = { x: 0, z: 12, width: 18 } as const;
+
+const MOTEL_FORTIFICATION_SLOTS: readonly FortificationSlotDef[] = [
+  {
+    id: "fort-motel-sw",
+    label: "Motel Entrance Auto-Turret",
+    kind: "auto-turret",
+    x: -11,
+    z: 24,
+    yaw: -0.3,
+    cost: FORTIFICATION_COSTS["auto-turret"],
+  },
+  {
+    id: "fort-motel-se",
+    label: "Motel Entrance Saw Trap",
+    kind: "saw-trap",
+    x: 11,
+    z: 24,
+    yaw: 0.3,
+    cost: FORTIFICATION_COSTS["saw-trap"],
+  },
+  {
+    id: "fort-lot-sw",
+    label: "Retrieval West Shock Coil",
+    kind: "shock-coil",
+    x: -11,
+    z: 65,
+    yaw: -0.45,
+    cost: FORTIFICATION_COSTS["shock-coil"],
+  },
+  {
+    id: "fort-lot-se",
+    label: "Retrieval East Floodlight",
+    kind: "floodlight-generator",
+    x: 11,
+    z: 65,
+    yaw: 0.45,
+    cost: FORTIFICATION_COSTS["floodlight-generator"],
+  },
+  {
+    id: "fort-lot-center",
+    label: "Retrieval Barbed Wire",
+    kind: "barbed-wire",
+    x: 0,
+    z: 62.5,
+    yaw: 0,
+    cost: FORTIFICATION_COSTS["barbed-wire"],
+  },
+  {
+    id: "fort-lot-north",
+    label: "North Overwatch Mortar",
+    kind: "mortar",
+    x: -10,
+    z: 79,
+    yaw: 0.65,
+    cost: FORTIFICATION_COSTS.mortar,
+  },
+];
+
+const MOTEL_WRECKED_CARS: readonly WreckPlacementDef[] = [
+  {
+    id: "motel-wreck-1",
+    x: 14.0,
+    z: -36.5,
+    yaw: -0.7,
+    scale: 1.0,
+    halfWidth: 1.15,
+    halfLength: 2.45,
+  },
+  {
+    id: "motel-wreck-2",
+    x: -14.5,
+    z: -24.0,
+    yaw: 0.55,
+    scale: 1.0,
+    halfWidth: 1.15,
+    halfLength: 2.45,
+  },
+  {
+    id: "motel-wreck-3",
+    x: 15.0,
+    z: -2.0,
+    yaw: 2.2,
+    scale: 1.0,
+    halfWidth: 1.15,
+    halfLength: 2.45,
+  },
+  {
+    id: "motel-wreck-4",
+    x: -11.5,
+    z: 45.0,
+    yaw: 0.15,
+    scale: 1.0,
+    halfWidth: 1.15,
+    halfLength: 2.45,
+  },
+  {
+    id: "motel-wreck-5",
+    x: 31.0,
+    z: 36.0,
+    yaw: -1.35,
+    scale: 1.0,
+    halfWidth: 1.15,
+    halfLength: 2.45,
+  },
+  {
+    id: "motel-wreck-6",
+    x: -31.0,
+    z: 36.0,
+    yaw: 1.35,
+    scale: 1.0,
+    halfWidth: 1.15,
+    halfLength: 2.45,
+  },
+];
+
+const MOTEL_SANDBAG_BUNKERS: readonly SandbagPlacementDef[] = [
+  ...SHARED_HUB_SANDBAGS,
+  {
+    id: "sandbag-motel-court-w",
+    x: -7.5,
+    z: 28.5,
+    yaw: 0.35,
+    scale: 1.0,
+    halfWidth: 1.95,
+    halfDepth: 0.6,
+  },
+  {
+    id: "sandbag-motel-court-e",
+    x: 7.5,
+    z: 28.5,
+    yaw: -0.35,
+    scale: 1.0,
+    halfWidth: 1.95,
+    halfDepth: 0.6,
+  },
+  {
+    id: "sandbag-lot-sw",
+    x: -7.0,
+    z: 69.0,
+    yaw: 0.55,
+    scale: 1.0,
+    halfWidth: 1.95,
+    halfDepth: 0.6,
+  },
+  {
+    id: "sandbag-lot-se",
+    x: 7.0,
+    z: 69.0,
+    yaw: -0.55,
+    scale: 1.0,
+    halfWidth: 1.95,
+    halfDepth: 0.6,
+  },
+];
+
+const MOTEL_MUD_ZONES: readonly MudZoneDef[] = [
+  { id: "motel-ditch-w", x: -20, z: -16, radiusX: 16, radiusZ: 13, drag: 0.74 },
+  { id: "motel-ditch-e", x: 20, z: -12, radiusX: 16, radiusZ: 13, drag: 0.74 },
+  { id: "motel-parking-basin", x: 0, z: 44, radiusX: 11, radiusZ: 6, drag: 0.7 },
+];
+
+const MOTEL_WINCH_ANCHORS: readonly WinchAnchorDef[] = [
+  { id: "pylon-motel-sw", x: -34, y: 1.8, z: -26 },
+  { id: "pylon-motel-nw", x: -34, y: 1.8, z: -4 },
+  { id: "pylon-motel-cs", x: 0, y: 1.8, z: -28 },
+  { id: "pylon-motel-cn", x: 0, y: 1.8, z: -2 },
+  { id: "pylon-motel-se", x: 34, y: 1.8, z: -22 },
+  { id: "pylon-motel-ne", x: 34, y: 1.8, z: 2 },
+  { id: "pylon-court-w", x: -13, y: 1.8, z: 36 },
+  { id: "pylon-court-e", x: 13, y: 1.8, z: 36 },
+  { id: "pylon-lot-w", x: -22, y: 1.8, z: 64 },
+  { id: "pylon-lot-e", x: 22, y: 1.8, z: 64 },
+  { id: "blast-gate-anchor", x: 0, y: 1.6, z: 12, isBlastGate: true },
+];
+
+const MOTEL_COLLIDERS: readonly BoxColliderDef[] = [
+  // Highway perimeter wall + central Blast Gate (pre-opened in OP 03 blitz)
+  {
+    id: "motel-perimeter-west",
+    minX: -92,
+    maxX: -9,
+    minZ: 10.6,
+    maxZ: 13.4,
+    height: 4.2,
+    kind: "wall",
+  },
+  {
+    id: "motel-perimeter-east",
+    minX: 9,
+    maxX: 92,
+    minZ: 10.6,
+    maxZ: 13.4,
+    height: 4.2,
+    kind: "wall",
+  },
+  {
+    id: "blast-gate",
+    minX: -9,
+    maxX: 9,
+    minZ: 10.9,
+    maxZ: 13.1,
+    height: 4.0,
+    kind: "blast-gate",
+  },
+  ...SHARED_HUB_COLLIDERS,
+  // U-shaped roadside Neon MOTEL wings with central 16m drive-through portico
+  {
+    id: "motel-wing-w",
+    minX: -24,
+    maxX: -17,
+    minZ: 20,
+    maxZ: 52,
+    height: 6.2,
+    kind: "building",
+  },
+  {
+    id: "motel-wing-e",
+    minX: 17,
+    maxX: 24,
+    minZ: 20,
+    maxZ: 52,
+    height: 6.2,
+    kind: "building",
+  },
+  {
+    id: "motel-lobby-nw",
+    minX: -24,
+    maxX: -8,
+    minZ: 52,
+    maxZ: 58,
+    height: 6.8,
+    kind: "building",
+  },
+  {
+    id: "motel-lobby-ne",
+    minX: 8,
+    maxX: 24,
+    minZ: 52,
+    maxZ: 58,
+    height: 6.8,
+    kind: "building",
+  },
+  // Iconic glowing roadside MOTEL neon sign pylon
+  {
+    id: "motel-sign-pylon",
+    minX: -15.0,
+    maxX: -12.2,
+    minZ: 15.2,
+    maxZ: 17.6,
+    height: 9.0,
+    kind: "structure",
+  },
+  // North Retrieval Lot low cover barriers
+  {
+    id: "motel-extract-barrier-w",
+    minX: -18,
+    maxX: -12,
+    minZ: 72,
+    maxZ: 73.5,
+    height: 1.3,
+    walkable: true,
+    kind: "barrier",
+  },
+  {
+    id: "motel-extract-barrier-e",
+    minX: 12,
+    maxX: 18,
+    minZ: 72,
+    maxZ: 73.5,
+    height: 1.3,
+    walkable: true,
+    kind: "barrier",
+  },
+];
+
+const MOTEL_NEST_SPAWNS = [
+  { id: "motel-nest-1", label: "Drainage Ditch Nest", x: -20, z: -16 },
+  { id: "motel-nest-2", label: "Motel Pool Nest", x: 10, z: 40 },
+  { id: "motel-nest-3", label: "Retrieval Source Node", x: 0, z: 60 },
+] as const;
+
+const MOTEL_BARREL_SPAWNS: readonly {
+  readonly id: string;
+  readonly x: number;
+  readonly z: number;
+  readonly hubRespawnSec?: number;
+}[] = [
+  { id: "barrel-hub-range", x: -8.0, z: -57.5, hubRespawnSec: HUB_BARREL_RESPAWN_SEC },
+  { id: "motel-barrel-1", x: -5.5, z: -44 },
+  { id: "motel-barrel-2", x: 9.0, z: -42 },
+  { id: "motel-barrel-3", x: -16.0, z: -18 },
+  { id: "motel-barrel-4", x: 15.0, z: -14 },
+  { id: "motel-barrel-5", x: -5.0, z: 8.5 },
+  { id: "motel-barrel-6", x: 5.0, z: 8.5 },
+  { id: "motel-barrel-7", x: -9.5, z: 32.0 },
+  { id: "motel-barrel-8", x: 9.5, z: 32.0 },
+  { id: "motel-barrel-9", x: -5.5, z: 66.0 },
+  { id: "motel-barrel-10", x: 8.5, z: 66.0 },
+];
+
+const MOTEL_CRATE_SPAWNS = [
+  { id: "motel-crate-1", x: -7, z: -62 },
+  { id: "motel-crate-2", x: 26, z: -20 },
+  { id: "motel-crate-3", x: -13, z: 49 },
+  { id: "motel-crate-4", x: 22, z: 70 },
+] as const;
+
+const MOTEL_FUEL_CAN_SPAWNS = [
+  { id: "fuel-motel-ramp", x: 4.5, z: -38.0 },
+  { id: "fuel-motel-court", x: -11.5, z: 30.0 },
+  { id: "fuel-motel-lot", x: 13.5, z: 68.0 },
+] as const;
+
+const MOTEL_PROPS: readonly PropPlacementDef[] = [
+  ...SHARED_HUB_PROPS,
+  { id: "motel-floodlight-gate", x: 12, z: 8, yaw: -0.5, scale: 1, kind: "floodlight" },
+  { id: "motel-floodlight-court", x: 14, z: 22, yaw: -2.1, scale: 1, kind: "floodlight" },
+  { id: "motel-floodlight-lot-w", x: -16, z: 76, yaw: 2.3, scale: 1, kind: "floodlight" },
+  { id: "motel-floodlight-lot-e", x: 16, z: 76, yaw: -2.3, scale: 1, kind: "floodlight" },
+  { id: "motel-arch-w", x: -24, z: 68, yaw: 0.9, scale: 1.2, kind: "tendril-arch" },
+  { id: "motel-arch-e", x: 24, z: 68, yaw: -0.9, scale: 1.2, kind: "tendril-arch" },
+  { id: "motel-arch-n", x: 0, z: 85, yaw: 0, scale: 1.35, kind: "tendril-arch" },
+  { id: "motel-pine-1", x: -42, z: -74, yaw: 0.4, scale: 1.05, kind: "dead-pine" },
+  { id: "motel-pine-2", x: 34, z: -68, yaw: 1.6, scale: 1.08, kind: "dead-pine" },
+  { id: "motel-pine-3", x: -48, z: -36, yaw: 2.2, scale: 1.12, kind: "dead-pine" },
+  { id: "motel-pine-4", x: 48, z: -34, yaw: 0.8, scale: 1.06, kind: "dead-pine" },
+  { id: "motel-pine-5", x: -48, z: -4, yaw: 1.4, scale: 1.02, kind: "dead-pine" },
+  { id: "motel-pine-6", x: 48, z: -2, yaw: 2.7, scale: 1.1, kind: "dead-pine" },
+  { id: "motel-pine-7", x: -46, z: 32, yaw: 0.5, scale: 1.16, kind: "dead-pine" },
+  { id: "motel-pine-8", x: 46, z: 32, yaw: 1.9, scale: 1.14, kind: "dead-pine" },
+  { id: "motel-pine-9", x: -44, z: 64, yaw: 2.5, scale: 1.12, kind: "dead-pine" },
+  { id: "motel-pine-10", x: 44, z: 64, yaw: 0.9, scale: 1.1, kind: "dead-pine" },
+];
+
+const MOTEL_TENDRIL_FOOTINGS: readonly CircleColliderDef[] =
+  extractTendrilArchFootings(MOTEL_PROPS);
+
+const MOTEL_BOULDERS: readonly BoulderPlacementDef[] = generateDeterministicBoulders({
+  seed: 62941,
+  extractionCenter: MOTEL_EXTRACTION_CENTER,
+  blastGateCenter: MOTEL_BLAST_GATE_CENTER,
+  mudZones: MOTEL_MUD_ZONES,
+  colliders: MOTEL_COLLIDERS,
+  nestSpawns: MOTEL_NEST_SPAWNS,
+  barrelSpawns: MOTEL_BARREL_SPAWNS,
+  crateSpawns: MOTEL_CRATE_SPAWNS,
+  winchAnchors: MOTEL_WINCH_ANCHORS,
+  props: MOTEL_PROPS,
+  tendrilArchFootings: MOTEL_TENDRIL_FOOTINGS,
+  wreckedCars: MOTEL_WRECKED_CARS,
+  sandbagBunkers: MOTEL_SANDBAG_BUNKERS,
+  fortificationSlots: MOTEL_FORTIFICATION_SLOTS,
+  fuelCanSpawns: MOTEL_FUEL_CAN_SPAWNS,
+  sludgeSeedPos: { x: 11.5, z: 46.0 },
+});
+
+// ---------------------------------------------------------------------------
+// Active Biome State & Per-Biome WorldLayout Registry
+// ---------------------------------------------------------------------------
+
+let activeBiomeId: BiomeId = "sludge-valley";
+
+export function setActiveBiome(biomeId: BiomeId): void {
+  activeBiomeId = biomeId;
+}
+
+export function getActiveBiome(): BiomeId {
+  return activeBiomeId;
+}
 
 const TOXIC_WORLD_LAYOUT: WorldLayout = {
+  biomeId: "sludge-valley",
   arenaHalfExtent: ARENA_HALF_EXTENT,
   playerSpawn: PLAYER_SPAWN,
   maverickSpawn: MAVERICK_SPAWN,
@@ -731,18 +1539,92 @@ const TOXIC_WORLD_LAYOUT: WorldLayout = {
   nestSpawns: NEST_SPAWNS,
   barrelSpawns: BARREL_SPAWNS,
   crateSpawns: CRATE_SPAWNS,
+  fuelCanSpawns: VALLEY_FUEL_CAN_SPAWNS,
   props: PROPS,
   boulders: BOULDERS,
   tendrilArchFootings: TENDRIL_ARCH_FOOTINGS,
   sludgeSeedSpawn: {
     x: -12.5,
-    y: sampleTerrainHeightAnalytical(-12.5, -2.0),
+    y: sampleTerrainHeightAnalytical(-12.5, -2.0, "sludge-valley"),
     z: -2.0,
   },
 };
 
+const CHURCH_WORLD_LAYOUT: WorldLayout = {
+  biomeId: "church-damned",
+  arenaHalfExtent: ARENA_HALF_EXTENT,
+  playerSpawn: PLAYER_SPAWN,
+  maverickSpawn: MAVERICK_SPAWN,
+  hubSpawn: HUB_SPAWN,
+  hubBarrierZ: HUB_BARRIER_Z,
+  hubRangeTargets: HUB_RANGE_TARGETS,
+  hubStations: HUB_STATIONS,
+  fortificationSlots: CHURCH_FORTIFICATION_SLOTS,
+  wreckedCars: CHURCH_WRECKED_CARS,
+  sandbagBunkers: CHURCH_SANDBAG_BUNKERS,
+  extractionCenter: CHURCH_EXTRACTION_CENTER,
+  blastGateCenter: CHURCH_BLAST_GATE_CENTER,
+  mudZones: CHURCH_MUD_ZONES,
+  winchAnchors: CHURCH_WINCH_ANCHORS,
+  colliders: CHURCH_COLLIDERS,
+  nestSpawns: CHURCH_NEST_SPAWNS,
+  barrelSpawns: CHURCH_BARREL_SPAWNS,
+  crateSpawns: CHURCH_CRATE_SPAWNS,
+  fuelCanSpawns: CHURCH_FUEL_CAN_SPAWNS,
+  props: CHURCH_PROPS,
+  boulders: CHURCH_BOULDERS,
+  tendrilArchFootings: CHURCH_TENDRIL_FOOTINGS,
+  sludgeSeedSpawn: {
+    x: 13.5,
+    y: sampleTerrainHeightAnalytical(13.5, 31.5, "church-damned"),
+    z: 31.5,
+  },
+};
+
+const MOTEL_WORLD_LAYOUT: WorldLayout = {
+  biomeId: "neon-motel",
+  arenaHalfExtent: ARENA_HALF_EXTENT,
+  playerSpawn: PLAYER_SPAWN,
+  maverickSpawn: MAVERICK_SPAWN,
+  hubSpawn: HUB_SPAWN,
+  hubBarrierZ: HUB_BARRIER_Z,
+  hubRangeTargets: HUB_RANGE_TARGETS,
+  hubStations: HUB_STATIONS,
+  fortificationSlots: MOTEL_FORTIFICATION_SLOTS,
+  wreckedCars: MOTEL_WRECKED_CARS,
+  sandbagBunkers: MOTEL_SANDBAG_BUNKERS,
+  extractionCenter: MOTEL_EXTRACTION_CENTER,
+  blastGateCenter: MOTEL_BLAST_GATE_CENTER,
+  mudZones: MOTEL_MUD_ZONES,
+  winchAnchors: MOTEL_WINCH_ANCHORS,
+  colliders: MOTEL_COLLIDERS,
+  nestSpawns: MOTEL_NEST_SPAWNS,
+  barrelSpawns: MOTEL_BARREL_SPAWNS,
+  crateSpawns: MOTEL_CRATE_SPAWNS,
+  fuelCanSpawns: MOTEL_FUEL_CAN_SPAWNS,
+  props: MOTEL_PROPS,
+  boulders: MOTEL_BOULDERS,
+  tendrilArchFootings: MOTEL_TENDRIL_FOOTINGS,
+  sludgeSeedSpawn: {
+    x: 11.5,
+    y: sampleTerrainHeightAnalytical(11.5, 46.0, "neon-motel"),
+    z: 46.0,
+  },
+};
+
+const WORLD_LAYOUT_BY_BIOME: Readonly<Record<BiomeId, WorldLayout>> = {
+  "sludge-valley": TOXIC_WORLD_LAYOUT,
+  "church-damned": CHURCH_WORLD_LAYOUT,
+  "neon-motel": MOTEL_WORLD_LAYOUT,
+};
+
 export function createToxicWorldLayout(): WorldLayout {
   return TOXIC_WORLD_LAYOUT;
+}
+
+export function createWorldLayoutForOperation(operationId: OperationId): WorldLayout {
+  const biomeId = OPERATION_SPECS[operationId].biomeId;
+  return WORLD_LAYOUT_BY_BIOME[biomeId];
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -772,15 +1654,22 @@ function smoothRectMask(
   return mx * mz;
 }
 
-/**
- * Analytical C¹-smooth 3D heightfield for Sludge Valley and the Outpost Hub Terrace.
- * Used directly outside the LUT bounds and to bake the O(1) bilinear heightfield LUT.
- */
-export function sampleTerrainHeightAnalytical(x: number, z: number): number {
-  if (!Number.isFinite(x) || !Number.isFinite(z)) {
-    return 0;
-  }
+function applySharedHubTerrace(x: number, z: number, h: number): number {
+  // Zone 1 Elevated Outpost Hub Terrace (+2.40m for z in [-86, -47], x in [-26, 22])
+  // and smooth C¹ Outpost Access Ramp descending over z in [-47, -32]
+  const rampZ = 1 - smoothstep(-47, -32, z);
+  const terraceX = smoothstep(-38, -26, x) * (1 - smoothstep(22, 34, x));
+  const terraceMask = rampZ * terraceX;
+  let result = lerp(h, HUB_TERRACE_Y, terraceMask);
 
+  // Gentle back-ridge rise behind the south Outpost terrace edge (z < -86)
+  if (z < -86) {
+    result += smoothstep(-86, -92, z) * 1.1;
+  }
+  return result;
+}
+
+function sampleSludgeValleyAnalytical(x: number, z: number): number {
   // Rolling Pacific Northwest valley rim flanks (|x| > 26 or far north/south perimeter)
   const westFlank = smoothstep(26, 60, -x);
   const eastFlank = smoothstep(26, 60, x);
@@ -843,19 +1732,132 @@ export function sampleTerrainHeightAnalytical(x: number, z: number): number {
   const helipadMask = 1 - smoothstep(12.5, 17.5, helipadDist);
   h = lerp(h, 0.85, helipadMask);
 
-  // Zone 1 Elevated Outpost Hub Terrace (+2.40m for z in [-86, -47], x in [-26, 22])
-  // and smooth C¹ Outpost Access Ramp descending over z in [-47, -32]
-  const rampZ = 1 - smoothstep(-47, -32, z);
-  const terraceX = smoothstep(-38, -26, x) * (1 - smoothstep(22, 34, x));
-  const terraceMask = rampZ * terraceX;
-  h = lerp(h, HUB_TERRACE_Y, terraceMask);
+  return applySharedHubTerrace(x, z, h);
+}
 
-  // Gentle back-ridge rise behind the south Outpost terrace edge (z < -86)
-  if (z < -86) {
-    h += smoothstep(-86, -92, z) * 1.1;
+function sampleChurchDamnedAnalytical(x: number, z: number): number {
+  // Alpine mountain valley flanks rising gently toward Containment Dam A-11
+  const westWall = smoothstep(28, 66, -x);
+  const eastWall = smoothstep(28, 66, x);
+  const damRise = smoothstep(74, 88, z);
+  const southRim = smoothstep(86, 92, -z);
+  const rimFactor = 1 - (1 - westWall) * (1 - eastWall) * (1 - southRim);
+
+  const alpineNoise = 0.5 + 0.5 * Math.cos(x * 0.075 - 0.5) * Math.sin(z * 0.08 + 0.3);
+  const outerLift = smoothstep(56, 88, Math.sqrt(x * x + z * z));
+  const flankMountain = rimFactor * (2.05 + 0.85 * alpineNoise + 0.75 * outerLift);
+
+  // Curved asphalt PNW mountain highway
+  const roadCenter = churchHighwayCenterX(z);
+  const roadMask = 1 - smoothstep(4.8, 10.0, Math.abs(x - roadCenter));
+  const undulation =
+    0.16 * Math.cos(x * 0.095 - 0.3) * Math.sin(z * 0.085 + 0.6) + 0.06 * Math.sin((x - z) * 0.06);
+  let h = 0.15 + undulation * (1 - 0.8 * roadMask) + flankMountain;
+
+  // Depressed highway mud bowls & creek basin
+  const mwx = (x + 18) / 16;
+  const mwz = (z + 16) / 12;
+  const mudW = 1 - smoothstep(0.25, 1.0, Math.sqrt(mwx * mwx + mwz * mwz));
+  const mex = (x - 22) / 16;
+  const mez = (z + 4) / 12;
+  const mudE = 1 - smoothstep(0.25, 1.0, Math.sqrt(mex * mex + mez * mez));
+  const ckx = (x + 14) / 15;
+  const ckz = (z - 26) / 9.5;
+  const creek = 1 - smoothstep(0.25, 1.0, Math.sqrt(ckx * ckx + ckz * ckz));
+  const mudMask = (1 - (1 - mudW) * (1 - mudE) * (1 - creek)) * (1 - roadMask);
+  h = lerp(h, -0.68, mudMask);
+
+  // Crowned asphalt highway corridor (z in [-33, 13])
+  const highwayZ = smoothstep(-35, -29, z) * (1 - smoothstep(9, 15, z));
+  h = lerp(h, 0.35, roadMask * highwayZ * 0.9);
+
+  // Highway Barricade Gate flat sill (+0.65m around z in [13, 19])
+  const gateSillZ = smoothstep(7.0, 13.0, z) * (1 - smoothstep(19.0, 25.0, z));
+  const gateSillX = 1 - smoothstep(18.0, 30.0, Math.abs(x));
+  h = lerp(h, 0.65, gateSillZ * gateSillX);
+
+  // Elevated flat St. Godard's Church Sanctuary Terrace (+1.15m over x in [-24, 24], z in [35, 72])
+  const churchTerraceMask = smoothRectMask(x, z, -24, 24, 35, 72, 9.0);
+  h = lerp(h, 1.15, churchTerraceMask);
+
+  // Containment Dam A-11 north embankment rise (+2.35m for z > 78)
+  h = lerp(h, 2.35, damRise);
+
+  return applySharedHubTerrace(x, z, h);
+}
+
+function sampleNeonMotelAnalytical(x: number, z: number): number {
+  // Broad sunrise valley basin with rolling western/eastern ridges
+  const westRidge = smoothstep(30, 66, -x);
+  const eastRidge = smoothstep(30, 66, x);
+  const northRim = smoothstep(85, 92, z);
+  const southRim = smoothstep(86, 92, -z);
+  const rimFactor = 1 - (1 - westRidge) * (1 - eastRidge) * (1 - northRim) * (1 - southRim);
+
+  const ridgeNoise = 0.5 + 0.5 * Math.sin(x * 0.08 - 0.2) * Math.sin(z * 0.07 + 0.5);
+  const outerLift = smoothstep(55, 88, Math.sqrt(x * x + z * z));
+  const flankRidge = rimFactor * (1.85 + 0.8 * ridgeNoise + 0.7 * outerLift);
+
+  const roadMask = 1 - smoothstep(4.8, 9.8, Math.abs(x));
+  const undulation =
+    0.13 * Math.sin(x * 0.1 - 0.4) * Math.cos(z * 0.09 + 0.2) + 0.06 * Math.cos((x + z) * 0.065);
+  let h = 0.05 + undulation * (1 - 0.8 * roadMask) + flankRidge;
+
+  // Roadside drainage ditch mud zones (-0.70m)
+  const dwx = (x + 20) / 16;
+  const dwz = (z + 16) / 13;
+  const ditchW = 1 - smoothstep(0.28, 1.0, Math.sqrt(dwx * dwx + dwz * dwz));
+  const dex = (x - 20) / 16;
+  const dez = (z + 12) / 13;
+  const ditchE = 1 - smoothstep(0.28, 1.0, Math.sqrt(dex * dex + dez * dez));
+  const ditchMask = (1 - (1 - ditchW) * (1 - ditchE)) * (1 - roadMask);
+  h = lerp(h, -0.7, ditchMask);
+
+  // Blast Gate road sill (+0.50m for z in [9, 15])
+  const gateSillZ = smoothstep(4.0, 9.0, z) * (1 - smoothstep(15.0, 20.0, z));
+  const gateSillX = 1 - smoothstep(20.0, 32.0, Math.abs(x));
+  h = lerp(h, 0.5, gateSillZ * gateSillX);
+
+  // Flat Neon Motel asphalt lot & courtyard (+0.35m over x in [-24, 24], z in [20, 58])
+  const motelLotMask = smoothRectMask(x, z, -24, 24, 20, 58, 9.0);
+  h = lerp(h, 0.35, motelLotMask);
+
+  // Shallow flooded Motel parking basin (-0.38m centered at (0, 44))
+  const pbx = x / 11;
+  const pbz = (z - 44) / 6;
+  const basinMask = 1 - smoothstep(0.15, 1.0, Math.sqrt(pbx * pbx + pbz * pbz));
+  h = lerp(h, -0.38, basinMask);
+
+  // North Retrieval Extraction Lot flat concrete pad (+0.75m within radius 13.5m of (0, 74))
+  const rdx = x - MOTEL_EXTRACTION_CENTER.x;
+  const rdz = z - MOTEL_EXTRACTION_CENTER.z;
+  const lotDist = Math.sqrt(rdx * rdx + rdz * rdz);
+  const lotMask = 1 - smoothstep(13.5, 18.5, lotDist);
+  h = lerp(h, 0.75, lotMask);
+
+  return applySharedHubTerrace(x, z, h);
+}
+
+/**
+ * Analytical C¹-smooth 3D heightfield for the selected biome (defaults to active biome)
+ * and the shared Outpost Hub Terrace.
+ * Used directly outside the LUT bounds and to bake each biome's O(1) bilinear heightfield LUT.
+ */
+export function sampleTerrainHeightAnalytical(
+  x: number,
+  z: number,
+  biomeId: BiomeId = activeBiomeId,
+): number {
+  if (!Number.isFinite(x) || !Number.isFinite(z)) {
+    return 0;
   }
-
-  return h;
+  if (biomeId === "church-damned") {
+    return sampleChurchDamnedAnalytical(x, z);
+  }
+  if (biomeId === "neon-motel") {
+    return sampleNeonMotelAnalytical(x, z);
+  }
+  return sampleSludgeValleyAnalytical(x, z);
 }
 
 const HEIGHT_LUT_MIN = -96;
@@ -863,11 +1865,12 @@ const HEIGHT_LUT_MAX = 96;
 const HEIGHT_LUT_STEP = 0.5;
 const HEIGHT_LUT_INV_STEP = 2;
 const HEIGHT_LUT_DIM = 385;
-let terrainHeightLut: Float32Array | null = null;
+const terrainHeightLuts = new Map<BiomeId, Float32Array>();
 
-function getTerrainHeightLut(): Float32Array {
-  if (terrainHeightLut !== null) {
-    return terrainHeightLut;
+function getTerrainHeightLut(biomeId: BiomeId): Float32Array {
+  const cached = terrainHeightLuts.get(biomeId);
+  if (cached !== undefined) {
+    return cached;
   }
   const lut = new Float32Array(HEIGHT_LUT_DIM * HEIGHT_LUT_DIM);
   for (let iz = 0; iz < HEIGHT_LUT_DIM; iz += 1) {
@@ -875,25 +1878,21 @@ function getTerrainHeightLut(): Float32Array {
     const rowOffset = iz * HEIGHT_LUT_DIM;
     for (let ix = 0; ix < HEIGHT_LUT_DIM; ix += 1) {
       const x = HEIGHT_LUT_MIN + ix * HEIGHT_LUT_STEP;
-      lut[rowOffset + ix] = sampleTerrainHeightAnalytical(x, z);
+      lut[rowOffset + ix] = sampleTerrainHeightAnalytical(x, z, biomeId);
     }
   }
-  terrainHeightLut = lut;
+  terrainHeightLuts.set(biomeId, lut);
   return lut;
 }
 
-/**
- * O(1) bilinear-interpolated 3D heightfield for Sludge Valley and the Outpost Hub Terrace.
- * Pure, deterministic, zero-allocation: exact on all flat pads & 0.5m nodes and < 2mm error on slopes.
- */
-export function sampleTerrainHeight(x: number, z: number): number {
+function sampleTerrainHeightForBiome(x: number, z: number, biomeId: BiomeId): number {
   if (!Number.isFinite(x) || !Number.isFinite(z)) {
     return 0;
   }
   if (x < HEIGHT_LUT_MIN || x > HEIGHT_LUT_MAX || z < HEIGHT_LUT_MIN || z > HEIGHT_LUT_MAX) {
-    return sampleTerrainHeightAnalytical(x, z);
+    return sampleTerrainHeightAnalytical(x, z, biomeId);
   }
-  const lut = getTerrainHeightLut();
+  const lut = getTerrainHeightLut(biomeId);
   const gx = (x - HEIGHT_LUT_MIN) * HEIGHT_LUT_INV_STEP;
   const gz = (z - HEIGHT_LUT_MIN) * HEIGHT_LUT_INV_STEP;
   let ix = gx | 0;
@@ -915,6 +1914,14 @@ export function sampleTerrainHeight(x: number, z: number): number {
   const h0 = h00 + (h10 - h00) * fx;
   const h1 = h01 + (h11 - h01) * fx;
   return h0 + (h1 - h0) * fz;
+}
+
+/**
+ * O(1) bilinear-interpolated 3D heightfield for the active biome and Outpost Hub Terrace.
+ * Pure, deterministic, zero-allocation: exact on all flat pads & 0.5m nodes and < 5mm error on slopes.
+ */
+export function sampleTerrainHeight(x: number, z: number): number {
+  return sampleTerrainHeightForBiome(x, z, activeBiomeId);
 }
 
 /**
@@ -948,7 +1955,7 @@ export function sampleTerrainNormal(
 
 const TERRAIN_RAYCAST_STEP = 2.0;
 const TERRAIN_RAYCAST_REFINE_STEPS = 9;
-const TERRAIN_RAYCAST_MAX_CEILING = 4.6;
+const TERRAIN_RAYCAST_MAX_CEILING = 5.5;
 
 /**
  * Zero-allocation fixed-step + binary-refinement raymarch against `sampleTerrainHeight(x, z)`.
@@ -1250,6 +2257,7 @@ interface WorldCollisionIndex {
 const worldCollisionIndexCache = new WeakMap<WorldLayout, WorldCollisionIndex>();
 
 function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
+  const biomeId = layout.biomeId;
   const halfExtent = Math.max(1, layout.arenaHalfExtent);
   const minCoord = -halfExtent;
   const invCellSize = COLLISION_GRID_DIM / (halfExtent * 2);
@@ -1306,7 +2314,7 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
   for (const box of layout.colliders) {
     const cx = (box.minX + box.maxX) * 0.5;
     const cz = (box.minZ + box.maxZ) * 0.5;
-    const topY = box.topY ?? sampleTerrainHeight(cx, cz) + box.height;
+    const topY = box.topY ?? sampleTerrainHeightForBiome(cx, cz, biomeId) + box.height;
     insert(
       {
         kind: 0,
@@ -1337,7 +2345,7 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
         x: anchor.x,
         z: anchor.z,
         radius: r,
-        topY: sampleTerrainHeight(anchor.x, anchor.z) + 2.6,
+        topY: sampleTerrainHeightForBiome(anchor.x, anchor.z, biomeId) + 2.6,
         walkable: false,
         stamp: 0,
       },
@@ -1359,7 +2367,10 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
       const boundRadius = Math.sqrt(halfW * halfW + halfL * halfL);
       const ex = Math.abs(cosY) * halfW + Math.abs(sinY) * halfL;
       const ez = Math.abs(sinY) * halfW + Math.abs(cosY) * halfL;
-      const pierY = Math.max(sampleTerrainHeight(prop.x, prop.z), MARSH_WATER_LEVEL_Y + 0.04);
+      const pierY = Math.max(
+        sampleTerrainHeightForBiome(prop.x, prop.z, biomeId),
+        MARSH_WATER_LEVEL_Y + 0.04,
+      );
       insert(
         {
           kind: 2,
@@ -1398,7 +2409,8 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
         z: prop.z,
         radius: r,
         topY:
-          sampleTerrainHeight(prop.x, prop.z) + (prop.kind === "dead-pine" ? 8 : 6) * prop.scale,
+          sampleTerrainHeightForBiome(prop.x, prop.z, biomeId) +
+          (prop.kind === "dead-pine" ? 8 : 6) * prop.scale,
         walkable: false,
         stamp: 0,
       },
@@ -1417,7 +2429,7 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
         x: footing.x,
         z: footing.z,
         radius: r,
-        topY: sampleTerrainHeight(footing.x, footing.z) + 5.0,
+        topY: sampleTerrainHeightForBiome(footing.x, footing.z, biomeId) + 5.0,
         walkable: false,
         stamp: 0,
       },
@@ -1430,7 +2442,7 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
 
   for (const boulder of layout.boulders) {
     const r = boulder.colliderRadius;
-    const by = sampleTerrainHeight(boulder.x, boulder.z);
+    const by = sampleTerrainHeightForBiome(boulder.x, boulder.z, biomeId);
     const topY = by + boulder.scaleY * (boulder.variant === 0 ? 0.9 : 0.85);
     insert(
       {
@@ -1457,7 +2469,7 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
     const boundRadius = Math.sqrt(halfW * halfW + halfL * halfL);
     const ex = Math.abs(cosY) * halfW + Math.abs(sinY) * halfL;
     const ez = Math.abs(sinY) * halfW + Math.abs(cosY) * halfL;
-    const wy = sampleTerrainHeight(wreck.x, wreck.z);
+    const wy = sampleTerrainHeightForBiome(wreck.x, wreck.z, biomeId);
     insert(
       {
         kind: 2,
@@ -1487,7 +2499,7 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
     const boundRadius = Math.sqrt(halfW * halfW + halfL * halfL);
     const ex = Math.abs(cosY) * halfW + Math.abs(sinY) * halfL;
     const ez = Math.abs(sinY) * halfW + Math.abs(cosY) * halfL;
-    const by = sampleTerrainHeight(bunker.x, bunker.z);
+    const by = sampleTerrainHeightForBiome(bunker.x, bunker.z, biomeId);
     insert(
       {
         kind: 2,
@@ -1530,7 +2542,7 @@ function getWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
 /**
  * Zero-allocation 3D walkable support surface height at `(x, z)` for an entity of `radius`
  * at current vertical elevation `currentY`.
- * Returns `Math.max(sampleTerrainHeight(x, z), highestWalkableColliderTopY)` among overlapping
+ * Returns `Math.max(sampleTerrainHeightForBiome(x, z, layout.biomeId), highestWalkableColliderTopY)` among overlapping
  * walkable colliders (boulders, piers/docks, low tables/benches, sandbags, wrecked cars, barriers)
  * whose `topY <= currentY + stepUpHeight`.
  */
@@ -1543,7 +2555,7 @@ export function sampleSupportHeight(
   radius = 0.55,
   stepUpHeight = WALKABLE_STEP_UP_HEIGHT,
 ): number {
-  let supportY = sampleTerrainHeight(x, z);
+  let supportY = sampleTerrainHeightForBiome(x, z, layout.biomeId);
   if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(currentY)) {
     return supportY;
   }

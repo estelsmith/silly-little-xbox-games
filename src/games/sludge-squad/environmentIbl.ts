@@ -9,6 +9,7 @@ import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { CubeMapToSphericalPolynomialTools } from "@babylonjs/core/Misc/HighDynamicRange/cubemapToSphericalPolynomial";
 import type { Scene } from "@babylonjs/core/scene";
+import type { OperationId, SkyDomeBiomeId } from "./types.ts";
 
 export interface ShadowCasterRegistrar {
   registerShadowCaster(node: TransformNode | AbstractMesh, includeDescendants?: boolean): void;
@@ -18,10 +19,14 @@ export interface ShadowCasterRegistrar {
 export interface Ps3EnvironmentBundle {
   readonly envTexture: RawCubeTexture | null;
   readonly glowLayer: GlowLayer | null;
+  setBiome?(biome: SkyDomeBiomeId): RawCubeTexture | null;
   dispose(): void;
 }
 
-type GradingOperationId = "sludge-valley" | "red-tide" | "slob-blitz";
+export interface OperationGradingOptions {
+  readonly hubMode?: boolean;
+  readonly cataclysmActive?: boolean;
+}
 
 interface OperationGradingPreset {
   readonly exposure: number;
@@ -35,7 +40,16 @@ interface OperationGradingPreset {
 
 const TWILIGHT_CUBE_SIZE = 32;
 
-const OPERATION_GRADING_PRESETS: Readonly<Record<GradingOperationId, OperationGradingPreset>> = {
+const BIOME_GRADING_PRESETS: Readonly<Record<SkyDomeBiomeId, OperationGradingPreset>> = {
+  "hub-sunset": {
+    exposure: 1.14,
+    contrast: 1.12,
+    vignetteWeight: 1.28,
+    vignetteStretch: 0.52,
+    vignetteR: 0.08,
+    vignetteG: 0.04,
+    vignetteB: 0.03,
+  },
   "sludge-valley": {
     exposure: 1.12,
     contrast: 1.14,
@@ -45,23 +59,135 @@ const OPERATION_GRADING_PRESETS: Readonly<Record<GradingOperationId, OperationGr
     vignetteG: 0.05,
     vignetteB: 0.08,
   },
-  "red-tide": {
-    exposure: 1.08,
+  "church-daylight": {
+    exposure: 1.18,
+    contrast: 1.12,
+    vignetteWeight: 1.05,
+    vignetteStretch: 0.58,
+    vignetteR: 0.04,
+    vignetteG: 0.06,
+    vignetteB: 0.07,
+  },
+  "motel-sunrise": {
+    exposure: 1.14,
     contrast: 1.2,
-    vignetteWeight: 1.65,
-    vignetteStretch: 0.45,
-    vignetteR: 0.11,
-    vignetteG: 0.025,
+    vignetteWeight: 1.55,
+    vignetteStretch: 0.46,
+    vignetteR: 0.02,
+    vignetteG: 0.05,
+    vignetteB: 0.1,
+  },
+  "cataclysm-crimson": {
+    exposure: 1.06,
+    contrast: 1.26,
+    vignetteWeight: 1.78,
+    vignetteStretch: 0.42,
+    vignetteR: 0.14,
+    vignetteG: 0.02,
     vignetteB: 0.02,
   },
-  "slob-blitz": {
-    exposure: 1.16,
-    contrast: 1.24,
-    vignetteWeight: 1.72,
-    vignetteStretch: 0.42,
-    vignetteR: 0.02,
-    vignetteG: 0.03,
-    vignetteB: 0.07,
+};
+
+const BIOME_ENV_INTENSITY: Readonly<Record<SkyDomeBiomeId, number>> = {
+  "hub-sunset": 0.95,
+  "sludge-valley": 0.88,
+  "church-daylight": 1.05,
+  "motel-sunrise": 0.94,
+  "cataclysm-crimson": 0.86,
+};
+
+function resolveGradingBiome(
+  operationId: OperationId,
+  options?: OperationGradingOptions,
+): SkyDomeBiomeId {
+  if (options?.hubMode === true) {
+    return "hub-sunset";
+  }
+  if (options?.cataclysmActive === true) {
+    return "cataclysm-crimson";
+  }
+  if (operationId === "red-tide") {
+    return "church-daylight";
+  }
+  if (operationId === "slob-blitz") {
+    return "motel-sunrise";
+  }
+  return "sludge-valley";
+}
+
+interface BiomeCubePalette {
+  readonly skyHorizon: readonly [number, number, number];
+  readonly skyZenith: readonly [number, number, number];
+  readonly cloudLift: readonly [number, number, number];
+  readonly groundHorizon: readonly [number, number, number];
+  readonly groundNadir: readonly [number, number, number];
+  readonly horizonBandAdd: readonly [number, number, number];
+  readonly keyDir: readonly [number, number, number];
+  readonly keyHalo: readonly [number, number, number];
+  readonly keyGlint: readonly [number, number, number];
+  readonly rimDir: readonly [number, number, number];
+  readonly rimGlow: readonly [number, number, number];
+}
+
+function normalizeDir(x: number, y: number, z: number): readonly [number, number, number] {
+  const inv = 1 / Math.hypot(x, y, z);
+  return [x * inv, y * inv, z * inv];
+}
+
+const BIOME_CUBE_PALETTES: Readonly<
+  Record<Exclude<SkyDomeBiomeId, "sludge-valley">, BiomeCubePalette>
+> = {
+  "hub-sunset": {
+    skyHorizon: [230, 146, 92],
+    skyZenith: [62, 54, 68],
+    cloudLift: [24, 18, 12],
+    groundHorizon: [72, 48, 38],
+    groundNadir: [24, 18, 18],
+    horizonBandAdd: [36, 24, 12],
+    keyDir: normalizeDir(-0.35, 0.34, 0.87),
+    keyHalo: [68, 48, 22],
+    keyGlint: [170, 134, 78],
+    rimDir: normalizeDir(0.38, 0.08, -0.92),
+    rimGlow: [60, 32, 14],
+  },
+  "church-daylight": {
+    skyHorizon: [186, 210, 208],
+    skyZenith: [128, 164, 170],
+    cloudLift: [18, 20, 20],
+    groundHorizon: [74, 86, 78],
+    groundNadir: [34, 42, 36],
+    horizonBandAdd: [24, 28, 26],
+    keyDir: normalizeDir(-0.38, 0.78, 0.49),
+    keyHalo: [52, 56, 54],
+    keyGlint: [148, 152, 142],
+    rimDir: normalizeDir(0.45, 0.14, -0.88),
+    rimGlow: [28, 36, 36],
+  },
+  "motel-sunrise": {
+    skyHorizon: [26, 114, 158],
+    skyZenith: [14, 54, 82],
+    cloudLift: [16, 26, 32],
+    groundHorizon: [22, 42, 56],
+    groundNadir: [10, 18, 26],
+    horizonBandAdd: [18, 40, 52],
+    keyDir: normalizeDir(0.05, 0.24, 0.97),
+    keyHalo: [92, 76, 34],
+    keyGlint: [188, 162, 76],
+    rimDir: normalizeDir(-0.48, 0.12, -0.86),
+    rimGlow: [18, 64, 86],
+  },
+  "cataclysm-crimson": {
+    skyHorizon: [186, 48, 36],
+    skyZenith: [56, 14, 18],
+    cloudLift: [36, 12, 8],
+    groundHorizon: [58, 18, 16],
+    groundNadir: [20, 8, 10],
+    horizonBandAdd: [48, 14, 10],
+    keyDir: normalizeDir(-0.28, 0.44, 0.85),
+    keyHalo: [88, 26, 14],
+    keyGlint: [180, 68, 32],
+    rimDir: normalizeDir(0.42, 0.08, -0.9),
+    rimGlow: [64, 18, 12],
   },
 };
 
@@ -161,10 +287,11 @@ function sampleFaceDirection(
 
 /**
  * Synthesizes 6 deterministic RGBA cubemap faces (+X, -X, +Y, -Y, +Z, -Z)
- * representing a moody Pacific Northwest Twilight environment for zero-CDN PBR IBL.
+ * for any of the 5 biomes for zero-CDN PBR IBL & wet puddle reflections.
  */
 export function buildTwilightCubeFaces(
   size: number = TWILIGHT_CUBE_SIZE,
+  biome: SkyDomeBiomeId = "sludge-valley",
 ): readonly [Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array] {
   const faceSize = Math.max(2, Math.floor(size));
   const byteLength = faceSize * faceSize * 4;
@@ -179,6 +306,94 @@ export function buildTwilightCubeFaces(
 
   const dir: [number, number, number] = [0, 0, 0];
 
+  if (biome === "sludge-valley") {
+    for (let faceIndex = 0; faceIndex < 6; faceIndex += 1) {
+      const buffer = faces[faceIndex];
+      if (!buffer) {
+        continue;
+      }
+
+      let offset = 0;
+      for (let py = 0; py < faceSize; py += 1) {
+        const v = ((py + 0.5) / faceSize) * 2 - 1;
+        for (let px = 0; px < faceSize; px += 1) {
+          const u = ((px + 0.5) / faceSize) * 2 - 1;
+          sampleFaceDirection(faceIndex, u, v, dir);
+          const nx = dir[0];
+          const ny = dir[1];
+          const nz = dir[2];
+
+          let r: number;
+          let g: number;
+          let b: number;
+
+          if (ny >= 0) {
+            // Upper hemisphere: luminous Pacific Northwest teal-slate mist horizon blending into brooding storm slate zenith
+            const elev = Math.pow(ny, 0.56);
+            r = lerp(84, 34, elev);
+            g = lerp(138, 60, elev);
+            b = lerp(146, 82, elev);
+
+            // Seamless overcast silvery-teal storm cloud rifts modulated across the sky dome
+            const cloudWave =
+              0.5 +
+              0.3 * Math.sin(nx * 4.4 + nz * 3.1 + ny * 2.2) +
+              0.2 * Math.cos(nx * 7.8 - nz * 6.5 + 1.1);
+            const cloudStrength = smoothstep01(ny * 3.0) * (1 - smoothstep01((ny - 0.68) / 0.32));
+            const cloudLift = (cloudWave - 0.44) * 22 * cloudStrength;
+            r += cloudLift * 0.76;
+            g += cloudLift * 0.96;
+            b += cloudLift * 1.04;
+          } else {
+            // Lower hemisphere: steep falloff from horizon treeline into dark muddy forest bounce
+            const downT = smoothstep01(Math.pow(-ny, 0.55));
+            r = lerp(42, 16, downT);
+            g = lerp(58, 22, downT);
+            b = lerp(66, 26, downT);
+
+            // Subtle mossy damp soil variation so downward reflections stay textured
+            const mudRipple = 0.5 + 0.5 * Math.sin(nx * 6.2 - nz * 5.4);
+            r += (mudRipple - 0.5) * 4;
+            g += (mudRipple - 0.5) * 5;
+            b += (mudRipple - 0.5) * 4;
+          }
+
+          // Luminous Pacific Northwest teal-slate horizon mist glow right near the treeline
+          const horizonBand = Math.exp(-Math.pow((ny - 0.03) / 0.17, 2));
+          r += horizonBand * 22;
+          g += horizonBand * 40;
+          b += horizonBand * 42;
+
+          // Crisp upper-front-left moon glint lobe + wider cold silver-teal lunar halo
+          const moonDot = Math.max(0, nx * MOON_DIR_X + ny * MOON_DIR_Y + nz * MOON_DIR_Z);
+          const moonHalo = Math.pow(moonDot, 6);
+          const moonGlint = Math.pow(moonDot, 28);
+          r += moonHalo * 36 + moonGlint * 158;
+          g += moonHalo * 52 + moonGlint * 176;
+          b += moonHalo * 64 + moonGlint * 192;
+
+          // Subtle warm amber Outpost floodlight/barracks bounce along southern horizon
+          const outpostDot = Math.max(
+            0,
+            nx * OUTPOST_DIR_X + ny * OUTPOST_DIR_Y + nz * OUTPOST_DIR_Z,
+          );
+          const outpostGlow = Math.pow(outpostDot, 4) * Math.exp(-Math.pow((ny - 0.02) / 0.28, 2));
+          r += outpostGlow * 54;
+          g += outpostGlow * 28;
+          b += outpostGlow * 10;
+
+          buffer[offset] = clampByte(r);
+          buffer[offset + 1] = clampByte(g);
+          buffer[offset + 2] = clampByte(b);
+          buffer[offset + 3] = 255;
+          offset += 4;
+        }
+      }
+    }
+    return faces;
+  }
+
+  const pal = BIOME_CUBE_PALETTES[biome];
   for (let faceIndex = 0; faceIndex < 6; faceIndex += 1) {
     const buffer = faces[faceIndex];
     if (!buffer) {
@@ -200,59 +415,49 @@ export function buildTwilightCubeFaces(
         let b: number;
 
         if (ny >= 0) {
-          // Upper hemisphere: luminous Pacific Northwest teal-slate mist horizon blending into brooding storm slate zenith
           const elev = Math.pow(ny, 0.56);
-          r = lerp(84, 34, elev);
-          g = lerp(138, 60, elev);
-          b = lerp(146, 82, elev);
+          r = lerp(pal.skyHorizon[0], pal.skyZenith[0], elev);
+          g = lerp(pal.skyHorizon[1], pal.skyZenith[1], elev);
+          b = lerp(pal.skyHorizon[2], pal.skyZenith[2], elev);
 
-          // Seamless overcast silvery-teal storm cloud rifts modulated across the sky dome
           const cloudWave =
             0.5 +
             0.3 * Math.sin(nx * 4.4 + nz * 3.1 + ny * 2.2) +
             0.2 * Math.cos(nx * 7.8 - nz * 6.5 + 1.1);
           const cloudStrength = smoothstep01(ny * 3.0) * (1 - smoothstep01((ny - 0.68) / 0.32));
-          const cloudLift = (cloudWave - 0.44) * 22 * cloudStrength;
-          r += cloudLift * 0.76;
-          g += cloudLift * 0.96;
-          b += cloudLift * 1.04;
+          const delta = (cloudWave - 0.44) * cloudStrength;
+          r += delta * pal.cloudLift[0];
+          g += delta * pal.cloudLift[1];
+          b += delta * pal.cloudLift[2];
         } else {
-          // Lower hemisphere: steep falloff from horizon treeline into dark muddy forest bounce
           const downT = smoothstep01(Math.pow(-ny, 0.55));
-          r = lerp(42, 16, downT);
-          g = lerp(58, 22, downT);
-          b = lerp(66, 26, downT);
+          r = lerp(pal.groundHorizon[0], pal.groundNadir[0], downT);
+          g = lerp(pal.groundHorizon[1], pal.groundNadir[1], downT);
+          b = lerp(pal.groundHorizon[2], pal.groundNadir[2], downT);
 
-          // Subtle mossy damp soil variation so downward reflections stay textured
-          const mudRipple = 0.5 + 0.5 * Math.sin(nx * 6.2 - nz * 5.4);
-          r += (mudRipple - 0.5) * 4;
-          g += (mudRipple - 0.5) * 5;
-          b += (mudRipple - 0.5) * 4;
+          const groundRipple = 0.5 + 0.5 * Math.sin(nx * 6.2 - nz * 5.4);
+          r += (groundRipple - 0.5) * 4;
+          g += (groundRipple - 0.5) * 5;
+          b += (groundRipple - 0.5) * 4;
         }
 
-        // Luminous Pacific Northwest teal-slate horizon mist glow right near the treeline
         const horizonBand = Math.exp(-Math.pow((ny - 0.03) / 0.17, 2));
-        r += horizonBand * 22;
-        g += horizonBand * 40;
-        b += horizonBand * 42;
+        r += horizonBand * pal.horizonBandAdd[0];
+        g += horizonBand * pal.horizonBandAdd[1];
+        b += horizonBand * pal.horizonBandAdd[2];
 
-        // Crisp upper-front-left moon glint lobe + wider cold silver-teal lunar halo
-        const moonDot = Math.max(0, nx * MOON_DIR_X + ny * MOON_DIR_Y + nz * MOON_DIR_Z);
-        const moonHalo = Math.pow(moonDot, 6);
-        const moonGlint = Math.pow(moonDot, 28);
-        r += moonHalo * 36 + moonGlint * 158;
-        g += moonHalo * 52 + moonGlint * 176;
-        b += moonHalo * 64 + moonGlint * 192;
+        const keyDot = Math.max(0, nx * pal.keyDir[0] + ny * pal.keyDir[1] + nz * pal.keyDir[2]);
+        const keyHalo = Math.pow(keyDot, 6);
+        const keyGlint = Math.pow(keyDot, 26);
+        r += keyHalo * pal.keyHalo[0] + keyGlint * pal.keyGlint[0];
+        g += keyHalo * pal.keyHalo[1] + keyGlint * pal.keyGlint[1];
+        b += keyHalo * pal.keyHalo[2] + keyGlint * pal.keyGlint[2];
 
-        // Subtle warm amber Outpost floodlight/barracks bounce along southern horizon
-        const outpostDot = Math.max(
-          0,
-          nx * OUTPOST_DIR_X + ny * OUTPOST_DIR_Y + nz * OUTPOST_DIR_Z,
-        );
-        const outpostGlow = Math.pow(outpostDot, 4) * Math.exp(-Math.pow((ny - 0.02) / 0.28, 2));
-        r += outpostGlow * 54;
-        g += outpostGlow * 28;
-        b += outpostGlow * 10;
+        const rimDot = Math.max(0, nx * pal.rimDir[0] + ny * pal.rimDir[1] + nz * pal.rimDir[2]);
+        const rimGlow = Math.pow(rimDot, 4) * Math.exp(-Math.pow((ny - 0.02) / 0.28, 2));
+        r += rimGlow * pal.rimGlow[0];
+        g += rimGlow * pal.rimGlow[1];
+        b += rimGlow * pal.rimGlow[2];
 
         buffer[offset] = clampByte(r);
         buffer[offset + 1] = clampByte(g);
@@ -267,14 +472,16 @@ export function buildTwilightCubeFaces(
 }
 
 /**
- * Tunes ACES filmic tone mapping, exposure, contrast, and vignette tint per Operation.
+ * Tunes ACES filmic tone mapping, exposure, contrast, and vignette tint per Operation & Biome.
  * Safe under both real WebGL engines and headless `NullEngine`.
  */
 export function applyOperationColorGrading(
   scene: Scene,
-  operationId: "sludge-valley" | "red-tide" | "slob-blitz",
+  operationId: OperationId,
+  options?: OperationGradingOptions,
 ): void {
-  const preset = OPERATION_GRADING_PRESETS[operationId];
+  const biome = resolveGradingBiome(operationId, options);
+  const preset = BIOME_GRADING_PRESETS[biome];
   const ip = scene.imageProcessingConfiguration;
   ip.toneMappingEnabled = true;
   ip.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
@@ -323,24 +530,8 @@ export function includeMeshInGlow(scene: Scene, mesh: AbstractMesh): void {
   }
 }
 
-/**
- * Initializes the PS3-era PBR Twilight IBL cubemap, ACES filmic color grading,
- * and selective 128px GlowLayer (RenderingGroup 0 allowlist). Safely no-ops GPU allocations under headless `NullEngine`.
- */
-export function setupPs3Environment(scene: Scene): Ps3EnvironmentBundle {
-  applyOperationColorGrading(scene, "sludge-valley");
-
-  if (!canUseWebGlEnvironment(scene)) {
-    return {
-      envTexture: null,
-      glowLayer: null,
-      dispose(): void {
-        // Headless fallback: no GPU resources allocated.
-      },
-    };
-  }
-
-  const faces = buildTwilightCubeFaces(TWILIGHT_CUBE_SIZE);
+function createBiomeCubeTexture(scene: Scene, biome: SkyDomeBiomeId): RawCubeTexture {
+  const faces = buildTwilightCubeFaces(TWILIGHT_CUBE_SIZE, biome);
   const [right, left, up, down, front, back] = faces;
 
   const envTex = new RawCubeTexture(
@@ -353,7 +544,7 @@ export function setupPs3Environment(scene: Scene): Ps3EnvironmentBundle {
     false,
     Texture.TRILINEAR_SAMPLINGMODE,
   );
-  envTex.name = "toxic-twilight-ibl";
+  envTex.name = biome === "sludge-valley" ? "toxic-twilight-ibl" : `toxic-${biome}-ibl`;
   envTex.gammaSpace = true;
   envTex.sphericalPolynomial =
     CubeMapToSphericalPolynomialTools.ConvertCubeMapToSphericalPolynomial({
@@ -368,9 +559,36 @@ export function setupPs3Environment(scene: Scene): Ps3EnvironmentBundle {
       type: Constants.TEXTURETYPE_UNSIGNED_BYTE,
       gammaSpace: true,
     });
+  return envTex;
+}
 
-  scene.environmentTexture = envTex;
-  scene.environmentIntensity = 0.88;
+/**
+ * Initializes the PS3-era PBR biome-matched IBL cubemap cache, ACES filmic color grading,
+ * and selective 128px GlowLayer (RenderingGroup 0 allowlist). Safely no-ops GPU allocations under headless `NullEngine`.
+ */
+export function setupPs3Environment(scene: Scene): Ps3EnvironmentBundle {
+  applyOperationColorGrading(scene, "sludge-valley");
+
+  if (!canUseWebGlEnvironment(scene)) {
+    return {
+      envTexture: null,
+      glowLayer: null,
+      setBiome(): RawCubeTexture | null {
+        return null;
+      },
+      dispose(): void {
+        // Headless fallback: no GPU resources allocated.
+      },
+    };
+  }
+
+  const cubeCache = new Map<SkyDomeBiomeId, RawCubeTexture>();
+  const initialEnvTex = createBiomeCubeTexture(scene, "sludge-valley");
+  cubeCache.set("sludge-valley", initialEnvTex);
+  let activeEnvTex: RawCubeTexture | null = initialEnvTex;
+
+  scene.environmentTexture = initialEnvTex;
+  scene.environmentIntensity = BIOME_ENV_INTENSITY["sludge-valley"];
 
   const glowLayer = new GlowLayer("toxic-glow", scene, {
     mainTextureFixedSize: 128,
@@ -381,17 +599,37 @@ export function setupPs3Environment(scene: Scene): Ps3EnvironmentBundle {
 
   let disposed = false;
   return {
-    envTexture: envTex,
+    get envTexture(): RawCubeTexture | null {
+      return activeEnvTex;
+    },
     glowLayer,
+    setBiome(biome: SkyDomeBiomeId): RawCubeTexture | null {
+      if (disposed || scene.isDisposed) {
+        return null;
+      }
+      let cached = cubeCache.get(biome);
+      if (!cached) {
+        cached = createBiomeCubeTexture(scene, biome);
+        cubeCache.set(biome, cached);
+      }
+      activeEnvTex = cached;
+      scene.environmentTexture = cached;
+      scene.environmentIntensity = BIOME_ENV_INTENSITY[biome];
+      return cached;
+    },
     dispose(): void {
       if (disposed) {
         return;
       }
       disposed = true;
-      if (scene.environmentTexture === envTex) {
-        scene.environmentTexture = null;
+      for (const tex of cubeCache.values()) {
+        if (scene.environmentTexture === tex) {
+          scene.environmentTexture = null;
+        }
+        tex.dispose();
       }
-      envTex.dispose();
+      cubeCache.clear();
+      activeEnvTex = null;
       glowLayer.dispose();
     },
   };

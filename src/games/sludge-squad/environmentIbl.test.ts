@@ -17,6 +17,7 @@ import {
   setupPs3Environment,
   type ShadowCasterRegistrar,
 } from "./environmentIbl.ts";
+import type { SkyDomeBiomeId } from "./types.ts";
 
 function averageFaceLuminance(face: Uint8Array): number {
   let sum = 0;
@@ -185,7 +186,7 @@ describe("environmentIbl PS3 Twilight IBL, ACES grading & GlowLayer", () => {
     mockCanvasBundle.dispose();
   });
 
-  it("applies distinct ACES color grading presets across all 3 operations", () => {
+  it("applies distinct ACES color grading presets across all 3 operations, Hub Sunset, and Cataclysm Crimson", () => {
     const engine = trackEngine(new NullEngine());
     const scene = new Scene(engine);
     const ip = scene.imageProcessingConfiguration;
@@ -198,23 +199,89 @@ describe("environmentIbl PS3 Twilight IBL, ACES grading & GlowLayer", () => {
     expect(ip.contrast).toBeCloseTo(1.14, 3);
     expect(ip.vignetteColor.b).toBeGreaterThan(ip.vignetteColor.r);
 
+    // OP 02 ("red-tide"): Church of the Damned bright daylight PNW preset
     applyOperationColorGrading(scene, "red-tide");
     expect(ip.toneMappingEnabled).toBe(true);
     expect(ip.toneMappingType).toBe(ImageProcessingConfiguration.TONEMAPPING_ACES);
-    expect(ip.exposure).toBeCloseTo(1.08, 3);
-    expect(ip.contrast).toBeCloseTo(1.2, 3);
-    expect(ip.vignetteWeight).toBeCloseTo(1.65, 3);
-    // Red Tide uses ominous warm rust-crimson vignette tint
-    expect(ip.vignetteColor.r).toBeGreaterThan(ip.vignetteColor.b * 3);
+    expect(ip.exposure).toBeCloseTo(1.18, 3);
+    expect(ip.contrast).toBeCloseTo(1.12, 3);
+    expect(ip.vignetteWeight).toBeCloseTo(1.05, 3);
+    expect(ip.vignetteColor.b).toBeGreaterThan(ip.vignetteColor.r);
 
+    // OP 03 ("slob-blitz"): Bioluminescent blue sunrise preset
     applyOperationColorGrading(scene, "slob-blitz");
     expect(ip.toneMappingEnabled).toBe(true);
     expect(ip.toneMappingType).toBe(ImageProcessingConfiguration.TONEMAPPING_ACES);
-    expect(ip.exposure).toBeCloseTo(1.16, 3);
-    expect(ip.contrast).toBeCloseTo(1.24, 3);
-    expect(ip.vignetteWeight).toBeCloseTo(1.72, 3);
-    // Slob Blitz uses high-contrast midnight storm vignette tint
-    expect(ip.vignetteColor.b).toBeGreaterThan(ip.vignetteColor.r * 2);
+    expect(ip.exposure).toBeCloseTo(1.14, 3);
+    expect(ip.contrast).toBeCloseTo(1.2, 3);
+    expect(ip.vignetteWeight).toBeCloseTo(1.55, 3);
+    expect(ip.vignetteColor.b).toBeGreaterThan(ip.vignetteColor.r * 3);
+
+    // Outpost Hub Sunset preset
+    applyOperationColorGrading(scene, "sludge-valley", { hubMode: true });
+    expect(ip.exposure).toBeCloseTo(1.14, 3);
+    expect(ip.vignetteColor.r).toBeGreaterThan(ip.vignetteColor.b * 2);
+
+    // OP 03 Cataclysm Crimson Storm climax preset
+    applyOperationColorGrading(scene, "slob-blitz", { cataclysmActive: true });
+    expect(ip.exposure).toBeCloseTo(1.06, 3);
+    expect(ip.contrast).toBeCloseTo(1.26, 3);
+    expect(ip.vignetteWeight).toBeCloseTo(1.78, 3);
+    expect(ip.vignetteColor.r).toBeGreaterThan(ip.vignetteColor.b * 4);
+  });
+
+  it("synthesizes distinct deterministic 32x32 IBL cubemap faces for all 5 SkyDomeBiomeId presets", () => {
+    const allBiomes: readonly SkyDomeBiomeId[] = [
+      "hub-sunset",
+      "sludge-valley",
+      "church-daylight",
+      "motel-sunrise",
+      "cataclysm-crimson",
+    ];
+
+    const avgChannel = (face: Uint8Array, channel: 0 | 1 | 2): number => {
+      let sum = 0;
+      for (let i = channel; i < face.length; i += 4) {
+        sum += face[i] ?? 0;
+      }
+      return sum / (face.length / 4);
+    };
+
+    const zenithLumaByBiome = new Map<SkyDomeBiomeId, number>();
+    for (const biome of allBiomes) {
+      const facesA = buildTwilightCubeFaces(32, biome);
+      const facesB = buildTwilightCubeFaces(32, biome);
+      expect(facesA).toHaveLength(6);
+      for (let f = 0; f < 6; f += 1) {
+        const a = facesA[f];
+        const b = facesB[f];
+        expect(a?.byteLength).toBe(32 * 32 * 4);
+        expect(a).toEqual(b);
+      }
+      const lumZenith = averageFaceLuminance(facesA[2]);
+      const lumGround = averageFaceLuminance(facesA[3]);
+      expect(lumZenith, `${biome} zenith should be brighter than ground`).toBeGreaterThan(
+        lumGround * 1.35,
+      );
+      zenithLumaByBiome.set(biome, lumZenith);
+    }
+
+    // Bright daylight OP 02 has the brightest sky cubemap
+    expect(zenithLumaByBiome.get("church-daylight") ?? 0).toBeGreaterThan(
+      (zenithLumaByBiome.get("sludge-valley") ?? 0) + 45,
+    );
+
+    // Hub sunset horizon (+Z) is warm peach-amber (R > B)
+    const hubFront = buildTwilightCubeFaces(32, "hub-sunset")[4];
+    expect(avgChannel(hubFront, 0)).toBeGreaterThan(avgChannel(hubFront, 2) * 1.4);
+
+    // Motel sunrise zenith (+Y) is deep bioluminescent cerulean blue (B > R)
+    const motelZenith = buildTwilightCubeFaces(32, "motel-sunrise")[2];
+    expect(avgChannel(motelZenith, 2)).toBeGreaterThan(avgChannel(motelZenith, 0) * 1.8);
+
+    // Cataclysm crimson horizon (+Z) is apocalyptic crimson-red (R >> B)
+    const cataclysmFront = buildTwilightCubeFaces(32, "cataclysm-crimson")[4];
+    expect(avgChannel(cataclysmFront, 0)).toBeGreaterThan(avgChannel(cataclysmFront, 2) * 2.5);
   });
 
   it("initializes RawCubeTexture IBL, sphericalPolynomial, and GlowLayer on a WebGL-capable engine and disposes cleanly", () => {
@@ -310,11 +377,34 @@ describe("environmentIbl PS3 Twilight IBL, ACES grading & GlowLayer", () => {
     expect(typeof registrar.registerShadowCaster).toBe("function");
     expect(typeof registrar.unregisterShadowCaster).toBe("function");
 
-    // Clean, idempotent disposal leaves zero leaked environment texture or effect layers
+    // Verify biome IBL cubemap switching caches per-biome cubemaps and disposes every single one cleanly
+    const dayTex = bundle.setBiome?.("church-daylight");
+    expect(dayTex).toBeInstanceOf(RawCubeTexture);
+    expect(scene.environmentTexture).toBe(dayTex);
+    expect(scene.environmentIntensity).toBeCloseTo(1.05, 3);
+    expect(bundle.setBiome?.("church-daylight")).toBe(dayTex);
+
+    const sunriseTex = bundle.setBiome?.("motel-sunrise");
+    expect(sunriseTex).toBeInstanceOf(RawCubeTexture);
+    expect(sunriseTex).not.toBe(dayTex);
+    expect(scene.environmentTexture).toBe(sunriseTex);
+
+    const cataclysmTex = bundle.setBiome?.("cataclysm-crimson");
+    expect(cataclysmTex).toBeInstanceOf(RawCubeTexture);
+    expect(scene.environmentTexture).toBe(cataclysmTex);
+
+    const hubTex = bundle.setBiome?.("hub-sunset");
+    expect(hubTex).toBeInstanceOf(RawCubeTexture);
+    expect(scene.environmentTexture).toBe(hubTex);
+    expect(bundle.envTexture).toBe(hubTex);
+    expect(scene.textures.filter((t) => t instanceof RawCubeTexture)).toHaveLength(5);
+
+    // Clean, idempotent disposal leaves zero leaked environment textures or effect layers
     bundle.dispose();
     expect(scene.environmentTexture).toBeNull();
     expect(scene.effectLayers).toHaveLength(0);
     expect(scene.textures).toHaveLength(0);
+    expect(bundle.setBiome?.("hub-sunset")).toBeNull();
 
     expect(() => {
       bundle.dispose();

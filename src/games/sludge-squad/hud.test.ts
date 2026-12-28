@@ -189,6 +189,14 @@ function createMockActions(): MockHudActions {
     onToggleAudioMute: vi.fn(),
     onCycleLookSensitivity: vi.fn(),
     onToggleInvertY: vi.fn(),
+    onSelectBarracksTab: vi.fn(),
+    onSelectVehicle: vi.fn(),
+    onSelectJukeboxTrack: vi.fn(),
+    onSelectSkillMorph: vi.fn(),
+    onSelectLoadout: vi.fn(),
+    onUpgradeWeapon: vi.fn(),
+    onAdjustVolume: vi.fn(),
+    onToggleSubtitles: vi.fn(),
   };
 }
 
@@ -454,7 +462,7 @@ describe("SludgeSquadHud Playable Outpost Hub, Barracks Terminal & Class Locker"
     expect(hubBanner?.textContent).toContain("VISIT BARRACKS TERMINAL TO DEPLOY");
     expect(hubBanner?.textContent).toContain("TEST WEAPONS AT FIRING RANGE / CLASS LOCKER");
     expect(hubBanner?.findAll((el) => el.tagName === "SVG").length).toBeGreaterThanOrEqual(2);
-    expect(hubOpChip?.textContent).toBe("OP 02: RED TIDE NIGHTMARE");
+    expect(hubOpChip?.textContent).toBe("OP 02: CHURCH OF THE DAMNED");
     expect(rangeBadge?.classList.contains("visible")).toBe(false);
 
     // Hairline compass is active even in Outpost Hub mode
@@ -534,9 +542,9 @@ describe("SludgeSquadHud Playable Outpost Hub, Barracks Terminal & Class Locker"
     expect(opCards).toHaveLength(OPERATION_ORDER.length);
     expect(opCards[0]?.textContent).toContain("OP 01: SLUDGE VALLEY");
     expect(opCards[0]?.textContent).toContain("1.0× SCORE");
-    expect(opCards[1]?.textContent).toContain("OP 02: RED TIDE NIGHTMARE");
+    expect(opCards[1]?.textContent).toContain("OP 02: CHURCH OF THE DAMNED");
     expect(opCards[1]?.textContent).toContain("1.5× SCORE");
-    expect(opCards[2]?.textContent).toContain("OP 03: SLOB BLITZ");
+    expect(opCards[2]?.textContent).toContain("OP 03: NEON MOTEL CATACLYSM");
     expect(opCards[2]?.textContent).toContain("1.25× SCORE");
 
     // Focus ring on Operation card 1 ("red-tide") while "sludge-valley" is selected
@@ -546,12 +554,14 @@ describe("SludgeSquadHud Playable Outpost Hub, Barracks Terminal & Class Locker"
     const classSection = barracksOverlay?.findAll(
       (el) => el.dataset["barracksSection"] === "class",
     )[0];
-    const opTab = barracksOverlay?.findAll((el) => el.dataset["barracksTab"] === "operation")[0];
+    const playTab = barracksOverlay?.findAll((el) => el.dataset["barracksTab"] === "play")[0];
     const classTab = barracksOverlay?.findAll((el) => el.dataset["barracksTab"] === "class")[0];
-    const deployTab = barracksOverlay?.findAll((el) => el.dataset["barracksTab"] === "deploy")[0];
-    expect(opTab?.classList.contains("active")).toBe(true);
+    const loadoutTab = barracksOverlay?.findAll((el) => el.dataset["barracksTab"] === "loadout")[0];
+    const armoryTab = barracksOverlay?.findAll((el) => el.dataset["barracksTab"] === "armory")[0];
+    expect(playTab?.classList.contains("active")).toBe(true);
     expect(classTab?.classList.contains("active")).toBe(false);
-    expect(deployTab?.classList.contains("active")).toBe(false);
+    expect(loadoutTab?.classList.contains("active")).toBe(false);
+    expect(armoryTab?.classList.contains("active")).toBe(false);
     expect(opSection?.classList.contains("focused")).toBe(true);
     expect(classSection?.classList.contains("focused")).toBe(false);
     expect(opCards[0]?.classList.contains("selected")).toBe(true);
@@ -598,8 +608,7 @@ describe("SludgeSquadHud Playable Outpost Hub, Barracks Terminal & Class Locker"
       classId: "medic",
       focusIndex: 2,
     });
-    expect(opTab?.classList.contains("active")).toBe(false);
-    expect(classTab?.classList.contains("active")).toBe(true);
+    expect(playTab?.classList.contains("active")).toBe(true);
     expect(opSection?.classList.contains("focused")).toBe(false);
     expect(classSection?.classList.contains("focused")).toBe(true);
     expect(classCards[2]?.classList.contains("selected")).toBe(true);
@@ -614,7 +623,7 @@ describe("SludgeSquadHud Playable Outpost Hub, Barracks Terminal & Class Locker"
       focusIndex: 0,
       inputMode: "xbox",
     });
-    expect(deployTab?.classList.contains("active")).toBe(true);
+    expect(playTab?.classList.contains("active")).toBe(true);
     expect(classSection?.classList.contains("focused")).toBe(false);
     expect(deployBtn?.classList.contains("selected")).toBe(true);
     expect(deployBtn?.classList.contains("tc-focus-ring")).toBe(true);
@@ -1262,7 +1271,7 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
 
     expect(pauseOverlay?.classList.contains("visible")).toBe(true);
     expect(pauseOverlay?.textContent).toContain("MISSION PAUSED");
-    expect(pauseOverlay?.textContent).toContain("OP 03: SLOB BLITZ");
+    expect(pauseOverlay?.textContent).toContain("OP 03: NEON MOTEL CATACLYSM");
     expect(crosshair?.style["display"]).toBe("none");
 
     const ctrlList = ctrlCard?.findAll((el) => el.dataset["inputMode"] !== undefined)[0];
@@ -1445,7 +1454,7 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
 
     expect(goOverlay?.classList.contains("visible")).toBe(true);
     expect(goOverlay?.textContent).toContain("MISSION COMPLETE");
-    expect(goOverlay?.textContent).toContain("OP 02: RED TIDE NIGHTMARE");
+    expect(goOverlay?.textContent).toContain("OP 02: CHURCH OF THE DAMNED");
     expect(rankEl?.textContent).toBe("S");
     expect(rankEl?.classList.contains("rank-S")).toBe(true);
     expect(scoreEl?.textContent).toBe("4820 PTS");
@@ -1897,7 +1906,7 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     expect(ringSvg?.classList.contains("visible")).toBe(true);
     expect(holdArc?.style["strokeDashoffset"]).toBe("119.38");
     expect(holdArc?.getAttribute("stroke-dashoffset")).toBe("119.38");
-    expect(badgeSlot?.findAll((el) => el.dataset["keycap"] === "true")[0]?.textContent).toBe("X");
+    expect(badgeSlot?.findAll((el) => el.dataset["keycap"] === "true")[0]?.textContent).toBe("R");
     expect(labelEl?.textContent).toBe("HOLD TO RESUPPLY");
 
     // 50% progress -> strokeDashoffset updates to 59.69 without rebuilding badge slot or label
@@ -2597,6 +2606,609 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
       }),
     );
     expect(worldPing?.style["transform"]).toBe("translate3d(640px, 115px, 0)");
+
+    hud.dispose();
+  });
+
+  it("renders 4-Tab Outpost Barracks (PLAY | CLASS | LOADOUT | ARMORY), Vehicle Bay, Jukebox, Cobalt Skill Tree & Armory upgrades with zero glyph cross-leak", () => {
+    const { doc, root, actions, hud } = createHarness();
+    const styleEl = doc.head.children[0];
+    expect(styleEl?.textContent).not.toContain("backdrop-filter");
+
+    const richProgress: PersistentProgress = {
+      ...DEFAULT_PROGRESS,
+      sludgite: 160,
+      classXp: { strike: 1500, operator: 3600, medic: 0, defender: 2600 },
+      selectedMorphs: {
+        strike: "strike-shatterblast",
+        operator: "operator-overclock",
+        medic: "base",
+        defender: "defender-aegis",
+      },
+      weaponTiers: { "assault-rifle": 1, "mk110-sniper": 4 },
+      selectedLoadout: {
+        primary: "mk110-sniper",
+        secondary: "casull-revolver",
+        heavy: "thumper-gl",
+        melee: "katana",
+        throwable: "molotov",
+      },
+      selectedVehicle: "thunder",
+    };
+
+    const baseBarracks = createSnapshot({
+      mode: "hub",
+      hubModal: "barracks",
+      barracksTab: "play",
+      classId: "strike",
+      selectedVehicle: "thunder",
+      jukeboxTrack: "horde",
+      inputMode: "keyboard-mouse",
+      progress: richProgress,
+    });
+
+    hud.update(baseBarracks);
+    const barracks = root.findAll((el) => el.dataset["overlay"] === "barracks")[0];
+    const sludgiteChip = root.findAll((el) => el.dataset["barracksField"] === "sludgite")[0];
+    const classLvlChip = root.findAll((el) => el.dataset["barracksField"] === "class-level")[0];
+    expect(sludgiteChip?.textContent).toBe("◆ 160 SLUDGITE");
+    expect(classLvlChip?.textContent).toBe("STRIKE LVL 7");
+
+    // Zero Xbox glyphs in KBM mode on Barracks tabs + footer
+    expect(barracks?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
+    expect(barracks?.findAll((el) => el.dataset["keycap"] === "true").length).toBeGreaterThan(2);
+
+    // PLAY tab: Vehicle Bay + Jukebox buttons dispatch cleanly
+    const thunderBtn = barracks?.findAll((el) => el.dataset["vehicleId"] === "thunder")[0];
+    const ambulanceBtn = barracks?.findAll((el) => el.dataset["vehicleId"] === "ambulance")[0];
+    expect(thunderBtn?.classList.contains("selected")).toBe(true);
+    ambulanceBtn?.clickPrimary();
+    expect(actions.onSelectVehicle).toHaveBeenCalledWith("ambulance");
+
+    const hordeTrackBtn = barracks?.findAll((el) => el.dataset["jukeboxTrack"] === "horde")[0];
+    const bossTrackBtn = barracks?.findAll((el) => el.dataset["jukeboxTrack"] === "boss")[0];
+    expect(hordeTrackBtn?.classList.contains("selected")).toBe(true);
+    bossTrackBtn?.clickPrimary();
+    expect(actions.onSelectJukeboxTrack).toHaveBeenCalledWith("boss");
+
+    // Tab buttons dispatch onSelectBarracksTab
+    const classTabBtn = barracks?.findAll((el) => el.dataset["barracksTab"] === "class")[0];
+    classTabBtn?.clickPrimary();
+    expect(actions.onSelectBarracksTab).toHaveBeenCalledWith("class");
+
+    // CLASS tab: Cobalt #081B4B semicircular skill tree + morph clicks (unlocked vs locked)
+    hud.update({ ...baseBarracks, barracksTab: "class", classId: "strike", inputMode: "xbox" });
+    expect(barracks?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
+    expect(
+      barracks?.findAll((el) => el.dataset["xboxGlyph"] === "LB").length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(
+      barracks?.findAll((el) => el.dataset["xboxGlyph"] === "RB").length,
+    ).toBeGreaterThanOrEqual(2);
+
+    const classPanel = barracks?.findAll((el) => el.dataset["barracksPanel"] === "class")[0];
+    expect(classPanel?.classList.contains("visible")).toBe(true);
+    const treeSvg = barracks?.findAll((el) => el.dataset["barracksField"] === "skill-tree-svg")[0];
+    expect(treeSvg).toBeDefined();
+    expect(treeSvg?.textContent).toContain("LVL 1");
+    expect(treeSvg?.textContent).toContain("LVL 5");
+    expect(treeSvg?.textContent).toContain("LVL 10");
+    expect(treeSvg?.textContent).toContain("LVL 15");
+
+    // Strike is Lvl 7 -> Lvl 1 & Lvl 5 morphs unlocked, Lvl 10 morph locked
+    const morphCards = barracks?.findAll((el) => el.dataset["morphSlot"] !== undefined) ?? [];
+    expect(morphCards).toHaveLength(3);
+    expect(morphCards[1]?.classList.contains("selected")).toBe(true);
+    expect(morphCards[1]?.classList.contains("locked")).toBe(false);
+    expect(morphCards[2]?.classList.contains("locked")).toBe(true);
+    morphCards[0]?.clickPrimary();
+    expect(actions.onSelectSkillMorph).toHaveBeenCalledWith("strike", "base");
+    morphCards[2]?.clickPrimary(); // locked morph should not fire
+    expect(actions.onSelectSkillMorph).toHaveBeenCalledTimes(1);
+
+    // Operator has 3600 XP (Lvl 15) -> Mastery passive active
+    hud.update({ ...baseBarracks, barracksTab: "class", classId: "operator", inputMode: "xbox" });
+    const masteryBadge = barracks?.findAll(
+      (el) => el.dataset["barracksField"] === "mastery-badge",
+    )[0];
+    expect(masteryBadge?.textContent).toContain("ACTIVE");
+
+    // LOADOUT tab: all 5 slots dispatch onSelectLoadout
+    hud.update({ ...baseBarracks, barracksTab: "loadout" });
+    const loadoutPanel = barracks?.findAll((el) => el.dataset["barracksPanel"] === "loadout")[0];
+    expect(loadoutPanel?.classList.contains("visible")).toBe(true);
+    const sniperCard = loadoutPanel?.findAll(
+      (el) =>
+        el.dataset["loadoutSlot"] === "primary" && el.dataset["loadoutValue"] === "mk110-sniper",
+    )[0];
+    expect(sniperCard?.classList.contains("selected")).toBe(true);
+    const axeCard = loadoutPanel?.findAll(
+      (el) => el.dataset["loadoutSlot"] === "melee" && el.dataset["loadoutValue"] === "fire-axe",
+    )[0];
+    axeCard?.clickPrimary();
+    expect(actions.onSelectLoadout).toHaveBeenCalledWith({ melee: "fire-axe" });
+
+    // ARMORY tab: rarity labels, stat deltas, Sludgite costs & upgrade callback
+    hud.update({ ...baseBarracks, barracksTab: "armory" });
+    const armoryPanel = barracks?.findAll((el) => el.dataset["barracksPanel"] === "armory")[0];
+    expect(armoryPanel?.classList.contains("visible")).toBe(true);
+    const arRarity = armoryPanel?.findAll(
+      (el) => el.dataset["armoryRarity"] === "assault-rifle",
+    )[0];
+    expect(arRarity?.textContent).toBe("UNCOMMON ♦");
+    const arUpgradeBtn = armoryPanel?.findAll(
+      (el) => el.dataset["armoryUpgrade"] === "assault-rifle",
+    )[0];
+    expect(arUpgradeBtn?.textContent).toContain("◆ 80");
+    expect(arUpgradeBtn?.classList.contains("disabled")).toBe(false);
+    arUpgradeBtn?.clickPrimary();
+    expect(actions.onUpgradeWeapon).toHaveBeenCalledWith("assault-rifle");
+
+    const sniperRarity = armoryPanel?.findAll(
+      (el) => el.dataset["armoryRarity"] === "mk110-sniper",
+    )[0];
+    expect(sniperRarity?.textContent).toBe("LEGENDARY ♦♦♦♦");
+    const sniperUpgradeBtn = armoryPanel?.findAll(
+      (el) => el.dataset["armoryUpgrade"] === "mk110-sniper",
+    )[0];
+    expect(sniperUpgradeBtn?.textContent).toBe("MAX LEGENDARY");
+    expect(sniperUpgradeBtn?.classList.contains("disabled")).toBe(true);
+
+    hud.dispose();
+  });
+
+  it("renders Sniper circular glass scope + rangefinder, 5-tier weapon rarity pips, dynamic arsenal/melee/throwables, POIs, Sludge Eye, repair skill-check & fort cycle strip", () => {
+    const { root, hud } = createHarness();
+
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        activeWeapon: "mk110-sniper",
+        equippedSlots: ["mk110-sniper", "casull-revolver", "thumper-gl"],
+        equippedMelee: "katana",
+        equippedThrowable: "molotov",
+        weaponTiers: { "mk110-sniper": 3, "casull-revolver": 2, "thumper-gl": 4 },
+        adsBlend: 0.9,
+        sniperRangeM: 48,
+        grenades: 2,
+        snared: true,
+        crouching: true,
+        carryingFuelCan: true,
+        sludgeEyePhase: "cataclysm",
+        sludgeEyeTimerSec: 12,
+        cataclysmStormActive: true,
+        churchWave: 2,
+        compassPois: [
+          { kind: "vehicle", bearingDeg: -30, distanceM: 28 },
+          { kind: "fuel", bearingDeg: 18, distanceM: 14 },
+          { kind: "purple-drop", bearingDeg: 45, distanceM: 52 },
+        ],
+        repairSkillCheck: {
+          active: true,
+          cursor: 0.5,
+          zoneStart: 0.4,
+          zoneEnd: 0.6,
+          failedFlashSec: 0,
+          successFlashSec: 0.25,
+        },
+        nearbyUnbuiltFortKind: "mortar",
+        nearbyUnbuiltFortCost: 2,
+        inputMode: "keyboard-mouse",
+      }),
+    );
+
+    // Sniper scope visible + rangefinder + crosshair hidden while scoped
+    const scopeEl = root.findAll((el) => el.dataset["hudField"] === "sniper-scope")[0];
+    const rangeEl = root.findAll((el) => el.dataset["hudField"] === "sniper-range")[0];
+    const crosshair = root.findAll((el) => el.dataset["hudField"] === "crosshair")[0];
+    expect(scopeEl?.classList.contains("visible")).toBe(true);
+    expect(rangeEl?.textContent).toBe("48m");
+    expect(crosshair?.style["display"]).toBe("none");
+
+    // 5-tier weapon rarity pips, dynamic slots, katana SVG & molotov throwable
+    const pipsEl = root.findAll((el) => el.dataset["hudField"] === "weapon-rarity-pips")[0];
+    expect(pipsEl?.textContent).toBe("♦♦♦");
+    expect(pipsEl?.dataset["rarityTier"]).toBe("3");
+    const slots = root.findAll((el) => el.dataset["weaponSlot"] !== undefined);
+    expect(slots.map((s) => s.dataset["weaponSlot"])).toEqual([
+      "mk110-sniper",
+      "casull-revolver",
+      "thumper-gl",
+    ]);
+    const meleeSvgSlot = root.findAll((el) => el.dataset["hudField"] === "melee-svg-slot")[0];
+    expect(
+      meleeSvgSlot?.findAll((el) => el.getAttribute("data-melee-icon") === "katana"),
+    ).toHaveLength(1);
+    const grenadeEl = root.findAll((el) => el.dataset["hudField"] === "grenades")[0];
+    expect(grenadeEl?.textContent).toContain("MOLOTOV ×2");
+
+    // Status chips
+    expect(
+      root
+        .findAll((el) => el.dataset["hudField"] === "snared-chip")[0]
+        ?.classList.contains("visible"),
+    ).toBe(true);
+    expect(
+      root
+        .findAll((el) => el.dataset["hudField"] === "crouch-chip")[0]
+        ?.classList.contains("visible"),
+    ).toBe(true);
+    expect(
+      root
+        .findAll((el) => el.dataset["hudField"] === "fuel-can-chip")[0]
+        ?.classList.contains("visible"),
+    ).toBe(true);
+
+    // Compass POIs + Sludge Eye Dial + Church Wave Badge
+    const visiblePois = root
+      .findAll((el) => el.dataset["hudField"] === "compass-poi")
+      .filter((el) => el.classList.contains("visible"));
+    expect(visiblePois).toHaveLength(3);
+    expect(visiblePois[0]?.dataset["poiKind"]).toBe("vehicle");
+    expect(visiblePois[2]?.dataset["poiKind"]).toBe("purple-drop");
+
+    const eyeDial = root.findAll((el) => el.dataset["hudField"] === "sludge-eye-dial")[0];
+    // Hidden while MK110 Sniper Scope is active so it never overlaps the scope bezel
+    expect(eyeDial?.classList.contains("visible")).toBe(false);
+
+    const churchWave = root.findAll((el) => el.dataset["hudField"] === "church-wave")[0];
+    expect(churchWave?.classList.contains("visible")).toBe(true);
+    expect(churchWave?.textContent).toBe("CHURCH SIEGE • WAVE 2 / 3");
+
+    // Repair Skill-Check Bar active suppresses Fortification Cycle Strip so the two bars never overlap
+    const scEl = root.findAll((el) => el.dataset["hudField"] === "repair-skill-check")[0];
+    expect(scEl?.classList.contains("visible")).toBe(true);
+    expect(scEl?.classList.contains("success")).toBe(true);
+    expect(scEl?.textContent).toContain("SPACE");
+
+    const fortEl = root.findAll((el) => el.dataset["hudField"] === "fort-cycle-strip")[0];
+    expect(fortEl?.classList.contains("visible")).toBe(false);
+
+    // Unscoping restores crosshair + active Sludge Eye dial; clearing skill-check shows fort strip
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        activeWeapon: "mk110-sniper",
+        equippedMelee: "fire-axe",
+        adsBlend: 0.1,
+        sludgeEyePhase: "cataclysm",
+        sludgeEyeTimerSec: 12,
+        cataclysmStormActive: true,
+        inputMode: "xbox",
+        repairSkillCheck: {
+          active: false,
+          cursor: 0.2,
+          zoneStart: 0.4,
+          zoneEnd: 0.6,
+          failedFlashSec: 0,
+          successFlashSec: 0,
+        },
+        nearbyUnbuiltFortKind: "mortar",
+        nearbyUnbuiltFortCost: 2,
+      }),
+    );
+    expect(scopeEl?.classList.contains("visible")).toBe(false);
+    expect(crosshair?.style["display"]).toBe("block");
+    expect(eyeDial?.classList.contains("visible")).toBe(true);
+    expect(eyeDial?.classList.contains("cataclysm")).toBe(true);
+    expect(eyeDial?.textContent).toContain("CATACLYSM • 12s");
+    expect(fortEl?.classList.contains("visible")).toBe(true);
+    expect(fortEl?.textContent).toContain("2 PARTS");
+    const mortarChip = fortEl?.findAll((el) => el.dataset["fortKind"] === "mortar")[0];
+    expect(mortarChip?.classList.contains("active")).toBe(true);
+    expect(fortEl?.findAll((el) => el.dataset["xboxGlyph"] === "Y")).toHaveLength(1);
+    expect(
+      meleeSvgSlot?.findAll((el) => el.getAttribute("data-melee-icon") === "fire-axe"),
+    ).toHaveLength(1);
+
+    // Active skill-check in Xbox mode shows TAP A + fail flash and suppresses fort strip
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        activeWeapon: "mk110-sniper",
+        equippedMelee: "fire-axe",
+        adsBlend: 0.1,
+        inputMode: "xbox",
+        repairSkillCheck: {
+          active: true,
+          cursor: 0.2,
+          zoneStart: 0.4,
+          zoneEnd: 0.6,
+          failedFlashSec: 0.3,
+          successFlashSec: 0,
+        },
+        nearbyUnbuiltFortKind: "saw-trap",
+      }),
+    );
+    expect(scEl?.classList.contains("visible")).toBe(true);
+    expect(scEl?.classList.contains("fail")).toBe(true);
+    expect(scEl?.textContent).toContain("TAP A");
+    expect(fortEl?.classList.contains("visible")).toBe(false);
+
+    hud.dispose();
+  });
+
+  it("adapts Vehicle HUD for Thunder & Ambulance #274, Pause volume/subtitle controls, Victory XP/Sludgite/Debrief & zero DOM churn on downed prompt ticks", () => {
+    const { root, actions, hud } = createHarness();
+
+    // 1. Adaptive Vehicle HUD: Thunder & Ambulance #274 + Crew + Clingers + 1P/3P Cam
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        inVehicle: true,
+        vehicleKind: "thunder",
+        vehicleCameraMode: "cab",
+        vehicleClingerCount: 2,
+        vehicleEmpCooldownSec: 0,
+        inputMode: "keyboard-mouse",
+      }),
+    );
+    const vehTitle = root.findAll((el) => el.dataset["hudField"] === "vehicle-title")[0];
+    const vehCrew = root.findAll((el) => el.dataset["hudField"] === "vehicle-crew")[0];
+    const vehClinger = root.findAll((el) => el.dataset["hudField"] === "vehicle-clingers")[0];
+    const empPill = root.findAll((el) => el.dataset["hudField"] === "emp-pill")[0];
+    const vehControls = root.findAll((el) => el.dataset["hudField"] === "vehicle-controls")[0];
+    expect(vehTitle?.textContent).toBe("THUNDER PYRO PICKUP");
+    expect(vehCrew?.textContent).toBe("DRIVER • 3 CREW • 1P");
+    expect(vehClinger?.classList.contains("visible")).toBe(true);
+    expect(vehClinger?.textContent).toContain("2 CLINGING");
+    expect(empPill?.textContent).toContain("BURN READY");
+    expect(vehControls?.textContent).toContain("Flame Bed");
+    expect(vehControls?.textContent).toContain("3P Cam");
+
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        inVehicle: true,
+        vehicleKind: "ambulance",
+        vehicleCameraMode: "chase",
+        vehicleClingerCount: 0,
+        vehicleEmpCooldownSec: 4.2,
+        inputMode: "xbox",
+      }),
+    );
+    expect(vehTitle?.textContent).toBe("AMBULANCE #274");
+    expect(vehCrew?.textContent).toBe("DRIVER • 3 CREW • 3P");
+    expect(vehClinger?.classList.contains("visible")).toBe(false);
+    expect(empPill?.textContent).toContain("HEAL 5s");
+    expect(vehControls?.textContent).toContain("Heal Pulse");
+    expect(vehControls?.textContent).toContain("D-PAD ↓");
+    expect(vehControls?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
+
+    // 2. P3-1 Zero DOM Churn on Downed Prompt reviveProgress ticks
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        downed: true,
+        bleedoutSec: 16,
+        reviveProgress: 0.2,
+        hasSludgeSeed: true,
+        inputMode: "xbox",
+      }),
+    );
+    const downedPrompt = root.findAll((el) => el.dataset["hudField"] === "downed-prompt")[0];
+    const textSpanBefore = downedPrompt?.children[0];
+    const badgeSpanBefore = downedPrompt?.children[1];
+    const glyphBefore = badgeSpanBefore?.children[0];
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        downed: true,
+        bleedoutSec: 15,
+        reviveProgress: 0.75,
+        hasSludgeSeed: true,
+        inputMode: "xbox",
+      }),
+    );
+    expect(downedPrompt?.children[0]).toBe(textSpanBefore);
+    expect(downedPrompt?.children[1]).toBe(badgeSpanBefore);
+    expect(badgeSpanBefore?.children[0]).toBe(glyphBefore);
+    expect(textSpanBefore?.textContent).toContain("75%");
+
+    // 3. Subtitles disabled hides radio banner
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        subtitlesEnabled: false,
+        radio: { speaker: "LEON", text: "Hold the ridge!", remainingSec: 3 },
+      }),
+    );
+    const radioEl = root.findAll((el) => el.dataset["hudField"] === "radio")[0];
+    expect(radioEl?.classList.contains("visible")).toBe(false);
+
+    // 4. Pause Menu SFX / Music / Voice Volumes + Subtitles Toggle
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        isPaused: true,
+        sfxVolume: 0.8,
+        musicVolume: 0.5,
+        voiceVolume: 0.9,
+        subtitlesEnabled: false,
+        focusIndex: 7,
+      }),
+    );
+    const sfxBtn = root.findAll((el) => el.dataset["pauseAction"] === "adjust-sfx")[0];
+    const musicBtn = root.findAll((el) => el.dataset["pauseAction"] === "adjust-music")[0];
+    const voiceBtn = root.findAll((el) => el.dataset["pauseAction"] === "adjust-voice")[0];
+    const subBtn = root.findAll((el) => el.dataset["pauseAction"] === "toggle-subtitles")[0];
+    expect(sfxBtn?.classList.contains("tc-focus-ring")).toBe(true);
+    expect(root.findAll((el) => el.dataset["pauseSetting"] === "sfx-volume")[0]?.textContent).toBe(
+      "80%",
+    );
+    expect(
+      root.findAll((el) => el.dataset["pauseSetting"] === "music-volume")[0]?.textContent,
+    ).toBe("50%");
+    expect(
+      root.findAll((el) => el.dataset["pauseSetting"] === "voice-volume")[0]?.textContent,
+    ).toBe("90%");
+    expect(root.findAll((el) => el.dataset["pauseSetting"] === "subtitles")[0]?.textContent).toBe(
+      "OFF",
+    );
+    sfxBtn?.clickPrimary();
+    musicBtn?.clickPrimary();
+    voiceBtn?.clickPrimary();
+    subBtn?.clickPrimary();
+    expect(actions.onAdjustVolume).toHaveBeenCalledWith("sfx", 0.1);
+    expect(actions.onAdjustVolume).toHaveBeenCalledWith("music", 0.1);
+    expect(actions.onAdjustVolume).toHaveBeenCalledWith("voice", 0.1);
+    expect(actions.onToggleSubtitles).toHaveBeenCalledTimes(1);
+
+    // 5. Victory Earned XP, Sludgite & 4-Squad Debrief Table
+    hud.update(
+      createSnapshot({
+        mode: "victory",
+        score: 5200,
+        rank: "S",
+        lastEarnedXp: 420,
+        lastEarnedSludgite: 85,
+        squadDebrief: [
+          { name: "Walter", classId: "strike", isPlayer: true, kills: 64, revives: 2 },
+          { name: "Ruby", classId: "operator", isPlayer: false, kills: 31, revives: 1 },
+          { name: "Astrid", classId: "medic", isPlayer: false, kills: 22, revives: 4 },
+          { name: "Cato", classId: "defender", isPlayer: false, kills: 29, revives: 1 },
+        ],
+      }),
+    );
+    expect(root.findAll((el) => el.dataset["gameoverField"] === "earned-xp")[0]?.textContent).toBe(
+      "+420 CLASS XP",
+    );
+    expect(
+      root.findAll((el) => el.dataset["gameoverField"] === "earned-sludgite")[0]?.textContent,
+    ).toBe("+85 ◆ SLUDGITE");
+    const debriefGrid = root.findAll((el) => el.dataset["gameoverField"] === "squad-debrief")[0];
+    expect(debriefGrid?.classList.contains("visible")).toBe(true);
+    const debriefRows = debriefGrid?.findAll((el) => el.dataset["debriefRow"] !== undefined) ?? [];
+    expect(debriefRows).toHaveLength(4);
+    expect(debriefRows[0]?.classList.contains("player")).toBe(true);
+    expect(debriefRows[0]?.textContent).toContain("YOU • Walter");
+    expect(debriefRows[0]?.textContent).toContain("64K • 2R");
+    expect(debriefRows[2]?.textContent).toContain("Astrid");
+    expect(debriefRows[2]?.textContent).toContain("22K • 4R");
+
+    hud.dispose();
+  });
+
+  it("hides Sludge Eye when dormant or scoped, keeps KBM hold-to-exit ring Xbox-glyph-free, and hides fortCycleStrip during repair skill checks", () => {
+    const { root, hud } = createHarness();
+    const eyeDial = root.findAll((el) => el.dataset["hudField"] === "sludge-eye-dial")[0];
+    const promptPill = root.findAll((el) => el.dataset["hudField"] === "prompt")[0];
+    const badgeSlot = promptPill?.findAll((el) => el.classList.contains("tc-prompt-badge-slot"))[0];
+    const fortEl = root.findAll((el) => el.dataset["hudField"] === "fort-cycle-strip")[0];
+    const scEl = root.findAll((el) => el.dataset["hudField"] === "repair-skill-check")[0];
+
+    // 1. Dormant Sludge Eye stays hidden on OP 01/OP 02
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        activeWeapon: "assault-rifle",
+        adsBlend: 0,
+        sludgeEyePhase: "dormant",
+        sludgeEyeTimerSec: 0,
+        inputMode: "keyboard-mouse",
+      }),
+    );
+    expect(eyeDial?.classList.contains("visible")).toBe(false);
+
+    // 2. Active Sludge Eye shows when unscoped, hides immediately when MK110 Sniper Scope opens
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        activeWeapon: "mk110-sniper",
+        adsBlend: 0.2,
+        sludgeEyePhase: "watching",
+        sludgeEyeTimerSec: 18,
+        inputMode: "keyboard-mouse",
+      }),
+    );
+    expect(eyeDial?.classList.contains("visible")).toBe(true);
+
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        activeWeapon: "mk110-sniper",
+        adsBlend: 0.92,
+        sludgeEyePhase: "watching",
+        sludgeEyeTimerSec: 18,
+        inputMode: "keyboard-mouse",
+      }),
+    );
+    expect(eyeDial?.classList.contains("visible")).toBe(false);
+
+    // 3. KBM Hold-to-Exit ring renders crisp KBM 'R' keycap with 0 Xbox glyphs; Xbox renders X SVG with 0 PC keycaps
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        inVehicle: true,
+        vehicleKind: "thunder",
+        inputMode: "keyboard-mouse",
+        prompt: { kind: "exit-vehicle", label: "HOLD TO EXIT THUNDER" },
+        interactHoldKind: "exit-vehicle",
+        interactHoldDurationSec: 0.4,
+        interactHoldProgress: 0.35,
+      }),
+    );
+    expect(promptPill?.classList.contains("visible")).toBe(true);
+    expect(badgeSlot?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
+    const kbmKeycaps = badgeSlot?.findAll((el) => el.dataset["keycap"] === "true") ?? [];
+    expect(kbmKeycaps).toHaveLength(1);
+    expect(kbmKeycaps[0]?.textContent).toBe("R");
+
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        inVehicle: true,
+        vehicleKind: "thunder",
+        inputMode: "xbox",
+        prompt: { kind: "exit-vehicle", label: "HOLD TO EXIT THUNDER" },
+        interactHoldKind: "exit-vehicle",
+        interactHoldDurationSec: 0.4,
+        interactHoldProgress: 0.35,
+      }),
+    );
+    expect(badgeSlot?.findAll((el) => el.dataset["xboxGlyph"] === "X")).toHaveLength(1);
+    expect(badgeSlot?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
+
+    // 4. fortCycleStrip hides whenever repairSkillCheck.active is true and returns when inactive
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        inVehicle: false,
+        inputMode: "keyboard-mouse",
+        nearbyUnbuiltFortKind: "auto-turret",
+        nearbyUnbuiltFortCost: 1,
+        repairSkillCheck: {
+          active: true,
+          cursor: 0.45,
+          zoneStart: 0.42,
+          zoneEnd: 0.62,
+          failedFlashSec: 0,
+          successFlashSec: 0,
+        },
+      }),
+    );
+    expect(scEl?.classList.contains("visible")).toBe(true);
+    expect(fortEl?.classList.contains("visible")).toBe(false);
+
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        inVehicle: false,
+        inputMode: "keyboard-mouse",
+        nearbyUnbuiltFortKind: "auto-turret",
+        nearbyUnbuiltFortCost: 1,
+        repairSkillCheck: {
+          active: false,
+          cursor: 0,
+          zoneStart: 0.42,
+          zoneEnd: 0.62,
+          failedFlashSec: 0,
+          successFlashSec: 0,
+        },
+      }),
+    );
+    expect(scEl?.classList.contains("visible")).toBe(false);
+    expect(fortEl?.classList.contains("visible")).toBe(true);
 
     hud.dispose();
   });

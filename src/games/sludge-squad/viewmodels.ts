@@ -22,7 +22,9 @@ import type {
   CommandoClassId,
   GameMode,
   HubModalKind,
+  MeleeWeaponId,
   PlayerSimState,
+  ThrowableKind,
   ToxicModelId,
   WeaponId,
 } from "./types.ts";
@@ -46,7 +48,43 @@ interface ViewmodelSimState {
   readonly player: PlayerSimState;
 }
 
-type ViewmodelSlotId = WeaponId | "wonderboy-bat";
+type ViewmodelSlotId = WeaponId | MeleeWeaponId;
+
+const FIREARM_SLOT_IDS: readonly WeaponId[] = [
+  "assault-rifle",
+  "holo-shotgun",
+  "keris-smg",
+  "mk110-sniper",
+  "casull-revolver",
+  "flamethrower",
+  "thumper-gl",
+];
+
+const MELEE_SLOT_IDS: readonly MeleeWeaponId[] = ["wonderboy-bat", "katana", "fire-axe"];
+
+const VIEWMODEL_MODEL_IDS: Readonly<Partial<Record<ViewmodelSlotId, ToxicModelId>>> = {
+  "assault-rifle": "assault-rifle",
+  "holo-shotgun": "holo-shotgun",
+  "keris-smg": "vm-smg",
+  "mk110-sniper": "vm-sniper",
+  "casull-revolver": "vm-sidearm",
+  flamethrower: "flamethrower",
+  "wonderboy-bat": "wonderboy-bat",
+  katana: "vm-katana",
+  "fire-axe": "vm-fire-axe",
+};
+
+const GLB_VIEWMODEL_SLOT_IDS: readonly ViewmodelSlotId[] = [
+  "assault-rifle",
+  "holo-shotgun",
+  "keris-smg",
+  "mk110-sniper",
+  "casull-revolver",
+  "flamethrower",
+  "wonderboy-bat",
+  "katana",
+  "fire-axe",
+];
 
 interface WeaponPoseConfig {
   readonly hipX: number;
@@ -86,6 +124,42 @@ const WEAPON_POSE_CONFIGS: Readonly<Record<WeaponId, WeaponPoseConfig>> = {
     muzzleZ: 0.538,
     scale: 1.0,
   },
+  "keris-smg": {
+    hipX: 0.23,
+    hipY: -0.21,
+    hipZ: 0.42,
+    adsX: 0.0,
+    adsY: -0.126,
+    adsZ: 0.23,
+    muzzleX: 0.0,
+    muzzleY: 0.056,
+    muzzleZ: 0.37,
+    scale: 1.0,
+  },
+  "mk110-sniper": {
+    hipX: 0.27,
+    hipY: -0.24,
+    hipZ: 0.45,
+    adsX: 0.0,
+    adsY: -0.14,
+    adsZ: 0.22,
+    muzzleX: 0.0,
+    muzzleY: 0.064,
+    muzzleZ: 0.68,
+    scale: 1.0,
+  },
+  "casull-revolver": {
+    hipX: 0.22,
+    hipY: -0.2,
+    hipZ: 0.43,
+    adsX: 0.0,
+    adsY: -0.114,
+    adsZ: 0.26,
+    muzzleX: 0.0,
+    muzzleY: 0.072,
+    muzzleZ: 0.27,
+    scale: 1.0,
+  },
   flamethrower: {
     hipX: 0.27,
     hipY: -0.24,
@@ -96,6 +170,18 @@ const WEAPON_POSE_CONFIGS: Readonly<Record<WeaponId, WeaponPoseConfig>> = {
     muzzleX: 0.0,
     muzzleY: 0.0684,
     muzzleZ: 0.585,
+    scale: 1.0,
+  },
+  "thumper-gl": {
+    hipX: 0.26,
+    hipY: -0.23,
+    hipZ: 0.45,
+    adsX: 0.0,
+    adsY: -0.135,
+    adsZ: 0.26,
+    muzzleX: 0.0,
+    muzzleY: 0.062,
+    muzzleZ: 0.46,
     scale: 1.0,
   },
 };
@@ -1018,6 +1104,10 @@ export class ToxicViewmodelRenderer {
   private readonly offhandThrowRoot: TransformNode;
   private readonly offhandHandAnchor: TransformNode;
   private readonly offhandGrenadeRoot: TransformNode;
+  private readonly offhandMolotovRoot: TransformNode;
+  private readonly offhandMolotovWick: Mesh;
+  private readonly offhandBaitRoot: TransformNode;
+  private readonly offhandBaitBeacon: Mesh;
   private readonly handsRoot: TransformNode;
   private readonly muzzleFlashRig: MuzzleFlashRig;
   private readonly muzzleFlashNode: TransformNode;
@@ -1166,9 +1256,12 @@ export class ToxicViewmodelRenderer {
   private subPartsDirty = false;
   private visibleCached: boolean | null = null;
   private activeGunCached: WeaponId | null = null;
+  private activeMeleeCached: MeleeWeaponId | null = null;
   private meleeActiveCached: boolean | null = null;
+  private sniperScopeHiddenCached = false;
   private offhandThrowEnabledCached = false;
   private offhandGrenadeEnabledCached = false;
+  private offhandThrowableCached: ThrowableKind = "frag";
   private skillFlareEnabledCached = false;
   private skillFlareClassCached: CommandoClassId | null = null;
   private batSlashEnabledCached = false;
@@ -1213,6 +1306,16 @@ export class ToxicViewmodelRenderer {
     this.offhandGrenadeRoot = new TransformNode("toxic-vm-offhand-grenade-root", scene);
     this.offhandGrenadeRoot.parent = this.offhandThrowRoot;
     this.offhandGrenadeRoot.setEnabled(false);
+
+    this.offhandMolotovRoot = new TransformNode("toxic-vm-offhand-molotov-root", scene);
+    this.offhandMolotovRoot.parent = this.offhandThrowRoot;
+    this.offhandMolotovRoot.position.set(0.008, 0.022, 0.044);
+    this.offhandMolotovRoot.setEnabled(false);
+
+    this.offhandBaitRoot = new TransformNode("toxic-vm-offhand-bait-root", scene);
+    this.offhandBaitRoot.parent = this.offhandThrowRoot;
+    this.offhandBaitRoot.position.set(0.006, 0.016, 0.044);
+    this.offhandBaitRoot.setEnabled(false);
 
     // Shared procedural fallback materials (high-contrast 10-foot silhouettes)
     const matDark = this.makeMat("vm-fb-dark", "#212529", 0.35, 4, this.fallbackMaterials);
@@ -1446,7 +1549,96 @@ export class ToxicViewmodelRenderer {
     grenadeFuse.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
     this.offhandGrenadeFallbacks.push(grenadeFuse);
 
-    // Build all 4 weapon slots with open-sight procedural fallbacks ready immediately
+    // Offhand Molotov bottle (amber glass bottle + glowing orange burning rag wick; 3 primitives)
+    const matMolotovGlass = this.makeMat(
+      "vm-offhand-molotov-glass",
+      "#9A4C14",
+      0.72,
+      4,
+      this.ownedMaterials,
+    );
+    const matMolotovWick = new StandardMaterial("vm-offhand-molotov-wick", scene);
+    matMolotovWick.disableLighting = true;
+    matMolotovWick.maxSimultaneousLights = 0;
+    matMolotovWick.emissiveColor = Color3.FromHexString("#FF7B1C");
+    matMolotovWick.freeze();
+    this.ownedMaterials.push(matMolotovWick);
+
+    const molotovBody = CreateCylinder(
+      "vm-offhand-molotov-body",
+      { height: 0.095, diameterTop: 0.044, diameterBottom: 0.048, tessellation: 10 },
+      scene,
+    );
+    molotovBody.parent = this.offhandMolotovRoot;
+    molotovBody.material = matMolotovGlass;
+    molotovBody.isPickable = false;
+    molotovBody.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.ownedMeshes.push(molotovBody);
+
+    const molotovNeck = CreateCylinder(
+      "vm-offhand-molotov-neck",
+      { height: 0.045, diameterTop: 0.018, diameterBottom: 0.024, tessellation: 8 },
+      scene,
+    );
+    molotovNeck.parent = this.offhandMolotovRoot;
+    molotovNeck.position.set(0, 0.066, 0);
+    molotovNeck.material = matMolotovGlass;
+    molotovNeck.isPickable = false;
+    molotovNeck.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.ownedMeshes.push(molotovNeck);
+
+    this.offhandMolotovWick = CreateCylinder(
+      "vm-offhand-molotov-wick",
+      { height: 0.042, diameterTop: 0.008, diameterBottom: 0.024, tessellation: 7 },
+      scene,
+    );
+    this.offhandMolotovWick.parent = this.offhandMolotovRoot;
+    this.offhandMolotovWick.position.set(0.004, 0.1, 0.004);
+    this.offhandMolotovWick.rotation.z = -0.22;
+    this.offhandMolotovWick.material = matMolotovWick;
+    this.offhandMolotovWick.isPickable = false;
+    this.offhandMolotovWick.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.ownedMeshes.push(this.offhandMolotovWick);
+
+    // Offhand Bait Grenade lure canister (tactical slate cylinder + pulsing cyan/amber beacon)
+    const matBaitHull = this.makeMat(
+      "vm-offhand-bait-hull",
+      "#232C36",
+      0.42,
+      4,
+      this.ownedMaterials,
+    );
+    const matBaitBeacon = new StandardMaterial("vm-offhand-bait-beacon", scene);
+    matBaitBeacon.disableLighting = true;
+    matBaitBeacon.maxSimultaneousLights = 0;
+    matBaitBeacon.emissiveColor = Color3.FromHexString("#19D8FF");
+    matBaitBeacon.freeze();
+    this.ownedMaterials.push(matBaitBeacon);
+
+    const baitBody = CreateCylinder(
+      "vm-offhand-bait-body",
+      { height: 0.072, diameter: 0.042, tessellation: 10 },
+      scene,
+    );
+    baitBody.parent = this.offhandBaitRoot;
+    baitBody.material = matBaitHull;
+    baitBody.isPickable = false;
+    baitBody.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.ownedMeshes.push(baitBody);
+
+    this.offhandBaitBeacon = CreateCylinder(
+      "vm-offhand-bait-beacon",
+      { height: 0.018, diameter: 0.048, tessellation: 10 },
+      scene,
+    );
+    this.offhandBaitBeacon.parent = this.offhandBaitRoot;
+    this.offhandBaitBeacon.position.set(0, 0.028, 0);
+    this.offhandBaitBeacon.material = matBaitBeacon;
+    this.offhandBaitBeacon.isPickable = false;
+    this.offhandBaitBeacon.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.ownedMeshes.push(this.offhandBaitBeacon);
+
+    // Build all 7 firearm slots + 3 melee slots with crisp procedural fallbacks ready immediately
     const arSlot = this.createWeaponSlot("assault-rifle", this.gunRigPivot, [
       this.makeFallbackBox("vm-ar-body", 0.055, 0.09, 0.44, 0, 0.05, 0.16, matDark),
       this.makeFallbackBox("vm-ar-guard", 0.068, 0.055, 0.22, 0, 0.055, 0.26, matOrange),
@@ -1464,11 +1656,50 @@ export class ToxicViewmodelRenderer {
       this.makeFallbackBox("vm-sg-holo-t", 0.064, 0.01, 0.08, 0, 0.172, 0.07, matYellow),
     ]);
 
+    const smgSlot = this.createWeaponSlot("keris-smg", this.gunRigPivot, [
+      this.makeFallbackBox("vm-smg-body", 0.054, 0.085, 0.34, 0, 0.05, 0.12, matDark),
+      this.makeFallbackBox("vm-smg-mag", 0.032, 0.18, 0.045, 0, -0.06, 0.14, matDark),
+      this.makeFallbackBox("vm-smg-barrel", 0.026, 0.026, 0.14, 0, 0.056, 0.32, matSteel),
+    ]);
+
+    const sniperSlot = this.createWeaponSlot("mk110-sniper", this.gunRigPivot, [
+      this.makeFallbackBox("vm-sniper-body", 0.058, 0.082, 0.52, 0, 0.052, 0.18, matDark),
+      this.makeFallbackBox("vm-sniper-barrel", 0.026, 0.026, 0.38, 0, 0.064, 0.52, matSteel),
+      this.makeFallbackCylinder("vm-sniper-scope", 0.28, 0.048, 0.044, 0, 0.14, 0.08, matDark),
+    ]);
+
+    const revolverSlot = this.createWeaponSlot("casull-revolver", this.gunRigPivot, [
+      this.makeFallbackBox("vm-rev-frame", 0.036, 0.065, 0.14, 0, 0.05, 0.04, matSteel),
+      this.makeFallbackCylinder("vm-rev-cyl", 0.065, 0.052, 0.052, 0, 0.058, 0.04, matDark),
+      this.makeFallbackBox("vm-rev-barrel", 0.03, 0.044, 0.17, 0, 0.066, 0.18, matSteel),
+    ]);
+
     const flSlot = this.createWeaponSlot("flamethrower", this.gunRigPivot, [
       this.makeFallbackBox("vm-fl-body", 0.09, 0.11, 0.52, 0, 0.055, 0.2, matDark),
       this.makeFallbackBox("vm-fl-tank-l", 0.065, 0.085, 0.28, -0.075, 0.045, 0.16, matAcid),
       this.makeFallbackBox("vm-fl-tank-r", 0.065, 0.085, 0.28, 0.075, 0.045, 0.16, matAcid),
       this.makeFallbackBox("vm-fl-nozzle", 0.042, 0.042, 0.2, 0, 0.065, 0.5, matOrange),
+    ]);
+
+    // Thumper Break-Action 40mm Grenade Launcher (crisp permanent 4-primitive procedural weapon on ownedMaterials)
+    const matGlStock = this.makeMat("vm-gl-stock", "#5A3822", 0.18, 4, this.ownedMaterials);
+    const matGlSteel = this.makeMat("vm-gl-steel", "#343C44", 0.52, 4, this.ownedMaterials);
+    const matGlBrass = this.makeMat("vm-gl-brass", "#D6A63E", 0.68, 4, this.ownedMaterials);
+    const glBarrel = CreateCylinder(
+      "vm-gl-barrel",
+      { height: 0.42, diameter: 0.068, tessellation: 12 },
+      scene,
+    );
+    glBarrel.position.set(0, 0.068, 0.26);
+    glBarrel.rotation.x = Math.PI * 0.5;
+    glBarrel.material = matGlSteel;
+    glBarrel.isPickable = false;
+    glBarrel.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    const thumperSlot = this.createWeaponSlot("thumper-gl", this.gunRigPivot, [
+      this.makeFallbackBox("vm-gl-stock", 0.056, 0.082, 0.28, 0, 0.025, -0.02, matGlStock),
+      this.makeFallbackBox("vm-gl-breech", 0.068, 0.085, 0.14, 0, 0.055, 0.08, matGlSteel),
+      glBarrel,
+      this.makeFallbackBox("vm-gl-sight", 0.046, 0.068, 0.012, 0, 0.125, 0.22, matGlBrass),
     ]);
 
     const batSlot = this.createWeaponSlot("wonderboy-bat", this.batRigPivot, [
@@ -1477,12 +1708,37 @@ export class ToxicViewmodelRenderer {
       this.makeFallbackBox("vm-bat-bolt", 0.13, 0.025, 0.025, 0, 0.56, 0.09, matSteel),
     ]);
 
+    const katanaSlot = this.createWeaponSlot("katana", this.batRigPivot, [
+      this.makeFallbackBox("vm-katana-hilt", 0.032, 0.24, 0.036, 0, 0.02, 0, matDark),
+      this.makeFallbackBox("vm-katana-tsuba", 0.078, 0.014, 0.078, 0, 0.15, 0.03, matYellow),
+      this.makeFallbackBox("vm-katana-blade", 0.012, 0.7, 0.036, 0, 0.5, 0.11, matSteel),
+    ]);
+
+    const fireAxeSlot = this.createWeaponSlot("fire-axe", this.batRigPivot, [
+      this.makeFallbackCylinder("vm-axe-haft", 0.72, 0.036, 0.034, 0, 0.32, 0.06, matOrange),
+      this.makeFallbackBox("vm-axe-head", 0.03, 0.16, 0.22, 0, 0.64, 0.16, matCrimson),
+      this.makeFallbackBox("vm-axe-edge", 0.014, 0.17, 0.055, 0, 0.64, 0.28, matSteel),
+    ]);
+
     this.slots = {
       "assault-rifle": arSlot,
       "holo-shotgun": sgSlot,
+      "keris-smg": smgSlot,
+      "mk110-sniper": sniperSlot,
+      "casull-revolver": revolverSlot,
       flamethrower: flSlot,
+      "thumper-gl": thumperSlot,
       "wonderboy-bat": batSlot,
+      katana: katanaSlot,
+      "fire-axe": fireAxeSlot,
     };
+
+    for (const gunId of FIREARM_SLOT_IDS) {
+      this.slots[gunId].root.setEnabled(gunId === "assault-rifle");
+    }
+    for (const meleeId of MELEE_SLOT_IDS) {
+      this.slots[meleeId].root.setEnabled(meleeId === "wonderboy-bat");
+    }
 
     // Lightweight 128x128 procedural Canvas 2D billowing world-space fire, optic & cast textures (headless-safe)
     const hasFlashTextures = canCreateFlashTexture(scene);
@@ -2085,7 +2341,12 @@ export class ToxicViewmodelRenderer {
   }
 
   spawnShellCasing(weapon: WeaponId): void {
-    if (this.disposed || weapon === "flamethrower") {
+    if (
+      this.disposed ||
+      weapon === "flamethrower" ||
+      weapon === "thumper-gl" ||
+      weapon === "casull-revolver"
+    ) {
       return;
     }
 
@@ -2153,7 +2414,12 @@ export class ToxicViewmodelRenderer {
   }
 
   spawnDroppedMag(weapon: WeaponId): void {
-    if (this.disposed || weapon === "holo-shotgun") {
+    if (
+      this.disposed ||
+      weapon === "holo-shotgun" ||
+      weapon === "casull-revolver" ||
+      weapon === "thumper-gl"
+    ) {
       return;
     }
 
@@ -2409,10 +2675,13 @@ export class ToxicViewmodelRenderer {
     }
   }
 
-  private setOffhandGrenadeEnabled(enabled: boolean): void {
-    if (this.offhandGrenadeEnabledCached !== enabled) {
+  private setOffhandGrenadeEnabled(enabled: boolean, throwable: ThrowableKind = "frag"): void {
+    if (this.offhandGrenadeEnabledCached !== enabled || this.offhandThrowableCached !== throwable) {
       this.offhandGrenadeEnabledCached = enabled;
-      this.offhandGrenadeRoot.setEnabled(enabled);
+      this.offhandThrowableCached = throwable;
+      this.offhandGrenadeRoot.setEnabled(enabled && throwable === "frag");
+      this.offhandMolotovRoot.setEnabled(enabled && throwable === "molotov");
+      this.offhandBaitRoot.setEnabled(enabled && throwable === "bait-grenade");
     }
   }
 
@@ -3048,7 +3317,7 @@ export class ToxicViewmodelRenderer {
     this.subPartsDirty = false;
   }
 
-  private animateAssaultRifleReload(p: number, rig: RigPoseOffset): void {
+  private animateAssaultRifleReload(p: number, rig: RigPoseOffset, hasArSubParts = true): void {
     // 0.00-0.16 organic cant w/ overshoot, 0.16-0.40 mag eject/drop, 0.40-0.66 fresh mag insert + seat thump,
     // 0.66-0.88 snappy bolt rack + follow-through, 0.88-1.00 recover
     const cantIn = p < 0.16 ? overshootEase(p / 0.16, 0.85) : 1;
@@ -3070,24 +3339,26 @@ export class ToxicViewmodelRenderer {
     rig.rotY = -0.18 * cant - 0.035 * wristFlourish + 0.025 * boltSlapFollow;
     rig.rotZ = -0.32 * cant - 0.055 * wristFlourish - 0.042 * seatThump + 0.048 * boltSlapFollow;
 
-    const magVisible = p < 0.38 || p > 0.44;
-    const magDrop =
-      p < 0.4
-        ? easeInOutCubic((p - 0.16) / 0.23)
-        : 1 - overshootEase(clamp01((p - 0.42) / 0.2), 0.35);
-    setSubPartEnabled(this.arMagazine, magVisible);
-    applySubPartOffset(
-      this.arMagazine,
-      0,
-      -0.17 * magDrop + 0.008 * magTugAnticipation,
-      -0.012 * magDrop,
-      0.16 * magDrop,
-      0,
-      -0.06 * magDrop,
-    );
+    if (hasArSubParts) {
+      const magVisible = p < 0.38 || p > 0.44;
+      const magDrop =
+        p < 0.4
+          ? easeInOutCubic((p - 0.16) / 0.23)
+          : 1 - overshootEase(clamp01((p - 0.42) / 0.2), 0.35);
+      setSubPartEnabled(this.arMagazine, magVisible);
+      applySubPartOffset(
+        this.arMagazine,
+        0,
+        -0.17 * magDrop + 0.008 * magTugAnticipation,
+        -0.012 * magDrop,
+        0.16 * magDrop,
+        0,
+        -0.06 * magDrop,
+      );
 
-    applySubPartOffset(this.arChargingHandle, 0, 0, -0.075 * pullBack);
-    applySubPartOffset(this.arBoltCarrier, 0, 0, -0.075 * pullBack);
+      applySubPartOffset(this.arChargingHandle, 0, 0, -0.075 * pullBack);
+      applySubPartOffset(this.arBoltCarrier, 0, 0, -0.075 * pullBack);
+    }
 
     const toMag = trapezoid(0.08, 0.17, 0.62, 0.68, p);
     const toCharge = trapezoid(0.65, 0.72, 0.84, 0.94, p);
@@ -3103,6 +3374,32 @@ export class ToxicViewmodelRenderer {
       -0.18 * toMag + (0.1 + 0.05 * boltSlapFollow) * toCharge,
       0,
       (-0.18 - 0.08 * seatThump) * toMag - (0.14 + 0.06 * boltSlapFollow) * toCharge,
+    );
+  }
+
+  private animateBreakActionReload(p: number, rig: RigPoseOffset): void {
+    const cantIn = p < 0.18 ? overshootEase(p / 0.18, 0.75) : 1;
+    const cantOut = p > 0.82 ? 1 - easeInOutCubic((p - 0.82) / 0.18) : 1;
+    const cant = cantIn * cantOut;
+    const breakOpen = trapezoid(0.14, 0.24, 0.7, 0.82, p);
+    const loadSnap = snapCurve(0.56, 0.64, 0.76, p);
+    const closeSnap = snapCurve(0.75, 0.82, 0.94, p);
+
+    rig.posX = -0.09 * cant;
+    rig.posY = 0.085 * cant + 0.02 * loadSnap - 0.014 * closeSnap;
+    rig.posZ = 0.04 * cant;
+    rig.rotX = 0.22 * breakOpen - 0.09 * closeSnap;
+    rig.rotY = -0.22 * cant;
+    rig.rotZ = -0.44 * cant + 0.06 * closeSnap;
+
+    applySubPartOffset(
+      this.handLeft,
+      0.025 * breakOpen,
+      (-0.08 + 0.06 * loadSnap) * breakOpen,
+      -0.14 * breakOpen,
+      -0.2 * breakOpen,
+      0,
+      -0.16 * breakOpen,
     );
   }
 
@@ -3330,8 +3627,13 @@ export class ToxicViewmodelRenderer {
     rig.rotZ += 0.22 * inv;
   }
 
-  private animateGrenadeThrow(throwT: number, rig: RigPoseOffset): void {
-    // Dip right-hand firearm down-right while offhand tactical glove whips the frag grenade forward
+  private animateGrenadeThrow(
+    throwT: number,
+    throwable: ThrowableKind,
+    visualTimeSec: number,
+    rig: RigPoseOffset,
+  ): void {
+    // Dip right-hand firearm down-right while offhand tactical glove whips the frag/molotov/bait forward
     const dipIn = throwT < 0.24 ? easeInOutCubic(throwT / 0.24) : 1;
     const dipOut = throwT > 0.56 ? 1 - overshootEase((throwT - 0.56) / 0.44, 0.7) : 1;
     const dipArc = Math.max(0, dipIn * dipOut);
@@ -3345,8 +3647,16 @@ export class ToxicViewmodelRenderer {
     // Hide the gun-attached left hand while the slim offhand throw rig follows through in lower-left
     setSubPartEnabled(this.handLeft, false);
     this.setOffhandThrowEnabled(true);
-    // Simulation spawns the live 3D frag-grenade immediately at throwT = 0; hide held prop right on release
-    this.setOffhandGrenadeEnabled(throwT < OFFHAND_GRENADE_RELEASE_T);
+    // Simulation spawns the live 3D projectile immediately at throwT = 0; hide held prop right on release
+    const heldVisible = throwT < OFFHAND_GRENADE_RELEASE_T;
+    this.setOffhandGrenadeEnabled(heldVisible, throwable);
+    if (heldVisible && throwable === "molotov") {
+      const flick = 0.85 + Math.sin(visualTimeSec * 42) * 0.22;
+      this.offhandMolotovWick.scaling.set(flick, 1 + Math.cos(visualTimeSec * 36) * 0.25, flick);
+    } else if (heldVisible && throwable === "bait-grenade") {
+      const pulse = 0.9 + Math.sin(visualTimeSec * 28) * 0.18;
+      this.offhandBaitBeacon.scaling.set(pulse, 1, pulse);
+    }
 
     let ox: number;
     let oy: number;
@@ -3579,19 +3889,13 @@ export class ToxicViewmodelRenderer {
       return;
     }
 
-    const ids: readonly ViewmodelSlotId[] = [
-      "assault-rifle",
-      "holo-shotgun",
-      "flamethrower",
-      "wonderboy-bat",
-    ];
-    for (const id of ids) {
+    for (const id of GLB_VIEWMODEL_SLOT_IDS) {
       const slot = this.slots[id];
       if (slot.usingModel) {
         continue;
       }
-      const modelId: ToxicModelId = id;
-      if (!this.catalog.isLoaded(modelId)) {
+      const modelId = VIEWMODEL_MODEL_IDS[id];
+      if (!modelId || !this.catalog.isLoaded(modelId)) {
         continue;
       }
       const inst = this.catalog.instantiate(modelId, {
@@ -3616,7 +3920,10 @@ export class ToxicViewmodelRenderer {
       slot.fallbacks.length = 0;
     }
 
-    if (this.fallbackMaterials.length > 0 && ids.every((id) => this.slots[id].usingModel)) {
+    if (
+      this.fallbackMaterials.length > 0 &&
+      GLB_VIEWMODEL_SLOT_IDS.every((id) => this.slots[id].usingModel)
+    ) {
       for (const mat of this.fallbackMaterials) {
         mat.dispose();
       }
@@ -3896,11 +4203,16 @@ export class ToxicViewmodelRenderer {
       this.batSlashArcMesh.setEnabled(true);
       this.offhandThrowRoot.setEnabled(true);
       this.offhandGrenadeRoot.setEnabled(true);
+      this.offhandMolotovRoot.setEnabled(true);
+      this.offhandBaitRoot.setEnabled(true);
       this.skillCastFlareMesh.setEnabled(true);
       this.skillCastCoreMesh.setEnabled(true);
-      this.slots["assault-rifle"].root.setEnabled(true);
-      this.slots["holo-shotgun"].root.setEnabled(true);
-      this.slots.flamethrower.root.setEnabled(true);
+      for (const gunId of FIREARM_SLOT_IDS) {
+        this.slots[gunId].root.setEnabled(true);
+      }
+      for (const meleeId of MELEE_SLOT_IDS) {
+        this.slots[meleeId].root.setEnabled(true);
+      }
       this.muzzleFlashRig.setEnabled(true);
       for (const m of this.flameNozzleMeshes) {
         m.setEnabled(true);
@@ -3958,15 +4270,20 @@ export class ToxicViewmodelRenderer {
     this.flameModeCached = false;
     this.offhandThrowEnabledCached = false;
     this.offhandGrenadeEnabledCached = false;
+    this.offhandThrowableCached = "frag";
     this.skillFlareEnabledCached = false;
     this.skillFlareClassCached = null;
     this.batSlashEnabledCached = false;
     this.visibleCached = null;
     this.activeGunCached = null;
+    this.activeMeleeCached = null;
     this.meleeActiveCached = null;
+    this.sniperScopeHiddenCached = false;
     this.muzzleFlashRig.setEnabled(false);
     this.offhandThrowRoot.setEnabled(false);
     this.offhandGrenadeRoot.setEnabled(false);
+    this.offhandMolotovRoot.setEnabled(false);
+    this.offhandBaitRoot.setEnabled(false);
     this.skillCastFlareMesh.setEnabled(false);
     this.skillCastCoreMesh.setEnabled(false);
     this.batSlashArcMesh.setEnabled(false);
@@ -4041,7 +4358,7 @@ export class ToxicViewmodelRenderer {
     if (this.meleeActiveCached !== meleeActive) {
       this.meleeActiveCached = meleeActive;
       this.batRigPivot.setEnabled(meleeActive);
-      this.gunRigPivot.setEnabled(!meleeActive);
+      this.gunRigPivot.setEnabled(!meleeActive && !this.sniperScopeHiddenCached);
       if (meleeActive && this.subPartsDirty) {
         this.resetAllSubParts();
       }
@@ -4052,12 +4369,20 @@ export class ToxicViewmodelRenderer {
     }
 
     if (meleeActive) {
+      const equippedMelee: MeleeWeaponId = player.equippedMelee;
+      if (this.activeMeleeCached !== equippedMelee) {
+        this.activeMeleeCached = equippedMelee;
+        for (const meleeId of MELEE_SLOT_IDS) {
+          this.slots[meleeId].root.setEnabled(meleeId === equippedMelee);
+        }
+      }
+
       this.wasFlamingThisStream = false;
       this.setMuzzleFlashEnabled(false);
       this.setOffhandThrowEnabled(false);
       this.setSkillFlareEnabled(false);
 
-      // Alternating 2-angle Wonderboy bat cleave (0: high-right->low-left power cleave, 1: low-left->high-right backhand slash)
+      // Alternating 2-angle melee cleave (0: high-right->low-left power cleave, 1: low-left->high-right backhand slash)
       // Honor meleeHitstopSec with a crisp ~35ms impact freeze & impact shudder on solid hits
       const rawProgress = clamp01(1 - player.meleeSwingSec / MELEE_TOTAL_DURATION_SEC);
       const hitstopActive = (player.meleeHitstopSec ?? 0) > 0;
@@ -4109,13 +4434,15 @@ export class ToxicViewmodelRenderer {
       const showSlash = slashAlpha > 0.02;
       this.setBatSlashEnabled(showSlash);
       if (showSlash) {
+        const meleeWidthBoost =
+          equippedMelee === "katana" ? 1.16 : equippedMelee === "fire-axe" ? 0.96 : 1.0;
         this.batSlashArcMesh.position.set(
           isBackhand ? lerp(-0.1, 0.12, progress) : lerp(0.1, -0.12, progress),
           isBackhand ? -0.06 : -0.03,
           0.56,
         );
         this.batSlashArcMesh.rotation.set(0, 0, isBackhand ? 0.32 : -0.34);
-        const arcScale = 0.88 + slashAlpha * 0.24;
+        const arcScale = (0.88 + slashAlpha * 0.24) * meleeWidthBoost;
         this.batSlashArcMesh.scaling.set(isBackhand ? -arcScale : arcScale, arcScale, 1);
         this.batSlashArcMesh.visibility = clamp01(slashAlpha);
       }
@@ -4138,9 +4465,9 @@ export class ToxicViewmodelRenderer {
     const pose = WEAPON_POSE_CONFIGS[displayWeapon];
     if (this.activeGunCached !== displayWeapon) {
       this.activeGunCached = displayWeapon;
-      this.slots["assault-rifle"].root.setEnabled(displayWeapon === "assault-rifle");
-      this.slots["holo-shotgun"].root.setEnabled(displayWeapon === "holo-shotgun");
-      this.slots.flamethrower.root.setEnabled(displayWeapon === "flamethrower");
+      for (const gunId of FIREARM_SLOT_IDS) {
+        this.slots[gunId].root.setEnabled(gunId === displayWeapon);
+      }
       this.gunRigPivot.scaling.set(pose.scale, pose.scale, pose.scale);
       this.resetAllSubParts();
     }
@@ -4154,6 +4481,19 @@ export class ToxicViewmodelRenderer {
         : player.adsBlend;
     const blendRate = Math.min(1, dt * 18);
     this.smoothAds = lerp(this.smoothAds, adsTarget, blendRate || 1);
+
+    // Hide 1P MK110 Sniper mesh when zoomed into full circular glass scope overlay (adsBlend > 0.72)
+    const sniperScopeActive =
+      displayWeapon === "mk110-sniper" &&
+      (player.adsBlend > 0.72 || this.smoothAds > 0.72) &&
+      !swapActive &&
+      player.reloadingSec <= 0 &&
+      !grenadeActive &&
+      !skillCastActive;
+    if (this.sniperScopeHiddenCached !== sniperScopeActive) {
+      this.sniperScopeHiddenCached = sniperScopeActive;
+      this.gunRigPivot.setEnabled(!sniperScopeActive);
+    }
 
     // Modulate EOTech holo reticle, tinted optical glass, and shotgun tritium dot visibility cleanly with ADS blend
     if (displayWeapon === "assault-rifle") {
@@ -4188,10 +4528,16 @@ export class ToxicViewmodelRenderer {
         1 - player.reloadingSec / Math.max(0.01, player.reloadDurationSec),
       );
       this.subPartsDirty = true;
-      if (displayWeapon === "assault-rifle") {
-        this.animateAssaultRifleReload(reloadProgress, rig);
+      if (
+        displayWeapon === "assault-rifle" ||
+        displayWeapon === "keris-smg" ||
+        displayWeapon === "mk110-sniper"
+      ) {
+        this.animateAssaultRifleReload(reloadProgress, rig, displayWeapon === "assault-rifle");
       } else if (displayWeapon === "holo-shotgun") {
         this.animateShotgunReload(player, reloadProgress, rig);
+      } else if (displayWeapon === "casull-revolver" || displayWeapon === "thumper-gl") {
+        this.animateBreakActionReload(reloadProgress, rig);
       } else {
         this.animateFlamethrowerReload(reloadProgress, rig);
       }
@@ -4215,7 +4561,8 @@ export class ToxicViewmodelRenderer {
       this.subPartsDirty = true;
       this.setSkillFlareEnabled(false);
       const throwT = clamp01(1 - player.grenadeThrowTimerSec / GRENADE_THROW_DURATION_SEC);
-      this.animateGrenadeThrow(throwT, rig);
+      const throwable: ThrowableKind = player.equippedThrowable;
+      this.animateGrenadeThrow(throwT, throwable, sim.visualTimeSec, rig);
     } else if (skillCastActive) {
       this.subPartsDirty = true;
       const castDuration = Math.max(0.05, player.skillCastDurationSec ?? SKILL_CAST_DURATION_SEC);
@@ -4281,9 +4628,29 @@ export class ToxicViewmodelRenderer {
     if (newShotSpike) {
       const spikeDelta = Math.min(1.0, recoil - this.prevRecoilKick);
       const weaponKickMult =
-        displayWeapon === "holo-shotgun" ? 1.5 : displayWeapon === "flamethrower" ? 0.32 : 0.95;
+        displayWeapon === "holo-shotgun" || displayWeapon === "thumper-gl"
+          ? 1.5
+          : displayWeapon === "mk110-sniper"
+            ? 1.42
+            : displayWeapon === "casull-revolver"
+              ? 1.28
+              : displayWeapon === "keris-smg"
+                ? 0.68
+                : displayWeapon === "flamethrower"
+                  ? 0.32
+                  : 0.95;
       const weaponClimbMult =
-        displayWeapon === "holo-shotgun" ? 1.4 : displayWeapon === "flamethrower" ? 0.22 : 0.85;
+        displayWeapon === "holo-shotgun" || displayWeapon === "thumper-gl"
+          ? 1.4
+          : displayWeapon === "mk110-sniper"
+            ? 1.35
+            : displayWeapon === "casull-revolver"
+              ? 1.22
+              : displayWeapon === "keris-smg"
+                ? 0.62
+                : displayWeapon === "flamethrower"
+                  ? 0.22
+                  : 0.85;
       const rattleSign = this.nextBallisticSigned();
       this.recoilKickSpring.velocity += spikeDelta * 6.8 * weaponKickMult;
       this.recoilClimbSpring.velocity += spikeDelta * 6.0 * weaponClimbMult;
@@ -4352,13 +4719,20 @@ export class ToxicViewmodelRenderer {
     // Translucent additive muzzle flash (guns) / tight nozzle ignition + world-space billowing fire stream (flamethrower)
     const swapBlocksFire = swapActive && swapProgress < 0.82;
     const firingFlash =
+      !sniperScopeActive &&
       !swapBlocksFire &&
       player.reloadingSec <= 0 &&
       (isFlamer
         ? player.fireCooldownSec > 0 || recoil > 0.04
         : recoil > 0.42 ||
           (displayWeapon === "assault-rifle" && player.fireCooldownSec > 0.045 && recoil > 0.14) ||
-          (displayWeapon === "holo-shotgun" && player.fireCooldownSec > 0.665 && recoil > 0.2));
+          (displayWeapon === "keris-smg" && player.fireCooldownSec > 0.025 && recoil > 0.12) ||
+          (displayWeapon === "holo-shotgun" && player.fireCooldownSec > 0.665 && recoil > 0.2) ||
+          ((displayWeapon === "mk110-sniper" ||
+            displayWeapon === "casull-revolver" ||
+            displayWeapon === "thumper-gl") &&
+            player.fireCooldownSec > 0.22 &&
+            recoil > 0.2));
 
     if (firingFlash) {
       const wasOff = !this.muzzleFlashEnabledCached;
@@ -4384,18 +4758,32 @@ export class ToxicViewmodelRenderer {
         this.wasFlamingThisStream = false;
         // Scale flash punchily while keeping optic sight picture legible during ADS
         const adsFlashScale = lerp(1.0, 0.52, this.smoothAds);
-        const isShotgun = displayWeapon === "holo-shotgun";
-        const weaponScale = isShotgun ? 1.52 : 1.12;
+        const isHeavyBlast =
+          displayWeapon === "holo-shotgun" ||
+          displayWeapon === "mk110-sniper" ||
+          displayWeapon === "thumper-gl";
+        const weaponScale =
+          displayWeapon === "holo-shotgun"
+            ? 1.52
+            : displayWeapon === "mk110-sniper"
+              ? 1.46
+              : displayWeapon === "thumper-gl"
+                ? 1.44
+                : displayWeapon === "casull-revolver"
+                  ? 1.24
+                  : displayWeapon === "keris-smg"
+                    ? 0.92
+                    : 1.12;
         const shotFlicker = 0.88 + ((this.shotFlashSeed * 37) % 10) * 0.044;
         const intensity = (0.82 + recoil * 0.34) * shotFlicker;
         const scale = weaponScale * adsFlashScale * intensity;
         const lengthScale =
           weaponScale *
           adsFlashScale *
-          (isShotgun ? 1.15 + recoil * 0.35 : 1.0 + recoil * 0.45) *
+          (isHeavyBlast ? 1.15 + recoil * 0.35 : 1.0 + recoil * 0.45) *
           (0.92 + ((this.shotFlashSeed * 19) % 7) * 0.03);
-        const ventScale = isShotgun ? 1.55 : 0.85;
-        const sparkAlpha = isShotgun ? 0.95 : 0.42;
+        const ventScale = isHeavyBlast ? 1.55 : 0.85;
+        const sparkAlpha = isHeavyBlast ? 0.95 : 0.42;
         const roll = this.currentFlashRoll + Math.sin(sim.visualTimeSec * 58) * 0.08;
 
         this.muzzleFlashRig.updatePulse(scale, roll, lengthScale, ventScale, sparkAlpha);
@@ -4542,6 +4930,8 @@ export class ToxicViewmodelRenderer {
     this.ballisticsRoot.dispose();
     this.handsRoot.dispose();
     this.offhandHandAnchor.dispose();
+    this.offhandBaitRoot.dispose();
+    this.offhandMolotovRoot.dispose();
     this.offhandGrenadeRoot.dispose();
     this.offhandThrowRoot.dispose();
     this.batHandAnchor.dispose();
