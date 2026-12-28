@@ -753,6 +753,7 @@ export class GungeonSimulation {
       this.unlockedGuns = [...unlockedGuns];
     }
     this.rng = createRng(this.seed);
+    this.nextEntityId = 1;
     this.selectedGungeoneer = gungeoneerId;
     this.player = this.createInitialPlayer(gungeoneerId);
     this.recordInitialLoadoutDiscoveries();

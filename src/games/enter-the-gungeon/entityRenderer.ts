@@ -21,6 +21,7 @@ import {
 } from "../../shared/poolable.ts";
 import { createCrispCanvas, traceRoundedRect } from "../../shared/ui.ts";
 import { VecPool } from "../../shared/vecPool.ts";
+import { drawPixelFrame } from "./pixelFont.ts";
 import {
   createBulletGraphic,
   createShellCasingGraphic,
@@ -76,28 +77,28 @@ const PARK_Y = -9999;
 
 const ENEMY_INITIAL_SIZE = 8;
 const ENEMY_GROW_CHUNK = 6;
-const ENEMY_MAX_SIZE = MAX_ACTIVE_ENEMIES;
+const ENEMY_MAX_SIZE = Math.min(MAX_ACTIVE_ENEMIES, 22);
 const ENEMY_GUN_INITIAL_SIZE = 4;
-const ENEMY_GUN_GROW_CHUNK = 6;
-const ENEMY_GUN_MAX_SIZE = MAX_ACTIVE_ENEMIES;
+const ENEMY_GUN_GROW_CHUNK = 4;
+const ENEMY_GUN_MAX_SIZE = Math.min(MAX_ACTIVE_ENEMIES, 16);
 const CORPSE_INITIAL_SIZE = 0;
-const CORPSE_GROW_CHUNK = 6;
-const CORPSE_MAX_SIZE = MAX_ROOM_CORPSES;
+const CORPSE_GROW_CHUNK = 4;
+const CORPSE_MAX_SIZE = Math.min(MAX_ROOM_CORPSES, 16);
 const PROP_INITIAL_SIZE = 8;
 const PROP_GROW_CHUNK = 8;
-const PROP_MAX_SIZE = 48;
+const PROP_MAX_SIZE = 32;
 const PICKUP_INITIAL_SIZE = 4;
 const PICKUP_GROW_CHUNK = 6;
-const PICKUP_MAX_SIZE = MAX_ROOM_PICKUPS;
+const PICKUP_MAX_SIZE = Math.min(MAX_ROOM_PICKUPS, 24);
 const PROJECTILE_INITIAL_SIZE = 24;
 const PROJECTILE_GROW_CHUNK = 24;
-const PROJECTILE_MAX_SIZE = MAX_ACTIVE_PROJECTILES;
+const PROJECTILE_MAX_SIZE = Math.min(MAX_ACTIVE_PROJECTILES, 168);
 const CASING_INITIAL_SIZE = 8;
 const CASING_GROW_CHUNK = 8;
-const CASING_MAX_SIZE = MAX_FLOOR_CASINGS;
+const CASING_MAX_SIZE = Math.min(MAX_FLOOR_CASINGS, 28);
 const BREACH_CAST_INITIAL_SIZE = 0;
-const BREACH_CAST_GROW_CHUNK = 4;
-const BREACH_CAST_MAX_SIZE = 4;
+const BREACH_CAST_GROW_CHUNK = 3;
+const BREACH_CAST_MAX_SIZE = 3;
 
 const HEART_DISPENSER_X = WALL_MARGIN_X + 88;
 const HEART_DISPENSER_BOSS_Y = WALL_MARGIN_TOP + 76;
@@ -113,10 +114,125 @@ const BREACH_DEFAULT_PLAYER_Y = 392;
 const CASING_LIFE_SEC = 12;
 const CASING_FADE_WINDOW_SEC = 2;
 const CASING_MIN_OPACITY = 0.25;
-const MINI_BLOBULON_SCALE = 0.62;
-const BEADIE_SCALE = 0.84;
-const GUN_NUT_SCALE = 1.12;
-const HIGH_DRAGUN_SCALE = 1.18;
+const PLAYER_BASE_SCALE = 1.12;
+const PLAYER_GUN_BASE_SCALE = 1.08;
+const ENEMY_BASE_SCALE = 1.14;
+const SHOTGUN_KIN_SCALE = 1.18;
+const MINI_BLOBULON_SCALE = 0.72;
+const BEADIE_SCALE = 0.94;
+const GUN_NUT_SCALE = 1.24;
+const DEFAULT_BOSS_SPRITE_W = 80;
+const DEFAULT_BOSS_SPRITE_H = 84;
+
+interface BossVisualProfile {
+  /** Target visual width in logical px when sizing by width or wide-aspect bosses (High Dragun). */
+  readonly targetWidth?: number;
+  /** Target visual height in logical px. */
+  readonly targetHeight: number;
+  /** When true, use uniform scale derived from targetWidth / spriteW to preserve square pixels. */
+  readonly uniformByWidth?: boolean;
+  /** Vertical draw offset relative to enemy.y so feet/base align with hitbox & ground shadow. */
+  readonly yOffset: number;
+  /** Ground ellipse shadow horizontal radius. */
+  readonly shadowRadius: number;
+  /** Ground shadow vertical offset below enemy.y. */
+  readonly shadowOffsetY: number;
+  /** Status/jammed aura radius scaled to boss silhouette. */
+  readonly auraRadius: number;
+}
+
+const BOSS_VISUAL_PROFILES: Readonly<Record<BossKind, BossVisualProfile>> = {
+  "high-dragun": {
+    targetWidth: 240,
+    targetHeight: 176,
+    yOffset: -12,
+    shadowRadius: 72,
+    shadowOffsetY: 52,
+    auraRadius: 76,
+  },
+  "bullet-king": {
+    targetHeight: 122,
+    yOffset: -16,
+    shadowRadius: 48,
+    shadowOffsetY: 38,
+    auraRadius: 56,
+  },
+  beholster: {
+    targetWidth: 122,
+    targetHeight: 122,
+    uniformByWidth: true,
+    yOffset: -14,
+    shadowRadius: 46,
+    shadowOffsetY: 40,
+    auraRadius: 56,
+  },
+  "gatling-gull": {
+    targetHeight: 108,
+    yOffset: -14,
+    shadowRadius: 42,
+    shadowOffsetY: 36,
+    auraRadius: 50,
+  },
+  gorgun: {
+    targetHeight: 104,
+    yOffset: -14,
+    shadowRadius: 38,
+    shadowOffsetY: 35,
+    auraRadius: 48,
+  },
+  cannonbalrog: {
+    targetHeight: 98,
+    yOffset: -12,
+    shadowRadius: 42,
+    shadowOffsetY: 34,
+    auraRadius: 48,
+  },
+  "kill-pillar": {
+    targetHeight: 88,
+    yOffset: -12,
+    shadowRadius: 34,
+    shadowOffsetY: 31,
+    auraRadius: 42,
+  },
+  "trigger-smiley": {
+    targetHeight: 76,
+    yOffset: -8,
+    shadowRadius: 28,
+    shadowOffsetY: 27,
+    auraRadius: 36,
+  },
+  "trigger-shades": {
+    targetHeight: 76,
+    yOffset: -8,
+    shadowRadius: 28,
+    shadowOffsetY: 27,
+    auraRadius: 36,
+  },
+};
+
+function resolveBossScaleInto(
+  kind: BossKind,
+  spriteW: number,
+  spriteH: number,
+  out: { sx: number; sy: number },
+): BossVisualProfile {
+  const profile = BOSS_VISUAL_PROFILES[kind];
+  const baseW = Number.isFinite(spriteW) && spriteW > 0 ? spriteW : DEFAULT_BOSS_SPRITE_W;
+  const baseH = Number.isFinite(spriteH) && spriteH > 0 ? spriteH : DEFAULT_BOSS_SPRITE_H;
+  if (profile.uniformByWidth && profile.targetWidth !== undefined) {
+    const s = profile.targetWidth / baseW;
+    out.sx = s;
+    out.sy = s;
+  } else if (profile.targetWidth !== undefined) {
+    out.sx = profile.targetWidth / baseW;
+    out.sy = profile.targetHeight / baseH;
+  } else {
+    const s = profile.targetHeight / baseH;
+    out.sx = s;
+    out.sy = s;
+  }
+  return profile;
+}
 
 const Z_CASING = 4;
 const Z_CORPSE = 4.5;
@@ -146,8 +262,10 @@ const COLOR_JAMMED_CRIMSON = Color.fromRGB(220, 26, 42, 0.44);
 const COLOR_JAMMED_EMBER = Color.fromRGB(255, 58, 66, 0.85);
 const COLOR_CHILL_HALO = Color.fromRGB(92, 214, 255, 0.36);
 const COLOR_PETRIFY_RING = Color.fromRGB(74, 222, 128, 0.46);
-const COLOR_HEART_OUTER = Color.fromRGB(245, 158, 11, 0.34);
-const COLOR_HEART_CORE = Color.fromRGB(239, 68, 68, 0.46);
+const COLOR_HEART_OUTER = Color.fromRGB(220, 38, 38, 0.3);
+const COLOR_HEART_MID = Color.fromRGB(249, 115, 22, 0.44);
+const COLOR_HEART_CORE = Color.fromRGB(254, 240, 138, 0.62);
+const COLOR_HEART_EMBER = Color.fromRGB(255, 196, 72, 0.9);
 const COLOR_FUSE_SPARK = Color.fromRGB(255, 136, 28, 0.78);
 const COLOR_FUSE_CORE = Color.fromRGB(255, 245, 168, 0.92);
 const COLOR_BREACH_ORB_OUTER = Color.fromRGB(56, 189, 248, 0.22);
@@ -215,8 +333,8 @@ const ENEMY_WEAPON_BY_KIND: Readonly<Partial<Record<EnemyState["kind"], EnemyWea
   "red-shotgun": { gunId: "sawed-off", scale: 0.78, orbitDist: 15 },
   "blue-shotgun": { gunId: "shotgun-full", scale: 0.78, orbitDist: 15 },
   "gun-cultist": { gunId: "hexagun", scale: 0.72, orbitDist: 14 },
-  "trigger-smiley": { gunId: "budget-revolver", scale: 1.08, orbitDist: 28 },
-  "trigger-shades": { gunId: "shotgun-full", scale: 1.08, orbitDist: 28 },
+  "trigger-smiley": { gunId: "budget-revolver", scale: 1.04, orbitDist: 26 },
+  "trigger-shades": { gunId: "shotgun-full", scale: 1.04, orbitDist: 26 },
 };
 
 const CORPSE_FALLBACK_COLORS: Readonly<Record<EnemyKind | BossKind, string>> = {
@@ -331,6 +449,8 @@ interface PooledSlot {
   graphicPose: string;
   graphicAnimStep: number;
   graphicFlash: boolean;
+  graphicWidth: number;
+  graphicHeight: number;
   posX: number;
   posY: number;
   scaleX: number;
@@ -759,10 +879,12 @@ function createBreachCharOutlineCanvas(): Canvas {
     height: 50,
     cache: true,
     draw(ctx) {
-      traceRoundedRect(ctx, 4, 4, 36, 42, 12);
-      ctx.strokeStyle = "#FFFFFF";
-      ctx.lineWidth = 2;
-      ctx.stroke();
+      drawPixelFrame(ctx, 4, 4, 36, 42, {
+        fill: "rgba(255, 255, 255, 0)",
+        border: "#FFFFFF",
+        notch: 4,
+        borderWidth: 2,
+      });
     },
   });
 }
@@ -785,6 +907,8 @@ function createPooledSlot(name: string, z: number): PooledSlot {
     graphicPose: "",
     graphicAnimStep: -1,
     graphicFlash: false,
+    graphicWidth: DEFAULT_BOSS_SPRITE_W,
+    graphicHeight: DEFAULT_BOSS_SPRITE_H,
     posX: PARK_X,
     posY: PARK_Y,
     scaleX: 1,
@@ -845,9 +969,10 @@ export class GungeonEntityRenderer {
 
   private readonly auraActor: Actor;
   private auraVisible = false;
-  private readonly auraVecPool = new VecPool(MAX_AURAS * 6);
+  private readonly auraVecPool = new VecPool(MAX_AURAS * 8);
   private readonly auras: readonly AuraRecord[];
   private auraCount = 0;
+  private readonly bossScaleScratch = { sx: 1, sy: 1 };
 
   private readonly gunGlowActor: Actor;
   private gunGlowVisible = false;
@@ -1416,9 +1541,21 @@ export class GungeonEntityRenderer {
           break;
         }
         case "dragun-heart": {
-          const r = a.radius * (1 + Math.sin(a.phase * 14) * 0.14);
-          ctx.drawCircle(this.auraVecPool.next(a.x, a.y), r * 1.25, COLOR_HEART_OUTER);
-          ctx.drawCircle(this.auraVecPool.next(a.x, a.y), r * 0.78, COLOR_HEART_CORE);
+          const beatCycle = (a.phase * 2.4) % 1;
+          const lub = Math.exp(-(((beatCycle - 0.15) / 0.08) ** 2));
+          const dub = Math.exp(-(((beatCycle - 0.34) / 0.09) ** 2)) * 0.65;
+          const beat = Math.max(lub, dub);
+          const r = a.radius * (1 + beat * 0.24 + Math.sin(a.phase * 11) * 0.05);
+          ctx.drawCircle(this.auraVecPool.next(a.x, a.y), r * 1.38, COLOR_HEART_OUTER);
+          ctx.drawCircle(this.auraVecPool.next(a.x, a.y), r * 0.96, COLOR_HEART_MID);
+          ctx.drawCircle(this.auraVecPool.next(a.x, a.y), r * 0.52, COLOR_HEART_CORE);
+          for (let e = 0; e < 4; e += 1) {
+            const ang = a.phase * 2.8 + (e * Math.PI) / 2;
+            const rise = ((a.phase * 1.8 + e * 0.25) % 1) * r * 0.85;
+            const ex = a.x + Math.cos(ang) * r * 0.88;
+            const ey = a.y + Math.sin(ang) * r * 0.42 - rise * 0.55;
+            ctx.drawCircle(this.auraVecPool.next(ex, ey), 2.6 + beat * 1.2, COLOR_HEART_EMBER);
+          }
           break;
         }
         case "fuse": {
@@ -1831,19 +1968,24 @@ export class GungeonEntityRenderer {
       this.playerActor.graphics.use(graphic);
     }
 
-    const hop = isMoving ? Math.abs(Math.sin(animTime * 11)) * 2.4 : 0;
+    const hop = isMoving ? Math.abs(Math.sin(animTime * 11)) : 0;
+    const bounceBias = isMoving ? hop * 2 - 1 : 0;
+    const breachScaleX =
+      PLAYER_BASE_SCALE * (isMoving ? 1 - bounceBias * 0.04 : 1 + Math.sin(animTime * 3.4) * 0.014);
+    const breachScaleY =
+      PLAYER_BASE_SCALE * (isMoving ? 1 + bounceBias * 0.04 : 1 - Math.sin(animTime * 3.4) * 0.014);
     applyCachedActorState(
       this.playerActor,
       this.playerTransform,
       px,
-      py - 4 - hop,
-      facingX,
-      1,
+      py - 5 - hop * 2.6,
+      facingX * breachScaleX,
+      breachScaleY,
       0,
       1,
       Z_PLAYER,
     );
-    this.pushShadow(px, py + 15, 15);
+    this.pushShadow(px, py + 16, 16 - hop * 1.5);
 
     // Breach furniture & stations in propPool
     let propIdx = 0;
@@ -1955,9 +2097,18 @@ export class GungeonEntityRenderer {
       }
 
       const lookCenter = spot.x < BREACH_ROOM_WIDTH * 0.5 ? 1 : -1;
-      const charY = spot.y - 4;
-      this.applySlotTransform(slot, spot.x, charY, lookCenter, 1, 0, 1, Z_ENEMY);
-      this.pushShadow(spot.x, spot.y + 15, 14);
+      const charY = spot.y - 5;
+      this.applySlotTransform(
+        slot,
+        spot.x,
+        charY,
+        lookCenter * PLAYER_BASE_SCALE,
+        PLAYER_BASE_SCALE,
+        0,
+        1,
+        Z_ENEMY,
+      );
+      this.pushShadow(spot.x, spot.y + 16, 15);
 
       if (breach.nearbyGungeoneer === spot.id) {
         this.recordOutlineTarget(
@@ -1965,8 +2116,8 @@ export class GungeonEntityRenderer {
           spot.id,
           spot.x,
           charY,
-          lookCenter,
-          1,
+          lookCenter * PLAYER_BASE_SCALE,
+          PLAYER_BASE_SCALE,
           Z_ENEMY - 0.5,
         );
       }
@@ -2110,7 +2261,17 @@ export class GungeonEntityRenderer {
     } else if (p.petrifiedSec > 0) {
       playerOpacity = 0.78;
     } else if (isMoving) {
-      yOffset -= Math.abs(Math.sin(p.animTime * 11)) * 2.5;
+      // Rhythmic 1.04x / 0.96x volume-preserving pixel-art hop squash-and-stretch
+      const hop = Math.abs(Math.sin(p.animTime * 11));
+      const bounceBias = hop * 2 - 1;
+      yOffset -= hop * 2.6;
+      scaleX = 1 - bounceBias * 0.04;
+      scaleY = 1 + bounceBias * 0.04;
+      shadowRadius = 15 - hop * 1.6;
+    } else {
+      const idleBreath = Math.sin(sim.runTimeSec * 3.4) * 0.015;
+      scaleX = 1 + idleBreath;
+      scaleY = 1 - idleBreath;
     }
 
     if (p.pitFallSec <= 0) {
@@ -2132,16 +2293,16 @@ export class GungeonEntityRenderer {
       this.playerActor,
       this.playerTransform,
       p.x,
-      p.y + yOffset,
-      spriteFlipX * scaleX,
-      scaleY,
+      p.y + yOffset - 1,
+      spriteFlipX * scaleX * PLAYER_BASE_SCALE,
+      scaleY * PLAYER_BASE_SCALE,
       rotation,
       playerOpacity,
       Z_PLAYER,
     );
 
     if (shadowRadius > 0.5) {
-      this.pushShadow(p.x, p.y + 15, shadowRadius);
+      this.pushShadow(p.x, p.y + 16, shadowRadius * 1.06);
     }
 
     // Hide held weapon while dodge-rolling or falling into a pit
@@ -2168,11 +2329,26 @@ export class GungeonEntityRenderer {
     const cosAim = Math.cos(aimAngle);
     const sinAim = Math.sin(aimAngle);
 
-    // Crisp gun recoil kickback offset (recoilKick + fireCooldownSec)
-    const recoilKick = Number.isFinite(p.recoilKick) ? p.recoilKick : 0;
-    const recoilRatio = Math.min(1, Math.max(recoilKick, Math.max(0, p.fireCooldownSec) * 4.5));
-    const kickback = recoilRatio * 5.0;
-    const recoilTilt = -recoilRatio * 0.14 * (cosAim < 0 ? -1 : 1);
+    // Punchy recoil kickback along -aimAngle + muzzle kick tilt + barrel squash/stretch pop
+    const recoilKick = Number.isFinite(p.recoilKick) ? Math.max(0, Math.min(1, p.recoilKick)) : 0;
+    const cooldownDur = Math.max(0.08, gunDef.fireCooldownSec);
+    const cooldownElapsed = cooldownDur - Math.max(0, p.fireCooldownSec);
+    const cooldownImpulse =
+      p.fireCooldownSec > 0 && cooldownElapsed >= 0 && cooldownElapsed < 0.14
+        ? 1 - cooldownElapsed / 0.14
+        : 0;
+    const recoilRatio = Math.min(1, Math.max(recoilKick, cooldownImpulse * 0.72));
+    const recoilCurve = recoilRatio * (2 - recoilRatio);
+    const heavyFactor = Math.max(0.75, Math.min(1.45, gunDef.shakeAmount / 4.2));
+    const kickback = recoilCurve * 6.8 * heavyFactor;
+    const facingSign = cosAim < 0 ? -1 : 1;
+    const recoilTilt = -recoilCurve * 0.22 * heavyFactor * facingSign;
+    const reloadTilt =
+      p.isReloading && p.reloadDurationSec > 0.01
+        ? Math.sin(Math.min(1, Math.max(0, p.reloadElapsedSec / p.reloadDurationSec)) * Math.PI) *
+          0.22 *
+          facingSign
+        : 0;
 
     // Weapon charge / empty-gun throw charge ratio
     const directChargeRatio = (p as unknown as ChargeRatioAwarePlayer).chargeRatio;
@@ -2189,10 +2365,13 @@ export class GungeonEntityRenderer {
     const chargePull = chargeRatio * 2.5;
     const chargeJitter = chargeRatio >= 0.9 ? Math.sin(sim.runTimeSec * 52) * 1.1 * chargeRatio : 0;
     const gunScale =
-      chargeRatio > 0
+      PLAYER_GUN_BASE_SCALE *
+      (chargeRatio > 0
         ? 1 + chargeRatio * 0.1 + Math.sin(sim.runTimeSec * 24) * 0.03 * chargeRatio
-        : 1;
-    const orbitDist = 14.5 - kickback - chargePull;
+        : 1);
+    const gunScaleX = gunScale * (1 - recoilCurve * 0.08);
+    const gunScaleY = gunScale * (1 + recoilCurve * 0.07);
+    const orbitDist = 15.5 - kickback - chargePull;
     const gunAnchorY = facingNorth ? p.y - 2 : p.y + 3;
     const gunX = p.x + cosAim * orbitDist + chargeJitter;
     const gunY = gunAnchorY + sinAim * orbitDist;
@@ -2202,9 +2381,9 @@ export class GungeonEntityRenderer {
       this.gunTransform,
       gunX,
       gunY,
-      gunScale,
-      (cosAim < 0 ? -1 : 1) * gunScale,
-      aimAngle + recoilTilt,
+      gunScaleX,
+      facingSign * gunScaleY,
+      aimAngle + recoilTilt + reloadTilt,
       playerOpacity,
       targetGunZ,
     );
@@ -2315,14 +2494,14 @@ export class GungeonEntityRenderer {
       this.applyPropGraphic(slot, artKey);
 
       const targetZ = table.flipped ? Z_PROP_SOLID : Z_TABLE_FLAT;
-      let sx = 1.52;
-      let sy = 1.02;
+      let sx = 1.58;
+      let sy = 1.12;
       if (isVertical) {
-        sx = table.flipped && table.flipDir === "west" ? -1.12 : 1.12;
-        sy = 1.66;
-        this.pushShadow(table.x, table.y + 24, 21);
+        sx = table.flipped && table.flipDir === "west" ? -1.22 : 1.22;
+        sy = 1.72;
+        this.pushShadow(table.x, table.y + 25, 22);
       } else {
-        this.pushShadow(table.x, table.y + 14, 30);
+        this.pushShadow(table.x, table.y + 15, 32);
       }
       const opacity = table.flipped && table.hp < table.maxHp * 0.45 ? 0.88 : 1;
       this.applySlotTransform(slot, table.x, table.y, sx, sy, 0, opacity, targetZ);
@@ -2354,8 +2533,8 @@ export class GungeonEntityRenderer {
           : CHEST_ART_BY_RARITY[chest.rarity];
       this.applyPropGraphic(slot, artKey);
 
-      let sx = 1.25;
-      let sy = 1.25;
+      let sx = 1.36;
+      let sy = 1.36;
       let jitterX = 0;
       if (isMimicTell) {
         const breathe = 1 + Math.sin(sim.runTimeSec * 3.2 + chest.id) * 0.032;
@@ -2470,9 +2649,9 @@ export class GungeonEntityRenderer {
       }
       const artKey: PropArtKey = breakable.kind;
       this.applyPropGraphic(slot, artKey);
-      const scale = breakable.kind === "pot" ? 0.9 : 0.96;
-      this.applySlotTransform(slot, breakable.x, breakable.y - 2, scale, scale, 0, 1, Z_BARREL);
-      this.pushShadow(breakable.x, breakable.y + 14, breakable.kind === "pot" ? 13 : 15);
+      const scale = breakable.kind === "pot" ? 1.04 : 1.12;
+      this.applySlotTransform(slot, breakable.x, breakable.y - 3, scale, scale, 0, 1, Z_BARREL);
+      this.pushShadow(breakable.x, breakable.y + 15, breakable.kind === "pot" ? 14 : 17);
       idx += 1;
     }
 
@@ -2502,16 +2681,16 @@ export class GungeonEntityRenderer {
       }
     }
 
-    // 8. Bello shopkeeper NPC (snugly behind counter; angry w/ shotgun when retaliating)
+    // 8. Bello shopkeeper NPC (chunky presence behind counter like ref-04; angry w/ shotgun when retaliating)
     if (room.kind === "shop") {
       const belloSlot = this.acquirePoolSlot(this.propPool, idx);
       if (belloSlot) {
         const belloKey = sim.belloStrikes >= 2 || sim.belloShopClosed ? "bello-angry" : "bello";
         this.applyPropGraphic(belloSlot, belloKey);
-        const bx = room.width * 0.5;
-        const by = TILE_SIZE * 3.08 + Math.sin(sim.runTimeSec * 2.4) * 1.2;
-        this.applySlotTransform(belloSlot, bx, by, 1.24, 1.24, 0, 1, Z_BELLO);
-        this.pushShadow(bx, TILE_SIZE * 3.35, 20);
+        const bx = Math.round(room.width * 0.5);
+        const by = Math.round(TILE_SIZE * 2.98 + Math.sin(sim.runTimeSec * 2.4) * 1.2);
+        this.applySlotTransform(belloSlot, bx, by, 1.58, 1.58, 0, 1, Z_BELLO);
+        this.pushShadow(bx, Math.round(TILE_SIZE * 3.38), 27);
         idx += 1;
       }
     }
@@ -2534,9 +2713,9 @@ export class GungeonEntityRenderer {
         this.applyShopItemGraphic(slot, item);
         const bob = Math.sin(sim.runTimeSec * 4 + item.id) * 2.5;
         const iy = item.y - 4 + bob;
-        const scale = item.kind === "gun" ? 1.12 : 1.16;
+        const scale = item.kind === "gun" ? 1.22 : 1.24;
         this.applySlotTransform(slot, item.x, iy, scale, scale, 0, 1, Z_PICKUP);
-        this.pushShadow(item.x, item.y + 12, 14);
+        this.pushShadow(item.x, item.y + 13, 15);
 
         if (prompt?.kind === "shop" && prompt.targetId === item.id) {
           this.recordSlotOutlineTarget(slot, item.x, iy, scale, scale, Z_PICKUP - 0.5);
@@ -2736,32 +2915,55 @@ export class GungeonEntityRenderer {
           graphic = this.resolveEnemyOrBossGraphic(enemy, pose, animStep, flash);
           this.enemyGraphicCache.set(cacheKey, graphic);
         }
+        slot.graphicWidth =
+          Number.isFinite(graphic.width) && graphic.width > 0
+            ? graphic.width
+            : DEFAULT_BOSS_SPRITE_W;
+        slot.graphicHeight =
+          Number.isFinite(graphic.height) && graphic.height > 0
+            ? graphic.height
+            : DEFAULT_BOSS_SPRITE_H;
         slot.actor.graphics.use(graphic);
       }
 
+      const bossProfile =
+        enemy.isBoss && isBossKind(enemy.kind)
+          ? resolveBossScaleInto(
+              enemy.kind,
+              slot.graphicWidth,
+              slot.graphicHeight,
+              this.bossScaleScratch,
+            )
+          : null;
+
       let targetZ = enemy.isBoss ? Z_BOSS : Z_ENEMY;
       let xOffset = 0;
-      let yOffset = enemy.isBoss ? -10 : -4;
+      let yOffset = bossProfile ? bossProfile.yOffset : -4;
       let rotation = 0;
-      let scaleXMag =
-        enemy.kind === "mini-blobulon"
+      let scaleXMag = bossProfile
+        ? this.bossScaleScratch.sx
+        : enemy.kind === "mini-blobulon"
           ? MINI_BLOBULON_SCALE
           : enemy.kind === "beadie"
             ? BEADIE_SCALE
             : enemy.kind === "gun-nut"
               ? GUN_NUT_SCALE
-              : enemy.kind === "high-dragun"
-                ? HIGH_DRAGUN_SCALE
-                : 1;
-      let scaleYMag = scaleXMag;
+              : enemy.kind === "red-shotgun" || enemy.kind === "blue-shotgun"
+                ? SHOTGUN_KIN_SCALE
+                : ENEMY_BASE_SCALE;
+      let scaleYMag = bossProfile ? this.bossScaleScratch.sy : scaleXMag;
       let opacity = 1;
-      let shadowR = enemy.isBoss
-        ? 34
+      const baseShadowR = bossProfile
+        ? bossProfile.shadowRadius
         : enemy.kind === "mini-blobulon"
           ? 10
           : enemy.kind === "beadie"
             ? 11
-            : 15;
+            : enemy.kind === "gun-nut"
+              ? 18
+              : 15;
+      let shadowR = baseShadowR;
+      const isMoving = enemy.vx * enemy.vx + enemy.vy * enemy.vy > 100;
 
       // Special boss & Gundead animation kinematics
       if (enemy.kind === "gatling-gull" && enemy.airborneSec > 0) {
@@ -2772,14 +2974,16 @@ export class GungeonEntityRenderer {
         targetZ = Z_BOSS + 4;
         scaleXMag *= 1 + arc * 0.14;
         scaleYMag *= 1 + arc * 0.14;
-        shadowR = Math.max(14, 34 - arc * 16);
+        shadowR = Math.max(16, baseShadowR * (1 - arc * 0.46));
       } else if (enemy.kind === "kill-pillar" && enemy.airborneSec > 0) {
         const dur = enemy.airborneDurationSec > 0.001 ? enemy.airborneDurationSec : 0.58;
         const leapT = Math.max(0, Math.min(1, 1 - enemy.airborneSec / dur));
         const arc = Math.sin(leapT * Math.PI);
         yOffset -= arc * 68;
         targetZ = Z_BOSS + 3;
-        shadowR = Math.max(16, 32 - arc * 14);
+        scaleXMag *= 1 - arc * 0.06;
+        scaleYMag *= 1 + arc * 0.08;
+        shadowR = Math.max(16, baseShadowR * (1 - arc * 0.42));
       } else if (enemy.kind === "gorgun" && enemy.airborneSec > 0) {
         const dur = enemy.airborneDurationSec > 0.001 ? enemy.airborneDurationSec : 0.85;
         const diveT = Math.max(0, Math.min(1, 1 - enemy.airborneSec / dur));
@@ -2788,7 +2992,7 @@ export class GungeonEntityRenderer {
         yOffset += diveArc * 14;
         scaleXMag *= 1 - diveArc * 0.22;
         scaleYMag *= 1 - diveArc * 0.22;
-        shadowR = 26 + diveArc * 12;
+        shadowR = baseShadowR * (0.76 + diveArc * 0.34);
       } else if (enemy.kind === "cannonbalrog" && enemy.shellClosed) {
         if (enemy.stunSec <= 0) {
           const spinDir = enemy.chargeDirX < 0 ? -1 : 1;
@@ -2799,13 +3003,22 @@ export class GungeonEntityRenderer {
         }
       } else if (enemy.kind === "high-dragun") {
         if (enemy.heartExposedSec > 0) {
-          const beat = 1 + Math.sin(sim.runTimeSec * 14) * 0.07;
-          scaleXMag *= beat;
-          scaleYMag *= beat;
+          const beatCycle = (sim.runTimeSec * 2.4) % 1;
+          const lub = Math.exp(-(((beatCycle - 0.15) / 0.08) ** 2));
+          const dub = Math.exp(-(((beatCycle - 0.34) / 0.09) ** 2)) * 0.65;
+          const pulse = Math.max(lub, dub);
+          scaleXMag *= 1 + pulse * 0.075;
+          scaleYMag *= 1 + pulse * 0.085;
           yOffset += 6;
-          this.pushAura("dragun-heart", enemy.x, enemy.y + 8, 28, sim.runTimeSec);
+          this.pushAura("dragun-heart", enemy.x, enemy.y + 12, 56, sim.runTimeSec);
         } else {
-          yOffset -= Math.sin(enemy.animTime * 4) * 3.5;
+          const wingHover = Math.sin(enemy.animTime * 3.8);
+          yOffset -= wingHover * 4.5;
+          scaleXMag *= 1 + wingHover * 0.028;
+          scaleYMag *= 1 - wingHover * 0.032;
+          if (enemy.phase === 2) {
+            this.pushAura("dragun-heart", enemy.x, enemy.y + 10, 36, sim.runTimeSec);
+          }
         }
       } else if (enemy.kind === "lead-maiden" && enemy.shellClosed) {
         scaleXMag *= 0.96;
@@ -2839,9 +3052,62 @@ export class GungeonEntityRenderer {
         enemy.kind === "beadie" ||
         enemy.kind === "beholster"
       ) {
-        yOffset -= 6 + Math.sin(enemy.animTime * 6 + enemy.id) * 4;
-      } else if (Math.hypot(enemy.vx, enemy.vy) > 10) {
-        yOffset -= Math.abs(Math.sin(enemy.animTime * 9 + enemy.id)) * 2.5;
+        const hover = Math.sin(enemy.animTime * 6 + enemy.id);
+        yOffset -= 6 + hover * 4;
+        if (enemy.kind === "beholster") {
+          scaleXMag *= 1 + hover * 0.026;
+          scaleYMag *= 1 - hover * 0.028;
+        }
+      } else if (bossProfile) {
+        // Weighty idle breathing + stomping walk bounce for grounded bosses
+        const breath = Math.sin(enemy.animTime * 3.8 + enemy.id);
+        scaleXMag *= 1 + breath * 0.026;
+        scaleYMag *= 1 - breath * 0.032;
+        if (isMoving) {
+          const stomp = Math.abs(Math.sin(enemy.animTime * 7.5 + enemy.id));
+          const stompBias = stomp * 2 - 1;
+          yOffset -= stomp * 2.4;
+          scaleXMag *= 1 - stompBias * 0.025;
+          scaleYMag *= 1 + stompBias * 0.025;
+          shadowR = Math.max(18, baseShadowR - stomp * 2.2);
+        }
+      } else if (isMoving) {
+        // Snappy 1.04x / 0.96x pixel-art walk squash-and-stretch hop for Gundead
+        const hop = Math.abs(Math.sin(enemy.animTime * 9 + enemy.id));
+        const bounceBias = hop * 2 - 1;
+        yOffset -= hop * 2.5;
+        scaleXMag *= 1 - bounceBias * 0.04;
+        scaleYMag *= 1 + bounceBias * 0.04;
+        shadowR = Math.max(8, baseShadowR - hop * 1.4);
+      }
+
+      // Expressive telegraph squash-windup -> stretch-attack anticipation
+      if (enemy.telegraphSec > 0 && enemy.airborneSec <= 0) {
+        if (bossProfile) {
+          const teleDur = enemy.telegraphDurationSec > 0.01 ? enemy.telegraphDurationSec : 0.45;
+          const teleProgress = Math.max(0, Math.min(1, 1 - enemy.telegraphSec / teleDur));
+          if (teleProgress < 0.72) {
+            const windup = Math.sin((teleProgress / 0.72) * (Math.PI * 0.5));
+            scaleXMag *= 1 + 0.11 * windup;
+            scaleYMag *= 1 - 0.1 * windup;
+            yOffset += 4 * windup;
+            xOffset += Math.sin(sim.runTimeSec * 52 + enemy.id) * 1.4 * windup;
+          } else {
+            const snap = (teleProgress - 0.72) / 0.28;
+            scaleXMag *= 1 - 0.08 * snap;
+            scaleYMag *= 1 + 0.13 * snap;
+            yOffset -= 5 * snap;
+          }
+        } else if (enemy.kind !== "pinhead" && enemy.kind !== "phaser-spider") {
+          scaleXMag *= 1.06;
+          scaleYMag *= 0.94;
+        }
+      }
+
+      // Crisp 1-frame impact punch layered with cached white silhouette hit-flash
+      if (flash) {
+        scaleXMag *= 1.05;
+        scaleYMag *= 0.95;
       }
 
       if (enemy.stunSec > 0) {
@@ -2860,11 +3126,17 @@ export class GungeonEntityRenderer {
           "jammed",
           enemy.x,
           enemy.y + (enemy.isBoss ? 2 : 0),
-          enemy.isBoss ? 44 : 22,
+          bossProfile ? bossProfile.auraRadius : 22,
           sim.runTimeSec + enemy.id * 0.37,
         );
       } else if (enemy.chillSec > 0) {
-        this.pushAura("chill", enemy.x, enemy.y, enemy.isBoss ? 36 : 19, sim.runTimeSec + enemy.id);
+        this.pushAura(
+          "chill",
+          enemy.x,
+          enemy.y,
+          bossProfile ? bossProfile.auraRadius * 0.82 : 19,
+          sim.runTimeSec + enemy.id,
+        );
       }
       if (enemy.petrifyFlashSec > 0) {
         this.pushAura("petrify", enemy.x, enemy.y, 48, sim.runTimeSec * 2);
@@ -2882,7 +3154,7 @@ export class GungeonEntityRenderer {
         targetZ,
       );
 
-      const shadowY = enemy.isBoss ? enemy.y + 30 : enemy.y + 15;
+      const shadowY = bossProfile ? enemy.y + bossProfile.shadowOffsetY : enemy.y + 15;
       this.pushShadow(enemy.x, shadowY, shadowR);
 
       // Held weapon orbiting ranged Gundead & Trigger Twins toward enemy.aimAngle
@@ -2948,9 +3220,11 @@ export class GungeonEntityRenderer {
           ? MINI_BLOBULON_SCALE
           : corpse.kind === "beadie"
             ? BEADIE_SCALE
-            : boss
-              ? 0.85
-              : 1;
+            : corpse.kind === "high-dragun"
+              ? 1.42
+              : boss
+                ? 1.05
+                : 1;
       const flipX = corpse.facingX < 0 ? -1 : 1;
       const opacity = corpse.ageSec > 24 ? Math.max(0.72, 1 - (corpse.ageSec - 24) * 0.04) : 1;
       this.applySlotTransform(

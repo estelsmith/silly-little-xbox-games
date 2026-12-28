@@ -2530,7 +2530,9 @@ export class ArkSceneController {
     const pointLightGen = this.worldBuilder.getPointLightToggleGeneration();
     if (pointLightGen !== this.lastPointLightGen) {
       this.lastPointLightGen = pointLightGen;
-      this.entities3d.resyncVariantLights();
+      // Pass the permanently enabled steady-state point light so disposeOnDisable stays false
+      // (zero mid-frame Effect disposal or GLSL shader recompilation).
+      this.entities3d.resyncVariantLights(this.worldBuilder.getSteadyPointLight());
     }
     const hideViewmodel =
       snap.mode === "title" ||

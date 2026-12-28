@@ -23,6 +23,7 @@ export interface ToxicWorldTexturePack {
   readonly mudSludgeBump: DynamicTexture | null;
   readonly mudBankDiffuse: DynamicTexture | null;
   readonly concreteDiffuse: DynamicTexture | null;
+  readonly concreteBump: DynamicTexture | null;
   readonly wallDiffuse: DynamicTexture | null;
   readonly buildingDiffuse: DynamicTexture | null;
   readonly barrierDiffuse: DynamicTexture | null;
@@ -546,79 +547,172 @@ function generateMudBankTexture(scene: Scene): DynamicTexture {
   return configureTexture(tex, { uScale: 6, vScale: 6, anisotropy: 1 });
 }
 
-function generateConcreteTexture(scene: Scene): DynamicTexture {
+function generateConcretePair(scene: Scene): {
+  readonly diffuse: DynamicTexture;
+  readonly bump: DynamicTexture;
+} {
   const size = 256;
   const fbm = createFbmSampler(8, 4, 13411);
+  const fbmFine = createFbmSampler(16, 2, 13429);
+  const fbmStain = createFbmSampler(4, 3, 13441);
   const rng = createRng(13457);
+  const heights = new Float32Array(size * size);
 
-  const tex = new DynamicTexture("toxic-tex-concrete", { width: size, height: size }, scene, true);
-  const ctx = tex.getContext();
+  const diffuse = new DynamicTexture(
+    "toxic-tex-concrete",
+    { width: size, height: size },
+    scene,
+    true,
+  );
+  const ctx = diffuse.getContext();
   const img = ctx.getImageData(0, 0, size, size);
   const data = img.data;
 
+  // Deterministic slab crack polyline endpoints in normalized pixel space for synced diffuse + bump relief
+  const crackSegs: { x0: number; y0: number; x1: number; y1: number }[] = [];
+  for (let c = 0; c < 8; c += 1) {
+    let cx = rng() * size;
+    let cy = rng() * size;
+    for (let s = 0; s < 5; s += 1) {
+      const nx = cx + (rng() - 0.5) * 34;
+      const ny = cy + (rng() - 0.5) * 34;
+      crackSegs.push({ x0: cx, y0: cy, x1: nx, y1: ny });
+      cx = nx;
+      cy = ny;
+    }
+  }
+
   for (let y = 0; y < size; y += 1) {
     const v = y / size;
+    const jointDistY = Math.min(y, Math.abs(y - size * 0.5), size - y);
     for (let x = 0; x < size; x += 1) {
       const u = x / size;
       const n = fbm(u, v);
-      const r = lerp(64, 96, n);
-      const g = lerp(71, 103, n);
-      const b = lerp(78, 111, n);
+      const fine = fbmFine(u, v);
+      const stain = fbmStain(u + 0.23, v + 0.41);
+      const jointDistX = Math.min(x, Math.abs(x - size * 0.5), size - x);
+      const jointDist = Math.min(jointDistX, jointDistY);
+
+      // Weathered dusty military concrete & darker oil/tire-tracked apron slabs (zero flat uniform grey slab!)
+      let r = lerp(42, 78, n) + (fine - 0.5) * 22;
+      let g = lerp(44, 80, n) + (fine - 0.5) * 21;
+      let b = lerp(47, 83, n) + (fine - 0.5) * 20;
+
+      // Darker oil-weathered tarmac grime & warm dusty aggregate contrast
+      if (stain < 0.49) {
+        const grime = smoothstep((0.49 - stain) / 0.49);
+        r = lerp(r, 22, grime * 0.66);
+        g = lerp(g, 24, grime * 0.64);
+        b = lerp(b, 26, grime * 0.6);
+      } else if (stain > 0.64) {
+        const dust = smoothstep((stain - 0.64) / 0.36);
+        r = lerp(r, 94, dust * 0.28);
+        g = lerp(g, 88, dust * 0.24);
+        b = lerp(b, 78, dust * 0.19);
+      }
+
+      // Prominent curved/parallel dark rubber tire-skid & convoy wheel tracks across the bay slabs
+      const skidWave = Math.sin(v * Math.PI * 2) * 0.055;
+      const skidL = Math.abs(u - (0.27 + skidWave));
+      const skidR = Math.abs(u - (0.73 + skidWave));
+      const skidCross = Math.abs(v - (0.34 + Math.cos(u * Math.PI * 2) * 0.04));
+      const skid =
+        Math.max(0, 1 - skidL / 0.078) * Math.max(0, 1 - skidL / 0.078) +
+        Math.max(0, 1 - skidR / 0.078) * Math.max(0, 1 - skidR / 0.078) +
+        Math.max(0, 1 - skidCross / 0.065) * Math.max(0, 1 - skidCross / 0.065) * 0.65;
+      if (skid > 0.01) {
+        const tread = 0.68 + 0.32 * (0.5 + 0.5 * Math.sin(v * Math.PI * 44));
+        const skidAmt = Math.min(0.76, skid * 0.62 * tread);
+        r = lerp(r, 15, skidAmt);
+        g = lerp(g, 17, skidAmt);
+        b = lerp(b, 19, skidAmt);
+      }
+
+      // Faded weathered ochre-yellow painted bay lane edge stripe near u ~ 0.075
+      const bayStripeDist = Math.abs(u - 0.075);
+      if (bayStripeDist < 0.018 && fine > 0.32 && (y & 31) < 24) {
+        const paintWear = smoothstep(1 - bayStripeDist / 0.018) * (0.45 + fine * 0.35);
+        r = lerp(r, 178, paintWear * 0.52);
+        g = lerp(g, 140, paintWear * 0.5);
+        b = lerp(b, 54, paintWear * 0.48);
+      }
+
+      // Slab expansion joint groove + chipped chamfer edge highlight
+      let h = n * 0.52 + fine * 0.36 + (stain - 0.5) * 0.12 - skid * 0.06;
+      if (jointDist < 2.2) {
+        const seam = 1 - jointDist / 2.2;
+        r = lerp(r, 18, seam * 0.82);
+        g = lerp(g, 20, seam * 0.82);
+        b = lerp(b, 22, seam * 0.8);
+        h -= seam * 0.48;
+      } else if (jointDist < 4.5) {
+        const bevel = 1 - (jointDist - 2.2) / 2.3;
+        r += bevel * 8;
+        g += bevel * 8;
+        b += bevel * 7;
+        h += bevel * 0.08;
+      }
+
       const idx = (y * size + x) * 4;
       data[idx] = clampByte(r);
       data[idx + 1] = clampByte(g);
       data[idx + 2] = clampByte(b);
       data[idx + 3] = 255;
+      heights[y * size + x] = h;
     }
   }
-  ctx.putImageData(img, 0, 0);
 
-  // Slab expansion joints (2x2 concrete slabs per tile)
-  ctx.strokeStyle = "rgba(22, 26, 30, 0.72)";
-  ctx.lineWidth = 3;
-  for (const p of [0, size * 0.5]) {
-    ctx.beginPath();
-    ctx.moveTo(p, 0);
-    ctx.lineTo(p, size);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(0, p);
-    ctx.lineTo(size, p);
-    ctx.stroke();
+  // Etch jagged cracks directly into heightmap so concreteBump catches grazing sunset highlights
+  for (let i = 0; i < crackSegs.length; i += 1) {
+    const seg = crackSegs[i];
+    if (!seg) continue;
+    const steps = Math.max(4, Math.ceil(Math.hypot(seg.x1 - seg.x0, seg.y1 - seg.y0)));
+    for (let s = 0; s <= steps; s += 1) {
+      const t = s / steps;
+      const px = Math.round(lerp(seg.x0, seg.x1, t)) & (size - 1);
+      const py = Math.round(lerp(seg.y0, seg.y1, t)) & (size - 1);
+      const cell = py * size + px;
+      heights[cell] = (heights[cell] ?? 0.5) - 0.32;
+      const idx = cell * 4;
+      data[idx] = clampByte((data[idx] ?? 60) * 0.52);
+      data[idx + 1] = clampByte((data[idx + 1] ?? 60) * 0.52);
+      data[idx + 2] = clampByte((data[idx + 2] ?? 60) * 0.54);
+    }
   }
 
-  // Oil stains & damp grime pools
-  for (let i = 0; i < 8; i += 1) {
+  ctx.putImageData(img, 0, 0);
+
+  // Oil/grease stains, rust drips & damp dark motor-oil spill pools
+  for (let i = 0; i < 18; i += 1) {
     const ox = rng() * size;
     const oy = rng() * size;
-    const rad = 12 + rng() * 24;
+    const rad = 11 + rng() * 28;
+    const isRust = i % 5 === 0;
     const grad = ctx.createRadialGradient(ox, oy, 2, ox, oy, rad);
-    grad.addColorStop(0, "rgba(18, 22, 24, 0.42)");
-    grad.addColorStop(1, "rgba(18, 22, 24, 0)");
+    grad.addColorStop(0, isRust ? "rgba(74, 42, 24, 0.38)" : "rgba(10, 12, 16, 0.58)");
+    grad.addColorStop(1, "rgba(10, 12, 16, 0)");
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.arc(ox, oy, rad, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Hairline concrete cracks
-  ctx.strokeStyle = "rgba(24, 28, 32, 0.55)";
-  ctx.lineWidth = 1.2;
-  for (let c = 0; c < 6; c += 1) {
-    let cx = rng() * size;
-    let cy = rng() * size;
+  // Fine surface hairline cracks overlaid cleanly
+  ctx.strokeStyle = "rgba(18, 21, 24, 0.58)";
+  ctx.lineWidth = 1.15;
+  for (let i = 0; i < crackSegs.length; i += 1) {
+    const seg = crackSegs[i];
+    if (!seg) continue;
     ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    for (let s = 0; s < 5; s += 1) {
-      cx += (rng() - 0.5) * 34;
-      cy += (rng() - 0.5) * 34;
-      ctx.lineTo(cx, cy);
-    }
+    ctx.moveTo(seg.x0, seg.y0);
+    ctx.lineTo(seg.x1, seg.y1);
     ctx.stroke();
   }
 
-  tex.update(true);
-  return configureTexture(tex, { uScale: 6, vScale: 5, anisotropy: 1 });
+  diffuse.update(true);
+  configureTexture(diffuse, { uScale: 6, vScale: 5, anisotropy: 4 });
+  const bump = buildNormalTexture(scene, "toxic-tex-concrete-bump", size, heights, 4.8, 6, 5, 1);
+  return { diffuse, bump };
 }
 
 function generateWallTexture(scene: Scene): DynamicTexture {
@@ -1089,79 +1183,81 @@ const BIOME_SKY_PALETTES: Readonly<
   Record<Exclude<SkyDomeBiomeId, "sludge-valley">, SkyBiomePalette>
 > = {
   "hub-sunset": {
-    // Golden-peach Outpost Sunset (#3D3642 zenith -> #A46652 mid -> #E8925A horizon + #FCE4B4 sun band)
-    zenith: [61, 54, 66],
-    mid: [164, 102, 82],
-    horizon: [232, 146, 90],
-    cloudLift: [252, 228, 180],
-    wispGlow: [250, 212, 162],
-    mistAdd: [20, 16, 12],
-    lowerMist: [132, 86, 68],
-    nadir: [34, 24, 28],
-    orbU: 0.56,
-    orbV: 0.43,
-    orbRadius: 0.36,
-    orbCoreRadius: 0.085,
-    orbGlow: [252, 228, 180],
-    orbStrength: 0.56,
-    cloudShadeStrength: 0.16,
+    // Rich multi-band indigo-zenith to golden-orange Outpost Sunset (#22203E -> #B05030 -> #F29452 -> #FCE4B4)
+    // Babylon CreateSphere u = 0.75 points directly +Z (North over Outpost Gate)
+    zenith: [34, 32, 62],
+    mid: [176, 80, 48],
+    horizon: [242, 148, 82],
+    cloudLift: [254, 218, 158],
+    wispGlow: [255, 206, 138],
+    mistAdd: [28, 20, 10],
+    lowerMist: [138, 78, 56],
+    nadir: [26, 20, 34],
+    orbU: 0.73,
+    orbV: 0.42,
+    orbRadius: 0.42,
+    orbCoreRadius: 0.09,
+    orbGlow: [255, 228, 170],
+    orbStrength: 0.78,
+    cloudShadeStrength: 0.28,
     cloudSeedOffset: 1301,
   },
   "church-daylight": {
-    // Crisp bright overcast PNW mountain daylight (#7FA3A8 zenith -> #9BBABA mid -> #B8D0CE horizon)
-    zenith: [127, 163, 168],
-    mid: [155, 186, 186],
-    horizon: [184, 208, 206],
-    cloudLift: [228, 238, 236],
-    wispGlow: [238, 244, 242],
-    mistAdd: [14, 16, 15],
-    lowerMist: [146, 168, 166],
-    nadir: [72, 88, 90],
-    orbU: 0.44,
+    // Sunlit misty olive-sage Pacific Northwest valley daylight sky (#7C9A94 -> #9EB8AE -> #BCCEC0)
+    zenith: [124, 154, 148],
+    mid: [158, 184, 174],
+    horizon: [188, 206, 192],
+    cloudLift: [242, 244, 232],
+    wispGlow: [254, 248, 226],
+    mistAdd: [20, 22, 18],
+    lowerMist: [152, 174, 162],
+    nadir: [72, 88, 78],
+    orbU: 0.72,
     orbV: 0.27,
-    orbRadius: 0.32,
-    orbCoreRadius: 0.06,
-    orbGlow: [246, 250, 244],
-    orbStrength: 0.34,
-    cloudShadeStrength: 0.1,
+    orbRadius: 0.4,
+    orbCoreRadius: 0.08,
+    orbGlow: [255, 246, 212],
+    orbStrength: 0.56,
+    cloudShadeStrength: 0.14,
     cloudSeedOffset: 2609,
   },
   "motel-sunrise": {
-    // Bioluminescent cerulean blue sunrise (#0D344E zenith -> #146894 horizon + #F8DE7E sunrise sun)
-    zenith: [13, 52, 78],
-    mid: [17, 78, 115],
-    horizon: [20, 104, 148],
-    cloudLift: [110, 198, 220],
-    wispGlow: [248, 222, 126],
-    mistAdd: [14, 26, 30],
-    lowerMist: [18, 72, 104],
-    nadir: [10, 28, 44],
-    orbU: 0.5,
-    orbV: 0.43,
-    orbRadius: 0.34,
-    orbCoreRadius: 0.075,
+    // Iconic ref-hud-motel-ping.jpg golden-amber-to-teal mist gradient (#FFF4C4 -> #F0C478 -> #7C9A96 -> #164860)
+    // CRITICAL: orbU = 0.75 aligns with Babylon CreateSphere +Z (North, dead-center above Motel approach road!)
+    zenith: [14, 52, 78],
+    mid: [22, 72, 96],
+    horizon: [44, 108, 126],
+    cloudLift: [124, 154, 150],
+    wispGlow: [240, 196, 120],
+    mistAdd: [18, 28, 30],
+    lowerMist: [24, 72, 96],
+    nadir: [10, 26, 42],
+    orbU: 0.75,
+    orbV: 0.435,
+    orbRadius: 0.48,
+    orbCoreRadius: 0.095,
     orbGlow: [248, 222, 126],
-    orbStrength: 0.78,
-    cloudShadeStrength: 0.15,
+    orbStrength: 0.96,
+    cloudShadeStrength: 0.24,
     cloudSeedOffset: 3917,
   },
   "cataclysm-crimson": {
-    // Apocalyptic crimson cataclysm storm (#360D12 zenith -> #8E1E1A mid -> #B83024 horizon)
-    zenith: [54, 13, 18],
-    mid: [118, 24, 24],
-    horizon: [184, 48, 36],
-    cloudLift: [232, 84, 48],
-    wispGlow: [255, 118, 56],
-    mistAdd: [22, 12, 8],
-    lowerMist: [122, 28, 24],
-    nadir: [30, 9, 12],
+    // Turbulent apocalyptic charcoal-obsidian & magma-crimson storm vortex (never flat red!)
+    zenith: [36, 9, 14],
+    mid: [112, 22, 22],
+    horizon: [196, 52, 34],
+    cloudLift: [242, 92, 46],
+    wispGlow: [255, 136, 62],
+    mistAdd: [28, 12, 8],
+    lowerMist: [128, 28, 24],
+    nadir: [26, 8, 10],
     orbU: 0.52,
-    orbV: 0.4,
-    orbRadius: 0.35,
-    orbCoreRadius: 0.07,
-    orbGlow: [255, 110, 52],
-    orbStrength: 0.46,
-    cloudShadeStrength: 0.22,
+    orbV: 0.39,
+    orbRadius: 0.36,
+    orbCoreRadius: 0.072,
+    orbGlow: [255, 122, 54],
+    orbStrength: 0.54,
+    cloudShadeStrength: 0.34,
     cloudSeedOffset: 5227,
   },
 };
@@ -1359,22 +1455,30 @@ export function generateBiomeSkyDomeTexture(
         const cloudFadeOut = smoothstep(Math.max(0, Math.min(1, (0.5 - v) / 0.14)));
         const cloudMask = cloudFadeIn * cloudFadeOut;
         const stormBank = fbmStorm(u * 2, skyT * 1.15);
-        const cloud = fbmClouds(u * 2 + (stormBank - 0.5) * 0.12, skyT * 1.4);
-        const wisp = fbmWisps(u * 3.5 + (stormBank - 0.5) * 0.18 + 0.25, skyT * 2.4);
+        // Horizontally stratified cloud bands for hub-sunset & turbulent vortex banks for cataclysm
+        const cloudVScale =
+          biome === "hub-sunset" ? 2.6 : biome === "cataclysm-crimson" ? 1.85 : 1.45;
+        const cloudUScale = biome === "hub-sunset" ? 1.6 : 2.0;
+        const cloud = fbmClouds(u * cloudUScale + (stormBank - 0.5) * 0.14, skyT * cloudVScale);
+        const wisp = fbmWisps(u * 3.5 + (stormBank - 0.5) * 0.2 + 0.25, skyT * 2.5);
 
         if (cloud < 0.52) {
           const shade = smoothstep((0.52 - cloud) / 0.52) * cloudMask * pal.cloudShadeStrength;
-          r = lerp(r, r * 0.72, shade);
-          g = lerp(g, g * 0.75, shade);
-          b = lerp(b, b * 0.78, shade);
+          const darkFactor =
+            biome === "cataclysm-crimson" ? 0.52 : biome === "motel-sunrise" ? 0.62 : 0.72;
+          r = lerp(r, r * darkFactor, shade);
+          g = lerp(g, g * (darkFactor + 0.03), shade);
+          b = lerp(b, b * (darkFactor + 0.06), shade);
         }
 
         const orbAzimuth = Math.cos((u - pal.orbU) * Math.PI * 2) * 0.5 + 0.5;
         if (cloud > 0.48) {
-          const lift = smoothstep((cloud - 0.48) / 0.52) * cloudMask * (0.4 + 0.6 * orbAzimuth);
-          r = lerp(r, liftR, lift * 0.38);
-          g = lerp(g, liftG, lift * 0.38);
-          b = lerp(b, liftB, lift * 0.38);
+          const lift = smoothstep((cloud - 0.48) / 0.52) * cloudMask * (0.42 + 0.58 * orbAzimuth);
+          const liftWeight =
+            biome === "hub-sunset" ? 0.48 : biome === "cataclysm-crimson" ? 0.46 : 0.4;
+          r = lerp(r, liftR, lift * liftWeight);
+          g = lerp(g, liftG, lift * liftWeight);
+          b = lerp(b, liftB, lift * liftWeight);
         }
 
         const highWispMask =
@@ -1382,9 +1486,68 @@ export function generateBiomeSkyDomeTexture(
           smoothstep(Math.max(0, Math.min(1, (0.48 - v) / 0.15)));
         if (wisp > 0.52) {
           const wg = smoothstep((wisp - 0.52) / 0.48) * highWispMask * (0.45 + 0.55 * orbAzimuth);
-          r = lerp(r, wispR, wg * 0.26);
-          g = lerp(g, wispG, wg * 0.26);
-          b = lerp(b, wispB, wg * 0.26);
+          r = lerp(r, wispR, wg * 0.3);
+          g = lerp(g, wispG, wg * 0.3);
+          b = lerp(b, wispB, wg * 0.3);
+        }
+
+        // Biome-signature atmospheric sky features (pixel-synthesized, zero hard polygon cutoffs)
+        if (biome === "hub-sunset") {
+          // Stratified backlit golden-amber cloud ribbons across mid-lower sunset sky
+          const bandWave = Math.sin(skyT * Math.PI * 7.5 + stormBank * 3.8) * 0.5 + 0.5;
+          const bandMask =
+            smoothstep(Math.max(0, Math.min(1, (v - 0.18) / 0.12))) *
+            smoothstep(Math.max(0, Math.min(1, (0.49 - v) / 0.1)));
+          const strata = Math.pow(bandWave, 2.2) * bandMask * (0.35 + 0.65 * orbAzimuth);
+          r = lerp(r, 254, strata * 0.28);
+          g = lerp(g, 198, strata * 0.26);
+          b = lerp(b, 134, strata * 0.22);
+        } else if (biome === "church-daylight") {
+          // Soft sunlit olive-sage PNW mountain ridge haze along the horizon (v = 0.44..0.50)
+          const ridgeHeight =
+            0.472 -
+            0.022 * Math.sin(u * Math.PI * 6 + 0.5) -
+            0.012 * Math.cos(u * Math.PI * 14 - 0.9) -
+            0.006 * Math.sin(u * Math.PI * 26);
+          if (v > ridgeHeight) {
+            const ridgeT = smoothstep(Math.min(1, (v - ridgeHeight) / 0.018));
+            r = lerp(r, 134, ridgeT * 0.4);
+            g = lerp(g, 158, ridgeT * 0.4);
+            b = lerp(b, 146, ridgeT * 0.4);
+          }
+        } else if (biome === "motel-sunrise") {
+          // Exact ref-hud-motel-ping.jpg 4-stop +Z sunrise flood (#164860 -> #7C9A96 -> #F0C478 -> #FFF4C4)
+          const cosAz = Math.max(0, Math.cos((u - pal.orbU) * Math.PI * 2));
+          const sunAzimWide = Math.pow(cosAz, 1.45);
+          const sunAzimMid = Math.pow(cosAz, 2.8);
+          const sunAzimCore = Math.pow(cosAz, 5.5);
+
+          // Mid-horizon misty sage-teal band (#7C9A96) lifting out of deep teal sky (#164860)
+          const sageBand = Math.exp(-Math.pow((v - 0.42) / 0.135, 2)) * sunAzimWide;
+          r = lerp(r, 124, sageBand * 0.72);
+          g = lerp(g, 154, sageBand * 0.72);
+          b = lerp(b, 150, sageBand * 0.68);
+
+          // Wide warm golden-amber horizon flood (#F0C478) behind the Motel treeline
+          const amberFlood = Math.exp(-Math.pow((v - 0.46) / 0.105, 2)) * sunAzimMid;
+          r = lerp(r, 240, amberFlood * 0.86);
+          g = lerp(g, 196, amberFlood * 0.82);
+          b = lerp(b, 120, amberFlood * 0.72);
+
+          // Incandescent pale-gold sunrise wash (#FFF4C4) right above the +Z approach road horizon
+          const paleGoldWash = Math.exp(-Math.pow((v - 0.45) / 0.068, 2)) * sunAzimCore;
+          r = lerp(r, 255, paleGoldWash * 0.88);
+          g = lerp(g, 244, paleGoldWash * 0.86);
+          b = lerp(b, 196, paleGoldWash * 0.82);
+        } else {
+          // cataclysm-crimson: subtle glowing magma cloud-fissures & distant forked sky-lightning veins in upper storm rifts
+          const fissure = 1 - Math.abs(wisp * 2 - 1);
+          if (fissure > 0.92 && cloud < 0.46 && highWispMask > 0.2) {
+            const bolt = smoothstep((fissure - 0.92) / 0.08) * highWispMask;
+            r = lerp(r, 255, bolt * 0.72);
+            g = lerp(g, 168, bolt * 0.58);
+            b = lerp(b, 92, bolt * 0.42);
+          }
         }
 
         r += (wisp - 0.5) * 7 * cloudMask;
@@ -1400,24 +1563,37 @@ export function generateBiomeSkyDomeTexture(
         const dv = v - pal.orbV;
         const orbDist = Math.hypot(du * 2.0, dv * 1.9);
         if (orbDist < pal.orbRadius) {
-          const corona = Math.pow(1 - orbDist / pal.orbRadius, 2.1) * pal.orbStrength;
+          const corona = Math.pow(1 - orbDist / pal.orbRadius, 2.0) * pal.orbStrength;
           r = lerp(r, orbR, corona);
           g = lerp(g, orbG, corona);
           b = lerp(b, orbB, corona);
         }
         if (orbDist < pal.orbCoreRadius) {
           const core =
-            smoothstep(1 - orbDist / pal.orbCoreRadius) * Math.min(0.92, pal.orbStrength + 0.22);
-          r = lerp(r, Math.min(255, orbR + 18), core);
-          g = lerp(g, Math.min(255, orbG + 18), core);
-          b = lerp(b, Math.min(255, orbB + 20), core);
+            smoothstep(1 - orbDist / pal.orbCoreRadius) * Math.min(0.98, pal.orbStrength + 0.24);
+          const coreR = biome === "motel-sunrise" ? 255 : Math.min(255, orbR + 18);
+          const coreG = biome === "motel-sunrise" ? 248 : Math.min(255, orbG + 18);
+          const coreB = biome === "motel-sunrise" ? 216 : Math.min(255, orbB + 20);
+          r = lerp(r, coreR, core);
+          g = lerp(g, coreG, core);
+          b = lerp(b, coreB, core);
         }
       } else {
         const mistT = smoothstep(Math.min(1, (v - 0.5) / 0.14));
         const groundT = smoothstep(Math.max(0, (v - 0.56) / 0.44));
-        const mistR = lerp(horR + mistAddR, lowR, mistT);
-        const mistG = lerp(horG + mistAddG, lowG, mistT);
-        const mistB = lerp(horB + mistAddB, lowB, mistT);
+        let eqR = horR + mistAddR;
+        let eqG = horG + mistAddG;
+        let eqB = horB + mistAddB;
+        if (biome === "motel-sunrise") {
+          const cosAz = Math.max(0, Math.cos((u - pal.orbU) * Math.PI * 2));
+          const amberEq = Math.pow(cosAz, 2.8) * 0.72;
+          eqR = lerp(eqR, 240, amberEq);
+          eqG = lerp(eqG, 196, amberEq);
+          eqB = lerp(eqB, 120, amberEq * 0.85);
+        }
+        const mistR = lerp(eqR, lowR, mistT);
+        const mistG = lerp(eqG, lowG, mistT);
+        const mistB = lerp(eqB, lowB, mistT);
         r = lerp(mistR, nadR, groundT);
         g = lerp(mistG, nadG, groundT);
         b = lerp(mistB, nadB, groundT);
@@ -1604,13 +1780,13 @@ export function generateDamStencilTexture(scene: Scene): DynamicTexture {
     for (let x = 0; x < width; x += 1) {
       const u = x / width;
       const n = fbm(u * 2, v);
-      let r = lerp(112, 148, n);
-      let g = lerp(118, 154, n);
-      let b = lerp(120, 155, n);
-      // Damp moss & spillway mineral darkening near base
-      r = lerp(r, 64, baseDamp * 0.58);
-      g = lerp(g, 74, baseDamp * 0.52);
-      b = lerp(b, 68, baseDamp * 0.56);
+      let r = lerp(128, 158, n);
+      let g = lerp(138, 168, n);
+      let b = lerp(132, 160, n);
+      // Damp olive-moss & spillway mineral darkening near base
+      r = lerp(r, 82, baseDamp * 0.48);
+      g = lerp(g, 94, baseDamp * 0.44);
+      b = lerp(b, 84, baseDamp * 0.48);
       const idx = (y * width + x) * 4;
       data[idx] = clampByte(r);
       data[idx + 1] = clampByte(g);
@@ -1675,12 +1851,16 @@ export function generateDamStencilTexture(scene: Scene): DynamicTexture {
 }
 
 /**
- * Generates weathered PNW mountain asphalt highway texture with double-yellow centerline stripes for OP 02.
+ * Generates weathered PNW mountain asphalt highway texture with cracked aggregate, tar seams,
+ * rain puddle patches, mossy gravel shoulders & double-yellow centerline stripes for OP 02.
  */
 export function generateHighwayAsphaltTexture(scene: Scene): DynamicTexture {
   const size = 256;
   const fbm = createFbmSampler(8, 4, 35317);
   const fbmGrit = createFbmSampler(16, 2, 36341);
+  const fbmCrack = createFbmSampler(8, 3, 37363);
+  const fbmPuddle = createFbmSampler(4, 3, 38377);
+  const rng = createRng(39409);
   const tex = new DynamicTexture(
     "toxic-tex-highway-asphalt",
     { width: size, height: size },
@@ -1697,48 +1877,82 @@ export function generateHighwayAsphaltTexture(scene: Scene): DynamicTexture {
       const u = x / size;
       const n = fbm(u, v);
       const grit = fbmGrit(u, v);
+      const crackField = fbmCrack(u * 1.4, v * 1.4);
+      const puddleField = fbmPuddle(u + 0.19, v + 0.37);
 
-      // Damp slate-charcoal PNW asphalt base
-      let r = lerp(48, 72, n);
-      let g = lerp(52, 76, n);
-      let b = lerp(54, 78, n);
+      // Sun-bleached weathered charcoal-slate PNW mountain asphalt base
+      let r = lerp(52, 78, n);
+      let g = lerp(56, 82, n);
+      let b = lerp(58, 84, n);
 
-      // Slightly darker twin tire-wear lanes around u = 0.27 and u = 0.73
+      // Darker twin tire-wear wheel ruts around u = 0.27 and u = 0.73
       const dLaneL = Math.abs(u - 0.27);
       const dLaneR = Math.abs(u - 0.73);
       const laneWear = Math.max(0, 1 - dLaneL / 0.14) + Math.max(0, 1 - dLaneR / 0.14);
-      r -= laneWear * 10;
-      g -= laneWear * 10;
-      b -= laneWear * 9;
+      r -= laneWear * 12;
+      g -= laneWear * 12;
+      b -= laneWear * 10;
 
-      // Mossy gravel highway shoulders along outer 10%
-      const edgeDist = Math.min(u, 1 - u);
-      if (edgeDist < 0.1) {
-        const sh = smoothstep(1 - edgeDist / 0.1);
-        r = lerp(r, 54, sh * 0.72);
-        g = lerp(g, 64, sh * 0.68);
-        b = lerp(b, 44, sh * 0.72);
+      // Damp rainwater puddle patches reflecting overcast mint-teal sky
+      if (puddleField < 0.36 && u > 0.13 && u < 0.87) {
+        const wet = smoothstep((0.36 - puddleField) / 0.36);
+        r = lerp(r, 34, wet * 0.54);
+        g = lerp(g, 46, wet * 0.48);
+        b = lerp(b, 50, wet * 0.44);
       }
 
-      // Crisp weathered white outer shoulder edge lines (u ~ 0.115 & 0.885)
-      const edgeLine = Math.abs(u - 0.115) < 0.014 || Math.abs(u - 0.885) < 0.014;
-      if (edgeLine && grit > 0.22) {
-        const wear = 0.68 + grit * 0.32;
-        r = lerp(r, 206, wear * 0.78);
-        g = lerp(g, 210, wear * 0.78);
-        b = lerp(b, 204, wear * 0.78);
+      // Meandering black tar crack-seals across aged mountain asphalt
+      const crackRidge = 1 - Math.abs(crackField * 2 - 1);
+      if (crackRidge > 0.91 && u > 0.12 && u < 0.88) {
+        const crackAmt = smoothstep((crackRidge - 0.91) / 0.09);
+        r = lerp(r, 18, crackAmt * 0.78);
+        g = lerp(g, 20, crackAmt * 0.78);
+        b = lerp(b, 22, crackAmt * 0.76);
+      }
+
+      // Lush green-gold mossy road shoulders blending smoothly into damp weathered asphalt (ref-church-road-daylight.jpg!)
+      const shoulderNoise = (n - 0.5) * 0.065 + (puddleField - 0.5) * 0.04;
+      const edgeDist = Math.min(u, 1 - u) + shoulderNoise;
+      if (edgeDist < 0.21) {
+        const sh = smoothstep(1 - Math.max(0, edgeDist) / 0.21);
+        const goldMix = smoothstep(Math.max(0, Math.min(1, (grit - 0.25) / 0.6)));
+        const mossR = lerp(52, 92, goldMix);
+        const mossG = lerp(82, 114, goldMix);
+        const mossB = lerp(38, 48, goldMix);
+        r = lerp(r, mossR, sh * 0.84);
+        g = lerp(g, mossG, sh * 0.84);
+        b = lerp(b, mossB, sh * 0.82);
+      }
+
+      // Subtle damp mossy algae streaks creeping across mid-asphalt near shoulders
+      if (puddleField > 0.58 && u > 0.16 && u < 0.84) {
+        const shoulderProx =
+          1 - Math.min(1, Math.abs(u - 0.5) < 0.12 ? 1 : (0.38 - Math.min(u, 1 - u)) / 0.22);
+        const algae = smoothstep((puddleField - 0.58) / 0.42) * (1 - shoulderProx) * 0.46;
+        r = lerp(r, 64, algae);
+        g = lerp(g, 92, algae);
+        b = lerp(b, 50, algae);
+      }
+
+      // Weathered chipped white outer shoulder edge lines (u ~ 0.12 & 0.88)
+      const edgeLine = Math.abs(u - 0.12) < 0.013 || Math.abs(u - 0.88) < 0.013;
+      if (edgeLine && grit > 0.28) {
+        const wear = 0.62 + grit * 0.38;
+        r = lerp(r, 204, wear * 0.74);
+        g = lerp(g, 208, wear * 0.74);
+        b = lerp(b, 202, wear * 0.74);
       }
 
       // Signature double-yellow PNW mountain highway centerline (u ~ 0.478 & 0.522)
       const doubleYellow = Math.abs(u - 0.478) < 0.014 || Math.abs(u - 0.522) < 0.014;
-      if (doubleYellow && grit > 0.16) {
-        const paint = 0.74 + grit * 0.26;
-        r = lerp(r, 224, paint * 0.88);
-        g = lerp(g, 182, paint * 0.88);
-        b = lerp(b, 42, paint * 0.88);
+      if (doubleYellow && grit > 0.18) {
+        const paint = 0.72 + grit * 0.28;
+        r = lerp(r, 224, paint * 0.86);
+        g = lerp(g, 182, paint * 0.86);
+        b = lerp(b, 42, paint * 0.86);
       }
 
-      const grain = (grit - 0.5) * 20;
+      const grain = (grit - 0.5) * 24;
       const idx = (y * size + x) * 4;
       data[idx] = clampByte(r + grain);
       data[idx + 1] = clampByte(g + grain);
@@ -1747,8 +1961,233 @@ export function generateHighwayAsphaltTexture(scene: Scene): DynamicTexture {
     }
   }
   ctx.putImageData(img, 0, 0);
+
+  // Subtle scattered leaf/pine needle debris along road shoulders
+  for (let i = 0; i < 42; i += 1) {
+    const leftSide = i % 2 === 0;
+    const sx = leftSide ? rng() * size * 0.17 : size * (0.83 + rng() * 0.17);
+    const sy = rng() * size;
+    ctx.fillStyle = rng() > 0.5 ? "rgba(74, 88, 42, 0.52)" : "rgba(62, 50, 34, 0.48)";
+    ctx.fillRect(sx, sy, 2 + rng() * 4, 1.5 + rng() * 3);
+  }
+
   tex.update(true);
   return configureTexture(tex, { uScale: 1, vScale: 8, anisotropy: 4 });
+}
+
+/**
+ * Generates matte weathered mossy-slate granite cliff albedo + tangent-space normal map
+ * for OP 02 Daylight Church canyon escarpments (zero glossy dark-blue plastic look).
+ */
+export function generateMossySlateCliffPair(scene: Scene): {
+  readonly diffuse: DynamicTexture;
+  readonly bump: DynamicTexture;
+} {
+  const size = 256;
+  const fbmMacro = createFbmSampler(4, 4, 41117);
+  const fbmFacet = createFbmSampler(8, 4, 41227);
+  const fbmCracks = createFbmSampler(16, 3, 41341);
+  const fbmMoss = createFbmSampler(8, 3, 41453);
+  const heights = new Float32Array(size * size);
+
+  const diffuse = new DynamicTexture(
+    "op2-tex-mossy-cliff-diff",
+    { width: size, height: size },
+    scene,
+    true,
+  );
+  const ctx = diffuse.getContext();
+  const img = ctx.getImageData(0, 0, size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y += 1) {
+    const v = y / size;
+    for (let x = 0; x < size; x += 1) {
+      const u = x / size;
+      const macro = fbmMacro(u, v);
+      const warpU = u + (macro - 0.5) * 0.14;
+      const warpV = v + (fbmMacro(u + 0.31, v + 0.57) - 0.5) * 0.14;
+      const facet = fbmFacet(warpU, warpV);
+      const crack = fbmCracks(warpU, warpV);
+      const moss = fbmMoss(u + 0.22, v + 0.41);
+
+      // Sunlit weathered Pacific Northwest slate-granite stone (#484E49 -> #848B80)
+      const rockTone = macro * 0.42 + facet * 0.42 + crack * 0.16;
+      let r = lerp(64, 128, rockTone);
+      let g = lerp(69, 133, rockTone);
+      let b = lerp(64, 122, rockTone);
+
+      // Sharp jagged strata crevices & rocky fracture ledges
+      const ridge = 1 - Math.abs(crack * 2 - 1);
+      let crevice = 0;
+      if (crack < 0.35) {
+        crevice = Math.max(crevice, smoothstep((0.35 - crack) / 0.35));
+      }
+      if (ridge > 0.82) {
+        crevice = Math.max(crevice, smoothstep((ridge - 0.82) / 0.18) * 0.85);
+      }
+      if (crevice > 0) {
+        r *= 1 - crevice * 0.56;
+        g *= 1 - crevice * 0.54;
+        b *= 1 - crevice * 0.52;
+      }
+
+      // Rich olive-moss & pale sage lichen clinging to upper rock shelves
+      let mossLift = 0;
+      if (moss > 0.5 && macro > 0.38) {
+        const mt = smoothstep((moss - 0.5) / 0.5);
+        r = lerp(r, 58, mt * 0.64);
+        g = lerp(g, 82, mt * 0.68);
+        b = lerp(b, 44, mt * 0.62);
+        mossLift = mt * 0.12;
+      }
+
+      const idx = (y * size + x) * 4;
+      data[idx] = clampByte(r);
+      data[idx + 1] = clampByte(g);
+      data[idx + 2] = clampByte(b);
+      data[idx + 3] = 255;
+
+      heights[y * size + x] = rockTone * 0.68 - crevice * 0.42 + mossLift;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  diffuse.update(true);
+  configureTexture(diffuse, { uScale: 2, vScale: 2, anisotropy: 1 });
+  const bump = buildNormalTexture(scene, "op2-tex-mossy-cliff-bump", size, heights, 5.4, 2, 2, 1);
+  return { diffuse, bump };
+}
+
+/**
+ * Generates weathered 1970s roadside highway billboard texture for OP 03 Neon Motel
+ * (peeling faded poster paint, rusted metal backing, rain streaks & worn graphics, ref-hud-motel-ping.jpg).
+ */
+export function generateRoadsideBillboardTexture(scene: Scene): DynamicTexture {
+  const width = 512;
+  const height = 256;
+  const fbm = createFbmSampler(8, 3, 40507);
+  const rng = createRng(40529);
+  const tex = new DynamicTexture("toxic-tex-motel-billboard", { width, height }, scene, true);
+  const ctx = tex.getContext();
+  const img = ctx.getImageData(0, 0, width, height);
+  const data = img.data;
+
+  for (let y = 0; y < height; y += 1) {
+    const v = y / height;
+    for (let x = 0; x < width; x += 1) {
+      const u = x / width;
+      const n = fbm(u * 2, v);
+      // Faded bleached 1970s parchment/teal-grey poster surface
+      let r = lerp(116, 154, n) * (1 - v * 0.18);
+      let g = lerp(124, 158, n) * (1 - v * 0.15);
+      let b = lerp(118, 150, n) * (1 - v * 0.12);
+
+      // Peeling torn corners & lower rust-steel backing bleed-through
+      const cornerTear =
+        (u < 0.18 && v < 0.28 && n < 0.48) ||
+        (u > 0.78 && v > 0.62 && n < 0.52) ||
+        (v > 0.84 && n < 0.46);
+      if (cornerTear) {
+        r = lerp(54, 82, n);
+        g = lerp(38, 52, n);
+        b = lerp(32, 42, n);
+      }
+
+      const idx = (y * width + x) * 4;
+      data[idx] = clampByte(r);
+      data[idx + 1] = clampByte(g);
+      data[idx + 2] = clampByte(b);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // Vintage dark-teal mountain & pine silhouette horizon banner across lower third
+  ctx.fillStyle = "rgba(24, 52, 62, 0.76)";
+  ctx.beginPath();
+  ctx.moveTo(16, height - 16);
+  ctx.lineTo(16, 168);
+  ctx.lineTo(96, 140);
+  ctx.lineTo(182, 162);
+  ctx.lineTo(278, 132);
+  ctx.lineTo(372, 158);
+  ctx.lineTo(448, 138);
+  ctx.lineTo(width - 16, 164);
+  ctx.lineTo(width - 16, height - 16);
+  ctx.closePath();
+  ctx.fill();
+
+  // Faded weathered terracotta-red vintage accent stripe
+  ctx.fillStyle = "rgba(156, 56, 38, 0.68)";
+  ctx.fillRect(22, 174, width - 44, 14);
+
+  // Distressed billboard typography
+  const rawCtx = ctx as unknown as {
+    font?: string;
+    textAlign?: string;
+    textBaseline?: string;
+    fillText?: (text: string, x: number, y: number, maxWidth?: number) => void;
+  };
+  if (typeof rawCtx.fillText === "function") {
+    rawCtx.textAlign = "center";
+    rawCtx.textBaseline = "middle";
+    rawCtx.font = '900 56px Impact, "Arial Black", sans-serif';
+    ctx.fillStyle = "rgba(26, 38, 46, 0.86)";
+    rawCtx.fillText("PINECREST MOTEL", width * 0.5, 82, width - 64);
+
+    rawCtx.font = '700 28px "Courier New", monospace';
+    ctx.fillStyle = "rgba(44, 52, 56, 0.82)";
+    rawCtx.fillText("VACANCY  •  NEXT EXIT", width * 0.5, 132, width - 80);
+
+    rawCtx.font = '700 22px Impact, "Arial Black", sans-serif';
+    ctx.fillStyle = "rgba(224, 212, 184, 0.72)";
+    rawCtx.fillText("SLUDGE VALLEY HWY 11", width * 0.5, 214, width - 90);
+  }
+
+  // Vertical rain-grime streaks, graffiti scrawls & rust blotches matching ref-hud-motel-ping.jpg
+  for (let i = 0; i < 38; i += 1) {
+    const sx = 16 + rng() * (width - 32);
+    const len = 48 + rng() * 175;
+    const isRust = rng() > 0.65;
+    const grad = ctx.createLinearGradient(sx, 0, sx, len);
+    grad.addColorStop(0, isRust ? "rgba(88, 44, 24, 0.44)" : "rgba(20, 26, 30, 0.42)");
+    grad.addColorStop(1, "rgba(20, 26, 30, 0)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(sx, 0, 2 + rng() * 5, len);
+  }
+
+  // Weathered dark spray-paint scrawl lines across lower half
+  ctx.strokeStyle = "rgba(18, 22, 26, 0.52)";
+  ctx.lineWidth = 2.4;
+  for (let g = 0; g < 6; g += 1) {
+    let gx = 48 + rng() * (width - 140);
+    let gy = 148 + rng() * 64;
+    ctx.beginPath();
+    ctx.moveTo(gx, gy);
+    for (let s = 0; s < 5; s += 1) {
+      gx += 10 + rng() * 22;
+      gy += (rng() - 0.5) * 24;
+      ctx.lineTo(gx, gy);
+    }
+    ctx.stroke();
+  }
+
+  // Heavy riveted rusted steel billboard border frame
+  ctx.strokeStyle = "rgba(28, 32, 36, 0.92)";
+  ctx.lineWidth = 14;
+  ctx.beginPath();
+  ctx.rect(7, 7, width - 14, height - 14);
+  ctx.stroke();
+
+  tex.update(true);
+  return configureTexture(tex, {
+    uScale: 1,
+    vScale: 1,
+    wrapU: Texture.CLAMP_ADDRESSMODE,
+    wrapV: Texture.CLAMP_ADDRESSMODE,
+    anisotropy: 4,
+  });
 }
 
 function generateHelipadTexture(scene: Scene): DynamicTexture {
@@ -2005,6 +2444,7 @@ function createEmptyWorldTexturePack(): ToxicWorldTexturePack {
     mudSludgeBump: null,
     mudBankDiffuse: null,
     concreteDiffuse: null,
+    concreteBump: null,
     wallDiffuse: null,
     buildingDiffuse: null,
     barrierDiffuse: null,
@@ -2057,6 +2497,7 @@ export function createToxicWorldTextures(
   const terrain = generateTerrainPair(scene, includeHeavyBumps);
   const road = generateRoadPair(scene);
   const mudSludge = generateMudSludgePair(scene);
+  const concrete = generateConcretePair(scene);
   const cliffDiffuse = generateCliffTexture(scene);
 
   const pack: ToxicWorldTexturePack = {
@@ -2068,7 +2509,8 @@ export function createToxicWorldTextures(
     mudSludgeDiffuse: track(mudSludge.diffuse),
     mudSludgeBump: track(mudSludge.bump),
     mudBankDiffuse: track(generateMudBankTexture(scene)),
-    concreteDiffuse: track(generateConcreteTexture(scene)),
+    concreteDiffuse: track(concrete.diffuse),
+    concreteBump: track(concrete.bump),
     wallDiffuse: track(generateWallTexture(scene)),
     buildingDiffuse: track(generateBuildingTexture(scene)),
     barrierDiffuse: track(generateBarrierTexture(scene)),
@@ -2132,6 +2574,7 @@ export async function createToxicWorldTexturesProgressive(
   let mudSludgeBump: DynamicTexture | null = null;
   let mudBankDiffuse: DynamicTexture | null = null;
   let concreteDiffuse: DynamicTexture | null = null;
+  let concreteBump: DynamicTexture | null = null;
   let wallDiffuse: DynamicTexture | null = null;
   let buildingDiffuse: DynamicTexture | null = null;
   let barrierDiffuse: DynamicTexture | null = null;
@@ -2180,7 +2623,9 @@ export async function createToxicWorldTexturesProgressive(
       detail: "Mud banks & concrete pads",
       run: () => {
         mudBankDiffuse = track(generateMudBankTexture(scene));
-        concreteDiffuse = track(generateConcreteTexture(scene));
+        const pair = generateConcretePair(scene);
+        concreteDiffuse = track(pair.diffuse);
+        concreteBump = track(pair.bump);
       },
     },
     {
@@ -2248,6 +2693,7 @@ export async function createToxicWorldTexturesProgressive(
     mudSludgeBump,
     mudBankDiffuse,
     concreteDiffuse,
+    concreteBump,
     wallDiffuse,
     buildingDiffuse,
     barrierDiffuse,

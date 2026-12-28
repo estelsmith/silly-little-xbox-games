@@ -1040,7 +1040,7 @@
     {
       "id": "bosses",
       "kind": "spritesheet",
-      "cellSize": [160, 168],
+      "cellSize": [192, 192],
       "hiDpiScale": 2,
       "padding": 4,
       "anchor": "bottom-center",
@@ -1312,6 +1312,22 @@
         {
           "name": "portrait-high-dragun",
           "source": "portrait-high-dragun.raw.png"
+        },
+        {
+          "name": "portrait-hero-marine",
+          "source": "portrait-hero-marine.raw.png"
+        },
+        {
+          "name": "portrait-hero-hunter",
+          "source": "portrait-hero-hunter.raw.png"
+        },
+        {
+          "name": "portrait-hero-convict",
+          "source": "portrait-hero-convict.raw.png"
+        },
+        {
+          "name": "portrait-hero-pilot",
+          "source": "portrait-hero-pilot.raw.png"
         }
       ],
       "animations": {}
@@ -1844,7 +1860,7 @@
     {
       "id": "vfx",
       "kind": "spritesheet",
-      "cellSize": [64, 64],
+      "cellSize": [96, 96],
       "hiDpiScale": 2,
       "padding": 4,
       "anchor": "center",
@@ -1939,6 +1955,16 @@
         {
           "name": "slash-1",
           "source": "slash-1.raw.png"
+        },
+        {
+          "name": "muzzle-blast-0",
+          "source": "muzzle-blast-0.raw.png",
+          "offset": [8, 0]
+        },
+        {
+          "name": "muzzle-blast-1",
+          "source": "muzzle-blast-1.raw.png",
+          "offset": [10, 0]
         }
       ],
       "animations": {
@@ -1965,6 +1991,11 @@
         "slash": {
           "frames": [19, 20],
           "fps": 18,
+          "loop": false
+        },
+        "muzzle-blast": {
+          "frames": [21, 22],
+          "fps": 22,
           "loop": false
         }
       }

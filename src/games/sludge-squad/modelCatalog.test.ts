@@ -255,7 +255,7 @@ const EXPECTED_LIGHT_BUDGETS: Readonly<Record<CatalogModelId, number>> = {
   "zombie-skunk": 2,
   "zombie-snare": 2,
   "zombie-stalker": 2,
-  "landmark-church": 2,
+  "landmark-church": 4,
 };
 
 describe("ToxicModelCatalog", () => {
@@ -340,6 +340,7 @@ describe("ToxicModelCatalog", () => {
     expect(HORDE_AND_PROP_IDS.has("maverick-hmg-turret")).toBe(false);
     expect(HORDE_AND_PROP_IDS.has("extraction-chopper")).toBe(false);
     expect(HORDE_AND_PROP_IDS.has("class-locker")).toBe(false);
+    expect(HORDE_AND_PROP_IDS.has("landmark-church")).toBe(false);
     for (const id of [
       "zombie-goon",
       "commando-walter",
@@ -1888,22 +1889,22 @@ describe("ToxicModelCatalog", () => {
     const clothStd = roamerContainer?.materials[2] as StandardMaterial | undefined;
 
     expect(wetStd).toBeInstanceOf(StandardMaterial);
-    expect(wetStd?.specularPower).toBe(76);
-    expect(wetStd?.specularColor.b ?? 0).toBeGreaterThanOrEqual(0.65);
-    expect(wetStd?.ambientColor.b ?? 0).toBeGreaterThanOrEqual(0.25);
-    expect(wetStd?.emissiveColor.b ?? 0).toBeGreaterThan(0.05);
+    expect(wetStd?.specularPower).toBe(64);
+    expect(wetStd?.specularColor.b ?? 0).toBeGreaterThanOrEqual(0.52);
+    expect(wetStd?.ambientColor.b ?? 0).toBeGreaterThanOrEqual(0.22);
+    expect(wetStd?.emissiveColor.b ?? 0).toBeGreaterThan(0.02);
     expect(wetStd?.disableLighting).toBe(false);
     expect(wetStd?.maxSimultaneousLights).toBe(2);
     expect(wetStd?.bumpTexture).toBeNull();
     expect(wetStd?.isFrozen).toBe(true);
 
     expect(skinStd).toBeInstanceOf(StandardMaterial);
-    expect(skinStd?.specularPower).toBe(36);
-    expect(skinStd?.specularColor.r ?? 0).toBeCloseTo(0.24, 2);
+    expect(skinStd?.specularPower).toBe(24);
+    expect(skinStd?.specularColor.r ?? 0).toBeCloseTo(0.14, 2);
 
     expect(clothStd).toBeInstanceOf(StandardMaterial);
-    expect(clothStd?.specularPower).toBe(18);
-    expect(clothStd?.specularColor.r ?? 0).toBeCloseTo(0.08, 2);
+    expect(clothStd?.specularPower).toBe(10);
+    expect(clothStd?.specularColor.r ?? 0).toBeCloseTo(0.04, 2);
 
     catalog.dispose();
     scene.dispose();
@@ -3170,7 +3171,7 @@ describe("ToxicModelCatalog", () => {
     engine.dispose();
   });
 
-  it("disposes orphaned PBR bump/metallic/ambient textures on horde/prop conversion while preserving active textures and setting maxSimultaneousLights=0 on unlit materials", async () => {
+  it("preserves lit PBR normal maps with 4x anisotropy while disposing orphaned metallic/ambient/unlit-bump textures and keeping landmark-church hero PBR", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
 
@@ -3179,12 +3180,14 @@ describe("ToxicModelCatalog", () => {
       readonly albedoTex: BaseTexture;
       readonly emissiveTex: BaseTexture;
       readonly bumpTex: BaseTexture;
+      readonly unlitOrphanBumpTex: BaseTexture;
       readonly metallicTex: BaseTexture;
       readonly ambientTex: BaseTexture;
       readonly sharedTex: BaseTexture;
       readonly albedoDispose: ReturnType<typeof vi.spyOn>;
       readonly emissiveDispose: ReturnType<typeof vi.spyOn>;
       readonly bumpDispose: ReturnType<typeof vi.spyOn>;
+      readonly unlitOrphanBumpDispose: ReturnType<typeof vi.spyOn>;
       readonly metallicDispose: ReturnType<typeof vi.spyOn>;
       readonly ambientDispose: ReturnType<typeof vi.spyOn>;
       readonly sharedDispose: ReturnType<typeof vi.spyOn>;
@@ -3196,6 +3199,7 @@ describe("ToxicModelCatalog", () => {
       const albedoTex = new BaseTexture(targetScene);
       const emissiveTex = new BaseTexture(targetScene);
       const bumpTex = new BaseTexture(targetScene);
+      const unlitOrphanBumpTex = new BaseTexture(targetScene);
       const metallicTex = new BaseTexture(targetScene);
       const ambientTex = new BaseTexture(targetScene);
       const sharedTex = new BaseTexture(targetScene);
@@ -3203,6 +3207,7 @@ describe("ToxicModelCatalog", () => {
       const albedoDispose = vi.spyOn(albedoTex, "dispose");
       const emissiveDispose = vi.spyOn(emissiveTex, "dispose");
       const bumpDispose = vi.spyOn(bumpTex, "dispose");
+      const unlitOrphanBumpDispose = vi.spyOn(unlitOrphanBumpTex, "dispose");
       const metallicDispose = vi.spyOn(metallicTex, "dispose");
       const ambientDispose = vi.spyOn(ambientTex, "dispose");
       const sharedDispose = vi.spyOn(sharedTex, "dispose");
@@ -3217,7 +3222,7 @@ describe("ToxicModelCatalog", () => {
       const unlitPbrMat = new PBRMaterial("unlit-pbr", targetScene);
       unlitPbrMat.unlit = true;
       unlitPbrMat.albedoColor = Color3.FromHexString("#32FF88");
-      unlitPbrMat.bumpTexture = sharedTex;
+      unlitPbrMat.bumpTexture = unlitOrphanBumpTex;
 
       const survivingStdMat = new StandardMaterial("surviving-std", targetScene);
       survivingStdMat.diffuseTexture = sharedTex;
@@ -3232,7 +3237,15 @@ describe("ToxicModelCatalog", () => {
       const container = {
         materials: [pbrMat, unlitPbrMat, survivingStdMat],
         meshes: [mesh, unlitMesh, stdMesh],
-        textures: [albedoTex, emissiveTex, bumpTex, metallicTex, ambientTex, sharedTex],
+        textures: [
+          albedoTex,
+          emissiveTex,
+          bumpTex,
+          unlitOrphanBumpTex,
+          metallicTex,
+          ambientTex,
+          sharedTex,
+        ],
         instantiateModelsToScene: () => ({
           rootNodes: [],
           animationGroups: [],
@@ -3256,12 +3269,14 @@ describe("ToxicModelCatalog", () => {
         albedoTex,
         emissiveTex,
         bumpTex,
+        unlitOrphanBumpTex,
         metallicTex,
         ambientTex,
         sharedTex,
         albedoDispose,
         emissiveDispose,
         bumpDispose,
+        unlitOrphanBumpDispose,
         metallicDispose,
         ambientDispose,
         sharedDispose,
@@ -3276,46 +3291,55 @@ describe("ToxicModelCatalog", () => {
     const zombieRec = zombieSpec ? recordsBySource.get(zombieSpec.url) : undefined;
     expect(zombieRec).toBeDefined();
     if (zombieRec) {
-      // Orphaned PBR maps are disposed immediately and removed from container.textures
-      expect(zombieRec.bumpDispose).toHaveBeenCalledOnce();
+      // Orphaned metallic/ambient/unlit-bump maps are disposed immediately and removed from container.textures
       expect(zombieRec.metallicDispose).toHaveBeenCalledOnce();
       expect(zombieRec.ambientDispose).toHaveBeenCalledOnce();
+      expect(zombieRec.unlitOrphanBumpDispose).toHaveBeenCalledOnce();
 
-      // Active diffuse/emissive maps and textures still referenced by surviving materials stay live
+      // Lit converted materials preserve diffuse, emissive, AND bump/normal maps!
       expect(zombieRec.albedoDispose).not.toHaveBeenCalled();
       expect(zombieRec.emissiveDispose).not.toHaveBeenCalled();
+      expect(zombieRec.bumpDispose).not.toHaveBeenCalled();
       expect(zombieRec.sharedDispose).not.toHaveBeenCalled();
 
-      expect(zombieRec.container.textures).toHaveLength(3);
+      expect(zombieRec.container.textures).toHaveLength(4);
       expect(zombieRec.container.textures).toContain(zombieRec.albedoTex);
       expect(zombieRec.container.textures).toContain(zombieRec.emissiveTex);
+      expect(zombieRec.container.textures).toContain(zombieRec.bumpTex);
       expect(zombieRec.container.textures).toContain(zombieRec.sharedTex);
-      expect(zombieRec.container.textures).not.toContain(zombieRec.bumpTex);
+      expect(zombieRec.container.textures).not.toContain(zombieRec.unlitOrphanBumpTex);
       expect(zombieRec.container.textures).not.toContain(zombieRec.metallicTex);
       expect(zombieRec.container.textures).not.toContain(zombieRec.ambientTex);
 
       const convertedLit = zombieRec.container.materials[0] as StandardMaterial;
       expect(convertedLit).toBeInstanceOf(StandardMaterial);
       expect(convertedLit.diffuseTexture).toBe(zombieRec.albedoTex);
+      expect(convertedLit.diffuseTexture?.anisotropicFilteringLevel).toBe(4);
       expect(convertedLit.emissiveTexture).toBe(zombieRec.emissiveTex);
+      expect(convertedLit.bumpTexture).toBe(zombieRec.bumpTex);
+      expect(convertedLit.bumpTexture?.anisotropicFilteringLevel).toBe(4);
+      expect(convertedLit.bumpTexture?.level).toBeCloseTo(0.85, 2);
       expect(convertedLit.maxSimultaneousLights).toBe(2);
 
       const convertedUnlit = zombieRec.container.materials[1] as StandardMaterial;
       expect(convertedUnlit).toBeInstanceOf(StandardMaterial);
       expect(convertedUnlit.disableLighting).toBe(true);
+      expect(convertedUnlit.bumpTexture).toBeNull();
       expect(convertedUnlit.maxSimultaneousLights).toBe(0);
       expect(convertedUnlit.isFrozen).toBe(true);
     }
 
-    // Hero PBR models keep all PBR textures intact
-    const heroSpec = catalog.getAssetSpec("maverick-truck");
-    const heroRec = heroSpec ? recordsBySource.get(heroSpec.url) : undefined;
-    expect(heroRec).toBeDefined();
-    if (heroRec) {
-      expect(heroRec.bumpDispose).not.toHaveBeenCalled();
-      expect(heroRec.metallicDispose).not.toHaveBeenCalled();
-      expect(heroRec.ambientDispose).not.toHaveBeenCalled();
-      expect(heroRec.container.textures).toHaveLength(6);
+    // Hero PBR models (including promoted landmark-church) keep all PBR textures intact
+    for (const heroId of ["maverick-truck", "landmark-church"] as const) {
+      const heroSpec = catalog.getAssetSpec(heroId);
+      const heroRec = heroSpec ? recordsBySource.get(heroSpec.url) : undefined;
+      expect(heroRec).toBeDefined();
+      if (heroRec) {
+        expect(heroRec.bumpDispose).not.toHaveBeenCalled();
+        expect(heroRec.metallicDispose).not.toHaveBeenCalled();
+        expect(heroRec.ambientDispose).not.toHaveBeenCalled();
+        expect(heroRec.container.textures).toHaveLength(7);
+      }
     }
 
     catalog.dispose();
@@ -3888,7 +3912,7 @@ describe("ToxicModelCatalog", () => {
     // 3. Specials (Skunk tank pop + buff aura, Snare tether, Stalker laser), Clingers, Charred Embers, Flying Gibs, Gallagher wave
     const makeSpecial = (
       id: number,
-      kind: "skunk" | "snare" | "stalker" | "roamer",
+      kind: "skunk" | "snare" | "stalker" | "roamer" | "goon" | "sprinter",
       overrides: Partial<(typeof sim.enemies)[number]>,
     ): (typeof sim.enemies)[number] => ({
       id,
@@ -4038,6 +4062,35 @@ describe("ToxicModelCatalog", () => {
       expect(scene.getTransformNodeByName(`fort-holo-${fort0.id}`)?.isEnabled()).toBe(true);
       expect(scene.getTransformNodeByName(`fort-wreckage-${fort0.id}`)?.isEnabled()).toBe(true);
     }
+
+    // 6. Sniper Scope ADS extends mid-distance zombie LOD threshold (2.6x) so zoomed targets at 24m render full sculpted .glb models
+    const prevCamera = scene.activeCamera;
+    const scopeCam = new UniversalCamera("sniper-lod-test-cam", new Vector3(0, 1.7, 17), scene);
+    scopeCam.setTarget(new Vector3(0, 1.7, 42));
+    scene.activeCamera = scopeCam;
+    sim.player.x = 0;
+    sim.player.z = 17;
+    sim.player.inVehicle = false;
+    sim.enemies = [
+      makeSpecial(201, "roamer", { x: -3.0, z: 41.5 }),
+      makeSpecial(202, "skunk", { x: -1.8, z: 41.5 }),
+      makeSpecial(203, "roamer", { x: -0.6, z: 41.5 }),
+      makeSpecial(204, "goon", { x: 0.6, z: 41.5 }),
+      makeSpecial(205, "sprinter", { x: 1.8, z: 41.5 }),
+      makeSpecial(206, "stalker", { x: 3.0, z: 41.5 }),
+    ];
+    sim.player.activeWeapon = "assault-rifle";
+    sim.player.adsBlend = 0;
+    entities.sync(sim, 1 / 60);
+    const lodBatch = scene.getMeshByName("zombie-lod-batch") as Mesh | null;
+    expect(lodBatch?.thinInstanceCount ?? 0).toBe(6);
+
+    sim.player.activeWeapon = "mk110-sniper";
+    sim.player.adsBlend = 1;
+    entities.sync(sim, 1 / 60);
+    expect(lodBatch?.thinInstanceCount ?? 0).toBe(0);
+    scene.activeCamera = prevCamera;
+    scopeCam.dispose();
 
     // Xbox WebView2 budget: zero extra dynamic lights added
     expect(scene.lights.length).toBe(initialLightCount);

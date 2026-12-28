@@ -27,6 +27,7 @@ export function mountSludgeSquad(
   context: CustomGameContext,
   options: MountSludgeSquadOptions = {},
 ): GameRuntimeHandle {
+  const mountStartMs = typeof performance !== "undefined" ? performance.now() : Date.now();
   const xboxHost = isXboxHostApp();
 
   return mountBabylonGame(container, context, {
@@ -44,6 +45,7 @@ export function mountSludgeSquad(
         context,
         fittedWidth,
         fittedHeight,
+        mountStartMs,
         ...(options.modelLoader ? { modelLoader: options.modelLoader } : {}),
         ...(options.storage !== undefined ? { storage: options.storage } : {}),
         ...(options.startInTitle !== undefined ? { startInTitle: options.startInTitle } : {}),

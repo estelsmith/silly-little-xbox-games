@@ -10,8 +10,8 @@ export const WALL_MARGIN_X = 40;
 export const WALL_MARGIN_TOP = TILE_SIZE * 1.5;
 export const WALL_MARGIN_BOTTOM = 40;
 
-export const CAMERA_ZOOM_STANDARD = 1.55;
-export const CAMERA_ZOOM_BOSS = 1.32;
+export const CAMERA_ZOOM_STANDARD = 1.74;
+export const CAMERA_ZOOM_BOSS = 1.42;
 export const CAMERA_AIM_LEAD_MAX = 52;
 
 export const GUN_WHEEL_TIMESCALE = 0.18;

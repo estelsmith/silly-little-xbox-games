@@ -135,7 +135,7 @@ test.describe("Enter the Gungeon Visual Regression", () => {
       { timeout: 5_000 },
     );
 
-    // 2. Active Combat Room (Keep of the Lead Lord — tight 1.55x follow camera, enemies, bullets, flipped table, Xbox HUD)
+    // 2. Active Combat Room (Keep of the Lead Lord — tight 1.74x follow camera, enemies, bullets, flipped table, Xbox HUD)
     const combatSnapshot = await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       if (!dbg) throw new Error("Debug bridge missing");
@@ -188,7 +188,7 @@ test.describe("Enter the Gungeon Visual Regression", () => {
     expect(combatSnapshot.state?.["roomKind"]).toBe("combat");
     expect(combatSnapshot.state?.["activeItem"]).toBe("supply-drop");
     expect(combatSnapshot.state?.["audioTotalClips"]).toBe(124);
-    expect(Number(combatSnapshot.state?.["cameraZoom"])).toBeCloseTo(1.55, 1);
+    expect(Number(combatSnapshot.state?.["cameraZoom"])).toBeCloseTo(1.74, 1);
     expect(combatSnapshot.cursor).toBe("none");
     expect(Number(combatSnapshot.state?.["enemyCount"])).toBeGreaterThanOrEqual(4);
     expect(Number(combatSnapshot.state?.["bulletCount"])).toBeGreaterThan(0);
@@ -306,7 +306,7 @@ test.describe("Enter the Gungeon Visual Regression", () => {
     await waitForAnimationFrames(page, 3);
     await expect(page).toHaveScreenshot("04-bello-shop.png");
 
-    // 5. Chamber 1 Boss Fight (Bullet King + Chancellor + 1.32x boss camera + bottom-center Boss HP bar + radial rings)
+    // 5. Chamber 1 Boss Fight (Bullet King + Chancellor + 1.42x boss camera + bottom-center Boss HP bar + radial rings)
     const bossSnapshot = await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       if (!dbg) throw new Error("Debug bridge missing");
@@ -342,7 +342,7 @@ test.describe("Enter the Gungeon Visual Regression", () => {
     });
     expect(bossSnapshot.state?.["roomKind"]).toBe("boss");
     expect(bossSnapshot.state?.["bossAlive"]).toBe(true);
-    expect(Number(bossSnapshot.state?.["cameraZoom"])).toBeCloseTo(1.32, 1);
+    expect(Number(bossSnapshot.state?.["cameraZoom"])).toBeCloseTo(1.42, 1);
     expect(Number(bossSnapshot.state?.["bulletCount"])).toBeGreaterThan(0);
     expect(bossSnapshot.telemetry?.audioTotalClips).toBe(124);
     const bossActorCount = bossSnapshot.telemetry?.activeActors ?? 0;

@@ -7,6 +7,9 @@ import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
 import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
 import { PointLight } from "@babylonjs/core/Lights/pointLight";
 import { ShadowGenerator } from "@babylonjs/core/Lights/Shadows/shadowGenerator";
+import { FresnelParameters } from "@babylonjs/core/Materials/fresnelParameters";
+import { ImageProcessingConfiguration } from "@babylonjs/core/Materials/imageProcessingConfiguration";
+import { Material } from "@babylonjs/core/Materials/material";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import type { BaseTexture } from "@babylonjs/core/Materials/Textures/baseTexture";
 import { RawCubeTexture } from "@babylonjs/core/Materials/Textures/rawCubeTexture";
@@ -35,6 +38,7 @@ import {
   OBELISK_PLATEAU_Y,
   OBELISK_POS,
   PLAYER_EYE_HEIGHT,
+  PLAYER_SPAWN,
   SNAP_GRID_SIZE,
   SUPPLY_BEACON_COLORS,
   WATER_Y,
@@ -86,122 +90,122 @@ interface LightingKeyframe {
 
 const LIGHTING_KEYFRAMES: readonly LightingKeyframe[] = [
   {
-    // 00:00 Midnight — moonlit indigo (atmospheric yet readable on 10-foot TV)
+    // 00:00 Midnight — deep moody nocturnal indigo so campfire & torch light carve dramatic warmth
     minute: 0,
-    skyZenith: Color3.FromHexString("#071122"),
-    skyHorizon: Color3.FromHexString("#142847"),
-    fog: Color3.FromHexString("#10203a"),
-    fogStart: 42,
-    fogEnd: 175,
-    hemiDiffuse: Color3.FromHexString("#4a6ea8"),
-    hemiGround: Color3.FromHexString("#182436"),
-    hemiIntensity: 0.42,
+    skyZenith: Color3.FromHexString("#040914"),
+    skyHorizon: Color3.FromHexString("#0c1a30"),
+    fog: Color3.FromHexString("#091526"),
+    fogStart: 34,
+    fogEnd: 155,
+    hemiDiffuse: Color3.FromHexString("#2e4a7a"),
+    hemiGround: Color3.FromHexString("#0a101a"),
+    hemiIntensity: 0.18,
     sunDir: new Vector3(0.32, -0.78, -0.54).normalize(),
-    sunColor: Color3.FromHexString("#8db6f2"),
-    sunIntensity: 0.36,
-    envIntensity: 0.4,
-    cloudTint: Color3.FromHexString("#203352"),
-    waterTint: Color3.FromHexString("#3c5c75"),
+    sunColor: Color3.FromHexString("#6e98d8"),
+    sunIntensity: 0.26,
+    envIntensity: 0.24,
+    cloudTint: Color3.FromHexString("#1c2b44"),
+    waterTint: Color3.FromHexString("#0e2234"),
     sunVisible: 0,
     moonVisible: 1,
   },
   {
-    // 05:30 Pre-Dawn — peach-coral tropical horizon
+    // 05:30 Pre-Dawn — golden-apricot tropical sunrise horizon with rich cool shadows
     minute: 330,
-    skyZenith: Color3.FromHexString("#2a4270"),
-    skyHorizon: Color3.FromHexString("#e49d6f"),
-    fog: Color3.FromHexString("#a88376"),
-    fogStart: 48,
-    fogEnd: 195,
-    hemiDiffuse: Color3.FromHexString("#d8a694"),
-    hemiGround: Color3.FromHexString("#423940"),
-    hemiIntensity: 0.46,
+    skyZenith: Color3.FromHexString("#1e3463"),
+    skyHorizon: Color3.FromHexString("#eea96b"),
+    fog: Color3.FromHexString("#cf9974"),
+    fogStart: 46,
+    fogEnd: 185,
+    hemiDiffuse: Color3.FromHexString("#d8a088"),
+    hemiGround: Color3.FromHexString("#2c262c"),
+    hemiIntensity: 0.36,
     sunDir: new Vector3(-0.82, -0.28, -0.5).normalize(),
-    sunColor: Color3.FromHexString("#ffb478"),
-    sunIntensity: 0.88,
-    envIntensity: 0.58,
-    cloudTint: Color3.FromHexString("#f5be9f"),
-    waterTint: Color3.FromHexString("#8aaeb8"),
+    sunColor: Color3.FromHexString("#ffae68"),
+    sunIntensity: 1.32,
+    envIntensity: 0.52,
+    cloudTint: Color3.FromHexString("#ffd2b0"),
+    waterTint: Color3.FromHexString("#2e576d"),
     sunVisible: 0.55,
     moonVisible: 0.35,
   },
   {
-    // 08:30 Tropical Morning — vivid ARK cerulean & golden beach sunlight with crisp shadow contrast
+    // 08:30 Tropical Morning — deep azure zenith, misty coastal horizon & high-contrast warm sunlight
     minute: 510,
-    skyZenith: Color3.FromHexString("#3278cf"),
-    skyHorizon: Color3.FromHexString("#9ed4f7"),
-    fog: Color3.FromHexString("#96cdf0"),
+    skyZenith: Color3.FromHexString("#1f58b0"),
+    skyHorizon: Color3.FromHexString("#cbe3f5"),
+    fog: Color3.FromHexString("#c6dff2"),
+    fogStart: 64,
+    fogEnd: 235,
+    hemiDiffuse: Color3.FromHexString("#d2e8ff"),
+    hemiGround: Color3.FromHexString("#3c4a34"),
+    hemiIntensity: 0.42,
+    sunDir: new Vector3(-0.54, -0.72, -0.44).normalize(),
+    sunColor: Color3.FromHexString("#fff0cc"),
+    sunIntensity: 1.88,
+    envIntensity: 0.68,
+    cloudTint: Color3.FromHexString("#fffcf5"),
+    waterTint: Color3.FromHexString("#2e748e"),
+    sunVisible: 1,
+    moonVisible: 0,
+  },
+  {
+    // 13:00 High Noon — crisp sunlit tropical sky with bold directional sun-vs-shadow 3D modeling
+    minute: 780,
+    skyZenith: Color3.FromHexString("#1b54ad"),
+    skyHorizon: Color3.FromHexString("#cee6f8"),
+    fog: Color3.FromHexString("#c8e1f4"),
     fogStart: 68,
     fogEnd: 245,
-    hemiDiffuse: Color3.FromHexString("#e8f4ff"),
-    hemiGround: Color3.FromHexString("#5d6c52"),
-    hemiIntensity: 0.54,
-    sunDir: new Vector3(-0.54, -0.72, -0.44).normalize(),
-    sunColor: Color3.FromHexString("#fff4d8"),
-    sunIntensity: 1.44,
-    envIntensity: 0.72,
-    cloudTint: Color3.FromHexString("#f7fbff"),
-    waterTint: Color3.FromHexString("#c8f4f8"),
-    sunVisible: 1,
-    moonVisible: 0,
-  },
-  {
-    // 13:00 High Noon — crisp vibrant sunlit turquoise island with strong sun-to-shadow contrast
-    minute: 780,
-    skyZenith: Color3.FromHexString("#2d74cc"),
-    skyHorizon: Color3.FromHexString("#a4daf9"),
-    fog: Color3.FromHexString("#9fd4f2"),
-    fogStart: 74,
-    fogEnd: 255,
-    hemiDiffuse: Color3.FromHexString("#f2f8ff"),
-    hemiGround: Color3.FromHexString("#647354"),
-    hemiIntensity: 0.56,
+    hemiDiffuse: Color3.FromHexString("#dceeff"),
+    hemiGround: Color3.FromHexString("#425038"),
+    hemiIntensity: 0.44,
     sunDir: new Vector3(-0.32, -0.86, -0.38).normalize(),
-    sunColor: Color3.FromHexString("#fff9eb"),
-    sunIntensity: 1.48,
-    envIntensity: 0.75,
+    sunColor: Color3.FromHexString("#fff6de"),
+    sunIntensity: 1.95,
+    envIntensity: 0.72,
     cloudTint: Color3.FromHexString("#ffffff"),
-    waterTint: Color3.FromHexString("#d8fbff"),
+    waterTint: Color3.FromHexString("#347f98"),
     sunVisible: 1,
     moonVisible: 0,
   },
   {
-    // 18:15 Sunset Dusk — steel-blue zenith fading to warm amber-gold horizon
+    // 18:15 Sunset Dusk — deep steel-indigo zenith melting into warm golden-apricot horizon
     minute: 1095,
-    skyZenith: Color3.FromHexString("#294475"),
-    skyHorizon: Color3.FromHexString("#e69350"),
-    fog: Color3.FromHexString("#d48a5b"),
-    fogStart: 50,
-    fogEnd: 195,
-    hemiDiffuse: Color3.FromHexString("#f5b687"),
-    hemiGround: Color3.FromHexString("#473936"),
-    hemiIntensity: 0.46,
+    skyZenith: Color3.FromHexString("#1d3566"),
+    skyHorizon: Color3.FromHexString("#eea25c"),
+    fog: Color3.FromHexString("#d6935f"),
+    fogStart: 48,
+    fogEnd: 185,
+    hemiDiffuse: Color3.FromHexString("#f0ad7a"),
+    hemiGround: Color3.FromHexString("#302624"),
+    hemiIntensity: 0.35,
     sunDir: new Vector3(0.84, -0.26, -0.47).normalize(),
-    sunColor: Color3.FromHexString("#ff954a"),
-    sunIntensity: 1.05,
-    envIntensity: 0.62,
-    cloudTint: Color3.FromHexString("#ffc492"),
-    waterTint: Color3.FromHexString("#9eb0ba"),
+    sunColor: Color3.FromHexString("#ff8e3e"),
+    sunIntensity: 1.48,
+    envIntensity: 0.55,
+    cloudTint: Color3.FromHexString("#ffc490"),
+    waterTint: Color3.FromHexString("#34566a"),
     sunVisible: 0.75,
     moonVisible: 0.25,
   },
   {
-    // 20:30 Nightfall — moonlit indigo settles over the Island
+    // 20:30 Nightfall — dramatic obsidian-navy night settles over the Island
     minute: 1230,
-    skyZenith: Color3.FromHexString("#0a162b"),
-    skyHorizon: Color3.FromHexString("#162c4a"),
-    fog: Color3.FromHexString("#12243f"),
-    fogStart: 42,
-    fogEnd: 175,
-    hemiDiffuse: Color3.FromHexString("#4e72ab"),
-    hemiGround: Color3.FromHexString("#1a273b"),
-    hemiIntensity: 0.44,
+    skyZenith: Color3.FromHexString("#050a14"),
+    skyHorizon: Color3.FromHexString("#0d1c33"),
+    fog: Color3.FromHexString("#0a1628"),
+    fogStart: 34,
+    fogEnd: 155,
+    hemiDiffuse: Color3.FromHexString("#324e80"),
+    hemiGround: Color3.FromHexString("#0b121e"),
+    hemiIntensity: 0.2,
     sunDir: new Vector3(0.35, -0.76, -0.54).normalize(),
-    sunColor: Color3.FromHexString("#90b8f5"),
-    sunIntensity: 0.37,
-    envIntensity: 0.4,
-    cloudTint: Color3.FromHexString("#243959"),
-    waterTint: Color3.FromHexString("#42647d"),
+    sunColor: Color3.FromHexString("#749edc"),
+    sunIntensity: 0.28,
+    envIntensity: 0.26,
+    cloudTint: Color3.FromHexString("#1e2f4a"),
+    waterTint: Color3.FromHexString("#102538"),
     sunVisible: 0,
     moonVisible: 1,
   },
@@ -217,6 +221,7 @@ const SCRATCH_SUN_COL = new Color3();
 const SCRATCH_CLOUD = new Color3();
 const SCRATCH_CLOUD_EMISSIVE = new Color3();
 const SCRATCH_WATER = new Color3();
+const SCRATCH_WATER_SPEC = new Color3();
 const SCRATCH_UW_FOG = new Color3();
 const SCRATCH_FLASH_ZENITH = new Color3();
 const SCRATCH_FLASH_HORIZON = new Color3();
@@ -231,11 +236,12 @@ const SCRATCH_TEMP_MATRIX = new Matrix();
 const COLOR_BLACK = new Color3(0, 0, 0);
 const COLOR_LOW_SPEC = new Color3(0.07, 0.07, 0.07);
 const COLOR_TERRAIN_DRY = new Color3(1, 1, 1);
+const COLOR_TERRAIN_DRY_SPEC = new Color3(0.024, 0.022, 0.02);
 const COLOR_TERRAIN_WET = Color3.FromHexString("#c2ccd2");
-const COLOR_WET_SPEC = new Color3(0.22, 0.25, 0.28);
-const COLOR_CAMPFIRE_LIGHT = Color3.FromHexString("#ff9233");
-const COLOR_CAMPFIRE_SPEC = Color3.FromHexString("#4e2b10");
-const COLOR_TORCH_LIGHT = Color3.FromHexString("#ff922e");
+const COLOR_TERRAIN_WET_SPEC = new Color3(0.085, 0.088, 0.095);
+const COLOR_CAMPFIRE_LIGHT = Color3.FromHexString("#ff8828");
+const COLOR_CAMPFIRE_SPEC = Color3.FromHexString("#5c3110");
+const COLOR_TORCH_LIGHT = Color3.FromHexString("#ff8c2a");
 const COLOR_TORCH_SPEC = Color3.FromHexString("#6b3c18");
 const COLOR_GHOST_VALID = Color3.FromHexString("#3be87a");
 const COLOR_GHOST_SNAPPED = Color3.FromHexString("#22f2c8");
@@ -251,26 +257,49 @@ const COLOR_UNDERWATER_DEEP = Color3.FromHexString("#062330");
 const COLOR_UNDERWATER_LIGHT = Color3.FromHexString("#6fd6e6");
 const COLOR_UNDERWATER_GND = Color3.FromHexString("#0a3240");
 const COLOR_UNDERWATER_WATER_EMISSIVE = Color3.FromHexString("#1a6f82");
-const COLOR_SURFACE_WATER_EMISSIVE = Color3.FromHexString("#082936");
+const COLOR_SURFACE_WATER_EMISSIVE = Color3.FromHexString("#051c28");
+const COLOR_WATER_FRESNEL_LEFT = Color3.FromHexString("#72acd4");
+const COLOR_WATER_SPEC_DAY = Color3.FromHexString("#b8dcff");
 
 const TERRAIN_SUBDIVISIONS = 96;
 const OCEAN_SUBDIVISIONS = 56;
 const OCEAN_SIZE = 340;
-const CAMPFIRE_LIGHT_RANGE = 17.5;
-const CAMPFIRE_LIGHT_RANGE_SQ = 30 * 30;
-const CAMPFIRE_NIGHT_BASE_INTENSITY = 1.08;
-const CAMPFIRE_DAY_BASE_INTENSITY = 0.44;
-const TORCH_LIGHT_RANGE = 16;
-const TORCH_NIGHT_BASE_INTENSITY = 1.04;
-const TORCH_DAY_BASE_INTENSITY = 0.32;
+const CAMPFIRE_LIGHT_RANGE = 24;
+const CAMPFIRE_LIGHT_RANGE_SQ = 34 * 34;
+const CAMPFIRE_NIGHT_BASE_INTENSITY = 2.15;
+const CAMPFIRE_DAY_BASE_INTENSITY = 0.55;
+const CAMPFIRE_MAX_INTENSITY = 2.45;
+const TORCH_LIGHT_RANGE = 20;
+const TORCH_NIGHT_BASE_INTENSITY = 1.65;
+const TORCH_DAY_BASE_INTENSITY = 0.35;
+const TORCH_MAX_INTENSITY = 1.9;
 const SHADOW_MAP_SIZE = 1024;
 const SHADOW_ORTHO_HALF = 42;
 const SHADOW_SNAP_GRID = 2;
+const SHADOW_FILTERING_QUALITY = ShadowGenerator.QUALITY_LOW;
+const SHADOW_FRUSTUM_EDGE_FALLOFF = 0.08;
 const SHADOW_CASTER_MAX_DIST = 50;
 const SHADOW_CASTER_MAX_DIST_SQ = SHADOW_CASTER_MAX_DIST * SHADOW_CASTER_MAX_DIST;
+const STRUCTURE_SHADOW_CASTER_MAX_DIST = 32;
+const STRUCTURE_SHADOW_CASTER_MAX_DIST_SQ =
+  STRUCTURE_SHADOW_CASTER_MAX_DIST * STRUCTURE_SHADOW_CASTER_MAX_DIST;
+const PROP_REBUILD_MOVE_DIST = 12;
+const PROP_REBUILD_MOVE_DIST_SQ = PROP_REBUILD_MOVE_DIST * PROP_REBUILD_MOVE_DIST;
+const GRASS_TUFT_CULL_RADIUS = 58;
+const GRASS_TUFT_CULL_RADIUS_SQ = GRASS_TUFT_CULL_RADIUS * GRASS_TUFT_CULL_RADIUS;
+const PROP_SHADOW_CULL_RADIUS = 60;
+const PROP_SHADOW_CULL_RADIUS_SQ = PROP_SHADOW_CULL_RADIUS * PROP_SHADOW_CULL_RADIUS;
+const GROUND_CLUTTER_CULL_RADIUS = 64;
+const GROUND_CLUTTER_CULL_RADIUS_SQ = GROUND_CLUTTER_CULL_RADIUS * GROUND_CLUTTER_CULL_RADIUS;
 const SHADOW_FILTER_INTERVAL_SEC = 0.25;
 const MAX_SHADOW_CASTERS = 36;
 const MAX_PROP_SHADOWS = 280;
+const ARTIFACT_CAVE_CULL_DIST = 55;
+const ARTIFACT_CAVE_CULL_DIST_SQ = ARTIFACT_CAVE_CULL_DIST * ARTIFACT_CAVE_CULL_DIST;
+const EXPLORER_NOTE_CULL_DIST = 75;
+const EXPLORER_NOTE_CULL_DIST_SQ = EXPLORER_NOTE_CULL_DIST * EXPLORER_NOTE_CULL_DIST;
+const STRUCTURE_SHADOW_SKIP_PATTERN =
+  /flame|ember|coal|fire|glow|hinge|strap|buckle|handle|nail|bolt|rivet|latch|lock|rope|lash|trim/i;
 const IBL_CUBE_SIZE = 16;
 const RAIN_FALL_HEIGHT = 14;
 const CAMPFIRE_EMBER_COUNT = 10;
@@ -280,7 +309,7 @@ const UNDERWATER_CAUSTIC_SUBDIVISIONS = 12;
 const UNDERWATER_CAUSTIC_REDRAPE_DIST_SQ = 2 * 2;
 const UNDERWATER_CAUSTIC_HEIGHT_OFFSET = 0.18;
 const UNDERWATER_BUBBLE_COUNT = 18;
-const UNDERWATER_BUBBLE_BASE_RADIUS = 0.09;
+const UNDERWATER_BUBBLE_BASE_RADIUS = 0.048;
 const DOOR_OPEN_ANGLE_RAD = -1.48;
 
 type ResourceBatchKey =
@@ -291,6 +320,16 @@ type ResourceBatchKey =
   | "beach-stone"
   | "metal-node"
   | "silica-pearl";
+
+const RESOURCE_PROP_CULL_RADIUS_BY_KEY: Readonly<Record<ResourceBatchKey, number>> = {
+  "palm-tree": 96,
+  "jungle-tree": 82,
+  "island-boulder": 80,
+  "berry-bush": 58,
+  "beach-stone": 66,
+  "metal-node": 66,
+  "silica-pearl": 66,
+};
 
 interface BatchedMeshPart {
   readonly mesh: Mesh;
@@ -313,11 +352,11 @@ interface ResourceNodeBatch {
   readonly templateInstance: ModelInstance | null;
   readonly ownedMeshes: Mesh[];
   readonly parts: BatchedMeshPart[];
-  readonly shadowMeshes: AbstractMesh[];
-  readonly shakers: PooledShakerVisual[];
+  readonly visuals: ResourceNodeVisual[];
   capacity: number;
-  count: number;
+  activeCount: number;
   dirty: boolean;
+  readonly shakers: PooledShakerVisual[];
 }
 
 interface ResourceNodeVisual {
@@ -325,7 +364,6 @@ interface ResourceNodeVisual {
   readonly kind: ResourceNodeKind;
   readonly modelId: ArkModelId | null;
   readonly batchKey: ResourceBatchKey;
-  slotIndex: number;
   readonly baseX: number;
   readonly baseY: number;
   readonly baseZ: number;
@@ -357,6 +395,8 @@ interface StructureVisual {
 
 interface ExplorerNoteVisual {
   readonly id: string;
+  readonly baseX: number;
+  readonly baseZ: number;
   readonly root: TransformNode;
   readonly auraMesh: Mesh;
   instance: ModelInstance | null;
@@ -364,6 +404,7 @@ interface ExplorerNoteVisual {
   glyphMeshes: AbstractMesh[];
   usingCompiled: boolean;
   lastDiscovered: boolean;
+  lastInRange: boolean;
 }
 
 interface BeaconVisual {
@@ -377,6 +418,18 @@ interface BeaconVisual {
   fallbackMeshes: Mesh[];
   usingCompiled: boolean;
   lastLooted: boolean;
+}
+
+interface GroundPropAnchor {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly rx: number;
+  readonly ry: number;
+  readonly rz: number;
+  readonly sx: number;
+  readonly sy: number;
+  readonly sz: number;
 }
 
 interface SoaringPteranodon {
@@ -428,8 +481,10 @@ function createSeededRng(seed: number): () => number {
 function hashGrid2D(ix: number, iy: number, period: number, seed: number): number {
   const wx = ((ix % period) + period) % period;
   const wy = ((iy % period) + period) % period;
-  const n = Math.sin(wx * 127.1 + wy * 311.7 + seed * 74.7) * 43758.5453123;
-  return n - Math.floor(n);
+  let h = (Math.imul(wx, 374761393) + Math.imul(wy, 668265263) + Math.imul(seed, 1442695041)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h = h ^ (h >>> 16);
+  return (h >>> 0) / 4294967296;
 }
 
 function periodicValueNoise(u: number, v: number, freq: number, seed: number): number {
@@ -653,35 +708,131 @@ function createIslandEnvironmentIbl(scene: Scene): BaseTexture {
   return eqTex;
 }
 
-function createTerrainDetailTexture(scene: Scene): RawTexture {
-  const size = 256;
-  const data = new Uint8Array(size * size * 4);
+interface TerrainPbrTextures {
+  readonly albedoTex: RawTexture;
+  readonly normalTex: RawTexture;
+  readonly specularTex: RawTexture;
+}
+
+interface SurfaceTexturePair {
+  readonly albedoTex: RawTexture;
+  readonly normalTex: RawTexture;
+}
+
+function buildNormalMapFromHeightfield(
+  heights: Float32Array,
+  size: number,
+  strength: number,
+  outRgba: Uint8Array,
+): void {
+  const mask = size - 1;
+  let offset = 0;
+  for (let py = 0; py < size; py += 1) {
+    const yPrev = ((py - 1) & mask) * size;
+    const yCurr = py * size;
+    const yNext = ((py + 1) & mask) * size;
+    for (let px = 0; px < size; px += 1) {
+      const xPrev = (px - 1) & mask;
+      const xNext = (px + 1) & mask;
+
+      const tl = heights[yPrev + xPrev] ?? 0.5;
+      const tc = heights[yPrev + px] ?? 0.5;
+      const tr = heights[yPrev + xNext] ?? 0.5;
+      const ml = heights[yCurr + xPrev] ?? 0.5;
+      const mr = heights[yCurr + xNext] ?? 0.5;
+      const bl = heights[yNext + xPrev] ?? 0.5;
+      const bc = heights[yNext + px] ?? 0.5;
+      const br = heights[yNext + xNext] ?? 0.5;
+
+      // Wrap-around Sobel gradient for crisp, seamless tangent-space normal relief
+      const dx = (tr + 2 * mr + br - (tl + 2 * ml + bl)) * 0.25;
+      const dy = (bl + 2 * bc + br - (tl + 2 * tc + tr)) * 0.25;
+
+      const nx = -dx * strength;
+      const ny = -dy * strength;
+      const nz = 1;
+      const invLen = 1 / Math.hypot(nx, ny, nz);
+
+      outRgba[offset] = clampByte((nx * invLen * 0.5 + 0.5) * 255);
+      outRgba[offset + 1] = clampByte((ny * invLen * 0.5 + 0.5) * 255);
+      outRgba[offset + 2] = clampByte((nz * invLen * 0.5 + 0.5) * 255);
+      outRgba[offset + 3] = 255;
+      offset += 4;
+    }
+  }
+}
+
+function createTerrainPbrTextures(scene: Scene): TerrainPbrTextures {
+  const size = 512;
+  const totalPixels = size * size;
+  const heightfield = new Float32Array(totalPixels);
+  const albedoData = new Uint8Array(totalPixels * 4);
+  const normalData = new Uint8Array(totalPixels * 4);
+  const specularData = new Uint8Array(totalPixels * 4);
+
+  let pIdx = 0;
   let offset = 0;
   for (let py = 0; py < size; py += 1) {
     const v = py / size;
     for (let px = 0; px < size; px += 1) {
       const u = px / size;
-      const n1 = periodicValueNoise(u, v, 8, 1);
-      const n2 = periodicValueNoise(u, v, 16, 2);
-      const n3 = periodicValueNoise(u, v, 32, 3);
-      const ripple = 0.5 + 0.5 * Math.sin((u * 12 + v * 4 + n1 * 1.4) * Math.PI * 2);
-      const grain = hashGrid2D(px, py, size, 9);
 
-      // Enriched natural micro-detail range (~194..255) so beach sand, jungle turf & cliffs read crisply up close
-      const combined = n1 * 0.34 + n2 * 0.28 + n3 * 0.18 + ripple * 0.12 + grain * 0.08;
-      const shade = 194 + combined * 61;
-      const pebbleSpeck = grain > 0.962 ? -28 : grain < 0.028 ? 12 : 0;
+      // Multi-octave natural ground relief: wind-blown coastal sand ripples, mossy soil clods & stratified rock grain
+      const macro = periodicValueNoise(u, v, 8, 11);
+      const mid = periodicValueNoise(u, v, 16, 23);
+      const detail = periodicValueNoise(u, v, 32, 37);
+      const fine = periodicValueNoise(u, v, 64, 53);
+      const pebbleField = periodicValueNoise(u, v, 48, 79);
 
-      data[offset] = clampByte(shade + pebbleSpeck + 3);
-      data[offset + 1] = clampByte(shade + pebbleSpeck);
-      data[offset + 2] = clampByte(shade + pebbleSpeck - 4);
-      data[offset + 3] = 255;
+      // Asymmetric wind-blown sand ripples & stratified micro-ridges
+      const ripplePhase = (u * 10 + v * 3 + macro * 1.35 + mid * 0.35) * Math.PI * 2;
+      const rippleWave = 0.5 + 0.5 * Math.sin(ripplePhase + Math.sin(ripplePhase) * 0.28);
+      const strata = 0.5 + 0.5 * Math.sin((v * 18 - u * 4 + mid * 1.1) * Math.PI * 2);
+
+      // Rounded coastal pebbles & quartz grains embedded in the surface
+      const pebbleBump = smoothstep01((pebbleField - 0.66) / 0.26);
+      const microGrain = hashGrid2D(px, py, size, 97);
+
+      const h = clamp01(
+        macro * 0.26 +
+          mid * 0.2 +
+          detail * 0.14 +
+          fine * 0.08 +
+          rippleWave * 0.14 +
+          strata * 0.06 +
+          pebbleBump * 0.1 +
+          microGrain * 0.02,
+      );
+      heightfield[pIdx] = h;
+      pIdx += 1;
+
+      // Coherent micro-albedo with crevice AO in ripple troughs & sunlit pebble/quartz highlights
+      const cavityAo = 172 + h * 74 + pebbleBump * 14;
+      const grainSpeck = microGrain > 0.955 ? 16 : microGrain < 0.045 ? -22 : 0;
+      const strataTint = (strata - 0.5) * 10;
+      albedoData[offset] = clampByte(cavityAo + grainSpeck + strataTint + 3);
+      albedoData[offset + 1] = clampByte(cavityAo + grainSpeck + strataTint * 0.6);
+      albedoData[offset + 2] = clampByte(cavityAo + grainSpeck - 4);
+      albedoData[offset + 3] = 255;
+
+      // Subtle dry micro-grain specular variation (strictly capped 12–42 to eliminate plastic/foil glare)
+      const quartzSparkle = microGrain > 0.975 ? 10 : 0;
+      const specVal = Math.min(
+        42,
+        Math.max(12, clampByte(12 + rippleWave * 10 + pebbleBump * 10 + quartzSparkle)),
+      );
+      specularData[offset] = specVal;
+      specularData[offset + 1] = specVal;
+      specularData[offset + 2] = clampByte(specVal * 0.96);
+      specularData[offset + 3] = 255;
       offset += 4;
     }
   }
 
-  const tex = RawTexture.CreateRGBATexture(
-    data,
+  buildNormalMapFromHeightfield(heightfield, size, 2.15, normalData);
+
+  const albedoTex = RawTexture.CreateRGBATexture(
+    albedoData,
     size,
     size,
     scene,
@@ -689,12 +840,97 @@ function createTerrainDetailTexture(scene: Scene): RawTexture {
     false,
     Texture.TRILINEAR_SAMPLINGMODE,
   );
-  tex.name = "ark-terrain-detail-tex";
-  tex.wrapU = Texture.WRAP_ADDRESSMODE;
-  tex.wrapV = Texture.WRAP_ADDRESSMODE;
-  tex.uScale = 36;
-  tex.vScale = 36;
-  return tex;
+  albedoTex.name = "ark-terrain-albedo-tex";
+  albedoTex.wrapU = Texture.WRAP_ADDRESSMODE;
+  albedoTex.wrapV = Texture.WRAP_ADDRESSMODE;
+  albedoTex.uScale = 34;
+  albedoTex.vScale = 34;
+
+  const normalTex = RawTexture.CreateRGBATexture(
+    normalData,
+    size,
+    size,
+    scene,
+    true,
+    false,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  normalTex.name = "ark-terrain-normal-tex";
+  normalTex.wrapU = Texture.WRAP_ADDRESSMODE;
+  normalTex.wrapV = Texture.WRAP_ADDRESSMODE;
+  normalTex.uScale = 34;
+  normalTex.vScale = 34;
+  normalTex.level = 0.62;
+
+  const specularTex = RawTexture.CreateRGBATexture(
+    specularData,
+    size,
+    size,
+    scene,
+    true,
+    false,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  specularTex.name = "ark-terrain-specular-tex";
+  specularTex.wrapU = Texture.WRAP_ADDRESSMODE;
+  specularTex.wrapV = Texture.WRAP_ADDRESSMODE;
+  specularTex.uScale = 34;
+  specularTex.vScale = 34;
+
+  return { albedoTex, normalTex, specularTex };
+}
+
+function createWaterWaveNormalTexture(scene: Scene): RawTexture {
+  const size = 256;
+  const totalPixels = size * size;
+  const heights = new Float32Array(totalPixels);
+  const normalData = new Uint8Array(totalPixels * 4);
+
+  let idx = 0;
+  for (let py = 0; py < size; py += 1) {
+    const v = py / size;
+    for (let px = 0; px < size; px += 1) {
+      const u = px / size;
+      // Multi-directional periodic tropical swells + wind chop + capillary ripples
+      const swellA = Math.sin((u * 4 + v * 2) * Math.PI * 2);
+      const swellB = Math.sin((u * 3 - v * 5) * Math.PI * 2 + 1.1);
+      const chopA = Math.cos((u * 8 + v * 6) * Math.PI * 2 + 0.4);
+      const chopB = Math.sin((u * 7 - v * 9) * Math.PI * 2 + 2.3);
+      const cap = Math.cos((u * 14 + v * 11) * Math.PI * 2);
+      const turb = periodicValueNoise(u, v, 16, 109) - 0.5;
+      const micro = periodicValueNoise(u, v, 32, 131) - 0.5;
+
+      heights[idx] =
+        0.5 +
+        swellA * 0.16 +
+        swellB * 0.14 +
+        chopA * 0.08 +
+        chopB * 0.07 +
+        cap * 0.04 +
+        turb * 0.14 +
+        micro * 0.07;
+      idx += 1;
+    }
+  }
+
+  buildNormalMapFromHeightfield(heights, size, 4.2, normalData);
+
+  const normalTex = RawTexture.CreateRGBATexture(
+    normalData,
+    size,
+    size,
+    scene,
+    true,
+    false,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  normalTex.name = "ark-water-normal-tex";
+  normalTex.wrapU = Texture.WRAP_ADDRESSMODE;
+  normalTex.wrapV = Texture.WRAP_ADDRESSMODE;
+  normalTex.uScale = 28;
+  normalTex.vScale = 28;
+  normalTex.level = 0.78;
+  return normalTex;
 }
 
 function createWaterRippleTexture(scene: Scene): RawTexture {
@@ -777,10 +1013,10 @@ function createShoreFoamTexture(scene: Scene): RawTexture {
       const edgeFade = smoothstep01(v / 0.06) * smoothstep01((1 - v) / 0.09);
 
       const foam =
-        innerBand * (0.78 + 0.22 * lace) +
-        midBand * (0.68 + 0.32 * lace) +
-        outerBand * (0.82 + 0.18 * lace) +
-        trailMask * lace * 0.52;
+        innerBand * (0.68 + 0.24 * lace) +
+        midBand * (0.56 + 0.34 * lace) +
+        outerBand * (0.64 + 0.24 * lace) +
+        trailMask * lace * 0.42;
       const alpha = clamp01(foam * edgeFade);
       data[offset] = 248;
       data[offset + 1] = 254;
@@ -844,6 +1080,785 @@ function createWoodGrainTexture(scene: Scene): RawTexture {
   tex.uScale = 2;
   tex.vScale = 2;
   return tex;
+}
+
+function createStratifiedStoneTextures(scene: Scene): SurfaceTexturePair {
+  const size = 128;
+  const totalPixels = size * size;
+  const heights = new Float32Array(totalPixels);
+  const albedoData = new Uint8Array(totalPixels * 4);
+  const normalData = new Uint8Array(totalPixels * 4);
+
+  let pIdx = 0;
+  let offset = 0;
+  for (let py = 0; py < size; py += 1) {
+    const v = py / size;
+    for (let px = 0; px < size; px += 1) {
+      const u = px / size;
+      const macro = periodicValueNoise(u, v, 6, 151);
+      const mid = periodicValueNoise(u, v, 14, 163);
+      const fine = periodicValueNoise(u, v, 32, 179);
+      const strata = 0.5 + 0.5 * Math.sin((v * 9 + macro * 1.45 + mid * 0.4) * Math.PI * 2);
+      const crackRaw = Math.abs(Math.sin((u * 5 - v * 3 + macro * 1.6) * Math.PI * 2));
+      const crack = smoothstep01((crackRaw - 0.04) / 0.14);
+      const speck = hashGrid2D(px, py, size, 191);
+
+      const h = clamp01(
+        (macro * 0.34 + mid * 0.24 + fine * 0.14 + strata * 0.22 + speck * 0.06) *
+          (0.45 + 0.55 * crack),
+      );
+      heights[pIdx] = h;
+      pIdx += 1;
+
+      const base = 148 + h * 74 + (speck > 0.94 ? 14 : speck < 0.06 ? -18 : 0);
+      const warmShift = (strata - 0.5) * 14;
+      albedoData[offset] = clampByte(base + warmShift + 3);
+      albedoData[offset + 1] = clampByte(base + warmShift * 0.7);
+      albedoData[offset + 2] = clampByte(base - warmShift * 0.4 - 4);
+      albedoData[offset + 3] = 255;
+      offset += 4;
+    }
+  }
+
+  buildNormalMapFromHeightfield(heights, size, 2.4, normalData);
+
+  const albedoTex = RawTexture.CreateRGBATexture(
+    albedoData,
+    size,
+    size,
+    scene,
+    true,
+    false,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  albedoTex.name = "ark-stone-albedo-tex";
+  albedoTex.wrapU = Texture.WRAP_ADDRESSMODE;
+  albedoTex.wrapV = Texture.WRAP_ADDRESSMODE;
+  albedoTex.uScale = 2;
+  albedoTex.vScale = 2;
+
+  const normalTex = RawTexture.CreateRGBATexture(
+    normalData,
+    size,
+    size,
+    scene,
+    true,
+    false,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  normalTex.name = "ark-stone-bump-tex";
+  normalTex.wrapU = Texture.WRAP_ADDRESSMODE;
+  normalTex.wrapV = Texture.WRAP_ADDRESSMODE;
+  normalTex.uScale = 2;
+  normalTex.vScale = 2;
+  normalTex.level = 0.72;
+
+  return { albedoTex, normalTex };
+}
+
+function createMetallicOreTextures(scene: Scene): SurfaceTexturePair {
+  const size = 128;
+  const totalPixels = size * size;
+  const heights = new Float32Array(totalPixels);
+  const albedoData = new Uint8Array(totalPixels * 4);
+  const normalData = new Uint8Array(totalPixels * 4);
+
+  let pIdx = 0;
+  let offset = 0;
+  for (let py = 0; py < size; py += 1) {
+    const v = py / size;
+    for (let px = 0; px < size; px += 1) {
+      const u = px / size;
+      const macro = periodicValueNoise(u, v, 8, 211);
+      const mid = periodicValueNoise(u, v, 16, 223);
+      const fine = periodicValueNoise(u, v, 32, 239);
+      const veinWave = 0.5 + 0.5 * Math.sin((u * 7 + v * 5 + macro * 1.9) * Math.PI * 2);
+      const glint = hashGrid2D(px, py, size, 251);
+      const crystalRidge = Math.pow(veinWave, 1.35);
+
+      const h = clamp01(macro * 0.25 + mid * 0.22 + fine * 0.16 + crystalRidge * 0.37);
+      heights[pIdx] = h;
+      pIdx += 1;
+
+      // Rich bronze-gold iron ore veins with oxidized iron pockets & crystalline metal flecks
+      const spark = glint > 0.93 ? 28 : 0;
+      const r = lerp(118, 232, h) + spark;
+      const g = lerp(104, 192, h) + spark * 0.85;
+      const b = lerp(84, 108, h) + spark * 0.45;
+      albedoData[offset] = clampByte(r);
+      albedoData[offset + 1] = clampByte(g);
+      albedoData[offset + 2] = clampByte(b);
+      albedoData[offset + 3] = 255;
+      offset += 4;
+    }
+  }
+
+  buildNormalMapFromHeightfield(heights, size, 2.8, normalData);
+
+  const albedoTex = RawTexture.CreateRGBATexture(
+    albedoData,
+    size,
+    size,
+    scene,
+    true,
+    false,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  albedoTex.name = "ark-metal-ore-albedo-tex";
+  albedoTex.wrapU = Texture.WRAP_ADDRESSMODE;
+  albedoTex.wrapV = Texture.WRAP_ADDRESSMODE;
+  albedoTex.uScale = 2;
+  albedoTex.vScale = 2;
+
+  const normalTex = RawTexture.CreateRGBATexture(
+    normalData,
+    size,
+    size,
+    scene,
+    true,
+    false,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  normalTex.name = "ark-metal-ore-bump-tex";
+  normalTex.wrapU = Texture.WRAP_ADDRESSMODE;
+  normalTex.wrapV = Texture.WRAP_ADDRESSMODE;
+  normalTex.uScale = 2;
+  normalTex.vScale = 2;
+  normalTex.level = 0.78;
+
+  return { albedoTex, normalTex };
+}
+
+function createCumulusCloudTexture(scene: Scene): RawTexture {
+  const size = 256;
+  const data = new Uint8Array(size * size * 4);
+  const lobes: readonly {
+    readonly cx: number;
+    readonly cy: number;
+    readonly rx: number;
+    readonly ry: number;
+    readonly weight: number;
+  }[] = [
+    // Flat condensation base + multi-lobed billowing cumulus dome (v=0 bottom, v=1 sunlit crown)
+    { cx: 0.48, cy: 0.35, rx: 0.33, ry: 0.145, weight: 0.96 },
+    { cx: 0.44, cy: 0.54, rx: 0.23, ry: 0.25, weight: 1.04 },
+    { cx: 0.61, cy: 0.5, rx: 0.2, ry: 0.22, weight: 0.98 },
+    { cx: 0.27, cy: 0.42, rx: 0.19, ry: 0.165, weight: 0.88 },
+    { cx: 0.74, cy: 0.4, rx: 0.18, ry: 0.15, weight: 0.86 },
+    { cx: 0.52, cy: 0.65, rx: 0.16, ry: 0.17, weight: 0.82 },
+    { cx: 0.15, cy: 0.36, rx: 0.11, ry: 0.095, weight: 0.58 },
+    { cx: 0.85, cy: 0.35, rx: 0.11, ry: 0.09, weight: 0.56 },
+  ];
+
+  let offset = 0;
+  for (let py = 0; py < size; py += 1) {
+    const v = (py + 0.5) / size;
+    const edgeV = Math.min(v / 0.1, (1 - v) / 0.1);
+    for (let px = 0; px < size; px += 1) {
+      const u = (px + 0.5) / size;
+      const edgeU = Math.min(u / 0.09, (1 - u) / 0.09);
+      const borderFade = smoothstep01(Math.min(edgeU, edgeV));
+
+      // Multi-octave FBM domain warp creates wispy billowing cumulus edges
+      const n4 = periodicValueNoise(u, v, 4, 601);
+      const n8 = periodicValueNoise(u, v, 8, 617);
+      const n16 = periodicValueNoise(u, v, 16, 631);
+      const n32 = periodicValueNoise(u, v, 32, 647);
+      const fbm = n4 * 0.48 + n8 * 0.27 + n16 * 0.16 + n32 * 0.09;
+      const fbmWarp = periodicValueNoise(u + 0.37, v + 0.19, 8, 661) - 0.5;
+
+      const wu = u + (fbm - 0.5) * 0.115;
+      const wv = v + fbmWarp * 0.085;
+
+      let lobeMax = 0;
+      for (let li = 0; li < lobes.length; li += 1) {
+        const l = lobes[li];
+        if (!l) continue;
+        const dx = (wu - l.cx) / l.rx;
+        const dy = (wv - l.cy) / l.ry;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < 1.35) {
+          const val = Math.pow(clamp01(1 - Math.sqrt(d2)), 0.72) * l.weight;
+          if (val > lobeMax) {
+            lobeMax = val;
+          }
+        }
+      }
+
+      // Flatten lower condensation base gently while keeping airy outer wisps
+      const baseCut = smoothstep01((wv - 0.19) / 0.12);
+      const density = clamp01(lobeMax * (0.76 + fbm * 0.48) * (0.35 + 0.65 * baseCut));
+      const alpha = smoothstep01((density - 0.13) / 0.52) * borderFade * 0.96;
+
+      // Volumetric self-shading: warm sunlit #fffdf7 tops -> cool sky-blue #9fb7d4 shadowed base
+      const topHeight = smoothstep01((v - 0.24) / 0.5);
+      const crownRim = smoothstep01((v - 0.32) / 0.4) * (1 - smoothstep01((density - 0.32) / 0.42));
+      const sunLit = clamp01(topHeight * 0.72 + (fbm - 0.35) * 0.34 + crownRim * 0.26);
+      const r = lerp(159, 255, sunLit);
+      const g = lerp(183, 253, sunLit);
+      const b = lerp(212, 247, sunLit);
+
+      data[offset] = clampByte(r);
+      data[offset + 1] = clampByte(g);
+      data[offset + 2] = clampByte(b);
+      data[offset + 3] = clampByte(alpha * 255);
+      offset += 4;
+    }
+  }
+
+  const tex = RawTexture.CreateRGBATexture(
+    data,
+    size,
+    size,
+    scene,
+    true,
+    false,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  tex.name = "ark-cumulus-cloud-tex";
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  return tex;
+}
+
+function createSunCoronaTexture(scene: Scene): RawTexture {
+  const size = 128;
+  const data = new Uint8Array(size * size * 4);
+  let offset = 0;
+  for (let py = 0; py < size; py += 1) {
+    const dy = ((py + 0.5) / size) * 2 - 1;
+    for (let px = 0; px < size; px += 1) {
+      const dx = ((px + 0.5) / size) * 2 - 1;
+      const dist = Math.hypot(dx, dy);
+      const angle = Math.atan2(dy, dx);
+      const edgeMask = smoothstep01((0.98 - dist) / 0.18);
+
+      const core = Math.exp(-Math.pow(dist / 0.14, 2.2));
+      const innerCorona = Math.exp(-Math.pow(dist / 0.34, 1.5)) * 0.68;
+      const outerHalo = Math.pow(clamp01(1 - dist / 0.96), 2.5) * 0.38;
+      const rays = (0.5 + 0.5 * Math.cos(angle * 6 + 0.35)) * Math.exp(-dist * 3.4) * 0.14;
+      const glow = clamp01((core + innerCorona + outerHalo + rays) * edgeMask);
+
+      const hotT = smoothstep01(core * 1.1 + innerCorona * 0.45);
+      data[offset] = clampByte(lerp(255, 255, hotT));
+      data[offset + 1] = clampByte(lerp(196, 254, hotT));
+      data[offset + 2] = clampByte(lerp(126, 242, hotT));
+      data[offset + 3] = clampByte(glow * 255);
+      offset += 4;
+    }
+  }
+
+  const tex = RawTexture.CreateRGBATexture(
+    data,
+    size,
+    size,
+    scene,
+    false,
+    false,
+    Texture.BILINEAR_SAMPLINGMODE,
+  );
+  tex.name = "ark-sun-corona-tex";
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  return tex;
+}
+
+function createMeadowGrassCutoutTexture(scene: Scene): RawTexture {
+  const size = 256;
+  const data = new Uint8Array(size * size * 4);
+  const depthBuf = new Float32Array(size * size);
+
+  // Prefill RGB with neutral meadow olive and alpha=0 so mipmaps never bleed black halos
+  for (let i = 0; i < size * size; i += 1) {
+    const o = i * 4;
+    data[o] = 68;
+    data[o + 1] = 92;
+    data[o + 2] = 34;
+    data[o + 3] = 0;
+  }
+
+  const paintPixel = (
+    px: number,
+    py: number,
+    zOrder: number,
+    r: number,
+    g: number,
+    b: number,
+    a: number,
+  ): void => {
+    if (px < 0 || px >= size || py < 0 || py >= size) {
+      return;
+    }
+    const idx = py * size + px;
+    const prevA = data[idx * 4 + 3] ?? 0;
+    const nextA = clampByte(a * 255);
+    if (nextA < 12) {
+      return;
+    }
+    if (zOrder >= (depthBuf[idx] ?? 0) || prevA < 110) {
+      depthBuf[idx] = Math.max(depthBuf[idx] ?? 0, zOrder);
+      const o = idx * 4;
+      data[o] = clampByte(r);
+      data[o + 1] = clampByte(g);
+      data[o + 2] = clampByte(b);
+      data[o + 3] = Math.max(prevA, nextA);
+    }
+  };
+
+  // 1. 22 overlapping curving meadow grass blades (py=0 mossy root -> py=255 sunlit olive-gold tips)
+  const rng = createSeededRng(0x47524153);
+  const bladeCount = 22;
+  for (let b = 0; b < bladeCount; b += 1) {
+    const baseU = 0.08 + ((b + 0.15 + rng() * 0.7) / bladeCount) * 0.84;
+    const height = 0.44 + rng() * 0.51;
+    const baseHalfW = 0.017 + rng() * 0.016;
+    const bend = (baseU - 0.5) * 0.28 + (rng() - 0.5) * 0.24;
+    const shade = 0.82 + rng() * 0.34;
+    const zOrder = 0.2 + b * 0.03;
+    const maxPy = Math.min(size - 2, Math.floor(height * (size - 1)));
+
+    for (let py = 0; py <= maxPy; py += 1) {
+      const t = maxPy > 0 ? py / maxPy : 0;
+      const uCenter = baseU + bend * t * t;
+      const halfW = baseHalfW * Math.pow(Math.max(0.05, 1 - t), 0.78);
+      const pxMin = Math.floor((uCenter - halfW) * size) - 1;
+      const pxMax = Math.ceil((uCenter + halfW) * size) + 1;
+
+      // Dark mossy base AO -> rich tropical meadow -> sunlit warm olive-gold tips
+      const baseR = lerp(34, 154, Math.pow(t, 0.9)) * shade;
+      const baseG = lerp(56, 178, Math.pow(t, 0.85)) * shade;
+      const baseB = lerp(18, 66, Math.pow(t, 1.05)) * shade;
+
+      for (let px = pxMin; px <= pxMax; px += 1) {
+        const u = (px + 0.5) / size;
+        const dNorm = Math.abs(u - uCenter) / Math.max(halfW, 1e-4);
+        if (dNorm > 1.15) continue;
+        const alpha = clamp01((1.12 - dNorm) * 4.5);
+        const midrib = Math.exp(-dNorm * dNorm * 10) * 18;
+        paintPixel(
+          px,
+          py,
+          zOrder,
+          baseR + midrib * 0.8,
+          baseG + midrib,
+          baseB + midrib * 0.3,
+          alpha,
+        );
+      }
+    }
+  }
+
+  // 2. Two lush arching serrated tropical fern fronds emerging from the cluster center
+  const fernConfigs: readonly {
+    readonly dir: number;
+    readonly baseU: number;
+    readonly h: number;
+  }[] = [
+    { dir: -1, baseU: 0.44, h: 0.82 },
+    { dir: 1, baseU: 0.56, h: 0.78 },
+  ];
+  for (let fi = 0; fi < fernConfigs.length; fi += 1) {
+    const fc = fernConfigs[fi];
+    if (!fc) continue;
+    const zBase = 0.95 + fi * 0.05;
+    const stemSteps = 96;
+    for (let s = 0; s <= stemSteps; s += 1) {
+      const t = s / stemSteps;
+      const su = fc.baseU + fc.dir * (0.04 * t + 0.25 * t * t);
+      const sv = t * fc.h;
+      const sx = Math.round(su * (size - 1));
+      const sy = Math.round(sv * (size - 1));
+      const stemR = lerp(36, 118, t);
+      const stemG = lerp(58, 146, t);
+      const stemB = lerp(20, 48, t);
+      for (let ox = -1; ox <= 1; ox += 1) {
+        paintPixel(sx + ox, sy, zBase, stemR, stemG, stemB, 1);
+      }
+    }
+    // 8 pairs of angled fern leaflets
+    for (let pair = 0; pair < 8; pair += 1) {
+      const t = 0.2 + (pair / 7) * 0.72;
+      const su = fc.baseU + fc.dir * (0.04 * t + 0.25 * t * t);
+      const sv = t * fc.h;
+      const leafletLen = (0.095 - t * 0.048) * (1 - 0.15 * (pair % 2));
+      for (const side of [-1, 1]) {
+        const ang = (side > 0 ? 0.52 : Math.PI - 0.52) - fc.dir * t * 0.38;
+        const cosA = Math.cos(ang);
+        const sinA = Math.sin(ang);
+        for (let k = 0; k <= 18; k += 1) {
+          const lt = k / 18;
+          const lu = su + cosA * leafletLen * lt;
+          const lv = sv + sinA * leafletLen * lt * 0.75;
+          const halfThick = Math.sin(lt * Math.PI) * 0.015 + 0.003;
+          const radPx = Math.max(1, Math.ceil(halfThick * size));
+          const cx = Math.round(lu * (size - 1));
+          const cy = Math.round(lv * (size - 1));
+          const lr = lerp(42, 146, clamp01(t * 0.75 + lt * 0.35));
+          const lg = lerp(74, 174, clamp01(t * 0.75 + lt * 0.35));
+          const lb = lerp(22, 62, clamp01(t * 0.75 + lt * 0.35));
+          for (let dy = -radPx; dy <= radPx; dy += 1) {
+            for (let dx = -radPx; dx <= radPx; dx += 1) {
+              if (dx * dx + dy * dy <= radPx * radPx) {
+                paintPixel(cx + dx, cy + dy, zBase + 0.01, lr, lg, lb, 1);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const tex = RawTexture.CreateRGBATexture(
+    data,
+    size,
+    size,
+    scene,
+    true,
+    false,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  tex.name = "ark-grass-cutout-tex";
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  return tex;
+}
+
+function createVolcanicBasaltTextures(scene: Scene): SurfaceTexturePair {
+  const size = 256;
+  const totalPixels = size * size;
+  const heights = new Float32Array(totalPixels);
+  const albedoData = new Uint8Array(totalPixels * 4);
+  const normalData = new Uint8Array(totalPixels * 4);
+
+  let pIdx = 0;
+  let offset = 0;
+  for (let py = 0; py < size; py += 1) {
+    const v = py / size;
+    for (let px = 0; px < size; px += 1) {
+      const u = px / size;
+      const macro = periodicValueNoise(u, v, 8, 307);
+      const mid = periodicValueNoise(u, v, 16, 317);
+      const detail = periodicValueNoise(u, v, 32, 331);
+      const pore = periodicValueNoise(u, v, 64, 349);
+
+      // Stratified volcanic lava ledges + sharp columnar basalt fracture crevices
+      const strata = 0.5 + 0.5 * Math.sin((v * 14 + macro * 1.4 + mid * 0.45) * Math.PI * 2);
+      const creviceA = smoothstep01(
+        (Math.abs(Math.sin((u * 6 + v * 2 + macro * 1.35) * Math.PI * 2)) - 0.03) / 0.14,
+      );
+      const creviceB = smoothstep01(
+        (Math.abs(Math.sin((u * 3 - v * 9 + mid * 1.15) * Math.PI * 2)) - 0.025) / 0.12,
+      );
+      const creviceMask = Math.min(creviceA, creviceB);
+      const mineralSpeck = hashGrid2D(px, py, size, 367);
+
+      const rawH = macro * 0.28 + mid * 0.22 + detail * 0.16 + pore * 0.1 + strata * 0.24;
+      const h = clamp01(rawH * (0.28 + 0.72 * creviceMask));
+      heights[pIdx] = h;
+      pIdx += 1;
+
+      // Dark volcanic charcoal-slate basalt with recessed crevices and subtle cool mineral glint
+      const sheen = mineralSpeck > 0.965 ? 24 : mineralSpeck < 0.05 ? -16 : 0;
+      const shade = 48 + h * 92 + sheen;
+      albedoData[offset] = clampByte(shade - 4);
+      albedoData[offset + 1] = clampByte(shade + 2);
+      albedoData[offset + 2] = clampByte(shade + 10);
+      albedoData[offset + 3] = 255;
+      offset += 4;
+    }
+  }
+
+  buildNormalMapFromHeightfield(heights, size, 3.0, normalData);
+
+  const albedoTex = RawTexture.CreateRGBATexture(
+    albedoData,
+    size,
+    size,
+    scene,
+    true,
+    false,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  albedoTex.name = "ark-basalt-albedo-tex";
+  albedoTex.wrapU = Texture.WRAP_ADDRESSMODE;
+  albedoTex.wrapV = Texture.WRAP_ADDRESSMODE;
+  albedoTex.uScale = 3;
+  albedoTex.vScale = 3;
+
+  const normalTex = RawTexture.CreateRGBATexture(
+    normalData,
+    size,
+    size,
+    scene,
+    true,
+    false,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  normalTex.name = "ark-basalt-normal-tex";
+  normalTex.wrapU = Texture.WRAP_ADDRESSMODE;
+  normalTex.wrapV = Texture.WRAP_ADDRESSMODE;
+  normalTex.uScale = 3;
+  normalTex.vScale = 3;
+  normalTex.level = 0.85;
+
+  return { albedoTex, normalTex };
+}
+
+function createWovenThatchTextures(scene: Scene): SurfaceTexturePair {
+  const size = 128;
+  const totalPixels = size * size;
+  const heights = new Float32Array(totalPixels);
+  const albedoData = new Uint8Array(totalPixels * 4);
+  const normalData = new Uint8Array(totalPixels * 4);
+
+  let pIdx = 0;
+  let offset = 0;
+  for (let py = 0; py < size; py += 1) {
+    const v = py / size;
+    const bandMod = py % 32;
+    const isLash = bandMod >= 14 && bandMod <= 17;
+    const lashShadow = bandMod === 13 || bandMod === 18 ? -32 : 0;
+    for (let px = 0; px < size; px += 1) {
+      const u = px / size;
+      const sway = periodicValueNoise(u, v, 8, 401);
+      const reed = 0.5 + 0.5 * Math.sin((u * 28 + sway * 1.15) * Math.PI * 2);
+      const stalk = periodicValueNoise(u * 4, v, 16, 419);
+      const fine = hashGrid2D(px, py, size, 433);
+
+      const h = clamp01(
+        isLash
+          ? 0.78 + 0.14 * Math.sin(u * Math.PI * 16) + fine * 0.08
+          : reed * 0.45 + stalk * 0.35 + sway * 0.12 + fine * 0.08,
+      );
+      heights[pIdx] = h;
+      pIdx += 1;
+
+      const base = isLash
+        ? 162 + h * 36
+        : 158 + h * 78 + lashShadow + (fine > 0.92 ? 14 : fine < 0.08 ? -16 : 0);
+      albedoData[offset] = clampByte(base + 14);
+      albedoData[offset + 1] = clampByte(base + 2);
+      albedoData[offset + 2] = clampByte(base - 26);
+      albedoData[offset + 3] = 255;
+      offset += 4;
+    }
+  }
+
+  buildNormalMapFromHeightfield(heights, size, 2.6, normalData);
+
+  const albedoTex = RawTexture.CreateRGBATexture(
+    albedoData,
+    size,
+    size,
+    scene,
+    true,
+    false,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  albedoTex.name = "ark-thatch-albedo-tex";
+  albedoTex.wrapU = Texture.WRAP_ADDRESSMODE;
+  albedoTex.wrapV = Texture.WRAP_ADDRESSMODE;
+  albedoTex.uScale = 2;
+  albedoTex.vScale = 2;
+
+  const normalTex = RawTexture.CreateRGBATexture(
+    normalData,
+    size,
+    size,
+    scene,
+    true,
+    false,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  normalTex.name = "ark-thatch-bump-tex";
+  normalTex.wrapU = Texture.WRAP_ADDRESSMODE;
+  normalTex.wrapV = Texture.WRAP_ADDRESSMODE;
+  normalTex.uScale = 2;
+  normalTex.vScale = 2;
+  normalTex.level = 0.72;
+
+  return { albedoTex, normalTex };
+}
+
+function createDressedStoneTextures(scene: Scene): SurfaceTexturePair {
+  const size = 128;
+  const totalPixels = size * size;
+  const heights = new Float32Array(totalPixels);
+  const albedoData = new Uint8Array(totalPixels * 4);
+  const normalData = new Uint8Array(totalPixels * 4);
+
+  const courseH = 32;
+  const blockW = 64;
+  let pIdx = 0;
+  let offset = 0;
+  for (let py = 0; py < size; py += 1) {
+    const v = py / size;
+    const course = Math.floor(py / courseH);
+    const localY = py % courseH;
+    const rowShift = (course % 2) * (blockW / 2);
+    for (let px = 0; px < size; px += 1) {
+      const u = px / size;
+      const sx = (px + rowShift) % size;
+      const col = Math.floor(sx / blockW);
+      const localX = sx % blockW;
+
+      const distEdgeX = Math.min(localX, blockW - 1 - localX);
+      const distEdgeY = Math.min(localY, courseH - 1 - localY);
+      const edgeDist = Math.min(distEdgeX, distEdgeY);
+      const isMortar = edgeDist <= 1;
+      const bevel = smoothstep01((edgeDist - 1) / 3.5);
+
+      const blockTint = (hashGrid2D(col, course, 8, 461) - 0.5) * 26;
+      const grain = periodicValueNoise(u, v, 16, 479);
+      const chisel = periodicValueNoise(u, v, 32, 491);
+      const speck = hashGrid2D(px, py, size, 503);
+
+      const h = isMortar
+        ? 0.14 + grain * 0.08
+        : clamp01(0.32 + bevel * 0.44 + grain * 0.14 + chisel * 0.08 + speck * 0.04);
+      heights[pIdx] = h;
+      pIdx += 1;
+
+      const base = isMortar
+        ? 92 + grain * 18
+        : 158 + h * 58 + blockTint + (speck > 0.94 ? 12 : speck < 0.06 ? -14 : 0);
+      albedoData[offset] = clampByte(base + 1);
+      albedoData[offset + 1] = clampByte(base + 2);
+      albedoData[offset + 2] = clampByte(base + 5);
+      albedoData[offset + 3] = 255;
+      offset += 4;
+    }
+  }
+
+  buildNormalMapFromHeightfield(heights, size, 3.0, normalData);
+
+  const albedoTex = RawTexture.CreateRGBATexture(
+    albedoData,
+    size,
+    size,
+    scene,
+    true,
+    false,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  albedoTex.name = "ark-dressed-stone-albedo-tex";
+  albedoTex.wrapU = Texture.WRAP_ADDRESSMODE;
+  albedoTex.wrapV = Texture.WRAP_ADDRESSMODE;
+  albedoTex.uScale = 2;
+  albedoTex.vScale = 2;
+
+  const normalTex = RawTexture.CreateRGBATexture(
+    normalData,
+    size,
+    size,
+    scene,
+    true,
+    false,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  normalTex.name = "ark-dressed-stone-bump-tex";
+  normalTex.wrapU = Texture.WRAP_ADDRESSMODE;
+  normalTex.wrapV = Texture.WRAP_ADDRESSMODE;
+  normalTex.uScale = 2;
+  normalTex.vScale = 2;
+  normalTex.level = 0.78;
+
+  return { albedoTex, normalTex };
+}
+
+function sculptOrganicRockMesh(
+  mesh: Mesh,
+  seed: number,
+  ampX: number,
+  ampY: number,
+  ampZ: number,
+  cragAmp: number,
+  flattenBottom = 0.25,
+): void {
+  const positions = mesh.getVerticesData("position");
+  const indices = mesh.getIndices();
+  if (!positions || !indices) {
+    return;
+  }
+  const s1 = seed * 0.73 + 1.1;
+  const s2 = seed * 1.37 + 2.4;
+  const s3 = seed * 2.11 + 0.6;
+  for (let i = 0; i < positions.length; i += 3) {
+    const x = positions[i] ?? 0;
+    const y = positions[i + 1] ?? 0;
+    const z = positions[i + 2] ?? 0;
+    const r = Math.hypot(x, y, z) || 1;
+    const nx = x / r;
+    const ny = y / r;
+    const nz = z / r;
+
+    const lobeA = Math.sin(nx * 2.7 + s1) * Math.cos(nz * 2.5 - s2);
+    const lobeB = Math.sin(ny * 3.1 + nx * 1.9 + s2) * Math.cos(nz * 2.2 + s3);
+    const crag =
+      (Math.sin(nx * 5.4 + ny * 4.2 + s3) * 0.55 + Math.cos(nz * 5.8 - ny * 4.6 + s1) * 0.45) *
+      cragAmp;
+
+    const sx = 1 + lobeA * ampX + crag;
+    let sy = 1 + lobeB * ampY + crag * 0.8;
+    const sz = 1 + (lobeA * 0.5 - lobeB * 0.5) * ampZ + crag;
+    if (y < 0 && flattenBottom > 0) {
+      sy *= 1 - clamp01(-ny) * flattenBottom;
+    }
+
+    positions[i] = x * sx;
+    positions[i + 1] = y * sy;
+    positions[i + 2] = z * sz;
+  }
+
+  const normals = new Float32Array(positions.length);
+  VertexData.ComputeNormals(positions, indices, normals);
+  mesh.setVerticesData("position", positions, false);
+  mesh.setVerticesData("normal", normals, false);
+}
+
+function sculptCaveColumnMesh(mesh: Mesh, seed: number, cragAmp = 0.14): void {
+  const positions = mesh.getVerticesData("position");
+  const indices = mesh.getIndices();
+  if (!positions || !indices) {
+    return;
+  }
+  const s1 = seed * 1.19 + 0.7;
+  const s2 = seed * 2.03 + 1.9;
+  for (let i = 0; i < positions.length; i += 3) {
+    const x = positions[i] ?? 0;
+    const y = positions[i + 1] ?? 0;
+    const z = positions[i + 2] ?? 0;
+    const radial = Math.hypot(x, z);
+    if (radial < 1e-4) {
+      continue;
+    }
+    const angle = Math.atan2(z, x);
+    const flute = Math.sin(angle * 5 + s1) * 0.55 + Math.cos(angle * 3 - y * 0.8 + s2) * 0.45;
+    const ledge = Math.sin(y * 1.9 + s2) * 0.35;
+    const factor = 1 + (flute * 0.7 + ledge * 0.3) * cragAmp;
+    positions[i] = x * factor;
+    positions[i + 2] = z * factor;
+  }
+
+  const normals = new Float32Array(positions.length);
+  VertexData.ComputeNormals(positions, indices, normals);
+  mesh.setVerticesData("position", positions, false);
+  mesh.setVerticesData("normal", normals, false);
+}
+
+function scaleMeshUvs(mesh: Mesh, uMul: number, vMul: number): void {
+  const uvs = mesh.getVerticesData("uv");
+  if (!uvs) {
+    return;
+  }
+  for (let i = 0; i < uvs.length; i += 2) {
+    uvs[i] = (uvs[i] ?? 0) * uMul;
+    uvs[i + 1] = (uvs[i + 1] ?? 0) * vMul;
+  }
+  mesh.setVerticesData("uv", uvs, false);
 }
 
 function createUnderwaterCausticTexture(scene: Scene): RawTexture {
@@ -945,53 +1960,77 @@ function sampleTerrainVertexColor(
     r = 0.14;
     g = 0.44;
     b = 0.5;
-  } else if (vy < 0.36) {
-    // Wet darkened shoreline sand (#8A7355) or smooth river stones
+  } else if (vy < 0.48) {
+    // Wet darkened shoreline sand (#8B7456) with glistening shore band or smooth river stones
     if (biome === "emerald-jungle" && riverDist < 12) {
-      r = 0.44;
-      g = 0.51;
-      b = 0.4;
+      r = 0.4;
+      g = 0.48;
+      b = 0.38;
     } else {
-      const wetT = smoothstep01((vy + 0.55) / 0.91);
-      r = lerp(0.42, 0.65, wetT);
-      g = lerp(0.45, 0.56, wetT);
-      b = lerp(0.4, 0.42, wetT);
+      const wetT = smoothstep01((vy + 0.55) / 1.03);
+      r = lerp(0.39, 0.63, wetT);
+      g = lerp(0.41, 0.53, wetT);
+      b = lerp(0.37, 0.39, wetT);
     }
   } else if (obeliskDist < 15.5 || (biome === "obelisk-plateau" && vy > 13.4)) {
     // Ancient basalt Obelisk terrace with subtle ceremonial teal-stone inner ring
     const onRing = obeliskDist > 6.2 && obeliskDist < 8.4;
-    r = onRing ? 0.25 : 0.32;
-    g = onRing ? 0.4 : 0.35;
+    r = onRing ? 0.25 : 0.31;
+    g = onRing ? 0.4 : 0.34;
     b = onRing ? 0.45 : 0.34;
-  } else if (ny < 0.9 && vy > 3.1) {
-    // Steep coastal/ridge weathered slate cliff rock (#5B6164)
-    r = 0.36;
-    g = 0.39;
-    b = 0.4;
+  } else if (ny < 0.9 && vy > 3.0) {
+    // Stratified volcanic/highland weathered slate cliff rock (#555B5E)
+    const strataBand = Math.sin(vy * 2.2 + vx * 0.12) * 0.032;
+    r = 0.33 + strataBand;
+    g = 0.36 + strataBand;
+    b = 0.37 + strataBand * 0.9;
   } else if (biome === "south-beach" || vy < 1.95) {
-    // Warm sunlit golden South Beach sand (#C9AE86 / #D8C28C lifted for bright sun)
-    const dryT = smoothstep01((vy - 0.36) / 1.2);
-    r = lerp(0.71, 0.89, dryT);
-    g = lerp(0.6, 0.77, dryT);
-    b = lerp(0.42, 0.53, dryT);
+    // Warm sunlit pebbled golden South Beach sand (#C9AE86 -> #E3D0AE)
+    const dryT = smoothstep01((vy - 0.48) / 1.15);
+    r = lerp(0.68, 0.88, dryT);
+    g = lerp(0.57, 0.77, dryT);
+    b = lerp(0.41, 0.54, dryT);
   } else if (biome === "emerald-jungle") {
-    // Multi-tone tropical jungle turf & riverside moss
+    // Rich mossy tropical jungle soil & deep emerald undergrowth turf
     const nearRiver = riverDist < 14;
-    r = nearRiver ? 0.24 : 0.29;
-    g = nearRiver ? 0.49 : 0.52;
-    b = nearRiver ? 0.25 : 0.22;
+    r = nearRiver ? 0.23 : 0.27;
+    g = nearRiver ? 0.46 : 0.49;
+    b = nearRiver ? 0.24 : 0.2;
   } else {
     // Sunlit warm olive-gold ARK Highland Meadow (#6C7E32)
-    r = 0.45;
-    g = 0.53;
+    r = 0.44;
+    g = 0.52;
     b = 0.22;
   }
 
+  // Paint Artifact Cave basalt corridor & interior chamber floor with craggy basalt micro-contrast (#1c2228 - #38424d)
+  const caveEx = ARTIFACT_CAVE_SPEC.entranceX;
+  const caveEz = ARTIFACT_CAVE_SPEC.entranceZ;
+  const caveDx = ARTIFACT_CAVE_SPEC.pedestalX - caveEx;
+  const caveDz = ARTIFACT_CAVE_SPEC.pedestalZ - caveEz;
+  const caveLenSq = caveDx * caveDx + caveDz * caveDz || 1;
+  const caveT = clamp01(((vx - caveEx) * caveDx + (vz - caveEz) * caveDz) / caveLenSq);
+  const caveSegDist = Math.hypot(vx - (caveEx + caveDx * caveT), vz - (caveEz + caveDz * caveT));
+  if (caveSegDist < 8.5) {
+    const caveBlend = 1 - smoothstep01((caveSegDist - 5.6) / 2.9);
+    const basaltCrag =
+      Math.sin(vx * 0.95 + vz * 0.72) * 0.45 +
+      Math.cos(vx * 1.65 - vz * 1.25) * 0.35 +
+      Math.sin((vx - vz) * 2.4) * 0.2;
+    const basaltRidge = clamp01(0.5 + basaltCrag * 0.5);
+    const caveR = lerp(0.115, 0.205, basaltRidge);
+    const caveG = lerp(0.135, 0.23, basaltRidge);
+    const caveB = lerp(0.16, 0.265, basaltRidge);
+    r = lerp(r, caveR, caveBlend);
+    g = lerp(g, caveG, caveBlend);
+    b = lerp(b, caveB, caveBlend);
+  }
+
   const macroVar =
-    (Math.sin(vx * 0.09 + vz * 0.07) * 0.5 + Math.cos(vx * 0.14 - vz * 0.11) * 0.5) * 0.036;
+    (Math.sin(vx * 0.09 + vz * 0.07) * 0.5 + Math.cos(vx * 0.14 - vz * 0.11) * 0.5) * 0.032;
   outRgb[0] = clamp01(r + macroVar);
   outRgb[1] = clamp01(g + macroVar * 0.95);
-  outRgb[2] = clamp01(b + macroVar * 0.78);
+  outRgb[2] = clamp01(b + macroVar * 0.8);
 }
 
 function getResourceBatchKey(kind: ResourceNodeKind, x: number, z: number): ResourceBatchKey {
@@ -1163,6 +2202,43 @@ function writeTrsToBuffer(
   SCRATCH_MATRIX.copyToArray(buf, index * 16);
 }
 
+interface MaterialShadowInspect {
+  readonly alpha?: number;
+  readonly disableLighting?: boolean;
+  readonly unlit?: boolean;
+  needAlphaBlending?: () => boolean;
+}
+
+function isEligibleStructureShadowMesh(mesh: AbstractMesh): boolean {
+  if (mesh.getTotalVertices() <= 0) {
+    return false;
+  }
+  if (STRUCTURE_SHADOW_SKIP_PATTERN.test(mesh.name)) {
+    return false;
+  }
+  const mat = mesh.material as MaterialShadowInspect | null;
+  if (mat) {
+    if (mat.disableLighting === true || mat.unlit === true) {
+      return false;
+    }
+    if (typeof mat.alpha === "number" && mat.alpha < 0.99) {
+      return false;
+    }
+    if (typeof mat.needAlphaBlending === "function" && mat.needAlphaBlending()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function computeMeshShadowHullScore(mesh: AbstractMesh): number {
+  const ext = mesh.getBoundingInfo().boundingBox.extendSize;
+  const vol = ext.x * ext.y * ext.z * 8;
+  const diag = Math.hypot(ext.x, ext.y, ext.z) * 2;
+  // Prefer physically large walls/roofs/bodies over tiny high-poly rivets or fittings
+  return vol * 10 + diag + mesh.getTotalVertices() * 1e-4;
+}
+
 /**
  * Builds and synchronizes the 3D Island world, procedural IBL, 24-hour Day–Night + Weather lighting rig,
  * 3-Obelisk skyline, animated ocean & organic shore foam, ThinInstance foliage & shadows,
@@ -1173,17 +2249,20 @@ export class ArkWorldBuilder {
   private readonly catalog: ArkModelCatalog;
   private readonly worldRoot: TransformNode;
 
-  // 4-Light Babylon budget (strictly <= 4 enabled lights simultaneously)
+  // 4-Light steady Babylon budget (all 4 lights stay permanently enabled — intensity=0 when off -> ZERO shader recompile spikes!)
   private readonly hemiLight: HemisphericLight;
   private readonly sunLight: DirectionalLight;
   private readonly campfireLight: PointLight;
   private readonly torchLight: PointLight;
+  private campfireLightActive = false;
+  private torchLightActive = false;
   private pointLightToggleGeneration = 0;
 
   // Player-centered 1024x1024 directional ShadowGenerator (null safely in headless NullEngine)
+  // Reserved strictly for hero dinos, placed camp structures/stations, and the 3P survivor.
   private shadowGenerator: ShadowGenerator | null = null;
-  private readonly staticShadowCasters = new Set<AbstractMesh>();
   private readonly shadowCasters = new Set<AbstractMesh>();
+  private readonly structureShadowCasters = new Set<AbstractMesh>();
   private readonly activeDynamicShadowCasters = new Set<AbstractMesh>();
   private shadowCastersDirty = false;
   private lastShadowFilterX = Number.NaN;
@@ -1210,13 +2289,16 @@ export class ArkWorldBuilder {
   private readonly terrainMat: StandardMaterial;
   private readonly waterMat: StandardMaterial;
   private readonly waterRippleTex: RawTexture;
+  private readonly waterNormalTex: RawTexture;
+  private readonly waterReflectionFresnel: FresnelParameters;
   private readonly shoreFoamMat: StandardMaterial;
   private readonly shoreFoamTex: RawTexture;
   private readonly sunDiscMesh: Mesh;
+  private readonly sunCoronaMat: StandardMaterial;
   private readonly moonDiscMesh: Mesh;
   private readonly obeliskRingMeshes: Mesh[] = [];
   private readonly obeliskTerminalRing: Mesh;
-  private readonly volcanoSmokePuffs: Mesh[] = [];
+  private readonly volcanoSmokePuffs: InstancedMesh[] = [];
   private readonly pteranodons: SoaringPteranodon[] = [];
 
   // Underwater immersion visuals (terrain-draped 12x12 caustic mesh + forward rising breath bubbles)
@@ -1230,9 +2312,11 @@ export class ArkWorldBuilder {
   private readonly underwaterBubbleMatrices: Float32Array;
   private underwaterVisualActive = false;
 
-  // Highland Artifact Cave pedestal crystal
+  // Highland Artifact Cave group (distance-culled > 55m from cave) & pedestal crystal
+  private readonly artifactCaveRoot: TransformNode;
   private readonly artifactCaveCrystal: Mesh;
   private lastArtifactCaveReady = true;
+  private lastArtifactCaveVisible = true;
 
   // Weather Rain VFX & lightning/wet-terrain state
   private readonly rainRoot: TransformNode;
@@ -1248,10 +2332,25 @@ export class ArkWorldBuilder {
   private readonly campfireEmberMatrices: Float32Array;
   private readonly campfireSmokes: InstancedMesh[] = [];
 
-  // Grounded ThinInstance contact shadow discs beneath props & structures
+  // Grounded ThinInstance contact shadow discs beneath props & structures (distance-filtered <= 75m)
   private readonly propShadowsMesh: Mesh;
   private readonly propShadowMatrices: Float32Array;
   private propShadowsDirty = false;
+
+  // Single-mesh distance-filtered ThinInstance ground cover (pebbles/driftwood <= 80m, grass <= 72m + 2.6m structure clearance)
+  private readonly pebbleMesh: Mesh;
+  private readonly pebbleMatrices: Float32Array;
+  private readonly pebbleAnchors: readonly GroundPropAnchor[];
+  private readonly grassTuftsMesh: Mesh;
+  private readonly grassTuftMatrices: Float32Array;
+  private readonly grassTuftAnchors: readonly GroundPropAnchor[];
+  private readonly driftwoodMesh: Mesh;
+  private readonly driftwoodMatrices: Float32Array;
+  private readonly driftwoodAnchors: readonly GroundPropAnchor[];
+  private grassTuftsDirty = false;
+  private groundClutterDirty = false;
+  private lastPropFilterX = Number.NaN;
+  private lastPropFilterZ = Number.NaN;
 
   // Alien Obelisk visual slot
   private readonly obeliskRoot: TransformNode;
@@ -1341,26 +2440,33 @@ export class ArkWorldBuilder {
     // Procedural IBL environment texture so PBR metals & structures never render pitch-black
     this.environmentTex = createIslandEnvironmentIbl(scene);
     scene.environmentTexture = this.environmentTex;
-    scene.environmentIntensity = 0.72;
+    scene.environmentIntensity = 0.68;
 
-    // Fog & clear color initialized to tropical morning
+    // ACES Filmic tone mapping for rich cinematic highlights, deep shadows & atmospheric depth
+    const ip = scene.imageProcessingConfiguration;
+    ip.toneMappingEnabled = true;
+    ip.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
+    ip.contrast = 1.24;
+    ip.exposure = 1.08;
+
+    // Fog & clear color initialized to tropical morning (synced seamlessly to lower horizon haze)
     scene.fogMode = Scene.FOGMODE_LINEAR;
-    scene.fogStart = 68;
-    scene.fogEnd = 245;
-    scene.fogColor = Color3.FromHexString("#96cdf0");
-    scene.clearColor = new Color4(0.196, 0.471, 0.812, 1);
+    scene.fogStart = 64;
+    scene.fogEnd = 235;
+    scene.fogColor = Color3.FromHexString("#c6dff2");
+    scene.clearColor = new Color4(0.122, 0.345, 0.69, 1);
 
-    // 1. Hemispheric Sky/Ground Light (always active)
+    // 1. Hemispheric Sky/Ground Light (permanently enabled)
     this.hemiLight = new HemisphericLight("ark-hemi", new Vector3(0.1, 1, 0.1), scene);
-    this.hemiLight.intensity = 0.54;
+    this.hemiLight.intensity = 0.42;
 
-    // 2. Directional Sun / Moon Light (always active, with tight player-centered shadow frustum)
+    // 2. Directional Sun / Moon Light (permanently enabled, with tight player-centered shadow frustum)
     this.sunLight = new DirectionalLight(
       "ark-sun",
       new Vector3(-0.54, -0.72, -0.44).normalize(),
       scene,
     );
-    this.sunLight.intensity = 1.44;
+    this.sunLight.intensity = 1.88;
     this.sunLight.shadowMinZ = 1;
     this.sunLight.shadowMaxZ = 120;
     this.sunLight.autoCalcShadowZBounds = false;
@@ -1372,34 +2478,33 @@ export class ArkWorldBuilder {
     this.sunLight.orthoBottom = -SHADOW_ORTHO_HALF;
     this.sunLight.position.set(30, 56, -40);
 
-    // Create 1024x1024 PCF directional ShadowGenerator only on real WebGL2 engines (skipped safely in NullEngine)
+    // Create 1024x1024 fast hardware PCF directional ShadowGenerator only on real WebGL2 engines (skipped safely in NullEngine)
     if (canUseWebGlEnvironment(scene)) {
       const sg = new ShadowGenerator(SHADOW_MAP_SIZE, this.sunLight);
       sg.usePercentageCloserFiltering = true;
-      sg.filteringQuality = ShadowGenerator.QUALITY_LOW;
+      sg.filteringQuality = SHADOW_FILTERING_QUALITY;
+      sg.frustumEdgeFalloff = SHADOW_FRUSTUM_EDGE_FALLOFF;
       sg.bias = 0.0008;
       sg.normalBias = 0.025;
-      sg.darkness = 0.16;
+      sg.darkness = 0.18;
       this.shadowGenerator = sg;
     }
 
-    // 3. Dynamic Campfire / Forge PointLight (disabled unless lit fire within 30m, clamped <= 1.68)
-    this.campfireLight = new PointLight("ark-campfire-light", new Vector3(0, 2, 0), scene);
+    // 3. Steady-State Campfire / Forge PointLight (permanently enabled at intensity=0 when off -> zero shader recompile!)
+    this.campfireLight = new PointLight("ark-campfire-light", new Vector3(0, -100, 0), scene);
     this.campfireLight.diffuse = COLOR_CAMPFIRE_LIGHT.clone();
     this.campfireLight.specular = COLOR_CAMPFIRE_SPEC.clone();
     this.campfireLight.range = CAMPFIRE_LIGHT_RANGE;
-    this.campfireLight.intensity = CAMPFIRE_NIGHT_BASE_INTENSITY;
-    this.campfireLight.setEnabled(false);
+    this.campfireLight.intensity = 0;
 
-    // 4. Dynamic Held Torch PointLight (disabled unless player holds Torch on land, clamped <= 1.18)
-    this.torchLight = new PointLight("ark-torch-light", new Vector3(0, 2, 0), scene);
+    // 4. Steady-State Held Torch PointLight (permanently enabled at intensity=0 when off -> zero shader recompile!)
+    this.torchLight = new PointLight("ark-torch-light", new Vector3(0, -100, 0), scene);
     this.torchLight.diffuse = COLOR_TORCH_LIGHT.clone();
     this.torchLight.specular = COLOR_TORCH_SPEC.clone();
     this.torchLight.range = TORCH_LIGHT_RANGE;
-    this.torchLight.intensity = TORCH_NIGHT_BASE_INTENSITY;
-    this.torchLight.setEnabled(false);
+    this.torchLight.intensity = 0;
 
-    // Sky dome, horizon haze band, starfield, sun/moon discs, smooth drifting ThinInstance clouds
+    // Sky dome, atmospheric horizon haze, starfield, sun corona + moon disc, feathered billboard cumulus clouds
     const sky = this.buildSkyAndClouds();
     this.skyDomeMat = sky.skyDomeMat;
     this.horizonBandMat = sky.horizonBandMat;
@@ -1408,13 +2513,16 @@ export class ArkWorldBuilder {
     this.starfieldMat = sky.starfieldMat;
     this.starfieldMesh = sky.starfieldMesh;
     this.sunDiscMesh = sky.sunDisc;
+    this.sunCoronaMat = sky.sunCoronaMat;
     this.moonDiscMesh = sky.moonDisc;
 
-    // Static unindexed Island terrain (receives directional shadows) + animated ocean + organic shore foam
+    // Static indexed smooth Island terrain (receives directional shadows) + reflective normal-mapped Fresnel ocean + organic shore foam
     this.terrainMat = this.buildIslandTerrain();
     const ocean = this.buildOceanAndSeabed();
     this.waterMat = ocean.waterMat;
     this.waterRippleTex = ocean.waterRippleTex;
+    this.waterNormalTex = ocean.waterNormalTex;
+    this.waterReflectionFresnel = ocean.waterReflectionFresnel;
     this.shoreFoamMat = ocean.shoreFoamMat;
     this.shoreFoamTex = ocean.shoreFoamTex;
 
@@ -1427,14 +2535,50 @@ export class ArkWorldBuilder {
     this.underwaterBubblesMesh = underwater.bubblesMesh;
     this.underwaterBubbleMatrices = underwater.bubbleMatrices;
 
-    // Horizon landmarks: smooth volcanic peak + distant Red & Blue Obelisks + soaring Pteranodons + Artifact Cave
-    this.buildDistantVolcanicPeak();
+    // Shared procedural PBR textures (tracked in this.textures for guaranteed zero-leak disposal)
+    const woodGrainTex = createWoodGrainTexture(scene);
+    const basaltTex = createVolcanicBasaltTextures(scene);
+    const stoneTex = createStratifiedStoneTextures(scene);
+    const metalOreTex = createMetallicOreTextures(scene);
+    const grassCutoutTex = createMeadowGrassCutoutTexture(scene);
+    const thatchTex = createWovenThatchTextures(scene);
+    const dressedStoneTex = createDressedStoneTextures(scene);
+    this.textures.push(
+      woodGrainTex,
+      basaltTex.albedoTex,
+      basaltTex.normalTex,
+      stoneTex.albedoTex,
+      stoneTex.normalTex,
+      metalOreTex.albedoTex,
+      metalOreTex.normalTex,
+      grassCutoutTex,
+      thatchTex.albedoTex,
+      thatchTex.normalTex,
+      dressedStoneTex.albedoTex,
+      dressedStoneTex.normalTex,
+    );
+
+    // Horizon landmarks: textured basalt volcanic peak + distant Red & Blue Obelisks + soaring Pteranodons + Artifact Cave
+    this.buildDistantVolcanicPeak(basaltTex);
     this.buildDistantObelisks();
     this.buildSoaringPteranodons();
-    this.artifactCaveCrystal = this.buildArtifactCave();
+    const artifactCave = this.buildArtifactCave(basaltTex);
+    this.artifactCaveRoot = artifactCave.root;
+    this.artifactCaveCrystal = artifactCave.crystal;
 
-    // Deterministic ThinInstance ground clutter (beach pebbles + natural olive grass/fern tufts)
-    this.buildThinInstanceGroundCover();
+    // Deterministic single-mesh distance-filtered ThinInstance ground clutter (coastal pebbles/shells, alpha-cutout meadow grass & driftwood)
+    const groundCover = this.buildThinInstanceGroundCover(woodGrainTex, stoneTex, grassCutoutTex);
+    this.pebbleMesh = groundCover.pebbleMesh;
+    this.pebbleMatrices = groundCover.pebbleMatrices;
+    this.pebbleAnchors = groundCover.pebbleAnchors;
+    this.grassTuftsMesh = groundCover.grassTuftsMesh;
+    this.grassTuftMatrices = groundCover.grassTuftMatrices;
+    this.grassTuftAnchors = groundCover.grassTuftAnchors;
+    this.driftwoodMesh = groundCover.driftwoodMesh;
+    this.driftwoodMatrices = groundCover.driftwoodMatrices;
+    this.driftwoodAnchors = groundCover.driftwoodAnchors;
+    this.rebuildGroundClutterMatrices(PLAYER_SPAWN.x, PLAYER_SPAWN.z);
+    this.rebuildGrassTuftMatrices(PLAYER_SPAWN.x, PLAYER_SPAWN.z);
 
     // Shared grounded contact shadow ThinInstance mesh
     const shadows = this.buildPropShadowBatch();
@@ -1493,12 +2637,18 @@ export class ArkWorldBuilder {
     );
 
     // Permanent modular base building materials (unfrozen 4-light so campfire & torch illuminate walls)
-    const woodGrainTex = createWoodGrainTexture(scene);
-    this.textures.push(woodGrainTex);
-    const thatchTierMat = this.createLitMat("ark-modular-thatch-mat", "#b59458", 4, false);
+    const thatchTierMat = this.createLitMat("ark-modular-thatch-mat", "#d2b476", 4, false);
+    thatchTierMat.diffuseTexture = thatchTex.albedoTex;
+    thatchTierMat.bumpTexture = thatchTex.normalTex;
+    thatchTierMat.specularColor = new Color3(0.03, 0.028, 0.022);
+    thatchTierMat.specularPower = 10;
     const woodTierMat = this.createLitMat("ark-modular-wood-mat", "#8c613b", 4, false);
     woodTierMat.diffuseTexture = woodGrainTex;
-    const stoneTierMat = this.createLitMat("ark-modular-stone-mat", "#747e87", 4, false);
+    const stoneTierMat = this.createLitMat("ark-modular-stone-mat", "#9aa4ad", 4, false);
+    stoneTierMat.diffuseTexture = dressedStoneTex.albedoTex;
+    stoneTierMat.bumpTexture = dressedStoneTex.normalTex;
+    stoneTierMat.specularColor = new Color3(0.055, 0.058, 0.062);
+    stoneTierMat.specularPower = 14;
     this.modularTierMats = {
       thatch: thatchTierMat,
       wood: woodTierMat,
@@ -1518,8 +2668,8 @@ export class ArkWorldBuilder {
       gold: this.createEmissiveMat("ark-beacon-gold", SUPPLY_BEACON_COLORS.gold, true, 0.32),
     };
 
-    // Instanced resource prototypes (including Highland metal-node & seabed silica-pearl)
-    const protos = this.buildResourcePrototypes();
+    // Instanced resource prototypes (including smooth textured beach-stone, metal-node & seabed silica-pearl)
+    const protos = this.buildResourcePrototypes(stoneTex, metalOreTex);
     this.boulderProto = protos.boulderProto;
     this.bushFoliageProto = protos.bushFoliageProto;
     this.bushBerryProto = protos.bushBerryProto;
@@ -1549,25 +2699,6 @@ export class ArkWorldBuilder {
     this.applyDayNightLighting(510, "clear", 0);
   }
 
-  private addStaticShadowCaster(mesh: AbstractMesh): void {
-    if (this.disposed || mesh.isDisposed() || this.staticShadowCasters.has(mesh)) {
-      return;
-    }
-    this.staticShadowCasters.add(mesh);
-    if (this.shadowGenerator) {
-      this.shadowGenerator.addShadowCaster(mesh, false);
-    }
-  }
-
-  private removeStaticShadowCaster(mesh: AbstractMesh): void {
-    if (!this.staticShadowCasters.delete(mesh)) {
-      return;
-    }
-    if (this.shadowGenerator) {
-      this.shadowGenerator.removeShadowCaster(mesh, true);
-    }
-  }
-
   private isDynamicCasterWithinRange(mesh: AbstractMesh, refX: number, refZ: number): boolean {
     if (mesh.isDisposed() || !mesh.isEnabled(true)) {
       return false;
@@ -1590,7 +2721,10 @@ export class ArkWorldBuilder {
     const absPos = mesh.getAbsolutePosition();
     const dx = absPos.x - refX;
     const dz = absPos.z - refZ;
-    return dx * dx + dz * dz <= SHADOW_CASTER_MAX_DIST_SQ;
+    const maxDistSq = this.structureShadowCasters.has(mesh)
+      ? STRUCTURE_SHADOW_CASTER_MAX_DIST_SQ
+      : SHADOW_CASTER_MAX_DIST_SQ;
+    return dx * dx + dz * dz <= maxDistSq;
   }
 
   private activateDynamicShadowCaster(mesh: AbstractMesh): void {
@@ -1633,10 +2767,11 @@ export class ArkWorldBuilder {
     this.lastShadowFilterZ = playerZ;
     this.lastShadowFilterTime = elapsedSeconds;
 
-    // Pass 1: prune disposed casters and deactivate casters beyond 50m or disabled
+    // Pass 1: prune disposed casters and deactivate casters beyond range (32m structures / 50m dynamic) or disabled
     for (const mesh of this.shadowCasters) {
       if (mesh.isDisposed()) {
         this.shadowCasters.delete(mesh);
+        this.structureShadowCasters.delete(mesh);
         this.deactivateDynamicShadowCaster(mesh);
         continue;
       }
@@ -1678,7 +2813,21 @@ export class ArkWorldBuilder {
     }
   }
 
+  private addStructureShadowCaster(mesh: AbstractMesh): void {
+    if (this.disposed || mesh.isDisposed()) {
+      return;
+    }
+    this.structureShadowCasters.add(mesh);
+    this.addShadowCaster(mesh);
+  }
+
+  private removeStructureShadowCaster(mesh: AbstractMesh): void {
+    this.structureShadowCasters.delete(mesh);
+    this.removeShadowCaster(mesh);
+  }
+
   removeShadowCaster(mesh: AbstractMesh): void {
+    this.structureShadowCasters.delete(mesh);
     if (!this.shadowCasters.delete(mesh)) {
       return;
     }
@@ -1686,8 +2835,24 @@ export class ArkWorldBuilder {
     this.shadowCastersDirty = true;
   }
 
+  getShadowConfig(): {
+    readonly mapSize: number;
+    readonly filteringQuality: number;
+    readonly frustumEdgeFalloff: number;
+    readonly dynamicMaxDist: number;
+    readonly structureMaxDist: number;
+  } {
+    return {
+      mapSize: SHADOW_MAP_SIZE,
+      filteringQuality: this.shadowGenerator?.filteringQuality ?? SHADOW_FILTERING_QUALITY,
+      frustumEdgeFalloff: this.shadowGenerator?.frustumEdgeFalloff ?? SHADOW_FRUSTUM_EDGE_FALLOFF,
+      dynamicMaxDist: SHADOW_CASTER_MAX_DIST,
+      structureMaxDist: STRUCTURE_SHADOW_CASTER_MAX_DIST,
+    };
+  }
+
   getActiveShadowCasterCount(): number {
-    return this.staticShadowCasters.size + this.activeDynamicShadowCasters.size;
+    return this.activeDynamicShadowCasters.size;
   }
 
   getActiveDynamicShadowCasterCount(): number {
@@ -1695,11 +2860,11 @@ export class ArkWorldBuilder {
   }
 
   getStaticShadowCasterCount(): number {
-    return this.staticShadowCasters.size;
+    return 0;
   }
 
   isShadowCasterActive(mesh: AbstractMesh): boolean {
-    return this.activeDynamicShadowCasters.has(mesh) || this.staticShadowCasters.has(mesh);
+    return this.activeDynamicShadowCasters.has(mesh);
   }
 
   hasShadowGenerator(): boolean {
@@ -1714,6 +2879,10 @@ export class ArkWorldBuilder {
     return this.pointLightToggleGeneration;
   }
 
+  getSteadyPointLight(): PointLight {
+    return this.campfireLight;
+  }
+
   getActiveLightCount(): number {
     let count = 0;
     if (this.hemiLight.isEnabled()) count += 1;
@@ -1724,11 +2893,11 @@ export class ArkWorldBuilder {
   }
 
   isCampfireLightEnabled(): boolean {
-    return this.campfireLight.isEnabled();
+    return this.campfireLightActive;
   }
 
   isTorchLightEnabled(): boolean {
-    return this.torchLight.isEnabled();
+    return this.torchLightActive;
   }
 
   getResourceNodeCount(): number {
@@ -1992,7 +3161,7 @@ export class ArkWorldBuilder {
     this.updateSunShadowFrustum(snapshot.player);
 
     // 2. Animate sky elements: drifting clouds, twinkling stars, ocean ripples, shore foam, volcano smoke, Pteranodons
-    this.cloudMesh.rotation.y = elapsedSeconds * 0.0065;
+    this.cloudMesh.rotation.y = elapsedSeconds * 0.0045;
     if (this.lastStarsEnabled && !this.underwaterVisualActive) {
       const baseStarAlpha = clamp01((this.lastMoonVisible - 0.12) * 1.15);
       this.starfieldMat.alpha = baseStarAlpha * (0.82 + Math.sin(elapsedSeconds * 2.1) * 0.18);
@@ -2001,10 +3170,13 @@ export class ArkWorldBuilder {
     this.waterRippleTex.uOffset = (elapsedSeconds * 0.022) % 1;
     this.waterRippleTex.vOffset =
       (elapsedSeconds * 0.015 + Math.sin(elapsedSeconds * 0.4) * 0.008) % 1;
+    this.waterNormalTex.uOffset = (((-elapsedSeconds * 0.016) % 1) + 1) % 1;
+    this.waterNormalTex.vOffset =
+      (elapsedSeconds * 0.021 + Math.cos(elapsedSeconds * 0.35) * 0.007) % 1;
     this.shoreFoamTex.uOffset = (elapsedSeconds * 0.014) % 1;
     this.shoreFoamTex.vOffset = Math.sin(elapsedSeconds * 1.1) * 0.035;
     const foamNightScale = 1 - this.lastMoonVisible * 0.42;
-    this.shoreFoamMat.alpha = (0.9 + Math.sin(elapsedSeconds * 1.45) * 0.06) * foamNightScale;
+    this.shoreFoamMat.alpha = (0.6 + Math.sin(elapsedSeconds * 1.45) * 0.05) * foamNightScale;
 
     this.animateVolcanoAndPteranodons(elapsedSeconds);
     this.syncWeatherVfx(snapshot, elapsedSeconds);
@@ -2031,18 +3203,16 @@ export class ArkWorldBuilder {
     // 5b. Filter dynamic shadow casters to <= 50m around player (saving out-of-frustum shadow draw calls)
     this.syncShadowCasterProximity(snapshot.player.x, snapshot.player.z, elapsedSeconds);
 
-    // 6. Refresh ThinInstance contact shadows only when nodes or structures changed
-    if (this.propShadowsDirty) {
-      this.rebuildPropShadowMatrices();
-    }
+    // 6. Refresh distance-filtered ThinInstance resource props, contact shadows, grass & ground clutter (only on >12m move or mutation)
+    this.rebuildNearbyPropThinInstances(snapshot.player.x, snapshot.player.z);
 
     // 7. Update held Torch point light (only enabled when holding Torch on foot & above water)
     this.syncTorchLight(snapshot, elapsedSeconds);
 
     // 8. Reconcile & animate descending Supply Beacons, Explorer Notes & Artifact Cave pedestal
     this.syncBeacons(snapshot.beacons, elapsedSeconds);
-    this.syncExplorerNotes(snapshot.explorerNotes, elapsedSeconds);
-    this.syncArtifactCave(snapshot.artifactCave, elapsedSeconds);
+    this.syncExplorerNotes(snapshot.explorerNotes, snapshot.player, elapsedSeconds);
+    this.syncArtifactCave(snapshot.artifactCave, snapshot.player, elapsedSeconds);
 
     // 9. Update Death Beacon + dropped backpack
     const deathActive = snapshot.deathBeacon.active;
@@ -2140,26 +3310,29 @@ export class ArkWorldBuilder {
     readonly starfieldMat: StandardMaterial;
     readonly starfieldMesh: Mesh;
     readonly sunDisc: Mesh;
+    readonly sunCoronaMat: StandardMaterial;
     readonly moonDisc: Mesh;
   } {
-    const skyDomeMat = this.createEmissiveMat("ark-sky-dome-mat", "#3278cf", false, 1, false);
+    const skyDomeMat = this.createEmissiveMat("ark-sky-dome-mat", "#1f58b0", false, 1, false);
     skyDomeMat.backFaceCulling = false;
 
     const skyDome = CreateSphere("ark-sky-dome", { diameter: 380, segments: 14 }, this.scene);
     skyDome.material = skyDomeMat;
     skyDome.isPickable = false;
+    skyDome.alphaIndex = -6;
     skyDome.parent = this.worldRoot;
     skyDome.computeWorldMatrix(true);
     skyDome.freezeWorldMatrix();
     this.staticMeshes.push(skyDome);
 
-    // Smooth vertical horizon-to-zenith gradient texture (eliminates hard sky-dome seam)
+    // Multi-stop vertical atmospheric horizon-to-zenith haze gradient (zero hard sky seams)
     const gradRows = 64;
     const gradData = new Uint8Array(gradRows * 4);
     for (let row = 0; row < gradRows; row += 1) {
       const v = row / (gradRows - 1);
-      const fade = v <= 0.22 ? 1 : Math.pow(Math.max(0, 1 - (v - 0.22) / 0.78), 2.1);
-      const alphaByte = Math.round(fade * 224);
+      // Dense luminous horizon haze below v=0.26 fading gracefully through mid-sky to transparent zenith
+      const fade = v <= 0.24 ? 1 : Math.pow(Math.max(0, 1 - (v - 0.24) / 0.76), 1.65);
+      const alphaByte = Math.round(fade * 244);
       const idx = row * 4;
       gradData[idx] = 255;
       gradData[idx + 1] = 255;
@@ -2182,30 +3355,34 @@ export class ArkWorldBuilder {
 
     const horizonBandMat = this.createEmissiveMat(
       "ark-horizon-band-mat",
-      "#9ed4f7",
+      "#cbe3f5",
       false,
       0.99,
       false,
     );
     horizonBandMat.opacityTexture = horizonOpacityTex;
+    horizonBandMat.disableDepthWrite = true;
     const horizonBand = CreateCylinder(
       "ark-horizon-band",
-      { height: 140, diameterTop: 344, diameterBottom: 344, tessellation: 24, cap: Mesh.NO_CAP },
+      { height: 200, diameterTop: 356, diameterBottom: 356, tessellation: 24, cap: Mesh.NO_CAP },
       this.scene,
     );
-    horizonBand.position.y = 40;
+    horizonBand.position.y = 66;
     horizonBand.material = horizonBandMat;
     horizonBand.isPickable = false;
+    horizonBand.alphaIndex = -5;
     horizonBand.parent = this.worldRoot;
     horizonBand.computeWorldMatrix(true);
     horizonBand.freezeWorldMatrix();
     this.staticMeshes.push(horizonBand);
 
     // Twinkling night starfield dome (160 ThinInstance stars in 1 draw call, disabled during daytime)
+    // Use a 4-tri tetrahedron (640 tris total) rather than CreateIcoSphere(subdivisions: 0), which
+    // Babylon falls back to subdivisions: 4 (320 tris × 160 = 51,200 tris!).
     const starfieldMat = this.createEmissiveMat("ark-starfield-mat", "#e2f0ff", false, 0.9, false);
-    const starfieldMesh = CreateIcoSphere(
+    const starfieldMesh = CreateCylinder(
       "ark-starfield",
-      { radius: 0.42, subdivisions: 0, flat: true },
+      { height: 0.72, diameterTop: 0, diameterBottom: 0.72, tessellation: 3 },
       this.scene,
     );
     starfieldMesh.material = starfieldMat;
@@ -2233,13 +3410,38 @@ export class ArkWorldBuilder {
     starfieldMesh.setEnabled(false);
     this.staticMeshes.push(starfieldMesh);
 
-    // Sun & Moon discs (disable fog BEFORE freezing so shader defines compile without fog)
-    const sunMat = this.createEmissiveMat("ark-sun-disc-mat", "#fff3c4", true, 1, false);
-    const sunDisc = CreateSphere("ark-sun-disc", { diameter: 16, segments: 10 }, this.scene);
+    // Sun disc + additive HDR atmospheric glare corona (fog disabled BEFORE freezing)
+    const sunMat = this.createEmissiveMat("ark-sun-disc-mat", "#fff8dc", true, 1, false);
+    const sunDisc = CreateSphere("ark-sun-disc", { diameter: 14, segments: 10 }, this.scene);
     sunDisc.material = sunMat;
     sunDisc.isPickable = false;
+    sunDisc.alphaIndex = -4;
     sunDisc.parent = this.worldRoot;
     this.staticMeshes.push(sunDisc);
+
+    const sunCoronaTex = createSunCoronaTexture(this.scene);
+    this.textures.push(sunCoronaTex);
+    const sunCoronaMat = new StandardMaterial("ark-sun-corona-mat", this.scene);
+    sunCoronaMat.disableLighting = true;
+    sunCoronaMat.diffuseColor = COLOR_BLACK.clone();
+    sunCoronaMat.specularColor = COLOR_BLACK.clone();
+    sunCoronaMat.diffuseTexture = sunCoronaTex;
+    sunCoronaMat.useAlphaFromDiffuseTexture = true;
+    sunCoronaMat.emissiveColor = Color3.FromHexString("#fff0cc");
+    sunCoronaMat.alpha = 0.92;
+    sunCoronaMat.alphaMode = Constants.ALPHA_ADD;
+    sunCoronaMat.disableDepthWrite = true;
+    sunCoronaMat.backFaceCulling = false;
+    sunCoronaMat.fogEnabled = false;
+    this.materials.push(sunCoronaMat);
+
+    const sunCorona = CreatePlane("ark-sun-corona", { size: 78 }, this.scene);
+    sunCorona.material = sunCoronaMat;
+    sunCorona.billboardMode = Mesh.BILLBOARDMODE_ALL;
+    sunCorona.isPickable = false;
+    sunCorona.alphaIndex = -3;
+    sunCorona.parent = sunDisc;
+    this.staticMeshes.push(sunCorona);
 
     const moonMat = this.createEmissiveMat("ark-moon-disc-mat", "#d8e9ff", true, 1, false);
     const moonDisc = CreateSphere("ark-moon-disc", { diameter: 11, segments: 10 }, this.scene);
@@ -2248,92 +3450,49 @@ export class ArkWorldBuilder {
     moonDisc.parent = this.worldRoot;
     this.staticMeshes.push(moonDisc);
 
-    // Slow-drifting softly shaded cumulus clouds (12 clusters × 4 puffs in 1 ThinInstance draw call)
+    // Soft painterly alpha-feathered volumetric cumulus cloud billboards (32 quads = 64 tris, 1 ThinInstance draw call)
+    const cloudTex = createCumulusCloudTexture(this.scene);
+    this.textures.push(cloudTex);
     const cloudMat = new StandardMaterial("ark-cloud-mat", this.scene);
-    cloudMat.disableLighting = false;
-    cloudMat.maxSimultaneousLights = 2;
-    cloudMat.diffuseColor = Color3.FromHexString("#fffaf2");
+    cloudMat.disableLighting = true;
+    cloudMat.diffuseColor = COLOR_BLACK.clone();
     cloudMat.specularColor = COLOR_BLACK.clone();
-    cloudMat.emissiveColor = Color3.FromHexString("#8fb4d8");
-    cloudMat.alpha = 0.85;
+    cloudMat.diffuseTexture = cloudTex;
+    cloudMat.useAlphaFromDiffuseTexture = true;
+    cloudMat.emissiveColor = Color3.FromHexString("#fffcf5");
+    cloudMat.alpha = 0.92;
+    cloudMat.disableDepthWrite = true;
+    cloudMat.backFaceCulling = false;
     cloudMat.fogEnabled = false;
-    cloudMat.backFaceCulling = true;
     this.materials.push(cloudMat);
 
-    const cloudMesh = CreateIcoSphere(
-      "ark-clouds",
-      { radius: 1, subdivisions: 2, flat: false },
-      this.scene,
-    );
-    // Shape flat-bottomed tropical cumulus domes with warm sunlit crown -> cool sky-tinted underside
-    const cloudPositions = cloudMesh.getVerticesData("position");
-    if (cloudPositions) {
-      const cloudColors = new Float32Array((cloudPositions.length / 3) * 4);
-      let colorIdx = 0;
-      for (let i = 0; i < cloudPositions.length; i += 3) {
-        const py = cloudPositions[i + 1] ?? 0;
-        if (py < 0) {
-          cloudPositions[i + 1] = py * 0.62;
-        }
-        const heightT = smoothstep01((py + 1) * 0.5);
-        cloudColors[colorIdx] = lerp(0.66, 1.0, heightT);
-        cloudColors[colorIdx + 1] = lerp(0.74, 0.99, heightT);
-        cloudColors[colorIdx + 2] = lerp(0.88, 0.96, heightT);
-        cloudColors[colorIdx + 3] = 1;
-        colorIdx += 4;
-      }
-      cloudMesh.updateVerticesData("position", cloudPositions, false, false);
-      cloudMesh.setVerticesData("color", cloudColors, false);
-    }
+    const cloudMesh = CreatePlane("ark-clouds", { width: 1, height: 1 }, this.scene);
     cloudMesh.material = cloudMat;
     cloudMesh.isPickable = false;
+    cloudMesh.alphaIndex = -2;
     cloudMesh.parent = this.worldRoot;
 
-    const puffOffsets: readonly {
-      readonly ox: number;
-      readonly oy: number;
-      readonly oz: number;
-      readonly sx: number;
-      readonly sy: number;
-      readonly sz: number;
-    }[] = [
-      { ox: 0, oy: 1.25, oz: 0, sx: 10.6, sy: 5.0, sz: 7.4 },
-      { ox: -7.4, oy: -0.25, oz: 1.4, sx: 8.0, sy: 3.6, sz: 6.0 },
-      { ox: 8.1, oy: -0.1, oz: -1.2, sx: 8.6, sy: 3.9, sz: 6.4 },
-      { ox: -1.4, oy: -0.45, oz: -3.0, sx: 7.6, sy: 3.1, sz: 5.8 },
-    ];
-
-    const clusterCount = 12;
-    const cloudBuf = new Float32Array(clusterCount * puffOffsets.length * 16);
-    let cIdx = 0;
-    for (let i = 0; i < clusterCount; i += 1) {
-      const angle = (i / clusterCount) * Math.PI * 2 + 0.22;
-      const dist = 124 + (i % 3) * 18;
+    const cloudCount = 32;
+    const cloudBuf = new Float32Array(cloudCount * 16);
+    const cloudRng = createSeededRng(0x434c4f55);
+    for (let i = 0; i < cloudCount; i += 1) {
+      const isUpperLayer = i >= 20;
+      const layerIdx = isUpperLayer ? i - 20 : i;
+      const layerTotal = isUpperLayer ? cloudCount - 20 : 20;
+      const baseAngle = (layerIdx / layerTotal) * Math.PI * 2 + (isUpperLayer ? 0.27 : 0.08);
+      const angle = baseAngle + (cloudRng() - 0.5) * 0.22;
+      const dist = isUpperLayer ? 132 + cloudRng() * 38 : 118 + cloudRng() * 38;
       const cx = Math.cos(angle) * dist;
       const cz = Math.sin(angle) * dist;
-      const cy = 54 + (i % 4) * 7.5;
-      const cosA = Math.cos(angle);
-      const sinA = Math.sin(angle);
-      for (let p = 0; p < puffOffsets.length; p += 1) {
-        const puff = puffOffsets[p];
-        if (!puff) continue;
-        const wx = cx + puff.ox * cosA - puff.oz * sinA;
-        const wz = cz + puff.ox * sinA + puff.oz * cosA;
-        writeTrsToBuffer(
-          cloudBuf,
-          cIdx,
-          wx,
-          cy + puff.oy,
-          wz,
-          0,
-          angle,
-          0,
-          puff.sx,
-          puff.sy,
-          puff.sz,
-        );
-        cIdx += 1;
-      }
+      const cy = isUpperLayer ? 72 + cloudRng() * 28 : 42 + cloudRng() * 24;
+      const width =
+        (isUpperLayer ? 54 + cloudRng() * 32 : 42 + cloudRng() * 26) * (i % 2 === 0 ? 1 : -1);
+      const height = isUpperLayer ? 22 + cloudRng() * 12 : 20 + cloudRng() * 12;
+
+      // Orient each billboard inward toward the island center with gentle downward tilt so clouds never look edge-on
+      const faceYaw = Math.atan2(-cx, -cz) + Math.PI;
+      const tiltPitch = -Math.atan2(cy - 14, dist) * 0.42;
+      writeTrsToBuffer(cloudBuf, i, cx, cy, cz, tiltPitch, faceYaw, 0, width, height, 1);
     }
     cloudMesh.thinInstanceSetBuffer("matrix", cloudBuf, 16, true);
     cloudMesh.thinInstanceRefreshBoundingInfo(false);
@@ -2348,6 +3507,7 @@ export class ArkWorldBuilder {
       starfieldMat,
       starfieldMesh,
       sunDisc,
+      sunCoronaMat,
       moonDisc,
     };
   }
@@ -2358,7 +3518,7 @@ export class ArkWorldBuilder {
     const step = size / subs;
     const gridVerts = subs + 1;
 
-    // Pre-sample heightfield grid once
+    // Pre-sample heightfield grid once and derive smooth per-grid-vertex normals (zero flat triangle facets)
     const heights = new Float32Array(gridVerts * gridVerts);
     for (let iz = 0; iz <= subs; iz += 1) {
       const z = -ISLAND_HALF_SIZE + iz * step;
@@ -2368,135 +3528,106 @@ export class ArkWorldBuilder {
       }
     }
 
-    const triCount = subs * subs * 2;
-    const vertCount = triCount * 3;
+    const gridNormals = new Float32Array(gridVerts * gridVerts * 3);
+    for (let iz = 0; iz <= subs; iz += 1) {
+      const izPrev = iz > 0 ? iz - 1 : 0;
+      const izNext = iz < subs ? iz + 1 : subs;
+      const dzSpan = (izNext - izPrev) * step;
+      for (let ix = 0; ix <= subs; ix += 1) {
+        const ixPrev = ix > 0 ? ix - 1 : 0;
+        const ixNext = ix < subs ? ix + 1 : subs;
+        const dxSpan = (ixNext - ixPrev) * step;
+
+        const hL = heights[iz * gridVerts + ixPrev] ?? 0;
+        const hR = heights[iz * gridVerts + ixNext] ?? 0;
+        const hD = heights[izPrev * gridVerts + ix] ?? 0;
+        const hU = heights[izNext * gridVerts + ix] ?? 0;
+
+        const dhdx = (hR - hL) / dxSpan;
+        const dhdz = (hU - hD) / dzSpan;
+        const invLen = 1 / Math.hypot(-dhdx, 1, -dhdz);
+        const nIdx = (iz * gridVerts + ix) * 3;
+        gridNormals[nIdx] = -dhdx * invLen;
+        gridNormals[nIdx + 1] = invLen;
+        gridNormals[nIdx + 2] = -dhdz * invLen;
+      }
+    }
+
+    // Indexed 97×97 = 9,409-vertex smooth terrain buffer (saves ~45k duplicate verts vs unindexed soup)
+    const vertCount = gridVerts * gridVerts;
     const positions = new Float32Array(vertCount * 3);
-    const normals = new Float32Array(vertCount * 3);
     const uvs = new Float32Array(vertCount * 2);
     const colors = new Float32Array(vertCount * 4);
-    const rgb0: [number, number, number] = [0, 0, 0];
-    const rgb1: [number, number, number] = [0, 0, 0];
-    const rgb2: [number, number, number] = [0, 0, 0];
+    const indices = new Uint16Array(subs * subs * 6);
+    const rgb: [number, number, number] = [0, 0, 0];
 
-    let pIdx = 0;
-    let uvIdx = 0;
-    let cIdx = 0;
+    let vIdx = 0;
+    for (let iz = 0; iz <= subs; iz += 1) {
+      const z = -ISLAND_HALF_SIZE + iz * step;
+      const vCoord = iz / subs;
+      for (let ix = 0; ix <= subs; ix += 1) {
+        const x = -ISLAND_HALF_SIZE + ix * step;
+        const y = heights[vIdx] ?? 0;
+        const p3 = vIdx * 3;
+        const ny = gridNormals[p3 + 1] ?? 1;
 
-    const pushTriangle = (
-      x0: number,
-      y0: number,
-      z0: number,
-      x1: number,
-      y1: number,
-      z1: number,
-      x2: number,
-      y2: number,
-      z2: number,
-    ): void => {
-      const ux = x1 - x0;
-      const uy = y1 - y0;
-      const uz = z1 - z0;
-      const vx = x2 - x0;
-      const vy = y2 - y0;
-      const vz = z2 - z0;
+        sampleTerrainVertexColor(x, z, y, ny, rgb);
 
-      let nx = uy * vz - uz * vy;
-      let ny = uz * vx - ux * vz;
-      let nz = ux * vy - uy * vx;
-      if (ny < 0) {
-        nx = -nx;
-        ny = -ny;
-        nz = -nz;
+        positions[p3] = x;
+        positions[p3 + 1] = y;
+        positions[p3 + 2] = z;
+
+        const p2 = vIdx * 2;
+        uvs[p2] = ix / subs;
+        uvs[p2 + 1] = vCoord;
+
+        const p4 = vIdx * 4;
+        colors[p4] = rgb[0];
+        colors[p4 + 1] = rgb[1];
+        colors[p4 + 2] = rgb[2];
+        colors[p4 + 3] = 1;
+        vIdx += 1;
       }
-      const len = Math.hypot(nx, ny, nz) || 1;
-      nx /= len;
-      ny /= len;
-      nz /= len;
+    }
 
-      // Smooth per-vertex biome colors prevent flat-triangle checkerboard artifacts
-      sampleTerrainVertexColor(x0, z0, y0, ny, rgb0);
-      sampleTerrainVertexColor(x1, z1, y1, ny, rgb1);
-      sampleTerrainVertexColor(x2, z2, y2, ny, rgb2);
-
-      positions[pIdx] = x0;
-      positions[pIdx + 1] = y0;
-      positions[pIdx + 2] = z0;
-      positions[pIdx + 3] = x1;
-      positions[pIdx + 4] = y1;
-      positions[pIdx + 5] = z1;
-      positions[pIdx + 6] = x2;
-      positions[pIdx + 7] = y2;
-      positions[pIdx + 8] = z2;
-
-      normals[pIdx] = nx;
-      normals[pIdx + 1] = ny;
-      normals[pIdx + 2] = nz;
-      normals[pIdx + 3] = nx;
-      normals[pIdx + 4] = ny;
-      normals[pIdx + 5] = nz;
-      normals[pIdx + 6] = nx;
-      normals[pIdx + 7] = ny;
-      normals[pIdx + 8] = nz;
-      pIdx += 9;
-
-      uvs[uvIdx] = (x0 + ISLAND_HALF_SIZE) / size;
-      uvs[uvIdx + 1] = (z0 + ISLAND_HALF_SIZE) / size;
-      uvs[uvIdx + 2] = (x1 + ISLAND_HALF_SIZE) / size;
-      uvs[uvIdx + 3] = (z1 + ISLAND_HALF_SIZE) / size;
-      uvs[uvIdx + 4] = (x2 + ISLAND_HALF_SIZE) / size;
-      uvs[uvIdx + 5] = (z2 + ISLAND_HALF_SIZE) / size;
-      uvIdx += 6;
-
-      colors[cIdx] = rgb0[0];
-      colors[cIdx + 1] = rgb0[1];
-      colors[cIdx + 2] = rgb0[2];
-      colors[cIdx + 3] = 1;
-      colors[cIdx + 4] = rgb1[0];
-      colors[cIdx + 5] = rgb1[1];
-      colors[cIdx + 6] = rgb1[2];
-      colors[cIdx + 7] = 1;
-      colors[cIdx + 8] = rgb2[0];
-      colors[cIdx + 9] = rgb2[1];
-      colors[cIdx + 10] = rgb2[2];
-      colors[cIdx + 11] = 1;
-      cIdx += 12;
-    };
-
+    let iIdx = 0;
     for (let iz = 0; iz < subs; iz += 1) {
-      const z0 = -ISLAND_HALF_SIZE + iz * step;
-      const z1 = z0 + step;
       const row0 = iz * gridVerts;
       const row1 = (iz + 1) * gridVerts;
       for (let ix = 0; ix < subs; ix += 1) {
-        const x0 = -ISLAND_HALF_SIZE + ix * step;
-        const x1 = x0 + step;
-        const y00 = heights[row0 + ix] ?? 0;
-        const y10 = heights[row0 + ix + 1] ?? 0;
-        const y01 = heights[row1 + ix] ?? 0;
-        const y11 = heights[row1 + ix + 1] ?? 0;
-
-        pushTriangle(x0, y00, z0, x1, y10, z0, x0, y01, z1);
-        pushTriangle(x1, y10, z0, x1, y11, z1, x0, y01, z1);
+        const i00 = row0 + ix;
+        const i10 = row0 + ix + 1;
+        const i01 = row1 + ix;
+        const i11 = row1 + ix + 1;
+        indices[iIdx] = i00;
+        indices[iIdx + 1] = i10;
+        indices[iIdx + 2] = i01;
+        indices[iIdx + 3] = i10;
+        indices[iIdx + 4] = i11;
+        indices[iIdx + 5] = i01;
+        iIdx += 6;
       }
     }
 
     const terrain = new Mesh("ark-island-terrain", this.scene);
     const vertexData = new VertexData();
     vertexData.positions = positions;
-    vertexData.normals = normals;
+    vertexData.normals = gridNormals;
     vertexData.uvs = uvs;
     vertexData.colors = colors;
+    vertexData.indices = indices;
     vertexData.applyToMesh(terrain, false);
-    terrain.isUnIndexed = true;
 
-    const terrainDetailTex = createTerrainDetailTexture(this.scene);
-    this.textures.push(terrainDetailTex);
+    const terrainPbrTex = createTerrainPbrTextures(this.scene);
+    this.textures.push(terrainPbrTex.albedoTex, terrainPbrTex.normalTex, terrainPbrTex.specularTex);
 
     const terrainMat = new StandardMaterial("ark-terrain-mat", this.scene);
     terrainMat.diffuseColor = Color3.White();
-    terrainMat.diffuseTexture = terrainDetailTex;
-    terrainMat.specularColor = COLOR_LOW_SPEC.clone();
-    terrainMat.specularPower = 14;
+    terrainMat.diffuseTexture = terrainPbrTex.albedoTex;
+    terrainMat.bumpTexture = terrainPbrTex.normalTex;
+    terrainMat.specularTexture = terrainPbrTex.specularTex;
+    terrainMat.specularColor = COLOR_TERRAIN_DRY_SPEC.clone();
+    terrainMat.specularPower = 10;
     terrainMat.maxSimultaneousLights = 4;
     // Keep terrainMat unfrozen so dynamic campfireLight & torchLight shader defines bind at night
     this.materials.push(terrainMat);
@@ -2555,19 +3686,26 @@ export class ArkWorldBuilder {
 
     const bubblesRoot = new TransformNode("ark-underwater-bubbles-root", this.scene);
     bubblesRoot.parent = this.worldRoot;
+    const bubbleRim = new FresnelParameters();
+    bubbleRim.bias = 0.08;
+    bubbleRim.power = 2.6;
+    bubbleRim.leftColor = Color3.FromHexString("#ecffff");
+    bubbleRim.rightColor = Color3.FromHexString("#1b5b70");
+
     const bubbleMat = new StandardMaterial("ark-underwater-bubble-mat", this.scene);
-    bubbleMat.diffuseColor = Color3.FromHexString("#a8ecff");
+    bubbleMat.diffuseColor = Color3.FromHexString("#9ce8ff");
     bubbleMat.emissiveColor = Color3.FromHexString("#c8faff");
+    bubbleMat.emissiveFresnelParameters = bubbleRim;
     bubbleMat.specularColor = Color3.FromHexString("#ffffff");
     bubbleMat.specularPower = 96;
-    bubbleMat.alpha = 0.36;
+    bubbleMat.alpha = 0.34;
     bubbleMat.maxSimultaneousLights = 2;
     bubbleMat.disableDepthWrite = true;
     bubbleMat.freeze();
     this.materials.push(bubbleMat);
-    const bubblesMesh = CreateIcoSphere(
+    const bubblesMesh = CreateSphere(
       "ark-underwater-bubbles",
-      { radius: UNDERWATER_BUBBLE_BASE_RADIUS, subdivisions: 2, flat: false },
+      { diameter: UNDERWATER_BUBBLE_BASE_RADIUS * 2, segments: 8 },
       this.scene,
     );
     bubblesMesh.material = bubbleMat;
@@ -2614,6 +3752,8 @@ export class ArkWorldBuilder {
   private buildOceanAndSeabed(): {
     readonly waterMat: StandardMaterial;
     readonly waterRippleTex: RawTexture;
+    readonly waterNormalTex: RawTexture;
+    readonly waterReflectionFresnel: FresnelParameters;
     readonly shoreFoamMat: StandardMaterial;
     readonly shoreFoamTex: RawTexture;
   } {
@@ -2632,19 +3772,29 @@ export class ArkWorldBuilder {
     this.staticMeshes.push(seabed);
 
     const waterRippleTex = createWaterRippleTexture(this.scene);
-    this.textures.push(waterRippleTex);
+    const waterNormalTex = createWaterWaveNormalTexture(this.scene);
+    this.textures.push(waterRippleTex, waterNormalTex);
+
+    const waterReflectionFresnel = new FresnelParameters();
+    waterReflectionFresnel.bias = 0.04;
+    waterReflectionFresnel.power = 3.4;
+    waterReflectionFresnel.leftColor = COLOR_WATER_FRESNEL_LEFT.clone();
+    waterReflectionFresnel.rightColor = new Color3(0.03, 0.06, 0.1);
 
     const waterMat = new StandardMaterial("ark-water-mat", this.scene);
-    waterMat.diffuseColor = Color3.FromHexString("#c8f4f8");
+    waterMat.diffuseColor = Color3.FromHexString("#387890");
     waterMat.diffuseTexture = waterRippleTex;
-    waterMat.emissiveColor = Color3.FromHexString("#082936");
-    waterMat.specularColor = Color3.FromHexString("#c8f0ff");
-    waterMat.specularPower = 64;
-    waterMat.alpha = 0.78;
+    waterMat.bumpTexture = waterNormalTex;
+    waterMat.reflectionTexture = this.environmentTex;
+    waterMat.reflectionFresnelParameters = waterReflectionFresnel;
+    waterMat.emissiveColor = COLOR_SURFACE_WATER_EMISSIVE.clone();
+    waterMat.specularColor = COLOR_WATER_SPEC_DAY.clone();
+    waterMat.specularPower = 128;
+    waterMat.alpha = 0.82;
     waterMat.maxSimultaneousLights = 2;
     this.materials.push(waterMat);
 
-    // Custom depth-tinted ocean grid: translucent tropical turquoise shallows -> deep cobalt sea
+    // Custom depth-tinted ocean grid: clear coastal turquoise (#1e828c) -> deep ARK cobalt (#0c2946)
     const subs = OCEAN_SUBDIVISIONS;
     const half = OCEAN_SIZE * 0.5;
     const step = OCEAN_SIZE / subs;
@@ -2665,12 +3815,12 @@ export class ArkWorldBuilder {
         const coastR = sampleCoastRadius(x, z);
         const terrainY = sampleTerrainHeight(x, z);
 
-        // Shallow turquoise along coastline shelf & Emerald Jungle river -> deep cobalt offshore
+        // Shallow turquoise (#1e828c) along coastline shelf & Emerald Jungle river -> deep cobalt (#0c2946) offshore
         const shelfDepth = clamp01((dist - (coastR - 4)) / 32);
         const depthT = terrainY > -0.95 ? 0 : smoothstep01(shelfDepth);
-        const r = lerp(0.24, 0.08, depthT);
-        const g = lerp(0.76, 0.25, depthT);
-        const b = lerp(0.79, 0.4, depthT);
+        const r = lerp(0.118, 0.047, depthT);
+        const g = lerp(0.51, 0.161, depthT);
+        const b = lerp(0.549, 0.275, depthT);
 
         const p3 = vIdx * 3;
         positions[p3] = x;
@@ -2731,7 +3881,7 @@ export class ArkWorldBuilder {
     // Organic coastline foam ribbon tracing sampleCoastRadius & exact WATER_Y shoreline
     const shoreFoamTex = createShoreFoamTexture(this.scene);
     this.textures.push(shoreFoamTex);
-    const shoreFoamMat = this.createEmissiveMat("ark-shore-foam-mat", "#f6feff", false, 0.92);
+    const shoreFoamMat = this.createEmissiveMat("ark-shore-foam-mat", "#f6feff", false, 0.6);
     shoreFoamMat.opacityTexture = shoreFoamTex;
     shoreFoamMat.zOffset = -3;
 
@@ -2748,10 +3898,9 @@ export class ArkWorldBuilder {
       const cosA = Math.cos(angle);
       const sinA = Math.sin(angle);
       const rShore = sampleShorelineRadiusAtAngle(angle);
-      // Span cleanly from wet beach lip (rShore - 0.5) out into turquoise coastal shallows (rShore + 13.5)
-      // so crisp white surf reads both at water's edge and from the South Beach overlook above the convex crest.
+      // Crisp realistic coastal surf band from wet beach lip (rShore - 0.5) to shallow wave break (rShore + 4.8)
       const rInner = rShore - 0.5;
-      const rOuter = rShore + 13.5;
+      const rOuter = rShore + 4.8;
       const innerTerrainY = sampleTerrainHeight(cosA * rInner, sinA * rInner);
       const innerY = Math.max(WATER_Y + 0.095, innerTerrainY + 0.095);
 
@@ -2807,18 +3956,38 @@ export class ArkWorldBuilder {
     foamRibbon.freezeWorldMatrix();
     this.staticMeshes.push(foamRibbon);
 
-    return { waterMat, waterRippleTex, shoreFoamMat, shoreFoamTex };
+    return {
+      waterMat,
+      waterRippleTex,
+      waterNormalTex,
+      waterReflectionFresnel,
+      shoreFoamMat,
+      shoreFoamTex,
+    };
   }
 
-  private buildDistantVolcanicPeak(): void {
-    const peakMat = this.createLitMat("ark-volcano-mat", "#4b5761", 2);
-    const darkCragMat = this.createLitMat("ark-volcano-crag-mat", "#363f47", 2);
+  private buildDistantVolcanicPeak(basaltTex: SurfaceTexturePair): void {
+    const peakMat = this.createLitMat("ark-volcano-mat", "#7d8a94", 2, false);
+    peakMat.diffuseTexture = basaltTex.albedoTex;
+    peakMat.bumpTexture = basaltTex.normalTex;
+    peakMat.specularColor = new Color3(0.05, 0.055, 0.06);
+    peakMat.specularPower = 14;
+    peakMat.freeze();
+
+    const darkCragMat = this.createLitMat("ark-volcano-crag-mat", "#626e78", 2, false);
+    darkCragMat.diffuseTexture = basaltTex.albedoTex;
+    darkCragMat.bumpTexture = basaltTex.normalTex;
+    darkCragMat.specularColor = new Color3(0.045, 0.05, 0.055);
+    darkCragMat.specularPower = 14;
+    darkCragMat.freeze();
 
     const peak = CreateCylinder(
       "ark-distant-volcano",
-      { height: 44, diameterTop: 10, diameterBottom: 58, tessellation: 16 },
+      { height: 44, diameterTop: 10, diameterBottom: 58, tessellation: 18, subdivisions: 4 },
       this.scene,
     );
+    sculptCaveColumnMesh(peak, 801, 0.08);
+    scaleMeshUvs(peak, 2.5, 1.8);
     peak.position.set(78, 19.5, 98);
     peak.material = peakMat;
     peak.isPickable = false;
@@ -2827,7 +3996,8 @@ export class ArkWorldBuilder {
     peak.freezeWorldMatrix();
     this.staticMeshes.push(peak);
 
-    // Jagged rocky volcanic flank crags
+    // Jagged rocky volcanic flank crags (merge adjacent dark basalt flank crags into 1 static mesh)
+    const darkCragParts: Mesh[] = [];
     const cragSpecs: readonly {
       readonly name: string;
       readonly x: number;
@@ -2841,19 +4011,44 @@ export class ArkWorldBuilder {
       { name: "ark-volcano-crag-2", x: 92, y: 11.0, z: 88, h: 25, db: 26, dt: 3.5 },
       { name: "ark-distant-ridge", x: -86, y: 10.5, z: 94, h: 26, db: 44, dt: 6 },
     ];
-    for (const crag of cragSpecs) {
+    for (let ci = 0; ci < cragSpecs.length; ci += 1) {
+      const crag = cragSpecs[ci];
+      if (!crag) continue;
       const m = CreateCylinder(
         crag.name,
-        { height: crag.h, diameterTop: crag.dt, diameterBottom: crag.db, tessellation: 12 },
+        {
+          height: crag.h,
+          diameterTop: crag.dt,
+          diameterBottom: crag.db,
+          tessellation: 14,
+          subdivisions: 3,
+        },
         this.scene,
       );
+      sculptCaveColumnMesh(m, 811 + ci * 17, 0.1);
+      scaleMeshUvs(m, 2, 1.4);
       m.position.set(crag.x, crag.y, crag.z);
-      m.material = crag.name === "ark-distant-ridge" ? peakMat : darkCragMat;
-      m.isPickable = false;
-      m.parent = this.worldRoot;
-      m.computeWorldMatrix(true);
-      m.freezeWorldMatrix();
-      this.staticMeshes.push(m);
+      if (crag.name === "ark-distant-ridge") {
+        m.material = peakMat;
+        m.isPickable = false;
+        m.parent = this.worldRoot;
+        m.computeWorldMatrix(true);
+        m.freezeWorldMatrix();
+        this.staticMeshes.push(m);
+      } else {
+        m.computeWorldMatrix(true);
+        darkCragParts.push(m);
+      }
+    }
+    const mergedDarkCrags = Mesh.MergeMeshes(darkCragParts, true, true, undefined, false, false);
+    if (mergedDarkCrags) {
+      mergedDarkCrags.name = "ark-volcano-crags";
+      mergedDarkCrags.material = darkCragMat;
+      mergedDarkCrags.isPickable = false;
+      mergedDarkCrags.parent = this.worldRoot;
+      mergedDarkCrags.computeWorldMatrix(true);
+      mergedDarkCrags.freezeWorldMatrix();
+      this.staticMeshes.push(mergedDarkCrags);
     }
 
     // Subtle crimson volcanic caldera rim glow
@@ -2871,31 +4066,65 @@ export class ArkWorldBuilder {
     caldera.freezeWorldMatrix();
     this.staticMeshes.push(caldera);
 
-    // 3 slow-drifting smooth translucent volcanic smoke puffs
-    const smokeMat = this.createEmissiveMat("ark-volcano-smoke-mat", "#6b737c", true, 0.22);
+    // 3 slow-drifting soft translucent volcanic ash-mist puffs (1 instanced GPU draw call)
+    const smokeMat = new StandardMaterial("ark-volcano-smoke-mat", this.scene);
+    smokeMat.disableLighting = false;
+    smokeMat.maxSimultaneousLights = 2;
+    smokeMat.diffuseColor = Color3.FromHexString("#b8c2cc");
+    smokeMat.emissiveColor = Color3.FromHexString("#7b8896");
+    smokeMat.specularColor = COLOR_BLACK.clone();
+    smokeMat.alpha = 0.14;
+    smokeMat.disableDepthWrite = true;
+    smokeMat.freeze();
+    this.materials.push(smokeMat);
+
+    const smokeProto = CreateIcoSphere(
+      "ark-volcano-smoke-proto",
+      { radius: 3.9, subdivisions: 2, flat: false },
+      this.scene,
+    );
+    sculptOrganicRockMesh(smokeProto, 851, 0.14, 0.1, 0.14, 0.07, 0);
+    smokeProto.material = smokeMat;
+    smokeProto.isPickable = false;
+    smokeProto.setEnabled(false);
+    smokeProto.parent = this.worldRoot;
+    this.staticMeshes.push(smokeProto);
+
     for (let i = 0; i < 3; i += 1) {
-      const puff = CreateIcoSphere(
-        `ark-volcano-smoke-${String(i)}`,
-        { radius: 3.6, subdivisions: 2, flat: false },
-        this.scene,
-      );
+      const puff = smokeProto.createInstance(`ark-volcano-smoke-${String(i)}`);
       puff.position.set(78, 44 + i * 7, 98);
-      puff.material = smokeMat;
+      puff.rotation.y = i * 2.1;
       puff.isPickable = false;
       puff.parent = this.worldRoot;
       this.volcanoSmokePuffs.push(puff);
-      this.staticMeshes.push(puff);
     }
   }
 
-  private buildArtifactCave(): Mesh {
-    const caveRockMat = this.createLitMat("ark-artifact-cave-rock-mat", "#4b545d", 4, false);
+  private buildArtifactCave(basaltTex: SurfaceTexturePair): {
+    readonly root: TransformNode;
+    readonly crystal: Mesh;
+  } {
+    const caveRoot = new TransformNode("ark-artifact-cave-root", this.scene);
+    caveRoot.parent = this.worldRoot;
+    caveRoot.computeWorldMatrix(true);
+
+    const caveRockMat = this.createLitMat("ark-artifact-cave-rock-mat", "#8a95a0", 4, false);
+    caveRockMat.diffuseTexture = basaltTex.albedoTex;
+    caveRockMat.bumpTexture = basaltTex.normalTex;
+    caveRockMat.specularColor = new Color3(0.11, 0.125, 0.14);
+    caveRockMat.specularPower = 24;
+
     const cavePedestalMat = this.createLitMat(
       "ark-artifact-cave-pedestal-mat",
-      "#5f6a73",
+      "#9aa6b2",
       4,
       false,
     );
+    cavePedestalMat.diffuseTexture = basaltTex.albedoTex;
+    cavePedestalMat.bumpTexture = basaltTex.normalTex;
+    cavePedestalMat.specularColor = new Color3(0.12, 0.14, 0.16);
+    cavePedestalMat.specularPower = 26;
+
     const crystalGlowMat = this.createEmissiveMat("ark-artifact-cave-crystal-mat", "#45f2d8", true);
     const artifactMat = this.createEmissiveMat("ark-artifact-orb-mat", "#6bf7ff", true);
 
@@ -2915,7 +4144,7 @@ export class ArkWorldBuilder {
     const rz = fx;
     const yaw = Math.atan2(fx, fz);
 
-    // 1. Massive basalt entrance archway + subterranean vaulted cavern walls & roof (1 merged mesh)
+    // 1. Massive sculpted volcanic basalt entrance archway + subterranean vaulted cavern walls & roof (1 merged mesh)
     const rockParts: Mesh[] = [];
     const pillarOffsets: readonly {
       readonly along: number;
@@ -2945,16 +4174,18 @@ export class ArkWorldBuilder {
           height: p.h,
           diameterTop: p.rad * 1.45,
           diameterBottom: p.rad * 2.0,
-          tessellation: 7,
+          tessellation: 12,
+          subdivisions: 4,
         },
         this.scene,
       );
+      sculptCaveColumnMesh(col, 601 + i * 23, 0.14);
       col.position.set(wx, wy + p.h * 0.44, wz);
       col.computeWorldMatrix(true);
       rockParts.push(col);
     }
 
-    // Overhanging rocky arch keystone & vaulted ceiling domes
+    // Sculpted overhanging rocky arch keystone & vaulted ceiling domes
     const archLintels: readonly {
       readonly along: number;
       readonly lift: number;
@@ -2974,9 +4205,10 @@ export class ArkWorldBuilder {
       const wy = sampleTerrainHeight(wx, wz);
       const slab = CreateIcoSphere(
         `ark-cave-vault-${String(i)}`,
-        { radius: 1, subdivisions: 1, flat: true },
+        { radius: 1, subdivisions: 2, flat: false },
         this.scene,
       );
+      sculptOrganicRockMesh(slab, 701 + i * 31, 0.14, 0.16, 0.14, 0.12, 0.12);
       slab.scaling.set(l.w * 0.55, l.h * 0.55, l.d * 0.55);
       slab.rotation.y = yaw;
       slab.position.set(wx, wy + l.lift, wz);
@@ -2990,7 +4222,7 @@ export class ArkWorldBuilder {
       mergedCave.material = caveRockMat;
       mergedCave.receiveShadows = true;
       mergedCave.isPickable = false;
-      mergedCave.parent = this.worldRoot;
+      mergedCave.parent = caveRoot;
       mergedCave.computeWorldMatrix(true);
       mergedCave.freezeWorldMatrix();
       this.staticMeshes.push(mergedCave);
@@ -3035,7 +4267,7 @@ export class ArkWorldBuilder {
       mergedCrystals.name = "ark-artifact-cave-crystals";
       mergedCrystals.material = crystalGlowMat;
       mergedCrystals.isPickable = false;
-      mergedCrystals.parent = this.worldRoot;
+      mergedCrystals.parent = caveRoot;
       mergedCrystals.computeWorldMatrix(true);
       mergedCrystals.freezeWorldMatrix();
       this.staticMeshes.push(mergedCrystals);
@@ -3067,7 +4299,7 @@ export class ArkWorldBuilder {
       mergedPedestal.material = cavePedestalMat;
       mergedPedestal.receiveShadows = true;
       mergedPedestal.isPickable = false;
-      mergedPedestal.parent = this.worldRoot;
+      mergedPedestal.parent = caveRoot;
       mergedPedestal.computeWorldMatrix(true);
       mergedPedestal.freezeWorldMatrix();
       this.staticMeshes.push(mergedPedestal);
@@ -3076,17 +4308,17 @@ export class ArkWorldBuilder {
     // 4. Floating rotating Artifact Crystal hovering cleanly over the Pedestal
     const artifactCrystal = CreateIcoSphere(
       "ark-artifact-cave-crystal",
-      { radius: 0.44, subdivisions: 0, flat: true },
+      { radius: 0.44, subdivisions: 1, flat: true },
       this.scene,
     );
     artifactCrystal.scaling.set(0.85, 1.38, 0.85);
     artifactCrystal.position.set(px, py + 1.68, pz);
     artifactCrystal.material = artifactMat;
     artifactCrystal.isPickable = false;
-    artifactCrystal.parent = this.worldRoot;
+    artifactCrystal.parent = caveRoot;
     this.staticMeshes.push(artifactCrystal);
 
-    return artifactCrystal;
+    return { root: caveRoot, crystal: artifactCrystal };
   }
 
   private buildDistantObelisks(): void {
@@ -3364,138 +4596,178 @@ export class ArkWorldBuilder {
     }
   }
 
-  private buildThinInstanceGroundCover(): void {
+  private buildThinInstanceGroundCover(
+    woodGrainTex: RawTexture,
+    stoneTex: SurfaceTexturePair,
+    grassCutoutTex: RawTexture,
+  ): {
+    readonly pebbleMesh: Mesh;
+    readonly pebbleMatrices: Float32Array;
+    readonly pebbleAnchors: readonly GroundPropAnchor[];
+    readonly grassTuftsMesh: Mesh;
+    readonly grassTuftMatrices: Float32Array;
+    readonly grassTuftAnchors: readonly GroundPropAnchor[];
+    readonly driftwoodMesh: Mesh;
+    readonly driftwoodMatrices: Float32Array;
+    readonly driftwoodAnchors: readonly GroundPropAnchor[];
+  } {
     const rng = createSeededRng(0x41524b47);
 
-    // 1. ~220 South Beach smooth pebbles (1 ThinInstance draw call, unfrozen 4-light so firelight warms beach pebbles)
-    const pebbleMat = this.createLitMat("ark-beach-pebbles-mat", "#948a7a", 4, false);
-    const pebbleMesh = CreateIcoSphere(
-      "ark-beach-pebbles",
-      { radius: 0.16, subdivisions: 0, flat: true },
-      this.scene,
-    );
+    // 1. ~225 smooth rounded 8-tri coastal beach pebbles & shells (1 single ThinInstance mesh, distance-filtered <= 80m)
+    // Outward winding + upward-biased smooth normals + warm coastal limestone/shell albedo (#c8bea8)
+    const pebbleMat = this.createLitMat("ark-beach-pebbles-mat", "#c8bea8", 4, false);
+    pebbleMat.diffuseTexture = stoneTex.albedoTex;
+    pebbleMat.bumpTexture = stoneTex.normalTex;
+    pebbleMat.specularColor = new Color3(0.028, 0.026, 0.024);
+    pebbleMat.specularPower = 12;
+
+    const pebbleMesh = new Mesh("ark-beach-pebbles", this.scene);
+    const pebblePos = new Float32Array([
+      // Top sunlit pebble/shell crown
+      0, 0.135, 0,
+      // 4 asymmetric rounded rim vertices
+      0.17, 0.052, 0.02, -0.01, 0.058, 0.155, -0.165, 0.048, -0.025, 0.02, 0.054, -0.16,
+      // Shallow grounded base vertex
+      0, -0.005, 0,
+    ]);
+    // Outward left-handed Babylon winding so crown triangles face +Y (never inverted/dark)
+    const pebbleIdx = new Uint16Array([
+      0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 1, 5, 2, 1, 5, 3, 2, 5, 4, 3, 5, 1, 4,
+    ]);
+    const pebbleNorm = new Float32Array(pebblePos.length);
+    VertexData.ComputeNormals(pebblePos, pebbleIdx, pebbleNorm);
+    // Gently bias smooth rim normals upward so low sun angles stay warm sun-kissed limestone
+    for (let vi = 1; vi <= 4; vi += 1) {
+      const nIdx = vi * 3;
+      const nx = pebbleNorm[nIdx] ?? 0;
+      const ny = (pebbleNorm[nIdx + 1] ?? 0) + 0.42;
+      const nz = pebbleNorm[nIdx + 2] ?? 0;
+      const inv = 1 / (Math.hypot(nx, ny, nz) || 1);
+      pebbleNorm[nIdx] = nx * inv;
+      pebbleNorm[nIdx + 1] = ny * inv;
+      pebbleNorm[nIdx + 2] = nz * inv;
+    }
+    const pebbleUvs = new Float32Array([
+      0.5, 0.5, 0.95, 0.5, 0.5, 0.95, 0.05, 0.5, 0.5, 0.05, 0.5, 0.5,
+    ]);
+    const pebbleCols = new Float32Array([
+      0.98, 0.96, 0.91, 1, 0.91, 0.88, 0.82, 1, 0.93, 0.9, 0.84, 1, 0.89, 0.86, 0.8, 1, 0.91, 0.88,
+      0.82, 1, 0.82, 0.79, 0.73, 1,
+    ]);
+    const pebbleData = new VertexData();
+    pebbleData.positions = pebblePos;
+    pebbleData.normals = pebbleNorm;
+    pebbleData.uvs = pebbleUvs;
+    pebbleData.colors = pebbleCols;
+    pebbleData.indices = pebbleIdx;
+    pebbleData.applyToMesh(pebbleMesh, false);
     pebbleMesh.material = pebbleMat;
     pebbleMesh.isPickable = false;
+    pebbleMesh.alwaysSelectAsActiveMesh = false;
     pebbleMesh.parent = this.worldRoot;
 
-    const targetPebbles = 220;
-    const pebbleMatrices = new Float32Array(targetPebbles * 16);
-    let pebbleCount = 0;
+    const targetPebbles = 225;
+    const pebbleAnchors: GroundPropAnchor[] = [];
     let attempts = 0;
-    while (pebbleCount < targetPebbles && attempts < targetPebbles * 14) {
+    while (pebbleAnchors.length < targetPebbles && attempts < targetPebbles * 14) {
       attempts += 1;
       const x = (rng() * 2 - 1) * 78;
-      const z = -86 + rng() * 54;
+      const z = -86 + rng() * 56;
       if (Math.hypot(x, z) > 86) continue;
       const y = sampleTerrainHeight(x, z);
-      if (y < 0.18 || y > 2.65) continue;
-      const sx = 0.65 + rng() * 1.15;
-      const sy = 0.34 + rng() * 0.28;
-      const sz = 0.65 + rng() * 1.05;
-      writeTrsToBuffer(
-        pebbleMatrices,
-        pebbleCount,
+      if (y < 0.14 || y > 2.65) continue;
+      const isShell = pebbleAnchors.length % 3 === 0;
+      const sx = isShell ? 0.55 + rng() * 0.75 : 0.7 + rng() * 1.15;
+      const sy = isShell ? 0.24 + rng() * 0.18 : 0.36 + rng() * 0.32;
+      const sz = isShell ? 0.65 + rng() * 0.8 : 0.65 + rng() * 1.05;
+      pebbleAnchors.push({
         x,
-        y + sy * 0.05,
+        y: y + sy * 0.03,
         z,
-        0,
-        rng() * Math.PI * 2,
-        0,
+        rx: (rng() - 0.5) * 0.18,
+        ry: rng() * Math.PI * 2,
+        rz: (rng() - 0.5) * 0.18,
         sx,
         sy,
         sz,
-      );
-      pebbleCount += 1;
+      });
     }
-    pebbleMesh.thinInstanceSetBuffer(
-      "matrix",
-      pebbleMatrices.subarray(0, pebbleCount * 16),
-      16,
-      true,
-    );
-    pebbleMesh.thinInstanceRefreshBoundingInfo(false);
+    const pebbleMatrices = new Float32Array(Math.max(1, pebbleAnchors.length) * 16);
+    pebbleMesh.thinInstanceCount = 0;
+    pebbleMesh.thinInstanceSetBuffer("matrix", pebbleMatrices, 16, false);
+    pebbleMesh.thinInstanceCount = 0;
+    pebbleMesh.isVisible = false;
+    pebbleMesh.setEnabled(false);
     pebbleMesh.computeWorldMatrix(true);
     pebbleMesh.freezeWorldMatrix();
     this.staticMeshes.push(pebbleMesh);
 
-    // 2. ~320 natural coastal-olive tropical grass & jungle fern tufts (1 ThinInstance draw call, unfrozen 4-light)
+    // 2. ~760 layered alpha-cutout tropical meadow grass & fern clumps on 1 single ThinInstance mesh
+    // (distance-filtered <= 72m around player, 2.6m cleared around placed structures, 9m Artifact Cave corridor excluded)
     const grassMat = this.createLitMat("ark-grass-tufts-mat", "#ffffff", 4, false);
+    grassMat.diffuseTexture = grassCutoutTex;
+    grassMat.useAlphaFromDiffuseTexture = true;
+    grassMat.transparencyMode = Material.MATERIAL_ALPHATEST;
+    grassMat.alphaCutOff = 0.42;
+    grassMat.specularColor = new Color3(0.025, 0.03, 0.018);
+    grassMat.specularPower = 10;
     grassMat.backFaceCulling = false;
 
-    const tuftMesh = new Mesh("ark-grass-tufts", this.scene);
     const tuftData = new VertexData();
-    // 3 crossed tapered triangular blades with earthy-root -> sunlit-olive tip vertex gradient (18 verts, 6 tris)
+    // 4 intersecting flared meadow cards at 0°, 45°, 90°, 135° (16 verts, 8 tris per clump)
     const tPos: number[] = [];
     const tNorm: number[] = [];
+    const tUv: number[] = [];
     const tCol: number[] = [];
     const tIdx: number[] = [];
-    const bladeAngles = [0, (Math.PI * 2) / 3, (Math.PI * 4) / 3];
-    for (let b = 0; b < bladeAngles.length; b += 1) {
-      const a = bladeAngles[b] ?? 0;
-      const cosA = Math.cos(a);
-      const sinA = Math.sin(a);
-      const base = b * 6;
-      const w = 0.22;
-      const h = 0.56;
-      const lean = 0.25;
-      // Front-leaning blade
-      tPos.push(-w * sinA, 0, w * cosA, w * sinA, 0, -w * cosA, cosA * lean, h, sinA * lean);
-      // Opposite-leaning frond blade
-      tPos.push(
-        -w * 0.8 * sinA,
-        0,
-        w * 0.8 * cosA,
-        w * 0.8 * sinA,
-        0,
-        -w * 0.8 * cosA,
-        -cosA * lean * 1.15,
-        h * 0.86,
-        -sinA * lean * 1.15,
-      );
-      for (let k = 0; k < 6; k += 1) {
-        tNorm.push(0, 1, 0);
-      }
-      // Root vertices darker earthy moss (#2f471e), tips warm coastal olive (#667e36)
-      tCol.push(
-        0.19,
-        0.29,
-        0.12,
-        1,
-        0.19,
-        0.29,
-        0.12,
-        1,
-        0.4,
-        0.5,
-        0.21,
-        1,
-        0.17,
-        0.27,
-        0.11,
-        1,
-        0.17,
-        0.27,
-        0.11,
-        1,
-        0.37,
-        0.47,
-        0.19,
-        1,
-      );
-      tIdx.push(base, base + 1, base + 2, base + 3, base + 4, base + 5);
+    const cardCount = 4;
+    const cardAngles: readonly number[] = [0, Math.PI * 0.25, Math.PI * 0.5, Math.PI * 0.75];
+    for (let c = 0; c < cardCount; c += 1) {
+      const angle = cardAngles[c] ?? 0;
+      const cosA = Math.cos(angle);
+      const sinA = Math.sin(angle);
+      const perpX = -sinA;
+      const perpZ = cosA;
+      const hw = c % 2 === 0 ? 0.58 : 0.52;
+      const h = c % 2 === 0 ? 0.72 : 0.64;
+      const flare = c % 2 === 0 ? 0.08 : -0.08;
+      const shade = c % 2 === 0 ? 1.0 : 0.92;
+      const base = c * 4;
+
+      // Bottom-left (v=0 root AO)
+      tPos.push(-cosA * hw, 0, -sinA * hw);
+      tNorm.push(-cosA * 0.25, 0.94, -sinA * 0.25);
+      tUv.push(0, 0);
+      tCol.push(0.72 * shade, 0.76 * shade, 0.68 * shade, 1);
+
+      // Bottom-right (v=0 root AO)
+      tPos.push(cosA * hw, 0, sinA * hw);
+      tNorm.push(cosA * 0.25, 0.94, sinA * 0.25);
+      tUv.push(1, 0);
+      tCol.push(0.72 * shade, 0.76 * shade, 0.68 * shade, 1);
+
+      // Top-right (v=1 sunlit tips, gently flared outward so aerial/mounted views see lush volume)
+      tPos.push(cosA * (hw * 1.12) + perpX * flare, h, sinA * (hw * 1.12) + perpZ * flare);
+      tNorm.push(cosA * 0.28 + perpX * 0.14, 0.92, sinA * 0.28 + perpZ * 0.14);
+      tUv.push(1, 1);
+      tCol.push(1.0 * shade, 1.0 * shade, 0.95 * shade, 1);
+
+      // Top-left (v=1 sunlit tips)
+      tPos.push(-cosA * (hw * 1.12) + perpX * flare, h, -sinA * (hw * 1.12) + perpZ * flare);
+      tNorm.push(-cosA * 0.28 + perpX * 0.14, 0.92, -sinA * 0.28 + perpZ * 0.14);
+      tUv.push(0, 1);
+      tCol.push(1.0 * shade, 1.0 * shade, 0.95 * shade, 1);
+
+      tIdx.push(base, base + 1, base + 2, base, base + 2, base + 3);
     }
     tuftData.positions = tPos;
     tuftData.normals = tNorm;
+    tuftData.uvs = tUv;
     tuftData.colors = tCol;
     tuftData.indices = tIdx;
-    tuftData.applyToMesh(tuftMesh, false);
-    tuftMesh.material = grassMat;
-    tuftMesh.isPickable = false;
-    tuftMesh.parent = this.worldRoot;
 
-    const targetTufts = 320;
-    const tuftMatrices = new Float32Array(targetTufts * 16);
-    let tuftCount = 0;
+    const targetTufts = 760;
+    const grassTuftAnchors: GroundPropAnchor[] = [];
     attempts = 0;
     const caveEx = ARTIFACT_CAVE_SPEC.entranceX;
     const caveEz = ARTIFACT_CAVE_SPEC.entranceZ;
@@ -3505,40 +4777,254 @@ export class ArkWorldBuilder {
     const caveDz = cavePz - caveEz;
     const caveLenSq = caveDx * caveDx + caveDz * caveDz || 1;
     const caveClearanceSq = 9.0 * 9.0;
-    while (tuftCount < targetTufts && attempts < targetTufts * 14) {
+    while (grassTuftAnchors.length < targetTufts && attempts < targetTufts * 16) {
       attempts += 1;
       const x = (rng() * 2 - 1) * 82;
-      const z = -56 + rng() * 112;
+      const z = -66 + rng() * 124;
       if (Math.hypot(x, z) > 84) continue;
       if (Math.hypot(x - OBELISK_POS.x, z - OBELISK_POS.z) < 16.5) continue;
+      // Keep the flat South Beach starter camp clearing tidy around PLAYER_SPAWN
+      if (Math.hypot(x - PLAYER_SPAWN.x, z - PLAYER_SPAWN.z) < 7.5) continue;
       // Exclude Artifact Cave entrance-to-pedestal basalt corridor (9m clearance)
       const tSeg = clamp01(((x - caveEx) * caveDx + (z - caveEz) * caveDz) / caveLenSq);
       const caveDistX = x - (caveEx + caveDx * tSeg);
       const caveDistZ = z - (caveEz + caveDz * tSeg);
       if (caveDistX * caveDistX + caveDistZ * caveDistZ < caveClearanceSq) continue;
       const y = sampleTerrainHeight(x, z);
-      if (y < 1.15) continue;
-      const s = 0.72 + rng() * 0.78;
-      writeTrsToBuffer(
-        tuftMatrices,
-        tuftCount,
-        x,
-        y - 0.02,
-        z,
-        0,
-        rng() * Math.PI * 2,
-        0,
-        s,
-        s * (0.85 + rng() * 0.45),
-        s,
-      );
-      tuftCount += 1;
+      if (y < 0.9) continue;
+      // Shorter breezy coastal dune tufts near South Beach; dense lush tropical meadow carpet inland
+      const isSouthBeachFlat = z < -44;
+      const s = isSouthBeachFlat ? 0.68 + rng() * 0.42 : 0.92 + rng() * 0.72;
+      const sy = s * (isSouthBeachFlat ? 0.65 + rng() * 0.25 : 0.88 + rng() * 0.44);
+      const rx = (rng() - 0.5) * 0.12;
+      const ry = rng() * Math.PI * 2;
+      const rz = (rng() - 0.5) * 0.12;
+      const yPos = y - 0.04;
+      grassTuftAnchors.push({ x, y: yPos, z, rx, ry, rz, sx: s, sy, sz: s });
     }
-    tuftMesh.thinInstanceSetBuffer("matrix", tuftMatrices.subarray(0, tuftCount * 16), 16, true);
-    tuftMesh.thinInstanceRefreshBoundingInfo(false);
-    tuftMesh.computeWorldMatrix(true);
-    tuftMesh.freezeWorldMatrix();
-    this.staticMeshes.push(tuftMesh);
+
+    const grassTuftsMesh = new Mesh("ark-grass-tufts", this.scene);
+    tuftData.applyToMesh(grassTuftsMesh, false);
+    grassTuftsMesh.material = grassMat;
+    grassTuftsMesh.parent = this.worldRoot;
+    grassTuftsMesh.isPickable = false;
+    grassTuftsMesh.alwaysSelectAsActiveMesh = false;
+    const grassTuftMatrices = new Float32Array(Math.max(1, grassTuftAnchors.length) * 16);
+    grassTuftsMesh.thinInstanceCount = 0;
+    grassTuftsMesh.thinInstanceSetBuffer("matrix", grassTuftMatrices, 16, false);
+    grassTuftsMesh.thinInstanceCount = 0;
+    grassTuftsMesh.isVisible = false;
+    grassTuftsMesh.setEnabled(false);
+    grassTuftsMesh.computeWorldMatrix(true);
+    grassTuftsMesh.freezeWorldMatrix();
+    this.staticMeshes.push(grassTuftsMesh);
+
+    // 3. ~28 weathered coastal driftwood logs along the beach shelf (1 single ThinInstance mesh, distance-filtered <= 80m)
+    const driftwoodMat = this.createLitMat("ark-beach-driftwood-mat", "#a99a82", 4, false);
+    driftwoodMat.diffuseTexture = woodGrainTex;
+    driftwoodMat.specularColor = new Color3(0.06, 0.055, 0.05);
+    driftwoodMat.specularPower = 12;
+
+    const driftParts: Mesh[] = [];
+    const mainTrunk = CreateCylinder(
+      "ark-drift-trunk",
+      { height: 2.35, diameterTop: 0.22, diameterBottom: 0.36, tessellation: 8 },
+      this.scene,
+    );
+    mainTrunk.rotation.z = Math.PI * 0.5;
+    mainTrunk.position.set(0, 0.12, 0);
+    mainTrunk.computeWorldMatrix(true);
+    driftParts.push(mainTrunk);
+
+    const bentTip = CreateCylinder(
+      "ark-drift-tip",
+      { height: 0.95, diameterTop: 0.12, diameterBottom: 0.22, tessellation: 7 },
+      this.scene,
+    );
+    bentTip.rotation.z = Math.PI * 0.5 - 0.18;
+    bentTip.rotation.y = 0.22;
+    bentTip.position.set(-1.52, 0.16, 0.09);
+    bentTip.computeWorldMatrix(true);
+    driftParts.push(bentTip);
+
+    const stubBranch = CreateCylinder(
+      "ark-drift-stub",
+      { height: 0.62, diameterTop: 0.07, diameterBottom: 0.15, tessellation: 6 },
+      this.scene,
+    );
+    stubBranch.rotation.z = 0.72;
+    stubBranch.rotation.x = 0.45;
+    stubBranch.position.set(0.32, 0.26, 0.14);
+    stubBranch.computeWorldMatrix(true);
+    driftParts.push(stubBranch);
+
+    const driftwoodMesh =
+      Mesh.MergeMeshes(driftParts, true, true, undefined, false, false) ??
+      CreateCylinder(
+        "ark-beach-driftwood",
+        { height: 2.3, diameterTop: 0.2, diameterBottom: 0.34, tessellation: 8 },
+        this.scene,
+      );
+    driftwoodMesh.name = "ark-beach-driftwood";
+    driftwoodMesh.material = driftwoodMat;
+    driftwoodMesh.isPickable = false;
+    driftwoodMesh.alwaysSelectAsActiveMesh = false;
+    driftwoodMesh.receiveShadows = true;
+    driftwoodMesh.parent = this.worldRoot;
+
+    const targetDriftwood = 28;
+    const driftwoodAnchors: GroundPropAnchor[] = [];
+    attempts = 0;
+    while (driftwoodAnchors.length < targetDriftwood && attempts < targetDriftwood * 24) {
+      attempts += 1;
+      const x = (rng() * 2 - 1) * 76;
+      const z = -88 + rng() * 54;
+      if (Math.hypot(x, z) > 85) continue;
+      if (Math.hypot(x - PLAYER_SPAWN.x, z - PLAYER_SPAWN.z) < 5.5) continue;
+      if (Math.hypot(x - OBELISK_POS.x, z - OBELISK_POS.z) < 16.5) continue;
+      const tSeg = clamp01(((x - caveEx) * caveDx + (z - caveEz) * caveDz) / caveLenSq);
+      const caveDistX = x - (caveEx + caveDx * tSeg);
+      const caveDistZ = z - (caveEz + caveDz * tSeg);
+      if (caveDistX * caveDistX + caveDistZ * caveDistZ < caveClearanceSq) continue;
+      const y = sampleTerrainHeight(x, z);
+      if (y < 0.24 || y > 2.25) continue;
+      const lenScale = 0.75 + rng() * 0.85;
+      const thickScale = 0.72 + rng() * 0.55;
+      driftwoodAnchors.push({
+        x,
+        y: y - 0.02,
+        z,
+        rx: (rng() - 0.5) * 0.1,
+        ry: rng() * Math.PI * 2,
+        rz: (rng() - 0.5) * 0.08,
+        sx: lenScale,
+        sy: thickScale,
+        sz: thickScale,
+      });
+    }
+    const driftwoodMatrices = new Float32Array(Math.max(1, driftwoodAnchors.length) * 16);
+    driftwoodMesh.thinInstanceCount = 0;
+    driftwoodMesh.thinInstanceSetBuffer("matrix", driftwoodMatrices, 16, false);
+    driftwoodMesh.thinInstanceCount = 0;
+    driftwoodMesh.isVisible = false;
+    driftwoodMesh.setEnabled(false);
+    driftwoodMesh.computeWorldMatrix(true);
+    driftwoodMesh.freezeWorldMatrix();
+    this.staticMeshes.push(driftwoodMesh);
+
+    return {
+      pebbleMesh,
+      pebbleMatrices,
+      pebbleAnchors,
+      grassTuftsMesh,
+      grassTuftMatrices,
+      grassTuftAnchors,
+      driftwoodMesh,
+      driftwoodMatrices,
+      driftwoodAnchors,
+    };
+  }
+
+  private commitDynamicThinInstanceMesh(mesh: Mesh, activeCount: number): void {
+    if (activeCount <= 0) {
+      mesh.thinInstanceCount = 0;
+      mesh.isVisible = false;
+      mesh.setEnabled(false);
+      return;
+    }
+    mesh.thinInstanceCount = activeCount;
+    mesh.isVisible = true;
+    mesh.setEnabled(true);
+    mesh.thinInstanceBufferUpdated("matrix");
+    mesh.thinInstanceRefreshBoundingInfo(true);
+  }
+
+  private rebuildFilteredAnchorBatch(
+    mesh: Mesh,
+    matrices: Float32Array,
+    anchors: readonly GroundPropAnchor[],
+    playerX: number,
+    playerZ: number,
+    maxDistSq: number,
+  ): void {
+    let activeCount = 0;
+    for (let i = 0; i < anchors.length; i += 1) {
+      const a = anchors[i];
+      if (!a) continue;
+      const dx = a.x - playerX;
+      const dz = a.z - playerZ;
+      if (dx * dx + dz * dz > maxDistSq) {
+        continue;
+      }
+      writeTrsToBuffer(matrices, activeCount, a.x, a.y, a.z, a.rx, a.ry, a.rz, a.sx, a.sy, a.sz);
+      activeCount += 1;
+    }
+    this.commitDynamicThinInstanceMesh(mesh, activeCount);
+  }
+
+  private rebuildGroundClutterMatrices(playerX: number, playerZ: number): void {
+    this.groundClutterDirty = false;
+    this.rebuildFilteredAnchorBatch(
+      this.pebbleMesh,
+      this.pebbleMatrices,
+      this.pebbleAnchors,
+      playerX,
+      playerZ,
+      GROUND_CLUTTER_CULL_RADIUS_SQ,
+    );
+    this.rebuildFilteredAnchorBatch(
+      this.driftwoodMesh,
+      this.driftwoodMatrices,
+      this.driftwoodAnchors,
+      playerX,
+      playerZ,
+      GROUND_CLUTTER_CULL_RADIUS_SQ,
+    );
+  }
+
+  private rebuildGrassTuftMatrices(playerX: number, playerZ: number): void {
+    this.grassTuftsDirty = false;
+    const clearRadiusSq = 2.6 * 2.6;
+    const anchors = this.grassTuftAnchors;
+    let activeCount = 0;
+
+    for (let i = 0; i < anchors.length; i += 1) {
+      const a = anchors[i];
+      if (!a) continue;
+      const pdx = a.x - playerX;
+      const pdz = a.z - playerZ;
+      if (pdx * pdx + pdz * pdz > GRASS_TUFT_CULL_RADIUS_SQ) {
+        continue;
+      }
+      let blocked = false;
+      for (const st of this.structureVisuals.values()) {
+        const dx = a.x - st.baseX;
+        const dz = a.z - st.baseZ;
+        if (dx * dx + dz * dz < clearRadiusSq) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) {
+        continue;
+      }
+      writeTrsToBuffer(
+        this.grassTuftMatrices,
+        activeCount,
+        a.x,
+        a.y,
+        a.z,
+        a.rx,
+        a.ry,
+        a.rz,
+        a.sx,
+        a.sy,
+        a.sz,
+      );
+      activeCount += 1;
+    }
+
+    this.commitDynamicThinInstanceMesh(this.grassTuftsMesh, activeCount);
   }
 
   private buildPropShadowBatch(): { readonly mesh: Mesh; readonly matrices: Float32Array } {
@@ -3548,8 +5034,8 @@ export class ArkWorldBuilder {
       0,
       0,
       0,
-      0.38,
-      1.75,
+      0.48,
+      1.7,
     );
     this.textures.push(shadowTex);
 
@@ -3566,18 +5052,21 @@ export class ArkWorldBuilder {
     mesh.material = shadowMat;
     mesh.isPickable = false;
     mesh.parent = this.worldRoot;
-    mesh.alwaysSelectAsActiveMesh = true;
+    mesh.alwaysSelectAsActiveMesh = false;
 
     const matrices = new Float32Array(MAX_PROP_SHADOWS * 16);
+    mesh.thinInstanceCount = 0;
     mesh.thinInstanceSetBuffer("matrix", matrices, 16, false);
     mesh.thinInstanceCount = 0;
+    mesh.isVisible = false;
+    mesh.setEnabled(false);
     mesh.computeWorldMatrix(true);
     mesh.freezeWorldMatrix();
     this.staticMeshes.push(mesh);
     return { mesh, matrices };
   }
 
-  private rebuildPropShadowMatrices(): void {
+  private rebuildPropShadowMatrices(playerX: number, playerZ: number): void {
     this.propShadowsDirty = false;
     let count = 0;
 
@@ -3585,6 +5074,11 @@ export class ArkWorldBuilder {
       if (node.lastDepleted || count >= MAX_PROP_SHADOWS) continue;
       const baseDiam = getResourceShadowRadius(node.kind);
       if (baseDiam <= 0) continue;
+      const dx = node.baseX - playerX;
+      const dz = node.baseZ - playerZ;
+      const propCullRadius = RESOURCE_PROP_CULL_RADIUS_BY_KEY[node.batchKey];
+      const maxShadowDistSq = Math.min(PROP_SHADOW_CULL_RADIUS_SQ, propCullRadius * propCullRadius);
+      if (dx * dx + dz * dz > maxShadowDistSq) continue;
       const diam = baseDiam * node.baseScale;
       writeTrsToBuffer(
         this.propShadowMatrices,
@@ -3606,6 +5100,9 @@ export class ArkWorldBuilder {
       if (count >= MAX_PROP_SHADOWS) break;
       const diam = getStructureShadowRadius(st.kind);
       if (diam <= 0) continue;
+      const dx = st.baseX - playerX;
+      const dz = st.baseZ - playerZ;
+      if (dx * dx + dz * dz > PROP_SHADOW_CULL_RADIUS_SQ) continue;
       writeTrsToBuffer(
         this.propShadowMatrices,
         count,
@@ -3622,9 +5119,44 @@ export class ArkWorldBuilder {
       count += 1;
     }
 
-    this.propShadowsMesh.thinInstanceCount = count;
-    if (count > 0) {
-      this.propShadowsMesh.thinInstanceBufferUpdated("matrix");
+    this.commitDynamicThinInstanceMesh(this.propShadowsMesh, count);
+  }
+
+  private rebuildNearbyPropThinInstances(playerX: number, playerZ: number): void {
+    const dxMove = playerX - this.lastPropFilterX;
+    const dzMove = playerZ - this.lastPropFilterZ;
+    const playerMovedFar =
+      Number.isNaN(this.lastPropFilterX) ||
+      Number.isNaN(this.lastPropFilterZ) ||
+      dxMove * dxMove + dzMove * dzMove > PROP_REBUILD_MOVE_DIST_SQ;
+
+    if (playerMovedFar) {
+      this.lastPropFilterX = playerX;
+      this.lastPropFilterZ = playerZ;
+      this.grassTuftsDirty = true;
+      this.propShadowsDirty = true;
+      this.groundClutterDirty = true;
+      for (const batch of this.resourceBatches.values()) {
+        batch.dirty = true;
+      }
+    }
+
+    const refX = this.lastPropFilterX;
+    const refZ = this.lastPropFilterZ;
+
+    for (const batch of this.resourceBatches.values()) {
+      if (batch.dirty) {
+        this.rebuildResourceBatch(batch, refX, refZ);
+      }
+    }
+    if (this.propShadowsDirty) {
+      this.rebuildPropShadowMatrices(refX, refZ);
+    }
+    if (this.grassTuftsDirty) {
+      this.rebuildGrassTuftMatrices(refX, refZ);
+    }
+    if (this.groundClutterDirty) {
+      this.rebuildGroundClutterMatrices(refX, refZ);
     }
   }
 
@@ -3765,7 +5297,10 @@ export class ArkWorldBuilder {
     return { root, embersMesh, emberMatrices };
   }
 
-  private buildResourcePrototypes(): {
+  private buildResourcePrototypes(
+    stoneTex: SurfaceTexturePair,
+    metalOreTex: SurfaceTexturePair,
+  ): {
     readonly boulderProto: Mesh;
     readonly bushFoliageProto: Mesh;
     readonly bushBerryProto: Mesh;
@@ -3805,7 +5340,7 @@ export class ArkWorldBuilder {
     this.berryFallbackMat = berryMat;
     const bushBerryProto = CreateIcoSphere(
       "ark-bush-berry-proto",
-      { radius: 0.14, subdivisions: 0, flat: true },
+      { radius: 0.14, subdivisions: 1, flat: true },
       this.scene,
     );
     bushBerryProto.material = berryMat;
@@ -3813,12 +5348,18 @@ export class ArkWorldBuilder {
     bushBerryProto.setEnabled(false);
     bushBerryProto.parent = this.worldRoot;
 
-    const stoneMat = this.createLitMat("ark-beach-stone-mat", "#7d848a", 4, false);
+    // Smooth sculpted coastal limestone pickup stone (stratified stone albedo + bump, matte limestone spec)
+    const stoneMat = this.createLitMat("ark-beach-stone-mat", "#9aa1a7", 4, false);
+    stoneMat.diffuseTexture = stoneTex.albedoTex;
+    stoneMat.bumpTexture = stoneTex.normalTex;
+    stoneMat.specularColor = new Color3(0.038, 0.038, 0.036);
+    stoneMat.specularPower = 14;
     const beachStoneProto = CreateIcoSphere(
       "ark-beach-stone-proto",
-      { radius: 0.36, subdivisions: 1, flat: true },
+      { radius: 0.36, subdivisions: 2, flat: false },
       this.scene,
     );
+    sculptOrganicRockMesh(beachStoneProto, 207, 0.18, 0.14, 0.16, 0.12, 0.32);
     beachStoneProto.scaling.set(1.3, 0.56, 1.05);
     beachStoneProto.material = stoneMat;
     beachStoneProto.isPickable = false;
@@ -3826,15 +5367,18 @@ export class ArkWorldBuilder {
     beachStoneProto.parent = this.worldRoot;
     this.staticMeshes.push(beachStoneProto);
 
-    // Highland metal-node boulder: dark iron-basalt rock + gleaming gold-bronze metallic ore veins
-    const metalRockMat = this.createLitMat("ark-metal-node-rock-mat", "#464d54", 4, false);
-    metalRockMat.specularColor = Color3.FromHexString("#7b838c");
-    metalRockMat.specularPower = 26;
+    // Highland metal-node boulder: sculpted dark iron-stone rock + gleaming textured bronze-gold ore veins
+    const metalRockMat = this.createLitMat("ark-metal-node-rock-mat", "#596168", 4, false);
+    metalRockMat.diffuseTexture = stoneTex.albedoTex;
+    metalRockMat.bumpTexture = stoneTex.normalTex;
+    metalRockMat.specularColor = new Color3(0.14, 0.15, 0.17);
+    metalRockMat.specularPower = 22;
     const metalRockProto = CreateIcoSphere(
       "ark-metal-node-rock-proto",
-      { radius: 1.08, subdivisions: 1, flat: true },
+      { radius: 1.08, subdivisions: 1, flat: false },
       this.scene,
     );
+    sculptOrganicRockMesh(metalRockProto, 319, 0.2, 0.16, 0.18, 0.16, 0.28);
     metalRockProto.scaling.set(1.22, 0.92, 1.08);
     metalRockProto.material = metalRockMat;
     metalRockProto.isPickable = false;
@@ -3842,10 +5386,12 @@ export class ArkWorldBuilder {
     metalRockProto.parent = this.worldRoot;
     this.staticMeshes.push(metalRockProto);
 
-    const metalVeinMat = this.createLitMat("ark-metal-node-vein-mat", "#d4ae58", 4, false);
-    metalVeinMat.specularColor = Color3.FromHexString("#ffe6a0");
-    metalVeinMat.specularPower = 48;
-    metalVeinMat.emissiveColor = Color3.FromHexString("#2e2108");
+    const metalVeinMat = this.createLitMat("ark-metal-node-vein-mat", "#dec172", 4, false);
+    metalVeinMat.diffuseTexture = metalOreTex.albedoTex;
+    metalVeinMat.bumpTexture = metalOreTex.normalTex;
+    metalVeinMat.specularColor = Color3.FromHexString("#ffebb0");
+    metalVeinMat.specularPower = 54;
+    metalVeinMat.emissiveColor = Color3.FromHexString("#221706");
     const veinParts: Mesh[] = [];
     const veinOffsets: readonly [number, number, number, number, number, number][] = [
       [0.48, 0.42, 0.36, 0.44, 0.24, 0.34],
@@ -3858,9 +5404,10 @@ export class ArkWorldBuilder {
       if (!vo) continue;
       const chunk = CreateIcoSphere(
         `ark-metal-vein-part-${String(i)}`,
-        { radius: 1, subdivisions: 0, flat: true },
+        { radius: 1, subdivisions: 1, flat: false },
         this.scene,
       );
+      sculptOrganicRockMesh(chunk, 401 + i * 29, 0.22, 0.18, 0.22, 0.18, 0.1);
       chunk.position.set(vo[0], vo[1], vo[2]);
       chunk.scaling.set(vo[3], vo[4], vo[5]);
       chunk.computeWorldMatrix(true);
@@ -3871,7 +5418,7 @@ export class ArkWorldBuilder {
       mergedVein ??
       CreateIcoSphere(
         "ark-metal-node-vein-proto",
-        { radius: 0.42, subdivisions: 0, flat: true },
+        { radius: 0.42, subdivisions: 2, flat: false },
         this.scene,
       );
     metalVeinProto.name = "ark-metal-node-vein-proto";
@@ -4065,7 +5612,7 @@ export class ArkWorldBuilder {
     const diamondMat = this.createEmissiveMat("ark-death-diamond-mat", "#80ffba", true);
     const diamond = CreateIcoSphere(
       "ark-death-diamond",
-      { radius: 0.48, subdivisions: 0, flat: true },
+      { radius: 0.48, subdivisions: 1, flat: true },
       this.scene,
     );
     diamond.scaling.set(0.75, 1.35, 0.75);
@@ -4292,6 +5839,7 @@ export class ArkWorldBuilder {
       this.underwaterCausticsMesh.setEnabled(underwater);
       this.underwaterBubblesRoot.setEnabled(underwater);
       this.waterMat.backFaceCulling = !underwater;
+      this.waterReflectionFresnel.isEnabled = !underwater;
       if (underwater) {
         this.waterMat.emissiveColor.copyFrom(COLOR_UNDERWATER_WATER_EMISSIVE);
         if (this.lastSunEnabled !== false) {
@@ -4373,7 +5921,7 @@ export class ArkWorldBuilder {
       for (let i = 0; i < UNDERWATER_BUBBLE_COUNT; i += 1) {
         const life = (elapsedSeconds * 0.38 + i / UNDERWATER_BUBBLE_COUNT) % 1;
         const distT = ((i * 7) % UNDERWATER_BUBBLE_COUNT) / (UNDERWATER_BUBBLE_COUNT - 1);
-        const ahead = 1.65 + distT * 2.85;
+        const ahead = 1.85 + distT * 2.6;
         const sideRatio = ((i % 6) - 2.5) / 2.5;
         const side =
           sideRatio * (0.45 + ahead * 0.3) + Math.sin(elapsedSeconds * 2.3 + i * 1.7) * 0.09;
@@ -4387,7 +5935,7 @@ export class ArkWorldBuilder {
         const by = Math.min(surfaceCeiling, Math.max(floorLocal, startBy + life * riseSpan));
 
         const fade = life > 0.85 ? 1 - (life - 0.85) * 2.5 : 1;
-        const s = (0.84 + (i % 4) * 0.125) * fade;
+        const s = (0.58 + (i % 4) * 0.11) * fade;
         writeTrsToBuffer(this.underwaterBubbleMatrices, i, bx, by, bz, 0, 0, 0, s, s, s);
       }
       this.underwaterBubblesMesh.thinInstanceBufferUpdated("matrix");
@@ -4408,12 +5956,12 @@ export class ArkWorldBuilder {
       this.lastTerrainWet = wetNow;
       if (wetNow) {
         this.terrainMat.diffuseColor.copyFrom(COLOR_TERRAIN_WET);
-        this.terrainMat.specularColor.copyFrom(COLOR_WET_SPEC);
-        this.terrainMat.specularPower = 28;
+        this.terrainMat.specularColor.copyFrom(COLOR_TERRAIN_WET_SPEC);
+        this.terrainMat.specularPower = 24;
       } else {
         this.terrainMat.diffuseColor.copyFrom(COLOR_TERRAIN_DRY);
-        this.terrainMat.specularColor.copyFrom(COLOR_LOW_SPEC);
-        this.terrainMat.specularPower = 14;
+        this.terrainMat.specularColor.copyFrom(COLOR_TERRAIN_DRY_SPEC);
+        this.terrainMat.specularPower = 10;
       }
     }
 
@@ -4547,15 +6095,32 @@ export class ArkWorldBuilder {
     this.scene.fogEnd = fogEnd;
     this.scene.environmentIntensity = envIntensity;
 
-    this.cloudMat.diffuseColor.copyFrom(SCRATCH_CLOUD);
     const cloudNightBlend = clamp01(moonVis);
-    Color3.LerpToRef(SCRATCH_HORIZON, SCRATCH_CLOUD, 0.55, SCRATCH_CLOUD_EMISSIVE);
+    Color3.LerpToRef(SCRATCH_CLOUD, SCRATCH_HORIZON, 0.18, SCRATCH_CLOUD_EMISSIVE);
     SCRATCH_CLOUD_EMISSIVE.scaleToRef(
-      lerp(0.42, 0.24, cloudNightBlend),
+      lerp(1.0, 0.56, cloudNightBlend),
       this.cloudMat.emissiveColor,
     );
-    this.cloudMat.alpha = lerp(0.85, 0.44, cloudNightBlend);
+    this.cloudMat.alpha = lerp(0.92, 0.42, cloudNightBlend);
+    this.sunCoronaMat.emissiveColor.copyFrom(SCRATCH_SUN_COL);
+    this.sunCoronaMat.alpha = clamp01(sunVis) * (weather === "fog" ? 0.35 : 0.92);
     this.waterMat.diffuseColor.copyFrom(SCRATCH_WATER);
+    const weatherWaterDim = weather === "rain" ? 0.62 : weather === "fog" ? 0.78 : 1;
+    const twilightMix = clamp01((0.9 - sunVis) / 0.9);
+    Color3.LerpToRef(
+      COLOR_WATER_FRESNEL_LEFT,
+      SCRATCH_HORIZON,
+      twilightMix * 0.45,
+      this.waterReflectionFresnel.leftColor,
+    );
+    this.waterReflectionFresnel.leftColor.scaleInPlace(
+      lerp(1, 0.34, cloudNightBlend) * weatherWaterDim,
+    );
+    Color3.LerpToRef(COLOR_WATER_SPEC_DAY, SCRATCH_SUN_COL, twilightMix * 0.45, SCRATCH_WATER_SPEC);
+    SCRATCH_WATER_SPEC.scaleToRef(
+      lerp(1, 0.42, cloudNightBlend) * weatherWaterDim,
+      this.waterMat.specularColor,
+    );
 
     this.hemiLight.diffuse.copyFrom(SCRATCH_HEMI_DIFF);
     this.hemiLight.groundColor.copyFrom(SCRATCH_HEMI_GND);
@@ -4658,7 +6223,7 @@ export class ArkWorldBuilder {
 
   private disposeStructureVisual(visual: StructureVisual): void {
     for (const sm of visual.shadowMeshes) {
-      this.removeShadowCaster(sm);
+      this.removeStructureShadowCaster(sm);
     }
     visual.shadowMeshes.length = 0;
     visual.instance?.dispose();
@@ -4709,8 +6274,12 @@ export class ArkWorldBuilder {
     }
     this.explorerNoteVisuals.clear();
 
-    this.propShadowsMesh.thinInstanceCount = 0;
+    this.commitDynamicThinInstanceMesh(this.propShadowsMesh, 0);
     this.propShadowsDirty = true;
+    this.grassTuftsDirty = true;
+    this.groundClutterDirty = true;
+    this.lastPropFilterX = Number.NaN;
+    this.lastPropFilterZ = Number.NaN;
     this.shadowCastersDirty = true;
     this.lastShadowFilterX = Number.NaN;
     this.lastShadowFilterZ = Number.NaN;
@@ -4730,11 +6299,11 @@ export class ArkWorldBuilder {
       case "jungle-tree":
         return 48;
       case "island-boulder":
-        return 40;
+        return 36;
       case "berry-bush":
-        return 48;
+        return 40;
       case "beach-stone":
-        return 32;
+        return 24;
       case "metal-node":
         return 16;
       case "silica-pearl":
@@ -4742,34 +6311,7 @@ export class ArkWorldBuilder {
     }
   }
 
-  private registerResourceBatchShadowCasters(batch: ResourceNodeBatch): void {
-    const maxParts =
-      batch.key === "palm-tree" || batch.key === "jungle-tree"
-        ? 3
-        : batch.key === "island-boulder"
-          ? 1
-          : 0;
-    if (maxParts <= 0 || batch.parts.length === 0) {
-      return;
-    }
-    const sorted = [...batch.parts].sort(
-      (a, b) => b.mesh.getTotalVertices() - a.mesh.getTotalVertices(),
-    );
-    const limit = Math.min(maxParts, sorted.length);
-    for (let i = 0; i < limit; i += 1) {
-      const part = sorted[i];
-      if (!part) continue;
-      this.addStaticShadowCaster(part.mesh);
-      batch.shadowMeshes.push(part.mesh);
-    }
-  }
-
   private disposeResourceBatch(batch: ResourceNodeBatch): void {
-    for (const sm of batch.shadowMeshes) {
-      this.removeStaticShadowCaster(sm);
-    }
-    batch.shadowMeshes.length = 0;
-
     for (const shaker of batch.shakers) {
       shaker.instance?.dispose();
       for (const m of shaker.meshes) {
@@ -4779,45 +6321,69 @@ export class ArkWorldBuilder {
     }
     batch.shakers.length = 0;
 
+    // Dispose owned procedural fallback meshes before templateInstance
+    for (const m of batch.ownedMeshes) {
+      if (!m.isDisposed()) {
+        m.dispose();
+      }
+    }
+    batch.ownedMeshes.length = 0;
+
     if (batch.templateInstance) {
       batch.templateInstance.dispose();
     }
-    for (const m of batch.ownedMeshes) {
-      m.dispose();
-    }
-    batch.ownedMeshes.length = 0;
 
     // Prototype meshes not owned by the batch (e.g. beachStoneProto) are reset & hidden cleanly
     for (const part of batch.parts) {
       if (!part.mesh.isDisposed()) {
         part.mesh.thinInstanceCount = 0;
+        part.mesh.isVisible = false;
         part.mesh.setEnabled(false);
       }
     }
+    batch.parts.length = 0;
+    batch.visuals.length = 0;
+    batch.activeCount = 0;
   }
 
-  private makeBatchedPart(mesh: Mesh, capacity: number): BatchedMeshPart {
+  private createBatchedPart(
+    mesh: Mesh,
+    capacity: number,
+    makeUniqueGeometry: boolean,
+  ): BatchedMeshPart {
+    if (makeUniqueGeometry) {
+      // Detach ThinInstance world0..3 vertex buffers from AssetContainer's shared Geometry
+      mesh.makeGeometryUnique();
+    }
     mesh.isPickable = false;
-    mesh.alwaysSelectAsActiveMesh = true;
+    mesh.alwaysSelectAsActiveMesh = false;
     mesh.computeWorldMatrix(true);
     const localMat = mesh.getWorldMatrix().clone();
     const invLocalMat =
       Math.abs(localMat.determinant()) > 1e-8 ? localMat.clone().invert() : Matrix.Identity();
     mesh.freezeWorldMatrix();
 
-    const buffer = new Float32Array(capacity * 16);
+    const safeCap = Math.max(1, capacity);
+    const buffer = new Float32Array(safeCap * 16);
+    mesh.thinInstanceCount = 0;
     mesh.thinInstanceSetBuffer("matrix", buffer, 16, false);
     mesh.thinInstanceCount = 0;
+    mesh.isVisible = false;
     mesh.setEnabled(false);
-    return { mesh, localMat, invLocalMat, buffer };
+    return {
+      mesh,
+      localMat,
+      invLocalMat,
+      buffer,
+    };
   }
 
   private createResourceBatch(key: ResourceBatchKey): ResourceNodeBatch {
-    const capacity = this.getInitialBatchCapacity(key);
     const modelId: ArkModelId | null =
       key === "beach-stone" || key === "metal-node" || key === "silica-pearl" ? null : key;
+    const capacity = this.getInitialBatchCapacity(key);
 
-    // Prefer compiled .glb ThinInstance batch when loaded
+    // Prefer compiled .glb single-mesh ThinInstance batch when loaded (zero quadrant clones)
     if (modelId && this.catalog.isLoaded(modelId)) {
       const templateInstance = this.catalog.instantiate(modelId, {
         namePrefix: `ark-batch-${key}`,
@@ -4844,63 +6410,61 @@ export class ArkWorldBuilder {
 
         const parts: BatchedMeshPart[] = [];
         for (const m of renderMeshes) {
-          parts.push(this.makeBatchedPart(m, capacity));
+          parts.push(this.createBatchedPart(m, capacity, true));
         }
         templateInstance.freeze();
 
-        const batch: ResourceNodeBatch = {
+        return {
           key,
           modelId,
           usingCompiled: true,
           templateInstance,
           ownedMeshes: [],
           parts,
-          shadowMeshes: [],
-          shakers: [],
+          visuals: [],
           capacity,
-          count: 0,
+          activeCount: 0,
           dirty: false,
+          shakers: [],
         };
-        this.registerResourceBatchShadowCasters(batch);
-        return batch;
       }
     }
 
-    // Procedural fallback ThinInstance batch (used for beach-stone always, or before .glb finishes loading)
+    // Procedural fallback single-mesh ThinInstance batch (used for beach-stone/metal/pearl always, or before .glb loads)
     const ownedMeshes: Mesh[] = [];
     const parts: BatchedMeshPart[] = [];
 
     if (key === "beach-stone") {
       this.beachStoneProto.position.set(0, 0.16, 0);
       this.beachStoneProto.scaling.set(1.3, 0.56, 1.05);
-      parts.push(this.makeBatchedPart(this.beachStoneProto, capacity));
+      parts.push(this.createBatchedPart(this.beachStoneProto, capacity, false));
     } else if (key === "metal-node") {
       this.metalRockProto.position.set(0, 0.62, 0);
       this.metalRockProto.scaling.set(1.22, 0.92, 1.08);
-      parts.push(this.makeBatchedPart(this.metalRockProto, capacity));
+      parts.push(this.createBatchedPart(this.metalRockProto, capacity, false));
 
       this.metalVeinProto.position.set(0, 0.62, 0);
       this.metalVeinProto.scaling.set(1, 1, 1);
-      parts.push(this.makeBatchedPart(this.metalVeinProto, capacity));
+      parts.push(this.createBatchedPart(this.metalVeinProto, capacity, false));
     } else if (key === "silica-pearl") {
       this.pearlShellProto.position.set(0, 0, 0);
       this.pearlShellProto.scaling.set(1, 1, 1);
-      parts.push(this.makeBatchedPart(this.pearlShellProto, capacity));
+      parts.push(this.createBatchedPart(this.pearlShellProto, capacity, false));
 
       this.pearlCoreProto.position.set(0, 0.28, 0.04);
       this.pearlCoreProto.scaling.set(1, 1, 1);
-      parts.push(this.makeBatchedPart(this.pearlCoreProto, capacity));
+      parts.push(this.createBatchedPart(this.pearlCoreProto, capacity, false));
     } else if (key === "island-boulder" && this.boulderProto) {
       this.boulderProto.position.set(0, 0.58, 0);
       this.boulderProto.scaling.set(1.18, 0.86, 1.04);
-      parts.push(this.makeBatchedPart(this.boulderProto, capacity));
+      parts.push(this.createBatchedPart(this.boulderProto, capacity, false));
     } else if (key === "berry-bush" && this.bushFoliageProto && this.bushBerryProto) {
       this.bushFoliageProto.position.set(0, 0.44, 0);
       this.bushFoliageProto.scaling.set(1.24, 0.78, 1.18);
-      parts.push(this.makeBatchedPart(this.bushFoliageProto, capacity));
+      parts.push(this.createBatchedPart(this.bushFoliageProto, capacity, false));
 
       this.bushBerryProto.position.set(0.32, 0.72, 0.24);
-      parts.push(this.makeBatchedPart(this.bushBerryProto, capacity));
+      parts.push(this.createBatchedPart(this.bushBerryProto, capacity, false));
     } else if (key === "jungle-tree") {
       const trunk = CreateCylinder(
         "ark-batch-fb-jungle-trunk",
@@ -4933,9 +6497,9 @@ export class ArkWorldBuilder {
 
       ownedMeshes.push(trunk, lowerCanopy, upperCanopy);
       parts.push(
-        this.makeBatchedPart(trunk, capacity),
-        this.makeBatchedPart(lowerCanopy, capacity),
-        this.makeBatchedPart(upperCanopy, capacity),
+        this.createBatchedPart(trunk, capacity, false),
+        this.createBatchedPart(lowerCanopy, capacity, false),
+        this.createBatchedPart(upperCanopy, capacity, false),
       );
     } else {
       const trunk = CreateCylinder(
@@ -4959,24 +6523,25 @@ export class ArkWorldBuilder {
       crown.parent = this.worldRoot;
 
       ownedMeshes.push(trunk, crown);
-      parts.push(this.makeBatchedPart(trunk, capacity), this.makeBatchedPart(crown, capacity));
+      parts.push(
+        this.createBatchedPart(trunk, capacity, false),
+        this.createBatchedPart(crown, capacity, false),
+      );
     }
 
-    const batch: ResourceNodeBatch = {
+    return {
       key,
       modelId,
       usingCompiled: false,
       templateInstance: null,
       ownedMeshes,
       parts,
-      shadowMeshes: [],
-      shakers: [],
+      visuals: [],
       capacity,
-      count: 0,
+      activeCount: 0,
       dirty: false,
+      shakers: [],
     };
-    this.registerResourceBatchShadowCasters(batch);
-    return batch;
   }
 
   private getOrCreateResourceBatch(key: ResourceBatchKey): ResourceNodeBatch {
@@ -4992,64 +6557,74 @@ export class ArkWorldBuilder {
     if (neededCount <= batch.capacity) {
       return;
     }
-    let nextCap = batch.capacity;
+    let nextCap = Math.max(1, batch.capacity);
     while (nextCap < neededCount) {
       nextCap *= 2;
     }
     for (const part of batch.parts) {
+      part.mesh.thinInstanceCount = 0;
+      part.mesh.isVisible = false;
+      part.mesh.setEnabled(false);
       const nextBuf = new Float32Array(nextCap * 16);
-      nextBuf.set(part.buffer);
       part.buffer = nextBuf;
       part.mesh.thinInstanceSetBuffer("matrix", nextBuf, 16, false);
+      part.mesh.thinInstanceCount = 0;
     }
     batch.capacity = nextCap;
   }
 
-  private writeBatchSlotMatrix(
-    batch: ResourceNodeBatch,
-    slotIndex: number,
-    visual: ResourceNodeVisual,
-    visible: boolean,
-  ): void {
-    const offset = slotIndex * 16;
-    if (!visible) {
+  private rebuildResourceBatch(batch: ResourceNodeBatch, playerX: number, playerZ: number): void {
+    batch.dirty = false;
+    const visuals = batch.visuals;
+    const totalVisuals = visuals.length;
+    if (totalVisuals === 0 || batch.parts.length === 0) {
+      batch.activeCount = 0;
       for (const part of batch.parts) {
-        part.buffer.fill(0, offset, offset + 16);
+        this.commitDynamicThinInstanceMesh(part.mesh, 0);
       }
-      batch.dirty = true;
       return;
     }
 
-    const yOffset =
-      batch.usingCompiled && batch.modelId === "island-boulder" ? -0.08 * visual.baseScale : 0;
-    SCRATCH_SCALE.set(visual.baseScale, visual.baseScale, visual.baseScale);
-    Quaternion.FromEulerAnglesToRef(0, visual.baseYaw, 0, SCRATCH_QUAT);
-    SCRATCH_POS.set(visual.baseX, visual.baseY + yOffset, visual.baseZ);
-    Matrix.ComposeToRef(SCRATCH_SCALE, SCRATCH_QUAT, SCRATCH_POS, SCRATCH_NODE_MATRIX);
+    this.ensureBatchCapacity(batch, totalVisuals);
+    const cullRadius = RESOURCE_PROP_CULL_RADIUS_BY_KEY[batch.key];
+    const cullRadiusSq = cullRadius * cullRadius;
+    let activeCount = 0;
 
-    for (const part of batch.parts) {
-      // M_thin = M_local * M_node * inv(M_local) preserves glTF handedness & local offsets identically
-      part.localMat.multiplyToRef(SCRATCH_NODE_MATRIX, SCRATCH_TEMP_MATRIX);
-      SCRATCH_TEMP_MATRIX.multiplyToRef(part.invLocalMat, SCRATCH_MATRIX);
-      SCRATCH_MATRIX.copyToArray(part.buffer, offset);
-    }
-    batch.dirty = true;
-  }
-
-  private flushDirtyResourceBatches(): void {
-    for (const batch of this.resourceBatches.values()) {
-      if (!batch.dirty) {
+    for (let i = 0; i < totalVisuals; i += 1) {
+      const visual = visuals[i];
+      if (!visual || visual.lastDepleted || !visual.lastShakeZero) {
         continue;
       }
-      batch.dirty = false;
-      const enabled = batch.count > 0;
-      for (const part of batch.parts) {
-        part.mesh.setEnabled(enabled);
-        if (enabled) {
-          part.mesh.thinInstanceCount = batch.count;
-          part.mesh.thinInstanceBufferUpdated("matrix");
-        }
+      const dx = visual.baseX - playerX;
+      const dz = visual.baseZ - playerZ;
+      if (dx * dx + dz * dz > cullRadiusSq) {
+        continue;
       }
+
+      const yOffset =
+        batch.usingCompiled && batch.modelId === "island-boulder" ? -0.08 * visual.baseScale : 0;
+      SCRATCH_SCALE.set(visual.baseScale, visual.baseScale, visual.baseScale);
+      Quaternion.FromEulerAnglesToRef(0, visual.baseYaw, 0, SCRATCH_QUAT);
+      SCRATCH_POS.set(visual.baseX, visual.baseY + yOffset, visual.baseZ);
+      Matrix.ComposeToRef(SCRATCH_SCALE, SCRATCH_QUAT, SCRATCH_POS, SCRATCH_NODE_MATRIX);
+
+      const offset = activeCount * 16;
+      for (let p = 0; p < batch.parts.length; p += 1) {
+        const part = batch.parts[p];
+        if (!part) continue;
+        // M_thin = M_local * M_node * inv(M_local) preserves glTF handedness & local offsets identically
+        part.localMat.multiplyToRef(SCRATCH_NODE_MATRIX, SCRATCH_TEMP_MATRIX);
+        SCRATCH_TEMP_MATRIX.multiplyToRef(part.invLocalMat, SCRATCH_MATRIX);
+        SCRATCH_MATRIX.copyToArray(part.buffer, offset);
+      }
+      activeCount += 1;
+    }
+
+    batch.activeCount = activeCount;
+    for (let p = 0; p < batch.parts.length; p += 1) {
+      const part = batch.parts[p];
+      if (!part) continue;
+      this.commitDynamicThinInstanceMesh(part.mesh, activeCount);
     }
   }
 
@@ -5073,25 +6648,19 @@ export class ArkWorldBuilder {
     const nextBatch = this.createResourceBatch(key);
     this.resourceBatches.set(key, nextBatch);
 
-    // Repopulate every existing node of this batchKey into the new compiled ThinInstance batch
+    // Repopulate every existing node of this batchKey into the single distance-filtered batch
     for (const visual of this.nodeVisuals.values()) {
       if (visual.batchKey !== key) {
         continue;
       }
-      const slot = nextBatch.count;
-      nextBatch.count += 1;
-      this.ensureBatchCapacity(nextBatch, nextBatch.count);
-      visual.slotIndex = slot;
-
-      const isVisibleStatic = !visual.lastDepleted && visual.lastShakeZero;
-      this.writeBatchSlotMatrix(nextBatch, slot, visual, isVisibleStatic);
-
+      nextBatch.visuals.push(visual);
       if (!visual.lastDepleted && !visual.lastShakeZero) {
-        const shaker = this.acquireShaker(nextBatch, visual);
-        visual.activeShaker = shaker;
+        visual.activeShaker = this.acquireShaker(nextBatch, visual);
       }
     }
-    this.flushDirtyResourceBatches();
+    const refX = Number.isNaN(this.lastPropFilterX) ? PLAYER_SPAWN.x : this.lastPropFilterX;
+    const refZ = Number.isNaN(this.lastPropFilterZ) ? PLAYER_SPAWN.z : this.lastPropFilterZ;
+    this.rebuildResourceBatch(nextBatch, refX, refZ);
   }
 
   private createPooledShaker(batch: ResourceNodeBatch, poolIndex: number): PooledShakerVisual {
@@ -5207,9 +6776,6 @@ export class ArkWorldBuilder {
     const modelId = getResourceModelId(node.kind, node.x, node.z);
     const batchKey = getResourceBatchKey(node.kind, node.x, node.z);
     const batch = this.getOrCreateResourceBatch(batchKey);
-    const slotIndex = batch.count;
-    batch.count += 1;
-    this.ensureBatchCapacity(batch, batch.count);
     const renderPos = computeSightlineSafeRenderPos(node.kind, node.x, node.y, node.z);
 
     const visual: ResourceNodeVisual = {
@@ -5217,7 +6783,6 @@ export class ArkWorldBuilder {
       kind: node.kind,
       modelId,
       batchKey,
-      slotIndex,
       baseX: renderPos.x,
       baseY: renderPos.y,
       baseZ: renderPos.z,
@@ -5228,8 +6793,8 @@ export class ArkWorldBuilder {
       activeShaker: null,
     };
 
-    const showStatic = !node.depleted && visual.lastShakeZero;
-    this.writeBatchSlotMatrix(batch, slotIndex, visual, showStatic);
+    batch.visuals.push(visual);
+    batch.dirty = true;
     if (!node.depleted && !visual.lastShakeZero) {
       visual.activeShaker = this.acquireShaker(batch, visual);
       this.activeShakingCount += 1;
@@ -5266,11 +6831,10 @@ export class ArkWorldBuilder {
         if (node.depleted) {
           this.releaseShaker(visual);
           visual.lastShakeZero = true;
-          this.writeBatchSlotMatrix(batch, visual.slotIndex, visual, false);
         } else {
           visual.lastShakeZero = node.hitShake <= 0.001;
-          this.writeBatchSlotMatrix(batch, visual.slotIndex, visual, visual.lastShakeZero);
         }
+        batch.dirty = true;
         this.propShadowsDirty = true;
       }
 
@@ -5278,9 +6842,9 @@ export class ArkWorldBuilder {
         if (node.hitShake > 0.001) {
           shakingNow += 1;
           if (visual.lastShakeZero) {
-            this.writeBatchSlotMatrix(batch, visual.slotIndex, visual, false);
             visual.activeShaker = this.acquireShaker(batch, visual);
             visual.lastShakeZero = false;
+            batch.dirty = true;
           }
           if (visual.activeShaker) {
             const wobble = Math.sin(elapsedSeconds * 46) * node.hitShake * 0.15;
@@ -5288,14 +6852,13 @@ export class ArkWorldBuilder {
           }
         } else if (!visual.lastShakeZero) {
           this.releaseShaker(visual);
-          this.writeBatchSlotMatrix(batch, visual.slotIndex, visual, true);
           visual.lastShakeZero = true;
+          batch.dirty = true;
         }
       }
     }
 
     this.activeShakingCount = shakingNow;
-    this.flushDirtyResourceBatches();
   }
 
   private upgradeStructureVisual(visual: StructureVisual): void {
@@ -5308,7 +6871,7 @@ export class ArkWorldBuilder {
       return;
     }
     for (const sm of visual.shadowMeshes) {
-      this.removeShadowCaster(sm);
+      this.removeStructureShadowCaster(sm);
     }
     visual.shadowMeshes.length = 0;
     for (const fb of visual.fallbackMeshes) {
@@ -5331,17 +6894,18 @@ export class ArkWorldBuilder {
       } else if (visual.kind === "refining-forge" && mesh.name.includes("ForgeEmber")) {
         visual.flameMeshes.push(mesh);
         mesh.setEnabled(visual.lastLit);
-      } else if (mesh.getTotalVertices() > 0) {
+      } else if (isEligibleStructureShadowMesh(mesh)) {
         shadowCandidates.push(mesh);
       }
     }
-    const maxStructCasters = visual.kind === "thatch-hut" || visual.kind === "wood-shelter" ? 3 : 2;
-    shadowCandidates.sort((a, b) => b.getTotalVertices() - a.getTotalVertices());
+    // Primary-hull-only shadow casters: top 1 largest opaque hull for every placed structure/station
+    const maxStructCasters = 1;
+    shadowCandidates.sort((a, b) => computeMeshShadowHullScore(b) - computeMeshShadowHullScore(a));
     const casterCount = Math.min(maxStructCasters, shadowCandidates.length);
     for (let i = 0; i < casterCount; i += 1) {
       const caster = shadowCandidates[i];
       if (!caster) continue;
-      this.addShadowCaster(caster);
+      this.addStructureShadowCaster(caster);
       visual.shadowMeshes.push(caster);
     }
 
@@ -5396,6 +6960,7 @@ export class ArkWorldBuilder {
       return visual;
     }
 
+    const maxFallbackCasters = 1;
     const registerPart = (mesh: Mesh, castShadow = false, freeze = true): void => {
       mesh.isPickable = false;
       mesh.receiveShadows = true;
@@ -5405,8 +6970,8 @@ export class ArkWorldBuilder {
         mesh.freezeWorldMatrix();
       }
       visual.fallbackMeshes.push(mesh);
-      if (castShadow && visual.shadowMeshes.length < 2) {
-        this.addShadowCaster(mesh);
+      if (castShadow && visual.shadowMeshes.length < maxFallbackCasters) {
+        this.addStructureShadowCaster(mesh);
         visual.shadowMeshes.push(mesh);
       }
     };
@@ -5746,6 +7311,7 @@ export class ArkWorldBuilder {
         visual = this.createStructureVisual(st);
         this.structureVisuals.set(st.id, visual);
         this.propShadowsDirty = true;
+        this.grassTuftsDirty = true;
       }
 
       if (st.kind === "campfire" || st.kind === "refining-forge") {
@@ -5811,16 +7377,16 @@ export class ArkWorldBuilder {
         this.disposeStructureVisual(visual);
         this.structureVisuals.delete(id);
         this.propShadowsDirty = true;
+        this.grassTuftsDirty = true;
       }
     }
 
     const nightWeight = clamp01(1 - this.lastSunVisible);
     const fireLightActive = hasNearbyFire && !player.underwater;
     if (fireLightActive) {
-      if (!this.campfireLight.isEnabled()) {
-        this.campfireLight.setEnabled(true);
+      if (!this.campfireLightActive) {
+        this.campfireLightActive = true;
         this.pointLightToggleGeneration += 1;
-        this.catalog.resyncContainerLights(this.campfireLight);
       }
       this.campfireLight.position.set(nearestFireX, nearestFireY + 1.35, nearestFireZ);
       const baseIntensity = lerp(
@@ -5828,17 +7394,21 @@ export class ArkWorldBuilder {
         CAMPFIRE_NIGHT_BASE_INTENSITY,
         nightWeight,
       );
-      const flickerAmp = lerp(0.22, 0.72, nightWeight);
+      const flickerAmp = lerp(0.24, 1.0, nightWeight);
       const rawIntensity =
         baseIntensity +
-        (Math.sin(elapsedSeconds * 13.5) * 0.08 + Math.sin(elapsedSeconds * 21.3) * 0.05) *
+        (Math.sin(elapsedSeconds * 13.5) * 0.14 + Math.sin(elapsedSeconds * 21.3) * 0.08) *
           flickerAmp;
-      this.campfireLight.intensity = Math.min(1.18, rawIntensity);
-      this.firePoolMat.alpha = lerp(0.45, 0.78, nightWeight);
-    } else if (this.campfireLight.isEnabled()) {
-      this.campfireLight.setEnabled(false);
-      this.pointLightToggleGeneration += 1;
-      this.catalog.resyncContainerLights(this.campfireLight);
+      this.campfireLight.intensity = Math.min(CAMPFIRE_MAX_INTENSITY, rawIntensity);
+      this.firePoolMat.alpha = lerp(0.45, 0.84, nightWeight);
+    } else if (this.campfireLightActive || this.campfireLight.intensity !== 0) {
+      const wasActive = this.campfireLightActive;
+      this.campfireLightActive = false;
+      this.campfireLight.intensity = 0;
+      this.campfireLight.position.set(0, -100, 0);
+      if (wasActive) {
+        this.pointLightToggleGeneration += 1;
+      }
     }
 
     const showCampParticles = hasNearbyCampfire && !player.underwater;
@@ -5894,10 +7464,9 @@ export class ArkWorldBuilder {
       activeSlot.itemId === "torch";
 
     if (holdingTorch) {
-      if (!this.torchLight.isEnabled()) {
-        this.torchLight.setEnabled(true);
+      if (!this.torchLightActive) {
+        this.torchLightActive = true;
         this.pointLightToggleGeneration += 1;
-        this.catalog.resyncContainerLights(this.torchLight);
       }
       const sinYaw = Math.sin(snapshot.player.yaw);
       const cosYaw = Math.cos(snapshot.player.yaw);
@@ -5910,13 +7479,17 @@ export class ArkWorldBuilder {
       const flickerAmp = lerp(0.25, 1.0, nightWeight);
       const rawIntensity =
         baseIntensity +
-        (Math.sin(elapsedSeconds * 16.2) * 0.09 + Math.sin(elapsedSeconds * 24.7) * 0.05) *
+        (Math.sin(elapsedSeconds * 16.2) * 0.12 + Math.sin(elapsedSeconds * 24.7) * 0.07) *
           flickerAmp;
-      this.torchLight.intensity = Math.min(1.18, rawIntensity);
-    } else if (this.torchLight.isEnabled()) {
-      this.torchLight.setEnabled(false);
-      this.pointLightToggleGeneration += 1;
-      this.catalog.resyncContainerLights(this.torchLight);
+      this.torchLight.intensity = Math.min(TORCH_MAX_INTENSITY, rawIntensity);
+    } else if (this.torchLightActive || this.torchLight.intensity !== 0) {
+      const wasActive = this.torchLightActive;
+      this.torchLightActive = false;
+      this.torchLight.intensity = 0;
+      this.torchLight.position.set(0, -100, 0);
+      if (wasActive) {
+        this.pointLightToggleGeneration += 1;
+      }
     }
   }
 
@@ -6075,6 +7648,8 @@ export class ArkWorldBuilder {
 
     const visual: ExplorerNoteVisual = {
       id: note.id,
+      baseX: note.x,
+      baseZ: note.z,
       root,
       auraMesh,
       instance: null,
@@ -6082,6 +7657,7 @@ export class ArkWorldBuilder {
       glyphMeshes: [],
       usingCompiled: false,
       lastDiscovered: note.discovered,
+      lastInRange: true,
     };
 
     if (this.catalog.isLoaded("explorer-note")) {
@@ -6101,7 +7677,7 @@ export class ArkWorldBuilder {
 
     const glyph = CreateIcoSphere(
       `ark-fb-note-glyph-${note.id}`,
-      { radius: 0.16, subdivisions: 0, flat: true },
+      { radius: 0.16, subdivisions: 1, flat: true },
       this.scene,
     );
     glyph.position.y = 0.92;
@@ -6115,7 +7691,11 @@ export class ArkWorldBuilder {
     return visual;
   }
 
-  private syncExplorerNotes(notes: readonly ExplorerNoteSnapshot[], elapsedSeconds: number): void {
+  private syncExplorerNotes(
+    notes: readonly ExplorerNoteSnapshot[],
+    player: ArkSnapshot["player"],
+    elapsedSeconds: number,
+  ): void {
     for (let i = 0; i < notes.length; i += 1) {
       const note = notes[i];
       if (!note) continue;
@@ -6124,6 +7704,13 @@ export class ArkWorldBuilder {
         visual = this.createExplorerNoteVisual(note);
         this.explorerNoteVisuals.set(note.id, visual);
       }
+      const dx = visual.baseX - player.x;
+      const dz = visual.baseZ - player.z;
+      const inRange = dx * dx + dz * dz <= EXPLORER_NOTE_CULL_DIST_SQ;
+      if (inRange !== visual.lastInRange) {
+        visual.lastInRange = inRange;
+        visual.root.setEnabled(inRange);
+      }
       if (note.discovered !== visual.lastDiscovered) {
         visual.lastDiscovered = note.discovered;
         visual.auraMesh.setEnabled(!note.discovered);
@@ -6131,19 +7718,35 @@ export class ArkWorldBuilder {
           g.setEnabled(!note.discovered);
         }
       }
-      if (!note.discovered) {
+      if (inRange && !note.discovered) {
         const pulse = 0.92 + Math.sin(elapsedSeconds * 2.8 + i * 1.4) * 0.12;
         visual.auraMesh.scaling.set(pulse, 1, pulse);
       }
     }
   }
 
-  private syncArtifactCave(cave: ArtifactCaveSnapshot, elapsedSeconds: number): void {
+  private syncArtifactCave(
+    cave: ArtifactCaveSnapshot,
+    player: ArkSnapshot["player"],
+    elapsedSeconds: number,
+  ): void {
+    const dxEnt = player.x - cave.entranceX;
+    const dzEnt = player.z - cave.entranceZ;
+    const dxPed = player.x - cave.pedestalX;
+    const dzPed = player.z - cave.pedestalZ;
+    const nearCave =
+      dxEnt * dxEnt + dzEnt * dzEnt <= ARTIFACT_CAVE_CULL_DIST_SQ ||
+      dxPed * dxPed + dzPed * dzPed <= ARTIFACT_CAVE_CULL_DIST_SQ;
+
+    if (nearCave !== this.lastArtifactCaveVisible) {
+      this.lastArtifactCaveVisible = nearCave;
+      this.artifactCaveRoot.setEnabled(nearCave);
+    }
     if (cave.artifactReady !== this.lastArtifactCaveReady) {
       this.lastArtifactCaveReady = cave.artifactReady;
       this.artifactCaveCrystal.setEnabled(cave.artifactReady);
     }
-    if (cave.artifactReady) {
+    if (nearCave && cave.artifactReady) {
       this.artifactCaveCrystal.position.set(
         cave.pedestalX,
         cave.pedestalY + 1.58 + Math.sin(elapsedSeconds * 2.4) * 0.16,
@@ -6237,8 +7840,8 @@ export class ArkWorldBuilder {
 
     this.resetDynamicWorld(-1);
 
-    this.staticShadowCasters.clear();
     this.shadowCasters.clear();
+    this.structureShadowCasters.clear();
     this.activeDynamicShadowCasters.clear();
     if (this.shadowGenerator) {
       this.shadowGenerator.dispose();
@@ -6327,12 +7930,18 @@ export class ArkWorldBuilder {
     }
     this.pteranodons.length = 0;
 
+    for (const puff of this.volcanoSmokePuffs) {
+      puff.dispose();
+    }
+    this.volcanoSmokePuffs.length = 0;
+
     for (const mesh of this.staticMeshes) {
       mesh.dispose();
     }
     this.staticMeshes.length = 0;
     this.obeliskRingMeshes.length = 0;
-    this.volcanoSmokePuffs.length = 0;
+
+    this.waterMat.reflectionTexture = null;
 
     for (const mat of this.materials) {
       mat.dispose();
@@ -6355,6 +7964,7 @@ export class ArkWorldBuilder {
     this.torchLight.dispose();
 
     this.underwaterBubblesRoot.dispose();
+    this.artifactCaveRoot.dispose();
     this.rainRoot.dispose();
     this.campfireParticlesRoot.dispose();
     this.obeliskRoot.dispose();

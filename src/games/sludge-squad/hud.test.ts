@@ -2797,12 +2797,35 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
       }),
     );
 
-    // Sniper scope visible + rangefinder + crosshair hidden while scoped
+    // Sniper scope visible + layered metallic housing/turrets + recessed rangefinder + crosshair hidden while scoped
     const scopeEl = root.findAll((el) => el.dataset["hudField"] === "sniper-scope")[0];
+    const rangeHousingEl = root.findAll(
+      (el) => el.dataset["hudField"] === "sniper-range-housing",
+    )[0];
     const rangeEl = root.findAll((el) => el.dataset["hudField"] === "sniper-range")[0];
     const crosshair = root.findAll((el) => el.dataset["hudField"] === "crosshair")[0];
     expect(scopeEl?.classList.contains("visible")).toBe(true);
     expect(rangeEl?.textContent).toBe("48m");
+    expect(rangeHousingEl?.textContent).toContain("LRF");
+    expect(rangeHousingEl?.textContent).toContain("10×");
+    expect(scopeEl?.findAll((el) => el.getAttribute("data-scope-part") === "housing")).toHaveLength(
+      1,
+    );
+    expect(
+      scopeEl?.findAll((el) => el.getAttribute("data-scope-turret") === "elevation"),
+    ).toHaveLength(1);
+    expect(
+      scopeEl?.findAll((el) => el.getAttribute("data-scope-turret") === "windage"),
+    ).toHaveLength(1);
+    expect(
+      scopeEl?.findAll((el) => el.getAttribute("id") === "tc-scope-barrel-metal"),
+    ).toHaveLength(1);
+    expect(scopeEl?.findAll((el) => el.getAttribute("id") === "tc-scope-eye-relief")).toHaveLength(
+      1,
+    );
+    expect(
+      scopeEl?.findAll((el) => el.getAttribute("id") === "tc-scope-lens-sheen-warm"),
+    ).toHaveLength(1);
     expect(crosshair?.style["display"]).toBe("none");
 
     // 5-tier weapon rarity pips, dynamic slots, katana SVG & molotov throwable

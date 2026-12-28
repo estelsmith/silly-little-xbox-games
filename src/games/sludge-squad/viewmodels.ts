@@ -2,6 +2,7 @@ import "@babylonjs/core/Meshes/instancedMesh";
 import "@babylonjs/core/Meshes/thinInstanceMesh";
 import type { Camera } from "@babylonjs/core/Cameras/camera";
 import { Constants } from "@babylonjs/core/Engines/constants";
+import type { Material } from "@babylonjs/core/Materials/material";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
@@ -13,7 +14,9 @@ import { CreateCylinder } from "@babylonjs/core/Meshes/Builders/cylinderBuilder"
 import { CreatePlane } from "@babylonjs/core/Meshes/Builders/planeBuilder";
 import type { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
+import { VertexData } from "@babylonjs/core/Meshes/mesh.vertexData";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
+import type { Node } from "@babylonjs/core/node";
 import type { Scene } from "@babylonjs/core/scene";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
 import type { ToxicModelCatalog } from "./modelCatalog.ts";
@@ -359,11 +362,18 @@ interface BallisticBodySlot {
   settled: boolean;
 }
 
+interface IdleMergedGroup {
+  readonly mergedMeshes: Mesh[];
+  readonly replacedSourceMeshes: Mesh[];
+  mergedActive: boolean;
+}
+
 interface ViewmodelSlotRig {
   readonly id: ViewmodelSlotId;
   readonly root: TransformNode;
   readonly fallbacks: Mesh[];
   instance: ModelInstance | null;
+  idleMergedGroup: IdleMergedGroup | null;
   usingModel: boolean;
 }
 
@@ -395,6 +405,160 @@ function assignViewmodelRenderingGroup(node: TransformNode): void {
     mesh.isPickable = false;
     mesh.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
   }
+}
+
+function hasNodeOrAncestorSuffix(node: Node | null, suffix: string): boolean {
+  const underscored = `_${suffix}`;
+  let cur: Node | null = node;
+  while (cur) {
+    if (cur.name === suffix || cur.name.endsWith(underscored)) {
+      return true;
+    }
+    cur = cur.parent;
+  }
+  return false;
+}
+
+/**
+ * Merges static same-material child meshes under `sourceRoot` into one combined mesh per shared
+ * material for idle/aim/fire rendering while keeping original sub-parts intact for animated
+ * reload/pump/throw/cast choreography.
+ */
+function buildIdleMergedGroup(
+  sourceRoot: TransformNode,
+  namePrefix: string,
+  excludeSuffixes?: readonly string[],
+): IdleMergedGroup | null {
+  const childMeshes = sourceRoot.getChildMeshes(false);
+  const buckets = new Map<Material, Mesh[]>();
+
+  for (let i = 0; i < childMeshes.length; i += 1) {
+    const candidate = childMeshes[i];
+    if (
+      !(candidate instanceof Mesh) ||
+      candidate.isAnInstance ||
+      candidate.getTotalVertices() <= 0 ||
+      candidate.material === null
+    ) {
+      continue;
+    }
+    if (excludeSuffixes) {
+      let excluded = false;
+      for (let s = 0; s < excludeSuffixes.length; s += 1) {
+        const suffix = excludeSuffixes[s];
+        if (suffix && hasNodeOrAncestorSuffix(candidate, suffix)) {
+          excluded = true;
+          break;
+        }
+      }
+      if (excluded) {
+        continue;
+      }
+    }
+    const mat = candidate.material;
+    const existing = buckets.get(mat);
+    if (existing) {
+      existing.push(candidate);
+    } else {
+      buckets.set(mat, [candidate]);
+    }
+  }
+
+  const mergeableBuckets: Mesh[][] = [];
+  for (const bucket of buckets.values()) {
+    if (bucket.length < 2) {
+      continue;
+    }
+    const firstOrientation = bucket[0]?.sideOrientation;
+    if (bucket.every((m) => m.sideOrientation === firstOrientation)) {
+      mergeableBuckets.push(bucket);
+    }
+  }
+  if (mergeableBuckets.length === 0) {
+    return null;
+  }
+
+  // Temporarily detach from camera/pivot hierarchy so MergeMeshes bakes exact sourceRoot-local matrices
+  const savedParent = sourceRoot.parent;
+  sourceRoot.parent = null;
+  sourceRoot.computeWorldMatrix(true);
+
+  const mergedMeshes: Mesh[] = [];
+  const replacedSourceMeshes: Mesh[] = [];
+
+  try {
+    for (let b = 0; b < mergeableBuckets.length; b += 1) {
+      const bucket = mergeableBuckets[b];
+      const firstSrc = bucket?.[0];
+      if (!bucket || !firstSrc) {
+        continue;
+      }
+      const merged = Mesh.MergeMeshes(bucket, false, true, undefined, false, false);
+      if (!merged) {
+        continue;
+      }
+      merged.name = `${namePrefix}-merged-${String(b)}`;
+      merged.parent = sourceRoot;
+      merged.isPickable = false;
+      merged.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+      merged.receiveShadows = firstSrc.receiveShadows;
+      merged.setEnabled(false);
+      mergedMeshes.push(merged);
+      for (let i = 0; i < bucket.length; i += 1) {
+        const src = bucket[i];
+        if (src) {
+          replacedSourceMeshes.push(src);
+        }
+      }
+    }
+  } finally {
+    sourceRoot.parent = savedParent;
+    sourceRoot.computeWorldMatrix(true);
+  }
+
+  if (mergedMeshes.length === 0) {
+    return null;
+  }
+
+  return {
+    mergedMeshes,
+    replacedSourceMeshes,
+    mergedActive: false,
+  };
+}
+
+function setIdleMergedGroupActive(group: IdleMergedGroup | null, active: boolean): void {
+  if (!group || group.mergedActive === active) {
+    return;
+  }
+  group.mergedActive = active;
+  for (let i = 0; i < group.mergedMeshes.length; i += 1) {
+    group.mergedMeshes[i]?.setEnabled(active);
+  }
+  for (let i = 0; i < group.replacedSourceMeshes.length; i += 1) {
+    const src = group.replacedSourceMeshes[i];
+    if (src) {
+      src.isVisible = !active;
+    }
+  }
+}
+
+function disposeIdleMergedGroup(group: IdleMergedGroup | null): void {
+  if (!group) {
+    return;
+  }
+  for (let i = 0; i < group.replacedSourceMeshes.length; i += 1) {
+    const src = group.replacedSourceMeshes[i];
+    if (src && !src.isDisposed()) {
+      src.isVisible = true;
+    }
+  }
+  for (let i = 0; i < group.mergedMeshes.length; i += 1) {
+    group.mergedMeshes[i]?.dispose();
+  }
+  group.mergedMeshes.length = 0;
+  group.replacedSourceMeshes.length = 0;
+  group.mergedActive = false;
 }
 
 function lerp(a: number, b: number, t: number): number {
@@ -1207,6 +1371,7 @@ export class ToxicViewmodelRenderer {
   private readonly handsFallbackMaterials: StandardMaterial[] = [];
   private readonly sharedGloveFallbackMaterials: StandardMaterial[] = [];
   private handsInstance: ModelInstance | null = null;
+  private handsMergedGroup: IdleMergedGroup | null = null;
   private handsUsingModel = false;
   private readonly batHandFallbacks: Mesh[] = [];
   private batHandInstance: ModelInstance | null = null;
@@ -1681,10 +1846,21 @@ export class ToxicViewmodelRenderer {
       this.makeFallbackBox("vm-fl-nozzle", 0.042, 0.042, 0.2, 0, 0.065, 0.5, matOrange),
     ]);
 
-    // Thumper Break-Action 40mm Grenade Launcher (crisp permanent 4-primitive procedural weapon on ownedMaterials)
+    // Thumper Break-Action 40mm Grenade Launcher (crisp permanent procedural weapon on ownedMaterials, merged by material)
     const matGlStock = this.makeMat("vm-gl-stock", "#5A3822", 0.18, 4, this.ownedMaterials);
     const matGlSteel = this.makeMat("vm-gl-steel", "#343C44", 0.52, 4, this.ownedMaterials);
     const matGlBrass = this.makeMat("vm-gl-brass", "#D6A63E", 0.68, 4, this.ownedMaterials);
+    const glBreech = this.makeFallbackBox(
+      "vm-gl-breech",
+      0.068,
+      0.085,
+      0.14,
+      0,
+      0.055,
+      0.08,
+      matGlSteel,
+    );
+    glBreech.computeWorldMatrix(true);
     const glBarrel = CreateCylinder(
       "vm-gl-barrel",
       { height: 0.42, diameter: 0.068, tessellation: 12 },
@@ -1695,10 +1871,15 @@ export class ToxicViewmodelRenderer {
     glBarrel.material = matGlSteel;
     glBarrel.isPickable = false;
     glBarrel.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    glBarrel.computeWorldMatrix(true);
+    const glSteelMerged = Mesh.MergeMeshes([glBreech, glBarrel], true, true) ?? glBarrel;
+    glSteelMerged.name = "vm-gl-steel-merged";
+    glSteelMerged.material = matGlSteel;
+    glSteelMerged.isPickable = false;
+    glSteelMerged.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
     const thumperSlot = this.createWeaponSlot("thumper-gl", this.gunRigPivot, [
       this.makeFallbackBox("vm-gl-stock", 0.056, 0.082, 0.28, 0, 0.025, -0.02, matGlStock),
-      this.makeFallbackBox("vm-gl-breech", 0.068, 0.085, 0.14, 0, 0.055, 0.08, matGlSteel),
-      glBarrel,
+      glSteelMerged,
       this.makeFallbackBox("vm-gl-sight", 0.046, 0.068, 0.012, 0, 0.125, 0.22, matGlBrass),
     ]);
 
@@ -1948,6 +2129,23 @@ export class ToxicViewmodelRenderer {
     });
     this.muzzleFlashNode = this.muzzleFlashRig.root;
     this.gunFlashMeshes = this.muzzleFlashRig.getMeshes();
+
+    // Consolidate crossed horizontal + vertical muzzle flash plumes into 1 draw call on plumeH
+    // while keeping plumeV in-scene (isVisible = false) to preserve rig lifecycle & test contracts.
+    const plumePlaneA = CreatePlane("vm-muzzle-plume-merge-a", { width: 0.3, height: 0.15 }, scene);
+    plumePlaneA.computeWorldMatrix(true);
+    const plumePlaneB = CreatePlane("vm-muzzle-plume-merge-b", { width: 0.3, height: 0.15 }, scene);
+    plumePlaneB.rotation.x = Math.PI * 0.5;
+    plumePlaneB.computeWorldMatrix(true);
+    const mergedPlume = Mesh.MergeMeshes([plumePlaneA, plumePlaneB], true, true);
+    if (mergedPlume) {
+      VertexData.ExtractFromMesh(mergedPlume, false, false).applyToMesh(
+        this.muzzleFlashRig.plumeH,
+        false,
+      );
+      mergedPlume.dispose();
+      this.muzzleFlashRig.plumeV.isVisible = false;
+    }
 
     this.flameNozzleMat = this.makeAdditiveFlashMat(
       "vm-flame-nozzle-mat",
@@ -3284,6 +3482,7 @@ export class ToxicViewmodelRenderer {
       root,
       fallbacks,
       instance: null,
+      idleMergedGroup: null,
       usingModel: false,
     };
   }
@@ -3911,6 +4110,9 @@ export class ToxicViewmodelRenderer {
       inst.root.rotation.set(0, 0, 0);
       assignViewmodelRenderingGroup(inst.root);
       this.captureWeaponSubParts(id, inst.root);
+      const excludeSuffixes = id === "holo-shotgun" ? ["ShotgunReloadShell"] : undefined;
+      slot.idleMergedGroup = buildIdleMergedGroup(inst.root, `vm-${id}-idle`, excludeSuffixes);
+      setIdleMergedGroupActive(slot.idleMergedGroup, !this.shaderWarmupActive);
       slot.instance = inst;
       slot.usingModel = true;
 
@@ -3944,6 +4146,8 @@ export class ToxicViewmodelRenderer {
         assignViewmodelRenderingGroup(inst.root);
         this.handRight = captureSubPart(inst.root, "HandRight");
         this.handLeft = captureSubPart(inst.root, "HandLeft");
+        this.handsMergedGroup = buildIdleMergedGroup(inst.root, "vm-tactical-hands-idle");
+        setIdleMergedGroupActive(this.handsMergedGroup, !this.shaderWarmupActive);
         this.handsInstance = inst;
         this.handsUsingModel = true;
 
@@ -4196,6 +4400,10 @@ export class ToxicViewmodelRenderer {
     }
     this.shaderWarmupActive = active;
     if (active) {
+      setIdleMergedGroupActive(this.handsMergedGroup, false);
+      for (const slotId of GLB_VIEWMODEL_SLOT_IDS) {
+        setIdleMergedGroupActive(this.slots[slotId].idleMergedGroup, false);
+      }
       this.viewmodelRoot.setEnabled(true);
       this.gunRigPivot.setEnabled(true);
       this.batRigPivot.setEnabled(true);
@@ -4294,6 +4502,10 @@ export class ToxicViewmodelRenderer {
       m.setEnabled(true);
     }
     this.batRigPivot.setEnabled(false);
+    setIdleMergedGroupActive(this.handsMergedGroup, true);
+    for (const slotId of GLB_VIEWMODEL_SLOT_IDS) {
+      setIdleMergedGroupActive(this.slots[slotId].idleMergedGroup, true);
+    }
     this.clearFlameStream();
     this.clearAllBallistics();
     if (this.arShellPool[0]) this.arShellPool[0].mesh.setEnabled(false);
@@ -4464,6 +4676,9 @@ export class ToxicViewmodelRenderer {
     // Active firearm slot visibility & static weapon pose scale
     const pose = WEAPON_POSE_CONFIGS[displayWeapon];
     if (this.activeGunCached !== displayWeapon) {
+      if (this.activeGunCached !== null) {
+        setIdleMergedGroupActive(this.slots[this.activeGunCached].idleMergedGroup, true);
+      }
       this.activeGunCached = displayWeapon;
       for (const gunId of FIREARM_SLOT_IDS) {
         this.slots[gunId].root.setEnabled(gunId === displayWeapon);
@@ -4523,7 +4738,19 @@ export class ToxicViewmodelRenderer {
       this.setSkillFlareEnabled(false);
     }
 
-    if (player.reloadingSec > 0 && !swapActive) {
+    const reloadingWeapon = player.reloadingSec > 0 && !swapActive;
+    const shotgunPostShotPump =
+      !reloadingWeapon &&
+      !swapActive &&
+      displayWeapon === "holo-shotgun" &&
+      player.fireCooldownSec > 0.1 &&
+      player.fireCooldownSec < 0.56;
+    const weaponNeedsSplit = reloadingWeapon || shotgunPostShotPump;
+    const handsNeedSplit = weaponNeedsSplit || grenadeActive || skillCastActive;
+    setIdleMergedGroupActive(this.slots[displayWeapon].idleMergedGroup, !weaponNeedsSplit);
+    setIdleMergedGroupActive(this.handsMergedGroup, !handsNeedSplit);
+
+    if (reloadingWeapon) {
       const reloadProgress = clamp01(
         1 - player.reloadingSec / Math.max(0.01, player.reloadDurationSec),
       );
@@ -4541,12 +4768,7 @@ export class ToxicViewmodelRenderer {
       } else {
         this.animateFlamethrowerReload(reloadProgress, rig);
       }
-    } else if (
-      !swapActive &&
-      displayWeapon === "holo-shotgun" &&
-      player.fireCooldownSec > 0.1 &&
-      player.fireCooldownSec < 0.56
-    ) {
+    } else if (shotgunPostShotPump) {
       this.subPartsDirty = true;
       this.animateShotgunPostShotPump(player.fireCooldownSec, rig);
     } else if (this.subPartsDirty && !grenadeActive && !skillCastActive) {
@@ -4787,6 +5009,8 @@ export class ToxicViewmodelRenderer {
         const roll = this.currentFlashRoll + Math.sin(sim.visualTimeSec * 58) * 0.08;
 
         this.muzzleFlashRig.updatePulse(scale, roll, lengthScale, ventScale, sparkAlpha);
+        // Scale crossed vertical plume quad inside merged plumeH symmetrically with plumeWidthScale
+        this.muzzleFlashRig.plumeH.scaling.z = this.muzzleFlashRig.plumeH.scaling.y;
         if (newShotSpike && this.barrelHeat >= 0.5) {
           this.spawnBarrelSmokeWisp(
             gx + pose.muzzleX,
@@ -4829,6 +5053,8 @@ export class ToxicViewmodelRenderer {
     this.ownedMeshes.length = 0;
 
     for (const slot of Object.values(this.slots)) {
+      disposeIdleMergedGroup(slot.idleMergedGroup);
+      slot.idleMergedGroup = null;
       slot.instance?.dispose();
       slot.instance = null;
       for (const fb of slot.fallbacks) {
@@ -4838,6 +5064,8 @@ export class ToxicViewmodelRenderer {
       slot.root.dispose();
     }
 
+    disposeIdleMergedGroup(this.handsMergedGroup);
+    this.handsMergedGroup = null;
     this.handsInstance?.dispose();
     this.handsInstance = null;
     for (const fb of this.handsFallbacks) {

@@ -135,7 +135,8 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "sludge-nest-crater", asset: SLUDGE_NEST_CRATER_MODEL, maxSimultaneousLights: 2 },
   { id: "mossy-boulder", asset: MOSSY_BOULDER_MODEL, maxSimultaneousLights: 2 },
   { id: "fallen-log", asset: FALLEN_LOG_MODEL, maxSimultaneousLights: 2 },
-  { id: "landmark-church", asset: LANDMARK_CHURCH_MODEL, maxSimultaneousLights: 2 },
+  // Monumental OP 02 Gothic Church hero landmark (full 4-light PBR + daylight IBL)
+  { id: "landmark-church", asset: LANDMARK_CHURCH_MODEL, maxSimultaneousLights: 4 },
 ];
 
 export const TOXIC_MODEL_IDS: readonly CatalogModelId[] = CATALOG_SPECS.map((spec) => spec.id);
@@ -171,7 +172,6 @@ export const HORDE_AND_PROP_IDS: ReadonlySet<CatalogModelId> = new Set<CatalogMo
   "sludge-nest-crater",
   "mossy-boulder",
   "fallen-log",
-  "landmark-church",
 ]);
 
 interface PbrLikeMaterial extends Material {
@@ -186,6 +186,8 @@ interface PbrLikeMaterial extends Material {
   metallic?: number | null;
   roughness?: number | null;
   bumpTexture?: BaseTexture | null;
+  invertNormalMapX?: boolean;
+  invertNormalMapY?: boolean;
   disableBumpMap?: boolean;
   environmentIntensity?: number;
   useRadianceOcclusion?: boolean;
@@ -235,7 +237,7 @@ function convertHordeOrPropPbrToStandard(
   const roughness = clamp01(pbr.roughness ?? 0.55);
 
   if (albedoTex) {
-    albedoTex.anisotropicFilteringLevel = 1;
+    albedoTex.anisotropicFilteringLevel = 4;
     std.diffuseTexture = albedoTex;
     std.diffuseColor = albedoSrgb;
     if (albedoTex.hasAlpha && pbr.transparencyMode !== null && pbr.transparencyMode >= 1) {
@@ -253,36 +255,37 @@ function convertHordeOrPropPbrToStandard(
     );
   }
 
-  // Roughness-aware wet moonlit specular sheen so glossy tar, wet skin, and metal catch twilight highlights
+  // Calibrated dielectric roughness tiers: matte cloth/skin/stone never look rubbery/plastic,
+  // satin metal/leather/damp rock catch subtle highlights, wet obsidian tar & arterial gore gleam crisply
   let specR: number;
   let specG: number;
   let specB: number;
   let specPower: number;
-  if (roughness <= 0.25) {
-    specR = 0.46;
-    specG = 0.6;
-    specB = 0.7;
-    specPower = 76;
-  } else if (roughness <= 0.65) {
-    specR = 0.24;
-    specG = 0.28;
-    specB = 0.32;
-    specPower = 36;
+  if (roughness <= 0.28) {
+    specR = 0.42;
+    specG = 0.5;
+    specB = 0.56;
+    specPower = 64;
+  } else if (roughness <= 0.72) {
+    specR = 0.14;
+    specG = 0.16;
+    specB = 0.18;
+    specPower = 24;
   } else {
-    specR = 0.08;
-    specG = 0.09;
-    specB = 0.1;
-    specPower = 18;
+    specR = 0.04;
+    specG = 0.045;
+    specB = 0.05;
+    specPower = 10;
   }
   if (metallic > 0.2) {
-    const metalBoost = metallic * 0.14;
+    const metalBoost = metallic * 0.16;
     specR = Math.min(0.65, specR + metalBoost);
     specG = Math.min(0.68, specG + metalBoost);
     specB = Math.min(0.74, specB + metalBoost);
   }
   std.specularColor = new Color3(specR, specG, specB);
   std.specularPower = specPower;
-  std.ambientColor = new Color3(0.18, 0.26, 0.3);
+  std.ambientColor = new Color3(0.16, 0.22, 0.26);
 
   const emissiveTex = pbr.emissiveTexture ?? null;
   const emissiveRaw = pbr.emissiveColor ?? Color3.Black();
@@ -320,12 +323,27 @@ function convertHordeOrPropPbrToStandard(
       std.emissiveColor = albedoSrgb.clone();
     }
   } else if (!hasEmissive) {
-    // Subtle cold-teal moonlight rim fill prevents horde & props from crushing into pitch-black silhouettes
+    // Subtle biome-safe rim fill prevents pitch-black crushing while preserving normal-mapped crevice contrast
     const albedoLum = albedoTex
       ? 1
       : 0.45 + 0.55 * Math.max(albedoSrgb.r, albedoSrgb.g, albedoSrgb.b);
     const fillScale = 0.72 + 0.28 * albedoLum;
-    std.emissiveColor = new Color3(0.055 * fillScale, 0.076 * fillScale, 0.088 * fillScale);
+    std.emissiveColor = new Color3(0.025 * fillScale, 0.032 * fillScale, 0.038 * fillScale);
+  }
+
+  // Preserve tangent-space normal maps on lit converted horde/prop StandardMaterials (unlit drops bumpTexture)
+  const bumpTex = pbr.bumpTexture ?? null;
+  if (!std.disableLighting && bumpTex) {
+    bumpTex.anisotropicFilteringLevel = 4;
+    std.bumpTexture = bumpTex;
+    std.bumpTexture.level = 0.85;
+    std.useParallax = false;
+    if (typeof pbr.invertNormalMapX === "boolean") {
+      std.invertNormalMapX = pbr.invertNormalMapX;
+    }
+    if (typeof pbr.invertNormalMapY === "boolean") {
+      std.invertNormalMapY = pbr.invertNormalMapY;
+    }
   }
 
   std.alpha = clamp01(pbr.alpha);
@@ -366,8 +384,11 @@ function collectReferencedTextures(mat: Material | null | undefined, out: Set<Ba
 function normalizeMaterialForScene(material: Material, maxLights: number): void {
   const mat = material as PbrLikeMaterial;
   const wasFrozen = material.isFrozen;
+  const needsSpecAa =
+    "enableSpecularAntiAliasing" in mat && mat.enableSpecularAntiAliasing !== true;
   if (
     wasFrozen &&
+    !needsSpecAa &&
     typeof mat.maxSimultaneousLights === "number" &&
     mat.maxSimultaneousLights <= maxLights
   ) {
@@ -378,6 +399,9 @@ function normalizeMaterialForScene(material: Material, maxLights: number): void 
   }
   if ("usePhysicalLightFalloff" in mat) {
     mat.usePhysicalLightFalloff = false;
+  }
+  if ("enableSpecularAntiAliasing" in mat) {
+    mat.enableSpecularAntiAliasing = true;
   }
   if (typeof mat.maxSimultaneousLights === "number" && mat.maxSimultaneousLights > maxLights) {
     mat.maxSimultaneousLights = maxLights;

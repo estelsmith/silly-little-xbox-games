@@ -121,7 +121,9 @@ export type VfxArtKey =
   | "dust-0"
   | "dust-1"
   | "slash-0"
-  | "slash-1";
+  | "slash-1"
+  | "muzzle-blast-0"
+  | "muzzle-blast-1";
 
 export type BulletArtKind =
   | "enemy-red"
@@ -345,6 +347,8 @@ const VFX_FALLBACK_COLORS: Readonly<Record<VfxArtKey, string>> = {
   "dust-1": "#8C96A6",
   "slash-0": "#E0F8FF",
   "slash-1": "#38BDF8",
+  "muzzle-blast-0": "#FFE84C",
+  "muzzle-blast-1": "#FF8C1C",
 };
 
 const hitFlashCache = new Map<string, Canvas>();
@@ -911,10 +915,19 @@ export class GungeonSpriteAtlas {
     return this.getPassiveItemGraphic(id);
   }
 
+  tryGetVfxSprite(frameName: VfxArtKey): Graphic | null {
+    return this.vfx.getFrameSpriteByName(frameName);
+  }
+
   getVfxSprite(frameName: VfxArtKey): Graphic {
     const sprite = this.vfx.getFrameSpriteByName(frameName);
     if (sprite) {
       return sprite;
+    }
+    if (frameName === "muzzle-blast-0" || frameName === "muzzle-blast-1") {
+      return this.getCachedFallback(`vfx:${frameName}`, () =>
+        createMuzzleBlastFallbackCanvas(frameName),
+      );
     }
     return this.getCachedFallback(`vfx:${frameName}`, () =>
       createSolidSilhouetteCanvas(32, 32, VFX_FALLBACK_COLORS[frameName], INK, 8),
@@ -995,11 +1008,270 @@ export function drawRoomCanvas(ctx: CanvasRenderingContext2D, desc: RoomRenderDe
 }
 
 // ============================================================================
-// Cached Procedural Projectile & Shell Casing Canvases
+// Cached Procedural Pixel-Art Projectile, Muzzle Blast & Shell Casing Canvases
 // ============================================================================
 
 const bulletCache = new Map<BulletArtKind, Canvas>();
 const casingCache = new Map<ShellCasingArtKind, Canvas>();
+
+function drawPixelGrid(
+  ctx: CanvasRenderingContext2D,
+  rows: readonly string[],
+  palette: Readonly<Record<string, string>>,
+  texelSize = 2,
+  offsetX = 0,
+  offsetY = 0,
+): void {
+  ctx.imageSmoothingEnabled = false;
+  for (let y = 0; y < rows.length; y += 1) {
+    const row = rows[y];
+    if (!row) {
+      continue;
+    }
+    let x = 0;
+    while (x < row.length) {
+      const ch = row[x];
+      if (!ch || ch === ".") {
+        x += 1;
+        continue;
+      }
+      const color = palette[ch];
+      if (!color) {
+        x += 1;
+        continue;
+      }
+      let runEnd = x + 1;
+      while (runEnd < row.length && row[runEnd] === ch) {
+        runEnd += 1;
+      }
+      ctx.fillStyle = color;
+      ctx.fillRect(
+        offsetX + x * texelSize,
+        offsetY + y * texelSize,
+        (runEnd - x) * texelSize,
+        texelSize,
+      );
+      x = runEnd;
+    }
+  }
+}
+
+// 9x9 texels (18x18 logical px @ 2px texels, ~8-9px outer radius) — calibrated crisp EtG enemy bullet
+// 100% solid opaque pixel steps (zero translucent outer halo) for razor-sharp bullet-hell contrast
+const ENEMY_STANDARD_GRID: readonly string[] = [
+  "...DDD...",
+  ".DDRRRDD.",
+  ".DRRWRRD.",
+  "DRRWWWRRD",
+  "DRWWWWWRD",
+  "DRRWWWRRD",
+  ".DRRWRRD.",
+  ".DDRRRDD.",
+  "...DDD...",
+];
+
+// 13x13 texels (26x26 logical px @ 2px texels) — calibrated boss / large stepped bullet with crisp 1-texel dark rim
+const ENEMY_LARGE_GRID: readonly string[] = [
+  "....DDDDD....",
+  "..DDRRRRRDD..",
+  ".DRRRRRRRRRD.",
+  ".DRRRHHHRRRD.",
+  "DRRRHWWWHRRRD",
+  "DRRHWWWWWRRRD",
+  "DRRWWWWWWWRRD",
+  "DRRRWWWWWRRRD",
+  "DRRRRWWWRRRRD",
+  ".DRRRRRRRRRD.",
+  ".DRRRRRRRRRD.",
+  "..DDRRRRRDD..",
+  "....DDDDD....",
+];
+
+// 11x11 texels (22x22 logical px @ 2px texels) — calibrated Jammed cursed bullet with hard-edged jagged fiery rim
+const ENEMY_JAMMED_GRID: readonly string[] = [
+  "....DOD....",
+  "..DORRROD..",
+  ".DORRRRROD.",
+  ".OROKKKORO.",
+  "DOOKKKKKOOD",
+  "OROKKeKKORO",
+  "DOOKKKKKOOD",
+  ".OROKKKORO.",
+  ".DORRRRROD.",
+  "..DORRROD..",
+  "....DOD....",
+];
+
+// 10x6 texels (20x12 logical px) — crisp pixel-art brass/gold bullet tip
+const PLAYER_BRASS_GRID: readonly string[] = [
+  "..KKKKKK..",
+  ".KWWWWYYK.",
+  "gKBBYYYYYK",
+  "gKBBYYYYYK",
+  ".KBBBBYYK.",
+  "..KKKKKK..",
+];
+
+// 11x6 texels (22x12 logical px) — glowing cyan pixel laser bolt
+const PLAYER_CYAN_GRID: readonly string[] = [
+  "..ggggggg..",
+  ".gDCCCCCCh.",
+  "gDWWWWWWWCh",
+  "gDWWWWWWWCh",
+  ".gDCCCCCCg.",
+  "..ggggggg..",
+];
+
+// 10x6 texels (20x12 logical px) — vivid magenta plasma/hex bolt
+const PLAYER_MAGENTA_GRID: readonly string[] = [
+  "..gggggg..",
+  ".gDMMMMMg.",
+  "gDWWWWWWMD",
+  "gDWWWWWWMD",
+  ".gDMMMMMg.",
+  "..gggggg..",
+];
+
+// 13x13 texels (26x26 logical px) — charged cyan-gold pixel plasma orb
+const PLAYER_CHARGE_GRID: readonly string[] = [
+  "....ggggg....",
+  "..ggDDDDDgg..",
+  ".gDDCCCCCcDg.",
+  ".gDCYYYYYCDg.",
+  "gDCYYWWWYYCDg",
+  "gDCYWWWWWYCDg",
+  "gDCYWWWWWYCDg",
+  "gDCYWWWWWYCDg",
+  "gDCYYWWWYYCDg",
+  ".gDCYYYYYCDg.",
+  ".gDDCCCCCDDg.",
+  "..ggDDDDDgg..",
+  "....ggggg....",
+];
+
+// 12x7 texels (24x14 logical px) — crisp stepped electric zig-zag bolt
+const PLAYER_ELECTRIC_GRID: readonly string[] = [
+  "....gCCg....",
+  "...gCWWCg..g",
+  "ggDCWCCWCCWC",
+  "CCWWCg.gCWWC",
+  "ggDCg...gCWg",
+  "........gCCg",
+  ".........gg.",
+];
+
+// 14x7 texels (28x14 logical px) — chunky pixel RPG rocket with fiery exhaust
+const PLAYER_ROCKET_GRID: readonly string[] = [
+  "....KK..KKKK..",
+  ".FFKGGKKRRHK..",
+  "FYYKGGGGKRRWK.",
+  "FWWKGGGGKRRRRK",
+  "FYYKGGGGKRRRK.",
+  ".FFKGGKKRRRK..",
+  "....KK..KKKK..",
+];
+
+// 12x5 texels (24x10 logical px) — crisp pixel crossbow bolt
+const PLAYER_BOLT_GRID: readonly string[] = [
+  "WW.....KKK..",
+  ".KKKKKKYYWK.",
+  "KSSSSSSYYYYK",
+  ".KKKKKKYYYK.",
+  "WW.....KKK..",
+];
+
+// 12x12 texels (24x24 logical px) — Blasphemy gleaming pixel crescent sword wave
+const PLAYER_SWORD_BEAM_GRID: readonly string[] = [
+  "..gCC.......",
+  "...gCWC.....",
+  "....gCWWC...",
+  ".....DCWWC..",
+  "......DCWWC.",
+  "......DCWWC.",
+  "......DCWWC.",
+  "......DCWWC.",
+  ".....DCWWC..",
+  "....gCWWC...",
+  "...gCWC.....",
+  "..gCC.......",
+];
+
+// 11x8 texels (22x16 logical px) — tumbling pixel empty gun silhouette
+const PLAYER_THROWN_GUN_GRID: readonly string[] = [
+  ".KKKKKKKKK.",
+  "KLLLLLLLLLK",
+  "KMMMMMMMMMK",
+  "KDDDDDDDDDK",
+  ".KKGGGKKKK.",
+  "..KGGGK....",
+  "..KBBBK....",
+  "..KKKKK....",
+];
+
+// 5x3 texels (10x6 logical px) — crisp bouncing shell casing with bright metallic glint
+const SHELL_CASING_GRID: readonly string[] = ["KKKKK", "KRWCK", "KKKKK"];
+
+// 24x16 texels (48x32 logical px) — dramatic jagged EtG directional pixel muzzle blast cone
+const MUZZLE_BLAST_0_GRID: readonly string[] = [
+  ".....O..................",
+  "....OYO.................",
+  "....OYO....O............",
+  "...OYYO...OYO...........",
+  "..OYYYO..OYYYO..........",
+  ".OYYWYYOOYYWYYOO........",
+  "OYWWWWWWYWWWWYYYO.......",
+  "OWWWWWWWWWWWWWYYYYOO....",
+  "OWWWWWWWWWWWWWWYYYYYOO..",
+  "OYWWWWWWYWWWWYYYO.......",
+  ".OYYWYYOOYYWYYOO........",
+  "..OYYYO..OYYYO..........",
+  "...OYYO...OYO...........",
+  "....OYO....O............",
+  "....OYO.................",
+  ".....O..................",
+];
+
+const MUZZLE_BLAST_1_GRID: readonly string[] = [
+  "........................",
+  "......O.................",
+  ".....OYO................",
+  "......O.....O...........",
+  "...........OYO..........",
+  "...OYYO....OYYO...O.....",
+  "..OYWYYO..OYWYYO..YO....",
+  ".OYWWWWYOOYWWWYYYO......",
+  ".OYWWWWYOOYWWWYYYO..O...",
+  "..OYWYYO..OYWYYO....YO..",
+  "...OYYO....OYYO.........",
+  "...........OYO..........",
+  "......O.....O...........",
+  ".....OYO................",
+  "......O.................",
+  "........................",
+];
+
+const MUZZLE_BLAST_PALETTE: Readonly<Record<string, string>> = {
+  W: "#FFFFFF",
+  Y: "#FFE238",
+  O: "#FF7018",
+};
+
+function createMuzzleBlastFallbackCanvas(frame: "muzzle-blast-0" | "muzzle-blast-1"): Canvas {
+  return createCrispCanvas({
+    width: 48,
+    height: 32,
+    cache: true,
+    draw(ctx) {
+      ctx.clearRect(0, 0, 48, 32);
+      drawPixelGrid(
+        ctx,
+        frame === "muzzle-blast-0" ? MUZZLE_BLAST_0_GRID : MUZZLE_BLAST_1_GRID,
+        MUZZLE_BLAST_PALETTE,
+        2,
+      );
+    },
+  });
+}
 
 export function createBulletGraphic(kind: BulletArtKind): Canvas {
   const existing = bulletCache.get(kind);
@@ -1009,295 +1281,267 @@ export function createBulletGraphic(kind: BulletArtKind): Canvas {
 
   let canvas: Canvas;
   if (kind === "enemy-jammed") {
-    // Iconic Enter the Gungeon Jammed Bullet: dark obsidian core + searing crimson-scarlet glow!
-    const bodyR = 10.5;
-    const size = 32;
+    // Ominous pitch-dark crimson-black core + hard-edged jagged fiery scarlet-orange pixel rim (22x22)
     canvas = createCrispCanvas({
-      width: size,
-      height: size,
+      width: 22,
+      height: 22,
       cache: true,
       draw(ctx) {
-        const c = size * 0.5;
-        const haloR = c - 1;
-        const halo = ctx.createRadialGradient(c, c, bodyR * 0.45, c, c, haloR);
-        halo.addColorStop(0, "rgba(255, 20, 44, 0.72)");
-        halo.addColorStop(0.5, "rgba(180, 12, 36, 0.36)");
-        halo.addColorStop(1, "rgba(120, 4, 24, 0)");
-        ctx.fillStyle = halo;
-        ctx.beginPath();
-        ctx.arc(c, c, haloR, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Vivid cursed crimson outer rim
-        ctx.fillStyle = "#FF1830";
-        ctx.beginPath();
-        ctx.arc(c, c, bodyR * 0.76, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.lineWidth = 1.6;
-        ctx.strokeStyle = "#180206";
-        ctx.stroke();
-
-        // Dark cursed black-violet center core (distinguishes Jammed full-heart bullets at a glance!)
-        ctx.fillStyle = "#14040A";
-        ctx.beginPath();
-        ctx.arc(c, c, bodyR * 0.48, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Tiny hot crimson ember glint inside dark core
-        ctx.fillStyle = "#FF4860";
-        ctx.fillRect(c - 2, c - 2, 2.5, 2.5);
+        ctx.clearRect(0, 0, 22, 22);
+        drawPixelGrid(
+          ctx,
+          ENEMY_JAMMED_GRID,
+          {
+            D: "#52060E",
+            O: "#FF7A20",
+            R: "#FF1E32",
+            K: "#1A050C",
+            e: "#FF4A34",
+          },
+          2,
+        );
       },
     });
-  } else if (
-    kind === "enemy-red" ||
-    kind === "enemy-orange" ||
-    kind === "enemy-magenta" ||
-    kind === "enemy-large"
-  ) {
-    const bodyR = kind === "enemy-large" ? 14 : 9;
-    const size = kind === "enemy-large" ? 38 : 28;
-    const outerColor =
-      kind === "enemy-orange" ? "#FF7B14" : kind === "enemy-magenta" ? "#FF32D2" : "#FF1E32";
-    const glowInner =
-      kind === "enemy-orange"
-        ? "rgba(255, 123, 20, 0.56)"
-        : kind === "enemy-magenta"
-          ? "rgba(255, 50, 210, 0.56)"
-          : "rgba(255, 30, 50, 0.58)";
-    const glowMid =
-      kind === "enemy-orange"
-        ? "rgba(255, 128, 20, 0.26)"
-        : kind === "enemy-magenta"
-          ? "rgba(255, 56, 212, 0.26)"
-          : "rgba(255, 24, 44, 0.28)";
-    const glowZero =
-      kind === "enemy-orange"
-        ? "rgba(255, 123, 20, 0)"
-        : kind === "enemy-magenta"
-          ? "rgba(255, 50, 210, 0)"
-          : "rgba(255, 20, 40, 0)";
-    canvas = createCrispCanvas({
-      width: size,
-      height: size,
-      cache: true,
-      draw(ctx) {
-        const c = size * 0.5;
-        const haloR = c - 1;
-
-        const halo = ctx.createRadialGradient(c, c, bodyR * 0.52, c, c, haloR);
-        halo.addColorStop(0, glowInner);
-        halo.addColorStop(0.5, glowMid);
-        halo.addColorStop(1, glowZero);
-        ctx.fillStyle = halo;
-        ctx.beginPath();
-        ctx.arc(c, c, haloR, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = outerColor;
-        ctx.beginPath();
-        ctx.arc(c, c, bodyR * 0.72, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.lineWidth = 1.4;
-        ctx.strokeStyle = "#2A0408";
-        ctx.stroke();
-
-        ctx.fillStyle = "#FFFFFF";
-        ctx.beginPath();
-        ctx.arc(c, c, bodyR * 0.44, 0, Math.PI * 2);
-        ctx.fill();
-      },
-    });
-  } else if (kind === "player-charge") {
-    // Oversized luminous cyan-gold Megahand / charge plasma orb
+  } else if (kind === "enemy-large") {
+    // Boss / Large stepped pixel bullet (26x26): pure #FFFFFF core + vivid #FF1E32 ring + crisp #6C0816 outline
     canvas = createCrispCanvas({
       width: 26,
       height: 26,
       cache: true,
       draw(ctx) {
-        const c = 13;
-        const halo = ctx.createRadialGradient(c, c, 3, c, c, 12);
-        halo.addColorStop(0, "rgba(120, 240, 255, 0.72)");
-        halo.addColorStop(0.55, "rgba(56, 189, 248, 0.34)");
-        halo.addColorStop(1, "rgba(56, 189, 248, 0)");
-        ctx.fillStyle = halo;
-        ctx.beginPath();
-        ctx.arc(c, c, 12, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = "#38D8FF";
-        ctx.beginPath();
-        ctx.arc(c, c, 8.5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = INK;
-        ctx.lineWidth = 1.6;
-        ctx.stroke();
-
-        ctx.fillStyle = "#FFF8C8";
-        ctx.beginPath();
-        ctx.arc(c, c, 5, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.clearRect(0, 0, 26, 26);
+        drawPixelGrid(
+          ctx,
+          ENEMY_LARGE_GRID,
+          {
+            D: "#6C0816",
+            R: "#FF1E32",
+            H: "#FF7A88",
+            W: "#FFFFFF",
+          },
+          2,
+        );
+      },
+    });
+  } else if (kind === "enemy-red" || kind === "enemy-orange" || kind === "enemy-magenta") {
+    const outerColor =
+      kind === "enemy-orange" ? "#FF7B14" : kind === "enemy-magenta" ? "#FF32D2" : "#FF1E32";
+    const darkRim =
+      kind === "enemy-orange" ? "#6A1E04" : kind === "enemy-magenta" ? "#5C084E" : "#6C0816";
+    canvas = createCrispCanvas({
+      width: 18,
+      height: 18,
+      cache: true,
+      draw(ctx) {
+        ctx.clearRect(0, 0, 18, 18);
+        drawPixelGrid(
+          ctx,
+          ENEMY_STANDARD_GRID,
+          {
+            D: darkRim,
+            R: outerColor,
+            W: "#FFFFFF",
+          },
+          2,
+        );
+      },
+    });
+  } else if (kind === "player-charge") {
+    // Oversized stepped pixel cyan-gold plasma orb
+    canvas = createCrispCanvas({
+      width: 26,
+      height: 26,
+      cache: true,
+      draw(ctx) {
+        ctx.clearRect(0, 0, 26, 26);
+        drawPixelGrid(
+          ctx,
+          PLAYER_CHARGE_GRID,
+          {
+            g: "rgba(56, 216, 255, 0.34)",
+            D: "#122A42",
+            C: "#38D8FF",
+            c: "#B8F6FF",
+            Y: "#FFF098",
+            W: "#FFFFFF",
+          },
+          2,
+        );
       },
     });
   } else if (kind === "player-electric") {
-    // Crackling high-voltage cyan-white electric arc bolt (Shock Rifle / Railgun)
+    // Crackling stepped pixel lightning zig-zag bolt
     canvas = createCrispCanvas({
       width: 24,
       height: 14,
       cache: true,
       draw(ctx) {
-        const halo = ctx.createRadialGradient(12, 7, 2, 12, 7, 11);
-        halo.addColorStop(0, "rgba(103, 232, 249, 0.65)");
-        halo.addColorStop(1, "rgba(56, 189, 248, 0)");
-        ctx.fillStyle = halo;
-        ctx.fillRect(0, 0, 24, 14);
-
-        ctx.strokeStyle = "#18A8F8";
-        ctx.lineWidth = 4.2;
-        ctx.lineJoin = "miter";
-        ctx.beginPath();
-        ctx.moveTo(2, 7);
-        ctx.lineTo(8, 3);
-        ctx.lineTo(13, 10);
-        ctx.lineTo(22, 6);
-        ctx.stroke();
-
-        ctx.strokeStyle = "#F0FFFF";
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(3, 7);
-        ctx.lineTo(8, 3.5);
-        ctx.lineTo(13, 9.5);
-        ctx.lineTo(21, 6.2);
-        ctx.stroke();
+        ctx.clearRect(0, 0, 24, 14);
+        drawPixelGrid(
+          ctx,
+          PLAYER_ELECTRIC_GRID,
+          {
+            g: "rgba(56, 216, 255, 0.34)",
+            D: "#0E4678",
+            C: "#28C8FF",
+            W: "#FFFFFF",
+          },
+          2,
+        );
       },
     });
   } else if (kind === "player-sword-beam") {
-    // Blasphemy full-heart gleaming crescent sword wave
+    // Blasphemy crisp stepped pixel crescent wave
     canvas = createCrispCanvas({
       width: 24,
       height: 24,
       cache: true,
       draw(ctx) {
-        ctx.strokeStyle = "rgba(56, 200, 255, 0.55)";
-        ctx.lineWidth = 6;
-        ctx.beginPath();
-        ctx.arc(10, 12, 9, -Math.PI * 0.44, Math.PI * 0.44);
-        ctx.stroke();
-
-        ctx.strokeStyle = "#FFFFFF";
-        ctx.lineWidth = 2.8;
-        ctx.beginPath();
-        ctx.arc(11, 12, 9, -Math.PI * 0.42, Math.PI * 0.42);
-        ctx.stroke();
+        ctx.clearRect(0, 0, 24, 24);
+        drawPixelGrid(
+          ctx,
+          PLAYER_SWORD_BEAM_GRID,
+          {
+            g: "rgba(56, 216, 255, 0.36)",
+            D: "#166E9E",
+            C: "#4CE8FF",
+            W: "#FFFFFF",
+          },
+          2,
+        );
       },
     });
   } else if (kind === "player-thrown-gun") {
-    // Spinning empty-gun projectile silhouette
+    // Spinning pixel empty-gun projectile silhouette
     canvas = createCrispCanvas({
       width: 22,
       height: 16,
       cache: true,
       draw(ctx) {
-        ctx.fillStyle = INK;
-        ctx.fillRect(2, 2, 18, 7);
-        ctx.fillRect(3, 7, 7, 7);
-        ctx.fillStyle = "#8C98AC";
-        ctx.fillRect(3, 3, 16, 5);
-        ctx.fillStyle = "#CBD5E1";
-        ctx.fillRect(4, 3, 14, 2);
-        ctx.fillStyle = "#6E4424";
-        ctx.fillRect(4, 8, 5, 5);
+        ctx.clearRect(0, 0, 22, 16);
+        drawPixelGrid(
+          ctx,
+          PLAYER_THROWN_GUN_GRID,
+          {
+            K: "#1A120C",
+            L: "#E2E8F0",
+            M: "#94A3B8",
+            D: "#5A6678",
+            G: "#8A5630",
+            B: "#5C361C",
+          },
+          2,
+        );
       },
     });
   } else if (kind === "player-rocket") {
+    // Chunky pixel RPG rocket with fiery 3-tone exhaust plume and red warhead
     canvas = createCrispCanvas({
-      width: 26,
+      width: 28,
       height: 14,
       cache: true,
       draw(ctx) {
-        ctx.fillStyle = "#FF6A14";
-        ctx.beginPath();
-        ctx.moveTo(7, 2.5);
-        ctx.lineTo(0.5, 7);
-        ctx.lineTo(7, 11.5);
-        ctx.closePath();
-        ctx.fill();
-        ctx.fillStyle = "#FFF284";
-        ctx.beginPath();
-        ctx.moveTo(7, 4.5);
-        ctx.lineTo(3, 7);
-        ctx.lineTo(7, 9.5);
-        ctx.closePath();
-        ctx.fill();
-        traceRoundedRect(ctx, 6, 3, 12, 8, 2);
-        ctx.fillStyle = "#5A704E";
-        ctx.fill();
-        ctx.lineWidth = 1.6;
-        ctx.strokeStyle = INK;
-        ctx.stroke();
-        ctx.fillStyle = "#E82824";
-        ctx.beginPath();
-        ctx.moveTo(17, 2);
-        ctx.lineTo(25, 7);
-        ctx.lineTo(17, 12);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
+        ctx.clearRect(0, 0, 28, 14);
+        drawPixelGrid(
+          ctx,
+          PLAYER_ROCKET_GRID,
+          {
+            K: "#1A120C",
+            F: "#FF5214",
+            Y: "#FFD028",
+            W: "#FFFFFF",
+            G: "#647E54",
+            R: "#E82824",
+            H: "#FF7870",
+          },
+          2,
+        );
       },
     });
   } else if (kind === "player-bolt") {
+    // Crisp pixel crossbow bolt with white fletching and gleaming gold arrowhead
     canvas = createCrispCanvas({
       width: 24,
       height: 10,
       cache: true,
       draw(ctx) {
-        ctx.fillStyle = "#D8E4F2";
-        ctx.fillRect(2, 3.5, 14, 3);
-        ctx.strokeStyle = INK;
-        ctx.lineWidth = 1;
-        ctx.strokeRect(2, 3.5, 14, 3);
-        ctx.fillStyle = "#FFE45C";
-        ctx.beginPath();
-        ctx.moveTo(15, 1);
-        ctx.lineTo(23, 5);
-        ctx.lineTo(15, 9);
-        ctx.closePath();
-        ctx.fill();
-        ctx.lineWidth = 1.3;
-        ctx.stroke();
+        ctx.clearRect(0, 0, 24, 10);
+        drawPixelGrid(
+          ctx,
+          PLAYER_BOLT_GRID,
+          {
+            K: "#1A120C",
+            W: "#FFFFFF",
+            S: "#CBD6E6",
+            Y: "#FFE248",
+          },
+          2,
+        );
       },
     });
-  } else {
-    const outer =
-      kind === "player-cyan" ? "#3CE8FF" : kind === "player-magenta" ? "#E854FF" : "#FFBE24";
-    const glow =
-      kind === "player-cyan"
-        ? "rgba(60, 232, 255, 0.35)"
-        : kind === "player-magenta"
-          ? "rgba(232, 84, 255, 0.35)"
-          : "rgba(255, 190, 36, 0.36)";
-    const core =
-      kind === "player-cyan" ? "#FFFFFF" : kind === "player-magenta" ? "#FFF0FF" : "#FFF8C8";
+  } else if (kind === "player-cyan") {
+    // Glowing cyan pixel laser energy bolt
     canvas = createCrispCanvas({
-      width: 18,
+      width: 22,
       height: 12,
       cache: true,
       draw(ctx) {
-        ctx.fillStyle = glow;
-        ctx.beginPath();
-        ctx.ellipse(9, 6, 8.5, 5.5, 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        traceRoundedRect(ctx, 2, 2.5, 14, 7, 3.5);
-        ctx.fillStyle = outer;
-        ctx.fill();
-        ctx.lineWidth = 1.4;
-        ctx.strokeStyle = INK;
-        ctx.stroke();
-
-        traceRoundedRect(ctx, 5, 4, 8, 4, 2);
-        ctx.fillStyle = core;
-        ctx.fill();
+        ctx.clearRect(0, 0, 22, 12);
+        drawPixelGrid(
+          ctx,
+          PLAYER_CYAN_GRID,
+          {
+            g: "rgba(56, 226, 255, 0.34)",
+            D: "#0E3C5C",
+            C: "#2AE8FF",
+            h: "#A4F8FF",
+            W: "#FFFFFF",
+          },
+          2,
+        );
+      },
+    });
+  } else if (kind === "player-magenta") {
+    // Crisp magenta plasma / hex pixel bolt
+    canvas = createCrispCanvas({
+      width: 20,
+      height: 12,
+      cache: true,
+      draw(ctx) {
+        ctx.clearRect(0, 0, 20, 12);
+        drawPixelGrid(
+          ctx,
+          PLAYER_MAGENTA_GRID,
+          {
+            g: "rgba(232, 84, 255, 0.34)",
+            D: "#4A0E5C",
+            M: "#E854FF",
+            W: "#FFF2FF",
+          },
+          2,
+        );
+      },
+    });
+  } else {
+    // Crisp pixel-art brass/gold player bullet with #FFFFFF glint & #1A120C 1-texel outline
+    canvas = createCrispCanvas({
+      width: 20,
+      height: 12,
+      cache: true,
+      draw(ctx) {
+        ctx.clearRect(0, 0, 20, 12);
+        drawPixelGrid(
+          ctx,
+          PLAYER_BRASS_GRID,
+          {
+            g: "rgba(255, 198, 48, 0.38)",
+            K: "#1A120C",
+            B: "#D88E1A",
+            Y: "#FFE24C",
+            W: "#FFFFFF",
+          },
+          2,
+        );
       },
     });
   }
@@ -1314,17 +1558,22 @@ export function createShellCasingGraphic(kind: ShellCasingArtKind): Canvas {
 
   const body = kind === "red" ? "#D82824" : kind === "blue" ? "#2E6ED6" : "#E8B42A";
   const canvas = createCrispCanvas({
-    width: 8,
-    height: 5,
+    width: 10,
+    height: 6,
     cache: true,
     draw(ctx) {
-      ctx.fillStyle = body;
-      ctx.fillRect(0.5, 0.5, 7, 4);
-      ctx.fillStyle = "#FFE678";
-      ctx.fillRect(0.5, 0.5, 2.5, 4);
-      ctx.strokeStyle = INK;
-      ctx.lineWidth = 1;
-      ctx.strokeRect(0.5, 0.5, 7, 4);
+      ctx.clearRect(0, 0, 10, 6);
+      drawPixelGrid(
+        ctx,
+        SHELL_CASING_GRID,
+        {
+          K: "#1A120C",
+          R: "#FFE678",
+          W: "#FFFFFF",
+          C: body,
+        },
+        2,
+      );
     },
   });
 

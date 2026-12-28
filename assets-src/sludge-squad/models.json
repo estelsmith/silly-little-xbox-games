@@ -667,7 +667,7 @@
       "targetMaxExtent": 5.4,
       "flatShading": false,
       "maxTriangles": 7000,
-      "maxBytes": 360000,
+      "maxBytes": 480000,
       "maxMaterials": 3,
       "params": {
         "variant": "vehicle-thunder",
@@ -683,7 +683,7 @@
       "targetMaxExtent": 5.8,
       "flatShading": false,
       "maxTriangles": 6000,
-      "maxBytes": 320000,
+      "maxBytes": 420000,
       "maxMaterials": 3,
       "params": {
         "variant": "vehicle-ambulance",
@@ -778,8 +778,8 @@
       "pivot": "bottom-center",
       "targetHeight": 1.82,
       "flatShading": false,
-      "maxTriangles": 3800,
-      "maxBytes": 240000,
+      "maxTriangles": 4400,
+      "maxBytes": 280000,
       "maxMaterials": 2,
       "params": {
         "variant": "zombie-skunk",
@@ -794,7 +794,7 @@
       "pivot": "bottom-center",
       "targetHeight": 1.92,
       "flatShading": false,
-      "maxTriangles": 3600,
+      "maxTriangles": 4000,
       "maxBytes": 240000,
       "maxMaterials": 2,
       "params": {
@@ -826,8 +826,8 @@
       "pivot": "bottom-center",
       "targetHeight": 16.0,
       "flatShading": false,
-      "maxTriangles": 4000,
-      "maxBytes": 260000,
+      "maxTriangles": 5200,
+      "maxBytes": 480000,
       "maxMaterials": 2,
       "params": {
         "variant": "landmark-church",

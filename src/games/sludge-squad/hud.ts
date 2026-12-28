@@ -3723,7 +3723,7 @@ const HUD_STYLES = `
   min-height: 18px;
 }
 
-/* ---- Wave 2/3: Sniper Circular Glass Scope + Rangefinder ---- */
+/* ---- Wave 2/3: Sniper Optical Metallic Tube Scope Housing + Recessed Rangefinder ---- */
 .tc-sniper-scope {
   position: absolute;
   inset: 0;
@@ -3739,18 +3739,50 @@ const HUD_STYLES = `
   width: 100%;
   height: 100%;
 }
-.tc-sniper-range {
+.tc-sniper-range-housing {
   position: absolute;
   left: 50%;
   top: 50%;
-  transform: translate(78px, 64px);
+  transform: translate(-50%, 212px);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 11px 2px;
+  background: linear-gradient(180deg, rgba(5, 9, 14, 0.94) 0%, rgba(11, 17, 24, 0.9) 100%);
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  border-top-color: rgba(148, 163, 184, 0.42);
+  border-radius: 2px;
+  box-shadow:
+    inset 0 2px 5px rgba(0, 0, 0, 0.92),
+    inset 0 0 8px rgba(56, 189, 248, 0.12),
+    0 2px 8px rgba(0, 0, 0, 0.85);
+}
+.tc-sniper-range-tag {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", monospace;
-  font-size: 20px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 1.3px;
+  color: rgba(56, 189, 248, 0.86);
+  text-shadow: 0 0 6px rgba(56, 189, 248, 0.45);
+}
+.tc-sniper-range-sep {
+  width: 1px;
+  height: 12px;
+  background: rgba(56, 189, 248, 0.32);
+}
+.tc-sniper-range {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", monospace;
+  font-size: 19px;
   font-weight: 900;
   letter-spacing: 1.4px;
+  line-height: 1;
   color: #f59e0b;
   font-variant-numeric: tabular-nums;
-  text-shadow: 0 0 8px rgba(245, 158, 11, 0.68), 0 1px 3px rgba(0, 0, 0, 0.96);
+  text-shadow:
+    0 0 8px rgba(245, 158, 11, 0.72),
+    0 1px 2px rgba(0, 0, 0, 0.96);
+  min-width: 40px;
+  text-align: center;
 }
 
 /* ---- Wave 2/3: Compass POI Pins, Sludge God Eye Dial & Church Wave ---- */
@@ -4471,7 +4503,20 @@ function createKeycap(doc: Document, label: string, inline = false): HTMLElement
 
 function createSvgElement(
   doc: Document,
-  tag: "svg" | "g" | "path" | "line" | "circle" | "ellipse" | "rect" | "polygon" | "text",
+  tag:
+    | "svg"
+    | "defs"
+    | "linearGradient"
+    | "radialGradient"
+    | "stop"
+    | "g"
+    | "path"
+    | "line"
+    | "circle"
+    | "ellipse"
+    | "rect"
+    | "polygon"
+    | "text",
 ): SVGElement | HTMLElement {
   if (typeof doc.createElementNS === "function") {
     return doc.createElementNS(SVG_NS, tag);
@@ -4642,6 +4687,22 @@ function buildMeleeSvg(doc: Document, meleeId: MeleeWeaponId): Element {
   return svg;
 }
 
+function addSvgGradientStop(
+  doc: Document,
+  gradient: Element,
+  offset: string,
+  color: string,
+  opacity?: string,
+): void {
+  const stop = createSvgElement(doc, "stop");
+  stop.setAttribute("offset", offset);
+  stop.setAttribute("stop-color", color);
+  if (opacity !== undefined) {
+    stop.setAttribute("stop-opacity", opacity);
+  }
+  gradient.appendChild(stop);
+}
+
 function buildSniperScopeSvg(doc: Document): Element {
   const svg = createSvgElement(doc, "svg");
   svg.setAttribute("viewBox", `0 0 ${String(LOGICAL_W)} ${String(LOGICAL_H)}`);
@@ -4649,57 +4710,484 @@ function buildSniperScopeSvg(doc: Document): Element {
   svg.setAttribute("height", String(LOGICAL_H));
   svg.setAttribute("aria-hidden", "true");
 
-  // Full dark vignette exterior with crisp circular glass lens cutout (evenodd)
+  const defs = createSvgElement(doc, "defs");
+
+  // Peripheral optical dusk vignette outside scope tube (keeps live world softly framed around housing, zero blur)
+  const outerVignette = createSvgElement(doc, "radialGradient");
+  outerVignette.setAttribute("id", "tc-scope-outer-vignette");
+  outerVignette.setAttribute("cx", "50%");
+  outerVignette.setAttribute("cy", "50%");
+  outerVignette.setAttribute("r", "68%");
+  addSvgGradientStop(doc, outerVignette, "0%", "#04060a", "0.66");
+  addSvgGradientStop(doc, outerVignette, "54%", "#05070b", "0.52");
+  addSvgGradientStop(doc, outerVignette, "72%", "#05070c", "0.46");
+  addSvgGradientStop(doc, outerVignette, "89%", "#030407", "0.78");
+  addSvgGradientStop(doc, outerVignette, "100%", "#020305", "0.93");
+  defs.appendChild(outerVignette);
+
+  // Anodized brushed gunmetal directional metallic sheen for main ocular tube housing
+  const barrelMetal = createSvgElement(doc, "linearGradient");
+  barrelMetal.setAttribute("id", "tc-scope-barrel-metal");
+  barrelMetal.setAttribute("x1", "14%");
+  barrelMetal.setAttribute("y1", "8%");
+  barrelMetal.setAttribute("x2", "86%");
+  barrelMetal.setAttribute("y2", "92%");
+  addSvgGradientStop(doc, barrelMetal, "0%", "#4a535e");
+  addSvgGradientStop(doc, barrelMetal, "18%", "#22272f");
+  addSvgGradientStop(doc, barrelMetal, "46%", "#0d1015");
+  addSvgGradientStop(doc, barrelMetal, "72%", "#1b212a");
+  addSvgGradientStop(doc, barrelMetal, "88%", "#363f4b");
+  addSvgGradientStop(doc, barrelMetal, "100%", "#0c0f14");
+  defs.appendChild(barrelMetal);
+
+  // Specular chamfered outer gunmetal edge highlight
+  const bevelRim = createSvgElement(doc, "linearGradient");
+  bevelRim.setAttribute("id", "tc-scope-bevel-rim");
+  bevelRim.setAttribute("x1", "10%");
+  bevelRim.setAttribute("y1", "6%");
+  bevelRim.setAttribute("x2", "90%");
+  bevelRim.setAttribute("y2", "94%");
+  addSvgGradientStop(doc, bevelRim, "0%", "#cbd5e1", "0.68");
+  addSvgGradientStop(doc, bevelRim, "26%", "#64748b", "0.42");
+  addSvgGradientStop(doc, bevelRim, "55%", "#1e293b", "0.78");
+  addSvgGradientStop(doc, bevelRim, "82%", "#94a3b8", "0.48");
+  addSvgGradientStop(doc, bevelRim, "100%", "#334155", "0.62");
+  defs.appendChild(bevelRim);
+
+  // Cylindrical machined turret shading (elevation & windage drums)
+  const turretMetal = createSvgElement(doc, "linearGradient");
+  turretMetal.setAttribute("id", "tc-scope-turret-metal");
+  turretMetal.setAttribute("x1", "0%");
+  turretMetal.setAttribute("y1", "0%");
+  turretMetal.setAttribute("x2", "0%");
+  turretMetal.setAttribute("y2", "100%");
+  addSvgGradientStop(doc, turretMetal, "0%", "#475261");
+  addSvgGradientStop(doc, turretMetal, "24%", "#242a33");
+  addSvgGradientStop(doc, turretMetal, "62%", "#0c0f14");
+  addSvgGradientStop(doc, turretMetal, "88%", "#272e38");
+  addSvgGradientStop(doc, turretMetal, "100%", "#0a0c10");
+  defs.appendChild(turretMetal);
+
+  // Horizontal cylindrical turret shading for top elevation drum
+  const topTurretMetal = createSvgElement(doc, "linearGradient");
+  topTurretMetal.setAttribute("id", "tc-scope-top-turret-metal");
+  topTurretMetal.setAttribute("x1", "0%");
+  topTurretMetal.setAttribute("y1", "0%");
+  topTurretMetal.setAttribute("x2", "100%");
+  topTurretMetal.setAttribute("y2", "0%");
+  addSvgGradientStop(doc, topTurretMetal, "0%", "#11151b");
+  addSvgGradientStop(doc, topTurretMetal, "26%", "#3d4652");
+  addSvgGradientStop(doc, topTurretMetal, "52%", "#1f252e");
+  addSvgGradientStop(doc, topTurretMetal, "82%", "#0b0e13");
+  addSvgGradientStop(doc, topTurretMetal, "100%", "#2a313c");
+  defs.appendChild(topTurretMetal);
+
+  // Weathered tactical crimson receiver/scope-mount lug accent (matches MK110 receiver silhouette)
+  const mountCrimson = createSvgElement(doc, "linearGradient");
+  mountCrimson.setAttribute("id", "tc-scope-mount-crimson");
+  mountCrimson.setAttribute("x1", "0%");
+  mountCrimson.setAttribute("y1", "0%");
+  mountCrimson.setAttribute("x2", "100%");
+  mountCrimson.setAttribute("y2", "100%");
+  addSvgGradientStop(doc, mountCrimson, "0%", "#7f1d1d");
+  addSvgGradientStop(doc, mountCrimson, "45%", "#450a0a");
+  addSvgGradientStop(doc, mountCrimson, "100%", "#160608");
+  defs.appendChild(mountCrimson);
+
+  // Realistic inner eye-relief shadow ring inside glass aperture (r=288)
+  const eyeRelief = createSvgElement(doc, "radialGradient");
+  eyeRelief.setAttribute("id", "tc-scope-eye-relief");
+  eyeRelief.setAttribute("cx", "50%");
+  eyeRelief.setAttribute("cy", "50%");
+  eyeRelief.setAttribute("r", "50%");
+  addSvgGradientStop(doc, eyeRelief, "0%", "#000000", "0");
+  addSvgGradientStop(doc, eyeRelief, "72%", "#000000", "0");
+  addSvgGradientStop(doc, eyeRelief, "83%", "#05070b", "0.14");
+  addSvgGradientStop(doc, eyeRelief, "91%", "#040509", "0.44");
+  addSvgGradientStop(doc, eyeRelief, "97%", "#020306", "0.82");
+  addSvgGradientStop(doc, eyeRelief, "100%", "#010204", "0.96");
+  defs.appendChild(eyeRelief);
+
+  // Warm amber-bronze anti-reflective multi-coat lens rim sheen (upper-left arc)
+  const warmSheen = createSvgElement(doc, "linearGradient");
+  warmSheen.setAttribute("id", "tc-scope-lens-sheen-warm");
+  warmSheen.setAttribute("x1", "0%");
+  warmSheen.setAttribute("y1", "0%");
+  warmSheen.setAttribute("x2", "100%");
+  warmSheen.setAttribute("y2", "100%");
+  addSvgGradientStop(doc, warmSheen, "0%", "#ffd29d", "0.34");
+  addSvgGradientStop(doc, warmSheen, "45%", "#fb923c", "0.14");
+  addSvgGradientStop(doc, warmSheen, "100%", "#fb923c", "0");
+  defs.appendChild(warmSheen);
+
+  // Subtle cool emerald-cyan opposing lens coating rim sheen (lower-right arc)
+  const coolSheen = createSvgElement(doc, "linearGradient");
+  coolSheen.setAttribute("id", "tc-scope-lens-sheen-cool");
+  coolSheen.setAttribute("x1", "100%");
+  coolSheen.setAttribute("y1", "100%");
+  coolSheen.setAttribute("x2", "0%");
+  coolSheen.setAttribute("y2", "0%");
+  addSvgGradientStop(doc, coolSheen, "0%", "#38bdf8", "0.24");
+  addSvgGradientStop(doc, coolSheen, "50%", "#2dd4bf", "0.08");
+  addSvgGradientStop(doc, coolSheen, "100%", "#38bdf8", "0");
+  defs.appendChild(coolSheen);
+
+  // Illuminated crimson reticle core halo (pure radial gradient, zero filter blur)
+  const centerGlow = createSvgElement(doc, "radialGradient");
+  centerGlow.setAttribute("id", "tc-scope-center-glow");
+  centerGlow.setAttribute("cx", "50%");
+  centerGlow.setAttribute("cy", "50%");
+  centerGlow.setAttribute("r", "50%");
+  addSvgGradientStop(doc, centerGlow, "0%", "#ff3b3b", "0.62");
+  addSvgGradientStop(doc, centerGlow, "42%", "#dc2626", "0.22");
+  addSvgGradientStop(doc, centerGlow, "100%", "#dc2626", "0");
+  defs.appendChild(centerGlow);
+
+  svg.appendChild(defs);
+
+  // 1. Soft peripheral optical vignette outside the metallic barrel (outer barrel radius r=340)
   const mask = createSvgElement(doc, "path");
   mask.setAttribute(
     "d",
-    "M0 0 H1280 V720 H0 Z M640 100 A260 260 0 1 0 640 620 A260 260 0 1 0 640 100 Z",
+    "M0 0 H1280 V720 H0 Z M640 20 A340 340 0 1 0 640 700 A340 340 0 1 0 640 20 Z",
   );
-  mask.setAttribute("fill", "rgba(3, 4, 7, 0.94)");
+  mask.setAttribute("fill", "url(#tc-scope-outer-vignette)");
   mask.setAttribute("fill-rule", "evenodd");
   svg.appendChild(mask);
 
-  // Outer gunmetal optic bezel & subtle inner cyan glass rim glint
-  const outerBezel = createSvgElement(doc, "circle");
-  outerBezel.setAttribute("cx", "640");
-  outerBezel.setAttribute("cy", "360");
-  outerBezel.setAttribute("r", "260");
-  outerBezel.setAttribute("fill", "none");
-  outerBezel.setAttribute("stroke", "#1e293b");
-  outerBezel.setAttribute("stroke-width", "8");
-  svg.appendChild(outerBezel);
+  // 2. Protruding metallic turret & rifle-mount silhouettes attached around the scope barrel
+  const hardwareGroup = createSvgElement(doc, "g");
+  hardwareGroup.setAttribute("data-scope-part", "turrets");
 
-  const innerGlint = createSvgElement(doc, "circle");
-  innerGlint.setAttribute("cx", "640");
-  innerGlint.setAttribute("cy", "360");
-  innerGlint.setAttribute("r", "255");
-  innerGlint.setAttribute("fill", "none");
-  innerGlint.setAttribute("stroke", "rgba(147, 197, 253, 0.28)");
-  innerGlint.setAttribute("stroke-width", "1.5");
-  svg.appendChild(innerGlint);
+  // 2a. Top Elevation Turret (machined knurled cylindrical drum crowning upper-left/top shoulder, clear of compass)
+  const elevTurretGroup = createSvgElement(doc, "g");
+  elevTurretGroup.setAttribute("data-scope-turret", "elevation");
+  elevTurretGroup.setAttribute("transform", "rotate(-28 640 360)");
 
-  // Precision mil-dot crosshairs + stadia ticks
-  const crosshairPath = createSvgElement(doc, "path");
-  crosshairPath.setAttribute(
+  const elevSaddle = createSvgElement(doc, "rect");
+  elevSaddle.setAttribute("x", "596");
+  elevSaddle.setAttribute("y", "-6");
+  elevSaddle.setAttribute("width", "88");
+  elevSaddle.setAttribute("height", "34");
+  elevSaddle.setAttribute("rx", "4");
+  elevSaddle.setAttribute("fill", "url(#tc-scope-top-turret-metal)");
+  elevSaddle.setAttribute("stroke", "rgba(148, 163, 184, 0.34)");
+  elevSaddle.setAttribute("stroke-width", "1.4");
+  elevTurretGroup.appendChild(elevSaddle);
+
+  const elevCap = createSvgElement(doc, "rect");
+  elevCap.setAttribute("x", "604");
+  elevCap.setAttribute("y", "-28");
+  elevCap.setAttribute("width", "72");
+  elevCap.setAttribute("height", "26");
+  elevCap.setAttribute("rx", "3");
+  elevCap.setAttribute("fill", "url(#tc-scope-top-turret-metal)");
+  elevCap.setAttribute("stroke", "rgba(203, 213, 225, 0.36)");
+  elevCap.setAttribute("stroke-width", "1.2");
+  elevTurretGroup.appendChild(elevCap);
+
+  const elevKnurl = createSvgElement(doc, "path");
+  elevKnurl.setAttribute(
     "d",
-    "M385 360 H626 M654 360 H895 M640 105 V346 M640 374 V615 M520 354 V366 M560 355 V365 M600 356 V364 M680 356 V364 M720 355 V365 M760 354 V366 M634 410 H646 M635 450 H645 M636 490 H644",
+    "M612 -25 V-4 M620 -25 V-4 M628 -25 V-4 M636 -25 V-4 M644 -25 V-4 M652 -25 V-4 M660 -25 V-4 M668 -25 V-4",
   );
-  crosshairPath.setAttribute("stroke", "rgba(15, 23, 42, 0.92)");
-  crosshairPath.setAttribute("stroke-width", "1.8");
+  elevKnurl.setAttribute("stroke", "rgba(7, 10, 14, 0.72)");
+  elevKnurl.setAttribute("stroke-width", "2.2");
+  elevTurretGroup.appendChild(elevKnurl);
+  hardwareGroup.appendChild(elevTurretGroup);
+
+  // 2b. Right Windage Turret (heavy knurled gunmetal drum protruding right at 3 o'clock)
+  const windTurretGroup = createSvgElement(doc, "g");
+  windTurretGroup.setAttribute("data-scope-turret", "windage");
+
+  const windCollar = createSvgElement(doc, "rect");
+  windCollar.setAttribute("x", "966");
+  windCollar.setAttribute("y", "306");
+  windCollar.setAttribute("width", "34");
+  windCollar.setAttribute("height", "108");
+  windCollar.setAttribute("rx", "4");
+  windCollar.setAttribute("fill", "url(#tc-scope-turret-metal)");
+  windCollar.setAttribute("stroke", "rgba(148, 163, 184, 0.32)");
+  windCollar.setAttribute("stroke-width", "1.4");
+  windTurretGroup.appendChild(windCollar);
+
+  const windDrum = createSvgElement(doc, "rect");
+  windDrum.setAttribute("x", "996");
+  windDrum.setAttribute("y", "314");
+  windDrum.setAttribute("width", "44");
+  windDrum.setAttribute("height", "92");
+  windDrum.setAttribute("rx", "4");
+  windDrum.setAttribute("fill", "url(#tc-scope-turret-metal)");
+  windDrum.setAttribute("stroke", "rgba(203, 213, 225, 0.38)");
+  windDrum.setAttribute("stroke-width", "1.4");
+  windTurretGroup.appendChild(windDrum);
+
+  const windEndCap = createSvgElement(doc, "rect");
+  windEndCap.setAttribute("x", "1038");
+  windEndCap.setAttribute("y", "324");
+  windEndCap.setAttribute("width", "12");
+  windEndCap.setAttribute("height", "72");
+  windEndCap.setAttribute("rx", "2");
+  windEndCap.setAttribute("fill", "#151a21");
+  windEndCap.setAttribute("stroke", "rgba(148, 163, 184, 0.34)");
+  windEndCap.setAttribute("stroke-width", "1.2");
+  windTurretGroup.appendChild(windEndCap);
+
+  const windKnurl = createSvgElement(doc, "path");
+  windKnurl.setAttribute(
+    "d",
+    "M1000 322 H1036 M1000 331 H1036 M1000 340 H1036 M1000 349 H1036 M1000 358 H1036 M1000 367 H1036 M1000 376 H1036 M1000 385 H1036 M1000 394 H1036",
+  );
+  windKnurl.setAttribute("stroke", "rgba(6, 8, 12, 0.72)");
+  windKnurl.setAttribute("stroke-width", "2.4");
+  windTurretGroup.appendChild(windKnurl);
+
+  const windHighlight = createSvgElement(doc, "path");
+  windHighlight.setAttribute("d", "M970 318 H1038");
+  windHighlight.setAttribute("stroke", "rgba(226, 232, 240, 0.32)");
+  windHighlight.setAttribute("stroke-width", "1.6");
+  windTurretGroup.appendChild(windHighlight);
+  hardwareGroup.appendChild(windTurretGroup);
+
+  // 2c. Upper-Right Magnification Throw-Lever / Rail Cantilever Strut (echoes reference 1:30 hardware silhouette)
+  const upperRightStrut = createSvgElement(doc, "path");
+  upperRightStrut.setAttribute("d", "M860 96 L948 0 H1044 L918 158 Z");
+  upperRightStrut.setAttribute("fill", "url(#tc-scope-barrel-metal)");
+  upperRightStrut.setAttribute("stroke", "rgba(148, 163, 184, 0.32)");
+  upperRightStrut.setAttribute("stroke-width", "1.6");
+  hardwareGroup.appendChild(upperRightStrut);
+
+  const upperRightRib = createSvgElement(doc, "path");
+  upperRightRib.setAttribute("d", "M886 118 L992 0");
+  upperRightRib.setAttribute("stroke", "rgba(203, 213, 225, 0.24)");
+  upperRightRib.setAttribute("stroke-width", "2");
+  hardwareGroup.appendChild(upperRightRib);
+
+  // 2d. Lower-Left Crimson-Anodized Receiver / Scope-Mount Lug (echoes reference 7:30 weapon housing)
+  const lowerLeftMount = createSvgElement(doc, "path");
+  lowerLeftMount.setAttribute("d", "M384 576 L458 648 L368 720 H218 Z");
+  lowerLeftMount.setAttribute("fill", "url(#tc-scope-barrel-metal)");
+  lowerLeftMount.setAttribute("stroke", "rgba(148, 163, 184, 0.3)");
+  lowerLeftMount.setAttribute("stroke-width", "1.6");
+  hardwareGroup.appendChild(lowerLeftMount);
+
+  const lowerLeftCrimsonPlate = createSvgElement(doc, "path");
+  lowerLeftCrimsonPlate.setAttribute("d", "M366 606 L418 656 L338 720 H252 Z");
+  lowerLeftCrimsonPlate.setAttribute("fill", "url(#tc-scope-mount-crimson)");
+  lowerLeftCrimsonPlate.setAttribute("stroke", "rgba(239, 68, 68, 0.35)");
+  lowerLeftCrimsonPlate.setAttribute("stroke-width", "1.2");
+  hardwareGroup.appendChild(lowerLeftCrimsonPlate);
+
+  const lowerLeftBolt = createSvgElement(doc, "circle");
+  lowerLeftBolt.setAttribute("cx", "342");
+  lowerLeftBolt.setAttribute("cy", "668");
+  lowerLeftBolt.setAttribute("r", "7");
+  lowerLeftBolt.setAttribute("fill", "#11161d");
+  lowerLeftBolt.setAttribute("stroke", "rgba(148, 163, 184, 0.45)");
+  lowerLeftBolt.setAttribute("stroke-width", "1.6");
+  hardwareGroup.appendChild(lowerLeftBolt);
+
+  svg.appendChild(hardwareGroup);
+
+  // 3. Layered Brushed Gunmetal Ocular Tube Housing (r=288 inner aperture -> r=342 outer casing)
+  const housingGroup = createSvgElement(doc, "g");
+  housingGroup.setAttribute("data-scope-part", "housing");
+
+  const barrelBody = createSvgElement(doc, "path");
+  barrelBody.setAttribute(
+    "d",
+    "M640 18 A342 342 0 1 0 640 702 A342 342 0 1 0 640 18 Z M640 72 A288 288 0 1 1 640 648 A288 288 0 1 1 640 72 Z",
+  );
+  barrelBody.setAttribute("fill", "url(#tc-scope-barrel-metal)");
+  barrelBody.setAttribute("fill-rule", "evenodd");
+  housingGroup.appendChild(barrelBody);
+
+  // Outer chamfered brushed-steel rim highlight
+  const outerRim = createSvgElement(doc, "circle");
+  outerRim.setAttribute("cx", "640");
+  outerRim.setAttribute("cy", "360");
+  outerRim.setAttribute("r", "341");
+  outerRim.setAttribute("fill", "none");
+  outerRim.setAttribute("stroke", "url(#tc-scope-bevel-rim)");
+  outerRim.setAttribute("stroke-width", "2.6");
+  housingGroup.appendChild(outerRim);
+
+  // Knurled diopter ring grip dashes & machined recessed channel
+  const knurlRing = createSvgElement(doc, "circle");
+  knurlRing.setAttribute("cx", "640");
+  knurlRing.setAttribute("cy", "360");
+  knurlRing.setAttribute("r", "334");
+  knurlRing.setAttribute("fill", "none");
+  knurlRing.setAttribute("stroke", "rgba(226, 232, 240, 0.16)");
+  knurlRing.setAttribute("stroke-width", "4");
+  knurlRing.setAttribute("stroke-dasharray", "2 5");
+  housingGroup.appendChild(knurlRing);
+
+  const diopterGroove = createSvgElement(doc, "circle");
+  diopterGroove.setAttribute("cx", "640");
+  diopterGroove.setAttribute("cy", "360");
+  diopterGroove.setAttribute("r", "325");
+  diopterGroove.setAttribute("fill", "none");
+  diopterGroove.setAttribute("stroke", "#06080c");
+  diopterGroove.setAttribute("stroke-width", "5.5");
+  housingGroup.appendChild(diopterGroove);
+
+  // Stepped concentric metallic inner barrel bevel rings (gives true tube tunnel depth)
+  const barrelRings: ReadonlyArray<{
+    readonly r: number;
+    readonly stroke: string;
+    readonly width: string;
+  }> = [
+    { r: 328, stroke: "rgba(148, 163, 184, 0.28)", width: "1.2" },
+    { r: 322, stroke: "rgba(148, 163, 184, 0.22)", width: "1.1" },
+    { r: 313, stroke: "#090c11", width: "8" },
+    { r: 309, stroke: "rgba(100, 116, 139, 0.34)", width: "1.4" },
+    { r: 301, stroke: "#05070a", width: "9" },
+    { r: 296, stroke: "rgba(148, 163, 184, 0.24)", width: "1.1" },
+    { r: 290, stroke: "#040609", width: "5" },
+  ];
+  for (const ring of barrelRings) {
+    const c = createSvgElement(doc, "circle");
+    c.setAttribute("cx", "640");
+    c.setAttribute("cy", "360");
+    c.setAttribute("r", String(ring.r));
+    c.setAttribute("fill", "none");
+    c.setAttribute("stroke", ring.stroke);
+    c.setAttribute("stroke-width", ring.width);
+    housingGroup.appendChild(c);
+  }
+
+  // Subtle etched optical housing markings on the anodized ring
+  const opticMarkingLeft = createSvgElement(doc, "text");
+  opticMarkingLeft.setAttribute("x", "336");
+  opticMarkingLeft.setAttribute("y", "364");
+  opticMarkingLeft.setAttribute("fill", "rgba(148, 163, 184, 0.44)");
+  opticMarkingLeft.setAttribute("font-size", "9");
+  opticMarkingLeft.setAttribute("font-weight", "800");
+  opticMarkingLeft.setAttribute("letter-spacing", "1.2");
+  opticMarkingLeft.setAttribute("text-anchor", "middle");
+  opticMarkingLeft.setAttribute("transform", "rotate(-90 336 360)");
+  opticMarkingLeft.textContent = "MK110 // 10×42 MIL-RAD";
+  housingGroup.appendChild(opticMarkingLeft);
+
+  svg.appendChild(housingGroup);
+
+  // 4. Inner Eye-Relief Shadow Ring & Warm/Cool Anti-Reflective Lens Edge Sheen (inside r=288)
+  const eyeReliefDisc = createSvgElement(doc, "circle");
+  eyeReliefDisc.setAttribute("cx", "640");
+  eyeReliefDisc.setAttribute("cy", "360");
+  eyeReliefDisc.setAttribute("r", "288");
+  eyeReliefDisc.setAttribute("fill", "url(#tc-scope-eye-relief)");
+  svg.appendChild(eyeReliefDisc);
+
+  // Warm amber-bronze AR coating rim glint along upper-left lens edge
+  const warmArc = createSvgElement(doc, "path");
+  warmArc.setAttribute("d", "M380 250 A282 282 0 0 1 736 95");
+  warmArc.setAttribute("fill", "none");
+  warmArc.setAttribute("stroke", "url(#tc-scope-lens-sheen-warm)");
+  warmArc.setAttribute("stroke-width", "6");
+  warmArc.setAttribute("stroke-linecap", "round");
+  svg.appendChild(warmArc);
+
+  const warmInnerFlare = createSvgElement(doc, "path");
+  warmInnerFlare.setAttribute("d", "M405 220 A275 275 0 0 1 650 86");
+  warmInnerFlare.setAttribute("fill", "none");
+  warmInnerFlare.setAttribute("stroke", "rgba(255, 224, 178, 0.16)");
+  warmInnerFlare.setAttribute("stroke-width", "2");
+  warmInnerFlare.setAttribute("stroke-linecap", "round");
+  svg.appendChild(warmInnerFlare);
+
+  // Subtle cool emerald-cyan opposing AR coating glint along lower-right lens edge
+  const coolArc = createSvgElement(doc, "path");
+  coolArc.setAttribute("d", "M896 476 A282 282 0 0 1 698 636");
+  coolArc.setAttribute("fill", "none");
+  coolArc.setAttribute("stroke", "url(#tc-scope-lens-sheen-cool)");
+  coolArc.setAttribute("stroke-width", "4.5");
+  coolArc.setAttribute("stroke-linecap", "round");
+  svg.appendChild(coolArc);
+
+  // 5. Precision Mil-Dot Crosshair Reticle + Illuminated Crimson Center Cross
+  // Heavy tapered outer duplex posts near the rim
+  const duplexPosts = createSvgElement(doc, "path");
+  duplexPosts.setAttribute("d", "M352 360 H458 M822 360 H928 M640 72 V166 M640 554 V648");
+  duplexPosts.setAttribute("stroke", "rgba(8, 11, 16, 0.96)");
+  duplexPosts.setAttribute("stroke-width", "4.2");
+  svg.appendChild(duplexPosts);
+
+  // Fine full-span stadia hairlines + dense alternating long/short mil-hash ticks along all 4 axes
+  const stadiaSegments: string[] = [
+    "M354 360 H620",
+    "M660 360 H926",
+    "M640 74 V340",
+    "M640 380 V646",
+  ];
+  // Horizontal mil-dot ticks every 14px from +/-28 to +/-252
+  for (let offset = 28; offset <= 252; offset += 14) {
+    const isMajor = offset % 56 === 0;
+    const halfH = isMajor ? 8 : offset % 28 === 0 ? 5.5 : 3.2;
+    stadiaSegments.push(
+      `M${String(640 - offset)} ${String(360 - halfH)} V${String(360 + halfH)}`,
+      `M${String(640 + offset)} ${String(360 - halfH)} V${String(360 + halfH)}`,
+    );
+  }
+  // Vertical mil-dot ticks every 14px from +/-28 to +/-252 (skipping lower OLED rangefinder clearance > 200)
+  for (let offset = 28; offset <= 252; offset += 14) {
+    const isMajor = offset % 56 === 0;
+    const halfW = isMajor ? 8 : offset % 28 === 0 ? 5.5 : 3.2;
+    stadiaSegments.push(`M${String(640 - halfW)} ${String(360 - offset)} H${String(640 + halfW)}`);
+    if (offset <= 196) {
+      stadiaSegments.push(
+        `M${String(640 - halfW)} ${String(360 + offset)} H${String(640 + halfW)}`,
+      );
+    }
+  }
+  const crosshairPath = createSvgElement(doc, "path");
+  crosshairPath.setAttribute("d", stadiaSegments.join(" "));
+  crosshairPath.setAttribute("stroke", "rgba(8, 12, 18, 0.94)");
+  crosshairPath.setAttribute("stroke-width", "1.45");
   svg.appendChild(crosshairPath);
 
+  // Crisp subtle hairline micro-sheen so dark stadia stays legible against shadowed bosses
   const fineHighlight = createSvgElement(doc, "path");
-  fineHighlight.setAttribute("d", "M420 360 H626 M654 360 H860 M640 140 V346 M640 374 V580");
-  fineHighlight.setAttribute("stroke", "rgba(248, 250, 252, 0.35)");
-  fineHighlight.setAttribute("stroke-width", "0.75");
+  fineHighlight.setAttribute("d", "M458 360 H620 M660 360 H822 M640 166 V340 M640 380 V554");
+  fineHighlight.setAttribute("stroke", "rgba(248, 250, 252, 0.22)");
+  fineHighlight.setAttribute("stroke-width", "0.65");
   svg.appendChild(fineHighlight);
 
-  // Illuminated crimson center dot
+  // Subtle BDC windage holdover mil-dots below horizontal axis
+  for (const dropY of [416, 472, 528]) {
+    for (const windX of [-28, 28]) {
+      const dot = createSvgElement(doc, "circle");
+      dot.setAttribute("cx", String(640 + windX));
+      dot.setAttribute("cy", String(dropY));
+      dot.setAttribute("r", "1.6");
+      dot.setAttribute("fill", "rgba(10, 14, 20, 0.88)");
+      svg.appendChild(dot);
+    }
+  }
+
+  // Illuminated crimson tactical center glow + fine inner cross + ruby pinpoint dot
+  const centerHalo = createSvgElement(doc, "circle");
+  centerHalo.setAttribute("cx", "640");
+  centerHalo.setAttribute("cy", "360");
+  centerHalo.setAttribute("r", "13");
+  centerHalo.setAttribute("fill", "url(#tc-scope-center-glow)");
+  svg.appendChild(centerHalo);
+
+  const illumCross = createSvgElement(doc, "path");
+  illumCross.setAttribute(
+    "d",
+    "M620 360 H634 M646 360 H660 M640 340 V354 M640 366 V380 M627 357 V363 M653 357 V363 M637 347 H643 M637 373 H643",
+  );
+  illumCross.setAttribute("stroke", "#EF4444");
+  illumCross.setAttribute("stroke-width", "1.45");
+  svg.appendChild(illumCross);
+
   const centerDot = createSvgElement(doc, "circle");
   centerDot.setAttribute("cx", "640");
   centerDot.setAttribute("cy", "360");
-  centerDot.setAttribute("r", "2.6");
-  centerDot.setAttribute("fill", "#DC2626");
+  centerDot.setAttribute("r", "2.1");
+  centerDot.setAttribute("fill", "#FF3B3B");
   svg.appendChild(centerDot);
 
   return svg;
@@ -7176,16 +7664,34 @@ export class SludgeSquadHud {
     crosshair.appendChild(meleeFlash);
     root.appendChild(crosshair);
 
-    // MK110 Sniper Full Circular Glass Scope + Live Digital Rangefinder
+    // MK110 Sniper Layered Metallic Optical Scope Tube + Recessed Amber/Cyan Rangefinder
     const sniperScope = doc.createElement("div");
     sniperScope.className = "tc-sniper-scope";
     sniperScope.dataset["hudField"] = "sniper-scope";
     sniperScope.appendChild(buildSniperScopeSvg(doc));
+    const sniperRangeHousing = doc.createElement("div");
+    sniperRangeHousing.className = "tc-sniper-range-housing";
+    sniperRangeHousing.dataset["hudField"] = "sniper-range-housing";
+    const sniperRangeTag = doc.createElement("span");
+    sniperRangeTag.className = "tc-sniper-range-tag";
+    sniperRangeTag.textContent = "LRF";
+    sniperRangeHousing.appendChild(sniperRangeTag);
+    const sniperRangeSepA = doc.createElement("span");
+    sniperRangeSepA.className = "tc-sniper-range-sep";
+    sniperRangeHousing.appendChild(sniperRangeSepA);
     const sniperRange = doc.createElement("span");
     sniperRange.className = "tc-sniper-range";
     sniperRange.dataset["hudField"] = "sniper-range";
     sniperRange.textContent = "0m";
-    sniperScope.appendChild(sniperRange);
+    sniperRangeHousing.appendChild(sniperRange);
+    const sniperRangeSepB = doc.createElement("span");
+    sniperRangeSepB.className = "tc-sniper-range-sep";
+    sniperRangeHousing.appendChild(sniperRangeSepB);
+    const sniperMagTag = doc.createElement("span");
+    sniperMagTag.className = "tc-sniper-range-tag";
+    sniperMagTag.textContent = "10×";
+    sniperRangeHousing.appendChild(sniperMagTag);
+    sniperScope.appendChild(sniperRangeHousing);
     root.appendChild(sniperScope);
 
     const hitmarker = doc.createElement("div");

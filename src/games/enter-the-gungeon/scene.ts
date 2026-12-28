@@ -1,4 +1,4 @@
-import { FontCache, Scene, type Engine, type SceneActivationContext } from "excalibur";
+import { FontCache, Scene, type Actor, type Engine, type SceneActivationContext } from "excalibur";
 import type {
   InputAction,
   InputBinding,
@@ -60,7 +60,7 @@ const GAMEPAD_RETICLE_DISTANCE = 112;
 const MAX_STEP_DT_SEC = 0.05;
 
 const CAMERA_ZOOM_BREACH = 1.34;
-const CAMERA_ZOOM_SHOP = 1.32;
+const CAMERA_ZOOM_SHOP = 1.48;
 const CAMERA_ZOOM_LERP_RATE = 8;
 const CAMERA_FOLLOW_RATE = 12;
 const CAMERA_AIM_LEAD_RATE = 10;
@@ -70,7 +70,14 @@ const CAMERA_MARGIN_TOP = 18;
 const CAMERA_MARGIN_BOTTOM = 30;
 const CAMERA_BOSS_MARGIN_BOTTOM = 44;
 const CAMERA_BREACH_BIAS_Y = 18;
-const CAMERA_SHOP_BIAS_Y = -22;
+const CAMERA_SHOP_BIAS_Y = -36;
+
+const LEGACY_FX_UI_ACTOR_NAMES: ReadonlySet<string> = new Set([
+  "gungeon-interact-pill",
+  "gungeon-shop-prices",
+  "gungeon-bello-speech",
+  "gungeon-breach-hints",
+]);
 
 // Breach Ammonomicon lectern coordinates (symmetric opposite Ox & Cadence stand)
 const BREACH_LECTERN_X = BREACH_ROOM_WIDTH - BREACH_UNLOCK_STAND_POS.x;
@@ -218,6 +225,7 @@ export class EnterTheGungeonScene extends Scene {
   private worldRenderer: GungeonWorldRenderer | null = null;
   private entityRenderer: GungeonEntityRenderer | null = null;
   private fxOverlay: GungeonFxOverlay | null = null;
+  private readonly legacyFxUiActors: Actor[] = [];
   private hud: GungeonHud | null = null;
   private gunWheel: GungeonGunWheel | null = null;
   private overlays: GungeonOverlays | null = null;
@@ -762,6 +770,7 @@ export class EnterTheGungeonScene extends Scene {
     this.hud = null;
     this.fxOverlay?.dispose();
     this.fxOverlay = null;
+    this.legacyFxUiActors.length = 0;
     this.entityRenderer?.dispose();
     this.entityRenderer = null;
     this.worldRenderer?.dispose();
@@ -1315,6 +1324,13 @@ export class EnterTheGungeonScene extends Scene {
     this.worldRenderer = new GungeonWorldRenderer(this);
     this.entityRenderer = new GungeonEntityRenderer(this, atlas);
     this.fxOverlay = new GungeonFxOverlay(this, atlas);
+    this.legacyFxUiActors.length = 0;
+    for (const actor of this.actors) {
+      if (LEGACY_FX_UI_ACTOR_NAMES.has(actor.name)) {
+        actor.graphics.isVisible = false;
+        this.legacyFxUiActors.push(actor);
+      }
+    }
     this.hud = new GungeonHud(this, atlas, this.viewWidth, this.viewHeight);
     this.gunWheel = new GungeonGunWheel(this, atlas, this.viewWidth, this.viewHeight);
     this.overlays = new GungeonOverlays(this, atlas, this.viewWidth, this.viewHeight, {
@@ -2150,18 +2166,34 @@ export class EnterTheGungeonScene extends Scene {
     });
   }
 
+  private suppressLegacyFxUiActors(): void {
+    for (let i = 0; i < this.legacyFxUiActors.length; i += 1) {
+      const actor = this.legacyFxUiActors[i];
+      if (actor && actor.graphics.isVisible) {
+        actor.graphics.isVisible = false;
+      }
+    }
+  }
+
   private syncAllVisuals(dtSec: number): void {
     const gamepadConnected = this.getEffectiveGamepadConnected();
     if (this.sim.phase === "select") {
-      const prompt: InteractPrompt | null = this.overlays?.isAmmonomiconOpen()
-        ? null
-        : this.sim.getNearestInteractPrompt();
+      const bookOpen = this.overlays?.isAmmonomiconOpen() ?? false;
+      const prompt: InteractPrompt | null = bookOpen ? null : this.sim.getNearestInteractPrompt();
       this.updateCamera(dtSec);
       this.worldRenderer?.sync(this.sim);
       this.entityRenderer?.sync(this.sim, prompt);
       this.fxOverlay?.setAimState(0, 0, false, false);
-      this.fxOverlay?.sync(this.sim, dtSec, gamepadConnected, prompt, this.sim.breach);
-      this.hud?.sync(this.sim, gamepadConnected, dtSec, this.records.hegemonyCredits);
+      this.fxOverlay?.sync(this.sim, dtSec, gamepadConnected, null, this.sim.breach);
+      this.suppressLegacyFxUiActors();
+      this.hud?.sync(
+        this.sim,
+        gamepadConnected,
+        dtSec,
+        this.records.hegemonyCredits,
+        prompt,
+        bookOpen ? null : this.sim.breach,
+      );
       this.gunWheel?.sync(this.sim, this.sim.gunWheel, gamepadConnected);
       this.overlays?.sync(this.sim, this.records, gamepadConnected, this.sim.breach);
       return;
@@ -2187,10 +2219,11 @@ export class EnterTheGungeonScene extends Scene {
       : this.mouseAimWorldY;
 
     this.fxOverlay?.setAimState(reticleX, reticleY, usingGamepadReticle, showReticle);
-    this.fxOverlay?.sync(this.sim, dtSec, gamepadConnected, prompt);
+    this.fxOverlay?.sync(this.sim, dtSec, gamepadConnected, null);
+    this.suppressLegacyFxUiActors();
 
-    this.hud?.setVisible(this.sim.phase !== "map");
-    this.hud?.sync(this.sim, gamepadConnected, dtSec, this.records.hegemonyCredits);
+    this.hud?.setVisible(this.sim.phase !== "map" && this.sim.phase !== "boss-intro");
+    this.hud?.sync(this.sim, gamepadConnected, dtSec, this.records.hegemonyCredits, prompt);
     this.gunWheel?.sync(this.sim, this.sim.gunWheel, gamepadConnected);
     this.overlays?.sync(this.sim, this.records, gamepadConnected, this.sim.breach);
   }
@@ -2237,7 +2270,7 @@ export class EnterTheGungeonScene extends Scene {
       return;
     }
 
-    // --- Tight Action Follow Camera in Dungeon Rooms (1.55x Standard / 1.32x Shop & Boss) ---
+    // --- Chunky EtG Action Follow Camera (1.74x Standard / 1.48x Shop / 1.42x Boss) ---
     const room = this.sim.getCurrentRoom();
     const isBossRoom = room.kind === "boss";
     const isShopRoom = room.kind === "shop";

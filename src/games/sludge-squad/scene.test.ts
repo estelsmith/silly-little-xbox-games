@@ -3711,8 +3711,6 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
         x: 10,
         y: 2,
         z: -20,
-        vx: 0,
-        vz: 0,
         yaw: 0,
         speed: 0,
         steerAngle: 0,
@@ -3726,11 +3724,11 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
         maxFuel: 100,
         disabledSec: 0,
         boostSec: 0,
-        boostCooldownSec: 0,
         empCooldownSec: 0,
         empFlashSec: 0,
         healAuraSec: 0,
         hornCooldownSec: 0,
+        inMud: true,
         mudDepth: 0.5,
         braking: false,
         hoodGoreLevel: 0,
@@ -3739,8 +3737,6 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
         turretAimYaw: 0,
         turretAimPitch: 0,
         turretCooldownSec: 0,
-        turretHeat: 0,
-        turretOverheated: false,
         turretRecoilLeft: 0,
         turretRecoilRight: 0,
         ammoBoxCooldownSec: 0,
@@ -3750,6 +3746,8 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
         winchTargetZ: 0,
         winchAnchorId: null,
         winchPullingGate: false,
+        clingerCount: 0,
+        wrecked: false,
       });
 
       expect(pose.x).toBeCloseTo(10 + offset.x, 4);
@@ -3857,5 +3855,306 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     }
 
     handle.dispose();
+  });
+
+  it("exposes exact performance-gate telemetry, ring-buffer perf sampling, and Thunder multi-stage volumetric flame puffs", () => {
+    const { container } = installDomHarness();
+    const prevWindow: unknown = Reflect.get(globalThis, "window");
+    const mockWindow: Record<string, unknown> = {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      innerWidth: 1280,
+      innerHeight: 720,
+      devicePixelRatio: 1,
+    };
+    Reflect.set(globalThis, "window", mockWindow);
+    try {
+      const debug = new DebugRegistry();
+      const inputCtrl = createChannelAwareInput();
+      const storage = createMemoryStorage();
+      const engineRef: { current: NullEngine | null } = { current: null };
+
+      const handle = mountSludgeSquad(
+        container,
+        {
+          input: inputCtrl.reader,
+          pollInput: () => inputCtrl.reader.getSnapshot(),
+          returnToLauncher: vi.fn(),
+          debug,
+          getAudioContext: () => null,
+        },
+        {
+          engineFactory: () => {
+            const engine = new NullEngine();
+            engineRef.current = engine;
+            return engine;
+          },
+          storage,
+          startInTitle: true,
+          progressiveLoading: false,
+        },
+      );
+
+      const actions = debug.getActive()?.actions;
+      const liveScene = engineRef.current?.scenes[0];
+      expect(liveScene).toBeDefined();
+
+      // Start fresh perf sampling window and render 5 frames
+      expect(actions?.["startPerfSampling"]?.()).toBe(true);
+      for (let i = 0; i < 5; i += 1) {
+        debug.invoke("stepFrame", 1 / 60);
+        liveScene?.render();
+      }
+
+      const state = debug.getState();
+      expect(typeof state?.["lastFrameWorkMs"]).toBe("number");
+      expect(typeof state?.["activeTriangles"]).toBe("number");
+      expect(typeof state?.["decodedTextureBytes"]).toBe("number");
+      expect(typeof state?.["drawCalls"]).toBe("number");
+      expect(Number(state?.["activeLights"])).toBeLessThanOrEqual(4);
+      expect(state?.["webglRenderer"]).toBeNull();
+      expect(typeof state?.["coldLoadMs"]).toBe("number");
+      expect(Number(state?.["coldLoadMs"])).toBeGreaterThanOrEqual(0);
+
+      const renderStats = actions?.["getRenderStats"]?.() as Record<string, unknown>;
+      expect(typeof renderStats["lastFrameWorkMs"]).toBe("number");
+      expect(typeof renderStats["activeTriangles"]).toBe("number");
+      expect(typeof renderStats["decodedTextureBytes"]).toBe("number");
+      expect(typeof renderStats["decodedTextureMB"]).toBe("number");
+      expect(renderStats["webglRenderer"]).toBeNull();
+      expect(typeof renderStats["coldLoadMs"]).toBe("number");
+
+      const report = actions?.["readPerfSamples"]?.() as {
+        readonly sampling: boolean;
+        readonly count: number;
+        readonly rafDeltaMs: { readonly p50: number; readonly p95: number; readonly max: number };
+        readonly mainThreadMs: { readonly p50: number; readonly p95: number; readonly max: number };
+        readonly activeLightsMax: number;
+        readonly samples: readonly { readonly mainThreadMs: number }[];
+      };
+      expect(report.sampling).toBe(true);
+      expect(report.count).toBe(5);
+      expect(report.samples).toHaveLength(5);
+      expect(report.activeLightsMax).toBeLessThanOrEqual(4);
+      expect(report.mainThreadMs.p95).toBeGreaterThanOrEqual(0);
+
+      const winSamples = Reflect.get(mockWindow, "__SLUDGE_PERF_SAMPLES__") as unknown[];
+      expect(Array.isArray(winSamples)).toBe(true);
+      expect(winSamples.length).toBe(5);
+
+      expect(actions?.["stopPerfSampling"]?.()).toBe(5);
+      liveScene?.render();
+      const afterStop = actions?.["readPerfSamples"]?.() as { readonly count: number };
+      expect(afterStop.count).toBe(5);
+
+      // Verify Thunder flamethrower pre-seeds a multi-stage ThinInstance billowing plume on burst (0 extra lights)
+      actions?.["startOperation"]?.("church-damned", "strike", "thunder");
+      actions?.["enterVehicle"]?.();
+      actions?.["fireVehicleTurret"]?.();
+      debug.invoke("stepFrame", 1 / 60);
+
+      const flameMesh = liveScene?.getMeshByName("thunder-flame-jet-batch") as
+        { readonly thinInstanceCount?: number; isEnabled(): boolean } | undefined;
+      expect(flameMesh?.isEnabled()).toBe(true);
+      expect(flameMesh?.thinInstanceCount ?? 0).toBeGreaterThanOrEqual(10);
+      expect(Number(debug.getState()?.["activeLights"])).toBeLessThanOrEqual(4);
+
+      handle.dispose();
+      expect(Reflect.get(mockWindow, "__SLUDGE_PERF_SAMPLES__")).toBeUndefined();
+    } finally {
+      if (prevWindow === undefined) {
+        Reflect.deleteProperty(globalThis, "window");
+      } else {
+        Reflect.set(globalThis, "window", prevWindow);
+      }
+    }
+  });
+
+  it("measures rafDeltaMs from frame-start without alternating render-duration sawtooth while truthfully reporting mainThreadMs and real frame drops", () => {
+    const { container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createChannelAwareInput();
+    const storage = createMemoryStorage();
+    const engineRef: { current: NullEngine | null } = { current: null };
+
+    const handle = mountSludgeSquad(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => {
+          const engine = new NullEngine();
+          engineRef.current = engine;
+          return engine;
+        },
+        storage,
+        startInTitle: true,
+        progressiveLoading: false,
+      },
+    );
+
+    const actions = debug.getActive()?.actions;
+    const liveScene = engineRef.current?.scenes[0];
+    expect(liveScene).toBeDefined();
+
+    // Simulate 5 frames: 4 steady 60Hz frames with alternating light (1.5ms) vs heavy shadow-pass (4.8ms)
+    // render durations, followed by 1 genuine dropped-vsync frame (35.0ms cadence).
+    let fakeNowMs = 1000;
+    const perfSpy = vi.spyOn(performance, "now").mockImplementation(() => fakeNowMs);
+    let pendingRenderCostMs = 0;
+    const costObserver = liveScene?.onBeforeRenderObservable.add(() => {
+      fakeNowMs += pendingRenderCostMs;
+    });
+
+    try {
+      expect(actions?.["startPerfSampling"]?.()).toBe(true);
+      const framePlan: readonly { readonly startMs: number; readonly renderMs: number }[] = [
+        { startMs: 1000.0, renderMs: 1.5 },
+        { startMs: 1016.67, renderMs: 4.8 },
+        { startMs: 1033.34, renderMs: 1.5 },
+        { startMs: 1050.01, renderMs: 4.8 },
+        { startMs: 1085.01, renderMs: 2.0 },
+      ];
+
+      for (const frame of framePlan) {
+        fakeNowMs = frame.startMs;
+        pendingRenderCostMs = frame.renderMs;
+        liveScene?.render();
+      }
+
+      const report = actions?.["readPerfSamples"]?.() as {
+        readonly count: number;
+        readonly framesOver33Ms: number;
+        readonly rafDeltaMs: { readonly p50: number; readonly p95: number; readonly max: number };
+        readonly mainThreadMs: { readonly p50: number; readonly p95: number; readonly max: number };
+        readonly samples: readonly {
+          readonly rafDeltaMs: number;
+          readonly mainThreadMs: number;
+          readonly renderWorkMs: number;
+        }[];
+      };
+
+      expect(report.count).toBe(5);
+      // Frames 1..3 have exact 16.67ms cadence despite alternating 1.5ms / 4.8ms render durations!
+      expect(report.samples[1]?.rafDeltaMs).toBeCloseTo(16.67, 2);
+      expect(report.samples[2]?.rafDeltaMs).toBeCloseTo(16.67, 2);
+      expect(report.samples[3]?.rafDeltaMs).toBeCloseTo(16.67, 2);
+      // Frame 4 genuinely arrived 35.0ms late and is truthfully flagged as >33ms
+      expect(report.samples[4]?.rafDeltaMs).toBeCloseTo(35.0, 2);
+      expect(report.framesOver33Ms).toBe(1);
+      // mainThreadMs truthfully reports alternating light (1.5ms) vs heavy (4.8ms) CPU work
+      expect(report.samples[0]?.mainThreadMs).toBeCloseTo(1.5, 2);
+      expect(report.samples[1]?.mainThreadMs).toBeCloseTo(4.8, 2);
+      expect(report.samples[2]?.mainThreadMs).toBeCloseTo(1.5, 2);
+      expect(report.samples[3]?.mainThreadMs).toBeCloseTo(4.8, 2);
+      expect(report.mainThreadMs.max).toBeCloseTo(4.8, 2);
+    } finally {
+      if (costObserver) {
+        liveScene?.onBeforeRenderObservable.remove(costObserver);
+      }
+      perfSpy.mockRestore();
+      handle.dispose();
+    }
+  });
+
+  it("uses W3C requestAnimationFrame vsync timestamps during perf sampling to eliminate OS wake jitter while truthfully catching dropped vsyncs", () => {
+    const { container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createChannelAwareInput();
+    const storage = createMemoryStorage();
+    const engineRef: { current: NullEngine | null } = { current: null };
+
+    let nextRafId = 1;
+    let pendingRafCb: ((ts: number) => void) | null = null;
+    const cancelledIds: number[] = [];
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCancelRaf = globalThis.cancelAnimationFrame;
+    globalThis.requestAnimationFrame = (cb: (ts: number) => void): number => {
+      pendingRafCb = cb;
+      nextRafId += 1;
+      return nextRafId;
+    };
+    globalThis.cancelAnimationFrame = (id: number): void => {
+      cancelledIds.push(id);
+      pendingRafCb = null;
+    };
+
+    const handle = mountSludgeSquad(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => {
+          const engine = new NullEngine();
+          engineRef.current = engine;
+          return engine;
+        },
+        storage,
+        startInTitle: true,
+        progressiveLoading: false,
+      },
+    );
+
+    const actions = debug.getActive()?.actions;
+    const liveScene = engineRef.current?.scenes[0];
+    expect(liveScene).toBeDefined();
+
+    // Simulate OS wake jitter in performance.now() (+1.8ms / -1.8ms) alongside steady 16.67ms
+    // compositor vsync timestamps, followed by a genuine 33.34ms dropped vsync.
+    let fakeNowMs = 1000;
+    const perfSpy = vi.spyOn(performance, "now").mockImplementation(() => fakeNowMs);
+    const flushRaf = (ts: number): void => {
+      const cb = pendingRafCb;
+      pendingRafCb = null;
+      cb?.(ts);
+    };
+
+    try {
+      expect(actions?.["startPerfSampling"]?.()).toBe(true);
+      const frames: readonly { readonly nowMs: number; readonly rafTs: number }[] = [
+        { nowMs: 1000.0, rafTs: 1000.0 },
+        { nowMs: 1018.4, rafTs: 1016.67 },
+        { nowMs: 1033.3, rafTs: 1033.34 },
+        { nowMs: 1051.8, rafTs: 1050.01 },
+        { nowMs: 1085.2, rafTs: 1083.35 },
+        { nowMs: 1100.1, rafTs: 1100.02 },
+      ];
+      for (const f of frames) {
+        fakeNowMs = f.nowMs;
+        liveScene?.render();
+        flushRaf(f.rafTs);
+      }
+
+      const report = actions?.["readPerfSamples"]?.() as {
+        readonly framesOver33Ms: number;
+        readonly rafDeltaMs: { readonly p50: number; readonly p95: number; readonly max: number };
+        readonly samples: readonly { readonly rafDeltaMs: number }[];
+      };
+
+      expect(report.rafDeltaMs.p50).toBeCloseTo(16.7, 1);
+      expect(report.rafDeltaMs.max).toBeCloseTo(33.3, 1);
+      expect(report.framesOver33Ms).toBe(1);
+      expect(report.samples[2]?.rafDeltaMs).toBeCloseTo(16.67, 2);
+      expect(report.samples[3]?.rafDeltaMs).toBeCloseTo(16.67, 2);
+      expect(report.samples[5]?.rafDeltaMs).toBeCloseTo(33.34, 2);
+
+      actions?.["stopPerfSampling"]?.();
+      expect(cancelledIds.length).toBeGreaterThan(0);
+    } finally {
+      perfSpy.mockRestore();
+      handle.dispose();
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCancelRaf;
+    }
   });
 });

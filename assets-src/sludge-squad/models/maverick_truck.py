@@ -23,6 +23,7 @@ import sys
 from typing import Any
 
 import bmesh
+import numpy as np
 from mathutils import Euler, Matrix, Vector
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -70,6 +71,41 @@ def make_material(
     return mat
 
 
+def apply_maverick_body_uvs(
+    bm: bmesh.types.BMesh,
+    z_min: float = 0.72,
+    z_max: float = 2.04,
+    y_min: float = -2.20,
+    y_max: float = 2.30,
+) -> None:
+    """World-Z-aware box UVs so mud hugs lower rockers/arches while hood & roof stay clean olive."""
+    bm.normal_update()
+    uv_layer = bm.loops.layers.uv.verify()
+    inv_z = 1.0 / max(0.1, z_max - z_min)
+    inv_y = 1.0 / max(0.1, y_max - y_min)
+    for face in bm.faces:
+        n = face.normal
+        ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
+        if az >= ax * 0.85 and az >= ay * 0.85:
+            for loop in face.loops:
+                co = loop.vert.co
+                u = (co.x + 1.15) / 2.30
+                v = 0.56 + 0.38 * ((co.y - y_min) * inv_y)
+                loop[uv_layer].uv = (max(0.02, min(0.98, u)), max(0.54, min(0.96, v)))
+        elif ax >= ay:
+            for loop in face.loops:
+                co = loop.vert.co
+                u = (co.y - y_min) * inv_y
+                v = (co.z - z_min) * inv_z
+                loop[uv_layer].uv = (max(0.01, min(0.99, u)), max(0.01, min(0.99, v)))
+        else:
+            for loop in face.loops:
+                co = loop.vert.co
+                u = (co.x + 1.15) / 2.30
+                v = (co.z - z_min) * inv_z
+                loop[uv_layer].uv = (max(0.01, min(0.99, u)), max(0.01, min(0.99, v)))
+
+
 def new_mesh_object(
     bpy: Any,
     name: str,
@@ -87,7 +123,9 @@ def new_mesh_object(
     uv_z_max: float = 1.0,
 ) -> Any:
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    if uv_mode == "box":
+    if uv_mode == "body_world":
+        apply_maverick_body_uvs(bm)
+    elif uv_mode == "box":
         pbr.apply_box_uvs(bm, scale=uv_scale)
     elif uv_mode == "cylindrical":
         pbr.apply_cylindrical_uvs(
@@ -98,6 +136,16 @@ def new_mesh_object(
             z_min=uv_z_min,
             z_max=uv_z_max,
         )
+    if smooth and split_angle_deg is not None:
+        bm.normal_update()
+        thresh = math.radians(split_angle_deg)
+        sharp_edges = [
+            e
+            for e in bm.edges
+            if len(e.link_faces) == 2 and e.calc_face_angle(0.0) > thresh
+        ]
+        if sharp_edges:
+            bmesh.ops.split_edges(bm, edges=sharp_edges)
     mesh = bpy.data.meshes.new(name)
     bm.to_mesh(mesh)
     bm.free()
@@ -107,11 +155,6 @@ def new_mesh_object(
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.scene.collection.objects.link(obj)
     obj.data.materials.append(mat)
-    if smooth and split_angle_deg is not None:
-        mod = obj.modifiers.new(name="EdgeSplit", type="EDGE_SPLIT")
-        mod.use_edge_angle = True
-        mod.use_edge_sharp = False
-        mod.split_angle = math.radians(split_angle_deg)
     return obj
 
 
@@ -201,6 +244,7 @@ def add_box(
     loc: tuple[float, float, float] = (0.0, 0.0, 0.0),
     rot: tuple[float, float, float] = (0.0, 0.0, 0.0),
     bevel: float = 0.0,
+    bevel_segments: int = 1,
 ) -> None:
     tmp = bmesh.new()
     bmesh.ops.create_cube(tmp, size=1.0)
@@ -214,7 +258,7 @@ def add_box(
             geom=list(tmp.edges),
             offset=min(bevel, max_b),
             offset_type="OFFSET",
-            segments=1,
+            segments=bevel_segments,
             profile=0.5,
             affect="EDGES",
             clamp_overlap=True,
@@ -262,6 +306,7 @@ def add_prism(
     x_min: float,
     x_max: float,
     bevel: float = 0.0,
+    bevel_segments: int = 1,
 ) -> None:
     """Extrude a 2D polygon in (Y, Z) along X from x_min to x_max with optional edge bevel."""
     tmp = bmesh.new()
@@ -280,7 +325,7 @@ def add_prism(
             geom=list(tmp.edges),
             offset=bevel,
             offset_type="OFFSET",
-            segments=1,
+            segments=bevel_segments,
             profile=0.5,
             affect="EDGES",
             clamp_overlap=True,
@@ -428,10 +473,10 @@ def build_mud_tire_object(
         (half_w * 0.98, rim_r + (carcass_r - rim_r) * 0.42),
         (half_w * 0.72, rim_r),
     ]
-    add_lathe_x(bm_tire, profile, (0.0, 0.0, 0.0), segments=16)
+    add_lathe_x(bm_tire, profile, (0.0, 0.0, 0.0), segments=14)
 
-    # Staggered chunky deep-lugged off-road mud tread blocks (12 per side, alternating chevron!)
-    lug_count = 12
+    # Staggered chunky deep-lugged off-road mud tread blocks (10 per side, alternating chevron!)
+    lug_count = 10
     for i in range(lug_count):
         ang = (2.0 * math.pi * i) / lug_count
         for x_off, ang_shift, yaw_tilt in [
@@ -463,7 +508,7 @@ def build_mud_tire_object(
     ]
     if sign < 0:
         rim_profile = list(reversed(rim_profile))
-    add_lathe_x(bm_rim_dark, rim_profile, (0.0, 0.0, 0.0), segments=14)
+    add_lathe_x(bm_rim_dark, rim_profile, (0.0, 0.0, 0.0), segments=12)
 
     # Central locking hub & 6 radial steel lug bolts
     add_cylinder_between(
@@ -588,7 +633,7 @@ def add_helical_coil_segment(
     add_tube_path(bm, pts, wire_radius, segments=tube_segments, closed=False, cap_ends=True)
 
     if with_barbs:
-        barb_count = max(3, int(turns * 1.4))
+        barb_count = max(3, int(turns * 0.95))
         for i in range(barb_count):
             t = (i + 0.5) / barb_count
             ang = phase_offset + t * turns * 2.0 * math.pi
@@ -601,74 +646,125 @@ def add_helical_coil_segment(
 
 
 def build_maverick_truck(bpy: Any) -> None:
-    # 11 PBR materials (strictly <= 12 budget) with weathered PS3 UV-PBR textures
-    olive_alb, _, olive_bump = pbr.gen_painted_armor_maps(
-        size=512, seed=51, base=(0.24, 0.28, 0.17), mud_bottom=0.55, scratches=0.35
+    # 11 PBR materials (strictly <= 12 budget) with full Albedo + ORM + Normal maps (tuned <= 560 KB)
+    olive_alb, _, _ = pbr.gen_painted_armor_maps(
+        size=1024, seed=51, base=(0.24, 0.29, 0.17), mud_bottom=0.52, scratches=0.34
     )
+    _, olive_r, olive_bump = pbr.gen_painted_armor_maps(
+        size=256, seed=51, base=(0.24, 0.29, 0.17), mud_bottom=0.52, scratches=0.34
+    )
+    # Smooth out the artificial center seam line on upper hood/roof band (v > 0.52)
+    yv_hi, xv_hi = np.mgrid[0:1024, 0:1024].astype(np.float32) / 1024.0
+    center_band = ((np.abs(xv_hi - 0.50) < 0.035) & (yv_hi > 0.50)).astype(np.float32)
+    if np.any(center_band > 0):
+        clean_olive = np.array([0.24, 0.29, 0.17], dtype=np.float32)[None, None, :]
+        olive_alb = olive_alb * (1.0 - center_band[..., None] * 0.72) + clean_olive * (center_band[..., None] * 0.72)
+    yv_o, _ = np.mgrid[0:256, 0:256].astype(np.float32) / 256.0
+    mud_lo_o = np.clip((0.36 - yv_o) * 3.0, 0.0, 1.0)
+    olive_r_tuned = np.clip(olive_r * 0.90 + mud_lo_o * 0.18, 0.20, 0.92).astype(np.float32)
+    olive_m_map = np.clip(0.24 - mud_lo_o * 0.20, 0.02, 0.34).astype(np.float32)
     mat_olive = pbr.make_pbr_textured_material(
         "MaverickOliveArmor",
         olive_alb,
+        roughness_map=olive_r_tuned,
+        metallic=olive_m_map,
         bump_map=olive_bump,
-        bump_strength=0.36,
-        metallic=0.18,
-        roughness=0.58,
-        jpeg_quality=72,
+        bump_strength=0.44,
+        jpeg_quality=58,
     )
     trim_alb, _, _ = pbr.gen_painted_armor_maps(
-        size=256, seed=56, base=(0.16, 0.19, 0.11), mud_bottom=0.60, scratches=0.30
+        size=256, seed=56, base=(0.15, 0.19, 0.11), mud_bottom=0.62, scratches=0.34
+    )
+    _, trim_r, trim_bump = pbr.gen_painted_armor_maps(
+        size=128, seed=56, base=(0.15, 0.19, 0.11), mud_bottom=0.62, scratches=0.34
     )
     mat_olive_dark = pbr.make_pbr_textured_material(
         "MaverickOliveTrim",
         trim_alb,
+        roughness_map=trim_r,
+        bump_map=trim_bump,
+        bump_strength=0.38,
         metallic=0.18,
-        roughness=0.64,
-        jpeg_quality=74,
+        jpeg_quality=64,
     )
     steel_alb, _, _ = pbr.gen_brushed_metal_maps(
-        size=256, seed=52, base=(0.14, 0.15, 0.17), wear=0.45, rust=0.32
+        size=256, seed=52, base=(0.14, 0.15, 0.17), wear=0.48, rust=0.34
+    )
+    _, steel_r, steel_bump = pbr.gen_brushed_metal_maps(
+        size=128, seed=52, base=(0.14, 0.15, 0.17), wear=0.48, rust=0.34
     )
     mat_steel = pbr.make_pbr_textured_material(
         "MaverickCharcoalSteel",
         steel_alb,
-        metallic=0.72,
-        roughness=0.48,
-        jpeg_quality=76,
+        roughness_map=steel_r,
+        bump_map=steel_bump,
+        bump_strength=0.42,
+        metallic=0.74,
+        jpeg_quality=64,
     )
     gunmetal_alb, _, _ = pbr.gen_brushed_metal_maps(
-        size=256, seed=55, base=(0.28, 0.32, 0.36), wear=0.42, rust=0.22
+        size=256, seed=55, base=(0.28, 0.32, 0.36), wear=0.46, rust=0.22
+    )
+    _, gunmetal_r, gunmetal_bump = pbr.gen_brushed_metal_maps(
+        size=128, seed=55, base=(0.28, 0.32, 0.36), wear=0.46, rust=0.22
     )
     mat_gunmetal = pbr.make_pbr_textured_material(
         "MaverickWeatheredSteel",
         gunmetal_alb,
-        metallic=0.76,
-        roughness=0.40,
-        jpeg_quality=76,
+        roughness_map=gunmetal_r,
+        bump_map=gunmetal_bump,
+        bump_strength=0.44,
+        metallic=0.78,
+        jpeg_quality=64,
     )
-    tire_alb, _, tire_bump = pbr.gen_tire_tread_maps(size=256, seed=53, mud=0.58)
+    tire_alb, _, _ = pbr.gen_tire_tread_maps(size=256, seed=53, mud=0.60)
+    _, tire_r, tire_bump = pbr.gen_tire_tread_maps(size=128, seed=53, mud=0.60)
     mat_tire = pbr.make_pbr_textured_material(
         "MaverickMudTire",
         tire_alb,
+        roughness_map=tire_r,
         bump_map=tire_bump,
-        bump_strength=0.42,
+        bump_strength=0.46,
         metallic=0.04,
-        roughness=0.86,
-        jpeg_quality=78,
+        jpeg_quality=64,
     )
-    mat_mud = make_material(bpy, "MaverickMudGrime", "#3D3024", roughness=0.92, metallic=0.02)
-    mat_gore = make_material(bpy, "MaverickGoreSplatter", "#520A0E", roughness=0.26, metallic=0.04)
-    mat_glass = make_material(bpy, "MaverickArmoredGlass", "#101E2A", roughness=0.10, metallic=0.40)
-    mat_wire = make_material(bpy, "MaverickBarbedWire", "#8694A2", roughness=0.26, metallic=0.88)
+    mat_mud = make_material(bpy, "MaverickMudGrime", "#3A2C20", roughness=0.92, metallic=0.02)
+    mat_gore = make_material(bpy, "MaverickGoreSplatter", "#4A090C", roughness=0.20, metallic=0.05)
+    # Smoked armored ballistic glass with subtle dust grime & wiper sheen
+    gy, gx = np.mgrid[0:128, 0:128].astype(np.float32) / 128.0
+    n_gl = pbr.gen_fbm(128, 58, octaves=3, base_freq=6)
+    gl_edge = np.clip(1.0 - np.minimum(np.minimum(gx, 1.0 - gx), np.minimum(gy, 1.0 - gy)) * 5.0, 0.0, 1.0)
+    gl_dust = np.clip(gl_edge * (0.4 + 0.6 * n_gl), 0.0, 1.0)
+    gl_alb = np.clip(
+        np.array([0.07, 0.13, 0.18], dtype=np.float32)[None, None, :] * (1.0 - gl_dust[..., None] * 0.5)
+        + np.array([0.22, 0.19, 0.15], dtype=np.float32)[None, None, :] * (gl_dust[..., None] * 0.5),
+        0.0,
+        1.0,
+    )
+    mat_glass = pbr.make_pbr_textured_material(
+        "MaverickArmoredGlass",
+        gl_alb,
+        roughness_map=np.clip(0.08 + gl_dust * 0.42, 0.06, 0.56).astype(np.float32),
+        metallic=np.clip(0.42 - gl_dust * 0.30, 0.06, 0.44).astype(np.float32),
+        jpeg_quality=68,
+    )
+    mat_wire = make_material(bpy, "MaverickBarbedWire", "#8896A4", roughness=0.24, metallic=0.88)
     red_alb, _, _ = pbr.gen_painted_armor_maps(
-        size=256, seed=54, base=(0.62, 0.11, 0.09), mud_bottom=0.35, scratches=0.45
+        size=128, seed=54, base=(0.62, 0.11, 0.09), mud_bottom=0.35, scratches=0.45
+    )
+    _, red_r, red_bump = pbr.gen_painted_armor_maps(
+        size=128, seed=54, base=(0.62, 0.11, 0.09), mud_bottom=0.35, scratches=0.45
     )
     mat_red = pbr.make_pbr_textured_material(
         "MaverickRedFuelAndTail",
         red_alb,
-        metallic=0.14,
-        roughness=0.38,
+        roughness_map=red_r,
+        bump_map=red_bump,
+        bump_strength=0.34,
+        metallic=0.16,
         emission_color=(0.45, 0.05, 0.05),
         emission_strength=0.28,
-        jpeg_quality=76,
+        jpeg_quality=68,
     )
     mat_light = make_material(
         bpy,
@@ -704,7 +800,8 @@ def build_maverick_truck(bpy: Any) -> None:
         ],
         -1.08,
         1.08,
-        bevel=0.030,
+        bevel=0.036,
+        bevel_segments=1,
     )
     # Raised hood center power-dome cowl
     add_prism(
@@ -717,7 +814,8 @@ def build_maverick_truck(bpy: Any) -> None:
         ],
         -0.66,
         0.66,
-        bevel=0.022,
+        bevel=0.024,
+        bevel_segments=1,
     )
     # Main armored cab shell & slantback rear deck
     add_prism(
@@ -733,23 +831,24 @@ def build_maverick_truck(bpy: Any) -> None:
         ],
         -0.98,
         0.98,
-        bevel=0.035,
+        bevel=0.040,
+        bevel_segments=1,
     )
     # Armored door relief panels, A/B/C pillars, and upper roof brow visor
     for sx in (-1.0, 1.0):
-        add_box(bm_olive, (0.09, 0.80, 0.62), (sx * 0.99, -0.24, 1.06), bevel=0.018)
-        add_box(bm_olive, (0.09, 0.82, 0.62), (sx * 0.99, 0.64, 1.06), bevel=0.018)
-        add_box(bm_olive, (0.11, 0.14, 0.64), (sx * 0.97, 0.19, 1.65))
-        add_box(bm_olive, (0.11, 0.16, 0.62), (sx * 0.97, 1.06, 1.65))
-        add_box(bm_olive, (0.10, 1.72, 0.10), (sx * 0.96, 0.34, 1.94))
-        add_box(bm_olive, (0.16, 0.56, 0.42), (sx * 1.02, 1.96, 1.08), bevel=0.018)
-    # Windshield surround frame tucked cleanly flush into cowl & roof header
-    add_box(bm_olive, (1.88, 0.10, 0.10), (0.0, -0.54, 1.94), (0.37, 0.0, 0.0))
-    add_box(bm_olive, (0.11, 0.08, 0.56), (0.0, -0.65, 1.63), (0.37, 0.0, 0.0))
+        add_box(bm_olive, (0.09, 0.80, 0.62), (sx * 0.99, -0.24, 1.06), bevel=0.020)
+        add_box(bm_olive, (0.09, 0.82, 0.62), (sx * 0.99, 0.64, 1.06), bevel=0.020)
+        add_box(bm_olive, (0.11, 0.14, 0.64), (sx * 0.97, 0.19, 1.65), bevel=0.014)
+        add_box(bm_olive, (0.11, 0.16, 0.62), (sx * 0.97, 1.06, 1.65), bevel=0.014)
+        add_box(bm_olive, (0.10, 1.72, 0.10), (sx * 0.96, 0.34, 1.94), bevel=0.014)
+        add_box(bm_olive, (0.16, 0.56, 0.42), (sx * 1.02, 1.96, 1.08), bevel=0.020)
+    # Windshield surround frame & beveled armored brow visor tucked flush into cowl & roof header
+    add_box(bm_olive, (1.88, 0.12, 0.11), (0.0, -0.54, 1.94), (0.37, 0.0, 0.0), bevel=0.015)
+    add_box(bm_olive, (0.11, 0.08, 0.56), (0.0, -0.65, 1.63), (0.37, 0.0, 0.0), bevel=0.012)
     for sx in (-1.0, 1.0):
-        add_box(bm_olive, (0.10, 0.08, 0.54), (sx * 0.88, -0.64, 1.62), (0.37, 0.0, 0.0))
+        add_box(bm_olive, (0.10, 0.08, 0.54), (sx * 0.88, -0.64, 1.62), (0.37, 0.0, 0.0), bevel=0.012)
     # Rear armor bumper wings flanking the rear tailgate
-    add_box(bm_olive, (2.18, 0.24, 0.30), (0.0, 2.20, 0.92), bevel=0.020)
+    add_box(bm_olive, (2.18, 0.24, 0.30), (0.0, 2.20, 0.92), bevel=0.022)
     new_mesh_object(
         bpy,
         "MaverickOliveBody",
@@ -757,8 +856,7 @@ def build_maverick_truck(bpy: Any) -> None:
         mat_olive,
         smooth=True,
         split_angle_deg=38.0,
-        uv_mode="box",
-        uv_scale=0.48,
+        uv_mode="body_world",
     )
 
     # =========================================================================
@@ -992,6 +1090,12 @@ def build_maverick_truck(bpy: Any) -> None:
     # --- ROOF TURRET SWIVEL RING (clean open cupola at z = 2.28 for runtime HMG!) ---
     add_cylinder_between(bm_steel, (0.0, 0.25, 2.16), (0.0, 0.25, 2.28), 0.58, 0.57, segments=20)
     add_cylinder_between(bm_steel, (0.0, 0.25, 2.24), (0.0, 0.25, 2.29), 0.44, 0.44, segments=18)
+    # Cupola armored ring bolts around perimeter
+    for k in range(8):
+        ang = (2.0 * math.pi * k) / 8.0
+        bx = math.cos(ang) * 0.51
+        by = 0.25 + math.sin(ang) * 0.51
+        add_cylinder_between(bm_steel, (bx, by, 2.26), (bx, by, 2.30), 0.022, 0.018, segments=6)
     # Roof floodlight bar housing above windshield
     add_box(bm_steel, (1.46, 0.16, 0.12), (0.0, -0.50, 2.06), bevel=0.014)
     stanchion_coords = [
@@ -1076,8 +1180,8 @@ def build_maverick_truck(bpy: Any) -> None:
         coil_radius=0.105,
         wire_radius=0.017,
         turns=3.0,
-        samples_per_turn=8,
-        tube_segments=5,
+        samples_per_turn=5,
+        tube_segments=4,
         with_barbs=False,
     )
 
@@ -1148,7 +1252,7 @@ def build_maverick_truck(bpy: Any) -> None:
         for wy in (front_y, rear_y):
             add_box(bm_mud, (0.28, 0.12, 0.22), (sx * 1.14, wy + 0.62, 0.66))
     add_box(bm_mud, (1.42, 0.34, 0.09), (0.0, -2.26, 0.58), (0.34, 0.0, 0.0))
-    new_mesh_object(bpy, "MaverickMudGrime", bm_mud, mat_mud, smooth=True, split_angle_deg=44.0)
+    new_mesh_object(bpy, "MaverickMudGrime", bm_mud, mat_mud, smooth=True, split_angle_deg=44.0, uv_mode="box", uv_scale=1.2)
 
     bm_gore = bmesh.new()
     # Flush dried-gore splatter smears hugging the sloped front bash plates, ram tusks & front arches
@@ -1189,7 +1293,7 @@ def build_maverick_truck(bpy: Any) -> None:
         add_box(bm_glass, (0.05, 0.62, 0.40), (sx * 0.985, -0.24, 1.62))
         add_box(bm_glass, (0.05, 0.62, 0.40), (sx * 0.985, 0.62, 1.62))
     new_mesh_object(
-        bpy, "MaverickArmoredGlass", bm_glass, mat_glass, smooth=True, split_angle_deg=35.0
+        bpy, "MaverickArmoredGlass", bm_glass, mat_glass, smooth=True, split_angle_deg=35.0, uv_mode="box", uv_scale=1.0
     )
 
     # =========================================================================
@@ -1209,9 +1313,9 @@ def build_maverick_truck(bpy: Any) -> None:
             p1,
             coil_radius=0.125,
             wire_radius=0.011,
-            turns=turns,
-            samples_per_turn=5,
-            tube_segments=4,
+            turns=turns * 0.72,
+            samples_per_turn=3,
+            tube_segments=3,
             phase_offset=phase,
             with_barbs=True,
         )

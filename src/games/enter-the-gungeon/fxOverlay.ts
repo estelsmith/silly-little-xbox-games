@@ -3,6 +3,7 @@ import {
   BoundingBox,
   CollisionType,
   Color,
+  CoordPlane,
   vec,
   type Canvas,
   type ExcaliburGraphicsContext,
@@ -34,14 +35,20 @@ import { GUNS } from "./catalog.ts";
 import {
   CHEST_FUSE_DURATION_SEC,
   EMPTY_THROW_CHARGE_SEC,
+  MAX_ACTIVE_PROJECTILES,
   ROLL_IFRAME_SEC,
   TILE_SIZE,
+  WALL_MARGIN_BOTTOM,
+  WALL_MARGIN_TOP,
+  WALL_MARGIN_X,
 } from "./constants.ts";
 import { PixelVfxEngine, type MuzzleLightPalette, type VfxAtlasLike } from "./pixelVfx.ts";
 import type { GungeonSimulation } from "./simulation.ts";
 import type {
   BeamState,
+  BossKind,
   ChamberNumber,
+  EnemyKind,
   GamePhase,
   GunId,
   GungeoneerId,
@@ -62,6 +69,10 @@ const Z_FX_OVERLAY = 35;
 const Z_INTERACT_PILL = 36;
 const Z_BELLO_SPEECH = 37;
 const Z_WORLD_POPUP = 38;
+// Screen-space atmospheric perimeter vignette: above dungeon world & FX (<= 38), strictly below HUD (41..46) & overlays (>= 56)
+const Z_ATMOSPHERIC_VIGNETTE = 39.5;
+const VIGNETTE_CANVAS_W = 640;
+const VIGNETTE_CANVAS_H = 360;
 
 const BLANK_RING_SEGMENTS = 44;
 const HAZARD_RING_SEGMENTS = 20;
@@ -81,8 +92,10 @@ const WORLD_POPUP_HEIGHT = 34;
 const DARKNESS_SPOTLIGHT_SIZE = 512;
 const DARKNESS_HALF = DARKNESS_SPOTLIGHT_SIZE * 0.5;
 
-const MAX_MUZZLE_FLASHES = 10;
-const MUZZLE_FLASH_DURATION_SEC = 0.07;
+const MAX_MUZZLE_FLASHES = 12;
+const MUZZLE_FLASH_DURATION_SEC = 0.068;
+const MAX_FRAME_EVENT_SKIPS = 24;
+const MAX_BULLET_FLOOR_GLOWS = 16;
 const RELOAD_COMPLETE_FLASH_SEC = 0.16;
 const BLANK_FLASH_DURATION_SEC = 0.09;
 const WORLD_POPUP_DURATION_SEC = 1.15;
@@ -170,13 +183,21 @@ const SUNBEAM_MOTE_COLORS: readonly Color[] = [
 ];
 
 // Persistent Floor Decals
-const COLOR_DECAL_SCORCH_OUTER = Color.fromRGB(10, 7, 8, 0.44);
-const COLOR_DECAL_SCORCH_INNER = Color.fromRGB(6, 4, 6, 0.58);
+const COLOR_DECAL_SCORCH_OUTER = Color.fromRGB(16, 11, 18, 0.48);
+const COLOR_DECAL_SCORCH_INNER = Color.fromRGB(9, 6, 12, 0.68);
+const COLOR_DECAL_SCORCH_CORE = Color.fromRGB(4, 3, 6, 0.8);
+const COLOR_DECAL_SCORCH_CRACK = Color.fromRGB(46, 38, 54, 0.72);
 const COLOR_DECAL_SPLINTER = Color.fromRGB(122, 74, 38, 0.82);
 const COLOR_DECAL_POT_SHARD = Color.fromRGB(86, 108, 168, 0.82);
 const COLOR_DECAL_SLIME = Color.fromRGB(178, 28, 46, 0.52);
 const COLOR_DECAL_SLIME_HI = Color.fromRGB(238, 86, 106, 0.45);
 const COLOR_DECAL_BRASS = Color.fromRGB(34, 24, 18, 0.34);
+const COLOR_CASING_FLOOR_GLINT = Color.fromRGB(255, 250, 214, 0.94);
+
+// Subtle tight ground shadow-tint strictly beneath giant boss/jammed/rocket projectiles (zero halos on normal bullets!)
+const COLOR_BULLET_GLOW_BOSS = Color.fromRGB(255, 58, 26, 0.11);
+const COLOR_BULLET_GLOW_ORANGE = Color.fromRGB(255, 128, 32, 0.1);
+const COLOR_BULLET_GLOW_JAMMED = Color.fromRGB(196, 20, 32, 0.11);
 
 // Missile Target Reticle & High Dragun Phase 2 Safe-Pocket / Heart
 const COLOR_MISSILE_FILL = Color.fromRGB(255, 30, 45, 0.18);
@@ -263,10 +284,16 @@ const COLOR_RETICLE_NORMAL = Color.fromRGB(255, 248, 224, 0.95);
 const COLOR_RETICLE_RELOAD = Color.fromRGB(255, 196, 56, 0.92);
 const COLOR_RETICLE_CENTER = Color.fromRGB(255, 76, 66, 0.95);
 
-// Muzzle Flashes (ref-01 / ref-05)
-const COLOR_MUZZLE_TIP = Color.fromRGB(255, 118, 24, 0.88);
-const COLOR_MUZZLE_MID = Color.fromRGB(255, 234, 84, 0.94);
-const COLOR_MUZZLE_CORE = Color.fromRGB(255, 255, 240, 0.98);
+// Muzzle Flashes (ref-01 / ref-05) — crisp pixel-stepped jagged cone accents per weapon palette
+const COLOR_MUZZLE_TIP = Color.fromRGB(255, 114, 24, 0.94);
+const COLOR_MUZZLE_MID = Color.fromRGB(255, 228, 62, 0.96);
+const COLOR_MUZZLE_CORE = Color.fromRGB(255, 255, 244, 0.99);
+const COLOR_MUZZLE_CYAN_TIP = Color.fromRGB(38, 186, 255, 0.94);
+const COLOR_MUZZLE_CYAN_MID = Color.fromRGB(142, 244, 255, 0.96);
+const COLOR_MUZZLE_PURPLE_TIP = Color.fromRGB(196, 64, 255, 0.94);
+const COLOR_MUZZLE_PURPLE_MID = Color.fromRGB(244, 164, 255, 0.96);
+const COLOR_MUZZLE_FIRE_TIP = Color.fromRGB(255, 68, 18, 0.96);
+const COLOR_MUZZLE_FIRE_MID = Color.fromRGB(255, 206, 56, 0.98);
 
 interface FxSimReadView {
   readonly phase: GamePhase;
@@ -293,6 +320,13 @@ interface MuzzleFlashState {
   aimAngle: number;
   scale: number;
   remainingSec: number;
+  palette: MuzzleLightPalette;
+}
+
+interface SurfaceNormalScratch {
+  nx: number;
+  ny: number;
+  surface: "stone" | "wood";
 }
 
 interface ShopPriceEntry {
@@ -459,6 +493,203 @@ function getMuzzlePaletteForGun(gunId: GunId): MuzzleLightPalette {
   return "warm";
 }
 
+function getMuzzleScaleForGun(gunId: GunId, shake: number): number {
+  const def = GUNS[gunId];
+  if (def.explosiveRadius > 0 || gunId === "railgun" || gunId === "megahand") {
+    return 1.62;
+  }
+  if (def.pelletCount >= 4 || gunId === "sniper-rifle" || gunId === "magnum") {
+    return 1.38;
+  }
+  if (shake >= 4) {
+    return 1.32;
+  }
+  if (
+    gunId === "marine-sidearm" ||
+    gunId === "rusty-sidearm" ||
+    gunId === "budget-revolver" ||
+    gunId === "rogue-special"
+  ) {
+    return 0.88;
+  }
+  return 1.08;
+}
+
+function getEnemyMuzzleProfile(enemyKind?: EnemyKind | BossKind): {
+  readonly scale: number;
+  readonly casingKind: "brass" | "red" | "blue";
+} {
+  if (enemyKind === "gatling-gull" || enemyKind === "high-dragun") {
+    return { scale: 1.72, casingKind: "brass" };
+  }
+  if (
+    enemyKind === "bullet-king" ||
+    enemyKind === "beholster" ||
+    enemyKind === "cannonbalrog" ||
+    enemyKind === "kill-pillar" ||
+    enemyKind === "gorgun" ||
+    enemyKind === "trigger-smiley" ||
+    enemyKind === "trigger-shades"
+  ) {
+    return { scale: 1.5, casingKind: "brass" };
+  }
+  if (enemyKind === "red-shotgun") {
+    return { scale: 1.28, casingKind: "red" };
+  }
+  if (enemyKind === "blue-shotgun") {
+    return { scale: 1.28, casingKind: "blue" };
+  }
+  if (enemyKind === "sniper-shell" || enemyKind === "gun-nut") {
+    return { scale: 1.18, casingKind: "brass" };
+  }
+  return { scale: 0.94, casingKind: "brass" };
+}
+
+function computeBoxOutwardNormal(
+  px: number,
+  py: number,
+  box: RectBox,
+  out: SurfaceNormalScratch,
+  surface: "stone" | "wood",
+): number {
+  const cx = Math.max(box.x, Math.min(box.x + box.w, px));
+  const cy = Math.max(box.y, Math.min(box.y + box.h, py));
+  const dx = px - cx;
+  const dy = py - cy;
+  const distSq = dx * dx + dy * dy;
+  if (distSq > 0.001) {
+    const d = Math.sqrt(distSq);
+    out.nx = dx / d;
+    out.ny = dy / d;
+    out.surface = surface;
+    return d;
+  }
+  // Inside box: push out toward nearest edge
+  const dLeft = Math.abs(px - box.x);
+  const dRight = Math.abs(box.x + box.w - px);
+  const dTop = Math.abs(py - box.y);
+  const dBot = Math.abs(box.y + box.h - py);
+  const minD = Math.min(dLeft, dRight, dTop, dBot);
+  out.surface = surface;
+  if (minD === dLeft) {
+    out.nx = -1;
+    out.ny = 0;
+  } else if (minD === dRight) {
+    out.nx = 1;
+    out.ny = 0;
+  } else if (minD === dTop) {
+    out.nx = 0;
+    out.ny = -1;
+  } else {
+    out.nx = 0;
+    out.ny = 1;
+  }
+  return minD;
+}
+
+const SURFACE_NORMAL_CANDIDATE: SurfaceNormalScratch = { nx: 0, ny: 1, surface: "stone" };
+
+function computeRoomSurfaceNormal(
+  room: RoomData | null | undefined,
+  x: number,
+  y: number,
+  fallbackVx: number,
+  fallbackVy: number,
+  out: SurfaceNormalScratch,
+): number {
+  let bestDist = Number.POSITIVE_INFINITY;
+  out.nx = 0;
+  out.ny = 1;
+  out.surface = "stone";
+
+  if (room) {
+    // 1. Outer room walls
+    const dLeft = Math.abs(x - WALL_MARGIN_X);
+    if (dLeft < bestDist) {
+      bestDist = dLeft;
+      out.nx = 1;
+      out.ny = 0;
+      out.surface = "stone";
+    }
+    const dRight = Math.abs(room.width - WALL_MARGIN_X - x);
+    if (dRight < bestDist) {
+      bestDist = dRight;
+      out.nx = -1;
+      out.ny = 0;
+      out.surface = "stone";
+    }
+    const dTop = Math.abs(y - WALL_MARGIN_TOP);
+    if (dTop < bestDist) {
+      bestDist = dTop;
+      out.nx = 0;
+      out.ny = 1;
+      out.surface = "stone";
+    }
+    const dBottom = Math.abs(room.height - WALL_MARGIN_BOTTOM - y);
+    if (dBottom < bestDist) {
+      bestDist = dBottom;
+      out.nx = 0;
+      out.ny = -1;
+      out.surface = "stone";
+    }
+
+    // 2. Stone pillars
+    const candidate = SURFACE_NORMAL_CANDIDATE;
+    for (let i = 0; i < room.pillarBoxes.length; i += 1) {
+      const box = room.pillarBoxes[i];
+      if (!box) {
+        continue;
+      }
+      const d = computeBoxOutwardNormal(x, y, box, candidate, "stone");
+      if (d < bestDist) {
+        bestDist = d;
+        out.nx = candidate.nx;
+        out.ny = candidate.ny;
+        out.surface = "stone";
+      }
+    }
+
+    // 3. Non-rectangular voidBoxes (chamfered/L/T room walls)
+    for (let i = 0; i < room.voidBoxes.length; i += 1) {
+      const box = room.voidBoxes[i];
+      if (!box) {
+        continue;
+      }
+      const d = computeBoxOutwardNormal(x, y, box, candidate, "stone");
+      if (d < bestDist) {
+        bestDist = d;
+        out.nx = candidate.nx;
+        out.ny = candidate.ny;
+        out.surface = "stone";
+      }
+    }
+
+    // 4. Flipped wooden cover tables
+    for (let i = 0; i < room.tables.length; i += 1) {
+      const table = room.tables[i];
+      if (!table || table.broken || !table.flipped) {
+        continue;
+      }
+      const d = computeBoxOutwardNormal(x, y, table.box, candidate, "wood");
+      if (d < bestDist) {
+        bestDist = d;
+        out.nx = candidate.nx;
+        out.ny = candidate.ny;
+        out.surface = "wood";
+      }
+    }
+  }
+
+  if (bestDist > 34) {
+    const mag = Math.hypot(fallbackVx, fallbackVy);
+    if (mag > 0.01) {
+      out.nx = -fallbackVx / mag;
+      out.ny = -fallbackVy / mag;
+    }
+  }
+  return bestDist;
+}
+
 function isPointClearOfVoidBoxes(
   x: number,
   y: number,
@@ -522,9 +753,9 @@ export class GungeonFxOverlay {
   private breachHintsGamepad = false;
   private breachHintsHighlight = "";
   private readonly floorFxActor: Actor;
-  private readonly floorPoints = new VecPool(1536);
+  private readonly floorPoints = new VecPool(2048);
   private readonly overlayActor: Actor;
-  private readonly points = new VecPool(2048);
+  private readonly points = new VecPool(3072);
 
   private readonly interactActor: Actor;
   private readonly interactCanvas: Canvas;
@@ -553,6 +784,8 @@ export class GungeonFxOverlay {
 
   private readonly worldPopupActor: Actor;
   private readonly worldPopupCanvas: Canvas;
+  private readonly vignetteActor: Actor;
+  private vignetteCanvas: Canvas | null = null;
   private worldPopupText = "";
   private worldPopupColor = "#FFE254";
   private worldPopupX = 0;
@@ -561,6 +794,20 @@ export class GungeonFxOverlay {
 
   private readonly muzzleFlashes: readonly MuzzleFlashState[];
   private muzzleFlashCursor = 0;
+  private readonly normalScratch: SurfaceNormalScratch = { nx: 0, ny: 1, surface: "stone" };
+  private readonly prevProjIds = new Int32Array(MAX_ACTIVE_PROJECTILES);
+  private readonly prevProjX = new Float32Array(MAX_ACTIVE_PROJECTILES);
+  private readonly prevProjY = new Float32Array(MAX_ACTIVE_PROJECTILES);
+  private readonly prevProjVx = new Float32Array(MAX_ACTIVE_PROJECTILES);
+  private readonly prevProjVy = new Float32Array(MAX_ACTIVE_PROJECTILES);
+  private readonly prevProjRadius = new Float32Array(MAX_ACTIVE_PROJECTILES);
+  private prevProjCount = 0;
+  private prevProjRoomId = -1;
+  private prevProjChamber = -1;
+  private readonly frameSkipX = new Float32Array(MAX_FRAME_EVENT_SKIPS);
+  private readonly frameSkipY = new Float32Array(MAX_FRAME_EVENT_SKIPS);
+  private frameSkipCount = 0;
+  private frameBlankTriggered = false;
 
   private reloadCompleteFlashSec = 0;
   private blankFlashSec = 0;
@@ -587,6 +834,7 @@ export class GungeonFxOverlay {
       aimAngle: 0,
       scale: 1,
       remainingSec: 0,
+      palette: "warm",
     }));
 
     // Pre-warmed soft radial-gradient torch & corner brazier glow actors (z = 1.5)
@@ -733,6 +981,49 @@ export class GungeonFxOverlay {
     this.worldPopupActor.graphics.use(this.worldPopupCanvas);
     this.worldPopupActor.graphics.isVisible = false;
     this.scene.add(this.worldPopupActor);
+
+    // Pre-baked cached screen-space atmospheric perimeter vignette (+1 Actor, 0 per-frame allocations)
+    // Stretched 2x from 640x360 -> 1280x720 at z = 39.5 (above world <= 38, strictly below HUD 41..46)
+    this.vignetteCanvas = createCrispCanvas({
+      width: VIGNETTE_CANVAS_W,
+      height: VIGNETTE_CANVAS_H,
+      quality: 1,
+      cache: true,
+      draw(ctx) {
+        ctx.clearRect(0, 0, VIGNETTE_CANVAS_W, VIGNETTE_CANVAS_H);
+        const cx = VIGNETTE_CANVAS_W * 0.5;
+        const cy = VIGNETTE_CANVAS_H * 0.5;
+        const aspectY = VIGNETTE_CANVAS_H / VIGNETTE_CANVAS_W;
+        // Elliptical radial gradient mapped cleanly onto 16:9 viewport:
+        // center (0..0.52) = 0.0, mid-edges (~0.71) = 0.24, far corners (1.0) = 0.56
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.scale(1, aspectY);
+        const cornerR = Math.hypot(cx, cx);
+        const grad = ctx.createRadialGradient(0, 0, cornerR * 0.48, 0, 0, cornerR);
+        grad.addColorStop(0, "rgba(6, 5, 12, 0)");
+        grad.addColorStop(0.45, "rgba(6, 5, 12, 0.24)");
+        grad.addColorStop(0.76, "rgba(5, 4, 10, 0.42)");
+        grad.addColorStop(1, "rgba(5, 4, 10, 0.56)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(-cx, -cx, VIGNETTE_CANVAS_W, VIGNETTE_CANVAS_W);
+        ctx.restore();
+      },
+    });
+    this.vignetteActor = new Actor({
+      name: "gungeon-atmospheric-vignette",
+      pos: vec(0, 0),
+      anchor: vec(0, 0),
+      z: Z_ATMOSPHERIC_VIGNETTE,
+      coordPlane: CoordPlane.Screen,
+      collisionType: CollisionType.PreventCollision,
+    });
+    optimizeStaticActor(this.vignetteActor, { screenSpace: true });
+    this.vignetteActor.scale.setTo(2, 2);
+    this.vignetteActor.graphics.use(this.vignetteCanvas);
+    this.vignetteActor.graphics.anchor = vec(0, 0);
+    this.vignetteActor.graphics.isVisible = false;
+    this.scene.add(this.vignetteActor);
   }
 
   forceRefreshSprites(): void {
@@ -762,23 +1053,27 @@ export class GungeonFxOverlay {
             event.aimAngle !== undefined && Number.isFinite(event.aimAngle)
               ? event.aimAngle
               : (this.latestSim?.player.aimAngle ?? 0);
-          const scale = event.shake >= 4 ? 1.35 : 1.0;
-          this.spawnMuzzleFlash(event.x, event.y, angle, scale);
+          const scale = getMuzzleScaleForGun(event.gunId, event.shake);
           const lightPalette = getMuzzlePaletteForGun(event.gunId);
-          this.pixelVfx.spawnMuzzleLight(
-            event.x + Math.cos(angle) * 14,
-            event.y + Math.sin(angle) * 14,
-            event.shake >= 4 ? 66 : 48,
-            lightPalette,
-            0.085,
-          );
-          this.pixelVfx.spawnWallSparks(event.x, event.y, 2, 0.56);
+          this.spawnMuzzleFlash(event.x, event.y, angle, scale, lightPalette);
+          this.pixelVfx.spawnMuzzleBlast(event.x, event.y, angle, scale, lightPalette);
           break;
         }
-        case "enemy-fire":
-          this.spawnMuzzleFlash(event.x, event.y, event.aimAngle, 0.92);
-          this.pixelVfx.spawnMuzzleLight(event.x, event.y, 40, "warm", 0.07);
+        case "enemy-fire": {
+          const profile = getEnemyMuzzleProfile(event.enemyKind);
+          const ejectSide = Math.cos(event.aimAngle) >= 0 ? -1 : 1;
+          this.spawnMuzzleFlash(event.x, event.y, event.aimAngle, profile.scale, "warm");
+          this.pixelVfx.spawnMuzzleBlast(
+            event.x,
+            event.y,
+            event.aimAngle,
+            profile.scale,
+            "warm",
+            profile.casingKind,
+            ejectSide,
+          );
           break;
+        }
         case "reload-complete":
           this.reloadCompleteFlashSec = RELOAD_COMPLETE_FLASH_SEC;
           if (this.latestSim) {
@@ -804,17 +1099,18 @@ export class GungeonFxOverlay {
           break;
         case "blank-blast":
           this.blankFlashSec = BLANK_FLASH_DURATION_SEC;
+          this.frameBlankTriggered = true;
           this.pixelVfx.spawnWallSparks(event.x, event.y, 6, 1.05);
-          this.pixelVfx.spawnMuzzleLight(event.x, event.y, 140, "cyan", 0.16);
+          this.pixelVfx.spawnMuzzleLight(event.x, event.y, 68, "cyan", 0.12, true);
           break;
         case "active-item-use":
           this.pixelVfx.spawnWallSparks(event.x, event.y, 4, 0.85);
-          this.pixelVfx.spawnMuzzleLight(event.x, event.y, 62, "warm", 0.1);
+          this.pixelVfx.spawnMuzzleLight(event.x, event.y, 34, "warm", 0.08, false);
           break;
         case "active-result":
           if (event.result === "reflect") {
             this.pixelVfx.spawnWallSparks(event.x, event.y, 5, 0.9);
-            this.pixelVfx.spawnMuzzleLight(event.x, event.y, 58, "cyan", 0.09);
+            this.pixelVfx.spawnMuzzleLight(event.x, event.y, 32, "cyan", 0.08, false);
           } else {
             this.pixelVfx.spawnDustBurst(event.x, event.y, 2, 0.65);
           }
@@ -824,14 +1120,21 @@ export class GungeonFxOverlay {
           this.pixelVfx.spawnDustBurst(event.x, event.y + 6, 3, 0.8);
           break;
         case "table-break":
+          this.recordFrameSkip(event.x, event.y);
+          this.pixelVfx.spawnWallImpact(event.x, event.y, 0, -1, 1.15, "wood");
+          this.pixelVfx.spawnDustBurst(event.x, event.y, 3, 0.88);
+          break;
         case "pot-shatter":
-          this.pixelVfx.spawnWallSparks(event.x, event.y, 4, 0.78);
-          this.pixelVfx.spawnDustBurst(event.x, event.y, 3, 0.86);
+          this.recordFrameSkip(event.x, event.y);
+          this.pixelVfx.spawnWallImpact(event.x, event.y, 0, -1, 0.95, "stone");
+          this.pixelVfx.spawnDustBurst(event.x, event.y, 2, 0.82);
           break;
         case "enemy-hit":
+          this.recordFrameSkip(event.x, event.y);
           this.pixelVfx.spawnWallSparks(event.x, event.y, 2, 0.62);
           break;
         case "enemy-kill":
+          this.recordFrameSkip(event.x, event.y);
           if (event.isBoss) {
             this.pixelVfx.spawnExplosion(event.x, event.y, 148);
           } else {
@@ -840,10 +1143,12 @@ export class GungeonFxOverlay {
           }
           break;
         case "player-hit":
+          this.recordFrameSkip(event.x, event.y);
           if (event.armorBroken) {
             this.blankFlashSec = BLANK_FLASH_DURATION_SEC;
+            this.frameBlankTriggered = true;
             this.pixelVfx.spawnWallSparks(event.x, event.y, 6, 0.98);
-            this.pixelVfx.spawnMuzzleLight(event.x, event.y, 118, "cyan", 0.14);
+            this.pixelVfx.spawnMuzzleLight(event.x, event.y, 60, "cyan", 0.11, true);
           } else {
             this.pixelVfx.spawnWallSparks(event.x, event.y, 4, 0.82);
             this.pixelVfx.spawnSmokeBurst(event.x, event.y, 2, 0.6);
@@ -856,9 +1161,20 @@ export class GungeonFxOverlay {
           this.pixelVfx.spawnSmokeBurst(event.x, event.y - 6, 4, 0.78);
           break;
         case "bullet-ricochet":
-        case "pillar-chip":
-          this.pixelVfx.spawnWallSparks(event.x, event.y, 3, 0.66);
+        case "pillar-chip": {
+          this.recordFrameSkip(event.x, event.y);
+          const room = this.latestSim?.getCurrentRoom();
+          computeRoomSurfaceNormal(room, event.x, event.y, 0, 0, this.normalScratch);
+          this.pixelVfx.spawnWallImpact(
+            event.x,
+            event.y,
+            this.normalScratch.nx,
+            this.normalScratch.ny,
+            event.type === "pillar-chip" ? 1.05 : 0.92,
+            event.type === "pillar-chip" ? "stone" : this.normalScratch.surface,
+          );
           break;
+        }
         case "melee-swing":
           this.pixelVfx.spawnMeleeSlash(
             event.gunId,
@@ -881,15 +1197,15 @@ export class GungeonFxOverlay {
           break;
         case "chest-open":
           this.pixelVfx.spawnWallSparks(event.x, event.y, 5, 0.88);
-          this.pixelVfx.spawnMuzzleLight(event.x, event.y, 74, "warm", 0.14);
+          this.pixelVfx.spawnMuzzleLight(event.x, event.y, 36, "warm", 0.11, false);
           break;
         case "shrine-use":
           this.pixelVfx.spawnWallSparks(event.x, event.y, 5, 0.9);
-          this.pixelVfx.spawnMuzzleLight(event.x, event.y, 82, "purple", 0.16);
+          this.pixelVfx.spawnMuzzleLight(event.x, event.y, 38, "purple", 0.12, false);
           break;
         case "teleporter-warp":
           this.pixelVfx.spawnWallSparks(event.x, event.y, 5, 0.88);
-          this.pixelVfx.spawnMuzzleLight(event.x, event.y, 86, "cyan", 0.16);
+          this.pixelVfx.spawnMuzzleLight(event.x, event.y, 38, "cyan", 0.12, false);
           break;
         case "shop-error":
           this.pixelVfx.spawnDustBurst(event.x, event.y, 2, 0.58);
@@ -910,9 +1226,10 @@ export class GungeonFxOverlay {
             this.pixelVfx.spawnMuzzleLight(
               this.latestSim.player.x,
               this.latestSim.player.y,
-              92,
+              38,
               "cyan",
-              0.18,
+              0.14,
+              false,
             );
             this.showWorldPopup(
               `SYNERGY: ${event.name.toUpperCase()}`,
@@ -926,6 +1243,7 @@ export class GungeonFxOverlay {
           this.showWorldPopup(event.text, event.x, event.y, event.colorHex);
           break;
         case "explosion":
+          this.recordFrameSkip(event.x, event.y);
           this.pixelVfx.spawnExplosion(event.x, event.y, event.radius);
           break;
         default:
@@ -951,8 +1269,18 @@ export class GungeonFxOverlay {
 
     const dt = Number.isFinite(dtSec) ? Math.min(Math.max(dtSec, 0), 0.05) : 0;
 
+    // Show moody peripheral screen-space vignette during active gameplay & Breach only
+    // (hidden cleanly during Boss Intro / Pause / Map / Game Over / Victory)
+    const showVignette = sim.phase === "playing" || sim.phase === "select";
+    if (this.vignetteActor.graphics.isVisible !== showVignette) {
+      this.vignetteActor.graphics.isVisible = showVignette;
+    }
+
     if (sim.phase === "select") {
       this.breachAnimTimeSec += dt;
+      this.prevProjCount = 0;
+      this.frameSkipCount = 0;
+      this.frameBlankTriggered = false;
       if (this.worldPopupActor.graphics.isVisible) {
         this.worldPopupActor.graphics.isVisible = false;
       }
@@ -968,6 +1296,9 @@ export class GungeonFxOverlay {
     }
 
     this.releaseBreachWorldHints();
+    this.detectWallImpacts(sim, dt);
+    this.frameSkipCount = 0;
+    this.frameBlankTriggered = false;
     this.pixelVfx.step(dt, sim);
 
     // Emit subtle floor light bounce pulses at active continuous beam endpoints
@@ -985,7 +1316,7 @@ export class GungeonFxOverlay {
                 : beam.element === "laser"
                   ? "electric"
                   : "cyan";
-          this.pixelVfx.spawnMuzzleLight(beam.x2, beam.y2, 46, pal, 0.075);
+          this.pixelVfx.spawnMuzzleLight(beam.x2, beam.y2, 26, pal, 0.07, false);
         }
       }
     } else {
@@ -1035,6 +1366,11 @@ export class GungeonFxOverlay {
       flash.remainingSec = 0;
     }
     this.muzzleFlashCursor = 0;
+    this.prevProjCount = 0;
+    this.prevProjRoomId = -1;
+    this.prevProjChamber = -1;
+    this.frameSkipCount = 0;
+    this.frameBlankTriggered = false;
     this.reloadCompleteFlashSec = 0;
     this.blankFlashSec = 0;
     this.beamLightPulseTimer = 0;
@@ -1042,6 +1378,7 @@ export class GungeonFxOverlay {
     this.worldPopupTimerSec = 0;
     this.worldPopupActor.graphics.isVisible = false;
     this.interactActor.graphics.isVisible = false;
+    this.vignetteActor.graphics.isVisible = false;
     this.releaseShopPriceCanvas();
     this.releaseBelloSpeechCanvas();
     this.releaseChestSunbeam();
@@ -1077,7 +1414,9 @@ export class GungeonFxOverlay {
       this.shopPriceActor,
       this.belloSpeechActor,
       this.worldPopupActor,
+      this.vignetteActor,
     ];
+    this.vignetteCanvas = null;
     for (const slot of this.torchGlowSlots) {
       slot.lastKey = "";
       owned.push(slot.actor);
@@ -1090,7 +1429,116 @@ export class GungeonFxOverlay {
     }
   }
 
-  private spawnMuzzleFlash(x: number, y: number, aimAngle: number, scale: number): void {
+  private recordFrameSkip(x: number, y: number): void {
+    if (
+      this.frameSkipCount >= MAX_FRAME_EVENT_SKIPS ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(y)
+    ) {
+      return;
+    }
+    const idx = this.frameSkipCount;
+    this.frameSkipX[idx] = x;
+    this.frameSkipY[idx] = y;
+    this.frameSkipCount = idx + 1;
+  }
+
+  private isNearFrameSkip(x: number, y: number): boolean {
+    for (let i = 0; i < this.frameSkipCount; i += 1) {
+      const dx = (this.frameSkipX[i] ?? 0) - x;
+      const dy = (this.frameSkipY[i] ?? 0) - y;
+      if (dx * dx + dy * dy <= 34 * 34) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private detectWallImpacts(sim: GungeonSimulation, dt: number): void {
+    const room = sim.getCurrentRoom();
+    const roomChanged =
+      room.id !== this.prevProjRoomId || sim.floor.chamber !== this.prevProjChamber;
+    if (
+      !roomChanged &&
+      !this.frameBlankTriggered &&
+      sim.phase === "playing" &&
+      this.prevProjCount > 0
+    ) {
+      const projs = sim.projectiles;
+      const stepDt = dt > 0 ? dt : 0.016;
+      let spawnedThisFrame = 0;
+
+      for (let i = 0; i < this.prevProjCount && spawnedThisFrame < 6; i += 1) {
+        const prevId = this.prevProjIds[i] ?? 0;
+        let stillAlive = false;
+        for (let j = 0; j < projs.length; j += 1) {
+          const p = projs[j];
+          if (p && p.alive && p.id === prevId) {
+            stillAlive = true;
+            break;
+          }
+        }
+        if (stillAlive) {
+          continue;
+        }
+        const px = this.prevProjX[i] ?? 0;
+        const py = this.prevProjY[i] ?? 0;
+        const vx = this.prevProjVx[i] ?? 0;
+        const vy = this.prevProjVy[i] ?? 0;
+        const r = this.prevProjRadius[i] ?? 5;
+        const estX = Math.max(
+          WALL_MARGIN_X,
+          Math.min(room.width - WALL_MARGIN_X, px + vx * stepDt),
+        );
+        const estY = Math.max(
+          WALL_MARGIN_TOP,
+          Math.min(room.height - WALL_MARGIN_BOTTOM, py + vy * stepDt),
+        );
+        if (this.isNearFrameSkip(estX, estY) || this.isNearFrameSkip(px, py)) {
+          continue;
+        }
+        const dist = computeRoomSurfaceNormal(room, estX, estY, vx, vy, this.normalScratch);
+        if (dist <= r + 18) {
+          this.pixelVfx.spawnWallImpact(
+            estX,
+            estY,
+            this.normalScratch.nx,
+            this.normalScratch.ny,
+            r >= 8 ? 1.05 : 0.84,
+            this.normalScratch.surface,
+          );
+          spawnedThisFrame += 1;
+        }
+      }
+    }
+
+    // Snapshot currently alive projectiles into fixed typed arrays (zero allocations)
+    this.prevProjRoomId = room.id;
+    this.prevProjChamber = sim.floor.chamber;
+    let count = 0;
+    for (let i = 0; i < sim.projectiles.length && count < MAX_ACTIVE_PROJECTILES; i += 1) {
+      const p = sim.projectiles[i];
+      if (!p || !p.alive) {
+        continue;
+      }
+      this.prevProjIds[count] = p.id;
+      this.prevProjX[count] = p.x;
+      this.prevProjY[count] = p.y;
+      this.prevProjVx[count] = p.vx;
+      this.prevProjVy[count] = p.vy;
+      this.prevProjRadius[count] = p.radius;
+      count += 1;
+    }
+    this.prevProjCount = count;
+  }
+
+  private spawnMuzzleFlash(
+    x: number,
+    y: number,
+    aimAngle: number,
+    scale: number,
+    palette: MuzzleLightPalette = "warm",
+  ): void {
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
       return;
     }
@@ -1105,6 +1553,7 @@ export class GungeonFxOverlay {
     slot.aimAngle = Number.isFinite(aimAngle) ? aimAngle : 0;
     slot.scale = Number.isFinite(scale) ? scale : 1;
     slot.remainingSec = MUZZLE_FLASH_DURATION_SEC;
+    slot.palette = palette;
   }
 
   private showWorldPopup(text: string, x: number, y: number, colorHex: string): void {
@@ -1896,6 +2345,8 @@ export class GungeonFxOverlay {
 
     ctx.save();
     this.drawFloorDecals(ctx, room);
+    this.drawFloorCasingGlints(ctx, sim);
+    this.drawBulletFloorGlows(ctx, sim);
     this.pixelVfx.drawFloorOverlay(ctx, this.floorPoints, sim);
     this.drawSummonSigils(ctx, sim);
     this.drawLiveTorchesAndBraziers(ctx, sim, room);
@@ -1903,6 +2354,56 @@ export class GungeonFxOverlay {
       this.drawForgeLavaPitGlows(ctx, sim, room);
     }
     ctx.restore();
+  }
+
+  /**
+   * Renders a subtle ground-offset floor tint strictly beneath giant boss / jammed / rocket
+   * projectiles (`radius >= 10` or `enemy-large` / `enemy-jammed` / `player-rocket`), leaving
+   * all standard enemy bullets 100% halo-free for razor-sharp pixel contrast against the floor!
+   */
+  private drawBulletFloorGlows(ctx: ExcaliburGraphicsContext, sim: GungeonSimulation): void {
+    const projs = sim.projectiles;
+    if (projs.length === 0) {
+      return;
+    }
+
+    let drawn = 0;
+
+    for (let i = 0; i < projs.length && drawn < MAX_BULLET_FLOOR_GLOWS; i += 1) {
+      const p = projs[i];
+      if (!p || !p.alive) {
+        continue;
+      }
+      const isGiant =
+        p.visual === "enemy-large" ||
+        p.visual === "enemy-jammed" ||
+        p.visual === "player-rocket" ||
+        p.radius >= 10;
+      if (!isGiant) {
+        continue;
+      }
+      this.drawSingleBulletFloorGlow(ctx, p.x, p.y, p.radius, p.visual);
+      drawn += 1;
+    }
+  }
+
+  private drawSingleBulletFloorGlow(
+    ctx: ExcaliburGraphicsContext,
+    x: number,
+    y: number,
+    radius: number,
+    visual: string,
+  ): void {
+    const tintColor =
+      visual === "enemy-jammed"
+        ? COLOR_BULLET_GLOW_JAMMED
+        : visual === "player-rocket"
+          ? COLOR_BULLET_GLOW_ORANGE
+          : COLOR_BULLET_GLOW_BOSS;
+
+    // Tiny ground-offset warm floor shadow strictly under giant boss/jammed rounds (no halo around bullet!)
+    const baseR = Math.max(9, Math.min(14, radius * 1.15));
+    ctx.drawCircle(this.floorPoints.next(x, y + 7), baseR, tintColor);
   }
 
   private drawBreachFloorTorches(ctx: ExcaliburGraphicsContext, t: number): void {
@@ -1988,31 +2489,80 @@ export class GungeonFxOverlay {
     );
   }
 
+  private drawFloorCasingGlints(ctx: ExcaliburGraphicsContext, sim: GungeonSimulation): void {
+    const casings = sim.casings;
+    for (let i = 0; i < casings.length; i += 1) {
+      const casing = casings[i];
+      if (!casing || casing.lifeSec > 0.72) {
+        continue;
+      }
+      if (Math.sin(casing.rotation * 2.5 + casing.id) > 0.62) {
+        ctx.drawRectangle(
+          this.floorPoints.next(Math.round(casing.x - 1), Math.round(casing.y - 2)),
+          2,
+          2,
+          COLOR_CASING_FLOOR_GLINT,
+        );
+      }
+    }
+  }
+
   private drawFloorDecals(ctx: ExcaliburGraphicsContext, room: RoomData): void {
     for (const decal of room.decals) {
       const s = decal.scale > 0 ? decal.scale : 1;
       if (decal.kind === "scorch") {
-        // Pixel-stepped scorch cross/octagon instead of smooth circles
-        const outer = Math.round(18 * s);
-        const mid = Math.round(11 * s);
-        const inner = Math.round(8 * s);
+        // Crisp stepped EtG pixel scorch crater with ragged soot rim & cracked masonry fissures
+        const dx = Math.round(decal.x);
+        const dy = Math.round(decal.y);
+        const outer = Math.round(20 * s);
+        const mid = Math.round(13 * s);
+        const inner = Math.round(9 * s);
+        const core = Math.max(4, Math.round(5 * s));
+
+        // Subtle stepped pixel stone cracks radiating outward
         ctx.drawRectangle(
-          this.floorPoints.next(decal.x - outer, decal.y - mid),
+          this.floorPoints.next(dx - outer - 4, dy - 1),
+          (outer + 4) * 2,
+          2,
+          COLOR_DECAL_SCORCH_CRACK,
+        );
+        ctx.drawRectangle(
+          this.floorPoints.next(dx - 1, dy - outer - 4),
+          2,
+          (outer + 4) * 2,
+          COLOR_DECAL_SCORCH_CRACK,
+        );
+
+        // Stepped octagonal soot crater
+        ctx.drawRectangle(
+          this.floorPoints.next(dx - outer, dy - mid),
           outer * 2,
           mid * 2,
           COLOR_DECAL_SCORCH_OUTER,
         );
         ctx.drawRectangle(
-          this.floorPoints.next(decal.x - mid, decal.y - outer),
+          this.floorPoints.next(dx - mid, dy - outer),
           mid * 2,
           outer * 2,
           COLOR_DECAL_SCORCH_OUTER,
         );
         ctx.drawRectangle(
-          this.floorPoints.next(decal.x - inner, decal.y - inner),
+          this.floorPoints.next(dx - inner, dy - Math.round(inner * 0.75)),
           inner * 2,
+          Math.round(inner * 1.5),
+          COLOR_DECAL_SCORCH_INNER,
+        );
+        ctx.drawRectangle(
+          this.floorPoints.next(dx - Math.round(inner * 0.75), dy - inner),
+          Math.round(inner * 1.5),
           inner * 2,
           COLOR_DECAL_SCORCH_INNER,
+        );
+        ctx.drawRectangle(
+          this.floorPoints.next(dx - core, dy - core),
+          core * 2,
+          core * 2,
+          COLOR_DECAL_SCORCH_CORE,
         );
       } else if (decal.kind === "splinters") {
         const c = Math.cos(decal.rotation);
@@ -3054,49 +3604,84 @@ export class GungeonFxOverlay {
         continue;
       }
       const ratio = clampUnit(flash.remainingSec / MUZZLE_FLASH_DURATION_SEC, 0);
-      const s = flash.scale * (0.65 + ratio * 0.55);
+      const s = flash.scale * (0.72 + ratio * 0.42);
       const c = Math.cos(flash.aimAngle);
       const sn = Math.sin(flash.aimAngle);
       const px = -sn;
       const py = c;
 
-      const fwdLen = 22 * s;
-      const sideLen = 11 * s;
+      const tipColor =
+        flash.palette === "cyan" || flash.palette === "electric"
+          ? COLOR_MUZZLE_CYAN_TIP
+          : flash.palette === "purple"
+            ? COLOR_MUZZLE_PURPLE_TIP
+            : flash.palette === "fire"
+              ? COLOR_MUZZLE_FIRE_TIP
+              : COLOR_MUZZLE_TIP;
+      const midColor =
+        flash.palette === "cyan" || flash.palette === "electric"
+          ? COLOR_MUZZLE_CYAN_MID
+          : flash.palette === "purple"
+            ? COLOR_MUZZLE_PURPLE_MID
+            : flash.palette === "fire"
+              ? COLOR_MUZZLE_FIRE_MID
+              : COLOR_MUZZLE_MID;
+
+      // Tight jagged multi-prong EtG pixel ignition cone accent over barrel tip (ref-01 / ref-05)
+      const fwdLen = 20 * s;
+      const sideLen = 9 * s;
+      const baseX = flash.x + c * 2;
+      const baseY = flash.y + sn * 2;
+
+      // Side muzzle-brake flare vents perpendicular to aim angle
       ctx.drawLine(
-        this.points.next(flash.x, flash.y),
-        this.points.next(flash.x + c * fwdLen, flash.y + sn * fwdLen),
-        COLOR_MUZZLE_TIP,
-        6 * s,
+        this.points.next(baseX + px * sideLen, baseY + py * sideLen),
+        this.points.next(baseX - px * sideLen, baseY - py * sideLen),
+        tipColor,
+        3.4 * s,
+      );
+      // Forward jagged central spear & diagonal wing tongues
+      ctx.drawLine(
+        this.points.next(baseX, baseY),
+        this.points.next(baseX + c * fwdLen, baseY + sn * fwdLen),
+        tipColor,
+        6.5 * s,
       );
       ctx.drawLine(
-        this.points.next(flash.x + c * 3, flash.y + sn * 3),
+        this.points.next(baseX + c * 4 * s, baseY + sn * 4 * s),
         this.points.next(
-          flash.x + c * (fwdLen * 0.65) + px * sideLen,
-          flash.y + sn * (fwdLen * 0.65) + py * sideLen,
+          baseX + c * (fwdLen * 0.72) + px * (sideLen * 0.78),
+          baseY + sn * (fwdLen * 0.72) + py * (sideLen * 0.78),
         ),
-        COLOR_MUZZLE_TIP,
-        3.2 * s,
+        tipColor,
+        3.6 * s,
       );
       ctx.drawLine(
-        this.points.next(flash.x + c * 3, flash.y + sn * 3),
+        this.points.next(baseX + c * 4 * s, baseY + sn * 4 * s),
         this.points.next(
-          flash.x + c * (fwdLen * 0.65) - px * sideLen,
-          flash.y + sn * (fwdLen * 0.65) - py * sideLen,
+          baseX + c * (fwdLen * 0.72) - px * (sideLen * 0.78),
+          baseY + sn * (fwdLen * 0.72) - py * (sideLen * 0.78),
         ),
-        COLOR_MUZZLE_TIP,
-        3.2 * s,
+        tipColor,
+        3.6 * s,
       );
+      // Blazing yellow inner cone
       ctx.drawLine(
-        this.points.next(flash.x, flash.y),
-        this.points.next(flash.x + c * (fwdLen * 0.72), flash.y + sn * (fwdLen * 0.72)),
-        COLOR_MUZZLE_MID,
-        4.2 * s,
+        this.points.next(baseX, baseY),
+        this.points.next(baseX + c * (fwdLen * 0.78), baseY + sn * (fwdLen * 0.78)),
+        midColor,
+        4.6 * s,
       );
-      ctx.drawCircle(
-        this.points.next(flash.x + c * 4 * s, flash.y + sn * 4 * s),
-        5.2 * s,
-        COLOR_MUZZLE_CORE,
-      );
+      // Crisp pixel-snapped blinding white-hot barrel core + trailing hot spark pixels
+      const coreSz = Math.max(4, Math.round(7 * s));
+      const coreX = Math.round(baseX + c * 5 * s - coreSz * 0.5);
+      const coreY = Math.round(baseY + sn * 5 * s - coreSz * 0.5);
+      ctx.drawRectangle(this.points.next(coreX, coreY), coreSz, coreSz, COLOR_MUZZLE_CORE);
+      if (ratio > 0.32) {
+        const sparkX = Math.round(baseX + c * (fwdLen * 1.06));
+        const sparkY = Math.round(baseY + sn * (fwdLen * 1.06));
+        ctx.drawRectangle(this.points.next(sparkX - 1, sparkY - 1), 3, 3, midColor);
+      }
     }
   }
 
@@ -3135,41 +3720,33 @@ export class GungeonFxOverlay {
       if (!glowColor || !outerColor || !innerColor) {
         continue;
       }
-      this.drawRingWithPool(
-        ctx,
-        this.points,
-        wave.x,
-        wave.y,
-        wave.radius + 2,
-        BLANK_COS,
-        BLANK_SIN,
-        glowColor,
-        14,
-      );
-      this.drawRingWithPool(
-        ctx,
-        this.points,
-        wave.x,
-        wave.y,
-        wave.radius,
-        BLANK_COS,
-        BLANK_SIN,
-        outerColor,
-        6.5,
-      );
+      // Chunky pixel-stepped Blank shockwave blocks (zero thin smooth vector circle outlines!)
+      this.drawPixelWaveRing(ctx, this.points, wave.x, wave.y, wave.radius + 3, glowColor, 10);
+      this.drawPixelWaveRing(ctx, this.points, wave.x, wave.y, wave.radius, outerColor, 6);
       if (wave.radius > 10) {
-        this.drawRingWithPool(
-          ctx,
-          this.points,
-          wave.x,
-          wave.y,
-          wave.radius - 4.5,
-          BLANK_COS,
-          BLANK_SIN,
-          innerColor,
-          2.4,
-        );
+        this.drawPixelWaveRing(ctx, this.points, wave.x, wave.y, wave.radius - 4, innerColor, 4);
       }
+    }
+  }
+
+  private drawPixelWaveRing(
+    ctx: ExcaliburGraphicsContext,
+    pool: VecPool,
+    cx: number,
+    cy: number,
+    radius: number,
+    color: Color,
+    blockSize: number,
+  ): void {
+    const px = Math.max(2, Math.round(blockSize));
+    const half = px >> 1;
+    const count = BLANK_COS.length;
+    for (let i = 0; i < count; i += 1) {
+      const c = BLANK_COS[i] ?? 0;
+      const s = BLANK_SIN[i] ?? 0;
+      const x = Math.round((cx + c * radius) / 2) * 2 - half;
+      const y = Math.round((cy + s * radius) / 2) * 2 - half;
+      ctx.drawRectangle(pool.next(x, y), px, px, color);
     }
   }
 

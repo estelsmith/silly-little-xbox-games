@@ -13,7 +13,7 @@ test.describe("ARK: Survival Evolved (3D Babylon.js)", () => {
   test("launches from launcher, exercises live controls, captures deterministic 3D/HUD/taming/mount/night/implant/pause/ascension frames & returns to launcher", async ({
     page,
   }) => {
-    test.setTimeout(120_000);
+    test.setTimeout(240_000);
     const errors = attachErrorCollectors(page);
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);

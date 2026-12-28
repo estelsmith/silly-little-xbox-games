@@ -3,13 +3,14 @@ import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { PointLight } from "@babylonjs/core/Lights/pointLight";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import { RawTexture } from "@babylonjs/core/Materials/Textures/rawTexture";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
 import { describe, expect, it, vi } from "vitest";
-import { ARK_MODEL_IDS, ArkModelCatalog } from "./modelCatalog.ts";
+import { ARK_MODEL_IDS, ArkModelCatalog, MAX_CONCURRENT_MODEL_LOADS } from "./modelCatalog.ts";
 import type { ArkModelId } from "./types.ts";
 
 const METALLIC_LANDMARKS: ReadonlySet<ArkModelId> = new Set([
@@ -139,9 +140,11 @@ describe("ArkModelCatalog", () => {
         expect(mat?.albedoColor.r).toBeGreaterThanOrEqual(0.11);
         expect(mat?.albedoColor.g).toBeGreaterThanOrEqual(0.14);
         expect(mat?.albedoColor.b).toBeGreaterThanOrEqual(0.19);
-        expect(mat?.environmentIntensity).toBeGreaterThanOrEqual(1.25);
+        expect(mat?.environmentIntensity).toBeCloseTo(1.2, 2);
         // Pure emissive crystal/plasma materials stay untouched
         expect(emMat?.roughness).toBeCloseTo(0.15, 5);
+      } else {
+        expect(mat?.environmentIntensity).toBeCloseTo(1.12, 2);
       }
     }
 
@@ -227,7 +230,7 @@ describe("ArkModelCatalog", () => {
 
     const catalog = new ArkModelCatalog(scene, { loader: mockLoader, onAllLoaded });
     expect(catalog.areModelsReady()).toBe(false);
-    expect(resolvers).toHaveLength(35);
+    expect(resolvers).toHaveLength(MAX_CONCURRENT_MODEL_LOADS);
 
     // Resolve one model before scene disposal, then dispose the scene directly (without catalog.dispose())
     const firstDispose = vi.fn();
@@ -236,7 +239,9 @@ describe("ArkModelCatalog", () => {
       meshes: [],
       dispose: firstDispose,
     } as unknown as AssetContainer);
-    await Promise.resolve();
+    await vi.waitFor(() => {
+      expect(resolvers).toHaveLength(MAX_CONCURRENT_MODEL_LOADS + 1);
+    });
 
     scene.dispose();
     expect(scene.isDisposed).toBe(true);
@@ -254,7 +259,7 @@ describe("ArkModelCatalog", () => {
       } as unknown as AssetContainer);
     }
 
-    // Flush microtasks so Promise.all settles
+    // Flush microtasks so worker pool settles without starting additional queued models
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 0);
     });
@@ -262,6 +267,7 @@ describe("ArkModelCatalog", () => {
     expect(catalog.areModelsReady()).toBe(false);
     expect(onAllLoaded).not.toHaveBeenCalled();
     expect(catalog.instantiate("trex")).toBeNull();
+    expect(mockLoader).toHaveBeenCalledTimes(MAX_CONCURRENT_MODEL_LOADS + 1);
     for (const disposeFn of lateDisposes) {
       expect(disposeFn).toHaveBeenCalledOnce();
     }
@@ -394,6 +400,351 @@ describe("ArkModelCatalog", () => {
     // Post-dispose resync is a safe no-op
     catalog.resyncContainerLights(campfireLight);
     campfireLight.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("preserves full UV-textured PBRMaterials (albedo, normal bump, ORM metallic, emissive) across all 35 models with balanced IBL and 4-light support", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const createdTextures: RawTexture[] = [];
+    const matsByUrl = new Map<string, PBRMaterial>();
+
+    const makeDummyTex = (name: string): RawTexture => {
+      const tex = RawTexture.CreateRGBATexture(new Uint8Array([128, 128, 255, 255]), 1, 1, scene);
+      tex.name = name;
+      createdTextures.push(tex);
+      return tex;
+    };
+
+    const mockLoader = vi.fn((source: string | ArrayBufferView, targetScene: Scene) => {
+      const srcStr = typeof source === "string" ? source : "buf";
+      const pbr = new PBRMaterial(`tex-pbr-${srcStr}`, targetScene);
+      pbr.albedoTexture = makeDummyTex(`albedo-${srcStr}`);
+      pbr.bumpTexture = makeDummyTex(`bump-${srcStr}`);
+      pbr.metallicTexture = makeDummyTex(`orm-${srcStr}`);
+      pbr.emissiveTexture = makeDummyTex(`emissive-${srcStr}`);
+      pbr.emissiveColor = new Color3(1, 1, 1);
+      pbr.albedoColor = new Color3(1, 1, 1);
+      pbr.metallic = 1;
+      pbr.roughness = 1;
+      pbr.maxSimultaneousLights = 2;
+      pbr.freeze();
+
+      const mesh = new Mesh(`tex-mesh-${srcStr}`, targetScene);
+      mesh.material = pbr;
+      matsByUrl.set(srcStr, pbr);
+
+      const container = {
+        materials: [pbr],
+        meshes: [mesh],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const rootNode = new TransformNode(nameFn("Root"), targetScene);
+          return {
+            rootNodes: [rootNode],
+            animationGroups: [],
+            dispose: () => {
+              rootNode.dispose();
+            },
+          };
+        },
+        dispose: () => {
+          mesh.dispose();
+          pbr.dispose();
+        },
+      } as unknown as AssetContainer;
+      return Promise.resolve(container);
+    });
+
+    const catalog = new ArkModelCatalog(scene, { loader: mockLoader });
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+
+    for (const id of ARK_MODEL_IDS) {
+      const spec = catalog.getAssetSpec(id);
+      const pbr = spec ? matsByUrl.get(spec.url) : undefined;
+      expect(pbr).toBeInstanceOf(PBRMaterial);
+      expect(pbr?.albedoTexture).not.toBeNull();
+      expect(pbr?.bumpTexture).not.toBeNull();
+      expect(pbr?.metallicTexture).not.toBeNull();
+      expect(pbr?.emissiveTexture).not.toBeNull();
+      expect(pbr?.isFrozen).toBe(false);
+      expect(pbr?.maxSimultaneousLights).toBe(4);
+      expect(pbr?.usePhysicalLightFalloff).toBe(false);
+      // ORM metallic/roughness multipliers remain 1.0 when metallicTexture is present
+      expect(pbr?.metallic).toBe(1);
+      expect(pbr?.roughness).toBe(1);
+      expect(pbr?.environmentIntensity).toBeGreaterThanOrEqual(1.05);
+      expect(pbr?.environmentIntensity).toBeLessThanOrEqual(1.2);
+      if (id === "thatch-hut") {
+        expect(pbr?.albedoColor.r).toBeLessThanOrEqual(0.841);
+      }
+    }
+
+    catalog.dispose();
+    for (const tex of createdTextures) {
+      tex.dispose();
+    }
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.textures.filter((t) => t !== scene.environmentBRDFTexture)).toHaveLength(0);
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("bounds concurrent model loads to MAX_CONCURRENT_MODEL_LOADS (6) and loads all 35 models cleanly", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const onAllLoaded = vi.fn();
+
+    let activeLoads = 0;
+    let peakActiveLoads = 0;
+    const pendingResolvers: (() => void)[] = [];
+
+    const mockLoader = vi.fn((_source: string | ArrayBufferView, _targetScene: Scene) => {
+      activeLoads += 1;
+      peakActiveLoads = Math.max(peakActiveLoads, activeLoads);
+      return new Promise<AssetContainer>((resolve) => {
+        pendingResolvers.push(() => {
+          activeLoads -= 1;
+          resolve({
+            materials: [],
+            meshes: [],
+            dispose: vi.fn(),
+          } as unknown as AssetContainer);
+        });
+      });
+    });
+
+    const catalog = new ArkModelCatalog(scene, { loader: mockLoader, onAllLoaded });
+    expect(MAX_CONCURRENT_MODEL_LOADS).toBe(6);
+    expect(activeLoads).toBe(MAX_CONCURRENT_MODEL_LOADS);
+    expect(peakActiveLoads).toBe(MAX_CONCURRENT_MODEL_LOADS);
+
+    // Drain in-flight loads wave by wave and verify concurrency never exceeds 6
+    let safetyTicks = 0;
+    while (!catalog.areModelsReady() && safetyTicks < 100) {
+      safetyTicks += 1;
+      const batch = pendingResolvers.splice(0, pendingResolvers.length);
+      for (const finish of batch) {
+        finish();
+      }
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
+      expect(activeLoads).toBeLessThanOrEqual(MAX_CONCURRENT_MODEL_LOADS);
+    }
+
+    expect(catalog.areModelsReady()).toBe(true);
+    expect(catalog.getLoadedCount()).toBe(35);
+    expect(mockLoader).toHaveBeenCalledTimes(35);
+    expect(peakActiveLoads).toBeLessThanOrEqual(MAX_CONCURRENT_MODEL_LOADS);
+    expect(peakActiveLoads).toBe(MAX_CONCURRENT_MODEL_LOADS);
+    expect(onAllLoaded).toHaveBeenCalledOnce();
+
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("marks pure flame/plasma/core/holo textured PBR emissives unlit & frozen while keeping regular hide/metal PBR materials lit", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const createdTextures: RawTexture[] = [];
+    const matsByName = new Map<string, PBRMaterial>();
+
+    const makeDummyTex = (name: string): RawTexture => {
+      const tex = RawTexture.CreateRGBATexture(new Uint8Array([180, 120, 60, 255]), 1, 1, scene);
+      tex.name = name;
+      createdTextures.push(tex);
+      return tex;
+    };
+
+    const makeTexturedPbr = (
+      name: string,
+      targetScene: Scene,
+      opts: {
+        emissiveColor?: Color3;
+        emissiveIntensity?: number;
+        withEmissiveTexture?: boolean;
+      } = {},
+    ): PBRMaterial => {
+      const mat = new PBRMaterial(name, targetScene);
+      mat.albedoTexture = makeDummyTex(`${name}-albedo`);
+      mat.bumpTexture = makeDummyTex(`${name}-bump`);
+      mat.metallicTexture = makeDummyTex(`${name}-orm`);
+      mat.albedoColor = new Color3(1, 1, 1);
+      mat.metallic = 1;
+      mat.roughness = 1;
+      mat.maxSimultaneousLights = 2;
+      if (opts.withEmissiveTexture) {
+        mat.emissiveTexture = makeDummyTex(`${name}-emissive`);
+      }
+      if (opts.emissiveColor) {
+        mat.emissiveColor = opts.emissiveColor;
+      }
+      if (typeof opts.emissiveIntensity === "number") {
+        mat.emissiveIntensity = opts.emissiveIntensity;
+      }
+      matsByName.set(name, mat);
+      return mat;
+    };
+
+    const mockLoader = vi.fn((source: string | ArrayBufferView, targetScene: Scene) => {
+      const srcStr = typeof source === "string" ? source : "buf";
+      const mats: PBRMaterial[] = [];
+
+      if (srcStr.includes("campfire")) {
+        mats.push(
+          makeTexturedPbr("CampfireFlameGold", targetScene, {
+            emissiveColor: new Color3(1, 1, 1),
+            emissiveIntensity: 2.15,
+            withEmissiveTexture: true,
+          }),
+          makeTexturedPbr("CampfireFlameOrange", targetScene, {
+            emissiveColor: new Color3(1, 1, 1),
+            emissiveIntensity: 1.55,
+            withEmissiveTexture: true,
+          }),
+          makeTexturedPbr("CampfireEmberBed", targetScene, {
+            emissiveColor: new Color3(1, 1, 1),
+            emissiveIntensity: 1.45,
+            withEmissiveTexture: true,
+          }),
+        );
+      } else if (srcStr.includes("alien-obelisk")) {
+        mats.push(
+          makeTexturedPbr("ObeliskCoreIce", targetScene, {
+            emissiveColor: new Color3(1, 1, 1),
+            emissiveIntensity: 3.6,
+            withEmissiveTexture: true,
+          }),
+          makeTexturedPbr("ObeliskEmeraldPlasma", targetScene, {
+            emissiveColor: new Color3(1, 1, 1),
+            emissiveIntensity: 2.2,
+            withEmissiveTexture: true,
+          }),
+          makeTexturedPbr("ObeliskHull", targetScene),
+          makeTexturedPbr("CoreHullMetal", targetScene),
+        );
+      } else if (srcStr.includes("supply-beacon")) {
+        mats.push(
+          makeTexturedPbr("BeaconCoreCyan", targetScene, {
+            emissiveColor: new Color3(1, 1, 1),
+            emissiveIntensity: 2.3,
+            withEmissiveTexture: true,
+          }),
+        );
+      } else if (srcStr.includes("explorer-note")) {
+        mats.push(
+          makeTexturedPbr("NoteHoloCyan", targetScene, {
+            emissiveColor: new Color3(1, 1, 1),
+            emissiveIntensity: 1.1,
+            withEmissiveTexture: true,
+          }),
+        );
+      } else if (srcStr.includes("refining-forge")) {
+        mats.push(
+          makeTexturedPbr("ForgeMoltenHearth", targetScene, {
+            emissiveColor: new Color3(1, 1, 1),
+            emissiveIntensity: 2.6,
+            withEmissiveTexture: true,
+          }),
+          makeTexturedPbr("ForgeBrick", targetScene),
+        );
+      } else if (srcStr.includes("smithy")) {
+        mats.push(
+          makeTexturedPbr("SmithyHotIngot", targetScene, {
+            emissiveColor: new Color3(1, 1, 1),
+            emissiveIntensity: 2.2,
+            withEmissiveTexture: true,
+          }),
+          makeTexturedPbr("SmithyIron", targetScene),
+        );
+      } else if (srcStr.includes("tranq-bow")) {
+        mats.push(
+          makeTexturedPbr("BowTranqTipGreen", targetScene, {
+            emissiveColor: new Color3(1, 1, 1),
+            emissiveIntensity: 2.4,
+            withEmissiveTexture: true,
+          }),
+        );
+      } else if (srcStr.includes("trex")) {
+        mats.push(
+          makeTexturedPbr("RexHide", targetScene),
+          makeTexturedPbr("RexEyeFieryAmber", targetScene, {
+            emissiveColor: new Color3(1, 1, 1),
+            emissiveIntensity: 1.4,
+            withEmissiveTexture: true,
+          }),
+        );
+      }
+
+      const container = {
+        materials: mats,
+        meshes: [],
+        dispose: () => {
+          for (const mat of mats) {
+            mat.dispose();
+          }
+        },
+      } as unknown as AssetContainer;
+      return Promise.resolve(container);
+    });
+
+    const catalog = new ArkModelCatalog(scene, { loader: mockLoader });
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+
+    // Pure emissive flame/plasma/core/holo/molten PBR materials become unlit & frozen
+    // while retaining their emissive & albedo textures for bloom/glow
+    for (const emissiveName of [
+      "CampfireFlameGold",
+      "CampfireFlameOrange",
+      "ObeliskCoreIce",
+      "ObeliskEmeraldPlasma",
+      "BeaconCoreCyan",
+      "NoteHoloCyan",
+      "ForgeMoltenHearth",
+      "SmithyHotIngot",
+      "BowTranqTipGreen",
+    ]) {
+      const mat = matsByName.get(emissiveName);
+      expect(mat, emissiveName).toBeDefined();
+      expect(mat?.unlit, emissiveName).toBe(true);
+      expect(mat?.isFrozen, emissiveName).toBe(true);
+      expect(mat?.albedoTexture, emissiveName).not.toBeNull();
+      expect(mat?.emissiveTexture, emissiveName).not.toBeNull();
+    }
+
+    // Regular textured hide/metal/brick/eye surfaces (and non-emissive "CoreHullMetal") remain lit
+    for (const litName of [
+      "ObeliskHull",
+      "CoreHullMetal",
+      "ForgeBrick",
+      "SmithyIron",
+      "RexHide",
+      "RexEyeFieryAmber",
+      "CampfireEmberBed",
+    ]) {
+      const mat = matsByName.get(litName);
+      expect(mat, litName).toBeDefined();
+      expect(mat?.unlit, litName).toBe(false);
+      expect(mat?.isFrozen, litName).toBe(false);
+      expect(mat?.maxSimultaneousLights, litName).toBe(4);
+      expect(mat?.albedoTexture, litName).not.toBeNull();
+      expect(mat?.bumpTexture, litName).not.toBeNull();
+      expect(mat?.metallicTexture, litName).not.toBeNull();
+    }
+
+    catalog.dispose();
+    for (const tex of createdTextures) {
+      tex.dispose();
+    }
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.textures.filter((t) => t !== scene.environmentBRDFTexture)).toHaveLength(0);
     scene.dispose();
     engine.dispose();
   });

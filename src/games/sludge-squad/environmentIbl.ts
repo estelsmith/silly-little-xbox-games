@@ -42,9 +42,9 @@ const TWILIGHT_CUBE_SIZE = 32;
 
 const BIOME_GRADING_PRESETS: Readonly<Record<SkyDomeBiomeId, OperationGradingPreset>> = {
   "hub-sunset": {
-    exposure: 1.14,
-    contrast: 1.12,
-    vignetteWeight: 1.28,
+    exposure: 1.15,
+    contrast: 1.15,
+    vignetteWeight: 1.24,
     vignetteStretch: 0.52,
     vignetteR: 0.08,
     vignetteG: 0.04,
@@ -60,27 +60,27 @@ const BIOME_GRADING_PRESETS: Readonly<Record<SkyDomeBiomeId, OperationGradingPre
     vignetteB: 0.08,
   },
   "church-daylight": {
-    exposure: 1.18,
-    contrast: 1.12,
-    vignetteWeight: 1.05,
+    exposure: 1.2,
+    contrast: 1.14,
+    vignetteWeight: 1.02,
     vignetteStretch: 0.58,
     vignetteR: 0.04,
     vignetteG: 0.06,
     vignetteB: 0.07,
   },
   "motel-sunrise": {
-    exposure: 1.14,
-    contrast: 1.2,
-    vignetteWeight: 1.55,
+    exposure: 1.16,
+    contrast: 1.22,
+    vignetteWeight: 1.52,
     vignetteStretch: 0.46,
     vignetteR: 0.02,
     vignetteG: 0.05,
     vignetteB: 0.1,
   },
   "cataclysm-crimson": {
-    exposure: 1.06,
-    contrast: 1.26,
-    vignetteWeight: 1.78,
+    exposure: 1.08,
+    contrast: 1.28,
+    vignetteWeight: 1.76,
     vignetteStretch: 0.42,
     vignetteR: 0.14,
     vignetteG: 0.02,
@@ -89,11 +89,11 @@ const BIOME_GRADING_PRESETS: Readonly<Record<SkyDomeBiomeId, OperationGradingPre
 };
 
 const BIOME_ENV_INTENSITY: Readonly<Record<SkyDomeBiomeId, number>> = {
-  "hub-sunset": 0.95,
+  "hub-sunset": 1.04,
   "sludge-valley": 0.88,
-  "church-daylight": 1.05,
-  "motel-sunrise": 0.94,
-  "cataclysm-crimson": 0.86,
+  "church-daylight": 1.12,
+  "motel-sunrise": 1.04,
+  "cataclysm-crimson": 0.92,
 };
 
 function resolveGradingBiome(
@@ -138,56 +138,56 @@ const BIOME_CUBE_PALETTES: Readonly<
   Record<Exclude<SkyDomeBiomeId, "sludge-valley">, BiomeCubePalette>
 > = {
   "hub-sunset": {
-    skyHorizon: [230, 146, 92],
-    skyZenith: [62, 54, 68],
-    cloudLift: [24, 18, 12],
-    groundHorizon: [72, 48, 38],
-    groundNadir: [24, 18, 18],
-    horizonBandAdd: [36, 24, 12],
-    keyDir: normalizeDir(-0.35, 0.34, 0.87),
-    keyHalo: [68, 48, 22],
-    keyGlint: [170, 134, 78],
+    skyHorizon: [244, 146, 78],
+    skyZenith: [44, 40, 74],
+    cloudLift: [32, 20, 14],
+    groundHorizon: [68, 44, 38],
+    groundNadir: [20, 16, 26],
+    horizonBandAdd: [52, 30, 14],
+    keyDir: normalizeDir(-0.24, 0.24, 0.94),
+    keyHalo: [98, 64, 24],
+    keyGlint: [240, 174, 84],
     rimDir: normalizeDir(0.38, 0.08, -0.92),
-    rimGlow: [60, 32, 14],
+    rimGlow: [52, 36, 48],
   },
   "church-daylight": {
-    skyHorizon: [186, 210, 208],
-    skyZenith: [128, 164, 170],
-    cloudLift: [18, 20, 20],
-    groundHorizon: [74, 86, 78],
-    groundNadir: [34, 42, 36],
-    horizonBandAdd: [24, 28, 26],
-    keyDir: normalizeDir(-0.38, 0.78, 0.49),
-    keyHalo: [52, 56, 54],
-    keyGlint: [148, 152, 142],
+    skyHorizon: [198, 218, 204],
+    skyZenith: [134, 168, 160],
+    cloudLift: [24, 25, 21],
+    groundHorizon: [76, 90, 68],
+    groundNadir: [36, 46, 34],
+    horizonBandAdd: [30, 32, 26],
+    keyDir: normalizeDir(-0.34, 0.72, 0.6),
+    keyHalo: [78, 74, 56],
+    keyGlint: [218, 206, 166],
     rimDir: normalizeDir(0.45, 0.14, -0.88),
-    rimGlow: [28, 36, 36],
+    rimGlow: [34, 42, 36],
   },
   "motel-sunrise": {
-    skyHorizon: [26, 114, 158],
-    skyZenith: [14, 54, 82],
-    cloudLift: [16, 26, 32],
-    groundHorizon: [22, 42, 56],
+    skyHorizon: [42, 114, 138],
+    skyZenith: [12, 48, 76],
+    cloudLift: [22, 30, 32],
+    groundHorizon: [26, 42, 48],
     groundNadir: [10, 18, 26],
-    horizonBandAdd: [18, 40, 52],
-    keyDir: normalizeDir(0.05, 0.24, 0.97),
-    keyHalo: [92, 76, 34],
-    keyGlint: [188, 162, 76],
+    horizonBandAdd: [28, 44, 48],
+    keyDir: normalizeDir(0.0, 0.16, 0.99),
+    keyHalo: [148, 122, 54],
+    keyGlint: [255, 224, 128],
     rimDir: normalizeDir(-0.48, 0.12, -0.86),
-    rimGlow: [18, 64, 86],
+    rimGlow: [20, 68, 92],
   },
   "cataclysm-crimson": {
-    skyHorizon: [186, 48, 36],
-    skyZenith: [56, 14, 18],
-    cloudLift: [36, 12, 8],
+    skyHorizon: [204, 52, 34],
+    skyZenith: [42, 10, 14],
+    cloudLift: [42, 14, 10],
     groundHorizon: [58, 18, 16],
     groundNadir: [20, 8, 10],
-    horizonBandAdd: [48, 14, 10],
+    horizonBandAdd: [56, 16, 12],
     keyDir: normalizeDir(-0.28, 0.44, 0.85),
-    keyHalo: [88, 26, 14],
-    keyGlint: [180, 68, 32],
+    keyHalo: [102, 30, 16],
+    keyGlint: [215, 78, 36],
     rimDir: normalizeDir(0.42, 0.08, -0.9),
-    rimGlow: [64, 18, 12],
+    rimGlow: [74, 20, 14],
   },
 };
 
@@ -452,6 +452,14 @@ export function buildTwilightCubeFaces(
         r += keyHalo * pal.keyHalo[0] + keyGlint * pal.keyGlint[0];
         g += keyHalo * pal.keyHalo[1] + keyGlint * pal.keyGlint[1];
         b += keyHalo * pal.keyHalo[2] + keyGlint * pal.keyGlint[2];
+
+        // Extra wide low-horizon golden sunrise glare scatter in motel-sunrise for mirror-wet mud reflections
+        if (biome === "motel-sunrise") {
+          const sunSpread = Math.pow(keyDot, 12) * Math.exp(-Math.pow((ny - 0.14) / 0.22, 2));
+          r += sunSpread * 112;
+          g += sunSpread * 94;
+          b += sunSpread * 42;
+        }
 
         const rimDot = Math.max(0, nx * pal.rimDir[0] + ny * pal.rimDir[1] + nz * pal.rimDir[2]);
         const rimGlow = Math.pow(rimDot, 4) * Math.exp(-Math.pow((ny - 0.02) / 0.28, 2));

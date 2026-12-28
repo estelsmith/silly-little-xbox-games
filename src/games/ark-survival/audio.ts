@@ -36,7 +36,7 @@ export interface ArkAudioEngineOptions {
   readonly suppressProceduralDuringPreload?: boolean;
 }
 
-export interface ArkSpatialAudioMix {
+interface ArkSpatialAudioMix {
   readonly pan?: number;
   readonly gainScale?: number;
 }

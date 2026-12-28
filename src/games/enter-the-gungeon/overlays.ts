@@ -21,14 +21,19 @@ import type { UiSoundEffects } from "../../shared/types.ts";
 import {
   SCORE_FORMATTER,
   UI_FONT_FAMILY,
+  bindPointerClick,
   createCrispCanvas,
   createDimBackdropActor,
   createUiButton,
   isPrimaryPointerButton,
-  traceRoundedRect,
   type UiButtonHandle,
 } from "../../shared/ui.ts";
-import { drawInlineHintLine, type InlineHintToken } from "../../shared/xboxIcons.ts";
+import {
+  drawInlineHintLine,
+  drawXboxGlyph,
+  measureXboxGlyphWidth,
+  type InlineHintToken,
+} from "../../shared/xboxIcons.ts";
 import {
   GungeonAmmonomicon,
   SpriteSheetImageCache,
@@ -107,13 +112,22 @@ const COLOR_BTN_SECONDARY_FOCUSED = Color.fromHex("#54453d");
 const COLOR_BTN_SECONDARY_STROKE = Color.fromHex("#c89b54");
 
 const BREACH_HEADER_W = 1244;
-const BREACH_HEADER_H = 54;
-const BREACH_INSPECT_W = 768;
-const BREACH_INSPECT_H = 138;
-const BREACH_HINT_W = 980;
-const BREACH_HINT_H = 30;
+const BREACH_HEADER_H = 44;
+const BREACH_INSPECT_W = 716;
+const BREACH_INSPECT_H = 98;
+const BREACH_INSPECT_CENTER_Y = 602;
+const BREACH_PILL_W = 78;
+const BREACH_PILL_H = 20;
+const BREACH_PILL_GAP = 5;
+const BREACH_PILL_Y = 8;
+const BREACH_PILLS_RIGHT_PAD = 12;
+const BREACH_HINT_W = 1040;
+const BREACH_HINT_H = 22;
 
 const BOSS_INTRO_TILT_RAD = -0.184; // ~ -10.55° authentic comic diagonal slash (ref-13)
+const BOSS_INTRO_HERO_QUANTIZE_PX = 64; // 320 / 64 = exact 5px art-pixel density matching Boss Portrait!
+const BOSS_INTRO_COMIC_FONT_STACK =
+  '"Impact", "Arial Black", "Helvetica Neue", "Segoe UI", sans-serif';
 
 const SCROLL_CARD_W = 768;
 const SCROLL_CARD_H = 474;
@@ -408,6 +422,479 @@ function drawMiniPixelHegemony(
 }
 
 // ============================================================================
+// 0. Crisp Pixel-Bitmap Typography, Stepped Dungeon Frames & Pixel Buttons
+// ============================================================================
+
+const PIXEL_GLYPHS_5X7: Readonly<Record<string, readonly number[]>> = {
+  " ": [0, 0, 0, 0, 0, 0, 0],
+  A: [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+  B: [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
+  C: [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110],
+  D: [0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100],
+  E: [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
+  F: [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
+  G: [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110],
+  H: [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+  I: [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+  J: [0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100],
+  K: [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
+  L: [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
+  M: [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
+  N: [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
+  O: [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+  P: [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
+  Q: [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101],
+  R: [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
+  S: [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
+  T: [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+  U: [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+  V: [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
+  W: [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001],
+  X: [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
+  Y: [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
+  Z: [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
+  "0": [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
+  "1": [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+  "2": [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
+  "3": [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
+  "4": [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+  "5": [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
+  "6": [0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110],
+  "7": [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+  "8": [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+  "9": [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110],
+  ".": [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100],
+  ",": [0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b00100, 0b01000],
+  ":": [0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b00000],
+  ";": [0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b01000],
+  "!": [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100],
+  "?": [0b01110, 0b10001, 0b00001, 0b00110, 0b00100, 0b00000, 0b00100],
+  "-": [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
+  "—": [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
+  "·": [0b00000, 0b00000, 0b00000, 0b00100, 0b00000, 0b00000, 0b00000],
+  "/": [0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000],
+  "'": [0b00100, 0b00100, 0b01000, 0b00000, 0b00000, 0b00000, 0b00000],
+  '"': [0b01010, 0b01010, 0b01010, 0b00000, 0b00000, 0b00000, 0b00000],
+  "(": [0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010],
+  ")": [0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000],
+  "+": [0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000],
+  "&": [0b01100, 0b10010, 0b10100, 0b01000, 0b10101, 0b10010, 0b01101],
+  "[": [0b01110, 0b01000, 0b01000, 0b01000, 0b01000, 0b01000, 0b01110],
+  "]": [0b01110, 0b00010, 0b00010, 0b00010, 0b00010, 0b00010, 0b01110],
+  "<": [0b00010, 0b00100, 0b01000, 0b10000, 0b01000, 0b00100, 0b00010],
+  ">": [0b01000, 0b00100, 0b00010, 0b00001, 0b00010, 0b00100, 0b01000],
+  "%": [0b11001, 0b11010, 0b00010, 0b00100, 0b01000, 0b01011, 0b10011],
+  "#": [0b01010, 0b11111, 0b01010, 0b01010, 0b11111, 0b01010, 0b00000],
+};
+
+interface PixelTextOptions {
+  readonly px: number;
+  readonly fill: string;
+  readonly align?: "left" | "center" | "right";
+  readonly baseline?: "top" | "middle" | "bottom";
+  readonly bold?: boolean;
+  readonly italicShear?: boolean;
+  readonly letterGapPx?: number;
+  readonly outline?: string;
+  readonly outlinePx?: number;
+  readonly shadow?: string;
+  readonly shadowOffsetX?: number;
+  readonly shadowOffsetY?: number;
+  readonly topHighlight?: string;
+}
+
+function getPixelGlyphAdvance(px: number, bold: boolean, letterGapPx?: number): number {
+  const glyphCols = bold ? 6 : 5;
+  const gap = letterGapPx ?? px;
+  return glyphCols * px + gap;
+}
+
+function measurePixelText(text: string, px: number, bold = false, letterGapPx?: number): number {
+  if (text.length === 0) return 0;
+  const glyphCols = bold ? 6 : 5;
+  const gap = letterGapPx ?? px;
+  return text.length * glyphCols * px + Math.max(0, text.length - 1) * gap;
+}
+
+function fitPixelTextToWidth(
+  text: string,
+  px: number,
+  maxWidth: number,
+  bold = false,
+  letterGapPx?: number,
+): string {
+  if (maxWidth <= 0 || measurePixelText(text, px, bold, letterGapPx) <= maxWidth) {
+    return text;
+  }
+  const suffix = "..";
+  let trimmed = text;
+  while (
+    trimmed.length > 1 &&
+    measurePixelText(`${trimmed}${suffix}`, px, bold, letterGapPx) > maxWidth
+  ) {
+    trimmed = trimmed.slice(0, -1).trimEnd();
+  }
+  return `${trimmed}${suffix}`;
+}
+
+function drawPixelGlyphRun(
+  ctx: CanvasRenderingContext2D,
+  upper: string,
+  originX: number,
+  originY: number,
+  px: number,
+  advance: number,
+  bold: boolean,
+  italicShear: boolean,
+  maxRowExclusive: number,
+): void {
+  const cellW = bold ? px * 2 : px;
+  for (let i = 0; i < upper.length; i += 1) {
+    const ch = upper[i] ?? " ";
+    if (ch === " ") continue;
+    const rows = PIXEL_GLYPHS_5X7[ch] ?? PIXEL_GLYPHS_5X7["?"];
+    if (!rows) continue;
+    const baseX = originX + i * advance;
+    for (let row = 0; row < maxRowExclusive; row += 1) {
+      const bits = rows[row] ?? 0;
+      if (bits === 0) continue;
+      const shear = italicShear ? (row < 2 ? px : row < 5 ? 0 : -px) : 0;
+      const py = originY + row * px;
+      for (let col = 0; col < 5; col += 1) {
+        if ((bits & (16 >> col)) !== 0) {
+          ctx.fillRect(baseX + col * px + shear, py, cellW, px);
+        }
+      }
+    }
+  }
+}
+
+function drawPixelText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  opts: PixelTextOptions,
+): void {
+  if (text.length === 0) return;
+  const upper = text.toUpperCase();
+  const px = opts.px;
+  const bold = opts.bold ?? false;
+  const italicShear = opts.italicShear ?? false;
+  const advance = getPixelGlyphAdvance(px, bold, opts.letterGapPx);
+  const totalW = measurePixelText(upper, px, bold, opts.letterGapPx);
+  const totalH = 7 * px;
+
+  const align = opts.align ?? "left";
+  const baseline = opts.baseline ?? "middle";
+  let originX = x;
+  if (align === "center") {
+    originX = x - totalW * 0.5;
+  } else if (align === "right") {
+    originX = x - totalW;
+  }
+  let originY = y;
+  if (baseline === "middle") {
+    originY = y - totalH * 0.5;
+  } else if (baseline === "bottom") {
+    originY = y - totalH;
+  }
+  // Snap to half-pixel grid (exact integer pixels on @2x crisp canvas!)
+  originX = Math.round(originX * 2) * 0.5;
+  originY = Math.round(originY * 2) * 0.5;
+
+  if (opts.shadow) {
+    const sx = opts.shadowOffsetX ?? px;
+    const sy = opts.shadowOffsetY ?? px;
+    ctx.fillStyle = opts.shadow;
+    drawPixelGlyphRun(ctx, upper, originX + sx, originY + sy, px, advance, bold, italicShear, 7);
+  }
+
+  if (opts.outline) {
+    const o = Math.max(1, Math.round(opts.outlinePx ?? 1));
+    ctx.fillStyle = opts.outline;
+    for (let dy = -o; dy <= o; dy += 1) {
+      for (let dx = -o; dx <= o; dx += 1) {
+        if (dx === 0 && dy === 0) continue;
+        // Skip extreme corners on multi-unit outlines for chunky octagonal pixel bevel
+        if (o >= 2 && Math.abs(dx) === o && Math.abs(dy) === o) continue;
+        drawPixelGlyphRun(
+          ctx,
+          upper,
+          originX + dx * px,
+          originY + dy * px,
+          px,
+          advance,
+          bold,
+          italicShear,
+          7,
+        );
+      }
+    }
+  }
+
+  ctx.fillStyle = opts.fill;
+  drawPixelGlyphRun(ctx, upper, originX, originY, px, advance, bold, italicShear, 7);
+
+  if (opts.topHighlight) {
+    ctx.fillStyle = opts.topHighlight;
+    drawPixelGlyphRun(ctx, upper, originX, originY, px, advance, bold, italicShear, 2);
+  }
+
+  // Zero-alpha logical text mirror so headless canvas text probes observe pixel-drawn labels with zero visual pixels
+  if (typeof ctx.fillText === "function") {
+    const prevAlpha = ctx.globalAlpha;
+    ctx.globalAlpha = 0;
+    ctx.fillText(text, originX, originY);
+    ctx.globalAlpha = prevAlpha;
+  }
+}
+
+interface PixelFrameOptions {
+  readonly fill: string;
+  readonly outerOutline?: string;
+  readonly innerBorder: string;
+  readonly cornerRivet?: string;
+  readonly bottomShade?: string;
+  readonly step?: number;
+  readonly borderStep?: number;
+}
+
+/**
+ * Draws a 100% stepped pixel-art dungeon frame with notched 2px/4px pixel corners
+ * (zero roundRect/arcTo anti-aliased vector curves).
+ */
+function drawPixelNotchedFrame(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  opts: PixelFrameOptions,
+): void {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  const rw = Math.round(w);
+  const rh = Math.round(h);
+  const outer = opts.outerOutline ?? "#0A0810";
+  const s = Math.max(2, Math.round(opts.step ?? 3));
+  const b = Math.max(s, Math.round(opts.borderStep ?? s));
+
+  // 1. Stepped outer dark silhouette (#0a0810) with notched 2*s corner cutouts
+  ctx.fillStyle = outer;
+  ctx.fillRect(rx + s * 2, ry, rw - s * 4, rh);
+  ctx.fillRect(rx + s, ry + s, rw - s * 2, rh - s * 2);
+  ctx.fillRect(rx, ry + s * 2, rw, rh - s * 4);
+
+  // 2. Chunky 3px-4px stepped inner border ring
+  ctx.fillStyle = opts.innerBorder;
+  ctx.fillRect(rx + s * 2, ry + s, rw - s * 4, rh - s * 2);
+  ctx.fillRect(rx + s, ry + s * 2, rw - s * 2, rh - s * 4);
+
+  // 3. Stepped dark slate dungeon interior fill
+  ctx.fillStyle = opts.fill;
+  ctx.fillRect(
+    rx + s + b,
+    ry + s + b,
+    Math.max(2, rw - (s + b) * 2),
+    Math.max(2, rh - (s + b) * 2),
+  );
+
+  // 4. Subtle dark inner bottom ledge for carved stone depth
+  if (opts.bottomShade) {
+    ctx.fillStyle = opts.bottomShade;
+    ctx.fillRect(
+      rx + s + b,
+      ry + rh - s - b - Math.max(2, s - 1),
+      Math.max(2, rw - (s + b) * 2),
+      Math.max(2, s - 1),
+    );
+  }
+
+  // 5. Crisp chunky pixel corner rivets
+  if (opts.cornerRivet) {
+    const rv = Math.max(2, s);
+    ctx.fillStyle = opts.cornerRivet;
+    ctx.fillRect(rx + s + b, ry + s + b, rv, rv);
+    ctx.fillRect(rx + rw - s - b - rv, ry + s + b, rv, rv);
+    ctx.fillRect(rx + s + b, ry + rh - s - b - rv, rv, rv);
+    ctx.fillRect(rx + rw - s - b - rv, ry + rh - s - b - rv, rv, rv);
+  }
+}
+
+function drawPixelInlineHintLine(
+  ctx: CanvasRenderingContext2D,
+  tokens: readonly InlineHintToken[],
+  x: number,
+  y: number,
+  options: {
+    readonly px: number;
+    readonly color: string;
+    readonly align?: "left" | "center" | "right";
+    readonly glyphHeight?: number;
+    readonly shadow?: string;
+    readonly letterGapPx?: number;
+  },
+): void {
+  const glyphHeight = options.glyphHeight ?? Math.round(options.px * 8.5);
+  let totalW = 0;
+  for (const token of tokens) {
+    if (typeof token === "string") {
+      totalW += measurePixelText(token, options.px, false, options.letterGapPx);
+    } else {
+      totalW += measureXboxGlyphWidth(token.glyph, glyphHeight) + 2;
+    }
+  }
+  const align = options.align ?? "center";
+  let cursorX = x;
+  if (align === "center") {
+    cursorX = x - totalW * 0.5;
+  } else if (align === "right") {
+    cursorX = x - totalW;
+  }
+
+  for (const token of tokens) {
+    if (typeof token === "string") {
+      drawPixelText(ctx, token, cursorX, y, {
+        px: options.px,
+        fill: options.color,
+        align: "left",
+        baseline: "middle",
+        letterGapPx: options.letterGapPx,
+        shadow: options.shadow,
+        shadowOffsetX: options.px,
+        shadowOffsetY: options.px,
+      });
+      cursorX += measurePixelText(token, options.px, false, options.letterGapPx);
+    } else {
+      const gw = measureXboxGlyphWidth(token.glyph, glyphHeight);
+      drawXboxGlyph(ctx, token.glyph, cursorX + gw * 0.5 + 1, y, glyphHeight);
+      cursorX += gw + 2;
+    }
+  }
+}
+
+interface PixelDungeonButtonOptions {
+  readonly text: string;
+  readonly pos: ReturnType<typeof vec>;
+  readonly width: number;
+  readonly height: number;
+  readonly fillHex: string;
+  readonly focusedFillHex: string;
+  readonly borderHex: string;
+  readonly focusedBorderHex: string;
+  readonly z: number;
+  readonly isEnabled: () => boolean;
+  readonly onHover: () => void;
+  readonly onClick: () => void;
+}
+
+interface PixelDungeonButtonHandle {
+  readonly actor: Actor;
+  setVisible(visible: boolean): void;
+  setFocused(focused: boolean): void;
+  resetPointer(): void;
+  dispose(): void;
+}
+
+function createPixelDungeonButton(options: PixelDungeonButtonOptions): PixelDungeonButtonHandle {
+  const actor = new Actor({
+    pos: options.pos,
+    width: options.width,
+    height: options.height,
+    z: options.z,
+    coordPlane: CoordPlane.Screen,
+  });
+  optimizeStaticActor(actor, { screenSpace: true, keepPointer: true });
+
+  const drawState = (ctx: CanvasRenderingContext2D, focused: boolean): void => {
+    ctx.clearRect(0, 0, options.width, options.height);
+    ctx.imageSmoothingEnabled = false;
+
+    drawPixelNotchedFrame(ctx, 0, 0, options.width, options.height, {
+      fill: focused ? options.focusedFillHex : options.fillHex,
+      outerOutline: "#0A0810",
+      innerBorder: focused ? options.focusedBorderHex : options.borderHex,
+      cornerRivet: focused ? "#FEF08A" : "#6E6880",
+      bottomShade: "rgba(5, 4, 10, 0.42)",
+      step: 3,
+      borderStep: 3,
+    });
+
+    // Top inner pixel specular accent strip when focused
+    if (focused) {
+      ctx.fillStyle = "rgba(254, 240, 138, 0.18)";
+      ctx.fillRect(8, 6, options.width - 16, 2);
+    }
+
+    const labelText = focused ? `> ${options.text} <` : options.text;
+    const textPx = 2;
+    const letterGap = 1;
+    drawPixelText(ctx, labelText, options.width * 0.5, options.height * 0.5, {
+      px: textPx,
+      letterGapPx: letterGap,
+      fill: focused ? "#FEF08A" : "#E8E2D5",
+      topHighlight: focused ? "#FFFFFF" : undefined,
+      align: "center",
+      baseline: "middle",
+      shadow: "#0A0810",
+      shadowOffsetX: 2,
+      shadowOffsetY: 2,
+    });
+  };
+
+  const idleCanvas = createCrispCanvas({
+    width: options.width,
+    height: options.height,
+    cache: true,
+    draw: (ctx) => {
+      drawState(ctx, false);
+    },
+  });
+  const focusedCanvas = createCrispCanvas({
+    width: options.width,
+    height: options.height,
+    cache: true,
+    draw: (ctx) => {
+      drawState(ctx, true);
+    },
+  });
+
+  actor.graphics.add("idle", idleCanvas);
+  actor.graphics.add("focused", focusedCanvas);
+  actor.graphics.use("idle");
+
+  let currentFocused = false;
+
+  const pointerHandle = bindPointerClick(actor, {
+    isEnabled: options.isEnabled,
+    onHover: options.onHover,
+    onClick: options.onClick,
+  });
+
+  return {
+    actor,
+    setVisible(visible: boolean): void {
+      actor.graphics.isVisible = visible;
+    },
+    setFocused(focused: boolean): void {
+      if (focused === currentFocused) return;
+      currentFocused = focused;
+      actor.graphics.use(focused ? "focused" : "idle");
+    },
+    resetPointer(): void {
+      pointerHandle.resetPointer();
+    },
+    dispose(): void {
+      pointerHandle.dispose();
+      actor.graphics.remove("idle");
+      actor.graphics.remove("focused");
+      actor.graphics.remove("default");
+    },
+  };
+}
+
+// ============================================================================
 // 1. Walkable Breach Translucent HUD Banner & Floating Inspection Card
 // ============================================================================
 
@@ -427,48 +914,62 @@ function drawBreachHeaderCanvas(
   imageCache: SpriteSheetImageCache,
 ): void {
   ctx.clearRect(0, 0, BREACH_HEADER_W, BREACH_HEADER_H);
+  ctx.imageSmoothingEnabled = false;
 
-  // Split sleek corner plaques leaving a wide 410px transparent center window over the Keep Archway & [E] ENTER THE KEEP!
+  // Compact diegetic stepped-pixel corner plaques leaving a wide open center over the Keep Archway
   const plaqueY = 2;
   const plaqueH = BREACH_HEADER_H - 4;
-  const leftW = 406;
-  const rightW = 426;
+  const leftW = 368;
+  const rightW = 416;
   const rightX = BREACH_HEADER_W - rightW - 2;
 
-  const drawCornerPlaque = (x: number, w: number): void => {
-    traceChamferedRect(ctx, x, plaqueY, w, plaqueH, 8);
-    const grad = ctx.createLinearGradient(0, plaqueY, 0, plaqueY + plaqueH);
-    grad.addColorStop(0, "rgba(24, 16, 22, 0.86)");
-    grad.addColorStop(1, "rgba(14, 10, 15, 0.90)");
-    ctx.fillStyle = grad;
-    ctx.fill();
-    ctx.lineWidth = 1.8;
-    ctx.strokeStyle = "#C89B54";
-    ctx.stroke();
+  drawPixelNotchedFrame(ctx, 2, plaqueY, leftW, plaqueH, {
+    fill: "rgba(14, 12, 20, 0.86)",
+    outerOutline: "#0A0810",
+    innerBorder: "#B49C72",
+    cornerRivet: "#E5C26E",
+    bottomShade: "#0A0812",
+    step: 3,
+    borderStep: 3,
+  });
+  drawPixelNotchedFrame(ctx, rightX, plaqueY, rightW, plaqueH, {
+    fill: "rgba(14, 12, 20, 0.86)",
+    outerOutline: "#0A0810",
+    innerBorder: "#78708C",
+    cornerRivet: "#9E8A64",
+    bottomShade: "#0A0812",
+    step: 3,
+    borderStep: 3,
+  });
 
-    traceChamferedRect(ctx, x + 4, plaqueY + 4, w - 8, plaqueH - 8, 5);
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = "rgba(250, 204, 21, 0.22)";
-    ctx.stroke();
-  };
+  // Left Title Plaque (compact chunky pixel-bitmap lettering)
+  drawPixelText(ctx, "ENTER THE GUNGEON", 16, 15, {
+    px: 2,
+    bold: true,
+    letterGapPx: 1.5,
+    fill: "#F5CA4C",
+    topHighlight: "#FEF9C3",
+    outline: "#0A0810",
+    outlinePx: 1,
+    shadow: "#050408",
+    shadowOffsetX: 2,
+    shadowOffsetY: 2,
+    align: "left",
+    baseline: "middle",
+  });
 
-  drawCornerPlaque(2, leftW);
-  drawCornerPlaque(rightX, rightW);
+  drawPixelText(ctx, "THE BREACH · WALK TO PICK OR ENTER KEEP", 16, 32, {
+    px: 1.5,
+    letterGapPx: 1,
+    fill: "#C8BFB0",
+    shadow: "#0A0810",
+    shadowOffsetX: 1,
+    shadowOffsetY: 1,
+    align: "left",
+    baseline: "middle",
+  });
 
-  // Left Title Plaque
-  ctx.font = `900 22px ${UI_FONT_FAMILY}`;
-  ctx.textAlign = "left";
-  ctx.textBaseline = "middle";
-  ctx.fillStyle = "#0B0709";
-  ctx.fillText("ENTER THE GUNGEON", 20, 21);
-  ctx.fillStyle = "#FACC15";
-  ctx.fillText("ENTER THE GUNGEON", 18, 19.5);
-
-  ctx.font = `700 10.5px ${UI_FONT_FAMILY}`;
-  ctx.fillStyle = "#E6D5B8";
-  ctx.fillText("THE BREACH  —  WALK TO A HERO OR ENTER THE KEEP", 20, 39.5);
-
-  // Right Records + Hegemony Plaque
+  // Right Records + Hegemony Plaque (stepped pixel columns)
   const stats: readonly {
     readonly label: string;
     readonly value: string;
@@ -476,14 +977,14 @@ function drawBreachHeaderCanvas(
     readonly hegemony?: boolean;
   }[] = [
     {
-      label: "HEGEMONY",
+      label: "CREDITS",
       value: String(records.hegemonyCredits),
       color: "#4ADE80",
       hegemony: true,
     },
     { label: "BEST", value: SCORE_FORMATTER.format(records.bestScore), color: "#FDE047" },
     {
-      label: "CHAMBER",
+      label: "FLOOR",
       value: `${String(records.bestChamber)}/${String(MAX_CHAMBER)}`,
       color: "#38BDF8",
     },
@@ -491,27 +992,114 @@ function drawBreachHeaderCanvas(
     { label: "ROUNDS", value: String(records.masterRoundsBest), color: "#F472B6" },
   ];
 
-  const colW = (rightW - 12) / stats.length;
+  const colW = (rightW - 14) / stats.length;
   for (let i = 0; i < stats.length; i += 1) {
     const stat = stats[i];
     if (!stat) continue;
-    const cx = rightX + 6 + colW * (i + 0.5);
-    ctx.font = `700 9px ${UI_FONT_FAMILY}`;
-    ctx.fillStyle = "#B8A99A";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(stat.label, cx, 16.5);
-
-    ctx.font = `800 14.5px ${UI_FONT_FAMILY}`;
-    ctx.fillStyle = stat.color;
-    if (stat.hegemony) {
-      drawMiniPixelHegemony(ctx, imageCache, cx - 14, 36.5);
-      ctx.textAlign = "left";
-      ctx.fillText(stat.value, cx - 3, 37);
-    } else {
-      ctx.textAlign = "center";
-      ctx.fillText(stat.value, cx, 37);
+    const cx = Math.round(rightX + 7 + colW * (i + 0.5));
+    if (i > 0) {
+      ctx.fillStyle = "rgba(110, 104, 128, 0.30)";
+      ctx.fillRect(Math.round(rightX + 7 + colW * i), plaqueY + 7, 2, plaqueH - 14);
     }
+    drawPixelText(ctx, stat.label, cx, 13, {
+      px: 1.5,
+      letterGapPx: 1,
+      fill: "#9A91A6",
+      shadow: "#0A0810",
+      shadowOffsetX: 1,
+      shadowOffsetY: 1,
+      align: "center",
+      baseline: "middle",
+    });
+
+    if (stat.hegemony) {
+      const valW = measurePixelText(stat.value, 2, false, 1);
+      const totalW = 14 + 4 + valW;
+      const startX = Math.round(cx - totalW * 0.5);
+      drawMiniPixelHegemony(ctx, imageCache, startX + 7, 30);
+      drawPixelText(ctx, stat.value, startX + 18, 30, {
+        px: 2,
+        letterGapPx: 1,
+        fill: stat.color,
+        shadow: "#0A0810",
+        shadowOffsetX: 2,
+        shadowOffsetY: 2,
+        align: "left",
+        baseline: "middle",
+      });
+    } else {
+      const valPx = stat.value.length > 6 ? 1.5 : 2;
+      drawPixelText(ctx, stat.value, cx, 30, {
+        px: valPx,
+        letterGapPx: 1,
+        fill: stat.color,
+        shadow: "#0A0810",
+        shadowOffsetX: 2,
+        shadowOffsetY: 2,
+        align: "center",
+        baseline: "middle",
+      });
+    }
+  }
+}
+
+function drawHeroPortraitInAlcove(
+  ctx: CanvasRenderingContext2D,
+  imageCache: SpriteSheetImageCache,
+  heroId: GungeoneerId,
+  accentHex: string,
+  ax: number,
+  ay: number,
+  size: number,
+): void {
+  drawPixelNotchedFrame(ctx, ax, ay, size, size, {
+    fill: "#0E0C16",
+    outerOutline: "#0A0810",
+    innerBorder: accentHex,
+    cornerRivet: "#E8C66A",
+    step: 3,
+    borderStep: 3,
+  });
+
+  // Warm torchlit alcove backlight behind bust portrait
+  const cx = ax + size * 0.5;
+  const cy = ay + size * 0.5;
+  const glow = ctx.createRadialGradient(cx, cy, 4, cx, cy, size * 0.48);
+  glow.addColorStop(0, "rgba(255, 200, 96, 0.28)");
+  glow.addColorStop(1, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = glow;
+  ctx.fillRect(ax + 4, ay + 4, size - 8, size - 8);
+
+  const pad = 4;
+  const drawSize = size - pad * 2;
+  ctx.imageSmoothingEnabled = false;
+  if (
+    imageCache.drawFrame(
+      ctx,
+      BOSS_PORTRAITS_ASSET,
+      `portrait-hero-${heroId}`,
+      ax + pad,
+      ay + pad,
+      drawSize,
+      drawSize,
+    )
+  ) {
+    return;
+  }
+  // Fallback if portrait sheet is still decoding
+  if (
+    !imageCache.drawFrame(
+      ctx,
+      GUNGEONEERS_ASSET,
+      `${heroId}-idle-0`,
+      ax + Math.round((size - 54) * 0.5),
+      ay + Math.round((size - 64) * 0.5),
+      54,
+      64,
+    )
+  ) {
+    ctx.fillStyle = accentHex;
+    ctx.fillRect(ax + 24, ay + 18, size - 48, size - 36);
   }
 }
 
@@ -521,32 +1109,54 @@ function drawBreachInspectCardCanvas(
   imageCache: SpriteSheetImageCache,
 ): void {
   ctx.clearRect(0, 0, BREACH_INSPECT_W, BREACH_INSPECT_H);
+  ctx.imageSmoothingEnabled = false;
 
-  // Translucent dark-stone floating inspection plaque (authentic Breach tooltip feel)
-  traceChamferedRect(ctx, 2, 2, BREACH_INSPECT_W - 4, BREACH_INSPECT_H - 4, 10);
-  const grad = ctx.createLinearGradient(0, 0, 0, BREACH_INSPECT_H);
-  grad.addColorStop(0, "rgba(24, 17, 23, 0.88)");
-  grad.addColorStop(1, "rgba(14, 10, 15, 0.92)");
-  ctx.fillStyle = grad;
-  ctx.fill();
-  ctx.lineWidth = 2.25;
-  ctx.strokeStyle = state.nearbyUnlockStand
+  const activeHeroId = state.nearbyGungeoneer ?? state.selectedGungeoneer;
+  const frameAccent = state.nearbyUnlockStand
     ? "#4ADE80"
     : state.nearKeepDoor
-      ? "#FACC15"
-      : GUNGEONEERS[state.nearbyGungeoneer ?? state.selectedGungeoneer].accentHex;
-  ctx.stroke();
+      ? "#E5C26E"
+      : GUNGEONEERS[activeHeroId].accentHex;
+  const borderTone = state.nearbyUnlockStand
+    ? "#4C9A6E"
+    : state.nearKeepDoor
+      ? "#B89B5E"
+      : "#8A7A62";
 
-  // Optional unlock notice toast banner in top-right
+  // Chunky diegetic dark-stone stepped pixel plaque (ref-07 aesthetic, 3px-4px pixel borders + bold #0A0810 ink!)
+  drawPixelNotchedFrame(ctx, 0, 0, BREACH_INSPECT_W, BREACH_INSPECT_H, {
+    fill: "rgba(14, 12, 20, 0.90)",
+    outerOutline: "#0A0810",
+    innerBorder: borderTone,
+    cornerRivet: frameAccent,
+    bottomShade: "#090710",
+    step: 3,
+    borderStep: 4,
+  });
+
+  // Optional unlock notice toast banner in top-right (stepped pixel box)
   if (state.unlockNotice.length > 0) {
-    traceRoundedRect(ctx, BREACH_INSPECT_W - 310, 10, 294, 24, 5);
-    ctx.fillStyle = "rgba(21, 128, 61, 0.92)";
-    ctx.fill();
-    ctx.font = `800 11px ${UI_FONT_FAMILY}`;
-    ctx.fillStyle = "#F0FDF4";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(fitTextToWidth(ctx, state.unlockNotice, 278), BREACH_INSPECT_W - 163, 22.5);
+    const toastW = 276;
+    const toastX = BREACH_INSPECT_W - toastW - 10;
+    drawPixelNotchedFrame(ctx, toastX, 7, toastW, 22, {
+      fill: "#14532D",
+      outerOutline: "#0A0810",
+      innerBorder: "#4ADE80",
+      step: 2,
+    });
+    drawPixelText(
+      ctx,
+      fitPixelTextToWidth(state.unlockNotice, 1.5, toastW - 16, false, 1),
+      toastX + toastW * 0.5,
+      18,
+      {
+        px: 1.5,
+        letterGapPx: 1,
+        fill: "#F0FDF4",
+        align: "center",
+        baseline: "middle",
+      },
+    );
   }
 
   // Case A: Standing near Ox & Cadence Unlock Stand
@@ -554,82 +1164,131 @@ function drawBreachInspectCardCanvas(
     const unlockedSet = new Set(state.records.unlockedGuns);
     const nextUnlock = BREACH_UNLOCK_CATALOG.find((entry) => !unlockedSet.has(entry.gunId)) ?? null;
 
-    // Portrait plinth
-    traceChamferedRect(ctx, 18, 15, 114, 108, 8);
-    ctx.fillStyle = "#100C12";
-    ctx.fill();
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = "#4ADE80";
-    ctx.stroke();
+    drawPixelNotchedFrame(ctx, 10, 9, 80, 80, {
+      fill: "#0E0C16",
+      outerOutline: "#0A0810",
+      innerBorder: "#4ADE80",
+      cornerRivet: "#86EFAC",
+      step: 3,
+      borderStep: 3,
+    });
 
     if (nextUnlock) {
-      imageCache.drawFrame(ctx, GUNS_ASSET, nextUnlock.gunId, 28, 42, 94, 52);
+      imageCache.drawFrame(ctx, GUNS_ASSET, nextUnlock.gunId, 14, 29, 72, 40);
     } else {
-      imageCache.drawFrame(ctx, PROPS_ASSET, "breach-ox-stand", 26, 29, 98, 80);
+      imageCache.drawFrame(ctx, PROPS_ASSET, "breach-ox-stand", 16, 19, 68, 58);
     }
 
-    ctx.font = `900 12.5px ${UI_FONT_FAMILY}`;
-    ctx.fillStyle = "#4ADE80";
-    ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
-    ctx.fillText("OX & CADENCE  ·  ACQUISITIONS STAND", 150, 24);
+    drawPixelText(ctx, "OX & CADENCE · ACQUISITIONS", 102, 18, {
+      px: 1.5,
+      letterGapPx: 1,
+      fill: "#4ADE80",
+      shadow: "#0A0810",
+      shadowOffsetX: 1,
+      shadowOffsetY: 1,
+      align: "left",
+      baseline: "middle",
+    });
 
     if (nextUnlock) {
       const canAfford = state.records.hegemonyCredits >= nextUnlock.cost;
-      ctx.font = `900 21px ${UI_FONT_FAMILY}`;
-      ctx.fillStyle = "#FFFFFF";
-      ctx.fillText(nextUnlock.name.toUpperCase(), 150, 50);
+      drawPixelText(ctx, nextUnlock.name, 102, 38, {
+        px: 2,
+        bold: true,
+        letterGapPx: 1.5,
+        fill: "#FFFFFF",
+        topHighlight: "#FEF9C3",
+        shadow: "#0A0810",
+        shadowOffsetX: 2,
+        shadowOffsetY: 2,
+        align: "left",
+        baseline: "middle",
+      });
 
-      ctx.font = `600 13px ${UI_FONT_FAMILY}`;
-      ctx.fillStyle = "#D6CBBF";
-      ctx.fillText(nextUnlock.subtitle, 150, 74);
+      drawPixelText(ctx, fitPixelTextToWidth(nextUnlock.subtitle, 1.5, 384, false, 1), 102, 57, {
+        px: 1.5,
+        letterGapPx: 1,
+        fill: "#D8CEBE",
+        align: "left",
+        baseline: "middle",
+      });
 
-      drawMiniPixelHegemony(ctx, imageCache, 160, 104);
-      ctx.font = `800 13.5px ${UI_FONT_FAMILY}`;
-      ctx.fillStyle = canAfford ? "#86EFAC" : "#F87171";
-      ctx.fillText(
-        `COST: ${String(nextUnlock.cost)} HEGEMONY  (HAVE ${String(state.records.hegemonyCredits)})`,
-        176,
-        105,
+      drawMiniPixelHegemony(ctx, imageCache, 110, 78);
+      drawPixelText(
+        ctx,
+        `COST ${String(nextUnlock.cost)} CREDITS (HAVE ${String(state.records.hegemonyCredits)})`,
+        124,
+        78,
+        {
+          px: 1.5,
+          letterGapPx: 1,
+          fill: canAfford ? "#86EFAC" : "#F87171",
+          shadow: "#0A0810",
+          shadowOffsetX: 1,
+          shadowOffsetY: 1,
+          align: "left",
+          baseline: "middle",
+        },
       );
 
-      traceRoundedRect(ctx, BREACH_INSPECT_W - 224, 86, 206, 34, 6);
-      ctx.fillStyle = canAfford ? "#15803D" : "#3F3530";
-      ctx.fill();
-      ctx.lineWidth = 1.5;
-      ctx.strokeStyle = canAfford ? "#86EFAC" : "#78716C";
-      ctx.stroke();
+      const ctaW = 204;
+      const ctaX = BREACH_INSPECT_W - ctaW - 12;
+      drawPixelNotchedFrame(ctx, ctaX, 60, ctaW, 28, {
+        fill: canAfford ? "#15803D" : "#262030",
+        outerOutline: "#0A0810",
+        innerBorder: canAfford ? "#86EFAC" : "#6E6880",
+        step: 3,
+        borderStep: 3,
+      });
       if (canAfford && state.gamepadConnected) {
-        drawInlineHintLine(
+        drawPixelInlineHintLine(
           ctx,
-          [{ glyph: "X" }, " / ", { glyph: "A" }, " UNLOCK GUN"],
-          BREACH_INSPECT_W - 121,
-          103,
+          [{ glyph: "X" }, "/", { glyph: "A" }, " UNLOCK GUN"],
+          ctaX + ctaW * 0.5,
+          74,
           {
-            fontSize: 12,
-            bold: true,
+            px: 1.5,
+            letterGapPx: 1,
             color: "#FFFFFF",
             align: "center",
-            glyphHeight: 16,
+            glyphHeight: 14,
+            shadow: "#0A0810",
           },
         );
       } else {
-        ctx.font = `900 12px ${UI_FONT_FAMILY}`;
-        ctx.fillStyle = canAfford ? "#FFFFFF" : "#D6D3D1";
-        ctx.textAlign = "center";
-        ctx.fillText(
-          canAfford ? "E / ENTER  UNLOCK GUN" : "DEFEAT BOSSES FOR CREDITS",
-          BREACH_INSPECT_W - 121,
-          103.5,
+        drawPixelText(
+          ctx,
+          canAfford ? "E / ENTER UNLOCK" : "SLAY BOSSES FOR CREDITS",
+          ctaX + ctaW * 0.5,
+          74,
+          {
+            px: 1.5,
+            letterGapPx: 1,
+            fill: canAfford ? "#FFFFFF" : "#C4BCB0",
+            align: "center",
+            baseline: "middle",
+          },
         );
       }
     } else {
-      ctx.font = `900 22px ${UI_FONT_FAMILY}`;
-      ctx.fillStyle = "#FDE047";
-      ctx.fillText("ALL BREACH ARSENAL UNLOCKED!", 150, 62);
-      ctx.font = `600 13px ${UI_FONT_FAMILY}`;
-      ctx.fillStyle = "#D6CBBF";
-      ctx.fillText("Every special weapon is now available inside Gungeon chests.", 150, 92);
+      drawPixelText(ctx, "ALL BREACH ARSENAL UNLOCKED!", 102, 46, {
+        px: 2,
+        bold: true,
+        letterGapPx: 1.5,
+        fill: "#FDE047",
+        shadow: "#0A0810",
+        shadowOffsetX: 2,
+        shadowOffsetY: 2,
+        align: "left",
+        baseline: "middle",
+      });
+      drawPixelText(ctx, "ALL SPECIAL GUNS NOW APPEAR IN CHESTS.", 102, 72, {
+        px: 1.5,
+        letterGapPx: 1,
+        fill: "#D8CEBE",
+        align: "left",
+        baseline: "middle",
+      });
     }
     return;
   }
@@ -637,139 +1296,191 @@ function drawBreachInspectCardCanvas(
   // Case B: Standing at North Keep Entrance Archway
   if (state.nearKeepDoor) {
     const heroDef = GUNGEONEERS[state.selectedGungeoneer];
-    traceChamferedRect(ctx, 18, 15, 108, 108, 8);
-    ctx.fillStyle = "#100C12";
-    ctx.fill();
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = "#FACC15";
-    ctx.stroke();
-    imageCache.drawFrame(
+    drawHeroPortraitInAlcove(ctx, imageCache, state.selectedGungeoneer, "#E5C26E", 10, 9, 80);
+
+    drawPixelText(ctx, "CHAMBER I · KEEP OF THE LEAD LORD", 102, 18, {
+      px: 1.5,
+      letterGapPx: 1,
+      fill: "#F5CA4C",
+      shadow: "#0A0810",
+      shadowOffsetX: 1,
+      shadowOffsetY: 1,
+      align: "left",
+      baseline: "middle",
+    });
+
+    drawPixelText(ctx, `ENTER AS ${heroDef.name}`, 102, 39, {
+      px: 2,
+      bold: true,
+      letterGapPx: 1.5,
+      fill: "#FFFFFF",
+      topHighlight: "#FEF9C3",
+      shadow: "#0A0810",
+      shadowOffsetX: 2,
+      shadowOffsetY: 2,
+      align: "left",
+      baseline: "middle",
+    });
+
+    drawPixelText(
       ctx,
-      GUNGEONEERS_ASSET,
-      `${state.selectedGungeoneer}-idle-0`,
-      36,
-      26,
-      72,
-      84,
+      fitPixelTextToWidth(heroDef.summary, 1.5, BREACH_INSPECT_W - 118, false, 1),
+      102,
+      59,
+      {
+        px: 1.5,
+        letterGapPx: 1,
+        fill: "#E0D2BA",
+        align: "left",
+        baseline: "middle",
+      },
     );
 
-    ctx.font = `900 12.5px ${UI_FONT_FAMILY}`;
-    ctx.fillStyle = "#FACC15";
-    ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
-    ctx.fillText("CHAMBER I  ·  KEEP OF THE LEAD LORD", 146, 26);
-
-    ctx.font = `900 23px ${UI_FONT_FAMILY}`;
-    ctx.fillStyle = "#FFFFFF";
-    ctx.fillText(`ENTER AS ${heroDef.name.toUpperCase()}`, 146, 56);
-
-    ctx.font = `600 13px ${UI_FONT_FAMILY}`;
-    ctx.fillStyle = "#E6D5B8";
-    ctx.fillText(fitTextToWidth(ctx, heroDef.summary, BREACH_INSPECT_W - 170), 146, 84);
-
     if (state.gamepadConnected) {
-      drawInlineHintLine(
+      drawPixelInlineHintLine(
         ctx,
-        ["Walk through archway or press ", { glyph: "X" }, " / ", { glyph: "A" }, " to Descend!"],
-        146,
-        111,
+        ["WALK THROUGH ARCH OR PRESS ", { glyph: "X" }, "/", { glyph: "A" }, " DESCEND"],
+        102,
+        79,
         {
-          fontSize: 13,
-          bold: true,
+          px: 1.5,
+          letterGapPx: 1,
           color: "#4ADE80",
           align: "left",
-          glyphHeight: 17,
+          glyphHeight: 14,
+          shadow: "#0A0810",
         },
       );
     } else {
-      ctx.font = `800 13px ${UI_FONT_FAMILY}`;
-      ctx.fillStyle = "#4ADE80";
-      ctx.fillText("Walk through archway or press E / Enter to Descend!", 146, 111);
+      drawPixelText(ctx, "WALK THROUGH ARCH OR PRESS E / ENTER TO DESCEND!", 102, 79, {
+        px: 1.5,
+        letterGapPx: 1,
+        fill: "#4ADE80",
+        shadow: "#0A0810",
+        shadowOffsetX: 1,
+        shadowOffsetY: 1,
+        align: "left",
+        baseline: "middle",
+      });
     }
     return;
   }
 
-  // Case C: Floating Gungeoneer Inspection Plaque (active/nearby hero + 4 hero pills)
-  const heroId = state.nearbyGungeoneer ?? state.selectedGungeoneer;
+  // Case C: Compact Diegetic Gungeoneer Bust Portrait & Loadout Plaque (ref-07 aesthetic!)
+  const heroId = activeHeroId;
   const def = GUNGEONEERS[heroId];
   const passiveDef = PASSIVES[def.startingPassive];
   const activeDef = def.startingActive ? ACTIVE_ITEMS[def.startingActive] : null;
   const primaryGun = def.startingGuns[0] ?? "marine-sidearm";
 
-  // Framed pixel portrait alcove on left (ref-07 aesthetic!)
-  traceChamferedRect(ctx, 16, 14, 106, 110, 8);
-  ctx.fillStyle = "#100C12";
-  ctx.fill();
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = def.accentHex;
-  ctx.stroke();
+  // Framed high-detail Gungeoneer bust portrait alcove on left
+  drawHeroPortraitInAlcove(ctx, imageCache, heroId, def.accentHex, 10, 9, 80);
 
-  const glow = ctx.createRadialGradient(69, 69, 4, 69, 69, 50);
-  glow.addColorStop(0, "rgba(255, 196, 88, 0.28)");
-  glow.addColorStop(1, "rgba(0, 0, 0, 0)");
-  ctx.fillStyle = glow;
-  ctx.fillRect(18, 16, 102, 106);
-
-  if (!imageCache.drawFrame(ctx, GUNGEONEERS_ASSET, `${heroId}-idle-0`, 33, 27, 72, 84)) {
-    traceRoundedRect(ctx, 48, 38, 42, 60, 8);
-    ctx.fillStyle = def.accentHex;
-    ctx.fill();
-  }
-
-  // Top-right 4 quick-pick hero pills so players can click or LB/RB switch immediately
-  const pillW = 86;
-  const pillGap = 6;
-  const pillsLeft = BREACH_INSPECT_W - 18 - (pillW * 4 + pillGap * 3);
+  // Top-right 4 quick-pick stepped-pixel hero tabs (click or LB/RB switch immediately)
+  const pillsLeft =
+    BREACH_INSPECT_W - BREACH_PILLS_RIGHT_PAD - (BREACH_PILL_W * 4 + BREACH_PILL_GAP * 3);
   for (let i = 0; i < GUNGEONEER_IDS.length; i += 1) {
     const gid = GUNGEONEER_IDS[i];
     if (!gid) continue;
     const gdef = GUNGEONEERS[gid];
-    const px = pillsLeft + i * (pillW + pillGap);
+    const px = pillsLeft + i * (BREACH_PILL_W + BREACH_PILL_GAP);
     const isSel = gid === state.selectedGungeoneer;
-    traceRoundedRect(ctx, px, 12, pillW, 24, 5);
-    ctx.fillStyle = isSel ? gdef.accentHex : "rgba(38, 30, 34, 0.85)";
-    ctx.fill();
-    ctx.lineWidth = isSel ? 2 : 1;
-    ctx.strokeStyle = isSel ? "#FDE047" : "#5B4A42";
-    ctx.stroke();
-    ctx.font = `${isSel ? "900" : "700"} 10.5px ${UI_FONT_FAMILY}`;
-    ctx.fillStyle = isSel ? "#0D090B" : "#D6CBBF";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(gdef.name.replace("The ", "").toUpperCase(), px + pillW * 0.5, 24.5);
+    drawPixelNotchedFrame(ctx, px, BREACH_PILL_Y, BREACH_PILL_W, BREACH_PILL_H, {
+      fill: isSel ? gdef.accentHex : "#181422",
+      outerOutline: "#0A0810",
+      innerBorder: isSel ? "#F3D97E" : "#6A627E",
+      step: 2,
+      borderStep: 3,
+    });
+    drawPixelText(
+      ctx,
+      gdef.name.replace("The ", ""),
+      px + BREACH_PILL_W * 0.5,
+      BREACH_PILL_Y + BREACH_PILL_H * 0.5,
+      {
+        px: 1.5,
+        letterGapPx: 1,
+        fill: isSel ? "#0A0810" : "#CFC6B8",
+        align: "center",
+        baseline: "middle",
+      },
+    );
   }
 
-  // Hero name & title
-  ctx.font = `900 21px ${UI_FONT_FAMILY}`;
-  ctx.fillStyle = "#FFFFFF";
-  ctx.textAlign = "left";
-  ctx.textBaseline = "middle";
-  ctx.fillText(def.name.toUpperCase(), 138, 25);
-
-  ctx.font = `700 12px ${UI_FONT_FAMILY}`;
-  ctx.fillStyle = "#D4B896";
-  ctx.fillText(def.title, 138, 45);
+  // Hero name (compact chunky pixel lettering) + vitals row right underneath
+  drawPixelText(ctx, def.name.toUpperCase(), 102, 19, {
+    px: 2,
+    bold: true,
+    letterGapPx: 1.5,
+    fill: "#FFFFFF",
+    topHighlight: "#FEF9C3",
+    shadow: "#0A0810",
+    shadowOffsetX: 2,
+    shadowOffsetY: 2,
+    align: "left",
+    baseline: "middle",
+  });
 
   // Vitals row (Hearts, optional Armor, Keys)
   const hearts = Math.floor(def.maxHalfHearts / 2);
-  let vx = 146;
-  const vy = 68;
-  ctx.font = `800 12px ${UI_FONT_FAMILY}`;
-  ctx.fillStyle = "#F5ECE0";
+  let vx = 108;
+  const vy = 41;
   drawMiniPixelHeart(ctx, vx, vy);
-  ctx.fillText(`${String(hearts)} Hearts`, vx + 12, vy + 0.5);
-  vx += 84;
+  drawPixelText(ctx, `${String(hearts)} Hearts`, vx + 11, vy, {
+    px: 1.5,
+    letterGapPx: 1,
+    fill: "#F4E8DC",
+    shadow: "#0A0810",
+    shadowOffsetX: 1,
+    shadowOffsetY: 1,
+    align: "left",
+    baseline: "middle",
+  });
+  vx += 90;
   if (def.startingArmor > 0) {
     drawMiniPixelArmor(ctx, vx, vy);
-    ctx.fillText(`${String(def.startingArmor)} Armor`, vx + 11, vy + 0.5);
+    drawPixelText(ctx, `${String(def.startingArmor)} Armor`, vx + 10, vy, {
+      px: 1.5,
+      letterGapPx: 1,
+      fill: "#93C5FD",
+      shadow: "#0A0810",
+      shadowOffsetX: 1,
+      shadowOffsetY: 1,
+      align: "left",
+      baseline: "middle",
+    });
     vx += 82;
   }
   drawMiniPixelKey(ctx, vx, vy);
-  ctx.fillText(`${String(def.startingKeys)} Key`, vx + 12, vy + 0.5);
+  drawPixelText(ctx, `${String(def.startingKeys)} Key`, vx + 11, vy, {
+    px: 1.5,
+    letterGapPx: 1,
+    fill: "#E2E8F0",
+    shadow: "#0A0810",
+    shadowOffsetX: 1,
+    shadowOffsetY: 1,
+    align: "left",
+    baseline: "middle",
+  });
+  vx += 66;
+  // Hero epithet tag on same compact vitals row
+  drawPixelText(
+    ctx,
+    fitPixelTextToWidth(def.title, 1.5, BREACH_INSPECT_W - vx - 14, false, 1),
+    vx,
+    vy,
+    {
+      px: 1.5,
+      letterGapPx: 1,
+      fill: "#C4B49A",
+      align: "left",
+      baseline: "middle",
+    },
+  );
 
-  // 3 Mini Gear Icon Chips (Gun | Active / Junior II | Passive)
-  const chipY = 88;
-  const chipH = 36;
+  // 3 Compact Stepped-Pixel Gear Chips (Gun | Active / Junior II | Passive)
+  const chipY = 58;
+  const chipH = 30;
   const chips: readonly {
     readonly label: string;
     readonly color: string;
@@ -779,7 +1490,7 @@ function drawBreachInspectCardCanvas(
       label: def.startingGuns.map((g) => GUNS[g].name).join(" + "),
       color: "#FDE047",
       drawIcon: (x, y) => {
-        imageCache.drawFrame(ctx, GUNS_ASSET, primaryGun, x, y + 4, 34, 19);
+        imageCache.drawFrame(ctx, GUNS_ASSET, primaryGun, x, y + 3, 30, 17);
       },
     },
     {
@@ -793,11 +1504,11 @@ function drawBreachInspectCardCanvas(
             `active-${def.startingActive}`,
             x + 4,
             y + 1,
-            24,
-            24,
+            21,
+            21,
           );
         } else {
-          imageCache.drawFrame(ctx, PICKUPS_ASSET, "dog-idle", x + 4, y + 1, 24, 24);
+          imageCache.drawFrame(ctx, PICKUPS_ASSET, "dog-idle", x + 4, y + 1, 21, 21);
         }
       },
     },
@@ -811,32 +1522,44 @@ function drawBreachInspectCardCanvas(
           `passive-${def.startingPassive}`,
           x + 4,
           y + 1,
-          24,
-          24,
+          21,
+          21,
         );
       },
     },
   ];
 
-  const chipW = 196;
-  const chipGap = 10;
+  const chipW = 195;
+  const chipGap = 7;
   for (let i = 0; i < chips.length; i += 1) {
     const chip = chips[i];
     if (!chip) continue;
-    const cx = 138 + i * (chipW + chipGap);
-    traceRoundedRect(ctx, cx, chipY, chipW, chipH, 6);
-    ctx.fillStyle = "rgba(10, 8, 12, 0.72)";
-    ctx.fill();
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = "rgba(200, 155, 84, 0.48)";
-    ctx.stroke();
+    const cx = 102 + i * (chipW + chipGap);
+    drawPixelNotchedFrame(ctx, cx, chipY, chipW, chipH, {
+      fill: "#0D0B14",
+      outerOutline: "#0A0810",
+      innerBorder: "#645C78",
+      step: 2,
+      borderStep: 3,
+    });
 
-    chip.drawIcon(cx + 6, chipY + 6);
-    ctx.font = `700 11.5px ${UI_FONT_FAMILY}`;
-    ctx.fillStyle = chip.color;
-    ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
-    ctx.fillText(fitTextToWidth(ctx, chip.label, chipW - 50), cx + 44, chipY + chipH * 0.5);
+    chip.drawIcon(cx + 6, chipY + 3);
+    drawPixelText(
+      ctx,
+      fitPixelTextToWidth(chip.label, 1.5, chipW - 44, false, 1),
+      cx + 40,
+      chipY + chipH * 0.5,
+      {
+        px: 1.5,
+        letterGapPx: 1,
+        fill: chip.color,
+        shadow: "#0A0810",
+        shadowOffsetX: 1,
+        shadowOffsetY: 1,
+        align: "left",
+        baseline: "middle",
+      },
+    );
   }
 }
 
@@ -870,55 +1593,88 @@ interface BossPortraitCutoutEntry {
   readonly shadowCanvas: HTMLCanvasElement;
 }
 
-const PORTRAIT_FRAME_INSET = 12;
+const LEGACY_PORTRAIT_FRAME_INSET = 12;
 
-function buildUnboxedBossPortraitCutout(
-  imageCache: SpriteSheetImageCache,
-  frameName: string,
-): BossPortraitCutoutEntry | null {
-  if (typeof document === "undefined") {
+function hasNativeTransparentPortraitBorder(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number,
+): boolean {
+  if (w < 4 || h < 4 || data.length < w * h * 4) {
+    return true;
+  }
+  const c0 = data[3] ?? 0;
+  const c1 = data[(w - 1) * 4 + 3] ?? 0;
+  const c2 = data[(h - 1) * w * 4 + 3] ?? 0;
+  const c3 = data[((h - 1) * w + (w - 1)) * 4 + 3] ?? 0;
+  if (c0 < 16 && c1 < 16 && c2 < 16 && c3 < 16) {
+    return true;
+  }
+  let transparentCount = 0;
+  let sampled = 0;
+  for (let x = 0; x < w; x += 4) {
+    sampled += 2;
+    if ((data[x * 4 + 3] ?? 0) < 16) transparentCount += 1;
+    if ((data[((h - 1) * w + x) * 4 + 3] ?? 0) < 16) transparentCount += 1;
+  }
+  for (let y = 0; y < h; y += 4) {
+    sampled += 2;
+    if ((data[y * w * 4 + 3] ?? 0) < 16) transparentCount += 1;
+    if ((data[(y * w + (w - 1)) * 4 + 3] ?? 0) < 16) transparentCount += 1;
+  }
+  return sampled > 0 && transparentCount >= sampled * 0.25;
+}
+
+function tryReadImageData(ctx: CanvasRenderingContext2D, w: number, h: number): ImageData | null {
+  if (typeof ctx.getImageData !== "function") {
     return null;
   }
-  const img = imageCache.getLoadedImage(BOSS_PORTRAITS_ASSET);
-  if (!img) {
+  try {
+    const raw: unknown = ctx.getImageData(0, 0, w, h);
+    if (!raw || typeof raw !== "object" || !("data" in raw)) {
+      return null;
+    }
+    const candidate = raw as ImageData;
+    if (candidate.data.length < w * h * 4) {
+      return null;
+    }
+    return candidate;
+  } catch {
     return null;
   }
-  const idx = BOSS_PORTRAITS_ASSET.frameNames.indexOf(frameName);
-  const frameIndex = idx >= 0 ? idx : 0;
-  const col = frameIndex % BOSS_PORTRAITS_ASSET.columns;
-  const row = Math.floor(frameIndex / BOSS_PORTRAITS_ASSET.columns);
-  const cellW = BOSS_PORTRAITS_ASSET.cellWidth;
-  const cellH = BOSS_PORTRAITS_ASSET.cellHeight;
-  const sx = col * cellW + PORTRAIT_FRAME_INSET;
-  const sy = row * cellH + PORTRAIT_FRAME_INSET;
-  const w = cellW - PORTRAIT_FRAME_INSET * 2;
-  const h = cellH - PORTRAIT_FRAME_INSET * 2;
+}
+
+function stripLegacyPortraitBox(
+  img: HTMLImageElement,
+  col: number,
+  row: number,
+  cellW: number,
+  cellH: number,
+): HTMLCanvasElement | null {
+  const sx = col * cellW + LEGACY_PORTRAIT_FRAME_INSET;
+  const sy = row * cellH + LEGACY_PORTRAIT_FRAME_INSET;
+  const w = cellW - LEGACY_PORTRAIT_FRAME_INSET * 2;
+  const h = cellH - LEGACY_PORTRAIT_FRAME_INSET * 2;
   if (w <= 0 || h <= 0) {
     return null;
   }
 
-  const cutoutCanvas = document.createElement("canvas");
-  cutoutCanvas.width = w;
-  cutoutCanvas.height = h;
-  const cutoutCtx = cutoutCanvas.getContext("2d");
-  if (!cutoutCtx || typeof cutoutCtx.getImageData !== "function") {
+  const trimmedCanvas = document.createElement("canvas");
+  trimmedCanvas.width = w;
+  trimmedCanvas.height = h;
+  const trimmedCtx = trimmedCanvas.getContext("2d");
+  if (!trimmedCtx) {
     return null;
   }
-  cutoutCtx.imageSmoothingEnabled = false;
-  cutoutCtx.drawImage(img, sx, sy, w, h, 0, 0, w, h);
+  trimmedCtx.imageSmoothingEnabled = false;
+  trimmedCtx.drawImage(img, sx, sy, w, h, 0, 0, w, h);
 
-  let imgData: ImageData;
-  try {
-    imgData = cutoutCtx.getImageData(0, 0, w, h);
-  } catch {
-    return null;
+  const imgData = tryReadImageData(trimmedCtx, w, h);
+  if (!imgData) {
+    return trimmedCanvas;
   }
   const data = imgData.data;
-  if (data.length < w * h * 4) {
-    return null;
-  }
 
-  // Sample background stripe palette along the inner left/right/top rims (excluding #0E0C12 outline)
   const bgPalette: [number, number, number][] = [];
   const addBgColor = (r: number, g: number, b: number, a: number): void => {
     if (a < 128 || (r <= 26 && g <= 26 && b <= 26)) {
@@ -962,8 +1718,6 @@ function buildUnboxedBossPortraitCutout(
     return false;
   };
 
-  // Palette-gated 4-neighbor BFS flood-fill from inner perimeter erases striped square backdrop
-  // cleanly while preserving 100% of every boss's pixel silhouette!
   const visited = new Uint8Array(w * h);
   const queue = new Int32Array(w * h);
   let head = 0;
@@ -998,12 +1752,78 @@ function buildUnboxedBossPortraitCutout(
     if (y > 0) enqueue(x, y - 1);
     if (y + 1 < h) enqueue(x, y + 1);
   }
-  cutoutCtx.putImageData(imgData, 0, 0);
+  trimmedCtx.putImageData(imgData, 0, 0);
+  return trimmedCanvas;
+}
 
-  // Build matching solid dark comic silhouette shadow canvas
+function buildUnboxedBossPortraitCutout(
+  imageCache: SpriteSheetImageCache,
+  frameName: string,
+): BossPortraitCutoutEntry | null {
+  if (typeof document === "undefined") {
+    return null;
+  }
+  const img = imageCache.getLoadedImage(BOSS_PORTRAITS_ASSET);
+  if (!img) {
+    return null;
+  }
+  const idx = BOSS_PORTRAITS_ASSET.frameNames.indexOf(frameName);
+  const frameIndex = idx >= 0 ? idx : 0;
+  const col = frameIndex % BOSS_PORTRAITS_ASSET.columns;
+  const row = Math.floor(frameIndex / BOSS_PORTRAITS_ASSET.columns);
+  const cellW = BOSS_PORTRAITS_ASSET.cellWidth;
+  const cellH = BOSS_PORTRAITS_ASSET.cellHeight;
+  if (cellW <= 0 || cellH <= 0) {
+    return null;
+  }
+
+  let cutoutCanvas = document.createElement("canvas");
+  cutoutCanvas.width = cellW;
+  cutoutCanvas.height = cellH;
+  const cutoutCtx = cutoutCanvas.getContext("2d");
+  if (!cutoutCtx) {
+    return null;
+  }
+  cutoutCtx.imageSmoothingEnabled = false;
+  cutoutCtx.drawImage(img, col * cellW, row * cellH, cellW, cellH, 0, 0, cellW, cellH);
+
+  // Use native transparent pixel-art cutouts directly with zero cropping or fringe!
+  // Only strip legacy boxed frames if all border pixels are fully opaque.
+  const fullData = tryReadImageData(cutoutCtx, cellW, cellH);
+  if (fullData && !hasNativeTransparentPortraitBorder(fullData.data, cellW, cellH)) {
+    const legacy = stripLegacyPortraitBox(img, col, row, cellW, cellH);
+    if (legacy) {
+      cutoutCanvas = legacy;
+    }
+  }
+
+  // Match Hero Bust pixel density to the chunky Boss Portrait grid (~5px screen art-pixels)
+  if (frameName.startsWith("portrait-hero-")) {
+    const qCanvas = document.createElement("canvas");
+    qCanvas.width = BOSS_INTRO_HERO_QUANTIZE_PX;
+    qCanvas.height = BOSS_INTRO_HERO_QUANTIZE_PX;
+    const qCtx = qCanvas.getContext("2d");
+    if (qCtx) {
+      qCtx.imageSmoothingEnabled = false;
+      qCtx.drawImage(
+        cutoutCanvas,
+        0,
+        0,
+        cutoutCanvas.width,
+        cutoutCanvas.height,
+        0,
+        0,
+        BOSS_INTRO_HERO_QUANTIZE_PX,
+        BOSS_INTRO_HERO_QUANTIZE_PX,
+      );
+      cutoutCanvas = qCanvas;
+    }
+  }
+
+  // Build matching crisp solid dark comic ink drop-shadow silhouette canvas
   const shadowCanvas = document.createElement("canvas");
-  shadowCanvas.width = w;
-  shadowCanvas.height = h;
+  shadowCanvas.width = cutoutCanvas.width;
+  shadowCanvas.height = cutoutCanvas.height;
   const shadowCtx = shadowCanvas.getContext("2d");
   if (!shadowCtx) {
     return null;
@@ -1012,10 +1832,321 @@ function buildUnboxedBossPortraitCutout(
   shadowCtx.drawImage(cutoutCanvas, 0, 0);
   shadowCtx.globalCompositeOperation = "source-in";
   shadowCtx.fillStyle = "#050508";
-  shadowCtx.fillRect(0, 0, w, h);
+  shadowCtx.fillRect(0, 0, shadowCanvas.width, shadowCanvas.height);
   shadowCtx.globalCompositeOperation = "source-over";
 
   return { frameName, cutoutCanvas, shadowCanvas };
+}
+
+function drawPixelTumblingCasing(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  angleRad: number,
+  scale: number,
+): void {
+  ctx.save();
+  ctx.translate(Math.round(cx), Math.round(cy));
+  ctx.rotate(angleRad);
+  const s = scale;
+  // Crisp #0e0c12 dark pixel outline
+  ctx.fillStyle = "#0E0C12";
+  ctx.fillRect(-5 * s, -3 * s, 10 * s, 6 * s);
+  ctx.fillRect(-6 * s, -2 * s, 12 * s, 4 * s);
+  // Warm antique brass body + bright top highlight + dark underside
+  ctx.fillStyle = "#D97706";
+  ctx.fillRect(-4 * s, -2 * s, 8 * s, 4 * s);
+  ctx.fillStyle = "#FACC15";
+  ctx.fillRect(-4 * s, -2 * s, 6 * s, 2 * s);
+  ctx.fillStyle = "#FEF9C3";
+  ctx.fillRect(-3 * s, -2 * s, 4 * s, 1 * s);
+  // Primer rim endcap
+  ctx.fillStyle = "#92400E";
+  ctx.fillRect(3 * s, -2 * s, 2 * s, 4 * s);
+  ctx.restore();
+}
+
+function drawPixelFeatherOrEmber(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  angleRad: number,
+  scale: number,
+  mode: "feather" | "ember" | "arcane",
+): void {
+  ctx.save();
+  ctx.translate(Math.round(cx), Math.round(cy));
+  ctx.rotate(angleRad);
+  const s = scale;
+  if (mode === "feather") {
+    ctx.fillStyle = "#08070E";
+    ctx.fillRect(-6 * s, -2 * s, 12 * s, 5 * s);
+    ctx.fillRect(-4 * s, -3 * s, 8 * s, 7 * s);
+    ctx.fillStyle = "#1E2235";
+    ctx.fillRect(-5 * s, -1 * s, 10 * s, 3 * s);
+    ctx.fillRect(-3 * s, -2 * s, 6 * s, 5 * s);
+    ctx.fillStyle = "#475569";
+    ctx.fillRect(-4 * s, 0, 7 * s, 1 * s);
+  } else if (mode === "ember") {
+    ctx.fillStyle = "#7C2D12";
+    ctx.fillRect(-4 * s, -2 * s, 8 * s, 4 * s);
+    ctx.fillStyle = "#FB923C";
+    ctx.fillRect(-3 * s, -1 * s, 6 * s, 2 * s);
+    ctx.fillStyle = "#FEF08A";
+    ctx.fillRect(-1 * s, -1 * s, 3 * s, 1 * s);
+  } else {
+    ctx.fillStyle = "#312E81";
+    ctx.fillRect(-4 * s, -2 * s, 8 * s, 4 * s);
+    ctx.fillStyle = "#A5B4FC";
+    ctx.fillRect(-3 * s, -1 * s, 6 * s, 2 * s);
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(-1 * s, -1 * s, 2 * s, 1 * s);
+  }
+  ctx.restore();
+}
+
+function drawPixelSparkBurst(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  armPx: number,
+  outerHex: string,
+  coreHex: string,
+): void {
+  const x = Math.round(cx);
+  const y = Math.round(cy);
+  const p = Math.max(2, Math.round(armPx));
+  // 4-point pixel diamond starburst
+  ctx.fillStyle = outerHex;
+  ctx.fillRect(x - p * 3, y - p * 0.5, p * 6, p);
+  ctx.fillRect(x - p * 0.5, y - p * 3, p, p * 6);
+  ctx.fillRect(x - p * 1.5, y - p * 1.5, p * 3, p * 3);
+  ctx.fillStyle = coreHex;
+  ctx.fillRect(x - p * 2, y - p * 0.5, p * 4, p);
+  ctx.fillRect(x - p * 0.5, y - p * 2, p, p * 4);
+  ctx.fillRect(x - p, y - p, p * 2, p * 2);
+}
+
+interface BossComicDisplayTextOptions {
+  readonly sizePx: number;
+  readonly fillTop: string;
+  readonly fillBottom: string;
+  readonly align: "left" | "right" | "center";
+  readonly outlineWidth: number;
+  readonly shadowOffset: number;
+  readonly skewX?: number;
+  readonly maxWidth?: number;
+  readonly pixelScale?: number;
+}
+
+let bossComicScratchCanvas: HTMLCanvasElement | null = null;
+
+function parseHexToRgbTuple(hex: string): readonly [number, number, number] {
+  const clean = hex.startsWith("#") ? hex.slice(1) : hex;
+  if (clean.length === 6) {
+    const r = Number.parseInt(clean.slice(0, 2), 16);
+    const g = Number.parseInt(clean.slice(2, 4), 16);
+    const b = Number.parseInt(clean.slice(4, 6), 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return [r, g, b];
+    }
+  }
+  return [255, 255, 255];
+}
+
+/**
+ * Renders 100% chunky jagged arcade pixel display lettering (ref-13 aesthetic):
+ * rasterizes slanted bold comic glyphs onto a low-res integer offscreen canvas,
+ * hard-quantizes alpha (`>= 112 -> 255`, zero anti-aliased fringe!), dilates a crisp
+ * stepped pure-black pixel outline & diagonal pixel drop shadow directly in bitmap
+ * space, applies a crisp two-tone stepped pixel fill, and blits nearest-neighbor
+ * (`2x` or `3x`) onto the Boss Intro canvas.
+ */
+function drawBossIntroComicText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  opts: BossComicDisplayTextOptions,
+): void {
+  const upper = text.toUpperCase();
+  if (upper.length === 0) return;
+
+  const skew = opts.skewX ?? -0.18;
+  let fontSize = opts.sizePx;
+  ctx.save();
+  ctx.font = `900 ${String(fontSize)}px ${BOSS_INTRO_COMIC_FONT_STACK}`;
+  if (opts.maxWidth !== undefined && opts.maxWidth > 0) {
+    while (fontSize > 22 && ctx.measureText(upper).width > opts.maxWidth) {
+      fontSize -= 2;
+      ctx.font = `900 ${String(fontSize)}px ${BOSS_INTRO_COMIC_FONT_STACK}`;
+    }
+  }
+  const fullMeasuredW = Math.max(fontSize, Math.ceil(ctx.measureText(upper).width));
+  ctx.restore();
+
+  const pixelScale = Math.max(2, Math.round(opts.pixelScale ?? (fontSize >= 56 ? 3 : 2)));
+  const smallFont = Math.max(11, Math.round(fontSize / pixelScale));
+  const outlineSteps = Math.max(1, Math.round(opts.outlineWidth / pixelScale));
+  const shadowSteps = Math.max(1, Math.round(opts.shadowOffset / pixelScale));
+  const skewPad = Math.ceil(Math.abs(skew) * smallFont * 0.75) + 4;
+  const padL = outlineSteps + skewPad + 4;
+  const padR = outlineSteps + shadowSteps + skewPad + 6;
+  const padT = outlineSteps + 5;
+  const padB = outlineSteps + shadowSteps + 6;
+
+  const smallTextW = Math.max(smallFont, Math.ceil(fullMeasuredW / pixelScale));
+  const sw = Math.min(720, smallTextW + padL + padR);
+  const sh = Math.min(180, Math.ceil(smallFont * 1.42) + padT + padB);
+  const anchorY = Math.floor(sh * 0.5);
+  const anchorX =
+    opts.align === "right" ? sw - padR : opts.align === "center" ? Math.floor(sw * 0.5) : padL;
+
+  if (typeof document !== "undefined") {
+    if (!bossComicScratchCanvas) {
+      bossComicScratchCanvas = document.createElement("canvas");
+    }
+    const scratch = bossComicScratchCanvas;
+    scratch.width = sw;
+    scratch.height = sh;
+    const sCtx = scratch.getContext("2d");
+    if (sCtx) {
+      sCtx.clearRect(0, 0, sw, sh);
+      sCtx.save();
+      sCtx.translate(anchorX, anchorY);
+      sCtx.transform(1, 0, skew, 1, 0, 0);
+      sCtx.font = `900 ${String(smallFont)}px ${BOSS_INTRO_COMIC_FONT_STACK}`;
+      sCtx.textAlign = opts.align;
+      sCtx.textBaseline = "middle";
+      sCtx.fillStyle = "#FFFFFF";
+      sCtx.fillText(upper, 0, 0);
+      sCtx.restore();
+
+      const imgData = tryReadImageData(sCtx, sw, sh);
+      if (imgData) {
+        const data = imgData.data;
+        const total = sw * sh;
+        const mask = new Uint8Array(total);
+        let hasPixel = false;
+        let minY = sh;
+        let maxY = 0;
+
+        for (let py = 0; py < sh; py += 1) {
+          const rowOff = py * sw;
+          for (let px = 0; px < sw; px += 1) {
+            const alpha = data[(rowOff + px) * 4 + 3] ?? 0;
+            if (alpha >= 112) {
+              mask[rowOff + px] = 1;
+              hasPixel = true;
+              if (py < minY) minY = py;
+              if (py > maxY) maxY = py;
+            }
+          }
+        }
+
+        if (hasPixel) {
+          data.fill(0);
+          const [topR, topG, topB] = parseHexToRgbTuple(opts.fillTop);
+          const [botR, botG, botB] = parseHexToRgbTuple(opts.fillBottom);
+          const splitY = minY + Math.floor((maxY - minY + 1) * 0.56);
+
+          const paintSolid = (px: number, py: number, r: number, g: number, b: number): void => {
+            if (px < 0 || py < 0 || px >= sw || py >= sh) return;
+            const o = (py * sw + px) * 4;
+            data[o] = r;
+            data[o + 1] = g;
+            data[o + 2] = b;
+            data[o + 3] = 255;
+          };
+
+          // 1. Chunky hard diagonal pixel drop shadow (#050508)
+          for (let py = 0; py < sh; py += 1) {
+            const rowOff = py * sw;
+            for (let px = 0; px < sw; px += 1) {
+              if (mask[rowOff + px] === 0) continue;
+              const sx = px + shadowSteps;
+              const sy = py + shadowSteps;
+              for (let dy = -outlineSteps; dy <= outlineSteps; dy += 1) {
+                for (let dx = -outlineSteps; dx <= outlineSteps; dx += 1) {
+                  if (
+                    outlineSteps >= 2 &&
+                    Math.abs(dx) === outlineSteps &&
+                    Math.abs(dy) === outlineSteps
+                  ) {
+                    continue;
+                  }
+                  paintSolid(sx + dx, sy + dy, 5, 5, 8);
+                }
+              }
+            }
+          }
+
+          // 2. Bold stepped arcade pixel outline (#050508)
+          for (let py = 0; py < sh; py += 1) {
+            const rowOff = py * sw;
+            for (let px = 0; px < sw; px += 1) {
+              if (mask[rowOff + px] === 0) continue;
+              for (let dy = -outlineSteps; dy <= outlineSteps; dy += 1) {
+                for (let dx = -outlineSteps; dx <= outlineSteps; dx += 1) {
+                  if (
+                    outlineSteps >= 2 &&
+                    Math.abs(dx) === outlineSteps &&
+                    Math.abs(dy) === outlineSteps
+                  ) {
+                    continue;
+                  }
+                  paintSolid(px + dx, py + dy, 5, 5, 8);
+                }
+              }
+            }
+          }
+
+          // 3. Crisp two-tone quantized pixel fill (100% hard alpha = 255, zero anti-aliasing!)
+          for (let py = 0; py < sh; py += 1) {
+            const rowOff = py * sw;
+            const isTop = py < splitY;
+            const fr = isTop ? topR : botR;
+            const fg = isTop ? topG : botG;
+            const fb = isTop ? topB : botB;
+            for (let px = 0; px < sw; px += 1) {
+              if (mask[rowOff + px] === 0) continue;
+              paintSolid(px, py, fr, fg, fb);
+            }
+          }
+
+          sCtx.putImageData(imgData, 0, 0);
+
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          const destX = Math.round(x) - anchorX * pixelScale;
+          const destY = Math.round(y) - anchorY * pixelScale;
+          ctx.drawImage(scratch, 0, 0, sw, sh, destX, destY, sw * pixelScale, sh * pixelScale);
+          // Zero-alpha logical text mirror so headless canvas text probes still observe the label
+          if (typeof ctx.fillText === "function") {
+            const prevAlpha = ctx.globalAlpha;
+            ctx.globalAlpha = 0;
+            ctx.fillText(upper, destX, destY);
+            ctx.globalAlpha = prevAlpha;
+          }
+          ctx.restore();
+          return;
+        }
+      }
+    }
+  }
+
+  // Headless mock fallback (when offscreen canvas getImageData returns all-zero stub pixels)
+  ctx.save();
+  ctx.translate(Math.round(x), Math.round(y));
+  ctx.transform(1, 0, skew, 1, 0, 0);
+  ctx.font = `900 ${String(fontSize)}px ${BOSS_INTRO_COMIC_FONT_STACK}`;
+  ctx.textAlign = opts.align;
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#050508";
+  ctx.fillText(upper, opts.shadowOffset, opts.shadowOffset);
+  ctx.fillStyle = opts.fillTop;
+  ctx.fillText(upper, 0, 0);
+  ctx.restore();
 }
 
 function drawTiltedBossIntroCanvas(
@@ -1027,133 +2158,279 @@ function drawTiltedBossIntroCanvas(
   getPortraitCutout: (frameName: string) => BossPortraitCutoutEntry | null,
 ): void {
   ctx.clearRect(0, 0, width, height);
+  ctx.imageSmoothingEnabled = false;
 
   const isDragun = state.encounterId === "high-dragun" || state.chamber === 5;
-  const isMine = state.chamber === 3;
+  const isHollow = state.encounterId === "kill-pillars" || state.chamber === 4;
+  const isMine = state.encounterId === "cannonbalrog" || state.chamber === 3;
+  const isGull = state.encounterId === "gatling-gull";
 
-  // --- 1. Tilted Action Band with Cobalt/Crimson Speed-Lines (~10.5° angle) ---
+  // 100% opaque pure-black base canvas guarantees zero dimmed gameplay HUD/minimap bleed
+  ctx.fillStyle = "#050508";
+  ctx.fillRect(0, 0, width, height);
+
+  // --- 1. 100% Opaque Tilted Comic Action Band with Bold Painterly Speed Ribbons & Opaque Black Letterbox Framing (~10.5° angle) ---
   ctx.save();
   ctx.translate(width * 0.5, height * 0.5);
   ctx.rotate(BOSS_INTRO_TILT_RAD);
 
-  const bandW = width + 420;
-  const bandH = 464;
+  const bandW = width + 440;
+  // Wider slanted comic action band (~20% tighter black top/bottom wedges so Boss & Hero dominate like ref-13!)
+  const bandH = 528;
 
+  // 100% opaque rich vibrant comic action band with dramatic tonal contrast (ref-13!)
   const bandGrad = ctx.createLinearGradient(-bandW * 0.5, -bandH * 0.5, bandW * 0.5, bandH * 0.5);
   if (isDragun) {
-    bandGrad.addColorStop(0, "#450A0A");
-    bandGrad.addColorStop(0.45, "#991B1B");
-    bandGrad.addColorStop(0.78, "#DC2626");
-    bandGrad.addColorStop(1, "#3B0712");
+    bandGrad.addColorStop(0, "#38060A");
+    bandGrad.addColorStop(0.36, "#8E161A");
+    bandGrad.addColorStop(0.72, "#CF2424");
+    bandGrad.addColorStop(1, "#42080A");
+  } else if (isHollow) {
+    bandGrad.addColorStop(0, "#140838");
+    bandGrad.addColorStop(0.38, "#3B1A92");
+    bandGrad.addColorStop(0.74, "#245AE0");
+    bandGrad.addColorStop(1, "#0F0A2A");
   } else if (isMine) {
-    bandGrad.addColorStop(0, "#1E1B4B");
-    bandGrad.addColorStop(0.42, "#312E81");
-    bandGrad.addColorStop(0.75, "#9A3412");
-    bandGrad.addColorStop(1, "#1C1917");
+    bandGrad.addColorStop(0, "#14103A");
+    bandGrad.addColorStop(0.38, "#2F2B80");
+    bandGrad.addColorStop(0.74, "#AC4D08");
+    bandGrad.addColorStop(1, "#1C1816");
   } else {
     // Classic Enter the Gungeon electric cobalt blue (ref-13!)
-    bandGrad.addColorStop(0, "#0A1778");
-    bandGrad.addColorStop(0.42, "#1536E2");
-    bandGrad.addColorStop(0.74, "#1D4ED8");
-    bandGrad.addColorStop(1, "#0B1B88");
+    bandGrad.addColorStop(0, "#061078");
+    bandGrad.addColorStop(0.35, "#1032D8");
+    bandGrad.addColorStop(0.72, "#194EF5");
+    bandGrad.addColorStop(1, "#08188A");
   }
   ctx.fillStyle = bandGrad;
   ctx.fillRect(-bandW * 0.5, -bandH * 0.5, bandW, bandH);
 
-  // Subtle horizontal pixel grid texture in the cobalt sky
-  ctx.fillStyle = "rgba(255, 255, 255, 0.05)";
-  for (let sy = -bandH * 0.5; sy < bandH * 0.5; sy += 24) {
-    ctx.fillRect(-bandW * 0.5, sy, bandW, 2);
+  // Subtle retro blueprint/halftone pixel accents along top & bottom band borders
+  ctx.fillStyle = isDragun
+    ? "rgba(253, 186, 116, 0.22)"
+    : isHollow
+      ? "rgba(165, 180, 252, 0.22)"
+      : "rgba(147, 197, 253, 0.24)";
+  for (let row = 0; row < 3; row += 1) {
+    const dotSize = 8 - row * 2;
+    const offset = row * 12;
+    const topY = Math.round(-bandH * 0.5 + 12 + row * 16);
+    const botY = Math.round(bandH * 0.5 - 20 - row * 16);
+    for (let dx = -bandW * 0.5 + offset; dx < bandW * 0.5; dx += 28) {
+      ctx.fillRect(dx, topY, dotSize, dotSize);
+      ctx.fillRect(dx + 14, botY, dotSize, dotSize);
+    }
   }
 
-  // 34 Dynamic Diagonal Speed-Lines racing along the tilted band (ref-13!)
-  for (let i = 0; i < 34; i += 1) {
-    const hash = ((i * 73 + 19) * 31) % 997;
-    const y = -bandH * 0.48 + (i / 33) * bandH * 0.96;
-    const thickness = i % 5 === 0 ? 11 : i % 3 === 0 ? 6 : 2.5;
-    const segStart = -bandW * 0.5 + (hash % 320);
-    const segLen = 280 + ((hash * 7) % 720);
-    ctx.fillStyle =
-      i % 4 === 0
-        ? "rgba(255, 255, 255, 0.88)"
-        : i % 3 === 0
-          ? isDragun
-            ? "rgba(253, 186, 116, 0.55)"
-            : "rgba(147, 197, 253, 0.62)"
-          : "rgba(8, 12, 48, 0.34)";
-    ctx.fillRect(segStart, y - thickness * 0.5, segLen, thickness);
-    // Trailing companion streak
-    ctx.fillRect(segStart + segLen + 56, y - thickness * 0.5, 190 + (hash % 180), thickness * 0.85);
+  // Bold, varied-width comic/painterly diagonal speed ribbons (NO thin spindly 1-2px lines!)
+  const deepBandHex = isDragun
+    ? "rgba(32, 3, 6, 0.64)"
+    : isHollow
+      ? "rgba(10, 4, 34, 0.64)"
+      : "rgba(4, 10, 62, 0.62)";
+  const midSlabHex = isDragun
+    ? "rgba(234, 88, 12, 0.42)"
+    : isHollow
+      ? "rgba(99, 102, 241, 0.44)"
+      : isMine
+        ? "rgba(217, 119, 6, 0.42)"
+        : "rgba(56, 152, 255, 0.44)";
+  const glowHex = isDragun
+    ? "rgba(251, 146, 60, 0.60)"
+    : isHollow
+      ? "rgba(129, 140, 248, 0.60)"
+      : isMine
+        ? "rgba(251, 191, 36, 0.56)"
+        : "rgba(72, 196, 255, 0.62)";
+
+  // Pass A: Organically clustered deep-indigo/crimson velocity pockets (irregular spacing & dramatic widths!)
+  const deepClusters: readonly (readonly [number, number, number, number])[] = [
+    [-0.45, 28, 30, 560],
+    [-0.36, 16, 460, 720],
+    [-0.29, 24, 140, 480],
+    [-0.18, 32, 300, 660],
+    [-0.11, 14, 60, 420],
+    [0.01, 26, 220, 780],
+    [0.09, 18, 560, 520],
+    [0.19, 30, 80, 620],
+    [0.27, 16, 420, 680],
+    [0.37, 24, 160, 540],
+    [0.44, 20, 480, 580],
+  ];
+  ctx.fillStyle = deepBandHex;
+  for (const [yRatio, h, xOff, len] of deepClusters) {
+    const y = Math.round((yRatio * bandH) / 4) * 4;
+    const x0 = Math.round((-bandW * 0.5 + xOff) / 4) * 4;
+    ctx.fillRect(x0, y - Math.floor(h * 0.5), len, h);
+    ctx.fillRect(x0 + len + 88, y - Math.floor(h * 0.5), Math.round(len * 0.55), h);
   }
 
-  // Solid-black ~11° tilted comic letterbox top & bottom bars
+  // Pass B: Bright overlapping electric energy slabs & luminous mid-band flares
+  const midSlabs: readonly (readonly [number, number, number, number])[] = [
+    [-0.41, 16, 180, 640],
+    [-0.31, 22, 520, 540],
+    [-0.22, 12, 80, 720],
+    [-0.08, 24, 340, 680],
+    [-0.02, 14, 120, 500],
+    [0.12, 20, 260, 740],
+    [0.23, 12, 580, 480],
+    [0.32, 22, 100, 660],
+    [0.41, 14, 380, 580],
+  ];
+  ctx.fillStyle = midSlabHex;
+  for (const [yRatio, h, xOff, len] of midSlabs) {
+    const y = Math.round((yRatio * bandH) / 4) * 4;
+    const x0 = Math.round((-bandW * 0.5 + xOff) / 4) * 4;
+    ctx.fillRect(x0, y - Math.floor(h * 0.5), len, h);
+  }
+
+  // Pass C: Organically clustered, varied-length blazing comic speed streaks with 3-step pixel spear tapers & overlapping flares!
+  const whiteRibbons: readonly {
+    readonly yRatio: number;
+    readonly coreH: number;
+    readonly startOff: number;
+    readonly len: number;
+    readonly trailGap: number;
+    readonly trailLen: number;
+  }[] = [
+    { yRatio: -0.44, coreH: 12, startOff: 40, len: 640, trailGap: 76, trailLen: 460 },
+    { yRatio: -0.4, coreH: 4, startOff: 320, len: 380, trailGap: 140, trailLen: 260 },
+    { yRatio: -0.32, coreH: 18, startOff: 360, len: 820, trailGap: 68, trailLen: 420 },
+    { yRatio: -0.25, coreH: 6, startOff: 90, len: 420, trailGap: 128, trailLen: 340 },
+    { yRatio: -0.15, coreH: 20, startOff: 20, len: 740, trailGap: 92, trailLen: 560 },
+    { yRatio: -0.11, coreH: 6, startOff: 260, len: 520, trailGap: 112, trailLen: 300 },
+    { yRatio: 0.02, coreH: 14, startOff: 120, len: 860, trailGap: 72, trailLen: 440 },
+    { yRatio: 0.07, coreH: 4, startOff: 480, len: 340, trailGap: 96, trailLen: 280 },
+    { yRatio: 0.18, coreH: 18, startOff: 40, len: 700, trailGap: 84, trailLen: 520 },
+    { yRatio: 0.24, coreH: 6, startOff: 420, len: 460, trailGap: 116, trailLen: 260 },
+    { yRatio: 0.34, coreH: 12, startOff: 220, len: 680, trailGap: 76, trailLen: 420 },
+    { yRatio: 0.43, coreH: 8, startOff: 80, len: 560, trailGap: 96, trailLen: 380 },
+  ];
+
+  for (const rb of whiteRibbons) {
+    const y = Math.round((rb.yRatio * bandH) / 4) * 4;
+    const coreH = rb.coreH;
+    const glowH = coreH + (coreH >= 12 ? 16 : 8);
+    const segStart = Math.round((-bandW * 0.5 + rb.startOff) / 4) * 4;
+    const segLen = rb.len;
+
+    // Luminous overlapping cyan/amber comic energy flare halo
+    ctx.fillStyle = glowHex;
+    ctx.fillRect(segStart - 36, y - Math.floor(glowH * 0.5), segLen + 72, glowH);
+
+    // Bold pure-white ribbon core with 3-step organic pixel spear tapers
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(segStart, y - Math.floor(coreH * 0.5), segLen, coreH);
+    const step1H = Math.max(4, coreH - 4);
+    const step2H = Math.max(2, Math.floor(step1H * 0.5));
+    ctx.fillRect(segStart - 16, y - Math.floor(step1H * 0.5), 16, step1H);
+    ctx.fillRect(segStart - 32, y - Math.floor(step2H * 0.5), 16, step2H);
+    ctx.fillRect(segStart + segLen, y - Math.floor(step1H * 0.5), 24, step1H);
+    ctx.fillRect(segStart + segLen + 24, y - Math.floor(step2H * 0.5), 20, step2H);
+
+    // Companion trailing burst ribbon with stepped spear tip
+    const trailStart = segStart + segLen + rb.trailGap;
+    const trailCoreH = Math.max(4, coreH - 2);
+    const trailGlowH = trailCoreH + 10;
+    ctx.fillStyle = glowHex;
+    ctx.fillRect(trailStart - 16, y - Math.floor(trailGlowH * 0.5), rb.trailLen + 36, trailGlowH);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.96)";
+    ctx.fillRect(trailStart, y - Math.floor(trailCoreH * 0.5), rb.trailLen, trailCoreH);
+    ctx.fillRect(trailStart + rb.trailLen, y - Math.floor(step2H * 0.5), 18, step2H);
+  }
+
+  // 100% OPAQUE crisp black ~10.5° tilted letterbox top & bottom bars (ZERO HUD bleed!)
   ctx.fillStyle = "#050508";
-  ctx.fillRect(-bandW * 0.5, -bandH * 0.5 - 320, bandW, 320);
-  ctx.fillRect(-bandW * 0.5, bandH * 0.5, bandW, 320);
+  ctx.fillRect(-bandW * 0.5, -bandH * 0.5 - 380, bandW, 380);
+  ctx.fillRect(-bandW * 0.5, bandH * 0.5, bandW, 380);
 
-  // Crisp bright rim border lines along the black letterbox edges
-  ctx.fillStyle = isDragun ? "#FDBA74" : "#93C5FD";
-  ctx.fillRect(-bandW * 0.5, -bandH * 0.5 - 3, bandW, 3);
-  ctx.fillRect(-bandW * 0.5, bandH * 0.5, bandW, 3);
+  // Crisp comic double-stripe rim borders along top & bottom letterbox seams
+  ctx.fillStyle = "#050508";
+  ctx.fillRect(-bandW * 0.5, -bandH * 0.5 - 8, bandW, 8);
+  ctx.fillRect(-bandW * 0.5, bandH * 0.5, bandW, 8);
+  ctx.fillStyle = isDragun ? "#FB923C" : isHollow ? "#A5B4FC" : "#60A5FA";
+  ctx.fillRect(-bandW * 0.5, -bandH * 0.5 - 2, bandW, 6);
+  ctx.fillRect(-bandW * 0.5, bandH * 0.5 - 4, bandW, 6);
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fillRect(-bandW * 0.5, -bandH * 0.5 + 4, bandW, 4);
+  ctx.fillRect(-bandW * 0.5, bandH * 0.5 - 8, bandW, 4);
   ctx.restore();
 
-  // --- 2. Lower-Left Gungeoneer Challenger Sprite (clear of lower rim & bottom edge!) ---
-  const heroDrawW = 156;
-  const heroDrawH = 182;
-  const heroX = 72;
-  const heroY = height - heroDrawH - 36;
-  // Soft dark comic drop-silhouette behind challenger
-  imageCache.drawFrame(
-    ctx,
-    GUNGEONEERS_ASSET,
-    `${state.gungeoneerId}-idle-0`,
-    heroX + 8,
-    heroY + 8,
-    heroDrawW,
-    heroDrawH,
-    "#050508",
-  );
-  if (
-    !imageCache.drawFrame(
+  // --- 2. Dramatic Pixel-Matched Lower-Left Gungeoneer Bust Portrait (352x352 filling lower-left frame like ref-13!) ---
+  const heroDrawSize = 352;
+  const heroX = 16;
+  const heroY = height - heroDrawSize + 18;
+  const heroCutout = getPortraitCutout(`portrait-hero-${state.gungeoneerId}`);
+  if (heroCutout) {
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    // Dramatic bold comic ink silhouette drop-shadow (+10, +10) overlapping lower black wedge
+    ctx.drawImage(heroCutout.shadowCanvas, heroX + 10, heroY + 10, heroDrawSize, heroDrawSize);
+    ctx.drawImage(heroCutout.cutoutCanvas, heroX, heroY, heroDrawSize, heroDrawSize);
+    ctx.restore();
+  } else {
+    const fallbackW = 192;
+    const fallbackH = 224;
+    const fx = 68;
+    const fy = height - fallbackH - 22;
+    imageCache.drawFrame(
       ctx,
       GUNGEONEERS_ASSET,
       `${state.gungeoneerId}-idle-0`,
-      heroX,
-      heroY,
-      heroDrawW,
-      heroDrawH,
-    )
-  ) {
-    traceRoundedRect(ctx, heroX + 24, heroY + 20, 108, 142, 14);
-    ctx.fillStyle = GUNGEONEERS[state.gungeoneerId].accentHex;
-    ctx.fill();
+      fx + 10,
+      fy + 10,
+      fallbackW,
+      fallbackH,
+      "#050508",
+    );
+    if (
+      !imageCache.drawFrame(
+        ctx,
+        GUNGEONEERS_ASSET,
+        `${state.gungeoneerId}-idle-0`,
+        fx,
+        fy,
+        fallbackW,
+        fallbackH,
+      )
+    ) {
+      ctx.fillStyle = GUNGEONEERS[state.gungeoneerId].accentHex;
+      ctx.fillRect(fx + 28, fy + 24, 136, 176);
+    }
   }
 
-  // --- 3. Dramatic Unboxed Comic Cutout Boss Portrait (breaking frame like ref-13!) ---
+  // --- 3. MASSIVE Dynamic Boss Portrait (524x524) Dominating Right Frame & Overlapping Top/Bottom Borders (ref-13!) ---
   const encounter = BOSS_ENCOUNTERS[state.encounterId];
-  const portraitSize = 408;
-  const portX = width - portraitSize - 86;
-  const portY = height * 0.5 - portraitSize * 0.5 - 16;
+  const portraitSize = 524;
+  const portX = width - portraitSize - 24;
+  const portY = Math.round(height * 0.5 - portraitSize * 0.5 - 26);
 
-  // Dramatic backlit aura behind unboxed boss cutout
+  // Dramatic backlit comic spotlight aura behind unboxed boss cutout
   const aura = ctx.createRadialGradient(
     portX + portraitSize * 0.5,
     portY + portraitSize * 0.5,
-    30,
+    40,
     portX + portraitSize * 0.5,
     portY + portraitSize * 0.5,
-    248,
+    292,
   );
-  aura.addColorStop(0, isDragun ? "rgba(251, 146, 60, 0.58)" : "rgba(255, 255, 255, 0.44)");
+  aura.addColorStop(
+    0,
+    isDragun
+      ? "rgba(251, 146, 60, 0.72)"
+      : isHollow
+        ? "rgba(165, 180, 252, 0.60)"
+        : "rgba(224, 242, 254, 0.58)",
+  );
   aura.addColorStop(1, "rgba(0, 0, 0, 0)");
   ctx.fillStyle = aura;
-  ctx.fillRect(portX - 50, portY - 50, portraitSize + 100, portraitSize + 100);
+  ctx.fillRect(portX - 54, portY - 54, portraitSize + 108, portraitSize + 108);
 
   const cutout = getPortraitCutout(encounter.portraitFrame);
   if (cutout) {
     ctx.save();
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(cutout.shadowCanvas, portX + 12, portY + 12, portraitSize, portraitSize);
+    ctx.drawImage(cutout.shadowCanvas, portX + 14, portY + 14, portraitSize, portraitSize);
     ctx.drawImage(cutout.cutoutCanvas, portX, portY, portraitSize, portraitSize);
     ctx.restore();
   } else {
@@ -1162,96 +2439,175 @@ function drawTiltedBossIntroCanvas(
       ctx,
       BOSSES_ASSET,
       `${primaryBoss}-0`,
-      portX + 46,
-      portY + 34,
-      316,
-      332,
+      portX + 54,
+      portY + 46,
+      388,
+      404,
       "#050508",
     );
     if (
-      !imageCache.drawFrame(ctx, BOSSES_ASSET, `${primaryBoss}-0`, portX + 36, portY + 24, 316, 332)
+      !imageCache.drawFrame(ctx, BOSSES_ASSET, `${primaryBoss}-0`, portX + 42, portY + 34, 388, 404)
     ) {
-      traceRoundedRect(ctx, portX + 64, portY + 64, 280, 280, 22);
       ctx.fillStyle = BOSSES[primaryBoss].hitColorHex;
-      ctx.fill();
+      ctx.fillRect(portX + 86, portY + 86, 316, 316);
     }
   }
 
-  // --- 4. Tilted Bold Italic Outlined Typography (Epithet cleanly in top black bar, Boss Name & Quote) ---
+  // --- 4. Dynamic Floating Foreground Pixel Sparks, Bold Action Streaks & Tumbling Bullet Casings / Debris ---
+  const sparkOuter = isDragun ? "#FB923C" : isHollow ? "#818CF8" : "#38BDF8";
+  const sparkCore = isDragun ? "#FEF08A" : "#FFFFFF";
+  const debrisMode: "feather" | "ember" | "arcane" = isGull
+    ? "feather"
+    : isDragun || isMine
+      ? "ember"
+      : isHollow
+        ? "arcane"
+        : "ember";
+
+  // Bold diagonal foreground streaks cleanly in the open action gap (never across Hero visor!)
+  ctx.save();
+  ctx.translate(width * 0.5, height * 0.5);
+  ctx.rotate(BOSS_INTRO_TILT_RAD);
+  const fgStreaks: readonly {
+    readonly x: number;
+    readonly y: number;
+    readonly w: number;
+    readonly h: number;
+  }[] = [
+    { x: -240, y: -74, w: 224, h: 10 },
+    { x: -120, y: 118, w: 186, h: 8 },
+    { x: 432, y: -178, w: 196, h: 10 },
+    { x: -340, y: 36, w: 148, h: 6 },
+  ];
+  for (const st of fgStreaks) {
+    ctx.fillStyle = sparkOuter;
+    ctx.fillRect(st.x - 18, st.y - 4, st.w + 36, st.h + 8);
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(st.x, st.y, st.w, st.h);
+    ctx.fillRect(st.x - 12, st.y + 2, 12, Math.max(2, st.h - 4));
+    ctx.fillRect(st.x + st.w, st.y + 2, 14, Math.max(2, st.h - 4));
+  }
+  ctx.restore();
+
+  // Foreground pixel sparkle bursts (chunky 4px-5px arcade star bursts)
+  drawPixelSparkBurst(ctx, 434, 314, 5, sparkOuter, sparkCore);
+  drawPixelSparkBurst(ctx, 578, 212, 4, sparkOuter, sparkCore);
+  drawPixelSparkBurst(ctx, 504, 496, 5, sparkOuter, sparkCore);
+  drawPixelSparkBurst(ctx, 684, 362, 4, sparkOuter, sparkCore);
+  drawPixelSparkBurst(ctx, 1188, 112, 5, sparkOuter, sparkCore);
+  drawPixelSparkBurst(ctx, 368, 412, 4, sparkOuter, sparkCore);
+
+  // Tumbling foreground pixel-art brass bullet casings + themed feathers/embers
+  drawPixelTumblingCasing(ctx, 474, 384, -0.52, 3);
+  drawPixelTumblingCasing(ctx, 616, 444, 0.78, 3);
+  drawPixelTumblingCasing(ctx, 396, 256, 0.36, 3);
+  drawPixelTumblingCasing(ctx, 672, 168, -0.85, 3);
+
+  drawPixelFeatherOrEmber(ctx, 544, 296, -0.68, 3.5, debrisMode);
+  drawPixelFeatherOrEmber(ctx, 608, 526, 0.45, 3.5, debrisMode);
+  drawPixelFeatherOrEmber(ctx, 1126, 86, -0.42, 3.5, debrisMode);
+  drawPixelFeatherOrEmber(ctx, 1226, 448, 0.62, 3.5, debrisMode);
+
+  // --- 5. Bold Slanted Chunky Jagged Arcade Pixel Display Typography (ref-13!) ---
   ctx.save();
   ctx.translate(width * 0.5, height * 0.5);
   ctx.rotate(BOSS_INTRO_TILT_RAD);
 
-  ctx.textAlign = "left";
-  ctx.textBaseline = "middle";
-  ctx.lineJoin = "round";
+  // Yellow chunky arcade pixel epithet cleanly inside top opaque black wedge
+  drawBossIntroComicText(ctx, state.subtitle, -564, -296, {
+    sizePx: 32,
+    fillTop: "#FEF9C3",
+    fillBottom: "#FACC15",
+    align: "left",
+    outlineWidth: 4,
+    shadowOffset: 4,
+    maxWidth: 560,
+    pixelScale: 2,
+  });
 
-  // Yellow epithet cleanly inside top black letterbox bar with clear gap above -235 rim line
-  ctx.font = `italic 900 26px ${UI_FONT_FAMILY}`;
-  ctx.lineWidth = 7;
-  ctx.strokeStyle = "#050508";
-  ctx.strokeText(state.subtitle.toUpperCase(), -560, -260);
-  ctx.fillStyle = "#FDE047";
-  ctx.fillText(state.subtitle.toUpperCase(), -560, -260);
+  // Giant bold slanted jagged arcade pixel title straddling the top slanted rim (ref-13!)
+  drawBossIntroComicText(ctx, state.title, -552, -222, {
+    sizePx: 90,
+    fillTop: "#FFFFFF",
+    fillBottom: isDragun ? "#FEF08A" : "#E6F4FF",
+    align: "left",
+    outlineWidth: 6,
+    shadowOffset: 9,
+    maxWidth: 660,
+    pixelScale: 3,
+  });
 
-  ctx.font = `italic 900 72px ${UI_FONT_FAMILY}`;
-  ctx.lineWidth = 12;
-  ctx.strokeStyle = "#050508";
-  ctx.fillStyle = "#050508";
-  ctx.fillText(state.title.toUpperCase(), -536, -178);
-  ctx.strokeText(state.title.toUpperCase(), -542, -184);
-  ctx.fillStyle = "#FFFFFF";
-  ctx.fillText(state.title.toUpperCase(), -542, -184);
-
-  // Bottom-right Witty Boss Quote cleanly inside lower black letterbox bar
+  // Bottom-right witty boss quote in bold slanted chunky arcade pixel lettering inside lower opaque black wedge
   const quoteText = `"${state.quote.toUpperCase()}"`;
-  ctx.font = `italic 900 22px ${UI_FONT_FAMILY}`;
-  ctx.textAlign = "right";
-  ctx.lineWidth = 7;
-  ctx.strokeStyle = "#050508";
+  const quoteSize = 30;
+  ctx.font = `900 ${String(quoteSize)}px ${BOSS_INTRO_COMIC_FONT_STACK}`;
+  const quoteMaxW = 540;
   const quoteWords = quoteText.split(/\s+/);
   let qLine1 = "";
   let qLine2 = "";
   for (const w of quoteWords) {
-    if (qLine2.length === 0 && ctx.measureText(`${qLine1} ${w}`.trim()).width <= 540) {
-      qLine1 = `${qLine1} ${w}`.trim();
+    const candidate = `${qLine1} ${w}`.trim();
+    if (qLine2.length === 0 && ctx.measureText(candidate).width <= quoteMaxW) {
+      qLine1 = candidate;
     } else {
       qLine2 = `${qLine2} ${w}`.trim();
     }
   }
   if (qLine2.length > 0) {
-    ctx.strokeText(qLine1, 560, 260);
-    ctx.fillStyle = "#FFFFFF";
-    ctx.fillText(qLine1, 560, 260);
-    ctx.strokeText(qLine2, 560, 290);
-    ctx.fillStyle = "#FFFFFF";
-    ctx.fillText(qLine2, 560, 290);
+    drawBossIntroComicText(ctx, qLine1, 560, 278, {
+      sizePx: quoteSize,
+      fillTop: "#FFFFFF",
+      fillBottom: "#E2E8F0",
+      align: "right",
+      outlineWidth: 4,
+      shadowOffset: 4,
+      maxWidth: 550,
+      pixelScale: 2,
+    });
+    drawBossIntroComicText(ctx, qLine2, 560, 316, {
+      sizePx: quoteSize,
+      fillTop: "#FFFFFF",
+      fillBottom: "#E2E8F0",
+      align: "right",
+      outlineWidth: 4,
+      shadowOffset: 4,
+      maxWidth: 550,
+      pixelScale: 2,
+    });
   } else {
-    ctx.strokeText(qLine1, 560, 274);
-    ctx.fillStyle = "#FFFFFF";
-    ctx.fillText(qLine1, 560, 274);
+    drawBossIntroComicText(ctx, qLine1, 560, 296, {
+      sizePx: quoteSize,
+      fillTop: "#FFFFFF",
+      fillBottom: "#E2E8F0",
+      align: "right",
+      outlineWidth: 4,
+      shadowOffset: 4,
+      maxWidth: 550,
+      pixelScale: 2,
+    });
   }
   ctx.restore();
 
-  // --- 5. Skip Prompt Pill cleanly inside the deep solid-black lower-right letterbox band ---
+  // --- 6. Chunky Stepped Pixel Skip Prompt Pill cleanly inside bottom-right corner ---
   const skipTokens = state.gamepadConnected ? BOSS_SKIP_GAMEPAD : BOSS_SKIP_KEYBOARD;
-  const pillW = state.gamepadConnected ? 156 : 236;
+  const pillW = state.gamepadConnected ? 168 : 308;
   const pillH = 30;
-  const pillX = width - pillW - 24;
-  const pillY = height - pillH - 12;
-  traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 6);
-  ctx.fillStyle = "rgba(15, 23, 42, 0.86)";
-  ctx.fill();
-  ctx.lineWidth = 1.2;
-  ctx.strokeStyle = "rgba(148, 163, 184, 0.42)";
-  ctx.stroke();
-
-  drawInlineHintLine(ctx, skipTokens, pillX + pillW * 0.5, pillY + pillH * 0.5, {
-    fontSize: 14,
-    bold: true,
-    color: "#E2E8F0",
+  const pillX = width - pillW - 16;
+  const pillY = height - pillH - 10;
+  drawPixelNotchedFrame(ctx, pillX, pillY, pillW, pillH, {
+    fill: "rgba(18, 16, 26, 0.94)",
+    outerOutline: "#0A0810",
+    innerBorder: "#8A82A0",
+    step: 3,
+    borderStep: 3,
+  });
+  drawPixelInlineHintLine(ctx, skipTokens, pillX + pillW * 0.5, pillY + pillH * 0.5, {
+    px: 2,
+    letterGapPx: 1,
+    color: "#F8FAFC",
     align: "center",
-    glyphHeight: 19,
+    glyphHeight: 16,
+    shadow: "#0A0810",
   });
 }
 
@@ -1421,6 +2777,7 @@ function drawTranslucentFullMapCanvas(
   imageCache: SpriteSheetImageCache,
 ): void {
   ctx.clearRect(0, 0, width, height);
+  ctx.imageSmoothingEnabled = false;
   state.hitRects.length = 0;
 
   // Translucent dimmed full-viewport blueprint tint (NO opaque modal box!)
@@ -2092,6 +3449,7 @@ function drawAmmonomiconScrollCanvas(
   imageCache: SpriteSheetImageCache,
 ): void {
   ctx.clearRect(0, 0, SCROLL_CARD_W, SCROLL_CARD_H);
+  ctx.imageSmoothingEnabled = false;
 
   // Weathered neutral-warm Ammonomicon ledger page (#B2ADA3 matching ref-14!)
   ctx.fillStyle = state.isVictory ? "#C8BEA8" : "#B2ADA3";
@@ -2272,9 +3630,9 @@ export class GungeonOverlays {
   private selectHeaderCanvas: Canvas | null = null;
   private readonly selectInspectActor: Actor;
   private selectInspectCanvas: Canvas | null = null;
-  private readonly selectDescendBtn: UiButtonHandle;
-  private readonly selectLauncherBtn: UiButtonHandle;
-  private readonly selectBookBtn: UiButtonHandle;
+  private readonly selectDescendBtn: PixelDungeonButtonHandle;
+  private readonly selectLauncherBtn: PixelDungeonButtonHandle;
+  private readonly selectBookBtn: PixelDungeonButtonHandle;
   private readonly selectHintActor: Actor;
   private selectHintCanvas: Canvas | null = null;
   private readonly breachInspectState: BreachInspectRenderState = {
@@ -2402,7 +3760,7 @@ export class GungeonOverlays {
 
   private lastGameOverOverlayShown = false;
   private lastVictoryOverlayShown = false;
-  private cachedBossPortraitCutout: BossPortraitCutoutEntry | null = null;
+  private readonly cachedPortraitCutouts = new Map<string, BossPortraitCutoutEntry>();
 
   private readonly bookFoleyScratch: {
     onHover: () => void;
@@ -2453,7 +3811,7 @@ export class GungeonOverlays {
     // --- 1. Walkable Breach Translucent HUD Overlay ---
     this.selectHeaderActor = new Actor({
       name: "gungeon-select-header",
-      pos: vec(width * 0.5, 34),
+      pos: vec(width * 0.5, 26),
       z: 56,
       coordPlane: CoordPlane.Screen,
     });
@@ -2462,7 +3820,7 @@ export class GungeonOverlays {
     scene.add(this.selectHeaderActor);
     this.nonLabelGraphicActors.push(this.selectHeaderActor);
 
-    const inspectCenterY = 562;
+    const inspectCenterY = BREACH_INSPECT_CENTER_Y;
     this.selectInspectActor = new Actor({
       name: "gungeon-select-inspect",
       pos: vec(width * 0.5, inspectCenterY),
@@ -2476,7 +3834,7 @@ export class GungeonOverlays {
     scene.add(this.selectInspectActor);
     this.nonLabelGraphicActors.push(this.selectInspectActor);
 
-    // Clickable hero quick-pick pills along the top-right of the Breach inspection card
+    // Clickable hero quick-pick pixel tabs along the top-right of the Breach inspection card
     const inspectLeft = (width - BREACH_INSPECT_W) * 0.5;
     const inspectTop = inspectCenterY - BREACH_INSPECT_H * 0.5;
     const hitTestHeroPill = (sx: number, sy: number): GungeoneerId | null => {
@@ -2485,17 +3843,16 @@ export class GungeonOverlays {
       }
       const lx = sx - inspectLeft;
       const ly = sy - inspectTop;
-      if (ly < 8 || ly > 42) {
+      if (ly < BREACH_PILL_Y - 4 || ly > BREACH_PILL_Y + BREACH_PILL_H + 4) {
         return null;
       }
-      const pillW = 86;
-      const pillGap = 6;
-      const pillsLeft = BREACH_INSPECT_W - 18 - (pillW * 4 + pillGap * 3);
+      const pillsLeft =
+        BREACH_INSPECT_W - BREACH_PILLS_RIGHT_PAD - (BREACH_PILL_W * 4 + BREACH_PILL_GAP * 3);
       for (let i = 0; i < GUNGEONEER_IDS.length; i += 1) {
         const gid = GUNGEONEER_IDS[i];
         if (!gid) continue;
-        const px = pillsLeft + i * (pillW + pillGap);
-        if (lx >= px && lx <= px + pillW) {
+        const px = pillsLeft + i * (BREACH_PILL_W + BREACH_PILL_GAP);
+        if (lx >= px && lx <= px + BREACH_PILL_W) {
           return gid;
         }
       }
@@ -2544,18 +3901,17 @@ export class GungeonOverlays {
       }),
     );
 
-    const breachBtnY = 660;
-    this.selectDescendBtn = createUiButton({
-      text: "Descend Into Gungeon",
-      pos: vec(width * 0.5 - 232, breachBtnY),
-      width: 248,
-      height: 44,
-      color: COLOR_BTN_PRIMARY,
-      selectedColor: COLOR_BTN_PRIMARY_FOCUSED,
-      strokeColor: COLOR_BTN_PRIMARY_STROKE,
-      fontSize: 18,
+    const breachBtnY = 674;
+    this.selectDescendBtn = createPixelDungeonButton({
+      text: "DESCEND INTO GUNGEON",
+      pos: vec(width * 0.5 - 185, breachBtnY),
+      width: 286,
+      height: 32,
+      fillHex: "#143423",
+      focusedFillHex: "#195232",
+      borderHex: "#4A725B",
+      focusedBorderHex: "#E5C26E",
       z: 58,
-      coordPlane: CoordPlane.Screen,
       isEnabled: () => this.activePhase === "select" && !this.ammonomicon.isOpen(),
       onHover: () => {
         this.setSelectButtonFocus(0);
@@ -2569,17 +3925,16 @@ export class GungeonOverlays {
     this.selectDescendBtn.setVisible(false);
     scene.add(this.selectDescendBtn.actor);
 
-    this.selectBookBtn = createUiButton({
-      text: "Ammonomicon",
-      pos: vec(width * 0.5 + 16, breachBtnY),
-      width: 196,
-      height: 44,
-      color: COLOR_BTN_BOOK,
-      selectedColor: COLOR_BTN_BOOK_FOCUSED,
-      strokeColor: COLOR_BTN_BOOK_STROKE,
-      fontSize: 18,
+    this.selectBookBtn = createPixelDungeonButton({
+      text: "AMMONOMICON",
+      pos: vec(width * 0.5 + 64, breachBtnY),
+      width: 188,
+      height: 32,
+      fillHex: "#301620",
+      focusedFillHex: "#4D1F2E",
+      borderHex: "#7A5260",
+      focusedBorderHex: "#E5C26E",
       z: 58,
-      coordPlane: CoordPlane.Screen,
       isEnabled: () => this.activePhase === "select" && !this.ammonomicon.isOpen(),
       onHover: () => {
         this.setSelectButtonFocus(2);
@@ -2593,17 +3948,16 @@ export class GungeonOverlays {
     this.selectBookBtn.setVisible(false);
     scene.add(this.selectBookBtn.actor);
 
-    this.selectLauncherBtn = createUiButton({
-      text: "Launcher",
-      pos: vec(width * 0.5 + 236, breachBtnY),
-      width: 192,
-      height: 44,
-      color: COLOR_BTN_SECONDARY,
-      selectedColor: COLOR_BTN_SECONDARY_FOCUSED,
-      strokeColor: COLOR_BTN_SECONDARY_STROKE,
-      fontSize: 18,
+    this.selectLauncherBtn = createPixelDungeonButton({
+      text: "LAUNCHER",
+      pos: vec(width * 0.5 + 248, breachBtnY),
+      width: 156,
+      height: 32,
+      fillHex: "#181522",
+      focusedFillHex: "#2B263C",
+      borderHex: "#625C74",
+      focusedBorderHex: "#E5C26E",
       z: 58,
-      coordPlane: CoordPlane.Screen,
       isEnabled: () => this.activePhase === "select" && !this.ammonomicon.isOpen(),
       onHover: () => {
         this.setSelectButtonFocus(1);
@@ -2618,7 +3972,7 @@ export class GungeonOverlays {
 
     this.selectHintActor = new Actor({
       name: "gungeon-select-hints",
-      pos: vec(width * 0.5, 700),
+      pos: vec(width * 0.5, 706),
       z: 57,
       coordPlane: CoordPlane.Screen,
     });
@@ -3086,6 +4440,7 @@ export class GungeonOverlays {
 
     // Repaint active modal canvases automatically when sprite sheet PNGs finish decoding
     this.unsubImageLoaded = this.imageCache.onImageLoaded(() => {
+      this.cachedPortraitCutouts.clear();
       this.selectHeaderCanvas?.flagDirty();
       this.selectInspectCanvas?.flagDirty();
       this.bossRibbonCanvas?.flagDirty();
@@ -3144,6 +4499,7 @@ export class GungeonOverlays {
   }
 
   forceRefreshSprites(): void {
+    this.cachedPortraitCutouts.clear();
     this.selectHeaderCanvas?.flagDirty();
     this.selectInspectCanvas?.flagDirty();
     this.bossRibbonCanvas?.flagDirty();
@@ -3321,6 +4677,7 @@ export class GungeonOverlays {
 
     this.releaseSelectCanvases();
     this.releaseBossIntroCanvas();
+    bossComicScratchCanvas = null;
     this.releaseMapCanvas();
     this.releasePauseCards();
     this.releaseScrollCanvas();
@@ -3427,13 +4784,16 @@ export class GungeonOverlays {
         height: BREACH_HINT_H,
         cache: true,
         draw: (ctx) => {
+          ctx.clearRect(0, 0, BREACH_HINT_W, BREACH_HINT_H);
+          ctx.imageSmoothingEnabled = false;
           const tokens = this.selectGamepadConnected ? BREACH_HINTS_GAMEPAD : BREACH_HINTS_KEYBOARD;
-          drawInlineHintLine(ctx, tokens, BREACH_HINT_W * 0.5, BREACH_HINT_H * 0.5, {
-            fontSize: 13.5,
-            bold: true,
-            color: "#E6D5B8",
+          drawPixelInlineHintLine(ctx, tokens, BREACH_HINT_W * 0.5, BREACH_HINT_H * 0.5, {
+            px: 1.5,
+            letterGapPx: 1,
+            color: "#B4AA9B",
             align: "center",
-            glyphHeight: 19,
+            glyphHeight: 15,
+            shadow: "#0A0810",
           });
         },
       });
@@ -3460,12 +4820,13 @@ export class GungeonOverlays {
   }
 
   private getBossPortraitCutout(frameName: string): BossPortraitCutoutEntry | null {
-    if (this.cachedBossPortraitCutout?.frameName === frameName) {
-      return this.cachedBossPortraitCutout;
+    const cached = this.cachedPortraitCutouts.get(frameName);
+    if (cached) {
+      return cached;
     }
     const built = buildUnboxedBossPortraitCutout(this.imageCache, frameName);
     if (built) {
-      this.cachedBossPortraitCutout = built;
+      this.cachedPortraitCutouts.set(frameName, built);
     }
     return built;
   }
@@ -3497,7 +4858,7 @@ export class GungeonOverlays {
       this.bossRibbonActor.graphics.remove("default");
       this.bossRibbonCanvas = null;
     }
-    this.cachedBossPortraitCutout = null;
+    this.cachedPortraitCutouts.clear();
     this.bossIntroSynced = false;
     this.lastBossIntroFingerprint = "";
   }

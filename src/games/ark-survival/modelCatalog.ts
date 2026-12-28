@@ -54,7 +54,6 @@ interface CatalogEntrySpec {
   readonly id: ArkModelId;
   readonly asset: CompiledModelAsset;
   readonly maxSimultaneousLights: number;
-  readonly preservePbr?: boolean;
 }
 
 const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
@@ -70,32 +69,27 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "anky", asset: ANKY_MODEL, maxSimultaneousLights: 4 },
   { id: "carno", asset: CARNO_MODEL, maxSimultaneousLights: 4 },
   { id: "megalodon", asset: MEGALODON_MODEL, maxSimultaneousLights: 4 },
-  // Iconic landmarks, ruins & placed structures/stations (4-light budget; metallic pieces preserve PBR IBL)
-  { id: "alien-obelisk", asset: ALIEN_OBELISK_MODEL, maxSimultaneousLights: 4, preservePbr: true },
-  { id: "supply-beacon", asset: SUPPLY_BEACON_MODEL, maxSimultaneousLights: 4, preservePbr: true },
+  // Iconic landmarks, ruins & placed structures/stations (4-light budget, full UV-PBR preserved)
+  { id: "alien-obelisk", asset: ALIEN_OBELISK_MODEL, maxSimultaneousLights: 4 },
+  { id: "supply-beacon", asset: SUPPLY_BEACON_MODEL, maxSimultaneousLights: 4 },
   { id: "explorer-note", asset: EXPLORER_NOTE_MODEL, maxSimultaneousLights: 4 },
   { id: "campfire", asset: CAMPFIRE_MODEL, maxSimultaneousLights: 4 },
   { id: "thatch-hut", asset: THATCH_HUT_MODEL, maxSimultaneousLights: 4 },
   { id: "wood-shelter", asset: WOOD_SHELTER_MODEL, maxSimultaneousLights: 4 },
   { id: "storage-box", asset: STORAGE_BOX_MODEL, maxSimultaneousLights: 4 },
   { id: "mortar-pestle", asset: MORTAR_PESTLE_MODEL, maxSimultaneousLights: 4 },
-  {
-    id: "refining-forge",
-    asset: REFINING_FORGE_MODEL,
-    maxSimultaneousLights: 4,
-    preservePbr: true,
-  },
-  { id: "smithy", asset: SMITHY_MODEL, maxSimultaneousLights: 4, preservePbr: true },
+  { id: "refining-forge", asset: REFINING_FORGE_MODEL, maxSimultaneousLights: 4 },
+  { id: "smithy", asset: SMITHY_MODEL, maxSimultaneousLights: 4 },
   // ThinInstance-batched tropical foliage & rocks (4-light budget so boulders/palms/bushes catch warm campfire & torch light)
   { id: "palm-tree", asset: PALM_TREE_MODEL, maxSimultaneousLights: 4 },
   { id: "jungle-tree", asset: JUNGLE_TREE_MODEL, maxSimultaneousLights: 4 },
   { id: "island-boulder", asset: ISLAND_BOULDER_MODEL, maxSimultaneousLights: 4 },
   { id: "berry-bush", asset: BERRY_BUSH_MODEL, maxSimultaneousLights: 4 },
-  // 10 First-person primitive-to-metal survival tools (4-light budget)
+  // 10 First-person primitive-to-metal survival tools (4-light budget, full UV-PBR preserved)
   { id: "stone-pick", asset: STONE_PICK_MODEL, maxSimultaneousLights: 4 },
   { id: "stone-hatchet", asset: STONE_HATCHET_MODEL, maxSimultaneousLights: 4 },
-  { id: "metal-pick", asset: METAL_PICK_MODEL, maxSimultaneousLights: 4, preservePbr: true },
-  { id: "metal-hatchet", asset: METAL_HATCHET_MODEL, maxSimultaneousLights: 4, preservePbr: true },
+  { id: "metal-pick", asset: METAL_PICK_MODEL, maxSimultaneousLights: 4 },
+  { id: "metal-hatchet", asset: METAL_HATCHET_MODEL, maxSimultaneousLights: 4 },
   { id: "wooden-spear", asset: WOODEN_SPEAR_MODEL, maxSimultaneousLights: 4 },
   { id: "wooden-club", asset: WOODEN_CLUB_MODEL, maxSimultaneousLights: 4 },
   { id: "slingshot", asset: SLINGSHOT_MODEL, maxSimultaneousLights: 4 },
@@ -105,6 +99,7 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
 ];
 
 export const ARK_MODEL_IDS: readonly ArkModelId[] = CATALOG_SPECS.map((spec) => spec.id);
+export const MAX_CONCURRENT_MODEL_LOADS = 6;
 
 const METALLIC_LANDMARK_IDS: ReadonlySet<ArkModelId> = new Set([
   "alien-obelisk",
@@ -116,11 +111,18 @@ const METALLIC_LANDMARK_IDS: ReadonlySet<ArkModelId> = new Set([
 ]);
 
 const THATCH_MAX_ALBEDO_CHANNEL = 0.72;
+const THATCH_TEXTURED_MAX_ALBEDO_CHANNEL = 0.84;
+const PBR_ORGANIC_ENV_INTENSITY = 1.12;
+const PBR_METALLIC_ENV_INTENSITY = 1.2;
+const PURE_EMISSIVE_NAME_PATTERN = /flame|plasma|core|holo/i;
+const PURE_EMISSIVE_INTENSITY_THRESHOLD = 1.5;
 const EMPTY_ANIMATIONS: readonly string[] = [];
 
 interface PbrLikeMaterial extends Material {
   usePhysicalLightFalloff?: boolean;
   disableLighting?: boolean;
+  unlit?: boolean;
+  emissiveIntensity?: number;
   maxSimultaneousLights?: number;
   metallic?: number | null;
   roughness?: number | null;
@@ -131,11 +133,50 @@ interface PbrLikeMaterial extends Material {
   ambientColor?: Color3;
   emissiveColor?: Color3;
   environmentIntensity?: number;
+  albedoTexture?: unknown;
+  bumpTexture?: unknown;
+  metallicTexture?: unknown;
+  emissiveTexture?: unknown;
+  ambientTexture?: unknown;
+  opacityTexture?: unknown;
+}
+
+function hasPbrSurfaceTextures(mat: PbrLikeMaterial): boolean {
+  return Boolean(mat.albedoTexture || mat.bumpTexture || mat.metallicTexture || mat.ambientTexture);
+}
+
+function hasEmissiveEnabled(mat: PbrLikeMaterial): boolean {
+  const em = mat.emissiveColor;
+  const hasBrightColor = Boolean(em && Math.max(em.r, em.g, em.b) > 0.01);
+  if (mat.emissiveTexture) {
+    return !em || hasBrightColor;
+  }
+  return hasBrightColor;
+}
+
+function isPureEmissivePbr(mat: PbrLikeMaterial): boolean {
+  if (!("unlit" in mat) || !hasEmissiveEnabled(mat)) {
+    return false;
+  }
+  if (
+    typeof mat.emissiveIntensity === "number" &&
+    mat.emissiveIntensity >= PURE_EMISSIVE_INTENSITY_THRESHOLD
+  ) {
+    return true;
+  }
+  return PURE_EMISSIVE_NAME_PATTERN.test(mat.name);
 }
 
 function isPureEmissive(mat: PbrLikeMaterial): boolean {
-  if (mat.disableLighting === true) {
+  if (mat.disableLighting === true || mat.unlit === true) {
     return true;
+  }
+  if (isPureEmissivePbr(mat)) {
+    return true;
+  }
+  // Lit PBR surfaces carrying albedo/normal/ORM maps with emissive circuit accents remain lit
+  if (hasPbrSurfaceTextures(mat)) {
+    return false;
   }
   const em = mat.emissiveColor;
   return Boolean(em && Math.max(em.r, em.g, em.b) > 0.35);
@@ -151,7 +192,22 @@ function clampColorMaxChannel(color: Color3, maxAllowed: number): void {
 
 function normalizeMaterialForScene(material: Material, id: ArkModelId): void {
   const mat = material as PbrLikeMaterial;
-  const emissiveOnly = isPureEmissive(mat);
+  const pureEmissivePbr = isPureEmissivePbr(mat);
+  const emissiveOnly = pureEmissivePbr || isPureEmissive(mat);
+  const hasOrmTexture = Boolean(mat.metallicTexture);
+  const hasAlbedoTexture = Boolean(mat.albedoTexture);
+
+  // Pure flame/plasma/core/holo PBR emissives skip 4-light directional/point shader work
+  // and stay frozen while preserving their authored emissive texture + intensity glow.
+  if (pureEmissivePbr) {
+    if (material.isFrozen) {
+      material.unfreeze();
+    }
+    mat.unlit = true;
+    material.freeze();
+    return;
+  }
+
   if ("usePhysicalLightFalloff" in mat) {
     mat.usePhysicalLightFalloff = false;
   }
@@ -165,17 +221,25 @@ function normalizeMaterialForScene(material: Material, id: ArkModelId): void {
     if (typeof mat.maxSimultaneousLights === "number" && mat.maxSimultaneousLights < 4) {
       mat.maxSimultaneousLights = 4;
     }
+    if (typeof mat.environmentIntensity === "number") {
+      mat.environmentIntensity = METALLIC_LANDMARK_IDS.has(id)
+        ? PBR_METALLIC_ENV_INTENSITY
+        : PBR_ORGANIC_ENV_INTENSITY;
+    }
   }
 
-  // Keep thatch-hut warm straw albedo normalized <= 0.72 so night campfire light never clips yellow
+  // Keep thatch-hut warm straw albedo normalized so night campfire light never clips yellow
   if (id === "thatch-hut" && !emissiveOnly) {
+    const maxThatchCh = hasAlbedoTexture
+      ? THATCH_TEXTURED_MAX_ALBEDO_CHANNEL
+      : THATCH_MAX_ALBEDO_CHANNEL;
     if (mat.albedoColor) {
-      clampColorMaxChannel(mat.albedoColor, THATCH_MAX_ALBEDO_CHANNEL);
+      clampColorMaxChannel(mat.albedoColor, maxThatchCh);
     }
     if (mat.diffuseColor) {
       clampColorMaxChannel(mat.diffuseColor, THATCH_MAX_ALBEDO_CHANNEL);
     }
-    if (typeof mat.roughness === "number" && mat.roughness < 0.82) {
+    if (!hasOrmTexture && typeof mat.roughness === "number" && mat.roughness < 0.82) {
       mat.roughness = 0.82;
     }
     if (mat.specularColor) {
@@ -183,9 +247,9 @@ function normalizeMaterialForScene(material: Material, id: ArkModelId): void {
     }
   }
 
-  // Keep island boulders matte so sunlit coastal limestone facets never blow out neon-yellow
+  // Keep untextured island boulders matte so sunlit coastal limestone facets never blow out neon-yellow
   if (id === "island-boulder" && !emissiveOnly) {
-    if (typeof mat.roughness === "number" && mat.roughness < 0.88) {
+    if (!hasOrmTexture && typeof mat.roughness === "number" && mat.roughness < 0.88) {
       mat.roughness = 0.88;
     }
     if (mat.specularColor) {
@@ -196,16 +260,18 @@ function normalizeMaterialForScene(material: Material, id: ArkModelId): void {
     }
   }
 
-  // Lift dark gunmetal/iron PBR/Standard response on metallic landmarks, metal stations & tools
-  // so architectural ribbing & forged steel blades read crisply across day, fog, and night skies.
+  // Lift textureless dark gunmetal/iron fallback response on metallic landmarks, metal stations & tools;
+  // when UV-PBR ORM/albedo textures are embedded, preserve authored metallic/roughness & albedo maps intact.
   if (METALLIC_LANDMARK_IDS.has(id) && !emissiveOnly) {
-    if (typeof mat.metallic === "number" && mat.metallic > 0.36) {
-      mat.metallic = 0.36;
+    if (!hasOrmTexture) {
+      if (typeof mat.metallic === "number" && mat.metallic > 0.36) {
+        mat.metallic = 0.36;
+      }
+      if (typeof mat.roughness === "number" && mat.roughness < 0.36) {
+        mat.roughness = 0.36;
+      }
     }
-    if (typeof mat.roughness === "number" && mat.roughness < 0.36) {
-      mat.roughness = 0.36;
-    }
-    if (mat.albedoColor) {
+    if (!hasAlbedoTexture && mat.albedoColor) {
       const maxCh = Math.max(mat.albedoColor.r, mat.albedoColor.g, mat.albedoColor.b);
       if (maxCh < 0.32) {
         mat.albedoColor.set(
@@ -232,12 +298,13 @@ function normalizeMaterialForScene(material: Material, id: ArkModelId): void {
         Math.max(mat.ambientColor.b, 0.22),
       );
     }
-    if (typeof mat.environmentIntensity === "number") {
-      mat.environmentIntensity = Math.max(mat.environmentIntensity, 1.25);
-    }
   }
 
-  if ("disableLighting" in mat && mat.disableLighting === true && !material.isFrozen) {
+  if (
+    (("disableLighting" in mat && mat.disableLighting === true) ||
+      ("unlit" in mat && mat.unlit === true)) &&
+    !material.isFrozen
+  ) {
     material.freeze();
   }
 }
@@ -272,7 +339,7 @@ export class ArkModelCatalog {
         spec.id,
         createManagedModelAsset(spec.asset, scene, {
           maxSimultaneousLights: spec.maxSimultaneousLights,
-          ...(spec.preservePbr ? { optimizeTexturelessPbr: false } : {}),
+          optimizeTexturelessPbr: false,
           ...(options.loader ? { loader: options.loader } : {}),
         }),
       );
@@ -378,18 +445,30 @@ export class ArkModelCatalog {
       return;
     }
 
-    await Promise.all(
-      ARK_MODEL_IDS.map(async (id) => {
-        if (this.isInactive()) {
+    let nextIndex = 0;
+    const workerCount = Math.min(MAX_CONCURRENT_MODEL_LOADS, ARK_MODEL_IDS.length);
+
+    const runWorker = async (): Promise<void> => {
+      while (!this.isInactive()) {
+        const index = nextIndex;
+        if (index >= ARK_MODEL_IDS.length) {
           return;
+        }
+        nextIndex = index + 1;
+        const id = ARK_MODEL_IDS[index];
+        if (!id) {
+          continue;
         }
         const managed = this.assets.get(id);
         if (!managed) {
-          return;
+          continue;
         }
         const ok = await managed.ensureLoaded();
-        if (!ok || this.isInactive()) {
+        if (this.isInactive()) {
           return;
+        }
+        if (!ok) {
+          continue;
         }
         const container = managed.getContainer();
         if (container) {
@@ -404,8 +483,14 @@ export class ArkModelCatalog {
           }
         }
         this.loadedIds.add(id);
-      }),
-    );
+      }
+    };
+
+    const workers: Promise<void>[] = [];
+    for (let i = 0; i < workerCount; i += 1) {
+      workers.push(runWorker());
+    }
+    await Promise.all(workers);
 
     if (this.isInactive()) {
       return;

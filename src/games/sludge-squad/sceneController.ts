@@ -7,6 +7,7 @@ import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { Viewport } from "@babylonjs/core/Maths/math.viewport";
 import type { SubMesh } from "@babylonjs/core/Meshes/subMesh";
+import type { Observer } from "@babylonjs/core/Misc/observable";
 import type { Scene } from "@babylonjs/core/scene";
 import type { GameDebugHandle } from "../../shared/debug.ts";
 import { isXboxHostApp } from "../../shared/hostBridge.ts";
@@ -105,6 +106,83 @@ const ADS_LOOK_MULT = 0.56;
 const SNIPER_ADS_LOOK_MULT = 0.34;
 const PLAYER_SUPPORT_RADIUS = 0.55;
 const MAX_DEBUG_EXPLOSIONS = 12;
+const PERF_SAMPLE_RING_CAPACITY = 2400;
+
+export interface SludgePerfSample {
+  readonly rafDeltaMs: number;
+  readonly mainThreadMs: number;
+  readonly renderWorkMs: number;
+  readonly updateWorkMs: number;
+  readonly drawCalls: number;
+  readonly activeTriangles: number;
+  readonly activeLights: number;
+}
+
+interface SludgePerfPercentiles {
+  readonly p50: number;
+  readonly p95: number;
+  readonly max: number;
+}
+
+export interface SludgePerfSampleReport {
+  readonly sampling: boolean;
+  readonly count: number;
+  readonly capacity: number;
+  readonly framesOver33Ms: number;
+  readonly rafDeltaMs: SludgePerfPercentiles;
+  readonly mainThreadMs: SludgePerfPercentiles;
+  readonly renderWorkMs: SludgePerfPercentiles;
+  readonly drawCalls: SludgePerfPercentiles;
+  readonly activeTriangles: SludgePerfPercentiles;
+  readonly activeLightsMax: number;
+  readonly decodedTextureBytes: number;
+  readonly decodedTextureMB: number;
+  readonly webglRenderer: string | null;
+  readonly coldLoadMs: number | null;
+  readonly samples: readonly SludgePerfSample[];
+}
+
+function nowPerfMs(): number {
+  return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
+
+function computePercentiles(values: readonly number[]): SludgePerfPercentiles {
+  if (values.length === 0) {
+    return { p50: 0, p95: 0, max: 0 };
+  }
+  const sorted = [...values].sort((a, b) => a - b);
+  const lastIdx = sorted.length - 1;
+  const p50 = sorted[Math.min(lastIdx, Math.floor(lastIdx * 0.5))] ?? 0;
+  const p95 = sorted[Math.min(lastIdx, Math.floor(lastIdx * 0.95))] ?? 0;
+  const max = sorted[lastIdx] ?? 0;
+  return {
+    p50: Number(p50.toFixed(3)),
+    p95: Number(p95.toFixed(3)),
+    max: Number(max.toFixed(3)),
+  };
+}
+
+function readWebglRendererString(scene: Scene): string | null {
+  try {
+    const engine = scene.getEngine();
+    const gl = Reflect.get(engine, "_gl") as WebGLRenderingContext | WebGL2RenderingContext | null;
+    if (!gl || typeof gl.getParameter !== "function") {
+      return null;
+    }
+    const debugExt =
+      typeof gl.getExtension === "function" ? gl.getExtension("WEBGL_debug_renderer_info") : null;
+    if (debugExt && typeof debugExt.UNMASKED_RENDERER_WEBGL === "number") {
+      const unmasked: unknown = gl.getParameter(debugExt.UNMASKED_RENDERER_WEBGL);
+      if (typeof unmasked === "string" && unmasked.length > 0) {
+        return unmasked;
+      }
+    }
+    const renderer: unknown = gl.getParameter(gl.RENDERER);
+    return typeof renderer === "string" && renderer.length > 0 ? renderer : null;
+  } catch {
+    return null;
+  }
+}
 
 const PROGRESSIVE_ZOMBIE_KINDS = [
   "roamer",
@@ -174,6 +252,7 @@ export interface SludgeSquadSceneControllerOptions {
   readonly startInTitle?: boolean;
   readonly progressiveLoading?: boolean;
   readonly yieldFrame?: () => Promise<void>;
+  readonly mountStartMs?: number;
 }
 
 interface ShaderWarmupCapable {
@@ -486,6 +565,35 @@ export class SludgeSquadSceneController {
   private readonly context: CustomGameContext;
   private readonly storage: StorageLike | null;
   private readonly customYieldFrame: (() => Promise<void>) | undefined;
+  private readonly mountStartMs: number;
+  private readonly webglRenderer: string | null;
+  private coldLoadMs: number | null = null;
+  private beforeRenderObserver: Observer<Scene> | null = null;
+  private afterRenderObserver: Observer<Scene> | null = null;
+  private frameUpdateStartMs = 0;
+  private frameBeforeRenderMs = 0;
+  private lastFrameStartMs = 0;
+  private pendingRafDeltaMs = 0;
+  private lastFrameWorkMs = 0;
+  private lastUpdateWorkMs = 0;
+  private pendingUpdateWorkMs = 0;
+  private lastMainThreadWorkMs = 0;
+  private lastRafDeltaMs = 0;
+  private perfRafProbeId: number | null = null;
+  private lastRafTimestampMs = 0;
+  private latestRafTimestampDeltaMs = 0;
+  private hasRafTimestampDelta = false;
+  private perfSamplingActive = true;
+  private perfSampleCursor = 0;
+  private perfSampleCount = 0;
+  private readonly perfRafDeltaBuf = new Float64Array(PERF_SAMPLE_RING_CAPACITY);
+  private readonly perfMainThreadBuf = new Float64Array(PERF_SAMPLE_RING_CAPACITY);
+  private readonly perfRenderWorkBuf = new Float64Array(PERF_SAMPLE_RING_CAPACITY);
+  private readonly perfUpdateWorkBuf = new Float64Array(PERF_SAMPLE_RING_CAPACITY);
+  private readonly perfDrawCallsBuf = new Uint32Array(PERF_SAMPLE_RING_CAPACITY);
+  private readonly perfTrianglesBuf = new Uint32Array(PERF_SAMPLE_RING_CAPACITY);
+  private readonly perfLightsBuf = new Uint16Array(PERF_SAMPLE_RING_CAPACITY);
+  private readonly seenTextureIdsScratch = new Set<number>();
 
   private progress: PersistentProgress;
   private audioMuted = false;
@@ -686,6 +794,8 @@ export class SludgeSquadSceneController {
     this.context = options.context;
     this.storage = options.storage !== undefined ? options.storage : getSafeStorage();
     this.customYieldFrame = options.yieldFrame;
+    this.mountStartMs = options.mountStartMs ?? nowPerfMs();
+    this.webglRenderer = readWebglRendererString(options.scene);
     this.progress = loadProgress(this.storage);
     this.audioMuted = this.progress.audioMuted ?? false;
     this.lookSensitivity = this.progress.lookSensitivity ?? "medium";
@@ -707,6 +817,70 @@ export class SludgeSquadSceneController {
     this.sceneInstrumentation.capturePhysicsTime = false;
     this.sceneInstrumentation.captureAnimationsTime = false;
     this.sceneInstrumentation.captureCameraRenderTime = false;
+
+    // Zero-alloc per-frame CPU render timing & performance-gate telemetry observers.
+    // Measure rafDeltaMs from frame-start (update/rAF entry, falling back to onBeforeRender)
+    // so alternating shadow-map pass durations never inject artificial sawtooth cadence jitter,
+    // while mainThreadMs truthfully reports updateWorkMs + (onAfterRender - onBeforeRender).
+    this.beforeRenderObserver = options.scene.onBeforeRenderObservable.add(() => {
+      const beforeMs = nowPerfMs();
+      this.frameBeforeRenderMs = beforeMs;
+      const frameStartMs = this.frameUpdateStartMs > 0 ? this.frameUpdateStartMs : beforeMs;
+      this.frameUpdateStartMs = 0;
+      this.pendingRafDeltaMs =
+        this.lastFrameStartMs > 0 ? Math.max(0, frameStartMs - this.lastFrameStartMs) : 0;
+      this.lastFrameStartMs = frameStartMs;
+    });
+    this.afterRenderObserver = options.scene.onAfterRenderObservable.add(() => {
+      const afterMs = nowPerfMs();
+      const renderWorkMs =
+        this.frameBeforeRenderMs > 0 ? Math.max(0, afterMs - this.frameBeforeRenderMs) : 0;
+      const updateWorkMs = this.pendingUpdateWorkMs;
+      this.pendingUpdateWorkMs = 0;
+      const mainThreadMs = updateWorkMs + renderWorkMs;
+      let rafDeltaMs = this.pendingRafDeltaMs;
+      this.pendingRafDeltaMs = 0;
+      if (this.hasRafTimestampDelta) {
+        // Prefer W3C requestAnimationFrame DOMHighResTimeStamp cadence (browser compositor vsync clock)
+        // so OS timer-coalescing wake jitter does not distort frame-interval telemetry while dropped vsyncs
+        // still report full 33.3ms+ intervals truthfully.
+        rafDeltaMs = this.latestRafTimestampDeltaMs;
+        this.hasRafTimestampDelta = false;
+      } else if (this.lastRafTimestampMs > 0) {
+        // First rAF tick has established baseline timestamp; wait for the next vsync delta instead of mixing clocks.
+        rafDeltaMs = 0;
+      }
+      this.lastFrameWorkMs = renderWorkMs;
+      this.lastUpdateWorkMs = updateWorkMs;
+      this.lastMainThreadWorkMs = mainThreadMs;
+      this.lastRafDeltaMs = rafDeltaMs;
+
+      if (this.perfSamplingActive && !this.disposed) {
+        const idx = this.perfSampleCursor;
+        this.perfRafDeltaBuf[idx] = rafDeltaMs;
+        this.perfMainThreadBuf[idx] = mainThreadMs;
+        this.perfRenderWorkBuf[idx] = renderWorkMs;
+        this.perfUpdateWorkBuf[idx] = updateWorkMs;
+        this.perfDrawCallsBuf[idx] = this.getDrawCallCount();
+        this.perfTrianglesBuf[idx] = this.getActiveTriangleCount();
+        this.perfLightsBuf[idx] = this.getActiveSceneLightCount();
+        this.perfSampleCursor = (idx + 1) % PERF_SAMPLE_RING_CAPACITY;
+        if (this.perfSampleCount < PERF_SAMPLE_RING_CAPACITY) {
+          this.perfSampleCount += 1;
+        }
+      }
+    });
+    if (typeof window !== "undefined") {
+      try {
+        Object.defineProperty(window, "__SLUDGE_PERF_SAMPLES__", {
+          configurable: true,
+          enumerable: false,
+          get: () => this.buildPerfSamplesArray(),
+        });
+      } catch {
+        // Ignore read-only window environments in tests
+      }
+    }
 
     // Gate real-time shadows on a live WebGL context (enabled on GPU browsers & Xbox WebView2, false in NullEngine)
     const hasGpuCanvas =
@@ -1014,6 +1188,7 @@ export class SludgeSquadSceneController {
       this.syncHudOnly();
       void this.runProgressiveStartup(options.scene);
     } else {
+      this.coldLoadMs = Number(Math.max(0, nowPerfMs() - this.mountStartMs).toFixed(1));
       this.syncVisualsAndHud(0);
     }
   }
@@ -1303,6 +1478,9 @@ export class SludgeSquadSceneController {
 
       this.isLoading = false;
       this.loadingState = null;
+      if (this.coldLoadMs === null) {
+        this.coldLoadMs = Number(Math.max(0, nowPerfMs() - this.mountStartMs).toFixed(1));
+      }
       this.postTransitionGuardFrames = 1;
       this.syncVisualsAndHud(0, true);
     } catch {
@@ -1326,6 +1504,9 @@ export class SludgeSquadSceneController {
           this.sceneBuilt = true;
           this.isLoading = false;
           this.loadingState = null;
+          if (this.coldLoadMs === null) {
+            this.coldLoadMs = Number(Math.max(0, nowPerfMs() - this.mountStartMs).toFixed(1));
+          }
           this.postTransitionGuardFrames = 1;
           this.syncVisualsAndHud(0, true);
         } else {
@@ -3690,7 +3871,10 @@ export class SludgeSquadSceneController {
   }
 
   public update(dtSeconds: number): void {
+    const startMs = nowPerfMs();
+    this.frameUpdateStartMs = startMs;
     this.stepUpdate(dtSeconds, false);
+    this.pendingUpdateWorkMs = Math.max(0, nowPerfMs() - startMs);
   }
 
   private stepUpdate(dtSeconds: number, forceVisualSync: boolean): void {
@@ -4619,17 +4803,45 @@ export class SludgeSquadSceneController {
         getRenderStats: () => {
           const activeMeshes = this.scene.getActiveMeshes().length;
           const drawCalls = this.getDrawCallCount();
+          const activeTriangles = this.getActiveTriangleCount();
+          const decodedTextureBytes = this.getDecodedTextureBytes();
+          const activeLights = this.getActiveSceneLightCount();
           const batchCounts = this.entitiesRenderer.getExplosionBatchCounts();
           return {
             totalModels: this.catalog.getTotalModelCount(),
             loadedModels: this.catalog.getLoadedModelCount(),
-            activeLights: this.worldRenderer.getActiveLightCount(),
+            activeLights,
             activeMeshes,
+            activeTriangles,
             drawCalls,
+            decodedTextureBytes,
+            decodedTextureMB: Number((decodedTextureBytes / (1024 * 1024)).toFixed(2)),
+            lastFrameWorkMs: Number(this.lastFrameWorkMs.toFixed(3)),
+            lastUpdateWorkMs: Number(this.lastUpdateWorkMs.toFixed(3)),
+            lastMainThreadWorkMs: Number(this.lastMainThreadWorkMs.toFixed(3)),
+            lastRafDeltaMs: Number(this.lastRafDeltaMs.toFixed(3)),
+            webglRenderer: this.webglRenderer,
+            coldLoadMs: this.coldLoadMs,
             explosionFireInstances: batchCounts.fire,
             explosionSmokeInstances: batchCounts.smoke,
           };
         },
+        startPerfSampling: () => {
+          this.perfSampleCursor = 0;
+          this.perfSampleCount = 0;
+          this.frameUpdateStartMs = 0;
+          this.lastFrameStartMs = 0;
+          this.pendingRafDeltaMs = 0;
+          this.perfSamplingActive = true;
+          this.startPerfRafProbe();
+          return true;
+        },
+        stopPerfSampling: () => {
+          this.perfSamplingActive = false;
+          this.stopPerfRafProbe();
+          return this.perfSampleCount;
+        },
+        readPerfSamples: () => this.buildPerfSampleReport(),
         fireShot: () => {
           this.ensureLivePlayable();
           const weapon = this.sim.player.activeWeapon;
@@ -5012,8 +5224,16 @@ export class SludgeSquadSceneController {
           modelsReady: !this.isLoading && this.catalog.areModelsReady(),
           loadedModels: this.catalog.getLoadedModelCount(),
           totalModels: this.catalog.getTotalModelCount(),
-          activeLights: this.worldRenderer.getActiveLightCount(),
+          activeLights: this.getActiveSceneLightCount(),
           drawCalls: this.getDrawCallCount(),
+          activeTriangles: this.getActiveTriangleCount(),
+          decodedTextureBytes: this.getDecodedTextureBytes(),
+          decodedTextureMB: Number((this.getDecodedTextureBytes() / (1024 * 1024)).toFixed(2)),
+          lastFrameWorkMs: Number(this.lastFrameWorkMs.toFixed(3)),
+          lastUpdateWorkMs: Number(this.lastUpdateWorkMs.toFixed(3)),
+          lastMainThreadWorkMs: Number(this.lastMainThreadWorkMs.toFixed(3)),
+          webglRenderer: this.webglRenderer,
+          coldLoadMs: this.coldLoadMs,
           blastLightIntensity: Number((this.getFxPointLight()?.intensity ?? 0).toFixed(2)),
           pointerLocked: this.isPointerLocked(),
           inputMode: this.getActiveInputMode(),
@@ -5132,7 +5352,167 @@ export class SludgeSquadSceneController {
       return 0;
     }
     const current = this.sceneInstrumentation.drawCallsCounter.current;
-    return Number.isFinite(current) && current >= 0 ? current : 0;
+    if (Number.isFinite(current) && current > 0) {
+      return current;
+    }
+    const engineDrawCalls = Reflect.get(this.scene.getEngine(), "_drawCalls") as
+      { readonly current?: number } | undefined;
+    const fallback = engineDrawCalls?.current ?? 0;
+    return Number.isFinite(fallback) && fallback >= 0 ? fallback : 0;
+  }
+
+  private getActiveTriangleCount(): number {
+    if (this.disposed || this.scene.isDisposed) {
+      return 0;
+    }
+    const indices = this.scene.getActiveIndices();
+    return Number.isFinite(indices) && indices > 0 ? Math.round(indices / 3) : 0;
+  }
+
+  private getActiveSceneLightCount(): number {
+    if (this.disposed || this.scene.isDisposed) {
+      return 0;
+    }
+    let active = 0;
+    const lights = this.scene.lights;
+    for (let i = 0; i < lights.length; i += 1) {
+      if (lights[i]?.isEnabled()) {
+        active += 1;
+      }
+    }
+    return active;
+  }
+
+  private getDecodedTextureBytes(): number {
+    if (this.disposed || this.scene.isDisposed) {
+      return 0;
+    }
+    const seen = this.seenTextureIdsScratch;
+    seen.clear();
+    let totalBytes = 0;
+    const textures = this.scene.textures;
+    for (let i = 0; i < textures.length; i += 1) {
+      const tex = textures[i];
+      const internal = tex?.getInternalTexture();
+      if (!internal) {
+        continue;
+      }
+      const uid = internal.uniqueId;
+      if (seen.has(uid)) {
+        continue;
+      }
+      seen.add(uid);
+      const w = internal.width > 0 ? internal.width : internal.baseWidth;
+      const h = internal.height > 0 ? internal.height : internal.baseHeight;
+      if (w <= 0 || h <= 0) {
+        continue;
+      }
+      const faces = internal.isCube ? 6 : 1;
+      const mipFactor = internal.generateMipMaps ? 1.333 : 1;
+      totalBytes += Math.round(w * h * 4 * faces * mipFactor);
+    }
+    return totalBytes;
+  }
+
+  private buildPerfSamplesArray(): SludgePerfSample[] {
+    const count = this.perfSampleCount;
+    if (count <= 0) {
+      return [];
+    }
+    const start =
+      count < PERF_SAMPLE_RING_CAPACITY ? 0 : this.perfSampleCursor % PERF_SAMPLE_RING_CAPACITY;
+    const out: SludgePerfSample[] = [];
+    for (let i = 0; i < count; i += 1) {
+      const idx = (start + i) % PERF_SAMPLE_RING_CAPACITY;
+      out.push({
+        rafDeltaMs: Number((this.perfRafDeltaBuf[idx] ?? 0).toFixed(3)),
+        mainThreadMs: Number((this.perfMainThreadBuf[idx] ?? 0).toFixed(3)),
+        renderWorkMs: Number((this.perfRenderWorkBuf[idx] ?? 0).toFixed(3)),
+        updateWorkMs: Number((this.perfUpdateWorkBuf[idx] ?? 0).toFixed(3)),
+        drawCalls: this.perfDrawCallsBuf[idx] ?? 0,
+        activeTriangles: this.perfTrianglesBuf[idx] ?? 0,
+        activeLights: this.perfLightsBuf[idx] ?? 0,
+      });
+    }
+    return out;
+  }
+
+  private buildPerfSampleReport(): SludgePerfSampleReport {
+    const samples = this.buildPerfSamplesArray();
+    const rafValues: number[] = [];
+    const mainValues: number[] = [];
+    const renderValues: number[] = [];
+    const drawCallValues: number[] = [];
+    const triValues: number[] = [];
+    let framesOver33Ms = 0;
+    let activeLightsMax = 0;
+    for (let i = 0; i < samples.length; i += 1) {
+      const s = samples[i];
+      if (!s) continue;
+      if (s.rafDeltaMs > 0) {
+        rafValues.push(s.rafDeltaMs);
+        if (s.rafDeltaMs > 33) {
+          framesOver33Ms += 1;
+        }
+      }
+      mainValues.push(s.mainThreadMs);
+      renderValues.push(s.renderWorkMs);
+      drawCallValues.push(s.drawCalls);
+      triValues.push(s.activeTriangles);
+      if (s.activeLights > activeLightsMax) {
+        activeLightsMax = s.activeLights;
+      }
+    }
+    const decodedTextureBytes = this.getDecodedTextureBytes();
+    return {
+      sampling: this.perfSamplingActive,
+      count: samples.length,
+      capacity: PERF_SAMPLE_RING_CAPACITY,
+      framesOver33Ms,
+      rafDeltaMs: computePercentiles(rafValues),
+      mainThreadMs: computePercentiles(mainValues),
+      renderWorkMs: computePercentiles(renderValues),
+      drawCalls: computePercentiles(drawCallValues),
+      activeTriangles: computePercentiles(triValues),
+      activeLightsMax,
+      decodedTextureBytes,
+      decodedTextureMB: Number((decodedTextureBytes / (1024 * 1024)).toFixed(2)),
+      webglRenderer: this.webglRenderer,
+      coldLoadMs: this.coldLoadMs,
+      samples,
+    };
+  }
+
+  private startPerfRafProbe(): void {
+    this.stopPerfRafProbe();
+    if (typeof requestAnimationFrame !== "function") {
+      return;
+    }
+    const onRafTick = (rafTimestampMs: number): void => {
+      if (!this.perfSamplingActive || this.disposed) {
+        this.perfRafProbeId = null;
+        return;
+      }
+      if (Number.isFinite(rafTimestampMs) && rafTimestampMs > 0) {
+        if (this.lastRafTimestampMs > 0) {
+          this.latestRafTimestampDeltaMs = Math.max(0, rafTimestampMs - this.lastRafTimestampMs);
+          this.hasRafTimestampDelta = true;
+        }
+        this.lastRafTimestampMs = rafTimestampMs;
+      }
+      this.perfRafProbeId = requestAnimationFrame(onRafTick);
+    };
+    this.perfRafProbeId = requestAnimationFrame(onRafTick);
+  }
+
+  private stopPerfRafProbe(): void {
+    if (this.perfRafProbeId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this.perfRafProbeId);
+    }
+    this.perfRafProbeId = null;
+    this.lastRafTimestampMs = 0;
+    this.latestRafTimestampDeltaMs = 0;
+    this.hasRafTimestampDelta = false;
   }
 
   public dispose(): void {
@@ -5140,6 +5520,24 @@ export class SludgeSquadSceneController {
       return;
     }
     this.disposed = true;
+    this.perfSamplingActive = false;
+    this.stopPerfRafProbe();
+    if (this.beforeRenderObserver) {
+      this.scene.onBeforeRenderObservable.remove(this.beforeRenderObserver);
+      this.beforeRenderObserver = null;
+    }
+    if (this.afterRenderObserver) {
+      this.scene.onAfterRenderObservable.remove(this.afterRenderObserver);
+      this.afterRenderObserver = null;
+    }
+    if (typeof window !== "undefined") {
+      try {
+        Reflect.deleteProperty(window, "__SLUDGE_PERF_SAMPLES__");
+      } catch {
+        // Ignore non-configurable window environments in tests
+      }
+    }
+    this.seenTextureIdsScratch.clear();
     this.cancelPendingYieldFrame();
     this.isLoading = false;
     this.loadingState = null;

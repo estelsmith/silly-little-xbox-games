@@ -46,11 +46,14 @@ export type VfxFrameName =
   | "dust-0"
   | "dust-1"
   | "slash-0"
-  | "slash-1";
+  | "slash-1"
+  | "muzzle-blast-0"
+  | "muzzle-blast-1";
 
 export type MuzzleLightPalette = "warm" | "cyan" | "fire" | "electric" | "purple";
 
 export interface VfxAtlasLike {
+  tryGetVfxSprite?(name: VfxFrameName): Graphic | null;
   getVfxSprite?(name: VfxFrameName): Graphic | null;
   getVfxGraphic?(name: VfxFrameName): Graphic | null;
 }
@@ -63,60 +66,78 @@ const Z_EJECTED_MAG = 3.8;
 const Z_DUST_VFX = 14.5;
 const Z_COMBAT_VFX = 31;
 const Z_SLASH_VFX = 32;
-const Z_FIREBALL_VFX = 33;
+const Z_FIREBALL_VFX = 35.4;
+const Z_MUZZLE_BLAST_VFX = 35.6;
 
 const SPRITE_POOL_INITIAL = 12;
-const SPRITE_POOL_CHUNK = 12;
-const SPRITE_POOL_MAX = 108;
+const SPRITE_POOL_CHUNK = 8;
+const SPRITE_POOL_MAX = 56;
 const GOOP_POOL_INITIAL = 0;
-const GOOP_POOL_CHUNK = 6;
-const GOOP_POOL_MAX = 44;
+const GOOP_POOL_CHUNK = 4;
+const GOOP_POOL_MAX = 20;
 const MAG_POOL_INITIAL = 0;
-const MAG_POOL_CHUNK = 4;
-const MAG_POOL_MAX = 20;
+const MAG_POOL_CHUNK = 2;
+const MAG_POOL_MAX = 10;
 const MAX_SHOCKWAVES = 8;
-const MAX_MUZZLE_LIGHTS = 12;
+const MAX_MUZZLE_LIGHTS = 20;
+const MAX_PIXEL_DEBRIS = 96;
+const MAX_VFX_CASINGS = 28;
+const MAX_SCORCH_GLOWS = 10;
+const MAX_RADIAL_SMOKE = 140;
+const MAX_PIXEL_STARBURSTS = 24;
 
-const SHOCKWAVE_DURATION_SEC = 0.36;
-const SHOCKWAVE_SEGMENTS = 24;
+const SHOCKWAVE_DURATION_SEC = 0.14;
+const PIXEL_RING_STEPS = 16;
 const FADE_STEPS = 16;
 
 const MAG_GRAVITY = 420;
 const MAG_SETTLED_LIFE_SEC = 9.5;
 const MAG_FADE_WINDOW_SEC = 1.6;
 const MAG_MIN_OPACITY = 0.25;
+const DEBRIS_GRAVITY = 380;
+const CASING_GRAVITY = 460;
+const CASING_SETTLED_LIFE_SEC = 4.2;
+const SCORCH_GLOW_DURATION_SEC = 0.52;
+
+const MUZZLE_LIGHT_MAX_RADIUS_GUN = 38;
+const MUZZLE_LIGHT_MAX_RADIUS_BLAST = 72;
 
 // Frozen animation frame sequences (zero per-spawn array allocation)
-const FRAMES_FIREBALL: readonly VfxFrameName[] = [
-  "fireball-0",
+type InternalVfxFrameName = VfxFrameName | "whitehot-core";
+
+const FRAMES_IGNITION: readonly InternalVfxFrameName[] = ["fireball-0"];
+const FRAMES_WHITEHOT_CORE: readonly InternalVfxFrameName[] = ["whitehot-core"];
+const FRAMES_FIREBALL_BILLOW: readonly InternalVfxFrameName[] = [
   "fireball-1",
   "fireball-2",
   "fireball-3",
 ];
-const FRAMES_SMOKE: readonly VfxFrameName[] = ["smoke-0", "smoke-1", "smoke-2"];
-const FRAMES_SPARK: readonly VfxFrameName[] = ["spark-0", "spark-1"];
-const FRAMES_DUST: readonly VfxFrameName[] = ["dust-0", "dust-1"];
-const FRAMES_SLASH_CYAN: readonly VfxFrameName[] = ["slash-0"];
-const FRAMES_SLASH_GOLD: readonly VfxFrameName[] = ["slash-1"];
-const FRAMES_GOOP_WATER: readonly VfxFrameName[] = ["goop-water"];
-const FRAMES_GOOP_POISON: readonly VfxFrameName[] = ["goop-poison"];
-const FRAMES_GOOP_OIL: readonly VfxFrameName[] = ["goop-oil"];
-const FRAMES_GOOP_ELECTRIC: readonly VfxFrameName[] = ["goop-electric"];
+const FRAMES_FIREBALL_LOBE: readonly InternalVfxFrameName[] = ["fireball-1", "fireball-2"];
+const FRAMES_SMOKE: readonly InternalVfxFrameName[] = ["smoke-0", "smoke-1", "smoke-2"];
+const FRAMES_SPARK: readonly InternalVfxFrameName[] = ["spark-0", "spark-1"];
+const FRAMES_DUST: readonly InternalVfxFrameName[] = ["dust-0", "dust-1"];
+const FRAMES_SLASH_CYAN: readonly InternalVfxFrameName[] = ["slash-0"];
+const FRAMES_SLASH_GOLD: readonly InternalVfxFrameName[] = ["slash-1"];
+const FRAMES_MUZZLE_BLAST: readonly InternalVfxFrameName[] = ["muzzle-blast-0", "muzzle-blast-1"];
+const FRAMES_GOOP_WATER: readonly InternalVfxFrameName[] = ["goop-water"];
+const FRAMES_GOOP_POISON: readonly InternalVfxFrameName[] = ["goop-poison"];
+const FRAMES_GOOP_OIL: readonly InternalVfxFrameName[] = ["goop-oil"];
+const FRAMES_GOOP_ELECTRIC: readonly InternalVfxFrameName[] = ["goop-electric"];
 
-// Precomputed radial explosion geometry (6 smoke trails + 4 satellite fireball lobes, ref-03)
-const SMOKE_TRAIL_ANGLES: readonly number[] = [0.35, 1.38, 2.42, 3.48, 4.52, 5.55];
+// Precomputed radial explosion geometry (7 crisp radial smoke jet spokes + 2 scalloped fireball satellite lobes)
+const SMOKE_TRAIL_ANGLES: readonly number[] = [0.24, 1.14, 2.04, 2.94, 3.84, 4.74, 5.62];
 const SMOKE_TRAIL_COS: readonly number[] = SMOKE_TRAIL_ANGLES.map((a) => Math.cos(a));
 const SMOKE_TRAIL_SIN: readonly number[] = SMOKE_TRAIL_ANGLES.map((a) => Math.sin(a));
 
-const FIREBALL_LOBE_ANGLES: readonly number[] = [0.4, 1.95, 3.55, 5.1];
+const FIREBALL_LOBE_ANGLES: readonly number[] = [0.58, 3.72];
 const FIREBALL_LOBE_COS: readonly number[] = FIREBALL_LOBE_ANGLES.map((a) => Math.cos(a));
 const FIREBALL_LOBE_SIN: readonly number[] = FIREBALL_LOBE_ANGLES.map((a) => Math.sin(a));
 
-const SHOCKWAVE_COS: readonly number[] = Array.from({ length: SHOCKWAVE_SEGMENTS }, (_, i) =>
-  Math.cos((i / SHOCKWAVE_SEGMENTS) * Math.PI * 2),
+const PIXEL_RING_COS: readonly number[] = Array.from({ length: PIXEL_RING_STEPS }, (_, i) =>
+  Math.cos((i / PIXEL_RING_STEPS) * Math.PI * 2),
 );
-const SHOCKWAVE_SIN: readonly number[] = Array.from({ length: SHOCKWAVE_SEGMENTS }, (_, i) =>
-  Math.sin((i / SHOCKWAVE_SEGMENTS) * Math.PI * 2),
+const PIXEL_RING_SIN: readonly number[] = Array.from({ length: PIXEL_RING_STEPS }, (_, i) =>
+  Math.sin((i / PIXEL_RING_STEPS) * Math.PI * 2),
 );
 
 interface GoopTileOffset {
@@ -150,11 +171,21 @@ const GOOP_CLUSTER_TEMPLATES: readonly (readonly GoopTileOffset[])[] = [
 ];
 
 // Hoisted step-fade color palettes (zero per-frame Color allocation)
-const SHOCKWAVE_CRIMSON_COLORS: readonly Color[] = Array.from({ length: FADE_STEPS + 1 }, (_, i) =>
-  Color.fromRGB(255, 44, 38, (i / FADE_STEPS) * 0.94),
+const BLAST_STREAK_ORANGE_COLORS: readonly Color[] = Array.from(
+  { length: FADE_STEPS + 1 },
+  (_, i) => Color.fromRGB(255, 118, 28, (i / FADE_STEPS) * 0.96),
 );
-const SHOCKWAVE_GOLD_COLORS: readonly Color[] = Array.from({ length: FADE_STEPS + 1 }, (_, i) =>
-  Color.fromRGB(255, 224, 96, (i / FADE_STEPS) * 0.82),
+const BLAST_STREAK_GOLD_COLORS: readonly Color[] = Array.from({ length: FADE_STEPS + 1 }, (_, i) =>
+  Color.fromRGB(255, 234, 96, (i / FADE_STEPS) * 0.98),
+);
+const SHOCKWAVE_WHITE_COLORS: readonly Color[] = Array.from({ length: FADE_STEPS + 1 }, (_, i) =>
+  Color.fromRGB(255, 255, 240, (i / FADE_STEPS) * 0.98),
+);
+const SCORCH_EMBER_COLORS: readonly Color[] = Array.from({ length: FADE_STEPS + 1 }, (_, i) =>
+  Color.fromRGB(255, 96, 26, (i / FADE_STEPS) * 0.84),
+);
+const SCORCH_CORE_COLORS: readonly Color[] = Array.from({ length: FADE_STEPS + 1 }, (_, i) =>
+  Color.fromRGB(255, 224, 96, (i / FADE_STEPS) * 0.9),
 );
 
 function buildLightRamp(r: number, g: number, b: number, maxAlpha: number): readonly Color[] {
@@ -163,21 +194,54 @@ function buildLightRamp(r: number, g: number, b: number, maxAlpha: number): read
   );
 }
 
-const MUZZLE_LIGHT_OUTER: Readonly<Record<MuzzleLightPalette, readonly Color[]>> = {
-  warm: buildLightRamp(255, 178, 64, 0.24),
-  cyan: buildLightRamp(66, 226, 255, 0.24),
-  fire: buildLightRamp(255, 96, 24, 0.28),
-  electric: buildLightRamp(96, 210, 255, 0.26),
-  purple: buildLightRamp(214, 92, 255, 0.24),
+// Compact single-circle soft warm/elemental glow (ZERO banded concentric target rings!)
+const MUZZLE_LIGHT_SOFT: Readonly<Record<MuzzleLightPalette, readonly Color[]>> = {
+  warm: buildLightRamp(255, 168, 56, 0.16),
+  cyan: buildLightRamp(76, 218, 255, 0.15),
+  fire: buildLightRamp(255, 138, 38, 0.16),
+  electric: buildLightRamp(112, 224, 255, 0.16),
+  purple: buildLightRamp(204, 102, 255, 0.15),
 };
 
-const MUZZLE_LIGHT_INNER: Readonly<Record<MuzzleLightPalette, readonly Color[]>> = {
-  warm: buildLightRamp(255, 244, 176, 0.34),
-  cyan: buildLightRamp(204, 250, 255, 0.34),
-  fire: buildLightRamp(255, 214, 92, 0.36),
-  electric: buildLightRamp(236, 252, 255, 0.36),
-  purple: buildLightRamp(250, 206, 255, 0.32),
+const MUZZLE_LIGHT_BLAST: Readonly<Record<MuzzleLightPalette, readonly Color[]>> = {
+  warm: buildLightRamp(255, 152, 44, 0.22),
+  cyan: buildLightRamp(76, 218, 255, 0.2),
+  fire: buildLightRamp(255, 128, 36, 0.22),
+  electric: buildLightRamp(112, 224, 255, 0.2),
+  purple: buildLightRamp(204, 102, 255, 0.19),
 };
+
+// Crisp dark-outlined bright cream/white-yellow radiating pixel smoke trails & fiery tips (ref-03-explosion-vfx.jpg)
+const RADIAL_SMOKE_RIM = buildLightRamp(40, 28, 26, 0.96);
+const RADIAL_SMOKE_SHADE = buildLightRamp(168, 144, 122, 0.96);
+const RADIAL_SMOKE_BODY = buildLightRamp(224, 206, 182, 0.98);
+const RADIAL_SMOKE_HI = buildLightRamp(255, 248, 224, 0.98);
+const RADIAL_SMOKE_TIP_OUTER = buildLightRamp(232, 86, 24, 0.98);
+const RADIAL_SMOKE_TIP_CORE = buildLightRamp(255, 212, 68, 0.98);
+const RADIAL_SMOKE_TIP_SPARK = buildLightRamp(255, 252, 224, 1.0);
+const STARBURST_RED_RING = buildLightRamp(255, 24, 34, 0.98);
+const STARBURST_GOLD = buildLightRamp(255, 224, 68, 0.96);
+const STARBURST_WHITE = buildLightRamp(255, 255, 244, 0.98);
+
+// Hoisted crisp pixel debris / spark / stone chip / shell casing colors (zero per-frame alloc)
+type PixelDebrisKind =
+  "spark-white" | "spark-amber" | "ember-red" | "stone-chip" | "stone-dark" | "wood-chip";
+
+const DEBRIS_COLORS: Readonly<Record<PixelDebrisKind, readonly Color[]>> = {
+  "spark-white": buildLightRamp(255, 244, 184, 0.98),
+  "spark-amber": buildLightRamp(255, 156, 42, 0.96),
+  "ember-red": buildLightRamp(255, 58, 28, 0.94),
+  "stone-chip": buildLightRamp(154, 150, 168, 0.94),
+  "stone-dark": buildLightRamp(88, 82, 102, 0.92),
+  "wood-chip": buildLightRamp(176, 114, 60, 0.94),
+};
+const COLOR_DEBRIS_SHADOW = Color.fromRGB(14, 10, 18, 0.56);
+
+const COLOR_CASING_OUTLINE = Color.fromRGB(22, 16, 12, 0.92);
+const COLOR_CASING_BRASS = Color.fromRGB(234, 182, 44, 0.96);
+const COLOR_CASING_RED = Color.fromRGB(216, 42, 36, 0.96);
+const COLOR_CASING_BLUE = Color.fromRGB(48, 112, 218, 0.96);
+const COLOR_CASING_GLINT = Color.fromRGB(255, 252, 220, 0.98);
 
 // Goop live pixel accent colors
 const COLOR_FIRE_IGNITE_RING = Color.fromRGB(255, 166, 36, 0.85);
@@ -194,8 +258,9 @@ interface SpriteVfxSlot {
   readonly actor: Actor;
   readonly poolable: PoolableComponent;
   active: boolean;
-  frames: readonly VfxFrameName[];
-  lastFrame: VfxFrameName | "";
+  spawnSeq: number;
+  frames: readonly InternalVfxFrameName[];
+  lastFrame: InternalVfxFrameName | "";
   delaySec: number;
   ageSec: number;
   durationSec: number;
@@ -262,6 +327,7 @@ interface ShockwaveSlot {
   x: number;
   y: number;
   maxRadius: number;
+  spokeRot: number;
   ageSec: number;
 }
 
@@ -273,6 +339,75 @@ interface MuzzleLightSlot {
   remainingSec: number;
   durationSec: number;
   palette: MuzzleLightPalette;
+  isBlast: boolean;
+}
+
+interface PixelDebrisSlot {
+  active: boolean;
+  kind: PixelDebrisKind;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  zHeight: number;
+  vz: number;
+  drag: number;
+  size: number;
+  ageSec: number;
+  durationSec: number;
+  bounced: boolean;
+}
+
+interface VfxCasingSlot {
+  active: boolean;
+  kind: "brass" | "red" | "blue";
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  zHeight: number;
+  vz: number;
+  spinPhase: number;
+  vSpin: number;
+  bounces: number;
+  lifeSec: number;
+  maxLifeSec: number;
+}
+
+interface ScorchGlowSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  radius: number;
+  ageSec: number;
+}
+
+interface RadialSmokePuffSlot {
+  active: boolean;
+  isHotTip: boolean;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  drag: number;
+  sizeStart: number;
+  sizeEnd: number;
+  delaySec: number;
+  ageSec: number;
+  durationSec: number;
+}
+
+interface PixelStarburstSlot {
+  active: boolean;
+  kind: "spark-star" | "red-ring";
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radiusStart: number;
+  radiusEnd: number;
+  ageSec: number;
+  durationSec: number;
 }
 
 function clampUnit(value: number, fallback = 0): number {
@@ -288,7 +423,135 @@ function stripUnusedActorComponents(actor: Actor): void {
   actor.graphics.isVisible = false;
 }
 
-function createFallbackVfxCanvas(frame: VfxFrameName): Canvas {
+function createWhiteHotFireballCanvas(): Canvas {
+  return createCrispCanvas({
+    width: 44,
+    height: 44,
+    cache: true,
+    draw(ctx) {
+      ctx.imageSmoothingEnabled = false;
+      ctx.clearRect(0, 0, 44, 44);
+
+      // Pure integer-pixel scalloped white-hot EtG cauliflower fireball (ref-03-explosion-vfx.jpg)
+      const drawPixelBlob = (cx: number, cy: number, r: number, color: string): void => {
+        const ix = Math.round(cx);
+        const iy = Math.round(cy);
+        const ir = Math.max(2, Math.round(r));
+        const cut = Math.max(2, Math.floor(ir * 0.34));
+        ctx.fillStyle = color;
+        ctx.fillRect(ix - ir, iy - (ir - cut), ir * 2, Math.max(2, (ir - cut) * 2));
+        ctx.fillRect(ix - (ir - cut), iy - ir, Math.max(2, (ir - cut) * 2), ir * 2);
+        const mid = Math.max(2, ir - Math.max(1, Math.floor(cut * 0.5)));
+        ctx.fillRect(ix - mid, iy - mid, mid * 2, mid * 2);
+      };
+
+      const outerLobes: readonly (readonly [number, number, number])[] = [
+        [22, 22, 16],
+        [13, 14, 11],
+        [31, 14, 11],
+        [32, 29, 11],
+        [13, 30, 11],
+        [22, 10, 9],
+        [22, 34, 9],
+        [10, 22, 9],
+        [34, 22, 9],
+      ];
+
+      // 1. Crisp fiery crimson scalloped outer edge
+      for (const [lx, ly, r] of outerLobes) {
+        drawPixelBlob(lx, ly, r, "#FF2614");
+      }
+      // 2. Vivid electric orange mid-shell
+      for (const [lx, ly, r] of outerLobes) {
+        drawPixelBlob(lx, ly, Math.max(3, r - 2), "#FF7E14");
+      }
+      // 3. Blazing golden-yellow cauliflower ring
+      for (const [lx, ly, r] of outerLobes) {
+        drawPixelBlob(lx, ly, Math.max(2, r - 4), "#FFE440");
+      }
+      // 4. Huge blinding white-hot multi-lobed pixel interior (dominates blast center like ref-03!)
+      const whiteLobes: readonly (readonly [number, number, number])[] = [
+        [22, 22, 10],
+        [15, 15, 7],
+        [29, 16, 7],
+        [28, 28, 7],
+        [15, 28, 7],
+        [22, 13, 5],
+        [22, 31, 5],
+      ];
+      for (const [lx, ly, r] of whiteLobes) {
+        drawPixelBlob(lx, ly, r, "#FFFFFF");
+      }
+      // Subtle golden pixel fracture seams breaking up the white-hot clouds (ref-03 signature!)
+      ctx.fillStyle = "#FFE248";
+      ctx.fillRect(19, 13, 2, 7);
+      ctx.fillRect(25, 23, 2, 7);
+      ctx.fillRect(13, 21, 6, 2);
+      ctx.fillRect(25, 19, 6, 2);
+      // Bright outer white rim flecks on select petals for high-contrast arcade pop
+      ctx.fillStyle = "#FFFCE8";
+      ctx.fillRect(6, 18, 2, 6);
+      ctx.fillRect(36, 20, 2, 6);
+      ctx.fillRect(19, 4, 6, 2);
+    },
+  });
+}
+
+function createFallbackVfxCanvas(frame: InternalVfxFrameName): Canvas {
+  if (frame === "whitehot-core") {
+    return createWhiteHotFireballCanvas();
+  }
+  if (frame === "muzzle-blast-0" || frame === "muzzle-blast-1") {
+    return createCrispCanvas({
+      width: 48,
+      height: 32,
+      cache: true,
+      draw(ctx) {
+        ctx.imageSmoothingEnabled = false;
+        ctx.clearRect(0, 0, 48, 32);
+        if (frame === "muzzle-blast-0") {
+          // Dramatic jagged EtG multi-prong pixel muzzle blast cone (+X facing)
+          ctx.fillStyle = "#FF6A14";
+          // Side muzzle-brake vent prongs
+          ctx.fillRect(8, 2, 4, 28);
+          ctx.fillRect(6, 6, 8, 20);
+          // Forward jagged flame spear outer edge
+          ctx.fillRect(4, 10, 26, 12);
+          ctx.fillRect(18, 6, 10, 20);
+          ctx.fillRect(26, 12, 16, 8);
+          ctx.fillRect(40, 14, 6, 4);
+          // Mid blazing yellow jagged body
+          ctx.fillStyle = "#FFE238";
+          ctx.fillRect(8, 6, 4, 20);
+          ctx.fillRect(4, 11, 22, 10);
+          ctx.fillRect(20, 9, 8, 14);
+          ctx.fillRect(26, 13, 12, 6);
+          // Blinding white-hot stepped inner core
+          ctx.fillStyle = "#FFFFFF";
+          ctx.fillRect(2, 12, 20, 8);
+          ctx.fillRect(8, 10, 8, 12);
+          ctx.fillRect(22, 14, 10, 4);
+        } else {
+          // Dissipating fractured jagged flame tips + detached hot pixel embers
+          ctx.fillStyle = "#FF7818";
+          ctx.fillRect(10, 4, 4, 4);
+          ctx.fillRect(10, 24, 4, 4);
+          ctx.fillRect(6, 12, 14, 8);
+          ctx.fillRect(22, 11, 12, 10);
+          ctx.fillRect(38, 14, 4, 4);
+          ctx.fillStyle = "#FFE238";
+          ctx.fillRect(8, 13, 10, 6);
+          ctx.fillRect(24, 13, 8, 6);
+          ctx.fillRect(36, 10, 4, 2);
+          ctx.fillRect(34, 20, 4, 2);
+          ctx.fillStyle = "#FFFCE0";
+          ctx.fillRect(10, 14, 6, 4);
+          ctx.fillRect(26, 14, 4, 4);
+        }
+      },
+    });
+  }
+
   return createCrispCanvas({
     width: 32,
     height: 32,
@@ -299,32 +562,91 @@ function createFallbackVfxCanvas(frame: VfxFrameName): Canvas {
 
       if (frame.startsWith("fireball-")) {
         const idx = Number(frame.slice(-1)) || 0;
-        const outerR = idx === 0 ? 9 : idx === 1 ? 13 : idx === 2 ? 15 : 13;
-        ctx.fillStyle = idx === 3 ? "#4B4240" : "#FF3418";
-        ctx.fillRect(16 - outerR, 16 - outerR + 2, outerR * 2, outerR * 2 - 4);
-        ctx.fillRect(16 - outerR + 2, 16 - outerR, outerR * 2 - 4, outerR * 2);
-        if (idx < 3) {
-          const midR = Math.max(4, outerR - 3);
-          ctx.fillStyle = "#FFAC24";
-          ctx.fillRect(16 - midR, 16 - midR, midR * 2, midR * 2);
-          const coreR = Math.max(2, outerR - 6);
-          ctx.fillStyle = "#FFFBE6";
-          ctx.fillRect(16 - coreR, 16 - coreR, coreR * 2, coreR * 2);
+        const drawLobe = (lx: number, ly: number, r: number, color: string): void => {
+          ctx.fillStyle = color;
+          ctx.fillRect(lx - r, ly - r + 2, r * 2, Math.max(2, r * 2 - 4));
+          ctx.fillRect(lx - r + 2, ly - r, Math.max(2, r * 2 - 4), r * 2);
+        };
+        if (idx === 0) {
+          // Blinding pixel ignition starburst
+          ctx.fillStyle = "#FF6418";
+          ctx.fillRect(14, 1, 4, 30);
+          ctx.fillRect(1, 14, 30, 4);
+          ctx.fillStyle = "#FFE040";
+          ctx.fillRect(15, 3, 2, 26);
+          ctx.fillRect(3, 15, 26, 2);
+          drawLobe(16, 16, 9, "#FFE040");
+          drawLobe(16, 16, 6, "#FFFFFF");
+        } else if (idx < 3) {
+          // Sculpted scalloped cauliflower fireball silhouette (fallback when vfx.png is unloaded)
+          const lobes: readonly (readonly [number, number, number])[] =
+            idx === 1
+              ? [
+                  [16, 16, 10],
+                  [10, 11, 7],
+                  [22, 11, 7],
+                  [22, 21, 7],
+                  [10, 21, 7],
+                  [16, 8, 6],
+                  [16, 24, 6],
+                ]
+              : [
+                  [16, 16, 11],
+                  [9, 10, 8],
+                  [23, 10, 8],
+                  [23, 22, 8],
+                  [9, 22, 8],
+                  [16, 7, 7],
+                  [16, 25, 7],
+                ];
+          for (const [lx, ly, r] of lobes) {
+            drawLobe(lx, ly, r, "#A81E14");
+          }
+          for (const [lx, ly, r] of lobes) {
+            drawLobe(lx, ly, Math.max(3, r - 2), "#FF6418");
+          }
+          for (const [lx, ly, r] of lobes) {
+            drawLobe(lx, ly, Math.max(2, r - 4), "#FFE040");
+          }
+          drawLobe(16, 16, idx === 1 ? 6 : 5, "#FFFFFF");
+          drawLobe(12, 13, 3, "#FFFFFF");
+          drawLobe(20, 19, 3, "#FFFFFF");
         } else {
-          ctx.fillStyle = "#FF5A1E";
-          ctx.fillRect(12, 14, 6, 6);
+          // Hollowing scalloped flame ring
+          const ringLobes: readonly (readonly [number, number, number])[] = [
+            [10, 9, 6],
+            [22, 9, 6],
+            [24, 17, 6],
+            [21, 24, 6],
+            [11, 24, 6],
+            [8, 17, 6],
+          ];
+          for (const [lx, ly, r] of ringLobes) {
+            drawLobe(lx, ly, r, "#9E1E14");
+          }
+          for (const [lx, ly, r] of ringLobes) {
+            drawLobe(lx, ly, Math.max(2, r - 2), "#FF6418");
+          }
+          for (const [lx, ly, r] of ringLobes) {
+            drawLobe(lx, ly, Math.max(2, r - 4), "#FFE040");
+          }
+          ctx.clearRect(12, 12, 8, 8);
         }
         return;
       }
 
       if (frame.startsWith("smoke-")) {
         const idx = Number(frame.slice(-1)) || 0;
-        ctx.fillStyle = idx === 0 ? "#A49B8E" : idx === 1 ? "#7E756B" : "#5F5852";
-        const r = idx === 2 ? 8 : 11;
+        // Compact dark-rimmed EtG ash-tan pixel smoke puff
+        const r = idx === 2 ? 7 : idx === 1 ? 9 : 10;
+        ctx.fillStyle = "#3A2C2A";
         ctx.fillRect(16 - r, 16 - r + 2, r * 2, r * 2 - 4);
         ctx.fillRect(16 - r + 2, 16 - r, r * 2 - 4, r * 2);
-        ctx.fillStyle = "#C6BCB0";
-        ctx.fillRect(13, 11, 6, 5);
+        ctx.fillStyle = idx === 0 ? "#8E7666" : idx === 1 ? "#746054" : "#5A4A44";
+        const ir = Math.max(3, r - 2);
+        ctx.fillRect(16 - ir, 16 - ir, ir * 2, ir * 2);
+        ctx.fillStyle = idx === 0 ? "#C0A692" : "#9E8878";
+        ctx.fillRect(16 - ir, 16 - ir, Math.max(2, ir), Math.max(2, ir - 1));
         return;
       }
 
@@ -456,18 +778,29 @@ export class PixelVfxEngine {
   private readonly atlas: VfxAtlasLike | null;
   private readonly ownedSheet: ManagedSpriteSheet | null;
   private readonly ownedSheetUnsub: (() => void) | null;
-  private readonly fallbackCache = new Map<VfxFrameName, Canvas>();
+  private readonly fallbackCache = new Map<InternalVfxFrameName, Canvas>();
 
   private readonly spriteSlots: SpriteVfxSlot[] = [];
   private readonly goopSlots: GoopTileSlot[] = [];
   private readonly magSlots: EjectedMagSlot[] = [];
   private readonly shockwaves: readonly ShockwaveSlot[];
   private readonly muzzleLights: readonly MuzzleLightSlot[];
+  private readonly debrisSlots: readonly PixelDebrisSlot[];
+  private readonly vfxCasings: readonly VfxCasingSlot[];
+  private readonly scorchGlows: readonly ScorchGlowSlot[];
+  private readonly radialSmokePuffs: readonly RadialSmokePuffSlot[];
+  private readonly pixelStarbursts: readonly PixelStarburstSlot[];
 
   private activeGoopCount = 0;
+  private spriteSpawnSeq = 0;
   private magCursor = 0;
   private shockwaveCursor = 0;
   private muzzleLightCursor = 0;
+  private debrisCursor = 0;
+  private vfxCasingCursor = 0;
+  private scorchGlowCursor = 0;
+  private radialSmokeCursor = 0;
+  private starburstCursor = 0;
   private randState = 0x51a7c3d1;
   private disposed = false;
 
@@ -478,7 +811,9 @@ export class PixelVfxEngine {
     const atlasProvidesVfx =
       atlas !== null &&
       atlas !== undefined &&
-      (typeof atlas.getVfxSprite === "function" || typeof atlas.getVfxGraphic === "function");
+      (typeof atlas.tryGetVfxSprite === "function" ||
+        typeof atlas.getVfxSprite === "function" ||
+        typeof atlas.getVfxGraphic === "function");
 
     if (atlasProvidesVfx) {
       this.ownedSheet = null;
@@ -506,6 +841,7 @@ export class PixelVfxEngine {
       x: 0,
       y: 0,
       maxRadius: 72,
+      spokeRot: 0,
       ageSec: 0,
     }));
 
@@ -513,10 +849,79 @@ export class PixelVfxEngine {
       active: false,
       x: 0,
       y: 0,
-      radius: 48,
+      radius: 30,
       remainingSec: 0,
-      durationSec: 0.08,
+      durationSec: 0.075,
       palette: "warm",
+      isBlast: false,
+    }));
+
+    this.debrisSlots = Array.from({ length: MAX_PIXEL_DEBRIS }, () => ({
+      active: false,
+      kind: "spark-white",
+      x: 0,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      zHeight: 0,
+      vz: 0,
+      drag: 5,
+      size: 3,
+      ageSec: 0,
+      durationSec: 0.25,
+      bounced: false,
+    }));
+
+    this.vfxCasings = Array.from({ length: MAX_VFX_CASINGS }, () => ({
+      active: false,
+      kind: "brass",
+      x: 0,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      zHeight: 0,
+      vz: 0,
+      spinPhase: 0,
+      vSpin: 0,
+      bounces: 0,
+      lifeSec: 0,
+      maxLifeSec: CASING_SETTLED_LIFE_SEC,
+    }));
+
+    this.scorchGlows = Array.from({ length: MAX_SCORCH_GLOWS }, () => ({
+      active: false,
+      x: 0,
+      y: 0,
+      radius: 22,
+      ageSec: 0,
+    }));
+
+    this.radialSmokePuffs = Array.from({ length: MAX_RADIAL_SMOKE }, () => ({
+      active: false,
+      isHotTip: false,
+      x: 0,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      drag: 3.4,
+      sizeStart: 8,
+      sizeEnd: 4,
+      delaySec: 0,
+      ageSec: 0,
+      durationSec: 0.32,
+    }));
+
+    this.pixelStarbursts = Array.from({ length: MAX_PIXEL_STARBURSTS }, () => ({
+      active: false,
+      kind: "spark-star",
+      x: 0,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      radiusStart: 6,
+      radiusEnd: 12,
+      ageSec: 0,
+      durationSec: 0.16,
     }));
   }
 
@@ -536,115 +941,463 @@ export class PixelVfxEngine {
   }
 
   /**
-   * Chunky multi-lobed pixel-art fireball (`fireball-0..3`) + 6 radial pixel smoke trails
-   * (`smoke-0..2`) + crisp crimson shockwave ring + warm floor light flash (`ref-03`).
+   * Dramatic directional jagged pixel muzzle blast cone (`muzzle-blast-0..1` when present on
+   * the VFX sheet, or crisp jagged pixel-art fallback cone) offset forward along `aimAngle`,
+   * paired with warm floor light bounce, hot forward sparks, and optional arcing shell casing.
+   */
+  spawnMuzzleBlast(
+    x: number,
+    y: number,
+    aimAngle: number,
+    scale = 1.0,
+    palette: MuzzleLightPalette = "warm",
+    casingKind?: "brass" | "red" | "blue",
+    ejectSide = 1,
+  ): void {
+    if (this.disposed || !Number.isFinite(x) || !Number.isFinite(y)) {
+      return;
+    }
+    const angle = Number.isFinite(aimAngle) ? aimAngle : 0;
+    const s = Number.isFinite(scale) ? Math.max(0.55, Math.min(2.2, scale)) : 1.0;
+    const c = Math.cos(angle);
+    const sn = Math.sin(angle);
+
+    // Offset slightly forward along aimAngle so the blast cone erupts from the barrel tip
+    const forwardDist = 11 * s;
+    const bx = x + c * forwardDist;
+    const by = y + sn * forwardDist;
+
+    this.spawnSprite(
+      FRAMES_MUZZLE_BLAST,
+      bx,
+      by,
+      c * 38 * s,
+      sn * 38 * s,
+      11,
+      0.088 + (s > 1.2 ? 0.018 : 0),
+      0,
+      angle,
+      0,
+      s * 1.08,
+      s * 0.92,
+      0.58,
+      1,
+      Z_MUZZLE_BLAST_VFX,
+    );
+
+    // Compact single soft warm (or weapon-matched) floor glow under muzzle (<= 38px, alpha <= 0.16)
+    this.spawnMuzzleLight(
+      x + c * (12 * s),
+      y + sn * (12 * s),
+      Math.max(22, Math.min(MUZZLE_LIGHT_MAX_RADIUS_GUN, 28 * s)),
+      palette,
+      s >= 1.3 ? 0.08 : 0.065,
+      false,
+    );
+
+    // Crisp hot muzzle sparks shooting forward in a tight cone along the aim vector
+    const sparkCount = s >= 1.3 ? 4 : 2;
+    for (let i = 0; i < sparkCount; i += 1) {
+      const spread = (this.nextRand() - 0.5) * 0.62;
+      const a = angle + spread;
+      const spd = (115 + this.nextRand() * 110) * Math.min(1.4, s);
+      this.spawnPixelDebris(
+        i === 0 ? "spark-white" : "spark-amber",
+        x + c * 6,
+        y + sn * 6,
+        Math.cos(a) * spd,
+        Math.sin(a) * spd,
+        4,
+        35 + this.nextRand() * 35,
+        7.2,
+        s >= 1.3 ? 3 : 2,
+        0.1 + this.nextRand() * 0.07,
+      );
+    }
+
+    if (casingKind !== undefined) {
+      this.spawnArcingCasing(casingKind, x - c * 8, y - sn * 8, angle, ejectSide);
+    }
+  }
+
+  /**
+   * Arcing pixel brass/red/blue shell casing ejected perpendicular to the aim angle that
+   * bounces twice with tiny pixel specular glints (used for enemy gunfire & heavy weapons).
+   */
+  spawnArcingCasing(
+    kind: "brass" | "red" | "blue",
+    x: number,
+    y: number,
+    aimAngle: number,
+    ejectSide = 1,
+  ): void {
+    if (this.disposed || !Number.isFinite(x) || !Number.isFinite(y)) {
+      return;
+    }
+    const slot = this.vfxCasings[this.vfxCasingCursor];
+    this.vfxCasingCursor = (this.vfxCasingCursor + 1) % MAX_VFX_CASINGS;
+    if (!slot) {
+      return;
+    }
+    const side = ejectSide < 0 ? -1 : 1;
+    const perp = aimAngle + side * (Math.PI * 0.5 + (this.nextRand() - 0.5) * 0.36);
+    const speed = 56 + this.nextRand() * 48;
+    slot.active = true;
+    slot.kind = kind;
+    slot.x = x;
+    slot.y = y + 3;
+    slot.vx = Math.cos(perp) * speed;
+    slot.vy = Math.sin(perp) * speed;
+    slot.zHeight = 7;
+    slot.vz = 76 + this.nextRand() * 42;
+    slot.spinPhase = this.nextRand() * Math.PI * 2;
+    slot.vSpin = side * (16 + this.nextRand() * 10);
+    slot.bounces = 0;
+    slot.maxLifeSec = CASING_SETTLED_LIFE_SEC;
+    slot.lifeSec = CASING_SETTLED_LIFE_SEC;
+  }
+
+  /**
+   * Choreographed Enter the Gungeon bold white-hot pixel explosion (`ref-03-explosion-vfx.jpg`):
+   * - Stage 0 (0-88ms): blinding white-yellow starburst ignition (`fireball-0`), radiating crisp
+   *   pixel flare streaks along 7 spokes (ZERO smooth vector shockwave circles!), compact soft
+   *   warm floor glow (`<= 72px`, `alpha <= 0.22`), and tight hot-ember crater glint.
+   * - Stage 1 (8-260ms): bold high-contrast white-hot scalloped pixel fireball core (`1.65x-1.95x`)
+   *   layered cleanly over vivid `fireball-1..3` scalloped orange-yellow-crimson blast + 2 bright
+   *   outer satellite lobes, with 3 crisp pixel-stepped bright-red perimeter rings.
+   * - Stage 2 (16-420ms): 7 clean radiating dark-outlined bright cream/white-yellow pixel smoke
+   *   jet trails shooting sharply outward beyond the fireball rim with blazing fiery spark tips,
+   *   plus 2 delayed outer `smoke-0..2` puffs (zero murky brown center overlap!).
    */
   spawnExplosion(x: number, y: number, radius: number): void {
     if (this.disposed || !Number.isFinite(x) || !Number.isFinite(y)) {
       return;
     }
     const r = Number.isFinite(radius) ? Math.max(36, Math.min(180, radius)) : 72;
-    const baseScale = Math.max(1.25, r / 28);
+    // Bold high-impact hero fireball scale (1.65x-1.95x) matching ref-03-explosion-vfx.jpg
+    const heroScale = Math.max(1.65, Math.min(1.95, 1.65 + ((r - 48) / 132) * 0.3));
+    const heroRadius = heroScale * 22;
+    const baseSpin = this.nextRand() * Math.PI * 2;
+    const spokeRot = (this.nextRand() - 0.5) * 0.4;
 
-    // 1. Central chunky fireball core
-    this.spawnSprite({
-      frames: FRAMES_FIREBALL,
+    // Stage 0 (0-88ms): crisp blinding white-yellow pixel starburst flash core (`fireball-0`)
+    this.spawnSprite(
+      FRAMES_IGNITION,
       x,
       y,
-      vx: 0,
-      vy: 0,
-      drag: 1,
-      durationSec: 0.36,
-      delaySec: 0,
-      rotation: (this.nextRand() - 0.5) * 0.6,
-      vRot: (this.nextRand() - 0.5) * 1.4,
-      scaleStart: baseScale * 0.72,
-      scaleEnd: baseScale * 1.42,
-      fadeStartFrac: 0.74,
-      baseOpacity: 1,
-      z: Z_FIREBALL_VFX + 0.2,
-    });
+      0,
+      0,
+      1,
+      0.088,
+      0,
+      (this.nextRand() - 0.5) * 0.5,
+      (this.nextRand() - 0.5) * 1.2,
+      heroScale * 1.12,
+      heroScale * 1.36,
+      0.56,
+      1,
+      Z_FIREBALL_VFX + 0.45,
+    );
 
-    // 2. 4 staggered satellite fireball lobes for iconic chunky cartoon cloud silhouette
-    for (let i = 0; i < FIREBALL_LOBE_COS.length; i += 1) {
-      const ca = FIREBALL_LOBE_COS[i] ?? 1;
-      const sa = FIREBALL_LOBE_SIN[i] ?? 0;
-      const offDist = r * (0.24 + this.nextRand() * 0.14);
-      this.spawnSprite({
-        frames: FRAMES_FIREBALL,
-        x: x + ca * offDist,
-        y: y + sa * offDist,
-        vx: ca * (28 + this.nextRand() * 24),
-        vy: sa * (28 + this.nextRand() * 24),
-        drag: 4.5,
-        durationSec: 0.32 + this.nextRand() * 0.06,
-        delaySec: 0.018 * (i + 1),
-        rotation: this.nextRand() * Math.PI * 2,
-        vRot: (this.nextRand() - 0.5) * 2.2,
-        scaleStart: baseScale * 0.54,
-        scaleEnd: baseScale * 1.05,
-        fadeStartFrac: 0.7,
-        baseOpacity: 0.96,
-        z: Z_FIREBALL_VFX,
-      });
-    }
+    // Stage 1A: bold white-hot scalloped pixel cauliflower core blazing cleanly over blast center
+    this.spawnSprite(
+      FRAMES_WHITEHOT_CORE,
+      x,
+      y,
+      0,
+      -3,
+      2.6,
+      0.21,
+      0.008,
+      baseSpin * 0.25,
+      (this.nextRand() - 0.5) * 0.5,
+      heroScale * 1.02,
+      heroScale * 1.16,
+      0.58,
+      1,
+      Z_FIREBALL_VFX + 0.32,
+    );
 
-    // 3. 6 radial smoke puff trails (2 puffs per spoke, ref-03)
-    for (let i = 0; i < SMOKE_TRAIL_COS.length; i += 1) {
-      const ca = SMOKE_TRAIL_COS[i] ?? 1;
-      const sa = SMOKE_TRAIL_SIN[i] ?? 0;
-      const leadSpeed = r * (2.6 + this.nextRand() * 0.8);
-      this.spawnSprite({
-        frames: FRAMES_SMOKE,
-        x: x + ca * r * 0.22,
-        y: y + sa * r * 0.22,
-        vx: ca * leadSpeed,
-        vy: sa * leadSpeed,
-        drag: 3.4,
-        durationSec: 0.44 + this.nextRand() * 0.1,
-        delaySec: 0.02,
-        rotation: this.nextRand() * Math.PI * 2,
-        vRot: (this.nextRand() - 0.5) * 2.4,
-        scaleStart: 0.52 + baseScale * 0.14,
-        scaleEnd: 0.96 + baseScale * 0.24,
-        fadeStartFrac: 0.52,
-        baseOpacity: 0.88,
-        z: Z_COMBAT_VFX,
-      });
-      this.spawnSprite({
-        frames: FRAMES_SMOKE,
-        x: x + ca * r * 0.12,
-        y: y + sa * r * 0.12,
-        vx: ca * leadSpeed * 0.58,
-        vy: sa * leadSpeed * 0.58,
-        drag: 3.8,
-        durationSec: 0.38 + this.nextRand() * 0.08,
-        delaySec: 0.055,
-        rotation: this.nextRand() * Math.PI * 2,
-        vRot: (this.nextRand() - 0.5) * 1.8,
-        scaleStart: 0.44 + baseScale * 0.12,
-        scaleEnd: 0.78 + baseScale * 0.18,
-        fadeStartFrac: 0.5,
-        baseOpacity: 0.78,
-        z: Z_COMBAT_VFX - 0.1,
-      });
-    }
-
-    // 4. Crisp pixel spark spray around blast
-    this.spawnWallSparks(x, y, 4, 1.1);
-
-    // 5. Expanding crimson shockwave ring + warm floor flash light
     const sw = this.shockwaves[this.shockwaveCursor];
     this.shockwaveCursor = (this.shockwaveCursor + 1) % MAX_SHOCKWAVES;
     if (sw) {
       sw.active = true;
       sw.x = x;
       sw.y = y;
-      sw.maxRadius = r;
+      sw.maxRadius = Math.max(54, Math.min(138, r * 0.96));
+      sw.spokeRot = spokeRot;
       sw.ageSec = 0;
     }
 
-    this.spawnMuzzleLight(x, y, Math.max(76, r * 1.35), "fire", 0.18);
+    const scorch = this.scorchGlows[this.scorchGlowCursor];
+    this.scorchGlowCursor = (this.scorchGlowCursor + 1) % MAX_SCORCH_GLOWS;
+    if (scorch) {
+      scorch.active = true;
+      scorch.x = x;
+      scorch.y = y;
+      scorch.radius = Math.max(18, Math.min(34, r * 0.28));
+      scorch.ageSec = 0;
+    }
+
+    // Compact single soft warm floor glow (radius <= 72px, alpha <= 0.22 — zero concentric rings!)
+    this.spawnMuzzleLight(
+      x,
+      y,
+      Math.max(48, Math.min(MUZZLE_LIGHT_MAX_RADIUS_BLAST, r * 0.72)),
+      "fire",
+      0.22,
+      true,
+    );
+
+    // Stage 1B: vivid scalloped orange-yellow-crimson `fireball-1..3` blast backing the white-hot core
+    this.spawnSprite(
+      FRAMES_FIREBALL_BILLOW,
+      x,
+      y,
+      0,
+      -4,
+      2.4,
+      0.25,
+      0.014,
+      baseSpin,
+      (this.nextRand() - 0.5) * 0.8,
+      heroScale * 0.98,
+      heroScale * 1.16,
+      0.66,
+      1,
+      Z_FIREBALL_VFX + 0.16,
+    );
+
+    // 2 bright outer scalloped `fireball-1/2` satellite lobes expanding the cauliflower rim cleanly
+    const lrc = Math.cos(baseSpin);
+    const lrs = Math.sin(baseSpin);
+    for (let i = 0; i < FIREBALL_LOBE_COS.length; i += 1) {
+      const bc = FIREBALL_LOBE_COS[i] ?? 1;
+      const bs = FIREBALL_LOBE_SIN[i] ?? 0;
+      const ca = bc * lrc - bs * lrs;
+      const sa = bc * lrs + bs * lrc;
+      const offDist = heroRadius * (0.52 + this.nextRand() * 0.14);
+      const lobeScale = heroScale * (0.54 + this.nextRand() * 0.12);
+      this.spawnSprite(
+        FRAMES_FIREBALL_LOBE,
+        x + ca * offDist,
+        y + sa * offDist,
+        ca * (28 + this.nextRand() * 18),
+        sa * (28 + this.nextRand() * 18) - 5,
+        5.0,
+        0.18 + this.nextRand() * 0.04,
+        0.02 + i * 0.014,
+        baseSpin + i * 3.1,
+        (this.nextRand() - 0.5) * 1.2,
+        lobeScale * 0.88,
+        lobeScale * 1.06,
+        0.6,
+        0.96,
+        Z_FIREBALL_VFX + 0.06 + i * 0.04,
+      );
+    }
+
+    // 2 delayed outer `smoke-0..2` sprites curling cleanly OUTSIDE the rim as the fireball clears
+    for (let i = 0; i < 2; i += 1) {
+      const a = baseSpin + (i === 0 ? 0.9 : 4.0) + (this.nextRand() - 0.5) * 0.35;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      this.spawnSprite(
+        FRAMES_SMOKE,
+        x + ca * heroRadius * 0.88,
+        y + sa * heroRadius * 0.88,
+        ca * (38 + this.nextRand() * 18),
+        sa * (38 + this.nextRand() * 18) - 10,
+        3.2,
+        0.28 + this.nextRand() * 0.06,
+        0.19 + i * 0.035,
+        this.nextRand() * Math.PI * 2,
+        (this.nextRand() - 0.5) * 1.4,
+        heroScale * 0.42,
+        heroScale * 0.64,
+        0.44,
+        0.68,
+        Z_COMBAT_VFX,
+      );
+    }
+
+    // Stage 2: 7 clean radiating dark-outlined bright cream/white-yellow smoke jet trails + fiery tips
+    const rc = Math.cos(spokeRot);
+    const rs = Math.sin(spokeRot);
+    const spokeSpan = Math.max(108, Math.min(188, r * 1.78));
+    for (let i = 0; i < SMOKE_TRAIL_COS.length; i += 1) {
+      const baseC = SMOKE_TRAIL_COS[i] ?? 1;
+      const baseS = SMOKE_TRAIL_SIN[i] ?? 0;
+      const ca = baseC * rc - baseS * rs;
+      const sa = baseC * rs + baseS * rc;
+      const tipSpeed = spokeSpan * (2.8 + this.nextRand() * 0.38);
+
+      // Fiery orange-gold spark tip leading each radial smoke trail (ref-03-explosion-vfx.jpg)
+      this.spawnRadialSmokePuff(
+        true,
+        x + ca * heroRadius * 0.92,
+        y + sa * heroRadius * 0.92,
+        ca * tipSpeed,
+        sa * tipSpeed,
+        2.9,
+        8,
+        4,
+        0.012 + i * 0.004,
+        0.34 + this.nextRand() * 0.07,
+      );
+
+      // 5 crisp dark-outlined bright cream/white-yellow smoke puffs shooting cleanly outward
+      for (let b = 0; b < 5; b += 1) {
+        const speedFrac = 0.88 - b * 0.13;
+        const startDist = heroRadius * (0.86 - b * 0.05);
+        // Taper: bold bright puffs near rim -> crisp smaller beads toward the fiery outer tip
+        const beadSize = 6 + b * 1.75;
+        this.spawnRadialSmokePuff(
+          false,
+          x + ca * startDist,
+          y + sa * startDist,
+          ca * tipSpeed * speedFrac,
+          sa * tipSpeed * speedFrac - 4,
+          3.3,
+          beadSize,
+          Math.max(4, beadSize * 0.72),
+          0.018 + b * 0.01 + i * 0.003,
+          0.34 + this.nextRand() * 0.08,
+        );
+      }
+    }
+
+    // 3 small crisp bright-red pixel-stepped shock rings scattered near blast edge (ref-03-explosion-vfx.jpg)
+    for (let i = 0; i < 3; i += 1) {
+      const a = spokeRot + 0.65 + i * 2.1 + (this.nextRand() - 0.5) * 0.35;
+      const dist = heroRadius * (0.98 + this.nextRand() * 0.44);
+      this.spawnPixelStarburst(
+        "red-ring",
+        x + Math.cos(a) * dist,
+        y + Math.sin(a) * dist,
+        Math.cos(a) * 28,
+        Math.sin(a) * 28,
+        5,
+        11 + this.nextRand() * 4,
+        0.24 + this.nextRand() * 0.08,
+      );
+    }
+
+    // Fine bright fiery pixel sparks shooting past the smoke tips (2-3px embers, zero blocky square clutter)
+    const emberCount = r >= 100 ? 14 : 11;
+    for (let i = 0; i < emberCount; i += 1) {
+      const a = (i / emberCount) * Math.PI * 2 + (this.nextRand() - 0.5) * 0.35;
+      const spd = r * (2.2 + this.nextRand() * 1.8);
+      const kind: PixelDebrisKind =
+        i % 3 === 0 ? "spark-white" : i % 3 === 1 ? "spark-amber" : "ember-red";
+      this.spawnPixelDebris(
+        kind,
+        x + Math.cos(a) * heroRadius * 0.72,
+        y + Math.sin(a) * heroRadius * 0.72,
+        Math.cos(a) * spd,
+        Math.sin(a) * spd - 12,
+        6 + this.nextRand() * 6,
+        65 + this.nextRand() * 80,
+        3.4,
+        kind === "spark-white" ? 2 : 3,
+        0.22 + this.nextRand() * 0.16,
+      );
+    }
+
+    // Crisp starburst spark accent on the blast rim (1 sprite + zero-alloc starbursts)
+    this.spawnWallSparks(x, y, 2, 0.92);
+  }
+
+  /**
+   * Wall, pillar, or flipped-table bullet impact: directional stone/wood chips + hot sparks
+   * (`#FFF4B8`, `#FF9C2A`, `#9A96A8`) + a small billowing pixel dust puff (`dust-0..1`)
+   * bouncing back along the surface normal!
+   */
+  spawnWallImpact(
+    x: number,
+    y: number,
+    normalX = 0,
+    normalY = 1,
+    scale = 1.0,
+    surface: "stone" | "wood" = "stone",
+  ): void {
+    if (this.disposed || !Number.isFinite(x) || !Number.isFinite(y)) {
+      return;
+    }
+    const s = Number.isFinite(scale) ? Math.max(0.5, Math.min(1.8, scale)) : 1.0;
+    const len = Math.hypot(normalX, normalY);
+    const nx = len > 0.001 ? normalX / len : 0;
+    const ny = len > 0.001 ? normalY / len : 1;
+    const baseAngle = Math.atan2(ny, nx);
+
+    // 1. Small billowing pixel dust puff rebounding off the wall normal
+    this.spawnSprite(
+      FRAMES_DUST,
+      x + nx * 4,
+      y + ny * 4,
+      nx * (38 + this.nextRand() * 24),
+      ny * (38 + this.nextRand() * 24) - 8,
+      6.4,
+      0.22 + this.nextRand() * 0.06,
+      0,
+      baseAngle + (this.nextRand() - 0.5) * 0.5,
+      (this.nextRand() - 0.5) * 2.4,
+      0.54 * s,
+      0.96 * s,
+      0.44,
+      0.86,
+      Z_DUST_VFX + 0.3,
+    );
+
+    // 2. Crisp directional impact spark flash sprite
+    this.spawnSprite(
+      FRAMES_SPARK,
+      x + nx * 2,
+      y + ny * 2,
+      nx * 46,
+      ny * 46,
+      9.2,
+      0.11,
+      0,
+      baseAngle,
+      (this.nextRand() - 0.5) * 6,
+      0.72 * s,
+      0.28 * s,
+      0.5,
+      0.98,
+      Z_COMBAT_VFX + 0.5,
+    );
+
+    // 3. Directional bouncing pixel stone/wood chips + hot ricochet sparks along normal cone
+    const chipCount = s >= 1.1 ? 7 : 5;
+    for (let i = 0; i < chipCount; i += 1) {
+      const spread = (this.nextRand() - 0.5) * 1.95;
+      const a = baseAngle + spread;
+      const spd = (68 + this.nextRand() * 112) * s;
+      let kind: PixelDebrisKind;
+      if (i === 0) {
+        kind = "spark-white";
+      } else if (i === 1 || i === 2) {
+        kind = "spark-amber";
+      } else if (surface === "wood") {
+        kind = "wood-chip";
+      } else {
+        kind = i % 2 === 0 ? "stone-chip" : "stone-dark";
+      }
+      const isChip = kind === "stone-chip" || kind === "stone-dark" || kind === "wood-chip";
+      this.spawnPixelDebris(
+        kind,
+        x + nx * 2,
+        y + ny * 2,
+        Math.cos(a) * spd,
+        Math.sin(a) * spd,
+        4 + this.nextRand() * 4,
+        isChip ? 62 + this.nextRand() * 56 : 38 + this.nextRand() * 42,
+        isChip ? 4.4 : 6.2,
+        isChip ? 3 : 2,
+        (isChip ? 0.24 : 0.14) + this.nextRand() * 0.1,
+      );
+    }
   }
 
   /**
@@ -678,33 +1431,61 @@ export class PixelVfxEngine {
   }
 
   /**
-   * Crisp pixel wall-chip / hit / ricochet sparks (`spark-0..1`).
+   * Crisp pixel wall-chip / hit / ricochet sparks (capped sprite actors + zero-alloc starbursts & flecks).
    */
   spawnWallSparks(x: number, y: number, count = 3, scale = 0.72): void {
     if (this.disposed || !Number.isFinite(x) || !Number.isFinite(y)) {
       return;
     }
     const safeCount = Math.max(1, Math.min(8, Math.floor(count)));
+    const spriteCap = Math.min(2, safeCount);
     for (let i = 0; i < safeCount; i += 1) {
       const a = this.nextRand() * Math.PI * 2;
       const speed = 65 + this.nextRand() * 125;
-      this.spawnSprite({
-        frames: FRAMES_SPARK,
-        x,
-        y,
-        vx: Math.cos(a) * speed,
-        vy: Math.sin(a) * speed,
-        drag: 7.5,
-        durationSec: 0.14 + this.nextRand() * 0.08,
-        delaySec: 0,
-        rotation: a,
-        vRot: (this.nextRand() - 0.5) * 8,
-        scaleStart: scale * (0.72 + this.nextRand() * 0.35),
-        scaleEnd: scale * 0.25,
-        fadeStartFrac: 0.55,
-        baseOpacity: 0.98,
-        z: Z_COMBAT_VFX + 0.4,
-      });
+      if (i < spriteCap) {
+        this.spawnSprite(
+          FRAMES_SPARK,
+          x,
+          y,
+          Math.cos(a) * speed,
+          Math.sin(a) * speed,
+          7.5,
+          0.14 + this.nextRand() * 0.08,
+          0,
+          a,
+          (this.nextRand() - 0.5) * 8,
+          scale * (0.72 + this.nextRand() * 0.35),
+          scale * 0.25,
+          0.55,
+          0.98,
+          Z_COMBAT_VFX + 0.4,
+        );
+      } else {
+        this.spawnPixelStarburst(
+          "spark-star",
+          x,
+          y,
+          Math.cos(a) * speed * 0.72,
+          Math.sin(a) * speed * 0.72,
+          Math.max(4, 7 * scale),
+          2,
+          0.13 + this.nextRand() * 0.06,
+        );
+      }
+      if (i < 4) {
+        this.spawnPixelDebris(
+          i === 0 ? "spark-white" : "spark-amber",
+          x,
+          y,
+          Math.cos(a) * (speed * 1.15),
+          Math.sin(a) * (speed * 1.15),
+          3,
+          36 + this.nextRand() * 34,
+          6.8,
+          2,
+          0.14 + this.nextRand() * 0.08,
+        );
+      }
     }
   }
 
@@ -721,42 +1502,42 @@ export class PixelVfxEngine {
     const angle = Math.atan2(ny, nx);
 
     // Primary curved dust smear puff trailing right behind boots
-    this.spawnSprite({
-      frames: FRAMES_DUST,
-      x: x - nx * 10,
-      y: y - ny * 10,
-      vx: -nx * 46,
-      vy: -ny * 46,
-      drag: 5.5,
-      durationSec: 0.28,
-      delaySec: 0,
-      rotation: angle,
-      vRot: 0,
-      scaleStart: 0.92,
-      scaleEnd: 1.24,
-      fadeStartFrac: 0.48,
-      baseOpacity: 0.9,
-      z: Z_DUST_VFX,
-    });
+    this.spawnSprite(
+      FRAMES_DUST,
+      x - nx * 10,
+      y - ny * 10,
+      -nx * 46,
+      -ny * 46,
+      5.5,
+      0.28,
+      0,
+      angle,
+      0,
+      0.92,
+      1.24,
+      0.48,
+      0.9,
+      Z_DUST_VFX,
+    );
 
     // Secondary staggered trailing cloud
-    this.spawnSprite({
-      frames: FRAMES_DUST,
-      x: x - nx * 16,
-      y: y - ny * 16 + 2,
-      vx: -nx * 24,
-      vy: -ny * 24,
-      drag: 4.8,
-      durationSec: 0.24,
-      delaySec: 0.04,
-      rotation: angle + 0.2,
-      vRot: (this.nextRand() - 0.5) * 1.4,
-      scaleStart: 0.62,
-      scaleEnd: 0.92,
-      fadeStartFrac: 0.45,
-      baseOpacity: 0.72,
-      z: Z_DUST_VFX,
-    });
+    this.spawnSprite(
+      FRAMES_DUST,
+      x - nx * 16,
+      y - ny * 16 + 2,
+      -nx * 24,
+      -ny * 24,
+      4.8,
+      0.24,
+      0.04,
+      angle + 0.2,
+      (this.nextRand() - 0.5) * 1.4,
+      0.62,
+      0.92,
+      0.45,
+      0.72,
+      Z_DUST_VFX,
+    );
   }
 
   /**
@@ -766,58 +1547,75 @@ export class PixelVfxEngine {
     if (this.disposed || !Number.isFinite(x) || !Number.isFinite(y)) {
       return;
     }
-    const safeCount = Math.max(1, Math.min(6, Math.floor(count)));
+    const safeCount = Math.max(1, Math.min(3, Math.floor(count)));
     for (let i = 0; i < safeCount; i += 1) {
       const a = (i / safeCount) * Math.PI * 2 + this.nextRand() * 0.7;
       const speed = 38 + this.nextRand() * 56;
-      this.spawnSprite({
-        frames: FRAMES_DUST,
-        x: x + Math.cos(a) * 4,
-        y: y + Math.sin(a) * 4,
-        vx: Math.cos(a) * speed,
-        vy: Math.sin(a) * speed,
-        drag: 5.8,
-        durationSec: 0.24 + this.nextRand() * 0.08,
-        delaySec: 0,
-        rotation: a,
-        vRot: (this.nextRand() - 0.5) * 2.2,
-        scaleStart: scale * 0.75,
-        scaleEnd: scale * 1.15,
-        fadeStartFrac: 0.45,
-        baseOpacity: 0.82,
-        z: Z_DUST_VFX,
-      });
+      this.spawnSprite(
+        FRAMES_DUST,
+        x + Math.cos(a) * 4,
+        y + Math.sin(a) * 4,
+        Math.cos(a) * speed,
+        Math.sin(a) * speed,
+        5.8,
+        0.24 + this.nextRand() * 0.08,
+        0,
+        a,
+        (this.nextRand() - 0.5) * 2.2,
+        scale * 0.75,
+        scale * 1.15,
+        0.45,
+        0.82,
+        Z_DUST_VFX,
+      );
     }
   }
 
   /**
-   * Pixel smoke puff burst for deaths, burn extinguish steam, or gun blasts.
+   * Pixel smoke puff burst for deaths, burn extinguish steam, or gun blasts
+   * (compact sprite accent + zero-alloc dark-rimmed radial pixel puffs).
    */
   spawnSmokeBurst(x: number, y: number, count = 4, scale = 0.72): void {
     if (this.disposed || !Number.isFinite(x) || !Number.isFinite(y)) {
       return;
     }
     const safeCount = Math.max(1, Math.min(8, Math.floor(count)));
+    const spriteCap = Math.min(2, safeCount);
     for (let i = 0; i < safeCount; i += 1) {
       const a = (i / safeCount) * Math.PI * 2 + this.nextRand() * 0.6;
       const speed = 42 + this.nextRand() * 72;
-      this.spawnSprite({
-        frames: FRAMES_SMOKE,
-        x,
-        y,
-        vx: Math.cos(a) * speed,
-        vy: Math.sin(a) * speed,
-        drag: 4.2,
-        durationSec: 0.3 + this.nextRand() * 0.1,
-        delaySec: 0,
-        rotation: this.nextRand() * Math.PI * 2,
-        vRot: (this.nextRand() - 0.5) * 2.6,
-        scaleStart: scale * 0.65,
-        scaleEnd: scale * 1.15,
-        fadeStartFrac: 0.48,
-        baseOpacity: 0.84,
-        z: Z_COMBAT_VFX,
-      });
+      if (i < spriteCap) {
+        this.spawnSprite(
+          FRAMES_SMOKE,
+          x,
+          y,
+          Math.cos(a) * speed,
+          Math.sin(a) * speed - 10,
+          4.4,
+          0.26 + this.nextRand() * 0.08,
+          0,
+          this.nextRand() * Math.PI * 2,
+          (this.nextRand() - 0.5) * 2.4,
+          scale * 0.52,
+          scale * 0.82,
+          0.48,
+          0.82,
+          Z_COMBAT_VFX,
+        );
+      } else {
+        this.spawnRadialSmokePuff(
+          false,
+          x,
+          y,
+          Math.cos(a) * speed,
+          Math.sin(a) * speed - 10,
+          4.0,
+          Math.max(6, 10 * scale),
+          Math.max(4, 6 * scale),
+          0,
+          0.28 + this.nextRand() * 0.1,
+        );
+      }
     }
   }
 
@@ -834,25 +1632,25 @@ export class PixelVfxEngine {
     const isCasey = gunId === "casey";
     const frames = isCasey || deflected ? FRAMES_SLASH_GOLD : FRAMES_SLASH_CYAN;
 
-    this.spawnSprite({
+    this.spawnSprite(
       frames,
-      x: x + c * 22,
-      y: y + s * 22,
-      vx: c * 85,
-      vy: s * 85,
-      drag: 9,
-      durationSec: 0.17,
-      delaySec: 0,
-      rotation: angle,
-      vRot: 0,
-      scaleStart: isCasey ? 1.5 : 1.32,
-      scaleEnd: isCasey ? 1.95 : 1.7,
-      fadeStartFrac: 0.42,
-      baseOpacity: 0.98,
-      z: Z_SLASH_VFX,
-    });
+      x + c * 22,
+      y + s * 22,
+      c * 85,
+      s * 85,
+      9,
+      0.17,
+      0,
+      angle,
+      0,
+      isCasey ? 1.5 : 1.32,
+      isCasey ? 1.95 : 1.7,
+      0.42,
+      0.98,
+      Z_SLASH_VFX,
+    );
 
-    this.spawnMuzzleLight(x + c * 20, y + s * 20, 56, isCasey ? "warm" : "cyan", 0.08);
+    this.spawnMuzzleLight(x + c * 20, y + s * 20, 30, isCasey ? "warm" : "cyan", 0.07, false);
     if (deflected) {
       this.spawnWallSparks(x + c * 26, y + s * 26, 5, 0.95);
     }
@@ -876,39 +1674,42 @@ export class PixelVfxEngine {
     for (let i = 0; i < 4; i += 1) {
       const a = (i / 4) * Math.PI * 2 + this.nextRand() * 0.7;
       const speed = 46 + this.nextRand() * 68;
-      this.spawnSprite({
+      this.spawnSprite(
         frames,
         x,
         y,
-        vx: Math.cos(a) * speed,
-        vy: Math.sin(a) * speed,
-        drag: 6,
-        durationSec: 0.24 + this.nextRand() * 0.08,
-        delaySec: 0,
-        rotation: a,
-        vRot: (this.nextRand() - 0.5) * 3,
-        scaleStart: 0.44,
-        scaleEnd: 0.18,
-        fadeStartFrac: 0.5,
-        baseOpacity: 0.9,
-        z: Z_COMBAT_VFX - 0.2,
-      });
+        Math.cos(a) * speed,
+        Math.sin(a) * speed,
+        6,
+        0.24 + this.nextRand() * 0.08,
+        0,
+        a,
+        (this.nextRand() - 0.5) * 3,
+        0.44,
+        0.18,
+        0.5,
+        0.9,
+        Z_COMBAT_VFX - 0.2,
+      );
     }
     if (kind === "electric") {
       this.spawnWallSparks(x, y, 4, 0.85);
-      this.spawnMuzzleLight(x, y, 68, "electric", 0.11);
+      this.spawnMuzzleLight(x, y, 36, "electric", 0.09, false);
     }
   }
 
   /**
-   * Transient muzzle-flash / explosion / beam floor light bounce pulse (`V6`).
+   * Compact, natural single-glow muzzle-flash / explosion / beam floor light pulse (`V6`).
+   * Strictly capped at `<= 38px` for gunfire (`alpha <= 0.16`) and `<= 72px` for explosions
+   * (`alpha <= 0.22`) — zero banded concentric orange target rings!
    */
   spawnMuzzleLight(
     x: number,
     y: number,
-    radius = 52,
+    radius = 30,
     palette: MuzzleLightPalette = "warm",
-    durationSec = 0.085,
+    durationSec = 0.075,
+    isBlast = false,
   ): void {
     if (this.disposed || !Number.isFinite(x) || !Number.isFinite(y)) {
       return;
@@ -918,13 +1719,16 @@ export class PixelVfxEngine {
     if (!slot) {
       return;
     }
+    const maxR = isBlast ? MUZZLE_LIGHT_MAX_RADIUS_BLAST : MUZZLE_LIGHT_MAX_RADIUS_GUN;
+    const minR = isBlast ? 36 : 16;
     slot.active = true;
     slot.x = x;
     slot.y = y;
-    slot.radius = Number.isFinite(radius) ? Math.max(20, radius) : 52;
+    slot.radius = Number.isFinite(radius) ? Math.max(minR, Math.min(maxR, radius)) : minR;
     slot.durationSec = Math.max(0.04, durationSec);
     slot.remainingSec = slot.durationSec;
     slot.palette = palette;
+    slot.isBlast = isBlast;
   }
 
   step(dtSec: number, sim: GungeonSimulation | null): void {
@@ -996,7 +1800,7 @@ export class PixelVfxEngine {
       this.syncMagSlotVisual(slot);
     }
 
-    // 3. Step crimson shockwaves & muzzle floor lights
+    // 3. Step crimson shockwaves, muzzle floor lights, cooling scorch glows, pixel debris, and arcing casings
     for (const sw of this.shockwaves) {
       if (!sw.active) {
         continue;
@@ -1015,36 +1819,204 @@ export class PixelVfxEngine {
         light.active = false;
       }
     }
+    for (const scorch of this.scorchGlows) {
+      if (!scorch.active) {
+        continue;
+      }
+      scorch.ageSec += dt;
+      if (scorch.ageSec >= SCORCH_GLOW_DURATION_SEC) {
+        scorch.active = false;
+      }
+    }
+    for (const puff of this.radialSmokePuffs) {
+      if (!puff.active) {
+        continue;
+      }
+      if (puff.delaySec > 0) {
+        puff.delaySec = Math.max(0, puff.delaySec - dt);
+        continue;
+      }
+      puff.ageSec += dt;
+      if (puff.ageSec >= puff.durationSec) {
+        puff.active = false;
+        continue;
+      }
+      if (dt > 0) {
+        const damp = Math.exp(-puff.drag * dt);
+        puff.vx *= damp;
+        puff.vy *= damp;
+        puff.x += puff.vx * dt;
+        puff.y += puff.vy * dt;
+      }
+    }
+    for (const star of this.pixelStarbursts) {
+      if (!star.active) {
+        continue;
+      }
+      star.ageSec += dt;
+      if (star.ageSec >= star.durationSec) {
+        star.active = false;
+        continue;
+      }
+      if (dt > 0) {
+        const damp = Math.exp(-5.0 * dt);
+        star.vx *= damp;
+        star.vy *= damp;
+        star.x += star.vx * dt;
+        star.y += star.vy * dt;
+      }
+    }
+    for (const d of this.debrisSlots) {
+      if (!d.active) {
+        continue;
+      }
+      d.ageSec += dt;
+      if (d.ageSec >= d.durationSec) {
+        d.active = false;
+        continue;
+      }
+      if (dt > 0) {
+        const damp = Math.exp(-d.drag * dt);
+        d.vx *= damp;
+        d.vy *= damp;
+        d.x += d.vx * dt;
+        d.y += d.vy * dt;
+        d.vz -= DEBRIS_GRAVITY * dt;
+        d.zHeight += d.vz * dt;
+        if (d.zHeight <= 0) {
+          d.zHeight = 0;
+          if (!d.bounced) {
+            d.bounced = true;
+            d.vz = Math.abs(d.vz) * 0.42;
+            d.vx *= 0.55;
+            d.vy *= 0.55;
+          } else {
+            d.vz = 0;
+            d.vx *= 0.72;
+            d.vy *= 0.72;
+          }
+        }
+      }
+    }
+    for (const c of this.vfxCasings) {
+      if (!c.active) {
+        continue;
+      }
+      c.lifeSec -= dt;
+      if (c.lifeSec <= 0) {
+        c.active = false;
+        continue;
+      }
+      if (dt > 0 && c.bounces < 2) {
+        c.x += c.vx * dt;
+        c.y += c.vy * dt;
+        c.vz -= CASING_GRAVITY * dt;
+        c.zHeight += c.vz * dt;
+        c.spinPhase += c.vSpin * dt;
+        if (c.zHeight <= 0) {
+          c.zHeight = 0;
+          c.bounces += 1;
+          if (c.bounces === 1) {
+            c.vz = 42;
+            c.vx *= 0.48;
+            c.vy *= 0.48;
+            c.vSpin *= 0.55;
+          } else {
+            c.vz = 0;
+            c.vx = 0;
+            c.vy = 0;
+            c.vSpin = 0;
+          }
+        }
+      }
+    }
 
     // 4. Sync pixel Goop tile sprites to active hazards
     this.syncGoopTiles(sim);
   }
 
   /**
-   * Draws floor-pass dynamic accents: transient muzzle-flash floor light bounce pools (`V6`)
-   * and crisp pixel accents on active Goop puddles (embers, water glints, poison bubbles,
-   * oil sheen, crackling electric-water arcs).
+   * Draws floor-pass dynamic accents: transient muzzle-flash floor light bounce pools (`V6`),
+   * cooling explosion hot-ember craters, arcing pixel shell casings, and crisp pixel accents
+   * on active Goop puddles.
    */
   drawFloorOverlay(
     ctx: ExcaliburGraphicsContext,
     floorPoints: VecPool,
     sim: GungeonSimulation,
   ): void {
-    // 1. Transient muzzle-flash / explosion floor light pools
+    // 1. Compact single soft warm/elemental floor glow (<= 38px gunfire @ 0.16, <= 72px blast @ 0.22; ZERO concentric target rings!)
     for (const light of this.muzzleLights) {
       if (!light.active) {
         continue;
       }
       const frac = clampUnit(light.remainingSec / light.durationSec, 0);
       const stepIdx = Math.max(0, Math.min(FADE_STEPS, Math.round(frac * FADE_STEPS)));
-      const outerColor = MUZZLE_LIGHT_OUTER[light.palette][stepIdx];
-      const innerColor = MUZZLE_LIGHT_INNER[light.palette][stepIdx];
-      const r = light.radius * (0.72 + frac * 0.28);
-      if (outerColor) {
-        ctx.drawCircle(floorPoints.next(light.x, light.y), r, outerColor);
+      const ramp = light.isBlast
+        ? MUZZLE_LIGHT_BLAST[light.palette]
+        : MUZZLE_LIGHT_SOFT[light.palette];
+      const glowColor = ramp[stepIdx];
+      const r = light.radius * (0.82 + frac * 0.18);
+      if (glowColor) {
+        ctx.drawCircle(floorPoints.next(light.x, light.y), r, glowColor);
       }
-      if (innerColor) {
-        ctx.drawCircle(floorPoints.next(light.x, light.y), r * 0.46, innerColor);
+    }
+
+    // 2. Tight cooling hot-ember pixel crater glint from fresh explosions (no concentric orange spill circles)
+    for (const scorch of this.scorchGlows) {
+      if (!scorch.active) {
+        continue;
+      }
+      const inv = 1 - clampUnit(scorch.ageSec / SCORCH_GLOW_DURATION_SEC, 1);
+      const stepIdx = Math.max(0, Math.min(FADE_STEPS, Math.round(inv * FADE_STEPS)));
+      const ember = SCORCH_EMBER_COLORS[stepIdx];
+      const core = SCORCH_CORE_COLORS[stepIdx];
+      const r = Math.min(22, Math.round(scorch.radius * (0.62 + inv * 0.38)));
+      const sx = Math.round(scorch.x);
+      const sy = Math.round(scorch.y);
+      if (ember) {
+        ctx.drawRectangle(
+          floorPoints.next(sx - r, sy - Math.round(r * 0.4)),
+          r * 2,
+          Math.max(4, Math.round(r * 0.8)),
+          ember,
+        );
+        ctx.drawRectangle(
+          floorPoints.next(sx - Math.round(r * 0.4), sy - r),
+          Math.max(4, Math.round(r * 0.8)),
+          r * 2,
+          ember,
+        );
+      }
+      if (core && inv > 0.32) {
+        const cr = Math.max(3, Math.round(r * 0.42));
+        ctx.drawRectangle(floorPoints.next(sx - cr, sy - cr), cr * 2, cr * 2, core);
+      }
+    }
+
+    // 3. Arcing & bouncing pixel shell casings with specular pixel glint
+    for (const c of this.vfxCasings) {
+      if (!c.active) {
+        continue;
+      }
+      const cx = Math.round(c.x);
+      const cy = Math.round(c.y - c.zHeight);
+      const horiz = Math.abs(Math.cos(c.spinPhase)) >= 0.45;
+      const w = horiz ? 6 : 4;
+      const h = horiz ? 4 : 6;
+      const fill =
+        c.kind === "red"
+          ? COLOR_CASING_RED
+          : c.kind === "blue"
+            ? COLOR_CASING_BLUE
+            : COLOR_CASING_BRASS;
+      if (c.zHeight > 1.5) {
+        ctx.drawRectangle(floorPoints.next(cx - 2, Math.round(c.y)), 4, 2, COLOR_DEBRIS_SHADOW);
+      }
+      ctx.drawRectangle(floorPoints.next(cx - 1, cy - 1), w + 2, h + 2, COLOR_CASING_OUTLINE);
+      ctx.drawRectangle(floorPoints.next(cx, cy), w, h, fill);
+      if (c.bounces < 2 && Math.sin(c.spinPhase * 2) > 0.55) {
+        ctx.drawRectangle(floorPoints.next(cx, cy), 2, 2, COLOR_CASING_GLINT);
       }
     }
 
@@ -1059,7 +2031,15 @@ export class PixelVfxEngine {
         if (hazard.timerSec < FIRE_IGNITE_DELAY_SEC) {
           const prog = clampUnit(hazard.timerSec / FIRE_IGNITE_DELAY_SEC);
           const ringR = r * (0.45 + 0.55 * prog);
-          this.drawRing(ctx, floorPoints, hazard.x, hazard.y, ringR, COLOR_FIRE_IGNITE_RING, 2.0);
+          this.drawPixelRing(
+            ctx,
+            floorPoints,
+            hazard.x,
+            hazard.y,
+            ringR,
+            COLOR_FIRE_IGNITE_RING,
+            3,
+          );
           continue;
         }
         // Flickering pixel flame tips & rising embers
@@ -1154,9 +2134,84 @@ export class PixelVfxEngine {
   }
 
   /**
-   * Draws above-entity crimson pixel shockwave rings for explosions (`ref-03`).
+   * Draws tapered dark-outlined billowing radial pixel smoke jet streaks + fiery spark tips,
+   * crimson+gold shockwave rings, small red puff-rings & starbursts, and crisp pixel-snapped
+   * ricochet sparks, explosion embers, and stone/wood chips (`ref-03`).
+   * Runs at `z = 35` so compiled scalloped `fireball-0..3` hero sprites (`z = 35.4`) blaze cleanly on top!
    */
   drawAboveOverlay(ctx: ExcaliburGraphicsContext, points: VecPool): void {
+    // 1. Tapered dark-outlined billowing radial smoke jet streaks & fiery spark tips (under scalloped fireball hero)
+    for (const puff of this.radialSmokePuffs) {
+      if (!puff.active || puff.delaySec > 0) {
+        continue;
+      }
+      const frac = clampUnit(puff.ageSec / puff.durationSec, 1);
+      const fade = frac < 0.58 ? 1 : clampUnit(1 - (frac - 0.58) / 0.42, 0);
+      const stepIdx = Math.max(0, Math.min(FADE_STEPS, Math.round(fade * FADE_STEPS)));
+      const sz = Math.max(4, Math.round(puff.sizeStart + (puff.sizeEnd - puff.sizeStart) * frac));
+      const half = sz >> 1;
+      const px = Math.round(puff.x);
+      const py = Math.round(puff.y);
+
+      if (puff.isHotTip) {
+        const tipOuter = RADIAL_SMOKE_TIP_OUTER[stepIdx];
+        const tipCore = RADIAL_SMOKE_TIP_CORE[stepIdx];
+        const tipSpark = RADIAL_SMOKE_TIP_SPARK[stepIdx];
+        if (tipOuter) {
+          ctx.drawRectangle(points.next(px - half - 1, py - half), sz + 2, sz, tipOuter);
+          ctx.drawRectangle(points.next(px - half, py - half - 1), sz, sz + 2, tipOuter);
+        }
+        if (tipCore) {
+          const coreSz = Math.max(2, sz - 2);
+          const ch = coreSz >> 1;
+          ctx.drawRectangle(points.next(px - ch, py - ch), coreSz, coreSz, tipCore);
+        }
+        if (tipSpark && frac < 0.72) {
+          ctx.drawRectangle(points.next(px - 1, py - 1), 2, 2, tipSpark);
+        }
+        continue;
+      }
+
+      const rim = RADIAL_SMOKE_RIM[stepIdx];
+      const shade = RADIAL_SMOKE_SHADE[stepIdx];
+      const body = RADIAL_SMOKE_BODY[stepIdx];
+      const hi = RADIAL_SMOKE_HI[stepIdx];
+      const outerW = sz + 2;
+      const outerHalf = outerW >> 1;
+      const inset = Math.max(1, Math.round(sz * 0.22));
+      if (rim) {
+        // Rounded stepped pixel-art dark outline for billowing cloud puff
+        ctx.drawRectangle(
+          points.next(px - outerHalf, py - (half - inset)),
+          outerW,
+          Math.max(2, sz - inset * 2),
+          rim,
+        );
+        ctx.drawRectangle(
+          points.next(px - (half - inset), py - outerHalf),
+          Math.max(2, sz - inset * 2),
+          outerW,
+          rim,
+        );
+        ctx.drawRectangle(points.next(px - half, py - half), sz, sz, rim);
+      }
+      if (shade && sz >= 6) {
+        const innerSz = sz - 2;
+        const ih = innerSz >> 1;
+        ctx.drawRectangle(points.next(px - ih, py - ih), innerSz, innerSz, shade);
+      }
+      if (body) {
+        const bodySz = Math.max(2, sz - 3);
+        const bh = bodySz >> 1;
+        ctx.drawRectangle(points.next(px - bh, py - bh), bodySz, bodySz, body);
+      }
+      if (hi && sz >= 6) {
+        const hiSz = Math.max(2, Math.round(sz * 0.36));
+        ctx.drawRectangle(points.next(px - half + 2, py - half + 2), hiSz, hiSz, hi);
+      }
+    }
+
+    // 2. Crisp fiery pixel blast streaks along 7 radial spokes + brief white-hot flash cross (ZERO smooth vector rings!)
     for (const sw of this.shockwaves) {
       if (!sw.active) {
         continue;
@@ -1164,18 +2219,95 @@ export class PixelVfxEngine {
       const t = clampUnit(sw.ageSec / SHOCKWAVE_DURATION_SEC, 1);
       const invT = 1 - t;
       const stepIdx = Math.max(0, Math.min(FADE_STEPS, Math.round(invT * FADE_STEPS)));
-      const crimson = SHOCKWAVE_CRIMSON_COLORS[stepIdx];
-      const ringR = sw.maxRadius * (0.28 + t * 0.96);
-      if (crimson) {
-        this.drawRing(ctx, points, sw.x, sw.y, ringR, crimson, 4.0 * (1 - t * 0.5));
-      }
-      if (t < 0.45) {
-        const goldStep = Math.max(0, Math.min(FADE_STEPS, Math.round((1 - t / 0.45) * FADE_STEPS)));
-        const gold = SHOCKWAVE_GOLD_COLORS[goldStep];
-        if (gold) {
-          this.drawRing(ctx, points, sw.x, sw.y, ringR * 0.84, gold, 2.2);
+      const streakOrange = BLAST_STREAK_ORANGE_COLORS[stepIdx];
+      const streakGold = BLAST_STREAK_GOLD_COLORS[stepIdx];
+      const rc = Math.cos(sw.spokeRot);
+      const rs = Math.sin(sw.spokeRot);
+      const innerR = sw.maxRadius * (0.38 + t * 0.35);
+      const outerR = sw.maxRadius * (0.64 + t * 0.56);
+      for (let i = 0; i < SMOKE_TRAIL_COS.length; i += 1) {
+        const bc = SMOKE_TRAIL_COS[i] ?? 1;
+        const bs = SMOKE_TRAIL_SIN[i] ?? 0;
+        const ca = bc * rc - bs * rs;
+        const sa = bc * rs + bs * rc;
+        if (streakOrange) {
+          const ox = Math.round(sw.x + ca * outerR);
+          const oy = Math.round(sw.y + sa * outerR);
+          ctx.drawRectangle(points.next(ox - 2, oy - 2), 4, 4, streakOrange);
+        }
+        if (streakGold && t < 0.72) {
+          const gx = Math.round(sw.x + ca * ((innerR + outerR) * 0.52));
+          const gy = Math.round(sw.y + sa * ((innerR + outerR) * 0.52));
+          ctx.drawRectangle(points.next(gx - 2, gy - 2), 4, 4, streakGold);
         }
       }
+      if (sw.ageSec <= 0.062) {
+        const flashFrac = 1 - clampUnit(sw.ageSec / 0.062, 1);
+        const wStep = Math.max(0, Math.min(FADE_STEPS, Math.round(flashFrac * FADE_STEPS)));
+        const white = SHOCKWAVE_WHITE_COLORS[wStep];
+        if (white) {
+          const rCore = Math.round(sw.maxRadius * (0.34 + (1 - flashFrac) * 0.24));
+          const sx = Math.round(sw.x);
+          const sy = Math.round(sw.y);
+          // Crisp brief pixel flash cross
+          ctx.drawRectangle(points.next(sx - rCore, sy - 2), rCore * 2, 4, white);
+          ctx.drawRectangle(points.next(sx - 2, sy - rCore), 4, rCore * 2, white);
+        }
+      }
+    }
+
+    // 3. Crisp small red pixel-stepped shock rings & graphic pixel spark starbursts
+    for (const star of this.pixelStarbursts) {
+      if (!star.active) {
+        continue;
+      }
+      const frac = clampUnit(star.ageSec / star.durationSec, 1);
+      const inv = 1 - frac;
+      const stepIdx = Math.max(0, Math.min(FADE_STEPS, Math.round(inv * FADE_STEPS)));
+      const r = star.radiusStart + (star.radiusEnd - star.radiusStart) * frac;
+      if (star.kind === "red-ring") {
+        const red = STARBURST_RED_RING[stepIdx];
+        if (red) {
+          this.drawPixelRing(ctx, points, star.x, star.y, r, red, 2);
+        }
+      } else {
+        const gold = STARBURST_GOLD[stepIdx];
+        const white = STARBURST_WHITE[stepIdx];
+        const sx = Math.round(star.x);
+        const sy = Math.round(star.y);
+        const arm = Math.max(2, Math.round(r));
+        if (gold) {
+          ctx.drawRectangle(points.next(sx - arm, sy - 1), arm * 2, 2, gold);
+          ctx.drawRectangle(points.next(sx - 1, sy - arm), 2, arm * 2, gold);
+        }
+        if (white) {
+          ctx.drawRectangle(points.next(sx - 2, sy - 2), 4, 4, white);
+        }
+      }
+    }
+
+    // 5. Crisp pixel sparks, explosion embers & bouncing stone/wood chips
+    for (const d of this.debrisSlots) {
+      if (!d.active) {
+        continue;
+      }
+      const frac = clampUnit(d.ageSec / d.durationSec, 1);
+      const inv = frac < 0.55 ? 1 : clampUnit(1 - (frac - 0.55) / 0.45, 0);
+      const stepIdx = Math.max(0, Math.min(FADE_STEPS, Math.round(inv * FADE_STEPS)));
+      const color = DEBRIS_COLORS[d.kind][stepIdx];
+      if (!color) {
+        continue;
+      }
+      const dx = Math.round(d.x);
+      const dy = Math.round(d.y - d.zHeight);
+      const sz = d.size;
+      if (
+        d.zHeight > 2 &&
+        (d.kind === "stone-chip" || d.kind === "stone-dark" || d.kind === "wood-chip")
+      ) {
+        ctx.drawRectangle(points.next(dx - 1, Math.round(d.y)), sz, 2, COLOR_DEBRIS_SHADOW);
+      }
+      ctx.drawRectangle(points.next(dx - (sz >> 1), dy - (sz >> 1)), sz, sz, color);
     }
   }
 
@@ -1208,6 +2340,32 @@ export class PixelVfxEngine {
       light.remainingSec = 0;
     }
     this.muzzleLightCursor = 0;
+    for (const d of this.debrisSlots) {
+      d.active = false;
+      d.ageSec = 0;
+    }
+    this.debrisCursor = 0;
+    for (const c of this.vfxCasings) {
+      c.active = false;
+      c.lifeSec = 0;
+    }
+    this.vfxCasingCursor = 0;
+    for (const s of this.scorchGlows) {
+      s.active = false;
+      s.ageSec = 0;
+    }
+    this.scorchGlowCursor = 0;
+    for (const p of this.radialSmokePuffs) {
+      p.active = false;
+      p.ageSec = 0;
+      p.delaySec = 0;
+    }
+    this.radialSmokeCursor = 0;
+    for (const st of this.pixelStarbursts) {
+      st.active = false;
+      st.ageSec = 0;
+    }
+    this.starburstCursor = 0;
   }
 
   dispose(): void {
@@ -1239,14 +2397,23 @@ export class PixelVfxEngine {
     }
   }
 
-  private resolveGraphic(frame: VfxFrameName): Graphic {
-    const fromAtlas = this.atlas?.getVfxSprite?.(frame) ?? this.atlas?.getVfxGraphic?.(frame);
-    if (fromAtlas) {
-      return fromAtlas;
-    }
-    const fromOwned = this.ownedSheet?.getFrameSpriteByName(frame) ?? null;
-    if (fromOwned) {
-      return fromOwned;
+  private resolveGraphic(frame: InternalVfxFrameName): Graphic {
+    if (frame !== "whitehot-core") {
+      if (this.atlas?.tryGetVfxSprite) {
+        const exact = this.atlas.tryGetVfxSprite(frame);
+        if (exact) {
+          return exact;
+        }
+      } else if (this.atlas) {
+        const fromAtlas = this.atlas.getVfxSprite?.(frame) ?? this.atlas.getVfxGraphic?.(frame);
+        if (fromAtlas) {
+          return fromAtlas;
+        }
+      }
+      const fromOwned = this.ownedSheet?.getFrameSpriteByName(frame) ?? null;
+      if (fromOwned) {
+        return fromOwned;
+      }
     }
     let fallback = this.fallbackCache.get(frame);
     if (!fallback) {
@@ -1254,6 +2421,96 @@ export class PixelVfxEngine {
       this.fallbackCache.set(frame, fallback);
     }
     return fallback;
+  }
+
+  private spawnRadialSmokePuff(
+    isHotTip: boolean,
+    x: number,
+    y: number,
+    vx: number,
+    vy: number,
+    drag: number,
+    sizeStart: number,
+    sizeEnd: number,
+    delaySec: number,
+    durationSec: number,
+  ): void {
+    const slot = this.radialSmokePuffs[this.radialSmokeCursor];
+    this.radialSmokeCursor = (this.radialSmokeCursor + 1) % MAX_RADIAL_SMOKE;
+    if (!slot) {
+      return;
+    }
+    slot.active = true;
+    slot.isHotTip = isHotTip;
+    slot.x = x;
+    slot.y = y;
+    slot.vx = vx;
+    slot.vy = vy;
+    slot.drag = drag;
+    slot.sizeStart = sizeStart;
+    slot.sizeEnd = sizeEnd;
+    slot.delaySec = Math.max(0, delaySec);
+    slot.ageSec = 0;
+    slot.durationSec = Math.max(0.08, durationSec);
+  }
+
+  private spawnPixelStarburst(
+    kind: "spark-star" | "red-ring",
+    x: number,
+    y: number,
+    vx: number,
+    vy: number,
+    radiusStart: number,
+    radiusEnd: number,
+    durationSec: number,
+  ): void {
+    const slot = this.pixelStarbursts[this.starburstCursor];
+    this.starburstCursor = (this.starburstCursor + 1) % MAX_PIXEL_STARBURSTS;
+    if (!slot) {
+      return;
+    }
+    slot.active = true;
+    slot.kind = kind;
+    slot.x = x;
+    slot.y = y;
+    slot.vx = vx;
+    slot.vy = vy;
+    slot.radiusStart = radiusStart;
+    slot.radiusEnd = radiusEnd;
+    slot.ageSec = 0;
+    slot.durationSec = Math.max(0.06, durationSec);
+  }
+
+  private spawnPixelDebris(
+    kind: PixelDebrisKind,
+    x: number,
+    y: number,
+    vx: number,
+    vy: number,
+    zHeight: number,
+    vz: number,
+    drag: number,
+    size: number,
+    durationSec: number,
+  ): void {
+    const slot = this.debrisSlots[this.debrisCursor];
+    this.debrisCursor = (this.debrisCursor + 1) % MAX_PIXEL_DEBRIS;
+    if (!slot) {
+      return;
+    }
+    slot.active = true;
+    slot.kind = kind;
+    slot.x = x;
+    slot.y = y;
+    slot.vx = vx;
+    slot.vy = vy;
+    slot.zHeight = zHeight;
+    slot.vz = vz;
+    slot.drag = drag;
+    slot.size = size;
+    slot.ageSec = 0;
+    slot.durationSec = Math.max(0.05, durationSec);
+    slot.bounced = false;
   }
 
   private growSpritePool(minLength: number): void {
@@ -1278,6 +2535,7 @@ export class PixelVfxEngine {
           this.parkSpriteSlot(slot);
         }),
         active: false,
+        spawnSeq: 0,
         frames: FRAMES_SPARK,
         lastFrame: "",
         delaySec: 0,
@@ -1415,6 +2673,7 @@ export class PixelVfxEngine {
   private acquireSpriteSlot(): SpriteVfxSlot | null {
     let oldest: SpriteVfxSlot | null = null;
     let minRemaining = Number.POSITIVE_INFINITY;
+    let oldestSeq = Number.POSITIVE_INFINITY;
     for (let i = 0; i < this.spriteSlots.length; i += 1) {
       const slot = this.spriteSlots[i];
       if (!slot) {
@@ -1424,8 +2683,12 @@ export class PixelVfxEngine {
         return slot;
       }
       const remaining = slot.durationSec - slot.ageSec + slot.delaySec;
-      if (remaining < minRemaining) {
+      if (
+        remaining < minRemaining - 0.005 ||
+        (Math.abs(remaining - minRemaining) <= 0.005 && slot.spawnSeq < oldestSeq)
+      ) {
         minRemaining = remaining;
+        oldestSeq = slot.spawnSeq;
         oldest = slot;
       }
     }
@@ -1437,44 +2700,46 @@ export class PixelVfxEngine {
     return oldest;
   }
 
-  private spawnSprite(opts: {
-    readonly frames: readonly VfxFrameName[];
-    readonly x: number;
-    readonly y: number;
-    readonly vx: number;
-    readonly vy: number;
-    readonly drag: number;
-    readonly durationSec: number;
-    readonly delaySec: number;
-    readonly rotation: number;
-    readonly vRot: number;
-    readonly scaleStart: number;
-    readonly scaleEnd: number;
-    readonly fadeStartFrac: number;
-    readonly baseOpacity: number;
-    readonly z: number;
-  }): void {
+  private spawnSprite(
+    frames: readonly InternalVfxFrameName[],
+    x: number,
+    y: number,
+    vx: number,
+    vy: number,
+    drag: number,
+    durationSec: number,
+    delaySec: number,
+    rotation: number,
+    vRot: number,
+    scaleStart: number,
+    scaleEnd: number,
+    fadeStartFrac: number,
+    baseOpacity: number,
+    z: number,
+  ): void {
     const slot = this.acquireSpriteSlot();
     if (!slot) {
       return;
     }
+    this.spriteSpawnSeq += 1;
     slot.active = true;
-    slot.frames = opts.frames;
-    slot.delaySec = Math.max(0, opts.delaySec);
+    slot.spawnSeq = this.spriteSpawnSeq;
+    slot.frames = frames;
+    slot.delaySec = Math.max(0, delaySec);
     slot.ageSec = 0;
-    slot.durationSec = Math.max(0.05, opts.durationSec);
-    slot.x = opts.x;
-    slot.y = opts.y;
-    slot.vx = opts.vx;
-    slot.vy = opts.vy;
-    slot.drag = opts.drag;
-    slot.rotation = opts.rotation;
-    slot.vRot = opts.vRot;
-    slot.scaleStart = opts.scaleStart;
-    slot.scaleEnd = opts.scaleEnd;
-    slot.fadeStartFrac = opts.fadeStartFrac;
-    slot.baseOpacity = opts.baseOpacity;
-    slot.z = opts.z;
+    slot.durationSec = Math.max(0.05, durationSec);
+    slot.x = x;
+    slot.y = y;
+    slot.vx = vx;
+    slot.vy = vy;
+    slot.drag = drag;
+    slot.rotation = rotation;
+    slot.vRot = vRot;
+    slot.scaleStart = scaleStart;
+    slot.scaleEnd = scaleEnd;
+    slot.fadeStartFrac = fadeStartFrac;
+    slot.baseOpacity = baseOpacity;
+    slot.z = z;
     slot.poolable.inPool = false;
 
     if (slot.delaySec <= 0) {
@@ -1562,7 +2827,8 @@ export class PixelVfxEngine {
         if (!tpl) {
           continue;
         }
-        const tileCount = hazard.radius >= 30 ? tpl.length : 1;
+        const maxTilesPerHazard = sim.hazards.length > 6 ? 1 : hazard.radius >= 34 ? 2 : 1;
+        const tileCount = Math.min(tpl.length, maxTilesPerHazard);
         const igniteScale =
           hazard.kind === "fire" && hazard.timerSec < FIRE_IGNITE_DELAY_SEC
             ? 0.45 + 0.55 * clampUnit(hazard.timerSec / FIRE_IGNITE_DELAY_SEC)
@@ -1689,28 +2955,28 @@ export class PixelVfxEngine {
     }
   }
 
-  private drawRing(
+  /**
+   * Draws an integer-snapped chunky pixel-stepped ring using `drawRectangle` blocks
+   * (zero smooth anti-aliased vector line circles!).
+   */
+  private drawPixelRing(
     ctx: ExcaliburGraphicsContext,
     pool: VecPool,
     cx: number,
     cy: number,
     radius: number,
     color: Color,
-    lineWidth: number,
+    pixelSize: number,
   ): void {
-    const count = SHOCKWAVE_COS.length;
+    const px = Math.max(2, Math.round(pixelSize));
+    const half = px >> 1;
+    const count = PIXEL_RING_COS.length;
     for (let i = 0; i < count; i += 1) {
-      const next = (i + 1) % count;
-      const c0 = SHOCKWAVE_COS[i] ?? 0;
-      const s0 = SHOCKWAVE_SIN[i] ?? 0;
-      const c1 = SHOCKWAVE_COS[next] ?? 0;
-      const s1 = SHOCKWAVE_SIN[next] ?? 0;
-      ctx.drawLine(
-        pool.next(cx + c0 * radius, cy + s0 * radius),
-        pool.next(cx + c1 * radius, cy + s1 * radius),
-        color,
-        lineWidth,
-      );
+      const c = PIXEL_RING_COS[i] ?? 0;
+      const s = PIXEL_RING_SIN[i] ?? 0;
+      const x = Math.round((cx + c * radius) / px) * px - half;
+      const y = Math.round((cy + s * radius) / px) * px - half;
+      ctx.drawRectangle(pool.next(x, y), px, px, color);
     }
   }
 

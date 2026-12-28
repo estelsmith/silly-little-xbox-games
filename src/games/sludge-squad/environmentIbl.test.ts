@@ -203,30 +203,30 @@ describe("environmentIbl PS3 Twilight IBL, ACES grading & GlowLayer", () => {
     applyOperationColorGrading(scene, "red-tide");
     expect(ip.toneMappingEnabled).toBe(true);
     expect(ip.toneMappingType).toBe(ImageProcessingConfiguration.TONEMAPPING_ACES);
-    expect(ip.exposure).toBeCloseTo(1.18, 3);
-    expect(ip.contrast).toBeCloseTo(1.12, 3);
-    expect(ip.vignetteWeight).toBeCloseTo(1.05, 3);
+    expect(ip.exposure).toBeCloseTo(1.2, 3);
+    expect(ip.contrast).toBeCloseTo(1.14, 3);
+    expect(ip.vignetteWeight).toBeCloseTo(1.02, 3);
     expect(ip.vignetteColor.b).toBeGreaterThan(ip.vignetteColor.r);
 
     // OP 03 ("slob-blitz"): Bioluminescent blue sunrise preset
     applyOperationColorGrading(scene, "slob-blitz");
     expect(ip.toneMappingEnabled).toBe(true);
     expect(ip.toneMappingType).toBe(ImageProcessingConfiguration.TONEMAPPING_ACES);
-    expect(ip.exposure).toBeCloseTo(1.14, 3);
-    expect(ip.contrast).toBeCloseTo(1.2, 3);
-    expect(ip.vignetteWeight).toBeCloseTo(1.55, 3);
+    expect(ip.exposure).toBeCloseTo(1.16, 3);
+    expect(ip.contrast).toBeCloseTo(1.22, 3);
+    expect(ip.vignetteWeight).toBeCloseTo(1.52, 3);
     expect(ip.vignetteColor.b).toBeGreaterThan(ip.vignetteColor.r * 3);
 
     // Outpost Hub Sunset preset
     applyOperationColorGrading(scene, "sludge-valley", { hubMode: true });
-    expect(ip.exposure).toBeCloseTo(1.14, 3);
+    expect(ip.exposure).toBeCloseTo(1.15, 3);
     expect(ip.vignetteColor.r).toBeGreaterThan(ip.vignetteColor.b * 2);
 
     // OP 03 Cataclysm Crimson Storm climax preset
     applyOperationColorGrading(scene, "slob-blitz", { cataclysmActive: true });
-    expect(ip.exposure).toBeCloseTo(1.06, 3);
-    expect(ip.contrast).toBeCloseTo(1.26, 3);
-    expect(ip.vignetteWeight).toBeCloseTo(1.78, 3);
+    expect(ip.exposure).toBeCloseTo(1.08, 3);
+    expect(ip.contrast).toBeCloseTo(1.28, 3);
+    expect(ip.vignetteWeight).toBeCloseTo(1.76, 3);
     expect(ip.vignetteColor.r).toBeGreaterThan(ip.vignetteColor.b * 4);
   });
 
@@ -275,9 +275,12 @@ describe("environmentIbl PS3 Twilight IBL, ACES grading & GlowLayer", () => {
     const hubFront = buildTwilightCubeFaces(32, "hub-sunset")[4];
     expect(avgChannel(hubFront, 0)).toBeGreaterThan(avgChannel(hubFront, 2) * 1.4);
 
-    // Motel sunrise zenith (+Y) is deep bioluminescent cerulean blue (B > R)
-    const motelZenith = buildTwilightCubeFaces(32, "motel-sunrise")[2];
+    // Motel sunrise zenith (+Y) is deep bioluminescent cerulean blue (B > R) while +Z front carries a blazing golden sunrise hotspot
+    const motelFaces = buildTwilightCubeFaces(32, "motel-sunrise");
+    const motelZenith = motelFaces[2];
+    const motelFront = motelFaces[4];
     expect(avgChannel(motelZenith, 2)).toBeGreaterThan(avgChannel(motelZenith, 0) * 1.8);
+    expect(maxFaceLuminance(motelFront)).toBeGreaterThan(200);
 
     // Cataclysm crimson horizon (+Z) is apocalyptic crimson-red (R >> B)
     const cataclysmFront = buildTwilightCubeFaces(32, "cataclysm-crimson")[4];
@@ -381,7 +384,7 @@ describe("environmentIbl PS3 Twilight IBL, ACES grading & GlowLayer", () => {
     const dayTex = bundle.setBiome?.("church-daylight");
     expect(dayTex).toBeInstanceOf(RawCubeTexture);
     expect(scene.environmentTexture).toBe(dayTex);
-    expect(scene.environmentIntensity).toBeCloseTo(1.05, 3);
+    expect(scene.environmentIntensity).toBeCloseTo(1.12, 3);
     expect(bundle.setBiome?.("church-daylight")).toBe(dayTex);
 
     const sunriseTex = bundle.setBiome?.("motel-sunrise");

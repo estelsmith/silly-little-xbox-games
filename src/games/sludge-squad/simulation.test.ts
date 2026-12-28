@@ -4983,7 +4983,9 @@ describe("SludgeSquadSimulation", () => {
     const revPriorityHud = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
     expect(revPriorityHud.prompt?.kind).toBe("revive-squadmate");
     sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true, interactOrReloadHeld: true }));
-    expect(sim.interactHoldKind).toBe("revive-squadmate");
+    expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).interactHoldKind).toBe(
+      "revive-squadmate",
+    );
     sim.step(FIXED_DT, emptyInput());
     if (mate) {
       mate.downed = false;
@@ -5002,7 +5004,9 @@ describe("SludgeSquadSimulation", () => {
     const fuelPriorityHud = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
     expect(fuelPriorityHud.prompt?.kind).toBe("pickup-fuel-can");
     sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true, interactOrReloadHeld: true }));
-    expect(sim.interactHoldKind).toBe("pickup-fuel-can");
+    expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).interactHoldKind).toBe(
+      "pickup-fuel-can",
+    );
     sim.step(FIXED_DT, emptyInput());
     fuelCan.consumed = true;
 
@@ -5014,8 +5018,7 @@ describe("SludgeSquadSimulation", () => {
     expect(fortPad).toBeDefined();
     if (fortPad) {
       fortPad.built = false;
-      fortPad.x = 0;
-      fortPad.z = -47.2;
+      Object.assign(fortPad, { x: 0, z: -47.2 });
     }
     // Stand at front hood (local z = +2.6) facing perpendicular-ish (yaw = +1.72 -> dotToCenter ≈ -0.15)
     sim.setPlayerPose(0, -47.4, 1.72, 0);
@@ -5025,7 +5028,9 @@ describe("SludgeSquadSimulation", () => {
 
     // Holding for 0.9s keeps repair skill-check active (does NOT prematurely finish!)
     holdInteract(sim, 0.9, false);
-    expect(sim.interactHoldKind).toBe("repair-vehicle");
+    expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).interactHoldKind).toBe(
+      "repair-vehicle",
+    );
     expect(sim.repairSkillCheck.active).toBe(true);
     expect(sim.vehicle.armor).toBe(Math.round(sim.vehicle.maxArmor * 0.4));
     // Complete remaining hold

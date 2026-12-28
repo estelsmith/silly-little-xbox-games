@@ -12,8 +12,8 @@ import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
 import { describe, expect, it, vi } from "vitest";
-import { DINO_COLOR_PALETTES, HOTBAR_SLOT_COUNT } from "./constants.ts";
-import { ArkEntities3D } from "./entities3d.ts";
+import { ALL_DINO_SPECIES, DINO_COLOR_PALETTES, HOTBAR_SLOT_COUNT } from "./constants.ts";
+import { ArkEntities3D, computeDinoVariantTintColor4, isDinoHideMesh } from "./entities3d.ts";
 import { ArkModelCatalog } from "./modelCatalog.ts";
 import { ArkSimulation, createIdleSimInput } from "./simulation.ts";
 import type { ArkSnapshot, DinoSnapshot, SimEvent } from "./types.ts";
@@ -780,7 +780,7 @@ describe("ArkEntities3D", () => {
     expect(carno).toBeDefined();
     expect(mega).toBeDefined();
 
-    // Position camera centrally so all 11 test species sit inside the 76m/105m visibility radius
+    // Position camera centrally so all 11 test species sit inside the 62m/92m visibility radius
     camera.position.set(0, 2, -5);
 
     // Activate glTF animations across all 5 animated hero species + Stego plate glow + Carno bleed + <25% damage scuff
@@ -871,19 +871,313 @@ describe("ArkEntities3D", () => {
     engine.dispose();
   });
 
-  it("culls distant dinos by species radius (76m/105m), registers body+head shadow casters within 50m only, and cleans up stale boss casters", async () => {
+  it("registers only single primary hide/body shadow caster within 28m/32m (skipping dodos), culls far wild dinos at 62m/66m & 92m/96m while keeping tamed/boss/mounted visible, and cleans up stale boss casters", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const camera = new UniversalCamera("ark-cam", new Vector3(0, 2, -66), scene);
     const activeCasters = new Set<string>();
     const disposedCasterAdds: string[] = [];
+    const addedCasterNames: string[] = [];
+    const removedCasterNames: string[] = [];
     const loader = createArticulatedPbrMockLoader();
     const catalog = new ArkModelCatalog(scene, { loader });
     const entities = new ArkEntities3D(scene, camera, catalog, {
       onAddShadowCaster: (m) => {
+        addedCasterNames.push(m.name);
         if (m.isDisposed()) {
           disposedCasterAdds.push(m.name);
         }
+        activeCasters.add(m.name);
+      },
+      onRemoveShadowCaster: (m) => {
+        removedCasterNames.push(m.name);
+        activeCasters.delete(m.name);
+      },
+    });
+    const sim = new ArkSimulation(null);
+    sim.startNewRun();
+
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+
+    const baseSnap = sim.getSnapshot();
+    const dodoNear = baseSnap.dinos.find((d) => d.id === "dino-dodo-1") as DinoSnapshot;
+    const parasaurNear = baseSnap.dinos.find((d) => d.id === "dino-parasaur-1") as DinoSnapshot;
+    const parasaurMid = baseSnap.dinos.find((d) => d.id === "dino-parasaur-2") as DinoSnapshot;
+    const stegoFar = baseSnap.dinos.find((d) => d.id === "dino-stego-1") as DinoSnapshot;
+    const pteraFly = baseSnap.dinos.find((d) => d.id === "dino-ptera-2") as DinoSnapshot;
+    const trex = baseSnap.dinos.find((d) => d.id === "dino-trex-1") as DinoSnapshot;
+
+    // 1. From South Beach (0, -66):
+    //    - dodoNear (~15m) is visible, skips shadow casting (relies on contact-shadow disc)
+    //    - parasaurNear placed at (10, -42) (~26m <= 28m) registers ONLY its single Dino_Body hide mesh (not Dino_Head!)
+    //    - parasaurMid (~37.7m > 28m, <= 62m) stays visible with 0 shadow casters
+    //    - stegoFar (~81m > 62m) is culled (disabled) with 0 shadow casters
+    //    - pteraFly flying at 88m (<= 92m) stays visible but > 28m so 0 shadow casters
+    //    - trex at 98m (> 92m) is culled (disabled) with 0 shadow casters
+    const snap1: ArkSnapshot = {
+      ...baseSnap,
+      dinos: baseSnap.dinos.map((d) => {
+        if (d.id === parasaurNear.id) {
+          return { ...d, x: 10, z: -42 };
+        }
+        if (d.id === pteraFly.id) {
+          return { ...d, x: 0, z: 22, flying: true };
+        }
+        return d;
+      }),
+    };
+    entities.sync(snap1, 0.1, false);
+
+    const dodoRoot = scene.getTransformNodeByName(`ark-dino-${dodoNear.id}`);
+    const stegoRoot = scene.getTransformNodeByName(`ark-dino-${stegoFar.id}`);
+    const pteraRoot = scene.getTransformNodeByName(`ark-dino-${pteraFly.id}`);
+    const trexRoot = scene.getTransformNodeByName(`ark-dino-${trex.id}`);
+
+    expect(dodoRoot?.isEnabled()).toBe(true);
+    expect(stegoRoot?.isEnabled()).toBe(false);
+    expect(pteraRoot?.isEnabled()).toBe(true);
+    expect(trexRoot?.isEnabled()).toBe(false);
+
+    // Dodos NEVER register directional shadow casters
+    expect(Array.from(activeCasters).filter((n) => n.includes("ark-dino-dodo-"))).toHaveLength(0);
+
+    // Nearby non-dodo registers ONLY its single primary Dino_Body silhouette mesh
+    const parasaurNearCasters = Array.from(activeCasters).filter((n) =>
+      n.includes(`ark-${parasaurNear.id}`),
+    );
+    expect(parasaurNearCasters).toHaveLength(1);
+    expect(parasaurNearCasters[0]).toContain("Dino_Body");
+    expect(parasaurNearCasters.some((n) => n.includes("Dino_Head"))).toBe(false);
+    expect(Array.from(activeCasters).some((n) => n.includes(`ark-${parasaurMid.id}`))).toBe(false);
+    expect(Array.from(activeCasters).some((n) => n.includes(`ark-${stegoFar.id}`))).toBe(false);
+    expect(Array.from(activeCasters).some((n) => n.includes(`ark-${trex.id}`))).toBe(false);
+
+    // 2. Shadow proximity hysteresis (28m add / 32m remove) with zero thrashing
+    camera.position.set(stegoFar.x, 2, stegoFar.z + 24);
+    entities.sync(snap1, 0.2, false);
+    expect(stegoRoot?.isEnabled()).toBe(true);
+    expect(dodoRoot?.isEnabled()).toBe(false);
+    const stegoCastersNear = Array.from(activeCasters).filter((n) =>
+      n.includes(`ark-${stegoFar.id}`),
+    );
+    expect(stegoCastersNear).toHaveLength(1);
+    expect(stegoCastersNear[0]).toContain("Dino_Body");
+
+    // Stepping to 30m (inside 28..32m hysteresis band) keeps stegoFar caster active with zero add/remove churn
+    const stegoAddsBeforeHyst = addedCasterNames.filter((n) =>
+      n.includes(`ark-${stegoFar.id}`),
+    ).length;
+    const stegoRemovesBeforeHyst = removedCasterNames.filter((n) =>
+      n.includes(`ark-${stegoFar.id}`),
+    ).length;
+    camera.position.set(stegoFar.x, 2, stegoFar.z + 30);
+    entities.sync(snap1, 0.25, false);
+    expect(Array.from(activeCasters).filter((n) => n.includes(`ark-${stegoFar.id}`))).toHaveLength(
+      1,
+    );
+    expect(addedCasterNames.filter((n) => n.includes(`ark-${stegoFar.id}`)).length).toBe(
+      stegoAddsBeforeHyst,
+    );
+    expect(removedCasterNames.filter((n) => n.includes(`ark-${stegoFar.id}`)).length).toBe(
+      stegoRemovesBeforeHyst,
+    );
+
+    // Stepping past 32m (33m) removes the shadow caster cleanly
+    camera.position.set(stegoFar.x, 2, stegoFar.z + 33);
+    entities.sync(snap1, 0.3, false);
+    expect(Array.from(activeCasters).filter((n) => n.includes(`ark-${stegoFar.id}`))).toHaveLength(
+      0,
+    );
+
+    // Stepping back to 30m (outside 28m add radius) stays unregistered until <= 28m
+    camera.position.set(stegoFar.x, 2, stegoFar.z + 30);
+    entities.sync(snap1, 0.35, false);
+    expect(Array.from(activeCasters).filter((n) => n.includes(`ark-${stegoFar.id}`))).toHaveLength(
+      0,
+    );
+
+    // 2b. Default wild dino distance culling hysteresis (62m show / 66m hide)
+    camera.position.set(stegoFar.x, 2, stegoFar.z + 64);
+    entities.sync(snap1, 0.36, false);
+    expect(stegoRoot?.isEnabled()).toBe(true); // inside 62..66m hysteresis band
+
+    camera.position.set(stegoFar.x, 2, stegoFar.z + 67);
+    entities.sync(snap1, 0.37, false);
+    expect(stegoRoot?.isEnabled()).toBe(false); // > 66m -> culled
+
+    camera.position.set(stegoFar.x, 2, stegoFar.z + 64);
+    entities.sync(snap1, 0.38, false);
+    expect(stegoRoot?.isEnabled()).toBe(false); // stays culled until <= 62m
+
+    // 2c. Large wild dino distance culling hysteresis (92m show / 96m hide) on wild T-Rex
+    camera.position.set(trex.x, 2, trex.z - 90);
+    entities.sync(snap1, 0.385, false);
+    expect(trexRoot?.isEnabled()).toBe(true); // <= 92m -> visible
+
+    camera.position.set(trex.x, 2, trex.z - 94);
+    entities.sync(snap1, 0.39, false);
+    expect(trexRoot?.isEnabled()).toBe(true); // inside 92..96m hysteresis band
+
+    camera.position.set(trex.x, 2, trex.z - 97);
+    entities.sync(snap1, 0.395, false);
+    expect(trexRoot?.isEnabled()).toBe(false); // > 96m -> culled
+
+    // 3. Far-horizon culling (> 96m): wild dinos culled, while tamed, boss, and mounted dinos stay visible!
+    camera.position.set(0, 2, -66);
+    const farHorizonSnap: ArkSnapshot = {
+      ...snap1,
+      player: { ...snap1.player, mountedDinoId: stegoFar.id },
+      dinos: snap1.dinos.map((d) => {
+        if (d.id === stegoFar.id) {
+          return { ...d, x: 0, z: 70 }; // 136m away, mounted -> stays visible + casts shadow
+        }
+        if (d.id === parasaurMid.id) {
+          return { ...d, x: 0, z: 74, tamed: true }; // 140m away, tamed -> stays visible, 0 shadow
+        }
+        if (d.id === trex.id) {
+          return { ...d, x: 0, z: 78, isBoss: true }; // 144m away, boss -> stays visible, 0 shadow
+        }
+        if (d.id === pteraFly.id) {
+          return { ...d, x: 0, z: 34, flying: true }; // 100m away (> 96m), wild -> culled!
+        }
+        return d;
+      }),
+    };
+    entities.sync(farHorizonSnap, 0.4, true);
+    const parasaurMidRoot = scene.getTransformNodeByName(`ark-dino-${parasaurMid.id}`);
+    expect(stegoRoot?.isEnabled()).toBe(true);
+    expect(parasaurMidRoot?.isEnabled()).toBe(true);
+    expect(trexRoot?.isEnabled()).toBe(true);
+    expect(pteraRoot?.isEnabled()).toBe(false);
+    expect(Array.from(activeCasters).filter((n) => n.includes(`ark-${stegoFar.id}`))).toHaveLength(
+      1,
+    );
+    expect(Array.from(activeCasters).some((n) => n.includes(`ark-${parasaurMid.id}`))).toBe(false);
+    expect(Array.from(activeCasters).some((n) => n.includes(`ark-${trex.id}`))).toBe(false);
+    expect(Array.from(activeCasters).some((n) => n.includes(`ark-${pteraFly.id}`))).toBe(false);
+
+    // 4. Flipping isBoss on a nearby T-Rex cleanly replaces its single primary shadow caster with zero stale/disposed entries
+    camera.position.set(trex.x, 2, trex.z - 18);
+    entities.sync(snap1, 0.5, false);
+    const trexWildCasters = Array.from(activeCasters).filter((n) => n.includes(`ark-${trex.id}`));
+    expect(trexWildCasters).toHaveLength(1);
+    expect(trexWildCasters[0]).toContain("Dino_Body");
+
+    const bossSnap: ArkSnapshot = {
+      ...snap1,
+      dinos: snap1.dinos.map((d) => (d.id === trex.id ? { ...d, isBoss: true } : d)),
+    };
+    entities.sync(bossSnap, 0.6, false);
+    const bossCasters = Array.from(activeCasters).filter((n) => n.includes(`ark-${trex.id}`));
+    expect(bossCasters).toHaveLength(1);
+    expect(bossCasters[0]).toContain("Dino_Body");
+    expect(bossCasters.some((n) => n.includes("Dino_Head"))).toBe(false);
+    expect(disposedCasterAdds).toHaveLength(0);
+
+    // 5. Disposing removes 100% of active shadow casters cleanly
+    entities.dispose();
+    catalog.dispose();
+    expect(activeCasters.size).toBe(0);
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("excludes eyes/teeth/claws from dino shadow casters and distance-culls micro-detail submeshes at 26m/30m independently of 28m/32m shadows", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("ark-cam", new Vector3(0, 2, -66), scene);
+    const activeCasters = new Set<string>();
+
+    const detailLoader = vi.fn((_source: string | ArrayBufferView, targetScene: Scene) => {
+      const hideMat = new PBRMaterial("RexHideMossOlive", targetScene);
+      const bellyMat = new PBRMaterial("RexBellySage", targetScene);
+      const eyeMat = new PBRMaterial("RexEyeFieryAmber", targetScene);
+      const teethMat = new PBRMaterial("RexTeethIvory", targetScene);
+      const clawMat = new PBRMaterial("RaptorClawIvory", targetScene);
+
+      const srcHide = new Mesh("src_Dino_Body_0_RexHideMossOlive", targetScene);
+      srcHide.material = hideMat;
+      srcHide.setEnabled(false);
+      targetScene.removeMesh(srcHide);
+
+      const srcBelly = new Mesh("src_Dino_Body_1_RexBellySage", targetScene);
+      srcBelly.material = bellyMat;
+      srcBelly.setEnabled(false);
+      targetScene.removeMesh(srcBelly);
+
+      const srcEye = new Mesh("src_Dino_Head_3_RexEyeFieryAmber", targetScene);
+      srcEye.material = eyeMat;
+      srcEye.setEnabled(false);
+      targetScene.removeMesh(srcEye);
+
+      const srcTeeth = new Mesh("src_Dino_Head_5_RexTeethIvory", targetScene);
+      srcTeeth.material = teethMat;
+      srcTeeth.setEnabled(false);
+      targetScene.removeMesh(srcTeeth);
+
+      const srcClaw = new Mesh("src_Dino_LegL_2_RaptorClawIvory", targetScene);
+      srcClaw.material = clawMat;
+      srcClaw.setEnabled(false);
+      targetScene.removeMesh(srcClaw);
+
+      const container = {
+        materials: [hideMat, bellyMat, eyeMat, teethMat, clawMat],
+        meshes: [srcHide, srcBelly, srcEye, srcTeeth, srcClaw],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const rootNode = new TransformNode(nameFn("__root__"), targetScene);
+          const hideInst = srcHide.createInstance(nameFn("Dino_Body_0_RexHideMossOlive"));
+          hideInst.parent = rootNode;
+          const bellyInst = srcBelly.createInstance(nameFn("Dino_Body_1_RexBellySage"));
+          bellyInst.parent = rootNode;
+          const eyeInst = srcEye.createInstance(nameFn("Dino_Head_3_RexEyeFieryAmber"));
+          eyeInst.parent = rootNode;
+          const teethInst = srcTeeth.createInstance(nameFn("Dino_Head_5_RexTeethIvory"));
+          teethInst.parent = rootNode;
+          const clawInst = srcClaw.createInstance(nameFn("Dino_LegL_2_RaptorClawIvory"));
+          clawInst.parent = rootNode;
+          const created: TransformNode[] = [
+            rootNode,
+            hideInst,
+            bellyInst,
+            eyeInst,
+            teethInst,
+            clawInst,
+          ];
+          return {
+            rootNodes: [rootNode],
+            animationGroups: [],
+            dispose: () => {
+              for (let i = created.length - 1; i >= 0; i -= 1) {
+                if (!created[i]?.isDisposed()) {
+                  created[i]?.dispose();
+                }
+              }
+            },
+          };
+        },
+        dispose: () => {
+          srcHide.dispose();
+          srcBelly.dispose();
+          srcEye.dispose();
+          srcTeeth.dispose();
+          srcClaw.dispose();
+          hideMat.dispose();
+          bellyMat.dispose();
+          eyeMat.dispose();
+          teethMat.dispose();
+          clawMat.dispose();
+        },
+      } as unknown as AssetContainer;
+      return Promise.resolve(container);
+    });
+
+    const catalog = new ArkModelCatalog(scene, { loader: detailLoader });
+    const entities = new ArkEntities3D(scene, camera, catalog, {
+      onAddShadowCaster: (m) => {
         activeCasters.add(m.name);
       },
       onRemoveShadowCaster: (m) => {
@@ -897,75 +1191,79 @@ describe("ArkEntities3D", () => {
       expect(catalog.areModelsReady()).toBe(true);
     });
 
-    const baseSnap = sim.getSnapshot();
-    const dodoNear = baseSnap.dinos.find((d) => d.id === "dino-dodo-1") as DinoSnapshot;
-    const stegoFar = baseSnap.dinos.find((d) => d.id === "dino-stego-1") as DinoSnapshot;
-    const pteraFly = baseSnap.dinos.find((d) => d.id === "dino-ptera-2") as DinoSnapshot;
-    const trex = baseSnap.dinos.find((d) => d.id === "dino-trex-1") as DinoSnapshot;
+    const snap = sim.getSnapshot();
+    const trex = snap.dinos.find((d) => d.id === "dino-trex-1") as DinoSnapshot;
 
-    // 1. From South Beach (0, -66):
-    //    - dodoNear (~15m) is visible AND registers BOTH Dino_Body and Dino_Head shadow casters
-    //    - stegoFar (~81m > 76m) is culled (disabled) with 0 shadow casters
-    //    - pteraFly flying at 92m (<= 105m) stays visible but > 50m so 0 shadow casters
-    //    - trex at 98m (<= 105m) stays visible but > 50m so 0 shadow casters
-    const snap1: ArkSnapshot = {
-      ...baseSnap,
-      dinos: baseSnap.dinos.map((d) =>
-        d.id === pteraFly.id ? { ...d, x: 0, z: 26, flying: true } : d,
-      ),
-    };
-    entities.sync(snap1, 0.1, false);
+    // Close up (20m <= 26m): ONLY hide mesh casts shadow; eyes/teeth/claws are enabled for close inspection
+    camera.position.set(trex.x, 2, trex.z - 20);
+    entities.sync(snap, 0.1, false);
 
-    const dodoRoot = scene.getTransformNodeByName(`ark-dino-${dodoNear.id}`);
-    const stegoRoot = scene.getTransformNodeByName(`ark-dino-${stegoFar.id}`);
-    const pteraRoot = scene.getTransformNodeByName(`ark-dino-${pteraFly.id}`);
-    const trexRoot = scene.getTransformNodeByName(`ark-dino-${trex.id}`);
+    const trexCasters = Array.from(activeCasters).filter((n) => n.includes(`ark-${trex.id}`));
+    expect(trexCasters).toHaveLength(1);
+    expect(trexCasters[0]).toContain("Dino_Body_0_RexHideMossOlive");
+    expect(trexCasters.some((n) => /Eye|Teeth|Claw|Belly/.test(n))).toBe(false);
 
-    expect(dodoRoot?.isEnabled()).toBe(true);
-    expect(stegoRoot?.isEnabled()).toBe(false);
-    expect(pteraRoot?.isEnabled()).toBe(true);
-    expect(trexRoot?.isEnabled()).toBe(true);
+    const rexEye = scene.meshes.find(
+      (m) => m.name.includes(`ark-${trex.id}`) && m.name.includes("RexEyeFieryAmber"),
+    );
+    const rexTeeth = scene.meshes.find(
+      (m) => m.name.includes(`ark-${trex.id}`) && m.name.includes("RexTeethIvory"),
+    );
+    const rexClaw = scene.meshes.find(
+      (m) => m.name.includes(`ark-${trex.id}`) && m.name.includes("RaptorClawIvory"),
+    );
+    expect(rexEye?.isEnabled()).toBe(true);
+    expect(rexTeeth?.isEnabled()).toBe(true);
+    expect(rexClaw?.isEnabled()).toBe(true);
 
-    const dodoCasters = Array.from(activeCasters).filter((n) => n.includes(`ark-${dodoNear.id}`));
-    expect(dodoCasters.some((n) => n.includes("Dino_Body"))).toBe(true);
-    expect(dodoCasters.some((n) => n.includes("Dino_Head"))).toBe(true);
-    expect(Array.from(activeCasters).some((n) => n.includes(`ark-${stegoFar.id}`))).toBe(false);
-    expect(Array.from(activeCasters).some((n) => n.includes(`ark-${trex.id}`))).toBe(false);
+    // 28m (inside 26..30m micro-detail hysteresis & <= 32m shadow): both stay active
+    camera.position.set(trex.x, 2, trex.z - 28);
+    entities.sync(snap, 0.15, false);
+    expect(Array.from(activeCasters).filter((n) => n.includes(`ark-${trex.id}`))).toHaveLength(1);
+    expect(rexEye?.isEnabled()).toBe(true);
+    expect(rexTeeth?.isEnabled()).toBe(true);
+    expect(rexClaw?.isEnabled()).toBe(true);
 
-    // 2. Moving camera within 25m of stegoFar enables it AND adds its shadow casters, while culling dodoNear (> 80m)
-    camera.position.set(stegoFar.x, 2, stegoFar.z + 25);
-    entities.sync(snap1, 0.2, false);
-    expect(stegoRoot?.isEnabled()).toBe(true);
-    expect(dodoRoot?.isEnabled()).toBe(false);
-    expect(Array.from(activeCasters).some((n) => n.includes(`ark-${stegoFar.id}`))).toBe(true);
-    expect(Array.from(activeCasters).some((n) => n.includes(`ark-${dodoNear.id}`))).toBe(false);
+    // 31m (> 30m micro-detail hide, still <= 32m shadow): eyes/teeth/claws disable while shadow caster remains active
+    camera.position.set(trex.x, 2, trex.z - 31);
+    entities.sync(snap, 0.2, false);
+    expect(Array.from(activeCasters).filter((n) => n.includes(`ark-${trex.id}`))).toHaveLength(1);
+    expect(rexEye?.isEnabled()).toBe(false);
+    expect(rexTeeth?.isEnabled()).toBe(false);
+    expect(rexClaw?.isEnabled()).toBe(false);
 
-    // 3. Mounted dino stays visible & casts shadow even if camera is placed > 100m away
-    camera.position.set(0, 2, -66);
-    const mountedFarSnap: ArkSnapshot = {
-      ...snap1,
-      player: { ...snap1.player, mountedDinoId: stegoFar.id },
-    };
-    entities.sync(mountedFarSnap, 0.3, true);
-    expect(stegoRoot?.isEnabled()).toBe(true);
-    expect(Array.from(activeCasters).some((n) => n.includes(`ark-${stegoFar.id}`))).toBe(true);
+    // 34m (> 32m shadow remove, still visible <= 92m): shadow caster also removed & micro-detail stays disabled
+    camera.position.set(trex.x, 2, trex.z - 34);
+    entities.sync(snap, 0.25, false);
+    expect(Array.from(activeCasters).filter((n) => n.includes(`ark-${trex.id}`))).toHaveLength(0);
+    expect(rexEye?.isEnabled()).toBe(false);
+    expect(rexTeeth?.isEnabled()).toBe(false);
+    expect(rexClaw?.isEnabled()).toBe(false);
 
-    // 4. Flipping isBoss on a nearby T-Rex cleanly replaces shadow casters with zero stale/disposed entries
-    camera.position.set(trex.x, 2, trex.z - 18);
-    entities.sync(snap1, 0.4, false);
-    expect(Array.from(activeCasters).some((n) => n.includes(`ark-${trex.id}`))).toBe(true);
+    // Stepping back to 27m (<= 28m shadow add, > 26m micro-detail show): shadow re-enables while micro-detail waits for <= 26m
+    camera.position.set(trex.x, 2, trex.z - 27);
+    entities.sync(snap, 0.3, false);
+    expect(Array.from(activeCasters).filter((n) => n.includes(`ark-${trex.id}`))).toHaveLength(1);
+    expect(rexEye?.isEnabled()).toBe(false);
+    expect(rexTeeth?.isEnabled()).toBe(false);
+    expect(rexClaw?.isEnabled()).toBe(false);
 
-    const bossSnap: ArkSnapshot = {
-      ...snap1,
-      dinos: snap1.dinos.map((d) => (d.id === trex.id ? { ...d, isBoss: true } : d)),
-    };
-    entities.sync(bossSnap, 0.5, false);
-    const bossCasters = Array.from(activeCasters).filter((n) => n.includes(`ark-${trex.id}`));
-    expect(bossCasters.some((n) => n.includes("Dino_Body"))).toBe(true);
-    expect(bossCasters.some((n) => n.includes("Dino_Head"))).toBe(true);
-    expect(disposedCasterAdds).toHaveLength(0);
+    // Walking back within 26m (24m) re-enables eyes/teeth/claws alongside the single primary shadow caster
+    camera.position.set(trex.x, 2, trex.z - 24);
+    entities.sync(snap, 0.35, false);
+    expect(Array.from(activeCasters).filter((n) => n.includes(`ark-${trex.id}`))).toHaveLength(1);
+    expect(rexEye?.isEnabled()).toBe(true);
+    expect(rexTeeth?.isEnabled()).toBe(true);
+    expect(rexClaw?.isEnabled()).toBe(true);
 
-    // 5. Disposing removes 100% of active shadow casters cleanly
+    // Mounted dino keeps micro-detail visible even far from camera (55m > 30m)
+    camera.position.set(trex.x, 2, trex.z - 55);
+    entities.sync({ ...snap, player: { ...snap.player, mountedDinoId: trex.id } }, 0.4, true);
+    expect(Array.from(activeCasters).filter((n) => n.includes(`ark-${trex.id}`))).toHaveLength(1);
+    expect(rexEye?.isEnabled()).toBe(true);
+    expect(rexTeeth?.isEnabled()).toBe(true);
+    expect(rexClaw?.isEnabled()).toBe(true);
+
     entities.dispose();
     catalog.dispose();
     expect(activeCasters.size).toBe(0);
@@ -1069,6 +1367,685 @@ describe("ArkEntities3D", () => {
     // 6. Clean zero-leak disposal
     entities.dispose();
     catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.textures.filter((t) => t.name.startsWith("ark-"))).toHaveLength(0);
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("computes subtle [0.65..1.25] PBR variant tints across all 11 species, filters hide vs accent meshes, tints textured PBR dinos via instanced buffers, and resyncs PBR source lights", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("ark-cam", new Vector3(0, 2, -66), scene);
+
+    // 1. Verify computeDinoVariantTintColor4 bounds & variant-0 identity across all 11 species
+    for (const species of ALL_DINO_SPECIES) {
+      const v0 = computeDinoVariantTintColor4(species, 0);
+      expect(v0.r).toBe(1);
+      expect(v0.g).toBe(1);
+      expect(v0.b).toBe(1);
+      expect(v0.a).toBe(1);
+      expect(computeDinoVariantTintColor4(species, 4)).toBe(v0);
+
+      for (const variant of [1, 2, 3]) {
+        const tint = computeDinoVariantTintColor4(species, variant);
+        expect(tint.r).toBeGreaterThanOrEqual(0.65);
+        expect(tint.r).toBeLessThanOrEqual(1.25);
+        expect(tint.g).toBeGreaterThanOrEqual(0.65);
+        expect(tint.g).toBeLessThanOrEqual(1.25);
+        expect(tint.b).toBeGreaterThanOrEqual(0.65);
+        expect(tint.b).toBeLessThanOrEqual(1.25);
+        expect(tint.a).toBe(1);
+        expect(tint.r !== 1 || tint.g !== 1 || tint.b !== 1).toBe(true);
+        // Cached instance avoids per-frame allocations
+        expect(computeDinoVariantTintColor4(species, variant)).toBe(tint);
+      }
+    }
+
+    // 2. Verify isDinoHideMesh identifies all 11 species hide materials (PBR & Standard) and rejects accents
+    const probeMesh = new Mesh("probe-mesh", scene);
+    expect(isDinoHideMesh(probeMesh)).toBe(false);
+
+    const hideMaterialNames = [
+      "DodoFeathers",
+      "DiloHideEmerald",
+      "ParasaurHideJade",
+      "TrikeHideTerracotta",
+      "RaptorHideCrimson",
+      "RexHideMossOlive",
+      "PteraHideSlateTeal",
+      "StegoHideOlive",
+      "AnkyHideIronRust",
+      "CarnoHideCrimson",
+      "MegaHideSlateBlue",
+      "MegaSharkSkin_pbr",
+      "RexScalesPBR",
+      "DodoPlumage",
+      "DinoBodyPBR",
+    ];
+    for (let i = 0; i < hideMaterialNames.length; i += 1) {
+      const name = hideMaterialNames[i] ?? "DinoHide";
+      const mat = i % 2 === 0 ? new PBRMaterial(name, scene) : new StandardMaterial(name, scene);
+      probeMesh.material = mat;
+      expect(isDinoHideMesh(probeMesh)).toBe(true);
+      mat.dispose();
+    }
+
+    const nonHideMaterialNames = [
+      "DodoEyeDark",
+      "DiloEyeAmber",
+      "DiloTeethIvory",
+      "RaptorClawIvory",
+      "RaptorFeatherOrange",
+      "PteraWingMembrane",
+      "TrikeHornIvory",
+      "AnkySpikeBone",
+      "StegoThagomizerIvory",
+      "DodoBeakAmber",
+      "RexMouthCrimson",
+      "MegaGillDark",
+      "RexBellySage",
+      "GlowHideMembrane",
+    ];
+    for (const name of nonHideMaterialNames) {
+      const mat = new PBRMaterial(name, scene);
+      probeMesh.material = mat;
+      expect(isDinoHideMesh(probeMesh)).toBe(false);
+      mat.dispose();
+    }
+
+    // Pure emissive / unlit materials are never tinted even if named "Hide"
+    const unlitHide = new StandardMaterial("GlowHideUnlit", scene);
+    unlitHide.disableLighting = true;
+    probeMesh.material = unlitHide;
+    expect(isDinoHideMesh(probeMesh)).toBe(false);
+    unlitHide.dispose();
+
+    const emissiveHide = new PBRMaterial("GlowingDinoHide", scene);
+    emissiveHide.emissiveColor = new Color3(0.6, 0.9, 0.2);
+    probeMesh.material = emissiveHide;
+    expect(isDinoHideMesh(probeMesh)).toBe(false);
+    emissiveHide.dispose();
+    probeMesh.dispose();
+
+    // 3. Verify instanced tinting over textured PBRMaterial (with albedoTexture) + Alpha Boss + resyncVariantLights
+    const createdSourceMeshes: Mesh[] = [];
+    const texturedPbrLoader = vi.fn((_source: string | ArrayBufferView, targetScene: Scene) => {
+      const dummyPixels = new Uint8Array([
+        180, 170, 150, 255, 160, 150, 130, 255, 170, 160, 140, 255, 150, 140, 120, 255,
+      ]);
+      const albedoTex = RawTexture.CreateRGBATexture(dummyPixels, 2, 2, targetScene, false, false);
+      albedoTex.name = "mock-dino-albedo-tex";
+
+      const hideMat = new PBRMaterial("RexHideMossOlive", targetScene);
+      hideMat.albedoColor = new Color3(1, 1, 1);
+      hideMat.albedoTexture = albedoTex;
+      hideMat.maxSimultaneousLights = 2;
+      hideMat.freeze();
+
+      const clawMat = new PBRMaterial("RaptorClawIvory", targetScene);
+      clawMat.albedoColor = Color3.FromHexString("#f2e8cc");
+      const membraneMat = new PBRMaterial("PteraWingMembrane", targetScene);
+      membraneMat.albedoColor = Color3.FromHexString("#c28c4e");
+      const eyeMat = new PBRMaterial("RexEyeFieryAmber", targetScene);
+      eyeMat.emissiveColor = Color3.FromHexString("#ffa628");
+
+      const srcHide = new Mesh("src_Dino_Body_hide", targetScene);
+      srcHide.material = hideMat;
+      srcHide.setEnabled(false);
+      targetScene.removeMesh(srcHide);
+
+      const srcClaw = new Mesh("src_Dino_Head_claw", targetScene);
+      srcClaw.material = clawMat;
+      srcClaw.setEnabled(false);
+      targetScene.removeMesh(srcClaw);
+
+      const srcMembrane = new Mesh("src_Dino_WingL_membrane", targetScene);
+      srcMembrane.material = membraneMat;
+      srcMembrane.setEnabled(false);
+      targetScene.removeMesh(srcMembrane);
+
+      const srcEye = new Mesh("src_Dino_Head_eye", targetScene);
+      srcEye.material = eyeMat;
+      srcEye.setEnabled(false);
+      targetScene.removeMesh(srcEye);
+
+      createdSourceMeshes.push(srcHide);
+
+      const container = {
+        materials: [hideMat, clawMat, membraneMat, eyeMat],
+        meshes: [srcHide, srcClaw, srcMembrane, srcEye],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const rootNode = new TransformNode(nameFn("__root__"), targetScene);
+          const bodyNode = new TransformNode(nameFn("Dino_Body"), targetScene);
+          bodyNode.parent = rootNode;
+          const hideInst = srcHide.createInstance(nameFn("Dino_Body_primitive0"));
+          hideInst.parent = bodyNode;
+          const clawInst = srcClaw.createInstance(nameFn("Dino_Head_claw"));
+          clawInst.parent = bodyNode;
+          const membraneInst = srcMembrane.createInstance(nameFn("Dino_WingL_membrane"));
+          membraneInst.parent = bodyNode;
+          const eyeInst = srcEye.createInstance(nameFn("Dino_Head_eye"));
+          eyeInst.parent = bodyNode;
+          const created: TransformNode[] = [
+            rootNode,
+            bodyNode,
+            hideInst,
+            clawInst,
+            membraneInst,
+            eyeInst,
+          ];
+          return {
+            rootNodes: [rootNode],
+            animationGroups: [],
+            dispose: () => {
+              for (let i = created.length - 1; i >= 0; i -= 1) {
+                if (!created[i]?.isDisposed()) {
+                  created[i]?.dispose();
+                }
+              }
+            },
+          };
+        },
+        dispose: () => {
+          srcHide.dispose();
+          srcClaw.dispose();
+          srcMembrane.dispose();
+          srcEye.dispose();
+          hideMat.dispose();
+          clawMat.dispose();
+          membraneMat.dispose();
+          eyeMat.dispose();
+          albedoTex.dispose();
+        },
+      } as unknown as AssetContainer;
+      return Promise.resolve(container);
+    });
+
+    const catalog = new ArkModelCatalog(scene, { loader: texturedPbrLoader });
+    const entities = new ArkEntities3D(scene, camera, catalog);
+    const sim = new ArkSimulation(null);
+    sim.startNewRun();
+    entities.sync(sim.getSnapshot(), 0.1, false);
+
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+
+    entities.rebuildFromModels();
+    const snap = sim.getSnapshot();
+    const trex = snap.dinos.find((d) => d.species === "trex") as DinoSnapshot;
+    const bossSnap: ArkSnapshot = {
+      ...snap,
+      dinos: snap.dinos.map((d) => (d.id === trex.id ? { ...d, isBoss: true } : d)),
+    };
+    camera.position.set(trex.x, 2, trex.z - 12);
+    entities.sync(bossSnap, 0.2, false);
+
+    // Variant dino hide stays instanced with [0.65..1.25] Color4; claw/membrane/eye have no color buffer
+    const dodoVariantHide = scene.meshes.find(
+      (m) => m.name.includes("ark-dino-dodo-2") && m.name.includes("Dino_Body_primitive0"),
+    ) as InstancedMesh | undefined;
+    const dodoVariantClaw = scene.meshes.find(
+      (m) => m.name.includes("ark-dino-dodo-2") && m.name.includes("Dino_Head_claw"),
+    ) as InstancedMesh | undefined;
+    const dodoVariantMembrane = scene.meshes.find(
+      (m) => m.name.includes("ark-dino-dodo-2") && m.name.includes("Dino_WingL_membrane"),
+    ) as InstancedMesh | undefined;
+    const dodoVariantEye = scene.meshes.find(
+      (m) => m.name.includes("ark-dino-dodo-2") && m.name.includes("Dino_Head_eye"),
+    ) as InstancedMesh | undefined;
+
+    expect(dodoVariantHide).toBeInstanceOf(InstancedMesh);
+    const tintBuf = dodoVariantHide?.instancedBuffers["color"] as Color4 | undefined;
+    expect(tintBuf).toBeInstanceOf(Color4);
+    expect(tintBuf?.r).toBeGreaterThanOrEqual(0.65);
+    expect(tintBuf?.r).toBeLessThanOrEqual(1.25);
+    expect(tintBuf?.g).toBeGreaterThanOrEqual(0.65);
+    expect(tintBuf?.g).toBeLessThanOrEqual(1.25);
+    expect(tintBuf?.b).toBeGreaterThanOrEqual(0.65);
+    expect(tintBuf?.b).toBeLessThanOrEqual(1.25);
+    expect(dodoVariantClaw?.instancedBuffers).toBeUndefined();
+    expect(dodoVariantMembrane?.instancedBuffers).toBeUndefined();
+    expect(dodoVariantEye?.instancedBuffers).toBeUndefined();
+
+    // Alpha Rex Boss keeps textured PBRMaterial albedoTexture with crimson multiplier & emissive glow
+    const bossHide = scene.meshes.find(
+      (m) => m.name.includes(`ark-${trex.id}`) && m.name.includes("Dino_Body_primitive0"),
+    );
+    expect(bossHide?.material).toBeInstanceOf(PBRMaterial);
+    const bossMat = bossHide?.material as PBRMaterial;
+    expect(bossMat.albedoTexture).not.toBeNull();
+    expect(bossMat.albedoColor.r).toBeGreaterThan(1.0);
+    expect(bossMat.emissiveColor.r).toBeGreaterThan(0.1);
+    expect(bossMat.isFrozen).toBe(false);
+
+    // resyncVariantLights() resyncs textured PBR source meshes and ensures unfrozen 4-light cap
+    const campfireLight = new PointLight("mock-campfire-light", new Vector3(0, 1, -60), scene);
+    const resyncSpy = vi.spyOn(createdSourceMeshes[0] as Mesh, "_resyncLightSource");
+    entities.resyncVariantLights(campfireLight);
+    expect(resyncSpy).toHaveBeenCalledWith(campfireLight);
+    for (const src of createdSourceMeshes) {
+      const m = src.material as PBRMaterial | null;
+      if (m) {
+        expect(m.isFrozen).toBe(false);
+        expect(m.maxSimultaneousLights).toBe(4);
+      }
+    }
+    campfireLight.dispose();
+
+    // 4. Verify 1P & 3P survivor procedural 128x128 albedo + normal micro-detail textures & clean disposal
+    for (const matName of [
+      "ark-survivor-skin-mat",
+      "ark-survivor-cloth-mat",
+      "ark-survivor-tunic-mat",
+      "ark-tool-rawhide-mat",
+      "ark-saddle-leather-mat",
+      "ark-survivor-boot-mat",
+    ]) {
+      const mat = scene.getMaterialByName(matName) as StandardMaterial | null;
+      expect(mat).toBeInstanceOf(StandardMaterial);
+      expect(mat?.diffuseTexture).toBeInstanceOf(RawTexture);
+      expect(mat?.bumpTexture).toBeInstanceOf(RawTexture);
+      expect(mat?.diffuseTexture?.getSize().width).toBe(128);
+      expect(mat?.bumpTexture?.getSize().width).toBe(128);
+      expect(mat?.isFrozen).toBe(false);
+      expect(mat?.maxSimultaneousLights).toBe(4);
+    }
+
+    // 1P right stitched leather wrist bracer & gunmetal bezel around bright cyan Specimen Implant
+    expect(scene.getMeshByName("ark-vm-right-bracer")).not.toBeNull();
+    const bezelMat = scene.getMaterialByName("ark-implant-bezel-mat") as StandardMaterial | null;
+    expect(bezelMat?.specularPower).toBeGreaterThanOrEqual(50);
+    const implantCyanMat = scene.getMaterialByName(
+      "ark-implant-cyan-mat",
+    ) as StandardMaterial | null;
+    expect(implantCyanMat?.disableLighting).toBe(true);
+    expect(implantCyanMat?.isFrozen).toBe(true);
+
+    // 6 procedural survivor textures + 1 contact shadow texture = 7 ark- textures before dispose
+    const arkTexturesBefore = scene.textures.filter((t) => t.name.startsWith("ark-"));
+    expect(arkTexturesBefore).toHaveLength(7);
+
+    entities.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.textures.filter((t) => t.name.startsWith("ark-"))).toHaveLength(0);
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("disposes cloned PBRMaterial texture wrappers without leaking, deduplicates resyncVariantLights, poses two-handed tranq-bow grip, and builds sculpted 1P/3P/saddle & subtle boss ring", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("ark-cam", new Vector3(0, 2, -66), scene);
+
+    const baseTextures: RawTexture[] = [];
+    const multiMapPbrLoader = vi.fn((_source: string | ArrayBufferView, targetScene: Scene) => {
+      const px = new Uint8Array([
+        200, 180, 160, 255, 190, 170, 150, 255, 180, 160, 140, 255, 170, 150, 130, 255,
+      ]);
+      const albedoTex = RawTexture.CreateRGBATexture(px, 2, 2, targetScene, false, false);
+      albedoTex.name = "base-pbr-albedo";
+      const bumpTex = RawTexture.CreateRGBATexture(px, 2, 2, targetScene, false, false);
+      bumpTex.name = "base-pbr-bump";
+      const metallicTex = RawTexture.CreateRGBATexture(px, 2, 2, targetScene, false, false);
+      metallicTex.name = "base-pbr-metallic";
+      baseTextures.push(albedoTex, bumpTex, metallicTex);
+
+      const hideMat = new PBRMaterial("RexHideMossOlive", targetScene);
+      hideMat.albedoColor = new Color3(1, 1, 1);
+      hideMat.albedoTexture = albedoTex;
+      hideMat.bumpTexture = bumpTex;
+      hideMat.metallicTexture = metallicTex;
+
+      const srcHide = new Mesh("src_Dino_Body_hide", targetScene);
+      srcHide.material = hideMat;
+      srcHide.setEnabled(false);
+      targetScene.removeMesh(srcHide);
+
+      const container = {
+        materials: [hideMat],
+        meshes: [srcHide],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const rootNode = new TransformNode(nameFn("__root__"), targetScene);
+          const bodyNode = new TransformNode(nameFn("Dino_Body"), targetScene);
+          bodyNode.parent = rootNode;
+          const hideInst = srcHide.createInstance(nameFn("Dino_Body_primitive0"));
+          hideInst.parent = bodyNode;
+          const created: TransformNode[] = [rootNode, bodyNode, hideInst];
+          return {
+            rootNodes: [rootNode],
+            animationGroups: [],
+            dispose: () => {
+              for (let i = created.length - 1; i >= 0; i -= 1) {
+                if (!created[i]?.isDisposed()) {
+                  created[i]?.dispose();
+                }
+              }
+            },
+          };
+        },
+        dispose: () => {
+          srcHide.dispose();
+          hideMat.dispose(true, true);
+        },
+      } as unknown as AssetContainer;
+      return Promise.resolve(container);
+    });
+
+    const baselineTextureCount = scene.textures.length;
+    expect(baselineTextureCount).toBe(0);
+
+    const catalog = new ArkModelCatalog(scene, { loader: multiMapPbrLoader });
+    const entities = new ArkEntities3D(scene, camera, catalog);
+    const sim = new ArkSimulation(null);
+    sim.startNewRun();
+    sim.grantStarterKit();
+
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+
+    const baseSnap = sim.getSnapshot();
+    const trex = baseSnap.dinos.find((d) => d.species === "trex") as DinoSnapshot;
+    const trike = baseSnap.dinos.find((d) => d.species === "trike") as DinoSnapshot;
+    camera.position.set(trex.x, 2, trex.z - 12);
+
+    // 1. Trigger boss cloned PBRMaterial (with albedo, bump & metallic textures) + mounted contoured saddle
+    const bossAndSaddleSnap: ArkSnapshot = {
+      ...baseSnap,
+      dinos: baseSnap.dinos.map((d) => {
+        if (d.id === trex.id) {
+          return { ...d, isBoss: true };
+        }
+        if (d.id === trike.id) {
+          return { ...d, x: trex.x + 5, z: trex.z, tamed: true, saddled: true };
+        }
+        return d;
+      }),
+      player: { ...baseSnap.player, selectedSlot: 0 },
+    };
+    entities.sync(bossAndSaddleSnap, 0.25, false, 0);
+
+    const bossHide = scene.meshes.find(
+      (m) => m.name.includes(`ark-${trex.id}`) && m.name.includes("Dino_Body_primitive0"),
+    );
+    expect(bossHide).toBeDefined();
+    expect(bossHide?.material).toBeInstanceOf(PBRMaterial);
+    const bossMat = bossHide?.material as PBRMaterial;
+    expect(bossMat.albedoTexture).not.toBeNull();
+    expect(bossMat.bumpTexture).not.toBeNull();
+    expect(bossMat.metallicTexture).not.toBeNull();
+
+    // Cloned PBRMaterial adds 3 cloned texture wrappers on top of catalog base textures + 7 ark textures
+    const nonBrdfTextures = () => scene.textures.filter((t) => t !== scene.environmentBRDFTexture);
+    expect(nonBrdfTextures()).toHaveLength(baseTextures.length + 7 + 3);
+
+    // 2. Deduplicated resyncVariantLights() visits boss cloned hide mesh exactly ONCE (not twice!)
+    const dynamicLight = new PointLight("mock-dedup-light", new Vector3(0, 2, 0), scene);
+    const bossResyncSpy = vi.spyOn(bossHide as Mesh, "_resyncLightSource");
+    entities.resyncVariantLights(dynamicLight);
+    expect(bossResyncSpy).toHaveBeenCalledTimes(1);
+    expect(bossResyncSpy).toHaveBeenCalledWith(dynamicLight);
+    dynamicLight.dispose();
+
+    // 3. Sculpted 1P hands, sleek dermal-flush Specimen Implant, and two-handed Tranq Bow grip
+    const skinMat = scene.getMaterialByName("ark-survivor-skin-mat");
+    for (const partName of [
+      "ark-vm-left-knuckles",
+      "ark-vm-left-fingers-tip",
+      "ark-vm-left-thumb-base",
+      "ark-vm-right-knuckles",
+      "ark-vm-right-fingers",
+      "ark-vm-right-fingers-tip",
+      "ark-vm-right-thumb-base",
+    ]) {
+      const part = scene.getMeshByName(partName);
+      expect(part).not.toBeNull();
+      expect(part?.material).toBe(skinMat);
+    }
+
+    const implantCrystal = scene.getMeshByName("ark-vm-implant-crystal");
+    expect(implantCrystal).not.toBeNull();
+    const implantExtentY = implantCrystal?.getBoundingInfo().boundingBox.extendSize.y ?? 1;
+    expect(implantExtentY).toBeLessThanOrEqual(0.008);
+
+    const leftArm = scene.getTransformNodeByName("ark-vm-left-arm");
+    expect(leftArm).not.toBeNull();
+    const meleeLeftX = leftArm?.position.x ?? 0;
+    expect(meleeLeftX).toBeLessThan(-0.25);
+
+    const bowSnap: ArkSnapshot = {
+      ...bossAndSaddleSnap,
+      hotbar: bossAndSaddleSnap.hotbar.map((slot, idx) =>
+        idx === 3 ? { ...slot, itemId: "tranq-bow", unlocked: true, count: 12 } : slot,
+      ),
+      player: { ...bossAndSaddleSnap.player, selectedSlot: 3 },
+    };
+    entities.sync(bowSnap, 0.35, false, 0);
+    expect(leftArm?.position.x ?? -1).toBeGreaterThan(-0.12);
+    expect(leftArm?.position.z ?? 0).toBeGreaterThan(0.58);
+
+    // 4. Upgraded contoured leather saddle & organic 3P survivor parts
+    for (const saddlePart of [
+      `ark-saddle-bolster-${trike.id}-l`,
+      `ark-saddle-bolster-${trike.id}-r`,
+      `ark-saddle-horn-${trike.id}`,
+      `ark-saddle-bag-${trike.id}-l`,
+      `ark-saddle-bag-${trike.id}-r`,
+      `ark-saddle-clasp-${trike.id}-l`,
+    ]) {
+      expect(scene.getMeshByName(saddlePart)).toBeInstanceOf(InstancedMesh);
+    }
+    for (const tpPart of [
+      "ark-3p-waist",
+      "ark-3p-bandana",
+      "ark-3p-hair-tail",
+      "ark-3p-belt",
+      "ark-3p-pack-pouch",
+      "ark-3p-pack-strap-l",
+      "ark-3p-pack-strap-r",
+    ]) {
+      expect(scene.getMeshByName(tpPart)).toBeInstanceOf(InstancedMesh);
+    }
+
+    // 5. Subtle translucent predator outer threat ring (no bright arcade red disc)
+    const bossAuraMat = scene.getMaterialByName("ark-boss-aura-mat") as StandardMaterial | null;
+    const bossAuraRing = scene.getMeshByName(`ark-boss-aura-${trex.id}`);
+    expect(bossAuraMat?.alpha).toBeLessThanOrEqual(0.3);
+    expect(bossAuraMat?.disableDepthWrite).toBe(true);
+    expect(bossAuraMat?.backFaceCulling).toBe(true);
+    expect(bossAuraRing?.scaling.y).toBeLessThanOrEqual(0.35);
+    expect(bossAuraRing?.visibility).toBeLessThanOrEqual(0.55);
+
+    // 6. Disposing entities frees cloned PBRMaterial texture wrappers while keeping catalog base textures intact
+    entities.dispose();
+    expect(nonBrdfTextures()).toHaveLength(baseTextures.length);
+    for (const baseTex of baseTextures) {
+      const internal = baseTex.getInternalTexture();
+      expect(internal).not.toBeNull();
+      expect(internal?._references).toBe(1);
+    }
+
+    // Disposing catalog returns scene.textures cleanly to baseline (0 non-BRDF textures)
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(nonBrdfTextures()).toHaveLength(baselineTextureCount);
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("avoids redundant light dirtying on continuous-enabled lights & tool swaps, poses 2H tranq-bow drawing hand cleanly, and seats tapered 3P survivor shoulders", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("ark-cam", new Vector3(0, 2, -66), scene);
+
+    // 4 continuously-enabled scene lights (simulating Shard 2 intensity modulation without enable/disable toggles)
+    const sunLight = new PointLight("mock-sun", new Vector3(0, 30, 0), scene);
+    const hemiLight = new PointLight("mock-hemi", new Vector3(0, 20, 0), scene);
+    const campfireLight = new PointLight("mock-campfire", new Vector3(2, 2, -60), scene);
+    const torchLight = new PointLight("mock-torch", new Vector3(0, 2, -65), scene);
+    campfireLight.intensity = 0;
+    torchLight.intensity = 0;
+
+    const loader = createArticulatedPbrMockLoader();
+    const catalog = new ArkModelCatalog(scene, { loader });
+    const entities = new ArkEntities3D(scene, camera, catalog);
+    const sim = new ArkSimulation(null);
+    sim.startNewRun();
+    sim.grantStarterKit();
+
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+
+    entities.rebuildFromModels();
+    const baseSnap = sim.getSnapshot();
+    entities.sync(baseSnap, 0.1, false, 0);
+
+    // First resync binds any meshes missing lights; subsequent calls with unchanged enabled lights
+    // MUST NOT call _resyncLightSources() or _markSubMeshesAsLightDirty()!
+    entities.resyncVariantLights();
+
+    const rightPalm = scene.getMeshByName("ark-vm-right-palm") as Mesh;
+    const implantCrystal = scene.getMeshByName("ark-vm-implant-crystal") as Mesh;
+    expect(rightPalm).not.toBeNull();
+    expect(implantCrystal).not.toBeNull();
+
+    const resyncAllSpy = vi.spyOn(rightPalm, "_resyncLightSources");
+    const dirtySpy = vi.spyOn(rightPalm, "_markSubMeshesAsLightDirty");
+    const unlitResyncSpy = vi.spyOn(implantCrystal, "_resyncLightSources");
+
+    // Modulate torchLight intensity (simulating Torch equip/unequip) with lights continuously enabled
+    torchLight.intensity = 1.1;
+    entities.resyncVariantLights();
+    entities.resyncVariantLights(torchLight);
+    torchLight.intensity = 0;
+    entities.resyncVariantLights();
+    entities.resyncVariantLights(torchLight);
+
+    expect(resyncAllSpy).not.toHaveBeenCalled();
+    expect(dirtySpy).not.toHaveBeenCalled();
+    expect(unlitResyncSpy).not.toHaveBeenCalled();
+
+    // Even when a light toggles, in-scene meshes already synced by Babylon's Light.setEnabled()
+    // are NOT redundantly dirtied a second time by resyncVariantLights()
+    torchLight.setEnabled(false);
+    dirtySpy.mockClear();
+    entities.resyncVariantLights();
+    expect(resyncAllSpy).not.toHaveBeenCalled();
+    expect(dirtySpy).not.toHaveBeenCalled();
+    expect(unlitResyncSpy).not.toHaveBeenCalled();
+
+    // When a mesh's lightSources genuinely lacks an enabled light (e.g. an AssetContainer source
+    // mesh loaded before a light enabled), resyncVariantLights() DOES resync it cleanly once
+    rightPalm.lightSources.length = 0;
+    entities.resyncVariantLights();
+    expect(resyncAllSpy).toHaveBeenCalledTimes(1);
+    expect(dirtySpy).toHaveBeenCalledTimes(1);
+
+    torchLight.setEnabled(true);
+    dirtySpy.mockClear();
+    entities.resyncVariantLights(torchLight);
+    expect(dirtySpy).not.toHaveBeenCalled();
+
+    // Rapid tool swaps across Pick, Hatchet, Spear, Tranq Bow, Torch, Bola create zero meshes & zero light dirtying
+    resyncAllSpy.mockClear();
+    dirtySpy.mockClear();
+    const meshCountBeforeSwaps = scene.meshes.length;
+    const matCountBeforeSwaps = scene.materials.length;
+    for (const slotIdx of [0, 1, 2, 3, 4, 6, 4, 3, 0]) {
+      entities.sync(
+        {
+          ...baseSnap,
+          player: { ...baseSnap.player, selectedSlot: slotIdx },
+        },
+        0.2 + slotIdx * 0.05,
+        false,
+        0,
+      );
+    }
+    expect(scene.meshes).toHaveLength(meshCountBeforeSwaps);
+    expect(scene.materials).toHaveLength(matCountBeforeSwaps);
+    expect(resyncAllSpy).not.toHaveBeenCalled();
+    expect(dirtySpy).not.toHaveBeenCalled();
+
+    // 2H Tranq Bow right drawing hand: clean pinch/draw alignment, pulls back on draw, restores on swap
+    const rightArmVisuals = scene.getTransformNodeByName("ark-vm-right-arm-visuals");
+    const rightFingers = scene.getMeshByName("ark-vm-right-fingers");
+    const rightFingersTip = scene.getMeshByName("ark-vm-right-fingers-tip");
+    const rightThumb = scene.getMeshByName("ark-vm-right-thumb");
+    expect(rightArmVisuals).not.toBeNull();
+    expect(rightFingers).not.toBeNull();
+    expect(rightFingersTip).not.toBeNull();
+    expect(rightThumb).not.toBeNull();
+
+    // Melee grip baseline (slot 0 = Stone Pick)
+    expect(rightArmVisuals?.position.z).toBeCloseTo(0, 4);
+    const meleeFingersZ = rightFingers?.position.z ?? 0;
+
+    // Equip Tranq Bow (slot 3): right hand shifts cleanly to bowstring nock & separates upper/lower finger stacks
+    const bowSnap: ArkSnapshot = {
+      ...baseSnap,
+      hotbar: baseSnap.hotbar.map((slot, idx) =>
+        idx === 3 ? { ...slot, itemId: "tranq-bow", unlocked: true, count: 12 } : slot,
+      ),
+      player: { ...baseSnap.player, selectedSlot: 3 },
+    };
+    entities.sync(bowSnap, 0.5, false, 0);
+    const restArmZ = rightArmVisuals?.position.z ?? 0;
+    expect(restArmZ).toBeLessThan(-0.04);
+    expect(rightFingers?.position.z ?? 1).toBeLessThan(meleeFingersZ);
+    // Upper draw fingers sit cleanly above lower curled fingers (no vertical overlapping cluster)
+    expect((rightFingers?.position.y ?? 0) - (rightFingersTip?.position.y ?? 0)).toBeGreaterThan(
+      0.02,
+    );
+    // Thumb anchors cleanly above draw fingers
+    expect(rightThumb?.position.y ?? 0).toBeGreaterThan(rightFingers?.position.y ?? 0);
+
+    // Full draw pulls right drawing hand rearward synchronously with the bowstring
+    entities.sync(bowSnap, 0.6, false, 1);
+    expect(rightArmVisuals?.position.z ?? 0).toBeLessThan(restArmZ - 0.1);
+
+    // Swapping to Torch restores melee handle grip cleanly
+    entities.sync(
+      {
+        ...bowSnap,
+        player: { ...bowSnap.player, selectedSlot: 4 },
+      },
+      0.7,
+      false,
+      0,
+    );
+    expect(rightArmVisuals?.position.z).toBeCloseTo(0, 4);
+    expect(rightFingers?.position.z).toBeCloseTo(meleeFingersZ, 4);
+
+    // 3P Survivor tapered deltoid shoulders seated smoothly into torso & upper sleeves (no sphere bulge)
+    const shoulderProto = scene.getMeshByName("ark-proto-survivor-shoulder") as Mesh | null;
+    expect(shoulderProto).not.toBeNull();
+    const protoExtents = shoulderProto?.getBoundingInfo().boundingBox.extendSize;
+    expect(protoExtents?.y ?? 0).toBeGreaterThan((protoExtents?.x ?? 1) * 1.15);
+
+    const shoulderL = scene.getMeshByName("ark-3p-shoulder-l");
+    const shoulderR = scene.getMeshByName("ark-3p-shoulder-r");
+    const armPivotR = scene.getTransformNodeByName("ark-3p-arm-r-pivot");
+    expect(shoulderL).toBeInstanceOf(InstancedMesh);
+    expect(shoulderR).toBeInstanceOf(InstancedMesh);
+    expect(armPivotR?.position.x ?? 1).toBeLessThan(0.215);
+    expect(shoulderR?.rotation.z ?? 0).toBeGreaterThan(0.12);
+    expect(shoulderL?.rotation.z ?? 0).toBeLessThan(-0.12);
+
+    // Zero-leak disposal
+    entities.dispose();
+    catalog.dispose();
+    sunLight.dispose();
+    hemiLight.dispose();
+    campfireLight.dispose();
+    torchLight.dispose();
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
     expect(scene.textures.filter((t) => t.name.startsWith("ark-"))).toHaveLength(0);

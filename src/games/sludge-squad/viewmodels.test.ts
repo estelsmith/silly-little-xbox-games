@@ -1,7 +1,7 @@
 import { AssetContainer } from "@babylonjs/core/assetContainer";
 import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
-import type { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
@@ -1819,5 +1819,146 @@ describe("ToxicViewmodelRenderer", () => {
     expect(scene.materials.length).toBe(baselineCounts.materials);
     expect(scene.textures.length).toBe(baselineCounts.textures);
     expect(scene.transformNodes.length).toBe(baselineCounts.nodes);
+  });
+
+  it("consolidates same-material viewmodel subparts & crossed muzzle plumes for idle/firing draw reduction while preserving reload/throw animations and zero leaks", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("merge-cam", new Vector3(0, 4.1, -70), scene);
+    camera.rotation.set(0, 0, 0);
+
+    const mockLoader: ModelContainerLoader = (url, targetScene) => {
+      const urlStr = typeof url === "string" ? url : "";
+      const container = new AssetContainer(targetScene);
+      const root = new TransformNode(`mock-merge-root-${urlStr}`, targetScene);
+      container.transformNodes.push(root);
+
+      const getMat = (name: string): StandardMaterial => {
+        const found = container.materials.find((m) => m.name === name);
+        if (found instanceof StandardMaterial) {
+          return found;
+        }
+        const mat = new StandardMaterial(name, targetScene);
+        targetScene.removeMaterial(mat);
+        container.materials.push(mat);
+        return mat;
+      };
+
+      const addBox = (name: string, matName: string, parentNode: TransformNode = root): void => {
+        const mesh = CreateBox(name, { size: 0.05 }, targetScene);
+        mesh.parent = parentNode;
+        mesh.material = getMat(matName);
+        targetScene.removeMesh(mesh);
+        container.meshes.push(mesh);
+      };
+
+      if (urlStr.includes("assault-rifle")) {
+        addBox("ARReceiverAndOptic", "ARMatteGunmetal");
+        addBox("ARChargingHandle", "ARMatteGunmetal");
+        addBox("ARSteelHardware", "ARTacticalSteel");
+        addBox("ARBoltCarrier", "ARTacticalSteel");
+        addBox("ARPolymerParts", "ARPolymerGrip");
+        addBox("ARMagazine", "ARPolymerGrip");
+        addBox("AROrangeHandguard", "ARSafetyOrange");
+      } else if (urlStr.includes("tactical-hands")) {
+        const handL = new TransformNode("HandLeft", targetScene);
+        handL.parent = root;
+        targetScene.removeTransformNode(handL);
+        container.transformNodes.push(handL);
+
+        const handR = new TransformNode("HandRight", targetScene);
+        handR.parent = root;
+        targetScene.removeTransformNode(handR);
+        container.transformNodes.push(handR);
+
+        for (let m = 0; m < 6; m += 1) {
+          addBox(`HandLeft_primitive${String(m)}`, `HandsMat${String(m)}`, handL);
+          addBox(`HandRight_primitive${String(m)}`, `HandsMat${String(m)}`, handR);
+        }
+      } else {
+        addBox("GenericPart", "GenericMat");
+      }
+
+      targetScene.removeTransformNode(root);
+      return Promise.resolve(container);
+    };
+
+    const catalog = new ToxicModelCatalog(scene, { autoLoad: false, loader: mockLoader });
+    const baselineCounts = {
+      meshes: scene.meshes.length,
+      materials: scene.materials.length,
+      textures: scene.textures.length,
+      nodes: scene.transformNodes.length,
+    };
+    const renderer = new ToxicViewmodelRenderer(scene, camera, catalog);
+    cleanups.push(() => {
+      catalog.dispose();
+      scene.dispose();
+      engine.dispose();
+    });
+
+    // Crossed muzzle flash plumes are merged into plumeH (8 verts / 12 indices) with plumeV hidden (0 draws)
+    const plumeH = scene.getMeshByName("vm-muzzle-plume-h");
+    const plumeV = scene.getMeshByName("vm-muzzle-plume-v");
+    expect(plumeH?.getTotalVertices()).toBe(8);
+    expect(plumeH?.getTotalIndices()).toBe(12);
+    expect(plumeH?.isVisible).toBe(true);
+    expect(plumeV?.isVisible).toBe(false);
+
+    // Thumper procedural steel breech + barrel are merged into 1 draw
+    expect(scene.getMeshByName("vm-gl-steel-merged")).not.toBeNull();
+    expect(scene.getMeshByName("vm-gl-breech")).toBeNull();
+    expect(scene.getMeshByName("vm-gl-barrel")).toBeNull();
+
+    await catalog.loadProgressive();
+    renderer.rebuildFromModels();
+
+    const sim = createTestSim({ mode: "playing" });
+    sim.player.activeWeapon = "assault-rifle";
+    sim.player.fireCooldownSec = 0.08;
+    sim.player.recoilKick = 0.65;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+
+    // Merged plumeH scales Z symmetrically with Y during gunfire pulse
+    expect(plumeH?.scaling.z).toBeCloseTo(plumeH?.scaling.y ?? 0, 5);
+
+    const countVisibleDraws = (rootName: string): number => {
+      const node = scene.getTransformNodeByName(rootName);
+      if (!node) return 0;
+      return node.getChildMeshes(false).filter((m) => m.isEnabled() && m.isVisible).length;
+    };
+
+    // Idle/firing: 12 hand primitives consolidate to 6 draws (-6); 7 AR meshes consolidate to 4 draws (-3)
+    expect(countVisibleDraws("vm-tactical-hands_root")).toBe(6);
+    expect(countVisibleDraws("vm-assault-rifle_root")).toBe(4);
+
+    // During AR reload: merged idle meshes deactivate so articulated subparts & HandLeft animate freely
+    sim.player.reloadDurationSec = 1.6;
+    sim.player.reloadingSec = 1.1;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(countVisibleDraws("vm-tactical-hands_root")).toBe(12);
+    expect(countVisibleDraws("vm-assault-rifle_root")).toBe(7);
+
+    // Completing reload restores idle merged consolidation automatically
+    sim.player.reloadingSec = 0;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(countVisibleDraws("vm-tactical-hands_root")).toBe(6);
+    expect(countVisibleDraws("vm-assault-rifle_root")).toBe(4);
+
+    // Grenade throw splits hands so gun HandLeft hides cleanly, then restores merged hands when idle
+    sim.player.grenadeThrowTimerSec = 0.35;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(countVisibleDraws("vm-tactical-hands_root")).toBe(6); // Only HandRight (6 prims) visible while HandLeft disabled
+    sim.player.grenadeThrowTimerSec = 0;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(countVisibleDraws("vm-tactical-hands_root")).toBe(6);
+
+    // Dispose cleans up all merged idle meshes with zero leaks (mock catalog materials clear on catalog.dispose)
+    renderer.dispose();
+    expect(scene.meshes.length).toBe(baselineCounts.meshes);
+    expect(scene.textures.length).toBe(baselineCounts.textures);
+    expect(scene.transformNodes.length).toBe(baselineCounts.nodes);
+    catalog.dispose();
+    expect(scene.materials.length).toBe(baselineCounts.materials);
   });
 });

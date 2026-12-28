@@ -1,7 +1,7 @@
 {
   "version": 1,
   "gameId": "ark-survival",
-  "styleGuide": "Chunky flat-shaded low-poly prehistoric-meets-sci-fi aesthetic inspired by ARK: Survival Evolved for 10-foot Xbox TV readability: 11 iconic Island dinosaur silhouettes facing -Y with welded single-material articulated rigs and glTF animations, weathered gunmetal alien monoliths with glowing emerald-cyan plasma cores, warm muted thatch & notched-log timber bases, metal-tier processing stations, tropical foliage, and 10 primitive-to-metal first-person tools.",
+  "styleGuide": "Smooth-shaded, UV-mapped PBR prehistoric-meets-sci-fi aesthetic inspired by ARK: Survival Evolved for 10-foot Xbox TV readability: 11 iconic organic smooth-sculpted Island dinosaurs facing -Y with packed Albedo+Normal+Roughness reptile scales, plumage, keratin armor, marine skin & patagium textures and articulated glTF animations; machined Tek alien monoliths with glowing plasma crystal cores; weathered cedar timber, woven thatch & forged-iron bases/stations; lush tropical foliage & stratified coastal boulders; and 10 tactile primitive-to-metal first-person tools.",
   "models": [
     {
       "id": "dodo",
@@ -9,10 +9,10 @@
       "source": "models/dinos_small.py",
       "pivot": "bottom-center",
       "targetHeight": 0.92,
-      "flatShading": true,
-      "maxTriangles": 1400,
-      "maxBytes": 110000,
-      "maxMaterials": 5,
+      "flatShading": false,
+      "maxTriangles": 3800,
+      "maxBytes": 600000,
+      "maxMaterials": 6,
       "params": {
         "variant": "dodo"
       },
@@ -24,11 +24,11 @@
       "source": "models/dinos_small.py",
       "pivot": "bottom-center",
       "targetHeight": 1.38,
-      "flatShading": true,
+      "flatShading": false,
       "exportAnimations": true,
       "requiredAnimations": ["FrillFlare"],
-      "maxTriangles": 1800,
-      "maxBytes": 145000,
+      "maxTriangles": 5200,
+      "maxBytes": 720000,
       "maxMaterials": 6,
       "params": {
         "variant": "dilophosaur"
@@ -41,9 +41,9 @@
       "source": "models/dinos_herbivores.py",
       "pivot": "bottom-center",
       "targetHeight": 2.35,
-      "flatShading": true,
-      "maxTriangles": 2200,
-      "maxBytes": 160000,
+      "flatShading": false,
+      "maxTriangles": 6200,
+      "maxBytes": 780000,
       "maxMaterials": 6,
       "params": {
         "variant": "parasaur"
@@ -56,11 +56,11 @@
       "source": "models/dinos_herbivores.py",
       "pivot": "bottom-center",
       "targetHeight": 2.65,
-      "flatShading": true,
+      "flatShading": false,
       "exportAnimations": true,
       "requiredAnimations": ["Charge"],
-      "maxTriangles": 2600,
-      "maxBytes": 185000,
+      "maxTriangles": 7000,
+      "maxBytes": 860000,
       "maxMaterials": 6,
       "params": {
         "variant": "trike"
@@ -73,11 +73,11 @@
       "source": "models/dinos_predators.py",
       "pivot": "bottom-center",
       "targetHeight": 1.85,
-      "flatShading": true,
+      "flatShading": false,
       "exportAnimations": true,
       "requiredAnimations": ["Stride"],
-      "maxTriangles": 2200,
-      "maxBytes": 170000,
+      "maxTriangles": 6000,
+      "maxBytes": 780000,
       "maxMaterials": 6,
       "params": {
         "variant": "raptor"
@@ -90,11 +90,11 @@
       "source": "models/dinos_predators.py",
       "pivot": "bottom-center",
       "targetHeight": 4.8,
-      "flatShading": true,
+      "flatShading": false,
       "exportAnimations": true,
       "requiredAnimations": ["Roar"],
-      "maxTriangles": 2600,
-      "maxBytes": 210000,
+      "maxTriangles": 7500,
+      "maxBytes": 900000,
       "maxMaterials": 6,
       "params": {
         "variant": "trex"
@@ -107,11 +107,11 @@
       "source": "models/dinos_expanded.py",
       "pivot": "bottom-center",
       "targetHeight": 1.45,
-      "flatShading": true,
+      "flatShading": false,
       "exportAnimations": true,
       "requiredAnimations": ["WingFlap"],
-      "maxTriangles": 1800,
-      "maxBytes": 150000,
+      "maxTriangles": 5000,
+      "maxBytes": 720000,
       "maxMaterials": 6,
       "params": {
         "variant": "pteranodon"
@@ -124,9 +124,9 @@
       "source": "models/dinos_expanded.py",
       "pivot": "bottom-center",
       "targetHeight": 2.85,
-      "flatShading": true,
-      "maxTriangles": 2200,
-      "maxBytes": 180000,
+      "flatShading": false,
+      "maxTriangles": 6800,
+      "maxBytes": 850000,
       "maxMaterials": 6,
       "params": {
         "variant": "stego"
@@ -139,9 +139,9 @@
       "source": "models/dinos_expanded.py",
       "pivot": "bottom-center",
       "targetHeight": 1.75,
-      "flatShading": true,
-      "maxTriangles": 2200,
-      "maxBytes": 180000,
+      "flatShading": false,
+      "maxTriangles": 6800,
+      "maxBytes": 850000,
       "maxMaterials": 6,
       "params": {
         "variant": "anky"
@@ -154,9 +154,9 @@
       "source": "models/dinos_expanded.py",
       "pivot": "bottom-center",
       "targetHeight": 3.15,
-      "flatShading": true,
-      "maxTriangles": 2200,
-      "maxBytes": 180000,
+      "flatShading": false,
+      "maxTriangles": 6800,
+      "maxBytes": 850000,
       "maxMaterials": 6,
       "params": {
         "variant": "carno"
@@ -169,9 +169,9 @@
       "source": "models/dinos_expanded.py",
       "pivot": "bottom-center",
       "targetHeight": 2.1,
-      "flatShading": true,
-      "maxTriangles": 1800,
-      "maxBytes": 150000,
+      "flatShading": false,
+      "maxTriangles": 5500,
+      "maxBytes": 750000,
       "maxMaterials": 6,
       "params": {
         "variant": "megalodon"
@@ -184,9 +184,9 @@
       "source": "models/landmarks.py",
       "pivot": "bottom-center",
       "targetHeight": 24.0,
-      "flatShading": true,
-      "maxTriangles": 2000,
-      "maxBytes": 150000,
+      "flatShading": false,
+      "maxTriangles": 6500,
+      "maxBytes": 820000,
       "maxMaterials": 5,
       "params": {
         "variant": "alien-obelisk"
@@ -199,10 +199,10 @@
       "source": "models/landmarks.py",
       "pivot": "bottom-center",
       "targetHeight": 2.3,
-      "flatShading": true,
-      "maxTriangles": 1400,
-      "maxBytes": 110000,
-      "maxMaterials": 4,
+      "flatShading": false,
+      "maxTriangles": 4200,
+      "maxBytes": 620000,
+      "maxMaterials": 5,
       "params": {
         "variant": "supply-beacon"
       },
@@ -214,9 +214,9 @@
       "source": "models/landmarks.py",
       "pivot": "bottom-center",
       "targetHeight": 1.05,
-      "flatShading": true,
-      "maxTriangles": 900,
-      "maxBytes": 90000,
+      "flatShading": false,
+      "maxTriangles": 3200,
+      "maxBytes": 560000,
       "maxMaterials": 5,
       "params": {
         "variant": "explorer-note"
@@ -229,9 +229,9 @@
       "source": "models/structures.py",
       "pivot": "bottom-center",
       "targetHeight": 0.72,
-      "flatShading": true,
-      "maxTriangles": 1100,
-      "maxBytes": 90000,
+      "flatShading": false,
+      "maxTriangles": 3400,
+      "maxBytes": 580000,
       "maxMaterials": 5,
       "params": {
         "variant": "campfire"
@@ -244,9 +244,9 @@
       "source": "models/structures.py",
       "pivot": "bottom-center",
       "targetHeight": 3.3,
-      "flatShading": true,
-      "maxTriangles": 2000,
-      "maxBytes": 150000,
+      "flatShading": false,
+      "maxTriangles": 6200,
+      "maxBytes": 800000,
       "maxMaterials": 5,
       "params": {
         "variant": "thatch-hut"
@@ -259,9 +259,9 @@
       "source": "models/structures.py",
       "pivot": "bottom-center",
       "targetHeight": 3.45,
-      "flatShading": true,
-      "maxTriangles": 2000,
-      "maxBytes": 165000,
+      "flatShading": false,
+      "maxTriangles": 6500,
+      "maxBytes": 820000,
       "maxMaterials": 5,
       "params": {
         "variant": "wood-shelter"
@@ -271,13 +271,13 @@
     {
       "id": "storage-box",
       "kind": "prop",
-      "source": "models/structures.py",
+      "source": "models/stations_metal.py",
       "pivot": "bottom-center",
       "targetHeight": 0.85,
-      "flatShading": true,
-      "maxTriangles": 1100,
-      "maxBytes": 90000,
-      "maxMaterials": 4,
+      "flatShading": false,
+      "maxTriangles": 3400,
+      "maxBytes": 540000,
+      "maxMaterials": 5,
       "params": {
         "variant": "storage-box"
       },
@@ -289,9 +289,9 @@
       "source": "models/stations_metal.py",
       "pivot": "bottom-center",
       "targetHeight": 0.56,
-      "flatShading": true,
-      "maxTriangles": 700,
-      "maxBytes": 75000,
+      "flatShading": false,
+      "maxTriangles": 2600,
+      "maxBytes": 460000,
       "maxMaterials": 4,
       "params": {
         "variant": "mortar-pestle"
@@ -304,9 +304,9 @@
       "source": "models/stations_metal.py",
       "pivot": "bottom-center",
       "targetHeight": 2.15,
-      "flatShading": true,
-      "maxTriangles": 1400,
-      "maxBytes": 120000,
+      "flatShading": false,
+      "maxTriangles": 4500,
+      "maxBytes": 660000,
       "maxMaterials": 5,
       "params": {
         "variant": "refining-forge"
@@ -319,9 +319,9 @@
       "source": "models/stations_metal.py",
       "pivot": "bottom-center",
       "targetHeight": 1.45,
-      "flatShading": true,
-      "maxTriangles": 1400,
-      "maxBytes": 120000,
+      "flatShading": false,
+      "maxTriangles": 4800,
+      "maxBytes": 680000,
       "maxMaterials": 5,
       "params": {
         "variant": "smithy"
@@ -334,9 +334,9 @@
       "source": "models/structures.py",
       "pivot": "bottom-center",
       "targetHeight": 7.4,
-      "flatShading": true,
-      "maxTriangles": 1200,
-      "maxBytes": 95000,
+      "flatShading": false,
+      "maxTriangles": 4200,
+      "maxBytes": 620000,
       "maxMaterials": 4,
       "params": {
         "variant": "palm-tree"
@@ -349,9 +349,9 @@
       "source": "models/structures.py",
       "pivot": "bottom-center",
       "targetHeight": 9.2,
-      "flatShading": true,
-      "maxTriangles": 1200,
-      "maxBytes": 100000,
+      "flatShading": false,
+      "maxTriangles": 4800,
+      "maxBytes": 660000,
       "maxMaterials": 4,
       "params": {
         "variant": "jungle-tree"
@@ -364,10 +364,10 @@
       "source": "models/structures.py",
       "pivot": "bottom-center",
       "targetHeight": 2.1,
-      "flatShading": true,
-      "maxTriangles": 900,
-      "maxBytes": 80000,
-      "maxMaterials": 3,
+      "flatShading": false,
+      "maxTriangles": 3200,
+      "maxBytes": 520000,
+      "maxMaterials": 4,
       "params": {
         "variant": "island-boulder"
       },
@@ -379,9 +379,9 @@
       "source": "models/structures.py",
       "pivot": "bottom-center",
       "targetHeight": 1.15,
-      "flatShading": true,
-      "maxTriangles": 1100,
-      "maxBytes": 95000,
+      "flatShading": false,
+      "maxTriangles": 3600,
+      "maxBytes": 580000,
       "maxMaterials": 5,
       "params": {
         "variant": "berry-bush"
@@ -394,9 +394,9 @@
       "source": "models/tools.py",
       "pivot": "preserve",
       "targetHeight": 0.56,
-      "flatShading": true,
-      "maxTriangles": 900,
-      "maxBytes": 75000,
+      "flatShading": false,
+      "maxTriangles": 2400,
+      "maxBytes": 420000,
       "maxMaterials": 4,
       "params": {
         "variant": "stone-pick"
@@ -409,9 +409,9 @@
       "source": "models/tools.py",
       "pivot": "preserve",
       "targetHeight": 0.54,
-      "flatShading": true,
-      "maxTriangles": 900,
-      "maxBytes": 75000,
+      "flatShading": false,
+      "maxTriangles": 2400,
+      "maxBytes": 420000,
       "maxMaterials": 4,
       "params": {
         "variant": "stone-hatchet"
@@ -424,9 +424,9 @@
       "source": "models/tools.py",
       "pivot": "preserve",
       "targetHeight": 0.58,
-      "flatShading": true,
-      "maxTriangles": 800,
-      "maxBytes": 75000,
+      "flatShading": false,
+      "maxTriangles": 2400,
+      "maxBytes": 420000,
       "maxMaterials": 4,
       "params": {
         "variant": "metal-pick"
@@ -439,9 +439,9 @@
       "source": "models/tools.py",
       "pivot": "preserve",
       "targetHeight": 0.56,
-      "flatShading": true,
-      "maxTriangles": 800,
-      "maxBytes": 75000,
+      "flatShading": false,
+      "maxTriangles": 2400,
+      "maxBytes": 420000,
       "maxMaterials": 4,
       "params": {
         "variant": "metal-hatchet"
@@ -454,9 +454,9 @@
       "source": "models/tools.py",
       "pivot": "preserve",
       "targetMaxExtent": 1.38,
-      "flatShading": true,
-      "maxTriangles": 900,
-      "maxBytes": 75000,
+      "flatShading": false,
+      "maxTriangles": 2400,
+      "maxBytes": 420000,
       "maxMaterials": 4,
       "params": {
         "variant": "wooden-spear"
@@ -469,9 +469,9 @@
       "source": "models/tools.py",
       "pivot": "preserve",
       "targetHeight": 0.56,
-      "flatShading": true,
-      "maxTriangles": 900,
-      "maxBytes": 75000,
+      "flatShading": false,
+      "maxTriangles": 2400,
+      "maxBytes": 420000,
       "maxMaterials": 4,
       "params": {
         "variant": "wooden-club"
@@ -484,9 +484,9 @@
       "source": "models/tools.py",
       "pivot": "preserve",
       "targetHeight": 0.36,
-      "flatShading": true,
-      "maxTriangles": 950,
-      "maxBytes": 80000,
+      "flatShading": false,
+      "maxTriangles": 2600,
+      "maxBytes": 440000,
       "maxMaterials": 4,
       "params": {
         "variant": "slingshot"
@@ -499,9 +499,9 @@
       "source": "models/tools.py",
       "pivot": "preserve",
       "targetHeight": 0.86,
-      "flatShading": true,
-      "maxTriangles": 1200,
-      "maxBytes": 95000,
+      "flatShading": false,
+      "maxTriangles": 3200,
+      "maxBytes": 500000,
       "maxMaterials": 5,
       "params": {
         "variant": "tranq-bow"
@@ -514,9 +514,9 @@
       "source": "models/tools.py",
       "pivot": "preserve",
       "targetHeight": 0.62,
-      "flatShading": true,
-      "maxTriangles": 1000,
-      "maxBytes": 85000,
+      "flatShading": false,
+      "maxTriangles": 2800,
+      "maxBytes": 480000,
       "maxMaterials": 5,
       "params": {
         "variant": "torch-item"
@@ -529,9 +529,9 @@
       "source": "models/tools.py",
       "pivot": "preserve",
       "targetHeight": 0.42,
-      "flatShading": true,
-      "maxTriangles": 950,
-      "maxBytes": 80000,
+      "flatShading": false,
+      "maxTriangles": 2600,
+      "maxBytes": 440000,
       "maxMaterials": 4,
       "params": {
         "variant": "bola-item"

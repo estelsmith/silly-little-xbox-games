@@ -19,6 +19,7 @@ import {
   createWorldLayoutForOperation,
   sampleMudFactor,
   sampleTerrainHeight,
+  sampleTerrainHeightAnalytical,
 } from "./worldData.ts";
 import {
   canCreateProceduralTexture,
@@ -27,7 +28,9 @@ import {
   generateBiomeSkyDomeTexture,
   generateDamStencilTexture,
   generateHighwayAsphaltTexture,
+  generateMossySlateCliffPair,
   generateNeonMotelSignTexture,
+  generateRoadsideBillboardTexture,
   type ToxicWorldTexturePack,
 } from "./worldTextures.ts";
 import type { SkyDomeBiomeId } from "./types.ts";
@@ -196,6 +199,7 @@ const TEXTURE_KEYS = [
   "mudSludgeBump",
   "mudBankDiffuse",
   "concreteDiffuse",
+  "concreteBump",
   "wallDiffuse",
   "buildingDiffuse",
   "barrierDiffuse",
@@ -218,6 +222,7 @@ const PIXEL_SYNTH_KEYS = [
   "mudSludgeBump",
   "mudBankDiffuse",
   "concreteDiffuse",
+  "concreteBump",
   "wallDiffuse",
   "buildingDiffuse",
   "barrierDiffuse",
@@ -232,6 +237,7 @@ const NORMAL_MAP_KEYS = [
   "terrainBump",
   "roadBump",
   "mudSludgeBump",
+  "concreteBump",
 ] as const satisfies readonly (typeof TEXTURE_KEYS)[number][];
 
 describe("worldTextures procedural texture & normal-map pipeline", () => {
@@ -344,7 +350,7 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(throwing.scene.textures).toHaveLength(0);
   });
 
-  it("generates all 19 procedural diffuse & tangent-space normal maps with selective anisotropy and disposes cleanly", () => {
+  it("generates all 20 procedural diffuse & tangent-space normal maps with selective anisotropy and disposes cleanly", () => {
     const { scene } = createBrowserLikeScene();
 
     expect(canCreateProceduralTexture(scene)).toBe(true);
@@ -356,7 +362,8 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     for (const key of TEXTURE_KEYS) {
       const tex = pack[key];
       expect(tex).toBeInstanceOf(DynamicTexture);
-      const expectedAniso = key === "terrainDiffuse" || key === "roadDiffuse" ? 4 : 1;
+      const expectedAniso =
+        key === "terrainDiffuse" || key === "roadDiffuse" || key === "concreteDiffuse" ? 4 : 1;
       expect(tex?.anisotropicFilteringLevel).toBe(expectedAniso);
     }
 
@@ -381,6 +388,8 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(pack.mudBankDiffuse?.uScale).toBe(6);
     expect(pack.concreteDiffuse?.uScale).toBe(6);
     expect(pack.concreteDiffuse?.vScale).toBe(5);
+    expect(pack.concreteBump?.uScale).toBe(6);
+    expect(pack.concreteBump?.vScale).toBe(5);
     expect(pack.wallDiffuse?.uScale).toBe(9);
     expect(pack.wallDiffuse?.vScale).toBe(1);
     expect(pack.buildingDiffuse?.uScale).toBe(3);
@@ -1090,7 +1099,7 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(deferredCtx.scene.lights).toHaveLength(0);
   });
 
-  it("fixes sky-dome whiteout, builds 64x64 3D vertex-colored terrain, ThinInstance props, Hub landmarks, weather, and atmosphere presets", () => {
+  it("fixes sky-dome whiteout, builds 48x48 3D vertex-colored terrain, ThinInstance props, Hub landmarks, weather, and atmosphere presets", () => {
     const { scene } = createBrowserLikeScene();
     const sim = new SludgeSquadSimulation("operator");
     const catalog = new ToxicModelCatalog(scene);
@@ -1106,16 +1115,17 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(skyMat?.emissiveColor.r).toBe(0);
     expect(skyMat?.emissiveColor.g).toBe(0);
     expect(skyMat?.emissiveColor.b).toBe(0);
+    expect(skyMat?.disableDepthWrite).toBe(true);
 
-    // 2. Indexed 64x64 smooth terrain with vertex colors, shadows, and 3D heightfield displacement
+    // 2. Indexed 48x48 smooth terrain with vertex colors, shadows, and 3D heightfield displacement
     const ground = scene.getMeshByName("toxic-valley-ground") as Mesh | null;
     expect(ground).not.toBeNull();
     expect(ground?.isUnIndexed).toBe(false);
     expect(ground?.receiveShadows).toBe(true);
     const positions = ground?.getVerticesData(VertexBuffer.PositionKind);
     const colors = ground?.getVerticesData(VertexBuffer.ColorKind);
-    expect(positions?.length).toBe(65 * 65 * 3);
-    expect(colors?.length).toBe(65 * 65 * 4);
+    expect(positions?.length).toBe(49 * 49 * 3);
+    expect(colors?.length).toBe(49 * 49 * 4);
     let minY = Infinity;
     let maxY = -Infinity;
     if (positions) {
@@ -1126,7 +1136,7 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
         if (vy < minY) minY = vy;
         if (vy > maxY) maxY = vy;
         if (i % 300 === 0) {
-          expect(vy).toBeCloseTo(sampleTerrainHeight(vx, vz), 4);
+          expect(vy).toBeCloseTo(sampleTerrainHeightAnalytical(vx, vz, sim.world.biomeId), 4);
         }
       }
     }
@@ -1896,14 +1906,25 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
       expect(catR).toBeGreaterThan(catB * 2.8);
     }
 
-    // Procedural signage & OP 02 double-yellow highway asphalt textures
+    // Procedural signage, roadside billboard & OP 02 double-yellow highway asphalt textures
     const neonMotelTex = generateNeonMotelSignTexture(scene);
+    const billboardTex = generateRoadsideBillboardTexture(scene);
     const damStencilTex = generateDamStencilTexture(scene);
     const highwayTex = generateHighwayAsphaltTexture(scene);
-    created.push(neonMotelTex, damStencilTex, highwayTex);
+    created.push(neonMotelTex, billboardTex, damStencilTex, highwayTex);
 
     expect(neonMotelTex.getSize()).toEqual({ width: 512, height: 256 });
     expect((neonMotelTex.getContext() as unknown as MockCanvas2DContext).drawCalls).toBeGreaterThan(
+      20,
+    );
+    expect(billboardTex.getSize()).toEqual({ width: 512, height: 256 });
+    expect(billboardTex.anisotropicFilteringLevel).toBe(4);
+    expect(billboardTex.wrapU).toBe(Texture.CLAMP_ADDRESSMODE);
+    expect(billboardTex.wrapV).toBe(Texture.CLAMP_ADDRESSMODE);
+    expect(
+      (billboardTex.getContext() as unknown as MockCanvas2DContext).lastPutImageData,
+    ).not.toBeNull();
+    expect((billboardTex.getContext() as unknown as MockCanvas2DContext).drawCalls).toBeGreaterThan(
       20,
     );
     expect(damStencilTex.getSize()).toEqual({ width: 512, height: 256 });
@@ -1978,7 +1999,7 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
       expect(catalog.areModelsReady()).toBe(true);
     });
 
-    // 1. Hub Sunset mode: Hub clutter enabled, biome roots disabled, lightning suppressed, activeLights <= 4
+    // 1. Hub Sunset mode: Hub clutter, sunset puddles, light cones & mountain ridge ring enabled; biome roots disabled; activeLights <= 4
     sim.mode = "hub";
     sim.visualTimeSec = 11.25;
     renderer.sync(sim);
@@ -1986,13 +2007,20 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(scene.getMeshByName("hub-clutter-awning-canopy")).not.toBeNull();
     expect(scene.getMeshByName("hub-clutter-steel-racks")).not.toBeNull();
     expect(scene.getMeshByName("hub-clutter-repair-bench")).not.toBeNull();
+    expect(scene.getMeshByName("hub-yard-drums-thin")).not.toBeNull();
+    expect(scene.getMeshByName("hub-yard-cones-thin")).not.toBeNull();
+    expect(scene.getMeshByName("hub-sunset-puddles")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("hub-sunset-light-cones")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("toxic-mountain-ridge-ring")?.isEnabled()).toBe(true);
+    const hubConcreteMat = scene.getMaterialByName("toxic-concrete-mat") as StandardMaterial | null;
+    expect(hubConcreteMat?.bumpTexture).not.toBeNull();
     expect(scene.getTransformNodeByName("op2-daylight-root")?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName("op3-motel-root")?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName("toxic-rain-root")?.isEnabled()).toBe(false);
     expect(scene.fogColor.r).toBeGreaterThan(scene.fogColor.b * 1.5);
     expect(renderer.getActiveLightCount()).toBeLessThanOrEqual(4);
 
-    // 2. OP 02 ("red-tide" -> church-damned): Daylight PNW Highway, Dam A-11, landmark-church.glb & ferns active, Hub clutter culled
+    // 2. OP 02 ("red-tide" -> church-damned): Daylight PNW Highway, recessed Dam A-11, cliffs, pines, arches, landmark-church & zero OP 01 leakage
     sim.mode = "playing";
     sim.operationId = "red-tide";
     sim.world = createWorldLayoutForOperation("red-tide");
@@ -2002,19 +2030,40 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(scene.getTransformNodeByName("op2-daylight-root")?.isEnabled()).toBe(true);
     expect(scene.getTransformNodeByName("op3-motel-root")?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("static-valley-roads")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("toxic-skyline-landmarks")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("toxic-skyline-aviation-lights")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("static-colliders-walls")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("static-colliders-steel-trim")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("static-colliders-drill-plinths")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("drill-rig-drill-rig-w")?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("op2-highway-asphalt")).not.toBeNull();
     expect(scene.getMeshByName("op2-dam-a11-body")).not.toBeNull();
-    expect(scene.getMeshByName("op2-dam-a11-stencil")).not.toBeNull();
+    const damStencil = scene.getMeshByName("op2-dam-a11-stencil");
+    expect(damStencil).not.toBeNull();
+    expect(damStencil?.position.z ?? 0).toBeGreaterThan(140);
     expect(scene.getMeshByName("op2-church-nave-shafts")).not.toBeNull();
     expect(scene.meshes.some((m) => m.name.startsWith("glb-landmark-church"))).toBe(true);
     expect(scene.meshes.some((m) => m.name.startsWith("fb-landmark-church-"))).toBe(false);
     const fernProto = scene.getMeshByName("op2-pnw-fern-proto") as Mesh | null;
     expect(fernProto?.thinInstanceCount ?? 0).toBeGreaterThan(30);
+    const op2CliffProto = scene.getMeshByName("op2-cliff-escarpments") as Mesh | null;
+    expect(op2CliffProto?.thinInstanceCount ?? 0).toBeGreaterThan(15);
+    const op2CliffMat = scene.getMaterialByName("op2-cliff-mat") as StandardMaterial | null;
+    expect(op2CliffMat?.specularPower).toBe(6);
+    expect(op2CliffMat?.bumpTexture).not.toBeNull();
+    // Flat 2D cutout pine cards & black macaroni-pipe tendril arches are removed; replaced by 3D tiered conifers
+    expect(scene.getMeshByName("op2-green-pine-proto")).toBeNull();
+    expect(scene.getMeshByName("op2-tendril-arch-proto")).toBeNull();
+    const op2ConiferProto = scene.getMeshByName("op2-conifer-3d-proto") as Mesh | null;
+    expect(op2ConiferProto?.thinInstanceCount ?? 0).toBeGreaterThan(80);
+    expect(op2ConiferProto?.getVerticesData(VertexBuffer.ColorKind)?.length ?? 0).toBeGreaterThan(
+      0,
+    );
     expect(scene.fogDensity).toBeCloseTo(0.0048, 4);
     expect(scene.getLightByName("toxic-moon")?.intensity).toBeCloseTo(1.48, 2);
     expect(renderer.getActiveLightCount()).toBeLessThanOrEqual(4);
 
-    // 3. OP 03 ("slob-blitz" -> neon-motel): Bioluminescent Sunrise + Neon MOTEL -> Crimson Cataclysm Storm
+    // 3. OP 03 ("slob-blitz" -> neon-motel): Bioluminescent Sunrise + Neon MOTEL + zero OP 01 / Blast Gate / Fallen Log leakage -> Crimson Cataclysm Storm
     sim.operationId = "slob-blitz";
     sim.world = createWorldLayoutForOperation("slob-blitz");
     sim.sludgeEyePhase = "watching";
@@ -2023,11 +2072,31 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     renderer.sync(sim);
     expect(scene.getTransformNodeByName("op2-daylight-root")?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName("op3-motel-root")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("toxic-skyline-landmarks")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("static-colliders-walls")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("blast-gate-frame")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("blast-gate-root")?.isEnabled()).toBe(false);
+    const logBatchOp3 = scene.getMeshByName("glb-fallen-log-batch") as Mesh | null;
+    expect(logBatchOp3?.thinInstanceCount ?? 0).toBe(0);
     expect(scene.getMeshByName("op3-motel-sign-pylon")).not.toBeNull();
     expect(scene.getMeshByName("op3-motel-neon-face")).not.toBeNull();
+    expect(scene.getMeshByName("op3-billboard-face")).not.toBeNull();
     expect(scene.getMeshByName("op3-motel-buildings")).not.toBeNull();
     expect(scene.getMeshByName("op3-motel-awnings")).not.toBeNull();
     expect(scene.getMeshByName("op3-motel-windows")).not.toBeNull();
+    const sunDisc = scene.getMeshByName("op3-sunrise-sun-disc");
+    expect(sunDisc).not.toBeNull();
+    expect(sunDisc?.position.x).toBe(0);
+    expect(sunDisc?.position.z).toBe(148);
+    const sunDiscMat = sunDisc?.material as StandardMaterial | null;
+    expect(sunDiscMat?.disableDepthWrite).toBe(true);
+    expect(sunDiscMat?.emissiveTexture?.hasAlpha).toBe(true);
+    expect(sunDiscMat?.opacityTexture).toBe(sunDiscMat?.emissiveTexture);
+    expect(scene.getMeshByName("op3-sunrise-road-glare")).not.toBeNull();
+    const op3Tendrils = scene.getMeshByName("op3-skyline-tendrils") as Mesh | null;
+    expect(op3Tendrils?.thinInstanceCount ?? 0).toBeGreaterThan(40);
+    const op3Ash = scene.getMeshByName("op3-ash-motes") as Mesh | null;
+    expect(op3Ash?.thinInstanceCount ?? 0).toBeGreaterThanOrEqual(80);
     expect(scene.fogColor.b).toBeGreaterThan(scene.fogColor.r * 3);
     expect(renderer.getActiveLightCount()).toBeLessThanOrEqual(4);
 
@@ -2041,14 +2110,45 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(scene.getLightByName("toxic-moon")?.intensity ?? 0).toBeGreaterThan(2.0);
     expect(renderer.getActiveLightCount()).toBeLessThanOrEqual(4);
 
-    // 4. Clean disposal leaves zero leaked meshes, materials, procedural textures, or lights
+    // 4. Verify camera-cone + Cataclysm fog ThinInstance compaction culls behind-camera & far instances and restores on warmup
+    sim.player.x = 0;
+    sim.player.z = 40;
+    sim.player.yaw = 0; // Looking North (+Z); southern boulders/crags/tendrils behind camera must cull!
+    sim.sludgeEyePhase = "cataclysm";
+    sim.cataclysmStormActive = true;
+    for (let f = 0; f < 7; f += 1) {
+      renderer.sync(sim);
+    }
+    const boulderCat = scene.getMeshByName("glb-mossy-boulder-batch") as Mesh | null;
+    const cragCat = scene.getMeshByName("toxic-crag-tall-proto") as Mesh | null;
+    const tendrilsCat = scene.getMeshByName("op3-skyline-tendrils") as Mesh | null;
+    expect(boulderCat?.thinInstanceCount ?? 999).toBeLessThan(sim.world.boulders.length);
+    expect(cragCat?.thinInstanceCount ?? 999).toBeLessThan(34);
+    expect(tendrilsCat?.thinInstanceCount ?? 999).toBeLessThan(58);
+    // Shader warmup restores full ThinInstance counts cleanly
+    renderer.setShaderWarmupActive(true);
+    renderer.sync(sim);
+    expect(boulderCat?.thinInstanceCount).toBe(sim.world.boulders.length);
+    renderer.setShaderWarmupActive(false);
+
+    // 5. Verify generateMossySlateCliffPair produces valid albedo + unit normal map and disposes cleanly
+    const op2CliffTexPair = generateMossySlateCliffPair(scene);
+    expect(op2CliffTexPair.diffuse).toBeInstanceOf(DynamicTexture);
+    expect(op2CliffTexPair.bump).toBeInstanceOf(DynamicTexture);
+    op2CliffTexPair.diffuse.dispose();
+    op2CliffTexPair.bump.dispose();
+
+    // 6. Clean disposal leaves zero leaked meshes, materials, procedural textures, or lights
     renderer.dispose();
     catalog.dispose();
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
     expect(
       scene.textures.filter(
-        (t) => t.name.startsWith("toxic-tex-") || t.name.startsWith("op2-tex-"),
+        (t) =>
+          t.name.startsWith("toxic-tex-") ||
+          t.name.startsWith("op2-tex-") ||
+          t.name.startsWith("op3-tex-"),
       ),
     ).toHaveLength(0);
     expect(scene.lights).toHaveLength(0);
