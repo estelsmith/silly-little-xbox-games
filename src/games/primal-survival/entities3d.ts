@@ -1,8 +1,10 @@
+import "@babylonjs/core/Meshes/thinInstanceMesh";
 import type { AnimationGroup } from "@babylonjs/core/Animations/animationGroup";
+import { Constants } from "@babylonjs/core/Engines/constants";
 import type { Light } from "@babylonjs/core/Lights/light";
 import { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
 import type { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
-import type { Material } from "@babylonjs/core/Materials/material";
+import { Material } from "@babylonjs/core/Materials/material";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import type { BaseTexture } from "@babylonjs/core/Materials/Textures/baseTexture";
 import { RawTexture } from "@babylonjs/core/Materials/Textures/rawTexture";
@@ -12,14 +14,17 @@ import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { CreateCapsule } from "@babylonjs/core/Meshes/Builders/capsuleBuilder";
 import { CreateCylinder } from "@babylonjs/core/Meshes/Builders/cylinderBuilder";
+import { CreateGround } from "@babylonjs/core/Meshes/Builders/groundBuilder";
 import { CreateIcoSphere } from "@babylonjs/core/Meshes/Builders/icoSphereBuilder";
 import { CreatePlane } from "@babylonjs/core/Meshes/Builders/planeBuilder";
 import { CreateSphere } from "@babylonjs/core/Meshes/Builders/sphereBuilder";
 import { CreateTorus } from "@babylonjs/core/Meshes/Builders/torusBuilder";
-import type { Mesh } from "@babylonjs/core/Meshes/mesh";
+import { Mesh } from "@babylonjs/core/Meshes/mesh";
+import { VertexData } from "@babylonjs/core/Meshes/mesh.vertexData";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
+import { VFX_CAMPFIRE_FLAME_ASSET, VFX_SKY_BEAM_ASSET } from "./assets/assets.generated.ts";
 import { ALL_DINO_SPECIES, DINO_COLOR_PALETTES, DINO_SPECIES_SPECS, WATER_Y } from "./constants.ts";
 import type { PrimalModelCatalog } from "./modelCatalog.ts";
 import type {
@@ -83,16 +88,36 @@ type BurstKind =
 
 type RingEffectKind = "water" | "tame" | "level" | "ascension" | "venom" | "boss";
 
+interface PbrClearCoatLike {
+  isEnabled: boolean;
+  intensity: number;
+  roughness: number;
+  indexOfRefraction: number;
+}
+
 interface TintableMaterial extends Material {
   albedoColor?: Color3;
   albedoTexture?: BaseTexture | null;
   diffuseColor?: Color3;
   diffuseTexture?: BaseTexture | null;
   emissiveColor?: Color3;
+  metallicTexture?: BaseTexture | null;
+  roughness?: number | null;
+  metallic?: number | null;
+  environmentIntensity?: number;
+  clearCoat?: PbrClearCoatLike;
   disableLighting?: boolean;
   unlit?: boolean;
   maxSimultaneousLights?: number;
   usePhysicalLightFalloff?: boolean;
+}
+
+interface TorchFlameRig {
+  readonly root: TransformNode;
+  readonly flameMesh: Mesh;
+  readonly embersMesh: Mesh;
+  readonly emberMatrices: Float32Array;
+  readonly emberCount: number;
 }
 
 interface ProceduralTexturePair {
@@ -133,7 +158,6 @@ interface DinoRig {
   readonly root: TransformNode;
   readonly bodyPivot: TransformNode;
   readonly modelAnchor: TransformNode;
-  readonly contactShadow: AbstractMesh;
   tamedCollar: AbstractMesh | null;
   saddleRoot: TransformNode | null;
   riderRoot: TransformNode | null;
@@ -157,9 +181,12 @@ interface DinoRig {
   isShadowCaster: boolean;
   culledByDistance: boolean;
   parts: ArticulatedParts;
+  hasArticulatedSubparts: boolean;
   usingCompiled: boolean;
   isBoss: boolean;
   knockoutRoll: number;
+  lastYaw: number;
+  turnBank: number;
   bleedEmitTimer: number;
   lastPlateMode: StegoPlateMode;
   lastDamageTier: number;
@@ -456,11 +483,11 @@ const COMPILED_TOOL_SPECS: readonly CompiledToolSpec[] = [
 const MAX_PARTICLES = 48;
 const MAX_VFX_RINGS = 6;
 const BOSS_SCALE = 1.18;
-const DINO_CULL_DIST_DEFAULT = 62;
-const DINO_CULL_DIST_LARGE = 92;
-const DINO_CULL_HYSTERESIS = 4;
-const DINO_SHADOW_ADD_DIST = 28;
-const DINO_SHADOW_REMOVE_DIST = 32;
+const DINO_CULL_DIST_DEFAULT = 85;
+const DINO_CULL_DIST_LARGE = 105;
+const DINO_CULL_HYSTERESIS = 5;
+const DINO_SHADOW_ADD_DIST = 38;
+const DINO_SHADOW_REMOVE_DIST = 42;
 const DINO_SHADOW_ADD_DIST_SQ = DINO_SHADOW_ADD_DIST * DINO_SHADOW_ADD_DIST;
 const DINO_SHADOW_REMOVE_DIST_SQ = DINO_SHADOW_REMOVE_DIST * DINO_SHADOW_REMOVE_DIST;
 const DINO_MICRO_DETAIL_SHOW_DIST = 26;
@@ -469,6 +496,7 @@ const DINO_MICRO_DETAIL_SHOW_DIST_SQ = DINO_MICRO_DETAIL_SHOW_DIST * DINO_MICRO_
 const DINO_MICRO_DETAIL_HIDE_DIST_SQ = DINO_MICRO_DETAIL_HIDE_DIST * DINO_MICRO_DETAIL_HIDE_DIST;
 const COLOR_BLACK = new Color3(0, 0, 0);
 const COLOR_LOW_SPEC = new Color3(0.08, 0.08, 0.08);
+const COLOR_DINO_FALLBACK_SPEC = new Color3(0.16, 0.15, 0.13);
 const COLOR_STEEL_SPEC = new Color3(0.32, 0.36, 0.42);
 const COLOR_SKIN_SPEC = new Color3(0.11, 0.085, 0.07);
 const COLOR_LEATHER_SPEC = new Color3(0.14, 0.11, 0.08);
@@ -477,20 +505,179 @@ const COLOR_GUNMETAL_SPEC = new Color3(0.36, 0.44, 0.52);
 const COLOR4_WHITE = new Color4(1, 1, 1, 1);
 const DINO_TINT_MIN = 0.65;
 const DINO_TINT_MAX = 1.25;
+const DINO_SINGLE_MESH_TINT_MIN = 0.86;
+const DINO_SINGLE_MESH_TINT_MAX = 1.12;
+const DINO_PBR_ENV_INTENSITY = 1.42;
+const DINO_PBR_ROUGHNESS_MIN = 0.48;
+const DINO_PBR_ROUGHNESS_MAX = 0.68;
+const DINO_PBR_CLEARCOAT_INTENSITY = 0.24;
+const DINO_PBR_CLEARCOAT_ROUGHNESS = 0.36;
+const DINO_PBR_CLEARCOAT_IOR = 1.45;
+const TOOL_METAL_PBR_ENV_INTENSITY = 1.32;
+const TORCH_EMBER_COUNT = 6;
+const MAX_DINO_SHADOWS = 48;
+const PLASMA_PILLAR_MOTE_COUNT = 14;
+const SKY_BEAM_V_SCALE = 3.0;
 const SURVIVOR_TEX_SIZE = 128;
 const DINO_VARIANT_TINT_CACHE = new Map<string, Color4>();
+
+function writeYawTrsToBuffer(
+  buf: Float32Array,
+  index: number,
+  x: number,
+  y: number,
+  z: number,
+  yaw: number,
+  sx: number,
+  sy: number,
+  sz: number,
+): void {
+  const o = index * 16;
+  const c = Math.cos(yaw);
+  const s = Math.sin(yaw);
+  buf[o] = sx * c;
+  buf[o + 1] = 0;
+  buf[o + 2] = -sx * s;
+  buf[o + 3] = 0;
+  buf[o + 4] = 0;
+  buf[o + 5] = sy;
+  buf[o + 6] = 0;
+  buf[o + 7] = 0;
+  buf[o + 8] = sz * s;
+  buf[o + 9] = 0;
+  buf[o + 10] = sz * c;
+  buf[o + 11] = 0;
+  buf[o + 12] = x;
+  buf[o + 13] = y;
+  buf[o + 14] = z;
+  buf[o + 15] = 1;
+}
+
+function writeUniformScalePosToBuffer(
+  buf: Float32Array,
+  index: number,
+  x: number,
+  y: number,
+  z: number,
+  scale: number,
+): void {
+  const o = index * 16;
+  buf[o] = scale;
+  buf[o + 1] = 0;
+  buf[o + 2] = 0;
+  buf[o + 3] = 0;
+  buf[o + 4] = 0;
+  buf[o + 5] = scale;
+  buf[o + 6] = 0;
+  buf[o + 7] = 0;
+  buf[o + 8] = 0;
+  buf[o + 9] = 0;
+  buf[o + 10] = scale;
+  buf[o + 11] = 0;
+  buf[o + 12] = x;
+  buf[o + 13] = y;
+  buf[o + 14] = z;
+  buf[o + 15] = 1;
+}
+
+function createCrossedQuadMesh(
+  name: string,
+  width: number,
+  height: number,
+  planeCount: number,
+  scene: Scene,
+  cardScales?: readonly { readonly scaleX: number; readonly scaleY: number }[],
+): Mesh {
+  const count = Math.max(1, planeCount);
+  const positions = new Float32Array(count * 12);
+  const normals = new Float32Array(count * 12);
+  const uvs = new Float32Array(count * 8);
+  const indices = new Uint16Array(count * 6);
+
+  for (let i = 0; i < count; i += 1) {
+    const yaw = (i * Math.PI) / count;
+    const scaleSpec = cardScales?.[i];
+    const hw = width * (scaleSpec?.scaleX ?? 1) * 0.5;
+    const hh = height * (scaleSpec?.scaleY ?? 1) * 0.5;
+    const cy = Math.cos(yaw);
+    const sy = Math.sin(yaw);
+
+    const pOff = i * 12;
+    positions[pOff] = -hw * cy;
+    positions[pOff + 1] = -hh;
+    positions[pOff + 2] = hw * sy;
+    positions[pOff + 3] = hw * cy;
+    positions[pOff + 4] = -hh;
+    positions[pOff + 5] = -hw * sy;
+    positions[pOff + 6] = hw * cy;
+    positions[pOff + 7] = hh;
+    positions[pOff + 8] = -hw * sy;
+    positions[pOff + 9] = -hw * cy;
+    positions[pOff + 10] = hh;
+    positions[pOff + 11] = hw * sy;
+
+    for (let v = 0; v < 4; v += 1) {
+      normals[pOff + v * 3] = sy;
+      normals[pOff + v * 3 + 1] = 0;
+      normals[pOff + v * 3 + 2] = cy;
+    }
+
+    const uOff = i * 8;
+    uvs[uOff] = 0;
+    uvs[uOff + 1] = 0;
+    uvs[uOff + 2] = 1;
+    uvs[uOff + 3] = 0;
+    uvs[uOff + 4] = 1;
+    uvs[uOff + 5] = 1;
+    uvs[uOff + 6] = 0;
+    uvs[uOff + 7] = 1;
+
+    const base = i * 4;
+    const iOff = i * 6;
+    indices[iOff] = base;
+    indices[iOff + 1] = base + 1;
+    indices[iOff + 2] = base + 2;
+    indices[iOff + 3] = base;
+    indices[iOff + 4] = base + 2;
+    indices[iOff + 5] = base + 3;
+  }
+
+  const mesh = new Mesh(name, scene);
+  const vData = new VertexData();
+  vData.positions = positions;
+  vData.normals = normals;
+  vData.uvs = uvs;
+  vData.indices = indices;
+  vData.applyToMesh(mesh, false);
+  return mesh;
+}
+
+function canUseWebGlTexture(scene: Scene): boolean {
+  const engine = scene.getEngine();
+  if (!engine.getRenderingCanvas()) {
+    return false;
+  }
+  return Boolean(Reflect.get(engine, "_gl"));
+}
 
 /**
  * Computes a subtle, natural linear-RGB instanced color multiplier for a dinosaur's
  * color variant so underlying baked PBR scales, feather streaks, and stripes stay
  * crisp and never wash out or turn muddy. Variant 0 strictly returns `(1, 1, 1, 1)`.
+ * When `subtleSingleMesh` is true (single-mesh Hunyuan3D PBR dinos where eyes, teeth,
+ * and scales share one atlas), non-zero variants stay in `[0.86..1.12]` so painted
+ * eyes and ivory teeth remain natural while herd dinos keep subtle hue variety.
  */
-export function computeDinoVariantTintColor4(species: DinoSpeciesId, colorVariant: number): Color4 {
+export function computeDinoVariantTintColor4(
+  species: DinoSpeciesId,
+  colorVariant: number,
+  subtleSingleMesh = false,
+): Color4 {
   const idx = ((colorVariant % 4) + 4) % 4;
   if (idx === 0) {
     return COLOR4_WHITE;
   }
-  const key = `${species}:${String(idx)}`;
+  const key = subtleSingleMesh ? `s:${species}:${String(idx)}` : `${species}:${String(idx)}`;
   const cached = DINO_VARIANT_TINT_CACHE.get(key);
   if (cached) {
     return cached;
@@ -498,11 +685,14 @@ export function computeDinoVariantTintColor4(species: DinoSpeciesId, colorVarian
   const palette = DINO_COLOR_PALETTES[species];
   const base = Color3.FromHexString(palette[0]);
   const target = Color3.FromHexString(palette[idx] ?? palette[0]);
+  const exponent = subtleSingleMesh ? 0.24 : 0.5;
+  const minClamp = subtleSingleMesh ? DINO_SINGLE_MESH_TINT_MIN : DINO_TINT_MIN;
+  const maxClamp = subtleSingleMesh ? DINO_SINGLE_MESH_TINT_MAX : DINO_TINT_MAX;
   const channelRatio = (t: number, b: number): number => {
     const bLin = Math.pow(Math.max(0.08, b), 2.2);
     const tLin = Math.pow(Math.max(0.02, t), 2.2);
-    const softened = Math.pow(tLin / bLin, 0.5);
-    return Math.max(DINO_TINT_MIN, Math.min(DINO_TINT_MAX, softened));
+    const softened = Math.pow(tLin / bLin, exponent);
+    return Math.max(minClamp, Math.min(maxClamp, softened));
   };
   const tint = new Color4(
     channelRatio(target.r, base.r),
@@ -523,7 +713,7 @@ function ensureLitMaterialReady(material: Material | null): void {
   const pureEmissive =
     mat.disableLighting === true ||
     mat.unlit === true ||
-    Boolean(em && Math.max(em.r, em.g, em.b) > 0.35);
+    (!mat.albedoTexture && Boolean(em && Math.max(em.r, em.g, em.b) > 0.35));
   if (pureEmissive) {
     return;
   }
@@ -535,6 +725,75 @@ function ensureLitMaterialReady(material: Material | null): void {
   }
   if (typeof mat.maxSimultaneousLights === "number" && mat.maxSimultaneousLights < 4) {
     mat.maxSimultaneousLights = 4;
+  }
+}
+
+/**
+ * Enhances dinosaur & creature `PBRMaterial` surfaces with sunlit organic scale/horn
+ * specular contrast, clamped non-plastic roughness (`0.48–0.68`), boosted IBL response
+ * (`1.42`), and subtle reptile clearCoat rim sheen (`intensity = 0.24`, `roughness = 0.36`,
+ * `IOR = 1.45`). Idempotent with zero redundant dirtying across shared GPU-instanced rigs.
+ */
+export function applyDinoPbrScaleSheen(material: Material | null): void {
+  if (!material) {
+    return;
+  }
+  const mat = material as TintableMaterial;
+  const em = mat.emissiveColor;
+  const pureEmissive =
+    mat.disableLighting === true ||
+    mat.unlit === true ||
+    (!mat.albedoTexture && Boolean(em && Math.max(em.r, em.g, em.b) > 0.35));
+  if (pureEmissive) {
+    return;
+  }
+  ensureLitMaterialReady(material);
+  if (
+    typeof mat.environmentIntensity === "number" &&
+    mat.environmentIntensity !== DINO_PBR_ENV_INTENSITY
+  ) {
+    mat.environmentIntensity = DINO_PBR_ENV_INTENSITY;
+  }
+  if ("roughness" in mat) {
+    const baseRough = typeof mat.roughness === "number" ? mat.roughness : DINO_PBR_ROUGHNESS_MAX;
+    const clampedRough = Math.max(
+      DINO_PBR_ROUGHNESS_MIN,
+      Math.min(DINO_PBR_ROUGHNESS_MAX, baseRough),
+    );
+    if (mat.roughness !== clampedRough) {
+      mat.roughness = clampedRough;
+    }
+  }
+  if (mat.clearCoat) {
+    if (!mat.clearCoat.isEnabled) {
+      mat.clearCoat.isEnabled = true;
+    }
+    if (mat.clearCoat.intensity !== DINO_PBR_CLEARCOAT_INTENSITY) {
+      mat.clearCoat.intensity = DINO_PBR_CLEARCOAT_INTENSITY;
+    }
+    if (mat.clearCoat.roughness !== DINO_PBR_CLEARCOAT_ROUGHNESS) {
+      mat.clearCoat.roughness = DINO_PBR_CLEARCOAT_ROUGHNESS;
+    }
+    if (mat.clearCoat.indexOfRefraction !== DINO_PBR_CLEARCOAT_IOR) {
+      mat.clearCoat.indexOfRefraction = DINO_PBR_CLEARCOAT_IOR;
+    }
+  }
+}
+
+function applyMetallicToolPbrSheen(material: Material | null): void {
+  if (!material) {
+    return;
+  }
+  const mat = material as TintableMaterial;
+  if (mat.disableLighting === true || mat.unlit === true) {
+    return;
+  }
+  ensureLitMaterialReady(material);
+  if (
+    typeof mat.environmentIntensity === "number" &&
+    mat.environmentIntensity < TOOL_METAL_PBR_ENV_INTENSITY
+  ) {
+    mat.environmentIntensity = TOOL_METAL_PBR_ENV_INTENSITY;
   }
 }
 
@@ -1022,6 +1281,24 @@ function findArticulatedParts(root: TransformNode, hasAnimGroup: boolean): Artic
   return parts;
 }
 
+function computeHasArticulatedSubparts(parts: ArticulatedParts): boolean {
+  return Boolean(
+    parts.head ||
+    parts.jaw ||
+    parts.tail ||
+    parts.legL ||
+    parts.legR ||
+    parts.frontLegL ||
+    parts.frontLegR ||
+    parts.frillL ||
+    parts.frillR ||
+    parts.wingL ||
+    parts.wingR,
+  );
+}
+
+const GENERIC_AI_MATERIAL_PATTERN = /^(?:material|hunyuan|pbr(?:_?material)?)(?:[_\s.-]*\d+)?$/i;
+
 const NON_HIDE_MATERIAL_TOKENS: readonly string[] = [
   "eye",
   "claw",
@@ -1063,22 +1340,24 @@ const PRIMARY_HIDE_MATERIAL_TOKENS: readonly string[] = [
 
 /**
  * Identifies primary dinosaur hide/body meshes across all 11 textured PBR and
- * StandardMaterial species while leaving eyes, claws, teeth, horns, spikes,
- * glowing membranes, and accent markings untinted.
+ * StandardMaterial species — including single-mesh Hunyuan3D AI dinos (`Material_0`,
+ * `material_0`, or a single-mesh rig with `isSingleMeshRig = true`) — while leaving
+ * eyes, claws, teeth, horns, spikes, glowing membranes, and accent markings untinted.
  */
-export function isDinoHideMesh(mesh: AbstractMesh): boolean {
+export function isDinoHideMesh(mesh: AbstractMesh, isSingleMeshRig = false): boolean {
   const mat = mesh.material as TintableMaterial | null;
   if (!mat) {
     return false;
   }
-  if (mat.disableLighting === true) {
+  if (mat.disableLighting === true || mat.unlit === true) {
     return false;
   }
   const em = mat.emissiveColor;
   if (em && Math.max(em.r, em.g, em.b) > 0.35) {
     return false;
   }
-  const lower = mat.name.toLowerCase();
+  const trimmed = mat.name.trim();
+  const lower = trimmed.toLowerCase();
   for (let i = 0; i < NON_HIDE_MATERIAL_TOKENS.length; i += 1) {
     const token = NON_HIDE_MATERIAL_TOKENS[i];
     if (token && lower.includes(token)) {
@@ -1090,6 +1369,15 @@ export function isDinoHideMesh(mesh: AbstractMesh): boolean {
     if (token && lower.includes(token)) {
       return true;
     }
+  }
+  if (isSingleMeshRig) {
+    return true;
+  }
+  if (
+    (trimmed === "" || GENERIC_AI_MATERIAL_PATTERN.test(trimmed)) &&
+    !isDinoMicroDetailMesh(mesh)
+  ) {
+    return true;
   }
   return false;
 }
@@ -1116,7 +1404,13 @@ function isDinoMicroDetailMesh(mesh: AbstractMesh): boolean {
   return false;
 }
 
-function collectDinoMicroDetailMeshes(meshes: readonly AbstractMesh[]): AbstractMesh[] {
+function collectDinoMicroDetailMeshes(
+  meshes: readonly AbstractMesh[],
+  hasArticulatedSubparts: boolean,
+): AbstractMesh[] {
+  if (meshes.length <= 1 && !hasArticulatedSubparts) {
+    return [];
+  }
   const out: AbstractMesh[] = [];
   for (let i = 0; i < meshes.length; i += 1) {
     const m = meshes[i];
@@ -1136,12 +1430,13 @@ function selectPrimaryShadowCaster(rig: DinoRig): AbstractMesh | null {
     let bestTier = -1;
     let bestVerts = -1;
     const meshes = rig.compiledMeshes;
+    const singleMeshRig = meshes.length === 1 && !rig.hasArticulatedSubparts;
     for (let i = 0; i < meshes.length; i += 1) {
       const m = meshes[i];
-      if (!m || m.isDisposed() || isDinoMicroDetailMesh(m)) {
+      if (!m || m.isDisposed() || (!singleMeshRig && isDinoMicroDetailMesh(m))) {
         continue;
       }
-      const isHide = isDinoHideMesh(m);
+      const isHide = isDinoHideMesh(m, singleMeshRig);
       const isBody = m.name.includes("Dino_Body");
       const tier = isHide && isBody ? 3 : isHide ? 2 : isBody ? 1 : 0;
       const verts = m.getTotalVertices();
@@ -1211,8 +1506,10 @@ export class PrimalEntities3D {
   private readonly dinoPbrVariantMats = new Map<string, Material>();
   private readonly resyncedMeshes = new Set<AbstractMesh>();
 
-  // Shared entity materials & cached procedural micro-detail / soft contact shadow textures
+  // Shared entity materials & cached procedural micro-detail / soft contact shadow / additive VFX textures
   private readonly proceduralTextures: RawTexture[] = [];
+  private readonly vfxTextures: Texture[] = [];
+  private readonly skyBeamTex: Texture | null;
   private readonly contactShadowTex: RawTexture;
   private readonly contactShadowMat: StandardMaterial;
   private readonly collarMat: StandardMaterial;
@@ -1236,9 +1533,15 @@ export class PrimalEntities3D {
   private readonly rawhideMat: StandardMaterial;
   private readonly tranqTipMat: StandardMaterial;
   private readonly venomMat: StandardMaterial;
-  private readonly torchFlameMat: StandardMaterial;
+  private readonly torchFlameVolumetricMat: StandardMaterial;
+  private readonly torchEmberMat: StandardMaterial;
   private readonly foodMeatMat: StandardMaterial;
   private readonly levelPillarMat: StandardMaterial;
+  private readonly ascensionPillarCoreMat: StandardMaterial;
+  private readonly levelBeamRibbonMat: StandardMaterial;
+  private readonly ascensionBeamRibbonMat: StandardMaterial;
+  private readonly levelBeamMoteMat: StandardMaterial;
+  private readonly ascensionBeamMoteMat: StandardMaterial;
   private readonly burstMats: Readonly<Record<BurstKind, StandardMaterial>>;
   private readonly shockwaveMats: Readonly<Record<DinoSpeciesId, StandardMaterial>>;
   private readonly ringEffectMats: Readonly<Record<RingEffectKind, StandardMaterial>>;
@@ -1246,6 +1549,8 @@ export class PrimalEntities3D {
   // Shared hidden prototype meshes for instanced dino accessories, survivor, projectiles & particles
   private readonly prototypeMeshes: Mesh[] = [];
   private readonly contactShadowProto: Mesh;
+  private readonly dinoContactShadowMesh: Mesh;
+  private readonly dinoContactShadowMatrices = new Float32Array(MAX_DINO_SHADOWS * 16);
   private readonly collarProto: Mesh;
   private readonly damageScuffProto: Mesh;
   private readonly stegoPlateAccentProto: Mesh;
@@ -1316,23 +1621,25 @@ export class PrimalEntities3D {
   private readonly toolVisuals: readonly ToolSlotVisual[];
   private readonly viewmodelStaticMeshes: Mesh[] = [];
   private readonly drawablePartsByTool = new Map<ToolTierId, DrawablePartRef[]>();
-  private fallbackTorchFlameMesh: Mesh | null = null;
-  private compiledTorchFlameMeshes: AbstractMesh[] = [];
+  private torchFlameRig: TorchFlameRig | null = null;
 
   // Third-person on-foot survivor avatar
   private readonly thirdPersonSurvivor: ThirdPersonSurvivorRig;
+  private thirdPersonTorchFlameMesh: Mesh | null = null;
   private activeThirdPersonTool: ToolTierId = "fists";
   private lastThirdPersonVisible = false;
   private thirdPersonStridePhase = 0;
   private prevThirdPersonX = 0;
   private prevThirdPersonZ = 0;
 
-  // Fixed-capacity pooled impact burst particles, celebration/splash rings & level-up pillar
+  // Fixed-capacity pooled impact burst particles, celebration/splash rings & plasma level-up/ascension pillar
   private readonly particles: ImpactParticle[] = [];
   private particleCursor = 0;
   private readonly vfxRings: VfxRing[] = [];
   private ringCursor = 0;
   private readonly levelUpPillar: Mesh;
+  private readonly levelUpPillarRibbons: Mesh[] = [];
+  private readonly levelUpPillarMotes: Mesh[] = [];
   private levelUpPillarAge = 0;
   private levelUpPillarLifetime = 0;
   private breathBubbleTimer = 0;
@@ -1466,14 +1773,155 @@ export class PrimalEntities3D {
       26,
       4,
     );
+    // All 4 scene lights stay permanently enabled (intensity=0 when off), so static 1P/3P & saddle
+    // StandardMaterials stay frozen for zero per-frame isReadyForSubMesh() overhead.
+    for (const staticMat of [
+      this.skinMat,
+      this.clothMat,
+      this.tunicMat,
+      this.hairMat,
+      this.bootMat,
+      this.rawhideMat,
+      this.codexBezelMat,
+      this.saddleLeatherMat,
+      this.saddleBuckleMat,
+      this.woodMat,
+      this.flintMat,
+      this.steelMat,
+    ]) {
+      staticMat.freeze();
+    }
     this.tranqTipMat = this.makeEmissiveMat("primal-tranq-tip-mat", "#4ef064", true);
     this.venomMat = this.makeEmissiveMat("primal-venom-mat", "#8cff38", true);
-    this.torchFlameMat = this.makeEmissiveMat("primal-vm-torch-flame-mat", "#ff9b2e", true);
+
+    const isWebGl = canUseWebGlTexture(scene);
+
+    // Photorealistic additive volumetric 1P/3P torch flame & rising ember materials (NullEngine-safe)
+    const torchVolMat = new StandardMaterial("primal-vm-torch-flame-mat", scene);
+    torchVolMat.disableLighting = true;
+    torchVolMat.diffuseColor = COLOR_BLACK.clone();
+    torchVolMat.specularColor = COLOR_BLACK.clone();
+    torchVolMat.emissiveColor = new Color3(1.0, 0.88, 0.72);
+    torchVolMat.backFaceCulling = false;
+    torchVolMat.transparencyMode = Material.MATERIAL_ALPHABLEND;
+    torchVolMat.alpha = 0.96;
+    torchVolMat.alphaMode = Constants.ALPHA_ADD;
+    torchVolMat.needDepthPrePass = false;
+    torchVolMat.disableDepthWrite = true;
+    if (isWebGl) {
+      const flameTex = new Texture(
+        VFX_CAMPFIRE_FLAME_ASSET.url,
+        scene,
+        false,
+        true,
+        Texture.TRILINEAR_SAMPLINGMODE,
+      );
+      flameTex.name = "primal-vfx-torch-flame-tex";
+      flameTex.wrapU = Texture.CLAMP_ADDRESSMODE;
+      flameTex.wrapV = Texture.CLAMP_ADDRESSMODE;
+      flameTex.level = 1.95;
+      torchVolMat.diffuseTexture = flameTex;
+      this.vfxTextures.push(flameTex);
+    }
+    torchVolMat.freeze();
+    this.materials.push(torchVolMat);
+    this.torchFlameVolumetricMat = torchVolMat;
+
+    const torchEmberMat = new StandardMaterial("primal-vm-torch-ember-mat", scene);
+    torchEmberMat.disableLighting = true;
+    torchEmberMat.diffuseColor = COLOR_BLACK.clone();
+    torchEmberMat.specularColor = COLOR_BLACK.clone();
+    torchEmberMat.emissiveColor = new Color3(1.0, 0.56, 0.14);
+    torchEmberMat.transparencyMode = Material.MATERIAL_ALPHABLEND;
+    torchEmberMat.alpha = 0.92;
+    torchEmberMat.alphaMode = Constants.ALPHA_ADD;
+    torchEmberMat.needDepthPrePass = false;
+    torchEmberMat.disableDepthWrite = true;
+    torchEmberMat.freeze();
+    this.materials.push(torchEmberMat);
+    this.torchEmberMat = torchEmberMat;
+
     this.foodMeatMat = this.makeLitMat("primal-food-meat-mat", "#b85c32", 4);
-    this.levelPillarMat = this.makeTranslucentEmissiveMat(
+
+    // Volumetric scrolling plasma beam texture & HDR additive materials for Level-Up / Ascension pillars
+    let skyBeamTex: Texture | null = null;
+    if (isWebGl) {
+      skyBeamTex = new Texture(
+        VFX_SKY_BEAM_ASSET.url,
+        scene,
+        false,
+        true,
+        Texture.TRILINEAR_SAMPLINGMODE,
+      );
+      skyBeamTex.name = "primal-vfx-sky-beam-tex";
+      skyBeamTex.wrapU = Texture.CLAMP_ADDRESSMODE;
+      skyBeamTex.wrapV = Texture.WRAP_ADDRESSMODE;
+      skyBeamTex.vScale = SKY_BEAM_V_SCALE;
+      skyBeamTex.level = 2.15;
+      this.vfxTextures.push(skyBeamTex);
+    }
+    this.skyBeamTex = skyBeamTex;
+
+    const makeAdditiveBeamMat = (
+      name: string,
+      emissive: Color3,
+      beamTex: Texture | null,
+      backFaceCulling: boolean,
+    ): StandardMaterial => {
+      const mat = new StandardMaterial(name, scene);
+      mat.disableLighting = true;
+      mat.diffuseColor = COLOR_BLACK.clone();
+      mat.specularColor = COLOR_BLACK.clone();
+      mat.emissiveColor = emissive;
+      if (beamTex) {
+        mat.diffuseTexture = beamTex;
+      }
+      mat.transparencyMode = Material.MATERIAL_ALPHABLEND;
+      mat.alpha = 0.92;
+      mat.alphaMode = Constants.ALPHA_ADD;
+      mat.needDepthPrePass = false;
+      mat.disableDepthWrite = true;
+      mat.backFaceCulling = backFaceCulling;
+      mat.freeze();
+      this.materials.push(mat);
+      return mat;
+    };
+
+    this.levelPillarMat = makeAdditiveBeamMat(
       "primal-level-pillar-mat",
-      "#ffe066",
-      0.42,
+      new Color3(2.3, 1.85, 0.92),
+      null,
+      true,
+    );
+    this.ascensionPillarCoreMat = makeAdditiveBeamMat(
+      "primal-ascension-pillar-core-mat",
+      new Color3(1.15, 2.35, 2.6),
+      null,
+      true,
+    );
+    this.levelBeamRibbonMat = makeAdditiveBeamMat(
+      "primal-level-beam-ribbon-mat",
+      new Color3(2.05, 1.55, 0.68),
+      skyBeamTex,
+      false,
+    );
+    this.ascensionBeamRibbonMat = makeAdditiveBeamMat(
+      "primal-ascension-beam-ribbon-mat",
+      new Color3(0.82, 2.05, 2.45),
+      skyBeamTex,
+      false,
+    );
+    this.levelBeamMoteMat = makeAdditiveBeamMat(
+      "primal-level-beam-mote-mat",
+      new Color3(2.4, 1.9, 0.72),
+      null,
+      true,
+    );
+    this.ascensionBeamMoteMat = makeAdditiveBeamMat(
+      "primal-ascension-beam-mote-mat",
+      new Color3(0.9, 2.3, 2.6),
+      null,
+      true,
     );
 
     // Frozen shared materials for pooled impact, underwater bubble & celebration particles
@@ -1524,6 +1972,24 @@ export class PrimalEntities3D {
       CreatePlane("primal-proto-dino-shadow", { size: 2 }, scene),
       this.contactShadowMat,
     );
+    // Single batched ThinInstance mesh for all visible grounded dinosaur contact shadows (1 draw call, frozen world matrix)
+    const dinoShadowsMesh = CreateGround(
+      "primal-dino-contact-shadows",
+      { width: 2, height: 2, subdivisions: 1, updatable: false },
+      scene,
+    );
+    dinoShadowsMesh.material = this.contactShadowMat;
+    dinoShadowsMesh.isPickable = false;
+    dinoShadowsMesh.doNotSyncBoundingInfo = true;
+    dinoShadowsMesh.alwaysSelectAsActiveMesh = true;
+    dinoShadowsMesh.parent = this.entitiesRoot;
+    dinoShadowsMesh.thinInstanceCount = 0;
+    dinoShadowsMesh.thinInstanceSetBuffer("matrix", this.dinoContactShadowMatrices, 16, false);
+    dinoShadowsMesh.thinInstanceCount = 0;
+    dinoShadowsMesh.isVisible = false;
+    dinoShadowsMesh.computeWorldMatrix(true);
+    dinoShadowsMesh.freezeWorldMatrix();
+    this.dinoContactShadowMesh = dinoShadowsMesh;
     this.collarProto = this.registerPrototype(
       CreateTorus("primal-proto-collar", { diameter: 1, thickness: 0.06, tessellation: 12 }, scene),
       this.collarMat,
@@ -2039,16 +2505,49 @@ export class PrimalEntities3D {
       });
     }
 
-    // Golden Level-Up / Ascension vertical light pillar
+    // Razor-bright incandescent core + crossed scrolling volumetric plasma ribbons & rising motes
     this.levelUpPillar = CreateCylinder(
       "primal-level-up-pillar",
-      { height: 14, diameterTop: 0.55, diameterBottom: 1.85, tessellation: 14 },
+      { height: 15, diameterTop: 0.22, diameterBottom: 0.42, tessellation: 12 },
       scene,
     );
     this.levelUpPillar.material = this.levelPillarMat;
     this.levelUpPillar.isPickable = false;
     this.levelUpPillar.setEnabled(false);
     this.levelUpPillar.parent = this.entitiesRoot;
+
+    const ribbonConfigs: readonly { readonly width: number; readonly rotY: number }[] = [
+      { width: 2.6, rotY: 0 },
+      { width: 2.6, rotY: Math.PI * 0.5 },
+      { width: 1.5, rotY: Math.PI * 0.25 },
+      { width: 1.5, rotY: Math.PI * 0.75 },
+    ];
+    for (let i = 0; i < ribbonConfigs.length; i += 1) {
+      const cfg = ribbonConfigs[i];
+      if (!cfg) continue;
+      const ribbon = CreatePlane(
+        `primal-level-up-ribbon-${String(i)}`,
+        { width: cfg.width, height: 16 },
+        scene,
+      );
+      ribbon.rotation.y = cfg.rotY;
+      ribbon.material = this.levelBeamRibbonMat;
+      ribbon.isPickable = false;
+      ribbon.parent = this.levelUpPillar;
+      this.levelUpPillarRibbons.push(ribbon);
+    }
+
+    for (let i = 0; i < PLASMA_PILLAR_MOTE_COUNT; i += 1) {
+      const mote = CreateIcoSphere(
+        `primal-level-up-mote-${String(i)}`,
+        { radius: 0.095, subdivisions: 0, flat: true },
+        scene,
+      );
+      mote.material = this.levelBeamMoteMat;
+      mote.isPickable = false;
+      mote.parent = this.levelUpPillar;
+      this.levelUpPillarMotes.push(mote);
+    }
   }
 
   getDinoCount(): number {
@@ -2092,6 +2591,7 @@ export class PrimalEntities3D {
       if (mat && (mat.disableLighting === true || mat.unlit === true)) {
         return;
       }
+      const wasFrozen = Boolean(mesh.material?.isFrozen);
       ensureLitMaterialReady(mesh.material);
       if (light) {
         if (typeof mesh._resyncLightSource === "function") {
@@ -2102,6 +2602,9 @@ export class PrimalEntities3D {
         !hasSameEnabledLights(mesh, sceneLights)
       ) {
         mesh._resyncLightSources();
+      }
+      if (wasFrozen && mesh.material && !mesh.material.isFrozen) {
+        mesh.material.freeze();
       }
     };
 
@@ -2359,6 +2862,14 @@ export class PrimalEntities3D {
           this.levelUpPillarAge = 0;
           this.levelUpPillarLifetime = 1.65;
           this.levelUpPillar.material = this.levelPillarMat;
+          for (let r = 0; r < this.levelUpPillarRibbons.length; r += 1) {
+            const rib = this.levelUpPillarRibbons[r];
+            if (rib) rib.material = this.levelBeamRibbonMat;
+          }
+          for (let m = 0; m < this.levelUpPillarMotes.length; m += 1) {
+            const mote = this.levelUpPillarMotes[m];
+            if (mote) mote.material = this.levelBeamMoteMat;
+          }
           this.levelUpPillar.position.set(px, py + 6.8, pz);
           this.levelUpPillar.scaling.set(1, 1, 1);
           this.levelUpPillar.visibility = 0.85;
@@ -2399,9 +2910,17 @@ export class PrimalEntities3D {
         case "ascension": {
           this.levelUpPillarAge = 0;
           this.levelUpPillarLifetime = 2.4;
-          this.levelUpPillar.material = this.ringEffectMats.ascension;
+          this.levelUpPillar.material = this.ascensionPillarCoreMat;
+          for (let r = 0; r < this.levelUpPillarRibbons.length; r += 1) {
+            const rib = this.levelUpPillarRibbons[r];
+            if (rib) rib.material = this.ascensionBeamRibbonMat;
+          }
+          for (let m = 0; m < this.levelUpPillarMotes.length; m += 1) {
+            const mote = this.levelUpPillarMotes[m];
+            if (mote) mote.material = this.ascensionBeamMoteMat;
+          }
           this.levelUpPillar.position.set(px, py + 7.2, pz);
-          this.levelUpPillar.scaling.set(1.6, 1.3, 1.6);
+          this.levelUpPillar.scaling.set(1.5, 1.3, 1.5);
           this.levelUpPillar.visibility = 0.95;
           this.levelUpPillar.setEnabled(true);
           this.spawnRing(px, py + 0.4, pz, "ascension", 0.8, 12.0, 1.6, 2.2);
@@ -2602,8 +3121,8 @@ export class PrimalEntities3D {
     if (isBoss) {
       mat.emissiveColor = Color3.FromHexString("#380a02");
     }
-    mat.specularColor = COLOR_LOW_SPEC.clone();
-    mat.specularPower = 18;
+    mat.specularColor = COLOR_DINO_FALLBACK_SPEC.clone();
+    mat.specularPower = 26;
     mat.maxSimultaneousLights = 4;
     // Keep unfrozen so dynamic campfire/torch night point lights bind cleanly
     this.dinoFallbackMats.set(key, mat);
@@ -2621,11 +3140,14 @@ export class PrimalEntities3D {
     species: DinoSpeciesId,
     colorVariant: number,
     isBoss: boolean,
+    subtleSingleMesh = false,
   ): Material {
     const idx = ((colorVariant % 4) + 4) % 4;
     const key = isBoss
       ? `boss:${species}:${baseMat.name}`
-      : `${species}:${String(idx)}:${baseMat.name}`;
+      : subtleSingleMesh
+        ? `s:${species}:${String(idx)}:${baseMat.name}`
+        : `${species}:${String(idx)}:${baseMat.name}`;
     const existing = this.dinoPbrVariantMats.get(key);
     if (existing) {
       return existing;
@@ -2647,7 +3169,7 @@ export class PrimalEntities3D {
           tintable.albedoColor = new Color3(1.18, 0.44, 0.36);
           tintable.emissiveColor = Color3.FromHexString("#480e04");
         } else {
-          const subtle = computeDinoVariantTintColor4(species, colorVariant);
+          const subtle = computeDinoVariantTintColor4(species, colorVariant, subtleSingleMesh);
           tintable.albedoColor = new Color3(subtle.r, subtle.g, subtle.b);
         }
       } else {
@@ -2665,7 +3187,7 @@ export class PrimalEntities3D {
           tintable.diffuseColor = new Color3(1.18, 0.44, 0.36);
           tintable.emissiveColor = Color3.FromHexString("#480e04");
         } else {
-          const subtle = computeDinoVariantTintColor4(species, colorVariant);
+          const subtle = computeDinoVariantTintColor4(species, colorVariant, subtleSingleMesh);
           tintable.diffuseColor = new Color3(subtle.r, subtle.g, subtle.b);
         }
       } else {
@@ -2678,6 +3200,7 @@ export class PrimalEntities3D {
     if ("maxSimultaneousLights" in tintable) {
       tintable.maxSimultaneousLights = 4;
     }
+    applyDinoPbrScaleSheen(cloned);
     this.dinoPbrVariantMats.set(key, cloned);
     return cloned;
   }
@@ -2689,6 +3212,8 @@ export class PrimalEntities3D {
       this.disposeDinoRig(rig);
     }
     this.dinoRigs.clear();
+    this.dinoContactShadowMesh.thinInstanceCount = 0;
+    this.dinoContactShadowMesh.isVisible = false;
 
     for (const proj of this.projectileVisuals.values()) {
       for (const m of proj.meshes) {
@@ -2742,7 +3267,7 @@ export class PrimalEntities3D {
     if (!this.onAddShadowCaster) {
       return;
     }
-    // Register ONLY the single primary silhouette mesh for nearby (<= 28m) non-dodo,
+    // Register ONLY the single primary silhouette mesh for nearby (<= 38m) non-dodo,
     // non-aquatic dinosaurs; tiny dodos rely on their grounded contact-shadow discs.
     const caster = selectPrimaryShadowCaster(rig);
     if (caster) {
@@ -2797,7 +3322,6 @@ export class PrimalEntities3D {
       rig.bolaSnareRoot.dispose();
       rig.bolaSnareRoot = null;
     }
-    rig.contactShadow.dispose();
     rig.tamedCollar?.dispose();
     rig.sleepHalo?.dispose();
     rig.bossAuraRing?.dispose();
@@ -2815,15 +3339,37 @@ export class PrimalEntities3D {
       return;
     }
     const childMeshes = rig.instance.root.getChildMeshes(false);
+    const isSingleMeshRig = childMeshes.length === 1;
+
+    // Enhance every lit dinosaur PBR material (scales, horns, beaks, claws) with sunlit
+    // specular relief, non-plastic roughness clamping (0.48–0.68), and reptile clearCoat sheen.
+    for (let i = 0; i < childMeshes.length; i += 1) {
+      const mesh = childMeshes[i];
+      if (!mesh) continue;
+      if (mesh instanceof InstancedMesh) {
+        const srcMat = mesh.sourceMesh.material;
+        applyDinoPbrScaleSheen(srcMat);
+        // Freeze shared GPU-instanced dino PBR materials (all 4 lights stay permanently enabled)
+        if (srcMat && !srcMat.isFrozen) {
+          srcMat.freeze();
+        }
+      } else {
+        applyDinoPbrScaleSheen(mesh.material);
+      }
+    }
 
     // Normal wild/tamed color variants stay 100% GPU-instanced via Babylon's hardware
     // instanced "color" vertex buffer (zero cloned hide meshes, zero cloned materials).
     if (!rig.isBoss) {
-      const tintColor = computeDinoVariantTintColor4(rig.species, rig.colorVariant);
+      const tintColor = computeDinoVariantTintColor4(
+        rig.species,
+        rig.colorVariant,
+        isSingleMeshRig,
+      );
       const isNonDefaultVariant = rig.colorVariant % 4 !== 0;
       for (let i = 0; i < childMeshes.length; i += 1) {
         const mesh = childMeshes[i];
-        if (!mesh || !isDinoHideMesh(mesh)) {
+        if (!mesh || !isDinoHideMesh(mesh, isSingleMeshRig)) {
           continue;
         }
         if (mesh instanceof InstancedMesh) {
@@ -2842,6 +3388,7 @@ export class PrimalEntities3D {
             rig.species,
             rig.colorVariant,
             false,
+            isSingleMeshRig,
           );
           const cloned = mesh.sourceMesh.clone(mesh.name, mesh.parent, true);
           cloned.position.copyFrom(mesh.position);
@@ -2872,6 +3419,7 @@ export class PrimalEntities3D {
             rig.species,
             rig.colorVariant,
             false,
+            isSingleMeshRig,
           );
         }
       }
@@ -2883,7 +3431,7 @@ export class PrimalEntities3D {
     this.unregisterRigShadowCasters(rig);
     for (let i = 0; i < childMeshes.length; i += 1) {
       const mesh = childMeshes[i];
-      if (!mesh || !mesh.material || !isDinoHideMesh(mesh)) {
+      if (!mesh || !mesh.material || !isDinoHideMesh(mesh, isSingleMeshRig)) {
         continue;
       }
       const variantMat = this.getClonedDinoVariantMaterial(
@@ -2891,6 +3439,7 @@ export class PrimalEntities3D {
         rig.species,
         rig.colorVariant,
         true,
+        isSingleMeshRig,
       );
       if (mesh instanceof InstancedMesh) {
         const cloned = mesh.sourceMesh.clone(mesh.name, mesh.parent, true);
@@ -2958,9 +3507,13 @@ export class PrimalEntities3D {
     rig.animPlaying = false;
     this.applyDinoTintToCompiled(rig);
     rig.compiledMeshes = inst.root.getChildMeshes(false);
-    rig.microDetailMeshes = collectDinoMicroDetailMeshes(rig.compiledMeshes);
-    rig.microDetailVisible = true;
     rig.parts = findArticulatedParts(inst.root, primaryAnim !== null);
+    rig.hasArticulatedSubparts = computeHasArticulatedSubparts(rig.parts);
+    rig.microDetailMeshes = collectDinoMicroDetailMeshes(
+      rig.compiledMeshes,
+      rig.hasArticulatedSubparts,
+    );
+    rig.microDetailVisible = true;
     rig.usingCompiled = true;
     if (wasCasting) {
       this.registerRigShadowCasters(rig);
@@ -3081,6 +3634,7 @@ export class PrimalEntities3D {
       wingLBaseRotZ: 0,
       wingRBaseRotZ: 0,
     };
+    rig.hasArticulatedSubparts = true;
   }
 
   private ensureTamedCollar(rig: DinoRig): AbstractMesh {
@@ -3433,15 +3987,6 @@ export class PrimalEntities3D {
     }
     root.parent = this.entitiesRoot;
 
-    // Grounded soft radial-alpha contact shadow disc beneath every dinosaur
-    const contactShadow = this.contactShadowProto.createInstance(`primal-dino-shadow-${dino.id}`);
-    contactShadow.position.set(0, 0.04, 0);
-    contactShadow.rotation.x = Math.PI * 0.5;
-    contactShadow.scaling.set(spec.radius * 1.15, spec.radius * 1.48, 1);
-    contactShadow.isPickable = false;
-    contactShadow.isVisible = !dino.flying && !dino.aquatic;
-    contactShadow.parent = root;
-
     const bodyPivot = new TransformNode(`primal-dino-pivot-${dino.id}`, this.scene);
     bodyPivot.parent = root;
 
@@ -3457,7 +4002,6 @@ export class PrimalEntities3D {
       root,
       bodyPivot,
       modelAnchor,
-      contactShadow,
       tamedCollar: null,
       saddleRoot: null,
       riderRoot: null,
@@ -3481,9 +4025,12 @@ export class PrimalEntities3D {
       isShadowCaster: false,
       culledByDistance: true,
       parts: createEmptyParts(),
+      hasArticulatedSubparts: false,
       usingCompiled: false,
       isBoss: dino.isBoss,
       knockoutRoll: dino.aiState === "unconscious" || isCarcass ? 1 : 0,
+      lastYaw: dino.yaw,
+      turnBank: 0,
       bleedEmitTimer: 0,
       lastPlateMode: dino.plateMode,
       lastDamageTier: 0,
@@ -3539,6 +4086,7 @@ export class PrimalEntities3D {
     const dinos = snapshot.dinos;
     const refX = this.camera.position.x;
     const refZ = this.camera.position.z;
+    let contactShadowCount = 0;
 
     for (let i = 0; i < dinos.length; i += 1) {
       const dino = dinos[i];
@@ -3604,6 +4152,8 @@ export class PrimalEntities3D {
             : distSq <= DINO_SHADOW_ADD_DIST_SQ));
 
       if (!visible) {
+        rig.lastYaw = dino.yaw;
+        rig.turnBank = 0;
         if (rig.isShadowCaster) {
           this.unregisterRigShadowCasters(rig);
         }
@@ -3613,9 +4163,20 @@ export class PrimalEntities3D {
       rig.root.position.set(dino.x, dino.y, dino.z);
       rig.root.rotation.y = dino.yaw;
 
-      const showContactShadow = !dino.flying && !dino.aquatic;
-      if (rig.contactShadow.isVisible !== showContactShadow) {
-        rig.contactShadow.isVisible = showContactShadow;
+      if (!dino.flying && !dino.aquatic && contactShadowCount < MAX_DINO_SHADOWS) {
+        const bossScale = dino.isBoss ? BOSS_SCALE : 1;
+        writeYawTrsToBuffer(
+          this.dinoContactShadowMatrices,
+          contactShadowCount,
+          dino.x,
+          dino.y + 0.04 * bossScale,
+          dino.z,
+          dino.yaw,
+          spec.radius * 1.15 * bossScale,
+          1,
+          spec.radius * 1.48 * bossScale,
+        );
+        contactShadowCount += 1;
       }
 
       // Alpha Rex Obelisk Guardian scale + slim glowing crimson-amber ground ring
@@ -3627,8 +4188,12 @@ export class PrimalEntities3D {
         if (rig.usingCompiled && rig.instance) {
           this.applyDinoTintToCompiled(rig);
           rig.compiledMeshes = rig.instance.root.getChildMeshes(false);
-          rig.microDetailMeshes = collectDinoMicroDetailMeshes(rig.compiledMeshes);
           rig.parts = findArticulatedParts(rig.instance.root, rig.animGroup !== null);
+          rig.hasArticulatedSubparts = computeHasArticulatedSubparts(rig.parts);
+          rig.microDetailMeshes = collectDinoMicroDetailMeshes(
+            rig.compiledMeshes,
+            rig.hasArticulatedSubparts,
+          );
         } else {
           const hideMat = this.getDinoFallbackHideMaterial(
             rig.species,
@@ -3796,8 +4361,11 @@ export class PrimalEntities3D {
         const rem = Math.max(0.15, Math.min(1, dino.carcassRemaining));
         const carcassScale = 0.62 + 0.38 * rem;
         rig.knockoutRoll = 1;
+        rig.lastYaw = dino.yaw;
+        rig.turnBank = 0;
         rig.bodyPivot.rotation.z = 1.48 * rollSign;
         rig.bodyPivot.rotation.x = 0.08;
+        rig.bodyPivot.rotation.y = 0;
         rig.bodyPivot.position.y = spec.radius * 0.3 * carcassScale;
         rig.bodyPivot.scaling.set(1, 1, 1);
         rig.modelAnchor.scaling.set(carcassScale, carcassScale * 0.86, carcassScale);
@@ -3809,14 +4377,15 @@ export class PrimalEntities3D {
         rig.modelAnchor.scaling.set(1, 1, 1);
       }
 
-      // Unconscious side-roll (~82 deg = 1.43 rad) + gentle breathing + elevated lavender sparkles
+      // Unconscious side-roll (~81-82 deg = 1.42-1.43 rad) + gentle breathing + elevated lavender sparkles
       const unconscious = dino.aiState === "unconscious";
       const targetRoll = unconscious ? 1 : 0;
       const rollStep = dt > 0 ? Math.min(1, dt * 5.5) : 1;
       rig.knockoutRoll += (targetRoll - rig.knockoutRoll) * rollStep;
 
       const snareStruggle = bolaSnared ? Math.sin(elapsedSeconds * 16 + rig.phase) * 0.045 : 0;
-      rig.bodyPivot.rotation.z = rig.knockoutRoll * 1.43 * rollSign + snareStruggle;
+      const koRollAngle = rig.hasArticulatedSubparts ? 1.43 : 1.42;
+      rig.bodyPivot.rotation.z = rig.knockoutRoll * koRollAngle * rollSign + snareStruggle;
 
       if (unconscious !== rig.lastUnconscious) {
         if (unconscious) {
@@ -3832,10 +4401,24 @@ export class PrimalEntities3D {
       }
 
       if (unconscious) {
-        const sleepBreath = 1 + Math.sin(elapsedSeconds * 1.85 + rig.phase) * 0.028;
-        rig.bodyPivot.position.y = spec.radius * 0.4 * rig.knockoutRoll;
-        rig.bodyPivot.rotation.x = 0;
-        rig.bodyPivot.scaling.set(sleepBreath, 1, sleepBreath);
+        rig.lastYaw = dino.yaw;
+        rig.turnBank = 0;
+        if (!rig.hasArticulatedSubparts) {
+          const heavyBreath = Math.sin(elapsedSeconds * 1.45 + rig.phase);
+          rig.bodyPivot.position.y = spec.radius * 0.34 * rig.knockoutRoll;
+          rig.bodyPivot.rotation.x = 0.04 * rig.knockoutRoll;
+          rig.bodyPivot.rotation.y = 0;
+          rig.bodyPivot.scaling.set(
+            1 + heavyBreath * 0.032,
+            1 - heavyBreath * 0.016,
+            1 + heavyBreath * 0.024,
+          );
+        } else {
+          const sleepBreath = 1 + Math.sin(elapsedSeconds * 1.85 + rig.phase) * 0.028;
+          rig.bodyPivot.position.y = spec.radius * 0.4 * rig.knockoutRoll;
+          rig.bodyPivot.rotation.x = 0;
+          rig.bodyPivot.scaling.set(sleepBreath, 1, sleepBreath);
+        }
 
         const orbitRadius = Math.max(0.16, Math.min(0.32, spec.radius * 0.24));
         for (let s = 0; s < rig.sleepStars.length; s += 1) {
@@ -3858,7 +4441,22 @@ export class PrimalEntities3D {
           rig.sleepHalo.rotation.y = elapsedSeconds * 1.1;
           rig.sleepHalo.position.y = 0.04 + Math.sin(elapsedSeconds * 2.2) * 0.02;
         }
+      } else if (!rig.hasArticulatedSubparts) {
+        this.animateSingleMeshDino(
+          rig,
+          dino,
+          spec.height,
+          spec.radius,
+          spec.walkSpeed,
+          elapsedSeconds,
+          dt,
+          rollSign,
+          snareStruggle,
+          bolaSnared,
+        );
       } else {
+        rig.lastYaw = dino.yaw;
+        rig.turnBank = 0;
         rig.bodyPivot.scaling.set(1, 1, 1);
 
         // Articulated idle / walk / sprint / flight / aquatic / attack animation
@@ -4008,6 +4606,175 @@ export class PrimalEntities3D {
         rig.shockwaveRing.visibility = Math.max(0.03, pulseNorm * pulseNorm * 0.58);
       }
     }
+
+    if (contactShadowCount > 0) {
+      this.dinoContactShadowMesh.thinInstanceCount = contactShadowCount;
+      this.dinoContactShadowMesh.thinInstanceBufferUpdated("matrix");
+      if (!this.dinoContactShadowMesh.isVisible) {
+        this.dinoContactShadowMesh.isVisible = true;
+      }
+    } else {
+      if (this.dinoContactShadowMesh.thinInstanceCount !== 0) {
+        this.dinoContactShadowMesh.thinInstanceCount = 0;
+      }
+      if (this.dinoContactShadowMesh.isVisible) {
+        this.dinoContactShadowMesh.isVisible = false;
+      }
+    }
+  }
+
+  private animateSingleMeshDino(
+    rig: DinoRig,
+    dino: DinoSnapshot,
+    specHeight: number,
+    specRadius: number,
+    specWalkSpeed: number,
+    elapsedSeconds: number,
+    dt: number,
+    rollSign: number,
+    snareStruggle: number,
+    bolaSnared: boolean,
+  ): void {
+    // Smooth angular turn bank lean (zero allocations)
+    let yawDelta = dino.yaw - rig.lastYaw;
+    while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
+    while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
+    rig.lastYaw = dino.yaw;
+    const yawRate = dt > 0.0001 ? yawDelta / dt : 0;
+    const targetTurnBank = Math.max(-0.14, Math.min(0.14, -yawRate * 0.08));
+    const bankLerp = dt > 0 ? Math.min(1, dt * 8) : 1;
+    rig.turnBank += (targetTurnBank - rig.turnBank) * bankLerp;
+
+    const isMoving = dino.speed > 0.15;
+    const moveRatio = bolaSnared ? 0.2 : Math.min(1.4, dino.speed / Math.max(1, specWalkSpeed));
+    const moveBlend = isMoving ? Math.min(1, moveRatio) : 0;
+    const strideFreq = 4.6 + moveRatio * 4.4;
+    const stridePhase = elapsedSeconds * strideFreq + rig.phase;
+
+    // Idle breathing torso pulse (1 ± 0.014 Y / 1 ∓ 0.008 X) + attentive head-scan yaw sway (±0.05 rad)
+    const breathWave = Math.sin(elapsedSeconds * 2.0 + rig.phase);
+    const idleScaleY = 1 + breathWave * 0.014;
+    const idleScaleX = 1 - breathWave * 0.008;
+    const idleScaleZ = 1 + breathWave * 0.005;
+    const idleYawSway = Math.sin(elapsedSeconds * 1.15 + rig.phase) * 0.05 * (1 - moveBlend);
+
+    // Attack / Bite / Roar: dramatic upward head-rear (-0.18 rad) -> snappy forward strike lunge (+0.22 rad) + scale recoil
+    let strikePitch = 0;
+    let strikeRecoilY = 0;
+    let strikeRecoilZ = 0;
+    if (dino.attackTimer > 0) {
+      const atkProg = 1 - Math.min(1, dino.attackTimer / 0.45);
+      if (atkProg < 0.35) {
+        const t = Math.sin((atkProg / 0.35) * Math.PI * 0.5);
+        strikePitch = -0.18 * t;
+        strikeRecoilY = 0.028 * t;
+        strikeRecoilZ = -0.024 * t;
+      } else if (atkProg < 0.65) {
+        const t = (atkProg - 0.35) / 0.3;
+        const smooth = t * t * (3 - 2 * t);
+        strikePitch = -0.18 + 0.4 * smooth;
+        strikeRecoilY = 0.028 - 0.052 * smooth;
+        strikeRecoilZ = -0.024 + 0.064 * smooth;
+      } else {
+        const t = 1 - (atkProg - 0.65) / 0.35;
+        const smooth = t * t * (3 - 2 * t);
+        strikePitch = 0.22 * smooth;
+        strikeRecoilY = -0.024 * smooth;
+        strikeRecoilZ = 0.04 * smooth;
+      }
+    } else if (dino.roarPulse > 0.01) {
+      const roarProg = 1 - Math.min(1, dino.roarPulse);
+      if (roarProg < 0.45) {
+        const t = Math.sin((roarProg / 0.45) * Math.PI * 0.5);
+        strikePitch = -0.18 * t;
+        strikeRecoilY = 0.03 * t;
+        strikeRecoilZ = 0.018 * t;
+      } else {
+        const t = (roarProg - 0.45) / 0.55;
+        const settle = Math.sin(t * Math.PI);
+        strikePitch = -0.18 * (1 - t) + 0.1 * settle;
+        strikeRecoilY = 0.03 * (1 - t);
+        strikeRecoilZ = 0.018 * (1 - t);
+      }
+    }
+
+    if (dino.species === "pteranodon") {
+      const flapFreq = dino.flying ? 5.8 + moveRatio * 2.4 : 2.2;
+      const flapPhase = elapsedSeconds * flapFreq + rig.phase;
+      const hoverBob = dino.flying
+        ? Math.sin(flapPhase) * 0.18
+        : (isMoving ? Math.abs(Math.sin(stridePhase)) * 0.06 * moveBlend : 0) + breathWave * 0.012;
+      const barrelRoll =
+        dino.roarPulse > 0.01 ? (1 - Math.min(1, dino.roarPulse)) * Math.PI * 2 : 0;
+      const soarBank = dino.flying
+        ? Math.sin(elapsedSeconds * 1.35 + rig.phase) * 0.18 * (0.45 + 0.55 * moveBlend) +
+          rig.turnBank * 1.6
+        : Math.sin(stridePhase) * 0.045 * moveBlend + rig.turnBank * moveBlend;
+      const flightPitch = dino.flying
+        ? -0.06 + Math.min(0.18, moveRatio * 0.14) + Math.cos(flapPhase) * 0.035
+        : (isMoving ? 0.06 * moveBlend : 0) + strikePitch;
+      const wingLift = dino.flying ? Math.sin(flapPhase) * 0.032 : 0;
+
+      rig.bodyPivot.position.y = hoverBob + specRadius * 0.34 * rig.knockoutRoll;
+      rig.bodyPivot.rotation.x = flightPitch;
+      rig.bodyPivot.rotation.y = dino.flying ? rig.turnBank * 0.25 : idleYawSway;
+      rig.bodyPivot.rotation.z =
+        rig.knockoutRoll * 1.42 * rollSign + snareStruggle + soarBank + barrelRoll;
+      rig.bodyPivot.scaling.set(
+        idleScaleX + wingLift * 0.5,
+        idleScaleY - wingLift + strikeRecoilY,
+        idleScaleZ + strikeRecoilZ,
+      );
+      return;
+    }
+
+    if (dino.species === "megalodon") {
+      const swimFreq = 3.4 + moveRatio * 3.6;
+      const swimPhase = elapsedSeconds * swimFreq + rig.phase;
+      rig.bodyPivot.position.y =
+        Math.sin(elapsedSeconds * 1.8 + rig.phase) * 0.08 + specRadius * 0.34 * rig.knockoutRoll;
+      rig.bodyPivot.rotation.x =
+        strikePitch * 0.75 + Math.sin(elapsedSeconds * 1.4 + rig.phase) * 0.04;
+      rig.bodyPivot.rotation.y = Math.sin(swimPhase) * (0.07 + moveBlend * 0.09);
+      rig.bodyPivot.rotation.z =
+        rig.knockoutRoll * 1.42 * rollSign +
+        rig.turnBank * 1.2 +
+        Math.cos(swimPhase) * 0.04 * moveBlend;
+      rig.bodyPivot.scaling.set(
+        idleScaleX - strikeRecoilZ * 0.3,
+        idleScaleY + strikeRecoilY,
+        idleScaleZ + strikeRecoilZ,
+      );
+      return;
+    }
+
+    // Terrestrial single-mesh Hunyuan3D locomotion: bounce, hip weight-shift roll, forward predator lean & banked turn
+    const strideAmp = Math.min(0.18, Math.max(0.055, specHeight * 0.045));
+    const walkBounce = isMoving ? Math.abs(Math.sin(stridePhase)) * strideAmp * moveBlend : 0;
+    const hipRoll = isMoving ? Math.sin(stridePhase) * 0.055 * moveBlend : 0;
+    const isPredator =
+      dino.species === "trex" ||
+      dino.species === "raptor" ||
+      dino.species === "carno" ||
+      dino.species === "dilophosaur";
+    const forwardLean = isMoving
+      ? (isPredator ? 0.11 : 0.075) * Math.min(1.2, moveRatio) +
+        Math.cos(stridePhase * 2) * 0.018 * moveBlend
+      : 0;
+    const bankRoll = isMoving ? rig.turnBank * moveBlend : 0;
+
+    rig.bodyPivot.position.y =
+      walkBounce + breathWave * 0.01 * (1 - moveBlend) + specRadius * 0.34 * rig.knockoutRoll;
+    rig.bodyPivot.rotation.x = forwardLean + strikePitch;
+    rig.bodyPivot.rotation.y =
+      idleYawSway + (isMoving ? Math.sin(stridePhase) * 0.025 * moveBlend : 0);
+    rig.bodyPivot.rotation.z =
+      rig.knockoutRoll * 1.42 * rollSign + snareStruggle + hipRoll + bankRoll;
+    rig.bodyPivot.scaling.set(
+      idleScaleX - strikeRecoilZ * 0.35,
+      idleScaleY + strikeRecoilY,
+      idleScaleZ + strikeRecoilZ,
+    );
   }
 
   private syncDinoGltfAnimation(
@@ -4070,6 +4837,81 @@ export class PrimalEntities3D {
     return false;
   }
 
+  private disposeTorchFlameRig(): void {
+    const rig = this.torchFlameRig;
+    if (!rig) {
+      return;
+    }
+    rig.flameMesh.dispose();
+    rig.embersMesh.dispose();
+    rig.root.dispose();
+    this.torchFlameRig = null;
+  }
+
+  private buildVolumetricTorchFlameRig(
+    parent: TransformNode,
+    pos: readonly [number, number, number],
+    width: number,
+    height: number,
+    namePrefix: string,
+    emberCount: number,
+  ): TorchFlameRig {
+    const root = new TransformNode(`${namePrefix}-flame-root`, this.scene);
+    root.position.set(pos[0], pos[1], pos[2]);
+    root.parent = parent;
+
+    const cardScales: readonly { readonly scaleX: number; readonly scaleY: number }[] = [
+      { scaleX: 1, scaleY: 1 },
+      { scaleX: 0.94, scaleY: 1.06 },
+      { scaleX: 0.88, scaleY: 0.96 },
+    ];
+    const flameMesh = createCrossedQuadMesh(
+      `${namePrefix}-flame-cards`,
+      width,
+      height,
+      3,
+      this.scene,
+      cardScales,
+    );
+    flameMesh.position.set(0, height * 0.42, 0);
+    flameMesh.material = this.torchFlameVolumetricMat;
+    flameMesh.isPickable = false;
+    flameMesh.doNotSyncBoundingInfo = true;
+    flameMesh.parent = root;
+
+    const embersMesh = CreateIcoSphere(
+      `${namePrefix}-embers`,
+      { radius: 0.0055, subdivisions: 0, flat: true },
+      this.scene,
+    );
+    embersMesh.material = this.torchEmberMat;
+    embersMesh.isPickable = false;
+    embersMesh.doNotSyncBoundingInfo = true;
+    embersMesh.alwaysSelectAsActiveMesh = true;
+    embersMesh.parent = root;
+
+    const emberMatrices = new Float32Array(emberCount * 16);
+    for (let i = 0; i < emberCount; i += 1) {
+      const t = (i * 0.173) % 1;
+      const angle = i * 1.35;
+      const radius = 0.012 + t * 0.042;
+      const fadeScale = Math.sin(t * Math.PI);
+      const s = Math.max(0.05, fadeScale * (0.75 + (i % 3) * 0.2));
+      writeUniformScalePosToBuffer(
+        emberMatrices,
+        i,
+        Math.cos(angle) * radius,
+        0.045 + t * 0.34,
+        Math.sin(angle) * radius,
+        s,
+      );
+    }
+    embersMesh.thinInstanceSetBuffer("matrix", emberMatrices, 16, false);
+    embersMesh.thinInstanceCount = emberCount;
+
+    return { root, flameMesh, embersMesh, emberMatrices, emberCount };
+  }
+
   private attachCompiledToolModel(tv: ToolSlotVisual): boolean {
     const inst = this.catalog.instantiate(tv.spec.modelId, {
       namePrefix: `primal-vm-${tv.spec.modelId}`,
@@ -4083,7 +4925,7 @@ export class PrimalEntities3D {
     }
     tv.fallbacks = [];
     if (tv.spec.modelId === "torch-item") {
-      this.fallbackTorchFlameMesh = null;
+      this.disposeTorchFlameRig();
     }
 
     const anchor = this.toolAnchors[tv.spec.toolId];
@@ -4095,14 +4937,36 @@ export class PrimalEntities3D {
     const childMeshes = inst.root.getChildMeshes(false);
     tv.compiledMeshes = childMeshes;
 
+    if (tv.spec.modelId === "metal-pick" || tv.spec.modelId === "metal-hatchet") {
+      for (let i = 0; i < childMeshes.length; i += 1) {
+        const child = childMeshes[i];
+        if (!child) continue;
+        if (child instanceof InstancedMesh) {
+          applyMetallicToolPbrSheen(child.sourceMesh.material);
+        } else {
+          applyMetallicToolPbrSheen(child.material);
+        }
+      }
+    }
+
     if (tv.spec.modelId === "torch-item") {
-      this.compiledTorchFlameMeshes = [];
+      // Hide angular geometric flame cones from torch-item.glb and replace with 3 crossed
+      // volumetric additive flame cards + rising glowing embers anchored at the ember cup.
       for (let i = 0; i < childMeshes.length; i += 1) {
         const child = childMeshes[i];
         if (child && child.name.includes("TorchFlame")) {
-          this.compiledTorchFlameMeshes.push(child);
+          child.isVisible = false;
+          child.setEnabled(false);
         }
       }
+      this.torchFlameRig = this.buildVolumetricTorchFlameRig(
+        inst.root,
+        [0, 0.295, 0],
+        0.24,
+        0.3,
+        "primal-vm-torch",
+        TORCH_EMBER_COUNT,
+      );
     }
 
     if (tv.spec.toolId === "tranq-bow" || tv.spec.toolId === "slingshot") {
@@ -4427,16 +5291,15 @@ export class PrimalEntities3D {
           this.rawhideMat,
         );
         wrap.position.set(0.075, 0.21, 0.1);
-        const flame = add(
-          CreateCylinder(
-            "primal-vm-torch-fb-flame",
-            { height: 0.14, diameterTop: 0.012, diameterBottom: 0.072, tessellation: 6 },
-            this.scene,
-          ),
-          this.torchFlameMat,
+        this.disposeTorchFlameRig();
+        this.torchFlameRig = this.buildVolumetricTorchFlameRig(
+          anchor,
+          [0.08, 0.245, 0.11],
+          0.16,
+          0.21,
+          "primal-vm-torch-fb",
+          TORCH_EMBER_COUNT,
         );
-        flame.position.set(0.08, 0.31, 0.11);
-        this.fallbackTorchFlameMesh = flame;
         break;
       }
       case "bola": {
@@ -4486,6 +5349,8 @@ export class PrimalEntities3D {
     const addVmMesh = (mesh: Mesh, mat: StandardMaterial, parent: TransformNode): Mesh => {
       mesh.material = mat;
       mesh.isPickable = false;
+      mesh.doNotSyncBoundingInfo = true;
+      mesh.alwaysSelectAsActiveMesh = true;
       mesh.parent = parent;
       this.viewmodelStaticMeshes.push(mesh);
       return mesh;
@@ -5272,15 +6137,13 @@ export class PrimalEntities3D {
     torchStick3p.position.set(0, 0.16, 0.12);
     torchStick3p.rotation.x = 0.35;
     const torchFlame3p = add3pMesh(
-      CreateCylinder(
-        "primal-3p-torch-flame",
-        { height: 0.16, diameterTop: 0.015, diameterBottom: 0.075, tessellation: 6 },
-        this.scene,
-      ),
-      this.torchFlameMat,
+      createCrossedQuadMesh("primal-3p-torch-flame", 0.2, 0.26, 2, this.scene),
+      this.torchFlameVolumetricMat,
       handToolNodes.torch,
     );
-    torchFlame3p.position.set(0, 0.42, 0.2);
+    torchFlame3p.position.set(0, 0.44, 0.2);
+    torchFlame3p.doNotSyncBoundingInfo = true;
+    this.thirdPersonTorchFlameMesh = torchFlame3p;
 
     const bola3p = add3pMesh(
       CreateTorus(
@@ -5372,6 +6235,13 @@ export class PrimalEntities3D {
     this.thirdPersonSurvivor.rightLeg.rotation.x = -stride;
     this.thirdPersonSurvivor.leftArm.rotation.x = -stride * 0.7;
     this.thirdPersonSurvivor.rightArm.rotation.x = stride * 0.7 - swing * 1.15;
+
+    if (nextTool === "torch" && this.thirdPersonTorchFlameMesh) {
+      const phase = elapsedSeconds * 15.5;
+      const sx = 0.94 + Math.cos(phase * 0.8) * 0.09;
+      const sy = 0.96 + Math.sin(phase) * 0.14;
+      this.thirdPersonTorchFlameMesh.scaling.set(sx, sy, sx);
+    }
   }
 
   private syncViewmodel(
@@ -5397,7 +6267,11 @@ export class PrimalEntities3D {
     const slot = snapshot.hotbar[snapshot.player.selectedSlot];
     const nextTool: ToolTierId = slot && slot.unlocked ? slot.itemId : "fists";
     if (nextTool !== this.activeTool) {
-      this.toolAnchors[this.activeTool].setEnabled(false);
+      const prevAnchor = this.toolAnchors[this.activeTool];
+      prevAnchor.position.set(0, 0, 0);
+      prevAnchor.rotation.set(0, 0, 0);
+      prevAnchor.scaling.set(1, 1, 1);
+      prevAnchor.setEnabled(false);
       this.toolAnchors[nextTool].setEnabled(true);
       this.activeTool = nextTool;
     }
@@ -5459,10 +6333,11 @@ export class PrimalEntities3D {
       this.rightArmVisuals.position.set(0.004, 0.042, -0.058 - draw * 0.132);
     }
 
-    // Drive bowstring flex & arrow/bolt/band pullback smoothly on Tranq Bow, Crossbow & Slingshot
+    // Drive bowstring flex & arrow/bolt/band pullback smoothly on Tranq Bow, Crossbow & Slingshot.
+    // Single-mesh AI tools (0 named BowString/SlingshotBands children) use subtle whole-anchor tension flex.
     if (isRanged) {
       const drawParts = this.drawablePartsByTool.get(nextTool);
-      if (drawParts) {
+      if (drawParts && drawParts.length > 0) {
         const pullOffset = draw * 0.16;
         for (let i = 0; i < drawParts.length; i += 1) {
           const ref = drawParts[i];
@@ -5472,6 +6347,11 @@ export class PrimalEntities3D {
             ref.node.scaling.z = ref.baseScaleZ * (1 + draw * 0.18);
           }
         }
+      } else {
+        const rangedAnchor = this.toolAnchors[nextTool];
+        rangedAnchor.position.set(0, 0, -draw * 0.025);
+        rangedAnchor.rotation.set(-draw * 0.04, 0, 0);
+        rangedAnchor.scaling.set(1 + draw * 0.028, 1 - draw * 0.024, 1 + draw * 0.055);
       }
     }
 
@@ -5519,20 +6399,35 @@ export class PrimalEntities3D {
     const codexPulse = 1 + awake * 0.18 + Math.sin(elapsedSeconds * 3.6) * 0.04;
     this.codexCrystalMesh.scaling.set(0.64 * codexPulse, 1.0, 1.32 * codexPulse);
 
-    // Flicker held torch flame (compact sleek scale so flame stays cleanly in lower-right foreground)
-    if (nextTool === "torch") {
-      const flickY = 0.66 + Math.sin(elapsedSeconds * 19.5) * 0.11;
-      const flickXZ = 0.78 + Math.cos(elapsedSeconds * 14.2) * 0.07;
-      if (this.compiledTorchFlameMeshes.length > 0) {
-        for (let i = 0; i < this.compiledTorchFlameMeshes.length; i += 1) {
-          const fm = this.compiledTorchFlameMeshes[i];
-          if (!fm) continue;
-          const phaseOffset = i === 0 ? 1 : 0.9 + Math.sin(elapsedSeconds * 24) * 0.1;
-          fm.scaling.set(flickXZ, flickY * phaseOffset, flickXZ);
-        }
-      } else if (this.fallbackTorchFlameMesh) {
-        this.fallbackTorchFlameMesh.scaling.set(flickXZ, flickY, flickXZ);
+    // Flicker & sway merged 3-quad additive 1P torch flame + batched ThinInstance rising orange-gold embers
+    if (nextTool === "torch" && this.torchFlameRig) {
+      const flameMesh = this.torchFlameRig.flameMesh;
+      const scaleY =
+        0.92 + Math.sin(elapsedSeconds * 14.5) * 0.12 + Math.sin(elapsedSeconds * 21.2) * 0.04;
+      const scaleX = 0.94 + Math.cos(elapsedSeconds * 11.2) * 0.08;
+      flameMesh.scaling.set(scaleX, scaleY, scaleX);
+      flameMesh.rotation.z = Math.sin(elapsedSeconds * 7.5) * 0.055;
+      flameMesh.rotation.x = Math.cos(elapsedSeconds * 6.2) * 0.04;
+
+      const emberMatrices = this.torchFlameRig.emberMatrices;
+      const emberCount = this.torchFlameRig.emberCount;
+      for (let i = 0; i < emberCount; i += 1) {
+        const speed = 0.72 + (i % 3) * 0.24;
+        const t = (elapsedSeconds * speed + i * 0.173) % 1;
+        const angle = elapsedSeconds * (2.6 + (i % 2) * 1.1) + i * 1.35;
+        const radius = 0.012 + t * 0.042;
+        const fadeScale = Math.sin(t * Math.PI);
+        const s = Math.max(0.05, fadeScale * (0.75 + (i % 3) * 0.2));
+        writeUniformScalePosToBuffer(
+          emberMatrices,
+          i,
+          Math.cos(angle) * radius,
+          0.045 + t * 0.34,
+          Math.sin(angle) * radius,
+          s,
+        );
       }
+      this.torchFlameRig.embersMesh.thinInstanceBufferUpdated("matrix");
     }
   }
 
@@ -5888,10 +6783,32 @@ export class PrimalEntities3D {
     }
     const t = this.levelUpPillarAge / this.levelUpPillarLifetime;
     const widthScale = 1 + t * 0.85;
+    const fade = Math.max(0.05, 0.85 * (1 - t));
     this.levelUpPillar.position.set(snapshot.player.x, snapshot.player.y + 6.8, snapshot.player.z);
     this.levelUpPillar.scaling.set(widthScale, 1 + t * 0.25, widthScale);
     this.levelUpPillar.rotation.y += dt * 1.4;
-    this.levelUpPillar.visibility = Math.max(0.05, 0.85 * (1 - t));
+    this.levelUpPillar.visibility = fade;
+
+    if (this.skyBeamTex) {
+      this.skyBeamTex.vOffset = (this.skyBeamTex.vOffset - dt * 1.35) % 1;
+    }
+    for (let i = 0; i < this.levelUpPillarRibbons.length; i += 1) {
+      const rib = this.levelUpPillarRibbons[i];
+      if (!rib) continue;
+      rib.visibility = fade * (i < 2 ? 0.9 : 1.0);
+    }
+    for (let i = 0; i < this.levelUpPillarMotes.length; i += 1) {
+      const mote = this.levelUpPillarMotes[i];
+      if (!mote) continue;
+      const phase =
+        (this.levelUpPillarAge * (0.55 + (i % 4) * 0.14) + i / PLASMA_PILLAR_MOTE_COUNT) % 1;
+      const swirl = this.levelUpPillarAge * 2.2 + i * 1.15;
+      const radius = 0.52 + (i % 3) * 0.28;
+      const s = Math.max(0.05, Math.sin(phase * Math.PI) * (1 - t * 0.5));
+      mote.position.set(Math.cos(swirl) * radius, -6.5 + phase * 13.5, Math.sin(swirl) * radius);
+      mote.scaling.set(s, s, s);
+      mote.visibility = fade;
+    }
   }
 
   dispose(): void {
@@ -5911,8 +6828,9 @@ export class PrimalEntities3D {
       }
       tv.fallbacks = [];
     }
-    this.fallbackTorchFlameMesh = null;
-    this.compiledTorchFlameMeshes = [];
+    this.disposeTorchFlameRig();
+    this.thirdPersonTorchFlameMesh = null;
+    this.dinoContactShadowMesh.dispose();
 
     for (const m of this.viewmodelStaticMeshes) {
       m.dispose();
@@ -5936,6 +6854,16 @@ export class PrimalEntities3D {
       r.mesh.dispose();
     }
     this.vfxRings.length = 0;
+
+    for (const rib of this.levelUpPillarRibbons) {
+      rib.dispose();
+    }
+    this.levelUpPillarRibbons.length = 0;
+
+    for (const mote of this.levelUpPillarMotes) {
+      mote.dispose();
+    }
+    this.levelUpPillarMotes.length = 0;
 
     this.levelUpPillar.dispose();
 
@@ -5964,6 +6892,11 @@ export class PrimalEntities3D {
       this.proceduralTextures[i]?.dispose();
     }
     this.proceduralTextures.length = 0;
+
+    for (let i = 0; i < this.vfxTextures.length; i += 1) {
+      this.vfxTextures[i]?.dispose();
+    }
+    this.vfxTextures.length = 0;
 
     this.contactShadowTex.dispose();
     this.drawablePartsByTool.clear();

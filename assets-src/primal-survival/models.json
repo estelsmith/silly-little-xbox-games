@@ -1,197 +1,236 @@
 {
   "version": 1,
   "gameId": "primal-survival",
+  "textureCompression": "auto",
   "styleGuide": "Smooth-shaded, UV-mapped PBR prehistoric-meets-sci-fi aesthetic for Primal Survival tuned for 10-foot Xbox TV readability: 11 iconic organic smooth-sculpted Island dinosaurs facing -Y with packed Albedo+Normal+Roughness reptile scales, plumage, keratin armor, marine skin & patagium textures and articulated glTF animations; machined Ancient Relic monoliths with glowing plasma crystal cores; weathered cedar timber, woven thatch & forged-iron bases/stations; lush tropical foliage & stratified coastal boulders; and 10 tactile primitive-to-metal first-person tools.",
   "models": [
     {
       "id": "dodo",
       "kind": "character",
-      "source": "models/dinos_small.py",
+      "source": "models/ai-raw/dodo.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 0.92,
       "flatShading": false,
-      "maxTriangles": 3800,
-      "maxBytes": 600000,
+      "decimateRatio": 0.2,
+      "maxTriangles": 10500,
+      "maxBytes": 4194304,
       "maxMaterials": 6,
       "params": {
-        "variant": "dodo"
+        "maxTextureSize": 1024,
+        "primaryMeshName": "Dino_Body",
+        "minIslandFraction": 0.005
       },
-      "styleNotes": "Plump slate-teal feathered body (#547886), cream belly (#DFD8C4), stubby wings, tufted tail, oversized hooked yellow-amber beak (#EEBE3C), bright yellow eyes, orange webbed feet flush on y=0."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR Dodo facing -Y: sculpted plumage, hooked beak, scaly feet flush on y=0."
     },
     {
       "id": "dilophosaur",
       "kind": "character",
-      "source": "models/dinos_small.py",
+      "source": "models/ai-raw/dilophosaur.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 1.38,
       "flatShading": false,
-      "exportAnimations": true,
-      "requiredAnimations": ["FrillFlare"],
-      "maxTriangles": 5200,
-      "maxBytes": 720000,
+      "decimateRatio": 0.24,
+      "maxTriangles": 12500,
+      "maxBytes": 4194304,
       "maxMaterials": 6,
       "params": {
-        "variant": "dilophosaur"
+        "maxTextureSize": 1024,
+        "primaryMeshName": "Dino_Body",
+        "minIslandFraction": 0.005
       },
-      "styleNotes": "Agile emerald-teal predator (#367C5E), twin crimson-orange semicircular head crests (#E25230), articulated Dino_FrillL/Dino_FrillR ribbed neck frills with lime-yellow membrane (#BEEE3E) & FrillFlare glTF animation."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR Dilophosaur facing -Y: flared green-and-amber venomous neck frill, twin head crests & clawed bipedal stance."
     },
     {
       "id": "parasaur",
       "kind": "character",
-      "source": "models/dinos_herbivores.py",
+      "source": "models/ai-raw/parasaur.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 2.35,
       "flatShading": false,
-      "maxTriangles": 6200,
-      "maxBytes": 780000,
+      "decimateRatio": 0.24,
+      "maxTriangles": 12500,
+      "maxBytes": 4194304,
       "maxMaterials": 6,
       "params": {
-        "variant": "parasaur"
+        "maxTextureSize": 1024,
+        "primaryMeshName": "Dino_Body",
+        "minIslandFraction": 0.005
       },
-      "styleNotes": "Iconic swept-back tubular head crest, olive-jade body (#56824C) with flush contoured warm ochre-gold dorsal ridge (#DDA93A), pale cream belly (#DED4AE), broad saddle-ready back, sturdy hind legs, long tapered tail."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR Parasaur facing -Y: swept-back terracotta crest, mottled olive-ochre scaly hide & sturdy quadruped stance."
     },
     {
       "id": "trike",
       "kind": "character",
-      "source": "models/dinos_herbivores.py",
+      "source": "models/ai-raw/trike.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 2.65,
       "flatShading": false,
-      "exportAnimations": true,
-      "requiredAnimations": ["Charge"],
-      "maxTriangles": 7000,
-      "maxBytes": 860000,
+      "decimateRatio": 0.24,
+      "maxTriangles": 12500,
+      "maxBytes": 4194304,
       "maxMaterials": 6,
       "params": {
-        "variant": "trike"
+        "maxTextureSize": 1024,
+        "primaryMeshName": "Dino_Body",
+        "minIslandFraction": 0.005
       },
-      "styleNotes": "Armored stocky quadruped: wide scalloped bone frill edged with ivory studs, 2 long brow horns + 1 nasal horn (#F2E8CC), terracotta-ochre hide (#9A5A3A) with flush dark slate ridge, 4 stout pillar legs & Charge glTF animation."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR Triceratops facing -Y: studded bone frill, 3 ivory horns, weathered rust-terracotta hide & sturdy pillar legs."
     },
     {
       "id": "raptor",
       "kind": "character",
-      "source": "models/dinos_predators.py",
+      "source": "models/ai-raw/raptor.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 1.85,
       "flatShading": false,
-      "exportAnimations": true,
-      "requiredAnimations": ["Stride"],
-      "maxTriangles": 6000,
-      "maxBytes": 780000,
+      "decimateRatio": 0.24,
+      "maxTriangles": 12500,
+      "maxBytes": 4194304,
       "maxMaterials": 6,
       "params": {
-        "variant": "raptor"
+        "maxTextureSize": 1024,
+        "primaryMeshName": "Dino_Body",
+        "minIslandFraction": 0.005
       },
-      "styleNotes": "Sleek horizontal sprinting theropod: deep crimson body (#7C3644) with dorsal tiger markings, vibrant sunset-orange head feathers & tail plume (#FA922E), curved ivory sickle claws & looped Stride glTF animation."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR feathered Raptor facing -Y: crimson tiger-striped hide, sunset-orange plumage & curved sickle claws."
     },
     {
       "id": "trex",
       "kind": "character",
-      "source": "models/dinos_predators.py",
+      "source": "models/ai-raw/trex.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 4.8,
       "flatShading": false,
-      "exportAnimations": true,
-      "requiredAnimations": ["Roar"],
-      "maxTriangles": 7500,
-      "maxBytes": 900000,
+      "decimateRatio": 0.28,
+      "maxTriangles": 14000,
+      "maxBytes": 4194304,
       "maxMaterials": 6,
       "params": {
-        "variant": "trex"
+        "maxTextureSize": 1024,
+        "primaryMeshName": "Dino_Body",
+        "minIslandFraction": 0.005
       },
-      "styleNotes": "Towering apex predator with welded single-material sub-meshes: massive blocky skull, articulated Dino_Jaw with ivory fangs (#E6DCB8), fiery amber eyes (#FFA628), moss-olive hide (#3D5630), tan osteoderms & Roar glTF animation."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR Tyrannosaurus Rex facing -Y: massive scarred skull with ivory fangs, fiery amber eyes, olive-moss scaled hide with tan osteoderms, muscular hind legs & balanced tail."
     },
     {
       "id": "pteranodon",
       "kind": "character",
-      "source": "models/dinos_expanded.py",
+      "source": "models/ai-raw/pteranodon.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 1.45,
       "flatShading": false,
-      "exportAnimations": true,
-      "requiredAnimations": ["WingFlap"],
-      "maxTriangles": 5000,
-      "maxBytes": 720000,
+      "decimateRatio": 0.24,
+      "maxTriangles": 12500,
+      "maxBytes": 4194304,
       "maxMaterials": 6,
       "params": {
-        "variant": "pteranodon"
+        "maxTextureSize": 1024,
+        "primaryMeshName": "Dino_Body",
+        "minIslandFraction": 0.005
       },
-      "styleNotes": "Iconic coastal sky flyer facing -Y: slate-teal body (#4A6F76), swept crimson head crest (#C84B32), long ochre spear beak (#DFA83E), articulated Dino_WingL/Dino_WingR with amber membrane (#C28C4E) & WingFlap glTF animation."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR coastal Pteranodon facing -Y: swept crimson head crest, veined amber patagium wings & slate-teal body."
     },
     {
       "id": "stego",
       "kind": "character",
-      "source": "models/dinos_expanded.py",
+      "source": "models/ai-raw/stego.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 2.85,
       "flatShading": false,
-      "maxTriangles": 6800,
-      "maxBytes": 850000,
+      "decimateRatio": 0.24,
+      "maxTriangles": 12500,
+      "maxBytes": 4194304,
       "maxMaterials": 6,
       "params": {
-        "variant": "stego"
+        "maxTextureSize": 1024,
+        "primaryMeshName": "Dino_Body",
+        "minIslandFraction": 0.005
       },
-      "styleNotes": "Arched-spine armored Stegosaurus facing -Y: olive-sage hide (#557448), twin alternating rows of tall crimson-ochre diamond dorsal plates (#B85334/#DF9D3A), low beaked head, tall hind legs & 4-spike ivory thagomizer tail."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR Stegosaurus facing -Y: sculpted olive-sage hide, twin alternating rows of veined burnt-ochre dorsal plates & 4-spike thagomizer tail."
     },
     {
       "id": "anky",
       "kind": "character",
-      "source": "models/dinos_expanded.py",
+      "source": "models/ai-raw/anky.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 1.75,
       "flatShading": false,
-      "maxTriangles": 6800,
-      "maxBytes": 850000,
+      "decimateRatio": 0.24,
+      "maxTriangles": 12500,
+      "maxBytes": 4194304,
       "maxMaterials": 6,
       "params": {
-        "variant": "anky"
+        "maxTextureSize": 1024,
+        "primaryMeshName": "Dino_Body",
+        "minIslandFraction": 0.005
       },
-      "styleNotes": "Heavily armored Ankylosaurus facing -Y: rust-iron hide (#7E4E38), wide charcoal dorsal carapace (#4C535A), flaring lateral ivory bone spikes (#EAE0C4), horned triangular skull & heavy fused bony tail club."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR Ankylosaurus facing -Y: armored osteoderm carapace, lateral ivory bone spikes & heavy fused tail club."
     },
     {
       "id": "carno",
       "kind": "character",
-      "source": "models/dinos_expanded.py",
+      "source": "models/ai-raw/carno.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 3.15,
       "flatShading": false,
-      "maxTriangles": 6800,
-      "maxBytes": 850000,
+      "decimateRatio": 0.24,
+      "maxTriangles": 12500,
+      "maxBytes": 4194304,
       "maxMaterials": 6,
       "params": {
-        "variant": "carno"
+        "maxTextureSize": 1024,
+        "primaryMeshName": "Dino_Body",
+        "minIslandFraction": 0.005
       },
-      "styleNotes": "Stocky crimson bull-horned Carnotaurus facing -Y: deep rust-crimson hide (#8C332B), stout bulldog snout with articulated Dino_Jaw, twin curved ivory brow horns (#ECE2C4), vestigial stubby arms & long sprinter legs."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR bull-horned Carnotaurus facing -Y: crimson tiger-striped scaly hide, stout jaws, twin brow horns & sprinter legs."
     },
     {
       "id": "megalodon",
       "kind": "character",
-      "source": "models/dinos_expanded.py",
+      "source": "models/ai-raw/megalodon.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 2.1,
       "flatShading": false,
-      "maxTriangles": 5500,
-      "maxBytes": 750000,
+      "decimateRatio": 0.24,
+      "maxTriangles": 12500,
+      "maxBytes": 4194304,
       "maxMaterials": 6,
       "params": {
-        "variant": "megalodon"
+        "maxTextureSize": 1024,
+        "primaryMeshName": "Dino_Body",
+        "minIslandFraction": 0.005
       },
-      "styleNotes": "Prehistoric apex ocean shark facing -Y: torpedo slate-blue dorsal hide (#435C6E), silver-white belly (#CBD6DC), towering dorsal fin, broad pectoral fins, 5 dark gill slits, articulated Dino_Jaw with triangular ivory teeth & crescent tail."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR Megalodon apex shark facing -Y: battle-scarred slate-grey dorsal skin, pale countershaded belly, gill slits & serrated jaws."
     },
     {
       "id": "alien-obelisk",
       "kind": "environment",
-      "source": "models/landmarks.py",
+      "source": "models/ai-raw/alien-obelisk.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 24.0,
       "flatShading": false,
-      "maxTriangles": 6500,
-      "maxBytes": 820000,
+      "decimateRatio": 0.28,
+      "maxTriangles": 14000,
+      "maxBytes": 4194304,
       "maxMaterials": 5,
       "params": {
-        "variant": "alien-obelisk"
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.0,
+        "roughnessScale": 0.88
       },
-      "styleNotes": "Hexagonal stepped basalt Tribute Pedestal with 6 outward-tilted angled plaza monoliths at y=0, floating gunmetal faceted spire (#33424F) with tapered Relic ribs, split upper wings, and exposed glowing crystalline emerald-cyan plasma core (#2EE8B8). Zero baked rings (animated rings rendered at runtime)."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR Ancient Relic Obelisk: weathered gunmetal sci-fi monolith floating above hexagonal basalt tribute pedestal with glowing emerald plasma crystal core."
     },
     {
       "id": "supply-beacon",
@@ -201,7 +240,7 @@
       "targetHeight": 2.3,
       "flatShading": false,
       "maxTriangles": 4200,
-      "maxBytes": 620000,
+      "maxBytes": 1572864,
       "maxMaterials": 5,
       "params": {
         "variant": "supply-beacon"
@@ -216,7 +255,7 @@
       "targetHeight": 1.05,
       "flatShading": false,
       "maxTriangles": 3200,
-      "maxBytes": 560000,
+      "maxBytes": 1572864,
       "maxMaterials": 5,
       "params": {
         "variant": "field-journal"
@@ -226,47 +265,57 @@
     {
       "id": "campfire",
       "kind": "prop",
-      "source": "models/structures.py",
+      "source": "models/ai-raw/campfire.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 0.72,
       "flatShading": false,
-      "maxTriangles": 3400,
-      "maxBytes": 580000,
+      "decimateRatio": 0.24,
+      "maxTriangles": 12000,
+      "maxBytes": 4194304,
       "maxMaterials": 5,
       "params": {
-        "variant": "campfire"
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.002
       },
-      "styleNotes": "Ring of 10 rugged grey beach stones (#6C757D), crossed charred timber logs (#5A3E2B), glowing ember bed (#D43A12), and stylized layered flame tongues (CampfireFlameOuter, CampfireFlameInner)."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR beach Campfire: ring of weathered coastal cobbles, charred split timber teepee logs & glowing ash ember bed (layered animated bloom flames attached at runtime)."
     },
     {
       "id": "thatch-hut",
       "kind": "environment",
-      "source": "models/structures.py",
+      "source": "models/ai-raw/thatch-hut.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 3.3,
       "flatShading": false,
-      "maxTriangles": 6200,
-      "maxBytes": 800000,
+      "decimateRatio": 0.28,
+      "maxTriangles": 14000,
+      "maxBytes": 4194304,
       "maxMaterials": 5,
       "params": {
-        "variant": "thatch-hut"
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005
       },
-      "styleNotes": "Classic Primal Survival beach shelter: raised lashed timber foundation (#7E5636), corner beams & braces, muted warm straw thatch walls (#B8985A) tuned for night firelight without yellow blowout, overhanging shaggy eaves & cozy bedroll."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR beach Thatch Hut: lashed driftwood posts, weathered woven straw thatch walls & shaggy eaves."
     },
     {
       "id": "wood-shelter",
       "kind": "environment",
-      "source": "models/structures.py",
+      "source": "models/ai-raw/wood-shelter.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 3.45,
       "flatShading": false,
-      "maxTriangles": 6500,
-      "maxBytes": 820000,
+      "decimateRatio": 0.28,
+      "maxTriangles": 14000,
+      "maxBytes": 4194304,
       "maxMaterials": 5,
       "params": {
-        "variant": "wood-shelter"
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "preRotationDeg": [0, 0, 180]
       },
-      "styleNotes": "Notched horizontal log timber cabin (#7D5636) on elevated pole porch deck with front steps, open plank door (#9E7044), side window, sloped timber shingle roof (#64442A) & forged iron brackets."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR notched-log Wood Shelter cabin on raised timber porch deck with plank door, side window & weathered shingle roof."
     },
     {
       "id": "storage-box",
@@ -276,7 +325,7 @@
       "targetHeight": 0.85,
       "flatShading": false,
       "maxTriangles": 3400,
-      "maxBytes": 540000,
+      "maxBytes": 1572864,
       "maxMaterials": 5,
       "params": {
         "variant": "storage-box"
@@ -291,7 +340,7 @@
       "targetHeight": 0.56,
       "flatShading": false,
       "maxTriangles": 2600,
-      "maxBytes": 460000,
+      "maxBytes": 1572864,
       "maxMaterials": 4,
       "params": {
         "variant": "mortar-pestle"
@@ -301,107 +350,124 @@
     {
       "id": "refining-forge",
       "kind": "prop",
-      "source": "models/stations_metal.py",
+      "source": "models/ai-raw/refining-forge.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 2.15,
       "flatShading": false,
-      "maxTriangles": 4500,
-      "maxBytes": 660000,
+      "decimateRatio": 0.28,
+      "maxTriangles": 14000,
+      "maxBytes": 4194304,
       "maxMaterials": 5,
       "params": {
-        "variant": "refining-forge"
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.004,
+        "preRotationDeg": [0, 0, 180]
       },
-      "styleNotes": "Conical mortared stone-and-clay kiln smelter (#6B7279/#926A48) with forged iron bands (#464F59), side wooden bellows & glowing molten coal firemouth (#FF6A14) facing -Y."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR brick-and-stone Refining Forge smelter with riveted wrought-iron bands, chimney flue & glowing crucible firemouth."
     },
     {
       "id": "smithy",
       "kind": "prop",
-      "source": "models/stations_metal.py",
+      "source": "models/ai-raw/smithy.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 1.45,
       "flatShading": false,
-      "maxTriangles": 4800,
-      "maxBytes": 680000,
+      "decimateRatio": 0.28,
+      "maxTriangles": 14000,
+      "maxBytes": 4194304,
       "maxMaterials": 5,
       "params": {
-        "variant": "smithy"
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.004
       },
-      "styleNotes": "Heavy timber blacksmith workbench (#825A36/#5C3C22) topped with forged iron horn anvil (#454F5A), polished steel face (#9AA8B6), hammer, glowing hot ingot (#F28422) & rear tool rack."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR timber blacksmith Smithy workbench with forged iron anvil, leather bellows, stacked metal ingots, hammer & tongs."
     },
     {
       "id": "palm-tree",
       "kind": "environment",
-      "source": "models/structures.py",
+      "source": "models/trees_speedtree.py",
       "pivot": "bottom-center",
       "targetHeight": 7.4,
       "flatShading": false,
-      "maxTriangles": 4200,
-      "maxBytes": 620000,
+      "maxTriangles": 4500,
+      "maxBytes": 2097152,
       "maxMaterials": 4,
+      "doubleSidedMaterials": ["PalmFrondMat"],
       "params": {
         "variant": "palm-tree"
       },
-      "styleNotes": "Gently curved segmented tropical trunk (#8A6340), 3 brown coconuts beneath crown (#5E3E28), 9 arching serrated emerald palm fronds (#3D8430, #5AA642)."
+      "styleNotes": "Photorealistic SpeedTree-style coastal coconut palm: S-curved ringed PBR bark trunk, flared sandy root base, 4 dark coconuts & 16 curved V-folded alpha-cutout fronds."
     },
     {
       "id": "jungle-tree",
       "kind": "environment",
-      "source": "models/structures.py",
+      "source": "models/trees_speedtree.py",
       "pivot": "bottom-center",
       "targetHeight": 9.2,
       "flatShading": false,
-      "maxTriangles": 4800,
-      "maxBytes": 660000,
+      "maxTriangles": 4500,
+      "maxBytes": 2097152,
       "maxMaterials": 4,
+      "doubleSidedMaterials": ["JungleCanopyMat"],
       "params": {
         "variant": "jungle-tree"
       },
-      "styleNotes": "Twisted mossy tropical hardwood trunk (#6B523B) with 4 flared buttress roots flush on y=0, 4 spreading upper boughs, and layered multi-tier broadleaf emerald canopy (#2B622D, #3F8436, #5EA645)."
+      "styleNotes": "Photorealistic SpeedTree-style rainforest hardwood tree: gnarled mossy PBR bark trunk, 5 buttress roots, 5 limbs, 10 boughs & 48 layered alpha-cutout broadleaf canopy clusters."
     },
     {
       "id": "island-boulder",
       "kind": "environment",
-      "source": "models/structures.py",
+      "source": "models/ai-raw/island-boulder.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 2.1,
       "flatShading": false,
-      "maxTriangles": 3200,
-      "maxBytes": 520000,
+      "decimateRatio": 0.06,
+      "maxTriangles": 4200,
+      "maxBytes": 2621440,
       "maxMaterials": 4,
       "params": {
-        "variant": "island-boulder"
+        "maxTextureSize": 512,
+        "minIslandFraction": 0.005
       },
-      "styleNotes": "Chunky multifaceted weathered coastal slate rock boulder (#6B747C) seated flush on y=0 with lighter limestone ridge facets (#929082) and subtle flint-ochre strata (#9C7E5A)."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR stratified coastal slate boulder with weathered moss crevices and natural rocky fractures."
     },
     {
       "id": "berry-bush",
       "kind": "environment",
-      "source": "models/structures.py",
+      "source": "models/trees_speedtree.py",
       "pivot": "bottom-center",
       "targetHeight": 1.15,
       "flatShading": false,
-      "maxTriangles": 3600,
-      "maxBytes": 580000,
-      "maxMaterials": 5,
+      "maxTriangles": 4500,
+      "maxBytes": 2097152,
+      "maxMaterials": 4,
+      "doubleSidedMaterials": ["BushFoliageMat"],
       "params": {
         "variant": "berry-bush"
       },
-      "styleNotes": "Layered dark-green (#2D6B2C) and sunlit emerald (#4C963A) tropical shrub clusters over woody stems (#5E452F), studded cleanly with Crimson Berry (#E03A4A) and Sapphire Berry (#4A6DF0) clusters."
+      "styleNotes": "Photorealistic SpeedTree-style tropical berry bush: woody forked stems seated on y=0, 18 curved alpha-cutout broadleaf foliage clusters & 18 glossy Crimson (#D82E3E) and Sapphire (#3B66E8) berry clusters."
     },
     {
       "id": "stone-pick",
       "kind": "prop",
-      "source": "models/tools.py",
-      "pivot": "preserve",
-      "targetHeight": 0.56,
+      "source": "models/ai-raw/stone-pick.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.52,
       "flatShading": false,
-      "maxTriangles": 2400,
-      "maxBytes": 420000,
+      "decimateRatio": 0.24,
+      "maxTriangles": 12000,
+      "maxBytes": 4194304,
       "maxMaterials": 4,
       "params": {
-        "variant": "stone-pick"
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "preRotationDeg": [0, 0, 90]
       },
-      "styleNotes": "Primitive Primal Survival Stone Pick centered at grip near origin: curved driftwood handle (#7A5434), rawhide fiber cross-lashing (#CCA974), sharp chipped flint-slate pick blade (#76808A) pointing forward (-Y Blender / +Z glTF)."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR primitive Stone Pick: driftwood haft, rawhide fiber cross-lashing & knapped chipped flint pick blade pointing forward (-Y)."
     },
     {
       "id": "stone-hatchet",
@@ -411,7 +477,7 @@
       "targetHeight": 0.54,
       "flatShading": false,
       "maxTriangles": 2400,
-      "maxBytes": 420000,
+      "maxBytes": 1572864,
       "maxMaterials": 4,
       "params": {
         "variant": "stone-hatchet"
@@ -426,7 +492,7 @@
       "targetHeight": 0.58,
       "flatShading": false,
       "maxTriangles": 2400,
-      "maxBytes": 420000,
+      "maxBytes": 1572864,
       "maxMaterials": 4,
       "params": {
         "variant": "metal-pick"
@@ -441,7 +507,7 @@
       "targetHeight": 0.56,
       "flatShading": false,
       "maxTriangles": 2400,
-      "maxBytes": 420000,
+      "maxBytes": 1572864,
       "maxMaterials": 4,
       "params": {
         "variant": "metal-hatchet"
@@ -456,7 +522,7 @@
       "targetMaxExtent": 1.38,
       "flatShading": false,
       "maxTriangles": 2400,
-      "maxBytes": 420000,
+      "maxBytes": 1572864,
       "maxMaterials": 4,
       "params": {
         "variant": "wooden-spear"
@@ -471,7 +537,7 @@
       "targetHeight": 0.56,
       "flatShading": false,
       "maxTriangles": 2400,
-      "maxBytes": 420000,
+      "maxBytes": 1572864,
       "maxMaterials": 4,
       "params": {
         "variant": "wooden-club"
@@ -486,7 +552,7 @@
       "targetHeight": 0.36,
       "flatShading": false,
       "maxTriangles": 2600,
-      "maxBytes": 440000,
+      "maxBytes": 1572864,
       "maxMaterials": 4,
       "params": {
         "variant": "slingshot"
@@ -496,17 +562,21 @@
     {
       "id": "tranq-bow",
       "kind": "prop",
-      "source": "models/tools.py",
-      "pivot": "preserve",
+      "source": "models/ai-raw/tranq-bow.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
+      "pivot": "center",
       "targetHeight": 0.86,
       "flatShading": false,
-      "maxTriangles": 3200,
-      "maxBytes": 500000,
+      "decimateRatio": 0.24,
+      "maxTriangles": 12000,
+      "maxBytes": 4194304,
       "maxMaterials": 5,
       "params": {
-        "variant": "tranq-bow"
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.003,
+        "preRotationDeg": [0, 0, 90]
       },
-      "styleNotes": "Curved cedar recurve bow (#8D5632) with leather grip (#C69F68), taut sinew bowstring (#DDD4BE), and knocked Sedative arrow with crimson fletching (#D94B38) and glowing toxic-green arrowhead (#48F058) pointing -Y."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR carved hardwood recurve Tranq Bow with leather grip wrap, knocked Sedative arrow pointing forward (-Y) & taut sinew bowstring."
     },
     {
       "id": "torch-item",
@@ -516,7 +586,7 @@
       "targetHeight": 0.62,
       "flatShading": false,
       "maxTriangles": 2800,
-      "maxBytes": 480000,
+      "maxBytes": 1572864,
       "maxMaterials": 5,
       "params": {
         "variant": "torch-item"
@@ -531,7 +601,7 @@
       "targetHeight": 0.42,
       "flatShading": false,
       "maxTriangles": 2600,
-      "maxBytes": 440000,
+      "maxBytes": 1572864,
       "maxMaterials": 4,
       "params": {
         "variant": "bola-item"

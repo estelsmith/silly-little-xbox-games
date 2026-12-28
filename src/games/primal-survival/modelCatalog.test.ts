@@ -48,12 +48,11 @@ describe("PrimalModelCatalog", () => {
       expect(spec?.bounds.depth).toBeGreaterThan(0);
     }
 
-    // Verify compiled glTF keyframe animations on hero dinos
-    expect(catalog.getAnimationNames("trex")).toContain("Roar");
-    expect(catalog.getAnimationNames("dilophosaur")).toContain("FrillFlare");
-    expect(catalog.getAnimationNames("pteranodon")).toContain("WingFlap");
-    expect(catalog.getAnimationNames("raptor")).toContain("Stride");
-    expect(catalog.getAnimationNames("trike")).toContain("Charge");
+    // Verify compiled glTF animation metadata stays well-formed (supports both keyframed and 0-animation Hunyuan3D models)
+    for (const id of PRIMAL_MODEL_IDS) {
+      const spec = catalog.getAssetSpec(id);
+      expect(catalog.getAnimationNames(id)).toEqual(spec?.animations ?? []);
+    }
     expect(catalog.getAnimationNames("dodo")).toEqual([]);
     expect(catalog.getAnimationNames("unknown-id" as PrimalModelId)).toEqual([]);
 
@@ -144,7 +143,7 @@ describe("PrimalModelCatalog", () => {
         expect(mat?.albedoColor.r).toBeGreaterThanOrEqual(0.11);
         expect(mat?.albedoColor.g).toBeGreaterThanOrEqual(0.14);
         expect(mat?.albedoColor.b).toBeGreaterThanOrEqual(0.19);
-        expect(mat?.environmentIntensity).toBeCloseTo(1.2, 2);
+        expect(mat?.environmentIntensity).toBeCloseTo(1.22, 2);
         // Pure emissive crystal/plasma materials stay untouched
         expect(emMat?.roughness).toBeCloseTo(0.15, 5);
       } else {
@@ -480,7 +479,7 @@ describe("PrimalModelCatalog", () => {
       expect(pbr?.metallic).toBe(1);
       expect(pbr?.roughness).toBe(1);
       expect(pbr?.environmentIntensity).toBeGreaterThanOrEqual(1.05);
-      expect(pbr?.environmentIntensity).toBeLessThanOrEqual(1.2);
+      expect(pbr?.environmentIntensity).toBeLessThanOrEqual(1.22);
       if (id === "thatch-hut") {
         expect(pbr?.albedoColor.r).toBeLessThanOrEqual(0.841);
       }
@@ -747,6 +746,110 @@ describe("PrimalModelCatalog", () => {
     for (const tex of createdTextures) {
       tex.dispose();
     }
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.textures.filter((t) => t !== scene.environmentBRDFTexture)).toHaveLength(0);
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("preserves single-mesh Hunyuan3D KTX2-style PBRMaterials (albedo, ORM metallic, bump, ambient) with 0 animationGroups and crisp IBL (1.12 organic / 1.22 metallic)", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const createdTextures: RawTexture[] = [];
+    const matsByUrl = new Map<string, PBRMaterial>();
+
+    const makeDummyTex = (name: string): RawTexture => {
+      const tex = RawTexture.CreateRGBATexture(new Uint8Array([180, 160, 140, 255]), 1, 1, scene);
+      tex.name = name;
+      createdTextures.push(tex);
+      return tex;
+    };
+
+    const hunyuanLoader = vi.fn((source: string | ArrayBufferView, targetScene: Scene) => {
+      const srcStr = typeof source === "string" ? source : "buf";
+      const pbr = new PBRMaterial("Material_0", targetScene);
+      pbr.albedoTexture = makeDummyTex(`ktx2-albedo-${srcStr}`);
+      pbr.metallicTexture = makeDummyTex(`ktx2-orm-${srcStr}`);
+      pbr.bumpTexture = makeDummyTex(`ktx2-normal-${srcStr}`);
+      pbr.ambientTexture = makeDummyTex(`ktx2-ao-${srcStr}`);
+      pbr.albedoColor = new Color3(1, 1, 1);
+      pbr.metallic = 1;
+      pbr.roughness = 1;
+      pbr.useRoughnessFromMetallicTextureGreen = true;
+      pbr.useMetallnessFromMetallicTextureBlue = true;
+      pbr.useAmbientOcclusionFromMetallicTextureRed = true;
+      matsByUrl.set(srcStr, pbr);
+
+      const sourceMesh = new Mesh("Dino_Body", targetScene);
+      sourceMesh.material = pbr;
+      sourceMesh.isPickable = true;
+      targetScene.removeMesh(sourceMesh);
+
+      const container = {
+        materials: [pbr],
+        meshes: [sourceMesh],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const rootNode = new TransformNode(nameFn("__root__"), targetScene);
+          const inst = sourceMesh.createInstance(nameFn("Dino_Body"));
+          inst.parent = rootNode;
+          return {
+            rootNodes: [rootNode],
+            animationGroups: [],
+            dispose: () => {
+              inst.dispose();
+              rootNode.dispose();
+            },
+          };
+        },
+        dispose: () => {
+          sourceMesh.dispose();
+          pbr.dispose();
+        },
+      } as unknown as AssetContainer;
+      return Promise.resolve(container);
+    });
+
+    const catalog = new PrimalModelCatalog(scene, { loader: hunyuanLoader });
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+
+    expect(catalog.getLoadedCount()).toBe(35);
+
+    for (const id of PRIMAL_MODEL_IDS) {
+      const spec = catalog.getAssetSpec(id);
+      const pbr = spec ? matsByUrl.get(spec.url) : undefined;
+      expect(pbr, id).toBeInstanceOf(PBRMaterial);
+      expect(pbr?.albedoTexture, id).not.toBeNull();
+      expect(pbr?.metallicTexture, id).not.toBeNull();
+      expect(pbr?.bumpTexture, id).not.toBeNull();
+      expect(pbr?.ambientTexture, id).not.toBeNull();
+      expect(pbr?.metallic, id).toBe(1);
+      expect(pbr?.roughness, id).toBe(1);
+      expect(pbr?.maxSimultaneousLights, id).toBe(4);
+      expect(pbr?.unlit, id).toBe(false);
+      expect(pbr?.isFrozen, id).toBe(false);
+      expect(pbr?.environmentIntensity, id).toBeCloseTo(
+        METALLIC_LANDMARKS.has(id) ? 1.22 : 1.12,
+        2,
+      );
+    }
+
+    // Single-mesh Hunyuan3D instances with 0 animationGroups instantiate and dispose cleanly
+    for (const id of ["trex", "alien-obelisk", "stone-pick", "tranq-bow"] as const) {
+      const inst = catalog.instantiate(id, { namePrefix: `hunyuan-${id}` });
+      expect(inst).not.toBeNull();
+      expect(inst?.animationGroups).toEqual([]);
+      expect(inst?.root.getChildMeshes(false)).toHaveLength(1);
+      expect(inst?.root.getChildMeshes(false)[0]?.isPickable).toBe(false);
+      inst?.dispose();
+    }
+
+    catalog.dispose();
+    for (const tex of createdTextures) {
+      tex.dispose();
+    }
+    expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
     expect(scene.textures.filter((t) => t !== scene.environmentBRDFTexture)).toHaveLength(0);
     scene.dispose();

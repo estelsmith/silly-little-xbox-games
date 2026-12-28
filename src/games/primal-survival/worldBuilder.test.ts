@@ -5,9 +5,12 @@ import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
 import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
 import { PointLight } from "@babylonjs/core/Lights/pointLight";
 import { ShadowGenerator } from "@babylonjs/core/Lights/Shadows/shadowGenerator";
+import { MaterialDefines } from "@babylonjs/core/Materials/materialDefines";
 import { ImageProcessingConfiguration } from "@babylonjs/core/Materials/imageProcessingConfiguration";
 import { Material } from "@babylonjs/core/Materials/material";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import { RawTexture } from "@babylonjs/core/Materials/Textures/rawTexture";
+import type { UniformBuffer } from "@babylonjs/core/Materials/uniformBuffer";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
@@ -33,7 +36,11 @@ import type {
   StructureTier,
   WeatherKind,
 } from "./types.ts";
-import { PrimalWorldBuilder } from "./worldBuilder.ts";
+import {
+  computeSkyDomeBlend,
+  PrimalTerrainSplatPlugin,
+  PrimalWorldBuilder,
+} from "./worldBuilder.ts";
 import {
   ARTIFACT_CAVE_SPEC,
   FIELD_JOURNALS,
@@ -373,12 +380,26 @@ describe("PrimalWorldBuilder", () => {
     expect(scene.environmentTexture).not.toBeNull();
     expect(scene.environmentIntensity).toBeGreaterThan(0.5);
 
-    // ACES Filmic tone mapping configured on scene.imageProcessingConfiguration
+    // ACES Filmic tone mapping + vignette configured on scene.imageProcessingConfiguration (DefaultRenderingPipeline & SSAO2 skipped safely in NullEngine)
     const ip = scene.imageProcessingConfiguration;
     expect(ip.toneMappingEnabled).toBe(true);
     expect(ip.toneMappingType).toBe(ImageProcessingConfiguration.TONEMAPPING_ACES);
-    expect(ip.contrast).toBeCloseTo(1.24, 2);
-    expect(ip.exposure).toBeCloseTo(1.08, 2);
+    expect(ip.contrast).toBeCloseTo(1.14, 2);
+    expect(ip.exposure).toBeCloseTo(1.28, 2);
+    expect(ip.vignetteEnabled).toBe(true);
+    expect(ip.vignetteWeight).toBeCloseTo(1.15, 2);
+    expect(ip.vignetteStretch).toBeCloseTo(0.3, 2);
+    expect(world.hasSsaoPipeline()).toBe(false);
+    expect(world.hasRenderingPipeline()).toBe(false);
+    const pipeCfg = world.getRenderingPipelineConfig();
+    expect(pipeCfg.bloomThreshold).toBeCloseTo(0.66, 2);
+    expect(pipeCfg.bloomWeight).toBeCloseTo(0.44, 2);
+    expect(pipeCfg.bloomKernel).toBe(64);
+    expect(pipeCfg.bloomScale).toBeCloseTo(0.25, 2);
+    expect(pipeCfg.fxaaEnabled).toBe(true);
+    expect(pipeCfg.vignetteEnabled).toBe(true);
+    expect(pipeCfg.vignetteWeight).toBeCloseTo(1.15, 2);
+    expect(pipeCfg.vignetteStretch).toBeCloseTo(0.3, 2);
 
     // ShadowGenerator safely skipped in headless NullEngine, while add/removeShadowCaster remain safe no-ops
     expect(world.hasShadowGenerator()).toBe(false);
@@ -406,25 +427,31 @@ describe("PrimalWorldBuilder", () => {
     expect(terrainMat.maxSimultaneousLights).toBe(4);
     expect(terrainMat.isFrozen).toBe(false);
 
-    // Single-mesh distance-filtered ThinInstance ground cover (smooth rounded 8-tri pebbles/shells, alpha-cutout meadow grass, driftwood), billboard clouds (32), sun corona, starfield (160)
+    // Single-mesh distance-filtered ThinInstance ground cover (smooth rounded 8-tri pebbles/shells, ~2,200-anchor meadow grass, driftwood), dual-layer sky dome (ZERO flat cloud cards!), sun corona, starfield (160)
     const pebbles = scene.getMeshByName("primal-beach-pebbles");
     const grassMesh = scene.getMeshByName("primal-grass-tufts");
     const driftwood = scene.getMeshByName("primal-beach-driftwood");
-    const clouds = scene.getMeshByName("primal-clouds");
+    const skyBase = scene.getMeshByName("primal-sky-dome-base");
+    const skyBlend = scene.getMeshByName("primal-sky-dome-blend");
     const sunCorona = scene.getMeshByName("primal-sun-corona");
     const starfield = scene.getMeshByName("primal-starfield");
+    expect(scene.getMeshByName("primal-clouds")).toBeNull();
+    expect(skyBase).toBeInstanceOf(Mesh);
+    expect(skyBlend).toBeInstanceOf(Mesh);
+    expect(skyBase?.infiniteDistance).toBe(true);
+    expect(skyBlend?.infiniteDistance).toBe(true);
     expect(pebbles instanceof Mesh ? pebbles.thinInstanceCount : 0).toBeGreaterThanOrEqual(150);
     expect(pebbles instanceof Mesh ? pebbles.getTotalIndices() / 3 : 0).toBe(8);
     expect(grassMesh).toBeInstanceOf(Mesh);
     for (const q of ["nw", "ne", "sw", "se"]) {
       expect(scene.getMeshByName(`primal-grass-tufts-${q}`)).toBeNull();
     }
-    expect(grassMesh instanceof Mesh ? grassMesh.thinInstanceCount : 0).toBeGreaterThanOrEqual(200);
-    expect(grassMesh instanceof Mesh ? grassMesh.thinInstanceCount : 0).toBeLessThan(760);
+    expect(world.getTotalGrassTuftAnchorCount()).toBeGreaterThanOrEqual(6000);
+    expect(grassMesh instanceof Mesh ? grassMesh.thinInstanceCount : 0).toBeGreaterThanOrEqual(
+      1200,
+    );
+    expect(grassMesh instanceof Mesh ? grassMesh.thinInstanceCount : 0).toBeLessThan(6401);
     expect(driftwood instanceof Mesh ? driftwood.thinInstanceCount : 0).toBeGreaterThanOrEqual(15);
-    expect(clouds instanceof Mesh ? clouds.thinInstanceCount : 0).toBe(32);
-    expect(clouds instanceof Mesh ? clouds.getTotalVertices() : 0).toBe(4);
-    expect(clouds instanceof Mesh ? clouds.getTotalIndices() / 3 : 0).toBe(2);
     expect(sunCorona).toBeInstanceOf(Mesh);
     expect(starfield instanceof Mesh ? starfield.thinInstanceCount : 0).toBe(160);
     expect(starfield instanceof Mesh ? starfield.getTotalIndices() / 3 : 999).toBeLessThanOrEqual(
@@ -468,9 +495,9 @@ describe("PrimalWorldBuilder", () => {
       expect(foamPositions[4]).toBeCloseTo(WATER_Y + 0.085, 4);
     }
 
-    // Batched campfire embers, billboarded smoke & instanced soaring Pteranodons
+    // Batched HDR campfire ember spark billboards (14), billboarded smoke & instanced soaring Pteranodons
     const embersMesh = scene.getMeshByName("primal-campfire-embers");
-    expect(embersMesh instanceof Mesh ? embersMesh.thinInstanceCount : 0).toBe(10);
+    expect(embersMesh instanceof Mesh ? embersMesh.thinInstanceCount : 0).toBe(14);
     expect(scene.getMeshByName("primal-campfire-smoke-0")).toBeInstanceOf(InstancedMesh);
     expect(scene.getMeshByName("primal-ptera-body-0")).toBeInstanceOf(InstancedMesh);
 
@@ -525,7 +552,7 @@ describe("PrimalWorldBuilder", () => {
     expect(dayEnv).toBeGreaterThan(nightEnv);
     expect(hemiLight?.intensity ?? 1).toBeLessThanOrEqual(0.22);
 
-    // Night Campfire drives warm amber firelight (range 24, intensity <= 2.45) with ZERO setEnabled toggle
+    // Night Campfire drives warm golden-amber firelight (range 28, intensity <= 3.3) with ZERO setEnabled toggle
     const nightCampSnap: PrimalSnapshot = {
       ...baseSnap,
       timeMinutes: 1350,
@@ -539,9 +566,9 @@ describe("PrimalWorldBuilder", () => {
     expect(world.isCampfireLightEnabled()).toBe(true);
     expect(world.getActiveLightCount()).toBe(4);
     expect(world.getPointLightToggleGeneration()).toBe(1);
-    expect(campLight?.range).toBeCloseTo(24, 2);
-    expect(campLight?.intensity).toBeGreaterThanOrEqual(1.85);
-    expect(campLight?.intensity).toBeLessThanOrEqual(2.45);
+    expect(campLight?.range).toBeCloseTo(28, 2);
+    expect(campLight?.intensity).toBeGreaterThanOrEqual(2.55);
+    expect(campLight?.intensity).toBeLessThanOrEqual(3.3);
     expect(scene.getTransformNodeByName("primal-campfire-particles-root")?.isEnabled()).toBe(true);
 
     // Equipping Torch at night raises torchLight intensity (range 20, <= 1.90) with ZERO setEnabled toggle
@@ -557,16 +584,16 @@ describe("PrimalWorldBuilder", () => {
     expect(torchLight?.intensity).toBeGreaterThanOrEqual(1.4);
     expect(torchLight?.intensity).toBeLessThanOrEqual(1.9);
 
-    // Sweep multiple flicker phases at night to guarantee firelight NEVER exceeds caps (2.45 / 1.90)
+    // Sweep multiple flicker phases at night to guarantee firelight NEVER exceeds caps (3.3 / 1.90)
     for (let step = 0; step < 25; step += 1) {
       world.sync(nightTorchSnap, 3.6 + step * 0.13);
-      expect(campLight?.intensity ?? 0).toBeLessThanOrEqual(2.45);
+      expect(campLight?.intensity ?? 0).toBeLessThanOrEqual(3.3);
       expect(torchLight?.intensity ?? 0).toBeLessThanOrEqual(1.9);
     }
 
     // Midday sunlight attenuates campfireLight & torchLight gently
     world.sync({ ...nightTorchSnap, timeMinutes: 780 }, 7.0);
-    expect(campLight?.intensity).toBeLessThanOrEqual(0.8);
+    expect(campLight?.intensity).toBeLessThanOrEqual(1.0);
     expect(torchLight?.intensity).toBeLessThanOrEqual(0.5);
 
     // Move far away & unequip torch -> intensities drop to 0 while all 4 lights remain permanently enabled
@@ -1050,19 +1077,36 @@ describe("PrimalWorldBuilder", () => {
     expect(hemi).toBeInstanceOf(HemisphericLight);
     expect(sun).toBeInstanceOf(DirectionalLight);
 
-    // Morning & noon high-contrast daylight: crisp lower hemi (~0.42–0.44), bold warm sun (~1.88–1.95), tight +-42m frustum
+    // Morning, noon, sunset & night sunlit lighting: warm sandy bounce (hemi 0.48–0.52), bright sunlit highlights (sun 3.35–3.45), aerial perspective fog & tight +-42m frustum
     world.sync(baseSnap, 0.1);
-    expect(hemi?.intensity).toBeCloseTo(0.42, 2);
-    expect(sun?.intensity).toBeCloseTo(1.88, 2);
+    expect(hemi?.intensity).toBeCloseTo(0.48, 2);
+    expect(sun?.intensity).toBeCloseTo(3.35, 2);
+    if (hemi instanceof HemisphericLight) {
+      expect(hemi.groundColor.r).toBeCloseTo(0.47, 2);
+      expect(hemi.groundColor.g).toBeCloseTo(0.42, 2);
+      expect(hemi.groundColor.b).toBeCloseTo(0.3, 2);
+    }
+    expect(scene.fogStart).toBeCloseTo(56, 1);
+    expect(scene.fogEnd).toBeCloseTo(245, 1);
     if (sun instanceof DirectionalLight) {
-      expect(sun.shadowOrthoScale).toBe(0);
+      expect(sun.shadowOrthoScale).toBeCloseTo(0.12, 3);
       expect(sun.orthoLeft).toBe(-42);
       expect(sun.orthoRight).toBe(42);
     }
 
     world.sync({ ...baseSnap, timeMinutes: 780 }, 0.2);
-    expect(hemi?.intensity).toBeCloseTo(0.44, 2);
-    expect(sun?.intensity).toBeCloseTo(1.95, 2);
+    expect(hemi?.intensity).toBeCloseTo(0.52, 2);
+    expect(sun?.intensity).toBeCloseTo(3.45, 2);
+    expect(scene.fogStart).toBeCloseTo(58, 1);
+    expect(scene.fogEnd).toBeCloseTo(250, 1);
+
+    world.sync({ ...baseSnap, timeMinutes: 1095 }, 0.25);
+    expect(hemi?.intensity).toBeCloseTo(0.38, 2);
+    expect(sun?.intensity).toBeCloseTo(2.85, 2);
+
+    world.sync({ ...baseSnap, timeMinutes: 1230 }, 0.3);
+    expect(hemi?.intensity).toBeCloseTo(0.14, 2);
+    world.sync(baseSnap, 0.35);
 
     // Island-wide ThinInstance resource batches (palms, jungle trees, boulders, bushes) do NOT duplicate into directional shadow map
     expect(world.getStaticShadowCasterCount()).toBe(0);
@@ -1376,42 +1420,189 @@ describe("PrimalWorldBuilder", () => {
     engine.dispose();
   });
 
-  it("renders feathered volumetric billboard cumulus clouds with night alpha dimming and excludes Artifact Cave corridor from dense grass carpet", () => {
+  it("crossfades dual-layer 360° sky domes (day/dusk/night) with zero cutout cloud cards, validates PrimalTerrainSplatPlugin GLSL hooks & uv2 splat weights, and excludes Artifact Cave corridor from 2,200-clump grass carpet", () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const catalog = new PrimalModelCatalog(scene);
     const world = new PrimalWorldBuilder(scene, catalog);
     const baseSnap = createTestSnapshot({ timeMinutes: 780 });
 
-    // 1. Billboard cumulus clouds use 256x256 alpha-feathered RawTexture (disableLighting, disableDepthWrite, 2-tri quad × 32 instances = 64 tris)
-    const cloudMesh = scene.getMeshByName("primal-clouds");
-    const cloudMat = scene.getMaterialByName("primal-cloud-mat") as StandardMaterial | null;
-    expect(cloudMesh).toBeInstanceOf(Mesh);
-    expect(cloudMat).toBeInstanceOf(StandardMaterial);
-    expect(cloudMat?.disableLighting).toBe(true);
-    expect(cloudMat?.disableDepthWrite).toBe(true);
-    expect(cloudMat?.diffuseTexture?.name).toBe("primal-cumulus-cloud-tex");
-    expect(cloudMat?.diffuseTexture?.getSize().width).toBe(256);
-    expect(cloudMat?.useAlphaFromDiffuseTexture).toBe(true);
-    expect(cloudMesh instanceof Mesh ? cloudMesh.getTotalIndices() / 3 : 0).toBe(2);
-    expect(cloudMesh instanceof Mesh ? cloudMesh.thinInstanceCount : 0).toBe(32);
+    // 1. ZERO flat cutout cloud cards; dual-layer sky dome crossfades day <-> dusk <-> night smoothly
+    expect(scene.getMeshByName("primal-clouds")).toBeNull();
+    const skyBaseMesh = scene.getMeshByName("primal-sky-dome-base");
+    const skyBlendMesh = scene.getMeshByName("primal-sky-dome-blend");
+    const skyBaseMat = scene.getMaterialByName(
+      "primal-sky-dome-base-mat",
+    ) as StandardMaterial | null;
+    const skyBlendMat = scene.getMaterialByName(
+      "primal-sky-dome-blend-mat",
+    ) as StandardMaterial | null;
+    expect(skyBaseMesh).toBeInstanceOf(Mesh);
+    expect(skyBlendMesh).toBeInstanceOf(Mesh);
+    expect(skyBaseMat?.disableLighting).toBe(true);
+    expect(skyBaseMat?.fogEnabled).toBe(false);
+    expect(skyBaseMat?.disableDepthWrite).toBe(true);
+    expect(skyBlendMat?.disableLighting).toBe(true);
+    expect(skyBlendMat?.fogEnabled).toBe(false);
+    expect(skyBlendMat?.disableDepthWrite).toBe(true);
 
-    // Sun corona additive glare quad uses 128x128 radial RawTexture
+    // Verify sky dome UV remapping: zenith (+Y) -> v≈0, horizon (Y≈0) -> v≈0.85
+    if (skyBaseMesh instanceof Mesh) {
+      const pos = skyBaseMesh.getVerticesData("position");
+      const uvs = skyBaseMesh.getVerticesData("uv");
+      expect(pos).not.toBeNull();
+      expect(uvs).not.toBeNull();
+      if (pos && uvs) {
+        let checkedZenith = false;
+        let checkedHorizon = false;
+        for (let i = 0; i < pos.length / 3; i += 1) {
+          const py = pos[i * 3 + 1] ?? 0;
+          const v = uvs[i * 2 + 1] ?? 0;
+          if (py > 379.5) {
+            expect(v).toBeLessThan(0.01);
+            checkedZenith = true;
+          } else if (Math.abs(py) < 2) {
+            expect(v).toBeCloseTo(0.85, 1);
+            checkedHorizon = true;
+          }
+        }
+        expect(checkedZenith).toBe(true);
+        expect(checkedHorizon).toBe(true);
+      }
+    }
+
+    // Verify smooth day <-> dusk <-> night crossfade schedule
+    expect(computeSkyDomeBlend(780)).toEqual({ base: "day", blend: "day", blendAlpha: 0 });
+    const sunsetTransition = computeSkyDomeBlend(1030);
+    expect(sunsetTransition.base).toBe("day");
+    expect(sunsetTransition.blend).toBe("dusk");
+    expect(sunsetTransition.blendAlpha).toBeGreaterThan(0.1);
+    expect(sunsetTransition.blendAlpha).toBeLessThan(0.9);
+    expect(computeSkyDomeBlend(1095)).toEqual({ base: "dusk", blend: "dusk", blendAlpha: 0 });
+    expect(computeSkyDomeBlend(1350)).toEqual({ base: "night", blend: "night", blendAlpha: 0 });
+
+    world.sync({ ...baseSnap, timeMinutes: 780 }, 0.2);
+    expect(world.getSkyDomeState().base).toBe("day");
+    expect(skyBlendMesh?.isEnabled()).toBe(false);
+
+    world.sync({ ...baseSnap, timeMinutes: 1030 }, 0.3);
+    expect(world.getSkyDomeState().base).toBe("day");
+    expect(world.getSkyDomeState().blend).toBe("dusk");
+    expect(skyBlendMesh?.isEnabled()).toBe(true);
+    expect(skyBlendMat?.alpha ?? 0).toBeGreaterThan(0.1);
+
+    world.sync({ ...baseSnap, timeMinutes: 1350 }, 0.4);
+    expect(world.getSkyDomeState().base).toBe("night");
+    expect(skyBlendMesh?.isEnabled()).toBe(false);
+
+    // Sun disc + corona HDR additive glare (> 2.0 emissive & texture level)
+    const sunDiscMat = scene.getMaterialByName("primal-sun-disc-mat") as StandardMaterial | null;
     const sunCoronaMat = scene.getMaterialByName(
       "primal-sun-corona-mat",
     ) as StandardMaterial | null;
+    expect(sunDiscMat?.diffuseTexture?.level ?? 0).toBeGreaterThan(2.0);
     expect(sunCoronaMat?.diffuseTexture?.name).toBe("primal-sun-corona-tex");
     expect(sunCoronaMat?.diffuseTexture?.getSize().width).toBe(128);
+    expect(sunCoronaMat?.diffuseTexture?.level ?? 0).toBeGreaterThan(2.0);
     expect(sunCoronaMat?.alphaMode).toBe(Constants.ALPHA_ADD);
 
-    world.sync({ ...baseSnap, timeMinutes: 780 }, 0.2);
-    expect(cloudMat?.alpha).toBeCloseTo(0.92, 2);
+    // 2. Terrain uv2 carries normalized 3-biome splat weights, and PrimalTerrainSplatPlugin injects valid Babylon 9 hooks
+    const terrain = scene.getMeshByName("primal-island-terrain") as Mesh | null;
+    const terrainUv2 = terrain?.getVerticesData("uv2");
+    expect(terrainUv2).not.toBeNull();
+    expect(terrainUv2?.length).toBe(9409 * 2);
+    if (terrainUv2) {
+      let sawSand = false;
+      let sawGrass = false;
+      let sawCliff = false;
+      for (let i = 0; i < terrainUv2.length; i += 2) {
+        const wSand = terrainUv2[i] ?? 0;
+        const wCliff = terrainUv2[i + 1] ?? 0;
+        const wGrass = 1 - wSand - wCliff;
+        expect(wSand).toBeGreaterThanOrEqual(-1e-4);
+        expect(wCliff).toBeGreaterThanOrEqual(-1e-4);
+        expect(wGrass).toBeGreaterThanOrEqual(-1e-4);
+        if (wSand > 0.8) sawSand = true;
+        if (wGrass > 0.8) sawGrass = true;
+        if (wCliff > 0.8) sawCliff = true;
+      }
+      expect(sawSand).toBe(true);
+      expect(sawGrass).toBe(true);
+      expect(sawCliff).toBe(true);
+    }
 
-    world.sync({ ...baseSnap, timeMinutes: 1350 }, 0.4);
-    expect(cloudMat?.alpha).toBeCloseTo(0.42, 2);
+    // Direct unit check of PrimalTerrainSplatPlugin samplers, UBO uniforms, Babylon 9 shader hooks, binding & disposal
+    const probeMat = new StandardMaterial("probe-splat-mat", scene);
+    const mkTex = (name: string): RawTexture => {
+      const t = RawTexture.CreateRGBATexture(new Uint8Array([128, 128, 255, 255]), 1, 1, scene);
+      t.name = name;
+      return t;
+    };
+    const splatTexSet = {
+      sandAlbedo: mkTex("t-sand-a"),
+      grassAlbedo: mkTex("t-grass-a"),
+      cliffAlbedo: mkTex("t-cliff-a"),
+      sandNormal: mkTex("t-sand-n"),
+      grassNormal: mkTex("t-grass-n"),
+      cliffNormal: mkTex("t-cliff-n"),
+    };
+    const plugin = new PrimalTerrainSplatPlugin(probeMat, splatTexSet, 28.0, true);
+    expect(plugin.getClassName()).toBe("PrimalTerrainSplatPlugin");
+    expect(plugin.getTileScale()).toBe(28.0);
+    expect(plugin.getIsEnabled()).toBe(true);
+    const samplers: string[] = [];
+    plugin.getSamplers(samplers);
+    expect(samplers).toEqual([
+      "sandAlbedoSampler",
+      "grassAlbedoSampler",
+      "cliffAlbedoSampler",
+      "sandNormalSampler",
+      "grassNormalSampler",
+      "cliffNormalSampler",
+    ]);
+    const uniforms = plugin.getUniforms();
+    expect(uniforms.ubo).toEqual([{ name: "splatTileScale", size: 1, type: "float" }]);
+    expect(uniforms.fragment).toContain("uniform float splatTileScale;");
+    const vCode = plugin.getCustomCode("vertex");
+    const fCode = plugin.getCustomCode("fragment");
+    expect(vCode?.["CUSTOM_VERTEX_DEFINITIONS"]).toContain("vSplatWeights");
+    expect(vCode?.["CUSTOM_VERTEX_MAIN_END"]).toContain("uv2Updated");
+    expect(fCode?.["CUSTOM_FRAGMENT_DEFINITIONS"]).toContain("sandAlbedoSampler");
+    expect(fCode?.["CUSTOM_FRAGMENT_UPDATE_DIFFUSE"]).toContain("baseColor.rgb = splatAlbedo;");
+    expect(fCode?.["CUSTOM_FRAGMENT_UPDATE_DIFFUSE"]).toContain("normalW = normalize(");
+    expect(fCode?.["CUSTOM_FRAGMENT_UPDATE_DIFFUSE"]).toContain("wetShoreBand");
+    expect(fCode?.["CUSTOM_FRAGMENT_UPDATE_DIFFUSE"]).toContain("0.56");
+    expect(fCode?.["CUSTOM_FRAGMENT_BEFORE_FOG"]).toContain("wetSheen");
+    expect(plugin.getCustomCode("compute")).toBeNull();
+    const defs = new MaterialDefines();
+    plugin.prepareDefines(defs, scene);
+    expect(defs["PRIMAL_TERRAIN_SPLAT"]).toBe(true);
+    // In NullEngine, RawTexture.isReady() starts false until marked ready -> guards incomplete textures safely
+    expect(plugin.isReadyForSubMesh(defs, scene)).toBe(false);
+    for (const t of Object.values(splatTexSet)) {
+      vi.spyOn(t, "isReady").mockReturnValue(true);
+    }
+    expect(plugin.isReadyForSubMesh(defs, scene)).toBe(true);
+    expect(plugin.hasTexture(splatTexSet.sandAlbedo)).toBe(true);
+    const activeTexList: RawTexture[] = [];
+    plugin.getActiveTextures(activeTexList);
+    expect(activeTexList).toHaveLength(6);
+    const updateFloatSpy = vi.fn();
+    const setTextureSpy = vi.fn();
+    const mockUbo = {
+      useUbo: true,
+      isSync: false,
+      updateFloat: updateFloatSpy,
+      setTexture: setTextureSpy,
+    } as unknown as UniformBuffer;
+    plugin.bindForSubMesh(mockUbo, scene);
+    expect(updateFloatSpy).toHaveBeenCalledWith("splatTileScale", 28.0);
+    expect(setTextureSpy).toHaveBeenCalledTimes(6);
+    probeMat.dispose(false, true);
+    expect(plugin.getIsEnabled()).toBe(false);
 
-    // 2. Zero grass tufts spawn inside the 9.0m Artifact Cave entrance-to-pedestal corridor on the single primal-grass-tufts mesh
-    // Move player near Artifact Cave so all nearby Highland grass tufts are active within <= 58m
+    // 3. Zero grass tufts spawn inside the 9.0m Artifact Cave entrance-to-pedestal corridor on the single primal-grass-tufts mesh
+    // Move player near Artifact Cave so all nearby Highland grass tufts are active within <= 95m
     world.sync(
       {
         ...baseSnap,
@@ -1434,7 +1625,7 @@ describe("PrimalWorldBuilder", () => {
     const dz = ARTIFACT_CAVE_SPEC.pedestalZ - ez;
     const lenSq = dx * dx + dz * dz || 1;
     if (grassMesh instanceof Mesh) {
-      expect(grassMesh.thinInstanceCount).toBeGreaterThanOrEqual(150);
+      expect(grassMesh.thinInstanceCount).toBeGreaterThanOrEqual(600);
       const rawStorage: unknown = Reflect.get(grassMesh, "_thinInstanceDataStorage");
       const grassBuf: unknown =
         typeof rawStorage === "object" && rawStorage !== null
@@ -1453,7 +1644,7 @@ describe("PrimalWorldBuilder", () => {
       }
     }
 
-    // 3. Strictly <= 4 active lights and clean zero-leak disposal
+    // 4. Strictly <= 4 active lights and clean zero-leak disposal
     expect(world.getActiveLightCount()).toBeLessThanOrEqual(4);
     world.dispose();
     catalog.dispose();
@@ -1510,11 +1701,11 @@ describe("PrimalWorldBuilder", () => {
       expect(caveVertsChecked).toBeGreaterThan(0);
     }
 
-    // 2. Reflective normal-mapped Fresnel ocean with dual-scrolling bumpTexture & specularPower 128
+    // 2. Reflective normal-mapped Fresnel ocean with dual-scrolling bumpTexture & specularPower 160
     const waterMat = scene.getMeshByName("primal-ocean-water")?.material as StandardMaterial | null;
     expect(waterMat?.bumpTexture?.name).toBe("primal-water-normal-tex");
     expect(waterMat?.bumpTexture?.getSize().width).toBe(256);
-    expect(waterMat?.specularPower).toBe(128);
+    expect(waterMat?.specularPower).toBe(160);
     expect(waterMat?.reflectionTexture).toBe(scene.environmentTexture);
     expect(waterMat?.reflectionFresnelParameters.isEnabled).toBe(true);
 
@@ -1596,24 +1787,24 @@ describe("PrimalWorldBuilder", () => {
     expect(terrainMat?.specularColor.r).toBeCloseTo(0.024, 3);
     expect(terrainMat?.specularPower).toBe(10);
 
-    // 2. Deep coastal teal-blue ocean (#2e748e morning), dark emissive (#051c28), refined Fresnel (bias 0.04, power 3.4), specular #b8dcff @ 128, narrow foam
+    // 2. Shimmering reflective coastal ocean (#145272 morning), darker translucent shallow river (alpha 0.72), vibrant Fresnel (bias 0.04, power 2.4), strong bump (level 1.85), HDR sun shimmer
     const waterMesh = scene.getMeshByName("primal-ocean-water") as Mesh | null;
     const waterMat = waterMesh?.material as StandardMaterial | null;
-    expect(waterMat?.diffuseColor.equalsWithEpsilon(Color3.FromHexString("#2e748e"), 0.01)).toBe(
+    expect(waterMat?.diffuseColor.equalsWithEpsilon(Color3.FromHexString("#145272"), 0.01)).toBe(
       true,
     );
     expect(waterMat?.emissiveColor.equalsWithEpsilon(Color3.FromHexString("#051c28"), 0.01)).toBe(
       true,
     );
-    expect(waterMat?.specularColor.equalsWithEpsilon(Color3.FromHexString("#b8dcff"), 0.01)).toBe(
-      true,
-    );
-    expect(waterMat?.specularPower).toBe(128);
+    expect(waterMat?.specularColor.r).toBeGreaterThan(1.2);
+    expect(waterMat?.specularPower).toBe(160);
+    expect(waterMat?.alpha).toBeCloseTo(0.72, 2);
+    expect(waterMat?.bumpTexture?.level).toBeCloseTo(1.85, 2);
     expect(waterMat?.reflectionFresnelParameters.bias).toBeCloseTo(0.04, 3);
-    expect(waterMat?.reflectionFresnelParameters.power).toBeCloseTo(3.4, 2);
+    expect(waterMat?.reflectionFresnelParameters.power).toBeCloseTo(2.4, 2);
     expect(
       waterMat?.reflectionFresnelParameters.leftColor.equalsWithEpsilon(
-        Color3.FromHexString("#72acd4"),
+        Color3.FromHexString("#a4d8f8"),
         0.01,
       ),
     ).toBe(true);
@@ -1624,10 +1815,10 @@ describe("PrimalWorldBuilder", () => {
     const waterCols = waterMesh?.getVerticesData("color");
     expect(waterCols).not.toBeNull();
     if (waterCols) {
-      // Corner vertex at (-170, -170) is deep offshore cobalt (#0c2946 -> ~0.047, 0.161, 0.275)
-      expect(waterCols[0]).toBeCloseTo(0.047, 2);
-      expect(waterCols[1]).toBeCloseTo(0.161, 2);
-      expect(waterCols[2]).toBeCloseTo(0.275, 2);
+      // Corner vertex at (-170, -170) is deep offshore cobalt (#061830 -> ~0.025, 0.095, 0.19)
+      expect(waterCols[0]).toBeCloseTo(0.025, 2);
+      expect(waterCols[1]).toBeCloseTo(0.095, 2);
+      expect(waterCols[2]).toBeCloseTo(0.19, 2);
     }
 
     const foamMat = scene.getMaterialByName("primal-shore-foam-mat") as StandardMaterial | null;
@@ -1735,14 +1926,14 @@ describe("PrimalWorldBuilder", () => {
     const volcanoSmokeMat = scene.getMaterialByName(
       "primal-volcano-smoke-mat",
     ) as StandardMaterial | null;
-    const cloudMat = scene.getMaterialByName("primal-cloud-mat") as StandardMaterial | null;
     expect(volcanoMat?.diffuseTexture?.name).toBe("primal-basalt-albedo-tex");
     expect(volcanoMat?.bumpTexture?.name).toBe("primal-basalt-normal-tex");
-    expect(volcanoSmokeMat?.alpha).toBeCloseTo(0.14, 2);
+    expect(volcanoSmokeMat?.alpha).toBe(0);
     expect(volcanoSmokeMat?.disableDepthWrite).toBe(true);
-    expect(cloudMat?.diffuseTexture?.name).toBe("primal-cumulus-cloud-tex");
-    expect(cloudMat?.disableLighting).toBe(true);
-    expect(cloudMat?.emissiveColor.r ?? 0).toBeGreaterThan(0.8);
+    for (let si = 0; si < 3; si += 1) {
+      expect(scene.getMeshByName(`primal-volcano-smoke-${String(si)}`)?.isEnabled()).toBe(false);
+    }
+    expect(scene.getMaterialByName("primal-cloud-mat")).toBeNull();
 
     // 6. Strictly <= 4 active lights and zero leaked meshes/materials/textures/lights on dispose()
     expect(world.getActiveLightCount()).toBeLessThanOrEqual(4);
@@ -1836,11 +2027,12 @@ describe("PrimalWorldBuilder", () => {
     const world = new PrimalWorldBuilder(scene, catalog);
     const baseSnap = createTestSnapshot({ timeMinutes: 510 });
 
-    // 1. Fast hardware PCF ShadowGenerator config (QUALITY_LOW, frustumEdgeFalloff 0.08, 32m structure cap)
+    // 1. 2048px fast hardware PCF ShadowGenerator config (QUALITY_LOW, frustumEdgeFalloff 0.08, orthoScale 0.12, 32m structure cap)
     const shadowCfg = world.getShadowConfig();
-    expect(shadowCfg.mapSize).toBe(1024);
+    expect(shadowCfg.mapSize).toBe(2048);
     expect(shadowCfg.filteringQuality).toBe(ShadowGenerator.QUALITY_LOW);
     expect(shadowCfg.frustumEdgeFalloff).toBeCloseTo(0.08, 3);
+    expect(shadowCfg.orthoScale).toBeCloseTo(0.12, 3);
     expect(shadowCfg.structureMaxDist).toBe(32);
     expect(shadowCfg.dynamicMaxDist).toBe(50);
 
@@ -1862,7 +2054,7 @@ describe("PrimalWorldBuilder", () => {
     const beachStoneProto = scene.getMeshByName("primal-beach-stone-proto") as Mesh | null;
     expect(beachStoneProto?.getTotalVertices() ?? 0).toBeGreaterThan(80);
 
-    // 3. Single-mesh grass tufts (zero quadrant clones) with full-capacity buffer & <= 58m radius, ground clutter <= 64m
+    // 3. Single-mesh grass tufts (zero quadrant clones) with full-capacity buffer & <= 95m radius, ground clutter <= 85m
     const grassMesh = scene.getMeshByName("primal-grass-tufts") as Mesh | null;
     expect(grassMesh).toBeInstanceOf(Mesh);
     for (const q of ["nw", "ne", "sw", "se"]) {
@@ -1877,7 +2069,7 @@ describe("PrimalWorldBuilder", () => {
         for (let i = 0; i < grassMesh.thinInstanceCount; i += 1) {
           const gx = grassBuf[i * 16 + 12] ?? 0;
           const gz = grassBuf[i * 16 + 14] ?? 0;
-          expect(Math.hypot(gx - PLAYER_SPAWN.x, gz - PLAYER_SPAWN.z)).toBeLessThanOrEqual(58.01);
+          expect(Math.hypot(gx - PLAYER_SPAWN.x, gz - PLAYER_SPAWN.z)).toBeLessThanOrEqual(95.01);
         }
       }
     }
@@ -1888,7 +2080,7 @@ describe("PrimalWorldBuilder", () => {
         for (let i = 0; i < pebbleMesh.thinInstanceCount; i += 1) {
           const px = pebbleBuf[i * 16 + 12] ?? 0;
           const pz = pebbleBuf[i * 16 + 14] ?? 0;
-          expect(Math.hypot(px - PLAYER_SPAWN.x, pz - PLAYER_SPAWN.z)).toBeLessThanOrEqual(64.01);
+          expect(Math.hypot(px - PLAYER_SPAWN.x, pz - PLAYER_SPAWN.z)).toBeLessThanOrEqual(85.01);
         }
       }
     }
@@ -1917,10 +2109,10 @@ describe("PrimalWorldBuilder", () => {
       "palm-tree" | "jungle-tree" | "island-boulder" | "berry-bush",
       number,
     ])[] = [
-      ["palm-tree", 96],
-      ["jungle-tree", 82],
-      ["island-boulder", 80],
-      ["berry-bush", 58],
+      ["palm-tree", 145],
+      ["jungle-tree", 140],
+      ["island-boulder", 120],
+      ["berry-bush", 85],
     ];
     for (const [prop, maxRadius] of propRadiusLimits) {
       const batchMeshes = scene.meshes.filter(
@@ -1960,7 +2152,7 @@ describe("PrimalWorldBuilder", () => {
         for (let i = 0; i < propShadowsCheck.thinInstanceCount; i += 1) {
           const sx = shadowBuf[i * 16 + 12] ?? 0;
           const sz = shadowBuf[i * 16 + 14] ?? 0;
-          expect(Math.hypot(sx - PLAYER_SPAWN.x, sz - PLAYER_SPAWN.z)).toBeLessThanOrEqual(60.01);
+          expect(Math.hypot(sx - PLAYER_SPAWN.x, sz - PLAYER_SPAWN.z)).toBeLessThanOrEqual(85.01);
         }
       }
     }
@@ -2018,7 +2210,15 @@ describe("PrimalWorldBuilder", () => {
     expect(driftwoodMesh?.isVisible).toBe(true);
     expect(propShadows?.isVisible).toBe(true);
 
-    // Depleting a palm decrements activeCount by 1 and keeps bounding box finite & confined to South Beach
+    // Depleting a palm decrements combined active palm count (non-shadow + shadow-caster split batch) by 1 and keeps bounding boxes finite & confined to South Beach
+    const palmShadowMeshes = scene.meshes.filter(
+      (m): m is Mesh =>
+        m instanceof Mesh &&
+        m.name.startsWith("primal-batch-shadow-palm-tree") &&
+        m.getTotalVertices() > 0,
+    );
+    const totalPalmsBefore =
+      (palmBatchMeshes[0]?.thinInstanceCount ?? 0) + (palmShadowMeshes[0]?.thinInstanceCount ?? 0);
     const palmNode = baseSnap.nodes.find((n) => n.kind === "palm-tree" && n.z < -30);
     expect(palmNode).toBeDefined();
     if (palmNode) {
@@ -2029,11 +2229,16 @@ describe("PrimalWorldBuilder", () => {
         },
         0.85,
       );
-      for (const pm of palmBatchMeshes) {
-        expect(pm.thinInstanceCount).toBe(initialPalmCount - 1);
-        const bb = pm.getBoundingInfo().boundingBox;
-        expect(Number.isFinite(bb.maximumWorld.z)).toBe(true);
-        expect(bb.maximumWorld.z).toBeLessThan(-10);
+      const totalPalmsAfter =
+        (palmBatchMeshes[0]?.thinInstanceCount ?? 0) +
+        (palmShadowMeshes[0]?.thinInstanceCount ?? 0);
+      expect(totalPalmsAfter).toBe(totalPalmsBefore - 1);
+      for (const pm of [...palmBatchMeshes, ...palmShadowMeshes]) {
+        if (pm.thinInstanceCount > 0) {
+          const bb = pm.getBoundingInfo().boundingBox;
+          expect(Number.isFinite(bb.maximumWorld.z)).toBe(true);
+          expect(bb.maximumWorld.z).toBeLessThan(-10);
+        }
       }
     }
 
@@ -2074,7 +2279,9 @@ describe("PrimalWorldBuilder", () => {
     // Wood shelter registers ONLY 1 largest opaque hull (MainWallsHull/MainRoofHull), skipping hinges/flames/embers
     // Storage box registers ONLY 1 largest opaque hull; refining-forge at 36m (> 32m) is excluded!
     expect(world.getActiveDynamicShadowCasterCount()).toBe(2);
-    const activeCasterMeshes = scene.meshes.filter((m) => world.isShadowCasterActive(m));
+    const activeCasterMeshes = scene.meshes.filter(
+      (m) => world.isShadowCasterActive(m) && !m.name.startsWith("primal-batch-shadow-"),
+    );
     expect(activeCasterMeshes).toHaveLength(2);
     for (const cm of activeCasterMeshes) {
       expect(cm.name).not.toMatch(/Hinge|Strap|Flame|Ember/i);
@@ -2097,6 +2304,233 @@ describe("PrimalWorldBuilder", () => {
     world.dispose();
     catalog.dispose();
     expect(world.getActiveShadowCasterCount()).toBe(0);
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.lights).toHaveLength(0);
+    expect(scene.textures).toHaveLength(0);
+    expect(scene.environmentTexture).toBeNull();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("builds decorative jungle/palm/boulder ThinInstance groves on model load, upgrades 3-layer roaring AI campfire flames, smooths Obelisk rings, clears foreground driftwood, and disposes with zero leaks", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+
+    // Single-mesh AI campfire loader (no CampfireFlame child) + compiled tree/boulder geometry with SpeedTree leaf materials
+    const aiMeshLoader = vi.fn((_source: string | ArrayBufferView, targetScene: Scene) => {
+      const leafMat = new StandardMaterial("PalmFrondMat", targetScene);
+      leafMat.diffuseColor = new Color3(0.5, 0.6, 0.3);
+      const container = {
+        materials: [leafMat],
+        meshes: [],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const rootNode = new TransformNode(nameFn("Root"), targetScene);
+          const bodyMesh = CreateBox(
+            nameFn("CompiledHull"),
+            { width: 1.4, height: 2.0, depth: 1.4 },
+            targetScene,
+          );
+          bodyMesh.material = leafMat;
+          bodyMesh.parent = rootNode;
+          return {
+            rootNodes: [rootNode],
+            animationGroups: [],
+            dispose: () => {
+              bodyMesh.dispose();
+              rootNode.dispose();
+            },
+          };
+        },
+        dispose: () => {
+          leafMat.dispose();
+        },
+      } as unknown as AssetContainer;
+      return Promise.resolve(container);
+    });
+
+    const catalog = new PrimalModelCatalog(scene, { loader: aiMeshLoader });
+    const world = new PrimalWorldBuilder(scene, catalog);
+    const baseSnap = createTestSnapshot({
+      timeMinutes: 1350,
+      structures: [
+        makeStructure("st-camp-ai", "campfire", PLAYER_SPAWN.x + 2, PLAYER_SPAWN.z + 2, {
+          lit: true,
+        }),
+      ],
+    });
+
+    // 1. SSAO2 is safely disabled on NullEngine; decorative grove anchors are precomputed (64 jungle, 35 palm, 24 boulder)
+    expect(world.hasSsaoPipeline()).toBe(false);
+    expect(world.getLoadedDecorativeGroveCount()).toBe(0);
+    const anchorCounts = world.getDecorativeGroveAnchorCounts();
+    expect(anchorCounts["jungle-tree"]).toBe(64);
+    expect(anchorCounts["palm-tree"]).toBe(35);
+    expect(anchorCounts["island-boulder"]).toBe(24);
+
+    // 2. Ultra-subtle dark-emerald translucent Obelisk plasma halos (alpha <= 0.22), scrolling additive sky beam ribbons + 16 plasma motes
+    const obeliskHalo = scene.getMeshByName("primal-obelisk-halo-0") as Mesh | null;
+    const obeliskTerminal = scene.getMeshByName("primal-obelisk-terminal-ring") as Mesh | null;
+    const obeliskRingMat = scene.getMaterialByName(
+      "primal-obelisk-ring-mat",
+    ) as StandardMaterial | null;
+    const obeliskMotes = scene.getMeshByName("primal-obelisk-plasma-motes") as Mesh | null;
+    expect(obeliskHalo?.getTotalVertices() ?? 0).toBeGreaterThan(500);
+    expect(obeliskTerminal?.getTotalVertices() ?? 0).toBeGreaterThan(500);
+    expect(obeliskRingMat?.alpha ?? 1).toBeLessThanOrEqual(0.22);
+    expect(obeliskRingMat?.alphaMode).toBe(Constants.ALPHA_ADD);
+    expect(obeliskMotes?.thinInstanceCount).toBe(16);
+    expect(obeliskMotes?.isWorldMatrixFrozen).toBe(true);
+    expect(obeliskMotes?.doNotSyncBoundingInfo).toBe(true);
+    const obeliskSkyBeam = scene.getMeshByName("primal-obelisk-sky-beam") as Mesh | null;
+    const obeliskSkyBeamCore = scene.getMeshByName("primal-obelisk-sky-beam-core") as Mesh | null;
+    expect(obeliskSkyBeam?.getTotalVertices()).toBe(8);
+    expect(obeliskSkyBeam?.getTotalIndices()).toBe(12);
+    expect(obeliskSkyBeam?.isWorldMatrixFrozen).toBe(true);
+    expect(obeliskSkyBeam?.doNotSyncBoundingInfo).toBe(true);
+    expect(obeliskSkyBeamCore?.getTotalVertices()).toBe(8);
+    expect(obeliskSkyBeamCore?.getTotalIndices()).toBe(12);
+    expect(obeliskSkyBeamCore?.isWorldMatrixFrozen).toBe(true);
+    expect(obeliskSkyBeamCore?.doNotSyncBoundingInfo).toBe(true);
+    expect(scene.getMeshByName("primal-obelisk-sky-beam-b")).toBeNull();
+    expect(scene.getMeshByName("primal-obelisk-sky-beam-core-b")).toBeNull();
+    const distantRedBeam = scene.getMeshByName(
+      "primal-distant-obelisk-beam-mesh-red",
+    ) as Mesh | null;
+    expect(distantRedBeam?.getTotalVertices()).toBe(8);
+    expect(distantRedBeam?.getTotalIndices()).toBe(12);
+    expect(distantRedBeam?.isWorldMatrixFrozen).toBe(true);
+    expect(distantRedBeam?.doNotSyncBoundingInfo).toBe(true);
+    expect(scene.getMeshByName("primal-distant-obelisk-beam-cross-red")).toBeNull();
+    const obeliskBeamMat = scene.getMaterialByName(
+      "primal-obelisk-beam-mat",
+    ) as StandardMaterial | null;
+    const goldBeaconMat = scene.getMaterialByName("primal-beacon-gold") as StandardMaterial | null;
+    expect(obeliskBeamMat?.alphaMode).toBe(Constants.ALPHA_ADD);
+    expect(obeliskBeamMat?.disableDepthWrite).toBe(true);
+    expect(obeliskBeamMat?.diffuseTexture).not.toBeNull();
+    expect(
+      Math.max(
+        obeliskBeamMat?.emissiveColor.r ?? 0,
+        obeliskBeamMat?.emissiveColor.g ?? 0,
+        obeliskBeamMat?.emissiveColor.b ?? 0,
+      ),
+    ).toBeGreaterThan(1.2);
+    expect(goldBeaconMat?.alphaMode).toBe(Constants.ALPHA_ADD);
+    expect(
+      Math.max(
+        goldBeaconMat?.emissiveColor.r ?? 0,
+        goldBeaconMat?.emissiveColor.g ?? 0,
+        goldBeaconMat?.emissiveColor.b ?? 0,
+      ),
+    ).toBeGreaterThan(1.2);
+
+    // 3. Driftwood keeps South Beach foreground (-18..-8, -72..-58) completely clean; pebbles are dense & receive shadows
+    const driftwood = scene.getMeshByName("primal-beach-driftwood") as Mesh | null;
+    expect(driftwood).toBeInstanceOf(Mesh);
+    if (driftwood) {
+      for (const mat of driftwood.thinInstanceGetWorldMatrices()) {
+        const dx = mat.m[12] ?? 0;
+        const dz = mat.m[14] ?? 0;
+        const inForegroundBox = dx >= -18 && dx <= -8 && dz >= -72 && dz <= -58;
+        expect(inForegroundBox).toBe(false);
+      }
+    }
+    const beachPebbles = scene.getMeshByName("primal-beach-pebbles") as Mesh | null;
+    expect(beachPebbles?.thinInstanceCount ?? 0).toBeGreaterThanOrEqual(240);
+    expect(beachPebbles?.receiveShadows).toBe(false);
+
+    // 4. Wait for compiled models -> decorative groves load within 88m cull radius + curated <= 16 nearby canopy shadow trees
+    world.sync(baseSnap, 0.5);
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+    world.rebuildFromModels();
+    world.sync(baseSnap, 1.0);
+
+    expect(world.getLoadedDecorativeGroveCount()).toBe(3);
+    expect(world.getStaticShadowCasterCount()).toBeGreaterThan(0);
+    expect(world.getCanopyShadowTreeCount()).toBeGreaterThan(0);
+    expect(world.getCanopyShadowTreeCount()).toBeLessThanOrEqual(16);
+    expect(world.getDecorativeGroveActiveCount("palm-tree")).toBeGreaterThan(18);
+    expect(world.getDecorativeGroveActiveCount("jungle-tree")).toBeGreaterThan(15);
+    expect(world.getDecorativeGroveActiveCount("island-boulder")).toBeGreaterThan(6);
+
+    // Verify backlit sunlit foliage translucency scales from noon (> 0) to night (0) on both grassMat and SpeedTree leaf materials
+    const grassMat = scene.getMaterialByName("primal-grass-tufts-mat") as StandardMaterial | null;
+    const palmBatchMesh = scene.meshes.find(
+      (m) => m.name.startsWith("primal-batch-palm-tree") && m.getTotalVertices() > 0,
+    );
+    const palmLeafMat = (palmBatchMesh?.material ?? null) as StandardMaterial | null;
+    expect(palmLeafMat?.name).toBe("PalmFrondMat");
+    expect(grassMat?.emissiveColor.g ?? 1).toBeCloseTo(0, 4);
+    expect(palmLeafMat?.emissiveColor.g ?? 1).toBeCloseTo(0, 4);
+    world.sync({ ...baseSnap, timeMinutes: 780 }, 1.2);
+    expect(grassMat?.emissiveColor.r ?? 0).toBeCloseTo(0.11, 2);
+    expect(grassMat?.emissiveColor.g ?? 0).toBeCloseTo(0.17, 2);
+    expect(grassMat?.emissiveColor.b ?? 0).toBeCloseTo(0.06, 2);
+    expect(palmLeafMat?.emissiveColor.g ?? 0).toBeCloseTo(0.17, 2);
+    expect(palmLeafMat?.diffuseColor.g ?? 0).toBeGreaterThan(0.65);
+    world.sync(baseSnap, 1.35);
+
+    // Verify scrolling sky beam vOffset advances over time
+    const beamTex = obeliskBeamMat?.diffuseTexture as { vOffset?: number } | null;
+    const beamV1 = beamTex?.vOffset ?? 0;
+    world.sync(baseSnap, 1.85);
+    const beamV2 = beamTex?.vOffset ?? 0;
+    expect(beamV2).not.toBeCloseTo(beamV1, 3);
+
+    // Verify decorative grove instances respect 88m distance cull radius & off-island empty visibility
+    for (const key of ["jungle-tree", "palm-tree", "island-boulder"] as const) {
+      const groveMeshes = scene.meshes.filter(
+        (m): m is Mesh =>
+          m instanceof Mesh && m.name.startsWith(`primal-grove-${key}`) && m.getTotalVertices() > 0,
+      );
+      expect(groveMeshes.length).toBeGreaterThan(0);
+      for (const gm of groveMeshes) {
+        expect(gm.thinInstanceCount).toBe(world.getDecorativeGroveActiveCount(key));
+        for (const mat of gm.thinInstanceGetWorldMatrices()) {
+          const gx = mat.m[12] ?? 0;
+          const gz = mat.m[14] ?? 0;
+          expect(Math.hypot(gx - PLAYER_SPAWN.x, gz - PLAYER_SPAWN.z)).toBeLessThanOrEqual(88.05);
+          // Foreground camera sightlines (-15.5, -71) and (0, -64) stay unobstructed within 6m
+          expect(Math.hypot(gx - -15.5, gz - -71)).toBeGreaterThanOrEqual(5.95);
+          expect(Math.hypot(gx - 0, gz - -64)).toBeGreaterThanOrEqual(5.95);
+        }
+      }
+    }
+
+    // Moving far off-island culls all decorative grove instances cleanly
+    world.sync({ ...baseSnap, player: { ...baseSnap.player, x: 400, z: 400 } }, 2.1);
+    expect(world.getDecorativeGroveActiveCount("jungle-tree")).toBe(0);
+    expect(world.getDecorativeGroveActiveCount("palm-tree")).toBe(0);
+    expect(world.getDecorativeGroveActiveCount("island-boulder")).toBe(0);
+
+    // Returning restores decorative grove instances cleanly
+    world.sync(baseSnap, 2.4);
+    expect(world.getDecorativeGroveActiveCount("palm-tree")).toBeGreaterThan(18);
+
+    // 5. Single-mesh AI campfire gets 1 merged 3-quad additive volumetric flame mesh (12 verts / 6 tris) that survives fallback purge
+    expect(scene.getMeshByName("primal-camp-ai-flame-outer-st-camp-ai")).toBeNull();
+    const flameMerged = scene.getMeshByName("primal-camp-ai-flame-st-camp-ai") as Mesh | null;
+    const flameMat = flameMerged?.material as StandardMaterial | null;
+    expect(flameMerged).toBeInstanceOf(Mesh);
+    expect(flameMerged?.isEnabled()).toBe(true);
+    expect(flameMerged?.getTotalVertices()).toBe(12);
+    expect(flameMerged?.getTotalIndices()).toBe(18);
+    expect(flameMerged?.doNotSyncBoundingInfo).toBe(true);
+    expect(flameMerged?.material?.name).toBe("primal-camp-flame-volumetric-mat");
+    expect(flameMat?.alphaMode).toBe(Constants.ALPHA_ADD);
+    expect(flameMat?.disableDepthWrite).toBe(true);
+    expect(flameMat?.needDepthPrePass).toBe(false);
+    expect(flameMat?.backFaceCulling).toBe(false);
+    expect(flameMat?.diffuseTexture).not.toBeNull();
+
+    // 6. Zero leaks on dispose()
+    world.dispose();
+    catalog.dispose();
+    expect(world.getLoadedDecorativeGroveCount()).toBe(0);
+    expect(world.hasSsaoPipeline()).toBe(false);
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
     expect(scene.lights).toHaveLength(0);

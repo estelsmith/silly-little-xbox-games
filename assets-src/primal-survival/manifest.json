@@ -1,0 +1,271 @@
+{
+  "version": 1,
+  "gameId": "primal-survival",
+  "styleGuide": "Primal Survival photorealistic UE5-inspired tropical island PBR terrain surface maps (512x512 seamless albedo + tangent Sobel normal), despilled alpha-cutout meadow grass & fern cards, and 360-degree seamless 1024x512 day/dusk/night sky dome panoramas.",
+  "assets": [
+    {
+      "id": "beach-sand-albedo",
+      "kind": "background",
+      "cellSize": [512, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 786432,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "tile",
+          "source": "beach-sand-albedo.raw.png",
+          "prompt": "Seamless 512x512 photorealistic warm tropical island beach sand albedo with wind ripples, fine quartz grains, and scattered crushed shell flecks."
+        }
+      ]
+    },
+    {
+      "id": "beach-sand-normal",
+      "kind": "background",
+      "cellSize": [512, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 786432,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "tile",
+          "source": "beach-sand-normal.raw.png",
+          "prompt": "Seamless tangent-space Sobel normal map (strength 2.2) derived from beach-sand-albedo.raw.png."
+        }
+      ]
+    },
+    {
+      "id": "meadow-grass-albedo",
+      "kind": "background",
+      "cellSize": [512, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 786432,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "tile",
+          "source": "meadow-grass-albedo.raw.png",
+          "prompt": "Seamless 512x512 photorealistic lush tropical meadow grass and moss turf albedo with clover, organic soil patches, and fallen fronds."
+        }
+      ]
+    },
+    {
+      "id": "meadow-grass-normal",
+      "kind": "background",
+      "cellSize": [512, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 786432,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "tile",
+          "source": "meadow-grass-normal.raw.png",
+          "prompt": "Seamless tangent-space Sobel normal map (strength 2.6) derived from meadow-grass-albedo.raw.png."
+        }
+      ]
+    },
+    {
+      "id": "coastal-cliff-albedo",
+      "kind": "background",
+      "cellSize": [512, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 786432,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "tile",
+          "source": "coastal-cliff-albedo.raw.png",
+          "prompt": "Seamless 512x512 photorealistic weathered coastal basalt and limestone cliff rock albedo with stratified fissures, lichen, and volcanic sediment."
+        }
+      ]
+    },
+    {
+      "id": "coastal-cliff-normal",
+      "kind": "background",
+      "cellSize": [512, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 786432,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "tile",
+          "source": "coastal-cliff-normal.raw.png",
+          "prompt": "Seamless tangent-space Sobel normal map (strength 3.2) derived from coastal-cliff-albedo.raw.png."
+        }
+      ]
+    },
+    {
+      "id": "foliage-grass-card",
+      "kind": "background",
+      "cellSize": [512, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "bottom-center",
+      "scaleMode": "cover",
+      "format": "png",
+      "bleed": true,
+      "maxBytes": 786432,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "card",
+          "source": "foliage-grass-card.raw.png",
+          "prompt": "Chroma-keyed and magenta-despilled 512x512 photorealistic tropical meadow grass and fern clump alpha card with olive edge-bleed fill for crisp mipmapping."
+        }
+      ]
+    },
+    {
+      "id": "sky-day-dome",
+      "kind": "background",
+      "cellSize": [1024, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 786432,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "panorama",
+          "source": "sky-day-dome.raw.png",
+          "prompt": "360-degree horizontally seamless 1024x512 bright tropical coastal daytime sky dome panorama with azure zenith, warm horizon haze, and sunlit cumulus clouds."
+        }
+      ]
+    },
+    {
+      "id": "sky-dusk-dome",
+      "kind": "background",
+      "cellSize": [1024, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 786432,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "panorama",
+          "source": "sky-dusk-dome.raw.png",
+          "prompt": "360-degree horizontally seamless 1024x512 golden-hour tropical twilight sky dome panorama with amber-coral horizon glow, violet upper sky, and backlit clouds."
+        }
+      ]
+    },
+    {
+      "id": "sky-night-dome",
+      "kind": "background",
+      "cellSize": [1024, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 786432,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "panorama",
+          "source": "sky-night-dome.raw.png",
+          "prompt": "360-degree horizontally seamless 1024x512 moonlit stormy tropical night sky dome panorama with deep indigo starfield, silver-rimmed storm clouds, and distant horizon haze."
+        }
+      ]
+    },
+    {
+      "id": "vfx-campfire-flame",
+      "kind": "background",
+      "cellSize": [512, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "bottom-center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 524288,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "flame",
+          "source": "vfx-campfire-flame.raw.png",
+          "prompt": "Photorealistic 512x512 roaring campfire flame additive VFX sprite on pure black background with incandescent core, curling amber-orange tongues, and drifting embers."
+        }
+      ]
+    },
+    {
+      "id": "vfx-sky-beam",
+      "kind": "background",
+      "cellSize": [512, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 524288,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "beam",
+          "source": "vfx-sky-beam.raw.png",
+          "prompt": "Vertically seamless 512x512 glowing cyan-white alien plasma sky-beam additive VFX texture on pure black background with swirling energy tendrils and micro-motes."
+        }
+      ]
+    }
+  ]
+}

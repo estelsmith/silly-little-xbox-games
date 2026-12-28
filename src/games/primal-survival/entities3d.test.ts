@@ -1,5 +1,6 @@
 import type { AssetContainer } from "@babylonjs/core/assetContainer";
 import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
+import { Constants } from "@babylonjs/core/Engines/constants";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { PointLight } from "@babylonjs/core/Lights/pointLight";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
@@ -13,7 +14,12 @@ import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
 import { describe, expect, it, vi } from "vitest";
 import { ALL_DINO_SPECIES, DINO_COLOR_PALETTES, HOTBAR_SLOT_COUNT } from "./constants.ts";
-import { PrimalEntities3D, computeDinoVariantTintColor4, isDinoHideMesh } from "./entities3d.ts";
+import {
+  PrimalEntities3D,
+  applyDinoPbrScaleSheen,
+  computeDinoVariantTintColor4,
+  isDinoHideMesh,
+} from "./entities3d.ts";
 import { PrimalModelCatalog } from "./modelCatalog.ts";
 import { PrimalSimulation, createIdleSimInput } from "./simulation.ts";
 import type { PrimalSnapshot, DinoSnapshot, SimEvent } from "./types.ts";
@@ -400,12 +406,21 @@ describe("PrimalEntities3D", () => {
     sim.grantStarterKit();
     entities.sync(sim.getSnapshot(), 0.2, false);
 
-    // 3. Dino accessories are lazily created on demand (0 idle saddles/riders/bossAuras on wild beach!)
-    const shadowMeshes = scene.meshes.filter((m) => m.name.startsWith("primal-dino-shadow-"));
-    expect(shadowMeshes.length).toBe(sim.getSnapshot().dinos.length);
-    for (const shadow of shadowMeshes) {
-      expect(shadow).toBeInstanceOf(InstancedMesh);
-    }
+    // 3. Batched ThinInstance dinosaur contact shadows (1 frozen mesh, 0 per-dino shadow instances)
+    //    & lazily created dino accessories (0 idle saddles/riders/bossAuras on wild beach!)
+    expect(scene.meshes.filter((m) => m.name.startsWith("primal-dino-shadow-"))).toHaveLength(0);
+    const dinoShadows = scene.getMeshByName("primal-dino-contact-shadows") as Mesh | null;
+    expect(dinoShadows).toBeInstanceOf(Mesh);
+    expect(dinoShadows?.material?.name).toBe("primal-dino-contact-shadow-mat");
+    expect(dinoShadows?.isWorldMatrixFrozen).toBe(true);
+    expect(dinoShadows?.doNotSyncBoundingInfo).toBe(true);
+    expect(dinoShadows?.isVisible).toBe(true);
+    const visibleGroundedDinos = sim.getSnapshot().dinos.filter((d) => {
+      if (d.flying || d.aquatic || d.aiState === "dead") return false;
+      return scene.getTransformNodeByName(`primal-dino-${d.id}`)?.isEnabled() === true;
+    });
+    expect(dinoShadows?.thinInstanceCount).toBe(visibleGroundedDinos.length);
+    expect(dinoShadows?.thinInstanceCount ?? 0).toBeGreaterThan(0);
     expect(scene.meshes.filter((m) => m.name.startsWith("primal-saddle-"))).toHaveLength(0);
     expect(scene.meshes.filter((m) => m.name.startsWith("primal-rider-"))).toHaveLength(0);
     expect(scene.meshes.filter((m) => m.name.startsWith("primal-boss-aura-"))).toHaveLength(0);
@@ -471,7 +486,7 @@ describe("PrimalEntities3D", () => {
       expect(star.scaling.x).toBeLessThanOrEqual(0.3);
     }
 
-    // First-person arm/hand & bracer materials stay unfrozen with 4-light cap for campfire & torchlight
+    // First-person arm/hand & bracer materials stay frozen with steady 4-light cap (all 4 lights stay enabled)
     for (const matName of [
       "primal-survivor-skin-mat",
       "primal-survivor-cloth-mat",
@@ -480,7 +495,7 @@ describe("PrimalEntities3D", () => {
     ]) {
       const mat = scene.getMaterialByName(matName) as StandardMaterial | null;
       expect(mat).toBeInstanceOf(StandardMaterial);
-      expect(mat?.isFrozen).toBe(false);
+      expect(mat?.isFrozen).toBe(true);
       expect(mat?.maxSimultaneousLights).toBe(4);
     }
 
@@ -828,8 +843,15 @@ describe("PrimalEntities3D", () => {
     expect(entities.getDroppedSpearCount()).toBe(1);
     expect(addedCasters.length).toBeGreaterThan(0);
 
-    // Megalodon aquatic contact shadow hidden; Stego plate accent & Anky/Carno damage scuffs visible
-    expect(scene.getMeshByName(`primal-dino-shadow-${mega.id}`)?.isVisible).toBe(false);
+    // Batched dino contact shadow excludes aquatic Megalodon & flying Pteranodon; Stego plate accent & Anky/Carno damage scuffs visible
+    const batchedShadows = scene.getMeshByName("primal-dino-contact-shadows") as Mesh | null;
+    const expectedShadowCount = expandedSnap.dinos.filter((d) => {
+      if (d.flying || d.aquatic) return false;
+      const isLiveOrCarcass = d.aiState !== "dead" || d.carcassRemaining > 0;
+      if (!isLiveOrCarcass) return false;
+      return scene.getTransformNodeByName(`primal-dino-${d.id}`)?.isEnabled() === true;
+    }).length;
+    expect(batchedShadows?.thinInstanceCount).toBe(expectedShadowCount);
     expect(scene.getMeshByName(`primal-stego-plate-${stego.id}`)?.isEnabled()).toBe(true);
     expect(scene.getMeshByName(`primal-dino-scuff-${anky.id}`)?.isEnabled()).toBe(true);
     expect(scene.getMeshByName(`primal-dino-scuff-${carno.id}`)?.isEnabled()).toBe(true);
@@ -877,7 +899,7 @@ describe("PrimalEntities3D", () => {
     engine.dispose();
   });
 
-  it("registers only single primary hide/body shadow caster within 28m/32m (skipping dodos), culls far wild dinos at 62m/66m & 92m/96m while keeping tamed/boss/mounted visible, and cleans up stale boss casters", async () => {
+  it("registers only single primary hide/body shadow caster within 38m/42m (skipping dodos), culls far wild dinos at 85m/90m & 105m/110m while keeping tamed/boss/mounted visible, and cleans up stale boss casters", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const camera = new UniversalCamera("primal-cam", new Vector3(0, 2, -66), scene);
@@ -917,23 +939,34 @@ describe("PrimalEntities3D", () => {
 
     // 1. From South Beach (0, -66):
     //    - dodoNear (~15m) is visible, skips shadow casting (relies on contact-shadow disc)
-    //    - parasaurNear placed at (10, -42) (~26m <= 28m) registers ONLY its single Dino_Body hide mesh (not Dino_Head!)
-    //    - parasaurMid (~37.7m > 28m, <= 62m) stays visible with 0 shadow casters
-    //    - stegoFar (~81m > 62m) is culled (disabled) with 0 shadow casters
-    //    - pteraFly flying at 88m (<= 92m) stays visible but > 28m so 0 shadow casters
-    //    - trex at 98m (> 92m) is culled (disabled) with 0 shadow casters
+    //    - parasaurNear placed at (10, -34) (~33.5m <= 38m) registers ONLY its single Dino_Body hide mesh (not Dino_Head!)
+    //    - parasaurMid placed at (0, -18) (48m > 38m, <= 85m) stays visible with 0 shadow casters
+    //    - stegoFar placed at (0, 26) (92m > 85m) is culled (disabled) with 0 shadow casters
+    //    - pteraFly flying at 98m (<= 105m) stays visible but > 38m so 0 shadow casters
+    //    - trex placed at (0, 48) (114m > 105m) is culled (disabled) with 0 shadow casters
     const snap1: PrimalSnapshot = {
       ...baseSnap,
       dinos: baseSnap.dinos.map((d) => {
         if (d.id === parasaurNear.id) {
-          return { ...d, x: 10, z: -42 };
+          return { ...d, x: 10, z: -34 };
+        }
+        if (d.id === parasaurMid.id) {
+          return { ...d, x: 0, z: -18 };
+        }
+        if (d.id === stegoFar.id) {
+          return { ...d, x: 0, z: 26 };
         }
         if (d.id === pteraFly.id) {
-          return { ...d, x: 0, z: 22, flying: true };
+          return { ...d, x: 0, z: 32, flying: true };
+        }
+        if (d.id === trex.id) {
+          return { ...d, x: 0, z: 48 };
         }
         return d;
       }),
     };
+    const stegoPos = snap1.dinos.find((d) => d.id === stegoFar.id) as DinoSnapshot;
+    const trexPos = snap1.dinos.find((d) => d.id === trex.id) as DinoSnapshot;
     entities.sync(snap1, 0.1, false);
 
     const dodoRoot = scene.getTransformNodeByName(`primal-dino-${dodoNear.id}`);
@@ -964,8 +997,8 @@ describe("PrimalEntities3D", () => {
     expect(Array.from(activeCasters).some((n) => n.includes(`primal-${stegoFar.id}`))).toBe(false);
     expect(Array.from(activeCasters).some((n) => n.includes(`primal-${trex.id}`))).toBe(false);
 
-    // 2. Shadow proximity hysteresis (28m add / 32m remove) with zero thrashing
-    camera.position.set(stegoFar.x, 2, stegoFar.z + 24);
+    // 2. Shadow proximity hysteresis (38m add / 42m remove) with zero thrashing
+    camera.position.set(stegoPos.x, 2, stegoPos.z + 34);
     entities.sync(snap1, 0.2, false);
     expect(stegoRoot?.isEnabled()).toBe(true);
     expect(dodoRoot?.isEnabled()).toBe(false);
@@ -975,14 +1008,14 @@ describe("PrimalEntities3D", () => {
     expect(stegoCastersNear).toHaveLength(1);
     expect(stegoCastersNear[0]).toContain("Dino_Body");
 
-    // Stepping to 30m (inside 28..32m hysteresis band) keeps stegoFar caster active with zero add/remove churn
+    // Stepping to 40m (inside 38..42m hysteresis band) keeps stegoFar caster active with zero add/remove churn
     const stegoAddsBeforeHyst = addedCasterNames.filter((n) =>
       n.includes(`primal-${stegoFar.id}`),
     ).length;
     const stegoRemovesBeforeHyst = removedCasterNames.filter((n) =>
       n.includes(`primal-${stegoFar.id}`),
     ).length;
-    camera.position.set(stegoFar.x, 2, stegoFar.z + 30);
+    camera.position.set(stegoPos.x, 2, stegoPos.z + 40);
     entities.sync(snap1, 0.25, false);
     expect(
       Array.from(activeCasters).filter((n) => n.includes(`primal-${stegoFar.id}`)),
@@ -994,47 +1027,47 @@ describe("PrimalEntities3D", () => {
       stegoRemovesBeforeHyst,
     );
 
-    // Stepping past 32m (33m) removes the shadow caster cleanly
-    camera.position.set(stegoFar.x, 2, stegoFar.z + 33);
+    // Stepping past 42m (44m) removes the shadow caster cleanly
+    camera.position.set(stegoPos.x, 2, stegoPos.z + 44);
     entities.sync(snap1, 0.3, false);
     expect(
       Array.from(activeCasters).filter((n) => n.includes(`primal-${stegoFar.id}`)),
     ).toHaveLength(0);
 
-    // Stepping back to 30m (outside 28m add radius) stays unregistered until <= 28m
-    camera.position.set(stegoFar.x, 2, stegoFar.z + 30);
+    // Stepping back to 40m (outside 38m add radius) stays unregistered until <= 38m
+    camera.position.set(stegoPos.x, 2, stegoPos.z + 40);
     entities.sync(snap1, 0.35, false);
     expect(
       Array.from(activeCasters).filter((n) => n.includes(`primal-${stegoFar.id}`)),
     ).toHaveLength(0);
 
-    // 2b. Default wild dino distance culling hysteresis (62m show / 66m hide)
-    camera.position.set(stegoFar.x, 2, stegoFar.z + 64);
+    // 2b. Default wild dino distance culling hysteresis (85m show / 90m hide)
+    camera.position.set(stegoPos.x, 2, stegoPos.z + 88);
     entities.sync(snap1, 0.36, false);
-    expect(stegoRoot?.isEnabled()).toBe(true); // inside 62..66m hysteresis band
+    expect(stegoRoot?.isEnabled()).toBe(true); // inside 85..90m hysteresis band
 
-    camera.position.set(stegoFar.x, 2, stegoFar.z + 67);
+    camera.position.set(stegoPos.x, 2, stegoPos.z + 92);
     entities.sync(snap1, 0.37, false);
-    expect(stegoRoot?.isEnabled()).toBe(false); // > 66m -> culled
+    expect(stegoRoot?.isEnabled()).toBe(false); // > 90m -> culled
 
-    camera.position.set(stegoFar.x, 2, stegoFar.z + 64);
+    camera.position.set(stegoPos.x, 2, stegoPos.z + 88);
     entities.sync(snap1, 0.38, false);
-    expect(stegoRoot?.isEnabled()).toBe(false); // stays culled until <= 62m
+    expect(stegoRoot?.isEnabled()).toBe(false); // stays culled until <= 85m
 
-    // 2c. Large wild dino distance culling hysteresis (92m show / 96m hide) on wild T-Rex
-    camera.position.set(trex.x, 2, trex.z - 90);
+    // 2c. Large wild dino distance culling hysteresis (105m show / 110m hide) on wild T-Rex
+    camera.position.set(trexPos.x, 2, trexPos.z - 102);
     entities.sync(snap1, 0.385, false);
-    expect(trexRoot?.isEnabled()).toBe(true); // <= 92m -> visible
+    expect(trexRoot?.isEnabled()).toBe(true); // <= 105m -> visible
 
-    camera.position.set(trex.x, 2, trex.z - 94);
+    camera.position.set(trexPos.x, 2, trexPos.z - 108);
     entities.sync(snap1, 0.39, false);
-    expect(trexRoot?.isEnabled()).toBe(true); // inside 92..96m hysteresis band
+    expect(trexRoot?.isEnabled()).toBe(true); // inside 105..110m hysteresis band
 
-    camera.position.set(trex.x, 2, trex.z - 97);
+    camera.position.set(trexPos.x, 2, trexPos.z - 112);
     entities.sync(snap1, 0.395, false);
-    expect(trexRoot?.isEnabled()).toBe(false); // > 96m -> culled
+    expect(trexRoot?.isEnabled()).toBe(false); // > 110m -> culled
 
-    // 3. Far-horizon culling (> 96m): wild dinos culled, while tamed, boss, and mounted dinos stay visible!
+    // 3. Far-horizon culling (> 110m): wild dinos culled, while tamed, boss, and mounted dinos stay visible!
     camera.position.set(0, 2, -66);
     const farHorizonSnap: PrimalSnapshot = {
       ...snap1,
@@ -1050,7 +1083,7 @@ describe("PrimalEntities3D", () => {
           return { ...d, x: 0, z: 78, isBoss: true }; // 144m away, boss -> stays visible, 0 shadow
         }
         if (d.id === pteraFly.id) {
-          return { ...d, x: 0, z: 34, flying: true }; // 100m away (> 96m), wild -> culled!
+          return { ...d, x: 0, z: 50, flying: true }; // 116m away (> 110m), wild -> culled!
         }
         return d;
       }),
@@ -1071,7 +1104,7 @@ describe("PrimalEntities3D", () => {
     expect(Array.from(activeCasters).some((n) => n.includes(`primal-${pteraFly.id}`))).toBe(false);
 
     // 4. Flipping isBoss on a nearby T-Rex cleanly replaces its single primary shadow caster with zero stale/disposed entries
-    camera.position.set(trex.x, 2, trex.z - 18);
+    camera.position.set(trexPos.x, 2, trexPos.z - 18);
     entities.sync(snap1, 0.5, false);
     const trexWildCasters = Array.from(activeCasters).filter((n) =>
       n.includes(`primal-${trex.id}`),
@@ -1100,7 +1133,7 @@ describe("PrimalEntities3D", () => {
     engine.dispose();
   });
 
-  it("excludes eyes/teeth/claws from dino shadow casters and distance-culls micro-detail submeshes at 26m/30m independently of 28m/32m shadows", async () => {
+  it("excludes eyes/teeth/claws from dino shadow casters and distance-culls micro-detail submeshes at 26m/30m independently of 38m/42m shadows", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const camera = new UniversalCamera("primal-cam", new Vector3(0, 2, -66), scene);
@@ -1230,7 +1263,7 @@ describe("PrimalEntities3D", () => {
     expect(rexTeeth?.isEnabled()).toBe(true);
     expect(rexClaw?.isEnabled()).toBe(true);
 
-    // 28m (inside 26..30m micro-detail hysteresis & <= 32m shadow): both stay active
+    // 28m (inside 26..30m micro-detail hysteresis & <= 42m shadow): both stay active
     camera.position.set(trex.x, 2, trex.z - 28);
     entities.sync(snap, 0.15, false);
     expect(Array.from(activeCasters).filter((n) => n.includes(`primal-${trex.id}`))).toHaveLength(
@@ -1240,7 +1273,7 @@ describe("PrimalEntities3D", () => {
     expect(rexTeeth?.isEnabled()).toBe(true);
     expect(rexClaw?.isEnabled()).toBe(true);
 
-    // 31m (> 30m micro-detail hide, still <= 32m shadow): eyes/teeth/claws disable while shadow caster remains active
+    // 31m (> 30m micro-detail hide, still <= 42m shadow): eyes/teeth/claws disable while shadow caster remains active
     camera.position.set(trex.x, 2, trex.z - 31);
     entities.sync(snap, 0.2, false);
     expect(Array.from(activeCasters).filter((n) => n.includes(`primal-${trex.id}`))).toHaveLength(
@@ -1250,8 +1283,8 @@ describe("PrimalEntities3D", () => {
     expect(rexTeeth?.isEnabled()).toBe(false);
     expect(rexClaw?.isEnabled()).toBe(false);
 
-    // 34m (> 32m shadow remove, still visible <= 92m): shadow caster also removed & micro-detail stays disabled
-    camera.position.set(trex.x, 2, trex.z - 34);
+    // 44m (> 42m shadow remove, still visible <= 105m): shadow caster also removed & micro-detail stays disabled
+    camera.position.set(trex.x, 2, trex.z - 44);
     entities.sync(snap, 0.25, false);
     expect(Array.from(activeCasters).filter((n) => n.includes(`primal-${trex.id}`))).toHaveLength(
       0,
@@ -1260,8 +1293,8 @@ describe("PrimalEntities3D", () => {
     expect(rexTeeth?.isEnabled()).toBe(false);
     expect(rexClaw?.isEnabled()).toBe(false);
 
-    // Stepping back to 27m (<= 28m shadow add, > 26m micro-detail show): shadow re-enables while micro-detail waits for <= 26m
-    camera.position.set(trex.x, 2, trex.z - 27);
+    // Stepping back to 36m (<= 38m shadow add, > 26m micro-detail show): shadow re-enables while micro-detail waits for <= 26m
+    camera.position.set(trex.x, 2, trex.z - 36);
     entities.sync(snap, 0.3, false);
     expect(Array.from(activeCasters).filter((n) => n.includes(`primal-${trex.id}`))).toHaveLength(
       1,
@@ -1655,7 +1688,6 @@ describe("PrimalEntities3D", () => {
     for (const src of createdSourceMeshes) {
       const m = src.material as PBRMaterial | null;
       if (m) {
-        expect(m.isFrozen).toBe(false);
         expect(m.maxSimultaneousLights).toBe(4);
       }
     }
@@ -1676,7 +1708,7 @@ describe("PrimalEntities3D", () => {
       expect(mat?.bumpTexture).toBeInstanceOf(RawTexture);
       expect(mat?.diffuseTexture?.getSize().width).toBe(128);
       expect(mat?.bumpTexture?.getSize().width).toBe(128);
-      expect(mat?.isFrozen).toBe(false);
+      expect(mat?.isFrozen).toBe(true);
       expect(mat?.maxSimultaneousLights).toBe(4);
     }
 
@@ -2075,6 +2107,447 @@ describe("PrimalEntities3D", () => {
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
     expect(scene.textures.filter((t) => t.name.startsWith("primal-"))).toHaveLength(0);
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("supports single-mesh Hunyuan3D KTX2 hero dinos & 1P tools with subtle [0.86..1.12] tinting, whole-body expressive locomotion, shadow selection, and anchor bow draw", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("primal-cam", new Vector3(0, 2, -66), scene);
+    const activeCasters = new Set<string>();
+
+    // 1. Verify subtle single-mesh tint range [0.86..1.12] & variant-0 pure white across all 11 species
+    for (const species of ALL_DINO_SPECIES) {
+      const v0 = computeDinoVariantTintColor4(species, 0, true);
+      expect(v0.r).toBe(1);
+      expect(v0.g).toBe(1);
+      expect(v0.b).toBe(1);
+      expect(v0.a).toBe(1);
+      for (const variant of [1, 2, 3]) {
+        const tint = computeDinoVariantTintColor4(species, variant, true);
+        expect(tint.r).toBeGreaterThanOrEqual(0.86);
+        expect(tint.r).toBeLessThanOrEqual(1.12);
+        expect(tint.g).toBeGreaterThanOrEqual(0.86);
+        expect(tint.g).toBeLessThanOrEqual(1.12);
+        expect(tint.b).toBeGreaterThanOrEqual(0.86);
+        expect(tint.b).toBeLessThanOrEqual(1.12);
+        expect(tint.a).toBe(1);
+        expect(tint.r !== 1 || tint.g !== 1 || tint.b !== 1).toBe(true);
+      }
+    }
+
+    // 2. Verify isDinoHideMesh matches Hunyuan3D Material_0 / material_0 & single-mesh rigs while rejecting unlit/emissive
+    const probe = new Mesh("Dino_Body", scene);
+    for (const matName of ["Material_0", "material_0", "Material", "Hunyuan_0"]) {
+      const mat = new PBRMaterial(matName, scene);
+      probe.material = mat;
+      expect(isDinoHideMesh(probe)).toBe(true);
+      mat.dispose();
+    }
+    const customSingleMat = new PBRMaterial("SculptedAtlas_PBR", scene);
+    probe.material = customSingleMat;
+    expect(isDinoHideMesh(probe, true)).toBe(true);
+    customSingleMat.unlit = true;
+    expect(isDinoHideMesh(probe, true)).toBe(false);
+    customSingleMat.dispose();
+    probe.dispose();
+
+    // 3. Single-mesh Hunyuan3D mock loader (1 mesh "Dino_Body", 1 textured PBRMaterial "Material_0", 0 animationGroups)
+    const hunyuanSingleMeshLoader = vi.fn(
+      (_source: string | ArrayBufferView, targetScene: Scene) => {
+        const px = new Uint8Array([190, 175, 155, 255]);
+        const albedoTex = RawTexture.CreateRGBATexture(px, 1, 1, targetScene, false, false);
+        const ormTex = RawTexture.CreateRGBATexture(px, 1, 1, targetScene, false, false);
+        const bumpTex = RawTexture.CreateRGBATexture(px, 1, 1, targetScene, false, false);
+
+        const pbrMat = new PBRMaterial("Material_0", targetScene);
+        pbrMat.albedoColor = new Color3(1, 1, 1);
+        pbrMat.albedoTexture = albedoTex;
+        pbrMat.metallicTexture = ormTex;
+        pbrMat.bumpTexture = bumpTex;
+
+        const sourceBody = new Mesh("src_Dino_Body", targetScene);
+        sourceBody.material = pbrMat;
+        sourceBody.setEnabled(false);
+        targetScene.removeMesh(sourceBody);
+
+        const container = {
+          materials: [pbrMat],
+          meshes: [sourceBody],
+          instantiateModelsToScene: (nameFn: (n: string) => string) => {
+            const rootNode = new TransformNode(nameFn("__root__"), targetScene);
+            const bodyInst = sourceBody.createInstance(nameFn("Dino_Body"));
+            bodyInst.parent = rootNode;
+            return {
+              rootNodes: [rootNode],
+              animationGroups: [],
+              dispose: () => {
+                if (!bodyInst.isDisposed()) bodyInst.dispose();
+                if (!rootNode.isDisposed()) rootNode.dispose();
+              },
+            };
+          },
+          dispose: () => {
+            sourceBody.dispose();
+            pbrMat.dispose(true, true);
+          },
+        } as unknown as AssetContainer;
+        return Promise.resolve(container);
+      },
+    );
+
+    const catalog = new PrimalModelCatalog(scene, { loader: hunyuanSingleMeshLoader });
+    const entities = new PrimalEntities3D(scene, camera, catalog, {
+      onAddShadowCaster: (m) => {
+        activeCasters.add(m.name);
+      },
+      onRemoveShadowCaster: (m) => {
+        activeCasters.delete(m.name);
+      },
+    });
+    const sim = new PrimalSimulation(null);
+    sim.startNewRun();
+    sim.grantStarterKit();
+
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+
+    entities.rebuildFromModels();
+    expect(entities.getCompiledToolCount()).toBe(10);
+
+    const baseSnap = sim.getSnapshot();
+    const trex = baseSnap.dinos.find((d) => d.species === "trex") as DinoSnapshot;
+    const ptera = baseSnap.dinos.find((d) => d.species === "pteranodon") as DinoSnapshot;
+    const mega = baseSnap.dinos.find((d) => d.species === "megalodon") as DinoSnapshot;
+    const parasaur = baseSnap.dinos.find((d) => d.species === "parasaur") as DinoSnapshot;
+
+    camera.position.set(0, 2, -30);
+
+    // 4. Test Idle breathing + head-scan sway, Walk/Sprint bounce/lean/turn-bank, Pteranodon soaring, Megalodon swim
+    const idleSnap: PrimalSnapshot = {
+      ...baseSnap,
+      dinos: baseSnap.dinos.map((d) => {
+        if (d.id === trex.id)
+          return { ...d, x: 0, z: -15, speed: 0, yaw: 0, attackTimer: 0, roarPulse: 0 };
+        if (d.id === parasaur.id)
+          return { ...d, x: 4, z: -15, speed: 6.5, yaw: 0.2, colorVariant: 1 };
+        if (d.id === ptera.id) return { ...d, x: -5, z: -15, flying: true, speed: 10, yaw: 0.3 };
+        if (d.id === mega.id) return { ...d, x: 8, z: -15, aquatic: true, speed: 6, yaw: 0 };
+        return d;
+      }),
+    };
+    entities.sync(idleSnap, 0.4, false);
+
+    // Variant 0 dino (trex) keeps pure white (1,1,1,1); non-zero variant (parasaur) gets subtle [0.86..1.12]
+    const rexMesh = scene.meshes.find(
+      (m) => m.name.includes(`primal-${trex.id}`) && m.name.includes("Dino_Body"),
+    ) as InstancedMesh | undefined;
+    const paraMesh = scene.meshes.find(
+      (m) => m.name.includes(`primal-${parasaur.id}`) && m.name.includes("Dino_Body"),
+    ) as InstancedMesh | undefined;
+    expect(rexMesh).toBeInstanceOf(InstancedMesh);
+    expect(paraMesh).toBeInstanceOf(InstancedMesh);
+    const paraTint = paraMesh?.instancedBuffers["color"] as Color4 | undefined;
+    expect(paraTint).toBeInstanceOf(Color4);
+    expect(paraTint?.r).toBeGreaterThanOrEqual(0.86);
+    expect(paraTint?.r).toBeLessThanOrEqual(1.12);
+    expect(paraTint?.g).toBeGreaterThanOrEqual(0.86);
+    expect(paraTint?.g).toBeLessThanOrEqual(1.12);
+    expect(paraTint?.b).toBeGreaterThanOrEqual(0.86);
+    expect(paraTint?.b).toBeLessThanOrEqual(1.12);
+
+    // Shadow caster cleanly selects the single Dino_Body mesh within <= 38m
+    expect(
+      Array.from(activeCasters).some(
+        (n) => n.includes(`primal-${trex.id}`) && n.includes("Dino_Body"),
+      ),
+    ).toBe(true);
+    expect(
+      Array.from(activeCasters).some(
+        (n) => n.includes(`primal-${parasaur.id}`) && n.includes("Dino_Body"),
+      ),
+    ).toBe(true);
+
+    const rexPivot = scene.getTransformNodeByName(`primal-dino-pivot-${trex.id}`);
+    const paraPivot = scene.getTransformNodeByName(`primal-dino-pivot-${parasaur.id}`);
+    const pteraPivot = scene.getTransformNodeByName(`primal-dino-pivot-${ptera.id}`);
+    const megaPivot = scene.getTransformNodeByName(`primal-dino-pivot-${mega.id}`);
+
+    // Idle T-Rex: organic breathing scale pulse (within 1 ± 0.015) + gentle yaw head-scan sway (<= 0.05 rad)
+    expect(rexPivot?.scaling.y ?? 0).toBeGreaterThanOrEqual(0.985);
+    expect(rexPivot?.scaling.y ?? 2).toBeLessThanOrEqual(1.015);
+    expect(Math.abs(rexPivot?.rotation.y ?? 1)).toBeLessThanOrEqual(0.051);
+
+    // Moving Parasaur with turn yaw change: bounce, forward lean, and hip + turn-bank roll
+    const turningSnap: PrimalSnapshot = {
+      ...idleSnap,
+      dinos: idleSnap.dinos.map((d) =>
+        d.id === parasaur.id ? { ...d, yaw: 0.55, speed: 7.5 } : d,
+      ),
+    };
+    entities.sync(turningSnap, 0.5, false);
+    expect(paraPivot?.position.y ?? -1).toBeGreaterThanOrEqual(0);
+    expect(paraPivot?.rotation.x ?? 0).toBeGreaterThan(0.03);
+    expect(Math.abs(paraPivot?.rotation.z ?? 0)).toBeGreaterThan(0.001);
+
+    // Soaring Pteranodon & swimming Megalodon have non-zero expressive poses
+    expect(Math.abs(pteraPivot?.rotation.z ?? 0)).toBeGreaterThan(0.001);
+    expect(Math.abs(megaPivot?.rotation.y ?? 0)).toBeGreaterThan(0.001);
+
+    // 5. Attack windup (rear up < -0.10 rad) -> forward strike lunge (> +0.15 rad) + scale recoil
+    const windupSnap: PrimalSnapshot = {
+      ...idleSnap,
+      dinos: idleSnap.dinos.map((d) => (d.id === trex.id ? { ...d, attackTimer: 0.3 } : d)),
+    };
+    entities.sync(windupSnap, 0.6, false);
+    expect(rexPivot?.rotation.x ?? 0).toBeLessThan(-0.12);
+
+    const lungeSnap: PrimalSnapshot = {
+      ...idleSnap,
+      dinos: idleSnap.dinos.map((d) => (d.id === trex.id ? { ...d, attackTimer: 0.16 } : d)),
+    };
+    entities.sync(lungeSnap, 0.65, false);
+    expect(rexPivot?.rotation.x ?? 0).toBeGreaterThan(0.15);
+    expect(rexPivot?.scaling.z ?? 1).toBeGreaterThan(1.01);
+
+    // 6. Unconscious (KO) smooth dramatic flank roll (~1.42 rad) + grounded flush + heavy breathing
+    const koSnap: PrimalSnapshot = {
+      ...idleSnap,
+      dinos: idleSnap.dinos.map((d) =>
+        d.id === trex.id ? { ...d, aiState: "unconscious" as const, attackTimer: 0 } : d,
+      ),
+    };
+    for (let step = 1; step <= 18; step += 1) {
+      entities.sync(koSnap, 0.65 + step * 0.08, false);
+    }
+    expect(Math.abs(rexPivot?.rotation.z ?? 0)).toBeCloseTo(1.42, 1);
+    expect(rexPivot?.position.y ?? 0).toBeGreaterThan(0.3);
+
+    // 7. Single-mesh Hunyuan3D 1P tools (stone-pick & tranq-bow) attach cleanly and support draw tension flex
+    const pickSnap: PrimalSnapshot = {
+      ...idleSnap,
+      hotbar: idleSnap.hotbar.map((slot, idx) =>
+        idx === 0
+          ? { ...slot, itemId: "stone-pick", unlocked: true }
+          : idx === 3
+            ? { ...slot, itemId: "tranq-bow", unlocked: true, count: 10 }
+            : slot,
+      ),
+      player: { ...idleSnap.player, selectedSlot: 0 },
+    };
+    entities.sync(pickSnap, 2.2, false, 0);
+    expect(entities.getActiveViewmodelTool()).toBe("stone-pick");
+
+    const bowSnap: PrimalSnapshot = {
+      ...pickSnap,
+      player: { ...pickSnap.player, selectedSlot: 3 },
+    };
+    entities.sync(bowSnap, 2.3, false, 0);
+    const bowAnchor = scene.getTransformNodeByName("primal-vm-tool-tranq-bow");
+    expect(bowAnchor?.position.z).toBeCloseTo(0, 4);
+    expect(bowAnchor?.scaling.z).toBeCloseTo(1, 4);
+
+    entities.sync(bowSnap, 2.4, false, 1);
+    expect(bowAnchor?.position.z ?? 0).toBeLessThan(-0.02);
+    expect(bowAnchor?.scaling.z ?? 1).toBeGreaterThan(1.04);
+
+    // Swapping back to stone-pick resets tranq-bow anchor transform cleanly
+    entities.sync(pickSnap, 2.5, false, 0);
+    expect(bowAnchor?.position.z).toBeCloseTo(0, 4);
+    expect(bowAnchor?.scaling.z).toBeCloseTo(1, 4);
+
+    // Zero-leak disposal
+    entities.dispose();
+    catalog.dispose();
+    expect(activeCasters.size).toBe(0);
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.textures.filter((t) => t !== scene.environmentBRDFTexture)).toHaveLength(0);
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("applies dinosaur PBR scale sheen & clearCoat, builds 3-card additive volumetric 1P/3P torch flames with rising embers, and layers plasma level-up/ascension pillar ribbons & motes", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+
+    // 1. Direct unit test of applyDinoPbrScaleSheen() on matte, glossy, and pure emissive PBR materials
+    const matteDinoMat = new PBRMaterial("test-dino-matte", scene);
+    matteDinoMat.roughness = 0.92;
+    matteDinoMat.environmentIntensity = 1.12;
+    applyDinoPbrScaleSheen(matteDinoMat);
+    expect(matteDinoMat.environmentIntensity).toBeCloseTo(1.42, 3);
+    expect(matteDinoMat.roughness).toBeCloseTo(0.68, 3);
+    expect(matteDinoMat.clearCoat.isEnabled).toBe(true);
+    expect(matteDinoMat.clearCoat.intensity).toBeCloseTo(0.24, 3);
+    expect(matteDinoMat.clearCoat.roughness).toBeCloseTo(0.36, 3);
+    expect(matteDinoMat.clearCoat.indexOfRefraction).toBeCloseTo(1.45, 3);
+
+    const glossyDinoMat = new PBRMaterial("test-dino-glossy", scene);
+    glossyDinoMat.roughness = 0.18;
+    applyDinoPbrScaleSheen(glossyDinoMat);
+    expect(glossyDinoMat.roughness).toBeCloseTo(0.48, 3);
+    expect(glossyDinoMat.clearCoat.isEnabled).toBe(true);
+
+    const emissiveMat = new PBRMaterial("test-pure-emissive", scene);
+    emissiveMat.unlit = true;
+    emissiveMat.roughness = 0.95;
+    applyDinoPbrScaleSheen(emissiveMat);
+    expect(emissiveMat.roughness).toBeCloseTo(0.95, 3);
+    expect(emissiveMat.clearCoat.isEnabled).toBe(false);
+
+    matteDinoMat.dispose();
+    glossyDinoMat.dispose();
+    emissiveMat.dispose();
+
+    // 2. End-to-end verification in PrimalEntities3D: fallback -> compiled torch, 3P torch, dino PBR sheen, plasma pillar
+    const camera = new UniversalCamera("primal-cam", new Vector3(0, 2, -66), scene);
+    const loader = createArticulatedPbrMockLoader();
+    const catalog = new PrimalModelCatalog(scene, { loader });
+    const entities = new PrimalEntities3D(scene, camera, catalog);
+    const sim = new PrimalSimulation(null);
+
+    sim.startNewRun();
+    sim.grantStarterKit();
+    sim.selectHotbarSlot(4); // Torch
+
+    // Fallback 1P torch has 1 merged 3-quad additive flame mesh (12 verts / 6 tris) + 1 batched 6-instance ThinInstance ember mesh
+    expect(scene.getMeshByName("primal-vm-torch-fb-flame")).toBeNull();
+    expect(scene.getMeshByName("primal-vm-torch-fb-flame-card-0")).toBeNull();
+    expect(scene.getMeshByName("primal-vm-torch-fb-ember-0")).toBeNull();
+    const fbFlame = scene.getMeshByName("primal-vm-torch-fb-flame-cards") as Mesh | null;
+    const fbEmbers = scene.getMeshByName("primal-vm-torch-fb-embers") as Mesh | null;
+    expect(fbFlame).toBeInstanceOf(Mesh);
+    expect(fbFlame?.getTotalVertices()).toBe(12);
+    expect(fbFlame?.getTotalIndices()).toBe(18);
+    expect(fbFlame?.doNotSyncBoundingInfo).toBe(true);
+    expect(fbEmbers).toBeInstanceOf(Mesh);
+    expect(fbEmbers?.thinInstanceCount).toBe(6);
+    expect(fbEmbers?.doNotSyncBoundingInfo).toBe(true);
+    expect(fbEmbers?.material?.name).toBe("primal-vm-torch-ember-mat");
+
+    const torchVolMat = fbFlame?.material as StandardMaterial | null;
+    expect(torchVolMat?.alphaMode).toBe(Constants.ALPHA_ADD);
+    expect(torchVolMat?.transparencyMode).toBe(2); // Material.MATERIAL_ALPHABLEND
+    expect(torchVolMat?.disableDepthWrite).toBe(true);
+    expect(torchVolMat?.backFaceCulling).toBe(false);
+    expect(torchVolMat?.disableLighting).toBe(true);
+    expect(torchVolMat?.emissiveColor.r).toBeCloseTo(1.0, 2);
+    expect(torchVolMat?.emissiveColor.g).toBeCloseTo(0.88, 2);
+    expect(torchVolMat?.emissiveColor.b).toBeCloseTo(0.72, 2);
+
+    // 3P survivor torch uses 1 merged 2-quad additive crossed flame mesh (8 verts / 4 tris)
+    expect(scene.getMeshByName("primal-3p-torch-flame-0")).toBeNull();
+    const tpFlame = scene.getMeshByName("primal-3p-torch-flame") as Mesh | null;
+    expect(tpFlame).toBeInstanceOf(Mesh);
+    expect(tpFlame?.getTotalVertices()).toBe(8);
+    expect(tpFlame?.getTotalIndices()).toBe(12);
+    expect(tpFlame?.material).toBe(torchVolMat);
+
+    // Upgrade to compiled .glb models -> hides TorchFlameOuter/Inner cones & mounts merged 3-quad flame + 6-instance embers
+    entities.sync(sim.getSnapshot(), 0.1, false);
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+    entities.rebuildFromModels();
+
+    expect(scene.getMeshByName("primal-vm-torch-fb-flame-cards")).toBeNull();
+    expect(scene.getMeshByName("primal-vm-torch-fb-embers")).toBeNull();
+    const compiledTorchCones = scene.meshes.filter(
+      (m) => m.name.includes("primal-vm-torch-item") && m.name.includes("TorchFlame"),
+    );
+    expect(compiledTorchCones.length).toBeGreaterThanOrEqual(2);
+    for (const cone of compiledTorchCones) {
+      expect(cone.isEnabled()).toBe(false);
+      expect(cone.isVisible).toBe(false);
+    }
+
+    const volFlame = scene.getMeshByName("primal-vm-torch-flame-cards") as Mesh | null;
+    const volEmbers = scene.getMeshByName("primal-vm-torch-embers") as Mesh | null;
+    expect(volFlame).toBeInstanceOf(Mesh);
+    expect(volFlame?.getTotalVertices()).toBe(12);
+    expect(volFlame?.getTotalIndices()).toBe(18);
+    expect(volEmbers).toBeInstanceOf(Mesh);
+    expect(volEmbers?.thinInstanceCount).toBe(6);
+    expect(volEmbers?.doNotSyncBoundingInfo).toBe(true);
+
+    // Animate 1P torch flicker/sway & rising ThinInstance ember motion across two ticks
+    const rawEmberStorage: unknown = volEmbers
+      ? Reflect.get(volEmbers, "_thinInstanceDataStorage")
+      : null;
+    const emberBuf: unknown =
+      typeof rawEmberStorage === "object" && rawEmberStorage !== null
+        ? Reflect.get(rawEmberStorage, "matrixData")
+        : null;
+    expect(emberBuf).toBeInstanceOf(Float32Array);
+    entities.sync(sim.getSnapshot(), 0.25, false);
+    const emberY1 = emberBuf instanceof Float32Array ? (emberBuf[13] ?? 0) : 0;
+    const flameScaleY1 = volFlame?.scaling.y ?? 0;
+    entities.sync(sim.getSnapshot(), 0.55, false);
+    const emberY2 = emberBuf instanceof Float32Array ? (emberBuf[13] ?? 0) : 0;
+    expect(emberY2).not.toBeCloseTo(emberY1, 3);
+    expect(volFlame?.scaling.y).not.toBeCloseTo(flameScaleY1, 3);
+
+    // Animate 3P torch flame in third-person camera mode
+    const tpSnap: PrimalSnapshot = {
+      ...sim.getSnapshot(),
+      player: { ...sim.getSnapshot().player, cameraView: "third-person" },
+    };
+    entities.sync(tpSnap, 0.7, false);
+    const tpScaleY1 = tpFlame?.scaling.y ?? 0;
+    entities.sync(tpSnap, 0.95, false);
+    expect(tpFlame?.scaling.y).not.toBeCloseTo(tpScaleY1, 3);
+
+    // When zero grounded dinos are visible (empty dinos list), batched contact shadow hides cleanly
+    entities.sync({ ...sim.getSnapshot(), dinos: [] }, 1.0, false);
+    const emptyShadows = scene.getMeshByName("primal-dino-contact-shadows") as Mesh | null;
+    expect(emptyShadows?.thinInstanceCount).toBe(0);
+    expect(emptyShadows?.isVisible).toBe(false);
+
+    // Compiled dinosaur PBR material receives scale clearCoat & boosted environmentIntensity
+    const compiledDinoMesh = scene.meshes.find(
+      (m) => m.name.includes("primal-dino-") && m.name.includes("Dino_Body_primitive0"),
+    );
+    const compiledDinoMat = compiledDinoMesh?.material as PBRMaterial | null;
+    expect(compiledDinoMat).toBeInstanceOf(PBRMaterial);
+    expect(compiledDinoMat?.environmentIntensity).toBeCloseTo(1.42, 2);
+    expect(compiledDinoMat?.roughness).toBeCloseTo(0.68, 2);
+    expect(compiledDinoMat?.clearCoat.isEnabled).toBe(true);
+    expect(compiledDinoMat?.clearCoat.intensity).toBeCloseTo(0.24, 2);
+
+    // Level-Up & Ascension volumetric plasma pillar (4 crossed additive ribbons + 14 rising motes)
+    const ribbon0 = scene.getMeshByName("primal-level-up-ribbon-0");
+    const ribbon3 = scene.getMeshByName("primal-level-up-ribbon-3");
+    const mote0 = scene.getMeshByName("primal-level-up-mote-0");
+    const mote13 = scene.getMeshByName("primal-level-up-mote-13");
+    expect(ribbon0).not.toBeNull();
+    expect(ribbon3).not.toBeNull();
+    expect(mote0).not.toBeNull();
+    expect(mote13).not.toBeNull();
+
+    const snap = sim.getSnapshot();
+    const levelEvent: SimEvent[] = [{ type: "level-up", level: 2 }];
+    entities.triggerEventVfx(levelEvent, snap);
+    expect(ribbon0?.material?.name).toBe("primal-level-beam-ribbon-mat");
+    expect((ribbon0?.material as StandardMaterial | null)?.alphaMode).toBe(Constants.ALPHA_ADD);
+    entities.sync(snap, 1.05, false);
+    const moteY1 = mote0?.position.y ?? 0;
+    entities.sync(snap, 1.25, false);
+    expect(mote0?.position.y).not.toBeCloseTo(moteY1, 2);
+
+    const ascEvent: SimEvent[] = [{ type: "ascension" }];
+    entities.triggerEventVfx(ascEvent, snap);
+    expect(ribbon0?.material?.name).toBe("primal-ascension-beam-ribbon-mat");
+    expect(mote0?.material?.name).toBe("primal-ascension-beam-mote-mat");
+
+    // Zero-leak disposal across all new volumetric meshes, materials, and textures
+    entities.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.textures.filter((t) => t !== scene.environmentBRDFTexture)).toHaveLength(0);
     scene.dispose();
     engine.dispose();
   });

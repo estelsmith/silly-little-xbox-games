@@ -44,6 +44,7 @@ import type {
   ResourceId,
   SimEvent,
   SimInputFrame,
+  StructureKind,
   ToolTierId,
   WeatherKind,
   WhistleWheelOption,
@@ -203,6 +204,22 @@ function isDinoStatKey(value: unknown): value is DinoStatKey {
 
 function isDinoStance(value: unknown): value is DinoStance {
   return value === "passive" || value === "neutral" || value === "aggressive";
+}
+
+function isStructureKind(value: unknown): value is StructureKind {
+  return (
+    value === "campfire" ||
+    value === "thatch-hut" ||
+    value === "storage-box" ||
+    value === "wood-shelter" ||
+    value === "mortar-pestle" ||
+    value === "refining-forge" ||
+    value === "smithy" ||
+    value === "foundation" ||
+    value === "wall" ||
+    value === "doorframe" ||
+    value === "roof"
+  );
 }
 
 function isStructurePlacementRecipe(recipe: CraftRecipeId): boolean {
@@ -389,7 +406,7 @@ export class PrimalSceneController {
     // while pitched up/down never leaves Babylon's cached upVector stuck tilted sideways.
     this.camera.updateUpVectorFromRotation = true;
     this.camera.minZ = 0.08;
-    this.camera.maxZ = 440;
+    this.camera.maxZ = 480;
     this.camera.fov = BASE_CAMERA_FOV;
     options.scene.activeCamera = this.camera;
 
@@ -3069,6 +3086,19 @@ export class PrimalSceneController {
           this.sim.placeStructureDirect("smithy", p.x - 2.5, p.z + 2.5, 0);
           this.flushAndSync(0);
         },
+        placeStructure: (kind?: unknown, x?: unknown, z?: unknown, yaw?: unknown) => {
+          this.ensurePlayingMode();
+          if (!isStructureKind(kind)) {
+            return false;
+          }
+          const p = this.sim.getSnapshot().player;
+          const sx = typeof x === "number" && Number.isFinite(x) ? x : p.x;
+          const sz = typeof z === "number" && Number.isFinite(z) ? z : p.z + 5;
+          const syaw = typeof yaw === "number" && Number.isFinite(yaw) ? yaw : 0;
+          this.sim.placeStructureDirect(kind, sx, sz, syaw);
+          this.flushAndSync(0);
+          return true;
+        },
         setupUnderwaterScene: () => {
           this.ensurePlayingMode();
           this.sim.closeCodex();
@@ -3276,6 +3306,8 @@ export class PrimalSceneController {
           totalModels: this.catalog.getTotalCount(),
           activeLights: this.worldBuilder.getActiveLightCount(),
           hasShadowGenerator: this.worldBuilder.hasShadowGenerator(),
+          hasRenderingPipeline: this.worldBuilder.hasRenderingPipeline(),
+          hasTerrainSplat: this.worldBuilder.hasTerrainSplatPlugin(),
           underwaterVisual: this.worldBuilder.isUnderwaterVisualActive(),
           activeAnimations: this.entities3d.getActiveAnimationCount(),
           drawCalls: this.getDrawCallCount(),
