@@ -22,6 +22,10 @@ import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
 import {
+  COURTYARD_STONE_ALBEDO_ASSET,
+  COURTYARD_STONE_NORMAL_ASSET,
+} from "./assets/assets.generated.ts";
+import {
   ARENA_OBSTACLES,
   BRAZIER_PLACEMENTS,
   PALETTE,
@@ -75,64 +79,64 @@ interface BiomeMoodPreset {
 
 const BIOME_MOOD_PRESETS: Readonly<Record<BiomeMood, BiomeMoodPreset>> = {
   "siege-rain": {
-    clearColor: Color4.FromHexString("#161D26FF"),
-    fogColor: Color3.FromHexString("#283440"),
-    fogDensity: 0.0095,
-    ambientScene: new Color3(0.14, 0.165, 0.2),
-    skyDiffuse: Color3.FromHexString("#7A92AE"),
-    skyGround: Color3.FromHexString("#2A2422"),
-    skySpecular: Color3.FromHexString("#52667D"),
-    skyIntensity: 0.92,
-    keyDiffuse: Color3.FromHexString("#FFA256"),
-    keySpecular: Color3.FromHexString("#FFD89E"),
-    keyIntensity: 1.42,
-    environmentIntensity: 0.92,
-    domeTint: Color3.FromHexString("#26303A"),
+    clearColor: Color4.FromHexString("#1F2A36FF"),
+    fogColor: Color3.FromHexString("#384756"),
+    fogDensity: 0.0088,
+    ambientScene: new Color3(0.16, 0.19, 0.23),
+    skyDiffuse: Color3.FromHexString("#8EA6C2"),
+    skyGround: Color3.FromHexString("#2C2422"),
+    skySpecular: Color3.FromHexString("#667C96"),
+    skyIntensity: 0.98,
+    keyDiffuse: Color3.FromHexString("#FFA65C"),
+    keySpecular: Color3.FromHexString("#FFDFAA"),
+    keyIntensity: 1.48,
+    environmentIntensity: 0.98,
+    domeTint: Color3.FromHexString("#364554"),
   },
   "hell-citadel": {
-    clearColor: Color4.FromHexString("#2F160DFF"),
-    fogColor: Color3.FromHexString("#421D10"),
-    fogDensity: 0.0108,
-    ambientScene: new Color3(0.18, 0.11, 0.095),
-    skyDiffuse: Color3.FromHexString("#9A6B64"),
-    skyGround: Color3.FromHexString("#341B16"),
-    skySpecular: Color3.FromHexString("#6C4238"),
-    skyIntensity: 0.86,
-    keyDiffuse: Color3.FromHexString("#FF7534"),
-    keySpecular: Color3.FromHexString("#FFC676"),
-    keyIntensity: 1.54,
-    environmentIntensity: 0.98,
-    domeTint: Color3.FromHexString("#421B0D"),
+    clearColor: Color4.FromHexString("#381A10FF"),
+    fogColor: Color3.FromHexString("#522516"),
+    fogDensity: 0.0102,
+    ambientScene: new Color3(0.2, 0.125, 0.105),
+    skyDiffuse: Color3.FromHexString("#AE766C"),
+    skyGround: Color3.FromHexString("#3A1F18"),
+    skySpecular: Color3.FromHexString("#7A4C40"),
+    skyIntensity: 0.92,
+    keyDiffuse: Color3.FromHexString("#FF7D3C"),
+    keySpecular: Color3.FromHexString("#FFCF86"),
+    keyIntensity: 1.58,
+    environmentIntensity: 1.02,
+    domeTint: Color3.FromHexString("#522212"),
   },
   "boss-acid": {
-    clearColor: Color4.FromHexString("#14282DFF"),
-    fogColor: Color3.FromHexString("#1E363C"),
-    fogDensity: 0.0116,
-    ambientScene: new Color3(0.125, 0.165, 0.125),
-    skyDiffuse: Color3.FromHexString("#7A986C"),
-    skyGround: Color3.FromHexString("#242C1D"),
-    skySpecular: Color3.FromHexString("#5B784E"),
-    skyIntensity: 0.9,
-    keyDiffuse: Color3.FromHexString("#E0E854"),
-    keySpecular: Color3.FromHexString("#F6FA94"),
-    keyIntensity: 1.44,
-    environmentIntensity: 0.9,
-    domeTint: Color3.FromHexString("#1B3238"),
+    clearColor: Color4.FromHexString("#1A343AFF"),
+    fogColor: Color3.FromHexString("#28484F"),
+    fogDensity: 0.0108,
+    ambientScene: new Color3(0.145, 0.195, 0.165),
+    skyDiffuse: Color3.FromHexString("#88AA8A"),
+    skyGround: Color3.FromHexString("#283024"),
+    skySpecular: Color3.FromHexString("#668868"),
+    skyIntensity: 0.96,
+    keyDiffuse: Color3.FromHexString("#E8EC68"),
+    keySpecular: Color3.FromHexString("#F8FCA4"),
+    keyIntensity: 1.48,
+    environmentIntensity: 0.96,
+    domeTint: Color3.FromHexString("#26444C"),
   },
   "atlan-warfront": {
-    clearColor: Color4.FromHexString("#1E1624FF"),
-    fogColor: Color3.FromHexString("#36222B"),
-    fogDensity: 0.0088,
-    ambientScene: new Color3(0.15, 0.135, 0.175),
-    skyDiffuse: Color3.FromHexString("#8A7E96"),
-    skyGround: Color3.FromHexString("#32221E"),
-    skySpecular: Color3.FromHexString("#6A5E78"),
-    skyIntensity: 0.96,
-    keyDiffuse: Color3.FromHexString("#FF8C42"),
-    keySpecular: Color3.FromHexString("#FFE4AC"),
-    keyIntensity: 1.58,
-    environmentIntensity: 1.0,
-    domeTint: Color3.FromHexString("#321F28"),
+    clearColor: Color4.FromHexString("#281D30FF"),
+    fogColor: Color3.FromHexString("#462D38"),
+    fogDensity: 0.0082,
+    ambientScene: new Color3(0.17, 0.15, 0.195),
+    skyDiffuse: Color3.FromHexString("#9A8EA8"),
+    skyGround: Color3.FromHexString("#382622"),
+    skySpecular: Color3.FromHexString("#786C88"),
+    skyIntensity: 1.0,
+    keyDiffuse: Color3.FromHexString("#FF944C"),
+    keySpecular: Color3.FromHexString("#FFE8B8"),
+    keyIntensity: 1.62,
+    environmentIntensity: 1.04,
+    domeTint: Color3.FromHexString("#402834"),
   },
 };
 
@@ -148,40 +152,40 @@ interface SkyDomePalette {
 
 const SKY_DOME_PALETTES: Readonly<Record<BiomeMood, SkyDomePalette>> = {
   "siege-rain": {
-    zenith: [21, 27, 34],
-    mid: [38, 48, 58],
-    horizon: [61, 70, 80],
-    cloudDark: "rgba(13, 17, 23, 0.42)",
-    cloudLight: "rgba(74, 86, 100, 0.18)",
-    horizonGlow: "rgba(182, 68, 24, 0.16)",
-    nadir: "rgba(16, 19, 24, 0.92)",
+    zenith: [28, 38, 50],
+    mid: [58, 74, 92],
+    horizon: [108, 120, 132],
+    cloudDark: "rgba(18, 24, 34, 0.44)",
+    cloudLight: "rgba(128, 146, 168, 0.26)",
+    horizonGlow: "rgba(218, 92, 34, 0.28)",
+    nadir: "rgba(20, 25, 32, 0.94)",
   },
   "hell-citadel": {
-    zenith: [45, 20, 11],
-    mid: [66, 27, 13],
-    horizon: [94, 35, 15],
-    cloudDark: "rgba(24, 10, 6, 0.44)",
-    cloudLight: "rgba(128, 48, 20, 0.22)",
-    horizonGlow: "rgba(218, 72, 22, 0.24)",
-    nadir: "rgba(24, 10, 7, 0.92)",
+    zenith: [58, 24, 15],
+    mid: [94, 38, 20],
+    horizon: [148, 58, 26],
+    cloudDark: "rgba(32, 12, 8, 0.46)",
+    cloudLight: "rgba(176, 76, 36, 0.28)",
+    horizonGlow: "rgba(248, 102, 34, 0.34)",
+    nadir: "rgba(28, 12, 8, 0.94)",
   },
   "boss-acid": {
-    zenith: [20, 38, 43],
-    mid: [27, 50, 56],
-    horizon: [36, 62, 69],
-    cloudDark: "rgba(10, 22, 26, 0.44)",
-    cloudLight: "rgba(54, 92, 86, 0.2)",
-    horizonGlow: "rgba(116, 158, 62, 0.18)",
-    nadir: "rgba(12, 22, 24, 0.92)",
+    zenith: [26, 48, 56],
+    mid: [44, 78, 86],
+    horizon: [74, 114, 118],
+    cloudDark: "rgba(14, 28, 34, 0.46)",
+    cloudLight: "rgba(92, 146, 134, 0.28)",
+    horizonGlow: "rgba(154, 198, 78, 0.26)",
+    nadir: "rgba(16, 28, 32, 0.94)",
   },
   "atlan-warfront": {
-    zenith: [27, 20, 32],
-    mid: [50, 31, 40],
-    horizon: [79, 40, 32],
-    cloudDark: "rgba(18, 12, 18, 0.42)",
-    cloudLight: "rgba(106, 54, 52, 0.2)",
-    horizonGlow: "rgba(216, 78, 28, 0.24)",
-    nadir: "rgba(18, 13, 18, 0.92)",
+    zenith: [36, 28, 44],
+    mid: [74, 46, 58],
+    horizon: [122, 66, 52],
+    cloudDark: "rgba(22, 15, 24, 0.44)",
+    cloudLight: "rgba(148, 86, 82, 0.26)",
+    horizonGlow: "rgba(244, 104, 40, 0.32)",
+    nadir: "rgba(22, 16, 24, 0.94)",
   },
 };
 
@@ -403,208 +407,39 @@ function drawWrappedRadialPatch(
   }
 }
 
-function buildBasaltTexture(
+function createTiledStoneTexture(
   scene: Scene,
+  url: string,
   name: string,
   uScale: number,
   vScale: number,
-  warmBias: number,
-): DynamicTexture {
-  const tex = new DynamicTexture(name, { width: 512, height: 512 }, scene, true);
-  const ctx = tex.getContext();
-  // Dark damp volcanic earth / soot mortar base
-  ctx.fillStyle = warmBias > 0 ? "#161110" : warmBias < 0 ? "#14171A" : "#151413";
-  ctx.fillRect(0, 0, 512, 512);
-
-  // 1. Irregular broken flagstone courses (varied slab widths & eroded edges -> zero uniform grid!)
-  const rows = 7;
-  const rowH = 512 / rows;
-  for (let r = 0; r < rows; r += 1) {
-    let cursorX = -deterministicHash(r * 29 + 3 + warmBias * 7) * 74;
-    let col = 0;
-    while (cursorX < 540) {
-      const h = deterministicHash(r * 43 + col * 19 + 11 + warmBias * 13);
-      const slabW = 68 + deterministicHash(r * 23 + col * 37 + 5) * 86;
-      const shade = Math.round(28 + h * 22);
-      const red = clampByte(shade + 3 + warmBias * 6);
-      const green = clampByte(shade + (warmBias < 0 ? 1 : warmBias));
-      const blue = clampByte(shade - 2 - warmBias * 4);
-      const insetX = 3 + Math.round(deterministicHash(r * 11 + col * 7 + 2) * 3);
-      const insetY = 3 + Math.round(deterministicHash(r * 13 + col * 9 + 4) * 3);
-      const x = Math.round(cursorX) + insetX;
-      const y = Math.round(r * rowH) + insetY;
-      const w = Math.max(20, Math.round(slabW) - insetX * 2);
-      const ht = Math.max(18, Math.round(rowH) - insetY * 2);
-
-      // Skip occasional shattered slab so mud/gravel breaks through naturally
-      if (deterministicHash(r * 59 + col * 31 + 17) > 0.14) {
-        ctx.fillStyle = `rgb(${String(red)}, ${String(green)}, ${String(blue)})`;
-        ctx.fillRect(x, y, w, ht);
-
-        // Subtle worn stone lip highlight (muted so it never looks like crisp Lego tiles)
-        ctx.fillStyle = `rgba(118, 128, 140, ${(0.05 + h * 0.06).toFixed(3)})`;
-        ctx.fillRect(x + 2, y + 2, w - 4, 3);
-        ctx.fillStyle = "rgba(8, 8, 10, 0.28)";
-        ctx.fillRect(x + 2, y + ht - 4, w - 4, 3);
-      }
-
-      cursorX += slabW;
-      col += 1;
-    }
-  }
-
-  // 2. Seamless organic mud, ash grime, dark wet rainwater slicks & siege moss patches
-  for (let i = 0; i < 22; i += 1) {
-    const cx = deterministicHash(i * 17 + 1 + warmBias * 5) * 512;
-    const cy = deterministicHash(i * 17 + 2 + warmBias * 5) * 512;
-    const radius = 34 + deterministicHash(i * 17 + 3) * 68;
-    const kind = i % 4;
-    if (kind === 0) {
-      // Deep damp mud / churned siege earth
-      drawWrappedRadialPatch(
-        ctx,
-        512,
-        cx,
-        cy,
-        radius,
-        warmBias > 0 ? "rgba(32, 20, 16, 0.56)" : "rgba(24, 21, 18, 0.54)",
-        "rgba(20, 17, 15, 0)",
-      );
-    } else if (kind === 1) {
-      // Dark rainwater slick / wet obsidian sheen
-      drawWrappedRadialPatch(
-        ctx,
-        512,
-        cx,
-        cy,
-        radius * 0.88,
-        "rgba(11, 15, 20, 0.48)",
-        "rgba(11, 15, 20, 0)",
-      );
-    } else if (kind === 2) {
-      // Drifted volcanic ash / dust streaks
-      drawWrappedRadialPatch(
-        ctx,
-        512,
-        cx,
-        cy,
-        radius * 0.92,
-        warmBias > 0 ? "rgba(56, 36, 28, 0.28)" : "rgba(52, 50, 48, 0.26)",
-        "rgba(42, 38, 36, 0)",
-      );
-    } else {
-      // Subtle damp moss / soot mottling
-      drawWrappedRadialPatch(
-        ctx,
-        512,
-        cx,
-        cy,
-        radius * 0.72,
-        warmBias > 0 ? "rgba(24, 14, 12, 0.42)" : "rgba(26, 36, 26, 0.28)",
-        "rgba(20, 26, 20, 0)",
-      );
-    }
-  }
-
-  // 3. Fractured basalt cracks cutting organically across slabs
-  ctx.strokeStyle = "rgba(8, 8, 9, 0.52)";
-  ctx.lineWidth = 1.6;
-  for (let i = 0; i < 26; i += 1) {
-    let px = deterministicHash(i * 23 + 7) * 512;
-    let py = deterministicHash(i * 23 + 8) * 512;
-    ctx.beginPath();
-    ctx.moveTo(px, py);
-    for (let seg = 0; seg < 4; seg += 1) {
-      const ang = deterministicHash(i * 31 + seg * 11 + 3) * Math.PI * 2;
-      const step = 12 + deterministicHash(i * 31 + seg * 11 + 5) * 24;
-      px += Math.cos(ang) * step;
-      py += Math.sin(ang) * step;
-      ctx.lineTo(px, py);
-    }
-    ctx.stroke();
-  }
-
-  // 4. Scattered fine gravel, pebbles, soot grit & wet stone flecks
-  for (let i = 0; i < 560; i += 1) {
-    const px = deterministicHash(i * 5 + 1) * 512;
-    const py = deterministicHash(i * 5 + 2) * 512;
-    const sz = 1.5 + deterministicHash(i * 5 + 3) * 5.5;
-    const tone = i % 5;
-    if (tone === 0) {
-      ctx.fillStyle = "rgba(10, 10, 11, 0.34)";
-    } else if (tone === 1) {
-      ctx.fillStyle = warmBias > 0 ? "rgba(76, 48, 36, 0.22)" : "rgba(84, 88, 92, 0.18)";
-    } else if (tone === 2) {
-      ctx.fillStyle = "rgba(32, 26, 22, 0.28)";
-    } else {
-      ctx.fillStyle = "rgba(110, 108, 104, 0.14)";
-    }
-    ctx.fillRect(px, py, sz, sz * (0.65 + deterministicHash(i * 5 + 4) * 0.6));
-  }
-
+  level = 1,
+): Texture {
+  const tex = new Texture(url, scene, false, true, Texture.TRILINEAR_SAMPLINGMODE);
+  tex.name = name;
   tex.wrapU = Texture.WRAP_ADDRESSMODE;
   tex.wrapV = Texture.WRAP_ADDRESSMODE;
   tex.uScale = uScale;
   tex.vScale = vScale;
-  tex.update(true);
+  tex.level = level;
   return tex;
 }
 
-function buildStoneBumpTexture(
-  scene: Scene,
+function cloneTiledStoneTexture(
+  source: Texture,
   name: string,
   uScale: number,
   vScale: number,
-): DynamicTexture {
-  const tex = new DynamicTexture(name, { width: 256, height: 256 }, scene, true);
-  const ctx = tex.getContext();
-  // Neutral tangent-space normal (128, 128, 255)
-  ctx.fillStyle = "rgb(128, 128, 255)";
-  ctx.fillRect(0, 0, 256, 256);
-
-  // Subtle weathered irregular stone courses
-  const rows = 7;
-  const tileH = 256 / rows;
-  for (let r = 0; r < rows; r += 1) {
-    let cx = -deterministicHash(r * 29 + 3) * 37;
-    let c = 0;
-    while (cx < 270) {
-      const tileW = 34 + deterministicHash(r * 23 + c * 37 + 5) * 43;
-      const x = Math.round(cx);
-      const y = Math.round(r * tileH);
-      const w = Math.max(12, Math.round(tileW));
-      const ht = Math.round(tileH);
-      ctx.fillStyle = "rgb(128, 166, 236)";
-      ctx.fillRect(x + 2, y + 2, w - 4, 2);
-      ctx.fillStyle = "rgb(128, 90, 236)";
-      ctx.fillRect(x + 2, y + ht - 4, w - 4, 2);
-      ctx.fillStyle = "rgb(166, 128, 236)";
-      ctx.fillRect(x + 2, y + 2, 2, ht - 4);
-      ctx.fillStyle = "rgb(90, 128, 236)";
-      ctx.fillRect(x + w - 4, y + 2, 2, ht - 4);
-      cx += tileW;
-      c += 1;
-    }
-  }
-
-  // Organic gravel & mud pitting normals so ground never catches specular light as flat plastic
-  for (let i = 0; i < 240; i += 1) {
-    const px = deterministicHash(i * 11 + 1) * 256;
-    const py = deterministicHash(i * 11 + 2) * 256;
-    const sz = 2 + deterministicHash(i * 11 + 3) * 7;
-    const nx = Math.round(108 + deterministicHash(i * 11 + 4) * 40);
-    const ny = Math.round(108 + deterministicHash(i * 11 + 5) * 40);
-    ctx.fillStyle = `rgb(${String(nx)}, ${String(ny)}, 242)`;
-    ctx.fillRect(px, py, sz, sz);
-  }
-
-  tex.wrapU = Texture.WRAP_ADDRESSMODE;
-  tex.wrapV = Texture.WRAP_ADDRESSMODE;
-  tex.uScale = uScale;
-  tex.vScale = vScale;
-  tex.level = 0.52;
-  tex.update(true);
-  return tex;
+  level = source.level,
+): Texture {
+  const clone = source.clone();
+  clone.name = name;
+  clone.wrapU = Texture.WRAP_ADDRESSMODE;
+  clone.wrapV = Texture.WRAP_ADDRESSMODE;
+  clone.uScale = uScale;
+  clone.vScale = vScale;
+  clone.level = level;
+  return clone;
 }
 
 /**
@@ -672,42 +507,6 @@ function buildMoltenLavaTexture(scene: Scene): DynamicTexture {
   tex.wrapV = Texture.WRAP_ADDRESSMODE;
   tex.uScale = 1.2;
   tex.vScale = 5.5;
-  tex.update(true);
-  return tex;
-}
-
-function buildStoneWallTexture(scene: Scene): DynamicTexture {
-  const tex = new DynamicTexture("hb-wall-tex", { width: 256, height: 256 }, scene, true);
-  const ctx = tex.getContext();
-  ctx.fillStyle = "#22201F";
-  ctx.fillRect(0, 0, 256, 256);
-
-  const rows = 8;
-  const cols = 4;
-  const rowH = 256 / rows;
-  const colW = 256 / cols;
-
-  for (let r = 0; r < rows; r += 1) {
-    const offset = (r % 2) * (colW * 0.5);
-    for (let c = -1; c <= cols; c += 1) {
-      const h = deterministicHash(r * 19 + c * 41 + 11);
-      const base = Math.round(52 + h * 24);
-      ctx.fillStyle = `rgb(${String(base + 3)}, ${String(base)}, ${String(base - 2)})`;
-      ctx.fillRect(c * colW + offset + 2, r * rowH + 2, colW - 4, rowH - 4);
-    }
-  }
-
-  for (let i = 0; i < 40; i += 1) {
-    const sx = deterministicHash(i * 7 + 9) * 256;
-    const sw = 1 + deterministicHash(i * 7 + 10) * 3;
-    ctx.fillStyle = "rgba(16, 18, 22, 0.22)";
-    ctx.fillRect(sx, 0, sw, 256);
-  }
-
-  tex.wrapU = Texture.WRAP_ADDRESSMODE;
-  tex.wrapV = Texture.WRAP_ADDRESSMODE;
-  tex.uScale = 6;
-  tex.vScale = 2;
   tex.update(true);
   return tex;
 }
@@ -1027,7 +826,7 @@ export class HellbreakerArenaBuilder {
   private readonly disposables: { dispose(): void }[] = [];
   private readonly materials: StandardMaterial[] = [];
   private readonly clonedMaterials: Material[] = [];
-  private readonly textures: DynamicTexture[] = [];
+  private readonly textures: Texture[] = [];
   private readonly modelInstances: ModelInstance[] = [];
   private readonly envCubeTex: RawCubeTexture | null;
 
@@ -1174,10 +973,10 @@ export class HellbreakerArenaBuilder {
       }),
     );
     const bronzeMat = this.registerMaterial(
-      createLitMaterial("hb-mat-arena-bronze", scene, PALETTE.bronze, {
+      createLitMaterial("hb-mat-arena-bronze", scene, "#584434", {
         maxLights: MAX_SIMULTANEOUS_LIGHTS,
-        specularHex: "#C6945F",
-        specularPower: 40,
+        specularHex: "#967A5A",
+        specularPower: 38,
       }),
     );
     const bannerMat = this.registerMaterial(
@@ -1253,12 +1052,39 @@ export class HellbreakerArenaBuilder {
     );
 
     if (useTextures) {
-      const basaltTex = buildBasaltTexture(scene, "hb-basalt-tex", 7, 6, 0);
-      const viaductTex = buildBasaltTexture(scene, "hb-viaduct-tex", 5, 6, -1);
-      const citadelTex = buildBasaltTexture(scene, "hb-citadel-tex", 8, 6, 1);
-      const floorBumpTex = buildStoneBumpTexture(scene, "hb-floor-bump-tex", 7, 6);
-      const wallTex = buildStoneWallTexture(scene);
-      const wallBumpTex = buildStoneBumpTexture(scene, "hb-wall-bump-tex", 6, 2);
+      const basaltTex = createTiledStoneTexture(
+        scene,
+        COURTYARD_STONE_ALBEDO_ASSET.url,
+        "hb-basalt-tex",
+        7,
+        6,
+      );
+      const viaductTex = cloneTiledStoneTexture(basaltTex, "hb-viaduct-tex", 5, 6);
+      const citadelTex = cloneTiledStoneTexture(basaltTex, "hb-citadel-tex", 8, 6);
+      const floorBumpTex = createTiledStoneTexture(
+        scene,
+        COURTYARD_STONE_NORMAL_ASSET.url,
+        "hb-floor-bump-tex",
+        7,
+        6,
+        0.72,
+      );
+      const viaductBumpTex = cloneTiledStoneTexture(
+        floorBumpTex,
+        "hb-viaduct-bump-tex",
+        5,
+        6,
+        0.72,
+      );
+      const citadelBumpTex = cloneTiledStoneTexture(
+        floorBumpTex,
+        "hb-citadel-bump-tex",
+        8,
+        6,
+        0.78,
+      );
+      const wallTex = cloneTiledStoneTexture(basaltTex, "hb-wall-tex", 5, 2);
+      const wallBumpTex = cloneTiledStoneTexture(floorBumpTex, "hb-wall-bump-tex", 5, 2, 0.72);
       const bannerTex = buildBannerTexture(scene);
       const lavaTex = buildMoltenLavaTexture(scene);
       const skyTex = buildStormSkyTexture(scene, "siege-rain");
@@ -1291,6 +1117,8 @@ export class HellbreakerArenaBuilder {
         viaductTex,
         citadelTex,
         floorBumpTex,
+        viaductBumpTex,
+        citadelBumpTex,
         wallTex,
         wallBumpTex,
         bannerTex,
@@ -1305,27 +1133,27 @@ export class HellbreakerArenaBuilder {
 
       basaltMat.diffuseTexture = basaltTex;
       basaltMat.bumpTexture = floorBumpTex;
-      basaltMat.diffuseColor = Color3.White();
+      basaltMat.diffuseColor = Color3.FromHexString("#B8B4B0");
 
       viaductBasaltMat.diffuseTexture = viaductTex;
-      viaductBasaltMat.bumpTexture = floorBumpTex;
-      viaductBasaltMat.diffuseColor = Color3.White();
+      viaductBasaltMat.bumpTexture = viaductBumpTex;
+      viaductBasaltMat.diffuseColor = Color3.FromHexString("#9AA4B2");
 
       citadelBasaltMat.diffuseTexture = citadelTex;
-      citadelBasaltMat.bumpTexture = floorBumpTex;
-      citadelBasaltMat.diffuseColor = Color3.White();
+      citadelBasaltMat.bumpTexture = citadelBumpTex;
+      citadelBasaltMat.diffuseColor = Color3.FromHexString("#B68E7E");
 
       wallMat.diffuseTexture = wallTex;
       wallMat.bumpTexture = wallBumpTex;
-      wallMat.diffuseColor = Color3.White();
+      wallMat.diffuseColor = Color3.FromHexString("#8E969E");
 
       obsidianMat.diffuseTexture = wallTex;
       obsidianMat.bumpTexture = wallBumpTex;
-      obsidianMat.diffuseColor = Color3.FromHexString("#52464A");
+      obsidianMat.diffuseColor = Color3.FromHexString("#4A4046");
 
       pillarMat.diffuseTexture = wallTex;
       pillarMat.bumpTexture = wallBumpTex;
-      pillarMat.diffuseColor = Color3.FromHexString("#D8D2CC");
+      pillarMat.diffuseColor = Color3.FromHexString("#A8ACB0");
 
       bannerMat.diffuseTexture = bannerTex;
       bannerMat.diffuseColor = Color3.White();
@@ -3585,6 +3413,19 @@ export class HellbreakerArenaBuilder {
       { x: 31, z: -30, w: 5.8, h: 18 },
       { x: -33, z: -4, w: 5.2, h: 15 },
       { x: 33, z: -4, w: 5.2, h: 15 },
+      // Layered jagged gothic mountain crags & distant cathedral spires around horizon (merged into 1 draw!)
+      { x: -58, z: -78, w: 22.0, h: 32 },
+      { x: -46, z: -86, w: 18.0, h: 40 },
+      { x: -10, z: -96, w: 16.0, h: 26 },
+      { x: 10, z: -96, w: 16.0, h: 28 },
+      { x: 46, z: -86, w: 18.0, h: 42 },
+      { x: 58, z: -78, w: 24.0, h: 34 },
+      { x: -64, z: -34, w: 20.0, h: 28 },
+      { x: 64, z: -34, w: 20.0, h: 30 },
+      { x: -62, z: 12, w: 22.0, h: 24 },
+      { x: 62, z: 12, w: 22.0, h: 26 },
+      { x: -48, z: 54, w: 19.0, h: 26 },
+      { x: 48, z: 54, w: 19.0, h: 26 },
     ];
 
     const spireBatch: Mesh[] = [];

@@ -936,7 +936,10 @@ describe("HellbreakerHud", () => {
     // KBM vs Gamepad glyph switching
     hud.render(makeRenderState({ mode: "paused", inputMode: "keyboard-mouse", muted: false }));
     expect(container.findAll((el) => el.classList.contains("hb-keycap")).length).toBeGreaterThan(0);
-    expect(container.findAll((el) => el.tagName === "IMG").length).toBe(0);
+    expect(
+      container.findAll((el) => el.tagName === "IMG" && typeof el.dataset["xboxGlyph"] === "string")
+        .length,
+    ).toBe(0);
 
     hud.render(makeRenderState({ mode: "paused", inputMode: "gamepad", muted: false }));
     const xboxImgs = container.findAll(
@@ -1409,10 +1412,12 @@ describe("HellbreakerHud", () => {
     for (const cat of ["guns", "shield", "melee"] as const) {
       const heroWrap = container.findOne((el) => el.dataset["shrineHero"] === cat);
       expect(heroWrap).not.toBeNull();
-      const heroSvg = heroWrap?.findOne((el) => el.getAttribute("data-shrine-hero-art") === cat);
-      expect(heroSvg).not.toBeNull();
-      expect(heroSvg?.tagName).toBe("SVG");
-      expect((heroSvg?.children.length ?? 0) >= 5).toBe(true);
+      const heroImg = heroWrap?.findOne((el) => el.getAttribute("data-shrine-hero-art") === cat);
+      expect(heroImg).not.toBeNull();
+      expect(heroImg?.tagName).toBe("IMG");
+      expect(heroImg?.classList.contains("hb-shrine-hero-img")).toBe(true);
+      expect(typeof (heroImg as unknown as { src?: string }).src).toBe("string");
+      expect(((heroImg as unknown as { src?: string }).src ?? "").length).toBeGreaterThan(0);
       const brackets = heroWrap?.findAll((el) => el.classList.contains("hb-shrine-bracket")) ?? [];
       expect(brackets.length).toBe(4);
     }

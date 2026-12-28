@@ -740,10 +740,10 @@ export class HellbreakerEntities3d {
       createUnlitMaterial("hb-mat-energy-core", scene, PALETTE.plasmaCore, 1),
     );
     this.matEnergyDome = this.registerMaterial(
-      createUnlitMaterial("hb-mat-energy-dome", scene, PALETTE.plasmaBlue, 0.36, false),
+      createUnlitMaterial("hb-mat-energy-dome", scene, PALETTE.plasmaBlue, 0.2, false),
     );
     this.matEnergyTowerPane = this.registerMaterial(
-      createUnlitMaterial("hb-mat-energy-tower-pane", scene, PALETTE.plasmaBlue, 0.72, false),
+      createUnlitMaterial("hb-mat-energy-tower-pane", scene, PALETTE.plasmaBlue, 0.62, false),
     );
     this.matProjHaloParry = this.registerMaterial(
       createUnlitMaterial("hb-mat-proj-halo-parry", scene, PALETTE.parryGreenHalo, 0.46, false),

@@ -6,10 +6,14 @@ import {
 } from "../../shared/xboxIcons.ts";
 import { GAME_TITLE, PALETTE, TOTAL_WAVES } from "./constants.ts";
 import {
+  SHRINE_CARD_GUNS_ASSET,
+  SHRINE_CARD_MELEE_ASSET,
+  SHRINE_CARD_SHIELD_ASSET,
+} from "./assets/assets.generated.ts";
+import {
   buildCurrencyIconSvg,
   buildMeleeSilhouetteSvg,
   buildShieldRuneIconSvg,
-  buildShrineHeroArtSvg,
   buildTitleCrestSvg,
   buildWeaponSilhouetteSvg,
 } from "./hudStyles.ts";
@@ -629,7 +633,18 @@ export class HellbreakerHudMenus {
       const hero = doc.createElement("div");
       hero.className = "hb-shrine-hero";
       hero.dataset["shrineHero"] = cat;
-      hero.appendChild(buildShrineHeroArtSvg(doc, cat));
+      const heroImg = doc.createElement("img");
+      heroImg.className = "hb-shrine-hero-img";
+      heroImg.setAttribute("data-shrine-hero-art", cat);
+      heroImg.alt = "";
+      heroImg.decoding = "sync";
+      heroImg.src =
+        cat === "guns"
+          ? SHRINE_CARD_GUNS_ASSET.url
+          : cat === "shield"
+            ? SHRINE_CARD_SHIELD_ASSET.url
+            : SHRINE_CARD_MELEE_ASSET.url;
+      hero.appendChild(heroImg);
       for (const corner of ["is-tl", "is-tr", "is-bl", "is-br"] as const) {
         const bracket = doc.createElement("div");
         bracket.className = `hb-shrine-bracket ${corner}`;

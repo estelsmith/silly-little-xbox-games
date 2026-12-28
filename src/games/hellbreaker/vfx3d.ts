@@ -500,30 +500,30 @@ export class HellbreakerVfx3d {
       createUnlitMaterial("hb-vfx-mat-sigil", scene, PALETTE.sigilEmerald, 1),
     );
 
-    // Crisp thin translucent emerald parry shock ring (alpha <= 0.55 so demon behind reticle stays 100% legible)
+    // Sleek translucent atmospheric shockwave rings (zero thick opaque cartoon donuts!)
     this.matRingParry = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-ring-parry", scene, "#58FF96", 0.46, false),
+      createUnlitMaterial("hb-vfx-mat-ring-parry", scene, "#58FF96", 0.26, false),
     );
     this.matRingLanding = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-ring-landing", scene, "#FF9447", 0.58, false),
+      createUnlitMaterial("hb-vfx-mat-ring-landing", scene, "#FF9447", 0.36, false),
     );
     this.matRingEmbed = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-ring-embed", scene, PALETTE.shieldCyan, 0.58, false),
+      createUnlitMaterial("hb-vfx-mat-ring-embed", scene, PALETTE.shieldCyan, 0.36, false),
     );
     this.matRingSuperheat = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-ring-superheat", scene, PALETTE.superheatWhite, 0.64, false),
+      createUnlitMaterial("hb-vfx-mat-ring-superheat", scene, PALETTE.superheatWhite, 0.42, false),
     );
     this.matRingPlasma = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-ring-plasma", scene, PALETTE.plasmaBlue, 0.58, false),
+      createUnlitMaterial("hb-vfx-mat-ring-plasma", scene, PALETTE.plasmaBlue, 0.38, false),
     );
     this.matRingGlory = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-ring-glory", scene, PALETTE.dazeViolet, 0.62, false),
+      createUnlitMaterial("hb-vfx-mat-ring-glory", scene, PALETTE.dazeViolet, 0.4, false),
     );
     this.matRingSigil = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-ring-sigil", scene, PALETTE.sigilEmerald, 0.62, false),
+      createUnlitMaterial("hb-vfx-mat-ring-sigil", scene, PALETTE.sigilEmerald, 0.4, false),
     );
     this.matRingGold = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-ring-gold", scene, PALETTE.moraleGold, 0.64, false),
+      createUnlitMaterial("hb-vfx-mat-ring-gold", scene, PALETTE.moraleGold, 0.42, false),
     );
 
     this.matTracerAmber = this.registerMaterial(
@@ -968,7 +968,7 @@ export class HellbreakerVfx3d {
       const proto = this.trackMesh(
         CreateTorus(
           `hb-vfx-ring-proto-${style}`,
-          { diameter: 1.0, thickness: 0.04, tessellation: 24 },
+          { diameter: 1.0, thickness: 0.024, tessellation: 24 },
           this.scene,
         ),
       );

@@ -6,332 +6,450 @@
     {
       "id": "vm-shield-saw",
       "kind": "prop",
-      "source": "models/viewmodels_shield_melee.py",
-      "pivot": "preserve",
+      "source": "models/ai-raw/vm-shield-saw.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
+      "pivot": "center",
       "targetMaxExtent": 0.9,
+      "decimateRatio": 0.4,
       "flatShading": false,
-      "maxTriangles": 4600,
-      "maxBytes": 458752,
-      "maxMaterials": 6,
+      "textureCompression": "auto",
+      "maxTriangles": 18000,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "vm-shield-saw"
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "primaryMeshName": "ShieldBody"
       },
-      "styleNotes": "Domed olive-iron ShieldDome with riveted BronzeBevelRing collar, embossed glowing crimson SlayerMark, 10 curved steel blades on rotatable SawTeethRing, and bolted ForearmHarness."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR Shield Saw: weathered olive-iron interlocking plates, riveted aged-bronze inner boss ring, glowing crimson Slayer's Mark, perimeter serrated chainsaw teeth, and rear forearm grips, KTX2-compressed."
     },
     {
       "id": "vm-melee-flail",
       "kind": "prop",
-      "source": "models/viewmodels_shield_melee.py",
-      "pivot": "preserve",
+      "source": "models/ai-raw/vm-melee-flail.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
+      "pivot": "center",
       "targetMaxExtent": 0.85,
+      "decimateRatio": 0.28,
       "flatShading": false,
-      "maxTriangles": 3800,
-      "maxBytes": 389120,
-      "maxMaterials": 5,
+      "textureCompression": "auto",
+      "maxTriangles": 15000,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "vm-melee-flail"
+        "maxTextureSize": 512,
+        "minIslandFraction": 0.005,
+        "preRotationDeg": [90, 0, 0],
+        "primaryMeshName": "IronFlail"
       },
-      "styleNotes": "Heavy spiked morningstar flail: knurled dark-steel IronHaft with oiled leather grip, interlocking iron ChainSegment links, and 12-spiked molten-slit FlailHead."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR Spiked Morningstar Flail: knurled dark-steel haft with oiled leather grip, interlocking iron chain links, and 12-spiked molten-slit flail head, KTX2-compressed."
     },
     {
       "id": "vm-melee-gauntlet",
       "kind": "prop",
-      "source": "models/viewmodels_shield_melee.py",
-      "pivot": "preserve",
+      "source": "models/ai-raw/vm-melee-gauntlet.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
+      "pivot": "center",
       "targetMaxExtent": 0.56,
+      "decimateRatio": 0.28,
       "flatShading": false,
-      "maxTriangles": 4000,
-      "maxBytes": 389120,
-      "maxMaterials": 5,
+      "textureCompression": "auto",
+      "maxTriangles": 15000,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "vm-melee-gauntlet"
+        "maxTextureSize": 512,
+        "minIslandFraction": 0.005,
+        "primaryMeshName": "PowerGauntlet"
       },
-      "styleNotes": "Gothic Power Gauntlet: articulated gunmetal VambracePlates and clenched fist, pyramidal steel KnuckleSpikes, dark ChainmailUnder sleeve, and glowing crimson HydraulicSlits."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR Gothic Power Gauntlet: articulated gunmetal vambrace plates, clenched armored fist with steel knuckle spikes, chainmail cuff, and glowing crimson hydraulic vents, KTX2-compressed."
     },
     {
       "id": "vm-atlan-gauntlet",
       "kind": "prop",
-      "source": "models/viewmodels_shield_melee.py",
-      "pivot": "preserve",
+      "source": "models/ai-raw/vm-atlan-gauntlet.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
+      "pivot": "center",
       "targetMaxExtent": 0.95,
+      "decimateRatio": 0.32,
       "flatShading": false,
-      "maxTriangles": 4800,
-      "maxBytes": 458752,
-      "maxMaterials": 7,
+      "textureCompression": "auto",
+      "maxTriangles": 15000,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "vm-atlan-gauntlet"
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "primaryMeshName": "AtlanGauntlet"
       },
-      "styleNotes": "Colossal Atlan Mech hydraulic combat gauntlet: riveted olive-iron ForearmPlate, twin WristPistons, beveled FistKnuckles with armored ThumbGuard, cyan ReactorVents, and ember ThrusterPorts."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR Colossal Atlan Mech hydraulic combat gauntlet: riveted olive-iron forearm plate, twin wrist pistons, beveled armored knuckles, glowing cyan reactor vents, KTX2-compressed."
     },
     {
       "id": "vm-combat-shotgun",
       "kind": "prop",
-      "source": "models/viewmodels_weapons.py",
-      "pivot": "preserve",
-      "targetMaxExtent": 0.88,
+      "source": "models/ai-raw/vm-combat-shotgun.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
+      "pivot": "center",
+      "facingRotationDeg": 90,
+      "targetMaxExtent": 0.92,
+      "decimateRatio": 0.3,
       "flatShading": false,
-      "maxTriangles": 3800,
-      "maxBytes": 409600,
-      "maxMaterials": 5,
+      "textureCompression": "auto",
+      "maxTriangles": 14000,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "vm-combat-shotgun"
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "primaryMeshName": "CombatShotgun"
       },
-      "styleNotes": "Heavy blued cast-iron BarrelShroud with cooling vents, ribbed gunmetal PumpForend, chamfered ReceiverBody, dark oiled WalnutStock, and MuzzlePivot."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR Dark-Medieval Trench Combat Shotgun: perforated blued-steel barrel shroud, ribbed pump forend, riveted gunmetal receiver with brass clasp, iron-bound walnut stock, KTX2-compressed."
     },
     {
       "id": "vm-super-shotgun",
       "kind": "prop",
-      "source": "models/viewmodels_weapons.py",
-      "pivot": "preserve",
-      "targetMaxExtent": 0.92,
+      "source": "models/ai-raw/vm-super-shotgun.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
+      "pivot": "center",
+      "facingRotationDeg": 90,
+      "targetMaxExtent": 0.94,
+      "decimateRatio": 0.3,
       "flatShading": false,
-      "maxTriangles": 4600,
-      "maxBytes": 458752,
-      "maxMaterials": 6,
+      "textureCompression": "auto",
+      "maxTriangles": 14000,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "vm-super-shotgun"
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "primaryMeshName": "SuperShotgun"
       },
-      "styleNotes": "Baroque double-barrel break-action: wide blued TwinBarrels, brushed silver EngravedBreech, winged brass GoldFiligree hammers/clasps, glowing amber RuneInlay, DarkGrip, and MuzzlePivot."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR Baroque Double-Barrel Super Shotgun: side-by-side blued-steel barrels, engraved brushed-silver breech, winged aged-brass filigree hammers, amber rune inlay, iron-bound wood grip, KTX2-compressed."
     },
     {
       "id": "vm-accelerator",
       "kind": "prop",
-      "source": "models/viewmodels_weapons.py",
-      "pivot": "preserve",
-      "targetMaxExtent": 0.96,
+      "source": "models/ai-raw/vm-accelerator.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
+      "pivot": "center",
+      "facingRotationDeg": 90,
+      "targetMaxExtent": 0.98,
+      "decimateRatio": 0.3,
       "flatShading": false,
-      "maxTriangles": 4400,
-      "maxBytes": 430080,
-      "maxMaterials": 6,
+      "textureCompression": "auto",
+      "maxTriangles": 14000,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "vm-accelerator"
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "primaryMeshName": "AcceleratorRifle"
       },
-      "styleNotes": "Gothic plasma rifle: serrated dark-iron TwinProngs, heavy RibbedCasing, aged-bronze CopperCoils, glowing cyan upper-right PlasmaCylinder, amber HeatVentEmber, and MuzzlePivot."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR Gothic Plasma Accelerator Rifle: serrated iron twin prongs, wound copper coils, bolted gunmetal casing, glowing cyan glass plasma cylinder, amber heat vents, KTX2-compressed."
     },
     {
       "id": "vm-chainshot",
       "kind": "prop",
-      "source": "models/viewmodels_weapons.py",
-      "pivot": "preserve",
-      "targetMaxExtent": 0.94,
+      "source": "models/ai-raw/vm-chainshot.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
+      "pivot": "center",
+      "facingRotationDeg": 90,
+      "targetMaxExtent": 0.96,
+      "decimateRatio": 0.3,
       "flatShading": false,
-      "maxTriangles": 4400,
-      "maxBytes": 430080,
-      "maxMaterials": 6,
+      "textureCompression": "auto",
+      "maxTriangles": 14000,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "vm-chainshot"
+        "maxTextureSize": 512,
+        "minIslandFraction": 0.005,
+        "primaryMeshName": "ChainshotCannon"
       },
-      "styleNotes": "Open-top gothic iron LauncherCradle, spiked obsidian ChainSphere with molten crack veins, forged brass TetherChain, side BronzeWinch drum, and MuzzlePivot."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR Gothic Chainshot Flail Cannon: spiked obsidian molten-veined sphere in iron rail cage, aged-brass tether chain and side gear winch drum, riveted gunmetal stock, KTX2-compressed."
     },
     {
       "id": "vm-shredder",
       "kind": "prop",
-      "source": "models/viewmodels_weapons.py",
-      "pivot": "preserve",
+      "source": "models/ai-raw/vm-shredder.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
+      "pivot": "center",
+      "facingRotationDeg": 90,
       "targetMaxExtent": 0.96,
+      "decimateRatio": 0.3,
       "flatShading": false,
-      "maxTriangles": 4800,
-      "maxBytes": 458752,
-      "maxMaterials": 6,
+      "textureCompression": "auto",
+      "maxTriangles": 15000,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "vm-shredder"
+        "maxTextureSize": 512,
+        "minIslandFraction": 0.005,
+        "primaryMeshName": "SkullcrusherShredder"
       },
-      "styleNotes": "Skullcrusher rapid spike-grinder: gunmetal ChuteBody with side mini-skulls, rotating spiked GrinderDrum, twin BrassChains, weathered bone HopperSkull, serrated MuzzleSpikes, and MuzzlePivot."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR Skullcrusher rapid spike-grinder: gunmetal chute body, horned weathered-bone skull hopper, rotating spiked grinder drum, twin brass feed chains, serrated muzzle spikes, KTX2-compressed."
     },
     {
       "id": "vm-impaler",
       "kind": "prop",
-      "source": "models/viewmodels_weapons.py",
-      "pivot": "preserve",
+      "source": "models/ai-raw/vm-impaler.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
+      "pivot": "center",
+      "facingRotationDeg": 90,
       "targetMaxExtent": 1.02,
+      "decimateRatio": 0.3,
       "flatShading": false,
-      "maxTriangles": 4200,
-      "maxBytes": 409600,
-      "maxMaterials": 5,
+      "textureCompression": "auto",
+      "maxTriangles": 15000,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "vm-impaler"
+        "maxTextureSize": 512,
+        "minIslandFraction": 0.005,
+        "primaryMeshName": "ImpalerCannon"
       },
-      "styleNotes": "Rail-spike precision cannon: battle-scarred RivetedBarrel, arched GothicRails, weathered BrassDrum rotary magazine, protruding steel LoadedSpike, and MuzzlePivot."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR Gothic Rail-Spike Impaler Cannon: battle-scarred riveted barrel, arched gothic rails, weathered brass rotary spike drum, protruding steel rail spike, KTX2-compressed."
     },
     {
       "id": "vm-bfc",
       "kind": "prop",
-      "source": "models/viewmodels_weapons.py",
-      "pivot": "preserve",
+      "source": "models/ai-raw/vm-bfc.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
+      "pivot": "center",
+      "facingRotationDeg": 90,
       "targetMaxExtent": 1.12,
+      "decimateRatio": 0.32,
       "flatShading": false,
-      "maxTriangles": 5200,
-      "maxBytes": 491520,
-      "maxMaterials": 6,
+      "textureCompression": "auto",
+      "maxTriangles": 15000,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "vm-bfc"
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "primaryMeshName": "BfcCrossbow"
       },
-      "styleNotes": "Ballistic Force Crossbow superweapon: ornate iron/bronze CrossbowStock, wide horned dark-steel BowLimbs, glowing cyan TensionCables, winged emerald-gold ColossalBolt, and MuzzlePivot."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR Ballistic Force Crossbow superweapon: ornate iron/bronze stock, wide horned dark-steel bow limbs, glowing cyan tension cables, winged emerald-gold colossal bolt, KTX2-compressed."
     },
     {
       "id": "enemy-imp-stalker",
       "kind": "character",
-      "source": "models/enemies_infantry.py",
+      "source": "models/ai-raw/enemy-imp-stalker.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 2.05,
+      "decimateRatio": 0.25,
       "flatShading": false,
-      "maxTriangles": 4500,
-      "maxBytes": 458752,
-      "maxMaterials": 6,
+      "textureCompression": "auto",
+      "maxTriangles": 12000,
+      "maxBytes": 2097152,
+      "maxMaterials": 4,
       "params": {
-        "variant": "enemy-imp-stalker"
+        "maxTextureSize": 512,
+        "minIslandFraction": 0.005,
+        "primaryMeshName": "Torso"
       },
-      "styleNotes": "Hunched athletic 2.05m Imp Stalker with articulated joint pivots under ModelRoot: Torso, Head (bone horns + molten maw), LeftArm, RightArm, LeftLeg, RightLeg."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR 2.05m Gothic Imp Stalker: sinewy charred-crimson demon hide, bone shoulder horns and skull crest, wrist shackles, clawed forearms, KTX2-compressed."
     },
     {
       "id": "enemy-shield-soldier",
       "kind": "character",
-      "source": "models/enemies_infantry.py",
+      "source": "models/ai-raw/enemy-shield-soldier.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 1.85,
+      "decimateRatio": 0.25,
       "flatShading": false,
-      "maxTriangles": 4800,
-      "maxBytes": 458752,
-      "maxMaterials": 7,
+      "textureCompression": "auto",
+      "maxTriangles": 12000,
+      "maxBytes": 2097152,
+      "maxMaterials": 4,
       "params": {
-        "variant": "enemy-shield-soldier"
+        "maxTextureSize": 512,
+        "minIslandFraction": 0.005,
+        "primaryMeshName": "Torso"
       },
-      "styleNotes": "1.85m corrupted Sentinel phalanx trooper under ModelRoot: Torso, Head, LeftArm (with MetalArmorShield & EnergyTowerShield), RightArm cannon, LeftLeg, RightLeg."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR 1.85m Corrupted Sentinel Shield Soldier: horned skull-visored iron helm, gunmetal gothic plate, crimson tabard, dark-iron tower shield and plasma scattergun, KTX2-compressed."
     },
     {
       "id": "enemy-hell-knight",
       "kind": "character",
-      "source": "models/enemies_infantry.py",
+      "source": "models/ai-raw/enemy-hell-knight.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 3.05,
+      "decimateRatio": 0.38,
       "flatShading": false,
-      "maxTriangles": 5800,
-      "maxBytes": 491520,
-      "maxMaterials": 7,
+      "textureCompression": "auto",
+      "maxTriangles": 18000,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "enemy-hell-knight"
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "primaryMeshName": "Torso"
       },
-      "styleNotes": "Towering 3.05m Armored Hell Knight under ModelRoot: sculpted cuirass Torso, horned Head with GoldenCrossVisor, rune-gauntlet LeftArm & RightArm, armored LeftLeg & RightLeg."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR 3.05m Armored Hell Knight: baroque spiked gunmetal & aged-brass cuirass, horned iron greathelm with glowing golden cross visor, muscular crimson demon arms with chained gauntlets, and armored greaves, KTX2-compressed."
     },
     {
       "id": "enemy-mancubus",
       "kind": "character",
-      "source": "models/enemies_heavies_boss.py",
+      "source": "models/ai-raw/enemy-mancubus.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 3.25,
+      "decimateRatio": 0.3,
       "flatShading": false,
-      "maxTriangles": 6000,
-      "maxBytes": 491520,
-      "maxMaterials": 7,
+      "textureCompression": "auto",
+      "maxTriangles": 14000,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "enemy-mancubus"
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "primaryMeshName": "Torso"
       },
-      "styleNotes": "3.25m bloated Mancubus under ModelRoot: Torso with molten BellyFurnace, Head, rune-etched cannon LeftArm & RightArm, heavy LeftLeg & RightLeg."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR 3.25m Dark-Medieval Mancubus: armored molten belly furnace grate, rune-etched iron/brass forearm cannons, dorsal exhaust pipes, horned helm, KTX2-compressed."
     },
     {
       "id": "enemy-vagary-boss",
       "kind": "character",
-      "source": "models/enemies_heavies_boss.py",
+      "source": "models/ai-raw/enemy-vagary-boss.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 4.5,
+      "decimateRatio": 0.36,
       "flatShading": false,
-      "maxTriangles": 7500,
-      "maxBytes": 512000,
-      "maxMaterials": 8,
+      "textureCompression": "auto",
+      "maxTriangles": 18000,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "enemy-vagary-boss"
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "primaryMeshName": "Torso"
       },
-      "styleNotes": "4.50m gilded biomechanical arachnid Vagary Champion under ModelRoot: Torso, Head, Mandibles, LeftArm, RightArm bile cannon, glowing AcidSac, SpiderLegFL, SpiderLegFR, SpiderLegBL, SpiderLegBR."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR 4.50m Vagary Champion Boss: four spiked dark-iron/aged-gold arachnid legs, glowing chartreuse-green acid-veined chitin abdomen, crowned gothic demon torso, ornate brass bile mortar cannon, KTX2-compressed."
     },
     {
       "id": "enemy-atlan-titan",
       "kind": "environment",
-      "source": "models/enemies_heavies_boss.py",
+      "source": "models/ai-raw/enemy-atlan-titan.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 45.0,
+      "decimateRatio": 0.32,
       "flatShading": false,
-      "maxTriangles": 7200,
-      "maxBytes": 512000,
-      "maxMaterials": 7,
+      "textureCompression": "auto",
+      "maxTriangles": 15000,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "enemy-atlan-titan"
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "primaryMeshName": "HellTitanTorso"
       },
-      "styleNotes": "45m colossi under ModelRoot: AtlanMech (horizon skybox) + articulated obsidian HellTitan (Torso, Head, LeftArm, RightArm war-club, LeftLeg, RightLeg) with molten cracks."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR 45m Colossal Hell Titan: charred volcanic basalt armor plates, glowing molten magma chest veins, curved skull horns, war-chains, spiked obsidian war-club, KTX2-compressed."
     },
     {
       "id": "prop-sentinel-shrine",
       "kind": "prop",
-      "source": "models/world_props_diorama.py",
+      "source": "models/ai-raw/prop-sentinel-shrine.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 3.4,
+      "decimateRatio": 0.3,
       "flatShading": false,
-      "maxTriangles": 3800,
-      "maxBytes": 389120,
-      "maxMaterials": 6,
+      "textureCompression": "auto",
+      "maxTriangles": 14000,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "prop-sentinel-shrine"
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "primaryMeshName": "SentinelShrine"
       },
-      "styleNotes": "3.40m Sentinel Shrine upgrade altar: beveled octagonal BasaltPlinth, bronze-trimmed GothicArchFrame, golden RuneArchGlow, and suspended FloatingEmblem."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR 3.40m Sentinel Shrine altar: stepped octagonal basalt plinth, bronze-trimmed pointed gothic arch with gold runes, golden Sentinel shield crest, KTX2-compressed."
     },
     {
       "id": "prop-gothic-arch",
       "kind": "environment",
-      "source": "models/world_props_diorama.py",
+      "source": "models/ai-raw/prop-gothic-arch.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 7.5,
+      "decimateRatio": 0.16,
       "flatShading": false,
-      "maxTriangles": 4200,
-      "maxBytes": 409600,
-      "maxMaterials": 5,
+      "textureCompression": "auto",
+      "maxTriangles": 8000,
+      "maxBytes": 2097152,
+      "maxMaterials": 4,
       "params": {
-        "variant": "prop-gothic-arch"
+        "maxTextureSize": 512,
+        "minIslandFraction": 0.005,
+        "primaryMeshName": "GothicArch"
       },
-      "styleNotes": "7.50m ruined gothic viaduct arch: chamfered wet basalt StonePillars, interlocking PointedVoussoirs, dark-iron SpireFinials, and BronzeReliefTrim."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR 7.50m Ruined Gothic Fortress Archway: chiselled charcoal-basalt ashlar piers, beveled pointed voussoirs, aged-bronze keystone & trim, wrought-iron spire finials, KTX2-compressed."
     },
     {
       "id": "prop-brazier",
       "kind": "prop",
-      "source": "models/world_props_diorama.py",
+      "source": "models/ai-raw/prop-brazier.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 1.65,
+      "decimateRatio": 0.14,
       "flatShading": false,
-      "maxTriangles": 2600,
-      "maxBytes": 286720,
+      "textureCompression": "auto",
+      "maxTriangles": 7000,
+      "maxBytes": 2097152,
       "maxMaterials": 4,
       "params": {
-        "variant": "prop-brazier"
+        "maxTextureSize": 512,
+        "minIslandFraction": 0.005,
+        "primaryMeshName": "FireBrazier"
       },
-      "styleNotes": "1.65m gothic arena fire brazier: splayed forged-iron IronTripod with spiked guard ring, riveted BronzeBowl, and glowing jagged EmberBed."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR 1.65m Gothic Iron Fire Brazier: claw-footed forged-iron tripod with spiked guard ring, riveted bronze bowl, cracked glowing basalt coals, KTX2-compressed."
     },
     {
       "id": "prop-war-banner",
       "kind": "prop",
-      "source": "models/world_props_diorama.py",
+      "source": "models/ai-raw/prop-war-banner.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 4.2,
+      "decimateRatio": 0.14,
       "flatShading": false,
-      "maxTriangles": 2200,
-      "maxBytes": 245760,
+      "textureCompression": "auto",
+      "maxTriangles": 7000,
+      "maxBytes": 2097152,
       "maxMaterials": 4,
       "params": {
-        "variant": "prop-war-banner"
+        "maxTextureSize": 512,
+        "minIslandFraction": 0.005,
+        "primaryMeshName": "WarBanner"
       },
-      "styleNotes": "4.20m tattered medieval siege standard: horned forged-iron IronPike, forked wind-curved crimson-ochre TatteredCloth pennant, and weathered gold BannerCrest."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR 4.20m Medieval Gothic War Banner: horned iron spear pike, winged bronze crossbar, tattered crimson-ochre cloth pennant with gold runic crest, KTX2-compressed."
     },
     {
       "id": "slayer-diorama",
       "kind": "character",
-      "source": "models/world_props_diorama.py",
+      "source": "models/ai-raw/slayer-diorama.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetHeight": 2.35,
+      "decimateRatio": 0.45,
       "flatShading": false,
-      "maxTriangles": 7200,
-      "maxBytes": 512000,
-      "maxMaterials": 8,
+      "textureCompression": "auto",
+      "maxTriangles": 20000,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "slayer-diorama"
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "primaryMeshName": "PraetorArmor"
       },
-      "styleNotes": "2.35m live 3D title Slayer diorama: skull-strewn jagged rock MudSkullPlinth, contoured PraetorArmor with beveled pauldrons, sculpted SlayerHelmet, draped FurCape, angled DioramaShield, and dangling DioramaFlail."
+      "styleNotes": "Hunyuan3D-2.1-mlx PBR 2.35m Title Slayer Diorama: olive Praetor plate armor, amber-visored helmet, sculpted black fur cape, serrated Shield Saw, spiked medieval flail, and skull-studded basalt crag plinth, KTX2-compressed."
     }
   ]
 }

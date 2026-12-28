@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "gameId": "hellbreaker",
+  "styleGuide": "DOOM: The Dark Ages grimdark wet gothic fortress basalt cobblestone PBR surface maps.",
+  "assets": [
+    {
+      "id": "courtyard-stone-albedo",
+      "kind": "background",
+      "cellSize": [512, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 786432,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "tile",
+          "source": "courtyard-stone-albedo.raw.png",
+          "prompt": "Strictly top-down seamless 1024x1024 wet dark-medieval gothic fortress basalt cobblestones in damp mud mortar with iron drainage seams."
+        }
+      ]
+    },
+    {
+      "id": "courtyard-stone-normal",
+      "kind": "background",
+      "cellSize": [512, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 786432,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "tile",
+          "source": "courtyard-stone-normal.raw.png",
+          "prompt": "Tangent-space Sobel normal map derived from courtyard-stone-albedo.raw.png."
+        }
+      ]
+    },
+    {
+      "id": "shrine-card-guns",
+      "kind": "background",
+      "cellSize": [384, 224],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 262144,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "card",
+          "source": "shrine-card-guns.raw.png",
+          "prompt": "Studio-lit dark gothic Sentinel Shrine GUNS card header featuring baroque Super Shotgun."
+        }
+      ]
+    },
+    {
+      "id": "shrine-card-shield",
+      "kind": "background",
+      "cellSize": [384, 224],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 262144,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "card",
+          "source": "shrine-card-shield.raw.png",
+          "prompt": "Studio-lit dark gothic Sentinel Shrine SHIELD card header featuring Shield Saw."
+        }
+      ]
+    },
+    {
+      "id": "shrine-card-melee",
+      "kind": "background",
+      "cellSize": [384, 224],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 262144,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "card",
+          "source": "shrine-card-melee.raw.png",
+          "prompt": "Studio-lit dark gothic Sentinel Shrine MELEE card header featuring medieval Iron Flail."
+        }
+      ]
+    }
+  ]
+}

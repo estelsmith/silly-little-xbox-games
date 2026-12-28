@@ -5,7 +5,9 @@ import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
 import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
 import { PointLight } from "@babylonjs/core/Lights/pointLight";
 import { ShadowGenerator } from "@babylonjs/core/Lights/Shadows/shadowGenerator";
+import { ImageProcessingConfiguration } from "@babylonjs/core/Materials/imageProcessingConfiguration";
 import { RenderTargetTexture } from "@babylonjs/core/Materials/Textures/renderTargetTexture";
+import { DefaultRenderingPipeline } from "@babylonjs/core/PostProcesses/RenderPipeline/Pipelines/defaultRenderingPipeline";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
@@ -185,6 +187,7 @@ export class HellbreakerWorldRenderer {
   private readonly brazierFocusLight: PointLight;
   private readonly arenaLightsRig: ArenaLightsRig;
   private shadowGenerator: ShadowGenerator | null = null;
+  private postPipeline: DefaultRenderingPipeline | null = null;
   private readonly registeredShadowCasters = new Set<AbstractMesh>();
   private readonly primaryEntityShadowCasters = new Map<
     string,
@@ -234,6 +237,33 @@ export class HellbreakerWorldRenderer {
     camera.minZ = 0.08;
     camera.maxZ = 240;
     camera.fov = BASE_FOV_RAD;
+
+    // Zero-pass built-in ACES filmic tone mapping + optional lightweight half-res bloom & vignette in WebGL2
+    scene.imageProcessingConfiguration.toneMappingEnabled = true;
+    scene.imageProcessingConfiguration.toneMappingType =
+      ImageProcessingConfiguration.TONEMAPPING_ACES;
+    scene.imageProcessingConfiguration.exposure = 1.18;
+    scene.imageProcessingConfiguration.contrast = 1.15;
+
+    if (canUseWebGlShadows(scene)) {
+      const pipeline = new DefaultRenderingPipeline("hb-post-pipeline", true, scene, [camera]);
+      pipeline.samples = 1;
+      pipeline.fxaaEnabled = false;
+      pipeline.bloomEnabled = true;
+      pipeline.bloomThreshold = 0.78;
+      pipeline.bloomWeight = 0.22;
+      pipeline.bloomKernel = 40;
+      pipeline.bloomScale = 0.5;
+      pipeline.imageProcessingEnabled = true;
+      pipeline.imageProcessing.toneMappingEnabled = true;
+      pipeline.imageProcessing.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
+      pipeline.imageProcessing.exposure = 1.18;
+      pipeline.imageProcessing.contrast = 1.15;
+      pipeline.imageProcessing.vignetteEnabled = true;
+      pipeline.imageProcessing.vignetteWeight = 1.35;
+      pipeline.imageProcessing.vignetteStretch = 0.45;
+      this.postPipeline = pipeline;
+    }
 
     // 1. Strict 4-light rig (2 always-on + 2 pooled disabled at rest -> 2 active idle, <= 4 peak)
     this.skyAmbient = new HemisphericLight("hb-storm-hemi", new Vector3(-0.18, 1, 0.22), scene);
@@ -480,6 +510,10 @@ export class HellbreakerWorldRenderer {
     this.instrumentation.dispose();
 
     this.entities.setShadowCasterCallback(null);
+    if (this.postPipeline) {
+      this.postPipeline.dispose();
+      this.postPipeline = null;
+    }
     if (this.shadowGenerator) {
       this.shadowGenerator.dispose();
       this.shadowGenerator = null;
