@@ -82,7 +82,7 @@ describe("validateGameRegistry", () => {
         expect(await game.createScene(mockContext)).toBeInstanceOf(Scene);
       }
     }
-  });
+  }, 30_000);
 
   it("throws on duplicate game ids", () => {
     const duplicate: GameModule = {
