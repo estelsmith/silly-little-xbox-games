@@ -83,6 +83,11 @@ substitute these placeholders into every template from [references/prompts.md](.
 6. **Respect Partial-Run Requests:** Run all 4 phases end-to-end by default. If the user asks to
    review the plan before editing, pause cleanly after Phase 2 and link `<SCRATCH_DIR>/plan.md`.
 
+7. **Parity Needs Both Gates:** When any item cites visual parity with an original game, read
+   [visual-and-performance-gates.md](../game-reference-bible/references/visual-and-performance-gates.md)
+   and run its **blind look gate** and **measured performance gate** every round. The Visual Judge's
+   verdict cannot override either one.
+
 ## Setup Before Phase 1
 
 1. Identify `<TARGET_SCOPE>` and `<RUNTIME>`:
@@ -196,13 +201,19 @@ contract consumers for zero-race local `tsc --noEmit`):
    - Each judge writes `<SCRATCH_DIR>/judge-<domain>.md` classifying findings as **P0 (Blocker)**,
      **P1 (Major)**, or **P2 (Minor/Nit)** and ending with **`VERDICT: PASS`** (0 P0/P1) or
      **`VERDICT: NEEDS_FIX`** (1+ P0/P1, each mapped to an exact file).
+   - For visual parity work, the coordinator also runs the **blind look gate** with a **separate**
+     fresh Blind Visual Judge (from `visual-and-performance-gates.md`, seeing ONLY anonymous
+     `pair-N.png` files—never merge it with the Independent Visual / Parity Judge above), and the
+     Verifier runs the **performance gate**. A failed performance gate is a P0.
 3. **Iterative Fix Loop:**
    - If ANY judge emits `VERDICT: NEEDS_FIX` or any check fails, group all P0/P1 items into
      **disjoint file-ownership fix shards**, launch them in parallel, re-run the Verifier (including
      fresh captures + full `yarn verify` + non-update `yarn test:e2e`), and re-run only the failing
      judge(s) until **every judge emits `VERDICT: PASS`** and **`yarn verify:all` exits 0**.
    - Cap automated fix loops at **3 rounds**; if a subjective or ambiguous tradeoff still blocks
-     after round 3, pause and present the remaining options cleanly to the user.
+     after round 3, pause and present the remaining options cleanly to the user. For parity work,
+     report **CEILING REACHED** or **NOT MET** with the real scores; running out of rounds is not a
+     pass.
 
 ## Phase Gate Checklist
 
@@ -216,8 +227,12 @@ Verify every gate before advancing:
 3. **After Phase 3:** Every shard stayed strictly inside its owned files, added/updated unit tests,
    and passed targeted `vitest` + `eslint` + asset checks.
 4. **After Phase 4:** Every active independent judge emitted **`VERDICT: PASS`** with **0 P0/P1
-   defects**, all modified screenshots/audio clips were independently inspected via `<READ_TOOL>`,
-   and **`yarn verify:all` exited 0** (including non-update `yarn test:e2e`).
+   defects** (or, for visual parity work stopping at **CEILING REACHED**, remaining ceiling-evidenced
+   visual P1s are documented per `visual-and-performance-gates.md` and the run is reported as
+   **CEILING REACHED**, never PASS/TARGET MET), all modified screenshots/audio clips were
+   independently inspected via `<READ_TOOL>`, and **`yarn verify:all` exited 0** (including
+   non-update `yarn test:e2e`). For visual parity work, the performance gate passed on measured
+   numbers and the blind score is reported.
 
 ## Final Handoff to User
 

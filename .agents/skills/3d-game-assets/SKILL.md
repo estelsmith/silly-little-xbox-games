@@ -37,9 +37,15 @@ Never commit raw uncompiled `.glb` or `.gltf` files directly inside `src/games/<
   external meshes.
 - **Pivot Alignment:** Default `pivot: "bottom-center"` seats the model's lowest vertex cleanly at
   `y = 0` centered horizontally so placing meshes on terrain/arenas requires zero manual Y offsets.
-- **Xbox 10-Foot TV Readability:** Favor bold chunky silhouettes, high-contrast stylized palettes,
-  clean flat-shaded or crisp low-poly bevels, and `4–8` principled PBR materials per model. Keep
-  triangle counts lean (`500–4,000` tris for hero vehicles/props; `< 8,000` default budget).
+- **Art Style Comes From the Target:** For a game based on an original, match the shapes, shading,
+  and surface detail in its `refs/` images. Low-poly and flat shading are style choices for games
+  that are meant to look that way, never a default for parity work.
+- **Xbox 10-Foot TV Readability:** Favor strong silhouettes and clear contrast at couch distance.
+- **Budget by Scene, Not Habit:** Set triangle, material, and texture budgets from the game's
+  measured performance budget. Give hero assets seen up close more of it and distant or repeated
+  props less (LODs, instancing, shared atlases, small textures). Baked textures and normal maps
+  usually add more visible detail per millisecond than triangles, but they cost video memory: count
+  decoded size, not file size. The manifest defaults are safety limits, not quality targets.
 
 ## Step-by-Step Workflow
 
@@ -47,11 +53,12 @@ Never commit raw uncompiled `.glb` or `.gltf` files directly inside `src/games/<
 
 Place source files under `assets-src/<game-id>/models/`:
 
-- **Procedural Blender Python (`.py`) — Recommended for stylized low-poly props, vehicles & arenas:**
-  Export a `build_model(bpy, params)` function (no need to clear the default scene—the runner starts
-  from an empty scene). Build geometry with `bmesh` / `bpy.ops.mesh`, assign named `Principled BSDF`
-  materials (`Base Color`, `Roughness`, `Metallic`), and keep parts cleanly named for instancing or
-  sub-mesh animation in Babylon.js.
+- **Procedural Blender Python (`.py`) — Stylized or Detailed PBR Models:** Export a
+  `build_model(bpy, params)` function (no need to clear the default scene—the runner starts from an
+  empty scene). Build geometry with `bmesh` / `bpy.ops.mesh`, assign named `Principled BSDF`
+  materials (`Base Color`, `Roughness`, `Metallic`, plus UV-mapped/baked albedo and normal textures
+  and smooth shading with `"flatShading": false` when matching realistic or detailed `refs/`), and
+  keep parts cleanly named for instancing or sub-mesh animation in Babylon.js.
 - **Existing `.blend` or Raw `.glb`/`.gltf`:** Reference it as `source` in `models.json`, and
   optionally attach an `editScript` (`.py` defining `edit_model(bpy, params)`) to recolor materials,
   swap/remove sub-meshes, merge geometry, or tune shading before export.
@@ -105,6 +112,8 @@ file-reading tool (`read_file` / `Read`)** to verify:
 - Strong, readable silhouette from all 4 angles (`3/4 FRONT`, `3/4 REAR`, `SIDE PROFILE`, `HIGH TOP`).
 - Clean grounding at the studio pedestal (`pivot: "bottom-center"` rests flush with no floating or
   sinking wheels/feet).
+- For parity work, a side-by-side match with the relevant `refs/` image. If it is clearly simpler,
+  iterate; passing `assets3d:check` says nothing about how it looks.
 - No inside-out normals, z-fighting overlaps, detached floating parts, or washed-out colors.
 - Reasonable triangle count, material count, bounding box dimensions, and `.glb` size in the header.
 

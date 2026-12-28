@@ -26,7 +26,9 @@ sound, and graphical parity of <game>"`), **immediately read and follow**
   `<TARGET_PARITY>` (default `90%`). If a complete Reference Bible + `refs/` already exists, **skip
   original-game web research** (reuse it!), run only a fresh 2-agent Codebase Gap Audit to refresh
   current scores against `<TARGET_PARITY>`, then chain into `parallel-polish-loop` (until weighted
-  parity `≥ <TARGET_PARITY>`, every pillar `≥ max(88%, <TARGET_PARITY> - 3%)`, and `0` P0/P1) +
+  parity `≥ <TARGET_PARITY>`, every pillar `≥ max(88%, <TARGET_PARITY> - 3%)`, and `0` P0/P1, with
+  the graphics pillar capped by a **blind look gate** and a **measured performance gate** that must
+  always pass; if the target is out of reach, report the ceiling honestly) +
   `codebase-audit-pipeline` (final correctness/perf/memory audit) + **Stage 4 automatic swipeable
   screenshot preview gallery** (`build_gallery.py` → `html_preview` → `html_render`, or inline
   Markdown images when unavailable) without waiting for the user to ask. If no bible exists yet,

@@ -84,6 +84,8 @@ in `<BIBLE_DIR>/ref-visuals.md`.
    - **Strict compliance:** NEVER bypass CAPTCHAs, Cloudflare challenges, login walls, or anti-bot
      gates. If a host blocks access, pick another clean public source.
    - Rename or document each saved file clearly (`ref-<topic>.{png,jpg}`).
+   - Prefer real in-game frames over key art, and mark each file as `gameplay` or `key art`. Note
+     which 6–8 gameplay frames we could reproduce with the same subject, framing, and time of day.
 2. **Visually Inspect EVERY Saved Screenshot via `<READ_TOOL>`:**
    - Do NOT rely on filenames or text descriptions—inspect every single image yourself!
    - Extract real observations:
@@ -203,6 +205,8 @@ You are the **Render, Asset, HUD & Audio Codebase Auditor** for `src/games/<GAME
    - `src/games/<GAME_ID>/preview.svg`.
 3. Check local asset tool availability (`blender` for 3D, `sharp`/2D pipeline for 2D, `ffmpeg`/
    TangoFlux/ACE-Step for audio) and current `SoundBank` / compiled `.mp3` adoption.
+   Compare each screenshot with the closest `<BIBLE_DIR>/refs/` image and describe what looks simpler
+   in ours. An asset existing is not evidence that it matches.
 4. Document exact `file:line` visual, model/sprite, lighting, VFX, HUD/10-foot-TV, Xbox/KBM glyph,
    and audio parity gaps in `<BIBLE_DIR>/audit-render-audio.md`.
 
@@ -248,12 +252,19 @@ files—write ONLY `<BIBLE_DIR>/reference-bible.md`.
    - **OVERALL WEIGHTED PARITY (`100%`)**
      If `<EXISTING_GAME>` is `true`, compute an honest, evidence-backed **Baseline Score %** per
      pillar and weighted overall %, alongside **Target Score %** (overall `≥ <TARGET_PARITY>`, every
-     pillar `≥ 88%`) and key baseline gaps driving each score. If greenfield (`false`), show `0%
-(Greenfield)` → Target % and key visual/gameplay/audio pillars.
+     pillar `≥ max(88%, <TARGET_PARITY> - 3%)`) and key baseline gaps driving each score. If
+     greenfield (`false`), show `0% (Greenfield)` → Target % and key visual/gameplay/audio pillars.
 3. **Section 2 — Objective Judging Rubrics (100 Points Per Pillar):**
    Four tables (`G1..Gn`, `V1..Vn`, `U1..Un`, `A1..An`) where each table's `Pts` column sums to
-   **exactly 100**. Every row MUST have a concrete, binary/measurable **Verifiable Pass Condition**
-   so an Independent Judge can objectively score `0–100%` against `refs/` and screenshots/audio!
+   **exactly 100**.
+   - For Pillars 1, 3, and 4 (`G`, `U`, `A`), every row MUST have a concrete, verifiable **Pass
+     Condition** so an Independent Judge can objectively score `0–100%` against `refs/` and
+     screenshots/audio.
+   - For Pillar 2 (`V1..Vn`), do **NOT** use binary asset/technique checklists ("has model X", "has
+     normal maps") or performance metrics. Every row names a `refs/` image and describes the visible
+     quality bar (shape, surface, lighting, density) needed to match it. Read
+     `.agents/skills/game-reference-bible/references/visual-and-performance-gates.md`: the baseline
+     Pillar 2 score is provisional until its blind look gate has run, and must be labelled so.
 4. **Section 3 — Canonical Visual, HUD & Soundscape Quick Reference:**
    - Exact hex color palettes, lighting/material rules, camera framing, and 10-foot Xbox TV HUD
      specs (referencing exact files in `<BIBLE_DIR>/refs/`).

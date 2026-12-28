@@ -10,6 +10,8 @@ Before launching any subagent, substitute these placeholders:
 - `<RUNTIME>` — `2D Excalibur`, `3D Babylon.js`, or `Shared / Launcher`
 - `<REPO_ROOT>` — absolute path to the repository root
 - `<SCRATCH_DIR>` — absolute scratch directory from **Agent Compatibility** in `SKILL.md`
+- `<BIBLE_DIR>` — `<REPO_ROOT>/.cache/reference-bibles/<GAME_ID>` (when a Reference Bible exists;
+  otherwise use `<SCRATCH_DIR>`)
 - `<FEEDBACK_LIST>` — numbered list of the user's polish, bug-fix, or parity items
 - `<AGENT_TYPE>`, `<READ_TOOL>`, `<SEARCH_TOOL>` — from **Agent Compatibility** in `SKILL.md`
 
@@ -122,7 +124,8 @@ subagents. Do NOT edit repository source files—write ONLY `<SCRATCH_DIR>/plan.
 ### Inputs to Read First
 
 1. All Phase 1 reports in `<SCRATCH_DIR>/` (`audit-*.md` and, if present, `ref-findings.md`).
-2. Inspect key visual/audio references in `<SCRATCH_DIR>/refs/` with `<READ_TOOL>` when present.
+2. Inspect key visual/audio references in `<BIBLE_DIR>/refs/` or `<SCRATCH_DIR>/refs/` with
+   `<READ_TOOL>` when present.
 3. `AGENTS.md` guardrails relevant to `<RUNTIME>`.
 
 ### User Feedback Items to Cover 100%
@@ -152,6 +155,10 @@ subagents. Do NOT edit repository source files—write ONLY `<SCRATCH_DIR>/plan.
    - Concrete budgets for `<RUNTIME>` (draw calls / active lights / warmup / disposal for 3D;
      pooling / `VecPool` / crisp canvases / HUD churn for 2D; `src/shared/input.ts` routing;
      Vitest coverage `>= 85%` lines/statements/functions, `>= 75%` branches).
+   - For visual parity work: the performance budget and matched shots from
+     `<BIBLE_DIR>/visual-target.md` (or `<SCRATCH_DIR>/visual-target.md`), and a **hero slice wave**
+     (one hero asset + one complete scene, through both gates) scheduled before any mass asset
+     production.
 6. **Phase 4 E2E & Independent Judge Verification Plan:**
    - Existing `e2e/` golden screenshots expected to stay unchanged vs intentionally regenerated.
    - Exact list of diagnostic screenshots to capture in `<SCRATCH_DIR>/captures/` and compiled
@@ -178,7 +185,8 @@ You are **Shard <N> — <SHORT_ROLE>** for `<TARGET_SCOPE>` (`<RUNTIME>`). Do NO
    TypeScript Contracts, Performance Guardrails, and your **Shard <N>** section).
 2. If your shard touches 2D sprites, 3D `.glb` models, or audio, read and follow the required asset
    skill (`2d-game-assets`, `3d-game-assets`, or `game-audio-assets`) and inspect/audition any
-   relevant references in `<SCRATCH_DIR>/refs/` via `<READ_TOOL>` BEFORE authoring.
+   relevant references in `<BIBLE_DIR>/refs/` or `<SCRATCH_DIR>/refs/` via `<READ_TOOL>` BEFORE
+   authoring.
 
 ### Strict File Ownership (NON-NEGOTIABLE)
 
@@ -194,8 +202,8 @@ name, and asset ID in `<SCRATCH_DIR>/plan.md` verbatim.
    guardrails (strict TypeScript, zero `any`, explicit `.ts` extensions, `src/shared/input.ts`
    routing, zero per-frame hot-loop allocations, complete resource disposal).
 2. If you generate/compile assets, inspect every `.preview/*.contact.png` or audition every
-   compiled `.mp3` side-by-side against `<SCRATCH_DIR>/refs/` via `<READ_TOOL>` and iterate if
-   quality or parity falls short.
+   compiled `.mp3` side-by-side against `<BIBLE_DIR>/refs/` or `<SCRATCH_DIR>/refs/` via
+   `<READ_TOOL>` and iterate if quality or parity falls short.
 3. Add or update colocated unit tests (`*.test.ts`) covering all new behaviors and edge cases.
 4. Run targeted verification before returning (use `mise exec -- yarn ...` if `yarn` is not on
    `PATH`):
@@ -242,6 +250,12 @@ spawn subagents.
    - For **3D Babylon.js** games, log active draw calls, active lights, and mesh/material counts
      into `<SCRATCH_DIR>/captures/telemetry.json` if exposed by debug state. For **2D Excalibur**
      games, log active actor/pool counts if exposed.
+   - For visual parity work, capture every matched shot in `<BIBLE_DIR>/visual-target.md` (or
+     `<SCRATCH_DIR>/visual-target.md`) and run section 3 (Performance Gate) of
+     `.agents/skills/game-reference-bible/references/visual-and-performance-gates.md` on the same
+     build (on macOS Playwright, launch Chromium with `args: ["--use-gl=angle", "--use-angle=metal"]`
+     so WebGL uses Metal rather than SwiftShader). Software-rendered frame times are not evidence.
+     Report unmeasured metrics as `null` with a reason, and never claim Xbox frame rates.
    - Run a clean **non-update** `yarn test:e2e` across the test suite to verify deterministic parity.
 
 Return a concise summary (≤ 25 lines) with `yarn verify` status, `yarn test:e2e` status, exact
@@ -261,14 +275,25 @@ paths of all captured PNGs in `<SCRATCH_DIR>/captures/`, any updated golden path
 You are the **Independent Visual / Parity Judge** for `<TARGET_SCOPE>` (`<RUNTIME>`). Do NOT spawn
 subagents. Do NOT edit any repository files—your job is objective, strict, independent evaluation.
 
-### Inputs to Inspect with `<READ_TOOL>`
+### Inputs to Inspect with `<READ_TOOL>` (Two-Step Order)
 
-1. `<SCRATCH_DIR>/plan.md` (requirements & visual specs) and `<SCRATCH_DIR>/ref-findings.md` (if
-   present).
-2. **Every** visual reference image in `<SCRATCH_DIR>/refs/` (if present).
-3. **Every** diagnostic capture in `<SCRATCH_DIR>/captures/` AND every updated E2E golden in
+Re-inspect every capture in every round; confirming that earlier defects were fixed is not a review.
+Ignore any earlier score or target you come across.
+
+**Step 1 — Inspect images FIRST (in your first turn, BEFORE reading any text reports or plans):**
+
+1. **Every** visual reference image in `<BIBLE_DIR>/refs/` (or `<SCRATCH_DIR>/refs/`, if present).
+2. **Every** diagnostic capture in `<SCRATCH_DIR>/captures/` AND every updated E2E golden in
    `e2e/__screenshots__/`.
-4. `<SCRATCH_DIR>/captures/telemetry.json` (if present).
+
+Record what looks simpler, flatter, or worse than the references from the images alone.
+
+**Step 2 — Read specs & telemetry ONLY after Step 1:**
+
+3. `<SCRATCH_DIR>/plan.md` (requirements & visual specs) and `<SCRATCH_DIR>/ref-findings.md` (if
+   present).
+4. `<SCRATCH_DIR>/captures/telemetry.json` and `<SCRATCH_DIR>/gates/round-<N>-perf.json` (if
+   present).
 
 ### Judging Rubric
 
@@ -276,6 +301,7 @@ Evaluate strictly against user intent, reference parity, and Xbox 10-foot TV sta
 
 - **Parity & Fidelity:** Do VFX, silhouettes, lighting, materials, proportions, and HUD components
   match the user request and `refs/`? Are placeholder primitives or broken fallbacks completely gone?
+  Judge what is visible, never whether an asset, technique, or test exists.
 - **10-Foot TV Readability & Alignment:** Are labels centered, contrast-safe, crisp (HiDPI), and
   free of clipping, overlap, or off-screen overflow in both Keyboard/Mouse and Xbox Gamepad states?
 - **Runtime Hygiene:**
@@ -290,8 +316,9 @@ Evaluate strictly against user intent, reference parity, and Xbox 10-foot TV sta
 2. Prioritized defects table with severities:
    - **P0 (Blocker):** Broken visual, missing required element, unreadable UI, severe parity miss.
    - **P1 (Major):** Clear artifact, clipping, misaligned glyph/bar, wrong lighting/material, budget
-     breach.
-   - **P2 (Minor / Nit):** Optional polish that does not block shipping.
+     breach. For parity work, also anything in a main gameplay view that is clearly simpler than the
+     reference (primitive shapes, flat surfaces, missing animation, empty scenery).
+   - **P2 (Minor / Nit):** Differences a player would not notice at couch distance.
      Map every P0/P1 defect to exact responsible file(s) and concrete fix criteria.
 3. End the report with a standalone final line:
    - `VERDICT: PASS` (only if **0 P0** and **0 P1** defects exist), OR

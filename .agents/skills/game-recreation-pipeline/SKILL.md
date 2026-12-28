@@ -74,7 +74,13 @@ the placeholders into every prompt template:
    - Start every subagent prompt with: **`Do NOT spawn subagents.`**
    - Launch independent phases/packages in parallel in the same turn, then wait for them to
      finish (never poll).
-4. **Live Checklist:** Update the live checklist at Phase 1 start and at every phase transition using
+4. **Look and Performance Are Both Gates:** Give the Planner, asset implementers, and Verifier
+   [visual-and-performance-gates.md](../game-reference-bible/references/visual-and-performance-gates.md).
+   Have the Planner write `<SCRATCH_DIR>/visual-target.md` with the initial performance budget and
+   matched shots. For greenfield builds, keep Stage A focused on a lean hero asset set so Phase 4
+   can prove the hero scene against both gates before expanding the full roster, and never quote a
+   visual parity figure that did not come from the blind look gate.
+5. **Live Checklist:** Update the live checklist at Phase 1 start and at every phase transition using
    these 7 steps:
    1. `Research target game and codebase`
    2. `Plan architecture and work packages`
@@ -83,7 +89,7 @@ the placeholders into every prompt template:
    5. `Hunt and fix gameplay bugs`
    6. `Review correctness, performance, and memory`
    7. `Apply review fixes and verify`
-5. **Respect Partial-Run Requests:** Run all 7 phases by default. If the user explicitly asks for
+6. **Respect Partial-Run Requests:** Run all 7 phases by default. If the user explicitly asks for
    a partial run (e.g., _"research only"_ or _"research and plan first, then wait for approval"_),
    stop cleanly after the requested phase, link the generated scratch artifacts, and wait for user
    confirmation before continuing.

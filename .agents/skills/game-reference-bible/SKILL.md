@@ -62,24 +62,33 @@ reference bible for <game>"` without asking to immediately implement parity upgr
    - **Stage 2 (Iterative Parity Hill-Climb):** Read and follow
      `.agents/skills/parallel-polish-loop/SKILL.md`, feeding `<BIBLE_DIR>/reference-bible.md` and
      `<BIBLE_DIR>/refs/` as ground truth. Phase 4 Independent Judges score every rubric criterion
-     (`0–100%`) against `reference-bible.md`. Iterate waves (max 3 rounds) until:
+     (`0–100%`) against `reference-bible.md`, except that Pillar 2 is capped by the blind look gate.
+     **Read [references/visual-and-performance-gates.md](./references/visual-and-performance-gates.md)
+     first**: write `<BIBLE_DIR>/visual-target.md` and pass a hero slice through both gates before
+     mass-producing assets. Iterate waves (max 3 rounds) until:
      - **Overall Weighted Parity ≥ `<TARGET_PARITY>`** (default **`90.0%`**, e.g. **`95.0%`** when
        requested),
      - **Every individual pillar ≥ `max(88.0%, <TARGET_PARITY> - 3.0%)`** (e.g., `≥ 88%` for a
        `90%` target, `≥ 92%` for a `95%` target),
-     - **0 P0 / 0 P1 defects** across all active judges, and
+     - **The performance gate passes** on measured numbers (a hard gate: no visual gain excuses it),
+     - **0 P0 / 0 P1 defects** across all active judges (unless stopping with **CEILING REACHED**,
+       where ceiling-evidenced visual P1s remain listed with evidence), and
      - Scoped / full verification + Playwright E2E pass cleanly.
+     - If the target is out of reach within the performance budget, stop with **CEILING REACHED** (or
+       **NOT MET**) and the evidence the gates file requires. Never inflate a score to finish.
    - **Stage 3 (Final Correctness, Performance & Memory Audit):** Read and follow
      `.agents/skills/codebase-audit-pipeline/SKILL.md` in **Audit-and-Fix Mode** scoped strictly to
      `src/games/<game-id>/` so the upgraded game ships maximally optimized for Xbox UWP WebView2.
+     If Stage 3 changes rendering or assets, re-run both gates; the final scores come from that build.
    - **Stage 4 (Automatic Interactive Screenshot Preview Gallery — Mandatory):** Immediately after
      Stage 3 verification passes, **always** present a swipeable screenshot preview gallery to the
      user automatically—never wait for the user to ask or offer "let me know if you want to see
      screenshots". Include all updated Playwright golden screenshots in
      `e2e/__screenshots__/<game-id>.spec.ts/`, key newly captured diagnostic screenshots in
      `<SCRATCH_DIR>/captures/` (deduplicated), `src/games/<game-id>/preview.svg` (if present), and
-     optionally representative original screenshots from `<BIBLE_DIR>/refs/` under an `"Original
-Refs"` filter tab. Build `<BIBLE_DIR>/review-gallery.html` via
+     **always** the final round's candidate reference-vs-ours pairs (`pairImage` paths from
+     `blind_pairs.py score`, controls automatically excluded) under a `"Reference vs Ours"` filter
+     tab placed first (captioned `Top: Original · Bottom: Ours · Blind score: <X>/100`). Build `<BIBLE_DIR>/review-gallery.html` via
      `.agents/skills/game-reference-bible/scripts/build_gallery.py` and render it inline via
      `html_preview` → `html_render` (or embed Markdown images with absolute paths when
      `html_preview`/`html_render` are unavailable).
@@ -114,6 +123,7 @@ which is gitignored, skipped by Prettier/ESLint, and **persists across threads**
 ├── ref-audio.md                # OST/composer style, SFX acoustic taxonomy, ambience, local AI blueprint
 ├── audit-gameplay.md           # [If src/games/<game-id>/ exists] Current sim/gameplay gap map (file:line)
 ├── audit-render-audio.md       # [If src/games/<game-id>/ exists] Current render/asset/HUD/audio gap map
+├── visual-target.md            # [Mode B] Performance budget, matched shots & hero-slice results
 ├── reference-bible.md          # Unified Reference Bible, 4-Pillar Scorecard & 100-pt Judging Rubrics
 └── review-gallery.html         # [Mode B] Auto-generated swipeable screenshot preview gallery for user review
 ```
@@ -130,6 +140,7 @@ Substitute these placeholders into every template from [references/prompts.md](.
 | `<SEARCH_TOOL>`    | `search_web`                                                                                                   | `WebSearch`                                                                                                    |
 | Live checklist     | `update_steps`                                                                                                 | `TaskCreate`/`TaskUpdate` or `TodoWrite`, if available                                                         |
 | `<BIBLE_DIR>`      | `<REPO_ROOT>/.cache/reference-bibles/<game-id>`                                                                | `<REPO_ROOT>/.cache/reference-bibles/<game-id>`                                                                |
+| `<SCRATCH_DIR>`    | `<appDataDir>/brain/<conversation-id>/scratch/polish-<game-id>`                                                | `<REPO_ROOT>/.cache/polish-loop/<game-id>`                                                                     |
 | Screenshot gallery | `build_gallery.py` → `html_preview` → `html_render` (T3 Code) or Markdown `![caption](/abs/path.png)` fallback | `build_gallery.py` → `html_preview` → `html_render` (T3 Code) or Markdown `![caption](/abs/path.png)` fallback |
 
 **Claude Code notes:**
@@ -245,6 +256,9 @@ verify key files in `<BIBLE_DIR>/refs/` via `<READ_TOOL>`) into `<BIBLE_DIR>/ref
   - Itemized criteria (`G1..Gn`, `V1..Vn`, `U1..Un`, `A1..An` summing to 100 pts per pillar) with
     **concrete, verifiable pass conditions** so Phase 4 Independent Judges grade objectively instead
     of guessing.
+  - Pillar 2 criteria describe **how it must look next to a named `refs/` image**, not which assets or
+    techniques exist. Frame rate, draw calls, and memory earn **no** Pillar 2 points; they belong to
+    the separate performance gate.
 - **Section 3 — Canonical Visual, HUD & Soundscape Quick Reference:**
   - Exact hex palettes, lighting/material rules, 10-foot Xbox TV HUD specs, and auditioned audio
     LUFS/spectral benchmarks mapped to exact files in `<BIBLE_DIR>/refs/`.
@@ -268,9 +282,10 @@ gallery of the upgraded game:
 1. **Gather Slides:** Collect all updated Playwright golden screenshots under
    `e2e/__screenshots__/<GAME_ID>.spec.ts/`, key diagnostic captures from `<SCRATCH_DIR>/captures/`
    that showcase newly upgraded mechanics/HUD/VFX (skipping near-duplicates),
-   `src/games/<GAME_ID>/preview.svg` (if present), and optionally 3–6 representative reference
-   screenshots from `<BIBLE_DIR>/refs/` under an `"Original Refs"` category so the user can compare
-   changes cleanly.
+   `src/games/<GAME_ID>/preview.svg` (if present), and **all** candidate pairs from the final look
+   gate (using the `pairImage` paths in `blind_pairs.py score`'s `worstFirst` output, which
+   automatically excludes controls) under a `"Reference vs Ours"` category, first in the list, each
+   captioned with `Top: Original · Bottom: Ours · Blind score: <X>/100`.
 2. **Generate `<BIBLE_DIR>/review-gallery.html`:** Write a concise
    `<BIBLE_DIR>/gallery-slides.json` (`[{ "path", "title", "desc", "category" }]` with clear 1-line
    captions describing what changed) or pass directory flags directly to the reusable script:
@@ -308,6 +323,9 @@ gallery of the upgraded game:
     parity hill-climb or recreation.
 - **In Mode B (Full Parity Hill-Climb + Audit):** Complete **Stage 4** (rendering the swipeable
   screenshot preview gallery automatically—never omit screenshots or wait for the user to ask), mark
-  all checklist steps done, and report initial vs. final 4-pillar parity scores, key
+  all checklist steps done, and report the final status (**TARGET MET**, **CEILING REACHED**, or
+  **NOT MET**), the blind look score, the measured performance numbers against budget, that real Xbox
+  performance is **unverified** until the user tries it (naming the heaviest scene to test), initial
+  vs. final 4-pillar parity scores, key
   gameplay/visual/asset/HUD/audio upgrades, correctness/perf/memory findings resolved, clickable
   links to `reference-bible.md` and the audit report, and exact verification results.
