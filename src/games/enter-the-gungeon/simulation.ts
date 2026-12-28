@@ -1,11 +1,24 @@
 import {
+  BREACH_CHAR_SPOTS,
+  BREACH_KEEP_DOOR_POS,
+  BREACH_UNLOCK_STAND_POS,
+  createWalkableBreachState,
+  stepWalkableBreach,
+  tryBuyBreachUnlock,
+} from "./breach.ts";
+import { spawnBossEncounter, stepBossEnemy } from "./bossAi.ts";
+import {
   ACTIVE_ITEMS,
   BOSSES,
+  BOSS_ENCOUNTERS,
+  CHAMBERS,
   CHEST_RARITY_COLORS,
   ENEMIES,
   GUNGEONEERS,
   GUNS,
+  NPCS,
   PASSIVES,
+  SHRINES,
   SYNERGIES,
   pickChestRarity,
   pickLootActive,
@@ -21,28 +34,36 @@ import {
   BOSS_INTRO_DURATION_SEC,
   BREAKABLE_HP,
   BREAKABLE_RADIUS,
+  BURN_ROLL_EXTINGUISH,
   CASING_MAGNET_RADIUS,
   CHAMBER_NAMES,
+  CHEST_BREAK_HP,
   CHEST_RADIUS,
   CHEST_SOLID_RADIUS,
   DOOR_TRANSITION_COOLDOWN_SEC,
   DOOR_TRIGGER_DEPTH,
   DOOR_TRIGGER_HALF_WIDTH,
+  DOUBLE_VISION_DURATION_SEC,
+  EMPTY_THROW_CHARGE_SEC,
   ENRAGING_PHOTO_DURATION_SEC,
   FIRE_BUFFER_SEC,
   FIRE_IGNITE_DELAY_SEC,
+  GUN_WHEEL_TIMESCALE,
   HOLSTER_RELOAD_SEC,
   INTERACT_RADIUS,
   LEAD_SKIN_DURATION_SEC,
   MAX_ACTIVE_ENEMIES,
   MAX_ACTIVE_HAZARDS,
   MAX_ACTIVE_PROJECTILES,
+  MAX_CHAMBER,
   MAX_FLOOR_CASINGS,
+  MAX_ROOM_CORPSES,
   MAX_ROOM_DECALS,
   MAX_ROOM_PICKUPS,
   MAX_SUMMON_SIGILS,
   PICKUP_COLLECT_RADIUS,
   PILOT_SHOP_DISCOUNT,
+  PIT_FALL_DURATION_SEC,
   PIT_INVULN_SEC,
   PIT_ROLL_GRACE_SEC,
   PLAYER_HIT_INVULN_SEC,
@@ -60,6 +81,8 @@ import {
   TABLE_HALF_H_VERT,
   TABLE_HALF_W_HORIZ,
   TABLE_HALF_W_VERT,
+  TABLE_RAGE_DURATION_SEC,
+  TABLE_SIGHT_DURATION_SEC,
   TABLE_TECH_BLANK_RADIUS,
   TILE_SIZE,
   WALL_MARGIN_BOTTOM,
@@ -76,26 +99,46 @@ import {
   isPointInBox,
   oppositeDirection,
 } from "./dungeonGen.ts";
+import {
+  type AiCombatContext,
+  type EnemyBulletOptions,
+  type EnemyBulletVisual,
+  dealsContactDamage,
+  isEnemyFlying,
+  pointToSegmentDistSq,
+  raycastRoomEndpoint,
+  stepRegularEnemy,
+} from "./enemyAi.ts";
+import { RoomFlowField, computeEnemySeparation, hasLineOfSight } from "./pathfinding.ts";
+import type { GungeonRunOutcome } from "./storage.ts";
 import type {
   ActiveItemId,
   ActiveItemSlotState,
   BannerState,
+  BeamState,
   BlankWaveState,
+  BossEncounterId,
   BossKind,
   BreakableKind,
   BreakableState,
   ChamberFloor,
+  ChamberNumber,
+  ChestRarity,
   ChestState,
   CompanionState,
+  CorpseState,
   Direction,
   EnemyKind,
   EnemyState,
   FloorDecalKind,
   GamePhase,
   GunId,
+  GunWheelState,
   GungeoneerId,
+  GungeonRecords,
   HazardState,
   InteractPrompt,
+  NpcState,
   PassiveId,
   PickupState,
   PlayerState,
@@ -105,22 +148,35 @@ import type {
   RoomKind,
   ShellCasingState,
   ShopItemState,
+  ShrineState,
   SimEvent,
   SimInput,
   SummonSigilState,
   SynergyId,
   TableState,
+  WalkableBreachState,
   WeaponSlotState,
 } from "./types.ts";
 
-const CHAMBER_ROMAN: Readonly<Record<1 | 2 | 3, string>> = {
+const CHAMBER_ROMAN: Readonly<Record<ChamberNumber, string>> = {
   1: "CHAMBER I",
   2: "CHAMBER II",
   3: "CHAMBER III",
+  4: "CHAMBER IV",
+  5: "CHAMBER V",
 };
 
-const CHAMBER_ENEMY_POOLS: Readonly<Record<1 | 2 | 3, readonly EnemyKind[]>> = {
-  1: ["bullet-kin", "red-shotgun", "bullet-bat", "blobulon", "bookllet"],
+const CHAMBER_ENEMY_POOLS: Readonly<Record<ChamberNumber, readonly EnemyKind[]>> = {
+  1: [
+    "bullet-kin",
+    "red-shotgun",
+    "bullet-bat",
+    "blobulon",
+    "bookllet",
+    "pinhead",
+    "rubber-kin",
+    "spent",
+  ],
   2: [
     "bullet-kin",
     "red-shotgun",
@@ -129,6 +185,10 @@ const CHAMBER_ENEMY_POOLS: Readonly<Record<1 | 2 | 3, readonly EnemyKind[]>> = {
     "bookllet",
     "blobulon",
     "gun-cultist",
+    "cubulon",
+    "veteran-kin",
+    "pinhead",
+    "rubber-kin",
   ],
   3: [
     "red-shotgun",
@@ -137,8 +197,44 @@ const CHAMBER_ENEMY_POOLS: Readonly<Record<1 | 2 | 3, readonly EnemyKind[]>> = {
     "blobulon",
     "gun-nut",
     "gun-cultist",
-    "bullet-bat",
+    "veteran-kin",
+    "cubulon",
+    "sniper-shell",
+    "pinhead",
+    "lead-maiden",
   ],
+  4: [
+    "blue-shotgun",
+    "gun-nut",
+    "gun-cultist",
+    "veteran-kin",
+    "sniper-shell",
+    "lead-maiden",
+    "phaser-spider",
+    "shelleton",
+    "cubulon",
+    "spent",
+  ],
+  5: [
+    "blue-shotgun",
+    "gun-nut",
+    "gun-cultist",
+    "veteran-kin",
+    "sniper-shell",
+    "lead-maiden",
+    "phaser-spider",
+    "shelleton",
+    "pinhead",
+    "cubulon",
+  ],
+};
+
+const SELL_PRICE_BY_TIER: Readonly<Record<ChestRarity, number>> = {
+  brown: 15,
+  blue: 22,
+  green: 30,
+  red: 40,
+  black: 50,
 };
 
 const BURST_INTERVAL_SEC = 0.055;
@@ -146,9 +242,17 @@ const FOOTSTEP_INTERVAL_SEC = 0.28;
 const TABLE_BULLET_DAMAGE = 9;
 const TABLE_PUSH_SPEED_MULT = 0.42;
 const BELLO_STRIKE_COOLDOWN_SEC = 0.6;
+const BELLO_RETALIATION_INTERVAL_SEC = 1.65;
 const ENEMY_BURN_DPS = 6;
 const ENEMY_POISON_DPS = 5;
+const ELECTRIC_WATER_DPS = 18;
 const JUNK_DAMAGE_BONUS_PER_STACK = 0.05;
+const ICE_CUBE_DURATION_SEC = 6.0;
+const TABLE_SIGHT_SLOW_DURATION_SEC = 1.5;
+const TABLE_SIGHT_TIME_SCALE = 0.45;
+const TELEGRAPH_AIM_LOCK_SEC = 0.15;
+const MIMIC_TOUCH_RADIUS = 36;
+const SELL_CREEP_AUTO_RADIUS = 120;
 
 const EMPTY_EVENTS: readonly SimEvent[] = [];
 
@@ -158,14 +262,6 @@ const DIR_NORMALS: Readonly<Record<Direction, { readonly nx: number; readonly ny
   east: { nx: 1, ny: 0 },
   west: { nx: -1, ny: 0 },
 };
-
-const BOOKLLET_OFFSETS: readonly (readonly [number, number])[] = [
-  [0, 0],
-  [14, 0],
-  [-14, 0],
-  [0, 14],
-  [0, -14],
-];
 
 const BLOBULON_SPLIT_OFFSETS: readonly (readonly [number, number])[] = [
   [0, -22],
@@ -190,6 +286,23 @@ const SHOP_UNUSABLE_OWNED: { readonly usable: false; readonly reason: string } =
   reason: "OWNED",
 };
 
+const SCRATCH_RAY_END = { x: 0, y: 0 };
+
+interface MutableAiCombatContext extends AiCombatContext {
+  room: RoomData;
+  player: PlayerState;
+  enemies: readonly EnemyState[];
+  projectiles: readonly ProjectileState[];
+  chamber: ChamberNumber;
+  dtSec: number;
+  rng: () => number;
+}
+
+interface MimicRewardMeta {
+  readonly rarity: ChestRarity;
+  readonly rewardKind: "gun" | "passive" | "active";
+}
+
 export function getHeartDispenserPosition(room: Pick<RoomData, "kind" | "width" | "height">): {
   readonly x: number;
   readonly y: number;
@@ -208,6 +321,17 @@ export function getHeartDispenserPosition(room: Pick<RoomData, "kind" | "width" 
 
 function clampScalar(val: number, min: number, max: number): number {
   return val < min ? min : val > max ? max : val;
+}
+
+function normalizeAngle(rad: number): number {
+  let a = rad;
+  while (a > Math.PI) {
+    a -= Math.PI * 2;
+  }
+  while (a < -Math.PI) {
+    a += Math.PI * 2;
+  }
+  return a;
 }
 
 function clampPosToRoomInPlace(
@@ -248,7 +372,6 @@ function resolveCircleVsRectInPlace(
     entity.y = y + (dy / dist) * push;
     return;
   }
-  // Center is inside box; push out along shortest axis
   const leftDist = x - bx;
   const rightDist = bx + bw - x;
   const topDist = y - by;
@@ -291,42 +414,30 @@ function getDirectionNormal(dir: Direction): { readonly nx: number; readonly ny:
   return DIR_NORMALS[dir];
 }
 
-function getTelegraphDuration(kind: EnemyKind | BossKind, isBoss: boolean): number {
-  if (isBoss) {
-    return 0.35;
-  }
-  switch (kind as EnemyKind) {
-    case "gun-nut":
-      return 0.62;
-    case "bullet-bat":
-      return 0.5;
-    case "red-shotgun":
-    case "blue-shotgun":
-    case "bookllet":
-      return 0.48;
-    case "gun-cultist":
-      return 0.42;
-    case "blobulon":
-      return 0.44;
-    case "chancellor":
-    case "mini-blobulon":
-    case "bullet-kin":
-      return 0.36;
-  }
-}
-
 function boxOverlapsRect(ax: number, ay: number, aw: number, ah: number, b: RectBox): boolean {
   return ax < b.x + b.w && ax + aw > b.x && ay < b.y + b.h && ay + ah > b.y;
+}
+
+function isBossEncounterId(value: BossKind | BossEncounterId): value is BossEncounterId {
+  return Object.prototype.hasOwnProperty.call(BOSS_ENCOUNTERS, value);
 }
 
 export class GungeonSimulation {
   phase: GamePhase = "select";
   selectedGungeoneer: GungeoneerId = "marine";
+  breach: WalkableBreachState;
+  gunWheel: GunWheelState = {
+    open: false,
+    selectedIndex: 0,
+    holdElapsedSec: 0,
+    timescale: 1.0,
+  };
   floor: ChamberFloor;
   currentRoomId = 0;
   player: PlayerState;
   enemies: EnemyState[] = [];
   projectiles: ProjectileState[] = [];
+  activeBeams: BeamState[] = [];
   hazards: HazardState[] = [];
   summonSigils: SummonSigilState[] = [];
   companion: CompanionState | null = null;
@@ -335,6 +446,8 @@ export class GungeonSimulation {
   banner: BannerState | null = null;
   bossIntroTitle = "";
   bossIntroSubtitle = "";
+  bossIntroQuote = "";
+  bossIntroEncounter: BossEncounterId | null = null;
   bossIntroKind: BossKind | null = null;
   bossIntroTimerSec = 0;
   savedHalfHearts = 0;
@@ -345,26 +458,41 @@ export class GungeonSimulation {
   lastWeaponSwapSec = 0;
   lastWeaponSwapName = "";
   hitstopSec = 0;
+  tableSightSlowSec = 0;
   screenShake = 0;
   roomRevision = 1;
   score = 0;
   kills = 0;
   bossesSlain = 0;
   masterRounds = 0;
+  hegemonyEarned = 0;
   runTimeSec = 0;
   killedBy = "";
   bossTookHit = false;
   godMode = false;
+  unlockedGuns: readonly GunId[] = [];
+  readonly discoveredGuns: GunId[] = [];
+  readonly discoveredPassives: PassiveId[] = [];
+  readonly discoveredActives: ActiveItemId[] = [];
+  readonly discoveredEnemies: EnemyKind[] = [];
+  readonly discoveredBosses: BossKind[] = [];
 
   private seed: number;
   private rng: () => number;
   private nextEntityId = 1;
+  private readonly flowField = new RoomFlowField();
   private readonly piercedTargetIds = new Map<number, Set<number>>();
+  private readonly consumedPassiveBonuses = new Set<PassiveId>();
+  private readonly finiteAmmoProjectileIds = new Set<number>();
+  private readonly projectileRedirectTimers = new Map<number, number>();
   private readonly hazardSources = new Map<number, string>();
+  private readonly mimicRewards = new Map<number, MimicRewardMeta>();
   private readonly rollHitEnemyIds = new Set<number>();
   private readonly rollSlidTableIds = new Set<number>();
   private readonly pendingEvents: SimEvent[] = [];
   private readonly stepScratchEvents: SimEvent[] = [];
+  private readonly breachScratchEvents: SimEvent[] = [];
+  private currentStepEvents: SimEvent[] = [];
   private cachedTeleportFloor: ChamberFloor | null = null;
   private readonly cachedTeleportableRooms: RoomData[] = [];
   private cachedInteractPrompt: InteractPrompt | null = null;
@@ -375,14 +503,21 @@ export class GungeonSimulation {
   private burstRemaining = 0;
   private burstTimerSec = 0;
   private burstGunId: GunId | null = null;
+  private beamWasActive = false;
+  private beamHazardTimerSec = 0;
   private doorCooldownSec = 0;
   private belloStrikeCooldownSec = 0;
+  private belloRetaliationTimerSec = 0;
   private bossDpsWindowDamage = 0;
   private gotGunThisFloor = false;
+  private angelShrineDamageMult = 1.0;
+  private iceCubeActiveSec = 0;
+  private readonly aiContext: MutableAiCombatContext;
 
   constructor(seed = 1337) {
     this.seed = seed >>> 0 || 1337;
     this.rng = createRng(this.seed);
+    this.breach = createWalkableBreachState(this.selectedGungeoneer);
     this.player = this.createInitialPlayer("marine");
     this.floor = generateChamberFloor(
       1,
@@ -391,19 +526,236 @@ export class GungeonSimulation {
       this.player.weapons.map((w) => w.gunId),
       this.player.passives,
       this.getOwnedActiveItemIds(),
+      this.unlockedGuns,
     );
     this.placePlayerAtRoomCenter(this.getCurrentRoom());
+
+    this.aiContext = {
+      room: this.getCurrentRoom(),
+      player: this.player,
+      enemies: this.enemies,
+      projectiles: this.projectiles,
+      chamber: this.floor.chamber,
+      dtSec: 0,
+      rng: this.rng,
+      flowField: this.flowField,
+      hasLineOfSight,
+      computeSeparation: computeEnemySeparation,
+      moveEntity: (entity, dx, dy, blockPits) => {
+        this.moveEntityWithObstacles(
+          entity,
+          entity.radius,
+          dx,
+          dy,
+          this.getCurrentRoom(),
+          blockPits,
+        );
+      },
+      spawnEnemyBullet: (x, y, angle, speed, radius, visual, opts) => {
+        this.spawnEnemyBullet(x, y, angle, speed, radius, visual, opts);
+      },
+      spawnEnemy: (kind, isBoss, x, y, opts) => {
+        const entity = this.createEnemyEntity(kind, isBoss, x, y, opts);
+        return this.pushEnemy(entity) ? entity : null;
+      },
+      queueSummonSigil: (kind, x, y) => {
+        this.pushSummonSigil(kind, x, y);
+      },
+      spawnHazard: (kind, x, y, radius, durationSec, sourceLabel) => {
+        this.pushHazard(
+          {
+            id: this.allocId(),
+            kind,
+            x,
+            y,
+            radius,
+            timerSec: 0,
+            durationSec,
+            alive: true,
+          },
+          sourceLabel,
+        );
+      },
+      spawnBeam: (beam) => {
+        this.activeBeams.push(beam);
+      },
+      spawnExplosion: (x, y, radius, damagePlayer, sourceLabel) => {
+        this.triggerEnemyExplosion(
+          x,
+          y,
+          radius,
+          damagePlayer === true,
+          sourceLabel ?? "Explosion",
+          this.currentStepEvents,
+        );
+      },
+      damagePlayer: (sourceLabel, fullHeart) => {
+        this.damagePlayer(
+          sourceLabel,
+          this.currentStepEvents,
+          PLAYER_HIT_INVULN_SEC,
+          fullHeart === true,
+        );
+      },
+      knockbackPlayer: (dx, dy) => {
+        this.moveEntityWithObstacles(
+          this.player,
+          PLAYER_RADIUS,
+          dx,
+          dy,
+          this.getCurrentRoom(),
+          false,
+        );
+      },
+      addScreenShake: (amount) => {
+        this.screenShake = Math.max(this.screenShake, amount);
+      },
+      emit: (ev) => {
+        this.currentStepEvents.push(ev);
+      },
+    };
   }
 
-  startRun(gungeoneerId: GungeoneerId, seed?: number): void {
+  setUnlockedGuns(unlocked: readonly GunId[]): void {
+    this.unlockedGuns = [...unlocked];
+  }
+
+  selectGungeoneer(gungeoneerId: GungeoneerId): void {
+    this.selectedGungeoneer = gungeoneerId;
+    const spot = BREACH_CHAR_SPOTS.find((s) => s.id === gungeoneerId);
+    if (spot) {
+      this.breach.facingX = spot.x < this.breach.x ? -1 : 1;
+    }
+    if (this.phase === "select") {
+      this.player = this.createInitialPlayer(gungeoneerId);
+    }
+  }
+
+  setBreachPosition(x: number, y: number, records?: GungeonRecords): void {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      return;
+    }
+    this.breach.x = x;
+    this.breach.y = y;
+    const rec: GungeonRecords = records ?? {
+      bestScore: 0,
+      bestChamber: 1,
+      totalKills: 0,
+      runsWon: 0,
+      masterRoundsBest: 0,
+      hegemonyCredits: 0,
+      unlockedGuns: this.unlockedGuns,
+      discoveredGuns: this.discoveredGuns,
+      discoveredPassives: this.discoveredPassives,
+      discoveredActives: this.discoveredActives,
+      discoveredEnemies: this.discoveredEnemies,
+      discoveredBosses: this.discoveredBosses,
+    };
+    stepWalkableBreach(this.breach, 0, 0, 0, rec);
+  }
+
+  stepBreach(
+    dtSec: number,
+    moveX: number,
+    moveY: number,
+    interactJustPressed: boolean,
+    records: GungeonRecords,
+  ): {
+    readonly startedRun: boolean;
+    readonly updatedRecords: GungeonRecords | null;
+    readonly events: readonly SimEvent[];
+  } {
+    const events = this.breachScratchEvents;
+    events.length = 0;
+    if (this.phase !== "select") {
+      return { startedRun: false, updatedRecords: null, events };
+    }
+    this.unlockedGuns = records.unlockedGuns;
+    const dt = Number.isFinite(dtSec) ? Math.min(Math.max(dtSec, 0), 0.05) : 0;
+    const mx = Number.isFinite(moveX) ? moveX : 0;
+    const my = Number.isFinite(moveY) ? moveY : 0;
+    const res = stepWalkableBreach(this.breach, dt, mx, my, records);
+
+    if (res.enterKeep) {
+      this.startRun(this.selectedGungeoneer, undefined, records.unlockedGuns);
+      events.push({ type: "chamber-enter", chamber: 1 });
+      return { startedRun: true, updatedRecords: null, events };
+    }
+
+    if (interactJustPressed) {
+      if (this.breach.nearKeepDoor) {
+        this.startRun(this.selectedGungeoneer, undefined, records.unlockedGuns);
+        events.push({ type: "chamber-enter", chamber: 1 });
+        return { startedRun: true, updatedRecords: null, events };
+      }
+      if (this.breach.nearbyGungeoneer !== null) {
+        const chosen = this.breach.nearbyGungeoneer;
+        this.selectGungeoneer(chosen);
+        const starterGun = GUNGEONEERS[chosen].startingGuns[0] ?? "marine-sidearm";
+        events.push({ type: "weapon-swap", gunId: starterGun });
+        events.push({
+          type: "world-popup",
+          text: `${GUNGEONEERS[chosen].name.toUpperCase()} READY!`,
+          x: this.breach.x,
+          y: this.breach.y - 26,
+          colorHex: GUNGEONEERS[chosen].accentHex,
+        });
+        return { startedRun: false, updatedRecords: null, events };
+      }
+      if (this.breach.nearbyUnlockStand) {
+        const purchase = tryBuyBreachUnlock(records);
+        if (purchase.unlockedGun !== null) {
+          this.unlockedGuns = purchase.nextRecords.unlockedGuns;
+          this.recordDiscovery("gun", purchase.unlockedGun);
+          this.breach.unlockNotice = `UNLOCKED ${GUNS[purchase.unlockedGun].name.toUpperCase()}!`;
+          this.breach.unlockNoticeTimerSec = 3.0;
+          events.push({
+            type: "shop-buy",
+            x: BREACH_UNLOCK_STAND_POS.x,
+            y: BREACH_UNLOCK_STAND_POS.y,
+          });
+          events.push({
+            type: "world-popup",
+            text: `UNLOCKED ${GUNS[purchase.unlockedGun].name.toUpperCase()}!`,
+            x: BREACH_UNLOCK_STAND_POS.x,
+            y: BREACH_UNLOCK_STAND_POS.y - 28,
+            colorHex: "#FACC15",
+          });
+          return { startedRun: false, updatedRecords: purchase.nextRecords, events };
+        }
+        this.breach.unlockNotice =
+          purchase.cost > 0
+            ? `NEED ${String(purchase.cost)} HEGEMONY CREDITS`
+            : "ALL GUNS UNLOCKED!";
+        this.breach.unlockNoticeTimerSec = 2.4;
+        events.push({
+          type: "shop-error",
+          x: BREACH_UNLOCK_STAND_POS.x,
+          y: BREACH_UNLOCK_STAND_POS.y,
+        });
+      }
+    }
+
+    return { startedRun: false, updatedRecords: null, events };
+  }
+
+  startRun(
+    gungeoneerId: GungeoneerId = this.selectedGungeoneer,
+    seed?: number,
+    unlockedGuns?: readonly GunId[],
+  ): void {
     if (seed !== undefined) {
       this.seed = seed >>> 0 || 1337;
     } else {
       this.seed = (this.seed * 1664525 + 1013904223) >>> 0 || 1337;
     }
+    if (unlockedGuns !== undefined) {
+      this.unlockedGuns = [...unlockedGuns];
+    }
     this.rng = createRng(this.seed);
     this.selectedGungeoneer = gungeoneerId;
     this.player = this.createInitialPlayer(gungeoneerId);
+    this.recordInitialLoadoutDiscoveries();
     this.floor = generateChamberFloor(
       1,
       this.seed,
@@ -411,14 +763,21 @@ export class GungeonSimulation {
       this.player.weapons.map((w) => w.gunId),
       this.player.passives,
       this.getOwnedActiveItemIds(),
+      this.unlockedGuns,
     );
     this.currentRoomId = this.floor.entryRoomId;
     this.clearRoomTransients();
     this.placePlayerAtRoomCenter(this.getCurrentRoom());
     this.companion = this.createCompanionIfEligible();
     this.phase = "playing";
+    this.gunWheel.open = false;
+    this.gunWheel.selectedIndex = 0;
+    this.gunWheel.holdElapsedSec = 0;
+    this.gunWheel.timescale = 1.0;
     this.bossIntroTitle = "";
     this.bossIntroSubtitle = "";
+    this.bossIntroQuote = "";
+    this.bossIntroEncounter = null;
     this.bossIntroKind = null;
     this.bossIntroTimerSec = 0;
     this.savedHalfHearts = 0;
@@ -426,12 +785,17 @@ export class GungeonSimulation {
     this.belloShopClosed = false;
     this.belloSpeechText = "";
     this.belloSpeechTimerSec = 0;
+    this.belloRetaliationTimerSec = 0;
     this.lastWeaponSwapSec = 0;
     this.lastWeaponSwapName = "";
     this.doorCooldownSec = 0;
     this.belloStrikeCooldownSec = 0;
     this.bossDpsWindowDamage = 0;
     this.gotGunThisFloor = false;
+    this.angelShrineDamageMult = 1.0;
+    this.iceCubeActiveSec = 0;
+    this.tableSightSlowSec = 0;
+    this.consumedPassiveBonuses.clear();
     this.pendingEvents.length = 0;
     this.stepScratchEvents.length = 0;
     this.cachedTeleportFloor = null;
@@ -443,16 +807,19 @@ export class GungeonSimulation {
     this.kills = 0;
     this.bossesSlain = 0;
     this.masterRounds = 0;
+    this.hegemonyEarned = 0;
     this.runTimeSec = 0;
     this.killedBy = "";
     this.bossTookHit = false;
+    this.flowField.invalidate();
     this.roomRevision += 1;
-    this.showBanner(CHAMBER_ROMAN[1], CHAMBER_NAMES[1], "#F59E0B");
+    this.showBanner(CHAMBER_ROMAN[1], CHAMBER_NAMES[1], CHAMBERS[1].accentHex, "chamber", "1");
   }
 
   resetToBreach(): void {
     this.godMode = false;
     this.selectedGungeoneer = "marine";
+    this.breach = createWalkableBreachState(this.selectedGungeoneer);
     this.player = this.createInitialPlayer("marine");
     this.floor = generateChamberFloor(
       1,
@@ -461,15 +828,22 @@ export class GungeonSimulation {
       this.player.weapons.map((w) => w.gunId),
       this.player.passives,
       this.getOwnedActiveItemIds(),
+      this.unlockedGuns,
     );
     this.currentRoomId = this.floor.entryRoomId;
     this.clearRoomTransients();
     this.placePlayerAtRoomCenter(this.getCurrentRoom());
     this.companion = null;
     this.phase = "select";
+    this.gunWheel.open = false;
+    this.gunWheel.selectedIndex = 0;
+    this.gunWheel.holdElapsedSec = 0;
+    this.gunWheel.timescale = 1.0;
     this.banner = null;
     this.bossIntroTitle = "";
     this.bossIntroSubtitle = "";
+    this.bossIntroQuote = "";
+    this.bossIntroEncounter = null;
     this.bossIntroKind = null;
     this.bossIntroTimerSec = 0;
     this.savedHalfHearts = 0;
@@ -477,12 +851,17 @@ export class GungeonSimulation {
     this.belloShopClosed = false;
     this.belloSpeechText = "";
     this.belloSpeechTimerSec = 0;
+    this.belloRetaliationTimerSec = 0;
     this.lastWeaponSwapSec = 0;
     this.lastWeaponSwapName = "";
     this.doorCooldownSec = 0;
     this.belloStrikeCooldownSec = 0;
     this.bossDpsWindowDamage = 0;
     this.gotGunThisFloor = false;
+    this.angelShrineDamageMult = 1.0;
+    this.iceCubeActiveSec = 0;
+    this.tableSightSlowSec = 0;
+    this.consumedPassiveBonuses.clear();
     this.pendingEvents.length = 0;
     this.stepScratchEvents.length = 0;
     this.cachedTeleportFloor = null;
@@ -490,7 +869,67 @@ export class GungeonSimulation {
     this.cachedInteractPrompt = null;
     this.hitstopSec = 0;
     this.screenShake = 0;
+    this.flowField.invalidate();
     this.roomRevision += 1;
+  }
+
+  recordDiscovery(
+    category: "gun" | "passive" | "active" | "enemy" | "boss",
+    id: GunId | PassiveId | ActiveItemId | EnemyKind | BossKind,
+  ): void {
+    switch (category) {
+      case "gun": {
+        const gunId = id as GunId;
+        if (!this.discoveredGuns.includes(gunId)) {
+          this.discoveredGuns.push(gunId);
+        }
+        break;
+      }
+      case "passive": {
+        const passiveId = id as PassiveId;
+        if (!this.discoveredPassives.includes(passiveId)) {
+          this.discoveredPassives.push(passiveId);
+        }
+        break;
+      }
+      case "active": {
+        const activeId = id as ActiveItemId;
+        if (!this.discoveredActives.includes(activeId)) {
+          this.discoveredActives.push(activeId);
+        }
+        break;
+      }
+      case "enemy": {
+        const enemyKind = id as EnemyKind;
+        if (!this.discoveredEnemies.includes(enemyKind)) {
+          this.discoveredEnemies.push(enemyKind);
+        }
+        break;
+      }
+      case "boss": {
+        const bossKind = id as BossKind;
+        if (!this.discoveredBosses.includes(bossKind)) {
+          this.discoveredBosses.push(bossKind);
+        }
+        break;
+      }
+    }
+  }
+
+  getRunOutcome(won: boolean): GungeonRunOutcome {
+    return {
+      score: Math.floor(this.score),
+      chamber: this.floor.chamber,
+      kills: this.kills,
+      won,
+      masterRounds: this.masterRounds,
+      hegemonyEarned: this.hegemonyEarned,
+      discoveredGuns: [...this.discoveredGuns],
+      discoveredPassives: [...this.discoveredPassives],
+      discoveredActives: [...this.discoveredActives],
+      discoveredEnemies: [...this.discoveredEnemies],
+      discoveredBosses: [...this.discoveredBosses],
+    };
   }
 
   getCurrentRoom(): RoomData {
@@ -507,6 +946,39 @@ export class GungeonSimulation {
       return this.createWeaponSlot("marine-sidearm", false);
     }
     return slot;
+  }
+
+  getWeaponChargeRatio(): number {
+    const slot = this.getActiveWeaponSlot();
+    const def = GUNS[slot.gunId];
+    if (this.player.emptyThrowChargeSec > 0) {
+      return clampScalar(this.player.emptyThrowChargeSec / EMPTY_THROW_CHARGE_SEC, 0, 1);
+    }
+    const target = this.getEffectiveChargeSec(def);
+    if (target <= 0 || this.player.chargeSec <= 0) {
+      return 0;
+    }
+    return clampScalar(this.player.chargeSec / target, 0, 1);
+  }
+
+  getActiveBeamElement(): "fire" | "energy" | "water" | null {
+    for (let i = 0; i < this.activeBeams.length; i += 1) {
+      const b = this.activeBeams[i];
+      if (b && b.owner === "player" && b.element !== "laser") {
+        return b.element;
+      }
+    }
+    return null;
+  }
+
+  hasActiveFireHazard(): boolean {
+    for (let i = 0; i < this.hazards.length; i += 1) {
+      const h = this.hazards[i];
+      if (h && h.alive && h.kind === "fire") {
+        return true;
+      }
+    }
+    return false;
   }
 
   getActiveItemSlot(): ActiveItemSlotState | null {
@@ -542,6 +1014,262 @@ export class GungeonSimulation {
       }
     }
     return false;
+  }
+
+  openGunWheel(open: boolean): void {
+    if (open && this.phase === "playing" && this.player.weapons.length > 0) {
+      this.gunWheel.open = true;
+      this.gunWheel.selectedIndex = clampScalar(
+        this.player.activeWeaponIndex,
+        0,
+        Math.max(0, this.player.weapons.length - 1),
+      );
+      this.gunWheel.timescale = GUN_WHEEL_TIMESCALE;
+      this.player.chargeSec = 0;
+      this.player.emptyThrowChargeSec = 0;
+      this.beamWasActive = false;
+    } else {
+      this.gunWheel.open = false;
+      this.gunWheel.holdElapsedSec = 0;
+      this.gunWheel.timescale = 1.0;
+    }
+  }
+
+  setGunWheelSelection(index: number): void {
+    const len = this.player.weapons.length;
+    if (len <= 0) {
+      return;
+    }
+    this.gunWheel.selectedIndex = ((Math.floor(index) % len) + len) % len;
+  }
+
+  confirmGunWheelSelection(): boolean {
+    const targetIdx = this.gunWheel.selectedIndex;
+    this.openGunWheel(false);
+    return this.selectWeaponByIndex(targetIdx, this.pendingEvents);
+  }
+
+  selectWeaponByIndex(index: number, events?: SimEvent[]): boolean {
+    const p = this.player;
+    if (index < 0 || index >= p.weapons.length || index === p.activeWeaponIndex) {
+      return false;
+    }
+    p.previousWeaponIndex = p.activeWeaponIndex;
+    p.activeWeaponIndex = index;
+    p.isReloading = false;
+    p.reloadElapsedSec = 0;
+    p.chargeSec = 0;
+    p.emptyThrowChargeSec = 0;
+    p.fireCooldownSec = Math.min(p.fireCooldownSec, 0.08);
+    this.burstRemaining = 0;
+    this.burstGunId = null;
+    const newSlot = this.getActiveWeaponSlot();
+    this.lastWeaponSwapSec = 1.8;
+    this.lastWeaponSwapName = GUNS[newSlot.gunId].name;
+    const ev: SimEvent = { type: "weapon-swap", gunId: newSlot.gunId };
+    if (events) {
+      events.push(ev);
+    } else {
+      this.pendingEvents.push(ev);
+    }
+    return true;
+  }
+
+  quickSwapWeapon(events?: SimEvent[]): boolean {
+    const p = this.player;
+    if (p.weapons.length <= 1) {
+      return false;
+    }
+    let target = p.previousWeaponIndex;
+    if (target < 0 || target >= p.weapons.length || target === p.activeWeaponIndex) {
+      target = (p.activeWeaponIndex + 1) % p.weapons.length;
+    }
+    return this.selectWeaponByIndex(target, events);
+  }
+
+  private canDropEquipment(): boolean {
+    return this.phase === "playing" || this.phase === "paused" || this.phase === "map";
+  }
+
+  dropCurrentGun(events?: SimEvent[]): boolean {
+    if (!this.canDropEquipment()) {
+      return false;
+    }
+    const p = this.player;
+    if (p.weapons.length <= 1) {
+      return false;
+    }
+    const slot = p.weapons[p.activeWeaponIndex];
+    if (!slot) {
+      return false;
+    }
+    const starterGun = GUNGEONEERS[p.gungeoneerId].startingGuns[0];
+    if (slot.gunId === starterGun) {
+      return false;
+    }
+
+    const removedIdx = p.activeWeaponIndex;
+    const def = GUNS[slot.gunId];
+    p.weapons.splice(removedIdx, 1);
+    if (def.curseBonus) {
+      p.curse = Math.max(0, p.curse - def.curseBonus);
+    }
+    p.activeWeaponIndex = Math.min(removedIdx, p.weapons.length - 1);
+    p.previousWeaponIndex = 0;
+    p.isReloading = false;
+    p.reloadElapsedSec = 0;
+    p.chargeSec = 0;
+    p.emptyThrowChargeSec = 0;
+    this.burstRemaining = 0;
+    this.burstGunId = null;
+
+    const room = this.getCurrentRoom();
+    const outEvents = events ?? this.pendingEvents;
+    if (this.tryAutoSellToCreep(room, def.tier, def.name, outEvents)) {
+      this.reevaluateSynergiesAfterDrop();
+      return true;
+    }
+
+    const dropPos = this.findClearPickupPosition(room, p.x, p.y + 26);
+    this.pushRoomPickup(room, {
+      id: this.allocId(),
+      kind: "gun-drop",
+      x: dropPos.x,
+      y: dropPos.y,
+      vx: 0,
+      vy: 0,
+      value: 1,
+      gunId: slot.gunId,
+      gunClip: slot.clip,
+      gunReserve: slot.reserve,
+      label: def.name,
+      collected: false,
+      magnetized: false,
+      ageSec: 0,
+    });
+    outEvents.push({
+      type: "world-popup",
+      text: `DROPPED ${def.name.toUpperCase()}`,
+      x: dropPos.x,
+      y: dropPos.y - 22,
+      colorHex: "#CBD5E1",
+    });
+    this.reevaluateSynergiesAfterDrop();
+    return true;
+  }
+
+  dropCurrentActive(events?: SimEvent[]): boolean {
+    if (!this.canDropEquipment()) {
+      return false;
+    }
+    const p = this.player;
+    const slot = this.getActiveItemSlot();
+    if (!slot) {
+      return false;
+    }
+    const idx = p.activeItems.indexOf(slot);
+    if (idx < 0) {
+      return false;
+    }
+    const def = ACTIVE_ITEMS[slot.itemId];
+    p.activeItems.splice(idx, 1);
+    if (def.curseBonus) {
+      p.curse = Math.max(0, p.curse - def.curseBonus);
+    }
+    p.activeItemIndex = Math.max(0, Math.min(p.activeItemIndex, p.activeItems.length - 1));
+
+    const room = this.getCurrentRoom();
+    const outEvents = events ?? this.pendingEvents;
+    if (this.tryAutoSellToCreep(room, def.tier, def.name, outEvents)) {
+      return true;
+    }
+
+    const dropPos = this.findClearPickupPosition(room, p.x, p.y + 26);
+    this.pushRoomPickup(room, {
+      id: this.allocId(),
+      kind: "active-drop",
+      x: dropPos.x,
+      y: dropPos.y,
+      vx: 0,
+      vy: 0,
+      value: 1,
+      activeItemId: slot.itemId,
+      activeCharge: slot.chargeCurrent,
+      label: def.name,
+      collected: false,
+      magnetized: false,
+      ageSec: 0,
+    });
+    outEvents.push({
+      type: "world-popup",
+      text: `DROPPED ${def.name.toUpperCase()}`,
+      x: dropPos.x,
+      y: dropPos.y - 22,
+      colorHex: "#CBD5E1",
+    });
+    return true;
+  }
+
+  dropPassive(passiveId: PassiveId, events?: SimEvent[]): boolean {
+    if (!this.canDropEquipment()) {
+      return false;
+    }
+    const p = this.player;
+    if (passiveId === GUNGEONEERS[p.gungeoneerId].startingPassive || passiveId === "master-round") {
+      return false;
+    }
+    const idx = p.passives.indexOf(passiveId);
+    if (idx < 0) {
+      return false;
+    }
+    if (passiveId === "heart-holster" && p.maxHalfHearts <= 2) {
+      return false;
+    }
+    const def = PASSIVES[passiveId];
+    p.passives.splice(idx, 1);
+    if (passiveId === "heart-holster" && p.maxHalfHearts > 2) {
+      p.maxHalfHearts -= 2;
+      p.halfHearts = Math.min(p.halfHearts, p.maxHalfHearts);
+    }
+    if (passiveId === "dog-sense" && p.gungeoneerId !== "hunter" && !this.hasPassive("dog-sense")) {
+      this.companion = null;
+    }
+    if (def.curseBonus) {
+      p.curse = Math.max(0, p.curse - def.curseBonus);
+    }
+
+    const room = this.getCurrentRoom();
+    const outEvents = events ?? this.pendingEvents;
+    if (this.tryAutoSellToCreep(room, def.tier, def.name, outEvents)) {
+      this.reevaluateSynergiesAfterDrop();
+      return true;
+    }
+
+    const dropPos = this.findClearPickupPosition(room, p.x, p.y + 26);
+    this.pushRoomPickup(room, {
+      id: this.allocId(),
+      kind: "passive-drop",
+      x: dropPos.x,
+      y: dropPos.y,
+      vx: 0,
+      vy: 0,
+      value: 1,
+      passiveId,
+      bonusConsumed: true,
+      label: def.name,
+      collected: false,
+      magnetized: false,
+      ageSec: 0,
+    });
+    outEvents.push({
+      type: "world-popup",
+      text: `DROPPED ${def.name.toUpperCase()}`,
+      x: dropPos.x,
+      y: dropPos.y - 22,
+      colorHex: "#CBD5E1",
+    });
+    this.reevaluateSynergiesAfterDrop();
+    return true;
   }
 
   getTeleportableRooms(): readonly RoomData[] {
@@ -584,11 +1312,13 @@ export class GungeonSimulation {
     if (!target || !target.visited || !target.hasTeleporter || !target.cleared) {
       return false;
     }
+    this.settleInFlightThrownGuns(current);
     this.currentRoomId = target.id;
     this.clearRoomTransients();
     this.placePlayerAtRoomCenter(target);
     this.repositionCompanionNearPlayer(target);
     this.doorCooldownSec = DOOR_TRANSITION_COOLDOWN_SEC;
+    this.flowField.invalidate();
     this.pendingEvents.push({ type: "teleporter-warp", x: this.player.x, y: this.player.y });
     this.onEnterNonCombatRoomHooks(target, this.pendingEvents);
     this.roomRevision += 1;
@@ -596,19 +1326,21 @@ export class GungeonSimulation {
   }
 
   advanceToNextChamber(): void {
-    if (this.floor.chamber >= 3) {
+    if (this.floor.chamber >= MAX_CHAMBER) {
       this.phase = "victory";
-      this.showBanner("GUNGEON CONQUERED!", "The Past Has Been Shot", "#FACC15");
+      this.showBanner("GUNGEON CONQUERED!", "The Past Has Been Shot", "#FACC15", "chamber", "5");
       return;
     }
-    const nextChamber: 2 | 3 = this.floor.chamber === 1 ? 2 : 3;
+    const nextChamber = (this.floor.chamber + 1) as ChamberNumber;
     this.player.blanks = Math.max(this.player.blanks, 2);
+    this.player.chaffStealReady = false;
     this.savedHalfHearts = 0;
     if (!this.belloShopClosed) {
       this.belloStrikes = 0;
     }
     this.belloSpeechText = "";
     this.belloSpeechTimerSec = 0;
+    this.belloRetaliationTimerSec = 0;
     this.gotGunThisFloor = false;
     this.bossDpsWindowDamage = 0;
     this.floor = generateChamberFloor(
@@ -618,17 +1350,74 @@ export class GungeonSimulation {
       this.player.weapons.map((w) => w.gunId),
       this.player.passives,
       this.getOwnedActiveItemIds(),
+      this.unlockedGuns,
     );
     this.currentRoomId = this.floor.entryRoomId;
     this.clearRoomTransients();
     this.placePlayerAtRoomCenter(this.getCurrentRoom());
     this.repositionCompanionNearPlayer(this.getCurrentRoom());
     this.phase = "playing";
+    this.flowField.invalidate();
     this.roomRevision += 1;
-    this.showBanner(CHAMBER_ROMAN[nextChamber], CHAMBER_NAMES[nextChamber], "#38BDF8");
+    this.showBanner(
+      CHAMBER_ROMAN[nextChamber],
+      CHAMBER_NAMES[nextChamber],
+      CHAMBERS[nextChamber].accentHex,
+      "chamber",
+      String(nextChamber),
+    );
   }
 
   getNearestInteractPrompt(): InteractPrompt | null {
+    if (this.phase === "select") {
+      if (this.breach.nearKeepDoor) {
+        return this.resolveCachedInteractPrompt(
+          BREACH_KEEP_DOOR_POS.x,
+          BREACH_KEEP_DOOR_POS.y + 18,
+          "breach-door",
+          -10,
+          true,
+          "ENTER THE GUNGEON",
+          0,
+          "ENTER THE GUNGEON",
+        );
+      }
+      if (this.breach.nearbyGungeoneer !== null) {
+        const id = this.breach.nearbyGungeoneer;
+        const spot = BREACH_CHAR_SPOTS.find((s) => s.id === id);
+        if (spot) {
+          const label =
+            id === this.selectedGungeoneer
+              ? `${GUNGEONEERS[id].name.toUpperCase()} (ACTIVE)`
+              : `SELECT ${GUNGEONEERS[id].name.toUpperCase()}`;
+          return this.resolveCachedInteractPrompt(
+            spot.x,
+            spot.y - 34,
+            "breach-char",
+            -11,
+            true,
+            label,
+            0,
+            label,
+          );
+        }
+      }
+      if (this.breach.nearbyUnlockStand) {
+        return this.resolveCachedInteractPrompt(
+          BREACH_UNLOCK_STAND_POS.x,
+          BREACH_UNLOCK_STAND_POS.y - 34,
+          "breach-unlock",
+          -12,
+          true,
+          "OX & CADENCE UNLOCKS",
+          0,
+          "OX & CADENCE UNLOCKS",
+        );
+      }
+      this.cachedInteractPrompt = null;
+      return null;
+    }
+
     const room = this.getCurrentRoom();
     const px = this.player.x;
     const py = this.player.y;
@@ -638,6 +1427,8 @@ export class GungeonSimulation {
     let bestChest: ChestState | null = null;
     let bestShop: ShopItemState | null = null;
     let bestPickup: PickupState | null = null;
+    let bestShrine: ShrineState | null = null;
+    let bestNpc: NpcState | null = null;
     let bestElevX = 0;
     let bestElevY = 0;
     let bestDispX = 0;
@@ -669,7 +1460,8 @@ export class GungeonSimulation {
       }
     }
 
-    if (!this.belloShopClosed) {
+    const allowShopItems = room.kind !== "shop" || !this.belloShopClosed;
+    if (allowShopItems) {
       for (const item of room.shopItems) {
         if (!item.purchased) {
           const dx = item.x - px;
@@ -681,6 +1473,30 @@ export class GungeonSimulation {
             bestShop = item;
           }
         }
+      }
+    }
+
+    for (const shrine of room.shrines) {
+      if (!shrine.used) {
+        const dx = shrine.x - px;
+        const dy = shrine.y - py;
+        const d2 = dx * dx + dy * dy;
+        if (d2 <= bestDistSq) {
+          bestDistSq = d2;
+          bestKind = "shrine";
+          bestShrine = shrine;
+        }
+      }
+    }
+
+    for (const npc of room.npcs) {
+      const dx = npc.x - px;
+      const dy = npc.y - py;
+      const d2 = dx * dx + dy * dy;
+      if (d2 <= bestDistSq) {
+        bestDistSq = d2;
+        bestKind = npc.kind === "sell-creep" ? "npc-sell" : "npc-cursula";
+        bestNpc = npc;
       }
     }
 
@@ -767,10 +1583,15 @@ export class GungeonSimulation {
       );
     }
     if (bestKind === "shop" && bestShop) {
-      const price = this.getEffectiveShopPrice(bestShop);
-      const availability = this.checkShopItemUsable(bestShop);
-      const canAfford = availability.usable && this.player.casings >= price;
-      const subKey = availability.usable ? bestShop.label : availability.reason;
+      const isSteal = this.player.chaffStealReady;
+      const price = isSteal ? 0 : this.getEffectiveShopPrice(bestShop, room);
+      const availability = this.checkShopItemUsable(bestShop, room);
+      const canAfford = availability.usable && (isSteal || this.player.casings >= price);
+      const subKey = availability.usable
+        ? isSteal
+          ? `STEAL:${bestShop.label}`
+          : bestShop.label
+        : availability.reason;
       const value = availability.usable ? price : -1;
       const cached = this.cachedInteractPrompt;
       if (
@@ -785,9 +1606,11 @@ export class GungeonSimulation {
       ) {
         return cached;
       }
-      const label = availability.usable
-        ? `BUY ${bestShop.label.toUpperCase()} (${String(price)})`
-        : availability.reason;
+      const label = !availability.usable
+        ? availability.reason
+        : isSteal
+          ? `STEAL ${bestShop.label.toUpperCase()} (FREE)`
+          : `BUY ${bestShop.label.toUpperCase()} (${String(price)})`;
       return this.storeCachedInteractPrompt(
         bestShop.x,
         bestShop.y - 32,
@@ -797,6 +1620,76 @@ export class GungeonSimulation {
         subKey,
         value,
         label,
+      );
+    }
+    if (bestKind === "shrine" && bestShrine) {
+      if (bestShrine.kind === "dice") {
+        return this.resolveCachedInteractPrompt(
+          bestShrine.x,
+          bestShrine.y - 34,
+          "shrine",
+          bestShrine.id,
+          true,
+          "DICE",
+          0,
+          "ROLL DICE SHRINE",
+        );
+      }
+      if (bestShrine.kind === "angel") {
+        const canOffer = this.player.maxHalfHearts > 2;
+        const label = canOffer ? "OFFER 1 HEART (+25% DMG)" : "NEED >1 MAX HEART";
+        return this.resolveCachedInteractPrompt(
+          bestShrine.x,
+          bestShrine.y - 34,
+          "shrine",
+          bestShrine.id,
+          canOffer,
+          label,
+          0,
+          label,
+        );
+      }
+      const cost = this.getCleanseShrineCost();
+      const hasCurse = this.player.curse > 0;
+      const canAfford = hasCurse && this.player.casings >= cost;
+      const label = !hasCurse ? "NO CURSE TO CLEANSE" : `CLEANSE CURSE (${String(cost)})`;
+      return this.resolveCachedInteractPrompt(
+        bestShrine.x,
+        bestShrine.y - 34,
+        "shrine",
+        bestShrine.id,
+        canAfford,
+        hasCurse ? "CLEANSE" : "NONE",
+        cost,
+        label,
+      );
+    }
+    if ((bestKind === "npc-sell" || bestKind === "npc-cursula") && bestNpc) {
+      if (bestNpc.kind === "sell-creep") {
+        const sellTarget = this.getSellCreepPreview();
+        const label = sellTarget
+          ? `SELL ${sellTarget.name.toUpperCase()} (+${String(sellTarget.price)})`
+          : "DROP A GUN TO SELL";
+        return this.resolveCachedInteractPrompt(
+          bestNpc.x,
+          bestNpc.y - 32,
+          "npc-sell",
+          bestNpc.id,
+          sellTarget !== null,
+          sellTarget ? sellTarget.name : "NONE",
+          sellTarget ? sellTarget.price : 0,
+          label,
+        );
+      }
+      return this.resolveCachedInteractPrompt(
+        bestNpc.x,
+        bestNpc.y - 32,
+        "npc-cursula",
+        bestNpc.id,
+        true,
+        "CURSULA",
+        0,
+        "TALK TO CURSULA",
       );
     }
     if (bestKind === "pickup" && bestPickup) {
@@ -860,7 +1753,7 @@ export class GungeonSimulation {
         label,
       );
     }
-    const elevLabel = this.floor.chamber < 3 ? "DESCEND ELEVATOR" : "CLAIM VICTORY";
+    const elevLabel = this.floor.chamber < MAX_CHAMBER ? "DESCEND ELEVATOR" : "CLAIM VICTORY";
     return this.resolveCachedInteractPrompt(
       bestElevX,
       bestElevY - 36,
@@ -924,28 +1817,32 @@ export class GungeonSimulation {
     if (out) {
       out.length = 0;
     }
-    const dt = Number.isFinite(dtSec) ? Math.min(Math.max(dtSec, 0), 0.05) : 0;
-    this.screenShake = Math.max(0, this.screenShake - dt * 28);
-    this.lastWeaponSwapSec = Math.max(0, this.lastWeaponSwapSec - dt);
+    const rawDt = Number.isFinite(dtSec) ? Math.min(Math.max(dtSec, 0), 0.05) : 0;
+    const dt =
+      this.phase === "playing" && this.gunWheel.open ? rawDt * this.gunWheel.timescale : rawDt;
+
+    this.screenShake = Math.max(0, this.screenShake - rawDt * 28);
+    this.lastWeaponSwapSec = Math.max(0, this.lastWeaponSwapSec - rawDt);
     this.doorCooldownSec = Math.max(0, this.doorCooldownSec - dt);
     this.belloStrikeCooldownSec = Math.max(0, this.belloStrikeCooldownSec - dt);
+    this.iceCubeActiveSec = Math.max(0, this.iceCubeActiveSec - dt);
 
     if (this.belloSpeechTimerSec > 0) {
-      this.belloSpeechTimerSec = Math.max(0, this.belloSpeechTimerSec - dt);
+      this.belloSpeechTimerSec = Math.max(0, this.belloSpeechTimerSec - rawDt);
       if (this.belloSpeechTimerSec <= 0) {
         this.belloSpeechText = "";
       }
     }
 
     if (this.banner) {
-      this.banner.remainingSec -= dt;
+      this.banner.remainingSec -= rawDt;
       if (this.banner.remainingSec <= 0) {
         this.banner = null;
       }
     }
 
     if (this.phase === "boss-intro") {
-      this.bossIntroTimerSec -= dt;
+      this.bossIntroTimerSec -= rawDt;
       if (this.bossIntroTimerSec <= 0 || input.interactJustPressed) {
         this.bossIntroTimerSec = 0;
         this.phase = "playing";
@@ -954,11 +1851,12 @@ export class GungeonSimulation {
     }
 
     if (this.phase !== "playing") {
+      this.activeBeams.length = 0;
       return out ?? EMPTY_EVENTS;
     }
 
     if (this.hitstopSec > 0) {
-      this.hitstopSec = Math.max(0, this.hitstopSec - dt);
+      this.hitstopSec = Math.max(0, this.hitstopSec - rawDt);
       return out ?? EMPTY_EVENTS;
     }
 
@@ -971,9 +1869,22 @@ export class GungeonSimulation {
       this.pendingEvents.length = 0;
     }
 
+    this.activeBeams.length = 0;
     this.runTimeSec += dt;
     const bossCap = BOSS_DPS_CAP_BY_CHAMBER[this.floor.chamber];
     this.bossDpsWindowDamage = Math.max(0, this.bossDpsWindowDamage - bossCap * dt);
+
+    // Passive Ice Cube trickle recharge while active
+    if (this.iceCubeActiveSec > 0) {
+      for (const activeSlot of this.player.activeItems) {
+        if (!activeSlot.singleUse && !activeSlot.consumed && activeSlot.chargeMax > 0) {
+          activeSlot.chargeCurrent = Math.min(
+            activeSlot.chargeMax,
+            activeSlot.chargeCurrent + dt * 12,
+          );
+        }
+      }
+    }
 
     this.stepPlayer(dt, input, events);
     if (!this.isPlaying()) {
@@ -985,10 +1896,18 @@ export class GungeonSimulation {
       return events;
     }
 
+    const enemyDt = this.tableSightSlowSec > 0 ? dt * TABLE_SIGHT_TIME_SCALE : dt;
+    if (this.tableSightSlowSec > 0) {
+      this.tableSightSlowSec = Math.max(0, this.tableSightSlowSec - dt);
+    }
+
+    this.stepBelloRetaliation(dt, events);
+    this.stepChests(dt, events);
+    this.stepNpcs(dt);
     this.stepSummonSigils(dt);
-    this.stepEnemies(dt, events);
+    this.stepEnemies(enemyDt, events);
     if (this.isPlaying()) {
-      this.stepProjectiles(dt, events);
+      this.stepProjectiles(dt, enemyDt, events);
     }
     if (this.isPlaying()) {
       this.stepHazards(dt, events);
@@ -998,6 +1917,7 @@ export class GungeonSimulation {
       return events;
     }
 
+    this.stepCorpses(dt);
     this.stepCombatWaves();
     this.stepCompanion(dt);
     this.stepPickups(dt, events);
@@ -1015,6 +1935,7 @@ export class GungeonSimulation {
     if (!target) {
       return false;
     }
+    this.settleInFlightThrownGuns(this.getCurrentRoom());
     this.currentRoomId = target.id;
     target.visited = true;
     this.clearRoomTransients();
@@ -1023,12 +1944,18 @@ export class GungeonSimulation {
     this.phase = "playing";
     this.bossIntroTimerSec = 0;
     this.doorCooldownSec = 0;
+    this.flowField.invalidate();
     if (kind === "combat" && !target.cleared) {
       this.spawnCombatEnemies(target);
     } else if (kind === "boss" && !target.cleared) {
       this.bossTookHit = false;
       this.bossDpsWindowDamage = 0;
-      this.bossIntroKind = this.getChamberBossIntro().kind;
+      const intro = this.getChamberBossIntro();
+      this.bossIntroKind = intro.kind;
+      this.bossIntroEncounter = intro.encounter;
+      this.bossIntroTitle = intro.title;
+      this.bossIntroSubtitle = intro.subtitle;
+      this.bossIntroQuote = intro.quote;
       this.placePlayerNearBossEntry(target);
       this.repositionCompanionNearPlayer(target);
       this.spawnChamberBoss(target);
@@ -1039,12 +1966,27 @@ export class GungeonSimulation {
     return true;
   }
 
-  debugSetChamber(chamber: 1 | 2 | 3): void {
+  debugEnterSecretRoom(): boolean {
+    const secretId = this.floor.secretRoomId;
+    if (secretId === null) {
+      return false;
+    }
+    const host = this.floor.rooms.find((r) => r.secretTargetRoomId === secretId);
+    if (host?.secretWall && !host.secretWall.opened) {
+      host.secretWall.hp = 0;
+      host.secretWall.revealed = true;
+      host.secretWall.opened = true;
+    }
+    return this.debugTeleportToKind("secret");
+  }
+
+  debugSetChamber(chamber: ChamberNumber): void {
     this.savedHalfHearts = 0;
     this.belloStrikes = 0;
     this.belloShopClosed = false;
     this.belloSpeechText = "";
     this.belloSpeechTimerSec = 0;
+    this.belloRetaliationTimerSec = 0;
     this.gotGunThisFloor = false;
     this.bossDpsWindowDamage = 0;
     this.floor = generateChamberFloor(
@@ -1054,14 +1996,22 @@ export class GungeonSimulation {
       this.player.weapons.map((w) => w.gunId),
       this.player.passives,
       this.getOwnedActiveItemIds(),
+      this.unlockedGuns,
     );
     this.currentRoomId = this.floor.entryRoomId;
     this.clearRoomTransients();
     this.placePlayerAtRoomCenter(this.getCurrentRoom());
     this.repositionCompanionNearPlayer(this.getCurrentRoom());
     this.phase = "playing";
+    this.flowField.invalidate();
     this.roomRevision += 1;
-    this.showBanner(CHAMBER_ROMAN[chamber], CHAMBER_NAMES[chamber], "#38BDF8");
+    this.showBanner(
+      CHAMBER_ROMAN[chamber],
+      CHAMBER_NAMES[chamber],
+      CHAMBERS[chamber].accentHex,
+      "chamber",
+      String(chamber),
+    );
   }
 
   debugSetPlayerPos(x: number, y: number): void {
@@ -1074,6 +2024,41 @@ export class GungeonSimulation {
     this.player.safeX = clamped.x;
     this.player.safeY = clamped.y;
     this.doorCooldownSec = 0;
+  }
+
+  debugSetCurse(curse: number): void {
+    if (!Number.isFinite(curse)) {
+      return;
+    }
+    this.player.curse = Math.max(0, curse);
+  }
+
+  debugSpawnMimicChest(x?: number, y?: number): ChestState {
+    const room = this.getCurrentRoom();
+    const pos = clampToRoomInterior(
+      room,
+      x !== undefined && Number.isFinite(x) ? x : room.width * 0.5,
+      y !== undefined && Number.isFinite(y) ? y : room.height * 0.5,
+      CHEST_RADIUS + 8,
+    );
+    const chest: ChestState = {
+      id: this.allocId(),
+      x: pos.x,
+      y: pos.y,
+      rarity: "green",
+      rewardKind: "gun",
+      opened: false,
+      broken: false,
+      jammed: false,
+      hp: CHEST_BREAK_HP,
+      isMimic: true,
+      mimicRevealed: false,
+      fuseTimerSec: 0,
+      fuseDoused: false,
+    };
+    room.chests.push(chest);
+    this.roomRevision += 1;
+    return chest;
   }
 
   debugGiveWeapon(gunId: GunId): void {
@@ -1094,39 +2079,53 @@ export class GungeonSimulation {
     return events;
   }
 
-  debugTriggerBossIntro(bossKind?: BossKind): SimEvent[] {
-    const intro = this.getChamberBossIntro(bossKind);
+  debugTriggerBossIntro(override?: BossKind | BossEncounterId): SimEvent[] {
+    const intro = this.getChamberBossIntro(override);
     this.bossIntroKind = intro.kind;
+    this.bossIntroEncounter = intro.encounter;
     this.bossIntroTitle = intro.title;
     this.bossIntroSubtitle = intro.subtitle;
+    this.bossIntroQuote = intro.quote;
     this.bossIntroTimerSec = BOSS_INTRO_DURATION_SEC;
     this.phase = "boss-intro";
-    const ev: SimEvent = { type: "boss-intro", title: intro.title, subtitle: intro.subtitle };
+    const ev: SimEvent = {
+      type: "boss-intro",
+      title: intro.title,
+      subtitle: intro.subtitle,
+      quote: intro.quote,
+      bossEncounter: intro.encounter,
+    };
     return [ev];
   }
 
-  debugSpawnEnemy(kind: EnemyKind, x: number, y: number): void {
+  debugSpawnEnemy(kind: EnemyKind, x: number, y: number, jammed = false): void {
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
       return;
     }
     const room = this.getCurrentRoom();
     const def = ENEMIES[kind];
     const clamped = clampToRoomInterior(room, x, y, def.radius);
-    if (this.pushEnemy(this.createEnemyEntity(kind, false, clamped.x, clamped.y))) {
+    if (this.pushEnemy(this.createEnemyEntity(kind, false, clamped.x, clamped.y, { jammed }))) {
       room.enemiesSpawned = true;
       room.cleared = false;
       this.roomRevision += 1;
     }
   }
 
-  debugSpawnBoss(): void {
+  debugSpawnBoss(encounterOverride?: BossEncounterId): void {
     const room = this.getCurrentRoom();
     const hasBoss = this.enemies.some((e) => e.alive && e.isBoss);
     if (!hasBoss) {
       this.bossTookHit = false;
       this.bossDpsWindowDamage = 0;
-      this.bossIntroKind = this.getChamberBossIntro().kind;
-      this.spawnChamberBoss(room);
+      const encounter = encounterOverride ?? this.floor.bossEncounter;
+      const intro = this.getChamberBossIntro(encounter);
+      this.bossIntroKind = intro.kind;
+      this.bossIntroEncounter = intro.encounter;
+      this.bossIntroTitle = intro.title;
+      this.bossIntroSubtitle = intro.subtitle;
+      this.bossIntroQuote = intro.quote;
+      this.spawnChamberBoss(room, encounter);
       this.roomRevision += 1;
     }
   }
@@ -1190,7 +2189,6 @@ export class GungeonSimulation {
     const events: SimEvent[] = [];
     const room = this.getCurrentRoom();
     if (!room.secretWall) {
-      // Create a deterministic secret wall on a free wall so debug inspection always works
       const doorDirs = new Set<Direction>(room.doors.map((d) => d.dir));
       const candidateDirs: readonly Direction[] = ["east", "west", "south", "north"];
       const chosenDir = candidateDirs.find((d) => !doorDirs.has(d)) ?? "east";
@@ -1261,6 +2259,8 @@ export class GungeonSimulation {
     }
     this.enemies = [];
     this.summonSigils = [];
+    this.activeBeams = [];
+    this.mimicRewards.clear();
     this.debugClearBullets();
     room.locked = false;
     room.cleared = true;
@@ -1275,6 +2275,8 @@ export class GungeonSimulation {
     this.projectiles = [];
     this.hazards = [];
     this.piercedTargetIds.clear();
+    this.finiteAmmoProjectileIds.clear();
+    this.projectileRedirectTimers.clear();
     this.hazardSources.clear();
   }
 
@@ -1286,13 +2288,17 @@ export class GungeonSimulation {
 
   debugTriggerVictory(): void {
     this.phase = "victory";
-    this.showBanner("GUNGEON CONQUERED!", "The Past Has Been Shot", "#FACC15");
+    this.showBanner("GUNGEON CONQUERED!", "The Past Has Been Shot", "#FACC15", "chamber", "5");
   }
 
   // ---- Internal Helpers ----
 
   private isPlaying(): boolean {
     return this.phase === "playing";
+  }
+
+  private isEnemyAlive(enemy: EnemyState): boolean {
+    return enemy.alive;
   }
 
   private allocId(): number {
@@ -1319,14 +2325,16 @@ export class GungeonSimulation {
     return ids;
   }
 
-  getEffectiveShopPrice(item: ShopItemState): number {
-    // Prices generated at floor start reflect shopDiscountApplied; only apply dynamic discount
-    // when the passive was acquired on a floor generated without the discount.
+  private getCleanseShrineCost(): number {
+    return Math.max(10, Math.round(this.player.curse * 12));
+  }
+
+  getEffectiveShopPrice(item: ShopItemState, room: RoomData = this.getCurrentRoom()): number {
     let price = item.price;
     if (!this.floor.shopDiscountApplied && this.hasPassive("disarming-personality")) {
       price = Math.max(1, Math.round(price * PILOT_SHOP_DISCOUNT));
     }
-    if (this.belloStrikes >= 2) {
+    if (room.kind === "shop" && this.belloStrikes >= 2) {
       price *= 2;
     }
     return price;
@@ -1353,6 +2361,30 @@ export class GungeonSimulation {
     });
   }
 
+  private pushRoomCorpse(room: RoomData, enemy: EnemyState, dirX: number, dirY: number): void {
+    if (room.corpses.length >= MAX_ROOM_CORPSES) {
+      room.corpses.shift();
+    }
+    const mag = Math.hypot(dirX, dirY);
+    const nx = mag > 0.01 ? dirX / mag : -enemy.facingX;
+    const ny = mag > 0.01 ? dirY / mag : 0;
+    const speed = enemy.isBoss ? 120 : 185;
+    const corpse: CorpseState = {
+      id: this.allocId(),
+      kind: enemy.kind,
+      x: enemy.x,
+      y: enemy.y,
+      vx: nx * speed,
+      vy: ny * speed,
+      rotation: 0,
+      vRot: (this.rng() - 0.5) * 14,
+      facingX: enemy.facingX,
+      ageSec: 0,
+      jammed: enemy.jammed,
+    };
+    room.corpses.push(corpse);
+  }
+
   private pushSummonSigil(kind: EnemyKind, x: number, y: number): boolean {
     if (this.summonSigils.length >= MAX_SUMMON_SIGILS) {
       return false;
@@ -1369,18 +2401,25 @@ export class GungeonSimulation {
     return true;
   }
 
-  private pushProjectile(proj: ProjectileState): void {
+  private pushProjectile(proj: ProjectileState, finiteAmmo = false): void {
     const list = this.projectiles;
     if (this.steppingProjectiles) {
       let aliveCount = 0;
       let oldestSameIdx = -1;
       let oldestAnyIdx = -1;
+      let fallbackThrownIdx = -1;
       for (let i = 0; i < list.length; i += 1) {
         const cur = list[i];
         if (!cur || !cur.alive) {
           continue;
         }
         aliveCount += 1;
+        if (cur.thrownGunId !== undefined || cur.visual === "player-thrown-gun") {
+          if (fallbackThrownIdx < 0) {
+            fallbackThrownIdx = i;
+          }
+          continue;
+        }
         if (oldestAnyIdx < 0) {
           oldestAnyIdx = i;
         }
@@ -1389,12 +2428,26 @@ export class GungeonSimulation {
         }
       }
       if (aliveCount >= MAX_ACTIVE_PROJECTILES) {
-        const evictIdx = oldestSameIdx >= 0 ? oldestSameIdx : oldestAnyIdx;
+        const evictIdx =
+          oldestSameIdx >= 0 ? oldestSameIdx : oldestAnyIdx >= 0 ? oldestAnyIdx : fallbackThrownIdx;
         const evicted = evictIdx >= 0 ? list[evictIdx] : undefined;
         if (evicted) {
+          if (evicted.thrownGunId !== undefined) {
+            this.landThrownGunPickup(
+              this.getCurrentRoom(),
+              evicted.thrownGunId,
+              evicted.x,
+              evicted.y,
+            );
+          }
           evicted.alive = false;
           this.piercedTargetIds.delete(evicted.id);
+          this.finiteAmmoProjectileIds.delete(evicted.id);
+          this.projectileRedirectTimers.delete(evicted.id);
         }
+      }
+      if (finiteAmmo) {
+        this.finiteAmmoProjectileIds.add(proj.id);
       }
       list.push(proj);
       return;
@@ -1404,19 +2457,43 @@ export class GungeonSimulation {
       this.compactProjectiles();
     }
     if (list.length >= MAX_ACTIVE_PROJECTILES) {
-      let evictIdx = 0;
+      let oldestSameIdx = -1;
+      let oldestAnyIdx = -1;
       for (let i = 0; i < list.length; i += 1) {
         const cur = list[i];
-        if (cur && cur.owner === proj.owner) {
-          evictIdx = i;
+        if (!cur) {
+          continue;
+        }
+        if (cur.thrownGunId !== undefined || cur.visual === "player-thrown-gun") {
+          continue;
+        }
+        if (oldestAnyIdx < 0) {
+          oldestAnyIdx = i;
+        }
+        if (oldestSameIdx < 0 && cur.owner === proj.owner) {
+          oldestSameIdx = i;
           break;
         }
       }
+      const evictIdx = oldestSameIdx >= 0 ? oldestSameIdx : oldestAnyIdx >= 0 ? oldestAnyIdx : 0;
       const evicted = list[evictIdx];
       if (evicted) {
+        if (evicted.alive && evicted.thrownGunId !== undefined) {
+          this.landThrownGunPickup(
+            this.getCurrentRoom(),
+            evicted.thrownGunId,
+            evicted.x,
+            evicted.y,
+          );
+        }
         this.piercedTargetIds.delete(evicted.id);
+        this.finiteAmmoProjectileIds.delete(evicted.id);
+        this.projectileRedirectTimers.delete(evicted.id);
       }
       list.splice(evictIdx, 1);
+    }
+    if (finiteAmmo) {
+      this.finiteAmmoProjectileIds.add(proj.id);
     }
     list.push(proj);
   }
@@ -1445,6 +2522,7 @@ export class GungeonSimulation {
       }
     }
     this.enemies.push(enemy);
+    this.recordDiscovery(enemy.isBoss ? "boss" : "enemy", enemy.kind);
     return true;
   }
 
@@ -1519,7 +2597,6 @@ export class GungeonSimulation {
           }
         }
       }
-      // Prefer merging two floor casings so currency is never lost; otherwise evict oldest non-pedestal pickup
       let firstCasingIdx = -1;
       let secondCasingIdx = -1;
       let oldestNonPedestalIdx = -1;
@@ -1574,6 +2651,8 @@ export class GungeonSimulation {
         write += 1;
       } else {
         this.piercedTargetIds.delete(proj.id);
+        this.finiteAmmoProjectileIds.delete(proj.id);
+        this.projectileRedirectTimers.delete(proj.id);
       }
     }
     if (write < list.length) {
@@ -1704,11 +2783,24 @@ export class GungeonSimulation {
       casings: 0,
       weapons,
       activeWeaponIndex: 0,
+      previousWeaponIndex: 0,
       passives: [def.startingPassive],
       activeItems,
       activeItemIndex: 0,
       activeSynergies: [],
       junkCount: 0,
+      curse: 0,
+      coolness: 0,
+      burnMeter: 0,
+      pitFallSec: 0,
+      chargeSec: 0,
+      emptyThrowChargeSec: 0,
+      doubleVisionSec: 0,
+      tableSightSec: 0,
+      tableRageSec: 0,
+      petrifiedSec: 0,
+      chaffStealReady: false,
+      recoilKick: 0,
       fireCooldownSec: 0,
       isReloading: false,
       reloadElapsedSec: 0,
@@ -1727,6 +2819,18 @@ export class GungeonSimulation {
       animTime: 0,
       footstepTimerSec: 0,
     };
+  }
+
+  private recordInitialLoadoutDiscoveries(): void {
+    for (const slot of this.player.weapons) {
+      this.recordDiscovery("gun", slot.gunId);
+    }
+    for (const passiveId of this.player.passives) {
+      this.recordDiscovery("passive", passiveId);
+    }
+    for (const activeSlot of this.player.activeItems) {
+      this.recordDiscovery("active", activeSlot.itemId);
+    }
   }
 
   private createCompanionIfEligible(): CompanionState | null {
@@ -1759,9 +2863,9 @@ export class GungeonSimulation {
   private placePlayerAtRoomCenter(room: RoomData): void {
     const cx = room.width * 0.5;
     let cy = (WALL_MARGIN_TOP + (room.height - WALL_MARGIN_BOTTOM)) * 0.5;
-    if (room.kind === "chest") {
+    if (room.kind === "chest" || room.kind === "shrine") {
       cy = room.height - WALL_MARGIN_BOTTOM - 76;
-    } else if (room.kind === "shop") {
+    } else if (room.kind === "shop" || room.kind === "npc") {
       cy = room.height - WALL_MARGIN_BOTTOM - 64;
     }
     const clamped = clampToRoomInterior(room, cx, cy, PLAYER_RADIUS);
@@ -1784,10 +2888,6 @@ export class GungeonSimulation {
     return pos;
   }
 
-  private enemyFlies(enemy: Pick<EnemyState, "kind">): boolean {
-    return enemy.kind === "bullet-bat" || enemy.kind === "bookllet";
-  }
-
   private canUseAmmoRefill(): boolean {
     const ammoMult = this.hasPassive("disarming-personality") ? 1.1 : 1.0;
     for (const slot of this.player.weapons) {
@@ -1804,8 +2904,9 @@ export class GungeonSimulation {
 
   private checkShopItemUsable(
     item: ShopItemState,
+    room: RoomData = this.getCurrentRoom(),
   ): { readonly usable: true } | { readonly usable: false; readonly reason: string } {
-    if (this.belloShopClosed) {
+    if (room.kind === "shop" && this.belloShopClosed) {
       return SHOP_UNUSABLE_CLOSED;
     }
     if (
@@ -1859,18 +2960,24 @@ export class GungeonSimulation {
   clearRoomTransients(): void {
     this.enemies = [];
     this.projectiles = [];
+    this.activeBeams = [];
     this.hazards = [];
     this.summonSigils = [];
     this.casings = [];
     this.blankWaves = [];
     this.piercedTargetIds.clear();
+    this.finiteAmmoProjectileIds.clear();
+    this.projectileRedirectTimers.clear();
     this.hazardSources.clear();
+    this.mimicRewards.clear();
     this.rollHitEnemyIds.clear();
     this.rollSlidTableIds.clear();
     this.cachedInteractPrompt = null;
     this.burstRemaining = 0;
     this.burstTimerSec = 0;
     this.burstGunId = null;
+    this.beamWasActive = false;
+    this.beamHazardTimerSec = 0;
   }
 
   private isPlayerAirborne(): boolean {
@@ -1878,25 +2985,45 @@ export class GungeonSimulation {
     return p.isRolling && p.rollElapsedSec <= ROLL_IFRAME_SEC && !p.tableSliding;
   }
 
-  private countAliveNonBossEnemies(): number {
-    let count = 0;
-    for (let i = 0; i < this.enemies.length; i += 1) {
-      const e = this.enemies[i];
-      if (e && e.alive && !e.isBoss) {
-        count += 1;
-      }
-    }
-    return count;
-  }
-
-  private showBanner(title: string, subtitle: string, accentHex: string): void {
+  private showBanner(
+    title: string,
+    subtitle: string,
+    accentHex: string,
+    iconKind?: BannerState["iconKind"],
+    iconId?: string,
+  ): void {
     this.banner = {
       title,
       subtitle,
       accentHex,
+      ...(iconKind !== undefined ? { iconKind } : {}),
+      ...(iconId !== undefined ? { iconId } : {}),
       remainingSec: BANNER_DURATION_SEC,
       durationSec: BANNER_DURATION_SEC,
     };
+  }
+
+  private getEffectiveChargeSec(def: (typeof GUNS)[GunId]): number {
+    if (!def.chargeSec) {
+      return 0;
+    }
+    if (def.id === "railgun" && this.hasSynergy("double-tap-rail")) {
+      return def.chargeSec * 0.65;
+    }
+    if (def.id === "casey" && this.hasSynergy("big-iron-bat")) {
+      return def.chargeSec * 0.7;
+    }
+    return def.chargeSec;
+  }
+
+  private isPointOnIce(room: RoomData, x: number, y: number): boolean {
+    for (let i = 0; i < room.iceBoxes.length; i += 1) {
+      const box = room.iceBoxes[i];
+      if (box && isPointInBox(x, y, box, 0)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private stepPlayer(dt: number, input: SimInput, events: SimEvent[]): void {
@@ -1915,29 +3042,59 @@ export class GungeonSimulation {
     p.invulnSec = Math.max(0, p.invulnSec - dt);
     p.rageSec = Math.max(0, p.rageSec - dt);
     p.leadSkinSec = Math.max(0, p.leadSkinSec - dt);
+    p.doubleVisionSec = Math.max(0, p.doubleVisionSec - dt);
+    p.tableSightSec = Math.max(0, p.tableSightSec - dt);
+    p.tableRageSec = Math.max(0, p.tableRageSec - dt);
     p.hitFlashSec = Math.max(0, p.hitFlashSec - dt);
+    p.recoilKick = Math.max(0, p.recoilKick - dt * 7.5);
+    this.beamHazardTimerSec = Math.max(0, this.beamHazardTimerSec - dt);
+
+    // Animated 0.42s pitfall shrink-and-respawn
+    if (p.pitFallSec > 0) {
+      p.pitFallSec = Math.max(0, p.pitFallSec - dt);
+      p.vx = 0;
+      p.vy = 0;
+      if (p.pitFallSec === 0) {
+        p.x = p.safeX;
+        p.y = p.safeY;
+        p.isRolling = false;
+        p.rollElapsedSec = 0;
+        p.tableSliding = false;
+        this.damagePlayer("The Abyss", events, PIT_INVULN_SEC);
+      }
+      return;
+    }
+
+    // Gorgun petrification brief stone-stun
+    if (p.petrifiedSec > 0) {
+      p.petrifiedSec = Math.max(0, p.petrifiedSec - dt);
+      p.vx = 0;
+      p.vy = 0;
+      p.chargeSec = 0;
+      p.emptyThrowChargeSec = 0;
+      return;
+    }
 
     if (input.dodgeJustPressed) {
       p.rollBufferSec = ROLL_BUFFER_SEC;
     }
-    // Only refresh fire buffer on fresh press, NOT held — eliminates phantom extra shot on release
     if (input.fireJustPressed) {
       p.fireBufferSec = FIRE_BUFFER_SEC;
     }
 
-    // Weapon cycling
-    if (input.swapWeaponDelta !== 0 && p.weapons.length > 1) {
+    // Direct Gun Wheel selection, Quick-Swap, Cycling, and Drop Gun
+    if (input.selectWeaponIndex !== undefined && input.selectWeaponIndex >= 0) {
+      this.selectWeaponByIndex(input.selectWeaponIndex, events);
+    } else if (input.quickSwapJustPressed) {
+      this.quickSwapWeapon(events);
+    } else if (input.swapWeaponDelta !== 0 && p.weapons.length > 1) {
       const len = p.weapons.length;
-      p.activeWeaponIndex = (p.activeWeaponIndex + input.swapWeaponDelta + len) % len;
-      p.isReloading = false;
-      p.reloadElapsedSec = 0;
-      p.fireCooldownSec = Math.min(p.fireCooldownSec, 0.08);
-      this.burstRemaining = 0;
-      this.burstGunId = null;
-      const newSlot = this.getActiveWeaponSlot();
-      this.lastWeaponSwapSec = 1.8;
-      this.lastWeaponSwapName = GUNS[newSlot.gunId].name;
-      events.push({ type: "weapon-swap", gunId: newSlot.gunId });
+      const nextIdx = (p.activeWeaponIndex + input.swapWeaponDelta + len) % len;
+      this.selectWeaponByIndex(nextIdx, events);
+    }
+
+    if (input.dropGunJustPressed && !p.isRolling) {
+      this.dropCurrentGun(events);
     }
 
     // Passive holster reload for non-active weapons
@@ -1961,7 +3118,7 @@ export class GungeonSimulation {
       }
     }
 
-    // Trigger Dodge Roll (PRESERVES active reload — authentic EtG!)
+    // Trigger Dodge Roll (PRESERVES active reload & extinguishes -0.55 burn meter!)
     if (!p.isRolling && p.rollBufferSec > 0) {
       let dirX = rawMoveX;
       let dirY = rawMoveY;
@@ -1979,9 +3136,17 @@ export class GungeonSimulation {
       p.rollDirY = dirY;
       p.rollBufferSec = 0;
       p.tableSliding = false;
+      p.chargeSec = 0;
+      p.emptyThrowChargeSec = 0;
       this.rollHitEnemyIds.clear();
       this.rollSlidTableIds.clear();
       this.burstRemaining = 0;
+      this.beamWasActive = false;
+
+      if (p.burnMeter > 0) {
+        p.burnMeter = Math.max(0, p.burnMeter - BURN_ROLL_EXTINGUISH);
+        events.push({ type: "burn-extinguish", x: p.x, y: p.y });
+      }
       events.push({ type: "dodge-start", x: p.x, y: p.y });
     }
 
@@ -1994,11 +3159,34 @@ export class GungeonSimulation {
       const rollSpeed = inAir ? ROLL_SPEED * speedMult : PLAYER_SPEED * 0.72 * speedMult;
       p.vx = p.rollDirX * rollSpeed;
       p.vy = p.rollDirY * rollSpeed;
-      // Ignore unflipped tables during roll so player cleanly slides across them
-      this.moveEntityWithObstacles(p, PLAYER_RADIUS, p.vx * dt, p.vy * dt, room, false, true);
+
+      const prevX = p.x;
+      const prevY = p.y;
+      const stepX = p.vx * dt;
+      const stepY = p.vy * dt;
+      this.moveEntityWithObstacles(p, PLAYER_RADIUS, stepX, stepY, room, false, true);
+
+      // Tangent wall-slide smoothing during dodge-roll wall collisions
+      const actualDx = p.x - prevX;
+      const actualDy = p.y - prevY;
+      if (
+        Math.abs(stepX) > 0.5 &&
+        Math.abs(actualDx) < Math.abs(stepX) * 0.35 &&
+        Math.abs(p.rollDirY) > 0.1
+      ) {
+        const slideY = Math.sign(p.rollDirY) * rollSpeed * 0.45 * dt;
+        this.moveEntityWithObstacles(p, PLAYER_RADIUS, 0, slideY, room, false, true);
+      } else if (
+        Math.abs(stepY) > 0.5 &&
+        Math.abs(actualDy) < Math.abs(stepY) * 0.35 &&
+        Math.abs(p.rollDirX) > 0.1
+      ) {
+        const slideX = Math.sign(p.rollDirX) * rollSpeed * 0.45 * dt;
+        this.moveEntityWithObstacles(p, PLAYER_RADIUS, slideX, 0, room, false, true);
+      }
       p.animTime += dt * 2;
 
-      // Table slide detection & wear
+      // Table slide detection, scrape event & wear
       let slidingNow = false;
       for (const table of room.tables) {
         if (!table.flipped && !table.broken) {
@@ -2007,6 +3195,7 @@ export class GungeonSimulation {
             if (!this.rollSlidTableIds.has(table.id)) {
               this.rollSlidTableIds.add(table.id);
               table.slideWear += 1;
+              events.push({ type: "table-slide", x: table.x, y: table.y });
               if (table.slideWear >= 3) {
                 this.breakTable(table, room, events);
               }
@@ -2016,7 +3205,7 @@ export class GungeonSimulation {
       }
       p.tableSliding = slidingNow;
 
-      // Roll-smash breakables (crates, pots, barrels)
+      // Roll-smash breakables
       for (const brk of room.breakables) {
         if (brk.broken) {
           continue;
@@ -2030,7 +3219,6 @@ export class GungeonSimulation {
       }
 
       // Roll contact damage (4 dmg + knockback once per enemy per roll; stomps mini-blobulons)
-      // Snapshot count so freshly split mini-blobulons aren't insta-stomped on their birth frame
       const rollEnemyCount = this.enemies.length;
       for (let i = 0; i < rollEnemyCount; i += 1) {
         const enemy = this.enemies[i];
@@ -2054,7 +3242,6 @@ export class GungeonSimulation {
         p.isRolling = false;
         p.rollElapsedSec = 0;
         p.tableSliding = false;
-        // Cleanly settle outside any unflipped table if roll ended on top
         this.moveEntityWithObstacles(p, PLAYER_RADIUS, 0, 0, room, false, false);
         events.push({ type: "dodge-land", x: p.x, y: p.y });
       }
@@ -2067,10 +3254,19 @@ export class GungeonSimulation {
         mx /= mag;
         my /= mag;
       }
-      p.vx = mx * PLAYER_SPEED * speedMult;
-      p.vy = my * PLAYER_SPEED * speedMult;
+      const targetVx = mx * PLAYER_SPEED * speedMult;
+      const targetVy = my * PLAYER_SPEED * speedMult;
 
-      // Pushable flipped tables when walking directly into them
+      // Chamber 4 Hollow low-friction ice patches
+      if (this.isPointOnIce(room, p.x, p.y)) {
+        const iceLerp = Math.min(1, dt * 3.8);
+        p.vx += (targetVx - p.vx) * iceLerp;
+        p.vy += (targetVy - p.vy) * iceLerp;
+      } else {
+        p.vx = targetVx;
+        p.vy = targetVy;
+      }
+
       if (mag > 0.1) {
         this.tryPushFlippedTables(room, p.vx * dt, p.vy * dt);
       }
@@ -2088,7 +3284,7 @@ export class GungeonSimulation {
       }
     }
 
-    // Pitfall check (skipped during airborne i-frames of dodge roll + brief landing grace)
+    // Pitfall check (triggers 0.42s animated shrink & respawn instead of instant teleport)
     const airborneOverPit = p.isRolling && p.rollElapsedSec <= ROLL_IFRAME_SEC + PIT_ROLL_GRACE_SEC;
     if (!airborneOverPit) {
       let inPit = false;
@@ -2099,30 +3295,28 @@ export class GungeonSimulation {
         }
       }
       if (inPit) {
-        p.x = p.safeX;
-        p.y = p.safeY;
+        p.pitFallSec = PIT_FALL_DURATION_SEC;
         p.vx = 0;
         p.vy = 0;
         p.isRolling = false;
         p.rollElapsedSec = 0;
         p.tableSliding = false;
-        this.damagePlayer("The Abyss", events, PIT_INVULN_SEC);
-        if (this.phase !== "playing") {
-          return;
+        p.chargeSec = 0;
+        p.emptyThrowChargeSec = 0;
+        this.burstRemaining = 0;
+        events.push({ type: "pit-fall", x: p.x, y: p.y });
+        return;
+      }
+      let nearPit = false;
+      for (const pit of room.pitBoxes) {
+        if (isPointInBox(p.x, p.y, pit, PLAYER_RADIUS + 4)) {
+          nearPit = true;
+          break;
         }
-      } else {
-        // Record safe floor tile whenever comfortably clear of pits
-        let nearPit = false;
-        for (const pit of room.pitBoxes) {
-          if (isPointInBox(p.x, p.y, pit, PLAYER_RADIUS + 4)) {
-            nearPit = true;
-            break;
-          }
-        }
-        if (!nearPit) {
-          p.safeX = p.x;
-          p.safeY = p.y;
-        }
+      }
+      if (!nearPit) {
+        p.safeX = p.x;
+        p.safeY = p.y;
       }
     }
 
@@ -2145,12 +3339,13 @@ export class GungeonSimulation {
       }
     }
 
-    // Reloading (can be initiated and continues ticking smoothly during dodge rolls!)
+    // Reloading (continues smoothly during dodge rolls!)
     const slot = this.getActiveWeaponSlot();
     const gunDef = GUNS[slot.gunId];
     if (
       input.reloadJustPressed &&
       !p.isReloading &&
+      gunDef.fireMode !== "melee" &&
       slot.clip < gunDef.clipSize &&
       (gunDef.infiniteReserve || slot.reserve > 0)
     ) {
@@ -2163,11 +3358,11 @@ export class GungeonSimulation {
         this.refillWeaponSlot(slot);
         p.isReloading = false;
         p.reloadElapsedSec = 0;
-        events.push({ type: "reload-complete" });
+        events.push({ type: "reload-complete", reloadClass: gunDef.reloadClass });
       }
     }
 
-    // Queued burst rounds (Laser Rifle 3-round pulse cadence)
+    // Queued burst rounds (Laser Rifle 3-round / Shock Rifle 2-round cadence)
     if (this.burstRemaining > 0) {
       if (p.isRolling || p.isReloading || this.burstGunId !== slot.gunId || slot.clip <= 0) {
         this.burstRemaining = 0;
@@ -2177,36 +3372,610 @@ export class GungeonSimulation {
         if (this.burstTimerSec <= 0) {
           this.burstRemaining -= 1;
           this.burstTimerSec = BURST_INTERVAL_SEC;
-          this.fireActiveWeapon(events, true);
+          this.fireActiveWeapon(events, true, 1);
         }
       }
     }
 
-    // Firing
-    if ((input.fireHeld || p.fireBufferSec > 0) && !p.isRolling && !p.isReloading) {
-      if (slot.clip <= 0) {
-        if (gunDef.infiniteReserve || slot.reserve > 0) {
-          this.startReload(events);
-        } else {
+    // Firing (handles Beam, Charge, Melee-Deflect, Projectile, and Empty-Gun Throw)
+    this.stepPlayerWeaponFiring(dt, input, slot, gunDef, room, events);
+  }
+
+  private stepPlayerWeaponFiring(
+    dt: number,
+    input: SimInput,
+    slot: WeaponSlotState,
+    gunDef: (typeof GUNS)[GunId],
+    room: RoomData,
+    events: SimEvent[],
+  ): void {
+    const p = this.player;
+    if (this.gunWheel.open || p.isRolling || p.isReloading) {
+      this.beamWasActive = false;
+      p.chargeSec = 0;
+      p.emptyThrowChargeSec = 0;
+      return;
+    }
+
+    // 1. Empty non-infinite gun -> charge-throw (0.45s) or dry-fire!
+    if (
+      gunDef.fireMode !== "melee" &&
+      slot.clip <= 0 &&
+      !gunDef.infiniteReserve &&
+      slot.reserve <= 0
+    ) {
+      this.beamWasActive = false;
+      p.chargeSec = 0;
+      if (input.fireHeld) {
+        if (input.fireJustPressed || p.emptyThrowChargeSec === 0) {
           events.push({ type: "dry-fire", x: p.x, y: p.y });
           p.fireBufferSec = 0;
-          if (p.activeWeaponIndex !== 0) {
-            // Auto-fallback to infinite-ammo starter sidearm so player never softlocks
-            p.activeWeaponIndex = 0;
-            const starter = this.player.weapons[0];
-            if (starter) {
-              this.lastWeaponSwapSec = 1.8;
-              this.lastWeaponSwapName = GUNS[starter.gunId].name;
-              events.push({ type: "weapon-swap", gunId: starter.gunId });
-              this.showBanner("OUT OF AMMO", `Switched to ${GUNS[starter.gunId].name}`, "#F87171");
+        }
+        p.emptyThrowChargeSec += dt;
+        if (p.emptyThrowChargeSec >= EMPTY_THROW_CHARGE_SEC && input.fireReleased === true) {
+          this.throwEmptyGun(events);
+        } else if (p.emptyThrowChargeSec >= EMPTY_THROW_CHARGE_SEC + 0.12) {
+          this.throwEmptyGun(events);
+        }
+      } else if (p.emptyThrowChargeSec >= EMPTY_THROW_CHARGE_SEC) {
+        this.throwEmptyGun(events);
+      } else {
+        p.emptyThrowChargeSec = 0;
+      }
+      return;
+    }
+    p.emptyThrowChargeSec = 0;
+
+    // 2. Auto-reload if clip is 0 but reserve remains
+    if (gunDef.fireMode !== "melee" && slot.clip <= 0 && (input.fireHeld || p.fireBufferSec > 0)) {
+      this.beamWasActive = false;
+      this.startReload(events);
+      p.fireBufferSec = 0;
+      return;
+    }
+
+    // 3. Continuous Beam Guns
+    if (gunDef.fireMode === "beam") {
+      if (input.fireHeld && slot.clip > 0) {
+        this.stepContinuousBeam(dt, slot, gunDef, room, events);
+        this.beamWasActive = true;
+      } else {
+        this.beamWasActive = false;
+      }
+      return;
+    }
+    this.beamWasActive = false;
+
+    // 4. Charge Guns (Megahand, Railgun) & Chargeable Melee (Casey)
+    const chargeTarget = this.getEffectiveChargeSec(gunDef);
+    if (gunDef.fireMode === "charge" || (gunDef.fireMode === "melee" && chargeTarget > 0)) {
+      if (input.fireHeld) {
+        if (p.fireCooldownSec <= 0) {
+          p.chargeSec = Math.min(chargeTarget, p.chargeSec + dt);
+        }
+        if (input.fireReleased && p.chargeSec > 0 && p.fireCooldownSec <= 0) {
+          const ratio = clampScalar(p.chargeSec / chargeTarget, 0, 1);
+          p.chargeSec = 0;
+          p.fireBufferSec = 0;
+          if (gunDef.fireMode === "melee") {
+            this.performMeleeSwing(gunDef, ratio, room, events);
+          } else {
+            this.fireActiveWeapon(events, false, ratio);
+          }
+        }
+      } else if (p.chargeSec > 0 && p.fireCooldownSec <= 0) {
+        const ratio = clampScalar(p.chargeSec / chargeTarget, 0, 1);
+        p.chargeSec = 0;
+        p.fireBufferSec = 0;
+        if (gunDef.fireMode === "melee") {
+          this.performMeleeSwing(gunDef, ratio, room, events);
+        } else {
+          this.fireActiveWeapon(events, false, ratio);
+        }
+      }
+      return;
+    }
+
+    // 5. Instant Melee (Blasphemy)
+    if (gunDef.fireMode === "melee") {
+      if ((input.fireHeld || p.fireBufferSec > 0) && p.fireCooldownSec <= 0) {
+        this.performMeleeSwing(gunDef, 1, room, events);
+        p.fireBufferSec = 0;
+      }
+      return;
+    }
+
+    // 6. Standard Projectile Guns
+    if ((input.fireHeld || p.fireBufferSec > 0) && p.fireCooldownSec <= 0) {
+      this.fireActiveWeapon(events, false, 1);
+      p.fireBufferSec = 0;
+    }
+  }
+
+  private throwEmptyGun(events: SimEvent[]): void {
+    const p = this.player;
+    const slot = this.getActiveWeaponSlot();
+    const thrownId = slot.gunId;
+    const def = GUNS[thrownId];
+    p.emptyThrowChargeSec = 0;
+    p.recoilKick = 0.7;
+
+    if (p.weapons.length > 1) {
+      const removedIdx = p.activeWeaponIndex;
+      p.weapons.splice(removedIdx, 1);
+      if (def.curseBonus) {
+        p.curse = Math.max(0, p.curse - def.curseBonus);
+      }
+      p.activeWeaponIndex = Math.min(removedIdx, p.weapons.length - 1);
+      p.previousWeaponIndex = 0;
+      this.reevaluateSynergiesAfterDrop();
+    }
+
+    const muzzleX = p.x + Math.cos(p.aimAngle) * 16;
+    const muzzleY = p.y + Math.sin(p.aimAngle) * 16;
+    this.pushProjectile(
+      {
+        id: this.allocId(),
+        owner: "player",
+        x: muzzleX,
+        y: muzzleY,
+        vx: Math.cos(p.aimAngle) * 520,
+        vy: Math.sin(p.aimAngle) * 520,
+        originX: p.x,
+        originY: p.y,
+        radius: 10,
+        damage: 28,
+        knockback: 185,
+        visual: "player-thrown-gun",
+        pierceLeft: 0,
+        bouncesLeft: 0,
+        homingStrength: 0,
+        explosiveRadius: 0,
+        splitOnImpact: false,
+        thrownGunId: thrownId,
+        ageSec: 0,
+        maxAgeSec: 0.75,
+        alive: true,
+      },
+      true,
+    );
+    events.push({ type: "gun-throw", gunId: thrownId, x: muzzleX, y: muzzleY });
+    this.screenShake = Math.max(this.screenShake, 4);
+  }
+
+  private stepContinuousBeam(
+    _dt: number,
+    slot: WeaponSlotState,
+    def: (typeof GUNS)[GunId],
+    room: RoomData,
+    events: SimEvent[],
+  ): void {
+    const p = this.player;
+    const range = def.beamRange ?? 460;
+    const muzzleX = clampScalar(
+      p.x + Math.cos(p.aimAngle) * 16,
+      WALL_MARGIN_X + 4,
+      room.width - WALL_MARGIN_X - 4,
+    );
+    const muzzleY = clampScalar(
+      p.y + Math.sin(p.aimAngle) * 16,
+      WALL_MARGIN_TOP + 4,
+      room.height - WALL_MARGIN_BOTTOM - 4,
+    );
+
+    raycastRoomEndpoint(room, muzzleX, muzzleY, p.aimAngle, range, SCRATCH_RAY_END);
+    let endX = SCRATCH_RAY_END.x;
+    let endY = SCRATCH_RAY_END.y;
+    let curving = false;
+
+    // Proton Backpack curving/homing beam lock
+    if (def.id === "proton-backpack") {
+      let bestTarget: EnemyState | null = null;
+      let bestDistSq = range * range;
+      for (const enemy of this.enemies) {
+        if (!enemy.alive || enemy.airborneSec > 0) {
+          continue;
+        }
+        const dx = enemy.x - muzzleX;
+        const dy = enemy.y - muzzleY;
+        const dSq = dx * dx + dy * dy;
+        if (dSq > bestDistSq) {
+          continue;
+        }
+        const diff = Math.abs(normalizeAngle(Math.atan2(dy, dx) - p.aimAngle));
+        if (diff <= 0.55 && hasLineOfSight(room, muzzleX, muzzleY, enemy.x, enemy.y)) {
+          bestDistSq = dSq;
+          bestTarget = enemy;
+        }
+      }
+      if (bestTarget) {
+        endX = bestTarget.x;
+        endY = bestTarget.y;
+        curving = true;
+      }
+    }
+
+    const ghostBusters = def.id === "proton-backpack" && this.hasSynergy("ghost-busters");
+    const beamWidth =
+      (def.id === "flamethrower" ? 16 : def.id === "mega-douser" ? 12 : 11) *
+      (ghostBusters ? 1.45 : 1.0);
+    const element = def.beamElement ?? "energy";
+
+    this.activeBeams.push({
+      owner: "player",
+      sourceId: 0,
+      x1: muzzleX,
+      y1: muzzleY,
+      x2: endX,
+      y2: endY,
+      colorHex: def.beamColorHex ?? "#38BDF8",
+      width: beamWidth,
+      element,
+      curving,
+    });
+
+    if (!this.beamWasActive) {
+      events.push({
+        type: "gun-fire",
+        gunId: def.id,
+        x: muzzleX,
+        y: muzzleY,
+        shake: def.shakeAmount,
+        aimAngle: p.aimAngle,
+      });
+    }
+
+    if (p.fireCooldownSec > 0) {
+      return;
+    }
+
+    p.fireCooldownSec = def.fireCooldownSec;
+    p.recoilKick = 0.28;
+    slot.clip = Math.max(0, slot.clip - 1);
+    this.screenShake = Math.max(this.screenShake, def.shakeAmount * 0.65);
+
+    if (room.kind === "shop" && !this.belloShopClosed && this.belloStrikeCooldownSec <= 0) {
+      this.triggerBelloStrike(events);
+    }
+
+    let dmg = def.damage * def.fireCooldownSec * this.computePlayerBaseDamageMult(def);
+    if (ghostBusters) {
+      dmg *= 1.35;
+    }
+    const cryoForge = def.id === "flamethrower" && this.hasSynergy("cryo-forge");
+    if (cryoForge) {
+      dmg *= 1.3;
+    }
+    if (p.doubleVisionSec > 0) {
+      dmg *= 1.5;
+    }
+    if (p.tableSightSec > 0) {
+      dmg *= 1.5;
+    }
+
+    const dirX = Math.cos(p.aimAngle);
+    const dirY = Math.sin(p.aimAngle);
+    const halfW = beamWidth * 0.5 + 4;
+
+    // Damage enemies along beam
+    const enemyCount = this.enemies.length;
+    for (let i = 0; i < enemyCount; i += 1) {
+      const enemy = this.enemies[i];
+      if (!enemy || !enemy.alive) {
+        continue;
+      }
+      const dSq = pointToSegmentDistSq(enemy.x, enemy.y, muzzleX, muzzleY, endX, endY);
+      const hitR = enemy.radius + halfW;
+      if (dSq <= hitR * hitR) {
+        const kb = def.knockback * def.fireCooldownSec * (element === "water" ? 2.6 : 1.0);
+        const survived = this.damageEnemy(enemy, dmg, dirX, dirY, events, kb);
+        if (survived) {
+          if (element === "fire") {
+            enemy.burnSec = Math.max(enemy.burnSec, 2.8);
+          }
+          if (cryoForge || this.hasPassive("frost-bullets")) {
+            enemy.chillSec = Math.max(enemy.chillSec, 3.0);
+          }
+        }
+      }
+    }
+
+    // Breakables & Chests along beam
+    for (const brk of room.breakables) {
+      if (brk.broken) {
+        continue;
+      }
+      const dSq = pointToSegmentDistSq(brk.x, brk.y, muzzleX, muzzleY, endX, endY);
+      const hitR = BREAKABLE_RADIUS + halfW;
+      if (dSq <= hitR * hitR) {
+        brk.hp -= dmg * 1.4;
+        if (brk.hp <= 0) {
+          this.breakBreakable(brk, room, events);
+        }
+      }
+    }
+
+    for (const chest of room.chests) {
+      if (chest.opened || chest.broken) {
+        continue;
+      }
+      const dSq = pointToSegmentDistSq(chest.x, chest.y, muzzleX, muzzleY, endX, endY);
+      const hitR = CHEST_RADIUS + halfW;
+      if (dSq <= hitR * hitR) {
+        if (element === "water" && chest.fuseTimerSec > 0 && !chest.fuseDoused) {
+          chest.fuseTimerSec = 0;
+          chest.fuseDoused = true;
+          events.push({ type: "burn-extinguish", x: chest.x, y: chest.y });
+          events.push({
+            type: "world-popup",
+            text: "FUSE DOUSED!",
+            x: chest.x,
+            y: chest.y - 26,
+            colorHex: "#38BDF8",
+          });
+        } else if (chest.isMimic && !chest.mimicRevealed) {
+          this.triggerChestMimic(chest, room, events);
+        } else if (element !== "water") {
+          chest.hp -= dmg;
+          if (chest.hp <= 0) {
+            this.shatterChest(chest, room, events);
+          }
+        }
+      }
+    }
+
+    // Beam element world interactions (Oil ignition, Water extinguish/goop, Electric water, Secret Wall crack)
+    if (element === "fire") {
+      this.igniteOilAlongSegment(muzzleX, muzzleY, endX, endY, events);
+      if (def.id === "flamethrower" && this.beamHazardTimerSec <= 0) {
+        this.beamHazardTimerSec = 0.28;
+        this.pushHazard(
+          {
+            id: this.allocId(),
+            kind: "fire",
+            x: endX,
+            y: endY,
+            radius: 36,
+            timerSec: 0,
+            durationSec: 4.5,
+            alive: true,
+          },
+          "Flamethrower",
+        );
+      }
+    } else if (element === "water") {
+      if (p.burnMeter > 0) {
+        p.burnMeter = 0;
+        events.push({ type: "burn-extinguish", x: p.x, y: p.y });
+      }
+      this.extinguishFiresInRadius(endX, endY, 64);
+      if (this.beamHazardTimerSec <= 0) {
+        this.beamHazardTimerSec = 0.25;
+        this.pushHazard({
+          id: this.allocId(),
+          kind: "water",
+          x: endX,
+          y: endY,
+          radius: 42,
+          timerSec: 0,
+          durationSec: 6.5,
+          alive: true,
+        });
+      }
+    } else if (this.hasPassive("battery-bullets")) {
+      this.electrifyWaterAlongSegment(muzzleX, muzzleY, endX, endY, events);
+    }
+
+    // Finite-ammo beams can crack secret walls
+    if (room.secretWall && !room.secretWall.opened && !def.infiniteReserve) {
+      const wall = room.secretWall;
+      if (Math.hypot(endX - wall.x, endY - wall.y) <= 52) {
+        this.crackSecretWall(wall, dmg, events);
+      }
+    }
+
+    if (slot.clip === 0 && (def.infiniteReserve || slot.reserve > 0)) {
+      this.startReload(events);
+    }
+  }
+
+  private performMeleeSwing(
+    def: (typeof GUNS)[GunId],
+    chargeRatio: number,
+    room: RoomData,
+    events: SimEvent[],
+  ): void {
+    const p = this.player;
+    p.fireCooldownSec = def.fireCooldownSec;
+    p.recoilKick = 0.85;
+
+    const isCasey = def.id === "casey";
+    const bigIron = isCasey && this.hasSynergy("big-iron-bat");
+    const swingRadius = isCasey ? 74 : 68;
+    const halfArc = isCasey ? 1.2 : 1.15;
+    const dmgScale = isCasey ? 0.4 + 0.6 * chargeRatio : 1.0;
+    const dmg = def.damage * dmgScale * this.computePlayerBaseDamageMult(def);
+    const kb = def.knockback * (bigIron ? 1.5 : 1.0) * (isCasey ? 0.5 + 0.5 * chargeRatio : 1.0);
+
+    let deflected = false;
+
+    // Destroy (Blasphemy) or Reflect 3× (Casey) enemy bullets in melee arc
+    const prevStepping = this.steppingProjectiles;
+    this.steppingProjectiles = true;
+    try {
+      const projCount = this.projectiles.length;
+      for (let i = 0; i < projCount; i += 1) {
+        const proj = this.projectiles[i];
+        if (!proj || !proj.alive || proj.owner !== "enemy") {
+          continue;
+        }
+        const dx = proj.x - p.x;
+        const dy = proj.y - p.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > swingRadius + proj.radius) {
+          continue;
+        }
+        const diff = Math.abs(normalizeAngle(Math.atan2(dy, dx) - p.aimAngle));
+        if (diff <= halfArc || dist < PLAYER_RADIUS + 14) {
+          proj.alive = false;
+          deflected = true;
+          if (isCasey) {
+            const speed = Math.max(460, Math.hypot(proj.vx, proj.vy) * 1.9);
+            this.pushProjectile({
+              id: this.allocId(),
+              owner: "player",
+              x: proj.x,
+              y: proj.y,
+              vx: Math.cos(p.aimAngle) * speed,
+              vy: Math.sin(p.aimAngle) * speed,
+              originX: p.x,
+              originY: p.y,
+              radius: proj.radius + 1,
+              damage: 30,
+              knockback: 140,
+              visual: "player-brass",
+              pierceLeft: 0,
+              bouncesLeft: 1,
+              homingStrength: 0,
+              explosiveRadius: 0,
+              splitOnImpact: false,
+              ageSec: 0,
+              maxAgeSec: 2.2,
+              alive: true,
+            });
+          }
+        }
+      }
+    } finally {
+      this.steppingProjectiles = prevStepping;
+      if (!prevStepping) {
+        this.compactProjectiles();
+      }
+    }
+
+    // Hit enemies in arc (Casey bowls knocked-back enemies into other enemies!)
+    const enemyCount = this.enemies.length;
+    for (let i = 0; i < enemyCount; i += 1) {
+      const enemy = this.enemies[i];
+      if (!enemy || !enemy.alive) {
+        continue;
+      }
+      const dx = enemy.x - p.x;
+      const dy = enemy.y - p.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > swingRadius + enemy.radius) {
+        continue;
+      }
+      const diff = Math.abs(normalizeAngle(Math.atan2(dy, dx) - p.aimAngle));
+      if (diff <= halfArc || dist < PLAYER_RADIUS + enemy.radius + 8) {
+        const launchX = Math.cos(p.aimAngle);
+        const launchY = Math.sin(p.aimAngle);
+        this.damageEnemy(enemy, dmg, launchX, launchY, events, kb);
+        if (isCasey && !enemy.isBoss) {
+          // Bowling collision into nearby enemies along launch direction
+          for (let j = 0; j < enemyCount; j += 1) {
+            if (j === i) {
+              continue;
+            }
+            const other = this.enemies[j];
+            if (!other || !other.alive) {
+              continue;
+            }
+            const odx = other.x - enemy.x;
+            const ody = other.y - enemy.y;
+            if (odx * odx + ody * ody <= (enemy.radius + other.radius + 26) ** 2) {
+              this.damageEnemy(other, 24, launchX, launchY, events, 160);
+              events.push({
+                type: "world-popup",
+                text: "HOME RUN!",
+                x: other.x,
+                y: other.y - 22,
+                colorHex: "#FACC15",
+              });
             }
           }
         }
-      } else if (p.fireCooldownSec <= 0) {
-        this.fireActiveWeapon(events, false);
-        p.fireBufferSec = 0;
       }
     }
+
+    // Breakables & Chests in arc
+    for (const brk of room.breakables) {
+      if (brk.broken) {
+        continue;
+      }
+      const dx = brk.x - p.x;
+      const dy = brk.y - p.y;
+      if (dx * dx + dy * dy <= (swingRadius + BREAKABLE_RADIUS) ** 2) {
+        const diff = Math.abs(normalizeAngle(Math.atan2(dy, dx) - p.aimAngle));
+        if (diff <= halfArc) {
+          this.breakBreakable(brk, room, events);
+        }
+      }
+    }
+    for (const chest of room.chests) {
+      if (chest.opened || chest.broken) {
+        continue;
+      }
+      const dx = chest.x - p.x;
+      const dy = chest.y - p.y;
+      if (dx * dx + dy * dy <= (swingRadius + CHEST_RADIUS) ** 2) {
+        const diff = Math.abs(normalizeAngle(Math.atan2(dy, dx) - p.aimAngle));
+        if (diff <= halfArc) {
+          if (chest.isMimic && !chest.mimicRevealed) {
+            this.triggerChestMimic(chest, room, events);
+          } else {
+            chest.hp -= dmg;
+            if (chest.hp <= 0) {
+              this.shatterChest(chest, room, events);
+            }
+          }
+        }
+      }
+    }
+
+    // Blasphemy full-HP shining sword beam!
+    if (def.id === "blasphemy" && p.halfHearts >= p.maxHalfHearts) {
+      const muzzleX = p.x + Math.cos(p.aimAngle) * 18;
+      const muzzleY = p.y + Math.sin(p.aimAngle) * 18;
+      this.pushProjectile({
+        id: this.allocId(),
+        owner: "player",
+        x: muzzleX,
+        y: muzzleY,
+        vx: Math.cos(p.aimAngle) * def.bulletSpeed,
+        vy: Math.sin(p.aimAngle) * def.bulletSpeed,
+        originX: p.x,
+        originY: p.y,
+        radius: def.bulletRadius,
+        damage: 14 * this.computePlayerBaseDamageMult(def),
+        knockback: 95,
+        visual: "player-sword-beam",
+        pierceLeft: 1,
+        bouncesLeft: this.hasPassive("bouncy-bullets") ? 2 : 0,
+        homingStrength: this.hasPassive("homing-bullets") ? 3.5 : 0,
+        explosiveRadius: 0,
+        splitOnImpact: false,
+        chills: this.hasPassive("frost-bullets"),
+        electrifies: this.hasPassive("battery-bullets"),
+        ageSec: 0,
+        maxAgeSec: 1.6,
+        alive: true,
+      });
+    }
+
+    if (room.kind === "shop" && !this.belloShopClosed && this.belloStrikeCooldownSec <= 0) {
+      this.triggerBelloStrike(events);
+    }
+
+    this.screenShake = Math.max(this.screenShake, def.shakeAmount);
+    events.push({
+      type: "melee-swing",
+      gunId: def.id,
+      x: p.x,
+      y: p.y,
+      aimAngle: p.aimAngle,
+      deflected,
+    });
   }
 
   private tryPushFlippedTables(room: RoomData, dx: number, dy: number): void {
@@ -2259,6 +4028,11 @@ export class GungeonSimulation {
         return false;
       }
     }
+    for (const vBox of room.voidBoxes) {
+      if (boxOverlapsRect(bx, by, bw, bh, vBox)) {
+        return false;
+      }
+    }
     for (const pit of room.pitBoxes) {
       if (boxOverlapsRect(bx, by, bw, bh, pit)) {
         return false;
@@ -2290,15 +4064,24 @@ export class GungeonSimulation {
   }
 
   private startReload(events: SimEvent[]): void {
+    const p = this.player;
     const slot = this.getActiveWeaponSlot();
     const gunDef = GUNS[slot.gunId];
     const reloadMult = this.hasPassive("military-training") ? 0.72 : 1.0;
-    this.player.isReloading = true;
-    this.player.reloadElapsedSec = 0;
-    this.player.reloadDurationSec = Math.max(0.2, gunDef.reloadSec * reloadMult);
+    p.isReloading = true;
+    p.reloadElapsedSec = 0;
+    p.reloadDurationSec = Math.max(0.2, gunDef.reloadSec * reloadMult);
+    p.chargeSec = 0;
     this.burstRemaining = 0;
     this.burstGunId = null;
-    events.push({ type: "reload-start" });
+    events.push({ type: "reload-start", reloadClass: gunDef.reloadClass });
+    events.push({
+      type: "mag-eject",
+      kind: gunDef.casingKind,
+      x: p.x,
+      y: p.y,
+      facingX: p.facingX,
+    });
   }
 
   private refillWeaponSlot(slot: WeaponSlotState): void {
@@ -2316,11 +4099,46 @@ export class GungeonSimulation {
     }
   }
 
-  private fireActiveWeapon(events: SimEvent[], isBurstFollowup: boolean): void {
+  private computePlayerBaseDamageMult(def: (typeof GUNS)[GunId]): number {
+    const p = this.player;
+    let mult = this.angelShrineDamageMult;
+    if (this.hasPassive("fat-bullets")) {
+      mult *= 1.3;
+    }
+    if (this.hasPassive("heavy-bullets")) {
+      mult *= 1.35;
+    }
+    if (this.hasSynergy("kalibers-grip")) {
+      mult *= 1.2;
+    }
+    if (def.id === "thompson" && this.hasSynergy("mob-boss")) {
+      mult *= 1.25;
+    }
+    if (def.id === "railgun" && this.hasSynergy("double-tap-rail")) {
+      mult *= 1.25;
+    }
+    if (this.hasPassive("cursed-bullets") && p.curse > 0) {
+      mult *= 1 + Math.min(10, p.curse) * 0.12;
+    }
+    if (p.junkCount > 0) {
+      mult *= 1 + p.junkCount * JUNK_DAMAGE_BONUS_PER_STACK;
+    }
+    if (p.rageSec > 0 || p.tableRageSec > 0) {
+      mult *= 2.0;
+    }
+    return mult;
+  }
+
+  private fireActiveWeapon(
+    events: SimEvent[],
+    isBurstFollowup: boolean,
+    chargeRatio: number,
+  ): void {
     const p = this.player;
     const slot = this.getActiveWeaponSlot();
     const def = GUNS[slot.gunId];
 
+    const isFirstInClip = slot.clip === def.clipSize;
     slot.clip -= 1;
 
     const isShotgun = def.id === "shotgun-full" || def.id === "sawed-off";
@@ -2339,22 +4157,34 @@ export class GungeonSimulation {
       }
     }
 
-    let dmg = def.damage;
-    let radius = def.bulletRadius;
-    if (this.hasPassive("fat-bullets")) {
-      dmg *= 1.3;
-      radius *= 1.3;
+    let dmg = def.damage * this.computePlayerBaseDamageMult(def);
+    let radius = def.bulletRadius * (this.hasPassive("fat-bullets") ? 1.3 : 1.0);
+    let pierce = def.pierceCount;
+    let bounces = def.bounceCount + (this.hasPassive("bouncy-bullets") ? 2 : 0);
+
+    // Charge-gun scaling (Megahand & Railgun)
+    if (def.fireMode === "charge") {
+      if (def.id === "megahand") {
+        if (chargeRatio >= 0.85) {
+          radius *= 1.4;
+        } else {
+          dmg *= 0.35;
+          radius *= 0.65;
+          pierce = 0;
+        }
+      } else if (def.id === "railgun") {
+        dmg *= 0.45 + 0.55 * chargeRatio;
+        if (chargeRatio < 0.85) {
+          pierce = Math.min(1, pierce);
+          bounces = Math.min(1, bounces);
+        }
+      }
     }
-    if (this.hasSynergy("kalibers-grip")) {
-      dmg *= 1.2;
-    }
-    if (p.junkCount > 0) {
-      dmg *= 1 + p.junkCount * JUNK_DAMAGE_BONUS_PER_STACK;
+
+    if (this.hasPassive("alpha-bullets") && isFirstInClip) {
+      dmg *= 1.8;
     }
     if (this.hasPassive("omega-bullets") && slot.clip === 0) {
-      dmg *= 2.0;
-    }
-    if (p.rageSec > 0) {
       dmg *= 2.0;
     }
 
@@ -2365,14 +4195,33 @@ export class GungeonSimulation {
     if (this.hasPassive("scope")) {
       spread *= 0.6;
     }
+    if (this.hasPassive("battery-bullets")) {
+      spread *= 0.72;
+    }
     if (this.hasSynergy("kalibers-grip")) {
       spread *= 0.75;
     }
+    if (def.id === "thompson" && this.hasSynergy("mob-boss")) {
+      spread *= 0.65;
+    }
+
     let speed = def.bulletSpeed * (this.hasPassive("scope") ? 1.15 : 1.0);
+    if (this.hasPassive("heavy-bullets")) {
+      speed *= 0.82;
+    }
     if (leadStormActive) {
       speed *= 1.25;
     }
-    const bounces = def.bounceCount + (this.hasPassive("bouncy-bullets") ? 2 : 0);
+    if (def.id === "magnum" && this.hasSynergy("deadeye-six")) {
+      pierce += 1;
+      speed *= 1.25;
+    }
+
+    const knockback = def.knockback * (this.hasPassive("heavy-bullets") ? 1.65 : 1.0);
+    const homing = def.homingStrength + (this.hasPassive("homing-bullets") ? 3.8 : 0);
+    const chills = this.hasPassive("frost-bullets");
+    const electrifies =
+      def.id === "shock-rifle" || def.id === "railgun" || this.hasPassive("battery-bullets");
     const explosiveRadius =
       def.explosiveRadius > 0 && this.hasSynergy("heavy-artillery")
         ? Math.round(def.explosiveRadius * 1.35)
@@ -2399,34 +4248,59 @@ export class GungeonSimulation {
         break;
       }
     }
+    for (const vBox of room.voidBoxes) {
+      if (circleIntersectsBox(muzzleX, muzzleY, radius, vBox)) {
+        muzzleX = p.x;
+        muzzleY = p.y;
+        break;
+      }
+    }
 
-    for (let i = 0; i < def.pelletCount; i += 1) {
-      const spreadOffset =
-        def.pelletCount > 1
-          ? (i / (def.pelletCount - 1) - 0.5) * spread + (this.rng() - 0.5) * (spread * 0.25)
-          : (this.rng() - 0.5) * spread;
-      const angle = p.aimAngle + spreadOffset;
-      this.pushProjectile({
-        id: this.allocId(),
-        owner: "player",
-        x: muzzleX,
-        y: muzzleY,
-        vx: Math.cos(angle) * speed,
-        vy: Math.sin(angle) * speed,
-        radius,
-        damage: dmg,
-        knockback: def.knockback,
-        visual: def.bulletVisual,
-        pierceLeft: def.pierceCount,
-        bouncesLeft: bounces,
-        homingStrength: def.homingStrength,
-        explosiveRadius,
-        splitOnImpact: def.splitOnImpact,
-        canHex: def.id === "hexagun",
-        ageSec: 0,
-        maxAgeSec: 2.2,
-        alive: true,
-      });
+    // Table Tech Sight (triple spread) & Double Vision (twin volley) multipliers
+    const sightStreams = p.tableSightSec > 0 ? 3 : 1;
+    const doubleStreams = p.doubleVisionSec > 0 ? 2 : 1;
+    const finiteAmmo = !def.infiniteReserve;
+
+    for (let s = 0; s < sightStreams; s += 1) {
+      const sightOffset = sightStreams === 3 ? (s - 1) * 0.095 : 0;
+      for (let d = 0; d < doubleStreams; d += 1) {
+        const doubleOffset = doubleStreams === 2 ? (d === 0 ? -0.045 : 0.045) : 0;
+        for (let i = 0; i < def.pelletCount; i += 1) {
+          const spreadOffset =
+            def.pelletCount > 1
+              ? (i / (def.pelletCount - 1) - 0.5) * spread + (this.rng() - 0.5) * (spread * 0.25)
+              : (this.rng() - 0.5) * spread;
+          const angle = p.aimAngle + spreadOffset + sightOffset + doubleOffset;
+          this.pushProjectile(
+            {
+              id: this.allocId(),
+              owner: "player",
+              x: muzzleX,
+              y: muzzleY,
+              vx: Math.cos(angle) * speed,
+              vy: Math.sin(angle) * speed,
+              originX: p.x,
+              originY: p.y,
+              radius,
+              damage: dmg,
+              knockback,
+              visual: def.bulletVisual,
+              pierceLeft: pierce,
+              bouncesLeft: bounces,
+              homingStrength: homing,
+              explosiveRadius,
+              splitOnImpact: def.splitOnImpact,
+              canHex: def.id === "hexagun",
+              chills,
+              electrifies,
+              ageSec: 0,
+              maxAgeSec: 2.2,
+              alive: true,
+            },
+            finiteAmmo,
+          );
+        }
+      }
     }
 
     // Eject floor shell casing perpendicular to aim
@@ -2447,6 +4321,7 @@ export class GungeonSimulation {
       lifeSec: 0,
     });
 
+    p.recoilKick = clampScalar(def.shakeAmount / 8, 0.25, 1.0);
     this.screenShake = Math.max(this.screenShake, def.shakeAmount);
     events.push({
       type: "gun-fire",
@@ -2457,7 +4332,6 @@ export class GungeonSimulation {
       aimAngle: p.aimAngle,
     });
 
-    // Bello 3-strike shop retaliation when shooting inside Bello's Shop!
     if (room.kind === "shop" && !this.belloShopClosed && this.belloStrikeCooldownSec <= 0) {
       this.triggerBelloStrike(events);
     }
@@ -2504,10 +4378,23 @@ export class GungeonSimulation {
       return;
     }
 
-    // Strike 3: Shotgun Bullet Storm & Shop Closed!
+    // Strike 3: Shotgun Bullet Storm & Shop Closed + Persistent Retaliation Waves!
     this.belloShopClosed = true;
+    this.belloRetaliationTimerSec = BELLO_RETALIATION_INTERVAL_SEC;
     this.belloSpeechText = "THAT'S IT! GET OUT OF MY SHOP!";
     this.belloSpeechTimerSec = 4.2;
+    this.fireBelloShotgunWave(room, events);
+    events.push({
+      type: "world-popup",
+      text: "SHOP CLOSED!",
+      x: room.width * 0.5,
+      y: TILE_SIZE * 2.5,
+      colorHex: "#EF4444",
+    });
+    this.roomRevision += 1;
+  }
+
+  private fireBelloShotgunWave(room: RoomData, events: SimEvent[]): void {
     const belloX = room.width * 0.5;
     const belloY = TILE_SIZE * 2.9;
     const aim = Math.atan2(this.player.y - belloY, this.player.x - belloX);
@@ -2516,14 +4403,207 @@ export class GungeonSimulation {
     this.screenShake = Math.max(this.screenShake, 10);
     events.push({ type: "bello-speak", text: this.belloSpeechText, angry: true });
     events.push({ type: "enemy-fire", x: belloX, y: belloY, aimAngle: aim });
-    events.push({
-      type: "world-popup",
-      text: "SHOP CLOSED!",
-      x: belloX,
-      y: TILE_SIZE * 2.5,
-      colorHex: "#EF4444",
+  }
+
+  private stepBelloRetaliation(dt: number, events: SimEvent[]): void {
+    const room = this.getCurrentRoom();
+    if (!this.belloShopClosed || room.kind !== "shop") {
+      return;
+    }
+    this.belloRetaliationTimerSec -= dt;
+    if (this.belloRetaliationTimerSec <= 0) {
+      this.belloRetaliationTimerSec = BELLO_RETALIATION_INTERVAL_SEC;
+      this.belloSpeechText = "GET OUT OF HERE!";
+      this.belloSpeechTimerSec = 2.0;
+      this.fireBelloShotgunWave(room, events);
+    }
+  }
+
+  private stepChests(dt: number, events: SimEvent[]): void {
+    const room = this.getCurrentRoom();
+    const p = this.player;
+    for (const chest of room.chests) {
+      if (chest.opened || chest.broken) {
+        continue;
+      }
+
+      // Close proximity triggers Chest Mimic ambush
+      if (chest.isMimic && !chest.mimicRevealed) {
+        const dx = p.x - chest.x;
+        const dy = p.y - chest.y;
+        if (dx * dx + dy * dy <= MIMIC_TOUCH_RADIUS * MIMIC_TOUCH_RADIUS) {
+          this.triggerChestMimic(chest, room, events);
+          continue;
+        }
+      }
+
+      // Burning chest fuse tick + Water Goop dousing
+      if (chest.fuseTimerSec > 0 && !chest.fuseDoused) {
+        let doused = false;
+        for (const h of this.hazards) {
+          if (h.alive && h.kind === "water") {
+            const dx = h.x - chest.x;
+            const dy = h.y - chest.y;
+            if (dx * dx + dy * dy <= (h.radius + CHEST_RADIUS) ** 2) {
+              doused = true;
+              break;
+            }
+          }
+        }
+        if (doused) {
+          chest.fuseTimerSec = 0;
+          chest.fuseDoused = true;
+          events.push({ type: "burn-extinguish", x: chest.x, y: chest.y });
+          events.push({
+            type: "world-popup",
+            text: "FUSE DOUSED!",
+            x: chest.x,
+            y: chest.y - 26,
+            colorHex: "#38BDF8",
+          });
+          continue;
+        }
+        chest.fuseTimerSec = Math.max(0, chest.fuseTimerSec - dt);
+        if (chest.fuseTimerSec === 0) {
+          this.shatterChest(chest, room, events);
+          this.triggerExplosion(chest.x, chest.y, 82, 24, events);
+          if (
+            !this.isPlayerAirborne() &&
+            this.player.pitFallSec <= 0 &&
+            this.player.leadSkinSec <= 0
+          ) {
+            const pDx = this.player.x - chest.x;
+            const pDy = this.player.y - chest.y;
+            if (pDx * pDx + pDy * pDy <= (82 + PLAYER_RADIUS) ** 2) {
+              this.damagePlayer("Exploding Chest", events, PLAYER_HIT_INVULN_SEC);
+            }
+          }
+          events.push({
+            type: "world-popup",
+            text: "CHEST EXPLODED!",
+            x: chest.x,
+            y: chest.y - 28,
+            colorHex: "#F97316",
+          });
+        }
+      }
+    }
+  }
+
+  private stepNpcs(dt: number): void {
+    const room = this.getCurrentRoom();
+    for (const npc of room.npcs) {
+      if (npc.speechTimerSec > 0) {
+        npc.speechTimerSec = Math.max(0, npc.speechTimerSec - dt);
+      }
+    }
+  }
+
+  private stepCorpses(dt: number): void {
+    const room = this.getCurrentRoom();
+    for (const corpse of room.corpses) {
+      corpse.ageSec += dt;
+      const speedSq = corpse.vx * corpse.vx + corpse.vy * corpse.vy;
+      if (speedSq > 4) {
+        const dx = corpse.vx * dt;
+        const dy = corpse.vy * dt;
+        corpse.x += dx;
+        corpse.y += dy;
+        clampPosToRoomInPlace(corpse, room, 12);
+        for (const box of room.pillarBoxes) {
+          resolveCircleVsRectInPlace(corpse, 12, box.x, box.y, box.w, box.h);
+        }
+        for (const box of room.voidBoxes) {
+          resolveCircleVsRectInPlace(corpse, 12, box.x, box.y, box.w, box.h);
+        }
+        const damp = Math.max(0, 1 - dt * 7.5);
+        corpse.vx *= damp;
+        corpse.vy *= damp;
+        corpse.rotation += corpse.vRot * dt;
+        corpse.vRot *= damp;
+      } else {
+        corpse.vx = 0;
+        corpse.vy = 0;
+        corpse.vRot = 0;
+      }
+    }
+  }
+
+  private triggerChestMimic(chest: ChestState, room: RoomData, events: SimEvent[]): void {
+    if (chest.mimicRevealed || chest.opened || chest.broken) {
+      return;
+    }
+    chest.mimicRevealed = true;
+    chest.opened = true;
+    chest.fuseTimerSec = 0;
+    const mimic = this.createEnemyEntity("chest-mimic", false, chest.x, chest.y);
+    if (this.pushEnemy(mimic)) {
+      this.mimicRewards.set(mimic.id, {
+        rarity: chest.rarity,
+        rewardKind: chest.rewardKind,
+      });
+      room.locked = true;
+      room.enemiesSpawned = true;
+      room.cleared = false;
+      this.roomRevision += 1;
+      events.push({ type: "room-lock" });
+      events.push({ type: "enemy-vocal", cue: "mimic", x: chest.x, y: chest.y });
+      events.push({
+        type: "world-popup",
+        text: "CHEST MIMIC!",
+        x: chest.x,
+        y: chest.y - 28,
+        colorHex: "#EF4444",
+      });
+    }
+  }
+
+  private shatterChest(chest: ChestState, room: RoomData, events: SimEvent[]): void {
+    if (chest.broken) {
+      return;
+    }
+    chest.broken = true;
+    chest.hp = 0;
+    chest.fuseTimerSec = 0;
+    this.pushRoomDecal(room, "splinters", chest.x, chest.y, 1.15);
+    this.pushRoomPickup(room, {
+      id: this.allocId(),
+      kind: "junk",
+      x: chest.x,
+      y: chest.y + 6,
+      vx: 0,
+      vy: 0,
+      value: 1,
+      label: "Junk",
+      collected: false,
+      magnetized: false,
+      ageSec: 0,
     });
-    this.roomRevision += 1;
+    this.pushRoomPickup(room, {
+      id: this.allocId(),
+      kind: "heart-half",
+      x: chest.x - 16,
+      y: chest.y + 20,
+      vx: 0,
+      vy: 0,
+      value: 1,
+      collected: false,
+      magnetized: false,
+      ageSec: 0,
+    });
+    this.pushRoomPickup(room, {
+      id: this.allocId(),
+      kind: "casing",
+      x: chest.x + 16,
+      y: chest.y + 20,
+      vx: 0,
+      vy: 0,
+      value: 4,
+      collected: false,
+      magnetized: room.cleared,
+      ageSec: 0,
+    });
+    events.push({ type: "table-break", x: chest.x, y: chest.y });
   }
 
   private findLockpickTargetChest(room: RoomData): ChestState | null {
@@ -2566,7 +4646,6 @@ export class GungeonSimulation {
     const p = this.player;
     const room = this.getCurrentRoom();
 
-    // If current slot cannot execute right now and Pilot holds an executable alternate slot, smart-switch
     let slot = this.getActiveItemSlot();
     if (!slot) {
       return false;
@@ -2638,9 +4717,21 @@ export class GungeonSimulation {
         }
         slot.chargeCurrent = 0;
         events.push({ type: "active-item-use", itemId: "trusty-lockpicks", x: p.x, y: p.y });
+        if (targetChest.isMimic && !targetChest.mimicRevealed) {
+          this.triggerChestMimic(targetChest, room, events);
+          return true;
+        }
         if (this.rng() < 0.5) {
           targetChest.opened = true;
+          targetChest.fuseTimerSec = 0;
           this.spawnChestReward(room, targetChest);
+          events.push({
+            type: "active-result",
+            itemId: "trusty-lockpicks",
+            result: "success",
+            x: targetChest.x,
+            y: targetChest.y,
+          });
           events.push({ type: "chest-open", x: targetChest.x, y: targetChest.y });
           events.push({
             type: "world-popup",
@@ -2651,6 +4742,13 @@ export class GungeonSimulation {
           });
         } else {
           targetChest.jammed = true;
+          events.push({
+            type: "active-result",
+            itemId: "trusty-lockpicks",
+            result: "jam",
+            x: targetChest.x,
+            y: targetChest.y,
+          });
           events.push({ type: "shop-error", x: targetChest.x, y: targetChest.y });
           events.push({
             type: "world-popup",
@@ -2683,6 +4781,7 @@ export class GungeonSimulation {
           },
           "Molotov Fire",
         );
+        this.igniteOilInRadius(target.x, target.y, 92, events);
         this.pushRoomDecal(room, "scorch", target.x, target.y, 1.25);
         slot.chargeCurrent = 0;
         events.push({ type: "active-item-use", itemId: "molotov", x: target.x, y: target.y });
@@ -2742,6 +4841,99 @@ export class GungeonSimulation {
         this.triggerExplosion(bx.x, bx.y, 105, 55, events);
         return true;
       }
+
+      case "ice-cube": {
+        this.iceCubeActiveSec = ICE_CUBE_DURATION_SEC;
+        slot.chargeCurrent = 0;
+        if (p.burnMeter > 0) {
+          p.burnMeter = 0;
+          events.push({ type: "burn-extinguish", x: p.x, y: p.y });
+        }
+        this.extinguishFiresInRadius(p.x, p.y, 180);
+        for (const enemy of this.enemies) {
+          if (!enemy.alive) {
+            continue;
+          }
+          const dx = enemy.x - p.x;
+          const dy = enemy.y - p.y;
+          if (dx * dx + dy * dy <= 240 * 240) {
+            enemy.chillSec = Math.max(enemy.chillSec, 5.0);
+          }
+        }
+        for (const chest of room.chests) {
+          if (!chest.opened && !chest.broken && chest.fuseTimerSec > 0 && !chest.fuseDoused) {
+            const dx = chest.x - p.x;
+            const dy = chest.y - p.y;
+            if (dx * dx + dy * dy <= 220 * 220) {
+              chest.fuseTimerSec = 0;
+              chest.fuseDoused = true;
+            }
+          }
+        }
+        events.push({ type: "active-item-use", itemId: "ice-cube", x: p.x, y: p.y });
+        events.push({
+          type: "world-popup",
+          text: "ICE CUBE! (+RECHARGE)",
+          x: p.x,
+          y: p.y - 24,
+          colorHex: "#67E8F9",
+        });
+        return true;
+      }
+
+      case "double-vision": {
+        p.doubleVisionSec = DOUBLE_VISION_DURATION_SEC;
+        slot.chargeCurrent = 0;
+        events.push({ type: "active-item-use", itemId: "double-vision", x: p.x, y: p.y });
+        events.push({
+          type: "world-popup",
+          text: "DOUBLE VISION!",
+          x: p.x,
+          y: p.y - 24,
+          colorHex: "#F59E0B",
+        });
+        return true;
+      }
+
+      case "elder-blank": {
+        slot.chargeCurrent = 0;
+        events.push({ type: "active-item-use", itemId: "elder-blank", x: p.x, y: p.y });
+        this.triggerBlankPulse(p.x, p.y, BLANK_RADIUS, true, events);
+        return true;
+      }
+
+      case "chaff-grenade": {
+        slot.chargeCurrent = 0;
+        this.clearEnemyBulletsInRadius(p.x, p.y, 140);
+        for (const enemy of this.enemies) {
+          if (!enemy.alive) {
+            continue;
+          }
+          const dx = enemy.x - p.x;
+          const dy = enemy.y - p.y;
+          if (dx * dx + dy * dy <= 260 * 260) {
+            enemy.stunSec = Math.max(enemy.stunSec, 2.5);
+            enemy.telegraphSec = 0;
+            enemy.telegraphDurationSec = 0;
+          }
+        }
+        const canStealHere =
+          (room.kind === "shop" && !this.belloShopClosed) ||
+          (room.kind === "npc" && room.npcs.some((n) => n.kind === "cursula"));
+        if (canStealHere) {
+          p.chaffStealReady = true;
+        }
+        events.push({ type: "active-item-use", itemId: "chaff-grenade", x: p.x, y: p.y });
+        events.push({ type: "explosion", x: p.x, y: p.y, radius: 110 });
+        events.push({
+          type: "world-popup",
+          text: canStealHere ? "CHAFF! FREE STEAL READY" : "ENEMIES STUNNED!",
+          x: p.x,
+          y: p.y - 24,
+          colorHex: "#CBD5E1",
+        });
+        return true;
+      }
     }
   }
 
@@ -2775,6 +4967,10 @@ export class GungeonSimulation {
     if (prompt.kind === "chest") {
       const chest = room.chests.find((c) => c.id === prompt.targetId && !c.opened && !c.broken);
       if (chest) {
+        if (chest.isMimic && !chest.mimicRevealed) {
+          this.triggerChestMimic(chest, room, events);
+          return;
+        }
         if (chest.jammed) {
           events.push({ type: "shop-error", x: chest.x, y: chest.y });
           events.push({
@@ -2787,6 +4983,7 @@ export class GungeonSimulation {
         } else if (this.player.keys >= 1) {
           this.player.keys -= 1;
           chest.opened = true;
+          chest.fuseTimerSec = 0;
           this.spawnChestReward(room, chest);
           events.push({ type: "chest-open", x: chest.x, y: chest.y });
         } else {
@@ -2799,16 +4996,75 @@ export class GungeonSimulation {
     if (prompt.kind === "shop") {
       const item = room.shopItems.find((s) => s.id === prompt.targetId && !s.purchased);
       if (item) {
-        const availability = this.checkShopItemUsable(item);
-        const price = this.getEffectiveShopPrice(item);
-        if (availability.usable && this.player.casings >= price) {
+        const availability = this.checkShopItemUsable(item, room);
+        const isSteal = this.player.chaffStealReady;
+        const price = isSteal ? 0 : this.getEffectiveShopPrice(item, room);
+        if (availability.usable && (isSteal || this.player.casings >= price)) {
           this.player.casings -= price;
           item.purchased = true;
           this.applyShopPurchase(item, events);
+          if (isSteal) {
+            this.player.chaffStealReady = false;
+            this.player.curse += 1;
+            events.push({
+              type: "world-popup",
+              text: "STOLEN! (+1 CURSE)",
+              x: item.x,
+              y: item.y - 26,
+              colorHex: "#A855F7",
+            });
+          } else if (room.kind === "npc" && room.npcs.some((n) => n.kind === "cursula")) {
+            this.player.curse += 2.5;
+            const cursula = room.npcs.find((n) => n.kind === "cursula");
+            if (cursula) {
+              cursula.itemsSold += 1;
+              cursula.speechText = "A cursed bargain, darling... (+2.5 Curse)";
+              cursula.speechTimerSec = 3.2;
+            }
+            events.push({
+              type: "world-popup",
+              text: "+2.5 CURSE",
+              x: item.x,
+              y: item.y - 26,
+              colorHex: "#A855F7",
+            });
+          }
           events.push({ type: "shop-buy", x: item.x, y: item.y });
         } else {
           events.push({ type: "shop-error", x: item.x, y: item.y });
         }
+      }
+      return;
+    }
+
+    if (prompt.kind === "shrine") {
+      const shrine = room.shrines.find((s) => s.id === prompt.targetId && !s.used);
+      if (shrine) {
+        this.activateShrine(shrine, events);
+      }
+      return;
+    }
+
+    if (prompt.kind === "npc-sell") {
+      const npc = room.npcs.find((n) => n.id === prompt.targetId && n.kind === "sell-creep");
+      if (npc) {
+        this.interactSellCreep(npc, events);
+      }
+      return;
+    }
+
+    if (prompt.kind === "npc-cursula") {
+      const npc = room.npcs.find((n) => n.id === prompt.targetId && n.kind === "cursula");
+      if (npc) {
+        npc.speechText = NPCS.cursula.greeting;
+        npc.speechTimerSec = 3.2;
+        events.push({
+          type: "world-popup",
+          text: "CURSED WARES BELOW!",
+          x: npc.x,
+          y: npc.y - 26,
+          colorHex: "#A855F7",
+        });
       }
       return;
     }
@@ -2820,6 +5076,7 @@ export class GungeonSimulation {
         const dispense = Math.min(2, missing, this.savedHalfHearts);
         this.savedHalfHearts -= dispense;
         this.player.halfHearts += dispense;
+        events.push({ type: "heart-dispenser-use", x: disp.x, y: disp.y });
         events.push({
           type: "pickup",
           kind: dispense >= 2 ? "heart-full" : "heart-half",
@@ -2848,7 +5105,7 @@ export class GungeonSimulation {
     }
 
     // Elevator interaction
-    if (this.floor.chamber < 3) {
+    if (this.floor.chamber < MAX_CHAMBER) {
       this.advanceToNextChamber();
       events.push({ type: "chamber-enter", chamber: this.floor.chamber });
     } else {
@@ -2856,12 +5113,161 @@ export class GungeonSimulation {
     }
   }
 
+  private activateShrine(shrine: ShrineState, events: SimEvent[]): void {
+    const p = this.player;
+    const def = SHRINES[shrine.kind];
+    if (shrine.kind === "dice") {
+      shrine.used = true;
+      const blessingRoll = Math.floor(this.rng() * 4);
+      let blessing: string;
+      if (blessingRoll === 0) {
+        p.armor += 2;
+        blessing = "+2 Armor";
+      } else if (blessingRoll === 1) {
+        p.keys += 2;
+        blessing = "+2 Keys";
+      } else if (blessingRoll === 2) {
+        p.casings += 35;
+        blessing = "+35 Casings";
+      } else {
+        p.maxHalfHearts += 2;
+        p.halfHearts = Math.min(p.maxHalfHearts, p.halfHearts + 2);
+        blessing = "+1 Max Heart";
+      }
+
+      const tradeRoll = Math.floor(this.rng() * 3);
+      let tradeoff: string;
+      if (tradeRoll === 0) {
+        p.curse += 1.5;
+        tradeoff = "+1.5 Curse";
+      } else if (tradeRoll === 1 && p.halfHearts > 2) {
+        p.halfHearts -= 1;
+        tradeoff = "-Half Heart";
+      } else {
+        p.coolness += 1;
+        tradeoff = "+1 Coolness";
+      }
+      shrine.resultText = `${blessing} / ${tradeoff}`;
+      events.push({ type: "shrine-use", kind: "dice", x: shrine.x, y: shrine.y });
+      this.showBanner("DICE SHRINE", shrine.resultText, def.accentHex);
+      return;
+    }
+
+    if (shrine.kind === "angel") {
+      if (p.maxHalfHearts <= 2) {
+        events.push({ type: "shop-error", x: shrine.x, y: shrine.y });
+        return;
+      }
+      shrine.used = true;
+      p.maxHalfHearts -= 2;
+      p.halfHearts = Math.min(p.halfHearts, p.maxHalfHearts);
+      this.angelShrineDamageMult *= 1.25;
+      p.curse += 1.5;
+      shrine.resultText = "+25% Damage · +1.5 Curse";
+      events.push({ type: "shrine-use", kind: "angel", x: shrine.x, y: shrine.y });
+      this.showBanner("ANGEL SHRINE", shrine.resultText, def.accentHex);
+      return;
+    }
+
+    // Cleansing Shrine
+    const cost = this.getCleanseShrineCost();
+    if (p.curse <= 0 || p.casings < cost) {
+      events.push({ type: "shop-error", x: shrine.x, y: shrine.y });
+      return;
+    }
+    shrine.used = true;
+    p.casings -= cost;
+    p.curse = 0;
+    shrine.resultText = "All Curse Washed Away";
+    events.push({ type: "shrine-use", kind: "cleanse", x: shrine.x, y: shrine.y });
+    this.showBanner("CURSE CLEANSED", shrine.resultText, def.accentHex);
+  }
+
+  private getSellCreepPreview(): { readonly name: string; readonly price: number } | null {
+    const p = this.player;
+    if (p.weapons.length <= 1) {
+      return null;
+    }
+    const slot = this.getActiveWeaponSlot();
+    const starterGun = GUNGEONEERS[p.gungeoneerId].startingGuns[0];
+    if (slot.gunId === starterGun) {
+      return null;
+    }
+    const def = GUNS[slot.gunId];
+    return { name: def.name, price: SELL_PRICE_BY_TIER[def.tier] };
+  }
+
+  private tryAutoSellToCreep(
+    room: RoomData,
+    tier: ChestRarity,
+    name: string,
+    events: SimEvent[],
+  ): boolean {
+    const creep = room.npcs.find((n) => n.kind === "sell-creep");
+    if (!creep) {
+      return false;
+    }
+    const dx = this.player.x - creep.x;
+    const dy = this.player.y - creep.y;
+    if (dx * dx + dy * dy > SELL_CREEP_AUTO_RADIUS * SELL_CREEP_AUTO_RADIUS) {
+      return false;
+    }
+    const price = SELL_PRICE_BY_TIER[tier];
+    this.player.casings += price;
+    creep.itemsSold += 1;
+    creep.speechText = `Bought ${name} for ${String(price)} shells!`;
+    creep.speechTimerSec = 3.0;
+    events.push({ type: "shop-buy", x: creep.x, y: creep.y });
+    events.push({
+      type: "world-popup",
+      text: `SOLD FOR +${String(price)}!`,
+      x: creep.x,
+      y: creep.y - 26,
+      colorHex: "#22C55E",
+    });
+    return true;
+  }
+
+  private interactSellCreep(npc: NpcState, events: SimEvent[]): void {
+    const preview = this.getSellCreepPreview();
+    if (!preview) {
+      npc.speechText = NPCS["sell-creep"].greeting;
+      npc.speechTimerSec = 3.0;
+      events.push({ type: "shop-error", x: npc.x, y: npc.y });
+      return;
+    }
+    const p = this.player;
+    const slot = p.weapons[p.activeWeaponIndex];
+    if (!slot) {
+      return;
+    }
+    const def = GUNS[slot.gunId];
+    p.weapons.splice(p.activeWeaponIndex, 1);
+    if (def.curseBonus) {
+      p.curse = Math.max(0, p.curse - def.curseBonus);
+    }
+    p.activeWeaponIndex = Math.min(p.activeWeaponIndex, p.weapons.length - 1);
+    p.previousWeaponIndex = 0;
+    p.casings += preview.price;
+    npc.itemsSold += 1;
+    npc.speechText = `Heh heh... ${String(preview.price)} shells for ${def.name}!`;
+    npc.speechTimerSec = 3.0;
+    this.reevaluateSynergiesAfterDrop();
+    events.push({ type: "shop-buy", x: npc.x, y: npc.y });
+    events.push({
+      type: "world-popup",
+      text: `SOLD ${def.name.toUpperCase()} (+${String(preview.price)})`,
+      x: npc.x,
+      y: npc.y - 26,
+      colorHex: "#22C55E",
+    });
+  }
+
   private flipTable(table: TableState, events: SimEvent[]): void {
     const room = this.getCurrentRoom();
     table.flipped = true;
     table.flipDir = computeDirectionFromVector(table.x - this.player.x, table.y - this.player.y);
 
-    // Authentic EtG flip i-frames (0.26s)
     this.player.invulnSec = Math.max(this.player.invulnSec, TABLE_FLIP_IFRAME_SEC);
 
     const hasTableFlipper = this.hasSynergy("table-flipper");
@@ -2869,7 +5275,6 @@ export class GungeonSimulation {
       table.hp = Math.round(table.maxHp * 1.5);
     }
 
-    // Ensure player is cleanly clear of flipped table and shove nearby enemies away
     this.moveEntityWithObstacles(this.player, PLAYER_RADIUS, 0, 0, room, false);
     const shoveRadiusSq = TABLE_FLIP_CLEAR_RADIUS * TABLE_FLIP_CLEAR_RADIUS;
     for (const enemy of this.enemies) {
@@ -2888,12 +5293,21 @@ export class GungeonSimulation {
           (dx / dist) * shove,
           (dy / dist) * shove,
           room,
-          !this.enemyFlies(enemy),
+          !isEnemyFlying(enemy.kind),
         );
       }
     }
 
-    const hasTechBlank = this.hasPassive("table-tech-blank");
+    const hasTriple = this.hasSynergy("triple-gun-tech");
+    if (this.hasPassive("table-tech-sight") || hasTriple) {
+      this.player.tableSightSec = TABLE_SIGHT_DURATION_SEC;
+      this.tableSightSlowSec = TABLE_SIGHT_SLOW_DURATION_SEC;
+    }
+    if (this.hasPassive("table-tech-rage") || hasTriple) {
+      this.player.tableRageSec = TABLE_RAGE_DURATION_SEC;
+    }
+
+    const hasTechBlank = this.hasPassive("table-tech-blank") || hasTriple;
     if (hasTechBlank) {
       const blankRadius = hasTableFlipper
         ? Math.round(TABLE_TECH_BLANK_RADIUS * 1.4)
@@ -2958,8 +5372,8 @@ export class GungeonSimulation {
           durationSec: 8.0,
           alive: true,
         });
-        // Immediately extinguish overlapping fires
         this.extinguishFiresInRadius(brk.x, brk.y, 82);
+        events.push({ type: "goop-splash", kind: "water", x: brk.x, y: brk.y });
         events.push({ type: "table-break", x: brk.x, y: brk.y });
         break;
       }
@@ -2975,6 +5389,7 @@ export class GungeonSimulation {
           alive: true,
         });
         this.pushRoomDecal(room, "slime", brk.x, brk.y, 1.15);
+        events.push({ type: "goop-splash", kind: "poison", x: brk.x, y: brk.y });
         events.push({ type: "table-break", x: brk.x, y: brk.y });
         break;
       }
@@ -2983,7 +5398,7 @@ export class GungeonSimulation {
         if (this.rng() < 0.18) {
           this.spawnLooseCasing(room, brk.x, brk.y, 1);
         }
-        events.push({ type: "table-break", x: brk.x, y: brk.y });
+        events.push({ type: "pot-shatter", x: brk.x, y: brk.y });
         break;
       }
       case "crate":
@@ -3012,6 +5427,140 @@ export class GungeonSimulation {
     }
   }
 
+  private igniteOilInRadius(x: number, y: number, radius: number, events: SimEvent[]): void {
+    const prevStepping = this.steppingHazards;
+    this.steppingHazards = true;
+    try {
+      const count = this.hazards.length;
+      for (let i = 0; i < count; i += 1) {
+        const h = this.hazards[i];
+        if (!h || !h.alive || h.kind !== "oil") {
+          continue;
+        }
+        const dx = h.x - x;
+        const dy = h.y - y;
+        if (dx * dx + dy * dy <= (radius + h.radius) ** 2) {
+          h.alive = false;
+          this.pushHazard(
+            {
+              id: this.allocId(),
+              kind: "fire",
+              x: h.x,
+              y: h.y,
+              radius: Math.round(h.radius * 1.25),
+              timerSec: FIRE_IGNITE_DELAY_SEC,
+              durationSec: 6.5,
+              alive: true,
+            },
+            "Ignited Oil",
+          );
+          events.push({ type: "explosion", x: h.x, y: h.y, radius: h.radius });
+        }
+      }
+    } finally {
+      this.steppingHazards = prevStepping;
+      if (!prevStepping) {
+        this.compactHazards();
+      }
+    }
+  }
+
+  private igniteOilAlongSegment(
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    events: SimEvent[],
+  ): void {
+    const prevStepping = this.steppingHazards;
+    this.steppingHazards = true;
+    try {
+      const count = this.hazards.length;
+      for (let i = 0; i < count; i += 1) {
+        const h = this.hazards[i];
+        if (!h || !h.alive || h.kind !== "oil") {
+          continue;
+        }
+        if (pointToSegmentDistSq(h.x, h.y, x1, y1, x2, y2) <= (h.radius + 10) ** 2) {
+          this.igniteOilInRadius(h.x, h.y, h.radius + 18, events);
+        }
+      }
+    } finally {
+      this.steppingHazards = prevStepping;
+      if (!prevStepping) {
+        this.compactHazards();
+      }
+    }
+  }
+
+  private electrifyWaterAt(x: number, y: number, radius: number, events: SimEvent[]): void {
+    const stormSurge = this.hasSynergy("storm-surge");
+    const mult = stormSurge ? 1.35 : 1.0;
+    const prevStepping = this.steppingHazards;
+    this.steppingHazards = true;
+    try {
+      const count = this.hazards.length;
+      for (let i = 0; i < count; i += 1) {
+        const h = this.hazards[i];
+        if (!h || !h.alive || h.kind !== "water") {
+          continue;
+        }
+        const dx = h.x - x;
+        const dy = h.y - y;
+        if (dx * dx + dy * dy <= (radius + h.radius) ** 2) {
+          h.alive = false;
+          this.pushHazard(
+            {
+              id: this.allocId(),
+              kind: "electric-water",
+              x: h.x,
+              y: h.y,
+              radius: Math.round(h.radius * mult),
+              timerSec: 0,
+              durationSec: 4.5,
+              alive: true,
+            },
+            "Electrified Water",
+          );
+          events.push({ type: "goop-splash", kind: "electric", x: h.x, y: h.y });
+        }
+      }
+    } finally {
+      this.steppingHazards = prevStepping;
+      if (!prevStepping) {
+        this.compactHazards();
+      }
+    }
+  }
+
+  private electrifyWaterAlongSegment(
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    events: SimEvent[],
+  ): void {
+    const prevStepping = this.steppingHazards;
+    this.steppingHazards = true;
+    try {
+      const count = this.hazards.length;
+      for (let i = 0; i < count; i += 1) {
+        const h = this.hazards[i];
+        if (!h || !h.alive || h.kind !== "water") {
+          continue;
+        }
+        if (pointToSegmentDistSq(h.x, h.y, x1, y1, x2, y2) <= (h.radius + 10) ** 2) {
+          this.electrifyWaterAt(h.x, h.y, h.radius + 14, events);
+        }
+      }
+    } finally {
+      this.steppingHazards = prevStepping;
+      if (!prevStepping) {
+        this.compactHazards();
+      }
+    }
+  }
+
   private spawnLooseCasing(room: RoomData, x: number, y: number, value: number): void {
     const dropPos = this.findClearPickupPosition(room, x, y);
     this.pushRoomPickup(room, {
@@ -3031,20 +5580,21 @@ export class GungeonSimulation {
   private spawnChestReward(
     room: RoomData,
     chest: {
-      x: number;
-      y: number;
-      rarity: "brown" | "blue" | "green" | "red" | "black";
-      rewardKind: "gun" | "passive";
+      readonly x: number;
+      readonly y: number;
+      readonly rarity: ChestRarity;
+      readonly rewardKind: "gun" | "passive" | "active";
     },
   ): void {
+    const dropPos = this.findClearPickupPosition(room, chest.x, chest.y + 34);
     if (chest.rewardKind === "gun") {
       const owned = this.player.weapons.map((w) => w.gunId);
-      const gunId = pickLootGun(chest.rarity, owned, this.rng);
+      const gunId = pickLootGun(chest.rarity, owned, this.rng, this.unlockedGuns);
       this.pushRoomPickup(room, {
         id: this.allocId(),
         kind: "gun-drop",
-        x: chest.x,
-        y: chest.y + 34,
+        x: dropPos.x,
+        y: dropPos.y,
         vx: 0,
         vy: 0,
         value: 1,
@@ -3054,13 +5604,29 @@ export class GungeonSimulation {
         magnetized: false,
         ageSec: 0,
       });
+    } else if (chest.rewardKind === "active") {
+      const activeId = pickLootActive(chest.rarity, this.getOwnedActiveItemIds(), this.rng);
+      this.pushRoomPickup(room, {
+        id: this.allocId(),
+        kind: "active-drop",
+        x: dropPos.x,
+        y: dropPos.y,
+        vx: 0,
+        vy: 0,
+        value: 1,
+        activeItemId: activeId,
+        label: ACTIVE_ITEMS[activeId].name,
+        collected: false,
+        magnetized: false,
+        ageSec: 0,
+      });
     } else {
       const passiveId = pickLootPassive(chest.rarity, this.player.passives, this.rng);
       this.pushRoomPickup(room, {
         id: this.allocId(),
         kind: "passive-drop",
-        x: chest.x,
-        y: chest.y + 34,
+        x: dropPos.x,
+        y: dropPos.y,
         vx: 0,
         vy: 0,
         value: 1,
@@ -3178,50 +5744,97 @@ export class GungeonSimulation {
     return primary;
   }
 
-  private grantWeapon(gunId: GunId, equip: boolean, events?: SimEvent[]): void {
+  private grantWeapon(
+    gunId: GunId,
+    equip: boolean,
+    events?: SimEvent[],
+    preservedClip?: number,
+    preservedReserve?: number,
+  ): void {
     const def = GUNS[gunId];
     const existingIdx = this.player.weapons.findIndex((w) => w.gunId === gunId);
     const ammoBonus = this.hasPassive("disarming-personality");
+    const reserveCap = this.getGunReserveCap(gunId);
     if (existingIdx >= 0) {
       const slot = this.player.weapons[existingIdx];
       if (slot) {
-        slot.clip = def.clipSize;
+        slot.clip =
+          preservedClip !== undefined
+            ? clampScalar(Math.round(preservedClip), 0, def.clipSize)
+            : def.clipSize;
         if (!def.infiniteReserve) {
-          slot.reserve = ammoBonus ? Math.round(def.maxReserve * 1.1) : def.maxReserve;
+          slot.reserve =
+            preservedReserve !== undefined
+              ? clampScalar(Math.round(preservedReserve), 0, reserveCap)
+              : reserveCap;
         }
       }
-      if (equip) {
+      if (equip && existingIdx !== this.player.activeWeaponIndex) {
+        this.player.previousWeaponIndex = this.player.activeWeaponIndex;
         this.player.activeWeaponIndex = existingIdx;
       }
     } else {
-      this.player.weapons.push(this.createWeaponSlot(gunId, ammoBonus));
+      const newSlot = this.createWeaponSlot(gunId, ammoBonus);
+      if (preservedClip !== undefined) {
+        newSlot.clip = clampScalar(Math.round(preservedClip), 0, def.clipSize);
+      }
+      if (!def.infiniteReserve && preservedReserve !== undefined) {
+        newSlot.reserve = clampScalar(Math.round(preservedReserve), 0, reserveCap);
+      }
+      this.player.weapons.push(newSlot);
+      if (def.curseBonus) {
+        this.player.curse += def.curseBonus;
+      }
       if (equip) {
+        this.player.previousWeaponIndex = this.player.activeWeaponIndex;
         this.player.activeWeaponIndex = this.player.weapons.length - 1;
       }
       this.gotGunThisFloor = true;
     }
+    this.recordDiscovery("gun", gunId);
     this.player.isReloading = false;
+    this.player.chargeSec = 0;
+    this.player.emptyThrowChargeSec = 0;
     this.lastWeaponSwapSec = 1.8;
     this.lastWeaponSwapName = def.name;
-    this.showBanner(def.name.toUpperCase(), def.subtitle, CHEST_RARITY_COLORS[def.tier]);
+    this.showBanner(
+      def.name.toUpperCase(),
+      def.subtitle,
+      CHEST_RARITY_COLORS[def.tier],
+      "gun",
+      gunId,
+    );
     this.evaluateSynergies(events);
   }
 
-  private grantPassive(passiveId: PassiveId, events?: SimEvent[]): void {
+  private grantPassive(passiveId: PassiveId, events?: SimEvent[], bonusConsumed = false): void {
     const def = PASSIVES[passiveId];
     const alreadyHad = this.player.passives.includes(passiveId);
     if (!alreadyHad || passiveId === "master-round") {
       this.player.passives.push(passiveId);
+      if (def.curseBonus) {
+        this.player.curse += def.curseBonus;
+      }
     }
+    const oneTimeAlreadyConsumed =
+      bonusConsumed || (passiveId !== "master-round" && this.consumedPassiveBonuses.has(passiveId));
     if (passiveId === "heart-holster" || passiveId === "master-round") {
       this.player.maxHalfHearts += 2;
-      this.player.halfHearts = Math.min(this.player.maxHalfHearts, this.player.halfHearts + 2);
+      if (!oneTimeAlreadyConsumed) {
+        this.player.halfHearts = Math.min(this.player.maxHalfHearts, this.player.halfHearts + 2);
+      }
     } else if (passiveId === "armor-vest") {
-      this.player.armor += 2;
+      if (!oneTimeAlreadyConsumed) {
+        this.player.armor += 2;
+      }
     } else if (passiveId === "dog-sense" && !this.companion) {
       this.companion = this.createCompanionIfEligible();
     }
-    this.showBanner(def.name.toUpperCase(), def.subtitle, def.colorHex);
+    if (passiveId === "armor-vest" || passiveId === "heart-holster") {
+      this.consumedPassiveBonuses.add(passiveId);
+    }
+    this.recordDiscovery("passive", passiveId);
+    this.showBanner(def.name.toUpperCase(), def.subtitle, def.colorHex, "passive", passiveId);
     this.evaluateSynergies(events);
   }
 
@@ -3230,7 +5843,6 @@ export class GungeonSimulation {
     const def = ACTIVE_ITEMS[itemId];
     const maxSlots = p.gungeoneerId === "pilot" ? 2 : 1;
 
-    // Remove any consumed single-use items before inserting
     for (let i = p.activeItems.length - 1; i >= 0; i -= 1) {
       const cur = p.activeItems[i];
       if (cur?.consumed) {
@@ -3252,7 +5864,8 @@ export class GungeonSimulation {
         existing.consumed = false;
       }
       p.activeItemIndex = existingIdx;
-      this.showBanner(def.name.toUpperCase(), def.subtitle, def.colorHex);
+      this.recordDiscovery("active", itemId);
+      this.showBanner(def.name.toUpperCase(), def.subtitle, def.colorHex, "active", itemId);
       return;
     }
 
@@ -3264,9 +5877,12 @@ export class GungeonSimulation {
       p.activeItems.push(newSlot);
       p.activeItemIndex = p.activeItems.length - 1;
     } else {
-      // Drop replaced active item on floor with its current charge preserved
       const replaced = p.activeItems[p.activeItemIndex];
       if (replaced && !replaced.consumed) {
+        const replacedDef = ACTIVE_ITEMS[replaced.itemId];
+        if (replacedDef.curseBonus) {
+          p.curse = Math.max(0, p.curse - replacedDef.curseBonus);
+        }
         const room = this.getCurrentRoom();
         const dropPos = this.findClearPickupPosition(room, p.x, p.y + 24);
         this.pushRoomPickup(room, {
@@ -3279,7 +5895,7 @@ export class GungeonSimulation {
           value: 1,
           activeItemId: replaced.itemId,
           activeCharge: replaced.chargeCurrent,
-          label: ACTIVE_ITEMS[replaced.itemId].name,
+          label: replacedDef.name,
           collected: false,
           magnetized: false,
           ageSec: 0,
@@ -3287,7 +5903,11 @@ export class GungeonSimulation {
       }
       p.activeItems[p.activeItemIndex] = newSlot;
     }
-    this.showBanner(def.name.toUpperCase(), def.subtitle, def.colorHex);
+    if (def.curseBonus) {
+      p.curse += def.curseBonus;
+    }
+    this.recordDiscovery("active", itemId);
+    this.showBanner(def.name.toUpperCase(), def.subtitle, def.colorHex, "active", itemId);
   }
 
   private evaluateSynergies(events?: SimEvent[]): void {
@@ -3313,19 +5933,43 @@ export class GungeonSimulation {
         continue;
       }
       p.activeSynergies.push(syn.id);
-      this.showBanner(`SYNERGY: ${syn.name.toUpperCase()}`, syn.subtitle, "#FACC15");
+      this.showBanner(
+        `SYNERGY: ${syn.name.toUpperCase()}`,
+        syn.subtitle,
+        "#38BDF8",
+        "synergy",
+        syn.id,
+      );
       const ev: SimEvent = { type: "synergy-unlock", synergyId: syn.id, name: syn.name };
       const popEv: SimEvent = {
         type: "world-popup",
         text: `SYNERGY: ${syn.name.toUpperCase()}!`,
         x: p.x,
         y: p.y - 34,
-        colorHex: "#FACC15",
+        colorHex: "#38BDF8",
       };
       if (events) {
         events.push(ev, popEv);
       } else {
         this.pendingEvents.push(ev, popEv);
+      }
+    }
+  }
+
+  private reevaluateSynergiesAfterDrop(): void {
+    const p = this.player;
+    for (let i = p.activeSynergies.length - 1; i >= 0; i -= 1) {
+      const synId = p.activeSynergies[i];
+      const def = SYNERGIES.find((s) => s.id === synId);
+      if (!def) {
+        p.activeSynergies.splice(i, 1);
+        continue;
+      }
+      const hasGun =
+        def.requiredGun === undefined || p.weapons.some((w) => w.gunId === def.requiredGun);
+      const hasPassives = def.requiredPassives.every((pid) => p.passives.includes(pid));
+      if (!hasGun || !hasPassives) {
+        p.activeSynergies.splice(i, 1);
       }
     }
   }
@@ -3363,9 +6007,9 @@ export class GungeonSimulation {
         const dist = Math.hypot(dx, dy);
         if (dist <= radius) {
           enemy.stunSec = Math.max(enemy.stunSec, BLANK_STUN_SEC);
-          // Cancel enemy attack telegraphs cleanly
           enemy.telegraphSec = 0;
           enemy.telegraphDurationSec = 0;
+          enemy.sniperSightActive = false;
           if (dist > 0.1) {
             const knock = enemy.isBoss ? 14 : 38;
             this.moveEntityWithObstacles(
@@ -3374,14 +6018,14 @@ export class GungeonSimulation {
               (dx / dist) * knock,
               (dy / dist) * knock,
               room,
-              !this.enemyFlies(enemy),
+              !isEnemyFlying(enemy.kind),
             );
           }
         }
       }
     }
 
-    // Blank shockwave reveals & cracks open Secret Wall!
+    // Blank shockwave opens Secret Walls into enterable Secret Rooms!
     if (room.secretWall && !room.secretWall.opened && radius >= 200) {
       const dx = room.secretWall.x - x;
       const dy = room.secretWall.y - y;
@@ -3398,8 +6042,28 @@ export class GungeonSimulation {
       ageSec: 0,
       durationSec: BLANK_DURATION_SEC,
     });
+    this.hitstopSec = Math.max(this.hitstopSec, 0.04);
     this.screenShake = Math.max(this.screenShake, 9);
     events.push({ type: "blank-blast", x, y });
+  }
+
+  private crackSecretWall(
+    wall: NonNullable<RoomData["secretWall"]>,
+    damage: number,
+    events: SimEvent[],
+  ): void {
+    wall.hp = Math.max(0, wall.hp - damage);
+    if (!wall.revealed) {
+      wall.revealed = true;
+      this.roomRevision += 1;
+      events.push({
+        type: "world-popup",
+        text: "CRACKED WALL! (USE BLANK)",
+        x: wall.x,
+        y: wall.y,
+        colorHex: "#FDE047",
+      });
+    }
   }
 
   private openSecretWall(room: RoomData, events: SimEvent[]): void {
@@ -3412,14 +6076,25 @@ export class GungeonSimulation {
     wall.opened = true;
     this.roomRevision += 1;
 
-    // Spawn secret reward stash cleanly inside the room just in front of the opened alcove
     const normal = getDirectionNormal(wall.dir);
-    // Inward vector points opposite the wall direction
+    this.pushRoomDecal(room, "scorch", wall.x - normal.nx * 18, wall.y - normal.ny * 18, 1.2);
+    events.push({ type: "secret-open", x: wall.x, y: wall.y });
+
+    if (room.secretTargetRoomId !== undefined) {
+      events.push({
+        type: "world-popup",
+        text: "SECRET ROOM OPENED!",
+        x: wall.x - normal.nx * 36,
+        y: wall.y - normal.ny * 36,
+        colorHex: "#FACC15",
+      });
+      return;
+    }
+
+    // Fallback stash when opened in a room without an attached Secret Room
     const inX = wall.x - normal.nx * 54;
     const inY = wall.y - normal.ny * 54;
     const stashCenter = this.findClearPickupPosition(room, inX, inY);
-
-    this.pushRoomDecal(room, "scorch", wall.x - normal.nx * 18, wall.y - normal.ny * 18, 1.2);
     this.pushRoomPickup(room, {
       id: this.allocId(),
       kind: "armor",
@@ -3475,8 +6150,6 @@ export class GungeonSimulation {
       magnetized: false,
       ageSec: 0,
     });
-
-    events.push({ type: "secret-open", x: wall.x, y: wall.y });
     events.push({
       type: "world-popup",
       text: "SECRET STASH FOUND!",
@@ -3503,6 +6176,36 @@ export class GungeonSimulation {
     }
   }
 
+  private isDoorTriggered(
+    room: RoomData,
+    dir: Direction,
+    px: number,
+    py: number,
+    cx: number,
+    cy: number,
+  ): boolean {
+    if (dir === "north") {
+      return (
+        Math.abs(px - cx) <= DOOR_TRIGGER_HALF_WIDTH && py <= WALL_MARGIN_TOP + DOOR_TRIGGER_DEPTH
+      );
+    }
+    if (dir === "south") {
+      return (
+        Math.abs(px - cx) <= DOOR_TRIGGER_HALF_WIDTH &&
+        py >= room.height - WALL_MARGIN_BOTTOM - DOOR_TRIGGER_DEPTH
+      );
+    }
+    if (dir === "west") {
+      return (
+        Math.abs(py - cy) <= DOOR_TRIGGER_HALF_WIDTH && px <= WALL_MARGIN_X + DOOR_TRIGGER_DEPTH
+      );
+    }
+    return (
+      Math.abs(py - cy) <= DOOR_TRIGGER_HALF_WIDTH &&
+      px >= room.width - WALL_MARGIN_X - DOOR_TRIGGER_DEPTH
+    );
+  }
+
   private stepDoorTransitions(events: SimEvent[]): void {
     const room = this.getCurrentRoom();
     if (room.locked || this.doorCooldownSec > 0) {
@@ -3511,29 +6214,18 @@ export class GungeonSimulation {
     const p = this.player;
     const cx = room.width * 0.5;
     const cy = (WALL_MARGIN_TOP + (room.height - WALL_MARGIN_BOTTOM)) * 0.5;
-    for (const door of room.doors) {
-      let triggered: boolean;
-      if (door.dir === "north") {
-        triggered =
-          Math.abs(p.x - cx) <= DOOR_TRIGGER_HALF_WIDTH &&
-          p.y <= WALL_MARGIN_TOP + DOOR_TRIGGER_DEPTH;
-      } else if (door.dir === "south") {
-        triggered =
-          Math.abs(p.x - cx) <= DOOR_TRIGGER_HALF_WIDTH &&
-          p.y >= room.height - WALL_MARGIN_BOTTOM - DOOR_TRIGGER_DEPTH;
-      } else if (door.dir === "west") {
-        triggered =
-          Math.abs(p.y - cy) <= DOOR_TRIGGER_HALF_WIDTH &&
-          p.x <= WALL_MARGIN_X + DOOR_TRIGGER_DEPTH;
-      } else {
-        triggered =
-          Math.abs(p.y - cy) <= DOOR_TRIGGER_HALF_WIDTH &&
-          p.x >= room.width - WALL_MARGIN_X - DOOR_TRIGGER_DEPTH;
-      }
 
-      if (triggered) {
+    for (const door of room.doors) {
+      if (this.isDoorTriggered(room, door.dir, p.x, p.y, cx, cy)) {
         this.enterRoom(door.targetRoomId, oppositeDirection(door.dir), events);
         return;
+      }
+    }
+
+    // Enterable Secret Room doorway once blasted open!
+    if (room.secretWall && room.secretWall.opened && room.secretTargetRoomId !== undefined) {
+      if (this.isDoorTriggered(room, room.secretWall.dir, p.x, p.y, cx, cy)) {
+        this.enterRoom(room.secretTargetRoomId, oppositeDirection(room.secretWall.dir), events);
       }
     }
   }
@@ -3543,9 +6235,11 @@ export class GungeonSimulation {
     if (!target) {
       return;
     }
+    this.settleInFlightThrownGuns(this.getCurrentRoom());
     this.currentRoomId = target.id;
     target.visited = true;
     this.clearRoomTransients();
+    this.flowField.invalidate();
 
     const spawn = getRoomSpawnAfterDoor(target, enteredDoorDir);
     this.player.x = spawn.x;
@@ -3554,6 +6248,7 @@ export class GungeonSimulation {
     this.player.safeY = spawn.y;
     this.player.isRolling = false;
     this.player.tableSliding = false;
+    this.player.chaffStealReady = false;
     this.doorCooldownSec = DOOR_TRANSITION_COOLDOWN_SEC;
     this.repositionCompanionNearPlayer(target);
     this.roomRevision += 1;
@@ -3568,12 +6263,20 @@ export class GungeonSimulation {
       this.spawnChamberBoss(target);
       const intro = this.getChamberBossIntro();
       this.bossIntroKind = intro.kind;
+      this.bossIntroEncounter = intro.encounter;
       this.bossIntroTitle = intro.title;
       this.bossIntroSubtitle = intro.subtitle;
+      this.bossIntroQuote = intro.quote;
       this.bossIntroTimerSec = BOSS_INTRO_DURATION_SEC;
       this.phase = "boss-intro";
       events.push({ type: "room-lock" });
-      events.push({ type: "boss-intro", title: intro.title, subtitle: intro.subtitle });
+      events.push({
+        type: "boss-intro",
+        title: intro.title,
+        subtitle: intro.subtitle,
+        quote: intro.quote,
+        bossEncounter: intro.encounter,
+      });
       this.roomRevision += 1;
     } else {
       this.onEnterNonCombatRoomHooks(target, events);
@@ -3581,13 +6284,36 @@ export class GungeonSimulation {
   }
 
   private onEnterNonCombatRoomHooks(room: RoomData, events: SimEvent[]): void {
-    if (room.kind === "shop" && !this.belloShopClosed) {
-      this.belloSpeechText = "We aim to please!";
-      this.belloSpeechTimerSec = 2.6;
-      events.push({ type: "bello-speak", text: this.belloSpeechText, angry: false });
+    if (room.kind === "shop") {
+      if (!this.belloShopClosed) {
+        this.belloSpeechText = "We aim to please!";
+        this.belloSpeechTimerSec = 2.6;
+        events.push({ type: "bello-speak", text: this.belloSpeechText, angry: false });
+      } else {
+        this.belloRetaliationTimerSec = 0.7;
+      }
+    }
+    if (room.kind === "npc" && room.npcs.length > 0) {
+      const npc = room.npcs[0];
+      if (npc) {
+        npc.speechText = NPCS[npc.kind].greeting;
+        npc.speechTimerSec = 3.2;
+      }
     }
     if (this.companion) {
-      if (room.secretWall && !room.secretWall.opened) {
+      const hasHiddenMimic = room.chests.some(
+        (c) => !c.opened && !c.broken && c.isMimic && !c.mimicRevealed,
+      );
+      if (hasHiddenMimic) {
+        this.companion.barkTimerSec = 1.6;
+        events.push({
+          type: "world-popup",
+          text: "GRRR! (CHEST MIMIC!)",
+          x: this.companion.x,
+          y: this.companion.y - 20,
+          colorHex: "#EF4444",
+        });
+      } else if (room.secretWall && !room.secretWall.opened) {
         this.companion.barkTimerSec = 1.4;
         events.push({
           type: "world-popup",
@@ -3596,42 +6322,35 @@ export class GungeonSimulation {
           y: this.companion.y - 20,
           colorHex: "#FDE047",
         });
-      } else if (room.chests.some((c) => !c.opened && !c.broken)) {
-        this.companion.barkTimerSec = 1.0;
       }
     }
   }
 
-  private getChamberBossIntro(overrideKind?: BossKind): {
+  private getChamberBossIntro(override?: BossKind | BossEncounterId): {
+    readonly encounter: BossEncounterId;
     readonly kind: BossKind;
     readonly title: string;
     readonly subtitle: string;
+    readonly quote: string;
   } {
-    const kind: BossKind =
-      overrideKind ??
-      (this.floor.chamber === 1
-        ? "bullet-king"
-        : this.floor.chamber === 2
-          ? "trigger-smiley"
-          : "gatling-gull");
-    if (kind === "bullet-king") {
-      return {
-        kind: "bullet-king",
-        title: BOSSES["bullet-king"].name,
-        subtitle: BOSSES["bullet-king"].subtitle,
-      };
+    let encounterId: BossEncounterId = this.floor.bossEncounter;
+    let kindOverride: BossKind | null = null;
+    if (override !== undefined) {
+      if (isBossEncounterId(override)) {
+        encounterId = override;
+      } else {
+        encounterId = BOSSES[override].encounterId;
+        kindOverride = override;
+      }
     }
-    if (kind === "trigger-smiley" || kind === "trigger-shades") {
-      return {
-        kind,
-        title: "TRIGGER TWINS",
-        subtitle: BOSSES["trigger-smiley"].subtitle,
-      };
-    }
+    const enc = BOSS_ENCOUNTERS[encounterId];
+    const primaryKind = kindOverride ?? enc.bosses[0] ?? "bullet-king";
     return {
-      kind: "gatling-gull",
-      title: BOSSES["gatling-gull"].name,
-      subtitle: BOSSES["gatling-gull"].subtitle,
+      encounter: enc.id,
+      kind: primaryKind,
+      title: enc.title,
+      subtitle: enc.subtitle,
+      quote: enc.quote,
     };
   }
 
@@ -3640,7 +6359,7 @@ export class GungeonSimulation {
     room.enemiesSpawned = true;
     room.waveIndex = 1;
     room.waveCount = Math.max(2, room.waveCount);
-    const wave1Count = 2 + this.floor.chamber;
+    const wave1Count = Math.min(6, 2 + this.floor.chamber);
     this.queueCombatWaveSigils(room, wave1Count);
   }
 
@@ -3654,6 +6373,14 @@ export class GungeonSimulation {
     }
   }
 
+  private shouldSpawnJammed(): boolean {
+    if (this.player.curse <= 0) {
+      return false;
+    }
+    const chance = Math.min(0.45, this.player.curse * 0.05);
+    return this.rng() < chance;
+  }
+
   private stepSummonSigils(dt: number): void {
     if (this.summonSigils.length === 0) {
       return;
@@ -3665,7 +6392,11 @@ export class GungeonSimulation {
       sigil.timerSec += dt;
       if (sigil.timerSec >= sigil.durationSec) {
         sigil.alive = false;
-        this.pushEnemy(this.createEnemyEntity(sigil.kind, false, sigil.x, sigil.y));
+        this.pushEnemy(
+          this.createEnemyEntity(sigil.kind, false, sigil.x, sigil.y, {
+            jammed: this.shouldSpawnJammed(),
+          }),
+        );
       }
     }
     this.compactSummonSigils();
@@ -3690,28 +6421,26 @@ export class GungeonSimulation {
     }
     if (aliveCount <= 1) {
       room.waveIndex += 1;
-      const wave2Count = 2 + this.floor.chamber;
+      const wave2Count = Math.min(6, 2 + this.floor.chamber);
       this.queueCombatWaveSigils(room, wave2Count);
     }
   }
 
-  private spawnChamberBoss(room: RoomData): void {
-    room.locked = true;
-    room.enemiesSpawned = true;
-    const cx = room.width * 0.5;
-    const cy = room.height * 0.45;
-    if (this.floor.chamber === 1) {
-      // Bullet King index 0 + loyal passive Chancellor minion beside the throne
-      this.pushEnemy(this.createEnemyEntity("bullet-king", true, cx, cy));
-      const chancellor = this.createEnemyEntity("chancellor", false, cx + 68, cy + 16);
-      chancellor.hostile = false;
-      this.pushEnemy(chancellor);
-    } else if (this.floor.chamber === 2) {
-      this.pushEnemy(this.createEnemyEntity("trigger-smiley", true, cx - 110, cy));
-      this.pushEnemy(this.createEnemyEntity("trigger-shades", true, cx + 110, cy));
-    } else {
-      this.pushEnemy(this.createEnemyEntity("gatling-gull", true, cx, cy));
-    }
+  private syncAiContext(room: RoomData, dt: number, events: SimEvent[]): void {
+    this.currentStepEvents = events;
+    this.aiContext.room = room;
+    this.aiContext.player = this.player;
+    this.aiContext.enemies = this.enemies;
+    this.aiContext.projectiles = this.projectiles;
+    this.aiContext.chamber = this.floor.chamber;
+    this.aiContext.dtSec = dt;
+    this.aiContext.rng = this.rng;
+  }
+
+  private spawnChamberBoss(room: RoomData, encounterOverride?: BossEncounterId): void {
+    const encounter = encounterOverride ?? this.floor.bossEncounter;
+    this.syncAiContext(room, 0, this.pendingEvents);
+    spawnBossEncounter(encounter, this.floor.chamber, room, this.aiContext);
   }
 
   private findSafeEnemySpawn(
@@ -3749,9 +6478,13 @@ export class GungeonSimulation {
     isBoss: boolean,
     x: number,
     y: number,
+    opts?: { readonly hostile?: boolean; readonly jammed?: boolean },
   ): EnemyState {
+    const jammed = opts?.jammed === true;
+    const hostile = opts?.hostile !== false;
     if (isBoss) {
       const def = BOSSES[kind as BossKind];
+      const maxHp = jammed ? Math.round(def.maxHp * 1.45) : def.maxHp;
       return {
         id: this.allocId(),
         kind,
@@ -3761,8 +6494,8 @@ export class GungeonSimulation {
         vx: 0,
         vy: 0,
         radius: def.radius,
-        hp: def.maxHp,
-        maxHp: def.maxHp,
+        hp: maxHp,
+        maxHp,
         facingX: -1,
         aimAngle: Math.PI,
         stateTimer: 0,
@@ -3777,17 +6510,34 @@ export class GungeonSimulation {
         dodgeDirY: 0,
         burnSec: 0,
         poisonSec: 0,
-        hostile: true,
+        hostile,
         hitFlashSec: 0,
         stunSec: 0,
         enraged: false,
         alive: true,
         animTime: 0,
+        jammed,
+        chillSec: 0,
+        airborneSec: 0,
+        airborneDurationSec: 0,
+        leapStartX: x,
+        leapStartY: y,
+        leapTargetX: x,
+        leapTargetY: y,
+        shellClosed: false,
+        skullReviveSec: 0,
+        phase: 1,
+        darknessSec: 0,
+        petrifyFlashSec: 0,
+        sniperSightX: x,
+        sniperSightY: y,
+        sniperSightActive: false,
+        heartExposedSec: 0,
       };
     }
     const def = ENEMIES[kind as EnemyKind];
-    const hpScale = 1 + (this.floor.chamber - 1) * 0.15;
-    const maxHp = Math.round(def.maxHp * hpScale);
+    const hpScale = 1 + (this.floor.chamber - 1) * 0.14;
+    const maxHp = Math.round(def.maxHp * hpScale * (jammed ? 2.5 : 1.0));
     return {
       id: this.allocId(),
       kind,
@@ -3813,12 +6563,29 @@ export class GungeonSimulation {
       dodgeDirY: 0,
       burnSec: 0,
       poisonSec: 0,
-      hostile: true,
+      hostile,
       hitFlashSec: 0,
       stunSec: 0,
       enraged: false,
       alive: true,
       animTime: this.rng() * 1.5,
+      jammed,
+      chillSec: 0,
+      airborneSec: 0,
+      airborneDurationSec: 0,
+      leapStartX: x,
+      leapStartY: y,
+      leapTargetX: x,
+      leapTargetY: y,
+      shellClosed: kind === "lead-maiden",
+      skullReviveSec: 0,
+      phase: 1,
+      darknessSec: 0,
+      petrifyFlashSec: 0,
+      sniperSightX: x,
+      sniperSightY: y,
+      sniperSightActive: false,
+      heartExposedSec: 0,
     };
   }
 
@@ -3852,6 +6619,12 @@ export class GungeonSimulation {
     const room = this.getCurrentRoom();
     const p = this.player;
     const enemyCount = this.enemies.length;
+    if (enemyCount === 0) {
+      return;
+    }
+
+    this.flowField.rebuild(room, p.x, p.y);
+    this.syncAiContext(room, dt, events);
 
     for (let i = 0; i < enemyCount; i += 1) {
       const enemy = this.enemies[i];
@@ -3860,21 +6633,18 @@ export class GungeonSimulation {
       }
       enemy.animTime += dt;
       enemy.hitFlashSec = Math.max(0, enemy.hitFlashSec - dt);
+      enemy.chillSec = Math.max(0, enemy.chillSec - dt);
 
-      // Burn & Poison DoT ticks
+      // Burn & Poison DoT ticks (routed through damageEnemy for invuln/shell/DPS-cap/Shelleton safety)
       if (enemy.burnSec > 0) {
         enemy.burnSec = Math.max(0, enemy.burnSec - dt);
-        enemy.hp -= ENEMY_BURN_DPS * dt;
-        if (enemy.hp <= 0) {
-          this.killEnemy(enemy, events);
+        if (!this.damageEnemy(enemy, ENEMY_BURN_DPS * dt, 0, 0, events, 0, true)) {
           continue;
         }
       }
       if (enemy.poisonSec > 0) {
         enemy.poisonSec = Math.max(0, enemy.poisonSec - dt);
-        enemy.hp -= ENEMY_POISON_DPS * dt;
-        if (enemy.hp <= 0) {
-          this.killEnemy(enemy, events);
+        if (!this.damageEnemy(enemy, ENEMY_POISON_DPS * dt, 0, 0, events, 0, true)) {
           continue;
         }
       }
@@ -3886,19 +6656,39 @@ export class GungeonSimulation {
 
       const dx = p.x - enemy.x;
       const dy = p.y - enemy.y;
-      const dist = Math.hypot(dx, dy) || 1;
-      enemy.aimAngle = Math.atan2(dy, dx);
-      enemy.facingX = dx < 0 ? -1 : 1;
+      const aimLocked = enemy.telegraphSec > 0 && enemy.telegraphSec <= TELEGRAPH_AIM_LOCK_SEC;
+      if (!aimLocked) {
+        enemy.aimAngle = Math.atan2(dy, dx);
+        enemy.facingX = dx < 0 ? -1 : 1;
+      }
       enemy.stateTimer += dt;
 
       if (enemy.isBoss) {
-        this.stepBossBehavior(enemy, dt, dx, dy, dist, room, events);
+        stepBossEnemy(enemy, this.aiContext);
       } else {
-        this.stepRegularEnemyBehavior(enemy, dt, dx, dy, dist, room, events);
+        stepRegularEnemy(enemy, i, this.aiContext);
       }
 
-      // Contact damage check using post-movement distance (passive Chancellor does NOT deal contact damage)
-      if (enemy.hostile && !this.isPlayerAirborne() && p.leadSkinSec <= 0) {
+      if (!this.isPlaying()) {
+        return;
+      }
+
+      if (!this.isEnemyAlive(enemy)) {
+        // Handle Pinhead self-destruct corpse & kill accounting cleanly
+        if (enemy.kind === "pinhead") {
+          this.kills += 1;
+          this.pushRoomCorpse(room, enemy, -enemy.facingX, 0);
+        }
+        continue;
+      }
+
+      // Contact damage check (honors dealsContactDamage: excludes passive Chancellor, Rubber Kin, airborne bosses, skull)
+      if (
+        dealsContactDamage(enemy) &&
+        !this.isPlayerAirborne() &&
+        p.leadSkinSec <= 0 &&
+        p.pitFallSec <= 0
+      ) {
         const contactDx = p.x - enemy.x;
         const contactDy = p.y - enemy.y;
         const contactR = enemy.radius + PLAYER_RADIUS - 2;
@@ -3906,7 +6696,7 @@ export class GungeonSimulation {
           const killerName = enemy.isBoss
             ? BOSSES[enemy.kind as BossKind].name
             : ENEMIES[enemy.kind as EnemyKind].name;
-          this.damagePlayer(killerName, events, PLAYER_HIT_INVULN_SEC);
+          this.damagePlayer(killerName, events, PLAYER_HIT_INVULN_SEC, enemy.jammed);
           if (this.phase !== "playing") {
             return;
           }
@@ -3915,438 +6705,16 @@ export class GungeonSimulation {
     }
   }
 
-  private stepRegularEnemyBehavior(
-    enemy: EnemyState,
-    dt: number,
-    dx: number,
-    dy: number,
-    dist: number,
-    room: RoomData,
-    events: SimEvent[],
-  ): void {
-    const kind = enemy.kind as EnemyKind;
-    const def = ENEMIES[kind];
-
-    // Passive Chancellor orbits nervously near Bullet King until provoked
-    if (kind === "chancellor" && !enemy.hostile) {
-      let king: EnemyState | undefined;
-      for (let i = 0; i < this.enemies.length; i += 1) {
-        const cand = this.enemies[i];
-        if (cand && cand.alive && cand.kind === "bullet-king") {
-          king = cand;
-          break;
-        }
-      }
-      if (king) {
-        const orbitAngle = enemy.stateTimer * 1.4;
-        const tx = king.x + Math.cos(orbitAngle) * 66;
-        const ty = king.y + Math.sin(orbitAngle) * 52;
-        const cdx = tx - enemy.x;
-        const cdy = ty - enemy.y;
-        const cdist = Math.hypot(cdx, cdy) || 1;
-        enemy.vx = (cdx / cdist) * (def.speed * 0.65);
-        enemy.vy = (cdy / cdist) * (def.speed * 0.65);
-        this.moveEntityWithObstacles(enemy, enemy.radius, enemy.vx * dt, enemy.vy * dt, room, true);
-      }
-      return;
-    }
-
-    // Gun Cultist active dodge roll
-    if (kind === "gun-cultist") {
-      if (enemy.dodgeRollSec > 0) {
-        enemy.dodgeRollSec = Math.max(0, enemy.dodgeRollSec - dt);
-        enemy.vx = enemy.dodgeDirX * 260;
-        enemy.vy = enemy.dodgeDirY * 260;
-        this.moveEntityWithObstacles(enemy, enemy.radius, enemy.vx * dt, enemy.vy * dt, room, true);
-        return;
-      }
-      // Reactively dodge incoming player projectiles
-      if (enemy.stateTimer > 0.9) {
-        for (const proj of this.projectiles) {
-          if (!proj.alive || proj.owner !== "player") {
-            continue;
-          }
-          const pdx = enemy.x - proj.x;
-          const pdy = enemy.y - proj.y;
-          const pdSq = pdx * pdx + pdy * pdy;
-          if (pdSq < 78 * 78 && pdx * proj.vx + pdy * proj.vy > 0) {
-            const pSpeed = Math.hypot(proj.vx, proj.vy) || 1;
-            const perpSign = this.rng() < 0.5 ? 1 : -1;
-            enemy.dodgeDirX = (-proj.vy / pSpeed) * perpSign;
-            enemy.dodgeDirY = (proj.vx / pSpeed) * perpSign;
-            enemy.dodgeRollSec = 0.36;
-            enemy.stateTimer = 0;
-            return;
-          }
-        }
-      }
-    }
-
-    // Bullat kamikaze charge execution (re-uses dodgeRollSec as active charge dash timer)
-    if (kind === "bullet-bat" && enemy.dodgeRollSec > 0) {
-      enemy.dodgeRollSec = Math.max(0, enemy.dodgeRollSec - dt);
-      const chargeSpeed = def.speed * 2.4;
-      enemy.vx = enemy.chargeDirX * chargeSpeed;
-      enemy.vy = enemy.chargeDirY * chargeSpeed;
-      this.moveEntityWithObstacles(enemy, enemy.radius, enemy.vx * dt, enemy.vy * dt, room, false);
-      return;
-    }
-
-    // Standard movement (slows slightly during telegraph windup for readable silhouette)
-    const moveScale = enemy.telegraphSec > 0 ? 0.35 : 1.0;
-    const nx = dx / dist;
-    const ny = dy / dist;
-    const strafe = Math.sin(enemy.stateTimer * 2.1 + enemy.id) * 0.55;
-    let moveX = -ny * strafe;
-    let moveY = nx * strafe;
-    if (dist > def.preferredRange + 24) {
-      moveX += nx;
-      moveY += ny;
-    } else if (dist < def.preferredRange - 36) {
-      moveX -= nx * 0.7;
-      moveY -= ny * 0.7;
-    }
-    const mag = Math.hypot(moveX, moveY) || 1;
-    enemy.vx = (moveX / mag) * def.speed * moveScale;
-    enemy.vy = (moveY / mag) * def.speed * moveScale;
-    this.moveEntityWithObstacles(
-      enemy,
-      enemy.radius,
-      enemy.vx * dt,
-      enemy.vy * dt,
-      room,
-      !this.enemyFlies(enemy),
-    );
-
-    // Telegraph & Attack state machine
-    if (enemy.telegraphSec > 0) {
-      enemy.telegraphSec -= dt;
-      if (enemy.telegraphSec <= 0) {
-        enemy.telegraphSec = 0;
-        enemy.telegraphDurationSec = 0;
-        enemy.attackCooldown = def.attackCooldown * (0.85 + this.rng() * 0.3);
-        this.fireEnemyPattern(enemy, kind, room, events);
-      }
-      return;
-    }
-
-    enemy.attackCooldown -= dt;
-    if (enemy.attackCooldown <= 0) {
-      const dur = getTelegraphDuration(kind, false);
-      enemy.telegraphSec = dur;
-      enemy.telegraphDurationSec = dur;
-      enemy.chargeDirX = nx;
-      enemy.chargeDirY = ny;
-    }
-  }
-
-  private fireEnemyPattern(
-    enemy: EnemyState,
-    kind: EnemyKind,
-    room: RoomData,
-    events: SimEvent[],
-  ): void {
-    const angle = enemy.aimAngle;
-    switch (kind) {
-      case "bullet-kin":
-        this.spawnEnemyBullet(enemy.x, enemy.y, angle, 240, 6, "enemy-red");
-        break;
-      case "red-shotgun":
-        this.spawnEnemySpread(enemy.x, enemy.y, angle, 5, 0.52, 225, 6, "enemy-red");
-        break;
-      case "blue-shotgun":
-        this.spawnEnemySpread(enemy.x, enemy.y, angle, 6, 0.64, 215, 6, "enemy-orange");
-        break;
-      case "bullet-bat":
-        // Sparkle-charged kamikaze lunge + twin wing shots
-        enemy.dodgeRollSec = 0.42;
-        this.spawnEnemySpread(enemy.x, enemy.y, angle, 2, 0.24, 275, 5.5, "enemy-red");
-        break;
-      case "bookllet": {
-        // Wall-checked 5-bullet letter/plus formation so shots never spawn inside walls or pillars
-        for (const [ox, oy] of BOOKLLET_OFFSETS) {
-          const bx = enemy.x + ox;
-          const by = enemy.y + oy;
-          if (isCircleClearOfRoomObstacles(room, bx, by, 6)) {
-            this.spawnEnemyBullet(bx, by, angle, 230, 6, "enemy-magenta");
-          } else {
-            const safe = clampToRoomInterior(room, enemy.x, enemy.y, 6);
-            this.spawnEnemyBullet(safe.x, safe.y, angle, 230, 6, "enemy-magenta");
-          }
-        }
-        break;
-      }
-      case "blobulon":
-        this.spawnEnemySpread(enemy.x, enemy.y, angle, 3, 0.48, 185, 6.5, "enemy-orange");
-        break;
-      case "mini-blobulon":
-        this.spawnEnemyBullet(enemy.x, enemy.y, angle, 195, 5.5, "enemy-orange");
-        break;
-      case "gun-nut":
-        // Authentic 15-bullet 90-degree (PI/2) crescent sword wave: 9 outer + 6 inner staggered
-        this.spawnEnemySpread(enemy.x, enemy.y, angle, 9, Math.PI * 0.5, 220, 6.5, "enemy-orange");
-        this.spawnEnemySpread(enemy.x, enemy.y, angle, 6, Math.PI * 0.36, 190, 6, "enemy-red");
-        break;
-      case "gun-cultist":
-        this.spawnEnemyBullet(enemy.x, enemy.y, angle - 0.08, 285, 6, "enemy-magenta");
-        this.spawnEnemyBullet(enemy.x, enemy.y, angle, 305, 6, "enemy-magenta");
-        this.spawnEnemyBullet(enemy.x, enemy.y, angle + 0.08, 285, 6, "enemy-magenta");
-        break;
-      case "chancellor":
-        this.spawnEnemySpread(enemy.x, enemy.y, angle, 3, 0.35, 250, 6, "enemy-orange");
-        break;
-    }
-    events.push({ type: "enemy-fire", x: enemy.x, y: enemy.y, aimAngle: angle });
-  }
-
-  private stepBossBehavior(
-    boss: EnemyState,
-    dt: number,
-    dx: number,
-    dy: number,
-    dist: number,
-    room: RoomData,
-    events: SimEvent[],
-  ): void {
-    const kind = boss.kind as BossKind;
-    const def = BOSSES[kind];
-    const rageMult = boss.enraged ? 1.32 : 1.0;
-
-    // Gentle pursuit + orbit so bosses stay centered & readable
-    const nx = dx / dist;
-    const ny = dy / dist;
-    const orbit = Math.sin(boss.stateTimer * 1.3 + boss.id) * 0.65;
-    const moveScale = boss.telegraphSec > 0 ? 0.45 : 1.0;
-    const moveX = (dist > 180 ? nx : -nx * 0.3) - ny * orbit;
-    const moveY = (dist > 180 ? ny : -ny * 0.3) + nx * orbit;
-    const mag = Math.hypot(moveX, moveY) || 1;
-    boss.vx = (moveX / mag) * def.speed * rageMult * moveScale;
-    boss.vy = (moveY / mag) * def.speed * rageMult * moveScale;
-    this.moveEntityWithObstacles(boss, boss.radius, boss.vx * dt, boss.vy * dt, room, true);
-
-    if (boss.telegraphSec > 0) {
-      boss.telegraphSec -= dt;
-      if (boss.telegraphSec <= 0) {
-        boss.telegraphSec = 0;
-        boss.telegraphDurationSec = 0;
-        const pattern = boss.attackIndex;
-        boss.attackIndex += 1;
-        boss.attackCooldown = (def.attackCooldown / rageMult) * (0.9 + this.rng() * 0.2);
-        this.fireBossPattern(boss, kind, pattern, room, events);
-      }
-      return;
-    }
-
-    boss.attackCooldown -= dt;
-    if (boss.attackCooldown <= 0) {
-      const dur = getTelegraphDuration(kind, true);
-      boss.telegraphSec = dur;
-      boss.telegraphDurationSec = dur;
-    }
-  }
-
-  private fireBossPattern(
-    boss: EnemyState,
-    kind: BossKind,
-    pattern: number,
-    room: RoomData,
-    events: SimEvent[],
-  ): void {
-    if (kind === "bullet-king") {
-      switch (pattern % 4) {
-        case 0: {
-          // Rotating 12-bullet spiral ring
-          const offset = boss.stateTimer * 1.4;
-          this.spawnEnemyRing(boss.x, boss.y, 12, offset, 210, 6.5, "enemy-red");
-          break;
-        }
-        case 1: {
-          // Expanding solid 20-bullet dodge-roll ring
-          this.spawnEnemyRing(boss.x, boss.y, 20, boss.aimAngle, 185, 6.5, "enemy-orange");
-          break;
-        }
-        case 2: {
-          // Giant splitting orb
-          this.pushProjectile({
-            id: this.allocId(),
-            owner: "enemy",
-            x: boss.x,
-            y: boss.y,
-            vx: Math.cos(boss.aimAngle) * 165,
-            vy: Math.sin(boss.aimAngle) * 165,
-            radius: 13,
-            damage: 1,
-            knockback: 0,
-            visual: "enemy-large",
-            pierceLeft: 0,
-            bouncesLeft: 0,
-            homingStrength: 0,
-            explosiveRadius: 0,
-            splitOnImpact: false,
-            splitIntoEnemyRing: true,
-            ageSec: 0,
-            maxAgeSec: 1.45,
-            alive: true,
-          });
-          break;
-        }
-        default: {
-          // Fire flask puddle near player + 6-bullet spread
-          const flaskPos = clampToRoomInterior(room, this.player.x, this.player.y, 32);
-          this.pushHazard(
-            {
-              id: this.allocId(),
-              kind: "fire",
-              x: flaskPos.x,
-              y: flaskPos.y,
-              radius: 36,
-              timerSec: 0,
-              durationSec: 4.5,
-              alive: true,
-            },
-            "Bullet King's Fire",
-          );
-          this.spawnEnemySpread(boss.x, boss.y, boss.aimAngle, 6, 0.72, 225, 6, "enemy-red");
-          break;
-        }
-      }
-      events.push({ type: "enemy-fire", x: boss.x, y: boss.y, aimAngle: boss.aimAngle });
-      return;
-    }
-
-    if (kind === "trigger-smiley") {
-      if (pattern % 3 === 2) {
-        // Summon Bullet Kin reinforcements via summoning sigil
-        const nonBossCount = this.countAliveNonBossEnemies();
-        if (nonBossCount + this.summonSigils.length < 3) {
-          const spawnPos = this.findSafeEnemySpawn(room, ENEMIES["bullet-kin"].radius);
-          this.pushSummonSigil("bullet-kin", spawnPos.x, spawnPos.y);
-        }
-        this.spawnEnemySpread(
-          boss.x,
-          boss.y,
-          boss.aimAngle,
-          boss.enraged ? 7 : 5,
-          0.55,
-          boss.enraged ? 275 : 240,
-          6,
-          "enemy-red",
-        );
-      } else if (pattern % 2 === 0) {
-        this.spawnEnemySpread(
-          boss.x,
-          boss.y,
-          boss.aimAngle,
-          boss.enraged ? 7 : 5,
-          0.55,
-          boss.enraged ? 275 : 240,
-          6,
-          "enemy-red",
-        );
-      } else {
-        this.spawnEnemyRing(
-          boss.x,
-          boss.y,
-          boss.enraged ? 16 : 12,
-          boss.aimAngle,
-          215,
-          6,
-          "enemy-orange",
-        );
-      }
-      events.push({ type: "enemy-fire", x: boss.x, y: boss.y, aimAngle: boss.aimAngle });
-      return;
-    }
-
-    if (kind === "trigger-shades") {
-      if (pattern % 3 === 2) {
-        const nonBossCount = this.countAliveNonBossEnemies();
-        if (nonBossCount + this.summonSigils.length < 3) {
-          const spawnPos = this.findSafeEnemySpawn(room, ENEMIES["bullet-kin"].radius);
-          this.pushSummonSigil("bullet-kin", spawnPos.x, spawnPos.y);
-        }
-        this.spawnEnemySpread(boss.x, boss.y, boss.aimAngle, 4, 0.35, 270, 6, "enemy-magenta");
-      } else if (pattern % 2 === 0) {
-        this.spawnEnemySpread(
-          boss.x,
-          boss.y,
-          boss.aimAngle,
-          boss.enraged ? 9 : 6,
-          0.85,
-          boss.enraged ? 255 : 220,
-          6.5,
-          "enemy-orange",
-        );
-      } else {
-        this.spawnEnemySpread(boss.x, boss.y, boss.aimAngle, 4, 0.35, 270, 6, "enemy-magenta");
-      }
-      events.push({ type: "enemy-fire", x: boss.x, y: boss.y, aimAngle: boss.aimAngle });
-      return;
-    }
-
-    // Gatling Gull
-    switch (pattern % 3) {
-      case 0: {
-        // Minigun rapid spread cone
-        this.spawnEnemySpread(boss.x, boss.y, boss.aimAngle, 9, 0.68, 255, 6, "enemy-red");
-        break;
-      }
-      case 1: {
-        // 4 red-crosshair missile targets around player
-        for (let i = 0; i < 4; i += 1) {
-          const offsetAngle = (i / 4) * Math.PI * 2 + this.rng() * 0.6;
-          const distOffset = i === 0 ? 18 : 68 + this.rng() * 64;
-          const pos = clampToRoomInterior(
-            room,
-            this.player.x + Math.cos(offsetAngle) * distOffset,
-            this.player.y + Math.sin(offsetAngle) * distOffset,
-            34,
-          );
-          this.pushHazard({
-            id: this.allocId(),
-            kind: "missile-target",
-            x: pos.x,
-            y: pos.y,
-            radius: 38,
-            timerSec: 0,
-            durationSec: 1.05,
-            alive: true,
-          });
-        }
-        break;
-      }
-      default: {
-        // Leaping slam toward player clearing pillars + 14-bullet cross wave
-        const leapDist = Math.min(
-          140,
-          Math.max(0, Math.hypot(this.player.x - boss.x, this.player.y - boss.y) - 96),
-        );
-        const leapTarget = clampToRoomInterior(
-          room,
-          boss.x + Math.cos(boss.aimAngle) * leapDist,
-          boss.y + Math.sin(boss.aimAngle) * leapDist,
-          boss.radius,
-        );
-        boss.x = leapTarget.x;
-        boss.y = leapTarget.y;
-        this.moveEntityWithObstacles(boss, boss.radius, 0, 0, room, true);
-        this.screenShake = Math.max(this.screenShake, 7);
-        this.spawnEnemyRing(boss.x, boss.y, 14, boss.aimAngle, 215, 6.5, "enemy-magenta");
-        this.spawnEnemySpread(boss.x, boss.y, boss.aimAngle, 5, 0.45, 265, 6, "enemy-red");
-        break;
-      }
-    }
-    events.push({ type: "enemy-fire", x: boss.x, y: boss.y, aimAngle: boss.aimAngle });
-  }
-
   private spawnEnemyBullet(
     x: number,
     y: number,
     angle: number,
     speed: number,
     radius: number,
-    visual: "enemy-red" | "enemy-orange" | "enemy-magenta" | "enemy-large",
+    visual: EnemyBulletVisual,
+    opts?: EnemyBulletOptions,
   ): void {
+    const isJammed = opts?.jammed === true || visual === "enemy-jammed";
     this.pushProjectile({
       id: this.allocId(),
       owner: "enemy",
@@ -4355,16 +6723,22 @@ export class GungeonSimulation {
       vx: Math.cos(angle) * speed,
       vy: Math.sin(angle) * speed,
       radius,
-      damage: 1,
+      damage: isJammed ? 2 : 1,
       knockback: 0,
-      visual,
+      visual: isJammed ? "enemy-jammed" : visual,
       pierceLeft: 0,
-      bouncesLeft: 0,
-      homingStrength: 0,
-      explosiveRadius: 0,
+      bouncesLeft: opts?.bouncesLeft ?? 0,
+      homingStrength: opts?.homingStrength ?? 0,
+      explosiveRadius: opts?.explosiveRadius ?? 0,
       splitOnImpact: false,
+      ...(opts?.splitIntoEnemyRing !== undefined
+        ? { splitIntoEnemyRing: opts.splitIntoEnemyRing }
+        : {}),
+      ...(isJammed ? { jammed: true } : {}),
+      ...(opts?.pauseRedirectSec !== undefined ? { pauseRedirectSec: opts.pauseRedirectSec } : {}),
+      ...(opts?.curveRadPerSec !== undefined ? { curveRadPerSec: opts.curveRadPerSec } : {}),
       ageSec: 0,
-      maxAgeSec: 4.5,
+      maxAgeSec: opts?.maxAgeSec ?? 4.5,
       alive: true,
     });
   }
@@ -4377,7 +6751,7 @@ export class GungeonSimulation {
     arcRad: number,
     speed: number,
     radius: number,
-    visual: "enemy-red" | "enemy-orange" | "enemy-magenta",
+    visual: EnemyBulletVisual,
   ): void {
     for (let i = 0; i < count; i += 1) {
       const t = count > 1 ? i / (count - 1) - 0.5 : 0;
@@ -4392,7 +6766,7 @@ export class GungeonSimulation {
     offsetRad: number,
     speed: number,
     radius: number,
-    visual: "enemy-red" | "enemy-orange" | "enemy-magenta",
+    visual: EnemyBulletVisual,
   ): void {
     for (let i = 0; i < count; i += 1) {
       const a = offsetRad + (i / count) * Math.PI * 2;
@@ -4400,7 +6774,7 @@ export class GungeonSimulation {
     }
   }
 
-  private stepProjectiles(dt: number, events: SimEvent[]): void {
+  private stepProjectiles(dt: number, enemyDt: number, events: SimEvent[]): void {
     const room = this.getCurrentRoom();
     const p = this.player;
     const playerAirborne = this.isPlayerAirborne();
@@ -4413,50 +6787,115 @@ export class GungeonSimulation {
         if (!proj || !proj.alive) {
           continue;
         }
+        const projDt = proj.owner === "enemy" ? enemyDt : dt;
 
-        proj.ageSec += dt;
+        proj.ageSec += projDt;
         if (proj.ageSec >= proj.maxAgeSec) {
-          if (proj.splitIntoEnemyRing) {
+          if (proj.thrownGunId !== undefined) {
+            this.landThrownGunPickup(room, proj.thrownGunId, proj.x, proj.y);
+          } else if (proj.splitIntoEnemyRing) {
             this.spawnEnemyRing(proj.x, proj.y, 10, 0, 210, 6, "enemy-red");
+          } else if (proj.owner === "enemy" && proj.explosiveRadius > 0) {
+            this.triggerEnemyExplosion(
+              proj.x,
+              proj.y,
+              proj.explosiveRadius,
+              true,
+              "Boss Rocket",
+              events,
+            );
           }
           proj.alive = false;
           continue;
         }
 
-        // Homing steering for player homing guns (Scrambler)
-        if (proj.owner === "player" && proj.homingStrength > 0) {
-          this.applyHoming(proj, dt);
+        // Lead Maiden wall-pause then re-aim at player
+        if (proj.pauseRedirectSec !== undefined && proj.pauseRedirectSec > 0) {
+          const pausedLeft = this.projectileRedirectTimers.get(proj.id);
+          if (pausedLeft !== undefined && pausedLeft > 0) {
+            const nextLeft = pausedLeft - projDt;
+            if (nextLeft <= 0) {
+              this.projectileRedirectTimers.set(proj.id, -1);
+              const aim = Math.atan2(p.y - proj.y, p.x - proj.x);
+              proj.vx = Math.cos(aim) * 245;
+              proj.vy = Math.sin(aim) * 245;
+            } else {
+              this.projectileRedirectTimers.set(proj.id, nextLeft);
+              continue;
+            }
+          }
+        }
+
+        // Curving trajectory (High Dragun sinusoidal flame waves)
+        if (proj.curveRadPerSec !== undefined && proj.curveRadPerSec !== 0) {
+          const rot = proj.curveRadPerSec * projDt;
+          const c = Math.cos(rot);
+          const s = Math.sin(rot);
+          const nvx = proj.vx * c - proj.vy * s;
+          const nvy = proj.vx * s + proj.vy * c;
+          proj.vx = nvx;
+          proj.vy = nvy;
+        }
+
+        // Homing steering (Player homing guns & Beholster enemy rockets)
+        if (proj.homingStrength > 0) {
+          if (proj.owner === "player") {
+            this.applyHoming(proj, projDt);
+          } else {
+            this.applyEnemyHoming(proj, projDt);
+          }
         }
 
         const prevX = proj.x;
         const prevY = proj.y;
-        proj.x += proj.vx * dt;
-        proj.y += proj.vy * dt;
+        proj.x += proj.vx * projDt;
+        proj.y += proj.vy * projDt;
 
-        // Wall collision (with bounce support & secret wall cracking)
+        // Electric player projectiles electrify Water Goop puddles they cross!
+        if (proj.owner === "player" && proj.electrifies === true) {
+          this.electrifyWaterAt(proj.x, proj.y, proj.radius + 8, events);
+        }
+
+        // Wall collision (bounce, Lead Maiden pause-redirect, finite-ammo secret wall crack)
         const hitLeft = proj.x - proj.radius < WALL_MARGIN_X;
         const hitRight = proj.x + proj.radius > room.width - WALL_MARGIN_X;
         const hitTop = proj.y - proj.radius < WALL_MARGIN_TOP;
         const hitBottom = proj.y + proj.radius > room.height - WALL_MARGIN_BOTTOM;
         if (hitLeft || hitRight || hitTop || hitBottom) {
-          // Player bullets hitting near an unrevealed secret wall crack & reveal it!
-          if (proj.owner === "player" && room.secretWall && !room.secretWall.opened) {
+          // Only FINITE-AMMO gunfire cracks secret walls (infinite starters never crack it!)
+          if (
+            proj.owner === "player" &&
+            this.finiteAmmoProjectileIds.has(proj.id) &&
+            room.secretWall &&
+            !room.secretWall.opened
+          ) {
             const wall = room.secretWall;
             const dWall = Math.hypot(proj.x - wall.x, proj.y - wall.y);
             if (dWall <= 54) {
-              wall.hp = Math.max(0, wall.hp - proj.damage);
-              if (!wall.revealed) {
-                wall.revealed = true;
-                this.roomRevision += 1;
-                events.push({
-                  type: "world-popup",
-                  text: "CRACKED WALL!",
-                  x: wall.x,
-                  y: wall.y,
-                  colorHex: "#FDE047",
-                });
-              }
+              this.crackSecretWall(wall, proj.damage, events);
             }
+          }
+
+          if (
+            proj.owner === "enemy" &&
+            proj.pauseRedirectSec !== undefined &&
+            proj.pauseRedirectSec > 0 &&
+            !this.projectileRedirectTimers.has(proj.id)
+          ) {
+            proj.x = clampScalar(
+              proj.x,
+              WALL_MARGIN_X + proj.radius,
+              room.width - WALL_MARGIN_X - proj.radius,
+            );
+            proj.y = clampScalar(
+              proj.y,
+              WALL_MARGIN_TOP + proj.radius,
+              room.height - WALL_MARGIN_BOTTOM - proj.radius,
+            );
+            proj.vx = 0;
+            proj.vy = 0;
+            this.projectileRedirectTimers.set(proj.id, proj.pauseRedirectSec);
+            continue;
           }
 
           if (proj.bouncesLeft > 0) {
@@ -4477,16 +6916,50 @@ export class GungeonSimulation {
             }
             events.push({ type: "bullet-ricochet", x: proj.x, y: proj.y });
           } else {
-            this.onProjectileSurfaceImpact(proj, events);
+            this.onProjectileSurfaceImpact(proj, room, events);
             continue;
           }
         }
 
-        // Pillar collision
+        // Non-rectangular voidBoxes collision
+        let hitVoid = false;
+        for (let vi = 0; vi < room.voidBoxes.length; vi += 1) {
+          const box = room.voidBoxes[vi];
+          if (box && circleIntersectsBox(proj.x, proj.y, proj.radius, box)) {
+            hitVoid = true;
+            if (proj.bouncesLeft > 0) {
+              proj.bouncesLeft -= 1;
+              const prevInX = prevX >= box.x && prevX <= box.x + box.w;
+              if (prevInX) {
+                proj.vy = -proj.vy;
+              } else {
+                proj.vx = -proj.vx;
+              }
+              proj.x = prevX;
+              proj.y = prevY;
+              hitVoid = false;
+              events.push({ type: "bullet-ricochet", x: proj.x, y: proj.y });
+            }
+            break;
+          }
+        }
+        if (hitVoid) {
+          this.onProjectileSurfaceImpact(proj, room, events);
+          continue;
+        }
+
+        // Pillar collision (tracks bullet-chipped room.pillarDamage[pi] & emits pillar-chip sparks!)
         let hitPillar = false;
-        for (const box of room.pillarBoxes) {
-          if (circleIntersectsBox(proj.x, proj.y, proj.radius, box)) {
+        for (let pi = 0; pi < room.pillarBoxes.length; pi += 1) {
+          const box = room.pillarBoxes[pi];
+          if (box && circleIntersectsBox(proj.x, proj.y, proj.radius, box)) {
             hitPillar = true;
+            const prevChip = room.pillarDamage[pi] ?? 0;
+            if (prevChip < 3) {
+              room.pillarDamage[pi] = prevChip + 1;
+              this.roomRevision += 1;
+            }
+            events.push({ type: "pillar-chip", x: proj.x, y: proj.y });
             if (proj.bouncesLeft > 0) {
               proj.bouncesLeft -= 1;
               const prevInX = prevX >= box.x && prevX <= box.x + box.w;
@@ -4504,19 +6977,17 @@ export class GungeonSimulation {
           }
         }
         if (hitPillar) {
-          this.onProjectileSurfaceImpact(proj, events);
+          this.onProjectileSurfaceImpact(proj, room, events);
           continue;
         }
 
         if (proj.owner === "enemy") {
-          // One-way directional flipped tables block enemy bullets arriving from front/flank
           let blockedByTable = false;
           for (const table of room.tables) {
             if (table.flipped && !table.broken) {
               if (circleIntersectsBox(proj.x, proj.y, proj.radius, table.box)) {
                 const { nx, ny } = getDirectionNormal(table.flipDir);
                 const dot = proj.vx * nx + proj.vy * ny;
-                // Incoming from front or perpendicular -> blocked; strictly from behind -> passes over
                 if (dot <= 0.001) {
                   table.hp -= TABLE_BULLET_DAMAGE;
                   proj.alive = false;
@@ -4534,7 +7005,7 @@ export class GungeonSimulation {
           }
 
           // Player hit check (Lead Skin reflects enemy bullets back!)
-          if (!playerAirborne) {
+          if (!playerAirborne && p.pitFallSec <= 0) {
             const hitDist = proj.radius + PLAYER_RADIUS - 3;
             const dx = proj.x - p.x;
             const dy = proj.y - p.y;
@@ -4548,6 +7019,8 @@ export class GungeonSimulation {
                   y: proj.y,
                   vx: -proj.vx * 1.4,
                   vy: -proj.vy * 1.4,
+                  originX: p.x,
+                  originY: p.y,
                   radius: proj.radius,
                   damage: 14,
                   knockback: 90,
@@ -4561,27 +7034,51 @@ export class GungeonSimulation {
                   maxAgeSec: 2.0,
                   alive: true,
                 });
+                events.push({
+                  type: "active-result",
+                  itemId: "potion-of-lead-skin",
+                  result: "reflect",
+                  x: proj.x,
+                  y: proj.y,
+                });
                 events.push({ type: "bullet-ricochet", x: proj.x, y: proj.y });
                 continue;
               }
               proj.alive = false;
-              this.damagePlayer("Gundead Crossfire", events, PLAYER_HIT_INVULN_SEC);
+              if (proj.explosiveRadius > 0) {
+                this.triggerEnemyExplosion(
+                  proj.x,
+                  proj.y,
+                  proj.explosiveRadius,
+                  false,
+                  "Boss Rocket",
+                  events,
+                );
+              }
+              this.damagePlayer(
+                proj.jammed ? "Jammed Crossfire" : "Gundead Crossfire",
+                events,
+                PLAYER_HIT_INVULN_SEC,
+                proj.jammed === true,
+              );
               if (this.phase !== "playing") {
                 break;
               }
             }
           }
         } else {
-          // Player bullets: pass OVER flipped tables from behind; blocked if fired from front into shield face
+          // Player bullets vs flipped tables: check SHOT ORIGIN (originX/originY) instead of live player pos!
           let blockedByFrontTable = false;
+          const ox = proj.originX ?? p.x;
+          const oy = proj.originY ?? p.y;
           for (const table of room.tables) {
             if (table.flipped && !table.broken) {
               if (circleIntersectsBox(proj.x, proj.y, proj.radius, table.box)) {
                 const { nx, ny } = getDirectionNormal(table.flipDir);
                 const dot = proj.vx * nx + proj.vy * ny;
-                const playerFrontSide = (p.x - table.x) * nx + (p.y - table.y) * ny > 0;
-                if (dot < -0.001 && playerFrontSide) {
-                  proj.alive = false;
+                const shotFromFrontSide = (ox - table.x) * nx + (oy - table.y) * ny > 0;
+                if (dot < -0.001 && shotFromFrontSide) {
+                  this.onProjectileSurfaceImpact(proj, room, events);
                   blockedByFrontTable = true;
                   events.push({ type: "bullet-ricochet", x: proj.x, y: proj.y });
                   break;
@@ -4593,7 +7090,6 @@ export class GungeonSimulation {
             continue;
           }
 
-          // Hoist pierced-target lookup once per player projectile (0 Map.get when empty)
           let alreadyHit =
             this.piercedTargetIds.size > 0 ? this.piercedTargetIds.get(proj.id) : undefined;
 
@@ -4624,7 +7120,7 @@ export class GungeonSimulation {
                   this.piercedTargetIds.set(proj.id, alreadyHit);
                 }
               } else {
-                this.onProjectileSurfaceImpact(proj, events);
+                this.onProjectileSurfaceImpact(proj, room, events);
                 hitBreakable = true;
                 break;
               }
@@ -4634,7 +7130,7 @@ export class GungeonSimulation {
             continue;
           }
 
-          // Player bullets vs unopened chests (drops Junk + consolation half-heart & casings!)
+          // Player bullets vs unopened chests (reveals Mimics on first shot!)
           let hitChest = false;
           for (const chest of room.chests) {
             if (chest.opened || chest.broken) {
@@ -4644,50 +7140,15 @@ export class GungeonSimulation {
             const dx = proj.x - chest.x;
             const dy = proj.y - chest.y;
             if (dx * dx + dy * dy <= r * r) {
-              chest.hp -= proj.damage;
-              this.onProjectileSurfaceImpact(proj, events);
+              this.onProjectileSurfaceImpact(proj, room, events);
               hitChest = true;
-              if (chest.hp <= 0) {
-                chest.broken = true;
-                this.pushRoomDecal(room, "splinters", chest.x, chest.y, 1.15);
-                this.pushRoomPickup(room, {
-                  id: this.allocId(),
-                  kind: "junk",
-                  x: chest.x,
-                  y: chest.y + 6,
-                  vx: 0,
-                  vy: 0,
-                  value: 1,
-                  label: "Junk",
-                  collected: false,
-                  magnetized: false,
-                  ageSec: 0,
-                });
-                this.pushRoomPickup(room, {
-                  id: this.allocId(),
-                  kind: "heart-half",
-                  x: chest.x - 16,
-                  y: chest.y + 20,
-                  vx: 0,
-                  vy: 0,
-                  value: 1,
-                  collected: false,
-                  magnetized: false,
-                  ageSec: 0,
-                });
-                this.pushRoomPickup(room, {
-                  id: this.allocId(),
-                  kind: "casing",
-                  x: chest.x + 16,
-                  y: chest.y + 20,
-                  vx: 0,
-                  vy: 0,
-                  value: 4,
-                  collected: false,
-                  magnetized: room.cleared,
-                  ageSec: 0,
-                });
-                events.push({ type: "table-break", x: chest.x, y: chest.y });
+              if (chest.isMimic && !chest.mimicRevealed) {
+                this.triggerChestMimic(chest, room, events);
+              } else {
+                chest.hp -= proj.damage;
+                if (chest.hp <= 0) {
+                  this.shatterChest(chest, room, events);
+                }
               }
               break;
             }
@@ -4696,14 +7157,13 @@ export class GungeonSimulation {
             continue;
           }
 
-          // Player bullets vs enemies (snapshot length so split spawns aren't hit on birth frame)
+          // Player bullets vs enemies
           const enemyCount = this.enemies.length;
           for (let ei = 0; ei < enemyCount; ei += 1) {
             const enemy = this.enemies[ei];
             if (!enemy || !enemy.alive) {
               continue;
             }
-            // Gun Cultist has brief i-frames during the airborne first half of dodge roll
             if (enemy.kind === "gun-cultist" && enemy.dodgeRollSec > 0.16) {
               continue;
             }
@@ -4722,7 +7182,9 @@ export class GungeonSimulation {
                 events,
                 proj.knockback,
               );
-              // Hexagun arcane polymorph/hex feel on non-boss enemies (including final 3rd target!)
+              if (survived && proj.chills === true) {
+                enemy.chillSec = Math.max(enemy.chillSec, 3.5);
+              }
               if (
                 survived &&
                 proj.canHex === true &&
@@ -4752,6 +7214,9 @@ export class GungeonSimulation {
               if (proj.splitOnImpact) {
                 this.spawnScramblerSeekers(proj.x, proj.y);
               }
+              if (proj.thrownGunId !== undefined) {
+                this.landThrownGunPickup(room, proj.thrownGunId, proj.x, proj.y);
+              }
               if (proj.pierceLeft > 0) {
                 proj.pierceLeft -= 1;
                 if (alreadyHit) {
@@ -4774,11 +7239,41 @@ export class GungeonSimulation {
     }
   }
 
+  private settleInFlightThrownGuns(room: RoomData): void {
+    for (let i = 0; i < this.projectiles.length; i += 1) {
+      const proj = this.projectiles[i];
+      if (proj && proj.alive && proj.thrownGunId !== undefined) {
+        proj.alive = false;
+        this.landThrownGunPickup(room, proj.thrownGunId, proj.x, proj.y);
+      }
+    }
+  }
+
+  private landThrownGunPickup(room: RoomData, gunId: GunId, x: number, y: number): void {
+    const dropPos = this.findClearPickupPosition(room, x, y);
+    this.pushRoomPickup(room, {
+      id: this.allocId(),
+      kind: "gun-drop",
+      x: dropPos.x,
+      y: dropPos.y,
+      vx: 0,
+      vy: 0,
+      value: 1,
+      gunId,
+      gunClip: 0,
+      gunReserve: 0,
+      label: GUNS[gunId].name,
+      collected: false,
+      magnetized: false,
+      ageSec: 0,
+    });
+  }
+
   private applyHoming(proj: ProjectileState, dt: number): void {
     let target: EnemyState | null = null;
     let bestDistSq = 340 * 340;
     for (const enemy of this.enemies) {
-      if (!enemy.alive) {
+      if (!enemy.alive || enemy.airborneSec > 0) {
         continue;
       }
       const dx = enemy.x - proj.x;
@@ -4795,16 +7290,30 @@ export class GungeonSimulation {
     const speed = Math.hypot(proj.vx, proj.vy) || 1;
     const currentAngle = Math.atan2(proj.vy, proj.vx);
     const desiredAngle = Math.atan2(target.y - proj.y, target.x - proj.x);
-    let diff = desiredAngle - currentAngle;
-    while (diff > Math.PI) diff -= Math.PI * 2;
-    while (diff < -Math.PI) diff += Math.PI * 2;
+    const diff = normalizeAngle(desiredAngle - currentAngle);
     const maxTurn = proj.homingStrength * dt;
     const nextAngle = currentAngle + Math.max(-maxTurn, Math.min(maxTurn, diff));
     proj.vx = Math.cos(nextAngle) * speed;
     proj.vy = Math.sin(nextAngle) * speed;
   }
 
-  private onProjectileSurfaceImpact(proj: ProjectileState, events: SimEvent[]): void {
+  private applyEnemyHoming(proj: ProjectileState, dt: number): void {
+    const p = this.player;
+    const speed = Math.hypot(proj.vx, proj.vy) || 1;
+    const currentAngle = Math.atan2(proj.vy, proj.vx);
+    const desiredAngle = Math.atan2(p.y - proj.y, p.x - proj.x);
+    const diff = normalizeAngle(desiredAngle - currentAngle);
+    const maxTurn = proj.homingStrength * dt;
+    const nextAngle = currentAngle + Math.max(-maxTurn, Math.min(maxTurn, diff));
+    proj.vx = Math.cos(nextAngle) * speed;
+    proj.vy = Math.sin(nextAngle) * speed;
+  }
+
+  private onProjectileSurfaceImpact(
+    proj: ProjectileState,
+    room: RoomData,
+    events: SimEvent[],
+  ): void {
     proj.alive = false;
     if (proj.owner === "player") {
       if (proj.explosiveRadius > 0) {
@@ -4813,8 +7322,45 @@ export class GungeonSimulation {
       if (proj.splitOnImpact) {
         this.spawnScramblerSeekers(proj.x, proj.y);
       }
-    } else if (proj.splitIntoEnemyRing) {
-      this.spawnEnemyRing(proj.x, proj.y, 10, 0, 210, 6, "enemy-red");
+      if (proj.thrownGunId !== undefined) {
+        this.landThrownGunPickup(room, proj.thrownGunId, proj.x, proj.y);
+      }
+    } else {
+      if (proj.splitIntoEnemyRing) {
+        this.spawnEnemyRing(proj.x, proj.y, 10, 0, 210, 6, "enemy-red");
+      }
+      if (proj.explosiveRadius > 0) {
+        this.triggerEnemyExplosion(
+          proj.x,
+          proj.y,
+          proj.explosiveRadius,
+          true,
+          "Boss Rocket",
+          events,
+        );
+      }
+    }
+  }
+
+  private triggerEnemyExplosion(
+    x: number,
+    y: number,
+    radius: number,
+    damagePlayer: boolean,
+    sourceLabel: string,
+    events: SimEvent[],
+  ): void {
+    const room = this.getCurrentRoom();
+    this.pushRoomDecal(room, "scorch", x, y, Math.max(0.8, radius / 80));
+    this.igniteOilInRadius(x, y, radius, events);
+    events.push({ type: "explosion", x, y, radius });
+    this.screenShake = Math.max(this.screenShake, 7);
+    if (damagePlayer && !this.isPlayerAirborne() && this.player.pitFallSec <= 0) {
+      const dx = this.player.x - x;
+      const dy = this.player.y - y;
+      if (dx * dx + dy * dy <= (radius + PLAYER_RADIUS) ** 2) {
+        this.damagePlayer(sourceLabel, events, PLAYER_HIT_INVULN_SEC);
+      }
     }
   }
 
@@ -4829,6 +7375,7 @@ export class GungeonSimulation {
     const room = this.getCurrentRoom();
     this.clearEnemyBulletsInRadius(x, y, radius);
     this.pushRoomDecal(room, "scorch", x, y, Math.max(0.8, radius / 80));
+    this.igniteOilInRadius(x, y, radius, events);
 
     const rSq = radius * radius;
     const enemyCount = Math.min(maxEnemyCount, this.enemies.length);
@@ -4844,7 +7391,6 @@ export class GungeonSimulation {
       }
     }
 
-    // Chain-detonate nearby breakables (explosive barrel chain reactions!)
     for (const brk of room.breakables) {
       if (brk.broken) {
         continue;
@@ -4880,6 +7426,8 @@ export class GungeonSimulation {
         y,
         vx: Math.cos(a) * 320,
         vy: Math.sin(a) * 320,
+        originX: x,
+        originY: y,
         radius: 4.5,
         damage: 7,
         knockback: 45,
@@ -4903,12 +7451,26 @@ export class GungeonSimulation {
     dirY: number,
     events: SimEvent[],
     knockback = 75,
+    isDot = false,
   ): boolean {
     if (!enemy.alive) {
       return false;
     }
 
-    // Provoke passive Chancellor if shot
+    // Airborne leaps/dives are untargetable mid-air
+    if (enemy.airborneSec > 0) {
+      return true;
+    }
+
+    // Armored closed shells (Lead Maiden, Cannonbalrog ball/darkness, High Dragun P2 curtain)
+    if (enemy.shellClosed) {
+      if (!isDot) {
+        events.push({ type: "bullet-ricochet", x: enemy.x, y: enemy.y });
+      }
+      return true;
+    }
+
+    // Provoke passive Chancellor if damaged
     if (enemy.kind === "chancellor" && !enemy.hostile) {
       enemy.hostile = true;
       events.push({
@@ -4920,7 +7482,6 @@ export class GungeonSimulation {
       });
     }
 
-    // Boss DPS Cap (soft-scales excess sustained damage over rolling 1s window)
     let appliedDamage = amount;
     if (enemy.isBoss) {
       const cap = BOSS_DPS_CAP_BY_CHAMBER[this.floor.chamber];
@@ -4932,62 +7493,84 @@ export class GungeonSimulation {
     }
 
     enemy.hp -= appliedDamage;
-    enemy.hitFlashSec = 0.085;
+    if (!isDot) {
+      enemy.hitFlashSec = 0.085;
+    }
 
-    // Damage-based Active Item recharge
+    // Active Item recharge (accelerated by Ice Cube & Coolness)
+    const rechargeMult =
+      (this.iceCubeActiveSec > 0 ? 1.35 : 1.0) * (1 + this.player.coolness * 0.05);
     for (const activeSlot of this.player.activeItems) {
       if (!activeSlot.singleUse && !activeSlot.consumed && activeSlot.chargeMax > 0) {
         activeSlot.chargeCurrent = Math.min(
           activeSlot.chargeMax,
-          activeSlot.chargeCurrent + appliedDamage,
+          activeSlot.chargeCurrent + appliedDamage * rechargeMult,
         );
       }
     }
 
-    const hitColor = enemy.isBoss
-      ? BOSSES[enemy.kind as BossKind].hitColorHex
-      : ENEMIES[enemy.kind as EnemyKind].hitColorHex;
-    events.push({ type: "enemy-hit", x: enemy.x, y: enemy.y, colorHex: hitColor });
+    if (!isDot) {
+      const hitColor = enemy.isBoss
+        ? BOSSES[enemy.kind as BossKind].hitColorHex
+        : ENEMIES[enemy.kind as EnemyKind].hitColorHex;
+      events.push({ type: "enemy-hit", x: enemy.x, y: enemy.y, colorHex: hitColor });
 
-    // Real directional knockback (pushing non-flying enemies into pits kills them!)
-    const mag = Math.hypot(dirX, dirY);
-    const room = this.getCurrentRoom();
-    if (mag > 0.01 && !enemy.isBoss && knockback > 0) {
-      const resist = enemy.kind === "gun-nut" ? 0.25 : 1.0;
-      const kbDist = (knockback / 75) * 14 * resist;
-      this.moveEntityWithObstacles(
-        enemy,
-        enemy.radius,
-        (dirX / mag) * kbDist,
-        (dirY / mag) * kbDist,
-        room,
-        false,
-      );
-      if (!this.enemyFlies(enemy)) {
-        for (const pit of room.pitBoxes) {
-          if (isPointInBox(enemy.x, enemy.y, pit, -2)) {
-            events.push({
-              type: "world-popup",
-              text: "PIT FALL!",
-              x: enemy.x,
-              y: enemy.y - 16,
-              colorHex: "#38BDF8",
-            });
-            this.killEnemy(enemy, events);
-            return false;
+      // Real directional knockback (pushing non-flying enemies into pits kills them!)
+      const mag = Math.hypot(dirX, dirY);
+      const room = this.getCurrentRoom();
+      if (mag > 0.01 && !enemy.isBoss && enemy.kind !== "dragun-knife" && knockback > 0) {
+        const resist = enemy.kind === "gun-nut" || enemy.kind === "lead-maiden" ? 0.25 : 1.0;
+        const kbDist = (knockback / 75) * 14 * resist;
+        this.moveEntityWithObstacles(
+          enemy,
+          enemy.radius,
+          (dirX / mag) * kbDist,
+          (dirY / mag) * kbDist,
+          room,
+          false,
+        );
+        if (!isEnemyFlying(enemy.kind)) {
+          for (const pit of room.pitBoxes) {
+            if (isPointInBox(enemy.x, enemy.y, pit, -2)) {
+              events.push({
+                type: "world-popup",
+                text: "PIT FALL!",
+                x: enemy.x,
+                y: enemy.y - 16,
+                colorHex: "#38BDF8",
+              });
+              this.killEnemy(enemy, events, dirX, dirY);
+              return false;
+            }
           }
         }
       }
     }
 
     if (enemy.hp <= 0) {
-      this.killEnemy(enemy, events);
+      // Shelleton collapses into revivable skull form on first lethal hit!
+      if (enemy.kind === "shelleton" && enemy.skullReviveSec <= 0 && enemy.phase === 1) {
+        enemy.phase = 2;
+        enemy.skullReviveSec = 4.0;
+        enemy.hp = Math.max(12, Math.round(enemy.maxHp * 0.25));
+        enemy.dodgeRollSec = 0;
+        enemy.telegraphSec = 0;
+        events.push({
+          type: "world-popup",
+          text: "CRUSH THE SKULL!",
+          x: enemy.x,
+          y: enemy.y - 22,
+          colorHex: "#E2E8F0",
+        });
+        return true;
+      }
+      this.killEnemy(enemy, events, dirX, dirY);
       return false;
     }
     return true;
   }
 
-  private killEnemy(enemy: EnemyState, events: SimEvent[]): void {
+  private killEnemy(enemy: EnemyState, events: SimEvent[], kbDirX = 0, kbDirY = 0): void {
     if (!enemy.alive) {
       return;
     }
@@ -4996,13 +7579,17 @@ export class GungeonSimulation {
     this.kills += 1;
     const room = this.getCurrentRoom();
 
+    // Persistent tumbling knocked-back × _ × corpse!
+    if (enemy.kind !== "dragun-knife") {
+      this.pushRoomCorpse(room, enemy, kbDirX, kbDirY);
+    }
+
     if (enemy.isBoss) {
       const bossDef = BOSSES[enemy.kind as BossKind];
       this.score += bossDef.score;
       this.hitstopSec = Math.max(this.hitstopSec, 0.06);
       this.screenShake = Math.max(this.screenShake, 12);
 
-      // Bullet King defeat: unprovoked Chancellor retreats cleanly
       if (enemy.kind === "bullet-king") {
         for (const other of this.enemies) {
           if (other.alive && other.kind === "chancellor" && !other.hostile) {
@@ -5018,7 +7605,6 @@ export class GungeonSimulation {
         }
       }
 
-      // Trigger Twins Rage Phase when one twin falls while the other lives
       if (enemy.kind === "trigger-smiley" || enemy.kind === "trigger-shades") {
         let partner: EnemyState | undefined;
         for (let i = 0; i < this.enemies.length; i += 1) {
@@ -5032,39 +7618,90 @@ export class GungeonSimulation {
             break;
           }
         }
-        if (partner) {
+        if (partner && !partner.enraged) {
           partner.enraged = true;
           partner.hp = Math.min(
             partner.maxHp,
             Math.max(partner.hp + Math.ceil(partner.maxHp * 0.25), Math.ceil(partner.maxHp * 0.5)),
           );
           partner.attackCooldown = 0.35;
+          events.push({ type: "boss-cue", cue: "twins-rage", x: partner.x, y: partner.y });
           this.showBanner("TRIGGER TWIN ENRAGED!", "Survivor Healed & Enraged!", "#EF4444");
+        }
+      }
+
+      // When the final boss in a boss room falls, dismiss remaining boss minions and pending sigils
+      // so lingering adds/turrets never softlock the boss room or keep firing post-victory.
+      if (room.kind === "boss") {
+        let bossRemaining = false;
+        for (let i = 0; i < this.enemies.length; i += 1) {
+          const other = this.enemies[i];
+          if (other && other.alive && other.isBoss) {
+            bossRemaining = true;
+            break;
+          }
+        }
+        if (!bossRemaining) {
+          for (let i = 0; i < this.enemies.length; i += 1) {
+            const minion = this.enemies[i];
+            if (!minion || !minion.alive || minion.isBoss) {
+              continue;
+            }
+            minion.alive = false;
+            minion.hp = 0;
+            events.push({
+              type: "enemy-kill",
+              x: minion.x,
+              y: minion.y,
+              isBoss: false,
+              enemyKind: minion.kind,
+            });
+          }
+          this.summonSigils.length = 0;
         }
       }
     } else {
       const def = ENEMIES[enemy.kind as EnemyKind];
-      this.score += def.score;
+      this.score += def.score * (enemy.jammed ? 2 : 1);
 
-      // Drop shell casings on clear floor (never trapped in pits/obstacles)
-      const casingVal =
+      // Drop shell casings (2× for Jammed enemies!)
+      const rawCasingVal =
         def.casingMin + Math.floor(this.rng() * (def.casingMax - def.casingMin + 1));
-      const dropPos = this.findClearPickupPosition(room, enemy.x, enemy.y);
-      this.pushRoomPickup(room, {
-        id: this.allocId(),
-        kind: "casing",
-        x: dropPos.x,
-        y: dropPos.y,
-        vx: (this.rng() - 0.5) * 60,
-        vy: (this.rng() - 0.5) * 60,
-        value: casingVal,
-        collected: false,
-        magnetized: room.cleared,
-        ageSec: 0,
-      });
+      const casingVal = rawCasingVal * (enemy.jammed ? 2 : 1);
+      if (casingVal > 0) {
+        const dropPos = this.findClearPickupPosition(room, enemy.x, enemy.y);
+        this.pushRoomPickup(room, {
+          id: this.allocId(),
+          kind: "casing",
+          x: dropPos.x,
+          y: dropPos.y,
+          vx: (this.rng() - 0.5) * 60,
+          vy: (this.rng() - 0.5) * 60,
+          value: casingVal,
+          collected: false,
+          magnetized: room.cleared,
+          ageSec: 0,
+        });
+      }
 
-      // Special enemy death behaviors
-      if (enemy.kind === "red-shotgun") {
+      // Chest Mimic drops its free unlocked reward!
+      if (enemy.kind === "chest-mimic") {
+        const reward = this.mimicRewards.get(enemy.id);
+        this.mimicRewards.delete(enemy.id);
+        this.spawnChestReward(room, {
+          x: enemy.x,
+          y: enemy.y,
+          rarity: reward?.rarity ?? pickChestRarity(this.floor.chamber, this.rng),
+          rewardKind: reward?.rewardKind ?? "gun",
+        });
+        events.push({
+          type: "world-popup",
+          text: "FREE MIMIC LOOT!",
+          x: enemy.x,
+          y: enemy.y - 24,
+          colorHex: "#22C55E",
+        });
+      } else if (enemy.kind === "red-shotgun") {
         this.spawnEnemyRing(enemy.x, enemy.y, 6, this.rng() * Math.PI, 185, 6, "enemy-red");
       } else if (enemy.kind === "blue-shotgun") {
         this.spawnEnemyRing(enemy.x, enemy.y, 8, this.rng() * Math.PI, 195, 6, "enemy-red");
@@ -5078,10 +7715,21 @@ export class GungeonSimulation {
       }
     }
 
-    events.push({ type: "enemy-kill", x: enemy.x, y: enemy.y, isBoss: enemy.isBoss });
+    events.push({
+      type: "enemy-kill",
+      x: enemy.x,
+      y: enemy.y,
+      isBoss: enemy.isBoss,
+      enemyKind: enemy.kind,
+    });
   }
 
-  private damagePlayer(killedByLabel: string, events: SimEvent[], invulnDuration: number): void {
+  private damagePlayer(
+    killedByLabel: string,
+    events: SimEvent[],
+    invulnDuration: number,
+    fullHeart = false,
+  ): void {
     const p = this.player;
     if (this.godMode || p.invulnSec > 0 || p.leadSkinSec > 0) {
       return;
@@ -5091,10 +7739,10 @@ export class GungeonSimulation {
     if (p.armor > 0) {
       p.armor -= 1;
       armorBroken = true;
-      // Authentic EtG: Armor break auto-triggers a FULL room-wide Blank!
       this.triggerBlankPulse(p.x, p.y, BLANK_RADIUS, true, events);
     } else {
-      p.halfHearts = Math.max(0, p.halfHearts - 1);
+      const damageHalfHearts = fullHeart ? 2 : 1;
+      p.halfHearts = Math.max(0, p.halfHearts - damageHalfHearts);
     }
 
     p.invulnSec = invulnDuration;
@@ -5103,7 +7751,6 @@ export class GungeonSimulation {
 
     const room = this.getCurrentRoom();
     if (room.kind === "boss" && !room.cleared) {
-      // Armor break STILL voids flawless Master Round!
       this.bossTookHit = true;
     }
 
@@ -5124,6 +7771,8 @@ export class GungeonSimulation {
   private stepHazards(dt: number, events: SimEvent[]): void {
     const p = this.player;
     const airborne = this.isPlayerAirborne();
+    let playerInActiveFire = false;
+    let playerFireSource = "Fire";
 
     this.steppingHazards = true;
     try {
@@ -5135,7 +7784,6 @@ export class GungeonSimulation {
         hazard.timerSec += dt;
 
         if (hazard.kind === "water") {
-          // Water goop extinguishes overlapping fire & clears burn/poison
           for (const other of this.hazards) {
             if (other.alive && (other.kind === "fire" || other.kind === "poison")) {
               const dx = other.x - hazard.x;
@@ -5145,8 +7793,17 @@ export class GungeonSimulation {
               }
             }
           }
+          // Water Goop instantly extinguishes player burnMeter!
+          if (!airborne && p.burnMeter > 0) {
+            const pdx = p.x - hazard.x;
+            const pdy = p.y - hazard.y;
+            if (pdx * pdx + pdy * pdy <= (hazard.radius + PLAYER_RADIUS * 0.5) ** 2) {
+              p.burnMeter = 0;
+              events.push({ type: "burn-extinguish", x: p.x, y: p.y });
+            }
+          }
           for (const enemy of this.enemies) {
-            if (!enemy.alive || this.enemyFlies(enemy)) {
+            if (!enemy.alive || isEnemyFlying(enemy.kind)) {
               continue;
             }
             const dx = enemy.x - hazard.x;
@@ -5159,10 +7816,47 @@ export class GungeonSimulation {
           if (hazard.timerSec >= hazard.durationSec) {
             hazard.alive = false;
           }
-        } else if (hazard.kind === "fire") {
-          // Burn grounded enemies standing in fire
+        } else if (hazard.kind === "oil") {
+          // Oil Goop ignites into roaring Fire Goop if overlapped by Fire!
+          for (const other of this.hazards) {
+            if (other.alive && other.kind === "fire") {
+              const dx = other.x - hazard.x;
+              const dy = other.y - hazard.y;
+              if (dx * dx + dy * dy <= (hazard.radius + other.radius) ** 2) {
+                this.igniteOilInRadius(hazard.x, hazard.y, hazard.radius + 16, events);
+                break;
+              }
+            }
+          }
+          if (hazard.timerSec >= hazard.durationSec) {
+            hazard.alive = false;
+          }
+        } else if (hazard.kind === "electric-water") {
+          // Electric Water chains to adjacent water puddles & shocks grounded enemies!
+          this.electrifyWaterAt(hazard.x, hazard.y, hazard.radius + 8, events);
+          const dps = this.hasSynergy("storm-surge")
+            ? ELECTRIC_WATER_DPS * 1.35
+            : ELECTRIC_WATER_DPS;
           for (const enemy of this.enemies) {
-            if (!enemy.alive || this.enemyFlies(enemy)) {
+            if (!enemy.alive || isEnemyFlying(enemy.kind)) {
+              continue;
+            }
+            const dx = enemy.x - hazard.x;
+            const dy = enemy.y - hazard.y;
+            if (dx * dx + dy * dy <= (hazard.radius + enemy.radius) ** 2) {
+              const hpBefore = enemy.hp;
+              const survived = this.damageEnemy(enemy, dps * dt, 0, 0, events, 0, true);
+              if (survived && enemy.hp < hpBefore) {
+                enemy.hitFlashSec = Math.max(enemy.hitFlashSec, 0.05);
+              }
+            }
+          }
+          if (hazard.timerSec >= hazard.durationSec) {
+            hazard.alive = false;
+          }
+        } else if (hazard.kind === "fire") {
+          for (const enemy of this.enemies) {
+            if (!enemy.alive || isEnemyFlying(enemy.kind)) {
               continue;
             }
             const dx = enemy.x - hazard.x;
@@ -5171,15 +7865,12 @@ export class GungeonSimulation {
               enemy.burnSec = Math.max(enemy.burnSec, 2.5);
             }
           }
-          if (!airborne && hazard.timerSec >= FIRE_IGNITE_DELAY_SEC) {
+          if (!airborne && p.pitFallSec <= 0 && hazard.timerSec >= FIRE_IGNITE_DELAY_SEC) {
             const dx = p.x - hazard.x;
             const dy = p.y - hazard.y;
             if (dx * dx + dy * dy <= (hazard.radius + PLAYER_RADIUS * 0.5) ** 2) {
-              const fireSource = this.hazardSources.get(hazard.id) ?? "Fire";
-              this.damagePlayer(fireSource, events, PLAYER_HIT_INVULN_SEC);
-              if (this.phase !== "playing") {
-                break;
-              }
+              playerInActiveFire = true;
+              playerFireSource = this.hazardSources.get(hazard.id) ?? "Fire";
             }
           }
           if (hazard.timerSec >= hazard.durationSec) {
@@ -5187,7 +7878,7 @@ export class GungeonSimulation {
           }
         } else if (hazard.kind === "poison") {
           for (const enemy of this.enemies) {
-            if (!enemy.alive || this.enemyFlies(enemy)) {
+            if (!enemy.alive || isEnemyFlying(enemy.kind)) {
               continue;
             }
             const dx = enemy.x - hazard.x;
@@ -5196,7 +7887,7 @@ export class GungeonSimulation {
               enemy.poisonSec = Math.max(enemy.poisonSec, 3.0);
             }
           }
-          if (!airborne && hazard.timerSec >= FIRE_IGNITE_DELAY_SEC) {
+          if (!airborne && p.pitFallSec <= 0 && hazard.timerSec >= FIRE_IGNITE_DELAY_SEC) {
             const dx = p.x - hazard.x;
             const dy = p.y - hazard.y;
             if (dx * dx + dy * dy <= (hazard.radius + PLAYER_RADIUS * 0.5) ** 2) {
@@ -5209,23 +7900,40 @@ export class GungeonSimulation {
           if (hazard.timerSec >= hazard.durationSec) {
             hazard.alive = false;
           }
+        } else if (hazard.kind === "dragun-pocket") {
+          if (hazard.timerSec >= hazard.durationSec) {
+            hazard.alive = false;
+          }
         } else if (hazard.timerSec >= hazard.durationSec) {
           // Missile detonation
           hazard.alive = false;
           this.spawnEnemyRing(hazard.x, hazard.y, 8, this.rng() * 0.5, 210, 6, "enemy-orange");
           this.pushRoomDecal(this.getCurrentRoom(), "scorch", hazard.x, hazard.y, 0.9);
+          this.igniteOilInRadius(hazard.x, hazard.y, hazard.radius, events);
           events.push({ type: "explosion", x: hazard.x, y: hazard.y, radius: hazard.radius });
-          if (!airborne) {
+          if (!airborne && p.pitFallSec <= 0) {
             const dx = p.x - hazard.x;
             const dy = p.y - hazard.y;
             if (dx * dx + dy * dy <= (hazard.radius + PLAYER_RADIUS) ** 2) {
-              this.damagePlayer("Gatling Gull's Rockets", events, PLAYER_HIT_INVULN_SEC);
+              const source = this.hazardSources.get(hazard.id) ?? "Gatling Gull's Rockets";
+              this.damagePlayer(source, events, PLAYER_HIT_INVULN_SEC);
               if (this.phase !== "playing") {
                 break;
               }
             }
           }
         }
+      }
+
+      // Player overhead burnMeter fills in Fire Goop -> burns at 1.0 (cool down smoothly outside fire)
+      if (playerInActiveFire && this.phase === "playing") {
+        p.burnMeter = Math.min(1.0, p.burnMeter + dt * 1.15);
+        if (p.burnMeter >= 1.0) {
+          p.burnMeter = 0.45;
+          this.damagePlayer(playerFireSource, events, PLAYER_HIT_INVULN_SEC);
+        }
+      } else if (p.burnMeter > 0) {
+        p.burnMeter = Math.max(0, p.burnMeter - dt * 0.22);
       }
     } finally {
       this.steppingHazards = false;
@@ -5252,7 +7960,6 @@ export class GungeonSimulation {
       const dy = p.y - pickup.y;
       const dist = Math.hypot(dx, dy);
 
-      // Auto-magnet casings when nearby OR whenever room is cleared
       if (
         pickup.kind === "casing" &&
         (room.cleared || pickup.magnetized || dist < CASING_MAGNET_RADIUS)
@@ -5267,7 +7974,6 @@ export class GungeonSimulation {
         }
       }
 
-      // Auto-collect non-interact pickups on touch
       if (!isInteractPickup(pickup) && dist <= PICKUP_COLLECT_RADIUS) {
         this.collectPickup(pickup, events);
       }
@@ -5366,16 +8072,16 @@ export class GungeonSimulation {
         });
         break;
       case "master-round":
-        this.grantPassive("master-round", events);
+        this.grantPassive("master-round", events, pickup.bonusConsumed === true);
         break;
       case "gun-drop":
         if (pickup.gunId) {
-          this.grantWeapon(pickup.gunId, true, events);
+          this.grantWeapon(pickup.gunId, true, events, pickup.gunClip, pickup.gunReserve);
         }
         break;
       case "passive-drop":
         if (pickup.passiveId) {
-          this.grantPassive(pickup.passiveId, events);
+          this.grantPassive(pickup.passiveId, events, pickup.bonusConsumed === true);
         }
         break;
       case "active-drop":
@@ -5476,7 +8182,8 @@ export class GungeonSimulation {
       events.push({ type: "room-clear" });
       events.push({ type: "door-open" });
 
-      const dropChance = this.hasPassive("dog-sense") ? 0.62 : 0.36;
+      const dropChance =
+        (this.hasPassive("dog-sense") ? 0.62 : 0.36) + Math.min(0.2, this.player.coolness * 0.04);
       if (this.rng() < dropChance) {
         const dropRoll = this.rng();
         const dropKind: PickupState["kind"] =
@@ -5510,7 +8217,6 @@ export class GungeonSimulation {
         });
       }
 
-      // Junior II Corgi companion digs up bonus pickup on room clear!
       if (this.companion) {
         this.companion.barkTimerSec = 1.2;
         if (this.rng() < 0.35) {
@@ -5557,7 +8263,17 @@ export class GungeonSimulation {
       const cx = room.width * 0.5;
       const cy = room.height * 0.52;
 
-      // Boss Gun Guarantee: if player hasn't acquired a gun on this floor, guarantee a Gun pedestal!
+      // Award Hegemony Credits on Boss defeat (+2 bonus for flawless Master Round!)
+      const hegemonyAward = CHAMBERS[this.floor.chamber].hegemonyReward + (flawless ? 2 : 0);
+      this.hegemonyEarned += hegemonyAward;
+      events.push({
+        type: "world-popup",
+        text: `+${String(hegemonyAward)} HEGEMONY CREDITS`,
+        x: cx,
+        y: cy - 36,
+        colorHex: "#38BDF8",
+      });
+
       const rarity = pickChestRarity(this.floor.chamber, this.rng);
       const dropGun = !this.gotGunThisFloor || this.rng() < 0.72;
       if (dropGun) {
@@ -5565,6 +8281,7 @@ export class GungeonSimulation {
           rarity,
           this.player.weapons.map((w) => w.gunId),
           this.rng,
+          this.unlockedGuns,
         );
         this.pushRoomPickup(room, {
           id: this.allocId(),
@@ -5626,14 +8343,31 @@ export class GungeonSimulation {
           magnetized: false,
           ageSec: 0,
         });
-        this.showBanner("FLAWLESS VICTORY!", "Master Round Awarded — Elevator Open", "#FACC15");
+        this.showBanner(
+          "FLAWLESS VICTORY!",
+          `Master Round ${CHAMBER_ROMAN[this.floor.chamber]} Awarded`,
+          "#FACC15",
+          "passive",
+          "master-round",
+        );
       } else {
-        this.showBanner("BOSS DEFEATED!", "Chamber Elevator Unlocked", "#22C55E");
+        this.showBanner(
+          "BOSS DEFEATED!",
+          this.floor.chamber < MAX_CHAMBER
+            ? "Chamber Elevator Unlocked"
+            : "Claim the Gun That Can Kill the Past!",
+          "#22C55E",
+        );
       }
 
       events.push({ type: "door-open" });
       events.push({ type: "boss-defeated", flawless });
+      return;
     }
+
+    // Chest Mimic room clear (non-combat / non-boss room unlocked after killing Mimic!)
+    events.push({ type: "room-clear" });
+    events.push({ type: "door-open" });
   }
 
   private moveEntityWithObstacles(
@@ -5650,6 +8384,10 @@ export class GungeonSimulation {
 
     clampPosToRoomInPlace(entity, room, radius);
 
+    for (const vBox of room.voidBoxes) {
+      resolveCircleVsRectInPlace(entity, radius, vBox.x, vBox.y, vBox.w, vBox.h);
+    }
+
     for (const pillar of room.pillarBoxes) {
       resolveCircleVsRectInPlace(entity, radius, pillar.x, pillar.y, pillar.w, pillar.h);
     }
@@ -5662,7 +8400,7 @@ export class GungeonSimulation {
     }
 
     for (const chest of room.chests) {
-      if (!chest.broken) {
+      if (!chest.broken && !chest.mimicRevealed) {
         resolveCircleVsRectInPlace(
           entity,
           radius,

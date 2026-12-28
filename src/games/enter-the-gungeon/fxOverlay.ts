@@ -8,11 +8,14 @@ import {
   type ExcaliburGraphicsContext,
   type Scene,
 } from "excalibur";
-import { CircleParticleBatch } from "../../shared/particleBatch.ts";
 import { detachNonLabelGraphics, optimizeStaticActor } from "../../shared/poolable.ts";
 import { createCrispCanvas, traceRoundedRect, UI_FONT_FAMILY } from "../../shared/ui.ts";
 import { VecPool } from "../../shared/vecPool.ts";
-import { drawInlineHintLine, type InlineHintToken } from "../../shared/xboxIcons.ts";
+import {
+  drawInlineHintLine,
+  type InlineHintToken,
+  type XboxGlyphId,
+} from "../../shared/xboxIcons.ts";
 import {
   evictTorchGlowsExcept,
   getChestSunbeamCanvas,
@@ -20,28 +23,54 @@ import {
   releaseChestSunbeamCache,
   type TorchGlowVariant,
 } from "./art.ts";
-import { FIRE_IGNITE_DELAY_SEC, ROLL_IFRAME_SEC, TILE_SIZE } from "./constants.ts";
+import {
+  BREACH_CHAR_SPOTS,
+  BREACH_KEEP_DOOR_POS,
+  BREACH_ROOM_HEIGHT,
+  BREACH_ROOM_WIDTH,
+  BREACH_UNLOCK_STAND_POS,
+} from "./breach.ts";
+import { GUNS } from "./catalog.ts";
+import {
+  CHEST_FUSE_DURATION_SEC,
+  EMPTY_THROW_CHARGE_SEC,
+  ROLL_IFRAME_SEC,
+  TILE_SIZE,
+} from "./constants.ts";
+import { PixelVfxEngine, type MuzzleLightPalette, type VfxAtlasLike } from "./pixelVfx.ts";
 import type { GungeonSimulation } from "./simulation.ts";
-import type { InteractPrompt, RoomData, SimEvent } from "./types.ts";
+import type {
+  BeamState,
+  ChamberNumber,
+  GamePhase,
+  GunId,
+  GungeoneerId,
+  InteractPrompt,
+  RectBox,
+  RoomData,
+  SimEvent,
+  WalkableBreachState,
+} from "./types.ts";
 
 const Z_TORCH_GLOW = 1.5;
 const Z_FLOOR_FX = 2;
 const Z_SHOP_PRICES = 11;
-const Z_PARTICLES = 30;
+const Z_BREACH_HINTS = 34;
 const Z_CHEST_SUNBEAM = 34.5;
+const Z_DARKNESS = 34.6;
 const Z_FX_OVERLAY = 35;
 const Z_INTERACT_PILL = 36;
 const Z_BELLO_SPEECH = 37;
 const Z_WORLD_POPUP = 38;
 
-const PARTICLE_CAPACITY = 220;
 const BLANK_RING_SEGMENTS = 44;
 const HAZARD_RING_SEGMENTS = 20;
 const TELEGRAPH_RING_SEGMENTS = 12;
 const FADE_PALETTE_STEPS = 16;
 const SIGHT_DOT_COUNT = 7;
+const CURVED_BEAM_SEGMENTS = 8;
 
-const INTERACT_PILL_WIDTH = 288;
+const INTERACT_PILL_WIDTH = 304;
 const INTERACT_PILL_HEIGHT = 36;
 const SHOP_PRICE_STRIP_WIDTH = 560;
 const SHOP_PRICE_STRIP_HEIGHT = 34;
@@ -49,14 +78,25 @@ const BELLO_SPEECH_WIDTH = 340;
 const BELLO_SPEECH_HEIGHT = 56;
 const WORLD_POPUP_WIDTH = 260;
 const WORLD_POPUP_HEIGHT = 34;
+const DARKNESS_SPOTLIGHT_SIZE = 512;
+const DARKNESS_HALF = DARKNESS_SPOTLIGHT_SIZE * 0.5;
 
-const MAX_EXPLOSIONS = 8;
-const EXPLOSION_DURATION_SEC = 0.36;
 const MAX_MUZZLE_FLASHES = 10;
 const MUZZLE_FLASH_DURATION_SEC = 0.07;
 const RELOAD_COMPLETE_FLASH_SEC = 0.16;
 const BLANK_FLASH_DURATION_SEC = 0.09;
 const WORLD_POPUP_DURATION_SEC = 1.15;
+
+// Ammonomicon lectern position in walkable Breach (symmetric opposite Ox & Cadence stand)
+const BREACH_AMMONOMICON_POS = { x: 775, y: 145 } as const;
+const BREACH_ORB_TABLE_POS = { x: BREACH_ROOM_WIDTH * 0.5, y: 286 } as const;
+
+const BREACH_CHAR_LABELS: Readonly<Record<GungeoneerId, string>> = {
+  marine: "MARINE",
+  hunter: "HUNTER",
+  convict: "CONVICT",
+  pilot: "PILOT",
+};
 
 const BLANK_COS: readonly number[] = Array.from({ length: BLANK_RING_SEGMENTS }, (_, i) =>
   Math.cos((i / BLANK_RING_SEGMENTS) * Math.PI * 2),
@@ -79,15 +119,6 @@ const TELEGRAPH_SIN: readonly number[] = Array.from({ length: TELEGRAPH_RING_SEG
   Math.sin((i / TELEGRAPH_RING_SEGMENTS) * Math.PI * 2),
 );
 
-const FIREBALL_LOBE_ANGLES: readonly number[] = [0, 1.05, 2.1, 3.15, 4.2, 5.25];
-const FIREBALL_LOBE_COS: readonly number[] = FIREBALL_LOBE_ANGLES.map((a) => Math.cos(a));
-const FIREBALL_LOBE_SIN: readonly number[] = FIREBALL_LOBE_ANGLES.map((a) => Math.sin(a));
-const FIREBALL_WEB_COS: readonly number[] = FIREBALL_LOBE_ANGLES.map((a) => Math.cos(a + 0.35));
-const FIREBALL_WEB_SIN: readonly number[] = FIREBALL_LOBE_ANGLES.map((a) => Math.sin(a + 0.35));
-const SMOKE_TRAIL_ANGLES: readonly number[] = [0.35, 1.38, 2.42, 3.48, 4.52, 5.55];
-const SMOKE_TRAIL_COS: readonly number[] = SMOKE_TRAIL_ANGLES.map((a) => Math.cos(a));
-const SMOKE_TRAIL_SIN: readonly number[] = SMOKE_TRAIL_ANGLES.map((a) => Math.sin(a));
-
 const BLANK_GLOW_COLORS: readonly Color[] = Array.from({ length: FADE_PALETTE_STEPS + 1 }, (_, i) =>
   Color.fromRGB(48, 206, 255, (i / FADE_PALETTE_STEPS) * 0.3),
 );
@@ -99,22 +130,6 @@ const BLANK_INNER_COLORS: readonly Color[] = Array.from(
   { length: FADE_PALETTE_STEPS + 1 },
   (_, i) => Color.fromRGB(224, 252, 255, (i / FADE_PALETTE_STEPS) * 0.96),
 );
-const EXPLOSION_RING_COLORS: readonly Color[] = Array.from(
-  { length: FADE_PALETTE_STEPS + 1 },
-  (_, i) => Color.fromRGB(255, 48, 42, (i / FADE_PALETTE_STEPS) * 0.92),
-);
-const SMOKE_PUFF_COLORS: readonly Color[] = Array.from(
-  { length: FADE_PALETTE_STEPS + 1 },
-  (_, i) => {
-    const f = i / FADE_PALETTE_STEPS;
-    return Color.fromRGB(
-      Math.round(94 + f * 72),
-      Math.round(76 + f * 66),
-      Math.round(66 + f * 58),
-      f * 0.72,
-    );
-  },
-);
 const BLANK_FLASH_COLORS: readonly Color[] = Array.from(
   { length: FADE_PALETTE_STEPS + 1 },
   (_, i) => Color.fromRGB(210, 248, 255, (i / FADE_PALETTE_STEPS) * 0.19),
@@ -124,14 +139,29 @@ const SIGHT_DOT_COLORS: readonly Color[] = Array.from({ length: SIGHT_DOT_COUNT 
   return Color.fromRGB(255, 244, 200, 0.42 * fade);
 });
 
-// Torch & Brazier live flame core colors (soft radial light pools use cached Canvas actors)
-const COLOR_TORCH_FLAME_OUTER = Color.fromRGB(255, 95, 14, 0.92);
-const COLOR_TORCH_FLAME_MID = Color.fromRGB(255, 184, 42, 0.96);
-const COLOR_TORCH_FLAME_CORE = Color.fromRGB(255, 248, 168, 0.98);
+// 5-Chamber Torch / Lantern / Brazier / Lava flame core colors
+const COLOR_TORCH_FLAME_KEEP_OUTER = Color.fromRGB(255, 95, 14, 0.92);
+const COLOR_TORCH_FLAME_KEEP_MID = Color.fromRGB(255, 184, 42, 0.96);
 const COLOR_TORCH_FLAME_PROPER_OUTER = Color.fromRGB(36, 184, 255, 0.92);
 const COLOR_TORCH_FLAME_PROPER_MID = Color.fromRGB(130, 240, 255, 0.96);
+const COLOR_TORCH_FLAME_MINE_OUTER = Color.fromRGB(232, 134, 18, 0.92);
+const COLOR_TORCH_FLAME_MINE_MID = Color.fromRGB(255, 212, 86, 0.96);
+const COLOR_TORCH_FLAME_HOLLOW_OUTER = Color.fromRGB(24, 198, 240, 0.94);
+const COLOR_TORCH_FLAME_HOLLOW_MID = Color.fromRGB(142, 244, 255, 0.98);
+const COLOR_TORCH_FLAME_FORGE_OUTER = Color.fromRGB(255, 58, 16, 0.95);
+const COLOR_TORCH_FLAME_FORGE_MID = Color.fromRGB(255, 164, 34, 0.98);
+const COLOR_TORCH_FLAME_CORE = Color.fromRGB(255, 248, 168, 0.98);
+const COLOR_TORCH_LANTERN_FRAME = Color.fromRGB(48, 36, 26, 0.92);
 
-// Volumetric Chest Sunbeam drifting dust motes (tapered light shaft uses cached Canvas actor)
+// Chamber 5 Forge lava pit shimmer
+const COLOR_FORGE_LAVA_RIM = Color.fromRGB(255, 84, 18, 0.52);
+const COLOR_FORGE_LAVA_CORE = Color.fromRGB(255, 196, 56, 0.64);
+
+// Breach central blue-orb table pulse
+const COLOR_BREACH_ORB_GLOW = Color.fromRGB(56, 198, 255, 0.24);
+const COLOR_BREACH_ORB_RING = Color.fromRGB(146, 236, 255, 0.62);
+
+// Volumetric Chest Sunbeam drifting dust motes
 const SUNBEAM_MOTE_COLORS: readonly Color[] = [
   Color.fromRGB(255, 248, 206, 0.28),
   Color.fromRGB(255, 248, 208, 0.48),
@@ -148,93 +178,16 @@ const COLOR_DECAL_SLIME = Color.fromRGB(178, 28, 46, 0.52);
 const COLOR_DECAL_SLIME_HI = Color.fromRGB(238, 86, 106, 0.45);
 const COLOR_DECAL_BRASS = Color.fromRGB(34, 24, 18, 0.34);
 
-// Organic Multi-Lobe Goop Pools (Fire / Water / Poison) & Missile Reticle
-const COLOR_FIRE_RIM = Color.fromRGB(154, 28, 10, 0.72);
-const COLOR_FIRE_OUTER = Color.fromRGB(255, 76, 18, 0.72);
-const COLOR_FIRE_MID = Color.fromRGB(255, 166, 34, 0.78);
-const COLOR_FIRE_CORE = Color.fromRGB(255, 244, 148, 0.92);
-const COLOR_FIRE_EMBER = Color.fromRGB(255, 214, 96, 0.9);
-const COLOR_WATER_RIM = Color.fromRGB(24, 96, 184, 0.5);
-const COLOR_WATER_OUTER = Color.fromRGB(52, 152, 238, 0.48);
-const COLOR_WATER_INNER = Color.fromRGB(118, 208, 255, 0.44);
-const COLOR_WATER_GLINT = Color.fromRGB(218, 246, 255, 0.76);
-const COLOR_WATER_SPARKLE = Color.fromRGB(255, 255, 255, 0.85);
-const COLOR_POISON_RIM = Color.fromRGB(24, 114, 26, 0.62);
-const COLOR_POISON_OUTER = Color.fromRGB(58, 184, 46, 0.56);
-const COLOR_POISON_INNER = Color.fromRGB(134, 242, 68, 0.58);
-const COLOR_POISON_BUBBLE_RIM = Color.fromRGB(32, 128, 28, 0.85);
-const COLOR_POISON_BUBBLE = Color.fromRGB(218, 255, 156, 0.92);
-
-// Precomputed irregular multi-lobe puddle unit offsets { dx, dy, r } (zero per-lobe trig at runtime)
-interface GoopLobePrecomputed {
-  readonly dx: number;
-  readonly dy: number;
-  readonly r: number;
-}
-
-function buildGoopLobes(
-  specs: readonly (readonly [number, number, number])[],
-): readonly GoopLobePrecomputed[] {
-  return specs.map(([angleRad, distFrac, radiusFrac]) => ({
-    dx: Math.cos(angleRad) * distFrac,
-    dy: Math.sin(angleRad) * distFrac,
-    r: radiusFrac,
-  }));
-}
-
-const GOOP_LOBE_TEMPLATES: readonly (readonly GoopLobePrecomputed[])[] = [
-  buildGoopLobes([
-    [0.0, 0.0, 0.66],
-    [0.24, 0.5, 0.5],
-    [1.76, 0.54, 0.48],
-    [3.24, 0.48, 0.52],
-    [4.88, 0.53, 0.49],
-  ]),
-  buildGoopLobes([
-    [0.0, 0.0, 0.65],
-    [0.54, 0.53, 0.49],
-    [2.08, 0.48, 0.51],
-    [3.68, 0.54, 0.48],
-    [5.22, 0.49, 0.5],
-  ]),
-  buildGoopLobes([
-    [0.0, 0.0, 0.67],
-    [0.12, 0.54, 0.47],
-    [1.58, 0.49, 0.52],
-    [3.12, 0.55, 0.48],
-    [4.66, 0.47, 0.51],
-  ]),
-  buildGoopLobes([
-    [0.0, 0.0, 0.65],
-    [0.72, 0.52, 0.5],
-    [2.26, 0.55, 0.47],
-    [3.84, 0.48, 0.52],
-    [5.44, 0.54, 0.48],
-  ]),
-];
-
-const GOOP_DROPLET_OFFSETS: readonly (readonly GoopLobePrecomputed[])[] = [
-  buildGoopLobes([
-    [0.92, 1.0, 0.12],
-    [4.12, 0.98, 0.11],
-  ]),
-  buildGoopLobes([
-    [1.24, 1.02, 0.11],
-    [4.48, 0.97, 0.12],
-  ]),
-  buildGoopLobes([
-    [0.78, 1.01, 0.11],
-    [3.88, 0.99, 0.12],
-  ]),
-  buildGoopLobes([
-    [1.46, 0.98, 0.12],
-    [4.66, 1.02, 0.11],
-  ]),
-];
-
+// Missile Target Reticle & High Dragun Phase 2 Safe-Pocket / Heart
 const COLOR_MISSILE_FILL = Color.fromRGB(255, 30, 45, 0.18);
 const COLOR_MISSILE_RING = Color.fromRGB(255, 42, 54, 0.92);
 const COLOR_MISSILE_INNER = Color.fromRGB(255, 224, 120, 0.88);
+const COLOR_DRAGUN_POCKET_FILL = Color.fromRGB(38, 244, 176, 0.18);
+const COLOR_DRAGUN_POCKET_RING = Color.fromRGB(58, 252, 188, 0.92);
+const COLOR_DRAGUN_POCKET_INNER = Color.fromRGB(218, 255, 240, 0.88);
+const COLOR_DRAGUN_HEART_GLOW = Color.fromRGB(255, 38, 66, 0.28);
+const COLOR_DRAGUN_HEART_RING = Color.fromRGB(255, 82, 92, 0.94);
+const COLOR_DRAGUN_HEART_GOLD = Color.fromRGB(255, 224, 96, 0.92);
 
 // Summoning Sigils
 const COLOR_SIGIL_GLOW = Color.fromRGB(255, 28, 46, 0.24);
@@ -242,21 +195,49 @@ const COLOR_SIGIL_RING = Color.fromRGB(255, 42, 58, 0.88);
 const COLOR_SIGIL_INNER = Color.fromRGB(255, 188, 176, 0.92);
 const COLOR_SIGIL_BEAM = Color.fromRGB(255, 92, 98, 0.38);
 
-// Player Bullet Trails (enemy bullet halos are baked directly into bullet sprites in art.ts)
+// Player Bullet Trails
 const COLOR_PLAYER_BRASS_TRAIL = Color.fromRGB(255, 214, 92, 0.48);
 const COLOR_PLAYER_CYAN_TRAIL = Color.fromRGB(72, 236, 255, 0.55);
 const COLOR_PLAYER_MAGENTA_TRAIL = Color.fromRGB(236, 98, 255, 0.55);
+const COLOR_PLAYER_ELECTRIC_TRAIL = Color.fromRGB(116, 232, 255, 0.72);
+const COLOR_PLAYER_SWORD_TRAIL = Color.fromRGB(130, 248, 255, 0.74);
 
-// Dodge Roll, Auras & Enemy Telegraphs
-const COLOR_DODGE_SMEAR_0 = Color.fromRGB(218, 208, 196, 0.42);
-const COLOR_DODGE_SMEAR_1 = Color.fromRGB(218, 208, 196, 0.28);
-const COLOR_DODGE_SMEAR_2 = Color.fromRGB(218, 208, 196, 0.14);
+// Continuous Beams & Sniper Laser Sightline (ref-09)
+const COLOR_BEAM_CORE_WHITE = Color.fromRGB(255, 255, 255, 0.97);
+const COLOR_BEAM_HELIX_MAGENTA = Color.fromRGB(255, 88, 198, 0.88);
+const COLOR_BEAM_WATER_FOAM = Color.fromRGB(210, 248, 255, 0.86);
+const COLOR_BEAM_FIRE_GOLD = Color.fromRGB(255, 228, 92, 0.94);
+const COLOR_SNIPER_GLOW = Color.fromRGB(255, 24, 36, 0.32);
+const COLOR_SNIPER_LINE = Color.fromRGB(255, 48, 56, 0.88);
+const COLOR_SNIPER_LOCK = Color.fromRGB(255, 218, 212, 0.96);
+
+// Burning Chest Fuse
+const COLOR_FUSE_CORD = Color.fromRGB(54, 42, 34, 0.95);
+const COLOR_FUSE_SPARK_OUTER = Color.fromRGB(255, 92, 20, 0.94);
+const COLOR_FUSE_SPARK_CORE = Color.fromRGB(255, 248, 152, 0.98);
+const COLOR_FUSE_DANGER_RING = Color.fromRGB(255, 56, 42, 0.72);
+
+// Cannonbalrog Shadow Darkness & Glowing Eyes
+const COLOR_DARKNESS_CURTAIN = Color.fromRGB(4, 3, 10, 0.88);
+const COLOR_BOSS_EYE_GLOW = Color.fromRGB(255, 32, 96, 0.52);
+const COLOR_BOSS_EYE_IRIS = Color.fromRGB(255, 84, 138, 0.96);
+const COLOR_BOSS_EYE_PUPIL = Color.fromRGB(255, 244, 248, 0.98);
+
+// Dodge Roll, Auras & Enemy Telegraphs / Status
 const COLOR_DODGE_IFRAME_RING = Color.fromRGB(168, 238, 255, 0.52);
 const COLOR_LEAD_SKIN_AURA = Color.fromRGB(206, 224, 242, 0.74);
-
 const COLOR_RAGE_AURA = Color.fromRGB(239, 68, 68, 0.62);
+const COLOR_PETRIFIED_RING = Color.fromRGB(164, 174, 192, 0.84);
 const COLOR_BOSS_ENRAGE_RING = Color.fromRGB(255, 64, 48, 0.74);
+const COLOR_JAMMED_AURA = Color.fromRGB(168, 14, 24, 0.72);
+const COLOR_JAMMED_CORE = Color.fromRGB(255, 44, 52, 0.88);
+const COLOR_GORGUN_GAZE_RING = Color.fromRGB(214, 114, 255, 0.88);
+const COLOR_GORGUN_GAZE_CORE = Color.fromRGB(255, 236, 255, 0.92);
 const COLOR_STUN_STAR = Color.fromRGB(126, 242, 255, 0.92);
+const COLOR_FIRE_MID = Color.fromRGB(255, 166, 34, 0.86);
+const COLOR_FIRE_CORE = Color.fromRGB(255, 244, 148, 0.94);
+const COLOR_POISON_BUBBLE = Color.fromRGB(218, 255, 156, 0.92);
+const COLOR_CHILL_CRYSTAL = Color.fromRGB(130, 236, 255, 0.88);
 const COLOR_TELEGRAPH_RING = Color.fromRGB(255, 232, 118, 0.92);
 const COLOR_TELEGRAPH_CORE = Color.fromRGB(255, 255, 255, 0.96);
 
@@ -270,25 +251,39 @@ const COLOR_RELOAD_FILL = Color.fromRGB(250, 204, 21, 0.94);
 const COLOR_RELOAD_FLASH = Color.fromRGB(255, 248, 172, 0.96);
 const COLOR_RELOAD_NEEDLE = Color.fromHex("#FFFFFF");
 
+const COLOR_BURN_BORDER = Color.fromRGB(255, 176, 82, 0.94);
+const COLOR_BURN_BG = Color.fromRGB(24, 10, 10, 0.92);
+const COLOR_BURN_FILL_LOW = Color.fromRGB(255, 126, 28, 0.96);
+const COLOR_BURN_FILL_HIGH = Color.fromRGB(255, 48, 28, 0.98);
+const COLOR_CHARGE_CYAN = Color.fromRGB(72, 232, 255, 0.95);
+const COLOR_CHARGE_READY = Color.fromRGB(255, 244, 144, 0.98);
+
 const COLOR_RETICLE_SHADOW = Color.fromRGB(10, 12, 16, 0.78);
 const COLOR_RETICLE_NORMAL = Color.fromRGB(255, 248, 224, 0.95);
 const COLOR_RETICLE_RELOAD = Color.fromRGB(255, 196, 56, 0.92);
 const COLOR_RETICLE_CENTER = Color.fromRGB(255, 76, 66, 0.95);
 
-// Muzzle Flashes & Multi-Lobed Fireball Explosions (ref-03)
+// Muzzle Flashes (ref-01 / ref-05)
 const COLOR_MUZZLE_TIP = Color.fromRGB(255, 118, 24, 0.88);
 const COLOR_MUZZLE_MID = Color.fromRGB(255, 234, 84, 0.94);
 const COLOR_MUZZLE_CORE = Color.fromRGB(255, 255, 240, 0.98);
-const COLOR_FIREBALL_FRINGE = Color.fromRGB(255, 59, 20, 0.92);
-const COLOR_FIREBALL_WEB = Color.fromRGB(255, 190, 46, 0.95);
-const COLOR_FIREBALL_POD = Color.fromRGB(255, 255, 246, 0.98);
 
-interface ExplosionState {
-  active: boolean;
-  x: number;
-  y: number;
-  maxRadius: number;
-  ageSec: number;
+interface FxSimReadView {
+  readonly phase: GamePhase;
+  readonly activeBeams?: readonly BeamState[];
+  readonly breach?: WalkableBreachState | null;
+  readonly darknessSec?: number;
+}
+
+interface RoomDarknessView {
+  readonly id: number;
+  readonly darknessSec?: number;
+}
+
+interface BeamColorSet {
+  readonly glow: Color;
+  readonly mid: Color;
+  readonly spark: Color;
 }
 
 interface MuzzleFlashState {
@@ -311,7 +306,34 @@ interface TorchGlowSlot {
   readonly variant: TorchGlowVariant;
   readonly anchorX: number;
   readonly anchorY: number;
-  lastChamber: number;
+  lastKey: string;
+}
+
+interface ExtendedTorchRgb {
+  readonly core: readonly [number, number, number];
+  readonly mid: readonly [number, number, number];
+  readonly outer: readonly [number, number, number];
+  readonly peakAlpha: number;
+}
+
+const EXTENDED_TORCH_PALETTE: Readonly<Record<4 | 5 | "breach", ExtendedTorchRgb>> = {
+  // Chamber 4: The Hollow (spectral icy cyan torches, ref-12)
+  4: { core: [204, 252, 255], mid: [82, 228, 255], outer: [24, 148, 232], peakAlpha: 0.36 },
+  // Chamber 5: The Forge (molten lava orange-crimson glows)
+  5: { core: [255, 198, 92], mid: [255, 96, 22], outer: [198, 36, 12], peakAlpha: 0.38 },
+  // Walkable Breach twilight courtyard warm fireplace & archway torches
+  breach: { core: [255, 218, 122], mid: [255, 148, 46], outer: [204, 84, 20], peakAlpha: 0.36 },
+};
+
+const extendedTorchGlowCache = new Map<string, Canvas>();
+const beamColorCache = new Map<string, BeamColorSet>();
+
+function readSimExtensions(sim: FxSimReadView): FxSimReadView {
+  return sim;
+}
+
+function readRoomDarkness(room: RoomDarknessView): number {
+  return room.darknessSec ?? 0;
 }
 
 function clampUnit(value: number, fallback = 0): number {
@@ -319,26 +341,186 @@ function clampUnit(value: number, fallback = 0): number {
 }
 
 function sampleTorchFlicker(timeSec: number, phase: number): number {
-  // Subtle organic ~5-6 Hz torch/brazier flicker
   return Math.sin(timeSec * 32 + phase) * 0.55 + Math.sin(timeSec * 37.5 + phase * 2.1) * 0.45;
 }
 
+function rgbaStr(rgb: readonly [number, number, number], alpha: number): string {
+  return `rgba(${String(rgb[0])}, ${String(rgb[1])}, ${String(rgb[2])}, ${alpha.toFixed(4)})`;
+}
+
+function getExtendedTorchGlowCanvas(keyKind: 4 | 5 | "breach", variant: TorchGlowVariant): Canvas {
+  const key = `${String(keyKind)}|${variant}`;
+  const existing = extendedTorchGlowCache.get(key);
+  if (existing) {
+    return existing;
+  }
+
+  const pal = EXTENDED_TORCH_PALETTE[keyKind];
+  const isSconce = variant === "sconce";
+  const w = isSconce ? 192 : 144;
+  const h = isSconce ? 148 : 144;
+
+  const canvas = createCrispCanvas({
+    width: w,
+    height: h,
+    quality: 1,
+    cache: true,
+    draw(ctx) {
+      ctx.clearRect(0, 0, w, h);
+      if (isSconce) {
+        const cx = w * 0.5;
+        const floorGrad = ctx.createRadialGradient(cx, 54, 4, cx, 54, 92);
+        floorGrad.addColorStop(0, rgbaStr(pal.mid, pal.peakAlpha * 0.62));
+        floorGrad.addColorStop(0.28, rgbaStr(pal.mid, pal.peakAlpha * 0.38));
+        floorGrad.addColorStop(0.58, rgbaStr(pal.outer, pal.peakAlpha * 0.16));
+        floorGrad.addColorStop(1, rgbaStr(pal.outer, 0));
+        ctx.fillStyle = floorGrad;
+        ctx.fillRect(0, 0, w, h);
+
+        const wallGrad = ctx.createRadialGradient(cx, 24, 2, cx, 24, 72);
+        wallGrad.addColorStop(0, rgbaStr(pal.core, pal.peakAlpha * 0.86));
+        wallGrad.addColorStop(0.26, rgbaStr(pal.mid, pal.peakAlpha * 0.5));
+        wallGrad.addColorStop(0.62, rgbaStr(pal.outer, pal.peakAlpha * 0.16));
+        wallGrad.addColorStop(1, rgbaStr(pal.outer, 0));
+        ctx.fillStyle = wallGrad;
+        ctx.fillRect(0, 0, w, h);
+        return;
+      }
+
+      const gx = variant === "brazier-sw" ? 22 : w - 22;
+      const gy = h - 25;
+      const grad = ctx.createRadialGradient(gx, gy, 3, gx, gy, 114);
+      grad.addColorStop(0, rgbaStr(pal.core, pal.peakAlpha * 0.96));
+      grad.addColorStop(0.22, rgbaStr(pal.mid, pal.peakAlpha * 0.62));
+      grad.addColorStop(0.55, rgbaStr(pal.outer, pal.peakAlpha * 0.22));
+      grad.addColorStop(1, rgbaStr(pal.outer, 0));
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+    },
+  });
+
+  extendedTorchGlowCache.set(key, canvas);
+  return canvas;
+}
+
+function evictExtendedTorchGlowsExcept(keep: 4 | 5 | "breach" | null): void {
+  const prefix = keep === null ? null : `${String(keep)}|`;
+  for (const key of extendedTorchGlowCache.keys()) {
+    if (prefix === null || !key.startsWith(prefix)) {
+      extendedTorchGlowCache.delete(key);
+    }
+  }
+}
+
+function parseHexRgb(hex: string): readonly [number, number, number] {
+  const clean = hex.startsWith("#") ? hex.slice(1) : hex;
+  if (clean.length === 6) {
+    const r = Number.parseInt(clean.slice(0, 2), 16);
+    const g = Number.parseInt(clean.slice(2, 4), 16);
+    const b = Number.parseInt(clean.slice(4, 6), 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return [r, g, b];
+    }
+  }
+  return [255, 160, 48];
+}
+
+function getBeamColors(colorHex: string): BeamColorSet {
+  const cached = beamColorCache.get(colorHex);
+  if (cached) {
+    return cached;
+  }
+  const [r, g, b] = parseHexRgb(colorHex);
+  const set: BeamColorSet = {
+    glow: Color.fromRGB(r, g, b, 0.28),
+    mid: Color.fromRGB(r, g, b, 0.9),
+    spark: Color.fromRGB(Math.min(255, r + 60), Math.min(255, g + 60), Math.min(255, b + 60), 0.94),
+  };
+  if (beamColorCache.size < 32) {
+    beamColorCache.set(colorHex, set);
+  }
+  return set;
+}
+
+function getMuzzlePaletteForGun(gunId: GunId): MuzzleLightPalette {
+  const def = GUNS[gunId];
+  if (def.beamElement === "fire" || def.explosiveRadius > 0) {
+    return "fire";
+  }
+  if (def.bulletVisual === "player-electric") {
+    return "electric";
+  }
+  if (def.bulletVisual === "player-cyan" || def.beamElement === "water") {
+    return "cyan";
+  }
+  if (def.bulletVisual === "player-magenta") {
+    return "purple";
+  }
+  return "warm";
+}
+
+function isPointClearOfVoidBoxes(
+  x: number,
+  y: number,
+  margin: number,
+  voidBoxes: readonly RectBox[],
+): boolean {
+  for (let i = 0; i < voidBoxes.length; i += 1) {
+    const box = voidBoxes[i];
+    if (!box) {
+      continue;
+    }
+    if (
+      x >= box.x - margin &&
+      x <= box.x + box.w + margin &&
+      y >= box.y - margin &&
+      y <= box.y + box.h + margin
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function getChamberFlameColors(chamber: ChamberNumber): readonly [Color, Color] {
+  switch (chamber) {
+    case 1:
+      return [COLOR_TORCH_FLAME_KEEP_OUTER, COLOR_TORCH_FLAME_KEEP_MID];
+    case 2:
+      return [COLOR_TORCH_FLAME_PROPER_OUTER, COLOR_TORCH_FLAME_PROPER_MID];
+    case 3:
+      return [COLOR_TORCH_FLAME_MINE_OUTER, COLOR_TORCH_FLAME_MINE_MID];
+    case 4:
+      return [COLOR_TORCH_FLAME_HOLLOW_OUTER, COLOR_TORCH_FLAME_HOLLOW_MID];
+    case 5:
+      return [COLOR_TORCH_FLAME_FORGE_OUTER, COLOR_TORCH_FLAME_FORGE_MID];
+  }
+}
+
 /**
- * Renders dynamic floor lighting (soft cached radial-gradient wall sconces & corner braziers
- * clipped to room bounds), persistent decals, organic multi-lobe Goop pools, crimson Summoning
- * Sigils, cached smooth tapered volumetric chest sunbeams + dust motes, bullet halos & trails,
- * enemy attack telegraphs, directional starburst muzzle flashes, multi-lobed cartoon fireball
- * explosions, smooth 64-segment Blank shockwaves + micro-flash, overhead reload bar with
- * completion flash, dynamic shop price tags, Bello parchment speech bubble, clamped floating
- * world popups, and contextual interact pills.
+ * Renders 5-chamber dynamic floor lighting (wall sconces, cave lanterns, cyan torches,
+ * corner braziers, Forge lava glows, and Breach courtyard hearth/torches clipped inside
+ * non-rectangular `room.voidBoxes`), pooled pixel-art VFX (`PixelVfxEngine`: fireballs,
+ * smoke trails, pixel Goop tiles, ejected reload mags, sparks, dodge dust, melee slashes,
+ * muzzle light pulses), continuous Beams & Eye-Lasers, Sniper Shell red laser sightlines,
+ * burning Chest Fuses, Cannonbalrog shadow darkness spotlight + glowing eyes, High Dragun
+ * Phase 2 safe-pocket glow & exposed Heart pulse, player overhead Reload + Burn + Charge
+ * bars, shop price strips, Bello speech bubbles, floating Breach hints, and interact pills.
  */
 export class GungeonFxOverlay {
   private readonly scene: Scene;
-  private readonly particles: CircleParticleBatch;
+  private readonly pixelVfx: PixelVfxEngine;
   private readonly torchGlowSlots: readonly TorchGlowSlot[];
-  private lastTorchChamber: 1 | 2 | 3 | null = null;
+  private lastTorchChamber: ChamberNumber | "breach" | null = null;
   private readonly chestSunbeamActor: Actor;
   private chestSunbeamAttached = false;
+  private readonly darknessActor: Actor;
+  private darknessCanvas: Canvas | null = null;
+  private activeDarknessSec = 0;
+  private readonly breachHintsActor: Actor;
+  private breachHintsCanvas: Canvas | null = null;
+  private breachHintsGamepad = false;
+  private breachHintsHighlight = "";
   private readonly floorFxActor: Actor;
   private readonly floorPoints = new VecPool(1536);
   private readonly overlayActor: Actor;
@@ -349,6 +531,7 @@ export class GungeonFxOverlay {
   private interactLabel = "";
   private interactAffordable = true;
   private interactGamepad = false;
+  private interactGlyph: XboxGlyphId = "A";
 
   private readonly shopPriceActor: Actor;
   private shopPriceCanvas: Canvas | null = null;
@@ -376,14 +559,13 @@ export class GungeonFxOverlay {
   private worldPopupY = 0;
   private worldPopupTimerSec = 0;
 
-  private readonly explosions: readonly ExplosionState[];
-  private explosionCursor = 0;
-
   private readonly muzzleFlashes: readonly MuzzleFlashState[];
   private muzzleFlashCursor = 0;
 
   private reloadCompleteFlashSec = 0;
   private blankFlashSec = 0;
+  private beamLightPulseTimer = 0;
+  private breachAnimTimeSec = 0;
 
   private aimWorldX = 0;
   private aimWorldY = 0;
@@ -391,29 +573,12 @@ export class GungeonFxOverlay {
   private showReticle = false;
 
   private latestSim: GungeonSimulation | null = null;
+  private latestBreach: WalkableBreachState | null = null;
   private disposed = false;
 
-  constructor(scene: Scene) {
+  constructor(scene: Scene, atlas?: VfxAtlasLike | null) {
     this.scene = scene;
-
-    this.particles = new CircleParticleBatch({
-      name: "gungeon-fx-particles",
-      width: 1600,
-      height: 1200,
-      maxParticles: PARTICLE_CAPACITY,
-      z: Z_PARTICLES,
-      defaultDrag: 5.5,
-      minLifetimeSec: 0.05,
-    });
-    this.particles.attachToScene(this.scene);
-
-    this.explosions = Array.from({ length: MAX_EXPLOSIONS }, () => ({
-      active: false,
-      x: 0,
-      y: 0,
-      maxRadius: 80,
-      ageSec: 0,
-    }));
+    this.pixelVfx = new PixelVfxEngine(scene, atlas);
 
     this.muzzleFlashes = Array.from({ length: MAX_MUZZLE_FLASHES }, () => ({
       active: false,
@@ -424,7 +589,7 @@ export class GungeonFxOverlay {
       remainingSec: 0,
     }));
 
-    // Pre-warmed soft radial-gradient torch & corner brazier glow actors (z = 1.5, clipped to room interior)
+    // Pre-warmed soft radial-gradient torch & corner brazier glow actors (z = 1.5)
     const torchConfigs: readonly (readonly [string, TorchGlowVariant, number, number])[] = [
       ["gungeon-torch-glow-nw", "sconce", 0.5, 0],
       ["gungeon-torch-glow-ne", "sconce", 0.5, 0],
@@ -444,7 +609,7 @@ export class GungeonFxOverlay {
       optimizeStaticActor(actor, { forceOnScreen: true });
       actor.graphics.isVisible = false;
       this.scene.add(actor);
-      return { actor, variant, anchorX, anchorY, lastChamber: -1 };
+      return { actor, variant, anchorX, anchorY, lastKey: "" };
     });
 
     // Cached smooth tapered volumetric sunbeam actor for Chest Rooms (z = 34.5)
@@ -459,7 +624,31 @@ export class GungeonFxOverlay {
     this.chestSunbeamActor.graphics.isVisible = false;
     this.scene.add(this.chestSunbeamActor);
 
-    // Below-entity floor FX pass (decals, goop pools, summoning sigils, flickering torch flames)
+    // Lazy Cannonbalrog shadow darkness spotlight actor (z = 34.6; 0 MB when inactive)
+    this.darknessActor = new Actor({
+      name: "gungeon-darkness-spotlight",
+      pos: vec(-4000, -4000),
+      anchor: vec(0.5, 0.5),
+      z: Z_DARKNESS,
+      collisionType: CollisionType.PreventCollision,
+    });
+    optimizeStaticActor(this.darknessActor, { forceOnScreen: true });
+    this.darknessActor.graphics.isVisible = false;
+    this.scene.add(this.darknessActor);
+
+    // Lazy Walkable Breach world station labels (z = 34; 0 MB during dungeon runs)
+    this.breachHintsActor = new Actor({
+      name: "gungeon-breach-hints",
+      pos: vec(BREACH_ROOM_WIDTH * 0.5, BREACH_ROOM_HEIGHT * 0.5),
+      anchor: vec(0.5, 0.5),
+      z: Z_BREACH_HINTS,
+      collisionType: CollisionType.PreventCollision,
+    });
+    optimizeStaticActor(this.breachHintsActor, { forceOnScreen: true });
+    this.breachHintsActor.graphics.isVisible = false;
+    this.scene.add(this.breachHintsActor);
+
+    // Below-entity floor FX pass (decals, muzzle floor lights, goop accents, sigils, torches, lava)
     this.floorFxActor = new Actor({
       name: "gungeon-floor-fx",
       pos: vec(0, 0),
@@ -473,7 +662,7 @@ export class GungeonFxOverlay {
     };
     this.scene.add(this.floorFxActor);
 
-    // Above-entity combat FX pass (sunbeam, trails, telegraphs, starburst flashes, fireballs, blank, reticle)
+    // Above-entity combat FX pass (beams, sightlines, fuses, darkness curtains+eyes, Dragun, bars)
     this.overlayActor = new Actor({
       name: "gungeon-fx-overlay",
       pos: vec(0, 0),
@@ -546,6 +735,10 @@ export class GungeonFxOverlay {
     this.scene.add(this.worldPopupActor);
   }
 
+  forceRefreshSprites(): void {
+    this.pixelVfx.forceRefreshSprites();
+  }
+
   setAimState(worldX: number, worldY: number, usingGamepad: boolean, showReticle: boolean): void {
     if (Number.isFinite(worldX)) {
       this.aimWorldX = worldX;
@@ -571,109 +764,155 @@ export class GungeonFxOverlay {
               : (this.latestSim?.player.aimAngle ?? 0);
           const scale = event.shake >= 4 ? 1.35 : 1.0;
           this.spawnMuzzleFlash(event.x, event.y, angle, scale);
-          this.particles.spawnBurst(event.x, event.y, 4, "#FFE65C", 135, 3.0, 0.13, 0.8);
+          const lightPalette = getMuzzlePaletteForGun(event.gunId);
+          this.pixelVfx.spawnMuzzleLight(
+            event.x + Math.cos(angle) * 14,
+            event.y + Math.sin(angle) * 14,
+            event.shake >= 4 ? 66 : 48,
+            lightPalette,
+            0.085,
+          );
+          this.pixelVfx.spawnWallSparks(event.x, event.y, 2, 0.56);
           break;
         }
         case "enemy-fire":
           this.spawnMuzzleFlash(event.x, event.y, event.aimAngle, 0.92);
-          this.particles.spawnBurst(event.x, event.y, 3, "#FF8A38", 110, 2.6, 0.12, 0.75);
+          this.pixelVfx.spawnMuzzleLight(event.x, event.y, 40, "warm", 0.07);
           break;
         case "reload-complete":
           this.reloadCompleteFlashSec = RELOAD_COMPLETE_FLASH_SEC;
           if (this.latestSim) {
-            this.particles.spawnBurst(
+            this.pixelVfx.spawnWallSparks(
               this.latestSim.player.x,
               this.latestSim.player.y - 26,
-              6,
-              "#FFF49C",
-              85,
-              2.6,
-              0.2,
-              0.7,
+              3,
+              0.68,
             );
           }
           break;
-        case "dodge-start":
-          this.particles.spawnBurst(event.x, event.y + 12, 6, "#D8CBB8", 78, 4.0, 0.25, 0.7);
+        case "mag-eject":
+          this.pixelVfx.spawnEjectedMag(event.kind, event.x, event.y, event.facingX);
           break;
+        case "dodge-start": {
+          const dirX = this.latestSim?.player.rollDirX ?? 1;
+          const dirY = this.latestSim?.player.rollDirY ?? 0;
+          this.pixelVfx.spawnDodgeDust(event.x, event.y + 10, dirX, dirY);
+          break;
+        }
         case "dodge-land":
-          this.particles.spawnBurst(event.x, event.y + 14, 8, "#E6D8C4", 98, 3.8, 0.24, 0.6);
+          this.pixelVfx.spawnDustBurst(event.x, event.y + 12, 3, 0.74);
           break;
         case "blank-blast":
           this.blankFlashSec = BLANK_FLASH_DURATION_SEC;
-          this.particles.spawnBurst(event.x, event.y, 20, "#6BE4FF", 360, 4.6, 0.36, 0.35);
-          this.particles.spawnBurst(event.x, event.y, 10, "#FFFFFF", 280, 3.4, 0.26, 0.4);
+          this.pixelVfx.spawnWallSparks(event.x, event.y, 6, 1.05);
+          this.pixelVfx.spawnMuzzleLight(event.x, event.y, 140, "cyan", 0.16);
           break;
         case "active-item-use":
-          this.particles.spawnBurst(event.x, event.y, 12, "#FFE472", 160, 3.8, 0.32, 0.55);
+          this.pixelVfx.spawnWallSparks(event.x, event.y, 4, 0.85);
+          this.pixelVfx.spawnMuzzleLight(event.x, event.y, 62, "warm", 0.1);
+          break;
+        case "active-result":
+          if (event.result === "reflect") {
+            this.pixelVfx.spawnWallSparks(event.x, event.y, 5, 0.9);
+            this.pixelVfx.spawnMuzzleLight(event.x, event.y, 58, "cyan", 0.09);
+          } else {
+            this.pixelVfx.spawnDustBurst(event.x, event.y, 2, 0.65);
+          }
           break;
         case "table-flip":
-          this.particles.spawnBurst(event.x, event.y, 10, "#C48448", 135, 3.8, 0.28, 0.6);
+        case "table-slide":
+          this.pixelVfx.spawnDustBurst(event.x, event.y + 6, 3, 0.8);
           break;
         case "table-break":
-          this.particles.spawnBurst(event.x, event.y, 16, "#8C5028", 210, 4.8, 0.4, 0.7);
+        case "pot-shatter":
+          this.pixelVfx.spawnWallSparks(event.x, event.y, 4, 0.78);
+          this.pixelVfx.spawnDustBurst(event.x, event.y, 3, 0.86);
           break;
         case "enemy-hit":
-          this.particles.spawnBurst(event.x, event.y, 5, event.colorHex, 165, 3.2, 0.2, 0.7);
+          this.pixelVfx.spawnWallSparks(event.x, event.y, 2, 0.62);
           break;
         case "enemy-kill":
           if (event.isBoss) {
-            this.particles.spawnBurst(event.x, event.y, 26, "#FF8C24", 320, 6.2, 0.56, 0.5);
-            this.particles.spawnBurst(event.x, event.y, 16, "#FFE65C", 240, 5.0, 0.44, 0.6);
-            this.spawnExplosion(event.x, event.y, 150);
+            this.pixelVfx.spawnExplosion(event.x, event.y, 148);
           } else {
-            this.particles.spawnBurst(event.x, event.y, 10, "#FFE254", 210, 4.2, 0.36, 0.6);
-            this.particles.spawnBurst(event.x, event.y, 6, "#FF4848", 170, 3.6, 0.3, 0.7);
+            this.pixelVfx.spawnSmokeBurst(event.x, event.y, 4, 0.72);
+            this.pixelVfx.spawnWallSparks(event.x, event.y, 3, 0.78);
           }
           break;
         case "player-hit":
           if (event.armorBroken) {
             this.blankFlashSec = BLANK_FLASH_DURATION_SEC;
-            this.particles.spawnBurst(event.x, event.y, 16, "#72B8FF", 260, 4.6, 0.36, 0.5);
-            this.particles.spawnBurst(event.x, event.y, 10, "#FFFFFF", 220, 3.6, 0.28, 0.55);
+            this.pixelVfx.spawnWallSparks(event.x, event.y, 6, 0.98);
+            this.pixelVfx.spawnMuzzleLight(event.x, event.y, 118, "cyan", 0.14);
           } else {
-            this.particles.spawnBurst(event.x, event.y, 12, "#FF2E38", 220, 4.4, 0.32, 0.6);
+            this.pixelVfx.spawnWallSparks(event.x, event.y, 4, 0.82);
+            this.pixelVfx.spawnSmokeBurst(event.x, event.y, 2, 0.6);
           }
           break;
+        case "pit-fall":
+          this.pixelVfx.spawnDustBurst(event.x, event.y, 4, 0.92);
+          break;
+        case "burn-extinguish":
+          this.pixelVfx.spawnSmokeBurst(event.x, event.y - 6, 4, 0.78);
+          break;
         case "bullet-ricochet":
-          this.particles.spawnBurst(event.x, event.y, 4, "#FFF4A8", 130, 2.4, 0.14, 0.75);
-          this.particles.spawnBurst(event.x, event.y, 2, "#9C948C", 65, 3.2, 0.22, 0.6);
+        case "pillar-chip":
+          this.pixelVfx.spawnWallSparks(event.x, event.y, 3, 0.66);
           break;
-        case "pickup": {
-          const color =
-            event.kind === "blank" || event.kind === "armor"
-              ? "#5CE8FF"
-              : event.kind === "heart-full" || event.kind === "heart-half"
-                ? "#FF5454"
-                : "#FFE878";
-          this.particles.spawnBurst(event.x, event.y, 6, color, 115, 3.0, 0.28, 0.6);
+        case "melee-swing":
+          this.pixelVfx.spawnMeleeSlash(
+            event.gunId,
+            event.x,
+            event.y,
+            event.aimAngle,
+            event.deflected,
+          );
           break;
-        }
-        case "chest-open":
-          this.particles.spawnBurst(event.x, event.y, 16, "#FFD84A", 185, 4.5, 0.44, 0.55);
+        case "goop-splash":
+          this.pixelVfx.spawnGoopSplash(event.kind, event.x, event.y);
           break;
+        case "gun-throw":
+          this.pixelVfx.spawnDustBurst(event.x, event.y, 2, 0.62);
+          break;
+        case "pickup":
         case "shop-buy":
-          this.particles.spawnBurst(event.x, event.y, 10, "#F4B41B", 125, 3.4, 0.3, 0.6);
+        case "heart-dispenser-use":
+          this.pixelVfx.spawnWallSparks(event.x, event.y, 2, 0.6);
+          break;
+        case "chest-open":
+          this.pixelVfx.spawnWallSparks(event.x, event.y, 5, 0.88);
+          this.pixelVfx.spawnMuzzleLight(event.x, event.y, 74, "warm", 0.14);
+          break;
+        case "shrine-use":
+          this.pixelVfx.spawnWallSparks(event.x, event.y, 5, 0.9);
+          this.pixelVfx.spawnMuzzleLight(event.x, event.y, 82, "purple", 0.16);
+          break;
+        case "teleporter-warp":
+          this.pixelVfx.spawnWallSparks(event.x, event.y, 5, 0.88);
+          this.pixelVfx.spawnMuzzleLight(event.x, event.y, 86, "cyan", 0.16);
           break;
         case "shop-error":
-          this.particles.spawnBurst(event.x, event.y, 6, "#F87171", 90, 3.0, 0.22, 0.6);
+          this.pixelVfx.spawnDustBurst(event.x, event.y, 2, 0.58);
           break;
         case "secret-open":
           this.blankFlashSec = BLANK_FLASH_DURATION_SEC * 0.8;
-          this.particles.spawnBurst(event.x, event.y, 18, "#FFD864", 220, 4.8, 0.45, 0.5);
+          this.pixelVfx.spawnExplosion(event.x, event.y, 64);
           this.showWorldPopup("SECRET ROOM!", event.x, event.y - 20, "#FFE472");
           break;
         case "synergy-unlock":
           if (this.latestSim) {
-            this.particles.spawnBurst(
+            this.pixelVfx.spawnWallSparks(
               this.latestSim.player.x,
               this.latestSim.player.y,
-              20,
-              "#6BFF9C",
-              220,
-              4.2,
-              0.45,
-              0.45,
+              6,
+              0.92,
+            );
+            this.pixelVfx.spawnMuzzleLight(
+              this.latestSim.player.x,
+              this.latestSim.player.y,
+              92,
+              "cyan",
+              0.18,
             );
             this.showWorldPopup(
               `SYNERGY: ${event.name.toUpperCase()}`,
@@ -687,9 +926,7 @@ export class GungeonFxOverlay {
           this.showWorldPopup(event.text, event.x, event.y, event.colorHex);
           break;
         case "explosion":
-          this.particles.spawnBurst(event.x, event.y, 16, "#FF521B", 290, 5.8, 0.44, 0.55);
-          this.particles.spawnBurst(event.x, event.y, 10, "#FFE254", 220, 4.6, 0.34, 0.65);
-          this.spawnExplosion(event.x, event.y, event.radius);
+          this.pixelVfx.spawnExplosion(event.x, event.y, event.radius);
           break;
         default:
           break;
@@ -702,28 +939,58 @@ export class GungeonFxOverlay {
     dtSec: number,
     gamepadConnected = false,
     nearestPrompt?: InteractPrompt | null,
+    breachState?: WalkableBreachState | null,
   ): void {
     if (this.disposed) {
       return;
     }
     this.latestSim = sim;
+    const ext = readSimExtensions(sim);
+    const activeBreach = breachState ?? ext.breach ?? null;
+    this.latestBreach = activeBreach;
+
+    const dt = Number.isFinite(dtSec) ? Math.min(Math.max(dtSec, 0), 0.05) : 0;
 
     if (sim.phase === "select") {
+      this.breachAnimTimeSec += dt;
       if (this.worldPopupActor.graphics.isVisible) {
         this.worldPopupActor.graphics.isVisible = false;
       }
-      if (this.interactActor.graphics.isVisible) {
-        this.interactActor.graphics.isVisible = false;
-      }
-      this.syncTorchGlows(sim);
       this.releaseChestSunbeam();
+      this.releaseDarknessOverlay();
       this.releaseShopPriceCanvas();
       this.releaseBelloSpeechCanvas();
+      this.pixelVfx.step(dt, sim);
+      this.syncBreachTorchGlows(this.breachAnimTimeSec);
+      this.syncBreachWorldHints(activeBreach, gamepadConnected);
+      this.syncBreachInteractPill(activeBreach, gamepadConnected, nearestPrompt);
       return;
     }
 
-    const dt = Number.isFinite(dtSec) ? Math.min(Math.max(dtSec, 0), 0.05) : 0;
-    this.particles.step(dt);
+    this.releaseBreachWorldHints();
+    this.pixelVfx.step(dt, sim);
+
+    // Emit subtle floor light bounce pulses at active continuous beam endpoints
+    const beams = ext.activeBeams;
+    if (beams && beams.length > 0) {
+      this.beamLightPulseTimer -= dt;
+      if (this.beamLightPulseTimer <= 0) {
+        this.beamLightPulseTimer = 0.06;
+        for (const beam of beams) {
+          const pal: MuzzleLightPalette =
+            beam.element === "fire"
+              ? "fire"
+              : beam.element === "water"
+                ? "cyan"
+                : beam.element === "laser"
+                  ? "electric"
+                  : "cyan";
+          this.pixelVfx.spawnMuzzleLight(beam.x2, beam.y2, 46, pal, 0.075);
+        }
+      }
+    } else {
+      this.beamLightPulseTimer = 0;
+    }
 
     if (this.reloadCompleteFlashSec > 0) {
       this.reloadCompleteFlashSec = Math.max(0, this.reloadCompleteFlashSec - dt);
@@ -742,16 +1009,6 @@ export class GungeonFxOverlay {
       }
     }
 
-    for (const exp of this.explosions) {
-      if (!exp.active) {
-        continue;
-      }
-      exp.ageSec += dt;
-      if (exp.ageSec >= EXPLOSION_DURATION_SEC) {
-        exp.active = false;
-      }
-    }
-
     if (this.worldPopupTimerSec > 0) {
       this.worldPopupTimerSec = Math.max(0, this.worldPopupTimerSec - dt);
       const progress = 1 - this.worldPopupTimerSec / WORLD_POPUP_DURATION_SEC;
@@ -765,18 +1022,14 @@ export class GungeonFxOverlay {
 
     this.syncTorchGlows(sim);
     this.syncChestSunbeam(sim);
+    this.syncDarknessOverlay(sim);
     this.syncInteractPill(sim, gamepadConnected, nearestPrompt);
     this.syncShopPrices(sim);
     this.syncBelloSpeech(sim);
   }
 
   clear(): void {
-    this.particles.clear();
-    for (const exp of this.explosions) {
-      exp.active = false;
-      exp.ageSec = 0;
-    }
-    this.explosionCursor = 0;
+    this.pixelVfx.clear();
     for (const flash of this.muzzleFlashes) {
       flash.active = false;
       flash.remainingSec = 0;
@@ -784,16 +1037,21 @@ export class GungeonFxOverlay {
     this.muzzleFlashCursor = 0;
     this.reloadCompleteFlashSec = 0;
     this.blankFlashSec = 0;
+    this.beamLightPulseTimer = 0;
+    this.activeDarknessSec = 0;
     this.worldPopupTimerSec = 0;
     this.worldPopupActor.graphics.isVisible = false;
     this.interactActor.graphics.isVisible = false;
     this.releaseShopPriceCanvas();
     this.releaseBelloSpeechCanvas();
     this.releaseChestSunbeam();
+    this.releaseDarknessOverlay();
+    this.releaseBreachWorldHints();
     for (const slot of this.torchGlowSlots) {
       slot.actor.graphics.isVisible = false;
     }
     this.latestSim = null;
+    this.latestBreach = null;
   }
 
   dispose(): void {
@@ -802,13 +1060,17 @@ export class GungeonFxOverlay {
     }
     this.disposed = true;
     this.clear();
+    this.pixelVfx.dispose();
     this.floorFxActor.graphics.onPostDraw = null;
     this.overlayActor.graphics.onPostDraw = null;
     this.lastTorchChamber = null;
+    extendedTorchGlowCache.clear();
+    beamColorCache.clear();
 
     const owned: Actor[] = [
-      this.particles.actor,
       this.chestSunbeamActor,
+      this.darknessActor,
+      this.breachHintsActor,
       this.floorFxActor,
       this.overlayActor,
       this.interactActor,
@@ -817,7 +1079,7 @@ export class GungeonFxOverlay {
       this.worldPopupActor,
     ];
     for (const slot of this.torchGlowSlots) {
-      slot.lastChamber = -1;
+      slot.lastKey = "";
       owned.push(slot.actor);
     }
     detachNonLabelGraphics(owned);
@@ -843,22 +1105,6 @@ export class GungeonFxOverlay {
     slot.aimAngle = Number.isFinite(aimAngle) ? aimAngle : 0;
     slot.scale = Number.isFinite(scale) ? scale : 1;
     slot.remainingSec = MUZZLE_FLASH_DURATION_SEC;
-  }
-
-  private spawnExplosion(x: number, y: number, radius: number): void {
-    if (!Number.isFinite(x) || !Number.isFinite(y)) {
-      return;
-    }
-    const slot = this.explosions[this.explosionCursor];
-    this.explosionCursor = (this.explosionCursor + 1) % MAX_EXPLOSIONS;
-    if (!slot) {
-      return;
-    }
-    slot.active = true;
-    slot.x = x;
-    slot.y = y;
-    slot.maxRadius = Number.isFinite(radius) ? Math.max(32, radius) : 64;
-    slot.ageSec = 0;
   }
 
   private showWorldPopup(text: string, x: number, y: number, colorHex: string): void {
@@ -928,15 +1174,83 @@ export class GungeonFxOverlay {
     const bob = Math.sin(sim.runTimeSec * 5) * 2.2;
     this.interactActor.pos.setTo(prompt.x, prompt.y - 12 + bob);
     this.interactActor.graphics.isVisible = true;
+    const glyph: XboxGlyphId = "A";
 
     if (
       prompt.label !== this.interactLabel ||
       prompt.affordable !== this.interactAffordable ||
-      gamepadConnected !== this.interactGamepad
+      gamepadConnected !== this.interactGamepad ||
+      glyph !== this.interactGlyph
     ) {
       this.interactLabel = prompt.label;
       this.interactAffordable = prompt.affordable;
       this.interactGamepad = gamepadConnected;
+      this.interactGlyph = glyph;
+      this.interactCanvas.flagDirty();
+    }
+  }
+
+  private syncBreachInteractPill(
+    breach: WalkableBreachState | null,
+    gamepadConnected: boolean,
+    nearestPrompt?: InteractPrompt | null,
+  ): void {
+    let px = 0;
+    let py = 0;
+    let label = "";
+    let affordable = true;
+
+    if (nearestPrompt) {
+      px = nearestPrompt.x;
+      py = nearestPrompt.y;
+      label = nearestPrompt.label;
+      affordable = nearestPrompt.affordable;
+    } else if (breach) {
+      if (breach.nearKeepDoor) {
+        px = BREACH_KEEP_DOOR_POS.x;
+        // Offset cleanly below Keep archway sill (y + 28px after -10px pill lift) so it clears top Breach header
+        py = BREACH_KEEP_DOOR_POS.y + 38;
+        label = "ENTER THE KEEP";
+      } else if (breach.nearbyUnlockStand) {
+        px = BREACH_UNLOCK_STAND_POS.x;
+        py = BREACH_UNLOCK_STAND_POS.y - 32;
+        label = "OX & CADENCE";
+      } else if (breach.nearbyGungeoneer) {
+        const spot = BREACH_CHAR_SPOTS.find((s) => s.id === breach.nearbyGungeoneer);
+        if (spot) {
+          px = spot.x;
+          py = spot.y - 34;
+          label = `SELECT ${BREACH_CHAR_LABELS[spot.id]}`;
+        }
+      } else if (
+        Math.hypot(breach.x - BREACH_AMMONOMICON_POS.x, breach.y - BREACH_AMMONOMICON_POS.y) <= 78
+      ) {
+        px = BREACH_AMMONOMICON_POS.x;
+        py = BREACH_AMMONOMICON_POS.y - 32;
+        label = "AMMONOMICON";
+      }
+    }
+
+    if (label.length === 0) {
+      this.interactActor.graphics.isVisible = false;
+      return;
+    }
+
+    const bob = Math.sin(this.breachAnimTimeSec * 4.5) * 2.2;
+    this.interactActor.pos.setTo(px, py - 10 + bob);
+    this.interactActor.graphics.isVisible = true;
+    const glyph: XboxGlyphId = "X";
+
+    if (
+      label !== this.interactLabel ||
+      affordable !== this.interactAffordable ||
+      gamepadConnected !== this.interactGamepad ||
+      glyph !== this.interactGlyph
+    ) {
+      this.interactLabel = label;
+      this.interactAffordable = affordable;
+      this.interactGamepad = gamepadConnected;
+      this.interactGlyph = glyph;
       this.interactCanvas.flagDirty();
     }
   }
@@ -948,7 +1262,7 @@ export class GungeonFxOverlay {
     const cx = INTERACT_PILL_WIDTH * 0.5;
     const cy = INTERACT_PILL_HEIGHT * 0.5;
 
-    const keyPrefix = this.interactGamepad ? "" : "[SPACE] ";
+    const keyPrefix = this.interactGamepad ? "" : "[E] ";
     ctx.font = `700 12px ${UI_FONT_FAMILY}`;
     const textW = ctx.measureText(`${keyPrefix}${this.interactLabel}`).width;
     const extraPad = this.interactGamepad ? 46 : 24;
@@ -965,8 +1279,8 @@ export class GungeonFxOverlay {
     ctx.stroke();
 
     const tokens: readonly InlineHintToken[] = this.interactGamepad
-      ? [{ glyph: "A" }, ` ${this.interactLabel}`]
-      : [`[SPACE] ${this.interactLabel}`];
+      ? [{ glyph: this.interactGlyph }, ` ${this.interactLabel}`]
+      : [`[E] ${this.interactLabel}`];
     drawInlineHintLine(ctx, tokens, cx, cy, {
       fontSize: 12,
       bold: true,
@@ -974,6 +1288,197 @@ export class GungeonFxOverlay {
       align: "center",
       glyphHeight: 17,
     });
+  }
+
+  private syncBreachWorldHints(
+    breach: WalkableBreachState | null,
+    gamepadConnected: boolean,
+  ): void {
+    const nearAmmonomicon =
+      breach !== null &&
+      Math.hypot(breach.x - BREACH_AMMONOMICON_POS.x, breach.y - BREACH_AMMONOMICON_POS.y) <= 78;
+    const highlight = breach
+      ? breach.nearKeepDoor
+        ? "door"
+        : breach.nearbyUnlockStand
+          ? "unlock"
+          : breach.nearbyGungeoneer
+            ? breach.nearbyGungeoneer
+            : nearAmmonomicon
+              ? "ammonomicon"
+              : ""
+      : "";
+    const created = this.breachHintsCanvas === null;
+    if (created) {
+      const canvas = createCrispCanvas({
+        width: BREACH_ROOM_WIDTH,
+        height: BREACH_ROOM_HEIGHT,
+        quality: 1,
+        cache: true,
+        draw: (ctx: CanvasRenderingContext2D) => {
+          this.drawBreachWorldHints(ctx);
+        },
+      });
+      this.breachHintsCanvas = canvas;
+      this.breachHintsActor.graphics.use(canvas);
+    }
+
+    if (
+      created ||
+      gamepadConnected !== this.breachHintsGamepad ||
+      highlight !== this.breachHintsHighlight
+    ) {
+      this.breachHintsGamepad = gamepadConnected;
+      this.breachHintsHighlight = highlight;
+      if (!created) {
+        this.breachHintsCanvas?.flagDirty();
+      }
+    }
+    this.breachHintsActor.graphics.isVisible = true;
+  }
+
+  private releaseBreachWorldHints(): void {
+    if (this.breachHintsActor.graphics.isVisible) {
+      this.breachHintsActor.graphics.isVisible = false;
+    }
+    if (this.breachHintsCanvas !== null) {
+      this.breachHintsActor.graphics.remove("default");
+      this.breachHintsCanvas = null;
+    }
+    this.breachHintsHighlight = "";
+  }
+
+  private drawBreachWorldHints(ctx: CanvasRenderingContext2D): void {
+    ctx.clearRect(0, 0, BREACH_ROOM_WIDTH, BREACH_ROOM_HEIGHT);
+    const drawBadge = (
+      x: number,
+      y: number,
+      title: string,
+      active: boolean,
+      accentHex: string,
+    ): void => {
+      ctx.font = `700 11px ${UI_FONT_FAMILY}`;
+      const prefix = this.breachHintsGamepad ? "" : "[E] ";
+      const textW = ctx.measureText(`${prefix}${title}`).width;
+      const pillW = Math.max(84, textW + (this.breachHintsGamepad ? 34 : 18));
+      const pillH = 20;
+      const rx = x - pillW * 0.5;
+      const ry = y - pillH * 0.5;
+
+      traceRoundedRect(ctx, rx, ry, pillW, pillH, 6);
+      ctx.fillStyle = active ? "rgba(18, 22, 34, 0.94)" : "rgba(10, 12, 20, 0.72)";
+      ctx.fill();
+      ctx.lineWidth = active ? 1.8 : 1.1;
+      ctx.strokeStyle = active ? accentHex : "rgba(186, 198, 220, 0.48)";
+      ctx.stroke();
+
+      const tokens: readonly InlineHintToken[] = this.breachHintsGamepad
+        ? [{ glyph: "X" }, ` ${title}`]
+        : [`[E] ${title}`];
+      drawInlineHintLine(ctx, tokens, x, y, {
+        fontSize: 11,
+        bold: true,
+        color: active ? "#FEF9C3" : "#CBD5E1",
+        align: "center",
+        glyphHeight: 14,
+      });
+    };
+
+    for (const spot of BREACH_CHAR_SPOTS) {
+      drawBadge(
+        spot.x,
+        spot.y - 34,
+        BREACH_CHAR_LABELS[spot.id],
+        this.breachHintsHighlight === spot.id,
+        "#FACC15",
+      );
+    }
+    drawBadge(
+      BREACH_UNLOCK_STAND_POS.x,
+      BREACH_UNLOCK_STAND_POS.y - 34,
+      "OX & CADENCE",
+      this.breachHintsHighlight === "unlock",
+      "#38BDF8",
+    );
+    drawBadge(
+      BREACH_AMMONOMICON_POS.x,
+      BREACH_AMMONOMICON_POS.y - 34,
+      "AMMONOMICON",
+      this.breachHintsHighlight === "ammonomicon",
+      "#E879F9",
+    );
+    drawBadge(
+      BREACH_KEEP_DOOR_POS.x,
+      BREACH_KEEP_DOOR_POS.y + 28,
+      "ENTER THE KEEP",
+      this.breachHintsHighlight === "door",
+      "#F97316",
+    );
+  }
+
+  private ensureDarknessCanvas(): Canvas {
+    if (this.darknessCanvas === null) {
+      const canvas = createCrispCanvas({
+        width: DARKNESS_SPOTLIGHT_SIZE,
+        height: DARKNESS_SPOTLIGHT_SIZE,
+        quality: 1,
+        cache: true,
+        draw(ctx) {
+          ctx.clearRect(0, 0, DARKNESS_SPOTLIGHT_SIZE, DARKNESS_SPOTLIGHT_SIZE);
+          const grad = ctx.createRadialGradient(
+            DARKNESS_HALF,
+            DARKNESS_HALF,
+            64,
+            DARKNESS_HALF,
+            DARKNESS_HALF,
+            DARKNESS_HALF,
+          );
+          grad.addColorStop(0, "rgba(4, 3, 10, 0)");
+          grad.addColorStop(0.45, "rgba(4, 3, 10, 0.16)");
+          grad.addColorStop(0.76, "rgba(4, 3, 10, 0.76)");
+          grad.addColorStop(1, "rgba(4, 3, 10, 0.88)");
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, DARKNESS_SPOTLIGHT_SIZE, DARKNESS_SPOTLIGHT_SIZE);
+        },
+      });
+      this.darknessCanvas = canvas;
+      this.darknessActor.graphics.use(canvas);
+    }
+    return this.darknessCanvas;
+  }
+
+  private releaseDarknessOverlay(): void {
+    this.activeDarknessSec = 0;
+    if (this.darknessActor.graphics.isVisible) {
+      this.darknessActor.graphics.isVisible = false;
+    }
+    if (this.darknessCanvas !== null) {
+      this.darknessActor.graphics.remove("default");
+      this.darknessCanvas = null;
+    }
+  }
+
+  private syncDarknessOverlay(sim: GungeonSimulation): void {
+    const room = sim.getCurrentRoom();
+    const ext = readSimExtensions(sim);
+    let maxDarkness = Math.max(readRoomDarkness(room), ext.darknessSec ?? 0);
+    for (const enemy of sim.enemies) {
+      if (enemy.alive && enemy.darknessSec > maxDarkness) {
+        maxDarkness = enemy.darknessSec;
+      }
+    }
+
+    this.activeDarknessSec = maxDarkness;
+    if (maxDarkness <= 0 || sim.phase !== "playing") {
+      this.releaseDarknessOverlay();
+      return;
+    }
+
+    this.ensureDarknessCanvas();
+    const fade = Math.min(1, maxDarkness / 0.35);
+    this.darknessActor.pos.setTo(sim.player.x, sim.player.y);
+    this.darknessActor.graphics.opacity = fade;
+    this.darknessActor.graphics.isVisible = true;
   }
 
   private ensureShopPriceCanvas(): Canvas {
@@ -1131,7 +1636,6 @@ export class GungeonFxOverlay {
       ctx.strokeStyle = entry.affordable ? "#F4B41B" : "#991B1B";
       ctx.stroke();
 
-      // Gold shell casing pip
       ctx.fillStyle = "#F4B41B";
       ctx.beginPath();
       ctx.arc(lx - 14, cy, 4.2, 0, Math.PI * 2);
@@ -1192,7 +1696,6 @@ export class GungeonFxOverlay {
     const bx = cx - boxW * 0.5;
     const by = 4;
 
-    // Classic EtG cream parchment speech box (ref-04)
     traceRoundedRect(ctx, bx, by, boxW, boxH, 5);
     ctx.fillStyle = this.belloSpeechAngry ? "#F7DDD8" : "#E2DFC8";
     ctx.fill();
@@ -1200,12 +1703,10 @@ export class GungeonFxOverlay {
     ctx.strokeStyle = "#0E0C12";
     ctx.stroke();
 
-    // Inner parchment bevel shadow
     ctx.strokeStyle = this.belloSpeechAngry ? "#D89A92" : "#BFB89C";
     ctx.lineWidth = 1.5;
     ctx.strokeRect(bx + 2.5, by + 2.5, boxW - 5, boxH - 5);
 
-    // Downward pointer tail toward Bello
     ctx.fillStyle = this.belloSpeechAngry ? "#F7DDD8" : "#E2DFC8";
     ctx.beginPath();
     ctx.moveTo(cx - 7, by + boxH - 1);
@@ -1227,66 +1728,76 @@ export class GungeonFxOverlay {
     ctx.fillText(this.belloSpeechText, cx, by + boxH * 0.5 + 0.5);
   }
 
-  private syncTorchGlows(sim: GungeonSimulation): void {
-    if (sim.phase === "select") {
-      for (const slot of this.torchGlowSlots) {
-        if (slot.actor.graphics.isVisible) {
-          slot.actor.graphics.isVisible = false;
-        }
-      }
-      return;
-    }
+  private syncBreachTorchGlows(t: number): void {
+    // Cozy twilight fireplace & Keep archway sconces in Walkable Breach
+    this.applyTorchGlowSlot(this.torchGlowSlots[0], "breach", true, 408, 60, t, 0);
+    this.applyTorchGlowSlot(this.torchGlowSlots[1], "breach", true, 552, 60, t, 1.4);
+    this.applyTorchGlowSlot(this.torchGlowSlots[2], "breach", true, 128, 76, t, 2.7);
+    this.applyTorchGlowSlot(this.torchGlowSlots[3], "breach", true, 832, 76, t, 4.1);
+    this.applyTorchGlowSlot(
+      this.torchGlowSlots[4],
+      "breach",
+      true,
+      54,
+      BREACH_ROOM_HEIGHT - 54,
+      t,
+      2.2,
+    );
+    this.applyTorchGlowSlot(
+      this.torchGlowSlots[5],
+      "breach",
+      true,
+      BREACH_ROOM_WIDTH - 54,
+      BREACH_ROOM_HEIGHT - 54,
+      t,
+      5.0,
+    );
 
+    if (this.lastTorchChamber !== "breach") {
+      this.lastTorchChamber = "breach";
+      evictExtendedTorchGlowsExcept("breach");
+    }
+  }
+
+  private syncTorchGlows(sim: GungeonSimulation): void {
     const room = sim.getCurrentRoom();
     const chamber = sim.floor.chamber;
     const tile = TILE_SIZE;
     const width = room.width;
     const height = room.height;
     const t = sim.runTimeSec;
+    const voids = room.voidBoxes;
     const hasInnerBossSconces = room.cols >= 26;
     const hasCornerBraziers = room.kind !== "shop";
 
-    this.applyTorchGlowSlot(this.torchGlowSlots[0], chamber, true, tile * 3.5, tile * 0.5, t, 0);
-    this.applyTorchGlowSlot(
-      this.torchGlowSlots[1],
-      chamber,
-      true,
-      width - tile * 3.5,
-      tile * 0.5,
-      t,
-      1.7,
-    );
-    this.applyTorchGlowSlot(
-      this.torchGlowSlots[2],
-      chamber,
-      hasInnerBossSconces,
-      tile * 8.5,
-      tile * 0.5,
-      t,
-      3.1,
-    );
-    this.applyTorchGlowSlot(
-      this.torchGlowSlots[3],
-      chamber,
-      hasInnerBossSconces,
-      width - tile * 8.5,
-      tile * 0.5,
-      t,
-      4.6,
-    );
-    this.applyTorchGlowSlot(
-      this.torchGlowSlots[4],
-      chamber,
-      hasCornerBraziers,
-      tile,
-      height - tile,
-      t,
-      2.4,
-    );
+    const nwX = tile * 3.5;
+    const neX = width - tile * 3.5;
+    const bossWX = tile * 8.5;
+    const bossEX = width - tile * 8.5;
+    const sconceY = tile * 0.5;
+    const sconceFlameY = tile * 1.02;
+
+    const nwClear = isPointClearOfVoidBoxes(nwX, sconceFlameY, 26, voids);
+    const neClear = isPointClearOfVoidBoxes(neX, sconceFlameY, 26, voids);
+    const bossWClear =
+      hasInnerBossSconces && isPointClearOfVoidBoxes(bossWX, sconceFlameY, 26, voids);
+    const bossEClear =
+      hasInnerBossSconces && isPointClearOfVoidBoxes(bossEX, sconceFlameY, 26, voids);
+    const swClear =
+      hasCornerBraziers && isPointClearOfVoidBoxes(tile * 1.55, height - tile * 1.62, 26, voids);
+    const seClear =
+      hasCornerBraziers &&
+      isPointClearOfVoidBoxes(width - tile * 1.55, height - tile * 1.62, 26, voids);
+
+    this.applyTorchGlowSlot(this.torchGlowSlots[0], chamber, nwClear, nwX, sconceY, t, 0);
+    this.applyTorchGlowSlot(this.torchGlowSlots[1], chamber, neClear, neX, sconceY, t, 1.7);
+    this.applyTorchGlowSlot(this.torchGlowSlots[2], chamber, bossWClear, bossWX, sconceY, t, 3.1);
+    this.applyTorchGlowSlot(this.torchGlowSlots[3], chamber, bossEClear, bossEX, sconceY, t, 4.6);
+    this.applyTorchGlowSlot(this.torchGlowSlots[4], chamber, swClear, tile, height - tile, t, 2.4);
     this.applyTorchGlowSlot(
       this.torchGlowSlots[5],
       chamber,
-      hasCornerBraziers,
+      seClear,
       width - tile,
       height - tile,
       t,
@@ -1295,13 +1806,18 @@ export class GungeonFxOverlay {
 
     if (this.lastTorchChamber !== chamber) {
       this.lastTorchChamber = chamber;
-      evictTorchGlowsExcept(chamber);
+      if (chamber === 1 || chamber === 2 || chamber === 3) {
+        evictTorchGlowsExcept(chamber);
+        evictExtendedTorchGlowsExcept(null);
+      } else {
+        evictExtendedTorchGlowsExcept(chamber);
+      }
     }
   }
 
   private applyTorchGlowSlot(
     slot: TorchGlowSlot | undefined,
-    chamber: 1 | 2 | 3,
+    mode: ChamberNumber | "breach",
     visible: boolean,
     x: number,
     y: number,
@@ -1311,19 +1827,24 @@ export class GungeonFxOverlay {
     if (!slot) {
       return;
     }
+    const nextKey = `${String(mode)}|${slot.variant}`;
     if (!visible) {
       if (slot.actor.graphics.isVisible) {
         slot.actor.graphics.isVisible = false;
       }
-      if (slot.lastChamber !== -1 && slot.lastChamber !== chamber) {
+      if (slot.lastKey !== "" && slot.lastKey !== nextKey) {
         slot.actor.graphics.remove("default");
-        slot.lastChamber = -1;
+        slot.lastKey = "";
       }
       return;
     }
-    if (slot.lastChamber !== chamber) {
-      slot.lastChamber = chamber;
-      slot.actor.graphics.use(getTorchGlowCanvas(chamber, slot.variant));
+    if (slot.lastKey !== nextKey) {
+      slot.lastKey = nextKey;
+      const canvas =
+        mode === 1 || mode === 2 || mode === 3
+          ? getTorchGlowCanvas(mode, slot.variant)
+          : getExtendedTorchGlowCanvas(mode, slot.variant);
+      slot.actor.graphics.use(canvas);
       slot.actor.graphics.anchor = vec(slot.anchorX, slot.anchorY);
     }
     const flicker = sampleTorchFlicker(timeSec, phase);
@@ -1354,31 +1875,145 @@ export class GungeonFxOverlay {
   }
 
   // ============================================================================
-  // Below-Entity Floor FX Pass (z = 2): Decals, Goop, Summoning Sigils, Torches
+  // Below-Entity Floor FX Pass (z = 2): Decals, Muzzle Lights, Goop Accents, Torches
   // ============================================================================
 
   private drawFloorFx(ctx: ExcaliburGraphicsContext): void {
     const sim = this.latestSim;
-    if (!sim || sim.phase === "select") {
+    if (!sim) {
       return;
     }
     this.floorPoints.reset();
+
+    if (sim.phase === "select") {
+      ctx.save();
+      this.drawBreachFloorTorches(ctx, this.breachAnimTimeSec);
+      ctx.restore();
+      return;
+    }
+
     const room = sim.getCurrentRoom();
 
     ctx.save();
     this.drawFloorDecals(ctx, room);
-    this.drawGoopHazards(ctx, sim);
+    this.pixelVfx.drawFloorOverlay(ctx, this.floorPoints, sim);
     this.drawSummonSigils(ctx, sim);
     this.drawLiveTorchesAndBraziers(ctx, sim, room);
+    if (sim.floor.chamber === 5) {
+      this.drawForgeLavaPitGlows(ctx, sim, room);
+    }
     ctx.restore();
+  }
+
+  private drawBreachFloorTorches(ctx: ExcaliburGraphicsContext, t: number): void {
+    // Archway & hearth wall torches + cozy fireplace flames
+    this.drawTorchFlame(
+      ctx,
+      408,
+      82,
+      t,
+      0,
+      COLOR_TORCH_FLAME_KEEP_OUTER,
+      COLOR_TORCH_FLAME_KEEP_MID,
+      false,
+    );
+    this.drawTorchFlame(
+      ctx,
+      552,
+      82,
+      t,
+      1.4,
+      COLOR_TORCH_FLAME_KEEP_OUTER,
+      COLOR_TORCH_FLAME_KEEP_MID,
+      false,
+    );
+    this.drawTorchFlame(
+      ctx,
+      128,
+      98,
+      t,
+      2.7,
+      COLOR_TORCH_FLAME_KEEP_OUTER,
+      COLOR_TORCH_FLAME_KEEP_MID,
+      false,
+    );
+    this.drawTorchFlame(
+      ctx,
+      832,
+      98,
+      t,
+      4.1,
+      COLOR_TORCH_FLAME_KEEP_OUTER,
+      COLOR_TORCH_FLAME_KEEP_MID,
+      false,
+    );
+    this.drawTorchFlame(
+      ctx,
+      78,
+      BREACH_ROOM_HEIGHT - 78,
+      t,
+      2.2,
+      COLOR_TORCH_FLAME_KEEP_OUTER,
+      COLOR_TORCH_FLAME_KEEP_MID,
+      false,
+    );
+    this.drawTorchFlame(
+      ctx,
+      BREACH_ROOM_WIDTH - 78,
+      BREACH_ROOM_HEIGHT - 78,
+      t,
+      5.0,
+      COLOR_TORCH_FLAME_KEEP_OUTER,
+      COLOR_TORCH_FLAME_KEEP_MID,
+      false,
+    );
+
+    // Subtle magical blue-orb glow pulsing over the central Breach lounge table
+    const orbPulse = 1 + Math.sin(t * 2.8) * 0.08;
+    ctx.drawCircle(
+      this.floorPoints.next(BREACH_ORB_TABLE_POS.x, BREACH_ORB_TABLE_POS.y),
+      36 * orbPulse,
+      COLOR_BREACH_ORB_GLOW,
+    );
+    this.drawRingWithPool(
+      ctx,
+      this.floorPoints,
+      BREACH_ORB_TABLE_POS.x,
+      BREACH_ORB_TABLE_POS.y,
+      22 * orbPulse,
+      HAZARD_COS,
+      HAZARD_SIN,
+      COLOR_BREACH_ORB_RING,
+      1.8,
+    );
   }
 
   private drawFloorDecals(ctx: ExcaliburGraphicsContext, room: RoomData): void {
     for (const decal of room.decals) {
       const s = decal.scale > 0 ? decal.scale : 1;
       if (decal.kind === "scorch") {
-        ctx.drawCircle(this.floorPoints.next(decal.x, decal.y), 22 * s, COLOR_DECAL_SCORCH_OUTER);
-        ctx.drawCircle(this.floorPoints.next(decal.x, decal.y), 12 * s, COLOR_DECAL_SCORCH_INNER);
+        // Pixel-stepped scorch cross/octagon instead of smooth circles
+        const outer = Math.round(18 * s);
+        const mid = Math.round(11 * s);
+        const inner = Math.round(8 * s);
+        ctx.drawRectangle(
+          this.floorPoints.next(decal.x - outer, decal.y - mid),
+          outer * 2,
+          mid * 2,
+          COLOR_DECAL_SCORCH_OUTER,
+        );
+        ctx.drawRectangle(
+          this.floorPoints.next(decal.x - mid, decal.y - outer),
+          mid * 2,
+          outer * 2,
+          COLOR_DECAL_SCORCH_OUTER,
+        );
+        ctx.drawRectangle(
+          this.floorPoints.next(decal.x - inner, decal.y - inner),
+          inner * 2,
+          inner * 2,
+          COLOR_DECAL_SCORCH_INNER,
+        );
       } else if (decal.kind === "splinters") {
         const c = Math.cos(decal.rotation);
         const sn = Math.sin(decal.rotation);
@@ -1423,252 +2058,6 @@ export class GungeonFxOverlay {
     }
   }
 
-  private drawGoopHazards(ctx: ExcaliburGraphicsContext, sim: GungeonSimulation): void {
-    const t = sim.runTimeSec;
-    for (const hazard of sim.hazards) {
-      if (!hazard.alive || hazard.kind === "missile-target") {
-        continue;
-      }
-
-      const tplIdx = Math.abs(hazard.id) & 3;
-      const lobes = GOOP_LOBE_TEMPLATES[tplIdx] ?? GOOP_LOBE_TEMPLATES[0];
-      const droplets = GOOP_DROPLET_OFFSETS[tplIdx] ?? GOOP_DROPLET_OFFSETS[0];
-      if (!lobes || !droplets) {
-        continue;
-      }
-      const rot = (hazard.id * 1.6180339) % (Math.PI * 2);
-      const rotCos = Math.cos(rot);
-      const rotSin = Math.sin(rot);
-
-      if (hazard.kind === "fire") {
-        if (hazard.timerSec < FIRE_IGNITE_DELAY_SEC) {
-          const prog = clampUnit(hazard.timerSec / FIRE_IGNITE_DELAY_SEC);
-          const spreadR = hazard.radius * (0.42 + 0.58 * prog);
-          for (let i = 0; i < lobes.length; i += 1) {
-            const lobe = lobes[i];
-            if (!lobe) {
-              continue;
-            }
-            const lx = hazard.x + (lobe.dx * rotCos - lobe.dy * rotSin) * spreadR;
-            const ly = hazard.y + (lobe.dx * rotSin + lobe.dy * rotCos) * spreadR * 0.86;
-            ctx.drawCircle(
-              this.floorPoints.next(lx, ly),
-              Math.max(4, spreadR * lobe.r),
-              COLOR_FIRE_RIM,
-            );
-          }
-          this.drawRingWithPool(
-            ctx,
-            this.floorPoints,
-            hazard.x,
-            hazard.y,
-            spreadR * 0.92,
-            HAZARD_COS,
-            HAZARD_SIN,
-            COLOR_FIRE_MID,
-            2.2,
-          );
-          ctx.drawCircle(
-            this.floorPoints.next(hazard.x, hazard.y),
-            Math.max(5, spreadR * 0.28),
-            COLOR_FIRE_CORE,
-          );
-          continue;
-        }
-
-        const r = hazard.radius;
-        const breath = 1 + Math.sin(t * 11 + hazard.id) * 0.035;
-        const pulse = 0.82 + Math.sin(t * 14 + hazard.id * 1.3) * 0.045;
-
-        // Pass 1: Continuous irregular crimson-scorched oil rim + satellite ember droplets
-        for (let i = 0; i < lobes.length; i += 1) {
-          const lobe = lobes[i];
-          if (!lobe) {
-            continue;
-          }
-          const lx = hazard.x + (lobe.dx * rotCos - lobe.dy * rotSin) * r;
-          const ly = hazard.y + (lobe.dx * rotSin + lobe.dy * rotCos) * r * 0.86;
-          ctx.drawCircle(this.floorPoints.next(lx, ly), r * lobe.r * breath, COLOR_FIRE_RIM);
-        }
-        for (let i = 0; i < droplets.length; i += 1) {
-          const d = droplets[i];
-          if (!d) {
-            continue;
-          }
-          ctx.drawCircle(
-            this.floorPoints.next(
-              hazard.x + (d.dx * rotCos - d.dy * rotSin) * r,
-              hazard.y + (d.dx * rotSin + d.dy * rotCos) * r * 0.86,
-            ),
-            Math.max(2.6, r * d.r),
-            COLOR_FIRE_OUTER,
-          );
-        }
-
-        // Pass 2: Vivid molten orange flame bed + glowing golden-amber interior core
-        for (let i = 0; i < lobes.length; i += 1) {
-          const lobe = lobes[i];
-          if (!lobe) {
-            continue;
-          }
-          const lx = hazard.x + (lobe.dx * rotCos - lobe.dy * rotSin) * r * 0.88;
-          const ly = hazard.y + (lobe.dx * rotSin + lobe.dy * rotCos) * r * 0.76;
-          ctx.drawCircle(this.floorPoints.next(lx, ly), r * lobe.r * pulse, COLOR_FIRE_OUTER);
-        }
-        ctx.drawCircle(
-          this.floorPoints.next(hazard.x + Math.sin(t * 16 + hazard.id) * 2.5, hazard.y - 1.5),
-          Math.max(6, r * 0.44),
-          COLOR_FIRE_MID,
-        );
-
-        // Pass 3: 4 animated dancing flame tongues distributed across organic lobes
-        for (let i = 0; i < 4; i += 1) {
-          const lobe = lobes[i + 1] ?? lobes[0];
-          if (!lobe) {
-            continue;
-          }
-          const distScale = i === 0 ? 0.32 : 0.8;
-          const fx = hazard.x + (lobe.dx * rotCos - lobe.dy * rotSin) * r * distScale;
-          const fy = hazard.y + (lobe.dx * rotSin + lobe.dy * rotCos) * r * distScale * 0.8;
-          const phase = hazard.id * 1.7 + i * 2.3;
-          const sway = Math.sin(t * 18 + phase) * 3.8;
-          const tongueH = 11 + (i % 3) * 3.2 + Math.sin(t * 15 + phase) * 2.8;
-          const baseR = Math.max(4.2, r * (i === 0 ? 0.18 : 0.14));
-
-          ctx.drawCircle(this.floorPoints.next(fx, fy), baseR, COLOR_FIRE_MID);
-          ctx.drawLine(
-            this.floorPoints.next(fx, fy - 1),
-            this.floorPoints.next(fx + sway, fy - tongueH * 1.1),
-            COLOR_FIRE_CORE,
-            Math.max(2.4, baseR * 0.82),
-          );
-        }
-
-        // Pass 4: 2 rising glowing ember sparks
-        for (let i = 0; i < 2; i += 1) {
-          const emberT = (t * 1.35 + hazard.id * 0.29 + i * 0.47) % 1;
-          const sign = i === 0 ? 1 : -1;
-          const ex = hazard.x + sign * rotCos * r * 0.36 + Math.sin(emberT * 7 + i * 2.1) * 5;
-          const ey = hazard.y + sign * rotSin * r * 0.28 - 4 - emberT * 26;
-          ctx.drawCircle(
-            this.floorPoints.next(ex, ey),
-            Math.max(1.2, 2.2 * (1 - emberT * 0.55)),
-            COLOR_FIRE_EMBER,
-          );
-        }
-      } else if (hazard.kind === "water") {
-        const r = hazard.radius;
-        const ripple = 1 + Math.sin(t * 4.2 + hazard.id) * 0.028;
-
-        // Pass 1: Irregular dark wet puddle edge + splashed satellite droplet
-        for (let i = 0; i < lobes.length; i += 1) {
-          const lobe = lobes[i];
-          if (!lobe) {
-            continue;
-          }
-          const lx = hazard.x + (lobe.dx * rotCos - lobe.dy * rotSin) * r;
-          const ly = hazard.y + (lobe.dx * rotSin + lobe.dy * rotCos) * r * 0.86;
-          ctx.drawCircle(this.floorPoints.next(lx, ly), r * lobe.r * ripple, COLOR_WATER_RIM);
-        }
-        const drop = droplets[0];
-        if (drop) {
-          ctx.drawCircle(
-            this.floorPoints.next(
-              hazard.x + (drop.dx * rotCos - drop.dy * rotSin) * r,
-              hazard.y + (drop.dx * rotSin + drop.dy * rotCos) * r * 0.86,
-            ),
-            Math.max(2.6, r * drop.r),
-            COLOR_WATER_OUTER,
-          );
-        }
-
-        // Pass 2: Translucent cerulean interior body
-        for (let i = 0; i < lobes.length; i += 1) {
-          const lobe = lobes[i];
-          if (!lobe) {
-            continue;
-          }
-          const lx = hazard.x + (lobe.dx * rotCos - lobe.dy * rotSin) * r * 0.88;
-          const ly = hazard.y + (lobe.dx * rotSin + lobe.dy * rotCos) * r * 0.76;
-          ctx.drawCircle(this.floorPoints.next(lx, ly), r * lobe.r * 0.84, COLOR_WATER_OUTER);
-        }
-
-        // Pass 3: Shallow shimmer pool + crisp animated specular glint ripples & sparkle
-        ctx.drawCircle(
-          this.floorPoints.next(hazard.x - 2, hazard.y - 2),
-          r * 0.42,
-          COLOR_WATER_INNER,
-        );
-        const seg = Math.max(6, r * 0.22);
-        for (let i = 0; i < 2; i += 1) {
-          const phase = t * 3.6 + hazard.id * 1.4 + i * 2.2;
-          const wx = hazard.x + (i === 0 ? -0.18 : 0.16) * r + Math.sin(phase) * 2.5;
-          const wy = hazard.y + (i === 0 ? -0.18 : 0.18) * r;
-          const waveY = Math.sin(phase * 1.3) * 2.2;
-          ctx.drawLine(
-            this.floorPoints.next(wx - seg, wy),
-            this.floorPoints.next(wx + seg, wy + waveY),
-            COLOR_WATER_GLINT,
-            2.0,
-          );
-        }
-        ctx.drawCircle(
-          this.floorPoints.next(
-            hazard.x - r * 0.24 + Math.sin(t * 2.8 + hazard.id) * 2,
-            hazard.y - r * 0.2,
-          ),
-          2.6,
-          COLOR_WATER_SPARKLE,
-        );
-      } else {
-        // Poison goop: irregular toxic splatter + luminous core + animated rising bubbles
-        const r = hazard.radius;
-        const pulse = 1 + Math.sin(t * 5.2 + hazard.id) * 0.035;
-
-        // Pass 1: Dark toxic moss-green edge
-        for (let i = 0; i < lobes.length; i += 1) {
-          const lobe = lobes[i];
-          if (!lobe) {
-            continue;
-          }
-          const lx = hazard.x + (lobe.dx * rotCos - lobe.dy * rotSin) * r;
-          const ly = hazard.y + (lobe.dx * rotSin + lobe.dy * rotCos) * r * 0.86;
-          ctx.drawCircle(this.floorPoints.next(lx, ly), r * lobe.r * pulse, COLOR_POISON_RIM);
-        }
-
-        // Pass 2: Vibrant emerald acid body + luminous chartreuse bubbling core
-        for (let i = 0; i < lobes.length; i += 1) {
-          const lobe = lobes[i];
-          if (!lobe) {
-            continue;
-          }
-          const lx = hazard.x + (lobe.dx * rotCos - lobe.dy * rotSin) * r * 0.88;
-          const ly = hazard.y + (lobe.dx * rotSin + lobe.dy * rotCos) * r * 0.76;
-          ctx.drawCircle(this.floorPoints.next(lx, ly), r * lobe.r * 0.82, COLOR_POISON_OUTER);
-        }
-        ctx.drawCircle(this.floorPoints.next(hazard.x, hazard.y), r * 0.42, COLOR_POISON_INNER);
-
-        // Pass 3: 3 animated swelling & popping toxic bubbles distributed across lobes
-        for (let i = 0; i < 3; i += 1) {
-          const lobe = lobes[i + 1] ?? lobes[0];
-          if (!lobe) {
-            continue;
-          }
-          const bubblePhase = (t * 1.9 + hazard.id * 0.43 + i * 0.31) % 1;
-          const bx = hazard.x + (lobe.dx * rotCos - lobe.dy * rotSin) * r * 0.78;
-          const by = hazard.y + (lobe.dx * rotSin + lobe.dy * rotCos) * r * 0.66 - bubblePhase * 7;
-          const br = 2.2 + Math.sin(bubblePhase * Math.PI) * 3.0;
-          ctx.drawCircle(this.floorPoints.next(bx, by), br + 1.0, COLOR_POISON_BUBBLE_RIM);
-          ctx.drawCircle(
-            this.floorPoints.next(bx - br * 0.16, by - br * 0.16),
-            Math.max(1.4, br * 0.85),
-            COLOR_POISON_BUBBLE,
-          );
-        }
-      }
-    }
-  }
-
   private drawSummonSigils(ctx: ExcaliburGraphicsContext, sim: GungeonSimulation): void {
     for (const sigil of sim.summonSigils) {
       if (!sigil.alive) {
@@ -1691,7 +2080,6 @@ export class GungeonFxOverlay {
         2.4,
       );
 
-      // Rotating inner 4-point arcane cross
       for (let i = 0; i < 4; i += 1) {
         const a = rot + (i * Math.PI) / 2;
         const c = Math.cos(a);
@@ -1704,7 +2092,6 @@ export class GungeonFxOverlay {
         );
       }
 
-      // Vertical summoning beam intensifying just before spawn
       const beamH = 18 + progress * 48;
       ctx.drawLine(
         this.floorPoints.next(sigil.x, sigil.y),
@@ -1730,30 +2117,80 @@ export class GungeonFxOverlay {
     const height = room.height;
     const chamber = sim.floor.chamber;
     const t = sim.runTimeSec;
+    const voids = room.voidBoxes;
+    const [flameOuter, flameMid] = getChamberFlameColors(chamber);
+    const isLantern = chamber === 3;
+    const fy = tile * 1.02;
 
-    const flameOuter = chamber === 2 ? COLOR_TORCH_FLAME_PROPER_OUTER : COLOR_TORCH_FLAME_OUTER;
-    const flameMid = chamber === 2 ? COLOR_TORCH_FLAME_PROPER_MID : COLOR_TORCH_FLAME_MID;
-
-    // North wall sconces (mounted cleanly on iron brackets drawn in art.ts; soft radial glows live on torchGlowSlots)
-    this.drawTorchFlame(ctx, tile * 3.5, tile * 1.02, t, 0, flameOuter, flameMid);
-    this.drawTorchFlame(ctx, width - tile * 3.5, tile * 1.02, t, 1.7, flameOuter, flameMid);
+    if (isPointClearOfVoidBoxes(tile * 3.5, fy, 26, voids)) {
+      this.drawTorchFlame(ctx, tile * 3.5, fy, t, 0, flameOuter, flameMid, isLantern);
+    }
+    if (isPointClearOfVoidBoxes(width - tile * 3.5, fy, 26, voids)) {
+      this.drawTorchFlame(ctx, width - tile * 3.5, fy, t, 1.7, flameOuter, flameMid, isLantern);
+    }
     if (room.cols >= 26) {
-      this.drawTorchFlame(ctx, tile * 8.5, tile * 1.02, t, 3.1, flameOuter, flameMid);
-      this.drawTorchFlame(ctx, width - tile * 8.5, tile * 1.02, t, 4.6, flameOuter, flameMid);
+      if (isPointClearOfVoidBoxes(tile * 8.5, fy, 26, voids)) {
+        this.drawTorchFlame(ctx, tile * 8.5, fy, t, 3.1, flameOuter, flameMid, isLantern);
+      }
+      if (isPointClearOfVoidBoxes(width - tile * 8.5, fy, 26, voids)) {
+        this.drawTorchFlame(ctx, width - tile * 8.5, fy, t, 4.6, flameOuter, flameMid, isLantern);
+      }
     }
 
-    // Standing corner iron braziers (outside shop)
     if (room.kind !== "shop") {
-      this.drawTorchFlame(ctx, tile * 1.55, height - tile * 1.62, t, 2.4, flameOuter, flameMid);
-      this.drawTorchFlame(
-        ctx,
-        width - tile * 1.55,
-        height - tile * 1.62,
-        t,
-        5.2,
-        flameOuter,
-        flameMid,
+      const swX = tile * 1.55;
+      const seX = width - tile * 1.55;
+      const bY = height - tile * 1.62;
+      if (isPointClearOfVoidBoxes(swX, bY, 26, voids)) {
+        this.drawTorchFlame(ctx, swX, bY, t, 2.4, flameOuter, flameMid, isLantern);
+      }
+      if (isPointClearOfVoidBoxes(seX, bY, 26, voids)) {
+        this.drawTorchFlame(ctx, seX, bY, t, 5.2, flameOuter, flameMid, isLantern);
+      }
+    }
+  }
+
+  private drawForgeLavaPitGlows(
+    ctx: ExcaliburGraphicsContext,
+    sim: GungeonSimulation,
+    room: RoomData,
+  ): void {
+    const t = sim.runTimeSec;
+    for (let i = 0; i < room.pitBoxes.length; i += 1) {
+      const pit = room.pitBoxes[i];
+      if (!pit) {
+        continue;
+      }
+      const pulse = 0.8 + Math.sin(t * 4.2 + i * 1.9) * 0.2;
+      const gx = pit.x + pit.w * 0.5;
+      const gy = pit.y + pit.h * 0.5;
+      ctx.drawRectangle(
+        this.floorPoints.next(pit.x + 2, pit.y + 2),
+        Math.max(4, pit.w - 4),
+        4,
+        COLOR_FORGE_LAVA_RIM,
       );
+      ctx.drawCircle(
+        this.floorPoints.next(gx + Math.sin(t * 2.5 + i) * 6, gy),
+        Math.min(22, Math.min(pit.w, pit.h) * 0.34) * pulse,
+        COLOR_FORGE_LAVA_CORE,
+      );
+    }
+    if (room.kind === "boss") {
+      // Animated pixel-stepped molten shimmer bars across the Ch.5 Forge Dragun north lava chasm
+      const cx = room.width * 0.5;
+      const topY = TILE_SIZE * 1.5;
+      const chasmW = Math.min(room.width - TILE_SIZE * 6, 464);
+      const startX = cx - chasmW * 0.5 + 24;
+      const stepX = Math.max(48, (chasmW - 48) / 5);
+      for (let i = 0; i < 6; i += 1) {
+        const pulse = Math.sin(t * 3.8 + i * 1.45);
+        const lx = Math.round(startX + i * stepX + Math.sin(t * 1.8 + i) * 5);
+        const ly = Math.round(topY + 14 + (i % 2) * 16 + pulse * 3);
+        const lw = Math.round(16 + (pulse + 1) * 6);
+        ctx.drawRectangle(this.floorPoints.next(lx, ly), lw, 4, COLOR_FORGE_LAVA_CORE);
+        ctx.drawRectangle(this.floorPoints.next(lx - 4, ly + 4), lw + 8, 3, COLOR_FORGE_LAVA_RIM);
+      }
     }
   }
 
@@ -1765,20 +2202,43 @@ export class GungeonFxOverlay {
     phase: number,
     flameOuter: Color,
     flameMid: Color,
+    isMineLantern: boolean,
   ): void {
     const flicker = sampleTorchFlicker(timeSec, phase);
+    const sway = Math.round(flicker * (isMineLantern ? 1.8 : 1.4));
 
-    // 3-layer flickering teardrop flame
-    const sway = flicker * 1.4;
-    ctx.drawCircle(this.floorPoints.next(cx + sway * 0.5, cy - 2), 6.2 + flicker * 0.7, flameOuter);
-    ctx.drawCircle(this.floorPoints.next(cx + sway, cy - 5), 4.2 + flicker * 0.45, flameMid);
-    ctx.drawCircle(this.floorPoints.next(cx + sway * 0.6, cy - 3), 2.4, COLOR_TORCH_FLAME_CORE);
+    if (isMineLantern) {
+      // Black Powder Mine brass cave lantern housing around flickering flame
+      ctx.drawRectangle(this.floorPoints.next(cx - 5, cy - 10), 10, 11, COLOR_TORCH_LANTERN_FRAME);
+    }
 
-    // Tiny rising ember spark
+    // Crisp pixel-stepped layered flame + rising pixel ember (replaces smooth drawCircle blobs)
+    const outerH = Math.round(10 + flicker * 1.8);
+    const midH = Math.round(7 + flicker * 1.2);
+    ctx.drawRectangle(
+      this.floorPoints.next(Math.round(cx - 5 + sway * 0.5), Math.round(cy - outerH + 2)),
+      10,
+      outerH,
+      flameOuter,
+    );
+    ctx.drawRectangle(
+      this.floorPoints.next(Math.round(cx - 3 + sway), Math.round(cy - midH - 2)),
+      6,
+      midH,
+      flameMid,
+    );
+    ctx.drawRectangle(
+      this.floorPoints.next(Math.round(cx - 2 + sway * 0.5), Math.round(cy - 5)),
+      4,
+      4,
+      COLOR_TORCH_FLAME_CORE,
+    );
+
     const emberT = (timeSec * 1.4 + phase * 0.37) % 1;
-    const ex = cx + Math.sin(emberT * 6 + phase) * 5;
-    const ey = cy - 7 - emberT * 22;
-    ctx.drawCircle(this.floorPoints.next(ex, ey), 1.5 * (1 - emberT * 0.5), COLOR_TORCH_FLAME_CORE);
+    const ex = Math.round(cx + Math.sin(emberT * 6 + phase) * 5);
+    const ey = Math.round(cy - 8 - emberT * 22);
+    const emberSz = emberT < 0.6 ? 3 : 2;
+    ctx.drawRectangle(this.floorPoints.next(ex, ey), emberSz, emberSz, COLOR_TORCH_FLAME_CORE);
   }
 
   // ============================================================================
@@ -1787,11 +2247,19 @@ export class GungeonFxOverlay {
 
   private drawOverlay(ctx: ExcaliburGraphicsContext): void {
     const sim = this.latestSim;
-    if (!sim || sim.phase === "select") {
+    if (!sim) {
       return;
     }
 
     this.points.reset();
+
+    if (sim.phase === "select") {
+      if (this.latestBreach && this.latestBreach.unlockNoticeTimerSec > 0) {
+        // Breach unlock feedback handled cleanly by worldPopup or overlays; keep overlay clean
+      }
+      return;
+    }
+
     const room = sim.getCurrentRoom();
 
     ctx.save();
@@ -1800,15 +2268,19 @@ export class GungeonFxOverlay {
       this.drawChestLightShaft(ctx, sim, room);
     }
 
-    this.drawMissileTargets(ctx, sim);
+    this.drawMissileAndDragunPockets(ctx, sim);
+    this.drawChestFuses(ctx, sim, room);
     this.drawTableDurability(ctx, room);
-    this.drawBulletHalosAndTrails(ctx, sim);
+    this.drawBulletTrails(ctx, sim);
+    this.drawSniperSightlines(ctx, sim);
+    this.drawActiveBeams(ctx, sim);
     this.drawDodgeAndAuras(ctx, sim);
     this.drawEnemyTelegraphsAndStatus(ctx, sim);
     this.drawMuzzleFlashes(ctx);
-    this.drawFireballExplosions(ctx);
+    this.pixelVfx.drawAboveOverlay(ctx, this.points);
+    this.drawDarknessCurtainsAndEyes(ctx, sim, room);
     this.drawBlankWaves(ctx, sim, room);
-    this.drawReloadBar(ctx, sim);
+    this.drawPlayerOverheadBars(ctx, sim);
     this.drawAimReticle(ctx, sim);
 
     ctx.restore();
@@ -1824,8 +2296,6 @@ export class GungeonFxOverlay {
     const topX = cx + 84;
     const topY = TILE_SIZE * 0.65;
 
-    // Smooth tapered volumetric god-ray shaft lives on cached chestSunbeamActor (z = 34.5);
-    // render gently drifting, softly twinkling golden dust motes inside the shaft (ref-08).
     const moteCount = 9;
     for (let i = 0; i < moteCount; i += 1) {
       const moteT = (sim.runTimeSec * 0.11 + i * (1 / moteCount)) % 1;
@@ -1847,16 +2317,51 @@ export class GungeonFxOverlay {
     }
   }
 
-  private drawMissileTargets(ctx: ExcaliburGraphicsContext, sim: GungeonSimulation): void {
+  private drawMissileAndDragunPockets(ctx: ExcaliburGraphicsContext, sim: GungeonSimulation): void {
+    const t = sim.runTimeSec;
     for (const hazard of sim.hazards) {
-      if (!hazard.alive || hazard.kind !== "missile-target") {
+      if (!hazard.alive) {
+        continue;
+      }
+
+      if (hazard.kind === "dragun-pocket") {
+        // High Dragun Phase 2 Safe-Pocket Glow
+        const pulse = 1 + Math.sin(t * 11 + hazard.id) * 0.055;
+        const r = hazard.radius * pulse;
+        ctx.drawCircle(this.points.next(hazard.x, hazard.y), r, COLOR_DRAGUN_POCKET_FILL);
+        this.drawRingWithPool(
+          ctx,
+          this.points,
+          hazard.x,
+          hazard.y,
+          r,
+          HAZARD_COS,
+          HAZARD_SIN,
+          COLOR_DRAGUN_POCKET_RING,
+          2.6,
+        );
+        this.drawRingWithPool(
+          ctx,
+          this.points,
+          hazard.x,
+          hazard.y,
+          Math.max(8, r * 0.68),
+          TELEGRAPH_COS,
+          TELEGRAPH_SIN,
+          COLOR_DRAGUN_POCKET_INNER,
+          1.6,
+        );
+        continue;
+      }
+
+      if (hazard.kind !== "missile-target") {
         continue;
       }
       const progress =
         Number.isFinite(hazard.durationSec) && hazard.durationSec > 0
           ? clampUnit(hazard.timerSec / hazard.durationSec)
           : 0;
-      const pulse = 1 + Math.sin(sim.runTimeSec * 22 + hazard.id) * 0.06;
+      const pulse = 1 + Math.sin(t * 22 + hazard.id) * 0.06;
       const r = hazard.radius * pulse;
       ctx.drawCircle(this.points.next(hazard.x, hazard.y), r, COLOR_MISSILE_FILL);
       this.drawRingWithPool(
@@ -1915,7 +2420,259 @@ export class GungeonFxOverlay {
     }
   }
 
-  private drawBulletHalosAndTrails(ctx: ExcaliburGraphicsContext, sim: GungeonSimulation): void {
+  private drawChestFuses(
+    ctx: ExcaliburGraphicsContext,
+    sim: GungeonSimulation,
+    room: RoomData,
+  ): void {
+    const t = sim.runTimeSec;
+    for (const chest of room.chests) {
+      if (chest.opened || chest.broken || chest.fuseDoused || chest.fuseTimerSec <= 0) {
+        continue;
+      }
+      const frac = clampUnit(chest.fuseTimerSec / CHEST_FUSE_DURATION_SEC, 0);
+      const startX = chest.x + 15;
+      const startY = chest.y + 6;
+      const cordLen = 6 + frac * 22;
+      const midX = startX + cordLen * 0.55;
+      const midY = startY + 5;
+      const tipX = startX + cordLen;
+      const tipY = startY + 2 + Math.sin(t * 28 + chest.id) * 1.5;
+
+      // Dark braided burning fuse cord
+      ctx.drawLine(
+        this.points.next(startX, startY),
+        this.points.next(midX, midY),
+        COLOR_FUSE_CORD,
+        3.0,
+      );
+      ctx.drawLine(
+        this.points.next(midX, midY),
+        this.points.next(tipX, tipY),
+        COLOR_FUSE_CORD,
+        2.6,
+      );
+
+      // Sizzling animated spark star at fuse tip
+      const jitter = 4 + Math.sin(t * 42 + chest.id) * 2.4;
+      ctx.drawLine(
+        this.points.next(tipX - jitter, tipY - jitter * 0.6),
+        this.points.next(tipX + jitter, tipY + jitter * 0.6),
+        COLOR_FUSE_SPARK_OUTER,
+        2.4,
+      );
+      ctx.drawLine(
+        this.points.next(tipX - jitter * 0.6, tipY + jitter),
+        this.points.next(tipX + jitter * 0.6, tipY - jitter),
+        COLOR_FUSE_SPARK_OUTER,
+        2.4,
+      );
+      ctx.drawCircle(this.points.next(tipX, tipY), 3.4, COLOR_FUSE_SPARK_CORE);
+
+      // Urgency warning pulse ring when < 2.2s remain
+      if (chest.fuseTimerSec < 2.2) {
+        const warnR = 24 + Math.sin(t * 24) * 3.5;
+        this.drawRingWithPool(
+          ctx,
+          this.points,
+          chest.x,
+          chest.y,
+          warnR,
+          TELEGRAPH_COS,
+          TELEGRAPH_SIN,
+          COLOR_FUSE_DANGER_RING,
+          2.2,
+        );
+      }
+    }
+  }
+
+  private drawActiveBeams(ctx: ExcaliburGraphicsContext, sim: GungeonSimulation): void {
+    const beams = readSimExtensions(sim).activeBeams;
+    if (!beams || beams.length === 0) {
+      return;
+    }
+
+    const t = sim.runTimeSec;
+    for (const beam of beams) {
+      if (
+        !Number.isFinite(beam.x1) ||
+        !Number.isFinite(beam.y1) ||
+        !Number.isFinite(beam.x2) ||
+        !Number.isFinite(beam.y2)
+      ) {
+        continue;
+      }
+
+      const colors = getBeamColors(beam.colorHex);
+      const pulse = 1 + Math.sin(t * 36 + beam.sourceId) * 0.1;
+      const baseW = Math.max(4, beam.width) * pulse;
+      const glowW = baseW * 2.15;
+      const outerW = baseW * 1.15;
+      const coreW = Math.max(2.6, baseW * 0.44);
+
+      const dx = beam.x2 - beam.x1;
+      const dy = beam.y2 - beam.y1;
+      const len = Math.hypot(dx, dy);
+      if (len < 2) {
+        continue;
+      }
+      const nx = dx / len;
+      const ny = dy / len;
+      const px = -ny;
+      const py = nx;
+
+      if (beam.curving) {
+        // Curving Proton Backpack stream with crackling magenta energy helix (ref-09)
+        let prevX = beam.x1;
+        let prevY = beam.y1;
+        let prevHx = beam.x1;
+        let prevHy = beam.y1;
+        for (let i = 1; i <= CURVED_BEAM_SEGMENTS; i += 1) {
+          const u = i / CURVED_BEAM_SEGMENTS;
+          const envelope = Math.sin(u * Math.PI);
+          const sway = Math.sin(u * Math.PI * 2.5 - t * 22 + beam.sourceId) * 10 * envelope;
+          const cx = beam.x1 + dx * u + px * sway;
+          const cy = beam.y1 + dy * u + py * sway;
+
+          ctx.drawLine(
+            this.points.next(prevX, prevY),
+            this.points.next(cx, cy),
+            colors.glow,
+            glowW,
+          );
+          ctx.drawLine(
+            this.points.next(prevX, prevY),
+            this.points.next(cx, cy),
+            colors.mid,
+            outerW,
+          );
+          ctx.drawLine(
+            this.points.next(prevX, prevY),
+            this.points.next(cx, cy),
+            COLOR_BEAM_CORE_WHITE,
+            coreW,
+          );
+
+          // Crackling secondary helix tendril
+          const helixOff = Math.sin(u * Math.PI * 6 - t * 34) * (baseW * 0.95) * envelope;
+          const hx = cx + px * helixOff;
+          const hy = cy + py * helixOff;
+          ctx.drawLine(
+            this.points.next(prevHx, prevHy),
+            this.points.next(hx, hy),
+            COLOR_BEAM_HELIX_MAGENTA,
+            2.2,
+          );
+
+          prevX = cx;
+          prevY = cy;
+          prevHx = hx;
+          prevHy = hy;
+        }
+      } else {
+        // Straight high-energy beam / eye-laser (Demon Head, Flamethrower, Mega Douser, Beholster, Shelleton)
+        ctx.drawLine(
+          this.points.next(beam.x1, beam.y1),
+          this.points.next(beam.x2, beam.y2),
+          colors.glow,
+          glowW,
+        );
+        ctx.drawLine(
+          this.points.next(beam.x1, beam.y1),
+          this.points.next(beam.x2, beam.y2),
+          colors.mid,
+          outerW,
+        );
+        ctx.drawLine(
+          this.points.next(beam.x1, beam.y1),
+          this.points.next(beam.x2, beam.y2),
+          COLOR_BEAM_CORE_WHITE,
+          coreW,
+        );
+
+        // Element-specific shimmer beads traveling down the beam
+        const beadCount = Math.max(2, Math.min(6, Math.floor(len / 70)));
+        const beadColor =
+          beam.element === "water"
+            ? COLOR_BEAM_WATER_FOAM
+            : beam.element === "fire"
+              ? COLOR_BEAM_FIRE_GOLD
+              : colors.spark;
+        for (let i = 0; i < beadCount; i += 1) {
+          const u = ((t * 3.8 + i / beadCount) % 1) * 0.92 + 0.04;
+          const wobble = Math.sin(t * 26 + i * 2.1) * (baseW * 0.32);
+          const bx = beam.x1 + dx * u + px * wobble;
+          const by = beam.y1 + dy * u + py * wobble;
+          ctx.drawCircle(this.points.next(bx, by), Math.max(2.2, baseW * 0.34), beadColor);
+        }
+      }
+
+      // Origin emitter bloom
+      ctx.drawCircle(this.points.next(beam.x1, beam.y1), baseW * 0.72, colors.mid);
+      ctx.drawCircle(this.points.next(beam.x1, beam.y1), baseW * 0.38, COLOR_BEAM_CORE_WHITE);
+
+      // Shimmering impact flare at raycast endpoint (x2, y2)
+      const flareR = baseW * (0.95 + Math.sin(t * 44 + beam.sourceId) * 0.22);
+      ctx.drawCircle(this.points.next(beam.x2, beam.y2), flareR * 1.45, colors.glow);
+      ctx.drawCircle(this.points.next(beam.x2, beam.y2), flareR * 0.85, colors.mid);
+      ctx.drawCircle(this.points.next(beam.x2, beam.y2), flareR * 0.45, COLOR_BEAM_CORE_WHITE);
+
+      const starAngle = t * 14 + beam.sourceId;
+      const sc = Math.cos(starAngle);
+      const ss = Math.sin(starAngle);
+      const starLen = flareR * 1.45;
+      ctx.drawLine(
+        this.points.next(beam.x2 - sc * starLen, beam.y2 - ss * starLen),
+        this.points.next(beam.x2 + sc * starLen, beam.y2 + ss * starLen),
+        COLOR_BEAM_CORE_WHITE,
+        2.4,
+      );
+      ctx.drawLine(
+        this.points.next(beam.x2 + ss * starLen, beam.y2 - sc * starLen),
+        this.points.next(beam.x2 - ss * starLen, beam.y2 + sc * starLen),
+        COLOR_BEAM_CORE_WHITE,
+        2.4,
+      );
+    }
+  }
+
+  private drawSniperSightlines(ctx: ExcaliburGraphicsContext, sim: GungeonSimulation): void {
+    const t = sim.runTimeSec;
+    for (const enemy of sim.enemies) {
+      if (!enemy.alive || !enemy.sniperSightActive) {
+        continue;
+      }
+      if (!Number.isFinite(enemy.sniperSightX) || !Number.isFinite(enemy.sniperSightY)) {
+        continue;
+      }
+      const almostFiring = enemy.telegraphSec > 0 && enemy.telegraphSec <= 0.24;
+      const flashWhite = almostFiring && Math.floor(t * 32) % 2 === 0;
+      const coreColor = flashWhite ? COLOR_SNIPER_LOCK : COLOR_SNIPER_LINE;
+      const coreWidth = almostFiring ? 2.4 : 1.5;
+
+      ctx.drawLine(
+        this.points.next(enemy.x, enemy.y),
+        this.points.next(enemy.sniperSightX, enemy.sniperSightY),
+        COLOR_SNIPER_GLOW,
+        almostFiring ? 5.6 : 3.8,
+      );
+      ctx.drawLine(
+        this.points.next(enemy.x, enemy.y),
+        this.points.next(enemy.sniperSightX, enemy.sniperSightY),
+        coreColor,
+        coreWidth,
+      );
+      // Laser lock dot on target endpoint
+      ctx.drawCircle(
+        this.points.next(enemy.sniperSightX, enemy.sniperSightY),
+        almostFiring ? 4.2 : 2.8,
+        coreColor,
+      );
+    }
+  }
+
+  private drawBulletTrails(ctx: ExcaliburGraphicsContext, sim: GungeonSimulation): void {
     for (const proj of sim.projectiles) {
       if (!proj.alive || proj.owner === "enemy") {
         continue;
@@ -1925,11 +2682,15 @@ export class GungeonFxOverlay {
         const inv = 1 / speed;
         const tailLen = proj.visual === "player-rocket" ? 18 : 13;
         const trailColor =
-          proj.visual === "player-cyan"
-            ? COLOR_PLAYER_CYAN_TRAIL
-            : proj.visual === "player-magenta"
-              ? COLOR_PLAYER_MAGENTA_TRAIL
-              : COLOR_PLAYER_BRASS_TRAIL;
+          proj.visual === "player-electric"
+            ? COLOR_PLAYER_ELECTRIC_TRAIL
+            : proj.visual === "player-sword-beam"
+              ? COLOR_PLAYER_SWORD_TRAIL
+              : proj.visual === "player-cyan"
+                ? COLOR_PLAYER_CYAN_TRAIL
+                : proj.visual === "player-magenta"
+                  ? COLOR_PLAYER_MAGENTA_TRAIL
+                  : COLOR_PLAYER_BRASS_TRAIL;
         ctx.drawLine(
           this.points.next(proj.x, proj.y),
           this.points.next(proj.x - proj.vx * inv * tailLen, proj.y - proj.vy * inv * tailLen),
@@ -1965,43 +2726,21 @@ export class GungeonFxOverlay {
 
   private drawDodgeAndAuras(ctx: ExcaliburGraphicsContext, sim: GungeonSimulation): void {
     const p = sim.player;
-    if (p.isRolling) {
-      // Curved pale-grey motion/dust smear arc trailing behind airborne dodge roll (ref-01)
-      const perpX = -p.rollDirY;
-      const perpY = p.rollDirX;
-      ctx.drawLine(
-        this.points.next(p.x - p.rollDirX * 8, p.y + 6 - p.rollDirY * 8),
-        this.points.next(p.x - p.rollDirX * 24 + perpX * 4, p.y + 10 - p.rollDirY * 24 + perpY * 4),
-        COLOR_DODGE_SMEAR_0,
-        5.5,
+    if (p.isRolling && p.rollElapsedSec <= ROLL_IFRAME_SEC) {
+      this.drawRingWithPool(
+        ctx,
+        this.points,
+        p.x,
+        p.y - 4,
+        20,
+        HAZARD_COS,
+        HAZARD_SIN,
+        COLOR_DODGE_IFRAME_RING,
+        2.0,
       );
-      ctx.drawLine(
-        this.points.next(p.x - p.rollDirX * 24 + perpX * 4, p.y + 10 - p.rollDirY * 24 + perpY * 4),
-        this.points.next(p.x - p.rollDirX * 40 - perpX * 2, p.y + 12 - p.rollDirY * 40 - perpY * 2),
-        COLOR_DODGE_SMEAR_1,
-        3.5,
-      );
-      ctx.drawCircle(
-        this.points.next(p.x - p.rollDirX * 42, p.y + 12 - p.rollDirY * 42),
-        3.8,
-        COLOR_DODGE_SMEAR_2,
-      );
-      if (p.rollElapsedSec <= ROLL_IFRAME_SEC) {
-        this.drawRingWithPool(
-          ctx,
-          this.points,
-          p.x,
-          p.y - 4,
-          20,
-          HAZARD_COS,
-          HAZARD_SIN,
-          COLOR_DODGE_IFRAME_RING,
-          2.0,
-        );
-      }
     }
 
-    if (p.rageSec > 0) {
+    if (p.rageSec > 0 || p.tableRageSec > 0) {
       const r = 24 + Math.sin(sim.runTimeSec * 16) * 2.5;
       this.drawRingWithPool(
         ctx,
@@ -2030,15 +2769,111 @@ export class GungeonFxOverlay {
         2.8,
       );
     }
+
+    if (p.petrifiedSec > 0) {
+      this.drawRingWithPool(
+        ctx,
+        this.points,
+        p.x,
+        p.y,
+        21,
+        TELEGRAPH_COS,
+        TELEGRAPH_SIN,
+        COLOR_PETRIFIED_RING,
+        3.0,
+      );
+    }
   }
 
   private drawEnemyTelegraphsAndStatus(
     ctx: ExcaliburGraphicsContext,
     sim: GungeonSimulation,
   ): void {
+    const t = sim.runTimeSec;
     for (const enemy of sim.enemies) {
       if (!enemy.alive) {
         continue;
+      }
+
+      // High Dragun Phase 2 Exposed Heart pulsing target aura
+      if (enemy.kind === "high-dragun" && enemy.heartExposedSec > 0) {
+        const beat = 1 + Math.sin(t * 18) * 0.14;
+        const hx = enemy.x;
+        const hy = enemy.y + 12;
+        ctx.drawCircle(this.points.next(hx, hy), 26 * beat, COLOR_DRAGUN_HEART_GLOW);
+        this.drawRingWithPool(
+          ctx,
+          this.points,
+          hx,
+          hy,
+          22 * beat,
+          HAZARD_COS,
+          HAZARD_SIN,
+          COLOR_DRAGUN_HEART_RING,
+          3.0,
+        );
+        this.drawRingWithPool(
+          ctx,
+          this.points,
+          hx,
+          hy,
+          13 * beat,
+          TELEGRAPH_COS,
+          TELEGRAPH_SIN,
+          COLOR_DRAGUN_HEART_GOLD,
+          2.0,
+        );
+      }
+
+      // Gorgun petrifying gaze expanding shriek ring
+      if (enemy.petrifyFlashSec > 0) {
+        const prog = 1 - clampUnit(enemy.petrifyFlashSec / 0.65, 0);
+        const gazeR = 26 + prog * 150;
+        this.drawRingWithPool(
+          ctx,
+          this.points,
+          enemy.x,
+          enemy.y,
+          gazeR,
+          HAZARD_COS,
+          HAZARD_SIN,
+          COLOR_GORGUN_GAZE_RING,
+          3.2,
+        );
+        this.drawRingWithPool(
+          ctx,
+          this.points,
+          enemy.x,
+          enemy.y,
+          Math.max(8, gazeR * 0.65),
+          TELEGRAPH_COS,
+          TELEGRAPH_SIN,
+          COLOR_GORGUN_GAZE_CORE,
+          2.0,
+        );
+      }
+
+      // Jammed dark-crimson flame aura
+      if (enemy.jammed) {
+        const jr = enemy.radius + 6 + Math.sin(t * 16 + enemy.id) * 2.2;
+        this.drawRingWithPool(
+          ctx,
+          this.points,
+          enemy.x,
+          enemy.y,
+          jr,
+          TELEGRAPH_COS,
+          TELEGRAPH_SIN,
+          COLOR_JAMMED_AURA,
+          2.6,
+        );
+        const wispY = enemy.y - enemy.radius - ((t * 28 + enemy.id * 7) % 14);
+        ctx.drawRectangle(
+          this.points.next(enemy.x + Math.sin(t * 14 + enemy.id) * 6 - 1.5, wispY),
+          3,
+          5,
+          COLOR_JAMMED_CORE,
+        );
       }
 
       // Enemy attack telegraph glint ring + 4-point star near weapon muzzle
@@ -2077,7 +2912,7 @@ export class GungeonFxOverlay {
       }
 
       if (enemy.enraged) {
-        const r = enemy.radius + 10 + Math.sin(sim.runTimeSec * 14) * 3;
+        const r = enemy.radius + 10 + Math.sin(t * 14) * 3;
         this.drawRingWithPool(
           ctx,
           this.points,
@@ -2092,25 +2927,124 @@ export class GungeonFxOverlay {
       }
 
       if (enemy.burnSec > 0) {
-        const f = Math.sin(sim.runTimeSec * 20 + enemy.id) * 4;
-        ctx.drawCircle(this.points.next(enemy.x + f, enemy.y - 10), 4.5, COLOR_FIRE_MID);
-        ctx.drawCircle(this.points.next(enemy.x - f * 0.6, enemy.y - 14), 2.5, COLOR_FIRE_CORE);
+        const f = Math.sin(t * 20 + enemy.id) * 4;
+        ctx.drawRectangle(this.points.next(enemy.x + f - 2.5, enemy.y - 13), 5, 7, COLOR_FIRE_MID);
+        ctx.drawRectangle(
+          this.points.next(enemy.x - f * 0.6 - 1.5, enemy.y - 16),
+          3,
+          5,
+          COLOR_FIRE_CORE,
+        );
       }
 
       if (enemy.poisonSec > 0) {
-        const b = Math.sin(sim.runTimeSec * 10 + enemy.id) * 5;
-        ctx.drawCircle(this.points.next(enemy.x + b, enemy.y - 12), 3.2, COLOR_POISON_BUBBLE);
+        const b = Math.sin(t * 10 + enemy.id) * 5;
+        ctx.drawRectangle(
+          this.points.next(enemy.x + b - 2, enemy.y - 14),
+          4,
+          4,
+          COLOR_POISON_BUBBLE,
+        );
+      }
+
+      if (enemy.chillSec > 0) {
+        ctx.drawRectangle(
+          this.points.next(enemy.x - enemy.radius * 0.6, enemy.y - enemy.radius * 0.5),
+          4,
+          4,
+          COLOR_CHILL_CRYSTAL,
+        );
+        ctx.drawRectangle(
+          this.points.next(enemy.x + enemy.radius * 0.4, enemy.y - enemy.radius * 0.3),
+          3.5,
+          3.5,
+          COLOR_CHILL_CRYSTAL,
+        );
       }
 
       if (enemy.stunSec > 0) {
         const headY = enemy.y - (enemy.isBoss ? 48 : 26);
         for (let i = 0; i < 3; i += 1) {
-          const angle = sim.runTimeSec * 7 + (i * Math.PI * 2) / 3;
+          const angle = t * 7 + (i * Math.PI * 2) / 3;
           const sx = enemy.x + Math.cos(angle) * 14;
           const sy = headY + Math.sin(angle) * 4.5;
           ctx.drawCircle(this.points.next(sx, sy), 2.8, COLOR_STUN_STAR);
         }
       }
+    }
+  }
+
+  private drawDarknessCurtainsAndEyes(
+    ctx: ExcaliburGraphicsContext,
+    sim: GungeonSimulation,
+    room: RoomData,
+  ): void {
+    if (this.activeDarknessSec <= 0 || sim.phase !== "playing") {
+      return;
+    }
+
+    // 4 non-overlapping dark shadow curtains framing the 512x512 radial spotlight canvas
+    const px = sim.player.x;
+    const py = sim.player.y;
+    const leftEdge = px - DARKNESS_HALF;
+    const rightEdge = px + DARKNESS_HALF;
+    const topEdge = py - DARKNESS_HALF;
+    const botEdge = py + DARKNESS_HALF;
+    const minX = -320;
+    const minY = -320;
+    const maxX = room.width + 320;
+    const maxY = room.height + 320;
+
+    if (topEdge > minY) {
+      ctx.drawRectangle(
+        this.points.next(minX, minY),
+        maxX - minX,
+        topEdge - minY,
+        COLOR_DARKNESS_CURTAIN,
+      );
+    }
+    if (botEdge < maxY) {
+      ctx.drawRectangle(
+        this.points.next(minX, botEdge),
+        maxX - minX,
+        maxY - botEdge,
+        COLOR_DARKNESS_CURTAIN,
+      );
+    }
+    if (leftEdge > minX) {
+      ctx.drawRectangle(
+        this.points.next(minX, topEdge),
+        leftEdge - minX,
+        DARKNESS_SPOTLIGHT_SIZE,
+        COLOR_DARKNESS_CURTAIN,
+      );
+    }
+    if (rightEdge < maxX) {
+      ctx.drawRectangle(
+        this.points.next(rightEdge, topEdge),
+        maxX - rightEdge,
+        DARKNESS_SPOTLIGHT_SIZE,
+        COLOR_DARKNESS_CURTAIN,
+      );
+    }
+
+    // Glowing menacing boss eyes piercing through Cannonbalrog's darkness!
+    const t = sim.runTimeSec;
+    for (const enemy of sim.enemies) {
+      if (!enemy.alive || !enemy.isBoss) {
+        continue;
+      }
+      const pulse = 1 + Math.sin(t * 14) * 0.16;
+      const eyeY = enemy.y - 6;
+      const leftEyeX = enemy.x - 10;
+      const rightEyeX = enemy.x + 10;
+
+      ctx.drawCircle(this.points.next(leftEyeX, eyeY), 7.5 * pulse, COLOR_BOSS_EYE_GLOW);
+      ctx.drawCircle(this.points.next(rightEyeX, eyeY), 7.5 * pulse, COLOR_BOSS_EYE_GLOW);
+      ctx.drawCircle(this.points.next(leftEyeX, eyeY), 4.0, COLOR_BOSS_EYE_IRIS);
+      ctx.drawCircle(this.points.next(rightEyeX, eyeY), 4.0, COLOR_BOSS_EYE_IRIS);
+      ctx.drawCircle(this.points.next(leftEyeX, eyeY), 1.8, COLOR_BOSS_EYE_PUPIL);
+      ctx.drawCircle(this.points.next(rightEyeX, eyeY), 1.8, COLOR_BOSS_EYE_PUPIL);
     }
   }
 
@@ -2126,7 +3060,6 @@ export class GungeonFxOverlay {
       const px = -sn;
       const py = c;
 
-      // Directional jagged starburst flame cone (ref-01 / ref-05)
       const fwdLen = 22 * s;
       const sideLen = 11 * s;
       ctx.drawLine(
@@ -2167,101 +3100,11 @@ export class GungeonFxOverlay {
     }
   }
 
-  private drawFireballExplosions(ctx: ExcaliburGraphicsContext): void {
-    for (const exp of this.explosions) {
-      if (!exp.active) {
-        continue;
-      }
-      const t = clampUnit(exp.ageSec / EXPLOSION_DURATION_SEC, 1);
-      const invT = 1 - t;
-      const stepIdx = Math.max(
-        0,
-        Math.min(FADE_PALETTE_STEPS, Math.round(invT * FADE_PALETTE_STEPS)),
-      );
-      const ringColor = EXPLOSION_RING_COLORS[stepIdx];
-      const smokeColor = SMOKE_PUFF_COLORS[stepIdx];
-
-      // 6 radial trails of expanding tan-grey smoke puffs (ref-03)
-      if (smokeColor) {
-        for (let i = 0; i < SMOKE_TRAIL_COS.length; i += 1) {
-          const ca = SMOKE_TRAIL_COS[i] ?? 1;
-          const sa = SMOKE_TRAIL_SIN[i] ?? 0;
-          const reach = exp.maxRadius * (0.42 + t * 0.85);
-          ctx.drawCircle(
-            this.points.next(exp.x + ca * reach, exp.y + sa * reach),
-            (6 + t * 5) * invT + 2.5,
-            smokeColor,
-          );
-          ctx.drawCircle(
-            this.points.next(exp.x + ca * reach * 0.65, exp.y + sa * reach * 0.65),
-            (4.5 + t * 3.5) * invT + 2,
-            smokeColor,
-          );
-        }
-      }
-
-      // Multi-lobed stylized cartoon fireball (red-orange fringe -> gold web -> pure white pods, ref-03)
-      if (t < 0.76) {
-        const fireT = t / 0.76;
-        const expand = Math.sin(Math.min(1, fireT * 1.35) * Math.PI * 0.5) * (1 - fireT * 0.35);
-        const coreR = exp.maxRadius * 0.56 * expand;
-
-        // Outer fiery red-orange lobes
-        for (let i = 0; i < FIREBALL_LOBE_COS.length; i += 1) {
-          const lx = exp.x + (FIREBALL_LOBE_COS[i] ?? 1) * coreR * 0.52;
-          const ly = exp.y + (FIREBALL_LOBE_SIN[i] ?? 0) * coreR * 0.52;
-          ctx.drawCircle(this.points.next(lx, ly), coreR * 0.64, COLOR_FIREBALL_FRINGE);
-        }
-
-        // Golden-yellow flame webbing
-        ctx.drawCircle(this.points.next(exp.x, exp.y), coreR * 0.92, COLOR_FIREBALL_WEB);
-        for (let i = 0; i < FIREBALL_WEB_COS.length; i += 1) {
-          const lx = exp.x + (FIREBALL_WEB_COS[i] ?? 1) * coreR * 0.38;
-          const ly = exp.y + (FIREBALL_WEB_SIN[i] ?? 0) * coreR * 0.38;
-          ctx.drawCircle(this.points.next(lx, ly), coreR * 0.5, COLOR_FIREBALL_WEB);
-        }
-
-        // Pure white hot inner pods
-        if (fireT < 0.62) {
-          const podR = coreR * 0.52 * (1 - fireT * 0.5);
-          ctx.drawCircle(this.points.next(exp.x, exp.y), podR, COLOR_FIREBALL_POD);
-          ctx.drawCircle(
-            this.points.next(exp.x - podR * 0.5, exp.y - podR * 0.3),
-            podR * 0.65,
-            COLOR_FIREBALL_POD,
-          );
-          ctx.drawCircle(
-            this.points.next(exp.x + podR * 0.5, exp.y + podR * 0.28),
-            podR * 0.6,
-            COLOR_FIREBALL_POD,
-          );
-        }
-      }
-
-      // Expanding crimson shockwave ring
-      if (ringColor) {
-        const ringR = exp.maxRadius * (0.28 + t * 0.95);
-        this.drawRingWithPool(
-          ctx,
-          this.points,
-          exp.x,
-          exp.y,
-          ringR,
-          HAZARD_COS,
-          HAZARD_SIN,
-          ringColor,
-          4.2 * (1 - t * 0.55),
-        );
-      }
-    }
-  }
-
   private drawBlankWaves(
     ctx: ExcaliburGraphicsContext,
     sim: GungeonSimulation,
     room: RoomData,
   ): void {
-    // Brief cyan-white room micro-flash on Blank / Armor break
     if (this.blankFlashSec > 0) {
       const idx = Math.max(
         0,
@@ -2330,7 +3173,7 @@ export class GungeonFxOverlay {
     }
   }
 
-  private drawReloadBar(ctx: ExcaliburGraphicsContext, sim: GungeonSimulation): void {
+  private drawPlayerOverheadBars(ctx: ExcaliburGraphicsContext, sim: GungeonSimulation): void {
     const p = sim.player;
     if (sim.phase !== "playing") {
       return;
@@ -2339,38 +3182,101 @@ export class GungeonFxOverlay {
     const barW = 42;
     const barH = 5;
     const bx = p.x - barW * 0.5;
-    const by = p.y - 34;
+    const reloadY = p.y - 34;
 
-    if (!p.isReloading) {
-      if (this.reloadCompleteFlashSec > 0) {
-        ctx.drawRectangle(this.points.next(bx - 1, by - 1), barW + 2, barH + 2, COLOR_RELOAD_FLASH);
-      }
-      return;
-    }
+    // 1. Overhead Reload Bar
+    if (p.isReloading) {
+      const ratio =
+        Number.isFinite(p.reloadDurationSec) && p.reloadDurationSec > 0
+          ? clampUnit(p.reloadElapsedSec / p.reloadDurationSec, 1)
+          : 1;
 
-    const ratio =
-      Number.isFinite(p.reloadDurationSec) && p.reloadDurationSec > 0
-        ? clampUnit(p.reloadElapsedSec / p.reloadDurationSec, 1)
-        : 1;
-
-    ctx.drawRectangle(this.points.next(bx - 1, by - 1), barW + 2, barH + 2, COLOR_RELOAD_BORDER);
-    ctx.drawRectangle(this.points.next(bx, by), barW, barH, COLOR_RELOAD_BG);
-    ctx.drawRectangle(this.points.next(bx + 1, by + 1), barW - 2, barH - 2, COLOR_RELOAD_TRACK);
-    if (ratio > 0) {
       ctx.drawRectangle(
-        this.points.next(bx + 1, by + 1),
-        (barW - 2) * ratio,
+        this.points.next(bx - 1, reloadY - 1),
+        barW + 2,
+        barH + 2,
+        COLOR_RELOAD_BORDER,
+      );
+      ctx.drawRectangle(this.points.next(bx, reloadY), barW, barH, COLOR_RELOAD_BG);
+      ctx.drawRectangle(
+        this.points.next(bx + 1, reloadY + 1),
+        barW - 2,
         barH - 2,
-        COLOR_RELOAD_FILL,
+        COLOR_RELOAD_TRACK,
+      );
+      if (ratio > 0) {
+        ctx.drawRectangle(
+          this.points.next(bx + 1, reloadY + 1),
+          (barW - 2) * ratio,
+          barH - 2,
+          COLOR_RELOAD_FILL,
+        );
+      }
+      const needleX = bx + 1 + (barW - 2) * ratio;
+      ctx.drawLine(
+        this.points.next(needleX, reloadY - 2),
+        this.points.next(needleX, reloadY + barH + 2),
+        COLOR_RELOAD_NEEDLE,
+        2.5,
+      );
+    } else if (this.reloadCompleteFlashSec > 0) {
+      ctx.drawRectangle(
+        this.points.next(bx - 1, reloadY - 1),
+        barW + 2,
+        barH + 2,
+        COLOR_RELOAD_FLASH,
       );
     }
-    const needleX = bx + 1 + (barW - 2) * ratio;
-    ctx.drawLine(
-      this.points.next(needleX, by - 2),
-      this.points.next(needleX, by + barH + 2),
-      COLOR_RELOAD_NEEDLE,
-      2.5,
-    );
+
+    // 2. Player Overhead Burn Meter (player.burnMeter > 0)
+    if (p.burnMeter > 0.01) {
+      const burnRatio = clampUnit(p.burnMeter, 0);
+      const burnY = p.isReloading ? reloadY - 10 : reloadY;
+      const flicker = Math.sin(sim.runTimeSec * 28) > 0;
+      const fillColor = burnRatio >= 0.65 && flicker ? COLOR_BURN_FILL_HIGH : COLOR_BURN_FILL_LOW;
+
+      ctx.drawRectangle(this.points.next(bx - 1, burnY - 1), barW + 2, barH + 2, COLOR_BURN_BORDER);
+      ctx.drawRectangle(this.points.next(bx, burnY), barW, barH, COLOR_BURN_BG);
+      ctx.drawRectangle(
+        this.points.next(bx + 1, burnY + 1),
+        (barW - 2) * burnRatio,
+        barH - 2,
+        fillColor,
+      );
+      // Flickering pixel flame pip on left side of Burn Meter
+      const flameH = flicker ? 7 : 5;
+      ctx.drawRectangle(
+        this.points.next(bx - 5, burnY + barH - flameH),
+        3.5,
+        flameH,
+        COLOR_FIRE_MID,
+      );
+      ctx.drawRectangle(
+        this.points.next(bx - 4.2, burnY + barH - flameH + 1.5),
+        2,
+        Math.max(2, flameH - 3),
+        COLOR_FIRE_CORE,
+      );
+    }
+
+    // 3. Weapon Charge / Empty-Gun Throw Bar
+    const activeSlot = p.weapons[p.activeWeaponIndex];
+    const activeGun = activeSlot ? GUNS[activeSlot.gunId] : null;
+    let chargeRatio = 0;
+    let isThrowCharge = false;
+    if (p.chargeSec > 0.04 && activeGun?.chargeSec && activeGun.chargeSec > 0) {
+      chargeRatio = clampUnit(p.chargeSec / activeGun.chargeSec, 0);
+    } else if (p.emptyThrowChargeSec > 0.04) {
+      chargeRatio = clampUnit(p.emptyThrowChargeSec / EMPTY_THROW_CHARGE_SEC, 0);
+      isThrowCharge = true;
+    }
+    if (chargeRatio > 0) {
+      const cy = reloadY + 7;
+      const fillColor =
+        chargeRatio >= 0.99 || isThrowCharge ? COLOR_CHARGE_READY : COLOR_CHARGE_CYAN;
+      ctx.drawRectangle(this.points.next(bx, cy), barW, 4, COLOR_RELOAD_BG);
+      ctx.drawRectangle(this.points.next(bx + 1, cy + 1), (barW - 2) * chargeRatio, 2, fillColor);
+    }
   }
 
   private drawAimReticle(ctx: ExcaliburGraphicsContext, sim: GungeonSimulation): void {

@@ -10,10 +10,10 @@ import {
 } from "./helpers.ts";
 
 test.describe("Enter the Gungeon Visual Regression", () => {
-  test("launches from scrolled launcher, exercises live controls, captures deterministic Breach/Combat/Chest/Shop/Boss/Map/Pause/GameOver frames & returns to launcher", async ({
+  test("launches from scrolled launcher, exercises live controls, captures deterministic Breach/Combat/Chest/Shop/Boss/Map/Pause/Ammonomicon/GunWheel/GameOver frames & returns to launcher", async ({
     page,
   }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(120_000);
     const errors = attachErrorCollectors(page);
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
@@ -21,14 +21,14 @@ test.describe("Enter the Gungeon Visual Regression", () => {
     // Card index 10 in src/games/registry.ts (row 3, col 1 in 3-column scrollable grid)
     await launchLauncherCard(page, 10, "enter-the-gungeon", 3);
 
-    // Wait for all 7 compiled PNG sprite sheets to finish decoding
+    // Wait for all 9 compiled PNG sprite sheets to finish decoding
     await page.waitForFunction(
       () => window.__GAME_DEBUG__?.getState()?.["spritesLoaded"] === true,
       undefined,
       { timeout: 15_000 },
     );
 
-    // 1. Breach Character Select (4 Gungeoneers, controls, stats, records)
+    // 1. Walkable Breach Hub (Marine selected, lounging Gungeoneers, Ox & Cadence stand, north Keep archway)
     const breachSnapshot = await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       if (!dbg) throw new Error("Debug bridge missing");
@@ -44,18 +44,19 @@ test.describe("Enter the Gungeon Visual Regression", () => {
     expect(breachSnapshot.state?.["phase"]).toBe("select");
     expect(breachSnapshot.state?.["gungeoneer"]).toBe("marine");
     expect(breachSnapshot.state?.["spritesLoaded"]).toBe(true);
+    expect(Number(breachSnapshot.state?.["cameraZoom"])).toBeCloseTo(1.34, 1);
     expect(breachSnapshot.cursor).toBe("default");
     await waitForAnimationFrames(page, 3);
     await expect(page).toHaveScreenshot("01-breach-character-select.png");
 
-    // Live keyboard navigation on Breach: ArrowRight -> Hunter, ArrowLeft -> Marine, Enter -> start run
-    await pressKeyHeld(page, "ArrowRight");
+    // Live keyboard navigation on Breach: KeyF (RB/bumperRight) -> Hunter, ShiftLeft (LB/bumperLeft) -> Marine, Enter -> start run
+    await pressKeyHeld(page, "KeyF");
     await page.waitForFunction(
       () => window.__GAME_DEBUG__?.getState()?.["gungeoneer"] === "hunter",
       undefined,
       { timeout: 5_000 },
     );
-    await pressKeyHeld(page, "ArrowLeft");
+    await pressKeyHeld(page, "ShiftLeft");
     await page.waitForFunction(
       () => window.__GAME_DEBUG__?.getState()?.["gungeoneer"] === "marine",
       undefined,
@@ -68,7 +69,7 @@ test.describe("Enter the Gungeon Visual Regression", () => {
       { timeout: 5_000 },
     );
 
-    // Live gameplay input verification: walk, mouse aim, fire, reload, dodge roll, pause/resume
+    // Live gameplay input verification: walk, mouse aim, fire, Space dodge roll, Tab map, Escape pause/resume
     const startPos = await page.evaluate(() => {
       const st = window.__GAME_DEBUG__?.getState();
       return {
@@ -93,8 +94,8 @@ test.describe("Enter the Gungeon Visual Regression", () => {
     expect(Number(afterLiveCombatInput.state?.["playerX"])).toBeGreaterThan(startPos.x);
     expect(Number(afterLiveCombatInput.state?.["clip"])).toBeLessThan(startPos.clip);
 
-    // Live dodge roll with KeyE
-    await pressKeyHeld(page, "KeyE", 2);
+    // Live dodge roll with authentic PC EtG Space binding
+    await pressKeyHeld(page, "Space", 2);
     await page.waitForFunction(
       () => window.__GAME_DEBUG__?.getState()?.["isRolling"] === true,
       undefined,
@@ -102,6 +103,20 @@ test.describe("Enter the Gungeon Visual Regression", () => {
     );
     await page.waitForFunction(
       () => window.__GAME_DEBUG__?.getState()?.["isRolling"] === false,
+      undefined,
+      { timeout: 5_000 },
+    );
+
+    // Live Tab opens & closes translucent Silhouette Full Map
+    await pressKeyHeld(page, "Tab");
+    await page.waitForFunction(
+      () => window.__GAME_DEBUG__?.getState()?.["phase"] === "map",
+      undefined,
+      { timeout: 5_000 },
+    );
+    await pressKeyHeld(page, "Tab");
+    await page.waitForFunction(
+      () => window.__GAME_DEBUG__?.getState()?.["phase"] === "playing",
       undefined,
       { timeout: 5_000 },
     );
@@ -120,7 +135,7 @@ test.describe("Enter the Gungeon Visual Regression", () => {
       { timeout: 5_000 },
     );
 
-    // 2. Active Combat Room (Keep of the Lead Lord — enemies, neon red bullets, flipped table, Xbox glyph HUD)
+    // 2. Active Combat Room (Keep of the Lead Lord — tight 1.55x follow camera, enemies, bullets, flipped table, Xbox HUD)
     const combatSnapshot = await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       if (!dbg) throw new Error("Debug bridge missing");
@@ -172,14 +187,48 @@ test.describe("Enter the Gungeon Visual Regression", () => {
     });
     expect(combatSnapshot.state?.["roomKind"]).toBe("combat");
     expect(combatSnapshot.state?.["activeItem"]).toBe("supply-drop");
-    expect(combatSnapshot.state?.["audioTotalClips"]).toBe(42);
+    expect(combatSnapshot.state?.["audioTotalClips"]).toBe(124);
+    expect(Number(combatSnapshot.state?.["cameraZoom"])).toBeCloseTo(1.55, 1);
     expect(combatSnapshot.cursor).toBe("none");
     expect(Number(combatSnapshot.state?.["enemyCount"])).toBeGreaterThanOrEqual(4);
     expect(Number(combatSnapshot.state?.["bulletCount"])).toBeGreaterThan(0);
     const combatActorCount = Number(combatSnapshot.state?.["activeActorCount"] ?? 0);
     expect(combatActorCount).toBeGreaterThan(0);
+    expect(combatActorCount).toBeLessThanOrEqual(320);
     await waitForAnimationFrames(page, 3);
     await expect(page).toHaveScreenshot("02-keep-combat-bullets-and-table.png");
+
+    // 2b. Slow-Mo Radial Gun Selection Wheel (18% timescale, multi-gun wheel + Synergy badge)
+    const gunWheelSnapshot = await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      if (!dbg) throw new Error("Debug bridge missing");
+      const actions = dbg.getActive()?.actions;
+      if (!actions) throw new Error("Game debug actions missing");
+
+      actions["giveWeapon"]?.("demon-head");
+      actions["giveWeapon"]?.("shotgun-full");
+      for (let i = 0; i < 60; i += 1) {
+        actions["stepFrame"]?.(50);
+      }
+      actions["openGunWheel"]?.(true);
+      return {
+        state: dbg.getState(),
+        cursor: document.querySelector("canvas")?.style.cursor ?? null,
+      };
+    });
+    expect(gunWheelSnapshot.state?.["gunWheelOpen"]).toBe(true);
+    expect(gunWheelSnapshot.cursor).toBe("default");
+    await waitForAnimationFrames(page, 3);
+    await expect(page).toHaveScreenshot("12-slowmo-gun-wheel.png");
+
+    const afterGunWheelClose = await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      if (!dbg) throw new Error("Debug bridge missing");
+      const actions = dbg.getActive()?.actions;
+      actions?.["openGunWheel"]?.(false);
+      return dbg.getState();
+    });
+    expect(afterGunWheelClose?.["gunWheelOpen"]).toBe(false);
 
     // Verify Blank shockwave clears bullets and decrements blank count, and Active Item use consumes charge
     const afterBlankAndActive = await page.evaluate(() => {
@@ -211,7 +260,7 @@ test.describe("Enter the Gungeon Visual Regression", () => {
     );
     expect(Number(afterBlankAndActive.afterUseState?.["activeItemCharge"])).toBe(0);
 
-    // 3. Chest Room (glowing chest + volumetric spotlight + contextual prompt + KBM HUD hints)
+    // 3. Chest Room (glowing chest + hooded acolyte statues + contextual E prompt + KBM HUD hints)
     const chestSnapshot = await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       if (!dbg) throw new Error("Debug bridge missing");
@@ -234,7 +283,7 @@ test.describe("Enter the Gungeon Visual Regression", () => {
     await waitForAnimationFrames(page, 3);
     await expect(page).toHaveScreenshot("03-chest-room-and-loot.png");
 
-    // 4. Bello's Shop (shopkeeper behind counter + 4 priced items + casings + BUY prompt)
+    // 4. Bello's Shop (L-shaped counter + shopkeeper + priced items + casings + BUY prompt)
     const shopSnapshot = await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       if (!dbg) throw new Error("Debug bridge missing");
@@ -257,7 +306,7 @@ test.describe("Enter the Gungeon Visual Regression", () => {
     await waitForAnimationFrames(page, 3);
     await expect(page).toHaveScreenshot("04-bello-shop.png");
 
-    // 5. Chamber 1 Boss Fight (Bullet King + Chancellor + bottom-center ornate Boss HP bar + radial bullet rings)
+    // 5. Chamber 1 Boss Fight (Bullet King + Chancellor + 1.32x boss camera + bottom-center Boss HP bar + radial rings)
     const bossSnapshot = await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       if (!dbg) throw new Error("Debug bridge missing");
@@ -266,6 +315,7 @@ test.describe("Enter the Gungeon Visual Regression", () => {
 
       actions["setGamepadMode"]?.(true);
       actions["enterBossRoom"]?.();
+      actions["spawnBossEncounter"]?.("bullet-king");
       actions["setPlayerPos"]?.(560, 480);
       actions["setAimAngle"]?.(-Math.PI / 2);
 
@@ -280,6 +330,7 @@ test.describe("Enter the Gungeon Visual Regression", () => {
             roomRedraws?: number;
             audioLoadedClips?: number;
             audioTotalClips?: number;
+            cameraZoom?: number;
           }
         | undefined;
 
@@ -291,14 +342,17 @@ test.describe("Enter the Gungeon Visual Regression", () => {
     });
     expect(bossSnapshot.state?.["roomKind"]).toBe("boss");
     expect(bossSnapshot.state?.["bossAlive"]).toBe(true);
+    expect(Number(bossSnapshot.state?.["cameraZoom"])).toBeCloseTo(1.32, 1);
     expect(Number(bossSnapshot.state?.["bulletCount"])).toBeGreaterThan(0);
-    expect(bossSnapshot.telemetry?.audioTotalClips).toBe(42);
-    expect(bossSnapshot.telemetry?.activeActors).toBe(combatActorCount);
+    expect(bossSnapshot.telemetry?.audioTotalClips).toBe(124);
+    const bossActorCount = bossSnapshot.telemetry?.activeActors ?? 0;
+    expect(bossActorCount).toBeGreaterThanOrEqual(combatActorCount);
+    expect(bossActorCount).toBeLessThanOrEqual(360);
     expect(bossSnapshot.telemetry?.roomRedraws ?? 999).toBeLessThanOrEqual(20);
     await waitForAnimationFrames(page, 3);
     await expect(page).toHaveScreenshot("05-chamber-boss-bullet-king.png");
 
-    // 5b. Boss Intro Title Card (comic diagonal splash + Bullet King portrait + subtitle)
+    // 5b. ~11° Tilted Comic Boss Intro Title Card (bespoke portrait + epithet + quote)
     const bossIntroSnapshot = await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       if (!dbg) throw new Error("Debug bridge missing");
@@ -328,7 +382,7 @@ test.describe("Enter the Gungeon Visual Regression", () => {
     });
     expect(afterBossIntro?.["phase"]).toBe("playing");
 
-    // 6. Full Dungeon Map / Teleporter Modal (discovered rooms + Xbox teleporter hints)
+    // 6. Translucent Viewport-Wide Silhouette Full Map / Teleporter Modal
     const mapSnapshot = await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       if (!dbg) throw new Error("Debug bridge missing");
@@ -355,7 +409,7 @@ test.describe("Enter the Gungeon Visual Regression", () => {
     });
     await waitForAnimationFrames(page, 2);
 
-    // 7. Pause Overlay (verify both KBM and Xbox glyph HUD/hints + dual Pause Guide cards)
+    // 7. Pause Overlay (verify both KBM and Xbox glyph HUD/hints + dual Pause Guide cards + Ammonomicon)
     const pauseKbmSnapshot = await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       if (!dbg) throw new Error("Debug bridge missing");
@@ -391,7 +445,47 @@ test.describe("Enter the Gungeon Visual Regression", () => {
     await waitForAnimationFrames(page, 3);
     await expect(page).toHaveScreenshot("08-pause-guide-xbox.png");
 
-    // 8. Game Over Summary (also verify Victory state cleanly)
+    // 7b. Interactive 5-Tab Pause Ammonomicon Book (Equipment tab + close cleanly)
+    const ammonomiconSnapshot = await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      if (!dbg) throw new Error("Debug bridge missing");
+      const actions = dbg.getActive()?.actions;
+      if (!actions) throw new Error("Game debug actions missing");
+
+      actions["openAmmonomicon"]?.("equipment");
+      return {
+        state: dbg.getState(),
+        cursor: document.querySelector("canvas")?.style.cursor ?? null,
+      };
+    });
+    expect(ammonomiconSnapshot.state?.["ammonomiconOpen"]).toBe(true);
+    expect(ammonomiconSnapshot.cursor).toBe("default");
+    await waitForAnimationFrames(page, 3);
+    await expect(page).toHaveScreenshot("11-pause-ammonomicon.png");
+
+    const afterAmmonomiconClose = await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      if (!dbg) throw new Error("Debug bridge missing");
+      const actions = dbg.getActive()?.actions;
+      actions?.["closeAmmonomicon"]?.();
+      actions?.["setPaused"]?.(false);
+      return dbg.getState();
+    });
+    expect(afterAmmonomiconClose?.["ammonomiconOpen"]).toBe(false);
+    expect(afterAmmonomiconClose?.["phase"]).toBe("playing");
+
+    // Verify 5-Chamber transition (Chamber 5 — The Forge / High Dragun)
+    const chamber5State = await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      if (!dbg) throw new Error("Debug bridge missing");
+      const actions = dbg.getActive()?.actions;
+      actions?.["setChamber"]?.(5);
+      return dbg.getState();
+    });
+    expect(chamber5State?.["chamber"]).toBe(5);
+    expect(chamber5State?.["bossEncounter"]).toBe("high-dragun");
+
+    // 8. Authentic YOU DIED Ledger (also verify Victory state cleanly)
     const victorySnapshot = await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       if (!dbg) throw new Error("Debug bridge missing");

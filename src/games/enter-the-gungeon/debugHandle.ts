@@ -1,10 +1,21 @@
 import type { GameDebugHandle } from "../../shared/debug.ts";
-import { ACTIVE_ITEMS, BOSSES, ENEMIES, GUNGEONEERS, GUNS, PASSIVES } from "./catalog.ts";
+import {
+  ACTIVE_ITEMS,
+  BOSSES,
+  BOSS_ENCOUNTERS,
+  ENEMIES,
+  GUNGEONEERS,
+  GUNS,
+  PASSIVES,
+} from "./catalog.ts";
 import type { GungeonSimulation } from "./simulation.ts";
 import type {
   ActiveItemId,
+  AmmonomiconTab,
+  BossEncounterId,
   BossKind,
   BreakableKind,
+  ChamberNumber,
   EnemyKind,
   GunId,
   GungeoneerId,
@@ -20,6 +31,11 @@ export interface GungeonTelemetrySnapshot {
   readonly roomRedraws: number;
   readonly audioLoadedClips: number;
   readonly audioTotalClips: number;
+  readonly cameraZoom?: number;
+  readonly chamber?: ChamberNumber;
+  readonly bossEncounter?: BossEncounterId;
+  readonly corpsesCount?: number;
+  readonly activeBeamsCount?: number;
 }
 
 export interface GungeonDebugSceneBridge {
@@ -36,15 +52,27 @@ export interface GungeonDebugSceneBridge {
   setPaused(paused: boolean): void;
   togglePause(): void;
   openMap(open?: boolean): void;
+  openAmmonomicon?(tab?: AmmonomiconTab): void;
+  closeAmmonomicon?(): void;
+  isAmmonomiconOpen?(): boolean;
+  openGunWheel?(open?: boolean): void;
   teleportToKind(kind: RoomKind): boolean;
   teleportToRoom(roomId: number): boolean;
-  setChamber(chamber: 1 | 2 | 3): void;
+  enterSecretRoom?(): boolean;
+  enterShrineRoom?(): boolean;
+  enterNpcRoom?(): boolean;
+  setChamber(chamber: ChamberNumber): void;
   setPlayerPos(x: number, y: number): void;
+  setBreachPosition?(x: number, y: number): void;
   setAimAngle(rad: number): void;
   giveWeapon(gunId: GunId): void;
   givePassive(passiveId: PassiveId): void;
   spawnEnemy(kind: EnemyKind, x: number, y: number): void;
   spawnBoss(): void;
+  spawnBossEncounter?(encounter: BossEncounterId): void;
+  spawnMimicChest?(x?: number, y?: number): void;
+  setCurse?(curse: number): void;
+  triggerBurn?(level?: number): void;
   triggerBlank(): void;
   flipNearestTable(): void;
   clearRoom(): void;
@@ -55,7 +83,7 @@ export interface GungeonDebugSceneBridge {
   syncVisualsNow(): void;
   giveActiveItem(itemId: ActiveItemId): void;
   useActiveItem(): void;
-  triggerBossIntro(bossKind?: BossKind): void;
+  triggerBossIntro(override?: BossKind | BossEncounterId): void;
   spawnBreakable(kind: BreakableKind, x: number, y: number): void;
   spawnHazard(kind: HazardState["kind"], x: number, y: number, radius?: number): void;
   triggerBelloStrike(): void;
@@ -92,6 +120,20 @@ function isBossKind(value: unknown): value is BossKind {
   return typeof value === "string" && Object.prototype.hasOwnProperty.call(BOSSES, value);
 }
 
+function isBossEncounterId(value: unknown): value is BossEncounterId {
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(BOSS_ENCOUNTERS, value);
+}
+
+function isAmmonomiconTab(value: unknown): value is AmmonomiconTab {
+  return (
+    value === "equipment" ||
+    value === "guns" ||
+    value === "items" ||
+    value === "enemies" ||
+    value === "bosses"
+  );
+}
+
 function isBreakableKind(value: unknown): value is BreakableKind {
   return (
     value === "barrel" ||
@@ -104,7 +146,15 @@ function isBreakableKind(value: unknown): value is BreakableKind {
 }
 
 function isHazardKind(value: unknown): value is HazardState["kind"] {
-  return value === "fire" || value === "water" || value === "poison" || value === "missile-target";
+  return (
+    value === "fire" ||
+    value === "water" ||
+    value === "poison" ||
+    value === "oil" ||
+    value === "electric-water" ||
+    value === "missile-target" ||
+    value === "dragun-pocket"
+  );
 }
 
 function isRoomKind(value: unknown): value is RoomKind {
@@ -113,18 +163,23 @@ function isRoomKind(value: unknown): value is RoomKind {
     value === "combat" ||
     value === "chest" ||
     value === "shop" ||
-    value === "boss"
+    value === "boss" ||
+    value === "secret" ||
+    value === "shrine" ||
+    value === "npc"
   );
 }
 
-function toChamberNumber(value: unknown): 1 | 2 | 3 | null {
+function toChamberNumber(value: unknown): ChamberNumber | null {
   if (!isFiniteNumber(value)) {
     return null;
   }
   const rounded = Math.round(value);
   if (rounded <= 1) return 1;
   if (rounded === 2) return 2;
-  return 3;
+  if (rounded === 3) return 3;
+  if (rounded === 4) return 4;
+  return 5;
 }
 
 export function createGungeonDebugHandle(bridge: GungeonDebugSceneBridge): GameDebugHandle {
@@ -161,6 +216,7 @@ export function createGungeonDebugHandle(bridge: GungeonDebugSceneBridge): GameD
       return {
         phase: sim.phase,
         chamber: sim.floor.chamber,
+        bossEncounter: sim.floor.bossEncounter,
         roomId: sim.currentRoomId,
         roomKind: room.kind,
         roomCleared: room.cleared,
@@ -168,6 +224,8 @@ export function createGungeonDebugHandle(bridge: GungeonDebugSceneBridge): GameD
         gungeoneer: sim.selectedGungeoneer,
         playerX: Math.round(sim.player.x),
         playerY: Math.round(sim.player.y),
+        breachX: Math.round(sim.breach.x),
+        breachY: Math.round(sim.breach.y),
         aimAngle: Math.round(sim.player.aimAngle * 1000) / 1000,
         halfHearts: sim.player.halfHearts,
         maxHalfHearts: sim.player.maxHalfHearts,
@@ -175,9 +233,13 @@ export function createGungeonDebugHandle(bridge: GungeonDebugSceneBridge): GameD
         blanks: sim.player.blanks,
         keys: sim.player.keys,
         casings: sim.player.casings,
+        curse: Math.round(sim.player.curse * 100) / 100,
+        burnMeter: Math.round(sim.player.burnMeter * 100) / 100,
+        hegemonyEarned: sim.hegemonyEarned,
         activeGun: activeSlot.gunId,
         clip: activeSlot.clip,
         reserve: Number.isFinite(activeSlot.reserve) ? activeSlot.reserve : "inf",
+        previousWeaponIndex: sim.player.previousWeaponIndex,
         activeItem: activeItemSlot?.itemId ?? null,
         activeItemCharge: activeItemSlot ? Math.round(activeItemSlot.chargeCurrent) : 0,
         activeItemMaxCharge: activeItemSlot?.chargeMax ?? 0,
@@ -186,12 +248,18 @@ export function createGungeonDebugHandle(bridge: GungeonDebugSceneBridge): GameD
         belloShopClosed: sim.belloShopClosed,
         savedHalfHearts: sim.savedHalfHearts,
         decalsCount: room.decals.length,
+        corpsesCount: telemetry.corpsesCount ?? room.corpses.length,
+        activeBeamsCount: telemetry.activeBeamsCount ?? sim.activeBeams.length,
         summonSigilCount: sim.summonSigils.length,
+        cameraZoom: Math.round((telemetry.cameraZoom ?? 1) * 1000) / 1000,
         audioLoadedClips: telemetry.audioLoadedClips,
         audioTotalClips: telemetry.audioTotalClips,
         activeActorCount: telemetry.activeActors,
         isReloading: sim.player.isReloading,
         isRolling: sim.player.isRolling,
+        gunWheelOpen: sim.gunWheel.open,
+        gunWheelSelectedIndex: sim.gunWheel.selectedIndex,
+        ammonomiconOpen: bridge.isAmmonomiconOpen?.() ?? false,
         enemyCount,
         bulletCount,
         bossAlive,
@@ -239,9 +307,9 @@ export function createGungeonDebugHandle(bridge: GungeonDebugSceneBridge): GameD
         id: "chamber",
         label: "Chamber Floor",
         min: 1,
-        max: 3,
+        max: 5,
         step: 1,
-        presets: [1, 2, 3],
+        presets: [1, 2, 3, 4, 5],
         get: () => sim.floor.chamber,
         set: (value) => {
           const chamber = toChamberNumber(value);
@@ -292,10 +360,58 @@ export function createGungeonDebugHandle(bridge: GungeonDebugSceneBridge): GameD
       },
       {
         kind: "action",
+        id: "enterSecretRoom",
+        label: "Teleport → Secret Room",
+        run: () => {
+          bridge.enterSecretRoom?.();
+        },
+      },
+      {
+        kind: "action",
+        id: "enterShrineRoom",
+        label: "Teleport → Shrine Room",
+        run: () => {
+          bridge.enterShrineRoom?.();
+        },
+      },
+      {
+        kind: "action",
+        id: "enterNpcRoom",
+        label: "Teleport → NPC Room",
+        run: () => {
+          bridge.enterNpcRoom?.();
+        },
+      },
+      {
+        kind: "action",
         id: "triggerBossIntro",
         label: "Trigger Boss Intro Card",
         run: () => {
           bridge.triggerBossIntro();
+        },
+      },
+      {
+        kind: "action",
+        id: "openAmmonomicon",
+        label: "Open Pause Ammonomicon",
+        run: () => {
+          bridge.openAmmonomicon?.("equipment");
+        },
+      },
+      {
+        kind: "action",
+        id: "openGunWheel",
+        label: "Toggle Slow-Mo Gun Wheel",
+        run: () => {
+          bridge.openGunWheel?.(!sim.gunWheel.open);
+        },
+      },
+      {
+        kind: "action",
+        id: "spawnMimicChest",
+        label: "Spawn Mimic Chest",
+        run: () => {
+          bridge.spawnMimicChest?.();
         },
       },
       {
@@ -454,6 +570,9 @@ export function createGungeonDebugHandle(bridge: GungeonDebugSceneBridge): GameD
       enterChestRoom: () => bridge.teleportToKind("chest"),
       enterShopRoom: () => bridge.teleportToKind("shop"),
       enterBossRoom: () => bridge.teleportToKind("boss"),
+      enterSecretRoom: () => bridge.enterSecretRoom?.() ?? sim.debugEnterSecretRoom(),
+      enterShrineRoom: () => bridge.enterShrineRoom?.() ?? bridge.teleportToKind("shrine"),
+      enterNpcRoom: () => bridge.enterNpcRoom?.() ?? bridge.teleportToKind("npc"),
       setChamber: (chamber: unknown) => {
         const next = toChamberNumber(chamber);
         if (next !== null) {
@@ -463,6 +582,16 @@ export function createGungeonDebugHandle(bridge: GungeonDebugSceneBridge): GameD
       setPlayerPos: (x: unknown, y: unknown) => {
         if (isFiniteNumber(x) && isFiniteNumber(y)) {
           bridge.setPlayerPos(x, y);
+        }
+      },
+      setBreachPosition: (x: unknown, y: unknown) => {
+        if (isFiniteNumber(x) && isFiniteNumber(y)) {
+          if (bridge.setBreachPosition) {
+            bridge.setBreachPosition(x, y);
+          } else {
+            sim.setBreachPosition(x, y);
+            bridge.syncVisualsNow();
+          }
         }
       },
       setAimAngle: (rad: unknown) => {
@@ -496,8 +625,51 @@ export function createGungeonDebugHandle(bridge: GungeonDebugSceneBridge): GameD
       spawnBoss: () => {
         bridge.spawnBoss();
       },
-      triggerBossIntro: (bossKind?: unknown) => {
-        bridge.triggerBossIntro(isBossKind(bossKind) ? bossKind : undefined);
+      spawnBossEncounter: (encounter: unknown) => {
+        if (isBossEncounterId(encounter)) {
+          if (bridge.spawnBossEncounter) {
+            bridge.spawnBossEncounter(encounter);
+          } else {
+            sim.debugSpawnBoss(encounter);
+            bridge.syncVisualsNow();
+          }
+        }
+      },
+      spawnMimicChest: (x?: unknown, y?: unknown) => {
+        const mx = isFiniteNumber(x) ? x : undefined;
+        const my = isFiniteNumber(y) ? y : undefined;
+        if (bridge.spawnMimicChest) {
+          bridge.spawnMimicChest(mx, my);
+        } else {
+          sim.debugSpawnMimicChest(mx, my);
+          bridge.syncVisualsNow();
+        }
+      },
+      setCurse: (curse: unknown) => {
+        if (isFiniteNumber(curse)) {
+          if (bridge.setCurse) {
+            bridge.setCurse(curse);
+          } else {
+            sim.debugSetCurse(curse);
+            bridge.syncVisualsNow();
+          }
+        }
+      },
+      triggerBurn: (level?: unknown) => {
+        const val = isFiniteNumber(level) ? level : undefined;
+        if (bridge.triggerBurn) {
+          bridge.triggerBurn(val);
+        } else {
+          sim.player.burnMeter = Math.max(0, Math.min(1, val ?? 0.72));
+          bridge.syncVisualsNow();
+        }
+      },
+      triggerBossIntro: (override?: unknown) => {
+        if (isBossEncounterId(override) || isBossKind(override)) {
+          bridge.triggerBossIntro(override);
+        } else {
+          bridge.triggerBossIntro(undefined);
+        }
       },
       spawnBreakable: (kind: unknown, x: unknown, y: unknown) => {
         if (isBreakableKind(kind) && isFiniteNumber(x) && isFiniteNumber(y)) {
@@ -520,7 +692,37 @@ export function createGungeonDebugHandle(bridge: GungeonDebugSceneBridge): GameD
       openSecretWall: () => {
         bridge.openSecretWall();
       },
-      getTelemetry: () => bridge.getTelemetry(),
+      openAmmonomicon: (tab?: unknown) => {
+        if (tab === false) {
+          bridge.closeAmmonomicon?.();
+        } else {
+          bridge.openAmmonomicon?.(isAmmonomiconTab(tab) ? tab : undefined);
+        }
+      },
+      closeAmmonomicon: () => {
+        bridge.closeAmmonomicon?.();
+      },
+      openGunWheel: (open?: unknown) => {
+        const nextOpen = typeof open === "boolean" ? open : true;
+        if (bridge.openGunWheel) {
+          bridge.openGunWheel(nextOpen);
+        } else {
+          sim.openGunWheel(nextOpen);
+          bridge.syncVisualsNow();
+        }
+      },
+      getTelemetry: () => {
+        const raw = bridge.getTelemetry();
+        const room = sim.getCurrentRoom();
+        return {
+          ...raw,
+          cameraZoom: raw.cameraZoom ?? 1,
+          chamber: raw.chamber ?? sim.floor.chamber,
+          bossEncounter: raw.bossEncounter ?? sim.floor.bossEncounter,
+          corpsesCount: raw.corpsesCount ?? room.corpses.length,
+          activeBeamsCount: raw.activeBeamsCount ?? sim.activeBeams.length,
+        };
+      },
       triggerBlank: () => {
         bridge.triggerBlank();
       },
@@ -578,6 +780,9 @@ export function createGungeonDebugHandle(bridge: GungeonDebugSceneBridge): GameD
         }
         if (isFiniteNumber(record["casings"])) {
           sim.player.casings = Math.max(0, Math.round(record["casings"]));
+        }
+        if (isFiniteNumber(record["curse"])) {
+          sim.debugSetCurse(record["curse"]);
         }
         bridge.syncVisualsNow();
       },

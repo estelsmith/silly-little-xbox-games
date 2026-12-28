@@ -4,6 +4,9 @@ import { GungeonAudio } from "./audio.ts";
 import {
   ACTIVE_ITEMS,
   BOSSES,
+  BOSS_ENCOUNTERS,
+  BREACH_UNLOCK_CATALOG,
+  CHAMBERS,
   ENEMIES,
   GUNGEONEER_IDS,
   GUNGEONEERS,
@@ -11,7 +14,9 @@ import {
   LOOT_ACTIVE_IDS,
   LOOT_GUN_IDS,
   LOOT_PASSIVE_IDS,
+  NPCS,
   PASSIVES,
+  SHRINES,
   SYNERGIES,
   pickChestRarity,
   pickLootActive,
@@ -21,13 +26,20 @@ import {
 import {
   BLANK_RADIUS,
   BOSS_DPS_CAP_BY_CHAMBER,
+  BURN_ROLL_EXTINGUISH,
   CHAMBER_NAMES,
+  CHEST_FUSE_DURATION_SEC,
+  EMPTY_THROW_CHARGE_SEC,
+  GUN_WHEEL_TIMESCALE,
   MAX_ACTIVE_ENEMIES,
   MAX_ACTIVE_HAZARDS,
   MAX_ACTIVE_PROJECTILES,
+  MAX_CHAMBER,
+  MAX_ROOM_CORPSES,
   MAX_ROOM_DECALS,
   MAX_ROOM_PICKUPS,
   MAX_SUMMON_SIGILS,
+  PIT_FALL_DURATION_SEC,
   ROLL_CONTACT_DAMAGE,
   SUMMON_SIGIL_DURATION_SEC,
   TABLE_FLIP_IFRAME_SEC,
@@ -53,7 +65,7 @@ import {
   recordGungeonRun,
   saveGungeonRecords,
 } from "./storage.ts";
-import type { EnemyKind, GunId, SimEvent, SimInput } from "./types.ts";
+import type { ChamberNumber, EnemyKind, GunId, SimEvent, SimInput } from "./types.ts";
 
 function idleInput(overrides: Partial<SimInput> = {}): SimInput {
   return {
@@ -190,18 +202,29 @@ function createMockAudioContext(
 }
 
 describe("catalog & constants", () => {
-  it("defines all 4 gungeoneers, 12 guns, 13 passives, 6 actives, 4 synergies, 10 enemies, and 4 bosses", () => {
+  it("defines all 4 gungeoneers, 24 guns, 21 passives, 10 actives, 12 synergies, 22 enemies, 9 bosses, 8 encounters, and 5 chambers", () => {
     expect(GUNGEONEER_IDS).toHaveLength(4);
     expect(Object.keys(GUNGEONEERS)).toHaveLength(4);
-    expect(Object.keys(GUNS)).toHaveLength(12);
-    expect(Object.keys(PASSIVES)).toHaveLength(13);
-    expect(Object.keys(ACTIVE_ITEMS)).toHaveLength(6);
-    expect(SYNERGIES).toHaveLength(4);
-    expect(Object.keys(ENEMIES)).toHaveLength(10);
-    expect(Object.keys(BOSSES)).toHaveLength(4);
+    expect(Object.keys(GUNS)).toHaveLength(24);
+    expect(LOOT_GUN_IDS).toHaveLength(20);
+    expect(Object.keys(PASSIVES)).toHaveLength(21);
+    expect(Object.keys(ACTIVE_ITEMS)).toHaveLength(10);
+    expect(SYNERGIES).toHaveLength(12);
+    expect(Object.keys(ENEMIES)).toHaveLength(22);
+    expect(Object.keys(BOSSES)).toHaveLength(9);
+    expect(Object.keys(BOSS_ENCOUNTERS)).toHaveLength(8);
+    expect(Object.keys(SHRINES)).toHaveLength(3);
+    expect(Object.keys(NPCS)).toHaveLength(2);
+    expect(BREACH_UNLOCK_CATALOG).toHaveLength(6);
+    expect(MAX_CHAMBER).toBe(5);
     expect(CHAMBER_NAMES[1]).toBe("Keep of the Lead Lord");
     expect(CHAMBER_NAMES[2]).toBe("Gungeon Proper");
-    expect(CHAMBER_NAMES[3]).toBe("The Forge");
+    expect(CHAMBER_NAMES[3]).toBe("Black Powder Mine");
+    expect(CHAMBER_NAMES[4]).toBe("The Hollow");
+    expect(CHAMBER_NAMES[5]).toBe("The Forge");
+    expect(CHAMBERS[3].dpsCap).toBe(48);
+    expect(CHAMBERS[4].dpsCap).toBe(58);
+    expect(CHAMBERS[5].dpsCap).toBe(68);
 
     for (const id of GUNGEONEER_IDS) {
       const def = GUNGEONEERS[id];
@@ -214,15 +237,31 @@ describe("catalog & constants", () => {
     }
   });
 
-  it("picks chest rarities, unowned loot guns, passives, and active items deterministically", () => {
+  it("picks chest rarities across 5 chambers, respects Breach unlockedGuns gating, and picks unowned loot deterministically", () => {
     const rng = createRng(42);
     const rarities = new Set<string>();
     for (let i = 0; i < 60; i += 1) {
       rarities.add(pickChestRarity(1, rng));
       rarities.add(pickChestRarity(2, rng));
       rarities.add(pickChestRarity(3, rng));
+      rarities.add(pickChestRarity(4, rng));
+      rarities.add(pickChestRarity(5, rng));
     }
-    expect(rarities.size).toBeGreaterThanOrEqual(4);
+    expect(rarities.size).toBe(5);
+
+    // Locked hegemonyCost guns are excluded when unlockedGuns is empty
+    for (let s = 1; s <= 30; s += 1) {
+      const pickedLocked = pickLootGun("black", [], createRng(s * 17), []);
+      expect(GUNS[pickedLocked].hegemonyCost).toBeUndefined();
+    }
+    // Unlocked hegemony gun becomes eligible
+    const railgunOnly = pickLootGun(
+      "black",
+      LOOT_GUN_IDS.filter((id) => id !== "railgun"),
+      createRng(7),
+      ["railgun"],
+    );
+    expect(railgunOnly).toBe("railgun");
 
     // Avoids already owned guns until all loot guns are owned
     const partialOwned: GunId[] = ["ak-47", "shotgun-full", "laser-rifle"];
@@ -231,6 +270,16 @@ describe("catalog & constants", () => {
     // Fallback when all loot guns owned
     const fallbackGun = pickLootGun("black", LOOT_GUN_IDS, createRng(7));
     expect(LOOT_GUN_IDS).toContain(fallbackGun);
+    // Edge rng > 1 fallback in pickChestRarity & far-tier fallback when all near-tier passives/actives are owned
+    expect(pickChestRarity(1, () => 1.5)).toBe("blue");
+    const blackNearPassives = LOOT_PASSIVE_IDS.filter(
+      (id) => PASSIVES[id].tier === "black" || PASSIVES[id].tier === "red",
+    );
+    expect(LOOT_PASSIVE_IDS).toContain(pickLootPassive("black", blackNearPassives, createRng(5)));
+    const blackNearActives = LOOT_ACTIVE_IDS.filter(
+      (id) => ACTIVE_ITEMS[id].tier === "black" || ACTIVE_ITEMS[id].tier === "red",
+    );
+    expect(LOOT_ACTIVE_IDS).toContain(pickLootActive("black", blackNearActives, createRng(5)));
 
     // Avoids owned passives until all loot passives owned
     const pickedPassive = pickLootPassive("blue", ["heart-holster"], createRng(9));
@@ -248,12 +297,12 @@ describe("catalog & constants", () => {
 });
 
 describe("dungeonGen", () => {
-  it("generates deterministic, connected 9-room floors for all 3 chambers with valid doors", () => {
-    for (const chamber of [1, 2, 3] as const) {
+  it("generates deterministic, connected 12-room floors for all 5 chambers with valid doors and enterable secret room", () => {
+    for (const chamber of [1, 2, 3, 4, 5] as const) {
       const floorA = generateChamberFloor(chamber, 2026, false);
       const floorB = generateChamberFloor(chamber, 2026, false);
 
-      expect(floorA.rooms).toHaveLength(9);
+      expect(floorA.rooms).toHaveLength(12);
       expect(floorA.rooms.map((r) => [r.id, r.kind, r.gridX, r.gridY])).toEqual(
         floorB.rooms.map((r) => [r.id, r.kind, r.gridX, r.gridY]),
       );
@@ -266,12 +315,18 @@ describe("dungeonGen", () => {
       expect(counts.get("combat")).toBe(4);
       expect(counts.get("chest")).toBe(2);
       expect(counts.get("shop")).toBe(1);
+      expect(counts.get("shrine")).toBe(1);
+      expect(counts.get("npc")).toBe(1);
       expect(counts.get("boss")).toBe(1);
+      expect(counts.get("secret")).toBe(1);
 
       const chestRooms = floorA.rooms.filter((r) => r.kind === "chest");
-      expect(chestRooms.map((r) => r.chestRewardKind).sort()).toEqual(["gun", "passive"]);
+      expect(chestRooms.some((r) => r.chestRewardKind === "gun")).toBe(true);
+      expect(
+        chestRooms.some((r) => r.chestRewardKind === "passive" || r.chestRewardKind === "active"),
+      ).toBe(true);
 
-      // BFS reachability from entry
+      // BFS reachability from entry across the 11 main rooms
       const visited = new Set<number>([floorA.entryRoomId]);
       const dist = new Map<number, number>([[floorA.entryRoomId, 0]]);
       const queue: number[] = [floorA.entryRoomId];
@@ -285,7 +340,6 @@ describe("dungeonGen", () => {
           const target = floorA.rooms[door.targetRoomId];
           expect(target).toBeDefined();
           if (!target) continue;
-          // Reciprocal opposite door check
           const back = target.doors.find(
             (d) => d.targetRoomId === cur.id && d.dir === oppositeDirection(door.dir),
           );
@@ -300,9 +354,8 @@ describe("dungeonGen", () => {
           }
         }
       }
-      expect(visited.size).toBe(9);
+      expect(visited.size).toBe(11);
 
-      // Boss is at maximum distance from entry
       const bossDist = dist.get(floorA.bossRoomId) ?? 0;
       const maxDist = Math.max(...dist.values());
       expect(bossDist).toBe(maxDist);
@@ -349,7 +402,7 @@ describe("dungeonGen", () => {
 });
 
 describe("storage", () => {
-  it("loads defaults safely, saves monotonic highs, and accumulates run records", () => {
+  it("loads defaults safely, saves monotonic highs, Hegemony Credits, and Ammonomicon discoveries", () => {
     expect(loadGungeonRecords(null)).toEqual(DEFAULT_GUNGEON_RECORDS);
 
     const mem = createMemoryStorage();
@@ -357,7 +410,19 @@ describe("storage", () => {
     expect(loadGungeonRecords(mem)).toEqual(DEFAULT_GUNGEON_RECORDS);
 
     const after1 = recordGungeonRun(
-      { score: 1450, chamber: 2, kills: 19, won: false, masterRounds: 1 },
+      {
+        score: 1450,
+        chamber: 2,
+        kills: 19,
+        won: false,
+        masterRounds: 1,
+        hegemonyEarned: 5,
+        discoveredGuns: ["marine-sidearm", "ak-47"],
+        discoveredPassives: ["scope"],
+        discoveredActives: ["supply-drop"],
+        discoveredEnemies: ["bullet-kin"],
+        discoveredBosses: ["bullet-king"],
+      },
       mem,
     );
     expect(after1).toEqual({
@@ -366,30 +431,86 @@ describe("storage", () => {
       totalKills: 19,
       runsWon: 0,
       masterRoundsBest: 1,
+      hegemonyCredits: 5,
+      unlockedGuns: [],
+      discoveredGuns: ["marine-sidearm", "ak-47"],
+      discoveredPassives: ["scope"],
+      discoveredActives: ["supply-drop"],
+      discoveredEnemies: ["bullet-kin"],
+      discoveredBosses: ["bullet-king"],
     });
 
     const writesBeforeNoop = mem.writes;
     saveGungeonRecords(
-      { bestScore: 100, bestChamber: 1, totalKills: 5, runsWon: 0, masterRoundsBest: 0 },
+      {
+        ...DEFAULT_GUNGEON_RECORDS,
+        bestScore: 100,
+        bestChamber: 1,
+        totalKills: 5,
+        hegemonyCredits: 5,
+      },
       mem,
     );
     expect(mem.writes).toBe(writesBeforeNoop);
 
+    // Spending Hegemony Credits and adding unlockedGuns persists cleanly
+    const afterUnlock = saveGungeonRecords(
+      {
+        ...after1,
+        hegemonyCredits: 1,
+        unlockedGuns: ["casey"],
+      },
+      mem,
+    );
+    expect(afterUnlock.hegemonyCredits).toBe(1);
+    expect(afterUnlock.unlockedGuns).toEqual(["casey"]);
+
     const after2 = recordGungeonRun(
-      { score: 4200, chamber: 3, kills: 42, won: true, masterRounds: 3 },
+      {
+        score: 4200,
+        chamber: 5,
+        kills: 42,
+        won: true,
+        masterRounds: 5,
+        hegemonyEarned: 15,
+        discoveredGuns: ["ak-47", "railgun"],
+        discoveredBosses: ["high-dragun"],
+      },
       mem,
     );
     expect(after2).toEqual({
       bestScore: 4200,
-      bestChamber: 3,
+      bestChamber: 5,
       totalKills: 61,
       runsWon: 1,
-      masterRoundsBest: 3,
+      masterRoundsBest: 5,
+      hegemonyCredits: 16,
+      unlockedGuns: ["casey"],
+      discoveredGuns: ["marine-sidearm", "ak-47", "railgun"],
+      discoveredPassives: ["scope"],
+      discoveredActives: ["supply-drop"],
+      discoveredEnemies: ["bullet-kin"],
+      discoveredBosses: ["bullet-king", "high-dragun"],
     });
   });
 
-  it("sanitizes non-finite and negative run outcomes without poisoning storage", () => {
+  it("sanitizes non-finite values, negative numbers, and unknown discovery IDs without poisoning storage", () => {
     const mem = createMemoryStorage();
+    mem.setItem(
+      "silly-little-xbox-games:enter-the-gungeon:records:v1",
+      JSON.stringify({
+        bestScore: -50,
+        hegemonyCredits: "bad",
+        unlockedGuns: ["casey", "fake-gun", 42, "casey"],
+        discoveredGuns: "not-an-array",
+      }),
+    );
+    const loaded = loadGungeonRecords(mem);
+    expect(loaded.unlockedGuns).toEqual(["casey"]);
+    expect(loaded.discoveredGuns).toEqual([]);
+    expect(loaded.hegemonyCredits).toBe(0);
+
+    const freshMem = createMemoryStorage();
     const afterBad = recordGungeonRun(
       {
         score: Number.NaN,
@@ -397,17 +518,11 @@ describe("storage", () => {
         kills: -12,
         won: false,
         masterRounds: Number.NaN,
+        hegemonyEarned: -9,
       },
-      mem,
+      freshMem,
     );
-    expect(afterBad).toEqual({
-      bestScore: 0,
-      bestChamber: 1,
-      totalKills: 0,
-      runsWon: 0,
-      masterRoundsBest: 0,
-    });
-    expect(Object.values(afterBad).every((v) => Number.isFinite(v))).toBe(true);
+    expect(afterBad).toEqual(DEFAULT_GUNGEON_RECORDS);
   });
 });
 
@@ -469,14 +584,32 @@ describe("GungeonSimulation", () => {
     expect(sim.player.isReloading).toBe(false);
     expect(sim.player.weapons[1]?.clip).toBe(1);
 
-    // Deplete Crossbow completely -> auto-fallback to infinite starter sidearm
+    // Deplete Crossbow completely -> dry-fire + 0.45s charge-throw -> switches to starter & spawns pickup
     const crossbowSlot = sim.player.weapons[1];
     expect(crossbowSlot).toBeDefined();
     if (!crossbowSlot) return;
     crossbowSlot.clip = 0;
     crossbowSlot.reserve = 0;
-    sim.step(0.016, idleInput({ fireHeld: true }));
+    const dryEv = sim.step(0.05, idleInput({ fireHeld: true, fireJustPressed: true }));
+    expect(dryEv.some((e) => e.type === "dry-fire")).toBe(true);
+    expect(sim.player.emptyThrowChargeSec).toBeCloseTo(0.05, 4);
+    let threwGun = false;
+    for (let i = 0; i < 12; i += 1) {
+      const evs = sim.step(0.05, idleInput({ fireHeld: true, aimAngle: 0 }));
+      if (evs.some((e) => e.type === "gun-throw" && e.gunId === "crossbow")) {
+        threwGun = true;
+        break;
+      }
+    }
+    expect(threwGun).toBe(true);
     expect(sim.player.activeWeaponIndex).toBe(0);
+    // Let thrown gun expire/land into recoverable gun-drop pickup
+    for (let i = 0; i < 20; i += 1) {
+      sim.step(0.05, idleInput());
+    }
+    expect(
+      sim.getCurrentRoom().pickups.some((pk) => pk.kind === "gun-drop" && pk.gunId === "crossbow"),
+    ).toBe(true);
 
     // Manual reload
     const starterSlot = sim.player.weapons[0];
@@ -541,7 +674,7 @@ describe("GungeonSimulation", () => {
     }
     expect(sim.player.isRolling).toBe(false);
 
-    // Now step directly into pit without rolling -> takes 1 half-heart & respawns at safe tile
+    // Now step directly into pit without rolling -> triggers 0.42s animated pitFallSec shrink & respawn!
     const safeWalkX = pit.x - 32;
     sim.debugSetPlayerPos(safeWalkX, safeY);
     sim.player.halfHearts = 6;
@@ -549,8 +682,20 @@ describe("GungeonSimulation", () => {
     sim.step(0.016, idleInput()); // updates safeX/safeY
     sim.player.x = pit.x + pit.w * 0.5;
     sim.player.y = pit.y + pit.h * 0.5;
-    const pitEv = sim.step(0.016, idleInput());
-    expect(pitEv.some((e) => e.type === "player-hit")).toBe(true);
+    const fallStartEv = sim.step(0.016, idleInput());
+    expect(fallStartEv.some((e) => e.type === "pit-fall")).toBe(true);
+    expect(sim.player.pitFallSec).toBeCloseTo(PIT_FALL_DURATION_SEC, 4);
+    expect(sim.player.halfHearts).toBe(6);
+
+    let pitHitEv = false;
+    for (let i = 0; i < 12; i += 1) {
+      const evs = sim.step(0.05, idleInput());
+      if (evs.some((e) => e.type === "player-hit")) {
+        pitHitEv = true;
+      }
+    }
+    expect(pitHitEv).toBe(true);
+    expect(sim.player.pitFallSec).toBe(0);
     expect(sim.player.halfHearts).toBe(5);
     expect(sim.player.x).toBeCloseTo(safeWalkX, 0);
     expect(sim.player.invulnSec).toBeGreaterThan(0.5);
@@ -859,7 +1004,7 @@ describe("GungeonSimulation", () => {
     expect(sim.projectiles.filter((p) => p.owner === "enemy").length).toBeGreaterThanOrEqual(6);
   });
 
-  it("handles door transitions, teleporters, all 3 chamber bosses, Trigger Twins rage, Master Round, and Victory", () => {
+  it("handles door transitions, teleporters, 5-chamber progression, Trigger Twins rage, Master Round, Hegemony, and Victory", () => {
     const sim = new GungeonSimulation(4242);
     sim.startRun("convict", 4242);
 
@@ -907,15 +1052,18 @@ describe("GungeonSimulation", () => {
     sim.step(0.016, idleInput({ interactJustPressed: true }));
     expect(sim.phase).toBe("playing");
 
-    // Cycle all 4 Bullet King patterns (stepping through telegraph windup)
-    const king = sim.enemies[0];
+    // Ensure Bullet King encounter to exercise all 4 patterns + Master Round + Hegemony reward
+    sim.debugClearRoom();
+    bossRoom.cleared = false;
+    bossRoom.elevatorOpen = false;
+    sim.debugSpawnBoss("bullet-king");
+    const king = sim.enemies.find((e) => e.kind === "bullet-king");
     expect(king).toBeDefined();
     if (!king) return;
-    expect(king.kind).toBe("bullet-king");
     sim.godMode = true;
     for (let p = 0; p < 4; p += 1) {
       king.attackCooldown = 0.01;
-      for (let t = 0; t < 10; t += 1) {
+      for (let t = 0; t < 12; t += 1) {
         sim.step(0.05, idleInput());
         if (king.attackIndex > p) {
           break;
@@ -924,7 +1072,7 @@ describe("GungeonSimulation", () => {
     }
     expect(sim.hazards.some((h) => h.kind === "fire")).toBe(true);
 
-    // Kill Bullet King flawlessly -> Master Round + Elevator Open
+    // Kill Bullet King flawlessly -> Master Round + Hegemony Credits (+2 flawless bonus) + Elevator Open
     sim.debugGiveWeapon("hexagun");
     king.hp = 10;
     const aimToKing = Math.atan2(king.y - sim.player.y, king.x - sim.player.x);
@@ -939,6 +1087,7 @@ describe("GungeonSimulation", () => {
     }
     expect(defeatedEvents.some((e) => e.type === "boss-defeated" && e.flawless)).toBe(true);
     expect(sim.masterRounds).toBe(1);
+    expect(sim.hegemonyEarned).toBe(CHAMBERS[1].hegemonyReward + 2);
     expect(bossRoom.elevatorOpen).toBe(true);
 
     // Wait out boss-kill hitstop then collect Master Round pickup
@@ -951,7 +1100,7 @@ describe("GungeonSimulation", () => {
     sim.step(0.05, idleInput());
     expect(sim.player.maxHalfHearts).toBe(8);
 
-    // Descend elevator to Chamber 2 (Trigger Twins)
+    // Descend elevator to Chamber 2 (Gungeon Proper)
     const elev = getRoomElevatorPosition(bossRoom);
     sim.debugSetPlayerPos(elev.x, elev.y);
     expect(sim.getNearestInteractPrompt()?.kind).toBe("elevator");
@@ -960,8 +1109,10 @@ describe("GungeonSimulation", () => {
     expect(sim.floor.chamber).toBe(2);
     expect(sim.player.blanks).toBeGreaterThanOrEqual(2);
 
-    // Chamber 2 Boss: Trigger Twins -> kill Smiley -> Shades heals & enrages
+    // Test Trigger Twins survivor rage & single-hit piercing hexagun bolt
     expect(sim.debugTeleportToKind("boss")).toBe(true);
+    sim.debugClearRoom();
+    sim.debugSpawnBoss("trigger-twins");
     expect(sim.enemies).toHaveLength(2);
     const smiley = sim.enemies.find((e) => e.kind === "trigger-smiley");
     const shades = sim.enemies.find((e) => e.kind === "trigger-shades");
@@ -969,10 +1120,14 @@ describe("GungeonSimulation", () => {
     expect(shades).toBeDefined();
     if (!smiley || !shades) return;
     shades.hp = 40;
-    smiley.hp = 6;
+    smiley.hp = 5;
+    sim.hitstopSec = 0;
     sim.debugGiveWeapon("ak-47");
-    sim.debugSetPlayerPos(smiley.x - 100, smiley.y);
-    sim.step(0.016, idleInput({ fireHeld: true, aimAngle: 0 }));
+    sim.player.fireCooldownSec = 0;
+    sim.player.isReloading = false;
+    sim.debugSetPlayerPos(smiley.x, smiley.y + 52);
+    const aimToSmiley = Math.atan2(smiley.y - sim.player.y, smiley.x - sim.player.x);
+    sim.step(0.016, idleInput({ fireHeld: true, fireJustPressed: true, aimAngle: aimToSmiley }));
     for (let i = 0; i < 25; i += 1) {
       sim.step(0.025, idleInput());
     }
@@ -983,39 +1138,46 @@ describe("GungeonSimulation", () => {
     sim.step(0.05, idleInput());
 
     // Piercing hexagun bolt hits a boss only ONCE (never double-hits across overlapping frames)
+    sim.hitstopSec = 0;
     sim.debugGiveWeapon("hexagun");
+    sim.player.fireCooldownSec = 0;
+    sim.player.isReloading = false;
     const shadesHpBefore = shades.hp;
-    sim.debugSetPlayerPos(shades.x - 100, shades.y);
-    sim.step(0.016, idleInput({ fireHeld: true, aimAngle: 0 }));
+    sim.debugSetPlayerPos(shades.x, shades.y + 52);
+    const aimToShades = Math.atan2(shades.y - sim.player.y, shades.x - sim.player.x);
+    sim.step(0.016, idleInput({ fireHeld: true, fireJustPressed: true, aimAngle: aimToShades }));
     for (let i = 0; i < 12; i += 1) {
       sim.step(0.016, idleInput());
     }
     expect(shadesHpBefore - shades.hp).toBe(GUNS.hexagun.damage);
 
-    // Chamber 3 Boss: Gatling Gull (all 3 patterns including missile detonation)
-    sim.debugSetChamber(3);
-    expect(sim.floor.chamber).toBe(3);
-    expect(sim.debugTeleportToKind("boss")).toBe(true);
+    // Gatling Gull missile pattern detonation
+    sim.debugClearRoom();
+    sim.debugSpawnBoss("gatling-gull");
     const gull = sim.enemies[0];
-    expect(gull).toBeDefined();
-    if (!gull) return;
-    expect(gull.kind).toBe("gatling-gull");
-    for (let p = 0; p < 3; p += 1) {
+    expect(gull?.kind).toBe("gatling-gull");
+    if (gull) {
+      gull.attackIndex = 2;
       gull.attackCooldown = 0.01;
-      for (let t = 0; t < 10; t += 1) {
+      for (let t = 0; t < 12 && !sim.hazards.some((h) => h.kind === "missile-target"); t += 1) {
         sim.step(0.05, idleInput());
-        if (gull.attackIndex > p) {
-          break;
-        }
+      }
+      expect(sim.hazards.some((h) => h.kind === "missile-target")).toBe(true);
+      for (let i = 0; i < 30; i += 1) {
+        sim.step(0.05, idleInput());
       }
     }
-    expect(sim.hazards.some((h) => h.kind === "missile-target")).toBe(true);
-    // Let missiles detonate
-    for (let i = 0; i < 30; i += 1) {
-      sim.step(0.05, idleInput());
-    }
 
-    // Advance past Chamber 3 -> Victory
+    // Advance through Chambers 3 (Mine), 4 (Hollow), 5 (Forge) -> Victory!
+    sim.advanceToNextChamber();
+    expect(sim.floor.chamber).toBe(3);
+    expect(sim.floor.bossEncounter).toBe("cannonbalrog");
+    sim.advanceToNextChamber();
+    expect(sim.floor.chamber).toBe(4);
+    expect(sim.floor.bossEncounter).toBe("kill-pillars");
+    sim.advanceToNextChamber();
+    expect(sim.floor.chamber).toBe(5);
+    expect(sim.floor.bossEncounter).toBe("high-dragun");
     sim.advanceToNextChamber();
     expect(sim.phase).toBe("victory");
   });
@@ -1052,7 +1214,8 @@ describe("GungeonSimulation", () => {
     expect(sim.player.halfHearts).toBe(1);
     expect(sim.player.rageSec).toBeGreaterThan(3);
 
-    // Expire invuln & take lethal hit -> gameover
+    // Expire hitstop & invuln & take lethal hit -> gameover
+    sim.hitstopSec = 0;
     sim.player.invulnSec = 0;
     sim.projectiles.push({
       id: 6002,
@@ -1164,8 +1327,8 @@ describe("GungeonSimulation", () => {
     sim.step(0.016, idleInput());
     expect(sim.player.halfHearts).toBe(6);
     expect(sim.bossTookHit).toBe(false);
-    // Once ignited (>= 0.45s), standing in fire burns the player
-    for (let i = 0; i < 10; i += 1) {
+    // Once ignited (>= 0.45s), standing in fire fills burnMeter to 1.0 and burns the player
+    for (let i = 0; i < 32 && sim.player.halfHearts === 6; i += 1) {
       sim.step(0.05, idleInput());
     }
     expect(sim.player.halfHearts).toBe(5);
@@ -1218,7 +1381,7 @@ describe("GungeonSimulation", () => {
     expect(sim.debugTeleportToKind("shop")).toBe(true);
     const shop = sim.getCurrentRoom();
     sim.player.casings = 200;
-    const heartItem = shop.shopItems.find((i) => i.kind === "heart");
+    const heartItem = shop.shopItems.find((i) => i.kind === "heart" || i.kind === "heart-half");
     expect(heartItem).toBeDefined();
     if (heartItem) {
       sim.debugSetPlayerPos(heartItem.x, heartItem.y + 18);
@@ -1267,67 +1430,103 @@ describe("GungeonSimulation", () => {
       expect(Math.hypot(sim.player.x - chest.x, sim.player.y - chest.y)).toBeGreaterThanOrEqual(29);
     }
 
-    // 3. Dodge-rolling across a Template 2 twin pit from 8px before the edge clears cleanly
-    const pitRoom = sim.floor.rooms.find((r) => r.pitBoxes.length > 0);
+    // 3. Dodge-rolling across a 2-tile-wide pit from 8px before the edge clears cleanly
+    let pitSim = sim;
+    let pitRoom = sim.floor.rooms.find(
+      (r) => r.pitBoxes.length > 0 && (r.pitBoxes[0]?.w ?? 999) <= 2 * TILE_SIZE,
+    );
+    for (let s = 1; s <= 20 && !pitRoom; s += 1) {
+      const probe = new GungeonSimulation(5150 + s * 41);
+      probe.startRun("marine", 5150 + s * 41);
+      const match = probe.floor.rooms.find(
+        (r) => r.pitBoxes.length > 0 && (r.pitBoxes[0]?.w ?? 999) <= 2 * TILE_SIZE,
+      );
+      if (match) {
+        pitSim = probe;
+        pitRoom = match;
+      }
+    }
     expect(pitRoom).toBeDefined();
     if (pitRoom) {
-      sim.currentRoomId = pitRoom.id;
+      pitSim.currentRoomId = pitRoom.id;
       pitRoom.visited = true;
       pitRoom.cleared = true;
       const pit = pitRoom.pitBoxes[0];
       if (pit) {
-        sim.player.armor = 0;
-        sim.player.halfHearts = 6;
-        sim.debugSetPlayerPos(pit.x - 8, pit.y + pit.h * 0.5);
-        sim.step(0.016, idleInput({ moveX: 1, dodgeJustPressed: true }));
+        pitSim.player.armor = 0;
+        pitSim.player.halfHearts = 6;
+        pitSim.debugSetPlayerPos(pit.x - 8, pit.y + pit.h * 0.5);
+        pitSim.step(0.016, idleInput({ moveX: 1, dodgeJustPressed: true }));
         for (let i = 0; i < 20; i += 1) {
-          sim.step(0.032, idleInput({ moveX: 1 }));
+          pitSim.step(0.032, idleInput({ moveX: 1 }));
         }
-        expect(sim.player.halfHearts).toBe(6);
-        expect(sim.player.x).toBeGreaterThan(pit.x + pit.w);
+        expect(pitSim.player.halfHearts).toBe(6);
+        expect(pitSim.player.x).toBeGreaterThan(pit.x + pit.w);
 
         // Flying enemies (bullet-bat) can move over pits; Blank knockback keeps grounded enemies out of pits
-        sim.debugSpawnEnemy("bullet-bat", pit.x - 16, pit.y + pit.h * 0.5);
-        const bat = sim.enemies[0];
+        pitSim.debugSpawnEnemy("bullet-bat", pit.x - 16, pit.y + pit.h * 0.5);
+        const bat = pitSim.enemies[0];
         if (bat) {
-          sim.debugSetPlayerPos(pit.x + pit.w + 140, pit.y + pit.h * 0.5);
+          pitSim.debugSetPlayerPos(pit.x + pit.w + 140, pit.y + pit.h * 0.5);
           for (let i = 0; i < 12; i += 1) {
-            sim.step(0.05, idleInput());
+            pitSim.step(0.05, idleInput());
           }
           expect(bat.x).toBeGreaterThan(pit.x);
         }
-        sim.debugClearRoom();
-        sim.debugSpawnEnemy("bullet-kin", pit.x - 18, pit.y + pit.h * 0.5);
-        sim.debugSetPlayerPos(pit.x - 52, pit.y + pit.h * 0.5);
-        sim.player.blanks = 2;
-        sim.step(0.016, idleInput({ blankJustPressed: true }));
-        const kin = sim.enemies[0];
+        pitSim.debugClearRoom();
+        pitSim.debugSpawnEnemy("bullet-kin", pit.x - 18, pit.y + pit.h * 0.5);
+        pitSim.debugSetPlayerPos(pit.x - 52, pit.y + pit.h * 0.5);
+        pitSim.player.blanks = 2;
+        pitSim.step(0.016, idleInput({ blankJustPressed: true }));
+        const kin = pitSim.enemies[0];
         if (kin) {
           expect(circleIntersectsBox(kin.x, kin.y, kin.radius - 1, pit)).toBe(false);
         }
       }
     }
 
-    // 4. Teleporting into Template 3 (center table) does not wedge player inside center table
-    const centerTableRoom = sim.floor.rooms.find(
+    // 4. Teleporting into a center-table combat room does not wedge player inside center table
+    let centerTableSim = sim;
+    let centerTableRoom = sim.floor.rooms.find(
       (r) =>
         r.kind === "combat" &&
         r.tables.some(
-          (t) => Math.abs(t.x - r.width * 0.5) < 4 && Math.abs(t.y - r.height * 0.5) < 4,
+          (t) => Math.abs(t.x - r.width * 0.5) < 4 && Math.abs(t.y - r.height * 0.5) < 16,
         ),
     );
+    for (let s = 1; s <= 20 && !centerTableRoom; s += 1) {
+      const probe = new GungeonSimulation(5150 + s * 37);
+      probe.startRun("marine", 5150 + s * 37);
+      const match = probe.floor.rooms.find(
+        (r) =>
+          r.kind === "combat" &&
+          r.tables.some(
+            (t) => Math.abs(t.x - r.width * 0.5) < 4 && Math.abs(t.y - r.height * 0.5) < 16,
+          ),
+      );
+      if (match) {
+        centerTableSim = probe;
+        centerTableRoom = match;
+      }
+    }
     expect(centerTableRoom).toBeDefined();
     if (centerTableRoom) {
       centerTableRoom.visited = true;
       centerTableRoom.cleared = true;
-      sim.getCurrentRoom().locked = false;
-      expect(sim.teleportToRoom(centerTableRoom.id)).toBe(true);
+      centerTableSim.getCurrentRoom().locked = false;
+      expect(centerTableSim.teleportToRoom(centerTableRoom.id)).toBe(true);
       const centerTable = centerTableRoom.tables.find(
         (t) => Math.abs(t.x - centerTableRoom.width * 0.5) < 4,
       );
       if (centerTable) {
-        const box = { x: centerTable.x - 34, y: centerTable.y - 16, w: 68, h: 32 };
-        expect(circleIntersectsBox(sim.player.x, sim.player.y, 12, box)).toBe(false);
+        expect(
+          circleIntersectsBox(
+            centerTableSim.player.x,
+            centerTableSim.player.y,
+            12,
+            centerTable.box,
+          ),
+        ).toBe(false);
       }
     }
 
@@ -1368,14 +1567,15 @@ describe("GungeonSimulation", () => {
     }
     expect(sim.projectiles.length).toBe(MAX_ACTIVE_PROJECTILES);
 
-    // 2. Hazard cap (Bullet King fire flasks + Gatling Gull missiles)
-    sim.debugSetChamber(3);
+    // 2. Hazard cap (Gatling Gull 4-reticle missile barrages)
     expect(sim.debugTeleportToKind("boss")).toBe(true);
+    sim.debugClearRoom();
+    sim.debugSpawnBoss("gatling-gull");
     const gull = sim.enemies[0];
     expect(gull).toBeDefined();
     if (gull) {
       for (let i = 0; i < 12; i += 1) {
-        gull.attackIndex = 1; // 4 missile targets per cycle -> 48 total attempted
+        gull.attackIndex = 2; // 4 missile targets per cycle -> 48 total attempted
         gull.attackCooldown = 0.001;
         gull.telegraphSec = 0.001;
         gull.telegraphDurationSec = 0.35;
@@ -1549,10 +1749,18 @@ describe("GungeonSimulation", () => {
       setPaused: () => {},
       togglePause: () => {},
       openMap: () => {},
+      openAmmonomicon: () => {},
+      closeAmmonomicon: () => {},
+      isAmmonomiconOpen: () => false,
+      openGunWheel: () => {},
       teleportToKind: () => false,
       teleportToRoom: () => false,
+      enterSecretRoom: () => false,
+      enterShrineRoom: () => false,
+      enterNpcRoom: () => false,
       setChamber: () => {},
       setPlayerPos: () => {},
+      setBreachPosition: () => {},
       setAimAngle: () => {},
       giveWeapon: () => {},
       givePassive: () => {},
@@ -1561,6 +1769,10 @@ describe("GungeonSimulation", () => {
       triggerBossIntro: () => {},
       spawnEnemy: () => {},
       spawnBoss: () => {},
+      spawnBossEncounter: () => {},
+      spawnMimicChest: () => {},
+      setCurse: () => {},
+      triggerBurn: () => {},
       spawnBreakable: () => {},
       spawnHazard: () => {},
       triggerBelloStrike: () => {},
@@ -1571,8 +1783,13 @@ describe("GungeonSimulation", () => {
         decalsCount: sim.getCurrentRoom().decals.length,
         summonSigilCount: sim.summonSigils.length,
         roomRedraws: 2,
-        audioLoadedClips: 42,
-        audioTotalClips: 42,
+        audioLoadedClips: 92,
+        audioTotalClips: 92,
+        cameraZoom: 1.55,
+        chamber: sim.floor.chamber,
+        bossEncounter: sim.floor.bossEncounter,
+        corpsesCount: sim.getCurrentRoom().corpses.length,
+        activeBeamsCount: sim.activeBeams.length,
       }),
       triggerBlank: () => {},
       flipNearestTable: () => {},
@@ -1780,19 +1997,20 @@ describe("GungeonSimulation", () => {
     expect(room.decals.some((d) => d.kind === "splinters")).toBe(true);
   });
 
-  it("handles room-wide Blanks, Armor-break full Blank, and Secret Wall reveal/open (G2 & G8)", () => {
+  it("handles room-wide Blanks, Armor-break full Blank, and enterable Secret Room reveal/open (G2 & G8)", () => {
     const sim = new GungeonSimulation(3102);
     sim.startRun("marine", 3102); // starts with 1 armor
 
-    // Find the room with the generated secretWall
-    const secretRoom = sim.floor.rooms.find((r) => r.secretWall !== null);
-    expect(secretRoom).toBeDefined();
-    if (!secretRoom || !secretRoom.secretWall) return;
-    const wall = secretRoom.secretWall;
-    sim.currentRoomId = secretRoom.id;
-    secretRoom.visited = true;
+    // Find the host room linked to the enterable Secret Room
+    const hostRoom = sim.floor.rooms.find(
+      (r) => r.kind !== "secret" && r.secretWall !== null && r.secretTargetRoomId !== undefined,
+    );
+    expect(hostRoom).toBeDefined();
+    if (!hostRoom || !hostRoom.secretWall) return;
+    const wall = hostRoom.secretWall;
+    sim.currentRoomId = hostRoom.id;
+    hostRoom.visited = true;
 
-    // Shooting near secret wall cracks & reveals it without opening it yet
     const dirOffsets: Record<string, readonly [number, number, number]> = {
       north: [0, 44, -Math.PI / 2],
       south: [0, -44, Math.PI / 2],
@@ -1800,7 +2018,18 @@ describe("GungeonSimulation", () => {
       east: [-44, 0, 0],
     };
     const [ox, oy, aim] = dirOffsets[wall.dir] ?? [0, 44, -Math.PI / 2];
+
+    // Infinite starter sidearm MUST NOT crack secret walls!
     sim.debugSetPlayerPos(wall.x + ox, wall.y + oy);
+    sim.step(0.016, idleInput({ fireHeld: true, fireJustPressed: true, aimAngle: aim }));
+    for (let i = 0; i < 12; i += 1) {
+      sim.step(0.02, idleInput());
+    }
+    expect(wall.revealed).toBe(false);
+
+    // Finite-ammo gun cracks & reveals the secret wall without opening it yet
+    sim.debugGiveWeapon("ak-47");
+    sim.player.fireCooldownSec = 0;
     sim.step(0.016, idleInput({ fireHeld: true, fireJustPressed: true, aimAngle: aim }));
     for (let i = 0; i < 12; i += 1) {
       sim.step(0.02, idleInput());
@@ -1808,9 +2037,9 @@ describe("GungeonSimulation", () => {
     expect(wall.revealed).toBe(true);
     expect(wall.opened).toBe(false);
 
-    // Full room Blank clears distant corner bullets, missiles, fire, enemy telegraph, and opens secret wall
-    sim.debugSetPlayerPos(secretRoom.width * 0.5, secretRoom.height * 0.5);
-    sim.debugSpawnEnemy("bullet-kin", secretRoom.width - 80, secretRoom.height - 80);
+    // Full room Blank clears distant corner bullets, missiles, fire, enemy telegraph, and opens secret doorway
+    sim.debugSetPlayerPos(hostRoom.width * 0.5, hostRoom.height * 0.5);
+    sim.debugSpawnEnemy("bullet-kin", hostRoom.width - 80, hostRoom.height - 80);
     const farEnemy = sim.enemies[0];
     if (farEnemy) {
       farEnemy.telegraphSec = 0.35;
@@ -1818,8 +2047,8 @@ describe("GungeonSimulation", () => {
     sim.projectiles.push({
       id: 91001,
       owner: "enemy",
-      x: secretRoom.width - 60,
-      y: secretRoom.height - 60,
+      x: hostRoom.width - 60,
+      y: hostRoom.height - 60,
       vx: -40,
       vy: 0,
       radius: 6,
@@ -1835,8 +2064,8 @@ describe("GungeonSimulation", () => {
       maxAgeSec: 3,
       alive: true,
     });
-    sim.debugSpawnHazard("missile-target", secretRoom.width - 70, 90);
-    sim.debugSpawnHazard("fire", 90, secretRoom.height - 70);
+    sim.debugSpawnHazard("missile-target", hostRoom.width - 70, 90);
+    sim.debugSpawnHazard("fire", 90, hostRoom.height - 70);
 
     const blankEvs = sim.step(0.016, idleInput({ blankJustPressed: true }));
     expect(blankEvs.some((e) => e.type === "blank-blast")).toBe(true);
@@ -1845,7 +2074,26 @@ describe("GungeonSimulation", () => {
     expect(sim.projectiles).toHaveLength(0);
     expect(sim.hazards).toHaveLength(0);
     expect(farEnemy?.telegraphSec).toBe(0);
-    expect(secretRoom.pickups.some((pk) => pk.kind === "armor")).toBe(true);
+
+    // Walking through the opened secret doorway enters the real kind === "secret" room with 2 bonus chests!
+    sim.hitstopSec = 0;
+    sim.debugClearRoom();
+    sim.debugSetPlayerPos(wall.x, wall.y);
+    sim.step(0.016, idleInput());
+    expect(sim.currentRoomId).toBe(hostRoom.secretTargetRoomId);
+    const enteredSecret = sim.getCurrentRoom();
+    expect(enteredSecret.kind).toBe("secret");
+    expect(enteredSecret.chests).toHaveLength(2);
+    expect(enteredSecret.pickups.length).toBeGreaterThanOrEqual(2);
+
+    // debugOpenSecretWall in a non-host room without secretTargetRoomId drops fallback stash
+    sim.currentRoomId = sim.floor.entryRoomId;
+    const entryRoom = sim.getCurrentRoom();
+    if (entryRoom.secretTargetRoomId === undefined) {
+      const fbEvs = sim.debugOpenSecretWall();
+      expect(fbEvs.some((e) => e.type === "secret-open")).toBe(true);
+      expect(entryRoom.pickups.some((pk) => pk.kind === "armor")).toBe(true);
+    }
 
     // Armor break in Boss Room triggers FULL room Blank, emits armorBroken: true, AND voids Master Round
     expect(sim.debugTeleportToKind("boss")).toBe(true);
@@ -2117,14 +2365,21 @@ describe("GungeonSimulation", () => {
     }
     expect(slot.clip).toBe(initialClip - 1);
 
-    // 2. Dry-fire event when firing empty finite gun before switching to starter
+    // 2. Dry-fire event when firing empty finite gun + releasing early cancels throw, holding >= 0.45s throws!
     sim.debugGiveWeapon("crossbow");
     const cbSlot = sim.getActiveWeaponSlot();
     cbSlot.clip = 0;
     cbSlot.reserve = 0;
     const dryEvs = sim.step(0.016, idleInput({ fireHeld: true, fireJustPressed: true }));
     expect(dryEvs.some((e) => e.type === "dry-fire")).toBe(true);
-    expect(dryEvs.some((e) => e.type === "weapon-swap")).toBe(true);
+    expect(sim.player.emptyThrowChargeSec).toBeGreaterThan(0);
+    sim.step(0.016, idleInput({ fireHeld: false }));
+    expect(sim.player.emptyThrowChargeSec).toBe(0);
+    for (let i = 0; i < 10; i += 1) {
+      sim.step(0.05, idleInput({ fireHeld: true }));
+    }
+    const throwEvs = sim.step(0.016, idleInput({ fireHeld: false, fireReleased: true }));
+    expect(throwEvs.some((e) => e.type === "gun-throw" && e.gunId === "crossbow")).toBe(true);
     expect(sim.player.activeWeaponIndex).toBe(0);
 
     // 3. Laser Rifle 3-round rapid burst cadence
@@ -2482,10 +2737,18 @@ describe("GungeonSimulation", () => {
       setPaused: () => {},
       togglePause: () => {},
       openMap: () => {},
+      openAmmonomicon: () => {},
+      closeAmmonomicon: () => {},
+      isAmmonomiconOpen: () => false,
+      openGunWheel: () => {},
       teleportToKind: () => true,
       teleportToRoom: () => true,
+      enterSecretRoom: () => true,
+      enterShrineRoom: () => true,
+      enterNpcRoom: () => true,
       setChamber: () => {},
       setPlayerPos: () => {},
+      setBreachPosition: () => {},
       setAimAngle: () => {},
       giveWeapon: () => {},
       givePassive: () => {},
@@ -2503,6 +2766,12 @@ describe("GungeonSimulation", () => {
       },
       spawnEnemy: () => {},
       spawnBoss: () => {},
+      spawnBossEncounter: () => {},
+      spawnMimicChest: () => {},
+      setCurse: (n) => {
+        sim.debugSetCurse(n);
+      },
+      triggerBurn: () => {},
       spawnBreakable: (kind, x, y) => {
         calls.push(`spawnBreakable:${kind}`);
         sim.debugSpawnBreakable(kind, x, y);
@@ -2528,8 +2797,13 @@ describe("GungeonSimulation", () => {
         decalsCount: sim.getCurrentRoom().decals.length,
         summonSigilCount: sim.summonSigils.length,
         roomRedraws: 3,
-        audioLoadedClips: 42,
-        audioTotalClips: 42,
+        audioLoadedClips: 92,
+        audioTotalClips: 92,
+        cameraZoom: 1.55,
+        chamber: sim.floor.chamber,
+        bossEncounter: sim.floor.bossEncounter,
+        corpsesCount: sim.getCurrentRoom().corpses.length,
+        activeBeamsCount: sim.activeBeams.length,
       }),
       triggerBlank: () => {},
       flipNearestTable: () => {},
@@ -2552,12 +2826,12 @@ describe("GungeonSimulation", () => {
     handle.actions?.["setSavedHearts"]?.(4);
     handle.actions?.["openSecretWall"]?.();
     const telem = handle.actions?.["getTelemetry"]?.();
-    expect(telem).toMatchObject({ activeActors: 128, audioTotalClips: 42 });
+    expect(telem).toMatchObject({ activeActors: 128, audioTotalClips: 92 });
 
     const state = handle.getState();
     expect(state["activeItem"]).toBe("molotov");
     expect(state["savedHalfHearts"]).toBe(4);
-    expect(state["audioLoadedClips"]).toBe(42);
+    expect(state["audioLoadedClips"]).toBe(92);
     expect(state["activeActorCount"]).toBe(128);
     expect(calls).toContain("giveActiveItem:molotov");
     expect(calls).toContain("triggerBossIntro:gatling-gull");
@@ -2672,7 +2946,7 @@ describe("GungeonSimulation", () => {
   it("keeps Boss and Shop room breakables and props clear of the Heart Dispenser, doors, and spawns across all chambers", () => {
     const minClearDist = 2.5 * TILE_SIZE;
     const seeds = [101, 1337, 4242, 9999, 77777];
-    const chambers: readonly (1 | 2 | 3)[] = [1, 2, 3];
+    const chambers: readonly ChamberNumber[] = [1, 2, 3, 4, 5];
 
     for (const chamber of chambers) {
       for (const seed of seeds) {
@@ -2836,6 +3110,8 @@ describe("GungeonSimulation", () => {
       },
     ];
 
+    // Prime burnMeter near ignition threshold so the 0.05s step triggers Armor break inside stepHazards
+    sim.player.burnMeter = 0.96;
     const events = sim.step(0.05, idleInput());
     expect(sim.player.armor).toBe(0);
     expect(events.some((e) => e.type === "player-hit" && e.armorBroken === true)).toBe(true);
@@ -2847,6 +3123,7 @@ describe("GungeonSimulation", () => {
     expect(enemy?.burnSec).toBe(0);
 
     // Repeat for missile-target detonation breaking Armor with a trailing water hazard
+    sim.hitstopSec = 0;
     sim.player.armor = 1;
     sim.player.invulnSec = 0;
     if (enemy) {
@@ -2897,7 +3174,7 @@ describe("GungeonSimulation", () => {
       sim.player.armor = 0;
       sim.player.halfHearts = 1;
       sim.player.invulnSec = 0;
-      for (let i = 0; i < 12 && sim.phase === "playing"; i += 1) {
+      for (let i = 0; i < 36 && sim.phase === "playing"; i += 1) {
         sim.step(0.05, idleInput());
       }
     }
@@ -2928,7 +3205,7 @@ describe("GungeonSimulation", () => {
       sim.player.armor = 0;
       sim.player.halfHearts = 1;
       sim.player.invulnSec = 0;
-      for (let i = 0; i < 12 && sim.phase === "playing"; i += 1) {
+      for (let i = 0; i < 36 && sim.phase === "playing"; i += 1) {
         sim.step(0.05, idleInput());
       }
     }
@@ -2938,6 +3215,8 @@ describe("GungeonSimulation", () => {
     // 3. Bullet King's Fire
     sim.startRun("marine", 9103);
     sim.debugTeleportToKind("boss");
+    sim.debugClearRoom();
+    sim.debugSpawnBoss("bullet-king");
     const king = sim.enemies.find((e) => e.kind === "bullet-king");
     expect(king).toBeDefined();
     if (king) {
@@ -2957,7 +3236,7 @@ describe("GungeonSimulation", () => {
       sim.player.armor = 0;
       sim.player.halfHearts = 1;
       sim.player.invulnSec = 0;
-      for (let i = 0; i < 12 && sim.phase === "playing"; i += 1) {
+      for (let i = 0; i < 36 && sim.phase === "playing"; i += 1) {
         sim.step(0.05, idleInput());
       }
     }
@@ -3382,6 +3661,777 @@ describe("GungeonSimulation", () => {
       expect(p3?.affordable).toBe(true);
     }
   });
+
+  it("handles burnMeter fire fill, dodge-roll -0.55 extinguish, and instant Water Goop / Mega Douser extinguish", () => {
+    const sim = new GungeonSimulation(5201);
+    sim.startRun("marine", 5201);
+    sim.player.armor = 0;
+    sim.player.halfHearts = 6;
+    sim.player.invulnSec = 0;
+
+    // Stand in already-ignited fire -> burnMeter climbs smoothly
+    sim.hazards.push({
+      id: 52001,
+      kind: "fire",
+      x: sim.player.x,
+      y: sim.player.y,
+      radius: 44,
+      timerSec: 0.5,
+      durationSec: 5.0,
+      alive: true,
+    });
+    for (let i = 0; i < 12; i += 1) {
+      sim.step(0.05, idleInput());
+    }
+    const meterAfterFire = sim.player.burnMeter;
+    expect(meterAfterFire).toBeGreaterThan(0.5);
+    expect(meterAfterFire).toBeLessThan(1.0);
+
+    // Dodge roll subtracts BURN_ROLL_EXTINGUISH (0.55) and emits burn-extinguish
+    sim.hazards.length = 0;
+    const rollEvs = sim.step(0.016, idleInput({ moveX: 1, dodgeJustPressed: true }));
+    expect(rollEvs.some((e) => e.type === "burn-extinguish")).toBe(true);
+    expect(sim.player.burnMeter).toBeLessThanOrEqual(
+      Math.max(0, meterAfterFire - BURN_ROLL_EXTINGUISH) + 0.01,
+    );
+
+    // Finish roll, re-ignite burnMeter, then step into Water Goop -> instant 0 extinguish!
+    for (let i = 0; i < 16; i += 1) {
+      sim.step(0.05, idleInput());
+    }
+    sim.player.burnMeter = 0.85;
+    sim.debugSpawnHazard("water", sim.player.x, sim.player.y, 48);
+    const waterEvs = sim.step(0.016, idleInput());
+    expect(waterEvs.some((e) => e.type === "burn-extinguish")).toBe(true);
+    expect(sim.player.burnMeter).toBe(0);
+
+    // Mega Douser beam also instantly clears burnMeter & extinguishes nearby fires
+    sim.hazards.length = 0;
+    sim.player.burnMeter = 0.7;
+    sim.debugSpawnHazard("fire", sim.player.x + 120, sim.player.y, 40);
+    sim.debugGiveWeapon("mega-douser");
+    const douserEvs = sim.step(0.016, idleInput({ fireHeld: true, aimAngle: 0 }));
+    expect(douserEvs.some((e) => e.type === "burn-extinguish")).toBe(true);
+    expect(sim.player.burnMeter).toBe(0);
+    expect(sim.activeBeams.some((b) => b.owner === "player" && b.element === "water")).toBe(true);
+    expect(sim.getActiveBeamElement()).toBe("water");
+  });
+
+  it("checks shot-origin (originX/originY) for flipped table cover and triggers Table Tech Sight, Rage, and Triple Gun Tech", () => {
+    const sim = new GungeonSimulation(5202);
+    sim.startRun("marine", 5202);
+    expect(sim.debugTeleportToKind("combat")).toBe(true);
+    sim.debugClearRoom();
+
+    const room = sim.getCurrentRoom();
+    const table = room.tables[0];
+    expect(table).toBeDefined();
+    if (!table) return;
+
+    // Give Table Tech Sight + Table Tech Rage -> unlocks Triple Gun Tech synergy!
+    sim.debugGivePassive("table-tech-sight");
+    sim.debugGivePassive("table-tech-rage");
+    sim.step(0.016, idleInput());
+    expect(sim.player.activeSynergies).toContain("triple-gun-tech");
+
+    // Flip table north from south side -> triggers Blank + Sight + Rage together!
+    sim.debugSetPlayerPos(table.x, table.y + 38);
+    const flipEvs = sim.step(0.016, idleInput({ interactJustPressed: true }));
+    expect(table.flipped).toBe(true);
+    expect(table.flipDir).toBe("north");
+    expect(sim.player.tableSightSec).toBeGreaterThan(3);
+    expect(sim.player.tableRageSec).toBeGreaterThan(3);
+    expect(flipEvs.some((e) => e.type === "blank-blast")).toBe(true);
+
+    // Table Tech Sight triples shots fired (clear Blank hitstop from Triple Gun Tech flip)
+    sim.hitstopSec = 0;
+    sim.step(0.016, idleInput({ fireHeld: true, fireJustPressed: true, aimAngle: -Math.PI / 2 }));
+    const tripleBullets = sim.projectiles.filter((p) => p.owner === "player");
+    expect(tripleBullets).toHaveLength(3);
+    expect(tripleBullets[0]?.originY).toBeGreaterThan(table.y);
+
+    // Shot fired from FRONT side (north of north-facing table) is blocked based on originY even if player moves south!
+    sim.debugClearBullets();
+    sim.player.tableSightSec = 0;
+    sim.projectiles.push({
+      id: 52099,
+      owner: "player",
+      x: table.x,
+      y: table.y,
+      vx: 0,
+      vy: 300,
+      originX: table.x,
+      originY: table.y - 60,
+      radius: 5,
+      damage: 8,
+      knockback: 50,
+      visual: "player-brass",
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      homingStrength: 0,
+      explosiveRadius: 0,
+      splitOnImpact: false,
+      ageSec: 0,
+      maxAgeSec: 2,
+      alive: true,
+    });
+    // Player is standing south (behind) table, yet bullet originated on the front side -> blocked!
+    const frontBlockEvs = sim.step(0.016, idleInput());
+    expect(frontBlockEvs.some((e) => e.type === "bullet-ricochet")).toBe(true);
+    expect(sim.projectiles).toHaveLength(0);
+  });
+
+  it("exercises Continuous Beam guns, Charge guns, Melee-Deflect weapons, and Gun Wheel / Quick-Swap / Drop Gear", () => {
+    const sim = new GungeonSimulation(5203);
+    sim.startRun("marine", 5203);
+    sim.godMode = true;
+    const room = sim.getCurrentRoom();
+
+    // 1. Demon Head beam burns enemies & ignites Oil Goop; Flamethrower + Cryo Forge spawns Fire Goop & chills
+    sim.debugGiveWeapon("demon-head");
+    sim.debugSpawnEnemy("gun-nut", sim.player.x + 120, sim.player.y);
+    sim.debugSpawnHazard("oil", sim.player.x + 80, sim.player.y, 32);
+    sim.step(0.016, idleInput({ fireHeld: true, aimAngle: 0 }));
+    expect(sim.activeBeams.some((b) => b.element === "fire")).toBe(true);
+    expect(sim.enemies[0]?.burnSec).toBeGreaterThan(0);
+    expect(sim.hazards.some((h) => h.kind === "fire")).toBe(true);
+
+    sim.debugGiveWeapon("flamethrower");
+    sim.debugGivePassive("frost-bullets");
+    sim.step(0.016, idleInput());
+    expect(sim.player.activeSynergies).toContain("cryo-forge");
+    sim.player.fireCooldownSec = 0;
+    sim.step(0.016, idleInput({ fireHeld: true, aimAngle: 0 }));
+    expect(sim.hasActiveFireHazard()).toBe(true);
+    expect(sim.enemies[0]?.chillSec).toBeGreaterThan(0);
+
+    // 2. Proton Backpack + Homing Bullets (ghost-busters synergy) curves beam onto enemy
+    sim.debugGiveWeapon("proton-backpack");
+    sim.debugGivePassive("homing-bullets");
+    sim.step(0.016, idleInput());
+    expect(sim.player.activeSynergies).toContain("ghost-busters");
+    sim.player.fireCooldownSec = 0;
+    sim.step(0.016, idleInput({ fireHeld: true, aimAngle: 0.25 }));
+    expect(sim.activeBeams.some((b) => b.element === "energy" && b.curving === true)).toBe(true);
+
+    // 3. Charge guns: Megahand (tap vs full charge) & Railgun (+ double-tap-rail synergy)
+    sim.debugClearRoom();
+    sim.debugGiveWeapon("megahand");
+    sim.player.fireCooldownSec = 0;
+    sim.step(0.05, idleInput({ fireHeld: true, aimAngle: 0 }));
+    expect(sim.getWeaponChargeRatio()).toBeGreaterThan(0);
+    sim.step(0.016, idleInput({ fireHeld: false, aimAngle: 0 }));
+    const tapBullet = sim.projectiles.find((p) => p.owner === "player");
+    expect(tapBullet?.pierceLeft).toBe(0);
+
+    sim.debugClearBullets();
+    sim.player.fireCooldownSec = 0;
+    for (let i = 0; i < 16; i += 1) {
+      sim.step(0.05, idleInput({ fireHeld: true, aimAngle: 0 }));
+    }
+    expect(sim.getWeaponChargeRatio()).toBeCloseTo(1, 3);
+    sim.step(0.016, idleInput({ fireHeld: true, fireReleased: true, aimAngle: 0 }));
+    const chargedBullet = sim.projectiles.find((p) => p.owner === "player");
+    expect(chargedBullet?.pierceLeft).toBeGreaterThanOrEqual(1);
+
+    sim.debugGiveWeapon("railgun");
+    sim.debugGivePassive("alpha-bullets");
+    sim.step(0.016, idleInput());
+    expect(sim.player.activeSynergies).toContain("double-tap-rail");
+    sim.debugSpawnHazard("water", sim.player.x + 80, sim.player.y, 44);
+    sim.player.fireCooldownSec = 0;
+    for (let i = 0; i < 12; i += 1) {
+      sim.step(0.05, idleInput({ fireHeld: true, aimAngle: 0 }));
+    }
+    sim.step(0.016, idleInput({ fireHeld: false, aimAngle: 0 }));
+    for (let i = 0; i < 4; i += 1) {
+      sim.step(0.02, idleInput());
+    }
+    expect(sim.hazards.some((h) => h.kind === "electric-water")).toBe(true);
+
+    // 4. Melee-Deflect: Blasphemy (clears enemy bullets + full-HP sword beam only at full hearts!)
+    sim.debugClearBullets();
+    sim.debugGiveWeapon("blasphemy");
+    sim.player.halfHearts = sim.player.maxHalfHearts;
+    sim.player.fireCooldownSec = 0;
+    sim.projectiles.push({
+      id: 52101,
+      owner: "enemy",
+      x: sim.player.x + 32,
+      y: sim.player.y,
+      vx: -100,
+      vy: 0,
+      radius: 6,
+      damage: 1,
+      knockback: 0,
+      visual: "enemy-red",
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      homingStrength: 0,
+      explosiveRadius: 0,
+      splitOnImpact: false,
+      ageSec: 0,
+      maxAgeSec: 2,
+      alive: true,
+    });
+    const blasEvs = sim.step(0.016, idleInput({ fireHeld: true, aimAngle: 0 }));
+    expect(blasEvs.some((e) => e.type === "melee-swing" && e.deflected)).toBe(true);
+    expect(sim.projectiles.some((p) => p.owner === "enemy")).toBe(false);
+    expect(sim.projectiles.some((p) => p.visual === "player-sword-beam")).toBe(true);
+
+    // Damaged player -> Blasphemy swings WITHOUT firing sword beam
+    sim.debugClearBullets();
+    sim.player.halfHearts = sim.player.maxHalfHearts - 1;
+    sim.player.fireCooldownSec = 0;
+    sim.step(0.016, idleInput({ fireHeld: true, aimAngle: 0 }));
+    expect(sim.projectiles.some((p) => p.visual === "player-sword-beam")).toBe(false);
+
+    // 5. Casey (+2 Curse, chargeable reflect 3x, enemy bowling HOME RUN, big-iron-bat synergy)
+    const curseBeforeCasey = sim.player.curse;
+    sim.debugGiveWeapon("casey");
+    sim.debugGivePassive("heavy-bullets");
+    sim.step(0.016, idleInput());
+    expect(sim.player.curse).toBe(curseBeforeCasey + 2);
+    expect(sim.player.activeSynergies).toContain("big-iron-bat");
+    sim.debugClearBullets();
+    sim.debugSpawnEnemy("bullet-kin", sim.player.x + 42, sim.player.y);
+    sim.debugSpawnEnemy("bullet-kin", sim.player.x + 56, sim.player.y + 4);
+    sim.player.fireCooldownSec = 0;
+    for (let i = 0; i < 10; i += 1) {
+      sim.step(0.05, idleInput({ fireHeld: true, aimAngle: 0 }));
+    }
+    sim.projectiles.push({
+      id: 52102,
+      owner: "enemy",
+      x: sim.player.x + 30,
+      y: sim.player.y,
+      vx: -120,
+      vy: 0,
+      radius: 6,
+      damage: 1,
+      knockback: 0,
+      visual: "enemy-red",
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      homingStrength: 0,
+      explosiveRadius: 0,
+      splitOnImpact: false,
+      ageSec: 0,
+      maxAgeSec: 2,
+      alive: true,
+    });
+    const caseyEvs = sim.step(0.016, idleInput({ fireHeld: false, aimAngle: 0 }));
+    expect(caseyEvs.some((e) => e.type === "melee-swing" && e.deflected)).toBe(true);
+    expect(sim.projectiles.some((p) => p.owner === "player" && p.damage === 30)).toBe(true);
+
+    // 6. Slow-mo Gun Wheel, Quick-Swap, and Drop Gear (Gun, Active, Passive)
+    sim.openGunWheel(true);
+    expect(sim.gunWheel.open).toBe(true);
+    expect(sim.gunWheel.timescale).toBe(GUN_WHEEL_TIMESCALE);
+    const runTimeBefore = sim.runTimeSec;
+    sim.step(0.05, idleInput());
+    expect(sim.runTimeSec - runTimeBefore).toBeCloseTo(0.05 * GUN_WHEEL_TIMESCALE, 5);
+    sim.setGunWheelSelection(0);
+    expect(sim.confirmGunWheelSelection()).toBe(true);
+    expect(sim.gunWheel.open).toBe(false);
+    expect(sim.gunWheel.timescale).toBe(1.0);
+    expect(sim.player.activeWeaponIndex).toBe(0);
+
+    // Quick-Swap toggles back to previous weapon
+    expect(sim.quickSwapWeapon()).toBe(true);
+    expect(sim.getActiveWeaponSlot().gunId).toBe("casey");
+    sim.step(0.016, idleInput({ quickSwapJustPressed: true }));
+    expect(sim.player.activeWeaponIndex).toBe(0);
+
+    // Starter gun cannot be dropped; non-starter Casey drops, removes +2 Curse & re-evaluates synergies
+    expect(sim.dropCurrentGun()).toBe(false);
+    sim.step(0.016, idleInput({ selectWeaponIndex: sim.player.weapons.length - 1 }));
+    expect(sim.getActiveWeaponSlot().gunId).toBe("casey");
+    expect(sim.dropCurrentGun()).toBe(true);
+    expect(sim.player.curse).toBe(curseBeforeCasey);
+    expect(sim.player.activeSynergies).not.toContain("big-iron-bat");
+    expect(room.pickups.some((pk) => pk.kind === "gun-drop" && pk.gunId === "casey")).toBe(true);
+
+    // Drop Active Item preserves charge; Drop Passive rejects starter & master-round, removes heart-holster maxHP
+    sim.debugGiveActiveItem("ice-cube");
+    expect(sim.dropCurrentActive()).toBe(true);
+    expect(
+      room.pickups.some((pk) => pk.kind === "active-drop" && pk.activeItemId === "ice-cube"),
+    ).toBe(true);
+
+    expect(sim.dropPassive("military-training")).toBe(false);
+    sim.debugGivePassive("heart-holster");
+    const maxHpWithHolster = sim.player.maxHalfHearts;
+    expect(sim.dropPassive("heart-holster")).toBe(true);
+    expect(sim.player.maxHalfHearts).toBe(maxHpWithHolster - 2);
+  });
+
+  it("exercises Ice Cube, Double Vision, Elder Blank, Chaff Grenade shop steal, Shock Rifle conduction, and remaining Synergies", () => {
+    const sim = new GungeonSimulation(5204);
+    sim.startRun("pilot", 5204);
+
+    // 1. Ice Cube chills enemies, extinguishes fires, douses burning chest fuses, and accelerates recharge
+    sim.debugSpawnEnemy("bullet-kin", sim.player.x + 80, sim.player.y);
+    sim.debugSpawnHazard("fire", sim.player.x + 40, sim.player.y, 35);
+    const chestWithFuse = sim.debugSpawnMimicChest(sim.player.x + 60, sim.player.y);
+    chestWithFuse.isMimic = false;
+    chestWithFuse.fuseTimerSec = CHEST_FUSE_DURATION_SEC;
+    sim.debugGiveActiveItem("ice-cube");
+    const iceEvs = sim.debugUseActiveItem();
+    expect(iceEvs.some((e) => e.type === "active-item-use" && e.itemId === "ice-cube")).toBe(true);
+    expect(sim.enemies[0]?.chillSec).toBeGreaterThan(0);
+    expect(chestWithFuse.fuseDoused).toBe(true);
+    expect(chestWithFuse.fuseTimerSec).toBe(0);
+    // Passive trickle recharge while Ice Cube active
+    sim.step(0.05, idleInput());
+    expect(sim.getActiveItemSlot()?.chargeCurrent ?? 0).toBeGreaterThan(0);
+
+    // 2. Double Vision doubles projectiles fired
+    sim.debugClearRoom();
+    sim.debugGiveActiveItem("double-vision");
+    sim.debugUseActiveItem();
+    expect(sim.player.doubleVisionSec).toBeGreaterThan(5);
+    sim.step(0.016, idleInput({ fireHeld: true, aimAngle: 0 }));
+    expect(sim.projectiles.filter((p) => p.owner === "player")).toHaveLength(2);
+
+    // 3. Elder Blank grants +2 Curse and unleashes room-wide Blank
+    sim.debugGiveActiveItem("elder-blank");
+    expect(sim.player.curse).toBeGreaterThanOrEqual(2);
+    const elderEvs = sim.debugUseActiveItem();
+    expect(elderEvs.some((e) => e.type === "active-item-use" && e.itemId === "elder-blank")).toBe(
+      true,
+    );
+    expect(elderEvs.some((e) => e.type === "blank-blast")).toBe(true);
+
+    // 4. Chaff Grenade stuns enemies & enables FREE shop steal (+1 Curse) in Bello's Shop!
+    sim.hitstopSec = 0;
+    expect(sim.debugTeleportToKind("shop")).toBe(true);
+    const shop = sim.getCurrentRoom();
+    const keyItem = shop.shopItems.find((i) => i.kind === "key");
+    expect(keyItem).toBeDefined();
+    sim.player.casings = 0;
+    // Replacing Elder Blank removes its +2 Curse cleanly before Chaff steal adds +1 Curse
+    sim.debugGiveActiveItem("chaff-grenade");
+    expect(sim.player.curse).toBe(0);
+    const curseBeforeSteal = sim.player.curse;
+    const chaffEvs = sim.debugUseActiveItem();
+    expect(chaffEvs.some((e) => e.type === "active-item-use" && e.itemId === "chaff-grenade")).toBe(
+      true,
+    );
+    expect(sim.player.chaffStealReady).toBe(true);
+    if (keyItem) {
+      sim.debugSetPlayerPos(keyItem.x, keyItem.y + 18);
+      const stealPrompt = sim.getNearestInteractPrompt();
+      expect(stealPrompt?.label).toContain("STEAL");
+      expect(stealPrompt?.affordable).toBe(true);
+      const stealEvs = sim.step(0.016, idleInput({ interactJustPressed: true }));
+      expect(stealEvs.some((e) => e.type === "shop-buy")).toBe(true);
+      expect(keyItem.purchased).toBe(true);
+      expect(sim.player.casings).toBe(0);
+      expect(sim.player.chaffStealReady).toBe(false);
+      expect(sim.player.curse).toBe(curseBeforeSteal + 1);
+    }
+
+    // 5. Storm Surge (shock-rifle + battery-bullets), Deadeye Six (magnum + scope), Mob Boss (thompson + fat-bullets)
+    sim.startRun("marine", 5204);
+    sim.debugGiveWeapon("shock-rifle");
+    sim.debugGivePassive("battery-bullets");
+    sim.debugGiveWeapon("magnum");
+    sim.debugGivePassive("scope");
+    sim.debugGiveWeapon("thompson");
+    sim.debugGivePassive("fat-bullets");
+    sim.step(0.016, idleInput());
+    expect(sim.player.activeSynergies).toContain("storm-surge");
+    expect(sim.player.activeSynergies).toContain("deadeye-six");
+    expect(sim.player.activeSynergies).toContain("mob-boss");
+
+    // Shock Rifle electrifies Water Goop, chains to adjacent water, and shocks grounded enemies
+    sim.debugSetPlayerPos(300, 280);
+    sim.debugSpawnHazard("water", 360, 280, 42);
+    sim.debugSpawnHazard("water", 425, 280, 42);
+    sim.debugSpawnEnemy("bullet-kin", 425, 280);
+    const shockTarget = sim.enemies[0];
+    const shockPreHp = shockTarget?.hp ?? 0;
+    const shockIdx = sim.player.weapons.findIndex((w) => w.gunId === "shock-rifle");
+    sim.selectWeaponByIndex(shockIdx);
+    sim.player.fireCooldownSec = 0;
+    sim.step(0.016, idleInput({ fireHeld: true, aimAngle: 0 }));
+    for (let i = 0; i < 12; i += 1) {
+      sim.step(0.05, idleInput());
+    }
+    expect(sim.hazards.filter((h) => h.kind === "electric-water").length).toBeGreaterThanOrEqual(2);
+    expect(shockTarget?.hp ?? shockPreHp).toBeLessThan(shockPreHp);
+  });
+
+  it("handles Chest Mimics (Junior II bark + ambush + free loot), burning Chest Fuses, Hollow iceBoxes, Shrines, NPCs, Curse/Jammed, and Breach", () => {
+    // 1. Hunter's Junior II barks specifically at Mimics & Secret Walls, NOT normal chests
+    const sim = new GungeonSimulation(5205);
+    sim.startRun("hunter", 5205);
+    const chestRoom = sim.floor.rooms.find((r) => r.kind === "chest");
+    expect(chestRoom).toBeDefined();
+    if (chestRoom && chestRoom.chests[0]) {
+      chestRoom.chests[0].isMimic = false;
+      chestRoom.secretWall = null;
+      sim.currentRoomId = chestRoom.id;
+      const normalEvents = sim.step(0.016, idleInput());
+      expect(normalEvents.some((e) => e.type === "world-popup" && e.text.includes("MIMIC"))).toBe(
+        false,
+      );
+
+      // Spawn a Mimic chest & teleport into room -> Junior II barks GRRR! (CHEST MIMIC!)
+      sim.debugSpawnMimicChest(chestRoom.width * 0.5 + 80, chestRoom.height * 0.5);
+      sim.debugTeleportToKind("chest");
+      const barkEvs = sim.step(0.016, idleInput());
+      expect(
+        barkEvs.some((e) => e.type === "world-popup" && e.text === "GRRR! (CHEST MIMIC!)"),
+      ).toBe(true);
+
+      // Touching Mimic triggers ambush, locks room, spawns chest-mimic; killing it drops FREE MIMIC LOOT!
+      const mimicChest = chestRoom.chests.find((c) => c.isMimic && !c.mimicRevealed);
+      expect(mimicChest).toBeDefined();
+      if (mimicChest) {
+        sim.debugSetPlayerPos(mimicChest.x + 20, mimicChest.y);
+        const ambushEvs = sim.step(0.016, idleInput());
+        expect(mimicChest.mimicRevealed).toBe(true);
+        expect(chestRoom.locked).toBe(true);
+        expect(ambushEvs.some((e) => e.type === "enemy-vocal" && e.cue === "mimic")).toBe(true);
+        const mimicEnemy = sim.enemies.find((e) => e.kind === "chest-mimic");
+        expect(mimicEnemy).toBeDefined();
+        if (mimicEnemy) {
+          mimicEnemy.hp = 1;
+          sim.debugGiveWeapon("ak-47");
+          sim.debugSetPlayerPos(mimicEnemy.x - 55, mimicEnemy.y);
+          sim.step(0.016, idleInput({ fireHeld: true, aimAngle: 0 }));
+          for (let i = 0; i < 10; i += 1) {
+            sim.step(0.025, idleInput());
+          }
+          expect(mimicEnemy.alive).toBe(false);
+          expect(chestRoom.locked).toBe(false);
+          expect(chestRoom.pickups.some((pk) => pk.kind === "gun-drop")).toBe(true);
+          expect(chestRoom.corpses.length).toBeGreaterThanOrEqual(1);
+        }
+      }
+    }
+
+    // 2. Burning chest fuse ticks down and explodes/shatters chest if not doused
+    const fuseChest = sim.debugSpawnMimicChest(sim.player.x + 120, sim.player.y);
+    fuseChest.isMimic = false;
+    fuseChest.fuseTimerSec = 0.08;
+    sim.step(0.05, idleInput());
+    expect(fuseChest.broken).toBe(false);
+    const boomEvs = sim.step(0.05, idleInput());
+    expect(fuseChest.broken).toBe(true);
+    expect(boomEvs.some((e) => e.type === "world-popup" && e.text === "CHEST EXPLODED!")).toBe(
+      true,
+    );
+
+    // 3. Chamber 4 Hollow iceBoxes impart low-friction inertia when releasing movement
+    sim.debugSetChamber(4);
+    const iceRoom = sim.floor.rooms.find((r) => r.kind === "combat" && r.iceBoxes.length > 0);
+    expect(iceRoom).toBeDefined();
+    if (iceRoom && iceRoom.iceBoxes[0]) {
+      sim.currentRoomId = iceRoom.id;
+      iceRoom.cleared = true;
+      const ice = iceRoom.iceBoxes[0];
+      sim.debugSetPlayerPos(ice.x + 14, ice.y + ice.h * 0.5);
+      for (let i = 0; i < 4; i += 1) {
+        sim.step(0.05, idleInput({ moveX: 1 }));
+      }
+      expect(sim.player.vx).toBeGreaterThan(80);
+      sim.step(0.05, idleInput({ moveX: 0 }));
+      // On ice, velocity decays smoothly instead of snapping straight to 0
+      expect(sim.player.vx).toBeGreaterThan(30);
+    }
+
+    // 4. Shrines: Dice, Angel, and Cleanse
+    const entryRoom = sim.floor.rooms[0];
+    expect(entryRoom).toBeDefined();
+    if (entryRoom) {
+      sim.currentRoomId = entryRoom.id;
+      entryRoom.shrines = [
+        { id: 88001, kind: "dice", x: 300, y: 260, used: false },
+        { id: 88002, kind: "angel", x: 420, y: 260, used: false },
+        { id: 88003, kind: "cleanse", x: 540, y: 260, used: false },
+      ];
+      sim.debugSetPlayerPos(300, 285);
+      const diceEvs = sim.step(0.016, idleInput({ interactJustPressed: true }));
+      expect(diceEvs.some((e) => e.type === "shrine-use" && e.kind === "dice")).toBe(true);
+      expect(entryRoom.shrines[0]?.used).toBe(true);
+
+      const maxHpBeforeAngel = sim.player.maxHalfHearts;
+      const curseBeforeAngel = sim.player.curse;
+      sim.debugSetPlayerPos(420, 285);
+      const angelEvs = sim.step(0.016, idleInput({ interactJustPressed: true }));
+      expect(angelEvs.some((e) => e.type === "shrine-use" && e.kind === "angel")).toBe(true);
+      expect(sim.player.maxHalfHearts).toBe(maxHpBeforeAngel - 2);
+      expect(sim.player.curse).toBe(curseBeforeAngel + 1.5);
+
+      sim.player.casings = 200;
+      sim.debugSetPlayerPos(540, 285);
+      const cleanseEvs = sim.step(0.016, idleInput({ interactJustPressed: true }));
+      expect(cleanseEvs.some((e) => e.type === "shrine-use" && e.kind === "cleanse")).toBe(true);
+      expect(sim.player.curse).toBe(0);
+
+      // 5. NPCs: Sell Creep (interact & drop auto-sell) and Cursula (discounted cursed wares)
+      entryRoom.npcs = [
+        {
+          id: 88010,
+          kind: "sell-creep",
+          x: 340,
+          y: 380,
+          itemsSold: 0,
+          speechText: "",
+          speechTimerSec: 0,
+        },
+      ];
+      sim.debugGiveWeapon("magnum");
+      const casingsBeforeSell = sim.player.casings;
+      sim.debugSetPlayerPos(340, 400);
+      expect(sim.getNearestInteractPrompt()?.kind).toBe("npc-sell");
+      sim.step(0.016, idleInput({ interactJustPressed: true }));
+      expect(sim.player.casings).toBeGreaterThan(casingsBeforeSell);
+      expect(entryRoom.npcs[0]?.itemsSold).toBe(1);
+
+      // Dropping passive near Sell Creep auto-sells for casings!
+      sim.debugGivePassive("scope");
+      const casingsBeforeAuto = sim.player.casings;
+      expect(sim.dropPassive("scope")).toBe(true);
+      expect(sim.player.casings).toBeGreaterThan(casingsBeforeAuto);
+
+      // Cursula NPC room: buying adds +2.5 Curse
+      entryRoom.npcs = [
+        {
+          id: 88011,
+          kind: "cursula",
+          x: 480,
+          y: 200,
+          itemsSold: 0,
+          speechText: "",
+          speechTimerSec: 0,
+        },
+      ];
+      const cursulaRoom = { ...entryRoom, kind: "npc" as const };
+      sim.floor = {
+        ...sim.floor,
+        rooms: sim.floor.rooms.map((r) => (r.id === entryRoom.id ? cursulaRoom : r)),
+      };
+      cursulaRoom.shopItems = [
+        {
+          id: 88012,
+          x: 480,
+          y: 340,
+          kind: "passive",
+          label: "Cursed Bullets",
+          price: 20,
+          passiveId: "cursed-bullets",
+          purchased: false,
+        },
+      ];
+      sim.player.curse = 0;
+      sim.player.casings = 100;
+      sim.debugSetPlayerPos(480, 355);
+      sim.step(0.016, idleInput({ interactJustPressed: true }));
+      expect(cursulaRoom.shopItems[0]?.purchased).toBe(true);
+      expect(sim.player.curse).toBeGreaterThanOrEqual(3.5); // +1 from Cursed Bullets + 2.5 from Cursula!
+    }
+
+    // 6. Jammed enemies: 2.5x HP, full-heart (2 half-heart) contact damage, 2x score/casings, corpses cap
+    sim.startRun("marine", 5205);
+    sim.debugSetCurse(8);
+    expect(sim.player.curse).toBe(8);
+    sim.debugSpawnEnemy("bullet-kin", sim.player.x + 80, sim.player.y, false);
+    sim.debugSpawnEnemy("bullet-kin", sim.player.x + 120, sim.player.y, true);
+    const normalKin = sim.enemies[0];
+    const jammedKin = sim.enemies[1];
+    expect(jammedKin?.maxHp).toBe(Math.round((normalKin?.maxHp ?? 16) * 2.5));
+    sim.player.armor = 0;
+    sim.player.halfHearts = 6;
+    sim.player.invulnSec = 0;
+    if (jammedKin) {
+      sim.debugSetPlayerPos(jammedKin.x, jammedKin.y);
+      sim.step(0.016, idleInput());
+      expect(sim.player.halfHearts).toBe(4); // Jammed deals full-heart (2 half-heart) damage!
+    }
+
+    // Corpse cap check
+    const curRoom = sim.getCurrentRoom();
+    for (let i = 0; i < MAX_ROOM_CORPSES + 4; i += 1) {
+      sim.debugSpawnEnemy("spent", sim.player.x + 60, sim.player.y);
+      const sp = sim.enemies[sim.enemies.length - 1];
+      if (sp) {
+        sp.hp = 1;
+        sim.debugGiveWeapon("ak-47");
+        sim.player.fireCooldownSec = 0;
+        sim.step(0.016, idleInput({ fireHeld: true, aimAngle: 0 }));
+        for (let k = 0; k < 5 && sp.alive; k += 1) {
+          sim.step(0.02, idleInput());
+        }
+      }
+    }
+    expect(curRoom.corpses.length).toBeLessThanOrEqual(MAX_ROOM_CORPSES);
+
+    // 7. Walkable Breach in simulation: switch character, buy Ox & Cadence unlock, enter Keep door
+    sim.resetToBreach();
+    expect(sim.phase).toBe("select");
+    sim.setBreachPosition(310, 395); // Hunter spot
+    const charRes = sim.stepBreach(0.016, 0, 0, true, DEFAULT_GUNGEON_RECORDS);
+    expect(sim.selectedGungeoneer).toBe("hunter");
+    expect(charRes.startedRun).toBe(false);
+
+    sim.setBreachPosition(185, 145); // Ox & Cadence stand
+    const unlockRes = sim.stepBreach(0.016, 0, 0, true, {
+      ...DEFAULT_GUNGEON_RECORDS,
+      hegemonyCredits: 20,
+    });
+    expect(unlockRes.updatedRecords?.unlockedGuns).toContain("casey");
+    expect(sim.unlockedGuns).toContain("casey");
+
+    sim.setBreachPosition(480, 100); // North Keep stairwell
+    const enterRes = sim.stepBreach(
+      0.016,
+      0,
+      -1,
+      false,
+      unlockRes.updatedRecords ?? DEFAULT_GUNGEON_RECORDS,
+    );
+    expect(enterRes.startedRun).toBe(true);
+    expect(sim.phase).toBe("playing");
+    const outcome = sim.getRunOutcome(false);
+    expect(outcome.discoveredGuns).toContain("rusty-sidearm");
+    expect(EMPTY_THROW_CHARGE_SEC).toBe(0.45);
+  });
+
+  it("handles Shelleton skull collapse, closed Lead Maiden ricochet, Lead Maiden arrow redirect, pillar chipping, petrification, debugEnterSecretRoom, and Bello Strike-3 waves", () => {
+    const sim = new GungeonSimulation(5206);
+    sim.startRun("marine", 5206);
+    sim.godMode = true;
+
+    // 1. Shelleton collapses into revivable skull on first lethal hit, then dies on second lethal hit
+    sim.debugGiveWeapon("ak-47");
+    sim.debugSpawnEnemy("shelleton", sim.player.x + 80, sim.player.y);
+    const shelly = sim.enemies[0];
+    expect(shelly).toBeDefined();
+    if (shelly) {
+      shelly.hp = 5;
+      sim.player.fireCooldownSec = 0;
+      const aimShelly = Math.atan2(shelly.y - sim.player.y, shelly.x - sim.player.x);
+      sim.step(0.016, idleInput({ fireHeld: true, fireJustPressed: true, aimAngle: aimShelly }));
+      for (let i = 0; i < 10 && shelly.skullReviveSec <= 0; i += 1) {
+        sim.step(0.02, idleInput());
+      }
+      expect(shelly.alive).toBe(true);
+      expect(shelly.phase).toBe(2);
+      expect(shelly.skullReviveSec).toBeGreaterThan(3);
+
+      // Second lethal hit crushes the skull permanently
+      shelly.hp = 1;
+      sim.player.fireCooldownSec = 0;
+      const aimSkull = Math.atan2(shelly.y - sim.player.y, shelly.x - sim.player.x);
+      sim.step(0.016, idleInput({ fireHeld: true, fireJustPressed: true, aimAngle: aimSkull }));
+      for (let i = 0; i < 10 && shelly.alive; i += 1) {
+        sim.step(0.02, idleInput());
+      }
+      expect(shelly.alive).toBe(false);
+    }
+
+    // 2. Closed Lead Maiden ricochets player bullets without taking damage
+    sim.debugClearRoom();
+    sim.debugSpawnEnemy("lead-maiden", sim.player.x + 80, sim.player.y);
+    const maiden = sim.enemies[0];
+    expect(maiden?.shellClosed).toBe(true);
+    if (maiden) {
+      const preHp = maiden.hp;
+      sim.debugGiveWeapon("ak-47");
+      sim.player.fireCooldownSec = 0;
+      sim.step(0.016, idleInput({ fireHeld: true, aimAngle: 0 }));
+      let sawRicochet = false;
+      for (let i = 0; i < 10; i += 1) {
+        const evs = sim.step(0.02, idleInput());
+        if (evs.some((e) => e.type === "bullet-ricochet")) {
+          sawRicochet = true;
+        }
+      }
+      expect(sawRicochet).toBe(true);
+      expect(maiden.hp).toBe(preHp);
+    }
+
+    // 3. Lead Maiden wall-pause redirect projectile pauses at wall then re-aims at player!
+    sim.debugClearRoom();
+    sim.projectiles.push({
+      id: 52601,
+      owner: "enemy",
+      x: 56,
+      y: 260,
+      vx: -300,
+      vy: 0,
+      radius: 6,
+      damage: 1,
+      knockback: 0,
+      visual: "enemy-magenta",
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      homingStrength: 2,
+      explosiveRadius: 0,
+      splitOnImpact: false,
+      pauseRedirectSec: 0.1,
+      ageSec: 0,
+      maxAgeSec: 3,
+      alive: true,
+    });
+    sim.step(0.05, idleInput()); // hits west wall & pauses
+    expect(sim.projectiles[0]?.vx).toBe(0);
+    sim.step(0.06, idleInput()); // paused
+    sim.step(0.06, idleInput()); // resumes aimed toward player (+x)
+    expect(sim.projectiles[0]?.vx ?? 0).toBeGreaterThan(100);
+
+    // 4. Pillar bullet chipping increments pillarDamage[0] up to tier 3
+    const pillarRoom = sim.floor.rooms.find((r) => r.pillarBoxes.length > 0);
+    expect(pillarRoom).toBeDefined();
+    if (pillarRoom && pillarRoom.pillarBoxes[0]) {
+      sim.currentRoomId = pillarRoom.id;
+      pillarRoom.cleared = true;
+      sim.debugClearRoom();
+      const pil = pillarRoom.pillarBoxes[0];
+      sim.debugSetPlayerPos(pil.x - 36, pil.y + pil.h * 0.5);
+      sim.debugGiveWeapon("ak-47");
+      for (let shot = 0; shot < 4; shot += 1) {
+        sim.player.fireCooldownSec = 0;
+        sim.step(0.016, idleInput({ fireHeld: true, aimAngle: 0 }));
+        for (let k = 0; k < 5; k += 1) {
+          sim.step(0.02, idleInput());
+        }
+      }
+      expect(pillarRoom.pillarDamage[0]).toBe(3);
+    }
+
+    // 5. Petrification freezes player movement until petrifiedSec expires
+    sim.player.petrifiedSec = 0.08;
+    const petX = sim.player.x;
+    sim.step(0.05, idleInput({ moveX: 1 }));
+    expect(sim.player.x).toBe(petX);
+    sim.step(0.05, idleInput({ moveX: 1 }));
+    expect(sim.player.petrifiedSec).toBe(0);
+
+    // 6. debugEnterSecretRoom opens & enters secret room; Bello Strike-3 fires repeated retaliation waves
+    expect(sim.debugEnterSecretRoom()).toBe(true);
+    expect(sim.getCurrentRoom().kind).toBe("secret");
+
+    expect(sim.debugTeleportToKind("shop")).toBe(true);
+    sim.debugTriggerBelloStrike();
+    sim.debugTriggerBelloStrike();
+    sim.debugTriggerBelloStrike();
+    expect(sim.belloShopClosed).toBe(true);
+    sim.debugClearBullets();
+    let sawFollowupWave = false;
+    for (let i = 0; i < 40; i += 1) {
+      const evs = sim.step(0.05, idleInput());
+      if (evs.some((e) => e.type === "enemy-fire")) {
+        sawFollowupWave = true;
+        break;
+      }
+    }
+    expect(sawFollowupWave).toBe(true);
+  });
 });
 
 describe("GungeonAudio", () => {
@@ -3570,19 +4620,19 @@ describe("GungeonAudio", () => {
       await Promise.resolve();
       await Promise.resolve();
 
-      // Scheduler starts, SoundBank master bus ramps muted, and lazy fallback bus initializes muted/shop-filtered
+      // Scheduler starts, sfxBank + lazy music bank + lazy fallback master bus attach muted & shop-filtered
       expect(setIntervalSpy).toHaveBeenCalledTimes(1);
       expect(destinationGainParams[0]?.linearRampToValueAtTime).toHaveBeenCalledWith(0, 5.03);
-      expect(destinationGainParams).toHaveLength(2);
-      expect(destinationGainParams[1]?.value).toBe(0.0001);
+      expect(destinationGainParams).toHaveLength(3);
+      expect(destinationGainParams[2]?.value).toBe(0.0001);
       expect(filterFreqParam.value).toBe(720);
 
-      // Unmute and change mood while running: both master buses and the active fallback filter ramp smoothly
+      // Unmute and change mood while running: master buses and active fallback filter ramp smoothly
       audio.setMuted(false);
       audio.setMood("boss");
       expect(destinationGainParams[0]?.linearRampToValueAtTime).toHaveBeenCalledWith(1, 5.03);
-      expect(destinationGainParams[1]?.linearRampToValueAtTime).toHaveBeenCalledWith(1, 5.04);
-      expect(filterFreqParam.linearRampToValueAtTime).toHaveBeenCalledWith(5200, 5.18);
+      expect(destinationGainParams[2]?.linearRampToValueAtTime).toHaveBeenCalledWith(1, 5.04);
+      expect(filterFreqParam.linearRampToValueAtTime).toHaveBeenCalledWith(5200, 5.16);
 
       // At the exact same currentTime (5): previously suppressed rate-limited SFX must play immediately
       const beforeRunningSfx = oscillatorsCreated;
@@ -3594,5 +4644,951 @@ describe("GungeonAudio", () => {
       audio.dispose();
       setIntervalSpy.mockRestore();
     }
+  });
+
+  it("supports 5 Chamber moods, combat intensity, slow-mo filter, UI foley, beam/fire loops, all new SFX events, and 3-track LRU eviction", () => {
+    const mock = createMockAudioContext({ state: "running", withFilter: true });
+    const audio = new GungeonAudio(() => mock.ctx);
+
+    try {
+      audio.unlock();
+      audio.startMusic();
+      expect(audio.totalClipCount).toBeGreaterThanOrEqual(90);
+
+      // Cycle through all 5 Chamber moods + Breach + Title + Boss + Dragun + Silent (exercises 3-track LRU cache eviction!)
+      for (const chamber of [1, 2, 3, 4, 5] as const) {
+        audio.setChamber(chamber);
+        audio.setMood(`chamber-${String(chamber)}` as Parameters<GungeonAudio["setMood"]>[0]);
+      }
+      audio.setMood("title");
+      audio.setMood("breach");
+      audio.setMood("dungeon");
+      audio.setChamber(4);
+      audio.setMood("dragun");
+      audio.setMood("silent");
+      audio.setMood("dungeon");
+
+      // Combat intensity, slow-mo, floor surface, beam loops, fire loop
+      audio.setCombatIntensity(true);
+      audio.setSlowMo(true);
+      audio.setSlowMo(false);
+      audio.setCombatIntensity(false);
+      audio.setSurface("wood");
+      audio.syncBeamLoop("fire");
+      audio.syncBeamLoop("energy");
+      audio.syncBeamLoop("water");
+      audio.syncBeamLoop(null);
+      audio.syncFireLoop(true);
+      audio.syncFireLoop(false);
+
+      // UI foley methods
+      const oscBeforeUi = mock.oscillatorsCreated;
+      audio.playUiHover();
+      audio.playUiConfirm();
+      audio.playUiCancel();
+      audio.playPageTurn();
+      audio.playUiFoley("wheel-open");
+      expect(mock.oscillatorsCreated).toBeGreaterThanOrEqual(oscBeforeUi + 5);
+
+      // Exercise all new weapon, reload, active, enemy vocal, boss cue, and prop events
+      const newEvents: readonly SimEvent[] = [
+        { type: "gun-fire", gunId: "rusty-sidearm", x: 100, y: 0, shake: 1 },
+        { type: "gun-fire", gunId: "budget-revolver", x: 100, y: 0, shake: 1 },
+        { type: "gun-fire", gunId: "magnum", x: 100, y: 0, shake: 3 },
+        { type: "gun-fire", gunId: "shotgun-full", x: 100, y: 0, shake: 4 },
+        { type: "gun-fire", gunId: "ak-47", x: 100, y: 0, shake: 2 },
+        { type: "gun-fire", gunId: "thompson", x: 100, y: 0, shake: 2 },
+        { type: "gun-fire", gunId: "sniper-rifle", x: 100, y: 0, shake: 6 },
+        { type: "gun-fire", gunId: "rogue-special", x: 100, y: 0, shake: 1 },
+        { type: "gun-fire", gunId: "megahand", x: 100, y: 0, shake: 4 },
+        { type: "gun-fire", gunId: "railgun", x: 100, y: 0, shake: 8 },
+        { type: "gun-fire", gunId: "scrambler", x: 100, y: 0, shake: 4 },
+        { type: "gun-fire", gunId: "shock-rifle", x: 100, y: 0, shake: 2 },
+        { type: "gun-fire", gunId: "blasphemy", x: 100, y: 0, shake: 2 },
+        { type: "gun-fire", gunId: "demon-head", x: 100, y: 0, shake: 1 },
+        { type: "gun-fire", gunId: "proton-backpack", x: 100, y: 0, shake: 1 },
+        { type: "gun-fire", gunId: "mega-douser", x: 100, y: 0, shake: 1 },
+        { type: "gun-throw", gunId: "crossbow", x: 100, y: 0 },
+        { type: "melee-swing", gunId: "casey", x: 100, y: 0, aimAngle: 0, deflected: true },
+        { type: "dry-fire", x: 100, y: 0 },
+        { type: "weapon-swap", gunId: "ak-47" },
+        { type: "reload-start", reloadClass: "revolver" },
+        { type: "reload-start", reloadClass: "shotgun" },
+        { type: "reload-start", reloadClass: "energy" },
+        { type: "reload-start", reloadClass: "crossbow" },
+        { type: "reload-complete", reloadClass: "shotgun" },
+        { type: "footstep", x: 100, y: 0 },
+        { type: "table-slide", x: 100, y: 0 },
+        { type: "pit-fall", x: 100, y: 0 },
+        { type: "burn-extinguish", x: 100, y: 0 },
+        { type: "active-item-use", itemId: "supply-drop", x: 0, y: 0 },
+        { type: "active-item-use", itemId: "trusty-lockpicks", x: 0, y: 0 },
+        { type: "active-item-use", itemId: "molotov", x: 0, y: 0 },
+        { type: "active-item-use", itemId: "medkit", x: 0, y: 0 },
+        { type: "active-item-use", itemId: "potion-of-lead-skin", x: 0, y: 0 },
+        { type: "active-item-use", itemId: "bomb", x: 0, y: 0 },
+        { type: "active-item-use", itemId: "ice-cube", x: 0, y: 0 },
+        { type: "active-item-use", itemId: "double-vision", x: 0, y: 0 },
+        { type: "active-item-use", itemId: "elder-blank", x: 0, y: 0 },
+        { type: "active-item-use", itemId: "chaff-grenade", x: 0, y: 0 },
+        { type: "active-result", itemId: "trusty-lockpicks", result: "success", x: 0, y: 0 },
+        { type: "active-result", itemId: "trusty-lockpicks", result: "jam", x: 0, y: 0 },
+        { type: "active-result", itemId: "potion-of-lead-skin", result: "reflect", x: 0, y: 0 },
+        { type: "enemy-fire", x: 0, y: 0, aimAngle: 0 },
+        { type: "enemy-vocal", cue: "kin", x: 0, y: 0 },
+        { type: "enemy-vocal", cue: "shotgun", x: 0, y: 0 },
+        { type: "enemy-vocal", cue: "blob", x: 0, y: 0 },
+        { type: "enemy-vocal", cue: "book", x: 0, y: 0 },
+        { type: "enemy-vocal", cue: "bat", x: 0, y: 0 },
+        { type: "enemy-vocal", cue: "sniper-lock", x: 0, y: 0 },
+        { type: "enemy-vocal", cue: "mimic", x: 0, y: 0 },
+        { type: "boss-cue", cue: "king-laugh", x: 0, y: 0 },
+        { type: "boss-cue", cue: "twins-whistle", x: 0, y: 0 },
+        { type: "boss-cue", cue: "twins-rage", x: 0, y: 0 },
+        { type: "boss-cue", cue: "gull-squawk", x: 0, y: 0 },
+        { type: "boss-cue", cue: "gull-spinup", x: 0, y: 0 },
+        { type: "boss-cue", cue: "beholster-beam", x: 0, y: 0 },
+        { type: "boss-cue", cue: "gorgun-shriek", x: 0, y: 0 },
+        { type: "boss-cue", cue: "dragun-roar", x: 0, y: 0 },
+        { type: "player-hit", x: 0, y: 0, armorBroken: true },
+        { type: "bello-speak", text: "hi", angry: false },
+        { type: "bello-speak", text: "grr", angry: true },
+        { type: "shop-error", x: 0, y: 0 },
+        { type: "bullet-ricochet", x: 0, y: 0 },
+        { type: "pillar-chip", x: 0, y: 0 },
+        { type: "pot-shatter", x: 0, y: 0 },
+        { type: "goop-splash", kind: "water", x: 0, y: 0 },
+        { type: "goop-splash", kind: "poison", x: 0, y: 0 },
+        { type: "heart-dispenser-use", x: 0, y: 0 },
+        { type: "shrine-use", kind: "dice", x: 0, y: 0 },
+        { type: "door-open" },
+        { type: "teleporter-warp", x: 0, y: 0 },
+        { type: "secret-open", x: 0, y: 0 },
+        { type: "synergy-unlock", synergyId: "kalibers-grip", name: "Kaliber's Grip" },
+        { type: "pickup", kind: "casing", x: 0, y: 0 },
+        { type: "pickup", kind: "heart-full", x: 0, y: 0 },
+        { type: "pickup", kind: "ammo-box", x: 0, y: 0 },
+        { type: "pickup", kind: "armor", x: 0, y: 0 },
+        { type: "pickup", kind: "blank", x: 0, y: 0 },
+        { type: "pickup", kind: "master-round", x: 0, y: 0 },
+        { type: "pickup", kind: "gun-drop", x: 0, y: 0 },
+        { type: "pickup", kind: "junk", x: 0, y: 0 },
+        { type: "mag-eject", kind: "brass", x: 0, y: 0, facingX: 1 },
+      ];
+      audio.setListenerX(50);
+      audio.playEvents(newEvents);
+      audio.playStinger("death");
+      expect(mock.oscillatorsCreated).toBeGreaterThan(oscBeforeUi + 50);
+      expect(mock.closeSpy).not.toHaveBeenCalled();
+    } finally {
+      audio.dispose();
+    }
+    expect(mock.closeSpy).not.toHaveBeenCalled();
+  });
+
+  it("preserves exact gun ammo across drop and empty-throw re-pickup (no infinite ammo exploit)", () => {
+    const sim = new GungeonSimulation(6101);
+    sim.startRun("marine", 6101);
+    const room = sim.getCurrentRoom();
+
+    // 1. Dropping a depleted finite-ammo gun preserves exact clip & reserve on re-pickup
+    sim.debugGiveWeapon("rpg-launcher");
+    const rpgSlot = sim.getActiveWeaponSlot();
+    expect(rpgSlot.gunId).toBe("rpg-launcher");
+    rpgSlot.clip = 0;
+    rpgSlot.reserve = 3;
+
+    expect(sim.dropCurrentGun()).toBe(true);
+    const rpgPickup = room.pickups.find(
+      (pk) => !pk.collected && pk.kind === "gun-drop" && pk.gunId === "rpg-launcher",
+    );
+    expect(rpgPickup).toBeDefined();
+    expect(rpgPickup?.gunClip).toBe(0);
+    expect(rpgPickup?.gunReserve).toBe(3);
+
+    if (rpgPickup) {
+      sim.debugSetPlayerPos(rpgPickup.x, rpgPickup.y);
+      sim.step(0.016, idleInput({ interactJustPressed: true }));
+      expect(rpgPickup.collected).toBe(true);
+    }
+    const repickedRpg = sim.player.weapons.find((w) => w.gunId === "rpg-launcher");
+    expect(repickedRpg?.clip).toBe(0);
+    expect(repickedRpg?.reserve).toBe(3);
+
+    // 2. Empty-throwing a gun lands a 0/0 gun-drop pickup that stays empty on re-pickup
+    sim.debugGiveWeapon("crossbow");
+    const xbowSlot = sim.getActiveWeaponSlot();
+    expect(xbowSlot.gunId).toBe("crossbow");
+    xbowSlot.clip = 0;
+    xbowSlot.reserve = 0;
+
+    for (let i = 0; i < 12; i += 1) {
+      sim.step(0.05, idleInput({ fireHeld: true, aimAngle: 0 }));
+      if (sim.projectiles.some((pr) => pr.thrownGunId === "crossbow")) {
+        break;
+      }
+    }
+    expect(sim.projectiles.some((pr) => pr.thrownGunId === "crossbow")).toBe(true);
+    for (let i = 0; i < 20; i += 1) {
+      sim.step(0.05, idleInput());
+      if (room.pickups.some((pk) => !pk.collected && pk.gunId === "crossbow")) {
+        break;
+      }
+    }
+    const thrownPickup = room.pickups.find(
+      (pk) => !pk.collected && pk.kind === "gun-drop" && pk.gunId === "crossbow",
+    );
+    expect(thrownPickup).toBeDefined();
+    expect(thrownPickup?.gunClip).toBe(0);
+    expect(thrownPickup?.gunReserve).toBe(0);
+
+    if (thrownPickup) {
+      sim.debugSetPlayerPos(thrownPickup.x, thrownPickup.y);
+      sim.step(0.016, idleInput({ interactJustPressed: true }));
+      expect(thrownPickup.collected).toBe(true);
+    }
+    const repickedXbow = sim.player.weapons.find((w) => w.gunId === "crossbow");
+    expect(repickedXbow?.clip).toBe(0);
+    expect(repickedXbow?.reserve).toBe(0);
+  });
+
+  it("prevents infinite armor and infinite healing when dropping and re-picking passives", () => {
+    const sim = new GungeonSimulation(6102);
+    sim.startRun("marine", 6102);
+    const room = sim.getCurrentRoom();
+
+    // 1. Armor Vest grants +2 armor once; drop + re-pick restores passive without extra armor
+    const armorBefore = sim.player.armor;
+    sim.debugGivePassive("armor-vest");
+    expect(sim.player.armor).toBe(armorBefore + 2);
+    expect(sim.dropPassive("armor-vest")).toBe(true);
+    const armorPickup = room.pickups.find(
+      (pk) => !pk.collected && pk.kind === "passive-drop" && pk.passiveId === "armor-vest",
+    );
+    expect(armorPickup?.bonusConsumed).toBe(true);
+    if (armorPickup) {
+      sim.debugSetPlayerPos(armorPickup.x, armorPickup.y);
+      sim.step(0.016, idleInput({ interactJustPressed: true }));
+      expect(armorPickup.collected).toBe(true);
+    }
+    expect(sim.player.passives).toContain("armor-vest");
+    expect(sim.player.armor).toBe(armorBefore + 2);
+
+    // 2. Heart Holster drop + re-pick restores maxHalfHearts without healing halfHearts
+    const maxHpStart = sim.player.maxHalfHearts;
+    sim.debugGivePassive("heart-holster");
+    expect(sim.player.maxHalfHearts).toBe(maxHpStart + 2);
+    expect(sim.dropPassive("heart-holster")).toBe(true);
+    expect(sim.player.maxHalfHearts).toBe(maxHpStart);
+    sim.player.halfHearts = 2;
+
+    const holsterPickup = room.pickups.find(
+      (pk) => !pk.collected && pk.kind === "passive-drop" && pk.passiveId === "heart-holster",
+    );
+    expect(holsterPickup?.bonusConsumed).toBe(true);
+    if (holsterPickup) {
+      sim.debugSetPlayerPos(holsterPickup.x, holsterPickup.y);
+      sim.step(0.016, idleInput({ interactJustPressed: true }));
+      expect(holsterPickup.collected).toBe(true);
+    }
+    expect(sim.player.passives).toContain("heart-holster");
+    expect(sim.player.maxHalfHearts).toBe(maxHpStart + 2);
+    expect(sim.player.halfHearts).toBe(2);
+
+    // 3. Dropped master-round with bonusConsumed restores maxHalfHearts without free healing,
+    //    while a fresh master-round still grants both maxHalfHearts and +2 halfHearts
+    const maxBeforeConsumedMr = sim.player.maxHalfHearts;
+    room.pickups.push({
+      id: 99001,
+      kind: "master-round",
+      x: sim.player.x,
+      y: sim.player.y,
+      vx: 0,
+      vy: 0,
+      value: 1,
+      bonusConsumed: true,
+      collected: false,
+      magnetized: false,
+      ageSec: 0,
+    });
+    sim.step(0.016, idleInput());
+    expect(sim.player.maxHalfHearts).toBe(maxBeforeConsumedMr + 2);
+    expect(sim.player.halfHearts).toBe(2);
+
+    room.pickups.push({
+      id: 99002,
+      kind: "master-round",
+      x: sim.player.x,
+      y: sim.player.y,
+      vx: 0,
+      vy: 0,
+      value: 1,
+      collected: false,
+      magnetized: false,
+      ageSec: 0,
+    });
+    sim.step(0.016, idleInput());
+    expect(sim.player.maxHalfHearts).toBe(maxBeforeConsumedMr + 4);
+    expect(sim.player.halfHearts).toBe(4);
+
+    // 4. Starting a fresh run clears consumedPassiveBonuses so armor-vest grants +2 again
+    sim.startRun("marine", 6103);
+    const freshArmor = sim.player.armor;
+    sim.debugGivePassive("armor-vest");
+    expect(sim.player.armor).toBe(freshArmor + 2);
+  });
+
+  it("applies 0.45x enemy and enemy-projectile time-slow during Table Tech Sight", () => {
+    const sim = new GungeonSimulation(6104);
+    sim.startRun("marine", 6104);
+    const tableRoom = sim.floor.rooms.find((r) => r.kind === "combat" && r.tables.length > 0);
+    expect(tableRoom).toBeDefined();
+    if (!tableRoom) {
+      return;
+    }
+    sim.currentRoomId = tableRoom.id;
+    sim.debugClearRoom();
+    sim.debugGivePassive("table-tech-sight");
+
+    const table = tableRoom.tables[0];
+    expect(table).toBeDefined();
+    if (!table) {
+      return;
+    }
+    table.flipped = false;
+    table.broken = false;
+
+    sim.debugSetPlayerPos(table.x, table.y + 38);
+    sim.debugSpawnEnemy("bullet-kin", table.x + 220, table.y);
+    const kin = sim.enemies[0];
+    expect(kin).toBeDefined();
+    if (!kin) {
+      return;
+    }
+    kin.attackCooldown = 2.0;
+
+    // Flip table -> activates ~1.5s slow-mo
+    sim.step(0.016, idleInput({ interactJustPressed: true }));
+    expect(table.flipped).toBe(true);
+    expect(sim.tableSightSlowSec).toBeCloseTo(1.5 - 0.016, 3);
+
+    // Inject an enemy bullet and a player bullet outside the flip clear radius
+    const enemyBulletX0 = table.x + 220;
+    const playerBulletX0 = table.x + 150;
+    sim.projectiles.push(
+      {
+        id: 99101,
+        owner: "enemy",
+        x: enemyBulletX0,
+        y: table.y,
+        vx: 200,
+        vy: 0,
+        radius: 6,
+        damage: 1,
+        knockback: 0,
+        visual: "enemy-red",
+        pierceLeft: 0,
+        bouncesLeft: 0,
+        homingStrength: 0,
+        explosiveRadius: 0,
+        splitOnImpact: false,
+        ageSec: 0,
+        maxAgeSec: 4,
+        alive: true,
+      },
+      {
+        id: 99102,
+        owner: "player",
+        x: playerBulletX0,
+        y: table.y + 60,
+        vx: 200,
+        vy: 0,
+        radius: 5,
+        damage: 5,
+        knockback: 0,
+        visual: "player-brass",
+        pierceLeft: 0,
+        bouncesLeft: 0,
+        homingStrength: 0,
+        explosiveRadius: 0,
+        splitOnImpact: false,
+        ageSec: 0,
+        maxAgeSec: 4,
+        alive: true,
+      },
+    );
+
+    const enemyTimerBefore = kin.stateTimer;
+    const dt = 0.05;
+    sim.step(dt, idleInput());
+    const enemyBullet = sim.projectiles.find((pr) => pr.id === 99101);
+    const playerBullet = sim.projectiles.find((pr) => pr.id === 99102);
+    expect(enemyBullet).toBeDefined();
+    expect(playerBullet).toBeDefined();
+    expect((enemyBullet?.x ?? 0) - enemyBulletX0).toBeCloseTo(200 * dt * 0.45, 3);
+    expect((playerBullet?.x ?? 0) - playerBulletX0).toBeCloseTo(200 * dt, 3);
+    expect(kin.stateTimer - enemyTimerBefore).toBeCloseTo(dt * 0.45, 3);
+
+    // After 1.5s elapses, slow-mo expires and enemy projectiles resume 1.0x speed
+    for (let i = 0; i < 32; i += 1) {
+      sim.step(0.05, idleInput());
+    }
+    expect(sim.tableSightSlowSec).toBe(0);
+    sim.projectiles.push({
+      id: 99103,
+      owner: "enemy",
+      x: table.x + 160,
+      y: table.y,
+      vx: 200,
+      vy: 0,
+      radius: 6,
+      damage: 1,
+      knockback: 0,
+      visual: "enemy-red",
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      homingStrength: 0,
+      explosiveRadius: 0,
+      splitOnImpact: false,
+      ageSec: 0,
+      maxAgeSec: 4,
+      alive: true,
+    });
+    sim.step(dt, idleInput());
+    const normalBullet = sim.projectiles.find((pr) => pr.id === 99103);
+    expect((normalBullet?.x ?? 0) - (table.x + 160)).toBeCloseTo(200 * dt, 3);
+  });
+
+  it("locks enemy aimAngle during the final 0.15s of telegraph windup and grants pitfall contact immunity", () => {
+    const sim = new GungeonSimulation(6105);
+    sim.startRun("marine", 6105);
+    sim.debugClearRoom();
+
+    // 1. Telegraph aim lock during final 0.15s so players can dodge-read attacks
+    sim.debugSpawnEnemy("bullet-kin", 480, 280);
+    const kin = sim.enemies[0];
+    expect(kin).toBeDefined();
+    if (!kin) {
+      return;
+    }
+    // Player east of enemy while telegraph > 0.15s -> enemy tracks east (~0 rad)
+    sim.debugSetPlayerPos(620, 280);
+    kin.telegraphSec = 0.25;
+    kin.telegraphDurationSec = 0.35;
+    sim.step(0.05, idleInput());
+    expect(Math.abs(kin.aimAngle)).toBeLessThan(0.1);
+
+    // Enter final 0.15s lock window (telegraphSec = 0.12) with locked angle ~0 rad, then move player directly west
+    kin.telegraphSec = 0.12;
+    const lockedAngle = kin.aimAngle;
+    sim.debugSetPlayerPos(300, 280);
+    sim.step(0.05, idleInput());
+    expect(kin.aimAngle).toBeCloseTo(lockedAngle, 5);
+
+    // Finish telegraph -> bullet must fire along locked angle (east, vx > 0), NOT west toward player!
+    sim.step(0.05, idleInput());
+    sim.step(0.05, idleInput());
+    const shot = sim.projectiles.find((pr) => pr.owner === "enemy");
+    expect(shot).toBeDefined();
+    expect(shot?.vx ?? 0).toBeGreaterThan(100);
+
+    // 2. Flying enemy overlapping player mid-pitfall inflicts NO contact damage
+    sim.debugClearRoom();
+    sim.player.armor = 0;
+    sim.player.invulnSec = 0;
+    sim.player.halfHearts = 6;
+    sim.player.pitFallSec = 0.25;
+    sim.debugSpawnEnemy("bullet-bat", sim.player.x, sim.player.y);
+    const bat = sim.enemies[0];
+    expect(bat).toBeDefined();
+    if (bat) {
+      bat.x = sim.player.x;
+      bat.y = sim.player.y;
+    }
+    sim.step(0.05, idleInput());
+    expect(sim.player.pitFallSec).toBeGreaterThan(0);
+    expect(sim.player.halfHearts).toBe(6);
+  });
+
+  it("C-01: routes burn, poison, and electric-water DoT through damageEnemy() (armored shells, airborne, Shelleton skull, active recharge)", () => {
+    const sim = new GungeonSimulation(7101);
+    sim.startRun("marine", 7101);
+    sim.debugClearRoom();
+    sim.debugGiveActiveItem("molotov");
+    const activeSlot = sim.getActiveItemSlot();
+    expect(activeSlot).not.toBeNull();
+    if (activeSlot) {
+      activeSlot.chargeCurrent = 0;
+    }
+
+    // 1. Armored High Dragun Phase 2 bullet-curtain (shellClosed = true) takes ZERO burn/poison/electric-water damage
+    expect(sim.debugTeleportToKind("boss")).toBe(true);
+    sim.debugClearRoom();
+    sim.debugSpawnBoss("high-dragun");
+    const dragun = sim.enemies.find((e) => e.kind === "high-dragun");
+    expect(dragun).toBeDefined();
+    if (!dragun) return;
+    dragun.phase = 2;
+    dragun.shellClosed = true;
+    dragun.dodgeRollSec = 4.0;
+    dragun.hp = 2;
+    dragun.burnSec = 3.0;
+    dragun.poisonSec = 3.0;
+    sim.hazards.push({
+      id: 710101,
+      kind: "electric-water",
+      x: dragun.x,
+      y: dragun.y,
+      radius: 60,
+      timerSec: 0,
+      durationSec: 3,
+      alive: true,
+    });
+    const evArmored = sim.step(0.5, idleInput());
+    expect(dragun.alive).toBe(true);
+    expect(dragun.hp).toBe(2);
+    expect(evArmored.some((e) => e.type === "bullet-ricochet")).toBe(false);
+
+    // 2. Airborne enemy takes ZERO burn/poison/electric-water damage
+    sim.debugClearRoom();
+    sim.debugSpawnEnemy("bullet-kin", 400, 260);
+    const airborneKin = sim.enemies[0];
+    expect(airborneKin).toBeDefined();
+    if (!airborneKin) return;
+    airborneKin.airborneSec = 1.0;
+    airborneKin.hp = 1;
+    airborneKin.burnSec = 2.0;
+    airborneKin.poisonSec = 2.0;
+    sim.hazards.push({
+      id: 710102,
+      kind: "electric-water",
+      x: airborneKin.x,
+      y: airborneKin.y,
+      radius: 40,
+      timerSec: 0,
+      durationSec: 3,
+      alive: true,
+    });
+    sim.step(0.25, idleInput());
+    expect(airborneKin.alive).toBe(true);
+    expect(airborneKin.hp).toBe(1);
+
+    // 3. Shelleton Phase 1 hitting 0 HP from Burn DoT enters Phase 2 skull revive instead of dying outright
+    sim.debugClearRoom();
+    sim.debugSpawnEnemy("shelleton", 420, 280);
+    const shelleton = sim.enemies[0];
+    expect(shelleton).toBeDefined();
+    if (!shelleton) return;
+    shelleton.phase = 1;
+    shelleton.skullReviveSec = 0;
+    shelleton.hp = 0.2;
+    shelleton.burnSec = 2.0;
+    const chargeBefore = activeSlot?.chargeCurrent ?? 0;
+    const evSkull = sim.step(0.05, idleInput());
+    expect(shelleton.alive).toBe(true);
+    expect(shelleton.phase).toBe(2);
+    expect(shelleton.skullReviveSec).toBeGreaterThan(0);
+    expect(evSkull.some((e) => e.type === "world-popup" && e.text === "CRUSH THE SKULL!")).toBe(
+      true,
+    );
+    expect((activeSlot?.chargeCurrent ?? 0) > chargeBefore).toBe(true);
+
+    // 4. Closed-shell Lead Maiden is immune to electric-water DoT
+    sim.debugClearRoom();
+    sim.debugSpawnEnemy("lead-maiden", 440, 280);
+    const maiden = sim.enemies[0];
+    expect(maiden).toBeDefined();
+    if (!maiden) return;
+    maiden.shellClosed = true;
+    maiden.hp = 2;
+    sim.hazards.push({
+      id: 710103,
+      kind: "electric-water",
+      x: maiden.x,
+      y: maiden.y,
+      radius: 50,
+      timerSec: 0,
+      durationSec: 3,
+      alive: true,
+    });
+    sim.step(0.25, idleInput());
+    expect(maiden.alive).toBe(true);
+    expect(maiden.hp).toBe(2);
+  });
+
+  it("C-02: clears remaining boss minions and summonSigils on final boss death so boss rooms never softlock", () => {
+    const sim = new GungeonSimulation(7102);
+    sim.startRun("marine", 7102);
+    expect(sim.debugTeleportToKind("boss")).toBe(true);
+
+    // 1. High Dragun death eliminates lingering dragun-knife wall turrets and unlocks room
+    sim.debugClearRoom();
+    const bossRoom = sim.getCurrentRoom();
+    bossRoom.locked = true;
+    bossRoom.cleared = false;
+    bossRoom.enemiesSpawned = true;
+    sim.debugSpawnBoss("high-dragun");
+    sim.debugSpawnEnemy("dragun-knife", 90, 260);
+    sim.debugSpawnEnemy("dragun-knife", bossRoom.width - 90, 260);
+    const dragun = sim.enemies.find((e) => e.kind === "high-dragun");
+    expect(dragun).toBeDefined();
+    if (!dragun) return;
+    dragun.phase = 2;
+    dragun.shellClosed = false;
+    dragun.heartExposedSec = 5;
+    dragun.hp = 1;
+    sim.debugGiveWeapon("ak-47");
+    sim.player.fireCooldownSec = 0;
+    sim.debugSetPlayerPos(dragun.x, dragun.y + 60);
+    const aimUp = Math.atan2(dragun.y - sim.player.y, dragun.x - sim.player.x);
+    let sawBossDefeated = false;
+    for (let i = 0; i < 20; i += 1) {
+      const ev = sim.step(
+        0.02,
+        idleInput({ fireHeld: i === 0, fireJustPressed: i === 0, aimAngle: aimUp }),
+      );
+      if (ev.some((e) => e.type === "boss-defeated")) {
+        sawBossDefeated = true;
+        break;
+      }
+    }
+    expect(sawBossDefeated).toBe(true);
+    expect(bossRoom.cleared).toBe(true);
+    expect(bossRoom.locked).toBe(false);
+    expect(sim.enemies.filter((e) => e.alive)).toHaveLength(0);
+
+    // 2. Final Trigger Twin death clears summoned bullet-kin and pending summonSigils
+    sim.startRun("marine", 71022);
+    expect(sim.debugTeleportToKind("boss")).toBe(true);
+    const twinsRoom = sim.getCurrentRoom();
+    sim.debugClearRoom();
+    twinsRoom.locked = true;
+    twinsRoom.cleared = false;
+    twinsRoom.enemiesSpawned = true;
+    sim.debugSpawnBoss("trigger-twins");
+    const smiley = sim.enemies.find((e) => e.kind === "trigger-smiley");
+    const shades = sim.enemies.find((e) => e.kind === "trigger-shades");
+    expect(smiley).toBeDefined();
+    expect(shades).toBeDefined();
+    if (!smiley || !shades) return;
+    smiley.alive = false;
+    smiley.hp = 0;
+    shades.enraged = true;
+    shades.hp = 1;
+    sim.debugSpawnEnemy("bullet-kin", 240, 240);
+    sim.summonSigils.push({
+      id: 710201,
+      kind: "bullet-kin",
+      x: 300,
+      y: 260,
+      timerSec: 0,
+      durationSec: 1.0,
+      alive: true,
+    });
+    sim.debugGiveWeapon("ak-47");
+    sim.debugSetPlayerPos(shades.x, shades.y + 52);
+    sim.hitstopSec = 0;
+    sim.player.fireCooldownSec = 0;
+    const aimTwin = Math.atan2(shades.y - sim.player.y, shades.x - sim.player.x);
+    let sawTwinsCleared = false;
+    for (let i = 0; i < 20; i += 1) {
+      const ev = sim.step(
+        0.02,
+        idleInput({ fireHeld: i === 0, fireJustPressed: i === 0, aimAngle: aimTwin }),
+      );
+      if (ev.some((e) => e.type === "boss-defeated")) {
+        sawTwinsCleared = true;
+        break;
+      }
+    }
+    expect(sawTwinsCleared).toBe(true);
+    expect(sim.summonSigils).toHaveLength(0);
+    expect(twinsRoom.cleared).toBe(true);
+    expect(sim.enemies.filter((e) => e.alive)).toHaveLength(0);
+  });
+
+  it("C-03: Casey melee swing reflects all incoming enemy bullets in arc safely at MAX_ACTIVE_PROJECTILES cap", () => {
+    const sim = new GungeonSimulation(7103);
+    sim.startRun("marine", 7103);
+    sim.debugClearRoom();
+    sim.debugGiveWeapon("casey");
+    const p = sim.player;
+    p.aimAngle = 0;
+    p.fireCooldownSec = 0;
+
+    // Fill projectiles up to MAX_ACTIVE_PROJECTILES: 182 distant enemy bullets + 10 enemy bullets directly in front of Casey
+    const inArcCount = 10;
+    const distantCount = MAX_ACTIVE_PROJECTILES - inArcCount;
+    for (let i = 0; i < distantCount; i += 1) {
+      sim.projectiles.push({
+        id: 710300 + i,
+        owner: "enemy",
+        x: p.x - 160,
+        y: p.y + (i % 5) * 4,
+        vx: -10,
+        vy: 0,
+        radius: 5,
+        damage: 1,
+        knockback: 0,
+        visual: "enemy-red",
+        pierceLeft: 0,
+        bouncesLeft: 0,
+        homingStrength: 0,
+        explosiveRadius: 0,
+        splitOnImpact: false,
+        ageSec: 0,
+        maxAgeSec: 5,
+        alive: true,
+      });
+    }
+    for (let i = 0; i < inArcCount; i += 1) {
+      sim.projectiles.push({
+        id: 710600 + i,
+        owner: "enemy",
+        x: p.x + 28 + (i % 3) * 8,
+        y: p.y + (i - 5) * 3,
+        vx: -120,
+        vy: 0,
+        radius: 5,
+        damage: 1,
+        knockback: 0,
+        visual: "enemy-red",
+        pierceLeft: 0,
+        bouncesLeft: 0,
+        homingStrength: 0,
+        explosiveRadius: 0,
+        splitOnImpact: false,
+        ageSec: 0,
+        maxAgeSec: 5,
+        alive: true,
+      });
+    }
+    expect(sim.projectiles).toHaveLength(MAX_ACTIVE_PROJECTILES);
+
+    // Charge Casey and release to trigger performMeleeSwing() at exact cap
+    p.chargeSec = 0.25;
+    sim.step(0.016, idleInput({ fireHeld: false, aimAngle: 0 }));
+
+    const remainingInArcEnemyBullets = sim.projectiles.filter(
+      (pr) => pr.alive && pr.owner === "enemy" && pr.id >= 710600 && pr.id < 710600 + inArcCount,
+    );
+    const reflectedPlayerBullets = sim.projectiles.filter(
+      (pr) => pr.alive && pr.owner === "player",
+    );
+    expect(remainingInArcEnemyBullets).toHaveLength(0);
+    expect(reflectedPlayerBullets).toHaveLength(inArcCount);
+  });
+
+  it("C-04A: opening Gun Wheel clears chargeSec and emptyThrowChargeSec without misfiring or throwing", () => {
+    const sim = new GungeonSimulation(7104);
+    sim.startRun("marine", 7104);
+    sim.debugClearRoom();
+
+    // 1. Charge Gun (megahand) does NOT fire when Gun Wheel opens mid-charge
+    sim.debugGiveWeapon("megahand");
+    sim.player.chargeSec = 0.4;
+    sim.player.fireCooldownSec = 0;
+    sim.openGunWheel(true);
+    expect(sim.player.chargeSec).toBe(0);
+    sim.step(0.05, idleInput({ fireHeld: false }));
+    expect(sim.projectiles.filter((pr) => pr.owner === "player")).toHaveLength(0);
+    sim.openGunWheel(false);
+
+    // 2. Empty non-infinite gun does NOT get thrown when Gun Wheel opens mid-throw-charge
+    sim.debugGiveWeapon("ak-47");
+    const akSlot = sim.getActiveWeaponSlot();
+    akSlot.clip = 0;
+    akSlot.reserve = 0;
+    const weaponCountBefore = sim.player.weapons.length;
+    sim.player.emptyThrowChargeSec = EMPTY_THROW_CHARGE_SEC + 0.05;
+    sim.openGunWheel(true);
+    expect(sim.player.emptyThrowChargeSec).toBe(0);
+    const ev = sim.step(0.05, idleInput({ fireHeld: false }));
+    expect(sim.player.weapons).toHaveLength(weaponCountBefore);
+    expect(ev.some((e) => e.type === "gun-throw")).toBe(false);
+  });
+
+  it("C-05A/C-08/C-09: Breach drop guard, blasphemy/casey/master-round drop rules, dog-sense/heart-holster edges, and exploding chest player damage", () => {
+    const sim = new GungeonSimulation(7105);
+    // 1. Breach (phase === "select"): dropping guns, actives, or passives is rejected
+    sim.selectGungeoneer("hunter");
+    expect(sim.phase).toBe("select");
+    sim.player.activeWeaponIndex = 1; // Hunter's crossbow
+    const entryRoomPickupsBefore = sim.getCurrentRoom().pickups.length;
+    expect(sim.dropCurrentGun()).toBe(false);
+    expect(sim.dropCurrentActive()).toBe(false);
+    sim.player.passives.push("heavy-bullets");
+    expect(sim.dropPassive("heavy-bullets")).toBe(false);
+    expect(sim.getCurrentRoom().pickups).toHaveLength(entryRoomPickupsBefore);
+
+    // 2. Playing: loot infinite-reserve melee guns (blasphemy, casey) CAN be dropped; starter sidearm & master-round CANNOT
+    sim.startRun("marine", 7105);
+    sim.debugClearRoom();
+    expect(sim.dropCurrentGun()).toBe(false); // starter / only weapon
+    sim.debugGiveWeapon("blasphemy");
+    expect(sim.dropCurrentGun()).toBe(true);
+    sim.debugGiveWeapon("casey");
+    expect(sim.dropCurrentGun()).toBe(true);
+    // Starter sidearm still protected even when holding another weapon
+    sim.debugGiveWeapon("ak-47");
+    sim.player.activeWeaponIndex = 0;
+    expect(sim.dropCurrentGun()).toBe(false);
+    sim.debugGivePassive("master-round");
+    expect(sim.dropPassive("master-round")).toBe(false);
+
+    // 3. C-09: Dropping dog-sense on non-Hunter dismisses Junior II; heart-holster cannot be dropped at maxHalfHearts <= 2
+    sim.debugGivePassive("dog-sense");
+    expect(sim.companion).not.toBeNull();
+    expect(sim.dropPassive("dog-sense")).toBe(true);
+    expect(sim.companion).toBeNull();
+
+    sim.debugGivePassive("heart-holster");
+    sim.player.maxHalfHearts = 2;
+    sim.player.halfHearts = 2;
+    expect(sim.dropPassive("heart-holster")).toBe(false);
+    expect(sim.player.passives.includes("heart-holster")).toBe(true);
+
+    // 4. C-08: Burning chest fuse detonation deals player blast damage when standing nearby
+    const room = sim.getCurrentRoom();
+    room.chests.push({
+      id: 710599,
+      x: sim.player.x + 20,
+      y: sim.player.y,
+      rarity: "blue",
+      rewardKind: "gun",
+      opened: false,
+      broken: false,
+      jammed: false,
+      hp: 30,
+      isMimic: false,
+      mimicRevealed: false,
+      fuseTimerSec: 0.02,
+      fuseDoused: false,
+    });
+    sim.player.armor = 0;
+    sim.player.invulnSec = 0;
+    sim.player.halfHearts = 6;
+    const evFuse = sim.step(0.05, idleInput());
+    expect(sim.player.halfHearts).toBe(5);
+    expect(evFuse.some((e) => e.type === "player-hit")).toBe(true);
+  });
+
+  it("C-06: protects thrown empty gun from cap eviction and settles it onto origin room floor on room transition/teleport", () => {
+    const sim = new GungeonSimulation(7106);
+    sim.startRun("marine", 7106);
+    sim.debugClearRoom();
+
+    // Throw an empty AK-47 so it is mid-flight
+    sim.debugGiveWeapon("ak-47");
+    const akSlot = sim.getActiveWeaponSlot();
+    akSlot.clip = 0;
+    akSlot.reserve = 0;
+    sim.player.emptyThrowChargeSec = EMPTY_THROW_CHARGE_SEC;
+    sim.step(0.02, idleInput({ fireHeld: false, aimAngle: 0 }));
+    const thrownProj = sim.projectiles.find((pr) => pr.thrownGunId === "ak-47");
+    expect(thrownProj).toBeDefined();
+
+    // Flood beyond MAX_ACTIVE_PROJECTILES with standard player bullets -> thrown gun must survive eviction!
+    for (let i = 0; i < MAX_ACTIVE_PROJECTILES + 20; i += 1) {
+      sim.player.fireCooldownSec = 0;
+      sim.step(0.001, idleInput({ fireHeld: true, fireJustPressed: true, aimAngle: Math.PI }));
+    }
+    const stillFlyingOrLanded =
+      sim.projectiles.some((pr) => pr.alive && pr.thrownGunId === "ak-47") ||
+      sim.getCurrentRoom().pickups.some((pk) => pk.kind === "gun-drop" && pk.gunId === "ak-47");
+    expect(stillFlyingOrLanded).toBe(true);
+
+    // Now test room teleport while another empty gun is mid-flight -> lands on origin room floor!
+    const originRoom = sim.getCurrentRoom();
+    originRoom.locked = false;
+    originRoom.cleared = true;
+    const otherRoom = sim.floor.rooms.find((r) => r.id !== originRoom.id && r.hasTeleporter);
+    expect(otherRoom).toBeDefined();
+    if (!otherRoom) return;
+    otherRoom.visited = true;
+    otherRoom.cleared = true;
+
+    sim.debugGiveWeapon("crossbow");
+    const cbSlot = sim.getActiveWeaponSlot();
+    cbSlot.clip = 0;
+    cbSlot.reserve = 0;
+    sim.player.emptyThrowChargeSec = EMPTY_THROW_CHARGE_SEC;
+    sim.step(0.016, idleInput({ fireHeld: false, aimAngle: 0 }));
+    expect(sim.projectiles.some((pr) => pr.alive && pr.thrownGunId === "crossbow")).toBe(true);
+
+    expect(sim.teleportToRoom(otherRoom.id)).toBe(true);
+    expect(originRoom.pickups.some((pk) => pk.kind === "gun-drop" && pk.gunId === "crossbow")).toBe(
+      true,
+    );
+  });
+
+  it("C-11/C-12: safely chains oil/water hazards at cap and stops stepping remaining enemies after player death", () => {
+    const sim = new GungeonSimulation(7107);
+    sim.startRun("marine", 7107);
+    sim.debugClearRoom();
+
+    // 1. C-11: At MAX_ACTIVE_HAZARDS with adjacent oil puddles, igniting via explosion converts all reachable oil without mid-loop skip
+    const cx = sim.player.x + 120;
+    const cy = sim.player.y;
+    for (let i = 0; i < MAX_ACTIVE_HAZARDS - 3; i += 1) {
+      sim.hazards.push({
+        id: 710700 + i,
+        kind: "poison",
+        x: 120 + (i % 5) * 18,
+        y: 120,
+        radius: 16,
+        timerSec: 0,
+        durationSec: 10,
+        alive: true,
+      });
+    }
+    for (let i = 0; i < 3; i += 1) {
+      sim.hazards.push({
+        id: 710800 + i,
+        kind: "oil",
+        x: cx + i * 16,
+        y: cy,
+        radius: 26,
+        timerSec: 0,
+        durationSec: 10,
+        alive: true,
+      });
+    }
+    sim.debugGiveActiveItem("molotov");
+    const activeSlot = sim.getActiveItemSlot();
+    if (activeSlot) {
+      activeSlot.chargeCurrent = activeSlot.chargeMax;
+    }
+    sim.player.aimAngle = 0;
+    sim.step(0.016, idleInput({ activeItemJustPressed: true, aimAngle: 0 }));
+    expect(sim.hazards.filter((h) => h.alive && h.kind === "oil")).toHaveLength(0);
+    expect(sim.hazards.filter((h) => h.alive && h.kind === "fire").length).toBeGreaterThanOrEqual(
+      3,
+    );
+
+    // 2. C-12: When an enemy kills the player mid-stepEnemies loop, subsequent enemies do NOT fire or overwrite killedBy
+    sim.debugClearRoom();
+    sim.player.armor = 0;
+    sim.player.invulnSec = 0;
+    sim.player.halfHearts = 1;
+    sim.debugSpawnEnemy("pinhead", sim.player.x + 10, sim.player.y);
+    sim.debugSpawnEnemy("bullet-kin", sim.player.x + 120, sim.player.y);
+    const pinhead = sim.enemies[0];
+    const secondKin = sim.enemies[1];
+    expect(pinhead).toBeDefined();
+    expect(secondKin).toBeDefined();
+    if (!pinhead || !secondKin) return;
+    pinhead.x = sim.player.x + 10;
+    pinhead.y = sim.player.y;
+    pinhead.telegraphSec = 0.01;
+    secondKin.stateTimer = 0;
+    secondKin.attackCooldown = 0.01;
+    secondKin.telegraphSec = 0.01;
+    sim.step(0.02, idleInput());
+    expect(sim.phase).toBe("gameover");
+    expect(sim.killedBy).toBe("Pinhead");
+    // secondKin was never stepped after Pinhead killed the player mid-loop
+    expect(secondKin.stateTimer).toBe(0);
+    expect(secondKin.telegraphSec).toBe(0.01);
   });
 });
