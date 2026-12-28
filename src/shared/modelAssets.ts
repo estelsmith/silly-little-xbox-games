@@ -3,6 +3,7 @@ import "@babylonjs/loaders/glTF/2.0/Extensions/KHR_materials_emissive_strength";
 import "@babylonjs/loaders/glTF/2.0/Extensions/KHR_texture_basisu";
 import type { AnimationGroup } from "@babylonjs/core/Animations/animationGroup";
 import type { AssetContainer } from "@babylonjs/core/assetContainer";
+import type { Skeleton } from "@babylonjs/core/Bones/skeleton";
 import { LoadAssetContainerAsync } from "@babylonjs/core/Loading/sceneLoader";
 import type { Material } from "@babylonjs/core/Materials/material";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
@@ -85,6 +86,7 @@ export interface ModelInstance {
   readonly root: TransformNode;
   readonly rootNodes: readonly BabylonNode[];
   readonly animationGroups: readonly AnimationGroup[];
+  readonly skeletons: readonly Skeleton[];
   freeze(): void;
   dispose(): void;
 }
@@ -531,6 +533,7 @@ export class ManagedModelAsset {
       root,
       rootNodes: instantiated.rootNodes,
       animationGroups: instantiated.animationGroups,
+      skeletons: Array.isArray(instantiated.skeletons) ? instantiated.skeletons : [],
       freeze,
       dispose(): void {
         if (disposed) {

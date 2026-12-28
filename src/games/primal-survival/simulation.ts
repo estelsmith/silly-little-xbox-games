@@ -108,6 +108,7 @@ import {
   computeIslandBoundaryPush,
   generateInitialDinos,
   generateInitialResourceNodes,
+  getResourceColliderRadius,
   isWaterAt,
   sampleBiome,
   sampleTerrainHeight,
@@ -3886,15 +3887,14 @@ export class PrimalSimulation {
       }
     }
 
-    // 2. Non-depleted boulders, metal nodes & palm trunks
+    // 2. Non-depleted boulders, metal nodes & tree trunks
     for (const node of this.nodes) {
       if (node.depleted) {
         continue;
       }
-      if (node.kind === "boulder" || node.kind === "metal-node") {
-        pushOutFromObstacle(pos, node.x, node.z, 0.95 * node.scale, entityRadius);
-      } else if (node.kind === "palm-tree") {
-        pushOutFromObstacle(pos, node.x, node.z, 0.35 * node.scale, entityRadius);
+      const radius = getResourceColliderRadius(node.kind, node.x, node.z, node.scale);
+      if (radius > 0) {
+        pushOutFromObstacle(pos, node.x, node.z, radius, entityRadius);
       }
     }
 
@@ -5822,10 +5822,12 @@ export class PrimalSimulation {
       const dx = node.x - mount.x;
       const dz = node.z - mount.z;
       const dist = Math.hypot(dx, dz);
-      if (dist <= bestNodeDist) {
+      const nodeRadius = getResourceColliderRadius(node.kind, node.x, node.z, node.scale);
+      const surfaceDist = Math.max(0, dist - nodeRadius);
+      if (surfaceDist <= bestNodeDist) {
         const dot = dist > 0.05 ? (dx * fx + dz * fz) / dist : 1;
         if (dot >= 0.05) {
-          bestNodeDist = dist;
+          bestNodeDist = surfaceDist;
           bestNode = node;
         }
       }
@@ -7105,10 +7107,12 @@ export class PrimalSimulation {
   }
 
   private findAimedNode(maxRange: number): MutableNode | null {
+    const yawFx = Math.sin(this.playerYaw);
+    const yawFz = Math.cos(this.playerYaw);
     const cosPitch = Math.cos(this.playerPitch);
-    const fx = Math.sin(this.playerYaw) * cosPitch;
+    const fx = yawFx * cosPitch;
     const fy = Math.sin(this.playerPitch);
-    const fz = Math.cos(this.playerYaw) * cosPitch;
+    const fz = yawFz * cosPitch;
     const eyeY = this.playerY + this.getPlayerEyeHeight();
 
     let best: MutableNode | null = null;
@@ -7118,25 +7122,37 @@ export class PrimalSimulation {
       if (node.depleted) {
         continue;
       }
+      const nodeRadius = getResourceColliderRadius(node.kind, node.x, node.z, node.scale);
       const dx = node.x - this.playerX;
       const dz = node.z - this.playerZ;
       const horizDist = Math.hypot(dx, dz);
-      if (horizDist > maxRange) {
+      if (horizDist > maxRange + nodeRadius) {
         continue;
       }
-      const centerOffsetY =
-        node.kind === "palm-tree"
-          ? 1.4
-          : node.kind === "boulder" || node.kind === "metal-node"
+      const surfaceDist = Math.max(0, horizDist - nodeRadius);
+      const horizForward = dx * yawFx + dz * yawFz;
+
+      let dy: number;
+      if (node.kind === "palm-tree") {
+        const forwardAlongRay = Math.max(0, horizForward);
+        const rayY = eyeY + (fy / Math.max(0.1, cosPitch)) * forwardAlongRay;
+        const targetY = clamp(rayY, node.y + 0.4, node.y + 3.4, node.y + 1.4);
+        dy = targetY - eyeY;
+      } else {
+        const centerOffsetY =
+          node.kind === "boulder" || node.kind === "metal-node"
             ? 0.9
             : node.kind === "berry-bush"
               ? 0.55
               : 0.35;
-      const dy = node.y + centerOffsetY - eyeY;
+        dy = node.y + centerOffsetY - eyeY;
+      }
+
       const dist3 = Math.hypot(dx, dy, dz);
       const dot = dist3 > 0.05 ? (dx * fx + dy * fy + dz * fz) / dist3 : 1;
-      if (dot >= 0.42 && horizDist < bestDist) {
-        bestDist = horizDist;
+      const minDot = surfaceDist <= 0.35 && nodeRadius > 0 && horizForward > 0 ? 0.3 : 0.42;
+      if (dot >= minDot && surfaceDist < bestDist) {
+        bestDist = surfaceDist;
         best = node;
       }
     }

@@ -312,6 +312,14 @@ function normalizeMaterialForScene(material: Material, id: PrimalModelId): void 
 export interface PrimalModelCatalogOptions {
   readonly loader?: ModelContainerLoader;
   readonly onAllLoaded?: () => void;
+  /** Default `true` for backward compatibility; pass `false` when using `loadProgressive()`. */
+  readonly autoLoad?: boolean;
+}
+
+export interface ProgressiveModelLoadOptions {
+  readonly batchSize?: number;
+  readonly yieldFrame?: () => Promise<void>;
+  readonly onModelLoaded?: (loaded: number, total: number, id: PrimalModelId) => void;
 }
 
 /**
@@ -323,6 +331,8 @@ export class PrimalModelCatalog {
   private readonly assets = new Map<PrimalModelId, ManagedModelAsset>();
   private readonly loadedIds = new Set<PrimalModelId>();
   private readonly onAllLoaded: (() => void) | undefined;
+  private readonly skipNetworkLoad: boolean;
+  private activeLoadPromise: Promise<boolean> | null = null;
   private disposed = false;
   private ready = false;
 
@@ -331,6 +341,7 @@ export class PrimalModelCatalog {
     this.onAllLoaded = options.onAllLoaded;
 
     if (scene.isDisposed) {
+      this.skipNetworkLoad = false;
       return;
     }
 
@@ -347,12 +358,17 @@ export class PrimalModelCatalog {
 
     // In headless NullEngine unit tests without a mock loader, stay synchronous with procedural fallbacks
     const isHeadless = !scene.getEngine().getRenderingCanvas();
-    if (isHeadless && !options.loader) {
-      this.ready = true;
+    this.skipNetworkLoad = isHeadless && !options.loader;
+    if (this.skipNetworkLoad) {
+      if (options.autoLoad !== false) {
+        this.ready = true;
+      }
       return;
     }
 
-    void this.loadAll();
+    if (options.autoLoad !== false) {
+      void this.startTrackedLoad(() => this.loadAll());
+    }
   }
 
   areModelsReady(): boolean {
@@ -440,9 +456,118 @@ export class PrimalModelCatalog {
     }
   }
 
-  private async loadAll(): Promise<void> {
+  async loadProgressive(options: ProgressiveModelLoadOptions = {}): Promise<boolean> {
     if (this.isInactive()) {
-      return;
+      return false;
+    }
+    if (this.ready) {
+      return true;
+    }
+    if (this.activeLoadPromise) {
+      return this.activeLoadPromise;
+    }
+    return this.startTrackedLoad(() => this.runProgressiveLoad(options));
+  }
+
+  private startTrackedLoad(factory: () => Promise<boolean>): Promise<boolean> {
+    const run = factory().finally(() => {
+      if (this.activeLoadPromise === run) {
+        this.activeLoadPromise = null;
+      }
+    });
+    this.activeLoadPromise = run;
+    return run;
+  }
+
+  private async runProgressiveLoad(options: ProgressiveModelLoadOptions): Promise<boolean> {
+    if (this.isInactive()) {
+      return false;
+    }
+
+    if (this.skipNetworkLoad) {
+      await options.yieldFrame?.();
+      if (this.isInactive()) {
+        return false;
+      }
+      this.ready = true;
+      this.onAllLoaded?.();
+      return true;
+    }
+
+    const rawBatchSize = options.batchSize ?? 3;
+    const batchSize = Number.isFinite(rawBatchSize) ? Math.max(1, Math.floor(rawBatchSize)) : 3;
+    const total = PRIMAL_MODEL_IDS.length;
+    let completed = this.loadedIds.size;
+    const pendingIds = PRIMAL_MODEL_IDS.filter((id) => !this.loadedIds.has(id));
+
+    for (let i = 0; i < pendingIds.length; i += batchSize) {
+      if (this.isInactive()) {
+        return false;
+      }
+
+      const batch = pendingIds.slice(i, i + batchSize);
+      await Promise.all(
+        batch.map(async (id) => {
+          const ok = await this.loadSingleModel(id);
+          if (this.isInactive()) {
+            return;
+          }
+          if (ok) {
+            completed += 1;
+            options.onModelLoaded?.(completed, total, id);
+          }
+        }),
+      );
+
+      if (this.isInactive()) {
+        return false;
+      }
+
+      if (i + batchSize < pendingIds.length && options.yieldFrame) {
+        await options.yieldFrame();
+        if (this.isInactive()) {
+          return false;
+        }
+      }
+    }
+
+    if (this.isInactive()) {
+      return false;
+    }
+
+    this.ready = true;
+    this.onAllLoaded?.();
+    return true;
+  }
+
+  private async loadSingleModel(id: PrimalModelId): Promise<boolean> {
+    const managed = this.assets.get(id);
+    if (!managed) {
+      return false;
+    }
+    const ok = await managed.ensureLoaded();
+    if (this.isInactive() || !ok) {
+      return false;
+    }
+    const container = managed.getContainer();
+    if (container) {
+      for (const mat of container.materials) {
+        normalizeMaterialForScene(mat, id);
+      }
+      for (const mesh of container.meshes) {
+        mesh.isPickable = false;
+        if (typeof mesh._resyncLightSources === "function") {
+          mesh._resyncLightSources();
+        }
+      }
+    }
+    this.loadedIds.add(id);
+    return true;
+  }
+
+  private async loadAll(): Promise<boolean> {
+    if (this.isInactive()) {
+      return false;
     }
 
     let nextIndex = 0;
@@ -459,30 +584,7 @@ export class PrimalModelCatalog {
         if (!id) {
           continue;
         }
-        const managed = this.assets.get(id);
-        if (!managed) {
-          continue;
-        }
-        const ok = await managed.ensureLoaded();
-        if (this.isInactive()) {
-          return;
-        }
-        if (!ok) {
-          continue;
-        }
-        const container = managed.getContainer();
-        if (container) {
-          for (const mat of container.materials) {
-            normalizeMaterialForScene(mat, id);
-          }
-          for (const mesh of container.meshes) {
-            mesh.isPickable = false;
-            if (typeof mesh._resyncLightSources === "function") {
-              mesh._resyncLightSources();
-            }
-          }
-        }
-        this.loadedIds.add(id);
+        await this.loadSingleModel(id);
       }
     };
 
@@ -493,10 +595,11 @@ export class PrimalModelCatalog {
     await Promise.all(workers);
 
     if (this.isInactive()) {
-      return;
+      return false;
     }
     this.ready = true;
     this.onAllLoaded?.();
+    return true;
   }
 
   dispose(): void {

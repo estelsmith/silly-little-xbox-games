@@ -2313,7 +2313,7 @@ describe("PrimalWorldBuilder", () => {
     engine.dispose();
   });
 
-  it("builds decorative jungle/palm/boulder ThinInstance groves on model load, upgrades 3-layer roaring AI campfire flames, smooths Obelisk rings, clears foreground driftwood, and disposes with zero leaks", async () => {
+  it("renders unified harvestable groves with 1:1 visual-sim alignment and zero ghost trees, applies compiledTreeBoost to shakers, upgrades 3-layer AI campfire flames, smooths Obelisk rings, and disposes with zero leaks", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
 
@@ -2360,13 +2360,9 @@ describe("PrimalWorldBuilder", () => {
       ],
     });
 
-    // 1. SSAO2 is safely disabled on NullEngine; decorative grove anchors are precomputed (64 jungle, 35 palm, 24 boulder)
+    // 1. SSAO2 is safely disabled on NullEngine; ZERO ghost decorative grove meshes exist
     expect(world.hasSsaoPipeline()).toBe(false);
-    expect(world.getLoadedDecorativeGroveCount()).toBe(0);
-    const anchorCounts = world.getDecorativeGroveAnchorCounts();
-    expect(anchorCounts["jungle-tree"]).toBe(64);
-    expect(anchorCounts["palm-tree"]).toBe(35);
-    expect(anchorCounts["island-boulder"]).toBe(24);
+    expect(scene.meshes.filter((m) => m.name.startsWith("primal-grove-"))).toHaveLength(0);
 
     // 2. Ultra-subtle dark-emerald translucent Obelisk plasma halos (alpha <= 0.22), scrolling additive sky beam ribbons + 16 plasma motes
     const obeliskHalo = scene.getMeshByName("primal-obelisk-halo-0") as Mesh | null;
@@ -2408,7 +2404,8 @@ describe("PrimalWorldBuilder", () => {
     const goldBeaconMat = scene.getMaterialByName("primal-beacon-gold") as StandardMaterial | null;
     expect(obeliskBeamMat?.alphaMode).toBe(Constants.ALPHA_ADD);
     expect(obeliskBeamMat?.disableDepthWrite).toBe(true);
-    expect(obeliskBeamMat?.diffuseTexture).not.toBeNull();
+    expect(obeliskBeamMat?.diffuseTexture).toBe(world.getSharedSkyBeamTexture());
+    expect(goldBeaconMat?.diffuseTexture).toBe(world.getSharedSkyBeamTexture());
     expect(
       Math.max(
         obeliskBeamMat?.emissiveColor.r ?? 0,
@@ -2440,7 +2437,7 @@ describe("PrimalWorldBuilder", () => {
     expect(beachPebbles?.thinInstanceCount ?? 0).toBeGreaterThanOrEqual(240);
     expect(beachPebbles?.receiveShadows).toBe(false);
 
-    // 4. Wait for compiled models -> decorative groves load within 88m cull radius + curated <= 16 nearby canopy shadow trees
+    // 4. Wait for compiled models -> ZERO ghost primal-grove-* meshes; unified harvestable batches carry ALL grove trees & boulders
     world.sync(baseSnap, 0.5);
     await vi.waitFor(() => {
       expect(catalog.areModelsReady()).toBe(true);
@@ -2448,20 +2445,116 @@ describe("PrimalWorldBuilder", () => {
     world.rebuildFromModels();
     world.sync(baseSnap, 1.0);
 
-    expect(world.getLoadedDecorativeGroveCount()).toBe(3);
+    expect(scene.meshes.filter((m) => m.name.startsWith("primal-grove-"))).toHaveLength(0);
     expect(world.getStaticShadowCasterCount()).toBeGreaterThan(0);
     expect(world.getCanopyShadowTreeCount()).toBeGreaterThan(0);
     expect(world.getCanopyShadowTreeCount()).toBeLessThanOrEqual(16);
-    expect(world.getDecorativeGroveActiveCount("palm-tree")).toBeGreaterThan(18);
-    expect(world.getDecorativeGroveActiveCount("jungle-tree")).toBeGreaterThan(15);
-    expect(world.getDecorativeGroveActiveCount("island-boulder")).toBeGreaterThan(6);
+
+    // Verify expanded unified harvestable counts across real ResourceNode ThinInstance batches
+    const palmMainMesh = scene.meshes.find(
+      (m): m is Mesh =>
+        m instanceof Mesh &&
+        m.name.startsWith("primal-batch-palm-tree") &&
+        m.getTotalVertices() > 0,
+    );
+    const palmShadowMesh = scene.meshes.find(
+      (m): m is Mesh =>
+        m instanceof Mesh &&
+        m.name.startsWith("primal-batch-shadow-palm-tree") &&
+        m.getTotalVertices() > 0,
+    );
+    const jungleMainMesh = scene.meshes.find(
+      (m): m is Mesh =>
+        m instanceof Mesh &&
+        m.name.startsWith("primal-batch-jungle-tree") &&
+        m.getTotalVertices() > 0,
+    );
+    const jungleShadowMesh = scene.meshes.find(
+      (m): m is Mesh =>
+        m instanceof Mesh &&
+        m.name.startsWith("primal-batch-shadow-jungle-tree") &&
+        m.getTotalVertices() > 0,
+    );
+    const boulderBatchMesh = scene.meshes.find(
+      (m): m is Mesh =>
+        m instanceof Mesh &&
+        m.name.startsWith("primal-batch-island-boulder") &&
+        m.getTotalVertices() > 0,
+    );
+    const activePalms =
+      (palmMainMesh?.thinInstanceCount ?? 0) + (palmShadowMesh?.thinInstanceCount ?? 0);
+    const activeJungles =
+      (jungleMainMesh?.thinInstanceCount ?? 0) + (jungleShadowMesh?.thinInstanceCount ?? 0);
+    expect(activePalms).toBeGreaterThanOrEqual(40);
+    expect(activeJungles).toBeGreaterThanOrEqual(50);
+    expect(boulderBatchMesh?.thinInstanceCount ?? 0).toBeGreaterThanOrEqual(25);
+
+    // Verify 1:1 visual-vs-simulation alignment (<= 0.01m drift) on every rendered tree & starter palm!
+    const allTreeNodes = baseSnap.nodes.filter((n) => n.kind === "palm-tree");
+    const renderedTreeMatrices = [
+      ...(palmMainMesh?.thinInstanceGetWorldMatrices() ?? []),
+      ...(palmShadowMesh?.thinInstanceGetWorldMatrices() ?? []),
+      ...(jungleMainMesh?.thinInstanceGetWorldMatrices() ?? []),
+      ...(jungleShadowMesh?.thinInstanceGetWorldMatrices() ?? []),
+    ];
+    expect(renderedTreeMatrices.length).toBeGreaterThanOrEqual(90);
+    for (const mat of renderedTreeMatrices) {
+      const rx = mat.m[12] ?? 0;
+      const rz = mat.m[14] ?? 0;
+      let minDist = Number.POSITIVE_INFINITY;
+      for (const n of allTreeNodes) {
+        const d = Math.hypot(rx - n.x, rz - n.z);
+        if (d < minDist) {
+          minDist = d;
+        }
+      }
+      expect(minDist).toBeLessThanOrEqual(0.01);
+    }
+    // Starter palms palm-tree-6, palm-tree-7, palm-tree-8 render at their exact simulation coordinates (0.00m drift)
+    for (const starterId of ["palm-tree-6", "palm-tree-7", "palm-tree-8"]) {
+      const node = allTreeNodes.find((n) => n.id === starterId);
+      expect(node).toBeDefined();
+      if (node) {
+        const foundMatch = renderedTreeMatrices.some(
+          (mat) => Math.hypot((mat.m[12] ?? 0) - node.x, (mat.m[14] ?? 0) - node.z) <= 0.01,
+        );
+        expect(foundMatch).toBe(true);
+      }
+    }
+
+    // Verify acquireShaker() applies the exact compiledTreeBoost (1.16x palm-tree, 1.26x jungle-tree) and 0.00m position parity
+    const starterPalm = allTreeNodes.find((n) => n.id === "palm-tree-6");
+    const inlandJungle = allTreeNodes.find((n) => n.z >= -20);
+    expect(starterPalm).toBeDefined();
+    expect(inlandJungle).toBeDefined();
+    if (starterPalm && inlandJungle) {
+      world.sync(
+        {
+          ...baseSnap,
+          nodes: baseSnap.nodes.map((n) =>
+            n.id === starterPalm.id || n.id === inlandJungle.id ? { ...n, hitShake: 0.85 } : n,
+          ),
+        },
+        1.1,
+      );
+      const palmShaker = scene.getTransformNodeByName("primal-shaker-palm-tree-0");
+      const jungleShaker = scene.getTransformNodeByName("primal-shaker-jungle-tree-0");
+      expect(palmShaker?.isEnabled()).toBe(true);
+      expect(palmShaker?.position.x).toBeCloseTo(starterPalm.x, 3);
+      expect(palmShaker?.position.z).toBeCloseTo(starterPalm.z, 3);
+      expect(palmShaker?.scaling.x).toBeCloseTo(starterPalm.scale * 1.16, 4);
+      expect(palmShaker?.scaling.y).toBeCloseTo(starterPalm.scale * 1.16, 4);
+      expect(jungleShaker?.isEnabled()).toBe(true);
+      expect(jungleShaker?.position.x).toBeCloseTo(inlandJungle.x, 3);
+      expect(jungleShaker?.position.z).toBeCloseTo(inlandJungle.z, 3);
+      expect(jungleShaker?.scaling.x).toBeCloseTo(inlandJungle.scale * 1.26, 4);
+      expect(jungleShaker?.scaling.y).toBeCloseTo(inlandJungle.scale * 1.26, 4);
+      world.sync(baseSnap, 1.15);
+    }
 
     // Verify backlit sunlit foliage translucency scales from noon (> 0) to night (0) on both grassMat and SpeedTree leaf materials
     const grassMat = scene.getMaterialByName("primal-grass-tufts-mat") as StandardMaterial | null;
-    const palmBatchMesh = scene.meshes.find(
-      (m) => m.name.startsWith("primal-batch-palm-tree") && m.getTotalVertices() > 0,
-    );
-    const palmLeafMat = (palmBatchMesh?.material ?? null) as StandardMaterial | null;
+    const palmLeafMat = (palmMainMesh?.material ?? null) as StandardMaterial | null;
     expect(palmLeafMat?.name).toBe("PalmFrondMat");
     expect(grassMat?.emissiveColor.g ?? 1).toBeCloseTo(0, 4);
     expect(palmLeafMat?.emissiveColor.g ?? 1).toBeCloseTo(0, 4);
@@ -2480,37 +2573,7 @@ describe("PrimalWorldBuilder", () => {
     const beamV2 = beamTex?.vOffset ?? 0;
     expect(beamV2).not.toBeCloseTo(beamV1, 3);
 
-    // Verify decorative grove instances respect 88m distance cull radius & off-island empty visibility
-    for (const key of ["jungle-tree", "palm-tree", "island-boulder"] as const) {
-      const groveMeshes = scene.meshes.filter(
-        (m): m is Mesh =>
-          m instanceof Mesh && m.name.startsWith(`primal-grove-${key}`) && m.getTotalVertices() > 0,
-      );
-      expect(groveMeshes.length).toBeGreaterThan(0);
-      for (const gm of groveMeshes) {
-        expect(gm.thinInstanceCount).toBe(world.getDecorativeGroveActiveCount(key));
-        for (const mat of gm.thinInstanceGetWorldMatrices()) {
-          const gx = mat.m[12] ?? 0;
-          const gz = mat.m[14] ?? 0;
-          expect(Math.hypot(gx - PLAYER_SPAWN.x, gz - PLAYER_SPAWN.z)).toBeLessThanOrEqual(88.05);
-          // Foreground camera sightlines (-15.5, -71) and (0, -64) stay unobstructed within 6m
-          expect(Math.hypot(gx - -15.5, gz - -71)).toBeGreaterThanOrEqual(5.95);
-          expect(Math.hypot(gx - 0, gz - -64)).toBeGreaterThanOrEqual(5.95);
-        }
-      }
-    }
-
-    // Moving far off-island culls all decorative grove instances cleanly
-    world.sync({ ...baseSnap, player: { ...baseSnap.player, x: 400, z: 400 } }, 2.1);
-    expect(world.getDecorativeGroveActiveCount("jungle-tree")).toBe(0);
-    expect(world.getDecorativeGroveActiveCount("palm-tree")).toBe(0);
-    expect(world.getDecorativeGroveActiveCount("island-boulder")).toBe(0);
-
-    // Returning restores decorative grove instances cleanly
-    world.sync(baseSnap, 2.4);
-    expect(world.getDecorativeGroveActiveCount("palm-tree")).toBeGreaterThan(18);
-
-    // 5. Single-mesh AI campfire gets 1 merged 3-quad additive volumetric flame mesh (12 verts / 6 tris) that survives fallback purge
+    // 5. Single-mesh AI campfire gets 1 merged 3-quad additive volumetric flame mesh (12 verts / 6 tris) that survives fallback purge and shares campfireFlameTex
     expect(scene.getMeshByName("primal-camp-ai-flame-outer-st-camp-ai")).toBeNull();
     const flameMerged = scene.getMeshByName("primal-camp-ai-flame-st-camp-ai") as Mesh | null;
     const flameMat = flameMerged?.material as StandardMaterial | null;
@@ -2524,12 +2587,13 @@ describe("PrimalWorldBuilder", () => {
     expect(flameMat?.disableDepthWrite).toBe(true);
     expect(flameMat?.needDepthPrePass).toBe(false);
     expect(flameMat?.backFaceCulling).toBe(false);
-    expect(flameMat?.diffuseTexture).not.toBeNull();
+    expect(flameMat?.diffuseTexture).toBe(world.getSharedCampfireFlameTexture());
 
     // 6. Zero leaks on dispose()
     world.dispose();
     catalog.dispose();
-    expect(world.getLoadedDecorativeGroveCount()).toBe(0);
+    expect(world.getSharedCampfireFlameTexture()).toBeNull();
+    expect(world.getSharedSkyBeamTexture()).toBeNull();
     expect(world.hasSsaoPipeline()).toBe(false);
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
@@ -2538,5 +2602,245 @@ describe("PrimalWorldBuilder", () => {
     expect(scene.environmentTexture).toBeNull();
     scene.dispose();
     engine.dispose();
+  });
+
+  it("supports deferBuild progressive staging, shader warmup culling toggle, WebGL texture deduplication, waitForCriticalTexturesReady, and zero-leak partial disposal", async () => {
+    const baseSnap = createTestSnapshot({
+      timeMinutes: 780,
+      structures: [makeStructure("st-camp-staged", "campfire", 2, -64, { lit: true })],
+      beacons: [
+        {
+          id: "beacon-staged",
+          tier: "blue",
+          x: 34,
+          z: -16,
+          groundY: 2,
+          currentY: 2,
+          landed: true,
+          looted: false,
+        },
+      ],
+    });
+
+    // 1. Immediate dispose() with deferBuild: true (0 stages executed) is a zero-leak no-op
+    {
+      const engine = new NullEngine();
+      const scene = new Scene(engine);
+      const catalog = new PrimalModelCatalog(scene, { autoLoad: false });
+      const world = new PrimalWorldBuilder(scene, catalog, { deferBuild: true });
+
+      expect(scene.lights).toHaveLength(0);
+      expect(scene.meshes).toHaveLength(0);
+      expect(scene.textures).toHaveLength(0);
+      expect(scene.materials).toHaveLength(0);
+      expect(world.getActiveLightCount()).toBe(0);
+      expect(world.getTotalGrassTuftAnchorCount()).toBe(0);
+      expect(world.getSharedCampfireFlameTexture()).toBeNull();
+      expect(world.getSharedSkyBeamTexture()).toBeNull();
+
+      // Calling sync/rebuilds/warmup/wait before staging are safe no-ops
+      world.sync(baseSnap, 0.5);
+      world.rebuildLandmarksFromModels();
+      world.rebuildResourceBatchesFromModels();
+      world.rebuildStructuresAndFinalizeModels();
+      world.rebuildFromModels();
+      world.setShaderWarmupActive(true);
+      await world.waitForCriticalTexturesReady(50);
+
+      world.dispose();
+      world.dispose();
+      catalog.dispose();
+      expect(scene.meshes).toHaveLength(0);
+      expect(scene.materials).toHaveLength(0);
+      expect(scene.lights).toHaveLength(0);
+      expect(scene.textures).toHaveLength(0);
+      expect(scene.environmentTexture).toBeNull();
+      scene.dispose();
+      engine.dispose();
+    }
+
+    // 2. Partial-stage dispose() after buildEnvironmentAndPipelines() and after buildProceduralTextures()
+    {
+      const engine = new NullEngine();
+      const scene = new Scene(engine);
+      const catalog = new PrimalModelCatalog(scene, { autoLoad: false });
+      const world = new PrimalWorldBuilder(scene, catalog, { deferBuild: true });
+
+      world.buildEnvironmentAndPipelines();
+      expect(scene.lights).toHaveLength(4);
+      expect(scene.getMeshByName("primal-island-terrain")).toBeNull();
+      expect(world.getSharedCampfireFlameTexture()).toBeNull();
+
+      world.buildProceduralTextures();
+      expect(world.getSharedCampfireFlameTexture()).not.toBeNull();
+      expect(world.getSharedSkyBeamTexture()).not.toBeNull();
+      expect(scene.getMeshByName("primal-island-terrain")).toBeNull();
+
+      world.dispose();
+      catalog.dispose();
+      expect(scene.meshes).toHaveLength(0);
+      expect(scene.materials).toHaveLength(0);
+      expect(scene.lights).toHaveLength(0);
+      expect(scene.textures).toHaveLength(0);
+      expect(scene.environmentTexture).toBeNull();
+      scene.dispose();
+      engine.dispose();
+    }
+
+    // 3. Full progressive staged startup + staged model rebuilds + Stage 5 shader warmup culling override
+    {
+      const engine = new NullEngine();
+      const scene = new Scene(engine);
+      const loader = createMockLoader();
+      const catalog = new PrimalModelCatalog(scene, { loader, autoLoad: false });
+      const world = new PrimalWorldBuilder(scene, catalog, { deferBuild: true });
+
+      world.buildEnvironmentAndPipelines();
+      world.buildEnvironmentAndPipelines(); // idempotent
+      world.buildProceduralTextures();
+      world.buildProceduralTextures(); // idempotent
+      await world.waitForCriticalTexturesReady(100);
+      world.buildTerrainAndOcean();
+      world.buildTerrainAndOcean(); // idempotent
+
+      world.sync(baseSnap, 0.5);
+      const metalRock = scene.getMeshByName("primal-metal-node-rock-proto") as Mesh | null;
+      // On South Beach, distant Highland metal nodes (> 66m) are culled under normal play
+      expect(metalRock?.thinInstanceCount).toBe(0);
+
+      // Enabling Stage 5 shader warmup disables resource distance culling across the island
+      world.setShaderWarmupActive(true);
+      expect(metalRock?.thinInstanceCount ?? 0).toBeGreaterThanOrEqual(8);
+
+      // Disabling warmup restores normal 66m culling immediately
+      world.setShaderWarmupActive(false);
+      expect(metalRock?.thinInstanceCount).toBe(0);
+
+      // Staged model upgrades after progressive model streaming
+      await catalog.loadProgressive({ batchSize: 12, yieldFrame: () => Promise.resolve() });
+      world.rebuildLandmarksFromModels();
+      world.rebuildResourceBatchesFromModels();
+      world.rebuildStructuresAndFinalizeModels();
+      world.sync(baseSnap, 1.0);
+
+      expect(scene.transformNodes.some((n) => n.name.startsWith("primal-obelisk-glb"))).toBe(true);
+      expect(scene.transformNodes.some((n) => n.name.startsWith("primal-beacon-staged"))).toBe(
+        true,
+      );
+      expect(scene.transformNodes.some((n) => n.name.startsWith("primal-st-camp-staged"))).toBe(
+        true,
+      );
+
+      world.dispose();
+      catalog.dispose();
+      expect(scene.meshes).toHaveLength(0);
+      expect(scene.materials).toHaveLength(0);
+      expect(scene.lights).toHaveLength(0);
+      expect(scene.textures).toHaveLength(0);
+      expect(scene.environmentTexture).toBeNull();
+      scene.dispose();
+      engine.dispose();
+    }
+
+    // 4. WebGL texture waste elimination & URL deduplication + waitForCriticalTexturesReady polling/cancellation
+    {
+      const engine = new NullEngine();
+      const scene = new Scene(engine);
+      const catalog = new PrimalModelCatalog(scene, { autoLoad: false });
+      const world = new PrimalWorldBuilder(scene, catalog, { deferBuild: true });
+
+      // Stage 1a safely on NullEngine, then exercise the WebGL texture/splat branch in Stage 1b/1c/2
+      world.buildEnvironmentAndPipelines();
+      Reflect.set(world, "isWebGl", true);
+      world.buildProceduralTextures();
+
+      // Unused basalt textures and redundant 512x512 procedural terrain diffuse/bump are skipped on WebGL
+      expect(scene.textures.find((t) => t.name === "primal-basalt-albedo-tex")).toBeUndefined();
+      expect(scene.textures.find((t) => t.name === "primal-basalt-normal-tex")).toBeUndefined();
+      expect(scene.textures.find((t) => t.name === "primal-terrain-albedo-tex")).toBeUndefined();
+      expect(scene.textures.find((t) => t.name === "primal-terrain-normal-tex")).toBeUndefined();
+      const terrainSpec = scene.textures.find((t) => t.name === "primal-terrain-specular-tex");
+      expect(terrainSpec).toBeDefined();
+      expect(terrainSpec?.getSize().width).toBe(256);
+
+      // Coastal cliff albedo & normal URLs are loaded ONCE and reused inside terrainSplatTextures
+      const cliffAlbedos = scene.textures.filter(
+        (t) => t.name.includes("cliff") && t.name.includes("albedo"),
+      );
+      const cliffNormals = scene.textures.filter(
+        (t) => t.name.includes("cliff") && t.name.includes("normal"),
+      );
+      expect(cliffAlbedos).toHaveLength(1);
+      expect(cliffNormals).toHaveLength(1);
+
+      // Campfire flame & sky beam URLs are loaded ONCE and exposed via shared getters
+      expect(world.getSharedCampfireFlameTexture()?.name).toBe("primal-vfx-campfire-flame-tex");
+      expect(world.getSharedSkyBeamTexture()?.name).toBe("primal-vfx-sky-beam-tex");
+
+      // waitForCriticalTexturesReady polls yieldFrame until textures report ready (or cancelled)
+      const splatRef = Reflect.get(world, "terrainSplatTextures") as {
+        sandAlbedo: RawTexture;
+        grassAlbedo: RawTexture;
+        cliffAlbedo: RawTexture;
+        sandNormal: RawTexture;
+        grassNormal: RawTexture;
+        cliffNormal: RawTexture;
+      } | null;
+      expect(splatRef).not.toBeNull();
+      expect(splatRef?.cliffAlbedo).toBe(cliffAlbedos[0]);
+      expect(splatRef?.cliffNormal).toBe(cliffNormals[0]);
+
+      let readyFlag = false;
+      if (splatRef) {
+        for (const tex of Object.values(splatRef)) {
+          vi.spyOn(tex, "isReady").mockImplementation(() => readyFlag);
+        }
+      }
+      let yields = 0;
+      await world.waitForCriticalTexturesReady(
+        2000,
+        () => {
+          yields += 1;
+          if (yields >= 2) {
+            readyFlag = true;
+          }
+          return Promise.resolve();
+        },
+        () => false,
+      );
+      expect(yields).toBe(2);
+
+      // Cancellation exits waitForCriticalTexturesReady immediately without hanging
+      readyFlag = false;
+      let cancelYields = 0;
+      await world.waitForCriticalTexturesReady(
+        5000,
+        () => {
+          cancelYields += 1;
+          return Promise.resolve();
+        },
+        () => cancelYields >= 1,
+      );
+      expect(cancelYields).toBe(1);
+
+      // Build terrain & dispose cleanly without double-disposing shared cliff textures
+      world.buildTerrainAndOcean();
+      expect(world.hasTerrainSplatPlugin()).toBe(true);
+      const terrainMat = scene.getMeshByName("primal-island-terrain")
+        ?.material as StandardMaterial | null;
+      expect(terrainMat?.diffuseTexture).toBeNull();
+      expect(terrainMat?.bumpTexture).toBeNull();
+      expect(terrainMat?.specularTexture?.name).toBe("primal-terrain-specular-tex");
+
+      world.dispose();
+      catalog.dispose();
+      expect(scene.meshes).toHaveLength(0);
+      expect(scene.materials).toHaveLength(0);
+      expect(scene.lights).toHaveLength(0);
+      expect(scene.textures).toHaveLength(0);
+      expect(scene.environmentTexture).toBeNull();
+      scene.dispose();
+      engine.dispose();
+    }
   });
 });

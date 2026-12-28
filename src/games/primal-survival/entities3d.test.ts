@@ -5,6 +5,7 @@ import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { PointLight } from "@babylonjs/core/Lights/pointLight";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import { RawTexture } from "@babylonjs/core/Materials/Textures/rawTexture";
+import { Texture } from "@babylonjs/core/Materials/Textures/texture";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { Color3, Color4 } from "@babylonjs/core/Maths/math.color";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
@@ -579,16 +580,60 @@ describe("PrimalEntities3D", () => {
     expect(scene.meshes.length).toBe(meshCountBeforeShots);
     expect(scene.geometries.length).toBe(geomCountBeforeShots);
 
-    // 5. Node impact burst triggers on hitShake spike & clears tracking when idle
-    const firstNode = baseSnap.nodes[0];
-    expect(firstNode).toBeDefined();
-    if (firstNode) {
-      const shakenNodes = baseSnap.nodes.map((n, idx) => (idx === 0 ? { ...n, hitShake: 0.9 } : n));
-      entities.sync({ ...baseSnap, nodes: shakenNodes }, 0.9, false);
-      const activeParticles = particleMeshes.filter((pm) => pm.isEnabled());
-      expect(activeParticles.length).toBeGreaterThanOrEqual(4);
-      for (const pm of activeParticles) {
-        expect(burstMats).toContain(pm.material);
+    // 5. Node impact burst triggers on hitShake spike & clears tracking when idle.
+    //    Harvest bursts (wood, stone, leaf, gold) use lit shaded materials (disableLighting === false,
+    //    maxSimultaneousLights <= 2), compact splinter scale (~0.24-0.42), and lateral/upward velocity
+    //    that NEVER flies toward the active 1P camera lens.
+    for (const harvestMatName of [
+      "primal-burst-wood-mat",
+      "primal-burst-stone-mat",
+      "primal-burst-leaf-mat",
+      "primal-burst-gold-mat",
+    ]) {
+      const harvestMat = scene.getMaterialByName(harvestMatName) as StandardMaterial | null;
+      expect(harvestMat).toBeInstanceOf(StandardMaterial);
+      expect(harvestMat?.disableLighting).toBe(false);
+      expect(harvestMat?.maxSimultaneousLights).toBeLessThanOrEqual(2);
+      expect(harvestMat?.specularColor.r).toBe(0);
+      expect(harvestMat?.specularColor.g).toBe(0);
+      expect(harvestMat?.specularColor.b).toBe(0);
+      expect(harvestMat?.isFrozen).toBe(true);
+    }
+
+    const palmNode = baseSnap.nodes.find((n) => n.kind === "palm-tree");
+    expect(palmNode).toBeDefined();
+    if (palmNode) {
+      const woodMat = scene.getMaterialByName("primal-burst-wood-mat") as StandardMaterial;
+      // Place 1P camera directly south (-Z) of the palm trunk looking north (+Z)
+      camera.position.set(palmNode.x, palmNode.y + 1.65, palmNode.z - 1.0);
+      const shakenNodes = baseSnap.nodes.map((n) =>
+        n.id === palmNode.id ? { ...n, hitShake: 0.9 } : n,
+      );
+      entities.sync({ ...baseSnap, nodes: shakenNodes }, 0.8, false);
+      const activeWoodParticles = particleMeshes.filter(
+        (pm) => pm.isEnabled() && pm.material === woodMat,
+      );
+      expect(activeWoodParticles.length).toBeGreaterThanOrEqual(5);
+      const startPosByMesh = new Map<string, { x: number; y: number; z: number }>();
+      for (const pm of activeWoodParticles) {
+        expect(pm.scaling.x).toBeGreaterThanOrEqual(0.24);
+        expect(pm.scaling.x).toBeLessThanOrEqual(0.42);
+        // Biased laterally off the trunk centerline so splinters never block the crosshair
+        expect(Math.abs(pm.position.x - palmNode.x)).toBeGreaterThanOrEqual(0.2);
+        startPosByMesh.set(pm.name, { x: pm.position.x, y: pm.position.y, z: pm.position.z });
+      }
+      // Step 0.05s and verify splinters fly laterally & upward and NEVER toward the camera (-Z)
+      entities.sync({ ...baseSnap, nodes: shakenNodes }, 0.85, false);
+      for (const pm of activeWoodParticles) {
+        const prev = startPosByMesh.get(pm.name);
+        expect(prev).toBeDefined();
+        if (prev) {
+          expect(pm.position.z).toBeGreaterThanOrEqual(prev.z);
+          expect(pm.position.y).toBeGreaterThan(prev.y);
+          expect(Math.abs(pm.position.x - palmNode.x)).toBeGreaterThan(
+            Math.abs(prev.x - palmNode.x),
+          );
+        }
       }
 
       // Return hitShake to 0 -> particle burst settles and tracking stays clean
@@ -2544,6 +2589,417 @@ describe("PrimalEntities3D", () => {
 
     // Zero-leak disposal across all new volumetric meshes, materials, and textures
     entities.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.textures.filter((t) => t !== scene.environmentBRDFTexture)).toHaveLength(0);
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("drives skeletal Idle/Walk/Attack AnimationGroups with zero terrestrial hopping, speed-scaled Walk, phase stagger, and stops clips on KO/carcass/cull", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("primal-cam", new Vector3(0, 2, -28), scene);
+
+    interface MockSkeletalClip {
+      name: string;
+      from: number;
+      to: number;
+      speedRatio: number;
+      isPlaying: boolean;
+      enableBlending: boolean | null;
+      blendingSpeed: number | null;
+      start: ReturnType<typeof vi.fn>;
+      stop: ReturnType<typeof vi.fn>;
+      goToFrame: ReturnType<typeof vi.fn>;
+      dispose: ReturnType<typeof vi.fn>;
+    }
+
+    const clipsByPrefix = new Map<
+      string,
+      { idle: MockSkeletalClip; walk: MockSkeletalClip; attack: MockSkeletalClip }
+    >();
+
+    const makeClip = (name: string): MockSkeletalClip => {
+      const clip: MockSkeletalClip = {
+        name,
+        from: 0,
+        to: 24,
+        speedRatio: 1,
+        isPlaying: false,
+        enableBlending: false,
+        blendingSpeed: 0,
+        start: vi.fn(() => {
+          clip.isPlaying = true;
+        }),
+        stop: vi.fn(() => {
+          clip.isPlaying = false;
+        }),
+        goToFrame: vi.fn(),
+        dispose: vi.fn(),
+      };
+      return clip;
+    };
+
+    const skeletalDinoLoader = vi.fn((_source: string | ArrayBufferView, targetScene: Scene) => {
+      const mat = new PBRMaterial("Material_0", targetScene);
+      mat.albedoColor = new Color3(1, 1, 1);
+
+      const container = {
+        materials: [mat],
+        meshes: [],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const rootNode = new TransformNode(nameFn("__root__"), targetScene);
+          const bodyMesh = new Mesh(nameFn("Dino_Body"), targetScene);
+          bodyMesh.material = mat;
+          bodyMesh.parent = rootNode;
+
+          const idle = makeClip(nameFn("Idle"));
+          // Exercise both Babylon's "Clone of <Clip>" and `${prefix}_<Clip>` naming patterns
+          const walk = makeClip("Clone of Walk");
+          const attack = makeClip(nameFn("Attack"));
+          const mockSkeleton = {
+            name: nameFn("Armature"),
+            dispose: vi.fn(),
+          };
+          const prefixKey = nameFn("").replace(/_$/, "");
+          clipsByPrefix.set(prefixKey, { idle, walk, attack });
+
+          return {
+            rootNodes: [rootNode],
+            animationGroups: [idle, walk, attack],
+            skeletons: [mockSkeleton],
+            dispose: () => {
+              idle.dispose();
+              walk.dispose();
+              attack.dispose();
+              mockSkeleton.dispose();
+              if (!bodyMesh.isDisposed()) bodyMesh.dispose();
+              if (!rootNode.isDisposed()) rootNode.dispose();
+            },
+          };
+        },
+        dispose: () => {
+          mat.dispose();
+        },
+      } as unknown as AssetContainer;
+      return Promise.resolve(container);
+    });
+
+    const catalog = new PrimalModelCatalog(scene, { loader: skeletalDinoLoader });
+    const entities = new PrimalEntities3D(scene, camera, catalog);
+    const sim = new PrimalSimulation(null);
+    sim.startNewRun();
+
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+
+    const baseSnap = sim.getSnapshot();
+    const trex = baseSnap.dinos.find((d) => d.species === "trex") as DinoSnapshot;
+    const raptor = baseSnap.dinos.find((d) => d.species === "raptor") as DinoSnapshot;
+    const trike = baseSnap.dinos.find((d) => d.species === "trike") as DinoSnapshot;
+    const parasaur = baseSnap.dinos.find((d) => d.species === "parasaur") as DinoSnapshot;
+    const ptera = baseSnap.dinos.find((d) => d.species === "pteranodon") as DinoSnapshot;
+    const mega = baseSnap.dinos.find((d) => d.species === "megalodon") as DinoSnapshot;
+
+    // 1. Stationary Idle + Walking Bipeds & Quadrupeds + Airborne Flyer + Swimming Aquatic
+    const frame1Snap: PrimalSnapshot = {
+      ...baseSnap,
+      dinos: baseSnap.dinos.map((d) => {
+        if (d.id === trex.id) {
+          return { ...d, x: 0, z: -16, speed: 0, yaw: 0, attackTimer: 0, roarPulse: 0 };
+        }
+        if (d.id === raptor.id) {
+          return { ...d, x: 4, z: -16, speed: 5.5, yaw: 0.1, attackTimer: 0, roarPulse: 0 };
+        }
+        if (d.id === trike.id) {
+          return { ...d, x: -4, z: -16, speed: 4.5, yaw: 0, attackTimer: 0, roarPulse: 0 };
+        }
+        if (d.id === parasaur.id) {
+          return { ...d, x: 7, z: -16, speed: 4.0, yaw: 0.2, attackTimer: 0, roarPulse: 0 };
+        }
+        if (d.id === ptera.id) {
+          return { ...d, x: -7, z: -16, flying: true, speed: 9.0, yaw: 0 };
+        }
+        if (d.id === mega.id) {
+          return { ...d, x: 10, z: -16, aquatic: true, speed: 5.0, yaw: 0 };
+        }
+        return { ...d, x: 400, z: 400, tamed: false, isBoss: false };
+      }),
+    };
+
+    entities.sync(frame1Snap, 0.2, false);
+    expect(entities.getRiggedDinoCount()).toBe(baseSnap.dinos.length);
+    expect(entities.getActiveAnimationCount()).toBeGreaterThanOrEqual(6);
+
+    const trexClips = clipsByPrefix.get(`primal-${trex.id}`);
+    const raptorClips = clipsByPrefix.get(`primal-${raptor.id}`);
+    const trikeClips = clipsByPrefix.get(`primal-${trike.id}`);
+    const paraClips = clipsByPrefix.get(`primal-${parasaur.id}`);
+    const pteraClips = clipsByPrefix.get(`primal-${ptera.id}`);
+    const megaClips = clipsByPrefix.get(`primal-${mega.id}`);
+    expect(trexClips).toBeDefined();
+    expect(raptorClips).toBeDefined();
+    expect(trikeClips).toBeDefined();
+    expect(paraClips).toBeDefined();
+    expect(pteraClips).toBeDefined();
+    expect(megaClips).toBeDefined();
+
+    // Blending configured on all matched clips
+    expect(trexClips?.idle.enableBlending).toBe(true);
+    expect(trexClips?.idle.blendingSpeed).toBeCloseTo(0.14, 3);
+    expect(trexClips?.walk.enableBlending).toBe(true);
+    expect(trexClips?.attack.enableBlending).toBe(true);
+
+    // Stationary T-Rex plays Idle with phase stagger; walking raptor/trike/parasaur play Walk
+    expect(trexClips?.idle.start).toHaveBeenCalledWith(true, 1.0);
+    expect(trexClips?.idle.goToFrame).toHaveBeenCalledTimes(1);
+    expect(trexClips?.walk.start).not.toHaveBeenCalled();
+    expect(raptorClips?.walk.start).toHaveBeenCalledTimes(1);
+    expect(trikeClips?.walk.start).toHaveBeenCalledTimes(1);
+    expect(paraClips?.walk.start).toHaveBeenCalledTimes(1);
+    expect(pteraClips?.walk.start).toHaveBeenCalledTimes(1);
+    expect(megaClips?.walk.start).toHaveBeenCalledTimes(1);
+
+    const rexPivot = scene.getTransformNodeByName(`primal-dino-pivot-${trex.id}`);
+    const raptorPivot = scene.getTransformNodeByName(`primal-dino-pivot-${raptor.id}`);
+    const trikePivot = scene.getTransformNodeByName(`primal-dino-pivot-${trike.id}`);
+    const paraPivot = scene.getTransformNodeByName(`primal-dino-pivot-${parasaur.id}`);
+
+    // ZERO rigid-mesh hopping across multiple walking frames for bipeds & quadrupeds
+    const slowRaptorSpeedRatio = raptorClips?.walk.speedRatio ?? 0;
+    for (let step = 1; step <= 6; step += 1) {
+      const walkSnap: PrimalSnapshot = {
+        ...frame1Snap,
+        dinos: frame1Snap.dinos.map((d) => {
+          if (d.id === trex.id) return { ...d, speed: 6.0, yaw: step * 0.08 };
+          if (d.id === raptor.id) return { ...d, speed: 12.0, yaw: step * 0.1 };
+          if (d.id === trike.id) return { ...d, speed: 6.5, yaw: -step * 0.05 };
+          if (d.id === parasaur.id) return { ...d, speed: 7.0, yaw: step * 0.06 };
+          return d;
+        }),
+      };
+      entities.sync(walkSnap, 0.2 + step * 0.08, false);
+      expect(rexPivot?.position.y).toBe(0);
+      expect(raptorPivot?.position.y).toBe(0);
+      expect(trikePivot?.position.y).toBe(0);
+      expect(paraPivot?.position.y).toBe(0);
+    }
+
+    // Walk speedRatio dynamically scales upward when speed increases
+    expect(raptorClips?.walk.speedRatio ?? 0).toBeGreaterThan(slowRaptorSpeedRatio);
+    // T-Rex switched cleanly from Idle -> Walk (stopping Idle)
+    expect(trexClips?.idle.stop).toHaveBeenCalled();
+    expect(trexClips?.walk.start).toHaveBeenCalledTimes(1);
+
+    // Grounded Pteranodon keeps zero hop as well
+    const groundedPteraSnap: PrimalSnapshot = {
+      ...frame1Snap,
+      dinos: frame1Snap.dinos.map((d) =>
+        d.id === ptera.id ? { ...d, flying: false, speed: 2.0 } : d,
+      ),
+    };
+    entities.sync(groundedPteraSnap, 0.85, false);
+    const pteraPivot = scene.getTransformNodeByName(`primal-dino-pivot-${ptera.id}`);
+    expect(pteraPivot?.position.y).toBe(0);
+
+    // 2. Attack & Roar trigger Attack clip cleanly, and consecutive non-looping attacks replay
+    //    when animAttack finishes (!isPlaying) while attackTimer > 0.02
+    const attackSnap: PrimalSnapshot = {
+      ...frame1Snap,
+      dinos: frame1Snap.dinos.map((d) => {
+        if (d.id === trex.id)
+          return { ...d, aiState: "chase" as const, attackTimer: 0.35, speed: 0 };
+        if (d.id === trike.id) return { ...d, roarPulse: 0.6, speed: 0 };
+        return d;
+      }),
+    };
+    entities.sync(attackSnap, 0.95, false);
+    expect(trexClips?.attack.start).toHaveBeenCalledTimes(1);
+    expect(trexClips?.attack.start).toHaveBeenLastCalledWith(false, 1.3);
+    expect(trexClips?.walk.stop).toHaveBeenCalled();
+    expect(trikeClips?.attack.start).toHaveBeenCalledTimes(1);
+    expect(trikeClips?.walk.stop).toHaveBeenCalled();
+
+    // While attack clip is still playing, staying in attack does not redundantly restart it
+    entities.sync(attackSnap, 0.98, false);
+    expect(trexClips?.attack.start).toHaveBeenCalledTimes(1);
+
+    // Once the non-looping attack clip completes (!isPlaying) while attackTimer > 0.02, it replays cleanly
+    if (trexClips) {
+      trexClips.attack.isPlaying = false;
+    }
+    entities.sync(attackSnap, 1.01, false);
+    expect(trexClips?.attack.start).toHaveBeenCalledTimes(2);
+    expect(trexClips?.attack.start).toHaveBeenLastCalledWith(false, 1.3);
+
+    // 3. Unconscious, Carcass, and Distance-Culled immediately stop all clips
+    trexClips?.attack.stop.mockClear();
+    raptorClips?.walk.stop.mockClear();
+    trikeClips?.attack.stop.mockClear();
+
+    const stoppedSnap: PrimalSnapshot = {
+      ...attackSnap,
+      dinos: attackSnap.dinos.map((d) => {
+        if (d.id === trex.id) {
+          return { ...d, aiState: "unconscious" as const, attackTimer: 0, speed: 0 };
+        }
+        if (d.id === raptor.id) {
+          return { ...d, aiState: "dead" as const, hp: 0, carcassRemaining: 0.8, speed: 0 };
+        }
+        if (d.id === trike.id) {
+          return { ...d, x: 450, z: 450, roarPulse: 0, speed: 0 };
+        }
+        return d;
+      }),
+    };
+    entities.sync(stoppedSnap, 1.05, false);
+    expect(trexClips?.attack.stop).toHaveBeenCalled();
+    expect(raptorClips?.walk.stop).toHaveBeenCalled();
+    expect(trikeClips?.attack.stop).toHaveBeenCalled();
+
+    // Advance KO roll and verify unconscious side-roll & carcass slump still work
+    for (let s = 1; s <= 15; s += 1) {
+      entities.sync(stoppedSnap, 1.05 + s * 0.08, false);
+    }
+    expect(Math.abs(rexPivot?.rotation.z ?? 0)).toBeCloseTo(1.42, 1);
+    expect(Math.abs(raptorPivot?.rotation.z ?? 0)).toBeCloseTo(1.48, 1);
+
+    entities.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("supports deferBuild progressive staging, shared VFX texture reuse without double-disposal, and shader warmup viewmodel visibility", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("primal-cam", new Vector3(0, 2, -66), scene);
+    const loader = createArticulatedPbrMockLoader();
+    const catalog = new PrimalModelCatalog(scene, { loader, autoLoad: false });
+    const sim = new PrimalSimulation(null);
+
+    // 1. deferBuild: true creates ZERO meshes/materials/textures in constructor and disposes safely pre-build
+    const earlyDisposed = new PrimalEntities3D(scene, camera, catalog, { deferBuild: true });
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.textures.filter((t) => t.name.startsWith("primal-"))).toHaveLength(0);
+    expect(earlyDisposed.isViewmodelVisible()).toBe(false);
+    expect(earlyDisposed.isThirdPersonSurvivorVisible()).toBe(false);
+    expect(earlyDisposed.getRiggedDinoCount()).toBe(0);
+    expect(earlyDisposed.getCompiledToolCount()).toBe(0);
+    // Safe no-ops before buildBaseResources()
+    earlyDisposed.sync(sim.getSnapshot(), 0.1, false);
+    earlyDisposed.triggerEventVfx([{ type: "level-up", level: 2 }], sim.getSnapshot());
+    earlyDisposed.rebuildDinoModelsFromCatalog();
+    earlyDisposed.rebuildToolModelsFromCatalog();
+    earlyDisposed.finalizeModelRebuild();
+    earlyDisposed.resyncVariantLights();
+    earlyDisposed.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+
+    // 2. Staged build with shared VFX textures from WorldBuilder
+    const sharedFlame = new Texture(null, scene);
+    sharedFlame.name = "world-shared-flame";
+    const sharedBeam = new Texture(null, scene);
+    sharedBeam.name = "world-shared-beam";
+    const flameDisposeSpy = vi.spyOn(sharedFlame, "dispose");
+    const beamDisposeSpy = vi.spyOn(sharedBeam, "dispose");
+
+    const entities = new PrimalEntities3D(scene, camera, catalog, { deferBuild: true });
+    entities.setSharedVfxTextures(sharedFlame, sharedBeam);
+    entities.buildBaseResources();
+    // Idempotent second call creates zero duplicates
+    const meshCountAfterBuild = scene.meshes.length;
+    const matCountAfterBuild = scene.materials.length;
+    entities.buildBaseResources();
+    expect(scene.meshes).toHaveLength(meshCountAfterBuild);
+    expect(scene.materials).toHaveLength(matCountAfterBuild);
+
+    const torchMat = scene.getMaterialByName("primal-vm-torch-flame-mat") as StandardMaterial;
+    const levelRibbonMat = scene.getMaterialByName(
+      "primal-level-beam-ribbon-mat",
+    ) as StandardMaterial;
+    const ascRibbonMat = scene.getMaterialByName(
+      "primal-ascension-beam-ribbon-mat",
+    ) as StandardMaterial;
+    expect(torchMat.diffuseTexture).toBe(sharedFlame);
+    expect(levelRibbonMat.diffuseTexture).toBe(sharedBeam);
+    expect(ascRibbonMat.diffuseTexture).toBe(sharedBeam);
+
+    // 3. Stage 2 sync on title hides viewmodel; Stage 4 staged rebuild upgrades dinos & tools separately
+    const titleSnap = sim.getSnapshot();
+    entities.sync(titleSnap, 0.05, true);
+    expect(entities.isViewmodelVisible()).toBe(false);
+    expect(entities.getCompiledToolCount()).toBe(0);
+
+    await catalog.loadProgressive({ batchSize: 12 });
+    entities.rebuildDinoModelsFromCatalog();
+    expect(entities.getCompiledToolCount()).toBe(0);
+    entities.rebuildToolModelsFromCatalog();
+    expect(entities.getCompiledToolCount()).toBe(10);
+    entities.finalizeModelRebuild();
+    expect(scene.materials.filter((m) => m.name.startsWith("primal-dino-hide-"))).toHaveLength(0);
+
+    // 4. Stage 5 shader warmup reveals 1P viewmodel & ALL tool anchors even on Title screen, then restores
+    const pickAnchor = scene.getTransformNodeByName("primal-vm-tool-stone-pick");
+    const bowAnchor = scene.getTransformNodeByName("primal-vm-tool-tranq-bow");
+    const torchAnchor = scene.getTransformNodeByName("primal-vm-tool-torch");
+    expect(pickAnchor?.isEnabled()).toBe(false);
+    expect(bowAnchor?.isEnabled()).toBe(false);
+    expect(torchAnchor?.isEnabled()).toBe(false);
+
+    entities.setShaderWarmupViewmodelVisible(true);
+    expect(entities.isViewmodelVisible()).toBe(true);
+    expect(pickAnchor?.isEnabled()).toBe(true);
+    expect(bowAnchor?.isEnabled()).toBe(true);
+    expect(torchAnchor?.isEnabled()).toBe(true);
+
+    // Remains visible across sync(titleSnap, ..., hideViewmodel = true) while warmup is active
+    entities.sync(titleSnap, 0.1, true);
+    expect(entities.isViewmodelVisible()).toBe(true);
+    expect(torchAnchor?.isEnabled()).toBe(true);
+
+    entities.setShaderWarmupViewmodelVisible(false);
+    expect(entities.isViewmodelVisible()).toBe(false);
+    expect(pickAnchor?.isEnabled()).toBe(false);
+    expect(bowAnchor?.isEnabled()).toBe(false);
+    expect(torchAnchor?.isEnabled()).toBe(false);
+
+    // 5. Shared skyBeamTex.vOffset is NEVER mutated by stepLevelUpPillar() when owned externally
+    sharedBeam.vOffset = 0.42;
+    entities.triggerEventVfx([{ type: "level-up", level: 3 }], titleSnap);
+    entities.sync(titleSnap, 0.2, false);
+    expect(sharedBeam.vOffset).toBe(0.42);
+
+    // 6. Updating shared textures post-build rebinds materials cleanly & dispose() NEVER disposes shared textures
+    const sharedFlame2 = new Texture(null, scene);
+    sharedFlame2.name = "world-shared-flame-2";
+    const sharedBeam2 = new Texture(null, scene);
+    sharedBeam2.name = "world-shared-beam-2";
+    const flame2DisposeSpy = vi.spyOn(sharedFlame2, "dispose");
+    const beam2DisposeSpy = vi.spyOn(sharedBeam2, "dispose");
+    entities.setSharedVfxTextures(sharedFlame2, sharedBeam2);
+    expect(torchMat.diffuseTexture).toBe(sharedFlame2);
+    expect(levelRibbonMat.diffuseTexture).toBe(sharedBeam2);
+    expect(ascRibbonMat.diffuseTexture).toBe(sharedBeam2);
+
+    entities.dispose();
+    expect(flameDisposeSpy).not.toHaveBeenCalled();
+    expect(beamDisposeSpy).not.toHaveBeenCalled();
+    expect(flame2DisposeSpy).not.toHaveBeenCalled();
+    expect(beam2DisposeSpy).not.toHaveBeenCalled();
+
+    // Clean up external textures & catalog -> zero leaks
+    sharedFlame.dispose();
+    sharedBeam.dispose();
+    sharedFlame2.dispose();
+    sharedBeam2.dispose();
     catalog.dispose();
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);

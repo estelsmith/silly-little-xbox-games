@@ -12,6 +12,8 @@ export interface MountPrimalSurvivalOptions {
   readonly modelLoader?: ModelContainerLoader;
   readonly storage?: StorageLike | null;
   readonly startInMenu?: boolean;
+  readonly progressiveLoading?: boolean;
+  readonly yieldFrame?: () => Promise<void>;
 }
 
 export function mountPrimalSurvival(
@@ -19,6 +21,11 @@ export function mountPrimalSurvival(
   context: CustomGameContext,
   options: MountPrimalSurvivalOptions = {},
 ): GameRuntimeHandle {
+  const mountStartMs =
+    typeof performance !== "undefined" && typeof performance.now === "function"
+      ? performance.now()
+      : Date.now();
+
   return mountBabylonGame(container, context, {
     gameId: GAME_ID,
     clearColor: new Color4(0.169, 0.475, 0.82, 1),
@@ -34,6 +41,11 @@ export function mountPrimalSurvival(
         ...(options.modelLoader ? { modelLoader: options.modelLoader } : {}),
         ...(options.storage !== undefined ? { storage: options.storage } : {}),
         ...(options.startInMenu !== undefined ? { startInMenu: options.startInMenu } : {}),
+        ...(options.progressiveLoading !== undefined
+          ? { progressiveLoading: options.progressiveLoading }
+          : {}),
+        ...(options.yieldFrame ? { yieldFrame: options.yieldFrame } : {}),
+        mountStartMs,
       });
 
       return {

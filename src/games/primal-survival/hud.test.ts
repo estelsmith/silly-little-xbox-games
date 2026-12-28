@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { CRAFT_RECIPES, BLUEPRINT_SPECS, HOTBAR_SLOT_COUNT } from "./constants.ts";
 import {
   PrimalHud,
+  type PrimalLoadingState,
   WHISTLE_WHEEL_SECTORS,
   computeDistanceMeters,
   computeRelativeBearingDeg,
@@ -2203,5 +2204,137 @@ describe("PrimalHud Round 3 Parity: Distinct Mount Prompts, 3-Column Container F
     expect(centerBoxMiniBtnRule?.[1]).toMatch(/\bflex\s*:\s*0\s+0\s+auto\s*;/);
     expect(centerBoxMiniBtnRule?.[1]).toMatch(/\bwidth\s*:\s*100%\s*;/);
     expect(centerBoxMiniBtnRule?.[1]).toMatch(/\bpadding\s*:\s*7px\s+10px\s*;/);
+  });
+
+  it("renders opaque loading screen overlay with clamped progress, dynamic KBM/Xbox cancel hints, zero DOM churn, and clean teardown", () => {
+    expect(HUD_STYLES).not.toContain("backdrop-filter");
+    const loadingRule = /(?:^|\n)\.primal-loading-overlay\s*\{([^}]*)\}/.exec(HUD_STYLES);
+    expect(loadingRule).not.toBeNull();
+    expect(loadingRule?.[1]).toMatch(/\bz-index\s*:\s*40\s*;/);
+
+    const { doc, container, root, hud } = createHarness();
+    const titleSnap = createMockSnapshot({ mode: "title" });
+    const playingSnap = createMockSnapshot({ mode: "playing", activeOverlay: "whistle-wheel" });
+
+    const loadingOverlay = root.findAll((el) => el.dataset["overlay"] === "loading")[0];
+    const titleOverlay = root.findAll((el) => el.dataset["overlay"] === "title")[0];
+    const playingHud = root.findAll((el) => el.dataset["hud"] === "playing")[0];
+    const whistleOverlay = root.findAll((el) => el.dataset["overlay"] === "whistle-wheel")[0];
+    const stageEl = root.findAll((el) => el.dataset["loadingField"] === "stage")[0];
+    const pctEl = root.findAll((el) => el.dataset["loadingField"] === "pct")[0];
+    const barEl = root.findAll((el) => el.dataset["loadingField"] === "bar")[0];
+    const detailEl = root.findAll((el) => el.dataset["loadingField"] === "detail")[0];
+    const hintsEl = root.findAll((el) => el.dataset["loadingField"] === "hints")[0];
+
+    expect(loadingOverlay).toBeDefined();
+    expect(loadingOverlay?.classList.contains("visible")).toBe(false);
+
+    // 1. Entering loading while playing/whistle hides all other layers and reveals [data-overlay="loading"]
+    hud.update(playingSnap, "keyboard-mouse");
+    expect(playingHud?.classList.contains("visible")).toBe(true);
+    expect(whistleOverlay?.classList.contains("visible")).toBe(true);
+
+    const midLoad: PrimalLoadingState = {
+      active: true,
+      progress: 0.42,
+      stageLabel: "STREAMING 3D MODELS",
+      detailLabel: "Loaded 14 / 35 island assets...",
+    };
+    hud.update(titleSnap, "keyboard-mouse", 0, false, 0, 1 / 60, midLoad);
+
+    expect(loadingOverlay?.classList.contains("visible")).toBe(true);
+    expect(titleOverlay?.classList.contains("visible")).toBe(false);
+    expect(playingHud?.classList.contains("visible")).toBe(false);
+    expect(whistleOverlay?.classList.contains("visible")).toBe(false);
+    expect(stageEl?.textContent).toBe("STREAMING 3D MODELS");
+    expect(pctEl?.textContent).toBe("42%");
+    expect(barEl?.style["transform"]).toBe("scaleX(0.4200)");
+    expect(detailEl?.textContent).toBe("Loaded 14 / 35 island assets...");
+    expect(
+      hintsEl?.findAll((el) => el.classList.contains("primal-keycap")).map((el) => el.textContent),
+    ).toEqual(["Esc"]);
+    expect(hintsEl?.textContent).toContain("Return to Launcher");
+
+    // 2. Zero DOM churn on identical repeat frames
+    const createsAfterFirst = doc.createElementCount;
+    hud.update(titleSnap, "keyboard-mouse", 0, false, 0, 1 / 60, midLoad);
+    expect(doc.createElementCount).toBe(createsAfterFirst);
+
+    // 3. Progress clamping (negative, NaN, > 1) and live text updates
+    hud.update(titleSnap, "keyboard-mouse", 0, false, 0, 1 / 60, {
+      active: true,
+      progress: -0.25,
+      stageLabel: "INITIALIZING ISLAND",
+      detailLabel: "Preparing Primal Survival...",
+    });
+    expect(pctEl?.textContent).toBe("0%");
+    expect(barEl?.style["transform"]).toBe("scaleX(0.0000)");
+    expect(stageEl?.textContent).toBe("INITIALIZING ISLAND");
+    expect(detailEl?.textContent).toBe("Preparing Primal Survival...");
+
+    hud.update(titleSnap, "keyboard-mouse", 0, false, 0, 1 / 60, {
+      active: true,
+      progress: Number.NaN,
+      stageLabel: "INITIALIZING ISLAND",
+      detailLabel: "Preparing Primal Survival...",
+    });
+    expect(pctEl?.textContent).toBe("0%");
+    expect(barEl?.style["transform"]).toBe("scaleX(0.0000)");
+
+    hud.update(titleSnap, "keyboard-mouse", 0, false, 0, 1 / 60, {
+      active: true,
+      progress: 1.45,
+      stageLabel: "COMPILING SHADERS",
+      detailLabel: "Warming island lighting...",
+    });
+    expect(pctEl?.textContent).toBe("100%");
+    expect(barEl?.style["transform"]).toBe("scaleX(1.0000)");
+    expect(stageEl?.textContent).toBe("COMPILING SHADERS");
+    expect(detailEl?.textContent).toBe("Warming island lighting...");
+
+    // 4. Switching to Xbox renders [B] glyph hint inside [data-loading-field="hints"] with zero churn on repeats
+    hud.update(titleSnap, "xbox", 0, false, 0, 1 / 60, {
+      active: true,
+      progress: 0.75,
+      stageLabel: "STAGING GROVES & DINOSAURS",
+      detailLabel: "Instantiating island species...",
+    });
+    expect(pctEl?.textContent).toBe("75%");
+    expect(barEl?.style["transform"]).toBe("scaleX(0.7500)");
+    expect(
+      hintsEl
+        ?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)
+        .map((el) => el.dataset["xboxGlyph"]),
+    ).toEqual(["B"]);
+    expect(hintsEl?.textContent).toContain("Return to Launcher");
+
+    const createsAfterXbox = doc.createElementCount;
+    hud.update(titleSnap, "xbox", 0, false, 0, 1 / 60, {
+      active: true,
+      progress: 0.75,
+      stageLabel: "STAGING GROVES & DINOSAURS",
+      detailLabel: "Instantiating island species...",
+    });
+    expect(doc.createElementCount).toBe(createsAfterXbox);
+
+    // 5. Transitioning loadingState back to null hides loading overlay and restores [data-overlay="title"]
+    hud.update(titleSnap, "xbox", 0, false, 0, 1 / 60, null);
+    expect(loadingOverlay?.classList.contains("visible")).toBe(false);
+    expect(titleOverlay?.classList.contains("visible")).toBe(true);
+
+    // Inactive loadingState object also keeps loading overlay hidden
+    hud.update(titleSnap, "keyboard-mouse", 0, false, 0, 1 / 60, {
+      active: false,
+      progress: 0.5,
+      stageLabel: "IGNORED",
+      detailLabel: "IGNORED",
+    });
+    expect(loadingOverlay?.classList.contains("visible")).toBe(false);
+    expect(titleOverlay?.classList.contains("visible")).toBe(true);
+
+    // 6. dispose() removes the loading overlay cleanly with root
+    hud.dispose();
+    expect(container.children).toHaveLength(0);
+    expect(doc.head.children).toHaveLength(0);
   });
 });

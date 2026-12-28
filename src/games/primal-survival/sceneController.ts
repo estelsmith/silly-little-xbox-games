@@ -26,7 +26,7 @@ import {
   WATER_Y,
 } from "./constants.ts";
 import { PrimalEntities3D } from "./entities3d.ts";
-import { PrimalHud } from "./hud.ts";
+import { PrimalHud, type PrimalLoadingState } from "./hud.ts";
 import { getContainerCenterActions, type ContainerFocusColumn } from "./hudCodex.ts";
 import { PrimalModelCatalog } from "./modelCatalog.ts";
 import { PrimalSimulation } from "./simulation.ts";
@@ -62,6 +62,7 @@ const BASE_CAMERA_FOV = 0.94;
 const AIM_CAMERA_FOV = 0.72;
 const MOUNTED_CAMERA_FOV = 1.02;
 const FLIGHT_CAMERA_FOV = 1.06;
+const SHADER_WARMUP_FOV = 1.45;
 const CROUCH_EYE_HEIGHT = 1.1;
 const THIRD_PERSON_CAMERA_DIST = 4.2;
 const THIRD_PERSON_SHOULDER_OFFSET = 0.42;
@@ -156,6 +157,12 @@ const SPATIAL_ATTENUATION_MIN_GAIN = 0.18;
 
 function clamp01(value: number): number {
   return value < 0 ? 0 : value > 1 ? 1 : value;
+}
+
+function nowPerfMs(): number {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
 }
 
 function computeDistanceGainScale(dist: number): number {
@@ -274,6 +281,9 @@ export interface PrimalSceneControllerOptions {
   readonly modelLoader?: ModelContainerLoader;
   readonly storage?: StorageLike | null;
   readonly startInMenu?: boolean;
+  readonly progressiveLoading?: boolean;
+  readonly yieldFrame?: () => Promise<void>;
+  readonly mountStartMs?: number;
 }
 
 export class PrimalSceneController {
@@ -327,6 +337,18 @@ export class PrimalSceneController {
   private returnedToLauncher = false;
   private disposed = false;
 
+  // Progressive startup, shader warmup & cancellable frame-yield state
+  private readonly mountStartMs: number;
+  private readonly customYieldFrame: (() => Promise<void>) | undefined;
+  private isLoading = false;
+  private sceneBuilt = true;
+  private loadingState: PrimalLoadingState | null = null;
+  private coldLoadMs: number | null = null;
+  private shaderWarmupPass: 0 | 1 | 2 = 0;
+  private pendingYieldRafId: number | null = null;
+  private pendingYieldTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  private pendingYieldResolve: (() => void) | null = null;
+
   // Camera & visual animation state
   private elapsedSeconds = 0;
   private titleOrbitPhase = 0;
@@ -377,6 +399,8 @@ export class PrimalSceneController {
     this.context = options.context;
     this.viewportWidth = options.fittedWidth;
     this.viewportHeight = options.fittedHeight;
+    this.mountStartMs = options.mountStartMs ?? nowPerfMs();
+    this.customYieldFrame = options.yieldFrame;
 
     // Lightweight GPU draw-call instrumentation (all timing captures explicitly disabled)
     this.sceneInstrumentation = new SceneInstrumentation(options.scene);
@@ -434,25 +458,60 @@ export class PrimalSceneController {
       return this.resolveSpatialAudioForEvent(ev, snap, this.spatialMixScratch);
     };
 
-    this.catalog = new PrimalModelCatalog(options.scene, {
-      ...(options.modelLoader ? { loader: options.modelLoader } : {}),
-      onAllLoaded: () => {
-        if (this.disposed) {
-          return;
-        }
-        this.worldBuilder.rebuildFromModels();
-        this.entities3d.rebuildFromModels();
-      },
-    });
-    this.worldBuilder = new PrimalWorldBuilder(options.scene, this.catalog);
-    this.entities3d = new PrimalEntities3D(options.scene, this.camera, this.catalog, {
-      onAddShadowCaster: (mesh) => {
-        this.worldBuilder.addShadowCaster(mesh);
-      },
-      onRemoveShadowCaster: (mesh) => {
-        this.worldBuilder.removeShadowCaster(mesh);
-      },
-    });
+    const useProgressive =
+      options.progressiveLoading ?? Boolean(options.scene.getEngine().getRenderingCanvas());
+
+    if (useProgressive) {
+      this.isLoading = true;
+      this.sceneBuilt = false;
+      this.loadingState = {
+        active: true,
+        progress: 0.04,
+        stageLabel: "INITIALIZING ISLAND",
+        detailLabel: "Preparing Primal Survival...",
+      };
+      this.catalog = new PrimalModelCatalog(options.scene, {
+        autoLoad: false,
+        ...(options.modelLoader ? { loader: options.modelLoader } : {}),
+      });
+      this.worldBuilder = new PrimalWorldBuilder(options.scene, this.catalog, {
+        deferBuild: true,
+      });
+      this.entities3d = new PrimalEntities3D(options.scene, this.camera, this.catalog, {
+        deferBuild: true,
+        onAddShadowCaster: (mesh) => {
+          this.worldBuilder.addShadowCaster(mesh);
+        },
+        onRemoveShadowCaster: (mesh) => {
+          this.worldBuilder.removeShadowCaster(mesh);
+        },
+      });
+    } else {
+      this.isLoading = false;
+      this.sceneBuilt = true;
+      this.loadingState = null;
+      this.catalog = new PrimalModelCatalog(options.scene, {
+        ...(options.modelLoader ? { loader: options.modelLoader } : {}),
+        onAllLoaded: () => {
+          if (this.disposed) {
+            return;
+          }
+          this.worldBuilder.rebuildFromModels();
+          this.entities3d.rebuildFromModels();
+        },
+      });
+      this.worldBuilder = new PrimalWorldBuilder(options.scene, this.catalog);
+      this.entities3d = new PrimalEntities3D(options.scene, this.camera, this.catalog, {
+        sharedCampfireFlameTex: this.worldBuilder.getSharedCampfireFlameTexture(),
+        sharedSkyBeamTex: this.worldBuilder.getSharedSkyBeamTexture(),
+        onAddShadowCaster: (mesh) => {
+          this.worldBuilder.addShadowCaster(mesh);
+        },
+        onRemoveShadowCaster: (mesh) => {
+          this.worldBuilder.removeShadowCaster(mesh);
+        },
+      });
+    }
 
     // 3. Wire all HudActions cleanly (including stat allocation, dino stances & pause audio mute)
     const hudActions: HudActions = {
@@ -739,6 +798,7 @@ export class PrimalSceneController {
 
     this.handleCanvasWheel = (event: WheelEvent): void => {
       if (
+        this.isLoading ||
         this.sim.getMode() !== "playing" ||
         this.sim.getActiveOverlay() !== "none" ||
         this.debugPanelPaused ||
@@ -768,6 +828,7 @@ export class PrimalSceneController {
       const locked = this.isPointerLocked();
       if (this.wasPointerLocked && !locked) {
         const shouldIgnore =
+          this.isLoading ||
           this.intentionalPointerUnlock ||
           this.debugPanelPaused ||
           this.frozen ||
@@ -790,6 +851,7 @@ export class PrimalSceneController {
 
     this.handleDocumentMouseMove = (event: MouseEvent): void => {
       if (
+        this.isLoading ||
         !this.isPointerLocked() ||
         this.debugPanelPaused ||
         this.frozen ||
@@ -821,8 +883,375 @@ export class PrimalSceneController {
     // 5. Register GameDebugHandle
     this.context.debug?.register(this.createDebugHandle());
 
-    // 6. Initial synchronous visual & HUD sync
-    this.flushAndSync(0);
+    // 6. Paint Frame 0 immediately: opaque loading overlay in progressive mode, full scene in headless mode
+    if (useProgressive) {
+      this.syncHudOnly();
+      void this.runProgressiveStartup(options.scene);
+    } else {
+      this.coldLoadMs = Math.max(0, Math.round(nowPerfMs() - this.mountStartMs));
+      this.flushAndSync(0);
+    }
+  }
+
+  private isStartupCancelled(scene: Scene): boolean {
+    return this.disposed || scene.isDisposed || Boolean(this.context.isCancelled?.());
+  }
+
+  private cancelPendingYieldFrame(): void {
+    if (this.pendingYieldRafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this.pendingYieldRafId);
+    }
+    this.pendingYieldRafId = null;
+    if (this.pendingYieldTimeoutId !== null) {
+      clearTimeout(this.pendingYieldTimeoutId);
+      this.pendingYieldTimeoutId = null;
+    }
+    if (this.pendingYieldResolve) {
+      const resolve = this.pendingYieldResolve;
+      this.pendingYieldResolve = null;
+      resolve();
+    }
+  }
+
+  private yieldNextFrame(): Promise<void> {
+    if (this.customYieldFrame) {
+      return this.customYieldFrame();
+    }
+    return new Promise<void>((resolve) => {
+      if (this.disposed) {
+        resolve();
+        return;
+      }
+      this.pendingYieldResolve = resolve;
+      if (typeof requestAnimationFrame === "function") {
+        this.pendingYieldRafId = requestAnimationFrame(() => {
+          this.pendingYieldRafId = null;
+          this.pendingYieldResolve = null;
+          resolve();
+        });
+      } else {
+        this.pendingYieldTimeoutId = setTimeout(() => {
+          this.pendingYieldTimeoutId = null;
+          this.pendingYieldResolve = null;
+          resolve();
+        }, 0);
+      }
+    });
+  }
+
+  private syncHudOnly(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.hud.update(
+      this.lastSnapshot,
+      this.getActiveInputMode(),
+      this.menuFocusIndex,
+      this.audio.isMuted(),
+      this.aimDrawProgress,
+      0,
+      this.loadingState,
+    );
+  }
+
+  private setLoadingProgress(progress: number, stageLabel: string, detailLabel: string): void {
+    if (this.disposed || !this.isLoading) {
+      return;
+    }
+    this.loadingState = {
+      active: true,
+      progress: clamp01(progress),
+      stageLabel,
+      detailLabel,
+    };
+    this.syncHudOnly();
+  }
+
+  private async runProgressiveStartup(scene: Scene): Promise<void> {
+    const yieldFrame = (): Promise<void> => this.yieldNextFrame();
+    const isCancelled = (): boolean => this.isStartupCancelled(scene);
+    const clearShaderWarmup = (): void => {
+      this.shaderWarmupPass = 0;
+      this.worldBuilder.setShaderWarmupActive(false);
+      this.entities3d.setShaderWarmupViewmodelVisible(false);
+    };
+
+    try {
+      // Frame 0 (0.04): Opaque loading overlay already painted; yield so browser composites it in <16 ms
+      await yieldFrame();
+      if (isCancelled()) {
+        return;
+      }
+
+      // Stage 1 (0.05 -> 0.22): Environment pipelines, procedural textures & critical WebP readiness
+      this.setLoadingProgress(
+        0.07,
+        "SYNTHESIZING ISLAND SURFACES",
+        "Initializing sky, lighting & pipelines...",
+      );
+      this.worldBuilder.buildEnvironmentAndPipelines();
+      if (isCancelled()) {
+        return;
+      }
+
+      await yieldFrame();
+      if (isCancelled()) {
+        return;
+      }
+
+      this.setLoadingProgress(
+        0.13,
+        "SYNTHESIZING ISLAND SURFACES",
+        "Generating ocean, sand & foliage surfaces...",
+      );
+      this.worldBuilder.buildProceduralTextures();
+      if (isCancelled()) {
+        return;
+      }
+
+      await yieldFrame();
+      if (isCancelled()) {
+        return;
+      }
+
+      this.setLoadingProgress(
+        0.18,
+        "SYNTHESIZING ISLAND SURFACES",
+        "Awaiting terrain & sky dome textures...",
+      );
+      await this.worldBuilder.waitForCriticalTexturesReady(3500, yieldFrame, isCancelled);
+      if (isCancelled()) {
+        return;
+      }
+
+      // Stage 2 (0.22 -> 0.34): Island terrain heightfield, ocean & base entity rigs
+      this.setLoadingProgress(
+        0.25,
+        "SCULPTING ISLAND TERRAIN",
+        "Sculpting beaches, jungle & Obelisk plateau...",
+      );
+      this.worldBuilder.buildTerrainAndOcean();
+      if (isCancelled()) {
+        return;
+      }
+
+      await yieldFrame();
+      if (isCancelled()) {
+        return;
+      }
+
+      this.setLoadingProgress(
+        0.3,
+        "SCULPTING ISLAND TERRAIN",
+        "Staging survivor gear & creature rigs...",
+      );
+      this.entities3d.setSharedVfxTextures(
+        this.worldBuilder.getSharedCampfireFlameTexture(),
+        this.worldBuilder.getSharedSkyBeamTexture(),
+      );
+      this.entities3d.buildBaseResources();
+      if (isCancelled()) {
+        return;
+      }
+
+      await yieldFrame();
+      if (isCancelled()) {
+        return;
+      }
+
+      this.sceneBuilt = true;
+      this.setLoadingProgress(
+        0.33,
+        "SCULPTING ISLAND TERRAIN",
+        "Syncing island terrain & wildlife...",
+      );
+      this.flushAndSync(0);
+      if (isCancelled()) {
+        return;
+      }
+
+      await yieldFrame();
+      if (isCancelled()) {
+        return;
+      }
+
+      // Stage 3 (0.34 -> 0.78): Throttled 3-wide GLB/KTX2 model streaming
+      this.setLoadingProgress(0.34, "STREAMING 3D MODELS", "Loading island models...");
+      const modelsOk = await this.catalog.loadProgressive({
+        batchSize: 3,
+        yieldFrame,
+        onModelLoaded: (loaded, total) => {
+          const ratio = total > 0 ? loaded / total : 1;
+          this.setLoadingProgress(
+            0.34 + 0.44 * ratio,
+            "STREAMING 3D MODELS",
+            `Loading island models (${String(loaded)}/${String(total)})...`,
+          );
+        },
+      });
+      if (!modelsOk || isCancelled()) {
+        return;
+      }
+
+      await yieldFrame();
+      if (isCancelled()) {
+        return;
+      }
+
+      // Stage 4 (0.78 -> 0.92): Staggered model swaps across separate frames
+      this.setLoadingProgress(
+        0.8,
+        "STAGING GROVES & DINOSAURS",
+        "Raising Obelisk, beacons & field journals...",
+      );
+      this.worldBuilder.rebuildLandmarksFromModels();
+      if (isCancelled()) {
+        return;
+      }
+
+      await yieldFrame();
+      if (isCancelled()) {
+        return;
+      }
+
+      this.setLoadingProgress(
+        0.83,
+        "STAGING GROVES & DINOSAURS",
+        "Planting palm groves, jungle trees & boulders...",
+      );
+      this.worldBuilder.rebuildResourceBatchesFromModels();
+      if (isCancelled()) {
+        return;
+      }
+
+      await yieldFrame();
+      if (isCancelled()) {
+        return;
+      }
+
+      this.setLoadingProgress(
+        0.86,
+        "STAGING GROVES & DINOSAURS",
+        "Finalizing island structures & lights...",
+      );
+      this.worldBuilder.rebuildStructuresAndFinalizeModels();
+      if (isCancelled()) {
+        return;
+      }
+
+      await yieldFrame();
+      if (isCancelled()) {
+        return;
+      }
+
+      this.setLoadingProgress(0.89, "STAGING GROVES & DINOSAURS", "Rigging island dinosaurs...");
+      this.entities3d.rebuildDinoModelsFromCatalog();
+      if (isCancelled()) {
+        return;
+      }
+
+      await yieldFrame();
+      if (isCancelled()) {
+        return;
+      }
+
+      this.setLoadingProgress(
+        0.91,
+        "STAGING GROVES & DINOSAURS",
+        "Equipping survival tools & resyncing lights...",
+      );
+      this.entities3d.rebuildToolModelsFromCatalog();
+      this.entities3d.finalizeModelRebuild();
+      this.catalog.resyncContainerLights();
+      if (isCancelled()) {
+        return;
+      }
+
+      await yieldFrame();
+      if (isCancelled()) {
+        return;
+      }
+
+      // Stage 5 (0.92 -> 1.00): 2-pass wide-FOV 360° shader warmup behind opaque loading overlay
+      this.setLoadingProgress(0.94, "COMPILING SHADERS", "Warming forward island shaders...");
+      this.shaderWarmupPass = 1;
+      this.worldBuilder.setShaderWarmupActive(true);
+      this.entities3d.setShaderWarmupViewmodelVisible(true);
+      this.flushAndSync(0);
+
+      await yieldFrame();
+      if (isCancelled()) {
+        clearShaderWarmup();
+        return;
+      }
+
+      this.shaderWarmupPass = 2;
+      this.setLoadingProgress(0.97, "COMPILING SHADERS", "Warming horizon & canopy shaders...");
+      this.syncCamera(this.lastSnapshot, 0);
+
+      await yieldFrame();
+      if (isCancelled()) {
+        clearShaderWarmup();
+        return;
+      }
+
+      clearShaderWarmup();
+      this.setLoadingProgress(0.99, "COMPILING SHADERS", "Finalizing island vista...");
+      this.flushAndSync(0);
+
+      await yieldFrame();
+      if (isCancelled()) {
+        return;
+      }
+
+      this.isLoading = false;
+      this.loadingState = null;
+      if (this.coldLoadMs === null) {
+        this.coldLoadMs = Math.max(0, Math.round(nowPerfMs() - this.mountStartMs));
+      }
+      this.postTransitionGuardFrames = 2;
+      this.flushAndSync(0);
+    } catch {
+      clearShaderWarmup();
+      if (!isCancelled()) {
+        let readyForFallback = this.sceneBuilt;
+        if (!readyForFallback) {
+          try {
+            this.worldBuilder.buildEnvironmentAndPipelines();
+            this.worldBuilder.buildProceduralTextures();
+            this.worldBuilder.buildTerrainAndOcean();
+            this.entities3d.setSharedVfxTextures(
+              this.worldBuilder.getSharedCampfireFlameTexture(),
+              this.worldBuilder.getSharedSkyBeamTexture(),
+            );
+            this.entities3d.buildBaseResources();
+            readyForFallback = true;
+          } catch {
+            readyForFallback = false;
+          }
+        }
+        if (readyForFallback) {
+          this.sceneBuilt = true;
+          this.isLoading = false;
+          this.loadingState = null;
+          if (this.coldLoadMs === null) {
+            this.coldLoadMs = Math.max(0, Math.round(nowPerfMs() - this.mountStartMs));
+          }
+          this.postTransitionGuardFrames = 2;
+          this.flushAndSync(0);
+        } else {
+          this.sceneBuilt = false;
+          this.isLoading = true;
+          this.loadingState = {
+            active: true,
+            progress: 0,
+            stageLabel: "STARTUP FAILED",
+            detailLabel: "Unable to initialize island scene. Return to Launcher to retry.",
+          };
+          this.syncHudOnly();
+        }
+      }
+    }
   }
 
   private isPointerLocked(): boolean {
@@ -831,6 +1260,7 @@ export class PrimalSceneController {
 
   private canAcquirePointerLock(): boolean {
     return (
+      !this.isLoading &&
       this.sim.getMode() === "playing" &&
       this.sim.getActiveOverlay() === "none" &&
       !this.debugPanelPaused
@@ -1325,7 +1755,8 @@ export class PrimalSceneController {
     this.envAudioScratch.isNight = snap.dayPhase === "night";
     this.envAudioScratch.campfireDistance = campfireDistance;
     this.envAudioScratch.obeliskDistance = obeliskDistance;
-    this.envAudioScratch.active = snap.mode === "playing" && !this.frozen && !this.debugPanelPaused;
+    this.envAudioScratch.active =
+      !this.isLoading && snap.mode === "playing" && !this.frozen && !this.debugPanelPaused;
     this.envAudioScratch.weather = snap.weather;
     this.envAudioScratch.underwater = snap.player.underwater;
     this.envAudioScratch.torchHeld = torchHeld;
@@ -2266,6 +2697,18 @@ export class PrimalSceneController {
   private syncCamera(snapshot: PrimalSnapshot, dtSeconds: number): void {
     const dt = Number.isFinite(dtSeconds) ? Math.max(0, Math.min(0.1, dtSeconds)) : 0;
 
+    // 0. Stage 5 wide-FOV 360° shader warmup behind opaque loading overlay (Pass 1 +Z, Pass 2 -Z)
+    if (this.shaderWarmupPass > 0) {
+      const warmupX = 3.6;
+      const warmupZ = -69.5;
+      const warmupY = Math.max(sampleTerrainHeight(warmupX, warmupZ) + 2.35, 4.35);
+      this.camera.upVector.set(0, 1, 0);
+      this.camera.position.set(warmupX, warmupY, warmupZ);
+      this.camera.rotation.set(0, this.shaderWarmupPass === 2 ? Math.PI : 0, 0);
+      this.camera.fov = SHADER_WARMUP_FOV;
+      return;
+    }
+
     // 1. Title screen scenic framing: clean palm-free sightline up South Beach toward the Green Obelisk
     if (snapshot.mode === "title") {
       this.chaseCamInitialized = false;
@@ -2531,7 +2974,10 @@ export class PrimalSceneController {
 
     const isTitle = snap.mode === "title";
     const musicActive =
-      (snap.mode === "playing" || isTitle) && !this.frozen && !this.debugPanelPaused;
+      !this.isLoading &&
+      (snap.mode === "playing" || isTitle) &&
+      !this.frozen &&
+      !this.debugPanelPaused;
     this.audio.setMusicState(
       musicActive,
       snap.dayPhase,
@@ -2547,20 +2993,22 @@ export class PrimalSceneController {
       this.elapsedSeconds += renderDt;
     }
 
-    this.syncCamera(snap, renderDt);
-    this.worldBuilder.sync(snap, this.elapsedSeconds);
-    const pointLightGen = this.worldBuilder.getPointLightToggleGeneration();
-    if (pointLightGen !== this.lastPointLightGen) {
-      this.lastPointLightGen = pointLightGen;
-      // Pass the permanently enabled steady-state point light so disposeOnDisable stays false
-      // (zero mid-frame Effect disposal or GLSL shader recompilation).
-      this.entities3d.resyncVariantLights(this.worldBuilder.getSteadyPointLight());
+    if (this.sceneBuilt) {
+      this.syncCamera(snap, renderDt);
+      this.worldBuilder.sync(snap, this.elapsedSeconds);
+      const pointLightGen = this.worldBuilder.getPointLightToggleGeneration();
+      if (pointLightGen !== this.lastPointLightGen) {
+        this.lastPointLightGen = pointLightGen;
+        // Pass the permanently enabled steady-state point light so disposeOnDisable stays false
+        // (zero mid-frame Effect disposal or GLSL shader recompilation).
+        this.entities3d.resyncVariantLights(this.worldBuilder.getSteadyPointLight());
+      }
+      const hideViewmodel =
+        snap.mode === "title" ||
+        snap.player.mountedDinoId !== null ||
+        snap.player.cameraView === "third-person";
+      this.entities3d.sync(snap, this.elapsedSeconds, hideViewmodel, this.aimDrawProgress);
     }
-    const hideViewmodel =
-      snap.mode === "title" ||
-      snap.player.mountedDinoId !== null ||
-      snap.player.cameraView === "third-person";
-    this.entities3d.sync(snap, this.elapsedSeconds, hideViewmodel, this.aimDrawProgress);
     this.hud.update(
       snap,
       this.getActiveInputMode(),
@@ -2568,6 +3016,7 @@ export class PrimalSceneController {
       this.audio.isMuted(),
       this.aimDrawProgress,
       renderDt,
+      this.loadingState,
     );
   }
 
@@ -2577,6 +3026,21 @@ export class PrimalSceneController {
     }
     const safeDt = Number.isFinite(dtSeconds) ? Math.max(0, Math.min(0.1, dtSeconds)) : 0;
     const inputSnap = this.context.input.getSnapshot();
+
+    if (this.isLoading) {
+      if (!this.debugPanelPaused && (inputSnap.justPressed.cancel || inputSnap.justPressed.pause)) {
+        this.triggerReturnToLauncher();
+        return;
+      }
+      if (!this.returnedToLauncher) {
+        if (this.sceneBuilt) {
+          this.flushAndSync(0);
+        } else {
+          this.syncHudOnly();
+        }
+      }
+      return;
+    }
 
     if (
       inputSnap.justPressed.confirm ||
@@ -3301,9 +3765,13 @@ export class PrimalSceneController {
           biome: snap.biome,
           weather: snap.weather,
           cameraView: snap.player.cameraView,
-          modelsReady: this.catalog.areModelsReady(),
+          loading: this.isLoading,
+          loadingProgress: Number((this.loadingState?.progress ?? 1).toFixed(2)),
+          modelsReady: !this.isLoading && this.catalog.areModelsReady(),
+          coldLoadMs: this.coldLoadMs,
           loadedModels: this.catalog.getLoadedCount(),
           totalModels: this.catalog.getTotalCount(),
+          dinosRigged: this.entities3d.getRiggedDinoCount(),
           activeLights: this.worldBuilder.getActiveLightCount(),
           hasShadowGenerator: this.worldBuilder.hasShadowGenerator(),
           hasRenderingPipeline: this.worldBuilder.hasRenderingPipeline(),
@@ -3363,6 +3831,10 @@ export class PrimalSceneController {
       return;
     }
     this.disposed = true;
+    this.cancelPendingYieldFrame();
+    this.isLoading = false;
+    this.loadingState = null;
+    this.shaderWarmupPass = 0;
     this.debugPanelPaused = false;
     this.frozen = false;
     this.activeDispatchSnapshot = null;

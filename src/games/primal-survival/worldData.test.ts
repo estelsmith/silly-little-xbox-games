@@ -33,6 +33,8 @@ import {
   computeIslandBoundaryPush,
   generateInitialDinos,
   generateInitialResourceNodes,
+  getResourceColliderRadius,
+  isBlockingTitleSightline,
   isWaterAt,
   sampleBiome,
   sampleCoastRadius,
@@ -321,6 +323,98 @@ describe("primal-survival constants & worldData", () => {
     expect(counts["beach-stone"]).toBeGreaterThanOrEqual(14);
     expect(counts["metal-node"]).toBeGreaterThanOrEqual(10);
     expect(counts["silica-pearl"]).toBeGreaterThanOrEqual(8);
+  });
+
+  it("computes per-kind resource collider radii differentiating beach palms from inland jungle hardwoods", () => {
+    expect(getResourceColliderRadius("palm-tree", 0, -56, 1.0)).toBeCloseTo(0.46, 6);
+    expect(getResourceColliderRadius("palm-tree", -16.6, -56, 1.2)).toBeCloseTo(0.46 * 1.2, 6);
+    expect(getResourceColliderRadius("palm-tree", 0, -29.5, 1.0)).toBeCloseTo(0.76, 6);
+    expect(getResourceColliderRadius("palm-tree", 24, 12, 1.35)).toBeCloseTo(0.76 * 1.35, 6);
+    expect(getResourceColliderRadius("palm-tree", 0, 58, 0.9)).toBeCloseTo(0.76 * 0.9, 6);
+    expect(getResourceColliderRadius("boulder", -14, -48, 1.1)).toBeCloseTo(0.95 * 1.1, 6);
+    expect(getResourceColliderRadius("metal-node", 20, 34, 1.25)).toBeCloseTo(0.95 * 1.25, 6);
+    expect(getResourceColliderRadius("berry-bush", -7.8, -61.5, 1.5)).toBe(0);
+    expect(getResourceColliderRadius("beach-stone", 6.2, -60, 1.2)).toBe(0);
+    expect(getResourceColliderRadius("silica-pearl", 0, -90, 1.1)).toBe(0);
+  });
+
+  it("detects Title camera Ray A and Ray B Obelisk sightline corridors accurately", () => {
+    // Directly on Ray A from (3.8, -69.5) -> (0, 68)
+    expect(isBlockingTitleSightline(3.4, -56)).toBe(true);
+    expect(isBlockingTitleSightline(1.9, 0)).toBe(true);
+    expect(isBlockingTitleSightline(1.3, 21)).toBe(true);
+    // Directly on Ray B from (-14, -74) -> (0, 68) when z < -34
+    expect(isBlockingTitleSightline(-12.2, -56)).toBe(true);
+    expect(isBlockingTitleSightline(-13.1, -65)).toBe(true);
+    // Ray B stops applying at z >= -34
+    expect(isBlockingTitleSightline(-10.0, -34)).toBe(false);
+    // Outside Z range [-70, 22]
+    expect(isBlockingTitleSightline(3.8, -70.1)).toBe(false);
+    expect(isBlockingTitleSightline(0, 22.1)).toBe(false);
+    // Custom narrower half-widths
+    expect(isBlockingTitleSightline(5.5, -56, 1.0, 1.0)).toBe(false);
+    expect(isBlockingTitleSightline(5.5, -56, 3.0, 1.0)).toBe(true);
+  });
+
+  it("promotes lush coastal palms, inland jungle trees, and cliff boulders while honoring all sightlines and clearings", () => {
+    const nodes = generateInitialResourceNodes();
+    const beachPalms = nodes.filter(
+      (node) => node.kind === "palm-tree" && sampleBiome(node.x, node.z) === "south-beach",
+    );
+    const inlandJungleTrees = nodes.filter(
+      (node) => node.kind === "palm-tree" && sampleBiome(node.x, node.z) !== "south-beach",
+    );
+    const boulders = nodes.filter((node) => node.kind === "boulder");
+
+    expect(beachPalms.length).toBeGreaterThanOrEqual(40);
+    expect(inlandJungleTrees.length).toBeGreaterThanOrEqual(75);
+    expect(boulders.length).toBeGreaterThanOrEqual(40);
+
+    // Every South Beach palm stays strictly south of z = -30
+    for (const palm of beachPalms) {
+      expect(palm.z).toBeLessThan(-30);
+    }
+
+    // Curated starter palms remain accessible near spawn and natively sightline/camera safe
+    const starterPalms = beachPalms.slice(0, 3);
+    expect(starterPalms.length).toBe(3);
+    for (const starter of starterPalms) {
+      const distFromSpawn = Math.hypot(starter.x - PLAYER_SPAWN.x, starter.z - PLAYER_SPAWN.z);
+      expect(distFromSpawn).toBeGreaterThanOrEqual(10);
+      expect(distFromSpawn).toBeLessThanOrEqual(22);
+    }
+
+    // Zero trees may block Title sightlines Ray A/B or encroach on 02-beach-scan foreground cameras
+    const scanCameras: readonly (readonly [number, number])[] = [
+      [-15.5, -71],
+      [0, -64],
+    ];
+    for (const tree of [...beachPalms, ...inlandJungleTrees]) {
+      expect(isBlockingTitleSightline(tree.x, tree.z)).toBe(false);
+      expect(isBlockingTitleSightline(tree.x, tree.z, 4.0, 3.0)).toBe(false);
+      for (const [camX, camZ] of scanCameras) {
+        expect(Math.hypot(tree.x - camX, tree.z - camZ)).toBeGreaterThanOrEqual(5.95);
+      }
+      for (const journal of FIELD_JOURNALS) {
+        expect(Math.hypot(tree.x - journal.x, tree.z - journal.z)).toBeGreaterThanOrEqual(4.5);
+      }
+      expect(
+        Math.hypot(tree.x - ARTIFACT_CAVE_SPEC.entranceX, tree.z - ARTIFACT_CAVE_SPEC.entranceZ),
+      ).toBeGreaterThanOrEqual(7.5);
+      expect(
+        Math.hypot(tree.x - ARTIFACT_CAVE_SPEC.pedestalX, tree.z - ARTIFACT_CAVE_SPEC.pedestalZ),
+      ).toBeGreaterThanOrEqual(ARTIFACT_CAVE_SPEC.interiorRadius);
+    }
+
+    // Zero boulders may encroach on foreground scan cameras or spawn clearing
+    for (const boulder of boulders) {
+      expect(
+        Math.hypot(boulder.x - PLAYER_SPAWN.x, boulder.z - PLAYER_SPAWN.z),
+      ).toBeGreaterThanOrEqual(14);
+      for (const [camX, camZ] of scanCameras) {
+        expect(Math.hypot(boulder.x - camX, boulder.z - camZ)).toBeGreaterThanOrEqual(7.95);
+      }
+    }
   });
 
   it("generates all 11 dinosaur species across the island ecosystem and deep ocean", () => {

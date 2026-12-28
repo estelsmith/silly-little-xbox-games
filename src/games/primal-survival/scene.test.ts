@@ -2586,4 +2586,324 @@ describe("mountPrimalSurvival headless NullEngine integration", () => {
     scene.dispose();
     engine.dispose();
   });
+
+  it("runs progressive 5-stage startup behind opaque loading overlay, gates audio/inputs until ready, warms shaders, and reports dinosRigged & coldLoadMs", async () => {
+    const { doc, container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const canvas = doc.createElement("canvas") as unknown as HTMLCanvasElement;
+
+    const makeMockClip = (name: string) => ({
+      name,
+      from: 0,
+      to: 24,
+      speedRatio: 1,
+      enableBlending: false,
+      blendingSpeed: 0,
+      start: vi.fn(),
+      stop: vi.fn(),
+      goToFrame: vi.fn(),
+      dispose: vi.fn(),
+    });
+
+    const skeletalLoader: ModelContainerLoader = (_source, targetScene) => {
+      const mat = new PBRMaterial("mock-skeletal-pbr", targetScene);
+      const mesh = new Mesh("mock-skeletal-mesh", targetScene);
+      mesh.material = mat;
+      const containerObj = {
+        materials: [mat],
+        meshes: [mesh],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const rootNode = new TransformNode(nameFn("Root"), targetScene);
+          const childMesh = new Mesh(nameFn("Body"), targetScene);
+          childMesh.material = mat;
+          childMesh.parent = rootNode;
+          const idle = makeMockClip(nameFn("Idle"));
+          const walk = makeMockClip(nameFn("Walk"));
+          const attack = makeMockClip(nameFn("Attack"));
+          const skeleton = { name: nameFn("Armature"), dispose: vi.fn() };
+          return {
+            rootNodes: [rootNode],
+            animationGroups: [idle, walk, attack],
+            skeletons: [skeleton],
+            dispose: () => {
+              idle.dispose();
+              walk.dispose();
+              attack.dispose();
+              skeleton.dispose();
+              if (!childMesh.isDisposed()) childMesh.dispose();
+              if (!rootNode.isDisposed()) rootNode.dispose();
+            },
+          };
+        },
+        dispose: () => {
+          mesh.dispose();
+          mat.dispose();
+        },
+      } as unknown as AssetContainer;
+      return Promise.resolve(containerObj);
+    };
+
+    const pendingYields: (() => void)[] = [];
+    const yieldFrame = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        pendingYields.push(resolve);
+      });
+
+    const flushMicrotasks = async (): Promise<void> => {
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+    };
+
+    const controller = new PrimalSceneController({
+      scene,
+      canvas,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      modelLoader: skeletalLoader,
+      storage: createMemoryStorage(),
+      startInMenu: true,
+      progressiveLoading: true,
+      yieldFrame,
+      mountStartMs: 100,
+    });
+
+    const musicSpy = vi.spyOn(controller.audio, "setMusicState");
+    const envAudioSpy = vi.spyOn(controller.audio, "syncEnvironmentLoops");
+    const unlockSpy = vi.spyOn(controller.audio, "unlock");
+
+    // Frame 0: loading overlay immediately visible, title hidden, modelsReady false, audio inactive
+    const loadingEl = rawContainer.findOne((el) => el.dataset["overlay"] === "loading");
+    const titleEl = rawContainer.findOne((el) => el.dataset["overlay"] === "title");
+    expect(loadingEl?.classList.contains("visible")).toBe(true);
+    expect(titleEl?.classList.contains("visible")).toBe(false);
+
+    const frame0 = debug.getState();
+    expect(frame0?.["loading"]).toBe(true);
+    expect(frame0?.["loadingProgress"]).toBe(0.04);
+    expect(frame0?.["modelsReady"]).toBe(false);
+    expect(frame0?.["coldLoadMs"]).toBeNull();
+    expect(frame0?.["audioLoadedClips"]).toBe(0);
+    expect(controller.audio.getMusicMode()).toBe("off");
+
+    // Gameplay / confirm / mouse inputs are strictly ignored while loading
+    inputCtrl.setJustPressed({ confirm: true, actionPrimary: true, triggerRight: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["mode"]).toBe("title");
+    expect(returnToLauncher).not.toHaveBeenCalled();
+    expect(unlockSpy).not.toHaveBeenCalled();
+
+    const progressHistory: number[] = [Number(frame0?.["loadingProgress"] ?? 0)];
+    let observedWarmupPass1 = false;
+    let observedWarmupPass2 = false;
+
+    // Step through every deterministic RAF yield until progressive startup completes
+    let guard = 0;
+    while (debug.getState()?.["loading"] === true && guard < 80) {
+      guard += 1;
+      const next = pendingYields.shift();
+      if (next) {
+        next();
+      }
+      await flushMicrotasks();
+
+      const st = debug.getState();
+      const prog = Number(st?.["loadingProgress"] ?? 0);
+      progressHistory.push(prog);
+
+      const cam = st?.["camera"] as { readonly fov: number; readonly yaw: number } | undefined;
+      if (st?.["loading"] === true && cam && Math.abs(cam.fov - 1.45) < 0.02) {
+        if (Math.abs(cam.yaw) < 0.05) {
+          observedWarmupPass1 = true;
+        } else if (Math.abs(Math.abs(cam.yaw) - Math.PI) < 0.05) {
+          observedWarmupPass2 = true;
+        }
+      }
+
+      // Audio must remain silenced throughout every loading stage
+      if (st?.["loading"] === true) {
+        expect(controller.audio.getMusicMode()).toBe("off");
+      }
+    }
+
+    expect(guard).toBeLessThan(80);
+    expect(progressHistory.some((p) => p > 0.3 && p < 0.9)).toBe(true);
+    expect(observedWarmupPass1).toBe(true);
+    expect(observedWarmupPass2).toBe(true);
+
+    // Every audio call made while loading stayed inactive; final completion enables title music
+    const finalState = debug.getState();
+    expect(finalState?.["loading"]).toBe(false);
+    expect(finalState?.["loadingProgress"]).toBe(1);
+    expect(finalState?.["modelsReady"]).toBe(true);
+    expect(finalState?.["loadedModels"]).toBe(PRIMAL_MODEL_IDS.length);
+    expect(Number(finalState?.["coldLoadMs"])).toBeGreaterThanOrEqual(0);
+    expect(Number(finalState?.["dinosRigged"])).toBeGreaterThan(0);
+    expect(loadingEl?.classList.contains("visible")).toBe(false);
+    expect(titleEl?.classList.contains("visible")).toBe(true);
+    expect(controller.audio.getMusicMode()).toBe("title");
+    expect(musicSpy).toHaveBeenLastCalledWith(
+      true,
+      expect.any(String),
+      expect.any(Boolean),
+      expect.any(Boolean),
+      true,
+      false,
+    );
+    expect(envAudioSpy).toHaveBeenCalled();
+
+    controller.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("gates loading input strictly to cancel/pause -> returnToLauncher and cancels cleanly when disposed mid-load", async () => {
+    const { container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+
+    const pendingYields: (() => void)[] = [];
+    const yieldFrame = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        pendingYields.push(resolve);
+      });
+
+    const handle = mountPrimalSurvival(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        modelLoader: createMockModelLoader(),
+        storage: createMemoryStorage(),
+        startInMenu: true,
+        progressiveLoading: true,
+        yieldFrame,
+      },
+    );
+
+    expect(debug.getState()?.["loading"]).toBe(true);
+    expect(debug.getState()?.["modelsReady"]).toBe(false);
+
+    // Confirm / primary ignored while loading
+    inputCtrl.setJustPressed({ confirm: true, actionPrimary: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["mode"]).toBe("title");
+    expect(returnToLauncher).not.toHaveBeenCalled();
+
+    // Cancel triggers returnToLauncher while loading
+    inputCtrl.setJustPressed({ cancel: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(returnToLauncher).toHaveBeenCalledTimes(1);
+
+    // Mid-load dispose cancels cleanly and resolving remaining yields causes zero errors
+    handle.dispose();
+    for (const resolve of pendingYields.splice(0)) {
+      resolve();
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(debug.getActive()).toBeNull();
+
+    // Pause button also triggers returnToLauncher during loading, and native yieldNextFrame cancels on dispose
+    const returnToLauncher2 = vi.fn();
+    const debug2 = new DebugRegistry();
+    const handle2 = mountPrimalSurvival(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: returnToLauncher2,
+        debug: debug2,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        modelLoader: createMockModelLoader(),
+        storage: createMemoryStorage(),
+        startInMenu: true,
+        progressiveLoading: true,
+      },
+    );
+
+    expect(debug2.getState()?.["loading"]).toBe(true);
+    inputCtrl.setJustPressed({ pause: true });
+    debug2.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(returnToLauncher2).toHaveBeenCalledTimes(1);
+
+    handle2.dispose();
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 10);
+    });
+    expect(debug2.getActive()).toBeNull();
+  });
+
+  it("recovers gracefully if progressive model loading throws during startup", async () => {
+    const { doc, container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const canvas = doc.createElement("canvas") as unknown as HTMLCanvasElement;
+
+    const controller = new PrimalSceneController({
+      scene,
+      canvas,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      modelLoader: createMockModelLoader(),
+      storage: createMemoryStorage(),
+      startInMenu: true,
+      progressiveLoading: true,
+      yieldFrame: () => Promise.resolve(),
+    });
+
+    vi.spyOn(controller.catalog, "loadProgressive").mockRejectedValueOnce(
+      new Error("Simulated network failure"),
+    );
+
+    await vi.waitFor(() => {
+      expect(debug.getState()?.["loading"]).toBe(false);
+    });
+
+    const loadingEl = rawContainer.findOne((el) => el.dataset["overlay"] === "loading");
+    const titleEl = rawContainer.findOne((el) => el.dataset["overlay"] === "title");
+    expect(loadingEl?.classList.contains("visible")).toBe(false);
+    expect(titleEl?.classList.contains("visible")).toBe(true);
+    expect(Number(debug.getState()?.["coldLoadMs"])).toBeGreaterThanOrEqual(0);
+
+    controller.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
 });

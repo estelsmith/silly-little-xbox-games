@@ -4,7 +4,7 @@ import { OBELISK_POS, SAVE_STORAGE_KEY } from "./constants.ts";
 import { PrimalSimulation, createIdleSimInput } from "./simulation.ts";
 import { saveRun } from "./storage.ts";
 import type { SimInputFrame } from "./types.ts";
-import { sampleRiverCenterZ } from "./worldData.ts";
+import { getResourceColliderRadius, sampleBiome, sampleRiverCenterZ } from "./worldData.ts";
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -3063,5 +3063,220 @@ describe("PrimalSimulation Round 3 gameplay, boss, AI & loop parity", () => {
       swimSim.getSnapshot().player.z - exZ,
     );
     expect(exhaustedDist).toBeLessThan(freshDist * 0.72);
+  });
+
+  it("enforces solid trunk collision on both South Beach palms and inland jungle trees while keeping bushes pass-through", () => {
+    const sim = new PrimalSimulation(createMemoryStorage());
+    sim.startNewRun();
+    const snap = sim.getSnapshot();
+
+    // 1. South Beach palm trunk collider (0.46 * scale) blocks walking through trunk
+    const beachPalm =
+      snap.nodes.find((n) => n.id === "palm-tree-6") ??
+      snap.nodes.find((n) => n.kind === "palm-tree" && sampleBiome(n.x, n.z) === "south-beach");
+    expect(beachPalm).toBeDefined();
+    if (!beachPalm) return;
+
+    const beachRadius = getResourceColliderRadius(
+      beachPalm.kind,
+      beachPalm.x,
+      beachPalm.z,
+      beachPalm.scale,
+    );
+    expect(beachRadius).toBeCloseTo(0.46 * beachPalm.scale, 5);
+
+    sim.setPlayerPose(beachPalm.x, null, beachPalm.z - (beachRadius + 1.5), 0, 0);
+    for (let i = 0; i < 30; i += 1) {
+      sim.step(0.05, withInput({ moveY: -1, sprint: true }));
+    }
+    const afterBeach = sim.getSnapshot().player;
+    const beachDist = Math.hypot(afterBeach.x - beachPalm.x, afterBeach.z - beachPalm.z);
+    expect(beachDist).toBeGreaterThanOrEqual(beachRadius + 0.45 - 0.02);
+    expect(afterBeach.z).toBeLessThan(beachPalm.z);
+
+    // 2. Inland jungle tree trunk collider (0.76 * scale) blocks walking through thick hardwood trunk
+    const jungleTree = snap.nodes.find((n) => {
+      if (n.kind !== "palm-tree" || sampleBiome(n.x, n.z) === "south-beach" || n.z < -30) {
+        return false;
+      }
+      const r = getResourceColliderRadius(n.kind, n.x, n.z, n.scale);
+      const startZ = n.z - (r + 1.5);
+      const clearOfOtherNodes = snap.nodes.every((other) => {
+        if (other.id === n.id) return true;
+        const otherR = getResourceColliderRadius(other.kind, other.x, other.z, other.scale);
+        if (otherR <= 0) return true;
+        return Math.hypot(other.x - n.x, other.z - startZ) > otherR + 2.5;
+      });
+      const clearOfDinos = snap.dinos.every((d) => Math.hypot(d.x - n.x, d.z - n.z) > 14);
+      return clearOfOtherNodes && clearOfDinos;
+    });
+    expect(jungleTree).toBeDefined();
+    if (!jungleTree) return;
+
+    const jungleRadius = getResourceColliderRadius(
+      jungleTree.kind,
+      jungleTree.x,
+      jungleTree.z,
+      jungleTree.scale,
+    );
+    expect(jungleRadius).toBeCloseTo(0.76 * jungleTree.scale, 5);
+    expect(jungleRadius).toBeGreaterThan(0.46 * jungleTree.scale);
+
+    sim.setPlayerPose(jungleTree.x, null, jungleTree.z - (jungleRadius + 1.5), 0, 0);
+    for (let i = 0; i < 30; i += 1) {
+      sim.step(0.05, withInput({ moveY: -1, sprint: true }));
+    }
+    const afterJungle = sim.getSnapshot().player;
+    const jungleDist = Math.hypot(afterJungle.x - jungleTree.x, afterJungle.z - jungleTree.z);
+    expect(jungleDist).toBeGreaterThanOrEqual(jungleRadius + 0.45 - 0.02);
+    expect(afterJungle.z).toBeLessThan(jungleTree.z);
+
+    // 3. Berry bushes remain pass-through (collider radius === 0)
+    const bush = snap.nodes.find(
+      (n) =>
+        n.kind === "berry-bush" &&
+        sampleBiome(n.x, n.z) === "south-beach" &&
+        snap.nodes.every((other) => {
+          const r = getResourceColliderRadius(other.kind, other.x, other.z, other.scale);
+          return r <= 0 || Math.hypot(other.x - n.x, other.z - n.z) > r + 2.5;
+        }),
+    );
+    expect(bush).toBeDefined();
+    if (bush) {
+      expect(getResourceColliderRadius(bush.kind, bush.x, bush.z, bush.scale)).toBe(0);
+      sim.setPlayerPose(bush.x, null, bush.z - 1.4, 0, 0);
+      for (let i = 0; i < 20; i += 1) {
+        sim.step(0.05, withInput({ moveY: -1 }));
+      }
+      expect(sim.getSnapshot().player.z).toBeGreaterThan(bush.z + 0.5);
+    }
+  });
+
+  it("connects close-up and angled bare-hand punches on beach palms and thick jungle trees with bloody knuckles and clears collider on depletion", () => {
+    const sim = new PrimalSimulation(createMemoryStorage());
+    sim.startNewRun();
+    const initialSnap = sim.getSnapshot();
+
+    // 1. South Beach starter palm: flush close-range upward & downward pitch punches + bloody knuckles
+    const beachPalm =
+      initialSnap.nodes.find((n) => n.id === "palm-tree-6") ??
+      initialSnap.nodes.find(
+        (n) => n.kind === "palm-tree" && sampleBiome(n.x, n.z) === "south-beach",
+      );
+    expect(beachPalm).toBeDefined();
+    if (!beachPalm) return;
+
+    const beachRadius = getResourceColliderRadius(
+      beachPalm.kind,
+      beachPalm.x,
+      beachPalm.z,
+      beachPalm.scale,
+    );
+    const hpBeforeBeach = sim.getSnapshot().player.hp;
+    const thatchBeforeBeach = sim.getSnapshot().resources.thatch;
+    const woodBeforeBeach = sim.getSnapshot().resources.wood;
+
+    // Stand flush against trunk looking upward (+0.55 rad)
+    sim.setPlayerPose(beachPalm.x, null, beachPalm.z - (beachRadius + 0.46), 0, 0.55);
+    sim.drainEvents();
+    sim.step(0.05, withInput({ primaryPressed: true }));
+    const beachUpEvents = sim.drainEvents();
+    expect(beachUpEvents.some((e) => e.type === "punch-bruise")).toBe(true);
+    expect(beachUpEvents.some((e) => e.type === "harvest-hit" && e.kind === "palm-tree")).toBe(
+      true,
+    );
+    let snap = sim.getSnapshot();
+    expect(snap.player.hp).toBe(hpBeforeBeach - 2);
+    expect(snap.player.hurtFlash).toBeGreaterThanOrEqual(0.25);
+    expect(snap.resources.thatch).toBe(thatchBeforeBeach + 3);
+    expect(snap.resources.wood).toBe(woodBeforeBeach + 1);
+    expect(snap.toast?.text).toContain("Bruised knuckles -2 HP!");
+
+    // Wait out swing cooldown, then punch while looking downward (-0.65 rad)
+    for (let w = 0; w < 12; w += 1) sim.step(0.05, createIdleSimInput());
+    const hpBeforeDown = sim.getSnapshot().player.hp;
+    sim.setPlayerPose(beachPalm.x, null, beachPalm.z - (beachRadius + 0.46), 0, -0.65);
+    sim.drainEvents();
+    sim.step(0.05, withInput({ primaryPressed: true }));
+    const beachDownEvents = sim.drainEvents();
+    expect(beachDownEvents.some((e) => e.type === "punch-bruise")).toBe(true);
+    expect(sim.getSnapshot().player.hp).toBeLessThan(hpBeforeDown - 1.8);
+    expect(sim.getSnapshot().resources.thatch).toBe(thatchBeforeBeach + 6);
+    expect(sim.getSnapshot().resources.wood).toBe(woodBeforeBeach + 2);
+
+    // Facing AWAY from trunk while looking steeply up must NOT falsely hit the tree behind the player
+    for (let w = 0; w < 12; w += 1) sim.step(0.05, createIdleSimInput());
+    const hpBeforeAway = sim.getSnapshot().player.hp;
+    sim.setPlayerPose(beachPalm.x, null, beachPalm.z - (beachRadius + 0.46), Math.PI, 0.95);
+    sim.drainEvents();
+    sim.step(0.05, withInput({ primaryPressed: true }));
+    expect(sim.drainEvents().some((e) => e.type === "punch-bruise")).toBe(false);
+    expect(sim.getSnapshot().player.hp).toBeGreaterThanOrEqual(hpBeforeAway);
+
+    // 2. Thick inland jungle tree: fresh full-HP survivor verifies exact -2 HP recoil, surface reach, and depletion clearing collider
+    const jungleSim = new PrimalSimulation(createMemoryStorage());
+    jungleSim.startNewRun();
+    const jungleInit = jungleSim.getSnapshot();
+    const jungleTree = jungleInit.nodes.find((n) => {
+      if (n.kind !== "palm-tree" || sampleBiome(n.x, n.z) === "south-beach" || n.z < -30) {
+        return false;
+      }
+      const r = getResourceColliderRadius(n.kind, n.x, n.z, n.scale);
+      const startZ = n.z - (r + 1.0);
+      const clearOfOtherNodes = jungleInit.nodes.every((other) => {
+        if (other.id === n.id) return true;
+        const otherR = getResourceColliderRadius(other.kind, other.x, other.z, other.scale);
+        return otherR <= 0 || Math.hypot(other.x - n.x, other.z - startZ) > otherR + 3.0;
+      });
+      const clearOfDinos = jungleInit.dinos.every((d) => Math.hypot(d.x - n.x, d.z - n.z) > 14);
+      return r >= 0.75 && clearOfOtherNodes && clearOfDinos;
+    });
+    expect(jungleTree).toBeDefined();
+    if (!jungleTree) return;
+
+    const jungleRadius = getResourceColliderRadius(
+      jungleTree.kind,
+      jungleTree.x,
+      jungleTree.z,
+      jungleTree.scale,
+    );
+
+    // Punch from surface-aware reach (beyond 3.6m center-to-center, within 3.6m of trunk surface)
+    const hpBeforeJungle = jungleSim.getSnapshot().player.hp;
+    const thatchBeforeJungle = jungleSim.getSnapshot().resources.thatch;
+    const woodBeforeJungle = jungleSim.getSnapshot().resources.wood;
+    const reachOffset = Math.max(3.8, jungleRadius + 3.3);
+    jungleSim.setPlayerPose(jungleTree.x, null, jungleTree.z - reachOffset, 0, 0.15);
+    jungleSim.drainEvents();
+    jungleSim.step(0.05, withInput({ primaryPressed: true }));
+    const reachEvents = jungleSim.drainEvents();
+    expect(reachEvents.some((e) => e.type === "punch-bruise")).toBe(true);
+    expect(reachEvents.some((e) => e.type === "harvest-hit" && e.kind === "palm-tree")).toBe(true);
+    expect(jungleSim.getSnapshot().player.hp).toBe(hpBeforeJungle - 2);
+    expect(jungleSim.getSnapshot().player.hurtFlash).toBeGreaterThanOrEqual(0.25);
+    expect(jungleSim.getSnapshot().resources.thatch).toBe(thatchBeforeJungle + 3);
+    expect(jungleSim.getSnapshot().resources.wood).toBe(woodBeforeJungle + 1);
+
+    // Flush close-up upward-pitch punches until depleted (70 HP / 18 dmg per bare-hand punch = 4 hits total)
+    for (let hit = 0; hit < 3; hit += 1) {
+      for (let w = 0; w < 12; w += 1) jungleSim.step(0.05, createIdleSimInput());
+      jungleSim.setPlayerPose(jungleTree.x, null, jungleTree.z - (jungleRadius + 0.46), 0, 0.55);
+      jungleSim.drainEvents();
+      jungleSim.step(0.05, withInput({ primaryPressed: true }));
+      const ev = jungleSim.drainEvents();
+      expect(ev.some((e) => e.type === "punch-bruise")).toBe(true);
+      expect(jungleSim.getSnapshot().player.hurtFlash).toBeGreaterThanOrEqual(0.25);
+    }
+
+    snap = jungleSim.getSnapshot();
+    const depletedTree = snap.nodes.find((n) => n.id === jungleTree.id);
+    expect(depletedTree?.depleted).toBe(true);
+
+    // Depleting the tree disables its solid collider so player can walk cleanly past the cleared stump
+    jungleSim.setPlayerPose(jungleTree.x, null, jungleTree.z - (jungleRadius + 1.0), 0, 0);
+    for (let i = 0; i < 25; i += 1) {
+      jungleSim.step(0.05, withInput({ moveY: -1, sprint: true }));
+    }
+    expect(jungleSim.getSnapshot().player.z).toBeGreaterThan(jungleTree.z + 0.5);
   });
 });

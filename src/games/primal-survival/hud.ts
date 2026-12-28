@@ -64,6 +64,14 @@ import type {
 
 export type { HudActions } from "./types.ts";
 
+export interface PrimalLoadingState {
+  readonly active: boolean;
+  /** Clamped 0..1 overall startup progress. */
+  readonly progress: number;
+  readonly stageLabel: string;
+  readonly detailLabel: string;
+}
+
 const MAX_HARVEST_FEED_ROWS = 5;
 const DAMAGE_NUMBER_POOL_SIZE = 6;
 const HITMARKER_DURATION_SEC = 0.28;
@@ -629,6 +637,20 @@ export class PrimalHud {
   private readonly ascendNewBtn: HTMLButtonElement | null = null;
   private readonly ascendLauncherBtn: HTMLButtonElement | null = null;
 
+  // Dedicated Opaque Loading Overlay
+  private readonly loadingOverlayEl: HTMLDivElement | null = null;
+  private readonly loadingStageEl: HTMLDivElement | null = null;
+  private readonly loadingPctEl: HTMLSpanElement | null = null;
+  private readonly loadingBarEl: HTMLDivElement | null = null;
+  private readonly loadingDetailEl: HTMLDivElement | null = null;
+  private readonly loadingHintsEl: HTMLDivElement | null = null;
+  private lastLoadingVisible = false;
+  private lastLoadingPct = -1;
+  private lastLoadingBarScale = "";
+  private lastLoadingStage: string | null = null;
+  private lastLoadingDetail: string | null = null;
+  private lastLoadingHintXbox: boolean | null = null;
+
   // Dirty-check caches for zero per-frame DOM churn
   private lastInputMode: InputMode | null = null;
   private lastMode: PrimalSnapshot["mode"] | null = null;
@@ -948,6 +970,15 @@ export class PrimalHud {
     this.ascendContinueBtn = ascendLayer.continueBtn;
     this.ascendNewBtn = ascendLayer.newBtn;
     this.ascendLauncherBtn = ascendLayer.launcherBtn;
+
+    const loadingLayer = this.buildLoadingOverlay(doc);
+    root.appendChild(loadingLayer.overlay);
+    this.loadingOverlayEl = loadingLayer.overlay;
+    this.loadingStageEl = loadingLayer.stage;
+    this.loadingPctEl = loadingLayer.pct;
+    this.loadingBarEl = loadingLayer.bar;
+    this.loadingDetailEl = loadingLayer.detail;
+    this.loadingHintsEl = loadingLayer.hints;
 
     this.resize(initialWidth, initialHeight);
   }
@@ -2295,6 +2326,87 @@ export class PrimalHud {
     };
   }
 
+  private buildLoadingOverlay(doc: Document): {
+    readonly overlay: HTMLDivElement;
+    readonly stage: HTMLDivElement;
+    readonly pct: HTMLSpanElement;
+    readonly bar: HTMLDivElement;
+    readonly detail: HTMLDivElement;
+    readonly hints: HTMLDivElement;
+  } {
+    const overlay = doc.createElement("div");
+    overlay.className = "primal-overlay primal-loading-overlay";
+    overlay.dataset["overlay"] = "loading";
+
+    const header = doc.createElement("div");
+    header.className = "primal-loading-header";
+
+    const eyebrow = doc.createElement("div");
+    eyebrow.className = "primal-loading-eyebrow";
+    eyebrow.textContent = "PRIMEVAL ISLE · SURVIVAL · TAMING · ASCENSION";
+
+    const title = doc.createElement("h1");
+    title.className = "primal-loading-title";
+    title.textContent = GAME_TITLE.toUpperCase();
+
+    const sub = doc.createElement("div");
+    sub.className = "primal-loading-sub";
+    sub.textContent = "Harvest · Build · Dive · Tame 11 Species · Defeat the Obelisk Guardian";
+
+    const accent = doc.createElement("div");
+    accent.className = "primal-loading-accent";
+
+    header.appendChild(eyebrow);
+    header.appendChild(title);
+    header.appendChild(sub);
+    header.appendChild(accent);
+
+    const card = doc.createElement("div");
+    card.className = "primal-loading-card";
+
+    const headRow = doc.createElement("div");
+    headRow.className = "primal-loading-head";
+
+    const stage = doc.createElement("div");
+    stage.className = "primal-loading-stage";
+    stage.dataset["loadingField"] = "stage";
+    stage.textContent = "INITIALIZING ISLAND";
+
+    const pct = doc.createElement("span");
+    pct.className = "primal-loading-pct";
+    pct.dataset["loadingField"] = "pct";
+    pct.textContent = "0%";
+
+    headRow.appendChild(stage);
+    headRow.appendChild(pct);
+
+    const track = doc.createElement("div");
+    track.className = "primal-loading-track";
+
+    const bar = doc.createElement("div");
+    bar.className = "primal-loading-bar";
+    bar.dataset["loadingField"] = "bar";
+    track.appendChild(bar);
+
+    const detail = doc.createElement("div");
+    detail.className = "primal-loading-detail";
+    detail.dataset["loadingField"] = "detail";
+
+    card.appendChild(headRow);
+    card.appendChild(track);
+    card.appendChild(detail);
+
+    const hints = doc.createElement("div");
+    hints.className = "primal-loading-hints";
+    hints.dataset["loadingField"] = "hints";
+
+    overlay.appendChild(header);
+    overlay.appendChild(card);
+    overlay.appendChild(hints);
+
+    return { overlay, stage, pct, bar, detail, hints };
+  }
+
   resize(fittedWidth: number, fittedHeight: number): void {
     if (this.disposed || !this.root) {
       return;
@@ -2443,6 +2555,7 @@ export class PrimalHud {
     audioMuted = false,
     aimDrawProgress = 0,
     dtSeconds = 1 / 60,
+    loadingState: PrimalLoadingState | null = null,
   ): void {
     if (this.disposed || !this.root) {
       return;
@@ -2454,6 +2567,30 @@ export class PrimalHud {
       this.root.dataset["inputMode"] = inputMode;
       this.renderTitleHints(useXbox);
       this.renderHotbarHints(useXbox);
+    }
+
+    // 0. Dedicated opaque loading screen overlay (gates all other HUD & modal layers)
+    const isLoading = Boolean(loadingState?.active);
+    if (isLoading !== this.lastLoadingVisible) {
+      this.lastLoadingVisible = isLoading;
+      this.loadingOverlayEl?.classList.toggle("visible", isLoading);
+      if (isLoading) {
+        this.playingHudEl?.classList.toggle("visible", false);
+        this.titleOverlayEl?.classList.toggle("visible", false);
+        this.codexOverlayEl?.classList.toggle("visible", false);
+        this.pauseOverlayEl?.classList.toggle("visible", false);
+        this.deathOverlayEl?.classList.toggle("visible", false);
+        this.ascendOverlayEl?.classList.toggle("visible", false);
+        this.whistleOverlayEl?.classList.toggle("visible", false);
+        this.lastMode = null;
+        this.lastOverlay = null;
+        this.lastWhistleOpen = false;
+      }
+    }
+
+    if (isLoading && loadingState) {
+      this.updateLoadingOverlay(loadingState, useXbox);
+      return;
     }
 
     // 1. Layer visibility diff
@@ -2535,6 +2672,58 @@ export class PrimalHud {
         ? this.whistleWheelOverrideIndex
         : optionToSectorIndex(snapshot.whistleWheelSelection);
     this.syncWhistleWheelDom(wheelOpen, wheelIdx, useXbox);
+  }
+
+  private updateLoadingOverlay(loading: PrimalLoadingState, useXbox: boolean): void {
+    const clamped = clamp01(loading.progress);
+    const pct = Math.round(clamped * 100);
+    if (pct !== this.lastLoadingPct) {
+      this.lastLoadingPct = pct;
+      if (this.loadingPctEl) {
+        this.loadingPctEl.textContent = `${String(pct)}%`;
+      }
+    }
+
+    const scaleStr = clamped.toFixed(4);
+    if (scaleStr !== this.lastLoadingBarScale) {
+      this.lastLoadingBarScale = scaleStr;
+      if (this.loadingBarEl) {
+        this.loadingBarEl.style.transform = `scaleX(${scaleStr})`;
+      }
+    }
+
+    if (loading.stageLabel !== this.lastLoadingStage) {
+      this.lastLoadingStage = loading.stageLabel;
+      if (this.loadingStageEl) {
+        this.loadingStageEl.textContent = loading.stageLabel;
+      }
+    }
+
+    if (loading.detailLabel !== this.lastLoadingDetail) {
+      this.lastLoadingDetail = loading.detailLabel;
+      if (this.loadingDetailEl) {
+        this.loadingDetailEl.textContent = loading.detailLabel;
+      }
+    }
+
+    if (this.loadingHintsEl && useXbox !== this.lastLoadingHintXbox) {
+      this.lastLoadingHintXbox = useXbox;
+      const doc = this.loadingHintsEl.ownerDocument;
+      this.loadingHintsEl.textContent = "";
+      if (useXbox) {
+        appendInlineHintElements(
+          doc,
+          this.loadingHintsEl,
+          [{ glyph: "B" }, " Return to Launcher"],
+          { sizePx: 18, inline: true },
+        );
+      } else {
+        this.loadingHintsEl.appendChild(createKeycap(doc, "Esc", true));
+        const label = doc.createElement("span");
+        label.textContent = " Return to Launcher";
+        this.loadingHintsEl.appendChild(label);
+      }
+    }
   }
 
   private syncWhistleWheelDom(open: boolean, selectedIdx: number, useXbox: boolean): void {

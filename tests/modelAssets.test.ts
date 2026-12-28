@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { AssetContainer } from "@babylonjs/core/assetContainer";
+import { Bone } from "@babylonjs/core/Bones/bone";
+import { Skeleton } from "@babylonjs/core/Bones/skeleton";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
@@ -390,5 +392,64 @@ describe("ManagedModelAsset", () => {
     expect(KhronosTextureContainer2.URLConfig.jsDecoderModule).toBe(
       "./ktx2/babylon.ktx2Decoder.js",
     );
+  });
+
+  it("exposes cloned skeletons on ModelInstance and defaults to empty array when omitted", async () => {
+    engine = new NullEngine();
+    scene = new Scene(engine);
+    const activeScene = scene;
+
+    // 1. Container with a real Skeleton + Bone
+    const skinnedContainer = createTestContainer(activeScene);
+    const skeleton = new Skeleton("DinoArmature", "dino-skel-1", activeScene);
+    new Bone("Pelvis", skeleton, null);
+    const skinnedMesh = skinnedContainer.meshes[0];
+    if (skinnedMesh) {
+      skinnedMesh.skeleton = skeleton;
+    }
+    activeScene.removeSkeleton(skeleton);
+    skinnedContainer.skeletons.push(skeleton);
+
+    const riggedModel = createManagedModelAsset(SAMPLE_MODEL, activeScene, {
+      loader: () => Promise.resolve(skinnedContainer),
+    });
+    expect(await riggedModel.ensureLoaded()).toBe(true);
+
+    const instA = riggedModel.instantiate({ namePrefix: "dinoA" });
+    const instB = riggedModel.instantiate({ namePrefix: "dinoB" });
+    expect(instA).not.toBeNull();
+    expect(instB).not.toBeNull();
+    expect(instA?.skeletons).toHaveLength(1);
+    expect(instB?.skeletons).toHaveLength(1);
+    expect(instA?.skeletons[0]).not.toBe(skeleton);
+    expect(instA?.skeletons[0]).not.toBe(instB?.skeletons[0]);
+
+    instA?.dispose();
+    instB?.dispose();
+    riggedModel.dispose();
+
+    // 2. Legacy mock container omitting `skeletons` on instantiateModelsToScene result
+    const mockRoot = new TransformNode("MockRoot", activeScene);
+    const mockContainer = {
+      materials: [],
+      meshes: [],
+      multiMaterials: [],
+      instantiateModelsToScene: vi.fn(() => ({
+        rootNodes: [mockRoot],
+        animationGroups: [],
+        dispose: vi.fn(),
+      })),
+      dispose: vi.fn(),
+    } as unknown as AssetContainer;
+
+    const legacyModel = createManagedModelAsset(SAMPLE_MODEL, activeScene, {
+      loader: () => Promise.resolve(mockContainer),
+    });
+    expect(await legacyModel.ensureLoaded()).toBe(true);
+    const legacyInst = legacyModel.instantiate({ namePrefix: "legacy" });
+    expect(legacyInst).not.toBeNull();
+    expect(legacyInst?.skeletons).toEqual([]);
+    legacyInst?.dispose();
+    legacyModel.dispose();
   });
 });

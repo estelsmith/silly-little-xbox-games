@@ -13,7 +13,7 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
   test("launches from launcher, exercises live controls, captures deterministic 3D/HUD/taming/mount/night/codex/pause/ascension frames & returns to launcher", async ({
     page,
   }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(300_000);
     const errors = attachErrorCollectors(page);
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
@@ -29,19 +29,26 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait for all 35 compiled 3D .glb models to finish loading into the Babylon scene
+    // Wait for progressive loading + all 35 compiled 3D .glb models + shader warmup to finish
     await page.waitForFunction(
-      () => window.__GAME_DEBUG__?.getState()?.["modelsReady"] === true,
+      () => {
+        const state = window.__GAME_DEBUG__?.getState();
+        return state?.["loading"] === false && state["modelsReady"] === true;
+      },
       undefined,
-      { timeout: 15_000 },
+      { timeout: 45_000 },
     );
+    await expect(page.locator('[data-overlay="loading"]')).toBeHidden();
     await waitForAnimationFrames(page, 2);
 
     const initialMetrics = await page.evaluate(() => {
       const state = window.__GAME_DEBUG__?.getState();
       return {
+        loading: Boolean(state?.["loading"]),
+        coldLoadMs: state?.["coldLoadMs"] ?? null,
         loadedModels: Number(state?.["loadedModels"] ?? 0),
         totalModels: Number(state?.["totalModels"] ?? 0),
+        dinosRigged: Number(state?.["dinosRigged"] ?? 0),
         activeLights: Number(state?.["activeLights"] ?? 99),
         audioTotalClips: Number(state?.["audioTotalClips"] ?? 0),
         drawCalls: Number(state?.["drawCalls"] ?? 0),
@@ -51,8 +58,11 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
         hasShadowGenerator: Boolean(state?.["hasShadowGenerator"]),
       };
     });
+    expect(initialMetrics.loading).toBe(false);
+    expect(initialMetrics.coldLoadMs).not.toBeNull();
     expect(initialMetrics.loadedModels).toBe(35);
     expect(initialMetrics.totalModels).toBe(35);
+    expect(initialMetrics.dinosRigged).toBeGreaterThan(0);
     expect(initialMetrics.activeLights).toBeLessThanOrEqual(4);
     expect(initialMetrics.audioTotalClips).toBe(72);
     expect(initialMetrics.drawCalls).toBeGreaterThan(0);
@@ -69,7 +79,7 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
       dbg?.getActive()?.actions?.["resetVisualPhase"]?.();
       dbg?.getActive()?.actions?.["clearToasts"]?.();
     });
-    await waitForAnimationFrames(page, 4);
+    await waitForAnimationFrames(page, 2);
     await expect(page.locator('[data-overlay="title"]')).toBeVisible();
     await expect(page.locator('[data-title-option="0"]')).toBeVisible();
     await expect(page).toHaveScreenshot("01-title.png");
@@ -96,7 +106,7 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
         window.__GAME_DEBUG__?.getState()?.["player"] as
           { readonly x?: number; readonly z?: number } | undefined,
     );
-    await pressKeyHeld(page, "KeyW", 10);
+    await pressKeyHeld(page, "KeyW", 5);
     await waitForAnimationFrames(page, 2);
     const movedPlayer = await page.evaluate(
       () =>
@@ -149,6 +159,46 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
       { timeout: 5_000 },
     );
 
+    // Live South Beach palm punch (bare hands / bloody knuckles -2 HP + Thatch/Wood harvest)
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      dbg?.invoke("freezeSim", true);
+      dbg?.getActive()?.actions?.["resetRun"]?.();
+      dbg?.getActive()?.actions?.["selectSlot"]?.(0);
+      dbg?.getActive()?.actions?.["clearToasts"]?.();
+      dbg?.getActive()?.actions?.["setPose"]?.(13.0, null, -56.4, 0, 0.05);
+      dbg?.invoke("stepFrame");
+    });
+    await waitForAnimationFrames(page, 2);
+    const readPlayerHp = async (): Promise<number> =>
+      page.evaluate(() => {
+        const player = window.__GAME_DEBUG__?.getState()?.["player"] as
+          { readonly hp?: number } | undefined;
+        return player?.hp ?? 100;
+      });
+    const hpBeforePunch = await readPlayerHp();
+    const punchOnce = async (): Promise<void> => {
+      await page.mouse.down({ button: "left" });
+      await waitForAnimationFrames(page, 1);
+      await page.evaluate(() => {
+        window.__GAME_DEBUG__?.invoke("stepFrame");
+      });
+      await page.mouse.up({ button: "left" });
+      await waitForAnimationFrames(page, 1);
+    };
+    await page.mouse.move(640, 360);
+    await punchOnce();
+    let hpAfterPunch = await readPlayerHp();
+    if (hpAfterPunch === hpBeforePunch) {
+      // First click latched pointer-lock; second click delivers the bare-hand punch
+      await punchOnce();
+      hpAfterPunch = await readPlayerHp();
+    }
+    expect(hpAfterPunch).toBe(hpBeforePunch - 2);
+    await expect(page.locator('[data-hud="playing"]')).toContainText("Bruised knuckles -2 HP!");
+    await expect(page.locator('[data-hud="playing"]')).toContainText("+3 Thatch");
+    await expect(page.locator('[data-hud="playing"]')).toContainText("+1 Wood");
+
     // 2. Active 1st-person daytime gameplay: beach/jungle vista, Stone Pick + wrist codex, vitals, hotbar & Dino Scan
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
@@ -163,7 +213,7 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
       dbg?.getActive()?.actions?.["clearToasts"]?.();
       dbg?.invoke("stepFrame");
     });
-    await waitForAnimationFrames(page, 4);
+    await waitForAnimationFrames(page, 2);
     await expect(page.locator('[data-hud="playing"]')).toBeVisible();
     await expect(page.locator('[data-hud-field="vitals"]')).toBeVisible();
     await expect(page.locator('[data-hud-field="hotbar"]')).toBeVisible();
@@ -186,7 +236,7 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
       dbg?.getActive()?.actions?.["clearToasts"]?.();
       dbg?.invoke("stepFrame");
     });
-    await waitForAnimationFrames(page, 4);
+    await waitForAnimationFrames(page, 2);
     await expect(page.locator('[data-hud-field="dino-scan"]')).toBeVisible();
     await expect(page.locator('[data-hud-field="dino-scan"]')).toContainText("UNCONSCIOUS");
     await expect(page.locator('[data-hud-field="dino-scan"]')).toContainText("TE");
@@ -203,7 +253,7 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
       dbg?.getActive()?.actions?.["clearToasts"]?.();
       dbg?.invoke("stepFrame");
     });
-    await waitForAnimationFrames(page, 4);
+    await waitForAnimationFrames(page, 2);
     await expect(page.locator('[data-hud-field="mount-vitals"]')).toBeVisible();
     const mountedId = await page.evaluate(
       () => window.__GAME_DEBUG__?.getState()?.["mountedDinoId"] ?? null,
@@ -222,7 +272,7 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
       dbg?.getActive()?.actions?.["clearToasts"]?.();
       dbg?.invoke("stepFrame");
     });
-    await waitForAnimationFrames(page, 4);
+    await waitForAnimationFrames(page, 2);
     const nightMetrics = await page.evaluate(() => {
       const state = window.__GAME_DEBUG__?.getState();
       return {
@@ -248,7 +298,7 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
       dbg?.getActive()?.actions?.["clearToasts"]?.();
       dbg?.invoke("stepFrame");
     });
-    await waitForAnimationFrames(page, 4);
+    await waitForAnimationFrames(page, 2);
     await expect(page.locator('[data-overlay="codex"]')).toBeVisible();
     await expect(page.locator('[data-codex-tab="craft"]')).toBeVisible();
     await expect(page.locator('[data-codex-field="stats"]')).toBeVisible();
@@ -275,7 +325,7 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
       dbg?.getActive()?.actions?.["clearToasts"]?.();
       dbg?.invoke("stepFrame");
     });
-    await waitForAnimationFrames(page, 4);
+    await waitForAnimationFrames(page, 2);
     await expect(page.locator('[data-overlay="paused"]')).toBeVisible();
     await expect(page.locator('[data-pause-action="toggle-audio"]')).toBeVisible();
     await expect(
@@ -308,7 +358,7 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
       dbg?.getActive()?.actions?.["setInputMode"]?.("xbox");
       dbg?.invoke("stepFrame");
     });
-    await waitForAnimationFrames(page, 4);
+    await waitForAnimationFrames(page, 2);
     await expect(
       page.locator('[data-pause-controls-card="true"] [data-input-mode="xbox"]'),
     ).toBeVisible();
@@ -433,7 +483,7 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
       dbg?.getActive()?.actions?.["clearToasts"]?.();
       dbg?.invoke("stepFrame");
     });
-    await waitForAnimationFrames(page, 4);
+    await waitForAnimationFrames(page, 2);
     await expect(page.locator('[data-overlay="ascended"]')).toBeVisible();
     await expect(page.locator('[data-ascend-field="rank"]')).toBeVisible();
     await expect(page.locator('[data-ascend-action="continue"]')).toBeVisible();

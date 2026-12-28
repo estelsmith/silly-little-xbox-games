@@ -265,9 +265,82 @@ function createSeededRng(seed: number): () => number {
   };
 }
 
+const TITLE_CAMERA_A = { x: 3.8, z: -69.5 } as const;
+const TITLE_CAMERA_B = { x: -14, z: -74 } as const;
+const FOREGROUND_SCAN_CAMERAS: readonly (readonly [number, number])[] = [
+  [-15.5, -71],
+  [0, -64],
+];
+
+const CAVE_CORRIDOR_DX = ARTIFACT_CAVE_SPEC.pedestalX - ARTIFACT_CAVE_SPEC.entranceX;
+const CAVE_CORRIDOR_DZ = ARTIFACT_CAVE_SPEC.pedestalZ - ARTIFACT_CAVE_SPEC.entranceZ;
+const CAVE_CORRIDOR_LEN_SQ =
+  CAVE_CORRIDOR_DX * CAVE_CORRIDOR_DX + CAVE_CORRIDOR_DZ * CAVE_CORRIDOR_DZ || 1;
+
+function isInsideArtifactCaveCorridor(x: number, z: number, radius: number): boolean {
+  const tSeg = clamp01(
+    ((x - ARTIFACT_CAVE_SPEC.entranceX) * CAVE_CORRIDOR_DX +
+      (z - ARTIFACT_CAVE_SPEC.entranceZ) * CAVE_CORRIDOR_DZ) /
+      CAVE_CORRIDOR_LEN_SQ,
+  );
+  const dx = x - (ARTIFACT_CAVE_SPEC.entranceX + CAVE_CORRIDOR_DX * tSeg);
+  const dz = z - (ARTIFACT_CAVE_SPEC.entranceZ + CAVE_CORRIDOR_DZ * tSeg);
+  return dx * dx + dz * dz < radius * radius;
+}
+
+/**
+ * Returns the horizontal solid collision radius (in meters) for a harvestable resource node.
+ * Differentiates coastal South Beach palms from thicker inland jungle hardwood trunks.
+ */
+export function getResourceColliderRadius(
+  kind: ResourceNodeKind,
+  x: number,
+  z: number,
+  scale: number,
+): number {
+  switch (kind) {
+    case "boulder":
+    case "metal-node":
+      return 0.95 * scale;
+    case "palm-tree":
+      return (sampleBiome(x, z) === "south-beach" ? 0.46 : 0.76) * scale;
+    case "berry-bush":
+    case "beach-stone":
+    case "silica-pearl":
+      return 0;
+  }
+}
+
+/**
+ * Returns true if (x, z) falls inside the Title camera -> Green Obelisk sightline corridors
+ * (Ray A from (3.8, -69.5) or Ray B from (-14, -74) toward OBELISK_POS (0, 68)).
+ */
+export function isBlockingTitleSightline(
+  x: number,
+  z: number,
+  halfWidthA = 3.8,
+  halfWidthB = 2.8,
+): boolean {
+  if (z < -70 || z > 22) {
+    return false;
+  }
+  const rayAX = TITLE_CAMERA_A.x * ((OBELISK_POS.z - z) / (OBELISK_POS.z - TITLE_CAMERA_A.z));
+  if (Math.abs(x - rayAX) < halfWidthA) {
+    return true;
+  }
+  if (z < -34) {
+    const rayBX = TITLE_CAMERA_B.x * ((OBELISK_POS.z - z) / (OBELISK_POS.z - TITLE_CAMERA_B.z));
+    if (Math.abs(x - rayBX) < halfWidthB) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isInReservedClearing(x: number, z: number, kind: ResourceNodeKind): boolean {
   const spawnDist = Math.hypot(x - PLAYER_SPAWN.x, z - PLAYER_SPAWN.z);
-  if (spawnDist < (kind === "palm-tree" || kind === "boulder" ? 10.5 : 8.5)) {
+  const spawnRadius = kind === "boulder" ? 14 : kind === "palm-tree" ? 10.5 : 8.5;
+  if (spawnDist < spawnRadius) {
     return true;
   }
   const obeliskDist = Math.hypot(x - OBELISK_POS.x, z - OBELISK_POS.z);
@@ -297,9 +370,28 @@ function isInReservedClearing(x: number, z: number, kind: ResourceNodeKind): boo
   ) {
     return true;
   }
-  // Preserve clear sightline corridor directly north from spawn toward Obelisk
-  if (Math.abs(x) < 4.5 && z > PLAYER_SPAWN.z && z < -34 && kind === "palm-tree") {
+  if ((kind === "palm-tree" || kind === "boulder") && isInsideArtifactCaveCorridor(x, z, 9.0)) {
     return true;
+  }
+  if (kind === "palm-tree") {
+    // Preserve clear Title camera -> Green Obelisk sightline rays and spawn-north corridor
+    if (
+      isBlockingTitleSightline(x, z, 4.0, 3.0) ||
+      (Math.abs(x) < 4.5 && z > PLAYER_SPAWN.z && z < -34)
+    ) {
+      return true;
+    }
+    for (const [camX, camZ] of FOREGROUND_SCAN_CAMERAS) {
+      if (Math.hypot(x - camX, z - camZ) < 6.0) {
+        return true;
+      }
+    }
+  } else if (kind === "boulder") {
+    for (const [camX, camZ] of FOREGROUND_SCAN_CAMERAS) {
+      if (Math.hypot(x - camX, z - camZ) < 8.0) {
+        return true;
+      }
+    }
   }
   return false;
 }
@@ -323,7 +415,8 @@ function getNodeMaxHp(kind: ResourceNodeKind): number {
 
 /**
  * Generates deterministic resource nodes across all 4 biomes & coastal seabed:
- * ~55 palm trees, ~28 boulders, ~34 berry bushes, ~18 beach stones, ~12 Highland metal nodes,
+ * ~140 harvestable trees (~50 coastal South Beach palms + ~90 inland jungle hardwoods),
+ * ~48 boulders, ~34 berry bushes, ~18 beach stones, ~12 Highland metal nodes,
  * and ~10 underwater seabed silica-pearl clams, plus curated starter nodes around South Beach.
  */
 export function generateInitialResourceNodes(): readonly ResourceNodeSpec[] {
@@ -333,13 +426,15 @@ export function generateInitialResourceNodes(): readonly ResourceNodeSpec[] {
 
   const tryAddNode = (
     kind: ResourceNodeKind,
-    x: number,
-    z: number,
+    rawX: number,
+    rawZ: number,
     scale: number,
     yaw: number,
     minSpacing: number,
     ignoreClearings = false,
   ): boolean => {
+    const x = Math.round(rawX * 100) / 100;
+    const z = Math.round(rawZ * 100) / 100;
     const y = sampleTerrainHeight(x, z);
     if (kind === "silica-pearl") {
       if (y > -0.9 || Math.hypot(x, z) > ISLAND_BOUNDARY_RADIUS - 2) {
@@ -366,9 +461,9 @@ export function generateInitialResourceNodes(): readonly ResourceNodeSpec[] {
     nodes.push({
       id: `${kind}-${String(nextIdx)}`,
       kind,
-      x: Math.round(x * 100) / 100,
+      x,
       y: Math.round(y * 100) / 100,
-      z: Math.round(z * 100) / 100,
+      z,
       yaw: Math.round(yaw * 1000) / 1000,
       scale: Math.round(scale * 100) / 100,
       maxHp: getNodeMaxHp(kind),
@@ -377,16 +472,16 @@ export function generateInitialResourceNodes(): readonly ResourceNodeSpec[] {
     return true;
   };
 
-  // Curated starter South Beach cluster framing the opening vista without blocking sightline
+  // Curated starter South Beach cluster framing the opening vista without blocking sightlines
   const starterNodes: readonly { kind: ResourceNodeKind; x: number; z: number; scale: number }[] = [
     { kind: "beach-stone", x: -5.5, z: -58.5, scale: 1.0 },
     { kind: "beach-stone", x: 6.2, z: -60.0, scale: 1.05 },
     { kind: "beach-stone", x: 9.5, z: -67.0, scale: 0.95 },
     { kind: "berry-bush", x: -7.8, z: -61.5, scale: 1.05 },
     { kind: "berry-bush", x: 8.5, z: -57.0, scale: 1.0 },
-    { kind: "palm-tree", x: -12.5, z: -56.0, scale: 1.05 },
+    { kind: "palm-tree", x: -16.6, z: -56.0, scale: 1.05 },
     { kind: "palm-tree", x: 13.0, z: -55.0, scale: 1.0 },
-    { kind: "palm-tree", x: -15.5, z: -68.0, scale: 0.95 },
+    { kind: "palm-tree", x: -19.5, z: -65.5, scale: 0.95 },
     { kind: "boulder", x: -14.0, z: -48.0, scale: 1.1 },
     { kind: "boulder", x: 16.5, z: -47.0, scale: 1.05 },
   ];
@@ -466,6 +561,157 @@ export function generateInitialResourceNodes(): readonly ResourceNodeSpec[] {
       if (tryAddNode("silica-pearl", px, pz, 0.9 + rng() * 0.25, rng() * Math.PI * 2, 3.0, true)) {
         break;
       }
+    }
+  }
+
+  // Unified harvestable groves (promoted from decorative groves into solid, collidable ResourceNodes)
+  const groveRng = createSeededRng(0x47524f56);
+
+  // 1. Coastal South Beach palm groves (+32 target harvestable palms strictly inside z ∈ [-68, -31])
+  const coastalPalmClusters: readonly (readonly [number, number, number])[] = [
+    [-48, -52, 8],
+    [-34, -56, 7.5],
+    [-24, -48, 7],
+    [18, -56, 7.5],
+    [32, -52, 8],
+    [48, -48, 8],
+    [-60, -45, 7],
+    [58, -46, 7],
+    [-14, -46, 6.5],
+    [12, -46, 6.5],
+    [-38, -38, 7.5],
+    [38, -38, 7.5],
+  ];
+  const targetCoastalPalms = 32;
+  let addedCoastalPalms = 0;
+  let groveAttempts = 0;
+  while (addedCoastalPalms < targetCoastalPalms && groveAttempts < targetCoastalPalms * 48) {
+    groveAttempts += 1;
+    const cluster = coastalPalmClusters[Math.floor(groveRng() * coastalPalmClusters.length)];
+    const cx = cluster?.[0] ?? 24;
+    const cz = cluster?.[1] ?? -52;
+    const rad = cluster?.[2] ?? 7.5;
+    const angle = groveRng() * Math.PI * 2;
+    const dist = Math.sqrt(groveRng()) * rad;
+    const x = cx + Math.cos(angle) * dist;
+    const z = cz + Math.sin(angle) * dist;
+    if (z < -68 || z > -31 || Math.hypot(x, z) > 84) {
+      continue;
+    }
+    if (sampleTerrainHeight(x, z) <= 0.6) {
+      continue;
+    }
+    const scale = 0.85 + groveRng() * 0.5;
+    if (tryAddNode("palm-tree", x, z, scale, groveRng() * Math.PI * 2, 3.8, false)) {
+      addedCoastalPalms += 1;
+    }
+  }
+
+  // 2. Inland rainforest jungle hardwood groves (+58 target harvestable trees strictly inside z ∈ [-29.5, 62])
+  const inlandJungleClusters: readonly (readonly [number, number, number])[] = [
+    [-32, -22, 13],
+    [30, -22, 14],
+    [-52, -16, 12],
+    [48, -14, 13],
+    [-20, -20, 10],
+    [18, -18, 10],
+    [-46, 8, 14],
+    [46, 10, 14],
+    [-24, 10, 12],
+    [24, 12, 12],
+    [-34, 34, 13],
+    [36, 30, 14],
+    [-22, 54, 11],
+    [22, 56, 12],
+    [-56, 26, 11],
+    [54, 28, 12],
+  ];
+  const targetInlandJungle = 58;
+  let addedInlandJungle = 0;
+  groveAttempts = 0;
+  while (addedInlandJungle < targetInlandJungle && groveAttempts < targetInlandJungle * 36) {
+    groveAttempts += 1;
+    let x: number;
+    let z: number;
+    if (groveRng() < 0.78) {
+      const cluster = inlandJungleClusters[Math.floor(groveRng() * inlandJungleClusters.length)];
+      const cx = cluster?.[0] ?? 0;
+      const cz = cluster?.[1] ?? 0;
+      const rad = cluster?.[2] ?? 12;
+      const angle = groveRng() * Math.PI * 2;
+      const dist = Math.sqrt(groveRng()) * rad;
+      x = cx + Math.cos(angle) * dist;
+      z = cz + Math.sin(angle) * dist;
+    } else {
+      x = (groveRng() * 2 - 1) * 80;
+      z = -29.5 + groveRng() * 91.5;
+    }
+    if (z < -29.5 || z > 62 || Math.hypot(x, z) > 84) {
+      continue;
+    }
+    if (sampleTerrainHeight(x, z) < 1.2) {
+      continue;
+    }
+    const scale = 0.85 + groveRng() * 0.6;
+    if (tryAddNode("palm-tree", x, z, scale, groveRng() * Math.PI * 2, 4.8, false)) {
+      addedInlandJungle += 1;
+    }
+  }
+
+  // 3. Riverbank & highland cliff outcrop boulders (+20 target harvestable boulders)
+  const boulderOutcropRegions: readonly (readonly [number, number, number])[] = [
+    [-42, -12, 10],
+    [-18, -16, 9],
+    [20, -14, 9],
+    [44, -8, 10],
+    [-32, 4, 10],
+    [30, 6, 10],
+    [-26, 26, 11],
+    [28, 28, 11],
+    [-52, -38, 9],
+    [52, -36, 9],
+    [-18, 48, 10],
+    [20, 48, 10],
+  ];
+  const targetOutcropBoulders = 20;
+  let addedOutcropBoulders = 0;
+  groveAttempts = 0;
+  while (
+    addedOutcropBoulders < targetOutcropBoulders &&
+    groveAttempts < targetOutcropBoulders * 80
+  ) {
+    groveAttempts += 1;
+    let x: number;
+    let z: number;
+    if (groveRng() < 0.8) {
+      const reg = boulderOutcropRegions[Math.floor(groveRng() * boulderOutcropRegions.length)];
+      const cx = reg?.[0] ?? 0;
+      const cz = reg?.[1] ?? 0;
+      const rad = reg?.[2] ?? 10;
+      const angle = groveRng() * Math.PI * 2;
+      const dist = Math.sqrt(groveRng()) * rad;
+      x = cx + Math.cos(angle) * dist;
+      z = cz + Math.sin(angle) * dist;
+    } else {
+      x = (groveRng() * 2 - 1) * 78;
+      z = -46 + groveRng() * 106;
+    }
+    if (Math.hypot(x, z) > 84) {
+      continue;
+    }
+    if (sampleTerrainHeight(x, z) < 0.35) {
+      continue;
+    }
+    const riverDist = Math.abs(z - sampleRiverCenterZ(x));
+    const slope = sampleTerrainSlope(x, z);
+    const isRiverBank = riverDist >= 6.5 && riverDist <= 19.5;
+    const isSteepOrHighland = slope > 0.12 || z > 10 || Math.hypot(x, z) > 58;
+    if (!isRiverBank && !isSteepOrHighland) {
+      continue;
+    }
+    const scale = 1.15 + groveRng() * 0.7;
+    if (tryAddNode("boulder", x, z, scale, groveRng() * Math.PI * 2, 5.8, false)) {
+      addedOutcropBoulders += 1;
     }
   }
 

@@ -14,6 +14,7 @@ import {
   PRIMAL_MODEL_IDS,
   PrimalModelCatalog,
   MAX_CONCURRENT_MODEL_LOADS,
+  type ProgressiveModelLoadOptions,
 } from "./modelCatalog.ts";
 import type { PrimalModelId } from "./types.ts";
 
@@ -48,12 +49,13 @@ describe("PrimalModelCatalog", () => {
       expect(spec?.bounds.depth).toBeGreaterThan(0);
     }
 
-    // Verify compiled glTF animation metadata stays well-formed (supports both keyframed and 0-animation Hunyuan3D models)
+    // Verify compiled glTF animation metadata stays well-formed (rigged dinos expose Attack/Idle/Walk; static props stay empty)
     for (const id of PRIMAL_MODEL_IDS) {
       const spec = catalog.getAssetSpec(id);
       expect(catalog.getAnimationNames(id)).toEqual(spec?.animations ?? []);
     }
-    expect(catalog.getAnimationNames("dodo")).toEqual([]);
+    expect(catalog.getAnimationNames("dodo")).toEqual(["Attack", "Idle", "Walk"]);
+    expect(catalog.getAnimationNames("palm-tree")).toEqual([]);
     expect(catalog.getAnimationNames("unknown-id" as PrimalModelId)).toEqual([]);
 
     catalog.dispose();
@@ -852,6 +854,368 @@ describe("PrimalModelCatalog", () => {
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
     expect(scene.textures.filter((t) => t !== scene.environmentBRDFTexture)).toHaveLength(0);
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("defers loading when autoLoad is false and streams all 35 models in bounded batches with frame yields and monotonic progress", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const onAllLoaded = vi.fn();
+
+    let activeLoads = 0;
+    let peakActiveLoads = 0;
+    const matsByUrl = new Map<string, PBRMaterial>();
+    const meshesByUrl = new Map<string, Mesh>();
+
+    const mockLoader = vi.fn(
+      (source: string | ArrayBufferView, targetScene: Scene) =>
+        new Promise<AssetContainer>((resolve) => {
+          activeLoads += 1;
+          peakActiveLoads = Math.max(peakActiveLoads, activeLoads);
+          queueMicrotask(() => {
+            const srcStr = typeof source === "string" ? source : "buf";
+            const mat = new PBRMaterial(`prog-pbr-${srcStr}`, targetScene);
+            mat.usePhysicalLightFalloff = true;
+            mat.maxSimultaneousLights = 2;
+            const mesh = new Mesh(`prog-mesh-${srcStr}`, targetScene);
+            mesh.material = mat;
+            mesh.isPickable = true;
+            matsByUrl.set(srcStr, mat);
+            meshesByUrl.set(srcStr, mesh);
+            activeLoads -= 1;
+            resolve({
+              materials: [mat],
+              meshes: [mesh],
+              dispose: () => {
+                mesh.dispose();
+                mat.dispose();
+              },
+            } as unknown as AssetContainer);
+          });
+        }),
+    );
+
+    const catalog = new PrimalModelCatalog(scene, {
+      loader: mockLoader,
+      onAllLoaded,
+      autoLoad: false,
+    });
+
+    // Zero loads start until loadProgressive() is explicitly invoked
+    expect(mockLoader).not.toHaveBeenCalled();
+    expect(catalog.areModelsReady()).toBe(false);
+    expect(catalog.getLoadedCount()).toBe(0);
+    expect(onAllLoaded).not.toHaveBeenCalled();
+
+    const progressEvents: { loaded: number; total: number; id: PrimalModelId }[] = [];
+    const yieldFrame = vi.fn(() => Promise.resolve());
+    const options: ProgressiveModelLoadOptions = {
+      batchSize: 3,
+      yieldFrame,
+      onModelLoaded: (loaded, total, id) => {
+        progressEvents.push({ loaded, total, id });
+      },
+    };
+
+    const ok = await catalog.loadProgressive(options);
+
+    expect(ok).toBe(true);
+    expect(catalog.areModelsReady()).toBe(true);
+    expect(catalog.getLoadedCount()).toBe(35);
+    expect(mockLoader).toHaveBeenCalledTimes(35);
+    expect(peakActiveLoads).toBe(3);
+    expect(yieldFrame).toHaveBeenCalledTimes(Math.ceil(35 / 3) - 1);
+    expect(onAllLoaded).toHaveBeenCalledOnce();
+
+    expect(progressEvents).toHaveLength(35);
+    const reportedIds = new Set<PrimalModelId>();
+    for (let i = 0; i < progressEvents.length; i += 1) {
+      const ev = progressEvents[i];
+      expect(ev?.loaded).toBe(i + 1);
+      expect(ev?.total).toBe(35);
+      if (ev) {
+        reportedIds.add(ev.id);
+      }
+    }
+    expect(reportedIds.size).toBe(35);
+
+    for (const id of PRIMAL_MODEL_IDS) {
+      expect(catalog.isLoaded(id)).toBe(true);
+      const spec = catalog.getAssetSpec(id);
+      const mat = spec ? matsByUrl.get(spec.url) : undefined;
+      const mesh = spec ? meshesByUrl.get(spec.url) : undefined;
+      expect(mat?.usePhysicalLightFalloff).toBe(false);
+      expect(mat?.maxSimultaneousLights).toBe(4);
+      expect(mesh?.isPickable).toBe(false);
+    }
+
+    // Calling loadProgressive() again once ready is an idempotent no-op
+    const secondOk = await catalog.loadProgressive(options);
+    expect(secondOk).toBe(true);
+    expect(mockLoader).toHaveBeenCalledTimes(35);
+    expect(yieldFrame).toHaveBeenCalledTimes(Math.ceil(35 / 3) - 1);
+    expect(onAllLoaded).toHaveBeenCalledOnce();
+
+    catalog.dispose();
+    expect(await catalog.loadProgressive(options)).toBe(false);
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("deduplicates concurrent loadProgressive() calls into a single in-flight run", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const onAllLoaded = vi.fn();
+    const pendingResolvers: (() => void)[] = [];
+
+    const mockLoader = vi.fn(
+      (_source: string | ArrayBufferView, _targetScene: Scene) =>
+        new Promise<AssetContainer>((resolve) => {
+          pendingResolvers.push(() => {
+            resolve({
+              materials: [],
+              meshes: [],
+              dispose: vi.fn(),
+            } as unknown as AssetContainer);
+          });
+        }),
+    );
+
+    const catalog = new PrimalModelCatalog(scene, {
+      loader: mockLoader,
+      onAllLoaded,
+      autoLoad: false,
+    });
+
+    const p1 = catalog.loadProgressive({ batchSize: 3 });
+    const p2 = catalog.loadProgressive({ batchSize: 3 });
+
+    expect(mockLoader).toHaveBeenCalledTimes(3);
+
+    let safetyTicks = 0;
+    while (pendingResolvers.length > 0 && safetyTicks < 50) {
+      safetyTicks += 1;
+      const batch = pendingResolvers.splice(0, pendingResolvers.length);
+      for (const resolve of batch) {
+        resolve();
+      }
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
+    }
+
+    const results = await Promise.all([p1, p2]);
+    expect(results).toEqual([true, true]);
+    expect(mockLoader).toHaveBeenCalledTimes(35);
+    expect(catalog.areModelsReady()).toBe(true);
+    expect(onAllLoaded).toHaveBeenCalledOnce();
+
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("cancels loadProgressive() cleanly and returns false when disposed mid-batch or during yieldFrame", async () => {
+    // Case A: disposed while an in-flight batch is awaiting loader promises
+    {
+      const engine = new NullEngine();
+      const scene = new Scene(engine);
+      const onAllLoaded = vi.fn();
+      const onModelLoaded = vi.fn();
+      const yieldFrame = vi.fn(() => Promise.resolve());
+      const resolvers: ((container: AssetContainer) => void)[] = [];
+
+      const mockLoader = vi.fn(
+        (_source: string | ArrayBufferView, _targetScene: Scene) =>
+          new Promise<AssetContainer>((resolve) => {
+            resolvers.push(resolve);
+          }),
+      );
+
+      const catalog = new PrimalModelCatalog(scene, {
+        loader: mockLoader,
+        onAllLoaded,
+        autoLoad: false,
+      });
+
+      const loadPromise = catalog.loadProgressive({
+        batchSize: 3,
+        yieldFrame,
+        onModelLoaded,
+      });
+      expect(resolvers).toHaveLength(3);
+
+      catalog.dispose();
+      const lateDisposes: ReturnType<typeof vi.fn>[] = [];
+      for (const resolve of resolvers) {
+        const disposeFn = vi.fn();
+        lateDisposes.push(disposeFn);
+        resolve({
+          materials: [],
+          meshes: [],
+          dispose: disposeFn,
+        } as unknown as AssetContainer);
+      }
+
+      const ok = await loadPromise;
+      expect(ok).toBe(false);
+      expect(catalog.areModelsReady()).toBe(false);
+      expect(mockLoader).toHaveBeenCalledTimes(3);
+      expect(yieldFrame).not.toHaveBeenCalled();
+      expect(onModelLoaded).not.toHaveBeenCalled();
+      expect(onAllLoaded).not.toHaveBeenCalled();
+      for (const disposeFn of lateDisposes) {
+        expect(disposeFn).toHaveBeenCalledOnce();
+      }
+
+      scene.dispose();
+      engine.dispose();
+    }
+
+    // Case B: disposed inside yieldFrame() between batches
+    {
+      const engine = new NullEngine();
+      const scene = new Scene(engine);
+      const onAllLoaded = vi.fn();
+      const onModelLoaded = vi.fn();
+
+      const mockLoader = vi.fn(() =>
+        Promise.resolve({
+          materials: [],
+          meshes: [],
+          dispose: vi.fn(),
+        } as unknown as AssetContainer),
+      );
+
+      const catalog = new PrimalModelCatalog(scene, {
+        loader: mockLoader,
+        onAllLoaded,
+        autoLoad: false,
+      });
+
+      const yieldFrame = vi.fn(() => {
+        catalog.dispose();
+        return Promise.resolve();
+      });
+
+      const ok = await catalog.loadProgressive({
+        batchSize: 3,
+        yieldFrame,
+        onModelLoaded,
+      });
+
+      expect(ok).toBe(false);
+      expect(catalog.areModelsReady()).toBe(false);
+      expect(mockLoader).toHaveBeenCalledTimes(3);
+      expect(onModelLoaded).toHaveBeenCalledTimes(3);
+      expect(yieldFrame).toHaveBeenCalledOnce();
+      expect(onAllLoaded).not.toHaveBeenCalled();
+
+      scene.dispose();
+      engine.dispose();
+    }
+  });
+
+  it("completes loadProgressive() cleanly on headless NullEngine without a mock loader and honors disposal during yieldFrame", async () => {
+    // Normal headless completion
+    {
+      const engine = new NullEngine();
+      const scene = new Scene(engine);
+      const onAllLoaded = vi.fn();
+      const yieldFrame = vi.fn(() => Promise.resolve());
+
+      const catalog = new PrimalModelCatalog(scene, {
+        autoLoad: false,
+        onAllLoaded,
+      });
+
+      expect(catalog.areModelsReady()).toBe(false);
+      expect(onAllLoaded).not.toHaveBeenCalled();
+
+      const ok = await catalog.loadProgressive({ yieldFrame });
+      expect(ok).toBe(true);
+      expect(catalog.areModelsReady()).toBe(true);
+      expect(yieldFrame).toHaveBeenCalledOnce();
+      expect(onAllLoaded).toHaveBeenCalledOnce();
+
+      // Idempotent second call
+      expect(await catalog.loadProgressive({ yieldFrame })).toBe(true);
+      expect(yieldFrame).toHaveBeenCalledOnce();
+      expect(onAllLoaded).toHaveBeenCalledOnce();
+
+      catalog.dispose();
+      scene.dispose();
+      engine.dispose();
+    }
+
+    // Headless disposed during yieldFrame
+    {
+      const engine = new NullEngine();
+      const scene = new Scene(engine);
+      const onAllLoaded = vi.fn();
+
+      const catalog = new PrimalModelCatalog(scene, {
+        autoLoad: false,
+        onAllLoaded,
+      });
+
+      const ok = await catalog.loadProgressive({
+        yieldFrame: () => {
+          catalog.dispose();
+          return Promise.resolve();
+        },
+      });
+      expect(ok).toBe(false);
+      expect(catalog.areModelsReady()).toBe(false);
+      expect(onAllLoaded).not.toHaveBeenCalled();
+
+      scene.dispose();
+      engine.dispose();
+    }
+  });
+
+  it("clamps invalid batchSize values and completes progressively even if an individual model fails to load", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const onAllLoaded = vi.fn();
+    const progressLoaded: number[] = [];
+
+    let callIndex = 0;
+    const mockLoader = vi.fn(() => {
+      callIndex += 1;
+      if (callIndex === 1) {
+        return Promise.reject(new Error("simulated fetch failure"));
+      }
+      return Promise.resolve({
+        materials: [],
+        meshes: [],
+        dispose: vi.fn(),
+      } as unknown as AssetContainer);
+    });
+
+    const catalog = new PrimalModelCatalog(scene, {
+      loader: mockLoader,
+      onAllLoaded,
+      autoLoad: false,
+    });
+
+    const ok = await catalog.loadProgressive({
+      batchSize: Number.NaN,
+      onModelLoaded: (loaded) => {
+        progressLoaded.push(loaded);
+      },
+    });
+
+    expect(ok).toBe(true);
+    expect(catalog.areModelsReady()).toBe(true);
+    expect(catalog.getLoadedCount()).toBe(34);
+    expect(progressLoaded).toHaveLength(34);
+    expect(progressLoaded[0]).toBe(1);
+    expect(progressLoaded[33]).toBe(34);
+    expect(onAllLoaded).toHaveBeenCalledOnce();
+
+    catalog.dispose();
     scene.dispose();
     engine.dispose();
   });
