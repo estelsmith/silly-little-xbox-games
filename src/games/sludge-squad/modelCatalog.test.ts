@@ -1,4 +1,9 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { AnimationGroup } from "@babylonjs/core/Animations/animationGroup";
 import type { AssetContainer } from "@babylonjs/core/assetContainer";
+import { Skeleton } from "@babylonjs/core/Bones/skeleton";
 import { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
 import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
 import { Constants } from "@babylonjs/core/Engines/constants";
@@ -12,7 +17,7 @@ import { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, type MockInstance } from "vitest";
 import { ToxicEntitiesRenderer } from "./entities3d.ts";
 import {
   HORDE_AND_PROP_IDS,
@@ -138,7 +143,7 @@ function createMockAssetLoader(
           addNode("LegL");
           addNode("LegR");
         }
-        if (isMaverickModel) {
+        if (isMaverickModel || isThunderModel || isAmbulanceModel) {
           const flPivot = addNode("WheelFLPivot");
           addNode("WheelFL", flPivot);
           const frPivot = addNode("WheelFRPivot");
@@ -176,10 +181,12 @@ function createMockAssetLoader(
           addNode("ARMagazine");
           addNode("ARChargingHandle");
           addNode("ARBoltCarrier");
+          addNode("AROpticHood");
         }
         if (isShotgunModel) {
           addNode("ShotgunPumpForend");
           addNode("ShotgunReloadShell");
+          addNode("ShotgunOpticHood");
         }
         if (isFlamethrowerModel) {
           addNode("FlamerFuelTankL");
@@ -831,7 +838,7 @@ describe("ToxicModelCatalog", () => {
     }
     const gunPivot = scene.getTransformNodeByName("toxic-vm-gun-pivot");
     expect(gunPivot?.position.x).toBeCloseTo(0, 2);
-    expect(gunPivot?.position.y).toBeCloseTo(-0.13, 1);
+    expect(gunPivot?.position.y).toBeCloseTo(-0.12, 1);
 
     // Maverick driving + off-axis roof HMG turret rotation + winch + EMP + Boss + Extraction
     sim.setInVehicle(true);
@@ -1092,7 +1099,7 @@ describe("ToxicModelCatalog", () => {
     expect(sgShell?.scaling.x).toBeCloseTo(1, 4);
     expect(handLeft?.position.y ?? 0).toBeLessThan(-0.08);
 
-    // Phase "shell" (mid-feed): shell enabled, scaled 1.45x, rising into port with HandLeft cradling behind/below-left
+    // Phase "shell" (mid-feed): shell enabled, scaled 1.4x, rising into port with HandLeft cradling behind/below-left
     sim.player.reloadingSec = 1.0;
     sim.player.shotgunReloadPhase = "shell";
     sim.player.shotgunPhaseElapsedSec = 0.14;
@@ -1102,9 +1109,9 @@ describe("ToxicModelCatalog", () => {
     expect(sgGunPivot?.rotation.z ?? 0).toBeLessThan(-0.8);
     expect(sgGunPivot?.rotation.y ?? 0).toBeLessThan(-0.3);
     expect(sgShell?.isEnabled()).toBe(true);
-    expect(sgShell?.scaling.x).toBeCloseTo(1.45, 4);
-    expect(sgShell?.scaling.y).toBeCloseTo(1.45, 4);
-    expect(sgShell?.scaling.z).toBeCloseTo(1.45, 4);
+    expect(sgShell?.scaling.x).toBeCloseTo(1.4, 4);
+    expect(sgShell?.scaling.y).toBeCloseTo(1.4, 4);
+    expect(sgShell?.scaling.z).toBeCloseTo(1.4, 4);
     expect(handLeft?.position.y ?? 0).toBeLessThan(-0.05);
 
     // Phase "shell" (near seat): shell climbs higher toward loading port & HandLeft tracks upward
@@ -1137,7 +1144,7 @@ describe("ToxicModelCatalog", () => {
     sim.player.shotgunPhaseDurationSec = 0.42;
     viewmodels.sync(sim, 1 / 60);
     expect(sgShell?.isEnabled()).toBe(true);
-    expect(sgShell?.scaling.x).toBeCloseTo(1.45, 4);
+    expect(sgShell?.scaling.x).toBeCloseTo(1.4, 4);
 
     sim.player.shotgunReloadPhase = "none";
     sim.player.reloadingSec = 0;
@@ -1156,7 +1163,7 @@ describe("ToxicModelCatalog", () => {
     sim.player.reloadingSec = 2.0 * (1 - 0.45);
     viewmodels.sync(sim, 1 / 60);
     expect(sgShell?.isEnabled()).toBe(true);
-    expect(sgShell?.scaling.x).toBeCloseTo(1.45, 4);
+    expect(sgShell?.scaling.x).toBeCloseTo(1.4, 4);
 
     // Post-shot pump cycle directly after mid-shell interrupt also keeps reload shell hidden & unscaled
     sim.player.reloadingSec = 0;
@@ -4505,5 +4512,238 @@ describe("ToxicModelCatalog", () => {
     catalog.dispose();
     scene.dispose();
     engine.dispose();
+  });
+
+  it("stops template container animationGroups on load and preserves skeletons, animationGroups, and GPU skinning flags on instantiate", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+
+    const templateAnimStopSpies: Array<
+      MockInstance<(skipOnAnimationEnd?: boolean) => AnimationGroup>
+    > = [];
+    const mockLoader = vi.fn((source: string | ArrayBufferView, targetScene: Scene) => {
+      const mat = new PBRMaterial("rig-pbr", targetScene);
+      const mesh = new Mesh("rig-mesh", targetScene);
+      mesh.material = mat;
+      const srcStr = typeof source === "string" ? source : "";
+      const isRigged =
+        srcStr.includes("commando-walter") ||
+        srcStr.includes("zombie-roamer") ||
+        srcStr.includes("slob-boss");
+      const containerAnimGroups: AnimationGroup[] = [];
+      if (isRigged) {
+        const templateGroup = new AnimationGroup("Idle", targetScene);
+        const stopSpy = vi.spyOn(templateGroup, "stop");
+        templateAnimStopSpies.push(stopSpy);
+        containerAnimGroups.push(templateGroup);
+      }
+
+      const container = {
+        materials: [mat],
+        meshes: [mesh],
+        animationGroups: containerAnimGroups,
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const rootNode = new TransformNode(nameFn("Root"), targetScene);
+          const childMesh = new Mesh(nameFn("BodyPivot"), targetScene);
+          childMesh.parent = rootNode;
+          childMesh.isPickable = true;
+          const skeletons: Skeleton[] = [];
+          const animationGroups: AnimationGroup[] = [];
+          if (isRigged) {
+            const skel = new Skeleton(nameFn("Armature"), nameFn("skel"), targetScene);
+            childMesh.skeleton = skel;
+            childMesh.computeBonesUsingShaders = false;
+            childMesh.doNotSyncBoundingInfo = false;
+            skeletons.push(skel);
+            animationGroups.push(
+              new AnimationGroup(nameFn("Idle"), targetScene),
+              new AnimationGroup(nameFn("Walk"), targetScene),
+              new AnimationGroup(nameFn("Attack"), targetScene),
+            );
+          }
+          return {
+            rootNodes: [rootNode],
+            skeletons,
+            animationGroups,
+            dispose: () => {
+              for (const ag of animationGroups) ag.dispose();
+              for (const sk of skeletons) sk.dispose();
+              childMesh.dispose();
+              rootNode.dispose();
+            },
+          };
+        },
+        dispose: () => {
+          for (const ag of containerAnimGroups) ag.dispose();
+          mesh.dispose();
+          mat.dispose();
+        },
+      } as unknown as AssetContainer;
+      return Promise.resolve(container);
+    });
+
+    const catalog = new ToxicModelCatalog(scene, { loader: mockLoader });
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+
+    // Template container animationGroups must be stopped on load
+    expect(templateAnimStopSpies.length).toBe(3);
+    for (const spy of templateAnimStopSpies) {
+      expect(spy).toHaveBeenCalledOnce();
+    }
+
+    for (const id of ["commando-walter", "zombie-roamer", "slob-boss"] as const) {
+      const inst = catalog.instantiate(id, { namePrefix: `rig-${id}` });
+      expect(inst).not.toBeNull();
+      expect(inst?.skeletons).toHaveLength(1);
+      expect(inst?.animationGroups.map((g) => g.name)).toEqual([
+        `rig-${id}_Idle`,
+        `rig-${id}_Walk`,
+        `rig-${id}_Attack`,
+      ]);
+      for (const childMesh of inst?.root.getChildMeshes(false) ?? []) {
+        expect(childMesh.isPickable).toBe(false);
+        expect(childMesh.computeBonesUsingShaders).toBe(true);
+        expect(childMesh.doNotSyncBoundingInfo).toBe(true);
+      }
+      inst?.dispose();
+    }
+
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+});
+
+interface GlbNodeJson {
+  readonly name?: string;
+  readonly children?: readonly number[];
+  readonly scale?: readonly [number, number, number];
+}
+
+interface GlbSkinJson {
+  readonly joints?: readonly number[];
+}
+
+interface GlbAnimationJson {
+  readonly name?: string;
+}
+
+interface GlbJsonChunk {
+  readonly nodes?: readonly GlbNodeJson[];
+  readonly skins?: readonly GlbSkinJson[];
+  readonly animations?: readonly GlbAnimationJson[];
+}
+
+function readCompiledGlbJson(modelId: string): GlbJsonChunk {
+  const dir = dirname(fileURLToPath(import.meta.url));
+  const glbPath = resolve(dir, "assets", `${modelId}.glb`);
+  const buf = readFileSync(glbPath);
+  expect(buf.byteLength).toBeGreaterThanOrEqual(20);
+  // glTF 2.0 binary header: magic 'glTF' (0x46546c67), version 2, chunk 0 type 'JSON' (0x4e4f534a)
+  expect(buf.readUInt32LE(0)).toBe(0x46546c67);
+  expect(buf.readUInt32LE(4)).toBe(2);
+  const jsonLength = buf.readUInt32LE(12);
+  expect(buf.readUInt32LE(16)).toBe(0x4e4f534a);
+  const jsonText = buf
+    .subarray(20, 20 + jsonLength)
+    .toString("utf8")
+    .replace(/\0+$/, "");
+  return JSON.parse(jsonText) as GlbJsonChunk;
+}
+
+describe("Sludge Squad compiled on-disk GLB structural contracts", () => {
+  it("exports articulated reload/pump sub-parts and hollow optic hoods on assault-rifle and holo-shotgun", () => {
+    const arGlb = readCompiledGlbJson("assault-rifle");
+    const arNodeNames = new Set((arGlb.nodes ?? []).map((n) => n.name));
+    expect(arNodeNames.has("ARMagazine")).toBe(true);
+    expect(arNodeNames.has("ARChargingHandle")).toBe(true);
+    expect(arNodeNames.has("AROpticHood")).toBe(true);
+
+    const sgGlb = readCompiledGlbJson("holo-shotgun");
+    const sgNodeNames = new Set((sgGlb.nodes ?? []).map((n) => n.name));
+    expect(sgNodeNames.has("ShotgunReloadShell")).toBe(true);
+    expect(sgNodeNames.has("ShotgunPumpForend")).toBe(true);
+    expect(sgNodeNames.has("ShotgunOpticHood")).toBe(true);
+  });
+
+  it("exports all 6 articulated wheel nodes with identity non-negative scale across all 3 vehicles", () => {
+    const requiredWheelNodes = [
+      "WheelFLPivot",
+      "WheelFL",
+      "WheelFRPivot",
+      "WheelFR",
+      "WheelRL",
+      "WheelRR",
+    ] as const;
+
+    for (const vehicleId of ["maverick-truck", "vehicle-thunder", "vehicle-ambulance"] as const) {
+      const glb = readCompiledGlbJson(vehicleId);
+      const nodes = glb.nodes ?? [];
+      const indexByName = new Map<string, number>();
+      nodes.forEach((node, idx) => {
+        if (node.name) {
+          indexByName.set(node.name, idx);
+        }
+      });
+
+      for (const nodeName of requiredWheelNodes) {
+        const idx = indexByName.get(nodeName);
+        expect(idx, `${vehicleId} missing node ${nodeName}`).toBeDefined();
+        const node = idx !== undefined ? nodes[idx] : undefined;
+        if (node?.scale) {
+          for (const axisScale of node.scale) {
+            expect(
+              axisScale,
+              `${vehicleId}.${nodeName} has non-identity/negative scale`,
+            ).toBeCloseTo(1, 3);
+          }
+        }
+      }
+
+      const flPivotIdx = indexByName.get("WheelFLPivot");
+      const flIdx = indexByName.get("WheelFL");
+      expect(flPivotIdx).toBeDefined();
+      expect(flIdx).toBeDefined();
+      if (flPivotIdx !== undefined && flIdx !== undefined) {
+        expect(nodes[flPivotIdx]?.children ?? []).toContain(flIdx);
+      }
+
+      const frPivotIdx = indexByName.get("WheelFRPivot");
+      const frIdx = indexByName.get("WheelFR");
+      expect(frPivotIdx).toBeDefined();
+      expect(frIdx).toBeDefined();
+      if (frPivotIdx !== undefined && frIdx !== undefined) {
+        expect(nodes[frPivotIdx]?.children ?? []).toContain(frIdx);
+      }
+    }
+  });
+
+  it("exports 15-joint humanoid skins and Idle/Walk/Attack clips on all 10 rigged character, zombie, and boss GLBs", () => {
+    const riggedCharacterIds = [
+      "commando-walter",
+      "commando-ruby",
+      "commando-cato",
+      "zombie-roamer",
+      "zombie-sprinter",
+      "zombie-nuker",
+      "zombie-goon",
+      "zombie-skunk",
+      "zombie-stalker",
+      "slob-boss",
+    ] as const;
+
+    for (const charId of riggedCharacterIds) {
+      const glb = readCompiledGlbJson(charId);
+      const skins = glb.skins ?? [];
+      expect(skins.length, `${charId} must export at least 1 skin`).toBeGreaterThanOrEqual(1);
+      expect(skins[0]?.joints?.length, `${charId} must have exactly 15 humanoid joints`).toBe(15);
+
+      const animNames = new Set((glb.animations ?? []).map((a) => a.name));
+      for (const clip of ["Idle", "Walk", "Attack"] as const) {
+        expect(animNames.has(clip), `${charId} missing required animation ${clip}`).toBe(true);
+      }
+    }
   });
 });

@@ -621,8 +621,13 @@ export class ToxicModelCatalog {
     }
     const inst = managed.instantiate(options);
     if (inst) {
+      const hasSkeletalRig = inst.skeletons.length > 0;
       for (const mesh of inst.root.getChildMeshes(false)) {
         mesh.isPickable = false;
+        if (hasSkeletalRig || mesh.skeleton) {
+          mesh.computeBonesUsingShaders = true;
+          mesh.doNotSyncBoundingInfo = true;
+        }
       }
     }
     return inst;
@@ -817,6 +822,11 @@ export class ToxicModelCatalog {
     if (container && !this.optimizedContainers.has(container)) {
       this.optimizedContainers.add(container);
       this.optimizeContainerMaterials(id, container, maxLights);
+      if (Array.isArray(container.animationGroups)) {
+        for (const animGroup of container.animationGroups) {
+          animGroup.stop();
+        }
+      }
       for (const mesh of container.meshes) {
         mesh.isPickable = false;
       }

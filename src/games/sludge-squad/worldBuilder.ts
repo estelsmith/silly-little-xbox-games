@@ -2,6 +2,7 @@ import "@babylonjs/core/Lights/Shadows/shadowGeneratorSceneComponent";
 import "@babylonjs/core/Meshes/instancedMesh";
 import "@babylonjs/core/Meshes/thinInstanceMesh";
 import "@babylonjs/core/PostProcesses/RenderPipeline/postProcessRenderPipelineManagerSceneComponent";
+import type { AnimationGroup } from "@babylonjs/core/Animations/animationGroup";
 import { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
 import { Constants } from "@babylonjs/core/Engines/constants";
 import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
@@ -252,6 +253,9 @@ interface LeonNpcRig {
   readonly fallbacks: AbstractMesh[];
   instance: ModelInstance | null;
   usingModel: boolean;
+  hasSkeletalRig: boolean;
+  animIdle: AnimationGroup | null;
+  idlePlaying: boolean;
   bodyPivot: TransformNode | null;
   head: TransformNode | null;
   armLeft: TransformNode | null;
@@ -661,13 +665,60 @@ const SLUDGE_BLISTER_COUNT = 18;
 const GROUND_MIST_COUNT = 36;
 const LIGHTNING_PERIOD_SEC = 16.0;
 
+function findAnimationGroup(
+  groups: readonly AnimationGroup[],
+  clipName: "Idle" | "Walk" | "Attack",
+): AnimationGroup | null {
+  const suffix = `_${clipName}`;
+  return (
+    groups.find(
+      (g) => g.name === clipName || g.name.endsWith(suffix) || g.name.endsWith(` ${clipName}`),
+    ) ?? null
+  );
+}
+
 /** Hub yard `mil-crate-cluster.glb` placements: [x, z, yaw, scale] */
 const HUB_MIL_CRATE_PLACEMENTS: readonly (readonly [number, number, number, number])[] = [
   [5.8, -76.6, -0.55, 0.72],
   [3.6, -73.8, 0.42, 0.68],
   [-6.2, -76.4, 0.88, 0.74],
   [-11.4, -65.0, 1.35, 0.76],
-  [12.6, -52.8, -1.15, 0.75],
+  [13.6, -51.8, -1.15, 0.75],
+  [-13.6, -77.6, 0.08, 0.72],
+];
+
+/** Hub yard & repair-bay `explosive-barrel.glb` placements: [x, z, yaw, scale] */
+const HUB_YARD_DRUM_PLACEMENTS: readonly (readonly [number, number, number, number])[] = [
+  [-10.4, -64.2, 0.3, 0.86],
+  [-10.9, -63.4, 1.1, 0.83],
+  [-5.2, -52.2, 0.7, 0.88],
+  [-4.5, -51.8, 2.1, 0.84],
+  [12.4, -56.9, 0.4, 0.89],
+  [13.2, -56.4, 1.6, 0.83],
+  [12.4, -63.8, 0.9, 0.86],
+  [12.1, -64.6, 2.4, 0.84],
+  [-3.2, -62.8, 0.5, 0.83],
+  [3.6, -69.2, 1.4, 0.88],
+  [8.6, -76.4, 0.2, 0.86],
+  [-8.2, -76.6, 1.8, 0.82],
+  [12.3, -59.8, 0.65, 0.86],
+];
+
+/** Hub yard `supply-crate.glb` placements replacing plain stacked boxes & generator: [x, z, yOff, yaw, scale] */
+const HUB_SUPPLY_CRATE_PLACEMENTS: readonly (readonly [number, number, number, number, number])[] =
+  [
+    [-4.4, -63.4, 0, 0.18, 0.78],
+    [-4.32, -63.44, 0.74, 0.53, 0.52],
+    [-4.1, -56.2, 0, -0.22, 0.76],
+    [13.8, -65.4, 0, 0.42, 0.8],
+    [13.86, -65.44, 0.76, 0.78, 0.54],
+    [13.6, -58.2, 0, 0.32, 0.76],
+  ];
+
+/** Hub yard foreground `fort-floodlight.glb` work-light placements: [x, z, yaw, scale] */
+const HUB_WORKLIGHT_PLACEMENTS: readonly (readonly [number, number, number, number])[] = [
+  [-5.8, -74.4, 0.55, 0.85],
+  [5.6, -73.2, -0.48, 0.85],
 ];
 
 /** Biome-gated exterior `mil-crate-cluster.glb` tactical clutter: [biomeId, x, z, yaw, scale] */
@@ -1034,6 +1085,14 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
   private readonly hubBarracksFallbackMeshes: AbstractMesh[] = [];
   private hubBarracksWestSignRoot: TransformNode | null = null;
   private hubBarracksSouthSignRoot: TransformNode | null = null;
+  private hubClutterRoot: TransformNode | null = null;
+  private hubYardDrumsThinMesh: Mesh | null = null;
+  private hubYardDrumBatchInstance: ModelInstance | null = null;
+  private hubSupplyBoxesFallbackMesh: Mesh | null = null;
+  private hubSupplyCrateBatchInstance: ModelInstance | null = null;
+  private hubWorklightsFallbackMesh: Mesh | null = null;
+  private readonly hubWorklightRoots: TransformNode[] = [];
+  private readonly hubWorklightInstances: ModelInstance[] = [];
   private hubFgSupplyCratesMesh: Mesh | null = null;
   private hubFgSupplyCrateLidsMesh: Mesh | null = null;
   private hubYardPalletTarpsMesh: Mesh | null = null;
@@ -6906,6 +6965,9 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       fallbacks: [fbLeonBody, fbLeonHead, fbLeonPad],
       instance: null,
       usingModel: false,
+      hasSkeletalRig: false,
+      animIdle: null,
+      idlePlaying: false,
       bodyPivot: null,
       head: null,
       armLeft: null,
@@ -7156,6 +7218,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       );
       baseWall.parent = this.worldRoot;
       baseWall.position.set(cx, wy + (concreteH - skirtH) * 0.5, cz);
+      applyMeshVertexColorGradient(baseWall, 0.46, 0.48, 0.47, 0.96, 0.96, 0.95);
       concreteMeshes.push(baseWall);
 
       // Steel parapet coping ledge along concrete wall top
@@ -7269,11 +7332,18 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     // --- 3c. Lived-In Outpost Hub Clutter (Barracks shelves, coiled power cables, tarped crates, bench ammo boxes) ---
     // Placed strictly clear of colliders, walking lanes & hub-outpost.png sightlines; merged into static batches!
     const tarpMat = this.makeLitMat("hub-clutter-tarp-mat", "#46523C", {
-      specular: 0.22,
-      specularPower: 28,
+      diffuseTexture: this.textures?.buildingDiffuse ?? null,
+      bumpTexture: this.textures?.concreteBump ?? null,
+      bumpLevel: 0.45,
+      textureTintHex: "#5A664E",
+      emissiveHex: "#10130E",
+      specular: 0.12,
+      specularPower: 16,
       maxLights: 2,
     });
     const tarpMeshes: Mesh[] = [];
+    const hubYardPalletSkidParts: Mesh[] = [];
+    const hubYardPalletTarpParts: Mesh[] = [];
 
     // Barracks East-Wall Tactical Shelving & Storage Crates (fallback interior clutter, hidden once hub-barracks.glb loads)
     const shelfX = 18.42;
@@ -7343,7 +7413,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     conduitRun.rotation.x = Math.PI * 0.5;
     barracksShellDarkMeshes.push(conduitRun);
 
-    // Class Locker South Flank Tarped Equipment Pallet (x = -13.6, z = -77.6; clear of locker & walkway)
+    // Class Locker South Flank Tarped Equipment Pallet (fallback hidden once mil-crate-cluster.glb loads!)
     const palX = -13.6;
     const palZ = -77.6;
     const palY = sampleTerrainHeight(palX, palZ);
@@ -7352,20 +7422,18 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       { width: 1.85, height: 0.16, depth: 1.45 },
       this.scene,
     );
-    palletBase.parent = this.worldRoot;
     palletBase.position.set(palX, palY + 0.08, palZ);
     palletBase.rotation.y = 0.08;
-    concreteMeshes.push(palletBase);
+    hubYardPalletSkidParts.push(palletBase);
 
     const palletTarpStack = CreateBox(
       "hub-clutter-pallet-tarp",
       { width: 1.62, height: 0.92, depth: 1.22 },
       this.scene,
     );
-    palletTarpStack.parent = this.worldRoot;
     palletTarpStack.position.set(palX, palY + 0.62, palZ);
     palletTarpStack.rotation.y = 0.08;
-    tarpMeshes.push(palletTarpStack);
+    hubYardPalletTarpParts.push(palletTarpStack);
 
     const lockerCableCoil = CreateTorus(
       "hub-locker-cable-coil",
@@ -7412,25 +7480,38 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     // Overhead canvas awning, ammo/weapon rack silhouettes, hanging cable festoon & repair bay tool bench (3 merged draw calls)
     const hubClutterRoot = new TransformNode("hub-clutter-root", this.scene);
     hubClutterRoot.parent = hubInteriorRoot;
+    this.hubClutterRoot = hubClutterRoot;
     this.ownedNodes.push(hubClutterRoot);
 
-    const canvasAwningMat = this.makeLitMat("hub-canvas-awning-mat", "#6B5B44", {
-      specular: 0.1,
-      specularPower: 16,
+    const canvasAwningMat = this.makeLitMat("hub-canvas-awning-mat", "#7A6C56", {
+      diffuseTexture: this.textures?.buildingDiffuse ?? null,
+      bumpTexture: this.textures?.concreteBump ?? null,
+      bumpLevel: 0.48,
+      textureTintHex: "#8B7D65",
+      emissiveHex: "#16130E",
+      specular: 0.08,
+      specularPower: 14,
       maxLights: 2,
     });
-    const repairRedMat = this.makeLitMat("hub-repair-bench-red-mat", "#8C2620", {
-      specular: 0.32,
-      specularPower: 36,
+    const repairRedMat = this.makeLitMat("hub-repair-bench-red-mat", "#6A221C", {
+      diffuseTexture: this.textures?.buildingDiffuse ?? null,
+      bumpTexture: this.textures?.concreteBump ?? null,
+      bumpLevel: 0.5,
+      textureTintHex: "#7A2A22",
+      emissiveHex: "#140A08",
+      specular: 0.24,
+      specularPower: 28,
       maxLights: 2,
     });
 
     const awningParts: Mesh[] = [];
     const rackAndCableParts: Mesh[] = [];
     const repairBenchParts: Mesh[] = [];
+    const supplyBoxFallbackParts: Mesh[] = [];
+    const worklightFallbackParts: Mesh[] = [];
 
-    // 1. Overhead canvas shade canopy spanning the Maverick repair bay (x in [2.6, 10.6], z in [-66.5, -56.5])
-    const bayY = sampleTerrainHeight(7.5, -60.5);
+    // 1. Overhead weathered canopy spanning the Maverick/Thunder/Ambulance repair bay (x in [3.7, 11.1], z in [-65.5, -56.9])
+    const bayY = sampleTerrainHeight(7.4, -61.2);
     const canopyRoof = CreateBox(
       "hub-bay-canopy-tarp",
       { width: 7.4, height: 0.12, depth: 8.6 },
@@ -7446,26 +7527,58 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       this.scene,
     );
     canopyValance.position.set(7.4, bayY + 3.96, -65.48);
+    canopyValance.rotation.z = -0.08;
     awningParts.push(canopyValance);
 
-    // Steel canopy stanchions & overhead repair hoist I-beam
-    for (const px of [3.9, 10.9]) {
-      for (const pz of [-65.2, -57.2]) {
+    // Widened roof-matched steel canopy stanchions (West 4.40m, East 3.82m flush under -0.08 rad roof), footings, fascia & braces
+    for (const [px, postH] of [
+      [3.7, 4.4],
+      [11.1, 3.82],
+    ] as const) {
+      const fascia = CreateBox(
+        `hub-canopy-fascia-${String(px)}`,
+        { width: 0.14, height: 0.16, depth: 8.56 },
+        this.scene,
+      );
+      fascia.position.set(px, bayY + postH - 0.06, -61.2);
+      rackAndCableParts.push(fascia);
+
+      for (const pz of [-65.4, -57.0]) {
         const post = CreateCylinder(
           `hub-canopy-post-${String(px)}-${String(pz)}`,
-          { height: 4.1, diameter: 0.14, tessellation: 6 },
+          { height: postH, diameter: 0.16, tessellation: 8 },
           this.scene,
         );
-        post.position.set(px, bayY + 2.05, pz);
+        post.position.set(px, bayY + postH * 0.5, pz);
         rackAndCableParts.push(post);
+
+        const footing = CreateBox(
+          `hub-canopy-footing-${String(px)}-${String(pz)}`,
+          { width: 0.44, height: 0.22, depth: 0.44 },
+          this.scene,
+        );
+        footing.parent = this.worldRoot;
+        footing.position.set(px, bayY + 0.11, pz);
+        concreteMeshes.push(footing);
+
+        const braceDir = pz < -61 ? 1 : -1;
+        const brace = CreateBox(
+          `hub-canopy-brace-${String(px)}-${String(pz)}`,
+          { width: 0.08, height: 0.78, depth: 0.08 },
+          this.scene,
+        );
+        brace.position.set(px, bayY + postH - 0.36, pz + braceDir * 0.34);
+        brace.rotation.x = braceDir * 0.78;
+        rackAndCableParts.push(brace);
       }
     }
     const hoistBeam = CreateBox(
       "hub-bay-hoist-beam",
-      { width: 7.2, height: 0.22, depth: 0.18 },
+      { width: 7.4, height: 0.22, depth: 0.18 },
       this.scene,
     );
-    hoistBeam.position.set(7.4, bayY + 3.92, -61.2);
+    hoistBeam.position.set(7.4, bayY + 3.94, -61.2);
+    hoistBeam.rotation.z = -0.08;
     rackAndCableParts.push(hoistBeam);
 
     // 2. Ammo & Weapon Rack silhouettes tucked flush beside Class Locker (-13.3, -69.5)
@@ -7537,16 +7650,16 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       rackAndCableParts.push(seg);
     }
 
-    // 4. Repair Bay Mechanic's Tool Bench & Rolling Red Chest at (12.2, -61.5)
+    // 4. Repair Bay Mechanic's Tool Bench & Weathered Rolling Chest at (12.2, -61.5)
     const tbX = 12.2;
     const tbZ = -61.5;
     const tbY = sampleTerrainHeight(tbX, tbZ);
     const chestBody = CreateBox(
       "hub-repair-chest-body",
-      { width: 0.78, height: 1.15, depth: 1.35 },
+      { width: 0.78, height: 1.05, depth: 1.35 },
       this.scene,
     );
-    chestBody.position.set(tbX, tbY + 0.58, tbZ);
+    chestBody.position.set(tbX, tbY + 0.62, tbZ);
     repairBenchParts.push(chestBody);
 
     const chestTop = CreateBox(
@@ -7557,43 +7670,70 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     chestTop.position.set(tbX, tbY + 1.18, tbZ + 0.35);
     rackAndCableParts.push(chestTop);
 
-    const oilDrum = CreateCylinder(
-      "hub-repair-oil-drum",
-      { height: 0.96, diameter: 0.62, tessellation: 10 },
-      this.scene,
-    );
-    oilDrum.position.set(tbX + 0.1, tbY + 0.48, tbZ + 1.45);
-    repairBenchParts.push(oilDrum);
+    // Drawer-pull steel handles & corner caster blocks on mechanic chest
+    for (let d = 0; d < 4; d += 1) {
+      const pull = CreateBox(
+        `hub-repair-chest-pull-${String(d)}`,
+        { width: 0.05, height: 0.04, depth: 1.12 },
+        this.scene,
+      );
+      pull.position.set(tbX - 0.41, tbY + 0.32 + d * 0.23, tbZ);
+      rackAndCableParts.push(pull);
+    }
+    for (const cxOff of [-0.3, 0.3]) {
+      for (const czOff of [-0.55, 0.55]) {
+        const caster = CreateCylinder(
+          `hub-repair-chest-caster-${String(cxOff)}-${String(czOff)}`,
+          { height: 0.1, diameter: 0.1, tessellation: 8 },
+          this.scene,
+        );
+        caster.position.set(tbX + cxOff, tbY + 0.05, tbZ + czOff);
+        rackAndCableParts.push(caster);
+      }
+    }
 
-    // 5. Additional lived-in tactical base clutter (0 extra draw calls — merged into existing hub clutter groups!)
-    // Portable diesel field generator + coiled power cable reel beside floodlight tower (10.8, -56.2)
-    const genX = 10.8;
-    const genZ = -56.2;
+    // 5. Additional lived-in tactical base clutter (fallback supply boxes & generator hidden once supply-crate.glb loads!)
+    const genX = 13.6;
+    const genZ = -58.2;
     const genY = sampleTerrainHeight(genX, genZ);
     const genBody = CreateBox(
       "hub-field-generator-body",
-      { width: 1.45, height: 0.98, depth: 0.88 },
+      { width: 1.32, height: 0.84, depth: 0.84 },
       this.scene,
     );
-    genBody.position.set(genX, genY + 0.49, genZ);
-    genBody.rotation.y = 0.25;
-    rackAndCableParts.push(genBody);
+    genBody.position.set(genX, genY + 0.42, genZ);
+    genBody.rotation.y = 0.32;
+    supplyBoxFallbackParts.push(genBody);
 
+    const reelX = 12.6;
+    const reelZ = -58.4;
+    const reelY = sampleTerrainHeight(reelX, reelZ);
     const cableReel = CreateCylinder(
       "hub-cable-reel",
-      { height: 0.42, diameter: 0.78, tessellation: 10 },
+      { height: 0.36, diameter: 0.52, tessellation: 12 },
       this.scene,
     );
-    cableReel.position.set(genX - 1.15, genY + 0.39, genZ - 0.55);
+    cableReel.position.set(reelX, reelY + 0.38, reelZ);
     cableReel.rotation.z = Math.PI * 0.5;
     cableReel.rotation.y = 0.4;
     rackAndCableParts.push(cableReel);
+    for (const side of [-0.19, 0.19]) {
+      const flange = CreateCylinder(
+        `hub-cable-reel-flange-${String(side)}`,
+        { height: 0.04, diameter: 0.76, tessellation: 12 },
+        this.scene,
+      );
+      flange.position.set(reelX + Math.cos(0.4) * side, reelY + 0.38, reelZ - Math.sin(0.4) * side);
+      flange.rotation.z = Math.PI * 0.5;
+      flange.rotation.y = 0.4;
+      rackAndCableParts.push(flange);
+    }
 
-    // Stacked steel supply cases & tactical range lane barricade drums framing Firing Range (-4.2, -62.5..-56.5)
+    // Fallback stacked steel supply cases framing Firing Range & Barracks (replaced by PBR supply-crate.glb on load!)
     for (const [cx, cz, cyaw] of [
       [-4.4, -63.4, 0.18],
       [-4.1, -56.2, -0.22],
-      [13.6, -65.2, 0.42],
+      [13.8, -65.4, 0.42],
     ] as const) {
       const cy = sampleTerrainHeight(cx, cz);
       const caseLow = CreateBox(
@@ -7603,7 +7743,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       );
       caseLow.position.set(cx, cy + 0.29, cz);
       caseLow.rotation.y = cyaw;
-      rackAndCableParts.push(caseLow);
+      supplyBoxFallbackParts.push(caseLow);
 
       const caseTop = CreateBox(
         `hub-supply-case-top-${String(cx)}-${String(cz)}`,
@@ -7612,25 +7752,23 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       );
       caseTop.position.set(cx + 0.08, cy + 0.78, cz - 0.04);
       caseTop.rotation.y = cyaw + 0.35;
-      repairBenchParts.push(caseTop);
+      supplyBoxFallbackParts.push(caseTop);
     }
 
-    // Mechanic wheel chocks & jack stands tucked beside Maverick inspection bay
-    const chockY = sampleTerrainHeight(4.5, -59.0);
-    for (const cz of [-63.2, -57.8]) {
+    // Mechanic jack stands tucked beside rolling tool bench (clear of carport bay curb!)
+    const chockY = sampleTerrainHeight(11.75, -61.5);
+    for (const cz of [-62.95, -60.15]) {
       const stand = CreateCylinder(
         `hub-jack-stand-${String(cz)}`,
-        { height: 0.62, diameterTop: 0.18, diameterBottom: 0.42, tessellation: 6 },
+        { height: 0.56, diameterTop: 0.16, diameterBottom: 0.36, tessellation: 8 },
         this.scene,
       );
-      stand.position.set(4.55, chockY + 0.31, cz);
+      stand.position.set(11.75, chockY + 0.28, cz);
       repairBenchParts.push(stand);
     }
 
     // 5b. Dense Tactical Perimeter Clutter breaking up the open Outpost Hub concrete yard (0 extra draw calls + 2 ThinInstance batches, Hub-only!)
     // Fallback boxy tarp pallets (superseded by instanced mil-crate-cluster.glb clusters once loaded!)
-    const hubYardPalletSkidParts: Mesh[] = [];
-    const hubYardPalletTarpParts: Mesh[] = [];
     for (const [px, pz, pyaw, pw, pd] of [
       [-11.8, -64.5, 0.14, 2.2, 1.35],
       [-11.2, -57.4, -0.18, 2.0, 1.25],
@@ -7688,7 +7826,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     for (const [sx, sz, syaw, sw] of [
       [-8.6, -53.2, 0.06, 3.2],
       [-1.8, -51.6, -0.12, 2.8],
-      [11.8, -53.8, -0.35, 3.0],
+      [15.8, -53.4, -0.35, 3.0],
       [-12.2, -61.0, 1.48, 3.2],
       [-3.4, -77.2, 0.05, 3.4],
     ] as const) {
@@ -7772,12 +7910,21 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       cable.computeWorldMatrix(true);
       hubCableParts.push(cable);
     }
-    // Portable tripod work-light stands near sandbag foreground & Barracks bay
-    for (const [lx, lz, lyaw] of [
-      [-5.8, -74.4, 0.55],
-      [5.6, -73.2, -0.48],
-    ] as const) {
+    // Portable work-light stands (fallback stick tripods replaced by instanced fort-floodlight.glb on load!)
+    for (let i = 0; i < HUB_WORKLIGHT_PLACEMENTS.length; i += 1) {
+      const spec = HUB_WORKLIGHT_PLACEMENTS[i];
+      if (!spec) continue;
+      const [lx, lz, lyaw, lsc] = spec;
       const ly = sampleTerrainHeight(lx, lz);
+      const wlRoot = new TransformNode(`hub-worklight-glb-root-${String(i)}`, this.scene);
+      wlRoot.parent = hubClutterRoot;
+      wlRoot.position.set(lx, ly - 0.02, lz);
+      wlRoot.rotation.y = lyaw;
+      wlRoot.scaling.set(lsc, lsc, lsc);
+      freezeNode(wlRoot);
+      this.ownedNodes.push(wlRoot);
+      this.hubWorklightRoots.push(wlRoot);
+
       const mast = CreateCylinder(
         `hub-worklight-mast-${String(lx)}`,
         { height: 2.15, diameterTop: 0.045, diameterBottom: 0.07, tessellation: 6 },
@@ -7785,7 +7932,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       );
       mast.position.set(lx, ly + 1.075, lz);
       mast.computeWorldMatrix(true);
-      rackAndCableParts.push(mast);
+      worklightFallbackParts.push(mast);
 
       for (let leg = 0; leg < 3; leg += 1) {
         const ang = lyaw + (leg * Math.PI * 2) / 3;
@@ -7797,7 +7944,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         strut.position.set(lx + Math.cos(ang) * 0.28, ly + 0.36, lz + Math.sin(ang) * 0.28);
         strut.rotation.set(Math.sin(ang) * 0.58, 0, -Math.cos(ang) * 0.58);
         strut.computeWorldMatrix(true);
-        rackAndCableParts.push(strut);
+        worklightFallbackParts.push(strut);
       }
 
       const lampBar = CreateBox(
@@ -7808,8 +7955,20 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       lampBar.position.set(lx, ly + 2.18, lz);
       lampBar.rotation.y = lyaw;
       lampBar.computeWorldMatrix(true);
-      rackAndCableParts.push(lampBar);
+      worklightFallbackParts.push(lampBar);
     }
+    this.hubWorklightsFallbackMesh = this.mergeStaticGroup(
+      "hub-worklights-fallback",
+      worklightFallbackParts,
+      darkSteelMat,
+      { parent: hubClutterRoot },
+    );
+    this.hubSupplyBoxesFallbackMesh = this.mergeStaticGroup(
+      "hub-clutter-supply-boxes-fallback",
+      supplyBoxFallbackParts,
+      darkSteelMat,
+      { parent: hubClutterRoot, receiveShadows: true },
+    );
     const hubFgSandbagMesh = this.mergeStaticGroup(
       "hub-fg-sandbag-stacks",
       hubSandbagParts,
@@ -7825,7 +7984,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     for (const [sx, sz, syaw, sw] of [
       [-8.6, -53.2, 0.06, 3.2],
       [-1.8, -51.6, -0.12, 2.8],
-      [11.8, -53.8, -0.35, 3.0],
+      [15.8, -53.4, -0.35, 3.0],
       [-12.2, -61.0, 1.48, 3.2],
       [-3.4, -77.2, 0.05, 3.4],
     ] as const) {
@@ -7847,11 +8006,13 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     // Concrete vehicle wheel-chocks & bay bumper curbs framing Maverick / Thunder / Ambulance Hub inspection bay
     const mavBayChock = this.layout.hubStations.maverick;
     const bayChockY = sampleTerrainHeight(mavBayChock.x, mavBayChock.z);
-    for (const [cxOff, czOff, cyaw] of [
-      [-1.25, 2.65, 0.04],
-      [1.25, 2.65, -0.04],
-      [-1.25, -2.55, 0.02],
-      [1.25, -2.55, -0.03],
+    const bayCosY = Math.cos(mavBayChock.yaw);
+    const baySinY = Math.sin(mavBayChock.yaw);
+    for (const [cxOff, czOff] of [
+      [-1.05, 3.15],
+      [1.05, 3.15],
+      [-1.05, -3.15],
+      [1.05, -3.15],
     ] as const) {
       const chock = CreateBox(
         `hub-wheel-chock-${String(cxOff)}-${String(czOff)}`,
@@ -7859,11 +8020,15 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         this.scene,
       );
       chock.parent = this.worldRoot;
-      chock.position.set(mavBayChock.x + cxOff, bayChockY + 0.09, mavBayChock.z + czOff);
-      chock.rotation.y = cyaw;
+      chock.position.set(
+        mavBayChock.x + cxOff * bayCosY + czOff * baySinY,
+        bayChockY + 0.09,
+        mavBayChock.z - cxOff * baySinY + czOff * bayCosY,
+      );
+      chock.rotation.y = mavBayChock.yaw;
       concreteMeshes.push(chock);
     }
-    for (const curbX of [-2.85, 2.85]) {
+    for (const curbX of [-2.95, 2.95]) {
       const curb = CreateBox(
         `hub-bay-curb-${String(curbX)}`,
         { width: 0.24, height: 0.14, depth: 5.6 },
@@ -7976,10 +8141,13 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       receiveShadows: true,
     });
 
-    // ThinInstance Fuel Drums (1 draw call, Hub-only, weathered crimson-rust + dark steel rim via vertex colors)
+    // ThinInstance Fuel Drums fallback (superseded by instanced PBR explosive-barrel.glb on load!) & Weathered Safety Cones
     const hubThinMat = this.makeLitMat("hub-yard-thin-mat", "#FFFFFF", {
-      specular: 0.26,
-      specularPower: 28,
+      diffuseTexture: this.textures?.concreteDiffuse ?? null,
+      bumpTexture: this.textures?.concreteBump ?? null,
+      bumpLevel: 0.35,
+      specular: 0.14,
+      specularPower: 18,
       maxLights: 2,
     });
     const drumParts: Mesh[] = [];
@@ -8009,25 +8177,13 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       drumProto.material = hubThinMat;
       drumProto.isPickable = false;
       this.ownedMeshes.push(drumProto);
+      this.hubYardDrumsThinMesh = drumProto;
       const drumMats: number[] = [];
       const hScaleS = new Vector3();
       const hPosS = new Vector3();
       const hQuatS = new Quaternion();
       const hMatS = new Matrix();
-      for (const [dx, dz, dyaw, dsc] of [
-        [-10.4, -64.2, 0.3, 1.0],
-        [-10.9, -63.4, 1.1, 0.96],
-        [-5.2, -52.2, 0.7, 1.02],
-        [-4.5, -51.8, 2.1, 0.98],
-        [11.4, -57.2, 0.4, 1.04],
-        [12.1, -56.6, 1.6, 0.96],
-        [12.8, -64.0, 0.9, 1.0],
-        [13.4, -64.6, 2.4, 0.98],
-        [-3.2, -62.8, 0.5, 0.96],
-        [3.6, -69.2, 1.4, 1.02],
-        [8.6, -76.4, 0.2, 1.0],
-        [-8.2, -76.6, 1.8, 0.96],
-      ] as const) {
+      for (const [dx, dz, dyaw, dsc] of HUB_YARD_DRUM_PLACEMENTS) {
         const dy = sampleTerrainHeight(dx, dz);
         pushThinInstanceMatrix(
           drumMats,
@@ -8052,33 +8208,42 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       freezeMesh(drumProto);
     }
 
-    // ThinInstance Safety Warning Cones lining Maverick Bay & Outpost Gate apron (1 draw call, Hub-only!)
+    // ThinInstance Weathered Safety Warning Cones lining Maverick Bay & Outpost Gate apron (1 draw call, Hub-only!)
     const coneParts: Mesh[] = [];
     const coneBase = CreateBox(
       "hub-cone-base-part",
-      { width: 0.42, height: 0.06, depth: 0.42 },
+      { width: 0.44, height: 0.055, depth: 0.44 },
       this.scene,
     );
-    coneBase.position.y = 0.03;
-    applyMeshVertexColorGradient(coneBase, 0.14, 0.15, 0.17, 0.2, 0.21, 0.24);
+    coneBase.position.y = 0.0275;
+    applyMeshVertexColorGradient(coneBase, 0.14, 0.15, 0.16, 0.22, 0.23, 0.25);
     coneBase.computeWorldMatrix(true);
     coneParts.push(coneBase);
-    const coneBody = CreateCylinder(
-      "hub-cone-body-part",
-      { height: 0.64, diameterTop: 0.08, diameterBottom: 0.34, tessellation: 6 },
+    const coneBaseLip = CreateCylinder(
+      "hub-cone-lip-part",
+      { height: 0.035, diameterTop: 0.34, diameterBottom: 0.39, tessellation: 12 },
       this.scene,
     );
-    coneBody.position.y = 0.35;
-    applyMeshVertexColorGradient(coneBody, 0.84, 0.3, 0.06, 0.96, 0.42, 0.1);
+    coneBaseLip.position.y = 0.07;
+    applyMeshVertexColorGradient(coneBaseLip, 0.18, 0.19, 0.2, 0.26, 0.27, 0.29);
+    coneBaseLip.computeWorldMatrix(true);
+    coneParts.push(coneBaseLip);
+    const coneBody = CreateCylinder(
+      "hub-cone-body-part",
+      { height: 0.62, diameterTop: 0.075, diameterBottom: 0.33, tessellation: 12 },
+      this.scene,
+    );
+    coneBody.position.y = 0.38;
+    applyMeshVertexColorGradient(coneBody, 0.68, 0.27, 0.09, 0.82, 0.34, 0.12);
     coneBody.computeWorldMatrix(true);
     coneParts.push(coneBody);
     const coneCollar = CreateCylinder(
       "hub-cone-collar-part",
-      { height: 0.14, diameterTop: 0.17, diameterBottom: 0.23, tessellation: 6 },
+      { height: 0.14, diameterTop: 0.165, diameterBottom: 0.225, tessellation: 12 },
       this.scene,
     );
-    coneCollar.position.y = 0.44;
-    applyMeshVertexColorGradient(coneCollar, 0.88, 0.9, 0.92, 0.96, 0.96, 0.98);
+    coneCollar.position.y = 0.47;
+    applyMeshVertexColorGradient(coneCollar, 0.72, 0.7, 0.67, 0.82, 0.8, 0.77);
     coneCollar.computeWorldMatrix(true);
     coneParts.push(coneCollar);
     const coneProto =
@@ -8094,17 +8259,13 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       const cPosS = new Vector3();
       const cQuatS = new Quaternion();
       const cMatS = new Matrix();
-      for (const [cx, cz] of [
-        [2.6, -65.2],
-        [2.8, -57.4],
-        [4.2, -52.2],
-        [-2.8, -53.2],
-        [9.8, -51.8],
-        [-6.2, -65.4],
-        [-2.2, -66.8],
-        [6.2, -66.4],
-        [9.6, -66.2],
-        [-0.8, -58.8],
+      for (const [cx, cz, cyaw] of [
+        [2.6, -65.2, 0.2],
+        [2.8, -57.4, -0.35],
+        [4.2, -52.2, 0.6],
+        [-2.8, -53.2, -0.15],
+        [9.8, -51.8, 0.4],
+        [-2.2, -66.8, -0.5],
       ] as const) {
         const cy = sampleTerrainHeight(cx, cz);
         pushThinInstanceMatrix(
@@ -8113,7 +8274,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
           cy,
           cz,
           0,
-          0,
+          cyaw,
           0,
           1,
           1,
@@ -8134,7 +8295,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     for (const [hx, hz, hr, hTurns] of [
       [-6.8, -54.4, 0.42, 3],
       [2.8, -61.8, 0.48, 3],
-      [8.6, -59.2, 0.38, 2],
+      [10.3, -58.0, 0.38, 2],
       [-3.4, -66.2, 0.44, 3],
     ] as const) {
       const hy = sampleTerrainHeight(hx, hz);
@@ -8247,6 +8408,11 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       castShadows: true,
       shadowCenter: { x: bx, z: bz },
     });
+    for (const cMesh of concreteMeshes) {
+      if (!cMesh.isVerticesDataPresent(VertexBuffer.ColorKind)) {
+        applyMeshVertexColorGradient(cMesh, 0.78, 0.79, 0.8, 1.0, 1.0, 1.0);
+      }
+    }
     this.mergeStaticGroup("hub-barracks-concrete", concreteMeshes, concreteMat);
     // Procedural Hub Barracks shell fallback batches (disabled cleanly once weathered hub-barracks.glb loads!)
     const shellWalls = this.mergeStaticGroup(
@@ -12569,7 +12735,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     for (const [sx, sz, syaw, sw] of [
       [-8.6, -53.2, 0.06, 3.2],
       [-1.8, -51.6, -0.12, 2.8],
-      [11.8, -53.8, -0.35, 3.0],
+      [15.8, -53.4, -0.35, 3.0],
       [-12.2, -61.0, 1.48, 3.2],
       [-3.4, -77.2, 0.05, 3.4],
     ] as const) {
@@ -12579,33 +12745,22 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     for (const [mx, mz, myaw, msc] of HUB_MIL_CRATE_PLACEMENTS) {
       addDecal(mx, mz, 3.1 * msc, 3.1 * msc, myaw);
     }
-    addDecal(-13.6, -77.6, 2.2, 1.8, 0.08);
     // Grounding shadow under weathered Hub Barracks plinth
     addDecal(19.0, -70.0, 10.6, 12.2, 0);
-    // Hub repair bench, generator, ammo bench & Leon NPC
+    // Hub repair bench, east supply crate, ammo bench, worklights & Leon NPC
     for (const [cx, cz, cyaw, cw, cd] of [
       [12.2, -61.5, 0, 1.6, 2.9],
-      [10.8, -56.2, 0.25, 2.2, 1.5],
+      [13.6, -58.2, 0.32, 2.0, 1.5],
       [this.layout.hubStations.ammo.x, this.layout.hubStations.ammo.z, 0, 3.2, 1.7],
       [this.layout.hubStations.leonPos.x, this.layout.hubStations.leonPos.z, 0, 1.35, 1.35],
     ] as const) {
       addDecal(cx, cz, cw, cd, cyaw);
     }
-    // Hub fuel drums
-    for (const [dx, dz] of [
-      [-10.4, -64.2],
-      [-10.9, -63.4],
-      [-5.2, -52.2],
-      [-4.5, -51.8],
-      [11.4, -57.2],
-      [12.1, -56.6],
-      [12.8, -64.0],
-      [13.4, -64.6],
-      [-3.2, -62.8],
-      [3.6, -69.2],
-      [8.6, -76.4],
-      [-8.2, -76.6],
-    ] as const) {
+    for (const [lx, lz, lyaw, lsc] of HUB_WORKLIGHT_PLACEMENTS) {
+      addDecal(lx, lz, 1.65 * lsc, 1.85 * lsc, lyaw);
+    }
+    // Hub fuel drums (12 yard drums + repair-bay oil drum)
+    for (const [dx, dz] of HUB_YARD_DRUM_PLACEMENTS) {
       addDecal(dx, dz, 1.18, 1.18, 0);
     }
 
@@ -12692,7 +12847,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     // Ground heavy structural landmarks & Hub fixtures firmly into terrain with dark contact AO pads
     addWorldDecal(17.2, -71.5, 11.2, 17.5, 0); // Hub Barracks footprint
     addWorldDecal(-10.5, -59.5, 7.6, 5.2, 0); // Hub Firing Range sandbag pit
-    addWorldDecal(7.5, -60.5, 6.4, 9.6, 0); // Hub Vehicle Canopy bay
+    addWorldDecal(7.4, -61.2, 6.4, 9.6, 0); // Hub Vehicle Canopy bay
     if (biomeId === "sludge-valley") {
       addWorldDecal(-10.2, 12.0, 4.4, 5.2, 0); // Blast Gate West pylon
       addWorldDecal(10.2, 12.0, 4.4, 5.2, 0); // Blast Gate East pylon
@@ -14306,6 +14461,44 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       ) {
         this.disposeFallbackResources(this.barrelFallbackProtos, this.barrelFallbackMaterials);
       }
+
+      // 4b. Outpost Hub yard & repair-bay fuel drums (`explosive-barrel.glb` ThinInstance batch under hubClutterRoot!)
+      if (!this.hubYardDrumBatchInstance && this.hubClutterRoot) {
+        const inst = this.catalog.instantiate("explosive-barrel", {
+          namePrefix: "glb-hub-yard-drums",
+          doNotInstantiate: true,
+          freezeWorldMatrix: false,
+        });
+        if (inst) {
+          const hasMesh = inst.root.getChildMeshes(false).some((m) => m instanceof Mesh);
+          if (hasMesh) {
+            inst.root.parent = this.hubClutterRoot;
+            const mats: number[] = [];
+            const sc = new Vector3();
+            const pos = new Vector3();
+            const q = new Quaternion();
+            const m = new Matrix();
+            for (const [dx, dz, dyaw, dsc] of HUB_YARD_DRUM_PLACEMENTS) {
+              const dy = sampleTerrainHeight(dx, dz);
+              pushThinInstanceMatrix(mats, dx, dy, dz, 0, dyaw, 0, dsc, dsc, dsc, sc, pos, q, m);
+            }
+            this.applyThinInstanceBatchMatrices(
+              inst,
+              {
+                matrices: new Float32Array(mats),
+                positionsX: new Float32Array(0),
+                positionsZ: new Float32Array(0),
+                radii: new Float32Array(0),
+              },
+              { singleMeshName: "glb-hub-yard-drums-batch" },
+            );
+            this.hubYardDrumBatchInstance = inst;
+            this.hubYardDrumsThinMesh?.setEnabled(false);
+          } else {
+            inst.dispose();
+          }
+        }
+      }
     }
 
     // 5. Military Supply Crates (skip shadow casting on small crates; beaconRing stays on rig.root)
@@ -14351,6 +14544,70 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
             this.disposeFallbackResources([], this.hubAmmoFallbackMaterials);
           }
         }
+      }
+
+      // 5c. Outpost Hub yard stacked supply cases & generator swap (`supply-crate.glb` ThinInstance batch under hubClutterRoot!)
+      if (!this.hubSupplyCrateBatchInstance && this.hubClutterRoot) {
+        const inst = this.catalog.instantiate("supply-crate", {
+          namePrefix: "glb-hub-supply-crates",
+          doNotInstantiate: true,
+          freezeWorldMatrix: false,
+        });
+        if (inst) {
+          const hasMesh = inst.root.getChildMeshes(false).some((m) => m instanceof Mesh);
+          if (hasMesh) {
+            inst.root.parent = this.hubClutterRoot;
+            const mats: number[] = [];
+            const sc = new Vector3();
+            const pos = new Vector3();
+            const q = new Quaternion();
+            const m = new Matrix();
+            for (const [cx, cz, cyOff, cyaw, csc] of HUB_SUPPLY_CRATE_PLACEMENTS) {
+              const cy = sampleTerrainHeight(cx, cz) + cyOff;
+              pushThinInstanceMatrix(mats, cx, cy, cz, 0, cyaw, 0, csc, csc, csc, sc, pos, q, m);
+            }
+            this.applyThinInstanceBatchMatrices(
+              inst,
+              {
+                matrices: new Float32Array(mats),
+                positionsX: new Float32Array(0),
+                positionsZ: new Float32Array(0),
+                radii: new Float32Array(0),
+              },
+              { singleMeshName: "glb-hub-supply-crates-batch" },
+            );
+            this.hubSupplyCrateBatchInstance = inst;
+            this.hubSupplyBoxesFallbackMesh?.setEnabled(false);
+          } else {
+            inst.dispose();
+          }
+        }
+      }
+    }
+
+    // 5d. Outpost Hub foreground work-light stands (`fort-floodlight.glb` replacing stick-figure tripods!)
+    if (
+      this.hubWorklightInstances.length === 0 &&
+      this.hubWorklightRoots.length > 0 &&
+      this.catalog.isLoaded("fort-floodlight")
+    ) {
+      let placedWorklights = 0;
+      for (let i = 0; i < this.hubWorklightRoots.length; i += 1) {
+        const wlRoot = this.hubWorklightRoots[i];
+        if (!wlRoot) continue;
+        const inst = this.catalog.instantiate("fort-floodlight", {
+          namePrefix: `glb-hub-worklight-${String(i)}`,
+          freezeWorldMatrix: false,
+        });
+        if (!inst) continue;
+        inst.root.parent = wlRoot;
+        inst.root.position.set(0, 0, 0);
+        inst.freeze();
+        this.hubWorklightInstances.push(inst);
+        placedWorklights += 1;
+      }
+      if (placedWorklights > 0) {
+        this.hubWorklightsFallbackMesh?.setEnabled(false);
       }
     }
 
@@ -14723,7 +14980,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       }
     }
 
-    // 17. Outpost Hub Scientist NPC Leon Dorsey (npc-leon.glb w/ articulated BodyPivot, Head, ArmL, ArmR)
+    // 17. Outpost Hub Scientist NPC Leon Dorsey (npc-leon.glb — skeletal Idle clip or legacy articulated parts)
     if (this.leonNpcRig && !this.leonNpcRig.usingModel && this.catalog.isLoaded("npc-leon")) {
       const rig = this.leonNpcRig;
       const inst = this.catalog.instantiate("npc-leon", {
@@ -14737,23 +14994,51 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
         const childNodes = inst.root.getChildTransformNodes(false);
         const childMeshes = inst.root.getChildMeshes(false);
-        const findAndDetach = (partName: string): TransformNode | null => {
-          const suffix = `_${partName}`;
-          const found =
-            childNodes.find((n) => n.name === partName || n.name.endsWith(suffix)) ??
-            childMeshes.find((m) => m.name === partName || m.name.endsWith(suffix)) ??
-            null;
-          if (found?.rotationQuaternion) {
-            found.rotationQuaternion.toEulerAnglesToRef(found.rotation);
-            found.rotationQuaternion = null;
+        const hasSkeletalRig = inst.skeletons.length > 0 && inst.animationGroups.length > 0;
+        if (hasSkeletalRig) {
+          for (const group of inst.animationGroups) {
+            group.stop();
           }
-          return found;
-        };
+          for (const skeleton of inst.skeletons) {
+            skeleton.needInitialSkinMatrix = false;
+          }
+          for (const child of childMeshes) {
+            child.computeBonesUsingShaders = true;
+            child.doNotSyncBoundingInfo = true;
+          }
+          rig.hasSkeletalRig = true;
+          rig.animIdle = findAnimationGroup(inst.animationGroups, "Idle");
+          rig.idlePlaying = false;
+          rig.bodyPivot = null;
+          rig.head = null;
+          rig.armLeft = null;
+          rig.armRight = null;
+          if (rig.visibleCached === true && rig.animIdle) {
+            rig.animIdle.play(true);
+            rig.idlePlaying = true;
+          }
+        } else {
+          const findAndDetach = (partName: string): TransformNode | null => {
+            const suffix = `_${partName}`;
+            const found =
+              childNodes.find((n) => n.name === partName || n.name.endsWith(suffix)) ??
+              childMeshes.find((m) => m.name === partName || m.name.endsWith(suffix)) ??
+              null;
+            if (found?.rotationQuaternion) {
+              found.rotationQuaternion.toEulerAnglesToRef(found.rotation);
+              found.rotationQuaternion = null;
+            }
+            return found;
+          };
 
-        rig.bodyPivot = findAndDetach("BodyPivot");
-        rig.head = findAndDetach("Head");
-        rig.armLeft = findAndDetach("ArmL");
-        rig.armRight = findAndDetach("ArmR");
+          rig.hasSkeletalRig = false;
+          rig.animIdle = null;
+          rig.idlePlaying = false;
+          rig.bodyPivot = findAndDetach("BodyPivot");
+          rig.head = findAndDetach("Head");
+          rig.armLeft = findAndDetach("ArmL");
+          rig.armRight = findAndDetach("ArmR");
+        }
 
         for (const child of childMeshes) {
           const matName = child.material?.name ?? "";
@@ -15293,31 +15578,42 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       }
     }
 
-    // 0c. Scientist NPC Leon Dorsey (visible in Outpost Hub only, subtle idle breathing & datapad nod)
+    // 0c. Scientist NPC Leon Dorsey (visible in Outpost Hub only, skeletal Idle clip or legacy subtle breathing)
     if (this.leonNpcRig) {
       const showLeon = sim.mode === "hub";
       if (this.leonNpcRig.visibleCached !== showLeon) {
         this.leonNpcRig.visibleCached = showLeon;
         this.leonNpcRig.root.setEnabled(showLeon);
+        if (!showLeon && this.leonNpcRig.idlePlaying) {
+          this.leonNpcRig.animIdle?.stop();
+          this.leonNpcRig.idlePlaying = false;
+        }
       }
       if (showLeon) {
-        const breath = Math.sin(t * 1.65);
-        const glance = Math.sin(t * 0.65);
-        if (this.leonNpcRig.bodyPivot) {
-          this.leonNpcRig.bodyPivot.rotation.set(breath * 0.024, 0, Math.sin(t * 0.85) * 0.016);
-        }
-        if (this.leonNpcRig.head) {
-          this.leonNpcRig.head.rotation.set(
-            0.04 + Math.sin(t * 1.15) * 0.055,
-            glance * 0.14,
-            Math.sin(t * 0.72) * 0.025,
-          );
-        }
-        if (this.leonNpcRig.armLeft) {
-          this.leonNpcRig.armLeft.rotation.set(-0.14 + Math.sin(t * 1.3) * 0.04, 0, 0);
-        }
-        if (this.leonNpcRig.armRight) {
-          this.leonNpcRig.armRight.rotation.set(Math.sin(t * 1.1 + 1.2) * 0.035, 0, 0);
+        if (this.leonNpcRig.hasSkeletalRig) {
+          if (this.leonNpcRig.animIdle && !this.leonNpcRig.idlePlaying) {
+            this.leonNpcRig.animIdle.play(true);
+            this.leonNpcRig.idlePlaying = true;
+          }
+        } else {
+          const breath = Math.sin(t * 1.65);
+          const glance = Math.sin(t * 0.65);
+          if (this.leonNpcRig.bodyPivot) {
+            this.leonNpcRig.bodyPivot.rotation.set(breath * 0.024, 0, Math.sin(t * 0.85) * 0.016);
+          }
+          if (this.leonNpcRig.head) {
+            this.leonNpcRig.head.rotation.set(
+              0.04 + Math.sin(t * 1.15) * 0.055,
+              glance * 0.14,
+              Math.sin(t * 0.72) * 0.025,
+            );
+          }
+          if (this.leonNpcRig.armLeft) {
+            this.leonNpcRig.armLeft.rotation.set(-0.14 + Math.sin(t * 1.3) * 0.04, 0, 0);
+          }
+          if (this.leonNpcRig.armRight) {
+            this.leonNpcRig.armRight.rotation.set(Math.sin(t * 1.1 + 1.2) * 0.035, 0, 0);
+          }
         }
       }
     }
@@ -15912,8 +16208,16 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     }
 
     if (this.leonNpcRig) {
+      if (this.leonNpcRig.instance) {
+        for (const group of this.leonNpcRig.instance.animationGroups) {
+          group.stop();
+        }
+      }
       this.leonNpcRig.instance?.dispose();
       this.leonNpcRig.instance = null;
+      this.leonNpcRig.hasSkeletalRig = false;
+      this.leonNpcRig.animIdle = null;
+      this.leonNpcRig.idlePlaying = false;
       this.leonNpcRig.bodyPivot = null;
       this.leonNpcRig.head = null;
       this.leonNpcRig.armLeft = null;
@@ -15985,6 +16289,19 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     }
     this.hubMilCrateInstances.length = 0;
     this.hubMilCrateRoots.length = 0;
+    this.hubYardDrumBatchInstance?.dispose();
+    this.hubYardDrumBatchInstance = null;
+    this.hubYardDrumsThinMesh = null;
+    this.hubSupplyCrateBatchInstance?.dispose();
+    this.hubSupplyCrateBatchInstance = null;
+    this.hubSupplyBoxesFallbackMesh = null;
+    for (const inst of this.hubWorklightInstances) {
+      inst.dispose();
+    }
+    this.hubWorklightInstances.length = 0;
+    this.hubWorklightRoots.length = 0;
+    this.hubWorklightsFallbackMesh = null;
+    this.hubClutterRoot = null;
     this.hubFgSupplyCratesMesh = null;
     this.hubFgSupplyCrateLidsMesh = null;
     this.hubYardPalletTarpsMesh = null;

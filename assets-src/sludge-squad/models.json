@@ -8,19 +8,22 @@
       "id": "maverick-truck",
       "kind": "vehicle",
       "source": "models/ai-raw/maverick-truck.raw.glb",
-      "pivot": "bottom-center",
+      "pivot": "preserve",
       "flatShading": false,
       "maxTriangles": 14000,
       "maxBytes": 3670016,
-      "maxMaterials": 4,
+      "maxMaterials": 2,
       "params": {
+        "vehiclePreset": "maverick",
         "maxTextureSize": 1024,
         "minIslandFraction": 0.005,
-        "targetTriangles": 11500,
-        "preRotationDeg": [0, 0, 0]
+        "preRotationDeg": [0, 0, 0],
+        "bakeTargetMaxExtent": 5.2,
+        "bakePivot": "bottom-center",
+        "targetTriangles": 9400
       },
-      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR armored olive-drab Maverick 4x4 Humvee facing -Y grounded on z=0 with mud-splattered hull, weathered rusted tubular exo-cage bullbar, front winch, armored doors, roof HMG cupola, twin rear jerrycans, and knobby mud tires.",
-      "editScript": "models/edit_ai_hero.py",
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR armored olive-drab Maverick 4x4 Humvee facing -Y grounded on z=0 with mud-splattered hull, weathered rusted tubular exo-cage bullbar, front winch, armored doors, roof HMG cupola, twin rear jerrycans, and articulated PBR knobby mud tires (WheelFLPivot/WheelFL, WheelFRPivot/WheelFR, WheelRL, WheelRR).",
+      "editScript": "models/edit_ai_vehicle.py",
       "targetMaxExtent": 5.2
     },
     {
@@ -33,6 +36,7 @@
       "maxBytes": 3145728,
       "maxMaterials": 4,
       "params": {
+        "weaponRole": "assault-rifle",
         "maxTextureSize": 1024,
         "minIslandFraction": 0.003,
         "targetTriangles": 7000,
@@ -40,15 +44,15 @@
         "postCenterAndOffset": [0.0, -0.1, 0.004],
         "preRotationDeg": [0, 0, 90]
       },
-      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR M4-Tactical carbine viewmodel pointing -Y with grip aligned near origin: weathered brushed gunmetal receiver, quad Picatinny handguard, vertical foregrip, curved STANAG magazine, telescoping stock, and holographic optic.",
-      "editScript": "models/edit_ai_hero.py",
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR M4-Tactical carbine viewmodel pointing -Y with grip aligned near origin: weathered brushed gunmetal receiver, quad Picatinny handguard, vertical foregrip, detached curved STANAG ARMagazine, ARChargingHandle, telescoping stock, and hollow see-through AROpticHood.",
+      "editScript": "models/edit_weapon_vm.py",
       "targetMaxExtent": 0.72
     },
     {
       "id": "holo-shotgun",
       "kind": "prop",
       "source": "models/ai-raw/holo-shotgun.raw.glb",
-      "editScript": "models/edit_ai_hero.py",
+      "editScript": "models/edit_weapon_vm.py",
       "pivot": "preserve",
       "targetMaxExtent": 0.78,
       "flatShading": false,
@@ -56,6 +60,7 @@
       "maxBytes": 3145728,
       "maxMaterials": 4,
       "params": {
+        "weaponRole": "holo-shotgun",
         "maxTextureSize": 1024,
         "minIslandFraction": 0.003,
         "targetTriangles": 7000,
@@ -63,7 +68,7 @@
         "postCenterAndOffset": [0.0, -0.12, 0.048],
         "preRotationDeg": [0, 0, 90]
       },
-      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR Trench Holo Shotgun viewmodel pointing -Y with grip aligned near origin: weathered gunmetal receiver, perforated barrel heat shroud, tactical muzzle breacher, ribbed pump forend, loaded red 12ga side shell saddle, pistol grip, telescoping stock, and EOTech holo optic."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR Trench Holo Shotgun viewmodel pointing -Y with grip aligned near origin: weathered gunmetal receiver, perforated barrel heat shroud, tactical muzzle breacher, detached ribbed ShotgunPumpForend, crimson/brass 12ga ShotgunReloadShell, pistol grip, telescoping stock, and hollow see-through ShotgunOpticHood."
     },
     {
       "id": "flamethrower",
@@ -133,33 +138,40 @@
       "id": "slob-boss",
       "kind": "character",
       "source": "models/ai-raw/slob-boss.raw.glb",
-      "pivot": "bottom-center",
+      "pivot": "preserve",
       "flatShading": false,
+      "exportAnimations": true,
+      "requiredAnimations": ["Idle", "Walk", "Attack"],
       "maxTriangles": 14000,
-      "maxBytes": 3670016,
+      "maxBytes": 4194304,
       "maxMaterials": 4,
       "params": {
+        "rigProfile": "slob-boss",
         "maxTextureSize": 1024,
         "minIslandFraction": 0.005,
         "targetTriangles": 11000,
+        "primaryMeshName": "BodyPivot",
         "bakeTargetHeight": 4.1,
         "bakePivot": "bottom-center",
         "preRotationDeg": [0, 0, 0]
       },
-      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR towering 4.1m Slob Abomination Boss facing -Y grounded on z=0: asymmetrical hulking musculature, spiked obsidian club arm, cracked molten-crimson torso fissures, glowing ruby shoulder pustules, and torn denim overalls.",
-      "editScript": "models/edit_ai_hero.py",
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR towering 4.1m Slob Abomination Boss facing -Y grounded on z=0 with 15-bone humanoid rig and Idle/Walk/Attack clips: asymmetrical hulking musculature, spiked obsidian club arm, cracked molten-crimson torso fissures, glowing ruby shoulder pustules, and torn denim overalls.",
+      "editScript": "models/rig_sludge_characters.py",
       "targetHeight": 4.1
     },
     {
       "id": "zombie-roamer",
       "kind": "character",
       "source": "models/ai-raw/zombie-roamer.raw.glb",
-      "pivot": "bottom-center",
+      "pivot": "preserve",
       "flatShading": false,
+      "exportAnimations": true,
+      "requiredAnimations": ["Idle", "Walk", "Attack"],
       "maxTriangles": 8500,
-      "maxBytes": 3145728,
+      "maxBytes": 4194304,
       "maxMaterials": 4,
       "params": {
+        "rigProfile": "roamer",
         "maxTextureSize": 1024,
         "minIslandFraction": 0.005,
         "targetTriangles": 6200,
@@ -168,20 +180,23 @@
         "bakePivot": "bottom-center",
         "preRotationDeg": [0, 0, 0]
       },
-      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR PNW Roamer infected facing -Y grounded on z=0: tattered bloody plaid flannel, grimy denim, leather work boots, mottled necrotic flesh, and BodyPivot root for procedural locomotion.",
-      "editScript": "models/edit_ai_hero.py",
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR PNW Roamer infected facing -Y grounded on z=0 with 15-bone humanoid rig and Idle/Walk/Attack clips: tattered bloody plaid flannel, grimy denim, leather work boots, mottled necrotic flesh, and BodyPivot mesh.",
+      "editScript": "models/rig_sludge_characters.py",
       "targetHeight": 1.76
     },
     {
       "id": "zombie-sprinter",
       "kind": "character",
       "source": "models/ai-raw/zombie-sprinter.raw.glb",
-      "pivot": "bottom-center",
+      "pivot": "preserve",
       "flatShading": false,
+      "exportAnimations": true,
+      "requiredAnimations": ["Idle", "Walk", "Attack"],
       "maxTriangles": 8500,
-      "maxBytes": 3145728,
+      "maxBytes": 4194304,
       "maxMaterials": 4,
       "params": {
+        "rigProfile": "sprinter",
         "maxTextureSize": 1024,
         "minIslandFraction": 0.005,
         "targetTriangles": 6200,
@@ -190,20 +205,23 @@
         "bakePivot": "bottom-center",
         "preRotationDeg": [0, 0, 0]
       },
-      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 1.68m feral Sprinter infected facing -Y grounded on z=0: blood-drenched olive zip hoodie, torn joggers, muddy sneakers, feral necrotic face, and BodyPivot root.",
-      "editScript": "models/edit_ai_hero.py",
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 1.68m feral Sprinter infected facing -Y grounded on z=0 with 15-bone humanoid rig and Idle/Walk/Attack clips: blood-drenched olive zip hoodie, torn joggers, muddy sneakers, feral necrotic face, and BodyPivot mesh.",
+      "editScript": "models/rig_sludge_characters.py",
       "targetHeight": 1.68
     },
     {
       "id": "zombie-nuker",
       "kind": "character",
       "source": "models/ai-raw/zombie-nuker.raw.glb",
-      "pivot": "bottom-center",
+      "pivot": "preserve",
       "flatShading": false,
+      "exportAnimations": true,
+      "requiredAnimations": ["Idle", "Walk", "Attack"],
       "maxTriangles": 8500,
-      "maxBytes": 3145728,
+      "maxBytes": 4194304,
       "maxMaterials": 4,
       "params": {
+        "rigProfile": "nuker",
         "maxTextureSize": 1024,
         "minIslandFraction": 0.005,
         "targetTriangles": 6500,
@@ -212,8 +230,8 @@
         "bakePivot": "bottom-center",
         "preRotationDeg": [0, 0, 0]
       },
-      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 1.88m bloated Nuker bio-bomber facing -Y grounded on z=0: mottled necrotic flesh studded with glowing molten-amber volatile pustules, ruptured ribs, tattered cargo trousers, and BodyPivot root.",
-      "editScript": "models/edit_ai_hero.py",
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 1.88m bloated Nuker bio-bomber facing -Y grounded on z=0 with 15-bone humanoid rig and Idle/Walk/Attack clips: mottled necrotic flesh studded with glowing molten-amber volatile pustules, ruptured ribs, tattered cargo trousers, and BodyPivot mesh.",
+      "editScript": "models/rig_sludge_characters.py",
       "targetHeight": 1.88
     },
     {
@@ -589,12 +607,15 @@
       "id": "zombie-goon",
       "kind": "character",
       "source": "models/ai-raw/zombie-goon.raw.glb",
-      "pivot": "bottom-center",
+      "pivot": "preserve",
       "flatShading": false,
+      "exportAnimations": true,
+      "requiredAnimations": ["Idle", "Walk", "Attack"],
       "maxTriangles": 8500,
-      "maxBytes": 3145728,
+      "maxBytes": 4194304,
       "maxMaterials": 4,
       "params": {
+        "rigProfile": "goon",
         "maxTextureSize": 1024,
         "minIslandFraction": 0.005,
         "targetTriangles": 7000,
@@ -603,8 +624,8 @@
         "bakePivot": "bottom-center",
         "preRotationDeg": [0, 0, 0]
       },
-      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 2.35m Goon crystal-brute mini-boss facing -Y grounded on z=0: muscular scarred necrotic torso studded with glowing crimson-obsidian crystal clusters, torn work pants, combat boots, and BodyPivot root.",
-      "editScript": "models/edit_ai_hero.py",
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 2.35m Goon crystal-brute mini-boss facing -Y grounded on z=0 with 15-bone humanoid rig and Idle/Walk/Attack clips: muscular scarred necrotic torso studded with glowing crimson-obsidian crystal clusters, torn work pants, combat boots, and BodyPivot mesh.",
+      "editScript": "models/rig_sludge_characters.py",
       "targetHeight": 2.35
     },
     {
@@ -627,12 +648,15 @@
       "id": "commando-walter",
       "kind": "character",
       "source": "models/ai-raw/commando-walter.raw.glb",
-      "pivot": "bottom-center",
+      "pivot": "preserve",
       "flatShading": false,
+      "exportAnimations": true,
+      "requiredAnimations": ["Idle", "Walk", "Attack"],
       "maxTriangles": 8500,
-      "maxBytes": 3145728,
+      "maxBytes": 4194304,
       "maxMaterials": 4,
       "params": {
+        "rigProfile": "commando",
         "maxTextureSize": 1024,
         "minIslandFraction": 0.005,
         "targetTriangles": 6500,
@@ -641,20 +665,23 @@
         "bakePivot": "bottom-center",
         "preRotationDeg": [0, 0, 0]
       },
-      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 1.82m Strike Commando Walter facing -Y grounded on z=0: olive combat helmet with goggles, rolled field fatigues, tactical MOLLE plate carrier with glowing cyan Sludge-Core chest medallion, combat boots, and BodyPivot root.",
-      "editScript": "models/edit_ai_hero.py",
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 1.82m Strike Commando Walter facing -Y grounded on z=0 with 15-bone humanoid rig and Idle/Walk/Attack clips: olive combat helmet with goggles, rolled field fatigues, tactical MOLLE plate carrier with glowing cyan Sludge-Core chest medallion, combat boots, and BodyPivot mesh.",
+      "editScript": "models/rig_sludge_characters.py",
       "targetHeight": 1.82
     },
     {
       "id": "commando-ruby",
       "kind": "character",
       "source": "models/ai-raw/commando-ruby.raw.glb",
-      "pivot": "bottom-center",
+      "pivot": "preserve",
       "flatShading": false,
+      "exportAnimations": true,
+      "requiredAnimations": ["Idle", "Walk", "Attack"],
       "maxTriangles": 8500,
-      "maxBytes": 3145728,
+      "maxBytes": 4194304,
       "maxMaterials": 4,
       "params": {
+        "rigProfile": "commando",
         "maxTextureSize": 1024,
         "minIslandFraction": 0.005,
         "targetTriangles": 6500,
@@ -663,20 +690,23 @@
         "bakePivot": "bottom-center",
         "preRotationDeg": [0, 0, 0]
       },
-      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 1.74m Operator Commando Ruby facing -Y grounded on z=0: comms headset, dark tactical field jacket, coyote MOLLE rig with glowing cyan Sludge-Core medallion and field trauma kit, combat boots, and BodyPivot root.",
-      "editScript": "models/edit_ai_hero.py",
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 1.74m Operator Commando Ruby facing -Y grounded on z=0 with 15-bone humanoid rig and Idle/Walk/Attack clips: comms headset, dark tactical field jacket, coyote MOLLE rig with glowing cyan Sludge-Core medallion and field trauma kit, combat boots, and BodyPivot mesh.",
+      "editScript": "models/rig_sludge_characters.py",
       "targetHeight": 1.74
     },
     {
       "id": "commando-cato",
       "kind": "character",
       "source": "models/ai-raw/commando-cato.raw.glb",
-      "pivot": "bottom-center",
+      "pivot": "preserve",
       "flatShading": false,
+      "exportAnimations": true,
+      "requiredAnimations": ["Idle", "Walk", "Attack"],
       "maxTriangles": 8500,
-      "maxBytes": 3145728,
+      "maxBytes": 4194304,
       "maxMaterials": 4,
       "params": {
+        "rigProfile": "commando",
         "maxTextureSize": 1024,
         "minIslandFraction": 0.005,
         "targetTriangles": 6800,
@@ -685,8 +715,8 @@
         "bakePivot": "bottom-center",
         "preRotationDeg": [0, 0, 0]
       },
-      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 1.86m Defender Commando Cato facing -Y grounded on z=0: heavy slate-blue breacher carapace armor and pauldrons, steel helmet, glowing cyan Sludge-Core chest reactor, armored gauntlets, combat boots, and BodyPivot root.",
-      "editScript": "models/edit_ai_hero.py",
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 1.86m Defender Commando Cato facing -Y grounded on z=0 with 15-bone humanoid rig and Idle/Walk/Attack clips: heavy slate-blue breacher carapace armor and pauldrons, steel helmet, glowing cyan Sludge-Core chest reactor, armored gauntlets, combat boots, and BodyPivot mesh.",
+      "editScript": "models/rig_sludge_characters.py",
       "targetHeight": 1.86
     },
     {
@@ -725,38 +755,44 @@
       "id": "vehicle-thunder",
       "kind": "vehicle",
       "source": "models/ai-raw/vehicle-thunder.raw.glb",
-      "editScript": "models/edit_ai_hero.py",
-      "pivot": "bottom-center",
+      "editScript": "models/edit_ai_vehicle.py",
+      "pivot": "preserve",
       "targetMaxExtent": 5.4,
       "flatShading": false,
       "maxTriangles": 14000,
       "maxBytes": 3670016,
-      "maxMaterials": 4,
+      "maxMaterials": 2,
       "params": {
+        "vehiclePreset": "thunder",
         "maxTextureSize": 1024,
         "minIslandFraction": 0.005,
-        "targetTriangles": 11000,
-        "preRotationDeg": [0, 0, 90]
+        "preRotationDeg": [0, 0, 90],
+        "bakeTargetMaxExtent": 5.4,
+        "bakePivot": "bottom-center",
+        "targetTriangles": 9400
       },
-      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR Thunder lifted armored lime-olive pickup facing -Y grounded on z=0 with mud splatter, steel roll-cage, bullbar winch, knobby mud tires, and bed-mounted dual-tank flamethrower turret."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR Thunder lifted armored lime-olive pickup facing -Y grounded on z=0 with mud splatter, steel roll-cage, bullbar winch, bed-mounted dual-tank flamethrower turret, and articulated PBR knobby mud tires (WheelFLPivot/WheelFL, WheelFRPivot/WheelFR, WheelRL, WheelRR)."
     },
     {
       "id": "vehicle-ambulance",
       "kind": "vehicle",
       "source": "models/ai-raw/vehicle-ambulance.raw.glb",
-      "pivot": "bottom-center",
+      "pivot": "preserve",
       "flatShading": false,
       "maxTriangles": 14000,
       "maxBytes": 3670016,
-      "maxMaterials": 4,
+      "maxMaterials": 2,
       "params": {
+        "vehiclePreset": "ambulance",
         "maxTextureSize": 1024,
         "minIslandFraction": 0.005,
-        "targetTriangles": 10500,
-        "preRotationDeg": [0, 0, 0]
+        "preRotationDeg": [0, 0, 0],
+        "bakeTargetMaxExtent": 5.8,
+        "bakePivot": "bottom-center",
+        "targetTriangles": 9200
       },
-      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR Type-I Rescue Ambulance #274 box medical truck facing -Y grounded on z=0 with weathered mud-spattered white/crimson rescue livery, steel bullbar, roof strobe bar, and dual rear wheels.",
-      "editScript": "models/edit_ai_hero.py",
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR Type-I Rescue Ambulance #274 box medical truck facing -Y grounded on z=0 with weathered mud-spattered white/crimson rescue livery, steel bullbar, roof strobe bar, and articulated PBR front & dually rear wheels (WheelFLPivot/WheelFL, WheelFRPivot/WheelFR, WheelRL, WheelRR).",
+      "editScript": "models/edit_ai_vehicle.py",
       "targetMaxExtent": 5.8
     },
     {
@@ -848,12 +884,15 @@
       "id": "zombie-skunk",
       "kind": "character",
       "source": "models/ai-raw/zombie-skunk.raw.glb",
-      "pivot": "bottom-center",
+      "pivot": "preserve",
       "flatShading": false,
+      "exportAnimations": true,
+      "requiredAnimations": ["Idle", "Walk", "Attack"],
       "maxTriangles": 8500,
-      "maxBytes": 3145728,
+      "maxBytes": 4194304,
       "maxMaterials": 4,
       "params": {
+        "rigProfile": "skunk",
         "maxTextureSize": 1024,
         "minIslandFraction": 0.005,
         "targetTriangles": 6500,
@@ -862,8 +901,8 @@
         "bakePivot": "bottom-center",
         "preRotationDeg": [0, 0, 0]
       },
-      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 1.82m Skunk hazmat special infected facing -Y grounded on z=0: weathered yellow bio-suit, shattered respirator gas mask, rusted twin dorsal chemical tanks, and BodyPivot root.",
-      "editScript": "models/edit_ai_hero.py",
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 1.82m Skunk hazmat special infected facing -Y grounded on z=0 with 15-bone humanoid rig and Idle/Walk/Attack clips: weathered yellow bio-suit, shattered respirator gas mask, rusted twin dorsal chemical tanks, and BodyPivot mesh.",
+      "editScript": "models/rig_sludge_characters.py",
       "targetHeight": 1.82
     },
     {
@@ -886,12 +925,15 @@
       "id": "zombie-stalker",
       "kind": "character",
       "source": "models/ai-raw/zombie-stalker.raw.glb",
-      "pivot": "bottom-center",
+      "pivot": "preserve",
       "flatShading": false,
+      "exportAnimations": true,
+      "requiredAnimations": ["Idle", "Walk", "Attack"],
       "maxTriangles": 8500,
-      "maxBytes": 3145728,
+      "maxBytes": 4194304,
       "maxMaterials": 4,
       "params": {
+        "rigProfile": "stalker",
         "maxTextureSize": 1024,
         "minIslandFraction": 0.005,
         "targetTriangles": 6200,
@@ -900,8 +942,8 @@
         "bakePivot": "bottom-center",
         "preRotationDeg": [0, 0, 0]
       },
-      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 1.62m hooded Stalker hunter-sniper infected facing -Y grounded on z=0: ragged mud-stained poncho hood, blazing crimson ocular sniper visor, clawed charred arms, and BodyPivot root.",
-      "editScript": "models/edit_ai_hero.py",
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 1.62m hooded Stalker hunter-sniper infected facing -Y grounded on z=0 with 15-bone humanoid rig and Idle/Walk/Attack clips: ragged mud-stained poncho hood, blazing crimson ocular sniper visor, clawed charred arms, and BodyPivot mesh.",
+      "editScript": "models/rig_sludge_characters.py",
       "targetHeight": 1.62
     },
     {

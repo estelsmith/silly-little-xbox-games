@@ -996,7 +996,7 @@ export class SludgeSquadSceneController {
     options.scene.spritesEnabled = false;
     options.scene.collisionsEnabled = false;
     options.scene.physicsEnabled = false;
-    options.scene.animationsEnabled = false;
+    options.scene.animationsEnabled = true;
     options.scene.skipPointerMovePicking = true;
 
     // Keep RMB mapped to triggerLeft (ADS on foot / Steel Winch in Maverick), restored on dispose
@@ -4059,6 +4059,7 @@ export class SludgeSquadSceneController {
     this.syncAudioState();
 
     const isStaticFrame = this.isPaused || this.frozen || this.debugPanelPaused;
+    this.scene.animationsEnabled = !isStaticFrame;
     this.syncStaticShadowPause(isStaticFrame);
     if (!needsVisualSync && isStaticFrame && this.staticVisualsSynced) {
       this.syncHudOnly();
@@ -4745,6 +4746,90 @@ export class SludgeSquadSceneController {
           this.syncVisualsAndHud(0, true);
           return this.sim.player.crouching;
         },
+        setWeaponAds: (weaponId?: unknown, enabled?: unknown) => {
+          this.ensureLivePlayable();
+          if (this.sim.player.inVehicle) {
+            this.sim.setInVehicle(false);
+          }
+          const next = typeof enabled === "boolean" ? enabled : this.debugAdsOverride !== true;
+          if (isWeaponId(weaponId)) {
+            if ((PRIMARY_WEAPON_ORDER as readonly string[]).includes(weaponId)) {
+              this.selectLoadout({ primary: weaponId as LoadoutSelection["primary"] }, false);
+            } else if ((SECONDARY_WEAPON_ORDER as readonly string[]).includes(weaponId)) {
+              this.selectLoadout({ secondary: weaponId as LoadoutSelection["secondary"] }, false);
+            } else if ((HEAVY_WEAPON_ORDER as readonly string[]).includes(weaponId)) {
+              this.selectLoadout({ heavy: weaponId as LoadoutSelection["heavy"] }, false);
+            }
+            this.sim.setActiveWeapon(weaponId);
+          }
+          this.debugAdsOverride = next ? true : null;
+          this.sim.player.adsBlend = next ? 1 : 0;
+          if (next) {
+            this.sim.player.reloadingSec = 0;
+            this.sim.player.reloadDurationSec = 0;
+            this.sim.player.shotgunReloadPhase = "none";
+            this.sim.player.shotgunPhaseElapsedSec = 0;
+            this.sim.player.shotgunPhaseDurationSec = 0;
+            this.sim.player.meleeSwingSec = 0;
+            this.sim.player.weaponSwapTimerSec = 0;
+            this.sim.player.weaponSwapDurationSec = 0;
+            this.sim.player.grenadeThrowTimerSec = 0;
+            this.sim.player.skillCastTimerSec = 0;
+          }
+          this.syncVisualsAndHud(0, true);
+          return {
+            weapon: this.sim.player.activeWeapon,
+            ads: next,
+            adsBlend: this.sim.player.adsBlend,
+          };
+        },
+        setReloadPose: (weaponId?: unknown, progress?: unknown) => {
+          this.ensureLivePlayable();
+          if (this.sim.player.inVehicle) {
+            this.sim.setInVehicle(false);
+          }
+          if (isWeaponId(weaponId)) {
+            if ((PRIMARY_WEAPON_ORDER as readonly string[]).includes(weaponId)) {
+              this.selectLoadout({ primary: weaponId as LoadoutSelection["primary"] }, false);
+            } else if ((SECONDARY_WEAPON_ORDER as readonly string[]).includes(weaponId)) {
+              this.selectLoadout({ secondary: weaponId as LoadoutSelection["secondary"] }, false);
+            } else if ((HEAVY_WEAPON_ORDER as readonly string[]).includes(weaponId)) {
+              this.selectLoadout({ heavy: weaponId as LoadoutSelection["heavy"] }, false);
+            }
+            this.sim.setActiveWeapon(weaponId);
+          }
+          const clampedProgress =
+            typeof progress === "number" && Number.isFinite(progress) ? clamp(progress, 0, 1) : 0.5;
+          this.debugAdsOverride = null;
+          this.sim.player.adsBlend = 0;
+          this.sim.player.meleeSwingSec = 0;
+          this.sim.player.weaponSwapTimerSec = 0;
+          this.sim.player.weaponSwapDurationSec = 0;
+          this.sim.player.grenadeThrowTimerSec = 0;
+          this.sim.player.skillCastTimerSec = 0;
+          const activeWeapon = this.sim.player.activeWeapon;
+          if (activeWeapon === "holo-shotgun") {
+            this.sim.player.shotgunReloadPhase = "shell";
+            this.sim.player.shotgunPhaseDurationSec = 0.44;
+            this.sim.player.shotgunPhaseElapsedSec = 0.44 * clampedProgress;
+            this.sim.player.reloadingSec = 1.2;
+            this.sim.player.reloadDurationSec = 1.2;
+          } else {
+            this.sim.player.shotgunReloadPhase = "none";
+            this.sim.player.shotgunPhaseElapsedSec = 0;
+            this.sim.player.shotgunPhaseDurationSec = 0;
+            this.sim.player.reloadDurationSec = 1.85;
+            this.sim.player.reloadingSec = 1.85 * (1 - clampedProgress);
+          }
+          this.syncVisualsAndHud(0, true);
+          return {
+            weapon: activeWeapon,
+            progress: clampedProgress,
+            reloadingSec: this.sim.player.reloadingSec,
+            shotgunReloadPhase: this.sim.player.shotgunReloadPhase,
+          };
+        },
+        getRigDiagnostics: () => this.entitiesRenderer.getRigDiagnostics(),
         setSniperAds: (enabled?: unknown) => {
           this.ensureLivePlayable();
           if (this.sim.player.inVehicle) {

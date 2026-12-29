@@ -483,6 +483,7 @@ describe("worldData", () => {
       [-13.2, -74],
       [13.8, -71.5],
       [7.5, -60.5],
+      [7.4, -61.2],
       [-9.5, -64],
     ] as const) {
       expect(sampleTerrainHeight(x, z)).toBeCloseTo(2.4, 5);
@@ -1442,5 +1443,192 @@ describe("worldData", () => {
       motelBarrierY,
       2,
     );
+  });
+
+  it("guarantees OBB clearance for Maverick, Thunder, and Ambulance against carport posts, floodlight-outpost, hose coil, wheel chocks, and nearby props in Hub and all operations", () => {
+    const vehicleFootprints = [
+      { kind: "maverick", halfW: 2.985 * 0.5, halfL: 5.2 * 0.5 },
+      { kind: "thunder", halfW: 2.501 * 0.5, halfL: 5.4 * 0.5 },
+      { kind: "ambulance", halfW: 2.563 * 0.5, halfL: 5.8 * 0.5 },
+    ] as const;
+
+    // Signed distance from a circle (px, pz, r) to a vehicle OBB centered at (vx, vz) with yaw
+    const obbCircleClearance = (
+      vx: number,
+      vz: number,
+      yaw: number,
+      halfW: number,
+      halfL: number,
+      px: number,
+      pz: number,
+      obsRadius: number,
+    ): number => {
+      const dx = px - vx;
+      const dz = pz - vz;
+      const cosY = Math.cos(yaw);
+      const sinY = Math.sin(yaw);
+      // Vehicle local right = (cosY, -sinY), local forward = (sinY, cosY)
+      const localX = dx * cosY - dz * sinY;
+      const localZ = dx * sinY + dz * cosY;
+      const clampedX = Math.max(-halfW, Math.min(halfW, localX));
+      const clampedZ = Math.max(-halfL, Math.min(halfL, localZ));
+      const outsideDist = Math.hypot(localX - clampedX, localZ - clampedZ);
+      if (outsideDist > 0) {
+        return outsideDist - obsRadius;
+      }
+      const insidePen = Math.min(halfW - Math.abs(localX), halfL - Math.abs(localZ));
+      return -(insidePen + obsRadius);
+    };
+
+    const hubLayout = createToxicWorldLayout();
+    const hubVeh = hubLayout.hubStations.maverick;
+    expect(hubVeh).toEqual({ x: 7.4, z: -61.2, yaw: -0.16 });
+
+    const floodlightOutpost = hubLayout.props.find((p) => p.id === "floodlight-outpost");
+    expect(floodlightOutpost).toBeDefined();
+    expect(floodlightOutpost?.x).toBeCloseTo(11.8, 4);
+    expect(floodlightOutpost?.z).toBeCloseTo(-54.6, 4);
+    expect(floodlightOutpost?.yaw).toBeCloseTo(-2.15, 4);
+
+    const carportPosts: readonly (readonly [number, number])[] = [
+      [3.7, -65.4],
+      [3.7, -57.0],
+      [11.1, -65.4],
+      [11.1, -57.0],
+    ];
+    const bayCosY = Math.cos(hubVeh.yaw);
+    const baySinY = Math.sin(hubVeh.yaw);
+    const wheelChocks = [
+      [-1.05, 3.15],
+      [1.05, 3.15],
+      [-1.05, -3.15],
+      [1.05, -3.15],
+    ].map(
+      ([cxOff, czOff]) =>
+        [
+          hubVeh.x + (cxOff ?? 0) * bayCosY + (czOff ?? 0) * baySinY,
+          hubVeh.z - (cxOff ?? 0) * baySinY + (czOff ?? 0) * bayCosY,
+        ] as const,
+    );
+
+    for (const veh of vehicleFootprints) {
+      // 1. Outpost Hub carport bay spawn (7.4, -61.2, yaw -0.16)
+      for (const [px, pz] of carportPosts) {
+        const postClear = obbCircleClearance(
+          hubVeh.x,
+          hubVeh.z,
+          hubVeh.yaw,
+          veh.halfW,
+          veh.halfL,
+          px,
+          pz,
+          0.08,
+        );
+        expect(
+          postClear,
+          `Hub ${veh.kind} vs carport post (${String(px)}, ${String(pz)})`,
+        ).toBeGreaterThanOrEqual(1.65);
+      }
+
+      if (floodlightOutpost) {
+        const flClearHub = obbCircleClearance(
+          hubVeh.x,
+          hubVeh.z,
+          hubVeh.yaw,
+          veh.halfW,
+          veh.halfL,
+          floodlightOutpost.x,
+          floodlightOutpost.z,
+          0.75,
+        );
+        expect(flClearHub, `Hub ${veh.kind} vs floodlight-outpost`).toBeGreaterThanOrEqual(3.5);
+      }
+
+      const hoseClear = obbCircleClearance(
+        hubVeh.x,
+        hubVeh.z,
+        hubVeh.yaw,
+        veh.halfW,
+        veh.halfL,
+        10.3,
+        -58.0,
+        0.38,
+      );
+      expect(hoseClear, `Hub ${veh.kind} vs hub-hose-coil`).toBeGreaterThanOrEqual(0.95);
+
+      for (const [cx, cz] of wheelChocks) {
+        const chockClear = obbCircleClearance(
+          hubVeh.x,
+          hubVeh.z,
+          hubVeh.yaw,
+          veh.halfW,
+          veh.halfL,
+          cx,
+          cz,
+          0.14,
+        );
+        expect(chockClear, `Hub ${veh.kind} vs hub-wheel-chock`).toBeGreaterThan(0.08);
+      }
+
+      for (const curbX of [hubVeh.x - 2.95, hubVeh.x + 2.95]) {
+        const curbClear = obbCircleClearance(
+          hubVeh.x,
+          hubVeh.z,
+          hubVeh.yaw,
+          veh.halfW,
+          veh.halfL,
+          curbX,
+          hubVeh.z,
+          0.12,
+        );
+        expect(curbClear, `Hub ${veh.kind} vs hub-bay-curb`).toBeGreaterThanOrEqual(0.95);
+      }
+
+      // 2. OP 01 & OP 02 mission spawn (MAVERICK_SPAWN = (5.5, -56, -0.22))
+      if (floodlightOutpost) {
+        const flClearMission = obbCircleClearance(
+          hubLayout.maverickSpawn.x,
+          hubLayout.maverickSpawn.z,
+          hubLayout.maverickSpawn.yaw,
+          veh.halfW,
+          veh.halfL,
+          floodlightOutpost.x,
+          floodlightOutpost.z,
+          0.75,
+        );
+        expect(flClearMission, `Mission ${veh.kind} vs floodlight-outpost`).toBeGreaterThanOrEqual(
+          3.5,
+        );
+      }
+
+      // 3. OP 03 mission spawn (6.2, 36.0, -0.18) clears barrels & sandbags
+      const op3Layout = createWorldLayoutForOperation("slob-blitz");
+      for (const barrel of op3Layout.barrelSpawns) {
+        const bClear = obbCircleClearance(
+          6.2,
+          36.0,
+          -0.18,
+          veh.halfW,
+          veh.halfL,
+          barrel.x,
+          barrel.z,
+          0.4,
+        );
+        expect(bClear, `OP 03 ${veh.kind} vs ${barrel.id}`).toBeGreaterThan(0.95);
+      }
+      for (const sb of op3Layout.sandbagBunkers) {
+        const sClear = obbCircleClearance(
+          6.2,
+          36.0,
+          -0.18,
+          veh.halfW,
+          veh.halfL,
+          sb.x,
+          sb.z,
+          Math.max(sb.halfWidth, sb.halfDepth),
+        );
+        expect(sClear, `OP 03 ${veh.kind} vs ${sb.id}`).toBeGreaterThan(0.5);
+      }
+    }
   });
 });

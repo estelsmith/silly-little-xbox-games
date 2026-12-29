@@ -1,4 +1,7 @@
+import { Animation } from "@babylonjs/core/Animations/animation";
+import { AnimationGroup } from "@babylonjs/core/Animations/animationGroup";
 import type { AssetContainer } from "@babylonjs/core/assetContainer";
+import { Skeleton } from "@babylonjs/core/Bones/skeleton";
 import { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
 import { Constants } from "@babylonjs/core/Engines/constants";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
@@ -2038,8 +2041,31 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(scene.getMeshByName("hub-clutter-awning-canopy")).not.toBeNull();
     expect(scene.getMeshByName("hub-clutter-steel-racks")).not.toBeNull();
     expect(scene.getMeshByName("hub-clutter-repair-bench")).not.toBeNull();
-    expect(scene.getMeshByName("hub-yard-drums-thin")).not.toBeNull();
-    expect(scene.getMeshByName("hub-yard-cones-thin")).not.toBeNull();
+    const hubYardDrumsFallback = scene.getMeshByName("hub-yard-drums-thin");
+    expect(hubYardDrumsFallback).not.toBeNull();
+    expect(hubYardDrumsFallback?.isEnabled()).toBe(false);
+    const hubYardDrumsBatch = scene.getMeshByName("glb-hub-yard-drums-batch") as Mesh | null;
+    expect(hubYardDrumsBatch?.thinInstanceCount).toBe(13);
+    const hubSupplyBoxesFallback = scene.getMeshByName("hub-clutter-supply-boxes-fallback");
+    expect(hubSupplyBoxesFallback?.isEnabled()).toBe(false);
+    const hubSupplyCratesBatch = scene.getMeshByName("glb-hub-supply-crates-batch") as Mesh | null;
+    expect(hubSupplyCratesBatch?.thinInstanceCount).toBe(6);
+    expect(scene.getMeshByName("hub-worklights-fallback")?.isEnabled()).toBe(false);
+    expect(scene.meshes.some((m) => m.name.startsWith("glb-hub-worklight-0"))).toBe(true);
+    expect(scene.meshes.some((m) => m.name.startsWith("glb-hub-worklight-1"))).toBe(true);
+    const hubCones = scene.getMeshByName("hub-yard-cones-thin") as Mesh | null;
+    expect(hubCones).not.toBeNull();
+    expect(hubCones?.thinInstanceCount).toBe(6);
+    const awningMat = scene.getMaterialByName("hub-canvas-awning-mat") as StandardMaterial | null;
+    expect(awningMat?.diffuseTexture).not.toBeNull();
+    expect(awningMat?.bumpTexture).not.toBeNull();
+    const repairMat = scene.getMaterialByName(
+      "hub-repair-bench-red-mat",
+    ) as StandardMaterial | null;
+    expect(repairMat?.diffuseTexture).not.toBeNull();
+    expect(repairMat?.bumpTexture).not.toBeNull();
+    const hubThinMat = scene.getMaterialByName("hub-yard-thin-mat") as StandardMaterial | null;
+    expect(hubThinMat?.diffuseTexture).not.toBeNull();
     expect(scene.getMeshByName("hub-sunset-puddles")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("hub-sunset-light-cones")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("toxic-mountain-ridge-ring")).not.toBeNull();
@@ -2272,5 +2298,137 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
       tex.dispose();
     }
     expect(scene.textures).toHaveLength(0);
+  });
+
+  it("plays skeletal Idle animation for Hub NPC Leon when skinned, stops it outside Hub, and cleans up without leaking", async () => {
+    const { scene } = createBrowserLikeScene();
+    const sim = new SludgeSquadSimulation("strike");
+
+    let leonSkeleton: Skeleton | null = null;
+    let leonMesh: Mesh | null = null;
+    let leonIdleGroup: AnimationGroup | null = null;
+    let leonWalkGroup: AnimationGroup | null = null;
+
+    const loader: ModelContainerLoader = (source, targetScene) => {
+      const mat = new PBRMaterial("mock-leon-pbr", targetScene);
+      const mesh = new Mesh("mock-leon-mesh", targetScene);
+      mesh.material = mat;
+      const isLeon = typeof source === "string" && source.includes("commando-walter");
+      const container = {
+        materials: [mat],
+        meshes: [mesh],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const rootNode = new TransformNode(nameFn("Root"), targetScene);
+          const childMesh = new Mesh(nameFn("Child"), targetScene);
+          childMesh.parent = rootNode;
+          const skeletons: Skeleton[] = [];
+          const animationGroups: AnimationGroup[] = [];
+          if (isLeon && nameFn("probe").startsWith("glb-npc-leon")) {
+            const skel = new Skeleton(nameFn("Armature"), nameFn("ArmatureId"), targetScene);
+            skel.needInitialSkinMatrix = true;
+            childMesh.skeleton = skel;
+            childMesh.computeBonesUsingShaders = false;
+            childMesh.doNotSyncBoundingInfo = false;
+            const idleAnim = new Animation(
+              nameFn("IdleAnim"),
+              "position.y",
+              24,
+              Animation.ANIMATIONTYPE_FLOAT,
+              Animation.ANIMATIONLOOPMODE_CYCLE,
+            );
+            idleAnim.setKeys([
+              { frame: 0, value: 0 },
+              { frame: 24, value: 0.02 },
+            ]);
+            const walkAnim = new Animation(
+              nameFn("WalkAnim"),
+              "position.y",
+              24,
+              Animation.ANIMATIONTYPE_FLOAT,
+              Animation.ANIMATIONLOOPMODE_CYCLE,
+            );
+            walkAnim.setKeys([
+              { frame: 0, value: 0 },
+              { frame: 24, value: 0.05 },
+            ]);
+            const idle = new AnimationGroup(nameFn("Idle"), targetScene);
+            idle.addTargetedAnimation(idleAnim, childMesh);
+            const walk = new AnimationGroup(nameFn("Walk"), targetScene);
+            walk.addTargetedAnimation(walkAnim, childMesh);
+            // Simulate glTF auto-playing animation groups on instantiate
+            idle.start(true);
+            walk.start(true);
+            skeletons.push(skel);
+            animationGroups.push(idle, walk);
+            leonSkeleton = skel;
+            leonMesh = childMesh;
+            leonIdleGroup = idle;
+            leonWalkGroup = walk;
+          }
+          return {
+            rootNodes: [rootNode],
+            skeletons,
+            animationGroups,
+            dispose: () => {
+              for (const g of animationGroups) g.dispose();
+              for (const s of skeletons) s.dispose();
+              childMesh.dispose();
+              rootNode.dispose();
+            },
+          };
+        },
+        dispose: () => {
+          mesh.dispose();
+          mat.dispose();
+        },
+      } as unknown as AssetContainer;
+      return Promise.resolve(container);
+    };
+
+    let renderer: ToxicWorldRenderer | null = null;
+    const catalog = new ToxicModelCatalog(scene, {
+      loader,
+      onAllLoaded: () => {
+        renderer?.rebuildFromModels();
+      },
+    });
+    renderer = new ToxicWorldRenderer(scene, sim.world, catalog);
+
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+
+    expect(leonSkeleton).not.toBeNull();
+    expect(leonMesh).not.toBeNull();
+    expect(leonIdleGroup).not.toBeNull();
+    expect(leonWalkGroup).not.toBeNull();
+    // Auto-started groups stopped on instantiate; skeleton & mesh GPU skinning configured
+    expect((leonSkeleton as Skeleton | null)?.needInitialSkinMatrix).toBe(false);
+    expect((leonMesh as Mesh | null)?.computeBonesUsingShaders).toBe(true);
+    expect((leonMesh as Mesh | null)?.doNotSyncBoundingInfo).toBe(true);
+    expect((leonWalkGroup as AnimationGroup | null)?.isPlaying).toBe(false);
+
+    // Entering Hub starts Idle clip looping
+    sim.mode = "hub";
+    renderer.sync(sim);
+    expect((leonIdleGroup as AnimationGroup | null)?.isPlaying).toBe(true);
+    expect((leonWalkGroup as AnimationGroup | null)?.isPlaying).toBe(false);
+
+    // Leaving Hub stops Idle clip cleanly
+    sim.mode = "playing";
+    renderer.sync(sim);
+    expect((leonIdleGroup as AnimationGroup | null)?.isPlaying).toBe(false);
+
+    // Returning to Hub resumes Idle; dispose stops & cleans up with zero leaked nodes/skeletons/groups
+    sim.mode = "hub";
+    renderer.sync(sim);
+    expect((leonIdleGroup as AnimationGroup | null)?.isPlaying).toBe(true);
+
+    renderer.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.skeletons).toHaveLength(0);
+    expect(scene.animationGroups).toHaveLength(0);
   });
 });

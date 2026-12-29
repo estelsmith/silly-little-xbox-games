@@ -3337,4 +3337,60 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
 
     hud.dispose();
   });
+
+  it("toggles .ads-holo on the crosshair to hide the redundant 2D center dot during M4 & Shotgun ADS and restores it at hip-fire, non-holo weapons, and vehicle mode", () => {
+    const { doc, root, hud } = createHarness();
+    const styleText = doc.head.children[0]?.textContent ?? "";
+    expect(styleText).toContain(".tc-crosshair.ads-holo .tc-ch-dot");
+
+    const crosshair = root.findAll((el) => el.dataset["hudField"] === "crosshair")[0];
+    expect(crosshair).toBeDefined();
+
+    // Hip-fire M4: no .ads, no .ads-holo
+    hud.update(createSnapshot({ mode: "playing", activeWeapon: "assault-rifle", adsBlend: 0 }));
+    expect(crosshair?.classList.contains("ads")).toBe(false);
+    expect(crosshair?.classList.contains("ads-holo")).toBe(false);
+
+    // Partial ADS below holo cutover (adsBlend = 0.4): .ads active, .ads-holo not yet active
+    hud.update(createSnapshot({ mode: "playing", activeWeapon: "assault-rifle", adsBlend: 0.4 }));
+    expect(crosshair?.classList.contains("ads")).toBe(true);
+    expect(crosshair?.classList.contains("ads-holo")).toBe(false);
+
+    // Active M4 ADS (adsBlend = 0.85): .ads-holo hides redundant 2D center dot
+    hud.update(createSnapshot({ mode: "playing", activeWeapon: "assault-rifle", adsBlend: 0.85 }));
+    expect(crosshair?.classList.contains("ads")).toBe(true);
+    expect(crosshair?.classList.contains("ads-holo")).toBe(true);
+
+    // Active Holo Shotgun ADS (adsBlend = 1.0): .ads-holo hides redundant 2D center dot
+    hud.update(createSnapshot({ mode: "playing", activeWeapon: "holo-shotgun", adsBlend: 1.0 }));
+    expect(crosshair?.classList.contains("ads")).toBe(true);
+    expect(crosshair?.classList.contains("ads-holo")).toBe(true);
+    expect(crosshair?.classList.contains("reticle-shotgun")).toBe(true);
+
+    // Returning to Shotgun hip-fire restores 2D center dot
+    hud.update(createSnapshot({ mode: "playing", activeWeapon: "holo-shotgun", adsBlend: 0 }));
+    expect(crosshair?.classList.contains("ads")).toBe(false);
+    expect(crosshair?.classList.contains("ads-holo")).toBe(false);
+
+    // Non-holo weapons keep their normal ADS dot (never .ads-holo)
+    for (const weapon of ["keris-smg", "casull-revolver", "flamethrower", "thumper-gl"] as const) {
+      hud.update(createSnapshot({ mode: "playing", activeWeapon: weapon, adsBlend: 1.0 }));
+      expect(crosshair?.classList.contains("ads")).toBe(true);
+      expect(crosshair?.classList.contains("ads-holo")).toBe(false);
+    }
+
+    // Vehicle mode never sets .ads-holo
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        inVehicle: true,
+        activeWeapon: "assault-rifle",
+        adsBlend: 1.0,
+      }),
+    );
+    expect(crosshair?.classList.contains("vehicle")).toBe(true);
+    expect(crosshair?.classList.contains("ads-holo")).toBe(false);
+
+    hud.dispose();
+  });
 });

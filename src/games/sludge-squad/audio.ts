@@ -189,6 +189,10 @@ export const PRIORITY_AUDIO_IDS: readonly string[] = [
   "ar-shot-3",
   "shotgun-shot-1",
   "shotgun-shot-2",
+  "revolver-shot",
+  "turret-hmg-shot-1",
+  "turret-hmg-shot-2",
+  "turret-hmg-shot-3",
   "reload-pump-rack",
   "hit-body-1",
   "hit-body-2",
@@ -201,6 +205,17 @@ export const PRIORITY_AUDIO_IDS: readonly string[] = [
   "player-hurt",
   "rain-ambience",
 ];
+
+const AR_SHOT_IDS: readonly string[] = ["ar-shot-1", "ar-shot-2", "ar-shot-3"];
+const SHOTGUN_SHOT_IDS: readonly string[] = ["shotgun-shot-1", "shotgun-shot-2"];
+const SMG_SHOT_IDS: readonly string[] = ["smg-shot-1", "smg-shot-2"];
+const TURRET_HMG_SHOT_IDS: readonly string[] = [
+  "turret-hmg-shot-1",
+  "turret-hmg-shot-2",
+  "turret-hmg-shot-3",
+];
+const EXPLOSION_HEAVY_IDS: readonly string[] = ["explosion-heavy-1", "explosion-heavy-2"];
+const GRENADE_EXPLOSION_IDS: readonly string[] = ["grenade-explosion-1", "grenade-explosion-2"];
 
 const SKILL_CLIP_BY_CLASS: Readonly<Record<CommandoClassId, string>> = {
   strike: "skill-fireball",
@@ -309,7 +324,7 @@ export function computeStereoPan(
 /**
  * Sample-based Web Audio Engine for Sludge Squad.
  *
- * Uses the shared `SoundBank` runtime (`src/shared/soundAssets.ts`) to play all 104 mastered MP3
+ * Uses the shared `SoundBank` runtime (`src/shared/soundAssets.ts`) to play all 106 mastered MP3
  * clips compiled from `assets-src/sludge-squad/audio.json`:
  * - Warm chunky firearms (M4 AR, .50-cal HMG, Keris V10 SMG, MK110 Sniper, Casull 6 Revolver,
  *   12-gauge Shotgun, Thumper GL, Sludge-Melter Flamethrower, Operator Drone) & metallic reloads
@@ -841,7 +856,8 @@ export class SludgeSquadAudio {
       !this.soundBank.playClip("reload-shell-insert", {
         rateJitter: 0.05,
         maxConcurrent: 2,
-      })
+      }) &&
+      !this.soundBank.hasBuffer("reload-shell-insert")
     ) {
       this.scheduleUiTone(ctx, 1180, 1520, 0.035, 0.11, "triangle", 0);
     }
@@ -855,7 +871,8 @@ export class SludgeSquadAudio {
       !this.soundBank.playClip("ui-focus", {
         rateJitter: 0.03,
         maxConcurrent: 2,
-      })
+      }) &&
+      !this.soundBank.hasBuffer("ui-focus")
     ) {
       this.scheduleUiTone(ctx, 320, 440, 0.045, 0.12, "triangle", 0);
     }
@@ -869,7 +886,8 @@ export class SludgeSquadAudio {
       !this.soundBank.playClip("ui-confirm", {
         rateJitter: 0.02,
         maxConcurrent: 2,
-      })
+      }) &&
+      !this.soundBank.hasBuffer("ui-confirm")
     ) {
       this.scheduleUiTone(ctx, 293.66, 440, 0.075, 0.16, "sawtooth", 0);
       this.scheduleUiTone(ctx, 587.33, 587.33, 0.12, 0.14, "triangle", 0.055);
@@ -884,7 +902,8 @@ export class SludgeSquadAudio {
       !this.soundBank.playClip("ui-back", {
         rateJitter: 0.02,
         maxConcurrent: 2,
-      })
+      }) &&
+      !this.soundBank.hasBuffer("ui-back")
     ) {
       this.scheduleUiTone(ctx, 349.23, 220, 0.085, 0.14, "triangle", 0);
     }
@@ -895,10 +914,10 @@ export class SludgeSquadAudio {
     if (!ctx) return;
     this.ensureAudioGraphReady(ctx);
     this.soundBank.playGroup(surface === "mud" ? "footstep-mud" : "footstep-concrete", {
-      gain: 0.56,
+      gain: 0.42,
       rateJitter: 0.08,
-      cooldownSec: 0.22,
-      maxConcurrent: 2,
+      cooldownSec: 0.2,
+      maxConcurrent: 3,
     });
   }
 
@@ -1507,6 +1526,15 @@ export class SludgeSquadAudio {
     }
   }
 
+  private hasAnyBuffer(ids: readonly string[]): boolean {
+    for (const id of ids) {
+      if (this.soundBank.hasBuffer(id)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private playWeaponFire(weapon: WeaponId): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
@@ -1517,9 +1545,10 @@ export class SludgeSquadAudio {
         !this.soundBank.playGroup("ar-shot", {
           gain: 0.9,
           rateJitter: 0.024,
-          sendToReverb: 0.08,
+          sendToReverb: 0.06,
           maxConcurrent: 3,
-        })
+        }) &&
+        !this.hasAnyBuffer(AR_SHOT_IDS)
       ) {
         this.scheduleUiTone(ctx, 130, 44, 0.075, 0.22, "triangle", 0);
       }
@@ -1533,7 +1562,8 @@ export class SludgeSquadAudio {
           sendToReverb: 0.14,
           duckMusic: 0.22,
           maxConcurrent: 2,
-        })
+        }) &&
+        !this.hasAnyBuffer(SHOTGUN_SHOT_IDS)
       ) {
         this.scheduleUiTone(ctx, 96, 32, 0.18, 0.3, "sawtooth", 0);
       }
@@ -1545,9 +1575,10 @@ export class SludgeSquadAudio {
         !this.soundBank.playGroup("smg-shot", {
           gain: 0.84,
           rateJitter: 0.025,
-          sendToReverb: 0.07,
-          maxConcurrent: 3,
-        })
+          sendToReverb: 0.06,
+          maxConcurrent: 4,
+        }) &&
+        !this.hasAnyBuffer(SMG_SHOT_IDS)
       ) {
         this.scheduleUiTone(ctx, 175, 58, 0.055, 0.18, "triangle", 0);
       }
@@ -1559,10 +1590,11 @@ export class SludgeSquadAudio {
         !this.soundBank.playClip("sniper-shot", {
           gain: 1.12,
           rateJitter: 0.02,
-          sendToReverb: 0.24,
+          sendToReverb: 0.22,
           duckMusic: 0.25,
           maxConcurrent: 2,
-        })
+        }) &&
+        !this.soundBank.hasBuffer("sniper-shot")
       ) {
         this.scheduleUiTone(ctx, 110, 28, 0.24, 0.32, "sawtooth", 0);
       }
@@ -1571,14 +1603,14 @@ export class SludgeSquadAudio {
 
     if (weapon === "casull-revolver") {
       if (
-        !this.soundBank.playGroup("ar-shot", {
-          rate: 0.78,
-          gain: 0.96,
-          rateJitter: 0.02,
-          sendToReverb: 0.16,
+        !this.soundBank.playClip("revolver-shot", {
+          gain: 1.0,
+          rateJitter: 0.025,
+          sendToReverb: 0.14,
           duckMusic: 0.14,
           maxConcurrent: 2,
-        })
+        }) &&
+        !this.soundBank.hasBuffer("revolver-shot")
       ) {
         this.scheduleUiTone(ctx, 108, 36, 0.14, 0.26, "sawtooth", 0);
       }
@@ -1593,7 +1625,8 @@ export class SludgeSquadAudio {
           sendToReverb: 0.16,
           duckMusic: 0.16,
           maxConcurrent: 2,
-        })
+        }) &&
+        !this.soundBank.hasBuffer("gl-thump")
       ) {
         this.scheduleUiTone(ctx, 88, 38, 0.18, 0.24, "sine", 0);
       }
@@ -1620,10 +1653,11 @@ export class SludgeSquadAudio {
         gain: 0.94,
         rateJitter: 0.025,
         pan,
-        sendToReverb: 0.1,
-        cooldownSec: 0.08,
-        maxConcurrent: 2,
-      })
+        sendToReverb: 0.06,
+        cooldownSec: 0.055,
+        maxConcurrent: 4,
+      }) &&
+      !this.hasAnyBuffer(TURRET_HMG_SHOT_IDS)
     ) {
       this.scheduleUiTone(ctx, 118, 38, 0.09, 0.2, "sawtooth", 0);
     }
@@ -1639,7 +1673,8 @@ export class SludgeSquadAudio {
         sendToReverb: 0.08,
         cooldownSec: 0.08,
         maxConcurrent: 2,
-      })
+      }) &&
+      !this.soundBank.hasBuffer("drone-shot")
     ) {
       this.scheduleUiTone(ctx, 185, 64, 0.06, 0.16, "triangle", 0);
     }
@@ -1695,7 +1730,8 @@ export class SludgeSquadAudio {
         gain: headshot ? 1.05 : 0.86,
         sendToReverb: 0.22,
         maxConcurrent: 4,
-      })
+      }) &&
+      !this.soundBank.hasBuffer("range-target-steel")
     ) {
       this.scheduleUiTone(
         ctx,
@@ -1720,7 +1756,8 @@ export class SludgeSquadAudio {
           !this.soundBank.playClip("ui-terminal-open", {
             sendToReverb: 0.1,
             maxConcurrent: 1,
-          })
+          }) &&
+          !this.soundBank.hasBuffer("ui-terminal-open")
         ) {
           // Crisp 80s tactical CRT terminal activation chirp fallback
           this.scheduleUiTone(ctx, 880, 880, 0.055, 0.14, "square", 0);
@@ -1728,12 +1765,18 @@ export class SludgeSquadAudio {
         }
         break;
       case "locker":
-        if (!this.soundBank.playClip("pickup-crate", { rate: 0.88, maxConcurrent: 2 })) {
+        if (
+          !this.soundBank.playClip("pickup-crate", { rate: 0.88, maxConcurrent: 2 }) &&
+          !this.soundBank.hasBuffer("pickup-crate")
+        ) {
           this.scheduleUiTone(ctx, 320, 180, 0.06, 0.14, "square", 0);
         }
         break;
       case "ammo":
-        if (!this.soundBank.playClip("pickup-crate", { rate: 1.05, maxConcurrent: 2 })) {
+        if (
+          !this.soundBank.playClip("pickup-crate", { rate: 1.05, maxConcurrent: 2 }) &&
+          !this.soundBank.hasBuffer("pickup-crate")
+        ) {
           this.scheduleUiTone(ctx, 660, 990, 0.09, 0.14, "triangle", 0);
         }
         break;
@@ -1749,7 +1792,8 @@ export class SludgeSquadAudio {
         rate: FORTIFICATION_RATE_BY_KIND[kind],
         sendToReverb: 0.16,
         maxConcurrent: 2,
-      })
+      }) &&
+      !this.soundBank.hasBuffer("fortification-build")
     ) {
       this.scheduleUiTone(ctx, 185, 420, 0.16, 0.18, "sawtooth", 0);
     }
@@ -2020,7 +2064,8 @@ export class SludgeSquadAudio {
           sendToReverb: 0.26,
           duckMusic: 0.24 * attenuation,
           maxConcurrent: 3,
-        })
+        }) &&
+        !this.hasAnyBuffer(EXPLOSION_HEAVY_IDS)
       ) {
         this.scheduleUiTone(ctx, 112, 30, 0.42, 0.24 * attenuation, "sawtooth", 0);
       }
@@ -2041,7 +2086,8 @@ export class SludgeSquadAudio {
         sendToReverb: isFireball ? 0.2 : 0.22,
         duckMusic: baseDuck * attenuation,
         maxConcurrent: 3,
-      })
+      }) &&
+      !this.hasAnyBuffer(GRENADE_EXPLOSION_IDS)
     ) {
       this.scheduleUiTone(ctx, 135, 30, 0.28, 0.22 * attenuation, "sawtooth", 0);
     }
@@ -2056,7 +2102,8 @@ export class SludgeSquadAudio {
         sendToReverb: 0.25,
         duckMusic: 0.28,
         maxConcurrent: 2,
-      })
+      }) &&
+      !this.soundBank.hasBuffer("emp-blast")
     ) {
       this.scheduleUiTone(ctx, 1180, 88, 0.34, 0.22, "sawtooth", 0);
     }
@@ -2083,7 +2130,8 @@ export class SludgeSquadAudio {
           rateJitter: 0.03,
           sendToReverb: 0.12,
           maxConcurrent: 1,
-        })
+        }) &&
+        !this.soundBank.hasBuffer("vehicle-ignition")
       ) {
         this.scheduleUiTone(ctx, 52, 128, 0.28, 0.18, "sawtooth", 0);
       }
@@ -2096,7 +2144,8 @@ export class SludgeSquadAudio {
         rateJitter: 0.03,
         sendToReverb: 0.1,
         maxConcurrent: 1,
-      })
+      }) &&
+      !this.soundBank.hasBuffer("vehicle-shutoff")
     ) {
       this.scheduleUiTone(ctx, 118, 42, 0.26, 0.16, "sawtooth", 0);
     }
@@ -2188,7 +2237,8 @@ export class SludgeSquadAudio {
         !this.soundBank.playClip("stinger-victory", {
           sendToReverb: 0.18,
           maxConcurrent: 1,
-        })
+        }) &&
+        !this.soundBank.hasBuffer("stinger-victory")
       ) {
         this.scheduleUiTone(ctx, 293.66, 293.66, 0.14, 0.16, "sawtooth", 0);
         this.scheduleUiTone(ctx, 440, 440, 0.14, 0.16, "sawtooth", 0.12);
@@ -2205,7 +2255,8 @@ export class SludgeSquadAudio {
         !this.soundBank.playClip("stinger-defeat", {
           sendToReverb: 0.22,
           maxConcurrent: 1,
-        })
+        }) &&
+        !this.soundBank.hasBuffer("stinger-defeat")
       ) {
         this.scheduleUiTone(ctx, 293.66, 261.63, 0.22, 0.18, "sawtooth", 0);
         this.scheduleUiTone(ctx, 233.08, 196, 0.25, 0.17, "sawtooth", 0.2);
@@ -2601,7 +2652,7 @@ export class SludgeSquadAudio {
     }
     this.flamerActive = true;
     const playing = this.soundBank.syncLoop("flamethrower-loop", FLAMER_ON_OPTS);
-    if (!playing) {
+    if (!playing && !this.soundBank.hasBuffer("flamethrower-loop")) {
       this.scheduleUiTone(ctx, 84, 58, 0.12, 0.14, "sawtooth", 0);
     }
     if (this.flamerStopTimer !== null) {

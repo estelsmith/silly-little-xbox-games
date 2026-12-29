@@ -1,5 +1,6 @@
 import "@babylonjs/core/Meshes/instancedMesh";
 import "@babylonjs/core/Meshes/thinInstanceMesh";
+import type { AnimationGroup } from "@babylonjs/core/Animations/animationGroup";
 import { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
 import { Constants } from "@babylonjs/core/Engines/constants";
 import { Effect } from "@babylonjs/core/Materials/effect";
@@ -324,6 +325,9 @@ const REGULAR_ZOMBIE_KINDS: readonly RegularZombieKind[] = [
   "stalker",
 ];
 
+// Retained at 76 pooled slots (22/16/10/12/4/4/4/4) to cover peak Red Tide (1.4x swarmMult)
+// close-range density + CORPSE_FULL_CAP without fallback flicker (also asserted by modelCatalog.test.ts);
+// idle stopped AnimationGroups incur zero per-frame CPU work and active ticks are capped by MAX_ACTIVE_SKINNED_ZOMBIES.
 const ZOMBIE_MODEL_CAPACITIES: Readonly<Record<RegularZombieKind, number>> = {
   roamer: 22,
   sprinter: 16,
@@ -334,6 +338,8 @@ const ZOMBIE_MODEL_CAPACITIES: Readonly<Record<RegularZombieKind, number>> = {
   snare: 4,
   stalker: 4,
 };
+const MAX_ACTIVE_SKINNED_ZOMBIES = 28;
+const WALK_HOLD_HYSTERESIS_SEC = 0.25;
 
 const ZOMBIE_MODEL_IDS: Readonly<Record<RegularZombieKind, ToxicModelId>> = {
   roamer: "zombie-roamer",
@@ -401,8 +407,210 @@ const BLOOD_MIST_EMISSIVE: Readonly<Record<BloodKind, Color3>> = {
   molten: Color3.FromHexString("#7A1606"),
 };
 
-const MAVERICK_STEER_PIVOT_NAMES: readonly string[] = ["WheelFLPivot", "WheelFRPivot"];
-const MAVERICK_SPIN_WHEEL_NAMES: readonly string[] = ["WheelFL", "WheelFR", "WheelRL", "WheelRR"];
+const VEHICLE_STEER_PIVOT_NAMES: readonly string[] = ["WheelFLPivot", "WheelFRPivot"];
+const VEHICLE_SPIN_WHEEL_NAMES: readonly string[] = ["WheelFL", "WheelFR", "WheelRL", "WheelRR"];
+
+export interface ToxicRigDiagnostics {
+  readonly vehicleKind: VehicleKind;
+  readonly boundSteerPivots: number;
+  readonly boundSpinWheels: number;
+  readonly wheelSpinRad: number;
+  readonly wheelSteerRad: number;
+  readonly activeSkinnedZombies: number;
+  readonly playingZombieClips: readonly string[];
+  readonly activeSkinnedBots: number;
+  readonly playingBotClips: readonly string[];
+  readonly bossHasRig: boolean;
+  readonly bossClip: string;
+}
+
+interface VehicleWheelRig {
+  readonly steerPivots: TransformNode[];
+  readonly spinNodes: TransformNode[];
+}
+
+type SkeletalClipName = "Idle" | "Walk" | "Attack";
+type ActiveSkeletalClip = "none" | "idle" | "walk" | "attack";
+
+interface SkeletalAnimState {
+  readonly hasSkeletalRig: boolean;
+  readonly animIdle: AnimationGroup | null;
+  readonly animWalk: AnimationGroup | null;
+  readonly animAttack: AnimationGroup | null;
+  activeAnim: ActiveSkeletalClip;
+  animPhaseSeeded: boolean;
+}
+
+function findAnimationGroup(
+  groups: readonly AnimationGroup[],
+  clipName: SkeletalClipName,
+): AnimationGroup | null {
+  const suffix = `_${clipName}`;
+  return (
+    groups.find(
+      (g) => g.name === clipName || g.name.endsWith(suffix) || g.name.endsWith(` ${clipName}`),
+    ) ?? null
+  );
+}
+
+function createEmptySkeletalAnimState(): SkeletalAnimState {
+  return {
+    hasSkeletalRig: false,
+    animIdle: null,
+    animWalk: null,
+    animAttack: null,
+    activeAnim: "none",
+    animPhaseSeeded: false,
+  };
+}
+
+const SKELETAL_CLIP_BLENDING_SPEED = 0.14;
+
+function initSkeletalAnimState(inst: ModelInstance): SkeletalAnimState {
+  // Immediately stop any auto-started glTF AnimationGroups so pooled/hidden slots burn 0 CPU
+  for (let i = 0; i < inst.animationGroups.length; i += 1) {
+    inst.animationGroups[i]?.stop();
+  }
+  if (inst.skeletons.length === 0 || inst.animationGroups.length === 0) {
+    return createEmptySkeletalAnimState();
+  }
+  for (let i = 0; i < inst.skeletons.length; i += 1) {
+    const skel = inst.skeletons[i];
+    if (skel) {
+      skel.needInitialSkinMatrix = false;
+    }
+  }
+  const childMeshes = inst.root.getChildMeshes(false);
+  for (let i = 0; i < childMeshes.length; i += 1) {
+    const child = childMeshes[i];
+    if (child) {
+      child.computeBonesUsingShaders = true;
+      child.doNotSyncBoundingInfo = true;
+    }
+  }
+  const animIdle = findAnimationGroup(inst.animationGroups, "Idle");
+  const animWalk = findAnimationGroup(inst.animationGroups, "Walk");
+  const animAttack = findAnimationGroup(inst.animationGroups, "Attack");
+  if (animIdle) {
+    animIdle.enableBlending = false;
+    animIdle.blendingSpeed = SKELETAL_CLIP_BLENDING_SPEED;
+  }
+  if (animWalk) {
+    animWalk.enableBlending = false;
+    animWalk.blendingSpeed = SKELETAL_CLIP_BLENDING_SPEED;
+  }
+  if (animAttack) {
+    animAttack.enableBlending = false;
+    animAttack.blendingSpeed = SKELETAL_CLIP_BLENDING_SPEED;
+  }
+  return {
+    hasSkeletalRig: animIdle !== null || animWalk !== null || animAttack !== null,
+    animIdle,
+    animWalk,
+    animAttack,
+    activeAnim: "none",
+    animPhaseSeeded: false,
+  };
+}
+
+function stopSkeletalAnim(rig: SkeletalAnimState): void {
+  if (!rig.hasSkeletalRig) {
+    return;
+  }
+  if (rig.activeAnim !== "none") {
+    rig.animIdle?.stop();
+    rig.animWalk?.stop();
+    rig.animAttack?.stop();
+    rig.activeAnim = "none";
+  }
+  rig.animPhaseSeeded = false;
+}
+
+function forceStopAllInstanceAnims(inst: ModelInstance | null): void {
+  if (!inst) {
+    return;
+  }
+  for (let i = 0; i < inst.animationGroups.length; i += 1) {
+    inst.animationGroups[i]?.stop();
+  }
+}
+
+function applySkeletalClip(
+  rig: SkeletalAnimState,
+  desired: Exclude<ActiveSkeletalClip, "none">,
+  speedRatio: number,
+  phaseSeedId: number,
+): void {
+  if (!rig.hasSkeletalRig) {
+    return;
+  }
+  let chosenKey: Exclude<ActiveSkeletalClip, "none"> = desired;
+  let chosenClip: AnimationGroup | null =
+    desired === "attack" ? rig.animAttack : desired === "walk" ? rig.animWalk : rig.animIdle;
+  if (!chosenClip) {
+    if (desired === "attack" && rig.animWalk) {
+      chosenKey = "walk";
+      chosenClip = rig.animWalk;
+    } else if (rig.animIdle) {
+      chosenKey = "idle";
+      chosenClip = rig.animIdle;
+    } else if (rig.animWalk) {
+      chosenKey = "walk";
+      chosenClip = rig.animWalk;
+    } else if (rig.animAttack) {
+      chosenKey = "attack";
+      chosenClip = rig.animAttack;
+    }
+  }
+  if (!chosenClip) {
+    stopSkeletalAnim(rig);
+    return;
+  }
+  if (rig.activeAnim !== chosenKey) {
+    const isInitialSnap = rig.activeAnim === "none";
+    if (rig.animIdle && rig.animIdle !== chosenClip) {
+      rig.animIdle.stop();
+    }
+    if (rig.animWalk && rig.animWalk !== chosenClip) {
+      rig.animWalk.stop();
+    }
+    if (rig.animAttack && rig.animAttack !== chosenClip) {
+      rig.animAttack.stop();
+    }
+    // Snap cleanly onto the posed clip frame on first activation (spawn / pool acquire / resume)
+    // so Babylon never blends out of the static rest A-pose; use smooth crossfade on live clip switches.
+    chosenClip.enableBlending = !isInitialSnap;
+    chosenClip.blendingSpeed = SKELETAL_CLIP_BLENDING_SPEED;
+    chosenClip.start(true, speedRatio);
+    if (!rig.animPhaseSeeded && (chosenKey === "idle" || chosenKey === "walk")) {
+      const span = chosenClip.to - chosenClip.from;
+      const startFrame =
+        Number.isFinite(span) && span > 0
+          ? chosenClip.from + span * ((((phaseSeedId * 0.37) % 1) + 1) % 1)
+          : chosenClip.from;
+      chosenClip.goToFrame(startFrame);
+      rig.animPhaseSeeded = true;
+    } else if (isInitialSnap) {
+      chosenClip.goToFrame(chosenClip.from);
+    }
+    rig.activeAnim = chosenKey;
+  } else if (Math.abs(chosenClip.speedRatio - speedRatio) > 0.02) {
+    chosenClip.speedRatio = speedRatio;
+  }
+}
+
+function skeletalClipLabel(activeAnim: ActiveSkeletalClip): string {
+  switch (activeAnim) {
+    case "idle":
+      return "Idle";
+    case "walk":
+      return "Walk";
+    case "attack":
+      return "Attack";
+    default:
+      return "none";
+  }
+}
 
 export interface ToxicEntitiesRendererOptions {
   readonly deferBuild?: boolean;
@@ -501,17 +709,30 @@ function findModelNode(
 ): TransformNode | null {
   const exactName = `${prefix}_${partName}`;
   const suffix = `_${partName}`;
+  const dotSuffix = `.${partName}`;
   const childNodes = root.getChildTransformNodes(false);
   for (let i = 0; i < childNodes.length; i += 1) {
     const node = childNodes[i];
-    if (node && (node.name === exactName || node.name === partName || node.name.endsWith(suffix))) {
+    if (
+      node &&
+      (node.name === exactName ||
+        node.name === partName ||
+        node.name.endsWith(suffix) ||
+        node.name.endsWith(dotSuffix))
+    ) {
       return node;
     }
   }
   const childMeshes = root.getChildMeshes(false);
   for (let i = 0; i < childMeshes.length; i += 1) {
     const mesh = childMeshes[i];
-    if (mesh && (mesh.name === exactName || mesh.name === partName || mesh.name.endsWith(suffix))) {
+    if (
+      mesh &&
+      (mesh.name === exactName ||
+        mesh.name === partName ||
+        mesh.name.endsWith(suffix) ||
+        mesh.name.endsWith(dotSuffix))
+    ) {
       return mesh;
     }
   }
@@ -547,6 +768,7 @@ interface SquadmateModelBinding {
   readonly legLeft: TransformNode | null;
   readonly legRight: TransformNode | null;
   readonly baseBodyPivotY: number;
+  readonly skeletal: SkeletalAnimState;
   enabled: boolean;
 }
 
@@ -572,6 +794,12 @@ interface SquadmateRig {
   muzzleFlashVisible: boolean;
   muzzleRoll: number;
   lastFireFlashSec: number;
+  prevWalkPhase: number;
+  attackAnimHoldSec: number;
+  walkHoldSec: number;
+  lastPosX: number;
+  lastPosZ: number;
+  posInitialized: boolean;
 }
 
 interface SludgeSeedRig {
@@ -640,6 +868,12 @@ interface ModelZombieSlot {
   readonly stalkerEye: TransformNode | null;
   readonly burnHalo: InstancedMesh;
   readonly roamerVariant: 0 | 1 | 2;
+  readonly skeletal: SkeletalAnimState;
+  prevWalkPhase: number;
+  walkHoldSec: number;
+  lastPosX: number;
+  lastPosZ: number;
+  posInitialized: boolean;
   active: boolean;
   assignedEnemyId: number | null;
   eyesEnabled: boolean;
@@ -1002,14 +1236,23 @@ export class ToxicEntitiesRenderer {
   private maverickFallbackCabMesh: Mesh | null = null;
   private readonly maverickFallbackNodes: TransformNode[] = [];
   private readonly maverickFallbackMaterials: StandardMaterial[] = [];
-  private readonly maverickFallbackWheelSteerPivots: TransformNode[] = [];
-  private readonly maverickFallbackWheelSpinNodes: TransformNode[] = [];
-  private readonly maverickWheelSteerPivots: TransformNode[] = [];
-  private readonly maverickWheelSpinNodes: TransformNode[] = [];
+  private readonly vehicleWheelRigs: Record<VehicleKind, VehicleWheelRig> = {
+    maverick: { steerPivots: [], spinNodes: [] },
+    thunder: { steerPivots: [], spinNodes: [] },
+    ambulance: { steerPivots: [], spinNodes: [] },
+  };
+  private readonly vehicleFallbackWheelRigs: Record<VehicleKind, VehicleWheelRig> = {
+    maverick: { steerPivots: [], spinNodes: [] },
+    thunder: { steerPivots: [], spinNodes: [] },
+    ambulance: { steerPivots: [], spinNodes: [] },
+  };
+  private lastVehicleWheelSpinRad = 0;
+  private lastVehicleWheelSteerRad = 0;
   private maverickInstance: ModelInstance | null = null;
   private maverickUsingModel = false;
   private thunderModelAnchor!: TransformNode;
   private readonly thunderFallbacks: AbstractMesh[] = [];
+  private readonly thunderFallbackNodes: TransformNode[] = [];
   private thunderFallbackCabMesh: Mesh | null = null;
   private readonly thunderFallbackMaterials: StandardMaterial[] = [];
   private thunderFallbackTurretYaw: TransformNode | null = null;
@@ -1038,6 +1281,7 @@ export class ToxicEntitiesRenderer {
   private thunderFlameEmitAccum = 0;
   private ambulanceModelAnchor!: TransformNode;
   private readonly ambulanceFallbacks: AbstractMesh[] = [];
+  private readonly ambulanceFallbackNodes: TransformNode[] = [];
   private ambulanceFallbackCabMesh: Mesh | null = null;
   private readonly ambulanceFallbackMaterials: StandardMaterial[] = [];
   private ambulanceInstance: ModelInstance | null = null;
@@ -1231,6 +1475,12 @@ export class ToxicEntitiesRenderer {
   private bossStunArcsVisible = false;
   private bossInstance: ModelInstance | null = null;
   private bossUsingModel = false;
+  private bossSkeletal: SkeletalAnimState = createEmptySkeletalAnimState();
+  private bossPrevWalkPhase = 0;
+  private bossWalkHoldSec = 0;
+  private bossLastPosX = 0;
+  private bossLastPosZ = 0;
+  private bossPosInitialized = false;
   private bossVisibleCached: boolean | null = null;
 
   // Operator Combat/Repair Drone Rig
@@ -3792,7 +4042,7 @@ export class ToxicEntitiesRenderer {
         steerPivot.parent = this.maverickModelAnchor;
         steerPivot.position.set(spec.sx, 0.52, spec.sz);
         this.maverickFallbackNodes.push(steerPivot);
-        this.maverickFallbackWheelSteerPivots.push(steerPivot);
+        this.vehicleFallbackWheelRigs.maverick.steerPivots.push(steerPivot);
         wheelParent = steerPivot;
         spinNode.position.set(0, 0, 0);
       } else {
@@ -3800,7 +4050,7 @@ export class ToxicEntitiesRenderer {
       }
       spinNode.parent = wheelParent;
       this.maverickFallbackNodes.push(spinNode);
-      this.maverickFallbackWheelSpinNodes.push(spinNode);
+      this.vehicleFallbackWheelRigs.maverick.spinNodes.push(spinNode);
 
       const wheel = CreateCylinder(
         `fb-mav-wheel-${spec.key}`,
@@ -3846,6 +4096,20 @@ export class ToxicEntitiesRenderer {
     thCab.isPickable = false;
     this.thunderFallbackCabMesh = thCab;
     this.thunderFallbacks.push(thHull, thCab);
+    this.buildFallbackVehicleWheels(
+      "thunder",
+      "fb-thunder",
+      this.thunderModelAnchor,
+      thunderSteelMat,
+      this.thunderFallbackNodes,
+      this.thunderFallbacks,
+      [
+        { key: "fl", sx: -0.93, sy: 0.54, sz: 1.65, front: true, width: 0.34, diameter: 1.08 },
+        { key: "fr", sx: 0.93, sy: 0.54, sz: 1.65, front: true, width: 0.34, diameter: 1.08 },
+        { key: "rl", sx: -0.93, sy: 0.54, sz: -1.4, front: false, width: 0.34, diameter: 1.08 },
+        { key: "rr", sx: 0.93, sy: 0.54, sz: -1.4, front: false, width: 0.34, diameter: 1.08 },
+      ],
+    );
 
     const thYaw = new TransformNode("fb-thunder-turret-yaw", scene);
     thYaw.parent = this.thunderModelAnchor;
@@ -4046,6 +4310,25 @@ export class ToxicEntitiesRenderer {
     ambStripe.material = ambCrossMat;
     ambStripe.isPickable = false;
     this.ambulanceFallbacks.push(ambBox, ambCab, ambStripe);
+    const ambWheelMat = this.makeLitMat("fb-ambulance-wheel", "#20242A", {
+      specular: 0.3,
+      maxLights: 4,
+      bucket: this.ambulanceFallbackMaterials,
+    });
+    this.buildFallbackVehicleWheels(
+      "ambulance",
+      "fb-ambulance",
+      this.ambulanceModelAnchor,
+      ambWheelMat,
+      this.ambulanceFallbackNodes,
+      this.ambulanceFallbacks,
+      [
+        { key: "fl", sx: -0.86, sy: 0.56, sz: 2.14, front: true, width: 0.3, diameter: 1.12 },
+        { key: "fr", sx: 0.86, sy: 0.56, sz: 2.14, front: true, width: 0.3, diameter: 1.12 },
+        { key: "rl", sx: -0.88, sy: 0.56, sz: -1.37, front: false, width: 0.54, diameter: 1.12 },
+        { key: "rr", sx: 0.88, sy: 0.56, sz: -1.37, front: false, width: 0.54, diameter: 1.12 },
+      ],
+    );
 
     // Pulsing Ambulance #274 roof strobe flashes (non-billboarded parent anchors + local (0,0,0) billboards, 0 lights!)
     this.ambulanceStrobeRedMat = this.makeEmissiveMat("ambulance-strobe-red-mat", "#FF2030", {
@@ -8337,6 +8620,12 @@ export class ToxicEntitiesRenderer {
         muzzleFlashVisible: false,
         muzzleRoll: i * 1.3,
         lastFireFlashSec: 0,
+        prevWalkPhase: 0,
+        attackAnimHoldSec: 0,
+        walkHoldSec: 0,
+        lastPosX: 0,
+        lastPosZ: 0,
+        posInitialized: false,
       });
     }
   }
@@ -9033,6 +9322,74 @@ export class ToxicEntitiesRenderer {
     materials.length = 0;
   }
 
+  private buildFallbackVehicleWheels(
+    kind: VehicleKind,
+    namePrefix: string,
+    anchor: TransformNode,
+    wheelMat: StandardMaterial,
+    fallbackNodes: TransformNode[],
+    fallbackMeshes: AbstractMesh[],
+    specs: ReadonlyArray<{
+      readonly key: string;
+      readonly sx: number;
+      readonly sy: number;
+      readonly sz: number;
+      readonly front: boolean;
+      readonly width: number;
+      readonly diameter: number;
+    }>,
+  ): void {
+    const wheelRig = this.vehicleFallbackWheelRigs[kind];
+    for (const spec of specs) {
+      let wheelParent: TransformNode = anchor;
+      const spinNode = new TransformNode(`${namePrefix}-wheel-spin-${spec.key}`, this.scene);
+      if (spec.front) {
+        const steerPivot = new TransformNode(`${namePrefix}-wheel-${spec.key}-pivot`, this.scene);
+        steerPivot.parent = anchor;
+        steerPivot.position.set(spec.sx, spec.sy, spec.sz);
+        fallbackNodes.push(steerPivot);
+        wheelRig.steerPivots.push(steerPivot);
+        wheelParent = steerPivot;
+        spinNode.position.set(0, 0, 0);
+      } else {
+        spinNode.position.set(spec.sx, spec.sy, spec.sz);
+      }
+      spinNode.parent = wheelParent;
+      fallbackNodes.push(spinNode);
+      wheelRig.spinNodes.push(spinNode);
+
+      const wheel = CreateCylinder(
+        `${namePrefix}-wheel-${spec.key}`,
+        { height: spec.width, diameter: spec.diameter, tessellation: 10 },
+        this.scene,
+      );
+      wheel.parent = spinNode;
+      wheel.rotation.z = Math.PI * 0.5;
+      wheel.position.set(0, 0, 0);
+      wheel.material = wheelMat;
+      wheel.isPickable = false;
+      fallbackMeshes.push(wheel);
+    }
+  }
+
+  private bindVehicleWheels(kind: VehicleKind, root: TransformNode, prefix: string): void {
+    const rig = this.vehicleWheelRigs[kind];
+    rig.steerPivots.length = 0;
+    for (const pivotName of VEHICLE_STEER_PIVOT_NAMES) {
+      const pivot = detachQuaternion(findModelNode(root, prefix, pivotName));
+      if (pivot) {
+        rig.steerPivots.push(pivot);
+      }
+    }
+    rig.spinNodes.length = 0;
+    for (const wheelName of VEHICLE_SPIN_WHEEL_NAMES) {
+      const wheel = detachQuaternion(findModelNode(root, prefix, wheelName));
+      if (wheel) {
+        rig.spinNodes.push(wheel);
+      }
+    }
+  }
+
   rebuildHeroModels(): void {
     if (this.disposed || !this.initialized) {
       return;
@@ -9051,20 +9408,7 @@ export class ToxicEntitiesRenderer {
         this.maverickInstance = inst;
         this.maverickUsingModel = true;
 
-        this.maverickWheelSteerPivots.length = 0;
-        for (const pivotName of MAVERICK_STEER_PIVOT_NAMES) {
-          const pivot = detachQuaternion(findModelNode(inst.root, "glb-maverick", pivotName));
-          if (pivot) {
-            this.maverickWheelSteerPivots.push(pivot);
-          }
-        }
-        this.maverickWheelSpinNodes.length = 0;
-        for (const wheelName of MAVERICK_SPIN_WHEEL_NAMES) {
-          const wheel = detachQuaternion(findModelNode(inst.root, "glb-maverick", wheelName));
-          if (wheel) {
-            this.maverickWheelSpinNodes.push(wheel);
-          }
-        }
+        this.bindVehicleWheels("maverick", inst.root, "glb-maverick");
 
         this.unregisterMeshListShadowCasters(this.maverickFallbacks);
         for (const fb of this.maverickFallbacks) fb.dispose();
@@ -9072,14 +9416,14 @@ export class ToxicEntitiesRenderer {
         this.maverickFallbackCabMesh = null;
         for (const node of this.maverickFallbackNodes) node.dispose();
         this.maverickFallbackNodes.length = 0;
-        this.maverickFallbackWheelSteerPivots.length = 0;
-        this.maverickFallbackWheelSpinNodes.length = 0;
+        this.vehicleFallbackWheelRigs.maverick.steerPivots.length = 0;
+        this.vehicleFallbackWheelRigs.maverick.spinNodes.length = 0;
         this.disposeFallbackMaterials(this.maverickFallbackMaterials);
         this.registerHeroShadowCasters(inst.root, true);
       }
     }
 
-    // 1b. Thunder Lime Flamethrower Pickup (vehicle-thunder.glb; bind TurretYaw, TurretPitch, FlamerNozzle)
+    // 1b. Thunder Lime Flamethrower Pickup (vehicle-thunder.glb; bind wheels + TurretYaw, TurretPitch, FlamerNozzle)
     if (!this.thunderUsingModel && this.catalog.isLoaded("vehicle-thunder")) {
       const prefix = "glb-vehicle-thunder";
       const inst = this.catalog.instantiate("vehicle-thunder", {
@@ -9092,6 +9436,7 @@ export class ToxicEntitiesRenderer {
         inst.root.rotation.set(0, 0, 0);
         this.thunderInstance = inst;
         this.thunderUsingModel = true;
+        this.bindVehicleWheels("thunder", inst.root, prefix);
         this.thunderModelTurretYaw = detachQuaternion(
           findModelNode(inst.root, prefix, "TurretYaw"),
         );
@@ -9104,12 +9449,16 @@ export class ToxicEntitiesRenderer {
         for (const fb of this.thunderFallbacks) fb.dispose();
         this.thunderFallbacks.length = 0;
         this.thunderFallbackCabMesh = null;
+        for (const node of this.thunderFallbackNodes) node.dispose();
+        this.thunderFallbackNodes.length = 0;
+        this.vehicleFallbackWheelRigs.thunder.steerPivots.length = 0;
+        this.vehicleFallbackWheelRigs.thunder.spinNodes.length = 0;
         this.disposeFallbackMaterials(this.thunderFallbackMaterials);
         this.registerHeroShadowCasters(inst.root, true);
       }
     }
 
-    // 1c. Ambulance #274 Rescue Box Truck (vehicle-ambulance.glb; bind StrobeBar)
+    // 1c. Ambulance #274 Rescue Box Truck (vehicle-ambulance.glb; bind wheels + StrobeBar)
     if (!this.ambulanceUsingModel && this.catalog.isLoaded("vehicle-ambulance")) {
       const prefix = "glb-vehicle-ambulance";
       const inst = this.catalog.instantiate("vehicle-ambulance", {
@@ -9122,6 +9471,7 @@ export class ToxicEntitiesRenderer {
         inst.root.rotation.set(0, 0, 0);
         this.ambulanceInstance = inst;
         this.ambulanceUsingModel = true;
+        this.bindVehicleWheels("ambulance", inst.root, prefix);
         this.ambulanceStrobeNode = findModelNode(inst.root, prefix, "StrobeBar");
         if (this.ambulanceStrobeNode instanceof AbstractMesh) {
           includeMeshInGlow(this.scene, this.ambulanceStrobeNode);
@@ -9131,6 +9481,10 @@ export class ToxicEntitiesRenderer {
         for (const fb of this.ambulanceFallbacks) fb.dispose();
         this.ambulanceFallbacks.length = 0;
         this.ambulanceFallbackCabMesh = null;
+        for (const node of this.ambulanceFallbackNodes) node.dispose();
+        this.ambulanceFallbackNodes.length = 0;
+        this.vehicleFallbackWheelRigs.ambulance.steerPivots.length = 0;
+        this.vehicleFallbackWheelRigs.ambulance.spinNodes.length = 0;
         this.disposeFallbackMaterials(this.ambulanceFallbackMaterials);
         this.registerHeroShadowCasters(inst.root, true);
       }
@@ -9148,6 +9502,12 @@ export class ToxicEntitiesRenderer {
         inst.root.rotation.set(0, 0, 0);
         this.bossInstance = inst;
         this.bossUsingModel = true;
+        this.bossSkeletal = initSkeletalAnimState(inst);
+        this.bossPrevWalkPhase = 0;
+        this.bossWalkHoldSec = 0;
+        this.bossLastPosX = 0;
+        this.bossLastPosZ = 0;
+        this.bossPosInitialized = false;
         this.unregisterMeshListShadowCasters(this.bossFallbacks);
         for (const fb of this.bossFallbacks) fb.dispose();
         this.bossFallbacks.length = 0;
@@ -9388,12 +9748,26 @@ export class ToxicEntitiesRenderer {
       inst.root.rotation.set(0, 0, 0);
       inst.root.setEnabled(false);
 
-      const bodyPivot = detachQuaternion(findModelNode(inst.root, prefix, "BodyPivot"));
-      const head = detachQuaternion(findModelNode(inst.root, prefix, "Head"));
-      const armLeft = detachQuaternion(findModelNode(inst.root, prefix, "ArmL"));
-      const armRight = detachQuaternion(findModelNode(inst.root, prefix, "ArmR"));
-      const legLeft = detachQuaternion(findModelNode(inst.root, prefix, "LegL"));
-      const legRight = detachQuaternion(findModelNode(inst.root, prefix, "LegR"));
+      const skeletal = initSkeletalAnimState(inst);
+      // NEVER strip rotationQuaternion on skinned meshes, armature nodes, or bones!
+      const bodyPivot = skeletal.hasSkeletalRig
+        ? null
+        : detachQuaternion(findModelNode(inst.root, prefix, "BodyPivot"));
+      const head = skeletal.hasSkeletalRig
+        ? null
+        : detachQuaternion(findModelNode(inst.root, prefix, "Head"));
+      const armLeft = skeletal.hasSkeletalRig
+        ? null
+        : detachQuaternion(findModelNode(inst.root, prefix, "ArmL"));
+      const armRight = skeletal.hasSkeletalRig
+        ? null
+        : detachQuaternion(findModelNode(inst.root, prefix, "ArmR"));
+      const legLeft = skeletal.hasSkeletalRig
+        ? null
+        : detachQuaternion(findModelNode(inst.root, prefix, "LegL"));
+      const legRight = skeletal.hasSkeletalRig
+        ? null
+        : detachQuaternion(findModelNode(inst.root, prefix, "LegR"));
 
       for (const child of inst.root.getChildMeshes(false)) {
         const matName = child.material?.name ?? "";
@@ -9414,6 +9788,7 @@ export class ToxicEntitiesRenderer {
         legLeft,
         legRight,
         baseBodyPivotY: bodyPivot ? bodyPivot.position.y : 0.88,
+        skeletal,
         enabled: false,
       });
     }
@@ -9463,13 +9838,19 @@ export class ToxicEntitiesRenderer {
       inst.root.parent = this.entitiesRoot;
       inst.root.setEnabled(false);
 
+      const skeletal = initSkeletalAnimState(inst);
       const roamerVariant = (i % 3) as 0 | 1 | 2;
-      if (kind === "roamer" && roamerTemplateBySource) {
+      if (kind === "roamer" && roamerTemplateBySource && !skeletal.hasSkeletalRig) {
         this.applyRoamerClothVariant(inst.root, prefix, roamerVariant, roamerTemplateBySource);
       }
 
-      const bodyPivot = detachQuaternion(findModelNode(inst.root, prefix, "BodyPivot"));
-      const head = detachQuaternion(findModelNode(inst.root, prefix, "Head"));
+      // NEVER strip rotationQuaternion on skinned meshes, armature nodes, or bones!
+      const bodyPivot = skeletal.hasSkeletalRig
+        ? null
+        : detachQuaternion(findModelNode(inst.root, prefix, "BodyPivot"));
+      const head = skeletal.hasSkeletalRig
+        ? null
+        : detachQuaternion(findModelNode(inst.root, prefix, "Head"));
       const crystalCrown =
         kind === "goon" ? findModelNode(inst.root, prefix, "CrystalCrown") : null;
       const eyeLeft = findModelNode(inst.root, prefix, "EyeL");
@@ -9480,10 +9861,18 @@ export class ToxicEntitiesRenderer {
           : kind === "snare"
             ? findModelNode(inst.root, prefix, "SnareEyes")
             : null;
-      const armLeft = detachQuaternion(findModelNode(inst.root, prefix, "ArmL"));
-      const armRight = detachQuaternion(findModelNode(inst.root, prefix, "ArmR"));
-      const legLeft = detachQuaternion(findModelNode(inst.root, prefix, "LegL"));
-      const legRight = detachQuaternion(findModelNode(inst.root, prefix, "LegR"));
+      const armLeft = skeletal.hasSkeletalRig
+        ? null
+        : detachQuaternion(findModelNode(inst.root, prefix, "ArmL"));
+      const armRight = skeletal.hasSkeletalRig
+        ? null
+        : detachQuaternion(findModelNode(inst.root, prefix, "ArmR"));
+      const legLeft = skeletal.hasSkeletalRig
+        ? null
+        : detachQuaternion(findModelNode(inst.root, prefix, "LegL"));
+      const legRight = skeletal.hasSkeletalRig
+        ? null
+        : detachQuaternion(findModelNode(inst.root, prefix, "LegR"));
       const nukerSac = kind === "nuker" ? findModelNode(inst.root, prefix, "NukerSac") : null;
       const spitterSac = kind === "spitter" ? findModelNode(inst.root, prefix, "SpitterSac") : null;
       const skunkTank = kind === "skunk" ? findModelNode(inst.root, prefix, "SkunkTank") : null;
@@ -9516,6 +9905,12 @@ export class ToxicEntitiesRenderer {
         stalkerEye,
         burnHalo,
         roamerVariant,
+        skeletal,
+        prevWalkPhase: 0,
+        walkHoldSec: 0,
+        lastPosX: 0,
+        lastPosZ: 0,
+        posInitialized: false,
         active: false,
         assignedEnemyId: null,
         eyesEnabled: true,
@@ -11247,11 +11642,35 @@ export class ToxicEntitiesRenderer {
         for (const slot of this.zombieModelPools[kind]) {
           slot.assignedEnemyId = null;
           slot.settledEnemyId = null;
+          slot.prevWalkPhase = 0;
+          slot.walkHoldSec = 0;
+          slot.lastPosX = 0;
+          slot.lastPosZ = 0;
+          slot.posInitialized = false;
+          slot.root.scaling.setAll(1);
+          stopSkeletalAnim(slot.skeletal);
           if (slot.active) {
             slot.active = false;
             slot.root.setEnabled(false);
           }
         }
+      }
+      stopSkeletalAnim(this.bossSkeletal);
+      this.bossPrevWalkPhase = 0;
+      this.bossWalkHoldSec = 0;
+      this.bossLastPosX = 0;
+      this.bossLastPosZ = 0;
+      this.bossPosInitialized = false;
+      for (const rig of this.squadmateRigs) {
+        rig.prevWalkPhase = 0;
+        rig.attackAnimHoldSec = 0;
+        rig.walkHoldSec = 0;
+        rig.lastPosX = 0;
+        rig.lastPosZ = 0;
+        rig.posInitialized = false;
+      }
+      for (const binding of this.commandoModelBindings.values()) {
+        stopSkeletalAnim(binding.skeletal);
       }
       this.clearThinPool(this.contactShadowBatchMesh);
       this.contactShadowActiveCount = 0;
@@ -11367,8 +11786,8 @@ export class ToxicEntitiesRenderer {
 
     this.contactShadowCursor = 0;
     this.syncMaverick(sim, safeDt, t);
-    this.syncEnemiesAndBoss(sim, t);
-    this.syncSquadmates(sim, t);
+    this.syncEnemiesAndBoss(sim, safeDt, t);
+    this.syncSquadmates(sim, safeDt, t);
     this.flushContactShadows();
     this.syncSludgeSeed(sim, t);
     this.syncTacticalPing(sim, t);
@@ -11457,34 +11876,32 @@ export class ToxicEntitiesRenderer {
       }
     }
 
-    // 4x4 wheel roll & front axle steering (glTF __root__ X-reflection negates .glb steer yaw; R_x roll sign is unchanged)
+    // 4x4 wheel roll & front axle steering across ALL 3 vehicles (Maverick, Thunder, Ambulance):
+    // glTF __root__ X-reflection negates .glb steer yaw; R_x roll sign is unchanged (+spinRad rolls forward)
     const spinRad = v.wheelSpin * 1.32;
     const steerRad = v.steerAngle;
-    if (this.maverickUsingModel) {
-      for (let i = 0; i < this.maverickWheelSteerPivots.length; i += 1) {
-        const pivot = this.maverickWheelSteerPivots[i];
-        if (pivot) {
-          pivot.rotation.y = -steerRad;
-        }
+    this.lastVehicleWheelSpinRad = spinRad;
+    this.lastVehicleWheelSteerRad = steerRad;
+    const vehicleUsingModel =
+      vehKind === "thunder"
+        ? this.thunderUsingModel
+        : vehKind === "ambulance"
+          ? this.ambulanceUsingModel
+          : this.maverickUsingModel;
+    const activeWheelRig = vehicleUsingModel
+      ? this.vehicleWheelRigs[vehKind]
+      : this.vehicleFallbackWheelRigs[vehKind];
+    const appliedSteerRad = vehicleUsingModel ? -steerRad : steerRad;
+    for (let i = 0; i < activeWheelRig.steerPivots.length; i += 1) {
+      const pivot = activeWheelRig.steerPivots[i];
+      if (pivot) {
+        pivot.rotation.y = appliedSteerRad;
       }
-      for (let i = 0; i < this.maverickWheelSpinNodes.length; i += 1) {
-        const wheel = this.maverickWheelSpinNodes[i];
-        if (wheel) {
-          wheel.rotation.x = spinRad;
-        }
-      }
-    } else {
-      for (let i = 0; i < this.maverickFallbackWheelSteerPivots.length; i += 1) {
-        const pivot = this.maverickFallbackWheelSteerPivots[i];
-        if (pivot) {
-          pivot.rotation.y = steerRad;
-        }
-      }
-      for (let i = 0; i < this.maverickFallbackWheelSpinNodes.length; i += 1) {
-        const wheel = this.maverickFallbackWheelSpinNodes[i];
-        if (wheel) {
-          wheel.rotation.x = spinRad;
-        }
+    }
+    for (let i = 0; i < activeWheelRig.spinNodes.length; i += 1) {
+      const wheel = activeWheelRig.spinNodes[i];
+      if (wheel) {
+        wheel.rotation.x = spinRad;
       }
     }
 
@@ -12678,12 +13095,14 @@ export class ToxicEntitiesRenderer {
   private syncModelZombieSlot(
     slot: ModelZombieSlot,
     enemy: EnemySimState,
+    dtSec: number,
     t: number,
     skipLimbAnim = false,
     targetX = 0,
     targetZ = 0,
     veh?: VehicleSimState,
     cullEyes = false,
+    isCombatMode = false,
   ): void {
     if (enemy.kind === "slob-boss") {
       return;
@@ -12791,6 +13210,9 @@ export class ToxicEntitiesRenderer {
     }
 
     if (!enemy.alive) {
+      slot.walkHoldSec = 0;
+      slot.posInitialized = false;
+      stopSkeletalAnim(slot.skeletal);
       if (slot.eyeFlareApplied) {
         slot.eyeFlareApplied = false;
         slot.eyeLeft?.scaling.set(1, 1, 1);
@@ -12964,10 +13386,11 @@ export class ToxicEntitiesRenderer {
         ? -0.1 * goonRecRemain
         : 0;
 
-    const gaitBobY = isEmerging
-      ? 0
-      : Math.abs(Math.sin(enemy.walkPhase)) *
-        (kind === "sprinter" ? 0.08 : kind === "goon" ? 0.068 : 0.045);
+    const gaitBobY =
+      isEmerging || slot.skeletal.hasSkeletalRig
+        ? 0
+        : Math.abs(Math.sin(enemy.walkPhase)) *
+          (kind === "sprinter" ? 0.08 : kind === "goon" ? 0.068 : 0.045);
     const isClinging = enemy.clingingSlot >= 0 && veh !== undefined;
     const climbP = enemy.climbingProgress > 0 ? Math.min(1, enemy.climbingProgress) : 0;
     const climbArcY = !isClinging && climbP > 0 ? Math.sin(climbP * Math.PI) * 1.15 : 0;
@@ -12993,15 +13416,78 @@ export class ToxicEntitiesRenderer {
       slot.root.rotation.set(0, enemy.yaw, 0);
     }
 
-    if (
+    const animActive =
       !skipLimbAnim ||
       isEmerging ||
       isClinging ||
       climbP > 0 ||
       enemy.attackAnimSec > 0 ||
       goonSlamWindup ||
-      goonSlamRecover
-    ) {
+      goonSlamRecover;
+
+    if (!animActive && !slot.bodyPivot) {
+      slot.root.scaling.setAll(1);
+    }
+
+    if (slot.skeletal.hasSkeletalRig) {
+      const isAttacking =
+        enemy.attackAnimSec > 0 || goonSlamWindup || goonSlamRecover || isClinging;
+      const moveSpeed = Math.hypot(enemy.vx, enemy.vz);
+      const walkPhaseDelta = slot.posInitialized
+        ? Math.abs(enemy.walkPhase - slot.prevWalkPhase)
+        : 0;
+      const movedDist = slot.posInitialized
+        ? Math.hypot(enemy.x - slot.lastPosX, enemy.z - slot.lastPosZ)
+        : 0;
+      const firstActiveSync = !slot.posInitialized;
+      slot.posInitialized = true;
+      slot.lastPosX = enemy.x;
+      slot.lastPosZ = enemy.z;
+      slot.prevWalkPhase = enemy.walkPhase;
+
+      const hasMotion =
+        !isEmerging &&
+        (moveSpeed > 0.08 || walkPhaseDelta > 1e-4 || movedDist > 1e-4 || climbP > 0);
+      if (isEmerging) {
+        slot.walkHoldSec = 0;
+      } else if (hasMotion) {
+        slot.walkHoldSec = WALK_HOLD_HYSTERESIS_SEC;
+      } else if (
+        firstActiveSync &&
+        dtSec === 0 &&
+        !isAttacking &&
+        enemy.walkPhase > 0 &&
+        isCombatMode
+      ) {
+        slot.walkHoldSec = WALK_HOLD_HYSTERESIS_SEC;
+      } else if (dtSec > 0 && slot.walkHoldSec > 0) {
+        slot.walkHoldSec = Math.max(0, slot.walkHoldSec - dtSec);
+      }
+
+      if (!animActive) {
+        stopSkeletalAnim(slot.skeletal);
+      } else {
+        const isMoving = !isEmerging && (hasMotion || slot.walkHoldSec > 0);
+        const walkSpeedRatio =
+          kind === "sprinter"
+            ? 1.55
+            : kind === "stalker" || kind === "snare"
+              ? 1.25
+              : kind === "goon" || kind === "nuker"
+                ? 0.9
+                : 1.05;
+        if (isAttacking) {
+          const atkSpeed = kind === "sprinter" ? 1.25 : kind === "goon" ? 0.95 : 1.1;
+          applySkeletalClip(slot.skeletal, "attack", atkSpeed, enemy.id);
+        } else if (isMoving) {
+          applySkeletalClip(slot.skeletal, "walk", walkSpeedRatio, enemy.id);
+        } else {
+          applySkeletalClip(slot.skeletal, "idle", 1.0, enemy.id);
+        }
+      }
+    }
+
+    if (animActive) {
       const swing = Math.sin(enemy.walkPhase);
       const bob = Math.abs(Math.cos(enemy.walkPhase));
       const armSwingAmp =
@@ -13108,6 +13594,20 @@ export class ToxicEntitiesRenderer {
         );
         // Directional hit stagger replaces uniform 1.09 balloon scaling
         slot.bodyPivot.scaling.set(1, 1, 1);
+      } else if (slot.skeletal.hasSkeletalRig) {
+        // Skeletally animated zombie: bone animations drive stride/attack; keep only emerge, climb & hit stagger on root
+        if (!isClinging) {
+          slot.root.rotation.set(
+            emergePitch * 0.5 + climbPitch * 0.6 + stagPitch * 0.7,
+            enemy.yaw - stagYaw * 0.45,
+            -(emergeRoll * 0.5 - stagYaw * 0.3),
+          );
+        }
+        if (enemy.hitFlashSec > 0) {
+          slot.root.scaling.set(1.025, 0.975, 1.025);
+        } else {
+          slot.root.scaling.set(1, 1, 1);
+        }
       } else {
         // Single-mesh organic Hunyuan3D locomotion: smooth full-body gait lean, sway, attack lunge & hit stagger
         if (!isClinging) {
@@ -13247,6 +13747,13 @@ export class ToxicEntitiesRenderer {
       if (slot && slot.assignedEnemyId === null) {
         slot.assignedEnemyId = enemy.id;
         slot.settledEnemyId = null;
+        slot.prevWalkPhase = enemy.walkPhase;
+        slot.walkHoldSec = 0;
+        slot.lastPosX = enemy.x;
+        slot.lastPosZ = enemy.z;
+        slot.posInitialized = false;
+        slot.root.scaling.setAll(1);
+        stopSkeletalAnim(slot.skeletal);
         this.enemyIdToModelSlot.set(enemy.id, { kind, slot });
         return slot;
       }
@@ -13265,6 +13772,13 @@ export class ToxicEntitiesRenderer {
           this.corpseShadowCache.delete(evictedId);
           slot.assignedEnemyId = enemy.id;
           slot.settledEnemyId = null;
+          slot.prevWalkPhase = enemy.walkPhase;
+          slot.walkHoldSec = 0;
+          slot.lastPosX = enemy.x;
+          slot.lastPosZ = enemy.z;
+          slot.posInitialized = false;
+          slot.root.scaling.setAll(1);
+          stopSkeletalAnim(slot.skeletal);
           this.enemyIdToModelSlot.set(enemy.id, { kind, slot });
           return slot;
         }
@@ -13274,7 +13788,8 @@ export class ToxicEntitiesRenderer {
     return null;
   }
 
-  private syncEnemiesAndBoss(sim: EntitiesSimState, t: number): void {
+  private syncEnemiesAndBoss(sim: EntitiesSimState, dtSec: number, t: number): void {
+    const isCombatMode = sim.mode === "playing";
     let zombieIdx = 0;
     let goonSlamRingIdx = 0;
     let goonHazeCount = 0;
@@ -13436,6 +13951,13 @@ export class ToxicEntitiesRenderer {
           const slot = entry.slot;
           slot.assignedEnemyId = null;
           slot.settledEnemyId = null;
+          slot.prevWalkPhase = 0;
+          slot.walkHoldSec = 0;
+          slot.lastPosX = 0;
+          slot.lastPosZ = 0;
+          slot.posInitialized = false;
+          slot.root.scaling.setAll(1);
+          stopSkeletalAnim(slot.skeletal);
           if (slot.active) {
             slot.active = false;
             slot.root.setEnabled(false);
@@ -13447,6 +13969,7 @@ export class ToxicEntitiesRenderer {
     }
 
     // Pass 1: Prioritize alive enemies & Slob Boss
+    let activeSkinnedZombieTicks = 0;
     for (let i = 0; i < sim.enemies.length; i += 1) {
       const enemy = sim.enemies[i];
       if (!enemy || !enemy.alive) {
@@ -13611,9 +14134,69 @@ export class ToxicEntitiesRenderer {
         }
 
         const flinchScale = enemy.hitFlashSec > 0 ? 1.04 : 1.0;
-        this.bossBodyPivot.position.y = pivotY;
-        this.bossBodyPivot.rotation.set(pivotPitch, 0, pivotRoll);
-        this.bossBodyPivot.scaling.set(flinchScale, flinchScale, flinchScale);
+        if (this.bossSkeletal.hasSkeletalRig) {
+          // Skeletal boss animation drives leg stride & club smash; zero rigid vertical bobbing!
+          const bossAttacking =
+            atkKind === "slam-windup" ||
+            atkKind === "slam-recover" ||
+            atkKind === "artillery-windup" ||
+            atkKind === "artillery-recover" ||
+            enemy.attackAnimSec > 0 ||
+            enemy.attackCooldownSec > 1.05;
+          const bossSpeed = Math.hypot(enemy.vx, enemy.vz);
+          const bossPhaseDelta = this.bossPosInitialized
+            ? Math.abs(enemy.walkPhase - this.bossPrevWalkPhase)
+            : 0;
+          const bossMovedDist = this.bossPosInitialized
+            ? Math.hypot(enemy.x - this.bossLastPosX, enemy.z - this.bossLastPosZ)
+            : 0;
+          const bossFirstSync = !this.bossPosInitialized;
+          this.bossPosInitialized = true;
+          this.bossPrevWalkPhase = enemy.walkPhase;
+          this.bossLastPosX = enemy.x;
+          this.bossLastPosZ = enemy.z;
+
+          const bossCanWalk = atkKind === "charge-rush" || (atkKind === "none" && !bossEmerging);
+          const bossHasMotion =
+            atkKind === "charge-rush" ||
+            (bossCanWalk && (bossSpeed > 0.08 || bossPhaseDelta > 1e-4 || bossMovedDist > 1e-4));
+          if (!bossCanWalk) {
+            this.bossWalkHoldSec = 0;
+          } else if (bossHasMotion) {
+            this.bossWalkHoldSec = WALK_HOLD_HYSTERESIS_SEC;
+          } else if (
+            bossFirstSync &&
+            dtSec === 0 &&
+            !bossAttacking &&
+            enemy.walkPhase > 0 &&
+            isCombatMode
+          ) {
+            this.bossWalkHoldSec = WALK_HOLD_HYSTERESIS_SEC;
+          } else if (dtSec > 0 && this.bossWalkHoldSec > 0) {
+            this.bossWalkHoldSec = Math.max(0, this.bossWalkHoldSec - dtSec);
+          }
+
+          const bossWalking = bossCanWalk && (bossHasMotion || this.bossWalkHoldSec > 0);
+          if (bossAttacking) {
+            const atkRatio = atkKind === "slam-recover" ? 1.2 : 1.0;
+            applySkeletalClip(this.bossSkeletal, "attack", atkRatio, enemy.id);
+          } else if (bossWalking) {
+            const walkRatio = atkKind === "charge-rush" ? 1.45 : 0.95;
+            applySkeletalClip(this.bossSkeletal, "walk", walkRatio, enemy.id);
+          } else {
+            applySkeletalClip(this.bossSkeletal, "idle", 1.0, enemy.id);
+          }
+          this.bossBodyPivot.position.y = 0;
+          const skeletalPitch =
+            atkKind === "charge-rush" ? 0.16 : atkKind === "charge-stun" ? 0.18 : 0;
+          const skeletalRoll = atkKind === "charge-stun" ? Math.sin(t * 4.6) * 0.08 : 0;
+          this.bossBodyPivot.rotation.set(skeletalPitch, 0, skeletalRoll);
+          this.bossBodyPivot.scaling.set(flinchScale, flinchScale, flinchScale);
+        } else {
+          this.bossBodyPivot.position.y = pivotY;
+          this.bossBodyPivot.rotation.set(pivotPitch, 0, pivotRoll);
+          this.bossBodyPivot.scaling.set(flinchScale, flinchScale, flinchScale);
+        }
 
         // Subtle inner crimson pustule shimmer (keeps Blender multi-berry ruby cluster geometry crisp)
         const stunned = atkKind === "charge-stun";
@@ -13866,15 +14449,26 @@ export class ToxicEntitiesRenderer {
                 }
               }
             }
+            if (slot.skeletal.hasSkeletalRig) {
+              if (!skipLimbAnim) {
+                if (activeSkinnedZombieTicks >= MAX_ACTIVE_SKINNED_ZOMBIES) {
+                  skipLimbAnim = true;
+                } else {
+                  activeSkinnedZombieTicks += 1;
+                }
+              }
+            }
             this.syncModelZombieSlot(
               slot,
               enemy,
+              dtSec,
               t,
               skipLimbAnim,
               targetX,
               targetZ,
               sim.vehicle,
               cDistSq > zombieEyeCullDistSq,
+              isCombatMode,
             );
             const emergeScale =
               enemy.emergeSec > 0 && enemy.emergeDurationSec > 0.01
@@ -13974,12 +14568,14 @@ export class ToxicEntitiesRenderer {
               this.syncModelZombieSlot(
                 slot,
                 enemy,
+                dtSec,
                 t,
                 false,
                 targetX,
                 targetZ,
                 sim.vehicle,
                 cDistSq > zombieEyeCullDistSq,
+                isCombatMode,
               );
               if (enemy.ragdollSec >= CORPSE_SINK_SEC) {
                 this.placeContactShadow(
@@ -14128,6 +14724,14 @@ export class ToxicEntitiesRenderer {
     if (this.bossVisibleCached !== bossVisible) {
       this.bossVisibleCached = bossVisible;
       this.bossRoot.setEnabled(bossVisible);
+    }
+    if (!bossVisible) {
+      stopSkeletalAnim(this.bossSkeletal);
+      this.bossPrevWalkPhase = 0;
+      this.bossWalkHoldSec = 0;
+      this.bossLastPosX = 0;
+      this.bossLastPosZ = 0;
+      this.bossPosInitialized = false;
     }
     if (this.bossSlamRingMesh.isEnabled() !== bossSlamRingOn) {
       this.bossSlamRingMesh.setEnabled(bossSlamRingOn);
@@ -14824,7 +15428,7 @@ export class ToxicEntitiesRenderer {
     }
   }
 
-  private syncSquadmates(sim: EntitiesSimState, t: number): void {
+  private syncSquadmates(sim: EntitiesSimState, dtSec: number, t: number): void {
     const showSquad = sim.mode === "playing" && sim.squadmates.length > 0;
     this.usedCommandoScratch.clear();
 
@@ -14851,6 +15455,36 @@ export class ToxicEntitiesRenderer {
         rig.root.setEnabled(true);
       }
 
+      const binding = this.commandoModelBindings.get(mate.modelId);
+      const usingModel = binding !== undefined;
+      const hasSkeletalRig = binding?.skeletal.hasSkeletalRig === true;
+
+      const isReviving = !mate.downed && mate.revivingTarget !== "none";
+      const canWalk = !mate.downed && !mate.inVehicle && !isReviving;
+      const walkPhaseDelta = rig.posInitialized ? Math.abs(mate.walkPhase - rig.prevWalkPhase) : 0;
+      const movedDist = rig.posInitialized
+        ? Math.hypot(mate.x - rig.lastPosX, mate.z - rig.lastPosZ)
+        : 0;
+      rig.posInitialized = true;
+      rig.prevWalkPhase = mate.walkPhase;
+      rig.lastPosX = mate.x;
+      rig.lastPosZ = mate.z;
+
+      const botHasMotion = canWalk && (walkPhaseDelta > 1e-4 || movedDist > 1e-4);
+      if (!canWalk) {
+        rig.walkHoldSec = 0;
+      } else if (botHasMotion) {
+        rig.walkHoldSec = WALK_HOLD_HYSTERESIS_SEC;
+      } else if (dtSec > 0 && rig.walkHoldSec > 0) {
+        rig.walkHoldSec = Math.max(0, rig.walkHoldSec - dtSec);
+      }
+
+      if (!mate.downed && mate.fireFlashSec > 0) {
+        rig.attackAnimHoldSec = 0.35;
+      } else if (dtSec > 0 && rig.attackAnimHoldSec > 0) {
+        rig.attackAnimHoldSec = Math.max(0, rig.attackAnimHoldSec - dtSec);
+      }
+
       // Position either seated/riding inside the Maverick or moving on foot across Sludge Valley
       let worldX = mate.x;
       let worldY = mate.y;
@@ -14868,7 +15502,8 @@ export class ToxicEntitiesRenderer {
           worldYaw = v.yaw;
         }
       } else {
-        const gaitBob = mate.downed ? 0 : Math.abs(Math.sin(mate.walkPhase)) * 0.045;
+        const gaitBob =
+          mate.downed || hasSkeletalRig ? 0 : Math.abs(Math.sin(mate.walkPhase)) * 0.045;
         worldY = mate.y + gaitBob;
         this.placeContactShadow(worldX, worldZ, mate.downed ? 1.48 : 1.28, 0.032);
       }
@@ -14878,8 +15513,6 @@ export class ToxicEntitiesRenderer {
 
       // Attach matching commando-*.glb binding (or fall back cleanly to procedural commando rig)
       const downedSinkY = mate.downed ? -0.64 : 0;
-      const binding = this.commandoModelBindings.get(mate.modelId);
-      const usingModel = binding !== undefined;
       if (binding) {
         this.usedCommandoScratch.add(mate.modelId);
         if (binding.root.parent !== rig.root) {
@@ -14909,11 +15542,34 @@ export class ToxicEntitiesRenderer {
       const legR = binding ? binding.legRight : rig.fallbackLegR;
       const basePivotY = binding ? binding.baseBodyPivotY : 0.88;
 
-      const isReviving = !mate.downed && mate.revivingTarget !== "none";
       const isFiring = !mate.downed && mate.fireFlashSec > 0;
       const swing = Math.sin(mate.walkPhase);
 
-      if (mate.downed) {
+      if (binding && hasSkeletalRig) {
+        const botAttacking = !mate.downed && (isFiring || rig.attackAnimHoldSec > 0);
+        const botWalking = canWalk && (botHasMotion || rig.walkHoldSec > 0);
+        if (botAttacking) {
+          applySkeletalClip(binding.skeletal, "attack", 1.15, mate.index + 1);
+        } else if (botWalking) {
+          applySkeletalClip(binding.skeletal, "walk", 1.1, mate.index + 1);
+        } else {
+          applySkeletalClip(binding.skeletal, "idle", 1.0, mate.index + 1);
+        }
+        if (mate.downed) {
+          binding.root.position.y = -0.42;
+          binding.root.rotation.set(0.38, 0, 0.24);
+        } else if (mate.inVehicle) {
+          binding.root.position.y = -0.16;
+          binding.root.rotation.set(0.06, 0, 0);
+        } else if (isReviving) {
+          binding.root.position.y = -0.22;
+          binding.root.rotation.set(0.24, 0, 0);
+        } else {
+          const hitKick = mate.hitFlashSec > 0 ? -0.12 : 0;
+          binding.root.position.y = 0;
+          binding.root.rotation.set(hitKick, 0, 0);
+        }
+      } else if (mate.downed) {
         // Seated wounded collapse grounded cleanly on terrainY (zero floating legs or torso-hip gap)
         if (bodyPivot) {
           bodyPivot.position.y = basePivotY;
@@ -15053,6 +15709,12 @@ export class ToxicEntitiesRenderer {
     for (let i = count; i < this.squadmateRigs.length; i += 1) {
       const rig = this.squadmateRigs[i];
       if (!rig) continue;
+      rig.attackAnimHoldSec = 0;
+      rig.walkHoldSec = 0;
+      rig.prevWalkPhase = 0;
+      rig.lastPosX = 0;
+      rig.lastPosZ = 0;
+      rig.posInitialized = false;
       if (rig.active) {
         rig.active = false;
         rig.root.setEnabled(false);
@@ -15075,11 +15737,75 @@ export class ToxicEntitiesRenderer {
       const modelId = COMMANDO_MODEL_IDS[c];
       if (!modelId) continue;
       const binding = this.commandoModelBindings.get(modelId);
-      if (binding && !this.usedCommandoScratch.has(modelId) && binding.enabled) {
-        binding.enabled = false;
-        binding.root.setEnabled(false);
+      if (binding && !this.usedCommandoScratch.has(modelId)) {
+        stopSkeletalAnim(binding.skeletal);
+        if (binding.enabled) {
+          binding.enabled = false;
+          binding.root.setEnabled(false);
+        }
       }
     }
+  }
+
+  getRigDiagnostics(): ToxicRigDiagnostics {
+    const vehicleKind: VehicleKind = this.activeVehicleKindCached ?? "maverick";
+    const usingModel =
+      vehicleKind === "thunder"
+        ? this.thunderUsingModel
+        : vehicleKind === "ambulance"
+          ? this.ambulanceUsingModel
+          : this.maverickUsingModel;
+    const wheelRig = usingModel
+      ? this.vehicleWheelRigs[vehicleKind]
+      : this.vehicleFallbackWheelRigs[vehicleKind];
+
+    let activeSkinnedZombies = 0;
+    const playingZombieClips: string[] = [];
+    for (let k = 0; k < REGULAR_ZOMBIE_KINDS.length; k += 1) {
+      const kind = REGULAR_ZOMBIE_KINDS[k];
+      if (!kind) continue;
+      const pool = this.zombieModelPools[kind];
+      for (let i = 0; i < pool.length; i += 1) {
+        const slot = pool[i];
+        if (!slot || !slot.active || !slot.skeletal.hasSkeletalRig) {
+          continue;
+        }
+        activeSkinnedZombies += 1;
+        if (slot.skeletal.activeAnim !== "none") {
+          playingZombieClips.push(skeletalClipLabel(slot.skeletal.activeAnim));
+        }
+      }
+    }
+
+    let activeSkinnedBots = 0;
+    const playingBotClips: string[] = [];
+    for (let c = 0; c < COMMANDO_MODEL_IDS.length; c += 1) {
+      const modelId = COMMANDO_MODEL_IDS[c];
+      if (!modelId) continue;
+      const binding = this.commandoModelBindings.get(modelId);
+      if (!binding || !binding.enabled || !binding.skeletal.hasSkeletalRig) {
+        continue;
+      }
+      activeSkinnedBots += 1;
+      if (binding.skeletal.activeAnim !== "none") {
+        playingBotClips.push(skeletalClipLabel(binding.skeletal.activeAnim));
+      }
+    }
+
+    return {
+      vehicleKind,
+      boundSteerPivots: wheelRig.steerPivots.length,
+      boundSpinWheels: wheelRig.spinNodes.length,
+      wheelSpinRad: this.lastVehicleWheelSpinRad,
+      wheelSteerRad: this.lastVehicleWheelSteerRad,
+      activeSkinnedZombies,
+      playingZombieClips,
+      activeSkinnedBots,
+      playingBotClips,
+      bossHasRig: this.bossSkeletal.hasSkeletalRig,
+      bossClip:
+        this.bossVisibleCached === true ? skeletalClipLabel(this.bossSkeletal.activeAnim) : "none",
+    };
   }
 
   private syncSludgeSeed(sim: EntitiesSimState, t: number): void {
@@ -17168,6 +17894,8 @@ export class ToxicEntitiesRenderer {
     }
     this.squadmateRigs.length = 0;
     for (const binding of this.commandoModelBindings.values()) {
+      stopSkeletalAnim(binding.skeletal);
+      forceStopAllInstanceAnims(binding.instance);
       binding.instance.dispose();
     }
     this.commandoModelBindings.clear();
@@ -17239,19 +17967,21 @@ export class ToxicEntitiesRenderer {
 
     this.maverickInstance?.dispose();
     this.maverickInstance = null;
-    this.maverickWheelSteerPivots.length = 0;
-    this.maverickWheelSpinNodes.length = 0;
+    this.vehicleWheelRigs.maverick.steerPivots.length = 0;
+    this.vehicleWheelRigs.maverick.spinNodes.length = 0;
     for (const fb of this.maverickFallbacks) fb.dispose();
     this.maverickFallbacks.length = 0;
     this.maverickFallbackCabMesh = null;
     for (const node of this.maverickFallbackNodes) node.dispose();
     this.maverickFallbackNodes.length = 0;
-    this.maverickFallbackWheelSteerPivots.length = 0;
-    this.maverickFallbackWheelSpinNodes.length = 0;
+    this.vehicleFallbackWheelRigs.maverick.steerPivots.length = 0;
+    this.vehicleFallbackWheelRigs.maverick.spinNodes.length = 0;
     this.disposeFallbackMaterials(this.maverickFallbackMaterials);
 
     this.thunderInstance?.dispose();
     this.thunderInstance = null;
+    this.vehicleWheelRigs.thunder.steerPivots.length = 0;
+    this.vehicleWheelRigs.thunder.spinNodes.length = 0;
     this.thunderModelTurretYaw = null;
     this.thunderModelTurretPitch = null;
     this.thunderModelNozzle = null;
@@ -17260,21 +17990,39 @@ export class ToxicEntitiesRenderer {
     for (const fb of this.thunderFallbacks) fb.dispose();
     this.thunderFallbacks.length = 0;
     this.thunderFallbackCabMesh = null;
+    for (const node of this.thunderFallbackNodes) node.dispose();
+    this.thunderFallbackNodes.length = 0;
+    this.vehicleFallbackWheelRigs.thunder.steerPivots.length = 0;
+    this.vehicleFallbackWheelRigs.thunder.spinNodes.length = 0;
     this.disposeFallbackMaterials(this.thunderFallbackMaterials);
     this.thunderFlamePool.length = 0;
     this.thunderFlameActiveCount = 0;
 
     this.ambulanceInstance?.dispose();
     this.ambulanceInstance = null;
+    this.vehicleWheelRigs.ambulance.steerPivots.length = 0;
+    this.vehicleWheelRigs.ambulance.spinNodes.length = 0;
     this.ambulanceStrobeNode = null;
     for (const fb of this.ambulanceFallbacks) fb.dispose();
     this.ambulanceFallbacks.length = 0;
     this.ambulanceFallbackCabMesh = null;
+    for (const node of this.ambulanceFallbackNodes) node.dispose();
+    this.ambulanceFallbackNodes.length = 0;
+    this.vehicleFallbackWheelRigs.ambulance.steerPivots.length = 0;
+    this.vehicleFallbackWheelRigs.ambulance.spinNodes.length = 0;
     this.disposeFallbackMaterials(this.ambulanceFallbackMaterials);
     this.ambulanceHealRingActive = false;
 
+    stopSkeletalAnim(this.bossSkeletal);
+    forceStopAllInstanceAnims(this.bossInstance);
     this.bossInstance?.dispose();
     this.bossInstance = null;
+    this.bossSkeletal = createEmptySkeletalAnimState();
+    this.bossPrevWalkPhase = 0;
+    this.bossWalkHoldSec = 0;
+    this.bossLastPosX = 0;
+    this.bossLastPosZ = 0;
+    this.bossPosInitialized = false;
     for (const fb of this.bossFallbacks) fb.dispose();
     this.bossFallbacks.length = 0;
     this.disposeFallbackMaterials(this.bossFallbackMaterials);
@@ -17310,6 +18058,8 @@ export class ToxicEntitiesRenderer {
     for (const kind of REGULAR_ZOMBIE_KINDS) {
       const pool = this.zombieModelPools[kind];
       for (const slot of pool) {
+        stopSkeletalAnim(slot.skeletal);
+        forceStopAllInstanceAnims(slot.instance);
         slot.burnHalo.dispose();
         slot.instance.dispose();
       }

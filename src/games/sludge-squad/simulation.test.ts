@@ -5408,4 +5408,110 @@ describe("SludgeSquadSimulation", () => {
     baseWin.triggerVictory();
     expect(extSim.lastEarnedXp - baseWin.lastEarnedXp).toBe(150);
   });
+
+  it("emits flamethrower audio on Thunder turret, mud-slip wheelspin under throttle only, and AR mag-out at 0.34 reload progress", () => {
+    // 1. Thunder emits weapon-fire flamethrower (not turret-fire); Maverick & Ambulance emit turret-fire
+    const vehSim = new SludgeSquadSimulation("operator", 971);
+    vehSim.startMission("operator", "sludge-valley");
+    vehSim.enemies = [];
+    vehSim.selectVehicle("thunder");
+    vehSim.setInVehicle(true);
+    vehSim.setVehiclePose(0, -50, 0, 0);
+    const thunderEvents = stepFrames(vehSim, 6, emptyInput({ fireHeld: true }));
+    expect(thunderEvents.some((e) => e.type === "weapon-fire" && e.weapon === "flamethrower")).toBe(
+      true,
+    );
+    expect(thunderEvents.some((e) => e.type === "turret-fire")).toBe(false);
+
+    vehSim.selectVehicle("ambulance");
+    vehSim.vehicle.turretCooldownSec = 0;
+    const ambEvents = stepFrames(vehSim, 6, emptyInput({ fireHeld: true }));
+    expect(ambEvents.some((e) => e.type === "turret-fire")).toBe(true);
+
+    // 2. Mud-bogged vehicle spins wheels realistically under forward/reverse throttle, and does NOT phantom-spin when parked
+    const mudSim = new SludgeSquadSimulation("operator", 972);
+    mudSim.startMission("operator", "sludge-valley");
+    mudSim.godMode = true;
+    mudSim.enemies = [];
+    mudSim.setInVehicle(true);
+    mudSim.setVehiclePose(-12, -20, 0, 0);
+    // Warm up wheelSlip in mud under forward throttle (moveY = -1 => throttle = +1)
+    let speedOnlyAccum = 0;
+    const spinStart = mudSim.vehicle.wheelSpin;
+    for (let f = 0; f < 25; f += 1) {
+      mudSim.step(FIXED_DT, emptyInput({ moveY: -1 }));
+      speedOnlyAccum += mudSim.vehicle.speed * FIXED_DT * 1.4;
+    }
+    const actualForwardDelta = mudSim.vehicle.wheelSpin - spinStart;
+    expect(mudSim.vehicle.inMud).toBe(true);
+    expect(mudSim.vehicle.wheelSlip).toBeGreaterThan(0.45);
+    expect(actualForwardDelta).toBeGreaterThan(speedOnlyAccum + 1.5);
+
+    // Reverse throttle in mud spins wheels backward
+    const revStart = mudSim.vehicle.wheelSpin;
+    for (let f = 0; f < 25; f += 1) {
+      mudSim.step(FIXED_DT, emptyInput({ moveY: 1 }));
+    }
+    expect(mudSim.vehicle.wheelSpin).toBeLessThan(revStart - 1.0);
+
+    // Zero throttle parked in mud does NOT phantom-spin wheels
+    mudSim.setVehiclePose(-12, -20, 0, 0);
+    stepFrames(mudSim, 30, emptyInput());
+    const parkedSpin = mudSim.vehicle.wheelSpin;
+    stepFrames(mudSim, 20, emptyInput());
+    expect(Math.abs(mudSim.vehicle.wheelSpin - parkedSpin)).toBeLessThan(0.05);
+
+    // 3. M4 assault-rifle fires mag-out at progress >= 0.34 (not 0.20), while keris-smg keeps 0.20
+    const reloadSim = new SludgeSquadSimulation("strike", 973);
+    reloadSim.startMission("strike", "sludge-valley");
+    reloadSim.godMode = true;
+    reloadSim.enemies = [];
+    reloadSim.setActiveWeapon("assault-rifle");
+    reloadSim.player.ammo["assault-rifle"].mag = 10;
+    reloadSim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    const arDur = reloadSim.player.reloadDurationSec;
+    expect(arDur).toBeGreaterThan(0);
+
+    let arMagOutProgress = -1;
+    for (let f = 0; f < 160; f += 1) {
+      const evs = reloadSim.step(FIXED_DT, emptyInput());
+      const prog =
+        reloadSim.player.reloadDurationSec > 0
+          ? 1 - reloadSim.player.reloadingSec / reloadSim.player.reloadDurationSec
+          : 1;
+      if (
+        evs.some(
+          (e) => e.type === "reload-stage" && e.weapon === "assault-rifle" && e.stage === "mag-out",
+        )
+      ) {
+        arMagOutProgress = prog;
+        break;
+      }
+    }
+    expect(arMagOutProgress).toBeGreaterThanOrEqual(0.34);
+    expect(arMagOutProgress).toBeLessThan(0.42);
+
+    // keris-smg still emits mag-out around 0.20
+    reloadSim.setActiveWeapon("keris-smg");
+    reloadSim.player.ammo["keris-smg"].mag = 5;
+    reloadSim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    let smgMagOutProgress = -1;
+    for (let f = 0; f < 160; f += 1) {
+      const evs = reloadSim.step(FIXED_DT, emptyInput());
+      const prog =
+        reloadSim.player.reloadDurationSec > 0
+          ? 1 - reloadSim.player.reloadingSec / reloadSim.player.reloadDurationSec
+          : 1;
+      if (
+        evs.some(
+          (e) => e.type === "reload-stage" && e.weapon === "keris-smg" && e.stage === "mag-out",
+        )
+      ) {
+        smgMagOutProgress = prog;
+        break;
+      }
+    }
+    expect(smgMagOutProgress).toBeGreaterThanOrEqual(0.2);
+    expect(smgMagOutProgress).toBeLessThan(0.28);
+  });
 });

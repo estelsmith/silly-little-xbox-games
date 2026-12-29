@@ -1,10 +1,14 @@
+import { Animation } from "@babylonjs/core/Animations/animation";
+import { AnimationGroup } from "@babylonjs/core/Animations/animationGroup";
 import type { AssetContainer } from "@babylonjs/core/assetContainer";
+import { Bone } from "@babylonjs/core/Bones/bone";
+import { Skeleton } from "@babylonjs/core/Bones/skeleton";
 import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
 import { Constants } from "@babylonjs/core/Engines/constants";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
-import { Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { CreatePlane } from "@babylonjs/core/Meshes/Builders/planeBuilder";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
@@ -22,13 +26,18 @@ import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import { SludgeSquadAudio } from "./audio.ts";
 import { GAME_ID, PLAYER_EYE_HEIGHT } from "./constants.ts";
-import { ToxicEntitiesRenderer, VEHICLE_CAB_EYE_OFFSETS } from "./entities3d.ts";
+import {
+  ToxicEntitiesRenderer,
+  type ToxicRigDiagnostics,
+  VEHICLE_CAB_EYE_OFFSETS,
+} from "./entities3d.ts";
 import { mountSludgeSquad } from "./index.ts";
 import { TOXIC_MODEL_IDS, ToxicModelCatalog } from "./modelCatalog.ts";
 import {
   createTransparentSubMeshComparator,
   supportsGpuPostProcessing,
 } from "./sceneController.ts";
+import { SludgeSquadSimulation } from "./simulation.ts";
 import { loadProgress } from "./storage.ts";
 import { ToxicViewmodelRenderer } from "./viewmodels.ts";
 import { ToxicWorldRenderer } from "./worldBuilder.ts";
@@ -1455,7 +1464,8 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect(scene?.spritesEnabled).toBe(false);
     expect(scene?.collisionsEnabled).toBe(false);
     expect(scene?.physicsEnabled).toBe(false);
-    expect(scene?.animationsEnabled).toBe(false);
+    // Skeletal glTF AnimationGroups (commandos, zombies, Leon, Slob Boss) require scene.animationsEnabled = true
+    expect(scene?.animationsEnabled).toBe(true);
     expect(scene?.skipPointerMovePicking).toBe(true);
 
     // Frame 0: loading overlay visible, modelsReady false, progress initialized
@@ -4355,5 +4365,856 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
 
     nullScene.dispose();
     nullEngine.dispose();
+  });
+
+  function createRiggedVehicleAndCharacterLoader(): {
+    readonly loader: ModelContainerLoader;
+    readonly createdAnimGroups: AnimationGroup[];
+    readonly createdSkeletons: Skeleton[];
+  } {
+    const createdAnimGroups: AnimationGroup[] = [];
+    const createdSkeletons: Skeleton[] = [];
+    let instanceSeq = 0;
+
+    const loader: ModelContainerLoader = (source: string | ArrayBufferView, targetScene: Scene) => {
+      const srcStr = typeof source === "string" ? source : "buf";
+      const mat = new PBRMaterial("mock-rig-pbr", targetScene);
+      const protoMesh = new Mesh("mock-rig-proto", targetScene);
+      protoMesh.material = mat;
+
+      const isVehicle =
+        srcStr.includes("maverick-truck") ||
+        srcStr.includes("vehicle-thunder") ||
+        srcStr.includes("vehicle-ambulance");
+      const isCharacter =
+        srcStr.includes("commando-") ||
+        srcStr.includes("npc-leon") ||
+        srcStr.includes("zombie-") ||
+        srcStr.includes("slob-boss");
+
+      const container = {
+        materials: [mat],
+        meshes: [protoMesh],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          instanceSeq += 1;
+          const seq = instanceSeq;
+          const rootNode = new TransformNode(nameFn("__root__"), targetScene);
+          const extraNodes: TransformNode[] = [];
+          const animGroups: AnimationGroup[] = [];
+          const skeletons: Skeleton[] = [];
+
+          const addNode = (part: string, parent: TransformNode = rootNode): TransformNode => {
+            const node = new TransformNode(nameFn(part), targetScene);
+            node.parent = parent;
+            node.rotationQuaternion = Quaternion.Identity();
+            extraNodes.push(node);
+            return node;
+          };
+
+          if (isVehicle) {
+            const flPivot = addNode("WheelFLPivot");
+            addNode("WheelFL", flPivot);
+            const frPivot = addNode("WheelFRPivot");
+            addNode("WheelFR", frPivot);
+            addNode("WheelRL");
+            addNode("WheelRR");
+            if (srcStr.includes("vehicle-thunder")) {
+              const yaw = addNode("TurretYaw");
+              const pitch = addNode("TurretPitch", yaw);
+              addNode("FlamerNozzle", pitch);
+            }
+          }
+
+          let skinnedMesh: Mesh | null = null;
+          if (isCharacter) {
+            const bodyMesh = new Mesh(nameFn("BodyPivot"), targetScene);
+            bodyMesh.parent = rootNode;
+            bodyMesh.material = mat;
+            bodyMesh.rotationQuaternion = Quaternion.Identity();
+            bodyMesh.computeBonesUsingShaders = false;
+            skinnedMesh = bodyMesh;
+
+            const skeleton = new Skeleton(
+              nameFn("SS_Armature"),
+              `mock-skel-${String(seq)}`,
+              targetScene,
+            );
+            skeleton.needInitialSkinMatrix = true;
+            bodyMesh.doNotSyncBoundingInfo = false;
+            const pelvisBone = new Bone(
+              nameFn("Pelvis"),
+              skeleton,
+              null,
+              Matrix.Identity(),
+              Matrix.Identity(),
+            );
+            const boneNode = new TransformNode(nameFn("PelvisNode"), targetScene);
+            boneNode.parent = rootNode;
+            boneNode.rotationQuaternion = Quaternion.Identity();
+            pelvisBone.linkTransformNode(boneNode);
+            bodyMesh.skeleton = skeleton;
+            skeletons.push(skeleton);
+            createdSkeletons.push(skeleton);
+            extraNodes.push(boneNode);
+
+            for (const clipName of ["Idle", "Walk", "Attack"] as const) {
+              const group = new AnimationGroup(nameFn(clipName), targetScene);
+              const anim = new Animation(
+                `${nameFn(clipName)}_rot`,
+                "rotationQuaternion",
+                24,
+                Animation.ANIMATIONTYPE_QUATERNION,
+                Animation.ANIMATIONLOOPMODE_CYCLE,
+              );
+              anim.setKeys([
+                { frame: 0, value: Quaternion.Identity() },
+                { frame: 24, value: Quaternion.RotationYawPitchRoll(0, 0.1, 0) },
+              ]);
+              group.addTargetedAnimation(anim, boneNode);
+              // Auto-start to verify runtime immediately stops all auto-started glTF clips!
+              group.start(true);
+              animGroups.push(group);
+              createdAnimGroups.push(group);
+            }
+          } else {
+            const childMesh = new Mesh(nameFn("geometry_0"), targetScene);
+            childMesh.parent = rootNode;
+            childMesh.material = mat;
+            skinnedMesh = childMesh;
+          }
+
+          return {
+            rootNodes: [rootNode],
+            animationGroups: animGroups,
+            skeletons,
+            dispose: () => {
+              for (const g of animGroups) {
+                g.stop();
+                g.dispose();
+              }
+              for (const s of skeletons) {
+                s.dispose();
+              }
+              for (const n of extraNodes) {
+                n.dispose();
+              }
+              skinnedMesh.dispose();
+              rootNode.dispose();
+            },
+          };
+        },
+        dispose: () => {
+          protoMesh.dispose();
+          mat.dispose();
+        },
+      } as unknown as AssetContainer;
+
+      return Promise.resolve(container);
+    };
+
+    return { loader, createdAnimGroups, createdSkeletons };
+  }
+
+  it("binds and drives spinning & steering wheels on all 3 vehicles (Maverick, Thunder, Ambulance)", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const sim = new SludgeSquadSimulation("strike");
+    const { loader } = createRiggedVehicleAndCharacterLoader();
+    const catalog = new ToxicModelCatalog(scene, { loader, autoLoad: false });
+    const entities = new ToxicEntitiesRenderer(scene, catalog);
+
+    // 1. Procedural fallback wheels steer (+steer) and spin (+spin) on Thunder & Ambulance before models load
+    for (const kind of ["maverick", "thunder", "ambulance"] as const) {
+      sim.vehicle.kind = kind;
+      sim.vehicle.steerAngle = 0.36;
+      sim.vehicle.wheelSpin = 4.0;
+      entities.sync(sim, 1 / 60);
+      const diag = entities.getRigDiagnostics();
+      expect(diag.vehicleKind).toBe(kind);
+      expect(diag.boundSteerPivots).toBe(2);
+      expect(diag.boundSpinWheels).toBe(4);
+      expect(diag.wheelSteerRad).toBeCloseTo(0.36, 4);
+      expect(diag.wheelSpinRad).toBeCloseTo(4.0 * 1.32, 4);
+    }
+
+    // 2. Load compiled GLB containers and rebuild hero models for all 3 vehicles
+    await catalog.loadProgressive({ batchSize: 57 });
+    entities.rebuildHeroModels();
+
+    const prefixByKind = {
+      maverick: "glb-maverick",
+      thunder: "glb-vehicle-thunder",
+      ambulance: "glb-vehicle-ambulance",
+    } as const;
+
+    for (const kind of ["maverick", "thunder", "ambulance"] as const) {
+      sim.vehicle.kind = kind;
+      sim.vehicle.steerAngle = 0.42;
+      sim.vehicle.wheelSpin = 5.5;
+      entities.sync(sim, 1 / 60);
+
+      const diag = entities.getRigDiagnostics();
+      expect(diag.vehicleKind).toBe(kind);
+      expect(diag.boundSteerPivots).toBe(2);
+      expect(diag.boundSpinWheels).toBe(4);
+
+      const prefix = prefixByKind[kind];
+      const flPivot = scene.getTransformNodeByName(`${prefix}_WheelFLPivot`);
+      const frPivot = scene.getTransformNodeByName(`${prefix}_WheelFRPivot`);
+      const flWheel = scene.getTransformNodeByName(`${prefix}_WheelFL`);
+      const frWheel = scene.getTransformNodeByName(`${prefix}_WheelFR`);
+      const rlWheel = scene.getTransformNodeByName(`${prefix}_WheelRL`);
+      const rrWheel = scene.getTransformNodeByName(`${prefix}_WheelRR`);
+
+      for (const node of [flPivot, frPivot, flWheel, frWheel, rlWheel, rrWheel]) {
+        expect(node).not.toBeNull();
+        expect(node?.rotationQuaternion).toBeNull();
+      }
+      expect(flPivot?.rotation.y).toBeCloseTo(-0.42, 4);
+      expect(frPivot?.rotation.y).toBeCloseTo(-0.42, 4);
+      for (const wheel of [flWheel, frWheel, rlWheel, rrWheel]) {
+        expect(wheel?.rotation.x).toBeCloseTo(5.5 * 1.32, 4);
+      }
+    }
+
+    entities.dispose();
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("drives skeletal Idle/Walk/Attack clips on bots, zombies & Slob Boss without bobbing, preserves skinned quaternions, and hard-stops when pooled/dead/LOD/disposed", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const cam = new UniversalCamera("rig-cam", new Vector3(0, 2, -8), scene);
+    cam.setTarget(new Vector3(0, 1.5, 10));
+    scene.activeCamera = cam;
+
+    const sim = new SludgeSquadSimulation("strike");
+    sim.startMission("strike", "sludge-valley");
+    sim.enemies.length = 0;
+
+    const { loader, createdAnimGroups, createdSkeletons } = createRiggedVehicleAndCharacterLoader();
+    const catalog = new ToxicModelCatalog(scene, { loader, autoLoad: false });
+    const entities = new ToxicEntitiesRenderer(scene, catalog);
+
+    await catalog.loadProgressive({ batchSize: 57 });
+    entities.rebuildFromModels();
+
+    // Immediately after instantiate, every auto-started clip MUST be stopped and GPU skinning configured!
+    expect(createdSkeletons.length).toBeGreaterThan(0);
+    for (const skel of createdSkeletons) {
+      expect(skel.needInitialSkinMatrix).toBe(false);
+    }
+    for (const group of createdAnimGroups) {
+      expect(group.isPlaying).toBe(false);
+    }
+
+    // Skinned BodyPivot meshes MUST NOT have rotationQuaternion stripped!
+    const roamerBody = scene.getMeshByName("glb-zombie-roamer-0_BodyPivot");
+    const bossBody = scene.getMeshByName("glb-slob-boss_BodyPivot");
+    const walterBody = scene.getMeshByName("glb-commando-walter_BodyPivot");
+    expect(roamerBody?.rotationQuaternion).not.toBeNull();
+    expect(bossBody?.rotationQuaternion).not.toBeNull();
+    expect(walterBody?.rotationQuaternion).not.toBeNull();
+    expect(roamerBody?.computeBonesUsingShaders).toBe(true);
+    expect(bossBody?.computeBonesUsingShaders).toBe(true);
+    expect(walterBody?.computeBonesUsingShaders).toBe(true);
+    expect(roamerBody?.doNotSyncBoundingInfo).toBe(true);
+    expect(bossBody?.doNotSyncBoundingInfo).toBe(true);
+    expect(walterBody?.doNotSyncBoundingInfo).toBe(true);
+
+    // Spawn 1 roamer + 1 sprinter right in front of camera
+    const roamer = sim.spawnGoon(0, 4, 0);
+    Reflect.set(roamer, "kind", "roamer");
+    roamer.x = 0;
+    roamer.y = 1.0;
+    roamer.z = 4;
+    roamer.vx = 0;
+    roamer.vz = 0;
+    roamer.walkPhase = Math.PI * 0.5; // peak sin(walkPhase)=1 -> proves zero rigid gaitBobY!
+    roamer.attackAnimSec = 0;
+    roamer.emergeSec = 0;
+    roamer.bossAttackKind = "none";
+
+    // Sync 1: stationary roamer -> Idle, zero rigid gaitBobY
+    sim.player.x = 0;
+    sim.player.z = -8;
+    entities.sync(sim, 1 / 60);
+    let diag = entities.getRigDiagnostics();
+    expect(diag.activeSkinnedZombies).toBe(1);
+    expect(diag.playingZombieClips).toEqual(["Idle"]);
+    const roamerRoot = scene.getTransformNodeByName("glb-zombie-roamer-0_root");
+    expect(roamerRoot?.position.y).toBeCloseTo(1.0, 4);
+
+    // Sync 2: moving roamer -> Walk
+    roamer.vx = 3.2;
+    roamer.walkPhase += 0.35;
+    entities.sync(sim, 1 / 60);
+    diag = entities.getRigDiagnostics();
+    expect(diag.playingZombieClips).toEqual(["Walk"]);
+
+    // Sync 3: attacking roamer -> Attack
+    roamer.attackAnimSec = 0.28;
+    entities.sync(sim, 1 / 60);
+    diag = entities.getRigDiagnostics();
+    expect(diag.playingZombieClips).toEqual(["Attack"]);
+
+    // Sync 4: dead corpse -> hard-stop ALL AnimationGroups on that slot
+    roamer.alive = false;
+    roamer.ragdollSec = 4.0;
+    entities.sync(sim, 1 / 60);
+    diag = entities.getRigDiagnostics();
+    expect(diag.playingZombieClips).toEqual([]);
+
+    // Sync 5: revive and move far beyond LOD distance (> 45m) -> slot released & hard-stopped
+    roamer.alive = true;
+    roamer.attackAnimSec = 0;
+    roamer.x = 0;
+    roamer.z = 52;
+    // Ensure mid-dist LOD activates (> 4 regular enemies or distant cull)
+    for (let k = 0; k < 5; k += 1) {
+      const extra = sim.spawnGoon(2 + k, 50, 0);
+      extra.emergeSec = 0;
+    }
+    entities.sync(sim, 1 / 60);
+    diag = entities.getRigDiagnostics();
+    expect(diag.activeSkinnedZombies).toBe(0);
+    expect(diag.playingZombieClips).toEqual([]);
+
+    // Bots (Squadmates): Idle -> Walk -> Attack (held across burst gap) -> Hub hard-stop
+    const mate0 = sim.squadmates[0];
+    expect(mate0).toBeDefined();
+    if (mate0) {
+      mate0.inVehicle = false;
+      mate0.downed = false;
+      mate0.fireFlashSec = 0;
+      mate0.y = 2.0;
+      mate0.walkPhase = Math.PI * 0.5;
+      entities.sync(sim, 1 / 60); // prime prevWalkPhase (triggers 0.25s walkHoldSec hysteresis)
+      for (let f = 0; f < 3; f += 1) {
+        entities.sync(sim, 0.1); // let walkHoldSec expire while stationary -> Idle
+      }
+      diag = entities.getRigDiagnostics();
+      expect(diag.activeSkinnedBots).toBeGreaterThanOrEqual(1);
+      expect(diag.playingBotClips[0]).toBe("Idle");
+      // Verify zero rigid gaitBob on bot root!
+      const botRoot = scene.getTransformNodeByName("squadmate-root-0");
+      expect(botRoot?.position.y).toBeCloseTo(2.0, 4);
+
+      mate0.walkPhase += 0.4;
+      entities.sync(sim, 1 / 60);
+      expect(entities.getRigDiagnostics().playingBotClips[0]).toBe("Walk");
+
+      mate0.fireFlashSec = 0.08;
+      entities.sync(sim, 1 / 60);
+      expect(entities.getRigDiagnostics().playingBotClips[0]).toBe("Attack");
+
+      // Fire flash ends -> Attack pose smoothly held during 0.35s hold window (sync clamps dt <= 0.1s)
+      mate0.fireFlashSec = 0;
+      entities.sync(sim, 0.1);
+      expect(entities.getRigDiagnostics().playingBotClips[0]).toBe("Attack");
+      for (let f = 0; f < 4; f += 1) {
+        entities.sync(sim, 0.1);
+      }
+      expect(entities.getRigDiagnostics().playingBotClips[0]).toBe("Idle");
+    }
+
+    // Slob Boss: Idle -> Walk (zero bossBodyPivot.position.y bob!) -> Attack -> hidden hard-stop
+    sim.spawnSlobBossAt(0, 12, 0);
+    const boss = sim.enemies.find((e) => e.kind === "slob-boss");
+    expect(boss).toBeDefined();
+    if (boss) {
+      boss.emergeSec = 0;
+      boss.bossAttackKind = "none";
+      boss.attackCooldownSec = 0;
+      boss.vx = 0;
+      boss.vz = 0;
+      boss.walkPhase = Math.PI * 0.5;
+      entities.sync(sim, 1 / 60);
+      entities.sync(sim, 1 / 60);
+      diag = entities.getRigDiagnostics();
+      expect(diag.bossHasRig).toBe(true);
+      expect(diag.bossClip).toBe("Idle");
+      const bossPivot = scene.getTransformNodeByName("slob-boss-pivot");
+      expect(bossPivot?.position.y).toBeCloseTo(0, 4);
+
+      boss.vx = 4.0;
+      boss.walkPhase += 0.4;
+      entities.sync(sim, 1 / 60);
+      expect(entities.getRigDiagnostics().bossClip).toBe("Walk");
+      expect(bossPivot?.position.y).toBeCloseTo(0, 4);
+
+      boss.bossAttackKind = "slam-windup";
+      boss.bossAttackTimerSec = 0.4;
+      entities.sync(sim, 1 / 60);
+      expect(entities.getRigDiagnostics().bossClip).toBe("Attack");
+
+      boss.alive = false;
+      entities.sync(sim, 1 / 60);
+      expect(entities.getRigDiagnostics().bossClip).toBe("none");
+    }
+
+    // Returning to Hub hard-stops all bot AnimationGroups
+    sim.mode = "hub";
+    entities.sync(sim, 1 / 60);
+    expect(entities.getRigDiagnostics().activeSkinnedBots).toBe(0);
+    expect(entities.getRigDiagnostics().playingBotClips).toEqual([]);
+
+    // Dispose stops and disposes all AnimationGroups cleanly
+    entities.dispose();
+    for (const group of createdAnimGroups) {
+      expect(group.isPlaying).toBe(false);
+    }
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("exposes deterministic setWeaponAds, setReloadPose, and getRigDiagnostics debug actions and pauses scene animations when frozen", async () => {
+    const { container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const { loader } = createRiggedVehicleAndCharacterLoader();
+    const engineRef: { current: NullEngine | null } = { current: null };
+
+    const handle = mountSludgeSquad(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => {
+          const engine = new NullEngine();
+          engineRef.current = engine;
+          return engine;
+        },
+        modelLoader: loader,
+        storage: createMemoryStorage(),
+        startInTitle: false,
+      },
+    );
+
+    await vi.waitFor(() => {
+      expect(debug.getState()?.["modelsReady"]).toBe(true);
+    });
+
+    const actions = debug.getActive()?.actions;
+    expect(actions?.["setWeaponAds"]).toBeTypeOf("function");
+    expect(actions?.["setReloadPose"]).toBeTypeOf("function");
+    expect(actions?.["getRigDiagnostics"]).toBeTypeOf("function");
+
+    // 1. setWeaponAds for assault-rifle & holo-shotgun
+    const arAdsRes = actions?.["setWeaponAds"]?.("assault-rifle", true) as {
+      weapon: string;
+      ads: boolean;
+      adsBlend: number;
+    };
+    expect(arAdsRes).toEqual({ weapon: "assault-rifle", ads: true, adsBlend: 1 });
+    expect(
+      (debug.getState()?.["player"] as { activeWeapon: string; adsBlend: number }).adsBlend,
+    ).toBe(1);
+
+    const sgAdsRes = actions?.["setWeaponAds"]?.("holo-shotgun", true) as {
+      weapon: string;
+      ads: boolean;
+      adsBlend: number;
+    };
+    expect(sgAdsRes).toEqual({ weapon: "holo-shotgun", ads: true, adsBlend: 1 });
+
+    const sgOffRes = actions?.["setWeaponAds"]?.("holo-shotgun", false) as {
+      weapon: string;
+      ads: boolean;
+      adsBlend: number;
+    };
+    expect(sgOffRes).toEqual({ weapon: "holo-shotgun", ads: false, adsBlend: 0 });
+
+    // 2. setReloadPose for assault-rifle (0.34 mag drop) and holo-shotgun (0.50 shell insert)
+    const arReload = actions?.["setReloadPose"]?.("assault-rifle", 0.34) as {
+      weapon: string;
+      progress: number;
+      reloadingSec: number;
+      shotgunReloadPhase: string;
+    };
+    expect(arReload.weapon).toBe("assault-rifle");
+    expect(arReload.progress).toBeCloseTo(0.34, 4);
+    expect(arReload.reloadingSec).toBeCloseTo(1.85 * (1 - 0.34), 4);
+    expect(arReload.shotgunReloadPhase).toBe("none");
+
+    const sgReload = actions?.["setReloadPose"]?.("holo-shotgun", 0.5) as {
+      weapon: string;
+      progress: number;
+      reloadingSec: number;
+      shotgunReloadPhase: string;
+    };
+    expect(sgReload.weapon).toBe("holo-shotgun");
+    expect(sgReload.progress).toBeCloseTo(0.5, 4);
+    expect(sgReload.reloadingSec).toBeCloseTo(1.2, 4);
+    expect(sgReload.shotgunReloadPhase).toBe("shell");
+
+    // 3. getRigDiagnostics across vehicle wheel updates
+    actions?.["setVehicleSteerAndSpin"]?.(0.35, 3.0);
+    const rigDiag = actions?.["getRigDiagnostics"]?.() as ToxicRigDiagnostics;
+    expect(rigDiag.vehicleKind).toBe("maverick");
+    expect(rigDiag.boundSteerPivots).toBe(2);
+    expect(rigDiag.boundSpinWheels).toBe(4);
+    expect(rigDiag.wheelSteerRad).toBeCloseTo(0.35, 4);
+    expect(rigDiag.wheelSpinRad).toBeCloseTo(3.0 * 1.32, 4);
+    expect(rigDiag.bossHasRig).toBe(true);
+    expect(rigDiag.activeSkinnedBots).toBeGreaterThanOrEqual(1);
+
+    // 4. Pausing/freezing suspends scene.animationsEnabled and resuming re-enables it
+    const scene = engineRef.current?.scenes[0];
+    expect(scene?.animationsEnabled).toBe(true);
+    actions?.["freezeSim"]?.(true);
+    expect(scene?.animationsEnabled).toBe(false);
+    actions?.["freezeSim"]?.(false);
+    expect(scene?.animationsEnabled).toBe(true);
+
+    handle.dispose();
+  });
+
+  it("holds skeletal Walk across dtSec=0 and short zero-delta frames via walkHoldSec hysteresis for zombies, bots & Slob Boss and resets charred root scale on slot reuse", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const cam = new UniversalCamera("hysteresis-cam", new Vector3(0, 2, -8), scene);
+    cam.setTarget(new Vector3(0, 1.5, 10));
+    scene.activeCamera = cam;
+
+    const sim = new SludgeSquadSimulation("strike");
+    sim.startMission("strike", "sludge-valley");
+    sim.enemies.length = 0;
+    sim.player.x = 0;
+    sim.player.z = -8;
+
+    const { loader } = createRiggedVehicleAndCharacterLoader();
+    const catalog = new ToxicModelCatalog(scene, { loader, autoLoad: false });
+    const entities = new ToxicEntitiesRenderer(scene, catalog);
+    await catalog.loadProgressive({ batchSize: 57 });
+    entities.rebuildFromModels();
+
+    // 1. Zombie walk hysteresis with vx=0, vz=0 across dtSec=0 static frames & short zero-delta ticks
+    const walker = sim.spawnGoon(0, 4, 0);
+    Reflect.set(walker, "kind", "roamer");
+    walker.x = 0;
+    walker.y = 1.0;
+    walker.z = 4;
+    walker.vx = 0;
+    walker.vz = 0;
+    walker.walkPhase = 1.2;
+    walker.attackAnimSec = 0;
+    walker.emergeSec = 0;
+    walker.bossAttackKind = "none";
+
+    // First sync with dt > 0 & stationary -> Idle
+    entities.sync(sim, 1 / 60);
+    expect(entities.getRigDiagnostics().playingZombieClips).toEqual(["Idle"]);
+
+    // Advance walkPhase/position with vx=0, vz=0 (matching simulation.ts chase path) -> Walk
+    walker.walkPhase += 0.28;
+    walker.z -= 0.12;
+    entities.sync(sim, 1 / 60);
+    expect(entities.getRigDiagnostics().playingZombieClips).toEqual(["Walk"]);
+
+    // Multiple static/paused/debug syncs (dtSec = 0) with zero delta MUST keep Walk (never decay walkHoldSec!)
+    for (let f = 0; f < 5; f += 1) {
+      entities.sync(sim, 0);
+      expect(entities.getRigDiagnostics().playingZombieClips).toEqual(["Walk"]);
+    }
+
+    // Short zero-delta live frames (< 0.25s) hold Walk cleanly without popping
+    entities.sync(sim, 0.1);
+    expect(entities.getRigDiagnostics().playingZombieClips).toEqual(["Walk"]);
+    entities.sync(sim, 0.1);
+    expect(entities.getRigDiagnostics().playingZombieClips).toEqual(["Walk"]);
+
+    // Once walkHoldSec (0.25s) expires while stationary, zombie transitions cleanly to Idle
+    entities.sync(sim, 0.06);
+    expect(entities.getRigDiagnostics().playingZombieClips).toEqual(["Idle"]);
+
+    // Freshly spawned combat zombie synced directly on a dtSec=0 static frame seeds Walk immediately
+    const freshChaser = sim.spawnGoon(2.5, 6, 0);
+    Reflect.set(freshChaser, "kind", "nuker");
+    freshChaser.x = 2.5;
+    freshChaser.z = 6;
+    freshChaser.vx = 0;
+    freshChaser.vz = 0;
+    freshChaser.walkPhase = 2.1;
+    freshChaser.emergeSec = 0;
+    freshChaser.attackAnimSec = 0;
+    freshChaser.bossAttackKind = "none";
+    entities.sync(sim, 0);
+    expect(entities.getRigDiagnostics().playingZombieClips).toEqual(["Idle", "Walk"]);
+
+    // 2. Squad bots keep Walk across dtSec=0 static frames and expire cleanly to Idle
+    const mate0 = sim.squadmates[0];
+    expect(mate0).toBeDefined();
+    if (mate0) {
+      mate0.inVehicle = false;
+      mate0.downed = false;
+      mate0.fireFlashSec = 0;
+      mate0.revivingTarget = "none";
+      mate0.x += 0.25;
+      mate0.walkPhase += 0.35;
+      entities.sync(sim, 1 / 60);
+      expect(entities.getRigDiagnostics().playingBotClips[0]).toBe("Walk");
+
+      // Repeated dtSec=0 static frames MUST NOT snap walking bot to Idle
+      for (let f = 0; f < 5; f += 1) {
+        entities.sync(sim, 0);
+        expect(entities.getRigDiagnostics().playingBotClips[0]).toBe("Walk");
+      }
+
+      // Stationary for > 0.25s transitions cleanly back to Idle
+      for (let f = 0; f < 3; f += 1) {
+        entities.sync(sim, 0.1);
+      }
+      expect(entities.getRigDiagnostics().playingBotClips[0]).toBe("Idle");
+    }
+
+    // 3. Advancing Slob Boss plays Walk with vx/vz=0, holds Walk across dtSec=0, and plays Attack on slam-windup
+    sim.spawnSlobBossAt(0, 12, 0);
+    const boss = sim.enemies.find((e) => e.kind === "slob-boss");
+    expect(boss).toBeDefined();
+    if (boss) {
+      boss.emergeSec = 0;
+      boss.bossAttackKind = "none";
+      boss.attackCooldownSec = 0;
+      boss.attackAnimSec = 0;
+      boss.vx = 0;
+      boss.vz = 0;
+      boss.walkPhase = 1.0;
+      entities.sync(sim, 1 / 60);
+      expect(entities.getRigDiagnostics().bossClip).toBe("Idle");
+
+      // Position + walkPhase advance with vx=0, vz=0 -> Walk
+      boss.z -= 0.18;
+      boss.walkPhase += 0.24;
+      entities.sync(sim, 1 / 60);
+      expect(entities.getRigDiagnostics().bossClip).toBe("Walk");
+
+      // dtSec=0 static frames hold Walk cleanly
+      for (let f = 0; f < 4; f += 1) {
+        entities.sync(sim, 0);
+        expect(entities.getRigDiagnostics().bossClip).toBe("Walk");
+      }
+
+      // Slam windup switches immediately to Attack
+      boss.bossAttackKind = "slam-windup";
+      boss.bossAttackTimerSec = 0.45;
+      entities.sync(sim, 1 / 60);
+      expect(entities.getRigDiagnostics().bossClip).toBe("Attack");
+
+      // Charge rush plays Walk cleanly
+      boss.bossAttackKind = "charge-rush";
+      boss.bossAttackTimerSec = 0.6;
+      entities.sync(sim, 0);
+      expect(entities.getRigDiagnostics().bossClip).toBe("Walk");
+    }
+
+    // 4. Charred death 0.94 root scale resets back to (1, 1, 1) on pooled slot reuse even when animActive=false
+    const roamerRoot = scene.getTransformNodeByName("glb-zombie-roamer-0_root");
+    expect(roamerRoot).not.toBeNull();
+    walker.alive = false;
+    walker.charred = true;
+    walker.ragdollSec = 4.0;
+    walker.deathElapsedSec = 0.6;
+    entities.sync(sim, 1 / 60);
+    expect(roamerRoot?.scaling.x).toBeCloseTo(0.94, 4);
+    expect(roamerRoot?.scaling.y).toBeCloseTo(0.94, 4);
+    expect(roamerRoot?.scaling.z).toBeCloseTo(0.94, 4);
+
+    // Release corpse slot by removing walker, then acquire slot 0 for a new alive roamer behind camera (animActive=false)
+    sim.enemies = sim.enemies.filter((e) => e.id !== walker.id);
+    entities.sync(sim, 1 / 60);
+    expect(roamerRoot?.scaling.x).toBeCloseTo(1, 4);
+    expect(roamerRoot?.scaling.y).toBeCloseTo(1, 4);
+    expect(roamerRoot?.scaling.z).toBeCloseTo(1, 4);
+
+    // Re-test direct corpse eviction / reuse behind camera (skipLimbAnim=true -> animActive=false)
+    const charredVictim = sim.spawnGoon(0, 4, 0);
+    Reflect.set(charredVictim, "kind", "roamer");
+    charredVictim.x = 0;
+    charredVictim.z = 4;
+    charredVictim.emergeSec = 0;
+    entities.sync(sim, 1 / 60);
+    charredVictim.alive = false;
+    charredVictim.charred = true;
+    charredVictim.ragdollSec = 4.0;
+    charredVictim.deathElapsedSec = 0.6;
+    entities.sync(sim, 1 / 60);
+    expect(roamerRoot?.scaling.x).toBeCloseTo(0.94, 4);
+
+    // Remove dead victim and spawn replacement behind camera (z = -18 -> behind cam at z=-8 looking +Z -> animActive=false)
+    sim.enemies = sim.enemies.filter((e) => e.id !== charredVictim.id);
+    const replacement = sim.spawnGoon(0, -18, 0);
+    Reflect.set(replacement, "kind", "roamer");
+    replacement.x = 0;
+    replacement.z = -18;
+    replacement.emergeSec = 0;
+    replacement.attackAnimSec = 0;
+    replacement.bossAttackKind = "none";
+    entities.sync(sim, 1 / 60);
+    expect(roamerRoot?.scaling.x).toBeCloseTo(1, 4);
+    expect(roamerRoot?.scaling.y).toBeCloseTo(1, 4);
+    expect(roamerRoot?.scaling.z).toBeCloseTo(1, 4);
+
+    entities.dispose();
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("snaps initial skeletal activation without blending from rest A-pose and crossfades on live clip transitions", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const cam = new UniversalCamera("snap-blend-cam", new Vector3(0, 2, -8), scene);
+    cam.setTarget(new Vector3(0, 1.5, 10));
+    scene.activeCamera = cam;
+
+    const sim = new SludgeSquadSimulation("strike");
+    sim.startMission("strike", "sludge-valley");
+    sim.enemies.length = 0;
+    sim.player.x = 0;
+    sim.player.z = -8;
+
+    const { loader, createdAnimGroups } = createRiggedVehicleAndCharacterLoader();
+    const catalog = new ToxicModelCatalog(scene, { loader, autoLoad: false });
+    const entities = new ToxicEntitiesRenderer(scene, catalog);
+    await catalog.loadProgressive({ batchSize: 57 });
+    entities.rebuildFromModels();
+
+    const findGroup = (prefix: string, clip: "Idle" | "Walk" | "Attack"): AnimationGroup => {
+      const found = createdAnimGroups.find((g) => g.name === `${prefix}_${clip}`);
+      expect(found).toBeDefined();
+      return found as AnimationGroup;
+    };
+
+    const roamerIdle = findGroup("glb-zombie-roamer-0", "Idle");
+    const roamerWalk = findGroup("glb-zombie-roamer-0", "Walk");
+    const roamerAttack = findGroup("glb-zombie-roamer-0", "Attack");
+    const roamerPelvis = scene.getTransformNodeByName("glb-zombie-roamer-0_PelvisNode");
+    expect(roamerPelvis).not.toBeNull();
+
+    // 1. Emerging stationary zombie snaps directly onto hunched Idle (enableBlending === false),
+    //    never blending from static rest A-pose even on a dtSec=0 frame.
+    const roamer = sim.spawnGoon(0, 4, 0);
+    Reflect.set(roamer, "kind", "roamer");
+    roamer.x = 0;
+    roamer.y = 1.0;
+    roamer.z = 4;
+    roamer.vx = 0;
+    roamer.vz = 0;
+    roamer.walkPhase = 1.4;
+    roamer.attackAnimSec = 0;
+    roamer.emergeDurationSec = 0.8;
+    roamer.emergeSec = 0.5;
+    roamer.bossAttackKind = "none";
+
+    entities.sync(sim, 0);
+    expect(entities.getRigDiagnostics().playingZombieClips).toEqual(["Idle"]);
+    expect(roamerIdle.isPlaying).toBe(true);
+    expect(roamerIdle.enableBlending).toBe(false);
+    // Bone transform must already be snapped off rest identity on frame 0
+    expect(Math.abs(roamerPelvis?.rotationQuaternion?.x ?? 0)).toBeGreaterThan(1e-4);
+
+    // 2. Live transitions (Idle -> Walk -> Attack -> Idle) enable smooth crossfade blending
+    roamer.emergeSec = 0;
+    roamer.vx = 3.0;
+    roamer.walkPhase += 0.35;
+    entities.sync(sim, 1 / 60);
+    expect(entities.getRigDiagnostics().playingZombieClips).toEqual(["Walk"]);
+    expect(roamerWalk.isPlaying).toBe(true);
+    expect(roamerWalk.enableBlending).toBe(true);
+    expect(roamerWalk.blendingSpeed).toBeCloseTo(0.14, 4);
+
+    roamer.attackAnimSec = 0.3;
+    entities.sync(sim, 1 / 60);
+    expect(entities.getRigDiagnostics().playingZombieClips).toEqual(["Attack"]);
+    expect(roamerAttack.isPlaying).toBe(true);
+    expect(roamerAttack.enableBlending).toBe(true);
+    expect(roamerAttack.blendingSpeed).toBeCloseTo(0.14, 4);
+
+    roamer.attackAnimSec = 0;
+    roamer.vx = 0;
+    roamer.vz = 0;
+    for (let f = 0; f < 4; f += 1) {
+      entities.sync(sim, 0.1);
+    }
+    expect(entities.getRigDiagnostics().playingZombieClips).toEqual(["Idle"]);
+    expect(roamerIdle.isPlaying).toBe(true);
+    expect(roamerIdle.enableBlending).toBe(true);
+    expect(roamerIdle.blendingSpeed).toBeCloseTo(0.14, 4);
+
+    // 3. Re-acquiring a stopped pooled slot snaps cleanly again (none -> Walk and none -> Attack)
+    roamer.alive = false;
+    roamer.ragdollSec = 4.0;
+    entities.sync(sim, 1 / 60);
+    expect(roamerIdle.isPlaying).toBe(false);
+
+    sim.enemies = sim.enemies.filter((e) => e.id !== roamer.id);
+    const walker = sim.spawnGoon(0, 5, 0);
+    Reflect.set(walker, "kind", "roamer");
+    walker.x = 0;
+    walker.z = 5;
+    walker.vx = 2.8;
+    walker.vz = 0;
+    walker.emergeSec = 0;
+    walker.attackAnimSec = 0;
+    walker.bossAttackKind = "none";
+    entities.sync(sim, 1 / 60);
+    expect(entities.getRigDiagnostics().playingZombieClips).toEqual(["Walk"]);
+    expect(roamerWalk.isPlaying).toBe(true);
+    expect(roamerWalk.enableBlending).toBe(false);
+
+    walker.alive = false;
+    walker.ragdollSec = 4.0;
+    entities.sync(sim, 1 / 60);
+    sim.enemies = sim.enemies.filter((e) => e.id !== walker.id);
+
+    const attacker = sim.spawnGoon(0, 4, 0);
+    Reflect.set(attacker, "kind", "roamer");
+    attacker.x = 0;
+    attacker.z = 4;
+    attacker.emergeSec = 0;
+    attacker.attackAnimSec = 0.35;
+    attacker.bossAttackKind = "none";
+    entities.sync(sim, 1 / 60);
+    expect(entities.getRigDiagnostics().playingZombieClips).toEqual(["Attack"]);
+    expect(roamerAttack.isPlaying).toBe(true);
+    expect(roamerAttack.enableBlending).toBe(false);
+
+    // 4. Slob Boss initial activation snaps (none -> Attack), then crossfades (Attack -> Walk)
+    const bossAttack = findGroup("glb-slob-boss", "Attack");
+    const bossWalk = findGroup("glb-slob-boss", "Walk");
+    sim.spawnSlobBossAt(0, 12, 0);
+    const boss = sim.enemies.find((e) => e.kind === "slob-boss");
+    expect(boss).toBeDefined();
+    if (boss) {
+      boss.emergeSec = 0;
+      boss.bossAttackKind = "slam-windup";
+      boss.bossAttackTimerSec = 0.45;
+      entities.sync(sim, 1 / 60);
+      expect(entities.getRigDiagnostics().bossClip).toBe("Attack");
+      expect(bossAttack.isPlaying).toBe(true);
+      expect(bossAttack.enableBlending).toBe(false);
+
+      boss.bossAttackKind = "charge-rush";
+      boss.bossAttackTimerSec = 0.5;
+      entities.sync(sim, 1 / 60);
+      expect(entities.getRigDiagnostics().bossClip).toBe("Walk");
+      expect(bossWalk.isPlaying).toBe(true);
+      expect(bossWalk.enableBlending).toBe(true);
+      expect(bossWalk.blendingSpeed).toBeCloseTo(0.14, 4);
+    }
+
+    entities.dispose();
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
   });
 });

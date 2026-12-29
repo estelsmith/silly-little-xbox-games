@@ -1279,6 +1279,9 @@ const HUD_STYLES = `
   opacity: 0.18;
   background: #ef4444;
 }
+.tc-crosshair.ads-holo .tc-ch-dot {
+  opacity: 0;
+}
 .tc-crosshair.vehicle .tc-ch-arm {
   background: rgba(232, 201, 56, 0.92);
 }
@@ -11407,10 +11410,14 @@ export class SludgeSquadHud {
       if (this.crosshairEl) {
         const isShotgun = !snapshot.inVehicle && snapshot.activeWeapon === "holo-shotgun";
         const isFlamer = !snapshot.inVehicle && snapshot.activeWeapon === "flamethrower";
+        const isHoloOpticWeapon =
+          !snapshot.inVehicle &&
+          (snapshot.activeWeapon === "assault-rifle" || snapshot.activeWeapon === "holo-shotgun");
         const baseScale = snapshot.inVehicle ? 1.15 : isShotgun ? 1.25 : isFlamer ? 1.35 : 1;
         const scale = Math.max(0.55, baseScale * (1 - (adsBucket / 10) * 0.42));
         this.crosshairEl.style.transform = `scale(${scale.toFixed(2)})`;
         this.crosshairEl.classList.toggle("ads", !snapshot.inVehicle && adsBucket >= 4);
+        this.crosshairEl.classList.toggle("ads-holo", isHoloOpticWeapon && adsBucket >= 6);
         this.crosshairEl.classList.toggle("vehicle", snapshot.inVehicle);
         this.crosshairEl.classList.toggle("reticle-shotgun", isShotgun);
         this.crosshairEl.classList.toggle("reticle-flamer", isFlamer);

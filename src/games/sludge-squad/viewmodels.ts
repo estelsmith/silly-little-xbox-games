@@ -109,8 +109,8 @@ const WEAPON_POSE_CONFIGS: Readonly<Record<WeaponId, WeaponPoseConfig>> = {
     hipY: -0.22,
     hipZ: 0.44,
     adsX: 0.0,
-    adsY: -0.13,
-    adsZ: 0.24,
+    adsY: -0.12,
+    adsZ: 0.23,
     muzzleX: 0.0,
     muzzleY: 0.0585,
     muzzleZ: 0.478,
@@ -122,7 +122,7 @@ const WEAPON_POSE_CONFIGS: Readonly<Record<WeaponId, WeaponPoseConfig>> = {
     hipZ: 0.46,
     adsX: 0.0,
     adsY: -0.141,
-    adsZ: 0.25,
+    adsZ: 0.24,
     muzzleX: 0.0,
     muzzleY: 0.0648,
     muzzleZ: 0.538,
@@ -389,6 +389,7 @@ interface AnimatedSubPart {
   readonly baseScaleX: number;
   readonly baseScaleY: number;
   readonly baseScaleZ: number;
+  readonly invertX: boolean;
   enabledCached: boolean;
 }
 
@@ -408,11 +409,18 @@ function assignViewmodelRenderingGroup(node: TransformNode): void {
   }
 }
 
+const SHOTGUN_HAND_RIGHT_OFFSET_X = -0.002;
+const SHOTGUN_HAND_RIGHT_OFFSET_Y = 0.02;
+const SHOTGUN_HAND_RIGHT_OFFSET_Z = -0.058;
+
+function matchesNodeSuffix(name: string, suffix: string): boolean {
+  return name === suffix || name.endsWith(`_${suffix}`) || name.endsWith(`.${suffix}`);
+}
+
 function hasNodeOrAncestorSuffix(node: Node | null, suffix: string): boolean {
-  const underscored = `_${suffix}`;
   let cur: Node | null = node;
   while (cur) {
-    if (cur.name === suffix || cur.name.endsWith(underscored)) {
+    if (matchesNodeSuffix(cur.name, suffix)) {
       return true;
     }
     cur = cur.parent;
@@ -689,22 +697,39 @@ function detachQuaternion(node: TransformNode): TransformNode {
 }
 
 function findModelNode(root: TransformNode, suffix: string): TransformNode | null {
-  const underscored = `_${suffix}`;
   const childNodes = root.getChildTransformNodes(false);
   for (let i = 0; i < childNodes.length; i += 1) {
     const node = childNodes[i];
-    if (node && (node.name === suffix || node.name.endsWith(underscored))) {
+    if (node && matchesNodeSuffix(node.name, suffix)) {
       return node;
     }
   }
   const childMeshes = root.getChildMeshes(false);
   for (let i = 0; i < childMeshes.length; i += 1) {
     const mesh = childMeshes[i];
-    if (mesh && (mesh.name === suffix || mesh.name.endsWith(underscored))) {
+    if (mesh && matchesNodeSuffix(mesh.name, suffix)) {
       return mesh;
     }
   }
   return null;
+}
+
+function createAnimatedSubPart(node: TransformNode, invertX = true): AnimatedSubPart {
+  detachQuaternion(node);
+  return {
+    node,
+    baseX: node.position.x,
+    baseY: node.position.y,
+    baseZ: node.position.z,
+    baseRotX: node.rotation.x,
+    baseRotY: node.rotation.y,
+    baseRotZ: node.rotation.z,
+    baseScaleX: node.scaling.x,
+    baseScaleY: node.scaling.y,
+    baseScaleZ: node.scaling.z,
+    invertX,
+    enabledCached: node.isEnabled(false),
+  };
 }
 
 function captureSubPart(root: TransformNode, suffix: string): AnimatedSubPart | null {
@@ -712,20 +737,7 @@ function captureSubPart(root: TransformNode, suffix: string): AnimatedSubPart | 
   if (!found) {
     return null;
   }
-  detachQuaternion(found);
-  return {
-    node: found,
-    baseX: found.position.x,
-    baseY: found.position.y,
-    baseZ: found.position.z,
-    baseRotX: found.rotation.x,
-    baseRotY: found.rotation.y,
-    baseRotZ: found.rotation.z,
-    baseScaleX: found.scaling.x,
-    baseScaleY: found.scaling.y,
-    baseScaleZ: found.scaling.z,
-    enabledCached: true,
-  };
+  return createAnimatedSubPart(found, true);
 }
 
 function setSubPartEnabled(part: AnimatedSubPart | null, enabled: boolean): void {
@@ -748,8 +760,9 @@ function applySubPartOffset(
   if (!part) {
     return;
   }
-  // glTF __root__ reflects local +X -> world -X; negate dxScreen for screen-right motion
-  part.node.position.set(part.baseX - dxScreen, part.baseY + dyUp, part.baseZ + dzFwd);
+  // glTF __root__ reflects local +X -> world -X; negate dxScreen for screen-right motion on GLB nodes
+  const signedDx = part.invertX ? -dxScreen : dxScreen;
+  part.node.position.set(part.baseX + signedDx, part.baseY + dyUp, part.baseZ + dzFwd);
   part.node.rotation.set(part.baseRotX + rx, part.baseRotY + ry, part.baseRotZ + rz);
 }
 
@@ -1178,33 +1191,54 @@ function createSkillFlareTexture(scene: Scene): DynamicTexture {
   return tex;
 }
 
+function traceSoftWindowPath(
+  ctx: CanvasRenderingContext2D,
+  pad: number,
+  size: number,
+  radius: number,
+): void {
+  const left = pad;
+  const top = pad;
+  const right = size - pad;
+  const bottom = size - pad;
+  ctx.beginPath();
+  ctx.moveTo(left + radius, top);
+  ctx.lineTo(right - radius, top);
+  ctx.quadraticCurveTo(right, top, right, top + radius);
+  ctx.lineTo(right, bottom - radius);
+  ctx.quadraticCurveTo(right, bottom, right - radius, bottom);
+  ctx.lineTo(left + radius, bottom);
+  ctx.quadraticCurveTo(left, bottom, left, bottom - radius);
+  ctx.lineTo(left, top + radius);
+  ctx.quadraticCurveTo(left, top, left + radius, top);
+  ctx.closePath();
+}
+
 function createOpticGlassTexture(scene: Scene): DynamicTexture {
   const size = 64;
   const half = size * 0.5;
   const tex = new DynamicTexture("vm-tex-optic-glass", { width: size, height: size }, scene, false);
-  const ctx = tex.getContext();
+  const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
   ctx.clearRect(0, 0, size, size);
 
-  // Faint anti-reflective cyan-slate coating stronger at rim, crystal clear at center
-  const coat = ctx.createRadialGradient(half, half, 4, half, half, half - 2);
-  coat.addColorStop(0.0, "rgba(96, 198, 224, 0.14)");
-  coat.addColorStop(0.72, "rgba(86, 188, 218, 0.26)");
-  coat.addColorStop(0.95, "rgba(64, 160, 198, 0.44)");
+  // Faint rectangular anti-reflective cyan-slate coating: crystal clear at center, subtle rim edge
+  const coat = ctx.createRadialGradient(half, half, 4, half, half, half + 6);
+  coat.addColorStop(0.0, "rgba(96, 198, 224, 0.10)");
+  coat.addColorStop(0.68, "rgba(86, 188, 218, 0.22)");
+  coat.addColorStop(0.92, "rgba(64, 160, 198, 0.36)");
   coat.addColorStop(1.0, "rgba(0, 0, 0, 0)");
   ctx.fillStyle = coat;
-  ctx.beginPath();
-  ctx.arc(half, half, half - 2, 0, Math.PI * 2);
+  traceSoftWindowPath(ctx, 2, size, 8);
   ctx.fill();
 
   // Subtle diagonal optical sheen reflection across upper-left glass corner
-  const sheen = ctx.createLinearGradient(8, 8, size - 12, size - 12);
-  sheen.addColorStop(0.0, "rgba(210, 248, 255, 0.36)");
-  sheen.addColorStop(0.28, "rgba(180, 238, 252, 0.12)");
+  const sheen = ctx.createLinearGradient(6, 6, size - 10, size - 10);
+  sheen.addColorStop(0.0, "rgba(210, 248, 255, 0.30)");
+  sheen.addColorStop(0.28, "rgba(180, 238, 252, 0.10)");
   sheen.addColorStop(0.55, "rgba(180, 238, 252, 0.0)");
-  sheen.addColorStop(1.0, "rgba(160, 225, 248, 0.16)");
+  sheen.addColorStop(1.0, "rgba(160, 225, 248, 0.12)");
   ctx.fillStyle = sheen;
-  ctx.beginPath();
-  ctx.arc(half, half, half - 4, 0, Math.PI * 2);
+  traceSoftWindowPath(ctx, 4, size, 7);
   ctx.fill();
 
   tex.update(true);
@@ -1226,20 +1260,20 @@ function createArHoloReticleTexture(scene: Scene): DynamicTexture {
   const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
   ctx.clearRect(0, 0, size, size);
 
-  // Soft red holographic bloom around ring and center
-  const glow = ctx.createRadialGradient(half, half, 2, half, half, 42);
+  // Soft red holographic bloom around ring and center (strictly inside reticle plane margins)
+  const glow = ctx.createRadialGradient(half, half, 2, half, half, 36);
   glow.addColorStop(0.0, "rgba(255, 86, 72, 0.58)");
-  glow.addColorStop(0.22, "rgba(255, 48, 48, 0.18)");
+  glow.addColorStop(0.24, "rgba(255, 48, 48, 0.18)");
   glow.addColorStop(0.68, "rgba(255, 48, 48, 0.14)");
   glow.addColorStop(1.0, "rgba(255, 32, 32, 0)");
   ctx.fillStyle = glow;
   ctx.beginPath();
-  ctx.arc(half, half, 42, 0, Math.PI * 2);
+  ctx.arc(half, half, 36, 0, Math.PI * 2);
   ctx.fill();
 
-  // Crisp EOTech-style outer segmented holographic ring (#FF3030)
-  const ringR = 28;
-  ctx.strokeStyle = "rgba(255, 56, 48, 0.92)";
+  // Crisp EOTech-style outer segmented holographic ring (#FF3030) within 32px radius
+  const ringR = 24;
+  ctx.strokeStyle = "rgba(255, 56, 48, 0.94)";
   ctx.lineWidth = 2.6;
   ctx.lineCap = "round";
   const gap = 0.2;
@@ -1251,10 +1285,10 @@ function createArHoloReticleTexture(scene: Scene): DynamicTexture {
     ctx.stroke();
   }
 
-  // 4 cardinal micro hash ticks pointing inward
+  // 4 cardinal micro hash ticks pointing inward (outer radius = 29 <= 32px)
   ctx.strokeStyle = "rgba(255, 72, 62, 0.96)";
-  ctx.lineWidth = 2.8;
-  const tickInner = ringR - 6;
+  ctx.lineWidth = 2.6;
+  const tickInner = ringR - 5;
   const tickOuter = ringR + 5;
   const dirs: readonly (readonly [number, number])[] = [
     [1, 0],
@@ -1272,13 +1306,13 @@ function createArHoloReticleTexture(scene: Scene): DynamicTexture {
   }
 
   // Incandescent 2-MOA crimson center dot
-  const dot = ctx.createRadialGradient(half, half, 0.5, half, half, 6.5);
-  dot.addColorStop(0.0, "rgba(255, 240, 236, 1.0)");
-  dot.addColorStop(0.42, "rgba(255, 48, 48, 0.98)");
+  const dot = ctx.createRadialGradient(half, half, 0.5, half, half, 5.5);
+  dot.addColorStop(0.0, "rgba(255, 244, 240, 1.0)");
+  dot.addColorStop(0.45, "rgba(255, 48, 48, 0.98)");
   dot.addColorStop(1.0, "rgba(255, 48, 48, 0)");
   ctx.fillStyle = dot;
   ctx.beginPath();
-  ctx.arc(half, half, 6.5, 0, Math.PI * 2);
+  ctx.arc(half, half, 5.5, 0, Math.PI * 2);
   ctx.fill();
 
   tex.update(true);
@@ -1300,23 +1334,23 @@ function createShotgunHoloReticleTexture(scene: Scene): DynamicTexture {
   const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
   ctx.clearRect(0, 0, size, size);
 
-  // Warm crimson holographic ring aura
-  const glow = ctx.createRadialGradient(half, half, 2, half, half, 48);
+  // Warm crimson holographic ring aura strictly bounded inside the aperture
+  const glow = ctx.createRadialGradient(half, half, 2, half, half, 36);
   glow.addColorStop(0.0, "rgba(255, 92, 74, 0.56)");
   glow.addColorStop(0.3, "rgba(255, 48, 48, 0.14)");
-  glow.addColorStop(0.76, "rgba(255, 48, 48, 0.2)");
+  glow.addColorStop(0.74, "rgba(255, 48, 48, 0.18)");
   glow.addColorStop(1.0, "rgba(255, 32, 32, 0)");
   ctx.fillStyle = glow;
   ctx.beginPath();
-  ctx.arc(half, half, 48, 0, Math.PI * 2);
+  ctx.arc(half, half, 36, 0, Math.PI * 2);
   ctx.fill();
 
-  // Wide 65-MOA EOTech buckshot spread ring
-  const ringR = 34;
-  ctx.strokeStyle = "rgba(255, 58, 46, 0.95)";
-  ctx.lineWidth = 3.2;
+  // Crisp 65-MOA EOTech buckshot spread ring kept strictly within 32px / 64px half-size
+  const ringR = 24;
+  ctx.strokeStyle = "rgba(255, 58, 46, 0.96)";
+  ctx.lineWidth = 3.0;
   ctx.lineCap = "round";
-  const gap = 0.16;
+  const gap = 0.18;
   for (let i = 0; i < 4; i += 1) {
     const start = i * Math.PI * 0.5 + gap;
     const end = (i + 1) * Math.PI * 0.5 - gap;
@@ -1325,8 +1359,8 @@ function createShotgunHoloReticleTexture(scene: Scene): DynamicTexture {
     ctx.stroke();
   }
 
-  // Bold cardinal stadia posts
-  ctx.lineWidth = 3.2;
+  // Bold cardinal stadia posts (outer radius = 29 <= 32px)
+  ctx.lineWidth = 3.0;
   const dirs: readonly (readonly [number, number])[] = [
     [1, 0],
     [-1, 0],
@@ -1337,28 +1371,19 @@ function createShotgunHoloReticleTexture(scene: Scene): DynamicTexture {
     const d = dirs[i];
     if (!d) continue;
     ctx.beginPath();
-    ctx.moveTo(half + d[0] * (ringR - 7), half + d[1] * (ringR - 7));
-    ctx.lineTo(half + d[0] * (ringR + 7), half + d[1] * (ringR + 7));
+    ctx.moveTo(half + d[0] * (ringR - 5), half + d[1] * (ringR - 5));
+    ctx.lineTo(half + d[0] * (ringR + 5), half + d[1] * (ringR + 5));
     ctx.stroke();
   }
 
-  // Subtle lower cyan-mint #38F5C8 tritium co-witness alignment pips
-  ctx.fillStyle = "rgba(56, 245, 200, 0.85)";
-  ctx.beginPath();
-  ctx.arc(half - 24, half + 42, 3.2, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.beginPath();
-  ctx.arc(half + 24, half + 42, 3.2, 0, Math.PI * 2);
-  ctx.fill();
-
   // Crisp center 1-MOA red dot
-  const dot = ctx.createRadialGradient(half, half, 0.5, half, half, 6.0);
+  const dot = ctx.createRadialGradient(half, half, 0.5, half, half, 5.5);
   dot.addColorStop(0.0, "rgba(255, 244, 240, 1.0)");
   dot.addColorStop(0.45, "rgba(255, 48, 48, 0.98)");
   dot.addColorStop(1.0, "rgba(255, 48, 48, 0)");
   ctx.fillStyle = dot;
   ctx.beginPath();
-  ctx.arc(half, half, 6.0, 0, Math.PI * 2);
+  ctx.arc(half, half, 5.5, 0, Math.PI * 2);
   ctx.fill();
 
   tex.update(true);
@@ -1547,6 +1572,9 @@ export class ToxicViewmodelRenderer {
   private arBoltCarrier: AnimatedSubPart | null = null;
   private shotgunPumpForend: AnimatedSubPart | null = null;
   private shotgunReloadShell: AnimatedSubPart | null = null;
+  private shotgunFallbackShell: AnimatedSubPart | null = null;
+  private readonly shotgunFallbackShellMeshes: Mesh[] = [];
+  private readonly shotgunFallbackShellMaterials: StandardMaterial[] = [];
   private flamerTankL: AnimatedSubPart | null = null;
   private flamerTankR: AnimatedSubPart | null = null;
   private handRight: AnimatedSubPart | null = null;
@@ -1968,9 +1996,9 @@ export class ToxicViewmodelRenderer {
       this.makeFallbackBox("vm-ar-body", 0.055, 0.09, 0.44, 0, 0.05, 0.16, matDark),
       this.makeFallbackBox("vm-ar-guard", 0.068, 0.055, 0.22, 0, 0.055, 0.26, matOrange),
       this.makeFallbackBox("vm-ar-barrel", 0.025, 0.025, 0.24, 0, 0.064, 0.44, matSteel),
-      this.makeFallbackBox("vm-ar-optic-l", 0.008, 0.042, 0.07, -0.024, 0.13, 0.06, matDark),
-      this.makeFallbackBox("vm-ar-optic-r", 0.008, 0.042, 0.07, 0.024, 0.13, 0.06, matDark),
-      this.makeFallbackBox("vm-ar-optic-t", 0.056, 0.008, 0.07, 0, 0.155, 0.06, matDark),
+      this.makeFallbackBox("vm-ar-optic-l", 0.008, 0.04, 0.05, -0.024, 0.12, 0.06, matDark),
+      this.makeFallbackBox("vm-ar-optic-r", 0.008, 0.04, 0.05, 0.024, 0.12, 0.06, matDark),
+      this.makeFallbackBox("vm-ar-optic-t", 0.054, 0.008, 0.05, 0, 0.142, 0.06, matDark),
     ]);
 
     const sgSlot = this.createWeaponSlot("holo-shotgun", this.gunRigPivot, [
@@ -2153,7 +2181,7 @@ export class ToxicViewmodelRenderer {
     opticGlassMat.alphaMode = Constants.ALPHA_COMBINE;
     opticGlassMat.disableDepthWrite = true;
     opticGlassMat.backFaceCulling = false;
-    opticGlassMat.alpha = 0.16;
+    opticGlassMat.alpha = 0.14;
     opticGlassMat.emissiveColor = Color3.FromHexString("#4CC4DF");
     if (opticGlassTex) {
       opticGlassMat.opacityTexture = opticGlassTex;
@@ -2181,14 +2209,14 @@ export class ToxicViewmodelRenderer {
     );
     const batSlashMat = this.makeAdditiveFlashMat("vm-bat-slash-mat", "#FF3444", 0.78, batSlashTex);
 
-    // AR optic lens & holographic ring-and-dot reticle aligned dead-center inside hollow AR optic tube (y=0.1298, z=0.048)
+    // AR optic lens & holographic ring-and-dot reticle strictly inside hollow AROpticHood (0.044 x 0.036 at (0, 0.120, 0.060))
     this.arOpticGlassMesh = CreatePlane(
       "vm-ar-optic-glass",
-      { width: 0.043, height: 0.043 },
+      { width: 0.042, height: 0.034 },
       scene,
     );
     this.arOpticGlassMesh.parent = arSlot.root;
-    this.arOpticGlassMesh.position.set(0, 0.1298, 0.046);
+    this.arOpticGlassMesh.position.set(0, 0.12, 0.059);
     this.arOpticGlassMesh.material = opticGlassMat;
     this.arOpticGlassMesh.isPickable = false;
     this.arOpticGlassMesh.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
@@ -2197,25 +2225,25 @@ export class ToxicViewmodelRenderer {
 
     this.arHoloReticleMesh = CreatePlane(
       "vm-ar-holo-reticle",
-      { width: 0.041, height: 0.041 },
+      { width: 0.03, height: 0.03 },
       scene,
     );
     this.arHoloReticleMesh.parent = arSlot.root;
-    this.arHoloReticleMesh.position.set(0, 0.1298, 0.0485);
+    this.arHoloReticleMesh.position.set(0, 0.12, 0.061);
     this.arHoloReticleMesh.material = arHoloMat;
     this.arHoloReticleMesh.isPickable = false;
     this.arHoloReticleMesh.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
     this.arHoloReticleMesh.visibility = 0.35;
     this.ownedMeshes.push(this.arHoloReticleMesh);
 
-    // Shotgun EOTech holo lens, segmented crimson ring-and-dot reticle, & glowing #38F5C8 3-dot tritium iron-sight auras
+    // Shotgun EOTech holo lens & reticle strictly inside hollow ShotgunOpticHood (0.046 x 0.038 at (0, 0.141, 0.070))
     this.sgOpticGlassMesh = CreatePlane(
       "vm-sg-optic-glass",
-      { width: 0.042, height: 0.041 },
+      { width: 0.044, height: 0.036 },
       scene,
     );
     this.sgOpticGlassMesh.parent = sgSlot.root;
-    this.sgOpticGlassMesh.position.set(0, 0.1411, 0.038);
+    this.sgOpticGlassMesh.position.set(0, 0.141, 0.069);
     this.sgOpticGlassMesh.material = opticGlassMat;
     this.sgOpticGlassMesh.isPickable = false;
     this.sgOpticGlassMesh.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
@@ -2224,11 +2252,11 @@ export class ToxicViewmodelRenderer {
 
     this.sgHoloReticleMesh = CreatePlane(
       "vm-sg-holo-reticle",
-      { width: 0.04, height: 0.04 },
+      { width: 0.032, height: 0.032 },
       scene,
     );
     this.sgHoloReticleMesh.parent = sgSlot.root;
-    this.sgHoloReticleMesh.position.set(0, 0.1411, 0.0405);
+    this.sgHoloReticleMesh.position.set(0, 0.141, 0.071);
     this.sgHoloReticleMesh.material = sgHoloMat;
     this.sgHoloReticleMesh.isPickable = false;
     this.sgHoloReticleMesh.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
@@ -2833,9 +2861,9 @@ export class ToxicViewmodelRenderer {
     const up = this.camUpScratch;
     const fwd = this.camForwardScratch;
 
-    const localR = isCanister ? 0.08 : 0.11;
-    const localU = isCanister ? -0.26 : -0.24;
-    const localF = isCanister ? 0.5 : 0.48;
+    const localR = isCanister ? 0.08 : 0.05;
+    const localU = isCanister ? -0.26 : -0.16;
+    const localF = isCanister ? 0.5 : 0.44;
 
     slot.x = camPos.x + right.x * localR + up.x * localU + fwd.x * localF;
     slot.y = camPos.y + right.y * localR + up.y * localU + fwd.y * localF;
@@ -3685,6 +3713,81 @@ export class ToxicViewmodelRenderer {
     };
   }
 
+  private disposeShotgunFallbackShell(): void {
+    for (const mesh of this.shotgunFallbackShellMeshes) {
+      mesh.dispose();
+    }
+    this.shotgunFallbackShellMeshes.length = 0;
+    if (this.shotgunFallbackShell) {
+      this.shotgunFallbackShell.node.dispose();
+      this.shotgunFallbackShell = null;
+    }
+    for (const mat of this.shotgunFallbackShellMaterials) {
+      mat.dispose();
+    }
+    this.shotgunFallbackShellMaterials.length = 0;
+  }
+
+  private ensureShotgunFallbackShell(): AnimatedSubPart {
+    if (this.shotgunFallbackShell) {
+      return this.shotgunFallbackShell;
+    }
+    const shellRoot = new TransformNode("vm-sg-fallback-shell-root", this.scene);
+    shellRoot.parent = this.slots["holo-shotgun"].root;
+    // Matches exact holo-shotgun.glb ShotgunReloadShell underside loading-port pivot (0, 0.020, 0.065)
+    shellRoot.position.set(0, 0.02, 0.065);
+
+    const hullMat = this.makeMat(
+      "vm-sg-fallback-shell-hull-mat",
+      "#C9241E",
+      0.42,
+      4,
+      this.shotgunFallbackShellMaterials,
+    );
+    const brassMat = this.makeMat(
+      "vm-sg-fallback-shell-brass-mat",
+      "#D8A842",
+      0.78,
+      4,
+      this.shotgunFallbackShellMaterials,
+    );
+
+    const hullMesh = CreateCylinder(
+      "vm-sg-fallback-shell-hull",
+      { height: 0.044, diameter: 0.02, tessellation: 10 },
+      this.scene,
+    );
+    hullMesh.parent = shellRoot;
+    hullMesh.position.set(0, 0, 0.008);
+    hullMesh.rotation.x = Math.PI * 0.5;
+    hullMesh.material = hullMat;
+    hullMesh.isPickable = false;
+    hullMesh.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.shotgunFallbackShellMeshes.push(hullMesh);
+
+    const brassMesh = CreateCylinder(
+      "vm-sg-fallback-shell-brass",
+      { height: 0.016, diameter: 0.0216, tessellation: 10 },
+      this.scene,
+    );
+    brassMesh.parent = shellRoot;
+    brassMesh.position.set(0, 0, -0.022);
+    brassMesh.rotation.x = Math.PI * 0.5;
+    brassMesh.material = brassMat;
+    brassMesh.isPickable = false;
+    brassMesh.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.shotgunFallbackShellMeshes.push(brassMesh);
+
+    const subPart = createAnimatedSubPart(shellRoot, false);
+    resetSubPart(subPart, false);
+    this.shotgunFallbackShell = subPart;
+    return subPart;
+  }
+
+  private getActiveShotgunReloadShell(): AnimatedSubPart {
+    return this.shotgunReloadShell ?? this.ensureShotgunFallbackShell();
+  }
+
   private captureWeaponSubParts(id: ViewmodelSlotId, root: TransformNode): void {
     if (id === "assault-rifle") {
       this.arMagazine = captureSubPart(root, "ARMagazine");
@@ -3695,6 +3798,13 @@ export class ToxicViewmodelRenderer {
       this.shotgunReloadShell = captureSubPart(root, "ShotgunReloadShell");
       // Reload shell must remain hidden at rest until shell-loading strokes begin
       resetSubPart(this.shotgunReloadShell, false);
+      if (this.shotgunReloadShell) {
+        this.disposeShotgunFallbackShell();
+      }
+      // Disable legacy floating tritium dots once the hollow GLB EOTech optic is mounted
+      this.sgTritiumFrontMesh.setEnabled(false);
+      this.sgTritiumRearLMesh.setEnabled(false);
+      this.sgTritiumRearRMesh.setEnabled(false);
     } else if (id === "flamethrower") {
       this.flamerTankL = captureSubPart(root, "FlamerFuelTankL");
       this.flamerTankR = captureSubPart(root, "FlamerFuelTankR");
@@ -3707,6 +3817,7 @@ export class ToxicViewmodelRenderer {
     resetSubPart(this.arBoltCarrier, true);
     resetSubPart(this.shotgunPumpForend, true);
     resetSubPart(this.shotgunReloadShell, false);
+    resetSubPart(this.shotgunFallbackShell, false);
     resetSubPart(this.flamerTankL, true);
     resetSubPart(this.flamerTankR, true);
     resetSubPart(this.handRight, true);
@@ -3715,59 +3826,71 @@ export class ToxicViewmodelRenderer {
   }
 
   private animateAssaultRifleReload(p: number, rig: RigPoseOffset, hasArSubParts = true): void {
-    // 0.00-0.16 organic cant w/ overshoot, 0.16-0.40 mag eject/drop, 0.40-0.66 fresh mag insert + seat thump,
-    // 0.66-0.88 snappy bolt rack + follow-through, 0.88-1.00 recover
-    const cantIn = p < 0.16 ? overshootEase(p / 0.16, 0.85) : 1;
-    const cantOut = p > 0.86 ? 1 - easeInOutCubic((p - 0.86) / 0.14) : 1;
+    // Phase 1 (0.00-0.34): cant rifle high for clear magwell sightline & drop ARMagazine in-frame (-0.132m)
+    // Phase 2 (0.34-0.44): magazine hidden off-screen while support hand grabs fresh STANAG mag
+    // Phase 3 (0.44-0.72): fresh ARMagazine rises from below & seats crisply at 0.72
+    // Phase 4 (0.72-1.00): ARChargingHandle pulls rearward (-0.065m) & snaps forward, rifle recovers
+    const cantIn = p < 0.12 ? overshootEase(p / 0.12, 0.85) : 1;
+    const cantOut = p > 0.88 ? 1 - easeInOutCubic((p - 0.88) / 0.12) : 1;
     const cant = cantIn * cantOut;
 
-    const wristFlourish = bellCurve(0.05, 0.24, p);
-    const magTugAnticipation = bellCurve(0.14, 0.21, p);
-    const seatThump = snapCurve(0.58, 0.625, 0.71, p);
-    const pullBack = p < 0.79 ? easeInOutCubic((p - 0.68) / 0.11) : 1 - smoothstep(0.79, 0.84, p);
-    const boltSlapFollow = snapCurve(0.77, 0.815, 0.91, p);
+    const wristFlourish = bellCurve(0.04, 0.2, p);
+    const magTugAnticipation = bellCurve(0.06, 0.12, p);
+    const seatThump = snapCurve(0.66, 0.72, 0.79, p);
+    const pullBack =
+      p < 0.84 ? easeInOutCubic(clamp01((p - 0.73) / 0.11)) : 1 - smoothstep(0.84, 0.91, p);
+    const boltSlapFollow = snapCurve(0.84, 0.89, 0.97, p);
 
-    // Lift & pull inward above/left of bottom-right Weapon HUD; clockwise roll exposes magwell & ejection port
-    rig.posX = -0.11 * cant - 0.008 * wristFlourish;
-    rig.posY = 0.105 * cant + 0.025 * seatThump - 0.007 * magTugAnticipation;
-    rig.posZ = 0.05 * cant - 0.016 * pullBack + 0.014 * boltSlapFollow;
+    // Lift & pull inward above/left of bottom-right Weapon HUD; clockwise roll exposes magwell & keeps full ejecting mag in-frame
+    rig.posX = -0.115 * cant - 0.008 * wristFlourish;
+    rig.posY = 0.152 * cant + 0.025 * seatThump - 0.007 * magTugAnticipation;
+    rig.posZ = 0.055 * cant - 0.016 * pullBack + 0.014 * boltSlapFollow;
     rig.rotX =
-      -0.12 * cant - 0.072 * seatThump + 0.068 * boltSlapFollow + 0.028 * magTugAnticipation;
-    rig.rotY = -0.18 * cant - 0.035 * wristFlourish + 0.025 * boltSlapFollow;
-    rig.rotZ = -0.32 * cant - 0.055 * wristFlourish - 0.042 * seatThump + 0.048 * boltSlapFollow;
+      -0.15 * cant - 0.072 * seatThump + 0.068 * boltSlapFollow + 0.028 * magTugAnticipation;
+    rig.rotY = -0.2 * cant - 0.035 * wristFlourish + 0.025 * boltSlapFollow;
+    rig.rotZ = -0.36 * cant - 0.055 * wristFlourish - 0.042 * seatThump + 0.048 * boltSlapFollow;
 
     if (hasArSubParts) {
-      const magVisible = p < 0.38 || p > 0.44;
-      const magDrop =
-        p < 0.4
-          ? easeInOutCubic((p - 0.16) / 0.23)
-          : 1 - overshootEase(clamp01((p - 0.42) / 0.2), 0.35);
+      // Visible through 0.34 (synchronized with simulation.ts "mag-out" cue), hidden in (0.345, 0.44), visible on fresh insert >= 0.44
+      const magVisible = p <= 0.345 || p >= 0.44;
+      let magDrop: number;
+      if (p <= 0.345) {
+        magDrop = easeInOutCubic(clamp01((p - 0.08) / 0.26));
+      } else if (p < 0.44) {
+        magDrop = 1;
+      } else if (p < 0.72) {
+        magDrop = 1 - easeInOutCubic(clamp01((p - 0.44) / 0.28));
+      } else {
+        magDrop = 0;
+      }
       setSubPartEnabled(this.arMagazine, magVisible);
       applySubPartOffset(
         this.arMagazine,
+        -0.016 * magDrop,
+        -0.132 * magDrop + 0.008 * magTugAnticipation,
+        0.022 * magDrop,
+        0.18 * magDrop,
         0,
-        -0.17 * magDrop + 0.008 * magTugAnticipation,
-        -0.012 * magDrop,
-        0.16 * magDrop,
-        0,
-        -0.06 * magDrop,
+        -0.08 * magDrop,
       );
 
-      applySubPartOffset(this.arChargingHandle, 0, 0, -0.075 * pullBack);
-      applySubPartOffset(this.arBoltCarrier, 0, 0, -0.075 * pullBack);
+      applySubPartOffset(this.arChargingHandle, 0, 0, -0.065 * pullBack);
+      applySubPartOffset(this.arBoltCarrier, 0, 0, -0.065 * pullBack);
     }
 
-    const toMag = trapezoid(0.08, 0.17, 0.62, 0.68, p);
-    const toCharge = trapezoid(0.65, 0.72, 0.84, 0.94, p);
+    const toMag = trapezoid(0.06, 0.14, 0.68, 0.74, p);
+    const toCharge = trapezoid(0.7, 0.76, 0.88, 0.96, p);
     const handMagDrop =
-      p < 0.41 ? easeInOutCubic((p - 0.16) / 0.24) : 1 - easeInOutCubic(clamp01((p - 0.41) / 0.22));
+      p < 0.42
+        ? easeInOutCubic(clamp01((p - 0.08) / 0.28))
+        : 1 - easeInOutCubic(clamp01((p - 0.44) / 0.28));
 
-    // HandLeft stays cleanly on screen-LEFT & strictly below/left of the red-dot optic while racking
+    // HandLeft stays cleanly on screen-LEFT & strictly below/left of the EOTech optic while racking
     applySubPartOffset(
       this.handLeft,
       0.018 * toMag - 0.042 * toCharge,
-      (-0.095 - 0.17 * handMagDrop) * toMag + (0.02 + 0.012 * seatThump) * toCharge,
-      -0.12 * toMag + (-0.27 - 0.075 * pullBack + 0.015 * boltSlapFollow) * toCharge,
+      (-0.095 - 0.132 * handMagDrop) * toMag + (0.02 + 0.012 * seatThump) * toCharge,
+      -0.12 * toMag + (-0.27 - 0.065 * pullBack + 0.015 * boltSlapFollow) * toCharge,
       -0.18 * toMag + (0.1 + 0.05 * boltSlapFollow) * toCharge,
       0,
       (-0.18 - 0.08 * seatThump) * toMag - (0.14 + 0.06 * boltSlapFollow) * toCharge,
@@ -3838,40 +3961,43 @@ export class ToxicViewmodelRenderer {
       loadCant = overshootEase(phaseT, 0.72);
       toBreech = easeInOutCubic(clamp01((phaseT - 0.12) / 0.82));
       resetSubPart(this.shotgunReloadShell, false);
+      resetSubPart(this.shotgunFallbackShell, false);
     } else if (phase === "shell") {
       loadCant = 1;
       toBreech = 1;
       const shellVisible = phaseT >= 0.05 && phaseT <= 0.88;
       const feedT = easeInOutCubic(clamp01((phaseT - 0.05) / 0.75));
       if (shellVisible) {
-        const shellDx = lerp(-0.025, -0.005, feedT);
-        const shellDy = lerp(-0.14, -0.015, feedT);
-        const shellDz = lerp(0.02, 0.09, feedT);
-        setSubPartEnabled(this.shotgunReloadShell, true);
+        const activeShell = this.getActiveShotgunReloadShell();
+        const arcLift = Math.sin(feedT * Math.PI) * 0.015;
+        const shellDx = lerp(-0.04, 0.0, feedT);
+        const shellDy = lerp(-0.135, 0.004, feedT) + arcLift;
+        const shellDz = lerp(-0.025, 0.048, feedT);
+        setSubPartEnabled(activeShell, true);
         applySubPartOffset(
-          this.shotgunReloadShell,
+          activeShell,
           shellDx,
           shellDy,
           shellDz,
-          lerp(-0.42, -0.12, feedT),
-          lerp(-0.12, -0.03, feedT),
+          lerp(-0.46, -0.04, feedT),
+          lerp(-0.14, 0.0, feedT),
           0,
         );
-        if (this.shotgunReloadShell) {
-          this.shotgunReloadShell.node.scaling.set(
-            this.shotgunReloadShell.baseScaleX * 1.45,
-            this.shotgunReloadShell.baseScaleY * 1.45,
-            this.shotgunReloadShell.baseScaleZ * 1.45,
-          );
-        }
+        activeShell.node.scaling.set(
+          activeShell.baseScaleX * 1.4,
+          activeShell.baseScaleY * 1.4,
+          activeShell.baseScaleZ * 1.4,
+        );
       } else {
         resetSubPart(this.shotgunReloadShell, false);
+        resetSubPart(this.shotgunFallbackShell, false);
       }
       shellJolt = snapCurve(0.64, 0.75, 0.96, phaseT);
       strokeT = phaseT < 0.8 ? feedT : 1 - easeInOutCubic((phaseT - 0.8) / 0.2);
     } else {
       // "pump": unwind cant, sweep HandLeft onto forend, snappy rack -0.095m + forward slam settle
       resetSubPart(this.shotgunReloadShell, false);
+      resetSubPart(this.shotgunFallbackShell, false);
       loadCant = 1 - easeInOutCubic(clamp01(phaseT / 0.28));
       pumpPose = bellCurve(0.05, 0.95, phaseT);
       rackBack =
@@ -3884,8 +4010,8 @@ export class ToxicViewmodelRenderer {
     }
 
     applySubPartOffset(this.shotgunPumpForend, 0, 0, -0.095 * rackBack);
-    // When holo-shotgun is a single-mesh Hunyuan3D PBR model (no separate forend sub-mesh), amplify whole-rig
-    // pump-rack & shell-seat mechanical kick slightly so recoil/pump/reload choreography reads with tactile weight!
+    // When holo-shotgun is a single-mesh fallback (no separate forend sub-mesh), amplify whole-rig
+    // pump-rack & shell-seat mechanical kick slightly so recoil/pump/reload choreography reads with tactile weight
     const singleMeshPumpBoost = this.shotgunPumpForend === null ? 1.38 : 1.0;
 
     // Lift into center-left open frame; clockwise roll (-Z) & left yaw (-Y) open the underside loading port toward camera
@@ -3913,14 +4039,23 @@ export class ToxicViewmodelRenderer {
       0.045 * shellJolt * singleMeshPumpBoost +
       0.05 * pumpSlam * singleMeshPumpBoost;
 
-    const pathDx = lerp(-0.025, -0.005, strokeT);
-    const pathDy = lerp(-0.14, -0.015, strokeT);
-    const pathDz = lerp(0.02, 0.09, strokeT);
+    const arcHandLift = Math.sin(strokeT * Math.PI) * 0.015;
+    const pathDx = lerp(-0.04, 0.0, strokeT);
+    const pathDy = lerp(-0.135, 0.004, strokeT) + arcHandLift;
+    const pathDz = lerp(-0.025, 0.048, strokeT);
 
-    // Compensate for HandLeft_base - Shell_base = (-0.023, +0.021, +0.151) so HandLeft sits (-0.045, -0.055, -0.050) relative to shell
-    const breechHandX = pathDx - 0.022;
-    const breechHandY = pathDy - 0.076;
-    const breechHandZ = pathDz - 0.201;
+    // Keep HandLeft thumb/fingers aligned directly behind & beneath the 12ga shell as it feeds into the port
+    const breechHandX = pathDx - 0.018;
+    const breechHandY = pathDy - 0.064;
+    const breechHandZ = pathDz - 0.195;
+
+    // Seat HandRight firmly around holo-shotgun's rearward/higher pistol grip throughout "enter", "shell", and "pump"
+    applySubPartOffset(
+      this.handRight,
+      SHOTGUN_HAND_RIGHT_OFFSET_X,
+      SHOTGUN_HAND_RIGHT_OFFSET_Y,
+      SHOTGUN_HAND_RIGHT_OFFSET_Z,
+    );
 
     applySubPartOffset(
       this.handLeft,
@@ -4000,6 +4135,7 @@ export class ToxicViewmodelRenderer {
   private animateShotgunPostShotPump(fireCooldownSec: number, rig: RigPoseOffset): void {
     // Ensure reload shell stays hidden & unscaled even when fire-interrupting straight into post-shot pump
     resetSubPart(this.shotgunReloadShell, false);
+    resetSubPart(this.shotgunFallbackShell, false);
     // Post-shot pump cycle during fireCooldownSec in (0.10, 0.56)
     const pumpProgress = clamp01((0.56 - fireCooldownSec) / (0.56 - 0.1));
     const rack =
@@ -4010,6 +4146,12 @@ export class ToxicViewmodelRenderer {
     const adsDamp = 1 - this.smoothAds * 0.55;
 
     applySubPartOffset(this.shotgunPumpForend, 0, 0, -0.095 * rack);
+    applySubPartOffset(
+      this.handRight,
+      SHOTGUN_HAND_RIGHT_OFFSET_X,
+      SHOTGUN_HAND_RIGHT_OFFSET_Y,
+      SHOTGUN_HAND_RIGHT_OFFSET_Z,
+    );
     applySubPartOffset(this.handLeft, 0, -0.008 * rack, -0.095 * rack, 0.06 * rack, 0, 0);
 
     const singleMeshPumpBoost = this.shotgunPumpForend === null ? 1.38 : 1.0;
@@ -4942,17 +5084,19 @@ export class ToxicViewmodelRenderer {
       this.sniperAdsScopeRoot.scaling.set(scopeScale, scopeScale, scopeScale);
     }
 
-    // Modulate EOTech holo reticle, tinted optical glass, and shotgun tritium dot visibility cleanly with ADS blend
+    // Modulate EOTech holo reticle, tinted optical glass, and fallback shotgun tritium visibility cleanly with ADS blend
     if (displayWeapon === "assault-rifle") {
       this.arHoloReticleMesh.visibility = 0.35 + 0.65 * this.smoothAds;
       this.arOpticGlassMesh.visibility = 0.55 + 0.45 * this.smoothAds;
     } else if (displayWeapon === "holo-shotgun") {
       this.sgHoloReticleMesh.visibility = 0.35 + 0.65 * this.smoothAds;
       this.sgOpticGlassMesh.visibility = 0.55 + 0.45 * this.smoothAds;
-      const tritiumVis = 0.45 + 0.55 * this.smoothAds;
-      this.sgTritiumFrontMesh.visibility = tritiumVis;
-      this.sgTritiumRearLMesh.visibility = tritiumVis;
-      this.sgTritiumRearRMesh.visibility = tritiumVis;
+      if (!this.slots["holo-shotgun"].usingModel) {
+        const tritiumVis = 0.45 + 0.55 * this.smoothAds;
+        this.sgTritiumFrontMesh.visibility = tritiumVis;
+        this.sgTritiumRearLMesh.visibility = tritiumVis;
+        this.sgTritiumRearRMesh.visibility = tritiumVis;
+      }
     }
 
     // Multi-stage weapon reload, post-shot pump, 2-phase swap, offhand grenade throw & class skill cast choreography
@@ -5008,8 +5152,22 @@ export class ToxicViewmodelRenderer {
     } else if (shotgunPostShotPump) {
       this.subPartsDirty = true;
       this.animateShotgunPostShotPump(player.fireCooldownSec, rig);
-    } else if (this.subPartsDirty && !grenadeActive && !skillCastActive) {
-      this.resetAllSubParts();
+    } else if (this.subPartsDirty) {
+      if (!grenadeActive && !skillCastActive) {
+        this.resetAllSubParts();
+      } else {
+        // Unconditionally hide & unscale shotgun reload shells (and reset weapon reload sub-parts)
+        // even when reload ends directly into a grenade throw or skill cast (leaving handLeft to offhand anim).
+        resetSubPart(this.arMagazine, true);
+        resetSubPart(this.arChargingHandle, true);
+        resetSubPart(this.arBoltCarrier, true);
+        resetSubPart(this.shotgunPumpForend, true);
+        resetSubPart(this.shotgunReloadShell, false);
+        resetSubPart(this.shotgunFallbackShell, false);
+        resetSubPart(this.flamerTankL, true);
+        resetSubPart(this.flamerTankR, true);
+        resetSubPart(this.handRight, true);
+      }
     }
 
     if (swapActive) {
@@ -5030,9 +5188,9 @@ export class ToxicViewmodelRenderer {
     }
 
     // 2nd-order critically damped spring weapon feel (zero allocations)
-    // Look inertia sway is dampened 80% during ADS so optic aiming stays razor-steady
-    const adsSwayDamp = 1 - this.smoothAds * 0.8;
-    const adsWeightDamp = 1 - this.smoothAds * 0.72;
+    // Look inertia sway is dampened 90% during ADS so hollow EOTech optic aiming stays rock-solid
+    const adsSwayDamp = 1 - this.smoothAds * 0.9;
+    const adsWeightDamp = 1 - this.smoothAds * 0.8;
     const safeInvDt = dt > 1e-4 ? 1 / dt : 0;
 
     const yawRate = motion ? clamp(motion.lookDeltaYaw * safeInvDt, -5.0, 5.0) : 0;
@@ -5126,11 +5284,11 @@ export class ToxicViewmodelRenderer {
     const recoilClimbVal = stepSpring(this.recoilClimbSpring, recoil * 0.3, 18.0, 0.84, dt);
     const recoilRattleVal = stepSpring(this.recoilRattleSpring, 0, 28.0, 0.72, dt);
 
-    // Subtle idle breathing + sprint/walk bob dampened while aiming down sights
-    const bobScale = (1 - this.smoothAds * 0.82) * (player.sprinting ? 1.35 : 1);
+    // Subtle idle breathing + sprint/walk bob dampened 90% while aiming down sights
+    const bobScale = (1 - this.smoothAds * 0.9) * (player.sprinting ? 1.35 : 1);
     const walkSin = Math.sin(player.walkPhase);
     const walkCos = Math.cos(player.walkPhase * 2);
-    const breathY = Math.sin(sim.visualTimeSec * 2.1) * 0.004 * (1 - this.smoothAds * 0.7);
+    const breathY = Math.sin(sim.visualTimeSec * 2.1) * 0.004 * (1 - this.smoothAds * 0.85);
     const bobX = walkSin * 0.012 * bobScale;
     const bobY = walkCos * 0.009 * bobScale + breathY;
 
@@ -5287,6 +5445,7 @@ export class ToxicViewmodelRenderer {
     this.arBoltCarrier = null;
     this.shotgunPumpForend = null;
     this.shotgunReloadShell = null;
+    this.disposeShotgunFallbackShell();
     this.flamerTankL = null;
     this.flamerTankR = null;
     this.handRight = null;

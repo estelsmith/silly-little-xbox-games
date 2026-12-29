@@ -5532,7 +5532,8 @@ export class SludgeSquadSimulation {
         p.activeWeapon === "casull-revolver" ||
         p.activeWeapon === "thumper-gl"
       ) {
-        if (progress >= 0.2 && (this.reloadStageFlags & 1) === 0) {
+        const magOutProgress = p.activeWeapon === "assault-rifle" ? 0.34 : 0.2;
+        if (progress >= magOutProgress && (this.reloadStageFlags & 1) === 0) {
           this.reloadStageFlags |= 1;
           this.emit({ type: "reload-stage", weapon: p.activeWeapon, stage: "mag-out" });
         }
@@ -6861,7 +6862,10 @@ export class SludgeSquadSimulation {
       this.vehicle.speed *= 0.35;
     }
 
-    this.vehicle.wheelSpin += this.vehicle.speed * dt * 1.4;
+    const slipDir = throttle > 0.05 ? 1 : throttle < -0.05 ? -1 : 0;
+    this.vehicle.wheelSpin +=
+      (this.vehicle.speed * 1.4 + this.vehicle.wheelSlip * slipDir * Math.abs(throttle) * 10.0) *
+      dt;
     const susp = sampleVehicleTerrainSuspension(
       this.vehicle.x,
       this.vehicle.z,
@@ -7227,7 +7231,11 @@ export class SludgeSquadSimulation {
     const vKind = this.vehicle.kind;
     this.vehicle.turretCooldownSec =
       vKind === "thunder" ? 1 / 12 : vKind === "ambulance" ? 1 / 9 : VEHICLE_TURRET_INTERVAL_SEC;
-    this.emit({ type: "turret-fire", x: this.vehicle.x, z: this.vehicle.z });
+    if (vKind === "thunder") {
+      this.emit({ type: "weapon-fire", weapon: "flamethrower" });
+    } else {
+      this.emit({ type: "turret-fire", x: this.vehicle.x, z: this.vehicle.z });
+    }
 
     const mudSink = this.vehicle.mudDepth * 0.14;
     const turretY = this.vehicle.y + TURRET_PIVOT_HEIGHT - mudSink;

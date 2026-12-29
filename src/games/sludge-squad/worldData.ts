@@ -39,7 +39,7 @@ const HUB_STATIONS: HubStationDef = {
   barracks: { x: 13.8, y: HUB_TERRACE_Y, z: -71.5 },
   locker: { x: -13.2, y: HUB_TERRACE_Y, z: -74.0 },
   ammo: { x: -9.5, y: HUB_TERRACE_Y, z: -71.5 },
-  maverick: { x: 7.5, z: -60.5, yaw: -0.42 },
+  maverick: { x: 7.4, z: -61.2, yaw: -0.16 },
   leonPos: { x: 11.4, z: -72.0, yaw: -0.95 },
 };
 
@@ -220,7 +220,7 @@ const SHARED_HUB_SANDBAGS: readonly SandbagPlacementDef[] = [
 
 const SHARED_HUB_PROPS: readonly PropPlacementDef[] = [
   { id: "outpost-tower-1", x: -19, z: -69, yaw: 0.2, scale: 1, kind: "outpost-tower" },
-  { id: "floodlight-outpost", x: 8, z: -58, yaw: -0.6, scale: 1, kind: "floodlight" },
+  { id: "floodlight-outpost", x: 11.8, z: -54.6, yaw: -2.15, scale: 1, kind: "floodlight" },
   { id: "floodlight-exit", x: -13, z: -46, yaw: 0.4, scale: 1, kind: "floodlight" },
 ];
 

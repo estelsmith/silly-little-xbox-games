@@ -1413,7 +1413,7 @@ describe("ToxicViewmodelRenderer", () => {
     expect(scene.transformNodes.length).toBe(baselineCounts.nodes);
   });
 
-  it("modulates EOTech holo reticle, tinted optical glass, and shotgun tritium sight glow dots cleanly with ADS blend", async () => {
+  it("modulates EOTech holo reticle & tinted optical glass strictly inside hollow apertures, matches exact ADS Y negation, and disables legacy shotgun tritium dots on GLB load", async () => {
     const { engine, scene, catalog, renderer } = createRig({ withMockModels: true });
     cleanups.push(() => {
       renderer.dispose();
@@ -1422,9 +1422,6 @@ describe("ToxicViewmodelRenderer", () => {
       engine.dispose();
     });
 
-    await catalog.loadProgressive();
-    renderer.rebuildFromModels();
-
     const arGlass = scene.getMeshByName("vm-ar-optic-glass");
     const arReticle = scene.getMeshByName("vm-ar-holo-reticle");
     const sgGlass = scene.getMeshByName("vm-sg-optic-glass");
@@ -1432,6 +1429,7 @@ describe("ToxicViewmodelRenderer", () => {
     const sgTritFront = scene.getMeshByName("vm-sg-tritium-front");
     const sgTritRearL = scene.getMeshByName("vm-sg-tritium-rear-l");
     const sgTritRearR = scene.getMeshByName("vm-sg-tritium-rear-r");
+    const gunPivot = scene.getTransformNodeByName("toxic-vm-gun-pivot");
 
     for (const m of [
       arGlass,
@@ -1447,37 +1445,291 @@ describe("ToxicViewmodelRenderer", () => {
       expect(m?.isPickable).toBe(false);
     }
 
+    // Verify optic glass material is genuinely transparent (never opaque) and holo reticles are additive
+    const opticGlassMat = arGlass?.material as StandardMaterial | null;
+    expect(opticGlassMat?.disableLighting).toBe(true);
+    expect(opticGlassMat?.backFaceCulling).toBe(false);
+    expect(opticGlassMat?.needDepthPrePass).toBe(false);
+    expect(opticGlassMat?.disableDepthWrite).toBe(true);
+    expect(opticGlassMat?.alpha ?? 1).toBeGreaterThanOrEqual(0.1);
+    expect(opticGlassMat?.alpha ?? 1).toBeLessThanOrEqual(0.16);
+
+    const arHoloMat = arReticle?.material as StandardMaterial | null;
+    const sgHoloMat = sgReticle?.material as StandardMaterial | null;
+    expect(arHoloMat?.disableLighting).toBe(true);
+    expect(arHoloMat?.disableDepthWrite).toBe(true);
+    expect(sgHoloMat?.disableLighting).toBe(true);
+    expect(sgHoloMat?.disableDepthWrite).toBe(true);
+
+    // Verify AR glass (0.042x0.034) & reticle (0.030x0.030) sit strictly inside hollow aperture 0.044x0.036 @ (0, 0.120, 0.060)
+    const arGlassBounds = arGlass?.getBoundingInfo().boundingBox;
+    const arReticleBounds = arReticle?.getBoundingInfo().boundingBox;
+    expect(arGlass?.position.x).toBeCloseTo(0, 5);
+    expect(arGlass?.position.y).toBeCloseTo(0.12, 5);
+    expect(arGlass?.position.z).toBeCloseTo(0.059, 5);
+    expect(arReticle?.position.x).toBeCloseTo(0, 5);
+    expect(arReticle?.position.y).toBeCloseTo(0.12, 5);
+    expect(arReticle?.position.z).toBeCloseTo(0.061, 5);
+    expect(arGlassBounds?.extendSize.x ?? 1).toBeLessThan(0.044 * 0.5);
+    expect(arGlassBounds?.extendSize.y ?? 1).toBeLessThan(0.036 * 0.5);
+    expect(arReticleBounds?.extendSize.x ?? 1).toBeLessThan(0.044 * 0.5);
+    expect(arReticleBounds?.extendSize.y ?? 1).toBeLessThan(0.036 * 0.5);
+
+    // Verify Shotgun glass (0.044x0.036) & reticle (0.032x0.032) sit strictly inside hollow aperture 0.046x0.038 @ (0, 0.141, 0.070)
+    const sgGlassBounds = sgGlass?.getBoundingInfo().boundingBox;
+    const sgReticleBounds = sgReticle?.getBoundingInfo().boundingBox;
+    expect(sgGlass?.position.x).toBeCloseTo(0, 5);
+    expect(sgGlass?.position.y).toBeCloseTo(0.141, 5);
+    expect(sgGlass?.position.z).toBeCloseTo(0.069, 5);
+    expect(sgReticle?.position.x).toBeCloseTo(0, 5);
+    expect(sgReticle?.position.y).toBeCloseTo(0.141, 5);
+    expect(sgReticle?.position.z).toBeCloseTo(0.071, 5);
+    expect(sgGlassBounds?.extendSize.x ?? 1).toBeLessThan(0.046 * 0.5);
+    expect(sgGlassBounds?.extendSize.y ?? 1).toBeLessThan(0.038 * 0.5);
+    expect(sgReticleBounds?.extendSize.x ?? 1).toBeLessThan(0.046 * 0.5);
+    expect(sgReticleBounds?.extendSize.y ?? 1).toBeLessThan(0.038 * 0.5);
+
+    // Before GLB load, fallback shotgun tritium dots still modulate with ADS
     const sim = createTestSim({ mode: "playing" });
-    sim.player.activeWeapon = "assault-rifle";
+    sim.player.activeWeapon = "holo-shotgun";
     sim.player.adsBlend = 0;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    const tritHipVis = sgTritFront?.visibility ?? 0;
+    sim.player.adsBlend = 1;
+    for (let i = 0; i < 25; i += 1) {
+      renderer.sync(sim, 1 / 60, createZeroMotion());
+    }
+    expect(sgTritFront?.isEnabled()).toBe(true);
+    expect(sgTritFront?.visibility ?? 0).toBeGreaterThan(tritHipVis + 0.45);
+
+    // Mount GLB models -> legacy floating tritium dots disable cleanly so only hollow EOTech reticle shows
+    await catalog.loadProgressive();
+    renderer.rebuildFromModels();
+    expect(sgTritFront?.isEnabled()).toBe(false);
+    expect(sgTritRearL?.isEnabled()).toBe(false);
+    expect(sgTritRearR?.isEnabled()).toBe(false);
+
+    // Check AR ADS brightness & exact optic-center Y negation (-0.120)
+    sim.player.activeWeapon = "assault-rifle";
+    sim.player.walkPhase = Math.PI * 0.25; // zero cos(2*walkPhase) vertical bob for exact ADS Y verification
+    sim.player.adsBlend = 0;
+    sim.worldRevision += 1;
     renderer.sync(sim, 1 / 60, createZeroMotion());
     const arHipVis = arReticle?.visibility ?? 0;
     const arGlassHipVis = arGlass?.visibility ?? 0;
 
-    // Blend smoothly into full ADS
     sim.player.adsBlend = 1;
     for (let i = 0; i < 25; i += 1) {
       renderer.sync(sim, 1 / 60, createZeroMotion());
     }
     expect(arReticle?.visibility ?? 0).toBeGreaterThan(arHipVis + 0.55);
     expect(arGlass?.visibility ?? 0).toBeGreaterThan(arGlassHipVis + 0.35);
+    expect(gunPivot?.position.x ?? 99).toBeCloseTo(0, 2);
+    expect(gunPivot?.position.y ?? 99).toBeCloseTo(-0.12, 3);
+    expect(gunPivot?.position.z ?? 99).toBeCloseTo(0.23, 3);
 
-    // Switch to Holo Shotgun and verify holo reticle + 3 cyan-mint tritium glow dots brighten on ADS
+    // Check Shotgun ADS brightness & exact optic-center Y negation (-0.141)
     sim.player.activeWeapon = "holo-shotgun";
+    sim.player.walkPhase = Math.PI * 0.25;
     sim.player.adsBlend = 0;
     sim.worldRevision += 1;
     renderer.sync(sim, 1 / 60, createZeroMotion());
     const sgHipVis = sgReticle?.visibility ?? 0;
-    const tritHipVis = sgTritFront?.visibility ?? 0;
 
     sim.player.adsBlend = 1;
     for (let i = 0; i < 25; i += 1) {
       renderer.sync(sim, 1 / 60, createZeroMotion());
     }
     expect(sgReticle?.visibility ?? 0).toBeGreaterThan(sgHipVis + 0.55);
-    expect(sgTritFront?.visibility ?? 0).toBeGreaterThan(tritHipVis + 0.45);
-    expect(sgTritRearL?.visibility ?? 0).toBeCloseTo(sgTritFront?.visibility ?? 0, 4);
-    expect(sgTritRearR?.visibility ?? 0).toBeCloseTo(sgTritFront?.visibility ?? 0, 4);
+    expect(gunPivot?.position.x ?? 99).toBeCloseTo(0, 2);
+    expect(gunPivot?.position.y ?? 99).toBeCloseTo(-0.141, 3);
+    expect(gunPivot?.position.z ?? 99).toBeCloseTo(0.24, 3);
+    expect(sgTritFront?.isEnabled()).toBe(false);
+  });
+
+  it("choreographs M4 ARMagazine drop/hide/insert & ARChargingHandle rack across 0.15/0.34/0.36/0.58/0.85, shotgun shell/pump & procedural fallback shell with zero leaks", async () => {
+    // Part A: Full GLB sub-parts choreography (ARMagazine, ARChargingHandle, ShotgunReloadShell, ShotgunPumpForend)
+    const { engine, scene, catalog, renderer, baselineCounts } = createRig({
+      withMockModels: true,
+    });
+    cleanups.push(() => {
+      catalog.dispose();
+      scene.dispose();
+      engine.dispose();
+    });
+
+    await catalog.loadProgressive();
+    renderer.rebuildFromModels();
+
+    const arMag = scene.meshes.find((m) => m.name.endsWith("_ARMagazine"));
+    const arCharge = scene.meshes.find((m) => m.name.endsWith("_ARChargingHandle"));
+    const sgShell = scene.meshes.find((m) => m.name.endsWith("_ShotgunReloadShell"));
+    const sgPump = scene.meshes.find((m) => m.name.endsWith("_ShotgunPumpForend"));
+    expect(arMag).toBeDefined();
+    expect(arCharge).toBeDefined();
+    expect(sgShell).toBeDefined();
+    expect(sgPump).toBeDefined();
+
+    const gunPivot = scene.getTransformNodeByName("toxic-vm-gun-pivot");
+    const handRight = scene.meshes.find((m) => m.name.endsWith("_HandRight"));
+    expect(gunPivot).not.toBeNull();
+    expect(handRight).toBeDefined();
+
+    const arMagBaseY = arMag?.position.y ?? 0;
+    const arChargeBaseZ = arCharge?.position.z ?? 0;
+    const sgPumpBaseZ = sgPump?.position.z ?? 0;
+    const sgShellBaseY = sgShell?.position.y ?? 0;
+    const handRightBaseX = handRight?.position.x ?? 0;
+    const handRightBaseY = handRight?.position.y ?? 0;
+    const handRightBaseZ = handRight?.position.z ?? 0;
+
+    // Shotgun shell starts hidden at rest
+    expect(sgShell?.isEnabled()).toBe(false);
+
+    const sim = createTestSim({ mode: "playing" });
+    sim.player.activeWeapon = "assault-rifle";
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    const arHipRestY = gunPivot?.position.y ?? 0;
+    sim.player.reloadDurationSec = 1.85;
+
+    // Progress 0.15: ARMagazine visible and beginning downward drop out of magwell
+    sim.player.reloadingSec = 1.85 * (1 - 0.15);
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(arMag?.isEnabled()).toBe(true);
+    expect(arMag?.position.y ?? 0).toBeLessThan(arMagBaseY - 0.01);
+
+    // Progress 0.25-0.34: ARMagazine visibly drops in-frame (<= 0.145m drop) with elevated rig.posY right through "mag-out" cue
+    for (const frac of [0.25, 0.3, 0.34]) {
+      sim.player.reloadingSec = 1.85 * (1 - frac);
+      renderer.sync(sim, 1 / 60, createZeroMotion());
+      expect(arMag?.isEnabled()).toBe(true);
+      expect(arMag?.position.y ?? 0).toBeGreaterThanOrEqual(arMagBaseY - 0.145);
+      expect((gunPivot?.position.y ?? 0) - arHipRestY).toBeGreaterThan(0.14);
+    }
+    expect(arMag?.position.y ?? 0).toBeLessThan(arMagBaseY - 0.125);
+
+    // Progress 0.36: ARMagazine hidden off-screen while grabbing fresh STANAG mag
+    sim.player.reloadingSec = 1.85 * (1 - 0.36);
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(arMag?.isEnabled()).toBe(false);
+
+    // Progress 0.58: Fresh ARMagazine re-enabled and rising smoothly into magwell
+    sim.player.reloadingSec = 1.85 * (1 - 0.58);
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(arMag?.isEnabled()).toBe(true);
+    expect(arMag?.position.y ?? 0).toBeLessThan(arMagBaseY - 0.02);
+    expect(arMag?.position.y ?? 0).toBeGreaterThan(arMagBaseY - 0.2);
+
+    // Progress 0.85: ARMagazine seated at rest, ARChargingHandle pulled rearward
+    sim.player.reloadingSec = 1.85 * (1 - 0.85);
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(arMag?.isEnabled()).toBe(true);
+    expect(arMag?.position.y ?? 0).toBeCloseTo(arMagBaseY, 4);
+    expect(arCharge?.position.z ?? 0).toBeLessThan(arChargeBaseZ - 0.04);
+
+    // Canceling reload / swapping weapons resets AR sub-parts cleanly to rest transforms
+    sim.player.activeWeapon = "holo-shotgun";
+    sim.player.reloadingSec = 0;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(arMag?.position.y ?? 0).toBeCloseTo(arMagBaseY, 5);
+    expect(arCharge?.position.z ?? 0).toBeCloseTo(arChargeBaseZ, 5);
+    expect(sgShell?.isEnabled()).toBe(false);
+
+    // Shotgun enter phase: HandRight seats firmly onto rearward/higher shotgun pistol grip
+    sim.player.reloadDurationSec = 1.6;
+    sim.player.reloadingSec = 1.4;
+    sim.player.shotgunReloadPhase = "enter";
+    sim.player.shotgunPhaseDurationSec = 0.25;
+    sim.player.shotgunPhaseElapsedSec = 0.15;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(handRight?.position.x ?? 0).toBeCloseTo(handRightBaseX + 0.002, 5);
+    expect(handRight?.position.y ?? 0).toBeCloseTo(handRightBaseY + 0.02, 5);
+    expect(handRight?.position.z ?? 0).toBeCloseTo(handRightBaseZ - 0.058, 5);
+
+    // Shotgun shell phase: GLB ShotgunReloadShell visible and rises upward into underside port while HandRight stays gripped
+    sim.player.reloadingSec = 1.0;
+    sim.player.shotgunReloadPhase = "shell";
+    sim.player.shotgunPhaseDurationSec = 0.44;
+    sim.player.shotgunPhaseElapsedSec = 0.44 * 0.2;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(sgShell?.isEnabled()).toBe(true);
+    expect(handRight?.position.y ?? 0).toBeCloseTo(handRightBaseY + 0.02, 5);
+    expect(handRight?.position.z ?? 0).toBeCloseTo(handRightBaseZ - 0.058, 5);
+    const earlyShellY = sgShell?.position.y ?? -99;
+    expect(earlyShellY).toBeLessThan(sgShellBaseY - 0.05);
+
+    sim.player.shotgunPhaseElapsedSec = 0.44 * 0.72;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(sgShell?.isEnabled()).toBe(true);
+    expect(handRight?.position.z ?? 0).toBeCloseTo(handRightBaseZ - 0.058, 5);
+    const lateShellY = sgShell?.position.y ?? -99;
+    expect(lateShellY).toBeGreaterThan(earlyShellY + 0.05);
+
+    // Shotgun pump phase: shell hides cleanly, ShotgunPumpForend racks rearward (-0.095m), HandRight stays gripped
+    sim.player.shotgunReloadPhase = "pump";
+    sim.player.shotgunPhaseDurationSec = 0.45;
+    sim.player.shotgunPhaseElapsedSec = 0.45 * 0.5;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(sgShell?.isEnabled()).toBe(false);
+    expect(sgPump?.position.z ?? 0).toBeLessThan(sgPumpBaseZ - 0.08);
+    expect(handRight?.position.y ?? 0).toBeCloseTo(handRightBaseY + 0.02, 5);
+    expect(handRight?.position.z ?? 0).toBeCloseTo(handRightBaseZ - 0.058, 5);
+
+    // Exiting reload resets ShotgunPumpForend & HandRight cleanly to rest
+    sim.player.shotgunReloadPhase = "none";
+    sim.player.reloadingSec = 0;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(sgPump?.position.z ?? 0).toBeCloseTo(sgPumpBaseZ, 5);
+    expect(handRight?.position.y ?? 0).toBeCloseTo(handRightBaseY, 5);
+    expect(handRight?.position.z ?? 0).toBeCloseTo(handRightBaseZ, 5);
+    expect(sgShell?.isEnabled()).toBe(false);
+
+    // No procedural fallback shell was allocated because GLB provided ShotgunReloadShell
+    expect(scene.getTransformNodeByName("vm-sg-fallback-shell-root")).toBeNull();
+
+    renderer.dispose();
+    expect(scene.meshes.length).toBe(baselineCounts.meshes);
+    expect(scene.materials.length).toBe(baselineCounts.materials);
+    expect(scene.textures.length).toBe(baselineCounts.textures);
+    expect(scene.transformNodes.length).toBe(baselineCounts.nodes);
+
+    // Part B: Procedural 12ga fallback shell activates when GLB lacks ShotgunReloadShell and leaks zero resources
+    const fbRig = createRig({ withMockModels: false });
+    cleanups.push(() => {
+      fbRig.catalog.dispose();
+      fbRig.scene.dispose();
+      fbRig.engine.dispose();
+    });
+    const fbSim = createTestSim({ mode: "playing" });
+    fbSim.player.activeWeapon = "holo-shotgun";
+    fbSim.player.reloadDurationSec = 1.6;
+    fbSim.player.reloadingSec = 1.0;
+    fbSim.player.shotgunReloadPhase = "shell";
+    fbSim.player.shotgunPhaseDurationSec = 0.44;
+    fbSim.player.shotgunPhaseElapsedSec = 0.44 * 0.25;
+    fbRig.renderer.sync(fbSim, 1 / 60, createZeroMotion());
+
+    const fbShellRoot = fbRig.scene.getTransformNodeByName("vm-sg-fallback-shell-root");
+    expect(fbShellRoot).not.toBeNull();
+    expect(fbShellRoot?.isEnabled()).toBe(true);
+    const fbEarlyY = fbShellRoot?.position.y ?? -99;
+
+    fbSim.player.shotgunPhaseElapsedSec = 0.44 * 0.72;
+    fbRig.renderer.sync(fbSim, 1 / 60, createZeroMotion());
+    expect(fbShellRoot?.isEnabled()).toBe(true);
+    expect(fbShellRoot?.position.y ?? -99).toBeGreaterThan(fbEarlyY + 0.04);
+
+    // Ending reload hides procedural fallback shell cleanly
+    fbSim.player.shotgunReloadPhase = "none";
+    fbSim.player.reloadingSec = 0;
+    fbRig.renderer.sync(fbSim, 1 / 60, createZeroMotion());
+    expect(fbShellRoot?.isEnabled()).toBe(false);
+
+    fbRig.renderer.dispose();
+    expect(fbRig.scene.meshes.length).toBe(fbRig.baselineCounts.meshes);
+    expect(fbRig.scene.materials.length).toBe(fbRig.baselineCounts.materials);
+    expect(fbRig.scene.textures.length).toBe(fbRig.baselineCounts.textures);
+    expect(fbRig.scene.transformNodes.length).toBe(fbRig.baselineCounts.nodes);
   });
 
   it("alternates Wonderboy bat forehand vs backhand cleaves with crimson slash streak and honors meleeHitstopSec freeze", () => {
@@ -2038,5 +2290,174 @@ describe("ToxicViewmodelRenderer", () => {
       renderer.sync(sim, 1 / 60, createZeroMotion());
       expect(Number.isFinite(gunPivot?.rotation.z ?? Number.NaN)).toBe(true);
     }
+  });
+
+  it("unconditionally hides shotgun reload shells when reload is interrupted into grenade throw or skill cast", async () => {
+    // 1. GLB ShotgunReloadShell interrupted directly into grenadeActive & skillCastActive
+    const { engine, scene, catalog, renderer } = createRig({ withMockModels: true });
+    cleanups.push(() => {
+      renderer.dispose();
+      catalog.dispose();
+      scene.dispose();
+      engine.dispose();
+    });
+
+    await catalog.loadProgressive();
+    renderer.rebuildFromModels();
+
+    const sgShell = scene.meshes.find((m) => m.name.endsWith("_ShotgunReloadShell"));
+    const handLeft = scene.meshes.find((m) => m.name === "vm-tactical-hands_HandLeft");
+    expect(sgShell).toBeDefined();
+    expect(handLeft).toBeDefined();
+
+    const sim = createTestSim({ mode: "playing", classId: "strike" });
+    sim.player.activeWeapon = "holo-shotgun";
+    sim.player.reloadDurationSec = 1.6;
+    sim.player.reloadingSec = 1.0;
+    sim.player.shotgunReloadPhase = "shell";
+    sim.player.shotgunPhaseDurationSec = 0.44;
+    sim.player.shotgunPhaseElapsedSec = 0.2;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(sgShell?.isEnabled()).toBe(true);
+    expect(sgShell?.scaling.x).toBeCloseTo(1.4, 4);
+
+    // Interrupt shotgun reload directly into a grenade throw -> shell hides & unscales immediately while HandLeft hides for offhand throw
+    sim.player.reloadingSec = 0;
+    sim.player.shotgunReloadPhase = "none";
+    sim.player.grenadeThrowTimerSec = 0.35;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(sgShell?.isEnabled()).toBe(false);
+    expect(sgShell?.scaling.x).toBeCloseTo(1, 4);
+    expect(handLeft?.isEnabled()).toBe(false);
+
+    // Re-enter shell phase, then interrupt directly into a class skill cast -> shell hides & unscales immediately
+    sim.player.grenadeThrowTimerSec = 0;
+    sim.player.reloadingSec = 1.0;
+    sim.player.shotgunReloadPhase = "shell";
+    sim.player.shotgunPhaseElapsedSec = 0.2;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(sgShell?.isEnabled()).toBe(true);
+
+    sim.player.reloadingSec = 0;
+    sim.player.shotgunReloadPhase = "none";
+    sim.player.skillCastDurationSec = 0.42;
+    sim.player.skillCastTimerSec = 0.28;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(sgShell?.isEnabled()).toBe(false);
+    expect(sgShell?.scaling.x).toBeCloseTo(1, 4);
+    expect(handLeft?.isEnabled()).toBe(false);
+
+    // 2. Procedural fallback shell also hides & unscales unconditionally on grenade/skill interrupt
+    const fbRig = createRig({ withMockModels: false });
+    cleanups.push(() => {
+      fbRig.renderer.dispose();
+      fbRig.catalog.dispose();
+      fbRig.scene.dispose();
+      fbRig.engine.dispose();
+    });
+    const fbSim = createTestSim({ mode: "playing", classId: "medic" });
+    fbSim.player.activeWeapon = "holo-shotgun";
+    fbSim.player.reloadDurationSec = 1.6;
+    fbSim.player.reloadingSec = 1.0;
+    fbSim.player.shotgunReloadPhase = "shell";
+    fbSim.player.shotgunPhaseDurationSec = 0.44;
+    fbSim.player.shotgunPhaseElapsedSec = 0.2;
+    fbRig.renderer.sync(fbSim, 1 / 60, createZeroMotion());
+    const fbShellRoot = fbRig.scene.getTransformNodeByName("vm-sg-fallback-shell-root");
+    expect(fbShellRoot?.isEnabled()).toBe(true);
+    expect(fbShellRoot?.scaling.x).toBeCloseTo(1.4, 4);
+
+    fbSim.player.reloadingSec = 0;
+    fbSim.player.shotgunReloadPhase = "none";
+    fbSim.player.grenadeThrowTimerSec = 0.35;
+    fbRig.renderer.sync(fbSim, 1 / 60, createZeroMotion());
+    expect(fbShellRoot?.isEnabled()).toBe(false);
+    expect(fbShellRoot?.scaling.x).toBeCloseTo(1, 4);
+  });
+
+  it("requires exact or delimiter-prefixed (_ or .) suffix matches when capturing weapon sub-parts", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("suffix-cam", new Vector3(0, 4.1, -70), scene);
+    camera.rotation.set(0, 0, 0);
+
+    const suffixLoader: ModelContainerLoader = (url, targetScene) => {
+      const urlStr = typeof url === "string" ? url : "";
+      const container = new AssetContainer(targetScene);
+      const root = new TransformNode(`suffix-root-${urlStr}`, targetScene);
+      container.transformNodes.push(root);
+
+      const addBox = (name: string): void => {
+        const mesh = CreateBox(name, { size: 0.05 }, targetScene);
+        mesh.parent = root;
+        targetScene.removeMesh(mesh);
+        container.meshes.push(mesh);
+      };
+
+      if (urlStr.includes("assault-rifle")) {
+        // Non-delimiter decoy MUST be ignored; dot-delimited sub-part MUST be captured
+        addBox("DecoyARMagazine");
+        addBox("Sub.ARMagazine");
+        addBox("DecoyARChargingHandle");
+      } else if (urlStr.includes("holo-shotgun")) {
+        // Non-delimiter decoy MUST NOT be captured as ShotgunReloadShell
+        addBox("FakeShotgunReloadShell");
+        addBox("ShotgunBody");
+      } else {
+        addBox("GenericPart");
+      }
+
+      targetScene.removeTransformNode(root);
+      return Promise.resolve(container);
+    };
+
+    const catalog = new ToxicModelCatalog(scene, { autoLoad: false, loader: suffixLoader });
+    const renderer = new ToxicViewmodelRenderer(scene, camera, catalog);
+    cleanups.push(() => {
+      renderer.dispose();
+      catalog.dispose();
+      scene.dispose();
+      engine.dispose();
+    });
+
+    await catalog.loadProgressive({ batchSize: 55 });
+    renderer.rebuildFromModels();
+
+    const decoyMag = scene.meshes.find((m) => m.name.endsWith("DecoyARMagazine"));
+    const realDotMag = scene.meshes.find((m) => m.name.endsWith("Sub.ARMagazine"));
+    const decoyCharge = scene.meshes.find((m) => m.name.endsWith("DecoyARChargingHandle"));
+    const fakeShell = scene.meshes.find((m) => m.name.endsWith("FakeShotgunReloadShell"));
+    expect(decoyMag).toBeDefined();
+    expect(realDotMag).toBeDefined();
+    expect(decoyCharge).toBeDefined();
+    expect(fakeShell).toBeDefined();
+    // FakeShotgunReloadShell was NOT treated as ShotgunReloadShell so its own enabled flag stays true at rest
+    expect(fakeShell?.isEnabled(false)).toBe(true);
+
+    const sim = createTestSim({ mode: "playing" });
+    sim.player.activeWeapon = "assault-rifle";
+    sim.player.reloadDurationSec = 1.85;
+    sim.player.reloadingSec = 1.85 * (1 - 0.34);
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+
+    // Dot-delimited Sub.ARMagazine animated downward, while non-delimiter DecoyARMagazine stayed untouched
+    expect(realDotMag?.position.y ?? 0).toBeLessThan(-0.12);
+    expect(decoyMag?.position.y ?? 0).toBeCloseTo(0, 5);
+
+    sim.player.reloadingSec = 1.85 * (1 - 0.85);
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(decoyCharge?.position.z ?? 0).toBeCloseTo(0, 5);
+
+    // Equipping holo-shotgun leaves FakeShotgunReloadShell enabled and uses fallback shell on reload
+    sim.player.activeWeapon = "holo-shotgun";
+    sim.player.reloadingSec = 0;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(fakeShell?.isEnabled()).toBe(true);
+    sim.player.reloadingSec = 1.0;
+    sim.player.shotgunReloadPhase = "shell";
+    sim.player.shotgunPhaseDurationSec = 0.44;
+    sim.player.shotgunPhaseElapsedSec = 0.2;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(scene.getTransformNodeByName("vm-sg-fallback-shell-root")?.isEnabled()).toBe(true);
   });
 });
