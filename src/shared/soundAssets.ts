@@ -316,11 +316,13 @@ export class SoundBank {
     if (this.enableCompressor && typeof ctx.createDynamicsCompressor === "function") {
       try {
         compressor = ctx.createDynamicsCompressor();
-        setParamValue(compressor.threshold, -12, now);
-        setParamValue(compressor.knee, 18, now);
-        setParamValue(compressor.ratio, 4, now);
-        setParamValue(compressor.attack, 0.003, now);
-        setParamValue(compressor.release, 0.18, now);
+        // Protective safety limiter that preserves crisp 0–10ms weapon/impact transients
+        // instead of squashing already-mastered (-11 to -19 LUFS) clips during busy combat.
+        setParamValue(compressor.threshold, -6, now);
+        setParamValue(compressor.knee, 12, now);
+        setParamValue(compressor.ratio, 6, now);
+        setParamValue(compressor.attack, 0.01, now);
+        setParamValue(compressor.release, 0.15, now);
         masterBus.connect(compressor);
         compressor.connect(ctx.destination);
       } catch {

@@ -83,10 +83,17 @@ substitute these placeholders into every template from [references/prompts.md](.
 6. **Respect Partial-Run Requests:** Run all 4 phases end-to-end by default. If the user asks to
    review the plan before editing, pause cleanly after Phase 2 and link `<SCRATCH_DIR>/plan.md`.
 
-7. **Parity Needs Both Gates:** When any item cites visual parity with an original game, read
-   [visual-and-performance-gates.md](../game-reference-bible/references/visual-and-performance-gates.md)
-   and run its **blind look gate** and **measured performance gate** every round. The Visual Judge's
-   verdict cannot override either one.
+7. **Parity Needs Blind & Measured Gates:**
+   - When any item cites **visual parity** with an original game, read
+     [visual-and-performance-gates.md](../game-reference-bible/references/visual-and-performance-gates.md)
+     and run its **blind look gate** and **measured performance gate** every round. The Visual
+     Judge's verdict cannot override either one.
+   - When any item cites **audio / SFX / music parity** with an original game (or overhauls game
+     SFX), read [audio-quality-gate.md](../game-reference-bible/references/audio-quality-gate.md)
+     and run its **objective forensic audit** (`blind_audio_pairs.py audit`) and **blind audio
+     gate** (`blind_audio_pairs.py build/score` with a separate fresh Blind Audio Judge reading
+     `<= 3` pairs per turn) every round. The regular Independent Audio Judge's verdict cannot
+     override either one.
 
 ## Setup Before Phase 1
 
@@ -192,9 +199,16 @@ contract consumers for zero-race local `tsc --noEmit`):
      Inspects all captures and updated E2E goldens side-by-side against `refs/` via `<READ_TOOL>`,
      checking 10-foot Xbox TV legibility, alignment, silhouettes, KBM + Xbox glyphs, and 3D light /
      draw-call budgets or 2D HiDPI crispness.
-   - **Audio Judge** (whenever audio assets or Web Audio routing changed): Auditions every new or
-     updated `.mp3` side-by-side against `refs/ref-*.mp3` via `<READ_TOOL>`, verifying transient
-     punch, tonal balance, zero unwanted artifacts/clangs, seamless loops, and `audio:check` parity.
+   - **Audio Judge** (whenever audio assets or Web Audio routing changed): Listens to new/updated
+     `.mp3` clips (and freshly stitched rapid-fire bursts) in small batches (`<= 3–4` per turn)
+     **BEFORE** reading plans or audits, runs `blind_audio_pairs.py audit`, and verifies transient
+     punch, `8–20 kHz` clarity, genre tone, zero cross-weapon WAV cloning, seamless loops,
+     `priorityIds` preloading, and `audio:check` parity.
+   - For audio parity / SFX overhaul work, the coordinator also runs the **blind audio gate** with
+     a **separate** fresh Blind Audio Judge (from `audio-quality-gate.md`, seeing ONLY anonymous
+     `pair-N.mp3` A/B files in batches of `<= 3` per turn—never merge it with the regular
+     Independent Audio Judge above). A failed forensic audit (`clipping > 0` or cross-group WAV
+     cloning) is a P0.
    - **Code / Perf / Memory Judge** (for non-trivial simulation, rendering, or lifecycle changes):
      Audits `git diff` for hot-loop allocations, disposal leaks, `src/shared/input.ts` compliance,
      `maxSimultaneousLights` / pooling rules, and shared `AudioContext` hygiene.
@@ -227,12 +241,13 @@ Verify every gate before advancing:
 3. **After Phase 3:** Every shard stayed strictly inside its owned files, added/updated unit tests,
    and passed targeted `vitest` + `eslint` + asset checks.
 4. **After Phase 4:** Every active independent judge emitted **`VERDICT: PASS`** with **0 P0/P1
-   defects** (or, for visual parity work stopping at **CEILING REACHED**, remaining ceiling-evidenced
-   visual P1s are documented per `visual-and-performance-gates.md` and the run is reported as
-   **CEILING REACHED**, never PASS/TARGET MET), all modified screenshots/audio clips were
-   independently inspected via `<READ_TOOL>`, and **`yarn verify:all` exited 0** (including
-   non-update `yarn test:e2e`). For visual parity work, the performance gate passed on measured
-   numbers and the blind score is reported.
+   defects** (or, for visual/audio parity work stopping at **CEILING REACHED**, remaining
+   ceiling-evidenced P1s are documented per `visual-and-performance-gates.md` /
+   `audio-quality-gate.md` and the run is reported as **CEILING REACHED**, never PASS/TARGET MET),
+   all modified screenshots/audio clips were independently inspected via `<READ_TOOL>`, and
+   **`yarn verify:all` exited 0** (including non-update `yarn test:e2e`). For visual parity work,
+   the performance gate passed on measured numbers and the blind look score is reported; for audio
+   parity work, the forensic audio audit passed and the blind audio score is reported.
 
 ## Final Handoff to User
 

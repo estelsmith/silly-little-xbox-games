@@ -1,6 +1,6 @@
 # Night of the Shape
 
-A single-player 3D atmospheric stealth-slasher built with **Babylon.js (`@babylonjs/core`)** and headless **Blender** 3D assets. Creep through a foggy October 31st suburban neighborhood as a pale-masked slasher in dark mechanic coveralls, stalk unsuspecting townspeople going about their evening routines behind privet hedges and parked station wagons, and pick them off one by one with your kitchen knife.
+A single-player 3D atmospheric stealth-slasher built with **Babylon.js (`@babylonjs/core`)** and headless **Blender** 3D assets, inspired by _Halloween: The Game_ (2026, IllFonic) and John Carpenter's _Halloween_ (1978). Creep through a foggy October 31st suburban neighborhood as a pale-masked slasher in dark mechanic coveralls, stalk unsuspecting townspeople going about their evening routines behind privet hedges and parked station wagons, and pick them off one by one with your kitchen knife.
 
 ## Gameplay Loop
 

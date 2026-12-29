@@ -139,9 +139,11 @@ actionable audio specification in `<BIBLE_DIR>/ref-audio.md`.
    - **Strict compliance:** NEVER bypass CAPTCHAs, Cloudflare challenges, DRM, or anti-bot walls.
      If direct extraction is unavailable cleanly, document why and provide acoustic specs from
      verified public descriptions.
-   - Verify every saved `.mp3` is real decoded audio (`> 3 KB`, non-silent; log peak/RMS/LUFS with
-     `ffmpeg` if installed) and **audition EVERY `.mp3` via `<READ_TOOL>`**, noting transient
-     attack, low/mid/high balance, decay/reverb tail, and artifacts to avoid.
+   - Verify every saved `.mp3` is real decoded audio (`> 3 KB`, non-silent; log peak/RMS/LUFS and
+     spectral bands via `ffmpeg` / `blind_audio_pairs.py`) and **audition EVERY `.mp3` via
+     `<READ_TOOL>` in small batches (`<= 3–4` clips per turn)**, noting transient attack,
+     `8–20 kHz` crispness, low/mid/high balance, decay/reverb tail, and which 5–8 clips can serve
+     as matched A/B pairs (and 2+ original-vs-original controls) for the Blind Audio Gate.
 3. **Check Local Audio Pipeline Readiness & Draft Blueprint:**
    - Read `.agents/skills/game-audio-assets/SKILL.md` briefly to follow exact schema/budgets.
    - Check local availability of `ffmpeg`, TangoFlux (`.cache/audio-tools/tangoflux`), and ACE-Step
@@ -205,8 +207,14 @@ You are the **Render, Asset, HUD & Audio Codebase Auditor** for `src/games/<GAME
    - `src/games/<GAME_ID>/preview.svg`.
 3. Check local asset tool availability (`blender` for 3D, `sharp`/2D pipeline for 2D, `ffmpeg`/
    TangoFlux/ACE-Step for audio) and current `SoundBank` / compiled `.mp3` adoption.
-   Compare each screenshot with the closest `<BIBLE_DIR>/refs/` image and describe what looks simpler
-   in ours. An asset existing is not evidence that it matches.
+   - Compare each screenshot with the closest `<BIBLE_DIR>/refs/` image and describe what looks
+     simpler in ours. An asset existing is not evidence that it matches.
+   - If `assets-src/<GAME_ID>/audio.json` exists, run
+     `python3 <REPO_ROOT>/.agents/skills/game-reference-bible/scripts/blind_audio_pairs.py audit --game <GAME_ID> --repo-root <REPO_ROOT>`
+     and directly audition 4–6 core compiled `.mp3` clips (`<= 3` per turn) side-by-side against
+     `<BIBLE_DIR>/refs/ref-*.mp3`, reporting any muffled high-end, cross-weapon WAV cloning,
+     off-tone clips, clipping, or missing `SoundBank` `priorityIds`. A clip existing is not
+     evidence that it sounds good.
 4. Document exact `file:line` visual, model/sprite, lighting, VFX, HUD/10-foot-TV, Xbox/KBM glyph,
    and audio parity gaps in `<BIBLE_DIR>/audit-render-audio.md`.
 
@@ -257,14 +265,20 @@ files—write ONLY `<BIBLE_DIR>/reference-bible.md`.
 3. **Section 2 — Objective Judging Rubrics (100 Points Per Pillar):**
    Four tables (`G1..Gn`, `V1..Vn`, `U1..Un`, `A1..An`) where each table's `Pts` column sums to
    **exactly 100**.
-   - For Pillars 1, 3, and 4 (`G`, `U`, `A`), every row MUST have a concrete, verifiable **Pass
+   - For Pillars 1 and 3 (`G`, `U`), every row MUST have a concrete, verifiable **Pass
      Condition** so an Independent Judge can objectively score `0–100%` against `refs/` and
-     screenshots/audio.
+     screenshots.
    - For Pillar 2 (`V1..Vn`), do **NOT** use binary asset/technique checklists ("has model X", "has
      normal maps") or performance metrics. Every row names a `refs/` image and describes the visible
      quality bar (shape, surface, lighting, density) needed to match it. Read
      `.agents/skills/game-reference-bible/references/visual-and-performance-gates.md`: the baseline
      Pillar 2 score is provisional until its blind look gate has run, and must be labelled so.
+   - For Pillar 4 (`A1..An`), do **NOT** award full points purely for clip-count or FFmpeg-hygiene
+     checklists ("104 clips exist", "0 clipping"). Every acoustic row MUST name its anchor
+     `refs/ref-*.mp3` clip and describe the audible craft bar (transient punch, open `8–20 kHz`
+     clarity, authentic genre tone, distinct non-cloned weapon sources, burst cohesion). Read
+     `.agents/skills/game-reference-bible/references/audio-quality-gate.md`: the baseline Pillar 4
+     score is provisional until the Blind Audio Gate has run, and must be labelled so.
 4. **Section 3 — Canonical Visual, HUD & Soundscape Quick Reference:**
    - Exact hex color palettes, lighting/material rules, camera framing, and 10-foot Xbox TV HUD
      specs (referencing exact files in `<BIBLE_DIR>/refs/`).

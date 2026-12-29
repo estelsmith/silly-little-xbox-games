@@ -62,20 +62,26 @@ reference bible for <game>"` without asking to immediately implement parity upgr
    - **Stage 2 (Iterative Parity Hill-Climb):** Read and follow
      `.agents/skills/parallel-polish-loop/SKILL.md`, feeding `<BIBLE_DIR>/reference-bible.md` and
      `<BIBLE_DIR>/refs/` as ground truth. Phase 4 Independent Judges score every rubric criterion
-     (`0–100%`) against `reference-bible.md`, except that Pillar 2 is capped by the blind look gate.
+     (`0–100%`) against `reference-bible.md`, except that **Pillar 2 is capped by the blind look
+     gate** and **Pillar 4 is capped by the blind audio gate**.
      **Read [references/visual-and-performance-gates.md](./references/visual-and-performance-gates.md)
-     first**: write `<BIBLE_DIR>/visual-target.md` and pass a hero slice through both gates before
-     mass-producing assets. Iterate waves (max 3 rounds) until:
+     and [references/audio-quality-gate.md](./references/audio-quality-gate.md) first**: write
+     `<BIBLE_DIR>/visual-target.md` and `<BIBLE_DIR>/audio-target.md`, and pass a hero visual slice
+     and hero audio slice through their gates before mass-producing assets. Iterate waves (max 3
+     rounds) until:
      - **Overall Weighted Parity ≥ `<TARGET_PARITY>`** (default **`90.0%`**, e.g. **`95.0%`** when
        requested),
      - **Every individual pillar ≥ `max(88.0%, <TARGET_PARITY> - 3.0%)`** (e.g., `≥ 88%` for a
        `90%` target, `≥ 92%` for a `95%` target),
      - **The performance gate passes** on measured numbers (a hard gate: no visual gain excuses it),
+     - **The objective audio forensic audit passes** (`0` clipping, `0` cross-group WAV cloning,
+       `0` SFX dead-air lead-in `> 20 ms`, no unexplained muffled high-end),
      - **0 P0 / 0 P1 defects** across all active judges (unless stopping with **CEILING REACHED**,
-       where ceiling-evidenced visual P1s remain listed with evidence), and
+       where ceiling-evidenced visual/audio P1s remain listed with evidence), and
      - Scoped / full verification + Playwright E2E pass cleanly.
-     - If the target is out of reach within the performance budget, stop with **CEILING REACHED** (or
-       **NOT MET**) and the evidence the gates file requires. Never inflate a score to finish.
+     - If the visual or audio target is out of reach within budget or craft ceiling, stop with
+       **CEILING REACHED** (or **NOT MET**) and the evidence required by the gate docs. Never
+       inflate a visual or audio score to finish.
    - **Stage 3 (Final Correctness, Performance & Memory Audit):** Read and follow
      `.agents/skills/codebase-audit-pipeline/SKILL.md` in **Audit-and-Fix Mode** scoped strictly to
      `src/games/<game-id>/` so the upgraded game ships maximally optimized for Xbox UWP WebView2.
@@ -124,6 +130,7 @@ which is gitignored, skipped by Prettier/ESLint, and **persists across threads**
 ├── audit-gameplay.md           # [If src/games/<game-id>/ exists] Current sim/gameplay gap map (file:line)
 ├── audit-render-audio.md       # [If src/games/<game-id>/ exists] Current render/asset/HUD/audio gap map
 ├── visual-target.md            # [Mode B] Performance budget, matched shots & hero-slice results
+├── audio-target.md             # [Mode B] Matched audio A/B pairs & hero-audio-slice results
 ├── reference-bible.md          # Unified Reference Bible, 4-Pillar Scorecard & 100-pt Judging Rubrics
 └── review-gallery.html         # [Mode B] Auto-generated swipeable screenshot preview gallery for user review
 ```
@@ -259,6 +266,9 @@ verify key files in `<BIBLE_DIR>/refs/` via `<READ_TOOL>`) into `<BIBLE_DIR>/ref
   - Pillar 2 criteria describe **how it must look next to a named `refs/` image**, not which assets or
     techniques exist. Frame rate, draw calls, and memory earn **no** Pillar 2 points; they belong to
     the separate performance gate.
+  - Pillar 4 criteria describe **how it must sound next to a named `refs/ref-*.mp3` clip**
+    (transient punch, high-frequency clarity, tonal fit, burst cohesion), not merely whether clip
+    IDs exist. Baseline Pillar 4 is provisional until the Blind Audio Gate has run.
 - **Section 3 — Canonical Visual, HUD & Soundscape Quick Reference:**
   - Exact hex palettes, lighting/material rules, 10-foot Xbox TV HUD specs, and auditioned audio
     LUFS/spectral benchmarks mapped to exact files in `<BIBLE_DIR>/refs/`.
@@ -324,8 +334,9 @@ gallery of the upgraded game:
 - **In Mode B (Full Parity Hill-Climb + Audit):** Complete **Stage 4** (rendering the swipeable
   screenshot preview gallery automatically—never omit screenshots or wait for the user to ask), mark
   all checklist steps done, and report the final status (**TARGET MET**, **CEILING REACHED**, or
-  **NOT MET**), the blind look score, the measured performance numbers against budget, that real Xbox
-  performance is **unverified** until the user tries it (naming the heaviest scene to test), initial
-  vs. final 4-pillar parity scores, key
+  **NOT MET**), the blind look score, the blind audio score (plus forensic audio audit summary),
+  the measured performance numbers against budget, that real Xbox performance is **unverified**
+  until the user tries it (naming the heaviest scene to test), initial vs. final 4-pillar parity
+  scores, key
   gameplay/visual/asset/HUD/audio upgrades, correctness/perf/memory findings resolved, clickable
   links to `reference-bible.md` and the audit report, and exact verification results.

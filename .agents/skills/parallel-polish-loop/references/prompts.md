@@ -162,6 +162,11 @@ subagents. Do NOT edit repository source files—write ONLY `<SCRATCH_DIR>/plan.
      `<BIBLE_DIR>/visual-target.md` (or `<SCRATCH_DIR>/visual-target.md`), and a **hero slice wave**
      (one hero asset + one complete scene, through both gates) scheduled before any mass asset
      production.
+   - For audio parity / SFX overhaul work: the matched audio A/B pairs from
+     `<BIBLE_DIR>/audio-target.md` (or `<SCRATCH_DIR>/audio-target.md`), and a **hero audio slice**
+     (1 hero rapid-fire weapon burst + 1 impact/explosion + 1 signature cue, through the forensic
+     audit and Blind Audio Gate) scheduled before mass-producing the full sound bank. Ban
+     cross-weapon source `.wav` cloning and blanket `lowpassHz <= 8000` muffling.
 6. **Phase 4 E2E & Independent Judge Verification Plan:**
    - Existing `e2e/` golden screenshots expected to stay unchanged vs intentionally regenerated.
    - Exact list of diagnostic screenshots to capture in `<SCRATCH_DIR>/captures/` and compiled
@@ -204,9 +209,13 @@ name, and asset ID in `<SCRATCH_DIR>/plan.md` verbatim.
 1. Implement every requirement in your Shard <N> specification cleanly, adhering to `AGENTS.md`
    guardrails (strict TypeScript, zero `any`, explicit `.ts` extensions, `src/shared/input.ts`
    routing, zero per-frame hot-loop allocations, complete resource disposal).
-2. If you generate/compile assets, inspect every `.preview/*.contact.png` or audition every
-   compiled `.mp3` side-by-side against `<BIBLE_DIR>/refs/` or `<SCRATCH_DIR>/refs/` via
-   `<READ_TOOL>` and iterate if quality or parity falls short.
+2. If you generate/compile assets, inspect every `.preview/*.contact.png` or audition every raw
+   `.wav` and compiled `.mp3` side-by-side against `<BIBLE_DIR>/refs/` or `<SCRATCH_DIR>/refs/` via
+   `<READ_TOOL>` (**at most 3–4 audio files per turn**—never batch 10–15 audio files into one turn)
+   and iterate across multiple seeds, layered DSP, or CC0 dry foley if quality or parity falls
+   short. If touching audio, run
+   `python3 <REPO_ROOT>/.agents/skills/game-reference-bible/scripts/blind_audio_pairs.py audit --game <GAME_ID> --repo-root <REPO_ROOT>`
+   before returning.
 3. Add or update colocated unit tests (`*.test.ts`) covering all new behaviors and edge cases.
 4. Run targeted verification before returning (use `mise exec -- yarn ...` if `yarn` is not on
    `PATH`):
@@ -340,38 +349,65 @@ file-mapped must-fix items.
 - **Agent type:** `<AGENT_TYPE>`
 - **Runs in parallel with:** Visual Judge & Code/Perf/Memory Judge (spawn whenever audio changed)
 
-```markdown
+````markdown
 You are the **Independent Audio Judge** for `<TARGET_SCOPE>`. Do NOT spawn subagents. Do NOT edit
 any repository files—your job is strict, independent ear + pipeline evaluation.
 
-### Inputs to Inspect & Audition with `<READ_TOOL>`
+### Inputs to Inspect & Audition with `<READ_TOOL>` (Two-Step Order)
 
-1. `<SCRATCH_DIR>/plan.md` (audio requirements) and `<SCRATCH_DIR>/ref-findings.md` (if present).
-2. **Every** audio reference in `<SCRATCH_DIR>/refs/ref-*.mp3` (if present).
-3. **Every** new or modified compiled `.mp3` under `src/games/<GAME_ID>/assets/audio/` (audition
-   every single clip side-by-side with its reference via `<READ_TOOL>`!).
-4. Relevant audio manifest (`assets-src/<GAME_ID>/audio.json`) and audio controller changes via
-   `git diff`.
+Re-audition in every round; confirming earlier defects were fixed is not a full review. Ignore any
+earlier score or target you come across.
+
+**Step 1 — Listen FIRST (BEFORE reading `plan.md`, audit reports, or prompts!):**
+
+1. Stitch fresh rapid-fire bursts directly from compiled `src/games/<GAME_ID>/assets/audio/*.mp3`
+   at actual in-game RPM and runtime gains (`assetGain × callsiteGain`) for every automatic weapon.
+2. Audition **every** audio reference in `<BIBLE_DIR>/refs/ref-*.mp3` (or `<SCRATCH_DIR>/refs/`)
+   and **every** freshly stitched burst + new/modified compiled `.mp3` via `<READ_TOOL>` in **small
+   batches of at most 3–4 audio files per turn** (NEVER batch 10+ clips in one turn).
+3. Record honestly what each clip actually sounds like (muffled, synthetic/ringing, off-tone genre,
+   thin, clipped, or genuinely crisp and punchy) BEFORE reading any text describing what it is
+   _supposed_ to sound like.
+
+**Step 2 — Forensic Audit & Code Review ONLY after Step 1:**
+
+4. Run the objective forensic sweep:
+   ```bash
+   python3 "<REPO_ROOT>/.agents/skills/game-reference-bible/scripts/blind_audio_pairs.py" audit \
+     --game "<GAME_ID>" --repo-root "<REPO_ROOT>"
+   ```
+````
+
+5. Read `<SCRATCH_DIR>/plan.md`, `<SCRATCH_DIR>/ref-findings.md` (if present),
+   `assets-src/<GAME_ID>/audio.json`, and audio controller changes via `git diff`.
 
 ### Judging Rubric
 
-- **Reference & User-Intent Match:** Does each clip match the requested character and reference
-  acoustic profile (transient punch, low/mid/high balance, decay/debris tail, engine/loop blend)?
-- **Zero Unwanted Artifacts:** No clipping/distortion, no dead leading silence on one-shot SFX, no
-  unwanted metallic clangs/hollow resonances, no audible loop seam clicks, and zero orphaned/deleted
-  clip references remaining in code or manifests.
+- **Reference & User-Intent Match:** Does each clip genuinely match the reference acoustic profile
+  (transient punch, open `8–20 kHz` crispness vs muffled low-pass thud, realistic foley vs
+  synthetic ringing, accurate genre mood, cohesive rapid-fire bursts)?
+- **Zero Forensic / Pipeline Defects:**
+  - **P0:** Any clipped clip (`clippedClipCount > 0`), any cross-weapon/cross-group cloned source
+    `.wav` (`crossGroupClonedSources > 0`), or broken/missing required audio.
+  - **P1:** Any SFX lead-in `> 20 ms`, any muffled/band-limited firearm/impact/foley (`muffledSfx`
+    or unjustified `lowpassHz <= 8000` when ref has crisp highs), any off-tone genre mismatch
+    (e.g., chillout pads or whimsical chimes in gritty action), audible loop seam clicks, or
+    missing `SoundBank` `priorityIds` on large banks (`> 15` clips) causing oscillator fallback beeps.
 - **Web Audio Hygiene:** Shared `AudioContext` never closed, `ctx.state === "running"` gated,
   smooth crossfades/ducking, `yarn audio:check` clean.
 
 ### Output (`<SCRATCH_DIR>/judge-audio.md`)
 
-1. Clip-by-clip audition table comparing each compiled `.mp3` against its reference/spec.
+1. Clip-by-clip audition table (honest ear notes from Step 1 + forensic FFT/lead-in/clipping data).
 2. Prioritized defects table (**P0**, **P1**, **P2**) with exact file/clip IDs and concrete fixes.
 3. End with a standalone final line: `VERDICT: PASS` (0 P0/P1) or `VERDICT: NEEDS_FIX`.
+   _(Note: for parity runs, Pillar 4 is still strictly capped by the separate Blind Audio Judge in
+   `audio-quality-gate.md`.)_
 
 Return a concise summary (≤ 25 lines) with your verdict, clip audition results, and any P0/P1
 fixes required.
-```
+
+````
 
 ---
 
@@ -412,7 +448,7 @@ true` on emissive VFX, frozen static geometry, zero `backdrop-filter: blur(...)`
 
 Return a concise summary (≤ 25 lines) with your verdict, P0/P1/P2 counts, and file-mapped must-fix
 items.
-```
+````
 
 ---
 

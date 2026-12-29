@@ -1,6 +1,6 @@
 # I'm Diggin' Your Hole — Gameplay & Design Document
 
-A 3D first-person backyard excavation game built with **Babylon.js** for full-screen Xbox UWP/Edge couch play and desktop keyboard/mouse testing. Carve a free-form voxel hole straight down through five underground geological strata, unearth buried suburban treasures and unmarked utility pipes, haul loot back to your **Backyard Shed Shop** to upgrade your digging rig and jetpack, and punch all the way to bedrock to crack open the **Ancient 811 Utility Vault**.
+A 3D first-person backyard excavation game—inspired by **_A Game About Digging a Hole_**—built with **Babylon.js** for full-screen Xbox UWP/Edge couch play and desktop keyboard/mouse testing. Carve a free-form voxel hole straight down through five underground geological strata, unearth buried suburban treasures and unmarked utility pipes, haul loot back to your **Backyard Shed Shop** to upgrade your digging rig and jetpack, and punch all the way to bedrock to crack open the **Ancient 811 Utility Vault**.
 
 ---
 

@@ -88,6 +88,15 @@ interface MockWebAudioHarness {
     disconnect: ReturnType<typeof vi.fn>;
   }[];
   readonly convolvers: MockConvolverNode[];
+  readonly compressors: {
+    threshold: MockAudioParam;
+    knee: MockAudioParam;
+    ratio: MockAudioParam;
+    attack: MockAudioParam;
+    release: MockAudioParam;
+    connect: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
+  }[];
   readonly closeSpy: ReturnType<typeof vi.fn>;
   setState(next: AudioContextState): void;
   setTime(sec: number): void;
@@ -109,6 +118,7 @@ function createMockWebAudioContext(options?: {
     disconnect: ReturnType<typeof vi.fn>;
   }[] = [];
   const convolvers: MockConvolverNode[] = [];
+  const compressors: MockWebAudioHarness["compressors"] = [];
   const closeSpy = vi.fn(() => Promise.resolve());
 
   const base: Record<string, unknown> = {
@@ -149,15 +159,19 @@ function createMockWebAudioContext(options?: {
   };
 
   if (!options?.minimalHeadless) {
-    base["createDynamicsCompressor"] = vi.fn(() => ({
-      threshold: makeParam(-12),
-      knee: makeParam(18),
-      ratio: makeParam(4),
-      attack: makeParam(0.003),
-      release: makeParam(0.18),
-      connect: vi.fn(),
-      disconnect: vi.fn(),
-    }));
+    base["createDynamicsCompressor"] = vi.fn(() => {
+      const comp = {
+        threshold: makeParam(-24),
+        knee: makeParam(30),
+        ratio: makeParam(12),
+        attack: makeParam(0.003),
+        release: makeParam(0.25),
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      compressors.push(comp);
+      return comp;
+    });
     base["createConvolver"] = vi.fn(() => {
       const conv: MockConvolverNode = {
         buffer: null,
@@ -206,6 +220,7 @@ function createMockWebAudioContext(options?: {
     filters,
     panners,
     convolvers,
+    compressors,
     closeSpy,
     setState(next: AudioContextState) {
       state = next;
@@ -805,5 +820,21 @@ describe("SoundBank", () => {
     await bank2.preload(harness.ctx, { concurrency: 1 });
     expect(ctorOrder).toEqual(["/audio/d.mp3", "/audio/b.mp3", "/audio/a.mp3", "/audio/c.mp3"]);
     bank2.dispose();
+  });
+
+  it("configures a transient-preserving protective master bus limiter", () => {
+    const bank = new SoundBank([makeAsset("shot", "sfx")]);
+    const harness = createMockWebAudioContext();
+    bank.attachContext(harness.ctx);
+
+    const comp = harness.compressors[0];
+    expect(comp).toBeDefined();
+    expect(comp?.threshold.value).toBe(-6);
+    expect(comp?.knee.value).toBe(12);
+    expect(comp?.ratio.value).toBe(6);
+    expect(comp?.attack.value).toBeCloseTo(0.01, 4);
+    expect(comp?.release.value).toBeCloseTo(0.15, 4);
+
+    bank.dispose();
   });
 });

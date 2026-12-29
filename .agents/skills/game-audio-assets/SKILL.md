@@ -46,12 +46,40 @@ rejects any audio file not declared in `assets-src/<game-id>/audio.json`.
   - For rapid-fire or frequent SFX (footsteps, gunshots, zombie growls), generate **2–3 variations**
     sharing a `"group"` (different `seed`s) so `SoundBank.playGroup(...)` cycles naturally.
   - **Video-Game Rapid-Fire Weapon Rule:** Never use long (`0.6s+`), shrill outdoor rifle cracks OR
-    heavy `3.5–4.5 kHz` lowpass filters (which turn guns into muffled "knocking on doors"). Match
-    the AAA firearm power curve: **0ms transient onset**, tight **`0.20s–0.28s` decay**, strong
-    `30–85 Hz` chest sub-thump, **scooped boxy `250–750 Hz`**, and **open `1–14 kHz` muzzle crack
-    - metallic bolt bite** across matched round-robin takes, minimal reverb send (`≤0.08`), and
-      **no `duckMusic`** on rapid fire. Use continuous `kind: "loop"` assets for beam/flamethrower
-      weapons, and always audition a simulated rapid-fire burst at the actual in-game fire rate!
+    heavy lowpass filters (`<= 8 kHz`, which turn guns into muffled "knocking on doors" and kill
+    `8–14 kHz` ballistic crack). Match the AAA firearm power curve: **0ms transient onset**, tight
+    **`0.20s–0.28s` decay**, strong `30–85 Hz` chest sub-thump, **scooped boxy `250–750 Hz`**, and
+    **open `1–14 kHz` muzzle crack + metallic bolt bite** across matched round-robin takes, minimal
+    reverb send (`≤0.08`), and **no `duckMusic`** on rapid fire. Use continuous `kind: "loop"`
+    assets for beam/flamethrower weapons, and always audition a simulated rapid-fire burst at the
+    actual in-game fire rate!
+  - **No Cross-Weapon Cloning or Blanket Muffling (HARD RULE):**
+    - **NEVER** clone one weapon's `.wav` into a different weapon class via `playbackRate` (e.g.,
+      pitching an AR shot into an HMG, SMG, and Revolver). Distinct weapon classes must have
+      distinct source audio; round-robin variants within the same group should come from distinct
+      seeds or recordings rather than byte-identical clones.
+    - **NEVER** slap blanket `lowpassHz <= 8000` filters onto firearms, reloads, glass shatters,
+      melee blades, or crisp impacts to "warm them up"—that strips the upper presence band
+      (`8–20 kHz`) and produces muddy, lo-fi audio. Prefer open bandwidth (`lowpassHz` omitted or
+      `>= 11000`), gentle `highShelfDb`, or regenerating cleaner takes.
+- **Overcoming TangoFlux's Craft Ceiling (3-Tier SFX Authoring):**
+  TangoFlux's VAE works well for ambience, weather, rumbles, and organic textures, but frequently
+  produces **band-limited (`< 8 kHz`), blurry, or ringing transients** on crisp firearms, glass,
+  reloads, hitmarkers, and punchy melee impacts. Because `audio.json` accepts any `.wav`/`.flac`/
+  `.ogg`/`.mp3` source inside `assets-src/<game-id>/`, choose the right tier instead of settling for
+  one-shot muddy takes:
+  1. **Multi-Seed Auditioning (minimum 3 seeds per hero SFX):** Never generate 20+ clips in a single
+     blind batch and accept take #1. For hero weapons, hits, vocals, and stingers, test multiple
+     seeds and audition raw `.wav` takes before mastering.
+  2. **Layered / Hybrid DSP Design:** Combine crisp transient layers (sharp crack, bolt click,
+     glass impact, sub-thump) with a TangoFlux body/tail using `ffmpeg` / Python DSP into
+     `assets-src/<game-id>/audio/<id>.wav` (keep the recipe script reproducible under
+     `assets-src/<game-id>/` when used) so attacks stay razor-sharp while tails feel organic.
+  3. **Verified CC0 / Public-Domain Dry Studio Foley:** For crisp firearms, mechanical reloads,
+     glass, footsteps, and metallic impacts where TangoFlux still sounds band-limited or synthetic,
+     using clean **CC0 / Public-Domain** recorded `.wav` foley (e.g., Kenney, OpenGameArt CC0,
+     Freesound CC0—documenting license/source in `assets-src/<game-id>/README.md`) is explicitly
+     encouraged and compiles identically through `yarn audio:build`.
   - For continuous loops (`kind: "loop"` or `"ambience"`), prompt for steady-state texture without
     sudden starts/stops (e.g., `"steady idling V8 truck engine running smoothly at constant RPM, continuous deep mechanical diesel exhaust rumble"`)
     and generate slightly longer than needed (`6–12s`) so `seamlessLoop: true` has clean material to
@@ -81,7 +109,7 @@ Validated strictly by [manifest.ts](../../../scripts/audio/manifest.ts):
       "gain": 1.0,
       "generator": {
         "engine": "tangoflux",
-        "prompt": "punchy close-up 12-gauge shotgun blast outdoors, sharp transient crack and deep bass thump, dry tail, no music",
+        "prompt": "punchy close-up 12-gauge shotgun blast outdoors, sharp transient crack and deep bass thump, short dry valley tail",
         "durationSec": 1.5,
         "steps": 25,
         "seed": 101
@@ -103,7 +131,7 @@ Validated strictly by [manifest.ts](../../../scripts/audio/manifest.ts):
       "gain": 0.75,
       "generator": {
         "engine": "tangoflux",
-        "prompt": "steady roaring V8 muscle car engine loop, constant mid-RPM mechanical rumble, clean close recording, no sirens",
+        "prompt": "steady roaring V8 muscle car engine loop, constant mid-RPM mechanical exhaust rumble, clean close outdoor recording",
         "durationSec": 8.0,
         "steps": 25,
         "seed": 202
@@ -171,10 +199,12 @@ yarn audio:generate --game <game-id>
 
 - Skips clips whose raw `source` file already exists; pass `--force` (and optionally `--asset <id>`)
   to regenerate a specific clip with a refined prompt or seed.
-- **Always audition generated `.wav` clips using `read_file`** before mastering to verify:
-  - No unwanted speech, vocal artifacts, clicks, or abrupt cutoffs.
-  - Appropriate energy, timbre, and length for the gameplay event.
-  - Clean steady-state texture on loops/ambience.
+- **Always audition generated `.wav` clips using `read_file` in small batches (`<= 3–4` audio files
+  per turn)** before mastering—never batch 10–15 clips into a single turn—to verify:
+  - No unwanted speech, vocal artifacts, clicks, metallic ringing, or abrupt cutoffs.
+  - Appropriate energy, crispness (not muffled/under-a-blanket), genre tone, and length for the
+    gameplay event.
+  - Clean steady-state texture on loops/ambience without cyclic buzz.
 
 ### 3. Master & Compile to `.mp3` + `audio.generated.ts`
 
@@ -184,8 +214,16 @@ yarn audio:build --game <game-id>
 
 (Or scope to one clip during iteration: `yarn audio:build --game <game-id> --asset <id>`.)
 
-Audition compiled `src/games/<game-id>/assets/audio/<id>.mp3` files with `read_file` to verify
-trimming, loudness balance, and loop smoothness, then tune `audio.json` mastering options as needed.
+Audition compiled `src/games/<game-id>/assets/audio/<id>.mp3` files with `read_file` (`<= 3–4`
+clips per turn, side-by-side with reference `.mp3` clips when available) to verify trimming,
+loudness balance, spectral crispness, and loop smoothness. Run the objective forensic audit:
+
+```bash
+python3 .agents/skills/game-reference-bible/scripts/blind_audio_pairs.py audit --game <game-id>
+```
+
+Confirm `0` clipped clips, `0` SFX with `> 20 ms` dead-air lead-in, `0` cross-group cloned WAVs,
+and no unintended high-frequency muffling before finalizing `audio.json`.
 
 ### 4. Wire Into Gameplay via `src/shared/soundAssets.ts`
 
@@ -193,6 +231,10 @@ Import `AUDIO_ASSET_LIST` from `./assets/audio.generated.ts` and instantiate `So
 
 - Pass the shared unlocked `AudioContext` from `context.getAudioContext?.()` to
   `bank.attachContext(ctx)` and `void bank.preload(ctx)` (never close a shared `AudioContext`).
+- **Always pass `priorityIds`** to `new SoundBank(AUDIO_ASSET_LIST, { priorityIds: [...] })` for any
+  game with `> 15` clips (listing UI focus/confirm, primary weapons, hit feedback, and active hub
+  music first) so core combat cues decode immediately instead of falling back to crude procedural
+  oscillator beeps during initial preload.
 - Play one-shots with `bank.playClip("id", { pan, rateJitter: 0.06, sendToReverb: 0.15, cooldownSec: 0.06 })`
   or round-robin groups with `bank.playGroup("shotgun", { rateJitter: 0.05 })`.
 - Crossfade music with `bank.setMusicTrack("chase-theme", 1.2)` and modulate continuous loops with
