@@ -2,15 +2,33 @@ import { AssetContainer } from "@babylonjs/core/assetContainer";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
+import { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
 import { Scene } from "@babylonjs/core/scene";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
-import { PATRON_SPAWNS, WORLD_WEAPON_SPAWNS } from "./config.ts";
+import {
+  PATRON_SPAWNS,
+  PLAYER_CROUCH_EYE_HEIGHT,
+  PLAYER_EYE_HEIGHT,
+  WORLD_WEAPON_SPAWNS,
+} from "./config.ts";
 import { DISCO_LEVEL, PRISON_LEVEL } from "./levels.ts";
 import { LEVEL_MODEL_IDS } from "./modelCatalog.ts";
-import { BrawlSimulation, type SimEvent } from "./simulation.ts";
-import { paintVoxelFaceToContext, type FaceCanvasContext } from "./voxelFighter.ts";
-import { BarWorldRenderer } from "./worldRenderer.ts";
+import { BrawlSimulation, type BrawlStateSnapshot, type SimEvent } from "./simulation.ts";
+import {
+  evaluateFighterFaceRepaint,
+  paintVoxelFaceToContext,
+  VoxelFighterRig,
+  VoxelFighterSharedAssets,
+  type FaceCanvasContext,
+  type FaceRepaintBudget,
+} from "./voxelFighter.ts";
+import {
+  BarWorldRenderer,
+  isHeroEnvShadowCaster,
+  selectFighterShadowCaster,
+  selectFighterShadowCasters,
+} from "./worldRenderer.ts";
 
 interface TestHarness {
   engine: NullEngine;
@@ -49,25 +67,47 @@ afterEach(() => {
 });
 
 describe("BarWorldRenderer (Headless NullEngine)", () => {
-  it("builds the Biker Bar interior within the strict 4-light budget and spawns 22 voxel fighters", () => {
+  it("builds the Biker Bar interior with disabled transient FX lights, flush blood decal proto, telemetry stats, and 22 voxel fighters", () => {
     const { scene, sim, renderer } = createHarness({ startInMenu: false });
     const stats = renderer.getStats();
 
-    expect(scene.lights.length).toBe(4);
+    // 4 always-active scene lights; transient Berserk & Smite/Gunshot FX lights start disabled
     expect(stats.activeLights).toBe(4);
+    expect(scene.getLightByName("bar-berserk-fx-light")?.isEnabled()).toBe(false);
+    expect(scene.getLightByName("bar-fx-flash-light")?.isEnabled()).toBe(false);
     expect(stats.activeLevelId).toBe("biker-bar");
     expect(stats.fighterCount).toBe(PATRON_SPAWNS.length);
     expect(stats.modelsReady).toBe(true);
     expect(stats.totalModels).toBe(LEVEL_MODEL_IDS["biker-bar"].length);
 
-    // Every StandardMaterial in the scene must stay within maxSimultaneousLights <= 4
+    // Performance telemetry fields are populated accurately
+    expect(stats.drawCalls).toBeGreaterThan(0);
+    expect(stats.activeTriangles).toBeGreaterThan(0);
+    expect(stats.decodedTextureMb).toBeGreaterThanOrEqual(0);
+
+    // Every StandardMaterial stays within maxSimultaneousLights <= 6, with dynamic/viewmodel/blood at 6
     for (const mat of scene.materials) {
       if (mat instanceof StandardMaterial) {
-        expect(mat.maxSimultaneousLights).toBeLessThanOrEqual(4);
+        expect(mat.maxSimultaneousLights).toBeLessThanOrEqual(6);
       }
     }
+    for (const dynMatName of [
+      "fp-skin-mat",
+      "fp-cuff-mat",
+      "fp-sleeve-mat",
+      "vfx-voxel-mat",
+      "vfx-decal-mat",
+      "vfx-severed-limb-mat",
+    ]) {
+      const mat = scene.getMaterialByName(dynMatName) as StandardMaterial | null;
+      expect(mat?.maxSimultaneousLights).toBe(6);
+    }
 
-    // Core landmarks & merged static architecture batches exist, with empty VFX pools disabled
+    // Glossy blood decal material uses crisp high-specular wet sheen
+    const decalMat = scene.getMaterialByName("vfx-decal-mat") as StandardMaterial | null;
+    expect(decalMat?.specularPower).toBeGreaterThanOrEqual(60);
+
+    // Core landmarks & flush blood decal prototype (height <= 0.003m) exist, empty VFX pools disabled
     expect(scene.getMeshByName("main-floor")).not.toBeNull();
     expect(scene.getMeshByName("static-batch-mat-timber-dark")).not.toBeNull();
     expect(scene.getMeshByName("truss-gusset-proto")).not.toBeNull();
@@ -75,17 +115,32 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
     expect(scene.getMeshByName("back-steel-ibeam")).not.toBeNull();
     expect(scene.getMeshByName("vfx-voxel-proto")?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("vfx-decal-proto")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("vfx-berserk-flame-proto")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("vfx-smite-root")?.isEnabled()).toBe(false);
+
+    const decalProto = scene.getMeshByName("vfx-decal-proto");
+    expect(decalProto).not.toBeNull();
+    if (decalProto) {
+      const bb = decalProto.getBoundingInfo().boundingBox;
+      const decalHeight = bb.maximum.y - bb.minimum.y;
+      expect(decalHeight).toBeLessThanOrEqual(0.003);
+    }
 
     // Static environment materials & shared fighter vertex-color material are frozen
     expect(scene.getMaterialByName("mat-timber-dark")?.isFrozen).toBe(true);
     expect(scene.getMaterialByName("fighter-shared-vcol")?.isFrozen).toBe(true);
 
-    // Syncing once creates pickup visuals for all world spawns
+    // Syncing once creates pickup visuals for all world spawns & activates deeper fighter contact shadows
     renderer.sync(sim.getStateSnapshot(), [], 1 / 60);
     expect(renderer.getStats().pickupCount).toBe(WORLD_WEAPON_SPAWNS.length);
+    expect(scene.getMeshByName("fighter-contact-shadow-proto")?.isEnabled()).toBe(true);
+    const contactMat = scene.getMaterialByName(
+      "fighter-contact-shadow-mat",
+    ) as StandardMaterial | null;
+    expect(contactMat?.alpha).toBeCloseTo(0.56, 2);
   });
 
-  it("handles menu camera vs first-person camera and dynamic zone accent lighting", () => {
+  it("handles menu camera vs first-person camera, crouch eye height, and dynamic zone accent lighting", () => {
     const { sim, renderer } = createHarness({ startInMenu: true });
     const cam = renderer.getCamera();
 
@@ -98,6 +153,18 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
     renderer.sync(sim.getStateSnapshot(), sim.consumeEvents(), 0.05);
     expect(cam.position.x).toBeCloseTo(sim.playerX, 1);
     expect(cam.position.z).toBeCloseTo(sim.playerZ, 1);
+    expect(cam.position.y).toBeCloseTo(PLAYER_EYE_HEIGHT, 1);
+
+    // Crouch smoothly lowers camera toward PLAYER_CROUCH_EYE_HEIGHT
+    const crouchSnap = {
+      ...sim.getStateSnapshot(),
+      isCrouching: true,
+    } as BrawlStateSnapshot;
+    for (let i = 0; i < 20; i += 1) {
+      renderer.sync(crouchSnap, [], 0.05);
+    }
+    expect(cam.position.y).toBeLessThan(PLAYER_EYE_HEIGHT - 0.35);
+    expect(cam.position.y).toBeGreaterThanOrEqual(PLAYER_CROUCH_EYE_HEIGHT - 0.08);
 
     // Move across all 4 zones to verify dynamic 4th accent light transitions cleanly
     const poses: readonly [number, number, number][] = [
@@ -113,8 +180,8 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
     expect(renderer.getStats().activeLights).toBe(4);
   });
 
-  it("animates first-person weapons, swings, heavy charge, block, kick, and Berserk", () => {
-    const { sim, renderer } = createHarness({ startInMenu: false });
+  it("animates wrapped-finger FP weapons (including new firearms & broken-cue/wood-leg), blood staining, slash ribbon, Berserk flames, and Smite aim/strike", () => {
+    const { scene, sim, renderer } = createHarness({ startInMenu: false });
     const cam = renderer.getCamera();
 
     // Unarmed combo & heavy charge
@@ -138,11 +205,13 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
     sim.isBlocking = false;
     sim.kickTimer = 0;
 
-    // Equip multiple distinct weapons (including all 5 new Disco & Prison weapons) + swing each phase
+    // Equip all weapons (including broken-cue, wood-leg, shotgun, pistol) + verify slash ribbon & blood staining
     for (const weaponId of [
       "beer-bottle",
       "broken-bottle",
       "pool-cue",
+      "broken-cue",
+      "wood-leg",
       "wooden-chair",
       "machete",
       "katana",
@@ -151,16 +220,86 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
       "police-baton",
       "cafeteria-tray",
       "dumbbell",
+      "shotgun",
+      "pistol",
     ] as const) {
       sim.equipWeapon(weaponId);
       sim.swingDuration = 0.36;
       for (const rem of [0.32, 0.2, 0.06]) {
         sim.swingTimer = rem;
-        renderer.sync(sim.getStateSnapshot(), [], 0.03);
+        const snap = {
+          ...sim.getStateSnapshot(),
+          weaponBloodLevel: 0.75,
+          hitstopRemainingSec: rem === 0.2 ? 0.04 : 0,
+        } as BrawlStateSnapshot;
+        renderer.sync(snap, [], 0.03);
       }
     }
+    expect(scene.getMeshByName("fp-blood-knuckle-r")?.isEnabled()).toBe(true);
 
-    // Trigger Berserk -> FOV widens and super-fists engage
+    // Gunshot triggers muzzle flash & transient FX light, then cleanly disables both
+    sim.equipWeapon("shotgun");
+    const gunshotEvent = {
+      type: "gunshot",
+      weaponId: "shotgun",
+      x: 0,
+      y: 1.5,
+      z: -3,
+      dirX: 0,
+      dirY: 0,
+      dirZ: 1,
+      byPlayer: true,
+    } as unknown as SimEvent;
+    renderer.sync(sim.getStateSnapshot(), [gunshotEvent], 0.016);
+    expect(scene.getTransformNodeByName("fp-muzzle-flash-root")?.isEnabled()).toBe(true);
+    expect(scene.getLightByName("bar-fx-flash-light")?.isEnabled()).toBe(true);
+    for (let i = 0; i < 6; i += 1) {
+      renderer.sync(sim.getStateSnapshot(), [], 0.05);
+    }
+    expect(scene.getTransformNodeByName("fp-muzzle-flash-root")?.isEnabled()).toBe(false);
+    expect(scene.getLightByName("bar-fx-flash-light")?.isEnabled()).toBe(false);
+
+    // Smite finger-gun aiming pose activates cyan finger-tip indicator
+    const smiteAimSnap = {
+      ...sim.getStateSnapshot(),
+      smiteAiming: true,
+      smiteAimRemainingSec: 1.8,
+    } as BrawlStateSnapshot;
+    renderer.sync(smiteAimSnap, [], 0.03);
+    expect(scene.getMeshByName("fp-smite-aim-tip")?.isEnabled()).toBe(true);
+
+    // Verify crisp tapered crescent slash arc: peak 25% only, alpha ~0.34 (<= 0.38), compact scale, warm white-gold
+    sim.equipWeapon("machete");
+    sim.swingDuration = 1.0;
+    sim.swingIsHeavy = true;
+    const slashMesh = scene.getMeshByName("fp-slash-arc-ribbon");
+    const slashMat = scene.getMaterialByName("fp-slash-arc-mat") as StandardMaterial | null;
+    expect(slashMesh).not.toBeNull();
+    expect(slashMat).not.toBeNull();
+
+    // Early windup (p = 0.22) -> hidden
+    sim.swingTimer = 0.78;
+    renderer.sync(sim.getStateSnapshot(), [], 0.016);
+    expect(slashMesh?.isEnabled()).toBe(false);
+
+    // Peak 25% (p = 0.425) -> visible, crisp white-gold crescent, alpha ~0.34-0.36, compact scale
+    sim.swingTimer = 0.575;
+    renderer.sync(sim.getStateSnapshot(), [], 0.016);
+    expect(slashMesh?.isEnabled()).toBe(true);
+    expect(slashMat?.alpha ?? 0).toBeGreaterThanOrEqual(0.3);
+    expect(slashMat?.alpha ?? 1).toBeLessThanOrEqual(0.38);
+    expect(slashMesh?.scaling.x ?? 2).toBeLessThanOrEqual(0.7);
+    expect(slashMat?.emissiveColor.g ?? 0).toBeGreaterThanOrEqual(0.75);
+    expect(slashMat?.emissiveColor.b ?? 0).toBeGreaterThanOrEqual(0.7);
+
+    // Late follow-through (p = 0.58) -> hidden again
+    sim.swingTimer = 0.42;
+    renderer.sync(sim.getStateSnapshot(), [], 0.016);
+    expect(slashMesh?.isEnabled()).toBe(false);
+    sim.swingTimer = 0;
+    sim.swingIsHeavy = false;
+
+    // Trigger Berserk -> FOV widens, incandescent white-gold fists -> glowing orange wrists -> crimson forearms, boosted firelight
     sim.setRage(100);
     sim.triggerPower("berserk", false);
     const berserkEvents = sim.consumeEvents();
@@ -169,14 +308,145 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
       renderer.sync(sim.getStateSnapshot(), i === 0 ? berserkEvents : [], 0.08);
     }
     expect(cam.fov).toBeGreaterThan(baseFov);
+    expect(scene.getMeshByName("vfx-berserk-flame-proto")?.isEnabled()).toBe(true);
+    const berserkLight = scene.getLightByName("bar-berserk-fx-light");
+    expect(berserkLight?.isEnabled()).toBe(true);
+    expect(berserkLight?.intensity ?? 0).toBeGreaterThanOrEqual(3.7);
+    expect(berserkLight?.range ?? 0).toBeGreaterThanOrEqual(14);
+    expect(renderer.getStats().activeLights).toBe(5);
 
-    // End Berserk -> reverts cleanly
+    const fpSkinMat = scene.getMaterialByName("fp-skin-mat") as StandardMaterial | null;
+    const fpForearmMidMat = scene.getMaterialByName(
+      "fp-forearm-mid-mat",
+    ) as StandardMaterial | null;
+    const fpSleeveMat = scene.getMaterialByName("fp-sleeve-mat") as StandardMaterial | null;
+    const fpCuffMat = scene.getMaterialByName("fp-cuff-mat") as StandardMaterial | null;
+    // Rich golden-yellow (#FDD502) -> molten orange emissives with low blue channel (no white bloom clipping!)
+    expect(fpSkinMat?.emissiveColor.r ?? 0).toBeGreaterThanOrEqual(1.6);
+    expect(fpSkinMat?.emissiveColor.g ?? 0).toBeGreaterThanOrEqual(1.1);
+    expect(fpSkinMat?.emissiveColor.b ?? 1).toBeLessThanOrEqual(0.2);
+    expect(fpForearmMidMat?.emissiveColor.r ?? 0).toBeGreaterThanOrEqual(1.3);
+    expect(fpSleeveMat?.emissiveColor.r ?? 0).toBeGreaterThan(0.35);
+    expect(fpCuffMat?.emissiveColor.r ?? 0).toBeGreaterThan(0.5);
+
+    // Symmetric wide glowing boxing guard in idle Berserk
+    const leftPivot = scene.getTransformNodeByName("fp-arm-left");
+    const rightPivot = scene.getTransformNodeByName("fp-arm-right");
+    expect(leftPivot).not.toBeNull();
+    expect(rightPivot).not.toBeNull();
+    if (leftPivot && rightPivot) {
+      expect(Math.abs(leftPivot.position.x + rightPivot.position.x)).toBeLessThan(0.06);
+      expect(Math.abs(leftPivot.position.y - rightPivot.position.y)).toBeLessThan(0.02);
+      expect(Math.abs(leftPivot.position.z - rightPivot.position.z)).toBeLessThan(0.02);
+    }
+
+    // End Berserk -> disables Berserk point light cleanly and restores fist/sleeve/cuff emissives to zero
     sim.berserkTimer = 0;
-    renderer.sync(sim.getStateSnapshot(), [{ type: "berserkEnd" }], 0.1);
+    for (let i = 0; i < 12; i += 1) {
+      renderer.sync(sim.getStateSnapshot(), i === 0 ? [{ type: "berserkEnd" }] : [], 0.08);
+    }
+    expect(scene.getLightByName("bar-berserk-fx-light")?.isEnabled()).toBe(false);
+    expect(fpSkinMat?.emissiveColor.r ?? 1).toBe(0);
+    expect(fpForearmMidMat?.emissiveColor.r ?? 1).toBe(0);
+    expect(fpSleeveMat?.emissiveColor.r ?? 1).toBe(0);
+    expect(fpCuffMat?.emissiveColor.r ?? 1).toBe(0);
+    expect(renderer.getStats().activeLights).toBe(4);
   });
 
-  it("spawns blood voxels, floor/wall splatters, debris, parry sparks, shockwave, and flushes on reset", () => {
+  it("triggers multi-strand Smite plasma arcs, 2.5x denser 240-cube charcoal/crimson/ember debris storm, and deterministic scrub progress", () => {
     const { scene, sim, renderer } = createHarness({ startInMenu: false });
+
+    renderer.triggerSmiteVisual(-1.6, 0, -0.8, 2.6);
+    renderer.setSmiteVisualProgress(0.18);
+
+    expect(scene.getTransformNodeByName("vfx-smite-root")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("vfx-smite-arc-proto")).not.toBeNull();
+    expect(scene.getMeshByName("vfx-smite-rib-0")).toBeNull();
+    const smiteFlashLight = scene.getLightByName("bar-fx-flash-light");
+    expect(smiteFlashLight?.isEnabled()).toBe(true);
+    expect(smiteFlashLight?.intensity ?? 0).toBeGreaterThanOrEqual(4.0);
+    expect(smiteFlashLight?.range ?? 0).toBeGreaterThanOrEqual(18);
+    const smiteCoreMat = scene.getMaterialByName("vfx-smite-core-mat") as StandardMaterial | null;
+    expect(smiteCoreMat?.emissiveColor.b ?? 0).toBeGreaterThanOrEqual(3.0);
+    expect(renderer.getStats().activeBloodVoxels).toBeGreaterThanOrEqual(220);
+    expect(renderer.getStats().activeBloodDecals).toBeGreaterThanOrEqual(10);
+
+    // Advance until Smite beam finishes & FX light turns off
+    for (let i = 0; i < 20; i += 1) {
+      renderer.sync(sim.getStateSnapshot(), [], 0.05);
+    }
+    expect(scene.getTransformNodeByName("vfx-smite-root")?.isEnabled()).toBe(false);
+    expect(scene.getLightByName("bar-fx-flash-light")?.isEnabled()).toBe(false);
+
+    // Slash sparks helper spawns golden spark voxels immediately
+    const beforeSparks = renderer.getStats().activeBloodVoxels;
+    renderer.triggerSlashSparkVisual(0, 1.4, -2);
+    expect(renderer.getStats().activeBloodVoxels).toBeGreaterThan(beforeSparks);
+  });
+
+  it("spawns bimodal blood, tabletop/wall splatters, severed heads & arms, destructible props, debris, sparks, shockwave, and flushes on reset", () => {
+    const { scene, sim, renderer } = createHarness({ startInMenu: false });
+
+    // Attach mock destructibleProps on sim if not yet populated by Shard 1
+    const carrier = sim as unknown as {
+      destructibleProps?: {
+        id: string;
+        kind: "table" | "bar-stool" | "wooden-chair" | "glass-partition";
+        x: number;
+        y: number;
+        z: number;
+        rotY: number;
+        radius: number;
+        breakMaterial: "wood" | "glass" | "metal";
+        hp: number;
+        maxHp: number;
+        broken: boolean;
+      }[];
+    };
+    const injectedProps = !Array.isArray(carrier.destructibleProps);
+    if (injectedProps) {
+      carrier.destructibleProps = [
+        {
+          id: "test-table-1",
+          kind: "table",
+          x: -2,
+          y: 0,
+          z: -2,
+          rotY: 0,
+          radius: 0.7,
+          breakMaterial: "wood",
+          hp: 40,
+          maxHp: 40,
+          broken: false,
+        },
+        {
+          id: "test-glass-1",
+          kind: "glass-partition",
+          x: 2,
+          y: 0,
+          z: -2,
+          rotY: 0.5,
+          radius: 0.75,
+          breakMaterial: "glass",
+          hp: 20,
+          maxHp: 20,
+          broken: false,
+        },
+        {
+          id: "test-stool-1",
+          kind: "bar-stool",
+          x: -3,
+          y: 0,
+          z: -3,
+          rotY: 0,
+          radius: 0.35,
+          breakMaterial: "wood",
+          hp: 25,
+          maxHp: 25,
+          broken: false,
+        },
+      ];
+    }
 
     const events: SimEvent[] = [
       {
@@ -186,7 +456,7 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
         z: 0,
         dirX: 0,
         dirZ: 1,
-        count: 24,
+        count: 28,
         heavy: true,
         sharp: true,
       },
@@ -213,6 +483,32 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
         count: 2,
       },
       {
+        type: "dismember",
+        targetId: "bar-biker-1",
+        limb: "head",
+        x: 0.5,
+        y: 1.55,
+        z: -1.2,
+        dirX: 0.3,
+        dirZ: 0.95,
+        skinHex: "#DCA682",
+        shirtHex: "#211D34",
+        hairHex: "#241914",
+      } as unknown as SimEvent,
+      {
+        type: "dismember",
+        targetId: "bar-biker-2",
+        limb: "leftArm",
+        x: -0.6,
+        y: 1.25,
+        z: -1.4,
+        dirX: -0.5,
+        dirZ: 0.85,
+        skinHex: "#BC9F7D",
+        shirtHex: "#2A2C34",
+        hairHex: "#1E1A18",
+      } as unknown as SimEvent,
+      {
         type: "weaponBreak",
         weaponId: "beer-bottle",
         material: "glass",
@@ -228,18 +524,79 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
         y: 1.1,
         z: -2,
       },
+      {
+        type: "weaponBreak",
+        weaponId: "machete",
+        material: "metal",
+        x: 0,
+        y: 1.1,
+        z: -2,
+      },
+      {
+        type: "worldImpact",
+        x: 1.2,
+        y: 1.2,
+        z: 0.5,
+        material: "metal",
+        weaponId: "machete",
+      } as unknown as SimEvent,
+      {
+        type: "propBreak",
+        propId: "test-glass-1",
+        kind: "glass-partition",
+        material: "glass",
+        x: 2,
+        y: 0,
+        z: -2,
+      } as unknown as SimEvent,
       { type: "parry", attackerId: "bar-biker-1", x: -2, y: 1.3, z: -1 },
       { type: "shockwave", x: 0, y: 1.0, z: 0, radius: 4.8 },
-      { type: "kick", x: 0, y: 0.8, z: 0, dirX: 0, dirZ: 1 },
+      { type: "kick", x: 0, y: 0.8, z: 0, dirX: 0, dirZ: 1, isKoKick: false },
       { type: "playerHurt", damage: 12, blocked: false, fromX: 1, fromZ: 1 },
+      {
+        type: "hit",
+        targetId: "bar-biker-1",
+        zone: "head",
+        x: 0,
+        y: 1.5,
+        z: -1,
+        dirX: 0,
+        dirZ: 1,
+        damage: 45,
+        sharp: true,
+        heavy: true,
+        ko: true,
+        headshot: true,
+        byPlayer: true,
+        weaponId: "machete",
+      },
     ];
 
     renderer.sync(sim.getStateSnapshot(), events, 0.05);
     const afterBurst = renderer.getStats();
-    expect(afterBurst.activeBloodVoxels).toBeGreaterThan(30);
+    expect(afterBurst.activeBloodVoxels).toBeGreaterThan(60);
     expect(afterBurst.activeBloodDecals).toBeGreaterThanOrEqual(8);
+    expect(scene.getTransformNodeByName("vfx-severed-root-0")?.isEnabled()).toBe(true);
+    expect(scene.getTransformNodeByName("vfx-severed-root-1")?.isEnabled()).toBe(true);
 
-    // Step physics so flying cubes bounce, settle, and shockwave completes
+    // Verify destructible prop visuals transition intact -> damaged -> broken
+    if (carrier.destructibleProps && carrier.destructibleProps.length >= 2) {
+      const p0 = carrier.destructibleProps[0];
+      const p1 = carrier.destructibleProps[1];
+      if (p0 && p1) {
+        expect(scene.getTransformNodeByName(`destructible-root-${p0.id}`)).not.toBeNull();
+        p0.hp = Math.max(1, p0.maxHp - 15);
+        p1.broken = true;
+        renderer.sync(sim.getStateSnapshot(), [], 0.05);
+        expect(scene.getTransformNodeByName(`destructible-root-${p0.id}`)?.rotation.z).toBeCloseTo(
+          0.08,
+          2,
+        );
+        expect(scene.getTransformNodeByName(`destructible-root-${p1.id}`)).toBeNull();
+      }
+    }
+
+    // Step physics so flying cubes, severed limbs, and shockwave bounce & settle
     for (let i = 0; i < 40; i += 1) {
       renderer.sync(sim.getStateSnapshot(), [], 0.05);
     }
@@ -293,7 +650,7 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
     renderer.sync(sim.getStateSnapshot(), [], 0.05);
     expect(renderer.getStats().projectileCount).toBe(0);
 
-    // Resetting simulation increments worldRevision -> flushes all blood voxels & decals cleanly
+    // Resetting simulation increments worldRevision -> flushes all blood voxels, decals, severed limbs cleanly
     // and pools/reuses existing VoxelFighterRig instances in place on same-level restart!
     const existingRootNode = scene.getTransformNodeByName(
       `fighter-${sim.patrons[0]?.id ?? ""}-root`,
@@ -308,6 +665,7 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
     expect(afterReset.fighterCount).toBe(PATRON_SPAWNS.length);
     expect(scene.getMeshByName("vfx-voxel-proto")?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("vfx-decal-proto")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("vfx-severed-root-0")?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName(`fighter-${sim.patrons[0]?.id ?? ""}-root`)).toBe(
       existingRootNode,
     );
@@ -326,7 +684,6 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
     };
 
     const { scene, sim, renderer } = createHarness({ startInMenu: false, modelLoader: mockLoader });
-    // Flush async microtasks for BarModelCatalog.loadAll()
     await new Promise((resolve) => setTimeout(resolve, 10));
 
     sim.equipWeapon("machete");
@@ -335,7 +692,6 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
     const stats = renderer.getStats();
     expect(stats.modelsReady).toBe(true);
     expect(stats.loadedModels).toBe(LEVEL_MODEL_IDS["biker-bar"].length);
-    // Upgraded static prop fallbacks are disposed cleanly (not left hidden in scene)
     expect(scene.getTransformNodeByName("prop-fallback-moose-head-wall")).toBeNull();
     expect(scene.getMeshByName("moose-fb-plaque")).toBeNull();
 
@@ -362,6 +718,10 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
       "police-baton",
       "cafeteria-tray",
       "dumbbell",
+      "shotgun",
+      "pistol",
+      "broken-cue",
+      "wood-leg",
     ] as const) {
       sim.startGame();
       sim.equipWeapon(weaponId);
@@ -379,11 +739,12 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
     const baselineNodes = scene.transformNodes.length;
     const baselineTextures = scene.textures.length;
 
-    // 1. Switch to The Disco
+    // 1. Switch to The Disco (includes optional regional LED floor bounce light)
     sim.selectLevel("disco", true);
     renderer.sync(sim.getStateSnapshot(), [], 0.0);
     expect(renderer.getStats().activeLevelId).toBe("disco");
-    expect(renderer.getStats().activeLights).toBe(4);
+    expect(renderer.getStats().activeLights).toBeGreaterThanOrEqual(4);
+    expect(renderer.getStats().activeLights).toBeLessThanOrEqual(6);
     expect(renderer.getStats().fighterCount).toBe(DISCO_LEVEL.patrons.length);
     expect(renderer.getStats().pickupCount).toBe(DISCO_LEVEL.weapons.length);
     expect(scene.getMeshByName("main-floor")).toBeNull();
@@ -394,14 +755,12 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
     expect(scene.getTransformNodeByName("prop-slot-disco-dj-booth-main")).not.toBeNull();
     expect(scene.getMeshByName("moose-glint-ring")?.isEnabled()).toBe(false);
 
-    // Every material in Disco respects maxSimultaneousLights <= 4
     for (const mat of scene.materials) {
       if (mat instanceof StandardMaterial) {
-        expect(mat.maxSimultaneousLights).toBeLessThanOrEqual(4);
+        expect(mat.maxSimultaneousLights).toBeLessThanOrEqual(6);
       }
     }
 
-    // Animate Disco LED dance floor & spinning mirror disco ball across several frames
     const ballNode = scene.getTransformNodeByName("prop-slot-disco-ball-center");
     const ring3Mat = scene.getMaterialByName("disco-led-ring-3") as StandardMaterial | null;
     expect(ballNode).not.toBeNull();
@@ -429,14 +788,12 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
     expect(scene.getMeshByName("prison-cell-bars-proto")).not.toBeNull();
     expect(scene.getTransformNodeByName("prop-slot-prison-table-1")).not.toBeNull();
 
-    // Every material in Prison respects maxSimultaneousLights <= 4
     for (const mat of scene.materials) {
       if (mat instanceof StandardMaterial) {
-        expect(mat.maxSimultaneousLights).toBeLessThanOrEqual(4);
+        expect(mat.maxSimultaneousLights).toBeLessThanOrEqual(6);
       }
     }
 
-    // Step Prison calm animations (weight-room, catwalk guards, inmates)
     renderer.sync(sim.getStateSnapshot(), [], 0.05);
 
     // 3. Switch back to Biker Bar -> exact zero-leak parity with baseline!
@@ -491,7 +848,6 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
     const { sim, renderer } = createHarness({ startInMenu: false });
     const camera = renderer.getCamera();
 
-    // Look down steeply while taking combat trauma (triggers non-zero shakeRoll)
     sim.setPlayerPose(0, 0, -4, 0, -0.8);
     renderer.sync(
       sim.getStateSnapshot(),
@@ -500,13 +856,11 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
     );
     camera.getViewMatrix(true);
 
-    // Let combat shake decay completely back to zero while still pitched downward
     for (let i = 0; i < 30; i += 1) {
       renderer.sync(sim.getStateSnapshot(), [], 0.05);
       camera.getViewMatrix(true);
     }
 
-    // Look back to level and turn 90 degrees right: camera right vector must have 0 vertical tilt
     sim.setPlayerPose(0, 0, -4, Math.PI / 2, 0);
     renderer.sync(sim.getStateSnapshot(), [], 0.016);
     const viewMatrix = camera.getViewMatrix(true);
@@ -524,19 +878,16 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
     expect(patron).toBeDefined();
     if (!patron) return;
 
-    // Saturate bloodLevel to 1.0 before any arm hits occur
     patron.bloodLevel = 1.0;
     renderer.sync(sim.getStateSnapshot(), [], 0.05);
     const leftArmWound = scene.getMeshByName(`fighter-${patron.id}-wound-6`);
     expect(leftArmWound).not.toBeNull();
     expect(leftArmWound?.isEnabled()).toBe(false);
 
-    // Accumulate a leftArm hit while bloodLevel remains 1.0 -> wound voxel must reveal!
     patron.zoneHits.leftArm = 1;
     renderer.sync(sim.getStateSnapshot(), [], 0.05);
     expect(leftArmWound?.isEnabled()).toBe(true);
 
-    // Settled KO'd fighter skips rewriting pivots on subsequent frames
     patron.state = "downed";
     patron.koProgress = 1;
     patron.grounded = true;
@@ -547,22 +898,206 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
     const headPivot = scene.getTransformNodeByName(`fighter-${patron.id}-head`);
     expect(headPivot).not.toBeNull();
     if (headPivot) {
-      // Mutate rotation manually to confirm settled KO early-return does NOT rewrite it
       headPivot.rotation.x = 1.234;
       renderer.sync(sim.getStateSnapshot(), [], 0.05);
       expect(headPivot.rotation.x).toBeCloseTo(1.234, 4);
     }
   });
 
-  it("disposes cleanly and is idempotent", () => {
-    const { sim, renderer } = createHarness({ startInMenu: false });
+  it("prunes shadow casters to hero static furniture (including instanced landmarks) and both mutually-exclusive fighter torso proxies", () => {
+    const { scene, sim } = createHarness({ startInMenu: false });
+
+    const head = CreateBox("fighter-p1-head", { size: 0.3 }, scene);
+    const torsoIntact = CreateBox("fighter-p1-torso-intact", { size: 0.5 }, scene);
+    const torsoDamaged = CreateBox("fighter-p1-torso-damaged", { size: 0.5 }, scene);
+    const arm = CreateBox("fighter-p1-arm-l", { size: 0.2 }, scene);
+    const inst = torsoIntact.createInstance("fighter-p1-torso-inst");
+
+    expect(selectFighterShadowCaster([head, torsoIntact, torsoDamaged, arm])).toBe(torsoIntact);
+    expect(selectFighterShadowCasters([head, torsoIntact, torsoDamaged, arm])).toEqual([
+      torsoIntact,
+      torsoDamaged,
+    ]);
+    expect(selectFighterShadowCaster([inst, head])).toBe(head);
+    expect(selectFighterShadowCaster([inst])).toBeNull();
+    expect(selectFighterShadowCasters([inst])).toEqual([]);
+
+    // P1-7: Verify real VoxelFighterRig exposes BOTH torso-intact and torso-damaged in getShadowMeshes()
+    const firstPatron = sim.patrons[0];
+    expect(firstPatron).toBeDefined();
+    if (firstPatron) {
+      const shared = new VoxelFighterSharedAssets(scene);
+      const rig = new VoxelFighterRig(scene, firstPatron, shared);
+      const shadowMeshes = rig.getShadowMeshes();
+      const selected = selectFighterShadowCasters(shadowMeshes);
+      expect(selected.map((m) => m.name)).toContain(`fighter-${firstPatron.id}-torso-intact`);
+      expect(selected.map((m) => m.name)).toContain(`fighter-${firstPatron.id}-torso-damaged`);
+      rig.dispose();
+      shared.dispose();
+    }
+
+    const heroTable = CreateBox("static-batch-mat-timber-dark", { size: 1 }, scene);
+    const poolTable = CreateBox("static-pool-table-1", { size: 1 }, scene);
+    const poolTableInst = poolTable.createInstance("static-pool-table-2");
+    const tinyBottle = CreateBox("prop-beer-bottle-1", { size: 0.2 }, scene);
+    const tinyStool = CreateBox("prop-bar-stool-3", { size: 0.4 }, scene);
+    const tinyStoolInst = tinyStool.createInstance("prop-bar-stool-4");
+    const tinyLamp = CreateBox("pool-lamp-shade-1", { size: 0.5 }, scene);
+
+    // P1-4: Hero static InstancedMesh landmarks cast shadows; small prop & fighter instances stay excluded
+    expect(isHeroEnvShadowCaster(heroTable)).toBe(true);
+    expect(isHeroEnvShadowCaster(poolTable)).toBe(true);
+    expect(isHeroEnvShadowCaster(poolTableInst)).toBe(true);
+    expect(isHeroEnvShadowCaster(tinyBottle)).toBe(false);
+    expect(isHeroEnvShadowCaster(tinyStool)).toBe(false);
+    expect(isHeroEnvShadowCaster(tinyStoolInst)).toBe(false);
+    expect(isHeroEnvShadowCaster(tinyLamp)).toBe(false);
+    expect(isHeroEnvShadowCaster(inst)).toBe(false);
+
+    // Clean up extra test meshes before harness dispose
+    poolTableInst.dispose();
+    tinyStoolInst.dispose();
+    inst.dispose();
+    head.dispose();
+    torsoIntact.dispose();
+    torsoDamaged.dispose();
+    arm.dispose();
+    heroTable.dispose();
+    poolTable.dispose();
+    tinyBottle.dispose();
+    tinyStool.dispose();
+    tinyLamp.dispose();
+  });
+
+  it("activates shinRightGoreNode on sequential leg hits (P1-6) and uses instanced fallback held weapons (P2-8)", () => {
+    const { scene, sim, renderer } = createHarness({ startInMenu: false });
+    const patron = sim.patrons[0];
+    expect(patron).toBeDefined();
+    if (!patron) return;
+
+    const leftShinGore = scene.getTransformNodeByName(`fighter-${patron.id}-shin-gore-l`);
+    const rightShinGore = scene.getTransformNodeByName(`fighter-${patron.id}-shin-gore-r`);
+    expect(leftShinGore).not.toBeNull();
+    expect(rightShinGore).not.toBeNull();
+    expect(leftShinGore?.isEnabled()).toBe(false);
+    expect(rightShinGore?.isEnabled()).toBe(false);
+
+    // Hit 2 -> enables left shin gore only
+    patron.zoneHits.legs = 2;
+    renderer.sync(sim.getStateSnapshot(), [], 0.016);
+    expect(leftShinGore?.isEnabled()).toBe(true);
+    expect(rightShinGore?.isEnabled()).toBe(false);
+
+    // Sequential hit 3 -> MUST enable right shin gore as well!
+    patron.zoneHits.legs = 3;
+    renderer.sync(sim.getStateSnapshot(), [], 0.016);
+    expect(leftShinGore?.isEnabled()).toBe(true);
+    expect(rightShinGore?.isEnabled()).toBe(true);
+
+    // Same-level reset restores both shin gore nodes to disabled
+    sim.resetRun(false);
+    renderer.sync(sim.getStateSnapshot(), sim.consumeEvents(), 0.016);
+    expect(leftShinGore?.isEnabled()).toBe(false);
+    expect(rightShinGore?.isEnabled()).toBe(false);
+
+    // P2-8: Held weapon fallback mesh is an InstancedMesh from shared prototype
+    const patron2 = sim.patrons[0];
+    if (patron2) {
+      patron2.weaponId = "baseball-bat";
+      renderer.sync(sim.getStateSnapshot(), [], 0.016);
+      const fbWeapon = scene.getMeshByName(`fighter-${patron2.id}-fallback-baseball-bat`);
+      expect(fbWeapon).toBeInstanceOf(InstancedMesh);
+    }
+  });
+
+  it("enforces per-frame fighter face repaint budget and skips redundant/distant wince repaints (P1-8)", () => {
+    const budget: FaceRepaintBudget = { remaining: 3 };
+
+    // Initial spawn (`lastFace === null`) always paints immediately without consuming combat budget
+    expect(evaluateFighterFaceRepaint(null, -1, "calm", 0, 100, budget)).toBe("paint");
+    expect(budget.remaining).toBe(3);
+
+    // Unchanged state always skips with zero repaint
+    expect(evaluateFighterFaceRepaint("angry", 1, "angry", 1, 4, budget)).toBe("skip");
+    expect(budget.remaining).toBe(3);
+
+    // Distant (> 8m, distSq > 64) transient angry -> wince at same bloodStage skips cleanly
+    expect(evaluateFighterFaceRepaint("angry", 2, "wince", 2, 81, budget)).toBe("skip");
+    expect(budget.remaining).toBe(3);
+
+    // Close-up multi-hit burst consumes at most 3 repaints in a frame and defers overflow cleanly
+    expect(evaluateFighterFaceRepaint("angry", 1, "wince", 1, 9, budget)).toBe("paint");
+    expect(evaluateFighterFaceRepaint("angry", 1, "wince", 2, 16, budget)).toBe("paint");
+    expect(evaluateFighterFaceRepaint("wince", 2, "ko", 3, 25, budget)).toBe("paint");
+    expect(budget.remaining).toBe(0);
+    expect(evaluateFighterFaceRepaint("angry", 1, "wince", 1, 4, budget)).toBe("defer");
+    expect(evaluateFighterFaceRepaint("angry", 2, "ko", 4, 4, budget)).toBe("defer");
+  });
+
+  it("freezes immutable VFX/viewmodel mats (P2-10), guards NaN dtSec (P3-1), and keeps jaw bone & FP cuffs below bloom threshold", () => {
+    const { scene, sim, renderer } = createHarness({ startInMenu: false });
+
+    // P2-10: All immutable VFX & viewmodel materials are frozen
+    for (const matName of [
+      "fighter-contact-shadow-mat",
+      "pickup-highlight-mat",
+      "moose-machete-glint",
+      "vfx-voxel-mat",
+      "vfx-decal-mat",
+      "vfx-berserk-flame-mat",
+      "vfx-severed-limb-mat",
+      "fp-blood-knuckle-mat",
+      "fp-boot-mat",
+      "fp-boot-toe-mat",
+      "fp-jeans-mat",
+    ]) {
+      expect(scene.getMaterialByName(matName)?.isFrozen).toBe(true);
+    }
+
+    // Visual P2-3: FP white cuff stays below bloom threshold (<= 0.70)
+    const fpCuffMat = scene.getMaterialByName("fp-cuff-mat") as StandardMaterial | null;
+    expect(fpCuffMat).not.toBeNull();
+    expect(fpCuffMat?.diffuseColor.r ?? 1).toBeLessThanOrEqual(0.7);
+    expect(fpCuffMat?.diffuseColor.g ?? 1).toBeLessThanOrEqual(0.7);
+    expect(fpCuffMat?.diffuseColor.b ?? 1).toBeLessThanOrEqual(0.7);
+
+    // Visual P1-1: Jaw gore bone materials have zero emissive, low specular, and teeth recessed z <= 0.12
+    const boneMat = scene.getMaterialByName("fighter-shared-bone") as StandardMaterial | null;
+    const boneShadedMat = scene.getMaterialByName(
+      "fighter-shared-bone-shaded",
+    ) as StandardMaterial | null;
+    expect(boneMat?.emissiveColor.r ?? 1).toBe(0);
+    expect(boneMat?.diffuseColor.r ?? 1).toBeLessThanOrEqual(0.72);
+    expect(boneShadedMat?.emissiveColor.r ?? 1).toBe(0);
+    const patron = sim.patrons[0];
+    if (patron) {
+      const tooth = scene.getMeshByName(`fighter-${patron.id}-jaw-gore-tooth-u-1`);
+      expect(tooth).not.toBeNull();
+      expect(tooth?.position.z ?? 1).toBeLessThanOrEqual(0.12);
+    }
+
+    // P3-1: NaN / Infinity dtSec never poisons camera or animation state
+    renderer.sync(sim.getStateSnapshot(), [], Number.NaN);
+    renderer.sync(sim.getStateSnapshot(), [], Number.POSITIVE_INFINITY);
+    expect(Number.isFinite(renderer.getCamera().position.x)).toBe(true);
+    expect(Number.isFinite(renderer.getCamera().position.y)).toBe(true);
+    expect(Number.isFinite(renderer.getCamera().position.z)).toBe(true);
+  });
+
+  it("disposes cleanly, leaves zero dangling lights/meshes owned by renderer, and is idempotent", () => {
+    const { scene, sim, renderer } = createHarness({ startInMenu: false });
+    renderer.triggerSmiteVisual(0, 0, 0, 2.6);
     renderer.sync(sim.getStateSnapshot(), [], 0.05);
 
     expect(() => {
       renderer.dispose();
       renderer.dispose();
-      // Sync after dispose is a safe no-op
       renderer.sync(sim.getStateSnapshot(), [], 0.05);
     }).not.toThrow();
+
+    expect(scene.lights.length).toBe(0);
+    expect(scene.meshes.length).toBe(0);
+    expect(scene.materials.length).toBe(0);
+    expect(scene.textures.length).toBe(0);
   });
 });

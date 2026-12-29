@@ -16,7 +16,7 @@
       "params": {
         "variant": "beer-bottle"
       },
-      "styleNotes": "Chunky blocky-faceted emerald green beer bottle, amber gold foil neck & crown cap, cream vintage front/neck label with crimson stripe."
+      "styleNotes": "Chunky blocky-faceted emerald green beer bottle, amber gold foil neck & crown cap, flush cream vintage label with crisp crimson stripe."
     },
     {
       "id": "broken-bottle",
@@ -27,11 +27,11 @@
       "flatShading": true,
       "maxTriangles": 900,
       "maxBytes": 65536,
-      "maxMaterials": 4,
+      "maxMaterials": 3,
       "params": {
         "variant": "broken-bottle"
       },
-      "styleNotes": "Shattered emerald bottle held by the neck/cap base (z=0) with jagged razor-sharp green glass shard teeth pointing upward."
+      "styleNotes": "Shattered emerald bottle held by the neck/cap base (z=0) with clean jagged razor-sharp green glass shard teeth pointing upward."
     },
     {
       "id": "pool-cue",
@@ -47,6 +47,36 @@
         "variant": "pool-cue"
       },
       "styleNotes": "Tapered octagonal maple cue shaft, ebony/crimson diamond-spliced handle with rubber bumper, white ferrule, and vibrant blue chalk tip."
+    },
+    {
+      "id": "broken-cue",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.86,
+      "flatShading": true,
+      "maxTriangles": 800,
+      "maxBytes": 65536,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "broken-cue"
+      },
+      "styleNotes": "Snapped pool cue butt with ebony/crimson spliced handle, ivory joint ring, and jagged splintered maple spear shards pointing upward."
+    },
+    {
+      "id": "wood-leg",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.58,
+      "flatShading": true,
+      "maxTriangles": 800,
+      "maxBytes": 65536,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "wood-leg"
+      },
+      "styleNotes": "Torn dark-oak chair/table leg club with iron foot ferrule, torn stretcher stub, jagged pale-wood splinter crown, and bent steel nails."
     },
     {
       "id": "baseball-bat",
@@ -302,6 +332,96 @@
         "variant": "cafeteria-table"
       },
       "styleNotes": "Institutional prison cafeteria table matching pttr_ref_07.jpg: rectangular light-gray laminate/steel tabletop (~2.04 x 0.78 x 1.56m) on dark-charcoal bolted pedestal legs with 4 attached cantilevered dark-gray swivel seats."
+    },
+    {
+      "id": "shotgun",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.92,
+      "flatShading": true,
+      "maxTriangles": 1400,
+      "maxBytes": 98304,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "shotgun"
+      },
+      "styleNotes": "Chunky roadhouse 12-gauge pump-action shotgun with warm walnut stock & grooved forend, blued-steel barrel & magazine tube pointing forward (-Y / glTF +Z), brushed steel bolt, and brass bead sight; wrist grip centered at origin."
+    },
+    {
+      "id": "pistol",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.28,
+      "flatShading": true,
+      "maxTriangles": 1100,
+      "maxBytes": 81920,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "pistol"
+      },
+      "styleNotes": "Chunky 1990s prison-guard 9mm service handgun with brushed dark-steel slide, matte frame, walnut grip panels centered at origin, and gleaming chrome barrel hood & muzzle pointing forward (-Y / glTF +Z)."
+    },
+    {
+      "id": "jukebox",
+      "kind": "environment",
+      "source": "models/bar_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.56,
+      "flatShading": true,
+      "maxTriangles": 2200,
+      "maxBytes": 145000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "jukebox"
+      },
+      "styleNotes": "Classic roadhouse arch-top walnut jukebox (0.86 x 0.56 x 1.56m) with glowing amber & crimson neon arch tubes, gleaming chrome grille fins, and warm illuminated song-title showcase."
+    },
+    {
+      "id": "beer-mug",
+      "kind": "prop",
+      "source": "models/bar_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.17,
+      "flatShading": true,
+      "maxTriangles": 700,
+      "maxBytes": 65536,
+      "maxMaterials": 3,
+      "params": {
+        "variant": "beer-mug"
+      },
+      "styleNotes": "Chunky fluted glass roadhouse beer stein (0.17m tall) with C-shaped handle, rich golden-amber lager body, and overflowing creamy voxel foam head."
+    },
+    {
+      "id": "liquor-rack",
+      "kind": "environment",
+      "source": "models/bar_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.48,
+      "flatShading": true,
+      "maxTriangles": 2200,
+      "maxBytes": 145000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "liquor-rack"
+      },
+      "styleNotes": "Three-tier mahogany back-bar liquor bottle rack (1.65 x 0.34 x 1.48m) with gleaming brass guard rails, subtle backlit shelf glow, and 18 varied amber, emerald & ruby glass liquor bottles."
+    },
+    {
+      "id": "dartboard",
+      "kind": "prop",
+      "source": "models/bar_props.py",
+      "pivot": "center",
+      "targetHeight": 0.68,
+      "flatShading": true,
+      "maxTriangles": 1600,
+      "maxBytes": 110000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "dartboard"
+      },
+      "styleNotes": "Wall-mounted 0.68m roadhouse bristle dartboard on dark walnut surround with alternating black/cream sectors, crimson/emerald scoring rings, steel spider wire, and 3 embedded voxel darts."
     }
   ]
 }

@@ -6,15 +6,21 @@ import {
   type StorageLike,
 } from "../../shared/storage.ts";
 import {
+  filterCollidersExcludingBroken,
   getCeilingHeightAt,
+  getDestructiblePropHeight,
   getFloorHeightAt,
   getZoneAt,
   hasLineOfSight,
   isInBackroom,
+  isPointInLayoutBounds,
   raycastWallHit,
+  resolveDestructiblePropSeparation,
   resolveMovement,
   type BarZone,
   type BoxCollider,
+  type DestructiblePropKind,
+  type MutableMoveResult,
 } from "./barLayout.ts";
 import {
   BERSERK_DAMAGE_MULT,
@@ -29,12 +35,17 @@ import {
   FALL_DAMAGE_AMOUNT,
   FALL_DAMAGE_MIN_HEIGHT,
   GRAVITY,
+  GROUND_POUND_DAMAGE_MULT,
+  GUARD_BREAK_STAGGER_SEC,
   HEAVY_CHARGE_THRESHOLD_SEC,
   HEAVY_MAX_CHARGE_SEC,
   HEAVY_STAMINA_COST,
+  HITSTOP_HEAVY_SEC,
+  HITSTOP_KO_SEC,
+  HITSTOP_LIGHT_SEC,
+  HIT_ZONE_MULTIPLIERS,
   KICK_BOWL_DAMAGE,
   KICK_BOWL_STAGGER_SEC,
-  KICK_COOLDOWN_SEC,
   KICK_DAMAGE,
   KICK_DURATION_SEC,
   KICK_IMPULSE,
@@ -42,6 +53,10 @@ import {
   KICK_REACH,
   KICK_STAGGER_SEC,
   KICK_STAMINA_COST,
+  KNOCKDOWN_DURATION_SEC,
+  KO_KICK_COOLDOWN_SEC,
+  LAST_HIT_BY_PLAYER_DECAY_SEC,
+  LATE_STAGE_LOCATOR_THRESHOLD,
   LEVEL_IDS,
   MAX_SIMULTANEOUS_CLOSE_ATTACKERS,
   PARRY_RAGE_GAIN,
@@ -53,7 +68,11 @@ import {
   PICKUP_RANGE,
   PLAYER_BERSERK_SPEED,
   PLAYER_BLOCK_SPEED,
+  PLAYER_CROUCH_EYE_HEIGHT,
+  PLAYER_CROUCH_SPEED,
   PLAYER_EYE_HEIGHT,
+  PLAYER_FALL_DAMAGE_AMOUNT,
+  PLAYER_FALL_DAMAGE_MIN_HEIGHT,
   PLAYER_JUMP_VELOCITY,
   PLAYER_KO_HEAL_HP,
   PLAYER_MAX_HP,
@@ -66,9 +85,11 @@ import {
   PLAYER_REGEN_DELAY_SEC,
   PLAYER_REGEN_HP_PER_SEC,
   PLAYER_REGEN_STEP_HP,
+  PLAYER_SPRINT_SPEED,
   PLAYER_STAMINA_REGEN_PER_SEC,
   PLAYER_TURN_SPEED,
   PLAYER_WALK_SPEED,
+  PUSH_KICK_COOLDOWN_SEC,
   RAGE_HEAVY_HIT_GAIN,
   RAGE_HIT_GAIN,
   RAGE_HURT_GAIN,
@@ -88,12 +109,21 @@ import {
   SHOCKWAVE_RADIUS,
   SHOCKWAVE_RAGE_COST,
   SHOCKWAVE_STAGGER_SEC,
+  SMITE_AIM_DURATION_SEC,
+  SMITE_BOSS_DAMAGE,
+  SMITE_DAMAGE,
+  SMITE_RAGE_COST,
+  SMITE_RADIUS,
+  SMITE_RANGE,
+  SMITE_TIME_SCALE,
   THROW_GRAVITY,
   THROW_MAX_FLIGHT_SEC,
   THROW_SPEED,
   getWeaponSpec,
   type BarRecords,
+  type BossPhase,
   type BreakMaterial,
+  type HitZone,
   type LevelId,
   type LevelMusicTheme,
   type LevelRecordsMap,
@@ -102,17 +132,27 @@ import {
   type PatronOutfitPalette,
   type PatronStation,
   type PickupWeaponId,
+  type RagePowerId,
   type RankGrade,
+  type SeveredLimb,
   type WeaponId,
 } from "./config.ts";
-import { getLevelDefinition, type LevelDefinition } from "./levels.ts";
+import { getLevelDefinition, type LevelDefinition, type MutableLevelNavGoal } from "./levels.ts";
 
 export type GameMode = "menu" | "playing" | "paused" | "victory" | "defeat";
-type PatronAIState =
-  "calm" | "seek_weapon" | "chase" | "windup" | "recover" | "staggered" | "downed";
-type DamageZone = "head" | "torso" | "leftArm" | "rightArm";
+export type PatronAIState =
+  | "calm"
+  | "seek_weapon"
+  | "chase"
+  | "windup"
+  | "recover"
+  | "blocking"
+  | "staggered"
+  | "knocked_down"
+  | "downed";
+export type DamageZone = HitZone;
 export type FaceExpression = "calm" | "angry" | "wince" | "ko";
-export type RagePowerType = "shockwave" | "berserk";
+export type RagePowerType = RagePowerId;
 
 const MENU_OPTIONS = ["start", "how-to-play", "launcher"] as const;
 const PAUSE_OPTIONS = ["resume", "restart", "launcher"] as const;
@@ -121,6 +161,20 @@ const END_OPTIONS = ["restart", "menu", "launcher"] as const;
 export type MenuOptionId = (typeof MENU_OPTIONS)[number];
 export type PauseOptionId = (typeof PAUSE_OPTIONS)[number];
 export type EndOptionId = (typeof END_OPTIONS)[number];
+
+export interface DestructiblePropState {
+  readonly id: string;
+  readonly kind: DestructiblePropKind;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly rotY: number;
+  readonly radius: number;
+  readonly breakMaterial: Exclude<BreakMaterial, "none">;
+  hp: number;
+  readonly maxHp: number;
+  broken: boolean;
+}
 
 export interface PatronEntity {
   readonly id: string;
@@ -162,6 +216,17 @@ export interface PatronEntity {
   koProgress: number;
   bloodLevel: number;
   readonly zoneHits: Record<DamageZone, number>;
+  jawCarved: boolean;
+  torsoCarved: boolean;
+  severedHead: boolean;
+  severedLeftArm: boolean;
+  severedRightArm: boolean;
+  knockdownTimer: number;
+  poiseHits: number;
+  bossPhase: BossPhase;
+  weaponAmmo: number;
+  lastHitByPlayerTimer: number;
+  knockoutFallStyle: 0 | 1 | 2;
   face: FaceExpression;
   bowlingActive: boolean;
   readonly bowledHitIds: string[];
@@ -170,10 +235,21 @@ export interface PatronEntity {
   lastHitDirZ: number;
 }
 
+interface PatronInternalMeta {
+  seekPickupId: string | null;
+  holdingBackroom: boolean;
+  stuckTimer: number;
+  lastProgressX: number;
+  lastProgressZ: number;
+  blockCooldown: number;
+  isRangedWindup: boolean;
+}
+
 export interface WorldPickupEntity {
   readonly id: string;
   readonly weaponId: PickupWeaponId;
   durability: number;
+  ammo?: number;
   x: number;
   y: number;
   z: number;
@@ -186,6 +262,7 @@ export interface ThrownProjectileEntity {
   readonly id: string;
   readonly weaponId: PickupWeaponId;
   readonly durability: number;
+  readonly ammo?: number;
   x: number;
   y: number;
   z: number;
@@ -222,6 +299,14 @@ export type SimEvent =
       readonly z: number;
     }
   | {
+      readonly type: "bossPhaseChange";
+      readonly bossId: string;
+      readonly phase: BossPhase;
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+    }
+  | {
       readonly type: "swing";
       readonly weaponId: WeaponId;
       readonly heavy: boolean;
@@ -234,6 +319,7 @@ export type SimEvent =
       readonly z: number;
       readonly dirX: number;
       readonly dirZ: number;
+      readonly isKoKick: boolean;
     }
   | {
       readonly type: "hit";
@@ -248,12 +334,61 @@ export type SimEvent =
       readonly sharp: boolean;
       readonly heavy: boolean;
       readonly ko: boolean;
+      readonly headshot: boolean;
       readonly byPlayer: boolean;
       readonly weaponId: WeaponId;
     }
   | {
+      readonly type: "dismember";
+      readonly targetId: string;
+      readonly limb: SeveredLimb;
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly dirX: number;
+      readonly dirZ: number;
+      readonly skinHex: string;
+      readonly shirtHex: string;
+      readonly hairHex: string;
+    }
+  | {
+      readonly type: "gunshot";
+      readonly weaponId: "shotgun" | "pistol";
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly dirX: number;
+      readonly dirY: number;
+      readonly dirZ: number;
+      readonly byPlayer: boolean;
+    }
+  | { readonly type: "gunEmptyClick"; readonly weaponId: "shotgun" | "pistol" }
+  | {
+      readonly type: "worldImpact";
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly material: BreakMaterial;
+      readonly weaponId: WeaponId;
+    }
+  | {
+      readonly type: "propBreak";
+      readonly propId: string;
+      readonly kind: DestructiblePropKind;
+      readonly material: Exclude<BreakMaterial, "none">;
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+    }
+  | {
       readonly type: "parry";
       readonly attackerId: string;
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+    }
+  | {
+      readonly type: "guardBreak";
       readonly x: number;
       readonly y: number;
       readonly z: number;
@@ -317,6 +452,7 @@ export type SimEvent =
       readonly y: number;
       readonly z: number;
       readonly byPlayer: boolean;
+      readonly decapitated?: boolean;
     }
   | {
       readonly type: "shockwave";
@@ -327,6 +463,15 @@ export type SimEvent =
     }
   | { readonly type: "berserkStart" }
   | { readonly type: "berserkEnd" }
+  | { readonly type: "smiteAimStart" }
+  | {
+      readonly type: "smiteStrike";
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly radius: number;
+    }
+  | { readonly type: "footstep"; readonly landing: boolean }
   | { readonly type: "victory"; readonly score: number; readonly rank: RankGrade }
   | { readonly type: "defeat" }
   | { readonly type: "uiMove" }
@@ -360,12 +505,25 @@ export interface BrawlStateSnapshot {
   readonly equippedWeapon: WeaponId;
   readonly weaponDurability: number;
   readonly weaponMaxDurability: number;
+  readonly weaponAmmo: number;
+  readonly weaponMaxAmmo: number;
+  readonly weaponBloodLevel: number;
   readonly isBlocking: boolean;
+  readonly isCrouching: boolean;
+  readonly isSprinting: boolean;
   readonly heavyChargeRatio: number;
   readonly isSwinging: boolean;
   readonly swingProgress: number;
   readonly isKicking: boolean;
   readonly kickProgress: number;
+  readonly koKickReadyRatio: number;
+  readonly smiteAiming: boolean;
+  readonly smiteAimRemainingSec: number;
+  readonly hitstopRemainingSec: number;
+  readonly hitConfirmTimer: number;
+  readonly hitConfirmKo: boolean;
+  readonly nearestEnemyAngle: number | null;
+  readonly lookSensitivity: number;
   readonly remainingPatrons: number;
   readonly totalPatrons: number;
   readonly koCount: number;
@@ -394,7 +552,32 @@ export interface BrawlStateSnapshot {
 }
 
 const EMPTY_EVENTS: readonly SimEvent[] = [];
-const DAMAGE_ZONES: readonly DamageZone[] = ["head", "torso", "leftArm", "rightArm"];
+const NPC_DAMAGE_ZONES: readonly DamageZone[] = [
+  "torso",
+  "torso",
+  "head",
+  "leftArm",
+  "rightArm",
+  "legs",
+];
+const FRONT_BLOCK_MIN_DOT = 0.25;
+const SPRINT_STAMINA_DRAIN_PER_SEC = 14;
+const SPRINT_MOVE_THRESHOLD = 0.15;
+const SHIFT_KICK_TAP_MAX_SEC = 0.18;
+const HEAVY_PROMOTE_HOLD_SEC = 0.08;
+const WALL_SLAM_MIN_SPEED = 4.0;
+const WALL_SLAM_MIN_DAMAGE = 18;
+const WALL_SLAM_MAX_DAMAGE = 26;
+const DROP_HOLD_DURATION_SEC = 0.45;
+const INPUT_BUFFER_WINDOW_SEC = 0.38;
+const PELLET_OFFSETS: readonly (readonly [number, number])[] = [
+  [0, 0],
+  [0.72, 0.25],
+  [-0.72, 0.25],
+  [0.45, -0.58],
+  [-0.45, -0.58],
+  [0, 0.78],
+];
 
 export function wrapAngle(angle: number): number {
   let out = angle;
@@ -513,6 +696,110 @@ export function saveBarRecord(
   return { records: next, allRecords, isNewRecord };
 }
 
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+
+/**
+ * Intersects a 3D unit ray `(ox, oy, oz) + t * (dirX, dirY, dirZ)` (`0 < t <= maxT`)
+ * against a vertical cylinder centered at `(cx, cz)` with horizontal `radius` and
+ * vertical span `[minY, maxY]`. Returns the ray parameter `t` (3D distance along the
+ * unit ray) on hit, or `-1` on miss.
+ */
+function intersectRayCylinder(
+  ox: number,
+  oy: number,
+  oz: number,
+  dirX: number,
+  dirY: number,
+  dirZ: number,
+  maxT: number,
+  cx: number,
+  cz: number,
+  radius: number,
+  minY: number,
+  maxY: number,
+): number {
+  const px = cx - ox;
+  const pz = cz - oz;
+  const hLenSq = dirX * dirX + dirZ * dirZ;
+  const rSq = radius * radius;
+
+  let tCylMin: number;
+  let tCylMax: number;
+  let tMid: number;
+  if (hLenSq > 1e-6) {
+    tMid = (px * dirX + pz * dirZ) / hLenSq;
+    const perpX = dirX * tMid - px;
+    const perpZ = dirZ * tMid - pz;
+    const perpDistSq = perpX * perpX + perpZ * perpZ;
+    if (perpDistSq > rSq) {
+      return -1;
+    }
+    const halfChord = Math.sqrt((rSq - perpDistSq) / hLenSq);
+    tCylMin = tMid - halfChord;
+    tCylMax = tMid + halfChord;
+  } else {
+    if (px * px + pz * pz > rSq) {
+      return -1;
+    }
+    tCylMin = 0;
+    tCylMax = maxT;
+    tMid = 0;
+  }
+
+  let tYMin: number;
+  let tYMax: number;
+  if (Math.abs(dirY) > 1e-6) {
+    const t1 = (minY - oy) / dirY;
+    const t2 = (maxY - oy) / dirY;
+    if (t1 <= t2) {
+      tYMin = t1;
+      tYMax = t2;
+    } else {
+      tYMin = t2;
+      tYMax = t1;
+    }
+  } else {
+    if (oy < minY || oy > maxY) {
+      return -1;
+    }
+    tYMin = 0;
+    tYMax = maxT;
+  }
+
+  const tLo = Math.max(0, tCylMin, tYMin);
+  const tHi = Math.min(maxT, tCylMax, tYMax);
+  if (tLo > tHi || tHi <= 0) {
+    return -1;
+  }
+  const tHit = hLenSq > 1e-6 ? Math.max(tLo, Math.min(tHi, tMid)) : tLo > 0 ? tLo : tHi;
+  return tHit > 0 ? tHit : tHi;
+}
+
+function isFirearmId(id: WeaponId): id is "shotgun" | "pistol" {
+  return id === "shotgun" || id === "pistol";
+}
+
+function colliderImpactMaterial(
+  colliderId: string,
+  colliders: readonly BoxCollider[],
+): BreakMaterial {
+  for (const col of colliders) {
+    if (col.id !== colliderId) continue;
+    if (col.kind === "kitchen" || col.kind === "stage-prop") return "metal";
+    if (
+      col.kind === "counter" ||
+      col.kind === "table" ||
+      col.kind === "pool-table" ||
+      col.kind === "railing" ||
+      col.kind === "pillar"
+    ) {
+      return "wood";
+    }
+    return "metal";
+  }
+  return "wood";
+}
+
 export class BrawlSimulation {
   levelId: LevelId;
   level: LevelDefinition;
@@ -520,6 +807,7 @@ export class BrawlSimulation {
   readonly patrons: PatronEntity[] = [];
   readonly pickups: WorldPickupEntity[] = [];
   readonly projectiles: ThrownProjectileEntity[] = [];
+  readonly destructibleProps: DestructiblePropState[] = [];
 
   mode: GameMode = "menu";
   brawlActive = false;
@@ -543,8 +831,12 @@ export class BrawlSimulation {
   playerYaw = 0;
   playerPitch = 0;
   playerGrounded = true;
+  playerFallStartY = 0;
   playerSpeed = 0;
   playerWalkPhase = 0;
+  isCrouching = false;
+  isSprinting = false;
+  lookSensitivity = 1.0;
 
   playerHp: number = PLAYER_MAX_HP;
   playerStamina: number = PLAYER_MAX_STAMINA;
@@ -552,25 +844,37 @@ export class BrawlSimulation {
 
   equippedWeapon: WeaponId = "fists";
   weaponDurability = 0;
+  weaponAmmo = 0;
+  weaponBloodLevel = 0;
 
   isBlocking = false;
   parryWindowTimer = 0;
   parryFlashTimer = 0;
+  guardBreakTimer = 0;
 
   isChargingAttack = false;
   heavyChargeSec = 0;
   swingTimer = 0;
   swingDuration = 0;
   swingIsHeavy = false;
+  swingIsUppercut = false;
+  swingHeavyChargeAlpha = 0;
   swingComboStep = 0;
   swingHitResolved = false;
   swingWeaponId: WeaponId = "fists";
+  firearmCooldownTimer = 0;
 
   kickTimer = 0;
   kickCooldown = 0;
+  koKickCooldown = 0;
+  kickIsKoKick = false;
   kickHitResolved = false;
 
   berserkTimer = 0;
+  smiteAimTimer = 0;
+  hitstopTimer = 0;
+  hitConfirmTimer = 0;
+  hitConfirmKo = false;
 
   elapsedSec = 0;
   timeSincePlayerHurt = 10;
@@ -596,12 +900,54 @@ export class BrawlSimulation {
 
   targetedPickup: TargetedPickupInfo | null = null;
   enemyInStrikeRange = false;
+  nearestEnemyAngle: number | null = null;
   toast: HudToast | null = null;
+  bossPatronIndex = -1;
 
   private readonly storage: StorageLike | null | undefined;
   private readonly events: SimEvent[] = [];
+  private readonly patronMeta: PatronInternalMeta[] = [];
+  private readonly patronById = new Map<string, PatronEntity>();
+  private readonly brokenColliderIds = new Set<string>();
+  private readonly moveScratch: MutableMoveResult = {
+    x: 0,
+    z: 0,
+    hitWall: false,
+    hitNormalX: 0,
+    hitNormalZ: 0,
+  };
+  private readonly propMoveScratch: MutableMoveResult = {
+    x: 0,
+    z: 0,
+    hitWall: false,
+    hitNormalX: 0,
+    hitNormalZ: 0,
+  };
+  private readonly navGoalScratch: MutableLevelNavGoal = { x: 0, z: 0 };
+  private readonly patronTargetScratch = { x: 0, y: 0, z: 0 };
+  private readonly targetedPickupScratch: Mutable<TargetedPickupInfo> = {
+    id: "",
+    weaponId: "beer-bottle",
+    name: "",
+    isMooseMachete: false,
+    distance: 0,
+  };
+  private readonly snapshotScratch: Mutable<BrawlStateSnapshot>;
   private nextDynamicId = 1;
   private totalHitsResolved = 0;
+  private swingBufferTimer = 0;
+  private kickBufferTimer = 0;
+  private pickupHoldSec = 0;
+  private pickupJustGrabbedThisHold = false;
+  private lastFootstepStride = 0;
+  private sprintExhausted = false;
+  private emptyClickEmittedThisHold = false;
+  private prevStickLeftHeld = false;
+  private shiftChordActive = false;
+  private shiftChordHoldSec = 0;
+  private lightSwingCanPromoteToCharge = false;
+  private lightSwingHoldSec = 0;
+  private pendingLightSwingEvent = false;
 
   constructor(
     startInMenu = true,
@@ -614,6 +960,78 @@ export class BrawlSimulation {
     this.colliders = this.level.colliders;
     this.allLevelRecords = loadAllLevelRecords(storage);
     this.records = this.allLevelRecords[initialLevelId];
+    this.snapshotScratch = {
+      levelId: this.levelId,
+      levelTitle: this.level.title,
+      levelShortName: this.level.shortName,
+      levelBannerTitle: this.level.bannerTitle,
+      levelEra: this.level.eraSubtitle,
+      levelTagline: this.level.tagline,
+      levelMusicTheme: this.level.musicTheme,
+      calmBadgeLabel: this.level.calmBadgeLabel,
+      brawlBadgeLabel: this.level.brawlBadgeLabel,
+      victoryTitle: this.level.victoryTitle,
+      bossName: this.level.bossName,
+      mode: this.mode,
+      brawlActive: this.brawlActive,
+      bossActive: this.bossActive,
+      worldRevision: this.worldRevision,
+      frozen: false,
+      elapsedSec: 0,
+      playerHp: PLAYER_MAX_HP,
+      playerMaxHp: PLAYER_MAX_HP,
+      playerStamina: PLAYER_MAX_STAMINA,
+      playerRage: 0,
+      berserkActive: false,
+      berserkRemainingSec: 0,
+      equippedWeapon: "fists",
+      weaponDurability: 0,
+      weaponMaxDurability: 0,
+      weaponAmmo: 0,
+      weaponMaxAmmo: 0,
+      weaponBloodLevel: 0,
+      isBlocking: false,
+      isCrouching: false,
+      isSprinting: false,
+      heavyChargeRatio: 0,
+      isSwinging: false,
+      swingProgress: 0,
+      isKicking: false,
+      kickProgress: 0,
+      koKickReadyRatio: 1,
+      smiteAiming: false,
+      smiteAimRemainingSec: 0,
+      hitstopRemainingSec: 0,
+      hitConfirmTimer: 0,
+      hitConfirmKo: false,
+      nearestEnemyAngle: null,
+      lookSensitivity: this.lookSensitivity,
+      remainingPatrons: 0,
+      totalPatrons: 0,
+      koCount: 0,
+      playerKoCount: 0,
+      combo: 0,
+      maxCombo: 0,
+      parryCount: 0,
+      weaponKoCount: 0,
+      score: 0,
+      bloodSplatterCount: 0,
+      targetedPickup: null,
+      enemyInStrikeRange: false,
+      x: 0,
+      y: 0,
+      z: 0,
+      yaw: 0,
+      pitch: 0,
+      zone: "main-hall",
+      damageFlashTimer: 0,
+      parryFlashTimer: 0,
+      lastDamageAngle: 0,
+      records: this.records,
+      allLevelRecords: this.allLevelRecords,
+      lastRank: "C",
+      lastRunWasNewRecord: false,
+    };
     this.resetRun(startInMenu);
   }
 
@@ -636,8 +1054,20 @@ export class BrawlSimulation {
     this.selectLevel(nextId, this.mode === "menu");
   }
 
+  setLookSensitivity(mult: number): void {
+    if (!Number.isFinite(mult)) {
+      return;
+    }
+    this.lookSensitivity = Math.max(0.5, Math.min(2.0, mult));
+  }
+
+  getPlayerEyeHeight(): number {
+    return this.isCrouching ? PLAYER_CROUCH_EYE_HEIGHT : PLAYER_EYE_HEIGHT;
+  }
+
   resetRun(openMenu = false): void {
     this.worldRevision += 1;
+    this.brokenColliderIds.clear();
     this.colliders = this.level.colliders;
     this.records = this.allLevelRecords[this.levelId];
     this.mode = openMenu ? "menu" : "playing";
@@ -659,8 +1089,13 @@ export class BrawlSimulation {
     this.playerYaw = spawn.yaw;
     this.playerPitch = spawn.pitch;
     this.playerGrounded = true;
+    this.playerFallStartY = spawn.y;
     this.playerSpeed = 0;
     this.playerWalkPhase = 0;
+    this.isCrouching = false;
+    this.isSprinting = false;
+    this.lastFootstepStride = 0;
+    this.sprintExhausted = false;
 
     this.playerHp = PLAYER_MAX_HP;
     this.playerStamina = PLAYER_MAX_STAMINA;
@@ -668,25 +1103,49 @@ export class BrawlSimulation {
 
     this.equippedWeapon = "fists";
     this.weaponDurability = 0;
+    this.weaponAmmo = 0;
+    this.weaponBloodLevel = 0;
 
     this.isBlocking = false;
     this.parryWindowTimer = 0;
     this.parryFlashTimer = 0;
+    this.guardBreakTimer = 0;
 
     this.isChargingAttack = false;
     this.heavyChargeSec = 0;
     this.swingTimer = 0;
     this.swingDuration = 0;
     this.swingIsHeavy = false;
+    this.swingIsUppercut = false;
+    this.swingHeavyChargeAlpha = 0;
     this.swingComboStep = 0;
     this.swingHitResolved = false;
     this.swingWeaponId = "fists";
+    this.firearmCooldownTimer = 0;
+    this.swingBufferTimer = 0;
+    this.kickBufferTimer = 0;
+    this.pickupHoldSec = 0;
+    this.pickupJustGrabbedThisHold = false;
+    this.emptyClickEmittedThisHold = false;
+    this.prevStickLeftHeld = false;
+    this.shiftChordActive = false;
+    this.shiftChordHoldSec = 0;
+    this.lightSwingCanPromoteToCharge = false;
+    this.lightSwingHoldSec = 0;
+    this.pendingLightSwingEvent = false;
 
     this.kickTimer = 0;
     this.kickCooldown = 0;
+    this.koKickCooldown = 0;
+    this.kickIsKoKick = false;
     this.kickHitResolved = false;
 
     this.berserkTimer = 0;
+    this.smiteAimTimer = 0;
+    this.hitstopTimer = 0;
+    this.hitConfirmTimer = 0;
+    this.hitConfirmKo = false;
+
     this.elapsedSec = 0;
     this.timeSincePlayerHurt = 10;
     this.damageFlashTimer = 0;
@@ -708,6 +1167,7 @@ export class BrawlSimulation {
     this.lastRunWasNewRecord = false;
     this.targetedPickup = null;
     this.enemyInStrikeRange = false;
+    this.nearestEnemyAngle = null;
     this.nextDynamicId = 1;
     this.totalHitsResolved = 0;
     this.events.length = 0;
@@ -721,14 +1181,41 @@ export class BrawlSimulation {
           remainingSec: 4.5,
         };
 
+    // Instantiate level destructible props
+    this.destructibleProps.length = 0;
+    for (const propSpec of this.level.destructibleProps) {
+      this.destructibleProps.push({
+        id: propSpec.id,
+        kind: propSpec.kind,
+        x: propSpec.x,
+        y: propSpec.y,
+        z: propSpec.z,
+        rotY: propSpec.rotY,
+        radius: propSpec.radius,
+        breakMaterial: propSpec.breakMaterial,
+        hp: propSpec.maxHp,
+        maxHp: propSpec.maxHp,
+        broken: false,
+      });
+    }
+
     // Spawn level patrons
+    const backroomHoldSet = new Set(this.level.backroomGuardIds ?? []);
+    const bossProfile = this.level.bossProfile;
     this.patrons.length = 0;
+    this.patronMeta.length = 0;
+    this.patronById.clear();
+    this.bossPatronIndex = -1;
     for (let i = 0; i < this.level.patrons.length; i += 1) {
       const spec = this.level.patrons[i];
       if (!spec) continue;
       const arch = PATRON_ARCHETYPES[spec.archetype];
-      const weaponSpec = getWeaponSpec(spec.initialWeapon);
-      this.patrons.push({
+      const isBoss = spec.archetype === "boss";
+      const weaponId: WeaponId = isBoss ? bossProfile.signatureWeapon : spec.initialWeapon;
+      const weaponSpec = getWeaponSpec(weaponId);
+      const maxHp = isBoss ? bossProfile.maxHp : arch.maxHp;
+
+      const patronEntity: PatronEntity = {
         id: spec.id,
         index: i,
         name: spec.name,
@@ -752,13 +1239,14 @@ export class BrawlSimulation {
         yaw: spec.yaw,
         grounded: true,
         fallStartY: spec.y,
-        hp: arch.maxHp,
-        maxHp: arch.maxHp,
+        hp: maxHp,
+        maxHp,
         state: "calm",
         stateTimer: 0,
         attackCooldown: 0.4 + (i % 4) * 0.18,
-        weaponId: spec.initialWeapon,
+        weaponId,
         weaponDurability: weaponSpec.durability,
+        weaponAmmo: weaponSpec.maxAmmo ?? 0,
         targetKind: "none",
         targetId: null,
         walkPhase: i * 0.7,
@@ -767,13 +1255,38 @@ export class BrawlSimulation {
         hitFlashTimer: 0,
         koProgress: 0,
         bloodLevel: 0,
-        zoneHits: { head: 0, torso: 0, leftArm: 0, rightArm: 0 },
+        zoneHits: { head: 0, torso: 0, leftArm: 0, rightArm: 0, legs: 0 },
+        jawCarved: false,
+        torsoCarved: false,
+        severedHead: false,
+        severedLeftArm: false,
+        severedRightArm: false,
+        knockdownTimer: 0,
+        poiseHits: 0,
+        bossPhase: 1,
+        lastHitByPlayerTimer: 0,
+        knockoutFallStyle: (i % 3) as 0 | 1 | 2,
         face: "calm",
         bowlingActive: false,
         bowledHitIds: [],
         lastHitByPlayer: false,
         lastHitDirX: 0,
         lastHitDirZ: 1,
+      };
+      if (isBoss) {
+        this.bossPatronIndex = this.patrons.length;
+      }
+      this.patrons.push(patronEntity);
+      this.patronById.set(patronEntity.id, patronEntity);
+
+      this.patronMeta.push({
+        seekPickupId: null,
+        holdingBackroom: backroomHoldSet.has(spec.id),
+        stuckTimer: 0,
+        lastProgressX: spec.x,
+        lastProgressZ: spec.z,
+        blockCooldown: 1.5 + (i % 3) * 0.6,
+        isRangedWindup: false,
       });
     }
 
@@ -785,6 +1298,7 @@ export class BrawlSimulation {
         id: weaponSpawn.id,
         weaponId: weaponSpawn.weaponId,
         durability: spec.durability,
+        ammo: spec.maxAmmo ?? 0,
         x: weaponSpawn.x,
         y: weaponSpawn.y,
         z: weaponSpawn.z,
@@ -819,6 +1333,13 @@ export class BrawlSimulation {
       this.isBlocking = false;
       this.isChargingAttack = false;
       this.heavyChargeSec = 0;
+      this.isSprinting = false;
+      this.shiftChordActive = false;
+      this.shiftChordHoldSec = 0;
+      this.prevStickLeftHeld = false;
+      this.lightSwingCanPromoteToCharge = false;
+      this.lightSwingHoldSec = 0;
+      this.pendingLightSwingEvent = false;
       this.pushEvent({ type: "uiBack" });
     } else if (!paused && this.mode === "paused") {
       this.mode = "playing";
@@ -913,7 +1434,7 @@ export class BrawlSimulation {
     if (this.mode !== "playing" || this.isSimulationFrozen()) {
       return;
     }
-    const sensitivity = 0.0026;
+    const sensitivity = 0.0026 * this.lookSensitivity;
     this.playerYaw = wrapAngle(this.playerYaw + movementX * sensitivity);
     this.playerPitch = Math.max(
       PLAYER_MIN_PITCH,
@@ -939,6 +1460,7 @@ export class BrawlSimulation {
     if (this.playerGrounded) {
       this.playerY = floorY;
     }
+    this.playerFallStartY = this.playerY;
     this.refreshTargetingMetrics();
   }
 
@@ -946,6 +1468,8 @@ export class BrawlSimulation {
     const spec = getWeaponSpec(weaponId);
     this.equippedWeapon = weaponId;
     this.weaponDurability = spec.durability;
+    this.weaponAmmo = spec.maxAmmo ?? 0;
+    this.weaponBloodLevel = 0;
   }
 
   setRage(value: number): void {
@@ -966,6 +1490,10 @@ export class BrawlSimulation {
       if (patron.archetype === "boss" && !this.bossActive) {
         continue;
       }
+      const meta = this.patronMeta[patron.index];
+      if (meta?.holdingBackroom && !this.bossActive) {
+        continue;
+      }
       patron.state = "chase";
       patron.face = "angry";
       patron.stateTimer = 0;
@@ -974,11 +1502,52 @@ export class BrawlSimulation {
     this.pushEvent({ type: "brawlStarted" });
   }
 
+  private releaseBackroomGuards(): void {
+    for (const patron of this.patrons) {
+      const meta = this.patronMeta[patron.index];
+      if (!meta?.holdingBackroom) continue;
+      meta.holdingBackroom = false;
+      if (patron.state === "calm" && this.brawlActive) {
+        patron.state = "chase";
+        patron.face = "angry";
+        patron.stateTimer = 0;
+      }
+    }
+  }
+
+  getBossPatron(): PatronEntity | null {
+    const cached = this.bossPatronIndex >= 0 ? this.patrons[this.bossPatronIndex] : undefined;
+    if (cached && cached.archetype === "boss") {
+      return cached;
+    }
+    for (let i = 0; i < this.patrons.length; i += 1) {
+      const p = this.patrons[i];
+      if (p && p.archetype === "boss") {
+        this.bossPatronIndex = i;
+        return p;
+      }
+    }
+    return null;
+  }
+
+  private findLivePatronById(id: string): PatronEntity | null {
+    const mapped = this.patronById.get(id);
+    if (mapped) {
+      return mapped.state !== "downed" ? mapped : null;
+    }
+    for (const p of this.patrons) {
+      if (p.id === id) {
+        return p.state !== "downed" ? p : null;
+      }
+    }
+    return null;
+  }
+
   activateBoss(): void {
     if (this.bossActive) {
       return;
     }
-    const boss = this.patrons.find((p) => p.archetype === "boss");
+    const boss = this.getBossPatron();
     if (!boss || boss.state === "downed") {
       return;
     }
@@ -987,6 +1556,7 @@ export class BrawlSimulation {
     if (!this.brawlActive) {
       this.triggerBrawl(`${bossUpper} SPOTTED YOU — ${this.level.brawlBadgeLabel}!`);
     }
+    this.releaseBackroomGuards();
     boss.state = "chase";
     boss.face = "angry";
     boss.targetKind = "player";
@@ -1002,6 +1572,29 @@ export class BrawlSimulation {
   }
 
   triggerPower(power: RagePowerType, ignoreCost = false): boolean {
+    if (power === "smite") {
+      if (!ignoreCost && (this.playerRage < SMITE_RAGE_COST || this.smiteAimTimer > 0)) {
+        return false;
+      }
+      if (!ignoreCost) {
+        this.playerRage = Math.max(0, this.playerRage - SMITE_RAGE_COST);
+      }
+      this.smiteAimTimer = SMITE_AIM_DURATION_SEC;
+      this.isBlocking = false;
+      this.isChargingAttack = false;
+      this.heavyChargeSec = 0;
+      this.swingTimer = 0;
+      this.shiftChordActive = false;
+      this.shiftChordHoldSec = 0;
+      this.lightSwingCanPromoteToCharge = false;
+      this.lightSwingHoldSec = 0;
+      this.pendingLightSwingEvent = false;
+      this.triggerBrawl();
+      this.showToast("SMITE LOCK — AIM & FIRE!", "power", SMITE_AIM_DURATION_SEC);
+      this.pushEvent({ type: "smiteAimStart" });
+      return true;
+    }
+
     if (power === "berserk") {
       if (!ignoreCost && (this.playerRage < BERSERK_RAGE_COST || this.berserkTimer > 0)) {
         return false;
@@ -1033,6 +1626,15 @@ export class BrawlSimulation {
       z: this.playerZ,
       radius: SHOCKWAVE_RADIUS,
     });
+
+    // Shatter nearby destructible props
+    for (const prop of this.destructibleProps) {
+      if (prop.broken) continue;
+      const dist = Math.hypot(prop.x - this.playerX, prop.z - this.playerZ);
+      if (dist <= SHOCKWAVE_RADIUS && Math.abs(prop.y - this.playerY) <= 2.4) {
+        this.damageDestructibleProp(prop, prop.maxHp, true);
+      }
+    }
 
     for (const patron of this.patrons) {
       if (patron.state === "downed") continue;
@@ -1072,9 +1674,164 @@ export class BrawlSimulation {
         heavy: true,
         staggerSec: SHOCKWAVE_STAGGER_SEC,
         weaponId: "fists",
+        forcedZone: "torso",
+        ignoreZoneMult: true,
+        breaksGuard: true,
       });
     }
     return true;
+  }
+
+  fireSmite(): boolean {
+    if (this.smiteAimTimer <= 0 && this.mode !== "playing") {
+      return false;
+    }
+    this.smiteAimTimer = 0;
+
+    const eyeY = this.playerY + this.getPlayerEyeHeight();
+    const cosP = Math.cos(this.playerPitch);
+    const lookX = Math.sin(this.playerYaw) * cosP;
+    const lookY = Math.sin(this.playerPitch);
+    const lookZ = Math.cos(this.playerYaw) * cosP;
+
+    const wallHit = raycastWallHit(
+      this.playerX,
+      eyeY,
+      this.playerZ,
+      lookX,
+      lookY,
+      lookZ,
+      SMITE_RANGE,
+      this.colliders,
+    );
+    const maxRayDist = wallHit.hit ? wallHit.distance : SMITE_RANGE;
+
+    // Prefer locking onto the closest conscious patron along the player's aim ray
+    let targetX = wallHit.hit ? wallHit.x : this.playerX + lookX * Math.min(8, maxRayDist);
+    let targetY = wallHit.hit
+      ? getFloorHeightAt(wallHit.x, wallHit.z, wallHit.y + 0.3, this.level)
+      : this.playerY;
+    let targetZ = wallHit.hit ? wallHit.z : this.playerZ + lookZ * Math.min(8, maxRayDist);
+
+    let bestPatronScore = Number.POSITIVE_INFINITY;
+    for (const patron of this.patrons) {
+      if (patron.state === "downed") continue;
+      const px = patron.x - this.playerX;
+      const py = patron.y + 1.1 * patron.heightScale - eyeY;
+      const pz = patron.z - this.playerZ;
+      const proj = px * lookX + py * lookY + pz * lookZ;
+      if (proj <= 0.4 || proj > maxRayDist + patron.radius) continue;
+      const perpSq = px * px + py * py + pz * pz - proj * proj;
+      const lockRadius = patron.radius + 1.15;
+      if (perpSq > lockRadius * lockRadius) continue;
+      if (
+        !this.hasClearCombatLine(
+          this.playerX,
+          eyeY,
+          this.playerZ,
+          patron.x,
+          patron.y + 1.1 * patron.heightScale,
+          patron.z,
+        )
+      ) {
+        continue;
+      }
+      const score = Math.sqrt(Math.max(0, perpSq)) + proj * 0.08;
+      if (score < bestPatronScore) {
+        bestPatronScore = score;
+        targetX = patron.x;
+        targetY = patron.y;
+        targetZ = patron.z;
+      }
+    }
+
+    this.pushEvent({
+      type: "smiteStrike",
+      x: targetX,
+      y: targetY,
+      z: targetZ,
+      radius: SMITE_RADIUS,
+    });
+    this.showToast("SMITE OBLITERATION!", "power", 2.6);
+
+    // Obliterate destructible props in blast pillar
+    for (const prop of this.destructibleProps) {
+      if (prop.broken) continue;
+      const dist = Math.hypot(prop.x - targetX, prop.z - targetZ);
+      if (dist <= SMITE_RADIUS + prop.radius && Math.abs(prop.y - targetY) <= 3.0) {
+        this.damageDestructibleProp(prop, prop.maxHp, true);
+      }
+    }
+
+    let hitAny = false;
+    for (const patron of this.patrons) {
+      if (patron.state === "downed") continue;
+      const dx = patron.x - targetX;
+      const dz = patron.z - targetZ;
+      const dist = Math.hypot(dx, dz);
+      if (dist > SMITE_RADIUS + patron.radius || Math.abs(patron.y - targetY) > 3.2) continue;
+
+      hitAny = true;
+      const nx = dist > 1e-4 ? dx / dist : Math.sin(this.playerYaw);
+      const nz = dist > 1e-4 ? dz / dist : Math.cos(this.playerYaw);
+      patron.vx = nx * 8.5;
+      patron.vz = nz * 8.5;
+      patron.vy = 5.4;
+      patron.grounded = false;
+      patron.fallStartY = patron.y;
+
+      const smiteDmg = patron.archetype === "boss" ? SMITE_BOSS_DAMAGE : SMITE_DAMAGE;
+      this.applyDamageToPatron(patron, smiteDmg, {
+        byPlayer: true,
+        dirX: nx,
+        dirZ: nz,
+        sharp: true,
+        heavy: true,
+        staggerSec: 1.6,
+        weaponId: "fists",
+        forcedZone: "head",
+        ignoreZoneMult: true,
+        breaksGuard: true,
+        canDecapitate: true,
+      });
+    }
+
+    if (hitAny) {
+      this.hitstopTimer = Math.max(this.hitstopTimer, HITSTOP_KO_SEC);
+      this.hitConfirmTimer = 0.34;
+      this.hitConfirmKo = true;
+    }
+    return true;
+  }
+
+  private clearTransientCombatState(): void {
+    this.isBlocking = false;
+    this.parryWindowTimer = 0;
+    this.parryFlashTimer = 0;
+    this.guardBreakTimer = 0;
+    this.isChargingAttack = false;
+    this.heavyChargeSec = 0;
+    this.isSprinting = false;
+    this.berserkTimer = 0;
+    this.smiteAimTimer = 0;
+    this.hitstopTimer = 0;
+    this.swingTimer = 0;
+    this.swingDuration = 0;
+    this.swingIsHeavy = false;
+    this.swingIsUppercut = false;
+    this.swingHeavyChargeAlpha = 0;
+    this.swingHitResolved = false;
+    this.swingBufferTimer = 0;
+    this.kickTimer = 0;
+    this.kickIsKoKick = false;
+    this.kickHitResolved = false;
+    this.kickBufferTimer = 0;
+    this.attackLockUntilRelease = false;
+    this.shiftChordActive = false;
+    this.shiftChordHoldSec = 0;
+    this.lightSwingCanPromoteToCharge = false;
+    this.lightSwingHoldSec = 0;
+    this.pendingLightSwingEvent = false;
   }
 
   setVictory(): void {
@@ -1115,8 +1872,7 @@ export class BrawlSimulation {
     this.lastRunWasNewRecord = saved.isNewRecord;
     this.mode = "victory";
     this.endSelectedIndex = 0;
-    this.isBlocking = false;
-    this.isChargingAttack = false;
+    this.clearTransientCombatState();
     this.showToast(this.level.victoryToast, "blood", 5.0);
     this.pushEvent({ type: "victory", score: this.score, rank: this.lastRank });
   }
@@ -1141,8 +1897,7 @@ export class BrawlSimulation {
     this.lastRunWasNewRecord = saved.isNewRecord;
     this.mode = "defeat";
     this.endSelectedIndex = 0;
-    this.isBlocking = false;
-    this.isChargingAttack = false;
+    this.clearTransientCombatState();
     this.showToast("KNOCKED OUT!", "alert", 5.0);
     this.pushEvent({ type: "defeat" });
   }
@@ -1195,6 +1950,9 @@ export class BrawlSimulation {
           heavy: true,
           staggerSec: 1.0,
           weaponId: this.equippedWeapon,
+          forcedZone: i === 0 ? "head" : "torso",
+          ignoreZoneMult: true,
+          canDecapitate: i === 0,
         });
         patron.koProgress = 1;
       } else {
@@ -1206,6 +1964,8 @@ export class BrawlSimulation {
           heavy: false,
           staggerSec: 0.4,
           weaponId: this.equippedWeapon,
+          forcedZone: "head",
+          ignoreZoneMult: true,
         });
       }
     }
@@ -1245,6 +2005,7 @@ export class BrawlSimulation {
         dirZ: fwdZ,
       });
     }
+    this.weaponBloodLevel = 0.7;
     this.refreshTargetingMetrics();
   }
 
@@ -1281,68 +2042,88 @@ export class BrawlSimulation {
     return Math.max(0, Math.min(1, this.heavyChargeSec / HEAVY_MAX_CHARGE_SEC));
   }
 
+  getKoKickReadyRatio(): number {
+    if (this.koKickCooldown <= 0) {
+      return 1;
+    }
+    return Math.max(0, Math.min(1, 1 - this.koKickCooldown / KO_KICK_COOLDOWN_SEC));
+  }
+
   getStateSnapshot(): BrawlStateSnapshot {
     const remaining = this.getRemainingPatrons();
     const spec = getWeaponSpec(this.equippedWeapon);
-    return {
-      levelId: this.levelId,
-      levelTitle: this.level.title,
-      levelShortName: this.level.shortName,
-      levelBannerTitle: this.level.bannerTitle,
-      levelEra: this.level.eraSubtitle,
-      levelTagline: this.level.tagline,
-      levelMusicTheme: this.level.musicTheme,
-      calmBadgeLabel: this.level.calmBadgeLabel,
-      brawlBadgeLabel: this.level.brawlBadgeLabel,
-      victoryTitle: this.level.victoryTitle,
-      bossName: this.level.bossName,
-      mode: this.mode,
-      brawlActive: this.brawlActive,
-      bossActive: this.bossActive,
-      worldRevision: this.worldRevision,
-      frozen: this.isSimulationFrozen(),
-      elapsedSec: this.elapsedSec,
-      playerHp: Math.round(this.playerHp),
-      playerMaxHp: PLAYER_MAX_HP,
-      playerStamina: Math.round(this.playerStamina),
-      playerRage: Math.round(this.playerRage),
-      berserkActive: this.berserkTimer > 0,
-      berserkRemainingSec: this.berserkTimer,
-      equippedWeapon: this.equippedWeapon,
-      weaponDurability: this.weaponDurability,
-      weaponMaxDurability: spec.durability,
-      isBlocking: this.isBlocking,
-      heavyChargeRatio: this.getHeavyChargeRatio(),
-      isSwinging: this.swingTimer > 0,
-      swingProgress: this.getSwingProgress(),
-      isKicking: this.kickTimer > 0,
-      kickProgress: this.getKickProgress(),
-      remainingPatrons: remaining,
-      totalPatrons: this.patrons.length,
-      koCount: this.patrons.length - remaining,
-      playerKoCount: this.playerKoCount,
-      combo: this.combo,
-      maxCombo: this.maxCombo,
-      parryCount: this.parryCount,
-      weaponKoCount: this.weaponKoCount,
-      score: this.score,
-      bloodSplatterCount: this.bloodSplatterCount,
-      targetedPickup: this.targetedPickup,
-      enemyInStrikeRange: this.enemyInStrikeRange,
-      x: this.playerX,
-      y: this.playerY,
-      z: this.playerZ,
-      yaw: this.playerYaw,
-      pitch: this.playerPitch,
-      zone: getZoneAt(this.playerX, this.playerY, this.playerZ, this.level),
-      damageFlashTimer: this.damageFlashTimer,
-      parryFlashTimer: this.parryFlashTimer,
-      lastDamageAngle: this.lastDamageAngle,
-      records: this.records,
-      allLevelRecords: this.allLevelRecords,
-      lastRank: this.lastRank,
-      lastRunWasNewRecord: this.lastRunWasNewRecord,
-    };
+    const out = this.snapshotScratch;
+    out.levelId = this.levelId;
+    out.levelTitle = this.level.title;
+    out.levelShortName = this.level.shortName;
+    out.levelBannerTitle = this.level.bannerTitle;
+    out.levelEra = this.level.eraSubtitle;
+    out.levelTagline = this.level.tagline;
+    out.levelMusicTheme = this.level.musicTheme;
+    out.calmBadgeLabel = this.level.calmBadgeLabel;
+    out.brawlBadgeLabel = this.level.brawlBadgeLabel;
+    out.victoryTitle = this.level.victoryTitle;
+    out.bossName = this.level.bossName;
+    out.mode = this.mode;
+    out.brawlActive = this.brawlActive;
+    out.bossActive = this.bossActive;
+    out.worldRevision = this.worldRevision;
+    out.frozen = this.isSimulationFrozen();
+    out.elapsedSec = this.elapsedSec;
+    out.playerHp = Math.round(this.playerHp);
+    out.playerMaxHp = PLAYER_MAX_HP;
+    out.playerStamina = Math.round(this.playerStamina);
+    out.playerRage = Math.round(this.playerRage);
+    out.berserkActive = this.berserkTimer > 0;
+    out.berserkRemainingSec = this.berserkTimer;
+    out.equippedWeapon = this.equippedWeapon;
+    out.weaponDurability = this.weaponDurability;
+    out.weaponMaxDurability = spec.durability;
+    out.weaponAmmo = this.weaponAmmo;
+    out.weaponMaxAmmo = spec.maxAmmo ?? 0;
+    out.weaponBloodLevel = this.weaponBloodLevel;
+    out.isBlocking = this.isBlocking;
+    out.isCrouching = this.isCrouching;
+    out.isSprinting = this.isSprinting;
+    out.heavyChargeRatio = this.getHeavyChargeRatio();
+    out.isSwinging = this.swingTimer > 0;
+    out.swingProgress = this.getSwingProgress();
+    out.isKicking = this.kickTimer > 0;
+    out.kickProgress = this.getKickProgress();
+    out.koKickReadyRatio = this.getKoKickReadyRatio();
+    out.smiteAiming = this.smiteAimTimer > 0;
+    out.smiteAimRemainingSec = this.smiteAimTimer;
+    out.hitstopRemainingSec = this.hitstopTimer;
+    out.hitConfirmTimer = this.hitConfirmTimer;
+    out.hitConfirmKo = this.hitConfirmKo;
+    out.nearestEnemyAngle = this.nearestEnemyAngle;
+    out.lookSensitivity = this.lookSensitivity;
+    out.remainingPatrons = remaining;
+    out.totalPatrons = this.patrons.length;
+    out.koCount = this.patrons.length - remaining;
+    out.playerKoCount = this.playerKoCount;
+    out.combo = this.combo;
+    out.maxCombo = this.maxCombo;
+    out.parryCount = this.parryCount;
+    out.weaponKoCount = this.weaponKoCount;
+    out.score = this.score;
+    out.bloodSplatterCount = this.bloodSplatterCount;
+    out.targetedPickup = this.targetedPickup;
+    out.enemyInStrikeRange = this.enemyInStrikeRange;
+    out.x = this.playerX;
+    out.y = this.playerY;
+    out.z = this.playerZ;
+    out.yaw = this.playerYaw;
+    out.pitch = this.playerPitch;
+    out.zone = getZoneAt(this.playerX, this.playerY, this.playerZ, this.level);
+    out.damageFlashTimer = this.damageFlashTimer;
+    out.parryFlashTimer = this.parryFlashTimer;
+    out.lastDamageAngle = this.lastDamageAngle;
+    out.records = this.records;
+    out.allLevelRecords = this.allLevelRecords;
+    out.lastRank = this.lastRank;
+    out.lastRunWasNewRecord = this.lastRunWasNewRecord;
+    return out;
   }
 
   consumeEvents(): readonly SimEvent[] {
@@ -1383,7 +2164,7 @@ export class BrawlSimulation {
     }
     if (this.mode === "menu") {
       this.updateMenuInput(input);
-      this.advanceCalmIdles(Math.max(0, dtSec));
+      this.advanceCalmIdles(Number.isFinite(dtSec) ? Math.max(0, dtSec) : 0);
       return;
     }
     if (this.mode === "paused") {
@@ -1408,19 +2189,22 @@ export class BrawlSimulation {
     if (this.attackLockUntilRelease && !input.held.triggerRight) {
       this.attackLockUntilRelease = false;
     }
+    if (!input.held.triggerRight) {
+      this.emptyClickEmittedThisHold = false;
+    }
     if (this.actionGuardFrames > 0) {
       this.actionGuardFrames -= 1;
     }
 
-    if (dtSec <= 0) {
+    const dt = Number.isFinite(dtSec) ? Math.max(0, Math.min(0.05, dtSec)) : 0;
+    if (dt <= 0) {
       this.refreshTargetingMetrics();
       return;
     }
 
-    const dt = Math.min(dtSec, 0.05);
     this.elapsedSec += dt;
 
-    // Update HUD & combat timers
+    // Update HUD & feedback timers even during micro-hitstop
     if (this.toast) {
       this.toast.remainingSec -= dt;
       if (this.toast.remainingSec <= 0) {
@@ -1433,8 +2217,54 @@ export class BrawlSimulation {
     if (this.parryFlashTimer > 0) {
       this.parryFlashTimer = Math.max(0, this.parryFlashTimer - dt);
     }
+    if (this.hitConfirmTimer > 0) {
+      this.hitConfirmTimer = Math.max(0, this.hitConfirmTimer - dt);
+      if (this.hitConfirmTimer === 0) {
+        this.hitConfirmKo = false;
+      }
+    }
+
+    // Micro-hitstop: briefly freeze combat motion while preserving camera look & input buffers!
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+      this.applyStickLook(dt, input);
+      if (this.actionGuardFrames === 0 && !this.attackLockUntilRelease) {
+        if (input.justPressed.triggerRight) {
+          this.swingBufferTimer = INPUT_BUFFER_WINDOW_SEC;
+        }
+        const hitstopMoveMag = Math.hypot(input.moveX, input.moveY);
+        const isSimultaneousShiftChord =
+          input.justPressed.bumperLeft &&
+          (input.justPressed.stickLeft || (input.held.stickLeft && !this.prevStickLeftHeld));
+        if (
+          input.justPressed.bumperLeft &&
+          (!isSimultaneousShiftChord || hitstopMoveMag <= SPRINT_MOVE_THRESHOLD)
+        ) {
+          this.kickBufferTimer = INPUT_BUFFER_WINDOW_SEC;
+        }
+        if (input.justPressed.triggerLeft && this.guardBreakTimer <= 0) {
+          this.parryWindowTimer = PARRY_WINDOW_SEC;
+        }
+      }
+      this.prevStickLeftHeld = input.held.stickLeft;
+      this.refreshTargetingMetrics();
+      return;
+    }
+
     if (this.parryWindowTimer > 0) {
       this.parryWindowTimer = Math.max(0, this.parryWindowTimer - dt);
+    }
+    if (this.guardBreakTimer > 0) {
+      this.guardBreakTimer = Math.max(0, this.guardBreakTimer - dt);
+    }
+    if (this.swingBufferTimer > 0) {
+      this.swingBufferTimer = Math.max(0, this.swingBufferTimer - dt);
+    }
+    if (this.kickBufferTimer > 0) {
+      this.kickBufferTimer = Math.max(0, this.kickBufferTimer - dt);
+    }
+    if (this.firearmCooldownTimer > 0) {
+      this.firearmCooldownTimer = Math.max(0, this.firearmCooldownTimer - dt);
     }
     if (this.comboTimer > 0) {
       this.comboTimer = Math.max(0, this.comboTimer - dt);
@@ -1449,12 +2279,16 @@ export class BrawlSimulation {
       }
     }
 
+    const worldScale = this.smiteAimTimer > 0 ? SMITE_TIME_SCALE : 1;
+    const worldDt = dt * worldScale;
+
     this.updatePlayerLookAndMove(dt, input);
     this.updatePlayerCombat(dt, input);
     this.updatePlayerRegen(dt);
-    this.updateProjectiles(dt);
-    this.updatePatrons(dt);
+    this.updateProjectiles(worldDt);
+    this.updatePatrons(worldDt);
     this.checkBossAndVictoryTriggers();
+    this.prevStickLeftHeld = input.held.stickLeft;
     this.refreshTargetingMetrics();
   }
 
@@ -1534,20 +2368,38 @@ export class BrawlSimulation {
     }
   }
 
-  // ============================================================================
-  // Player Movement, Jumping & Vertical Physics
-  // ============================================================================
-
-  private updatePlayerLookAndMove(dt: number, input: InputSnapshot): void {
-    // Gamepad right-stick look
+  private applyStickLook(dt: number, input: InputSnapshot): void {
     if (Math.abs(input.aimX) > 0.001) {
-      this.playerYaw = wrapAngle(this.playerYaw + input.aimX * PLAYER_TURN_SPEED * dt);
+      this.playerYaw = wrapAngle(
+        this.playerYaw + input.aimX * PLAYER_TURN_SPEED * this.lookSensitivity * dt,
+      );
     }
     if (Math.abs(input.aimY) > 0.001) {
       this.playerPitch = Math.max(
         PLAYER_MIN_PITCH,
-        Math.min(PLAYER_MAX_PITCH, this.playerPitch - input.aimY * PLAYER_PITCH_SPEED * dt),
+        Math.min(
+          PLAYER_MAX_PITCH,
+          this.playerPitch - input.aimY * PLAYER_PITCH_SPEED * this.lookSensitivity * dt,
+        ),
       );
+    }
+  }
+
+  // ============================================================================
+  // Player Movement, Sprint, Crouch, Jumping, Body Collision & Fall Damage
+  // ============================================================================
+
+  private updatePlayerLookAndMove(dt: number, input: InputSnapshot): void {
+    this.applyStickLook(dt, input);
+
+    const canAct = this.actionGuardFrames === 0;
+
+    // Crouch toggle (`cancel` = B / C during gameplay)
+    if (canAct && input.justPressed.cancel && !this.isBlocking) {
+      this.isCrouching = !this.isCrouching;
+      if (this.isCrouching) {
+        this.isSprinting = false;
+      }
     }
 
     // Horizontal movement relative to playerYaw (forward = (+sin(yaw), +cos(yaw)))
@@ -1557,12 +2409,50 @@ export class BrawlSimulation {
     const normForward = moveMag > 1 ? rawForward / moveMag : rawForward;
     const normRight = moveMag > 1 ? rawRight / moveMag : rawRight;
 
-    const baseSpeed =
-      this.berserkTimer > 0
-        ? PLAYER_BERSERK_SPEED
-        : this.isBlocking
-          ? PLAYER_BLOCK_SPEED
-          : PLAYER_WALK_SPEED;
+    // Sprint (`stickLeft` = L3 / Shift-sprint)
+    if (this.playerStamina >= 12 || this.berserkTimer > 0) {
+      this.sprintExhausted = false;
+    }
+    const wantsSprint =
+      canAct &&
+      input.held.stickLeft &&
+      moveMag > SPRINT_MOVE_THRESHOLD &&
+      !this.isBlocking &&
+      this.guardBreakTimer <= 0 &&
+      !this.sprintExhausted &&
+      (this.berserkTimer > 0 || this.playerStamina > 2);
+
+    if (wantsSprint) {
+      this.isCrouching = false;
+      this.isSprinting = true;
+      if (this.berserkTimer <= 0) {
+        this.playerStamina = Math.max(0, this.playerStamina - SPRINT_STAMINA_DRAIN_PER_SEC * dt);
+        if (this.playerStamina <= 0) {
+          this.sprintExhausted = true;
+          this.isSprinting = false;
+        }
+      }
+    } else {
+      this.isSprinting = false;
+    }
+
+    let baseSpeed: number;
+    if (this.guardBreakTimer > 0) {
+      baseSpeed = PLAYER_BLOCK_SPEED * 0.75;
+    } else if (this.isCrouching) {
+      baseSpeed = PLAYER_CROUCH_SPEED;
+    } else if (this.isBlocking) {
+      baseSpeed = PLAYER_BLOCK_SPEED;
+    } else if (this.isSprinting) {
+      baseSpeed = Math.max(
+        PLAYER_SPRINT_SPEED,
+        this.berserkTimer > 0 ? PLAYER_BERSERK_SPEED * 1.15 : PLAYER_SPRINT_SPEED,
+      );
+    } else if (this.berserkTimer > 0) {
+      baseSpeed = PLAYER_BERSERK_SPEED;
+    } else {
+      baseSpeed = PLAYER_WALK_SPEED;
+    }
 
     const sinY = Math.sin(this.playerYaw);
     const cosY = Math.cos(this.playerYaw);
@@ -1573,13 +2463,16 @@ export class BrawlSimulation {
     this.playerVz = wishVz;
 
     // Jump (A / Space)
-    if (this.actionGuardFrames === 0 && input.justPressed.actionPrimary && this.playerGrounded) {
+    if (canAct && input.justPressed.actionPrimary && this.playerGrounded) {
+      this.isCrouching = false;
       this.playerVy = PLAYER_JUMP_VELOCITY;
       this.playerGrounded = false;
+      this.playerFallStartY = this.playerY;
     }
 
     // Integrate vertical velocity before horizontal collision so jumping onto tables & over railings feels crisp
     const prevY = this.playerY;
+    const wasGrounded = this.playerGrounded;
     this.playerVy -= GRAVITY * dt;
     this.playerY += this.playerVy * dt;
 
@@ -1595,36 +2488,145 @@ export class BrawlSimulation {
       this.colliders,
       false,
       this.level,
+      this.moveScratch,
     );
 
-    const movedDist = Math.hypot(resolved.x - this.playerX, resolved.z - this.playerZ);
-    this.playerX = resolved.x;
-    this.playerZ = resolved.z;
+    // Separate player from intact destructible props
+    const propResolved = resolveDestructiblePropSeparation(
+      resolved.x,
+      this.playerY,
+      resolved.z,
+      PLAYER_RADIUS,
+      this.destructibleProps,
+      this.propMoveScratch,
+    );
+
+    let px = propResolved.x;
+    let pz = propResolved.z;
+
+    // Solid player-vs-patron body separation (prevent walking straight through enemies)
+    let pushedByPatron = false;
+    for (const patron of this.patrons) {
+      if (patron.state === "downed" || patron.state === "knocked_down") continue;
+      if (Math.abs(patron.y - this.playerY) > 1.55) continue;
+      const dx = px - patron.x;
+      const dz = pz - patron.z;
+      const minDist = PLAYER_RADIUS + patron.radius;
+      const distSq = dx * dx + dz * dz;
+      if (distSq >= minDist * minDist) continue;
+
+      pushedByPatron = true;
+      let nx = 1;
+      let nz = 0;
+      let dist = 0;
+      if (distSq > 1e-8) {
+        dist = Math.sqrt(distSq);
+        nx = dx / dist;
+        nz = dz / dist;
+      }
+      const overlap = minDist - dist;
+      const playerShare = patron.archetype === "boss" ? 0.92 : 0.78;
+      px += nx * overlap * playerShare;
+      pz += nz * overlap * playerShare;
+
+      if (patron.archetype !== "boss") {
+        const nudge = overlap * (1 - playerShare);
+        const patronSafe = resolveMovement(
+          patron.x,
+          patron.y,
+          patron.z,
+          patron.radius,
+          patron.x - nx * nudge,
+          patron.z - nz * nudge,
+          this.colliders,
+          false,
+          this.level,
+          this.moveScratch,
+        );
+        patron.x = patronSafe.x;
+        patron.z = patronSafe.z;
+      }
+    }
+
+    if (pushedByPatron || propResolved.hitWall) {
+      const clamped = resolveMovement(
+        this.playerX,
+        this.playerY,
+        this.playerZ,
+        PLAYER_RADIUS,
+        px,
+        pz,
+        this.colliders,
+        false,
+        this.level,
+        this.moveScratch,
+      );
+      px = clamped.x;
+      pz = clamped.z;
+    }
+
+    const movedDist = Math.hypot(px - this.playerX, pz - this.playerZ);
+    this.playerX = px;
+    this.playerZ = pz;
     this.playerSpeed = dt > 0 ? movedDist / dt : 0;
     if (this.playerGrounded && this.playerSpeed > 0.25) {
       this.playerWalkPhase += dt * this.playerSpeed * 1.9;
+      const stride = Math.floor(this.playerWalkPhase / Math.PI);
+      if (stride > this.lastFootstepStride) {
+        this.lastFootstepStride = stride;
+        this.pushEvent({ type: "footstep", landing: false });
+      }
     }
 
     const floorY = getFloorHeightAt(this.playerX, this.playerZ, prevY, this.level);
     const ceilingY = getCeilingHeightAt(this.playerX, this.playerZ, prevY, this.level);
-    const maxPlayerY = Math.max(floorY, ceilingY - (PLAYER_EYE_HEIGHT + 0.12));
+    const maxPlayerY = Math.max(floorY, ceilingY - (this.getPlayerEyeHeight() + 0.12));
     if (this.playerY > maxPlayerY) {
       this.playerY = maxPlayerY;
       this.playerVy = Math.min(0, this.playerVy);
     }
     if (this.playerY <= floorY) {
+      const fallHeight = this.playerFallStartY - floorY;
       this.playerY = floorY;
       this.playerVy = 0;
       this.playerGrounded = true;
+      this.playerFallStartY = floorY;
+
+      if (!wasGrounded) {
+        this.pushEvent({ type: "footstep", landing: true });
+        if (fallHeight >= PLAYER_FALL_DAMAGE_MIN_HEIGHT && this.mode === "playing") {
+          this.playerHp = Math.max(0, this.playerHp - PLAYER_FALL_DAMAGE_AMOUNT);
+          this.timeSincePlayerHurt = 0;
+          this.damageFlashTimer = 0.36;
+          this.lastDamageAngle = 0;
+          this.pushEvent({
+            type: "playerHurt",
+            damage: PLAYER_FALL_DAMAGE_AMOUNT,
+            blocked: false,
+            fromX: this.playerX,
+            fromZ: this.playerZ,
+          });
+          if (this.playerHp <= 0) {
+            this.setDefeat();
+            return;
+          }
+        }
+      }
     } else if (this.playerGrounded && this.playerY - floorY <= 0.35 && this.playerVy <= 0) {
       // Stick smoothly when walking down stairs
       this.playerY = floorY;
       this.playerVy = 0;
+      this.playerFallStartY = floorY;
     } else {
+      if (wasGrounded) {
+        this.playerFallStartY = prevY;
+      } else if (this.playerY > this.playerFallStartY) {
+        this.playerFallStartY = this.playerY;
+      }
       this.playerGrounded = false;
     }
 
-    // Crossing a level restricted boundary (e.g., Prison's yellow line or Guard Catwalk) ignites the riot!
+    // Crossing a level restricted boundary (e.g., Prison's yellow line or Disco VIP / DJ Booth) ignites the brawl!
     if (!this.brawlActive && this.level.restrictedTrigger) {
       const breached = this.level.restrictedTrigger.rects.some(
         (rect) =>
@@ -1650,24 +2652,115 @@ export class BrawlSimulation {
   }
 
   // ============================================================================
-  // Player Combat: Block/Parry, Light/Heavy Melee, Kick, Pickup, Throw, Powers
+  // Player Combat: Block/Parry, Uppercut, Melee/Firearms, Kick, Pickup, Drop, Powers
   // ============================================================================
 
   private updatePlayerCombat(dt: number, input: InputSnapshot): void {
     const canAct = this.actionGuardFrames === 0;
-    const attackAllowed = canAct && !this.attackLockUntilRelease;
+    const notGuardBroken = this.guardBreakTimer <= 0;
+    const attackAllowed = canAct && notGuardBroken && !this.attackLockUntilRelease;
 
     // Cooldowns
     if (this.kickCooldown > 0) {
       this.kickCooldown = Math.max(0, this.kickCooldown - dt);
     }
+    if (this.koKickCooldown > 0) {
+      this.koKickCooldown = Math.max(0, this.koKickCooldown - dt);
+    }
+
+    // Smite slow-mo targeting mode
+    if (this.smiteAimTimer > 0) {
+      this.smiteAimTimer = Math.max(0, this.smiteAimTimer - dt);
+      if ((attackAllowed && input.justPressed.triggerRight) || this.smiteAimTimer === 0) {
+        this.fireSmite();
+        if (input.held.triggerRight) {
+          this.attackLockUntilRelease = true;
+        }
+      }
+      return;
+    }
+
+    // Disambiguate KBM Shift (simultaneous bumperLeft + stickLeft) from independent Xbox LB / L3:
+    // - Xbox LB (without simultaneous L3) always kicks immediately.
+    // - KBM Shift while stationary (moveMag <= 0.15) kicks immediately.
+    // - KBM Shift while moving (moveMag > 0.15) sprints cleanly; only a quick tap release (<= 0.18s) kicks.
+    const moveMag = Math.hypot(input.moveX, input.moveY);
+    const isSimultaneousShiftChord =
+      input.justPressed.bumperLeft &&
+      (input.justPressed.stickLeft || (input.held.stickLeft && !this.prevStickLeftHeld));
+    const directKickPressed =
+      input.justPressed.bumperLeft &&
+      (!isSimultaneousShiftChord || moveMag <= SPRINT_MOVE_THRESHOLD);
+
+    let shiftTapKickReleased = false;
+    if (isSimultaneousShiftChord && moveMag > SPRINT_MOVE_THRESHOLD) {
+      if (canAct && notGuardBroken && !this.isBlocking) {
+        this.shiftChordActive = true;
+        this.shiftChordHoldSec = dt;
+      }
+    } else if (this.shiftChordActive) {
+      if (input.held.bumperLeft && input.held.stickLeft) {
+        this.shiftChordHoldSec += dt;
+      } else {
+        shiftTapKickReleased =
+          this.shiftChordHoldSec <= SHIFT_KICK_TAP_MAX_SEC &&
+          canAct &&
+          notGuardBroken &&
+          !this.isBlocking;
+        this.shiftChordActive = false;
+        this.shiftChordHoldSec = 0;
+      }
+    }
+
+    // Input buffering while busy mid-swing / mid-kick
+    if (
+      attackAllowed &&
+      input.justPressed.triggerRight &&
+      (this.swingTimer > 0 || this.kickTimer > 0)
+    ) {
+      this.swingBufferTimer = INPUT_BUFFER_WINDOW_SEC;
+    }
+    if (
+      canAct &&
+      notGuardBroken &&
+      (directKickPressed || shiftTapKickReleased) &&
+      (this.swingTimer > 0 || this.kickTimer > 0)
+    ) {
+      this.kickBufferTimer = INPUT_BUFFER_WINDOW_SEC;
+    }
+
+    // Swing-cancel into Block/Parry during late recovery
+    if (
+      canAct &&
+      notGuardBroken &&
+      input.justPressed.triggerLeft &&
+      this.swingTimer > 0 &&
+      (this.swingHitResolved || this.getSwingProgress() >= 0.45) &&
+      this.playerStamina > 2
+    ) {
+      this.swingTimer = 0;
+      this.swingDuration = 0;
+      this.isChargingAttack = false;
+      this.heavyChargeSec = 0;
+      this.lightSwingCanPromoteToCharge = false;
+      this.lightSwingHoldSec = 0;
+      this.pendingLightSwingEvent = false;
+      this.parryWindowTimer = PARRY_WINDOW_SEC;
+    }
 
     // Block & Timed Parry (LT / RMB / E)
-    if (canAct && input.justPressed.triggerLeft && this.swingTimer <= 0 && this.kickTimer <= 0) {
+    if (
+      canAct &&
+      notGuardBroken &&
+      input.justPressed.triggerLeft &&
+      this.swingTimer <= 0 &&
+      this.kickTimer <= 0
+    ) {
       this.parryWindowTimer = PARRY_WINDOW_SEC;
     }
     this.isBlocking =
       canAct &&
+      notGuardBroken &&
       input.held.triggerLeft &&
       this.swingTimer <= 0 &&
       this.kickTimer <= 0 &&
@@ -1676,14 +2769,41 @@ export class BrawlSimulation {
     if (this.isBlocking) {
       this.isChargingAttack = false;
       this.heavyChargeSec = 0;
+      this.isSprinting = false;
+
+      // Block + Attack Uppercut Counter!
+      if (
+        attackAllowed &&
+        input.justPressed.triggerRight &&
+        (this.berserkTimer > 0 || this.playerStamina >= HEAVY_STAMINA_COST)
+      ) {
+        this.isBlocking = false;
+        this.parryWindowTimer = 0;
+        this.attackLockUntilRelease = input.held.triggerRight;
+        this.triggerMeleeSwing(true, 0.5, true);
+      }
     }
 
-    // Rage Powers (X / R, or D-Pad Up / Digit1 for forced Shockwave)
-    if (canAct) {
-      if (input.justPressed.dpadUp && this.playerRage >= SHOCKWAVE_RAGE_COST) {
+    // 3-Tier Rage Powers:
+    // - dpadUp (1): Shockwave (50)
+    // - dpadRight (2): Berserk (100) — directly selectable even at 150 full Rage
+    // - dpadDown (3): Smite (150)
+    // - actionSecondary (X / R): highest affordable tier (Smite 150 -> Berserk 100 -> Shockwave 50)
+    if (canAct && notGuardBroken) {
+      if (input.justPressed.dpadDown && this.playerRage >= SMITE_RAGE_COST) {
+        this.triggerPower("smite");
+      } else if (
+        input.justPressed.dpadRight &&
+        this.playerRage >= BERSERK_RAGE_COST &&
+        this.berserkTimer <= 0
+      ) {
+        this.triggerPower("berserk");
+      } else if (input.justPressed.dpadUp && this.playerRage >= SHOCKWAVE_RAGE_COST) {
         this.triggerPower("shockwave");
       } else if (input.justPressed.actionSecondary) {
-        if (this.playerRage >= BERSERK_RAGE_COST && this.berserkTimer <= 0) {
+        if (this.playerRage >= SMITE_RAGE_COST) {
+          this.triggerPower("smite");
+        } else if (this.playerRage >= BERSERK_RAGE_COST && this.berserkTimer <= 0) {
           this.triggerPower("berserk");
         } else if (this.playerRage >= SHOCKWAVE_RAGE_COST) {
           this.triggerPower("shockwave");
@@ -1691,14 +2811,40 @@ export class BrawlSimulation {
       }
     }
 
-    // Pick Up Weapon (RB / F) — blocked mid-swing so durability & animation stay consistent
+    // Drop Equipped Weapon (dpadLeft or hold bumperRight >= 0.45s without grabbing)
+    if (
+      canAct &&
+      input.justPressed.dpadLeft &&
+      this.berserkTimer <= 0 &&
+      this.equippedWeapon !== "fists" &&
+      this.swingTimer <= 0
+    ) {
+      this.dropEquippedWeapon();
+    }
+
+    // Pick Up Weapon (RB / F) & Hold-RB to Drop
     if (canAct && input.justPressed.bumperRight && this.swingTimer <= 0) {
-      this.tryPickupTargetedWeapon();
+      this.pickupHoldSec = 0;
+      this.pickupJustGrabbedThisHold = this.tryPickupTargetedWeapon();
+    }
+    if (canAct && input.held.bumperRight && this.swingTimer <= 0) {
+      if (!this.pickupJustGrabbedThisHold && this.equippedWeapon !== "fists") {
+        this.pickupHoldSec += dt;
+        if (this.pickupHoldSec >= DROP_HOLD_DURATION_SEC) {
+          this.pickupHoldSec = 0;
+          this.pickupJustGrabbedThisHold = true;
+          this.dropEquippedWeapon();
+        }
+      }
+    } else {
+      this.pickupHoldSec = 0;
+      this.pickupJustGrabbedThisHold = false;
     }
 
     // Throw Held Weapon (Y / Q) — disabled during Berserk (fists override) and mid-swing
     if (
       canAct &&
+      notGuardBroken &&
       input.justPressed.actionTertiary &&
       this.berserkTimer <= 0 &&
       this.equippedWeapon !== "fists" &&
@@ -1707,36 +2853,132 @@ export class BrawlSimulation {
       this.throwEquippedWeapon();
     }
 
-    // Front Kick (LB / Shift) — blocked mid-swing so kick cannot animation-cancel a swing
+    // Front Kick / KO Kick (LB / Shift tap or stationary Shift) — supports input buffering
+    const wantsKick = directKickPressed || shiftTapKickReleased || this.kickBufferTimer > 0;
     if (
       canAct &&
-      input.justPressed.bumperLeft &&
+      notGuardBroken &&
+      wantsKick &&
       this.swingTimer <= 0 &&
       this.kickCooldown <= 0 &&
       this.kickTimer <= 0 &&
       (this.berserkTimer > 0 || this.playerStamina >= KICK_STAMINA_COST)
     ) {
+      this.kickBufferTimer = 0;
       this.startFrontKick();
     }
 
-    // Light & Heavy Melee Attack (RT / LMB)
+    // Firearms & Light/Heavy Melee Attack (RT / LMB)
+    const activeWeapon: WeaponId = this.berserkTimer > 0 ? "fists" : this.equippedWeapon;
+    const activeSpec = getWeaponSpec(activeWeapon);
+    const hasLoadedFirearm =
+      activeSpec.kind === "firearm" && this.weaponAmmo > 0 && this.berserkTimer <= 0;
+
     if (attackAllowed && !this.isBlocking && this.swingTimer <= 0 && this.kickTimer <= 0) {
-      if (input.held.triggerRight) {
-        if (!this.isChargingAttack) {
-          this.isChargingAttack = true;
-          this.heavyChargeSec = 0;
-        }
-        this.heavyChargeSec = Math.min(HEAVY_MAX_CHARGE_SEC, this.heavyChargeSec + dt);
-      } else if (this.isChargingAttack) {
-        const wantsHeavy = this.heavyChargeSec >= HEAVY_CHARGE_THRESHOLD_SEC;
-        const canAffordHeavy = this.berserkTimer > 0 || this.playerStamina >= HEAVY_STAMINA_COST;
+      if (hasLoadedFirearm) {
         this.isChargingAttack = false;
         this.heavyChargeSec = 0;
-        this.triggerMeleeSwing(wantsHeavy && canAffordHeavy);
+        const wantsShot = input.justPressed.triggerRight || this.swingBufferTimer > 0;
+        if (wantsShot && this.firearmCooldownTimer <= 0) {
+          this.swingBufferTimer = 0;
+          this.fireEquippedFirearm();
+        }
+      } else {
+        // Dry-click feedback when pulling trigger on an empty firearm before clubbing
+        if (
+          activeSpec.kind === "firearm" &&
+          this.weaponAmmo === 0 &&
+          isFirearmId(activeWeapon) &&
+          input.justPressed.triggerRight &&
+          !this.emptyClickEmittedThisHold
+        ) {
+          this.emptyClickEmittedThisHold = true;
+          this.pushEvent({ type: "gunEmptyClick", weaponId: activeWeapon });
+          this.showToast("OUT OF AMMO — CLUBBING!", "info", 1.8);
+        }
+
+        // Immediate press-commit light attack (zero release latency under real SharedInput where
+        // justPressed.triggerRight always co-occurs with held.triggerRight === true).
+        // If held past HEAVY_PROMOTE_HOLD_SEC before hit resolution, promotes seamlessly into heavy charge!
+        if (this.swingBufferTimer > 0) {
+          this.swingBufferTimer = 0;
+          const promotable = input.held.triggerRight;
+          this.startMeleeSwing(false, 0, false, promotable);
+          this.lightSwingCanPromoteToCharge = promotable;
+          this.lightSwingHoldSec = 0;
+        } else if (input.justPressed.triggerRight) {
+          this.swingBufferTimer = 0;
+          const promotable = input.held.triggerRight;
+          this.startMeleeSwing(false, 0, false, promotable);
+          this.lightSwingCanPromoteToCharge = promotable;
+          this.lightSwingHoldSec = 0;
+        } else if (input.held.triggerRight) {
+          this.swingBufferTimer = 0;
+          if (!this.isChargingAttack) {
+            this.isChargingAttack = true;
+            this.heavyChargeSec = 0;
+          }
+          this.heavyChargeSec = Math.min(HEAVY_MAX_CHARGE_SEC, this.heavyChargeSec + dt);
+          // Auto-release at full heavy charge!
+          if (this.heavyChargeSec >= HEAVY_MAX_CHARGE_SEC) {
+            const canAffordHeavy =
+              this.berserkTimer > 0 || this.playerStamina >= HEAVY_STAMINA_COST;
+            this.isChargingAttack = false;
+            this.heavyChargeSec = 0;
+            this.attackLockUntilRelease = true;
+            this.triggerMeleeSwing(canAffordHeavy, 1.0, false);
+          }
+        } else if (this.isChargingAttack) {
+          const wantsHeavy = this.heavyChargeSec >= HEAVY_CHARGE_THRESHOLD_SEC;
+          const chargeAlpha = wantsHeavy
+            ? Math.max(
+                0,
+                Math.min(
+                  1,
+                  (this.heavyChargeSec - HEAVY_CHARGE_THRESHOLD_SEC) /
+                    Math.max(0.01, HEAVY_MAX_CHARGE_SEC - HEAVY_CHARGE_THRESHOLD_SEC),
+                ),
+              )
+            : 0;
+          const canAffordHeavy = this.berserkTimer > 0 || this.playerStamina >= HEAVY_STAMINA_COST;
+          this.isChargingAttack = false;
+          this.heavyChargeSec = 0;
+          this.triggerMeleeSwing(wantsHeavy && canAffordHeavy, chargeAlpha, false);
+        }
       }
     } else if (!input.held.triggerRight) {
       this.isChargingAttack = false;
       this.heavyChargeSec = 0;
+    }
+
+    // Promote a sustained light-attack hold into Heavy Charge before impact resolution
+    if (this.swingTimer > 0 && this.lightSwingCanPromoteToCharge) {
+      if (attackAllowed && !this.isBlocking && input.held.triggerRight && !this.swingHitResolved) {
+        this.lightSwingHoldSec += dt;
+        if (this.lightSwingHoldSec >= HEAVY_PROMOTE_HOLD_SEC) {
+          this.swingTimer = 0;
+          this.swingDuration = 0;
+          this.swingHitResolved = false;
+          this.pendingLightSwingEvent = false;
+          this.lightSwingCanPromoteToCharge = false;
+          this.swingComboStep = (this.swingComboStep + 2) % 3;
+          this.isChargingAttack = true;
+          this.heavyChargeSec = Math.min(HEAVY_MAX_CHARGE_SEC, this.lightSwingHoldSec);
+          this.lightSwingHoldSec = 0;
+        }
+      } else {
+        this.lightSwingCanPromoteToCharge = false;
+        this.lightSwingHoldSec = 0;
+        if (this.pendingLightSwingEvent) {
+          this.pendingLightSwingEvent = false;
+          this.pushEvent({
+            type: "swing",
+            weaponId: this.swingWeaponId,
+            heavy: this.swingIsHeavy,
+            comboStep: this.swingComboStep,
+          });
+        }
+      }
     }
 
     // Advance active melee swing
@@ -1744,6 +2986,17 @@ export class BrawlSimulation {
       this.swingTimer = Math.max(0, this.swingTimer - dt);
       const progress = this.getSwingProgress();
       if (!this.swingHitResolved && progress >= 0.34) {
+        if (this.pendingLightSwingEvent) {
+          this.pendingLightSwingEvent = false;
+          this.pushEvent({
+            type: "swing",
+            weaponId: this.swingWeaponId,
+            heavy: this.swingIsHeavy,
+            comboStep: this.swingComboStep,
+          });
+        }
+        this.lightSwingCanPromoteToCharge = false;
+        this.lightSwingHoldSec = 0;
         this.swingHitResolved = true;
         this.resolvePlayerMeleeHit();
       }
@@ -1760,7 +3013,16 @@ export class BrawlSimulation {
     }
   }
 
-  triggerMeleeSwing(heavy: boolean): void {
+  triggerMeleeSwing(heavy: boolean, heavyChargeAlpha = 0, isUppercut = false): void {
+    this.startMeleeSwing(heavy, heavyChargeAlpha, isUppercut, false);
+  }
+
+  private startMeleeSwing(
+    heavy: boolean,
+    heavyChargeAlpha: number,
+    isUppercut: boolean,
+    deferSwingEvent: boolean,
+  ): void {
     const activeWeapon: WeaponId = this.berserkTimer > 0 ? "fists" : this.equippedWeapon;
     const spec = getWeaponSpec(activeWeapon);
     if (heavy && this.berserkTimer <= 0) {
@@ -1769,17 +3031,24 @@ export class BrawlSimulation {
 
     this.swingWeaponId = activeWeapon;
     this.swingIsHeavy = heavy;
+    this.swingIsUppercut = isUppercut;
+    this.swingHeavyChargeAlpha = heavy ? Math.max(0, Math.min(1, heavyChargeAlpha)) : 0;
     this.swingDuration = heavy ? spec.swingDurationSec * 1.2 : spec.swingDurationSec;
     this.swingTimer = this.swingDuration;
     this.swingHitResolved = false;
     this.swingComboStep = (this.swingComboStep + 1) % 3;
+    this.lightSwingCanPromoteToCharge = false;
+    this.lightSwingHoldSec = 0;
+    this.pendingLightSwingEvent = deferSwingEvent;
 
-    this.pushEvent({
-      type: "swing",
-      weaponId: activeWeapon,
-      heavy,
-      comboStep: this.swingComboStep,
-    });
+    if (!deferSwingEvent) {
+      this.pushEvent({
+        type: "swing",
+        weaponId: activeWeapon,
+        heavy,
+        comboStep: this.swingComboStep,
+      });
+    }
 
     // Swinging aggressively near any patron ignites the brawl!
     if (!this.brawlActive && this.hasConsciousPatronWithin(4.8)) {
@@ -1787,19 +3056,266 @@ export class BrawlSimulation {
     }
   }
 
+  fireEquippedFirearm(): boolean {
+    if (this.berserkTimer > 0 || !isFirearmId(this.equippedWeapon)) {
+      return false;
+    }
+    const weaponId = this.equippedWeapon;
+    const spec = getWeaponSpec(weaponId);
+    if (this.weaponAmmo <= 0) {
+      this.pushEvent({ type: "gunEmptyClick", weaponId });
+      return false;
+    }
+
+    this.weaponAmmo = Math.max(0, this.weaponAmmo - 1);
+    this.firearmCooldownTimer = spec.firearmCooldownSec ?? 0.4;
+    this.swingWeaponId = weaponId;
+    this.swingIsHeavy = false;
+    this.swingIsUppercut = false;
+    this.swingDuration = 0.22;
+    this.swingTimer = 0.22;
+    this.swingHitResolved = true;
+
+    const eyeY = this.playerY + this.getPlayerEyeHeight();
+    const muzzleY = eyeY - 0.14;
+    const cosP = Math.cos(this.playerPitch);
+    const baseDirX = Math.sin(this.playerYaw) * cosP;
+    const baseDirY = Math.sin(this.playerPitch);
+    const baseDirZ = Math.cos(this.playerYaw) * cosP;
+
+    const muzzleX = this.playerX + baseDirX * 0.55;
+    const muzzleZ = this.playerZ + baseDirZ * 0.55;
+
+    this.pushEvent({
+      type: "gunshot",
+      weaponId,
+      x: muzzleX,
+      y: muzzleY,
+      z: muzzleZ,
+      dirX: baseDirX,
+      dirY: baseDirY,
+      dirZ: baseDirZ,
+      byPlayer: true,
+    });
+
+    if (!this.brawlActive) {
+      this.triggerBrawl();
+    }
+
+    const pellets = spec.firearmPellets ?? 1;
+    const spread = spec.firearmSpreadRad ?? 0.025;
+    const range = spec.firearmRange ?? 20;
+    const totalDamage = spec.firearmDamage ?? 68;
+    const pelletDamage = Math.max(1, Math.round(totalDamage / pellets));
+
+    // Right and up basis vectors perpendicular to aim ray
+    const rightX = Math.cos(this.playerYaw);
+    const rightZ = -Math.sin(this.playerYaw);
+    const upX = -Math.sin(this.playerYaw) * Math.sin(this.playerPitch);
+    const upY = Math.cos(this.playerPitch);
+    const upZ = -Math.cos(this.playerYaw) * Math.sin(this.playerPitch);
+
+    let landedPatronHit = false;
+    let landedKo = false;
+    let emittedWallImpact = false;
+
+    for (let pIdx = 0; pIdx < pellets; pIdx += 1) {
+      const offset = PELLET_OFFSETS[pIdx % PELLET_OFFSETS.length] ?? [0, 0];
+      const ox = pellets === 1 ? 0 : offset[0] * spread;
+      const oy = pellets === 1 ? 0 : offset[1] * spread;
+      let dirX = baseDirX + rightX * ox + upX * oy;
+      let dirY = baseDirY + upY * oy;
+      let dirZ = baseDirZ + rightZ * ox + upZ * oy;
+      const dLen = Math.hypot(dirX, dirY, dirZ) || 1;
+      dirX /= dLen;
+      dirY /= dLen;
+      dirZ /= dLen;
+
+      const wallHit = raycastWallHit(
+        this.playerX,
+        muzzleY,
+        this.playerZ,
+        dirX,
+        dirY,
+        dirZ,
+        range,
+        this.colliders,
+        true,
+      );
+      const maxDist = wallHit.hit ? wallHit.distance : range;
+
+      // Check destructible props along pellet 3D ray
+      let closestProp: DestructiblePropState | null = null;
+      let closestPropT = maxDist;
+      for (const prop of this.destructibleProps) {
+        if (prop.broken) continue;
+        const propH = getDestructiblePropHeight(prop.kind);
+        const hitT = intersectRayCylinder(
+          this.playerX,
+          muzzleY,
+          this.playerZ,
+          dirX,
+          dirY,
+          dirZ,
+          closestPropT,
+          prop.x,
+          prop.z,
+          prop.radius + 0.08,
+          prop.y - 0.1,
+          prop.y + propH + 0.1,
+        );
+        if (hitT > 0 && hitT <= closestPropT) {
+          closestPropT = hitT;
+          closestProp = prop;
+        }
+      }
+
+      // Check patrons along pellet 3D ray
+      let bestPatron: PatronEntity | null = null;
+      let bestPatronT = closestPropT;
+      let bestHitY = muzzleY;
+      let bestHitX = this.playerX;
+      let bestHitZ = this.playerZ;
+
+      for (const patron of this.patrons) {
+        if (patron.state === "downed") continue;
+        const maxH =
+          patron.state === "knocked_down" ? 0.65 * patron.heightScale : 1.92 * patron.heightScale;
+        const hitT = intersectRayCylinder(
+          this.playerX,
+          muzzleY,
+          this.playerZ,
+          dirX,
+          dirY,
+          dirZ,
+          bestPatronT,
+          patron.x,
+          patron.z,
+          patron.radius + 0.12,
+          patron.y - 0.08,
+          patron.y + maxH,
+        );
+        if (hitT > 0 && hitT <= bestPatronT) {
+          bestPatronT = hitT;
+          bestPatron = patron;
+          bestHitX = this.playerX + dirX * hitT;
+          bestHitY = muzzleY + dirY * hitT;
+          bestHitZ = this.playerZ + dirZ * hitT;
+        }
+      }
+
+      if (bestPatron) {
+        const zone = this.classifyHitZoneFromImpact(bestPatron, bestHitX, bestHitY, bestHitZ);
+        const hLen = Math.hypot(dirX, dirZ);
+        const nx = hLen > 1e-5 ? dirX / hLen : Math.sin(this.playerYaw);
+        const nz = hLen > 1e-5 ? dirZ / hLen : Math.cos(this.playerYaw);
+        const kb = weaponId === "shotgun" ? 2.2 : 3.2;
+        bestPatron.vx += nx * kb;
+        bestPatron.vz += nz * kb;
+        if (weaponId === "shotgun") {
+          bestPatron.vy = Math.max(bestPatron.vy, 1.8);
+          bestPatron.grounded = false;
+          bestPatron.fallStartY = bestPatron.y;
+        }
+        const wasAlive = bestPatron.hp > 0;
+        this.applyDamageToPatron(bestPatron, pelletDamage, {
+          byPlayer: true,
+          dirX: nx,
+          dirZ: nz,
+          sharp: weaponId === "shotgun",
+          heavy: weaponId === "shotgun",
+          staggerSec: weaponId === "shotgun" ? 0.75 : 0.4,
+          weaponId,
+          forcedZone: zone,
+          breaksGuard: true,
+          canDecapitate: weaponId === "shotgun" || zone === "head",
+        });
+        landedPatronHit = true;
+        if (wasAlive && bestPatron.hp <= 0) {
+          landedKo = true;
+        }
+      } else if (closestProp) {
+        this.damageDestructibleProp(closestProp, pelletDamage, true);
+      } else if (wallHit.hit && !emittedWallImpact) {
+        emittedWallImpact = true;
+        this.pushEvent({
+          type: "worldImpact",
+          x: wallHit.x,
+          y: wallHit.y,
+          z: wallHit.z,
+          material: colliderImpactMaterial(wallHit.colliderId, this.colliders),
+          weaponId,
+        });
+      }
+    }
+
+    if (landedPatronHit) {
+      this.addRage(RAGE_HEAVY_HIT_GAIN);
+      this.hitstopTimer = Math.max(
+        this.hitstopTimer,
+        landedKo ? HITSTOP_KO_SEC : HITSTOP_HEAVY_SEC,
+      );
+      this.hitConfirmTimer = landedKo ? 0.34 : 0.22;
+      this.hitConfirmKo = landedKo;
+    }
+
+    return true;
+  }
+
+  private classifyHitZoneFromImpact(
+    patron: PatronEntity,
+    impactX: number,
+    impactY: number,
+    impactZ: number,
+  ): DamageZone {
+    if (patron.state === "knocked_down") {
+      return "head";
+    }
+    const relH = (impactY - patron.y) / Math.max(0.5, patron.heightScale);
+    if (relH >= 1.45) {
+      return "head";
+    }
+    if (relH < 0.78) {
+      return "legs";
+    }
+    // Chest/shoulder band: check lateral offset along patron's local right vector
+    const rx = impactX - patron.x;
+    const rz = impactZ - patron.z;
+    const localSide = rx * Math.cos(patron.yaw) - rz * Math.sin(patron.yaw);
+    if (Math.abs(localSide) >= 0.18 * patron.widthScale) {
+      return localSide > 0 ? "rightArm" : "leftArm";
+    }
+    return "torso";
+  }
+
   private resolvePlayerMeleeHit(): void {
     const spec = getWeaponSpec(this.swingWeaponId);
     const berserk = this.berserkTimer > 0;
-    const baseDmg = this.swingIsHeavy ? spec.heavyDamage : spec.lightDamage;
+    const heavyScale = this.swingIsHeavy ? 1.0 + 0.25 * this.swingHeavyChargeAlpha : 1.0;
+    const baseDmg = this.swingIsHeavy ? spec.heavyDamage * heavyScale : spec.lightDamage;
     const damage = Math.round(baseDmg * (berserk ? BERSERK_DAMAGE_MULT : 1));
     const knockback =
-      (this.swingIsHeavy ? spec.heavyKnockback : spec.knockback) * (berserk ? 1.55 : 1);
+      (this.swingIsHeavy ? spec.heavyKnockback * heavyScale : spec.knockback) *
+      (berserk ? 1.55 : 1);
     const reach = spec.reach + (berserk ? 0.35 : 0);
 
+    const cosP = Math.cos(this.playerPitch);
+    const lookX = Math.sin(this.playerYaw) * cosP;
+    const lookY = Math.sin(this.playerPitch);
+    const lookZ = Math.cos(this.playerYaw) * cosP;
     const fwdX = Math.sin(this.playerYaw);
     const fwdZ = Math.cos(this.playerYaw);
+    const eyeY = this.playerY + this.getPlayerEyeHeight();
+    const strikeOriginY = this.playerY + (this.isCrouching ? 0.92 : 1.42);
 
-    const candidates: { patron: PatronEntity; dist: number; nx: number; nz: number }[] = [];
+    const candidates: {
+      patron: PatronEntity;
+      dist: number;
+      nx: number;
+      nz: number;
+      zone: DamageZone;
+    }[] = [];
+
     for (const patron of this.patrons) {
       if (patron.state === "downed") continue;
       const dx = patron.x - this.playerX;
@@ -1810,57 +3326,186 @@ export class BrawlSimulation {
       if (dist > reach + patron.radius) continue;
       const nx = dist > 1e-4 ? dx / dist : fwdX;
       const nz = dist > 1e-4 ? dz / dist : fwdZ;
-      const dot = nx * fwdX + nz * fwdZ;
-      if (dot < 0.4 && dist > 0.85) continue;
+      const dotXZ = nx * fwdX + nz * fwdZ;
+      if (dotXZ < 0.4 && dist > 0.85) continue;
+
+      // Pitch-aware 3D attack cone check
+      const bodyLow = patron.y;
+      const bodyHigh =
+        patron.state === "knocked_down"
+          ? patron.y + 0.55 * patron.heightScale
+          : patron.y + 1.85 * patron.heightScale;
+      const clampedTargetY = Math.max(bodyLow, Math.min(bodyHigh, eyeY + lookY * dist));
+      const toY = clampedTargetY - eyeY;
+      const dist3d = Math.hypot(dx, toY, dz) || 1;
+      const dot3d = (dx * lookX + toY * lookY + dz * lookZ) / dist3d;
+      if (dot3d < 0.35 && dist > 0.85) continue;
+
+      const checkY =
+        patron.state === "knocked_down" ? patron.y + 0.35 : patron.y + 1.15 * patron.heightScale;
       if (
         !this.hasClearCombatLine(
           this.playerX,
-          this.playerY + 1.25,
+          this.playerY + (this.isCrouching ? 0.95 : 1.25),
           this.playerZ,
           patron.x,
-          patron.y + 1.15 * patron.heightScale,
+          checkY,
           patron.z,
         )
       ) {
         continue;
       }
-      candidates.push({ patron, dist, nx, nz });
+
+      // Compute impact point along aim ray for positional damage zone
+      const rayT = dist / Math.max(0.25, cosP);
+      const impactX = this.playerX + lookX * rayT;
+      const impactY = strikeOriginY + lookY * rayT;
+      const impactZ = this.playerZ + lookZ * rayT;
+      const zone: DamageZone = this.swingIsUppercut
+        ? "head"
+        : this.classifyHitZoneFromImpact(patron, impactX, impactY, impactZ);
+
+      candidates.push({ patron, dist, nx, nz, zone });
+    }
+
+    // Check destructible props in melee cone
+    let hitDestructibleProp = false;
+    for (const prop of this.destructibleProps) {
+      if (prop.broken) continue;
+      const dx = prop.x - this.playerX;
+      const dz = prop.z - this.playerZ;
+      const dist = Math.hypot(dx, dz);
+      if (dist > reach + prop.radius) continue;
+      if (Math.abs(prop.y - this.playerY) > 1.75) continue;
+      const nx = dist > 1e-4 ? dx / dist : fwdX;
+      const nz = dist > 1e-4 ? dz / dist : fwdZ;
+      if (nx * fwdX + nz * fwdZ < 0.4 && dist > 0.85) continue;
+      this.damageDestructibleProp(prop, damage, true);
+      hitDestructibleProp = true;
     }
 
     if (candidates.length === 0) {
+      // Check solid world wall/furniture impact if no patron or prop was hit
+      if (!hitDestructibleProp) {
+        const wallHit = raycastWallHit(
+          this.playerX,
+          eyeY,
+          this.playerZ,
+          lookX,
+          lookY,
+          lookZ,
+          reach,
+          this.colliders,
+        );
+        if (wallHit.hit) {
+          this.pushEvent({
+            type: "worldImpact",
+            x: wallHit.x,
+            y: wallHit.y,
+            z: wallHit.z,
+            material: colliderImpactMaterial(wallHit.colliderId, this.colliders),
+            weaponId: this.swingWeaponId,
+          });
+          // Shatter fragile glass bottles when smashed against walls/counters
+          if (
+            !berserk &&
+            this.equippedWeapon === "beer-bottle" &&
+            this.swingWeaponId === "beer-bottle"
+          ) {
+            this.consumeEquippedWeaponDurability();
+          }
+        }
+      } else if (
+        !berserk &&
+        this.equippedWeapon !== "fists" &&
+        this.equippedWeapon === this.swingWeaponId &&
+        spec.durability > 0
+      ) {
+        this.consumeEquippedWeaponDurability();
+      }
       return;
     }
 
     candidates.sort((a, b) => a.dist - b.dist);
     const maxHits = Math.min(spec.maxTargets, candidates.length);
     let landedAny = false;
+    let landedKo = false;
+    let landedHeadshot = false;
 
     for (let i = 0; i < maxHits; i += 1) {
       const target = candidates[i];
       if (!target) continue;
       landedAny = true;
 
+      const wasAlive = target.patron.hp > 0;
+      const isGroundFinisher = target.patron.state === "knocked_down";
+      const isUppercut = this.swingIsUppercut;
+
       target.patron.vx += target.nx * knockback;
       target.patron.vz += target.nz * knockback;
-      if (this.swingIsHeavy || berserk || spec.kind === "heavy-blunt") {
+      if (isUppercut) {
+        target.patron.vy = Math.max(target.patron.vy, 5.6);
+        target.patron.grounded = false;
+        target.patron.fallStartY = target.patron.y;
+      } else if (this.swingIsHeavy || berserk || spec.kind === "heavy-blunt") {
         target.patron.vy = Math.max(target.patron.vy, 2.2);
         target.patron.grounded = false;
         target.patron.fallStartY = target.patron.y;
       }
 
-      this.applyDamageToPatron(target.patron, damage, {
+      const finalBaseDamage = isGroundFinisher
+        ? Math.round(damage * GROUND_POUND_DAMAGE_MULT)
+        : damage;
+
+      const heavyStaggerSec = 0.65 + 0.45 * this.swingHeavyChargeAlpha;
+      const staggerSec = this.swingIsHeavy
+        ? berserk
+          ? Math.max(0.85, heavyStaggerSec)
+          : heavyStaggerSec
+        : berserk
+          ? 0.85
+          : 0.32;
+
+      this.applyDamageToPatron(target.patron, finalBaseDamage, {
         byPlayer: true,
         dirX: target.nx,
         dirZ: target.nz,
         sharp: spec.sharp,
-        heavy: this.swingIsHeavy || berserk,
-        staggerSec: this.swingIsHeavy || berserk ? 0.85 : 0.32,
+        heavy: this.swingIsHeavy || berserk || isUppercut,
+        staggerSec,
         weaponId: this.swingWeaponId,
+        forcedZone: target.zone,
+        knockdownOnHit: isUppercut,
+        breaksGuard: this.swingIsHeavy || berserk || isUppercut,
+        canDecapitate: spec.sharp || this.swingIsHeavy || berserk,
+        ignoreZoneMult: isGroundFinisher,
       });
+
+      if (target.zone === "head") {
+        landedHeadshot = true;
+      }
+      if (wasAlive && target.patron.hp <= 0) {
+        landedKo = true;
+        if (isGroundFinisher) {
+          this.showToast("GROUND FINISHER!", "blood", 1.8);
+        }
+      }
     }
 
     if (landedAny) {
+      this.weaponBloodLevel = Math.min(1, this.weaponBloodLevel + (this.swingIsHeavy ? 0.28 : 0.2));
       this.addRage(this.swingIsHeavy ? RAGE_HEAVY_HIT_GAIN : RAGE_HIT_GAIN);
+      this.hitstopTimer = Math.max(
+        this.hitstopTimer,
+        landedKo
+          ? HITSTOP_KO_SEC
+          : this.swingIsHeavy || landedHeadshot || berserk
+            ? HITSTOP_HEAVY_SEC
+            : HITSTOP_LIGHT_SEC,
+      );
+      this.hitConfirmTimer = landedKo ? 0.34 : 0.22;
+      this.hitConfirmKo = landedKo;
+
       if (
         !berserk &&
         this.equippedWeapon !== "fists" &&
@@ -1895,10 +3540,15 @@ export class BrawlSimulation {
       const nextSpec = getWeaponSpec(spec.transformsOnBreak);
       this.equippedWeapon = spec.transformsOnBreak;
       this.weaponDurability = nextSpec.durability;
-      this.showToast(`BOTTLE SHATTERED -> ${nextSpec.name.toUpperCase()}!`, "blood", 2.2);
+      this.weaponAmmo = nextSpec.maxAmmo ?? 0;
+      const prefix =
+        spec.breakMaterial === "glass" ? "BOTTLE SHATTERED" : `${spec.name.toUpperCase()} BROKE`;
+      this.showToast(`${prefix} -> ${nextSpec.name.toUpperCase()}!`, "blood", 2.2);
     } else {
       this.equippedWeapon = "fists";
       this.weaponDurability = 0;
+      this.weaponAmmo = 0;
+      this.weaponBloodLevel = 0;
       this.showToast(`${spec.name.toUpperCase()} BROKE!`, "info", 2.0);
     }
   }
@@ -1907,11 +3557,19 @@ export class BrawlSimulation {
     if (this.berserkTimer <= 0) {
       this.playerStamina = Math.max(0, this.playerStamina - KICK_STAMINA_COST);
     }
+    const isKoKick = this.koKickCooldown <= 0;
+    this.kickIsKoKick = isKoKick;
     this.isBlocking = false;
     this.isChargingAttack = false;
     this.heavyChargeSec = 0;
+    this.lightSwingCanPromoteToCharge = false;
+    this.lightSwingHoldSec = 0;
+    this.pendingLightSwingEvent = false;
     this.kickTimer = KICK_DURATION_SEC;
-    this.kickCooldown = KICK_COOLDOWN_SEC;
+    this.kickCooldown = PUSH_KICK_COOLDOWN_SEC;
+    if (isKoKick) {
+      this.koKickCooldown = KO_KICK_COOLDOWN_SEC;
+    }
     this.kickHitResolved = false;
 
     const fwdX = Math.sin(this.playerYaw);
@@ -1923,6 +3581,7 @@ export class BrawlSimulation {
       z: this.playerZ + fwdZ * 0.8,
       dirX: fwdX,
       dirZ: fwdZ,
+      isKoKick,
     });
 
     if (!this.brawlActive && this.hasConsciousPatronWithin(4.2)) {
@@ -1933,6 +3592,20 @@ export class BrawlSimulation {
   private resolvePlayerKickHit(): void {
     const fwdX = Math.sin(this.playerYaw);
     const fwdZ = Math.cos(this.playerYaw);
+
+    // Kicking destructible props shatters them immediately!
+    for (const prop of this.destructibleProps) {
+      if (prop.broken) continue;
+      const dx = prop.x - this.playerX;
+      const dz = prop.z - this.playerZ;
+      const dist = Math.hypot(dx, dz);
+      if (dist > KICK_REACH + prop.radius || Math.abs(prop.y - this.playerY) > 1.55) continue;
+      const nx = dist > 1e-4 ? dx / dist : fwdX;
+      const nz = dist > 1e-4 ? dz / dist : fwdZ;
+      if (nx * fwdX + nz * fwdZ < 0.45 && dist > 0.85) continue;
+      this.damageDestructibleProp(prop, this.kickIsKoKick ? prop.maxHp : 28, true);
+    }
+
     let bestPatron: PatronEntity | null = null;
     let bestDist = Number.POSITIVE_INFINITY;
     let bestNx = fwdX;
@@ -1975,8 +3648,9 @@ export class BrawlSimulation {
     }
 
     const damage = Math.round(KICK_DAMAGE * (this.berserkTimer > 0 ? BERSERK_DAMAGE_MULT : 1));
-    bestPatron.vx = bestNx * KICK_IMPULSE;
-    bestPatron.vz = bestNz * KICK_IMPULSE;
+    const impulse = this.kickIsKoKick ? KICK_IMPULSE * 1.2 : KICK_IMPULSE;
+    bestPatron.vx = bestNx * impulse;
+    bestPatron.vz = bestNz * impulse;
     bestPatron.vy = KICK_LIFT_VELOCITY;
     bestPatron.fallStartY = bestPatron.y;
     bestPatron.y += 0.35;
@@ -1984,6 +3658,7 @@ export class BrawlSimulation {
     bestPatron.bowlingActive = true;
     bestPatron.bowledHitIds.length = 0;
 
+    const wasAlive = bestPatron.hp > 0;
     this.applyDamageToPatron(bestPatron, damage, {
       byPlayer: true,
       dirX: bestNx,
@@ -1992,8 +3667,19 @@ export class BrawlSimulation {
       heavy: true,
       staggerSec: KICK_STAGGER_SEC,
       weaponId: "fists",
+      forcedZone: "torso",
+      ignoreZoneMult: true,
+      knockdownOnHit: this.kickIsKoKick,
+      breaksGuard: true,
     });
     this.addRage(RAGE_HIT_GAIN);
+    const ko = wasAlive && bestPatron.hp <= 0;
+    this.hitstopTimer = Math.max(
+      this.hitstopTimer,
+      ko ? HITSTOP_KO_SEC : this.kickIsKoKick ? HITSTOP_HEAVY_SEC : HITSTOP_LIGHT_SEC,
+    );
+    this.hitConfirmTimer = ko ? 0.34 : 0.22;
+    this.hitConfirmKo = ko;
   }
 
   tryPickupTargetedWeapon(): boolean {
@@ -2014,33 +3700,76 @@ export class BrawlSimulation {
     this.pickups.splice(pickupIdx, 1);
 
     // Drop old weapon at player's feet if currently holding one
-    if (this.equippedWeapon !== "fists" && this.weaponDurability > 0) {
-      this.spawnDroppedPickup(
-        this.equippedWeapon,
-        this.weaponDurability,
-        this.playerX,
-        this.playerY,
-        this.playerZ,
-        this.playerYaw,
-      );
+    if (this.equippedWeapon !== "fists") {
+      const oldSpec = getWeaponSpec(this.equippedWeapon);
+      if (this.weaponDurability > 0 || oldSpec.durability === 0) {
+        this.spawnDroppedPickup(
+          this.equippedWeapon,
+          this.weaponDurability,
+          this.playerX,
+          this.playerY,
+          this.playerZ,
+          this.playerYaw,
+          this.playerX,
+          this.playerZ,
+          this.weaponAmmo,
+        );
+      }
     }
 
+    const pickedSpec = getWeaponSpec(pickup.weaponId);
     this.equippedWeapon = pickup.weaponId;
     this.weaponDurability = pickup.durability;
+    this.weaponAmmo = pickup.ammo ?? pickedSpec.maxAmmo ?? 0;
+    this.weaponBloodLevel = 0;
     this.targetedPickup = null;
+
+    const isProvocation =
+      pickup.isMooseMachete || Boolean(this.level.provocationPickupIds?.includes(pickup.id));
 
     this.pushEvent({
       type: "weaponPickup",
       weaponId: pickup.weaponId,
-      fromMooseHead: pickup.isMooseMachete,
+      fromMooseHead: isProvocation,
     });
 
     if (pickup.isMooseMachete) {
       this.triggerBrawl("YOU PULLED THE MOOSE MACHETE — BAR BRAWL!");
+    } else if (isProvocation) {
+      this.triggerBrawl(`YOU TOOK THE TROPHY — ${this.level.brawlBadgeLabel}!`);
     } else {
-      const spec = getWeaponSpec(pickup.weaponId);
-      this.showToast(`EQUIPPED ${spec.name.toUpperCase()}`, "info", 1.8);
+      this.showToast(`EQUIPPED ${pickedSpec.name.toUpperCase()}`, "info", 1.8);
     }
+    return true;
+  }
+
+  dropEquippedWeapon(): boolean {
+    if (this.berserkTimer > 0 || this.equippedWeapon === "fists" || this.swingTimer > 0) {
+      return false;
+    }
+    const weaponId = this.equippedWeapon;
+    const durability = this.weaponDurability;
+    const ammo = this.weaponAmmo;
+    const fwdX = Math.sin(this.playerYaw);
+    const fwdZ = Math.cos(this.playerYaw);
+
+    this.equippedWeapon = "fists";
+    this.weaponDurability = 0;
+    this.weaponAmmo = 0;
+    this.weaponBloodLevel = 0;
+
+    this.spawnDroppedPickup(
+      weaponId,
+      durability,
+      this.playerX + fwdX * 0.7,
+      this.playerY,
+      this.playerZ + fwdZ * 0.7,
+      this.playerYaw,
+      this.playerX,
+      this.playerZ,
+      ammo,
+    );
+    this.showToast("DROPPED WEAPON", "info", 1.4);
     return true;
   }
 
@@ -2049,9 +3778,13 @@ export class BrawlSimulation {
       return false;
     }
     const weaponId = this.equippedWeapon;
-    const durability = Math.max(1, this.weaponDurability);
+    const spec = getWeaponSpec(weaponId);
+    const durability = spec.durability === 0 ? 0 : Math.max(1, this.weaponDurability);
+    const ammo = this.weaponAmmo;
     this.equippedWeapon = "fists";
     this.weaponDurability = 0;
+    this.weaponAmmo = 0;
+    this.weaponBloodLevel = 0;
 
     const cosP = Math.cos(this.playerPitch);
     const dirX = Math.sin(this.playerYaw) * cosP;
@@ -2059,13 +3792,14 @@ export class BrawlSimulation {
     const dirZ = Math.cos(this.playerYaw) * cosP;
 
     const startX = this.playerX + dirX * 0.6;
-    const startY = this.playerY + PLAYER_EYE_HEIGHT - 0.15 + dirY * 0.4;
+    const startY = this.playerY + this.getPlayerEyeHeight() - 0.15 + dirY * 0.4;
     const startZ = this.playerZ + dirZ * 0.6;
 
     this.projectiles.push({
       id: `proj-${String(this.nextDynamicId++)}`,
       weaponId,
       durability,
+      ammo,
       x: startX,
       y: startY,
       z: startZ,
@@ -2101,6 +3835,7 @@ export class BrawlSimulation {
     yaw: number,
     originX = x,
     originZ = z,
+    ammo?: number,
   ): void {
     const safePos = resolveMovement(
       originX,
@@ -2112,6 +3847,7 @@ export class BrawlSimulation {
       this.colliders,
       false,
       this.level,
+      this.moveScratch,
     );
     // Clamp probe elevation below mezzanineSupportY when dropping beneath a balcony/catwalk
     // so thrown weapons bouncing off walls never snap up onto the upper deck.
@@ -2120,10 +3856,12 @@ export class BrawlSimulation {
         ? Math.min(y + 0.3, this.level.mezzanineSupportY - 0.05)
         : y + 0.3;
     const floorY = getFloorHeightAt(safePos.x, safePos.z, probeY, this.level);
+    const spec = getWeaponSpec(weaponId);
     this.pickups.push({
       id: `drop-${String(this.nextDynamicId++)}`,
       weaponId,
       durability,
+      ammo: ammo ?? spec.maxAmmo ?? 0,
       x: safePos.x,
       y: floorY,
       z: safePos.z,
@@ -2133,9 +3871,63 @@ export class BrawlSimulation {
     });
   }
 
+  private damageDestructibleProp(
+    prop: DestructiblePropState,
+    damage: number,
+    byPlayer: boolean,
+  ): boolean {
+    if (prop.broken) {
+      return false;
+    }
+    prop.hp = Math.max(0, prop.hp - damage);
+    if (prop.hp > 0) {
+      this.pushEvent({
+        type: "worldImpact",
+        x: prop.x,
+        y: prop.y + 0.6,
+        z: prop.z,
+        material: prop.breakMaterial,
+        weaponId: byPlayer ? this.swingWeaponId : "fists",
+      });
+      return false;
+    }
+
+    prop.broken = true;
+    this.brokenColliderIds.add(prop.id);
+    this.colliders = filterCollidersExcludingBroken(this.level.colliders, this.brokenColliderIds);
+
+    this.pushEvent({
+      type: "propBreak",
+      propId: prop.id,
+      kind: prop.kind,
+      material: prop.breakMaterial,
+      x: prop.x,
+      y: prop.y + 0.5,
+      z: prop.z,
+    });
+
+    const spec = this.level.destructibleProps.find((s) => s.id === prop.id);
+    if (spec?.dropWeaponId) {
+      const dropSpec = getWeaponSpec(spec.dropWeaponId);
+      this.spawnDroppedPickup(
+        spec.dropWeaponId,
+        dropSpec.durability,
+        prop.x,
+        prop.y,
+        prop.z,
+        prop.rotY,
+      );
+    }
+
+    if (byPlayer && !this.brawlActive && this.hasConsciousPatronWithin(6.5)) {
+      this.triggerBrawl();
+    }
+    return true;
+  }
+
   private updatePlayerRegen(dt: number): void {
     // Stamina regeneration
-    if (!this.isBlocking && this.swingTimer <= 0 && this.kickTimer <= 0) {
+    if (!this.isBlocking && !this.isSprinting && this.swingTimer <= 0 && this.kickTimer <= 0) {
       const regen =
         this.berserkTimer > 0 ? PLAYER_STAMINA_REGEN_PER_SEC * 2 : PLAYER_STAMINA_REGEN_PER_SEC;
       this.playerStamina = Math.min(PLAYER_MAX_STAMINA, this.playerStamina + regen * dt);
@@ -2183,7 +3975,7 @@ export class BrawlSimulation {
       const stepDz = nextZ - prevZ;
       const stepDist = Math.hypot(stepDx, stepDy, stepDz);
 
-      // 1. Raycast walls/obstacles first to cap patron sweep distance (prevents wall-bangs)
+      // 1. Raycast walls/obstacles first to cap sweep distance (prevents wall-bangs)
       const wallHit = raycastWallHit(
         prevX,
         prevY,
@@ -2236,6 +4028,65 @@ export class BrawlSimulation {
         }
       }
 
+      // Check destructible props along segment before patron/wall
+      let hitProp: DestructiblePropState | null = null;
+      let bestPropU = hitPatron ? bestU : Number.POSITIVE_INFINITY;
+      for (const prop of this.destructibleProps) {
+        if (prop.broken) continue;
+        const u =
+          segLenSqXZ > 1e-8
+            ? Math.max(
+                0,
+                Math.min(1, ((prop.x - prevX) * segDx + (prop.z - prevZ) * segDz) / segLenSqXZ),
+              )
+            : 0;
+        const cx = prevX + segDx * u;
+        const cy = prevY + segDy * u;
+        const cz = prevZ + segDz * u;
+        const propH = getDestructiblePropHeight(prop.kind);
+        if (
+          Math.hypot(cx - prop.x, cz - prop.z) <= prop.radius + 0.2 &&
+          cy >= prop.y - 0.1 &&
+          cy <= prop.y + propH + 0.15 &&
+          u < bestPropU
+        ) {
+          bestPropU = u;
+          hitProp = prop;
+          hitX = cx;
+          hitY = cy;
+          hitZ = cz;
+        }
+      }
+
+      if (hitProp) {
+        const spec = getWeaponSpec(proj.weaponId);
+        this.damageDestructibleProp(hitProp, spec.throwDamage, proj.fromPlayer);
+        if (spec.fragileOnThrow) {
+          this.pushEvent({
+            type: "weaponBreak",
+            weaponId: proj.weaponId,
+            material: spec.breakMaterial,
+            x: hitX,
+            y: hitY,
+            z: hitZ,
+          });
+        } else {
+          this.spawnDroppedPickup(
+            proj.weaponId,
+            spec.durability === 0 ? 0 : Math.max(1, proj.durability - 1),
+            hitX,
+            hitProp.y,
+            hitZ,
+            proj.yaw,
+            prevX,
+            prevZ,
+            proj.ammo,
+          );
+        }
+        this.projectiles.splice(i, 1);
+        continue;
+      }
+
       if (hitPatron) {
         const spec = getWeaponSpec(proj.weaponId);
         const hLen = Math.hypot(proj.vx, proj.vz) || 1;
@@ -2252,12 +4103,16 @@ export class BrawlSimulation {
           heavy: true,
           staggerSec: 1.2,
           weaponId: proj.weaponId,
+          forcedZone: "torso",
+          ignoreZoneMult: true,
+          breaksGuard: true,
         });
         if (proj.fromPlayer) {
           this.addRage(RAGE_HEAVY_HIT_GAIN);
+          this.hitConfirmTimer = 0.24;
         }
 
-        if (spec.fragileOnThrow || proj.durability <= 1) {
+        if (spec.fragileOnThrow || (spec.durability > 0 && proj.durability <= 1)) {
           this.pushEvent({
             type: "weaponBreak",
             weaponId: proj.weaponId,
@@ -2269,13 +4124,14 @@ export class BrawlSimulation {
         } else {
           this.spawnDroppedPickup(
             proj.weaponId,
-            proj.durability - 1,
+            spec.durability === 0 ? 0 : proj.durability - 1,
             hitPatron.x - nx * 0.5,
             hitPatron.y,
             hitPatron.z - nz * 0.5,
             proj.yaw,
             hitPatron.x,
             hitPatron.z,
+            proj.ammo,
           );
         }
         this.projectiles.splice(i, 1);
@@ -2313,6 +4169,7 @@ export class BrawlSimulation {
             proj.yaw,
             prevX,
             prevZ,
+            proj.ammo,
           );
         }
         this.projectiles.splice(i, 1);
@@ -2326,7 +4183,7 @@ export class BrawlSimulation {
   }
 
   // ============================================================================
-  // Patron Free-For-All AI, Bowling Knockback & Fall Damage
+  // Patron Free-For-All AI, Seek Weapon, Boss Phases, Bowling & Fall Damage
   // ============================================================================
 
   private updatePatrons(dt: number): void {
@@ -2344,11 +4201,25 @@ export class BrawlSimulation {
       if (this.mode !== "playing") {
         break;
       }
+      const meta = this.patronMeta[patron.index];
+
       if (patron.hitFlashTimer > 0) {
         patron.hitFlashTimer = Math.max(0, patron.hitFlashTimer - dt);
         if (patron.hitFlashTimer === 0 && patron.state !== "downed") {
           patron.face = this.brawlActive ? "angry" : "calm";
         }
+      }
+
+      // Decay player aggro over LAST_HIT_BY_PLAYER_DECAY_SEC when timer was set by combat
+      if (patron.lastHitByPlayerTimer > 0) {
+        patron.lastHitByPlayerTimer = Math.max(0, patron.lastHitByPlayerTimer - dt);
+        if (patron.lastHitByPlayerTimer === 0) {
+          patron.lastHitByPlayer = false;
+        }
+      }
+
+      if (meta && meta.blockCooldown > 0) {
+        meta.blockCooldown = Math.max(0, meta.blockCooldown - enemyDt);
       }
 
       if (patron.state === "downed") {
@@ -2371,6 +4242,18 @@ export class BrawlSimulation {
         continue;
       }
 
+      // Knocked-down state (sprawled on floor, vulnerable to Ground-Pound Finishers, bowls while sliding)
+      if (patron.state === "knocked_down") {
+        patron.knockdownTimer = Math.max(0, patron.knockdownTimer - enemyDt);
+        this.integratePatronPhysics(patron, dt, true);
+        if (patron.knockdownTimer <= 0 && patron.grounded) {
+          patron.state = "chase";
+          patron.bowlingActive = false;
+          patron.attackCooldown = Math.max(patron.attackCooldown, 0.45);
+        }
+        continue;
+      }
+
       // Staggered state (cannot attack; may be bowling into bystanders)
       if (patron.state === "staggered") {
         patron.stateTimer -= enemyDt;
@@ -2378,6 +4261,19 @@ export class BrawlSimulation {
         if (patron.stateTimer <= 0) {
           patron.state = "chase";
           patron.bowlingActive = false;
+        }
+        continue;
+      }
+
+      // Enemy blocking guard state
+      if (patron.state === "blocking") {
+        this.facePatronTowardTarget(patron, enemyDt * 9);
+        patron.stateTimer -= enemyDt;
+        patron.vx *= Math.max(0, 1 - 8 * dt);
+        patron.vz *= Math.max(0, 1 - 8 * dt);
+        this.integratePatronPhysics(patron, dt, false);
+        if (patron.stateTimer <= 0) {
+          patron.state = "chase";
         }
         continue;
       }
@@ -2403,6 +4299,57 @@ export class BrawlSimulation {
         continue;
       }
 
+      // Active `seek_weapon` AI state: move purposefully to a nearby ground weapon!
+      if (patron.state === "seek_weapon") {
+        patron.stateTimer -= enemyDt;
+        const targetPickup = meta?.seekPickupId
+          ? this.pickups.find((p) => !p.collected && p.id === meta.seekPickupId)
+          : undefined;
+        const distToPlayer = Math.hypot(this.playerX - patron.x, this.playerZ - patron.z);
+        if (
+          !targetPickup ||
+          patron.weaponId !== "fists" ||
+          patron.stateTimer <= 0 ||
+          distToPlayer < 1.85
+        ) {
+          if (meta) meta.seekPickupId = null;
+          patron.state = "chase";
+        } else {
+          const pdx = targetPickup.x - patron.x;
+          const pdz = targetPickup.z - patron.z;
+          const pDist = Math.hypot(pdx, pdz);
+          if (pDist <= 1.5 && Math.abs(targetPickup.y - patron.y) <= 1.35) {
+            const idx = this.pickups.indexOf(targetPickup);
+            if (idx >= 0) {
+              targetPickup.collected = true;
+              this.pickups.splice(idx, 1);
+              const wSpec = getWeaponSpec(targetPickup.weaponId);
+              patron.weaponId = targetPickup.weaponId;
+              patron.weaponDurability = targetPickup.durability;
+              patron.weaponAmmo = targetPickup.ammo ?? wSpec.maxAmmo ?? 0;
+            }
+            if (meta) meta.seekPickupId = null;
+            patron.state = "chase";
+          } else {
+            const arch = PATRON_ARCHETYPES[patron.archetype];
+            const navGoal = this.level.resolveNavGoal(
+              patron.x,
+              patron.y,
+              patron.z,
+              targetPickup.x,
+              targetPickup.y,
+              targetPickup.z,
+              this.navGoalScratch,
+            );
+            const gx = navGoal ? navGoal.x : targetPickup.x;
+            const gz = navGoal ? navGoal.z : targetPickup.z;
+            this.steerPatronToward(patron, gx, gz, arch.moveSpeed * 1.05, enemyDt);
+            this.integratePatronPhysics(patron, dt, false);
+            continue;
+          }
+        }
+      }
+
       // Target selection (Player + Free-for-all rival patrons)
       const targetPos = this.selectPatronTarget(patron);
       if (!targetPos) {
@@ -2410,19 +4357,54 @@ export class BrawlSimulation {
         continue;
       }
 
-      // Optional weapon scavenging for unarmed non-boss patrons
+      // Try scavenging nearby weapon or transitioning to `seek_weapon`
       if (patron.weaponId === "fists" && patron.archetype !== "boss") {
-        this.tryPatronScavengeWeapon(patron);
+        if (this.tryPatronScavengeOrSeekWeapon(patron)) {
+          this.integratePatronPhysics(patron, dt, false);
+          continue;
+        }
       }
 
       const arch = PATRON_ARCHETYPES[patron.archetype];
+      const isBoss = patron.archetype === "boss";
+      const bossProfile = this.level.bossProfile;
+      const bossPhase2 = isBoss && patron.bossPhase === 2;
+      const moveSpeed = isBoss
+        ? bossProfile.moveSpeed * (bossPhase2 ? bossProfile.phase2SpeedMult : 1)
+        : arch.moveSpeed;
       const weaponSpec = getWeaponSpec(patron.weaponId);
-      const effectiveRange = Math.max(arch.attackRange, weaponSpec.reach * 0.9);
+      const hasLoadedGun = weaponSpec.kind === "firearm" && patron.weaponAmmo > 0;
+      const baseAttackRange = isBoss
+        ? bossProfile.attackRange + (bossPhase2 && bossProfile.style === "biker-cleave" ? 0.35 : 0)
+        : arch.attackRange;
+      const effectiveRange = Math.max(baseAttackRange, weaponSpec.reach * 0.9);
+      const rangedMaxDist = hasLoadedGun ? Math.min(13.5, weaponSpec.firearmRange ?? 13.5) : 0;
 
       const dx = targetPos.x - patron.x;
       const dz = targetPos.z - patron.z;
       const dy = targetPos.y - patron.y;
       const distXZ = Math.hypot(dx, dz);
+
+      // Tougher archetypes can raise a brief guard when player charges/swings close in front of them
+      if (
+        meta &&
+        meta.blockCooldown <= 0 &&
+        patron.targetKind === "player" &&
+        distXZ <= 2.6 &&
+        Math.abs(dy) <= 1.2 &&
+        (patron.archetype === "bruiser" ||
+          patron.archetype === "biker" ||
+          patron.archetype === "guard" ||
+          isBoss) &&
+        (this.isChargingAttack || (this.swingTimer > 0 && !this.swingHitResolved))
+      ) {
+        meta.blockCooldown = isBoss ? 3.2 : 4.2;
+        patron.state = "blocking";
+        patron.stateTimer = 0.65;
+        patron.yaw = Math.atan2(dx, dz);
+        this.integratePatronPhysics(patron, dt, false);
+        continue;
+      }
 
       // Level-specific floor-change & mezzanine/catwalk stair navigation
       const navGoal = this.level.resolveNavGoal(
@@ -2432,6 +4414,7 @@ export class BrawlSimulation {
         targetPos.x,
         targetPos.y,
         targetPos.z,
+        this.navGoalScratch,
       );
       const goalX = navGoal ? navGoal.x : targetPos.x;
       const goalZ = navGoal ? navGoal.z : targetPos.z;
@@ -2440,7 +4423,30 @@ export class BrawlSimulation {
       const gdz = goalZ - patron.z;
       const gDist = Math.hypot(gdx, gdz);
 
-      // Can attack? (requires unobstructed chest-height sightline so patrons never strike through walls)
+      // Ranged firearm attack (e.g., Prison catwalk guards with pistols)
+      if (
+        hasLoadedGun &&
+        distXZ <= rangedMaxDist &&
+        distXZ > effectiveRange &&
+        patron.attackCooldown <= 0 &&
+        this.hasClearCombatLine(
+          patron.x,
+          patron.y + 1.35,
+          patron.z,
+          targetPos.x,
+          targetPos.y + 1.25,
+          targetPos.z,
+        )
+      ) {
+        patron.state = "windup";
+        patron.stateTimer = 0.55;
+        patron.yaw = Math.atan2(dx, dz);
+        if (meta) meta.isRangedWindup = true;
+        this.integratePatronPhysics(patron, dt, false);
+        continue;
+      }
+
+      // Can melee attack? (requires unobstructed chest-height sightline so patrons never strike through walls)
       if (
         distXZ <= effectiveRange &&
         Math.abs(dy) <= 1.5 &&
@@ -2456,14 +4462,16 @@ export class BrawlSimulation {
       ) {
         const canWindup =
           patron.targetKind !== "player" ||
-          patron.archetype === "boss" ||
+          isBoss ||
           closePlayerWindups < MAX_SIMULTANEOUS_CLOSE_ATTACKERS;
 
         if (canWindup) {
           patron.state = "windup";
-          patron.stateTimer = arch.windupSec;
+          const windupBase = isBoss ? bossProfile.windupSec : arch.windupSec;
+          patron.stateTimer = bossPhase2 ? windupBase * 0.84 : windupBase;
           patron.yaw = Math.atan2(dx, dz);
-          if (patron.targetKind === "player" && patron.archetype !== "boss") {
+          if (meta) meta.isRangedWindup = false;
+          if (patron.targetKind === "player" && !isBoss) {
             closePlayerWindups += 1;
           }
           this.integratePatronPhysics(patron, dt, false);
@@ -2474,57 +4482,98 @@ export class BrawlSimulation {
         const strafeSign = patron.index % 2 === 0 ? 1 : -1;
         const perpX = (-dz / (distXZ || 1)) * strafeSign;
         const perpZ = (dx / (distXZ || 1)) * strafeSign;
-        patron.vx += (perpX * arch.moveSpeed * 0.55 - patron.vx) * Math.min(1, enemyDt * 6);
-        patron.vz += (perpZ * arch.moveSpeed * 0.55 - patron.vz) * Math.min(1, enemyDt * 6);
+        patron.vx += (perpX * moveSpeed * 0.55 - patron.vx) * Math.min(1, enemyDt * 6);
+        patron.vz += (perpZ * moveSpeed * 0.55 - patron.vz) * Math.min(1, enemyDt * 6);
         patron.yaw = lerpAngle(patron.yaw, Math.atan2(dx, dz), enemyDt * 8);
         patron.walkPhase += enemyDt * 4.0;
         this.integratePatronPhysics(patron, dt, false);
         continue;
       }
 
-      // Move toward goal with soft separation from other patrons
+      // Move toward goal with soft separation & stuck-AI recovery
       if (gDist > 0.15) {
-        let dirX = gdx / gDist;
-        let dirZ = gdz / gDist;
+        this.steerPatronToward(patron, goalX, goalZ, moveSpeed, enemyDt);
 
-        for (const other of this.patrons) {
-          if (other === patron || other.state === "downed") continue;
-          if (Math.abs(other.y - patron.y) > 1.2) continue;
-          const ox = patron.x - other.x;
-          const oz = patron.z - other.z;
-          const oDist = Math.hypot(ox, oz);
-          const minSep = patron.radius + other.radius + 0.18;
-          if (oDist > 1e-4 && oDist < minSep) {
-            const push = (minSep - oDist) / minSep;
-            dirX += (ox / oDist) * push * 1.4;
-            dirZ += (oz / oDist) * push * 1.4;
+        if (meta && gDist > 1.2) {
+          const movedSinceCheck = Math.hypot(
+            patron.x - meta.lastProgressX,
+            patron.z - meta.lastProgressZ,
+          );
+          if (movedSinceCheck < 0.12) {
+            meta.stuckTimer += enemyDt;
+            if (meta.stuckTimer >= 1.4) {
+              meta.stuckTimer = 0;
+              const sideSign = (patron.index + Math.floor(this.elapsedSec)) % 2 === 0 ? 1 : -1;
+              const perpX = (-gdz / gDist) * sideSign;
+              const perpZ = (gdx / gDist) * sideSign;
+              patron.vx = perpX * moveSpeed * 1.15;
+              patron.vz = perpZ * moveSpeed * 1.15;
+            }
+          } else {
+            meta.stuckTimer = 0;
+            meta.lastProgressX = patron.x;
+            meta.lastProgressZ = patron.z;
           }
         }
-
-        const dirLen = Math.hypot(dirX, dirZ) || 1;
-        dirX /= dirLen;
-        dirZ /= dirLen;
-
-        const targetVx = dirX * arch.moveSpeed;
-        const targetVz = dirZ * arch.moveSpeed;
-        patron.vx += (targetVx - patron.vx) * Math.min(1, enemyDt * 7);
-        patron.vz += (targetVz - patron.vz) * Math.min(1, enemyDt * 7);
-        patron.yaw = lerpAngle(patron.yaw, Math.atan2(dirX, dirZ), enemyDt * 9);
-        patron.walkPhase += enemyDt * arch.moveSpeed * 2.1;
       }
 
       this.integratePatronPhysics(patron, dt, false);
     }
   }
 
+  private steerPatronToward(
+    patron: PatronEntity,
+    goalX: number,
+    goalZ: number,
+    moveSpeed: number,
+    enemyDt: number,
+  ): void {
+    const gdx = goalX - patron.x;
+    const gdz = goalZ - patron.z;
+    const gDist = Math.hypot(gdx, gdz);
+    if (gDist <= 1e-4) return;
+
+    let dirX = gdx / gDist;
+    let dirZ = gdz / gDist;
+
+    for (const other of this.patrons) {
+      if (other === patron || other.state === "downed") continue;
+      if (Math.abs(other.y - patron.y) > 1.2) continue;
+      const ox = patron.x - other.x;
+      const oz = patron.z - other.z;
+      const oDist = Math.hypot(ox, oz);
+      const minSep = patron.radius + other.radius + 0.18;
+      if (oDist > 1e-4 && oDist < minSep) {
+        const push = (minSep - oDist) / minSep;
+        dirX += (ox / oDist) * push * 1.4;
+        dirZ += (oz / oDist) * push * 1.4;
+      }
+    }
+
+    const dirLen = Math.hypot(dirX, dirZ) || 1;
+    dirX /= dirLen;
+    dirZ /= dirLen;
+
+    const targetVx = dirX * moveSpeed;
+    const targetVz = dirZ * moveSpeed;
+    patron.vx += (targetVx - patron.vx) * Math.min(1, enemyDt * 7);
+    patron.vz += (targetVz - patron.vz) * Math.min(1, enemyDt * 7);
+    patron.yaw = lerpAngle(patron.yaw, Math.atan2(dirX, dirZ), enemyDt * 9);
+    patron.walkPhase += enemyDt * moveSpeed * 2.1;
+  }
+
   private selectPatronTarget(
     patron: PatronEntity,
   ): { readonly x: number; readonly y: number; readonly z: number } | null {
+    const out = this.patronTargetScratch;
     // Boss always hunts the player
     if (patron.archetype === "boss") {
       patron.targetKind = "player";
       patron.targetId = null;
-      return { x: this.playerX, y: this.playerY, z: this.playerZ };
+      out.x = this.playerX;
+      out.y = this.playerY;
+      out.z = this.playerZ;
+      return out;
     }
 
     const playerDist = Math.hypot(this.playerX - patron.x, this.playerZ - patron.z);
@@ -2547,6 +4596,7 @@ export class BrawlSimulation {
     for (const other of this.patrons) {
       if (other === patron || other.state === "downed") continue;
       if (other.archetype === "boss" && !this.bossActive) continue;
+      if (this.patronMeta[other.index]?.holdingBackroom) continue;
       // Prison Guard faction AI: guards NEVER target fellow guards
       if (isGuard && other.faction === "guard") continue;
       const dist = Math.hypot(other.x - patron.x, other.z - patron.z);
@@ -2569,19 +4619,25 @@ export class BrawlSimulation {
     if (bestRival && (prefersRival || bestRivalScore < weightedPlayerDist)) {
       patron.targetKind = "patron";
       patron.targetId = bestRival.id;
-      return { x: bestRival.x, y: bestRival.y, z: bestRival.z };
+      out.x = bestRival.x;
+      out.y = bestRival.y;
+      out.z = bestRival.z;
+      return out;
     }
 
     patron.targetKind = "player";
     patron.targetId = null;
-    return { x: this.playerX, y: this.playerY, z: this.playerZ };
+    out.x = this.playerX;
+    out.y = this.playerY;
+    out.z = this.playerZ;
+    return out;
   }
 
   private facePatronTowardTarget(patron: PatronEntity, alpha: number): void {
     let tx = this.playerX;
     let tz = this.playerZ;
     if (patron.targetKind === "patron" && patron.targetId) {
-      const rival = this.patrons.find((p) => p.id === patron.targetId && p.state !== "downed");
+      const rival = this.findLivePatronById(patron.targetId);
       if (rival) {
         tx = rival.x;
         tz = rival.z;
@@ -2590,16 +4646,21 @@ export class BrawlSimulation {
     patron.yaw = lerpAngle(patron.yaw, Math.atan2(tx - patron.x, tz - patron.z), alpha);
   }
 
-  private tryPatronScavengeWeapon(patron: PatronEntity): void {
+  private tryPatronScavengeOrSeekWeapon(patron: PatronEntity): boolean {
     const arch = PATRON_ARCHETYPES[patron.archetype];
-    if (arch.weaponScavengeChance <= 0) return;
+    if (arch.weaponScavengeChance <= 0) return false;
+    const meta = this.patronMeta[patron.index];
+
+    let bestSeekPickup: WorldPickupEntity | null = null;
+    let bestSeekDist = 6.5;
 
     for (let i = 0; i < this.pickups.length; i += 1) {
       const pickup = this.pickups[i];
       if (!pickup || pickup.collected || pickup.isMooseMachete) continue;
+      if (this.level.provocationPickupIds?.includes(pickup.id)) continue;
       if (Math.abs(pickup.y - patron.y) > 1.35) continue;
       const dist = Math.hypot(pickup.x - patron.x, pickup.z - patron.z);
-      if (dist > 2.2) continue;
+      if (dist > 6.5) continue;
       if (
         !this.hasClearCombatLine(
           patron.x,
@@ -2613,38 +4674,162 @@ export class BrawlSimulation {
         continue;
       }
 
-      const deterministicRoll = ((patron.index * 37 + i * 19) % 100) / 100;
-      if (deterministicRoll <= arch.weaponScavengeChance) {
-        pickup.collected = true;
-        this.pickups.splice(i, 1);
-        patron.weaponId = pickup.weaponId;
-        patron.weaponDurability = pickup.durability;
-        return;
+      // Immediate pickup if already within arm's reach
+      if (dist <= 2.2) {
+        const deterministicRoll = ((patron.index * 37 + i * 19) % 100) / 100;
+        if (deterministicRoll <= arch.weaponScavengeChance) {
+          pickup.collected = true;
+          this.pickups.splice(i, 1);
+          const wSpec = getWeaponSpec(pickup.weaponId);
+          patron.weaponId = pickup.weaponId;
+          patron.weaponDurability = pickup.durability;
+          patron.weaponAmmo = pickup.ammo ?? wSpec.maxAmmo ?? 0;
+          return false;
+        }
+      } else if (dist < bestSeekDist) {
+        bestSeekDist = dist;
+        bestSeekPickup = pickup;
       }
     }
+
+    // Enter active `seek_weapon` state when a weapon is nearby and player isn't right on top of them
+    if (bestSeekPickup && meta && !patron.lastHitByPlayer) {
+      const playerDist = Math.hypot(this.playerX - patron.x, this.playerZ - patron.z);
+      const roll = ((patron.index * 41) % 100) / 100;
+      if (playerDist > 2.8 && roll <= arch.weaponScavengeChance) {
+        patron.state = "seek_weapon";
+        patron.stateTimer = 4.0;
+        meta.seekPickupId = bestSeekPickup.id;
+        return true;
+      }
+    }
+    return false;
   }
 
   private executePatronAttack(patron: PatronEntity): void {
     const arch = PATRON_ARCHETYPES[patron.archetype];
+    const isBoss = patron.archetype === "boss";
+    const bossProfile = this.level.bossProfile;
+    const bossPhase2 = isBoss && patron.bossPhase === 2;
     const weaponSpec = getWeaponSpec(patron.weaponId);
-    const dmg =
-      patron.weaponId === "fists"
-        ? arch.attackDamage
-        : Math.max(arch.attackDamage, Math.round(weaponSpec.lightDamage * 0.65));
-    const reach = Math.max(arch.attackRange, weaponSpec.reach * 0.9) + 0.45;
+    const meta = this.patronMeta[patron.index];
 
-    patron.swingDuration = 0.34;
+    // Ranged gunshot execution for firearm-armed guards/patrons
+    if (meta?.isRangedWindup && isFirearmId(patron.weaponId) && patron.weaponAmmo > 0) {
+      meta.isRangedWindup = false;
+      patron.weaponAmmo = Math.max(0, patron.weaponAmmo - 1);
+      patron.swingDuration = 0.24;
+      patron.swingTimer = patron.swingDuration;
+      patron.state = "recover";
+      patron.stateTimer = 0.28;
+      patron.attackCooldown = 0.72;
+
+      let tx = this.playerX;
+      let ty = this.playerY + 1.15;
+      let tz = this.playerZ;
+      let rivalTarget: PatronEntity | null = null;
+      if (patron.targetKind === "patron" && patron.targetId) {
+        rivalTarget = this.findLivePatronById(patron.targetId);
+        if (rivalTarget) {
+          tx = rivalTarget.x;
+          ty = rivalTarget.y + 1.15 * rivalTarget.heightScale;
+          tz = rivalTarget.z;
+        }
+      }
+
+      const muzzleY = patron.y + 1.38 * patron.heightScale;
+      const dx = tx - patron.x;
+      const dy = ty - muzzleY;
+      const dz = tz - patron.z;
+      const dist = Math.hypot(dx, dy, dz) || 1;
+      const dirX = dx / dist;
+      const dirY = dy / dist;
+      const dirZ = dz / dist;
+
+      this.pushEvent({
+        type: "gunshot",
+        weaponId: patron.weaponId,
+        x: patron.x + dirX * 0.5,
+        y: muzzleY,
+        z: patron.z + dirZ * 0.5,
+        dirX,
+        dirY,
+        dirZ,
+        byPlayer: false,
+      });
+
+      const shotDmg = patron.weaponId === "shotgun" ? 26 : 16;
+      if (
+        dist <= (weaponSpec.firearmRange ?? 16) &&
+        this.hasClearCombatLine(patron.x, muzzleY, patron.z, tx, ty, tz)
+      ) {
+        if (rivalTarget) {
+          if (!(patron.faction === "guard" && rivalTarget.faction === "guard")) {
+            const hLen = Math.hypot(dx, dz) || 1;
+            this.applyDamageToPatron(rivalTarget, shotDmg, {
+              byPlayer: false,
+              dirX: dx / hLen,
+              dirZ: dz / hLen,
+              sharp: false,
+              heavy: true,
+              staggerSec: 0.45,
+              weaponId: patron.weaponId,
+            });
+          }
+        } else if (patron.targetKind === "player") {
+          this.applyEnemyStrikeToPlayer(patron, shotDmg, true);
+        }
+      }
+      return;
+    }
+
+    const baseAttackDmg = isBoss
+      ? Math.round(bossProfile.attackDamage * (bossPhase2 ? bossProfile.phase2DamageMult : 1))
+      : arch.attackDamage;
+    const dmg =
+      patron.weaponId === "fists" || isBoss
+        ? baseAttackDmg
+        : Math.max(baseAttackDmg, Math.round(weaponSpec.lightDamage * 0.65));
+
+    const baseRange = isBoss
+      ? bossProfile.attackRange + (bossPhase2 && bossProfile.style === "biker-cleave" ? 0.35 : 0)
+      : arch.attackRange;
+    const reach = Math.max(baseRange, weaponSpec.reach * 0.9) + 0.45;
+
+    // Boss Phase 2 signature forward lunge
+    if (bossPhase2) {
+      const lungeSpeed =
+        bossProfile.style === "dragon-flurry"
+          ? 4.6
+          : bossProfile.style === "iron-juggernaut"
+            ? 4.0
+            : 2.8;
+      patron.vx += Math.sin(patron.yaw) * lungeSpeed;
+      patron.vz += Math.cos(patron.yaw) * lungeSpeed;
+    }
+
+    patron.swingDuration = bossPhase2 && bossProfile.style === "dragon-flurry" ? 0.26 : 0.34;
     patron.swingTimer = patron.swingDuration;
     patron.state = "recover";
-    patron.stateTimer = arch.recoverSec;
-    patron.attackCooldown = arch.recoverSec + 0.28;
+    const baseRecover = isBoss ? bossProfile.recoverSec : arch.recoverSec;
+    patron.stateTimer = bossPhase2
+      ? baseRecover * (bossProfile.style === "dragon-flurry" ? 0.72 : 0.85)
+      : baseRecover;
+    patron.attackCooldown = patron.stateTimer + (bossPhase2 ? 0.18 : 0.28);
+
+    const patronFwdX = Math.sin(patron.yaw);
+    const patronFwdZ = Math.cos(patron.yaw);
 
     if (patron.targetKind === "player") {
-      const dist = Math.hypot(this.playerX - patron.x, this.playerZ - patron.z);
+      const dx = this.playerX - patron.x;
+      const dz = this.playerZ - patron.z;
+      const dist = Math.hypot(dx, dz);
       const dy = Math.abs(this.playerY - patron.y);
+      const enemyFacingDot = dist > 1e-4 ? (dx * patronFwdX + dz * patronFwdZ) / dist : 1;
       if (
         dist <= reach &&
         dy <= 1.65 &&
+        (dist <= 0.85 || enemyFacingDot >= FRONT_BLOCK_MIN_DOT) &&
         this.hasClearCombatLine(
           patron.x,
           patron.y + 1.2,
@@ -2662,20 +4847,22 @@ export class BrawlSimulation {
     }
 
     if (patron.targetKind === "patron" && patron.targetId) {
-      const rival = this.patrons.find((p) => p.id === patron.targetId && p.state !== "downed");
+      const rival = this.findLivePatronById(patron.targetId);
       if (!rival) return;
       // Defensive guard against guard-on-guard friendly fire
       if (patron.faction === "guard" && rival.faction === "guard") return;
       const dx = rival.x - patron.x;
       const dz = rival.z - patron.z;
       const dist = Math.hypot(dx, dz);
+      const enemyFacingDot = dist > 1e-4 ? (dx * patronFwdX + dz * patronFwdZ) / dist : 1;
       if (
         dist <= reach &&
         Math.abs(rival.y - patron.y) <= 1.6 &&
+        (dist <= 0.85 || enemyFacingDot >= FRONT_BLOCK_MIN_DOT) &&
         this.hasClearCombatLine(patron.x, patron.y + 1.2, patron.z, rival.x, rival.y + 1.2, rival.z)
       ) {
-        const nx = dist > 1e-4 ? dx / dist : Math.sin(patron.yaw);
-        const nz = dist > 1e-4 ? dz / dist : Math.cos(patron.yaw);
+        const nx = dist > 1e-4 ? dx / dist : patronFwdX;
+        const nz = dist > 1e-4 ? dz / dist : patronFwdZ;
         rival.vx += nx * 2.4;
         rival.vz += nz * 2.4;
         this.applyDamageToPatron(rival, dmg, {
@@ -2717,18 +4904,33 @@ export class BrawlSimulation {
       const nextSpec = getWeaponSpec(spec.transformsOnBreak);
       patron.weaponId = spec.transformsOnBreak;
       patron.weaponDurability = nextSpec.durability;
+      patron.weaponAmmo = nextSpec.maxAmmo ?? 0;
     } else {
       patron.weaponId = "fists";
       patron.weaponDurability = 0;
+      patron.weaponAmmo = 0;
     }
   }
 
-  private applyEnemyStrikeToPlayer(attacker: PatronEntity, rawDamage: number): boolean {
+  private applyEnemyStrikeToPlayer(
+    attacker: PatronEntity,
+    rawDamage: number,
+    isRanged = false,
+  ): boolean {
     if (this.mode !== "playing") {
       return false;
     }
-    // 1. Timed Parry!
-    if (this.parryWindowTimer > 0) {
+
+    const dx = attacker.x - this.playerX;
+    const dz = attacker.z - this.playerZ;
+    const dist = Math.hypot(dx, dz);
+    const fwdX = Math.sin(this.playerYaw);
+    const fwdZ = Math.cos(this.playerYaw);
+    const facingDot = dist > 1e-4 ? (dx * fwdX + dz * fwdZ) / dist : 1;
+    const inFrontArc = dist < 0.25 || facingDot >= FRONT_BLOCK_MIN_DOT;
+
+    // 1. Timed Parry (melee strikes in frontal arc only — never deflect distant gunshots!)
+    if (!isRanged && this.parryWindowTimer > 0 && inFrontArc && this.guardBreakTimer <= 0) {
       this.parryWindowTimer = 0;
       this.parryFlashTimer = 0.36;
       this.parryCount += 1;
@@ -2738,13 +4940,12 @@ export class BrawlSimulation {
 
       attacker.state = "staggered";
       attacker.stateTimer = PARRY_STAGGER_SEC;
+      attacker.poiseHits = 0;
       attacker.hitFlashTimer = 0.16;
       attacker.face = "wince";
-      const dx = attacker.x - this.playerX;
-      const dz = attacker.z - this.playerZ;
-      const dist = Math.hypot(dx, dz) || 1;
-      attacker.vx = (dx / dist) * 3.8;
-      attacker.vz = (dz / dist) * 3.8;
+      const normDist = dist || 1;
+      attacker.vx = (dx / normDist) * 3.8;
+      attacker.vz = (dz / normDist) * 3.8;
 
       this.showToast("TIMED PARRY!", "power", 1.8);
       this.pushEvent({
@@ -2757,20 +4958,32 @@ export class BrawlSimulation {
       return false;
     }
 
-    // 2. Active Block
-    const blocked = this.isBlocking && this.playerStamina > 0;
+    // 2. Active Block (frontal arc only!)
+    const blocked =
+      this.isBlocking && this.playerStamina > 0 && inFrontArc && this.guardBreakTimer <= 0;
     const finalDamage = blocked
       ? Math.max(1, Math.round(rawDamage * (1 - BLOCK_DAMAGE_REDUCTION)))
       : rawDamage;
 
     if (blocked) {
       this.playerStamina = Math.max(0, this.playerStamina - BLOCK_STAMINA_COST);
+      if (this.playerStamina <= 0) {
+        this.isBlocking = false;
+        this.guardBreakTimer = GUARD_BREAK_STAGGER_SEC;
+        this.showToast("GUARD BROKEN!", "alert", 1.8);
+        this.pushEvent({
+          type: "guardBreak",
+          x: this.playerX,
+          y: this.playerY + 1.2,
+          z: this.playerZ,
+        });
+      }
     }
 
     this.playerHp = Math.max(0, this.playerHp - finalDamage);
     this.timeSincePlayerHurt = 0;
     this.damageFlashTimer = blocked ? 0.16 : 0.38;
-    const angleToAttacker = Math.atan2(attacker.x - this.playerX, attacker.z - this.playerZ);
+    const angleToAttacker = Math.atan2(dx, dz);
     this.lastDamageAngle = wrapAngle(angleToAttacker - this.playerYaw);
     this.addRage(blocked ? Math.round(RAGE_HURT_GAIN * 0.5) : RAGE_HURT_GAIN);
 
@@ -2790,7 +5003,10 @@ export class BrawlSimulation {
 
   private integratePatronPhysics(patron: PatronEntity, dt: number, checkBowling: boolean): void {
     const prevY = patron.y;
-    const damping = patron.state === "staggered" || patron.state === "downed" ? 3.2 : 6.5;
+    const damping =
+      patron.state === "staggered" || patron.state === "knocked_down" || patron.state === "downed"
+        ? 3.2
+        : 6.5;
 
     // Integrate vertical velocity first so kicked/launched patrons can clear railings smoothly
     patron.vy -= GRAVITY * dt;
@@ -2808,17 +5024,162 @@ export class BrawlSimulation {
       this.colliders,
       patron.bowlingActive,
       this.level,
+      this.moveScratch,
     );
-    patron.x = resolved.x;
-    patron.z = resolved.z;
+    const resolvedHitWall = resolved.hitWall;
+    const resolvedNormalX = resolved.hitNormalX;
+    const resolvedNormalZ = resolved.hitNormalZ;
 
-    if (resolved.hitWall) {
+    // Intact destructible prop collision (flying/bowled patrons shatter props instead of bouncing!)
+    let px = resolved.x;
+    let pz = resolved.z;
+    let propHitWall = false;
+    let propNormalX = 0;
+    let propNormalZ = 0;
+    const hSpeedBefore = Math.hypot(patron.vx, patron.vz);
+    if (checkBowling && patron.bowlingActive && hSpeedBefore >= 2.2) {
+      for (const prop of this.destructibleProps) {
+        if (prop.broken) continue;
+        if (Math.abs(prop.y - patron.y) > 1.3) continue;
+        if (Math.hypot(prop.x - px, prop.z - pz) <= patron.radius + prop.radius + 0.14) {
+          this.damageDestructibleProp(prop, prop.maxHp, patron.lastHitByPlayer);
+        }
+      }
+    } else if (patron.state !== "downed") {
+      const propRes = resolveDestructiblePropSeparation(
+        px,
+        patron.y,
+        pz,
+        patron.radius,
+        this.destructibleProps,
+        this.propMoveScratch,
+      );
+      px = propRes.x;
+      pz = propRes.z;
+      propHitWall = propRes.hitWall;
+      propNormalX = propRes.hitNormalX;
+      propNormalZ = propRes.hitNormalZ;
+
+      // Chasing brawlers who get wedged against a breakable chair/glass partition smash right through it
+      const meta = this.patronMeta[patron.index];
+      if (
+        propHitWall &&
+        meta &&
+        meta.stuckTimer >= 0.6 &&
+        (patron.state === "chase" || patron.state === "seek_weapon")
+      ) {
+        for (const prop of this.destructibleProps) {
+          if (prop.broken) continue;
+          if (Math.abs(prop.y - patron.y) > 1.4) continue;
+          if (Math.hypot(prop.x - px, prop.z - pz) <= patron.radius + prop.radius + 0.28) {
+            this.damageDestructibleProp(prop, prop.maxHp, false);
+          }
+        }
+      }
+    }
+
+    patron.x = px;
+    patron.z = pz;
+
+    // Anti-softlock OOB clamp (only when truly outside building envelope, never in doorway threshold)
+    if (!isPointInLayoutBounds(patron.x, patron.z, -0.5, this.level)) {
+      const clamped = resolveMovement(
+        patron.homeX,
+        patron.y,
+        patron.homeZ,
+        patron.radius,
+        patron.x,
+        patron.z,
+        this.colliders,
+        false,
+        this.level,
+        this.moveScratch,
+      );
+      patron.x = clamped.x;
+      patron.z = clamped.z;
+    }
+
+    const hitAnyObstacle = resolvedHitWall || propHitWall;
+    const obsNormalX = resolvedHitWall ? resolvedNormalX : propNormalX;
+    const obsNormalZ = resolvedHitWall ? resolvedNormalZ : propNormalZ;
+
+    if (hitAnyObstacle) {
       const isChasing = patron.state === "chase" || patron.state === "seek_weapon";
-      const nLen = Math.hypot(resolved.hitNormalX, resolved.hitNormalZ);
-      if (isChasing && nLen > 0.5) {
+      const nLen = Math.hypot(obsNormalX, obsNormalZ);
+      if (
+        checkBowling &&
+        patron.bowlingActive &&
+        resolved.hitWall &&
+        hSpeedBefore >= WALL_SLAM_MIN_SPEED &&
+        patron.state !== "downed"
+      ) {
+        const impactDirX = patron.vx / hSpeedBefore;
+        const impactDirZ = patron.vz / hSpeedBefore;
+        const speedAlpha = Math.max(0, Math.min(1, (hSpeedBefore - WALL_SLAM_MIN_SPEED) / 5.0));
+        const slamDamage = Math.round(
+          WALL_SLAM_MIN_DAMAGE + (WALL_SLAM_MAX_DAMAGE - WALL_SLAM_MIN_DAMAGE) * speedAlpha,
+        );
+        const impactY = Math.max(0.3, patron.y + 0.95 * patron.heightScale);
+        const wallRay = raycastWallHit(
+          patron.x,
+          impactY,
+          patron.z,
+          impactDirX,
+          0,
+          impactDirZ,
+          patron.radius + 0.65,
+          this.colliders,
+        );
+        const impactMaterial = wallRay.hit
+          ? colliderImpactMaterial(wallRay.colliderId, this.colliders)
+          : "wood";
+
+        patron.bowlingActive = false;
+        patron.vx *= 0.25;
+        patron.vz *= 0.25;
+
+        this.pushEvent({
+          type: "worldImpact",
+          x: patron.x + impactDirX * patron.radius,
+          y: impactY,
+          z: patron.z + impactDirZ * patron.radius,
+          material: impactMaterial,
+          weaponId: "fists",
+        });
+
+        if (nLen > 0.5) {
+          const nx = obsNormalX / nLen;
+          const nz = obsNormalZ / nLen;
+          this.bloodSplatterCount += 2;
+          this.pushEvent({
+            type: "bloodSplatter",
+            x: patron.x - nx * Math.max(0.05, patron.radius - 0.02),
+            y: impactY,
+            z: patron.z - nz * Math.max(0.05, patron.radius - 0.02),
+            normalX: nx,
+            normalY: 0,
+            normalZ: nz,
+            scale: 0.42,
+            count: 2,
+          });
+        }
+
+        this.applyDamageToPatron(patron, slamDamage, {
+          byPlayer: patron.lastHitByPlayer,
+          dirX: impactDirX,
+          dirZ: impactDirZ,
+          sharp: false,
+          heavy: true,
+          staggerSec: 1.0,
+          weaponId: "fists",
+          forcedZone: "torso",
+          ignoreZoneMult: true,
+          breaksGuard: true,
+        });
+      } else if (isChasing && nLen > 0.5) {
         // Smooth tangential obstacle slide so chasing patrons walk around tables/furniture instead of deadlocking head-on
-        const nx = resolved.hitNormalX / nLen;
-        const nz = resolved.hitNormalZ / nLen;
+        const nx = obsNormalX / nLen;
+        const nz = obsNormalZ / nLen;
         const tx = -nz;
         const tz = nx;
         const tDot = patron.vx * tx + patron.vz * tz;
@@ -2857,6 +5218,8 @@ export class BrawlSimulation {
           heavy: true,
           staggerSec: 0.9,
           weaponId: "fists",
+          forcedZone: "torso",
+          ignoreZoneMult: true,
         });
       }
     } else if (
@@ -2878,7 +5241,7 @@ export class BrawlSimulation {
       patron.grounded = false;
     }
 
-    // Bowling knockback: flying patron slams into other patrons!
+    // Chain bowling knockback: flying patron slams into other patrons!
     if (checkBowling && patron.bowlingActive) {
       const hSpeed = Math.hypot(patron.vx, patron.vz);
       if (hSpeed < 2.2) {
@@ -2893,11 +5256,15 @@ export class BrawlSimulation {
           const dist = Math.hypot(other.x - patron.x, other.z - patron.z);
           if (dist <= patron.radius + other.radius + 0.16) {
             patron.bowledHitIds.push(other.id);
-            other.vx = dirX * 5.0;
-            other.vz = dirZ * 5.0;
+            other.vx = dirX * 5.2;
+            other.vz = dirZ * 5.2;
             other.vy = Math.max(other.vy, 2.0);
             other.grounded = false;
             other.fallStartY = other.y;
+            // Chain bowling: secondary patron can also bowl a third!
+            other.bowlingActive = true;
+            other.bowledHitIds.length = 0;
+            other.bowledHitIds.push(patron.id);
             this.applyDamageToPatron(other, KICK_BOWL_DAMAGE, {
               byPlayer: true,
               dirX,
@@ -2906,6 +5273,9 @@ export class BrawlSimulation {
               heavy: true,
               staggerSec: KICK_BOWL_STAGGER_SEC,
               weaponId: "fists",
+              forcedZone: "torso",
+              ignoreZoneMult: true,
+              breaksGuard: true,
             });
           }
         }
@@ -2915,7 +5285,7 @@ export class BrawlSimulation {
 
   private applyDamageToPatron(
     patron: PatronEntity,
-    damage: number,
+    rawDamage: number,
     opts: {
       readonly byPlayer: boolean;
       readonly dirX: number;
@@ -2924,6 +5294,11 @@ export class BrawlSimulation {
       readonly heavy: boolean;
       readonly staggerSec: number;
       readonly weaponId: WeaponId;
+      readonly forcedZone?: DamageZone;
+      readonly ignoreZoneMult?: boolean;
+      readonly knockdownOnHit?: boolean;
+      readonly breaksGuard?: boolean;
+      readonly canDecapitate?: boolean;
     },
   ): void {
     if (patron.state === "downed") {
@@ -2936,7 +5311,55 @@ export class BrawlSimulation {
     if (patron.archetype === "boss" && !this.bossActive) {
       this.activateBoss();
     }
+    const meta = this.patronMeta[patron.index];
+    if (meta?.holdingBackroom) {
+      this.releaseBackroomGuards();
+    }
 
+    // Check enemy frontal blocking
+    let damage = rawDamage;
+    let enemyBlockedLight = false;
+    if (patron.state === "blocking") {
+      const patronFwdX = Math.sin(patron.yaw);
+      const patronFwdZ = Math.cos(patron.yaw);
+      // Attack coming from the front means incoming dir is opposite patron's facing
+      const fromFrontDot = -(opts.dirX * patronFwdX + opts.dirZ * patronFwdZ);
+      if (fromFrontDot >= FRONT_BLOCK_MIN_DOT) {
+        if (opts.breaksGuard || opts.heavy) {
+          patron.state = "staggered";
+          patron.stateTimer = GUARD_BREAK_STAGGER_SEC;
+          this.pushEvent({
+            type: "guardBreak",
+            x: patron.x,
+            y: patron.y + 1.25 * patron.heightScale,
+            z: patron.z,
+          });
+        } else {
+          enemyBlockedLight = true;
+          damage = Math.max(1, Math.round(rawDamage * 0.35));
+        }
+      }
+    }
+
+    // Resolve hit zone
+    const zone: DamageZone =
+      opts.forcedZone ??
+      NPC_DAMAGE_ZONES[this.totalHitsResolved % NPC_DAMAGE_ZONES.length] ??
+      "torso";
+    this.totalHitsResolved += 1;
+
+    // Apply positional damage multiplier
+    const weaponSpec = getWeaponSpec(opts.weaponId);
+    if (!opts.ignoreZoneMult && !enemyBlockedLight) {
+      const zoneMult =
+        zone === "head"
+          ? (weaponSpec.headshotMult ?? HIT_ZONE_MULTIPLIERS.head)
+          : HIT_ZONE_MULTIPLIERS[zone];
+      damage = Math.max(1, Math.round(damage * zoneMult));
+    }
+
+    const headshot = zone === "head";
+    patron.zoneHits[zone] += 1;
     patron.hp = Math.max(0, patron.hp - damage);
     patron.hitFlashTimer = 0.12;
     patron.face = "wince";
@@ -2944,24 +5367,144 @@ export class BrawlSimulation {
     patron.lastHitDirZ = opts.dirZ;
     if (opts.byPlayer) {
       patron.lastHitByPlayer = true;
+      patron.lastHitByPlayerTimer = LAST_HIT_BY_PLAYER_DECAY_SEC;
     }
 
-    // Progressive damage zone tracking for voxel blood staining
-    const zoneIndex =
-      opts.heavy || (opts.byPlayer && this.playerPitch > 0.08)
-        ? 0
-        : this.totalHitsResolved % DAMAGE_ZONES.length;
-    const zone: DamageZone = DAMAGE_ZONES[zoneIndex] ?? "torso";
-    patron.zoneHits[zone] += 1;
-    this.totalHitsResolved += 1;
+    const hitY =
+      patron.y + (zone === "head" ? 1.55 : zone === "legs" ? 0.52 : 1.15) * patron.heightScale;
+
+    // Positional voxel gore carving & dismemberment!
+    let decapitated = false;
+    const isBoss = patron.archetype === "boss";
+
+    if (zone === "head" && !enemyBlockedLight) {
+      if (
+        opts.heavy ||
+        opts.sharp ||
+        opts.weaponId === "shotgun" ||
+        patron.zoneHits.head >= 2 ||
+        damage >= 30
+      ) {
+        patron.jawCarved = true;
+      }
+      const canDecap =
+        !patron.severedHead &&
+        (Boolean(opts.canDecapitate) || opts.sharp || opts.weaponId === "shotgun") &&
+        (isBoss
+          ? patron.hp <= 0
+          : patron.hp <= 0 ||
+            ((opts.sharp || opts.weaponId === "shotgun") && opts.heavy && damage >= 65));
+      if (canDecap) {
+        patron.severedHead = true;
+        patron.hp = 0;
+        decapitated = true;
+        this.pushEvent({
+          type: "dismember",
+          targetId: patron.id,
+          limb: "head",
+          x: patron.x,
+          y: patron.y + 1.62 * patron.heightScale,
+          z: patron.z,
+          dirX: opts.dirX,
+          dirZ: opts.dirZ,
+          skinHex: patron.palette.skinHex,
+          shirtHex: patron.palette.shirtHex,
+          hairHex: patron.palette.hairHex,
+        });
+      }
+    } else if (zone === "torso" && !enemyBlockedLight) {
+      if (
+        patron.zoneHits.torso >= 2 ||
+        ((opts.heavy || opts.sharp || opts.weaponId === "shotgun") && damage >= 34)
+      ) {
+        patron.torsoCarved = true;
+      }
+    } else if ((zone === "leftArm" || zone === "rightArm") && !enemyBlockedLight) {
+      // Disarm on arm hit (weapon-holding right arm, or heavy/repeated arm strikes)
+      const shouldDisarm =
+        patron.weaponId !== "fists" &&
+        (!isBoss || patron.zoneHits[zone] >= 2) &&
+        (zone === "rightArm" || opts.heavy || opts.sharp);
+      if (shouldDisarm) {
+        this.dropPatronWeapon(patron, opts.dirX, opts.dirZ);
+      }
+
+      // Limb severing with sharp / shotgun strikes
+      const shouldSeverArm =
+        (opts.sharp || opts.weaponId === "shotgun") &&
+        (opts.heavy || patron.zoneHits[zone] >= 2 || damage >= 32);
+      if (shouldSeverArm) {
+        if (zone === "leftArm" && !patron.severedLeftArm) {
+          patron.severedLeftArm = true;
+          this.pushEvent({
+            type: "dismember",
+            targetId: patron.id,
+            limb: "leftArm",
+            x: patron.x,
+            y: hitY,
+            z: patron.z,
+            dirX: opts.dirX,
+            dirZ: opts.dirZ,
+            skinHex: patron.palette.skinHex,
+            shirtHex: patron.palette.shirtHex,
+            hairHex: patron.palette.hairHex,
+          });
+        } else if (zone === "rightArm" && !patron.severedRightArm) {
+          patron.severedRightArm = true;
+          this.dropPatronWeapon(patron, opts.dirX, opts.dirZ);
+          this.pushEvent({
+            type: "dismember",
+            targetId: patron.id,
+            limb: "rightArm",
+            x: patron.x,
+            y: hitY,
+            z: patron.z,
+            dirX: opts.dirX,
+            dirZ: opts.dirZ,
+            skinHex: patron.palette.skinHex,
+            shirtHex: patron.palette.shirtHex,
+            hairHex: patron.palette.hairHex,
+          });
+        }
+        // Anti-softlock crippled bleedout if both arms severed on non-boss
+        if (!isBoss && patron.severedLeftArm && patron.severedRightArm) {
+          patron.hp = 0;
+        }
+      }
+    }
 
     patron.bloodLevel = Math.min(
       1,
       Math.max(patron.bloodLevel, 1 - patron.hp / patron.maxHp + 0.15),
     );
 
-    const hitY = patron.y + (zone === "head" ? 1.55 : 1.15) * patron.heightScale;
     const ko = patron.hp <= 0;
+
+    // Boss Phase 2 transition check
+    if (
+      isBoss &&
+      !ko &&
+      patron.bossPhase === 1 &&
+      patron.hp / patron.maxHp <= this.level.bossProfile.phase2HpRatio
+    ) {
+      patron.bossPhase = 2;
+      const style = this.level.bossProfile.style;
+      const phaseToast =
+        style === "biker-cleave"
+          ? `${this.level.bossName.toUpperCase()} ENRAGED — WIDE CLEAVES!`
+          : style === "dragon-flurry"
+            ? `${this.level.bossName.toUpperCase()} PHASE 2 — KATANA FLURRY!`
+            : `${this.level.bossName.toUpperCase()} UNSTOPPABLE — JUGGERNAUT RUSH!`;
+      this.showToast(phaseToast, "alert", 3.2);
+      this.pushEvent({
+        type: "bossPhaseChange",
+        bossId: patron.id,
+        phase: 2,
+        x: patron.x,
+        y: patron.y,
+        z: patron.z,
+      });
+    }
 
     if (ko) {
       patron.state = "downed";
@@ -2969,26 +5512,45 @@ export class BrawlSimulation {
       patron.koProgress = 0;
       patron.bloodLevel = 1;
       patron.bowlingActive = false;
+      patron.knockdownTimer = 0;
+      patron.knockoutFallStyle = (
+        zone === "head"
+          ? 2
+          : zone === "leftArm" || zone === "rightArm"
+            ? 1
+            : (patron.index + this.totalHitsResolved) % 3
+      ) as 0 | 1 | 2;
 
-      // Drop held weapon on KO (including Boss Katana, Iron Jaw's Machete, and The Pimp's Gold Cane!)
-      if (patron.weaponId !== "fists") {
-        const dropDur = Math.max(1, patron.weaponDurability);
-        this.spawnDroppedPickup(
-          patron.weaponId,
-          dropDur,
-          patron.x + opts.dirX * 0.4,
-          patron.y,
-          patron.z + opts.dirZ * 0.4,
-          patron.yaw,
-          patron.x,
-          patron.z,
-        );
-        patron.weaponId = "fists";
-        patron.weaponDurability = 0;
+      this.dropPatronWeapon(patron, opts.dirX, opts.dirZ);
+    } else if (!enemyBlockedLight) {
+      const legKnockdown =
+        zone === "legs" && (opts.heavy || opts.weaponId === "shotgun" || patron.zoneHits.legs >= 2);
+      const wantsKnockdown = Boolean(opts.knockdownOnHit) || legKnockdown;
+
+      if (isBoss) {
+        // Boss poise & super-armor
+        const bossProfile = this.level.bossProfile;
+        patron.poiseHits += opts.heavy || opts.breaksGuard ? 2 : 1;
+        if (patron.poiseHits >= bossProfile.poiseHitsToStagger) {
+          patron.poiseHits = 0;
+          if (wantsKnockdown && bossProfile.style !== "iron-juggernaut") {
+            patron.state = "knocked_down";
+            patron.knockdownTimer = KNOCKDOWN_DURATION_SEC * 0.7;
+          } else {
+            patron.state = "staggered";
+            patron.stateTimer = Math.max(patron.stateTimer, Math.max(0.75, opts.staggerSec));
+          }
+        }
+      } else if (wantsKnockdown) {
+        patron.state = "knocked_down";
+        patron.knockdownTimer = KNOCKDOWN_DURATION_SEC;
+      } else if (opts.staggerSec > 0 || zone === "legs") {
+        const effectiveStagger = zone === "legs" ? Math.max(opts.staggerSec, 0.7) : opts.staggerSec;
+        if (patron.state !== "knocked_down") {
+          patron.state = "staggered";
+          patron.stateTimer = Math.max(patron.stateTimer, effectiveStagger);
+        }
       }
-    } else if (opts.staggerSec > 0) {
-      patron.state = "staggered";
-      patron.stateTimer = Math.max(patron.stateTimer, opts.staggerSec);
     }
 
     // Score, combo & healing for player hits/KOs
@@ -3007,7 +5569,7 @@ export class BrawlSimulation {
           this.weaponKoCount += 1;
           this.score += SCORE_WEAPON_KO_BONUS;
         }
-        if (patron.archetype === "boss") {
+        if (isBoss) {
           this.score += SCORE_BOSS_KO_BONUS;
           this.showToast(
             `${this.level.bossName.toUpperCase()} KNOCKED OUT! GRAB THE ${this.level.bossWeaponLabel}!`,
@@ -3034,6 +5596,7 @@ export class BrawlSimulation {
       sharp: opts.sharp,
       heavy: opts.heavy,
       ko,
+      headshot,
       byPlayer: opts.byPlayer,
       weaponId: opts.weaponId,
     });
@@ -3124,8 +5687,32 @@ export class BrawlSimulation {
         y: patron.y,
         z: patron.z,
         byPlayer: opts.byPlayer,
+        decapitated,
       });
     }
+  }
+
+  private dropPatronWeapon(patron: PatronEntity, dirX: number, dirZ: number): void {
+    if (patron.weaponId === "fists") {
+      return;
+    }
+    const spec = getWeaponSpec(patron.weaponId);
+    const dropDur = spec.durability === 0 ? 0 : Math.max(1, patron.weaponDurability);
+    const dropAmmo = patron.weaponAmmo;
+    this.spawnDroppedPickup(
+      patron.weaponId,
+      dropDur,
+      patron.x + dirX * 0.4,
+      patron.y,
+      patron.z + dirZ * 0.4,
+      patron.yaw,
+      patron.x,
+      patron.z,
+      dropAmmo,
+    );
+    patron.weaponId = "fists";
+    patron.weaponDurability = 0;
+    patron.weaponAmmo = 0;
   }
 
   private addRage(amount: number): void {
@@ -3151,6 +5738,17 @@ export class BrawlSimulation {
       this.setVictory();
       return;
     }
+
+    // Release backroom guards when breached or remaining drops to <= 40%
+    if (
+      this.brawlActive &&
+      (remaining <= Math.ceil(this.patrons.length * 0.4) ||
+        (this.playerZ > this.level.backroomBossEnterZ &&
+          isInBackroom(this.playerX, this.playerZ, this.level)))
+    ) {
+      this.releaseBackroomGuards();
+    }
+
     if (
       !this.bossActive &&
       ((this.playerZ > this.level.backroomBossEnterZ &&
@@ -3166,7 +5764,7 @@ export class BrawlSimulation {
     const lookX = Math.sin(this.playerYaw) * cosP;
     const lookY = Math.sin(this.playerPitch);
     const lookZ = Math.cos(this.playerYaw) * cosP;
-    const eyeY = this.playerY + PLAYER_EYE_HEIGHT;
+    const eyeY = this.playerY + this.getPlayerEyeHeight();
 
     // 1. Find best aimed weapon pickup within PICKUP_RANGE
     let bestPickup: WorldPickupEntity | null = null;
@@ -3204,35 +5802,52 @@ export class BrawlSimulation {
 
     if (bestPickup) {
       const spec = getWeaponSpec(bestPickup.weaponId);
-      this.targetedPickup = {
-        id: bestPickup.id,
-        weaponId: bestPickup.weaponId,
-        name: spec.name,
-        isMooseMachete: bestPickup.isMooseMachete,
-        distance: bestDist,
-      };
+      const out = this.targetedPickupScratch;
+      out.id = bestPickup.id;
+      out.weaponId = bestPickup.weaponId;
+      out.name = spec.name;
+      out.isMooseMachete = bestPickup.isMooseMachete;
+      out.distance = bestDist;
+      this.targetedPickup = out;
     } else {
       this.targetedPickup = null;
     }
 
-    // 2. Check whether any conscious patron is within melee strike range
+    // 2. Check whether any conscious patron is within melee/firearm strike range & track late-stage locator
     const activeWeapon: WeaponId = this.berserkTimer > 0 ? "fists" : this.equippedWeapon;
-    const reach = getWeaponSpec(activeWeapon).reach + (this.berserkTimer > 0 ? 0.35 : 0);
+    const activeSpec = getWeaponSpec(activeWeapon);
+    const hasLoadedGun =
+      activeSpec.kind === "firearm" && this.weaponAmmo > 0 && this.berserkTimer <= 0;
+    const reach = hasLoadedGun
+      ? (activeSpec.firearmRange ?? 18)
+      : activeSpec.reach + (this.berserkTimer > 0 ? 0.35 : 0);
     const fwdX = Math.sin(this.playerYaw);
     const fwdZ = Math.cos(this.playerYaw);
     let inRange = false;
+    let remainingCount = 0;
+    let nearestDist = Number.POSITIVE_INFINITY;
+    let nearestAngle: number | null = null;
 
     for (const patron of this.patrons) {
       if (patron.state === "downed") continue;
+      remainingCount += 1;
       const dx = patron.x - this.playerX;
       const dz = patron.z - this.playerZ;
       const dy = Math.abs(patron.y - this.playerY);
-      if (dy > 1.75) continue;
       const dist = Math.hypot(dx, dz);
+
+      if (dist < nearestDist) {
+        nearestDist = dist;
+        nearestAngle = wrapAngle(Math.atan2(dx, dz) - this.playerYaw);
+      }
+
+      if (inRange) continue;
+      if (!hasLoadedGun && dy > 1.75) continue;
       if (dist > reach + patron.radius) continue;
       const dot = dist > 1e-4 ? (dx * fwdX + dz * fwdZ) / dist : 1;
+      const minDot = hasLoadedGun ? 0.92 : 0.45;
       if (
-        (dot >= 0.45 || dist <= 0.85) &&
+        (dot >= minDot || dist <= 0.85) &&
         this.hasClearCombatLine(
           this.playerX,
           this.playerY + 1.25,
@@ -3243,10 +5858,12 @@ export class BrawlSimulation {
         )
       ) {
         inRange = true;
-        break;
       }
     }
+
     this.enemyInStrikeRange = inRange;
+    this.nearestEnemyAngle =
+      remainingCount > 0 && remainingCount <= LATE_STAGE_LOCATOR_THRESHOLD ? nearestAngle : null;
   }
 
   /** Helper for unit tests / debug to verify mezzanine/catwalk height directly if needed. */

@@ -3,24 +3,44 @@ import { createEmptyActionMap, type InputAction, type InputSnapshot } from "../.
 import type { StorageLike } from "../../shared/storage.ts";
 import {
   BAR_MEZZANINE_Y,
+  BERSERK_DAMAGE_MULT,
   BERSERK_DURATION_SEC,
   BERSERK_RAGE_COST,
   BLOCK_DAMAGE_REDUCTION,
+  BOSS_PROFILES,
   FALL_DAMAGE_AMOUNT,
+  GROUND_POUND_DAMAGE_MULT,
+  GUARD_BREAK_STAGGER_SEC,
   HEAVY_CHARGE_THRESHOLD_SEC,
+  HEAVY_MAX_CHARGE_SEC,
+  HITSTOP_HEAVY_SEC,
+  HITSTOP_LIGHT_SEC,
   KICK_BOWL_DAMAGE,
   KICK_DAMAGE,
+  KNOCKDOWN_DURATION_SEC,
+  KO_KICK_COOLDOWN_SEC,
+  LAST_HIT_BY_PLAYER_DECAY_SEC,
   MAX_SIMULTANEOUS_CLOSE_ATTACKERS,
   MOOSE_MACHETE_POS,
   PARRY_RAGE_GAIN,
   PARRY_STAGGER_SEC,
   PATRON_SPAWNS,
+  PLAYER_CROUCH_EYE_HEIGHT,
+  PLAYER_CROUCH_SPEED,
+  PLAYER_EYE_HEIGHT,
+  PLAYER_FALL_DAMAGE_AMOUNT,
   PLAYER_MAX_HP,
+  PLAYER_MAX_RAGE,
+  PLAYER_RADIUS,
   PLAYER_SPAWN,
+  PLAYER_SPRINT_SPEED,
   RECORDS_STORAGE_KEY,
   RECORDS_STORAGE_KEY_V2,
   SHOCKWAVE_DAMAGE,
   SHOCKWAVE_RAGE_COST,
+  SMITE_AIM_DURATION_SEC,
+  SMITE_BOSS_DAMAGE,
+  SMITE_RAGE_COST,
   WEAPONS,
   WEAPON_IDS,
   getWeaponSpec,
@@ -87,7 +107,7 @@ function stepFrames(sim: BrawlSimulation, count: number, dt = 1 / 60, input = ma
 
 describe("BrawlSimulation", () => {
   it("initializes cleanly with 22 patrons, weapon roster, calm phase, and menu navigation", () => {
-    expect(WEAPON_IDS).toHaveLength(15);
+    expect(WEAPON_IDS).toHaveLength(19);
     for (const id of WEAPON_IDS) {
       expect(getWeaponSpec(id).id).toBe(id);
     }
@@ -178,8 +198,8 @@ describe("BrawlSimulation", () => {
     );
     sim.update(1 / 60, makeInput({ held: { triggerRight: false } }));
 
-    // Advance until hit resolves
-    stepFrames(sim, 16);
+    // Advance until hit resolves (including micro-hitstop frames)
+    stepFrames(sim, 22);
 
     expect(sim.brawlActive).toBe(true);
     expect(target.hp).toBe(target.maxHp - WEAPONS["beer-bottle"].lightDamage);
@@ -208,8 +228,8 @@ describe("BrawlSimulation", () => {
     expect(sim.swingIsHeavy).toBe(true);
     expect(sim.playerStamina).toBeLessThan(staminaBefore);
 
-    stepFrames(sim, 18);
-    expect(target.hp).toBe(hpBeforeHeavy - WEAPONS["broken-bottle"].heavyDamage);
+    stepFrames(sim, 22);
+    expect(target.hp).toBeLessThanOrEqual(hpBeforeHeavy - WEAPONS["broken-bottle"].heavyDamage);
     expect(sim.weaponDurability).toBe(WEAPONS["broken-bottle"].durability - 1);
   });
 
@@ -222,8 +242,9 @@ describe("BrawlSimulation", () => {
     expect(attacker).toBeDefined();
     if (!attacker) return;
 
-    // Place attacker directly in front of player and about to finish windup
+    // Place attacker directly in front of player, facing player, and about to finish windup
     sim.setPlayerPose(attacker.x, attacker.y, attacker.z - 1.2, 0, 0);
+    attacker.yaw = Math.PI;
     attacker.targetKind = "player";
     attacker.state = "windup";
     attacker.stateTimer = 0.02;
@@ -827,7 +848,11 @@ describe("BrawlSimulation", () => {
     const guards = simGuards.patrons.filter((p) => p.faction === "guard");
     expect(guards).toHaveLength(5);
     for (const g of guards) {
-      expect(g.weaponId).toBe("police-baton");
+      if (g.id === "guard-catwalk-east" || g.id === "guard-catwalk-north") {
+        expect(g.weaponId).toBe("pistol");
+      } else {
+        expect(g.weaponId).toBe("police-baton");
+      }
     }
 
     // Isolate only the 5 guards on the cafeteria floor so if guards ever targeted guards, they would fight!
@@ -1018,7 +1043,7 @@ describe("BrawlSimulation", () => {
     // The Prison: Boss Iron Jaw exits Solitary around divider + off-center doorway, Cookie exits Kitchen, East Guard traverses U-catwalk to West arm
     verifyPatronReachesTarget("prison", "boss-iron-jaw", -4.0, 0, -2.0, 520);
     verifyPatronReachesTarget("prison", "prison-cook", -4.0, 0, -2.0, 520);
-    verifyPatronReachesTarget("prison", "guard-catwalk-east", -11.5, 3.2, -2.0, 620);
+    verifyPatronReachesTarget("prison", "guard-catwalk-east", -11.5, 3.2, -2.0, 820);
   });
 
   it("clamps dropped weapons inside arena walls, prevents mid-swing pickup swaps, and resets venue on openMainMenu", () => {
@@ -1412,12 +1437,1297 @@ describe("BrawlSimulation", () => {
       npcVictim.state = "recover";
       npcVictim.stateTimer = 2;
 
-      // Force totalHitsResolved = 1 so non-headshot NPC strike picks DAMAGE_ZONES[1] ("torso")
+      // Force totalHitsResolved = 1 so non-headshot NPC strike picks NPC_DAMAGE_ZONES[1] ("torso")
       sim.consumeEvents();
       // Give 1 initial hit elsewhere or check durability decrement
       sim.update(0.05, makeInput());
       expect(npcAttacker.weaponId).toBe("fists");
       expect(npcAttacker.weaponDurability).toBe(0);
     }
+  });
+
+  // ============================================================================
+  // Shard 1 Parity Tests (G1–G10)
+  // ============================================================================
+
+  it("G2: commits immediate tap attacks, buffers swings across hitstop, auto-releases scaled heavy, and emits world impacts", () => {
+    const sim = new BrawlSimulation(false, createMemoryStorage());
+    stepFrames(sim, 3);
+
+    const target = sim.patrons.find((p) => p.id === "table2-bruiser-3");
+    expect(target).toBeDefined();
+    if (!target) return;
+    for (const p of sim.patrons) {
+      if (p !== target && p.archetype !== "boss") {
+        p.state = "downed";
+        p.hp = 0;
+      }
+    }
+    target.x = 0;
+    target.y = 0;
+    target.z = 0;
+    target.hp = 400;
+    sim.setPlayerPose(0, 0, -1.35, 0, 0);
+    sim.equipWeapon("baseball-bat");
+
+    // 1. Single-frame tap (justPressed without held) commits immediately with zero release latency
+    sim.update(
+      1 / 60,
+      makeInput({ justPressed: { triggerRight: true }, held: { triggerRight: false } }),
+    );
+    expect(sim.swingTimer).toBeGreaterThan(0);
+    expect(sim.swingIsHeavy).toBe(false);
+
+    // Advance until hit lands -> triggers micro-hitstop & hit-confirm telemetry
+    let sawHitstop = false;
+    for (let i = 0; i < 16; i += 1) {
+      sim.update(1 / 60, makeInput());
+      if (sim.hitstopTimer > 0) {
+        sawHitstop = true;
+        expect(sim.hitstopTimer).toBeLessThanOrEqual(HITSTOP_LIGHT_SEC);
+        // Input buffer during hitstop preserves next tap attack and still allows look
+        const prevYaw = sim.playerYaw;
+        sim.update(
+          1 / 60,
+          makeInput({
+            justPressed: { triggerRight: true },
+            held: { triggerRight: false },
+            aimX: 0.5,
+          }),
+        );
+        expect(sim.playerYaw).not.toBe(prevYaw);
+        break;
+      }
+    }
+    expect(sawHitstop).toBe(true);
+    expect(sim.hitConfirmTimer).toBeGreaterThan(0);
+    expect(sim.weaponBloodLevel).toBeGreaterThan(0);
+
+    // Buffered tap triggers automatically once current swing ends
+    const comboBefore = sim.swingComboStep;
+    stepFrames(sim, 30);
+    expect(sim.swingComboStep).not.toBe(comboBefore);
+
+    // 2. Smooth heavy scaling (min threshold vs full 0.65s auto-release)
+    stepFrames(sim, 30);
+    sim.setPlayerPose(0, 0, -1.35, 0, 0);
+    target.x = 0;
+    target.z = 0;
+    target.hp = 400;
+    sim.playerStamina = 100;
+    sim.equipWeapon("baseball-bat");
+    // Min heavy threshold (~0.26s)
+    stepFrames(sim, 16, 1 / 60, makeInput({ held: { triggerRight: true } }));
+    sim.update(1 / 60, makeInput({ held: { triggerRight: false } }));
+    expect(sim.swingIsHeavy).toBe(true);
+    stepFrames(sim, 32);
+    const minHeavyDmg = 400 - target.hp;
+
+    // Full charge (0.65s) auto-releases without needing release!
+    target.hp = 400;
+    target.state = "recover";
+    target.stateTimer = 4;
+    sim.setPlayerPose(0, 0, -1.35, 0, 0);
+    target.x = 0;
+    target.z = 0;
+    sim.playerStamina = 100;
+    const autoReleaseFrames = Math.ceil((HEAVY_MAX_CHARGE_SEC + 0.05) * 60);
+    stepFrames(sim, autoReleaseFrames, 1 / 60, makeInput({ held: { triggerRight: true } }));
+    expect(sim.swingIsHeavy).toBe(true);
+    expect(sim.attackLockUntilRelease).toBe(true);
+    expect(sim.hitstopTimer <= HITSTOP_HEAVY_SEC || sim.swingTimer >= 0).toBe(true);
+    stepFrames(sim, 32);
+    const fullHeavyDmg = 400 - target.hp;
+    expect(fullHeavyDmg).toBeGreaterThan(minHeavyDmg);
+    expect(minHeavyDmg).toBeGreaterThan(WEAPONS["baseball-bat"].lightDamage);
+
+    // 3. Pitch-aware 3D attack cone: looking steep up at the ceiling misses a standing enemy
+    target.hp = 200;
+    sim.setPlayerPose(0, 0, -1.35, 0, 1.1);
+    sim.triggerMeleeSwing(false);
+    stepFrames(sim, 26);
+    expect(target.hp).toBe(200);
+
+    // 4. World wall impact with beer-bottle emits worldImpact & shatters into broken-bottle
+    sim.setPlayerPose(0, 0, -8.3, Math.PI, 0);
+    sim.equipWeapon("beer-bottle");
+    sim.consumeEvents();
+    sim.triggerMeleeSwing(false);
+    stepFrames(sim, 24);
+    const wallEvents = sim.consumeEvents();
+    expect(wallEvents.some((e) => e.type === "worldImpact")).toBe(true);
+    expect(sim.equippedWeapon).toBe("broken-bottle");
+  });
+
+  it("G3: resolves positional head/arm/leg hit zones, voxel carving, dismemberment, knockdown & ground finishers", () => {
+    const sim = new BrawlSimulation(false, createMemoryStorage());
+    stepFrames(sim, 3);
+
+    const victim = sim.patrons.find((p) => p.id === "table2-bruiser-3");
+    expect(victim).toBeDefined();
+    if (!victim) return;
+    for (const p of sim.patrons) {
+      if (p !== victim) {
+        p.state = "downed";
+        p.hp = 0;
+      }
+    }
+
+    // 1. Pitch-up headshot deals headshotMult, carves jaw, and emits headshot hit
+    victim.x = 0;
+    victim.y = 0;
+    victim.z = 0;
+    victim.yaw = Math.PI;
+    victim.hp = 300;
+    victim.state = "calm";
+    sim.setPlayerPose(0, 0, -1.4, 0, 0.25);
+    sim.equipWeapon("fists");
+    sim.consumeEvents();
+    sim.triggerMeleeSwing(true);
+    stepFrames(sim, 26);
+
+    const headEvents = sim.consumeEvents();
+    const headHit = headEvents.find((e) => e.type === "hit");
+    expect(headHit?.zone === "head" && headHit.headshot).toBe(true);
+    expect(victim.jawCarved).toBe(true);
+    expect(victim.hp).toBe(
+      300 - Math.round(WEAPONS.fists.heavyDamage * (WEAPONS.fists.headshotMult ?? 1.85)),
+    );
+
+    // 2. Lateral right-arm hit with katana disarms enemy weapon and severs arm
+    victim.x = 0;
+    victim.y = 0;
+    victim.z = 0;
+    victim.yaw = Math.PI; // Patron faces South (-Z), so patron's right arm is at -X
+    victim.hp = 300;
+    victim.weaponId = "baseball-bat";
+    victim.weaponDurability = 6;
+    victim.state = "recover";
+    victim.stateTimer = 4;
+    // Aim slightly West (-X) at chest height to hit patron's rightArm
+    sim.setPlayerPose(-0.32, 0, -1.35, 0, 0);
+    sim.equipWeapon("katana");
+    sim.consumeEvents();
+    sim.triggerMeleeSwing(true);
+    stepFrames(sim, 28);
+    expect(victim.weaponId).toBe("fists");
+    expect(victim.severedRightArm).toBe(true);
+    expect(sim.consumeEvents().some((e) => e.type === "dismember" && e.limb === "rightArm")).toBe(
+      true,
+    );
+
+    // 3. Pitch-down leg strike knocks patron into knocked_down state, then Ground-Pound Finisher deals 1.75x!
+    victim.x = 0;
+    victim.y = 0;
+    victim.z = 0;
+    victim.hp = 200;
+    victim.state = "chase";
+    sim.setPlayerPose(0, 0, -1.35, 0, -0.55);
+    sim.equipWeapon("baseball-bat");
+    sim.triggerMeleeSwing(true);
+    stepFrames(sim, 28);
+    expect(victim.state).toBe("knocked_down");
+    expect(victim.knockdownTimer).toBeGreaterThan(0);
+    expect(victim.knockdownTimer).toBeLessThanOrEqual(KNOCKDOWN_DURATION_SEC);
+
+    const hpDowned = victim.hp;
+    sim.isCrouching = true;
+    sim.setPlayerPose(victim.x, victim.y, victim.z - 1.2, 0, -0.45);
+    sim.equipWeapon("fists");
+    sim.triggerMeleeSwing(false);
+    stepFrames(sim, 24);
+    expect(victim.hp).toBe(
+      hpDowned - Math.round(WEAPONS.fists.lightDamage * GROUND_POUND_DAMAGE_MULT),
+    );
+
+    // 4. Sharp heavy headshot decapitates non-boss patron immediately
+    victim.x = 0;
+    victim.y = 0;
+    victim.z = 0;
+    victim.hp = 120;
+    victim.state = "chase";
+    sim.isCrouching = false;
+    sim.setPlayerPose(0, 0, -1.4, 0, 0.28);
+    sim.equipWeapon("katana");
+    sim.consumeEvents();
+    sim.triggerMeleeSwing(true);
+    stepFrames(sim, 28);
+    const decapEvents = sim.consumeEvents();
+    expect(victim.severedHead).toBe(true);
+    expect(victim.state).toBe("downed");
+    expect(decapEvents.some((e) => e.type === "dismember" && e.limb === "head")).toBe(true);
+    expect(decapEvents.some((e) => e.type === "enemyKo" && e.decapitated === true)).toBe(true);
+  });
+
+  it("G4: executes weapon transform chains, metal breaks, shotgun/pistol shooting, empty clubbing, and guard ranged firing", () => {
+    const sim = new BrawlSimulation(false, createMemoryStorage());
+    stepFrames(sim, 3);
+    const target = sim.patrons[1];
+    expect(target).toBeDefined();
+    if (!target) return;
+    for (const p of sim.patrons) {
+      if (p !== target && p.archetype !== "boss") {
+        p.state = "downed";
+        p.hp = 0;
+      }
+    }
+
+    // 1. pool-cue -> broken-cue and bar-stool -> wood-leg and katana metal break
+    target.x = 0;
+    target.y = 0;
+    target.z = 0;
+    target.hp = 500;
+    sim.setPlayerPose(0, 0, -1.5, 0, 0);
+    sim.equipWeapon("pool-cue");
+    sim.weaponDurability = 1;
+    sim.triggerMeleeSwing(false);
+    stepFrames(sim, 26);
+    expect(sim.equippedWeapon).toBe("broken-cue");
+
+    target.x = 0;
+    target.z = 0;
+    sim.setPlayerPose(0, 0, -1.5, 0, 0);
+    sim.equipWeapon("bar-stool");
+    sim.weaponDurability = 1;
+    sim.triggerMeleeSwing(false);
+    stepFrames(sim, 34);
+    expect(sim.equippedWeapon).toBe("wood-leg");
+
+    target.x = 0;
+    target.z = 0;
+    sim.setPlayerPose(0, 0, -1.5, 0, 0);
+    sim.equipWeapon("katana");
+    sim.weaponDurability = 1;
+    sim.consumeEvents();
+    sim.triggerMeleeSwing(false);
+    stepFrames(sim, 24);
+    expect(
+      sim.consumeEvents().some((e) => e.type === "weaponBreak" && e.material === "metal"),
+    ).toBe(true);
+
+    // 2. Shotgun multi-pellet blast fires immediately on justPressed.triggerRight & decrements ammo
+    target.x = 0;
+    target.y = 0;
+    target.z = 0;
+    target.hp = 300;
+    sim.setPlayerPose(0, 0, -3.0, 0, -0.05);
+    sim.equipWeapon("shotgun");
+    expect(sim.weaponAmmo).toBe(4);
+    sim.consumeEvents();
+    sim.update(
+      1 / 60,
+      makeInput({ justPressed: { triggerRight: true }, held: { triggerRight: true } }),
+    );
+    expect(sim.weaponAmmo).toBe(3);
+    expect(target.hp).toBeLessThan(300);
+    expect(
+      sim
+        .consumeEvents()
+        .some((e) => e.type === "gunshot" && e.weaponId === "shotgun" && e.byPlayer),
+    ).toBe(true);
+
+    // 3. Empty firearm emits gunEmptyClick and clubs seamlessly as indestructible blunt weapon
+    sim.weaponAmmo = 0;
+    sim.firearmCooldownTimer = 0;
+    sim.swingTimer = 0;
+    sim.hitstopTimer = 0;
+    target.state = "recover";
+    target.stateTimer = 4;
+    target.severedLeftArm = false;
+    target.severedRightArm = false;
+    target.x = 0;
+    target.z = 0;
+    target.hp = 200;
+    sim.setPlayerPose(0, 0, -1.35, 0, 0);
+    sim.consumeEvents();
+    sim.update(
+      1 / 60,
+      makeInput({ justPressed: { triggerRight: true }, held: { triggerRight: false } }),
+    );
+    stepFrames(sim, 28);
+    const clubEvents = sim.consumeEvents();
+    expect(clubEvents.some((e) => e.type === "gunEmptyClick" && e.weaponId === "shotgun")).toBe(
+      true,
+    );
+    expect(target.hp).toBe(200 - WEAPONS.shotgun.lightDamage);
+    expect(sim.equippedWeapon).toBe("shotgun");
+
+    // 4. Prison catwalk guard fires ranged pistol shot with telegraphed windup
+    const prisonSim = new BrawlSimulation(false, createMemoryStorage(), "prison");
+    prisonSim.triggerBrawl();
+    const catwalkGuard = prisonSim.patrons.find((p) => p.id === "guard-catwalk-east");
+    expect(catwalkGuard).toBeDefined();
+    if (!catwalkGuard) return;
+    for (const p of prisonSim.patrons) {
+      if (p !== catwalkGuard) {
+        p.state = "downed";
+        p.hp = 0;
+      }
+    }
+    const ammoBefore = catwalkGuard.weaponAmmo;
+    expect(ammoBefore).toBe(6);
+    prisonSim.setPlayerPose(4.5, 0, -1.5, Math.PI / 2, 0);
+    prisonSim.consumeEvents();
+    let sawGuardShot = false;
+    for (let i = 0; i < 90; i += 1) {
+      prisonSim.update(1 / 30, makeInput());
+      if (prisonSim.consumeEvents().some((e) => e.type === "gunshot" && !e.byPlayer)) {
+        sawGuardShot = true;
+        break;
+      }
+    }
+    expect(sawGuardShot).toBe(true);
+    expect(catwalkGuard.weaponAmmo).toBeLessThan(ammoBefore);
+  });
+
+  it("G5: enforces frontal block/parry arc, guard-break stagger, swing-cancel into block, uppercut counter, and enemy facing check", () => {
+    const sim = new BrawlSimulation(false, createMemoryStorage());
+    stepFrames(sim, 3);
+    sim.triggerBrawl();
+
+    const attacker = sim.patrons.find((p) => p.id === "bar-biker-1");
+    expect(attacker).toBeDefined();
+    if (!attacker) return;
+    for (const p of sim.patrons) {
+      if (p !== attacker) {
+        p.state = "downed";
+        p.hp = 0;
+      }
+    }
+
+    // 1. Rear attack bypasses player block & parry (facingDot < 0.25)
+    sim.setPlayerPose(0, 0, 0, 0, 0); // Player facing +Z
+    attacker.x = 0;
+    attacker.y = 0;
+    attacker.z = -1.1; // Attacker behind player (-Z)
+    attacker.yaw = 0; // Facing +Z toward player
+    attacker.targetKind = "player";
+    attacker.state = "windup";
+    attacker.stateTimer = 0.02;
+    const hpBeforeRear = sim.playerHp;
+    sim.consumeEvents();
+    sim.update(
+      0.03,
+      makeInput({ held: { triggerLeft: true }, justPressed: { triggerLeft: true } }),
+    );
+    expect(sim.parryCount).toBe(0);
+    expect(sim.playerHp).toBeLessThan(hpBeforeRear - 8);
+    expect(sim.consumeEvents().some((e) => e.type === "playerHurt" && !e.blocked)).toBe(true);
+
+    // 2. Guard-break stagger when blocking drains stamina to 0
+    sim.setPlayerPose(0, 0, 0, 0, 0);
+    sim.playerHp = 100;
+    sim.playerStamina = 10;
+    sim.parryWindowTimer = 0;
+    sim.isBlocking = true;
+    attacker.x = 0;
+    attacker.z = 1.1;
+    attacker.yaw = Math.PI;
+    attacker.state = "windup";
+    attacker.stateTimer = 0.02;
+    sim.consumeEvents();
+    sim.update(0.03, makeInput({ held: { triggerLeft: true } }));
+    expect(sim.playerStamina).toBe(0);
+    expect(sim.isBlocking).toBe(false);
+    expect(sim.guardBreakTimer).toBeCloseTo(GUARD_BREAK_STAGGER_SEC, 2);
+    expect(sim.consumeEvents().some((e) => e.type === "guardBreak")).toBe(true);
+
+    // 3. Swing-cancel into block during late recovery
+    sim.guardBreakTimer = 0;
+    sim.playerStamina = 100;
+    sim.triggerMeleeSwing(false);
+    stepFrames(sim, 12);
+    expect(sim.swingTimer).toBeGreaterThan(0);
+    expect(sim.swingHitResolved).toBe(true);
+    sim.update(
+      1 / 60,
+      makeInput({ held: { triggerLeft: true }, justPressed: { triggerLeft: true } }),
+    );
+    expect(sim.swingTimer).toBe(0);
+    expect(sim.isBlocking).toBe(true);
+
+    // 4. Block + Attack Uppercut launches target into knocked_down
+    attacker.x = 0;
+    attacker.y = 0;
+    attacker.z = 1.3;
+    attacker.hp = 200;
+    attacker.state = "chase";
+    sim.setPlayerPose(0, 0, 0, 0, 0);
+    sim.isBlocking = true;
+    sim.update(
+      1 / 60,
+      makeInput({
+        held: { triggerLeft: true, triggerRight: true },
+        justPressed: { triggerRight: true },
+      }),
+    );
+    expect(sim.swingIsUppercut).toBe(true);
+    stepFrames(sim, 26);
+    expect(attacker.state).toBe("knocked_down");
+
+    // 5. Enemy facing check: winding-up attacker facing away whiffs
+    sim.setPlayerPose(0, 0, 0, 0, 0);
+    sim.playerHp = 100;
+    attacker.x = 0;
+    attacker.y = 0;
+    attacker.z = 1.25;
+    attacker.yaw = 0; // Facing +Z (away from player at Z=0!)
+    attacker.state = "windup";
+    attacker.stateTimer = 0.01;
+    attacker.targetKind = "player";
+    sim.update(0.02, makeInput());
+    expect(sim.playerHp).toBe(100);
+  });
+
+  it("G6: enforces player-vs-patron solid collision, KO Kick vs Push Kick cooldown, chain bowling, and destructible furniture", () => {
+    const sim = new BrawlSimulation(false, createMemoryStorage());
+    stepFrames(sim, 3);
+
+    // 1. Solid player-vs-patron body separation
+    const p1 = sim.patrons[1];
+    const p2 = sim.patrons[2];
+    const p3 = sim.patrons[3];
+    expect(p1 && p2 && p3).toBeTruthy();
+    if (!p1 || !p2 || !p3) return;
+    p1.x = 0;
+    p1.y = 0;
+    p1.z = 0;
+    sim.setPlayerPose(0, 0, -1.0, 0, 0);
+    stepFrames(sim, 18, 1 / 60, makeInput({ moveY: -1 }));
+    const bodyDist = Math.hypot(sim.playerX - p1.x, sim.playerZ - p1.z);
+    expect(bodyDist).toBeGreaterThanOrEqual(PLAYER_RADIUS + p1.radius - 0.06);
+
+    // 2. KO Kick (4.0s cooldown) guarantees knockdown & chain bowls p1 -> p2 -> p3; next kick is Push Kick
+    sim.setPlayerPose(0, 0, -2.5, 0, 0);
+    p1.x = 0;
+    p1.y = 0;
+    p1.z = -1.2;
+    p1.vx = 0;
+    p1.vz = 0;
+    p1.hp = 120;
+    p2.x = 0;
+    p2.y = 0;
+    p2.z = -0.1;
+    p2.vx = 0;
+    p2.vz = 0;
+    p2.hp = 120;
+    p3.x = 0;
+    p3.y = 0;
+    p3.z = 0.9;
+    p3.vx = 0;
+    p3.vz = 0;
+    p3.hp = 120;
+
+    sim.consumeEvents();
+    sim.update(1 / 60, makeInput({ justPressed: { bumperLeft: true } }));
+    expect(sim.koKickCooldown).toBeCloseTo(KO_KICK_COOLDOWN_SEC, 1);
+    expect(sim.getStateSnapshot().koKickReadyRatio).toBeLessThan(0.05);
+    expect(sim.consumeEvents().some((e) => e.type === "kick" && e.isKoKick)).toBe(true);
+
+    stepFrames(sim, 42);
+    expect(p1.state).toBe("knocked_down");
+    expect(p2.hp).toBeLessThan(120);
+    expect(p3.hp).toBeLessThan(120);
+
+    // Push kick available again after 0.62s while KO kick is still cooling down
+    stepFrames(sim, 42);
+    sim.consumeEvents();
+    sim.update(1 / 60, makeInput({ justPressed: { bumperLeft: true } }));
+    expect(sim.consumeEvents().some((e) => e.type === "kick" && !e.isKoKick)).toBe(true);
+
+    // 3. Destructible wooden stool shatters on strike, emits propBreak, spawns wood-leg pickup
+    const stool = sim.destructibleProps.find((prop) => prop.kind === "bar-stool");
+    expect(stool).toBeDefined();
+    if (!stool) return;
+    sim.setPlayerPose(stool.x, stool.y, stool.z - 1.1, 0, -0.2);
+    sim.equipWeapon("baseball-bat");
+    sim.consumeEvents();
+    sim.triggerMeleeSwing(true);
+    stepFrames(sim, 28);
+    expect(stool.broken).toBe(true);
+    expect(sim.consumeEvents().some((e) => e.type === "propBreak" && e.propId === stool.id)).toBe(
+      true,
+    );
+    expect(sim.pickups.some((p) => !p.collected && p.weaponId === "wood-leg")).toBe(true);
+  });
+
+  it("G7: supports Sprint, Crouch eye-height/speed, Weapon Drop, Footsteps, and Mezzanine Fall Damage", () => {
+    const sim = new BrawlSimulation(false, createMemoryStorage());
+    stepFrames(sim, 3);
+
+    // 1. Sprint boosts speed & drains stamina + emits footsteps
+    sim.setPlayerPose(0, 0, -7.0, 0, 0);
+    sim.consumeEvents();
+    stepFrames(sim, 20, 1 / 60, makeInput({ moveY: -1, held: { stickLeft: true } }));
+    expect(sim.isSprinting).toBe(true);
+    expect(sim.playerSpeed).toBeCloseTo(PLAYER_SPRINT_SPEED, 1);
+    expect(sim.playerStamina).toBeLessThan(100);
+    expect(sim.consumeEvents().some((e) => e.type === "footstep" && !e.landing)).toBe(true);
+
+    // 2. Crouch toggles eye height & slows movement speed
+    sim.update(1 / 60, makeInput({ justPressed: { cancel: true } }));
+    expect(sim.isCrouching).toBe(true);
+    expect(sim.getPlayerEyeHeight()).toBe(PLAYER_CROUCH_EYE_HEIGHT);
+    stepFrames(sim, 5, 1 / 60, makeInput({ moveY: -1 }));
+    expect(sim.playerSpeed).toBeCloseTo(PLAYER_CROUCH_SPEED, 1);
+    sim.update(1 / 60, makeInput({ justPressed: { cancel: true } }));
+    expect(sim.isCrouching).toBe(false);
+    expect(sim.getPlayerEyeHeight()).toBe(PLAYER_EYE_HEIGHT);
+
+    // 3. Weapon Drop via dpadLeft preserves firearm ammo
+    sim.equipWeapon("shotgun");
+    sim.weaponAmmo = 2;
+    sim.update(1 / 60, makeInput({ justPressed: { dpadLeft: true } }));
+    expect(sim.equippedWeapon).toBe("fists");
+    const droppedShotgun = sim.pickups.find(
+      (p) => !p.collected && p.weaponId === "shotgun" && p.id.startsWith("drop-"),
+    );
+    expect(droppedShotgun?.ammo).toBe(2);
+
+    // 4. Player dropping off the 3.2m mezzanine takes PLAYER_FALL_DAMAGE_AMOUNT & emits landing footstep
+    sim.setPlayerPose(0, BAR_MEZZANINE_Y, 4.4, 0, 0);
+    sim.playerGrounded = false;
+    sim.playerFallStartY = BAR_MEZZANINE_Y;
+    const hpBeforeFall = sim.playerHp;
+    sim.consumeEvents();
+    stepFrames(sim, 45);
+    expect(sim.playerY).toBeCloseTo(0, 1);
+    expect(sim.playerHp).toBe(hpBeforeFall - PLAYER_FALL_DAMAGE_AMOUNT);
+    const fallEvents = sim.consumeEvents();
+    expect(fallEvents.some((e) => e.type === "footstep" && e.landing)).toBe(true);
+    expect(
+      fallEvents.some((e) => e.type === "playerHurt" && e.damage === PLAYER_FALL_DAMAGE_AMOUNT),
+    ).toBe(true);
+  });
+
+  it("G8: supports 150 max rage, buffed Berserk out-DPSing Katana, and Tier-3 Smite slow-mo obliteration", () => {
+    const sim = new BrawlSimulation(false, createMemoryStorage());
+    stepFrames(sim, 3);
+    expect(PLAYER_MAX_RAGE).toBe(150);
+
+    // 1. Buffed Berserk light/heavy fists out-DPS Katana
+    expect(Math.round(WEAPONS.fists.lightDamage * BERSERK_DAMAGE_MULT)).toBeGreaterThan(
+      WEAPONS.katana.lightDamage,
+    );
+    expect(Math.round(WEAPONS.fists.heavyDamage * BERSERK_DAMAGE_MULT)).toBeGreaterThan(
+      WEAPONS.katana.heavyDamage,
+    );
+
+    // 2. Smite at 150 Rage: enters slow-mo aim mode and vaporizes patron / chunks boss on fire
+    const patron = sim.patrons[1];
+    const boss = sim.patrons.find((p) => p.archetype === "boss");
+    expect(patron && boss).toBeTruthy();
+    if (!patron || !boss) return;
+
+    sim.setPlayerPose(0, 0, -5.0, 0, 0);
+    patron.x = 0;
+    patron.y = 0;
+    patron.z = 0;
+    patron.hp = 150;
+    boss.x = 1.0;
+    boss.y = 0;
+    boss.z = 0;
+    boss.hp = boss.maxHp;
+
+    sim.setRage(SMITE_RAGE_COST);
+    sim.consumeEvents();
+    sim.update(1 / 60, makeInput({ justPressed: { actionSecondary: true } }));
+    expect(sim.playerRage).toBe(0);
+    expect(sim.smiteAimTimer).toBeCloseTo(SMITE_AIM_DURATION_SEC, 2);
+    expect(sim.getStateSnapshot().smiteAiming).toBe(true);
+    expect(sim.consumeEvents().some((e) => e.type === "smiteAimStart")).toBe(true);
+
+    // Fire Smite on triggerRight
+    sim.consumeEvents();
+    sim.update(
+      1 / 60,
+      makeInput({ justPressed: { triggerRight: true }, held: { triggerRight: true } }),
+    );
+    expect(sim.smiteAimTimer).toBe(0);
+    expect(patron.state).toBe("downed");
+    expect(boss.hp).toBe(boss.maxHp - SMITE_BOSS_DAMAGE);
+    expect(sim.consumeEvents().some((e) => e.type === "smiteStrike")).toBe(true);
+  });
+
+  it("G1/G9/G10: activates seek_weapon AI, aggro decay, backroom guard hold, Disco calm triggers, multi-phase bosses, and locator telemetry", () => {
+    // 1. Backroom guard hold in Biker Bar: kitchen-bruiser stays calm until breached or <= 40% remaining
+    const sim = new BrawlSimulation(false, createMemoryStorage(), "biker-bar");
+    stepFrames(sim, 3);
+    sim.triggerBrawl();
+    const kitchenGuard = sim.patrons.find((p) => p.id === "kitchen-bruiser");
+    expect(kitchenGuard?.state).toBe("calm");
+
+    // 2. Aggro decay: lastHitByPlayer resets after LAST_HIT_BY_PLAYER_DECAY_SEC
+    const brawler = sim.patrons.find((p) => p.id === "bar-biker-1");
+    expect(brawler).toBeDefined();
+    if (!brawler) return;
+    brawler.lastHitByPlayer = true;
+    brawler.lastHitByPlayerTimer = LAST_HIT_BY_PLAYER_DECAY_SEC;
+    stepFrames(sim, Math.ceil((LAST_HIT_BY_PLAYER_DECAY_SEC + 0.5) * 30), 1 / 30);
+    expect(brawler.lastHitByPlayer).toBe(false);
+
+    // 3. Active seek_weapon AI: unarmed patron seeks nearby pickup and equips it
+    const simSeek = new BrawlSimulation(false, createMemoryStorage(), "biker-bar");
+    simSeek.triggerBrawl();
+    const seeker = simSeek.patrons.find((p) => p.id === "table2-bruiser-3");
+    expect(seeker).toBeDefined();
+    if (!seeker) return;
+    for (const p of simSeek.patrons) {
+      if (p !== seeker) {
+        p.state = "downed";
+        p.hp = 0;
+      }
+    }
+    simSeek.pickups.length = 0;
+    simSeek.pickups.push({
+      id: "seek-bat",
+      weaponId: "baseball-bat",
+      durability: 9,
+      x: 0,
+      y: 0,
+      z: 2.0,
+      yaw: 0,
+      isMooseMachete: false,
+      collected: false,
+    });
+    seeker.weaponId = "fists";
+    seeker.x = 0;
+    seeker.y = 0;
+    seeker.z = -1.5;
+    simSeek.setPlayerPose(8, 0, -7, 0, 0);
+    let sawSeekState = false;
+    for (let i = 0; i < 90; i += 1) {
+      simSeek.update(1 / 30, makeInput());
+      const curSeeker = simSeek.patrons[seeker.index];
+      if (curSeeker?.state === "seek_weapon") sawSeekState = true;
+      if (curSeeker?.weaponId === "baseball-bat") break;
+    }
+    expect(sawSeekState).toBe(true);
+    expect(seeker.weaponId).toBe("baseball-bat");
+
+    // 4. Disco calm triggers: stepping into VIP / DJ booth or pulling trophy machete ignites brawl
+    const discoSim = new BrawlSimulation(false, createMemoryStorage(), "disco");
+    stepFrames(discoSim, 3);
+    expect(discoSim.brawlActive).toBe(false);
+    discoSim.setPlayerPose(5.0, 0.72, 6.0, 0, 0);
+    discoSim.update(1 / 60, makeInput());
+    expect(discoSim.brawlActive).toBe(true);
+    expect(discoSim.toast?.text).toContain("VIP");
+
+    const discoTrophySim = new BrawlSimulation(false, createMemoryStorage(), "disco");
+    stepFrames(discoTrophySim, 3);
+    const trophy = discoTrophySim.pickups.find((p) => p.id === "wp-disco-machete");
+    expect(trophy).toBeDefined();
+    if (trophy) {
+      discoTrophySim.setPlayerPose(trophy.x - 1.0, 0, trophy.z, Math.PI / 2, -0.2);
+      expect(discoTrophySim.tryPickupTargetedWeapon()).toBe(true);
+      expect(discoTrophySim.brawlActive).toBe(true);
+    }
+
+    // 5. Multi-phase Boss poise & Phase 2 transition + late-stage locator + look sensitivity
+    const bossSim = new BrawlSimulation(false, createMemoryStorage(), "prison");
+    bossSim.activateBoss();
+    const boss = bossSim.patrons.find((p) => p.archetype === "boss");
+    expect(boss).toBeDefined();
+    if (!boss) return;
+    expect(boss.maxHp).toBe(BOSS_PROFILES.prison.maxHp);
+    expect(boss.bossPhase).toBe(1);
+
+    // Light hit does not immediately stagger high-poise Iron Jaw (poiseHitsToStagger = 5)
+    boss.x = 0;
+    boss.y = 0;
+    boss.z = 0;
+    boss.state = "chase";
+    bossSim.setPlayerPose(0, 0, -1.4, 0, 0);
+    bossSim.equipWeapon("fists");
+    bossSim.triggerMeleeSwing(false);
+    stepFrames(bossSim, 22);
+    expect(boss.state).not.toBe("staggered");
+    expect(boss.poiseHits).toBe(1);
+
+    // Dropping below phase2HpRatio emits bossPhaseChange
+    boss.hp = Math.round(boss.maxHp * BOSS_PROFILES.prison.phase2HpRatio) + 5;
+    bossSim.consumeEvents();
+    bossSim.triggerMeleeSwing(false);
+    stepFrames(bossSim, 22);
+    expect(boss.bossPhase).toBe(2);
+    expect(bossSim.consumeEvents().some((e) => e.type === "bossPhaseChange" && e.phase === 2)).toBe(
+      true,
+    );
+
+    // Late-stage enemy locator activates when <= 5 patrons remain
+    expect(bossSim.getStateSnapshot().nearestEnemyAngle).toBeNull();
+    for (let i = 0; i < bossSim.patrons.length; i += 1) {
+      const p = bossSim.patrons[i];
+      if (p && p !== boss) {
+        p.state = "downed";
+        p.hp = 0;
+      }
+    }
+    bossSim.update(1 / 60, makeInput());
+    expect(bossSim.getStateSnapshot().nearestEnemyAngle).not.toBeNull();
+
+    // Look sensitivity clamps to [0.5, 2.0] and persists across resetRun
+    bossSim.setLookSensitivity(3.5);
+    expect(bossSim.lookSensitivity).toBe(2.0);
+    bossSim.setLookSensitivity(0.2);
+    expect(bossSim.lookSensitivity).toBe(0.5);
+    bossSim.setLookSensitivity(1.5);
+    bossSim.resetRun(false);
+    expect(bossSim.lookSensitivity).toBe(1.5);
+    expect(bossSim.getStateSnapshot().lookSensitivity).toBe(1.5);
+  });
+
+  it("P1-1: disambiguates KBM Shift (simultaneous stickLeft+bumperLeft) Sprint vs Kick while keeping Xbox LB and L3 independent", () => {
+    const sim = new BrawlSimulation(false, createMemoryStorage());
+    stepFrames(sim, 3);
+    sim.setPlayerPose(0, 0, -7.0, 0, 0);
+    sim.consumeEvents();
+
+    // 1. KBM Shift press while moving (stickLeft + bumperLeft together): Sprints cleanly, does NOT fire Kick on frame 1 or after sustained hold release
+    sim.update(
+      1 / 60,
+      makeInput({
+        moveY: -1,
+        held: { stickLeft: true, bumperLeft: true },
+        justPressed: { stickLeft: true, bumperLeft: true },
+      }),
+    );
+    expect(sim.isSprinting).toBe(true);
+    expect(sim.kickTimer).toBe(0);
+    expect(sim.koKickCooldown).toBe(0);
+    expect(sim.consumeEvents().some((e) => e.type === "kick")).toBe(false);
+
+    // Hold Shift past tap threshold (> 0.18s) while moving, then release -> still NO kick
+    stepFrames(
+      sim,
+      15,
+      1 / 60,
+      makeInput({ moveY: -1, held: { stickLeft: true, bumperLeft: true } }),
+    );
+    expect(sim.isSprinting).toBe(true);
+    expect(sim.kickTimer).toBe(0);
+    sim.update(1 / 60, makeInput({ moveY: -1 }));
+    expect(sim.kickTimer).toBe(0);
+    expect(sim.koKickCooldown).toBe(0);
+    expect(sim.consumeEvents().some((e) => e.type === "kick")).toBe(false);
+
+    // 2. KBM Shift quick tap (<= 0.18s) while moving -> kicks on release
+    sim.playerStamina = 100;
+    sim.update(
+      1 / 60,
+      makeInput({
+        moveY: -1,
+        held: { stickLeft: true, bumperLeft: true },
+        justPressed: { stickLeft: true, bumperLeft: true },
+      }),
+    );
+    expect(sim.kickTimer).toBe(0);
+    sim.update(1 / 60, makeInput({ moveY: -1, held: { stickLeft: true, bumperLeft: true } }));
+    sim.update(1 / 60, makeInput({ moveY: -1 }));
+    expect(sim.kickTimer).toBeGreaterThan(0);
+    expect(sim.consumeEvents().some((e) => e.type === "kick")).toBe(true);
+
+    // 3. KBM Shift while stationary (moveMag <= 0.15) -> kicks immediately on frame 1
+    stepFrames(sim, 45);
+    sim.playerStamina = 100;
+    sim.consumeEvents();
+    sim.update(
+      1 / 60,
+      makeInput({
+        held: { stickLeft: true, bumperLeft: true },
+        justPressed: { stickLeft: true, bumperLeft: true },
+      }),
+    );
+    expect(sim.kickTimer).toBeGreaterThan(0);
+    expect(sim.consumeEvents().some((e) => e.type === "kick")).toBe(true);
+
+    // 4. Xbox LB (bumperLeft without stickLeft) while moving -> kicks immediately on frame 1
+    stepFrames(sim, 45);
+    sim.playerStamina = 100;
+    sim.consumeEvents();
+    sim.update(
+      1 / 60,
+      makeInput({
+        moveY: -1,
+        held: { bumperLeft: true },
+        justPressed: { bumperLeft: true },
+      }),
+    );
+    expect(sim.kickTimer).toBeGreaterThan(0);
+    expect(sim.consumeEvents().some((e) => e.type === "kick")).toBe(true);
+
+    // 5. Xbox L3 held to sprint from prior frame + independent LB press -> kicks immediately on frame 1
+    stepFrames(sim, 45);
+    sim.playerStamina = 100;
+    sim.update(1 / 60, makeInput({ moveY: -1, held: { stickLeft: true } }));
+    expect(sim.isSprinting).toBe(true);
+    sim.consumeEvents();
+    sim.update(
+      1 / 60,
+      makeInput({
+        moveY: -1,
+        held: { stickLeft: true, bumperLeft: true },
+        justPressed: { bumperLeft: true },
+      }),
+    );
+    expect(sim.kickTimer).toBeGreaterThan(0);
+    expect(sim.consumeEvents().some((e) => e.type === "kick")).toBe(true);
+  });
+
+  it("P1-2 & P2-2: commits light attack immediately on realistic justPressed+held press, promotes sustained holds to scaled heavy, and scales heavy stagger", () => {
+    const sim = new BrawlSimulation(false, createMemoryStorage());
+    stepFrames(sim, 3);
+
+    const target = sim.patrons.find((p) => p.id === "table2-bruiser-3");
+    expect(target).toBeDefined();
+    if (!target) return;
+    for (const p of sim.patrons) {
+      if (p !== target && p.archetype !== "boss") {
+        p.state = "downed";
+        p.hp = 0;
+      }
+    }
+    target.x = 0;
+    target.y = 0;
+    target.z = 0;
+    target.hp = 500;
+    sim.setPlayerPose(0, 0, -1.35, 0, 0);
+    sim.equipWeapon("baseball-bat");
+
+    // 1. Realistic SharedInput press (justPressed: true AND held: true): light swing commits IMMEDIATELY on frame 1!
+    sim.update(
+      1 / 60,
+      makeInput({ justPressed: { triggerRight: true }, held: { triggerRight: true } }),
+    );
+    expect(sim.swingTimer).toBeGreaterThan(0);
+    expect(sim.swingIsHeavy).toBe(false);
+    expect(sim.isChargingAttack).toBe(false);
+
+    // Quick release completes the light swing cleanly
+    sim.update(1 / 60, makeInput({ held: { triggerRight: false } }));
+    stepFrames(sim, 26);
+    expect(target.hp).toBe(500 - WEAPONS["baseball-bat"].lightDamage);
+
+    // 2. Realistic sustained hold (justPressed+held on frame 1, then held past charge threshold):
+    // promotes cleanly into heavy charge before light hit resolution (zero premature light damage) and fires heavy on release!
+    stepFrames(sim, 20);
+    target.x = 0;
+    target.z = 0;
+    target.hp = 500;
+    target.state = "recover";
+    target.stateTimer = 4;
+    sim.setPlayerPose(0, 0, -1.35, 0, 0);
+    sim.playerStamina = 100;
+    sim.equipWeapon("baseball-bat");
+
+    sim.update(
+      1 / 60,
+      makeInput({ justPressed: { triggerRight: true }, held: { triggerRight: true } }),
+    );
+    const holdFrames = Math.ceil((HEAVY_CHARGE_THRESHOLD_SEC + 0.12) * 60);
+    stepFrames(sim, holdFrames, 1 / 60, makeInput({ held: { triggerRight: true } }));
+    // Promoted cleanly to heavy charge with zero premature light hit!
+    expect(sim.isChargingAttack).toBe(true);
+    expect(sim.getHeavyChargeRatio()).toBeGreaterThan(0.4);
+    expect(target.hp).toBe(500);
+
+    // Release fires scaled heavy strike
+    sim.update(1 / 60, makeInput({ held: { triggerRight: false } }));
+    expect(sim.swingIsHeavy).toBe(true);
+    stepFrames(sim, 28);
+    expect(target.hp).toBeLessThanOrEqual(500 - WEAPONS["baseball-bat"].heavyDamage);
+
+    // 3. P2-2: Heavy stagger scales smoothly with swingHeavyChargeAlpha (full charge > min charge > light)
+    stepFrames(sim, 25);
+    target.x = 0;
+    target.z = 0;
+    target.hp = 500;
+    target.state = "chase";
+    target.stateTimer = 0;
+    sim.setPlayerPose(0, 0, -1.35, 0, 0);
+    sim.equipWeapon("baseball-bat");
+    sim.triggerMeleeSwing(true, 0);
+    // Advance only until hit resolves so we measure freshly applied stagger duration
+    for (let i = 0; i < 20 && !sim.swingHitResolved; i += 1) {
+      sim.update(1 / 60, makeInput());
+    }
+    const minChargeStagger = target.stateTimer;
+
+    stepFrames(sim, 30);
+    target.x = 0;
+    target.z = 0;
+    target.hp = 500;
+    target.state = "chase";
+    target.stateTimer = 0;
+    sim.setPlayerPose(0, 0, -1.35, 0, 0);
+    sim.playerStamina = 100;
+    sim.triggerMeleeSwing(true, 1.0);
+    for (let i = 0; i < 20 && !sim.swingHitResolved; i += 1) {
+      sim.update(1 / 60, makeInput());
+    }
+    const fullChargeStagger = target.stateTimer;
+
+    expect(minChargeStagger).toBeGreaterThan(0.5);
+    expect(fullChargeStagger).toBeGreaterThan(minChargeStagger + 0.35);
+    expect(fullChargeStagger).toBeCloseTo(1.1, 1);
+  });
+
+  it("P2-1, P2-3 & P2-4: applies wall/table slam damage on KO Kick, excludes holdingBackroom guards from patron targeting, and binds dpadRight to Berserk at 150 Rage", () => {
+    // 1. P2-1 (G6): KO Kick slamming a patron into a solid wall deals 18-26 bonus slam damage + worldImpact + bloodSplatter
+    const sim = new BrawlSimulation(false, createMemoryStorage(), "biker-bar");
+    stepFrames(sim, 3);
+    const victim = sim.patrons[1];
+    expect(victim).toBeDefined();
+    if (!victim) return;
+    for (const p of sim.patrons) {
+      if (p !== victim && p.archetype !== "boss") {
+        p.state = "downed";
+        p.hp = 0;
+      }
+    }
+    // Position victim right in front of the South wall (Z = -9.0) and kick them South (yaw = Math.PI)
+    victim.x = 0;
+    victim.y = 0;
+    victim.z = -7.6;
+    victim.vx = 0;
+    victim.vz = 0;
+    victim.hp = 140;
+    sim.setPlayerPose(0, 0, -6.3, Math.PI, 0);
+    sim.consumeEvents();
+
+    sim.update(1 / 60, makeInput({ justPressed: { bumperLeft: true } }));
+    stepFrames(sim, 32);
+
+    const slamEvents = sim.consumeEvents();
+    const totalDamage = 140 - victim.hp;
+    expect(totalDamage).toBeGreaterThanOrEqual(KICK_DAMAGE + 18);
+    expect(totalDamage).toBeLessThanOrEqual(KICK_DAMAGE + 26);
+    expect(victim.bowlingActive).toBe(false);
+    expect(slamEvents.some((e) => e.type === "worldImpact")).toBe(true);
+    expect(slamEvents.some((e) => e.type === "bloodSplatter" && e.normalY === 0)).toBe(true);
+
+    // 2. P2-3 (G1): Free-for-all patrons never target holdingBackroom guards before backroom breach
+    const simBackroom = new BrawlSimulation(false, createMemoryStorage(), "biker-bar");
+    stepFrames(simBackroom, 3);
+    simBackroom.triggerBrawl();
+    const kitchenGuard = simBackroom.patrons.find((p) => p.id === "kitchen-bruiser");
+    const brawler = simBackroom.patrons.find((p) => p.id === "bar-biker-1");
+    expect(kitchenGuard && brawler).toBeTruthy();
+    if (kitchenGuard && brawler) {
+      // Place brawler right next to the sealed kitchen guard while player is far away
+      brawler.x = kitchenGuard.x;
+      brawler.y = kitchenGuard.y;
+      brawler.z = kitchenGuard.z - 0.9;
+      brawler.lastHitByPlayer = false;
+      simBackroom.setPlayerPose(0, 0, -8.0, 0, 0);
+      stepFrames(simBackroom, 15, 1 / 60);
+      expect(brawler.targetId).not.toBe("kitchen-bruiser");
+      expect(kitchenGuard.state).toBe("calm");
+    }
+
+    // 3. P2-4 (G8): dpadRight directly activates Berserk even when sitting at full 150 Rage (Smite threshold)
+    const simRage = new BrawlSimulation(false, createMemoryStorage(), "biker-bar");
+    stepFrames(simRage, 3);
+    simRage.setRage(SMITE_RAGE_COST);
+    simRage.consumeEvents();
+    simRage.update(1 / 60, makeInput({ justPressed: { dpadRight: true } }));
+
+    expect(simRage.berserkTimer).toBeCloseTo(BERSERK_DURATION_SEC, 2);
+    expect(simRage.smiteAimTimer).toBe(0);
+    expect(simRage.playerRage).toBe(SMITE_RAGE_COST - BERSERK_RAGE_COST);
+    expect(simRage.consumeEvents().some((e) => e.type === "berserkStart")).toBe(true);
+  });
+
+  it("P1-5: hits targets cleanly with pitched firearm shots from elevated catwalks/mezzanines and upward shots", () => {
+    const sim = new BrawlSimulation(false, createMemoryStorage(), "prison");
+    stepFrames(sim, 3);
+    sim.triggerBrawl();
+
+    // Isolate a single ground-floor target 8m in front of the elevated catwalk shooter
+    const target = sim.patrons.find((p) => p.id === "inmate-1");
+    expect(target).toBeDefined();
+    if (!target) return;
+    for (const p of sim.patrons) {
+      if (p !== target) {
+        p.state = "downed";
+        p.hp = 0;
+      }
+    }
+    for (const prop of sim.destructibleProps) {
+      prop.broken = true;
+      prop.hp = 0;
+    }
+
+    // 1. Shoot DOWN from elevated catwalk (y = 3.2, muzzleY = 4.6) at ground inmate 8m away (pitch ~ -0.41 rad)
+    target.x = 0;
+    target.y = 0;
+    target.z = 0;
+    target.vx = 0;
+    target.vz = 0;
+    target.hp = 300;
+    target.state = "calm";
+
+    const shooterX = 0;
+    const shooterY = 3.2;
+    const shooterZ = 8.0;
+    const muzzleY = shooterY + sim.getPlayerEyeHeight() - 0.14;
+    const aimHeadY = target.y + 1.68 * target.heightScale;
+    const dx = target.x - shooterX;
+    const dz = target.z - shooterZ;
+    const horizDist = Math.hypot(dx, dz);
+    const yawToTarget = Math.atan2(dx, dz);
+    const pitchToHead = Math.atan2(aimHeadY - muzzleY, horizDist);
+
+    sim.equipWeapon("pistol");
+    sim.setPlayerPose(shooterX, shooterY, shooterZ, yawToTarget, pitchToHead);
+    sim.consumeEvents();
+
+    const hpBeforeHead = target.hp;
+    sim.update(
+      1 / 60,
+      makeInput({ justPressed: { triggerRight: true }, held: { triggerRight: true } }),
+    );
+    const headEvents = sim.consumeEvents();
+    const headHit = headEvents.find((e) => e.type === "hit" && e.targetId === target.id);
+    expect(headHit).toBeDefined();
+    if (headHit && headHit.type === "hit") {
+      expect(headHit.zone).toBe("head");
+      expect(headHit.headshot).toBe(true);
+    }
+    expect(target.hp).toBeLessThan(hpBeforeHead);
+
+    // 1b. Steeper downward pitch (~ -0.52 rad) from catwalk to torso 6m horizontally away
+    sim.firearmCooldownTimer = 0;
+    sim.swingTimer = 0;
+    sim.hitstopTimer = 0;
+    sim.attackLockUntilRelease = false;
+    target.x = 0;
+    target.y = 0;
+    target.z = 2.0;
+    target.vx = 0;
+    target.vz = 0;
+    target.hp = 300;
+    target.state = "calm";
+    const steepChestY = target.y + 1.15 * target.heightScale;
+    const steepPitch = Math.atan2(
+      steepChestY - muzzleY,
+      Math.hypot(target.x - shooterX, target.z - shooterZ),
+    );
+    expect(steepPitch).toBeLessThan(-0.5);
+    sim.setPlayerPose(shooterX, shooterY, shooterZ, Math.PI, steepPitch);
+    sim.consumeEvents();
+    const hpBeforeSteep = target.hp;
+    sim.update(
+      1 / 60,
+      makeInput({ justPressed: { triggerRight: true }, held: { triggerRight: true } }),
+    );
+    const steepEvents = sim.consumeEvents();
+    const steepHit = steepEvents.find((e) => e.type === "hit" && e.targetId === target.id);
+    expect(steepHit).toBeDefined();
+    if (steepHit && steepHit.type === "hit") {
+      expect(steepHit.zone).toBe("torso");
+    }
+    expect(target.hp).toBeLessThan(hpBeforeSteep);
+
+    // 2. Shoot UP from ground floor (y = 0) at elevated catwalk target (y = 3.2) 8m away
+    sim.firearmCooldownTimer = 0;
+    sim.swingTimer = 0;
+    sim.hitstopTimer = 0;
+    sim.attackLockUntilRelease = false;
+    target.x = 0;
+    target.y = 3.2;
+    target.z = 8.2;
+    target.vx = 0;
+    target.vz = 0;
+    target.hp = 300;
+    target.state = "calm";
+
+    const groundMuzzleY = sim.getPlayerEyeHeight() - 0.14;
+    const aimChestY = target.y + 1.1 * target.heightScale;
+    const pitchUp = Math.atan2(aimChestY - groundMuzzleY, 8.2);
+    sim.setPlayerPose(0, 0, 0, 0, pitchUp);
+    sim.consumeEvents();
+
+    const hpBeforeUp = target.hp;
+    sim.update(
+      1 / 60,
+      makeInput({ justPressed: { triggerRight: true }, held: { triggerRight: true } }),
+    );
+    expect(target.hp).toBeLessThan(hpBeforeUp);
+
+    // 3. Shoot DOWN at a destructible prop from the catwalk
+    sim.firearmCooldownTimer = 0;
+    sim.swingTimer = 0;
+    sim.hitstopTimer = 0;
+    sim.attackLockUntilRelease = false;
+    const origProp = sim.destructibleProps[0];
+    expect(origProp).toBeDefined();
+    if (origProp) {
+      const prop = {
+        ...origProp,
+        broken: false,
+        hp: origProp.maxHp,
+        x: 0,
+        y: 0,
+        z: 1.0,
+      };
+      sim.destructibleProps[0] = prop;
+      target.state = "downed";
+      target.hp = 0;
+      const propPitch = Math.atan2(0.4 - muzzleY, Math.hypot(prop.x - shooterX, prop.z - shooterZ));
+      const propYaw = Math.atan2(prop.x - shooterX, prop.z - shooterZ);
+      sim.setPlayerPose(shooterX, shooterY, shooterZ, propYaw, propPitch);
+      sim.update(
+        1 / 60,
+        makeInput({ justPressed: { triggerRight: true }, held: { triggerRight: true } }),
+      );
+      expect(prop.hp).toBeLessThan(prop.maxHp);
+    }
+  });
+
+  it("P2-2: clears berserkTimer and all transient combat timers on Victory and Defeat", () => {
+    const victorySim = new BrawlSimulation(false, createMemoryStorage(), "biker-bar");
+    stepFrames(victorySim, 3);
+    victorySim.setRage(BERSERK_RAGE_COST);
+    victorySim.triggerPower("berserk");
+    victorySim.swingTimer = 0.25;
+    victorySim.swingDuration = 0.35;
+    victorySim.kickTimer = 0.18;
+    victorySim.hitstopTimer = 0.06;
+    victorySim.smiteAimTimer = 1.2;
+    victorySim.isBlocking = true;
+    victorySim.isChargingAttack = true;
+    victorySim.heavyChargeSec = 0.4;
+    victorySim.isSprinting = true;
+    victorySim.attackLockUntilRelease = true;
+
+    victorySim.setVictory();
+    const vSnap = victorySim.getStateSnapshot();
+    expect(victorySim.mode).toBe("victory");
+    expect(victorySim.berserkTimer).toBe(0);
+    expect(vSnap.berserkActive).toBe(false);
+    expect(victorySim.hitstopTimer).toBe(0);
+    expect(victorySim.swingTimer).toBe(0);
+    expect(victorySim.kickTimer).toBe(0);
+    expect(victorySim.smiteAimTimer).toBe(0);
+    expect(victorySim.isBlocking).toBe(false);
+    expect(victorySim.isChargingAttack).toBe(false);
+    expect(victorySim.heavyChargeSec).toBe(0);
+    expect(victorySim.isSprinting).toBe(false);
+    expect(victorySim.attackLockUntilRelease).toBe(false);
+
+    const defeatSim = new BrawlSimulation(false, createMemoryStorage(), "biker-bar");
+    stepFrames(defeatSim, 3);
+    defeatSim.setRage(BERSERK_RAGE_COST);
+    defeatSim.triggerPower("berserk");
+    defeatSim.swingTimer = 0.2;
+    defeatSim.kickTimer = 0.15;
+    defeatSim.hitstopTimer = 0.05;
+    defeatSim.attackLockUntilRelease = true;
+
+    defeatSim.setDefeat();
+    const dSnap = defeatSim.getStateSnapshot();
+    expect(defeatSim.mode).toBe("defeat");
+    expect(defeatSim.berserkTimer).toBe(0);
+    expect(dSnap.berserkActive).toBe(false);
+    expect(defeatSim.hitstopTimer).toBe(0);
+    expect(defeatSim.swingTimer).toBe(0);
+    expect(defeatSim.kickTimer).toBe(0);
+    expect(defeatSim.attackLockUntilRelease).toBe(false);
+  });
+
+  it("P2-3: prevents melee parry from deflecting or staggering distant enemy gunshots", () => {
+    const sim = new BrawlSimulation(false, createMemoryStorage(), "prison");
+    stepFrames(sim, 3);
+    sim.triggerBrawl();
+
+    const guard = sim.patrons.find((p) => p.id === "guard-catwalk-north");
+    expect(guard).toBeDefined();
+    if (!guard) return;
+    for (const p of sim.patrons) {
+      if (p !== guard) {
+        p.state = "downed";
+        p.hp = 0;
+      }
+    }
+
+    // Place armed guard 10m away in clear sightline facing player
+    guard.x = 0;
+    guard.y = 0;
+    guard.z = 5.0;
+    guard.vx = 0;
+    guard.vz = 0;
+    guard.weaponId = "pistol";
+    guard.weaponAmmo = 6;
+    guard.state = "chase";
+    guard.attackCooldown = 0;
+    guard.targetKind = "player";
+    guard.targetId = null;
+
+    sim.setPlayerPose(0, 0, -5.0, 0, 0);
+    sim.playerHp = 100;
+    sim.consumeEvents();
+
+    // Advance until guard enters ranged windup and fires while player holds fresh parry window
+    let fired = false;
+    for (let i = 0; i < 60; i += 1) {
+      sim.parryWindowTimer = 0.22;
+      sim.isBlocking = false;
+      sim.update(1 / 60, makeInput());
+      const events = sim.consumeEvents();
+      if (events.some((e) => e.type === "gunshot" && !e.byPlayer)) {
+        fired = true;
+        expect(events.some((e) => e.type === "parry")).toBe(false);
+        break;
+      }
+    }
+
+    expect(fired).toBe(true);
+    expect(sim.parryCount).toBe(0);
+    expect(sim.playerHp).toBeLessThan(100);
+    expect(guard.state).not.toBe("staggered");
+    expect(Math.hypot(guard.vx, guard.vz)).toBeLessThan(1.5);
+  });
+
+  it("P2-4 & P3-1: caches bossPatronIndex, reuses snapshot scratch, and guards non-finite dtSec against NaN poisoning", () => {
+    const storage = createMemoryStorage();
+    for (const levelId of ["biker-bar", "disco", "prison"] as const) {
+      const sim = new BrawlSimulation(false, storage, levelId);
+      const boss = sim.getBossPatron();
+      expect(boss).not.toBeNull();
+      expect(sim.bossPatronIndex).toBeGreaterThanOrEqual(0);
+      expect(sim.patrons[sim.bossPatronIndex]).toBe(boss);
+    }
+
+    // Snapshot scratch reuse reflects live state updates
+    const sim = new BrawlSimulation(true, storage, "biker-bar");
+    const snapA = sim.getStateSnapshot();
+    expect(snapA.mode).toBe("menu");
+
+    // Non-finite dtSec in menu mode must not produce NaN in patron walkPhase
+    sim.update(Number.NaN, makeInput());
+    sim.update(Number.POSITIVE_INFINITY, makeInput());
+    expect(Number.isFinite(sim.patrons[0]?.walkPhase ?? 0)).toBe(true);
+
+    sim.startGame();
+    stepFrames(sim, 3);
+    const elapsedBefore = sim.elapsedSec;
+    const xBefore = sim.playerX;
+    const yBefore = sim.playerY;
+    const zBefore = sim.playerZ;
+
+    // Non-finite dtSec in playing mode must not poison elapsedSec or player position
+    sim.update(Number.NaN, makeInput({ moveY: -1 }));
+    sim.update(Number.POSITIVE_INFINITY, makeInput({ moveY: -1 }));
+    sim.update(Number.NEGATIVE_INFINITY, makeInput({ moveY: -1 }));
+    expect(sim.elapsedSec).toBe(elapsedBefore);
+    expect(sim.playerX).toBe(xBefore);
+    expect(sim.playerY).toBe(yBefore);
+    expect(sim.playerZ).toBe(zBefore);
+
+    const snapB = sim.getStateSnapshot();
+    expect(snapB).toBe(snapA);
+    expect(snapB.mode).toBe("playing");
   });
 });

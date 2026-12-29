@@ -5,9 +5,11 @@ All weapons are oriented upright along +Z (which becomes +Y up in glTF) with the
 front/cutting edge facing -Y (which becomes +Z forward in glTF).
 
 Variants (via params["variant"]):
-  - "beer-bottle"     : Chunky faceted emerald beer bottle, gold foil neck, vintage cream label
+  - "beer-bottle"     : Chunky faceted emerald beer bottle, gold foil neck, flush vintage cream label
   - "broken-bottle"   : Shattered emerald bottle held by neck base with jagged upward glass shards
   - "pool-cue"        : Tapered maple cue shaft, ebony/crimson spliced handle, white ferrule, blue tip
+  - "broken-cue"      : Snapped pool cue butt with jagged splintered maple spear tip
+  - "wood-leg"        : Torn dark-oak furniture leg club with splintered crown & iron nail stub
   - "baseball-bat"    : Chunky ash-wood bat with ribbed black grip tape, knob pommel, crimson band
   - "kitchen-cleaver" : Broad rectangular brushed-steel butcher blade with hang-hole & walnut grip
   - "machete"         : Heavy broad steel bush machete with dark wrapped handle & knuckle guard
@@ -17,6 +19,8 @@ Variants (via params["variant"]):
   - "police-baton"    : Black rubberized tactical tonfa/nightstick with ribbed grip, side handle & steel tip
   - "cafeteria-tray"  : Stamped brushed-steel institutional prison cafeteria tray with recessed compartments
   - "dumbbell"        : Heavy cast-iron hexagonal gym dumbbell with knurled chrome handle & hex weight plates
+  - "shotgun"         : Chunky roadhouse 12-gauge pump-action shotgun with walnut stock & blued steel barrel
+  - "pistol"          : Tactical prison-guard 9mm service handgun with brushed steel slide & walnut grips
 """
 
 from __future__ import annotations
@@ -177,11 +181,11 @@ def add_lofted_rings(
 
 
 def build_beer_bottle(bpy: Any) -> None:
-    """Chunky faceted emerald beer bottle, 0.30m tall, bottom-center."""
-    mat_glass = make_material(bpy, "BottleEmeraldGlass", "#1F8A3B", roughness=0.16, metallic=0.08)
-    mat_foil = make_material(bpy, "BottleGoldFoil", "#E0A832", roughness=0.28, metallic=0.72)
-    mat_label = make_material(bpy, "BottleCreamLabel", "#F0E2C0", roughness=0.78)
-    mat_crimson = make_material(bpy, "BottleLabelStripe", "#C82020", roughness=0.65)
+    """Chunky faceted emerald beer bottle, 0.30m tall, bottom-center, flush wrap label."""
+    mat_glass = make_material(bpy, "BottleEmeraldGlass", "#1C8236", roughness=0.10, metallic=0.14)
+    mat_foil = make_material(bpy, "BottleGoldFoil", "#E4AF38", roughness=0.22, metallic=0.88)
+    mat_label = make_material(bpy, "BottleCreamLabel", "#F2E4C4", roughness=0.76)
+    mat_crimson = make_material(bpy, "BottleLabelStripe", "#C82020", roughness=0.58)
 
     # Chunky 8-sided emerald glass bottle body & neck
     bm_glass = bmesh.new()
@@ -216,25 +220,13 @@ def build_beer_bottle(bpy: Any) -> None:
     )
     new_mesh_object(bpy, "BeerBottleCapFoil", bm_foil, mat_foil)
 
-    # Vintage cream front wrap label (slightly outside body radius so zero z-fighting)
+    # Vintage cream front wrap label sitting flush against bottle wall (minimal relief, zero floating bits)
     bm_label = bmesh.new()
     add_lofted_rings(
         bm_label,
         [
-            (0.0, 0.0, 0.046, 0.0432, 0.0432),
-            (0.0, 0.0, 0.128, 0.0432, 0.0432),
-        ],
-        segments=8,
-        cap_bottom=False,
-        cap_top=False,
-        angle_offset=math.pi / 8.0,
-    )
-    # Give label thickness by closing top/bottom rim slightly inward
-    add_lofted_rings(
-        bm_label,
-        [
-            (0.0, 0.0, 0.046, 0.0412, 0.0412),
-            (0.0, 0.0, 0.046, 0.0432, 0.0432),
+            (0.0, 0.0, 0.046, 0.0422, 0.0422),
+            (0.0, 0.0, 0.128, 0.0422, 0.0422),
         ],
         segments=8,
         cap_bottom=False,
@@ -244,8 +236,19 @@ def build_beer_bottle(bpy: Any) -> None:
     add_lofted_rings(
         bm_label,
         [
-            (0.0, 0.0, 0.128, 0.0432, 0.0432),
-            (0.0, 0.0, 0.128, 0.0412, 0.0412),
+            (0.0, 0.0, 0.046, 0.0410, 0.0410),
+            (0.0, 0.0, 0.046, 0.0422, 0.0422),
+        ],
+        segments=8,
+        cap_bottom=False,
+        cap_top=False,
+        angle_offset=math.pi / 8.0,
+    )
+    add_lofted_rings(
+        bm_label,
+        [
+            (0.0, 0.0, 0.128, 0.0422, 0.0422),
+            (0.0, 0.0, 0.128, 0.0410, 0.0410),
         ],
         segments=8,
         cap_bottom=False,
@@ -254,31 +257,29 @@ def build_beer_bottle(bpy: Any) -> None:
     )
     new_mesh_object(bpy, "BeerBottleLabel", bm_label, mat_label)
 
-    # Bold crimson label band & front emblem diamond (readable from 10ft!)
+    # Crisp flush crimson label stripe wrapping cleanly around the label cylinder (no protruding diamond badge!)
     bm_stripe = bmesh.new()
     add_lofted_rings(
         bm_stripe,
         [
-            (0.0, 0.0, 0.072, 0.0448, 0.0448),
-            (0.0, 0.0, 0.102, 0.0448, 0.0448),
+            (0.0, 0.0, 0.073, 0.0428, 0.0428),
+            (0.0, 0.0, 0.101, 0.0428, 0.0428),
         ],
         segments=8,
         cap_bottom=True,
         cap_top=True,
         angle_offset=math.pi / 8.0,
     )
-    add_box(bm_stripe, (0.024, 0.004, 0.024), loc=(0.0, -0.0435, 0.087), rot=(0.0, math.pi / 4.0, 0.0))
     new_mesh_object(bpy, "BeerBottleEmblem", bm_stripe, mat_crimson)
 
 
 def build_broken_bottle(bpy: Any) -> None:
-    """Shattered emerald bottle held by the neck base (z=0), jagged glass teeth pointing up to 0.22m."""
-    mat_glass = make_material(bpy, "BrokenEmeraldGlass", "#229642", roughness=0.14, metallic=0.10)
+    """Shattered emerald bottle held by the neck base (z=0), clean jagged glass teeth pointing up to 0.22m."""
+    mat_glass = make_material(bpy, "BrokenEmeraldGlass", "#1F903E", roughness=0.10, metallic=0.16)
     mat_shard_edge = make_material(
-        bpy, "BrokenGlassEdge", "#7CEB96", roughness=0.10, metallic=0.15
+        bpy, "BrokenGlassEdge", "#86F0A0", roughness=0.08, metallic=0.24
     )
-    mat_foil = make_material(bpy, "BrokenGoldFoil", "#E0A832", roughness=0.28, metallic=0.72)
-    mat_label = make_material(bpy, "BrokenLabelTorn", "#EEDEB8", roughness=0.78)
+    mat_foil = make_material(bpy, "BrokenGoldFoil", "#E4AF38", roughness=0.22, metallic=0.88)
 
     # Gold crown cap & neck collar at bottom (grip end, resting stably at z=0)
     bm_foil = bmesh.new()
@@ -316,7 +317,7 @@ def build_broken_bottle(bpy: Any) -> None:
     )
 
     # Asymmetric jagged glass teeth rising around the rim (tall dagger shards + short notches)
-    shard_heights = [0.220, 0.165, 0.205, 0.158, 0.214, 0.170, 0.198, 0.162]
+    shard_heights = [0.220, 0.166, 0.206, 0.160, 0.214, 0.172, 0.198, 0.164]
     bm_edge = bmesh.new()
     segs = 8
     r_out = 0.042
@@ -327,14 +328,12 @@ def build_broken_bottle(bpy: Any) -> None:
         a1 = (math.pi / 8.0) + (2.0 * math.pi * (i + 1)) / segs
         am = 0.5 * (a0 + a1)
         tip_z = shard_heights[i]
-        # Outer & inner pyramid shard tooth
         tmp = bmesh.new()
         vo0 = tmp.verts.new((math.cos(a0) * r_out, math.sin(a0) * r_out, z_base))
         vo1 = tmp.verts.new((math.cos(a1) * r_out, math.sin(a1) * r_out, z_base))
         vi0 = tmp.verts.new((math.cos(a0) * r_in, math.sin(a0) * r_in, z_base))
         vi1 = tmp.verts.new((math.cos(a1) * r_in, math.sin(a1) * r_in, z_base))
-        # Slight outward flare on long shards for menacing silhouette
-        r_tip = r_out + (0.004 if tip_z > 0.19 else 0.0)
+        r_tip = r_out + (0.003 if tip_z > 0.19 else 0.0)
         vtip = tmp.verts.new((math.cos(am) * r_tip, math.sin(am) * r_tip, tip_z))
         tmp.faces.new([vo0, vo1, vtip])
         tmp.faces.new([vi1, vi0, vtip])
@@ -348,12 +347,6 @@ def build_broken_bottle(bpy: Any) -> None:
 
     new_mesh_object(bpy, "BrokenBottleBody", bm_glass, mat_glass)
     new_mesh_object(bpy, "BrokenBottleShards", bm_edge, mat_shard_edge)
-
-    # Torn cream label fragment clinging snugly along bottle shoulder
-    bm_label = bmesh.new()
-    add_box(bm_label, (0.028, 0.003, 0.028), loc=(0.0, -0.039, 0.132), rot=(-0.22, 0.12, 0.0))
-    add_box(bm_label, (0.022, 0.003, 0.020), loc=(0.028, -0.027, 0.130), rot=(-0.20, 0.0, 0.785))
-    new_mesh_object(bpy, "BrokenBottleTornLabel", bm_label, mat_label)
 
 
 def build_pool_cue(bpy: Any) -> None:
@@ -519,9 +512,9 @@ def build_baseball_bat(bpy: Any) -> None:
 def build_kitchen_cleaver(bpy: Any) -> None:
     """Broad rectangular butcher cleaver, 0.44m tall along +Z, grip centered at origin, edge facing -Y."""
     mat_walnut = make_material(bpy, "CleaverWalnutGrip", "#5A341D", roughness=0.58)
-    mat_brass = make_material(bpy, "CleaverBrassRivets", "#E2B54E", roughness=0.28, metallic=0.68)
-    mat_steel = make_material(bpy, "CleaverSteelBlade", "#D4DCE4", roughness=0.26, metallic=0.56)
-    mat_edge = make_material(bpy, "CleaverRazorEdge", "#F4F8FC", roughness=0.14, metallic=0.64)
+    mat_brass = make_material(bpy, "CleaverBrassRivets", "#E6BA52", roughness=0.22, metallic=0.88)
+    mat_steel = make_material(bpy, "CleaverSteelBlade", "#D4DCE4", roughness=0.24, metallic=0.84)
+    mat_edge = make_material(bpy, "CleaverRazorEdge", "#F4F8FC", roughness=0.12, metallic=0.92)
 
     # Chunky rectangular walnut handle centered around z=0 (-0.075 .. +0.075)
     bm_handle = bmesh.new()
@@ -577,9 +570,9 @@ def build_kitchen_cleaver(bpy: Any) -> None:
 def build_machete(bpy: Any) -> None:
     """Heavy broad bush machete, 0.72m tall along +Z, grip centered at origin, edge facing -Y."""
     mat_wrap = make_material(bpy, "MacheteDarkWrap", "#282220", roughness=0.78)
-    mat_guard = make_material(bpy, "MacheteSteelGuard", "#5E6670", roughness=0.38, metallic=0.58)
-    mat_blade = make_material(bpy, "MacheteBladeSteel", "#D2DAE4", roughness=0.26, metallic=0.56)
-    mat_edge = make_material(bpy, "MacheteGleamEdge", "#F4F8FC", roughness=0.14, metallic=0.64)
+    mat_guard = make_material(bpy, "MacheteSteelGuard", "#565E68", roughness=0.34, metallic=0.78)
+    mat_blade = make_material(bpy, "MacheteBladeSteel", "#D2DAE4", roughness=0.22, metallic=0.86)
+    mat_edge = make_material(bpy, "MacheteGleamEdge", "#F4F8FC", roughness=0.12, metallic=0.92)
 
     # Chunky wrapped dark handle centered at z=0 (-0.085 .. +0.085)
     bm_wrap = bmesh.new()
@@ -661,9 +654,9 @@ def build_katana(bpy: Any) -> None:
     """Boss Big Red's Katana, 1.08m tall along +Z, grip centered at origin, curved edge facing -Y."""
     mat_wrap = make_material(bpy, "KatanaCrimsonWrap", "#C81924", roughness=0.64)
     mat_samegawa = make_material(bpy, "KatanaRayskin", "#1C1A1F", roughness=0.72)
-    mat_gold = make_material(bpy, "KatanaGoldTsuba", "#E8B842", roughness=0.26, metallic=0.68)
-    mat_blade = make_material(bpy, "KatanaBladeSteel", "#D8E1EC", roughness=0.22, metallic=0.58)
-    mat_hamon = make_material(bpy, "KatanaRazorHamon", "#F6FAFF", roughness=0.12, metallic=0.64)
+    mat_gold = make_material(bpy, "KatanaGoldTsuba", "#ECC048", roughness=0.20, metallic=0.90)
+    mat_blade = make_material(bpy, "KatanaBladeSteel", "#D8E1EC", roughness=0.18, metallic=0.88)
+    mat_hamon = make_material(bpy, "KatanaRazorHamon", "#F6FAFF", roughness=0.10, metallic=0.94)
 
     # Dark rayskin core of tsuka hilt (z: -0.145 .. +0.105, centered nicely near grip z=0)
     bm_core = bmesh.new()
@@ -772,9 +765,9 @@ def add_beam(
 
 def build_pimp_cane(bpy: Any) -> None:
     """Glossy ebony shaft + ornate golden knob/head + crimson velvet grip + gold ferrule, 0.96m tall."""
-    mat_ebony = make_material(bpy, "CaneEbonyShaft", "#1B171D", roughness=0.24, metallic=0.08)
-    mat_gold = make_material(bpy, "CaneOrnateGold", "#F2C13E", roughness=0.22, metallic=0.66)
-    mat_velvet = make_material(bpy, "CaneVelvetGrip", "#8E1944", roughness=0.72)
+    mat_ebony = make_material(bpy, "CaneEbonyShaft", "#1B171D", roughness=0.18, metallic=0.12)
+    mat_gold = make_material(bpy, "CaneOrnateGold", "#F5C642", roughness=0.18, metallic=0.92)
+    mat_velvet = make_material(bpy, "CaneVelvetGrip", "#8E1944", roughness=0.74)
     mat_gem = make_material(
         bpy,
         "CaneRubyGem",
@@ -873,10 +866,10 @@ def build_pimp_cane(bpy: Any) -> None:
 
 def build_nunchucks(bpy: Any) -> None:
     """Twin lacquered red-mahogany handles joined by chunky steel chain links, 0.48m tall, grip at origin."""
-    mat_wood = make_material(bpy, "NunchuckRedMahogany", "#821E18", roughness=0.28)
+    mat_wood = make_material(bpy, "NunchuckRedMahogany", "#821E18", roughness=0.26)
     mat_grip = make_material(bpy, "NunchuckDarkGrip", "#1C1A1D", roughness=0.76)
-    mat_gold = make_material(bpy, "NunchuckGoldBands", "#EAB942", roughness=0.24, metallic=0.66)
-    mat_steel = make_material(bpy, "NunchuckSteelChain", "#DCE5F0", roughness=0.20, metallic=0.60)
+    mat_gold = make_material(bpy, "NunchuckGoldBands", "#EEBF44", roughness=0.20, metallic=0.88)
+    mat_steel = make_material(bpy, "NunchuckSteelChain", "#DCE5F0", roughness=0.18, metallic=0.90)
 
     bm_wood = bmesh.new()
     bm_grip = bmesh.new()
@@ -998,10 +991,10 @@ def build_nunchucks(bpy: Any) -> None:
 
 def build_police_baton(bpy: Any) -> None:
     """Classic black rubberized PR-24 tonfa/nightstick, 0.62m tall, side handle facing -Y."""
-    mat_shaft = make_material(bpy, "BatonPolymerBlack", "#22252C", roughness=0.40)
-    mat_rubber = make_material(bpy, "BatonRubberGrip", "#2E323B", roughness=0.78)
-    mat_steel = make_material(bpy, "BatonSteelTip", "#DCE4EE", roughness=0.22, metallic=0.60)
-    mat_blue = make_material(bpy, "BatonPoliceBand", "#2E78D8", roughness=0.34, metallic=0.25)
+    mat_shaft = make_material(bpy, "BatonPolymerBlack", "#22252C", roughness=0.38)
+    mat_rubber = make_material(bpy, "BatonRubberGrip", "#2E323B", roughness=0.80)
+    mat_steel = make_material(bpy, "BatonSteelTip", "#DCE4EE", roughness=0.18, metallic=0.88)
+    mat_blue = make_material(bpy, "BatonPoliceBand", "#2E78D8", roughness=0.28, metallic=0.45)
 
     # Main satin-black striking shaft & T-junction collar (z: 0.025 -> 0.588)
     bm_shaft = bmesh.new()
@@ -1117,9 +1110,9 @@ def build_police_baton(bpy: Any) -> None:
 
 def build_cafeteria_tray(bpy: Any) -> None:
     """Stamped brushed-steel institutional cafeteria tray (0.44 x 0.32 x 0.04m) with 5 recessed wells."""
-    mat_steel = make_material(bpy, "TrayBrushedSteel", "#C8D0D8", roughness=0.30, metallic=0.52)
-    mat_well = make_material(bpy, "TrayRecessedWell", "#8B95A1", roughness=0.44, metallic=0.36)
-    mat_rim = make_material(bpy, "TrayRolledRim", "#E4ECF4", roughness=0.20, metallic=0.58)
+    mat_steel = make_material(bpy, "TrayBrushedSteel", "#C8D0D8", roughness=0.28, metallic=0.82)
+    mat_well = make_material(bpy, "TrayRecessedWell", "#8B95A1", roughness=0.42, metallic=0.68)
+    mat_rim = make_material(bpy, "TrayRolledRim", "#E4ECF4", roughness=0.16, metallic=0.90)
 
     w = 0.440
     d = 0.320
@@ -1179,9 +1172,9 @@ def build_cafeteria_tray(bpy: Any) -> None:
 
 def build_dumbbell(bpy: Any) -> None:
     """Heavy cast-iron hexagonal gym dumbbell (0.38m wide), resting flat on hex faces at z=0."""
-    mat_iron = make_material(bpy, "DumbbellCastIron", "#2C3038", roughness=0.54, metallic=0.36)
-    mat_chrome = make_material(bpy, "DumbbellChromeBar", "#E2E9F2", roughness=0.18, metallic=0.62)
-    mat_stripe = make_material(bpy, "DumbbellCrimsonCollar", "#CC2228", roughness=0.40)
+    mat_iron = make_material(bpy, "DumbbellCastIron", "#2C3038", roughness=0.48, metallic=0.74)
+    mat_chrome = make_material(bpy, "DumbbellChromeBar", "#E2E9F2", roughness=0.14, metallic=0.92)
+    mat_stripe = make_material(bpy, "DumbbellCrimsonCollar", "#CC2228", roughness=0.38)
 
     # Flat-bottomed hex radius: circumradius R = 0.090 -> flat-to-flat height = R * sqrt(3) = 0.1559m
     # Center bar at z_c = R * sqrt(3) / 2 = 0.07794 so bottom hex flats sit strictly on z = 0.0!
@@ -1276,12 +1269,395 @@ def build_dumbbell(bpy: Any) -> None:
     new_mesh_object(bpy, "DumbbellIronWeights", bm_iron, mat_iron)
 
 
+def build_broken_cue(bpy: Any) -> None:
+    """Snapped pool cue lower half with jagged splintered maple spear tip, 0.86m tall, bottom-center."""
+    mat_ebony = make_material(bpy, "BrokenCueEbonyButt", "#1C1817", roughness=0.38)
+    mat_crimson = make_material(bpy, "BrokenCueCrimsonSplice", "#B81D24", roughness=0.44)
+    mat_maple = make_material(bpy, "BrokenCueMapleShaft", "#E0B97E", roughness=0.44)
+    mat_ferrule = make_material(bpy, "BrokenCueJointRing", "#F4F2EA", roughness=0.28)
+    mat_splinter = make_material(bpy, "BrokenCueRawSplinter", "#F2DAB0", roughness=0.76)
+
+    # Rubber bumper + ebony lower butt (0.00 -> 0.50m)
+    bm_ebony = bmesh.new()
+    add_lofted_rings(
+        bm_ebony,
+        [
+            (0.0, 0.0, 0.000, 0.020, 0.020),
+            (0.0, 0.0, 0.025, 0.024, 0.024),
+            (0.0, 0.0, 0.500, 0.0195, 0.0195),
+        ],
+        segments=8,
+    )
+    new_mesh_object(bpy, "BrokenCueButt", bm_ebony, mat_ebony)
+
+    # Bold crimson grip wrap & diamond splice collars matching intact pool cue
+    bm_crimson = bmesh.new()
+    add_lofted_rings(
+        bm_crimson,
+        [
+            (0.0, 0.0, 0.105, 0.0250, 0.0250),
+            (0.0, 0.0, 0.340, 0.0225, 0.0225),
+        ],
+        segments=8,
+    )
+    for ang_idx in range(4):
+        ang = ang_idx * (math.pi / 2.0)
+        px = math.cos(ang) * 0.0202
+        py = math.sin(ang) * 0.0202
+        add_box(bm_crimson, (0.009, 0.009, 0.115), loc=(px, py, 0.485), rot=(0.0, 0.0, ang))
+    new_mesh_object(bpy, "BrokenCueSplice", bm_crimson, mat_crimson)
+
+    # White ivory joint collar
+    bm_ferrule = bmesh.new()
+    add_lofted_rings(
+        bm_ferrule,
+        [
+            (0.0, 0.0, 0.492, 0.0208, 0.0208),
+            (0.0, 0.0, 0.516, 0.0208, 0.0208),
+        ],
+        segments=8,
+    )
+    new_mesh_object(bpy, "BrokenCueJoint", bm_ferrule, mat_ferrule)
+
+    # Maple shaft rising to snapped break line (0.50 -> 0.72m)
+    bm_maple = bmesh.new()
+    add_lofted_rings(
+        bm_maple,
+        [
+            (0.0, 0.0, 0.500, 0.0195, 0.0195),
+            (0.0, 0.0, 0.690, 0.0175, 0.0175),
+            (0.0, 0.0, 0.725, 0.0165, 0.0165),
+        ],
+        segments=8,
+    )
+    new_mesh_object(bpy, "BrokenCueShaft", bm_maple, mat_maple)
+
+    # Asymmetric sharp splintered pale-wood spear shards rising from break (0.71 -> 0.86m)
+    bm_splinter = bmesh.new()
+    # Dominant central dagger spike angled forward (-Y) + 4 jagged secondary splinters
+    shard_specs = [
+        # (base_x, base_y, z0, tip_x, tip_y, z1, r_base)
+        (0.000, -0.006, 0.705, 0.000, -0.011, 0.860, 0.0115),
+        (0.009, 0.004, 0.710, 0.013, 0.006, 0.818, 0.0085),
+        (-0.009, 0.003, 0.708, -0.014, 0.004, 0.796, 0.0085),
+        (0.002, 0.010, 0.712, 0.004, 0.013, 0.774, 0.0075),
+        (-0.006, -0.008, 0.710, -0.008, -0.012, 0.788, 0.0065),
+    ]
+    for bx, by, z0, tx, ty, z1, rb in shard_specs:
+        tmp = bmesh.new()
+        segs = 4
+        base_vs = [
+            tmp.verts.new(
+                (bx + math.cos(i * math.pi * 0.5) * rb, by + math.sin(i * math.pi * 0.5) * rb, z0)
+            )
+            for i in range(segs)
+        ]
+        vtip = tmp.verts.new((tx, ty, z1))
+        for i in range(segs):
+            ni = (i + 1) % segs
+            tmp.faces.new([base_vs[i], base_vs[ni], vtip])
+        tmp.faces.new([base_vs[3], base_vs[2], base_vs[1], base_vs[0]])
+        merge_tmp(bm_splinter, tmp)
+    new_mesh_object(bpy, "BrokenCueSplinters", bm_splinter, mat_splinter)
+
+
+def build_wood_leg(bpy: Any) -> None:
+    """Torn dark-oak chair/table leg club with jagged splintered end & iron hardware, 0.58m tall."""
+    mat_oak = make_material(bpy, "WoodLegDarkOak", "#56331D", roughness=0.64)
+    mat_splinter = make_material(bpy, "WoodLegRawSplinter", "#CFA066", roughness=0.78)
+    mat_iron = make_material(bpy, "WoodLegIronFoot", "#2B2F36", roughness=0.40, metallic=0.80)
+    mat_nail = make_material(bpy, "WoodLegSteelNail", "#B8C2CE", roughness=0.28, metallic=0.88)
+
+    # Dark iron foot ferrule cap resting flush at z=0 (matches chair/stool leg caps!)
+    bm_iron = bmesh.new()
+    add_box(bm_iron, (0.048, 0.048, 0.028), loc=(0.0, 0.0, 0.014))
+    # Torn apron corner L-bracket strap clinging near top of leg
+    add_box(bm_iron, (0.056, 0.012, 0.068), loc=(0.0, 0.027, 0.440))
+    new_mesh_object(bpy, "WoodLegHardware", bm_iron, mat_iron)
+
+    # Chunky slightly tapered square roadhouse timber leg (z: 0.026 -> 0.485)
+    bm_oak = bmesh.new()
+    add_lofted_rings(
+        bm_oak,
+        [
+            (0.0, 0.0, 0.026, 0.028, 0.028),
+            (0.0, 0.0, 0.160, 0.030, 0.030),
+            (0.0, 0.0, 0.340, 0.034, 0.034),
+            (0.0, 0.0, 0.475, 0.036, 0.036),
+        ],
+        segments=4,
+        angle_offset=math.pi / 4.0,
+    )
+    # Torn-off stretcher stub block jutting slightly from side (+Y) at mid-shaft
+    add_box(bm_oak, (0.026, 0.048, 0.034), loc=(0.0, 0.032, 0.215))
+    new_mesh_object(bpy, "WoodLegShaft", bm_oak, mat_oak)
+
+    # Exposed jagged raw pale wood splinters crowning the ripped top (z: 0.465 -> 0.580)
+    bm_splinter = bmesh.new()
+    splinters = [
+        (-0.012, -0.010, 0.468, -0.015, -0.014, 0.580, 0.014),
+        (0.012, -0.008, 0.468, 0.014, -0.011, 0.548, 0.013),
+        (0.010, 0.012, 0.468, 0.013, 0.015, 0.562, 0.012),
+        (-0.011, 0.011, 0.468, -0.013, 0.013, 0.532, 0.012),
+        (0.000, 0.000, 0.468, 0.002, -0.003, 0.540, 0.015),
+    ]
+    for bx, by, z0, tx, ty, z1, rb in splinters:
+        tmp = bmesh.new()
+        base_vs = [
+            tmp.verts.new(
+                (bx + math.cos(i * math.pi * 0.5) * rb, by + math.sin(i * math.pi * 0.5) * rb, z0)
+            )
+            for i in range(4)
+        ]
+        vtip = tmp.verts.new((tx, ty, z1))
+        for i in range(4):
+            ni = (i + 1) % 4
+            tmp.faces.new([base_vs[i], base_vs[ni], vtip])
+        tmp.faces.new([base_vs[3], base_vs[2], base_vs[1], base_vs[0]])
+        merge_tmp(bm_splinter, tmp)
+    # Raw torn face on the snapped stretcher stub
+    add_box(bm_splinter, (0.022, 0.012, 0.028), loc=(0.0, 0.056, 0.215))
+    new_mesh_object(bpy, "WoodLegSplinters", bm_splinter, mat_splinter)
+
+    # Exposed gleaming bent steel nails protruding from the smashed head (striking side -Y!)
+    bm_nail = bmesh.new()
+    add_beam(bm_nail, (0.0, -0.018, 0.490), (0.006, -0.064, 0.514), 0.007, 0.007)
+    add_beam(bm_nail, (-0.012, -0.016, 0.452), (-0.018, -0.052, 0.462), 0.006, 0.006)
+    # Rivet bolts on bracket
+    add_box(bm_nail, (0.014, 0.018, 0.014), loc=(-0.014, 0.032, 0.456))
+    add_box(bm_nail, (0.014, 0.018, 0.014), loc=(0.014, 0.032, 0.424))
+    new_mesh_object(bpy, "WoodLegNails", bm_nail, mat_nail)
+
+
+def build_shotgun(bpy: Any) -> None:
+    """Chunky roadhouse 12-gauge pump-action shotgun, 0.92m long along -Y (glTF +Z), grip at origin."""
+    mat_walnut = make_material(bpy, "ShotgunWalnutStock", "#744221", roughness=0.50)
+    mat_gunmetal = make_material(bpy, "ShotgunGunmetal", "#404854", roughness=0.26, metallic=0.82)
+    mat_bolt = make_material(bpy, "ShotgunSteelBolt", "#D4DDE8", roughness=0.16, metallic=0.90)
+    mat_rubber = make_material(bpy, "ShotgunRubberPad", "#181A1F", roughness=0.84)
+    mat_brass = make_material(bpy, "ShotgunBrassAccent", "#E8B946", roughness=0.20, metallic=0.90)
+
+    # 1. Rich walnut buttstock & smooth contoured wrist grip lofted continuously from receiver (+0.00 -> +0.288)
+    bm_wood = bmesh.new()
+    tmp_stock = bmesh.new()
+    stock_rings = [
+        # (y, z_top, z_bot, half_w) — flows cleanly downward from rear receiver tang into classic roadhouse stock
+        (-0.022, 0.056, -0.002, 0.022),
+        (0.036, 0.028, -0.026, 0.020),
+        (0.095, 0.018, -0.044, 0.022),
+        (0.195, 0.012, -0.074, 0.024),
+        (0.288, 0.008, -0.102, 0.026),
+    ]
+    s_rings = []
+    for sy, zt, zb, hw in stock_rings:
+        s_rings.append(
+            [
+                tmp_stock.verts.new((-hw, sy, zb)),
+                tmp_stock.verts.new((hw, sy, zb)),
+                tmp_stock.verts.new((hw, sy, zt)),
+                tmp_stock.verts.new((-hw, sy, zt)),
+            ]
+        )
+    for i in range(len(s_rings) - 1):
+        ra, rb = s_rings[i], s_rings[i + 1]
+        for k in range(4):
+            nk = (k + 1) % 4
+            tmp_stock.faces.new([ra[k], ra[nk], rb[nk], rb[k]])
+    tmp_stock.faces.new([s_rings[0][3], s_rings[0][2], s_rings[0][1], s_rings[0][0]])
+    tmp_stock.faces.new([s_rings[-1][0], s_rings[-1][1], s_rings[-1][2], s_rings[-1][3]])
+    merge_tmp(bm_wood, tmp_stock)
+
+    # Chunky grooved pump-action wooden forend slide around under-barrel tube (y: -0.27..-0.47)
+    add_box(bm_wood, (0.056, 0.196, 0.052), loc=(0.0, -0.370, 0.012))
+    for i in range(6):
+        gy = -0.296 - i * 0.030
+        add_box(bm_wood, (0.062, 0.016, 0.056), loc=(0.0, gy, 0.012))
+    new_mesh_object(bpy, "ShotgunWalnutFurniture", bm_wood, mat_walnut)
+
+    # 2. Dark blued/parkerized steel receiver, long upper barrel, under-barrel mag tube & trigger guard
+    bm_metal = bmesh.new()
+    # Heavy boxy receiver (y: -0.02..-0.22, z: -0.008..+0.078)
+    add_box(bm_metal, (0.052, 0.205, 0.082), loc=(0.0, -0.118, 0.036))
+    # Slightly chamfered top receiver ridge
+    add_box(bm_metal, (0.042, 0.198, 0.014), loc=(0.0, -0.118, 0.080))
+    # Trigger guard loop under receiver/wrist (centered near y=-0.035, z=-0.022)
+    add_box(bm_metal, (0.024, 0.064, 0.010), loc=(0.0, -0.034, -0.040))
+    add_box(bm_metal, (0.024, 0.010, 0.038), loc=(0.0, -0.064, -0.022))
+    add_box(bm_metal, (0.024, 0.010, 0.034), loc=(0.0, -0.004, -0.022))
+    # Trigger blade
+    add_box(bm_metal, (0.010, 0.012, 0.026), loc=(0.0, -0.030, -0.016), rot=(-0.22, 0.0, 0.0))
+
+    # Long heavy octagonal 12-gauge upper barrel (y: -0.21..-0.618, z: +0.058)
+    add_cylinder(
+        bm_metal,
+        0.019,
+        0.0175,
+        0.412,
+        segments=8,
+        loc=(0.0, -0.416, 0.058),
+        rot=(math.pi * 0.5, 0.0, 0.0),
+    )
+    # Ventilated top barrel sighting rib for bold iconic silhouette
+    add_box(bm_metal, (0.016, 0.396, 0.010), loc=(0.0, -0.412, 0.080))
+    for i in range(6):
+        py = -0.255 - i * 0.064
+        add_box(bm_metal, (0.012, 0.018, 0.010), loc=(0.0, py, 0.072))
+
+    # Under-barrel tubular magazine (y: -0.21..-0.545, z: +0.018)
+    add_cylinder(
+        bm_metal,
+        0.016,
+        0.016,
+        0.335,
+        segments=8,
+        loc=(0.0, -0.378, 0.018),
+        rot=(math.pi * 0.5, 0.0, 0.0),
+    )
+    # Barrel-to-magazine clamp ring near front of tube
+    add_box(bm_metal, (0.040, 0.024, 0.072), loc=(0.0, -0.525, 0.038))
+    new_mesh_object(bpy, "ShotgunReceiverAndBarrel", bm_metal, mat_gunmetal)
+
+    # 3. Brushed bright steel ejection bolt carrier, action guide bars, mag cap & rear sight notch
+    bm_bolt = bmesh.new()
+    # Gleaming side ejection port bolt plate on +X side of receiver
+    add_box(bm_bolt, (0.010, 0.082, 0.030), loc=(0.024, -0.135, 0.052))
+    # Dual pump action guide bars connecting forend to receiver
+    for sx in (-0.025, 0.025):
+        add_box(bm_bolt, (0.008, 0.078, 0.010), loc=(sx, -0.242, 0.024))
+    # Knurled steel magazine end cap
+    add_cylinder(
+        bm_bolt,
+        0.0185,
+        0.0175,
+        0.026,
+        segments=8,
+        loc=(0.0, -0.556, 0.018),
+        rot=(math.pi * 0.5, 0.0, 0.0),
+    )
+    # Receiver rear ghost-ring sight & steel muzzle crown lip
+    add_box(bm_bolt, (0.024, 0.018, 0.014), loc=(0.0, -0.045, 0.090))
+    add_cylinder(
+        bm_bolt,
+        0.0185,
+        0.0185,
+        0.010,
+        segments=8,
+        loc=(0.0, -0.620, 0.058),
+        rot=(math.pi * 0.5, 0.0, 0.0),
+    )
+    new_mesh_object(bpy, "ShotgunSteelHardware", bm_bolt, mat_bolt)
+
+    # 4. Matte rubber recoil buttpad + dark recessed muzzle bore
+    bm_rubber = bmesh.new()
+    add_box(bm_rubber, (0.052, 0.022, 0.112), loc=(0.0, 0.298, -0.044))
+    add_cylinder(
+        bm_rubber,
+        0.012,
+        0.012,
+        0.008,
+        segments=8,
+        loc=(0.0, -0.624, 0.058),
+        rot=(math.pi * 0.5, 0.0, 0.0),
+    )
+    new_mesh_object(bpy, "ShotgunButtpadAndBore", bm_rubber, mat_rubber)
+
+    # 5. Gleaming brass front bead sight & bottom loading gate accent
+    bm_brass = bmesh.new()
+    add_box(bm_brass, (0.012, 0.014, 0.014), loc=(0.0, -0.606, 0.092))
+    add_box(bm_brass, (0.026, 0.064, 0.008), loc=(0.0, -0.130, -0.006))
+    new_mesh_object(bpy, "ShotgunBrassAccents", bm_brass, mat_brass)
+
+
+def build_pistol(bpy: Any) -> None:
+    """Tactical 9mm service handgun, 0.28m long along -Y (glTF +Z), grip centered at origin."""
+    mat_slide = make_material(bpy, "PistolSlideSteel", "#545E6C", roughness=0.22, metallic=0.84)
+    mat_frame = make_material(bpy, "PistolFrameMatte", "#22262E", roughness=0.58, metallic=0.30)
+    mat_grip = make_material(bpy, "PistolGripWalnut", "#683C20", roughness=0.60)
+    mat_chrome = make_material(bpy, "PistolChromeAccent", "#E0E9F4", roughness=0.14, metallic=0.92)
+
+    # 1. Brushed dark steel upper slide, rear serrations, iron sights & hammer spur
+    bm_slide = bmesh.new()
+    # Main blocky voxel slide (y: +0.050..-0.205, z: +0.026..+0.072)
+    add_box(bm_slide, (0.036, 0.252, 0.044), loc=(0.0, -0.078, 0.049))
+    # Beveled upper slide crown strip
+    add_box(bm_slide, (0.028, 0.248, 0.008), loc=(0.0, -0.078, 0.073))
+    # Chunky rear cocking serration ribs on both sides
+    for i in range(4):
+        sy = 0.032 - i * 0.013
+        add_box(bm_slide, (0.040, 0.006, 0.030), loc=(0.0, sy, 0.048))
+    # Rear twin-notch iron sight posts + front sight blade
+    for sx in (-0.010, 0.010):
+        add_box(bm_slide, (0.007, 0.014, 0.012), loc=(sx, 0.036, 0.080))
+    add_box(bm_slide, (0.007, 0.016, 0.013), loc=(0.0, -0.190, 0.080))
+    # Exposed rear hammer spur
+    add_box(bm_slide, (0.014, 0.020, 0.018), loc=(0.0, 0.055, 0.044), rot=(-0.45, 0.0, 0.0))
+    new_mesh_object(bpy, "PistolSlide", bm_slide, mat_slide)
+
+    # 2. Dark matte lower frame, angled grip core centered at (0,0,0), trigger guard & magazine pad
+    bm_frame = bmesh.new()
+    # Lower dust cover / accessory rail frame beneath slide (y: +0.046..-0.198, z: +0.008..+0.028)
+    add_box(bm_frame, (0.034, 0.244, 0.020), loc=(0.0, -0.076, 0.018))
+    # Beavertail tang at back of frame
+    add_box(bm_frame, (0.030, 0.026, 0.014), loc=(0.0, 0.052, 0.022))
+    # Angled grip frame centered nicely near (0, 0, -0.035)
+    add_box(bm_frame, (0.034, 0.060, 0.118), loc=(0.0, 0.004, -0.038), rot=(-0.22, 0.0, 0.0))
+    # Snug beveled magazine basepad aligned flush with angled grip bottom (z ~ -0.096)
+    add_box(bm_frame, (0.036, 0.060, 0.013), loc=(0.0, -0.009, -0.096), rot=(-0.22, 0.0, 0.0))
+    # Square combat trigger guard
+    add_box(bm_frame, (0.018, 0.064, 0.009), loc=(0.0, -0.056, -0.024))
+    add_box(bm_frame, (0.018, 0.010, 0.038), loc=(0.0, -0.086, -0.006))
+    # Curved trigger
+    add_box(bm_frame, (0.008, 0.010, 0.024), loc=(0.0, -0.050, -0.002), rot=(-0.25, 0.0, 0.0))
+    # Dark recessed muzzle bore inside barrel
+    add_cylinder(
+        bm_frame,
+        0.008,
+        0.008,
+        0.008,
+        segments=8,
+        loc=(0.0, -0.214, 0.048),
+        rot=(math.pi * 0.5, 0.0, 0.0),
+    )
+    new_mesh_object(bpy, "PistolFrame", bm_frame, mat_frame)
+
+    # 3. Warm walnut side grip panels framing both cheeks of the handle
+    bm_grip = bmesh.new()
+    for sx in (-0.0175, 0.0175):
+        add_box(bm_grip, (0.007, 0.048, 0.092), loc=(sx, 0.004, -0.038), rot=(-0.22, 0.0, 0.0))
+    new_mesh_object(bpy, "PistolGripPanels", bm_grip, mat_grip)
+
+    # 4. Gleaming bright chrome barrel hood, muzzle bushing, slide release & 3-dot sight tips
+    bm_chrome = bmesh.new()
+    # Exposed stainless barrel hood inside ejection port on top/right of slide
+    add_box(bm_chrome, (0.026, 0.048, 0.014), loc=(0.006, -0.064, 0.069))
+    # Protruding stainless barrel muzzle crown
+    add_cylinder(
+        bm_chrome,
+        0.0125,
+        0.0125,
+        0.016,
+        segments=8,
+        loc=(0.0, -0.208, 0.048),
+        rot=(math.pi * 0.5, 0.0, 0.0),
+    )
+    # Side slide-stop lever & grip screws
+    add_box(bm_chrome, (0.006, 0.034, 0.008), loc=(-0.019, -0.038, 0.024))
+    for sx in (-0.021, 0.021):
+        add_box(bm_chrome, (0.004, 0.009, 0.009), loc=(sx, -0.002, -0.012))
+        add_box(bm_chrome, (0.004, 0.009, 0.009), loc=(sx, 0.010, -0.064))
+    # High-contrast front sight dot
+    add_box(bm_chrome, (0.008, 0.006, 0.006), loc=(0.0, -0.181, 0.083))
+    new_mesh_object(bpy, "PistolChromeDetails", bm_chrome, mat_chrome)
+
+
 def build_model(bpy: Any, params: dict[str, Any]) -> None:
     variant = str(params.get("variant", "beer-bottle"))
     builders = {
         "beer-bottle": build_beer_bottle,
         "broken-bottle": build_broken_bottle,
         "pool-cue": build_pool_cue,
+        "broken-cue": build_broken_cue,
+        "wood-leg": build_wood_leg,
         "baseball-bat": build_baseball_bat,
         "kitchen-cleaver": build_kitchen_cleaver,
         "machete": build_machete,
@@ -1291,6 +1667,8 @@ def build_model(bpy: Any, params: dict[str, Any]) -> None:
         "police-baton": build_police_baton,
         "cafeteria-tray": build_cafeteria_tray,
         "dumbbell": build_dumbbell,
+        "shotgun": build_shotgun,
+        "pistol": build_pistol,
     }
     builder = builders.get(variant)
     if builder is None:

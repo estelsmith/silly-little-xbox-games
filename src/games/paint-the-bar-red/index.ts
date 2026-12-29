@@ -1,6 +1,9 @@
 import type { AbstractEngine } from "@babylonjs/core/Engines/abstractEngine";
 import { Color4 } from "@babylonjs/core/Maths/math.color";
+import type { Observer } from "@babylonjs/core/Misc/observable";
+import type { Scene } from "@babylonjs/core/scene";
 import { mountBabylonGame } from "../../shared/babylonHost.ts";
+import type { InputSnapshot } from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import type { CustomGameContext, GameRuntimeHandle } from "../../shared/types.ts";
@@ -8,15 +11,17 @@ import {
   GAME_ID,
   GAME_TITLE,
   LEVEL_IDS,
+  PLAYER_MAX_RAGE,
   WEAPON_IDS,
   type LevelId,
   type WeaponId,
 } from "./config.ts";
-import { BarHud, createBarHudInputFromSim } from "./hud.ts";
+import { BarHud, BarHudInputBridge, clampLookSensitivity, type BarHudSimOptions } from "./hud.ts";
 import {
   BrawlSimulation,
   type BrawlStateSnapshot,
   type GameMode,
+  type PauseOptionId,
   type RagePowerType,
   type SimEvent,
 } from "./simulation.ts";
@@ -25,12 +30,41 @@ import { BarWorldRenderer } from "./worldRenderer.ts";
 
 const FIXED_STEP_SECONDS = 1 / 60;
 const MAX_KILL_FEED_ENTRIES = 4;
+const PAUSE_ROW_COUNT = 5; // 0: resume, 1: restart, 2: launcher, 3: audio-mute, 4: look-sensitivity
+const PAUSE_OPTION_IDS: readonly PauseOptionId[] = ["resume", "restart", "launcher"];
+const LOOK_SENSITIVITY_STEP = 0.25;
+
+export const MATCHED_SHOT_IDS = [
+  "shot-01-biker-bar-brawl",
+  "shot-02-biker-bar-backroom-gore",
+  "shot-03-berserk-fists",
+  "shot-04-disco-dancefloor",
+  "shot-05-disco-smite-debris",
+  "shot-06-prison-cafeteria-riot",
+  "shot-07-first-person-slash",
+] as const;
+
+export type MatchedShotId = (typeof MATCHED_SHOT_IDS)[number];
 
 export interface MountPaintTheBarRedOptions {
   readonly engineFactory?: (canvas: HTMLCanvasElement) => AbstractEngine;
   readonly modelLoader?: ModelContainerLoader;
   readonly storage?: StorageLike | null;
   readonly startInMenu?: boolean;
+}
+
+interface SpatialAudioHost {
+  isMuted(): boolean;
+  setListenerPose?(x: number, y: number, z: number, yaw: number): void;
+  preload?(): void;
+}
+
+function preloadSoundHost(host: SpatialAudioHost): void {
+  host.preload?.();
+}
+
+function syncSoundSpatialState(host: SpatialAudioHost, snap: BrawlStateSnapshot): void {
+  host.setListenerPose?.(snap.x, snap.y, snap.z, snap.yaw);
 }
 
 function isWeaponId(value: unknown): value is WeaponId {
@@ -52,7 +86,17 @@ function isGameMode(value: unknown): value is GameMode {
 }
 
 function isRagePowerType(value: unknown): value is RagePowerType {
-  return value === "shockwave" || value === "berserk";
+  return value === "shockwave" || value === "berserk" || value === "smite";
+}
+
+function isMatchedShotId(value: unknown): value is MatchedShotId {
+  return typeof value === "string" && (MATCHED_SHOT_IDS as readonly string[]).includes(value);
+}
+
+function nowMs(): number {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
 }
 
 function exitPointerLockIfOwned(canvas: HTMLCanvasElement): void {
@@ -83,9 +127,14 @@ export function mountPaintTheBarRed(
         ...(options.modelLoader ? { modelLoader: options.modelLoader } : {}),
       });
       const sound = new BarSoundEngine(context.getAudioContext);
+      preloadSoundHost(sound);
 
       let debugPanelOpen = false;
       let debugInputModeOverride: "xbox" | "keyboard-mouse" | null = null;
+      let hudHiddenForCapture = false;
+      let pauseFocusIndex = 0;
+      let pauseLocalGuardFrames = 0;
+      let lastObservedMode: GameMode = sim.mode;
       let wasPointerLocked =
         typeof document !== "undefined" && document.pointerLockElement === canvas;
       let intentionalPointerUnlock = false;
@@ -93,6 +142,19 @@ export function mountPaintTheBarRed(
       let returnedToLauncher = false;
       let lastKillFeedRevision = sim.worldRevision;
       const killFeed: string[] = [];
+
+      // Active CPU frame timing hooks for Measured Performance Gate
+      let lastSimMs = 0;
+      let lastRenderMs = 0;
+      let renderStartMs = 0;
+      const beforeRenderObserver: Observer<Scene> = scene.onBeforeRenderObservable.add(() => {
+        renderStartMs = nowMs();
+      });
+      const afterRenderObserver: Observer<Scene> = scene.onAfterRenderObservable.add(() => {
+        if (renderStartMs > 0) {
+          lastRenderMs = Math.max(0, nowMs() - renderStartMs);
+        }
+      });
 
       const isPointerLocked = (): boolean =>
         typeof document !== "undefined" && document.pointerLockElement === canvas;
@@ -195,20 +257,46 @@ export function mountPaintTheBarRed(
                 strongMagnitude: 0.82,
               });
               break;
+            case "bossPhaseChange":
+              pushKillFeed(`${sim.level.bossName.toUpperCase()} PHASE ${String(ev.phase)}!`);
+              context.input.rumble?.({
+                durationMs: 260,
+                weakMagnitude: 0.75,
+                strongMagnitude: 0.88,
+              });
+              break;
             case "hit":
               if (ev.byPlayer) {
                 context.input.rumble?.({
-                  durationMs: ev.ko ? 200 : ev.heavy ? 150 : 95,
-                  weakMagnitude: ev.ko ? 0.82 : ev.heavy ? 0.65 : 0.42,
-                  strongMagnitude: ev.ko ? 0.78 : ev.heavy ? 0.55 : 0.28,
+                  durationMs: ev.ko ? 200 : ev.heavy || ev.headshot ? 150 : 95,
+                  weakMagnitude: ev.ko ? 0.82 : ev.heavy || ev.headshot ? 0.65 : 0.42,
+                  strongMagnitude: ev.ko ? 0.78 : ev.heavy || ev.headshot ? 0.55 : 0.28,
+                });
+              }
+              break;
+            case "dismember":
+              pushKillFeed(ev.limb === "head" ? "DECAPITATION!" : "LIMB SEVERED!");
+              context.input.rumble?.({
+                durationMs: 210,
+                weakMagnitude: 0.85,
+                strongMagnitude: 0.76,
+              });
+              break;
+            case "gunshot":
+              if (ev.byPlayer) {
+                const isShotgun = ev.weaponId === "shotgun";
+                context.input.rumble?.({
+                  durationMs: isShotgun ? 210 : 110,
+                  weakMagnitude: isShotgun ? 0.78 : 0.48,
+                  strongMagnitude: isShotgun ? 0.95 : 0.52,
                 });
               }
               break;
             case "kick":
               context.input.rumble?.({
-                durationMs: 120,
-                weakMagnitude: 0.45,
-                strongMagnitude: 0.52,
+                durationMs: ev.isKoKick ? 165 : 115,
+                weakMagnitude: ev.isKoKick ? 0.62 : 0.42,
+                strongMagnitude: ev.isKoKick ? 0.74 : 0.48,
               });
               break;
             case "parry":
@@ -217,6 +305,14 @@ export function mountPaintTheBarRed(
                 durationMs: 165,
                 weakMagnitude: 0.85,
                 strongMagnitude: 0.45,
+              });
+              break;
+            case "guardBreak":
+              pushKillFeed("GUARD BROKEN!");
+              context.input.rumble?.({
+                durationMs: 200,
+                weakMagnitude: 0.68,
+                strongMagnitude: 0.82,
               });
               break;
             case "playerHurt":
@@ -228,7 +324,11 @@ export function mountPaintTheBarRed(
               break;
             case "enemyKo": {
               const name = findPatronName(ev.targetId);
-              pushKillFeed(ev.byPlayer ? `KO'D ${name}` : `${name} KNOCKED OUT`);
+              if (ev.decapitated) {
+                pushKillFeed(`DECAPITATED ${name}!`);
+              } else {
+                pushKillFeed(ev.byPlayer ? `KO'D ${name}` : `${name} KNOCKED OUT`);
+              }
               if (ev.byPlayer) {
                 const isBoss = ev.archetype === "boss";
                 context.input.rumble?.({
@@ -255,11 +355,36 @@ export function mountPaintTheBarRed(
                 strongMagnitude: 0.95,
               });
               break;
+            case "smiteAimStart":
+              pushKillFeed("SMITE LOCKED!");
+              context.input.rumble?.({
+                durationMs: 140,
+                weakMagnitude: 0.72,
+                strongMagnitude: 0.35,
+              });
+              break;
+            case "smiteStrike":
+              pushKillFeed("SMITE OBLITERATION!");
+              context.input.rumble?.({
+                durationMs: 360,
+                weakMagnitude: 0.95,
+                strongMagnitude: 1.0,
+              });
+              break;
+            case "propBreak":
+              context.input.rumble?.({
+                durationMs: 115,
+                weakMagnitude: 0.52,
+                strongMagnitude: 0.38,
+              });
+              break;
             case "weaponBreak":
               if (ev.material === "glass") {
                 pushKillFeed("BOTTLE SHATTERED!");
               } else if (ev.material === "wood") {
                 pushKillFeed("WEAPON SPLINTERED!");
+              } else if (ev.material === "metal") {
+                pushKillFeed("BLADE SHATTERED!");
               }
               context.input.rumble?.({
                 durationMs: 150,
@@ -287,6 +412,26 @@ export function mountPaintTheBarRed(
         }
       };
 
+      const toggleAudioMute = (syncNow = true): void => {
+        sound.unlock();
+        sound.setMuted(!sound.isMuted());
+        if (!sound.isMuted()) {
+          sound.handleEvent({ type: "uiConfirm" });
+        }
+        if (syncNow) {
+          flushPendingAndSync(0);
+        }
+      };
+
+      const setLookSensitivityValue = (nextSensitivity: number): void => {
+        const clamped = clampLookSensitivity(nextSensitivity);
+        if (Math.abs(clamped - sim.lookSensitivity) > 0.001) {
+          sim.setLookSensitivity(clamped);
+          sound.handleEvent({ type: "uiMove" });
+        }
+        flushPendingAndSync(0);
+      };
+
       const hud = new BarHud(container, {
         onSelectMenuOption: (option) => {
           sound.unlock();
@@ -302,7 +447,7 @@ export function mountPaintTheBarRed(
           const prevLevel = sim.levelId;
           sim.selectLevel(levelId, true);
           if (sim.levelId === prevLevel) {
-            sound.playUiMove();
+            sound.handleEvent({ type: "uiMove" });
           }
           flushPendingAndSync(0);
         },
@@ -312,8 +457,23 @@ export function mountPaintTheBarRed(
           flushPendingAndSync(0);
         },
         onHoverPauseOption: (index) => {
-          sim.setPauseSelectedIndex(index);
+          const clamped = Math.max(0, Math.min(PAUSE_ROW_COUNT - 1, index));
+          if (clamped !== pauseFocusIndex) {
+            pauseFocusIndex = clamped;
+            if (clamped < PAUSE_OPTION_IDS.length) {
+              sim.setPauseSelectedIndex(clamped);
+            } else {
+              sound.handleEvent({ type: "uiMove" });
+            }
+          }
           flushPendingAndSync(0);
+        },
+        onToggleMute: () => {
+          toggleAudioMute();
+        },
+        onChangeSensitivity: (next) => {
+          sound.unlock();
+          setLookSensitivityValue(next);
         },
         onSelectEndOption: (option) => {
           sound.unlock();
@@ -337,20 +497,33 @@ export function mountPaintTheBarRed(
       });
       hud.resize(fittedWidth, fittedHeight);
 
-      const updateHudNow = (simSnapshot?: BrawlStateSnapshot): void => {
-        const snap = context.input.getSnapshot();
-        hud.update(
-          createBarHudInputFromSim(sim, {
-            ...(simSnapshot ? { snapshot: simSnapshot } : {}),
-            useXboxControls: isXboxControlsActive(),
-            gamepadConnected: snap.gamepadConnected,
-            pointerLocked: isPointerLocked(),
-            killFeed,
-          }),
-        );
+      const hudInputBridge = new BarHudInputBridge();
+      const hudOptions: BarHudSimOptions = {
+        snapshot: undefined,
+        useXboxControls: false,
+        gamepadConnected: false,
+        pointerLocked: false,
+        killFeed,
+        pauseFocusIndex: 0,
+        audioMuted: false,
+        lookSensitivity: sim.lookSensitivity,
+        hiddenForCapture: false,
       };
 
-      const flushPendingAndSync = (dtSeconds = 0): void => {
+      const updateHudNow = (simSnapshot?: BrawlStateSnapshot): void => {
+        const snap = context.input.getSnapshot();
+        hudOptions.snapshot = simSnapshot;
+        hudOptions.useXboxControls = isXboxControlsActive();
+        hudOptions.gamepadConnected = snap.gamepadConnected;
+        hudOptions.pointerLocked = isPointerLocked();
+        hudOptions.pauseFocusIndex = pauseFocusIndex;
+        hudOptions.audioMuted = sound.isMuted();
+        hudOptions.lookSensitivity = sim.lookSensitivity;
+        hudOptions.hiddenForCapture = hudHiddenForCapture;
+        hud.update(hudInputBridge.build(sim, hudOptions));
+      };
+
+      const flushPendingAndSync = (dtSeconds = 0, extraEvents: readonly SimEvent[] = []): void => {
         if (sim.returnToLauncherRequested) {
           triggerReturnToLauncher();
           return;
@@ -358,27 +531,111 @@ export function mountPaintTheBarRed(
         if (sim.mode !== "playing") {
           releasePointerLock();
         }
+        if (sim.mode === "paused" && lastObservedMode !== "paused") {
+          pauseFocusIndex = sim.pauseSelectedIndex;
+        }
+        lastObservedMode = sim.mode;
+
         if (sim.worldRevision !== lastKillFeedRevision) {
           lastKillFeedRevision = sim.worldRevision;
           killFeed.length = 0;
         }
 
         const snap = sim.getStateSnapshot();
+        const isPaused = sim.mode === "paused";
         const musicActive = sim.mode === "playing" && !sim.isSimulationFrozen();
         sound.setMusicState(
           musicActive,
           sim.brawlActive,
           sim.berserkTimer > 0,
           snap.levelMusicTheme,
+          isPaused,
         );
+        syncSoundSpatialState(sound, snap);
 
-        const events = sim.consumeEvents();
+        const simEvents = sim.consumeEvents();
+        const events = extraEvents.length > 0 ? [...simEvents, ...extraEvents] : simEvents;
         if (events.length > 0) {
           dispatchAudioRumbleAndFeed(events);
         }
 
         renderer.sync(snap, events, dtSeconds);
         updateHudNow(snap);
+      };
+
+      const handlePausedNavigation = (snap: InputSnapshot): void => {
+        if (pauseLocalGuardFrames > 0) {
+          pauseLocalGuardFrames -= 1;
+          return;
+        }
+        // Strict pause-before-cancel priority
+        if (snap.justPressed.pause) {
+          sim.setPaused(false);
+          return;
+        }
+        if (snap.justPressed.cancel) {
+          sim.setPaused(false);
+          return;
+        }
+        if (snap.justPressed.up || snap.justPressed.dpadUp) {
+          pauseFocusIndex = (pauseFocusIndex - 1 + PAUSE_ROW_COUNT) % PAUSE_ROW_COUNT;
+          if (pauseFocusIndex < PAUSE_OPTION_IDS.length) {
+            sim.setPauseSelectedIndex(pauseFocusIndex);
+          } else {
+            sound.handleEvent({ type: "uiMove" });
+          }
+          return;
+        }
+        if (snap.justPressed.down || snap.justPressed.dpadDown) {
+          pauseFocusIndex = (pauseFocusIndex + 1) % PAUSE_ROW_COUNT;
+          if (pauseFocusIndex < PAUSE_OPTION_IDS.length) {
+            sim.setPauseSelectedIndex(pauseFocusIndex);
+          } else {
+            sound.handleEvent({ type: "uiMove" });
+          }
+          return;
+        }
+        if (pauseFocusIndex === 3) {
+          if (
+            snap.justPressed.confirm ||
+            snap.justPressed.left ||
+            snap.justPressed.right ||
+            snap.justPressed.dpadLeft ||
+            snap.justPressed.dpadRight
+          ) {
+            toggleAudioMute(false);
+          }
+          return;
+        }
+        if (pauseFocusIndex === 4) {
+          if (snap.justPressed.left || snap.justPressed.dpadLeft || snap.justPressed.bumperLeft) {
+            sim.setLookSensitivity(
+              clampLookSensitivity(sim.lookSensitivity - LOOK_SENSITIVITY_STEP),
+            );
+            sound.handleEvent({ type: "uiMove" });
+          } else if (
+            snap.justPressed.right ||
+            snap.justPressed.dpadRight ||
+            snap.justPressed.bumperRight
+          ) {
+            sim.setLookSensitivity(
+              clampLookSensitivity(sim.lookSensitivity + LOOK_SENSITIVITY_STEP),
+            );
+            sound.handleEvent({ type: "uiMove" });
+          } else if (snap.justPressed.confirm) {
+            const next =
+              sim.lookSensitivity >= 1.99
+                ? 0.5
+                : clampLookSensitivity(sim.lookSensitivity + LOOK_SENSITIVITY_STEP);
+            sim.setLookSensitivity(next);
+            sound.handleEvent({ type: "uiMove" });
+          }
+          return;
+        }
+        if (snap.justPressed.confirm) {
+          const opt = PAUSE_OPTION_IDS[pauseFocusIndex] ?? "resume";
+          sim.activatePauseOption(opt);
+        }
       };
 
       const handleCanvasMouseDown = (event: MouseEvent): void => {
@@ -422,6 +679,8 @@ export function mountPaintTheBarRed(
           intentionalPointerUnlock = false;
           if (!shouldIgnore) {
             sim.setPaused(true, true);
+            pauseFocusIndex = 0;
+            pauseLocalGuardFrames = 2;
             flushPendingAndSync(0);
           }
         } else if (locked) {
@@ -452,6 +711,7 @@ export function mountPaintTheBarRed(
       }
 
       const stepFrame = (dtSeconds: number): void => {
+        const t0 = nowMs();
         const snap = context.input.getSnapshot();
         if (
           snap.justPressed.confirm ||
@@ -461,11 +721,16 @@ export function mountPaintTheBarRed(
           sound.unlock();
         }
         if (!sim.debugPanelPaused) {
-          const effectiveDt = sim.isSimulationFrozen() ? 0 : dtSeconds;
-          sim.update(effectiveDt, snap);
+          if (sim.mode === "paused") {
+            handlePausedNavigation(snap);
+          } else {
+            const effectiveDt = sim.isSimulationFrozen() ? 0 : dtSeconds;
+            sim.update(effectiveDt, snap);
+          }
         }
         const renderDt = sim.mode === "paused" || sim.isSimulationFrozen() ? 0 : dtSeconds;
         flushPendingAndSync(renderDt);
+        lastSimMs = Math.max(0, nowMs() - t0);
       };
 
       const setDebugPanelPaused = (paused: boolean): void => {
@@ -475,6 +740,431 @@ export function mountPaintTheBarRed(
           releasePointerLock();
         }
         updateHudNow();
+      };
+
+      const setSwingProgressImmediate = (progress: number): void => {
+        const clamped = Math.max(0, Math.min(1, progress));
+        if (clamped <= 0 || clamped >= 1) {
+          sim.swingTimer = 0;
+        } else {
+          if (sim.swingDuration <= 0) {
+            sim.swingDuration = 0.38;
+          }
+          sim.swingTimer = (1 - clamped) * sim.swingDuration;
+        }
+      };
+
+      const captureMatchedShot = (shotId: MatchedShotId): boolean => {
+        hudHiddenForCapture = true;
+        sim.frozen = true;
+
+        switch (shotId) {
+          case "shot-01-biker-bar-brawl": {
+            sim.selectLevel("biker-bar", false);
+            sim.setPlayerPose(-0.6, 0, -5.2, 0.14, -0.04);
+            sim.equipWeapon("broken-bottle");
+            sim.spawnTestChaos(6);
+            // Break two foreground chairs/stools for overturned roadhouse wreckage
+            let brokenCount = 0;
+            for (const prop of sim.destructibleProps) {
+              if (!prop.broken && Math.hypot(prop.x - -0.4, prop.z - -2.6) < 4.5) {
+                prop.broken = true;
+                prop.hp = 0;
+                brokenCount += 1;
+                if (brokenCount >= 2) break;
+              }
+            }
+            // Position unarmed wounded foreground biker facing player with carved jaw gore
+            // (exclude armed bartender so no held bat hovers vertically across the face)
+            const fgBiker =
+              sim.patrons.find(
+                (p) => p.state !== "downed" && p.archetype === "biker" && p.weaponId === "fists",
+              ) ??
+              sim.patrons.find(
+                (p) =>
+                  p.state !== "downed" && p.archetype !== "boss" && p.archetype !== "bartender",
+              ) ??
+              sim.patrons[0];
+            if (fgBiker) {
+              fgBiker.weaponId = "fists";
+              fgBiker.x = -0.2;
+              fgBiker.y = 0;
+              fgBiker.z = -2.7;
+              fgBiker.yaw = Math.atan2(-0.6 - -0.2, -5.2 - -2.7);
+              fgBiker.state = "staggered";
+              fgBiker.stateTimer = 0.7;
+              fgBiker.face = "wince";
+              fgBiker.zoneHits.head = 3;
+              fgBiker.jawCarved = true;
+              fgBiker.bloodLevel = 0.8;
+              fgBiker.hp = Math.max(15, Math.round(fgBiker.maxHp * 0.35));
+            }
+            sim.weaponBloodLevel = 0.65;
+            sim.clearToast();
+            flushPendingAndSync(0.05);
+            return true;
+          }
+
+          case "shot-02-biker-bar-backroom-gore": {
+            sim.selectLevel("biker-bar", false);
+            sim.setPlayerPose(-0.3, 0, 10.2, 0.04, -0.04);
+            sim.equipWeapon("baseball-bat");
+            sim.triggerBrawl();
+            flushPendingAndSync(0);
+
+            const chef = sim.patrons.find(
+              (p) => p.archetype === "bartender" || p.name.toLowerCase().includes("chef"),
+            );
+            const nonBoss = sim.patrons.filter((p) => p.archetype !== "boss" && p !== chef);
+            const targetBiker = nonBoss[0];
+            if (chef) {
+              chef.x = -1.75;
+              chef.y = 0;
+              chef.z = 12.25;
+              chef.yaw = Math.atan2(-0.3 - -1.75, 10.2 - 12.25);
+              chef.state = "chase";
+              chef.face = "angry";
+              chef.bloodLevel = 0.45;
+            }
+            if (targetBiker) {
+              targetBiker.x = -0.18;
+              targetBiker.y = 0;
+              targetBiker.z = 11.95;
+              targetBiker.yaw = Math.atan2(-0.3 - -0.18, 10.2 - 11.95);
+              targetBiker.state = "staggered";
+              targetBiker.stateTimer = 0.8;
+              targetBiker.face = "wince";
+              targetBiker.zoneHits.head = 4;
+              targetBiker.jawCarved = true;
+              targetBiker.torsoCarved = true;
+              targetBiker.severedRightArm = true;
+              targetBiker.bloodLevel = 0.95;
+              targetBiker.hp = Math.max(12, Math.round(targetBiker.maxHp * 0.2));
+            }
+            // Frame raised baseball bat on right foreground (ref-03) leaving carved jaw/flesh unobstructed
+            sim.triggerMeleeSwing(true);
+            setSwingProgressImmediate(0.18);
+            sim.weaponBloodLevel = 0.88;
+            sim.clearToast();
+
+            const goreEvents: SimEvent[] = [
+              {
+                type: "bloodBurst",
+                x: -0.18,
+                y: 1.56,
+                z: 11.95,
+                dirX: 0.08,
+                dirZ: 0.99,
+                count: 52,
+                heavy: true,
+                sharp: false,
+              },
+              {
+                type: "bloodSplatter",
+                x: -0.15,
+                y: 0.01,
+                z: 11.5,
+                normalX: 0,
+                normalY: 1,
+                normalZ: 0,
+                scale: 1.25,
+                count: 8,
+                dirX: 0.05,
+                dirZ: 1,
+              },
+              {
+                type: "bloodSplatter",
+                x: -0.4,
+                y: 0.01,
+                z: 12.6,
+                normalX: 0,
+                normalY: 1,
+                normalZ: 0,
+                scale: 1.15,
+                count: 6,
+                dirX: -0.1,
+                dirZ: 0.9,
+              },
+              {
+                type: "bloodSplatter",
+                x: -0.85,
+                y: 1.48,
+                z: 14.92,
+                normalX: 0,
+                normalY: 0,
+                normalZ: -1,
+                scale: 0.92,
+                count: 6,
+              },
+              {
+                type: "bloodSplatter",
+                x: 0.65,
+                y: 1.38,
+                z: 14.92,
+                normalX: 0,
+                normalY: 0,
+                normalZ: -1,
+                scale: 0.88,
+                count: 6,
+              },
+            ];
+            flushPendingAndSync(0.04, goreEvents);
+            return true;
+          }
+
+          case "shot-03-berserk-fists": {
+            sim.selectLevel("biker-bar", false);
+            // Frame the main Biker Bar roadhouse hall (Island Bar canopy left, emerald pool lamps
+            // & mezzanine rafters ahead) with brawlers illuminated directly by the molten fists
+            sim.setPlayerPose(-1.7, 0, -3.1, 0.1, -0.02);
+            sim.equipWeapon("fists");
+            sim.triggerBrawl();
+            sim.triggerPower("berserk", true);
+            flushPendingAndSync(0);
+
+            const hallBrawlers = sim.patrons.filter(
+              (p) => p.state !== "downed" && p.archetype !== "boss" && p.archetype !== "bartender",
+            );
+            const brawlerA = hallBrawlers[0];
+            if (brawlerA) {
+              brawlerA.weaponId = "fists";
+              brawlerA.x = -1.0;
+              brawlerA.y = 0;
+              brawlerA.z = -0.75;
+              brawlerA.yaw = Math.atan2(-1.7 - -1.0, -3.1 - -0.75);
+              brawlerA.state = "windup";
+              brawlerA.face = "angry";
+              brawlerA.bloodLevel = 0.55;
+            }
+            const brawlerB = hallBrawlers[1];
+            if (brawlerB) {
+              brawlerB.weaponId = "fists";
+              brawlerB.x = -2.35;
+              brawlerB.y = 0;
+              brawlerB.z = -0.95;
+              brawlerB.yaw = Math.atan2(-1.7 - -2.35, -3.1 - -0.95);
+              brawlerB.state = "chase";
+              brawlerB.face = "angry";
+              brawlerB.bloodLevel = 0.4;
+            }
+
+            // Step Berserk flame emitters so 24+ molten flame cubes billow around knuckles
+            for (let i = 0; i < 10; i += 1) {
+              sim.berserkTimer = 5.5;
+              flushPendingAndSync(0.05);
+            }
+            sim.triggerMeleeSwing(false);
+            sim.swingComboStep = 0; // Left molten punch extended center-left (ref-06)
+            setSwingProgressImmediate(0.38);
+            sim.clearToast();
+            flushPendingAndSync(0.01, [
+              {
+                type: "bloodSplatter",
+                x: -1.15,
+                y: 0.01,
+                z: -1.15,
+                normalX: 0,
+                normalY: 1,
+                normalZ: 0,
+                scale: 1.05,
+                count: 5,
+              },
+              {
+                type: "bloodSplatter",
+                x: -0.55,
+                y: 0.01,
+                z: -0.2,
+                normalX: 0,
+                normalY: 1,
+                normalZ: 0,
+                scale: 0.95,
+                count: 4,
+              },
+            ]);
+            return true;
+          }
+
+          case "shot-04-disco-dancefloor": {
+            sim.selectLevel("disco", false);
+            sim.resetRun(false);
+            sim.setPlayerPose(-4.2, 0, -6.4, 0.42, 0.05);
+            sim.equipWeapon("fists");
+            sim.clearToast();
+            flushPendingAndSync(0.14);
+            return true;
+          }
+
+          case "shot-05-disco-smite-debris": {
+            sim.selectLevel("disco", false);
+            sim.setPlayerPose(-3.6, 0, -5.8, 0.36, 0.02);
+            sim.spawnTestChaos(5);
+            // Frame a live foreground dancer on the right edge matching ref-10
+            const fgDancer = sim.patrons.find(
+              (p) => p.state !== "downed" && p.archetype !== "boss",
+            );
+            if (fgDancer) {
+              fgDancer.x = -1.65;
+              fgDancer.y = 0;
+              fgDancer.z = -3.7;
+              fgDancer.yaw = Math.atan2(-3.6 - -1.65, -5.8 - -3.7);
+              fgDancer.state = "chase";
+              fgDancer.face = "angry";
+            }
+            sim.clearToast();
+            flushPendingAndSync(0);
+            renderer.triggerSmiteVisual(-1.6, 0, -0.8, 2.8);
+            renderer.setSmiteVisualProgress(0.18);
+            return true;
+          }
+
+          case "shot-06-prison-cafeteria-riot": {
+            sim.selectLevel("prison", false);
+            sim.setPlayerPose(4.6, 3.2, -7.8, -0.46, -0.34);
+            sim.spawnTestChaos(6);
+            // Stage inmates and slate-blue guard colliding near the yellow line at (0.5, 0, -1.5)
+            const guard = sim.patrons.find((p) => p.state !== "downed" && p.faction === "guard");
+            const inmates = sim.patrons.filter(
+              (p) => p.state !== "downed" && p.faction !== "guard" && p.archetype !== "boss",
+            );
+            if (guard) {
+              guard.x = 1.05;
+              guard.y = 0;
+              guard.z = -1.45;
+              guard.yaw = -Math.PI * 0.5;
+              guard.state = "windup";
+              guard.face = "angry";
+            }
+            const firstInmate = inmates[0];
+            if (firstInmate) {
+              firstInmate.x = -0.1;
+              firstInmate.y = 0;
+              firstInmate.z = -1.55;
+              firstInmate.yaw = Math.PI * 0.5;
+              firstInmate.state = "chase";
+              firstInmate.face = "angry";
+            }
+            const secondInmate = inmates[1];
+            if (secondInmate) {
+              secondInmate.x = 0.55;
+              secondInmate.y = 0;
+              secondInmate.z = -2.4;
+              secondInmate.yaw = 0;
+              secondInmate.state = "chase";
+              secondInmate.face = "angry";
+            }
+            sim.clearToast();
+            flushPendingAndSync(0);
+            renderer.triggerSmiteVisual(0.5, 0, -1.5, 2.0);
+            renderer.setSmiteVisualProgress(0.32);
+            return true;
+          }
+
+          case "shot-07-first-person-slash": {
+            sim.selectLevel("biker-bar", false);
+            // Frame open roadhouse aisle beside the Island Bar (off the counter) with an unarmed
+            // biker target so no held bat hovers beside the machete blade
+            sim.setPlayerPose(-1.6, 0, -2.4, -0.26, -0.02);
+            sim.equipWeapon("machete");
+            sim.triggerBrawl();
+            flushPendingAndSync(0);
+
+            const slashTarget =
+              sim.patrons.find(
+                (p) => p.state !== "downed" && p.archetype === "biker" && p.weaponId === "fists",
+              ) ??
+              sim.patrons.find(
+                (p) =>
+                  p.state !== "downed" && p.archetype !== "boss" && p.archetype !== "bartender",
+              ) ??
+              sim.patrons[0];
+            if (slashTarget) {
+              slashTarget.weaponId = "fists";
+              slashTarget.x = -1.95;
+              slashTarget.y = 0;
+              slashTarget.z = -1.07;
+              slashTarget.yaw = Math.atan2(-1.6 - -1.95, -2.4 - -1.07);
+              slashTarget.state = "staggered";
+              slashTarget.stateTimer = 0.7;
+              slashTarget.face = "wince";
+              slashTarget.zoneHits.head = 4;
+              slashTarget.jawCarved = true;
+              slashTarget.torsoCarved = true;
+              slashTarget.bloodLevel = 0.88;
+            }
+            // Mid-slash pose frames the gleaming machete slicing cleanly below the carved voxel jaw (ref-08)
+            sim.triggerMeleeSwing(true);
+            setSwingProgressImmediate(0.36);
+            sim.weaponBloodLevel = 0.88;
+            sim.clearToast();
+
+            const slashEvents: SimEvent[] = [
+              {
+                type: "bloodBurst",
+                x: -1.95,
+                y: 1.5,
+                z: -1.07,
+                dirX: -0.26,
+                dirZ: 0.96,
+                count: 34,
+                heavy: true,
+                sharp: true,
+              },
+              {
+                type: "bloodSplatter",
+                x: -1.9,
+                y: 0.01,
+                z: -1.2,
+                normalX: 0,
+                normalY: 1,
+                normalZ: 0,
+                scale: 1.15,
+                count: 6,
+                dirX: -0.25,
+                dirZ: 0.95,
+              },
+              {
+                type: "bloodSplatter",
+                x: -3.16,
+                y: 0.85,
+                z: -1.05,
+                normalX: 1,
+                normalY: 0,
+                normalZ: 0,
+                scale: 0.95,
+                count: 7,
+              },
+            ];
+            flushPendingAndSync(0.03, slashEvents);
+            renderer.triggerSlashSparkVisual(-1.92, 1.48, -1.22);
+            return true;
+          }
+        }
+      };
+
+      const setupHeaviestPerfScene = (): boolean => {
+        hudHiddenForCapture = false;
+        sim.selectLevel("biker-bar", false);
+        sim.frozen = false;
+        sim.setPlayerPose(-0.6, 0, -4.6, 0.1, -0.04);
+        sim.equipWeapon("machete");
+        sim.triggerBrawl();
+        sim.activateBoss();
+        sim.setRage(PLAYER_MAX_RAGE);
+        sim.triggerPower("berserk", true);
+        sim.spawnTestChaos(4);
+        flushPendingAndSync(0.05);
+        renderer.triggerSmiteVisual(0.2, 0, -0.5, 2.8);
+        return true;
+      };
+
+      const getPerfStats = (): Record<string, unknown> => {
+        const stats = renderer.getStats();
+        return {
+          ...stats,
+          lastSimMs: Number(lastSimMs.toFixed(3)),
+          lastRenderMs: Number(lastRenderMs.toFixed(3)),
+          lastMainThreadMs: Number((lastSimMs + lastRenderMs).toFixed(3)),
+        };
       };
 
       context.debug?.register({
@@ -492,6 +1182,16 @@ export function mountPaintTheBarRed(
             set: (value) => {
               sim.frozen = value;
               flushPendingAndSync(0);
+            },
+          },
+          {
+            kind: "toggle",
+            id: "audioMuted",
+            label: "Mute Audio",
+            get: () => sound.isMuted(),
+            set: (value) => {
+              sound.setMuted(value);
+              updateHudNow();
             },
           },
           {
@@ -586,15 +1286,29 @@ export function mountPaintTheBarRed(
           {
             kind: "number",
             id: "setRage",
-            label: "Rage Meter (0–100)",
+            label: "Rage Meter (0–150)",
             min: 0,
-            max: 100,
+            max: PLAYER_MAX_RAGE,
             step: 5,
-            presets: [0, 50, 100],
+            presets: [0, 50, 100, 150],
             get: () => Math.round(sim.playerRage),
             set: (value) => {
               sim.setRage(value);
               flushPendingAndSync(0);
+            },
+          },
+          {
+            kind: "number",
+            id: "lookSensitivity",
+            label: "Look Sensitivity (0.5–2.0)",
+            min: 0.5,
+            max: 2.0,
+            step: 0.25,
+            presets: [0.5, 1.0, 1.5, 2.0],
+            get: () => sim.lookSensitivity,
+            set: (value) => {
+              sim.setLookSensitivity(value);
+              updateHudNow();
             },
           },
           {
@@ -612,6 +1326,15 @@ export function mountPaintTheBarRed(
             label: "Trigger Berserk",
             run: () => {
               sim.triggerPower("berserk", true);
+              flushPendingAndSync(0.05);
+            },
+          },
+          {
+            kind: "action",
+            id: "triggerSmite",
+            label: "Trigger Smite Aim",
+            run: () => {
+              sim.triggerPower("smite", true);
               flushPendingAndSync(0.05);
             },
           },
@@ -766,15 +1489,7 @@ export function mountPaintTheBarRed(
           },
           setSwingProgress: (progress: unknown) => {
             if (typeof progress === "number" && Number.isFinite(progress)) {
-              const clamped = Math.max(0, Math.min(1, progress));
-              if (clamped <= 0 || clamped >= 1) {
-                sim.swingTimer = 0;
-              } else {
-                if (sim.swingDuration <= 0) {
-                  sim.swingDuration = 0.38;
-                }
-                sim.swingTimer = (1 - clamped) * sim.swingDuration;
-              }
+              setSwingProgressImmediate(progress);
               flushPendingAndSync(0);
             }
           },
@@ -811,6 +1526,32 @@ export function mountPaintTheBarRed(
               setDebugPanelPaused(paused);
             }
           },
+          setHudVisible: (visible: unknown) => {
+            if (typeof visible === "boolean") {
+              hudHiddenForCapture = !visible;
+              updateHudNow();
+            }
+          },
+          setAudioMuted: (muted: unknown) => {
+            if (typeof muted === "boolean") {
+              sound.setMuted(muted);
+              updateHudNow();
+            }
+          },
+          setLookSensitivity: (mult: unknown) => {
+            if (typeof mult === "number" && Number.isFinite(mult)) {
+              sim.setLookSensitivity(mult);
+              updateHudNow();
+            }
+          },
+          captureMatchedShot: (shotId: unknown) => {
+            if (!isMatchedShotId(shotId)) {
+              return false;
+            }
+            return captureMatchedShot(shotId);
+          },
+          setupHeaviestPerfScene: () => setupHeaviestPerfScene(),
+          getPerfStats: () => getPerfStats(),
           clearToast: () => {
             sim.clearToast();
             updateHudNow();
@@ -842,8 +1583,16 @@ export function mountPaintTheBarRed(
             playerStamina: snapshot.playerStamina,
             playerRage: snapshot.playerRage,
             berserkActive: snapshot.berserkActive,
+            smiteAiming: snapshot.smiteAiming,
             equippedWeapon: snapshot.equippedWeapon,
             weaponDurability: snapshot.weaponDurability,
+            weaponAmmo: snapshot.weaponAmmo,
+            weaponMaxAmmo: snapshot.weaponMaxAmmo,
+            isCrouching: snapshot.isCrouching,
+            isSprinting: snapshot.isSprinting,
+            lookSensitivity: snapshot.lookSensitivity,
+            audioMuted: sound.isMuted(),
+            hudVisible: !hudHiddenForCapture,
             aliveCount: snapshot.remainingPatrons,
             remainingPatrons: snapshot.remainingPatrons,
             totalPatrons: snapshot.totalPatrons,
@@ -858,6 +1607,10 @@ export function mountPaintTheBarRed(
             activeBloodVoxels: stats.activeBloodVoxels,
             activeBloodDecals: stats.activeBloodDecals,
             activeLights: stats.activeLights,
+            drawCalls: stats.drawCalls,
+            activeTriangles: stats.activeTriangles,
+            decodedTextureMb: stats.decodedTextureMb,
+            lastMainThreadMs: Number((lastSimMs + lastRenderMs).toFixed(3)),
             worldRevision: snapshot.worldRevision,
           };
         },
@@ -876,6 +1629,8 @@ export function mountPaintTheBarRed(
         onDispose(): void {
           sim.debugPanelPaused = false;
           debugPanelOpen = false;
+          scene.onBeforeRenderObservable.remove(beforeRenderObserver);
+          scene.onAfterRenderObservable.remove(afterRenderObserver);
           if (typeof canvas.removeEventListener === "function") {
             canvas.removeEventListener("mousedown", handleCanvasMouseDown);
             canvas.removeEventListener("click", handleCanvasClick);

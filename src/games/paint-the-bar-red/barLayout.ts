@@ -29,9 +29,36 @@ import {
   BAR_STAIRS_MIN_Z,
   BAR_STAIRS_START_X,
   BAR_TABLE_HEIGHT,
+  type BreakMaterial,
+  type PickupWeaponId,
 } from "./config.ts";
 
 export type BarZone = "main-hall" | "stage" | "mezzanine" | "backroom";
+
+export type DestructiblePropKind = "table" | "bar-stool" | "wooden-chair" | "glass-partition";
+
+export interface DestructiblePropSpec {
+  readonly id: string;
+  readonly kind: DestructiblePropKind;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly rotY: number;
+  readonly radius: number;
+  readonly maxHp: number;
+  readonly breakMaterial: Exclude<BreakMaterial, "none">;
+  readonly dropWeaponId?: PickupWeaponId;
+}
+
+export interface DestructiblePropColliderLike {
+  readonly id: string;
+  readonly kind: DestructiblePropKind;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly radius: number;
+  readonly broken: boolean;
+}
 
 type ColliderKind =
   | "wall"
@@ -132,6 +159,14 @@ export interface MoveResult {
   readonly hitWall: boolean;
   readonly hitNormalX: number;
   readonly hitNormalZ: number;
+}
+
+export interface MutableMoveResult {
+  x: number;
+  z: number;
+  hitWall: boolean;
+  hitNormalX: number;
+  hitNormalZ: number;
 }
 
 export interface WallRayHit {
@@ -1043,6 +1078,7 @@ export function resolveMovement(
   colliders?: readonly BoxCollider[],
   ignoreRailings = false,
   layout: LevelLayoutSpec = BIKER_BAR_LAYOUT,
+  out?: MutableMoveResult,
 ): MoveResult {
   const activeColliders = colliders ?? layout.colliders;
   const totalDx = nextX - x;
@@ -1149,15 +1185,30 @@ export function resolveMovement(
     hitNormalZ = -1;
   }
 
+  if (out) {
+    out.x = px;
+    out.z = pz;
+    out.hitWall = hitWall;
+    out.hitNormalX = hitNormalX;
+    out.hitNormalZ = hitNormalZ;
+    return out;
+  }
   return { x: px, z: pz, hitWall, hitNormalX, hitNormalZ };
 }
 
-interface AabbRayResult {
-  readonly t: number;
-  readonly normalX: number;
-  readonly normalY: number;
-  readonly normalZ: number;
+interface MutableAabbRayResult {
+  t: number;
+  normalX: number;
+  normalY: number;
+  normalZ: number;
 }
+
+const rayAabbScratch: MutableAabbRayResult = {
+  t: 0,
+  normalX: 0,
+  normalY: 0,
+  normalZ: 0,
+};
 
 function intersectRayAabb(
   ox: number,
@@ -1168,7 +1219,8 @@ function intersectRayAabb(
   dz: number,
   maxDist: number,
   box: BoxCollider,
-): AabbRayResult | null {
+  out: MutableAabbRayResult,
+): boolean {
   let tMin = 0;
   let tMax = maxDist;
   let hitNx = 0;
@@ -1177,7 +1229,7 @@ function intersectRayAabb(
 
   // X slab
   if (Math.abs(dx) < 1e-8) {
-    if (ox < box.minX || ox > box.maxX) return null;
+    if (ox < box.minX || ox > box.maxX) return false;
   } else {
     const invD = 1 / dx;
     let t1 = (box.minX - ox) * invD;
@@ -1196,12 +1248,12 @@ function intersectRayAabb(
       hitNz = 0;
     }
     if (t2 < tMax) tMax = t2;
-    if (tMin > tMax) return null;
+    if (tMin > tMax) return false;
   }
 
   // Y slab
   if (Math.abs(dy) < 1e-8) {
-    if (oy < box.minY || oy > box.maxY) return null;
+    if (oy < box.minY || oy > box.maxY) return false;
   } else {
     const invD = 1 / dy;
     let t1 = (box.minY - oy) * invD;
@@ -1220,12 +1272,12 @@ function intersectRayAabb(
       hitNz = 0;
     }
     if (t2 < tMax) tMax = t2;
-    if (tMin > tMax) return null;
+    if (tMin > tMax) return false;
   }
 
   // Z slab
   if (Math.abs(dz) < 1e-8) {
-    if (oz < box.minZ || oz > box.maxZ) return null;
+    if (oz < box.minZ || oz > box.maxZ) return false;
   } else {
     const invD = 1 / dz;
     let t1 = (box.minZ - oz) * invD;
@@ -1244,13 +1296,17 @@ function intersectRayAabb(
       hitNz = nz;
     }
     if (t2 < tMax) tMax = t2;
-    if (tMin > tMax) return null;
+    if (tMin > tMax) return false;
   }
 
   if (tMin <= 0 || tMin > maxDist) {
-    return null;
+    return false;
   }
-  return { t: tMin, normalX: hitNx, normalY: hitNy, normalZ: hitNz };
+  out.t = tMin;
+  out.normalX = hitNx;
+  out.normalY = hitNy;
+  out.normalZ = hitNz;
+  return true;
 }
 
 const NO_RAY_HIT: WallRayHit = {
@@ -1278,6 +1334,7 @@ export function raycastWallHit(
   dz: number,
   maxDist: number,
   colliders: readonly BoxCollider[] = BAR_COLLIDERS,
+  ignoreOpenRailings = false,
 ): WallRayHit {
   const len = Math.hypot(dx, dy, dz);
   if (len < 1e-8 || maxDist <= 0) {
@@ -1288,32 +1345,40 @@ export function raycastWallHit(
   const ndz = dz / len;
 
   let bestT = maxDist + 1;
-  let bestHit: AabbRayResult | null = null;
+  let hasHit = false;
+  let bestNormalX = 0;
+  let bestNormalY = 1;
+  let bestNormalZ = 0;
   let bestId = "";
 
   for (const col of colliders) {
     if (!col.blocksMovement) continue;
-    const res = intersectRayAabb(ox, oy, oz, ndx, ndy, ndz, maxDist, col);
-    if (res && res.t < bestT) {
-      bestT = res.t;
-      bestHit = res;
-      bestId = col.id;
+    if (ignoreOpenRailings && col.kind === "railing" && !col.blocksSight) continue;
+    if (intersectRayAabb(ox, oy, oz, ndx, ndy, ndz, maxDist, col, rayAabbScratch)) {
+      if (rayAabbScratch.t < bestT) {
+        bestT = rayAabbScratch.t;
+        hasHit = true;
+        bestNormalX = rayAabbScratch.normalX;
+        bestNormalY = rayAabbScratch.normalY;
+        bestNormalZ = rayAabbScratch.normalZ;
+        bestId = col.id;
+      }
     }
   }
 
-  if (!bestHit) {
+  if (!hasHit) {
     return NO_RAY_HIT;
   }
 
   return {
     hit: true,
-    distance: bestHit.t,
-    x: ox + ndx * bestHit.t,
-    y: oy + ndy * bestHit.t,
-    z: oz + ndz * bestHit.t,
-    normalX: bestHit.normalX,
-    normalY: bestHit.normalY,
-    normalZ: bestHit.normalZ,
+    distance: bestT,
+    x: ox + ndx * bestT,
+    y: oy + ndy * bestT,
+    z: oz + ndz * bestT,
+    normalX: bestNormalX,
+    normalY: bestNormalY,
+    normalZ: bestNormalZ,
     colliderId: bestId,
   };
 }
@@ -1345,10 +1410,124 @@ export function hasLineOfSight(
 
   for (const col of colliders) {
     if (!col.blocksSight && !(includeAllWalls && col.kind === "wall")) continue;
-    const hit = intersectRayAabb(x1, y1, z1, ndx, ndy, ndz, dist - 0.05, col);
-    if (hit) {
+    if (intersectRayAabb(x1, y1, z1, ndx, ndy, ndz, dist - 0.05, col, rayAabbScratch)) {
       return false;
     }
   }
   return true;
+}
+
+/**
+ * Returns the vertical collision height of a destructible prop kind in meters.
+ */
+export function getDestructiblePropHeight(kind: DestructiblePropKind): number {
+  switch (kind) {
+    case "table":
+      return 0.82;
+    case "bar-stool":
+      return 0.78;
+    case "wooden-chair":
+      return 0.92;
+    case "glass-partition":
+      return 1.65;
+  }
+}
+
+/**
+ * Checks whether a 2D point lies cleanly within either the main hall or backroom bounds
+ * with the specified wall clearance margin.
+ */
+export function isPointInLayoutBounds(
+  x: number,
+  z: number,
+  margin: number,
+  layout: LevelLayoutSpec = BIKER_BAR_LAYOUT,
+): boolean {
+  const b = layout.bounds;
+  const inMain =
+    x >= b.mainMinX + margin &&
+    x <= b.mainMaxX - margin &&
+    z >= b.mainMinZ + margin &&
+    z <= b.mainMaxZ - margin;
+  const inBackroom =
+    x >= b.backroomMinX + margin &&
+    x <= b.backroomMaxX - margin &&
+    z >= b.backroomMinZ + margin &&
+    z <= b.backroomMaxZ - margin;
+  return inMain || inBackroom;
+}
+
+/**
+ * Filters static level colliders to exclude any shattered destructible collider IDs.
+ * Returns the original array reference untouched when `brokenIds` is empty (zero allocation).
+ */
+export function filterCollidersExcludingBroken(
+  colliders: readonly BoxCollider[],
+  brokenIds: ReadonlySet<string>,
+): readonly BoxCollider[] {
+  if (brokenIds.size === 0) {
+    return colliders;
+  }
+  return colliders.filter((col) => !brokenIds.has(col.id));
+}
+
+/**
+ * Resolves horizontal circle-vs-circle separation between an actor and all intact
+ * destructible props active at the actor's elevation `y`. Shattered props are ignored.
+ */
+export function resolveDestructiblePropSeparation(
+  x: number,
+  y: number,
+  z: number,
+  actorRadius: number,
+  props: readonly DestructiblePropColliderLike[],
+  out?: MutableMoveResult,
+): MoveResult {
+  let px = x;
+  let pz = z;
+  let hitWall = false;
+  let hitNormalX = 0;
+  let hitNormalZ = 0;
+
+  for (const prop of props) {
+    if (prop.broken) {
+      continue;
+    }
+    const propTopY = prop.y + getDestructiblePropHeight(prop.kind);
+    if (y >= propTopY - 0.15 || y + ACTOR_HEIGHT <= prop.y + 0.05) {
+      continue;
+    }
+    const minDist = actorRadius + prop.radius;
+    const dx = px - prop.x;
+    const dz = pz - prop.z;
+    const distSq = dx * dx + dz * dz;
+    if (distSq >= minDist * minDist) {
+      continue;
+    }
+    hitWall = true;
+    if (distSq > 1e-8) {
+      const dist = Math.sqrt(distSq);
+      const nx = dx / dist;
+      const nz = dz / dist;
+      const push = minDist - dist;
+      px += nx * push;
+      pz += nz * push;
+      hitNormalX = nx;
+      hitNormalZ = nz;
+    } else {
+      px += minDist;
+      hitNormalX = 1;
+      hitNormalZ = 0;
+    }
+  }
+
+  if (out) {
+    out.x = px;
+    out.z = pz;
+    out.hitWall = hitWall;
+    out.hitNormalX = hitNormalX;
+    out.hitNormalZ = hitNormalZ;
+    return out;
+  }
+  return { x: px, z: pz, hitWall, hitNormalX, hitNormalZ };
 }

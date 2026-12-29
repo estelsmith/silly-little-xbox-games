@@ -198,42 +198,42 @@ def add_mirror_tile_cap(
 
 def build_disco_ball(bpy: Any) -> None:
     """Faceted voxel mirror-tile disco ball (~0.85m sphere + top suspension rod, pivot center)."""
-    mat_core = make_material(bpy, "DiscoBallSteelCore", "#3B4452", roughness=0.34, metallic=0.56)
+    mat_core = make_material(bpy, "DiscoBallSteelCore", "#141820", roughness=0.32, metallic=0.78)
     mat_silver = make_material(
         bpy,
         "DiscoMirrorSilver",
-        "#EEF5FC",
-        roughness=0.08,
-        metallic=0.60,
-        emission_hex="#CFE2F6",
-        emission_strength=0.28,
+        "#F0F7FF",
+        roughness=0.12,
+        metallic=0.92,
+        emission_hex="#CFE4FA",
+        emission_strength=0.34,
     )
     mat_cyan = make_material(
         bpy,
         "DiscoMirrorCyan",
-        "#3CEEFF",
-        roughness=0.10,
-        metallic=0.48,
-        emission_hex="#18DCFF",
-        emission_strength=0.95,
+        "#44F0FF",
+        roughness=0.12,
+        metallic=0.92,
+        emission_hex="#20E4FF",
+        emission_strength=1.05,
     )
     mat_violet = make_material(
         bpy,
         "DiscoMirrorViolet",
-        "#B46CFF",
+        "#C078FF",
         roughness=0.12,
-        metallic=0.46,
-        emission_hex="#9A4CFF",
-        emission_strength=0.65,
+        metallic=0.92,
+        emission_hex="#A454FF",
+        emission_strength=0.72,
     )
     mat_gold = make_material(
         bpy,
         "DiscoMirrorGold",
-        "#FFE664",
+        "#FFE86A",
         roughness=0.12,
-        metallic=0.52,
-        emission_hex="#FFD43B",
-        emission_strength=0.65,
+        metallic=0.92,
+        emission_hex="#FFD844",
+        emission_strength=0.72,
     )
 
     radius = 0.425
@@ -322,8 +322,8 @@ def build_disco_ball(bpy: Any) -> None:
 def build_dj_booth(bpy: Any) -> None:
     """Retro 1978 nightclub DJ console cabinet + twin turntables + neon VU + dual speaker towers (~2.42m wide)."""
     mat_cab = make_material(bpy, "DjCabinetBlack", "#1D2027", roughness=0.62)
-    mat_chrome = make_material(bpy, "DjChromeTrim", "#DDE6F0", roughness=0.22, metallic=0.58)
-    mat_vinyl = make_material(bpy, "DjVinylDark", "#121318", roughness=0.22, metallic=0.10)
+    mat_chrome = make_material(bpy, "DjChromeTrim", "#DDE6F0", roughness=0.18, metallic=0.88)
+    mat_vinyl = make_material(bpy, "DjVinylDark", "#121318", roughness=0.20, metallic=0.12)
     mat_cyan = make_material(
         bpy,
         "DjNeonCyan",
@@ -523,9 +523,9 @@ def build_dj_booth(bpy: Any) -> None:
 
 def build_cafeteria_table(bpy: Any) -> None:
     """Institutional prison cafeteria table matching pttr_ref_07.jpg (~2.04 x 1.56 x 0.78m, bottom-center)."""
-    mat_top = make_material(bpy, "CafeTableLightGray", "#A9ADA8", roughness=0.44, metallic=0.14)
-    mat_trim = make_material(bpy, "CafeSteelEdgeTrim", "#6C737A", roughness=0.34, metallic=0.46)
-    mat_steel = make_material(bpy, "CafePedestalCharcoal", "#252930", roughness=0.54, metallic=0.38)
+    mat_top = make_material(bpy, "CafeTableLightGray", "#A9ADA8", roughness=0.42, metallic=0.16)
+    mat_trim = make_material(bpy, "CafeSteelEdgeTrim", "#767E86", roughness=0.28, metallic=0.78)
+    mat_steel = make_material(bpy, "CafePedestalCharcoal", "#252930", roughness=0.46, metallic=0.62)
     mat_seat = make_material(bpy, "CafeSwivelSeatGray", "#5B6168", roughness=0.48, metallic=0.14)
 
     table_w = 2.04

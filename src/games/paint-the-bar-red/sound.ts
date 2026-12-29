@@ -2,248 +2,112 @@ import {
   acquireAudioContext,
   disconnectOnEnded,
   subscribeVisibilityChange,
-  WebAudioLookaheadScheduler,
 } from "../../shared/audio.ts";
-import type { BreakMaterial, LevelMusicTheme, WeaponId } from "./config.ts";
+import {
+  SoundBank,
+  type AudioBufferDecoder,
+  type CompiledAudioAsset,
+} from "../../shared/soundAssets.ts";
+import { AUDIO_ASSET_LIST } from "./assets/audio.generated.ts";
+import type { BreakMaterial, LevelId, LevelMusicTheme, WeaponId } from "./config.ts";
 import type { SimEvent } from "./simulation.ts";
 
 export type BarMusicMode = "off" | "calm" | "brawl";
+export type BarUiSoundKind = "focus" | "confirm" | "cancel";
+
+export interface BarSoundEngineOptions {
+  readonly getSharedContext?: () => AudioContext | null;
+  readonly loader?: AudioBufferDecoder;
+}
 
 export interface HitSoundOptions {
   readonly weaponId: WeaponId;
   readonly sharp: boolean;
   readonly heavy: boolean;
   readonly ko: boolean;
+  readonly headshot?: boolean;
   readonly byPlayer: boolean;
+  readonly x?: number;
+  readonly y?: number;
+  readonly z?: number;
 }
 
-// Roadhouse blues-rock bass riff in E minor (Hz)
-const CALM_BASS_NOTES: readonly (number | null)[] = [
-  82.41,
-  null,
-  98.0,
-  null,
-  110.0,
-  null,
-  98.0,
-  null,
-  82.41,
-  null,
-  110.0,
-  null,
-  123.47,
-  null,
-  110.0,
-  null,
-  82.41,
-  null,
-  98.0,
-  null,
-  110.0,
-  null,
-  123.47,
-  null,
-  110.0,
-  null,
-  98.0,
-  null,
-  73.42,
-  null,
-  82.41,
-  null,
+interface SpatialMix {
+  readonly pan: number;
+  readonly gain: number;
+}
+
+const SHARED_PRIORITY_CLIP_IDS: readonly string[] = [
+  "ui-focus",
+  "ui-confirm",
+  "ui-cancel",
+  "punch-flesh-1",
+  "punch-flesh-2",
+  "punch-heavy-1",
+  "punch-heavy-2",
+  "swing-light-1",
+  "glass-shatter-1",
+  "wood-crack-1",
+  "blade-slice-1",
+  "parry-clang-1",
+  "brawl-ignite-bar",
+  "grunt-hit-1",
+  "ko-groan-1",
+  "body-fall-1",
 ];
 
-// Driving aggressive bar-brawl rock riff in E minor pentatonic (Hz)
-const BRAWL_BASS_NOTES: readonly (number | null)[] = [
-  82.41,
-  82.41,
-  null,
-  98.0,
-  110.0,
-  null,
-  82.41,
-  110.0,
-  123.47,
-  null,
-  110.0,
-  98.0,
-  82.41,
-  null,
-  73.42,
-  82.41,
-  82.41,
-  82.41,
-  null,
-  110.0,
-  123.47,
-  null,
-  146.83,
-  123.47,
-  110.0,
-  null,
-  98.0,
-  82.41,
-  73.42,
-  82.41,
-  98.0,
-  null,
-];
+function getScenarioThemeForAsset(asset: CompiledAudioAsset): LevelMusicTheme | null {
+  if (asset.kind !== "music" && asset.kind !== "ambience") {
+    return null;
+  }
+  if (asset.id.includes("-disco-")) {
+    return "disco";
+  }
+  if (asset.id.includes("-prison-")) {
+    return "prison";
+  }
+  return "roadhouse";
+}
 
-// 1978 Disco funk octave bassline in A minor (Hz): A2/A3, C3/C4, D3/D4, G2/G3
-const DISCO_CALM_BASS_NOTES: readonly (number | null)[] = [
-  110.0,
-  null,
-  220.0,
-  null,
-  110.0,
-  null,
-  220.0,
-  null,
-  130.81,
-  null,
-  261.63,
-  null,
-  146.83,
-  null,
-  293.66,
-  null,
-  110.0,
-  null,
-  220.0,
-  null,
-  98.0,
-  null,
-  196.0,
-  null,
-  130.81,
-  null,
-  261.63,
-  null,
-  146.83,
-  null,
-  196.0,
-  null,
-];
+const SHARED_AUDIO_ASSETS: readonly CompiledAudioAsset[] = AUDIO_ASSET_LIST.filter(
+  (asset) => getScenarioThemeForAsset(asset) === null,
+);
 
-const DISCO_BRAWL_BASS_NOTES: readonly (number | null)[] = [
-  110.0, 220.0, 110.0, 220.0, 130.81, 261.63, 130.81, 261.63, 146.83, 293.66, 146.83, 293.66,
-  164.81, 329.63, 146.83, 220.0, 110.0, 220.0, 110.0, 220.0, 98.0, 196.0, 110.0, 220.0, 130.81,
-  261.63, 146.83, 293.66, 164.81, 329.63, 196.0, 220.0,
-];
+const SCENARIO_AUDIO_ASSETS: Readonly<Record<LevelMusicTheme, readonly CompiledAudioAsset[]>> = {
+  roadhouse: AUDIO_ASSET_LIST.filter((asset) => getScenarioThemeForAsset(asset) === "roadhouse"),
+  disco: AUDIO_ASSET_LIST.filter((asset) => getScenarioThemeForAsset(asset) === "disco"),
+  prison: AUDIO_ASSET_LIST.filter((asset) => getScenarioThemeForAsset(asset) === "prison"),
+};
 
-const DISCO_BRAWL_SYNTH_NOTES: readonly (number | null)[] = [
-  440.0,
-  null,
-  null,
-  523.25,
-  659.25,
-  null,
-  523.25,
-  null,
-  587.33,
-  null,
-  659.25,
-  null,
-  783.99,
-  null,
-  659.25,
-  null,
-  440.0,
-  null,
-  523.25,
-  null,
-  659.25,
-  null,
-  783.99,
-  null,
-  880.0,
-  null,
-  783.99,
-  null,
-  659.25,
-  587.33,
-  523.25,
-  null,
-];
+const MASTER_GAIN_DEFAULT = 0.94;
+const MUSIC_GAIN_BRAWL = 0.72;
+const MUSIC_GAIN_CALM = 0.56;
+const AMBIENCE_GAIN_DEFAULT = 0.62;
+const SFX_GAIN_DEFAULT = 1.0;
 
-// 1994 Prison industrial pulse & riot bass in D minor / Phrygian (Hz)
-const PRISON_CALM_BASS_NOTES: readonly (number | null)[] = [
-  73.42,
-  null,
-  null,
-  null,
-  73.42,
-  null,
-  null,
-  null,
-  65.41,
-  null,
-  null,
-  null,
-  73.42,
-  null,
-  87.31,
-  null,
-  73.42,
-  null,
-  null,
-  null,
-  73.42,
-  null,
-  null,
-  null,
-  77.78,
-  null,
-  null,
-  null,
-  65.41,
-  null,
-  73.42,
-  null,
-];
+function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) {
+    return min;
+  }
+  return Math.max(min, Math.min(max, value));
+}
 
-const PRISON_BRAWL_BASS_NOTES: readonly (number | null)[] = [
-  73.42,
-  73.42,
-  null,
-  77.78,
-  73.42,
-  null,
-  87.31,
-  77.78,
-  73.42,
-  73.42,
-  null,
-  110.0,
-  98.0,
-  null,
-  77.78,
-  73.42,
-  73.42,
-  73.42,
-  null,
-  77.78,
-  87.31,
-  null,
-  110.0,
-  87.31,
-  73.42,
-  null,
-  65.41,
-  73.42,
-  77.78,
-  73.42,
-  65.41,
-  null,
-];
-
-const MASTER_GAIN_LEVEL = 0.64;
+function levelIdToMusicTheme(levelId: LevelId): LevelMusicTheme {
+  if (levelId === "disco") {
+    return "disco";
+  }
+  if (levelId === "prison") {
+    return "prison";
+  }
+  return "roadhouse";
+}
 
 function isWoodWeapon(weaponId: WeaponId): boolean {
   return (
     weaponId === "pool-cue" ||
     weaponId === "bar-stool" ||
     weaponId === "wooden-chair" ||
+    weaponId === "wood-leg" ||
     weaponId === "baseball-bat" ||
     weaponId === "pimp-cane" ||
     weaponId === "nunchucks"
@@ -251,11 +115,25 @@ function isWoodWeapon(weaponId: WeaponId): boolean {
 }
 
 function isMetalWeapon(weaponId: WeaponId): boolean {
-  return weaponId === "cafeteria-tray" || weaponId === "dumbbell" || weaponId === "police-baton";
+  return weaponId === "cafeteria-tray" || weaponId === "police-baton";
+}
+
+function isIronWeapon(weaponId: WeaponId): boolean {
+  return weaponId === "dumbbell";
 }
 
 function isGlassWeapon(weaponId: WeaponId): boolean {
   return weaponId === "beer-bottle" || weaponId === "broken-bottle";
+}
+
+function isSharpWeapon(weaponId: WeaponId): boolean {
+  return (
+    weaponId === "broken-bottle" ||
+    weaponId === "broken-cue" ||
+    weaponId === "kitchen-cleaver" ||
+    weaponId === "machete" ||
+    weaponId === "katana"
+  );
 }
 
 function isHeavyWeapon(weaponId: WeaponId): boolean {
@@ -264,82 +142,127 @@ function isHeavyWeapon(weaponId: WeaponId): boolean {
     weaponId === "wooden-chair" ||
     weaponId === "baseball-bat" ||
     weaponId === "pimp-cane" ||
-    weaponId === "dumbbell"
+    weaponId === "dumbbell" ||
+    weaponId === "shotgun"
   );
 }
 
-function rampParamSmooth(
-  param: AudioParam,
-  target: number,
-  now: number,
-  durationSec: number,
-): void {
-  if (typeof param.cancelScheduledValues === "function") {
-    param.cancelScheduledValues(now);
+function getMusicTrackId(theme: LevelMusicTheme, brawlActive: boolean): string {
+  if (theme === "disco") {
+    return brawlActive ? "music-disco-brawl" : "music-disco-calm";
   }
-  const current = typeof param.value === "number" && Number.isFinite(param.value) ? param.value : 0;
-  param.setValueAtTime(current, now);
-  param.linearRampToValueAtTime(target, now + durationSec);
+  if (theme === "prison") {
+    return brawlActive ? "music-prison-brawl" : "music-prison-calm";
+  }
+  return brawlActive ? "music-bar-brawl" : "music-bar-calm";
+}
+
+function getAmbienceClipId(theme: LevelMusicTheme, brawlActive: boolean): string {
+  if (theme === "disco") {
+    return "ambience-disco-brawl";
+  }
+  if (theme === "prison") {
+    return "ambience-prison-brawl";
+  }
+  return brawlActive ? "ambience-bar-brawl" : "ambience-bar-calm";
+}
+
+function getBrawlIgniteClipId(theme: LevelMusicTheme): string {
+  if (theme === "disco") {
+    return "brawl-ignite-disco";
+  }
+  if (theme === "prison") {
+    return "brawl-ignite-prison";
+  }
+  return "brawl-ignite-bar";
 }
 
 /**
- * Procedural Web Audio synthesizer & dynamic roadhouse jukebox/brawl engine
- * for Paint the Bar Red. Strictly reuses shared AudioContext when provided
- * and gates all scheduling on `ctx.state === "running"`.
+ * Spatial `SoundBank`-driven audio engine for Paint the Bar Red.
+ *
+ * Uses the compiled 85-clip `.mp3` bank (`AUDIO_ASSET_LIST`) partitioned into
+ * a resident shared SFX/loop bank (75 clips) and a scenario-scoped music &
+ * ambience bank (3–4 clips) that swaps and disposes inactive scenario PCM
+ * buffers on level change, paired with smooth diffuse room reverb send, bus
+ * `DynamicsCompressorNode`, and per-event 3D stereo panning & distance
+ * attenuation relative to the player's listener pose.
+ *
+ * Strictly reuses any shared `AudioContext` (never closing it on `dispose()`),
+ * gates all scheduling on `ctx.state === "running"`, and never uses raw
+ * unfiltered `sawtooth` or `square` oscillators.
  */
 export class BarSoundEngine {
-  private ctx: AudioContext | null = null;
-  private ownedContext = false;
-  private masterGain: GainNode | null = null;
-  private noiseBuffer: AudioBuffer | null = null;
-
-  private berserkHumOsc: OscillatorNode | null = null;
-  private berserkHumGain: GainNode | null = null;
-
+  private readonly sfxBank: SoundBank;
+  private scenarioBank: SoundBank;
+  private readonly loader: AudioBufferDecoder | undefined;
   private readonly getSharedContext: (() => AudioContext | null) | undefined;
   private readonly unsubscribeVisibility: () => void;
-  private readonly scheduler: WebAudioLookaheadScheduler;
+  private readonly spatialScratch: { pan: number; gain: number } = { pan: 0, gain: 1.0 };
+
+  private ctx: AudioContext | null = null;
+  private ownedContext = false;
+  private fallbackMaster: GainNode | null = null;
+  private fallbackGainDirty = false;
+  private sfxPreloadPromise: Promise<number> | null = null;
+  private sfxPreloadStarted = false;
+  private scenarioPreloadPromise: Promise<number> | null = null;
+  private scenarioPreloadStarted = false;
+  private scenarioTheme: LevelMusicTheme = "roadhouse";
+  private musicDuckTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private listenerX = 0;
+  private listenerY = 1.6;
+  private listenerZ = 0;
+  private listenerYaw = 0;
 
   private musicActive = false;
   private brawlActive = false;
   private berserkActive = false;
+  private paused = false;
   private musicTheme: LevelMusicTheme = "roadhouse";
   private muted = false;
   private pageHidden = typeof document !== "undefined" ? document.hidden : false;
   private disposed = false;
 
-  constructor(getSharedContext?: () => AudioContext | null) {
-    this.getSharedContext = getSharedContext;
-    this.scheduler = new WebAudioLookaheadScheduler({
-      tickMs: 45,
-      lookaheadSec: 0.16,
-      stepDurationSec: 0.145,
-      loopSteps: 32,
-      canSchedule: () => this.musicActive && !this.muted && !this.pageHidden && !this.disposed,
-      onStep: (ctx, stepTime, stepIndex) => {
-        this.scheduleMusicStep(ctx, stepTime, stepIndex);
-      },
+  private activeAmbienceClipId: string | null = null;
+  private ambientSynced = false;
+  private lastMusicBusGain: number | null = null;
+
+  constructor(getSharedContextOrOptions?: (() => AudioContext | null) | BarSoundEngineOptions) {
+    const options: BarSoundEngineOptions =
+      typeof getSharedContextOrOptions === "function"
+        ? { getSharedContext: getSharedContextOrOptions }
+        : (getSharedContextOrOptions ?? {});
+
+    this.getSharedContext = options.getSharedContext;
+    this.loader = options.loader;
+    this.sfxBank = new SoundBank(SHARED_AUDIO_ASSETS, {
+      loader: this.loader,
+      masterGain: MASTER_GAIN_DEFAULT,
+      sfxGain: SFX_GAIN_DEFAULT,
+      ambienceGain: 0,
+      musicGain: 0,
+      reverbWet: 0.18,
+      enableCompressor: true,
+      priorityIds: SHARED_PRIORITY_CLIP_IDS,
     });
+    this.scenarioBank = this.createScenarioBank(this.scenarioTheme);
 
     this.unsubscribeVisibility = subscribeVisibilityChange((hidden) => {
       this.pageHidden = hidden;
-      if (hidden) {
-        this.scheduler.stop();
-        this.syncMasterGain();
-      } else {
-        this.syncMasterGain();
-        if (this.musicActive && this.ctx && !this.muted && !this.disposed) {
-          this.scheduler.start(this.ctx, false);
-          if (this.berserkActive && !this.berserkHumOsc && this.ctx.state === "running") {
-            this.startBerserkHum(this.ctx);
-          }
-        }
+      this.ambientSynced = false;
+      const suspended = hidden || this.muted;
+      this.sfxBank.setSuspended(suspended);
+      this.scenarioBank.setSuspended(suspended);
+      this.syncFallbackMasterGain();
+      if (!hidden && !this.muted && !this.disposed) {
+        this.syncAmbient();
       }
     });
   }
 
   getMusicMode(): BarMusicMode {
-    if (!this.musicActive || this.disposed) {
+    if (!this.musicActive || this.paused || this.disposed) {
       return "off";
     }
     return this.brawlActive ? "brawl" : "calm";
@@ -358,15 +281,13 @@ export class BarSoundEngine {
       return;
     }
     this.muted = muted;
-    this.syncMasterGain();
-    if (muted) {
-      this.scheduler.stop();
-      this.stopBerserkHum();
-    } else if (this.musicActive && this.ctx && !this.pageHidden && !this.disposed) {
-      this.scheduler.start(this.ctx, false);
-      if (this.berserkActive && !this.berserkHumOsc && this.ctx.state === "running") {
-        this.startBerserkHum(this.ctx);
-      }
+    this.ambientSynced = false;
+    const suspended = this.muted || this.pageHidden;
+    this.sfxBank.setSuspended(suspended);
+    this.scenarioBank.setSuspended(suspended);
+    this.syncFallbackMasterGain();
+    if (!muted && !this.pageHidden && !this.disposed) {
+      this.syncAmbient();
     }
   }
 
@@ -376,8 +297,59 @@ export class BarSoundEngine {
       return;
     }
     if (ctx.state === "suspended") {
+      this.ambientSynced = false;
       void ctx.resume().catch(() => {});
     }
+    void this.kickPreload(ctx);
+  }
+
+  async preload(): Promise<number> {
+    if (this.disposed) {
+      return 0;
+    }
+    const ctx = this.ensureContext();
+    if (!ctx) {
+      return 0;
+    }
+    return this.kickPreload(ctx);
+  }
+
+  setListenerPose(x: number, y: number, z: number, yaw: number): void {
+    if (Number.isFinite(x)) {
+      this.listenerX = x;
+    }
+    if (Number.isFinite(y)) {
+      this.listenerY = y;
+    }
+    if (Number.isFinite(z)) {
+      this.listenerZ = z;
+    }
+    if (Number.isFinite(yaw)) {
+      this.listenerYaw = yaw;
+    }
+  }
+
+  setLevel(levelId: LevelId): void {
+    this.setMusicState(
+      this.musicActive,
+      this.brawlActive,
+      this.berserkActive,
+      levelIdToMusicTheme(levelId),
+    );
+  }
+
+  setPhase(brawlActive: boolean): void {
+    this.setMusicState(this.musicActive, brawlActive, this.berserkActive, this.musicTheme);
+  }
+
+  setPaused(paused: boolean): void {
+    if (this.paused === paused) {
+      return;
+    }
+    this.paused = paused;
+    this.ambientSynced = false;
+    this.applyPausedLowpass(paused);
+    this.syncAmbient();
   }
 
   setMusicState(
@@ -385,34 +357,110 @@ export class BarSoundEngine {
     brawlActive: boolean,
     berserkActive = this.berserkActive,
     theme: LevelMusicTheme = this.musicTheme,
+    paused = this.paused,
   ): void {
+    const pausedChanged = this.paused !== paused;
+    const stateUnchanged =
+      this.musicActive === active &&
+      this.brawlActive === brawlActive &&
+      this.berserkActive === berserkActive &&
+      this.musicTheme === theme &&
+      !pausedChanged;
+    if (stateUnchanged && this.ambientSynced) {
+      return;
+    }
     this.musicActive = active;
     this.brawlActive = brawlActive;
     this.berserkActive = berserkActive;
     this.musicTheme = theme;
+    if (pausedChanged) {
+      this.paused = paused;
+      this.applyPausedLowpass(paused);
+    }
+    this.swapScenarioTheme(theme);
+    this.ambientSynced = false;
+    this.syncAmbient();
+  }
 
-    if (!berserkActive && this.berserkHumOsc) {
-      this.stopBerserkHum();
+  syncAmbient(): void {
+    if (this.disposed) {
+      return;
     }
 
-    if (!active || this.muted || this.pageHidden || this.disposed) {
-      this.scheduler.stop();
-      if (!active) {
-        this.stopBerserkHum();
+    const shouldPlay = this.musicActive && !this.paused && !this.muted && !this.pageHidden;
+    if (!shouldPlay) {
+      this.clearMusicDuckTimer();
+      this.scenarioBank.setMusicTrack(null, 0.35);
+      if (this.activeAmbienceClipId) {
+        this.scenarioBank.syncLoop(this.activeAmbienceClipId, {
+          active: false,
+          gain: 0,
+          fadeSec: 0.25,
+          bus: "ambience",
+        });
+        this.activeAmbienceClipId = null;
       }
+      this.sfxBank.syncLoop("loop-berserk-rumble", {
+        active: false,
+        gain: 0,
+        fadeSec: 0.18,
+        bus: "sfx",
+      });
+      this.ambientSynced = true;
       return;
     }
 
     const ctx = this.ensureContext();
     if (!ctx) {
+      this.ambientSynced = false;
       return;
     }
-    if (!this.scheduler.isRunning) {
-      this.scheduler.start(ctx, false);
+    void this.kickPreload(ctx);
+    if (ctx.state !== "running") {
+      this.ambientSynced = false;
+      return;
     }
-    if (this.berserkActive && !this.berserkHumOsc && ctx.state === "running") {
-      this.startBerserkHum(ctx);
+
+    const musicTrackId = getMusicTrackId(this.musicTheme, this.brawlActive);
+    const targetMusicGain = this.brawlActive ? MUSIC_GAIN_BRAWL : MUSIC_GAIN_CALM;
+    if (this.lastMusicBusGain !== targetMusicGain) {
+      this.clearMusicDuckTimer();
+      this.lastMusicBusGain = targetMusicGain;
+      this.scenarioBank.setBusVolumes({ music: targetMusicGain });
     }
+    const musicStarted = this.scenarioBank.setMusicTrack(
+      musicTrackId,
+      this.brawlActive ? 0.55 : 0.9,
+    );
+
+    const ambienceId = getAmbienceClipId(this.musicTheme, this.brawlActive);
+    if (this.activeAmbienceClipId && this.activeAmbienceClipId !== ambienceId) {
+      this.scenarioBank.syncLoop(this.activeAmbienceClipId, {
+        active: false,
+        gain: 0,
+        fadeSec: 0.45,
+        bus: "ambience",
+      });
+    }
+    const ambGain = this.brawlActive ? 0.52 : 0.42;
+    const ambienceStarted = this.scenarioBank.syncLoop(ambienceId, {
+      active: true,
+      gain: ambGain,
+      fadeSec: 0.5,
+      bus: "ambience",
+    });
+    if (ambienceStarted) {
+      this.activeAmbienceClipId = ambienceId;
+    }
+
+    const berserkSynced = this.sfxBank.syncLoop("loop-berserk-rumble", {
+      active: this.berserkActive,
+      gain: this.berserkActive ? 0.62 : 0,
+      fadeSec: 0.18,
+      bus: "sfx",
+    });
+
+    this.ambientSynced = musicStarted && ambienceStarted && (!this.berserkActive || berserkSynced);
   }
 
   handleEvents(events: readonly SimEvent[]): void {
@@ -427,13 +475,16 @@ export class BarSoundEngine {
         this.playBrawlStarted();
         break;
       case "bossEntered":
-        this.playBossEntered();
+        this.playBossEntered(event.x, event.y, event.z);
+        break;
+      case "bossPhaseChange":
+        this.playBossEntered(event.x, event.y, event.z);
         break;
       case "swing":
         this.playSwing(event.weaponId, event.heavy, event.comboStep);
         break;
       case "kick":
-        this.playKick();
+        this.playKick(event.x, event.y, event.z, event.isKoKick);
         break;
       case "hit":
         this.playHit({
@@ -441,35 +492,72 @@ export class BarSoundEngine {
           sharp: event.sharp,
           heavy: event.heavy,
           ko: event.ko,
+          headshot: event.headshot,
           byPlayer: event.byPlayer,
+          x: event.x,
+          y: event.y,
+          z: event.z,
         });
         break;
+      case "dismember":
+        this.playDismember(event.x, event.y, event.z);
+        break;
+      case "gunshot":
+        this.playGunshot(event.weaponId, event.x, event.y, event.z, event.byPlayer);
+        break;
+      case "gunEmptyClick":
+        this.playGunEmptyClick();
+        break;
+      case "worldImpact":
+        this.playWorldImpact(event.material, event.x, event.y, event.z);
+        break;
+      case "propBreak":
+        this.playPropBreak(event.material, event.x, event.y, event.z);
+        break;
       case "parry":
-        this.playParry();
+        this.playParry(event.x, event.y, event.z);
+        break;
+      case "guardBreak":
+        this.playGuardBreak(event.x, event.y, event.z);
         break;
       case "playerHurt":
-        this.playPlayerHurt(event.blocked);
+        this.playPlayerHurt(event.blocked, event.fromX, event.fromZ);
         break;
       case "weaponPickup":
         this.playWeaponPickup(event.fromMooseHead);
         break;
       case "weaponThrow":
-        this.playWeaponThrow(event.weaponId);
+        this.playWeaponThrow(event.weaponId, event.x, event.y, event.z);
         break;
       case "weaponBreak":
-        this.playWeaponBreak(event.material);
+        this.playWeaponBreak(event.material, event.x, event.y, event.z);
         break;
       case "enemyKo":
-        this.playEnemyKo(event.archetype === "boss");
+        this.playEnemyKo(
+          event.archetype === "boss",
+          event.x,
+          event.y,
+          event.z,
+          event.decapitated === true,
+        );
         break;
       case "shockwave":
-        this.playShockwave();
+        this.playShockwave(event.x, event.y, event.z);
         break;
       case "berserkStart":
         this.playBerserkStart();
         break;
       case "berserkEnd":
         this.playBerserkEnd();
+        break;
+      case "smiteAimStart":
+        this.playSmiteAimStart();
+        break;
+      case "smiteStrike":
+        this.playSmite(event.x, event.y, event.z);
+        break;
+      case "footstep":
+        this.playFootstep(event.landing);
         break;
       case "victory":
         this.playVictory();
@@ -478,13 +566,13 @@ export class BarSoundEngine {
         this.playDefeat();
         break;
       case "uiMove":
-        this.playUiMove();
+        this.playUi("focus");
         break;
       case "uiConfirm":
-        this.playUiConfirm();
+        this.playUi("confirm");
         break;
       case "uiBack":
-        this.playUiBack();
+        this.playUi("cancel");
         break;
       case "bloodBurst":
       case "bloodSplatter":
@@ -493,1076 +581,653 @@ export class BarSoundEngine {
   }
 
   // ==========================================================================
-  // Synthesized Combat, Environment & UI SFX
+  // Spatial Combat, Firearm, Material, Vocal, Power & UI Playback
   // ==========================================================================
+
+  playUi(kind: BarUiSoundKind): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) {
+      return;
+    }
+    const clipId = kind === "focus" ? "ui-focus" : kind === "confirm" ? "ui-confirm" : "ui-cancel";
+    const played = this.sfxBank.playClip(clipId, {
+      gain: kind === "focus" ? 0.72 : 0.85,
+      cooldownSec: kind === "focus" ? 0.04 : 0.02,
+      rateJitter: 0.03,
+    });
+    if (!played) {
+      this.playFallbackPulse(
+        ctx,
+        kind === "confirm" ? 420 : kind === "cancel" ? 260 : 340,
+        0.055,
+        0.08,
+      );
+    }
+  }
+
+  playUiMove(): void {
+    this.playUi("focus");
+  }
+
+  playUiConfirm(): void {
+    this.playUi("confirm");
+  }
+
+  playUiBack(): void {
+    this.playUi("cancel");
+  }
 
   playSwing(weaponId: WeaponId, heavy: boolean, comboStep = 0): void {
     const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
+    if (!ctx) {
       return;
     }
-    const now = ctx.currentTime;
-    const sharp =
-      weaponId === "broken-bottle" ||
-      weaponId === "kitchen-cleaver" ||
-      weaponId === "machete" ||
-      weaponId === "katana";
-    const heavyProp = isHeavyWeapon(weaponId);
-    const dur = heavy ? 0.24 : heavyProp ? 0.2 : 0.14;
-    const pitchBoost = 1 + (comboStep % 3) * 0.08;
-
-    const buffer = this.getNoiseBuffer(ctx);
-    if (buffer) {
-      const noise = ctx.createBufferSource();
-      noise.buffer = buffer;
-      const bp = ctx.createBiquadFilter();
-      bp.type = "bandpass";
-      bp.Q.setValueAtTime(sharp ? 3.2 : 1.7, now);
-      const startFreq = (sharp ? 2400 : heavyProp ? 780 : 1250) * pitchBoost;
-      const endFreq = sharp ? 620 : heavyProp ? 220 : 340;
-      bp.frequency.setValueAtTime(startFreq, now);
-      bp.frequency.exponentialRampToValueAtTime(endFreq, now + dur);
-
-      const gain = ctx.createGain();
-      const peak = heavy ? 0.34 : 0.22;
-      gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.linearRampToValueAtTime(peak, now + 0.025);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-
-      noise.connect(bp);
-      bp.connect(gain);
-      gain.connect(this.masterGain);
-      disconnectOnEnded(noise, [noise, bp, gain]);
-      noise.start(now);
-      noise.stop(now + dur + 0.02);
-    }
-
-    // Subtle tonal whoosh tail for heavy swings, steel blades, or twin-flick nunchucks
-    if (weaponId === "nunchucks") {
-      this.scheduleNoiseBurst(ctx, buffer, now + 0.06, {
-        filterType: "bandpass",
-        freqStart: 2200 * pitchBoost,
-        freqEnd: 740,
-        q: 2.8,
-        peak: heavy ? 0.28 : 0.2,
-        dur: 0.09,
-      });
-      this.scheduleTone(ctx, 980 * pitchBoost, 460, 0.08, 0.09, "triangle", 0.05);
-    } else if (heavy || sharp) {
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = sharp ? "triangle" : "sine";
-      osc.frequency.setValueAtTime(sharp ? 1320 * pitchBoost : 240, now);
-      osc.frequency.exponentialRampToValueAtTime(sharp ? 520 : 88, now + dur * 0.85);
-      g.gain.setValueAtTime(0.0001, now);
-      g.gain.linearRampToValueAtTime(sharp ? 0.09 : 0.14, now + 0.015);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-      osc.connect(g);
-      g.connect(this.masterGain);
-      disconnectOnEnded(osc, [osc, g]);
-      osc.start(now);
-      osc.stop(now + dur + 0.02);
+    const group = isSharpWeapon(weaponId)
+      ? "swing-sharp"
+      : heavy || isHeavyWeapon(weaponId)
+        ? "swing-heavy"
+        : "swing-light";
+    const rate = 1 + (comboStep % 3) * 0.04;
+    const played = this.sfxBank.playGroup(group, {
+      gain: heavy ? 0.88 : 0.72,
+      rate,
+      rateJitter: 0.07,
+      sendToReverb: 0.06,
+      cooldownSec: 0.05,
+    });
+    if (!played) {
+      this.playFallbackPulse(ctx, heavy ? 190 : 310, 0.08, 0.07);
     }
   }
 
   playHit(opts: HitSoundOptions): void {
     const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
+    if (!ctx) {
       return;
     }
-    const now = ctx.currentTime;
-    const scale = opts.byPlayer ? 1.0 : 0.55;
-    const heavyMult = opts.heavy || opts.ko ? 1.25 : 1.0;
+    const spatial = this.computeSpatial(opts.x, opts.y, opts.z, opts.byPlayer);
+    const scale = opts.byPlayer ? spatial.gain : spatial.gain * 0.72;
+    const heavyMult = opts.heavy || opts.ko || opts.headshot ? 1.12 : 0.96;
+    const pan = spatial.pan;
 
-    // 1. Core meaty body thump
-    const thump = ctx.createOscillator();
-    const thumpGain = ctx.createGain();
-    thump.type = "sine";
-    thump.frequency.setValueAtTime(opts.heavy ? 165 : 195, now);
-    thump.frequency.exponentialRampToValueAtTime(38, now + 0.17);
-    thumpGain.gain.setValueAtTime(0.0001, now);
-    thumpGain.gain.linearRampToValueAtTime(0.32 * scale * heavyMult, now + 0.008);
-    thumpGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
-    thump.connect(thumpGain);
-    thumpGain.connect(this.masterGain);
-    disconnectOnEnded(thump, [thump, thumpGain]);
-    thump.start(now);
-    thump.stop(now + 0.2);
-
-    // 2. Material-specific impact layer
-    const buffer = this.getNoiseBuffer(ctx);
+    let played: boolean;
     if (isGlassWeapon(opts.weaponId)) {
-      // Bottle crunch + bright glass tinkle
-      this.scheduleNoiseBurst(ctx, buffer, now, {
-        filterType: "highpass",
-        freqStart: 2800,
-        freqEnd: 4600,
-        q: 1.8,
-        peak: 0.26 * scale,
-        dur: 0.15,
+      played = this.sfxBank.playGroup("glass-shatter", {
+        gain: 0.78 * scale,
+        pan,
+        rateJitter: 0.08,
+        sendToReverb: 0.16,
+        cooldownSec: 0.06,
       });
-      this.scheduleTone(ctx, 2900, 1850, 0.09, 0.11 * scale, "triangle", 0);
-    } else if (opts.sharp) {
-      // Sharp blade slice + crimson wet rip
-      this.scheduleNoiseBurst(ctx, buffer, now, {
-        filterType: "bandpass",
-        freqStart: 3600,
-        freqEnd: 920,
-        q: 2.8,
-        peak: 0.3 * scale * heavyMult,
-        dur: 0.14,
-      });
-      this.scheduleTone(ctx, 1840, 740, 0.11, 0.12 * scale, "sawtooth", 0);
-    } else if (isMetalWeapon(opts.weaponId)) {
-      if (opts.weaponId === "cafeteria-tray") {
-        // Resonant institutional steel cafeteria-tray CLANG
-        this.scheduleNoiseBurst(ctx, buffer, now, {
-          filterType: "bandpass",
-          freqStart: 2400,
-          freqEnd: 980,
-          q: 3.1,
-          peak: 0.28 * scale * heavyMult,
-          dur: 0.16,
+      if (opts.weaponId === "broken-bottle") {
+        this.sfxBank.playGroup("blade-slice", {
+          gain: 0.72 * scale,
+          pan,
+          rateJitter: 0.07,
+          sendToReverb: 0.12,
         });
-        this.scheduleTone(ctx, 680, 610, 0.22, 0.16 * scale * heavyMult, "triangle", 0);
-        this.scheduleTone(ctx, 1140, 1020, 0.19, 0.12 * scale * heavyMult, "square", 0.004);
-        this.scheduleTone(ctx, 1710, 1520, 0.14, 0.08 * scale, "sine", 0.008);
-      } else if (opts.weaponId === "dumbbell") {
-        // Heavy cast-iron gym dumbbell crunch + iron ring
-        this.scheduleNoiseBurst(ctx, buffer, now, {
-          filterType: "lowpass",
-          freqStart: 1450,
-          freqEnd: 260,
-          q: 1.4,
-          peak: 0.34 * scale * heavyMult,
-          dur: 0.16,
-        });
-        this.scheduleTone(ctx, 320, 110, 0.18, 0.26 * scale * heavyMult, "triangle", 0);
-        this.scheduleTone(ctx, 920, 740, 0.16, 0.12 * scale, "square", 0.005);
-      } else {
-        // Police nightstick / tactical baton punchy polymer-steel thwack
-        this.scheduleNoiseBurst(ctx, buffer, now, {
-          filterType: "bandpass",
-          freqStart: 1750,
-          freqEnd: 480,
-          q: 2.5,
-          peak: 0.3 * scale * heavyMult,
-          dur: 0.12,
-        });
-        this.scheduleTone(ctx, 560, 195, 0.11, 0.21 * scale * heavyMult, "triangle", 0);
       }
-    } else if (isWoodWeapon(opts.weaponId)) {
-      // Resonant wooden crack (bat / cue / chair / stool / pimp-cane / nunchucks)
-      const isNunchucks = opts.weaponId === "nunchucks";
-      const isCane = opts.weaponId === "pimp-cane";
-      this.scheduleNoiseBurst(ctx, buffer, now, {
-        filterType: "bandpass",
-        freqStart: isNunchucks ? 1850 : isCane ? 1220 : 1350,
-        freqEnd: isNunchucks ? 620 : 420,
-        q: isNunchucks ? 2.8 : 2.2,
-        peak: 0.3 * scale * heavyMult,
-        dur: isNunchucks ? 0.1 : 0.13,
+    } else if (opts.sharp || isSharpWeapon(opts.weaponId)) {
+      played = this.sfxBank.playGroup("blade-slice", {
+        gain: 0.95 * scale * heavyMult,
+        pan,
+        rateJitter: 0.07,
+        sendToReverb: 0.13,
+        cooldownSec: 0.05,
       });
-      this.scheduleTone(
-        ctx,
-        isNunchucks ? 560 : isCane ? 360 : 420,
-        isNunchucks ? 210 : 145,
-        0.11,
-        0.22 * scale * heavyMult,
-        "triangle",
-        0,
-      );
-      if (isNunchucks) {
-        this.scheduleTone(ctx, 740, 290, 0.075, 0.14 * scale, "triangle", 0.032);
+    } else if (isIronWeapon(opts.weaponId)) {
+      played = this.sfxBank.playGroup("iron-crunch", {
+        gain: 0.98 * scale * heavyMult,
+        pan,
+        rateJitter: 0.06,
+        sendToReverb: 0.16,
+        cooldownSec: 0.06,
+      });
+    } else if (isMetalWeapon(opts.weaponId)) {
+      played = this.sfxBank.playGroup("metal-clang", {
+        gain: 0.92 * scale * heavyMult,
+        pan,
+        rateJitter: 0.06,
+        sendToReverb: 0.18,
+        cooldownSec: 0.06,
+      });
+    } else if (isWoodWeapon(opts.weaponId)) {
+      played = this.sfxBank.playGroup("wood-crack", {
+        gain: 0.92 * scale * heavyMult,
+        pan,
+        rateJitter: 0.07,
+        sendToReverb: 0.14,
+        cooldownSec: 0.05,
+      });
+      if (opts.heavy || opts.ko) {
+        this.sfxBank.playGroup("punch-heavy", {
+          gain: 0.65 * scale,
+          pan,
+          rateJitter: 0.06,
+          sendToReverb: 0.12,
+        });
       }
     } else {
-      // Blunt knuckle crunch / slap transient
-      this.scheduleNoiseBurst(ctx, buffer, now, {
-        filterType: "lowpass",
-        freqStart: 1850,
-        freqEnd: 340,
-        q: 1.0,
-        peak: 0.26 * scale * heavyMult,
-        dur: 0.11,
+      const group = opts.heavy || opts.ko || opts.headshot ? "punch-heavy" : "punch-flesh";
+      played = this.sfxBank.playGroup(group, {
+        gain: 0.96 * scale * heavyMult,
+        pan,
+        rateJitter: 0.07,
+        sendToReverb: 0.14,
+        cooldownSec: 0.05,
       });
     }
-  }
 
-  playKick(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
-      return;
-    }
-    const now = ctx.currentTime;
-
-    // Deep sub-bass boot thump
-    const sub = ctx.createOscillator();
-    const subGain = ctx.createGain();
-    sub.type = "sine";
-    sub.frequency.setValueAtTime(145, now);
-    sub.frequency.exponentialRampToValueAtTime(34, now + 0.22);
-    subGain.gain.setValueAtTime(0.0001, now);
-    subGain.gain.linearRampToValueAtTime(0.42, now + 0.01);
-    subGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
-    sub.connect(subGain);
-    subGain.connect(this.masterGain);
-    disconnectOnEnded(sub, [sub, subGain]);
-    sub.start(now);
-    sub.stop(now + 0.26);
-
-    // Boot air-kick snap
-    this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now, {
-      filterType: "bandpass",
-      freqStart: 980,
-      freqEnd: 240,
-      q: 1.4,
-      peak: 0.24,
-      dur: 0.14,
-    });
-  }
-
-  playParry(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
-      return;
-    }
-    // Bright metallic clang: dual inharmonic steel partials
-    this.scheduleTone(ctx, 1380, 1290, 0.26, 0.2, "triangle", 0);
-    this.scheduleTone(ctx, 2140, 1980, 0.22, 0.16, "square", 0.005);
-    this.scheduleTone(ctx, 3260, 2900, 0.16, 0.09, "sine", 0.01);
-  }
-
-  playPlayerHurt(blocked: boolean): void {
-    const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
-      return;
-    }
-    const now = ctx.currentTime;
-    if (blocked) {
-      // Crisp guard block thud
-      this.scheduleTone(ctx, 310, 120, 0.12, 0.22, "triangle", 0);
-      this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now, {
-        filterType: "bandpass",
-        freqStart: 1200,
-        freqEnd: 460,
-        q: 2.0,
-        peak: 0.18,
-        dur: 0.09,
+    if (opts.headshot || opts.ko || (opts.sharp && opts.heavy)) {
+      this.sfxBank.playGroup("gore-splat", {
+        gain: 0.78 * scale,
+        pan,
+        rateJitter: 0.09,
+        sendToReverb: 0.12,
+        cooldownSec: 0.08,
       });
-      return;
     }
 
-    // Low muffled impact when player takes clean hit
-    this.scheduleTone(ctx, 125, 42, 0.22, 0.34, "sine", 0);
-    this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now, {
-      filterType: "lowpass",
-      freqStart: 760,
-      freqEnd: 180,
-      q: 1.0,
-      peak: 0.26,
-      dur: 0.16,
+    if (!opts.ko) {
+      this.sfxBank.playGroup("grunt-hit", {
+        gain: 0.74 * scale,
+        pan,
+        rateJitter: 0.1,
+        sendToReverb: 0.12,
+        cooldownSec: 0.26,
+        maxConcurrent: 2,
+      });
+    }
+
+    if (!played) {
+      this.playFallbackPulse(ctx, opts.heavy ? 115 : 165, 0.11, 0.16 * scale);
+    }
+  }
+
+  playKick(x?: number, y?: number, z?: number, isKoKick = false): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) {
+      return;
+    }
+    const spatial = this.computeSpatial(x, y, z, true);
+    const played = this.sfxBank.playGroup("front-kick", {
+      gain: (isKoKick ? 1.08 : 0.92) * spatial.gain,
+      pan: spatial.pan,
+      rateJitter: 0.06,
+      sendToReverb: 0.14,
+      cooldownSec: 0.08,
     });
+    if (!played) {
+      this.playFallbackPulse(ctx, 110, 0.14, 0.18);
+    }
+  }
+
+  playParry(x?: number, y?: number, z?: number): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) {
+      return;
+    }
+    const spatial = this.computeSpatial(x, y, z, true);
+    const played = this.sfxBank.playGroup("parry-clang", {
+      gain: 1.0 * spatial.gain,
+      pan: spatial.pan,
+      rateJitter: 0.05,
+      sendToReverb: 0.22,
+      cooldownSec: 0.08,
+    });
+    if (!played) {
+      this.playFallbackPulse(ctx, 1180, 0.14, 0.12);
+    }
+  }
+
+  playGuardBreak(x?: number, y?: number, z?: number): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) {
+      return;
+    }
+    const spatial = this.computeSpatial(x, y, z, false);
+    const played = this.sfxBank.playGroup("iron-crunch", {
+      gain: 0.95 * spatial.gain,
+      pan: spatial.pan,
+      rateJitter: 0.06,
+      sendToReverb: 0.18,
+    });
+    this.sfxBank.playGroup("block-thud", {
+      gain: 0.8 * spatial.gain,
+      pan: spatial.pan,
+      rateJitter: 0.06,
+    });
+    if (!played) {
+      this.playFallbackPulse(ctx, 130, 0.16, 0.16 * spatial.gain);
+    }
+  }
+
+  playPlayerHurt(blocked: boolean, fromX?: number, fromZ?: number): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) {
+      return;
+    }
+    const spatial = this.computeSpatial(fromX, this.listenerY, fromZ, false);
+    const played = blocked
+      ? this.sfxBank.playGroup("block-thud", {
+          gain: 0.9,
+          pan: spatial.pan * 0.5,
+          rateJitter: 0.07,
+          sendToReverb: 0.1,
+          cooldownSec: 0.06,
+        })
+      : this.sfxBank.playGroup("punch-heavy", {
+          gain: 0.92,
+          pan: spatial.pan * 0.5,
+          rateJitter: 0.07,
+          sendToReverb: 0.12,
+          cooldownSec: 0.08,
+        });
+    if (!played) {
+      this.playFallbackPulse(ctx, blocked ? 210 : 98, 0.12, 0.16);
+    }
+  }
+
+  playGunshot(
+    weaponId: "shotgun" | "pistol",
+    x?: number,
+    y?: number,
+    z?: number,
+    byPlayer = true,
+  ): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) {
+      return;
+    }
+    const spatial = this.computeSpatial(x, y, z, byPlayer);
+    const group = weaponId === "shotgun" ? "shotgun-blast" : "pistol-shot";
+    const played = this.sfxBank.playGroup(group, {
+      gain: (weaponId === "shotgun" ? 1.05 : 0.94) * spatial.gain,
+      pan: spatial.pan,
+      rateJitter: 0.04,
+      sendToReverb: 0.08,
+      cooldownSec: 0.05,
+    });
+    this.sfxBank.playGroup("shell-clatter", {
+      gain: 0.52 * spatial.gain,
+      pan: clamp(spatial.pan + 0.2, -0.85, 0.85),
+      rateJitter: 0.09,
+      cooldownSec: 0.12,
+    });
+    if (!played) {
+      this.playFallbackPulse(ctx, weaponId === "shotgun" ? 85 : 145, 0.15, 0.2 * spatial.gain);
+    }
+  }
+
+  playGunEmptyClick(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) {
+      return;
+    }
+    const played = this.sfxBank.playClip("gun-empty-click", {
+      gain: 0.88,
+      rateJitter: 0.04,
+      cooldownSec: 0.06,
+    });
+    if (!played) {
+      this.playFallbackPulse(ctx, 640, 0.05, 0.08);
+    }
+  }
+
+  playWorldImpact(material: BreakMaterial, x?: number, y?: number, z?: number): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) {
+      return;
+    }
+    const spatial = this.computeSpatial(x, y, z, false);
+    const group =
+      material === "glass"
+        ? "glass-shatter"
+        : material === "metal"
+          ? "metal-clang"
+          : material === "wood"
+            ? "wood-crack"
+            : "block-thud";
+    const played = this.sfxBank.playGroup(group, {
+      gain: 0.82 * spatial.gain,
+      pan: spatial.pan,
+      rateJitter: 0.08,
+      sendToReverb: 0.16,
+      cooldownSec: 0.06,
+    });
+    if (!played) {
+      this.playFallbackPulse(ctx, 180, 0.1, 0.1 * spatial.gain);
+    }
+  }
+
+  playPropBreak(
+    material: Exclude<BreakMaterial, "none">,
+    x?: number,
+    y?: number,
+    z?: number,
+  ): void {
+    this.playWeaponBreak(material, x, y, z);
   }
 
   playWeaponPickup(fromMooseHead: boolean): void {
     const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
+    if (!ctx) {
       return;
     }
-    // Crisp grab clack
-    this.scheduleTone(ctx, 340, 520, 0.07, 0.16, "triangle", 0);
-    this.scheduleTone(ctx, 520, 680, 0.08, 0.13, "sine", 0.045);
-
-    if (fromMooseHead) {
-      // Iconic Moose-Head Machete steel draw shimmer!
-      this.scheduleTone(ctx, 1180, 2240, 0.24, 0.15, "sawtooth", 0.03);
-      this.scheduleTone(ctx, 1760, 2640, 0.22, 0.12, "triangle", 0.05);
+    const played = fromMooseHead
+      ? this.sfxBank.playClip("machete-draw", {
+          gain: 0.96,
+          sendToReverb: 0.18,
+        })
+      : this.sfxBank.playClip("weapon-pickup", {
+          gain: 0.84,
+          rateJitter: 0.07,
+        });
+    if (!played) {
+      this.playFallbackPulse(ctx, fromMooseHead ? 540 : 320, 0.08, 0.1);
     }
   }
 
-  playWeaponThrow(weaponId: WeaponId): void {
+  playWeaponThrow(_weaponId: WeaponId, x?: number, y?: number, z?: number): void {
     const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
+    if (!ctx) {
       return;
     }
-    const now = ctx.currentTime;
-    const heavy = isHeavyWeapon(weaponId);
-    this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now, {
-      filterType: "bandpass",
-      freqStart: heavy ? 860 : 1900,
-      freqEnd: heavy ? 240 : 480,
-      q: 2.4,
-      peak: 0.28,
-      dur: 0.18,
+    const spatial = this.computeSpatial(x, y, z, true);
+    const played = this.sfxBank.playClip("weapon-throw", {
+      gain: 0.86 * spatial.gain,
+      pan: spatial.pan,
+      rateJitter: 0.08,
+      sendToReverb: 0.06,
     });
-    this.scheduleTone(ctx, heavy ? 260 : 580, heavy ? 110 : 210, 0.16, 0.12, "triangle", 0);
+    if (!played) {
+      this.playFallbackPulse(ctx, 260, 0.1, 0.1);
+    }
   }
 
-  playWeaponBreak(material: BreakMaterial): void {
+  playWeaponBreak(material: BreakMaterial, x?: number, y?: number, z?: number): void {
     const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain || material === "none") {
+    if (!ctx) {
       return;
     }
-    const now = ctx.currentTime;
-    const buffer = this.getNoiseBuffer(ctx);
+    const spatial = this.computeSpatial(x, y, z, false);
+    const group =
+      material === "glass"
+        ? "glass-shatter"
+        : material === "metal"
+          ? "metal-clang"
+          : "wood-splinter";
+    const played = this.sfxBank.playGroup(group, {
+      gain: 0.96 * spatial.gain,
+      pan: spatial.pan,
+      rateJitter: 0.08,
+      sendToReverb: 0.18,
+      cooldownSec: 0.06,
+    });
+    if (!played) {
+      this.playFallbackPulse(ctx, material === "glass" ? 720 : 190, 0.14, 0.14 * spatial.gain);
+    }
+  }
 
-    if (material === "glass") {
-      // Sparkling emerald bottle glass shatter!
-      this.scheduleNoiseBurst(ctx, buffer, now, {
-        filterType: "highpass",
-        freqStart: 3200,
-        freqEnd: 5400,
-        q: 1.5,
-        peak: 0.34,
-        dur: 0.28,
+  playDismember(x?: number, y?: number, z?: number): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) {
+      return;
+    }
+    const spatial = this.computeSpatial(x, y, z, false);
+    const played = this.sfxBank.playGroup("dismember-rip", {
+      gain: 1.0 * spatial.gain,
+      pan: spatial.pan,
+      rateJitter: 0.07,
+      sendToReverb: 0.15,
+      cooldownSec: 0.08,
+    });
+    this.sfxBank.playGroup("gore-splat", {
+      gain: 0.82 * spatial.gain,
+      pan: spatial.pan,
+      rateJitter: 0.09,
+      sendToReverb: 0.12,
+      cooldownSec: 0.08,
+    });
+    if (!played) {
+      this.playFallbackPulse(ctx, 135, 0.15, 0.16 * spatial.gain);
+    }
+  }
+
+  playEnemyKo(isBoss: boolean, x?: number, y?: number, z?: number, decapitated = false): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) {
+      return;
+    }
+    const spatial = this.computeSpatial(x, y, z, false);
+    const played = this.sfxBank.playGroup("ko-groan", {
+      gain: (isBoss ? 1.0 : 0.84) * spatial.gain,
+      pan: spatial.pan,
+      rateJitter: 0.08,
+      sendToReverb: 0.14,
+      cooldownSec: 0.35,
+      maxConcurrent: 2,
+    });
+    this.sfxBank.playGroup("body-fall", {
+      gain: 0.88 * spatial.gain,
+      pan: spatial.pan,
+      rateJitter: 0.08,
+      sendToReverb: 0.14,
+      cooldownSec: 0.2,
+    });
+    if (decapitated) {
+      this.sfxBank.playGroup("dismember-rip", {
+        gain: 0.92 * spatial.gain,
+        pan: spatial.pan,
+        rateJitter: 0.07,
+        sendToReverb: 0.15,
       });
-      const shards = [2850, 3620, 4480, 3190, 5120];
-      for (let i = 0; i < shards.length; i += 1) {
-        const freq = shards[i] ?? 3200;
-        this.scheduleTone(ctx, freq, freq * 0.78, 0.09, 0.08, "triangle", i * 0.024);
-      }
-      return;
     }
-
-    // Splintering wood crack (chair / stool / cue / bat)
-    this.scheduleNoiseBurst(ctx, buffer, now, {
-      filterType: "bandpass",
-      freqStart: 1650,
-      freqEnd: 380,
-      q: 1.9,
-      peak: 0.34,
-      dur: 0.22,
-    });
-    this.scheduleTone(ctx, 480, 140, 0.12, 0.22, "sawtooth", 0);
-    this.scheduleTone(ctx, 320, 95, 0.14, 0.18, "triangle", 0.045);
-  }
-
-  playEnemyKo(isBoss: boolean): void {
-    const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
-      return;
-    }
-    const now = ctx.currentTime;
-    // Dramatic heavy KO thud + visceral crunch
-    this.scheduleTone(
-      ctx,
-      isBoss ? 120 : 155,
-      32,
-      isBoss ? 0.42 : 0.28,
-      isBoss ? 0.44 : 0.34,
-      "sine",
-      0,
-    );
-    this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now + 0.02, {
-      filterType: "lowpass",
-      freqStart: 1450,
-      freqEnd: 240,
-      q: 1.2,
-      peak: isBoss ? 0.36 : 0.26,
-      dur: 0.22,
-    });
     if (isBoss) {
-      this.scheduleTone(ctx, 220, 110, 0.45, 0.18, "sawtooth", 0.05);
-      this.scheduleTone(ctx, 330, 165, 0.45, 0.14, "triangle", 0.08);
+      const bossPlayed = this.sfxBank.playClip("boss-roar", {
+        gain: 0.9 * spatial.gain,
+        pan: spatial.pan,
+        sendToReverb: 0.2,
+      });
+      if (bossPlayed) {
+        this.duckScenarioMusic(0.3, 0.55);
+      }
+    }
+    if (!played) {
+      this.playFallbackPulse(ctx, isBoss ? 82 : 120, 0.18, 0.16 * spatial.gain);
     }
   }
 
-  playShockwave(): void {
+  playShockwave(x?: number, y?: number, z?: number): void {
     const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
+    if (!ctx) {
       return;
     }
-    const now = ctx.currentTime;
-    // Massive resonant bass drop + sweeping shockwave blast
-    this.scheduleTone(ctx, 185, 28, 0.56, 0.46, "sine", 0);
-    this.scheduleTone(ctx, 310, 62, 0.42, 0.22, "sawtooth", 0.01);
-    this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now, {
-      filterType: "bandpass",
-      freqStart: 1900,
-      freqEnd: 160,
-      q: 1.3,
-      peak: 0.38,
-      dur: 0.44,
+    const spatial = this.computeSpatial(x, y, z, true);
+    const played = this.sfxBank.playClip("power-shockwave", {
+      gain: 1.05 * spatial.gain,
+      pan: spatial.pan,
+      sendToReverb: 0.22,
     });
+    if (played) {
+      this.duckScenarioMusic(0.4, 0.5);
+    } else {
+      this.playFallbackPulse(ctx, 72, 0.24, 0.22);
+    }
   }
 
   playBerserkStart(): void {
     this.berserkActive = true;
     const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
+    if (!ctx) {
       return;
     }
-    const now = ctx.currentTime;
-    // Deep power roar + rising adrenaline chord
-    this.scheduleTone(ctx, 82.41, 164.81, 0.46, 0.28, "sawtooth", 0);
-    this.scheduleTone(ctx, 123.47, 246.94, 0.46, 0.2, "sawtooth", 0.04);
-    this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now, {
-      filterType: "bandpass",
-      freqStart: 420,
-      freqEnd: 2100,
-      q: 1.6,
-      peak: 0.26,
-      dur: 0.42,
+    const played = this.sfxBank.playClip("power-berserk-start", {
+      gain: 1.02,
+      sendToReverb: 0.18,
     });
-    this.startBerserkHum(ctx);
+    this.syncAmbient();
+    if (played) {
+      this.duckScenarioMusic(0.35, 0.5);
+    } else {
+      this.playFallbackPulse(ctx, 90, 0.22, 0.18);
+    }
   }
 
   playBerserkEnd(): void {
     this.berserkActive = false;
-    this.stopBerserkHum();
+    this.syncAmbient();
     const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
+    if (!ctx) {
       return;
     }
-    this.scheduleTone(ctx, 220, 82.41, 0.36, 0.16, "triangle", 0);
+    const played = this.sfxBank.playClip("power-berserk-end", {
+      gain: 0.88,
+      sendToReverb: 0.14,
+    });
+    if (!played) {
+      this.playFallbackPulse(ctx, 160, 0.16, 0.1);
+    }
+  }
+
+  playSmiteAimStart(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) {
+      return;
+    }
+    const played = this.sfxBank.playClip("power-smite-aim", {
+      gain: 0.86,
+      rateJitter: 0.04,
+      sendToReverb: 0.18,
+      cooldownSec: 0.18,
+    });
+    if (!played) {
+      this.playFallbackPulse(ctx, 480, 0.12, 0.08);
+    }
+  }
+
+  playSmite(x?: number, y?: number, z?: number): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) {
+      return;
+    }
+    const spatial = this.computeSpatial(x, y, z, true);
+    const played = this.sfxBank.playClip("power-smite", {
+      gain: 1.08 * spatial.gain,
+      pan: spatial.pan,
+      sendToReverb: 0.25,
+    });
+    if (played) {
+      this.duckScenarioMusic(0.45, 0.6);
+    } else {
+      this.playFallbackPulse(ctx, 95, 0.28, 0.22);
+    }
+  }
+
+  playFootstep(landing: boolean): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) {
+      return;
+    }
+    if (landing) {
+      const played = this.sfxBank.playClip("footstep-land", {
+        gain: 0.72,
+        rateJitter: 0.06,
+        sendToReverb: 0.12,
+        cooldownSec: 0.12,
+      });
+      if (!played) {
+        this.playFallbackPulse(ctx, 115, 0.07, 0.08);
+      }
+      return;
+    }
+    this.sfxBank.playGroup("footstep-boot", {
+      gain: 0.44,
+      rateJitter: 0.09,
+      sendToReverb: 0.08,
+      cooldownSec: 0.22,
+    });
   }
 
   playBrawlStarted(theme: LevelMusicTheme = this.musicTheme): void {
-    this.brawlActive = true;
+    this.swapScenarioTheme(theme);
     this.musicTheme = theme;
+    this.brawlActive = true;
     const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
-      return;
-    }
-    const now = ctx.currentTime;
-
-    if (theme === "prison") {
-      // Punchy Prison Riot Klaxon / Lockdown Buzzer + steel cell-door slam!
-      this.scheduleTone(ctx, 495, 430, 0.22, 0.24, "sawtooth", 0);
-      this.scheduleTone(ctx, 622, 540, 0.22, 0.18, "square", 0.01);
-      this.scheduleTone(ctx, 495, 420, 0.26, 0.24, "sawtooth", 0.26);
-      this.scheduleTone(ctx, 622, 530, 0.26, 0.18, "square", 0.27);
-      this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now + 0.04, {
-        filterType: "bandpass",
-        freqStart: 1100,
-        freqEnd: 260,
-        q: 1.8,
-        peak: 0.34,
-        dur: 0.24,
+    let ignitePlayed = false;
+    if (ctx) {
+      const igniteId = getBrawlIgniteClipId(theme);
+      ignitePlayed = this.sfxBank.playClip(igniteId, {
+        gain: 1.0,
+        sendToReverb: 0.18,
       });
-      // Heavy industrial D5 riot power slam
-      for (const freq of [73.42, 110.0, 146.83]) {
-        this.scheduleTone(ctx, freq, freq * 0.98, 0.48, 0.17, "sawtooth", 0.14);
+      this.sfxBank.playGroup("brawler-shout", {
+        gain: 0.8,
+        rateJitter: 0.08,
+        sendToReverb: 0.15,
+        cooldownSec: 0.85,
+        maxConcurrent: 1,
+      });
+      if (!ignitePlayed) {
+        this.playFallbackPulse(ctx, 150, 0.2, 0.18);
       }
-      return;
     }
-
-    if (theme === "disco") {
-      // 1978 Vinyl turntable rip + bright funk disco horn/synth chord hit!
-      this.scheduleTone(ctx, 1650, 210, 0.14, 0.22, "sawtooth", 0);
-      this.scheduleTone(ctx, 320, 1180, 0.09, 0.16, "triangle", 0.09);
-      for (const freq of [220.0, 261.63, 329.63, 440.0]) {
-        this.scheduleTone(ctx, freq, freq, 0.42, 0.13, "sawtooth", 0.16);
+    if (this.musicActive) {
+      this.syncAmbient();
+      if (ignitePlayed) {
+        this.duckScenarioMusic(0.4, 0.55);
       }
-      return;
-    }
-
-    // Roadhouse: Record-scratch jukebox rip + bottle smash + heavy bar-rock power chord slam!
-    this.scheduleTone(ctx, 1480, 190, 0.16, 0.22, "sawtooth", 0);
-    this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now + 0.06, {
-      filterType: "highpass",
-      freqStart: 3000,
-      freqEnd: 4800,
-      q: 1.4,
-      peak: 0.28,
-      dur: 0.2,
-    });
-    // Heavy E5 rock power chord slam
-    for (const freq of [82.41, 123.47, 164.81]) {
-      this.scheduleTone(ctx, freq, freq * 0.99, 0.48, 0.16, "sawtooth", 0.12);
     }
   }
 
-  playBossEntered(): void {
+  playBossEntered(x?: number, y?: number, z?: number): void {
     const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
+    if (!ctx) {
       return;
     }
-    // Menacing low brass/overdriven bar-guitar boss sting
-    const sting = [
-      { freq: 82.41, delay: 0, dur: 0.32 },
-      { freq: 98.0, delay: 0.16, dur: 0.24 },
-      { freq: 77.78, delay: 0.3, dur: 0.62 },
-    ] as const;
-    for (const note of sting) {
-      this.scheduleTone(ctx, note.freq, note.freq * 0.98, note.dur, 0.22, "sawtooth", note.delay);
-      this.scheduleTone(
-        ctx,
-        note.freq * 1.5,
-        note.freq * 1.48,
-        note.dur,
-        0.13,
-        "square",
-        note.delay,
-      );
+    const spatial = this.computeSpatial(x, y, z, false);
+    const played = this.sfxBank.playClip("boss-roar", {
+      gain: 1.02 * Math.max(0.55, spatial.gain),
+      pan: spatial.pan,
+      sendToReverb: 0.2,
+    });
+    if (played) {
+      this.duckScenarioMusic(0.35, 0.55);
+    } else {
+      this.playFallbackPulse(ctx, 88, 0.26, 0.18);
     }
   }
 
   playVictory(): void {
     const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
+    if (!ctx) {
       return;
     }
-    // Triumphant roadhouse rock fanfare (E major power resolution)
-    const notes = [164.81, 207.65, 246.94, 329.63];
-    for (let i = 0; i < notes.length; i += 1) {
-      const freq = notes[i] ?? 164.81;
-      this.scheduleTone(ctx, freq, freq, 0.55, 0.15, "sawtooth", i * 0.09);
-      this.scheduleTone(ctx, freq * 0.5, freq * 0.5, 0.6, 0.14, "triangle", i * 0.09);
+    const played = this.sfxBank.playClip("victory-stinger", {
+      gain: 0.96,
+      sendToReverb: 0.2,
+    });
+    if (played) {
+      this.duckScenarioMusic(0.45, 0.65);
+    } else {
+      this.playFallbackPulse(ctx, 330, 0.22, 0.14);
     }
   }
 
   playDefeat(): void {
     const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
-      return;
-    }
-    // Heavy descending knocked-out cadence
-    const notes = [196.0, 164.81, 146.83, 110.0];
-    for (let i = 0; i < notes.length; i += 1) {
-      const freq = notes[i] ?? 110.0;
-      this.scheduleTone(ctx, freq, freq * 0.94, 0.38, 0.16, "triangle", i * 0.13);
-    }
-  }
-
-  playUiMove(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
-      return;
-    }
-    this.scheduleTone(ctx, 410, 520, 0.055, 0.11, "triangle", 0);
-  }
-
-  playUiConfirm(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
-      return;
-    }
-    this.scheduleTone(ctx, 440, 523.25, 0.075, 0.14, "triangle", 0);
-    this.scheduleTone(ctx, 659.25, 659.25, 0.13, 0.14, "sine", 0.06);
-  }
-
-  playUiBack(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
-      return;
-    }
-    this.scheduleTone(ctx, 440, 349.23, 0.075, 0.13, "triangle", 0);
-    this.scheduleTone(ctx, 329.63, 261.63, 0.11, 0.12, "sine", 0.05);
-  }
-
-  // ==========================================================================
-  // Dynamic 3-Theme Procedural Music Sequencer (Roadhouse, Disco, Prison)
-  // ==========================================================================
-
-  private scheduleMusicStep(ctx: AudioContext, stepTime: number, stepIndex: number): void {
-    if (!this.masterGain || ctx.state !== "running" || this.muted || this.pageHidden) {
-      return;
-    }
-
-    if (this.musicTheme === "disco") {
-      this.scheduleDiscoStep(ctx, stepTime, stepIndex);
-      return;
-    }
-
-    if (this.musicTheme === "prison") {
-      this.schedulePrisonStep(ctx, stepTime, stepIndex);
-      return;
-    }
-
-    this.scheduleRoadhouseStep(ctx, stepTime, stepIndex);
-  }
-
-  private scheduleRoadhouseStep(ctx: AudioContext, stepTime: number, stepIndex: number): void {
-    if (!this.masterGain) {
-      return;
-    }
-
-    if (!this.brawlActive) {
-      // Calm phase: laid-back jukebox roadhouse bass groove + brushed backbeat
-      const bassNote = CALM_BASS_NOTES[stepIndex % CALM_BASS_NOTES.length];
-      if (bassNote) {
-        this.scheduleFilteredNote(ctx, stepTime, bassNote, "triangle", 520, 0.085, 0.24);
-      }
-
-      // Soft brushed bar-room pulse on beats 2 & 4
-      if (stepIndex % 8 === 4) {
-        this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), stepTime, {
-          filterType: "bandpass",
-          freqStart: 2200,
-          freqEnd: 1400,
-          q: 1.8,
-          peak: 0.032,
-          dur: 0.06,
-        });
-      }
-      return;
-    }
-
-    // Brawl phase: energetic driving bar-brawl rock drums + crunchy bass riff!
-    const energy = this.berserkActive ? 1.25 : 1.0;
-
-    // Kick drum on 0, 6, 8, 14
-    const mod16 = stepIndex % 16;
-    if (mod16 === 0 || mod16 === 6 || mod16 === 8 || mod16 === 14) {
-      this.scheduleKickDrum(ctx, stepTime, 132, 38, 0.18 * energy, 0.12);
-    }
-
-    // Punchy rock snare on 4 & 12
-    if (mod16 === 4 || mod16 === 12) {
-      this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), stepTime, {
-        filterType: "bandpass",
-        freqStart: 2100,
-        freqEnd: 920,
-        q: 1.4,
-        peak: 0.12 * energy,
-        dur: 0.095,
-      });
-    } else if (stepIndex % 2 === 0) {
-      // Driving 8th-note hi-hat chug
-      this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), stepTime, {
-        filterType: "highpass",
-        freqStart: 5600,
-        freqEnd: 6200,
-        q: 1.0,
-        peak: 0.038 * energy,
-        dur: 0.035,
-      });
-    }
-
-    // Gritty rock bass / power guitar riff
-    const riffNote = BRAWL_BASS_NOTES[stepIndex % BRAWL_BASS_NOTES.length];
-    if (riffNote) {
-      this.scheduleFilteredNote(
-        ctx,
-        stepTime,
-        riffNote,
-        "sawtooth",
-        this.berserkActive ? 1550 : 1120,
-        0.095 * energy,
-        0.13,
-      );
-    }
-  }
-
-  private scheduleDiscoStep(ctx: AudioContext, stepTime: number, stepIndex: number): void {
-    if (!this.masterGain) {
-      return;
-    }
-
-    const mod16 = stepIndex % 16;
-    const energy = this.brawlActive ? (this.berserkActive ? 1.25 : 1.0) : 0.72;
-
-    // Signature four-on-the-floor disco kick (0, 4, 8, 12)
-    if (mod16 % 4 === 0) {
-      this.scheduleKickDrum(ctx, stepTime, 126, 42, 0.16 * energy, 0.11);
-    }
-
-    if (!this.brawlActive) {
-      // Calm 1978 disco: crisp off-beat hi-hats + bouncy octave funk bassline + light chord stabs
-      if (mod16 % 4 === 2) {
-        this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), stepTime, {
-          filterType: "highpass",
-          freqStart: 6600,
-          freqEnd: 7400,
-          q: 1.2,
-          peak: 0.042,
-          dur: 0.055,
-        });
-      }
-      const bassNote = DISCO_CALM_BASS_NOTES[stepIndex % DISCO_CALM_BASS_NOTES.length];
-      if (bassNote) {
-        this.scheduleFilteredNote(ctx, stepTime, bassNote, "triangle", 820, 0.088, 0.16);
-      }
-      if (mod16 === 4 || mod16 === 10 || mod16 === 14) {
-        this.scheduleFilteredNote(ctx, stepTime, 440.0, "sawtooth", 1450, 0.032, 0.09);
-        this.scheduleFilteredNote(ctx, stepTime, 523.25, "triangle", 1600, 0.028, 0.09);
-      }
-      return;
-    }
-
-    // Brawl 1978 disco: hyped double-time octave bass, disco clap/snare, 16th hi-hats & bright synth stabs!
-    if (mod16 === 4 || mod16 === 12) {
-      this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), stepTime, {
-        filterType: "bandpass",
-        freqStart: 2500,
-        freqEnd: 1200,
-        q: 1.6,
-        peak: 0.125 * energy,
-        dur: 0.085,
-      });
-    } else if (mod16 % 2 === 1 || mod16 % 4 === 2) {
-      this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), stepTime, {
-        filterType: "highpass",
-        freqStart: 7000,
-        freqEnd: 8200,
-        q: 1.1,
-        peak: (mod16 % 4 === 2 ? 0.055 : 0.03) * energy,
-        dur: mod16 % 4 === 2 ? 0.06 : 0.028,
-      });
-    }
-
-    const brawlBass = DISCO_BRAWL_BASS_NOTES[stepIndex % DISCO_BRAWL_BASS_NOTES.length];
-    if (brawlBass) {
-      this.scheduleFilteredNote(
-        ctx,
-        stepTime,
-        brawlBass,
-        "sawtooth",
-        this.berserkActive ? 1680 : 1240,
-        0.086 * energy,
-        0.12,
-      );
-    }
-
-    const synthStab = DISCO_BRAWL_SYNTH_NOTES[stepIndex % DISCO_BRAWL_SYNTH_NOTES.length];
-    if (synthStab) {
-      this.scheduleFilteredNote(
-        ctx,
-        stepTime,
-        synthStab,
-        "triangle",
-        this.berserkActive ? 2800 : 2100,
-        0.058 * energy,
-        0.11,
-      );
-    }
-  }
-
-  private schedulePrisonStep(ctx: AudioContext, stepTime: number, stepIndex: number): void {
-    if (!this.masterGain) {
-      return;
-    }
-
-    const mod16 = stepIndex % 16;
-
-    if (!this.brawlActive) {
-      // Calm Cellblock 94: tense low industrial pulse + sparse metallic bar clinks
-      const bassNote = PRISON_CALM_BASS_NOTES[stepIndex % PRISON_CALM_BASS_NOTES.length];
-      if (bassNote) {
-        this.scheduleFilteredNote(ctx, stepTime, bassNote, "triangle", 360, 0.088, 0.28);
-      }
-      if (stepIndex % 16 === 6 || stepIndex % 32 === 26) {
-        // Distant metallic cell-bar clink
-        this.scheduleFilteredNote(ctx, stepTime, 1480, "sine", 2600, 0.024, 0.085);
-        this.scheduleFilteredNote(ctx, stepTime, 2210, "triangle", 3200, 0.018, 0.07);
-      }
-      if (mod16 === 12) {
-        this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), stepTime, {
-          filterType: "bandpass",
-          freqStart: 1600,
-          freqEnd: 780,
-          q: 2.2,
-          peak: 0.036,
-          dur: 0.065,
-        });
-      }
-      return;
-    }
-
-    // Prison Riot Brawl: heavy industrial stomp percussion + metallic clangs + aggressive bass riff
-    const energy = this.berserkActive ? 1.25 : 1.0;
-
-    if (mod16 === 0 || mod16 === 3 || mod16 === 4 || mod16 === 8 || mod16 === 11 || mod16 === 12) {
-      this.scheduleKickDrum(ctx, stepTime, 118, 34, 0.2 * energy, 0.13);
-    }
-
-    if (mod16 === 4 || mod16 === 12) {
-      // Industrial metallic snare clang
-      this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), stepTime, {
-        filterType: "bandpass",
-        freqStart: 1950,
-        freqEnd: 620,
-        q: 2.1,
-        peak: 0.14 * energy,
-        dur: 0.11,
-      });
-      this.scheduleFilteredNote(ctx, stepTime, 860, "square", 1800, 0.042 * energy, 0.08);
-    } else if (stepIndex % 2 === 0) {
-      this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), stepTime, {
-        filterType: "highpass",
-        freqStart: 4800,
-        freqEnd: 5600,
-        q: 1.4,
-        peak: 0.04 * energy,
-        dur: 0.035,
-      });
-    }
-
-    const riotBass = PRISON_BRAWL_BASS_NOTES[stepIndex % PRISON_BRAWL_BASS_NOTES.length];
-    if (riotBass) {
-      this.scheduleFilteredNote(
-        ctx,
-        stepTime,
-        riotBass,
-        "sawtooth",
-        this.berserkActive ? 1480 : 980,
-        0.105 * energy,
-        0.135,
-      );
-    }
-
-    // Pulsing warning alarm tension stab on beats 1 & 3
-    if (mod16 === 0 || mod16 === 8) {
-      this.scheduleFilteredNote(
-        ctx,
-        stepTime,
-        mod16 === 0 ? 440 : 466.16,
-        "sawtooth",
-        1350,
-        0.034 * energy,
-        0.095,
-      );
-    }
-  }
-
-  private scheduleKickDrum(
-    ctx: AudioContext,
-    stepTime: number,
-    startFreq: number,
-    endFreq: number,
-    peak: number,
-    dur: number,
-  ): void {
-    if (!this.masterGain) {
-      return;
-    }
-    const kick = ctx.createOscillator();
-    const kGain = ctx.createGain();
-    kick.type = "sine";
-    kick.frequency.setValueAtTime(startFreq, stepTime);
-    kick.frequency.exponentialRampToValueAtTime(endFreq, stepTime + dur * 0.9);
-    kGain.gain.setValueAtTime(0.0001, stepTime);
-    kGain.gain.linearRampToValueAtTime(peak, stepTime + 0.006);
-    kGain.gain.exponentialRampToValueAtTime(0.0001, stepTime + dur);
-    kick.connect(kGain);
-    kGain.connect(this.masterGain);
-    disconnectOnEnded(kick, [kick, kGain]);
-    kick.start(stepTime);
-    kick.stop(stepTime + dur + 0.015);
-  }
-
-  private scheduleFilteredNote(
-    ctx: AudioContext,
-    stepTime: number,
-    freq: number,
-    type: OscillatorType,
-    cutoffHz: number,
-    peak: number,
-    dur: number,
-  ): void {
-    if (!this.masterGain) {
-      return;
-    }
-    const osc = ctx.createOscillator();
-    const lp = ctx.createBiquadFilter();
-    const gain = ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, stepTime);
-    lp.type = "lowpass";
-    lp.frequency.setValueAtTime(cutoffHz, stepTime);
-    gain.gain.setValueAtTime(0.0001, stepTime);
-    gain.gain.linearRampToValueAtTime(peak, stepTime + Math.min(0.014, dur * 0.2));
-    gain.gain.exponentialRampToValueAtTime(0.0001, stepTime + dur);
-    osc.connect(lp);
-    lp.connect(gain);
-    gain.connect(this.masterGain);
-    disconnectOnEnded(osc, [osc, lp, gain]);
-    osc.start(stepTime);
-    osc.stop(stepTime + dur + 0.015);
-  }
-
-  // ==========================================================================
-  // Internal Node & Context Management
-  // ==========================================================================
-
-  private startBerserkHum(ctx: AudioContext): void {
-    if (!this.masterGain || this.berserkHumOsc || ctx.state !== "running") {
-      return;
-    }
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "sawtooth";
-    osc.frequency.setValueAtTime(55, now);
-    gain.gain.setValueAtTime(0.0001, now);
-    rampParamSmooth(gain.gain, 0.055, now, 0.18);
-    osc.connect(gain);
-    gain.connect(this.masterGain);
-    disconnectOnEnded(osc, [osc, gain]);
-    osc.start(now);
-    this.berserkHumOsc = osc;
-    this.berserkHumGain = gain;
-  }
-
-  private stopBerserkHum(): void {
-    const osc = this.berserkHumOsc;
-    const gain = this.berserkHumGain;
-    this.berserkHumOsc = null;
-    this.berserkHumGain = null;
-    if (!osc || !gain) {
-      return;
-    }
-    const ctx = this.ctx;
-    if (ctx && ctx.state === "running") {
-      const now = ctx.currentTime;
-      rampParamSmooth(gain.gain, 0.0001, now, 0.08);
-      try {
-        osc.stop(now + 0.1);
-      } catch {
-        osc.disconnect();
-        gain.disconnect();
-      }
-    } else {
-      try {
-        osc.stop();
-      } catch {
-        // Ignore already-stopped oscillator
-      }
-      osc.disconnect();
-      gain.disconnect();
-    }
-  }
-
-  private syncMasterGain(): void {
-    if (!this.ctx || !this.masterGain || this.ctx.state !== "running") {
-      return;
-    }
-    const target = this.muted || this.pageHidden ? 0.0001 : MASTER_GAIN_LEVEL;
-    rampParamSmooth(this.masterGain.gain, target, this.ctx.currentTime, 0.03);
-  }
-
-  private ensureContext(): AudioContext | null {
-    if (this.disposed) {
-      return null;
-    }
-    if (this.ctx) {
-      return this.ctx;
-    }
-    const acquired = acquireAudioContext(this.getSharedContext);
-    if (!acquired) {
-      return null;
-    }
-    this.ctx = acquired.context;
-    this.ownedContext = acquired.owned;
-    this.masterGain = this.ctx.createGain();
-    this.masterGain.gain.setValueAtTime(
-      this.muted || this.pageHidden ? 0.0001 : MASTER_GAIN_LEVEL,
-      this.ctx.currentTime,
-    );
-    this.masterGain.connect(this.ctx.destination);
-    return this.ctx;
-  }
-
-  private getRunningContext(): AudioContext | null {
-    if (this.muted || this.pageHidden || this.disposed) {
-      return null;
-    }
-    const ctx = this.ensureContext();
     if (!ctx) {
-      return null;
-    }
-    if (ctx.state === "suspended") {
-      void ctx.resume().catch(() => {});
-      return null;
-    }
-    return ctx.state === "running" ? ctx : null;
-  }
-
-  private getNoiseBuffer(ctx: AudioContext): AudioBuffer | null {
-    if (this.noiseBuffer) {
-      return this.noiseBuffer;
-    }
-    if (typeof ctx.createBuffer !== "function") {
-      return null;
-    }
-    const sampleRate = ctx.sampleRate || 44100;
-    const length = Math.floor(sampleRate * 0.5);
-    const buffer = ctx.createBuffer(1, length, sampleRate);
-    const data = buffer.getChannelData(0);
-    let seed = 0x4b1d2e3f;
-    for (let i = 0; i < length; i += 1) {
-      seed = (seed * 1664525 + 1013904223) | 0;
-      data[i] = (seed >>> 16) / 32768 - 1;
-    }
-    this.noiseBuffer = buffer;
-    return buffer;
-  }
-
-  private scheduleTone(
-    ctx: AudioContext,
-    startFreq: number,
-    endFreq: number,
-    durationSec: number,
-    volume: number,
-    type: OscillatorType,
-    delaySec: number,
-  ): void {
-    if (!this.masterGain) {
       return;
     }
-    const t = ctx.currentTime + delaySec;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(startFreq, t);
-    if (endFreq !== startFreq) {
-      osc.frequency.exponentialRampToValueAtTime(Math.max(1, endFreq), t + durationSec);
+    const played = this.sfxBank.playClip("defeat-stinger", {
+      gain: 0.96,
+      sendToReverb: 0.22,
+    });
+    if (played) {
+      this.duckScenarioMusic(0.5, 0.65);
+    } else {
+      this.playFallbackPulse(ctx, 96, 0.26, 0.16);
     }
-    gain.gain.setValueAtTime(0.0001, t);
-    gain.gain.linearRampToValueAtTime(
-      Math.max(0.0002, volume),
-      t + Math.min(0.014, durationSec * 0.25),
-    );
-    gain.gain.exponentialRampToValueAtTime(0.0001, t + durationSec);
-    osc.connect(gain);
-    gain.connect(this.masterGain);
-    disconnectOnEnded(osc, [osc, gain]);
-    osc.start(t);
-    osc.stop(t + durationSec + 0.015);
-  }
-
-  private scheduleNoiseBurst(
-    ctx: AudioContext,
-    buffer: AudioBuffer | null,
-    startTime: number,
-    opts: {
-      readonly filterType: BiquadFilterType;
-      readonly freqStart: number;
-      readonly freqEnd: number;
-      readonly q: number;
-      readonly peak: number;
-      readonly dur: number;
-    },
-  ): void {
-    if (!buffer || !this.masterGain) {
-      return;
-    }
-    const noise = ctx.createBufferSource();
-    noise.buffer = buffer;
-    const filter = ctx.createBiquadFilter();
-    filter.type = opts.filterType;
-    filter.Q.setValueAtTime(opts.q, startTime);
-    filter.frequency.setValueAtTime(opts.freqStart, startTime);
-    if (opts.freqEnd !== opts.freqStart) {
-      filter.frequency.exponentialRampToValueAtTime(
-        Math.max(20, opts.freqEnd),
-        startTime + opts.dur,
-      );
-    }
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.0001, startTime);
-    gain.gain.linearRampToValueAtTime(
-      Math.max(0.0002, opts.peak),
-      startTime + Math.min(0.012, opts.dur * 0.2),
-    );
-    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + opts.dur);
-    noise.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.masterGain);
-    disconnectOnEnded(noise, [noise, filter, gain]);
-    noise.start(startTime);
-    noise.stop(startTime + opts.dur + 0.015);
   }
 
   dispose(): void {
@@ -1571,22 +1236,332 @@ export class BarSoundEngine {
     }
     this.disposed = true;
     this.musicActive = false;
-    this.brawlActive = false;
     this.berserkActive = false;
-    this.scheduler.stop();
+    this.activeAmbienceClipId = null;
+    this.ambientSynced = false;
+    this.lastMusicBusGain = null;
+    this.fallbackGainDirty = false;
+    this.clearMusicDuckTimer();
     this.unsubscribeVisibility();
-    this.stopBerserkHum();
-    if (this.masterGain) {
-      this.masterGain.disconnect();
-      this.masterGain = null;
-    }
-    this.noiseBuffer = null;
-    if (this.ctx) {
-      if (this.ownedContext) {
-        void this.ctx.close().catch(() => {});
+
+    this.sfxBank.detachContext();
+    this.sfxBank.dispose();
+    this.scenarioBank.detachContext();
+    this.scenarioBank.dispose();
+
+    if (this.fallbackMaster) {
+      try {
+        this.fallbackMaster.disconnect();
+      } catch {
+        // Ignore already disconnected node
       }
+      this.fallbackMaster = null;
+    }
+
+    if (this.ownedContext && this.ctx) {
+      const ctxToClose = this.ctx;
       this.ctx = null;
       this.ownedContext = false;
+      if (typeof ctxToClose.close === "function") {
+        void ctxToClose.close().catch(() => {});
+      }
+    } else {
+      this.ctx = null;
     }
+  }
+
+  // ==========================================================================
+  // Internal Spatial Math, Scenario-Scoped Preload & Clean Fallback Helpers
+  // ==========================================================================
+
+  private createScenarioBank(theme: LevelMusicTheme): SoundBank {
+    return new SoundBank(SCENARIO_AUDIO_ASSETS[theme], {
+      loader: this.loader,
+      masterGain: MASTER_GAIN_DEFAULT,
+      sfxGain: 0,
+      ambienceGain: AMBIENCE_GAIN_DEFAULT,
+      musicGain: MUSIC_GAIN_CALM,
+      reverbWet: 0,
+      enableCompressor: true,
+    });
+  }
+
+  private applyPausedLowpass(paused: boolean): void {
+    const hz = paused ? 1600 : 20000;
+    this.sfxBank.setMasterLowpassHz(hz, 0.14);
+    this.scenarioBank.setMasterLowpassHz(hz, 0.14);
+  }
+
+  private swapScenarioTheme(nextTheme: LevelMusicTheme): void {
+    if (this.scenarioTheme === nextTheme) {
+      return;
+    }
+    this.scenarioTheme = nextTheme;
+    this.activeAmbienceClipId = null;
+    this.lastMusicBusGain = null;
+    this.clearMusicDuckTimer();
+
+    this.scenarioBank.detachContext();
+    this.scenarioBank.dispose();
+
+    const nextBank = this.createScenarioBank(nextTheme);
+    this.scenarioBank = nextBank;
+    this.scenarioPreloadStarted = false;
+    this.scenarioPreloadPromise = null;
+
+    if (this.ctx && !this.disposed) {
+      nextBank.attachContext(this.ctx);
+      nextBank.setSuspended(this.muted || this.pageHidden);
+      nextBank.setMasterLowpassHz(this.paused ? 1600 : 20000, 0.01);
+      if (this.sfxPreloadStarted) {
+        void this.kickScenarioPreload(this.ctx);
+      }
+    }
+  }
+
+  private clearMusicDuckTimer(): void {
+    if (this.musicDuckTimer !== null) {
+      clearTimeout(this.musicDuckTimer);
+      this.musicDuckTimer = null;
+    }
+  }
+
+  private duckScenarioMusic(duckAmount: number, releaseSec = 0.45): void {
+    if (
+      this.disposed ||
+      this.muted ||
+      this.pageHidden ||
+      this.paused ||
+      !this.musicActive ||
+      !this.ctx ||
+      this.ctx.state !== "running"
+    ) {
+      return;
+    }
+    const baseGain = this.brawlActive ? MUSIC_GAIN_BRAWL : MUSIC_GAIN_CALM;
+    const duckLevel = baseGain * Math.max(0.15, 1 - clamp(duckAmount, 0, 0.85));
+    this.lastMusicBusGain = duckLevel;
+    this.scenarioBank.setBusVolumes({ music: duckLevel });
+    this.clearMusicDuckTimer();
+    const delayMs = Math.round(clamp(releaseSec, 0.18, 0.65) * 1000);
+    this.musicDuckTimer = setTimeout(() => {
+      this.musicDuckTimer = null;
+      if (this.disposed || !this.ctx || this.ctx.state !== "running") {
+        return;
+      }
+      const restoreGain = this.brawlActive ? MUSIC_GAIN_BRAWL : MUSIC_GAIN_CALM;
+      this.lastMusicBusGain = restoreGain;
+      this.scenarioBank.setBusVolumes({ music: restoreGain });
+    }, delayMs);
+  }
+
+  private computeSpatial(
+    x: number | undefined,
+    y: number | undefined,
+    z: number | undefined,
+    centeredBias: boolean,
+  ): SpatialMix {
+    if (x === undefined || z === undefined || !Number.isFinite(x) || !Number.isFinite(z)) {
+      this.spatialScratch.pan = 0;
+      this.spatialScratch.gain = 1.0;
+      return this.spatialScratch;
+    }
+    const dx = x - this.listenerX;
+    const dy = (y !== undefined && Number.isFinite(y) ? y : this.listenerY) - this.listenerY;
+    const dz = z - this.listenerZ;
+    const dist = Math.hypot(dx, dy, dz);
+
+    // Babylon +Z forward, +X right at yaw = 0 -> right = (cos(yaw), -sin(yaw))
+    const rightX = Math.cos(this.listenerYaw);
+    const rightZ = -Math.sin(this.listenerYaw);
+    const rawPan = (dx * rightX + dz * rightZ) / Math.max(1.2, dist);
+    const pan = clamp(rawPan, -0.85, 0.85);
+    const distanceGain = centeredBias ? 1.0 : clamp(1 / (1 + dist * 0.12), 0.22, 1.0);
+    this.spatialScratch.pan = centeredBias && dist < 1.2 ? pan * 0.35 : pan;
+    this.spatialScratch.gain = distanceGain;
+    return this.spatialScratch;
+  }
+
+  private ensureContext(): AudioContext | null {
+    if (this.disposed) {
+      return null;
+    }
+    if (!this.ctx) {
+      const acquired = acquireAudioContext(this.getSharedContext);
+      if (!acquired) {
+        return null;
+      }
+      this.ctx = acquired.context;
+      this.ownedContext = acquired.owned;
+      this.lastMusicBusGain = null;
+      const suspended = this.muted || this.pageHidden;
+      const lowpassHz = this.paused ? 1600 : 20000;
+      this.sfxBank.attachContext(this.ctx);
+      this.sfxBank.setSuspended(suspended);
+      this.sfxBank.setMasterLowpassHz(lowpassHz, 0.01);
+      this.scenarioBank.attachContext(this.ctx);
+      this.scenarioBank.setSuspended(suspended);
+      this.scenarioBank.setMasterLowpassHz(lowpassHz, 0.01);
+    }
+    return this.ctx;
+  }
+
+  private kickSfxPreload(ctx: AudioContext): Promise<number> {
+    if (this.sfxPreloadStarted && this.sfxPreloadPromise) {
+      return this.sfxPreloadPromise;
+    }
+    this.sfxPreloadStarted = true;
+    const promise = this.sfxBank.preload(ctx, {
+      priorityIds: SHARED_PRIORITY_CLIP_IDS,
+      onClipLoaded: (_loaded, _total, clipId) => {
+        if (this.disposed || !this.musicActive || this.paused || this.muted || this.pageHidden) {
+          return;
+        }
+        if (this.berserkActive && clipId === "loop-berserk-rumble") {
+          this.syncAmbient();
+        }
+      },
+    });
+    this.sfxPreloadPromise = promise;
+    void promise.catch(() => {});
+    return promise;
+  }
+
+  private kickScenarioPreload(ctx: AudioContext): Promise<number> {
+    if (this.scenarioPreloadStarted && this.scenarioPreloadPromise) {
+      return this.scenarioPreloadPromise;
+    }
+    this.scenarioPreloadStarted = true;
+    const activeBank = this.scenarioBank;
+    const priorityIds = [
+      getMusicTrackId(this.scenarioTheme, this.brawlActive),
+      getAmbienceClipId(this.scenarioTheme, this.brawlActive),
+    ];
+    const promise = activeBank.preload(ctx, {
+      priorityIds,
+      onClipLoaded: (_loaded, _total, clipId) => {
+        if (
+          this.disposed ||
+          activeBank !== this.scenarioBank ||
+          !this.musicActive ||
+          this.paused ||
+          this.muted ||
+          this.pageHidden
+        ) {
+          return;
+        }
+        const desiredMusic = getMusicTrackId(this.musicTheme, this.brawlActive);
+        const desiredAmbience = getAmbienceClipId(this.musicTheme, this.brawlActive);
+        if (clipId === desiredMusic || clipId === desiredAmbience) {
+          this.syncAmbient();
+        }
+      },
+    });
+    this.scenarioPreloadPromise = promise;
+    void promise.catch(() => {});
+    return promise;
+  }
+
+  private kickPreload(ctx: AudioContext): Promise<number> {
+    const sfxPromise = this.kickSfxPreload(ctx);
+    const scenarioPromise = this.kickScenarioPreload(ctx);
+    return Promise.all([sfxPromise, scenarioPromise]).then(([sfxCount, scenarioCount]) =>
+      this.disposed ? 0 : sfxCount + scenarioCount,
+    );
+  }
+
+  private getRunningContext(): AudioContext | null {
+    if (this.muted || this.pageHidden || this.disposed) {
+      return null;
+    }
+    const ctx = this.ensureContext();
+    if (!ctx || ctx.state !== "running") {
+      return null;
+    }
+    if (this.fallbackGainDirty) {
+      this.syncFallbackMasterGain();
+    }
+    void this.kickPreload(ctx);
+    return ctx;
+  }
+
+  private ensureFallbackMaster(ctx: AudioContext): GainNode | null {
+    if (this.fallbackMaster) {
+      return this.fallbackMaster;
+    }
+    if (typeof ctx.createGain !== "function") {
+      return null;
+    }
+    const gain = ctx.createGain();
+    const level = this.muted || this.pageHidden ? 0 : 0.45;
+    if (typeof gain.gain.setValueAtTime === "function") {
+      gain.gain.setValueAtTime(level, ctx.currentTime);
+    } else {
+      gain.gain.value = level;
+    }
+    gain.connect(ctx.destination);
+    this.fallbackMaster = gain;
+    this.fallbackGainDirty = false;
+    return gain;
+  }
+
+  private syncFallbackMasterGain(): void {
+    const ctx = this.ctx;
+    const gain = this.fallbackMaster;
+    if (!ctx || !gain) {
+      return;
+    }
+    if (ctx.state !== "running") {
+      this.fallbackGainDirty = true;
+      return;
+    }
+    this.fallbackGainDirty = false;
+    const now = ctx.currentTime;
+    const target = this.muted || this.pageHidden ? 0 : 0.45;
+    if (typeof gain.gain.cancelScheduledValues === "function") {
+      gain.gain.cancelScheduledValues(now);
+    }
+    const current = Number.isFinite(gain.gain.value) ? gain.gain.value : target;
+    if (typeof gain.gain.setValueAtTime === "function") {
+      gain.gain.setValueAtTime(current, now);
+    }
+    if (typeof gain.gain.linearRampToValueAtTime === "function") {
+      gain.gain.linearRampToValueAtTime(target, now + 0.04);
+    } else {
+      gain.gain.value = target;
+    }
+  }
+
+  /**
+   * Minimal clean sine/triangle fallback strictly for headless Vitest or the
+   * brief sub-second window before priority MP3 clips finish decoding.
+   * Never uses harsh `sawtooth` or `square` waveforms.
+   */
+  private playFallbackPulse(
+    ctx: AudioContext,
+    startHz: number,
+    durationSec: number,
+    peakGain: number,
+  ): void {
+    const master = this.ensureFallbackMaster(ctx);
+    if (!master || typeof ctx.createOscillator !== "function") {
+      return;
+    }
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = startHz >= 380 ? "triangle" : "sine";
+    osc.frequency.setValueAtTime(Math.max(40, startHz), now);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(36, startHz * 0.45), now + durationSec);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(clamp(peakGain, 0.001, 0.35), now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
+
+    osc.connect(gain);
+    gain.connect(master);
+    disconnectOnEnded(osc, [osc, gain]);
+    osc.start(now);
+    osc.stop(now + durationSec + 0.015);
   }
 }

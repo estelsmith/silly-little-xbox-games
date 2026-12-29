@@ -9,6 +9,10 @@ Variants (via params["variant"]):
   - "pool-table"   : 2.60m x 1.45m mahogany billiard table, emerald felt, 6 pockets, racked balls
   - "moose-head"   : Dark walnut shield plaque with blocky brown voxel moose head & wide antlers
   - "stage-amp"    : Stacked roadhouse guitar amplifier with glowing red LED & leaning crimson guitar
+  - "jukebox"      : Retro arch-top roadhouse jukebox with warm amber & crimson neon tubes & chrome grille
+  - "beer-mug"     : Chunky faceted glass roadhouse beer stein with golden lager & overflowing foam head
+  - "liquor-rack"  : Multi-tier mahogany back-bar bottle shelf with brass rails & colorful liquor bottles
+  - "dartboard"    : Wall-mounted bristle dartboard on walnut surround with 3 embedded voxel darts
 """
 
 from __future__ import annotations
@@ -569,8 +573,8 @@ def build_stage_amp(bpy: Any) -> None:
     """Stacked roadhouse guitar half-stack amp (1.35m tall) + leaning crimson voxel electric guitar."""
     mat_tolex = make_material(bpy, "AmpTolexBlack", "#1A1B1F", roughness=0.72)
     mat_grille = make_material(bpy, "AmpGrilleCharcoal", "#32353B", roughness=0.88)
-    mat_chrome = make_material(bpy, "AmpChromeHardware", "#E2E8F0", roughness=0.22, metallic=0.58)
-    mat_guitar = make_material(bpy, "GuitarCrimsonGloss", "#D41C26", roughness=0.26, metallic=0.10)
+    mat_chrome = make_material(bpy, "AmpChromeHardware", "#E2E8F0", roughness=0.18, metallic=0.88)
+    mat_guitar = make_material(bpy, "GuitarCrimsonGloss", "#D41C26", roughness=0.22, metallic=0.14)
     mat_led = make_material(
         bpy,
         "AmpPowerRedLed",
@@ -669,6 +673,476 @@ def build_stage_amp(bpy: Any) -> None:
     new_mesh_object(bpy, "StageAmpPowerLed", bm_led, mat_led)
 
 
+def build_jukebox(bpy: Any) -> None:
+    """Retro roadhouse Wurlitzer arch-top jukebox (0.86 x 0.56 x 1.56m, facing -Y / glTF +Z)."""
+    mat_walnut = make_material(bpy, "JukeboxWalnut", "#4E2916", roughness=0.48)
+    mat_chrome = make_material(bpy, "JukeboxChrome", "#E4ECF4", roughness=0.16, metallic=0.90)
+    mat_grille = make_material(bpy, "JukeboxSpeakerCloth", "#221D1C", roughness=0.86)
+    mat_amber = make_material(
+        bpy,
+        "JukeboxNeonAmber",
+        "#FFAE24",
+        roughness=0.14,
+        emission_hex="#FF9C16",
+        emission_strength=2.6,
+    )
+    mat_crimson = make_material(
+        bpy,
+        "JukeboxNeonCrimson",
+        "#FF2858",
+        roughness=0.14,
+        emission_hex="#FF1E50",
+        emission_strength=2.4,
+    )
+    mat_glass = make_material(
+        bpy,
+        "JukeboxTitleGlow",
+        "#F8ECC8",
+        roughness=0.18,
+        emission_hex="#FFE2A4",
+        emission_strength=1.25,
+    )
+
+    bm_walnut = bmesh.new()
+    bm_chrome = bmesh.new()
+    bm_grille = bmesh.new()
+    bm_amber = bmesh.new()
+    bm_crimson = bmesh.new()
+    bm_glass = bmesh.new()
+
+    # 1. Recessed plinth kickplate & main stepped walnut cabinet resting flush at z=0
+    add_box(bm_grille, (0.78, 0.50, 0.08), loc=(0.0, 0.0, 0.04))
+    add_box(bm_walnut, (0.84, 0.54, 1.08), loc=(0.0, 0.01, 0.62))
+    # Stepped faceted arch crown (z: 1.16..1.54)
+    arch_steps = [
+        (0.80, 0.52, 0.10, 1.21),
+        (0.70, 0.50, 0.10, 1.31),
+        (0.54, 0.48, 0.10, 1.41),
+        (0.32, 0.46, 0.08, 1.50),
+    ]
+    for aw, ad, ah, az in arch_steps:
+        add_box(bm_walnut, (aw, ad, ah), loc=(0.0, 0.01, az))
+    new_mesh_object(bpy, "JukeboxWalnutCabinet", bm_walnut, mat_walnut)
+
+    # 2. Dark woven speaker grille bay + recessed dark record showcase cavity
+    add_box(bm_grille, (0.50, 0.04, 0.52), loc=(0.0, -0.256, 0.42))
+    add_box(bm_grille, (0.54, 0.04, 0.24), loc=(0.0, -0.256, 0.86))
+    # Vinyl turntable disc visible inside upper arch window
+    add_lofted_rings(
+        bm_grille,
+        [
+            (0.0, -0.24, 1.08, 0.16, 0.04),
+            (0.0, -0.24, 1.11, 0.16, 0.04),
+        ],
+        segments=8,
+    )
+    new_mesh_object(bpy, "JukeboxSpeakerCloth", bm_grille, mat_grille)
+
+    # 3. Gleaming chrome framing ribs, speaker grille bars, coin plate & selector buttons
+    # Lower kickplate chrome trim
+    add_box(bm_chrome, (0.86, 0.032, 0.045), loc=(0.0, -0.264, 0.10))
+    # Horizontal chrome belt bar separating speaker bay from title/selection window
+    add_box(bm_chrome, (0.84, 0.056, 0.052), loc=(0.0, -0.270, 0.71))
+    # Coin slot & chrome push-button selector panel
+    add_box(bm_chrome, (0.58, 0.042, 0.070), loc=(0.0, -0.272, 0.77))
+    # 5 vertical chrome speaker grille fins + horizontal emblem medallion
+    for i in range(5):
+        gx = -0.18 + i * 0.09
+        add_box(bm_chrome, (0.022, 0.026, 0.50), loc=(gx, -0.278, 0.42))
+    add_box(bm_chrome, (0.34, 0.032, 0.068), loc=(0.0, -0.284, 0.48))
+    # Vertical side chrome ribs framing neon pilasters
+    for sx in (-0.315, 0.315):
+        add_box(bm_chrome, (0.028, 0.042, 1.04), loc=(sx, -0.266, 0.64))
+    # Chrome arch crest cap & corner caps
+    add_box(bm_chrome, (0.36, 0.050, 0.036), loc=(0.0, -0.246, 1.542))
+    for sx in (-0.425, 0.425):
+        add_box(bm_chrome, (0.030, 0.56, 0.034), loc=(sx, 0.01, 0.12))
+    new_mesh_object(bpy, "JukeboxChromeTrim", bm_chrome, mat_chrome)
+
+    # 4. Warm glowing amber-gold rainbow neon arch tubes (iconic Wurlitzer silhouette!)
+    for sx in (-0.375, 0.375):
+        add_box(bm_amber, (0.052, 0.056, 1.04), loc=(sx, -0.262, 0.64))
+    # Faceted glowing amber arch segments curving over the top
+    arch_pts = [
+        (-0.375, -0.262, 1.15),
+        (-0.345, -0.256, 1.28),
+        (-0.265, -0.248, 1.40),
+        (-0.145, -0.242, 1.49),
+        (0.000, -0.240, 1.52),
+        (0.145, -0.242, 1.49),
+        (0.265, -0.248, 1.40),
+        (0.345, -0.256, 1.28),
+        (0.375, -0.262, 1.15),
+    ]
+    for i in range(len(arch_pts) - 1):
+        add_beam(bm_amber, arch_pts[i], arch_pts[i + 1], 0.054, 0.054)
+    new_mesh_object(bpy, "JukeboxNeonAmberArch", bm_amber, mat_amber)
+
+    # 5. Electric crimson inner neon accent strips flanking speaker & arch dome
+    for sx in (-0.270, 0.270):
+        add_box(bm_crimson, (0.034, 0.036, 0.52), loc=(sx, -0.270, 0.42))
+    inner_arch = [
+        (-0.275, -0.258, 1.14),
+        (-0.230, -0.252, 1.28),
+        (-0.125, -0.248, 1.37),
+        (0.000, -0.246, 1.40),
+        (0.125, -0.248, 1.37),
+        (0.230, -0.252, 1.28),
+        (0.275, -0.258, 1.14),
+    ]
+    for i in range(len(inner_arch) - 1):
+        add_beam(bm_crimson, inner_arch[i], inner_arch[i + 1], 0.036, 0.036)
+    # Glowing red center record label on turntable
+    add_box(bm_crimson, (0.09, 0.04, 0.03), loc=(0.0, -0.258, 1.11))
+    new_mesh_object(bpy, "JukeboxNeonCrimsonAccents", bm_crimson, mat_crimson)
+
+    # 6. Warm cream illuminated song-selection glass panel & backlit upper title showcase
+    add_box(bm_glass, (0.48, 0.022, 0.16), loc=(0.0, -0.272, 0.90))
+    # Upper arched showcase glow behind turntable
+    add_box(bm_glass, (0.44, 0.020, 0.24), loc=(0.0, -0.248, 1.18))
+    add_box(bm_glass, (0.28, 0.020, 0.10), loc=(0.0, -0.248, 1.32))
+    new_mesh_object(bpy, "JukeboxIlluminatedGlass", bm_glass, mat_glass)
+
+
+def build_beer_mug(bpy: Any) -> None:
+    """Chunky faceted glass roadhouse beer stein with golden lager & creamy foam head, 0.17m tall."""
+    mat_glass = make_material(bpy, "BeerMugClearGlass", "#DCECF2", roughness=0.08, metallic=0.22)
+    mat_beer = make_material(bpy, "BeerMugGoldenLager", "#E69614", roughness=0.14, metallic=0.14)
+    mat_foam = make_material(bpy, "BeerMugCreamFoam", "#F8F3E4", roughness=0.84)
+
+    # 1. Heavy faceted clear glass base, subtle slender corner ribs, top rim lip & C-handle on +X
+    bm_glass = bmesh.new()
+    # Thick solid glass bottom pedestal (z: 0.000..0.028)
+    add_lofted_rings(
+        bm_glass,
+        [
+            (0.0, 0.0, 0.000, 0.047, 0.047),
+            (0.0, 0.0, 0.028, 0.049, 0.049),
+        ],
+        segments=8,
+        angle_offset=math.pi / 8.0,
+    )
+    # 8 sleek subtle glass facet ribs catching highlights without hiding the golden lager
+    for i in range(8):
+        ang = (math.pi / 8.0) + (2.0 * math.pi * i) / 8.0
+        rx = math.cos(ang) * 0.0465
+        ry = math.sin(ang) * 0.0465
+        add_box(bm_glass, (0.0055, 0.0065, 0.106), loc=(rx, ry, 0.081), rot=(0.0, 0.0, ang))
+    # Clear upper glass rim collar
+    add_lofted_rings(
+        bm_glass,
+        [
+            (0.0, 0.0, 0.132, 0.049, 0.049),
+            (0.0, 0.0, 0.148, 0.050, 0.050),
+        ],
+        segments=8,
+        angle_offset=math.pi / 8.0,
+    )
+    # Sturdy C-shaped voxel glass handle projecting cleanly along +X
+    add_box(bm_glass, (0.044, 0.018, 0.018), loc=(0.063, 0.0, 0.124))
+    add_box(bm_glass, (0.044, 0.018, 0.018), loc=(0.063, 0.0, 0.042))
+    add_box(bm_glass, (0.018, 0.018, 0.098), loc=(0.080, 0.0, 0.083))
+    new_mesh_object(bpy, "BeerMugGlassShell", bm_glass, mat_glass)
+
+    # 2. Rich golden-amber lager filling inside the mug (z: 0.026..0.134)
+    bm_beer = bmesh.new()
+    add_lofted_rings(
+        bm_beer,
+        [
+            (0.0, 0.0, 0.026, 0.045, 0.045),
+            (0.0, 0.0, 0.134, 0.047, 0.047),
+        ],
+        segments=8,
+        angle_offset=math.pi / 8.0,
+    )
+    new_mesh_object(bpy, "BeerMugAmberAle", bm_beer, mat_beer)
+
+    # 3. Thick chunky creamy beer foam crown sitting snugly on the glass rim (z: 0.134..0.170)
+    bm_foam = bmesh.new()
+    add_lofted_rings(
+        bm_foam,
+        [
+            (0.0, 0.0, 0.134, 0.047, 0.047),
+            (0.0, 0.0, 0.153, 0.051, 0.051),
+            (0.0, 0.0, 0.166, 0.036, 0.036),
+            (0.0, 0.0, 0.170, 0.018, 0.018),
+        ],
+        segments=8,
+        angle_offset=math.pi / 8.0,
+    )
+    # Subtle flush foam drip hugging the front glass rim
+    add_box(bm_foam, (0.018, 0.010, 0.024), loc=(-0.014, -0.046, 0.136))
+    new_mesh_object(bpy, "BeerMugFoamHead", bm_foam, mat_foam)
+
+
+def build_liquor_rack(bpy: Any) -> None:
+    """Multi-tier stocked back-bar mahogany liquor rack (1.65 x 0.34 x 1.48m, facing -Y / glTF +Z)."""
+    mat_wood = make_material(bpy, "RackMahoganyWood", "#482615", roughness=0.54)
+    mat_brass = make_material(bpy, "RackBrassRails", "#E2AD3E", roughness=0.22, metallic=0.88)
+    mat_amber = make_material(bpy, "RackAmberWhiskey", "#CC7218", roughness=0.10, metallic=0.16)
+    mat_emerald = make_material(bpy, "RackEmeraldBottle", "#1C883C", roughness=0.10, metallic=0.16)
+    mat_ruby = make_material(bpy, "RackRubyRum", "#BE1E30", roughness=0.10, metallic=0.16)
+    mat_cream = make_material(
+        bpy,
+        "RackLabelsAndGlow",
+        "#F4E6C6",
+        roughness=0.45,
+        emission_hex="#FFD584",
+        emission_strength=0.65,
+    )
+
+    bm_wood = bmesh.new()
+    bm_brass = bmesh.new()
+    bm_amber = bmesh.new()
+    bm_emerald = bmesh.new()
+    bm_ruby = bmesh.new()
+    bm_cream = bmesh.new()
+
+    rack_w = 1.65
+    rack_d = 0.34
+    rack_h = 1.48
+
+    # 1. Mahogany cabinet frame, solid base plinth, back panel, side cheeks, 3 shelves & crown cornice
+    add_box(bm_wood, (rack_w, rack_d, 0.10), loc=(0.0, 0.0, 0.05))
+    add_box(bm_wood, (rack_w - 0.04, 0.036, rack_h - 0.08), loc=(0.0, rack_d * 0.5 - 0.018, rack_h * 0.5))
+    for sx in (-rack_w * 0.5 + 0.035, rack_w * 0.5 - 0.035):
+        add_box(bm_wood, (0.070, rack_d, rack_h - 0.08), loc=(sx, 0.0, rack_h * 0.5))
+    # Top cornice crown cap
+    add_box(bm_wood, (rack_w + 0.04, rack_d + 0.04, 0.08), loc=(0.0, -0.01, rack_h - 0.04))
+
+    shelf_zs = (0.12, 0.56, 1.00)
+    for sz in shelf_zs:
+        add_box(bm_wood, (rack_w - 0.08, rack_d - 0.03, 0.042), loc=(0.0, -0.01, sz))
+        # Stepped rear riser strip on each shelf for layered bottle depth
+        add_box(bm_wood, (rack_w - 0.12, 0.12, 0.065), loc=(0.0, 0.075, sz + 0.050))
+        # Gleaming brass bottle guard rail & posts along front edge of shelf
+        rail_y = -rack_d * 0.5 + 0.022
+        add_box(bm_brass, (rack_w - 0.12, 0.016, 0.016), loc=(0.0, rail_y, sz + 0.078))
+        for px in (-0.72, -0.24, 0.24, 0.72):
+            add_box(bm_brass, (0.016, 0.016, 0.068), loc=(px, rail_y, sz + 0.048))
+        # Warm backlit shelf valence strip mounted under upper shelf / crown
+        add_box(bm_cream, (rack_w - 0.18, 0.024, 0.018), loc=(0.0, 0.115, sz + 0.39))
+
+    # Decorative brass header bar across crown
+    add_box(bm_brass, (rack_w - 0.06, 0.024, 0.024), loc=(0.0, -rack_d * 0.5 - 0.01, rack_h - 0.04))
+
+    # 2. Stocked liquor bottles across all 3 tiers (6 front bottles per tier = 18 varied bottles!)
+    bottle_mats = [bm_amber, bm_emerald, bm_ruby]
+
+    def add_liquor_bottle(
+        target_bm: bmesh.types.BMesh,
+        bx: float,
+        by: float,
+        base_z: float,
+        radius: float,
+        body_h: float,
+        neck_h: float,
+        square: bool,
+    ) -> None:
+        segs = 4 if square else 6
+        ang_off = math.pi / 4.0 if square else 0.0
+        add_lofted_rings(
+            target_bm,
+            [
+                (bx, by, base_z, radius, radius),
+                (bx, by, base_z + body_h, radius, radius),
+                (bx, by, base_z + body_h + 0.032, radius * 0.44, radius * 0.44),
+                (bx, by, base_z + body_h + neck_h, radius * 0.40, radius * 0.40),
+            ],
+            segments=segs,
+            angle_offset=ang_off,
+        )
+        # Brass neck cap
+        add_lofted_rings(
+            bm_brass,
+            [
+                (bx, by, base_z + body_h + neck_h - 0.018, radius * 0.46, radius * 0.46),
+                (bx, by, base_z + body_h + neck_h + 0.014, radius * 0.44, radius * 0.44),
+            ],
+            segments=6,
+        )
+        # Crisp cream front label
+        add_box(
+            bm_cream,
+            (radius * 1.18, 0.006, body_h * 0.44),
+            loc=(bx, by - radius * (0.74 if square else 0.90), base_z + body_h * 0.50),
+        )
+
+    for tier_idx, sz in enumerate(shelf_zs):
+        top_z = sz + 0.021
+        for col in range(6):
+            bx = -0.60 + col * 0.24
+            by = -0.055 + (0.020 if (col + tier_idx) % 2 == 0 else -0.015)
+            style_idx = (tier_idx * 5 + col * 2) % 3
+            square = (col + tier_idx) % 3 == 0
+            rad = 0.044 if square else 0.038
+            bh = 0.165 + ((col * 3 + tier_idx) % 3) * 0.026
+            nh = 0.088 + (col % 2) * 0.022
+            add_liquor_bottle(bottle_mats[style_idx], bx, by, top_z, rad, bh, nh, square)
+
+    new_mesh_object(bpy, "LiquorRackFrame", bm_wood, mat_wood)
+    new_mesh_object(bpy, "LiquorRackBrass", bm_brass, mat_brass)
+    new_mesh_object(bpy, "LiquorRackAmberBottles", bm_amber, mat_amber)
+    new_mesh_object(bpy, "LiquorRackEmeraldBottles", bm_emerald, mat_emerald)
+    new_mesh_object(bpy, "LiquorRackRubyBottles", bm_ruby, mat_ruby)
+    new_mesh_object(bpy, "LiquorRackLabelsAndGlow", bm_cream, mat_cream)
+
+
+def build_dartboard(bpy: Any) -> None:
+    """Wall-mounted bristle dartboard on walnut surround with 3 embedded darts (0.68m, facing -Y)."""
+    mat_dark = make_material(bpy, "DartboardDarkWoodBlack", "#1D1918", roughness=0.76)
+    mat_cream = make_material(bpy, "DartboardCreamBristle", "#F0E2BE", roughness=0.82)
+    mat_crimson = make_material(bpy, "DartboardCrimsonRing", "#CC1E24", roughness=0.66)
+    mat_emerald = make_material(bpy, "DartboardEmeraldRing", "#1C7E3A", roughness=0.66)
+    mat_wire = make_material(bpy, "DartboardSteelWire", "#DCE4EE", roughness=0.18, metallic=0.90)
+
+    bm_dark = bmesh.new()
+    bm_cream = bmesh.new()
+    bm_crimson = bmesh.new()
+    bm_emerald = bmesh.new()
+    bm_wire = bmesh.new()
+
+    def add_disc_front(
+        bm: bmesh.types.BMesh,
+        radius: float,
+        y_back: float,
+        y_front: float,
+        segments: int = 12,
+    ) -> None:
+        depth = abs(y_back - y_front)
+        cy = 0.5 * (y_back + y_front)
+        tmp = bmesh.new()
+        bmesh.ops.create_cone(
+            tmp,
+            cap_ends=True,
+            cap_tris=False,
+            segments=segments,
+            radius1=radius,
+            radius2=radius,
+            depth=depth,
+        )
+        xform = Matrix.Translation(Vector((0.0, cy, 0.0))) @ Euler((math.pi * 0.5, 0.0, 0.0), "XYZ").to_matrix().to_4x4()
+        bmesh.ops.transform(tmp, matrix=xform, verts=tmp.verts)
+        merge_tmp(bm, tmp)
+
+    def add_wedge_band(
+        bm: bmesh.types.BMesh,
+        r_in: float,
+        r_out: float,
+        a0: float,
+        a1: float,
+        y_back: float,
+        y_front: float,
+    ) -> None:
+        """Add one crisp pie-slice ring sector on the XZ plane facing -Y."""
+        tmp = bmesh.new()
+        c0, s0 = math.cos(a0), math.sin(a0)
+        c1, s1 = math.cos(a1), math.sin(a1)
+        f0 = tmp.verts.new((c0 * r_in, y_front, s0 * r_in))
+        f1 = tmp.verts.new((c0 * r_out, y_front, s0 * r_out))
+        f2 = tmp.verts.new((c1 * r_out, y_front, s1 * r_out))
+        f3 = tmp.verts.new((c1 * r_in, y_front, s1 * r_in))
+        b0 = tmp.verts.new((c0 * r_in, y_back, s0 * r_in))
+        b1 = tmp.verts.new((c0 * r_out, y_back, s0 * r_out))
+        b2 = tmp.verts.new((c1 * r_out, y_back, s1 * r_out))
+        b3 = tmp.verts.new((c1 * r_in, y_back, s1 * r_in))
+        tmp.faces.new([f0, f1, f2, f3])
+        tmp.faces.new([b3, b2, b1, b0])
+        tmp.faces.new([f0, b0, b1, f1])
+        tmp.faces.new([f1, b1, b2, f2])
+        tmp.faces.new([f2, b2, b3, f3])
+        tmp.faces.new([f3, b3, b0, f0])
+        merge_tmp(bm, tmp)
+
+    # 1. Chunky 12-sided dark walnut/ebony wall surround backing (radius 0.34m -> 0.68m diameter)
+    add_disc_front(bm_dark, 0.340, 0.036, 0.000, segments=12)
+    # Bristle board outer black number ring (radius 0.270m)
+    add_disc_front(bm_dark, 0.270, 0.002, -0.026, segments=12)
+
+    # 2. 12-sector classic alternating black/cream pie segments + crimson/emerald double & triple rings
+    segs = 12
+    for i in range(segs):
+        a0 = (2.0 * math.pi * i) / segs
+        a1 = (2.0 * math.pi * (i + 1)) / segs
+        even = i % 2 == 0
+        # Main bristle scoring field (r: 0.048..0.228)
+        field_bm = bm_cream if even else bm_dark
+        add_wedge_band(field_bm, 0.048, 0.228, a0, a1, -0.024, -0.030)
+        # Outer double ring (r: 0.212..0.232) & inner triple ring (r: 0.128..0.148)
+        ring_bm = bm_crimson if even else bm_emerald
+        add_wedge_band(ring_bm, 0.208, 0.230, a0, a1, -0.026, -0.034)
+        add_wedge_band(ring_bm, 0.126, 0.148, a0, a1, -0.026, -0.034)
+        # Metallic radial spider wire spokes
+        am = a0
+        add_beam(
+            bm_wire,
+            (math.cos(am) * 0.044, -0.034, math.sin(am) * 0.044),
+            (math.cos(am) * 0.232, -0.034, math.sin(am) * 0.232),
+            0.004,
+            0.004,
+        )
+
+    # Outer metallic number ring wire
+    for i in range(segs):
+        a0 = (2.0 * math.pi * i) / segs
+        a1 = (2.0 * math.pi * (i + 1)) / segs
+        add_beam(
+            bm_wire,
+            (math.cos(a0) * 0.262, -0.028, math.sin(a0) * 0.262),
+            (math.cos(a1) * 0.262, -0.028, math.sin(a1) * 0.262),
+            0.007,
+            0.007,
+        )
+
+    # Double bullseye: outer emerald ring + inner crimson bullseye
+    add_disc_front(bm_emerald, 0.050, -0.026, -0.035, segments=10)
+    add_disc_front(bm_crimson, 0.024, -0.032, -0.039, segments=10)
+
+    # 3. Three chunky voxel darts embedded into the board pointing slightly outward toward -Y!
+    dart_specs = [
+        ((0.012, -0.035, 0.010), (0.024, -0.175, 0.028), bm_crimson),   # Bullseye hit!
+        ((-0.092, -0.032, 0.108), (-0.118, -0.168, 0.132), bm_emerald), # Upper-left triple
+        ((0.125, -0.032, -0.072), (0.150, -0.164, -0.056), bm_crimson), # Lower-right ring
+    ]
+    for p_tip, p_tail, flight_bm in dart_specs:
+        v_tip = Vector(p_tip)
+        v_tail = Vector(p_tail)
+        dir_v = (v_tail - v_tip).normalized()
+        p_barrel0 = v_tip + dir_v * 0.024
+        p_barrel1 = v_tip + dir_v * 0.078
+        p_shaft1 = v_tip + dir_v * 0.116
+        # Steel tip & chunky knurled barrel
+        add_beam(bm_wire, tuple(v_tip), tuple(p_barrel0), 0.005, 0.005)
+        add_beam(bm_wire, tuple(p_barrel0), tuple(p_barrel1), 0.014, 0.014)
+        add_beam(bm_dark, tuple(p_barrel1), tuple(p_shaft1), 0.008, 0.008)
+        # Crossed X-shaped voxel dart flights at tail
+        up_ref = Vector((0.0, 0.0, 1.0))
+        side_a = dir_v.cross(up_ref).normalized()
+        side_b = dir_v.cross(side_a).normalized()
+        flight_mid = v_tip + dir_v * 0.126
+        quat = Vector((0.0, 0.0, 1.0)).rotation_difference(dir_v)
+        for ang in (0.0, math.pi * 0.5):
+            tmp_f = bmesh.new()
+            bmesh.ops.create_cube(tmp_f, size=1.0)
+            bmesh.ops.transform(
+                tmp_f, matrix=Matrix.Diagonal((0.044, 0.005, 0.044, 1.0)), verts=tmp_f.verts
+            )
+            xform = (
+                Matrix.Translation(flight_mid)
+                @ quat.to_matrix().to_4x4()
+                @ Euler((0.0, 0.0, ang), "XYZ").to_matrix().to_4x4()
+            )
+            bmesh.ops.transform(tmp_f, matrix=xform, verts=tmp_f.verts)
+            merge_tmp(flight_bm, tmp_f)
+        _ = (side_a, side_b)
+
+    new_mesh_object(bpy, "DartboardDarkFrame", bm_dark, mat_dark)
+    new_mesh_object(bpy, "DartboardCreamFields", bm_cream, mat_cream)
+    new_mesh_object(bpy, "DartboardCrimsonAccents", bm_crimson, mat_crimson)
+    new_mesh_object(bpy, "DartboardEmeraldAccents", bm_emerald, mat_emerald)
+    new_mesh_object(bpy, "DartboardWiresAndDarts", bm_wire, mat_wire)
+
+
 def build_model(bpy: Any, params: dict[str, Any]) -> None:
     variant = str(params.get("variant", "bar-stool"))
     builders = {
@@ -677,6 +1151,10 @@ def build_model(bpy: Any, params: dict[str, Any]) -> None:
         "pool-table": build_pool_table,
         "moose-head": build_moose_head,
         "stage-amp": build_stage_amp,
+        "jukebox": build_jukebox,
+        "beer-mug": build_beer_mug,
+        "liquor-rack": build_liquor_rack,
+        "dartboard": build_dartboard,
     }
     builder = builders.get(variant)
     if builder is None:

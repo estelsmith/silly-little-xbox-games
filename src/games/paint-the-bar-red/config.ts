@@ -90,7 +90,10 @@ export const PLAYER_SPAWN = {
 
 export const PLAYER_RADIUS = 0.44;
 export const PLAYER_EYE_HEIGHT = 1.62;
+export const PLAYER_CROUCH_EYE_HEIGHT = 1.05;
 export const PLAYER_WALK_SPEED = 5.4;
+export const PLAYER_SPRINT_SPEED = 7.4;
+export const PLAYER_CROUCH_SPEED = 2.6;
 export const PLAYER_BERSERK_SPEED = 6.8;
 export const PLAYER_BLOCK_SPEED = 3.2;
 export const PLAYER_TURN_SPEED = 2.45;
@@ -102,12 +105,14 @@ export const GRAVITY = 18.5;
 
 export const PLAYER_MAX_HP = 100;
 export const PLAYER_MAX_STAMINA = 100;
-export const PLAYER_MAX_RAGE = 100;
+export const PLAYER_MAX_RAGE = 150;
 export const PLAYER_STAMINA_REGEN_PER_SEC = 34;
 export const PLAYER_REGEN_DELAY_SEC = 5.5;
 export const PLAYER_REGEN_HP_PER_SEC = 2.5;
 export const PLAYER_REGEN_STEP_HP = 25;
 export const PLAYER_KO_HEAL_HP = 8;
+export const PLAYER_FALL_DAMAGE_MIN_HEIGHT = 2.5;
+export const PLAYER_FALL_DAMAGE_AMOUNT = 20;
 
 // ============================================================================
 // Combat, Power & AI Constants
@@ -123,6 +128,8 @@ export const KICK_DAMAGE = 14;
 export const KICK_IMPULSE = 7.5;
 export const KICK_LIFT_VELOCITY = 5.6;
 export const KICK_COOLDOWN_SEC = 0.62;
+export const PUSH_KICK_COOLDOWN_SEC = 0.62;
+export const KO_KICK_COOLDOWN_SEC = 4.0;
 export const KICK_DURATION_SEC = 0.34;
 export const KICK_STAGGER_SEC = 0.95;
 export const KICK_BOWL_DAMAGE = 12;
@@ -134,6 +141,15 @@ export const PARRY_WINDOW_SEC = 0.24;
 export const PARRY_STAGGER_SEC = 1.4;
 export const PARRY_STAMINA_GAIN = 25;
 export const PARRY_RAGE_GAIN = 18;
+export const GUARD_BREAK_STAGGER_SEC = 0.9;
+
+export const HITSTOP_LIGHT_SEC = 0.032;
+export const HITSTOP_HEAVY_SEC = 0.062;
+export const HITSTOP_KO_SEC = 0.074;
+export const KNOCKDOWN_DURATION_SEC = 2.2;
+export const GROUND_POUND_DAMAGE_MULT = 1.75;
+export const LAST_HIT_BY_PLAYER_DECAY_SEC = 8.0;
+export const LATE_STAGE_LOCATOR_THRESHOLD = 5;
 
 export const PICKUP_RANGE = 2.6;
 export const PICKUP_AIM_MIN_DOT = 0.45;
@@ -153,7 +169,15 @@ export const SHOCKWAVE_STAGGER_SEC = 1.8;
 export const BERSERK_RAGE_COST = 100;
 export const BERSERK_DURATION_SEC = 6.0;
 export const BERSERK_ENEMY_TIME_SCALE = 0.65;
-export const BERSERK_DAMAGE_MULT = 2.4;
+export const BERSERK_DAMAGE_MULT = 5.5;
+
+export const SMITE_RAGE_COST = 150;
+export const SMITE_DAMAGE = 220;
+export const SMITE_BOSS_DAMAGE = 140;
+export const SMITE_RANGE = 24.0;
+export const SMITE_RADIUS = 2.6;
+export const SMITE_AIM_DURATION_SEC = 2.5;
+export const SMITE_TIME_SCALE = 0.35;
 
 export const RAGE_HIT_GAIN = 7;
 export const RAGE_HEAVY_HIT_GAIN = 12;
@@ -201,7 +225,7 @@ export const DEFAULT_BAR_RECORDS: BarRecords = {
 };
 
 // ============================================================================
-// Weapons Roster (14 Holdable Weapons + Fists)
+// Weapons Roster (18 Holdable Weapons + Fists) & Combat Contracts
 // ============================================================================
 
 export type WeaponId =
@@ -209,8 +233,10 @@ export type WeaponId =
   | "beer-bottle"
   | "broken-bottle"
   | "pool-cue"
+  | "broken-cue"
   | "bar-stool"
   | "wooden-chair"
+  | "wood-leg"
   | "baseball-bat"
   | "kitchen-cleaver"
   | "machete"
@@ -219,11 +245,26 @@ export type WeaponId =
   | "nunchucks"
   | "police-baton"
   | "cafeteria-tray"
-  | "dumbbell";
+  | "dumbbell"
+  | "shotgun"
+  | "pistol";
 
 export type PickupWeaponId = Exclude<WeaponId, "fists">;
-export type WeaponKind = "blunt" | "heavy-blunt" | "sharp";
-export type BreakMaterial = "none" | "glass" | "wood";
+export type WeaponKind = "blunt" | "heavy-blunt" | "sharp" | "firearm";
+export type BreakMaterial = "none" | "glass" | "wood" | "metal";
+export type RagePowerId = "shockwave" | "berserk" | "smite";
+export type HitZone = "head" | "torso" | "leftArm" | "rightArm" | "legs";
+export type SeveredLimb = "head" | "leftArm" | "rightArm";
+export type BossPhase = 1 | 2;
+export type BossSignatureStyle = "biker-cleave" | "dragon-flurry" | "iron-juggernaut";
+
+export const HIT_ZONE_MULTIPLIERS: Readonly<Record<HitZone, number>> = {
+  head: 1.9,
+  torso: 1.0,
+  leftArm: 0.85,
+  rightArm: 0.85,
+  legs: 0.8,
+};
 
 export interface WeaponSpec {
   readonly id: WeaponId;
@@ -234,7 +275,7 @@ export interface WeaponSpec {
   readonly heavyDamage: number;
   readonly reach: number;
   readonly swingDurationSec: number;
-  /** 0 indicates infinite durability (fists). */
+  /** 0 indicates infinite durability (fists or empty indestructible firearm club). */
   readonly durability: number;
   readonly throwDamage: number;
   readonly knockback: number;
@@ -244,7 +285,75 @@ export interface WeaponSpec {
   readonly fragileOnThrow: boolean;
   readonly transformsOnBreak?: WeaponId;
   readonly modelId: PickupWeaponId | null;
+  /** Firearms only: finite shell/round capacity; when 0, acts as ultra-durable blunt club. */
+  readonly maxAmmo?: number;
+  readonly firearmRange?: number;
+  readonly firearmSpreadRad?: number;
+  readonly firearmPellets?: number;
+  readonly firearmDamage?: number;
+  readonly firearmCooldownSec?: number;
+  readonly headshotMult?: number;
 }
+
+export interface BossProfileSpec {
+  readonly style: BossSignatureStyle;
+  readonly maxHp: number;
+  readonly moveSpeed: number;
+  readonly attackDamage: number;
+  readonly attackRange: number;
+  readonly windupSec: number;
+  readonly recoverSec: number;
+  readonly poiseHitsToStagger: number;
+  readonly phase2HpRatio: number;
+  readonly phase2SpeedMult: number;
+  readonly phase2DamageMult: number;
+  readonly signatureWeapon: PickupWeaponId;
+}
+
+export const BOSS_PROFILES: Readonly<Record<LevelId, BossProfileSpec>> = {
+  "biker-bar": {
+    style: "biker-cleave",
+    maxHp: 280,
+    moveSpeed: 3.6,
+    attackDamage: 24,
+    attackRange: 2.45,
+    windupSec: 0.54,
+    recoverSec: 0.6,
+    poiseHitsToStagger: 3,
+    phase2HpRatio: 0.5,
+    phase2SpeedMult: 1.16,
+    phase2DamageMult: 1.25,
+    signatureWeapon: "katana",
+  },
+  disco: {
+    style: "dragon-flurry",
+    maxHp: 250,
+    moveSpeed: 4.15,
+    attackDamage: 21,
+    attackRange: 2.35,
+    windupSec: 0.4,
+    recoverSec: 0.46,
+    poiseHitsToStagger: 2,
+    phase2HpRatio: 0.55,
+    phase2SpeedMult: 1.22,
+    phase2DamageMult: 1.2,
+    signatureWeapon: "katana",
+  },
+  prison: {
+    style: "iron-juggernaut",
+    maxHp: 320,
+    moveSpeed: 3.45,
+    attackDamage: 27,
+    attackRange: 2.25,
+    windupSec: 0.58,
+    recoverSec: 0.64,
+    poiseHitsToStagger: 5,
+    phase2HpRatio: 0.5,
+    phase2SpeedMult: 1.18,
+    phase2DamageMult: 1.3,
+    signatureWeapon: "machete",
+  },
+};
 
 export const WEAPONS: Readonly<Record<WeaponId, WeaponSpec>> = {
   fists: {
@@ -264,6 +373,7 @@ export const WEAPONS: Readonly<Record<WeaponId, WeaponSpec>> = {
     breakMaterial: "none",
     fragileOnThrow: false,
     modelId: null,
+    headshotMult: 1.85,
   },
   "beer-bottle": {
     id: "beer-bottle",
@@ -283,6 +393,7 @@ export const WEAPONS: Readonly<Record<WeaponId, WeaponSpec>> = {
     fragileOnThrow: true,
     transformsOnBreak: "broken-bottle",
     modelId: "beer-bottle",
+    headshotMult: 2.0,
   },
   "broken-bottle": {
     id: "broken-bottle",
@@ -301,6 +412,7 @@ export const WEAPONS: Readonly<Record<WeaponId, WeaponSpec>> = {
     breakMaterial: "glass",
     fragileOnThrow: true,
     modelId: "broken-bottle",
+    headshotMult: 2.15,
   },
   "pool-cue": {
     id: "pool-cue",
@@ -318,7 +430,28 @@ export const WEAPONS: Readonly<Record<WeaponId, WeaponSpec>> = {
     maxTargets: 1,
     breakMaterial: "wood",
     fragileOnThrow: false,
+    transformsOnBreak: "broken-cue",
     modelId: "pool-cue",
+    headshotMult: 1.9,
+  },
+  "broken-cue": {
+    id: "broken-cue",
+    name: "Broken Cue",
+    kind: "sharp",
+    sharp: true,
+    lightDamage: 26,
+    heavyDamage: 44,
+    reach: 2.2,
+    swingDurationSec: 0.32,
+    durability: 4,
+    throwDamage: 42,
+    knockback: 3.2,
+    heavyKnockback: 5.2,
+    maxTargets: 1,
+    breakMaterial: "wood",
+    fragileOnThrow: true,
+    modelId: "broken-cue",
+    headshotMult: 2.15,
   },
   "bar-stool": {
     id: "bar-stool",
@@ -336,7 +469,9 @@ export const WEAPONS: Readonly<Record<WeaponId, WeaponSpec>> = {
     maxTargets: 2,
     breakMaterial: "wood",
     fragileOnThrow: true,
+    transformsOnBreak: "wood-leg",
     modelId: "bar-stool",
+    headshotMult: 1.9,
   },
   "wooden-chair": {
     id: "wooden-chair",
@@ -354,7 +489,28 @@ export const WEAPONS: Readonly<Record<WeaponId, WeaponSpec>> = {
     maxTargets: 2,
     breakMaterial: "wood",
     fragileOnThrow: true,
+    transformsOnBreak: "wood-leg",
     modelId: "wooden-chair",
+    headshotMult: 1.9,
+  },
+  "wood-leg": {
+    id: "wood-leg",
+    name: "Wooden Leg",
+    kind: "blunt",
+    sharp: false,
+    lightDamage: 22,
+    heavyDamage: 38,
+    reach: 1.9,
+    swingDurationSec: 0.34,
+    durability: 5,
+    throwDamage: 30,
+    knockback: 4.0,
+    heavyKnockback: 6.2,
+    maxTargets: 1,
+    breakMaterial: "wood",
+    fragileOnThrow: false,
+    modelId: "wood-leg",
+    headshotMult: 1.9,
   },
   "baseball-bat": {
     id: "baseball-bat",
@@ -373,6 +529,7 @@ export const WEAPONS: Readonly<Record<WeaponId, WeaponSpec>> = {
     breakMaterial: "wood",
     fragileOnThrow: false,
     modelId: "baseball-bat",
+    headshotMult: 2.0,
   },
   "kitchen-cleaver": {
     id: "kitchen-cleaver",
@@ -388,9 +545,10 @@ export const WEAPONS: Readonly<Record<WeaponId, WeaponSpec>> = {
     knockback: 3.4,
     heavyKnockback: 5.6,
     maxTargets: 1,
-    breakMaterial: "none",
+    breakMaterial: "metal",
     fragileOnThrow: false,
     modelId: "kitchen-cleaver",
+    headshotMult: 2.15,
   },
   machete: {
     id: "machete",
@@ -406,9 +564,10 @@ export const WEAPONS: Readonly<Record<WeaponId, WeaponSpec>> = {
     knockback: 4.0,
     heavyKnockback: 6.4,
     maxTargets: 2,
-    breakMaterial: "none",
+    breakMaterial: "metal",
     fragileOnThrow: false,
     modelId: "machete",
+    headshotMult: 2.2,
   },
   katana: {
     id: "katana",
@@ -424,9 +583,10 @@ export const WEAPONS: Readonly<Record<WeaponId, WeaponSpec>> = {
     knockback: 4.2,
     heavyKnockback: 6.8,
     maxTargets: 2,
-    breakMaterial: "none",
+    breakMaterial: "metal",
     fragileOnThrow: false,
     modelId: "katana",
+    headshotMult: 2.25,
   },
   "pimp-cane": {
     id: "pimp-cane",
@@ -445,6 +605,7 @@ export const WEAPONS: Readonly<Record<WeaponId, WeaponSpec>> = {
     breakMaterial: "wood",
     fragileOnThrow: false,
     modelId: "pimp-cane",
+    headshotMult: 2.0,
   },
   nunchucks: {
     id: "nunchucks",
@@ -463,6 +624,7 @@ export const WEAPONS: Readonly<Record<WeaponId, WeaponSpec>> = {
     breakMaterial: "wood",
     fragileOnThrow: false,
     modelId: "nunchucks",
+    headshotMult: 1.95,
   },
   "police-baton": {
     id: "police-baton",
@@ -478,9 +640,10 @@ export const WEAPONS: Readonly<Record<WeaponId, WeaponSpec>> = {
     knockback: 4.8,
     heavyKnockback: 7.2,
     maxTargets: 1,
-    breakMaterial: "none",
+    breakMaterial: "metal",
     fragileOnThrow: false,
     modelId: "police-baton",
+    headshotMult: 1.95,
   },
   "cafeteria-tray": {
     id: "cafeteria-tray",
@@ -496,9 +659,10 @@ export const WEAPONS: Readonly<Record<WeaponId, WeaponSpec>> = {
     knockback: 4.4,
     heavyKnockback: 6.8,
     maxTargets: 2,
-    breakMaterial: "none",
+    breakMaterial: "metal",
     fragileOnThrow: false,
     modelId: "cafeteria-tray",
+    headshotMult: 1.85,
   },
   dumbbell: {
     id: "dumbbell",
@@ -514,9 +678,60 @@ export const WEAPONS: Readonly<Record<WeaponId, WeaponSpec>> = {
     knockback: 6.4,
     heavyKnockback: 9.0,
     maxTargets: 1,
-    breakMaterial: "none",
+    breakMaterial: "metal",
     fragileOnThrow: false,
     modelId: "dumbbell",
+    headshotMult: 2.05,
+  },
+  shotgun: {
+    id: "shotgun",
+    name: "Pump Shotgun",
+    kind: "firearm",
+    sharp: false,
+    lightDamage: 30,
+    heavyDamage: 52,
+    reach: 2.15,
+    swingDurationSec: 0.44,
+    durability: 0,
+    throwDamage: 42,
+    knockback: 5.2,
+    heavyKnockback: 7.6,
+    maxTargets: 1,
+    breakMaterial: "metal",
+    fragileOnThrow: false,
+    modelId: "shotgun",
+    maxAmmo: 4,
+    firearmRange: 18,
+    firearmSpreadRad: 0.14,
+    firearmPellets: 6,
+    firearmDamage: 140,
+    firearmCooldownSec: 0.85,
+    headshotMult: 2.1,
+  },
+  pistol: {
+    id: "pistol",
+    name: "Guard Pistol",
+    kind: "firearm",
+    sharp: false,
+    lightDamage: 22,
+    heavyDamage: 38,
+    reach: 1.95,
+    swingDurationSec: 0.34,
+    durability: 0,
+    throwDamage: 32,
+    knockback: 3.6,
+    heavyKnockback: 5.8,
+    maxTargets: 1,
+    breakMaterial: "metal",
+    fragileOnThrow: false,
+    modelId: "pistol",
+    maxAmmo: 6,
+    firearmRange: 26,
+    firearmSpreadRad: 0.025,
+    firearmPellets: 1,
+    firearmDamage: 68,
+    firearmCooldownSec: 0.38,
+    headshotMult: 2.4,
   },
 };
 
@@ -525,8 +740,10 @@ export const WEAPON_IDS: readonly WeaponId[] = [
   "beer-bottle",
   "broken-bottle",
   "pool-cue",
+  "broken-cue",
   "bar-stool",
   "wooden-chair",
+  "wood-leg",
   "baseball-bat",
   "kitchen-cleaver",
   "machete",
@@ -536,6 +753,8 @@ export const WEAPON_IDS: readonly WeaponId[] = [
   "police-baton",
   "cafeteria-tray",
   "dumbbell",
+  "shotgun",
+  "pistol",
 ];
 
 export function getWeaponSpec(id: WeaponId): WeaponSpec {
@@ -1200,7 +1419,7 @@ export const PATRON_SPAWNS: readonly PatronSpawnSpec[] = [
 ];
 
 // ============================================================================
-// Initial World Weapon Pickups (20 Curated Placements)
+// Initial World Weapon Pickups (22 Curated Biker Bar Placements)
 // ============================================================================
 
 export interface WorldWeaponSpawn {
@@ -1214,7 +1433,15 @@ export interface WorldWeaponSpawn {
 }
 
 export const WORLD_WEAPON_SPAWNS: readonly WorldWeaponSpawn[] = [
-  // Island bar counter bottles (4) + loose bar stools (2)
+  // Island bar counter bottles (4), loose bar stools (2), and behind-bar pump shotgun (1)
+  {
+    id: "wp-bar-shotgun",
+    weaponId: "shotgun",
+    x: -6.5,
+    y: 0.0,
+    z: -1.6,
+    yaw: 0.2,
+  },
   {
     id: "wp-bar-bottle-1",
     weaponId: "beer-bottle",

@@ -4,10 +4,13 @@ import {
   BERSERK_RAGE_COST,
   GAME_TITLE,
   LEVEL_IDS,
+  PLAYER_MAX_RAGE,
   PLAYER_MAX_STAMINA,
   RAGE_BAR_SIZE,
   SHOCKWAVE_RAGE_COST,
+  SMITE_RAGE_COST,
   getWeaponSpec,
+  type BossPhase,
   type LevelId,
   type RankGrade,
   type WeaponKind,
@@ -26,16 +29,52 @@ import type {
 const LOGICAL_W = 1280;
 const LOGICAL_H = 720;
 
+const MIN_LOOK_SENSITIVITY = 0.5;
+const MAX_LOOK_SENSITIVITY = 2.0;
+const LOOK_SENSITIVITY_STEP = 0.25;
+const SVG_NS = "http://www.w3.org/2000/svg";
+const CHARGE_RING_RADIUS = 23;
+const CHARGE_RING_CIRCUMFERENCE = Number((2 * Math.PI * CHARGE_RING_RADIUS).toFixed(2));
+
 const VIGNETTE_HIT = "inset 0 0 135px rgba(217, 35, 41, 0.72)";
 const VIGNETTE_LOW_HP = "inset 0 0 120px rgba(175, 18, 24, 0.62)";
 const VIGNETTE_BERSERK =
   "inset 0 0 115px rgba(245, 158, 11, 0.45), inset 0 0 42px rgba(217, 35, 41, 0.65)";
-const VIGNETTE_PARRY = "inset 0 0 90px rgba(56, 189, 248, 0.42)";
+const VIGNETTE_PARRY = "inset 0 0 90px rgba(70, 249, 255, 0.44)";
+const VIGNETTE_SMITE = "inset 0 0 110px rgba(70, 249, 255, 0.42)";
 
 interface BarHudBossInfo {
   readonly name: string;
   readonly hp: number;
   readonly maxHp: number;
+  readonly phase?: BossPhase;
+}
+
+interface MutableBarHudBossInfo {
+  name: string;
+  hp: number;
+  maxHp: number;
+  phase: BossPhase;
+}
+
+type RageStatusTier =
+  | "building"
+  | "shockwave-ready"
+  | "berserk-ready"
+  | "smite-ready"
+  | "berserk-active"
+  | "smite-aiming";
+
+export interface BarHudSimOptions {
+  snapshot?: BrawlStateSnapshot;
+  useXboxControls: boolean;
+  gamepadConnected?: boolean;
+  pointerLocked?: boolean;
+  killFeed?: readonly string[];
+  pauseFocusIndex?: number;
+  audioMuted?: boolean;
+  lookSensitivity?: number;
+  hiddenForCapture?: boolean;
 }
 
 export interface BarHudInput {
@@ -44,14 +83,20 @@ export interface BarHudInput {
   readonly menuSelectedIndex: number;
   readonly howToPlayOpen: boolean;
   readonly pauseSelectedIndex: number;
+  readonly pauseFocusIndex?: number;
   readonly endSelectedIndex: number;
   readonly useXboxControls: boolean;
   readonly gamepadConnected?: boolean;
   readonly pointerLocked?: boolean;
   readonly targetedPickupDurability?: number;
   readonly targetedPickupMaxDurability?: number;
+  readonly targetedPickupAmmo?: number;
+  readonly targetedPickupMaxAmmo?: number;
   readonly boss?: BarHudBossInfo | null;
   readonly killFeed?: readonly string[];
+  readonly audioMuted?: boolean;
+  readonly lookSensitivity?: number;
+  readonly hiddenForCapture?: boolean;
 }
 
 export interface BarHudCallbacks {
@@ -64,6 +109,8 @@ export interface BarHudCallbacks {
   readonly onHoverEndOption?: (index: number) => void;
   readonly onPointerLockMouseDown?: () => void;
   readonly onPointerLockRequest?: () => void;
+  readonly onToggleMute?: () => void;
+  readonly onChangeSensitivity?: (nextSensitivity: number) => void;
 }
 
 interface ControlGuideRow {
@@ -80,10 +127,10 @@ interface BrawlTipSpec {
 }
 
 const CONTROL_GUIDE_ROWS: readonly ControlGuideRow[] = [
-  { action: "Move / Strafe", xboxTokens: [{ glyph: "LS" }], keyboardKeys: ["WASD"] },
+  { action: "Move / Sprint", xboxTokens: [{ glyph: "LS" }], keyboardKeys: ["WASD", "Hold Shift"] },
   { action: "Look / Aim", xboxTokens: [{ glyph: "RS" }], keyboardKeys: ["Mouse"] },
   {
-    action: "Light / Hold Heavy Strike",
+    action: "Strike / Hold Heavy / Fire",
     xboxTokens: [{ glyph: "RT" }],
     keyboardKeys: ["LMB"],
   },
@@ -92,12 +139,20 @@ const CONTROL_GUIDE_ROWS: readonly ControlGuideRow[] = [
     xboxTokens: [{ glyph: "LT" }],
     keyboardKeys: ["RMB", "E"],
   },
-  { action: "Front Kick (Bowl Enemies)", xboxTokens: [{ glyph: "LB" }], keyboardKeys: ["Shift"] },
-  { action: "Pick Up / Swap Weapon", xboxTokens: [{ glyph: "RB" }], keyboardKeys: ["F"] },
+  { action: "Front Kick (Bowl Foes)", xboxTokens: [{ glyph: "LB" }], keyboardKeys: ["Tap Shift"] },
+  { action: "Grab / Hold Drop", xboxTokens: [{ glyph: "RB" }], keyboardKeys: ["F", "G"] },
   { action: "Throw Held Weapon", xboxTokens: [{ glyph: "Y" }], keyboardKeys: ["Q"] },
-  { action: "Rage: Shockwave / Berserk", xboxTokens: [{ glyph: "X" }], keyboardKeys: ["R"] },
-  { action: "Jump / Vault Tables", xboxTokens: [{ glyph: "A" }], keyboardKeys: ["Space"] },
-  { action: "Pause / Controls", xboxTokens: [{ glyph: "MENU" }], keyboardKeys: ["Esc"] },
+  {
+    action: "3-Tier Rage Power",
+    xboxTokens: [{ glyph: "X" }, "/", { glyph: "DPAD" }],
+    keyboardKeys: ["R", "1/2/3"],
+  },
+  {
+    action: "Jump / Crouch",
+    xboxTokens: [{ glyph: "A" }, "/", { glyph: "B" }],
+    keyboardKeys: ["Space", "B"],
+  },
+  { action: "Pause / Settings", xboxTokens: [{ glyph: "MENU" }], keyboardKeys: ["Esc"] },
 ];
 
 const BRAWL_TIPS: readonly BrawlTipSpec[] = [
@@ -105,60 +160,64 @@ const BRAWL_TIPS: readonly BrawlTipSpec[] = [
     title: "CALM BEFORE THE STORM",
     colorHex: "#f87171",
     xboxTokens: [
-      "Scout the venue first or grab a weapon off a table. Throwing a punch, crossing the Prison yellow line, or pulling the Moose Machete with ",
+      "Scout first or grab a weapon. Throwing a punch, crossing Prison's yellow line, or pulling the Moose Machete with ",
       { glyph: "RB" },
-      " ignites the brawl!",
+      " ignites chaos!",
     ],
     keyboardParts: [
-      "Scout the venue first or grab a weapon off a table. Throwing a punch, crossing the Prison yellow line, or pulling the Moose Machete with ",
+      "Scout first or grab a weapon. Throwing a punch, crossing Prison's yellow line, or pulling the Moose Machete with ",
       { key: "F" },
-      " ignites the brawl!",
+      " ignites chaos!",
     ],
   },
   {
-    title: "BLOCK & TIMED PARRY",
-    colorHex: "#38bdf8",
+    title: "BLOCK, PARRY & UPPERCUT",
+    colorHex: "#46f9ff",
     xboxTokens: [
       "Tap ",
       { glyph: "LT" },
-      " right as a raised swing lands to Parry for 0 damage, stun the attacker, and gain +18 Rage!",
+      " as a swing lands to Parry for 0 damage & +18 Rage. Strike while blocking for a knockdown uppercut!",
     ],
     keyboardParts: [
       "Tap ",
       { key: "RMB" },
-      " right as a raised swing lands to Parry for 0 damage, stun the attacker, and gain +18 Rage!",
+      " as a swing lands to Parry for 0 damage & +18 Rage. Strike while blocking for a knockdown uppercut!",
     ],
   },
   {
-    title: "BOTTLES, CHAIRS & FRONT KICKS",
+    title: "WEAPONS, FIREARMS & KO KICK",
     colorHex: "#fbbf24",
     xboxTokens: [
-      "Bottles shatter into sharp glass shards. Kick foes with ",
+      "Bottles & cues break into sharp shards; empty guns become tough clubs. Kick with ",
       { glyph: "LB" },
-      " to bowl them into crowds, or hurl weapons with ",
-      { glyph: "Y" },
-      ".",
+      " to chain-bowl crowds!",
     ],
     keyboardParts: [
-      "Bottles shatter into sharp glass shards. Kick foes with ",
+      "Bottles & cues break into sharp shards; empty guns become tough clubs. Tap ",
       { key: "Shift" },
-      " to bowl them into crowds, or hurl weapons with ",
-      { key: "Q" },
-      ".",
+      " to kick & bowl crowds (hold + move to Sprint)!",
     ],
   },
   {
-    title: "2-BAR RAGE POWERS",
+    title: "3-TIER RAGE: SHOCKWAVE • BERSERK • SMITE",
     colorHex: "#ef4444",
     xboxTokens: [
       "Press ",
       { glyph: "X" },
-      " at 1 bar for a 360° Crimson Shockwave, or at full 2 bars to unleash Berserk slow-mo super-fists!",
+      " for highest tier, or ",
+      { glyph: "DPAD" },
+      " (Up/Right/Down) anytime for Shockwave, Berserk, or Smite—even at full Rage!",
     ],
     keyboardParts: [
       "Press ",
       { key: "R" },
-      " at 1 bar for a 360° Crimson Shockwave, or at full 2 bars to unleash Berserk slow-mo super-fists!",
+      " for highest tier, or ",
+      { key: "1" },
+      "/",
+      { key: "2" },
+      "/",
+      { key: "3" },
+      " anytime for Shockwave, Berserk, or Smite—even at full Rage!",
     ],
   },
 ];
@@ -174,12 +233,248 @@ const WEAPON_KIND_LABELS: Readonly<Record<WeaponKind, string>> = {
   blunt: "BLUNT",
   "heavy-blunt": "HEAVY BLUNT",
   sharp: "SHARP",
+  firearm: "FIREARM",
 };
 
 const LEVEL_ERA_BADGES: Readonly<Record<LevelId, string>> = {
   "biker-bar": "1970s",
   disco: "1978",
   prison: "1994",
+};
+
+function encodeSvgDataUri(svg: string): string {
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+const LEVEL_THUMBNAIL_URIS: Readonly<Record<LevelId, string>> = {
+  "biker-bar": encodeSvgDataUri(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 264 96">` +
+      `<defs>` +
+      `<linearGradient id="bbBg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#2a1b13"/><stop offset="56%" stop-color="#5a513e"/><stop offset="100%" stop-color="#232528"/></linearGradient>` +
+      `<linearGradient id="bbFloor" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#5c5e61"/><stop offset="100%" stop-color="#2c2e31"/></linearGradient>` +
+      `<radialGradient id="bbAmber" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#ffc35c" stop-opacity="0.72"/><stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/></radialGradient>` +
+      `<radialGradient id="bbPool" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#22c55e" stop-opacity="0.62"/><stop offset="100%" stop-color="#0e7a49" stop-opacity="0"/></radialGradient>` +
+      `<radialGradient id="bbCyan" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#e8ffff" stop-opacity="0.92"/><stop offset="35%" stop-color="#00e5ff" stop-opacity="0.45"/><stop offset="100%" stop-color="#00d8ff" stop-opacity="0"/></radialGradient>` +
+      `<linearGradient id="bbBlade" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#ffffff"/><stop offset="100%" stop-color="#94a3b8"/></linearGradient>` +
+      `</defs>` +
+      `<rect width="264" height="96" fill="url(#bbBg)"/>` +
+      `<rect y="20" width="264" height="24" fill="#9a9171" opacity="0.58"/>` +
+      `<rect y="44" width="264" height="17" fill="#354430"/>` +
+      `<rect y="43" width="264" height="2.5" fill="#4e311e"/>` +
+      `<rect y="61" width="264" height="35" fill="url(#bbFloor)"/>` +
+      `<polygon points="0,14 132,3 264,14 264,19 132,8 0,19" fill="#3b2618"/>` +
+      `<rect y="18" width="264" height="4" fill="#2b1b10"/>` +
+      `<rect x="126" y="7" width="12" height="13" fill="#3b2618"/>` +
+      `<rect x="125" y="16" width="14" height="6" fill="#c8c8c8" stroke="#52565a" stroke-width="0.8"/>` +
+      `<rect x="52" y="16" width="10" height="5" fill="#c8c8c8"/>` +
+      `<rect x="202" y="16" width="10" height="5" fill="#c8c8c8"/>` +
+      `<rect x="150" y="25" width="114" height="3" fill="#3b2618"/>` +
+      `<rect x="158" y="28" width="3" height="16" fill="#2b1b10"/>` +
+      `<rect x="184" y="28" width="3" height="16" fill="#2b1b10"/>` +
+      `<rect x="210" y="28" width="3" height="16" fill="#2b1b10"/>` +
+      `<rect x="236" y="28" width="3" height="16" fill="#2b1b10"/>` +
+      `<circle cx="230" cy="20" r="32" fill="url(#bbCyan)"/>` +
+      `<rect x="224" y="16" width="12" height="6" rx="1" fill="#e8ffff"/>` +
+      `<rect x="232" y="42" width="18" height="22" rx="4" fill="#3b1414" stroke="#facc15" stroke-width="1.2"/>` +
+      `<rect x="236" y="47" width="10" height="7" fill="#fb923c" opacity="0.85"/>` +
+      `<circle cx="34" cy="34" r="34" fill="url(#bbAmber)"/>` +
+      `<rect x="2" y="24" width="66" height="6" fill="#3b2618"/>` +
+      `<rect x="12" y="30" width="10" height="6" fill="#ffb84d"/>` +
+      `<rect x="44" y="30" width="10" height="6" fill="#ffb84d"/>` +
+      `<rect x="0" y="50" width="68" height="22" fill="#4b2c1a" stroke="#1e110a" stroke-width="1"/>` +
+      `<rect x="0" y="47" width="70" height="4" fill="#6b4125"/>` +
+      `<rect x="14" y="41" width="3" height="6" fill="#2e9645"/>` +
+      `<rect x="24" y="42" width="4" height="5" fill="#f5d0a9"/>` +
+      `<rect x="48" y="41" width="3" height="6" fill="#2e9645"/>` +
+      `<rect x="72" y="57" width="12" height="4" rx="1" fill="#b22222"/>` +
+      `<rect x="74" y="61" width="2" height="12" fill="#2b1b10"/>` +
+      `<rect x="80" y="61" width="2" height="12" fill="#2b1b10"/>` +
+      `<circle cx="132" cy="40" r="40" fill="url(#bbPool)"/>` +
+      `<line x1="116" y1="18" x2="116" y2="31" stroke="#1f2328" stroke-width="1.5"/>` +
+      `<line x1="148" y1="18" x2="148" y2="31" stroke="#1f2328" stroke-width="1.5"/>` +
+      `<polygon points="104,37 160,37 154,30 110,30" fill="#0e7a49" stroke="#06301c" stroke-width="1"/>` +
+      `<rect x="108" y="37" width="48" height="2.5" fill="#34d399"/>` +
+      `<polygon points="94,58 170,58 178,70 86,70" fill="#1f6b36" stroke="#4e311e" stroke-width="2.5"/>` +
+      `<rect x="86" y="70" width="92" height="6" fill="#4a2816"/>` +
+      `<rect x="92" y="76" width="6" height="12" fill="#2b160c"/>` +
+      `<rect x="166" y="76" width="6" height="12" fill="#2b160c"/>` +
+      `<circle cx="128" cy="63" r="1.8" fill="#f8fafc"/>` +
+      `<circle cx="136" cy="65" r="1.8" fill="#facc15"/>` +
+      `<circle cx="141" cy="62" r="1.8" fill="#ef4444"/>` +
+      `<polygon points="62,78 118,78 128,88 54,88" fill="#8b0608"/>` +
+      `<rect x="74" y="80" width="32" height="5" fill="#cc1111"/>` +
+      `<polygon points="154,80 218,80 228,92 146,92" fill="#7d0305"/>` +
+      `<rect x="170" y="83" width="34" height="5" fill="#e01818"/>` +
+      `<g transform="translate(200,38)">` +
+      `<rect x="-11" y="32" width="9" height="22" fill="#1d2633"/>` +
+      `<rect x="2" y="32" width="9" height="22" fill="#161d28"/>` +
+      `<rect x="-14" y="10" width="28" height="24" fill="#211d34" stroke="#0c0c0e" stroke-width="1.2"/>` +
+      `<rect x="-5" y="10" width="10" height="23" fill="#4a1619"/>` +
+      `<rect x="-10" y="16" width="6" height="5" fill="#dc2626"/>` +
+      `<g transform="translate(-14,14) rotate(-24)">` +
+      `<rect x="-7" y="0" width="8" height="18" fill="#d9a37c"/>` +
+      `<polygon points="-4,16 -38,10 -43,16 -4,21" fill="url(#bbBlade)"/>` +
+      `<polygon points="-24,13 -38,10 -43,16 -26,18" fill="#dc2626"/>` +
+      `</g>` +
+      `<rect x="14" y="12" width="8" height="18" fill="#c7916b"/>` +
+      `<rect x="-9" y="-6" width="18" height="17" fill="#dfa882" stroke="#24160e" stroke-width="1.2"/>` +
+      `<rect x="-10" y="-8" width="20" height="6" fill="#b91c1c"/>` +
+      `<rect x="-9" y="5" width="8" height="5" fill="#7d0305"/>` +
+      `<rect x="-7" y="6" width="4" height="3" fill="#f07882"/>` +
+      `<rect x="0" y="6" width="9" height="5" fill="#241914"/>` +
+      `</g>` +
+      `<rect x="150" y="42" width="6" height="6" fill="#e01818"/><polygon points="156,42 159,44 159,50 156,48" fill="#8b0608"/>` +
+      `<rect x="164" y="34" width="5" height="5" fill="#dc2626"/>` +
+      `<rect x="142" y="52" width="4" height="4" fill="#ef4444"/>` +
+      `<rect x="158" y="49" width="4" height="4" fill="#facc15"/>` +
+      `<rect x="172" y="43" width="3" height="3" fill="#fef08a"/>` +
+      `</svg>`,
+  ),
+  disco: encodeSvgDataUri(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 264 96">` +
+      `<defs>` +
+      `<linearGradient id="dcBg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#19142b"/><stop offset="58%" stop-color="#22193a"/><stop offset="100%" stop-color="#140c18"/></linearGradient>` +
+      `<linearGradient id="dcBeamMag" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ff3ec8" stop-opacity="0.46"/><stop offset="100%" stop-color="#ff3ec8" stop-opacity="0"/></linearGradient>` +
+      `<linearGradient id="dcBeamGrn" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#22ff7a" stop-opacity="0.42"/><stop offset="100%" stop-color="#22ff7a" stop-opacity="0"/></linearGradient>` +
+      `<linearGradient id="dcSmite" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#00d8fe" stop-opacity="0"/><stop offset="35%" stop-color="#46f9ff" stop-opacity="0.55"/><stop offset="50%" stop-color="#ffffff" stop-opacity="0.9"/><stop offset="65%" stop-color="#46f9ff" stop-opacity="0.55"/><stop offset="100%" stop-color="#00d8fe" stop-opacity="0"/></linearGradient>` +
+      `<radialGradient id="dcBallGlow" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#e8ffff" stop-opacity="0.72"/><stop offset="45%" stop-color="#00e5ff" stop-opacity="0.28"/><stop offset="100%" stop-color="#00d8fe" stop-opacity="0"/></radialGradient>` +
+      `<radialGradient id="dcBall" cx="38%" cy="35%" r="60%"><stop offset="0%" stop-color="#ffffff"/><stop offset="55%" stop-color="#cbd5e1"/><stop offset="100%" stop-color="#475569"/></radialGradient>` +
+      `</defs>` +
+      `<rect width="264" height="96" fill="url(#dcBg)"/>` +
+      `<rect x="0" y="0" width="264" height="14" fill="#1d1830"/>` +
+      `<rect x="12" y="4" width="240" height="3" fill="#00f5b8"/>` +
+      `<rect x="34" y="11" width="196" height="2.5" fill="#00f5b8" opacity="0.82"/>` +
+      `<rect x="44" y="16" width="176" height="5" fill="none" stroke="#94a3b8" stroke-width="1.3"/>` +
+      `<line x1="66" y1="16" x2="84" y2="21" stroke="#94a3b8" stroke-width="1"/>` +
+      `<line x1="110" y1="16" x2="128" y2="21" stroke="#94a3b8" stroke-width="1"/>` +
+      `<line x1="154" y1="16" x2="172" y2="21" stroke="#94a3b8" stroke-width="1"/>` +
+      `<line x1="198" y1="16" x2="216" y2="21" stroke="#94a3b8" stroke-width="1"/>` +
+      `<polygon points="56,21 16,86 96,86" fill="url(#dcBeamMag)"/>` +
+      `<polygon points="208,21 168,86 248,86" fill="url(#dcBeamGrn)"/>` +
+      `<circle cx="132" cy="30" r="24" fill="url(#dcBallGlow)"/>` +
+      `<line x1="132" y1="7" x2="132" y2="21" stroke="#cbd5e1" stroke-width="1.6"/>` +
+      `<circle cx="132" cy="30" r="10.5" fill="url(#dcBall)" stroke="#64748b" stroke-width="1"/>` +
+      `<rect x="126" y="25" width="4" height="4" fill="#ffffff"/>` +
+      `<rect x="132" y="28" width="4" height="4" fill="#e0f2fe"/>` +
+      `<rect x="128" y="33" width="4" height="3" fill="#94a3b8"/>` +
+      `<rect x="192" y="31" width="72" height="3" fill="#ff3ec8"/>` +
+      `<rect x="194" y="34" width="70" height="16" fill="#21152c" opacity="0.88"/>` +
+      `<rect x="92" y="42" width="80" height="19" fill="#1e172a" stroke="#00d8fe" stroke-width="1.2"/>` +
+      `<rect x="100" y="47" width="8" height="10" fill="#ff3ec8"/>` +
+      `<rect x="111" y="50" width="8" height="7" fill="#00d8fe"/>` +
+      `<rect x="122" y="45" width="8" height="12" fill="#f7ea00"/>` +
+      `<rect x="133" y="48" width="8" height="9" fill="#00f5b8"/>` +
+      `<rect x="144" y="46" width="8" height="11" fill="#ff3ec8"/>` +
+      `<rect x="155" y="51" width="8" height="6" fill="#00d8fe"/>` +
+      `<rect y="61" width="264" height="35" fill="#381e18"/>` +
+      `<polygon points="24,64 60,64 56,74 16,74" fill="#00d8fe"/>` +
+      `<polygon points="64,64 100,64 98,74 60,74" fill="#f7ea00"/>` +
+      `<polygon points="104,64 140,64 140,74 102,74" fill="#00d8fe"/>` +
+      `<polygon points="144,64 180,64 182,74 144,74" fill="#f7ea00"/>` +
+      `<polygon points="184,64 220,64 226,74 186,74" fill="#00d8fe"/>` +
+      `<polygon points="12,77 54,77 48,90 4,90" fill="#f7ea00"/>` +
+      `<polygon points="58,77 98,77 96,90 52,90" fill="#00d8fe"/>` +
+      `<polygon points="102,77 142,77 142,90 100,90" fill="#f7ea00"/>` +
+      `<polygon points="146,77 186,77 190,90 146,90" fill="#00d8fe"/>` +
+      `<polygon points="190,77 230,77 238,90 194,90" fill="#f7ea00"/>` +
+      `<rect x="120" y="0" width="24" height="96" fill="url(#dcSmite)"/>` +
+      `<g transform="translate(74,40)">` +
+      `<rect x="-8" y="26" width="7" height="17" fill="#a21caf"/>` +
+      `<rect x="1" y="26" width="7" height="17" fill="#86198f"/>` +
+      `<rect x="-10" y="9" width="20" height="18" fill="#d946ef" stroke="#3b0764" stroke-width="1"/>` +
+      `<rect x="-16" y="10" width="6" height="14" fill="#c026d3"/>` +
+      `<rect x="10" y="5" width="6" height="14" fill="#c026d3"/>` +
+      `<rect x="-7" y="-2" width="14" height="11" fill="#8d5524"/>` +
+      `<circle cx="0" cy="-6" r="10" fill="#181216"/>` +
+      `</g>` +
+      `<g transform="translate(188,38)">` +
+      `<rect x="-9" y="28" width="8" height="18" fill="#1f1116"/>` +
+      `<rect x="1" y="28" width="8" height="18" fill="#140a0e"/>` +
+      `<rect x="-11" y="9" width="22" height="20" fill="#991b1b" stroke="#facc15" stroke-width="1"/>` +
+      `<rect x="-3" y="9" width="6" height="20" fill="#facc15"/>` +
+      `<rect x="-17" y="10" width="6" height="15" fill="#7f1d1d"/>` +
+      `<rect x="11" y="10" width="6" height="15" fill="#7f1d1d"/>` +
+      `<rect x="-7" y="-4" width="14" height="13" fill="#e5b88f"/>` +
+      `<rect x="-8" y="-7" width="16" height="5" fill="#111114"/>` +
+      `</g>` +
+      `<rect x="112" y="46" width="5" height="5" fill="#e01818"/>` +
+      `<rect x="148" y="38" width="5" height="5" fill="#dc2626"/>` +
+      `<rect x="122" y="56" width="4" height="4" fill="#1e293b"/>` +
+      `<rect x="142" y="58" width="4" height="4" fill="#46f9ff"/>` +
+      `</svg>`,
+  ),
+  prison: encodeSvgDataUri(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 264 96">` +
+      `<defs>` +
+      `<linearGradient id="prWall" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#c99742"/><stop offset="100%" stop-color="#9c6e26"/></linearGradient>` +
+      `<linearGradient id="prCeil" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#e5eaef"/><stop offset="100%" stop-color="#c6cfd8"/></linearGradient>` +
+      `<radialGradient id="prFluoro" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#ffffff" stop-opacity="0.85"/><stop offset="100%" stop-color="#e0f2fe" stop-opacity="0"/></radialGradient>` +
+      `</defs>` +
+      `<rect width="264" height="96" fill="url(#prWall)"/>` +
+      `<g stroke="#7d551c" stroke-width="0.7" opacity="0.45">` +
+      `<line x1="0" y1="24" x2="264" y2="24"/><line x1="0" y1="34" x2="264" y2="34"/><line x1="0" y1="44" x2="264" y2="44"/>` +
+      `<line x1="36" y1="16" x2="36" y2="54"/><line x1="78" y1="16" x2="78" y2="54"/><line x1="120" y1="16" x2="120" y2="54"/>` +
+      `<line x1="162" y1="16" x2="162" y2="54"/><line x1="204" y1="16" x2="204" y2="54"/><line x1="240" y1="16" x2="240" y2="54"/>` +
+      `</g>` +
+      `<rect width="264" height="16" fill="url(#prCeil)"/>` +
+      `<ellipse cx="64" cy="9" rx="38" ry="12" fill="url(#prFluoro)"/>` +
+      `<ellipse cx="198" cy="9" rx="38" ry="12" fill="url(#prFluoro)"/>` +
+      `<rect x="34" y="5" width="60" height="4.5" rx="1" fill="#ffffff" stroke="#94a3b8" stroke-width="0.8"/>` +
+      `<rect x="168" y="5" width="60" height="4.5" rx="1" fill="#ffffff" stroke="#94a3b8" stroke-width="0.8"/>` +
+      `<rect y="27" width="264" height="5" fill="#2a323b"/>` +
+      `<rect y="18" width="264" height="2" fill="#475569"/>` +
+      `<g fill="#334155">` +
+      `<rect x="14" y="18" width="2.5" height="10"/><rect x="34" y="18" width="2.5" height="10"/><rect x="54" y="18" width="2.5" height="10"/>` +
+      `<rect x="74" y="18" width="2.5" height="10"/><rect x="94" y="18" width="2.5" height="10"/><rect x="114" y="18" width="2.5" height="10"/>` +
+      `<rect x="134" y="18" width="2.5" height="10"/><rect x="154" y="18" width="2.5" height="10"/><rect x="174" y="18" width="2.5" height="10"/>` +
+      `<rect x="194" y="18" width="2.5" height="10"/><rect x="214" y="18" width="2.5" height="10"/><rect x="234" y="18" width="2.5" height="10"/>` +
+      `<rect x="252" y="18" width="2.5" height="10"/>` +
+      `</g>` +
+      `<rect x="206" y="32" width="38" height="22" fill="#1e252c"/>` +
+      `<g fill="#64748b"><rect x="212" y="32" width="2" height="22"/><rect x="219" y="32" width="2" height="22"/><rect x="226" y="32" width="2" height="22"/><rect x="233" y="32" width="2" height="22"/></g>` +
+      `<rect y="54" width="148" height="42" fill="#779072"/>` +
+      `<rect x="148" y="54" width="116" height="42" fill="#d5cbb9"/>` +
+      `<polygon points="145,54 152,54 166,96 156,96" fill="#e8c61e"/>` +
+      `<polygon points="10,66 78,66 84,74 4,74" fill="#94a3b8" stroke="#334155" stroke-width="1.3"/>` +
+      `<rect x="14" y="74" width="5" height="12" fill="#334155"/>` +
+      `<rect x="66" y="74" width="5" height="12" fill="#334155"/>` +
+      `<rect x="22" y="67" width="14" height="5" fill="#e2e8f0" stroke="#475569" stroke-width="0.7"/>` +
+      `<rect x="46" y="67" width="14" height="5" fill="#fca5a5" stroke="#475569" stroke-width="0.7"/>` +
+      `<polygon points="94,78 164,78 174,90 84,90" fill="#8f0709"/>` +
+      `<rect x="108" y="81" width="40" height="5" fill="#dc2626"/>` +
+      `<g transform="translate(106,42)">` +
+      `<rect x="-8" y="26" width="7" height="18" fill="#b43e16"/>` +
+      `<rect x="1" y="26" width="7" height="18" fill="#9a3412"/>` +
+      `<rect x="-11" y="8" width="22" height="20" fill="#ea580c" stroke="#431407" stroke-width="1.1"/>` +
+      `<rect x="-6" y="13" width="12" height="3" fill="#fed7aa" opacity="0.7"/>` +
+      `<rect x="-16" y="10" width="6" height="14" fill="#d97706"/>` +
+      `<g transform="translate(10,10) rotate(-32)">` +
+      `<rect x="0" y="0" width="6" height="14" fill="#e2b996"/>` +
+      `<rect x="4" y="-6" width="16" height="11" rx="1" fill="#cbd5e1" stroke="#334155" stroke-width="1"/>` +
+      `</g>` +
+      `<rect x="-7" y="-5" width="14" height="13" fill="#e2b996" stroke="#24160e" stroke-width="1"/>` +
+      `<rect x="-7" y="-7" width="14" height="4" fill="#3f2b1d"/>` +
+      `</g>` +
+      `<g transform="translate(178,40)">` +
+      `<rect x="-9" y="28" width="8" height="19" fill="#1e293b"/>` +
+      `<rect x="1" y="28" width="8" height="19" fill="#0f172a"/>` +
+      `<rect x="-12" y="8" width="24" height="21" fill="#475569" stroke="#0f172a" stroke-width="1.1"/>` +
+      `<rect x="3" y="13" width="5" height="5" fill="#facc15"/>` +
+      `<g transform="translate(-12,11) rotate(26)">` +
+      `<rect x="-6" y="0" width="6" height="15" fill="#334155"/>` +
+      `<rect x="-24" y="12" width="22" height="4" rx="1" fill="#0f172a" stroke="#64748b" stroke-width="0.7"/>` +
+      `</g>` +
+      `<rect x="12" y="10" width="6" height="16" fill="#334155"/>` +
+      `<rect x="-8" y="-5" width="16" height="13" fill="#c9a582" stroke="#24160e" stroke-width="1"/>` +
+      `<rect x="-10" y="-9" width="20" height="5" fill="#1e293b"/>` +
+      `<rect x="-3" y="-8" width="6" height="2.5" fill="#facc15"/>` +
+      `</g>` +
+      `<rect x="136" y="45" width="6" height="6" fill="#e01818"/><polygon points="142,45 145,47 145,53 142,51" fill="#8b0608"/>` +
+      `<rect x="148" y="38" width="5" height="5" fill="#dc2626"/>` +
+      `<rect x="132" y="56" width="4" height="4" fill="#facc15"/>` +
+      `<rect x="144" y="52" width="4" height="4" fill="#fef08a"/>` +
+      `</svg>`,
+  ),
 };
 
 const HUD_STYLES = `
@@ -208,31 +503,32 @@ const HUD_STYLES = `
   transition: opacity 110ms linear;
 }
 .bar-panel {
-  background: rgba(16, 9, 10, 0.92);
-  border: 2px solid #9e191d;
+  background: linear-gradient(180deg, rgba(61, 14, 14, 0.92), rgba(22, 6, 7, 0.95));
+  border: 2px solid #7d2020;
+  outline: 1px solid #0a0303;
   border-radius: 3px;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.68);
 }
 
-/* ---- Top-Left Status & Boss Banner ---- */
+/* ---- Top-Left Status & Boss Banner (Title-Safe 36x28) ---- */
 .bar-top-left {
   position: absolute;
-  top: 20px;
-  left: 24px;
+  top: 28px;
+  left: 36px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 .bar-status-card {
-  padding: 10px 16px;
-  min-width: 266px;
+  padding: 9px 15px;
+  min-width: 268px;
   border-left: 5px solid #d92329;
 }
 .bar-status-row {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 18px;
+  gap: 16px;
 }
 .bar-alive-count {
   font-size: 28px;
@@ -243,37 +539,42 @@ const HUD_STYLES = `
   line-height: 1.05;
 }
 .bar-clock {
-  font-size: 16px;
+  font-size: 17px;
   font-weight: 800;
   letter-spacing: 0.8px;
-  color: #f59e0b;
+  color: #fbbf24;
   font-variant-numeric: tabular-nums;
 }
 .bar-brawl-badge {
-  margin-top: 4px;
-  font-size: 12px;
+  margin-top: 3px;
+  font-size: 13.5px;
   font-weight: 900;
-  letter-spacing: 1.6px;
+  letter-spacing: 1.4px;
   text-transform: uppercase;
-  color: #cbd5e1;
+  color: #e2d5d6;
 }
 .bar-brawl-badge.brawl {
-  color: #ef4444;
+  color: #ff555a;
 }
 .bar-brawl-badge.boss {
   color: #facc15;
 }
 .bar-boss-banner {
   display: none;
-  padding: 10px 14px;
-  min-width: 310px;
-  background: rgba(38, 8, 11, 0.95);
+  padding: 9px 14px;
+  min-width: 316px;
+  background: linear-gradient(180deg, rgba(83, 18, 20, 0.96), rgba(30, 6, 8, 0.97));
   border: 2px solid #d92329;
+  outline: 1px solid #0a0303;
   border-radius: 3px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.7);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.72);
 }
 .bar-boss-banner.visible {
   display: block;
+}
+.bar-boss-banner.phase-2 {
+  border-color: #facc15;
+  box-shadow: 0 0 18px rgba(250, 204, 21, 0.35), 0 8px 24px rgba(0, 0, 0, 0.75);
 }
 .bar-boss-header {
   display: flex;
@@ -283,22 +584,25 @@ const HUD_STYLES = `
   margin-bottom: 6px;
 }
 .bar-boss-name {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 900;
-  letter-spacing: 1.8px;
+  letter-spacing: 1.5px;
   text-transform: uppercase;
-  color: #fecaca;
+  color: #ffffff;
+}
+.bar-boss-banner.phase-2 .bar-boss-name {
+  color: #fef08a;
 }
 .bar-boss-hp-text {
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 800;
-  color: #f87171;
+  color: #fca5a5;
   font-variant-numeric: tabular-nums;
 }
 .bar-boss-track {
-  height: 10px;
-  background: #140809;
-  border: 1px solid #7f1d1d;
+  height: 11px;
+  background: #140607;
+  border: 1.5px solid #7f1d1d;
   overflow: hidden;
 }
 .bar-boss-fill {
@@ -307,29 +611,32 @@ const HUD_STYLES = `
   background: linear-gradient(90deg, #991b1b, #ef4444);
   transform-origin: left center;
 }
+.bar-boss-banner.phase-2 .bar-boss-fill {
+  background: linear-gradient(90deg, #d92329, #facc15);
+}
 
-/* ---- Top-Right Score, Combo & Kill Feed ---- */
+/* ---- Top-Right Score, Combo & Kill Feed (Title-Safe 36x28) ---- */
 .bar-top-right {
   position: absolute;
-  top: 20px;
-  right: 24px;
+  top: 28px;
+  right: 36px;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 8px;
+  gap: 7px;
 }
 .bar-score-card {
-  padding: 10px 16px;
-  min-width: 210px;
+  padding: 9px 15px;
+  min-width: 214px;
   text-align: right;
   border-right: 5px solid #d92329;
 }
 .bar-score-kicker {
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 2px;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 1.8px;
   text-transform: uppercase;
-  color: #d96569;
+  color: #e69c9f;
 }
 .bar-score-val {
   margin-top: 2px;
@@ -345,10 +652,10 @@ const HUD_STYLES = `
   margin-top: 5px;
   padding: 3px 10px;
   background: #9e191d;
-  border: 1px solid #f87171;
+  border: 1.5px solid #facc15;
   border-radius: 2px;
   color: #fef08a;
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 900;
   letter-spacing: 1.4px;
   text-transform: uppercase;
@@ -363,29 +670,30 @@ const HUD_STYLES = `
   gap: 4px;
 }
 .bar-killfeed-item {
-  padding: 4px 10px;
-  background: rgba(16, 9, 10, 0.88);
+  padding: 4px 11px;
+  background: rgba(24, 6, 8, 0.92);
   border-right: 3px solid #d92329;
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 800;
-  letter-spacing: 0.9px;
+  letter-spacing: 0.8px;
   text-transform: uppercase;
   color: #fecaca;
 }
 
-/* ---- Top-Center Toast ---- */
+/* ---- Top-Center Toast & Zero-Overlap Pointer-Lock Prompt ---- */
 .bar-toast {
   position: absolute;
   top: 22px;
   left: 50%;
   transform: translateX(-50%);
-  padding: 9px 22px;
-  background: rgba(28, 7, 10, 0.94);
+  padding: 7px 20px;
+  background: linear-gradient(180deg, rgba(83, 20, 22, 0.96), rgba(26, 6, 8, 0.97));
   border: 2px solid #d92329;
+  outline: 1px solid #0a0303;
   border-radius: 3px;
   font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.5px;
+  letter-spacing: 1.4px;
   text-transform: uppercase;
   color: #ffffff;
   white-space: nowrap;
@@ -408,8 +716,36 @@ const HUD_STYLES = `
   border-color: #9e191d;
   color: #f8fafc;
 }
+.bar-lock-prompt {
+  position: absolute;
+  top: 66px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: none;
+  padding: 7px 18px;
+  background: linear-gradient(180deg, rgba(61, 14, 14, 0.94), rgba(22, 6, 7, 0.96));
+  border: 2px solid #9e191d;
+  outline: 1px solid #0a0303;
+  border-radius: 3px;
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+  cursor: pointer;
+  pointer-events: auto;
+  white-space: nowrap;
+}
+.bar-lock-prompt.visible {
+  display: block;
+}
+.bar-lock-prompt:hover {
+  border-color: #ff4d52;
+  color: #fef08a;
+}
 
-/* ---- Center Crosshair & Pickup Prompt ---- */
+/* ---- Center Reactive Crosshair, Rings, Damage Arc & Late-Stage Locator ---- */
 .bar-crosshair {
   position: absolute;
   left: 50%;
@@ -420,7 +756,7 @@ const HUD_STYLES = `
   margin-top: -4px;
   border-radius: 50%;
   background: #ffffff;
-  border: 1.5px solid #10090a;
+  border: 1.5px solid #0a0303;
   box-shadow: 0 0 6px rgba(0, 0, 0, 0.85);
 }
 .bar-crosshair.in-range {
@@ -432,11 +768,11 @@ const HUD_STYLES = `
   border-color: #fecaca;
 }
 .bar-crosshair.charging {
-  width: 16px;
-  height: 16px;
-  margin-left: -8px;
-  margin-top: -8px;
-  background: rgba(250, 204, 21, 0.45);
+  width: 14px;
+  height: 14px;
+  margin-left: -7px;
+  margin-top: -7px;
+  background: rgba(250, 204, 21, 0.65);
   border: 2px solid #facc15;
 }
 .bar-crosshair.blocking {
@@ -444,24 +780,163 @@ const HUD_STYLES = `
   height: 14px;
   margin-left: -7px;
   margin-top: -7px;
-  background: rgba(56, 189, 248, 0.35);
-  border: 2px solid #38bdf8;
+  background: rgba(70, 249, 255, 0.45);
+  border: 2px solid #46f9ff;
+}
+.bar-crosshair.smite {
+  width: 16px;
+  height: 16px;
+  margin-left: -8px;
+  margin-top: -8px;
+  background: rgba(70, 249, 255, 0.55);
+  border: 2px solid #e8ffff;
+  box-shadow: 0 0 12px rgba(70, 249, 255, 0.9);
+}
+.bar-charge-ring {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 54px;
+  height: 54px;
+  margin-left: -27px;
+  margin-top: -27px;
+  opacity: 0;
+  pointer-events: none;
+}
+.bar-charge-ring svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+.bar-charge-ring.visible {
+  opacity: 1;
+}
+.bar-parry-arc {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 44px;
+  height: 44px;
+  margin-left: -22px;
+  margin-top: -22px;
+  border-radius: 50%;
+  border: 3px solid transparent;
+  border-left-color: #46f9ff;
+  border-right-color: #46f9ff;
+  opacity: 0;
+  pointer-events: none;
+}
+.bar-parry-arc.blocking {
+  opacity: 0.8;
+}
+.bar-parry-arc.parry {
+  opacity: 1;
+  border-color: #46f9ff;
+  box-shadow: 0 0 14px rgba(70, 249, 255, 0.85);
+}
+.bar-hit-confirm {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 30px;
+  height: 30px;
+  margin-left: -15px;
+  margin-top: -15px;
+  opacity: 0;
+  pointer-events: none;
+}
+.bar-hit-confirm.visible {
+  opacity: 1;
+}
+.bar-hit-tick {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 10px;
+  height: 3px;
+  margin-left: -5px;
+  margin-top: -1.5px;
+  background: #ef4444;
+  border-radius: 1px;
+  box-shadow: 0 0 4px rgba(0, 0, 0, 0.9);
+}
+.bar-hit-confirm.ko .bar-hit-tick {
+  background: #facc15;
+  height: 3.5px;
+  width: 12px;
+  margin-left: -6px;
+}
+.bar-hit-tick.t1 {
+  transform: rotate(45deg) translateX(9px);
+}
+.bar-hit-tick.t2 {
+  transform: rotate(135deg) translateX(9px);
+}
+.bar-hit-tick.t3 {
+  transform: rotate(225deg) translateX(9px);
+}
+.bar-hit-tick.t4 {
+  transform: rotate(315deg) translateX(9px);
+}
+.bar-damage-arc {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 132px;
+  height: 132px;
+  margin-left: -66px;
+  margin-top: -66px;
+  border-radius: 50%;
+  border: 6px solid transparent;
+  border-top-color: #ef4444;
+  opacity: 0;
+  pointer-events: none;
+}
+.bar-damage-arc.visible {
+  opacity: 0.92;
+}
+.bar-enemy-locator {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 164px;
+  height: 164px;
+  margin-left: -82px;
+  margin-top: -82px;
+  display: none;
+  pointer-events: none;
+}
+.bar-enemy-locator.visible {
+  display: block;
+}
+.bar-enemy-locator-arrow {
+  position: absolute;
+  top: -5px;
+  left: 50%;
+  margin-left: -9px;
+  width: 0;
+  height: 0;
+  border-left: 9px solid transparent;
+  border-right: 9px solid transparent;
+  border-bottom: 14px solid #facc15;
 }
 .bar-pickup-prompt {
   position: absolute;
   left: 50%;
-  top: calc(50% + 28px);
+  top: calc(50% + 34px);
   transform: translateX(-50%);
   display: none;
   align-items: center;
-  gap: 7px;
-  padding: 6px 14px;
-  background: rgba(16, 9, 10, 0.94);
+  gap: 8px;
+  padding: 7px 16px;
+  background: linear-gradient(180deg, rgba(61, 14, 14, 0.95), rgba(20, 5, 6, 0.97));
   border: 2px solid #d92329;
+  outline: 1px solid #0a0303;
   border-radius: 3px;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.2px;
+  letter-spacing: 1px;
   text-transform: uppercase;
   color: #ffffff;
   white-space: nowrap;
@@ -473,58 +948,100 @@ const HUD_STYLES = `
   border-color: #facc15;
   color: #fef08a;
 }
+.bar-smite-prompt {
+  position: absolute;
+  left: 50%;
+  top: calc(50% + 76px);
+  transform: translateX(-50%);
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 16px;
+  background: rgba(8, 28, 36, 0.94);
+  border: 2px solid #46f9ff;
+  border-radius: 3px;
+  font-size: 15px;
+  font-weight: 900;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  color: #e8ffff;
+  white-space: nowrap;
+}
+.bar-smite-prompt.visible {
+  display: inline-flex;
+}
 
-/* ---- Bottom-Left Health, Stamina & 2-Segment Rage ---- */
+/* ---- Bottom-Left Health, Stamina, KO Kick & 3-Tier Rage (Title-Safe 36x28) ---- */
 .bar-bottom-left {
   position: absolute;
-  bottom: 22px;
-  left: 24px;
-  width: 336px;
-  padding: 12px 16px 13px;
+  bottom: 28px;
+  left: 36px;
+  width: 342px;
+  padding: 9px 13px 10px;
   border-left: 5px solid #d92329;
 }
 .bar-meter-header {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  margin-bottom: 5px;
+  margin-bottom: 4px;
 }
 .bar-meter-label {
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 900;
-  letter-spacing: 1.8px;
+  letter-spacing: 1.5px;
   text-transform: uppercase;
-  color: #e2d5d6;
+  color: #f0dfe0;
 }
 .bar-meter-val {
-  font-size: 18px;
+  font-size: 22px;
   font-weight: 900;
   color: #ffffff;
   font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
 .bar-meter-val.low {
-  color: #f87171;
+  color: #ff6b6b;
 }
 .bar-hp-track {
   height: 16px;
-  background: #1a0c0e;
+  background: #140607;
   border: 1.5px solid #7f1d1d;
   overflow: hidden;
 }
 .bar-hp-fill {
   height: 100%;
   width: 100%;
-  background: linear-gradient(90deg, #9e191d, #ef4444);
+  background: linear-gradient(90deg, #a3161b, #ef4444);
   transform-origin: left center;
 }
 .bar-hp-fill.low {
-  background: linear-gradient(90deg, #b91c1c, #fca5a5);
+  background: linear-gradient(90deg, #dc2626, #fca5a5);
+}
+.bar-submeter-row {
+  margin-top: 6px;
+  display: grid;
+  grid-template-columns: 1fr 94px;
+  align-items: end;
+  gap: 8px;
+}
+.bar-stamina-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.bar-stamina-lbl {
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  color: #d6c3c5;
+  line-height: 1;
 }
 .bar-stamina-track {
-  margin-top: 7px;
   height: 7px;
-  background: #181010;
-  border: 1px solid #573619;
+  background: #160c0c;
+  border: 1px solid #6b411d;
   overflow: hidden;
 }
 .bar-stamina-fill {
@@ -533,10 +1050,42 @@ const HUD_STYLES = `
   background: linear-gradient(90deg, #b45309, #fbbf24);
   transform-origin: left center;
 }
+.bar-kick-pip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.bar-kick-pip-lbl {
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  color: #a89496;
+  text-align: right;
+  line-height: 1;
+}
+.bar-kick-pip.ready .bar-kick-pip-lbl {
+  color: #facc15;
+}
+.bar-kick-pip-track {
+  height: 5px;
+  background: #160c0c;
+  border: 1px solid #591c1f;
+  overflow: hidden;
+}
+.bar-kick-pip-fill {
+  height: 100%;
+  width: 100%;
+  background: #f59e0b;
+  transform-origin: left center;
+}
+.bar-kick-pip.ready .bar-kick-pip-fill {
+  background: #facc15;
+}
 .bar-rage-section {
-  margin-top: 10px;
-  padding-top: 9px;
-  border-top: 1px solid rgba(158, 25, 29, 0.5);
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(158, 25, 29, 0.55);
 }
 .bar-rage-header {
   display: flex;
@@ -550,11 +1099,12 @@ const HUD_STYLES = `
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 900;
-  letter-spacing: 1.2px;
+  letter-spacing: 0.9px;
   text-transform: uppercase;
-  color: #b8a3a5;
+  color: #d6c3c5;
+  white-space: nowrap;
 }
 .bar-rage-status.shockwave {
   color: #fde047;
@@ -562,13 +1112,16 @@ const HUD_STYLES = `
 .bar-rage-status.berserk {
   color: #ff6b6b;
 }
+.bar-rage-status.smite {
+  color: #46f9ff;
+}
 .bar-rage-status.active {
   color: #fef08a;
 }
 .bar-rage-segments {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
 }
 .bar-rage-seg {
   display: flex;
@@ -577,13 +1130,17 @@ const HUD_STYLES = `
 }
 .bar-rage-track {
   height: 11px;
-  background: #1a0c0e;
+  background: #140607;
   border: 1.5px solid #591c1f;
   overflow: hidden;
 }
 .bar-rage-track.ready {
   border-color: #facc15;
-  box-shadow: 0 0 10px rgba(250, 204, 21, 0.45);
+  box-shadow: 0 0 9px rgba(250, 204, 21, 0.45);
+}
+.bar-rage-track.smite-ready {
+  border-color: #46f9ff;
+  box-shadow: 0 0 10px rgba(70, 249, 255, 0.55);
 }
 .bar-rage-fill {
   height: 100%;
@@ -595,22 +1152,29 @@ const HUD_STYLES = `
 .bar-rage-fill.ready {
   background: linear-gradient(90deg, #ef4444, #facc15);
 }
+.bar-rage-fill.smite-ready {
+  background: linear-gradient(90deg, #0ea5e9, #46f9ff);
+}
 .bar-rage-seg-lbl {
-  font-size: 10px;
+  font-size: 13px;
   font-weight: 900;
-  letter-spacing: 1.3px;
+  letter-spacing: 0.7px;
   text-transform: uppercase;
-  color: #9e8587;
+  color: #b59a9c;
+  white-space: nowrap;
 }
 .bar-rage-seg-lbl.ready {
   color: #fde047;
 }
+.bar-rage-seg-lbl.smite-ready {
+  color: #46f9ff;
+}
 
-/* ---- Bottom-Right Weapon Card & Action Hints ---- */
+/* ---- Bottom-Right Weapon Card & Action Hints (Title-Safe 36x28) ---- */
 .bar-bottom-right {
   position: absolute;
-  bottom: 22px;
-  right: 24px;
+  bottom: 28px;
+  right: 36px;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -618,7 +1182,7 @@ const HUD_STYLES = `
 }
 .bar-weapon-card {
   min-width: 276px;
-  padding: 11px 16px;
+  padding: 9px 14px;
   border-right: 5px solid #d92329;
   text-align: right;
 }
@@ -629,13 +1193,13 @@ const HUD_STYLES = `
   gap: 12px;
 }
 .bar-weapon-kind {
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 2px;
   background: #2b1114;
-  border: 1px solid #9e191d;
-  font-size: 10px;
+  border: 1.5px solid #9e191d;
+  font-size: 13px;
   font-weight: 900;
-  letter-spacing: 1.3px;
+  letter-spacing: 1px;
   text-transform: uppercase;
   color: #fca5a5;
 }
@@ -643,10 +1207,15 @@ const HUD_STYLES = `
   border-color: #ef4444;
   color: #fecaca;
 }
+.bar-weapon-kind.firearm {
+  background: #2b210d;
+  border-color: #facc15;
+  color: #fef08a;
+}
 .bar-weapon-name {
-  font-size: 21px;
+  font-size: 22px;
   font-weight: 900;
-  letter-spacing: 1px;
+  letter-spacing: 0.9px;
   text-transform: uppercase;
   color: #ffffff;
 }
@@ -658,8 +1227,8 @@ const HUD_STYLES = `
 }
 .bar-weapon-dur-track {
   flex: 1;
-  height: 8px;
-  background: #1a0c0e;
+  height: 9px;
+  background: #140607;
   border: 1px solid #591c1f;
   overflow: hidden;
 }
@@ -669,60 +1238,35 @@ const HUD_STYLES = `
   background: linear-gradient(90deg, #b91c1c, #f87171);
   transform-origin: left center;
 }
+.bar-weapon-dur-fill.firearm {
+  background: linear-gradient(90deg, #ca8a04, #facc15);
+}
 .bar-weapon-dur-text {
-  min-width: 56px;
-  font-size: 13px;
+  min-width: 68px;
+  font-size: 15px;
   font-weight: 900;
-  color: #e2d5d6;
+  color: #f8f5f5;
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
 .bar-action-hints {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
-  padding: 6px 12px;
-  background: rgba(16, 9, 10, 0.88);
-  border: 1.5px solid rgba(158, 25, 29, 0.7);
+  gap: 11px;
+  padding: 6px 13px;
+  background: rgba(22, 6, 7, 0.93);
+  border: 1.5px solid #7d2020;
   border-radius: 3px;
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 800;
-  letter-spacing: 0.7px;
+  letter-spacing: 0.6px;
   text-transform: uppercase;
-  color: #d6c7c8;
+  color: #e6d5d6;
 }
 .bar-hint-item {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-}
-
-/* ---- Desktop Pointer-Lock Prompt ---- */
-.bar-lock-prompt {
-  position: absolute;
-  bottom: 24px;
-  left: 50%;
-  transform: translateX(-50%);
-  display: none;
-  padding: 7px 16px;
-  background: rgba(16, 9, 10, 0.92);
-  border: 1.5px solid #9e191d;
-  border-radius: 3px;
-  color: #f8e5e6;
-  font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 800;
-  letter-spacing: 1px;
-  text-transform: uppercase;
-  cursor: pointer;
-  pointer-events: auto;
-}
-.bar-lock-prompt.visible {
-  display: block;
-}
-.bar-lock-prompt:hover {
-  border-color: #ef4444;
-  color: #ffffff;
+  gap: 5px;
 }
 
 /* ---- Keycaps ---- */
@@ -730,31 +1274,31 @@ const HUD_STYLES = `
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 24px;
+  min-width: 26px;
   padding: 2px 7px;
   border-radius: 3px;
-  background: #1f1416;
-  border: 1.5px solid #a84247;
+  background: #241416;
+  border: 1.5px solid #b84a4f;
   color: #ffffff;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 900;
   letter-spacing: 0.4px;
   line-height: 1.25;
 }
 .bar-keycap.inline {
-  padding: 1px 5px;
-  font-size: 11.5px;
+  padding: 1px 6px;
+  font-size: 13px;
   margin: 0 2px;
 }
 
-/* ---- Overlays (PTTR Dark-Crimson & Black Framing) ---- */
+/* ---- Overlays (Authentic ref-09 Crimson Chrome, Zero Blur) ---- */
 .bar-overlay {
   position: absolute;
   inset: 0;
   display: none;
   align-items: center;
   justify-content: center;
-  background: rgba(10, 4, 5, 0.78);
+  background: rgba(10, 3, 4, 0.8);
   pointer-events: auto;
 }
 .bar-overlay.visible {
@@ -763,10 +1307,10 @@ const HUD_STYLES = `
 .bar-overlay.menu-backdrop {
   background: linear-gradient(
     90deg,
-    rgba(24, 5, 7, 0.94) 0%,
-    rgba(24, 5, 7, 0.78) 38%,
-    rgba(16, 6, 7, 0.14) 68%,
-    rgba(10, 4, 5, 0) 100%
+    rgba(30, 5, 6, 0.95) 0%,
+    rgba(24, 5, 6, 0.82) 38%,
+    rgba(16, 4, 5, 0.18) 68%,
+    rgba(10, 3, 4, 0) 100%
   );
   align-items: stretch;
   justify-content: flex-start;
@@ -774,9 +1318,9 @@ const HUD_STYLES = `
 .bar-overlay.pause-backdrop {
   background: linear-gradient(
     90deg,
-    rgba(22, 5, 7, 0.94) 0%,
-    rgba(16, 6, 7, 0.82) 55%,
-    rgba(12, 5, 6, 0.74) 100%
+    rgba(28, 5, 6, 0.95) 0%,
+    rgba(20, 5, 6, 0.86) 55%,
+    rgba(12, 4, 5, 0.78) 100%
   );
   align-items: stretch;
   justify-content: flex-start;
@@ -784,15 +1328,15 @@ const HUD_STYLES = `
 .bar-menu-shell {
   width: 100%;
   height: 100%;
-  padding: 46px 52px 38px;
+  padding: 36px 36px 32px;
   display: flex;
   flex-direction: row;
   justify-content: space-between;
   align-items: stretch;
-  gap: 36px;
+  gap: 22px;
 }
 .bar-menu-left {
-  width: 400px;
+  width: 404px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -801,42 +1345,42 @@ const HUD_STYLES = `
 }
 .bar-eyebrow {
   display: inline-block;
-  padding: 4px 10px;
-  background: #7f1317;
+  padding: 4px 11px;
+  background: #8f1b1b;
   border: 1.5px solid #d92329;
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 900;
-  letter-spacing: 2.4px;
+  letter-spacing: 2px;
   text-transform: uppercase;
-  color: #fecaca;
+  color: #ffffff;
 }
 .bar-title {
-  margin: 12px 0 0;
-  font-size: 54px;
+  margin: 10px 0 0;
+  font-size: 52px;
   font-weight: 900;
-  letter-spacing: 1.6px;
+  letter-spacing: 1.5px;
   text-transform: uppercase;
   color: #ffffff;
   line-height: 0.98;
   text-shadow: 0 4px 0 #7f1317, 0 10px 24px rgba(0, 0, 0, 0.85);
 }
 .bar-tagline {
-  margin: 12px 0 0;
+  margin: 10px 0 0;
   font-size: 17px;
   font-weight: 700;
-  letter-spacing: 0.6px;
+  letter-spacing: 0.5px;
   color: #e6b8ba;
 }
 .bar-record-strip {
   display: none;
-  margin-top: 16px;
+  margin-top: 14px;
   padding: 9px 14px;
-  background: rgba(16, 9, 10, 0.92);
-  border: 1.5px solid #9e191d;
+  background: linear-gradient(180deg, rgba(61, 14, 14, 0.94), rgba(22, 4, 4, 0.96));
+  border: 1.5px solid #7d2020;
   border-left: 4px solid #d92329;
-  font-size: 13px;
+  font-size: 14.5px;
   font-weight: 800;
-  letter-spacing: 0.8px;
+  letter-spacing: 0.7px;
   text-transform: uppercase;
   color: #fde68a;
   font-variant-numeric: tabular-nums;
@@ -847,74 +1391,79 @@ const HUD_STYLES = `
 .bar-sidebar-menu {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 9px;
   width: 100%;
 }
 .bar-sidebar-btn {
-  width: 340px;
-  min-height: 54px;
+  width: 344px;
+  min-height: 50px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 20px;
+  padding: 11px 18px;
   border-radius: 3px;
-  background: #160d0f;
-  border: 2px solid #591c1f;
+  background: linear-gradient(180deg, #322c2e, #201c1e);
+  border: 2px solid #7d2020;
+  outline: 1px solid #0a0303;
   color: #f3e4e5;
   font-family: inherit;
-  font-size: 19px;
+  font-size: 18px;
   font-weight: 900;
-  letter-spacing: 1.5px;
+  letter-spacing: 1.4px;
   text-transform: uppercase;
   text-align: left;
   cursor: pointer;
   pointer-events: auto;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
 }
 .bar-sidebar-btn.selected {
-  background: linear-gradient(90deg, #9e191d, #6b0f13);
-  border-color: #ff4d52;
+  background: linear-gradient(90deg, #b91c1c, #7f1317);
+  border-color: #facc15;
   color: #ffffff;
-  box-shadow: 0 0 20px rgba(217, 35, 41, 0.5);
+  box-shadow: 0 0 20px rgba(217, 35, 41, 0.55);
 }
 .bar-menu-footer {
   display: inline-flex;
   align-items: center;
-  gap: 14px;
-  padding: 7px 14px;
-  background: rgba(16, 9, 10, 0.9);
-  border: 1.5px solid #6b1a1e;
+  flex-wrap: nowrap;
+  gap: 9px;
+  max-width: 100%;
+  padding: 6px 11px;
+  background: linear-gradient(180deg, rgba(61, 14, 14, 0.92), rgba(22, 4, 4, 0.95));
+  border: 1.5px solid #7d2020;
   border-radius: 3px;
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 800;
-  letter-spacing: 0.8px;
+  letter-spacing: 0.5px;
   text-transform: uppercase;
-  color: #d6c3c5;
+  color: #e6d5d6;
+  white-space: nowrap;
 }
 .bar-howto-drawer {
   display: none;
   flex: 1;
   align-self: center;
   grid-template-columns: 1fr 1fr;
-  gap: 18px;
+  gap: 16px;
 }
 .bar-howto-drawer.visible {
   display: grid;
 }
 
-/* ---- Main Menu Bottom-Right Scenario Selector (PTTR Framed Cards) ---- */
+/* ---- Main Menu Bottom-Right Scenario Selector (ref-09 Framed Cards w/ Art) ---- */
 .bar-level-selector {
   display: none;
   flex-direction: column;
   gap: 10px;
-  width: 708px;
-  max-width: 708px;
+  width: 756px;
+  max-width: 756px;
   align-self: flex-end;
-  padding: 12px 14px 14px;
-  background: rgba(24, 5, 7, 0.92);
-  border: 2px solid #9e191d;
+  padding: 12px 12px 14px;
+  background: linear-gradient(180deg, rgba(83, 32, 28, 0.94) 0%, rgba(40, 6, 5, 0.95) 45%, rgba(22, 4, 4, 0.97) 100%);
+  border: 2px solid #7d2020;
+  outline: 1px solid #0a0303;
   border-radius: 3px;
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.76);
   pointer-events: auto;
 }
 .bar-level-selector.visible {
@@ -926,36 +1475,36 @@ const HUD_STYLES = `
   justify-content: space-between;
   gap: 12px;
   padding-bottom: 7px;
-  border-bottom: 1.5px solid rgba(158, 25, 29, 0.72);
+  border-bottom: 1.5px solid #8f1b1b;
 }
 .bar-level-selector-title {
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 900;
-  letter-spacing: 2.2px;
+  letter-spacing: 2px;
   text-transform: uppercase;
-  color: #fecaca;
+  color: #ffffff;
 }
 .bar-level-switch-hint {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: 13.5px;
   font-weight: 800;
-  letter-spacing: 0.9px;
+  letter-spacing: 0.7px;
   text-transform: uppercase;
-  color: #d6c3c5;
+  color: #e6d5d6;
 }
 .bar-level-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 10px;
+  gap: 9px;
 }
 .bar-level-card {
   display: flex;
   flex-direction: column;
   padding: 0;
-  background: #17080a;
-  border: 2px solid #591c1f;
+  background: #1a0607;
+  border: 2px solid #7d2020;
   border-radius: 3px;
   overflow: hidden;
   text-align: left;
@@ -969,119 +1518,215 @@ const HUD_STYLES = `
   border-color: #d92329;
 }
 .bar-level-card.selected {
-  background: #2b090d;
-  border-color: #ff4d52;
-  box-shadow: 0 0 20px rgba(217, 35, 41, 0.58), inset 0 0 18px rgba(217, 35, 41, 0.22);
+  background: #2b080a;
+  border-color: #facc15;
+  box-shadow: 0 0 20px rgba(217, 35, 41, 0.62);
+}
+.bar-level-card-art {
+  width: 100%;
+  height: 88px;
+  display: block;
+  object-fit: cover;
+  background: #120607;
+  border-bottom: 1.5px solid #7d2020;
 }
 .bar-level-card-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 7px 10px;
-  background: #6b1216;
-  border-bottom: 1px solid #9e191d;
+  padding: 6px 9px;
+  background: #8f1b1b;
+  border-bottom: 1px solid #591012;
 }
 .bar-level-card.selected .bar-level-card-banner {
-  background: linear-gradient(90deg, #b91c1c, #8e1418);
-  border-bottom-color: #ff4d52;
+  background: linear-gradient(90deg, #c81e24, #8f1b1b);
 }
 .bar-level-card-title {
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 900;
-  letter-spacing: 1px;
+  letter-spacing: 0.9px;
   text-transform: uppercase;
   color: #ffffff;
   white-space: nowrap;
 }
 .bar-level-card-era {
   padding: 1px 6px;
-  background: rgba(16, 6, 8, 0.72);
-  border: 1px solid rgba(254, 202, 202, 0.35);
+  background: rgba(16, 4, 5, 0.78);
+  border: 1px solid rgba(254, 240, 138, 0.45);
   border-radius: 2px;
-  font-size: 10.5px;
+  font-size: 13px;
   font-weight: 900;
-  letter-spacing: 0.8px;
+  letter-spacing: 0.5px;
   color: #fde68a;
   white-space: nowrap;
 }
 .bar-level-card-body {
-  padding: 8px 10px 9px;
+  padding: 7px 8px 8px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 .bar-level-card-meta {
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 800;
-  letter-spacing: 0.5px;
+  letter-spacing: 0.15px;
   text-transform: uppercase;
-  color: #d6c3c5;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  color: #e6d5d6;
+  line-height: 1.25;
 }
 .bar-level-card-record {
   display: inline-block;
   align-self: flex-start;
   padding: 2px 7px;
   border-radius: 2px;
-  background: #100607;
+  background: #100405;
   border: 1px solid #591c1f;
-  font-size: 10.5px;
+  font-size: 13px;
   font-weight: 900;
-  letter-spacing: 0.7px;
+  letter-spacing: 0.5px;
   text-transform: uppercase;
-  color: #9e8587;
+  color: #b59a9c;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .bar-level-card-record.has-record {
-  border-color: #b45309;
+  border-color: #d97706;
   color: #fde68a;
-  background: rgba(120, 53, 15, 0.28);
+  background: rgba(120, 53, 15, 0.34);
 }
 .bar-level-card-accent {
   height: 3px;
   width: 100%;
-  opacity: 0.4;
+  opacity: 0.5;
 }
 .bar-level-card.selected .bar-level-card-accent {
   opacity: 1;
 }
 
-/* ---- Pause Guide Layout ---- */
+/* ---- Pause Overlay w/ Audio Mute, Look Sensitivity & Guide Cards ---- */
 .bar-pause-shell {
   width: 100%;
   height: 100%;
-  padding: 46px 46px 46px 52px;
+  padding: 32px 36px 28px 40px;
   display: flex;
   flex-direction: row;
   justify-content: space-between;
   align-items: stretch;
-  gap: 32px;
+  gap: 24px;
 }
 .bar-pause-left {
-  width: 340px;
+  width: 356px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   align-items: flex-start;
+  gap: 10px;
+}
+.bar-pause-settings {
+  width: 344px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: linear-gradient(180deg, rgba(83, 32, 28, 0.94), rgba(22, 4, 4, 0.96));
+  border: 2px solid #7d2020;
+  outline: 1px solid #0a0303;
+  border-radius: 3px;
+}
+.bar-setting-row {
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 3px;
+  background: #1b0a0c;
+  border: 2px solid #591c1f;
+  color: #f8f5f5;
+  font-family: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.bar-setting-row.selected {
+  background: linear-gradient(90deg, #8f1b1b, #531214);
+  border-color: #facc15;
+  box-shadow: 0 0 14px rgba(217, 35, 41, 0.45);
+}
+.bar-setting-label {
+  font-size: 14.5px;
+  font-weight: 900;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: #ffffff;
+}
+.bar-setting-pill {
+  padding: 3px 10px;
+  border-radius: 2px;
+  background: #14532d;
+  border: 1.5px solid #4ade80;
+  font-size: 13.5px;
+  font-weight: 900;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+  color: #dcfce7;
+}
+.bar-setting-pill.muted {
+  background: #7f1d1d;
+  border-color: #f87171;
+  color: #fecaca;
+}
+.bar-sens-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.bar-sens-btn {
+  width: 30px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 2px;
+  background: #2e292b;
+  border: 1.5px solid #9e191d;
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 17px;
+  font-weight: 900;
+  line-height: 1;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.bar-sens-btn:hover {
+  border-color: #facc15;
+  background: #8f1b1b;
+}
+.bar-sens-val {
+  min-width: 52px;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 900;
+  color: #fef08a;
+  font-variant-numeric: tabular-nums;
 }
 .bar-pause-guide {
   flex: 1;
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 18px;
+  gap: 16px;
   align-self: center;
 }
 .bar-guide-card {
-  background: rgba(34, 7, 10, 0.94);
-  border: 2px solid #9e191d;
+  background: linear-gradient(180deg, rgba(83, 32, 28, 0.94) 0%, rgba(40, 6, 5, 0.95) 45%, rgba(22, 4, 4, 0.97) 100%);
+  border: 2px solid #7d2020;
+  outline: 1px solid #0a0303;
   border-radius: 3px;
-  padding: 18px 20px;
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6);
+  padding: 15px 18px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
 }
 .bar-guide-heading {
   text-align: center;
@@ -1089,76 +1734,82 @@ const HUD_STYLES = `
   font-weight: 900;
   letter-spacing: 2px;
   text-transform: uppercase;
-  margin-bottom: 14px;
-  padding-bottom: 8px;
-  border-bottom: 1.5px solid #7f1d1d;
-  color: #f87171;
+  margin-bottom: 12px;
+  padding: 5px 8px;
+  background: #8f1b1b;
+  border-bottom: 2px solid #d92329;
+  color: #ffffff;
 }
 .bar-guide-heading.tips {
-  color: #fde047;
+  background: #6b1518;
+  border-bottom-color: #facc15;
+  color: #fef08a;
 }
 .bar-ctrl-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
 }
 .bar-ctrl-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
 }
 .bar-ctrl-action {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 800;
-  color: #f8f5f5;
+  color: #ffffff;
   white-space: nowrap;
 }
 .bar-ctrl-dots {
   flex: 1;
-  border-bottom: 2px dotted rgba(248, 113, 113, 0.25);
+  border-bottom: 2px dotted rgba(248, 113, 113, 0.28);
   transform: translateY(2px);
 }
 .bar-ctrl-keys {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  color: #d6c3c5;
-  font-size: 13px;
+  color: #e6d5d6;
+  font-size: 14px;
   font-weight: 800;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .bar-tip-list {
   display: flex;
   flex-direction: column;
-  gap: 13px;
+  gap: 11px;
 }
 .bar-tip-title {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 900;
-  letter-spacing: 1px;
+  letter-spacing: 0.9px;
   margin-bottom: 3px;
 }
 .bar-tip-body {
-  font-size: 13.5px;
+  font-size: 14.5px;
   font-weight: 600;
-  color: #e6d5d6;
-  line-height: 1.42;
+  color: #f0e2e3;
+  line-height: 1.38;
 }
 
-/* ---- Victory & Defeat End Card ---- */
+/* ---- Victory & Defeat End Card (ref-09 Crimson Modal) ---- */
 .bar-end-card {
-  width: 720px;
-  padding: 32px 38px;
-  background: rgba(28, 6, 9, 0.96);
+  width: 740px;
+  padding: 28px 36px 24px;
+  background: linear-gradient(180deg, rgba(83, 32, 28, 0.96) 0%, rgba(40, 6, 5, 0.97) 45%, rgba(22, 4, 4, 0.98) 100%);
   border: 2px solid #d92329;
+  outline: 1px solid #0a0303;
   border-radius: 3px;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.82);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.85);
   text-align: center;
 }
 .bar-end-title {
   margin: 10px 0 0;
   font-size: 46px;
   font-weight: 900;
-  letter-spacing: 2.2px;
+  letter-spacing: 2px;
   text-transform: uppercase;
   color: #ffffff;
   text-shadow: 0 3px 0 #7f1317;
@@ -1171,10 +1822,10 @@ const HUD_STYLES = `
   align-items: center;
   justify-content: center;
   gap: 18px;
-  margin: 18px 0 18px;
-  padding: 14px 20px;
-  background: #140809;
-  border: 1.5px solid #9e191d;
+  margin: 16px 0;
+  padding: 13px 20px;
+  background: #140506;
+  border: 1.5px solid #8f1b1b;
 }
 .bar-rank-badge {
   width: 60px;
@@ -1184,7 +1835,7 @@ const HUD_STYLES = `
   justify-content: center;
   font-size: 36px;
   font-weight: 900;
-  background: #7f1317;
+  background: #8f1b1b;
   border: 2px solid #facc15;
   color: #fef08a;
   flex-shrink: 0;
@@ -1207,9 +1858,9 @@ const HUD_STYLES = `
   text-align: left;
 }
 .bar-rank-title {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 900;
-  letter-spacing: 2px;
+  letter-spacing: 1.8px;
   text-transform: uppercase;
   color: #f87171;
 }
@@ -1224,12 +1875,12 @@ const HUD_STYLES = `
   display: none;
   margin-left: 10px;
   padding: 2px 8px;
-  background: rgba(250, 204, 21, 0.2);
+  background: rgba(250, 204, 21, 0.22);
   border: 1px solid #facc15;
   color: #fef08a;
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 900;
-  letter-spacing: 1px;
+  letter-spacing: 0.9px;
   vertical-align: middle;
 }
 .bar-new-record.visible {
@@ -1239,26 +1890,26 @@ const HUD_STYLES = `
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 10px;
-  margin: 0 0 22px;
+  margin: 0 0 18px;
 }
 .bar-stat-box {
-  background: #140809;
-  border: 1px solid #6b1a1e;
-  padding: 11px 10px;
+  background: #140506;
+  border: 1.5px solid #6b1a1e;
+  padding: 10px 10px;
 }
 .bar-stat-val {
-  font-size: 24px;
+  font-size: 25px;
   font-weight: 900;
   color: #ffffff;
   font-variant-numeric: tabular-nums;
 }
 .bar-stat-lbl {
   margin-top: 3px;
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 800;
-  letter-spacing: 1.4px;
+  letter-spacing: 1.1px;
   text-transform: uppercase;
-  color: #d96569;
+  color: #e69c9f;
 }
 .bar-end-btn-row {
   display: flex;
@@ -1266,25 +1917,40 @@ const HUD_STYLES = `
   gap: 12px;
 }
 .bar-end-btn {
-  min-width: 196px;
-  padding: 14px 18px;
+  min-width: 204px;
+  padding: 13px 18px;
   border-radius: 3px;
-  border: 2px solid #591c1f;
-  background: #160d0f;
+  border: 2px solid #7d2020;
+  background: linear-gradient(180deg, #322c2e, #201c1e);
   color: #f3e4e5;
   font-family: inherit;
   font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.3px;
+  letter-spacing: 1.2px;
   text-transform: uppercase;
   cursor: pointer;
   pointer-events: auto;
 }
 .bar-end-btn.selected {
-  border-color: #ff4d52;
-  background: linear-gradient(180deg, #b91c1c, #7f1317);
+  border-color: #facc15;
+  background: linear-gradient(180deg, #c81e24, #7f1317);
   color: #ffffff;
-  box-shadow: 0 0 20px rgba(217, 35, 41, 0.45);
+  box-shadow: 0 0 20px rgba(217, 35, 41, 0.5);
+}
+.bar-end-footer {
+  margin-top: 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 14px;
+  background: rgba(20, 5, 6, 0.9);
+  border: 1px solid #7d2020;
+  border-radius: 3px;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  color: #e6d5d6;
 }
 `;
 
@@ -1295,54 +1961,161 @@ export function formatBarClock(elapsedSec: number): string {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
+export function clampLookSensitivity(value: number): number {
+  const clamped = Math.max(MIN_LOOK_SENSITIVITY, Math.min(MAX_LOOK_SENSITIVITY, value));
+  return Math.round(clamped * 100) / 100;
+}
+
+interface MutableBarHudInput {
+  snapshot: BrawlStateSnapshot;
+  toast: HudToast | null;
+  menuSelectedIndex: number;
+  howToPlayOpen: boolean;
+  pauseSelectedIndex: number;
+  pauseFocusIndex: number | undefined;
+  endSelectedIndex: number;
+  useXboxControls: boolean;
+  gamepadConnected: boolean | undefined;
+  pointerLocked: boolean | undefined;
+  targetedPickupDurability: number | undefined;
+  targetedPickupMaxDurability: number | undefined;
+  targetedPickupAmmo: number | undefined;
+  targetedPickupMaxAmmo: number | undefined;
+  boss: BarHudBossInfo | null;
+  killFeed: readonly string[] | undefined;
+  audioMuted: boolean | undefined;
+  lookSensitivity: number;
+  hiddenForCapture: boolean | undefined;
+}
+
+/**
+ * Zero-allocation reusable bridge that populates a single `BarHudInput` and
+ * caches the active level's boss patron index across frames.
+ */
+export class BarHudInputBridge {
+  private readonly bossScratch: MutableBarHudBossInfo = {
+    name: "",
+    hp: 0,
+    maxHp: 1,
+    phase: 1,
+  };
+  private inputScratch: MutableBarHudInput | null = null;
+  private cachedWorldRevision = -1;
+  private cachedBossIndex = -1;
+
+  build(sim: BrawlSimulation, options: BarHudSimOptions): BarHudInput {
+    const snapshot = options.snapshot ?? sim.getStateSnapshot();
+
+    if (sim.worldRevision !== this.cachedWorldRevision) {
+      this.cachedWorldRevision = sim.worldRevision;
+      this.cachedBossIndex = -1;
+    }
+
+    let boss: BarHudBossInfo | null = null;
+    if (snapshot.bossActive) {
+      let bossPatron = this.cachedBossIndex >= 0 ? sim.patrons[this.cachedBossIndex] : undefined;
+      if (!bossPatron || bossPatron.archetype !== "boss") {
+        bossPatron = undefined;
+        this.cachedBossIndex = -1;
+        for (let i = 0; i < sim.patrons.length; i += 1) {
+          const candidate = sim.patrons[i];
+          if (candidate?.archetype === "boss") {
+            this.cachedBossIndex = i;
+            bossPatron = candidate;
+            break;
+          }
+        }
+      }
+      if (bossPatron && bossPatron.state !== "downed") {
+        this.bossScratch.name = bossPatron.name;
+        this.bossScratch.hp = Math.max(0, Math.round(bossPatron.hp));
+        this.bossScratch.maxHp = bossPatron.maxHp;
+        this.bossScratch.phase = bossPatron.bossPhase;
+        boss = this.bossScratch;
+      }
+    }
+
+    let targetedPickupDurability: number | undefined;
+    let targetedPickupMaxDurability: number | undefined;
+    let targetedPickupAmmo: number | undefined;
+    let targetedPickupMaxAmmo: number | undefined;
+    const targeted = snapshot.targetedPickup;
+    if (targeted) {
+      let pickup: (typeof sim.pickups)[number] | undefined;
+      for (let i = 0; i < sim.pickups.length; i += 1) {
+        const candidate = sim.pickups[i];
+        if (candidate?.id === targeted.id) {
+          pickup = candidate;
+          break;
+        }
+      }
+      const spec = getWeaponSpec(targeted.weaponId);
+      targetedPickupDurability = pickup ? pickup.durability : spec.durability;
+      targetedPickupMaxDurability = spec.durability;
+      if (spec.kind === "firearm") {
+        targetedPickupAmmo = pickup?.ammo ?? spec.maxAmmo ?? 0;
+        targetedPickupMaxAmmo = spec.maxAmmo ?? 0;
+      }
+    }
+
+    const lookSensitivity = options.lookSensitivity ?? snapshot.lookSensitivity;
+    if (!this.inputScratch) {
+      this.inputScratch = {
+        snapshot,
+        toast: sim.toast,
+        menuSelectedIndex: sim.menuSelectedIndex,
+        howToPlayOpen: sim.howToPlayOpen,
+        pauseSelectedIndex: sim.pauseSelectedIndex,
+        pauseFocusIndex: options.pauseFocusIndex,
+        endSelectedIndex: sim.endSelectedIndex,
+        useXboxControls: options.useXboxControls,
+        gamepadConnected: options.gamepadConnected,
+        pointerLocked: options.pointerLocked,
+        targetedPickupDurability,
+        targetedPickupMaxDurability,
+        targetedPickupAmmo,
+        targetedPickupMaxAmmo,
+        boss,
+        killFeed: options.killFeed,
+        audioMuted: options.audioMuted,
+        lookSensitivity,
+        hiddenForCapture: options.hiddenForCapture,
+      };
+      return this.inputScratch;
+    }
+
+    const out = this.inputScratch;
+    out.snapshot = snapshot;
+    out.toast = sim.toast;
+    out.menuSelectedIndex = sim.menuSelectedIndex;
+    out.howToPlayOpen = sim.howToPlayOpen;
+    out.pauseSelectedIndex = sim.pauseSelectedIndex;
+    out.pauseFocusIndex = options.pauseFocusIndex;
+    out.endSelectedIndex = sim.endSelectedIndex;
+    out.useXboxControls = options.useXboxControls;
+    out.gamepadConnected = options.gamepadConnected;
+    out.pointerLocked = options.pointerLocked;
+    out.targetedPickupDurability = targetedPickupDurability;
+    out.targetedPickupMaxDurability = targetedPickupMaxDurability;
+    out.targetedPickupAmmo = targetedPickupAmmo;
+    out.targetedPickupMaxAmmo = targetedPickupMaxAmmo;
+    out.boss = boss;
+    out.killFeed = options.killFeed;
+    out.audioMuted = options.audioMuted;
+    out.lookSensitivity = lookSensitivity;
+    out.hiddenForCapture = options.hiddenForCapture;
+    return out;
+  }
+}
+
 /**
  * Convenience adapter building a `BarHudInput` from a live `BrawlSimulation`.
  */
 export function createBarHudInputFromSim(
   sim: BrawlSimulation,
-  options: {
-    readonly snapshot?: BrawlStateSnapshot;
-    readonly useXboxControls: boolean;
-    readonly gamepadConnected?: boolean;
-    readonly pointerLocked?: boolean;
-    readonly killFeed?: readonly string[];
-  },
+  options: BarHudSimOptions,
 ): BarHudInput {
-  const snapshot = options.snapshot ?? sim.getStateSnapshot();
-  const bossPatron = sim.patrons.find((p) => p.archetype === "boss");
-  const boss: BarHudBossInfo | null =
-    snapshot.bossActive && bossPatron && bossPatron.state !== "downed"
-      ? {
-          name: bossPatron.name,
-          hp: Math.max(0, Math.round(bossPatron.hp)),
-          maxHp: bossPatron.maxHp,
-        }
-      : null;
-
-  let targetedPickupDurability: number | undefined;
-  let targetedPickupMaxDurability: number | undefined;
-  if (snapshot.targetedPickup) {
-    const pickup = sim.pickups.find((p) => p.id === snapshot.targetedPickup?.id);
-    const spec = getWeaponSpec(snapshot.targetedPickup.weaponId);
-    targetedPickupDurability = pickup ? pickup.durability : spec.durability;
-    targetedPickupMaxDurability = spec.durability;
-  }
-
-  return {
-    snapshot,
-    toast: sim.toast,
-    menuSelectedIndex: sim.menuSelectedIndex,
-    howToPlayOpen: sim.howToPlayOpen,
-    pauseSelectedIndex: sim.pauseSelectedIndex,
-    endSelectedIndex: sim.endSelectedIndex,
-    useXboxControls: options.useXboxControls,
-    gamepadConnected: options.gamepadConnected,
-    pointerLocked: options.pointerLocked,
-    targetedPickupDurability,
-    targetedPickupMaxDurability,
-    boss,
-    killFeed: options.killFeed,
-  };
+  return new BarHudInputBridge().build(sim, options);
 }
 
 function createKeycap(doc: Document, label: string, inline = false): HTMLSpanElement {
@@ -1407,7 +2180,7 @@ function populateGuideCards(
     const bodyEl = doc.createElement("div");
     bodyEl.className = "bar-tip-body";
     if (useXboxControls) {
-      appendInlineHintElements(doc, bodyEl, tip.xboxTokens, { sizePx: 17, inline: true });
+      appendInlineHintElements(doc, bodyEl, tip.xboxTokens, { sizePx: 18, inline: true });
     } else {
       for (const part of tip.keyboardParts) {
         if (typeof part === "string") {
@@ -1426,8 +2199,8 @@ function populateGuideCards(
 
 /**
  * 1280x720 10-foot Xbox TV DOM HUD & Overlays for Paint the Bar Red.
- * Styled after Paint the Town Red's dark-crimson & black framing with zero
- * `backdrop-filter` and strict dirty-checking for zero per-frame DOM churn.
+ * Styled after Paint the Town Red's dark-crimson & black chrome (ref-09) with
+ * zero `backdrop-filter: blur(...)` and strict primitive dirty-checking.
  */
 export class BarHud {
   private readonly callbacks: BarHudCallbacks;
@@ -1451,12 +2224,21 @@ export class BarHud {
   private readonly toastEl: HTMLDivElement | null = null;
 
   private readonly crosshairEl: HTMLDivElement | null = null;
+  private readonly chargeRingEl: HTMLDivElement | null = null;
+  private readonly chargeRingProgressEl: SVGCircleElement | null = null;
+  private readonly parryArcEl: HTMLDivElement | null = null;
+  private readonly hitConfirmEl: HTMLDivElement | null = null;
+  private readonly damageArcEl: HTMLDivElement | null = null;
+  private readonly enemyLocatorEl: HTMLDivElement | null = null;
   private readonly pickupPromptEl: HTMLDivElement | null = null;
+  private readonly smitePromptEl: HTMLDivElement | null = null;
   private readonly lockPromptBtn: HTMLButtonElement | null = null;
 
   private readonly hpValEl: HTMLDivElement | null = null;
   private readonly hpFillEl: HTMLDivElement | null = null;
   private readonly staminaFillEl: HTMLDivElement | null = null;
+  private readonly kickPipEl: HTMLDivElement | null = null;
+  private readonly kickPipFillEl: HTMLDivElement | null = null;
   private readonly rageStatusEl: HTMLDivElement | null = null;
   private readonly rageTrack1El: HTMLDivElement | null = null;
   private readonly rageFill1El: HTMLDivElement | null = null;
@@ -1464,6 +2246,9 @@ export class BarHud {
   private readonly rageTrack2El: HTMLDivElement | null = null;
   private readonly rageFill2El: HTMLDivElement | null = null;
   private readonly rageLbl2El: HTMLDivElement | null = null;
+  private readonly rageTrack3El: HTMLDivElement | null = null;
+  private readonly rageFill3El: HTMLDivElement | null = null;
+  private readonly rageLbl3El: HTMLDivElement | null = null;
 
   private readonly weaponKindEl: HTMLSpanElement | null = null;
   private readonly weaponNameEl: HTMLSpanElement | null = null;
@@ -1489,6 +2274,11 @@ export class BarHud {
   private readonly pauseOverlay: HTMLDivElement | null = null;
   private readonly pauseEyebrowEl: HTMLDivElement | null = null;
   private readonly pauseButtons: HTMLButtonElement[] = [];
+  private readonly pauseMuteRowEl: HTMLButtonElement | null = null;
+  private readonly pauseMutePillEl: HTMLSpanElement | null = null;
+  private readonly pauseSensRowEl: HTMLDivElement | null = null;
+  private readonly pauseSensValEl: HTMLSpanElement | null = null;
+  private readonly pauseFooterEl: HTMLDivElement | null = null;
   private readonly pauseCtrlListEl: HTMLDivElement | null = null;
   private readonly pauseTipListEl: HTMLDivElement | null = null;
 
@@ -1506,8 +2296,13 @@ export class BarHud {
   private readonly endStatWeaponsEl: HTMLDivElement | null = null;
   private readonly endStatBestTimeEl: HTMLDivElement | null = null;
   private readonly endButtons: HTMLButtonElement[] = [];
+  private readonly endFooterEl: HTMLDivElement | null = null;
+
+  // Live setting state for sensitivity step buttons
+  private currentSensitivity = 1.0;
 
   // Dirty-check primitive caches for zero per-frame DOM & allocation churn
+  private lastHiddenForCapture: boolean | null = null;
   private lastMode: GameMode | null = null;
   private lastMenuLevelId: LevelId | null = null;
   private lastMenuSelectedIndex = -1;
@@ -1524,8 +2319,25 @@ export class BarHud {
   private lastPauseSelectedIndex = -1;
   private lastPauseLevelSig = "";
   private lastPauseInputMode: string | null = null;
+  private lastPauseAudioMuted: boolean | null = null;
+  private lastPauseSensitivityHundredths = -1;
   private lastEndSelectedIndex = -1;
-  private lastEndSig = "";
+  private lastEndInputMode: string | null = null;
+  private lastEndLevelId: LevelId | null = null;
+  private lastEndBannerTitle = "";
+  private lastEndVictoryTitle = "";
+  private lastEndMode: GameMode | null = null;
+  private lastEndRank: RankGrade | null = null;
+  private lastEndScore = -1;
+  private lastEndNewRecord: boolean | null = null;
+  private lastEndKoCount = -1;
+  private lastEndTotalPatrons = -1;
+  private lastEndElapsedFloor = -1;
+  private lastEndMaxCombo = -1;
+  private lastEndParryCount = -1;
+  private lastEndWeaponKoCount = -1;
+  private lastEndBloodSplatterCount = -1;
+  private lastEndBestTimeSec = -1;
 
   private lastRemainingPatrons = -1;
   private lastClockSeconds = -1;
@@ -1536,6 +2348,7 @@ export class BarHud {
   private lastBossName = "";
   private lastBossHp = -1;
   private lastBossMaxHp = -1;
+  private lastBossPhase: BossPhase = 1;
   private lastScore = -1;
   private lastCombo = -1;
   private lastKillFeedCount = -1;
@@ -1545,26 +2358,42 @@ export class BarHud {
   private lastToastTone = "";
   private lastToastText = "";
   private lastCrosshairSig = "";
+  private lastChargePct = -1;
+  private lastParryArcState = "";
+  private lastHitConfirmSig = "";
+  private lastDamageArcVisible: boolean | null = null;
+  private lastDamageArcDeg = -999;
+  private lastDamageArcOpacity = -1;
+  private lastLocatorVisible: boolean | null = null;
+  private lastLocatorDeg = -999;
   private lastPickupId: string | null | undefined = undefined;
-  private lastPickupDurPct = -1;
+  private lastPickupDetail = "";
   private lastPickupXbox: boolean | null = null;
   private lastPickupMoose: boolean | null = null;
+  private lastSmitePromptActive: boolean | null = null;
+  private lastSmitePromptTenths = -1;
+  private lastSmitePromptXbox: boolean | null = null;
   private lastLockPromptVisible: boolean | null = null;
   private lastHp = -1;
   private lastHpPct = -1;
   private lastLowHp: boolean | null = null;
   private lastStaminaPct = -1;
+  private lastKickPipPct = -1;
+  private lastKickPipReady: boolean | null = null;
   private lastRageSeg1Pct = -1;
   private lastRageSeg2Pct = -1;
-  private lastRageValue = -1;
-  private lastRageShockwaveReady: boolean | null = null;
-  private lastRageBerserkReady: boolean | null = null;
-  private lastRageBerserkActive: boolean | null = null;
-  private lastRageBerserkTenths = -1;
+  private lastRageSeg3Pct = -1;
+  private lastRageSeg1Lit: boolean | null = null;
+  private lastRageSeg2Lit: boolean | null = null;
+  private lastRageSeg3Lit: boolean | null = null;
+  private lastRageStatusTier: RageStatusTier | null = null;
+  private lastRageStatusValue = -1;
   private lastRageXbox: boolean | null = null;
   private lastWeaponId = "";
   private lastWeaponDurability = -1;
   private lastWeaponMaxDurability = -1;
+  private lastWeaponAmmo = -1;
+  private lastWeaponMaxAmmo = -1;
   private lastWeaponBerserk: boolean | null = null;
   private lastActionHintsMode: string | null = null;
   private lastVignetteShadow = "";
@@ -1696,14 +2525,102 @@ export class BarHud {
     this.comboBadgeEl = comboBadgeEl;
     this.killFeedEl = killFeedEl;
 
-    // Top-Center Toast
+    // Top-Center Toast & Zero-Overlap Pointer-Lock Prompt (top: 66px)
     const toastEl = doc.createElement("div");
     toastEl.className = "bar-toast";
     toastEl.dataset["hudField"] = "toast";
     gameplayLayer.appendChild(toastEl);
     this.toastEl = toastEl;
 
-    // Center Crosshair & Pickup Prompt
+    const lockPromptBtn = doc.createElement("button");
+    lockPromptBtn.type = "button";
+    lockPromptBtn.tabIndex = -1;
+    lockPromptBtn.className = "bar-lock-prompt";
+    lockPromptBtn.dataset["hudField"] = "pointer-lock-prompt";
+    lockPromptBtn.textContent = "Click canvas to lock mouse • Esc to pause";
+    lockPromptBtn.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) {
+        return;
+      }
+      e.stopPropagation();
+      this.callbacks.onPointerLockMouseDown?.();
+    });
+    lockPromptBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.callbacks.onPointerLockRequest?.();
+    });
+    gameplayLayer.appendChild(lockPromptBtn);
+    this.lockPromptBtn = lockPromptBtn;
+
+    // Center Reactive Reticle Cluster (Crosshair, Charge Ring, Parry Arc, Hit Confirm, Damage Arc, Locator)
+    const damageArcEl = doc.createElement("div");
+    damageArcEl.className = "bar-damage-arc";
+    damageArcEl.dataset["hudField"] = "damage-arc";
+    gameplayLayer.appendChild(damageArcEl);
+    this.damageArcEl = damageArcEl;
+
+    const enemyLocatorEl = doc.createElement("div");
+    enemyLocatorEl.className = "bar-enemy-locator";
+    enemyLocatorEl.dataset["hudField"] = "enemy-locator";
+    const locatorArrow = doc.createElement("div");
+    locatorArrow.className = "bar-enemy-locator-arrow";
+    enemyLocatorEl.appendChild(locatorArrow);
+    gameplayLayer.appendChild(enemyLocatorEl);
+    this.enemyLocatorEl = enemyLocatorEl;
+
+    const chargeRingEl = doc.createElement("div");
+    chargeRingEl.className = "bar-charge-ring";
+    chargeRingEl.dataset["hudField"] = "charge-ring";
+    if (typeof doc.createElementNS === "function") {
+      const svg = doc.createElementNS(SVG_NS, "svg");
+      svg.setAttribute("viewBox", "0 0 54 54");
+      svg.setAttribute("width", "54");
+      svg.setAttribute("height", "54");
+
+      const trackCircle = doc.createElementNS(SVG_NS, "circle");
+      trackCircle.setAttribute("cx", "27");
+      trackCircle.setAttribute("cy", "27");
+      trackCircle.setAttribute("r", String(CHARGE_RING_RADIUS));
+      trackCircle.setAttribute("fill", "none");
+      trackCircle.setAttribute("stroke", "rgba(250, 204, 21, 0.14)");
+      trackCircle.setAttribute("stroke-width", "5");
+
+      const progressCircle = doc.createElementNS(SVG_NS, "circle");
+      progressCircle.setAttribute("cx", "27");
+      progressCircle.setAttribute("cy", "27");
+      progressCircle.setAttribute("r", String(CHARGE_RING_RADIUS));
+      progressCircle.setAttribute("fill", "none");
+      progressCircle.setAttribute("stroke", "#facc15");
+      progressCircle.setAttribute("stroke-width", "5");
+      progressCircle.setAttribute("stroke-dasharray", String(CHARGE_RING_CIRCUMFERENCE));
+      progressCircle.setAttribute("stroke-dashoffset", String(CHARGE_RING_CIRCUMFERENCE));
+      progressCircle.dataset["hudField"] = "charge-ring-progress";
+
+      svg.appendChild(trackCircle);
+      svg.appendChild(progressCircle);
+      chargeRingEl.appendChild(svg);
+      this.chargeRingProgressEl = progressCircle;
+    }
+    gameplayLayer.appendChild(chargeRingEl);
+    this.chargeRingEl = chargeRingEl;
+
+    const parryArcEl = doc.createElement("div");
+    parryArcEl.className = "bar-parry-arc";
+    parryArcEl.dataset["hudField"] = "parry-arc";
+    gameplayLayer.appendChild(parryArcEl);
+    this.parryArcEl = parryArcEl;
+
+    const hitConfirmEl = doc.createElement("div");
+    hitConfirmEl.className = "bar-hit-confirm";
+    hitConfirmEl.dataset["hudField"] = "hit-confirm";
+    for (const cls of ["t1", "t2", "t3", "t4"]) {
+      const tick = doc.createElement("div");
+      tick.className = `bar-hit-tick ${cls}`;
+      hitConfirmEl.appendChild(tick);
+    }
+    gameplayLayer.appendChild(hitConfirmEl);
+    this.hitConfirmEl = hitConfirmEl;
+
     const crosshairEl = doc.createElement("div");
     crosshairEl.className = "bar-crosshair";
     crosshairEl.dataset["hudField"] = "crosshair";
@@ -1716,25 +2633,13 @@ export class BarHud {
     gameplayLayer.appendChild(pickupPromptEl);
     this.pickupPromptEl = pickupPromptEl;
 
-    // Desktop Pointer-Lock Prompt
-    const lockPromptBtn = doc.createElement("button");
-    lockPromptBtn.type = "button";
-    lockPromptBtn.tabIndex = -1;
-    lockPromptBtn.className = "bar-lock-prompt";
-    lockPromptBtn.dataset["hudField"] = "pointer-lock-prompt";
-    lockPromptBtn.textContent = "Click canvas to lock mouse • Esc to pause";
-    lockPromptBtn.addEventListener("mousedown", (e) => {
-      e.stopPropagation();
-      this.callbacks.onPointerLockMouseDown?.();
-    });
-    lockPromptBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.callbacks.onPointerLockRequest?.();
-    });
-    gameplayLayer.appendChild(lockPromptBtn);
-    this.lockPromptBtn = lockPromptBtn;
+    const smitePromptEl = doc.createElement("div");
+    smitePromptEl.className = "bar-smite-prompt";
+    smitePromptEl.dataset["hudField"] = "smite-prompt";
+    gameplayLayer.appendChild(smitePromptEl);
+    this.smitePromptEl = smitePromptEl;
 
-    // Bottom-Left: Health, Stamina & 2-Segment Rage
+    // Bottom-Left: Health, Stamina, KO Kick Pip & 3-Segment Rage
     const bottomLeft = doc.createElement("div");
     bottomLeft.className = "bar-panel bar-bottom-left";
 
@@ -1755,11 +2660,37 @@ export class BarHud {
     hpFillEl.className = "bar-hp-fill";
     hpTrack.appendChild(hpFillEl);
 
+    const submeterRow = doc.createElement("div");
+    submeterRow.className = "bar-submeter-row";
+    const staminaWrap = doc.createElement("div");
+    staminaWrap.className = "bar-stamina-wrap";
+    const staminaLbl = doc.createElement("div");
+    staminaLbl.className = "bar-stamina-lbl";
+    staminaLbl.textContent = "STAMINA";
     const staminaTrack = doc.createElement("div");
     staminaTrack.className = "bar-stamina-track";
     const staminaFillEl = doc.createElement("div");
     staminaFillEl.className = "bar-stamina-fill";
     staminaTrack.appendChild(staminaFillEl);
+    staminaWrap.appendChild(staminaLbl);
+    staminaWrap.appendChild(staminaTrack);
+
+    const kickPipEl = doc.createElement("div");
+    kickPipEl.className = "bar-kick-pip";
+    kickPipEl.dataset["hudField"] = "ko-kick-pip";
+    const kickPipLbl = doc.createElement("div");
+    kickPipLbl.className = "bar-kick-pip-lbl";
+    kickPipLbl.textContent = "KO KICK";
+    const kickPipTrack = doc.createElement("div");
+    kickPipTrack.className = "bar-kick-pip-track";
+    const kickPipFillEl = doc.createElement("div");
+    kickPipFillEl.className = "bar-kick-pip-fill";
+    kickPipTrack.appendChild(kickPipFillEl);
+    kickPipEl.appendChild(kickPipLbl);
+    kickPipEl.appendChild(kickPipTrack);
+
+    submeterRow.appendChild(staminaWrap);
+    submeterRow.appendChild(kickPipEl);
 
     const rageSection = doc.createElement("div");
     rageSection.className = "bar-rage-section";
@@ -1776,10 +2707,12 @@ export class BarHud {
 
     const rageSegments = doc.createElement("div");
     rageSegments.className = "bar-rage-segments";
+    rageSegments.dataset["hudField"] = "rage-segments";
 
-    const makeRageSeg = (label: string) => {
+    const makeRageSeg = (tier: string, label: string) => {
       const wrap = doc.createElement("div");
       wrap.className = "bar-rage-seg";
+      wrap.dataset["rageTier"] = tier;
       const track = doc.createElement("div");
       track.className = "bar-rage-track";
       const fill = doc.createElement("div");
@@ -1793,21 +2726,24 @@ export class BarHud {
       rageSegments.appendChild(wrap);
       return { track, fill, lbl };
     };
-    const seg1 = makeRageSeg("SHOCKWAVE");
-    const seg2 = makeRageSeg("BERSERK");
+    const seg1 = makeRageSeg("shockwave", "SHOCKWAVE");
+    const seg2 = makeRageSeg("berserk", "BERSERK");
+    const seg3 = makeRageSeg("smite", "SMITE");
 
     rageSection.appendChild(rageHeader);
     rageSection.appendChild(rageSegments);
 
     bottomLeft.appendChild(hpHeader);
     bottomLeft.appendChild(hpTrack);
-    bottomLeft.appendChild(staminaTrack);
+    bottomLeft.appendChild(submeterRow);
     bottomLeft.appendChild(rageSection);
     gameplayLayer.appendChild(bottomLeft);
 
     this.hpValEl = hpValEl;
     this.hpFillEl = hpFillEl;
     this.staminaFillEl = staminaFillEl;
+    this.kickPipEl = kickPipEl;
+    this.kickPipFillEl = kickPipFillEl;
     this.rageStatusEl = rageStatusEl;
     this.rageTrack1El = seg1.track;
     this.rageFill1El = seg1.fill;
@@ -1815,6 +2751,9 @@ export class BarHud {
     this.rageTrack2El = seg2.track;
     this.rageFill2El = seg2.fill;
     this.rageLbl2El = seg2.lbl;
+    this.rageTrack3El = seg3.track;
+    this.rageFill3El = seg3.fill;
+    this.rageLbl3El = seg3.lbl;
 
     // Bottom-Right: Equipped Weapon Card & Compact Action Hints
     const bottomRight = doc.createElement("div");
@@ -1929,7 +2868,7 @@ export class BarHud {
     menuLeft.appendChild(menuFooterEl);
     menuShell.appendChild(menuLeft);
 
-    // Bottom-Right Scenario Selector Strip (3 clickable framed PTTR cards)
+    // Bottom-Right Scenario Selector Strip (3 clickable ref-09 cards w/ custom SVG thumbnails)
     const levelSelectorEl = doc.createElement("div");
     levelSelectorEl.className = "bar-level-selector visible";
     levelSelectorEl.dataset["levelSelector"] = "true";
@@ -1956,6 +2895,13 @@ export class BarHud {
       card.className = "bar-level-card";
       card.dataset["levelCard"] = levelId;
 
+      const thumb = doc.createElement("img");
+      thumb.className = "bar-level-card-art";
+      thumb.src = LEVEL_THUMBNAIL_URIS[levelId];
+      thumb.alt = def.title;
+      thumb.draggable = false;
+      thumb.dataset["levelThumb"] = levelId;
+
       const banner = doc.createElement("div");
       banner.className = "bar-level-card-banner";
       const titleSpan = doc.createElement("span");
@@ -1971,6 +2917,7 @@ export class BarHud {
       body.className = "bar-level-card-body";
       const meta = doc.createElement("div");
       meta.className = "bar-level-card-meta";
+      meta.dataset["levelMeta"] = levelId;
       meta.textContent = `${String(def.patrons.length)} FOES • ${def.bossName.toUpperCase()}`;
       const recBadge = doc.createElement("div");
       recBadge.className = "bar-level-card-record";
@@ -1983,6 +2930,7 @@ export class BarHud {
       accent.className = "bar-level-card-accent";
       accent.style.background = def.accentHex;
 
+      card.appendChild(thumb);
       card.appendChild(banner);
       card.appendChild(body);
       card.appendChild(accent);
@@ -2043,7 +2991,7 @@ export class BarHud {
     this.menuCtrlListEl = menuCtrlListEl;
     this.menuTipListEl = menuTipListEl;
 
-    // 4. Pause Overlay
+    // 4. Pause Overlay (w/ Audio Mute Toggle, Look Sensitivity & Nav Footer)
     const pauseOverlay = doc.createElement("div");
     pauseOverlay.className = "bar-overlay pause-backdrop";
     pauseOverlay.dataset["overlay"] = "paused";
@@ -2092,8 +3040,93 @@ export class BarHud {
       this.pauseButtons.push(btn);
     }
 
+    // Pause Settings Panel (Row 3 = Audio Mute, Row 4 = Look Sensitivity 0.5x–2.0x)
+    const pauseSettings = doc.createElement("div");
+    pauseSettings.className = "bar-pause-settings";
+
+    const pauseMuteRowEl = doc.createElement("button");
+    pauseMuteRowEl.type = "button";
+    pauseMuteRowEl.tabIndex = -1;
+    pauseMuteRowEl.className = "bar-setting-row";
+    pauseMuteRowEl.dataset["pauseControl"] = "audio-mute";
+    const muteLabel = doc.createElement("span");
+    muteLabel.className = "bar-setting-label";
+    muteLabel.textContent = "AUDIO";
+    const pauseMutePillEl = doc.createElement("span");
+    pauseMutePillEl.className = "bar-setting-pill";
+    pauseMutePillEl.dataset["hudField"] = "audio-mute-status";
+    pauseMutePillEl.textContent = "ON";
+    pauseMuteRowEl.appendChild(muteLabel);
+    pauseMuteRowEl.appendChild(pauseMutePillEl);
+    pauseMuteRowEl.addEventListener("mouseenter", () => {
+      this.callbacks.onHoverPauseOption?.(3);
+    });
+    pauseMuteRowEl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.callbacks.onHoverPauseOption?.(3);
+      this.callbacks.onToggleMute?.();
+    });
+
+    const pauseSensRowEl = doc.createElement("div");
+    pauseSensRowEl.className = "bar-setting-row";
+    pauseSensRowEl.dataset["pauseControl"] = "look-sensitivity";
+    pauseSensRowEl.addEventListener("mouseenter", () => {
+      this.callbacks.onHoverPauseOption?.(4);
+    });
+    const sensLabel = doc.createElement("span");
+    sensLabel.className = "bar-setting-label";
+    sensLabel.textContent = "LOOK SENS";
+    const sensControls = doc.createElement("div");
+    sensControls.className = "bar-sens-controls";
+
+    const sensDecBtn = doc.createElement("button");
+    sensDecBtn.type = "button";
+    sensDecBtn.tabIndex = -1;
+    sensDecBtn.className = "bar-sens-btn";
+    sensDecBtn.dataset["sensitivityStep"] = "down";
+    sensDecBtn.textContent = "-";
+    sensDecBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.callbacks.onHoverPauseOption?.(4);
+      const next = clampLookSensitivity(this.currentSensitivity - LOOK_SENSITIVITY_STEP);
+      this.callbacks.onChangeSensitivity?.(next);
+    });
+
+    const pauseSensValEl = doc.createElement("span");
+    pauseSensValEl.className = "bar-sens-val";
+    pauseSensValEl.dataset["hudField"] = "look-sensitivity-val";
+    pauseSensValEl.textContent = "1.00×";
+
+    const sensIncBtn = doc.createElement("button");
+    sensIncBtn.type = "button";
+    sensIncBtn.tabIndex = -1;
+    sensIncBtn.className = "bar-sens-btn";
+    sensIncBtn.dataset["sensitivityStep"] = "up";
+    sensIncBtn.textContent = "+";
+    sensIncBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.callbacks.onHoverPauseOption?.(4);
+      const next = clampLookSensitivity(this.currentSensitivity + LOOK_SENSITIVITY_STEP);
+      this.callbacks.onChangeSensitivity?.(next);
+    });
+
+    sensControls.appendChild(sensDecBtn);
+    sensControls.appendChild(pauseSensValEl);
+    sensControls.appendChild(sensIncBtn);
+    pauseSensRowEl.appendChild(sensLabel);
+    pauseSensRowEl.appendChild(sensControls);
+
+    pauseSettings.appendChild(pauseMuteRowEl);
+    pauseSettings.appendChild(pauseSensRowEl);
+
+    const pauseFooterEl = doc.createElement("div");
+    pauseFooterEl.className = "bar-menu-footer";
+    pauseFooterEl.dataset["hudField"] = "pause-footer";
+
     pauseLeft.appendChild(pauseHeader);
     pauseLeft.appendChild(pauseMenuList);
+    pauseLeft.appendChild(pauseSettings);
+    pauseLeft.appendChild(pauseFooterEl);
     pauseShell.appendChild(pauseLeft);
 
     const pauseGuide = doc.createElement("div");
@@ -2127,6 +3160,11 @@ export class BarHud {
     root.appendChild(pauseOverlay);
     this.pauseOverlay = pauseOverlay;
     this.pauseEyebrowEl = pauseEyebrow;
+    this.pauseMuteRowEl = pauseMuteRowEl;
+    this.pauseMutePillEl = pauseMutePillEl;
+    this.pauseSensRowEl = pauseSensRowEl;
+    this.pauseSensValEl = pauseSensValEl;
+    this.pauseFooterEl = pauseFooterEl;
     this.pauseCtrlListEl = pauseCtrlListEl;
     this.pauseTipListEl = pauseTipListEl;
 
@@ -2216,11 +3254,16 @@ export class BarHud {
       this.endButtons.push(btn);
     }
 
+    const endFooterEl = doc.createElement("div");
+    endFooterEl.className = "bar-end-footer";
+    endFooterEl.dataset["hudField"] = "end-footer";
+
     endCard.appendChild(endEyebrowEl);
     endCard.appendChild(endTitleEl);
     endCard.appendChild(rankBanner);
     endCard.appendChild(statsGrid);
     endCard.appendChild(endBtnRow);
+    endCard.appendChild(endFooterEl);
     endOverlay.appendChild(endCard);
     root.appendChild(endOverlay);
 
@@ -2231,6 +3274,7 @@ export class BarHud {
     this.endRankTitleEl = endRankTitleEl;
     this.endScoreTextEl = endScoreTextEl;
     this.endNewRecordEl = endNewRecordEl;
+    this.endFooterEl = endFooterEl;
   }
 
   resize(fittedWidth: number, fittedHeight: number): void {
@@ -2247,6 +3291,16 @@ export class BarHud {
     if (this.disposed || !this.root) {
       return;
     }
+
+    const hidden = input.hiddenForCapture === true;
+    if (hidden !== this.lastHiddenForCapture) {
+      this.lastHiddenForCapture = hidden;
+      this.root.style.display = hidden ? "none" : "";
+    }
+    if (hidden) {
+      return;
+    }
+
     const { snapshot } = input;
     const isEnd = snapshot.mode === "victory" || snapshot.mode === "defeat";
 
@@ -2367,30 +3421,28 @@ export class BarHud {
     if (doc && inputModeKey !== this.lastMenuInputMode) {
       this.lastMenuInputMode = inputModeKey;
       if (this.menuFooterEl) {
+        this.menuFooterEl.dataset["inputMode"] = inputModeKey;
         this.menuFooterEl.textContent = "";
         if (useXboxControls) {
           appendInlineHintElements(
             doc,
             this.menuFooterEl,
-            [
-              { glyph: "DPAD" },
-              " Navigate   ",
-              { glyph: "A" },
-              " Select   ",
-              { glyph: "B" },
-              " Back",
-            ],
+            [{ glyph: "DPAD" }, " Move  ", { glyph: "A" }, " Play  ", { glyph: "B" }, " Back"],
             { sizePx: 18 },
           );
         } else {
           this.menuFooterEl.appendChild(createKeycap(doc, "W/S"));
           const nav = doc.createElement("span");
-          nav.textContent = "Navigate";
+          nav.textContent = "Move";
           this.menuFooterEl.appendChild(nav);
           this.menuFooterEl.appendChild(createKeycap(doc, "Enter"));
           const sel = doc.createElement("span");
-          sel.textContent = "Select";
+          sel.textContent = "Play";
           this.menuFooterEl.appendChild(sel);
+          this.menuFooterEl.appendChild(createKeycap(doc, "Esc"));
+          const back = doc.createElement("span");
+          back.textContent = "Back";
+          this.menuFooterEl.appendChild(back);
         }
       }
       if (this.levelSwitchHintEl) {
@@ -2401,7 +3453,7 @@ export class BarHud {
             doc,
             this.levelSwitchHintEl,
             [{ glyph: "LB" }, "/", { glyph: "RB" }, " SWITCH SCENARIO"],
-            { sizePx: 16 },
+            { sizePx: 18 },
           );
         } else {
           this.levelSwitchHintEl.appendChild(createKeycap(doc, "A/D", true));
@@ -2422,11 +3474,29 @@ export class BarHud {
 
   private updatePauseOverlay(input: BarHudInput): void {
     const doc = this.root?.ownerDocument;
-    if (this.lastPauseSelectedIndex !== input.pauseSelectedIndex) {
-      this.lastPauseSelectedIndex = input.pauseSelectedIndex;
+    const focusIdx = input.pauseFocusIndex ?? input.pauseSelectedIndex;
+    if (this.lastPauseSelectedIndex !== focusIdx) {
+      this.lastPauseSelectedIndex = focusIdx;
       for (let i = 0; i < this.pauseButtons.length; i += 1) {
-        this.pauseButtons[i]?.classList.toggle("selected", i === input.pauseSelectedIndex);
+        this.pauseButtons[i]?.classList.toggle("selected", i === focusIdx);
       }
+      this.pauseMuteRowEl?.classList.toggle("selected", focusIdx === 3);
+      this.pauseSensRowEl?.classList.toggle("selected", focusIdx === 4);
+    }
+
+    const muted = input.audioMuted === true;
+    if (this.pauseMutePillEl && muted !== this.lastPauseAudioMuted) {
+      this.lastPauseAudioMuted = muted;
+      this.pauseMutePillEl.textContent = muted ? "MUTED" : "ON";
+      this.pauseMutePillEl.classList.toggle("muted", muted);
+    }
+
+    const sens = clampLookSensitivity(input.lookSensitivity ?? input.snapshot.lookSensitivity);
+    this.currentSensitivity = sens;
+    const sensHundredths = Math.round(sens * 100);
+    if (this.pauseSensValEl && sensHundredths !== this.lastPauseSensitivityHundredths) {
+      this.lastPauseSensitivityHundredths = sensHundredths;
+      this.pauseSensValEl.textContent = `${sens.toFixed(2)}×`;
     }
 
     const pauseLevelSig = `${input.snapshot.levelId}:${input.snapshot.levelBannerTitle}`;
@@ -2436,19 +3506,42 @@ export class BarHud {
     }
 
     const inputModeKey = input.useXboxControls ? "xbox" : "keyboard-mouse";
-    if (
-      doc &&
-      this.pauseCtrlListEl &&
-      this.pauseTipListEl &&
-      inputModeKey !== this.lastPauseInputMode
-    ) {
+    if (doc && inputModeKey !== this.lastPauseInputMode) {
       this.lastPauseInputMode = inputModeKey;
-      populateGuideCards(doc, this.pauseCtrlListEl, this.pauseTipListEl, input.useXboxControls);
+      if (this.pauseCtrlListEl && this.pauseTipListEl) {
+        populateGuideCards(doc, this.pauseCtrlListEl, this.pauseTipListEl, input.useXboxControls);
+      }
+      if (this.pauseFooterEl) {
+        this.pauseFooterEl.dataset["inputMode"] = inputModeKey;
+        this.pauseFooterEl.textContent = "";
+        if (input.useXboxControls) {
+          appendInlineHintElements(
+            doc,
+            this.pauseFooterEl,
+            [{ glyph: "DPAD" }, " Nav   ", { glyph: "A" }, " Select   ", { glyph: "B" }, " Back"],
+            { sizePx: 19 },
+          );
+        } else {
+          this.pauseFooterEl.appendChild(createKeycap(doc, "W/S"));
+          const nav = doc.createElement("span");
+          nav.textContent = "Nav";
+          this.pauseFooterEl.appendChild(nav);
+          this.pauseFooterEl.appendChild(createKeycap(doc, "A/D"));
+          const adj = doc.createElement("span");
+          adj.textContent = "Tune";
+          this.pauseFooterEl.appendChild(adj);
+          this.pauseFooterEl.appendChild(createKeycap(doc, "Esc"));
+          const back = doc.createElement("span");
+          back.textContent = "Back";
+          this.pauseFooterEl.appendChild(back);
+        }
+      }
     }
   }
 
   private updateEndOverlay(input: BarHudInput): void {
-    const { snapshot } = input;
+    const { snapshot, useXboxControls } = input;
+    const doc = this.root?.ownerDocument;
     const isVictory = snapshot.mode === "victory";
 
     if (this.lastEndSelectedIndex !== input.endSelectedIndex) {
@@ -2458,30 +3551,78 @@ export class BarHud {
       }
     }
 
-    const bestTimeStr =
-      snapshot.records.bestTimeSec > 0 ? formatBarClock(snapshot.records.bestTimeSec) : "--:--";
-    const endSig = [
-      snapshot.levelId,
-      snapshot.levelBannerTitle,
-      snapshot.victoryTitle,
-      snapshot.mode,
-      snapshot.lastRank,
-      snapshot.score,
-      snapshot.lastRunWasNewRecord ? "1" : "0",
-      snapshot.koCount,
-      snapshot.totalPatrons,
-      Math.floor(snapshot.elapsedSec),
-      snapshot.maxCombo,
-      snapshot.parryCount,
-      snapshot.weaponKoCount,
-      snapshot.bloodSplatterCount,
-      bestTimeStr,
-    ].join(":");
+    const endInputMode = useXboxControls ? "xbox" : "keyboard-mouse";
+    if (doc && this.endFooterEl && endInputMode !== this.lastEndInputMode) {
+      this.lastEndInputMode = endInputMode;
+      this.endFooterEl.dataset["inputMode"] = endInputMode;
+      this.endFooterEl.textContent = "";
+      if (useXboxControls) {
+        appendInlineHintElements(
+          doc,
+          this.endFooterEl,
+          [
+            { glyph: "DPAD" },
+            " Navigate   ",
+            { glyph: "A" },
+            " Select   ",
+            { glyph: "B" },
+            " Back",
+          ],
+          { sizePx: 18 },
+        );
+      } else {
+        this.endFooterEl.appendChild(createKeycap(doc, "A/D"));
+        const nav = doc.createElement("span");
+        nav.textContent = "Navigate";
+        this.endFooterEl.appendChild(nav);
+        this.endFooterEl.appendChild(createKeycap(doc, "Enter"));
+        const sel = doc.createElement("span");
+        sel.textContent = "Select";
+        this.endFooterEl.appendChild(sel);
+        this.endFooterEl.appendChild(createKeycap(doc, "Esc"));
+        const back = doc.createElement("span");
+        back.textContent = "Back";
+        this.endFooterEl.appendChild(back);
+      }
+    }
 
-    if (endSig === this.lastEndSig) {
+    const elapsedFloor = Math.floor(snapshot.elapsedSec);
+    const bestTimeSec = snapshot.records.bestTimeSec;
+    if (
+      snapshot.levelId === this.lastEndLevelId &&
+      snapshot.levelBannerTitle === this.lastEndBannerTitle &&
+      snapshot.victoryTitle === this.lastEndVictoryTitle &&
+      snapshot.mode === this.lastEndMode &&
+      snapshot.lastRank === this.lastEndRank &&
+      snapshot.score === this.lastEndScore &&
+      snapshot.lastRunWasNewRecord === this.lastEndNewRecord &&
+      snapshot.koCount === this.lastEndKoCount &&
+      snapshot.totalPatrons === this.lastEndTotalPatrons &&
+      elapsedFloor === this.lastEndElapsedFloor &&
+      snapshot.maxCombo === this.lastEndMaxCombo &&
+      snapshot.parryCount === this.lastEndParryCount &&
+      snapshot.weaponKoCount === this.lastEndWeaponKoCount &&
+      snapshot.bloodSplatterCount === this.lastEndBloodSplatterCount &&
+      bestTimeSec === this.lastEndBestTimeSec
+    ) {
       return;
     }
-    this.lastEndSig = endSig;
+    this.lastEndLevelId = snapshot.levelId;
+    this.lastEndBannerTitle = snapshot.levelBannerTitle;
+    this.lastEndVictoryTitle = snapshot.victoryTitle;
+    this.lastEndMode = snapshot.mode;
+    this.lastEndRank = snapshot.lastRank;
+    this.lastEndScore = snapshot.score;
+    this.lastEndNewRecord = snapshot.lastRunWasNewRecord;
+    this.lastEndKoCount = snapshot.koCount;
+    this.lastEndTotalPatrons = snapshot.totalPatrons;
+    this.lastEndElapsedFloor = elapsedFloor;
+    this.lastEndMaxCombo = snapshot.maxCombo;
+    this.lastEndParryCount = snapshot.parryCount;
+    this.lastEndWeaponKoCount = snapshot.weaponKoCount;
+    this.lastEndBloodSplatterCount = snapshot.bloodSplatterCount;
+    this.lastEndBestTimeSec = bestTimeSec;
+    const bestTimeStr = bestTimeSec > 0 ? formatBarClock(bestTimeSec) : "--:--";
 
     if (this.endEyebrowEl) {
       this.endEyebrowEl.textContent = isVictory
@@ -2545,7 +3686,7 @@ export class BarHud {
       this.clockEl.textContent = formatBarClock(clockSeconds);
     }
 
-    // 2. Boss Health Bar Banner & Status Badge (clears "ACTIVE!" once Boss is KO'd)
+    // 2. Boss Health Bar Banner & Status Badge (including Phase 2 highlight)
     const boss = snapshot.bossActive && input.boss && input.boss.hp > 0 ? input.boss : null;
     const bossAlive = boss !== null;
 
@@ -2569,6 +3710,7 @@ export class BarHud {
     const bossLabelName = boss ? boss.name : "";
     const bossHp = boss ? boss.hp : -1;
     const bossMaxHp = boss ? boss.maxHp : -1;
+    const bossPhase: BossPhase = boss?.phase ?? 1;
     if (
       this.bossBannerEl &&
       (bossAlive !== this.lastBossVisible ||
@@ -2576,17 +3718,23 @@ export class BarHud {
           (snapshot.levelId !== this.lastBossLevelId ||
             bossLabelName !== this.lastBossName ||
             bossHp !== this.lastBossHp ||
-            bossMaxHp !== this.lastBossMaxHp)))
+            bossMaxHp !== this.lastBossMaxHp ||
+            bossPhase !== this.lastBossPhase)))
     ) {
       this.lastBossVisible = bossAlive;
       this.lastBossLevelId = snapshot.levelId;
       this.lastBossName = bossLabelName;
       this.lastBossHp = bossHp;
       this.lastBossMaxHp = bossMaxHp;
+      this.lastBossPhase = bossPhase;
       this.bossBannerEl.classList.toggle("visible", bossAlive);
+      this.bossBannerEl.classList.toggle("phase-2", bossAlive && bossPhase === 2);
       if (boss && this.bossNameEl && this.bossHpTextEl && this.bossFillEl) {
         const ratio = Math.max(0, Math.min(1, boss.hp / Math.max(1, boss.maxHp)));
-        this.bossNameEl.textContent = `${bossLabelName.toUpperCase()} • SCENARIO BOSS`;
+        this.bossNameEl.textContent =
+          bossPhase === 2
+            ? `${bossLabelName.toUpperCase()} • PHASE 2 ENRAGED`
+            : `${bossLabelName.toUpperCase()} • SCENARIO BOSS`;
         this.bossHpTextEl.textContent = `${String(boss.hp)} / ${String(boss.maxHp)}`;
         this.bossFillEl.style.transform = `scaleX(${String(Math.round(ratio * 100) / 100)})`;
       }
@@ -2636,9 +3784,10 @@ export class BarHud {
       }
     }
 
-    // 4. Center Crosshair & Pickup Prompt
-    const crosshairState =
-      snapshot.isBlocking || snapshot.parryFlashTimer > 0
+    // 4. Center Reactive Crosshair, Charge Ring, Parry Arc, Hit Confirm, Damage Arc & Locator
+    const crosshairState = snapshot.smiteAiming
+      ? "smite"
+      : snapshot.isBlocking || snapshot.parryFlashTimer > 0
         ? "blocking"
         : snapshot.heavyChargeRatio > 0.05
           ? "charging"
@@ -2651,34 +3800,119 @@ export class BarHud {
         crosshairState === "idle" ? "bar-crosshair" : `bar-crosshair ${crosshairState}`;
     }
 
+    const chargePct =
+      snapshot.heavyChargeRatio > 0.03
+        ? Math.max(0, Math.min(100, Math.round(snapshot.heavyChargeRatio * 100)))
+        : 0;
+    if (this.chargeRingEl && chargePct !== this.lastChargePct) {
+      this.lastChargePct = chargePct;
+      this.chargeRingEl.classList.toggle("visible", chargePct > 0);
+      this.chargeRingEl.dataset["chargePct"] = String(chargePct);
+      if (this.chargeRingProgressEl) {
+        const dashOffset = CHARGE_RING_CIRCUMFERENCE * (1 - chargePct / 100);
+        this.chargeRingProgressEl.style.strokeDashoffset = dashOffset.toFixed(2);
+      }
+    }
+
+    const parryArcState =
+      snapshot.parryFlashTimer > 0 ? "parry" : snapshot.isBlocking ? "blocking" : "off";
+    if (this.parryArcEl && parryArcState !== this.lastParryArcState) {
+      this.lastParryArcState = parryArcState;
+      this.parryArcEl.className =
+        parryArcState === "off" ? "bar-parry-arc" : `bar-parry-arc ${parryArcState}`;
+    }
+
+    const hitConfirmSig =
+      snapshot.hitConfirmTimer > 0 ? (snapshot.hitConfirmKo ? "ko" : "hit") : "off";
+    if (this.hitConfirmEl && hitConfirmSig !== this.lastHitConfirmSig) {
+      this.lastHitConfirmSig = hitConfirmSig;
+      this.hitConfirmEl.className =
+        hitConfirmSig === "off"
+          ? "bar-hit-confirm"
+          : hitConfirmSig === "ko"
+            ? "bar-hit-confirm visible ko"
+            : "bar-hit-confirm visible";
+    }
+
+    const damageArcVisible = snapshot.damageFlashTimer > 0;
+    const damageArcDeg = damageArcVisible
+      ? Math.round((snapshot.lastDamageAngle * 180) / Math.PI)
+      : 0;
+    const damageArcOpacity = damageArcVisible
+      ? Math.min(95, Math.max(25, Math.round(snapshot.damageFlashTimer * 240)))
+      : 0;
+    if (
+      this.damageArcEl &&
+      (damageArcVisible !== this.lastDamageArcVisible ||
+        damageArcDeg !== this.lastDamageArcDeg ||
+        damageArcOpacity !== this.lastDamageArcOpacity)
+    ) {
+      this.lastDamageArcVisible = damageArcVisible;
+      this.lastDamageArcDeg = damageArcDeg;
+      this.lastDamageArcOpacity = damageArcOpacity;
+      this.damageArcEl.classList.toggle("visible", damageArcVisible);
+      this.damageArcEl.style.transform = `rotate(${String(damageArcDeg)}deg)`;
+      this.damageArcEl.style.opacity = damageArcVisible ? (damageArcOpacity / 100).toFixed(2) : "0";
+    }
+
+    const locatorVisible = snapshot.nearestEnemyAngle !== null && snapshot.brawlActive;
+    const locatorDeg =
+      snapshot.nearestEnemyAngle !== null
+        ? Math.round((snapshot.nearestEnemyAngle * 180) / Math.PI)
+        : 0;
+    if (
+      this.enemyLocatorEl &&
+      (locatorVisible !== this.lastLocatorVisible ||
+        (locatorVisible && locatorDeg !== this.lastLocatorDeg))
+    ) {
+      this.lastLocatorVisible = locatorVisible;
+      this.lastLocatorDeg = locatorDeg;
+      this.enemyLocatorEl.classList.toggle("visible", locatorVisible);
+      if (locatorVisible) {
+        this.enemyLocatorEl.style.transform = `rotate(${String(locatorDeg)}deg)`;
+      }
+    }
+
+    // Pickup Prompt
     const pickup = snapshot.targetedPickup;
     const pickupId = pickup ? pickup.id : null;
     const pickupMoose = Boolean(pickup?.isMooseMachete);
-    const pickupDurPct =
-      pickup && input.targetedPickupMaxDurability && input.targetedPickupMaxDurability > 0
-        ? Math.max(
-            0,
-            Math.min(
-              100,
-              Math.round(
-                ((input.targetedPickupDurability ?? input.targetedPickupMaxDurability) /
-                  input.targetedPickupMaxDurability) *
+    let pickupDetail = "";
+    if (pickup) {
+      const pSpec = getWeaponSpec(pickup.weaponId);
+      if (pSpec.kind === "firearm") {
+        const ammo = input.targetedPickupAmmo ?? pSpec.maxAmmo ?? 0;
+        const maxAmmo = input.targetedPickupMaxAmmo ?? pSpec.maxAmmo ?? 0;
+        pickupDetail = ammo > 0 ? `${String(ammo)}/${String(maxAmmo)}` : "CLUB";
+      } else {
+        const durPct =
+          input.targetedPickupMaxDurability && input.targetedPickupMaxDurability > 0
+            ? Math.max(
+                0,
+                Math.min(
                   100,
-              ),
-            ),
-          )
-        : 100;
+                  Math.round(
+                    ((input.targetedPickupDurability ?? input.targetedPickupMaxDurability) /
+                      input.targetedPickupMaxDurability) *
+                      100,
+                  ),
+                ),
+              )
+            : 100;
+        pickupDetail = `${String(durPct)}%`;
+      }
+    }
     if (
       doc &&
       this.pickupPromptEl &&
       (pickupId !== this.lastPickupId ||
         (pickup !== null &&
-          (pickupDurPct !== this.lastPickupDurPct ||
+          (pickupDetail !== this.lastPickupDetail ||
             useXboxControls !== this.lastPickupXbox ||
             pickupMoose !== this.lastPickupMoose)))
     ) {
       this.lastPickupId = pickupId;
-      this.lastPickupDurPct = pickupDurPct;
+      this.lastPickupDetail = pickupDetail;
       this.lastPickupXbox = useXboxControls;
       this.lastPickupMoose = pickupMoose;
       this.pickupPromptEl.classList.toggle("visible", pickup !== null);
@@ -2686,7 +3920,7 @@ export class BarHud {
       this.pickupPromptEl.textContent = "";
       if (pickup) {
         const verb = pickup.isMooseMachete ? "PULL" : "GRAB";
-        const label = `${verb} ${pickup.name.toUpperCase()} • ${String(pickupDurPct)}%`;
+        const label = `${verb} ${pickup.name.toUpperCase()} • ${pickupDetail}`;
         if (useXboxControls) {
           appendInlineHintElements(doc, this.pickupPromptEl, [{ glyph: "RB" }, ` ${label}`], {
             sizePx: 20,
@@ -2700,14 +3934,49 @@ export class BarHud {
       }
     }
 
-    // 5. Desktop Pointer-Lock Prompt
-    const showLockPrompt = !input.gamepadConnected && !input.pointerLocked;
+    // Smite Aim Prompt
+    const smiteTenths = snapshot.smiteAiming
+      ? Math.max(0, Math.round(snapshot.smiteAimRemainingSec * 10))
+      : -1;
+    if (
+      doc &&
+      this.smitePromptEl &&
+      (snapshot.smiteAiming !== this.lastSmitePromptActive ||
+        smiteTenths !== this.lastSmitePromptTenths ||
+        useXboxControls !== this.lastSmitePromptXbox)
+    ) {
+      this.lastSmitePromptActive = snapshot.smiteAiming;
+      this.lastSmitePromptTenths = smiteTenths;
+      this.lastSmitePromptXbox = useXboxControls;
+      this.smitePromptEl.classList.toggle("visible", snapshot.smiteAiming);
+      this.smitePromptEl.textContent = "";
+      if (snapshot.smiteAiming) {
+        const secStr = snapshot.smiteAimRemainingSec.toFixed(1);
+        if (useXboxControls) {
+          appendInlineHintElements(
+            doc,
+            this.smitePromptEl,
+            [{ glyph: "RT" }, ` FIRE SMITE (${secStr}s)`],
+            { sizePx: 19 },
+          );
+        } else {
+          this.smitePromptEl.appendChild(createKeycap(doc, "LMB"));
+          const span = doc.createElement("span");
+          span.textContent = `FIRE SMITE (${secStr}s)`;
+          this.smitePromptEl.appendChild(span);
+        }
+      }
+    }
+
+    // 5. Desktop Pointer-Lock Prompt (Top-Center top: 66px)
+    const showLockPrompt =
+      !input.useXboxControls && !input.gamepadConnected && !input.pointerLocked;
     if (this.lockPromptBtn && showLockPrompt !== this.lastLockPromptVisible) {
       this.lastLockPromptVisible = showLockPrompt;
       this.lockPromptBtn.classList.toggle("visible", showLockPrompt);
     }
 
-    // 6. Bottom-Left Health, Stamina & 2-Segment Rage (GPU-composited scaleX fills)
+    // 6. Bottom-Left Health, Stamina, KO Kick Pip & 3-Segment Rage (scaleX fills)
     const hpPct = Math.max(
       0,
       Math.min(100, Math.round((snapshot.playerHp / Math.max(1, snapshot.playerMaxHp)) * 100)),
@@ -2736,6 +4005,19 @@ export class BarHud {
       this.staminaFillEl.style.transform = `scaleX(${String(staminaPct / 100)})`;
     }
 
+    const kickPipPct = Math.max(0, Math.min(100, Math.round(snapshot.koKickReadyRatio * 100)));
+    const kickPipReady = kickPipPct >= 100;
+    if (
+      this.kickPipEl &&
+      this.kickPipFillEl &&
+      (kickPipPct !== this.lastKickPipPct || kickPipReady !== this.lastKickPipReady)
+    ) {
+      this.lastKickPipPct = kickPipPct;
+      this.lastKickPipReady = kickPipReady;
+      this.kickPipEl.classList.toggle("ready", kickPipReady);
+      this.kickPipFillEl.style.transform = `scaleX(${String(kickPipPct / 100)})`;
+    }
+
     const seg1Pct = snapshot.berserkActive
       ? Math.max(
           0,
@@ -2748,56 +4030,134 @@ export class BarHud {
           0,
           Math.min(100, Math.round(((snapshot.playerRage - RAGE_BAR_SIZE) / RAGE_BAR_SIZE) * 100)),
         );
-    const shockwaveReady = !snapshot.berserkActive && snapshot.playerRage >= SHOCKWAVE_RAGE_COST;
-    const berserkReady = !snapshot.berserkActive && snapshot.playerRage >= BERSERK_RAGE_COST;
+    const seg3Pct = snapshot.berserkActive
+      ? seg1Pct
+      : Math.max(
+          0,
+          Math.min(
+            100,
+            Math.round(((snapshot.playerRage - RAGE_BAR_SIZE * 2) / RAGE_BAR_SIZE) * 100),
+          ),
+        );
+    const shockwaveReady =
+      !snapshot.berserkActive &&
+      !snapshot.smiteAiming &&
+      snapshot.playerRage >= SHOCKWAVE_RAGE_COST;
+    const berserkReady =
+      !snapshot.berserkActive && !snapshot.smiteAiming && snapshot.playerRage >= BERSERK_RAGE_COST;
+    const smiteReady =
+      !snapshot.berserkActive && !snapshot.smiteAiming && snapshot.playerRage >= SMITE_RAGE_COST;
     const berserkTenths = snapshot.berserkActive
       ? Math.round(snapshot.berserkRemainingSec * 10)
       : -1;
 
+    if (this.rageFill1El && seg1Pct !== this.lastRageSeg1Pct) {
+      this.lastRageSeg1Pct = seg1Pct;
+      this.rageFill1El.style.transform = `scaleX(${String(seg1Pct / 100)})`;
+    }
+    if (this.rageFill2El && seg2Pct !== this.lastRageSeg2Pct) {
+      this.lastRageSeg2Pct = seg2Pct;
+      this.rageFill2El.style.transform = `scaleX(${String(seg2Pct / 100)})`;
+    }
+    if (this.rageFill3El && seg3Pct !== this.lastRageSeg3Pct) {
+      this.lastRageSeg3Pct = seg3Pct;
+      this.rageFill3El.style.transform = `scaleX(${String(seg3Pct / 100)})`;
+    }
+
+    const seg1Lit = shockwaveReady || snapshot.berserkActive;
     if (
-      doc &&
-      this.rageStatusEl &&
       this.rageTrack1El &&
       this.rageFill1El &&
       this.rageLbl1El &&
-      this.rageTrack2El &&
-      this.rageFill2El &&
-      this.rageLbl2El &&
-      (seg1Pct !== this.lastRageSeg1Pct ||
-        seg2Pct !== this.lastRageSeg2Pct ||
-        snapshot.playerRage !== this.lastRageValue ||
-        shockwaveReady !== this.lastRageShockwaveReady ||
-        berserkReady !== this.lastRageBerserkReady ||
-        snapshot.berserkActive !== this.lastRageBerserkActive ||
-        berserkTenths !== this.lastRageBerserkTenths ||
-        useXboxControls !== this.lastRageXbox)
+      seg1Lit !== this.lastRageSeg1Lit
     ) {
-      this.lastRageSeg1Pct = seg1Pct;
-      this.lastRageSeg2Pct = seg2Pct;
-      this.lastRageValue = snapshot.playerRage;
-      this.lastRageShockwaveReady = shockwaveReady;
-      this.lastRageBerserkReady = berserkReady;
-      this.lastRageBerserkActive = snapshot.berserkActive;
-      this.lastRageBerserkTenths = berserkTenths;
-      this.lastRageXbox = useXboxControls;
-
-      this.rageFill1El.style.transform = `scaleX(${String(seg1Pct / 100)})`;
-      this.rageFill2El.style.transform = `scaleX(${String(seg2Pct / 100)})`;
-
-      const seg1Lit = shockwaveReady || snapshot.berserkActive;
-      const seg2Lit = berserkReady || snapshot.berserkActive;
+      this.lastRageSeg1Lit = seg1Lit;
       this.rageTrack1El.classList.toggle("ready", seg1Lit);
       this.rageFill1El.classList.toggle("ready", seg1Lit);
       this.rageLbl1El.classList.toggle("ready", seg1Lit);
+    }
+
+    const seg2Lit = berserkReady || snapshot.berserkActive;
+    if (
+      this.rageTrack2El &&
+      this.rageFill2El &&
+      this.rageLbl2El &&
+      seg2Lit !== this.lastRageSeg2Lit
+    ) {
+      this.lastRageSeg2Lit = seg2Lit;
       this.rageTrack2El.classList.toggle("ready", seg2Lit);
       this.rageFill2El.classList.toggle("ready", seg2Lit);
       this.rageLbl2El.classList.toggle("ready", seg2Lit);
+    }
+
+    const seg3Lit = smiteReady || snapshot.smiteAiming;
+    if (
+      this.rageTrack3El &&
+      this.rageFill3El &&
+      this.rageLbl3El &&
+      seg3Lit !== this.lastRageSeg3Lit
+    ) {
+      this.lastRageSeg3Lit = seg3Lit;
+      this.rageTrack3El.classList.toggle("smite-ready", seg3Lit);
+      this.rageFill3El.classList.toggle("smite-ready", seg3Lit);
+      this.rageLbl3El.classList.toggle("smite-ready", seg3Lit);
+    }
+
+    const rageStatusTier: RageStatusTier = snapshot.smiteAiming
+      ? "smite-aiming"
+      : snapshot.berserkActive
+        ? "berserk-active"
+        : smiteReady
+          ? "smite-ready"
+          : berserkReady
+            ? "berserk-ready"
+            : shockwaveReady
+              ? "shockwave-ready"
+              : "building";
+    const rageStatusValue =
+      rageStatusTier === "smite-aiming"
+        ? smiteTenths
+        : rageStatusTier === "berserk-active"
+          ? berserkTenths
+          : rageStatusTier === "building"
+            ? snapshot.playerRage
+            : -1;
+    const isReadyHintTier =
+      rageStatusTier === "smite-ready" ||
+      rageStatusTier === "berserk-ready" ||
+      rageStatusTier === "shockwave-ready";
+
+    if (
+      doc &&
+      this.rageStatusEl &&
+      (rageStatusTier !== this.lastRageStatusTier ||
+        rageStatusValue !== this.lastRageStatusValue ||
+        (isReadyHintTier && useXboxControls !== this.lastRageXbox))
+    ) {
+      this.lastRageStatusTier = rageStatusTier;
+      this.lastRageStatusValue = rageStatusValue;
+      this.lastRageXbox = useXboxControls;
 
       this.rageStatusEl.textContent = "";
-      if (snapshot.berserkActive) {
+      if (rageStatusTier === "smite-aiming") {
+        this.rageStatusEl.className = "bar-rage-status smite";
+        this.rageStatusEl.textContent = `SMITE ${snapshot.smiteAimRemainingSec.toFixed(1)}s`;
+      } else if (rageStatusTier === "berserk-active") {
         this.rageStatusEl.className = "bar-rage-status active";
         this.rageStatusEl.textContent = `BERSERK ${snapshot.berserkRemainingSec.toFixed(1)}s`;
-      } else if (berserkReady) {
+      } else if (rageStatusTier === "smite-ready") {
+        this.rageStatusEl.className = "bar-rage-status smite";
+        if (useXboxControls) {
+          appendInlineHintElements(doc, this.rageStatusEl, [{ glyph: "X" }, " SMITE READY"], {
+            sizePx: 18,
+          });
+        } else {
+          this.rageStatusEl.appendChild(createKeycap(doc, "R", true));
+          const span = doc.createElement("span");
+          span.textContent = "SMITE READY";
+          this.rageStatusEl.appendChild(span);
+        }
+      } else if (rageStatusTier === "berserk-ready") {
         this.rageStatusEl.className = "bar-rage-status berserk";
         if (useXboxControls) {
           appendInlineHintElements(doc, this.rageStatusEl, [{ glyph: "X" }, " BERSERK READY"], {
@@ -2809,7 +4169,7 @@ export class BarHud {
           span.textContent = "BERSERK READY";
           this.rageStatusEl.appendChild(span);
         }
-      } else if (shockwaveReady) {
+      } else if (rageStatusTier === "shockwave-ready") {
         this.rageStatusEl.className = "bar-rage-status shockwave";
         if (useXboxControls) {
           appendInlineHintElements(doc, this.rageStatusEl, [{ glyph: "X" }, " SHOCKWAVE READY"], {
@@ -2823,11 +4183,11 @@ export class BarHud {
         }
       } else {
         this.rageStatusEl.className = "bar-rage-status";
-        this.rageStatusEl.textContent = `${String(snapshot.playerRage)}% RAGE`;
+        this.rageStatusEl.textContent = `${String(snapshot.playerRage)} / ${String(PLAYER_MAX_RAGE)} RAGE`;
       }
     }
 
-    // 7. Bottom-Right Equipped Weapon Card & Compact Hints (shows BERSERK FISTS during Berserk)
+    // 7. Bottom-Right Equipped Weapon Card (Firearm Ammo / Empty Club / Melee Durability)
     if (
       this.weaponKindEl &&
       this.weaponNameEl &&
@@ -2836,48 +4196,71 @@ export class BarHud {
       (snapshot.berserkActive !== this.lastWeaponBerserk ||
         snapshot.equippedWeapon !== this.lastWeaponId ||
         snapshot.weaponDurability !== this.lastWeaponDurability ||
-        snapshot.weaponMaxDurability !== this.lastWeaponMaxDurability)
+        snapshot.weaponMaxDurability !== this.lastWeaponMaxDurability ||
+        snapshot.weaponAmmo !== this.lastWeaponAmmo ||
+        snapshot.weaponMaxAmmo !== this.lastWeaponMaxAmmo)
     ) {
       this.lastWeaponBerserk = snapshot.berserkActive;
       this.lastWeaponId = snapshot.equippedWeapon;
       this.lastWeaponDurability = snapshot.weaponDurability;
       this.lastWeaponMaxDurability = snapshot.weaponMaxDurability;
+      this.lastWeaponAmmo = snapshot.weaponAmmo;
+      this.lastWeaponMaxAmmo = snapshot.weaponMaxAmmo;
 
       if (snapshot.berserkActive) {
         this.weaponKindEl.textContent = "RAGE";
         this.weaponKindEl.className = "bar-weapon-kind sharp";
         this.weaponNameEl.textContent = "BERSERK FISTS";
+        this.weaponDurFillEl.className = "bar-weapon-dur-fill";
         this.weaponDurFillEl.style.transform = "scaleX(1)";
         this.weaponDurTextEl.textContent = "∞";
       } else {
         const weaponSpec = getWeaponSpec(snapshot.equippedWeapon);
-        const isFists = snapshot.equippedWeapon === "fists" || snapshot.weaponMaxDurability <= 0;
-        const weaponDurPct = isFists
-          ? 100
-          : Math.max(
-              0,
-              Math.min(
-                100,
-                Math.round(
-                  (snapshot.weaponDurability / Math.max(1, snapshot.weaponMaxDurability)) * 100,
+        if (weaponSpec.kind === "firearm") {
+          const maxAmmo = Math.max(1, snapshot.weaponMaxAmmo || (weaponSpec.maxAmmo ?? 1));
+          const hasAmmo = snapshot.weaponAmmo > 0;
+          this.weaponKindEl.textContent = hasAmmo ? WEAPON_KIND_LABELS.firearm : "CLUB";
+          this.weaponKindEl.className = hasAmmo ? "bar-weapon-kind firearm" : "bar-weapon-kind";
+          this.weaponNameEl.textContent = weaponSpec.name.toUpperCase();
+          this.weaponDurFillEl.className = hasAmmo
+            ? "bar-weapon-dur-fill firearm"
+            : "bar-weapon-dur-fill";
+          const fillRatio = hasAmmo ? Math.max(0, Math.min(1, snapshot.weaponAmmo / maxAmmo)) : 1;
+          this.weaponDurFillEl.style.transform = `scaleX(${String(Math.round(fillRatio * 100) / 100)})`;
+          this.weaponDurTextEl.textContent = hasAmmo
+            ? `${String(snapshot.weaponAmmo)} / ${String(maxAmmo)}`
+            : "CLUB";
+        } else {
+          const isFists = snapshot.equippedWeapon === "fists" || snapshot.weaponMaxDurability <= 0;
+          const weaponDurPct = isFists
+            ? 100
+            : Math.max(
+                0,
+                Math.min(
+                  100,
+                  Math.round(
+                    (snapshot.weaponDurability / Math.max(1, snapshot.weaponMaxDurability)) * 100,
+                  ),
                 ),
-              ),
-            );
-        this.weaponKindEl.textContent = WEAPON_KIND_LABELS[weaponSpec.kind];
-        this.weaponKindEl.className = weaponSpec.sharp
-          ? "bar-weapon-kind sharp"
-          : "bar-weapon-kind";
-        this.weaponNameEl.textContent = weaponSpec.name.toUpperCase();
-        this.weaponDurFillEl.style.transform = `scaleX(${String(weaponDurPct / 100)})`;
-        this.weaponDurTextEl.textContent = isFists
-          ? "∞"
-          : `${String(snapshot.weaponDurability)} / ${String(snapshot.weaponMaxDurability)}`;
+              );
+          this.weaponKindEl.textContent = WEAPON_KIND_LABELS[weaponSpec.kind];
+          this.weaponKindEl.className = weaponSpec.sharp
+            ? "bar-weapon-kind sharp"
+            : "bar-weapon-kind";
+          this.weaponNameEl.textContent = weaponSpec.name.toUpperCase();
+          this.weaponDurFillEl.className = "bar-weapon-dur-fill";
+          this.weaponDurFillEl.style.transform = `scaleX(${String(weaponDurPct / 100)})`;
+          this.weaponDurTextEl.textContent = isFists
+            ? "∞"
+            : `${String(snapshot.weaponDurability)} / ${String(snapshot.weaponMaxDurability)}`;
+        }
       }
     }
 
     const hintsModeKey = useXboxControls ? "xbox" : "keyboard-mouse";
     if (doc && this.actionHintsEl && hintsModeKey !== this.lastActionHintsMode) {
       this.lastActionHintsMode = hintsModeKey;
+      this.actionHintsEl.dataset["inputMode"] = hintsModeKey;
       this.actionHintsEl.textContent = "";
       const entries: readonly {
         readonly glyph: "RT" | "LT" | "LB" | "Y";
@@ -2894,7 +4277,7 @@ export class BarHud {
         item.className = "bar-hint-item";
         if (useXboxControls) {
           appendInlineHintElements(doc, item, [{ glyph: entry.glyph }, ` ${entry.label}`], {
-            sizePx: 17,
+            sizePx: 18,
           });
         } else {
           item.appendChild(createKeycap(doc, entry.key, true));
@@ -2906,12 +4289,15 @@ export class BarHud {
       }
     }
 
-    // 8. Screen-Edge Vignette (damage flash, low HP, Berserk tint, parry flash)
+    // 8. Screen-Edge Vignette (damage flash, Smite aim, low HP, Berserk tint, parry flash)
     let vignetteShadow: string | null = null;
     let vignetteOpacity = 0;
     if (snapshot.damageFlashTimer > 0) {
       vignetteShadow = VIGNETTE_HIT;
       vignetteOpacity = Math.min(0.9, 0.35 + snapshot.damageFlashTimer * 1.6);
+    } else if (snapshot.smiteAiming) {
+      vignetteShadow = VIGNETTE_SMITE;
+      vignetteOpacity = 0.72;
     } else if (snapshot.berserkActive) {
       vignetteShadow = VIGNETTE_BERSERK;
       vignetteOpacity = 0.72;

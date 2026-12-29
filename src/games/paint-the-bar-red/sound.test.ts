@@ -1,88 +1,148 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AudioBufferDecoder } from "../../shared/soundAssets.ts";
+import { AUDIO_ASSET_LIST } from "./assets/audio.generated.ts";
 import type { SimEvent } from "./simulation.ts";
 import { BarSoundEngine } from "./sound.ts";
 
+interface MockParam {
+  value: number;
+  cancelScheduledValues: ReturnType<typeof vi.fn>;
+  setValueAtTime: ReturnType<typeof vi.fn>;
+  linearRampToValueAtTime: ReturnType<typeof vi.fn>;
+  exponentialRampToValueAtTime: ReturnType<typeof vi.fn>;
+}
+
 interface MockOscillator {
   type: OscillatorType;
-  frequency: {
-    setValueAtTime: ReturnType<typeof vi.fn>;
-    exponentialRampToValueAtTime: ReturnType<typeof vi.fn>;
-    linearRampToValueAtTime: ReturnType<typeof vi.fn>;
-  };
+  frequency: MockParam;
   connect: ReturnType<typeof vi.fn>;
   disconnect: ReturnType<typeof vi.fn>;
   start: ReturnType<typeof vi.fn>;
   stop: ReturnType<typeof vi.fn>;
-  onended: (() => void) | null;
+  onended: ((ev: Event) => void) | null;
 }
 
 interface MockGain {
-  gain: {
-    value: number;
-    cancelScheduledValues: ReturnType<typeof vi.fn>;
-    setValueAtTime: ReturnType<typeof vi.fn>;
-    linearRampToValueAtTime: ReturnType<typeof vi.fn>;
-    exponentialRampToValueAtTime: ReturnType<typeof vi.fn>;
-  };
+  gain: MockParam;
+  connect: ReturnType<typeof vi.fn>;
+  disconnect: ReturnType<typeof vi.fn>;
+}
+
+interface MockPanner {
+  pan: MockParam;
   connect: ReturnType<typeof vi.fn>;
   disconnect: ReturnType<typeof vi.fn>;
 }
 
 interface MockBufferSource {
   buffer: AudioBuffer | null;
+  loop: boolean;
+  playbackRate: MockParam;
+  detune: MockParam;
   connect: ReturnType<typeof vi.fn>;
   disconnect: ReturnType<typeof vi.fn>;
   start: ReturnType<typeof vi.fn>;
   stop: ReturnType<typeof vi.fn>;
-  onended: (() => void) | null;
+  onended: ((ev: Event) => void) | null;
+}
+
+function makeParam(initial = 0): MockParam {
+  const param: MockParam = {
+    value: initial,
+    cancelScheduledValues: vi.fn(),
+    setValueAtTime: vi.fn((val: number) => {
+      param.value = val;
+    }),
+    linearRampToValueAtTime: vi.fn((val: number) => {
+      param.value = val;
+    }),
+    exponentialRampToValueAtTime: vi.fn((val: number) => {
+      param.value = val;
+    }),
+  };
+  return param;
 }
 
 function createFakeAudioContext(state: AudioContextState = "running") {
   const oscillators: MockOscillator[] = [];
   const gains: MockGain[] = [];
+  const panners: MockPanner[] = [];
   const bufferSources: MockBufferSource[] = [];
+  const biquadFilters: {
+    type: string;
+    Q: MockParam;
+    frequency: MockParam;
+    connect: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
+  }[] = [];
   const close = vi.fn().mockResolvedValue(undefined);
   const resume = vi.fn().mockResolvedValue(undefined);
   const destination = {} as AudioDestinationNode;
 
   const ctx = {
     state,
-    currentTime: 1.0,
+    currentTime: 2.0,
     sampleRate: 44100,
     destination,
     close,
     resume,
     createGain: () => {
       const node: MockGain = {
-        gain: {
-          value: 0.64,
-          cancelScheduledValues: vi.fn(),
-          setValueAtTime: vi.fn(),
-          linearRampToValueAtTime: vi.fn(),
-          exponentialRampToValueAtTime: vi.fn(),
-        },
+        gain: makeParam(1),
         connect: vi.fn(),
         disconnect: vi.fn(),
       };
       gains.push(node);
       return node;
     },
-    createBiquadFilter: () => ({
-      type: "lowpass",
-      Q: { setValueAtTime: vi.fn() },
-      frequency: {
-        setValueAtTime: vi.fn(),
-        exponentialRampToValueAtTime: vi.fn(),
-      },
+    createStereoPanner: () => {
+      const node: MockPanner = {
+        pan: makeParam(0),
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      panners.push(node);
+      return node;
+    },
+    createDynamicsCompressor: () => ({
+      threshold: makeParam(-6),
+      knee: makeParam(12),
+      ratio: makeParam(6),
+      attack: makeParam(0.01),
+      release: makeParam(0.15),
       connect: vi.fn(),
       disconnect: vi.fn(),
     }),
-    createBuffer: (_ch: number, len: number) => ({
-      getChannelData: () => new Float32Array(len),
+    createConvolver: () => ({
+      buffer: null as AudioBuffer | null,
+      connect: vi.fn(),
+      disconnect: vi.fn(),
     }),
+    createBiquadFilter: () => {
+      const filter = {
+        type: "lowpass",
+        Q: makeParam(0.707),
+        frequency: makeParam(20000),
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      biquadFilters.push(filter);
+      return filter;
+    },
+    createBuffer: (ch: number, len: number, sr = 44100) =>
+      ({
+        numberOfChannels: ch,
+        length: len,
+        sampleRate: sr,
+        duration: len / sr,
+        getChannelData: () => new Float32Array(len),
+      }) as unknown as AudioBuffer,
     createBufferSource: () => {
       const src: MockBufferSource = {
         buffer: null,
+        loop: false,
+        playbackRate: makeParam(1),
+        detune: makeParam(0),
         connect: vi.fn(),
         disconnect: vi.fn(),
         start: vi.fn(),
@@ -95,11 +155,7 @@ function createFakeAudioContext(state: AudioContextState = "running") {
     createOscillator: () => {
       const osc: MockOscillator = {
         type: "sine",
-        frequency: {
-          setValueAtTime: vi.fn(),
-          exponentialRampToValueAtTime: vi.fn(),
-          linearRampToValueAtTime: vi.fn(),
-        },
+        frequency: makeParam(440),
         connect: vi.fn(),
         disconnect: vi.fn(),
         start: vi.fn(),
@@ -111,7 +167,30 @@ function createFakeAudioContext(state: AudioContextState = "running") {
     },
   } as unknown as AudioContext;
 
-  return { ctx, oscillators, gains, bufferSources, close, resume };
+  return { ctx, oscillators, gains, panners, bufferSources, biquadFilters, close, resume };
+}
+
+function createFakeBuffer(tag: string): AudioBuffer {
+  return {
+    duration: 0.45,
+    length: 19845,
+    sampleRate: 44100,
+    numberOfChannels: 1,
+    getChannelData: () => new Float32Array(16),
+    __tag: tag,
+  } as unknown as AudioBuffer;
+}
+
+function createTrackingLoader(): {
+  readonly loader: AudioBufferDecoder;
+  readonly requestedUrls: string[];
+} {
+  const requestedUrls: string[] = [];
+  const loader: AudioBufferDecoder = (url) => {
+    requestedUrls.push(url);
+    return Promise.resolve(createFakeBuffer(url));
+  };
+  return { loader, requestedUrls };
 }
 
 afterEach(() => {
@@ -120,9 +199,25 @@ afterEach(() => {
 });
 
 describe("BarSoundEngine", () => {
-  it("dispatches all SimEvents and wires disconnectOnEnded without closing shared AudioContext", () => {
+  it("preloads priority clips first via SoundBank and dispatches every SimEvent without sawtooth/square oscillators", async () => {
     const fake = createFakeAudioContext("running");
-    const engine = new BarSoundEngine(() => fake.ctx);
+    const { loader, requestedUrls } = createTrackingLoader();
+    const engine = new BarSoundEngine({
+      getSharedContext: () => fake.ctx,
+      loader,
+    });
+
+    const loaded = await engine.preload();
+    // 75 shared SFX/loop clips + 4 active Roadhouse scenario music/ambience clips (never all 85)
+    expect(loaded).toBe(79);
+    expect(loaded).toBeLessThan(AUDIO_ASSET_LIST.length);
+    expect(
+      requestedUrls.some((url) => url.includes("music-disco") || url.includes("music-prison")),
+    ).toBe(false);
+
+    // First decoded clip must come from priorityIds (e.g., ui-focus)
+    const firstUrl = requestedUrls[0] ?? "";
+    expect(firstUrl).toContain("ui-focus");
 
     const events: SimEvent[] = [
       { type: "swing", weaponId: "fists", heavy: false, comboStep: 0 },
@@ -132,15 +227,16 @@ describe("BarSoundEngine", () => {
         type: "hit",
         targetId: "p1",
         zone: "head",
-        x: 0,
-        y: 1,
-        z: 0,
+        x: 1,
+        y: 1.5,
+        z: 2,
         dirX: 0,
         dirZ: 1,
         damage: 14,
         sharp: false,
         heavy: false,
         ko: false,
+        headshot: true,
         byPlayer: true,
         weaponId: "fists",
       },
@@ -148,15 +244,16 @@ describe("BarSoundEngine", () => {
         type: "hit",
         targetId: "p2",
         zone: "torso",
-        x: 0,
-        y: 1,
-        z: 0,
+        x: -1,
+        y: 1.2,
+        z: 2,
         dirX: 0,
         dirZ: 1,
         damage: 42,
         sharp: true,
         heavy: true,
         ko: false,
+        headshot: false,
         byPlayer: true,
         weaponId: "machete",
       },
@@ -164,15 +261,16 @@ describe("BarSoundEngine", () => {
         type: "hit",
         targetId: "p3",
         zone: "head",
-        x: 0,
-        y: 1,
-        z: 0,
+        x: 2,
+        y: 1.4,
+        z: 3,
         dirX: 0,
         dirZ: 1,
         damage: 24,
         sharp: false,
         heavy: false,
         ko: false,
+        headshot: false,
         byPlayer: false,
         weaponId: "beer-bottle",
       },
@@ -182,34 +280,136 @@ describe("BarSoundEngine", () => {
         zone: "torso",
         x: 0,
         y: 1,
-        z: 0,
+        z: 2,
         dirX: 0,
         dirZ: 1,
         damage: 32,
         sharp: false,
         heavy: true,
         ko: true,
+        headshot: false,
         byPlayer: true,
         weaponId: "wooden-chair",
       },
-      { type: "kick", x: 0, y: 1, z: 0, dirX: 0, dirZ: 1 },
-      { type: "parry", attackerId: "p1", x: 0, y: 1, z: 0 },
-      { type: "playerHurt", damage: 5, blocked: true, fromX: 0, fromZ: 1 },
-      { type: "playerHurt", damage: 12, blocked: false, fromX: 0, fromZ: 1 },
+      {
+        type: "hit",
+        targetId: "p5",
+        zone: "torso",
+        x: 0,
+        y: 1,
+        z: 2,
+        dirX: 0,
+        dirZ: 1,
+        damage: 28,
+        sharp: false,
+        heavy: false,
+        ko: false,
+        headshot: false,
+        byPlayer: true,
+        weaponId: "cafeteria-tray",
+      },
+      {
+        type: "hit",
+        targetId: "p6",
+        zone: "torso",
+        x: 0,
+        y: 1,
+        z: 2,
+        dirX: 0,
+        dirZ: 1,
+        damage: 38,
+        sharp: false,
+        heavy: true,
+        ko: false,
+        headshot: false,
+        byPlayer: true,
+        weaponId: "dumbbell",
+      },
+      {
+        type: "dismember",
+        targetId: "p2",
+        limb: "head",
+        x: 2,
+        y: 1.5,
+        z: 3,
+        dirX: 0,
+        dirZ: 1,
+        skinHex: "#e0b090",
+        shirtHex: "#333333",
+        hairHex: "#222222",
+      },
+      {
+        type: "gunshot",
+        weaponId: "shotgun",
+        x: 0,
+        y: 1.4,
+        z: 1,
+        dirX: 0,
+        dirY: 0,
+        dirZ: 1,
+        byPlayer: true,
+      },
+      {
+        type: "gunshot",
+        weaponId: "pistol",
+        x: 5,
+        y: 2.0,
+        z: 6,
+        dirX: -1,
+        dirY: 0,
+        dirZ: 0,
+        byPlayer: false,
+      },
+      { type: "gunEmptyClick", weaponId: "shotgun" },
+      {
+        type: "worldImpact",
+        x: 1,
+        y: 1,
+        z: 2,
+        material: "glass",
+        weaponId: "baseball-bat",
+      },
+      {
+        type: "propBreak",
+        propId: "chair-1",
+        kind: "wooden-chair",
+        material: "wood",
+        x: -2,
+        y: 0.8,
+        z: 3,
+      },
+      { type: "kick", x: 0, y: 1, z: 1.5, dirX: 0, dirZ: 1, isKoKick: true },
+      { type: "parry", attackerId: "p1", x: 0, y: 1.2, z: 1.5 },
+      { type: "guardBreak", x: 1, y: 1.2, z: 2 },
+      { type: "playerHurt", damage: 5, blocked: true, fromX: -2, fromZ: 1 },
+      { type: "playerHurt", damage: 12, blocked: false, fromX: 2, fromZ: 1 },
       { type: "weaponPickup", weaponId: "beer-bottle", fromMooseHead: false },
       { type: "weaponPickup", weaponId: "machete", fromMooseHead: true },
-      { type: "weaponThrow", weaponId: "bar-stool", x: 0, y: 1, z: 0 },
-      { type: "weaponThrow", weaponId: "beer-bottle", x: 0, y: 1, z: 0 },
-      { type: "weaponBreak", weaponId: "beer-bottle", material: "glass", x: 0, y: 1, z: 0 },
-      { type: "weaponBreak", weaponId: "wooden-chair", material: "wood", x: 0, y: 1, z: 0 },
-      { type: "weaponBreak", weaponId: "machete", material: "none", x: 0, y: 1, z: 0 },
-      { type: "enemyKo", targetId: "p1", archetype: "biker", x: 0, y: 0, z: 0, byPlayer: true },
-      { type: "enemyKo", targetId: "boss", archetype: "boss", x: 0, y: 0, z: 0, byPlayer: true },
+      { type: "weaponThrow", weaponId: "bar-stool", x: 0, y: 1.4, z: 1 },
+      { type: "weaponBreak", weaponId: "beer-bottle", material: "glass", x: 0, y: 1, z: 2 },
+      { type: "weaponBreak", weaponId: "wooden-chair", material: "wood", x: 0, y: 1, z: 2 },
+      { type: "weaponBreak", weaponId: "katana", material: "metal", x: 0, y: 1, z: 2 },
+      {
+        type: "enemyKo",
+        targetId: "p1",
+        archetype: "biker",
+        x: 1,
+        y: 0,
+        z: 2,
+        byPlayer: true,
+        decapitated: true,
+      },
+      { type: "enemyKo", targetId: "boss", archetype: "boss", x: 0, y: 0, z: 4, byPlayer: true },
       { type: "shockwave", x: 0, y: 1, z: 0, radius: 4.8 },
       { type: "berserkStart" },
       { type: "berserkEnd" },
+      { type: "smiteAimStart" },
+      { type: "smiteStrike", x: 0, y: 1, z: 5, radius: 2.6 },
+      { type: "footstep", landing: false },
+      { type: "footstep", landing: true },
       { type: "brawlStarted" },
       { type: "bossEntered", bossId: "boss", x: 0, y: 0, z: 12 },
+      { type: "bossPhaseChange", bossId: "boss", phase: 2, x: 0, y: 0, z: 10 },
       { type: "victory", score: 4500, rank: "S" },
       { type: "defeat" },
       { type: "uiMove" },
@@ -241,62 +441,137 @@ describe("BarSoundEngine", () => {
 
     engine.handleEvents(events);
 
-    expect(fake.oscillators.length).toBeGreaterThanOrEqual(30);
-    expect(fake.bufferSources.length).toBeGreaterThanOrEqual(12);
+    // Every single sound played from decoded SoundBank buffers — ZERO oscillators created!
+    expect(fake.bufferSources.length).toBeGreaterThanOrEqual(35);
+    expect(fake.oscillators).toHaveLength(0);
 
-    // Verify disconnectOnEnded disconnects transient nodes
-    const firstOsc = fake.oscillators[0];
-    firstOsc?.onended?.();
-    expect(firstOsc?.disconnect).toHaveBeenCalled();
-
-    const firstNoise = fake.bufferSources[0];
-    firstNoise?.onended?.();
-    expect(firstNoise?.disconnect).toHaveBeenCalled();
+    // Verify disconnectOnEnded disconnects transient SoundBank buffer sources
+    const firstSrc = fake.bufferSources[0];
+    firstSrc?.onended?.(new Event("ended"));
+    expect(firstSrc?.disconnect).toHaveBeenCalled();
 
     engine.dispose();
-    // Master gain must be disconnected, but shared AudioContext MUST NEVER be closed
-    expect(fake.gains[0]?.disconnect).toHaveBeenCalled();
+    // Shared AudioContext MUST NEVER be closed on dispose
     expect(fake.close).not.toHaveBeenCalled();
   });
 
-  it("transitions dynamic roadhouse music loop from calm to brawl and respects off state", () => {
-    vi.useFakeTimers();
+  it("applies 3D spatial stereo panning and distance attenuation relative to listener pose", async () => {
     const fake = createFakeAudioContext("running");
-    const engine = new BarSoundEngine(() => fake.ctx);
+    const { loader } = createTrackingLoader();
+    const engine = new BarSoundEngine({
+      getSharedContext: () => fake.ctx,
+      loader,
+    });
+    await engine.preload();
+
+    // Listener at origin facing +Z (yaw = 0 -> +X is right, -X is left)
+    engine.setListenerPose(0, 1.6, 0, 0);
+
+    // Event far to the right (+X = 8)
+    engine.handleEvent({
+      type: "propBreak",
+      propId: "p-right",
+      kind: "wooden-chair",
+      material: "wood",
+      x: 8,
+      y: 1.0,
+      z: 0,
+    });
+    const rightPan = fake.panners[fake.panners.length - 1]?.pan.value ?? 0;
+    expect(rightPan).toBeGreaterThan(0.7);
+
+    // Event far to the left (-X = -8)
+    (fake.ctx as { currentTime: number }).currentTime += 0.5;
+    engine.handleEvent({
+      type: "propBreak",
+      propId: "p-left",
+      kind: "wooden-chair",
+      material: "wood",
+      x: -8,
+      y: 1.0,
+      z: 0,
+    });
+    const leftPan = fake.panners[fake.panners.length - 1]?.pan.value ?? 0;
+    expect(leftPan).toBeLessThan(-0.7);
+
+    // Rotate listener 180 deg (yaw = PI -> -X is now to the right!)
+    engine.setListenerPose(0, 1.6, 0, Math.PI);
+    (fake.ctx as { currentTime: number }).currentTime += 0.5;
+    engine.handleEvent({
+      type: "propBreak",
+      propId: "p-flipped",
+      kind: "wooden-chair",
+      material: "wood",
+      x: -8,
+      y: 1.0,
+      z: 0,
+    });
+    const flippedPan = fake.panners[fake.panners.length - 1]?.pan.value ?? 0;
+    expect(flippedPan).toBeGreaterThan(0.7);
+
+    engine.dispose();
+  });
+
+  it("switches scenario music, ambience, pause lowpass, and Berserk rumble loop cleanly", async () => {
+    const fake = createFakeAudioContext("running");
+    const { loader } = createTrackingLoader();
+    const engine = new BarSoundEngine({
+      getSharedContext: () => fake.ctx,
+      loader,
+    });
+    await engine.preload();
 
     expect(engine.getMusicMode()).toBe("off");
+    expect(engine.getMusicTheme()).toBe("roadhouse");
 
-    // Start in Calm mode
-    engine.setMusicState(true, false);
+    // Start Biker Bar calm
+    engine.setMusicState(true, false, false, "roadhouse");
     expect(engine.getMusicMode()).toBe("calm");
+    const startedLoopCount = fake.bufferSources.filter((s) => s.loop).length;
+    expect(startedLoopCount).toBeGreaterThanOrEqual(2); // music + ambience
 
-    const beforeCalm = fake.oscillators.length;
-    vi.advanceTimersByTime(150);
-    expect(fake.oscillators.length).toBeGreaterThan(beforeCalm);
-
-    // Trigger brawlStarted event -> flips music mode into intense brawl rock
+    // Ignite brawl -> switches to brawl mode and plays ignite stinger
     engine.handleEvent({ type: "brawlStarted" });
     expect(engine.getMusicMode()).toBe("brawl");
 
-    const beforeBrawlSteps = fake.oscillators.length;
-    const beforeBrawlNoise = fake.bufferSources.length;
-    // Advance clock to schedule multiple brawl percussion + bass riff steps
-    (fake.ctx as { currentTime: number }).currentTime += 1.2;
-    vi.advanceTimersByTime(200);
-    expect(fake.oscillators.length).toBeGreaterThan(beforeBrawlSteps);
-    expect(fake.bufferSources.length).toBeGreaterThan(beforeBrawlNoise);
+    // Switch levels via setLevel & setPhase
+    engine.setLevel("disco");
+    expect(engine.getMusicTheme()).toBe("disco");
+    engine.setPhase(false);
+    expect(engine.getMusicMode()).toBe("calm");
 
-    // Stop music cleanly
-    engine.setMusicState(false, false);
+    engine.setLevel("prison");
+    expect(engine.getMusicTheme()).toBe("prison");
+    engine.setPhase(true);
+    expect(engine.getMusicMode()).toBe("brawl");
+
+    // Activate Berserk -> starts loop-berserk-rumble (zero oscillators!)
+    const loopsBeforeBerserk = fake.bufferSources.filter((s) => s.loop).length;
+    engine.playBerserkStart();
+    expect(fake.bufferSources.filter((s) => s.loop).length).toBeGreaterThan(loopsBeforeBerserk);
+    expect(fake.oscillators).toHaveLength(0);
+
+    // Pause -> music mode reports off; unpause -> resumes brawl
+    engine.setPaused(true);
+    expect(engine.getMusicMode()).toBe("off");
+    engine.setPaused(false);
+    expect(engine.getMusicMode()).toBe("brawl");
+
+    // Stop music
+    engine.setMusicState(false, false, false, "roadhouse");
     expect(engine.getMusicMode()).toBe("off");
 
     engine.dispose();
   });
 
-  it("gates all SFX and music scheduling when AudioContext is suspended and calls resume safely", () => {
-    vi.useFakeTimers();
+  it("gates all audio when suspended, calls resume on unlock, and suppresses audio when muted", async () => {
     const fake = createFakeAudioContext("suspended");
-    const engine = new BarSoundEngine(() => fake.ctx);
+    const { loader } = createTrackingLoader();
+    const engine = new BarSoundEngine({
+      getSharedContext: () => fake.ctx,
+      loader,
+    });
+    await engine.preload();
 
     engine.unlock();
     expect(fake.resume).toHaveBeenCalled();
@@ -305,42 +580,30 @@ describe("BarSoundEngine", () => {
     engine.playKick();
     engine.playParry();
     engine.setMusicState(true, true);
-    vi.advanceTimersByTime(150);
-
-    expect(fake.oscillators).toHaveLength(0);
     expect(fake.bufferSources).toHaveLength(0);
+    expect(fake.oscillators).toHaveLength(0);
 
-    engine.dispose();
-  });
-
-  it("suppresses audio when muted and smoothly restores gain when unmuted", () => {
-    const fake = createFakeAudioContext("running");
-    const engine = new BarSoundEngine(() => fake.ctx);
-
-    engine.playUiMove();
-    const countAfterUnmuted = fake.oscillators.length;
+    // Now transition context to running and test mute/unmute
+    (fake.ctx as { state: AudioContextState }).state = "running";
+    engine.playUi("confirm");
+    const countAfterUnmuted = fake.bufferSources.length;
     expect(countAfterUnmuted).toBeGreaterThan(0);
 
     engine.setMuted(true);
     expect(engine.isMuted()).toBe(true);
-    // Verify ramp anchored with cancelScheduledValues + setValueAtTime
-    expect(fake.gains[0]?.gain.cancelScheduledValues).toHaveBeenCalled();
-    expect(fake.gains[0]?.gain.setValueAtTime).toHaveBeenCalled();
-    expect(fake.gains[0]?.gain.linearRampToValueAtTime).toHaveBeenCalled();
-
     engine.playKick();
     engine.playShockwave();
-    expect(fake.oscillators.length).toBe(countAfterUnmuted);
+    expect(fake.bufferSources.length).toBe(countAfterUnmuted);
 
     engine.setMuted(false);
     expect(engine.isMuted()).toBe(false);
     engine.playKick();
-    expect(fake.oscillators.length).toBeGreaterThan(countAfterUnmuted);
+    expect(fake.bufferSources.length).toBeGreaterThan(countAfterUnmuted);
 
     engine.dispose();
   });
 
-  it("closes an owned fallback AudioContext on dispose", () => {
+  it("uses clean sine/triangle fallback before preload completes (zero sawtooth/square) and closes owned context on dispose", () => {
     const fake = createFakeAudioContext("running");
     const originalWindow = globalThis.window;
 
@@ -353,9 +616,23 @@ describe("BarSoundEngine", () => {
     });
 
     try {
-      const engine = new BarSoundEngine();
+      // Loader that returns null simulates pre-decode / headless fallback window
+      const engine = new BarSoundEngine({ loader: () => Promise.resolve(null) });
       engine.playUiConfirm();
+      engine.playHit({
+        weaponId: "machete",
+        sharp: true,
+        heavy: true,
+        ko: true,
+        byPlayer: true,
+      });
+      engine.playParry();
+      engine.playBerserkStart();
+
       expect(fake.oscillators.length).toBeGreaterThan(0);
+      for (const osc of fake.oscillators) {
+        expect(osc.type === "sine" || osc.type === "triangle").toBe(true);
+      }
 
       engine.dispose();
       expect(fake.close).toHaveBeenCalledTimes(1);
@@ -368,139 +645,271 @@ describe("BarSoundEngine", () => {
     }
   });
 
-  it("supports live switching across roadhouse, disco, and prison music themes in calm and brawl modes", () => {
-    vi.useFakeTimers();
+  it("dirty-checks setMusicState and caches music bus gain so per-frame calls do not spam AudioParam ramps", async () => {
     const fake = createFakeAudioContext("running");
-    const engine = new BarSoundEngine(() => fake.ctx);
+    const { loader } = createTrackingLoader();
+    const engine = new BarSoundEngine({
+      getSharedContext: () => fake.ctx,
+      loader,
+    });
+    await engine.preload();
 
-    expect(engine.getMusicTheme()).toBe("roadhouse");
+    engine.setMusicState(true, false, false, "roadhouse");
+    const totalRampsAfterFirst = fake.gains.reduce(
+      (sum, g) => sum + g.gain.linearRampToValueAtTime.mock.calls.length,
+      0,
+    );
+    const totalSourcesAfterFirst = fake.bufferSources.length;
 
-    const advanceBeats = (steps: number): void => {
-      for (let i = 0; i < steps; i += 1) {
-        (fake.ctx as { currentTime: number }).currentTime += 0.145;
-        vi.advanceTimersByTime(50);
-      }
-    };
+    // Repeated per-frame calls with identical state must be complete no-ops
+    for (let i = 0; i < 120; i += 1) {
+      engine.setMusicState(true, false, false, "roadhouse");
+    }
+    const totalRampsAfterSpam = fake.gains.reduce(
+      (sum, g) => sum + g.gain.linearRampToValueAtTime.mock.calls.length,
+      0,
+    );
+    expect(totalRampsAfterSpam).toBe(totalRampsAfterFirst);
+    expect(fake.bufferSources.length).toBe(totalSourcesAfterFirst);
 
-    // 1. Disco Calm -> Disco Brawl (with Berserk)
-    engine.setMusicState(true, false, false, "disco");
-    expect(engine.getMusicTheme()).toBe("disco");
-    expect(engine.getMusicMode()).toBe("calm");
-
-    const beforeDiscoCalm = fake.oscillators.length;
-    advanceBeats(16);
-    expect(fake.oscillators.length).toBeGreaterThan(beforeDiscoCalm + 8);
-
-    engine.setMusicState(true, true, true, "disco");
-    const beforeDiscoBrawl = fake.oscillators.length;
-    const beforeDiscoNoise = fake.bufferSources.length;
-    advanceBeats(16);
-    expect(fake.oscillators.length).toBeGreaterThan(beforeDiscoBrawl + 12);
-    expect(fake.bufferSources.length).toBeGreaterThan(beforeDiscoNoise + 4);
-
-    // 2. Prison Calm -> Prison Riot Brawl
-    engine.setMusicState(true, false, false, "prison");
-    expect(engine.getMusicTheme()).toBe("prison");
-    const beforePrisonCalm = fake.oscillators.length;
-    advanceBeats(16);
-    expect(fake.oscillators.length).toBeGreaterThan(beforePrisonCalm + 4);
-
-    engine.setMusicState(true, true, false, "prison");
-    const beforePrisonBrawl = fake.oscillators.length;
-    const beforePrisonNoise = fake.bufferSources.length;
-    advanceBeats(16);
-    expect(fake.oscillators.length).toBeGreaterThan(beforePrisonBrawl + 10);
-    expect(fake.bufferSources.length).toBeGreaterThan(beforePrisonNoise + 4);
-
-    // 3. Switch back to roadhouse cleanly
+    // Changing brawl state should update the music bus gain once, not again on repeat
     engine.setMusicState(true, true, false, "roadhouse");
-    expect(engine.getMusicTheme()).toBe("roadhouse");
-    advanceBeats(8);
+    const totalRampsAfterBrawl = fake.gains.reduce(
+      (sum, g) => sum + g.gain.linearRampToValueAtTime.mock.calls.length,
+      0,
+    );
+    expect(totalRampsAfterBrawl).toBeGreaterThan(totalRampsAfterSpam);
+
+    for (let i = 0; i < 30; i += 1) {
+      engine.setMusicState(true, true, false, "roadhouse");
+    }
+    const totalRampsAfterBrawlSpam = fake.gains.reduce(
+      (sum, g) => sum + g.gain.linearRampToValueAtTime.mock.calls.length,
+      0,
+    );
+    expect(totalRampsAfterBrawlSpam).toBe(totalRampsAfterBrawl);
 
     engine.dispose();
   });
 
-  it("synthesizes distinct metallic, wood-crack, nunchuck-flick, and theme-specific brawl-start SFX", () => {
-    const fake = createFakeAudioContext("running");
-    const engine = new BarSoundEngine(() => fake.ctx);
-
-    // Nunchucks fast twin-whoosh swing + snappy wood crack hit
-    const beforeNunchucks = fake.bufferSources.length;
-    engine.playSwing("nunchucks", false, 1);
-    expect(fake.bufferSources.length).toBeGreaterThanOrEqual(beforeNunchucks + 2);
-
-    const beforeHits = fake.oscillators.length;
-    engine.playHit({
-      weaponId: "cafeteria-tray",
-      sharp: false,
-      heavy: false,
-      ko: false,
-      byPlayer: true,
+  it("retries ambient sync after context transitions from suspended to running and uses dedicated power-smite-aim cue", async () => {
+    const fake = createFakeAudioContext("suspended");
+    const { loader } = createTrackingLoader();
+    const engine = new BarSoundEngine({
+      getSharedContext: () => fake.ctx,
+      loader,
     });
-    engine.playHit({ weaponId: "dumbbell", sharp: false, heavy: true, ko: false, byPlayer: true });
-    engine.playHit({
-      weaponId: "police-baton",
-      sharp: false,
-      heavy: false,
-      ko: false,
-      byPlayer: true,
-    });
-    engine.playHit({
-      weaponId: "nunchucks",
-      sharp: false,
-      heavy: false,
-      ko: false,
-      byPlayer: true,
-    });
-    engine.playHit({ weaponId: "pimp-cane", sharp: false, heavy: true, ko: true, byPlayer: true });
-    expect(fake.oscillators.length).toBeGreaterThanOrEqual(beforeHits + 12);
+    await engine.preload();
 
-    // Prison riot klaxon vs Disco vinyl funk vs Roadhouse rock brawl start
-    const beforePrisonKlaxon = fake.oscillators.length;
-    engine.playBrawlStarted("prison");
-    expect(fake.oscillators.length).toBeGreaterThanOrEqual(beforePrisonKlaxon + 7);
-    expect(engine.getMusicTheme()).toBe("prison");
+    // Called while suspended -> cannot start loops yet
+    engine.setMusicState(true, false, false, "roadhouse");
+    expect(fake.bufferSources).toHaveLength(0);
 
-    const beforeDiscoStart = fake.oscillators.length;
-    engine.playBrawlStarted("disco");
-    expect(fake.oscillators.length).toBeGreaterThanOrEqual(beforeDiscoStart + 6);
-    expect(engine.getMusicTheme()).toBe("disco");
+    // Transition to running -> identical setMusicState call must now start music & ambience
+    (fake.ctx as { state: AudioContextState }).state = "running";
+    engine.setMusicState(true, false, false, "roadhouse");
+    expect(fake.bufferSources.filter((s) => s.loop).length).toBeGreaterThanOrEqual(2);
 
-    // Regression: switching levels or resetting mid-Berserk while music stays active MUST stop the continuous Berserk hum
-    engine.setMusicState(true, true, false, "disco");
-    const beforeBerserkOsc = fake.oscillators.length;
-    engine.playBerserkStart();
-    const humOsc = fake.oscillators[fake.oscillators.length - 1];
-    expect(fake.oscillators.length).toBeGreaterThan(beforeBerserkOsc);
-    expect(humOsc?.stop).not.toHaveBeenCalled();
-
-    engine.setMusicState(true, false, false, "prison");
-    expect(humOsc?.stop).toHaveBeenCalledTimes(1);
-
-    // Regression (Finding #19): pausing/unpausing and muting/unmuting mid-Berserk restarts the Berserk hum
-    engine.setMusicState(true, true, false, "roadhouse");
-    engine.playBerserkStart();
-    const initialHum = fake.oscillators[fake.oscillators.length - 1];
-    expect(initialHum?.stop).not.toHaveBeenCalled();
-
-    // Pause -> stops hum; unpause -> restarts hum
-    engine.setMusicState(false, true, true, "roadhouse");
-    expect(initialHum?.stop).toHaveBeenCalledTimes(1);
-    const beforeResumeOsc = fake.oscillators.length;
-    engine.setMusicState(true, true, true, "roadhouse");
-    expect(fake.oscillators.length).toBeGreaterThan(beforeResumeOsc);
-    const resumedHum = fake.oscillators[fake.oscillators.length - 1];
-    expect(resumedHum?.stop).not.toHaveBeenCalled();
-
-    // Mute -> stops hum; unmute -> restarts hum
-    engine.setMuted(true);
-    expect(resumedHum?.stop).toHaveBeenCalledTimes(1);
-    const beforeUnmuteOsc = fake.oscillators.length;
-    engine.setMuted(false);
-    expect(fake.oscillators.length).toBeGreaterThan(beforeUnmuteOsc);
-    const unmutedHum = fake.oscillators[fake.oscillators.length - 1];
-    expect(unmutedHum?.stop).not.toHaveBeenCalled();
+    // Verify playSmiteAimStart uses its own dedicated cue, not machete-draw
+    const beforeSmite = fake.bufferSources.length;
+    engine.playSmiteAimStart();
+    expect(fake.bufferSources.length).toBe(beforeSmite + 1);
+    const smiteSrc = fake.bufferSources[fake.bufferSources.length - 1];
+    const tag = (smiteSrc?.buffer as unknown as { __tag?: string } | null)?.__tag ?? "";
+    expect(tag).toContain("power-smite-aim");
+    expect(tag).not.toContain("machete-draw");
 
     engine.dispose();
+  });
+
+  it("lazily preloads only active scenario music/ambience at startup and evicts inactive scenario buffers on setLevel", async () => {
+    const fake = createFakeAudioContext("running");
+    const { loader, requestedUrls } = createTrackingLoader();
+    const engine = new BarSoundEngine({
+      getSharedContext: () => fake.ctx,
+      loader,
+    });
+
+    // Startup preload decodes 75 shared SFX/loop + 4 Roadhouse music/ambience = 79 clips
+    const startupLoaded = await engine.preload();
+    expect(startupLoaded).toBe(79);
+    expect(requestedUrls).toHaveLength(79);
+    expect(
+      requestedUrls.some(
+        (u) =>
+          u.includes("music-disco") ||
+          u.includes("ambience-disco") ||
+          u.includes("music-prison") ||
+          u.includes("ambience-prison"),
+      ),
+    ).toBe(false);
+
+    // Start Roadhouse calm music + ambience
+    engine.setMusicState(true, false, false, "roadhouse");
+    const roadhouseLoopSources = fake.bufferSources.filter((s) => s.loop);
+    expect(roadhouseLoopSources).toHaveLength(2);
+
+    // Switch to Disco -> evicts/stops Roadhouse bank & decodes ONLY 3 Disco clips (zero shared SFX re-decoded!)
+    engine.setLevel("disco");
+    for (const src of roadhouseLoopSources) {
+      expect(src.stop).toHaveBeenCalled();
+      expect(src.disconnect).toHaveBeenCalled();
+    }
+    const discoLoaded = await engine.preload();
+    expect(discoLoaded).toBe(78); // 75 shared + 3 disco
+    expect(requestedUrls).toHaveLength(82); // 79 + 3 disco only
+    const discoUrls = requestedUrls.slice(79);
+    expect(discoUrls.every((u) => u.includes("-disco-"))).toBe(true);
+    expect(requestedUrls.some((u) => u.includes("-prison-"))).toBe(false);
+
+    const discoLoopSources = fake.bufferSources
+      .slice(roadhouseLoopSources.length)
+      .filter((s) => s.loop);
+    expect(discoLoopSources.length).toBeGreaterThanOrEqual(2);
+    expect(
+      discoLoopSources.some((s) =>
+        ((s.buffer as unknown as { __tag?: string } | null)?.__tag ?? "").includes("music-disco"),
+      ),
+    ).toBe(true);
+
+    // Switch to Prison -> evicts Disco bank & decodes ONLY 3 Prison clips
+    engine.setLevel("prison");
+    for (const src of discoLoopSources) {
+      expect(src.stop).toHaveBeenCalled();
+      expect(src.disconnect).toHaveBeenCalled();
+    }
+    const prisonLoaded = await engine.preload();
+    expect(prisonLoaded).toBe(78); // 75 shared + 3 prison
+    expect(requestedUrls).toHaveLength(85); // 82 + 3 prison only
+    const prisonUrls = requestedUrls.slice(82);
+    expect(prisonUrls.every((u) => u.includes("-prison-"))).toBe(true);
+
+    engine.dispose();
+  });
+
+  it("gates fallback master gain ramps on ctx.state === 'running', syncs fallback gain on visibilitychange, and applies pause lowpass & music ducking", async () => {
+    vi.useFakeTimers();
+    const docListeners = new Map<string, (() => void)[]>();
+    let docHidden = false;
+    const origDoc = Reflect.get(globalThis, "document") as Document | undefined;
+    Object.defineProperty(globalThis, "document", {
+      configurable: true,
+      writable: true,
+      value: {
+        get hidden() {
+          return docHidden;
+        },
+        addEventListener: (type: string, fn: () => void) => {
+          const list = docListeners.get(type) ?? [];
+          list.push(fn);
+          docListeners.set(type, list);
+        },
+        removeEventListener: (type: string, fn: () => void) => {
+          const list = docListeners.get(type);
+          if (!list) return;
+          const idx = list.indexOf(fn);
+          if (idx >= 0) list.splice(idx, 1);
+        },
+      },
+    });
+
+    try {
+      const fake = createFakeAudioContext("running");
+      const engine = new BarSoundEngine({
+        getSharedContext: () => fake.ctx,
+        loader: () => Promise.resolve(null),
+      });
+
+      // Trigger fallback pulse to allocate fallbackMaster
+      engine.playUiConfirm();
+      const fallbackGain = fake.gains.find((g) =>
+        g.connect.mock.calls.some((call) => call[0] === fake.ctx.destination),
+      );
+      expect(fallbackGain).toBeDefined();
+      fallbackGain?.gain.linearRampToValueAtTime.mockClear();
+
+      // Suspended context must NOT schedule linearRampToValueAtTime
+      (fake.ctx as { state: AudioContextState }).state = "suspended";
+      engine.setMuted(true);
+      expect(fallbackGain?.gain.linearRampToValueAtTime).not.toHaveBeenCalled();
+
+      // Resuming context and unmuting schedules anchored ramp cleanly
+      (fake.ctx as { state: AudioContextState }).state = "running";
+      engine.setMuted(false);
+      expect(fallbackGain?.gain.cancelScheduledValues).toHaveBeenCalled();
+      expect(fallbackGain?.gain.linearRampToValueAtTime).toHaveBeenCalledWith(
+        0.45,
+        expect.any(Number),
+      );
+
+      // Visibility hidden ramps fallbackMaster to 0; visible restores 0.45
+      fallbackGain?.gain.linearRampToValueAtTime.mockClear();
+      docHidden = true;
+      for (const fn of docListeners.get("visibilitychange") ?? []) fn();
+      expect(fallbackGain?.gain.linearRampToValueAtTime).toHaveBeenCalledWith(
+        0,
+        expect.any(Number),
+      );
+
+      docHidden = false;
+      for (const fn of docListeners.get("visibilitychange") ?? []) fn();
+      expect(fallbackGain?.gain.linearRampToValueAtTime).toHaveBeenCalledWith(
+        0.45,
+        expect.any(Number),
+      );
+
+      // setMusicState with paused=true applies 1600 Hz pause lowpass, paused=false restores 20000 Hz
+      engine.setMusicState(false, false, false, "roadhouse", true);
+      expect(
+        fake.biquadFilters.some((f) =>
+          f.frequency.linearRampToValueAtTime.mock.calls.some((call) => call[0] === 1600),
+        ),
+      ).toBe(true);
+      engine.setMusicState(true, false, false, "roadhouse", false);
+      expect(
+        fake.biquadFilters.some((f) =>
+          f.frequency.linearRampToValueAtTime.mock.calls.some((call) => call[0] === 20000),
+        ),
+      ).toBe(true);
+
+      engine.dispose();
+
+      // Also verify music ducking timer ducks & restores scenario music bus cleanly
+      const fakeDuck = createFakeAudioContext("running");
+      const { loader } = createTrackingLoader();
+      const duckEngine = new BarSoundEngine({
+        getSharedContext: () => fakeDuck.ctx,
+        loader,
+      });
+      await duckEngine.preload();
+      duckEngine.setMusicState(true, true, false, "roadhouse");
+      const rampsBeforeDuck = fakeDuck.gains.reduce(
+        (sum, g) => sum + g.gain.linearRampToValueAtTime.mock.calls.length,
+        0,
+      );
+      duckEngine.playShockwave(0, 1, 0);
+      const rampsDuringDuck = fakeDuck.gains.reduce(
+        (sum, g) => sum + g.gain.linearRampToValueAtTime.mock.calls.length,
+        0,
+      );
+      expect(rampsDuringDuck).toBeGreaterThan(rampsBeforeDuck);
+      vi.advanceTimersByTime(700);
+      const rampsAfterRestore = fakeDuck.gains.reduce(
+        (sum, g) => sum + g.gain.linearRampToValueAtTime.mock.calls.length,
+        0,
+      );
+      expect(rampsAfterRestore).toBeGreaterThan(rampsDuringDuck);
+      duckEngine.dispose();
+    } finally {
+      if (origDoc === undefined) {
+        Reflect.deleteProperty(globalThis, "document");
+      } else {
+        Object.defineProperty(globalThis, "document", {
+          configurable: true,
+          writable: true,
+          value: origDoc,
+        });
+      }
+    }
   });
 });

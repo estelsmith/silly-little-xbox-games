@@ -3,15 +3,21 @@ import {
   BAR_COLLIDERS,
   BAR_SURFACES,
   BIKER_BAR_LAYOUT,
+  filterCollidersExcludingBroken,
   getCeilingHeightAt,
+  getDestructiblePropHeight,
   getFloorHeightAt,
   getStairHeightAt,
   getZoneAt,
   hasLineOfSight,
   isInBackroom,
   isOnStairs,
+  isPointInLayoutBounds,
   raycastWallHit,
+  resolveDestructiblePropSeparation,
   resolveMovement,
+  type DestructiblePropColliderLike,
+  type MutableMoveResult,
 } from "./barLayout.ts";
 import {
   BAR_COUNTER_HEIGHT,
@@ -21,11 +27,32 @@ import {
   BAR_STAIRS_END_X,
   BAR_STAIRS_START_X,
   BAR_TABLE_HEIGHT,
+  BERSERK_DAMAGE_MULT,
+  BERSERK_RAGE_COST,
+  BOSS_PROFILES,
+  GROUND_POUND_DAMAGE_MULT,
+  HITSTOP_HEAVY_SEC,
+  HITSTOP_KO_SEC,
+  HITSTOP_LIGHT_SEC,
+  HIT_ZONE_MULTIPLIERS,
+  KO_KICK_COOLDOWN_SEC,
   LEVEL_IDS,
   PATRON_ARCHETYPES,
   PATRON_SPAWNS,
+  PLAYER_MAX_RAGE,
   PLAYER_RADIUS,
   PLAYER_SPAWN,
+  PUSH_KICK_COOLDOWN_SEC,
+  RAGE_BAR_SIZE,
+  SHOCKWAVE_RAGE_COST,
+  SMITE_BOSS_DAMAGE,
+  SMITE_DAMAGE,
+  SMITE_RAGE_COST,
+  WEAPONS,
+  WEAPON_IDS,
+  WORLD_WEAPON_SPAWNS,
+  getWeaponSpec,
+  type WeaponId,
 } from "./config.ts";
 import { DISCO_LEVEL, PRISON_LEVEL, getLevelDefinition } from "./levels.ts";
 
@@ -334,7 +361,7 @@ describe("barLayout", () => {
 
   it("validates The Prison steel stairs, U-shaped Guard Catwalk, cellblock bars, and Solitary doorway", () => {
     expect(PRISON_LEVEL.patrons).toHaveLength(24);
-    expect(PRISON_LEVEL.weapons).toHaveLength(20);
+    expect(PRISON_LEVEL.weapons).toHaveLength(23);
 
     // Walking up West steel stairs along +Z climbs smoothly to 3.2m Guard Catwalk
     let y = 0;
@@ -480,5 +507,380 @@ describe("barLayout", () => {
     expect(blocked.x).toBeLessThanOrEqual(4.595 - PLAYER_RADIUS + 0.02);
 
     expect(getFloorHeightAt(5.02, 13.6, 0.3, PRISON_LEVEL)).toBeCloseTo(0.48, 2);
+  });
+
+  it("defines valid 3-tier rage constants, hitstop timings, hit-zone multipliers, and weapon transform chains", () => {
+    expect(PLAYER_MAX_RAGE).toBe(150);
+    expect(RAGE_BAR_SIZE).toBe(50);
+    expect(SHOCKWAVE_RAGE_COST).toBe(50);
+    expect(BERSERK_RAGE_COST).toBe(100);
+    expect(SMITE_RAGE_COST).toBe(150);
+    expect(SMITE_DAMAGE).toBe(220);
+    expect(SMITE_BOSS_DAMAGE).toBe(140);
+
+    // Berserk fists must clearly out-DPS Boss Katana on both light & heavy strikes
+    expect(WEAPONS.fists.lightDamage * BERSERK_DAMAGE_MULT).toBeGreaterThan(
+      WEAPONS.katana.lightDamage,
+    );
+    expect(WEAPONS.fists.heavyDamage * BERSERK_DAMAGE_MULT).toBeGreaterThan(
+      WEAPONS.katana.heavyDamage,
+    );
+
+    expect(HITSTOP_LIGHT_SEC).toBeGreaterThan(0);
+    expect(HITSTOP_HEAVY_SEC).toBeGreaterThan(HITSTOP_LIGHT_SEC);
+    expect(HITSTOP_KO_SEC).toBeGreaterThan(HITSTOP_HEAVY_SEC);
+    expect(KO_KICK_COOLDOWN_SEC).toBe(4.0);
+    expect(PUSH_KICK_COOLDOWN_SEC).toBeLessThan(KO_KICK_COOLDOWN_SEC);
+    expect(HIT_ZONE_MULTIPLIERS.head).toBeGreaterThanOrEqual(1.85);
+    expect(HIT_ZONE_MULTIPLIERS.torso).toBe(1.0);
+    expect(GROUND_POUND_DAMAGE_MULT).toBeGreaterThan(1.5);
+
+    // Complete 19-weapon roster with valid headshot multipliers
+    expect(WEAPON_IDS).toHaveLength(19);
+    for (const id of WEAPON_IDS) {
+      const spec = getWeaponSpec(id);
+      expect(spec.id).toBe(id);
+      expect(spec.headshotMult).toBeGreaterThanOrEqual(1.85);
+      expect(spec.headshotMult).toBeLessThanOrEqual(2.4);
+    }
+
+    // Weapon break transform chains
+    expect(WEAPONS["beer-bottle"].transformsOnBreak).toBe("broken-bottle");
+    expect(WEAPONS["pool-cue"].transformsOnBreak).toBe("broken-cue");
+    expect(WEAPONS["bar-stool"].transformsOnBreak).toBe("wood-leg");
+    expect(WEAPONS["wooden-chair"].transformsOnBreak).toBe("wood-leg");
+    expect(WEAPONS["broken-cue"].sharp).toBe(true);
+    expect(WEAPONS["broken-cue"].durability).toBe(4);
+    expect(WEAPONS["broken-cue"].reach).toBeCloseTo(2.2, 2);
+    expect(WEAPONS["wood-leg"].kind).toBe("blunt");
+    expect(WEAPONS["wood-leg"].durability).toBe(5);
+    expect(WEAPONS["wood-leg"].reach).toBeCloseTo(1.9, 2);
+
+    // Metal weapons never shatter into wood splinters
+    const metalWeaponIds: readonly WeaponId[] = [
+      "kitchen-cleaver",
+      "machete",
+      "katana",
+      "police-baton",
+      "cafeteria-tray",
+      "dumbbell",
+      "shotgun",
+      "pistol",
+    ];
+    for (const id of metalWeaponIds) {
+      expect(WEAPONS[id].breakMaterial, `${id} breakMaterial`).toBe("metal");
+    }
+
+    // Firearm specifications & indestructible empty-gun club fallback
+    expect(WEAPONS.shotgun.kind).toBe("firearm");
+    expect(WEAPONS.shotgun.maxAmmo).toBe(4);
+    expect(WEAPONS.shotgun.firearmDamage).toBe(140);
+    expect(WEAPONS.shotgun.firearmPellets).toBe(6);
+    expect(WEAPONS.shotgun.firearmSpreadRad).toBeCloseTo(0.14, 3);
+    expect(WEAPONS.shotgun.firearmRange).toBe(18);
+    expect(WEAPONS.shotgun.durability).toBe(0);
+    expect(WEAPONS.shotgun.lightDamage).toBe(30);
+    expect(WEAPONS.shotgun.heavyDamage).toBe(52);
+
+    expect(WEAPONS.pistol.kind).toBe("firearm");
+    expect(WEAPONS.pistol.maxAmmo).toBe(6);
+    expect(WEAPONS.pistol.firearmDamage).toBe(68);
+    expect(WEAPONS.pistol.firearmPellets).toBe(1);
+    expect(WEAPONS.pistol.firearmSpreadRad).toBeCloseTo(0.025, 4);
+    expect(WEAPONS.pistol.firearmRange).toBe(26);
+    expect(WEAPONS.pistol.durability).toBe(0);
+    expect(WEAPONS.pistol.lightDamage).toBe(22);
+    expect(WEAPONS.pistol.heavyDamage).toBe(38);
+  });
+
+  it("assigns distinct multi-phase boss profiles, backroom guards, and scenario provocation triggers", () => {
+    const styles = new Set<string>();
+    for (const levelId of LEVEL_IDS) {
+      const level = getLevelDefinition(levelId);
+      const profile = level.bossProfile;
+      expect(profile).toBe(BOSS_PROFILES[levelId]);
+      styles.add(profile.style);
+      expect(profile.maxHp).toBeGreaterThanOrEqual(250);
+      expect(profile.poiseHitsToStagger).toBeGreaterThanOrEqual(2);
+      expect(profile.phase2HpRatio).toBeGreaterThan(0);
+      expect(profile.phase2HpRatio).toBeLessThan(1);
+      expect(profile.phase2SpeedMult).toBeGreaterThan(1);
+      expect(profile.phase2DamageMult).toBeGreaterThan(1);
+
+      // Boss patron spawn matches signature weapon
+      const bossPatron = level.patrons.find((p) => p.archetype === "boss");
+      expect(bossPatron, `${levelId} boss patron`).toBeDefined();
+      expect(bossPatron?.initialWeapon).toBe(profile.signatureWeapon);
+
+      // Every backroomGuardId refers to a non-boss backroom patron in the level
+      expect(level.backroomGuardIds?.length).toBeGreaterThanOrEqual(1);
+      for (const guardId of level.backroomGuardIds ?? []) {
+        const guard = level.patrons.find((p) => p.id === guardId);
+        expect(guard, `${levelId} backroom guard ${guardId}`).toBeDefined();
+        expect(guard?.archetype).not.toBe("boss");
+      }
+
+      // Every provocationPickupId refers to a real world weapon pickup in the level
+      for (const pickupId of level.provocationPickupIds ?? []) {
+        expect(
+          level.weapons.some((wp) => wp.id === pickupId),
+          `${levelId} provocation pickup ${pickupId}`,
+        ).toBe(true);
+      }
+    }
+    expect(styles).toEqual(new Set(["biker-cleave", "dragon-flurry", "iron-juggernaut"]));
+
+    // Disco calm-phase provocation: VIP trophy machete + VIP doorway / DJ booth restricted trigger
+    expect(DISCO_LEVEL.provocationPickupIds).toContain("wp-disco-machete");
+    expect(DISCO_LEVEL.restrictedTrigger?.rects.length).toBeGreaterThanOrEqual(1);
+    for (const rect of DISCO_LEVEL.restrictedTrigger?.rects ?? []) {
+      const spawnInside =
+        DISCO_LEVEL.playerSpawn.x >= rect.minX &&
+        DISCO_LEVEL.playerSpawn.x <= rect.maxX &&
+        DISCO_LEVEL.playerSpawn.z >= rect.minZ &&
+        DISCO_LEVEL.playerSpawn.z <= rect.maxZ;
+      expect(spawnInside).toBe(false);
+    }
+
+    // Prison institutional lighting keeps overhead ceiling well-lit (never charcoal black)
+    expect(PRISON_LEVEL.lighting.hemiIntensity).toBeGreaterThanOrEqual(0.8);
+    expect(PRISON_LEVEL.lighting.hemiGroundHex).toBe("#A8B2AE");
+  });
+
+  it("places firearms cleanly in Biker Bar and Prison with reachable standing clearance", () => {
+    expect(WORLD_WEAPON_SPAWNS).toHaveLength(22);
+    const barShotgun = WORLD_WEAPON_SPAWNS.find((w) => w.id === "wp-bar-shotgun");
+    expect(barShotgun?.weaponId).toBe("shotgun");
+    expect(barShotgun?.x).toBeGreaterThan(-7.2);
+    expect(barShotgun?.x).toBeLessThan(-4.0);
+
+    const prisonShotgun = PRISON_LEVEL.weapons.find((w) => w.id === "wp-prison-shotgun");
+    const prisonPistols = PRISON_LEVEL.weapons.filter((w) => w.weaponId === "pistol");
+    expect(prisonShotgun?.weaponId).toBe("shotgun");
+    expect(prisonPistols).toHaveLength(2);
+
+    // Prison catwalk guards spawn equipped with pistols
+    const eastCatwalkGuard = PRISON_LEVEL.patrons.find((p) => p.id === "guard-catwalk-east");
+    const northCatwalkGuard = PRISON_LEVEL.patrons.find((p) => p.id === "guard-catwalk-north");
+    expect(eastCatwalkGuard?.initialWeapon).toBe("pistol");
+    expect(northCatwalkGuard?.initialWeapon).toBe("pistol");
+
+    // Verify unobstructed standing spots exist within 1.2m of every firearm pickup
+    const firearmChecks = [
+      { level: getLevelDefinition("biker-bar"), pickup: barShotgun },
+      { level: PRISON_LEVEL, pickup: prisonShotgun },
+      ...prisonPistols.map((pickup) => ({ level: PRISON_LEVEL, pickup })),
+    ];
+    const offsets: readonly (readonly [number, number])[] = [
+      [1.2, 0],
+      [-1.2, 0],
+      [0, 1.2],
+      [0, -1.2],
+    ];
+    for (const { level, pickup } of firearmChecks) {
+      expect(pickup).toBeDefined();
+      if (!pickup) continue;
+      const baseY = pickup.y >= 3.0 ? 3.2 : 0;
+      const reachable = offsets.some(([ox, oz]) => {
+        const px = pickup.x + ox;
+        const pz = pickup.z + oz;
+        const move = resolveMovement(
+          px,
+          baseY,
+          pz,
+          PLAYER_RADIUS,
+          px,
+          pz,
+          level.colliders,
+          false,
+          level,
+        );
+        return (
+          !move.hitWall &&
+          Math.abs(getFloorHeightAt(px, pz, baseY + 0.1, level) - baseY) < 0.05 &&
+          hasLineOfSight(px, baseY + 1.4, pz, pickup.x, pickup.y + 0.25, pickup.z, level.colliders)
+        );
+      });
+      expect(reachable, `${level.id} firearm ${pickup.id} reachable`).toBe(true);
+    }
+  });
+
+  it("places destructible props cleanly across all 3 levels and resolves dynamic prop collisions", () => {
+    for (const levelId of LEVEL_IDS) {
+      const level = getLevelDefinition(levelId);
+      expect(level.destructibleProps.length).toBeGreaterThanOrEqual(6);
+
+      for (let i = 0; i < level.destructibleProps.length; i += 1) {
+        const prop = level.destructibleProps[i];
+        if (!prop) continue;
+
+        expect(
+          isPointInLayoutBounds(prop.x, prop.z, prop.radius + 0.1, level),
+          `${levelId} prop ${prop.id} in bounds`,
+        ).toBe(true);
+        expect(
+          getFloorHeightAt(prop.x, prop.z, prop.y + 0.1, level),
+          `${levelId} prop ${prop.id} floor height`,
+        ).toBeCloseTo(prop.y, 2);
+
+        const colRes = resolveMovement(
+          prop.x,
+          prop.y,
+          prop.z,
+          prop.radius,
+          prop.x,
+          prop.z,
+          level.colliders,
+          false,
+          level,
+        );
+        expect(colRes.hitWall, `${levelId} prop ${prop.id} collider overlap`).toBe(false);
+
+        // Must not overlap player spawn
+        const pDist = Math.hypot(prop.x - level.playerSpawn.x, prop.z - level.playerSpawn.z);
+        if (Math.abs(prop.y - level.playerSpawn.y) < 1.5) {
+          expect(pDist, `${levelId} prop ${prop.id} vs player spawn`).toBeGreaterThan(
+            prop.radius + PLAYER_RADIUS + 0.2,
+          );
+        }
+
+        // Must not overlap any patron spawn on the same elevation
+        for (const patron of level.patrons) {
+          if (Math.abs(prop.y - patron.y) > 1.5) continue;
+          const arch = PATRON_ARCHETYPES[patron.archetype];
+          const dist = Math.hypot(prop.x - patron.x, prop.z - patron.z);
+          expect(dist, `${levelId} prop ${prop.id} vs patron ${patron.id}`).toBeGreaterThan(
+            prop.radius + arch.radius + 0.1,
+          );
+        }
+
+        // Must not overlap another destructible prop on the same elevation
+        for (let j = i + 1; j < level.destructibleProps.length; j += 1) {
+          const other = level.destructibleProps[j];
+          if (!other || Math.abs(prop.y - other.y) > 1.5) continue;
+          const dist = Math.hypot(prop.x - other.x, prop.z - other.z);
+          expect(dist, `${levelId} prop ${prop.id} vs ${other.id}`).toBeGreaterThan(
+            prop.radius + other.radius,
+          );
+        }
+
+        if (prop.kind === "glass-partition") {
+          expect(prop.breakMaterial).toBe("glass");
+          expect(prop.dropWeaponId).toBeUndefined();
+        } else {
+          expect(prop.breakMaterial).toBe("wood");
+          expect(prop.dropWeaponId).toBe("wood-leg");
+        }
+      }
+    }
+
+    // Dynamic destructible prop collision helpers
+    expect(getDestructiblePropHeight("table")).toBeCloseTo(0.82, 2);
+    expect(getDestructiblePropHeight("bar-stool")).toBeCloseTo(0.78, 2);
+    expect(getDestructiblePropHeight("wooden-chair")).toBeCloseTo(0.92, 2);
+    expect(getDestructiblePropHeight("glass-partition")).toBeCloseTo(1.65, 2);
+
+    expect(isPointInLayoutBounds(0, 0, 0.5)).toBe(true);
+    expect(isPointInLayoutBounds(0, 12, 0.5)).toBe(true);
+    expect(isPointInLayoutBounds(20, 0, 0.5)).toBe(false);
+
+    // Zero-alloc pass-through when empty, filters broken collider IDs when populated
+    expect(filterCollidersExcludingBroken(BAR_COLLIDERS, new Set())).toBe(BAR_COLLIDERS);
+    const filtered = filterCollidersExcludingBroken(BAR_COLLIDERS, new Set(["table-main-1"]));
+    expect(filtered.length).toBe(BAR_COLLIDERS.length - 1);
+    expect(filtered.some((c) => c.id === "table-main-1")).toBe(false);
+
+    const props: DestructiblePropColliderLike[] = [
+      { id: "p-intact", kind: "table", x: 2.0, y: 0, z: 0, radius: 0.5, broken: false },
+      { id: "p-broken", kind: "wooden-chair", x: -2.0, y: 0, z: 0, radius: 0.4, broken: true },
+    ];
+    // Actor overlapping intact prop gets pushed out along +X
+    const pushed = resolveDestructiblePropSeparation(2.3, 0, 0, PLAYER_RADIUS, props);
+    expect(pushed.hitWall).toBe(true);
+    expect(pushed.x).toBeCloseTo(2.0 + 0.5 + PLAYER_RADIUS, 4);
+    expect(pushed.hitNormalX).toBeCloseTo(1, 4);
+
+    // Exact center overlap safely resolves along +X
+    const centerPush = resolveDestructiblePropSeparation(2.0, 0, 0, PLAYER_RADIUS, props);
+    expect(centerPush.hitWall).toBe(true);
+    expect(centerPush.x).toBeCloseTo(2.0 + 0.5 + PLAYER_RADIUS, 4);
+
+    // Actor jumping above prop top or walking through broken prop is unobstructed
+    const jumpedOver = resolveDestructiblePropSeparation(2.0, 1.0, 0, PLAYER_RADIUS, props);
+    expect(jumpedOver.hitWall).toBe(false);
+
+    const throughBroken = resolveDestructiblePropSeparation(-2.0, 0, 0, PLAYER_RADIUS, props);
+    expect(throughBroken.hitWall).toBe(false);
+    expect(throughBroken.x).toBe(-2.0);
+  });
+
+  it("supports zero-alloc scratch outputs in movement, prop separation, and nav goals, and keeps Prison free of bar stools/tavern chairs", () => {
+    // 1. resolveMovement scratch reuse matches standard output
+    const moveScratch: MutableMoveResult = {
+      x: 0,
+      z: 0,
+      hitWall: false,
+      hitNormalX: 0,
+      hitNormalZ: 0,
+    };
+    const expectedMove = resolveMovement(-11.0, 0, 0, PLAYER_RADIUS, -13.0, 0);
+    const actualMove = resolveMovement(
+      -11.0,
+      0,
+      0,
+      PLAYER_RADIUS,
+      -13.0,
+      0,
+      undefined,
+      false,
+      BIKER_BAR_LAYOUT,
+      moveScratch,
+    );
+    expect(actualMove).toBe(moveScratch);
+    expect(actualMove).toEqual(expectedMove);
+
+    // 2. resolveDestructiblePropSeparation scratch reuse matches standard output
+    const props: DestructiblePropColliderLike[] = [
+      { id: "p-intact", kind: "table", x: 2.0, y: 0, z: 0, radius: 0.5, broken: false },
+    ];
+    const propScratch: MutableMoveResult = {
+      x: 0,
+      z: 0,
+      hitWall: false,
+      hitNormalX: 0,
+      hitNormalZ: 0,
+    };
+    const expectedProp = resolveDestructiblePropSeparation(2.3, 0, 0, PLAYER_RADIUS, props);
+    const actualProp = resolveDestructiblePropSeparation(
+      2.3,
+      0,
+      0,
+      PLAYER_RADIUS,
+      props,
+      propScratch,
+    );
+    expect(actualProp).toBe(propScratch);
+    expect(actualProp).toEqual(expectedProp);
+
+    // 3. Level resolveNavGoal scratch reuse across all 3 levels
+    const navScratch = { x: 0, z: 0 };
+    for (const levelId of LEVEL_IDS) {
+      const level = getLevelDefinition(levelId);
+      const goalAlloc = level.resolveNavGoal(0, 0, 0, 0, 3.2, 6);
+      const goalScratch = level.resolveNavGoal(0, 0, 0, 0, 3.2, 6, navScratch);
+      expect(goalAlloc).not.toBeNull();
+      expect(goalScratch).toBe(navScratch);
+      expect(goalScratch).toEqual(goalAlloc);
+    }
+
+    // 4. Visual Judge R3 P2-1: Prison Cafeteria has zero red-vinyl bar stools or tavern chairs
+    expect(
+      PRISON_LEVEL.weapons.some((w) => w.weaponId === "bar-stool" || w.weaponId === "wooden-chair"),
+    ).toBe(false);
+    expect(
+      PRISON_LEVEL.destructibleProps.some(
+        (p) => p.kind === "bar-stool" || p.kind === "wooden-chair",
+      ),
+    ).toBe(false);
   });
 });

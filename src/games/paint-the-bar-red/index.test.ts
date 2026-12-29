@@ -9,8 +9,9 @@ import {
 } from "../../shared/input.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import { GAME_ID, PATRON_SPAWNS } from "./config.ts";
-import { mountPaintTheBarRed } from "./index.ts";
+import { MATCHED_SHOT_IDS, mountPaintTheBarRed } from "./index.ts";
 import { LEVEL_MODEL_IDS } from "./modelCatalog.ts";
+import { BarSoundEngine } from "./sound.ts";
 
 interface MockCanvasHandle {
   readonly canvas: HTMLCanvasElement;
@@ -422,7 +423,10 @@ describe("mountPaintTheBarRed", () => {
     };
 
     const createDomNode = (tag: string): Record<string, unknown> => {
-      const listeners = new Map<string, ((e: { stopPropagation: () => void }) => void)[]>();
+      const listeners = new Map<
+        string,
+        ((e: { button: number; stopPropagation: () => void }) => void)[]
+      >();
       const dataset: Record<string, string | undefined> = {};
       const children: Record<string, unknown>[] = [];
       const classList = makeClassList();
@@ -456,7 +460,10 @@ describe("mountPaintTheBarRed", () => {
           }
           return child;
         },
-        addEventListener: (type: string, fn: (e: { stopPropagation: () => void }) => void) => {
+        addEventListener: (
+          type: string,
+          fn: (e: { button: number; stopPropagation: () => void }) => void,
+        ) => {
           const list = listeners.get(type) ?? [];
           list.push(fn);
           listeners.set(type, list);
@@ -465,7 +472,7 @@ describe("mountPaintTheBarRed", () => {
         remove: () => {},
         __dispatch: (type: string) => {
           for (const fn of listeners.get(type) ?? []) {
-            fn({ stopPropagation: () => {} });
+            fn({ button: 0, stopPropagation: () => {} });
           }
         },
       };
@@ -602,7 +609,10 @@ describe("mountPaintTheBarRed", () => {
 
     const requestPointerLock = vi.fn();
     const createDomNode = (tag: string): Record<string, unknown> => {
-      const listeners = new Map<string, ((e: { stopPropagation: () => void }) => void)[]>();
+      const listeners = new Map<
+        string,
+        ((e: { button: number; stopPropagation: () => void }) => void)[]
+      >();
       const dataset: Record<string, string | undefined> = {};
       const children: Record<string, unknown>[] = [];
       const classList = makeClassList();
@@ -627,7 +637,10 @@ describe("mountPaintTheBarRed", () => {
           registerDatasetNode(child);
           return child;
         },
-        addEventListener: (type: string, fn: (e: { stopPropagation: () => void }) => void) => {
+        addEventListener: (
+          type: string,
+          fn: (e: { button: number; stopPropagation: () => void }) => void,
+        ) => {
           const list = listeners.get(type) ?? [];
           list.push(fn);
           listeners.set(type, list);
@@ -636,7 +649,7 @@ describe("mountPaintTheBarRed", () => {
         remove: () => {},
         __dispatch: (type: string) => {
           for (const fn of listeners.get(type) ?? []) {
-            fn({ stopPropagation: () => {} });
+            fn({ button: 0, stopPropagation: () => {} });
           }
         },
       };
@@ -733,8 +746,9 @@ describe("mountPaintTheBarRed", () => {
           expect(ctrl.get()).toBe(true);
           ctrl.set(false);
         } else if (ctrl.kind === "number") {
-          ctrl.set(75);
-          expect(ctrl.get()).toBe(75);
+          const sample = ctrl.presets?.[1] ?? ctrl.max;
+          ctrl.set(sample);
+          expect(ctrl.get()).toBe(sample);
         }
       }
 
@@ -862,6 +876,214 @@ describe("mountPaintTheBarRed", () => {
           value: origWindow,
         });
       }
+    }
+  });
+
+  it("supports Pause Audio Mute & Look Sensitivity gamepad/keyboard navigation, Smite, all 7 captureMatchedShot setups, and getPerfStats", () => {
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const storage = createMemoryStorage();
+    const { container } = createFakeContainer();
+
+    const handle = mountPaintTheBarRed(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        storage,
+        startInMenu: false,
+      },
+    );
+
+    const actions = debug.getActive()?.actions;
+    expect(actions).toBeDefined();
+
+    // Pause -> navigate down 3 times to Audio Mute (row 3), toggle mute via confirm, then row 4 Look Sensitivity via right/left
+    inputCtrl.setJustPressed({ pause: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["mode"]).toBe("paused");
+    expect(debug.getState()?.["audioMuted"]).toBe(false);
+
+    for (let i = 0; i < 3; i += 1) {
+      inputCtrl.setJustPressed({ dpadDown: true });
+      debug.invoke("stepFrame");
+    }
+    inputCtrl.setJustPressed({ confirm: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["audioMuted"]).toBe(true);
+
+    // Move to Look Sensitivity (row 4) and adjust up & down
+    inputCtrl.setJustPressed({ dpadDown: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ dpadRight: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["lookSensitivity"]).toBe(1.25);
+    inputCtrl.setJustPressed({ dpadLeft: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["lookSensitivity"]).toBe(1.0);
+
+    // Resume via pause (pause-before-cancel priority)
+    inputCtrl.setJustPressed({ pause: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["mode"]).toBe("playing");
+
+    // Debug setters for HUD visibility, audio mute, look sensitivity, and Smite power
+    actions?.["setAudioMuted"]?.(false);
+    expect(debug.getState()?.["audioMuted"]).toBe(false);
+    actions?.["setLookSensitivity"]?.(1.5);
+    expect(debug.getState()?.["lookSensitivity"]).toBe(1.5);
+    actions?.["setHudVisible"]?.(false);
+    expect(debug.getState()?.["hudVisible"]).toBe(false);
+    actions?.["setHudVisible"]?.(true);
+    expect(debug.getState()?.["hudVisible"]).toBe(true);
+
+    expect(actions?.["triggerPower"]?.("smite", true)).toBe(true);
+    expect(debug.getState()?.["smiteAiming"]).toBe(true);
+
+    // All 7 matched shots execute cleanly and hide HUD for capture; invalid shot id returns false
+    expect(actions?.["captureMatchedShot"]?.("invalid-shot-id")).toBe(false);
+    for (const shotId of MATCHED_SHOT_IDS) {
+      expect(actions?.["captureMatchedShot"]?.(shotId)).toBe(true);
+      expect(debug.getState()?.["hudVisible"]).toBe(false);
+      if (shotId === "shot-03-berserk-fists") {
+        // Berserk shot frames the main Biker Bar hall with active brawlers (not empty backroom wall)
+        expect(debug.getState()?.["zone"]).toBe("main-hall");
+        expect(debug.getState()?.["brawlActive"]).toBe(true);
+        expect(debug.getState()?.["berserkActive"]).toBe(true);
+      } else if (shotId === "shot-07-first-person-slash") {
+        expect(debug.getState()?.["zone"]).toBe("main-hall");
+        expect(debug.getState()?.["equippedWeapon"]).toBe("machete");
+      }
+    }
+
+    // Heaviest performance gate scene setup & getPerfStats
+    expect(actions?.["setupHeaviestPerfScene"]?.()).toBe(true);
+    const state = debug.getState();
+    expect(state?.["levelId"]).toBe("biker-bar");
+    expect(state?.["brawlActive"]).toBe(true);
+    expect(state?.["bossActive"]).toBe(true);
+    expect(state?.["berserkActive"]).toBe(true);
+    expect(state?.["hudVisible"]).toBe(true);
+
+    const perf = actions?.["getPerfStats"]?.() as Record<string, unknown> | undefined;
+    expect(perf).toBeDefined();
+    expect(typeof perf?.["drawCalls"]).toBe("number");
+    expect(typeof perf?.["activeTriangles"]).toBe("number");
+    expect(typeof perf?.["decodedTextureMb"]).toBe("number");
+    expect(typeof perf?.["lastMainThreadMs"]).toBe("number");
+
+    handle.dispose();
+  });
+
+  it("does not redundantly call syncAmbient twice per frame during flushPendingAndSync", () => {
+    const syncAmbientSpy = vi.spyOn(BarSoundEngine.prototype, "syncAmbient");
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const { container } = createFakeContainer();
+
+    try {
+      const handle = mountPaintTheBarRed(
+        container,
+        {
+          input: inputCtrl.reader,
+          pollInput: () => inputCtrl.reader.getSnapshot(),
+          returnToLauncher: vi.fn(),
+          debug,
+          getAudioContext: () => null,
+        },
+        {
+          engineFactory: () => new NullEngine(),
+          storage: createMemoryStorage(),
+          startInMenu: false,
+        },
+      );
+
+      // Steady-state frame: syncSoundSpatialState must NOT invoke syncAmbient a second time
+      syncAmbientSpy.mockClear();
+      debug.invoke("stepFrame");
+      expect(syncAmbientSpy.mock.calls.length).toBeLessThanOrEqual(1);
+
+      // Mode transition without brawlStarted event: syncAmbient fires at most once (via setMusicState only)
+      syncAmbientSpy.mockClear();
+      debug.getActive()?.actions?.["setPhase"]?.("paused");
+      expect(syncAmbientSpy.mock.calls.length).toBe(1);
+
+      syncAmbientSpy.mockClear();
+      debug.getActive()?.actions?.["setPhase"]?.("playing");
+      expect(syncAmbientSpy.mock.calls.length).toBe(1);
+
+      handle.dispose();
+    } finally {
+      syncAmbientSpy.mockRestore();
+    }
+  });
+
+  it("unlocks audio when toggling mute via gamepad/keyboard in Pause and passes paused lowpass flag to setMusicState", () => {
+    const unlockSpy = vi.spyOn(BarSoundEngine.prototype, "unlock");
+    const setMusicStateSpy = vi.spyOn(BarSoundEngine.prototype, "setMusicState");
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const { container } = createFakeContainer();
+
+    try {
+      const handle = mountPaintTheBarRed(
+        container,
+        {
+          input: inputCtrl.reader,
+          pollInput: () => inputCtrl.reader.getSnapshot(),
+          returnToLauncher: vi.fn(),
+          debug,
+          getAudioContext: () => null,
+        },
+        {
+          engineFactory: () => new NullEngine(),
+          storage: createMemoryStorage(),
+          startInMenu: false,
+        },
+      );
+
+      // Enter Pause -> setMusicState receives paused = true
+      setMusicStateSpy.mockClear();
+      inputCtrl.setJustPressed({ pause: true });
+      debug.invoke("stepFrame");
+      expect(debug.getState()?.["mode"]).toBe("paused");
+      expect(setMusicStateSpy).toHaveBeenCalledWith(false, false, false, "roadhouse", true);
+
+      // Navigate to row 3 (Audio Mute) and toggle mute ON then OFF via keyboard/gamepad
+      for (let i = 0; i < 3; i += 1) {
+        inputCtrl.setJustPressed({ dpadDown: true });
+        debug.invoke("stepFrame");
+      }
+      unlockSpy.mockClear();
+      inputCtrl.setJustPressed({ dpadRight: true });
+      debug.invoke("stepFrame");
+      expect(debug.getState()?.["audioMuted"]).toBe(true);
+      expect(unlockSpy).toHaveBeenCalled();
+
+      unlockSpy.mockClear();
+      inputCtrl.setJustPressed({ dpadLeft: true });
+      debug.invoke("stepFrame");
+      expect(debug.getState()?.["audioMuted"]).toBe(false);
+      expect(unlockSpy).toHaveBeenCalled();
+
+      // Resume -> setMusicState receives paused = false
+      setMusicStateSpy.mockClear();
+      inputCtrl.setJustPressed({ pause: true });
+      debug.invoke("stepFrame");
+      expect(debug.getState()?.["mode"]).toBe("playing");
+      expect(setMusicStateSpy).toHaveBeenCalledWith(true, false, false, "roadhouse", false);
+
+      handle.dispose();
+    } finally {
+      unlockSpy.mockRestore();
+      setMusicStateSpy.mockRestore();
     }
   });
 });

@@ -3,6 +3,7 @@ import {
   isOnStairs,
   type BarZone,
   type BoxCollider,
+  type DestructiblePropSpec,
   type LevelLayoutSpec,
   type StairRampSpec,
   type SurfaceRect,
@@ -11,16 +12,19 @@ import {
   BACKROOM_BOSS_ENTER_Z,
   BACKROOM_TRIGGER_Z,
   BAR_MEZZANINE_WEST_MAX_X,
+  BAR_MEZZANINE_Y,
   BAR_PALETTE,
   BAR_STAIRS_END_X,
   BAR_STAIRS_LANDING_MIN_X,
   BAR_STAIRS_MAX_Z,
   BAR_STAIRS_MIN_Z,
   BAR_STAIRS_START_X,
+  BOSS_PROFILES,
   BOSS_TRIGGER_REMAINING,
   PATRON_SPAWNS,
   PLAYER_SPAWN,
   WORLD_WEAPON_SPAWNS,
+  type BossProfileSpec,
   type LevelId,
   type LevelMusicTheme,
   type PatronSpawnSpec,
@@ -67,6 +71,20 @@ interface LevelNavGoal {
   readonly z: number;
 }
 
+export interface MutableLevelNavGoal {
+  x: number;
+  z: number;
+}
+
+function writeNavGoal(x: number, z: number, out?: MutableLevelNavGoal): LevelNavGoal {
+  if (out) {
+    out.x = x;
+    out.z = z;
+    return out;
+  }
+  return { x, z };
+}
+
 export interface LevelDefinition extends LevelLayoutSpec {
   readonly id: LevelId;
   readonly title: string;
@@ -103,6 +121,12 @@ export interface LevelDefinition extends LevelLayoutSpec {
   readonly bossTriggerRemaining: number;
   readonly backroomTriggerZ: number;
   readonly backroomBossEnterZ: number;
+  readonly bossProfile: BossProfileSpec;
+  readonly destructibleProps: readonly DestructiblePropSpec[];
+  /** Optional backroom/boss-wing guard IDs that hold until breached or remaining <= holdReleaseCount */
+  readonly backroomGuardIds?: readonly string[];
+  /** Optional unique calm-phase trophy/provocation pickup IDs (e.g. Disco VIP trophy machete) */
+  readonly provocationPickupIds?: readonly string[];
   readonly restrictedTrigger?: RestrictedZoneTrigger;
   readonly lighting: LevelLightingSpec;
   readonly patrons: readonly PatronSpawnSpec[];
@@ -114,6 +138,7 @@ export interface LevelDefinition extends LevelLayoutSpec {
     tx: number,
     ty: number,
     tz: number,
+    out?: MutableLevelNavGoal,
   ) => LevelNavGoal | null;
 }
 
@@ -138,44 +163,45 @@ function resolveBikerBarNavGoal(
   tx: number,
   ty: number,
   tz: number,
+  out?: MutableLevelNavGoal,
 ): LevelNavGoal | null {
   if (py < 1.5 && ty >= 1.5) {
     // Exit Backroom first if patron is in Backroom while target is up on Mezzanine
     if (pz >= 8.9) {
       if (Math.abs(px) > 1.15 && pz > 9.6) {
-        return { x: 0, z: 9.7 };
+        return writeNavGoal(0, 9.7, out);
       }
-      return { x: 0, z: 8.1 };
+      return writeNavGoal(0, 8.1, out);
     }
     if (py < 0.4 && !isOnStairs(px, pz, BIKER_BAR_LAYOUT)) {
       if (px < 8.4 && pz > BAR_STAIRS_MAX_Z) {
-        return { x: 9.5, z: 5.8 };
+        return writeNavGoal(9.5, 5.8, out);
       }
       if (px >= 8.4 && pz > BAR_STAIRS_MAX_Z) {
-        return { x: 9.8, z: BIKER_STAIR_MID_Z };
+        return writeNavGoal(9.8, BIKER_STAIR_MID_Z, out);
       }
       if (px < 8.4 && pz >= BAR_STAIRS_MIN_Z - 0.85) {
-        return { x: 8.6, z: BAR_STAIRS_MIN_Z - 1.1 };
+        return writeNavGoal(8.6, BAR_STAIRS_MIN_Z - 1.1, out);
       }
-      return { x: BIKER_STAIR_ENTRY_X, z: BIKER_STAIR_MID_Z };
+      return writeNavGoal(BIKER_STAIR_ENTRY_X, BIKER_STAIR_MID_Z, out);
     }
     if (px > BAR_STAIRS_END_X) {
-      return { x: BIKER_STAIR_TOP_X, z: BIKER_STAIR_MID_Z };
+      return writeNavGoal(BIKER_STAIR_TOP_X, BIKER_STAIR_MID_Z, out);
     }
-    return { x: BIKER_STAIR_TOP_X, z: 5.8 };
+    return writeNavGoal(BIKER_STAIR_TOP_X, 5.8, out);
   }
 
   if (py >= 1.5 && ty < 1.5) {
     if (px < BAR_MEZZANINE_WEST_MAX_X + 0.3 && pz < BAR_STAIRS_MAX_Z + 0.3) {
-      return { x: -10.4, z: 6.2 };
+      return writeNavGoal(-10.4, 6.2, out);
     }
     if (pz > BAR_STAIRS_MAX_Z) {
       if (Math.abs(px - BIKER_STAIR_TOP_X) > 0.42) {
-        return { x: BIKER_STAIR_TOP_X, z: 5.9 };
+        return writeNavGoal(BIKER_STAIR_TOP_X, 5.9, out);
       }
-      return { x: BIKER_STAIR_TOP_X, z: BIKER_STAIR_MID_Z };
+      return writeNavGoal(BIKER_STAIR_TOP_X, BIKER_STAIR_MID_Z, out);
     }
-    return { x: BIKER_STAIR_ENTRY_X, z: BIKER_STAIR_MID_Z };
+    return writeNavGoal(BIKER_STAIR_ENTRY_X, BIKER_STAIR_MID_Z, out);
   }
 
   // Same-level Mezzanine routing (stair landing + L-shaped NW corner turn)
@@ -186,10 +212,10 @@ function resolveBikerBarNavGoal(
       px <= BAR_STAIRS_END_X + 0.4 &&
       tz > BAR_STAIRS_MAX_Z
     ) {
-      return { x: BIKER_STAIR_TOP_X, z: 5.8 };
+      return writeNavGoal(BIKER_STAIR_TOP_X, 5.8, out);
     }
     if (px < BAR_MEZZANINE_WEST_MAX_X + 0.2 && pz < 5.2 && tx > BAR_MEZZANINE_WEST_MAX_X + 0.4) {
-      return { x: -10.4, z: 6.4 };
+      return writeNavGoal(-10.4, 6.4, out);
     }
     if (
       px > BAR_MEZZANINE_WEST_MAX_X + 0.4 &&
@@ -197,7 +223,7 @@ function resolveBikerBarNavGoal(
       tx < BAR_MEZZANINE_WEST_MAX_X &&
       tz < 5.0
     ) {
-      return { x: -10.4, z: 6.4 };
+      return writeNavGoal(-10.4, 6.4, out);
     }
     return null;
   }
@@ -207,47 +233,144 @@ function resolveBikerBarNavGoal(
   const targetInIslandBar = tx >= -7.35 && tx <= -3.85 && tz >= -2.55 && tz <= 2.1;
   if (inIslandBar && !targetInIslandBar) {
     if (pz < 1.15) {
-      return { x: -6.6, z: 1.45 };
+      return writeNavGoal(-6.6, 1.45, out);
     }
-    return { x: -6.6, z: 3.1 };
+    return writeNavGoal(-6.6, 3.1, out);
   }
   if (!inIslandBar && targetInIslandBar && pz <= 8.9) {
     if (pz < 2.6) {
       if (px < -8.0) {
-        return { x: -10.0, z: 3.1 };
+        return writeNavGoal(-10.0, 3.1, out);
       }
-      return { x: -6.6, z: 3.1 };
+      return writeNavGoal(-6.6, 3.1, out);
     }
     if (Math.abs(px - -6.6) > 0.6) {
-      return { x: -6.6, z: 3.0 };
+      return writeNavGoal(-6.6, 3.0, out);
     }
-    return { x: -6.6, z: 1.2 };
+    return writeNavGoal(-6.6, 1.2, out);
   }
   // Once just North of the Island Bar, steer West past the mezzanine pillars (X = -8.8) into the
   // wide 3m West corridor (X = -10.0) to clear both bar-counter-west and the pool-table-a pinch
   if (!targetInIslandBar && px >= -9.6 && px <= -3.1 && pz > 2.4 && pz <= 3.6 && tz < 1.6) {
-    return { x: -10.0, z: 3.1 };
+    return writeNavGoal(-10.0, 3.1, out);
   }
   if (!targetInIslandBar && px < -8.8 && pz > -4.6 && pz <= 3.6 && tx > -3.2 && tz < -2.6) {
-    return { x: -10.0, z: -5.2 };
+    return writeNavGoal(-10.0, -5.2, out);
   }
 
   // Ground-floor routing: Backroom double doorway (X: -1.6..1.6, Z = 9.0..9.35)
   if (pz >= 8.9 && tz < 8.7) {
     if (Math.abs(px) > 1.15 && pz > 9.6) {
-      return { x: 0, z: 9.7 };
+      return writeNavGoal(0, 9.7, out);
     }
-    return { x: 0, z: 8.1 };
+    return writeNavGoal(0, 8.1, out);
   }
   if (pz <= 9.2 && tz > 9.35) {
     if (Math.abs(px) > 1.15 && pz < 8.4) {
-      return { x: 0, z: 8.1 };
+      return writeNavGoal(0, 8.1, out);
     }
-    return { x: 0, z: 9.9 };
+    return writeNavGoal(0, 9.9, out);
   }
 
   return null;
 }
+
+const BIKER_BAR_DESTRUCTIBLE_PROPS: readonly DestructiblePropSpec[] = [
+  {
+    id: "prop-bar-table-se",
+    kind: "table",
+    x: 4.6,
+    y: 0,
+    z: -5.6,
+    rotY: 0.15,
+    radius: 0.55,
+    maxHp: 45,
+    breakMaterial: "wood",
+    dropWeaponId: "wood-leg",
+  },
+  {
+    id: "prop-bar-table-sw",
+    kind: "table",
+    x: -8.0,
+    y: 0,
+    z: -6.4,
+    rotY: -0.2,
+    radius: 0.55,
+    maxHp: 45,
+    breakMaterial: "wood",
+    dropWeaponId: "wood-leg",
+  },
+  {
+    id: "prop-bar-stool-1",
+    kind: "bar-stool",
+    x: -2.5,
+    y: 0,
+    z: -2.9,
+    rotY: 0.35,
+    radius: 0.34,
+    maxHp: 25,
+    breakMaterial: "wood",
+    dropWeaponId: "wood-leg",
+  },
+  {
+    id: "prop-bar-stool-2",
+    kind: "bar-stool",
+    x: -8.6,
+    y: 0,
+    z: -0.6,
+    rotY: 1.1,
+    radius: 0.34,
+    maxHp: 25,
+    breakMaterial: "wood",
+    dropWeaponId: "wood-leg",
+  },
+  {
+    id: "prop-bar-chair-1",
+    kind: "wooden-chair",
+    x: 4.6,
+    y: 0,
+    z: -6.6,
+    rotY: 0.0,
+    radius: 0.36,
+    maxHp: 28,
+    breakMaterial: "wood",
+    dropWeaponId: "wood-leg",
+  },
+  {
+    id: "prop-bar-chair-mezz",
+    kind: "wooden-chair",
+    x: 5.0,
+    y: BAR_MEZZANINE_Y,
+    z: 7.6,
+    rotY: Math.PI,
+    radius: 0.36,
+    maxHp: 28,
+    breakMaterial: "wood",
+    dropWeaponId: "wood-leg",
+  },
+  {
+    id: "prop-bar-glass-1",
+    kind: "glass-partition",
+    x: 6.5,
+    y: 0,
+    z: -3.5,
+    rotY: Math.PI / 2,
+    radius: 0.45,
+    maxHp: 20,
+    breakMaterial: "glass",
+  },
+  {
+    id: "prop-bar-glass-2",
+    kind: "glass-partition",
+    x: -3.2,
+    y: 0,
+    z: 5.8,
+    rotY: 0.0,
+    radius: 0.45,
+    maxHp: 20,
+    breakMaterial: "glass",
+  },
+];
 
 const BIKER_BAR_LEVEL: LevelDefinition = {
   ...BIKER_BAR_LAYOUT,
@@ -280,6 +403,10 @@ const BIKER_BAR_LEVEL: LevelDefinition = {
   bossTriggerRemaining: BOSS_TRIGGER_REMAINING,
   backroomTriggerZ: BACKROOM_TRIGGER_Z,
   backroomBossEnterZ: BACKROOM_BOSS_ENTER_Z,
+  bossProfile: BOSS_PROFILES["biker-bar"],
+  destructibleProps: BIKER_BAR_DESTRUCTIBLE_PROPS,
+  backroomGuardIds: ["kitchen-bruiser"],
+  provocationPickupIds: ["wp-moose-machete"],
   lighting: {
     clearHex: "#140F0F",
     ambientHex: "#241F1A",
@@ -917,6 +1044,7 @@ function resolveDiscoNavGoal(
   tx: number,
   ty: number,
   tz: number,
+  out?: MutableLevelNavGoal,
 ): LevelNavGoal | null {
   const onStairs = isOnStairs(px, pz, DISCO_LAYOUT_SPEC);
 
@@ -924,53 +1052,53 @@ function resolveDiscoNavGoal(
     // Exit North VIP Office first if patron is inside backroom while target is on VIP Balcony
     if (pz >= 8.9) {
       if (Math.abs(px) > 1.15 && pz > 9.6) {
-        return { x: 0, z: 9.7 };
+        return writeNavGoal(0, 9.7, out);
       }
-      return { x: 0, z: 8.1 };
+      return writeNavGoal(0, 8.1, out);
     }
     // Exit concave DJ console pocket first before heading to SE stairs
     if (px >= 3.2 && px <= 7.6 && pz >= 6.9 && pz <= 8.9) {
       if (pz < 7.95) {
-        return { x: 5.4, z: 8.2 };
+        return writeNavGoal(5.4, 8.2, out);
       }
-      return { x: 2.35, z: 8.1 };
+      return writeNavGoal(2.35, 8.1, out);
     }
     // Exit behind West Cocktail Bar cleanly via open North/South service aisles
     if (px <= -8.85 && pz >= -3.4 && pz <= 3.4) {
-      return { x: -10.0, z: pz >= 0 ? 3.8 : -3.8 };
+      return writeNavGoal(-10.0, pz >= 0 ? 3.8 : -3.8, out);
     }
     if (py < 0.4 && !onStairs) {
       if (px < 9.2 && pz < -6.6) {
         // Clear North of the SE lounge sofa so patrons never wedge behind it
-        return { x: 9.4, z: -6.1 };
+        return writeNavGoal(9.4, -6.1, out);
       }
       if (px > 9.4 && pz > -6.0) {
-        return { x: 9.4, z: DISCO_STAIR_ENTRY_Z };
+        return writeNavGoal(9.4, DISCO_STAIR_ENTRY_Z, out);
       }
-      return { x: DISCO_STAIR_MID_X, z: DISCO_STAIR_ENTRY_Z };
+      return writeNavGoal(DISCO_STAIR_MID_X, DISCO_STAIR_ENTRY_Z, out);
     }
     if (pz < -2.4) {
-      return { x: DISCO_STAIR_MID_X, z: DISCO_STAIR_TOP_Z };
+      return writeNavGoal(DISCO_STAIR_MID_X, DISCO_STAIR_TOP_Z, out);
     }
-    return { x: 9.6, z: -1.0 };
+    return writeNavGoal(9.6, -1.0, out);
   }
 
   if ((py >= 2.1 || onStairs) && ty < 1.5) {
     if (pz > 0.4 && px > 9.9) {
       // Clear West of the VIP Balcony table (X: 10.4..11.4, Z: 1.0..3.4)
-      return { x: 9.4, z: -0.8 };
+      return writeNavGoal(9.4, -0.8, out);
     }
     if (pz > -1.8) {
-      return { x: DISCO_STAIR_MID_X, z: DISCO_STAIR_TOP_Z };
+      return writeNavGoal(DISCO_STAIR_MID_X, DISCO_STAIR_TOP_Z, out);
     }
     if (Math.abs(px - DISCO_STAIR_MID_X) > 0.45 && pz > -2.75) {
-      return { x: DISCO_STAIR_MID_X, z: DISCO_STAIR_TOP_Z };
+      return writeNavGoal(DISCO_STAIR_MID_X, DISCO_STAIR_TOP_Z, out);
     }
-    return { x: DISCO_STAIR_MID_X, z: DISCO_STAIR_ENTRY_Z };
+    return writeNavGoal(DISCO_STAIR_MID_X, DISCO_STAIR_ENTRY_Z, out);
   }
 
   if (py >= 2.8 && ty >= 2.1 && pz < -2.0 && tz > -1.8) {
-    return { x: 9.6, z: -1.0 };
+    return writeNavGoal(9.6, -1.0, out);
   }
 
   // Ground/stage-level routing: DJ Disco Stu exiting concave DJ console + twin speaker pocket
@@ -978,29 +1106,29 @@ function resolveDiscoNavGoal(
   const targetBehindDjBooth = tx >= 3.2 && tx <= 7.6 && tz >= 6.9 && tz <= 8.9;
   if (behindDjBooth && !targetBehindDjBooth) {
     if (pz < 7.95) {
-      return { x: 5.4, z: 8.2 };
+      return writeNavGoal(5.4, 8.2, out);
     }
-    return { x: tx >= 5.4 ? 8.35 : 2.35, z: 8.1 };
+    return writeNavGoal(tx >= 5.4 ? 8.35 : 2.35, 8.1, out);
   }
 
   // Ground-level routing: Rico / patrons exiting behind West Cocktail Bar via North/South ends
   if (px <= -8.85 && pz >= -3.4 && pz <= 3.4 && tx > -8.35) {
     const exitZ = tz >= 0 ? 3.8 : -3.8;
-    return { x: -10.0, z: exitZ };
+    return writeNavGoal(-10.0, exitZ, out);
   }
 
   // Ground-level routing: North VIP Office double doorway (X: -1.6..1.6, Z = 9.0..9.35)
   if (pz >= 8.9 && tz < 8.7) {
     if (Math.abs(px) > 1.15 && pz > 9.6) {
-      return { x: 0, z: 9.7 };
+      return writeNavGoal(0, 9.7, out);
     }
-    return { x: 0, z: 8.1 };
+    return writeNavGoal(0, 8.1, out);
   }
   if (pz <= 9.2 && tz > 9.35) {
     if (Math.abs(px) > 1.15 && pz < 8.4) {
-      return { x: 0, z: 8.1 };
+      return writeNavGoal(0, 8.1, out);
     }
-    return { x: 0, z: 9.9 };
+    return writeNavGoal(0, 9.9, out);
   }
 
   return null;
@@ -1549,6 +1677,103 @@ const DISCO_WEAPONS: readonly WorldWeaponSpawn[] = [
   { id: "wp-disco-machete", weaponId: "machete", x: 4.28, y: 1.15, z: 11.4, yaw: -Math.PI / 2 },
 ];
 
+const DISCO_DESTRUCTIBLE_PROPS: readonly DestructiblePropSpec[] = [
+  {
+    id: "prop-disco-table-e1",
+    kind: "table",
+    x: 6.8,
+    y: 0,
+    z: -1.8,
+    rotY: 0.25,
+    radius: 0.52,
+    maxHp: 40,
+    breakMaterial: "wood",
+    dropWeaponId: "wood-leg",
+  },
+  {
+    id: "prop-disco-table-e2",
+    kind: "table",
+    x: 6.8,
+    y: 0,
+    z: 2.4,
+    rotY: -0.25,
+    radius: 0.52,
+    maxHp: 40,
+    breakMaterial: "wood",
+    dropWeaponId: "wood-leg",
+  },
+  {
+    id: "prop-disco-stool-1",
+    kind: "bar-stool",
+    x: -6.4,
+    y: 0,
+    z: -2.8,
+    rotY: 0.4,
+    radius: 0.34,
+    maxHp: 24,
+    breakMaterial: "wood",
+    dropWeaponId: "wood-leg",
+  },
+  {
+    id: "prop-disco-stool-2",
+    kind: "bar-stool",
+    x: -6.4,
+    y: 0,
+    z: 2.6,
+    rotY: 1.3,
+    radius: 0.34,
+    maxHp: 24,
+    breakMaterial: "wood",
+    dropWeaponId: "wood-leg",
+  },
+  {
+    id: "prop-disco-chair-1",
+    kind: "wooden-chair",
+    x: -5.6,
+    y: 0,
+    z: 6.2,
+    rotY: 0.6,
+    radius: 0.36,
+    maxHp: 26,
+    breakMaterial: "wood",
+    dropWeaponId: "wood-leg",
+  },
+  {
+    id: "prop-disco-chair-office",
+    kind: "wooden-chair",
+    x: -3.2,
+    y: 0,
+    z: 12.6,
+    rotY: Math.PI / 2,
+    radius: 0.36,
+    maxHp: 26,
+    breakMaterial: "wood",
+    dropWeaponId: "wood-leg",
+  },
+  {
+    id: "prop-disco-glass-vip-w",
+    kind: "glass-partition",
+    x: -2.6,
+    y: 0,
+    z: 7.6,
+    rotY: 0.0,
+    radius: 0.45,
+    maxHp: 18,
+    breakMaterial: "glass",
+  },
+  {
+    id: "prop-disco-glass-vip-e",
+    kind: "glass-partition",
+    x: 2.2,
+    y: 0,
+    z: 7.6,
+    rotY: 0.0,
+    radius: 0.45,
+    maxHp: 18,
+    breakMaterial: "glass",
+  },
+];
+
 export const DISCO_LEVEL: LevelDefinition = {
   ...DISCO_LAYOUT_SPEC,
   id: "disco",
@@ -1562,7 +1787,7 @@ export const DISCO_LEVEL: LevelDefinition = {
   bossWeaponLabel: "KATANA",
   calmBadgeLabel: "GROOVY NIGHT",
   brawlBadgeLabel: "DISCO BRAWL",
-  calmToast: "GROOVY NIGHT — THROW THE FIRST PUNCH",
+  calmToast: "GROOVY NIGHT — CRASH THE VIP OR THROW A PUNCH",
   brawlToast: "DISCO BRAWL! PAINT THE DANCE FLOOR RED",
   victoryTitle: "DISCO PAINTED RED!",
   victoryToast: "DISCO PAINTED RED!",
@@ -1586,6 +1811,17 @@ export const DISCO_LEVEL: LevelDefinition = {
   bossTriggerRemaining: 8,
   backroomTriggerZ: 9.4,
   backroomBossEnterZ: 9.2,
+  bossProfile: BOSS_PROFILES.disco,
+  destructibleProps: DISCO_DESTRUCTIBLE_PROPS,
+  backroomGuardIds: ["disco-guard-1", "disco-guard-2"],
+  provocationPickupIds: ["wp-disco-machete"],
+  restrictedTrigger: {
+    rects: [
+      { minX: -4.5, maxX: 4.5, minZ: 8.6, maxZ: 14.5 },
+      { minX: 3.0, maxX: 7.8, minZ: 5.6, maxZ: 8.8 },
+    ],
+    toast: "DISCO BRAWL! VIP ACCESS DENIED!",
+  },
   lighting: {
     clearHex: "#08070D",
     ambientHex: "#161422",
@@ -2217,6 +2453,7 @@ function resolvePrisonNavGoal(
   tx: number,
   ty: number,
   tz: number,
+  out?: MutableLevelNavGoal,
 ): LevelNavGoal | null {
   const onStairs = isOnStairs(px, pz, PRISON_LAYOUT_SPEC);
 
@@ -2224,65 +2461,65 @@ function resolvePrisonNavGoal(
     // Exit North Kitchen/Solitary Wing first if patron is inside backroom while target is on Catwalk
     if (pz >= 9.9) {
       if (px > 1.95 && pz > 11.35) {
-        return { x: 2.65, z: 10.9 };
+        return writeNavGoal(2.65, 10.9, out);
       }
       if (px <= 1.95 && pz > 11.35) {
-        return { x: 1.4, z: 10.9 };
+        return writeNavGoal(1.4, 10.9, out);
       }
-      return { x: PRISON_DOOR_CENTER_X, z: 9.1 };
+      return writeNavGoal(PRISON_DOOR_CENTER_X, 9.1, out);
     }
     if (py < 0.4 && !onStairs) {
       if (px < -8.0 && pz > 3.2) {
-        return { x: -7.8, z: PRISON_STAIR_ENTRY_Z };
+        return writeNavGoal(-7.8, PRISON_STAIR_ENTRY_Z, out);
       }
-      return { x: PRISON_STAIR_MID_X, z: PRISON_STAIR_ENTRY_Z };
+      return writeNavGoal(PRISON_STAIR_MID_X, PRISON_STAIR_ENTRY_Z, out);
     }
     if (pz < 6.4) {
-      return { x: PRISON_STAIR_MID_X, z: PRISON_STAIR_TOP_Z };
+      return writeNavGoal(PRISON_STAIR_MID_X, PRISON_STAIR_TOP_Z, out);
     }
-    return { x: PRISON_STAIR_MID_X, z: 8.7 };
+    return writeNavGoal(PRISON_STAIR_MID_X, 8.7, out);
   }
 
   if ((py >= 2.1 || onStairs) && ty < 1.5) {
     if (px > 10.0 && pz < 7.5) {
-      return { x: 11.5, z: 8.7 };
+      return writeNavGoal(11.5, 8.7, out);
     }
     if (px < -10.1 && pz < 7.5) {
-      return { x: -11.5, z: 8.7 };
+      return writeNavGoal(-11.5, 8.7, out);
     }
     if (pz >= 7.5) {
       if (Math.abs(px - PRISON_STAIR_MID_X) > 0.45) {
-        return { x: PRISON_STAIR_MID_X, z: 8.7 };
+        return writeNavGoal(PRISON_STAIR_MID_X, 8.7, out);
       }
-      return { x: PRISON_STAIR_MID_X, z: PRISON_STAIR_TOP_Z };
+      return writeNavGoal(PRISON_STAIR_MID_X, PRISON_STAIR_TOP_Z, out);
     }
     if (Math.abs(px - PRISON_STAIR_MID_X) > 0.45 && pz > 6.1) {
-      return { x: PRISON_STAIR_MID_X, z: PRISON_STAIR_TOP_Z };
+      return writeNavGoal(PRISON_STAIR_MID_X, PRISON_STAIR_TOP_Z, out);
     }
-    return { x: PRISON_STAIR_MID_X, z: PRISON_STAIR_ENTRY_Z };
+    return writeNavGoal(PRISON_STAIR_MID_X, PRISON_STAIR_ENTRY_Z, out);
   }
 
   // Same-level U-shaped Guard Catwalk corner & stair top landing routing
   if (py >= 2.1 && ty >= 2.1) {
     // Stepping off West stair top landing onto North catwalk first
     if (pz < 7.4 && px >= -10.2 && px <= -8.6 && (tz >= 7.4 || tx > -8.6 || tx < -10.2)) {
-      return { x: PRISON_STAIR_MID_X, z: 8.7 };
+      return writeNavGoal(PRISON_STAIR_MID_X, 8.7, out);
     }
     // East arm -> North/West
     if (px > 10.0 && pz < 7.5 && tx < 9.5) {
-      return { x: 11.5, z: 8.7 };
+      return writeNavGoal(11.5, 8.7, out);
     }
     // West arm -> North/East
     if (px < -10.1 && pz < 7.5 && tx > -9.5) {
-      return { x: -11.5, z: 8.7 };
+      return writeNavGoal(-11.5, 8.7, out);
     }
     // North catwalk -> East arm
     if (pz >= 7.4 && tx > 10.0 && tz < 7.3 && px < 10.4) {
-      return { x: 11.5, z: 8.7 };
+      return writeNavGoal(11.5, 8.7, out);
     }
     // North catwalk -> West arm
     if (pz >= 7.4 && tx < -10.1 && tz < 7.3 && px > -10.4) {
-      return { x: -11.5, z: 8.7 };
+      return writeNavGoal(-11.5, 8.7, out);
     }
     return null;
   }
@@ -2290,33 +2527,33 @@ function resolvePrisonNavGoal(
   // Ground-floor routing: North Kitchen & Solitary Wing (off-center doorway X: 0.8..3.4, divider X = 1.95, Z = 11.6..15.5)
   if (pz >= 9.9 && tz < 9.7) {
     if (px > 1.95 && pz > 11.35) {
-      return { x: 2.65, z: 10.9 };
+      return writeNavGoal(2.65, 10.9, out);
     }
     if (px <= 1.95 && pz > 11.35) {
-      return { x: 1.4, z: 10.9 };
+      return writeNavGoal(1.4, 10.9, out);
     }
     if (Math.abs(px - PRISON_DOOR_CENTER_X) > 0.9 && pz > 10.45) {
-      return { x: PRISON_DOOR_CENTER_X, z: 10.65 };
+      return writeNavGoal(PRISON_DOOR_CENTER_X, 10.65, out);
     }
-    return { x: PRISON_DOOR_CENTER_X, z: 9.1 };
+    return writeNavGoal(PRISON_DOOR_CENTER_X, 9.1, out);
   }
 
   if (pz <= 10.2 && tz > 10.35) {
     // Clear East of North serving counter (X: -5.2..0.6, Z: 7.8..8.7) if approaching from behind/front
     if (px < 0.9 && pz > 6.8 && pz < 9.4) {
-      return { x: PRISON_DOOR_CENTER_X, z: 7.1 };
+      return writeNavGoal(PRISON_DOOR_CENTER_X, 7.1, out);
     }
     if (Math.abs(px - PRISON_DOOR_CENTER_X) > 0.9 && pz < 9.5) {
-      return { x: PRISON_DOOR_CENTER_X, z: 9.1 };
+      return writeNavGoal(PRISON_DOOR_CENTER_X, 9.1, out);
     }
-    return { x: PRISON_DOOR_CENTER_X, z: 10.95 };
+    return writeNavGoal(PRISON_DOOR_CENTER_X, 10.95, out);
   }
 
   // Inside Backroom: route around South tip of Solitary bar divider (Z = 11.6) when crossing between Kitchen and Solitary
   if (pz >= 10.1 && tz >= 10.1) {
     if ((px < 1.95 && tx > 2.05) || (px > 2.05 && tx < 1.95)) {
       if (pz > 11.3 || tz > 11.3) {
-        return { x: PRISON_DOOR_CENTER_X, z: 10.9 };
+        return writeNavGoal(PRISON_DOOR_CENTER_X, 10.9, out);
       }
     }
   }
@@ -2786,7 +3023,7 @@ const PRISON_PATRONS: readonly PatronSpawnSpec[] = [
     y: MEZZ_Y,
     z: -1.2,
     yaw: -Math.PI / 2,
-    initialWeapon: "police-baton",
+    initialWeapon: "pistol",
     palette: {
       skinHex: "#E6B894",
       hairHex: "#52463E",
@@ -2809,7 +3046,7 @@ const PRISON_PATRONS: readonly PatronSpawnSpec[] = [
     y: MEZZ_Y,
     z: 8.7,
     yaw: Math.PI,
-    initialWeapon: "police-baton",
+    initialWeapon: "pistol",
     palette: {
       skinHex: "#DFAD88",
       hairHex: "#3E2C20",
@@ -2937,10 +3174,116 @@ const PRISON_WEAPONS: readonly WorldWeaponSpawn[] = [
   },
   { id: "wp-prison-bottle-2", weaponId: "beer-bottle", x: -0.4, y: 1.05, z: 8.25, yaw: 1.8 },
   { id: "wp-prison-bottle-3", weaponId: "beer-bottle", x: -1.4, y: 0.0, z: 11.0, yaw: 0.9 },
-  // Lead Pipe / Bat behind squat rack (1) + Utility Chairs/Stools (2)
+  // Lead Pipe / Bat behind squat rack (1) + Cafeteria Tray & Yard Dumbbell (2)
   { id: "wp-prison-bat", weaponId: "baseball-bat", x: 8.6, y: 0.0, z: -7.4, yaw: 0.2 },
-  { id: "wp-prison-chair", weaponId: "wooden-chair", x: 4.2, y: 0.0, z: 8.6, yaw: Math.PI },
-  { id: "wp-prison-stool", weaponId: "bar-stool", x: -4.2, y: 0.0, z: 9.2, yaw: 0.6 },
+  { id: "wp-prison-chair", weaponId: "cafeteria-tray", x: 4.2, y: 0.0, z: 8.6, yaw: Math.PI },
+  { id: "wp-prison-stool", weaponId: "dumbbell", x: -4.2, y: 0.0, z: 9.2, yaw: 0.6 },
+  // Guard Armory Firearms: NE Guard Room Shotgun (1) + Catwalk & Security Corridor Pistols (2)
+  { id: "wp-prison-shotgun", weaponId: "shotgun", x: 8.6, y: 0.0, z: 8.8, yaw: -0.4 },
+  { id: "wp-prison-pistol-catwalk", weaponId: "pistol", x: 4.5, y: MEZZ_Y, z: 8.7, yaw: 0.3 },
+  {
+    id: "wp-prison-pistol-armory",
+    weaponId: "pistol",
+    x: 11.4,
+    y: 0.0,
+    z: 1.8,
+    yaw: -Math.PI / 2,
+  },
+];
+
+const PRISON_DESTRUCTIBLE_PROPS: readonly DestructiblePropSpec[] = [
+  {
+    id: "prop-prison-table-1",
+    kind: "table",
+    x: 4.6,
+    y: 0,
+    z: 3.6,
+    rotY: 0.0,
+    radius: 0.54,
+    maxHp: 45,
+    breakMaterial: "wood",
+    dropWeaponId: "wood-leg",
+  },
+  {
+    id: "prop-prison-table-2",
+    kind: "table",
+    x: -0.4,
+    y: 0,
+    z: 13.6,
+    rotY: 0.0,
+    radius: 0.54,
+    maxHp: 45,
+    breakMaterial: "wood",
+    dropWeaponId: "wood-leg",
+  },
+  {
+    id: "prop-prison-glass-3",
+    kind: "glass-partition",
+    x: 4.6,
+    y: 0,
+    z: 2.5,
+    rotY: 0.5,
+    radius: 0.45,
+    maxHp: 22,
+    breakMaterial: "glass",
+  },
+  {
+    id: "prop-prison-table-3",
+    kind: "table",
+    x: -8.4,
+    y: 0,
+    z: -6.2,
+    rotY: 0.0,
+    radius: 0.48,
+    maxHp: 42,
+    breakMaterial: "wood",
+    dropWeaponId: "wood-leg",
+  },
+  {
+    id: "prop-prison-glass-4",
+    kind: "glass-partition",
+    x: 5.8,
+    y: 0,
+    z: 6.2,
+    rotY: 0.0,
+    radius: 0.45,
+    maxHp: 22,
+    breakMaterial: "glass",
+  },
+  {
+    id: "prop-prison-table-4",
+    kind: "table",
+    x: -8.4,
+    y: 0,
+    z: -0.4,
+    rotY: Math.PI / 2,
+    radius: 0.48,
+    maxHp: 42,
+    breakMaterial: "wood",
+    dropWeaponId: "wood-leg",
+  },
+  {
+    id: "prop-prison-glass-1",
+    kind: "glass-partition",
+    x: -2.3,
+    y: 0,
+    z: 7.3,
+    rotY: 0.0,
+    radius: 0.45,
+    maxHp: 22,
+    breakMaterial: "glass",
+  },
+  {
+    id: "prop-prison-glass-2",
+    kind: "glass-partition",
+    x: 5.4,
+    y: 0,
+    z: -0.6,
+    rotY: 0.0,
+    radius: 0.45,
+    maxHp: 22,
+    breakMaterial: "glass",
+  },
 ];
 
 export const PRISON_LEVEL: LevelDefinition = {
@@ -2980,6 +3323,9 @@ export const PRISON_LEVEL: LevelDefinition = {
   bossTriggerRemaining: 8,
   backroomTriggerZ: 10.4,
   backroomBossEnterZ: 10.2,
+  bossProfile: BOSS_PROFILES.prison,
+  destructibleProps: PRISON_DESTRUCTIBLE_PROPS,
+  backroomGuardIds: ["prison-cook"],
   restrictedTrigger: {
     rects: [
       { minX: 9.65, maxX: 13.0, minZ: -10.0, maxZ: 10.0 },
@@ -2989,54 +3335,54 @@ export const PRISON_LEVEL: LevelDefinition = {
     toast: "PRISON RIOT! YOU CROSSED THE YELLOW LINE!",
   },
   lighting: {
-    clearHex: "#1A1812",
-    ambientHex: "#242018",
-    hemiDiffuseHex: "#F5EAD0",
-    hemiGroundHex: "#464E48",
-    hemiIntensity: 0.5,
-    keyDiffuseHex: "#FFF4DC",
-    keyIntensity: 0.4,
+    clearHex: "#2C3034",
+    ambientHex: "#545856",
+    hemiDiffuseHex: "#FAF4E4",
+    hemiGroundHex: "#A8B2AE",
+    hemiIntensity: 0.88,
+    keyDiffuseHex: "#FFF8EC",
+    keyIntensity: 0.58,
     keyDir: [-0.25, -1.0, 0.22],
     primaryLight: {
       x: -3.5,
-      y: 5.2,
+      y: 5.4,
       z: -1.0,
-      colorHex: "#FFF0C4",
-      intensity: 0.56,
-      range: 18,
+      colorHex: "#FFF6DC",
+      intensity: 0.85,
+      range: 24,
     },
     zoneLights: {
       "main-hall": {
         x: -2.0,
-        y: 4.4,
+        y: 5.0,
         z: 1.0,
-        colorHex: "#DFEFE0",
-        intensity: 0.38,
-        range: 16,
+        colorHex: "#EDF6EE",
+        intensity: 0.68,
+        range: 22,
       },
       stage: {
         x: 6.8,
-        y: 3.8,
+        y: 4.4,
         z: -5.4,
-        colorHex: "#D0E2F8",
-        intensity: 0.48,
-        range: 12,
+        colorHex: "#DCEAF8",
+        intensity: 0.65,
+        range: 16,
       },
       mezzanine: {
         x: 11.0,
-        y: 5.6,
+        y: 5.8,
         z: 0.0,
-        colorHex: "#FFE294",
-        intensity: 0.55,
-        range: 14,
+        colorHex: "#FFECB8",
+        intensity: 0.72,
+        range: 18,
       },
       backroom: {
         x: 0.0,
-        y: 2.8,
+        y: 2.9,
         z: 12.6,
-        colorHex: "#DCEAF6",
-        intensity: 0.68,
-        range: 12,
+        colorHex: "#E6F0FA",
+        intensity: 0.85,
+        range: 15,
       },
     },
   },

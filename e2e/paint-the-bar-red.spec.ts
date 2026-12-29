@@ -38,7 +38,7 @@ test.describe("Paint the Bar Red (3D Babylon.js)", () => {
     const loadedModels = await page.evaluate(() =>
       Number(window.__GAME_DEBUG__?.getState()?.["loadedModels"] ?? 0),
     );
-    expect(loadedModels).toBe(12);
+    expect(loadedModels).toBe(19);
 
     // 1. Title / Main Menu overlay over the live calm Biker Bar with 3-card Scenario Selector strip
     await page.evaluate(() => {
@@ -105,6 +105,20 @@ test.describe("Paint the Bar Red (3D Babylon.js)", () => {
     await waitForAnimationFrames(page, 4);
     await expect(page.locator('[data-hud-field="alive"]')).toBeVisible();
     await expect(page.locator('[data-hud-field="hp"]')).toBeVisible();
+    await expect(page.locator('[data-rage-tier="shockwave"]')).toBeVisible();
+    await expect(page.locator('[data-rage-tier="berserk"]')).toBeVisible();
+    await expect(page.locator('[data-rage-tier="smite"]')).toBeVisible();
+    // Verify top-center lock prompt never overlaps bottom-right action hints
+    const lockBox = await page.locator(".bar-lock-prompt").boundingBox();
+    const hintsBox = await page.locator(".bar-action-hints").boundingBox();
+    if (lockBox && hintsBox) {
+      const overlaps =
+        lockBox.x < hintsBox.x + hintsBox.width &&
+        lockBox.x + lockBox.width > hintsBox.x &&
+        lockBox.y < hintsBox.y + hintsBox.height &&
+        lockBox.y + lockBox.height > hintsBox.y;
+      expect(overlaps).toBe(false);
+    }
     await expect(page).toHaveScreenshot("paint-the-bar-red-calm-bar.png");
 
     // 4. Mid-brawl chaos on Biker Bar: Moose Machete mid-swing, KO'd patrons, flying crimson blood voxels & floor/wall splatters
@@ -238,7 +252,22 @@ test.describe("Paint the Bar Red (3D Babylon.js)", () => {
       page.locator('[data-pause-controls="true"][data-input-mode="keyboard-mouse"]'),
     ).toBeVisible();
     await expect(page.locator('[data-pause-controls="true"] img[data-xbox-glyph]')).toHaveCount(0);
+    await expect(page.locator('[data-pause-control="audio-mute"]')).toBeVisible();
+    await expect(page.locator('[data-pause-control="look-sensitivity"]')).toBeVisible();
+    await expect(page.locator('[data-hud-field="audio-mute-status"]')).toHaveText("ON");
     await expect(page).toHaveScreenshot("paint-the-bar-red-pause.png");
+
+    // Verify Pause Audio Mute toggle flips audioMuted cleanly and restores ON
+    await page.locator('[data-pause-control="audio-mute"]').click();
+    await waitForAnimationFrames(page, 2);
+    await expect(page.locator('[data-hud-field="audio-mute-status"]')).toHaveText("MUTED");
+    expect(await page.evaluate(() => window.__GAME_DEBUG__?.getState()?.["audioMuted"])).toBe(true);
+    await page.locator('[data-pause-control="audio-mute"]').click();
+    await waitForAnimationFrames(page, 2);
+    await expect(page.locator('[data-hud-field="audio-mute-status"]')).toHaveText("ON");
+    expect(await page.evaluate(() => window.__GAME_DEBUG__?.getState()?.["audioMuted"])).toBe(
+      false,
+    );
 
     // Verify dynamic Xbox controls mode renders flat Xbox icons with zero PC keycaps
     await page.evaluate(() => {
