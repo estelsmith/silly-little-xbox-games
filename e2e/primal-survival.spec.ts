@@ -9,11 +9,14 @@ import {
   waitForScene,
 } from "./helpers.ts";
 
+// Headless Chromium renders this scene in software: one screenshot takes ~2.6 s and Playwright needs two
+const SLOW_SCREENSHOT = { timeout: 20_000 } as const;
+
 test.describe("Primal Survival (3D Babylon.js)", () => {
   test("launches from launcher, exercises live controls, captures deterministic 3D/HUD/taming/mount/night/codex/pause/ascension frames & returns to launcher", async ({
     page,
   }) => {
-    test.setTimeout(300_000);
+    test.setTimeout(480_000);
     const errors = attachErrorCollectors(page);
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
@@ -29,7 +32,7 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait for progressive loading + all 37 compiled 3D .glb models + shader warmup to finish
+    // Wait for progressive loading + all 41 compiled 3D .glb models + shader warmup to finish
     await page.waitForFunction(
       () => {
         const state = window.__GAME_DEBUG__?.getState();
@@ -60,11 +63,11 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
     });
     expect(initialMetrics.loading).toBe(false);
     expect(initialMetrics.coldLoadMs).not.toBeNull();
-    expect(initialMetrics.loadedModels).toBe(37);
-    expect(initialMetrics.totalModels).toBe(37);
+    expect(initialMetrics.loadedModels).toBe(41);
+    expect(initialMetrics.totalModels).toBe(41);
     expect(initialMetrics.dinosRigged).toBeGreaterThan(0);
     expect(initialMetrics.activeLights).toBeLessThanOrEqual(4);
-    expect(initialMetrics.audioTotalClips).toBe(86);
+    expect(initialMetrics.audioTotalClips).toBe(89);
     expect(initialMetrics.drawCalls).toBeGreaterThan(0);
     expect(initialMetrics.activeMeshCount).toBeGreaterThan(0);
     expect(initialMetrics.meshCount).toBeGreaterThan(0);
@@ -82,7 +85,7 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
     await waitForAnimationFrames(page, 2);
     await expect(page.locator('[data-overlay="title"]')).toBeVisible();
     await expect(page.locator('[data-title-option="0"]')).toBeVisible();
-    await expect(page).toHaveScreenshot("01-title.png");
+    await expect(page).toHaveScreenshot("01-title.png", SLOW_SCREENSHOT);
 
     // Live keyboard transitions: start game -> move -> cycle hotbar -> Codex open/close -> Pause open/close
     await page.evaluate(() => {
@@ -223,7 +226,7 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
       () => window.__GAME_DEBUG__?.getState()?.["focusedDinoId"] ?? null,
     );
     expect(scanState).not.toBeNull();
-    await expect(page).toHaveScreenshot("02-beach-scan.png");
+    await expect(page).toHaveScreenshot("02-beach-scan.png", SLOW_SCREENSHOT);
 
     // 3. Knocked-out dinosaur taming scene (unconscious dino + purple sleep cue + taming bracket)
     await page.evaluate(() => {
@@ -240,7 +243,7 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
     await expect(page.locator('[data-hud-field="dino-scan"]')).toBeVisible();
     await expect(page.locator('[data-hud-field="dino-scan"]')).toContainText("UNCONSCIOUS");
     await expect(page.locator('[data-hud-field="dino-scan"]')).toContainText("TE");
-    await expect(page).toHaveScreenshot("03-taming-ko.png");
+    await expect(page).toHaveScreenshot("03-taming-ko.png", SLOW_SCREENSHOT);
 
     // 4. Mounted dinosaur 3rd-person chase camera with rider silhouette & Mount Vitals HUD
     await page.evaluate(() => {
@@ -259,7 +262,7 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
       () => window.__GAME_DEBUG__?.getState()?.["mountedDinoId"] ?? null,
     );
     expect(mountedId).not.toBeNull();
-    await expect(page).toHaveScreenshot("04-mounted-chase.png");
+    await expect(page).toHaveScreenshot("04-mounted-chase.png", SLOW_SCREENSHOT);
 
     // 5. Nighttime campfire, Thatch Hut & glowing Obelisk / Supply Beacon
     await page.evaluate(() => {
@@ -282,7 +285,7 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
     });
     expect(nightMetrics.dayPhase).toBe("night");
     expect(nightMetrics.activeLights).toBeLessThanOrEqual(4);
-    await expect(page).toHaveScreenshot("05-night-campfire.png");
+    await expect(page).toHaveScreenshot("05-night-campfire.png", SLOW_SCREENSHOT);
 
     // 6. Holographic Codex Crafting & Blueprints menu
     await page.evaluate(() => {
@@ -303,7 +306,7 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
     await expect(page.locator('[data-codex-tab="craft"]')).toBeVisible();
     await expect(page.locator('[data-codex-field="stats"]')).toBeVisible();
     await expect(page.locator('[data-codex-item="0"]')).toBeVisible();
-    await expect(page).toHaveScreenshot("06-codex-craft.png");
+    await expect(page).toHaveScreenshot("06-codex-craft.png", SLOW_SCREENSHOT);
 
     // Verify 2D Island Map tab renders coastline & markers cleanly
     await page.evaluate(() => {
@@ -338,7 +341,7 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
       .locator('[data-pause-controls-card="true"] .primal-keycap')
       .count();
     expect(kbmKeycapCount).toBeGreaterThan(0);
-    await expect(page).toHaveScreenshot("07-pause-kbm.png");
+    await expect(page).toHaveScreenshot("07-pause-kbm.png", SLOW_SCREENSHOT);
 
     // Verify Pause Audio Mute toggle works cleanly and restore unmuted state
     await page.locator('[data-pause-action="toggle-audio"]').click();
@@ -367,7 +370,7 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
       .count();
     expect(xboxGlyphCount).toBeGreaterThan(0);
     await expect(page.locator('[data-pause-controls-card="true"] .primal-keycap')).toHaveCount(0);
-    await expect(page).toHaveScreenshot("08-pause-xbox.png");
+    await expect(page).toHaveScreenshot("08-pause-xbox.png", SLOW_SCREENSHOT);
 
     // Verify weather, 3rd-person camera & Obelisk Alpha Rex Guardian boss encounter telemetry
     await page.evaluate(() => {
@@ -546,7 +549,7 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
     await expect(page.locator('[data-ascend-field="rank"]')).toBeVisible();
     await expect(page.locator('[data-ascend-action="continue"]')).toBeVisible();
     await expect(page.locator('[data-ascend-action="launcher"]')).toBeVisible();
-    await expect(page).toHaveScreenshot("09-ascension.png");
+    await expect(page).toHaveScreenshot("09-ascension.png", SLOW_SCREENSHOT);
 
     // Clean exit back to Launcher via Ascension button -> verify Babylon runtime disposed & launcher responsive
     await page.locator('[data-ascend-action="launcher"]').click();

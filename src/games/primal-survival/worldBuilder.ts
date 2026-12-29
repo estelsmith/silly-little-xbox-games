@@ -14,6 +14,7 @@ import { ImageProcessingConfiguration } from "@babylonjs/core/Materials/imagePro
 import { Material } from "@babylonjs/core/Materials/material";
 import type { MaterialDefines } from "@babylonjs/core/Materials/materialDefines";
 import { MaterialPluginBase } from "@babylonjs/core/Materials/materialPluginBase";
+import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import type { BaseTexture } from "@babylonjs/core/Materials/Textures/baseTexture";
 import { RawCubeTexture } from "@babylonjs/core/Materials/Textures/rawCubeTexture";
@@ -38,6 +39,7 @@ import { CubeMapToSphericalPolynomialTools } from "@babylonjs/core/Misc/HighDyna
 import { DefaultRenderingPipeline } from "@babylonjs/core/PostProcesses/RenderPipeline/Pipelines/defaultRenderingPipeline";
 import { SSAO2RenderingPipeline } from "@babylonjs/core/PostProcesses/RenderPipeline/Pipelines/ssao2RenderingPipeline";
 import { Scene } from "@babylonjs/core/scene";
+import type { FloatArray, IndicesArray } from "@babylonjs/core/types";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
 import {
   BEACH_SAND_ALBEDO_ASSET,
@@ -115,15 +117,15 @@ const LIGHTING_KEYFRAMES: readonly LightingKeyframe[] = [
     skyZenith: Color3.FromHexString("#040914"),
     skyHorizon: Color3.FromHexString("#081426"),
     fog: Color3.FromHexString("#050a14"),
-    fogStart: 36,
-    fogEnd: 165,
-    hemiDiffuse: Color3.FromHexString("#2b4878"),
+    fogStart: 40,
+    fogEnd: 185,
+    hemiDiffuse: Color3.FromHexString("#3a5a8e"),
     hemiGround: Color3.FromHexString("#080e18"),
-    hemiIntensity: 0.14,
+    hemiIntensity: 0.2,
     sunDir: new Vector3(0.32, -0.78, -0.54).normalize(),
-    sunColor: Color3.FromHexString("#6e98d8"),
-    sunIntensity: 0.22,
-    envIntensity: 0.18,
+    sunColor: Color3.FromHexString("#8fb0e6"),
+    sunIntensity: 0.6,
+    envIntensity: 0.26,
     waterTint: Color3.FromHexString("#0b1c2c"),
     sunVisible: 0,
     moonVisible: 1,
@@ -133,16 +135,16 @@ const LIGHTING_KEYFRAMES: readonly LightingKeyframe[] = [
     minute: 330,
     skyZenith: Color3.FromHexString("#1e3463"),
     skyHorizon: Color3.FromHexString("#e8aa6e"),
-    fog: Color3.FromHexString("#dda46c"),
-    fogStart: 48,
-    fogEnd: 195,
-    hemiDiffuse: Color3.FromHexString("#daa286"),
+    fog: Color3.FromHexString("#d3a482"),
+    fogStart: 56,
+    fogEnd: 260,
+    hemiDiffuse: Color3.FromHexString("#c8b4b4"),
     hemiGround: new Color3(0.32, 0.26, 0.22),
-    hemiIntensity: 0.36,
+    hemiIntensity: 0.42,
     sunDir: new Vector3(-0.82, -0.28, -0.5).normalize(),
-    sunColor: Color3.FromHexString("#ffaa5c"),
-    sunIntensity: 2.1,
-    envIntensity: 0.58,
+    sunColor: Color3.FromHexString("#ffc894"),
+    sunIntensity: 2.4,
+    envIntensity: 0.68,
     waterTint: Color3.FromHexString("#244c62"),
     sunVisible: 0.55,
     moonVisible: 0.35,
@@ -153,8 +155,8 @@ const LIGHTING_KEYFRAMES: readonly LightingKeyframe[] = [
     skyZenith: Color3.FromHexString("#1e62c8"),
     skyHorizon: Color3.FromHexString("#c2e2f8"),
     fog: Color3.FromHexString("#c4e0f2"),
-    fogStart: 56,
-    fogEnd: 245,
+    fogStart: 74,
+    fogEnd: 330,
     hemiDiffuse: Color3.FromHexString("#d4ecff"),
     hemiGround: new Color3(0.47, 0.42, 0.3),
     hemiIntensity: 0.48,
@@ -172,8 +174,8 @@ const LIGHTING_KEYFRAMES: readonly LightingKeyframe[] = [
     skyZenith: Color3.FromHexString("#1a5ec6"),
     skyHorizon: Color3.FromHexString("#c4e4fa"),
     fog: Color3.FromHexString("#c6e2f4"),
-    fogStart: 58,
-    fogEnd: 250,
+    fogStart: 78,
+    fogEnd: 340,
     hemiDiffuse: Color3.FromHexString("#dcf0ff"),
     hemiGround: new Color3(0.49, 0.44, 0.31),
     hemiIntensity: 0.52,
@@ -190,16 +192,16 @@ const LIGHTING_KEYFRAMES: readonly LightingKeyframe[] = [
     minute: 1095,
     skyZenith: Color3.FromHexString("#1d3566"),
     skyHorizon: Color3.FromHexString("#dda46c"),
-    fog: Color3.FromHexString("#dda46c"),
-    fogStart: 54,
-    fogEnd: 205,
-    hemiDiffuse: Color3.FromHexString("#d89874"),
+    fog: Color3.FromHexString("#d3a07a"),
+    fogStart: 60,
+    fogEnd: 270,
+    hemiDiffuse: Color3.FromHexString("#c4b0b4"),
     hemiGround: new Color3(0.34, 0.25, 0.2),
-    hemiIntensity: 0.38,
+    hemiIntensity: 0.46,
     sunDir: new Vector3(0.84, -0.28, -0.47).normalize(),
-    sunColor: Color3.FromHexString("#ff8e38"),
-    sunIntensity: 2.85,
-    envIntensity: 0.68,
+    sunColor: Color3.FromHexString("#ffbd84"),
+    sunIntensity: 3.1,
+    envIntensity: 0.8,
     waterTint: Color3.FromHexString("#204158"),
     sunVisible: 0.75,
     moonVisible: 0.25,
@@ -210,15 +212,15 @@ const LIGHTING_KEYFRAMES: readonly LightingKeyframe[] = [
     skyZenith: Color3.FromHexString("#050a14"),
     skyHorizon: Color3.FromHexString("#0a1628"),
     fog: Color3.FromHexString("#050a14"),
-    fogStart: 36,
-    fogEnd: 165,
-    hemiDiffuse: Color3.FromHexString("#2f4c7e"),
+    fogStart: 40,
+    fogEnd: 185,
+    hemiDiffuse: Color3.FromHexString("#3a5a8e"),
     hemiGround: Color3.FromHexString("#09101c"),
-    hemiIntensity: 0.14,
+    hemiIntensity: 0.2,
     sunDir: new Vector3(0.35, -0.76, -0.54).normalize(),
-    sunColor: Color3.FromHexString("#749edc"),
-    sunIntensity: 0.22,
-    envIntensity: 0.18,
+    sunColor: Color3.FromHexString("#8fb0e6"),
+    sunIntensity: 0.6,
+    envIntensity: 0.26,
     waterTint: Color3.FromHexString("#0c1e30"),
     sunVisible: 0,
     moonVisible: 1,
@@ -229,12 +231,13 @@ const LIGHTING_KEYFRAMES: readonly LightingKeyframe[] = [
 const SCRATCH_ZENITH = new Color3();
 const SCRATCH_HORIZON = new Color3();
 const SCRATCH_FOG = new Color3();
+const SCRATCH_HAZE = new Color3();
 const SCRATCH_HEMI_DIFF = new Color3();
 const SCRATCH_HEMI_GND = new Color3();
 const SCRATCH_SUN_COL = new Color3();
 const SCRATCH_SKY_TINT = new Color3();
 const SCRATCH_WATER = new Color3();
-const SCRATCH_WATER_SPEC = new Color3();
+const SCRATCH_GLITTER = new Color3();
 const SCRATCH_UW_FOG = new Color3();
 const SCRATCH_FLASH_ZENITH = new Color3();
 const SCRATCH_FLASH_HORIZON = new Color3();
@@ -250,9 +253,7 @@ const COLOR_BLACK = new Color3(0, 0, 0);
 const COLOR_WHITE = new Color3(1, 1, 1);
 const COLOR_LOW_SPEC = new Color3(0.07, 0.07, 0.07);
 const COLOR_TERRAIN_DRY = new Color3(1, 1, 1);
-const COLOR_TERRAIN_DRY_SPEC = new Color3(0.024, 0.022, 0.02);
-const COLOR_TERRAIN_WET = Color3.FromHexString("#c2ccd2");
-const COLOR_TERRAIN_WET_SPEC = new Color3(0.085, 0.088, 0.095);
+const COLOR_TERRAIN_WET = Color3.FromHexString("#c2ccd2").toLinearSpace();
 const COLOR_CAMPFIRE_LIGHT = Color3.FromHexString("#ff8b2c");
 const COLOR_CAMPFIRE_SPEC = Color3.FromHexString("#ffb868");
 const COLOR_TORCH_LIGHT = Color3.FromHexString("#ff9030");
@@ -269,20 +270,42 @@ const COLOR_SKY_FOG_NIGHT_TINT = Color3.FromHexString("#3d5168");
 const COLOR_LIGHTNING_FLASH = Color3.FromHexString("#cfe8ff");
 const COLOR_FOG_MIST = Color3.FromHexString("#7b96a6");
 const COLOR_FOG_NIGHT = Color3.FromHexString("#1e3145");
-const COLOR_UNDERWATER_SHALLOW = Color3.FromHexString("#0c4b5c");
-const COLOR_UNDERWATER_DEEP = Color3.FromHexString("#062330");
-const COLOR_UNDERWATER_LIGHT = Color3.FromHexString("#6fd6e6");
-const COLOR_UNDERWATER_GND = Color3.FromHexString("#0a3240");
-const COLOR_UNDERWATER_WATER_EMISSIVE = Color3.FromHexString("#1a6f82");
-const COLOR_SURFACE_WATER_EMISSIVE = Color3.FromHexString("#051c28");
-const COLOR_WATER_FRESNEL_LEFT = Color3.FromHexString("#a4d8f8");
-const COLOR_WATER_SPEC_DAY = new Color3(1.32, 1.38, 1.44);
+const COLOR_UNDERWATER_SHALLOW = Color3.FromHexString("#1f7a90");
+const COLOR_UNDERWATER_DEEP = Color3.FromHexString("#0f4d66");
+const COLOR_UNDERWATER_LIGHT = Color3.FromHexString("#a8e6ea");
+const COLOR_UNDERWATER_GND = Color3.FromHexString("#2a6470");
+const COLOR_UNDERWATER_SURFACE_GLOW = Color3.FromHexString("#6fc4cf");
+const WATER_NOON_TINT = Color3.FromHexString("#185a7c");
+const SEABED_VERTEX_COLOR = new Color3(0.62, 0.55, 0.42);
 
+const TERRAIN_DRY_ROUGHNESS = 0.96;
+const TERRAIN_WET_ROUGHNESS = 0.55;
 const TERRAIN_SUBDIVISIONS = 96;
 const TERRAIN_SPLAT_TILE_SCALE = 28.0;
+// Both caustic layers drift a whole number of tiles in this period, so the clock can wrap without a jump
+const CAUSTIC_TIME_PERIOD_SEC = 100;
+const OCEAN_TIME_PERIOD_SEC = 200;
 const SKY_DOME_RADIUS = 380;
-const OCEAN_SUBDIVISIONS = 56;
-const OCEAN_SIZE = 340;
+// Sine of the elevation where clear-weather horizon haze has fully given way to open sky
+const SKY_HAZE_ELEVATION = 0.13;
+const CLEAR_FAR_HAZE_END = 460;
+const OVERCAST_RAIN = 0.92;
+const OVERCAST_FOG = 0.97;
+const SSAO_TOTAL_STRENGTH = 1.35;
+const SSAO_MAX_DISTANCE = 180;
+const METAL_NODE_WIDTH = 2.5;
+const METAL_NODE_SINK_Y = -0.12;
+const DISTANT_OBELISK_SCALE = 1.9;
+const DISTANT_OBELISK_HOVER_Y = 5.5;
+const DISTANT_OBELISK_BEAM_CENTER_Y = 132;
+const DISTANT_OBELISK_GLOW_HEX = { red: "#ff3626", blue: "#2468ff" } as const;
+const UNDERWATER_ENV_INTENSITY = 0.6;
+const OCEAN_SIZE = 960;
+const OCEAN_COAST_HALF = 116;
+const OCEAN_COAST_SUBDIVISIONS = 80;
+const OCEAN_OUTER_RINGS: readonly number[] = [132, 156, 192, 244, 320, 400, OCEAN_SIZE * 0.5];
+const SEABED_Y = -5.7;
+const SHORE_FOAM_REPEATS = 72;
 const CAMPFIRE_LIGHT_RANGE = 28;
 const CAMPFIRE_LIGHT_RANGE_SQ = 36 * 36;
 const CAMPFIRE_NIGHT_BASE_INTENSITY = 2.9;
@@ -325,19 +348,21 @@ const FIELD_JOURNAL_CULL_DIST_SQ = FIELD_JOURNAL_CULL_DIST * FIELD_JOURNAL_CULL_
 const STRUCTURE_SHADOW_SKIP_PATTERN =
   /flame|ember|coal|fire|glow|hinge|strap|buckle|handle|nail|bolt|rivet|latch|lock|rope|lash|trim/i;
 const FOLIAGE_LEAF_MAT_PATTERN = /JungleCanopyMat|PalmFrondMat|BushLeafMat|BushFoliageMat/i;
+// Backlit glow added to sunlit leaves: grass is StandardMaterial (display space), tree leaves are PBR (linear)
 const FOLIAGE_TRANSLUCENCY_DAY = new Color3(0.11, 0.17, 0.06);
+const LEAF_TRANSLUCENCY_DAY = new Color3(0.035, 0.066, 0.014);
 const IBL_CUBE_SIZE = 16;
 const RAIN_FALL_HEIGHT = 14;
 const CAMPFIRE_EMBER_COUNT = 14;
 const CAMPFIRE_SMOKE_COUNT = 5;
 const OBELISK_MOTE_COUNT = 16;
-const UNDERWATER_CAUSTIC_SIZE = 18;
-const UNDERWATER_CAUSTIC_SUBDIVISIONS = 12;
-const UNDERWATER_CAUSTIC_REDRAPE_DIST_SQ = 2 * 2;
-const UNDERWATER_CAUSTIC_HEIGHT_OFFSET = 0.18;
+const UNDERWATER_CAUSTIC_STRENGTH = 0.55;
+const SURFACE_CAUSTIC_STRENGTH = 0.4;
 const UNDERWATER_BUBBLE_COUNT = 18;
 const UNDERWATER_BUBBLE_BASE_RADIUS = 0.048;
 const DOOR_OPEN_ANGLE_RAD = -1.48;
+// Smallest ambient change worth rebinding every frozen PBR material for (~25 refreshes per in-game day)
+const FROZEN_AMBIENCE_STEP = 0.04;
 const HDR_CONTRAST = 1.14;
 const HDR_EXPOSURE = 1.28;
 const HDR_BLOOM_THRESHOLD = 0.66;
@@ -369,6 +394,28 @@ const RESOURCE_PROP_CULL_RADIUS_BY_KEY: Readonly<Record<ResourceBatchKey, number
   "metal-node": 66,
   "silica-pearl": 66,
 };
+
+/** Distance at which ambient occlusion must have fully faded for the given fog range. */
+export function computeAmbientOcclusionRange(fogStart: number, fogEnd: number): number {
+  return Math.min(SSAO_MAX_DISTANCE, fogStart + (fogEnd - fogStart) * 0.45);
+}
+
+function formatGlslVec3(color: Color3): string {
+  return `${color.r.toFixed(4)}, ${color.g.toFixed(4)}, ${color.b.toFixed(4)}`;
+}
+
+/** Symmetric ocean grid coordinates: even fine cells over the coast, then widening outer rings. */
+function createOceanAxis(): number[] {
+  const axis: number[] = [];
+  for (let i = OCEAN_OUTER_RINGS.length - 1; i >= 0; i -= 1) {
+    axis.push(-(OCEAN_OUTER_RINGS[i] ?? 0));
+  }
+  for (let i = 0; i <= OCEAN_COAST_SUBDIVISIONS; i += 1) {
+    axis.push(-OCEAN_COAST_HALF + (i / OCEAN_COAST_SUBDIVISIONS) * OCEAN_COAST_HALF * 2);
+  }
+  axis.push(...OCEAN_OUTER_RINGS);
+  return axis;
+}
 
 export type SkyDomePhase = "day" | "dusk" | "night";
 
@@ -420,20 +467,25 @@ export interface TerrainSplatTextures {
   readonly sandNormal: BaseTexture;
   readonly grassNormal: BaseTexture;
   readonly cliffNormal: BaseTexture;
+  /** Seamless single-channel sun-caustic web, projected from above in world space. */
+  readonly caustic: BaseTexture;
 }
 
 /**
- * Lightweight Babylon 9 StandardMaterial MaterialPluginBase that tri-blends 3 tiled photorealistic
- * PBR biomes (Beach Sand, Meadow Grass, Coastal Cliff) + Sobel tangent-space normal maps while
- * preserving 100% of built-in directional shadows, fog, 4-light firelight, and ACES tone mapping.
+ * Lightweight Babylon 9 PBRMaterial plugin that tri-blends 3 tiled photorealistic biomes (Beach Sand,
+ * Meadow Grass, Coastal Cliff) + tangent-space normal maps, paints the wet shoreline, and projects
+ * seamless moving sun caustics onto every surface below the waterline. Built-in directional shadows,
+ * fog, 4-light firelight and image-based ambient light all apply unchanged.
  */
 export class PrimalTerrainSplatPlugin extends MaterialPluginBase {
   private readonly splatTextures: TerrainSplatTextures;
   private readonly tileScale: number;
   private isSplatEnabled: boolean;
+  private causticTime = 0;
+  private causticStrength = 0;
 
   constructor(
-    material: StandardMaterial,
+    material: PBRMaterial,
     textures: TerrainSplatTextures,
     tileScale = TERRAIN_SPLAT_TILE_SCALE,
     enabled = true,
@@ -454,6 +506,16 @@ export class PrimalTerrainSplatPlugin extends MaterialPluginBase {
     return this.isSplatEnabled;
   }
 
+  /** Per-frame caustic animation clock and brightness (0 = off). Allocation-free. */
+  public setCaustics(elapsedSeconds: number, strength: number): void {
+    this.causticTime = elapsedSeconds % CAUSTIC_TIME_PERIOD_SEC;
+    this.causticStrength = strength;
+  }
+
+  public getCausticStrength(): number {
+    return this.causticStrength;
+  }
+
   public override getClassName(): string {
     return "PrimalTerrainSplatPlugin";
   }
@@ -468,8 +530,14 @@ export class PrimalTerrainSplatPlugin extends MaterialPluginBase {
       this.splatTextures.cliffAlbedo.isReady() &&
       this.splatTextures.sandNormal.isReady() &&
       this.splatTextures.grassNormal.isReady() &&
-      this.splatTextures.cliffNormal.isReady()
+      this.splatTextures.cliffNormal.isReady() &&
+      this.splatTextures.caustic.isReady()
     );
+  }
+
+  public override prepareDefinesBeforeAttributes(defines: MaterialDefines): void {
+    // The splat weights live in uv2; without a UV-mapped texture of its own PBRMaterial would drop them
+    defines._needUVs = true;
   }
 
   public override prepareDefines(defines: MaterialDefines, scene: Scene): void {
@@ -484,6 +552,7 @@ export class PrimalTerrainSplatPlugin extends MaterialPluginBase {
       "sandNormalSampler",
       "grassNormalSampler",
       "cliffNormalSampler",
+      "causticSampler",
     );
   }
 
@@ -492,9 +561,13 @@ export class PrimalTerrainSplatPlugin extends MaterialPluginBase {
     fragment: string;
   } {
     return {
-      ubo: [{ name: "splatTileScale", size: 1, type: "float" }],
+      ubo: [
+        { name: "splatTileScale", size: 1, type: "float" },
+        { name: "causticInfo", size: 2, type: "vec2" },
+      ],
       fragment: `#ifdef PRIMAL_TERRAIN_SPLAT
 uniform float splatTileScale;
+uniform vec2 causticInfo;
 #endif`,
     };
   }
@@ -506,6 +579,7 @@ uniform float splatTileScale;
     const isFrozen = this._material.isFrozen;
     if (!uniformBuffer.useUbo || !isFrozen || !uniformBuffer.isSync) {
       uniformBuffer.updateFloat("splatTileScale", this.tileScale);
+      uniformBuffer.updateFloat2("causticInfo", this.causticTime, this.causticStrength);
     }
     if (scene.texturesEnabled) {
       uniformBuffer.setTexture("sandAlbedoSampler", this.splatTextures.sandAlbedo);
@@ -514,6 +588,7 @@ uniform float splatTileScale;
       uniformBuffer.setTexture("sandNormalSampler", this.splatTextures.sandNormal);
       uniformBuffer.setTexture("grassNormalSampler", this.splatTextures.grassNormal);
       uniformBuffer.setTexture("cliffNormalSampler", this.splatTextures.cliffNormal);
+      uniformBuffer.setTexture("causticSampler", this.splatTextures.caustic);
     }
   }
 
@@ -524,7 +599,8 @@ uniform float splatTileScale;
       texture === this.splatTextures.cliffAlbedo ||
       texture === this.splatTextures.sandNormal ||
       texture === this.splatTextures.grassNormal ||
-      texture === this.splatTextures.cliffNormal
+      texture === this.splatTextures.cliffNormal ||
+      texture === this.splatTextures.caustic
     );
   }
 
@@ -536,6 +612,7 @@ uniform float splatTileScale;
       this.splatTextures.sandNormal,
       this.splatTextures.grassNormal,
       this.splatTextures.cliffNormal,
+      this.splatTextures.caustic,
     );
   }
 
@@ -564,12 +641,14 @@ uniform sampler2D cliffAlbedoSampler;
 uniform sampler2D sandNormalSampler;
 uniform sampler2D grassNormalSampler;
 uniform sampler2D cliffNormalSampler;
+uniform sampler2D causticSampler;
+float primalWetness = 0.0;
 #endif`,
-        CUSTOM_FRAGMENT_UPDATE_DIFFUSE: `#ifdef PRIMAL_TERRAIN_SPLAT
+        CUSTOM_FRAGMENT_BEFORE_LIGHTS: `#ifdef PRIMAL_TERRAIN_SPLAT
 vec2 splatUV = vPositionW.xz * (splatTileScale / 220.0);
 vec3 sw = max(vSplatWeights, vec3(0.0));
 #ifdef NORMAL
-vec3 splatBaseN = normalize(vNormalW);
+vec3 splatBaseN = normalize(vNormalW) * (gl_FrontFacing ? 1.0 : -1.0);
 #else
 vec3 splatBaseN = vec3(0.0, 1.0, 0.0);
 #endif
@@ -581,7 +660,7 @@ sw /= swTotal;
 vec3 cSand = texture2D(sandAlbedoSampler, splatUV).rgb;
 vec3 cGrass = texture2D(grassAlbedoSampler, splatUV).rgb;
 vec3 cCliff = texture2D(cliffAlbedoSampler, splatUV).rgb;
-vec3 splatAlbedo = cSand * sw.r + cGrass * sw.g + cCliff * sw.b;
+vec3 splatAlbedo = cSand * vec3(0.87, 0.81, 0.71) * sw.r + cGrass * sw.g + cCliff * sw.b;
 
 float macroWave = 0.5 + 0.5 * (
   sin(vPositionW.x * 0.085 + vPositionW.z * 0.065) * 0.6 +
@@ -593,18 +672,27 @@ float grassWarmLift = mix(1.04, 1.18, clamp((vPositionW.y - 3.0) * 0.14, 0.0, 1.
 splatAlbedo *= mix(vec3(1.0), vec3(grassWarmLift * 1.04, grassWarmLift, grassWarmLift * 0.90), sw.g);
 
 float wetShoreDryT = smoothstep(-0.10, 0.55, vPositionW.y);
-float wetShoreBand = (1.0 - wetShoreDryT) * smoothstep(-0.85, -0.10, vPositionW.y) * sw.r;
-splatAlbedo *= mix(0.56, 1.0, mix(1.0, wetShoreDryT, sw.r));
-float seabedT = smoothstep(-0.45, -1.45, vPositionW.y);
-splatAlbedo = mix(splatAlbedo, splatAlbedo * vec3(0.32, 0.72, 0.82), seabedT);
+float wetShoreBand = (1.0 - wetShoreDryT) * smoothstep(-0.30, -0.04, vPositionW.y) * sw.r;
+splatAlbedo *= mix(0.62, 1.0, mix(1.0, max(wetShoreDryT, smoothstep(-0.4, -1.6, vPositionW.y)), sw.r));
+// Water swallows red first: sand stays readable as sand while cooling gently with depth
+float seabedT = smoothstep(-0.35, -4.5, vPositionW.y);
+splatAlbedo = mix(splatAlbedo, splatAlbedo * vec3(0.74, 0.88, 1.02), seabedT);
 
 #if defined(VERTEXCOLOR)
 float vcLuma = dot(vColor.rgb, vec3(0.299, 0.587, 0.114));
 float darkStoneMask = smoothstep(0.28, 0.16, vcLuma) * step(0.2, vPositionW.y);
-splatAlbedo = mix(splatAlbedo, splatAlbedo * vec3(0.36, 0.41, 0.48), darkStoneMask);
+splatAlbedo = mix(splatAlbedo, splatAlbedo * vec3(0.52, 0.56, 0.62), darkStoneMask);
 #endif
 
-baseColor.rgb = splatAlbedo;
+surfaceAlbedo = toLinearSpace(clamp(splatAlbedo, 0.0, 1.0)) * vAlbedoColor.rgb;
+primalWetness = max(wetShoreBand, 0.0);
+
+// Seamless sun caustics: the darker of two drifting cell webs focuses sunlight into thin moving lines
+vec2 causticUV = vPositionW.xz * 0.23;
+float causticA = texture2D(causticSampler, causticUV + causticInfo.x * vec2(0.03, 0.02)).r;
+float causticB = texture2D(causticSampler, causticUV.yx * 0.8125 + causticInfo.x * vec2(-0.02, 0.03)).r;
+float causticMask = causticInfo.y * smoothstep(-0.08, -0.9, vPositionW.y) * clamp(splatBaseN.y, 0.0, 1.0);
+surfaceAlbedo *= 1.0 + causticMask * (min(causticA, causticB) * 3.2 - 0.34);
 
 vec3 nSand = texture2D(sandNormalSampler, splatUV).xyz * 2.0 - 1.0;
 vec3 nGrass = texture2D(grassNormalSampler, splatUV).xyz * 2.0 - 1.0;
@@ -619,17 +707,8 @@ normalW = normalize(
   splatBaseN * max(blendedTanN.z, 0.25)
 );
 #endif`,
-        CUSTOM_FRAGMENT_BEFORE_FOG: `#ifdef PRIMAL_TERRAIN_SPLAT
-if (wetShoreBand > 0.001) {
-  float ndotv = clamp(dot(normalW, viewDirectionW), 0.0, 1.0);
-  float wetFresnel = pow(1.0 - ndotv, 3.2);
-  float litStrength = clamp(dot(diffuseBase, vec3(0.333)) * 0.85, 0.05, 1.4);
-  vec3 wetSheen = vec3(0.74, 0.86, 0.96) * (wetFresnel * 0.28 + 0.04) * litStrength;
-  #ifdef SPECULARTERM
-  wetSheen += specularBase * 0.34;
-  #endif
-  color.rgb += wetSheen * wetShoreBand;
-}
+        CUSTOM_FRAGMENT_UPDATE_METALLICROUGHNESS: `#ifdef PRIMAL_TERRAIN_SPLAT
+metallicRoughness.g = mix(metallicRoughness.g, 0.24, primalWetness);
 #endif`,
       };
     }
@@ -645,8 +724,371 @@ if (wetShoreBand > 0.001) {
       this.splatTextures.sandNormal.dispose();
       this.splatTextures.grassNormal.dispose();
       this.splatTextures.cliffNormal.dispose();
+      this.splatTextures.caustic.dispose();
     }
   }
+}
+
+/** Haze settings shared by both crossfading sky domes. */
+export class SkyHazeState {
+  readonly color = new Color3(0.77, 0.88, 0.95);
+  overcast = 0;
+  elevation = 0.13;
+
+  set(color: Color3, overcast: number, elevation: number): void {
+    this.color.copyFrom(color);
+    this.overcast = overcast;
+    this.elevation = Math.max(0.001, elevation);
+  }
+}
+
+/**
+ * Blends a sky dome into the scene fog colour at and below the horizon, and toward a soft overcast
+ * ceiling in fog and rain, so distant land, sea and sky always meet in one colour.
+ */
+export class PrimalSkyHazePlugin extends MaterialPluginBase {
+  private readonly haze: SkyHazeState;
+
+  constructor(material: StandardMaterial, haze: SkyHazeState) {
+    super(material, "PrimalSkyHaze", 200, undefined, true, true);
+    this.haze = haze;
+    this._bindsMaterialValuesOnly = true;
+  }
+
+  public override getClassName(): string {
+    return "PrimalSkyHazePlugin";
+  }
+
+  public override getUniforms(): {
+    ubo: { name: string; size: number; type: string }[];
+    fragment: string;
+  } {
+    return {
+      ubo: [
+        { name: "skyHazeColor", size: 3, type: "vec3" },
+        { name: "skyHazeInfo", size: 2, type: "vec2" },
+      ],
+      fragment: "uniform vec3 skyHazeColor;\nuniform vec2 skyHazeInfo;",
+    };
+  }
+
+  public override bindForSubMesh(uniformBuffer: UniformBuffer): void {
+    uniformBuffer.updateColor3("skyHazeColor", this.haze.color);
+    uniformBuffer.updateFloat2("skyHazeInfo", this.haze.overcast, this.haze.elevation);
+  }
+
+  public override getCustomCode(shaderType: string): Record<string, string> | null {
+    if (shaderType !== "fragment") {
+      return null;
+    }
+    return {
+      CUSTOM_FRAGMENT_BEFORE_FOG: `float skyElev = normalize(vPositionW - vEyePosition.xyz).y;
+float skyLuma = dot(color.rgb, vec3(0.299, 0.587, 0.114));
+// Overcast keeps a faint trace of the cloud shapes and lifts slightly toward the zenith
+vec3 overcastSky = skyHazeColor * (0.9 + skyLuma * 0.12 + 0.08 * clamp(skyElev, 0.0, 1.0));
+overcastSky = mix(skyHazeColor, overcastSky, smoothstep(0.02, 0.35, skyElev));
+color.rgb = mix(color.rgb, overcastSky, skyHazeInfo.x);
+float skyHazeT = 1.0 - smoothstep(0.0, skyHazeInfo.y, skyElev);
+color.rgb = mix(color.rgb, skyHazeColor, skyHazeT * skyHazeT);`,
+    };
+  }
+}
+
+/**
+ * Ocean surface shading on a flat mesh: three wave-normal layers at unrelated scales and rotations
+ * (no visible tile), sky reflection that brightens toward grazing angles, depth tint and opacity from
+ * vertex colour, sun glitter, its own long-range haze, and a see-through window when viewed from below.
+ */
+export class PrimalOceanPlugin extends MaterialPluginBase {
+  private readonly normalTexture: BaseTexture;
+  private readonly horizonColor = new Color3(0.77, 0.88, 0.95);
+  private readonly zenithColor = new Color3(0.1, 0.37, 0.78);
+  private readonly sunDirection = new Vector3(0, -1, 0);
+  private readonly glitterColor = new Color3(1, 1, 1);
+  private time = 0;
+  private waveStrength = 1;
+  private underwater = 0;
+  private fogStart = 60;
+  private fogEnd = 460;
+
+  constructor(material: StandardMaterial, normalTexture: BaseTexture) {
+    super(material, "PrimalOcean", 200, undefined, true, true);
+    this.normalTexture = normalTexture;
+    this._bindsMaterialValuesOnly = true;
+  }
+
+  public setTime(elapsedSeconds: number): void {
+    this.time = elapsedSeconds % OCEAN_TIME_PERIOD_SEC;
+  }
+
+  public getTime(): number {
+    return this.time;
+  }
+
+  public setFogRange(start: number, end: number): void {
+    this.fogStart = start;
+    this.fogEnd = Math.max(start + 1, end);
+  }
+
+  public getFogEnd(): number {
+    return this.fogEnd;
+  }
+
+  public isUnderwater(): boolean {
+    return this.underwater > 0;
+  }
+
+  public getHorizonColor(): Color3 {
+    return this.horizonColor;
+  }
+
+  public setSurface(
+    horizon: Color3,
+    zenith: Color3,
+    sunDirection: Vector3,
+    glitter: Color3,
+    waveStrength: number,
+  ): void {
+    this.underwater = 0;
+    this.horizonColor.copyFrom(horizon);
+    this.zenithColor.copyFrom(zenith);
+    this.sunDirection.copyFrom(sunDirection);
+    this.glitterColor.copyFrom(glitter);
+    this.waveStrength = waveStrength;
+  }
+
+  /** Seen from below: `deep` fills the mirror-like outer region, `glow` the bright window overhead. */
+  public setUnderwater(deep: Color3, glow: Color3): void {
+    this.underwater = 1;
+    this.horizonColor.copyFrom(deep);
+    this.zenithColor.copyFrom(glow);
+    this.waveStrength = 1;
+  }
+
+  public override getClassName(): string {
+    return "PrimalOceanPlugin";
+  }
+
+  public override isReadyForSubMesh(): boolean {
+    return this.normalTexture.isReady();
+  }
+
+  public override getSamplers(samplers: string[]): void {
+    samplers.push("oceanNormalSampler");
+  }
+
+  public override getUniforms(): {
+    ubo: { name: string; size: number; type: string }[];
+    fragment: string;
+  } {
+    return {
+      ubo: [
+        { name: "oceanHorizon", size: 3, type: "vec3" },
+        { name: "oceanZenith", size: 3, type: "vec3" },
+        { name: "oceanSunDir", size: 3, type: "vec3" },
+        { name: "oceanGlitter", size: 3, type: "vec3" },
+        { name: "oceanInfo", size: 3, type: "vec3" },
+        { name: "oceanFog", size: 2, type: "vec2" },
+      ],
+      fragment: `uniform vec3 oceanHorizon;
+uniform vec3 oceanZenith;
+uniform vec3 oceanSunDir;
+uniform vec3 oceanGlitter;
+uniform vec3 oceanInfo;
+uniform vec2 oceanFog;`,
+    };
+  }
+
+  public override bindForSubMesh(uniformBuffer: UniformBuffer): void {
+    uniformBuffer.updateColor3("oceanHorizon", this.horizonColor);
+    uniformBuffer.updateColor3("oceanZenith", this.zenithColor);
+    uniformBuffer.updateVector3("oceanSunDir", this.sunDirection);
+    uniformBuffer.updateColor3("oceanGlitter", this.glitterColor);
+    uniformBuffer.updateFloat3("oceanInfo", this.time, this.waveStrength, this.underwater);
+    uniformBuffer.updateFloat2("oceanFog", this.fogStart, this.fogEnd);
+    uniformBuffer.setTexture("oceanNormalSampler", this.normalTexture);
+  }
+
+  public override hasTexture(texture: BaseTexture): boolean {
+    return texture === this.normalTexture;
+  }
+
+  public override getActiveTextures(activeTextures: BaseTexture[]): void {
+    activeTextures.push(this.normalTexture);
+  }
+
+  public override getCustomCode(shaderType: string): Record<string, string> | null {
+    if (shaderType !== "fragment") {
+      return null;
+    }
+    return {
+      CUSTOM_FRAGMENT_DEFINITIONS: `uniform sampler2D oceanNormalSampler;
+vec2 oceanWave(vec2 uv) { return texture2D(oceanNormalSampler, uv).xy * 2.0 - 1.0; }
+vec2 oceanSwell(vec2 p, vec2 dir, float k, float phase) { return dir * cos(dot(p, dir) * k + phase); }`,
+      CUSTOM_FRAGMENT_BEFORE_FOG: `vec2 seaP = vPositionW.xz;
+float seaT = oceanInfo.x;
+float seaDist = length(vPositionW - vEyePosition.xyz);
+// Three rotated layers whose tile sizes share no common multiple; drift wraps on whole tiles
+vec2 seaA = mat2(0.829, 0.559, -0.559, 0.829) * seaP / 17.3 + seaT * vec2(0.03, 0.02);
+vec2 seaB = mat2(0.391, -0.920, 0.920, 0.391) * seaP / 6.1 + seaT * vec2(-0.05, 0.04);
+vec2 seaC = mat2(0.982, -0.191, 0.191, 0.982) * seaP / 71.0 + seaT * vec2(0.01, -0.005);
+vec2 seaSlope = oceanWave(seaA) * 0.5 + oceanWave(seaB) * 0.34 + oceanWave(seaC) * 0.55;
+seaSlope *= oceanInfo.y * 0.62 / (1.0 + seaDist * 0.006);
+if (oceanInfo.z > 0.5) {
+  // Only a few metres overhead when diving: smooth warped swells instead of a magnified texture
+  float swellT = seaT * 0.0314159265;
+  vec2 swellP = seaP + 0.15 * sin(seaP.yx * 3.7 + vec2(38.0, -31.0) * swellT);
+  seaSlope = oceanSwell(swellP, vec2(0.8, 0.6), 4.6, 45.0 * swellT)
+    + oceanSwell(swellP, vec2(-0.5, 0.866), 7.9, -57.0 * swellT) * 0.8
+    + oceanSwell(swellP, vec2(0.966, -0.259), 13.1, 74.0 * swellT) * 0.6
+    + oceanSwell(swellP, vec2(-0.2, -0.98), 21.7, 91.0 * swellT) * 0.4;
+  seaSlope *= 0.17 / (1.0 + seaDist * 0.09);
+}
+vec3 seaN = normalize(vec3(seaSlope.x, 1.0, seaSlope.y));
+vec3 seaBody = vColor.rgb * vDiffuseColor.rgb / vec3(${formatGlslVec3(WATER_NOON_TINT)});
+float seaFog = clamp((seaDist - oceanFog.x) / (oceanFog.y - oceanFog.x), 0.0, 1.0);
+if (oceanInfo.z < 0.5) {
+  float seaNdV = max(dot(viewDirectionW, seaN), 0.0);
+  float seaFresnel = 0.03 + 0.74 * pow(1.0 - seaNdV, 4.0);
+  vec3 seaR = reflect(-viewDirectionW, seaN);
+  vec3 seaSky = mix(oceanHorizon, oceanZenith, smoothstep(-0.05, 0.5, abs(seaR.y) + 0.1));
+  float seaCrest = clamp(0.5 + (seaSlope.x + seaSlope.y) * 0.9, 0.0, 1.0);
+  color.rgb = mix(seaBody * (0.78 + 0.44 * seaCrest), seaSky, seaFresnel);
+  float seaGlint = pow(max(dot(seaR, -oceanSunDir), 0.0), 220.0);
+  color.rgb += oceanGlitter * seaGlint;
+  color.a = clamp(mix(vColor.a, 1.0, seaFresnel) + seaGlint, 0.0, 1.0);
+  // Haze the far sea on a curve so blue water runs nearly to the horizon line
+  seaFog = seaFog * seaFog;
+} else {
+  // Looking up through the surface: bright window overhead, mirror of the deep toward the rim
+  float seaUp = max(-dot(viewDirectionW, seaN), 0.0);
+  float seaWindow = smoothstep(0.52, 0.86, seaUp);
+  float seaRipple = smoothstep(-0.4, 0.55, seaSlope.x - seaSlope.y);
+  vec3 seaMirror = oceanHorizon * (0.85 + 0.6 * seaRipple);
+  color.rgb = mix(seaMirror, oceanZenith * (0.5 + 0.85 * seaRipple * seaRipple), seaWindow);
+  color.a = 1.0;
+}
+color.rgb = mix(color.rgb, oceanHorizon, seaFog);
+color.a = mix(color.a, 1.0, seaFog);`,
+    };
+  }
+}
+
+/** Haze shared by landmarks that must stay visible beyond the range where ordinary scenery fades out. */
+export class FarHazeState {
+  readonly color = new Color3(0.77, 0.88, 0.95);
+  start = 80;
+  end = 460;
+
+  set(color: Color3, start: number, end: number): void {
+    this.color.copyFrom(color);
+    this.start = start;
+    this.end = Math.max(start + 1, end);
+  }
+}
+
+/** Replaces scene fog on a PBR material with the same long-range haze the ocean uses. */
+export class PrimalFarHazePlugin extends MaterialPluginBase {
+  private readonly haze: FarHazeState;
+
+  constructor(material: PBRMaterial, haze: FarHazeState) {
+    super(material, "PrimalFarHaze", 210, undefined, true, true);
+    this.haze = haze;
+    this._bindsMaterialValuesOnly = true;
+    material.fogEnabled = false;
+  }
+
+  public getHaze(): FarHazeState {
+    return this.haze;
+  }
+
+  public override getClassName(): string {
+    return "PrimalFarHazePlugin";
+  }
+
+  public override getUniforms(): {
+    ubo: { name: string; size: number; type: string }[];
+    fragment: string;
+  } {
+    return {
+      ubo: [
+        { name: "farHazeColor", size: 3, type: "vec3" },
+        { name: "farHazeRange", size: 2, type: "vec2" },
+      ],
+      fragment: "uniform vec3 farHazeColor;\nuniform vec2 farHazeRange;",
+    };
+  }
+
+  public override bindForSubMesh(uniformBuffer: UniformBuffer): void {
+    uniformBuffer.updateColor3("farHazeColor", this.haze.color);
+    uniformBuffer.updateFloat2("farHazeRange", this.haze.start, this.haze.end);
+  }
+
+  public override getCustomCode(shaderType: string): Record<string, string> | null {
+    if (shaderType !== "fragment") {
+      return null;
+    }
+    return {
+      CUSTOM_FRAGMENT_BEFORE_FRAGCOLOR: `float farHazeT = clamp((length(vPositionW - vEyePosition.xyz) - farHazeRange.x) / (farHazeRange.y - farHazeRange.x), 0.0, 1.0);
+finalColor.rgb = mix(finalColor.rgb, toLinearSpace(farHazeColor), farHazeT);`,
+    };
+  }
+}
+
+/** Recolours the baked green core of the alien-obelisk texture and lets it glow through haze. */
+export class PrimalObeliskGlowPlugin extends MaterialPluginBase {
+  private readonly glow: Color3;
+
+  constructor(material: PBRMaterial, glow: Color3) {
+    super(material, "PrimalObeliskGlow", 200, undefined, true, true);
+    this.glow = glow.clone();
+    this._bindsMaterialValuesOnly = true;
+  }
+
+  public getGlow(): Color3 {
+    return this.glow;
+  }
+
+  public override getClassName(): string {
+    return "PrimalObeliskGlowPlugin";
+  }
+
+  public override getUniforms(): {
+    ubo: { name: string; size: number; type: string }[];
+    fragment: string;
+  } {
+    return {
+      ubo: [{ name: "obeliskGlow", size: 3, type: "vec3" }],
+      fragment: "uniform vec3 obeliskGlow;",
+    };
+  }
+
+  public override bindForSubMesh(uniformBuffer: UniformBuffer): void {
+    uniformBuffer.updateColor3("obeliskGlow", this.glow);
+  }
+
+  public override getCustomCode(shaderType: string): Record<string, string> | null {
+    if (shaderType !== "fragment") {
+      return null;
+    }
+    return {
+      CUSTOM_FRAGMENT_BEFORE_LIGHTS: `float obeliskCore = smoothstep(0.03, 0.2, surfaceAlbedo.g - surfaceAlbedo.r * 1.6);
+float obeliskCoreLight = surfaceAlbedo.g;
+surfaceAlbedo = mix(surfaceAlbedo * 1.8, vec3(0.0), obeliskCore);`,
+      CUSTOM_FRAGMENT_BEFORE_FINALCOLORCOMPOSITION: `finalEmissive += (obeliskGlow * 2.6 + 0.12) * obeliskCore * (0.35 + obeliskCoreLight);`,
+    };
+  }
+}
+
+interface SurfaceMaterialOptions {
+  readonly hex: string;
+  readonly textures?: SurfaceTexturePair;
+  readonly albedoTex?: BaseTexture;
+  readonly roughness?: number;
+  readonly metallic?: number;
+  readonly specularIntensity?: number;
+  readonly maxLights?: number;
+  readonly freeze?: boolean;
 }
 
 interface BatchedMeshPart {
@@ -1043,9 +1485,8 @@ function createIslandEnvironmentIbl(scene: Scene): BaseTexture {
 }
 
 interface TerrainPbrTextures {
-  readonly albedoTex: RawTexture | null;
-  readonly normalTex: RawTexture | null;
-  readonly specularTex: RawTexture;
+  readonly albedoTex: RawTexture;
+  readonly normalTex: RawTexture;
 }
 
 interface SurfaceTexturePair {
@@ -1141,13 +1582,13 @@ function buildNormalMapFromHeightfield(
   }
 }
 
-function createTerrainPbrTextures(scene: Scene, specularOnly = false): TerrainPbrTextures {
-  const size = specularOnly ? 256 : 512;
+/** Procedural stand-in for the photographic splat textures on engines without WebGL (headless tests). */
+function createTerrainPbrTextures(scene: Scene): TerrainPbrTextures {
+  const size = 512;
   const totalPixels = size * size;
-  const heightfield = specularOnly ? null : new Float32Array(totalPixels);
-  const albedoData = specularOnly ? null : new Uint8Array(totalPixels * 4);
-  const normalData = specularOnly ? null : new Uint8Array(totalPixels * 4);
-  const specularData = new Uint8Array(totalPixels * 4);
+  const heightfield = new Float32Array(totalPixels);
+  const albedoData = new Uint8Array(totalPixels * 4);
+  const normalData = new Uint8Array(totalPixels * 4);
 
   let pIdx = 0;
   let offset = 0;
@@ -1168,179 +1609,60 @@ function createTerrainPbrTextures(scene: Scene, specularOnly = false): TerrainPb
       // Rounded coastal pebbles & quartz grains embedded in the surface
       const pebbleBump = smoothstep01((pebbleField - 0.66) / 0.26);
       const microGrain = hashGrid2D(px, py, size, 97);
-
-      if (heightfield && albedoData) {
-        const detail = periodicValueNoise(u, v, 32, 37);
-        const fine = periodicValueNoise(u, v, 64, 53);
-        const strata = 0.5 + 0.5 * Math.sin((v * 18 - u * 4 + mid * 1.1) * Math.PI * 2);
-        const h = clamp01(
-          macro * 0.26 +
-            mid * 0.2 +
-            detail * 0.14 +
-            fine * 0.08 +
-            rippleWave * 0.14 +
-            strata * 0.06 +
-            pebbleBump * 0.1 +
-            microGrain * 0.02,
-        );
-        heightfield[pIdx] = h;
-        pIdx += 1;
-
-        // Coherent micro-albedo with crevice AO in ripple troughs & sunlit pebble/quartz highlights
-        const cavityAo = 172 + h * 74 + pebbleBump * 14;
-        const grainSpeck = microGrain > 0.955 ? 16 : microGrain < 0.045 ? -22 : 0;
-        const strataTint = (strata - 0.5) * 10;
-        albedoData[offset] = clampByte(cavityAo + grainSpeck + strataTint + 3);
-        albedoData[offset + 1] = clampByte(cavityAo + grainSpeck + strataTint * 0.6);
-        albedoData[offset + 2] = clampByte(cavityAo + grainSpeck - 4);
-        albedoData[offset + 3] = 255;
-      }
-
-      // Subtle dry micro-grain specular variation (strictly capped 12–42 to eliminate plastic/foil glare)
-      const quartzSparkle = microGrain > 0.975 ? 10 : 0;
-      const specVal = Math.min(
-        42,
-        Math.max(12, clampByte(12 + rippleWave * 10 + pebbleBump * 10 + quartzSparkle)),
+      const detail = periodicValueNoise(u, v, 32, 37);
+      const fine = periodicValueNoise(u, v, 64, 53);
+      const strata = 0.5 + 0.5 * Math.sin((v * 18 - u * 4 + mid * 1.1) * Math.PI * 2);
+      const h = clamp01(
+        macro * 0.26 +
+          mid * 0.2 +
+          detail * 0.14 +
+          fine * 0.08 +
+          rippleWave * 0.14 +
+          strata * 0.06 +
+          pebbleBump * 0.1 +
+          microGrain * 0.02,
       );
-      specularData[offset] = specVal;
-      specularData[offset + 1] = specVal;
-      specularData[offset + 2] = clampByte(specVal * 0.96);
-      specularData[offset + 3] = 255;
+      heightfield[pIdx] = h;
+      pIdx += 1;
+
+      // Coherent micro-albedo with crevice AO in ripple troughs & sunlit pebble/quartz highlights
+      const cavityAo = 172 + h * 74 + pebbleBump * 14;
+      const grainSpeck = microGrain > 0.955 ? 16 : microGrain < 0.045 ? -22 : 0;
+      const strataTint = (strata - 0.5) * 10;
+      albedoData[offset] = clampByte(cavityAo + grainSpeck + strataTint + 3);
+      albedoData[offset + 1] = clampByte(cavityAo + grainSpeck + strataTint * 0.6);
+      albedoData[offset + 2] = clampByte(cavityAo + grainSpeck - 4);
+      albedoData[offset + 3] = 255;
       offset += 4;
     }
   }
 
-  let albedoTex: RawTexture | null = null;
-  let normalTex: RawTexture | null = null;
-  if (heightfield && albedoData && normalData) {
-    buildNormalMapFromHeightfield(heightfield, size, 2.15, normalData);
-
-    albedoTex = RawTexture.CreateRGBATexture(
-      albedoData,
-      size,
-      size,
-      scene,
-      true,
-      false,
-      Texture.TRILINEAR_SAMPLINGMODE,
-    );
-    albedoTex.name = "primal-terrain-albedo-tex";
-    albedoTex.wrapU = Texture.WRAP_ADDRESSMODE;
-    albedoTex.wrapV = Texture.WRAP_ADDRESSMODE;
-    albedoTex.uScale = 34;
-    albedoTex.vScale = 34;
-
-    normalTex = RawTexture.CreateRGBATexture(
-      normalData,
-      size,
-      size,
-      scene,
-      true,
-      false,
-      Texture.TRILINEAR_SAMPLINGMODE,
-    );
-    normalTex.name = "primal-terrain-normal-tex";
-    normalTex.wrapU = Texture.WRAP_ADDRESSMODE;
-    normalTex.wrapV = Texture.WRAP_ADDRESSMODE;
-    normalTex.uScale = 34;
-    normalTex.vScale = 34;
-    normalTex.level = 0.62;
-  }
-
-  const specularTex = RawTexture.CreateRGBATexture(
-    specularData,
-    size,
-    size,
+  buildNormalMapFromHeightfield(heightfield, size, 2.15, normalData);
+  const albedoTex = createTiledRgbaTexture(
     scene,
-    true,
-    false,
-    Texture.TRILINEAR_SAMPLINGMODE,
+    "primal-terrain-albedo-tex",
+    albedoData,
+    size,
+    34,
   );
-  specularTex.name = "primal-terrain-specular-tex";
-  specularTex.wrapU = Texture.WRAP_ADDRESSMODE;
-  specularTex.wrapV = Texture.WRAP_ADDRESSMODE;
-  specularTex.uScale = 34;
-  specularTex.vScale = 34;
-
-  return { albedoTex, normalTex, specularTex };
-}
-
-function createWaterWaveNormalTexture(scene: Scene): RawTexture {
-  const size = 256;
-  const totalPixels = size * size;
-  const heights = new Float32Array(totalPixels);
-  const normalData = new Uint8Array(totalPixels * 4);
-
-  let idx = 0;
-  for (let py = 0; py < size; py += 1) {
-    const v = py / size;
-    for (let px = 0; px < size; px += 1) {
-      const u = px / size;
-      // Multi-directional periodic tropical swells + wind chop + capillary ripples
-      const swellA = Math.sin((u * 4 + v * 2) * Math.PI * 2);
-      const swellB = Math.sin((u * 3 - v * 5) * Math.PI * 2 + 1.1);
-      const chopA = Math.cos((u * 8 + v * 6) * Math.PI * 2 + 0.4);
-      const chopB = Math.sin((u * 7 - v * 9) * Math.PI * 2 + 2.3);
-      const cap = Math.cos((u * 14 + v * 11) * Math.PI * 2);
-      const turb = periodicValueNoise(u, v, 16, 109) - 0.5;
-      const micro = periodicValueNoise(u, v, 32, 131) - 0.5;
-
-      heights[idx] =
-        0.5 +
-        swellA * 0.16 +
-        swellB * 0.14 +
-        chopA * 0.08 +
-        chopB * 0.07 +
-        cap * 0.04 +
-        turb * 0.14 +
-        micro * 0.07;
-      idx += 1;
-    }
-  }
-
-  buildNormalMapFromHeightfield(heights, size, 4.2, normalData);
-
-  const normalTex = RawTexture.CreateRGBATexture(
+  const normalTex = createTiledRgbaTexture(
+    scene,
+    "primal-terrain-normal-tex",
     normalData,
     size,
-    size,
-    scene,
-    true,
-    false,
-    Texture.TRILINEAR_SAMPLINGMODE,
+    34,
   );
-  normalTex.name = "primal-water-normal-tex";
-  normalTex.wrapU = Texture.WRAP_ADDRESSMODE;
-  normalTex.wrapV = Texture.WRAP_ADDRESSMODE;
-  normalTex.uScale = 44;
-  normalTex.vScale = 44;
-  normalTex.level = 1.85;
-  return normalTex;
+  normalTex.level = 0.62;
+  return { albedoTex, normalTex };
 }
 
-function createWaterRippleTexture(scene: Scene): RawTexture {
-  const size = 128;
-  const data = new Uint8Array(size * size * 4);
-  let offset = 0;
-  for (let py = 0; py < size; py += 1) {
-    const v = py / size;
-    for (let px = 0; px < size; px += 1) {
-      const u = px / size;
-      const w1 = Math.sin((u * 6 + v * 2) * Math.PI * 2);
-      const w2 = Math.sin((u * 4 - v * 7) * Math.PI * 2);
-      const w3 = Math.cos((u * 11 + v * 9) * Math.PI * 2);
-      const n = periodicValueNoise(u, v, 8, 17);
-      const crest = clamp01(0.5 + w1 * 0.22 + w2 * 0.22 + w3 * 0.12 + (n - 0.5) * 0.28);
-      const caustic = Math.pow(crest, 2.8);
-
-      data[offset] = clampByte(178 + crest * 46 + caustic * 31);
-      data[offset + 1] = clampByte(205 + crest * 34 + caustic * 16);
-      data[offset + 2] = clampByte(216 + crest * 28 + caustic * 11);
-      data[offset + 3] = 255;
-      offset += 4;
-    }
-  }
-
+function createTiledRgbaTexture(
+  scene: Scene,
+  name: string,
+  data: Uint8Array,
+  size: number,
+  tiling: number,
+): RawTexture {
   const tex = RawTexture.CreateRGBATexture(
     data,
     size,
@@ -1350,12 +1672,49 @@ function createWaterRippleTexture(scene: Scene): RawTexture {
     false,
     Texture.TRILINEAR_SAMPLINGMODE,
   );
-  tex.name = "primal-water-ripple-tex";
+  tex.name = name;
   tex.wrapU = Texture.WRAP_ADDRESSMODE;
   tex.wrapV = Texture.WRAP_ADDRESSMODE;
-  tex.uScale = 34;
-  tex.vScale = 34;
+  tex.uScale = tiling;
+  tex.vScale = tiling;
   return tex;
+}
+
+/**
+ * Seamless wind-sea normal map: a directional spectrum of many low-amplitude waves with integer wave
+ * counts, so no single crest direction dominates. The ocean shader layers it at three unrelated scales
+ * and rotations, which hides the tile completely.
+ */
+function createWaterWaveNormalTexture(scene: Scene): RawTexture {
+  const size = 256;
+  const heights = new Float32Array(size * size);
+  const normalData = new Uint8Array(size * size * 4);
+  const rng = createSeededRng(0x5ea5);
+  const waveCount = 26;
+  for (let w = 0; w < waveCount; w += 1) {
+    const freq = 2 + Math.pow(w / (waveCount - 1), 1.35) * 24;
+    const heading = 0.55 + (rng() - 0.5) * 2.5;
+    const kx = Math.round(Math.cos(heading) * freq);
+    const ky = Math.round(Math.sin(heading) * freq);
+    const k = Math.hypot(kx, ky);
+    if (k < 1) {
+      continue;
+    }
+    const amp = 0.24 / Math.pow(k, 1.12);
+    const phase = rng() * Math.PI * 2;
+    let idx = 0;
+    for (let py = 0; py < size; py += 1) {
+      const rowPhase = (py / size) * ky * Math.PI * 2 + phase;
+      for (let px = 0; px < size; px += 1) {
+        const p = (px / size) * kx * Math.PI * 2 + rowPhase;
+        // Slightly peaked crests, broad troughs
+        heights[idx] = (heights[idx] ?? 0) + (Math.exp(Math.sin(p) - 1) - 0.47) * 2 * amp;
+        idx += 1;
+      }
+    }
+  }
+  buildNormalMapFromHeightfield(heights, size, 9.5, normalData);
+  return createTiledRgbaTexture(scene, "primal-water-normal-tex", normalData, size, 1);
 }
 
 function createShoreFoamTexture(scene: Scene): RawTexture {
@@ -1368,8 +1727,8 @@ function createShoreFoamTexture(scene: Scene): RawTexture {
     for (let px = 0; px < width; px += 1) {
       const u = px / width;
       const waveShift =
-        Math.sin(u * Math.PI * 4) * 0.065 +
-        Math.cos(u * Math.PI * 10 + 0.7) * 0.035 +
+        Math.sin(u * Math.PI * 4) * 0.085 +
+        Math.cos(u * Math.PI * 10 + 0.7) * 0.05 +
         Math.sin(u * Math.PI * 18) * 0.018;
 
       // 1. Inner shoreline swash crest hugging wet beach sand (rShore + 1..2.5m)
@@ -1397,11 +1756,13 @@ function createShoreFoamTexture(scene: Scene): RawTexture {
       const lace = smoothstep01((n1 * 0.5 + n2 * 0.34 + n3 * 0.16 - 0.18) / 0.56);
       const edgeFade = smoothstep01(v / 0.06) * smoothstep01((1 - v) / 0.09);
 
+      // Each crest is torn into clumps and gaps so the surf never reads as parallel painted lines
+      const tear = smoothstep01((n1 * 0.55 + n2 * 0.45 - 0.34) / 0.3);
       const foam =
-        innerBand * (0.68 + 0.24 * lace) +
-        midBand * (0.56 + 0.34 * lace) +
-        outerBand * (0.64 + 0.24 * lace) +
-        trailMask * lace * 0.42;
+        innerBand * (0.5 + 0.42 * lace) +
+        midBand * tear * (0.4 + 0.5 * lace) +
+        outerBand * (0.15 + 0.85 * tear) * (0.42 + 0.46 * lace) +
+        trailMask * lace * 0.5;
       const alpha = clamp01(foam * edgeFade);
       data[offset] = 248;
       data[offset + 1] = 254;
@@ -1976,14 +2337,14 @@ function createWovenThatchTextures(scene: Scene): SurfaceTexturePair {
 }
 
 function createDressedStoneTextures(scene: Scene): SurfaceTexturePair {
-  const size = 128;
+  const size = 256;
   const totalPixels = size * size;
   const heights = new Float32Array(totalPixels);
   const albedoData = new Uint8Array(totalPixels * 4);
   const normalData = new Uint8Array(totalPixels * 4);
 
-  const courseH = 32;
-  const blockW = 64;
+  const courseH = 64;
+  const blockW = 128;
   let pIdx = 0;
   let offset = 0;
   for (let py = 0; py < size; py += 1) {
@@ -1999,13 +2360,17 @@ function createDressedStoneTextures(scene: Scene): SurfaceTexturePair {
 
       const distEdgeX = Math.min(localX, blockW - 1 - localX);
       const distEdgeY = Math.min(localY, courseH - 1 - localY);
-      const edgeDist = Math.min(distEdgeX, distEdgeY);
-      const isMortar = edgeDist <= 1;
-      const bevel = smoothstep01((edgeDist - 1) / 3.5);
-
-      const blockTint = (hashGrid2D(col, course, 8, 461) - 0.5) * 26;
       const grain = periodicValueNoise(u, v, 16, 479);
-      const chisel = periodicValueNoise(u, v, 32, 491);
+      const chisel = periodicValueNoise(u, v, 64, 491);
+      const stain = periodicValueNoise(u, v, 6, 517);
+      // Hand-cut blocks: joints wander and chip instead of running ruler-straight
+      const chip = (grain - 0.5) * 5 + (chisel - 0.5) * 3.2;
+      const edgeDist = Math.min(distEdgeX, distEdgeY) + chip;
+      const isMortar = edgeDist <= 1.6;
+      const bevel = smoothstep01((edgeDist - 1.6) / 7);
+
+      const blockTint = (hashGrid2D(col, course, 8, 461) - 0.5) * 44;
+      const blockWarmth = (hashGrid2D(col, course, 8, 467) - 0.4) * 14;
       const speck = hashGrid2D(px, py, size, 503);
 
       const h = isMortar
@@ -2015,17 +2380,22 @@ function createDressedStoneTextures(scene: Scene): SurfaceTexturePair {
       pIdx += 1;
 
       const base = isMortar
-        ? 92 + grain * 18
-        : 158 + h * 58 + blockTint + (speck > 0.94 ? 12 : speck < 0.06 ? -14 : 0);
-      albedoData[offset] = clampByte(base + 1);
-      albedoData[offset + 1] = clampByte(base + 2);
-      albedoData[offset + 2] = clampByte(base + 5);
+        ? 112 + grain * 30
+        : 132 +
+          h * 62 +
+          blockTint +
+          (stain - 0.5) * 46 +
+          (speck > 0.94 ? 12 : speck < 0.06 ? -14 : 0);
+      const warmth = isMortar ? 6 : blockWarmth;
+      albedoData[offset] = clampByte(base + warmth);
+      albedoData[offset + 1] = clampByte(base + warmth * 0.55);
+      albedoData[offset + 2] = clampByte(base - warmth * 0.3);
       albedoData[offset + 3] = 255;
       offset += 4;
     }
   }
 
-  buildNormalMapFromHeightfield(heights, size, 3.0, normalData);
+  buildNormalMapFromHeightfield(heights, size, 4.4, normalData);
 
   const albedoTex = RawTexture.CreateRGBATexture(
     albedoData,
@@ -2203,6 +2573,322 @@ function sculptJaggedVolcanoMesh(
   mesh.setVerticesData("normal", normals, false);
 }
 
+interface MeshBuffers {
+  readonly positions: number[];
+  readonly uvs: number[];
+  readonly colors: number[];
+  readonly indices: number[];
+}
+
+function createMeshBuffers(): MeshBuffers {
+  return { positions: [], uvs: [], colors: [], indices: [] };
+}
+
+function buildSmoothMesh(name: string, buffers: MeshBuffers, scene: Scene): Mesh {
+  const normals: number[] = [];
+  VertexData.ComputeNormals(buffers.positions, buffers.indices, normals);
+  const data = new VertexData();
+  data.positions = buffers.positions;
+  data.normals = normals;
+  data.uvs = buffers.uvs;
+  if (buffers.colors.length > 0) {
+    data.colors = buffers.colors;
+  }
+  data.indices = buffers.indices;
+  const mesh = new Mesh(name, scene);
+  data.applyToMesh(mesh, false);
+  return mesh;
+}
+
+type LimbPoint = readonly [x: number, y: number, z: number, radius: number];
+
+/** Appends a knotted, tapering limb that follows `path`, closed to a rounded point at both ends. */
+function appendDriftwoodLimb(
+  buffers: MeshBuffers,
+  path: readonly LimbPoint[],
+  sides: number,
+  seed: number,
+): void {
+  const base = buffers.positions.length / 3;
+  const rings = path.length;
+  for (let i = 0; i < rings; i += 1) {
+    const curr = path[i];
+    const prev = path[Math.max(0, i - 1)];
+    const next = path[Math.min(rings - 1, i + 1)];
+    if (!curr || !prev || !next) continue;
+    const dir = new Vector3(next[0] - prev[0], next[1] - prev[1], next[2] - prev[2]).normalize();
+    const side = Vector3.Cross(Math.abs(dir.y) > 0.9 ? Vector3.Right() : Vector3.Up(), dir);
+    side.normalize();
+    const up = Vector3.Cross(dir, side);
+    for (let j = 0; j <= sides; j += 1) {
+      const a = (j / sides) * Math.PI * 2;
+      const knot = 1 + Math.sin(a * 3 + i * 0.9 + seed) * 0.12 + Math.sin(a * 2 - i * 1.7) * 0.08;
+      const r = curr[3] * knot;
+      const c = Math.cos(a) * r;
+      const u = Math.sin(a) * r;
+      buffers.positions.push(
+        curr[0] + side.x * c + up.x * u,
+        curr[1] + side.y * c + up.y * u,
+        curr[2] + side.z * c + up.z * u,
+      );
+      // Wood grain runs along the limb
+      buffers.uvs.push(i * 0.21, (j / sides) * 0.5 + seed);
+    }
+  }
+  const stride = sides + 1;
+  for (let i = 0; i < rings - 1; i += 1) {
+    for (let j = 0; j < sides; j += 1) {
+      const a = base + i * stride + j;
+      const b = a + stride;
+      buffers.indices.push(a, b, a + 1, a + 1, b, b + 1);
+    }
+  }
+}
+
+/** One bleached, gently bowed log with a broken root flare and two snapped branches (~2.6 m). */
+function createDriftwoodMesh(name: string, scene: Scene): Mesh {
+  const buffers = createMeshBuffers();
+  appendDriftwoodLimb(
+    buffers,
+    [
+      [1.24, 0.17, 0.1, 0.01],
+      [1.2, 0.17, 0.09, 0.17],
+      [1.02, 0.15, 0.05, 0.21],
+      [0.66, 0.12, -0.02, 0.17],
+      [0.2, 0.12, -0.05, 0.155],
+      [-0.28, 0.13, -0.01, 0.145],
+      [-0.74, 0.15, 0.09, 0.12],
+      [-1.14, 0.2, 0.22, 0.09],
+      [-1.44, 0.27, 0.38, 0.055],
+      [-1.62, 0.33, 0.47, 0.004],
+    ],
+    9,
+    0.4,
+  );
+  appendDriftwoodLimb(
+    buffers,
+    [
+      [0.3, 0.14, 0, 0.09],
+      [0.4, 0.3, 0.12, 0.066],
+      [0.46, 0.45, 0.28, 0.045],
+      [0.55, 0.52, 0.42, 0.003],
+    ],
+    6,
+    1.9,
+  );
+  appendDriftwoodLimb(
+    buffers,
+    [
+      [-0.5, 0.14, 0.02, 0.07],
+      [-0.6, 0.2, -0.18, 0.05],
+      [-0.78, 0.23, -0.36, 0.034],
+      [-0.9, 0.29, -0.45, 0.003],
+    ],
+    6,
+    3.1,
+  );
+  return buildSmoothMesh(name, buffers, scene);
+}
+
+/** Half-open giant clam: two ribbed, scalloped valves joined at a hinge behind the pearl. */
+function createClamShellMesh(name: string, scene: Scene): Mesh {
+  const buffers = createMeshBuffers();
+  const ribs = 9;
+  const segments = 72;
+  const rings = 7;
+  const appendValve = (open: number, liftY: number, dome: number): void => {
+    const base = buffers.positions.length / 3;
+    const cosO = Math.cos(open);
+    const sinO = Math.sin(open);
+    for (let ring = 0; ring <= rings; ring += 1) {
+      const t = ring / rings;
+      for (let j = 0; j <= segments; j += 1) {
+        const a = (j / segments) * Math.PI * 2;
+        // Ribs fan out from the hinge (-Z) and fade there
+        const front = 0.5 + 0.5 * Math.sin(a);
+        const rib = Math.cos(a * ribs) * front;
+        const r = 0.6 * t * (1 + rib * 0.07 * t);
+        const x = Math.cos(a) * r * 1.18;
+        const zFlat = Math.sin(a) * r * 0.92 + 0.5;
+        const h = dome * Math.pow(Math.max(0, 1 - t * t), 0.62) + rib * 0.035 * t * Math.sign(dome);
+        buffers.positions.push(x, liftY + h * cosO + zFlat * sinO, zFlat * cosO - h * sinO - 0.42);
+        buffers.uvs.push(j / segments, t);
+        const shade = 0.72 + 0.28 * (0.5 + 0.5 * rib) - 0.16 * (Math.sin(t * 21) > 0.4 ? 1 : 0);
+        buffers.colors.push(shade, shade * 0.97, shade * 0.94, 1);
+      }
+    }
+    const stride = segments + 1;
+    for (let ring = 0; ring < rings; ring += 1) {
+      for (let j = 0; j < segments; j += 1) {
+        const p = base + ring * stride + j;
+        const q = p + stride;
+        if (dome > 0) {
+          buffers.indices.push(p, p + 1, q, p + 1, q + 1, q);
+        } else {
+          buffers.indices.push(p, q, p + 1, p + 1, q, q + 1);
+        }
+      }
+    }
+  };
+  appendValve(0.04, 0.2, -0.2);
+  appendValve(0.78, 0.24, 0.24);
+  return buildSmoothMesh(name, buffers, scene);
+}
+
+/**
+ * Weathered sea-stack base for a distant obelisk: a craggy islet with stepped shoulders, ringed by
+ * leaning standing stones that point in toward the floating monolith.
+ */
+function createObeliskIsletMesh(name: string, seed: number, topY: number, scene: Scene): Mesh {
+  const buffers = createMeshBuffers();
+  const segments = 56;
+  const rings = 16;
+  const footY = SEABED_Y - 0.5;
+  const s1 = seed * 1.7;
+  const s2 = seed * 0.9 + 2.2;
+  for (let ring = 0; ring <= rings; ring += 1) {
+    const t = ring / rings;
+    for (let j = 0; j <= segments; j += 1) {
+      const a = (j / segments) * Math.PI * 2;
+      const lobe = Math.sin(a * 2 + s1) * 0.16 + Math.sin(a * 5 - s2) * 0.08;
+      const crag = Math.sin(a * 11 + t * 7 + s2) * 0.045 + Math.sin(a * 17 - t * 11 + s1) * 0.03;
+      const r = 34 * t * (1 + lobe * t + crag);
+      // Flat crown, then two broken cliff steps down to the sea floor
+      const step = smoothstep01((t - 0.36) / 0.2) * 0.42 + smoothstep01((t - 0.66) / 0.3) * 0.58;
+      const roughness = (Math.sin(a * 7 + t * 9 + s1) + Math.sin(a * 13 - t * 15 + s2)) * 0.55;
+      const y = lerp(topY, footY, step) + roughness * Math.min(1, t * 2.4) * (1 - step * 0.4);
+      buffers.positions.push(Math.cos(a) * r, y, Math.sin(a) * r);
+      buffers.uvs.push(Math.cos(a) * r * 0.035 + y * 0.03, Math.sin(a) * r * 0.035 + y * 0.055);
+    }
+  }
+  const stride = segments + 1;
+  for (let ring = 0; ring < rings; ring += 1) {
+    for (let j = 0; j < segments; j += 1) {
+      const p = ring * stride + j;
+      const q = p + stride;
+      buffers.indices.push(p, q, p + 1, p + 1, q, q + 1);
+    }
+  }
+  const islet = buildSmoothMesh(name, buffers, scene);
+  const parts: Mesh[] = [islet];
+  const stoneCount = 7;
+  for (let i = 0; i < stoneCount; i += 1) {
+    const a = (i / stoneCount) * Math.PI * 2 + seed * 0.37 + Math.sin(i * 2.3 + seed) * 0.16;
+    const height = 9.5 + Math.sin(i * 1.9 + seed) * 2.6;
+    const stone = CreateIcoSphere(
+      `${name}-stone-${String(i)}`,
+      { radius: 1, subdivisions: 3, flat: false },
+      scene,
+    );
+    sculptOrganicRockMesh(stone, seed + i * 17, 0.2, 0.12, 0.2, 0.16, 0);
+    stone.scaling.set(1.9, height * 0.5, 1.25);
+    const lean = 0.34 + (i % 3) * 0.1;
+    stone.rotationQuaternion = Quaternion.RotationAxis(Vector3.Up(), -a + Math.PI * 0.5).multiply(
+      Quaternion.RotationAxis(Vector3.Right(), -lean),
+    );
+    const ringR = 11.5 + (i % 2) * 1.8;
+    stone.position.set(Math.cos(a) * ringR, topY + height * 0.3, Math.sin(a) * ringR);
+    stone.computeWorldMatrix(true);
+    parts.push(stone);
+  }
+  const merged = Mesh.MergeMeshes(parts, true, true, undefined, false, false) ?? islet;
+  merged.name = name;
+  return merged;
+}
+
+function flipTriangles(indices: IndicesArray): void {
+  for (let i = 0; i + 2 < indices.length; i += 3) {
+    const b = indices[i + 1] ?? 0;
+    indices[i + 1] = indices[i + 2] ?? 0;
+    indices[i + 2] = b;
+  }
+}
+
+/** Uniformly scales vertices to `width` across their widest horizontal side, resting at `bottomY`. */
+function fitVerticesToBox(positions: FloatArray, width: number, bottomY: number): void {
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < positions.length; i += 1) {
+    const axis = i % 3;
+    const p = positions[i] ?? 0;
+    min[axis] = Math.min(min[axis] ?? p, p);
+    max[axis] = Math.max(max[axis] ?? p, p);
+  }
+  const [minX = 0, minY = 0, minZ = 0] = min;
+  const [maxX = 1, , maxZ = 1] = max;
+  const k = width / Math.max(0.01, maxX - minX, maxZ - minZ);
+  for (let i = 0; i < positions.length; i += 3) {
+    positions[i] = ((positions[i] ?? 0) - (minX + maxX) * 0.5) * k;
+    positions[i + 1] = ((positions[i + 1] ?? 0) - minY) * k + bottomY;
+    positions[i + 2] = ((positions[i + 2] ?? 0) - (minZ + maxZ) * 0.5) * k;
+  }
+}
+
+/** Seats ore nuggets on well-spread, outward and upward facing points of a rock surface. */
+function buildOreNuggets(
+  positions: FloatArray,
+  normals: FloatArray,
+  scene: Scene,
+): { positions: FloatArray; normals: FloatArray; uvs: FloatArray | null; indices: IndicesArray } {
+  const chosen: number[] = [];
+  const nuggetCount = 9;
+  while (chosen.length < nuggetCount) {
+    let best = -1;
+    let bestScore = 0;
+    for (let i = 0; i < positions.length; i += 3) {
+      if ((normals[i + 1] ?? 0) < -0.15 || (positions[i + 1] ?? 0) < 0.2) {
+        continue;
+      }
+      let nearest = 4;
+      for (const c of chosen) {
+        nearest = Math.min(
+          nearest,
+          Math.hypot(
+            (positions[i] ?? 0) - (positions[c] ?? 0),
+            (positions[i + 1] ?? 0) - (positions[c + 1] ?? 0),
+            (positions[i + 2] ?? 0) - (positions[c + 2] ?? 0),
+          ),
+        );
+      }
+      if (nearest > bestScore) {
+        bestScore = nearest;
+        best = i;
+      }
+    }
+    if (best < 0) {
+      break;
+    }
+    chosen.push(best);
+  }
+  const nuggets: Mesh[] = [];
+  for (let n = 0; n < chosen.length; n += 1) {
+    const i = chosen[n] ?? 0;
+    const nugget = CreateIcoSphere(
+      `primal-ore-nugget-${String(n)}`,
+      { radius: 1, subdivisions: 2, flat: false },
+      scene,
+    );
+    sculptOrganicRockMesh(nugget, 433 + n * 31, 0.26, 0.2, 0.26, 0.24, 0);
+    const size = 0.13 + ((n * 7) % 5) * 0.022;
+    nugget.scaling.set(size * 1.5, size * 0.62, size);
+    nugget.position.set(positions[i] ?? 0, positions[i + 1] ?? 0, positions[i + 2] ?? 0);
+    nugget.rotationQuaternion = new Quaternion();
+    const normal = new Vector3(normals[i], normals[i + 1], normals[i + 2]).normalize();
+    Quaternion.FromUnitVectorsToRef(Vector3.Up(), normal, nugget.rotationQuaternion);
+    nugget.computeWorldMatrix(true);
+    nuggets.push(nugget);
+  }
+  const merged = Mesh.MergeMeshes(nuggets, true, true, undefined, false, false);
+  const result = {
+    positions: merged?.getVerticesData("position") ?? [],
+    normals: merged?.getVerticesData("normal") ?? [],
+    uvs: merged?.getVerticesData("uv") ?? null,
+    indices: merged?.getIndices() ?? [],
+  };
+  merged?.dispose();
+  return result;
+}
+
 function scaleMeshUvs(mesh: Mesh, uMul: number, vMul: number): void {
   const uvs = mesh.getVerticesData("uv");
   if (!uvs) {
@@ -2215,42 +2901,56 @@ function scaleMeshUvs(mesh: Mesh, uMul: number, vMul: number): void {
   mesh.setVerticesData("uv", uvs, false);
 }
 
-function createUnderwaterCausticTexture(scene: Scene): RawTexture {
-  const size = 128;
+/**
+ * Seamless sun-caustic web: bright thin lines along the borders of wrapped, noise-warped cells
+ * (distance to 2nd-nearest minus nearest point), the same shape sunlight forms on a shallow sea floor.
+ */
+function createSunCausticTexture(scene: Scene): RawTexture {
+  const size = 256;
+  const cells = 6;
+  const rng = createSeededRng(0xca57);
+  const points = new Float32Array(cells * cells * 2);
+  for (let i = 0; i < points.length; i += 1) {
+    points[i] = 0.12 + rng() * 0.76;
+  }
   const data = new Uint8Array(size * size * 4);
   let offset = 0;
   for (let py = 0; py < size; py += 1) {
-    const v = py / size;
     for (let px = 0; px < size; px += 1) {
       const u = px / size;
-      const n1 = periodicValueNoise(u, v, 6, 31);
-      const n2 = periodicValueNoise(u, v, 12, 47);
-      const ridgeA = 1 - Math.abs(Math.sin((u * 4 + v * 2.5 + n1 * 1.15) * Math.PI * 2));
-      const ridgeB = 1 - Math.abs(Math.sin((u * 2.5 - v * 4.5 + n2 * 1.2) * Math.PI * 2));
-      const web = Math.pow(clamp01(ridgeA * 0.56 + ridgeB * 0.56), 2.5);
-      data[offset] = 135;
-      data[offset + 1] = 248;
-      data[offset + 2] = 255;
-      data[offset + 3] = clampByte(web * 245);
+      const v = py / size;
+      const gx = (u + (periodicValueNoise(u, v, 8, 31) - 0.5) * 0.07) * cells;
+      const gy = (v + (periodicValueNoise(u, v, 8, 47) - 0.5) * 0.07) * cells;
+      const cx = Math.floor(gx);
+      const cy = Math.floor(gy);
+      let near = 9;
+      let second = 9;
+      for (let oy = -1; oy <= 1; oy += 1) {
+        for (let ox = -1; ox <= 1; ox += 1) {
+          const wx = (cx + ox + cells) % cells;
+          const wy = (cy + oy + cells) % cells;
+          const pIdx = (wy * cells + wx) * 2;
+          const dx = cx + ox + (points[pIdx] ?? 0.5) - gx;
+          const dy = cy + oy + (points[pIdx + 1] ?? 0.5) - gy;
+          const d = Math.hypot(dx, dy);
+          if (d < near) {
+            second = near;
+            near = d;
+          } else if (d < second) {
+            second = d;
+          }
+        }
+      }
+      const line = Math.pow(1 - smoothstep01((second - near) / 0.42), 1.6);
+      const byte = clampByte((line * 0.86 + 0.1) * 255);
+      data[offset] = byte;
+      data[offset + 1] = byte;
+      data[offset + 2] = byte;
+      data[offset + 3] = 255;
       offset += 4;
     }
   }
-  const tex = RawTexture.CreateRGBATexture(
-    data,
-    size,
-    size,
-    scene,
-    true,
-    false,
-    Texture.TRILINEAR_SAMPLINGMODE,
-  );
-  tex.name = "primal-underwater-caustic-tex";
-  tex.hasAlpha = true;
-  tex.wrapU = Texture.WRAP_ADDRESSMODE;
-  tex.wrapV = Texture.WRAP_ADDRESSMODE;
-  tex.uScale = 3.5;
-  tex.vScale = 3.5;
-  return tex;
+  return createTiledRgbaTexture(scene, "primal-underwater-caustic-tex", data, size, 1);
 }
 
 function createRadialSoftTexture(
@@ -2892,7 +3592,7 @@ interface EnvironmentRig {
   readonly skyDomeBlendMesh: Mesh;
   readonly skyDomeBlendMat: StandardMaterial;
   readonly skyDomeTextures: Readonly<Record<SkyDomePhase, Texture>> | null;
-  readonly horizonBandMat: StandardMaterial;
+  readonly skyHaze: SkyHazeState;
   readonly starfieldMat: StandardMaterial;
   readonly starfieldMesh: Mesh;
   readonly sunDiscMesh: Mesh;
@@ -2908,29 +3608,23 @@ interface ProceduralTexturePack {
   readonly cliffRockTex: SurfaceTexturePair;
   readonly thatchTex: SurfaceTexturePair;
   readonly dressedStoneTex: SurfaceTexturePair;
-  readonly terrainPbrTex: TerrainPbrTextures;
-  readonly waterRippleTex: RawTexture;
+  readonly terrainPbrTex: TerrainPbrTextures | null;
   readonly waterNormalTex: RawTexture;
   readonly shoreFoamTex: RawTexture;
-  readonly underwaterCausticsTex: RawTexture;
   readonly firePoolTex: RawTexture;
 }
 
 interface TerrainStageRig {
-  readonly terrainMat: StandardMaterial;
+  readonly terrainMat: PBRMaterial;
   readonly waterMat: StandardMaterial;
-  readonly waterRippleTex: RawTexture;
-  readonly waterNormalTex: RawTexture;
-  readonly waterReflectionFresnel: FresnelParameters;
+  readonly oceanPlugin: PrimalOceanPlugin;
   readonly shoreFoamMat: StandardMaterial;
   readonly shoreFoamTex: RawTexture;
+  readonly shoreFoamMesh: Mesh;
   readonly obeliskRingMat: StandardMaterial;
   readonly obeliskTerminalRing: Mesh;
   readonly obeliskMotesMesh: Mesh;
   readonly obeliskMoteMatrices: Float32Array;
-  readonly underwaterCausticsMesh: Mesh;
-  readonly underwaterCausticsTex: RawTexture;
-  readonly underwaterCausticPositions: Float32Array;
   readonly underwaterBubblesRoot: TransformNode;
   readonly underwaterBubblesMesh: Mesh;
   readonly underwaterBubbleMatrices: Float32Array;
@@ -2959,12 +3653,13 @@ interface TerrainStageRig {
   readonly obeliskRoot: TransformNode;
   readonly beachStoneProto: Mesh;
   readonly metalRockProto: Mesh;
+  readonly metalRockMat: PBRMaterial;
   readonly metalVeinProto: Mesh;
   readonly pearlShellProto: Mesh;
   readonly pearlCoreProto: Mesh;
-  readonly modularTierMats: Readonly<Record<StructureTier, StandardMaterial>>;
-  readonly modularTrimMat: StandardMaterial;
-  readonly modularDoorMat: StandardMaterial;
+  readonly modularTierMats: Readonly<Record<StructureTier, PBRMaterial>>;
+  readonly modularTrimMat: PBRMaterial;
+  readonly modularDoorMat: PBRMaterial;
   readonly fieldJournalAuraMat: StandardMaterial;
   readonly beaconTierMats: Readonly<Record<BeaconTier, StandardMaterial>>;
   readonly beaconCoreMat: StandardMaterial;
@@ -3029,7 +3724,9 @@ export class PrimalWorldBuilder {
 
   // Tracked disposables
   private readonly textures: BaseTexture[] = [];
-  private readonly materials: StandardMaterial[] = [];
+  private readonly materials: (StandardMaterial | PBRMaterial)[] = [];
+  private readonly frozenPbrMats = new Set<Material>();
+  private lastFrozenEnvIntensity = -1;
   private readonly staticMeshes: Mesh[] = [];
   private readonly fallbackMaterials: StandardMaterial[] = [];
 
@@ -3040,8 +3737,6 @@ export class PrimalWorldBuilder {
   private readonly pteranodons: SoaringPteranodon[] = [];
 
   // Underwater immersion state
-  private lastCausticAnchorX = Number.NaN;
-  private lastCausticAnchorZ = Number.NaN;
   private underwaterVisualActive = false;
 
   // Highland Artifact Cave cull state
@@ -3069,6 +3764,14 @@ export class PrimalWorldBuilder {
   private obeliskInstance: ModelInstance | null = null;
   private obeliskFallbacks: Mesh[] = [];
   private obeliskUsingCompiled = false;
+  // Red & Blue obelisks: procedural stand-ins until the shared alien-obelisk model loads, then tinted copies
+  private readonly distantObeliskFallbacks: Mesh[] = [];
+  private readonly distantObeliskFallbackMats: (StandardMaterial | PBRMaterial)[] = [];
+  private readonly distantObeliskInstances: ModelInstance[] = [];
+  private readonly farHaze = new FarHazeState();
+  private metalNodeUsingBoulder = false;
+  // Unfogged additive light shafts, hidden while the camera is under water
+  private readonly skyBeamMeshes: Mesh[] = [];
 
   // Prototype meshes & disposable fallback materials (purged once .glb models load)
   private boulderProto: Mesh | null = null;
@@ -3223,9 +3926,9 @@ export class PrimalWorldBuilder {
               false,
             );
             ssao.radius = 1.9;
-            ssao.totalStrength = 1.35;
+            ssao.totalStrength = SSAO_TOTAL_STRENGTH;
             ssao.samples = 8;
-            ssao.maxZ = 180;
+            ssao.maxZ = SSAO_MAX_DISTANCE;
             ssao.minZAspect = 0.2;
             ssao.expensiveBlur = false;
             this.ssaoPipeline = ssao;
@@ -3286,7 +3989,7 @@ export class PrimalWorldBuilder {
       skyDomeBlendMesh: sky.skyDomeBlendMesh,
       skyDomeBlendMat: sky.skyDomeBlendMat,
       skyDomeTextures: sky.skyDomeTextures,
-      horizonBandMat: sky.horizonBandMat,
+      skyHaze: sky.skyHaze,
       starfieldMat: sky.starfieldMat,
       starfieldMesh: sky.starfieldMesh,
       sunDiscMesh: sky.sunDisc,
@@ -3317,11 +4020,9 @@ export class PrimalWorldBuilder {
     const metalOreTex = createMetallicOreTextures(scene);
     const thatchTex = createWovenThatchTextures(scene);
     const dressedStoneTex = createDressedStoneTextures(scene);
-    const terrainPbrTex = createTerrainPbrTextures(scene, isWebGl);
-    const waterRippleTex = createWaterRippleTexture(scene);
+    const terrainPbrTex = isWebGl ? null : createTerrainPbrTextures(scene);
     const waterNormalTex = createWaterWaveNormalTexture(scene);
     const shoreFoamTex = createShoreFoamTexture(scene);
-    const underwaterCausticsTex = createUnderwaterCausticTexture(scene);
     const firePoolTex = createAdditiveRadialGlowTexture(
       scene,
       "primal-fire-pool-tex",
@@ -3386,18 +4087,12 @@ export class PrimalWorldBuilder {
       thatchTex.normalTex,
       dressedStoneTex.albedoTex,
       dressedStoneTex.normalTex,
-      terrainPbrTex.specularTex,
-      waterRippleTex,
       waterNormalTex,
       shoreFoamTex,
-      underwaterCausticsTex,
       firePoolTex,
     );
-    if (terrainPbrTex.albedoTex) {
-      this.textures.push(terrainPbrTex.albedoTex);
-    }
-    if (terrainPbrTex.normalTex) {
-      this.textures.push(terrainPbrTex.normalTex);
+    if (terrainPbrTex) {
+      this.textures.push(terrainPbrTex.albedoTex, terrainPbrTex.normalTex);
     }
 
     // 3-biome AI PBR terrain splat textures on WebGL2: reuse cliffRockTex URLs so coastal cliff loads ONCE
@@ -3430,7 +4125,8 @@ export class PrimalWorldBuilder {
         1,
         1,
       );
-      this.textures.push(sandAlbedo, sandNormal, grassAlbedo, grassNormal);
+      const caustic = createSunCausticTexture(scene);
+      this.textures.push(sandAlbedo, sandNormal, grassAlbedo, grassNormal, caustic);
       this.terrainSplatTextures = {
         sandAlbedo,
         grassAlbedo,
@@ -3438,6 +4134,7 @@ export class PrimalWorldBuilder {
         sandNormal,
         grassNormal,
         cliffNormal: cliffRockTex.normalTex,
+        caustic,
       };
     } else {
       this.terrainSplatTextures = null;
@@ -3494,10 +4191,8 @@ export class PrimalWorldBuilder {
       thatchTex,
       dressedStoneTex,
       terrainPbrTex,
-      waterRippleTex,
       waterNormalTex,
       shoreFoamTex,
-      underwaterCausticsTex,
       firePoolTex,
     };
   }
@@ -3607,19 +4302,14 @@ export class PrimalWorldBuilder {
 
     // Static indexed smooth Island terrain (3-biome AI PBR splatting + directional shadows) + reflective Fresnel ocean + organic shore foam
     const terrainMat = this.buildIslandTerrain(isWebGl, proc.terrainPbrTex);
-    const ocean = this.buildOceanAndSeabed(
-      env.environmentTex,
-      proc.waterRippleTex,
-      proc.waterNormalTex,
-      proc.shoreFoamTex,
-    );
+    const ocean = this.buildOceanAndSeabed(terrainMat, proc.waterNormalTex, proc.shoreFoamTex);
 
-    // Underwater immersion terrain-draped caustic mesh & forward rising breath bubbles
-    const underwater = this.buildUnderwaterVisuals(proc.underwaterCausticsTex);
+    // Forward rising breath bubbles
+    const underwater = this.buildUnderwaterVisuals();
 
     // Horizon landmarks: softened coastal cliff volcanic peak + distant Red & Blue Obelisks + soaring Pteranodons + Artifact Cave
     this.buildDistantVolcanicPeak(proc.cliffRockTex);
-    this.buildDistantObelisks(skyBeamTex);
+    this.buildDistantObelisks(skyBeamTex, proc.cliffRockTex);
     this.buildSoaringPteranodons();
     const artifactCave = this.buildArtifactCave(proc.cliffRockTex);
 
@@ -3687,27 +4377,36 @@ export class PrimalWorldBuilder {
     );
 
     // Permanent modular base building materials (unfrozen 4-light so campfire & torch illuminate walls)
-    const thatchTierMat = this.createLitMat("primal-modular-thatch-mat", "#d2b476", 4, false);
-    thatchTierMat.diffuseTexture = proc.thatchTex.albedoTex;
-    thatchTierMat.bumpTexture = proc.thatchTex.normalTex;
-    thatchTierMat.specularColor = new Color3(0.03, 0.028, 0.022);
-    thatchTierMat.specularPower = 10;
-    const woodTierMat = this.createLitMat("primal-modular-wood-mat", "#8c613b", 4, false);
-    woodTierMat.diffuseTexture = proc.woodGrainTex;
-    const stoneTierMat = this.createLitMat("primal-modular-stone-mat", "#9aa4ad", 4, false);
-    stoneTierMat.diffuseTexture = proc.dressedStoneTex.albedoTex;
-    stoneTierMat.bumpTexture = proc.dressedStoneTex.normalTex;
-    stoneTierMat.specularColor = new Color3(0.055, 0.058, 0.062);
-    stoneTierMat.specularPower = 14;
-    const modularTierMats: Readonly<Record<StructureTier, StandardMaterial>> = {
+    const thatchTierMat = this.createSurfaceMat("primal-modular-thatch-mat", {
+      hex: "#e0bd96",
+      textures: proc.thatchTex,
+      roughness: 0.95,
+    });
+    const woodTierMat = this.createSurfaceMat("primal-modular-wood-mat", {
+      hex: "#b4885f",
+      albedoTex: proc.woodGrainTex,
+      roughness: 0.85,
+    });
+    const stoneTierMat = this.createSurfaceMat("primal-modular-stone-mat", {
+      hex: "#d6d2cb",
+      textures: proc.dressedStoneTex,
+      roughness: 0.88,
+    });
+    const modularTierMats: Readonly<Record<StructureTier, PBRMaterial>> = {
       thatch: thatchTierMat,
       wood: woodTierMat,
       stone: stoneTierMat,
     };
-    const modularTrimMat = this.createLitMat("primal-modular-trim-mat", "#5d3e24", 4, false);
-    modularTrimMat.diffuseTexture = proc.woodGrainTex;
-    const modularDoorMat = this.createLitMat("primal-modular-door-mat", "#7f5532", 4, false);
-    modularDoorMat.diffuseTexture = proc.woodGrainTex;
+    const modularTrimMat = this.createSurfaceMat("primal-modular-trim-mat", {
+      hex: "#7f6248",
+      albedoTex: proc.woodGrainTex,
+      roughness: 0.85,
+    });
+    const modularDoorMat = this.createSurfaceMat("primal-modular-door-mat", {
+      hex: "#96745a",
+      albedoTex: proc.woodGrainTex,
+      roughness: 0.82,
+    });
 
     const fieldJournalAuraMat = this.createEmissiveMat(
       "primal-note-aura-mat",
@@ -3809,18 +4508,14 @@ export class PrimalWorldBuilder {
     this.world = {
       terrainMat,
       waterMat: ocean.waterMat,
-      waterRippleTex: ocean.waterRippleTex,
-      waterNormalTex: ocean.waterNormalTex,
-      waterReflectionFresnel: ocean.waterReflectionFresnel,
+      oceanPlugin: ocean.oceanPlugin,
       shoreFoamMat: ocean.shoreFoamMat,
       shoreFoamTex: ocean.shoreFoamTex,
+      shoreFoamMesh: ocean.shoreFoamMesh,
       obeliskRingMat: obelisk.ringMat,
       obeliskTerminalRing: obelisk.terminalRing,
       obeliskMotesMesh: obelisk.motesMesh,
       obeliskMoteMatrices: obelisk.moteMatrices,
-      underwaterCausticsMesh: underwater.causticsMesh,
-      underwaterCausticsTex: underwater.causticsTex,
-      underwaterCausticPositions: underwater.causticPositions,
       underwaterBubblesRoot: underwater.bubblesRoot,
       underwaterBubblesMesh: underwater.bubblesMesh,
       underwaterBubbleMatrices: underwater.bubbleMatrices,
@@ -3849,6 +4544,7 @@ export class PrimalWorldBuilder {
       obeliskRoot: obelisk.root,
       beachStoneProto: protos.beachStoneProto,
       metalRockProto: protos.metalRockProto,
+      metalRockMat: protos.metalRockMat,
       metalVeinProto: protos.metalVeinProto,
       pearlShellProto: protos.pearlShellProto,
       pearlCoreProto: protos.pearlCoreProto,
@@ -4124,9 +4820,9 @@ export class PrimalWorldBuilder {
         );
       }
       const s = this.lastFoliageTranslucencyScale;
-      const r = FOLIAGE_TRANSLUCENCY_DAY.r * s;
-      const g = FOLIAGE_TRANSLUCENCY_DAY.g * s;
-      const b = FOLIAGE_TRANSLUCENCY_DAY.b * s;
+      const r = LEAF_TRANSLUCENCY_DAY.r * s;
+      const g = LEAF_TRANSLUCENCY_DAY.g * s;
+      const b = LEAF_TRANSLUCENCY_DAY.b * s;
       if (leafMat.emissiveColor) {
         leafMat.emissiveColor.set(r, g, b);
       } else {
@@ -4150,10 +4846,12 @@ export class PrimalWorldBuilder {
       return;
     }
     this.lastFoliageTranslucencyScale = scale;
-    const r = FOLIAGE_TRANSLUCENCY_DAY.r * scale;
-    const g = FOLIAGE_TRANSLUCENCY_DAY.g * scale;
-    const b = FOLIAGE_TRANSLUCENCY_DAY.b * scale;
-    this.world?.grassMat.emissiveColor.set(r, g, b);
+    if (this.world) {
+      FOLIAGE_TRANSLUCENCY_DAY.scaleToRef(scale, this.world.grassMat.emissiveColor);
+    }
+    const r = LEAF_TRANSLUCENCY_DAY.r * scale;
+    const g = LEAF_TRANSLUCENCY_DAY.g * scale;
+    const b = LEAF_TRANSLUCENCY_DAY.b * scale;
     for (const mat of this.foliageLeafMats) {
       if (mat.isFrozen) {
         mat.unfreeze();
@@ -4256,6 +4954,11 @@ export class PrimalWorldBuilder {
       }
     }
 
+    // 1b. Red & Blue obelisks reuse the same loaded geometry and textures with their own glow
+    if (this.distantObeliskInstances.length === 0 && this.catalog.isLoaded("alien-obelisk")) {
+      this.upgradeDistantObelisks();
+    }
+
     // 2. Upgrade existing Supply Beacons
     if (this.catalog.isLoaded("supply-beacon")) {
       for (const beacon of this.beaconVisuals.values()) {
@@ -4289,6 +4992,84 @@ export class PrimalWorldBuilder {
     }
   }
 
+  private upgradeDistantObelisks(): void {
+    for (const ob of DISTANT_OBELISKS) {
+      const inst = this.catalog.instantiate("alien-obelisk", {
+        namePrefix: `primal-distant-obelisk-glb-${ob.id}`,
+        freezeWorldMatrix: false,
+        doNotInstantiate: true,
+      });
+      if (!inst) {
+        return;
+      }
+      inst.root.parent = this.worldRoot;
+      inst.root.position.set(ob.x, ob.y + DISTANT_OBELISK_HOVER_Y, ob.z);
+      inst.root.scaling.scaleInPlace(DISTANT_OBELISK_SCALE);
+      // The model's open glowing core is on its -Z face: turn it toward the island's shore camps
+      const viewX = PLAYER_SPAWN.x - ob.x;
+      const viewZ = (ob.z < 0 ? PLAYER_SPAWN.z : OBELISK_POS.z * 0.5) - ob.z;
+      inst.root.rotation.y = Math.atan2(viewX, viewZ) + Math.PI;
+      const glow = Color3.FromHexString(DISTANT_OBELISK_GLOW_HEX[ob.id]).toLinearSpace();
+      for (const mesh of inst.root.getChildMeshes(false)) {
+        const source = mesh.material;
+        if (source instanceof PBRMaterial) {
+          mesh.material = this.createObeliskGlowMat(
+            `primal-distant-obelisk-mat-${ob.id}`,
+            source,
+            glow,
+          );
+        }
+        mesh.isPickable = false;
+        mesh.receiveShadows = false;
+      }
+      inst.freeze();
+      for (const mesh of inst.root.getChildMeshes(false)) {
+        mesh.doNotSyncBoundingInfo = true;
+      }
+      this.distantObeliskInstances.push(inst);
+    }
+    this.disposeDistantObeliskFallbacks();
+  }
+
+  /** Same textures as the loaded obelisk model, with its green core recoloured and made to glow. */
+  private createObeliskGlowMat(name: string, source: PBRMaterial, glow: Color3): PBRMaterial {
+    const mat = new PBRMaterial(name, this.scene);
+    mat.albedoColor.copyFrom(source.albedoColor);
+    mat.albedoTexture = source.albedoTexture;
+    mat.bumpTexture = source.bumpTexture;
+    mat.metallicTexture = source.metallicTexture;
+    mat.useRoughnessFromMetallicTextureAlpha = source.useRoughnessFromMetallicTextureAlpha;
+    mat.useRoughnessFromMetallicTextureGreen = source.useRoughnessFromMetallicTextureGreen;
+    mat.useMetallnessFromMetallicTextureBlue = source.useMetallnessFromMetallicTextureBlue;
+    mat.useAmbientOcclusionFromMetallicTextureRed =
+      source.useAmbientOcclusionFromMetallicTextureRed;
+    mat.metallic = source.metallic;
+    mat.roughness = source.roughness;
+    mat.environmentIntensity = source.environmentIntensity;
+    mat.backFaceCulling = source.backFaceCulling;
+    mat.sideOrientation = source.sideOrientation;
+    mat.maxSimultaneousLights = 2;
+    new PrimalObeliskGlowPlugin(mat, glow);
+    new PrimalFarHazePlugin(mat, this.farHaze);
+    this.materials.push(mat);
+    return mat;
+  }
+
+  private disposeDistantObeliskFallbacks(): void {
+    for (const mesh of this.distantObeliskFallbacks) {
+      mesh.dispose();
+    }
+    this.distantObeliskFallbacks.length = 0;
+    for (const mat of this.distantObeliskFallbackMats) {
+      const idx = this.materials.indexOf(mat);
+      if (idx >= 0) {
+        this.materials.splice(idx, 1);
+      }
+      mat.dispose();
+    }
+    this.distantObeliskFallbackMats.length = 0;
+  }
+
   /**
    * Stage 4b: Upgrades all solid harvestable resource ThinInstance batches (`palm-tree`, `jungle-tree`,
    * `island-boulder`, `berry-bush`) to compiled `.glb` models.
@@ -4314,7 +5095,73 @@ export class PrimalWorldBuilder {
       }
       this.upgradeResourceBatch(key, key);
     }
+    if (!this.metalNodeUsingBoulder && this.catalog.isLoaded("island-boulder")) {
+      this.upgradeMetalNodeGeometry();
+    }
     this.lastNodesRef = null;
+  }
+
+  /**
+   * Reshapes the metal-node prototypes from the already loaded island boulder: the same weathered rock,
+   * darkened, with ore nuggets seated on its surface. Existing ThinInstance batches keep working because
+   * only the vertex data of the prototype meshes changes.
+   */
+  private upgradeMetalNodeGeometry(): void {
+    const world = this.world;
+    if (!world) {
+      return;
+    }
+    const inst = this.catalog.instantiate("island-boulder", {
+      namePrefix: "primal-metal-node-source",
+      freezeWorldMatrix: false,
+      doNotInstantiate: true,
+    });
+    if (!inst) {
+      return;
+    }
+    const source = inst.root
+      .getChildMeshes(false)
+      .find((m): m is Mesh => m instanceof Mesh && m.getTotalVertices() >= 24);
+    if (source) {
+      source.makeGeometryUnique();
+      source.bakeTransformIntoVertices(source.computeWorldMatrix(true).clone());
+      const positions = source.getVerticesData("position");
+      const normals = source.getVerticesData("normal");
+      const uvs = source.getVerticesData("uv");
+      const indices = source.getIndices(true);
+      if (positions && normals && indices) {
+        // glTF meshes wind the other way round from Babylon's own builders, whose material these use
+        flipTriangles(indices);
+        fitVerticesToBox(positions, METAL_NODE_WIDTH, METAL_NODE_SINK_Y);
+        const nuggets = buildOreNuggets(positions, normals, this.scene);
+        for (const [proto, data] of [
+          [world.metalRockProto, { positions, normals, uvs, indices }],
+          [world.metalVeinProto, nuggets],
+        ] as const) {
+          // Both prototypes render through a baked local offset/scale, so undo it in the vertex data
+          const { position, scaling } = proto;
+          const local = new Float32Array(data.positions.length);
+          for (let i = 0; i < local.length; i += 3) {
+            local[i] = ((data.positions[i] ?? 0) - position.x) / scaling.x;
+            local[i + 1] = ((data.positions[i + 1] ?? 0) - position.y) / scaling.y;
+            local[i + 2] = ((data.positions[i + 2] ?? 0) - position.z) / scaling.z;
+          }
+          proto.setVerticesData("position", local, false);
+          proto.setVerticesData("normal", data.normals, false);
+          if (data.uvs) {
+            proto.setVerticesData("uv", data.uvs, false);
+          }
+          proto.setIndices(data.indices, local.length / 3);
+        }
+        const rockMat = source.material;
+        if (rockMat instanceof PBRMaterial) {
+          world.metalRockMat.albedoTexture = rockMat.albedoTexture;
+          world.metalRockMat.bumpTexture = rockMat.bumpTexture;
+        }
+        this.metalNodeUsingBoulder = true;
+      }
+    }
+    inst.dispose();
   }
 
   /**
@@ -4535,12 +5382,13 @@ export class PrimalWorldBuilder {
         baseStarAlpha * starScale * (0.82 + Math.sin(elapsedSeconds * 2.1) * 0.18);
     }
 
-    world.waterRippleTex.uOffset = (elapsedSeconds * 0.022) % 1;
-    world.waterRippleTex.vOffset =
-      (elapsedSeconds * 0.015 + Math.sin(elapsedSeconds * 0.4) * 0.008) % 1;
-    world.waterNormalTex.uOffset = (((-elapsedSeconds * 0.016) % 1) + 1) % 1;
-    world.waterNormalTex.vOffset =
-      (elapsedSeconds * 0.021 + Math.cos(elapsedSeconds * 0.35) * 0.007) % 1;
+    world.oceanPlugin.setTime(elapsedSeconds);
+    if (!this.underwaterVisualActive) {
+      this.terrainSplatPlugin?.setCaustics(
+        elapsedSeconds,
+        SURFACE_CAUSTIC_STRENGTH * this.lastSunVisible * (snapshot.weather === "clear" ? 1 : 0.2),
+      );
+    }
     world.shoreFoamTex.uOffset = (elapsedSeconds * 0.014) % 1;
     world.shoreFoamTex.vOffset = Math.sin(elapsedSeconds * 1.1) * 0.035;
     const foamNightScale = 1 - this.lastMoonVisible * 0.42;
@@ -4652,6 +5500,48 @@ export class PrimalWorldBuilder {
     return mat;
   }
 
+  /**
+   * Physically based matte surface for terrain, player-built structures and natural props. Unlike
+   * StandardMaterial (which clamps light to 1 in display space, crushing shade and flattening sunlit
+   * texture), light accumulates in linear HDR so both sides of a wall keep their texture.
+   */
+  private createSurfaceMat(name: string, options: SurfaceMaterialOptions): PBRMaterial {
+    const mat = new PBRMaterial(name, this.scene);
+    Color3.FromHexString(options.hex).toLinearSpaceToRef(mat.albedoColor);
+    mat.metallic = options.metallic ?? 0;
+    mat.roughness = options.roughness ?? 0.92;
+    mat.specularIntensity = options.specularIntensity ?? 0.6;
+    if (options.textures) {
+      mat.albedoTexture = options.textures.albedoTex;
+      mat.bumpTexture = options.textures.normalTex;
+    } else if (options.albedoTex) {
+      mat.albedoTexture = options.albedoTex;
+    }
+    // Same linear range falloff as every other torch-lit surface in the scene
+    mat.usePhysicalLightFalloff = false;
+    mat.maxSimultaneousLights = options.maxLights ?? 4;
+    if (options.freeze === true) {
+      mat.freeze();
+      this.frozenPbrMats.add(mat);
+    }
+    this.materials.push(mat);
+    return mat;
+  }
+
+  /**
+   * Frozen PBR materials cache `scene.environmentIntensity` in their uniform buffer, so they would keep
+   * glowing with daylight ambience at night. Rebind them only when the ambience visibly moves.
+   */
+  private refreshFrozenAmbience(envIntensity: number): void {
+    if (Math.abs(envIntensity - this.lastFrozenEnvIntensity) < FROZEN_AMBIENCE_STEP) {
+      return;
+    }
+    this.lastFrozenEnvIntensity = envIntensity;
+    for (const mat of this.frozenPbrMats) {
+      mat.markDirty(true);
+    }
+  }
+
   private createFallbackLitMat(name: string, hex: string, maxLights: number): StandardMaterial {
     const mat = new StandardMaterial(name, this.scene);
     mat.diffuseColor = Color3.FromHexString(hex);
@@ -4710,7 +5600,7 @@ export class PrimalWorldBuilder {
     readonly skyDomeBlendMesh: Mesh;
     readonly skyDomeBlendMat: StandardMaterial;
     readonly skyDomeTextures: Readonly<Record<SkyDomePhase, Texture>> | null;
-    readonly horizonBandMat: StandardMaterial;
+    readonly skyHaze: SkyHazeState;
     readonly starfieldMat: StandardMaterial;
     readonly starfieldMesh: Mesh;
     readonly sunDisc: Mesh;
@@ -4795,61 +5685,10 @@ export class PrimalWorldBuilder {
     skyDomeBlendMesh.parent = this.worldRoot;
     this.staticMeshes.push(skyDomeBlendMesh);
 
-    // Subtle low-hugging atmospheric horizon haze band so distant ocean & mountain silhouettes dissolve smoothly into fog
-    const gradRows = 64;
-    const gradData = new Uint8Array(gradRows * 4);
-    for (let row = 0; row < gradRows; row += 1) {
-      const v = row / (gradRows - 1);
-      // Soft mist concentrated tightly along the ocean horizon seam so cumulus clouds stay crisp & vivid
-      const fade = v <= 0.22 ? 1 : Math.pow(Math.max(0, 1 - (v - 0.22) / 0.78), 2.5);
-      const alphaByte = Math.round(fade * 140);
-      const idx = row * 4;
-      gradData[idx] = 255;
-      gradData[idx + 1] = 255;
-      gradData[idx + 2] = 255;
-      gradData[idx + 3] = alphaByte;
-    }
-    const horizonOpacityTex = RawTexture.CreateRGBATexture(
-      gradData,
-      1,
-      gradRows,
-      this.scene,
-      false,
-      false,
-    );
-    horizonOpacityTex.name = "primal-horizon-gradient-tex";
-    horizonOpacityTex.hasAlpha = true;
-    horizonOpacityTex.wrapU = RawTexture.CLAMP_ADDRESSMODE;
-    horizonOpacityTex.wrapV = RawTexture.CLAMP_ADDRESSMODE;
-    this.textures.push(horizonOpacityTex);
-
-    const horizonBandMat = this.createEmissiveMat(
-      "primal-horizon-band-mat",
-      "#c8e0f4",
-      false,
-      skyDomeTextures ? 0.24 : 0.96,
-      false,
-    );
-    horizonBandMat.opacityTexture = horizonOpacityTex;
-    horizonBandMat.disableDepthWrite = true;
-    const horizonBand = CreateCylinder(
-      "primal-horizon-band",
-      {
-        height: 118,
-        diameterTop: SKY_DOME_RADIUS * 1.9,
-        diameterBottom: SKY_DOME_RADIUS * 1.9,
-        tessellation: 24,
-        cap: Mesh.NO_CAP,
-      },
-      this.scene,
-    );
-    horizonBand.position.y = 12;
-    horizonBand.material = horizonBandMat;
-    horizonBand.isPickable = false;
-    horizonBand.infiniteDistance = true;
-    horizonBand.alphaIndex = -8;
-    horizonBand.parent = this.worldRoot;
-    this.staticMeshes.push(horizonBand);
+    // Horizon haze and weather overcast are shaded into both domes, so sky meets fog without a visible band
+    const skyHaze = new SkyHazeState();
+    new PrimalSkyHazePlugin(skyDomeBaseMat, skyHaze);
+    new PrimalSkyHazePlugin(skyDomeBlendMat, skyHaze);
 
     // Subtle twinkling night starfield accent (160 ThinInstance stars in 1 draw call, disabled during daytime)
     const starfieldMat = this.createEmissiveMat(
@@ -4953,7 +5792,7 @@ export class PrimalWorldBuilder {
       skyDomeBlendMesh,
       skyDomeBlendMat,
       skyDomeTextures,
-      horizonBandMat,
+      skyHaze,
       starfieldMat,
       starfieldMesh,
       sunDisc,
@@ -4964,8 +5803,8 @@ export class PrimalWorldBuilder {
 
   private buildIslandTerrain(
     isWebGl: boolean,
-    terrainPbrTex: TerrainPbrTextures,
-  ): StandardMaterial {
+    terrainPbrTex: TerrainPbrTextures | null,
+  ): PBRMaterial {
     const subs = TERRAIN_SUBDIVISIONS;
     const size = ISLAND_HALF_SIZE * 2;
     const step = size / subs;
@@ -5077,18 +5916,16 @@ export class PrimalWorldBuilder {
     vertexData.indices = indices;
     vertexData.applyToMesh(terrain, false);
 
-    const terrainMat = new StandardMaterial("primal-terrain-mat", this.scene);
-    terrainMat.diffuseColor = Color3.White();
-    if (terrainPbrTex.albedoTex) {
-      terrainMat.diffuseTexture = terrainPbrTex.albedoTex;
-    }
-    if (terrainPbrTex.normalTex) {
+    // Unfrozen so campfireLight & torchLight shader defines bind at night
+    const terrainMat = this.createSurfaceMat("primal-terrain-mat", {
+      hex: "#ffffff",
+      roughness: TERRAIN_DRY_ROUGHNESS,
+      specularIntensity: 0.5,
+    });
+    if (terrainPbrTex) {
+      terrainMat.albedoTexture = terrainPbrTex.albedoTex;
       terrainMat.bumpTexture = terrainPbrTex.normalTex;
     }
-    terrainMat.specularTexture = terrainPbrTex.specularTex;
-    terrainMat.specularColor = COLOR_TERRAIN_DRY_SPEC.clone();
-    terrainMat.specularPower = 10;
-    terrainMat.maxSimultaneousLights = 4;
 
     // Attach 3-biome AI PBR terrain splatting plugin on WebGL2 using pre-built deduplicated splat textures
     if (isWebGl && this.terrainSplatTextures) {
@@ -5100,9 +5937,6 @@ export class PrimalWorldBuilder {
       );
     }
 
-    // Keep terrainMat unfrozen so dynamic campfireLight & torchLight shader defines bind at night
-    this.materials.push(terrainMat);
-
     terrain.material = terrainMat;
     terrain.receiveShadows = true;
     terrain.isPickable = false;
@@ -5113,46 +5947,11 @@ export class PrimalWorldBuilder {
     return terrainMat;
   }
 
-  private buildUnderwaterVisuals(causticsTex: RawTexture): {
-    readonly causticsMesh: Mesh;
-    readonly causticsTex: RawTexture;
-    readonly causticPositions: Float32Array;
+  private buildUnderwaterVisuals(): {
     readonly bubblesRoot: TransformNode;
     readonly bubblesMesh: Mesh;
     readonly bubbleMatrices: Float32Array;
   } {
-    const causticsMat = this.createEmissiveMat(
-      "primal-underwater-caustics-mat",
-      "#7af4ff",
-      false,
-      0.48,
-    );
-    causticsMat.opacityTexture = causticsTex;
-    causticsMat.alphaMode = Constants.ALPHA_ADD;
-    causticsMat.zOffset = -2;
-    causticsMat.backFaceCulling = false;
-    causticsMat.disableDepthWrite = true;
-
-    const causticsMesh = CreateGround(
-      "primal-underwater-caustics",
-      {
-        width: UNDERWATER_CAUSTIC_SIZE,
-        height: UNDERWATER_CAUSTIC_SIZE,
-        subdivisions: UNDERWATER_CAUSTIC_SUBDIVISIONS,
-        updatable: true,
-      },
-      this.scene,
-    );
-    const rawPositions = causticsMesh.getVerticesData("position");
-    const causticPositions = rawPositions ? new Float32Array(rawPositions) : new Float32Array(0);
-    causticsMesh.material = causticsMat;
-    causticsMesh.isPickable = false;
-    causticsMesh.alwaysSelectAsActiveMesh = true;
-    causticsMesh.alphaIndex = 0;
-    causticsMesh.parent = this.worldRoot;
-    causticsMesh.setEnabled(false);
-    this.staticMeshes.push(causticsMesh);
-
     const bubblesRoot = new TransformNode("primal-underwater-bubbles-root", this.scene);
     bubblesRoot.parent = this.worldRoot;
     const bubbleRim = new FresnelParameters();
@@ -5192,131 +5991,96 @@ export class PrimalWorldBuilder {
     bubblesRoot.setEnabled(false);
 
     return {
-      causticsMesh,
-      causticsTex,
-      causticPositions,
       bubblesRoot,
       bubblesMesh,
       bubbleMatrices,
     };
   }
 
-  private drapeUnderwaterCaustics(anchorX: number, anchorZ: number): void {
-    const world = this.world;
-    if (!world) {
-      return;
-    }
-    this.lastCausticAnchorX = anchorX;
-    this.lastCausticAnchorZ = anchorZ;
-    world.underwaterCausticsMesh.position.set(anchorX, 0, anchorZ);
-    const pos = world.underwaterCausticPositions;
-    for (let i = 0; i < pos.length; i += 3) {
-      const lx = pos[i] ?? 0;
-      const lz = pos[i + 2] ?? 0;
-      const groundY = sampleTerrainHeight(anchorX + lx, anchorZ + lz);
-      pos[i + 1] =
-        groundY >= WATER_Y - 0.12
-          ? groundY - 0.35
-          : Math.min(WATER_Y - 0.12, groundY + UNDERWATER_CAUSTIC_HEIGHT_OFFSET);
-    }
-    world.underwaterCausticsMesh.updateVerticesData("position", pos, false, false);
-  }
-
   private buildOceanAndSeabed(
-    environmentTex: BaseTexture,
-    waterRippleTex: RawTexture,
+    terrainMat: PBRMaterial,
     waterNormalTex: RawTexture,
     shoreFoamTex: RawTexture,
   ): {
     readonly waterMat: StandardMaterial;
-    readonly waterRippleTex: RawTexture;
-    readonly waterNormalTex: RawTexture;
-    readonly waterReflectionFresnel: FresnelParameters;
+    readonly oceanPlugin: PrimalOceanPlugin;
     readonly shoreFoamMat: StandardMaterial;
     readonly shoreFoamTex: RawTexture;
+    readonly shoreFoamMesh: Mesh;
   } {
-    const seabedMat = this.createLitMat("primal-seabed-mat", "#0e3148", 2);
+    // Open-sea floor just below the island's outer shelf, in the same sand as the terrain so no edge shows
     const seabed = CreateGround(
       "primal-seabed",
-      { width: OCEAN_SIZE, height: OCEAN_SIZE, subdivisions: 2, updatable: false },
+      { width: OCEAN_SIZE, height: OCEAN_SIZE, subdivisions: 1, updatable: false },
       this.scene,
     );
-    seabed.position.y = -2.65;
-    seabed.material = seabedMat;
+    const seabedVerts = seabed.getTotalVertices();
+    const seabedSplat = new Float32Array(seabedVerts * 2);
+    const seabedColors = new Float32Array(seabedVerts * 4);
+    for (let i = 0; i < seabedVerts; i += 1) {
+      seabedSplat[i * 2] = 1;
+      seabedColors[i * 4] = SEABED_VERTEX_COLOR.r;
+      seabedColors[i * 4 + 1] = SEABED_VERTEX_COLOR.g;
+      seabedColors[i * 4 + 2] = SEABED_VERTEX_COLOR.b;
+      seabedColors[i * 4 + 3] = 1;
+    }
+    seabed.setVerticesData("uv2", seabedSplat, false);
+    seabed.setVerticesData("color", seabedColors, false);
+    seabed.position.y = SEABED_Y;
+    seabed.material = terrainMat;
     seabed.isPickable = false;
     seabed.parent = this.worldRoot;
     seabed.computeWorldMatrix(true);
     seabed.freezeWorldMatrix();
     this.staticMeshes.push(seabed);
 
-    const waterReflectionFresnel = new FresnelParameters();
-    waterReflectionFresnel.bias = 0.04;
-    waterReflectionFresnel.power = 2.4;
-    waterReflectionFresnel.leftColor = COLOR_WATER_FRESNEL_LEFT.clone();
-    waterReflectionFresnel.rightColor = new Color3(0.03, 0.06, 0.1);
-
+    // All shading (waves, sky reflection, depth tint, sun glitter, haze) happens in the ocean plugin
     const waterMat = new StandardMaterial("primal-water-mat", this.scene);
-    waterMat.diffuseColor = Color3.FromHexString("#145272");
-    waterMat.diffuseTexture = waterRippleTex;
-    waterMat.bumpTexture = waterNormalTex;
-    waterMat.reflectionTexture = environmentTex;
-    waterMat.reflectionFresnelParameters = waterReflectionFresnel;
-    waterMat.emissiveColor = COLOR_SURFACE_WATER_EMISSIVE.clone();
-    waterMat.specularColor = COLOR_WATER_SPEC_DAY.clone();
-    waterMat.specularPower = 160;
-    waterMat.alpha = 0.72;
-    waterMat.maxSimultaneousLights = 2;
+    waterMat.disableLighting = true;
+    waterMat.diffuseColor = WATER_NOON_TINT.clone();
+    waterMat.specularColor = COLOR_BLACK.clone();
+    waterMat.transparencyMode = Material.MATERIAL_ALPHABLEND;
+    waterMat.fogEnabled = false;
+    const oceanPlugin = new PrimalOceanPlugin(waterMat, waterNormalTex);
     this.materials.push(waterMat);
 
-    // Custom depth-tinted ocean grid: darker translucent river jade-teal -> coastal lagoon -> deep ocean cobalt (#061830)
-    const subs = OCEAN_SUBDIVISIONS;
-    const half = OCEAN_SIZE * 0.5;
-    const step = OCEAN_SIZE / subs;
-    const gridVerts = subs + 1;
+    // Fine cells around the coast (depth tint follows the shoreline), widening rings out to the horizon
+    const axis = createOceanAxis();
+    const gridVerts = axis.length;
+    const subs = gridVerts - 1;
     const vertCount = gridVerts * gridVerts;
     const positions = new Float32Array(vertCount * 3);
     const normals = new Float32Array(vertCount * 3);
-    const uvs = new Float32Array(vertCount * 2);
     const colors = new Float32Array(vertCount * 4);
     const indices = new Uint32Array(subs * subs * 6);
 
     let vIdx = 0;
     for (let iz = 0; iz <= subs; iz += 1) {
-      const z = -half + iz * step;
+      const z = axis[iz] ?? 0;
       for (let ix = 0; ix <= subs; ix += 1) {
-        const x = -half + ix * step;
-        const dist = Math.hypot(x, z);
+        const x = axis[ix] ?? 0;
+        const depth = Math.max(0, WATER_Y - sampleTerrainHeight(x, z));
         const coastR = sampleCoastRadius(x, z);
-        const terrainY = sampleTerrainHeight(x, z);
+        const inlandT = 1 - smoothstep01((Math.hypot(x, z) - (coastR - 16)) / 14);
 
-        // Darker translucent shallow river jade-teal inland -> coastal turquoise -> deep ocean cobalt (#061830)
-        const shelfDepth = clamp01((dist - (coastR - 4)) / 32);
-        const depthT = terrainY > -0.95 ? 0 : smoothstep01(shelfDepth);
-        const inlandRiverT = 1 - smoothstep01((dist - (coastR - 16)) / 14);
-        const shallowR = lerp(0.05, 0.028, inlandRiverT);
-        const shallowG = lerp(0.21, 0.135, inlandRiverT);
-        const shallowB = lerp(0.25, 0.155, inlandRiverT);
-        const r = lerp(shallowR, 0.025, depthT);
-        const g = lerp(shallowG, 0.095, depthT);
-        const b = lerp(shallowB, 0.19, depthT);
+        // Clear turquoise shallows -> deep ocean cobalt; rivers stay a darker jade
+        const deepT = smoothstep01(depth / 5.2);
+        const r = lerp(lerp(0.2, 0.1, inlandT), 0.05, deepT);
+        const g = lerp(lerp(0.62, 0.34, inlandT), 0.34, deepT);
+        const b = lerp(lerp(0.64, 0.32, inlandT), 0.52, deepT);
 
         const p3 = vIdx * 3;
         positions[p3] = x;
         positions[p3 + 1] = WATER_Y;
         positions[p3 + 2] = z;
-        normals[p3] = 0;
         normals[p3 + 1] = 1;
-        normals[p3 + 2] = 0;
-
-        const p2 = vIdx * 2;
-        uvs[p2] = ix / subs;
-        uvs[p2 + 1] = iz / subs;
 
         const p4 = vIdx * 4;
         colors[p4] = r;
         colors[p4 + 1] = g;
         colors[p4 + 2] = b;
-        colors[p4 + 3] = 1;
+        // Opacity: glassy at the lip, solid once the bottom is out of sight
+        colors[p4 + 3] = lerp(0.3, 0.97, smoothstep01(depth / 3.4));
         vIdx += 1;
       }
     }
@@ -5344,7 +6108,6 @@ export class PrimalWorldBuilder {
     const waterData = new VertexData();
     waterData.positions = positions;
     waterData.normals = normals;
-    waterData.uvs = uvs;
     waterData.colors = colors;
     waterData.indices = indices;
     waterData.applyToMesh(water, false);
@@ -5389,7 +6152,7 @@ export class PrimalWorldBuilder {
       fNorm[i0 * 3] = 0;
       fNorm[i0 * 3 + 1] = 1;
       fNorm[i0 * 3 + 2] = 0;
-      fUvs[i0 * 2] = frac * 28;
+      fUvs[i0 * 2] = frac * SHORE_FOAM_REPEATS;
       fUvs[i0 * 2 + 1] = 0;
 
       fPos[i1 * 3] = cosA * rOuter;
@@ -5398,7 +6161,7 @@ export class PrimalWorldBuilder {
       fNorm[i1 * 3] = 0;
       fNorm[i1 * 3 + 1] = 1;
       fNorm[i1 * 3 + 2] = 0;
-      fUvs[i1 * 2] = frac * 28;
+      fUvs[i1 * 2] = frac * SHORE_FOAM_REPEATS;
       fUvs[i1 * 2 + 1] = 1;
     }
 
@@ -5434,28 +6197,28 @@ export class PrimalWorldBuilder {
 
     return {
       waterMat,
-      waterRippleTex,
-      waterNormalTex,
-      waterReflectionFresnel,
+      oceanPlugin,
       shoreFoamMat,
       shoreFoamTex,
+      shoreFoamMesh: foamRibbon,
     };
   }
 
   private buildDistantVolcanicPeak(basaltTex: SurfaceTexturePair): void {
-    const peakMat = this.createLitMat("primal-volcano-mat", "#6b7782", 2, false);
-    peakMat.diffuseTexture = basaltTex.albedoTex;
-    peakMat.bumpTexture = basaltTex.normalTex;
-    peakMat.specularColor = new Color3(0.045, 0.05, 0.055);
-    peakMat.specularPower = 14;
-    peakMat.freeze();
-
-    const darkCragMat = this.createLitMat("primal-volcano-crag-mat", "#4f5a64", 2, false);
-    darkCragMat.diffuseTexture = basaltTex.albedoTex;
-    darkCragMat.bumpTexture = basaltTex.normalTex;
-    darkCragMat.specularColor = new Color3(0.04, 0.045, 0.05);
-    darkCragMat.specularPower = 14;
-    darkCragMat.freeze();
+    const peakMat = this.createSurfaceMat("primal-volcano-mat", {
+      hex: "#c2bdb6",
+      textures: basaltTex,
+      roughness: 0.96,
+      maxLights: 2,
+      freeze: true,
+    });
+    const darkCragMat = this.createSurfaceMat("primal-volcano-crag-mat", {
+      hex: "#a8a39d",
+      textures: basaltTex,
+      roughness: 0.96,
+      maxLights: 2,
+      freeze: true,
+    });
 
     // Rugged craggy multi-ridge volcanic massif with jagged caldera rim (no smooth truncated cone)
     const peak = CreateCylinder(
@@ -5647,22 +6410,16 @@ export class PrimalWorldBuilder {
     caveRoot.parent = this.worldRoot;
     caveRoot.computeWorldMatrix(true);
 
-    const caveRockMat = this.createLitMat("primal-artifact-cave-rock-mat", "#8a95a0", 4, false);
-    caveRockMat.diffuseTexture = basaltTex.albedoTex;
-    caveRockMat.bumpTexture = basaltTex.normalTex;
-    caveRockMat.specularColor = new Color3(0.11, 0.125, 0.14);
-    caveRockMat.specularPower = 24;
-
-    const cavePedestalMat = this.createLitMat(
-      "primal-artifact-cave-pedestal-mat",
-      "#9aa6b2",
-      4,
-      false,
-    );
-    cavePedestalMat.diffuseTexture = basaltTex.albedoTex;
-    cavePedestalMat.bumpTexture = basaltTex.normalTex;
-    cavePedestalMat.specularColor = new Color3(0.12, 0.14, 0.16);
-    cavePedestalMat.specularPower = 26;
+    const caveRockMat = this.createSurfaceMat("primal-artifact-cave-rock-mat", {
+      hex: "#b4b3b0",
+      textures: basaltTex,
+      roughness: 0.9,
+    });
+    const cavePedestalMat = this.createSurfaceMat("primal-artifact-cave-pedestal-mat", {
+      hex: "#c8ccd0",
+      textures: basaltTex,
+      roughness: 0.72,
+    });
 
     const crystalGlowMat = this.createEmissiveMat(
       "primal-artifact-cave-crystal-mat",
@@ -5864,24 +6621,28 @@ export class PrimalWorldBuilder {
     return { root: caveRoot, crystal: artifactCrystal };
   }
 
-  private buildDistantObelisks(skyBeamTex: Texture): void {
-    const hullMat = this.createLitMat("primal-distant-obelisk-hull", "#3d4e5e", 2, false);
-    hullMat.emissiveColor = Color3.FromHexString("#16202b");
-    hullMat.fogEnabled = false;
-    hullMat.freeze();
-
-    const plinthMat = this.createLitMat("primal-distant-obelisk-plinth", "#3a454f", 2, false);
-    plinthMat.emissiveColor = Color3.FromHexString("#0e151c");
-    plinthMat.freeze();
+  private buildDistantObelisks(skyBeamTex: Texture, cliffTex: SurfaceTexturePair): void {
+    skyBeamTex.getAlphaFromRGB = true;
+    const isletMat = this.createSurfaceMat("primal-distant-obelisk-islet-mat", {
+      hex: "#b9b2a6",
+      textures: cliffTex,
+      roughness: 0.95,
+      maxLights: 2,
+    });
+    const hullMat = this.createSurfaceMat("primal-distant-obelisk-hull", {
+      hex: "#7d8892",
+      roughness: 0.6,
+      maxLights: 2,
+    });
+    // Unfrozen: their haze uniforms follow the time of day and weather
+    new PrimalFarHazePlugin(isletMat, this.farHaze);
+    new PrimalFarHazePlugin(hullMat, this.farHaze);
+    this.distantObeliskFallbackMats.push(hullMat);
 
     for (const ob of DISTANT_OBELISKS) {
-      const coreMat = this.createEmissiveMat(
-        `primal-distant-obelisk-core-${ob.id}`,
-        ob.colorHex,
-        true,
-        0.96,
-        false,
-      );
+      const glowHex = DISTANT_OBELISK_GLOW_HEX[ob.id];
+      const coreMat = this.createEmissiveMat(`primal-distant-obelisk-core-${ob.id}`, glowHex, true);
+      this.distantObeliskFallbackMats.push(coreMat);
       const beamInnerMat = new StandardMaterial(
         `primal-distant-obelisk-beam-inner-${ob.id}`,
         this.scene,
@@ -5889,14 +6650,16 @@ export class PrimalWorldBuilder {
       beamInnerMat.disableLighting = true;
       beamInnerMat.diffuseColor = COLOR_BLACK.clone();
       beamInnerMat.specularColor = COLOR_BLACK.clone();
-      beamInnerMat.diffuseTexture = skyBeamTex;
+      // The beam strip is painted cyan, so only its brightness is used: as opacity over a flat tint
+      beamInnerMat.opacityTexture = skyBeamTex;
+      // The blue beam stands in front of a blue sky, so it needs a whiter core to show
       beamInnerMat.emissiveColor = Color3.Lerp(
-        Color3.FromHexString(ob.colorHex),
+        Color3.FromHexString(glowHex),
         COLOR_WHITE,
-        0.55,
-      ).scale(1.85);
+        ob.id === "blue" ? 0.65 : 0.3,
+      );
       beamInnerMat.transparencyMode = Material.MATERIAL_ALPHABLEND;
-      beamInnerMat.alpha = 0.94;
+      beamInnerMat.alpha = 0.4;
       beamInnerMat.alphaMode = Constants.ALPHA_ADD;
       beamInnerMat.needDepthPrePass = false;
       beamInnerMat.disableDepthWrite = true;
@@ -5909,13 +6672,12 @@ export class PrimalWorldBuilder {
       beamOuterMat.disableLighting = true;
       beamOuterMat.diffuseColor = COLOR_BLACK.clone();
       beamOuterMat.specularColor = COLOR_BLACK.clone();
-      beamOuterMat.diffuseTexture = skyBeamTex;
-      beamOuterMat.emissiveColor = Color3.FromHexString(ob.colorHex).scale(
-        SKY_BEAM_HDR_EMISSIVE_SCALE,
-      );
+      beamOuterMat.opacityTexture = skyBeamTex;
+      beamOuterMat.emissiveColor = Color3.FromHexString(glowHex);
       beamOuterMat.transparencyMode = Material.MATERIAL_ALPHABLEND;
-      beamOuterMat.alpha = 0.88;
-      beamOuterMat.alphaMode = Constants.ALPHA_ADD;
+      // Blended rather than added: red light added to a bright blue sky would wash out to white
+      beamOuterMat.alpha = 0.46;
+      beamOuterMat.alphaMode = Constants.ALPHA_COMBINE;
       beamOuterMat.needDepthPrePass = false;
       beamOuterMat.disableDepthWrite = true;
       beamOuterMat.backFaceCulling = false;
@@ -5923,40 +6685,23 @@ export class PrimalWorldBuilder {
       beamOuterMat.freeze();
       this.materials.push(beamOuterMat);
 
-      // 1. Grounded coastal cliff island plinth & stepped basalt terrace rising out of the sea
-      const plinthParts: Mesh[] = [];
-      const islandH = ob.y + 5.5;
-      const islandBase = CreateCylinder(
-        `primal-distant-obelisk-isle-${ob.id}`,
-        { height: islandH, diameterTop: 20, diameterBottom: 46, tessellation: 8 },
+      // 1. Craggy sea-stack islet with leaning standing stones
+      const islet = createObeliskIsletMesh(
+        `primal-distant-obelisk-islet-${ob.id}`,
+        ob.id === "red" ? 5 : 9,
+        ob.y,
         this.scene,
       );
-      islandBase.position.set(ob.x, islandH * 0.5 - 2.2, ob.z);
-      islandBase.computeWorldMatrix(true);
-      plinthParts.push(islandBase);
+      islet.position.set(ob.x, 0, ob.z);
+      islet.material = isletMat;
+      islet.isPickable = false;
+      islet.doNotSyncBoundingInfo = true;
+      islet.parent = this.worldRoot;
+      islet.computeWorldMatrix(true);
+      islet.freezeWorldMatrix();
+      this.staticMeshes.push(islet);
 
-      const terrace = CreateCylinder(
-        `primal-distant-obelisk-terrace-${ob.id}`,
-        { height: 3.6, diameterTop: 12.5, diameterBottom: 17.5, tessellation: 6 },
-        this.scene,
-      );
-      terrace.position.set(ob.x, ob.y + 4.2, ob.z);
-      terrace.computeWorldMatrix(true);
-      plinthParts.push(terrace);
-
-      const mergedPlinth = Mesh.MergeMeshes(plinthParts, true, true, undefined, false, false);
-      if (mergedPlinth) {
-        mergedPlinth.name = `primal-distant-obelisk-plinth-${ob.id}`;
-        mergedPlinth.material = plinthMat;
-        mergedPlinth.isPickable = false;
-        mergedPlinth.doNotSyncBoundingInfo = true;
-        mergedPlinth.parent = this.worldRoot;
-        mergedPlinth.computeWorldMatrix(true);
-        mergedPlinth.freezeWorldMatrix();
-        this.staticMeshes.push(mergedPlinth);
-      }
-
-      // 2. Iconic floating monolith ribs framing an open glowing core waist (merged into 1 mesh)
+      // 2. Stand-in monolith shown only until the compiled obelisk model has loaded
       const hullParts: Mesh[] = [];
       const lowerKeel = CreateCylinder(
         `primal-distant-obelisk-keel-${ob.id}`,
@@ -5991,18 +6736,6 @@ export class PrimalWorldBuilder {
         rib.rotation.x = -sa * 0.08;
         rib.computeWorldMatrix(true);
         hullParts.push(rib);
-
-        // Outward-leaning plaza standing stone flanking the grounded terrace
-        const stone = CreateCylinder(
-          `primal-distant-obelisk-monolith-${ob.id}-${String(i)}`,
-          { height: 7.5, diameterTop: 0.65, diameterBottom: 2.1, tessellation: 4 },
-          this.scene,
-        );
-        stone.position.set(ob.x + ca * 7.6, ob.y + 7.4, ob.z + sa * 7.6);
-        stone.rotation.z = -ca * 0.22;
-        stone.rotation.x = sa * 0.22;
-        stone.computeWorldMatrix(true);
-        hullParts.push(stone);
       }
 
       const spire = Mesh.MergeMeshes(hullParts, true, true, undefined, false, false);
@@ -6014,7 +6747,7 @@ export class PrimalWorldBuilder {
         spire.parent = this.worldRoot;
         spire.computeWorldMatrix(true);
         spire.freezeWorldMatrix();
-        this.staticMeshes.push(spire);
+        this.distantObeliskFallbacks.push(spire);
       }
 
       // 3. Exposed glowing Red/Blue diamond plasma crystal core + glowing halo ring
@@ -6056,7 +6789,7 @@ export class PrimalWorldBuilder {
         core.parent = this.worldRoot;
         core.computeWorldMatrix(true);
         core.freezeWorldMatrix();
-        this.staticMeshes.push(core);
+        this.distantObeliskFallbacks.push(core);
       }
 
       // 4. Additive crossed volumetric plasma skybeam ribbons (merged 2-quad mesh) + inner hot core (fog disabled)
@@ -6065,7 +6798,7 @@ export class PrimalWorldBuilder {
         { width: 3.6, height: 185 },
         this.scene,
       );
-      innerBeam.position.set(ob.x, ob.y + 98, ob.z);
+      innerBeam.position.set(ob.x, ob.y + DISTANT_OBELISK_BEAM_CENTER_Y, ob.z);
       innerBeam.rotation.y = Math.PI * 0.25;
       innerBeam.material = beamInnerMat;
       innerBeam.isPickable = false;
@@ -6074,6 +6807,7 @@ export class PrimalWorldBuilder {
       innerBeam.computeWorldMatrix(true);
       innerBeam.freezeWorldMatrix();
       this.staticMeshes.push(innerBeam);
+      this.skyBeamMeshes.push(innerBeam);
 
       const beam = createCrossedQuadMesh(
         `primal-distant-obelisk-beam-mesh-${ob.id}`,
@@ -6082,7 +6816,7 @@ export class PrimalWorldBuilder {
         2,
         this.scene,
       );
-      beam.position.set(ob.x, ob.y + 98, ob.z);
+      beam.position.set(ob.x, ob.y + DISTANT_OBELISK_BEAM_CENTER_Y, ob.z);
       beam.material = beamOuterMat;
       beam.isPickable = false;
       beam.doNotSyncBoundingInfo = true;
@@ -6090,11 +6824,16 @@ export class PrimalWorldBuilder {
       beam.computeWorldMatrix(true);
       beam.freezeWorldMatrix();
       this.staticMeshes.push(beam);
+      this.skyBeamMeshes.push(beam);
     }
   }
 
   private buildSoaringPteranodons(): void {
-    const bodyMat = this.createLitMat("primal-pteranodon-mat", "#2c3842", 2);
+    const bodyMat = this.createSurfaceMat("primal-pteranodon-mat", {
+      hex: "#5a5148",
+      maxLights: 2,
+      freeze: true,
+    });
 
     // 2 hidden instanced prototypes batch all 4 Pteranodons (12 meshes -> 2 GPU draw calls)
     const bodyProto = CreateCylinder(
@@ -6192,50 +6931,21 @@ export class PrimalWorldBuilder {
   } {
     const rng = createSeededRng(0x41524b47);
 
-    // 1. ~360 smooth rounded 8-tri coastal beach pebbles & shells (1 single ThinInstance mesh, distance-filtered <= 85m)
-    // Outward winding + upward-biased smooth normals + warm coastal limestone/shell albedo (#c8bea8) + per-instance color tinting
-    const pebbleMat = this.createLitMat("primal-beach-pebbles-mat", "#c8bea8", 4, false);
-    pebbleMat.diffuseTexture = stoneTex.albedoTex;
-    pebbleMat.bumpTexture = stoneTex.normalTex;
-    pebbleMat.specularColor = new Color3(0.055, 0.05, 0.044);
-    pebbleMat.specularPower = 18;
-    pebbleMat.freeze();
+    // 1. ~360 smooth water-worn 80-tri beach pebbles & shells (1 single ThinInstance mesh, distance-filtered <= 85m)
+    const pebbleMat = this.createSurfaceMat("primal-beach-pebbles-mat", {
+      hex: "#d8cfbd",
+      textures: stoneTex,
+      roughness: 0.82,
+      freeze: true,
+    });
 
-    const pebbleMesh = new Mesh("primal-beach-pebbles", this.scene);
-    const pebblePos = new Float32Array([
-      // Top sunlit pebble/shell crown
-      0, 0.135, 0,
-      // 4 asymmetric rounded rim vertices
-      0.17, 0.052, 0.02, -0.01, 0.058, 0.155, -0.165, 0.048, -0.025, 0.02, 0.054, -0.16,
-      // Shallow grounded base vertex
-      0, -0.005, 0,
-    ]);
-    // Outward left-handed Babylon winding so crown triangles face +Y (never inverted/dark)
-    const pebbleIdx = new Uint16Array([
-      0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 1, 5, 2, 1, 5, 3, 2, 5, 4, 3, 5, 1, 4,
-    ]);
-    const pebbleNorm = new Float32Array(pebblePos.length);
-    VertexData.ComputeNormals(pebblePos, pebbleIdx, pebbleNorm);
-    // Gently bias smooth rim normals upward so low sun angles stay warm sun-kissed limestone
-    for (let vi = 1; vi <= 4; vi += 1) {
-      const nIdx = vi * 3;
-      const nx = pebbleNorm[nIdx] ?? 0;
-      const ny = (pebbleNorm[nIdx + 1] ?? 0) + 0.42;
-      const nz = pebbleNorm[nIdx + 2] ?? 0;
-      const inv = 1 / (Math.hypot(nx, ny, nz) || 1);
-      pebbleNorm[nIdx] = nx * inv;
-      pebbleNorm[nIdx + 1] = ny * inv;
-      pebbleNorm[nIdx + 2] = nz * inv;
-    }
-    const pebbleUvs = new Float32Array([
-      0.5, 0.5, 0.95, 0.5, 0.5, 0.95, 0.05, 0.5, 0.5, 0.05, 0.5, 0.5,
-    ]);
-    const pebbleData = new VertexData();
-    pebbleData.positions = pebblePos;
-    pebbleData.normals = pebbleNorm;
-    pebbleData.uvs = pebbleUvs;
-    pebbleData.indices = pebbleIdx;
-    pebbleData.applyToMesh(pebbleMesh, false);
+    const pebbleMesh = CreateIcoSphere(
+      "primal-beach-pebbles",
+      { radius: 0.125, subdivisions: 2, flat: false },
+      this.scene,
+    );
+    sculptOrganicRockMesh(pebbleMesh, 131, 0.16, 0.1, 0.14, 0.05, 0.3);
+    pebbleMesh.bakeTransformIntoVertices(Matrix.Translation(0, 0.045, 0));
     pebbleMesh.material = pebbleMat;
     pebbleMesh.isPickable = false;
     pebbleMesh.alwaysSelectAsActiveMesh = false;
@@ -6428,53 +7138,13 @@ export class PrimalWorldBuilder {
     this.staticMeshes.push(grassTuftsMesh);
 
     // 3. ~28 weathered coastal driftwood logs along the beach shelf (1 single ThinInstance mesh, distance-filtered <= 80m)
-    const driftwoodMat = this.createLitMat("primal-beach-driftwood-mat", "#a99a82", 4, false);
-    driftwoodMat.diffuseTexture = woodGrainTex;
-    driftwoodMat.specularColor = new Color3(0.06, 0.055, 0.05);
-    driftwoodMat.specularPower = 12;
-    driftwoodMat.freeze();
-
-    const driftParts: Mesh[] = [];
-    const mainTrunk = CreateCylinder(
-      "primal-drift-trunk",
-      { height: 2.35, diameterTop: 0.22, diameterBottom: 0.36, tessellation: 8 },
-      this.scene,
-    );
-    mainTrunk.rotation.z = Math.PI * 0.5;
-    mainTrunk.position.set(0, 0.12, 0);
-    mainTrunk.computeWorldMatrix(true);
-    driftParts.push(mainTrunk);
-
-    const bentTip = CreateCylinder(
-      "primal-drift-tip",
-      { height: 0.95, diameterTop: 0.12, diameterBottom: 0.22, tessellation: 7 },
-      this.scene,
-    );
-    bentTip.rotation.z = Math.PI * 0.5 - 0.18;
-    bentTip.rotation.y = 0.22;
-    bentTip.position.set(-1.52, 0.16, 0.09);
-    bentTip.computeWorldMatrix(true);
-    driftParts.push(bentTip);
-
-    const stubBranch = CreateCylinder(
-      "primal-drift-stub",
-      { height: 0.62, diameterTop: 0.07, diameterBottom: 0.15, tessellation: 6 },
-      this.scene,
-    );
-    stubBranch.rotation.z = 0.72;
-    stubBranch.rotation.x = 0.45;
-    stubBranch.position.set(0.32, 0.26, 0.14);
-    stubBranch.computeWorldMatrix(true);
-    driftParts.push(stubBranch);
-
-    const driftwoodMesh =
-      Mesh.MergeMeshes(driftParts, true, true, undefined, false, false) ??
-      CreateCylinder(
-        "primal-beach-driftwood",
-        { height: 2.3, diameterTop: 0.2, diameterBottom: 0.34, tessellation: 8 },
-        this.scene,
-      );
-    driftwoodMesh.name = "primal-beach-driftwood";
+    const driftwoodMat = this.createSurfaceMat("primal-beach-driftwood-mat", {
+      hex: "#c2ae90",
+      albedoTex: woodGrainTex,
+      roughness: 0.94,
+      freeze: true,
+    });
+    const driftwoodMesh = createDriftwoodMesh("primal-beach-driftwood", this.scene);
     driftwoodMesh.material = driftwoodMat;
     driftwoodMesh.isPickable = false;
     driftwoodMesh.alwaysSelectAsActiveMesh = false;
@@ -6980,6 +7650,7 @@ export class PrimalWorldBuilder {
     readonly bushBerryProto: Mesh;
     readonly beachStoneProto: Mesh;
     readonly metalRockProto: Mesh;
+    readonly metalRockMat: PBRMaterial;
     readonly metalVeinProto: Mesh;
     readonly pearlShellProto: Mesh;
     readonly pearlCoreProto: Mesh;
@@ -7023,14 +7694,14 @@ export class PrimalWorldBuilder {
     bushBerryProto.parent = this.worldRoot;
 
     // Smooth sculpted coastal limestone pickup stone (stratified stone albedo + bump, matte limestone spec)
-    const stoneMat = this.createLitMat("primal-beach-stone-mat", "#9aa1a7", 4, false);
-    stoneMat.diffuseTexture = stoneTex.albedoTex;
-    stoneMat.bumpTexture = stoneTex.normalTex;
-    stoneMat.specularColor = new Color3(0.038, 0.038, 0.036);
-    stoneMat.specularPower = 14;
+    const stoneMat = this.createSurfaceMat("primal-beach-stone-mat", {
+      hex: "#c4bfb5",
+      textures: stoneTex,
+      roughness: 0.9,
+    });
     const beachStoneProto = CreateIcoSphere(
       "primal-beach-stone-proto",
-      { radius: 0.36, subdivisions: 2, flat: false },
+      { radius: 0.36, subdivisions: 4, flat: false },
       this.scene,
     );
     sculptOrganicRockMesh(beachStoneProto, 207, 0.18, 0.14, 0.16, 0.12, 0.32);
@@ -7042,17 +7713,18 @@ export class PrimalWorldBuilder {
     this.staticMeshes.push(beachStoneProto);
 
     // Highland metal-node boulder: sculpted dark iron-stone rock + gleaming textured bronze-gold ore veins
-    const metalRockMat = this.createLitMat("primal-metal-node-rock-mat", "#596168", 4, false);
-    metalRockMat.diffuseTexture = stoneTex.albedoTex;
-    metalRockMat.bumpTexture = stoneTex.normalTex;
-    metalRockMat.specularColor = new Color3(0.14, 0.15, 0.17);
-    metalRockMat.specularPower = 22;
+    const metalRockMat = this.createSurfaceMat("primal-metal-node-rock-mat", {
+      hex: "#b3aca4",
+      textures: stoneTex,
+      roughness: 0.8,
+    });
     const metalRockProto = CreateIcoSphere(
       "primal-metal-node-rock-proto",
-      { radius: 1.08, subdivisions: 1, flat: false },
+      { radius: 1.08, subdivisions: 4, flat: false },
       this.scene,
     );
     sculptOrganicRockMesh(metalRockProto, 319, 0.2, 0.16, 0.18, 0.16, 0.28);
+    metalRockProto.position.set(0, 0.62, 0);
     metalRockProto.scaling.set(1.22, 0.92, 1.08);
     metalRockProto.material = metalRockMat;
     metalRockProto.isPickable = false;
@@ -7060,12 +7732,13 @@ export class PrimalWorldBuilder {
     metalRockProto.parent = this.worldRoot;
     this.staticMeshes.push(metalRockProto);
 
-    const metalVeinMat = this.createLitMat("primal-metal-node-vein-mat", "#dec172", 4, false);
-    metalVeinMat.diffuseTexture = metalOreTex.albedoTex;
-    metalVeinMat.bumpTexture = metalOreTex.normalTex;
-    metalVeinMat.specularColor = Color3.FromHexString("#ffebb0");
-    metalVeinMat.specularPower = 54;
-    metalVeinMat.emissiveColor = Color3.FromHexString("#221706");
+    const metalVeinMat = this.createSurfaceMat("primal-metal-node-vein-mat", {
+      hex: "#f0cf86",
+      textures: metalOreTex,
+      roughness: 0.38,
+      metallic: 0.75,
+      specularIntensity: 1,
+    });
     const veinParts: Mesh[] = [];
     const veinOffsets: readonly [number, number, number, number, number, number][] = [
       [0.48, 0.42, 0.36, 0.44, 0.24, 0.34],
@@ -7078,7 +7751,7 @@ export class PrimalWorldBuilder {
       if (!vo) continue;
       const chunk = CreateIcoSphere(
         `primal-metal-vein-part-${String(i)}`,
-        { radius: 1, subdivisions: 1, flat: false },
+        { radius: 1, subdivisions: 2, flat: false },
         this.scene,
       );
       sculptOrganicRockMesh(chunk, 401 + i * 29, 0.22, 0.18, 0.22, 0.18, 0.1);
@@ -7096,6 +7769,7 @@ export class PrimalWorldBuilder {
         this.scene,
       );
     metalVeinProto.name = "primal-metal-node-vein-proto";
+    metalVeinProto.position.set(0, 0.62, 0);
     metalVeinProto.material = metalVeinMat;
     metalVeinProto.isPickable = false;
     metalVeinProto.setEnabled(false);
@@ -7103,38 +7777,14 @@ export class PrimalWorldBuilder {
     this.staticMeshes.push(metalVeinProto);
 
     // Seabed silica-pearl giant clam: fluted pale-teal bivalve shell + luminous emissive pearl core
-    const pearlShellMat = this.createLitMat("primal-silica-pearl-shell-mat", "#7c949c", 4, false);
-    const shellParts: Mesh[] = [];
-    const lowerShell = CreateIcoSphere(
-      "primal-pearl-shell-lower",
-      { radius: 0.56, subdivisions: 1, flat: true },
-      this.scene,
-    );
-    lowerShell.scaling.set(1.22, 0.32, 1.05);
-    lowerShell.position.set(0, 0.16, 0);
-    lowerShell.computeWorldMatrix(true);
-    shellParts.push(lowerShell);
-
-    const upperShell = CreateIcoSphere(
-      "primal-pearl-shell-upper",
-      { radius: 0.54, subdivisions: 1, flat: true },
-      this.scene,
-    );
-    upperShell.scaling.set(1.18, 0.28, 1.0);
-    upperShell.position.set(0, 0.52, -0.22);
-    upperShell.rotation.x = -0.68;
-    upperShell.computeWorldMatrix(true);
-    shellParts.push(upperShell);
-
-    const mergedShell = Mesh.MergeMeshes(shellParts, true, true, undefined, false, false);
-    const pearlShellProto =
-      mergedShell ??
-      CreateIcoSphere(
-        "primal-silica-pearl-shell-proto",
-        { radius: 0.52, subdivisions: 1, flat: true },
-        this.scene,
-      );
-    pearlShellProto.name = "primal-silica-pearl-shell-proto";
+    const pearlShellMat = this.createSurfaceMat("primal-silica-pearl-shell-mat", {
+      hex: "#c4ad98",
+      roughness: 0.55,
+      specularIntensity: 1,
+    });
+    pearlShellMat.backFaceCulling = false;
+    pearlShellMat.twoSidedLighting = true;
+    const pearlShellProto = createClamShellMesh("primal-silica-pearl-shell-proto", this.scene);
     pearlShellProto.material = pearlShellMat;
     pearlShellProto.isPickable = false;
     pearlShellProto.setEnabled(false);
@@ -7159,6 +7809,7 @@ export class PrimalWorldBuilder {
       bushBerryProto,
       beachStoneProto,
       metalRockProto,
+      metalRockMat,
       metalVeinProto,
       pearlShellProto,
       pearlCoreProto,
@@ -7219,6 +7870,7 @@ export class PrimalWorldBuilder {
     beam.computeWorldMatrix(true);
     beam.freezeWorldMatrix();
     this.staticMeshes.push(beam);
+    this.skyBeamMeshes.push(beam);
 
     const beamCore = createCrossedQuadMesh(
       "primal-obelisk-sky-beam-core",
@@ -7236,6 +7888,7 @@ export class PrimalWorldBuilder {
     beamCore.computeWorldMatrix(true);
     beamCore.freezeWorldMatrix();
     this.staticMeshes.push(beamCore);
+    this.skyBeamMeshes.push(beamCore);
 
     // 16 slowly rising glowing cyan plasma motes spiraling up the Obelisk beam (1 ThinInstance draw call)
     const moteTex = createAdditiveRadialGlowTexture(
@@ -7651,12 +8304,14 @@ export class PrimalWorldBuilder {
 
     if (underwater !== this.underwaterVisualActive) {
       this.underwaterVisualActive = underwater;
-      world.underwaterCausticsMesh.setEnabled(underwater);
       world.underwaterBubblesRoot.setEnabled(underwater);
       world.waterMat.backFaceCulling = !underwater;
-      world.waterReflectionFresnel.isEnabled = !underwater;
+      // Unfogged light shafts and the surf ribbon would show through the water from below
+      world.shoreFoamMesh.setEnabled(!underwater);
+      for (const beam of this.skyBeamMeshes) {
+        beam.setEnabled(!underwater);
+      }
       if (underwater) {
-        world.waterMat.emissiveColor.copyFrom(COLOR_UNDERWATER_WATER_EMISSIVE);
         if (this.lastSunEnabled !== false) {
           env.sunDiscMesh.setEnabled(false);
           this.lastSunEnabled = false;
@@ -7674,9 +8329,6 @@ export class PrimalWorldBuilder {
         }
         this.applyFoliageTranslucency(0, "clear");
       } else {
-        world.waterMat.emissiveColor.copyFrom(COLOR_SURFACE_WATER_EMISSIVE);
-        this.lastCausticAnchorX = Number.NaN;
-        this.lastCausticAnchorZ = Number.NaN;
         // Force immediate surface sky/fog/light re-application on surfacing
         this.lastLightingMinute = -1;
       }
@@ -7685,41 +8337,34 @@ export class PrimalWorldBuilder {
     if (underwater) {
       const depthT = clamp01((WATER_Y - snapshot.player.y) / 4.5);
       Color3.LerpToRef(COLOR_UNDERWATER_SHALLOW, COLOR_UNDERWATER_DEEP, depthT, SCRATCH_UW_FOG);
-      this.scene.fogStart = 4;
-      this.scene.fogEnd = 38;
+      this.scene.fogStart = 3;
+      this.scene.fogEnd = 44;
+      this.syncAmbientOcclusionRange(3, 44);
       this.scene.fogColor.copyFrom(SCRATCH_UW_FOG);
       this.scene.clearColor.set(SCRATCH_UW_FOG.r, SCRATCH_UW_FOG.g, SCRATCH_UW_FOG.b, 1);
       env.skyDomeBaseMat.emissiveColor.copyFrom(SCRATCH_UW_FOG);
       env.skyDomeBlendMesh.setEnabled(false);
-      env.horizonBandMat.emissiveColor.copyFrom(SCRATCH_UW_FOG);
-      this.scene.environmentIntensity = 0.42;
+      this.scene.environmentIntensity = UNDERWATER_ENV_INTENSITY;
 
       env.hemiLight.diffuse.copyFrom(COLOR_UNDERWATER_LIGHT);
       env.hemiLight.groundColor.copyFrom(COLOR_UNDERWATER_GND);
-      env.hemiLight.intensity = lerp(0.68, 0.46, depthT);
+      env.hemiLight.intensity = lerp(0.95, 0.7, depthT);
 
       env.sunLight.diffuse.copyFrom(COLOR_UNDERWATER_LIGHT);
       env.sunLight.specular.copyFrom(COLOR_UNDERWATER_LIGHT);
-      env.sunLight.intensity = lerp(0.55, 0.3, depthT);
+      env.sunLight.intensity = lerp(4, 2.9, depthT);
 
-      // Terrain-draped 12x12 seabed caustic lace (re-draped in-place whenever diver swims > 2m)
+      this.terrainSplatPlugin?.setCaustics(
+        elapsedSeconds,
+        lerp(UNDERWATER_CAUSTIC_STRENGTH, UNDERWATER_CAUSTIC_STRENGTH * 0.5, depthT),
+      );
+      env.skyHaze.set(SCRATCH_UW_FOG, 1, 0);
+      world.oceanPlugin.setUnderwater(SCRATCH_UW_FOG, COLOR_UNDERWATER_SURFACE_GLOW);
+      world.oceanPlugin.setFogRange(this.scene.fogStart, this.scene.fogEnd);
+      this.farHaze.set(SCRATCH_UW_FOG, this.scene.fogStart, this.scene.fogEnd);
+
       const sinYaw = Math.sin(snapshot.player.yaw);
       const cosYaw = Math.cos(snapshot.player.yaw);
-      const causticAnchorX = snapshot.player.x + sinYaw * 3.5;
-      const causticAnchorZ = snapshot.player.z + cosYaw * 3.5;
-      const cdx = causticAnchorX - this.lastCausticAnchorX;
-      const cdz = causticAnchorZ - this.lastCausticAnchorZ;
-      if (
-        Number.isNaN(this.lastCausticAnchorX) ||
-        Number.isNaN(this.lastCausticAnchorZ) ||
-        cdx * cdx + cdz * cdz > UNDERWATER_CAUSTIC_REDRAPE_DIST_SQ
-      ) {
-        this.drapeUnderwaterCaustics(causticAnchorX, causticAnchorZ);
-      }
-      world.underwaterCausticsTex.uOffset = (elapsedSeconds * 0.065) % 1;
-      world.underwaterCausticsTex.vOffset =
-        (elapsedSeconds * 0.048 + Math.sin(elapsedSeconds * 0.7) * 0.02) % 1;
-
       // Rising pearlescent breath bubbles forward of camera eye (1.65–4.5m ahead, zero allocations)
       const eyeY = Math.max(
         sampleTerrainHeight(snapshot.player.x, snapshot.player.z) + 0.35,
@@ -7777,13 +8422,11 @@ export class PrimalWorldBuilder {
     if (wetNow !== this.lastTerrainWet) {
       this.lastTerrainWet = wetNow;
       if (wetNow) {
-        world.terrainMat.diffuseColor.copyFrom(COLOR_TERRAIN_WET);
-        world.terrainMat.specularColor.copyFrom(COLOR_TERRAIN_WET_SPEC);
-        world.terrainMat.specularPower = 24;
+        world.terrainMat.albedoColor.copyFrom(COLOR_TERRAIN_WET);
+        world.terrainMat.roughness = TERRAIN_WET_ROUGHNESS;
       } else {
-        world.terrainMat.diffuseColor.copyFrom(COLOR_TERRAIN_DRY);
-        world.terrainMat.specularColor.copyFrom(COLOR_TERRAIN_DRY_SPEC);
-        world.terrainMat.specularPower = 10;
+        world.terrainMat.albedoColor.copyFrom(COLOR_TERRAIN_DRY);
+        world.terrainMat.roughness = TERRAIN_DRY_ROUGHNESS;
       }
     }
 
@@ -7864,6 +8507,7 @@ export class PrimalWorldBuilder {
     this.lastMoonVisible = moonVis;
 
     SCRATCH_SKY_TINT.copyFrom(COLOR_WHITE);
+    let overcast = 0;
 
     if (weather === "rain") {
       const stormMix = 0.58 * (1 - moonVis * 0.45);
@@ -7872,6 +8516,7 @@ export class PrimalWorldBuilder {
       Color3.LerpToRef(SCRATCH_FOG, COLOR_RAIN_HORIZON, stormMix, SCRATCH_FOG);
       Color3.LerpToRef(SCRATCH_SUN_COL, COLOR_RAIN_SUN, 0.5, SCRATCH_SUN_COL);
       Color3.LerpToRef(SCRATCH_SKY_TINT, COLOR_SKY_RAIN_TINT, 0.65, SCRATCH_SKY_TINT);
+      overcast = OVERCAST_RAIN;
       fogStart *= 0.58;
       fogEnd *= 0.68;
       sunIntensity *= 0.54;
@@ -7883,6 +8528,7 @@ export class PrimalWorldBuilder {
       Color3.LerpToRef(SCRATCH_HORIZON, mistTarget, 0.65, SCRATCH_HORIZON);
       Color3.LerpToRef(SCRATCH_FOG, mistTarget, 0.72, SCRATCH_FOG);
       Color3.LerpToRef(SCRATCH_SKY_TINT, skyFogTint, 0.55, SCRATCH_SKY_TINT);
+      overcast = OVERCAST_FOG;
       fogStart = 12;
       fogEnd = 74;
       sunIntensity *= 0.72;
@@ -7936,7 +8582,7 @@ export class PrimalWorldBuilder {
         env.skyDomeBaseMat.emissiveColor.copyFrom(SCRATCH_FLASH_ZENITH);
         env.skyDomeBlendMat.emissiveColor.copyFrom(SCRATCH_FLASH_ZENITH);
       }
-      env.horizonBandMat.emissiveColor.copyFrom(SCRATCH_FLASH_HORIZON);
+      SCRATCH_HAZE.copyFrom(SCRATCH_FLASH_HORIZON);
       hemiIntensity += lightningFlash * 0.52;
       sunIntensity += lightningFlash * 0.7;
     } else {
@@ -7948,35 +8594,44 @@ export class PrimalWorldBuilder {
         env.skyDomeBaseMat.emissiveColor.copyFrom(SCRATCH_ZENITH);
         env.skyDomeBlendMat.emissiveColor.copyFrom(SCRATCH_ZENITH);
       }
-      env.horizonBandMat.emissiveColor.copyFrom(SCRATCH_HORIZON);
+      SCRATCH_HAZE.copyFrom(SCRATCH_FOG);
     }
 
-    this.scene.fogColor.copyFrom(SCRATCH_FOG);
+    // One haze colour everywhere: distant terrain, far ocean and the sky at eye level all dissolve into it
+    this.scene.fogColor.copyFrom(SCRATCH_HAZE);
     this.scene.fogStart = fogStart;
     this.scene.fogEnd = fogEnd;
+    env.skyHaze.set(SCRATCH_HAZE, overcast, SKY_HAZE_ELEVATION);
+    this.syncAmbientOcclusionRange(fogStart, fogEnd);
     this.scene.environmentIntensity = envIntensity;
+    this.refreshFrozenAmbience(envIntensity);
 
-    const cloudNightBlend = clamp01(moonVis);
     SCRATCH_SUN_COL.scaleToRef(SUN_CORONA_HDR_SCALE, env.sunCoronaMat.emissiveColor);
     env.sunCoronaMat.alpha = clamp01(sunVis) * (weather === "fog" ? 0.35 : 0.94);
     this.applyFoliageTranslucency(sunVis, weather);
-    world.waterMat.diffuseColor.copyFrom(SCRATCH_WATER);
     const weatherWaterDim = weather === "rain" ? 0.62 : weather === "fog" ? 0.78 : 1;
-    const twilightMix = clamp01((0.9 - sunVis) / 0.9);
-    Color3.LerpToRef(
-      COLOR_WATER_FRESNEL_LEFT,
-      SCRATCH_HORIZON,
-      twilightMix * 0.5,
-      world.waterReflectionFresnel.leftColor,
+    SCRATCH_WATER.scaleToRef(weatherWaterDim, world.waterMat.diffuseColor);
+    // Glitter only while the sun or moon can reach the water
+    SCRATCH_SUN_COL.scaleToRef(
+      lerp(2.4, 0.5, clamp01(moonVis)) * (weather === "clear" ? 1 : 0.08),
+      SCRATCH_GLITTER,
     );
-    world.waterReflectionFresnel.leftColor.scaleInPlace(
-      lerp(1, 0.34, cloudNightBlend) * weatherWaterDim,
+    Color3.LerpToRef(SCRATCH_ZENITH, SCRATCH_HAZE, overcast, SCRATCH_ZENITH);
+    world.oceanPlugin.setSurface(
+      SCRATCH_HAZE,
+      SCRATCH_ZENITH,
+      SCRATCH_SUN_DIR,
+      SCRATCH_GLITTER,
+      weather === "rain" ? 1.35 : 1,
     );
-    Color3.LerpToRef(COLOR_WATER_SPEC_DAY, SCRATCH_SUN_COL, twilightMix * 0.5, SCRATCH_WATER_SPEC);
-    SCRATCH_WATER_SPEC.scaleToRef(
-      lerp(1, 0.42, cloudNightBlend) * weatherWaterDim,
-      world.waterMat.specularColor,
-    );
+    if (weather === "clear") {
+      // From height the sea must keep its own blue well past the point where land has faded
+      world.oceanPlugin.setFogRange(fogStart * 1.2, CLEAR_FAR_HAZE_END);
+      this.farHaze.set(SCRATCH_HAZE, fogStart, CLEAR_FAR_HAZE_END);
+    } else {
+      world.oceanPlugin.setFogRange(fogStart, fogEnd);
+      this.farHaze.set(SCRATCH_HAZE, fogStart, fogEnd);
+    }
 
     env.hemiLight.diffuse.copyFrom(SCRATCH_HEMI_DIFF);
     env.hemiLight.groundColor.copyFrom(SCRATCH_HEMI_GND);
@@ -8022,6 +8677,17 @@ export class PrimalWorldBuilder {
     if (starsEnabled !== this.lastStarsEnabled) {
       env.starfieldMesh.setEnabled(starsEnabled);
       this.lastStarsEnabled = starsEnabled;
+    }
+  }
+
+  /**
+   * Ambient occlusion is a screen pass that runs after fog, so it must fade out where fog fades in;
+   * otherwise it draws dark outlines of trees that the fog has already hidden. The pass itself fades
+   * linearly from 75% to 100% of `maxZ`.
+   */
+  private syncAmbientOcclusionRange(fogStart: number, fogEnd: number): void {
+    if (this.ssaoPipeline) {
+      this.ssaoPipeline.maxZ = computeAmbientOcclusionRange(fogStart, fogEnd);
     }
   }
 
@@ -8147,8 +8813,6 @@ export class PrimalWorldBuilder {
     this.lastShadowFilterX = Number.NaN;
     this.lastShadowFilterZ = Number.NaN;
     this.lastShadowFilterTime = Number.NEGATIVE_INFINITY;
-    this.lastCausticAnchorX = Number.NaN;
-    this.lastCausticAnchorZ = Number.NaN;
     this.lastPlacementYawInputX = Number.NaN;
     this.lastPlacementYawInputZ = Number.NaN;
     this.lastPlacementYawRaw = Number.NaN;
@@ -8299,6 +8963,7 @@ export class PrimalWorldBuilder {
           const mat = m.material;
           if (mat && !mat.isFrozen && !FOLIAGE_LEAF_MAT_PATTERN.test(mat.name)) {
             mat.freeze();
+            this.frozenPbrMats.add(mat);
           }
         }
         templateInstance.freeze();
@@ -10057,6 +10722,12 @@ export class PrimalWorldBuilder {
 
     this.obeliskInstance?.dispose();
     this.obeliskInstance = null;
+    for (const inst of this.distantObeliskInstances) {
+      inst.dispose();
+    }
+    this.distantObeliskInstances.length = 0;
+    this.disposeDistantObeliskFallbacks();
+    this.skyBeamMeshes.length = 0;
     for (const fb of this.obeliskFallbacks) {
       fb.dispose();
     }
@@ -10151,7 +10822,6 @@ export class PrimalWorldBuilder {
     this.obeliskRingMeshes.length = 0;
 
     if (world) {
-      world.waterMat.reflectionTexture = null;
       world.obeliskRingMat.reflectionTexture = null;
     }
 
@@ -10159,6 +10829,7 @@ export class PrimalWorldBuilder {
       mat.dispose();
     }
     this.materials.length = 0;
+    this.frozenPbrMats.clear();
 
     const env = this.env;
     this.env = null;

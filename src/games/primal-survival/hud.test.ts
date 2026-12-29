@@ -9,9 +9,11 @@ import {
   formatHeadingCardinal,
   formatSpoilCountdown,
   resolveCompassMarkerPositions,
+  resolvePromptHints,
 } from "./hud.ts";
 import {
   getCodexGridColumns,
+  getCodexControlHints,
   getContainerCenterActions,
   hasNearbyStation,
   isRecipeOwned,
@@ -26,6 +28,7 @@ import type {
   DinoSnapshot,
   HotbarSlotSnapshot,
   HudActions,
+  PromptAction,
   StructureSnapshot,
 } from "./types.ts";
 
@@ -568,6 +571,22 @@ function createHarness(): {
     throw new Error("Expected HUD root element to be mounted");
   }
   return { doc, container, root, actions, hud };
+}
+
+function xboxGlyphIds(el: FakeElement | undefined): string[] {
+  return (el?.findAll((c) => c.dataset["xboxGlyph"] !== undefined) ?? []).map(
+    (c) => c.dataset["xboxGlyph"] ?? "",
+  );
+}
+
+function keycaps(el: FakeElement | undefined): string[] {
+  return (el?.findAll((c) => c.classList.contains("primal-keycap")) ?? []).map(
+    (c) => c.textContent,
+  );
+}
+
+function byData(root: FakeElement, key: string, value: string): FakeElement | undefined {
+  return root.findAll((el) => el.dataset[key] === value)[0];
 }
 
 describe("PrimalHud pure helpers & modular utilities", () => {
@@ -1807,7 +1826,7 @@ describe("PrimalHud Pause, Death, Ascension, Zero Steady-State DOM Churn & Wired
     expect(selectedLaterCard?.classList.contains("selected")).toBe(true);
     expect(selectedLaterCard?.scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
 
-    // 4. TRIBE DINOS tab shows Xbox LT / Y & KBM Open Inventory hints
+    // 4. TRIBE DINOS footer shows Xbox LT / Y & KBM Open Inventory hints
     const tamedDodo = createMockDino({
       id: "dodo-tame-1",
       species: "dodo",
@@ -1816,7 +1835,7 @@ describe("PrimalHud Pause, Death, Ascension, Zero Steady-State DOM Churn & Wired
       aiState: "follow",
     });
     hud.update({ ...stoneCraftSnap, codexTab: "dinos", dinos: [tamedDodo] }, "xbox");
-    const xboxDinosHint = root.findAll((el) => el.dataset["codexField"] === "dinos-hint")[0];
+    const xboxDinosHint = root.findAll((el) => el.dataset["codexField"] === "footer")[0];
     expect(xboxDinosHint?.textContent).toContain("Open Inventory");
     const xboxGlyphs = xboxDinosHint
       ?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)
@@ -1825,7 +1844,7 @@ describe("PrimalHud Pause, Death, Ascension, Zero Steady-State DOM Churn & Wired
     expect(xboxGlyphs).toContain("Y");
 
     hud.update({ ...stoneCraftSnap, codexTab: "dinos", dinos: [tamedDodo] }, "keyboard-mouse");
-    const kbmDinosHint = root.findAll((el) => el.dataset["codexField"] === "dinos-hint")[0];
+    const kbmDinosHint = root.findAll((el) => el.dataset["codexField"] === "footer")[0];
     expect(kbmDinosHint?.textContent).toContain("Open Inventory");
     expect(
       kbmDinosHint?.findAll((el) => el.classList.contains("primal-keycap")).length,
@@ -2001,31 +2020,35 @@ describe("PrimalHud Round 3 Parity: Distinct Mount Prompts, 3-Column Container F
     expect(smeltBtnFocused?.classList.contains("selected")).toBe(true);
     expect(smeltBtnFocused?.dataset["focused"]).toBe("true");
 
-    // Repair button shows [RT] glyph on Xbox; Drop Heavy button shows [X] glyph & danger class when overweight
+    // X gives or takes items on the container tab, so Drop Heavy only shows there for the mouse
+    expect(root.findAll((el) => el.dataset["codexAction"] === "drop-heavy")).toHaveLength(0);
+    hud.update(forgeSnap, "keyboard-mouse");
+    const clickDropBtn = root.findAll((el) => el.dataset["codexAction"] === "drop-heavy")[0];
+    expect(keycaps(clickDropBtn)).toEqual(["Click"]);
+
+    // Craft tab: Repair shows [RT], Drop Heavy shows [X] & danger class when overweight
+    const craftSnap: PrimalSnapshot = { ...forgeSnap, codexTab: "craft" };
+    hud.update(craftSnap, "xbox");
     const repairBtn = root.findAll((el) => el.dataset["codexAction"] === "repair-tool")[0];
-    expect(repairBtn?.findAll((el) => el.dataset["xboxGlyph"] === "RT")).toHaveLength(1);
+    expect(xboxGlyphIds(repairBtn)).toEqual(["RT"]);
     const dropBtn = root.findAll((el) => el.dataset["codexAction"] === "drop-heavy")[0];
     expect(dropBtn?.classList.contains("danger")).toBe(true);
-    expect(dropBtn?.findAll((el) => el.dataset["xboxGlyph"] === "X")).toHaveLength(1);
+    expect(xboxGlyphIds(dropBtn)).toEqual(["X"]);
     expect(dropBtn?.dataset["dropResource"]).not.toBe("artifact");
     dropBtn?.dispatch("click");
     expect(actions.onDropResource).toHaveBeenCalledTimes(1);
 
-    // KBM Repair & Drop Heavy hints (encumbered -> warn)
+    // KBM Drop Heavy hint (encumbered -> warn)
     hud.update(
       {
-        ...forgeSnap,
-        player: { ...forgeSnap.player, isEncumbered: true, isOverweight: false },
+        ...craftSnap,
+        player: { ...craftSnap.player, isEncumbered: true, isOverweight: false },
       },
       "keyboard-mouse",
     );
     const kbmDropBtn = root.findAll((el) => el.dataset["codexAction"] === "drop-heavy")[0];
     expect(kbmDropBtn?.classList.contains("warn")).toBe(true);
-    expect(
-      kbmDropBtn
-        ?.findAll((el) => el.classList.contains("primal-keycap"))
-        .map((el) => el.textContent),
-    ).toEqual(["R"]);
+    expect(keycaps(kbmDropBtn)).toEqual(["R"]);
 
     // Tamed Trike Container -> 4 dino stat actions with exact per-species formatDinoStatGainLabel() values!
     const tamedTrike = createMockDino({
@@ -2454,16 +2477,16 @@ describe("PrimalHud Round 3 Parity: Distinct Mount Prompts, 3-Column Container F
 
     // 1. Tribe Dinos tab: Xbox & KBM hints preserve LT/Y Open Inventory and append Release
     hud.update(dinosSnap, "xbox");
-    const xboxHint = root.findAll((el) => el.dataset["codexField"] === "dinos-hint")[0];
+    const xboxHint = root.findAll((el) => el.dataset["codexField"] === "footer")[0];
     expect(xboxHint?.textContent).toContain("Open Inventory");
     expect(xboxHint?.textContent).toContain("Release");
     const xboxGlyphs = xboxHint
       ?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)
       .map((el) => el.dataset["xboxGlyph"]);
-    expect(xboxGlyphs).toEqual(["A", "X", "LT", "Y", "RT"]);
+    expect(xboxGlyphs).toEqual(["DPAD", "A", "X", "LT", "Y", "RT", "LB", "RB", "B"]);
 
     hud.update(dinosSnap, "keyboard-mouse");
-    const kbmHint = root.findAll((el) => el.dataset["codexField"] === "dinos-hint")[0];
+    const kbmHint = root.findAll((el) => el.dataset["codexField"] === "footer")[0];
     expect(kbmHint?.textContent).toContain("Open Inventory");
     expect(kbmHint?.textContent).toContain("Release");
 
@@ -2527,6 +2550,416 @@ describe("PrimalHud Round 3 Parity: Distinct Mount Prompts, 3-Column Container F
     hud.update({ ...containerSnap, activeOverlay: "none" }, "xbox");
     expect(hud.getArmedUnclaimDinoId()).toBeNull();
 
+    hud.dispose();
+  });
+});
+
+describe("PrimalHud couch readability & truthful controls", () => {
+  function promptSnapshot(
+    prompt: Partial<PrimalSnapshot["prompt"]>,
+    overrides: Partial<PrimalSnapshot> = {},
+  ): PrimalSnapshot {
+    const base = createMockSnapshot(overrides);
+    return { ...base, prompt: { ...base.prompt, targetId: "s1", ...prompt } };
+  }
+
+  function forgeWithItems(): ActiveContainerSnapshot {
+    return {
+      id: "forge-1",
+      kind: "structure",
+      title: "Refining Forge",
+      subtitle: "Unlit",
+      structureKind: "refining-forge",
+      dinoId: null,
+      lit: false,
+      canToggleLit: true,
+      fuelSeconds: 0,
+      maxFuelSeconds: 360,
+      processProgress: 0,
+      weight: 4,
+      maxWeight: 300,
+      inventory: { wood: 4 },
+    };
+  }
+
+  it("keeps every HUD font at 12 px or larger", () => {
+    const sizes = [...HUD_STYLES.matchAll(/font-size:\s*([\d.]+)px/g)].map((m) => Number(m[1]));
+    expect(sizes.length).toBeGreaterThan(40);
+    expect(Math.min(...sizes)).toBeGreaterThanOrEqual(12);
+    const fontShorthand = [...HUD_STYLES.matchAll(/font:[^;]*?([\d.]+)px/g)].map((m) =>
+      Number(m[1]),
+    );
+    expect(Math.min(12, ...fontShorthand)).toBe(12);
+  });
+
+  it("relabels the erase buttons while armed and restores them on null", () => {
+    const { root, hud } = createHarness();
+    hud.update(createMockSnapshot({ mode: "title", hasSavedRun: true }), "xbox", 0);
+    const armed = (): FakeElement[] => root.findAll((el) => el.classList.contains("confirm-armed"));
+    const labels = root.findAll((el) => el.tagName === "BUTTON").map((el) => el.textContent);
+    const titleHints = root.findAll((el) => el.classList.contains("primal-title-hints"))[0];
+    expect(titleHints?.textContent).toContain("Return to Launcher");
+
+    hud.setConfirmArmed("new-run");
+    expect(armed().length).toBeGreaterThan(0);
+    for (const btn of armed()) expect(btn.textContent).toBe("Erase save & start new?");
+    // B only disarms while the button is armed
+    expect(titleHints?.textContent).not.toContain("Return to Launcher");
+    expect(titleHints?.textContent).toContain("Keep Save");
+
+    hud.setConfirmArmed("restart");
+    expect(armed().map((el) => el.textContent)).toEqual(["Erase save & restart?"]);
+
+    hud.setConfirmArmed(null);
+    expect(armed()).toHaveLength(0);
+    expect(root.findAll((el) => el.tagName === "BUTTON").map((el) => el.textContent)).toEqual(
+      labels,
+    );
+    expect(titleHints?.textContent).toContain("Return to Launcher");
+    hud.dispose();
+  });
+
+  it("scrolls the focused container row into view and keeps the scroll position after a transfer", () => {
+    const { root, hud } = createHarness();
+    const snap = createMockSnapshot({
+      activeOverlay: "codex",
+      codexTab: "container",
+      activeContainer: forgeWithItems(),
+    });
+    const scroller = (): FakeElement | undefined =>
+      byData(root, "containerColumn", "player")?.findAll((el) =>
+        el.classList.contains("primal-transfer-list"),
+      )[0];
+    const focusedRow = (): FakeElement | undefined =>
+      root.findAll(
+        (el) => el.dataset["transferRow"] !== undefined && el.classList.contains("selected"),
+      )[0];
+
+    for (const mode of ["xbox", "keyboard-mouse"] as const) {
+      hud.setContainerFocus("player", 0);
+      hud.update(snap, mode);
+      hud.setContainerFocus("player", 14);
+      hud.update(snap, mode);
+      const before = focusedRow();
+      expect(before?.scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+
+      const list = scroller();
+      if (!list) throw new Error("Expected the player transfer list");
+      list.scrollTop = 110;
+      const wood = mode === "xbox" ? 7 : 6;
+      hud.update({ ...snap, resources: { ...snap.resources, wood } }, mode);
+      expect(scroller()).not.toBe(list);
+      expect(scroller()?.scrollTop).toBe(110);
+      expect(focusedRow()?.dataset["transferRow"]).toBe(before?.dataset["transferRow"]);
+      expect(focusedRow()?.scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+    }
+
+    // Storage and centre columns follow the focus too
+    hud.setContainerFocus("container", 0);
+    hud.update(snap, "xbox");
+    expect(focusedRow()?.dataset["transferRow"]).toBe("container:wood");
+    expect(focusedRow()?.scrollIntoView).toHaveBeenCalled();
+    hud.setContainerFocus("center", 1);
+    hud.update(snap, "xbox");
+    expect(byData(root, "containerCraft", "smelt-ingot")?.scrollIntoView).toHaveBeenCalled();
+
+    // A mouse-wheel scroll is respected until the selection moves again
+    hud.setContainerFocus("player", 1);
+    hud.update(snap, "keyboard-mouse");
+    byData(root, "codexField", "body")?.dispatch("wheel");
+    hud.update({ ...snap, resources: { ...snap.resources, wood: 3 } }, "keyboard-mouse");
+    expect(focusedRow()?.scrollIntoView).not.toHaveBeenCalled();
+    hud.setContainerFocus("player", 2);
+    hud.update(snap, "keyboard-mouse");
+    expect(focusedRow()?.scrollIntoView).toHaveBeenCalled();
+    hud.dispose();
+  });
+
+  it("states what each button does on every Codex tab", () => {
+    const base = createMockSnapshot({ activeOverlay: "codex", activeContainer: forgeWithItems() });
+    const tame = createMockDino({ id: "t1", tamed: true, aiState: "follow" });
+    const labels = (
+      snap: PrimalSnapshot,
+      column: "player" | "center" | "container" = "player",
+      index = 0,
+      armed: string | null = null,
+    ): Record<string, string> => {
+      const out: Record<string, string> = {};
+      for (const hint of getCodexControlHints(snap, { column, index }, armed)) {
+        const token = hint.xbox.find((t) => typeof t !== "string");
+        if (token && typeof token !== "string") out[token.glyph] = hint.label;
+      }
+      return out;
+    };
+    const fresh = { ...base, hotbar: base.hotbar.map((s) => ({ ...s, durability: null })) };
+
+    expect(labels({ ...fresh, codexTab: "craft" })).toEqual({
+      DPAD: "Select",
+      A: "Craft",
+      X: "Drop Heavy",
+      LB: "Tabs",
+      B: "Close",
+    });
+    expect(labels({ ...fresh, codexTab: "blueprints" })["A"]).toBe("Learn");
+    const island = labels({ ...fresh, codexTab: "island" });
+    expect(island["A"]).toBeUndefined();
+    expect(island["X"]).toBe("Drop Heavy");
+
+    const dinos: PrimalSnapshot = { ...fresh, codexTab: "dinos", dinos: [tame] };
+    expect(labels(dinos)).toMatchObject({
+      A: "Order Stay",
+      X: "Next Stance",
+      LT: "Open Inventory",
+      RT: "Release Dino",
+    });
+    expect(labels(dinos, "player", 0, "t1")["RT"]).toBe("Confirm Release");
+    expect(getCodexControlHints(dinos, { column: "player", index: 0 })).toContainEqual(
+      expect.objectContaining({ label: "Release Dino", tone: "danger" }),
+    );
+    expect(labels({ ...dinos, dinos: [] })["RT"]).toBeUndefined();
+
+    const box: PrimalSnapshot = { ...fresh, codexTab: "container" };
+    expect(labels(box, "player")).toMatchObject({ A: "Give 1", X: "Give 5", Y: "Drop 5" });
+    expect(labels(box, "container")).toMatchObject({ A: "Take 1", X: "Take 5", Y: "Light Fire" });
+    expect(labels(box, "center", 0)["A"]).toBe("Light Fire");
+    expect(labels(box, "center", 1)["A"]).toBe("Craft");
+  });
+
+  it("offers stat upgrades only where the buttons really spend them", () => {
+    const { root, hud } = createHarness();
+    const base = createMockSnapshot({ activeOverlay: "codex" });
+    const snap: PrimalSnapshot = {
+      ...base,
+      dinos: [createMockDino({ id: "t1", tamed: true, aiState: "follow" })],
+      player: { ...base.player, statPoints: 2 },
+    };
+    const hint = (): FakeElement | undefined => byData(root, "codexField", "stat-hint");
+    const plus = (): FakeElement | undefined => byData(root, "codexStat", "health");
+
+    hud.update({ ...snap, codexTab: "craft" }, "xbox");
+    expect(xboxGlyphIds(hint())).toEqual(["Y", "LT"]);
+    expect(plus()?.disabled).toBe(false);
+
+    hud.update({ ...snap, codexTab: "dinos" }, "xbox");
+    expect(xboxGlyphIds(hint())).toEqual([]);
+    expect(hint()?.textContent).toBe("Spend them on the Craft tab");
+    expect(plus()?.disabled).toBe(true);
+
+    hud.update({ ...snap, codexTab: "dinos" }, "keyboard-mouse");
+    expect(keycaps(hint())).toEqual(["Click"]);
+    expect(plus()?.disabled).toBe(false);
+    hud.dispose();
+  });
+
+  it("renders one control per prompt action and device, and falls back to the classic labels", () => {
+    const { root, hud } = createHarness();
+    const actions: readonly PromptAction[] = [
+      "place",
+      "rotate",
+      "cycle-tier",
+      "cancel",
+      "interact",
+      "mount-or-sedative",
+      "demolish-hold",
+    ];
+    const snap = promptSnapshot({
+      kind: "placement",
+      title: "Place",
+      hints: actions.map((action) => ({ action, label: action })),
+    });
+    const pairs = (): FakeElement[] =>
+      root.findAll((el) => el.dataset["promptAction"] !== undefined);
+
+    hud.update(snap, "xbox");
+    expect(pairs().map((el) => el.dataset["promptAction"])).toEqual(actions);
+    expect(pairs().map(xboxGlyphIds)).toEqual([
+      ["RT"],
+      ["RB"],
+      ["DPAD"],
+      ["B"],
+      ["X"],
+      ["Y"],
+      ["Y"],
+    ]);
+    expect(pairs().flatMap(keycaps)).toEqual([]);
+
+    hud.update(snap, "keyboard-mouse");
+    expect(pairs().map(keycaps)).toEqual([["LMB"], ["R"], ["1"], ["B"], ["R"], ["Q"], ["Hold Q"]]);
+    expect(pairs().flatMap(xboxGlyphIds)).toEqual([]);
+
+    const fallback = (kind: PrimalSnapshot["prompt"]["kind"], secondaryLabel: string | null) =>
+      resolvePromptHints({
+        ...snap.prompt,
+        kind,
+        hints: [],
+        primaryLabel: "P",
+        secondaryLabel,
+      }).map((h) => h.action);
+    expect(fallback("placement", "Cancel")).toEqual(["place", "cancel"]);
+    expect(fallback("mount-dino", "Open")).toEqual(["mount-or-sedative", "interact"]);
+    expect(fallback("tame-dino", "Feed Sedative")).toEqual(["interact", "mount-or-sedative"]);
+    expect(fallback("campfire", "Demolish (Refund)")).toEqual(["interact", "demolish-hold"]);
+    expect(fallback("demolish-structure", null)).toEqual(["demolish-hold"]);
+    hud.dispose();
+  });
+
+  it("fills the Hold demolish hint from holdProgress without rebuilding the prompt", () => {
+    const { doc, root, hud } = createHarness();
+    const prompt: Partial<PrimalSnapshot["prompt"]> = {
+      kind: "demolish-structure",
+      title: "Thatch Hut",
+      primaryLabel: "Demolish",
+      hints: [{ action: "demolish-hold", label: "Demolish" }],
+    };
+    hud.update(promptSnapshot(prompt), "xbox");
+    const pair = byData(root, "promptAction", "demolish-hold");
+    expect(pair?.textContent).toContain("Hold");
+    const fill = byData(root, "promptField", "hold-fill");
+    const created = doc.createElementCount;
+
+    hud.update(promptSnapshot({ ...prompt, holdProgress: 0.5 }), "xbox");
+    expect(fill?.style["transform"]).toBe("scaleX(0.5)");
+    hud.update(promptSnapshot({ ...prompt, holdProgress: 1 }), "xbox");
+    expect(fill?.style["transform"]).toBe("scaleX(1)");
+    hud.update(promptSnapshot(prompt), "xbox");
+    expect(fill?.style["transform"]).toBe("scaleX(0)");
+    expect(byData(root, "promptField", "hold-fill")).toBe(fill);
+    expect(doc.createElementCount).toBe(created);
+    hud.dispose();
+  });
+
+  it("matches the hint strip to walking, swimming, riding, flying and placing", () => {
+    const { root, hud } = createHarness();
+    const base = createMockSnapshot();
+    const ride = (
+      dino: Partial<DinoSnapshot>,
+      player: Partial<PrimalSnapshot["player"]> = {},
+    ): PrimalSnapshot => ({
+      ...base,
+      dinos: [createMockDino({ id: "m1", tamed: true, aiState: "mounted", ...dino })],
+      player: { ...base.player, mountedDinoId: "m1", ...player },
+    });
+    const onFoot = (player: Partial<PrimalSnapshot["player"]>): PrimalSnapshot => ({
+      ...base,
+      player: { ...base.player, ...player },
+    });
+    const cases: readonly (readonly [string, PrimalSnapshot, readonly string[], string])[] = [
+      ["foot", base, ["RB", "B", "DPAD", "LB", "DPAD", "MENU"], "Slot"],
+      [
+        "swimming",
+        onFoot({ inWater: true, underwater: true }),
+        ["A", "B", "RB", "DPAD", "DPAD", "MENU"],
+        "Dive",
+      ],
+      ["mounted", ride({}), ["RT", "A", "Y", "B", "DPAD", "MENU"], "Dismount"],
+      [
+        "mounted-deep",
+        ride({}, { inWater: true, underwater: true }),
+        ["RT", "A", "Y", "DPAD", "DPAD", "MENU"],
+        "Dismount",
+      ],
+      [
+        "perched",
+        ride({ species: "pteranodon" }),
+        ["RT", "A", "Y", "B", "DPAD", "MENU"],
+        "Take Off",
+      ],
+      [
+        "flying",
+        ride({ species: "pteranodon", flying: true }),
+        ["A", "B", "RT", "Y", "DPAD", "MENU"],
+        "Descend",
+      ],
+      ["placing", onFoot({ placementKind: "campfire" }), ["RT", "RB", "B"], "Cancel Build"],
+      [
+        "placing-modular",
+        onFoot({ placementKind: "foundation" }),
+        ["RT", "RB", "DPAD", "B"],
+        "Material",
+      ],
+    ];
+    for (const [state, snap, glyphs, label] of cases) {
+      hud.update(snap, "xbox");
+      const strip = byData(root, "hintState", state);
+      expect(strip, state).toBeDefined();
+      expect(xboxGlyphIds(strip), state).toEqual(glyphs);
+      expect(strip?.textContent, state).toContain(label);
+      expect(keycaps(strip), state).toEqual([]);
+      hud.update(snap, "keyboard-mouse");
+      expect(xboxGlyphIds(byData(root, "hintState", state)), state).toEqual([]);
+      expect(keycaps(byData(root, "hintState", state)).length, state).toBeGreaterThan(0);
+    }
+    hud.dispose();
+  });
+
+  it("marks compass targets beyond the edge with an arrow and a faded class", () => {
+    const { root, hud } = createHarness();
+    const base = createMockSnapshot();
+    const face = (yaw: number): FakeElement[] => {
+      hud.update({ ...base, player: { ...base.player, yaw } }, "xbox");
+      return root.findAll((el) => el.dataset["compassSide"] !== undefined);
+    };
+    const seen = new Set<string>();
+    for (let i = 0; i < 8; i += 1) {
+      for (const marker of face((i * Math.PI) / 4)) {
+        const side = marker.dataset["compassSide"] ?? "";
+        seen.add(side);
+        expect(marker.classList.contains("off-edge")).toBe(side !== "on");
+        expect(marker.textContent.startsWith("◀")).toBe(side === "left");
+        expect(marker.textContent.endsWith("▶")).toBe(side === "right");
+      }
+    }
+    expect([...seen].sort()).toEqual(["left", "on", "right"]);
+    hud.dispose();
+  });
+
+  it("hides the journal banner and prompt beneath the wheel, and counts the XP boost down", () => {
+    const { root, hud } = createHarness();
+    const base = createMockSnapshot();
+    const withBoost = (xpBoostTimer: number): PrimalSnapshot => ({
+      ...base,
+      activeJournalBanner: {
+        id: "note-clara-beach",
+        title: "Clara's Beach Journal",
+        author: "Dr. Clara Vance",
+        excerpt: "I woke beneath a glowing wrist codex.",
+        remaining: 6,
+      },
+      player: { ...base.player, xpBoostTimer },
+    });
+    const boost = (): string | undefined => byData(root, "hudField", "journal-boost")?.textContent;
+    hud.update(withBoost(180), "xbox");
+    expect(boost()).toBe("2× XP BOOST · 3:00");
+    hud.update(withBoost(64.2), "xbox");
+    expect(boost()).toBe("2× XP BOOST · 1:05");
+    hud.update(withBoost(0), "xbox");
+    expect(boost()).toBe("XP BOOST OVER");
+
+    const playing = root.findAll((el) => el.classList.contains("primal-playing-hud"))[0];
+    expect(playing?.classList.contains("wheel-open")).toBe(false);
+    hud.update({ ...withBoost(60), activeOverlay: "whistle-wheel" }, "xbox");
+    expect(playing?.classList.contains("wheel-open")).toBe(true);
+    for (const cls of ["primal-journal-banner", "primal-prompt-pill"]) {
+      expect(HUD_STYLES).toMatch(new RegExp(`\\.wheel-open \\.${cls}`));
+    }
+    hud.update(withBoost(60), "xbox");
+    expect(playing?.classList.contains("wheel-open")).toBe(false);
+    hud.dispose();
+  });
+
+  it("lists hold-to-demolish in the pause guide for both devices", () => {
+    const { root, hud } = createHarness();
+    const snap = createMockSnapshot({ mode: "paused" });
+    const row = (): FakeElement | undefined =>
+      root.findAll(
+        (el) =>
+          el.classList.contains("primal-ctrl-row") && el.textContent.includes("Demolish Structure"),
+      )[0];
+    hud.update(snap, "xbox");
+    expect(row()?.textContent).toContain("Hold");
+    expect(xboxGlyphIds(row())).toEqual(["Y"]);
+    hud.update(snap, "keyboard-mouse");
+    expect(keycaps(row())).toEqual(["Hold Q"]);
     hud.dispose();
   });
 });

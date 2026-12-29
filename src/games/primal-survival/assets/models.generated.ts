@@ -35,6 +35,10 @@
 // @source-hash tranq-bow:0dfa8487593915b4
 // @source-hash torch-item:10d11240077ddf73
 // @source-hash bola-item:4467b987275fe5a2
+// @source-hash cooked-meat:78bc8c45db83b100
+// @source-hash berry-handful:a102f4dc6016c0f2
+// @source-hash metal-pike:25548e163f6d8567
+// @source-hash crossbow:c6b513f4161d0321
 // @source-hash survivor-hands:2ff38df8386cb279
 // @source-hash survivor:edb7dcb9e1b21e36
 
@@ -74,6 +78,10 @@ import slingshotModelUrl from "./slingshot.glb";
 import tranqBowModelUrl from "./tranq-bow.glb";
 import torchItemModelUrl from "./torch-item.glb";
 import bolaItemModelUrl from "./bola-item.glb";
+import cookedMeatModelUrl from "./cooked-meat.glb";
+import berryHandfulModelUrl from "./berry-handful.glb";
+import metalPikeModelUrl from "./metal-pike.glb";
+import crossbowModelUrl from "./crossbow.glb";
 import survivorHandsModelUrl from "./survivor-hands.glb";
 import survivorModelUrl from "./survivor.glb";
 
@@ -598,6 +606,66 @@ export const BOLA_ITEM_MODEL: CompiledModelAsset = {
     depth: 0.212,
   },
   triangles: 2032,
+  materials: 4,
+  animations: [],
+};
+
+export const COOKED_MEAT_MODEL: CompiledModelAsset = {
+  id: "cooked-meat",
+  url: cookedMeatModelUrl,
+  kind: "prop",
+  pivot: "preserve",
+  bounds: {
+    width: 0.121,
+    height: 0.4,
+    depth: 0.149,
+  },
+  triangles: 3456,
+  materials: 2,
+  animations: [],
+};
+
+export const BERRY_HANDFUL_MODEL: CompiledModelAsset = {
+  id: "berry-handful",
+  url: berryHandfulModelUrl,
+  kind: "prop",
+  pivot: "preserve",
+  bounds: {
+    width: 0.154,
+    height: 0.2,
+    depth: 0.156,
+  },
+  triangles: 8192,
+  materials: 3,
+  animations: [],
+};
+
+export const METAL_PIKE_MODEL: CompiledModelAsset = {
+  id: "metal-pike",
+  url: metalPikeModelUrl,
+  kind: "prop",
+  pivot: "preserve",
+  bounds: {
+    width: 0.189,
+    height: 0.051,
+    depth: 1.75,
+  },
+  triangles: 1612,
+  materials: 4,
+  animations: [],
+};
+
+export const CROSSBOW_MODEL: CompiledModelAsset = {
+  id: "crossbow",
+  url: crossbowModelUrl,
+  kind: "prop",
+  pivot: "preserve",
+  bounds: {
+    width: 0.558,
+    height: 0.205,
+    depth: 0.74,
+  },
+  triangles: 3216,
   materials: 4,
   animations: [],
 };

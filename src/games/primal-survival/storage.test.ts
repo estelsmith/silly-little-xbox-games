@@ -5,7 +5,10 @@ import {
   DINO_SPECIES_SPECS,
   HOTBAR_SLOT_COUNT,
   ISLAND_BOUNDARY_RADIUS,
+  MAX_STRUCTURES,
+  MAX_TAMED_DINOS,
   MAX_WATERSKIN_CHARGES,
+  NODE_RESPAWN_SECONDS,
   SAVE_STORAGE_KEY,
 } from "./constants.ts";
 import { PrimalSimulation } from "./simulation.ts";
@@ -16,7 +19,12 @@ import {
   saveRun,
   type PrimalSaveData,
 } from "./storage.ts";
-import { PLAYER_COOKED_MEAT_SPOIL_SECONDS } from "./survivalSystems.ts";
+import {
+  PLAYER_BERRY_SPOIL_SECONDS,
+  PLAYER_COOKED_MEAT_SPOIL_SECONDS,
+  PLAYER_RAW_MEAT_SPOIL_SECONDS,
+} from "./survivalSystems.ts";
+import { generateInitialResourceNodes } from "./worldData.ts";
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -907,5 +915,205 @@ describe("primal-survival storage", () => {
         expect(Math.hypot(b.x - a.x, b.z - a.z)).toBeGreaterThanOrEqual(minDist);
       }
     }
+  });
+});
+
+/** Writes a hand-edited copy of the sample save, bypassing `saveRun`'s types. */
+function storeRawSave(store: StorageLike, overrides: Readonly<Record<string, unknown>>): void {
+  store.setItem(SAVE_STORAGE_KEY, JSON.stringify({ ...makeSampleSave(), ...overrides }));
+}
+
+describe("primal-survival storage limits, recovery, and new fields", () => {
+  it("keeps every piece of a base at the structure limit and every tame at the tame limit", () => {
+    const store = createMemoryStorage();
+    const kinds = ["foundation", "wall", "doorframe", "roof"] as const;
+    const structures = Array.from({ length: MAX_STRUCTURES }, (_, i) => ({
+      id: `struct-${String(i + 1)}`,
+      kind: kinds[i % kinds.length] ?? "wall",
+      tier: "stone" as const,
+      x: (i % 16) * 3.2 - 24,
+      y: 2,
+      z: Math.floor(i / 16) * 3.2 - 24,
+      yaw: 0,
+      lit: false,
+      doorOpen: i % 8 === 2,
+      fuelSeconds: 0,
+      inventory: {},
+    }));
+    const tame = makeSampleSave().tamedDinos[0];
+    if (!tame) {
+      throw new Error("Sample save needs a tame");
+    }
+    const tamedDinos = Array.from({ length: MAX_TAMED_DINOS }, (_, i) => ({
+      ...tame,
+      id: `tame-${String(i + 1)}`,
+    }));
+    expect(MAX_STRUCTURES).toBe(240);
+    expect(saveRun({ ...makeSampleSave(), structures, tamedDinos }, store)).toBe(true);
+
+    const loaded = loadSavedRun(store);
+    expect(loaded?.structures).toEqual(structures);
+    expect(loaded?.tamedDinos).toEqual(tamedDinos);
+  });
+
+  it("loads an old-format save without inventing any new field", () => {
+    const store = createMemoryStorage();
+    const legacy = makeSampleSave();
+    expect(saveRun(legacy, store)).toBe(true);
+    const loaded = loadSavedRun(store);
+    expect(loaded).toEqual(legacy);
+    for (const key of ["artifactCaveRespawn", "rexArtifactGranted", "depletedNodes"]) {
+      expect(loaded).not.toHaveProperty(key);
+    }
+    for (const key of ["rawMeatSpoilTimer", "cookedMeatSpoilTimer", "berrySpoilTimer"]) {
+      expect(loaded?.player).not.toHaveProperty(key);
+    }
+    expect(loaded?.tamedDinos[0]).not.toHaveProperty("wildLevel");
+  });
+
+  it("recovers corrupted counts to safe integers and loses nothing else", () => {
+    const store = createMemoryStorage();
+    const sample = makeSampleSave();
+    const [box, ...otherStructures] = sample.structures;
+    storeRawSave(store, {
+      // JSON.stringify writes NaN as null, which is what the spoilage bug left behind
+      resources: {
+        ...sample.resources,
+        sweetberry: Number.NaN,
+        rawMeat: null,
+        cookedMeat: -3,
+        drowsyberry: 2.9,
+        fiber: "20",
+      },
+      structures: [
+        { ...box, inventory: { wood: 4, rawMeat: null, cookedMeat: -1, charcoal: 2.5 } },
+        ...otherStructures,
+      ],
+      deathBeacon: {
+        x: 1,
+        y: 2,
+        z: -50,
+        remainingSeconds: 60,
+        dropped: { artifact: 2, sweetberry: null, hide: -7, wood: 1.5 },
+      },
+    });
+
+    const loaded = loadSavedRun(store);
+    expect(loaded?.resources).toEqual({
+      ...sample.resources,
+      sweetberry: 0,
+      rawMeat: 0,
+      cookedMeat: 0,
+      drowsyberry: 2,
+      fiber: 0,
+    });
+    expect(loaded?.structures).toEqual([
+      { ...box, inventory: { wood: 4, charcoal: 2 } },
+      ...otherStructures,
+    ]);
+    expect(loaded?.deathBeacon?.dropped).toMatchObject({
+      artifact: 2,
+      sweetberry: 0,
+      hide: 0,
+      wood: 1,
+    });
+    expect(loaded?.player).toEqual(sample.player);
+    expect(loaded?.tamedDinos).toEqual(sample.tamedDinos);
+    expect(loaded?.unlockedBlueprints).toEqual(sample.unlockedBlueprints);
+  });
+
+  it("round-trips the new fields unchanged", () => {
+    const store = createMemoryStorage();
+    const sample = makeSampleSave();
+    const save: PrimalSaveData = {
+      ...sample,
+      player: {
+        ...sample.player,
+        rawMeatSpoilTimer: 41.5,
+        cookedMeatSpoilTimer: 300,
+        berrySpoilTimer: 120.2,
+      },
+      tamedDinos: sample.tamedDinos.map((dino) => ({ ...dino, wildLevel: 16 })),
+      artifactCaveRespawn: 187.5,
+      rexArtifactGranted: true,
+      depletedNodes: generateInitialResourceNodes().map((node, i) => ({
+        id: node.id,
+        respawnRemaining: 1 + (i % 70),
+      })),
+    };
+    expect(saveRun(save, store)).toBe(true);
+    expect(loadSavedRun(store)).toEqual(save);
+
+    const ready: PrimalSaveData = {
+      ...sample,
+      artifactCaveRespawn: 0,
+      rexArtifactGranted: false,
+      depletedNodes: [],
+    };
+    expect(saveRun(ready, store)).toBe(true);
+    expect(loadSavedRun(store)).toEqual(ready);
+  });
+
+  it("clamps or drops malformed new fields", () => {
+    const store = createMemoryStorage();
+    const sample = makeSampleSave();
+    const tame = sample.tamedDinos[0];
+    storeRawSave(store, {
+      player: { ...sample.player, rawMeatSpoilTimer: 9999, berrySpoilTimer: -5 },
+      tamedDinos: [
+        { ...tame, id: "over", level: 24, wildLevel: 90 },
+        { ...tame, id: "under", wildLevel: -4 },
+        { ...tame, id: "fraction", wildLevel: 12.7 },
+        { ...tame, id: "text", wildLevel: "12" },
+        { ...tame, id: "high", level: 170, wildLevel: 36 },
+        { ...tame, id: "corrupt", level: 1e12 },
+      ],
+      artifactCaveRespawn: 1e9,
+      rexArtifactGranted: "yes",
+      depletedNodes: [
+        { id: "palm-tree-3", respawnRemaining: 9999 },
+        { id: "palm-tree-3", respawnRemaining: 5 },
+        { id: "boulder-9", respawnRemaining: 12.5 },
+        { id: "boulder-10", respawnRemaining: 0 },
+        { id: "boulder-11", respawnRemaining: null },
+        { id: "unicorn-1", respawnRemaining: 10 },
+        { id: 7, respawnRemaining: 10 },
+        null,
+        "boulder-12",
+      ],
+    });
+    const loaded = loadSavedRun(store);
+    expect(loaded?.player.rawMeatSpoilTimer).toBe(PLAYER_RAW_MEAT_SPOIL_SECONDS);
+    expect(loaded?.player.berrySpoilTimer).toBe(0);
+    expect(loaded?.tamedDinos.map((d) => [d.id, d.level, d.wildLevel])).toEqual([
+      ["over", 24, 24],
+      ["under", 24, 1],
+      ["fraction", 24, 12],
+      ["text", 24, undefined],
+      ["high", 170, 36],
+      ["corrupt", 180, undefined],
+    ]);
+    expect(loaded?.artifactCaveRespawn).toBe(600);
+    expect(loaded).not.toHaveProperty("rexArtifactGranted");
+    expect(loaded?.depletedNodes).toEqual([
+      { id: "palm-tree-3", respawnRemaining: NODE_RESPAWN_SECONDS },
+      { id: "boulder-9", respawnRemaining: 12.5 },
+    ]);
+
+    storeRawSave(store, {
+      player: { ...sample.player, berrySpoilTimer: 1e6 },
+      artifactCaveRespawn: null,
+      depletedNodes: Array.from({ length: 5000 }, (_, i) => ({
+        id: `boulder-${String(i)}`,
+        respawnRemaining: 10,
+      })),
+    });
+    const capped = loadSavedRun(store);
+    expect(capped?.player.berrySpoilTimer).toBe(PLAYER_BERRY_SPOIL_SECONDS);
+    expect(capped).not.toHaveProperty("artifactCaveRespawn");
+    expect(capped?.depletedNodes).toHaveLength(400);
+
+    storeRawSave(store, { depletedNodes: { id: "boulder-1" } });
+    expect(loadSavedRun(store)).not.toHaveProperty("depletedNodes");
   });
 });

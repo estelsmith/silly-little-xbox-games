@@ -15,11 +15,13 @@ import {
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import { GAME_ID, WATER_Y } from "./constants.ts";
+import { getCodexControlHints } from "./hudCodex.ts";
 import { mountPrimalSurvival } from "./index.ts";
 import { PRIMAL_MODEL_IDS } from "./modelCatalog.ts";
 import { PrimalSceneController } from "./sceneController.ts";
 import { PrimalSimulation } from "./simulation.ts";
-import { sampleTerrainHeight } from "./worldData.ts";
+import type { SimEvent, SimInputFrame } from "./types.ts";
+import { getResourceColliderRadius, sampleTerrainHeight } from "./worldData.ts";
 
 class FakeClassList {
   private readonly classes = new Set<string>();
@@ -378,6 +380,87 @@ describe("mountPrimalSurvival headless NullEngine integration", () => {
     };
   }
 
+  /** Holds Y / Q long enough to demolish (0.8 s), then lets go. */
+  function holdDemolish(
+    controller: PrimalSceneController,
+    inputCtrl: ReturnType<typeof createControllableInput>,
+    seconds = 0.95,
+  ): void {
+    inputCtrl.setHeld({ actionTertiary: true });
+    inputCtrl.setJustPressed({ actionTertiary: true });
+    for (let t = 0; t < seconds; t += 1 / 60) {
+      controller.update(1 / 60);
+      inputCtrl.setJustPressed({});
+    }
+    inputCtrl.setHeld({});
+    controller.update(1 / 60);
+  }
+
+  function createController(options: { storage?: StorageLike; startInMenu?: boolean } = {}): {
+    readonly controller: PrimalSceneController;
+    readonly inputCtrl: ReturnType<typeof createControllableInput>;
+    readonly debug: DebugRegistry;
+    readonly rawContainer: FakeElement;
+    readonly returnToLauncher: ReturnType<typeof vi.fn>;
+    step(frames?: number): void;
+    press(action: InputAction): void;
+    dispose(): void;
+  } {
+    const { doc, container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const returnToLauncher = vi.fn();
+    const controller = new PrimalSceneController({
+      scene,
+      canvas: doc.createElement("canvas") as unknown as HTMLCanvasElement,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      storage: options.storage ?? createMemoryStorage(),
+      startInMenu: options.startInMenu ?? false,
+    });
+    const step = (frames = 1): void => {
+      for (let i = 0; i < frames; i += 1) controller.update(1 / 60);
+    };
+    return {
+      controller,
+      inputCtrl,
+      debug,
+      rawContainer,
+      returnToLauncher,
+      step,
+      press(action) {
+        inputCtrl.setJustPressed({ [action]: true });
+        step();
+        inputCtrl.setJustPressed({});
+      },
+      dispose() {
+        controller.dispose();
+        scene.dispose();
+        engine.dispose();
+      },
+    };
+  }
+
+  function createStorageWithSave(): StorageLike {
+    const storage = createMemoryStorage();
+    const first = createController({ storage });
+    first.debug.getActive()?.actions?.["grantStarterKit"]?.();
+    first.step(3);
+    first.controller.sim.saveToStorage();
+    first.dispose();
+    return storage;
+  }
+
   it("mounts with NullEngine, steps title/play/hotbar/codex/pause/death/ascension, exercises all debug actions, and disposes cleanly", () => {
     const { doc, container, rawContainer } = installDomHarness();
     const debug = new DebugRegistry();
@@ -564,11 +647,10 @@ describe("mountPrimalSurvival headless NullEngine integration", () => {
     actions?.["clearToasts"]?.();
     actions?.["resetVisualPhase"]?.();
 
-    // Death -> Respawn flow via input
+    // Death -> Respawn flow via input (confirm is ignored for the first 0.8 s)
     actions?.["triggerDeath"]?.();
     expect(debug.getState()?.["mode"]).toBe("dead");
-    debug.invoke("stepFrame");
-    debug.invoke("stepFrame");
+    for (let i = 0; i < 52; i += 1) debug.invoke("stepFrame");
     inputCtrl.setJustPressed({ confirm: true });
     debug.invoke("stepFrame");
     inputCtrl.setJustPressed({});
@@ -729,6 +811,7 @@ describe("mountPrimalSurvival headless NullEngine integration", () => {
 
     // Death overlay Respawn button
     actions?.["triggerDeath"]?.();
+    for (let i = 0; i < 52; i += 1) debug.invoke("stepFrame");
     const respawnBtn = rawContainer.findOne((el) => el.dataset["deathAction"] === "respawn");
     respawnBtn?.dispatch("click");
     expect(debug.getState()?.["mode"]).toBe("playing");
@@ -744,11 +827,17 @@ describe("mountPrimalSurvival headless NullEngine integration", () => {
     actions?.["triggerAscension"]?.();
     const newRunBtn = rawContainer.findOne((el) => el.dataset["ascendAction"] === "new-run");
     newRunBtn?.dispatch("click");
+    expect(debug.getState()?.["mode"]).toBe("ascended");
+    for (let i = 0; i < 20; i += 1) debug.invoke("stepFrame");
+    newRunBtn?.dispatch("click");
     expect(debug.getState()?.["mode"]).toBe("playing");
 
     // Pause overlay Restart & Save/Exit buttons
     actions?.["setPause"]?.(true);
     const restartBtn = rawContainer.findOne((el) => el.dataset["pauseOption"] === "1");
+    restartBtn?.dispatch("click");
+    expect(debug.getState()?.["mode"]).toBe("paused");
+    for (let i = 0; i < 20; i += 1) debug.invoke("stepFrame");
     restartBtn?.dispatch("click");
     expect(debug.getState()?.["mode"]).toBe("playing");
 
@@ -839,8 +928,7 @@ describe("mountPrimalSurvival headless NullEngine integration", () => {
 
     // Death directional navigation + return to launcher
     debug.getActive()?.actions?.["triggerDeath"]?.();
-    debug.invoke("stepFrame");
-    debug.invoke("stepFrame");
+    for (let i = 0; i < 52; i += 1) debug.invoke("stepFrame");
     inputCtrl.setJustPressed({ right: true });
     debug.invoke("stepFrame");
     inputCtrl.setJustPressed({ confirm: true });
@@ -1391,9 +1479,7 @@ describe("mountPrimalSurvival headless NullEngine integration", () => {
     controller.update(1 / 60);
     const structuresBeforeDemolish = controller.sim.getSnapshot().structures.length;
     expect(controller.sim.getSnapshot().prompt.kind).toBe("demolish-structure");
-    inputCtrl.setJustPressed({ actionTertiary: true });
-    controller.update(1 / 60);
-    inputCtrl.setJustPressed({});
+    holdDemolish(controller, inputCtrl);
     expect(controller.sim.getSnapshot().structures.length).toBe(structuresBeforeDemolish - 1);
 
     // Storage Box + nearby unfaced saddled mount: prompt shows "Ride ..." and Y/Q mounts instead of dropping or demolishing
@@ -2215,27 +2301,21 @@ describe("mountPrimalSurvival headless NullEngine integration", () => {
     controller.update(1 / 60);
     expect(controller.sim.getSnapshot().prompt.kind).toBe("station");
     const countBeforeStation = controller.sim.getSnapshot().structures.length;
-    inputCtrl.setJustPressed({ actionTertiary: true });
-    controller.update(1 / 60);
-    inputCtrl.setJustPressed({});
+    holdDemolish(controller, inputCtrl);
     expect(controller.sim.getSnapshot().structures.length).toBe(countBeforeStation - 1);
 
     controller.sim.placeStructureDirect("doorframe", 28, -44.2, 0);
     controller.update(1 / 60);
     expect(controller.sim.getSnapshot().prompt.kind).toBe("door");
     const countBeforeDoor = controller.sim.getSnapshot().structures.length;
-    inputCtrl.setJustPressed({ actionTertiary: true });
-    controller.update(1 / 60);
-    inputCtrl.setJustPressed({});
+    holdDemolish(controller, inputCtrl);
     expect(controller.sim.getSnapshot().structures.length).toBe(countBeforeDoor - 1);
 
     controller.sim.placeStructureDirect("campfire", 28, -44.2, 0);
     controller.update(1 / 60);
     expect(controller.sim.getSnapshot().prompt.kind).toBe("campfire");
     const countBeforeCampfire = controller.sim.getSnapshot().structures.length;
-    inputCtrl.setJustPressed({ actionTertiary: true });
-    controller.update(1 / 60);
-    inputCtrl.setJustPressed({});
+    holdDemolish(controller, inputCtrl);
     expect(controller.sim.getSnapshot().structures.length).toBe(countBeforeCampfire - 1);
 
     // 2. Facing a tamed mount: X/R (actionSecondary) opens mount's inventory cleanly (and Y/Q rides!)
@@ -2524,8 +2604,8 @@ describe("mountPrimalSurvival headless NullEngine integration", () => {
     const drainSpy = vi.spyOn(controller.sim, "drainEvents").mockReturnValueOnce([
       { type: "weapon-swing", tool: "stone-hatchet" },
       { type: "harvest-hit", kind: "palm-tree", depleted: false },
-      { type: "dino-roar", species: "parasaur", intense: true },
-      { type: "dino-roar", species: "carno", intense: true },
+      { type: "dino-roar", species: "parasaur", intense: true, worldX: 5, worldY: 1, worldZ: -60 },
+      { type: "dino-roar", species: "carno", intense: true, worldX: 40, worldY: 1, worldZ: -60 },
     ]);
 
     controller.update(1 / 60);
@@ -2932,8 +3012,8 @@ describe("mountPrimalSurvival headless NullEngine integration", () => {
       startInMenu: false,
     });
 
-    expect(PRIMAL_MODEL_IDS.length).toBe(37);
-    expect(debug.getState()?.["totalModels"]).toBe(37);
+    expect(PRIMAL_MODEL_IDS.length).toBe(41);
+    expect(debug.getState()?.["totalModels"]).toBe(41);
 
     const actions = debug.getActive()?.actions;
     const stepInput = (jp: Partial<Record<InputAction, boolean>>): void => {
@@ -3247,5 +3327,537 @@ describe("mountPrimalSurvival headless NullEngine integration", () => {
     controller.dispose();
     scene.dispose();
     engine.dispose();
+  });
+
+  it("focuses Continue when a save exists and never wipes it with a single press on pad, keyboard or mouse (S3)", () => {
+    const h = createController({ storage: createStorageWithSave(), startInMenu: true });
+    const startSpy = vi.spyOn(h.controller.sim, "startNewRun");
+    const armedLabel = vi.spyOn(h.controller.hud, "setConfirmArmed");
+    const mode = (): unknown => h.debug.getState()?.["mode"];
+    h.step(3);
+
+    // Pad / keyboard: move to New Game, first press only arms it
+    h.press("left");
+    h.press("confirm");
+    expect(startSpy).not.toHaveBeenCalled();
+    expect(armedLabel).toHaveBeenLastCalledWith("new-run");
+    // The same physical press seen again right away does not count as the second one
+    h.press("confirm");
+    expect(startSpy).not.toHaveBeenCalled();
+
+    // Moving the focus disarms, so does cancel (which then does not leave the game)
+    h.press("right");
+    expect(armedLabel).toHaveBeenLastCalledWith(null);
+    h.press("left");
+    h.press("confirm");
+    h.press("cancel");
+    expect(armedLabel).toHaveBeenLastCalledWith(null);
+    expect(h.returnToLauncher).not.toHaveBeenCalled();
+    h.step(30);
+
+    // Mouse arms and a pad press confirms: one shared state for every device
+    const startBtn = h.rawContainer.findOne((el) => el.dataset["titleOption"] === "0");
+    startBtn?.dispatch("click");
+    expect(startSpy).not.toHaveBeenCalled();
+    h.step(30);
+    h.press("confirm");
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    expect(mode()).toBe("playing");
+    h.dispose();
+
+    // Confirm straight away continues the saved run
+    const again = createController({ storage: createStorageWithSave(), startInMenu: true });
+    const continueSpy = vi.spyOn(again.controller.sim, "continueSavedRun");
+    again.step(3);
+    again.press("confirm");
+    expect(continueSpy).toHaveBeenCalledTimes(1);
+    expect(again.debug.getState()?.["mode"]).toBe("playing");
+    again.dispose();
+
+    // The very first run has nothing to lose: one press
+    const fresh = createController({ startInMenu: true });
+    fresh.step(3);
+    fresh.press("confirm");
+    expect(fresh.debug.getState()?.["mode"]).toBe("playing");
+    fresh.dispose();
+  });
+
+  it("asks twice before the pause menu restarts the run (S3)", () => {
+    const h = createController();
+    const resetSpy = vi.spyOn(h.controller.sim, "resetRun");
+    h.debug.getActive()?.actions?.["setPause"]?.(true);
+    h.step(3);
+    h.press("down");
+    h.press("confirm");
+    expect(resetSpy).not.toHaveBeenCalled();
+    h.press("cancel"); // only disarms
+    expect(h.debug.getState()?.["mode"]).toBe("paused");
+    h.press("confirm");
+    h.step(20);
+    h.press("confirm");
+    expect(resetSpy).toHaveBeenCalledTimes(1);
+    expect(h.debug.getState()?.["mode"]).toBe("playing");
+    h.dispose();
+  });
+
+  it("ignores confirm on the death screen for 0.8 s and until the held button is released (T8)", () => {
+    const h = createController();
+    const respawnSpy = vi.spyOn(h.controller.sim, "respawnPlayer");
+    h.step(3);
+    h.debug.getActive()?.actions?.["triggerDeath"]?.();
+    h.inputCtrl.setHeld({ confirm: true });
+    for (let i = 0; i < 8; i += 1) {
+      h.press("confirm");
+      h.step(4);
+    }
+    const respawnBtn = h.rawContainer.findOne((el) => el.dataset["deathAction"] === "respawn");
+    respawnBtn?.dispatch("click");
+    expect(respawnSpy).not.toHaveBeenCalled();
+
+    h.step(30);
+    h.press("confirm"); // still held since before the lock ended
+    expect(respawnSpy).not.toHaveBeenCalled();
+    h.inputCtrl.setHeld({});
+    h.step();
+    h.press("confirm");
+    expect(respawnSpy).toHaveBeenCalledTimes(1);
+    h.dispose();
+  });
+
+  it("cancels the whistle wheel when it is released without choosing an order (T11)", () => {
+    const h = createController();
+    const orderSpy = vi.spyOn(h.controller.sim, "executeWhistleOption");
+    const overlay = (): unknown => h.debug.getState()?.["activeOverlay"];
+    const openByHold = (): void => {
+      h.inputCtrl.setHeld({ dpadDown: true });
+      h.step(24);
+      expect(overlay()).toBe("whistle-wheel");
+    };
+    h.step(3);
+
+    openByHold();
+    h.inputCtrl.setHeld({});
+    h.step(3);
+    expect(overlay()).toBe("none");
+    expect(orderSpy).not.toHaveBeenCalled();
+
+    // Walking while whistling is not a choice either
+    h.inputCtrl.setAxes({ moveY: -1 });
+    openByHold();
+    h.inputCtrl.setHeld({});
+    h.step(3);
+    expect(overlay()).toBe("none");
+    expect(orderSpy).not.toHaveBeenCalled();
+    h.inputCtrl.setAxes({});
+    h.step(3);
+
+    // Pointing the stick is, and the order that is shown is the one that is given
+    openByHold();
+    h.inputCtrl.setAxes({ aimX: 1, aimY: 0 });
+    h.step();
+    h.inputCtrl.setAxes({});
+    h.inputCtrl.setHeld({});
+    h.step();
+    expect(orderSpy).toHaveBeenCalledTimes(1);
+    const given = orderSpy.mock.calls[0]?.[0];
+    expect(given).toBe(h.controller.sim.getSnapshot().whistleWheelSelection);
+    h.dispose();
+  });
+
+  it("does with Y in a container exactly what the hint bar says in every column (T9)", () => {
+    const h = createController();
+    const actions = h.debug.getActive()?.actions;
+    actions?.["grantStarterKit"]?.();
+    h.controller.sim.setPlayerPose(28, null, -46, 0, 0);
+    h.controller.sim.placeStructureDirect("campfire", 28, -44.2, 0);
+    const fire = h.controller.sim.getSnapshot().structures.find((st) => st.kind === "campfire");
+    actions?.["openContainer"]?.(fire?.id);
+    h.step(3);
+    const dropSpy = vi.spyOn(h.controller.sim, "dropResource");
+    const powerSpy = vi.spyOn(h.controller.sim, "toggleContainerPower");
+    for (const column of ["player", "center", "container"] as const) {
+      dropSpy.mockClear();
+      powerSpy.mockClear();
+      const labels = getCodexControlHints(h.controller.sim.getSnapshot(), { column, index: 0 })
+        .filter((hint) => hint.keys.includes("Q"))
+        .map((hint) => hint.label);
+      expect([column, labels.length]).toEqual([column, 1]);
+      h.press("actionTertiary");
+      const drops = labels[0] === "Drop 5";
+      expect([column, dropSpy.mock.calls.length]).toEqual([column, drops ? 1 : 0]);
+      expect([column, powerSpy.mock.calls.length]).toEqual([column, drops ? 0 : 1]);
+      h.press("right");
+    }
+    h.dispose();
+  });
+
+  it("keeps X / R interacting while sprinting and opens a container only where X has no other job (S11)", () => {
+    const h = createController();
+    h.step(3);
+    const stepSpy = vi.spyOn(h.controller.sim, "step");
+    const lastFrame = (): SimInputFrame | undefined => stepSpy.mock.lastCall?.[1];
+    const sprintX = (): void => {
+      h.inputCtrl.setHeld({ bumperLeft: true });
+      h.press("actionSecondary");
+      h.inputCtrl.setHeld({});
+    };
+
+    // A mortar in reach, but the prompt is about the bush / stone / door: X does what it says
+    h.controller.sim.setPlayerPose(28, null, -46, 0, 0);
+    h.controller.sim.placeStructureDirect("doorframe", 28, -44.2, 0);
+    h.controller.sim.placeStructureDirect("storage-box", 30.5, -47.5, 0);
+    h.step();
+    expect(h.controller.sim.getSnapshot().prompt.kind).toBe("door");
+    sprintX();
+    expect(lastFrame()?.interactPressed).toBe(true);
+    expect(lastFrame()?.openContainerPressed).toBe(false);
+    expect(h.controller.sim.getSnapshot().structures.some((st) => st.doorOpen)).toBe(true);
+
+    // A wall has nothing to interact with, and a box is within reach: the shortcut applies
+    h.controller.sim.setPlayerPose(-28, null, -46, 0, 0);
+    h.controller.sim.placeStructureDirect("wall", -28, -44, 0);
+    h.controller.sim.placeStructureDirect("storage-box", -28, -50.6, 0);
+    h.step();
+    expect(h.controller.sim.getSnapshot().prompt.kind).toBe("demolish-structure");
+    sprintX();
+    expect(lastFrame()?.openContainerPressed).toBe(true);
+    expect(h.debug.getState()?.["activeOverlay"]).toBe("codex");
+    h.dispose();
+  });
+
+  it("demolishes only on a held Y / Q, never on X / R, and keeps a short tap for mounts (Demolish)", () => {
+    const h = createController();
+    h.step(3);
+    h.controller.sim.setPlayerPose(28, null, -46, 0, 0);
+    h.controller.sim.placeStructureDirect("wall", 28, -44.2, 0);
+    h.step();
+    const stepSpy = vi.spyOn(h.controller.sim, "step");
+    const lastFrame = (): SimInputFrame | undefined => stepSpy.mock.lastCall?.[1];
+    const count = (): number => h.controller.sim.getSnapshot().structures.length;
+
+    h.press("actionSecondary");
+    expect(lastFrame()?.interactPressed).toBe(false);
+    expect(lastFrame()?.demolishHeld).toBe(false);
+    expect(count()).toBe(1);
+
+    // Short tap: no demolish frame survives and the release still acts as mount / sedative
+    holdDemolish(h.controller, h.inputCtrl, 0.1);
+    expect(lastFrame()?.mountOrSedativePressed).toBe(true);
+    expect(lastFrame()?.demolishHeld).toBe(false);
+    expect(count()).toBe(1);
+
+    // Aborted hold: neither
+    holdDemolish(h.controller, h.inputCtrl, 0.5);
+    expect(lastFrame()?.mountOrSedativePressed).toBe(false);
+    expect(count()).toBe(1);
+
+    holdDemolish(h.controller, h.inputCtrl);
+    expect(count()).toBe(0);
+    expect(stepSpy.mock.calls.every((call) => call[1].demolishPressed !== true)).toBe(true);
+
+    // Keeping the button down does not roll on to the next piece
+    h.controller.sim.placeStructureDirect("wall", 28, -44.2, 0);
+    h.controller.sim.placeStructureDirect("foundation", 28, -47.5, 0);
+    h.step();
+    holdDemolish(h.controller, h.inputCtrl, 2.2);
+    expect(count()).toBe(1);
+    h.dispose();
+  });
+
+  it("scales shake and rumble by the event's own distance and only lets intense roars shake hard (A5, A13, T6)", () => {
+    const h = createController();
+    h.controller.sim.setPlayerPose(0, null, -60, 0, 0);
+    h.step(3);
+    // A decoy of the same species right next to the player must not attract the event
+    h.controller.sim.spawnOrFocusDino("trex", { x: 4, z: -60 });
+    const handled = vi.spyOn(h.controller.audio, "handleEvent");
+    const shake = (): number =>
+      (h.controller as unknown as { shakeIntensity: number }).shakeIntensity;
+    const emit = (event: SimEvent): { shake: number; strong: number; call: unknown[] } => {
+      const internals = h.controller as unknown as { shakeIntensity: number; shakeTime: number };
+      internals.shakeIntensity = 0;
+      internals.shakeTime = 0;
+      h.inputCtrl.rumble.mockClear();
+      handled.mockClear();
+      const drain = vi.spyOn(h.controller.sim, "drainEvents").mockReturnValueOnce([event]);
+      h.step();
+      drain.mockRestore();
+      const pulse = h.inputCtrl.rumble.mock.calls[0]?.[0] as
+        { strongMagnitude: number } | undefined;
+      return {
+        shake: shake(),
+        strong: pulse?.strongMagnitude ?? 0,
+        call: handled.mock.calls[0] ?? [],
+      };
+    };
+    const roar = (dist: number, intense: boolean): SimEvent => ({
+      type: "dino-roar",
+      species: "trex",
+      intense,
+      worldX: -dist,
+      worldY: 1,
+      worldZ: -60,
+    });
+
+    const near = emit(roar(5, true));
+    const mid = emit(roar(20, true));
+    const far = emit(roar(36, true));
+    expect(near.strong).toBeCloseTo(1, 4);
+    expect(mid.strong).toBeGreaterThan(0);
+    expect(mid.strong).toBeLessThan(near.strong * 0.5);
+    expect(far.strong).toBe(0);
+    expect(far.shake).toBe(0);
+    expect(emit(roar(5, false)).shake).toBeLessThan(near.shake * 0.4);
+
+    // Panned and attenuated from the event, not from the T-Rex standing to the right
+    expect(Number(mid.call[1])).toBeLessThan(-0.5);
+    expect(Number(emit(roar(95, true)).call[2])).toBe(0);
+    expect(emit({ type: "dino-ko", species: "trex", worldX: -40, worldZ: -60 }).shake).toBe(0);
+
+    // Footfalls are gone by the 30 m where the simulation stops reporting them
+    const step = (dist: number): number =>
+      Number(
+        emit({
+          type: "dino-footstep",
+          species: "stego",
+          weight: "heavy",
+          worldX: -dist,
+          worldZ: -60,
+        }).call[2],
+      );
+    expect(step(5)).toBe(1);
+    expect(step(16)).toBeGreaterThan(0.2);
+    expect(step(30)).toBeLessThan(0.03);
+
+    // Without coordinates the named dinosaur is used; without either the sound stays centred
+    const dinoId = h.controller.sim.spawnOrFocusDino("carno", { x: -18, z: -60 });
+    h.step();
+    const byId = emit({ type: "dino-vocal", species: "carno", cue: "aggro", dinoId });
+    expect(Number(byId.call[1])).toBeLessThan(-0.5);
+    expect(emit({ type: "dino-roar", species: "trex", intense: true }).call[1]).toBeUndefined();
+    h.dispose();
+  });
+
+  it("feeds the highland wind weight so that no walkable latitude is left without a bed (A3)", () => {
+    const h = createController();
+    const envSpy = vi.spyOn(h.controller.audio, "syncEnvironmentLoops");
+    for (let z = -80; z <= 80; z += 5) {
+      h.controller.sim.setPlayerPose(0, null, z, 0, 0);
+      h.step();
+      const env = envSpy.mock.lastCall?.[0];
+      const total = (env?.beachWeight ?? 0) + (env?.jungleWeight ?? 0) + (env?.highlandWeight ?? 0);
+      expect([z, total > 0.4]).toEqual([z, true]);
+      expect([z, (env?.highlandWeight ?? 0) > 0]).toEqual([z, z > 10]);
+    }
+    h.dispose();
+  });
+
+  it("passes an optional tier through the placeStructure debug action", () => {
+    const h = createController();
+    const place = h.debug.getActive()?.actions?.["placeStructure"];
+    expect(place?.("wall", 28, -44, 0, "stone")).toBe(true);
+    expect(place?.("wall", 34, -44, 0, "bogus")).toBe(true);
+    const tiers = h.controller.sim.getSnapshot().structures.map((st) => st.tier);
+    expect(tiers[0]).toBe("stone");
+    expect(tiers[1]).not.toBe("bogus");
+    h.dispose();
+  });
+
+  describe("camera clearance (R4)", () => {
+    type Controller = PrimalSceneController;
+
+    function thirdPerson(h: ReturnType<typeof createController>): void {
+      h.step(3);
+      if (h.controller.sim.getSnapshot().player.cameraView !== "third-person") {
+        h.controller.sim.toggleCameraView();
+      }
+    }
+
+    function boomLength(controller: Controller): number {
+      const p = controller.sim.getSnapshot().player;
+      const cam = controller.camera.position;
+      return Math.hypot(cam.x - p.x, cam.z - p.z);
+    }
+
+    /** Distance of a point from an upright rotated box in its own frame; negative inside. */
+    function boxGap(
+      cam: { x: number; z: number },
+      box: { x: number; z: number; yaw: number; halfX: number; halfZ: number },
+    ): number {
+      const dx = cam.x - box.x;
+      const dz = cam.z - box.z;
+      const lx = Math.abs(dx * Math.cos(box.yaw) - dz * Math.sin(box.yaw)) - box.halfX;
+      const lz = Math.abs(dx * Math.sin(box.yaw) + dz * Math.cos(box.yaw)) - box.halfZ;
+      return Math.max(lx, lz);
+    }
+
+    it("pulls the third-person camera in front of a wall and gives the distance back afterwards", () => {
+      const h = createController();
+      thirdPerson(h);
+      h.controller.sim.setPlayerPose(28, null, -46, 0, 0);
+      h.step(60);
+      const free = boomLength(h.controller);
+      expect(free).toBeGreaterThan(3.5);
+
+      h.controller.sim.placeStructureDirect("wall", 28, -48, 0);
+      const steps: number[] = [];
+      let previous = free;
+      for (let i = 0; i < 60; i += 1) {
+        h.step();
+        const now = boomLength(h.controller);
+        steps.push(Math.abs(now - previous));
+        previous = now;
+      }
+      expect(h.controller.camera.position.z).toBeGreaterThan(-48 + 0.11);
+      // Eased over several frames instead of one jump
+      expect(Math.max(...steps)).toBeLessThan((free - previous) * 0.5);
+      expect(steps.at(-1)).toBeLessThan(0.01);
+
+      const wall = h.controller.sim.getSnapshot().structures[0];
+      h.controller.sim.demolishNearestStructure(wall?.id);
+      h.step(150);
+      expect(boomLength(h.controller)).toBeGreaterThan(3.5);
+      h.dispose();
+    });
+
+    it("never leaves the camera below the terrain anywhere on the cliffs", () => {
+      const h = createController();
+      thirdPerson(h);
+      for (let i = 0; i < 160; i += 1) {
+        const angle = i * 2.39996;
+        const radius = 6 + (i / 160) * 70;
+        h.controller.sim.setPlayerPose(
+          Math.cos(angle) * radius,
+          null,
+          Math.sin(angle) * radius,
+          angle * 1.7,
+          (i % 5) * 0.2 - 0.4,
+        );
+        h.step(12);
+        const cam = h.controller.camera.position;
+        expect(cam.y).toBeGreaterThan(sampleTerrainHeight(cam.x, cam.z) + 0.3);
+        // No ridge may stand between the survivor's head and the camera either
+        const p = h.controller.sim.getSnapshot().player;
+        for (let t = 0.1; t < 1; t += 0.1) {
+          const x = p.x + (cam.x - p.x) * t;
+          const y = p.y + 1.55 + (cam.y - p.y - 1.55) * t;
+          const z = p.z + (cam.z - p.z) * t;
+          expect([i, y > sampleTerrainHeight(x, z)]).toEqual([i, true]);
+        }
+      }
+      h.dispose();
+    });
+
+    it("stays outside trunks, boulders and ore while the player runs a lap past every one of them", () => {
+      const h = createController();
+      thirdPerson(h);
+      const nodes = h.controller.sim
+        .getSnapshot()
+        .nodes.filter((n) => ["palm-tree", "boulder", "metal-node"].includes(n.kind));
+      expect(nodes.length).toBeGreaterThan(20);
+      for (const node of nodes) {
+        const radius = getResourceColliderRadius(node.kind, node.x, node.z, node.scale);
+        // Stand in front of it with the camera swinging into it
+        const x = node.x + radius + 1.8;
+        h.controller.sim.setPlayerPose(x, null, node.z, Math.PI * 0.5, 0);
+        h.step(40);
+        const cam = h.controller.camera.position;
+        const inside = Math.hypot(cam.x - node.x, cam.z - node.z) < radius;
+        const below = cam.y < node.y + (node.kind === "palm-tree" ? 5 : 1.9 * node.scale);
+        expect([node.id, inside && below]).toEqual([node.id, false]);
+      }
+      h.dispose();
+    });
+
+    it("keeps the mounted camera out of a T-Rex that attacks the mount from behind", () => {
+      const h = createController();
+      h.step(3);
+      const mountId = h.controller.sim.spawnOrFocusDino("parasaur", {
+        x: 0,
+        z: -58,
+        tamed: true,
+        saddled: true,
+      });
+      h.controller.sim.setPlayerPose(0, null, -59, 0, 0);
+      expect(h.controller.sim.mountDino(mountId)).toBe(true);
+      h.step(60);
+      const base = h.controller.sim.getSnapshot();
+      const template = base.dinos.find((d) => d.id !== mountId);
+      if (!template) throw new Error("expected a wild dinosaur");
+      const cam = h.controller.camera.position;
+      const free = cam.clone();
+      const internals = h.controller as unknown as {
+        syncCamera(snapshot: unknown, dt: number): void;
+      };
+      const inTorso = (rex: { x: number; y: number; z: number; yaw: number }) =>
+        boxGap(cam, { x: rex.x, z: rex.z, yaw: rex.yaw, halfX: 0.9, halfZ: 1.6 }) < 0 &&
+        cam.y > rex.y + 4.8 * 0.4 &&
+        cam.y < rex.y + 4.8 * 0.9;
+      // The rex walks up behind the mount, straight through the spot where the camera wants to be
+      let last = free.clone();
+      let coveredFreeSpot = false;
+      for (let i = 0; i < 150; i += 1) {
+        const rex = {
+          ...template,
+          id: "rex",
+          species: "trex" as const,
+          aiState: "attack" as const,
+          isBoss: false,
+          x: free.x,
+          y: free.y - 4.8 * 0.65,
+          z: free.z + Math.max(0, 11 - i * 0.1),
+          yaw: Math.PI,
+        };
+        internals.syncCamera({ ...base, dinos: [...base.dinos, rex] }, 1 / 60);
+        coveredFreeSpot ||= Math.abs(rex.z - free.z) < 1;
+        expect([i, inTorso(rex)]).toEqual([i, false]);
+        expect(cam.subtract(last).length()).toBeLessThan(1);
+        last = cam.clone();
+      }
+      expect(coveredFreeSpot).toBe(true);
+      expect(cam.subtract(free).length()).toBeGreaterThan(1);
+      h.dispose();
+    });
+
+    it("steps the first-person eye out of a dinosaur that still overlaps the survivor", () => {
+      const h = createController();
+      h.step(3);
+      h.controller.sim.setPlayerPose(0, null, -58, 0, 0);
+      h.step(20);
+      const base = h.controller.sim.getSnapshot();
+      const eyeY = h.controller.camera.position.y;
+      const template = base.dinos[0];
+      if (!template) throw new Error("expected at least one dinosaur");
+      const overlapping = {
+        ...base,
+        dinos: [
+          {
+            ...template,
+            id: "overlap",
+            species: "trike" as const,
+            aiState: "attack" as const,
+            isBoss: false,
+            x: 0.5,
+            y: eyeY - 1.6,
+            z: -57.6,
+            yaw: 0,
+          },
+        ],
+      };
+      const internals = h.controller as unknown as {
+        syncCamera(snapshot: unknown, dt: number): void;
+      };
+      for (let i = 0; i < 40; i += 1) internals.syncCamera(overlapping, 1 / 60);
+      const cam = h.controller.camera.position;
+      expect(boxGap(cam, { x: 0.5, z: -57.6, yaw: 0, halfX: 0.7, halfZ: 1.2 })).toBeGreaterThan(
+        0.15,
+      );
+      expect(Math.hypot(cam.x, cam.z + 58)).toBeLessThanOrEqual(1.7);
+
+      // Eases back to the true eye once the animal has moved on
+      for (let i = 0; i < 90; i += 1) internals.syncCamera(base, 1 / 60);
+      expect(Math.hypot(cam.x - base.player.x, cam.z - base.player.z)).toBeLessThan(0.06);
+      h.dispose();
+    });
   });
 });

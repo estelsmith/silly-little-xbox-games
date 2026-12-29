@@ -37,6 +37,12 @@ export const MAX_WATERSKIN_CHARGES = 3;
 export const NODE_RESPAWN_SECONDS = 75;
 export const SNAP_GRID_SIZE = 3.2;
 export const DEATH_BEACON_DURATION_SECONDS = 600;
+/** Shared by placement and save loading so a saved base can never lose pieces. */
+export const MAX_STRUCTURES = 240;
+/** Shared by taming and save loading. */
+export const MAX_TAMED_DINOS = 24;
+/** Continuous Y / Q hold needed to demolish a structure. */
+export const DEMOLISH_HOLD_SECONDS = 0.8;
 
 export const ALL_RESOURCE_IDS: readonly ResourceId[] = [
   "thatch",
@@ -179,7 +185,7 @@ export const BLUEPRINT_SPECS: readonly BlueprintSpec[] = [
   {
     id: "torch",
     label: "Torch",
-    description: "Lights dark nights and warms you by +14°C.",
+    description: "Lights dark nights and takes the chill off, up to 22°C.",
     minLevel: 1,
     bpCost: 1,
   },

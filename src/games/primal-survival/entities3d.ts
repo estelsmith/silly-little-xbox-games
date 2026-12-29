@@ -78,17 +78,7 @@ interface ArticulatedParts {
 }
 
 type BurstKind =
-  | "hit"
-  | "blood"
-  | "torpor"
-  | "wood"
-  | "stone"
-  | "leaf"
-  | "venom"
-  | "water"
-  | "gold"
-  | "cyan"
-  | "bubble";
+  "hit" | "blood" | "torpor" | "wood" | "stone" | "leaf" | "venom" | "water" | "gold" | "cyan";
 
 type RingEffectKind = "water" | "tame" | "level" | "ascension" | "venom" | "boss";
 
@@ -108,6 +98,7 @@ interface TintableMaterial extends Material {
   metallicTexture?: BaseTexture | null;
   roughness?: number | null;
   metallic?: number | null;
+  metallicF0Factor?: number;
   environmentIntensity?: number;
   clearCoat?: PbrClearCoatLike;
   disableLighting?: boolean;
@@ -129,20 +120,54 @@ interface ProceduralTexturePair {
   readonly bump: RawTexture;
 }
 
-interface CompiledToolSpec {
-  readonly toolId: ToolTierId;
-  readonly modelId: PrimalModelId;
+/** Which held food the single `food` hotbar slot shows. */
+type FoodVariant = "meat" | "berries";
+
+interface ToolPose {
   readonly pos: readonly [number, number, number];
   readonly rot: readonly [number, number, number];
   readonly scale: number;
 }
 
+interface CompiledToolSpec extends ToolPose {
+  readonly toolId: ToolTierId;
+  readonly modelId: PrimalModelId;
+  readonly foodVariant?: FoodVariant;
+  /** Pose of the same model under the third-person `Hand_R` tool anchor (tool-forward = +Z). */
+  readonly hand: ToolPose;
+}
+
 interface ToolSlotVisual {
   readonly spec: CompiledToolSpec;
+  readonly parent: TransformNode;
   instance: ModelInstance | null;
   compiledMeshes: AbstractMesh[];
   fallbacks: Mesh[];
   usingCompiled: boolean;
+}
+
+/** One compiled tool instance held by the third-person survivor. */
+interface HandToolVisual {
+  readonly spec: CompiledToolSpec;
+  readonly instance: ModelInstance;
+  readonly compiledMeshes: readonly AbstractMesh[];
+}
+
+/** Struct-of-arrays pool of breath bubbles drawn as one camera-facing thin-instance batch. */
+interface BubbleSwarm {
+  readonly mesh: Mesh;
+  readonly matrices: Float32Array;
+  readonly colors: Float32Array;
+  readonly x: Float32Array;
+  readonly y: Float32Array;
+  readonly z: Float32Array;
+  readonly vx: Float32Array;
+  readonly vy: Float32Array;
+  readonly vz: Float32Array;
+  readonly age: Float32Array;
+  /** `0` marks a free slot. */
+  readonly lifetime: Float32Array;
+  readonly radius: Float32Array;
 }
 
 interface RightHandMeshes {
@@ -189,6 +214,12 @@ interface DinoRig {
   animAttack: AnimationGroup | null;
   activeAnimClip: "none" | "idle" | "walk" | "attack";
   animPhaseSeeded: boolean;
+  /** Playback speed chosen when the current swing or roar started. */
+  attackSpeedRatio: number;
+  lastAttackTimer: number;
+  lastRoarPulse: number;
+  /** Seconds left of the blend from the last live pose into the limp KO / carcass pose. */
+  poseSettleTimer: number;
   variantHideMeshes: Mesh[];
   fallbackMeshes: Mesh[];
   shadowCasterMesh: AbstractMesh | null;
@@ -263,7 +294,10 @@ interface ThirdPersonSurvivorRig {
   readonly rightHandToolAnchor: TransformNode;
   readonly handToolNodes: Readonly<Record<ToolTierId, TransformNode>>;
   readonly fallbackBodyMeshes: AbstractMesh[];
-  readonly toolMeshes: readonly AbstractMesh[];
+  readonly foodNodes: Readonly<Record<FoodVariant, TransformNode>>;
+  /** Procedural stand-ins, disposed per tool as its compiled model attaches. */
+  readonly toolMeshes: AbstractMesh[];
+  readonly handToolVisuals: HandToolVisual[];
   readonly shadowMesh: AbstractMesh;
   readonly nodes: readonly TransformNode[];
   instance: ModelInstance | null;
@@ -443,6 +477,7 @@ const COMPILED_TOOL_SPECS: readonly CompiledToolSpec[] = [
     pos: [-0.001, -0.1, 0.104],
     rot: [0.16, 0, 0],
     scale: 1.12,
+    hand: { pos: [0, 0, 0], rot: [1.1, 0, 0], scale: 1 },
   },
   {
     toolId: "metal-pick",
@@ -450,6 +485,7 @@ const COMPILED_TOOL_SPECS: readonly CompiledToolSpec[] = [
     pos: [-0.002, -0.02, 0.054],
     rot: [0.18, 0, 0],
     scale: 1.14,
+    hand: { pos: [0, 0, 0], rot: [1.1, 0, 0], scale: 1 },
   },
   {
     toolId: "stone-hatchet",
@@ -457,6 +493,7 @@ const COMPILED_TOOL_SPECS: readonly CompiledToolSpec[] = [
     pos: [-0.002, -0.02, 0.054],
     rot: [0.16, 0, 0],
     scale: 1.12,
+    hand: { pos: [0, 0, 0], rot: [1.1, 0, 0], scale: 1 },
   },
   {
     toolId: "metal-hatchet",
@@ -464,6 +501,7 @@ const COMPILED_TOOL_SPECS: readonly CompiledToolSpec[] = [
     pos: [-0.002, -0.02, 0.054],
     rot: [0.16, 0, 0],
     scale: 1.14,
+    hand: { pos: [0, 0, 0], rot: [1.1, 0, 0], scale: 1 },
   },
   {
     toolId: "wooden-spear",
@@ -471,6 +509,7 @@ const COMPILED_TOOL_SPECS: readonly CompiledToolSpec[] = [
     pos: [-0.012, 0.01, 0.2],
     rot: [-0.08, -0.08, 0],
     scale: 1.05,
+    hand: { pos: [0, 0, 0.03], rot: [-0.45, 0, 0], scale: 1 },
   },
   {
     toolId: "wooden-club",
@@ -478,6 +517,7 @@ const COMPILED_TOOL_SPECS: readonly CompiledToolSpec[] = [
     pos: [-0.002, -0.02, 0.052],
     rot: [0.22, 0, 0],
     scale: 1.08,
+    hand: { pos: [0, 0, 0], rot: [1.0, 0, 0], scale: 1 },
   },
   {
     toolId: "slingshot",
@@ -485,6 +525,7 @@ const COMPILED_TOOL_SPECS: readonly CompiledToolSpec[] = [
     pos: [-0.002, 0.03, 0.06],
     rot: [0.04, 0, 0],
     scale: 1.14,
+    hand: { pos: [0, 0, 0], rot: [0.1, 0, 0], scale: 1 },
   },
   {
     toolId: "tranq-bow",
@@ -492,6 +533,7 @@ const COMPILED_TOOL_SPECS: readonly CompiledToolSpec[] = [
     pos: [-0.024, 0.02, 0.236],
     rot: [0.02, -0.04, -0.14],
     scale: 1.04,
+    hand: { pos: [0, 0, 0], rot: [0.0, 0, 0], scale: 1 },
   },
   {
     toolId: "torch",
@@ -499,6 +541,7 @@ const COMPILED_TOOL_SPECS: readonly CompiledToolSpec[] = [
     pos: [0.001, 0.01, 0.058],
     rot: [0.14, 0, -0.04],
     scale: 0.76,
+    hand: { pos: [0, 0, 0], rot: [0.3, 0, 0], scale: 0.9 },
   },
   {
     toolId: "bola",
@@ -506,10 +549,68 @@ const COMPILED_TOOL_SPECS: readonly CompiledToolSpec[] = [
     pos: [0.015, 0.03, 0.06],
     rot: [0.12, 0.2, 0],
     scale: 1.08,
+    hand: { pos: [0, 0, 0], rot: [-0.4, 0, 0], scale: 1 },
+  },
+  {
+    toolId: "pike",
+    modelId: "metal-pike",
+    pos: [-0.004, 0.01, 0.06],
+    rot: [-0.08, -0.08, 0],
+    scale: 1,
+    hand: { pos: [0, 0, 0], rot: [-0.45, 0, 0], scale: 1 },
+  },
+  {
+    toolId: "crossbow",
+    modelId: "crossbow",
+    pos: [-0.002, 0, 0.056],
+    rot: [0, 0, 0],
+    scale: 1,
+    hand: { pos: [0, 0, 0], rot: [-0.5, 0, 0], scale: 1 },
+  },
+  {
+    toolId: "food",
+    modelId: "cooked-meat",
+    foodVariant: "meat",
+    pos: [-0.002, 0, 0.056],
+    rot: [0.2, 0, 0],
+    scale: 1,
+    hand: { pos: [0, 0, 0], rot: [0.5, 0, 0], scale: 1 },
+  },
+  {
+    toolId: "food",
+    modelId: "berry-handful",
+    foodVariant: "berries",
+    pos: [-0.002, 0.08, 0.056],
+    rot: [0, 0, 0],
+    scale: 1,
+    hand: { pos: [0, 0.06, 0], rot: [-0.3, 0, 0], scale: 1 },
   },
 ];
 
+/** Carries metal parts that need the stronger IBL response to read as steel rather than grey paint. */
+const METAL_TOOL_MODEL_IDS: ReadonlySet<PrimalModelId> = new Set([
+  "metal-pick",
+  "metal-hatchet",
+  "metal-pike",
+  "crossbow",
+]);
+
+/** Shooting or eating must not play the third-person overhead melee swing. */
+const NO_MELEE_SWING_TOOLS: ReadonlySet<ToolTierId> = new Set([
+  "slingshot",
+  "tranq-bow",
+  "crossbow",
+  "food",
+]);
+
 const MAX_PARTICLES = 48;
+/** Burst chips are culled inside this distance and never exceed ~30 px radius at 720p. */
+const PARTICLE_NEAR_HIDE_DISTANCE = 0.4;
+const PARTICLE_MAX_SCALE_PER_METRE = 0.41;
+const MAX_BUBBLES = 24;
+const BREATH_BUBBLE_INTERVAL = 0.8;
+const BUBBLE_NEAR_FADE_START = 0.3;
+const BUBBLE_NEAR_FADE_END = 0.6;
 const MAX_VFX_RINGS = 6;
 const BOSS_SCALE = 1.18;
 const DINO_CULL_DIST_DEFAULT = 85;
@@ -536,14 +637,23 @@ const DINO_TINT_MIN = 0.65;
 const DINO_TINT_MAX = 1.25;
 const DINO_SINGLE_MESH_TINT_MIN = 0.86;
 const DINO_SINGLE_MESH_TINT_MAX = 1.12;
-const DINO_PBR_ENV_INTENSITY = 1.42;
-const DINO_PBR_ROUGHNESS_MIN = 0.48;
-const DINO_PBR_ROUGHNESS_MAX = 0.68;
-const DINO_PBR_CLEARCOAT_INTENSITY = 0.24;
-const DINO_PBR_CLEARCOAT_ROUGHNESS = 0.36;
-const DINO_PBR_CLEARCOAT_IOR = 1.45;
+// Dry reptile hide. The roughness factor multiplies the baked ORM map, whose smooth patches read as
+// wet plastic in the sun, so it lifts the whole map (the shader saturates at 1) while keeping its
+// variation. Reflectance sits below plastic's 4% and there is no clear coat.
+const DINO_PBR_ENV_INTENSITY = 1.05;
+const DINO_PBR_ROUGHNESS = 1.3;
+const DINO_PBR_F0_FACTOR = 0.5;
+/** Strike peak of every baked 1.0 s `Attack` clip (wind-up 0-0.36 s, jaw/horn contact at 0.5 s). */
+const DINO_ATTACK_PEAK_SECONDS = 0.5;
+/** Tail of `attackTimer` that the simulation leaves for the recoil after the hit lands. */
+const DINO_ATTACK_FOLLOW_THROUGH_SECONDS = 0.16;
+const DINO_ATTACK_SPEED_MIN = 0.85;
+const DINO_ATTACK_SPEED_MAX = 1.8;
+const DINO_POSE_SETTLE_SECONDS = 0.45;
 const TOOL_METAL_PBR_ENV_INTENSITY = 1.32;
 const TORCH_EMBER_COUNT = 6;
+/** Height of the ember cup above the grip in `torch-item.glb`. */
+const TORCH_CUP_HEIGHT = 0.295;
 const MAX_DINO_SHADOWS = 48;
 const PLASMA_PILLAR_MOTE_COUNT = 14;
 const SKY_BEAM_V_SCALE = 3.0;
@@ -765,10 +875,9 @@ function ensureLitMaterialReady(material: Material | null): void {
 }
 
 /**
- * Enhances dinosaur & creature `PBRMaterial` surfaces with sunlit organic scale/horn
- * specular contrast, clamped non-plastic roughness (`0.48–0.68`), boosted IBL response
- * (`1.42`), and subtle reptile clearCoat rim sheen (`intensity = 0.24`, `roughness = 0.36`,
- * `IOR = 1.45`). Idempotent with zero redundant dirtying across shared GPU-instanced rigs.
+ * Gives dinosaur `PBRMaterial` surfaces a dry, leathery response: full use of the baked
+ * roughness map, reduced dielectric reflectance and no clear coat, so scale relief comes from
+ * the normal map instead of wet highlights. Idempotent across shared GPU-instanced rigs.
  */
 export function applyDinoPbrScaleSheen(material: Material | null): void {
   if (!material) {
@@ -790,30 +899,24 @@ export function applyDinoPbrScaleSheen(material: Material | null): void {
   ) {
     mat.environmentIntensity = DINO_PBR_ENV_INTENSITY;
   }
-  if ("roughness" in mat) {
-    const baseRough = typeof mat.roughness === "number" ? mat.roughness : DINO_PBR_ROUGHNESS_MAX;
-    const clampedRough = Math.max(
-      DINO_PBR_ROUGHNESS_MIN,
-      Math.min(DINO_PBR_ROUGHNESS_MAX, baseRough),
-    );
-    if (mat.roughness !== clampedRough) {
-      mat.roughness = clampedRough;
-    }
+  if ("roughness" in mat && mat.roughness !== DINO_PBR_ROUGHNESS) {
+    mat.roughness = DINO_PBR_ROUGHNESS;
   }
-  if (mat.clearCoat) {
-    if (!mat.clearCoat.isEnabled) {
-      mat.clearCoat.isEnabled = true;
-    }
-    if (mat.clearCoat.intensity !== DINO_PBR_CLEARCOAT_INTENSITY) {
-      mat.clearCoat.intensity = DINO_PBR_CLEARCOAT_INTENSITY;
-    }
-    if (mat.clearCoat.roughness !== DINO_PBR_CLEARCOAT_ROUGHNESS) {
-      mat.clearCoat.roughness = DINO_PBR_CLEARCOAT_ROUGHNESS;
-    }
-    if (mat.clearCoat.indexOfRefraction !== DINO_PBR_CLEARCOAT_IOR) {
-      mat.clearCoat.indexOfRefraction = DINO_PBR_CLEARCOAT_IOR;
-    }
+  if (typeof mat.metallicF0Factor === "number" && mat.metallicF0Factor !== DINO_PBR_F0_FACTOR) {
+    mat.metallicF0Factor = DINO_PBR_F0_FACTOR;
   }
+  if (mat.clearCoat?.isEnabled) {
+    mat.clearCoat.isEnabled = false;
+  }
+}
+
+/** Playback speed that puts the clip's strike peak on the hit for a freshly started `attackTimer`. */
+export function computeDinoAttackSpeedRatio(attackTimer: number): number {
+  const windUp = Math.max(0.05, attackTimer - DINO_ATTACK_FOLLOW_THROUGH_SECONDS);
+  return Math.max(
+    DINO_ATTACK_SPEED_MIN,
+    Math.min(DINO_ATTACK_SPEED_MAX, DINO_ATTACK_PEAK_SECONDS / windUp),
+  );
 }
 
 function applyMetallicToolPbrSheen(material: Material | null): void {
@@ -831,6 +934,44 @@ function applyMetallicToolPbrSheen(material: Material | null): void {
   ) {
     mat.environmentIntensity = TOOL_METAL_PBR_ENV_INTENSITY;
   }
+}
+
+/** Hollow bubble sprite: thin bright rim, almost clear middle and an off-centre glint. */
+function createBubbleTexture(scene: Scene): RawTexture {
+  const size = 64;
+  const data = new Uint8Array(size * size * 4);
+  for (let py = 0; py < size; py += 1) {
+    for (let px = 0; px < size; px += 1) {
+      const u = ((px + 0.5) / size) * 2 - 1;
+      const v = ((py + 0.5) / size) * 2 - 1;
+      const d = Math.hypot(u, v);
+      const rim = Math.exp(-(((d - 0.84) / 0.085) ** 2));
+      const body = d < 0.86 ? 0.05 + 0.16 * d * d * d : 0;
+      // Light comes from the surface, so the upper rim is brighter than the lower one.
+      const lit = 0.42 + 0.58 * Math.max(0, Math.min(1, 0.5 + v * 0.7 - u * 0.2));
+      const glint = Math.exp(-((u + 0.34) ** 2 + (v - 0.4) ** 2) / 0.018);
+      const alpha = Math.min(1, rim * lit * 0.85 + body + glint * 0.95);
+      const o = (py * size + px) * 4;
+      data[o] = 255;
+      data[o + 1] = 255;
+      data[o + 2] = 255;
+      data[o + 3] = Math.round(alpha * 255);
+    }
+  }
+  const tex = RawTexture.CreateRGBATexture(
+    data,
+    size,
+    size,
+    scene,
+    true,
+    false,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  tex.name = "primal-bubble-tex";
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  return tex;
 }
 
 function hasSameEnabledLights(mesh: AbstractMesh, sceneLights: readonly Light[]): boolean {
@@ -1738,7 +1879,6 @@ export class PrimalEntities3D {
   private codexCrystalMesh!: TransformNode;
   private toolAnchors!: Readonly<Record<ToolTierId, TransformNode>>;
   private toolVisuals: readonly ToolSlotVisual[] = [];
-  private readonly viewmodelStaticMeshes: Mesh[] = [];
   private readonly fallbackHandMeshes: Mesh[] = [];
   private compiledHandsInstance: ModelInstance | null = null;
   private compiledHandsLeftFlip: TransformNode | null = null;
@@ -1750,6 +1890,11 @@ export class PrimalEntities3D {
   private compiledHandsLoaded = false;
   private readonly drawablePartsByTool = new Map<ToolTierId, DrawablePartRef[]>();
   private torchFlameRig: TorchFlameRig | null = null;
+  private torchFlameLit = true;
+  private foodNodes!: Readonly<Record<FoodVariant, TransformNode>>;
+  private activeFoodVariant: FoodVariant = "berries";
+  private readonly crossbowBoltMeshes: AbstractMesh[] = [];
+  private crossbowBoltLoaded = true;
 
   // Third-person on-foot survivor avatar
   private thirdPersonSurvivor!: ThirdPersonSurvivorRig;
@@ -1771,6 +1916,13 @@ export class PrimalEntities3D {
   private levelUpPillarAge = 0;
   private levelUpPillarLifetime = 0;
   private breathBubbleTimer = 0;
+  private bubbles!: BubbleSwarm;
+  private bubbleCursor = 0;
+  private bubbleSequence = 0;
+  private prevPlayerX = 0;
+  private prevPlayerZ = 0;
+  private playerVelX = 0;
+  private playerVelZ = 0;
 
   private lastWorldRevision = -1;
   private lastElapsed = 0;
@@ -2155,7 +2307,6 @@ export class PrimalEntities3D {
       water: this.makeEmissiveMat("primal-burst-water-mat", "#a6f0ff", true),
       gold: this.makeLitBurstMat("primal-burst-gold-mat", "#f0cb54", 0.2),
       cyan: this.makeEmissiveMat("primal-burst-cyan-mat", "#54eeff", true),
-      bubble: this.makeTranslucentEmissiveMat("primal-burst-bubble-mat", "#c8faff", 0.38),
     };
 
     // 11 frozen shared materials for all species shockwave rings
@@ -2678,6 +2829,7 @@ export class PrimalEntities3D {
     this.codexCrystalMesh = vm.codexCrystal;
     this.toolAnchors = vm.toolAnchors;
     this.toolVisuals = vm.toolVisuals;
+    this.setActiveFoodVariant(this.activeFoodVariant);
     if (this.catalog.isLoaded("survivor-hands")) {
       this.attachCompiledHandsModel();
     }
@@ -2685,11 +2837,14 @@ export class PrimalEntities3D {
     // Build articulated 3rd-person survivor avatar (shown when cameraView === "third-person" on foot)
     this.thirdPersonSurvivor = this.buildThirdPersonSurvivor();
     this.thirdPersonSurvivor.root.setEnabled(false);
+    this.attachCompiledHandTools();
     if (this.catalog.isLoaded("survivor")) {
       this.attachCompiledThirdPersonSurvivor();
     }
 
-    // Pre-allocate 40 pooled impact & celebration particles sharing 1 geometry & frozen burst materials
+    this.bubbles = this.buildBubbleSwarm();
+
+    // Pre-allocate 48 pooled impact & celebration particles sharing 1 geometry & frozen burst materials
     for (let i = 0; i < MAX_PARTICLES; i += 1) {
       const mesh = this.particleProto.clone(`primal-particle-${String(i)}`, this.entitiesRoot);
       mesh.material = this.burstMats.hit;
@@ -2898,11 +3053,6 @@ export class PrimalEntities3D {
       }
     }
 
-    for (let i = 0; i < this.viewmodelStaticMeshes.length; i += 1) {
-      const m = this.viewmodelStaticMeshes[i];
-      if (m) syncMeshWithSource(m);
-    }
-
     for (let i = 0; i < this.fallbackHandMeshes.length; i += 1) {
       const m = this.fallbackHandMeshes[i];
       if (m) syncMeshWithSource(m);
@@ -2920,6 +3070,14 @@ export class PrimalEntities3D {
     for (let i = 0; i < this.thirdPersonSurvivor.toolMeshes.length; i += 1) {
       const m = this.thirdPersonSurvivor.toolMeshes[i];
       if (m) syncMeshWithSource(m);
+    }
+    for (let i = 0; i < this.thirdPersonSurvivor.handToolVisuals.length; i += 1) {
+      const visual = this.thirdPersonSurvivor.handToolVisuals[i];
+      if (!visual) continue;
+      for (let j = 0; j < visual.compiledMeshes.length; j += 1) {
+        const m = visual.compiledMeshes[j];
+        if (m) syncMeshWithSource(m);
+      }
     }
     for (let i = 0; i < this.thirdPersonSurvivor.compiledMeshes.length; i += 1) {
       const m = this.thirdPersonSurvivor.compiledMeshes[i];
@@ -2941,6 +3099,17 @@ export class PrimalEntities3D {
       }
     }
     return count;
+  }
+
+  /** Compiled tool models held by the third-person survivor. */
+  getCompiledHandToolCount(): number {
+    return this.baseResourcesBuilt ? this.thirdPersonSurvivor.handToolVisuals.length : 0;
+  }
+
+  getActiveBubbleCount(): number {
+    return this.baseResourcesBuilt && this.bubbles.mesh.isVisible
+      ? this.bubbles.mesh.thinInstanceCount
+      : 0;
   }
 
   isViewmodelVisible(): boolean {
@@ -2975,6 +3144,10 @@ export class PrimalEntities3D {
       for (const anchor of Object.values(this.toolAnchors)) {
         anchor.setEnabled(true);
       }
+      this.foodNodes.meat.setEnabled(true);
+      this.foodNodes.berries.setEnabled(true);
+      this.bubbles.mesh.thinInstanceCount = 1;
+      this.bubbles.mesh.isVisible = true;
       if (this.compiledHandsLoaded) {
         this.compiledRightHandGrip?.setEnabled(true);
         this.compiledRightHandBow?.setEnabled(true);
@@ -2996,6 +3169,9 @@ export class PrimalEntities3D {
     ][]) {
       anchor.setEnabled(toolId === this.activeTool);
     }
+    this.setActiveFoodVariant(this.activeFoodVariant);
+    this.bubbles.mesh.thinInstanceCount = 0;
+    this.bubbles.mesh.isVisible = false;
     if (this.compiledHandsLoaded) {
       this.compiledRightHandGrip?.setEnabled(!this.rightHandInBowDrawPose);
       this.compiledRightHandBow?.setEnabled(this.rightHandInBowDrawPose);
@@ -3050,6 +3226,7 @@ export class PrimalEntities3D {
       }
       this.attachCompiledToolModel(tv);
     }
+    this.attachCompiledHandTools();
   }
 
   /**
@@ -3185,14 +3362,16 @@ export class PrimalEntities3D {
             this.spawnRing(px, wy, pz, "water", 0.28, ev.mounted ? 2.4 : 1.35, 0.45, 0.04);
             this.spawnBurst(px, wy + 0.08, pz, "water", ev.mounted ? 5 : 3, 12);
           } else if (ev.surface === "swim") {
-            this.spawnBurst(px, py + 0.65, pz, "bubble", 3, -2.4);
+            this.spawnBubbles(snapshot, 2);
           }
           break;
         }
         case "water-submerge": {
           const wy = WATER_Y + 0.06;
           this.spawnRing(px, wy, pz, "water", 0.35, 2.6, 0.55, 0.05);
-          this.spawnBurst(px, ev.submerged ? py + 0.8 : wy + 0.15, pz, "bubble", 6, -2.2);
+          if (ev.submerged) {
+            this.spawnBubbles(snapshot, 9);
+          }
           break;
         }
         case "spear-break": {
@@ -3308,6 +3487,12 @@ export class PrimalEntities3D {
 
     const dt = Math.max(0, Math.min(0.1, elapsedSeconds - this.lastElapsed));
     this.lastElapsed = elapsedSeconds;
+    if (dt > 0) {
+      this.playerVelX = (snapshot.player.x - this.prevPlayerX) / dt;
+      this.playerVelZ = (snapshot.player.z - this.prevPlayerZ) / dt;
+    }
+    this.prevPlayerX = snapshot.player.x;
+    this.prevPlayerZ = snapshot.player.z;
 
     if (snapshot.worldRevision !== this.lastWorldRevision) {
       this.resetDynamicEntities(snapshot.worldRevision);
@@ -3326,7 +3511,8 @@ export class PrimalEntities3D {
     // 1. Sync articulated dinosaurs (contact shadows, PBR variants, glTF anims, KO, bola, carcass, boss)
     this.syncDinos(snapshot, elapsedSeconds, dt);
 
-    // 2. Sync first-person viewmodel (hidden on title, when mounted, or in 3rd-person view)
+    // 2. Sync held-tool state, then the first-person viewmodel (hidden on title, when mounted, or in 3rd-person view)
+    this.syncHeldToolState(snapshot);
     this.syncViewmodel(snapshot, elapsedSeconds, hideViewmodel, aimDrawProgress);
 
     // 3. Sync 3rd-person on-foot survivor avatar + right-hand equipped tool
@@ -3339,22 +3525,14 @@ export class PrimalEntities3D {
     // 5. Emit ambient underwater breath bubbles when submerged
     if (snapshot.mode === "playing" && snapshot.player.underwater && dt > 0) {
       this.breathBubbleTimer += dt;
-      if (this.breathBubbleTimer >= 0.55) {
+      if (this.breathBubbleTimer >= BREATH_BUBBLE_INTERVAL) {
         this.breathBubbleTimer = 0;
-        const fx = Math.sin(snapshot.player.yaw);
-        const fz = Math.cos(snapshot.player.yaw);
-        this.spawnBurst(
-          snapshot.player.x + fx * 0.55,
-          snapshot.player.y + 1.05,
-          snapshot.player.z + fz * 0.55,
-          "bubble",
-          2,
-          -2.4,
-        );
+        this.spawnBubbles(snapshot, 3);
       }
     } else {
       this.breathBubbleTimer = 0;
     }
+    this.stepBubbles(dt);
 
     // 6. Detect resource node hits for wood/stone/leaf/metal-ore sparks & step pooled VFX
     this.detectNodeImpactBursts(snapshot);
@@ -3608,6 +3786,9 @@ export class PrimalEntities3D {
     this.lastNodesRef = null;
     this.hadActiveNodeShake = false;
     this.breathBubbleTimer = 0;
+    this.bubbles.lifetime.fill(0);
+    this.bubbles.mesh.thinInstanceCount = 0;
+    this.bubbles.mesh.isVisible = false;
 
     for (const p of this.particles) {
       p.active = false;
@@ -3685,6 +3866,40 @@ export class PrimalEntities3D {
     }
     rig.animPlaying = false;
     rig.activeAnimClip = "none";
+  }
+
+  /** Starts blending from whatever clip was playing into the neutral pose, so a KO never snaps. */
+  private beginLimpPose(rig: DinoRig): void {
+    rig.lastAttackTimer = 0;
+    rig.lastRoarPulse = 0;
+    const idle = rig.animIdle;
+    if (!rig.hasSkeletalRig || !idle || rig.activeAnimClip === "none") {
+      this.stopAllDinoAnimations(rig);
+      return;
+    }
+    rig.animWalk?.stop();
+    rig.animAttack?.stop();
+    if (rig.activeAnimClip !== "idle") {
+      idle.start(true, 0.02);
+      rig.activeAnimClip = "idle";
+    }
+    idle.speedRatio = 0.02;
+    rig.poseSettleTimer = DINO_POSE_SETTLE_SECONDS;
+  }
+
+  private stepLimpPose(rig: DinoRig, dt: number): void {
+    if (rig.poseSettleTimer > 0) {
+      rig.poseSettleTimer -= dt;
+      return;
+    }
+    if (rig.activeAnimClip === "idle" && rig.hasSkeletalRig) {
+      // Pause in place: resetting to the first frame here would be the very pop we just avoided.
+      rig.animIdle?.stop();
+      rig.animPlaying = false;
+      rig.activeAnimClip = "none";
+      return;
+    }
+    this.stopAllDinoAnimations(rig);
   }
 
   private disposeDinoRig(rig: DinoRig): void {
@@ -4558,6 +4773,10 @@ export class PrimalEntities3D {
       animAttack: null,
       activeAnimClip: "none",
       animPhaseSeeded: false,
+      attackSpeedRatio: 1,
+      lastAttackTimer: 0,
+      lastRoarPulse: 0,
+      poseSettleTimer: 0,
       variantHideMeshes: [],
       fallbackMeshes: [],
       shadowCasterMesh: null,
@@ -4895,23 +5114,27 @@ export class PrimalEntities3D {
         if (!rig.lastCarcass) {
           rig.lastCarcass = true;
           rig.sleepStarsRoot?.setEnabled(false);
-          rig.lastUnconscious = false;
           rig.shockwaveRing?.setEnabled(false);
           rig.lastShockwaveActive = false;
-          this.stopAllDinoAnimations(rig);
+          // A dinosaur killed on its feet topples over; one killed while KO'd already lies down.
+          if (!rig.lastUnconscious) {
+            this.beginLimpPose(rig);
+          }
+          rig.lastUnconscious = false;
         }
-        this.stopAllDinoAnimations(rig);
+        this.stepLimpPose(rig, dt);
         const rem = Math.max(0.15, Math.min(1, dino.carcassRemaining));
-        const carcassScale = 0.62 + 0.38 * rem;
-        rig.knockoutRoll = 1;
+        rig.knockoutRoll += (1 - rig.knockoutRoll) * (dt > 0 ? Math.min(1, dt * 5.5) : 1);
+        const slump = rig.knockoutRoll;
+        const carcassScale = 1 - slump * 0.38 * (1 - rem);
         rig.lastYaw = dino.yaw;
         rig.turnBank = 0;
-        rig.bodyPivot.rotation.z = 1.48 * rollSign;
-        rig.bodyPivot.rotation.x = 0.08;
+        rig.bodyPivot.rotation.z = 1.48 * slump * rollSign;
+        rig.bodyPivot.rotation.x = 0.08 * slump;
         rig.bodyPivot.rotation.y = 0;
-        rig.bodyPivot.position.y = spec.radius * 0.3 * carcassScale;
+        rig.bodyPivot.position.y = spec.radius * 0.3 * carcassScale * slump;
         rig.bodyPivot.scaling.set(1, 1, 1);
-        rig.modelAnchor.scaling.set(carcassScale, carcassScale * 0.86, carcassScale);
+        rig.modelAnchor.scaling.set(carcassScale, carcassScale * (1 - 0.14 * slump), carcassScale);
         continue;
       }
 
@@ -4933,7 +5156,7 @@ export class PrimalEntities3D {
       if (unconscious !== rig.lastUnconscious) {
         if (unconscious) {
           this.ensureSleepVfx(rig).setEnabled(true);
-          this.stopAllDinoAnimations(rig);
+          this.beginLimpPose(rig);
         } else if (rig.sleepStarsRoot) {
           rig.sleepStarsRoot.setEnabled(false);
         }
@@ -4941,7 +5164,7 @@ export class PrimalEntities3D {
       }
 
       if (unconscious) {
-        this.stopAllDinoAnimations(rig);
+        this.stepLimpPose(rig, dt);
         rig.lastYaw = dino.yaw;
         rig.turnBank = 0;
         if (!rig.hasArticulatedSubparts) {
@@ -5199,9 +5422,25 @@ export class PrimalEntities3D {
 
     const moveRatio = bolaSnared ? 0.2 : Math.min(2.0, dino.speed / Math.max(1, specWalkSpeed));
     const isMoving = !bolaSnared && (dino.speed > 0.15 || dino.flying || dino.aquatic);
+    // A new swing or roar restarts the clip; its speed puts the strike on the damage moment.
+    const attackClip = rig.animAttack;
+    const freshSwing = attackClip !== null && dino.attackTimer > rig.lastAttackTimer + 0.02;
+    const freshRoar = attackClip !== null && dino.roarPulse > rig.lastRoarPulse + 0.02;
+    rig.lastAttackTimer = dino.attackTimer;
+    rig.lastRoarPulse = dino.roarPulse;
+    if (freshRoar) {
+      rig.attackSpeedRatio = 1;
+    } else if (freshSwing) {
+      rig.attackSpeedRatio = computeDinoAttackSpeedRatio(dino.attackTimer);
+    }
+    // Let the recoil play out after the hit unless the dinosaur is already running again.
+    const recoiling =
+      attackClip !== null &&
+      rig.activeAnimClip === "attack" &&
+      attackClip.isPlaying &&
+      dino.speed <= specWalkSpeed * 0.5;
     const wantAttack =
-      (dino.attackTimer > 0.02 || dino.roarPulse > 0.04 || dino.aiState === "attack") &&
-      rig.animAttack !== null;
+      attackClip !== null && (dino.attackTimer > 0.02 || dino.roarPulse > 0.04 || recoiling);
 
     let desired: "idle" | "walk" | "attack";
     if (wantAttack) {
@@ -5228,7 +5467,7 @@ export class PrimalEntities3D {
         targetSpeedRatio = Math.max(0.65, Math.min(2.0, 0.65 + moveRatio * 0.65));
       }
     } else if (desired === "attack") {
-      targetSpeedRatio = dino.roarPulse > 0.04 ? 1.0 : 1.3;
+      targetSpeedRatio = rig.attackSpeedRatio;
     }
 
     const targetClip =
@@ -5246,10 +5485,8 @@ export class PrimalEntities3D {
         if (prevClip && prevClip !== targetClip) {
           prevClip.stop();
         }
-        const shouldLoop =
-          desired !== "attack" || dino.aiState === "attack" || dino.roarPulse > 0.04;
         targetClip.speedRatio = targetSpeedRatio;
-        targetClip.start(shouldLoop, targetSpeedRatio);
+        targetClip.start(desired !== "attack", targetSpeedRatio);
         // Deterministically stagger initial Idle/Walk frame by rig.phase so herds never step in lockstep
         if (!rig.animPhaseSeeded && desired !== "attack") {
           const from = Number.isFinite(targetClip.from) ? targetClip.from : 0;
@@ -5265,9 +5502,14 @@ export class PrimalEntities3D {
         rig.animPlaying = true;
       } else {
         targetClip.speedRatio = targetSpeedRatio;
-        if (desired === "attack" && !targetClip.isPlaying && dino.attackTimer > 0.02) {
-          const shouldLoop = dino.aiState === "attack" || dino.roarPulse > 0.04;
-          targetClip.start(shouldLoop, targetSpeedRatio);
+        const restart =
+          desired === "attack" &&
+          (freshSwing || freshRoar || (!targetClip.isPlaying && dino.attackTimer > 0.02));
+        if (restart) {
+          if (targetClip.isPlaying) {
+            targetClip.stop();
+          }
+          targetClip.start(false, targetSpeedRatio);
           rig.animPlaying = true;
         }
       }
@@ -5550,6 +5792,7 @@ export class PrimalEntities3D {
     const root = new TransformNode(`${namePrefix}-flame-root`, this.scene);
     root.position.set(pos[0], pos[1], pos[2]);
     root.parent = parent;
+    root.setEnabled(this.torchFlameLit);
 
     const cardScales: readonly { readonly scaleX: number; readonly scaleY: number }[] = [
       { scaleX: 1, scaleY: 1 },
@@ -5568,6 +5811,8 @@ export class PrimalEntities3D {
     flameMesh.material = this.torchFlameVolumetricMat;
     flameMesh.isPickable = false;
     flameMesh.doNotSyncBoundingInfo = true;
+    // Without a synced bounding box the frustum test would cull a flame that moves with the hand.
+    flameMesh.alwaysSelectAsActiveMesh = true;
     flameMesh.parent = root;
 
     const embersMesh = CreateIcoSphere(
@@ -5603,6 +5848,109 @@ export class PrimalEntities3D {
     return { root, flameMesh, embersMesh, emberMatrices, emberCount };
   }
 
+  private applyToolPose(root: TransformNode, pose: ToolPose): void {
+    root.position.set(pose.pos[0], pose.pos[1], pose.pos[2]);
+    root.rotation.set(pose.rot[0], pose.rot[1], pose.rot[2]);
+    root.scaling.set(pose.scale, pose.scale, pose.scale);
+  }
+
+  /** Material and part fix-ups every held copy of a tool needs, in first and third person. */
+  private prepareCompiledToolMeshes(modelId: PrimalModelId, meshes: readonly AbstractMesh[]): void {
+    for (let i = 0; i < meshes.length; i += 1) {
+      const mesh = meshes[i];
+      if (!mesh) continue;
+      if (METAL_TOOL_MODEL_IDS.has(modelId)) {
+        applyMetallicToolPbrSheen(
+          mesh instanceof InstancedMesh ? mesh.sourceMesh.material : mesh.material,
+        );
+      }
+      // The geometric flame cones are replaced by the volumetric additive flame cards.
+      if (mesh.name.includes("TorchFlame")) {
+        mesh.isVisible = false;
+        mesh.setEnabled(false);
+      }
+      if (modelId === "crossbow" && mesh.name.includes("CrossbowBolt")) {
+        this.crossbowBoltMeshes.push(mesh);
+        mesh.setEnabled(this.crossbowBoltLoaded);
+      }
+    }
+  }
+
+  /** Puts the same compiled models the first-person view uses into the survivor's right hand. */
+  private attachCompiledHandTools(): void {
+    const rig = this.thirdPersonSurvivor;
+    for (const spec of COMPILED_TOOL_SPECS) {
+      if (
+        !this.catalog.isLoaded(spec.modelId) ||
+        rig.handToolVisuals.some((v) => v.spec === spec)
+      ) {
+        continue;
+      }
+      const instance = this.catalog.instantiate(spec.modelId, {
+        namePrefix: `primal-3p-${spec.modelId}`,
+      });
+      if (!instance) {
+        continue;
+      }
+      const parent = spec.foodVariant
+        ? rig.foodNodes[spec.foodVariant]
+        : rig.handToolNodes[spec.toolId];
+      const flame = spec.toolId === "torch" ? this.thirdPersonTorchFlameMesh : null;
+      for (let i = rig.toolMeshes.length - 1; i >= 0; i -= 1) {
+        const mesh = rig.toolMeshes[i];
+        if (mesh && mesh !== flame && mesh.parent === parent) {
+          mesh.dispose();
+          rig.toolMeshes.splice(i, 1);
+        }
+      }
+      instance.root.parent = parent;
+      this.applyToolPose(instance.root, spec.hand);
+      const compiledMeshes = instance.root.getChildMeshes(false);
+      this.prepareCompiledToolMeshes(spec.modelId, compiledMeshes);
+      if (flame) {
+        flame.parent = instance.root;
+        flame.position.set(0, TORCH_CUP_HEIGHT + 0.11, 0);
+      }
+      rig.handToolVisuals.push({ spec, instance, compiledMeshes });
+    }
+  }
+
+  private setActiveFoodVariant(variant: FoodVariant): void {
+    this.activeFoodVariant = variant;
+    this.foodNodes.meat.setEnabled(variant === "meat");
+    this.foodNodes.berries.setEnabled(variant === "berries");
+  }
+
+  /** Per-frame state shared by both views; every branch only writes on change. */
+  private syncHeldToolState(snapshot: PrimalSnapshot): void {
+    const p = snapshot.player;
+    const variant: FoodVariant = snapshot.resources.cookedMeat > 0 ? "meat" : "berries";
+    if (variant !== this.activeFoodVariant && !this.shaderWarmupViewmodelActive) {
+      this.setActiveFoodVariant(variant);
+    }
+    const thirdPersonFood = this.thirdPersonSurvivor.foodNodes;
+    if (thirdPersonFood.meat.isEnabled(false) !== (variant === "meat")) {
+      thirdPersonFood.meat.setEnabled(variant === "meat");
+      thirdPersonFood.berries.setEnabled(variant === "berries");
+    }
+
+    const slot = snapshot.hotbar[p.selectedSlot];
+    const boltLoaded = slot?.itemId !== "crossbow" || (slot.count !== 0 && p.swingProgress <= 0.01);
+    if (boltLoaded !== this.crossbowBoltLoaded) {
+      this.crossbowBoltLoaded = boltLoaded;
+      for (let i = 0; i < this.crossbowBoltMeshes.length; i += 1) {
+        this.crossbowBoltMeshes[i]?.setEnabled(boltLoaded);
+      }
+    }
+
+    const lit = !p.underwater;
+    if (lit !== this.torchFlameLit) {
+      this.torchFlameLit = lit;
+      this.torchFlameRig?.root.setEnabled(lit);
+      this.thirdPersonTorchFlameMesh?.setEnabled(lit);
+    }
+  }
+
   private attachCompiledToolModel(tv: ToolSlotVisual): boolean {
     const inst = this.catalog.instantiate(tv.spec.modelId, {
       namePrefix: `primal-vm-${tv.spec.modelId}`,
@@ -5619,40 +5967,23 @@ export class PrimalEntities3D {
       this.disposeTorchFlameRig();
     }
 
-    const anchor = this.toolAnchors[tv.spec.toolId];
-    inst.root.parent = anchor;
-    inst.root.position.set(tv.spec.pos[0], tv.spec.pos[1], tv.spec.pos[2]);
-    inst.root.rotation.set(tv.spec.rot[0], tv.spec.rot[1], tv.spec.rot[2]);
-    inst.root.scaling.set(tv.spec.scale, tv.spec.scale, tv.spec.scale);
+    inst.root.parent = tv.parent;
+    this.applyToolPose(inst.root, tv.spec);
 
     const childMeshes = inst.root.getChildMeshes(false);
     tv.compiledMeshes = childMeshes;
 
-    if (tv.spec.modelId === "metal-pick" || tv.spec.modelId === "metal-hatchet") {
-      for (let i = 0; i < childMeshes.length; i += 1) {
-        const child = childMeshes[i];
-        if (!child) continue;
-        if (child instanceof InstancedMesh) {
-          applyMetallicToolPbrSheen(child.sourceMesh.material);
-        } else {
-          applyMetallicToolPbrSheen(child.material);
-        }
-      }
+    this.prepareCompiledToolMeshes(tv.spec.modelId, childMeshes);
+    if (tv.spec.modelId === "crossbow") {
+      // The model is cocked with a bolt on the rail, so nothing slides while aiming.
+      this.drawablePartsByTool.delete("crossbow");
     }
 
     if (tv.spec.modelId === "torch-item") {
-      // Hide angular geometric flame cones from torch-item.glb and replace with 3 crossed
-      // volumetric additive flame cards + rising glowing embers anchored at the ember cup.
-      for (let i = 0; i < childMeshes.length; i += 1) {
-        const child = childMeshes[i];
-        if (child && child.name.includes("TorchFlame")) {
-          child.isVisible = false;
-          child.setEnabled(false);
-        }
-      }
+      // 3 crossed volumetric additive flame cards + rising glowing embers at the ember cup.
       this.torchFlameRig = this.buildVolumetricTorchFlameRig(
         inst.root,
-        [0, 0.295, 0],
+        [0, TORCH_CUP_HEIGHT, 0],
         0.24,
         0.3,
         "primal-vm-torch",
@@ -6017,6 +6348,19 @@ export class PrimalEntities3D {
         }
         break;
       }
+      case "food": {
+        const ration = add(
+          CreateIcoSphere(
+            `${anchor.name}-fb`,
+            { radius: 0.092, subdivisions: 1, flat: true },
+            this.scene,
+          ),
+          this.foodMeatMat,
+        );
+        ration.position.set(-0.02, 0.07, 0.08);
+        ration.scaling.set(1.2, 0.78, 0.92);
+        break;
+      }
       default:
         break;
     }
@@ -6036,16 +6380,6 @@ export class PrimalEntities3D {
   } {
     const root = new TransformNode("primal-viewmodel-root", this.scene);
     root.parent = camera;
-
-    const addVmMesh = (mesh: Mesh, mat: StandardMaterial, parent: TransformNode): Mesh => {
-      mesh.material = mat;
-      mesh.isPickable = false;
-      mesh.doNotSyncBoundingInfo = true;
-      mesh.alwaysSelectAsActiveMesh = true;
-      mesh.parent = parent;
-      this.viewmodelStaticMeshes.push(mesh);
-      return mesh;
-    };
 
     const addVmHandMesh = (mesh: Mesh, mat: StandardMaterial, parent: TransformNode): Mesh => {
       mesh.material = mat;
@@ -6407,48 +6741,29 @@ export class PrimalEntities3D {
       bola: makeAnchor("bola"),
     };
 
-    // Mount all 10 compiled .glb tools (with lightweight fallbacks when headless/loading)
+    const makeFoodNode = (variant: FoodVariant): TransformNode => {
+      const n = new TransformNode(`primal-vm-food-${variant}`, this.scene);
+      n.parent = toolAnchors.food;
+      return n;
+    };
+    this.foodNodes = { meat: makeFoodNode("meat"), berries: makeFoodNode("berries") };
+
+    // Mount all 14 compiled .glb tools & foods (with lightweight fallbacks when headless/loading)
     const toolVisuals: ToolSlotVisual[] = [];
     for (const spec of COMPILED_TOOL_SPECS) {
       const tv: ToolSlotVisual = {
         spec,
+        parent: spec.foodVariant ? this.foodNodes[spec.foodVariant] : toolAnchors[spec.toolId],
         instance: null,
         compiledMeshes: [],
         fallbacks: [],
         usingCompiled: false,
       };
-      const loaded = this.catalog.isLoaded(spec.modelId);
-      if (loaded) {
-        const attached = this.attachCompiledToolModel(tv);
-        if (!attached) {
-          tv.fallbacks = this.buildFallbackToolMeshes(spec.toolId, toolAnchors[spec.toolId]);
-        }
-      } else {
-        tv.fallbacks = this.buildFallbackToolMeshes(spec.toolId, toolAnchors[spec.toolId]);
+      if (!this.catalog.isLoaded(spec.modelId) || !this.attachCompiledToolModel(tv)) {
+        tv.fallbacks = this.buildFallbackToolMeshes(spec.toolId, tv.parent);
       }
       toolVisuals.push(tv);
     }
-
-    // Build forged metal Pike & Crossbow 1st-person viewmodel meshes directly (disposed via viewmodelStaticMeshes)
-    for (const extraTool of ["pike", "crossbow"] as const) {
-      const created = this.buildFallbackToolMeshes(extraTool, toolAnchors[extraTool]);
-      for (const m of created) {
-        this.viewmodelStaticMeshes.push(m);
-      }
-    }
-
-    // Food Ration (Cooked Meat / Berry bundle)
-    const foodMesh = addVmMesh(
-      CreateIcoSphere(
-        "primal-vm-food-ration",
-        { radius: 0.092, subdivisions: 1, flat: true },
-        this.scene,
-      ),
-      this.foodMeatMat,
-      toolAnchors.food,
-    );
-    foodMesh.position.set(-0.02, 0.07, 0.08);
-    foodMesh.scaling.set(1.2, 0.78, 0.92);
 
     return {
       root,
@@ -6935,7 +7250,6 @@ export class PrimalEntities3D {
       handToolNodes.torch,
     );
     torchFlame3p.position.set(0, 0.44, 0.2);
-    torchFlame3p.doNotSyncBoundingInfo = true;
     this.thirdPersonTorchFlameMesh = torchFlame3p;
 
     const bola3p = add3pMesh(
@@ -6949,12 +7263,27 @@ export class PrimalEntities3D {
     );
     bola3p.position.set(0, -0.04, 0.12);
 
-    const food3p = add3pMesh(
-      CreateIcoSphere("primal-3p-food", { radius: 0.08, subdivisions: 0, flat: true }, this.scene),
-      this.foodMeatMat,
-      handToolNodes.food,
-    );
-    food3p.position.set(0, 0.02, 0.1);
+    const make3pFoodNode = (variant: FoodVariant): TransformNode => {
+      const n = new TransformNode(`primal-3p-food-${variant}`, this.scene);
+      n.parent = handToolNodes.food;
+      n.setEnabled(variant === this.activeFoodVariant);
+      nodes.push(n);
+      const food3p = add3pMesh(
+        CreateIcoSphere(
+          `primal-3p-food-${variant}-fb`,
+          { radius: 0.08, subdivisions: 0, flat: true },
+          this.scene,
+        ),
+        this.foodMeatMat,
+        n,
+      );
+      food3p.position.set(0, 0.02, 0.1);
+      return n;
+    };
+    const foodNodes: Record<FoodVariant, TransformNode> = {
+      meat: make3pFoodNode("meat"),
+      berries: make3pFoodNode("berries"),
+    };
 
     const shadow = this.contactShadowProto.createInstance("primal-3p-shadow");
     shadow.isPickable = false;
@@ -6973,7 +7302,9 @@ export class PrimalEntities3D {
       rightHandToolAnchor,
       handToolNodes,
       fallbackBodyMeshes,
+      foodNodes,
       toolMeshes,
+      handToolVisuals: [],
       shadowMesh: shadow,
       nodes,
       instance: null,
@@ -7198,7 +7529,7 @@ export class PrimalEntities3D {
       const desiredClip: SurvivorAnimClip =
         p.underwater || p.inWater
           ? "swim"
-          : p.swingProgress > 0.02
+          : p.swingProgress > 0.02 && !NO_MELEE_SWING_TOOLS.has(nextTool)
             ? "attack"
             : moving && p.sprinting
               ? "run"
@@ -7246,7 +7577,7 @@ export class PrimalEntities3D {
       this.thirdPersonSurvivor.rightArm.rotation.x = stride * 0.7 - swing * 1.15;
     }
 
-    if (nextTool === "torch" && this.thirdPersonTorchFlameMesh) {
+    if (nextTool === "torch" && this.torchFlameLit && this.thirdPersonTorchFlameMesh) {
       const phase = elapsedSeconds * 15.5;
       const sx = 0.94 + Math.cos(phase * 0.8) * 0.09;
       const sy = 0.96 + Math.sin(phase) * 0.14;
@@ -7364,7 +7695,10 @@ export class PrimalEntities3D {
         const rangedAnchor = this.toolAnchors[nextTool];
         rangedAnchor.position.set(0, 0, -draw * 0.025);
         rangedAnchor.rotation.set(-draw * 0.04, 0, 0);
-        rangedAnchor.scaling.set(1 + draw * 0.028, 1 - draw * 0.024, 1 + draw * 0.055);
+        // A crossbow is rigid while shouldered; only bow limbs flex.
+        if (isBow) {
+          rangedAnchor.scaling.set(1 + draw * 0.028, 1 - draw * 0.024, 1 + draw * 0.055);
+        }
       }
     }
 
@@ -7417,7 +7751,7 @@ export class PrimalEntities3D {
     }
 
     // Flicker & sway merged 3-quad additive 1P torch flame + batched ThinInstance rising orange-gold embers
-    if (nextTool === "torch" && this.torchFlameRig) {
+    if (nextTool === "torch" && this.torchFlameLit && this.torchFlameRig) {
       const flameMesh = this.torchFlameRig.flameMesh;
       const scaleY =
         0.92 + Math.sin(elapsedSeconds * 14.5) * 0.12 + Math.sin(elapsedSeconds * 21.2) * 0.04;
@@ -7725,7 +8059,7 @@ export class PrimalEntities3D {
       }
       slot.mesh.material = mat;
       slot.mesh.position.set(slot.x, slot.y, slot.z);
-      slot.mesh.scaling.set(slot.scale, slot.scale, slot.scale);
+      this.applyParticleScale(slot, slot.scale);
       slot.mesh.setEnabled(true);
     }
   }
@@ -7776,10 +8110,180 @@ export class PrimalEntities3D {
       p.y += p.vy * dt;
       p.z += p.vz * dt;
       const remain = 1 - p.age / p.lifetime;
-      const s = p.scale * remain;
       p.mesh.position.set(p.x, p.y, p.z);
-      p.mesh.scaling.set(s, s, s);
+      this.applyParticleScale(p, p.scale * remain);
       p.mesh.rotation.y += dt * 5;
+    }
+  }
+
+  /** Caps the on-screen size of a chip near the camera and hides it right in front of the lens. */
+  private applyParticleScale(p: ImpactParticle, scale: number): void {
+    const cam = this.camera.position;
+    const dist = Math.hypot(p.x - cam.x, p.y - cam.y, p.z - cam.z);
+    const s =
+      dist < PARTICLE_NEAR_HIDE_DISTANCE
+        ? 0
+        : Math.min(
+            scale,
+            (dist - PARTICLE_NEAR_HIDE_DISTANCE * 0.5) * PARTICLE_MAX_SCALE_PER_METRE,
+          );
+    p.mesh.scaling.set(s, s, s);
+  }
+
+  private buildBubbleSwarm(): BubbleSwarm {
+    const tex = createBubbleTexture(this.scene);
+    this.vfxTextures.push(tex);
+    const mat = new StandardMaterial("primal-bubble-mat", this.scene);
+    mat.disableLighting = true;
+    mat.diffuseColor = COLOR_BLACK.clone();
+    mat.specularColor = COLOR_BLACK.clone();
+    mat.emissiveColor = new Color3(0.78, 0.95, 1);
+    mat.diffuseTexture = tex;
+    mat.useAlphaFromDiffuseTexture = true;
+    mat.backFaceCulling = false;
+    mat.disableDepthWrite = true;
+    mat.freeze();
+    this.materials.push(mat);
+
+    const mesh = CreatePlane("primal-breath-bubbles", { size: 2 }, this.scene);
+    mesh.material = mat;
+    mesh.isPickable = false;
+    mesh.applyFog = false;
+    mesh.doNotSyncBoundingInfo = true;
+    mesh.alwaysSelectAsActiveMesh = true;
+    mesh.parent = this.entitiesRoot;
+    const matrices = new Float32Array(MAX_BUBBLES * 16);
+    const colors = new Float32Array(MAX_BUBBLES * 4);
+    mesh.thinInstanceSetBuffer("matrix", matrices, 16, false);
+    mesh.thinInstanceSetBuffer("color", colors, 4, false);
+    mesh.thinInstanceCount = 0;
+    mesh.isVisible = false;
+    return {
+      mesh,
+      matrices,
+      colors,
+      x: new Float32Array(MAX_BUBBLES),
+      y: new Float32Array(MAX_BUBBLES),
+      z: new Float32Array(MAX_BUBBLES),
+      vx: new Float32Array(MAX_BUBBLES),
+      vy: new Float32Array(MAX_BUBBLES),
+      vz: new Float32Array(MAX_BUBBLES),
+      age: new Float32Array(MAX_BUBBLES),
+      lifetime: new Float32Array(MAX_BUBBLES),
+      radius: new Float32Array(MAX_BUBBLES),
+    };
+  }
+
+  /**
+   * Releases small bubbles from the mouth. In first person they start low on the left and right
+   * edges of the view, clear of the reticle; in third person they leave the survivor's face.
+   */
+  private spawnBubbles(snapshot: PrimalSnapshot, count: number): void {
+    const p = snapshot.player;
+    const firstPerson = p.cameraView !== "third-person" && p.mountedDinoId === null;
+    const b = this.bubbles;
+    const fx = Math.sin(p.yaw);
+    const fz = Math.cos(p.yaw);
+    const cam = this.camera.position;
+    for (let i = 0; i < count; i += 1) {
+      const slot = this.bubbleCursor;
+      this.bubbleCursor = (this.bubbleCursor + 1) % MAX_BUBBLES;
+      this.bubbleSequence = (this.bubbleSequence + 1) % 4096;
+      const seq = this.bubbleSequence;
+      const r1 = (seq * 0.618034) % 1;
+      const r2 = (seq * 0.754878) % 1;
+      const r3 = (seq * 0.569841) % 1;
+      const side = seq % 2 === 0 ? 1 : -1;
+      const lateral = firstPerson ? side * (0.46 + r1 * 0.34) : side * r1 * 0.12;
+      const ahead = firstPerson ? 0.78 + r2 * 0.4 : 0.42 + r2 * 0.12;
+      const originX = firstPerson ? cam.x : p.x;
+      const originY = firstPerson ? cam.y - 0.34 - r3 * 0.16 : p.y + 1.02 + r3 * 0.1;
+      const originZ = firstPerson ? cam.z : p.z;
+      b.x[slot] = originX + fx * ahead + fz * lateral;
+      b.y[slot] = originY;
+      b.z[slot] = originZ + fz * ahead - fx * lateral;
+      b.vx[slot] = this.playerVelX * 0.9 + fz * side * 0.06;
+      b.vy[slot] = 0.34 + r2 * 0.26;
+      b.vz[slot] = this.playerVelZ * 0.9 - fx * side * 0.06;
+      b.age[slot] = -r3 * 0.35;
+      b.lifetime[slot] = 1.1 + r1 * 0.6;
+      b.radius[slot] = 0.006 + r2 * r2 * 0.013;
+    }
+  }
+
+  private stepBubbles(dt: number): void {
+    if (dt <= 0 || this.shaderWarmupViewmodelActive) {
+      return;
+    }
+    const b = this.bubbles;
+    const view = this.camera.getWorldMatrix().m;
+    const cam = this.camera.position;
+    const drag = Math.max(0, 1 - dt * 0.7);
+    let drawn = 0;
+    for (let i = 0; i < MAX_BUBBLES; i += 1) {
+      const lifetime = b.lifetime[i] ?? 0;
+      if (lifetime <= 0) continue;
+      const age = (b.age[i] ?? 0) + dt;
+      b.age[i] = age;
+      const vx = (b.vx[i] ?? 0) * drag;
+      const vz = (b.vz[i] ?? 0) * drag;
+      const vy = Math.min(0.9, (b.vy[i] ?? 0) + dt * 0.35);
+      b.vx[i] = vx;
+      b.vy[i] = vy;
+      b.vz[i] = vz;
+      const wobble = Math.sin(age * 7 + i * 1.7) * 0.05;
+      const x = (b.x[i] ?? 0) + (vx + wobble) * dt;
+      const y = (b.y[i] ?? 0) + (age > 0 ? vy * dt : 0);
+      const z = (b.z[i] ?? 0) + (vz - wobble) * dt;
+      b.x[i] = x;
+      b.y[i] = y;
+      b.z[i] = z;
+      if (age >= lifetime || y >= WATER_Y) {
+        b.lifetime[i] = 0;
+        continue;
+      }
+      if (age <= 0) continue;
+
+      const dist = Math.hypot(x - cam.x, y - cam.y, z - cam.z);
+      const near = Math.max(
+        0,
+        Math.min(
+          1,
+          (dist - BUBBLE_NEAR_FADE_START) / (BUBBLE_NEAR_FADE_END - BUBBLE_NEAR_FADE_START),
+        ),
+      );
+      const fade = near * Math.min(1, age * 8) * Math.min(1, (lifetime - age) * 3);
+      if (fade <= 0.01) continue;
+      const size = (b.radius[i] ?? 0) * (1 + age * 0.25);
+      const m = drawn * 16;
+      for (let axis = 0; axis < 3; axis += 1) {
+        for (let c = 0; c < 3; c += 1) {
+          b.matrices[m + axis * 4 + c] = (view[axis * 4 + c] ?? 0) * size;
+        }
+        b.matrices[m + axis * 4 + 3] = 0;
+      }
+      b.matrices[m + 12] = x;
+      b.matrices[m + 13] = y;
+      b.matrices[m + 14] = z;
+      b.matrices[m + 15] = 1;
+      const col = drawn * 4;
+      b.colors[col] = 1;
+      b.colors[col + 1] = 1;
+      b.colors[col + 2] = 1;
+      b.colors[col + 3] = fade;
+      drawn += 1;
+    }
+    if (drawn > 0) {
+      b.mesh.thinInstanceCount = drawn;
+      b.mesh.thinInstanceBufferUpdated("matrix");
+      b.mesh.thinInstanceBufferUpdated("color");
+    }
+    const visible = drawn > 0;
+    if (visible !== b.mesh.isVisible) {
+      b.mesh.isVisible = visible;
+      if (!visible) {
+        b.mesh.thinInstanceCount = 0;
+      }
     }
   }
 
@@ -7863,16 +8367,13 @@ export class PrimalEntities3D {
         }
         tv.fallbacks = [];
       }
+      this.crossbowBoltMeshes.length = 0;
+      this.foodNodes.meat.dispose();
+      this.foodNodes.berries.dispose();
+      this.bubbles.mesh.dispose();
       this.disposeTorchFlameRig();
       this.thirdPersonTorchFlameMesh = null;
       this.dinoContactShadowMesh.dispose();
-
-      for (const m of this.viewmodelStaticMeshes) {
-        if (!m.isDisposed()) {
-          m.dispose();
-        }
-      }
-      this.viewmodelStaticMeshes.length = 0;
 
       for (const m of this.fallbackHandMeshes) {
         if (!m.isDisposed()) {
@@ -7925,6 +8426,11 @@ export class PrimalEntities3D {
           m.dispose();
         }
       }
+      this.thirdPersonSurvivor.toolMeshes.length = 0;
+      for (const visual of this.thirdPersonSurvivor.handToolVisuals) {
+        visual.instance.dispose();
+      }
+      this.thirdPersonSurvivor.handToolVisuals.length = 0;
       if (!this.thirdPersonSurvivor.shadowMesh.isDisposed()) {
         this.thirdPersonSurvivor.shadowMesh.dispose();
       }

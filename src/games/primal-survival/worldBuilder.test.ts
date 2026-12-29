@@ -8,7 +8,9 @@ import { ShadowGenerator } from "@babylonjs/core/Lights/Shadows/shadowGenerator"
 import { MaterialDefines } from "@babylonjs/core/Materials/materialDefines";
 import { ImageProcessingConfiguration } from "@babylonjs/core/Materials/imageProcessingConfiguration";
 import { Material } from "@babylonjs/core/Materials/material";
+import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import type { BaseTexture } from "@babylonjs/core/Materials/Textures/baseTexture";
 import { RawTexture } from "@babylonjs/core/Materials/Textures/rawTexture";
 import type { UniformBuffer } from "@babylonjs/core/Materials/uniformBuffer";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
@@ -37,7 +39,13 @@ import type {
   WeatherKind,
 } from "./types.ts";
 import {
+  computeAmbientOcclusionRange,
   computeSkyDomeBlend,
+  FarHazeState,
+  PrimalFarHazePlugin,
+  PrimalObeliskGlowPlugin,
+  PrimalOceanPlugin,
+  PrimalSkyHazePlugin,
   PrimalTerrainSplatPlugin,
   PrimalWorldBuilder,
 } from "./worldBuilder.ts";
@@ -47,6 +55,29 @@ import {
   generateInitialResourceNodes,
   sampleTerrainHeight,
 } from "./worldData.ts";
+
+/** Every texture except Babylon's lookup table that all PBR materials share and the scene itself owns. */
+function worldTextures(scene: Scene): BaseTexture[] {
+  return scene.textures.filter((t) => t !== scene.environmentBRDFTexture);
+}
+
+function getPbrMaterial(scene: Scene, name: string): PBRMaterial {
+  const mat = scene.getMaterialByName(name);
+  if (!(mat instanceof PBRMaterial)) {
+    throw new Error(`Expected ${name} to be a PBRMaterial`);
+  }
+  return mat;
+}
+
+function getOceanPlugin(scene: Scene): PrimalOceanPlugin {
+  const plugin = scene
+    .getMeshByName("primal-ocean-water")
+    ?.material?.pluginManager?.getPlugin("PrimalOcean");
+  if (!(plugin instanceof PrimalOceanPlugin)) {
+    throw new Error("Expected the ocean material to carry PrimalOceanPlugin");
+  }
+  return plugin;
+}
 
 function createMockLoader() {
   return vi.fn((_source: string | ArrayBufferView, targetScene: Scene) => {
@@ -418,16 +449,17 @@ describe("PrimalWorldBuilder", () => {
     expect(terrain instanceof Mesh ? terrain.getTotalIndices() : 0).toBe(55296);
     expect(terrain?.isWorldMatrixFrozen).toBe(true);
     expect(terrain?.receiveShadows).toBe(true);
-    const terrainMat = terrain?.material as StandardMaterial;
-    expect(terrainMat.diffuseTexture).not.toBeNull();
+    const terrainMat = getPbrMaterial(scene, "primal-terrain-mat");
+    expect(terrain?.material).toBe(terrainMat);
+    expect(terrainMat.albedoTexture).not.toBeNull();
     expect(terrainMat.bumpTexture).not.toBeNull();
     expect(terrainMat.bumpTexture?.level).toBeCloseTo(0.62, 2);
-    expect(terrainMat.specularTexture).not.toBeNull();
-    expect(terrainMat.specularPower).toBe(10);
+    expect(terrainMat.metallic).toBe(0);
+    expect(terrainMat.roughness ?? 0).toBeGreaterThan(0.9);
     expect(terrainMat.maxSimultaneousLights).toBe(4);
     expect(terrainMat.isFrozen).toBe(false);
 
-    // Single-mesh distance-filtered ThinInstance ground cover (smooth rounded 8-tri pebbles/shells, ~2,200-anchor meadow grass, driftwood), dual-layer sky dome (ZERO flat cloud cards!), sun corona, starfield (160)
+    // Single-mesh distance-filtered ThinInstance ground cover (smooth rounded 80-tri pebbles/shells, ~2,200-anchor meadow grass, driftwood), dual-layer sky dome (ZERO flat cloud cards!), sun corona, starfield (160)
     const pebbles = scene.getMeshByName("primal-beach-pebbles");
     const grassMesh = scene.getMeshByName("primal-grass-tufts");
     const driftwood = scene.getMeshByName("primal-beach-driftwood");
@@ -441,7 +473,7 @@ describe("PrimalWorldBuilder", () => {
     expect(skyBase?.infiniteDistance).toBe(true);
     expect(skyBlend?.infiniteDistance).toBe(true);
     expect(pebbles instanceof Mesh ? pebbles.thinInstanceCount : 0).toBeGreaterThanOrEqual(150);
-    expect(pebbles instanceof Mesh ? pebbles.getTotalIndices() / 3 : 0).toBe(8);
+    expect(pebbles instanceof Mesh ? pebbles.getTotalIndices() / 3 : 0).toBe(80);
     expect(grassMesh).toBeInstanceOf(Mesh);
     for (const q of ["nw", "ne", "sw", "se"]) {
       expect(scene.getMeshByName(`primal-grass-tufts-${q}`)).toBeNull();
@@ -654,19 +686,21 @@ describe("PrimalWorldBuilder", () => {
 
     world.sync(withWeather(baseSnap, "clear"), 1.0);
     const rainRoot = scene.getTransformNodeByName("primal-rain-root");
-    const terrainMat = scene.getMeshByName("primal-island-terrain")?.material as StandardMaterial;
+    const terrainMat = getPbrMaterial(scene, "primal-terrain-mat");
+    const ocean = getOceanPlugin(scene);
+    const foamMesh = scene.getMeshByName("primal-shore-foam");
     const waterMat = scene.getMeshByName("primal-ocean-water")?.material as StandardMaterial;
     const clearFogEnd = scene.fogEnd;
     const clearEnv = scene.environmentIntensity;
     expect(rainRoot?.isEnabled()).toBe(false);
-    expect(terrainMat.diffuseColor.r).toBeCloseTo(1, 3);
+    expect(terrainMat.albedoColor.r).toBeCloseTo(1, 3);
 
     // Rainstorm enables rain, darkens wet terrain, and triggers lightning flash on storm cycle peak
     world.sync(withWeather(baseSnap, "rain"), 0.06);
     expect(rainRoot?.isEnabled()).toBe(true);
     expect(scene.fogEnd).toBeLessThan(clearFogEnd);
     expect(scene.environmentIntensity).toBeLessThan(clearEnv);
-    expect(terrainMat.diffuseColor.r).toBeLessThan(0.85);
+    expect(terrainMat.albedoColor.r).toBeLessThan(0.85);
     const flashSkyR = scene.clearColor.r;
 
     // Between lightning flashes sky returns darker storm slate
@@ -678,7 +712,7 @@ describe("PrimalWorldBuilder", () => {
     expect(rainRoot?.isEnabled()).toBe(false);
     expect(scene.fogStart).toBe(12);
     expect(scene.fogEnd).toBe(74);
-    expect(terrainMat.diffuseColor.r).toBeCloseTo(1, 3);
+    expect(terrainMat.albedoColor.r).toBeCloseTo(1, 3);
     world.sync(withWeather({ ...baseSnap, timeMinutes: 1350 }, "fog"), 3.5);
     expect(scene.fogEnd).toBe(74);
 
@@ -700,17 +734,20 @@ describe("PrimalWorldBuilder", () => {
     expect(world.isUnderwaterVisualActive()).toBe(true);
     expect(world.isTorchLightEnabled()).toBe(false);
     expect(rainRoot?.isEnabled()).toBe(false);
-    expect(scene.fogStart).toBe(4);
-    expect(scene.fogEnd).toBe(38);
+    expect(scene.fogStart).toBe(3);
+    expect(scene.fogEnd).toBe(44);
     expect(waterMat.backFaceCulling).toBe(false);
-    expect(scene.getMeshByName("primal-underwater-caustics")?.isEnabled()).toBe(true);
+    expect(ocean.isUnderwater()).toBe(true);
+    expect(ocean.getFogEnd()).toBe(44);
+    expect(foamMesh?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName("primal-underwater-bubbles-root")?.isEnabled()).toBe(true);
 
     // Surfacing cleanly restores surface atmosphere & water back-face culling
     world.sync(baseSnap, 4.5);
     expect(world.isUnderwaterVisualActive()).toBe(false);
     expect(waterMat.backFaceCulling).toBe(true);
-    expect(scene.getMeshByName("primal-underwater-caustics")?.isEnabled()).toBe(false);
+    expect(ocean.isUnderwater()).toBe(false);
+    expect(foamMesh?.isEnabled()).toBe(true);
     expect(scene.getTransformNodeByName("primal-underwater-bubbles-root")?.isEnabled()).toBe(false);
     expect(scene.fogEnd).toBeGreaterThan(150);
 
@@ -880,7 +917,7 @@ describe("PrimalWorldBuilder", () => {
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
     expect(scene.lights).toHaveLength(0);
-    expect(scene.textures).toHaveLength(0);
+    expect(worldTextures(scene)).toHaveLength(0);
     expect(scene.environmentTexture).toBeNull();
     scene.dispose();
     engine.dispose();
@@ -997,7 +1034,7 @@ describe("PrimalWorldBuilder", () => {
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
     expect(scene.lights).toHaveLength(0);
-    expect(scene.textures).toHaveLength(0);
+    expect(worldTextures(scene)).toHaveLength(0);
     expect(scene.environmentTexture).toBeNull();
     scene.dispose();
     engine.dispose();
@@ -1059,7 +1096,7 @@ describe("PrimalWorldBuilder", () => {
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
     expect(scene.lights).toHaveLength(0);
-    expect(scene.textures).toHaveLength(0);
+    expect(worldTextures(scene)).toHaveLength(0);
     expect(scene.environmentTexture).toBeNull();
     scene.dispose();
     engine.dispose();
@@ -1086,8 +1123,8 @@ describe("PrimalWorldBuilder", () => {
       expect(hemi.groundColor.g).toBeCloseTo(0.42, 2);
       expect(hemi.groundColor.b).toBeCloseTo(0.3, 2);
     }
-    expect(scene.fogStart).toBeCloseTo(56, 1);
-    expect(scene.fogEnd).toBeCloseTo(245, 1);
+    expect(scene.fogStart).toBeCloseTo(74, 1);
+    expect(scene.fogEnd).toBeCloseTo(330, 1);
     if (sun instanceof DirectionalLight) {
       expect(sun.shadowOrthoScale).toBeCloseTo(0.12, 3);
       expect(sun.orthoLeft).toBe(-42);
@@ -1097,15 +1134,15 @@ describe("PrimalWorldBuilder", () => {
     world.sync({ ...baseSnap, timeMinutes: 780 }, 0.2);
     expect(hemi?.intensity).toBeCloseTo(0.52, 2);
     expect(sun?.intensity).toBeCloseTo(3.45, 2);
-    expect(scene.fogStart).toBeCloseTo(58, 1);
-    expect(scene.fogEnd).toBeCloseTo(250, 1);
+    expect(scene.fogStart).toBeCloseTo(78, 1);
+    expect(scene.fogEnd).toBeCloseTo(340, 1);
 
     world.sync({ ...baseSnap, timeMinutes: 1095 }, 0.25);
-    expect(hemi?.intensity).toBeCloseTo(0.38, 2);
-    expect(sun?.intensity).toBeCloseTo(2.85, 2);
+    expect(hemi?.intensity).toBeCloseTo(0.46, 2);
+    expect(sun?.intensity).toBeCloseTo(3.1, 2);
 
     world.sync({ ...baseSnap, timeMinutes: 1230 }, 0.3);
-    expect(hemi?.intensity).toBeCloseTo(0.14, 2);
+    expect(hemi?.intensity).toBeCloseTo(0.2, 2);
     world.sync(baseSnap, 0.35);
 
     // Island-wide ThinInstance resource batches (palms, jungle trees, boulders, bushes) do NOT duplicate into directional shadow map
@@ -1183,31 +1220,29 @@ describe("PrimalWorldBuilder", () => {
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
     expect(scene.lights).toHaveLength(0);
-    expect(scene.textures).toHaveLength(0);
+    expect(worldTextures(scene)).toHaveLength(0);
     expect(scene.environmentTexture).toBeNull();
     scene.dispose();
     engine.dispose();
   });
 
-  it("drapes 12x12 underwater caustics onto sloped seabed on >2m swim and places pearlescent breath bubbles forward of camera eye", () => {
+  it("needs no caustics overlay mesh over the seabed and places pearlescent breath bubbles forward of camera eye", () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const catalog = new PrimalModelCatalog(scene);
     const world = new PrimalWorldBuilder(scene, catalog);
     const baseSnap = createTestSnapshot({ timeMinutes: 660 });
 
-    const caustics = scene.getMeshByName("primal-underwater-caustics");
-    const causticsMat = scene.getMaterialByName(
-      "primal-underwater-caustics-mat",
-    ) as StandardMaterial;
     const bubblesRoot = scene.getTransformNodeByName("primal-underwater-bubbles-root");
     const bubblesMesh = scene.getMeshByName("primal-underwater-bubbles");
     const bubblesMat = scene.getMaterialByName("primal-underwater-bubble-mat") as StandardMaterial;
 
-    expect(caustics).toBeInstanceOf(Mesh);
+    // Caustics are projected inside the terrain shader, so no overlay mesh or material is drawn
+    expect(scene.getMeshByName("primal-underwater-caustics")).toBeNull();
+    expect(scene.getMaterialByName("primal-underwater-caustics-mat")).toBeNull();
+    const seabed = scene.getMeshByName("primal-seabed");
+    expect(seabed?.material).toBe(getPbrMaterial(scene, "primal-terrain-mat"));
     expect(bubblesMesh).toBeInstanceOf(Mesh);
-    expect(causticsMat.alpha).toBeCloseTo(0.48, 2);
-    expect(causticsMat.alphaMode).toBe(Constants.ALPHA_ADD);
     expect(bubblesMat.alpha).toBeCloseTo(0.34, 2);
     expect(bubblesMat.alpha).toBeLessThanOrEqual(0.44);
     expect(bubblesMat.emissiveFresnelParameters.isEnabled).toBe(true);
@@ -1217,15 +1252,10 @@ describe("PrimalWorldBuilder", () => {
       true,
     );
 
-    if (!(caustics instanceof Mesh) || !(bubblesMesh instanceof Mesh)) {
-      throw new Error("Expected underwater caustics and bubbles meshes");
+    if (!(bubblesMesh instanceof Mesh)) {
+      throw new Error("Expected underwater bubbles mesh");
     }
 
-    // 12x12 subdivisions -> 13x13 = 169 vertices (507 position floats)
-    const initialPositions = caustics.getVerticesData("position");
-    expect(initialPositions?.length).toBe(13 * 13 * 3);
-
-    const updateSpy = vi.spyOn(caustics, "updateVerticesData");
     const underwaterPlayer = {
       ...baseSnap.player,
       x: 0,
@@ -1236,39 +1266,8 @@ describe("PrimalWorldBuilder", () => {
       inWater: true,
       underwater: true,
     };
-
-    // Entering underwater immediately drapes caustics onto terrain height + 0.18
     world.sync({ ...baseSnap, player: underwaterPlayer }, 1.0);
-    expect(updateSpy).toHaveBeenCalledTimes(1);
-
-    const drapedPositions = caustics.getVerticesData("position");
-    expect(drapedPositions).not.toBeNull();
-    if (drapedPositions) {
-      let submergedCount = 0;
-      const anchorX = caustics.position.x;
-      const anchorZ = caustics.position.z;
-      for (let i = 0; i < drapedPositions.length; i += 3) {
-        const lx = drapedPositions[i] ?? 0;
-        const ly = drapedPositions[i + 1] ?? 0;
-        const lz = drapedPositions[i + 2] ?? 0;
-        const groundY = sampleTerrainHeight(anchorX + lx, anchorZ + lz);
-        if (groundY < WATER_Y - 0.12) {
-          submergedCount += 1;
-          expect(ly).toBeCloseTo(Math.min(WATER_Y - 0.12, groundY + 0.18), 3);
-        } else {
-          expect(ly).toBeCloseTo(groundY - 0.35, 3);
-        }
-      }
-      expect(submergedCount).toBeGreaterThan(80);
-    }
-
-    // Small swim (< 2m) reuses draped vertices without re-uploading buffer
-    world.sync({ ...baseSnap, player: { ...underwaterPlayer, x: 0.8, z: -93.4 } }, 1.2);
-    expect(updateSpy).toHaveBeenCalledTimes(1);
-
-    // Larger swim (> 2m) triggers in-place re-drape
     world.sync({ ...baseSnap, player: { ...underwaterPlayer, x: 3.5, z: -93.4 } }, 1.5);
-    expect(updateSpy).toHaveBeenCalledTimes(2);
 
     // Rising breath bubbles anchor at camera eye height and lie 1.6–4.5m forward of camera facing
     const eyeY = Math.max(
@@ -1292,13 +1291,12 @@ describe("PrimalWorldBuilder", () => {
       expect(eyeY + by).toBeLessThanOrEqual(WATER_Y - 0.07);
     }
 
-    updateSpy.mockRestore();
     world.dispose();
     catalog.dispose();
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
     expect(scene.lights).toHaveLength(0);
-    expect(scene.textures).toHaveLength(0);
+    expect(worldTextures(scene)).toHaveLength(0);
     expect(scene.environmentTexture).toBeNull();
     scene.dispose();
     engine.dispose();
@@ -1414,7 +1412,7 @@ describe("PrimalWorldBuilder", () => {
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
     expect(scene.lights).toHaveLength(0);
-    expect(scene.textures).toHaveLength(0);
+    expect(worldTextures(scene)).toHaveLength(0);
     expect(scene.environmentTexture).toBeNull();
     scene.dispose();
     engine.dispose();
@@ -1532,7 +1530,7 @@ describe("PrimalWorldBuilder", () => {
     }
 
     // Direct unit check of PrimalTerrainSplatPlugin samplers, UBO uniforms, Babylon 9 shader hooks, binding & disposal
-    const probeMat = new StandardMaterial("probe-splat-mat", scene);
+    const probeMat = new PBRMaterial("probe-splat-mat", scene);
     const mkTex = (name: string): RawTexture => {
       const t = RawTexture.CreateRGBATexture(new Uint8Array([128, 128, 255, 255]), 1, 1, scene);
       t.name = name;
@@ -1545,6 +1543,7 @@ describe("PrimalWorldBuilder", () => {
       sandNormal: mkTex("t-sand-n"),
       grassNormal: mkTex("t-grass-n"),
       cliffNormal: mkTex("t-cliff-n"),
+      caustic: mkTex("t-caustic"),
     };
     const plugin = new PrimalTerrainSplatPlugin(probeMat, splatTexSet, 28.0, true);
     expect(plugin.getClassName()).toBe("PrimalTerrainSplatPlugin");
@@ -1559,22 +1558,29 @@ describe("PrimalWorldBuilder", () => {
       "sandNormalSampler",
       "grassNormalSampler",
       "cliffNormalSampler",
+      "causticSampler",
     ]);
     const uniforms = plugin.getUniforms();
-    expect(uniforms.ubo).toEqual([{ name: "splatTileScale", size: 1, type: "float" }]);
+    expect(uniforms.ubo).toEqual([
+      { name: "splatTileScale", size: 1, type: "float" },
+      { name: "causticInfo", size: 2, type: "vec2" },
+    ]);
     expect(uniforms.fragment).toContain("uniform float splatTileScale;");
     const vCode = plugin.getCustomCode("vertex");
     const fCode = plugin.getCustomCode("fragment");
     expect(vCode?.["CUSTOM_VERTEX_DEFINITIONS"]).toContain("vSplatWeights");
     expect(vCode?.["CUSTOM_VERTEX_MAIN_END"]).toContain("uv2Updated");
     expect(fCode?.["CUSTOM_FRAGMENT_DEFINITIONS"]).toContain("sandAlbedoSampler");
-    expect(fCode?.["CUSTOM_FRAGMENT_UPDATE_DIFFUSE"]).toContain("baseColor.rgb = splatAlbedo;");
-    expect(fCode?.["CUSTOM_FRAGMENT_UPDATE_DIFFUSE"]).toContain("normalW = normalize(");
-    expect(fCode?.["CUSTOM_FRAGMENT_UPDATE_DIFFUSE"]).toContain("wetShoreBand");
-    expect(fCode?.["CUSTOM_FRAGMENT_UPDATE_DIFFUSE"]).toContain("0.56");
-    expect(fCode?.["CUSTOM_FRAGMENT_BEFORE_FOG"]).toContain("wetSheen");
+    const surfaceCode = fCode?.["CUSTOM_FRAGMENT_BEFORE_LIGHTS"] ?? "";
+    expect(surfaceCode).toContain("surfaceAlbedo = toLinearSpace(");
+    expect(surfaceCode).toContain("normalW = normalize(");
+    expect(surfaceCode).toContain("wetShoreBand");
+    expect(surfaceCode).toContain("causticMask");
+    expect(fCode?.["CUSTOM_FRAGMENT_UPDATE_METALLICROUGHNESS"]).toContain("primalWetness");
     expect(plugin.getCustomCode("compute")).toBeNull();
     const defs = new MaterialDefines();
+    plugin.prepareDefinesBeforeAttributes(defs);
+    expect(defs._needUVs).toBe(true); // Without this PBRMaterial drops the uv2 splat weights
     plugin.prepareDefines(defs, scene);
     expect(defs["PRIMAL_TERRAIN_SPLAT"]).toBe(true);
     // In NullEngine, RawTexture.isReady() starts false until marked ready -> guards incomplete textures safely
@@ -1586,18 +1592,23 @@ describe("PrimalWorldBuilder", () => {
     expect(plugin.hasTexture(splatTexSet.sandAlbedo)).toBe(true);
     const activeTexList: RawTexture[] = [];
     plugin.getActiveTextures(activeTexList);
-    expect(activeTexList).toHaveLength(6);
+    expect(activeTexList).toHaveLength(7);
     const updateFloatSpy = vi.fn();
+    const updateFloat2Spy = vi.fn();
     const setTextureSpy = vi.fn();
     const mockUbo = {
       useUbo: true,
       isSync: false,
       updateFloat: updateFloatSpy,
+      updateFloat2: updateFloat2Spy,
       setTexture: setTextureSpy,
     } as unknown as UniformBuffer;
+    plugin.setCaustics(12.5, 0.55);
+    expect(plugin.getCausticStrength()).toBe(0.55);
     plugin.bindForSubMesh(mockUbo, scene);
+    expect(updateFloat2Spy).toHaveBeenCalledWith("causticInfo", 12.5, 0.55);
     expect(updateFloatSpy).toHaveBeenCalledWith("splatTileScale", 28.0);
-    expect(setTextureSpy).toHaveBeenCalledTimes(6);
+    expect(setTextureSpy).toHaveBeenCalledTimes(7);
     probeMat.dispose(false, true);
     expect(plugin.getIsEnabled()).toBe(false);
 
@@ -1651,28 +1662,27 @@ describe("PrimalWorldBuilder", () => {
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
     expect(scene.lights).toHaveLength(0);
-    expect(scene.textures).toHaveLength(0);
+    expect(worldTextures(scene)).toHaveLength(0);
     expect(scene.environmentTexture).toBeNull();
     scene.dispose();
     engine.dispose();
   });
 
-  it("renders normal-mapped PBR terrain with dark slate-basalt Artifact Cave floor, dual-scrolling Fresnel ocean, coastal driftwood, and zero leaks on dispose", () => {
+  it("renders normal-mapped PBR terrain with dark slate-basalt Artifact Cave floor, animated plugin ocean, coastal driftwood, and zero leaks on dispose", () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const catalog = new PrimalModelCatalog(scene);
     const world = new PrimalWorldBuilder(scene, catalog);
     const baseSnap = createTestSnapshot({ timeMinutes: 780 });
 
-    // 1. Terrain 512x512 tiled albedo + tangent-space bumpTexture (level 0.62) + matte specularTexture
+    // 1. Terrain 512x512 tiled albedo + tangent-space bumpTexture (level 0.62)
     const terrain = scene.getMeshByName("primal-island-terrain") as Mesh | null;
-    const terrainMat = terrain?.material as StandardMaterial | null;
-    expect(terrainMat?.diffuseTexture?.name).toBe("primal-terrain-albedo-tex");
-    expect(terrainMat?.bumpTexture?.name).toBe("primal-terrain-normal-tex");
-    expect(terrainMat?.bumpTexture?.level).toBeCloseTo(0.62, 2);
-    expect(terrainMat?.specularTexture?.name).toBe("primal-terrain-specular-tex");
-    expect(terrainMat?.diffuseTexture?.getSize().width).toBe(512);
-    expect(terrainMat?.bumpTexture?.getSize().width).toBe(512);
+    const terrainMat = getPbrMaterial(scene, "primal-terrain-mat");
+    expect(terrainMat.albedoTexture?.name).toBe("primal-terrain-albedo-tex");
+    expect(terrainMat.bumpTexture?.name).toBe("primal-terrain-normal-tex");
+    expect(terrainMat.bumpTexture?.level).toBeCloseTo(0.62, 2);
+    expect(terrainMat.albedoTexture?.getSize().width).toBe(512);
+    expect(terrainMat.bumpTexture?.getSize().width).toBe(512);
 
     // Artifact Cave floor vertices near pedestal are painted dark slate-basalt (#2D343B), not olive highland green
     const terrainPos = terrain?.getVerticesData("position");
@@ -1701,24 +1711,40 @@ describe("PrimalWorldBuilder", () => {
       expect(caveVertsChecked).toBeGreaterThan(0);
     }
 
-    // 2. Reflective normal-mapped Fresnel ocean with dual-scrolling bumpTexture & specularPower 160
-    const waterMat = scene.getMeshByName("primal-ocean-water")?.material as StandardMaterial | null;
-    expect(waterMat?.bumpTexture?.name).toBe("primal-water-normal-tex");
-    expect(waterMat?.bumpTexture?.getSize().width).toBe(256);
-    expect(waterMat?.specularPower).toBe(160);
-    expect(waterMat?.reflectionTexture).toBe(scene.environmentTexture);
-    expect(waterMat?.reflectionFresnelParameters.isEnabled).toBe(true);
+    // 2. Unlit ocean material shaded by PrimalOceanPlugin from one seamless 256px wave-normal texture
+    const waterMesh = scene.getMeshByName("primal-ocean-water");
+    const waterMat = waterMesh?.material as StandardMaterial | null;
+    const ocean = getOceanPlugin(scene);
+    expect(waterMat?.disableLighting).toBe(true);
+    expect(waterMat?.fogEnabled).toBe(false);
+    const oceanTex: BaseTexture[] = [];
+    ocean.getActiveTextures(oceanTex);
+    expect(oceanTex).toHaveLength(1);
+    expect(oceanTex[0]?.name).toBe("primal-water-normal-tex");
+    expect(oceanTex[0]?.getSize().width).toBe(256);
 
+    // The sea reaches far past the clear-weather haze end, so no edge shows at the horizon
+    const oceanPos = waterMesh?.getVerticesData("position");
+    let oceanReach = 0;
+    if (oceanPos) {
+      for (let i = 0; i < oceanPos.length; i += 3) {
+        oceanReach = Math.max(oceanReach, Math.abs(oceanPos[i] ?? 0));
+      }
+    }
     world.sync(baseSnap, 1.0);
-    const rippleU1 = (waterMat?.diffuseTexture as { uOffset?: number } | null)?.uOffset ?? 0;
-    const normalU1 = (waterMat?.bumpTexture as { uOffset?: number } | null)?.uOffset ?? 0;
-    world.sync(baseSnap, 3.0);
-    const rippleU2 = (waterMat?.diffuseTexture as { uOffset?: number } | null)?.uOffset ?? 0;
-    const normalU2 = (waterMat?.bumpTexture as { uOffset?: number } | null)?.uOffset ?? 0;
-    expect(rippleU2).not.toBeCloseTo(rippleU1, 4);
-    expect(normalU2).not.toBeCloseTo(normalU1, 4);
+    expect(oceanReach).toBeGreaterThanOrEqual(ocean.getFogEnd());
 
-    // Underwater disables ocean Fresnel reflection cleanly; surfacing restores it
+    const waveTime = ocean.getTime();
+    world.sync(baseSnap, 3.0);
+    expect(ocean.getTime()).toBeGreaterThan(waveTime);
+
+    // One haze colour at the horizon: sea, sky and scene fog agree in every weather
+    for (const kind of ["clear", "fog", "rain"] as const) {
+      world.sync(withWeather(baseSnap, kind), 3.2);
+      expect(ocean.getHorizonColor().equalsWithEpsilon(scene.fogColor, 1e-4)).toBe(true);
+    }
+
+    // Diving switches to the underside view; surfacing restores the surface
     world.sync(
       {
         ...baseSnap,
@@ -1726,9 +1752,9 @@ describe("PrimalWorldBuilder", () => {
       },
       3.5,
     );
-    expect(waterMat?.reflectionFresnelParameters.isEnabled).toBe(false);
+    expect(ocean.isUnderwater()).toBe(true);
     world.sync(baseSnap, 4.0);
-    expect(waterMat?.reflectionFresnelParameters.isEnabled).toBe(true);
+    expect(ocean.isUnderwater()).toBe(false);
 
     // 3. Weathered coastal driftwood logs stay clear of Artifact Cave interior & player spawn
     const driftwood = scene.getMeshByName("primal-beach-driftwood");
@@ -1754,84 +1780,60 @@ describe("PrimalWorldBuilder", () => {
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
     expect(scene.lights).toHaveLength(0);
-    expect(scene.textures).toHaveLength(0);
+    expect(worldTextures(scene)).toHaveLength(0);
     expect(scene.environmentTexture).toBeNull();
     scene.dispose();
     engine.dispose();
   });
 
-  it("enforces matte terrain specular, deep cobalt-turquoise Fresnel ocean, smooth textured rocks/cave/volcano/tiers, and 2.6m structure grass clearance with zero leaks", () => {
+  it("enforces matte dry and glossy wet terrain, depth-tinted ocean, smooth textured rocks/cave/volcano/tiers, and 2.6m structure grass clearance with zero leaks", () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const catalog = new PrimalModelCatalog(scene);
     const world = new PrimalWorldBuilder(scene, catalog);
     const baseSnap = createTestSnapshot({ timeMinutes: 510 });
 
-    // 1. Matte dry terrain specular (0.024, 0.022, 0.020), specularPower 10 -> wet rain (0.085, 0.088, 0.095), specularPower 24
+    // 1. Matte dry terrain turns darker and glossier in rain, then dries again
     const terrain = scene.getMeshByName("primal-island-terrain") as Mesh | null;
-    const terrainMat = terrain?.material as StandardMaterial | null;
+    const terrainMat = getPbrMaterial(scene, "primal-terrain-mat");
     expect(terrain?.isUnIndexed).toBe(false);
     expect(terrain?.getTotalVertices()).toBe(9409);
-    expect(terrainMat?.specularColor.r).toBeCloseTo(0.024, 3);
-    expect(terrainMat?.specularColor.g).toBeCloseTo(0.022, 3);
-    expect(terrainMat?.specularColor.b).toBeCloseTo(0.02, 3);
-    expect(terrainMat?.specularPower).toBe(10);
+    expect(terrainMat.roughness).toBeCloseTo(0.96, 2);
 
     world.sync(withWeather(baseSnap, "rain"), 0.5);
-    expect(terrainMat?.specularColor.r).toBeCloseTo(0.085, 3);
-    expect(terrainMat?.specularColor.g).toBeCloseTo(0.088, 3);
-    expect(terrainMat?.specularColor.b).toBeCloseTo(0.095, 3);
-    expect(terrainMat?.specularPower).toBe(24);
+    expect(terrainMat.roughness).toBeCloseTo(0.55, 2);
 
     world.sync(withWeather(baseSnap, "clear"), 1.0);
-    expect(terrainMat?.specularColor.r).toBeCloseTo(0.024, 3);
-    expect(terrainMat?.specularPower).toBe(10);
+    expect(terrainMat.roughness).toBeCloseTo(0.96, 2);
 
-    // 2. Shimmering reflective coastal ocean (#145272 morning), darker translucent shallow river (alpha 0.72), vibrant Fresnel (bias 0.04, power 2.4), strong bump (level 1.85), HDR sun shimmer
+    // 2. Ocean colour and opacity come from depth: open sea is dark blue and opaque, the shore clear
     const waterMesh = scene.getMeshByName("primal-ocean-water") as Mesh | null;
-    const waterMat = waterMesh?.material as StandardMaterial | null;
-    expect(waterMat?.diffuseColor.equalsWithEpsilon(Color3.FromHexString("#145272"), 0.01)).toBe(
-      true,
-    );
-    expect(waterMat?.emissiveColor.equalsWithEpsilon(Color3.FromHexString("#051c28"), 0.01)).toBe(
-      true,
-    );
-    expect(waterMat?.specularColor.r).toBeGreaterThan(1.2);
-    expect(waterMat?.specularPower).toBe(160);
-    expect(waterMat?.alpha).toBeCloseTo(0.72, 2);
-    expect(waterMat?.bumpTexture?.level).toBeCloseTo(1.85, 2);
-    expect(waterMat?.reflectionFresnelParameters.bias).toBeCloseTo(0.04, 3);
-    expect(waterMat?.reflectionFresnelParameters.power).toBeCloseTo(2.4, 2);
-    expect(
-      waterMat?.reflectionFresnelParameters.leftColor.equalsWithEpsilon(
-        Color3.FromHexString("#a4d8f8"),
-        0.01,
-      ),
-    ).toBe(true);
-    expect(waterMat?.reflectionFresnelParameters.rightColor.r).toBeCloseTo(0.03, 3);
-    expect(waterMat?.reflectionFresnelParameters.rightColor.g).toBeCloseTo(0.06, 3);
-    expect(waterMat?.reflectionFresnelParameters.rightColor.b).toBeCloseTo(0.1, 3);
-
     const waterCols = waterMesh?.getVerticesData("color");
     expect(waterCols).not.toBeNull();
     if (waterCols) {
-      // Corner vertex at (-170, -170) is deep offshore cobalt (#061830 -> ~0.025, 0.095, 0.19)
-      expect(waterCols[0]).toBeCloseTo(0.025, 2);
-      expect(waterCols[1]).toBeCloseTo(0.095, 2);
-      expect(waterCols[2]).toBeCloseTo(0.19, 2);
+      expect(waterCols[2] ?? 0).toBeGreaterThan((waterCols[0] ?? 1) * 3);
+      const offshoreAlpha = waterCols[3] ?? 0;
+      let minAlpha = 1;
+      for (let i = 3; i < waterCols.length; i += 4) {
+        minAlpha = Math.min(minAlpha, waterCols[i] ?? 1);
+      }
+      expect(offshoreAlpha).toBeGreaterThan(0.9);
+      expect(minAlpha).toBeLessThan(offshoreAlpha - 0.2);
     }
 
     const foamMat = scene.getMaterialByName("primal-shore-foam-mat") as StandardMaterial | null;
     expect(foamMat?.alpha).toBeGreaterThanOrEqual(0.5);
     expect(foamMat?.alpha).toBeLessThanOrEqual(0.66);
 
-    // 3. Lean sculpted textured pebbles/shells (8 tris), smooth pickup stones, metal ore rock & veins
+    // 3. Rounded textured pebbles, smooth pickup stones, metal ore rock & veins
     const pebbleMesh = scene.getMeshByName("primal-beach-pebbles") as Mesh | null;
     expect(pebbleMesh).toBeInstanceOf(Mesh);
-    expect(pebbleMesh?.isUnIndexed).toBe(false);
-    expect(pebbleMesh?.getTotalIndices()).toBe(24);
-    expect((pebbleMesh?.material as StandardMaterial | null)?.diffuseTexture).not.toBeNull();
-    expect((pebbleMesh?.material as StandardMaterial | null)?.bumpTexture).not.toBeNull();
+    const pebbleTris = (pebbleMesh?.getTotalIndices() ?? 0) / 3;
+    expect(pebbleTris).toBeGreaterThanOrEqual(20);
+    expect(pebbleTris).toBeLessThanOrEqual(80);
+    const pebbleMat = pebbleMesh?.material as PBRMaterial | null;
+    expect(pebbleMat?.albedoTexture).not.toBeNull();
+    expect(pebbleMat?.bumpTexture).not.toBeNull();
 
     const smoothRockMeshes = [
       "primal-beach-stone-proto",
@@ -1843,14 +1845,13 @@ describe("PrimalWorldBuilder", () => {
       expect(m).toBeInstanceOf(Mesh);
       expect(m?.isUnIndexed).toBe(false);
       expect(m?.getTotalVertices() ?? 0).toBeGreaterThan(30);
-      const mat = m?.material as StandardMaterial | null;
-      expect(mat?.diffuseTexture).not.toBeNull();
-      expect(mat?.bumpTexture).not.toBeNull();
+      const mat = m?.material as PBRMaterial | null;
+      expect(mat?.albedoTexture).toBeTruthy();
+      expect(mat?.bumpTexture).toBeTruthy();
     }
-    expect(
-      (scene.getMaterialByName("primal-metal-node-vein-mat") as StandardMaterial | null)
-        ?.diffuseTexture?.name,
-    ).toBe("primal-metal-ore-albedo-tex");
+    expect(getPbrMaterial(scene, "primal-metal-node-vein-mat").albedoTexture?.name).toBe(
+      "primal-metal-ore-albedo-tex",
+    );
 
     // 4. Alpha-cutout 256x256 tropical meadow grass & fern card + 4-quad star (16 verts) on 1 single mesh + dynamic 2.6m clearance around placed structures
     const grassMesh = scene.getMeshByName("primal-grass-tufts") as Mesh | null;
@@ -1899,35 +1900,31 @@ describe("PrimalWorldBuilder", () => {
     }
 
     // 5. Textured sculpted basalt Artifact Cave, textured volcano & soft smoke, textured modular Thatch & Stone tiers
-    const caveRockMat = scene.getMaterialByName(
-      "primal-artifact-cave-rock-mat",
-    ) as StandardMaterial | null;
-    const cavePedestalMat = scene.getMaterialByName(
-      "primal-artifact-cave-pedestal-mat",
-    ) as StandardMaterial | null;
     const caveShell = scene.getMeshByName("primal-artifact-cave-shell") as Mesh | null;
-    expect(caveRockMat?.diffuseTexture?.name).toBe("primal-basalt-albedo-tex");
-    expect(caveRockMat?.bumpTexture?.name).toBe("primal-basalt-normal-tex");
-    expect(caveRockMat?.diffuseTexture?.getSize().width).toBe(256);
-    expect(cavePedestalMat?.diffuseTexture?.name).toBe("primal-basalt-albedo-tex");
-    expect(cavePedestalMat?.bumpTexture?.name).toBe("primal-basalt-normal-tex");
+    const caveRockMat = getPbrMaterial(scene, "primal-artifact-cave-rock-mat");
+    expect(caveRockMat.albedoTexture?.getSize().width).toBe(256);
     expect(caveShell?.getTotalVertices() ?? 0).toBeGreaterThan(800);
+    const texturedSurfaces = [
+      ["primal-artifact-cave-rock-mat", "primal-basalt-albedo-tex", "primal-basalt-normal-tex"],
+      ["primal-artifact-cave-pedestal-mat", "primal-basalt-albedo-tex", "primal-basalt-normal-tex"],
+      ["primal-volcano-mat", "primal-basalt-albedo-tex", "primal-basalt-normal-tex"],
+      ["primal-modular-thatch-mat", "primal-thatch-albedo-tex", "primal-thatch-bump-tex"],
+      [
+        "primal-modular-stone-mat",
+        "primal-dressed-stone-albedo-tex",
+        "primal-dressed-stone-bump-tex",
+      ],
+    ] as const;
+    for (const [matName, albedoName, normalName] of texturedSurfaces) {
+      const mat = getPbrMaterial(scene, matName);
+      expect(mat.albedoTexture?.name).toBe(albedoName);
+      expect(mat.bumpTexture?.name).toBe(normalName);
+      expect(mat.metallic).toBe(0);
+    }
 
-    const thatchMat = scene.getMaterialByName(
-      "primal-modular-thatch-mat",
-    ) as StandardMaterial | null;
-    const stoneMat = scene.getMaterialByName("primal-modular-stone-mat") as StandardMaterial | null;
-    expect(thatchMat?.diffuseTexture?.name).toBe("primal-thatch-albedo-tex");
-    expect(thatchMat?.bumpTexture?.name).toBe("primal-thatch-bump-tex");
-    expect(stoneMat?.diffuseTexture?.name).toBe("primal-dressed-stone-albedo-tex");
-    expect(stoneMat?.bumpTexture?.name).toBe("primal-dressed-stone-bump-tex");
-
-    const volcanoMat = scene.getMaterialByName("primal-volcano-mat") as StandardMaterial | null;
     const volcanoSmokeMat = scene.getMaterialByName(
       "primal-volcano-smoke-mat",
     ) as StandardMaterial | null;
-    expect(volcanoMat?.diffuseTexture?.name).toBe("primal-basalt-albedo-tex");
-    expect(volcanoMat?.bumpTexture?.name).toBe("primal-basalt-normal-tex");
     expect(volcanoSmokeMat?.alpha).toBe(0);
     expect(volcanoSmokeMat?.disableDepthWrite).toBe(true);
     for (let si = 0; si < 3; si += 1) {
@@ -1942,7 +1939,7 @@ describe("PrimalWorldBuilder", () => {
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
     expect(scene.lights).toHaveLength(0);
-    expect(scene.textures).toHaveLength(0);
+    expect(worldTextures(scene)).toHaveLength(0);
     expect(scene.environmentTexture).toBeNull();
     scene.dispose();
     engine.dispose();
@@ -2036,20 +2033,23 @@ describe("PrimalWorldBuilder", () => {
     expect(shadowCfg.structureMaxDist).toBe(32);
     expect(shadowCfg.dynamicMaxDist).toBe(50);
 
-    // 2. Smooth outward-facing beach pebbles (#c8bea8, upward crown normal ny > 0.8) & subdivisions:2 beachStoneProto
+    // 2. Rounded beach pebbles whose normals all point away from their centre (never dark/inverted)
     const pebbleMesh = scene.getMeshByName("primal-beach-pebbles") as Mesh | null;
-    const pebbleMat = pebbleMesh?.material as StandardMaterial | null;
     const pebbleNorms = pebbleMesh?.getVerticesData("normal");
+    const pebblePos = pebbleMesh?.getVerticesData("position");
     expect(pebbleMesh?.alwaysSelectAsActiveMesh).toBe(false);
-    expect(pebbleMat?.diffuseColor.equalsWithEpsilon(Color3.FromHexString("#c8bea8"), 0.01)).toBe(
-      true,
-    );
-    expect(pebbleNorms).not.toBeNull();
-    // Crown vertex (index 0) normal points strictly upward (+Y) so pebbles never render dark/inverted
-    expect(pebbleNorms?.[1] ?? 0).toBeGreaterThan(0.8);
-    // Rim vertices (indices 1..4) have positive upward normal bias for soft sun-warmed shading
-    for (let vi = 1; vi <= 4; vi += 1) {
-      expect(pebbleNorms?.[vi * 3 + 1] ?? 0).toBeGreaterThan(0.25);
+    expect(pebbleMesh?.material).toBeInstanceOf(PBRMaterial);
+    expect(pebbleMesh?.material?.isFrozen).toBe(true);
+    expect(pebbleNorms).toBeTruthy();
+    expect(pebblePos).toBeTruthy();
+    if (pebbleNorms && pebblePos) {
+      for (let i = 0; i < pebbleNorms.length; i += 3) {
+        const outward =
+          (pebbleNorms[i] ?? 0) * (pebblePos[i] ?? 0) +
+          (pebbleNorms[i + 1] ?? 0) * (pebblePos[i + 1] ?? 0) +
+          (pebbleNorms[i + 2] ?? 0) * (pebblePos[i + 2] ?? 0);
+        expect(outward).toBeGreaterThan(0);
+      }
     }
     const beachStoneProto = scene.getMeshByName("primal-beach-stone-proto") as Mesh | null;
     expect(beachStoneProto?.getTotalVertices() ?? 0).toBeGreaterThan(80);
@@ -2307,7 +2307,7 @@ describe("PrimalWorldBuilder", () => {
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
     expect(scene.lights).toHaveLength(0);
-    expect(scene.textures).toHaveLength(0);
+    expect(worldTextures(scene)).toHaveLength(0);
     expect(scene.environmentTexture).toBeNull();
     scene.dispose();
     engine.dispose();
@@ -2562,7 +2562,8 @@ describe("PrimalWorldBuilder", () => {
     expect(grassMat?.emissiveColor.r ?? 0).toBeCloseTo(0.11, 2);
     expect(grassMat?.emissiveColor.g ?? 0).toBeCloseTo(0.17, 2);
     expect(grassMat?.emissiveColor.b ?? 0).toBeCloseTo(0.06, 2);
-    expect(palmLeafMat?.emissiveColor.g ?? 0).toBeCloseTo(0.17, 2);
+    // Physically based leaves get their light from the sun and sky, so they need far less extra glow
+    expect(palmLeafMat?.emissiveColor.g ?? 0).toBeCloseTo(0.066, 3);
     expect(palmLeafMat?.diffuseColor.g ?? 0).toBeGreaterThan(0.65);
     world.sync(baseSnap, 1.35);
 
@@ -2598,7 +2599,7 @@ describe("PrimalWorldBuilder", () => {
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
     expect(scene.lights).toHaveLength(0);
-    expect(scene.textures).toHaveLength(0);
+    expect(worldTextures(scene)).toHaveLength(0);
     expect(scene.environmentTexture).toBeNull();
     scene.dispose();
     engine.dispose();
@@ -2631,7 +2632,7 @@ describe("PrimalWorldBuilder", () => {
 
       expect(scene.lights).toHaveLength(0);
       expect(scene.meshes).toHaveLength(0);
-      expect(scene.textures).toHaveLength(0);
+      expect(worldTextures(scene)).toHaveLength(0);
       expect(scene.materials).toHaveLength(0);
       expect(world.getActiveLightCount()).toBe(0);
       expect(world.getTotalGrassTuftAnchorCount()).toBe(0);
@@ -2653,7 +2654,7 @@ describe("PrimalWorldBuilder", () => {
       expect(scene.meshes).toHaveLength(0);
       expect(scene.materials).toHaveLength(0);
       expect(scene.lights).toHaveLength(0);
-      expect(scene.textures).toHaveLength(0);
+      expect(worldTextures(scene)).toHaveLength(0);
       expect(scene.environmentTexture).toBeNull();
       scene.dispose();
       engine.dispose();
@@ -2681,7 +2682,7 @@ describe("PrimalWorldBuilder", () => {
       expect(scene.meshes).toHaveLength(0);
       expect(scene.materials).toHaveLength(0);
       expect(scene.lights).toHaveLength(0);
-      expect(scene.textures).toHaveLength(0);
+      expect(worldTextures(scene)).toHaveLength(0);
       expect(scene.environmentTexture).toBeNull();
       scene.dispose();
       engine.dispose();
@@ -2736,7 +2737,7 @@ describe("PrimalWorldBuilder", () => {
       expect(scene.meshes).toHaveLength(0);
       expect(scene.materials).toHaveLength(0);
       expect(scene.lights).toHaveLength(0);
-      expect(scene.textures).toHaveLength(0);
+      expect(worldTextures(scene)).toHaveLength(0);
       expect(scene.environmentTexture).toBeNull();
       scene.dispose();
       engine.dispose();
@@ -2759,9 +2760,9 @@ describe("PrimalWorldBuilder", () => {
       expect(scene.textures.find((t) => t.name === "primal-basalt-normal-tex")).toBeUndefined();
       expect(scene.textures.find((t) => t.name === "primal-terrain-albedo-tex")).toBeUndefined();
       expect(scene.textures.find((t) => t.name === "primal-terrain-normal-tex")).toBeUndefined();
-      const terrainSpec = scene.textures.find((t) => t.name === "primal-terrain-specular-tex");
-      expect(terrainSpec).toBeDefined();
-      expect(terrainSpec?.getSize().width).toBe(256);
+      expect(scene.textures.find((t) => t.name === "primal-terrain-specular-tex")).toBeUndefined();
+      const causticTex = scene.textures.find((t) => t.name === "primal-underwater-caustic-tex");
+      expect(causticTex).toBeDefined();
 
       // Coastal cliff albedo & normal URLs are loaded ONCE and reused inside terrainSplatTextures
       const cliffAlbedos = scene.textures.filter(
@@ -2785,6 +2786,7 @@ describe("PrimalWorldBuilder", () => {
         sandNormal: RawTexture;
         grassNormal: RawTexture;
         cliffNormal: RawTexture;
+        caustic: RawTexture;
       } | null;
       expect(splatRef).not.toBeNull();
       expect(splatRef?.cliffAlbedo).toBe(cliffAlbedos[0]);
@@ -2826,18 +2828,22 @@ describe("PrimalWorldBuilder", () => {
       // Build terrain & dispose cleanly without double-disposing shared cliff textures
       world.buildTerrainAndOcean();
       expect(world.hasTerrainSplatPlugin()).toBe(true);
-      const terrainMat = scene.getMeshByName("primal-island-terrain")
-        ?.material as StandardMaterial | null;
-      expect(terrainMat?.diffuseTexture).toBeNull();
-      expect(terrainMat?.bumpTexture).toBeNull();
-      expect(terrainMat?.specularTexture?.name).toBe("primal-terrain-specular-tex");
+      const terrainMat = getPbrMaterial(scene, "primal-terrain-mat");
+      expect(terrainMat.albedoTexture).toBeNull();
+      expect(terrainMat.bumpTexture).toBeNull();
+      const splat = terrainMat.pluginManager?.getPlugin("PrimalTerrainSplat");
+      expect(
+        splat instanceof PrimalTerrainSplatPlugin &&
+          causticTex !== undefined &&
+          splat.hasTexture(causticTex),
+      ).toBe(true);
 
       world.dispose();
       catalog.dispose();
       expect(scene.meshes).toHaveLength(0);
       expect(scene.materials).toHaveLength(0);
       expect(scene.lights).toHaveLength(0);
-      expect(scene.textures).toHaveLength(0);
+      expect(worldTextures(scene)).toHaveLength(0);
       expect(scene.environmentTexture).toBeNull();
       scene.dispose();
       engine.dispose();
@@ -3066,9 +3072,256 @@ describe("PrimalWorldBuilder", () => {
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
     expect(scene.lights).toHaveLength(0);
-    expect(scene.textures).toHaveLength(0);
+    expect(worldTextures(scene)).toHaveLength(0);
     expect(scene.geometries).toHaveLength(0);
     expect(scene.environmentTexture).toBeNull();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("builds every player-built tier from physically based materials that stay matte and readable", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const catalog = new PrimalModelCatalog(scene, { autoLoad: false });
+    const world = new PrimalWorldBuilder(scene, catalog);
+
+    // StandardMaterial clips sun plus sky light at white and drops to black in shade; PBR keeps both
+    for (const tier of ["thatch", "wood", "stone", "trim", "door"]) {
+      const mat = getPbrMaterial(scene, `primal-modular-${tier}-mat`);
+      expect(mat.metallic).toBe(0);
+      expect(mat.roughness ?? 0).toBeGreaterThanOrEqual(0.8);
+      expect(mat.maxSimultaneousLights).toBeLessThanOrEqual(4);
+    }
+
+    world.dispose();
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("hides distant scenery with one haze: ambient occlusion fades out first and the sky goes overcast in fog and rain", () => {
+    // Occlusion must be gone well before the fog closes, or trunks stay dark inside pale canopies
+    for (const [start, end] of [
+      [12, 74],
+      [40, 185],
+      [78, 340],
+    ] as const) {
+      const range = computeAmbientOcclusionRange(start, end);
+      expect(range).toBeGreaterThan(start);
+      expect(range).toBeLessThan(end);
+    }
+    expect(computeAmbientOcclusionRange(100, 2000)).toBe(180);
+
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const catalog = new PrimalModelCatalog(scene, { autoLoad: false });
+    const world = new PrimalWorldBuilder(scene, catalog);
+    const baseSnap = createTestSnapshot({ timeMinutes: 780 });
+    const readSkyHaze = (matName: string): { overcast: number; haze: Color3 } => {
+      const plugin = scene
+        .getMaterialByName(matName)
+        ?.pluginManager?.getPlugin<PrimalSkyHazePlugin>("PrimalSkyHaze");
+      if (!(plugin instanceof PrimalSkyHazePlugin)) {
+        throw new Error("Expected sky dome haze plugin");
+      }
+      const haze = new Color3();
+      let overcast = -1;
+      plugin.bindForSubMesh({
+        updateColor3: (_name: string, color: Color3) => haze.copyFrom(color),
+        updateFloat2: (_name: string, x: number) => {
+          overcast = x;
+        },
+      } as unknown as UniformBuffer);
+      return { overcast, haze };
+    };
+
+    for (const [weather, low, high] of [
+      ["clear", 0, 0],
+      ["rain", 0.85, 1],
+      ["fog", 0.85, 1],
+    ] as const) {
+      world.sync(withWeather(baseSnap, weather), 2);
+      for (const dome of ["primal-sky-dome-base-mat", "primal-sky-dome-blend-mat"]) {
+        const { overcast, haze } = readSkyHaze(dome);
+        expect(overcast).toBeGreaterThanOrEqual(low);
+        expect(overcast).toBeLessThanOrEqual(high);
+        expect(haze.equalsWithEpsilon(scene.fogColor, 1e-4)).toBe(true);
+      }
+    }
+
+    world.dispose();
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("keeps landmark haze in range and replaces scene fog on far landmarks", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const haze = new FarHazeState();
+    haze.set(new Color3(0.2, 0.3, 0.4), 90, 60);
+    expect(haze.end).toBeGreaterThan(haze.start); // Never a zero or negative divisor in the shader
+    const mat = new PBRMaterial("probe-far-haze", scene);
+    const plugin = new PrimalFarHazePlugin(mat, haze);
+    expect(plugin.getHaze()).toBe(haze);
+    expect(mat.fogEnabled).toBe(false);
+    expect(plugin.getCustomCode("vertex")).toBeNull();
+    expect(plugin.getCustomCode("fragment")?.["CUSTOM_FRAGMENT_BEFORE_FRAGCOLOR"]).toContain(
+      "farHazeColor",
+    );
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("refreshes frozen physically based materials only when the ambient light visibly changes", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const catalog = new PrimalModelCatalog(scene, { autoLoad: false });
+    const world = new PrimalWorldBuilder(scene, catalog);
+    const baseSnap = createTestSnapshot({ timeMinutes: 780 });
+    world.sync(baseSnap, 1);
+
+    const pebbleMat = scene.getMeshByName("primal-beach-pebbles")?.material;
+    expect(pebbleMat?.isFrozen).toBe(true);
+    if (!pebbleMat) {
+      throw new Error("Expected pebble material");
+    }
+    const dirtySpy = vi.spyOn(pebbleMat, "markDirty");
+    world.sync({ ...baseSnap, timeMinutes: 781 }, 1.1);
+    expect(dirtySpy).not.toHaveBeenCalled();
+    world.sync({ ...baseSnap, timeMinutes: 1350 }, 1.2);
+    expect(dirtySpy).toHaveBeenCalledTimes(1);
+    expect(pebbleMat.isFrozen).toBe(true);
+
+    world.dispose();
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("reuses the loaded obelisk and boulder models for the red and blue obelisks and metal nodes without leaks", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const loadCount = vi.fn();
+    const loader = (_source: string | ArrayBufferView, targetScene: Scene) => {
+      loadCount();
+      const hullMat = new PBRMaterial("ModelHullMat", targetScene);
+      const container = {
+        materials: [hullMat],
+        meshes: [],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const rootNode = new TransformNode(nameFn("Root"), targetScene);
+          const hull = CreateBox(nameFn("Hull"), { size: 2 }, targetScene);
+          hull.material = hullMat;
+          hull.parent = rootNode;
+          return {
+            rootNodes: [rootNode],
+            animationGroups: [],
+            dispose: () => {
+              hull.dispose();
+              rootNode.dispose();
+            },
+          };
+        },
+        dispose: () => {
+          hullMat.dispose();
+        },
+      } as unknown as AssetContainer;
+      return Promise.resolve(container);
+    };
+    const catalog = new PrimalModelCatalog(scene, { loader });
+    const world = new PrimalWorldBuilder(scene, catalog);
+    const metalRock = scene.getMeshByName("primal-metal-node-rock-proto");
+    const rockVertsBefore = metalRock instanceof Mesh ? metalRock.getTotalVertices() : 0;
+
+    // Until the model arrives each obelisk shows a simple stand-in on its rock islet
+    for (const id of ["red", "blue"]) {
+      expect(scene.getMeshByName(`primal-distant-obelisk-${id}`)).toBeInstanceOf(Mesh);
+      expect(scene.getMeshByName(`primal-distant-obelisk-islet-${id}`)).toBeInstanceOf(Mesh);
+    }
+
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+    const loadsBeforeUpgrade = loadCount.mock.calls.length;
+    world.rebuildFromModels();
+    expect(loadCount.mock.calls.length).toBe(loadsBeforeUpgrade);
+
+    const glows: Color3[] = [];
+    for (const id of ["red", "blue"]) {
+      expect(scene.getMeshByName(`primal-distant-obelisk-${id}`)).toBeNull();
+      expect(scene.getMeshByName(`primal-distant-obelisk-islet-${id}`)).toBeInstanceOf(Mesh);
+      const mat = getPbrMaterial(scene, `primal-distant-obelisk-mat-${id}`);
+      expect(mat.fogEnabled).toBe(false);
+      const glow = mat.pluginManager?.getPlugin("PrimalObeliskGlow");
+      if (!(glow instanceof PrimalObeliskGlowPlugin)) {
+        throw new Error("Expected obelisk glow plugin");
+      }
+      glows.push(glow.getGlow());
+      // The beam texture is painted cyan, so it may only shape the beam and never colour it
+      const beam = scene.getMaterialByName(`primal-distant-obelisk-beam-${id}`);
+      if (!(beam instanceof StandardMaterial)) {
+        throw new Error("Expected distant beam material");
+      }
+      expect(beam.diffuseTexture).toBeNull();
+      expect(beam.opacityTexture).toBe(world.getSharedSkyBeamTexture());
+      expect(beam.opacityTexture?.getAlphaFromRGB).toBe(true);
+      const [strong, weak] =
+        id === "red"
+          ? [beam.emissiveColor.r, beam.emissiveColor.b]
+          : [beam.emissiveColor.b, beam.emissiveColor.r];
+      expect(strong).toBeGreaterThan(weak * 3);
+    }
+    expect(glows[0]?.r ?? 0).toBeGreaterThan(glows[0]?.b ?? 1);
+    expect(glows[1]?.b ?? 0).toBeGreaterThan(glows[1]?.r ?? 1);
+
+    // The metal rock takes the boulder's shape in place, and its temporary source is gone
+    expect(metalRock instanceof Mesh ? metalRock.getTotalVertices() : 0).toBe(24);
+    expect(rockVertsBefore).not.toBe(24);
+    expect(scene.meshes.some((m) => m.name.includes("primal-metal-node-source"))).toBe(false);
+
+    world.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(worldTextures(scene)).toHaveLength(0);
+    expect(scene.geometries).toHaveLength(0);
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("drives moving caustics from the sun at the surface and stronger ones underwater", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const catalog = new PrimalModelCatalog(scene, { autoLoad: false });
+    const world = new PrimalWorldBuilder(scene, catalog, { deferBuild: true });
+    world.buildEnvironmentAndPipelines();
+    Reflect.set(world, "isWebGl", true);
+    world.buildProceduralTextures();
+    world.buildTerrainAndOcean();
+    const splat = getPbrMaterial(scene, "primal-terrain-mat").pluginManager?.getPlugin(
+      "PrimalTerrainSplat",
+    );
+    if (!(splat instanceof PrimalTerrainSplatPlugin)) {
+      throw new Error("Expected terrain splat plugin");
+    }
+    const day = createTestSnapshot({ timeMinutes: 780 });
+
+    world.sync(day, 1);
+    const sunny = splat.getCausticStrength();
+    expect(sunny).toBeGreaterThan(0);
+    world.sync(withWeather(day, "rain"), 2);
+    expect(splat.getCausticStrength()).toBeLessThan(sunny * 0.5);
+    world.sync({ ...day, timeMinutes: 1350 }, 3);
+    expect(splat.getCausticStrength()).toBeCloseTo(0, 3);
+    world.sync(
+      { ...day, player: { ...day.player, y: -1.2, z: -94, inWater: true, underwater: true } },
+      4,
+    );
+    expect(splat.getCausticStrength()).toBeGreaterThan(sunny);
+
+    world.dispose();
+    catalog.dispose();
     scene.dispose();
     engine.dispose();
   });

@@ -24,6 +24,11 @@ export const CONTAINER_BERRY_SPOIL_SECONDS = 960;
 export const CAMPFIRE_COOK_SECONDS = 8;
 export const FORGE_SMELT_SECONDS = 10;
 export const MODULAR_WALL_HEIGHT = 2.8;
+/** Height of a foundation's walkable top above its `y` (worldBuilder slab: 0.36 m box based at `y`). */
+export const FOUNDATION_SLAB_HEIGHT = 0.36;
+/** Huts are solid round obstacles; these match the player and dinosaur collision radii. */
+export const THATCH_HUT_FOOTPRINT_RADIUS = 1.85;
+export const WOOD_SHELTER_FOOTPRINT_RADIUS = 2.15;
 export const HOME_HYPO_INSULATION = 112;
 export const HOME_HYPER_INSULATION = 56;
 export const OXYGEN_DRAIN_PER_SEC = 7.5;
@@ -61,7 +66,8 @@ export interface StationProcessResult {
   readonly extinguished: boolean;
 }
 
-export interface StructureSpatialNode {
+/** Minimal placed-structure view shared by snapping, line-of-attack, and floor queries. */
+export interface StructureBlocker {
   readonly kind: StructureKind;
   readonly x: number;
   readonly y: number;
@@ -69,6 +75,8 @@ export interface StructureSpatialNode {
   readonly yaw: number;
   readonly doorOpen: boolean;
 }
+
+export type StructureSpatialNode = StructureBlocker;
 
 export interface ModularSnapResult {
   readonly x: number;
@@ -86,6 +94,26 @@ export interface ShelterEvaluation {
   readonly hypoInsulation: number;
   readonly hyperInsulation: number;
 }
+
+const HALF_CELL = SNAP_GRID_SIZE * 0.5;
+/** Overlap at panel ends and slab edges so neighbouring pieces never leave a rounding-error gap. */
+const PIECE_SEAM_OVERLAP = 0.02;
+/** Half thickness of the rendered wall panel, door leaf, and doorframe piers. */
+const WALL_HALF_THICKNESS = 0.11;
+/** Half width of the opening between a doorframe's two 1 m piers. */
+const DOORWAY_HALF_WIDTH = 0.6;
+
+/**
+ * How fast an emptied stack's spoil timer eases back to fresh, relative to real time. Well below 1,
+ * so rotating the same food between the player and a few boxes still ages it.
+ */
+const EMPTY_STACK_TIMER_RECOVERY_RATE = 0.25;
+
+const NOTHING_SPOILED: SpoilageResult = Object.freeze({
+  meatSpoiled: 0,
+  cookedMeatSpoiled: 0,
+  berriesSpoiled: 0,
+});
 
 const FUEL_ORDER: readonly ResourceId[] = ["thatch", "wood", "flintpowder"];
 
@@ -149,18 +177,13 @@ export function consumeNextFuelItem(inventory: Partial<Record<ResourceId, number
   readonly yieldsCharcoal: boolean;
 } | null {
   for (const res of FUEL_ORDER) {
-    const qty = inventory[res] ?? 0;
+    const qty = readCount(inventory, res);
     if (qty > 0) {
       const spec = getFuelSpec(res);
       if (!spec) {
         continue;
       }
-      const remaining = qty - 1;
-      if (remaining > 0) {
-        inventory[res] = remaining;
-      } else {
-        Reflect.deleteProperty(inventory, res);
-      }
+      writeCount(inventory, res, qty - 1, true);
       return {
         resource: res,
         seconds: spec.seconds,
@@ -171,6 +194,61 @@ export function consumeNextFuelItem(inventory: Partial<Record<ResourceId, number
   return null;
 }
 
+/** Reads a stack size, treating missing, NaN, infinite, and negative counts as empty. */
+function readCount(
+  inventory: Readonly<Partial<Record<ResourceId, number>>>,
+  resource: ResourceId,
+): number {
+  const qty = inventory[resource];
+  return qty !== undefined && Number.isFinite(qty) && qty > 0 ? qty : 0;
+}
+
+/**
+ * Writes a stack size. Containers drop empty stacks, but the player's inventory is a full record
+ * that callers add to with `+=`, so it must keep a finite `0`.
+ */
+function writeCount(
+  inventory: Partial<Record<ResourceId, number>>,
+  resource: ResourceId,
+  qty: number,
+  isContainer: boolean,
+): void {
+  if (qty > 0) {
+    inventory[resource] = qty;
+  } else if (isContainer) {
+    Reflect.deleteProperty(inventory, resource);
+  } else {
+    inventory[resource] = 0;
+  }
+}
+
+/**
+ * Advances one spoil timer and returns how many units spoiled. An emptied stack keeps its timer, so
+ * moving food out and back cannot refresh it; the timer only eases back to fresh over time.
+ */
+function stepSpoilTimer(
+  state: SpoilageState,
+  timerKey: keyof SpoilageState,
+  stock: number,
+  duration: number,
+  dt: number,
+): number {
+  const timer = state[timerKey];
+  if (stock <= 0) {
+    const recovered = timer > 0 ? timer + dt * EMPTY_STACK_TIMER_RECOVERY_RATE : 0;
+    state[timerKey] = recovered < duration ? recovered : 0;
+    return 0;
+  }
+  let remaining = (timer > 0 ? timer : duration) - dt;
+  let spoiled = 0;
+  while (remaining <= 0 && spoiled < stock) {
+    spoiled += 1;
+    remaining = spoiled < stock ? remaining + duration : 0;
+  }
+  state[timerKey] = remaining;
+  return spoiled;
+}
+
 export function stepFoodSpoilage(
   inventory: Partial<Record<ResourceId, number>>,
   state: SpoilageState,
@@ -178,105 +256,62 @@ export function stepFoodSpoilage(
   isContainer: boolean,
 ): SpoilageResult {
   if (dt <= 0) {
-    return { meatSpoiled: 0, cookedMeatSpoiled: 0, berriesSpoiled: 0 };
-  }
-  const meatDuration = isContainer
-    ? CONTAINER_RAW_MEAT_SPOIL_SECONDS
-    : PLAYER_RAW_MEAT_SPOIL_SECONDS;
-  const cookedDuration = isContainer
-    ? CONTAINER_COOKED_MEAT_SPOIL_SECONDS
-    : PLAYER_COOKED_MEAT_SPOIL_SECONDS;
-  const berryDuration = isContainer ? CONTAINER_BERRY_SPOIL_SECONDS : PLAYER_BERRY_SPOIL_SECONDS;
-
-  let meatSpoiled = 0;
-  const rawMeat = inventory.rawMeat ?? 0;
-  if (rawMeat <= 0) {
-    state.rawMeatTimer = 0;
-  } else {
-    if (state.rawMeatTimer <= 0) {
-      state.rawMeatTimer = meatDuration;
-    }
-    state.rawMeatTimer -= dt;
-    while (state.rawMeatTimer <= 0 && (inventory.rawMeat ?? 0) > 0) {
-      const nextRaw = (inventory.rawMeat ?? 0) - 1;
-      if (nextRaw > 0) {
-        inventory.rawMeat = nextRaw;
-      } else {
-        delete inventory.rawMeat;
-      }
-      inventory.spoiledMeat = (inventory.spoiledMeat ?? 0) + 1;
-      meatSpoiled += 1;
-      if (nextRaw > 0) {
-        state.rawMeatTimer += meatDuration;
-      } else {
-        state.rawMeatTimer = 0;
-      }
-    }
+    return NOTHING_SPOILED;
   }
 
-  let cookedMeatSpoiled = 0;
-  const cookedMeat = inventory.cookedMeat ?? 0;
-  if (cookedMeat <= 0) {
-    state.cookedMeatTimer = 0;
-  } else {
-    if (state.cookedMeatTimer <= 0) {
-      state.cookedMeatTimer = cookedDuration;
+  const rawMeat = readCount(inventory, "rawMeat");
+  const meatSpoiled = stepSpoilTimer(
+    state,
+    "rawMeatTimer",
+    rawMeat,
+    isContainer ? CONTAINER_RAW_MEAT_SPOIL_SECONDS : PLAYER_RAW_MEAT_SPOIL_SECONDS,
+    dt,
+  );
+  const cookedMeat = readCount(inventory, "cookedMeat");
+  const cookedMeatSpoiled = stepSpoilTimer(
+    state,
+    "cookedMeatTimer",
+    cookedMeat,
+    isContainer ? CONTAINER_COOKED_MEAT_SPOIL_SECONDS : PLAYER_COOKED_MEAT_SPOIL_SECONDS,
+    dt,
+  );
+  const sweetberry = readCount(inventory, "sweetberry");
+  const drowsyberry = readCount(inventory, "drowsyberry");
+  const berriesSpoiled = stepSpoilTimer(
+    state,
+    "berryTimer",
+    sweetberry + drowsyberry,
+    isContainer ? CONTAINER_BERRY_SPOIL_SECONDS : PLAYER_BERRY_SPOIL_SECONDS,
+    dt,
+  );
+
+  if (meatSpoiled === 0 && cookedMeatSpoiled === 0 && berriesSpoiled === 0) {
+    return NOTHING_SPOILED;
+  }
+  if (meatSpoiled > 0) {
+    writeCount(inventory, "rawMeat", rawMeat - meatSpoiled, isContainer);
+  }
+  if (cookedMeatSpoiled > 0) {
+    writeCount(inventory, "cookedMeat", cookedMeat - cookedMeatSpoiled, isContainer);
+  }
+  if (meatSpoiled + cookedMeatSpoiled > 0) {
+    inventory.spoiledMeat = readCount(inventory, "spoiledMeat") + meatSpoiled + cookedMeatSpoiled;
+  }
+  if (berriesSpoiled > 0) {
+    // Sweetberries spoil before drowsyberries
+    const sweetSpoiled = Math.min(sweetberry, berriesSpoiled);
+    if (sweetSpoiled > 0) {
+      writeCount(inventory, "sweetberry", sweetberry - sweetSpoiled, isContainer);
     }
-    state.cookedMeatTimer -= dt;
-    while (state.cookedMeatTimer <= 0 && (inventory.cookedMeat ?? 0) > 0) {
-      const nextCooked = (inventory.cookedMeat ?? 0) - 1;
-      if (nextCooked > 0) {
-        inventory.cookedMeat = nextCooked;
-      } else {
-        delete inventory.cookedMeat;
-      }
-      inventory.spoiledMeat = (inventory.spoiledMeat ?? 0) + 1;
-      cookedMeatSpoiled += 1;
-      if (nextCooked > 0) {
-        state.cookedMeatTimer += cookedDuration;
-      } else {
-        state.cookedMeatTimer = 0;
-      }
+    if (berriesSpoiled > sweetSpoiled) {
+      writeCount(
+        inventory,
+        "drowsyberry",
+        drowsyberry - (berriesSpoiled - sweetSpoiled),
+        isContainer,
+      );
     }
   }
-
-  let berriesSpoiled = 0;
-  const totalBerries = (inventory.sweetberry ?? 0) + (inventory.drowsyberry ?? 0);
-  if (totalBerries <= 0) {
-    state.berryTimer = 0;
-  } else {
-    if (state.berryTimer <= 0) {
-      state.berryTimer = berryDuration;
-    }
-    state.berryTimer -= dt;
-    while (
-      state.berryTimer <= 0 &&
-      (inventory.sweetberry ?? 0) + (inventory.drowsyberry ?? 0) > 0
-    ) {
-      if ((inventory.sweetberry ?? 0) > 0) {
-        const nextSweet = (inventory.sweetberry ?? 0) - 1;
-        if (nextSweet > 0) {
-          inventory.sweetberry = nextSweet;
-        } else {
-          delete inventory.sweetberry;
-        }
-      } else if ((inventory.drowsyberry ?? 0) > 0) {
-        const nextDrowsy = (inventory.drowsyberry ?? 0) - 1;
-        if (nextDrowsy > 0) {
-          inventory.drowsyberry = nextDrowsy;
-        } else {
-          delete inventory.drowsyberry;
-        }
-      }
-      berriesSpoiled += 1;
-      if ((inventory.sweetberry ?? 0) + (inventory.drowsyberry ?? 0) > 0) {
-        state.berryTimer += berryDuration;
-      } else {
-        state.berryTimer = 0;
-      }
-    }
-  }
-
   return { meatSpoiled, cookedMeatSpoiled, berriesSpoiled };
 }
 
@@ -347,7 +382,7 @@ export function stepStationProcessing(
   let willExtinguish = false;
   if (station.fuelSeconds <= 0) {
     if (station.pendingCharcoalFromFuel) {
-      station.inventory.charcoal = (station.inventory.charcoal ?? 0) + 1;
+      station.inventory.charcoal = readCount(station.inventory, "charcoal") + 1;
       producedCharcoal += 1;
       station.pendingCharcoalFromFuel = false;
       inventoryChanged = true;
@@ -368,22 +403,18 @@ export function stepStationProcessing(
   const processDt = willExtinguish ? activeDt : dt;
   if (processDt > 0) {
     if (station.kind === "campfire") {
-      if ((station.inventory.rawMeat ?? 0) > 0) {
+      if (readCount(station.inventory, "rawMeat") > 0) {
         station.processProgress += processDt / CAMPFIRE_COOK_SECONDS;
-        while (station.processProgress >= 1 && (station.inventory.rawMeat ?? 0) > 0) {
-          const nextRaw = (station.inventory.rawMeat ?? 0) - 1;
-          if (nextRaw > 0) {
-            station.inventory.rawMeat = nextRaw;
-          } else {
-            delete station.inventory.rawMeat;
-          }
-          station.inventory.cookedMeat = (station.inventory.cookedMeat ?? 0) + 1;
+        while (station.processProgress >= 1 && readCount(station.inventory, "rawMeat") > 0) {
+          const rawMeat = readCount(station.inventory, "rawMeat");
+          writeCount(station.inventory, "rawMeat", rawMeat - 1, true);
+          station.inventory.cookedMeat = readCount(station.inventory, "cookedMeat") + 1;
           cookedMeat += 1;
           station.processProgress -= 1;
           inventoryChanged = true;
           stateChanged = true;
         }
-        if ((station.inventory.rawMeat ?? 0) <= 0) {
+        if (readCount(station.inventory, "rawMeat") <= 0) {
           station.processProgress = 0;
         }
       } else if (station.processProgress !== 0) {
@@ -391,22 +422,18 @@ export function stepStationProcessing(
         stateChanged = true;
       }
     } else if (station.kind === "refining-forge") {
-      if ((station.inventory.metalOre ?? 0) >= 2) {
+      if (readCount(station.inventory, "metalOre") >= 2) {
         station.processProgress += processDt / FORGE_SMELT_SECONDS;
-        while (station.processProgress >= 1 && (station.inventory.metalOre ?? 0) >= 2) {
-          const nextOre = (station.inventory.metalOre ?? 0) - 2;
-          if (nextOre > 0) {
-            station.inventory.metalOre = nextOre;
-          } else {
-            delete station.inventory.metalOre;
-          }
-          station.inventory.metalIngot = (station.inventory.metalIngot ?? 0) + 1;
+        while (station.processProgress >= 1 && readCount(station.inventory, "metalOre") >= 2) {
+          const metalOre = readCount(station.inventory, "metalOre");
+          writeCount(station.inventory, "metalOre", metalOre - 2, true);
+          station.inventory.metalIngot = readCount(station.inventory, "metalIngot") + 1;
           smeltedIngots += 1;
           station.processProgress -= 1;
           inventoryChanged = true;
           stateChanged = true;
         }
-        if ((station.inventory.metalOre ?? 0) < 2) {
+        if (readCount(station.inventory, "metalOre") < 2) {
           station.processProgress = 0;
         }
       } else if (station.processProgress !== 0) {
@@ -446,7 +473,7 @@ export function computeInventoryWeight(
 ): number {
   let total = 0;
   for (const key of ALL_RESOURCE_IDS) {
-    const qty = inventory[key] ?? 0;
+    const qty = readCount(inventory, key);
     if (qty <= 0) {
       continue;
     }
@@ -473,7 +500,7 @@ export function transferInventoryItem(
   }
 
   if (requested > 0) {
-    const available = playerResources[resource];
+    const available = readCount(playerResources, resource);
     if (available <= 0) {
       return 0;
     }
@@ -488,24 +515,19 @@ export function transferInventoryItem(
     if (moved <= 0) {
       return 0;
     }
-    playerResources[resource] -= moved;
-    containerInventory[resource] = (containerInventory[resource] ?? 0) + moved;
+    playerResources[resource] = available - moved;
+    containerInventory[resource] = readCount(containerInventory, resource) + moved;
     return moved;
   }
 
   const takeRequested = -requested;
-  const inContainer = containerInventory[resource] ?? 0;
+  const inContainer = readCount(containerInventory, resource);
   const moved = Math.min(takeRequested, inContainer);
   if (moved <= 0) {
     return 0;
   }
-  const remaining = inContainer - moved;
-  if (remaining > 0) {
-    containerInventory[resource] = remaining;
-  } else {
-    Reflect.deleteProperty(containerInventory, resource);
-  }
-  playerResources[resource] += moved;
+  writeCount(containerInventory, resource, inContainer - moved, true);
+  playerResources[resource] = readCount(playerResources, resource) + moved;
   return -moved;
 }
 
@@ -801,6 +823,163 @@ export function pushOutFromOrientedWall(
 
   pos.x = wx + nextLocalX * cos + nextLocalZ * sin;
   pos.z = wz - nextLocalX * sin + nextLocalZ * cos;
+}
+
+/** Slab test of a wall-local segment against `minX..maxX` by the wall thickness. */
+function isLocalSegmentInPanel(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  minX: number,
+  maxX: number,
+): boolean {
+  let tMin = 0;
+  let tMax = 1;
+
+  const dx = bx - ax;
+  if (Math.abs(dx) < 1e-9) {
+    if (ax < minX || ax > maxX) {
+      return false;
+    }
+  } else {
+    const t1 = (minX - ax) / dx;
+    const t2 = (maxX - ax) / dx;
+    tMin = Math.max(tMin, Math.min(t1, t2));
+    tMax = Math.min(tMax, Math.max(t1, t2));
+  }
+
+  const dz = bz - az;
+  if (Math.abs(dz) < 1e-9) {
+    if (Math.abs(az) > WALL_HALF_THICKNESS) {
+      return false;
+    }
+  } else {
+    const t1 = (-WALL_HALF_THICKNESS - az) / dz;
+    const t2 = (WALL_HALF_THICKNESS - az) / dz;
+    tMin = Math.max(tMin, Math.min(t1, t2));
+    tMax = Math.min(tMax, Math.max(t1, t2));
+  }
+
+  return tMin <= tMax;
+}
+
+function doesSegmentCrossDiscEdge(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  radius: number,
+): boolean {
+  const radiusSq = radius * radius;
+  const aInside = ax * ax + az * az < radiusSq;
+  const bInside = bx * bx + bz * bz < radiusSq;
+  if (aInside || bInside) {
+    return aInside !== bInside;
+  }
+  const dx = bx - ax;
+  const dz = bz - az;
+  const lengthSq = dx * dx + dz * dz;
+  if (lengthSq < 1e-12) {
+    return false;
+  }
+  const t = Math.max(0, Math.min(1, -(ax * dx + az * dz) / lengthSq));
+  const nearX = ax + dx * t;
+  const nearZ = az + dz * t;
+  return nearX * nearX + nearZ * nearZ < radiusSq;
+}
+
+/**
+ * True when a wall, a closed door, a doorframe pier, or a hut / shelter wall lies between two
+ * points. Open doorways are passable. Two points inside the same hut have nothing between them.
+ */
+export function isSegmentBlockedByStructures(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  structures: readonly StructureBlocker[],
+): boolean {
+  for (let i = 0; i < structures.length; i += 1) {
+    const st = structures[i];
+    if (!st) {
+      continue;
+    }
+    const relAx = ax - st.x;
+    const relAz = az - st.z;
+    const relBx = bx - st.x;
+    const relBz = bz - st.z;
+
+    if (st.kind === "thatch-hut" || st.kind === "wood-shelter") {
+      const radius =
+        st.kind === "thatch-hut" ? THATCH_HUT_FOOTPRINT_RADIUS : WOOD_SHELTER_FOOTPRINT_RADIUS;
+      if (doesSegmentCrossDiscEdge(relAx, relAz, relBx, relBz, radius)) {
+        return true;
+      }
+      continue;
+    }
+    if (st.kind !== "wall" && st.kind !== "doorframe") {
+      continue;
+    }
+
+    // Skip the trigonometry for pieces nowhere near the segment.
+    if (
+      Math.min(relAx, relBx) > SNAP_GRID_SIZE ||
+      Math.max(relAx, relBx) < -SNAP_GRID_SIZE ||
+      Math.min(relAz, relBz) > SNAP_GRID_SIZE ||
+      Math.max(relAz, relBz) < -SNAP_GRID_SIZE
+    ) {
+      continue;
+    }
+
+    const cos = Math.cos(st.yaw);
+    const sin = Math.sin(st.yaw);
+    const localAx = relAx * cos - relAz * sin;
+    const localAz = relAx * sin + relAz * cos;
+    const localBx = relBx * cos - relBz * sin;
+    const localBz = relBx * sin + relBz * cos;
+    const end = HALF_CELL + PIECE_SEAM_OVERLAP;
+    if (st.kind === "doorframe" && st.doorOpen) {
+      if (
+        isLocalSegmentInPanel(localAx, localAz, localBx, localBz, -end, -DOORWAY_HALF_WIDTH) ||
+        isLocalSegmentInPanel(localAx, localAz, localBx, localBz, DOORWAY_HALF_WIDTH, end)
+      ) {
+        return true;
+      }
+    } else if (isLocalSegmentInPanel(localAx, localAz, localBx, localBz, -end, end)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Highest foundation top under a point that is not above `maxY`, or `null` when there is none. */
+export function sampleStructureFloorHeight(
+  x: number,
+  z: number,
+  maxY: number,
+  structures: readonly StructureBlocker[],
+): number | null {
+  const half = HALF_CELL + PIECE_SEAM_OVERLAP;
+  let best: number | null = null;
+  for (let i = 0; i < structures.length; i += 1) {
+    const st = structures[i];
+    if (st?.kind !== "foundation") {
+      continue;
+    }
+    const top = st.y + FOUNDATION_SLAB_HEIGHT;
+    if (top > maxY || (best !== null && top <= best)) {
+      continue;
+    }
+    const dx = x - st.x;
+    const dz = z - st.z;
+    const cos = Math.cos(st.yaw);
+    const sin = Math.sin(st.yaw);
+    if (Math.abs(dx * cos - dz * sin) <= half && Math.abs(dx * sin + dz * cos) <= half) {
+      best = top;
+    }
+  }
+  return best;
 }
 
 export function stepOxygenVital(

@@ -18,6 +18,7 @@ import { ALL_DINO_SPECIES, DINO_COLOR_PALETTES, HOTBAR_SLOT_COUNT } from "./cons
 import {
   PrimalEntities3D,
   applyDinoPbrScaleSheen,
+  computeDinoAttackSpeedRatio,
   computeDinoVariantTintColor4,
   isDinoHideMesh,
 } from "./entities3d.ts";
@@ -94,6 +95,41 @@ function createArticulatedPbrMockLoader() {
   });
 }
 
+interface MockClip {
+  readonly name: string;
+  readonly from: number;
+  readonly to: number;
+  isPlaying: boolean;
+  speedRatio: number;
+  enableBlending: boolean;
+  blendingSpeed: number;
+  readonly start: ReturnType<typeof vi.fn>;
+  readonly stop: ReturnType<typeof vi.fn>;
+  readonly goToFrame: ReturnType<typeof vi.fn>;
+  readonly dispose: ReturnType<typeof vi.fn>;
+}
+
+function makeMockClip(name: string): MockClip {
+  const clip: MockClip = {
+    name,
+    from: 0,
+    to: 24,
+    isPlaying: false,
+    speedRatio: 1,
+    enableBlending: false,
+    blendingSpeed: 0,
+    start: vi.fn(() => {
+      clip.isPlaying = true;
+    }),
+    stop: vi.fn(() => {
+      clip.isPlaying = false;
+    }),
+    goToFrame: vi.fn(),
+    dispose: vi.fn(),
+  };
+  return clip;
+}
+
 describe("PrimalEntities3D", () => {
   it("syncs articulated dinosaurs, unconscious torpor motes, saddles, rider, projectiles, and 7-slot 1st-person viewmodel", () => {
     const engine = new NullEngine();
@@ -163,7 +199,7 @@ describe("PrimalEntities3D", () => {
     engine.dispose();
   });
 
-  it("preserves unfrozen PBRMaterial tinting for dino variants, resyncs variant lights, and mounts all 10 compiled .glb viewmodel tools", async () => {
+  it("preserves unfrozen PBRMaterial tinting for dino variants, resyncs variant lights, and mounts all 14 compiled .glb viewmodel tools", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const camera = new UniversalCamera("primal-cam", new Vector3(0, 2, -66), scene);
@@ -182,7 +218,7 @@ describe("PrimalEntities3D", () => {
     });
 
     entities.rebuildFromModels();
-    expect(entities.getCompiledToolCount()).toBe(10);
+    expect(entities.getCompiledToolCount()).toBe(14);
 
     sim.step(0.1, createIdleSimInput());
     entities.sync(sim.getSnapshot(), 0.4, false);
@@ -368,9 +404,9 @@ describe("PrimalEntities3D", () => {
     const entities = new PrimalEntities3D(scene, camera, catalog);
     const sim = new PrimalSimulation(null);
 
-    // 1. Pooled impact particles share 11 frozen burst materials & 1 prototype geometry
+    // 1. Pooled impact particles share 10 frozen burst materials & 1 prototype geometry
     const burstMats = scene.materials.filter((m) => m.name.startsWith("primal-burst-"));
-    expect(burstMats).toHaveLength(11);
+    expect(burstMats).toHaveLength(10);
     for (const mat of burstMats) {
       expect(mat.isFrozen).toBe(true);
     }
@@ -1767,9 +1803,9 @@ describe("PrimalEntities3D", () => {
     expect(codexCyanMat?.disableLighting).toBe(true);
     expect(codexCyanMat?.isFrozen).toBe(true);
 
-    // 6 procedural survivor textures + 1 contact shadow texture = 7 primal- textures before dispose
+    // 6 procedural survivor textures + 1 contact shadow + 1 breath bubble texture = 8 primal- textures before dispose
     const primalTexturesBefore = scene.textures.filter((t) => t.name.startsWith("primal-"));
-    expect(primalTexturesBefore).toHaveLength(7);
+    expect(primalTexturesBefore).toHaveLength(8);
 
     entities.dispose();
     catalog.dispose();
@@ -1883,9 +1919,9 @@ describe("PrimalEntities3D", () => {
     expect(bossMat.bumpTexture).not.toBeNull();
     expect(bossMat.metallicTexture).not.toBeNull();
 
-    // Cloned PBRMaterial adds 3 cloned texture wrappers on top of catalog base textures + 7 primal textures
+    // Cloned PBRMaterial adds 3 cloned texture wrappers on top of catalog base textures + 8 primal textures
     const nonBrdfTextures = () => scene.textures.filter((t) => t !== scene.environmentBRDFTexture);
-    expect(nonBrdfTextures()).toHaveLength(baseTextures.length + 7 + 3);
+    expect(nonBrdfTextures()).toHaveLength(baseTextures.length + 8 + 3);
 
     // 2. Deduplicated resyncVariantLights() visits boss cloned hide mesh exactly ONCE (not twice!)
     const dynamicLight = new PointLight("mock-dedup-light", new Vector3(0, 2, 0), scene);
@@ -2260,7 +2296,7 @@ describe("PrimalEntities3D", () => {
     });
 
     entities.rebuildFromModels();
-    expect(entities.getCompiledToolCount()).toBe(10);
+    expect(entities.getCompiledToolCount()).toBe(14);
 
     const baseSnap = sim.getSnapshot();
     const trex = baseSnap.dinos.find((d) => d.species === "trex") as DinoSnapshot;
@@ -2414,7 +2450,7 @@ describe("PrimalEntities3D", () => {
     engine.dispose();
   });
 
-  it("applies dinosaur PBR scale sheen & clearCoat, builds 3-card additive volumetric 1P/3P torch flames with rising embers, and layers plasma level-up/ascension pillar ribbons & motes", async () => {
+  it("gives dinosaur PBR hides a dry matte response without clear coat, builds 3-card additive volumetric 1P/3P torch flames with rising embers, and layers plasma level-up/ascension pillar ribbons & motes", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
 
@@ -2423,18 +2459,17 @@ describe("PrimalEntities3D", () => {
     matteDinoMat.roughness = 0.92;
     matteDinoMat.environmentIntensity = 1.12;
     applyDinoPbrScaleSheen(matteDinoMat);
-    expect(matteDinoMat.environmentIntensity).toBeCloseTo(1.42, 3);
-    expect(matteDinoMat.roughness).toBeCloseTo(0.68, 3);
-    expect(matteDinoMat.clearCoat.isEnabled).toBe(true);
-    expect(matteDinoMat.clearCoat.intensity).toBeCloseTo(0.24, 3);
-    expect(matteDinoMat.clearCoat.roughness).toBeCloseTo(0.36, 3);
-    expect(matteDinoMat.clearCoat.indexOfRefraction).toBeCloseTo(1.45, 3);
+    expect(matteDinoMat.environmentIntensity).toBeCloseTo(1.05, 3);
+    expect(matteDinoMat.roughness).toBeCloseTo(1.3, 3);
+    expect(matteDinoMat.metallicF0Factor).toBeCloseTo(0.5, 3);
+    expect(matteDinoMat.clearCoat.isEnabled).toBe(false);
 
     const glossyDinoMat = new PBRMaterial("test-dino-glossy", scene);
     glossyDinoMat.roughness = 0.18;
+    glossyDinoMat.clearCoat.isEnabled = true;
     applyDinoPbrScaleSheen(glossyDinoMat);
-    expect(glossyDinoMat.roughness).toBeCloseTo(0.48, 3);
-    expect(glossyDinoMat.clearCoat.isEnabled).toBe(true);
+    expect(glossyDinoMat.roughness).toBeCloseTo(1.3, 3);
+    expect(glossyDinoMat.clearCoat.isEnabled).toBe(false);
 
     const emissiveMat = new PBRMaterial("test-pure-emissive", scene);
     emissiveMat.unlit = true;
@@ -2517,6 +2552,10 @@ describe("PrimalEntities3D", () => {
     expect(volEmbers).toBeInstanceOf(Mesh);
     expect(volEmbers?.thinInstanceCount).toBe(6);
     expect(volEmbers?.doNotSyncBoundingInfo).toBe(true);
+    // A mesh with an unsynced bounding box is frustum-culled unless it is always active
+    expect(volFlame?.alwaysSelectAsActiveMesh).toBe(true);
+    expect(tpFlame?.isDisposed()).toBe(false);
+    expect(tpFlame?.parent?.name).toBe("primal-3p-torch-item_root");
 
     // Animate 1P torch flicker/sway & rising ThinInstance ember motion across two ticks
     const rawEmberStorage: unknown = volEmbers
@@ -2545,22 +2584,29 @@ describe("PrimalEntities3D", () => {
     entities.sync(tpSnap, 0.95, false);
     expect(tpFlame?.scaling.y).not.toBeCloseTo(tpScaleY1, 3);
 
+    // Water puts the flame out in both views and it relights on surfacing
+    entities.sync({ ...tpSnap, player: { ...tpSnap.player, underwater: true } }, 0.96, false);
+    expect(volFlame?.isEnabled(false) && volFlame.parent?.isEnabled(false)).toBe(false);
+    expect(tpFlame?.isEnabled(false)).toBe(false);
+    entities.sync(tpSnap, 0.97, false);
+    expect(volFlame?.parent?.isEnabled(false)).toBe(true);
+    expect(tpFlame?.isEnabled(false)).toBe(true);
+
     // When zero grounded dinos are visible (empty dinos list), batched contact shadow hides cleanly
     entities.sync({ ...sim.getSnapshot(), dinos: [] }, 1.0, false);
     const emptyShadows = scene.getMeshByName("primal-dino-contact-shadows") as Mesh | null;
     expect(emptyShadows?.thinInstanceCount).toBe(0);
     expect(emptyShadows?.isVisible).toBe(false);
 
-    // Compiled dinosaur PBR material receives scale clearCoat & boosted environmentIntensity
+    // Compiled dinosaur PBR material reads as dry hide: rough, low reflectance, no clear coat
     const compiledDinoMesh = scene.meshes.find(
       (m) => m.name.includes("primal-dino-") && m.name.includes("Dino_Body_primitive0"),
     );
     const compiledDinoMat = compiledDinoMesh?.material as PBRMaterial | null;
     expect(compiledDinoMat).toBeInstanceOf(PBRMaterial);
-    expect(compiledDinoMat?.environmentIntensity).toBeCloseTo(1.42, 2);
-    expect(compiledDinoMat?.roughness).toBeCloseTo(0.68, 2);
-    expect(compiledDinoMat?.clearCoat.isEnabled).toBe(true);
-    expect(compiledDinoMat?.clearCoat.intensity).toBeCloseTo(0.24, 2);
+    expect(compiledDinoMat?.environmentIntensity).toBeCloseTo(1.05, 2);
+    expect(compiledDinoMat?.roughness).toBeCloseTo(1.3, 2);
+    expect(compiledDinoMat?.clearCoat.isEnabled).toBe(false);
 
     // Level-Up & Ascension volumetric plasma pillar (4 crossed additive ribbons + 14 rising motes)
     const ribbon0 = scene.getMeshByName("primal-level-up-ribbon-0");
@@ -2818,7 +2864,8 @@ describe("PrimalEntities3D", () => {
     };
     entities.sync(attackSnap, 0.95, false);
     expect(trexClips?.attack.start).toHaveBeenCalledTimes(1);
-    expect(trexClips?.attack.start).toHaveBeenLastCalledWith(false, 1.3);
+    const swingRatio = computeDinoAttackSpeedRatio(0.35);
+    expect(trexClips?.attack.start).toHaveBeenLastCalledWith(false, swingRatio);
     expect(trexClips?.walk.stop).toHaveBeenCalled();
     expect(trikeClips?.attack.start).toHaveBeenCalledTimes(1);
     expect(trikeClips?.walk.stop).toHaveBeenCalled();
@@ -2833,7 +2880,7 @@ describe("PrimalEntities3D", () => {
     }
     entities.sync(attackSnap, 1.01, false);
     expect(trexClips?.attack.start).toHaveBeenCalledTimes(2);
-    expect(trexClips?.attack.start).toHaveBeenLastCalledWith(false, 1.3);
+    expect(trexClips?.attack.start).toHaveBeenLastCalledWith(false, swingRatio);
 
     // 3. Unconscious, Carcass, and Distance-Culled immediately stop all clips
     trexClips?.attack.stop.mockClear();
@@ -2942,7 +2989,7 @@ describe("PrimalEntities3D", () => {
     entities.rebuildDinoModelsFromCatalog();
     expect(entities.getCompiledToolCount()).toBe(0);
     entities.rebuildToolModelsFromCatalog();
-    expect(entities.getCompiledToolCount()).toBe(10);
+    expect(entities.getCompiledToolCount()).toBe(14);
     entities.finalizeModelRebuild();
     expect(scene.materials.filter((m) => m.name.startsWith("primal-dino-hide-"))).toHaveLength(0);
 
@@ -3265,15 +3312,17 @@ describe("PrimalEntities3D", () => {
     entities.sync(mountedRaptorSnap, 0.05, false);
     expect(scene.getMeshByName(`primal-rider-torso-${raptor.id}`)).not.toBeNull();
 
-    // 2. Load all 37 compiled models and upgrade dinos/survivor/rider + 1P hands/tools
+    // 2. Load all 41 compiled models and upgrade dinos/survivor/rider + 1P hands/tools
     await catalog.loadProgressive({ batchSize: 12 });
     entities.rebuildFromModels();
 
-    // Procedural fallback hand & 3P body meshes disposed; pivots & food/shadow preserved
+    // Procedural fallback hand & 3P body meshes disposed; food fallback replaced; pivots & shadow preserved
     expect(scene.getMeshByName("primal-vm-right-palm")).toBeNull();
     expect(scene.getMeshByName("primal-vm-codex-crystal")).toBeNull();
     expect(scene.getMeshByName("primal-3p-neck")).toBeNull();
-    expect(scene.getMeshByName("primal-vm-food-ration")).not.toBeNull();
+    expect(scene.getMeshByName("primal-vm-food-meat-fb")).toBeNull();
+    expect(scene.getTransformNodeByName("primal-vm-cooked-meat_root")).not.toBeNull();
+    expect(scene.getTransformNodeByName("primal-vm-berry-handful_root")).not.toBeNull();
     expect(scene.getMeshByName("primal-3p-shadow")).not.toBeNull();
     expect(scene.getTransformNodeByName("primal-vm-left-arm")).not.toBeNull();
     expect(scene.getTransformNodeByName("primal-vm-right-arm-visuals")).not.toBeNull();
@@ -3607,6 +3656,276 @@ describe("PrimalEntities3D", () => {
     catalog.dispose();
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("plays each dinosaur swing once with the strike on the hit, lets the recoil finish, and blends into KO and carcass poses", async () => {
+    // Contact (clip second 0.5) lands when attackTimer reaches the 0.16 s follow-through
+    for (const windUp of [0.3, 0.38, 0.45]) {
+      const ratio = computeDinoAttackSpeedRatio(windUp + 0.16);
+      expect(0.5 / ratio).toBeCloseTo(windUp, 2);
+    }
+    expect(computeDinoAttackSpeedRatio(0.05)).toBeLessThanOrEqual(1.8);
+    expect(computeDinoAttackSpeedRatio(5)).toBeGreaterThanOrEqual(0.85);
+
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("primal-cam", new Vector3(0, 2, -66), scene);
+    const clips = new Map<string, Record<"Idle" | "Walk" | "Attack", MockClip>>();
+    const loader = vi.fn((_source: string | ArrayBufferView, targetScene: Scene) => {
+      const mat = new PBRMaterial("Material_0", targetScene);
+      return Promise.resolve({
+        materials: [mat],
+        meshes: [],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const rootNode = new TransformNode(nameFn("__root__"), targetScene);
+          const body = new Mesh(nameFn("Dino_Body"), targetScene);
+          body.material = mat;
+          body.parent = rootNode;
+          const set = {
+            Idle: makeMockClip(nameFn("Idle")),
+            Walk: makeMockClip(nameFn("Walk")),
+            Attack: makeMockClip(nameFn("Attack")),
+          };
+          clips.set(nameFn("").replace(/_$/, ""), set);
+          return {
+            rootNodes: [rootNode],
+            animationGroups: [set.Idle, set.Walk, set.Attack],
+            skeletons: [{ name: "Armature", dispose: vi.fn() }],
+            dispose: () => {
+              body.dispose();
+              rootNode.dispose();
+            },
+          };
+        },
+        dispose: () => {
+          mat.dispose();
+        },
+      } as unknown as AssetContainer);
+    });
+    const catalog = new PrimalModelCatalog(scene, { loader });
+    const entities = new PrimalEntities3D(scene, camera, catalog);
+    const sim = new PrimalSimulation(null);
+    sim.startNewRun();
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+    const base = sim.getSnapshot();
+    const raptor = base.dinos.find((d) => d.species === "raptor") as DinoSnapshot;
+    let time = 0.1;
+    const step = (over: Partial<DinoSnapshot>, dt = 0.03): void => {
+      time += dt;
+      entities.sync(
+        {
+          ...base,
+          dinos: base.dinos.map((d) =>
+            d.id === raptor.id
+              ? { ...d, x: 0, z: -58, speed: 0, attackTimer: 0, roarPulse: 0, ...over }
+              : d,
+          ),
+        },
+        time,
+        false,
+      );
+    };
+
+    step({ aiState: "idle" });
+    const rc = clips.get(`primal-${raptor.id}`);
+    expect(rc).toBeDefined();
+    if (!rc) return;
+    step({ aiState: "attack", attackTimer: 0.46 });
+    expect(rc.Attack.start).toHaveBeenCalledTimes(1);
+    expect(rc.Attack.start).toHaveBeenLastCalledWith(false, computeDinoAttackSpeedRatio(0.46));
+    // Timer running out does not cut the recoil or loop the clip while the cooldown ticks
+    step({ aiState: "attack", attackTimer: 0.1 });
+    step({ aiState: "attack" });
+    expect(rc.Attack.start).toHaveBeenCalledTimes(1);
+    expect(rc.Attack.isPlaying).toBe(true);
+    // A second swing restarts it from the wind-up even if the first recoil is still running
+    step({ aiState: "attack", attackTimer: 0.46 });
+    expect(rc.Attack.start).toHaveBeenCalledTimes(2);
+    // Once finished, the dinosaur idles between swings instead of biting the air
+    rc.Attack.isPlaying = false;
+    step({ aiState: "attack" });
+    expect(rc.Idle.isPlaying).toBe(true);
+
+    // Death on its feet: topples over several frames and blends to the limp pose, no snap
+    step({ aiState: "chase", speed: 7 });
+    expect(rc.Walk.isPlaying).toBe(true);
+    const pivot = scene.getTransformNodeByName(`primal-dino-pivot-${raptor.id}`);
+    rc.Idle.goToFrame.mockClear();
+    let previousRoll = Math.abs(pivot?.rotation.z ?? 0);
+    for (let i = 0; i < 40; i += 1) {
+      step({ aiState: "dead", hp: 0, carcassRemaining: 1 });
+      const roll = Math.abs(pivot?.rotation.z ?? 0);
+      expect(Math.abs(roll - previousRoll)).toBeLessThan(0.35);
+      previousRoll = roll;
+      if (i === 0) {
+        expect(rc.Walk.isPlaying).toBe(false);
+        expect(rc.Idle.start).toHaveBeenLastCalledWith(true, 0.02);
+      }
+    }
+    expect(previousRoll).toBeCloseTo(1.48, 1);
+    expect(rc.Idle.isPlaying).toBe(false);
+    expect(rc.Idle.goToFrame).not.toHaveBeenCalled();
+
+    entities.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("puts the same compiled tool models in the third-person hand, swaps held food, and never swings a ranged weapon", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("primal-cam", new Vector3(0, 2, -66), scene);
+    const catalog = new PrimalModelCatalog(scene, { loader: createArticulatedPbrMockLoader() });
+    const entities = new PrimalEntities3D(scene, camera, catalog);
+    const sim = new PrimalSimulation(null);
+    sim.startNewRun();
+    sim.grantStarterKit();
+    expect(entities.getCompiledHandToolCount()).toBe(0);
+    expect(scene.getMeshByName("primal-3p-pike-shaft")).not.toBeNull();
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+    entities.rebuildFromModels();
+    entities.rebuildToolModelsFromCatalog();
+    expect(entities.getCompiledHandToolCount()).toBe(14);
+
+    // Every primitive stand-in is gone and each model hangs under its own hand node
+    for (const name of [
+      "primal-3p-pike-shaft",
+      "primal-3p-crossbow-frame",
+      "primal-3p-stone-pick-handle",
+      "primal-3p-club-body",
+      "primal-3p-torch-stick",
+      "primal-3p-bola",
+      "primal-3p-food-meat-fb",
+    ]) {
+      expect(scene.getMeshByName(name)).toBeNull();
+    }
+    for (const [toolId, modelId] of [
+      ["pike", "metal-pike"],
+      ["crossbow", "crossbow"],
+      ["torch", "torch-item"],
+      ["bola", "bola-item"],
+      ["tranq-bow", "tranq-bow"],
+    ] as const) {
+      const root = scene.getTransformNodeByName(`primal-3p-${modelId}_root`);
+      expect(root?.parent?.name).toBe(`primal-3p-tool-${toolId}`);
+    }
+
+    // Cooked meat is held while there is some, berries otherwise, in both views
+    const base = sim.getSnapshot();
+    const meatVm = scene.getTransformNodeByName("primal-vm-food-meat");
+    const berryVm = scene.getTransformNodeByName("primal-vm-food-berries");
+    const meat3p = scene.getTransformNodeByName("primal-3p-food-meat");
+    const berry3p = scene.getTransformNodeByName("primal-3p-food-berries");
+    const withFood = (cookedMeat: number): PrimalSnapshot => ({
+      ...base,
+      resources: { ...base.resources, cookedMeat },
+      player: { ...base.player, selectedSlot: 5 },
+    });
+    entities.sync(withFood(3), 0.2, false);
+    expect([meatVm, berryVm, meat3p, berry3p].map((n) => n?.isEnabled(false))).toEqual([
+      true,
+      false,
+      true,
+      false,
+    ]);
+    entities.sync(withFood(0), 0.3, false);
+    expect([meatVm, berryVm, meat3p, berry3p].map((n) => n?.isEnabled(false))).toEqual([
+      false,
+      true,
+      false,
+      true,
+    ]);
+
+    // Warm-up shows both foods, then restores the held one
+    entities.setShaderWarmupViewmodelVisible(true);
+    expect(meatVm?.isEnabled(false)).toBe(true);
+    entities.setShaderWarmupViewmodelVisible(false);
+    expect(meatVm?.isEnabled(false)).toBe(false);
+    expect(berryVm?.isEnabled(false)).toBe(true);
+    expect(entities.getActiveBubbleCount()).toBe(0);
+
+    entities.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.transformNodes.filter((n) => n.name.startsWith("primal-3p"))).toHaveLength(0);
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("breathes small bubbles beside the first-person view and keeps burst chips off the lens", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("primal-cam", new Vector3(0, -3, -66), scene);
+    const catalog = new PrimalModelCatalog(scene);
+    const entities = new PrimalEntities3D(scene, camera, catalog);
+    const sim = new PrimalSimulation(null);
+    sim.startNewRun();
+    const base = sim.getSnapshot();
+    const under: PrimalSnapshot = {
+      ...base,
+      dinos: [],
+      mode: "playing",
+      player: { ...base.player, x: 0, y: -4.6, z: -66, yaw: 0, inWater: true, underwater: true },
+    };
+    const mesh = scene.getMeshByName("primal-breath-bubbles") as Mesh | null;
+    expect(mesh?.isVisible).toBe(false);
+    const storage: unknown = mesh ? Reflect.get(mesh, "_thinInstanceDataStorage") : null;
+    const matrices: unknown =
+      typeof storage === "object" && storage !== null ? Reflect.get(storage, "matrixData") : null;
+    expect(matrices).toBeInstanceOf(Float32Array);
+    if (!(matrices instanceof Float32Array)) return;
+
+    let seen = 0;
+    for (let i = 1; i <= 90; i += 1) {
+      entities.sync(under, 0.1 + i / 30, false);
+      const count = entities.getActiveBubbleCount();
+      seen = Math.max(seen, count);
+      for (let b = 0; b < count; b += 1) {
+        const o = b * 16;
+        const radius = Math.hypot(matrices[o] ?? 0, matrices[o + 1] ?? 0, matrices[o + 2] ?? 0);
+        const dx = Math.abs(matrices[o + 12] ?? 0);
+        const dist = Math.hypot(dx, (matrices[o + 13] ?? 0) + 3, (matrices[o + 14] ?? 0) + 66);
+        expect(radius).toBeLessThan(0.03);
+        // About 25 px at 720p with the 1 rad camera
+        expect((radius / dist) * 660).toBeLessThan(25);
+        expect(dx).toBeGreaterThan(0.3);
+      }
+    }
+    expect(seen).toBeGreaterThan(1);
+    expect(seen).toBeLessThanOrEqual(24);
+
+    // Surfacing lets the last bubbles expire and stops the draw call
+    const dry = { ...under, player: { ...under.player, inWater: false, underwater: false } };
+    for (let i = 1; i <= 80; i += 1) {
+      entities.sync(dry, 3.1 + i / 30, false);
+    }
+    expect(entities.getActiveBubbleCount()).toBe(0);
+    expect(mesh?.isVisible).toBe(false);
+
+    // Chips spawned on the camera are hidden; nearby ones are capped to a small angular size
+    entities.triggerEventVfx([{ type: "level-up", level: 3 }, { type: "spear-break" }], dry);
+    entities.sync(dry, 5.9, false);
+    const cam = camera.position;
+    const chips = scene.meshes.filter((m) => /^primal-particle-\d/.test(m.name) && m.isEnabled());
+    expect(chips.length).toBeGreaterThan(4);
+    for (const chip of chips) {
+      const dist = Vector3.Distance(chip.position, cam);
+      expect(chip.scaling.x).toBeLessThanOrEqual(dist * 0.41 + 1e-6);
+      if (dist < 0.4) expect(chip.scaling.x).toBe(0);
+    }
+
+    entities.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.textures.filter((t) => t.name.startsWith("primal-"))).toHaveLength(0);
     scene.dispose();
     engine.dispose();
   });

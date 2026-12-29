@@ -34,10 +34,11 @@ import {
   type ContainerFocusColumn,
 } from "./hudCodex.ts";
 import { PrimalModelCatalog } from "./modelCatalog.ts";
-import { PrimalSimulation } from "./simulation.ts";
+import { ARTIFACT_CAVE_GEOM, PrimalSimulation } from "./simulation.ts";
 import type {
   CameraViewMode,
   CodexTab,
+  ContextPromptSnapshot,
   CraftRecipeId,
   DinoSpeciesId,
   DinoStance,
@@ -46,10 +47,12 @@ import type {
   InputMode,
   PlayerStatKey,
   PrimalSnapshot,
+  PromptAction,
   ResourceId,
   SimEvent,
   SimInputFrame,
   StructureKind,
+  StructureTier,
   ToolTierId,
   WeatherKind,
   WhistleWheelOption,
@@ -59,6 +62,7 @@ import {
   ARTIFACT_CAVE_SPEC,
   FIELD_JOURNALS,
   SUPPLY_BEACON_PADS,
+  getResourceColliderRadius,
   sampleTerrainHeight,
 } from "./worldData.ts";
 
@@ -132,14 +136,357 @@ const TELEPORT_PRESETS: Readonly<Record<string, TeleportPreset>> = {
 
 const SCRATCH_TITLE_TARGET = new Vector3(0.2, 6.8, 12);
 const SCRATCH_CHASE_TARGET = new Vector3();
+const SCRATCH_CAMERA_POS = new Vector3();
 const SCRATCH_HIT_WORLD = new Vector3();
 const SCRATCH_HIT_SCREEN = new Vector3();
 const SCRATCH_VIEWPORT = new Viewport(0, 0, 1280, 720);
 const IDENTITY_MATRIX = Matrix.Identity();
 
+// ============================================================================
+// Camera clearance: keeps chase and eye cameras out of everything solid
+// ============================================================================
+
+/** Gap kept between the camera and a solid; covers the near plane at every FOV. */
+const CAMERA_HARD_PAD_M = 0.28;
+/** Wider feeler that starts easing the boom in before the hard gap is reached. */
+const CAMERA_SOFT_PAD_M = 0.6;
+/** Changes of the boom up to this ratio are applied at once; larger ones ease in over ~0.1 s. */
+const CAMERA_INSTANT_RATIO_STEP = 0.1;
+const CAMERA_PULL_IN_RATE = 24;
+const CAMERA_SOFT_IN_RATE = 9;
+const CAMERA_RELEASE_RATE = 3.5;
+const CAMERA_TERRAIN_SAMPLES = 8;
+const CAMERA_MAX_LIFT_M = 6;
+const EYE_CLEARANCE_MAX_PUSH_M = 1.6;
+
+const WALL_HALF_WIDTH = 1.6;
+const WALL_HALF_THICKNESS = 0.11;
+const WALL_HEIGHT = 2.91;
+const DOOR_PIER_OFFSET = 1.1;
+const DOOR_PIER_HALF_WIDTH = 0.5;
+const DOOR_HEADER_Y = 2.14;
+const OBELISK_CAMERA_RADIUS = 3.3;
+const OBELISK_CAMERA_HEIGHT = 24;
+const BEACON_CAMERA_RADIUS = 0.75;
+const BOSS_BODY_SCALE = 1.18;
+
+interface DinoBodyShape {
+  readonly halfWidth: number;
+  readonly halfLength: number;
+  readonly height: number;
+  /** Height of the belly as a share of the total: long-legged hunters leave room underneath. */
+  readonly belly: number;
+}
+
+/** Visual bounds of the compiled dinosaur models (metres, before the boss scale). */
+const DINO_BODY_SHAPES: Readonly<Record<DinoSpeciesId, DinoBodyShape>> = {
+  dodo: { halfWidth: 0.25, halfLength: 0.49, height: 0.92, belly: 0.2 },
+  dilophosaur: { halfWidth: 0.4, halfLength: 1.38, height: 1.38, belly: 0.35 },
+  parasaur: { halfWidth: 0.57, halfLength: 2.58, height: 2.35, belly: 0.3 },
+  trike: { halfWidth: 0.79, halfLength: 2.89, height: 2.65, belly: 0.2 },
+  raptor: { halfWidth: 0.51, halfLength: 2.28, height: 1.85, belly: 0.35 },
+  trex: { halfWidth: 1.7, halfLength: 6.36, height: 4.8, belly: 0.4 },
+  pteranodon: { halfWidth: 0.9, halfLength: 1.44, height: 1.45, belly: 0.2 },
+  stego: { halfWidth: 1.3, halfLength: 2.67, height: 2.85, belly: 0.2 },
+  anky: { halfWidth: 0.85, halfLength: 2.37, height: 1.75, belly: 0.12 },
+  carno: { halfWidth: 0.99, halfLength: 3.62, height: 3.15, belly: 0.4 },
+  megalodon: { halfWidth: 1.23, halfLength: 2.73, height: 2.1, belly: 0.05 },
+};
+
+/** Basalt walls of the artifact cave as x, z, radius triples. */
+const CAVE_WALL_CIRCLES = Float32Array.from(
+  ARTIFACT_CAVE_GEOM.colliders.flatMap((wall) => [wall.x, wall.z, wall.radius]),
+);
+const CAVE_CULL_RANGE_M = 32;
+
+/**
+ * Allocation-free solver shared by every camera. In segment mode it reports how far a boom may
+ * extend (`hardRatio`, `softRatio`, both 0..1). In point mode it reports how far a camera that ended
+ * up inside a solid has to rise (`lift`) or step sideways (`pushX`, `pushZ`) to leave it.
+ */
+class CameraClearanceSolver {
+  public hardRatio = 1;
+  public softRatio = 1;
+  public lift = 0;
+  public pushX = 0;
+  public pushZ = 0;
+
+  private pointMode = false;
+  private pushDepth = 0;
+  private startX = 0;
+  private startY = 0;
+  private startZ = 0;
+  private deltaX = 0;
+  private deltaY = 0;
+  private deltaZ = 0;
+  private enterT = 0;
+  private exitT = 1;
+
+  public beginSegment(
+    startX: number,
+    startY: number,
+    startZ: number,
+    endX: number,
+    endY: number,
+    endZ: number,
+  ): void {
+    this.pointMode = false;
+    this.hardRatio = 1;
+    this.softRatio = 1;
+    this.startX = startX;
+    this.startY = startY;
+    this.startZ = startZ;
+    this.deltaX = endX - startX;
+    this.deltaY = endY - startY;
+    this.deltaZ = endZ - startZ;
+  }
+
+  public beginPoint(x: number, y: number, z: number): void {
+    this.pointMode = true;
+    this.lift = 0;
+    this.pushX = 0;
+    this.pushZ = 0;
+    this.pushDepth = 0;
+    this.startX = x;
+    this.startY = y;
+    this.startZ = z;
+  }
+
+  /** Marches the terrain under the boom so a cliff edge or ridge pulls the camera in. */
+  public addTerrain(): void {
+    let prevClearance = Number.NaN;
+    for (let i = 1; i <= CAMERA_TERRAIN_SAMPLES; i += 1) {
+      const t = i / CAMERA_TERRAIN_SAMPLES;
+      const clearance =
+        this.startY +
+        this.deltaY * t -
+        sampleTerrainHeight(this.startX + this.deltaX * t, this.startZ + this.deltaZ * t) -
+        CAMERA_HARD_PAD_M;
+      if (clearance < 0) {
+        const span = prevClearance - clearance;
+        const hitT = Number.isNaN(prevClearance)
+          ? 0
+          : (i - 1 + (span > 1e-4 ? prevClearance / span : 0)) / CAMERA_TERRAIN_SAMPLES;
+        this.applyHit(hitT, hitT);
+        return;
+      }
+      prevClearance = clearance;
+    }
+  }
+
+  /**
+   * Upright box rotated by `yaw`. `alongOffset` shifts it along its own forward axis. A `hollow` box
+   * (hut, shelter) keeps a camera that starts inside it inside.
+   */
+  public addBox(
+    x: number,
+    z: number,
+    yaw: number,
+    halfX: number,
+    halfZ: number,
+    minY: number,
+    maxY: number,
+    alongOffset = 0,
+    sideOffset = 0,
+    hollow = false,
+  ): void {
+    const sin = Math.sin(yaw);
+    const cos = Math.cos(yaw);
+    const relX = this.startX - x;
+    const relZ = this.startZ - z;
+    const localX = relX * cos - relZ * sin - sideOffset;
+    const localZ = relX * sin + relZ * cos - alongOffset;
+
+    if (this.pointMode) {
+      // Shells and thin panels are passed in a frame or two; rising over them would only bob.
+      if (!hollow && halfZ > 0.2 && maxY - minY > 0.5) {
+        this.addPointInBox(localX, localZ, sin, cos, halfX, halfZ, minY, maxY);
+      }
+      return;
+    }
+
+    const dirX = this.deltaX * cos - this.deltaZ * sin;
+    const dirZ = this.deltaX * sin + this.deltaZ * cos;
+    const gapX = Math.max(0, Math.abs(localX) - halfX);
+    const gapZ = Math.max(0, Math.abs(localZ) - halfZ);
+    const gapY = Math.max(0, minY - this.startY, this.startY - maxY);
+    const startGap = Math.sqrt(gapX * gapX + gapY * gapY + gapZ * gapZ);
+
+    if (startGap <= 0 && hollow) {
+      const innerX = Math.max(0.2, halfX - CAMERA_HARD_PAD_M);
+      const innerZ = Math.max(0.2, halfZ - CAMERA_HARD_PAD_M);
+      if (this.clip(localX, localZ, dirX, dirZ, innerX, innerZ, minY - 2, maxY)) {
+        const exit = clamp01(this.exitT);
+        this.applyHit(exit, exit);
+      }
+      return;
+    }
+
+    if (startGap < CAMERA_HARD_PAD_M) {
+      // The survivor leans against it: only block a boom that passes through to the other side.
+      const crosses =
+        this.clip(localX, localZ, dirX, dirZ, halfX, halfZ, minY, maxY) && this.enterT > 0;
+      if (crosses) {
+        const hit = Math.max(0, this.enterT - 0.05);
+        this.applyHit(hit, hit);
+      }
+      return;
+    }
+
+    if (
+      this.clip(
+        localX,
+        localZ,
+        dirX,
+        dirZ,
+        halfX + CAMERA_HARD_PAD_M,
+        halfZ + CAMERA_HARD_PAD_M,
+        minY - CAMERA_HARD_PAD_M,
+        maxY + CAMERA_HARD_PAD_M,
+      )
+    ) {
+      this.applyHit(this.enterT, this.enterT);
+    }
+    const softPad = Math.min(CAMERA_SOFT_PAD_M, startGap * 0.9);
+    if (
+      softPad > CAMERA_HARD_PAD_M &&
+      this.clip(
+        localX,
+        localZ,
+        dirX,
+        dirZ,
+        halfX + softPad,
+        halfZ + softPad,
+        minY - softPad,
+        maxY + softPad,
+      )
+    ) {
+      this.applyHit(1, this.enterT);
+    }
+  }
+
+  /** Round solids are boxed around the boom direction, which is exact for a single ray. */
+  public addPillar(x: number, z: number, radius: number, minY: number, maxY: number): void {
+    const relX = this.startX - x;
+    const relZ = this.startZ - z;
+    if (this.pointMode) {
+      this.addBox(x, z, Math.atan2(relX, relZ), radius, radius, minY, maxY);
+      return;
+    }
+    const lengthSq = this.deltaX * this.deltaX + this.deltaZ * this.deltaZ;
+    if (lengthSq < 1e-6) {
+      return;
+    }
+    // Closest approach of the boom line decides the chord length through the circle.
+    const cross = (relX * this.deltaZ - relZ * this.deltaX) / Math.sqrt(lengthSq);
+    const softRadius = radius + CAMERA_SOFT_PAD_M;
+    if (Math.abs(cross) >= softRadius) {
+      return;
+    }
+    const middleT = -(relX * this.deltaX + relZ * this.deltaZ) / lengthSq;
+    const length = Math.sqrt(lengthSq);
+    const softEnter = middleT - Math.sqrt(softRadius * softRadius - cross * cross) / length;
+    const hardRadius = radius + CAMERA_HARD_PAD_M;
+    const hardEnter =
+      Math.abs(cross) < hardRadius
+        ? middleT - Math.sqrt(hardRadius * hardRadius - cross * cross) / length
+        : 2;
+    this.applyPillarHit(hardEnter, minY, maxY, true);
+    this.applyPillarHit(softEnter, minY, maxY, false);
+  }
+
+  private applyPillarHit(t: number, minY: number, maxY: number, hard: boolean): void {
+    if (t <= 0 || t >= 1) {
+      return;
+    }
+    const y = this.startY + this.deltaY * t;
+    if (y < minY - CAMERA_HARD_PAD_M || y > maxY + CAMERA_HARD_PAD_M) {
+      return;
+    }
+    this.applyHit(hard ? t : 1, t);
+  }
+
+  private applyHit(hard: number, soft: number): void {
+    if (hard < this.hardRatio) this.hardRatio = Math.max(0, hard);
+    if (soft < this.softRatio) this.softRatio = Math.max(0, soft);
+  }
+
+  private addPointInBox(
+    localX: number,
+    localZ: number,
+    sin: number,
+    cos: number,
+    halfX: number,
+    halfZ: number,
+    minY: number,
+    maxY: number,
+  ): void {
+    const depthX = halfX + CAMERA_HARD_PAD_M - Math.abs(localX);
+    const depthZ = halfZ + CAMERA_HARD_PAD_M - Math.abs(localZ);
+    if (
+      depthX <= 0 ||
+      depthZ <= 0 ||
+      this.startY <= minY - CAMERA_HARD_PAD_M ||
+      this.startY >= maxY + CAMERA_HARD_PAD_M
+    ) {
+      return;
+    }
+    // Weighted by how deep the camera sits, so leaving a body never ends in a step.
+    const aboveBelly = this.startY - (minY - CAMERA_HARD_PAD_M);
+    const inside = clamp01(Math.min(depthX, depthZ, aboveBelly) / CAMERA_HARD_PAD_M);
+    this.lift = Math.max(this.lift, (maxY + CAMERA_HARD_PAD_M - this.startY) * inside);
+    const depth = Math.min(depthX, depthZ);
+    if (depth > this.pushDepth) {
+      this.pushDepth = depth;
+      const alongX = depthX <= depthZ;
+      const outX = alongX ? (localX < 0 ? -depthX : depthX) : 0;
+      const outZ = alongX ? 0 : localZ < 0 ? -depthZ : depthZ;
+      this.pushX = outX * cos + outZ * sin;
+      this.pushZ = -outX * sin + outZ * cos;
+    }
+  }
+
+  /** Slab test in the box frame; leaves the entry and exit in `enterT` / `exitT`. */
+  private clip(
+    localX: number,
+    localZ: number,
+    dirX: number,
+    dirZ: number,
+    halfX: number,
+    halfZ: number,
+    minY: number,
+    maxY: number,
+  ): boolean {
+    this.enterT = 0;
+    this.exitT = 1;
+    return (
+      this.clipAxis(localX, dirX, -halfX, halfX) &&
+      this.clipAxis(localZ, dirZ, -halfZ, halfZ) &&
+      this.clipAxis(this.startY, this.deltaY, minY, maxY)
+    );
+  }
+
+  private clipAxis(origin: number, dir: number, min: number, max: number): boolean {
+    if (Math.abs(dir) < 1e-6) {
+      return origin >= min && origin <= max;
+    }
+    const a = (min - origin) / dir;
+    const b = (max - origin) / dir;
+    this.enterT = Math.max(this.enterT, Math.min(a, b));
+    this.exitT = Math.min(this.exitT, Math.max(a, b));
+    return this.enterT <= this.exitT;
+  }
+}
+
+/** Frame-rate independent easing factor for an exponential approach. */
+function easeFactor(rate: number, dt: number): number {
+  return 1 - Math.exp(-rate * dt);
+}
+
 interface MutableAudioEnvScratch {
   beachWeight: number;
   jungleWeight: number;
+  highlandWeight: number;
   isNight: boolean;
   campfireDistance: number;
   obeliskDistance: number;
@@ -151,6 +498,12 @@ interface MutableAudioEnvScratch {
   dt: number;
 }
 
+interface LocatedEvent {
+  readonly dinoId?: string;
+  readonly worldX?: number;
+  readonly worldZ?: number;
+}
+
 interface MutableSpatialAudioScratch {
   pan: number;
   gainScale: number;
@@ -158,7 +511,24 @@ interface MutableSpatialAudioScratch {
 
 const SPATIAL_ATTENUATION_NEAR_M = 8;
 const SPATIAL_ATTENUATION_SLOPE = 0.085;
-const SPATIAL_ATTENUATION_MIN_GAIN = 0.18;
+/** Beyond the fade range a sound is silent; there is no audible floor for distant fights. */
+const SPATIAL_FADE_START_M = 42;
+const SPATIAL_FADE_END_M = 85;
+
+/** Camera shake and rumble are full inside `NEAR` and gone at `FAR`. */
+const IMPACT_FALLOFF_NEAR_M = 6;
+const IMPACT_FALLOFF_FAR_M = 35;
+/** Footfalls stop being reported at 30 m, so they must be all but silent there. */
+const FOOTFALL_FADE_START_M = 6;
+const FOOTFALL_FADE_END_M = 31;
+
+/** Second press of a destructive menu option: long enough to ignore one press seen twice. */
+const CONFIRM_MIN_GAP_SECONDS = 0.3;
+/** The death screen ignores confirm this long, so mashing in a fight never skips it. */
+const DEATH_CONFIRM_LOCK_SECONDS = 0.8;
+/** A Y / Q press shorter than this near a structure is a tap (mount, sedative), not a demolish. */
+const DEMOLISH_TAP_MAX_SECONDS = 0.35;
+const CONTAINER_SHORTCUT_RANGE_M = 5.2;
 
 function clamp01(value: number): number {
   return value < 0 ? 0 : value > 1 ? 1 : value;
@@ -175,7 +545,43 @@ function computeDistanceGainScale(dist: number): number {
     return 1;
   }
   const raw = 1 / (1 + (dist - SPATIAL_ATTENUATION_NEAR_M) * SPATIAL_ATTENUATION_SLOPE);
-  return raw < SPATIAL_ATTENUATION_MIN_GAIN ? SPATIAL_ATTENUATION_MIN_GAIN : raw > 1 ? 1 : raw;
+  const fade = clamp01((SPATIAL_FADE_END_M - dist) / (SPATIAL_FADE_END_M - SPATIAL_FADE_START_M));
+  return raw * fade * fade * (3 - 2 * fade);
+}
+
+function computeImpactFalloff(dist: number): number {
+  const t = clamp01((IMPACT_FALLOFF_FAR_M - dist) / (IMPACT_FALLOFF_FAR_M - IMPACT_FALLOFF_NEAR_M));
+  return t * t;
+}
+
+function hasPromptAction(prompt: ContextPromptSnapshot, action: PromptAction): boolean {
+  const hints = prompt.hints;
+  if (!hints) {
+    return false;
+  }
+  for (let i = 0; i < hints.length; i += 1) {
+    if (hints[i]?.action === action) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isDemolishPrompt(prompt: ContextPromptSnapshot): boolean {
+  return prompt.kind === "demolish-structure" || hasPromptAction(prompt, "demolish-hold");
+}
+
+function hasContainerNearPlayer(snap: PrimalSnapshot): boolean {
+  for (let i = 0; i < snap.structures.length; i += 1) {
+    const st = snap.structures[i];
+    if (
+      st?.hasContainer &&
+      Math.hypot(st.x - snap.player.x, st.z - snap.player.z) <= CONTAINER_SHORTCUT_RANGE_M
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isCodexTab(value: unknown): value is CodexTab {
@@ -232,6 +638,10 @@ function isStructureKind(value: unknown): value is StructureKind {
     value === "doorframe" ||
     value === "roof"
   );
+}
+
+function isStructureTier(value: unknown): value is StructureTier {
+  return value === "thatch" || value === "wood" || value === "stone";
 }
 
 function isStructurePlacementRecipe(recipe: CraftRecipeId): boolean {
@@ -333,7 +743,17 @@ export class PrimalSceneController {
   private bowDrawSoundPlayed = false;
   private whistleHoldTimer = 0;
   private whistleWheelOpenedByHold = false;
+  private whistleSelectionMade = false;
+  private whistleMoveStickReady = true;
   private recentPlayerAttackTimer = 0;
+  // Two-step safeguard for New Game over a save and Restart (shared by pad, keyboard and mouse)
+  private confirmArmed: "new-run" | "restart" | null = null;
+  private confirmArmedSeconds = 0;
+  private deathConfirmLockSeconds = 0;
+  private deathConfirmNeedsRelease = false;
+  // Y / Q press that began on a demolishable structure
+  private demolishPressActive = false;
+  private demolishPressSeconds = 0;
   private postTransitionGuardFrames = 0;
   private pendingMouseYaw = 0;
   private pendingMousePitch = 0;
@@ -366,13 +786,21 @@ export class PrimalSceneController {
   private chaseCamX = 0;
   private chaseCamY = 0;
   private chaseCamZ = 0;
+  private readonly cameraSolver = new CameraClearanceSolver();
+  private boomRatio = 1;
+  private cameraLift = 0;
+  private trunkPushX = 0;
+  private trunkPushZ = 0;
+  private eyePushX = 0;
+  private eyePushZ = 0;
   private prevPlayerX: number = PLAYER_SPAWN.x;
   private prevPlayerZ: number = PLAYER_SPAWN.z;
 
-  // Zero-alloc scratch buffer for spatial audio environment loops (all 9 loops + weather/underwater)
+  // Zero-alloc scratch buffer for spatial audio environment loops (all loops + weather/underwater)
   private readonly envAudioScratch: MutableAudioEnvScratch = {
     beachWeight: 1,
     jungleWeight: 0,
+    highlandWeight: 0,
     isNight: false,
     campfireDistance: Infinity,
     obeliskDistance: 134,
@@ -386,6 +814,8 @@ export class PrimalSceneController {
 
   // Zero-alloc scratch buffer & bound resolver for per-event spatial stereo pan + distance attenuation
   private readonly spatialMixScratch: MutableSpatialAudioScratch = { pan: 0, gainScale: 1 };
+  private eventX = 0;
+  private eventZ = 0;
   private activeDispatchSnapshot: PrimalSnapshot | null = null;
   private readonly spatialResolver: (ev: SimEvent) => MutableSpatialAudioScratch | undefined;
 
@@ -454,7 +884,10 @@ export class PrimalSceneController {
     this.prevPlayerX = initSnap.player.x;
     this.prevPlayerZ = initSnap.player.z;
 
+    this.menuFocusIndex = this.getDefaultMenuFocus(initSnap);
+
     this.audio = new PrimalAudioEngine(this.context.getAudioContext);
+    this.audio.preload();
     this.spatialResolver = (ev: SimEvent): MutableSpatialAudioScratch | undefined => {
       const snap = this.activeDispatchSnapshot;
       if (!snap) {
@@ -522,6 +955,10 @@ export class PrimalSceneController {
     const hudActions: HudActions = {
       onStartNew: () => {
         this.audio.unlock();
+        if (!this.confirmNewRun(this.sim.getMode() === "ascended" ? 1 : 0)) {
+          this.flushAndSync(0);
+          return;
+        }
         this.audio.playUiConfirm();
         this.sim.startNewRun();
         this.menuFocusIndex = 0;
@@ -559,6 +996,10 @@ export class PrimalSceneController {
       },
       onResetRun: () => {
         this.audio.unlock();
+        if (!this.confirmDestructiveOption("restart", 1)) {
+          this.flushAndSync(0);
+          return;
+        }
         this.audio.playUiConfirm();
         this.sim.resetRun();
         this.menuFocusIndex = 0;
@@ -636,6 +1077,9 @@ export class PrimalSceneController {
       },
       onRespawn: () => {
         this.audio.unlock();
+        if (this.deathConfirmLockSeconds > 0) {
+          return;
+        }
         this.audio.playUiConfirm();
         this.sim.respawnPlayer();
         this.menuFocusIndex = 0;
@@ -1365,6 +1809,81 @@ export class PrimalSceneController {
     this.shakeTime = Math.max(this.shakeTime, durationSec);
   }
 
+  /** Distance-scaled shake + rumble for something that happened in the world. */
+  private playWorldImpact(
+    falloff: number,
+    shakeIntensity: number,
+    shakeSec: number,
+    durationMs: number,
+    weakMagnitude: number,
+    strongMagnitude: number,
+  ): void {
+    if (falloff < 0.03) {
+      return;
+    }
+    this.addCameraShake(shakeIntensity * falloff, shakeSec);
+    this.context.input.rumble?.({
+      durationMs,
+      weakMagnitude: weakMagnitude * falloff,
+      strongMagnitude: strongMagnitude * falloff,
+    });
+  }
+
+  /**
+   * Finds where an event happened: its own coordinates, else the exact dinosaur it names. Never
+   * guesses "the nearest one of that species", which points at the wrong animal in a herd.
+   */
+  private locateEvent(ev: LocatedEvent, snap: PrimalSnapshot): boolean {
+    if (ev.worldX !== undefined && ev.worldZ !== undefined) {
+      this.eventX = ev.worldX;
+      this.eventZ = ev.worldZ;
+      return true;
+    }
+    if (ev.dinoId !== undefined) {
+      for (let i = 0; i < snap.dinos.length; i += 1) {
+        const d = snap.dinos[i];
+        if (d?.id === ev.dinoId) {
+          this.eventX = d.x;
+          this.eventZ = d.z;
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** Events that carry no position at all (a feeding animal, a venom spit) use the closest source. */
+  private locateNearestDino(species: DinoSpeciesId, snap: PrimalSnapshot): boolean {
+    let bestDist = Infinity;
+    for (let i = 0; i < snap.dinos.length; i += 1) {
+      const d = snap.dinos[i];
+      if (!d || d.species !== species || d.aiState === "dead") continue;
+      const dist = Math.hypot(d.x - snap.player.x, d.z - snap.player.z);
+      if (dist < bestDist) {
+        bestDist = dist;
+        this.eventX = d.x;
+        this.eventZ = d.z;
+      }
+    }
+    return bestDist < Infinity;
+  }
+
+  private getBossSummonFalloff(snap: PrimalSnapshot): number {
+    for (let i = 0; i < snap.dinos.length; i += 1) {
+      const d = snap.dinos[i];
+      if (d?.isBoss) {
+        return computeImpactFalloff(Math.hypot(d.x - snap.player.x, d.z - snap.player.z));
+      }
+    }
+    return 1;
+  }
+
+  private getEventFalloff(ev: LocatedEvent, snap: PrimalSnapshot): number {
+    return this.locateEvent(ev, snap)
+      ? computeImpactFalloff(Math.hypot(this.eventX - snap.player.x, this.eventZ - snap.player.z))
+      : 1;
+  }
+
   private writeSpatialMixToPoint(
     snap: PrimalSnapshot,
     wx: number,
@@ -1394,53 +1913,30 @@ export class PrimalSceneController {
     outScratch: MutableSpatialAudioScratch,
   ): MutableSpatialAudioScratch | undefined {
     switch (ev.type) {
-      case "dino-hit": {
-        if (ev.worldX !== undefined && ev.worldZ !== undefined) {
-          return this.writeSpatialMixToPoint(snap, ev.worldX, ev.worldZ, outScratch);
-        }
-        let bestX = snap.player.x;
-        let bestZ = snap.player.z;
-        let bestDist = Infinity;
-        for (let i = 0; i < snap.dinos.length; i += 1) {
-          const d = snap.dinos[i];
-          if (!d || d.species !== ev.species) continue;
-          const dist = Math.hypot(d.x - snap.player.x, d.z - snap.player.z);
-          if (dist < bestDist) {
-            bestDist = dist;
-            bestX = d.x;
-            bestZ = d.z;
-          }
-        }
-        return bestDist < Infinity
-          ? this.writeSpatialMixToPoint(snap, bestX, bestZ, outScratch)
-          : undefined;
-      }
+      case "dino-hit":
       case "dino-ko":
       case "dino-roar":
-      case "dino-mount":
+      case "dino-vocal":
       case "dino-died":
-      case "dino-passive-feed":
       case "bola-trap":
-      case "carcass-harvest": {
-        let bestX = snap.player.x;
-        let bestZ = snap.player.z;
-        let bestDist = Infinity;
-        const requireAlive = ev.type === "dino-roar" || ev.type === "dino-passive-feed";
-        for (let i = 0; i < snap.dinos.length; i += 1) {
-          const d = snap.dinos[i];
-          if (!d || d.species !== ev.species) continue;
-          if (requireAlive && d.aiState === "dead") continue;
-          const dist = Math.hypot(d.x - snap.player.x, d.z - snap.player.z);
-          if (dist < bestDist) {
-            bestDist = dist;
-            bestX = d.x;
-            bestZ = d.z;
-          }
-        }
-        return bestDist < Infinity
-          ? this.writeSpatialMixToPoint(snap, bestX, bestZ, outScratch)
+      case "carcass-harvest":
+      case "beacon-loot":
+        return this.locateEvent(ev, snap)
+          ? this.writeSpatialMixToPoint(snap, this.eventX, this.eventZ, outScratch)
           : undefined;
+      case "dino-footstep": {
+        if (!this.locateEvent(ev, snap)) return undefined;
+        const mix = this.writeSpatialMixToPoint(snap, this.eventX, this.eventZ, outScratch);
+        const dist = Math.hypot(this.eventX - snap.player.x, this.eventZ - snap.player.z);
+        mix.gainScale *= clamp01(
+          (FOOTFALL_FADE_END_M - dist) / (FOOTFALL_FADE_END_M - FOOTFALL_FADE_START_M),
+        );
+        return mix;
       }
+      case "dino-passive-feed":
+        return this.locateNearestDino(ev.species, snap)
+          ? this.writeSpatialMixToPoint(snap, this.eventX, this.eventZ, outScratch)
+          : undefined;
       case "boss-summon": {
         for (let i = 0; i < snap.dinos.length; i += 1) {
           const d = snap.dinos[i];
@@ -1450,8 +1946,7 @@ export class PrimalSceneController {
         }
         return this.writeSpatialMixToPoint(snap, OBELISK_POS.x, OBELISK_POS.z, outScratch);
       }
-      case "beacon-descend":
-      case "beacon-loot": {
+      case "beacon-descend": {
         let bestX = snap.player.x;
         let bestZ = snap.player.z;
         let bestDist = Infinity;
@@ -1470,23 +1965,8 @@ export class PrimalSceneController {
           : undefined;
       }
       case "projectile-fire": {
-        if (ev.kind === "venom") {
-          let bestX = snap.player.x;
-          let bestZ = snap.player.z;
-          let bestDist = Infinity;
-          for (let i = 0; i < snap.dinos.length; i += 1) {
-            const d = snap.dinos[i];
-            if (!d || d.species !== "dilophosaur" || d.aiState === "dead") continue;
-            const dist = Math.hypot(d.x - snap.player.x, d.z - snap.player.z);
-            if (dist < bestDist) {
-              bestDist = dist;
-              bestX = d.x;
-              bestZ = d.z;
-            }
-          }
-          return bestDist < Infinity
-            ? this.writeSpatialMixToPoint(snap, bestX, bestZ, outScratch)
-            : undefined;
+        if (ev.kind === "venom" && this.locateNearestDino("dilophosaur", snap)) {
+          return this.writeSpatialMixToPoint(snap, this.eventX, this.eventZ, outScratch);
         }
         return undefined;
       }
@@ -1523,12 +2003,14 @@ export class PrimalSceneController {
           });
           break;
         case "carcass-harvest":
-          this.addCameraShake(ev.depleted ? 0.014 : 0.009, 0.11);
-          this.context.input.rumble?.({
-            durationMs: ev.depleted ? 140 : 85,
-            weakMagnitude: 0.45,
-            strongMagnitude: ev.depleted ? 0.42 : 0.25,
-          });
+          this.playWorldImpact(
+            this.getEventFalloff(ev, snap),
+            ev.depleted ? 0.014 : 0.009,
+            0.11,
+            ev.depleted ? 140 : 85,
+            0.45,
+            ev.depleted ? 0.42 : 0.25,
+          );
           break;
         case "punch-bruise":
           this.addCameraShake(0.016, 0.13);
@@ -1598,29 +2080,21 @@ export class PrimalSceneController {
             }
           }
           this.hud.triggerHitFeedback(hitAmount, ev.torporHit, screenX, screenY);
-          this.addCameraShake(0.014, 0.13);
-          this.context.input.rumble?.({
-            durationMs: 120,
-            weakMagnitude: 0.5,
-            strongMagnitude: ev.torporHit ? 0.35 : 0.52,
-          });
+          this.playWorldImpact(
+            computeImpactFalloff(hitDist),
+            0.014,
+            0.13,
+            120,
+            0.5,
+            ev.torporHit ? 0.35 : 0.52,
+          );
           break;
         }
         case "bola-trap":
-          this.addCameraShake(0.014, 0.14);
-          this.context.input.rumble?.({
-            durationMs: 130,
-            weakMagnitude: 0.52,
-            strongMagnitude: 0.44,
-          });
+          this.playWorldImpact(this.getEventFalloff(ev, snap), 0.014, 0.14, 130, 0.52, 0.44);
           break;
         case "dino-ko":
-          this.addCameraShake(0.026, 0.22);
-          this.context.input.rumble?.({
-            durationMs: 240,
-            weakMagnitude: 0.6,
-            strongMagnitude: 0.8,
-          });
+          this.playWorldImpact(this.getEventFalloff(ev, snap), 0.026, 0.22, 240, 0.6, 0.8);
           break;
         case "dino-tamed":
           this.addCameraShake(0.018, 0.24);
@@ -1632,31 +2106,40 @@ export class PrimalSceneController {
           break;
         case "dino-died":
           if (ev.tamed) {
-            this.addCameraShake(0.022, 0.22);
-            this.context.input.rumble?.({
-              durationMs: 220,
-              weakMagnitude: 0.6,
-              strongMagnitude: 0.72,
-            });
+            this.playWorldImpact(this.getEventFalloff(ev, snap), 0.022, 0.22, 220, 0.6, 0.72);
           }
           break;
         case "dino-roar": {
-          const heavy = ev.species === "trex" || ev.intense;
-          this.addCameraShake(heavy ? 0.042 : 0.018, heavy ? 0.36 : 0.18);
-          this.context.input.rumble?.({
-            durationMs: heavy ? 340 : 160,
-            weakMagnitude: heavy ? 0.85 : 0.45,
-            strongMagnitude: heavy ? 1.0 : 0.5,
-          });
+          const heavy = ev.intense;
+          this.playWorldImpact(
+            this.getEventFalloff(ev, snap),
+            heavy ? 0.042 : 0.012,
+            heavy ? 0.36 : 0.16,
+            heavy ? 340 : 120,
+            heavy ? 0.85 : 0.25,
+            heavy ? 1.0 : 0.2,
+          );
           break;
         }
+        case "mount-attack":
+          this.playWorldImpact(1, ev.hit ? 0.012 : 0.004, 0.12, ev.hit ? 110 : 60, 0.35, 0.3);
+          break;
+        case "structure-demolish":
+          this.demolishPressActive = false;
+          this.playWorldImpact(1, 0.014, 0.16, 150, 0.5, 0.45);
+          break;
+        case "player-land":
+          this.playWorldImpact(
+            1,
+            ev.hard ? 0.016 : 0.004,
+            0.12,
+            ev.hard ? 120 : 45,
+            ev.hard ? 0.45 : 0.18,
+            ev.hard ? 0.5 : 0.1,
+          );
+          break;
         case "boss-summon":
-          this.addCameraShake(0.048, 0.44);
-          this.context.input.rumble?.({
-            durationMs: 420,
-            weakMagnitude: 0.9,
-            strongMagnitude: 1.0,
-          });
+          this.playWorldImpact(this.getBossSummonFalloff(snap), 0.048, 0.44, 420, 0.9, 1.0);
           break;
         case "boss-defeated":
           this.addCameraShake(0.032, 0.36);
@@ -1698,9 +2181,11 @@ export class PrimalSceneController {
             strongMagnitude: 1.0,
           });
           break;
+        case "beacon-loot":
+          this.playWorldImpact(this.getEventFalloff(ev, snap), 0.012, 0.14, 140, 0.45, 0.38);
+          break;
         case "place-structure":
         case "level-up":
-        case "beacon-loot":
           this.addCameraShake(0.012, 0.14);
           this.context.input.rumble?.({
             durationMs: 140,
@@ -1761,6 +2246,8 @@ export class PrimalSceneController {
     const jungleSouth = clamp01((pz + 34) / 18);
     const jungleNorth = clamp01((28 - pz) / 18);
     const jungleWeight = clamp01(jungleSouth * jungleNorth);
+    // The highland wind takes over exactly where the jungle bed fades out, so no area is silent.
+    const highlandWeight = 1 - jungleNorth;
 
     let campfireDistance = Infinity;
     for (let i = 0; i < snap.structures.length; i += 1) {
@@ -1781,6 +2268,7 @@ export class PrimalSceneController {
 
     this.envAudioScratch.beachWeight = beachWeight;
     this.envAudioScratch.jungleWeight = jungleWeight;
+    this.envAudioScratch.highlandWeight = highlandWeight;
     this.envAudioScratch.isNight = snap.dayPhase === "night";
     this.envAudioScratch.campfireDistance = campfireDistance;
     this.envAudioScratch.obeliskDistance = obeliskDistance;
@@ -1829,6 +2317,53 @@ export class PrimalSceneController {
     return this.getActiveMeshCount();
   }
 
+  private getDefaultMenuFocus(snap: PrimalSnapshot): number {
+    return snap.mode === "title" && snap.hasSavedRun ? 1 : 0;
+  }
+
+  private disarmConfirm(): void {
+    if (this.confirmArmed !== null) {
+      this.confirmArmed = null;
+      this.confirmArmedSeconds = 0;
+      this.hud.setConfirmArmed(null);
+    }
+  }
+
+  /**
+   * Destructive menu options need two presses. The first arms the option (the HUD relabels it) and
+   * returns false; the next one, from any device, returns true.
+   */
+  private confirmDestructiveOption(target: "new-run" | "restart", optionIndex: number): boolean {
+    if (this.confirmArmed === target) {
+      // Enter on a focused button arrives as a DOM click and as a confirm action: count it once.
+      if (this.confirmArmedSeconds < CONFIRM_MIN_GAP_SECONDS) {
+        return false;
+      }
+      this.disarmConfirm();
+      return true;
+    }
+    this.confirmArmed = target;
+    this.confirmArmedSeconds = 0;
+    this.menuFocusIndex = optionIndex;
+    this.hud.setConfirmArmed(target);
+    this.audio.playUiMove();
+    return false;
+  }
+
+  /** The very first run has nothing to lose, so it stays a single press. */
+  private confirmNewRun(optionIndex: number): boolean {
+    if (this.sim.getMode() === "title" && !this.sim.getHasSavedRun()) {
+      return true;
+    }
+    return this.confirmDestructiveOption("new-run", optionIndex);
+  }
+
+  private moveMenuFocus(delta: number, optionCount: number): void {
+    this.disarmConfirm();
+    this.menuFocusIndex = (this.menuFocusIndex + delta + optionCount) % optionCount;
+    this.audio.playUiMove();
+  }
+
   private handleTitleInput(hasSavedRun: boolean, input: InputSnapshot): void {
     const optionCount = hasSavedRun ? 3 : 2;
     if (
@@ -1837,21 +2372,22 @@ export class PrimalSceneController {
       input.justPressed.dpadLeft ||
       input.justPressed.dpadUp
     ) {
-      this.menuFocusIndex = (this.menuFocusIndex - 1 + optionCount) % optionCount;
-      this.audio.playUiMove();
+      this.moveMenuFocus(-1, optionCount);
     } else if (
       input.justPressed.right ||
       input.justPressed.down ||
       input.justPressed.dpadRight ||
       input.justPressed.dpadDown
     ) {
-      this.menuFocusIndex = (this.menuFocusIndex + 1) % optionCount;
-      this.audio.playUiMove();
+      this.moveMenuFocus(1, optionCount);
     }
 
     if (input.justPressed.confirm || input.justPressed.actionPrimary) {
       const idx = ((this.menuFocusIndex % optionCount) + optionCount) % optionCount;
       if (idx === 0) {
+        if (!this.confirmNewRun(0)) {
+          return;
+        }
         this.audio.playUiConfirm();
         this.sim.startNewRun();
         this.menuFocusIndex = 0;
@@ -1869,7 +2405,12 @@ export class PrimalSceneController {
         this.triggerReturnToLauncher();
       }
     } else if (input.justPressed.cancel) {
-      this.triggerReturnToLauncher();
+      if (this.confirmArmed !== null) {
+        this.disarmConfirm();
+        this.audio.playUiBack();
+      } else {
+        this.triggerReturnToLauncher();
+      }
     }
   }
 
@@ -1881,16 +2422,14 @@ export class PrimalSceneController {
       input.justPressed.dpadLeft ||
       input.justPressed.dpadUp
     ) {
-      this.menuFocusIndex = (this.menuFocusIndex - 1 + optionCount) % optionCount;
-      this.audio.playUiMove();
+      this.moveMenuFocus(-1, optionCount);
     } else if (
       input.justPressed.right ||
       input.justPressed.down ||
       input.justPressed.dpadRight ||
       input.justPressed.dpadDown
     ) {
-      this.menuFocusIndex = (this.menuFocusIndex + 1) % optionCount;
-      this.audio.playUiMove();
+      this.moveMenuFocus(1, optionCount);
     }
 
     if (input.justPressed.actionSecondary) {
@@ -1899,6 +2438,12 @@ export class PrimalSceneController {
       if (!nextMuted) {
         this.audio.playUiConfirm();
       }
+      return;
+    }
+
+    if (input.justPressed.cancel && !input.justPressed.pause && this.confirmArmed !== null) {
+      this.disarmConfirm();
+      this.audio.playUiBack();
       return;
     }
 
@@ -1918,6 +2463,9 @@ export class PrimalSceneController {
         this.postTransitionGuardFrames = 2;
         this.pointerLockAttempted = false;
       } else if (idx === 1) {
+        if (!this.confirmDestructiveOption("restart", 1)) {
+          return;
+        }
         this.audio.playUiConfirm();
         this.sim.resetRun();
         this.menuFocusIndex = 0;
@@ -1930,6 +2478,17 @@ export class PrimalSceneController {
     }
   }
 
+  /** Locked until the delay has passed and the button that was down when dying is let go. */
+  private isDeathConfirmLocked(input: InputSnapshot): boolean {
+    if (this.deathConfirmLockSeconds > 0) {
+      return true;
+    }
+    if (this.deathConfirmNeedsRelease && !input.held.confirm && !input.held.actionPrimary) {
+      this.deathConfirmNeedsRelease = false;
+    }
+    return this.deathConfirmNeedsRelease;
+  }
+
   private handleDeathInput(input: InputSnapshot): void {
     const optionCount = 2;
     if (
@@ -1938,16 +2497,18 @@ export class PrimalSceneController {
       input.justPressed.dpadLeft ||
       input.justPressed.dpadUp
     ) {
-      this.menuFocusIndex = (this.menuFocusIndex - 1 + optionCount) % optionCount;
-      this.audio.playUiMove();
+      this.moveMenuFocus(-1, optionCount);
     } else if (
       input.justPressed.right ||
       input.justPressed.down ||
       input.justPressed.dpadRight ||
       input.justPressed.dpadDown
     ) {
-      this.menuFocusIndex = (this.menuFocusIndex + 1) % optionCount;
-      this.audio.playUiMove();
+      this.moveMenuFocus(1, optionCount);
+    }
+
+    if (this.isDeathConfirmLocked(input)) {
+      return;
     }
 
     if (input.justPressed.confirm || input.justPressed.actionPrimary) {
@@ -1973,16 +2534,20 @@ export class PrimalSceneController {
       input.justPressed.dpadLeft ||
       input.justPressed.dpadUp
     ) {
-      this.menuFocusIndex = (this.menuFocusIndex - 1 + optionCount) % optionCount;
-      this.audio.playUiMove();
+      this.moveMenuFocus(-1, optionCount);
     } else if (
       input.justPressed.right ||
       input.justPressed.down ||
       input.justPressed.dpadRight ||
       input.justPressed.dpadDown
     ) {
-      this.menuFocusIndex = (this.menuFocusIndex + 1) % optionCount;
-      this.audio.playUiMove();
+      this.moveMenuFocus(1, optionCount);
+    }
+
+    if (input.justPressed.cancel && this.confirmArmed !== null) {
+      this.disarmConfirm();
+      this.audio.playUiBack();
+      return;
     }
 
     if (input.justPressed.confirm || input.justPressed.actionPrimary) {
@@ -1994,6 +2559,9 @@ export class PrimalSceneController {
         this.postTransitionGuardFrames = 2;
         this.pointerLockAttempted = false;
       } else if (idx === 1) {
+        if (!this.confirmNewRun(1)) {
+          return;
+        }
         this.audio.playUiConfirm();
         this.sim.startNewRun();
         this.menuFocusIndex = 0;
@@ -2309,26 +2877,37 @@ export class PrimalSceneController {
     }
   }
 
+  private cancelWhistleWheel(): void {
+    this.audio.playUiBack();
+    this.sim.closeWhistleWheel();
+    this.whistleWheelOpenedByHold = false;
+    this.whistleHoldTimer = 0;
+    this.postTransitionGuardFrames = 2;
+    this.pointerLockAttempted = false;
+  }
+
   private handleWhistleWheelInput(input: InputSnapshot): void {
     if (input.justPressed.pause || input.justPressed.cancel) {
-      this.audio.playUiBack();
-      this.sim.closeWhistleWheel();
-      this.whistleWheelOpenedByHold = false;
-      this.whistleHoldTimer = 0;
-      this.postTransitionGuardFrames = 2;
-      this.pointerLockAttempted = false;
+      this.cancelWhistleWheel();
       return;
     }
 
     const currentOpt = this.lastSnapshot.whistleWheelSelection;
+    let selected = currentOpt;
     let curIdx = WHISTLE_WHEEL_OPTIONS.indexOf(currentOpt);
     if (curIdx < 0) {
       curIdx = 0;
     }
 
-    // Analog stick radial angle selection (Left or Right stick)
-    const stickX = Math.abs(input.moveX) + Math.abs(input.moveY) > 0.35 ? input.moveX : input.aimX;
-    const stickY = Math.abs(input.moveX) + Math.abs(input.moveY) > 0.35 ? input.moveY : input.aimY;
+    // Analog stick radial angle selection (Left or Right stick). A move stick that was already
+    // pushed when the wheel opened is still walking, so it must return to neutral first.
+    const moveStickPushed = Math.abs(input.moveX) + Math.abs(input.moveY) > 0.35;
+    if (!moveStickPushed) {
+      this.whistleMoveStickReady = true;
+    }
+    const useMoveStick = moveStickPushed && this.whistleMoveStickReady;
+    const stickX = useMoveStick ? input.moveX : input.aimX;
+    const stickY = useMoveStick ? input.moveY : input.aimY;
     const stickMag = Math.hypot(stickX, stickY);
     if (stickMag >= 0.45) {
       const rawAngle = Math.atan2(stickX, -stickY); // 0 = Up, clockwise positive
@@ -2337,7 +2916,9 @@ export class PrimalSceneController {
         Math.floor((normAngle / (Math.PI * 2)) * WHISTLE_WHEEL_OPTIONS.length + 0.5) %
         WHISTLE_WHEEL_OPTIONS.length;
       const nextOpt = WHISTLE_WHEEL_OPTIONS[sectorIdx];
+      this.whistleSelectionMade = true;
       if (nextOpt && nextOpt !== currentOpt) {
+        selected = nextOpt;
         this.sim.setWhistleWheelSelection(nextOpt);
         this.audio.playUiMove();
       }
@@ -2349,6 +2930,8 @@ export class PrimalSceneController {
     ) {
       const nextOpt = WHISTLE_WHEEL_OPTIONS[(curIdx + 1) % WHISTLE_WHEEL_OPTIONS.length];
       if (nextOpt) {
+        selected = nextOpt;
+        this.whistleSelectionMade = true;
         this.sim.setWhistleWheelSelection(nextOpt);
         this.audio.playUiMove();
       }
@@ -2363,19 +2946,24 @@ export class PrimalSceneController {
           (curIdx - 1 + WHISTLE_WHEEL_OPTIONS.length) % WHISTLE_WHEEL_OPTIONS.length
         ];
       if (nextOpt) {
+        selected = nextOpt;
+        this.whistleSelectionMade = true;
         this.sim.setWhistleWheelSelection(nextOpt);
         this.audio.playUiMove();
       }
     }
 
-    const releasedHold = this.whistleWheelOpenedByHold && !input.held.dpadDown;
-    if (
-      releasedHold ||
+    const confirmed =
       input.justPressed.confirm ||
       input.justPressed.actionPrimary ||
-      input.justPressed.triggerRight
-    ) {
-      const selected = this.lastSnapshot.whistleWheelSelection;
+      input.justPressed.triggerRight;
+    const releasedHold = this.whistleWheelOpenedByHold && !input.held.dpadDown;
+    if (releasedHold && !confirmed && !this.whistleSelectionMade) {
+      // Opened and let go without choosing: leave the tribe's orders alone.
+      this.cancelWhistleWheel();
+      return;
+    }
+    if (releasedHold || confirmed) {
       this.sim.executeWhistleOption(
         selected,
         selected === "move-to" ? this.computeCameraAimMoveToDistance() : undefined,
@@ -2586,8 +3174,16 @@ export class PrimalSceneController {
     const inDeepWater = isUnderwater || (isInWater && waterDepth >= DEEP_WATER_MIN_DEPTH);
     const mountedId = this.sim.getMountedDinoId();
     const mounted = mountedId !== null;
-    const mountedDino =
-      mountedId !== null ? this.lastSnapshot.dinos.find((d) => d.id === mountedId) : undefined;
+    let mountedDino: PrimalSnapshot["dinos"][number] | undefined;
+    if (mountedId !== null) {
+      for (let i = 0; i < this.lastSnapshot.dinos.length; i += 1) {
+        const d = this.lastSnapshot.dinos[i];
+        if (d?.id === mountedId) {
+          mountedDino = d;
+          break;
+        }
+      }
+    }
     const mountedFlying = Boolean(mountedDino?.flying);
     const mountedFlyer = mountedFlying || mountedDino?.species === "pteranodon";
 
@@ -2698,6 +3294,8 @@ export class PrimalSceneController {
         if (this.whistleHoldTimer >= WHISTLE_HOLD_THRESHOLD_SEC) {
           this.whistleHoldTimer = 0;
           this.whistleWheelOpenedByHold = true;
+          this.whistleSelectionMade = false;
+          this.whistleMoveStickReady = Math.abs(input.moveX) + Math.abs(input.moveY) <= 0.35;
           this.sim.openWhistleWheel();
           this.audio.playUiConfirm();
           this.postTransitionGuardFrames = 2;
@@ -2716,33 +3314,57 @@ export class PrimalSceneController {
       this.whistleHoldTimer = 0;
     }
 
-    // Gate demolish to structure/station/door/campfire/storage prompts when no nearby mount overrides Y/Q
-    const promptKind = this.lastSnapshot.prompt.kind;
-    const canDemolishPrompt =
-      !mounted &&
-      placementKind === null &&
-      (promptKind === "demolish-structure" ||
-        this.lastSnapshot.prompt.secondaryLabel === "Demolish (50% Refund)");
+    // Y / Q on a demolishable structure: a hold demolishes (the simulation times it), a short tap
+    // still mounts or feeds. X / R never demolishes.
+    const prompt = this.lastSnapshot.prompt;
+    const promptKind = prompt.kind;
+    const onFoot = !guarded && !mounted && placementKind === null;
+    const canDemolish = onFoot && isDemolishPrompt(prompt);
 
     // Crouch toggle: strictly LB + Y / Shift + Q on dry land (decoupled from missed X / R Interact!)
     const crouchChord =
-      !guarded &&
-      !mounted &&
-      placementKind === null &&
+      onFoot &&
       !isInWater &&
       input.held.bumperLeft &&
-      !canDemolishPrompt &&
       promptKind !== "mount-dino" &&
       promptKind !== "tame-dino" &&
       input.justPressed.actionTertiary;
 
+    let mountOrSedativePressed = false;
+    if (onFoot && input.justPressed.actionTertiary && !crouchChord) {
+      if (canDemolish && input.held.actionTertiary) {
+        this.demolishPressActive = true;
+        this.demolishPressSeconds = 0;
+      } else {
+        mountOrSedativePressed = true;
+      }
+    } else if (!guarded && mounted && input.justPressed.actionTertiary) {
+      mountOrSedativePressed = true;
+    }
+    if (this.demolishPressActive) {
+      if (!onFoot) {
+        this.demolishPressActive = false;
+      } else if (input.held.actionTertiary) {
+        this.demolishPressSeconds += Math.max(dtSeconds, 0);
+      } else {
+        mountOrSedativePressed = this.demolishPressSeconds <= DEMOLISH_TAP_MAX_SECONDS;
+        this.demolishPressActive = false;
+      }
+    }
+    const demolishHeld = this.demolishPressActive && canDemolish;
+
+    // LB + X / Shift + R opens a container only when the prompt itself has no use for X. Sprinting
+    // holds the same bumper, so every real prompt must still react to a plain interact.
+    const promptUsesInteract =
+      hasPromptAction(prompt, "interact") ||
+      (promptKind !== "none" && promptKind !== "demolish-structure");
     const openContainerPressed =
-      !guarded &&
-      placementKind === null &&
-      !mounted &&
-      promptKind !== "none" &&
+      onFoot &&
+      canDemolish &&
+      !promptUsesInteract &&
       input.held.bumperLeft &&
-      input.justPressed.actionSecondary;
+      input.justPressed.actionSecondary &&
+      hasContainerNearPlayer(this.lastSnapshot);
 
     const specialPressed =
       !guarded && mounted && (input.justPressed.triggerLeft || input.justPressed.bumperRight);
@@ -2768,21 +3390,15 @@ export class PrimalSceneController {
       interactPressed:
         !guarded &&
         placementKind === null &&
-        !crouchChord &&
-        !openContainerPressed &&
+        (mounted || !canDemolish || promptUsesInteract) &&
         input.justPressed.actionSecondary,
       openContainerPressed,
-      mountOrSedativePressed:
-        !guarded &&
-        placementKind === null &&
-        !canDemolishPrompt &&
-        !crouchChord &&
-        input.justPressed.actionTertiary,
+      mountOrSedativePressed,
       hotbarDelta,
       whistlePressed,
       rotatePlacementDelta,
       cyclePlacementTierPressed,
-      demolishPressed: !guarded && canDemolishPrompt && input.justPressed.actionTertiary,
+      demolishHeld,
       toggleCameraPressed,
       aimDrawProgress: this.aimDrawProgress,
     };
@@ -2805,6 +3421,345 @@ export class PrimalSceneController {
         this.sim.toggleCameraView();
       }
     }
+  }
+
+  /** Feeds every solid near the solver's segment or point into it. */
+  private addCameraSolids(
+    snap: PrimalSnapshot,
+    x: number,
+    z: number,
+    range: number,
+    ignoredDinoId: string | null,
+    dinosOnly: boolean,
+  ): void {
+    this.addCameraDinos(snap, x, z, range, ignoredDinoId);
+    if (dinosOnly) {
+      return;
+    }
+    const solver = this.cameraSolver;
+
+    for (let i = 0; i < snap.structures.length; i += 1) {
+      const st = snap.structures[i];
+      if (!st || Math.abs(st.x - x) > range + 3 || Math.abs(st.z - z) > range + 3) continue;
+      switch (st.kind) {
+        case "wall":
+          solver.addBox(
+            st.x,
+            st.z,
+            st.yaw,
+            WALL_HALF_WIDTH,
+            WALL_HALF_THICKNESS,
+            st.y,
+            st.y + WALL_HEIGHT,
+          );
+          break;
+        case "doorframe":
+          if (st.doorOpen) {
+            for (let side = -1; side <= 1; side += 2) {
+              solver.addBox(
+                st.x,
+                st.z,
+                st.yaw,
+                DOOR_PIER_HALF_WIDTH,
+                WALL_HALF_THICKNESS,
+                st.y,
+                st.y + WALL_HEIGHT,
+                0,
+                side * DOOR_PIER_OFFSET,
+              );
+            }
+            solver.addBox(
+              st.x,
+              st.z,
+              st.yaw,
+              DOOR_PIER_OFFSET,
+              WALL_HALF_THICKNESS,
+              st.y + DOOR_HEADER_Y,
+              st.y + WALL_HEIGHT,
+            );
+          } else {
+            solver.addBox(
+              st.x,
+              st.z,
+              st.yaw,
+              WALL_HALF_WIDTH,
+              WALL_HALF_THICKNESS,
+              st.y,
+              st.y + WALL_HEIGHT,
+            );
+          }
+          break;
+        case "roof":
+          solver.addBox(
+            st.x,
+            st.z,
+            st.yaw,
+            WALL_HALF_WIDTH,
+            WALL_HALF_WIDTH,
+            st.y - 0.11,
+            st.y + 0.22,
+          );
+          break;
+        case "foundation":
+          solver.addBox(
+            st.x,
+            st.z,
+            st.yaw,
+            WALL_HALF_WIDTH,
+            WALL_HALF_WIDTH,
+            st.y - 0.5,
+            st.y + 0.36,
+          );
+          break;
+        case "thatch-hut":
+          solver.addBox(st.x, st.z, st.yaw, 1.6, 1.6, st.y, st.y + 3.3, 0, 0, true);
+          break;
+        case "wood-shelter":
+          solver.addBox(st.x, st.z, st.yaw, 2.3, 2.15, st.y, st.y + 3.45, 0, 0, true);
+          break;
+        case "refining-forge":
+          solver.addBox(st.x, st.z, st.yaw, 0.91, 0.96, st.y, st.y + 2.15);
+          break;
+        case "smithy":
+          solver.addBox(st.x, st.z, st.yaw, 0.97, 0.63, st.y, st.y + 1.45);
+          break;
+        default:
+          break;
+      }
+    }
+
+    for (let i = 0; i < snap.nodes.length; i += 1) {
+      const node = snap.nodes[i];
+      if (!node || node.depleted || (node.kind !== "boulder" && node.kind !== "metal-node")) {
+        continue;
+      }
+      if (Math.abs(node.x - x) > range + 3 || Math.abs(node.z - z) > range + 3) continue;
+      // The model is wider than its collider at the base and tapers towards the top.
+      solver.addPillar(node.x, node.z, 1.35 * node.scale, node.y - 1, node.y + 1.95 * node.scale);
+    }
+
+    if (Math.hypot(OBELISK_POS.x - x, OBELISK_POS.z - z) <= range + OBELISK_CAMERA_RADIUS) {
+      const baseY = sampleTerrainHeight(OBELISK_POS.x, OBELISK_POS.z);
+      solver.addPillar(
+        OBELISK_POS.x,
+        OBELISK_POS.z,
+        OBELISK_CAMERA_RADIUS,
+        baseY - 1,
+        baseY + OBELISK_CAMERA_HEIGHT,
+      );
+    }
+
+    if (
+      Math.hypot(ARTIFACT_CAVE_SPEC.entranceX - x, ARTIFACT_CAVE_SPEC.entranceZ - z) <=
+      CAVE_CULL_RANGE_M
+    ) {
+      for (let i = 0; i + 2 < CAVE_WALL_CIRCLES.length; i += 3) {
+        const wallX = CAVE_WALL_CIRCLES[i] ?? 0;
+        const wallZ = CAVE_WALL_CIRCLES[i + 1] ?? 0;
+        const baseY = sampleTerrainHeight(wallX, wallZ);
+        solver.addPillar(wallX, wallZ, CAVE_WALL_CIRCLES[i + 2] ?? 0, baseY - 1, baseY + 7);
+      }
+    }
+  }
+
+  private addCameraDinos(
+    snap: PrimalSnapshot,
+    x: number,
+    z: number,
+    range: number,
+    ignoredDinoId: string | null,
+  ): void {
+    const solver = this.cameraSolver;
+    for (let i = 0; i < snap.dinos.length; i += 1) {
+      const d = snap.dinos[i];
+      if (!d || d.id === ignoredDinoId) continue;
+      if (Math.abs(d.x - x) > range + 8 || Math.abs(d.z - z) > range + 8) continue;
+      const shape = DINO_BODY_SHAPES[d.species];
+      const scale = d.isBoss ? BOSS_BODY_SCALE : 1;
+      const width = shape.halfWidth * scale;
+      const length = shape.halfLength * scale;
+      const height = shape.height * scale;
+      if (d.aiState === "dead" || d.aiState === "unconscious") {
+        solver.addBox(d.x, d.z, d.yaw, width * 1.5, length * 0.85, d.y, d.y + height * 0.55);
+        continue;
+      }
+      // Torso, head and tail: one box around the whole animal would block mostly thin air.
+      const yaw = d.yaw;
+      solver.addBox(
+        d.x,
+        d.z,
+        yaw,
+        width * 0.9,
+        length * 0.42,
+        d.y + height * shape.belly,
+        d.y + height * 0.94,
+        length * 0.08,
+      );
+      solver.addBox(
+        d.x,
+        d.z,
+        yaw,
+        width * 0.55,
+        length * 0.25,
+        d.y + height * 0.42,
+        d.y + height,
+        length * 0.75,
+      );
+      solver.addBox(
+        d.x,
+        d.z,
+        yaw,
+        width * 0.4,
+        length * 0.3,
+        d.y + height * 0.3,
+        d.y + height * 0.66,
+        -length * 0.64,
+      );
+    }
+  }
+
+  /**
+   * Shortens the boom from the pivot to the desired chase position until nothing solid is in the
+   * way, then steps around tree trunks and rises out of any body that still surrounds the camera.
+   * The result lands in `SCRATCH_CAMERA_POS`.
+   */
+  private resolveChaseCamera(
+    snap: PrimalSnapshot,
+    pivotX: number,
+    pivotY: number,
+    pivotZ: number,
+    dt: number,
+    snapToTarget: boolean,
+    ownMountId: string | null,
+    ownMountTopY: number,
+    ownMountRadius: number,
+  ): void {
+    const solver = this.cameraSolver;
+    const boomX = this.chaseCamX - pivotX;
+    const boomY = this.chaseCamY - pivotY;
+    const boomZ = this.chaseCamZ - pivotZ;
+    const range = Math.hypot(boomX, boomZ);
+
+    solver.beginSegment(pivotX, pivotY, pivotZ, this.chaseCamX, this.chaseCamY, this.chaseCamZ);
+    solver.addTerrain();
+    this.addCameraSolids(snap, pivotX, pivotZ, range, ownMountId, false);
+    const hard = solver.hardRatio;
+    const target = Math.min(hard, solver.softRatio);
+    if (snapToTarget) {
+      this.boomRatio = target;
+    } else if (hard < this.boomRatio) {
+      this.boomRatio =
+        this.boomRatio - hard <= CAMERA_INSTANT_RATIO_STEP
+          ? hard
+          : this.boomRatio + (hard - this.boomRatio) * easeFactor(CAMERA_PULL_IN_RATE, dt);
+    } else {
+      const rate = target < this.boomRatio ? CAMERA_SOFT_IN_RATE : CAMERA_RELEASE_RATE;
+      this.boomRatio = Math.min(
+        hard,
+        this.boomRatio + (target - this.boomRatio) * easeFactor(rate, dt),
+      );
+    }
+
+    const ratio = this.boomRatio;
+    let camX = pivotX + boomX * ratio;
+    let camY = pivotY + boomY * ratio;
+    let camZ = pivotZ + boomZ * ratio;
+
+    // A short boom must not end inside the survivor's head or the back of the own mount.
+    const closeness = clamp01((ownMountRadius + 1.1 - range * ratio) / 1.1);
+    camY += Math.max(0, ownMountTopY + 0.5 - camY) * closeness;
+
+    this.updateTrunkPush(snap, camX, camZ, dt, snapToTarget);
+    camX += this.trunkPushX;
+    camZ += this.trunkPushZ;
+
+    solver.beginPoint(camX, camY, camZ);
+    this.addCameraSolids(snap, camX, camZ, 1, ownMountId, false);
+    const liftTarget = Math.min(CAMERA_MAX_LIFT_M, solver.lift);
+    this.cameraLift = snapToTarget
+      ? liftTarget
+      : this.cameraLift +
+        (liftTarget - this.cameraLift) *
+          easeFactor(liftTarget > this.cameraLift ? CAMERA_PULL_IN_RATE : CAMERA_RELEASE_RATE, dt);
+    camY = Math.max(camY + this.cameraLift, sampleTerrainHeight(camX, camZ) + 0.5);
+
+    SCRATCH_CAMERA_POS.set(camX, camY, camZ);
+  }
+
+  /**
+   * Tree trunks are too thin to pull the whole boom in for: the camera slides around them. The
+   * offset grows linearly from the outer ring, so passing a trunk never causes a step.
+   */
+  private updateTrunkPush(
+    snap: PrimalSnapshot,
+    camX: number,
+    camZ: number,
+    dt: number,
+    snapToTarget: boolean,
+  ): void {
+    let pushX = 0;
+    let pushZ = 0;
+    for (let i = 0; i < snap.nodes.length; i += 1) {
+      const node = snap.nodes[i];
+      if (!node || node.depleted || node.kind !== "palm-tree") continue;
+      const dx = camX - node.x;
+      const dz = camZ - node.z;
+      if (Math.abs(dx) > 3 || Math.abs(dz) > 3) continue;
+      const inner =
+        getResourceColliderRadius(node.kind, node.x, node.z, node.scale) + CAMERA_HARD_PAD_M;
+      const outer = inner + CAMERA_SOFT_PAD_M;
+      const dist = Math.hypot(dx, dz);
+      if (dist >= outer) continue;
+      const push = inner * (1 - dist / outer);
+      pushX += dist > 1e-3 ? (dx / dist) * push : push;
+      pushZ += dist > 1e-3 ? (dz / dist) * push : 0;
+    }
+    for (let i = 0; i < snap.beacons.length; i += 1) {
+      const beacon = snap.beacons[i];
+      if (!beacon?.landed) continue;
+      const dx = camX - beacon.x;
+      const dz = camZ - beacon.z;
+      const inner = BEACON_CAMERA_RADIUS + CAMERA_HARD_PAD_M;
+      const outer = inner + CAMERA_SOFT_PAD_M;
+      const dist = Math.hypot(dx, dz);
+      if (dist >= outer || dist <= 1e-3) continue;
+      const push = inner * (1 - dist / outer);
+      pushX += (dx / dist) * push;
+      pushZ += (dz / dist) * push;
+    }
+    const alpha = snapToTarget ? 1 : easeFactor(CAMERA_PULL_IN_RATE, dt);
+    this.trunkPushX += (pushX - this.trunkPushX) * alpha;
+    this.trunkPushZ += (pushZ - this.trunkPushZ) * alpha;
+  }
+
+  /** Steps the first-person eye out of a dinosaur that still overlaps the survivor. */
+  private updateEyePush(
+    snap: PrimalSnapshot,
+    eyeX: number,
+    eyeY: number,
+    eyeZ: number,
+    dt: number,
+  ): void {
+    const solver = this.cameraSolver;
+    solver.beginPoint(eyeX, eyeY, eyeZ);
+    this.addCameraSolids(snap, eyeX, eyeZ, 1, null, true);
+    let pushX = solver.pushX;
+    let pushZ = solver.pushZ;
+    const length = Math.hypot(pushX, pushZ);
+    if (length > 1e-3) {
+      const limit = Math.min(1, EYE_CLEARANCE_MAX_PUSH_M / length);
+      pushX *= limit;
+      pushZ *= limit;
+      // Never trade a dinosaur for the inside of a wall, a rock or a hillside.
+      solver.beginSegment(eyeX, eyeY, eyeZ, eyeX + pushX, eyeY, eyeZ + pushZ);
+      solver.addTerrain();
+      this.addCameraSolids(snap, eyeX, eyeZ, EYE_CLEARANCE_MAX_PUSH_M, null, false);
+      pushX *= solver.hardRatio;
+      pushZ *= solver.hardRatio;
+    }
+    const alpha = dt <= 0 ? 1 : easeFactor(length > 1e-3 ? CAMERA_PULL_IN_RATE : 8, dt);
+    this.eyePushX += (pushX - this.eyePushX) * alpha;
+    this.eyePushZ += (pushZ - this.eyePushZ) * alpha;
   }
 
   private syncCamera(snapshot: PrimalSnapshot, dtSeconds: number): void {
@@ -2858,7 +3813,14 @@ export class PrimalSceneController {
     // 2. Third-person mounted dinosaur chase camera
     const mountedId = snapshot.player.mountedDinoId;
     if (mountedId !== null) {
-      const mount = snapshot.dinos.find((d) => d.id === mountedId);
+      let mount: PrimalSnapshot["dinos"][number] | null = null;
+      for (let i = 0; i < snapshot.dinos.length; i += 1) {
+        const d = snapshot.dinos[i];
+        if (d?.id === mountedId) {
+          mount = d;
+          break;
+        }
+      }
       if (mount) {
         const spec = DINO_SPECIES_SPECS[mount.species];
         const yaw = snapshot.player.yaw;
@@ -2871,7 +3833,8 @@ export class PrimalSceneController {
           pivotY + spec.height * 0.36 - Math.sin(clampedPitch) * spec.cameraDistance * 0.6;
         const desiredY = Math.max(sampleTerrainHeight(desiredX, desiredZ) + 0.65, rawY);
 
-        if (!this.chaseCamInitialized || dt <= 0) {
+        const snapCamera = !this.chaseCamInitialized || dt <= 0;
+        if (snapCamera) {
           this.chaseCamX = desiredX;
           this.chaseCamY = desiredY;
           this.chaseCamZ = desiredZ;
@@ -2893,10 +3856,23 @@ export class PrimalSceneController {
         this.camera.fov = this.currentFov;
 
         this.camera.upVector.set(0, 1, 0);
+        const body = DINO_BODY_SHAPES[mount.species];
+        const mountTopY = mount.y + body.height;
+        this.resolveChaseCamera(
+          snapshot,
+          mount.x,
+          mountTopY + 0.35,
+          mount.z,
+          dt,
+          snapCamera,
+          mountedId,
+          mountTopY,
+          body.halfLength * 0.8,
+        );
         this.camera.position.set(
-          this.chaseCamX + shakeYaw * 2.2,
-          this.chaseCamY + shakePitch * 2.2,
-          this.chaseCamZ,
+          SCRATCH_CAMERA_POS.x + shakeYaw * 2.2,
+          SCRATCH_CAMERA_POS.y + shakePitch * 2.2,
+          SCRATCH_CAMERA_POS.z,
         );
         SCRATCH_CHASE_TARGET.set(
           mount.x + Math.sin(yaw) * 4.5,
@@ -2923,7 +3899,8 @@ export class PrimalSceneController {
       const rawY = pivotY + 0.55 - Math.sin(clampedPitch) * THIRD_PERSON_CAMERA_DIST * 0.65;
       const desiredY = Math.max(sampleTerrainHeight(desiredX, desiredZ) + 0.65, rawY);
 
-      if (!this.chaseCamInitialized || dt <= 0) {
+      const snapCamera = !this.chaseCamInitialized || dt <= 0;
+      if (snapCamera) {
         this.chaseCamX = desiredX;
         this.chaseCamY = desiredY;
         this.chaseCamZ = desiredZ;
@@ -2948,10 +3925,21 @@ export class PrimalSceneController {
       this.camera.fov = this.currentFov;
 
       this.camera.upVector.set(0, 1, 0);
+      this.resolveChaseCamera(
+        snapshot,
+        snapshot.player.x,
+        pivotY,
+        snapshot.player.z,
+        dt,
+        snapCamera,
+        null,
+        snapshot.player.y + 1.8,
+        0,
+      );
       this.camera.position.set(
-        this.chaseCamX + shakeYaw * 1.4,
-        this.chaseCamY + shakePitch * 1.4,
-        this.chaseCamZ,
+        SCRATCH_CAMERA_POS.x + shakeYaw * 1.4,
+        SCRATCH_CAMERA_POS.y + shakePitch * 1.4,
+        SCRATCH_CAMERA_POS.z,
       );
       SCRATCH_CHASE_TARGET.set(
         snapshot.player.x + Math.sin(yaw) * 4.2 + rightX * 0.25,
@@ -2992,8 +3980,15 @@ export class PrimalSceneController {
 
     const rightX = Math.cos(snapshot.player.yaw);
     const rightZ = -Math.sin(snapshot.player.yaw);
-    const camX = snapshot.player.x + rightX * bobX;
-    const camZ = snapshot.player.z + rightZ * bobX;
+    this.updateEyePush(
+      snapshot,
+      snapshot.player.x,
+      snapshot.player.y + this.currentEyeHeight,
+      snapshot.player.z,
+      dt,
+    );
+    const camX = snapshot.player.x + rightX * bobX + this.eyePushX;
+    const camZ = snapshot.player.z + rightZ * bobX + this.eyePushZ;
     const targetEyeHeight =
       snapshot.player.crouching && !snapshot.player.underwater
         ? CROUCH_EYE_HEIGHT
@@ -3029,7 +4024,12 @@ export class PrimalSceneController {
 
     if (snap.mode !== this.lastMode) {
       this.lastMode = snap.mode;
-      this.menuFocusIndex = 0;
+      this.menuFocusIndex = this.getDefaultMenuFocus(snap);
+      this.disarmConfirm();
+      if (snap.mode === "dead") {
+        this.deathConfirmLockSeconds = DEATH_CONFIRM_LOCK_SECONDS;
+        this.deathConfirmNeedsRelease = true;
+      }
     }
 
     if (snap.player.cameraView !== this.lastCameraView) {
@@ -3169,6 +4169,13 @@ export class PrimalSceneController {
     // Clear pointer-lock click latch ONLY after triggerRight is released
     if (this.interactLockUntilRelease && !inputSnap.held.triggerRight) {
       this.interactLockUntilRelease = false;
+    }
+
+    if (this.confirmArmed !== null) {
+      this.confirmArmedSeconds += safeDt;
+    }
+    if (this.deathConfirmLockSeconds > 0) {
+      this.deathConfirmLockSeconds = Math.max(0, this.deathConfirmLockSeconds - safeDt);
     }
 
     const guarded = this.postTransitionGuardFrames > 0;
@@ -3680,7 +4687,13 @@ export class PrimalSceneController {
           this.sim.placeStructureDirect("smithy", p.x - 2.5, p.z + 2.5, 0);
           this.flushAndSync(0);
         },
-        placeStructure: (kind?: unknown, x?: unknown, z?: unknown, yaw?: unknown) => {
+        placeStructure: (
+          kind?: unknown,
+          x?: unknown,
+          z?: unknown,
+          yaw?: unknown,
+          tier?: unknown,
+        ) => {
           this.ensurePlayingMode();
           if (!isStructureKind(kind)) {
             return false;
@@ -3689,7 +4702,13 @@ export class PrimalSceneController {
           const sx = typeof x === "number" && Number.isFinite(x) ? x : p.x;
           const sz = typeof z === "number" && Number.isFinite(z) ? z : p.z + 5;
           const syaw = typeof yaw === "number" && Number.isFinite(yaw) ? yaw : 0;
-          this.sim.placeStructureDirect(kind, sx, sz, syaw);
+          this.sim.placeStructureDirect(
+            kind,
+            sx,
+            sz,
+            syaw,
+            isStructureTier(tier) ? tier : undefined,
+          );
           this.flushAndSync(0);
           return true;
         },

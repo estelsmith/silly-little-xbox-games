@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PrimalAudioEngine } from "./audio.ts";
+import { readFileSync } from "node:fs";
+import { AUDIO_ASSET_LIST } from "./assets/audio.generated.ts";
+import { AMBIENCE_LOOP_LOUDNESS, PrimalAudioEngine } from "./audio.ts";
 import type { DinoSpeciesId, SimEvent } from "./types.ts";
 
 interface MockAudioNode {
@@ -54,6 +56,9 @@ interface MockAudioContext {
   panners: { pan: MockAudioParam }[];
   filters: MockBiquadFilter[];
 }
+
+const CLIP_COUNT = AUDIO_ASSET_LIST.length;
+const LOOP_IDS = Object.keys(AMBIENCE_LOOP_LOUDNESS);
 
 const ALL_ELEVEN_SPECIES: readonly DinoSpeciesId[] = [
   "dodo",
@@ -286,6 +291,17 @@ function createAllEvents(): SimEvent[] {
     { type: "stego-plate-swap", mode: "sharpened" },
     { type: "door-toggle", open: true },
     { type: "door-toggle", open: false },
+    { type: "dino-vocal", species: "dodo", cue: "idle" },
+    { type: "dino-vocal", species: "raptor", cue: "aggro" },
+    { type: "dino-vocal", species: "megalodon", cue: "attack" },
+    { type: "dino-vocal", species: "anky", cue: "hurt" },
+    { type: "dino-footstep", species: "trex", weight: "heavy" },
+    { type: "dino-footstep", species: "dodo", weight: "light" },
+    { type: "mount-attack", species: "trex", hit: true },
+    { type: "mount-attack", species: "raptor", hit: false },
+    { type: "structure-demolish", kind: "wall" },
+    { type: "player-land", hard: false },
+    { type: "player-land", hard: true },
     ...ALL_ELEVEN_SPECIES.map((species): SimEvent => ({
       type: "dino-roar",
       species,
@@ -299,6 +315,66 @@ function createAllEvents(): SimEvent[] {
   ];
 }
 
+/** One direct-form biquad pass; `b` and `a` are normalised so that a0 is 1. */
+function filterBiquad(
+  samples: Float64Array,
+  [b0, b1, b2]: readonly [number, number, number],
+  [a1, a2]: readonly [number, number],
+): Float64Array {
+  const out = new Float64Array(samples.length);
+  let x1 = 0;
+  let x2 = 0;
+  let y1 = 0;
+  let y2 = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    const x = samples[i] ?? 0;
+    const y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+    x2 = x1;
+    x1 = x;
+    y2 = y1;
+    y1 = y;
+    out[i] = y;
+  }
+  return out;
+}
+
+/** K-weighted gated loudness (BS.1770) of a 44.1 kHz 16-bit PCM wav. */
+function measureWavLufs(wav: Buffer): number {
+  expect([wav.readUInt16LE(20), wav.readUInt32LE(24), wav.readUInt16LE(34)]).toEqual([
+    1, 44_100, 16,
+  ]);
+  const channels = wav.readUInt16LE(22);
+  const dataStart = wav.indexOf("data", 12, "latin1") + 8;
+  const frames = Math.floor((wav.length - dataStart) / (2 * channels));
+  const hop = 4410;
+  const hopPower = new Float64Array(Math.floor(frames / hop));
+  for (let channel = 0; channel < channels; channel += 1) {
+    const samples = new Float64Array(frames);
+    for (let i = 0; i < frames; i += 1) {
+      samples[i] = wav.readInt16LE(dataStart + (i * channels + channel) * 2) / 32_768;
+    }
+    const shelved = filterBiquad(
+      samples,
+      [1.5308412300498355, -2.6509799951536985, 1.1690790799210682],
+      [-1.6636551132560204, 0.7125954280732254],
+    );
+    const weighted = filterBiquad(shelved, [1, -2, 1], [-1.9891696736297957, 0.9891990357870394]);
+    for (let i = 0; i < hopPower.length * hop; i += 1) {
+      const block = Math.floor(i / hop);
+      hopPower[block] = (hopPower[block] ?? 0) + (weighted[i] ?? 0) ** 2 / hop;
+    }
+  }
+  const blocks: number[] = [];
+  for (let i = 0; i + 4 <= hopPower.length; i += 1) {
+    blocks.push(hopPower.subarray(i, i + 4).reduce((sum, power) => sum + power, 0) / 4);
+  }
+  const mean = (values: readonly number[]) =>
+    values.reduce((sum, value) => sum + value, 0) / values.length;
+  const audible = blocks.filter((power) => power > 10 ** ((-70 + 0.691) / 10));
+  const gated = audible.filter((power) => power > mean(audible) / 10);
+  return -0.691 + 10 * Math.log10(mean(gated));
+}
+
 describe("PrimalAudioEngine", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -308,7 +384,7 @@ describe("PrimalAudioEngine", () => {
     vi.useRealTimers();
   });
 
-  it("reports all 86 compiled clips and plays decoded SoundBank SFX, groups, stereo pan, boss music, and all SimEvents", async () => {
+  it("reports all compiled clips and plays decoded SoundBank SFX, groups, stereo pan, boss music, and all SimEvents", async () => {
     const mockCtx = createMockAudioContext("running");
     const decodedByUrl = new Map<string, AudioBuffer>();
     const loader = vi.fn((url: string) => {
@@ -321,12 +397,12 @@ describe("PrimalAudioEngine", () => {
     });
 
     const audio = new PrimalAudioEngine(() => mockCtx as unknown as AudioContext, { loader });
-    expect(audio.getTotalClipCount()).toBe(86);
+    expect(audio.getTotalClipCount()).toBe(CLIP_COUNT);
     expect(audio.getLoadedClipCount()).toBe(0);
 
     audio.unlock();
     await flushMicrotasks(96);
-    expect(audio.getLoadedClipCount()).toBe(86);
+    expect(audio.getLoadedClipCount()).toBe(CLIP_COUNT);
 
     // Adaptive music: title, obelisk, combat, boss play music; calm day/night exploration stays silent ("off")
     const oscBeforeMusic = mockCtx.createOscillator.mock.calls.length;
@@ -419,6 +495,10 @@ describe("PrimalAudioEngine", () => {
     expect(playedIds.has("dino-stego")).toBe(true);
     expect(playedIds.has("dino-carno")).toBe(true);
     expect(playedIds.has("dino-saddle-mount")).toBe(true);
+    expect(playedIds.has("dino-megalodon")).toBe(true);
+    expect(playedIds.has("dino-anky")).toBe(true);
+    expect(playedIds.has("structure-demolish")).toBe(true);
+    expect(playedIds.has("player-land")).toBe(true);
     expect(
       playedIds.has("step-dirt-1") ||
         playedIds.has("step-dirt-2") ||
@@ -460,7 +540,7 @@ describe("PrimalAudioEngine", () => {
     const audio = new PrimalAudioEngine(() => mockCtx as unknown as AudioContext, { loader });
     audio.unlock();
     await flushMicrotasks(96);
-    expect(audio.getLoadedClipCount()).toBe(86);
+    expect(audio.getLoadedClipCount()).toBe(CLIP_COUNT);
 
     const soundBank = (
       audio as unknown as {
@@ -524,7 +604,7 @@ describe("PrimalAudioEngine", () => {
     );
     expect(syncLoopSpy).toHaveBeenCalledWith(
       "loop-torch-flame",
-      expect.objectContaining({ active: true, bus: "ambience", gain: 0.24, lowpassHz: 4200 }),
+      expect.objectContaining({ active: true, bus: "ambience", lowpassHz: 4200 }),
     );
     expect(syncLoopSpy).toHaveBeenCalledWith(
       "loop-heartbeat",
@@ -535,6 +615,8 @@ describe("PrimalAudioEngine", () => {
     expect(playClipSpy).toHaveBeenCalledWith("sfx-thunder-roll", expect.anything());
 
     // 3. Lower HP further (0.05) scales heartbeat gain and playbackRate up
+    const firstHeartbeat = syncLoopSpy.mock.calls.find((call) => call[0] === "loop-heartbeat")?.[1];
+    const firstHeartbeatGain = (firstHeartbeat as { gain: number }).gain;
     syncLoopSpy.mockClear();
     audio.syncEnvironmentLoops({
       beachWeight: 0.7,
@@ -552,7 +634,7 @@ describe("PrimalAudioEngine", () => {
     const heartbeatCall = syncLoopSpy.mock.calls.find((call) => call[0] === "loop-heartbeat");
     expect(heartbeatCall).toBeDefined();
     const hbOpts = heartbeatCall?.[1] as { gain: number; playbackRate: number };
-    expect(hbOpts.gain).toBeGreaterThan(0.45);
+    expect(hbOpts.gain).toBeGreaterThan(firstHeartbeatGain * 1.2);
     expect(hbOpts.playbackRate).toBeGreaterThan(1.18);
 
     // 4. Dive underwater -> plays water-submerge, activates amb-underwater, muffles surface loops to 550 Hz,
@@ -581,7 +663,7 @@ describe("PrimalAudioEngine", () => {
     );
     expect(syncLoopSpy).toHaveBeenCalledWith(
       "amb-underwater",
-      expect.objectContaining({ active: true, gain: 0.68, bus: "ambience" }),
+      expect.objectContaining({ active: true, lowpassHz: 800, bus: "ambience" }),
     );
     expect(syncLoopSpy).toHaveBeenCalledWith(
       "amb-beach-waves",
@@ -830,7 +912,7 @@ describe("PrimalAudioEngine", () => {
     audio.dispose(); // idempotent dispose
   });
 
-  it("epsilon-gates syncEnvironmentLoops() across all 9 loops on steady ticks and force-applies on >= 0.008 delta, exact 0 silence, mute toggle, and context resume", async () => {
+  it("epsilon-gates syncEnvironmentLoops() across all loops on steady ticks and force-applies on >= 0.008 delta, exact 0 silence, mute toggle, and context resume", async () => {
     const mockCtx = createMockAudioContext("running");
     const decodedByUrl = new Map<string, AudioBuffer>();
     const loader = vi.fn((url: string) => {
@@ -845,7 +927,7 @@ describe("PrimalAudioEngine", () => {
     const audio = new PrimalAudioEngine(() => mockCtx as unknown as AudioContext, { loader });
     audio.unlock();
     await flushMicrotasks(96);
-    expect(audio.getLoadedClipCount()).toBe(86);
+    expect(audio.getLoadedClipCount()).toBe(CLIP_COUNT);
 
     const soundBank = (
       audio as unknown as { soundBank: { syncLoop: (...args: unknown[]) => boolean } }
@@ -863,7 +945,7 @@ describe("PrimalAudioEngine", () => {
       return total;
     };
 
-    // Initial environment sync initializes all 9 loops
+    // Initial environment sync initializes all loops
     const baseEnv = {
       beachWeight: 0.6,
       jungleWeight: 0.4,
@@ -873,7 +955,7 @@ describe("PrimalAudioEngine", () => {
       active: true,
     };
     audio.syncEnvironmentLoops(baseEnv);
-    expect(syncLoopSpy).toHaveBeenCalledTimes(9);
+    expect(syncLoopSpy).toHaveBeenCalledTimes(LOOP_IDS.length);
     const rampsAfterInit = countTotalRamps();
     expect(rampsAfterInit).toBeGreaterThan(0);
 
@@ -936,13 +1018,13 @@ describe("PrimalAudioEngine", () => {
     });
     expect(syncLoopSpy).not.toHaveBeenCalled();
 
-    // 5. Mute toggle resets cache -> stops all 9 loops on mute, restores active loops on unmute
+    // 5. Mute toggle resets cache -> stops all loops on mute, restores active loops on unmute
     syncLoopSpy.mockClear();
     audio.setMuted(true);
-    expect(syncLoopSpy).toHaveBeenCalledTimes(9);
+    expect(syncLoopSpy).toHaveBeenCalledTimes(LOOP_IDS.length);
     syncLoopSpy.mockClear();
     audio.setMuted(false);
-    expect(syncLoopSpy).toHaveBeenCalledTimes(9);
+    expect(syncLoopSpy).toHaveBeenCalledTimes(LOOP_IDS.length);
 
     // 6. Context suspended -> resume resets cache and re-applies loops immediately on running
     syncLoopSpy.mockClear();
@@ -957,7 +1039,7 @@ describe("PrimalAudioEngine", () => {
     audio.unlock();
     await flushMicrotasks(8);
     expect(mockCtx.state).toBe("running");
-    expect(syncLoopSpy).toHaveBeenCalledTimes(9);
+    expect(syncLoopSpy).toHaveBeenCalledTimes(LOOP_IDS.length);
 
     // Steady after resume skips again
     syncLoopSpy.mockClear();
@@ -1056,7 +1138,7 @@ describe("PrimalAudioEngine", () => {
     });
     const clearJungleCall = syncLoopSpy.mock.calls.find((c) => c[0] === "amb-jungle-day");
     const clearJungleGain = (clearJungleCall?.[1] as { gain: number }).gain;
-    expect(clearJungleGain).toBeCloseTo(0.46, 3);
+    expect(clearJungleGain).toBeGreaterThan(0);
 
     syncLoopSpy.mockClear();
     bankAudio.syncEnvironmentLoops({
@@ -1311,14 +1393,18 @@ describe("PrimalAudioEngine", () => {
     const farRoarOpts = playClipSpy.mock.calls[0]?.[1] as { gain?: number; pan?: number };
     expect(farRoarOpts.gain).toBeCloseTo(0.98 * 0.24, 4);
 
-    // 4. Clamping boundaries: < 0.15 clamps to 0.15, > 1.0 clamps to 1.0, NaN defaults to 1.0
+    // 4. No floor: far sounds fade out and stop costing a voice; > 1.0 clamps to 1.0
     playClipSpy.mockClear();
     mockCtx.currentTime += 2.0;
-    audio.handleEvent({ type: "dino-ko", species: "trike" }, -0.5, 0.02);
+    audio.handleEvent({ type: "dino-ko", species: "trike" }, -0.5, 0.05);
     expect(playClipSpy).toHaveBeenCalledWith(
       "dino-ko-thud",
-      expect.objectContaining({ pan: -0.5, gain: 0.15 }),
+      expect.objectContaining({ pan: -0.5, gain: 0.05 }),
     );
+    playClipSpy.mockClear();
+    mockCtx.currentTime += 2.0;
+    audio.handleEvent({ type: "dino-ko", species: "trike" }, -0.5, 0);
+    expect(playClipSpy).not.toHaveBeenCalled();
 
     playClipSpy.mockClear();
     mockCtx.currentTime += 2.0;
@@ -1365,7 +1451,7 @@ describe("PrimalAudioEngine", () => {
 
     audio.unlock();
     await flushMicrotasks(96);
-    expect(audio.getLoadedClipCount()).toBe(86);
+    expect(audio.getLoadedClipCount()).toBe(CLIP_COUNT);
 
     // 1. Verify PRIORITY_CLIP_IDS includes every required title/ambience/UI/footstep/harvest/combat clip
     expect(preloadSpy).toHaveBeenCalledTimes(1);
@@ -1664,5 +1750,340 @@ describe("PrimalAudioEngine", () => {
 
     fbAudio.dispose();
     expect(fbCtx.close).not.toHaveBeenCalled();
+  });
+
+  interface BankSpies {
+    readonly playClip: ReturnType<typeof vi.spyOn>;
+    readonly syncLoop: ReturnType<typeof vi.spyOn>;
+    readonly setMusicTrack: ReturnType<typeof vi.spyOn>;
+    readonly setBusVolumes: ReturnType<typeof vi.spyOn>;
+    readonly setMasterLowpassHz: ReturnType<typeof vi.spyOn>;
+  }
+
+  interface BankLike {
+    playClip: (...args: unknown[]) => boolean;
+    syncLoop: (...args: unknown[]) => boolean;
+    setMusicTrack: (...args: unknown[]) => boolean;
+    setBusVolumes: (...args: unknown[]) => void;
+    setMasterLowpassHz: (...args: unknown[]) => void;
+  }
+
+  async function createLoadedAudio(
+    missingClipIds: readonly string[] = [],
+  ): Promise<{ audio: PrimalAudioEngine; ctx: MockAudioContext; bank: BankSpies }> {
+    const missingUrls = new Set(
+      AUDIO_ASSET_LIST.filter((asset) => missingClipIds.includes(asset.id)).map(
+        (asset) => asset.url,
+      ),
+    );
+    const ctx = createMockAudioContext("running");
+    const audio = new PrimalAudioEngine(() => ctx as unknown as AudioContext, {
+      loader: (url) => Promise.resolve(missingUrls.has(url) ? null : createFakeAudioBuffer(0.6)),
+    });
+    audio.unlock();
+    await flushMicrotasks(120);
+    const soundBank = (audio as unknown as { soundBank: BankLike }).soundBank;
+    return {
+      audio,
+      ctx,
+      bank: {
+        playClip: vi.spyOn(soundBank, "playClip"),
+        syncLoop: vi.spyOn(soundBank, "syncLoop"),
+        setMusicTrack: vi.spyOn(soundBank, "setMusicTrack"),
+        setBusVolumes: vi.spyOn(soundBank, "setBusVolumes"),
+        setMasterLowpassHz: vi.spyOn(soundBank, "setMasterLowpassHz"),
+      },
+    };
+  }
+
+  const CALM_ENV = {
+    beachWeight: 0,
+    jungleWeight: 0,
+    highlandWeight: 0,
+    isNight: false,
+    campfireDistance: Number.POSITIVE_INFINITY,
+    obeliskDistance: 100,
+    active: true,
+    weather: "clear" as const,
+    underwater: false,
+    torchHeld: false,
+    hpRatio: 1,
+    dt: 0.016,
+  };
+
+  /** Planned master-output loudness of the loops that the last environment sync left running. */
+  function readLoopOutput(bank: BankSpies): Map<string, number> {
+    const levels = new Map<string, number>();
+    for (const call of bank.syncLoop.mock.calls) {
+      const id = String(call[0]);
+      const opts = call[1] as { active: boolean; gain: number };
+      const asset = AUDIO_ASSET_LIST.find((entry) => entry.id === id);
+      const plan = AMBIENCE_LOOP_LOUDNESS[id as keyof typeof AMBIENCE_LOOP_LOUDNESS];
+      if (!opts.active || !asset) {
+        levels.delete(id);
+        continue;
+      }
+      // master bus 0.85, compressor make-up 1.5 dB
+      levels.set(id, plan.clipLufs + 20 * Math.log10(opts.gain * asset.gain * 0.85) + 1.5);
+    }
+    return levels;
+  }
+
+  function sumLufs(levels: Iterable<number>): number {
+    let power = 0;
+    for (const level of levels) power += Math.pow(10, level / 10);
+    return 10 * Math.log10(power);
+  }
+
+  it("plans its gains from the loudness the ambience loops are really mastered to", () => {
+    for (const [id, plan] of Object.entries(AMBIENCE_LOOP_LOUDNESS)) {
+      const wav = readFileSync(
+        new URL(`../../../assets-src/primal-survival/raw/${id}.wav`, import.meta.url),
+      );
+      const measured = measureWavLufs(wav);
+      expect(Math.abs(measured - plan.clipLufs), `${id} is ${measured.toFixed(2)}`).toBeLessThan(1);
+    }
+  });
+
+  it("keeps each biome bed and every stacked combination between -32 and -26 LUFS at the output", async () => {
+    const scenarios = {
+      beach: { beachWeight: 1 },
+      jungle: { jungleWeight: 1 },
+      jungleNight: { jungleWeight: 1, isNight: true },
+      highlands: { highlandWeight: 1 },
+      beachJungleBlend: { beachWeight: 0.5, jungleWeight: 0.5 },
+      highlandBlend: { jungleWeight: 0.5, highlandWeight: 0.5 },
+      rain: { jungleWeight: 1, weather: "rain" as const },
+      nightCamp: { jungleWeight: 1, isNight: true, campfireDistance: 1.5, torchHeld: true },
+      underwater: { beachWeight: 1, underwater: true },
+      everything: {
+        beachWeight: 0.5,
+        jungleWeight: 0.5,
+        weather: "rain" as const,
+        campfireDistance: 0,
+        obeliskDistance: 0,
+        torchHeld: true,
+      },
+    };
+    for (const [name, overrides] of Object.entries(scenarios)) {
+      const { audio, bank } = await createLoadedAudio();
+      audio.syncEnvironmentLoops({ ...CALM_ENV, ...overrides });
+      const total = sumLufs(readLoopOutput(bank).values());
+      expect([name, total >= -32 && total <= -26]).toEqual([name, true]);
+      audio.dispose();
+    }
+  });
+
+  it("fades the highland wind in north of the jungle and never throws while clips are missing", async () => {
+    const { audio, bank } = await createLoadedAudio();
+    audio.syncEnvironmentLoops({ ...CALM_ENV, jungleWeight: 0.3, highlandWeight: 0.7 });
+    const levels = readLoopOutput(bank);
+    expect(levels.has("amb-highland-wind")).toBe(true);
+    expect(levels.has("amb-jungle-day")).toBe(true);
+    audio.dispose();
+
+    const partial = await createLoadedAudio([
+      "amb-highland-wind",
+      "dino-megalodon",
+      "dino-anky",
+      "structure-demolish",
+      "player-land",
+    ]);
+    partial.audio.syncEnvironmentLoops({ ...CALM_ENV, highlandWeight: 1 });
+    const played = (): unknown[] => partial.bank.playClip.mock.calls.map((call) => call[0]);
+    partial.audio.handleEvent({ type: "dino-roar", species: "megalodon", intense: true });
+    partial.ctx.currentTime += 5;
+    partial.audio.handleEvent({ type: "dino-roar", species: "anky", intense: true });
+    partial.audio.handleEvent({ type: "structure-demolish", kind: "wall" });
+    partial.audio.handleEvent({ type: "player-land", hard: true });
+    expect(played()).toEqual(["water-submerge", "dino-stego", "build-snap", "dino-stomp-light"]);
+    partial.audio.dispose();
+  });
+
+  it("plays creature calls with position and thins out a herd per cue, per species and globally", async () => {
+    const { audio, ctx, bank } = await createLoadedAudio();
+    audio.handleEvent({ type: "dino-vocal", species: "raptor", cue: "aggro" }, -0.6, 0.5);
+    expect(bank.playClip).toHaveBeenLastCalledWith(
+      "dino-raptor",
+      expect.objectContaining({ pan: -0.6, gain: 0.98 * 0.5, maxConcurrent: 2 }),
+    );
+
+    // A herd of 11 species all calling every frame for 10 s
+    bank.playClip.mockClear();
+    ctx.currentTime += 20;
+    const herd = ALL_ELEVEN_SPECIES.flatMap((species): SimEvent[] => [
+      { type: "dino-vocal", species, cue: "attack" },
+      { type: "dino-vocal", species, cue: "hurt" },
+      { type: "dino-vocal", species, cue: "idle" },
+      { type: "dino-vocal", species, cue: "aggro" },
+    ]);
+    for (let frame = 0; frame < 600; frame += 1) {
+      ctx.currentTime += 1 / 60;
+      audio.handleEvents(herd);
+    }
+    const perSecond = bank.playClip.mock.calls.length / 10;
+    expect(perSecond).toBeGreaterThan(1);
+    expect(perSecond).toBeLessThanOrEqual(5);
+
+    // Out of earshot: silent, and it must not use up the cue for a creature that can be heard
+    bank.playClip.mockClear();
+    ctx.currentTime += 20;
+    audio.handleEvent({ type: "dino-vocal", species: "trike", cue: "idle" }, 0, 0);
+    audio.handleEvent({ type: "dino-vocal", species: "dodo", cue: "idle" }, 0.2, 0.8);
+    expect(bank.playClip.mock.calls.map((call) => call[0])).toEqual(["dino-dodo"]);
+
+    // A roar already announces the attack, so the matching aggro call is held back
+    bank.playClip.mockClear();
+    ctx.currentTime += 20;
+    audio.handleEvent({ type: "dino-roar", species: "trex", intense: true }, 0.1, 1);
+    audio.handleEvent({ type: "dino-vocal", species: "trex", cue: "aggro" }, 0.1, 1);
+    expect(bank.playClip).toHaveBeenCalledTimes(1);
+    audio.dispose();
+  });
+
+  it("limits wild footfalls and never lets them mute the player's own mount", async () => {
+    const { audio, ctx, bank } = await createLoadedAudio();
+    ctx.currentTime += 5;
+    for (let frame = 0; frame < 60; frame += 1) {
+      ctx.currentTime += 1 / 60;
+      audio.handleEvent({ type: "dino-footstep", species: "trex", weight: "heavy" }, 0.4, 0.5);
+      audio.handleEvent({ type: "dino-footstep", species: "trike", weight: "heavy" }, -0.4, 0.5);
+    }
+    expect(bank.playClip.mock.calls.length).toBeGreaterThan(3);
+    expect(bank.playClip.mock.calls.length).toBeLessThanOrEqual(7);
+    expect(bank.playClip).toHaveBeenLastCalledWith(
+      "dino-stomp-heavy",
+      expect.objectContaining({ pan: 0.4, gain: 0.6 * 0.5, maxConcurrent: 3 }),
+    );
+
+    ctx.currentTime += 1;
+    audio.handleEvent({ type: "dino-footstep", species: "trex", weight: "heavy" }, 0.4, 0.5);
+    ctx.currentTime += 0.05;
+    const sourcesBefore = ctx.bufferSources.length;
+    audio.handleEvent({ type: "footstep", surface: "dirt", mounted: true, mountWeight: "heavy" });
+    expect(ctx.bufferSources.length).toBe(sourcesBefore + 1);
+    audio.dispose();
+  });
+
+  it("plays the mount's own attack once per bite and a whoosh when it misses", async () => {
+    const { audio, ctx, bank } = await createLoadedAudio();
+    audio.handleEvent({ type: "mount-attack", species: "trex", hit: true });
+    expect(bank.playClip.mock.calls.map((call) => call[0])).toEqual(["dino-trex-roar"]);
+    ctx.currentTime += 0.2;
+    audio.handleEvent({ type: "mount-attack", species: "trex", hit: true });
+    expect(bank.playClip).toHaveBeenCalledTimes(1);
+    ctx.currentTime += 1;
+    bank.playClip.mockClear();
+    audio.handleEvent({ type: "mount-attack", species: "raptor", hit: false });
+    expect(bank.playClip.mock.calls.map((call) => call[0])).toEqual(["melee-swing", "dino-raptor"]);
+    audio.dispose();
+  });
+
+  it("reserves club-bonk for club and fist hits; arrows and stones land as body hits", async () => {
+    const { audio, ctx, bank } = await createLoadedAudio();
+    const torporHit: SimEvent = { type: "dino-hit", species: "raptor", torporHit: true };
+    audio.handleEvents([{ type: "projectile-fire", kind: "tranq-arrow" }]);
+    ctx.currentTime += 0.5;
+    bank.playClip.mockClear();
+    audio.handleEvents([torporHit]);
+    expect(bank.playClip.mock.calls.map((call) => call[0])).toEqual(["hit-flesh"]);
+
+    ctx.currentTime += 1;
+    bank.playClip.mockClear();
+    audio.handleEvents([{ type: "weapon-swing", tool: "wooden-club" }, torporHit]);
+    expect(bank.playClip.mock.calls.map((call) => call[0])).toEqual(["club-bonk"]);
+
+    ctx.currentTime += 1;
+    bank.playClip.mockClear();
+    audio.handleEvents([torporHit]);
+    expect(bank.playClip.mock.calls.map((call) => call[0])).toEqual(["hit-flesh"]);
+    audio.dispose();
+  });
+
+  it("holds combat music through range-edge flicker and fades it once the fight is really over", async () => {
+    const { audio, ctx, bank } = await createLoadedAudio();
+    audio.setMusicState(true, "day", true, false);
+    expect(audio.getMusicMode()).toBe("combat");
+    bank.setMusicTrack.mockClear();
+    for (let i = 0; i < 12; i += 1) {
+      ctx.currentTime += 1;
+      audio.setMusicState(true, "day", i % 2 === 0, false);
+      expect(audio.getMusicMode()).toBe("combat");
+    }
+    expect(bank.setMusicTrack.mock.calls.every((call) => call[0] === "music-combat")).toBe(true);
+
+    ctx.currentTime += 9;
+    bank.setMusicTrack.mockClear();
+    audio.setMusicState(true, "day", false, false);
+    expect(audio.getMusicMode()).toBe("off");
+    expect(bank.setMusicTrack).toHaveBeenCalledWith(null, 3.5);
+
+    // Leaving the run drops the hold at once
+    audio.setMusicState(true, "day", true, false);
+    audio.setMusicState(false, "day", false, false);
+    audio.setMusicState(true, "day", false, false);
+    expect(audio.getMusicMode()).toBe("off");
+    audio.dispose();
+  });
+
+  it("holds the music bus down for the whole length of a stinger", async () => {
+    const { audio, ctx, bank } = await createLoadedAudio();
+    const durationSec =
+      AUDIO_ASSET_LIST.find((asset) => asset.id === "stinger-level-up")?.durationSec ?? 0;
+    audio.handleEvent({ type: "level-up", level: 3 });
+    const lastMusicGain = (): number =>
+      (bank.setBusVolumes.mock.calls.at(-1)?.[0] as { music: number }).music;
+    expect(lastMusicGain()).toBeCloseTo(0.36 * 0.6, 4);
+    bank.setBusVolumes.mockClear();
+    ctx.currentTime += Math.max(0, durationSec - 1);
+    audio.syncEnvironmentLoops(CALM_ENV);
+    expect(bank.setBusVolumes).not.toHaveBeenCalled();
+    ctx.currentTime += 1.1;
+    audio.syncEnvironmentLoops(CALM_ENV);
+    expect(lastMusicGain()).toBeCloseTo(0.36, 4);
+    audio.dispose();
+  });
+
+  it("drops the underwater low-pass on pause and death screens without a false splash on return", async () => {
+    const { audio, ctx, bank } = await createLoadedAudio();
+    const diving = { ...CALM_ENV, beachWeight: 1, underwater: true };
+    audio.syncEnvironmentLoops(diving);
+    expect(bank.setMasterLowpassHz).toHaveBeenLastCalledWith(550, 0.25);
+    ctx.currentTime += 2;
+    audio.syncEnvironmentLoops({ ...diving, active: false });
+    expect(bank.setMasterLowpassHz).toHaveBeenLastCalledWith(20000, 0.25);
+    ctx.currentTime += 2;
+    bank.playClip.mockClear();
+    audio.syncEnvironmentLoops(diving);
+    expect(bank.setMasterLowpassHz).toHaveBeenLastCalledWith(550, 0.25);
+    expect(bank.playClip).not.toHaveBeenCalled();
+    audio.dispose();
+  });
+
+  it("preloads on an existing suspended context without resuming it, and never creates one", async () => {
+    const ctx = createMockAudioContext("suspended");
+    const audio = new PrimalAudioEngine(() => ctx as unknown as AudioContext, {
+      loader: () => Promise.resolve(createFakeAudioBuffer(0.4)),
+    });
+    audio.preload();
+    audio.preload();
+    await flushMicrotasks(120);
+    expect(audio.getLoadedClipCount()).toBe(CLIP_COUNT);
+    expect(ctx.resume).not.toHaveBeenCalled();
+    expect(ctx.bufferSources).toHaveLength(0);
+
+    // The very first sound after the gesture is already decoded
+    audio.unlock();
+    await flushMicrotasks(6);
+    audio.playUiConfirm();
+    expect(ctx.bufferSources).toHaveLength(1);
+    expect(ctx.oscillators).toHaveLength(0);
+    audio.dispose();
+
+    const loader = vi.fn(() => Promise.resolve(null));
+    const withoutContext = new PrimalAudioEngine(() => null, { loader });
+    withoutContext.preload();
+    expect(loader).not.toHaveBeenCalled();
+    withoutContext.dispose();
   });
 });

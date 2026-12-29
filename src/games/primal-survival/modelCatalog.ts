@@ -15,9 +15,12 @@ import {
   ALIEN_OBELISK_MODEL,
   ANKY_MODEL,
   BERRY_BUSH_MODEL,
+  BERRY_HANDFUL_MODEL,
   BOLA_ITEM_MODEL,
   CAMPFIRE_MODEL,
   CARNO_MODEL,
+  COOKED_MEAT_MODEL,
+  CROSSBOW_MODEL,
   DILOPHOSAUR_MODEL,
   DODO_MODEL,
   FIELD_JOURNAL_MODEL,
@@ -26,6 +29,7 @@ import {
   MEGALODON_MODEL,
   METAL_HATCHET_MODEL,
   METAL_PICK_MODEL,
+  METAL_PIKE_MODEL,
   MORTAR_PESTLE_MODEL,
   PALM_TREE_MODEL,
   PARASAUR_MODEL,
@@ -87,7 +91,7 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "jungle-tree", asset: JUNGLE_TREE_MODEL, maxSimultaneousLights: 4 },
   { id: "island-boulder", asset: ISLAND_BOULDER_MODEL, maxSimultaneousLights: 4 },
   { id: "berry-bush", asset: BERRY_BUSH_MODEL, maxSimultaneousLights: 4 },
-  // 10 First-person primitive-to-metal survival tools (4-light budget, full UV-PBR preserved)
+  // 14 held survival tools, weapons & foods shared by 1P and 3P (4-light budget, full UV-PBR preserved)
   { id: "stone-pick", asset: STONE_PICK_MODEL, maxSimultaneousLights: 4 },
   { id: "stone-hatchet", asset: STONE_HATCHET_MODEL, maxSimultaneousLights: 4 },
   { id: "metal-pick", asset: METAL_PICK_MODEL, maxSimultaneousLights: 4 },
@@ -98,6 +102,10 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "tranq-bow", asset: TRANQ_BOW_MODEL, maxSimultaneousLights: 4 },
   { id: "torch-item", asset: TORCH_ITEM_MODEL, maxSimultaneousLights: 4 },
   { id: "bola-item", asset: BOLA_ITEM_MODEL, maxSimultaneousLights: 4 },
+  { id: "metal-pike", asset: METAL_PIKE_MODEL, maxSimultaneousLights: 4 },
+  { id: "crossbow", asset: CROSSBOW_MODEL, maxSimultaneousLights: 4 },
+  { id: "cooked-meat", asset: COOKED_MEAT_MODEL, maxSimultaneousLights: 4 },
+  { id: "berry-handful", asset: BERRY_HANDFUL_MODEL, maxSimultaneousLights: 4 },
   // Sculpted 1P survivor hands & 17-bone rigged 3P organic survivor (4-light budget, full UV-PBR preserved)
   { id: "survivor-hands", asset: SURVIVOR_HANDS_MODEL, maxSimultaneousLights: 4 },
   { id: "survivor", asset: SURVIVOR_MODEL, maxSimultaneousLights: 4 },
@@ -113,6 +121,8 @@ const METALLIC_LANDMARK_IDS: ReadonlySet<PrimalModelId> = new Set([
   "smithy",
   "metal-pick",
   "metal-hatchet",
+  "metal-pike",
+  "crossbow",
 ]);
 
 const THATCH_MAX_ALBEDO_CHANNEL = 0.72;
@@ -329,7 +339,7 @@ export interface ProgressiveModelLoadOptions {
 
 /**
  * Manages asynchronous loading, light-budget capping, animation metadata, and instancing
- * for all 37 compiled `.glb` models in `primal-survival`.
+ * for all 41 compiled `.glb` models in `primal-survival`.
  */
 export class PrimalModelCatalog {
   private readonly scene: Scene;

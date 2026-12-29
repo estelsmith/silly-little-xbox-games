@@ -17,7 +17,10 @@ import {
   INITIAL_TIME_MINUTES,
   MAX_PITCH_RAD,
   MAX_WATERSKIN_CHARGES,
+  MAX_STRUCTURES,
+  MAX_TAMED_DINOS,
   MIN_PITCH_RAD,
+  NODE_RESPAWN_SECONDS,
   PLAYER_SPAWN,
   SAVE_STORAGE_KEY,
 } from "./constants.ts";
@@ -36,7 +39,11 @@ import type {
   WeatherKind,
   WhistleOrder,
 } from "./types.ts";
-import { PLAYER_COOKED_MEAT_SPOIL_SECONDS } from "./survivalSystems.ts";
+import {
+  PLAYER_BERRY_SPOIL_SECONDS,
+  PLAYER_COOKED_MEAT_SPOIL_SECONDS,
+  PLAYER_RAW_MEAT_SPOIL_SECONDS,
+} from "./survivalSystems.ts";
 import { FIELD_JOURNALS, computeIslandBoundaryPush } from "./worldData.ts";
 
 export interface SavedStructureRecord {
@@ -74,6 +81,8 @@ export interface SavedTamedDinoRecord {
   readonly saddleArmor?: number;
   readonly plateMode?: StegoPlateMode;
   readonly inventory?: Readonly<Partial<Record<ResourceId, number>>>;
+  /** Level before the taming bonus, so release + re-tame cannot stack bonuses. */
+  readonly wildLevel?: number;
 }
 
 interface SavedDeathBeaconRecord {
@@ -82,6 +91,11 @@ interface SavedDeathBeaconRecord {
   readonly z: number;
   readonly dropped: Readonly<Record<ResourceId, number>>;
   readonly remainingSeconds?: number;
+}
+
+interface SavedDepletedNodeRecord {
+  readonly id: string;
+  readonly respawnRemaining: number;
 }
 
 export interface PrimalSaveData {
@@ -129,6 +143,8 @@ export interface PrimalSaveData {
     readonly bolaCount?: number;
     readonly toolDurability?: Readonly<Partial<Record<ToolTierId, number>>>;
     readonly cookedMeatSpoilTimer?: number;
+    readonly rawMeatSpoilTimer?: number;
+    readonly berrySpoilTimer?: number;
   };
   readonly resources: Readonly<Record<ResourceId, number>>;
   readonly unlockedBlueprints: readonly BlueprintId[];
@@ -140,6 +156,12 @@ export interface PrimalSaveData {
   readonly whistleMode: WhistleOrder;
   readonly sandboxContinued: boolean;
   readonly bossDefeated?: boolean;
+  /** Seconds until the Artifact Cave pedestal refills; `0` or absent means the artifact is ready. */
+  readonly artifactCaveRespawn?: number;
+  /** True once a T-Rex tame has granted its one-off artifact. */
+  readonly rexArtifactGranted?: boolean;
+  /** Depleted resource nodes and the seconds until each respawns. */
+  readonly depletedNodes?: readonly SavedDepletedNodeRecord[];
   readonly weather?: WeatherKind;
   readonly stats: {
     readonly dinosTamed: number;
@@ -183,8 +205,15 @@ const VALID_STRUCTURE_KINDS = new Set<string>([
   "roof",
 ]);
 const MAX_RESOURCE_QTY = 9999;
-const MAX_STRUCTURES = 96;
-const MAX_TAMED_DINOS = 24;
+/** Unchanged ceiling: a wild T-Rex tames at 54, and 180 then takes about 150,000 more XP. */
+const MAX_TAMED_DINO_LEVEL = 180;
+/** The island holds under 300 nodes; the cap only stops a corrupted save from growing the list. */
+const MAX_DEPLETED_NODES = 400;
+/** Matches the ids made by `generateInitialResourceNodes`, e.g. `palm-tree-12`. */
+const RESOURCE_NODE_ID_PATTERN =
+  /^(?:palm-tree|boulder|berry-bush|beach-stone|metal-node|silica-pearl)-\d{1,4}$/;
+/** Safety ceiling for a corrupted timer; the real respawn is shorter. */
+const MAX_ARTIFACT_CAVE_RESPAWN_SECONDS = 600;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -195,6 +224,13 @@ function clampFloat(value: unknown, min: number, max: number, fallback: number):
     return fallback;
   }
   return Math.max(min, Math.min(max, value));
+}
+
+/** Like `clampFloat`, but keeps a missing or non-numeric field absent instead of inventing a value. */
+function clampOptionalFloat(value: unknown, min: number, max: number): number | undefined {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.max(min, Math.min(max, value))
+    : undefined;
 }
 
 function clampWorldXZ(
@@ -382,11 +418,13 @@ function sanitizeTamedDino(raw: unknown): SavedTamedDinoRecord | null {
   const pos = clampWorldXZ(raw.x, raw.z, PLAYER_SPAWN.x, PLAYER_SPAWN.z);
   const saddled = Boolean(raw.saddled);
   const defaultArmor = saddled ? 25 : 0;
+  const level = Math.min(MAX_TAMED_DINO_LEVEL, sanitizeMinInt(raw.level, 1));
+  const wildLevel = clampOptionalFloat(raw.wildLevel, 1, level);
   return {
     id,
     species,
     name,
-    level: Math.min(180, sanitizeMinInt(raw.level, 1)),
+    level,
     colorVariant: Math.min(3, sanitizeMinInt(raw.colorVariant, 0)),
     x: pos.x,
     z: pos.z,
@@ -402,7 +440,33 @@ function sanitizeTamedDino(raw: unknown): SavedTamedDinoRecord | null {
     saddleArmor: clampFloat(raw.saddleArmor, 0, 100, defaultArmor),
     plateMode: parseStegoPlateMode(raw.plateMode),
     inventory: sanitizePartialInventory(raw.inventory),
+    ...(wildLevel !== undefined ? { wildLevel: Math.floor(wildLevel) } : {}),
   };
+}
+
+function sanitizeDepletedNodes(raw: readonly unknown[]): readonly SavedDepletedNodeRecord[] {
+  const result: SavedDepletedNodeRecord[] = [];
+  const seenNodeIds = new Set<string>();
+  for (const item of raw) {
+    if (result.length >= MAX_DEPLETED_NODES) {
+      break;
+    }
+    if (
+      !isRecord(item) ||
+      typeof item.id !== "string" ||
+      !RESOURCE_NODE_ID_PATTERN.test(item.id) ||
+      seenNodeIds.has(item.id)
+    ) {
+      continue;
+    }
+    const respawnRemaining = clampOptionalFloat(item.respawnRemaining, 0, NODE_RESPAWN_SECONDS);
+    if (respawnRemaining === undefined || respawnRemaining <= 0) {
+      continue;
+    }
+    seenNodeIds.add(item.id);
+    result.push({ id: item.id, respawnRemaining });
+  }
+  return result;
 }
 
 export function loadSavedRun(storage?: StorageLike | null): PrimalSaveData | null {
@@ -526,6 +590,27 @@ export function loadSavedRun(storage?: StorageLike | null): PrimalSaveData | nul
     ? Math.min(MAX_WATERSKIN_CHARGES, sanitizeMinInt(rawPlayer.waterskinCharges, 0))
     : 0;
 
+  const rawMeatSpoilTimer = clampOptionalFloat(
+    rawPlayer.rawMeatSpoilTimer,
+    0,
+    PLAYER_RAW_MEAT_SPOIL_SECONDS,
+  );
+  const cookedMeatSpoilTimer = clampOptionalFloat(
+    rawPlayer.cookedMeatSpoilTimer,
+    0,
+    PLAYER_COOKED_MEAT_SPOIL_SECONDS,
+  );
+  const berrySpoilTimer = clampOptionalFloat(
+    rawPlayer.berrySpoilTimer,
+    0,
+    PLAYER_BERRY_SPOIL_SECONDS,
+  );
+  const artifactCaveRespawn = clampOptionalFloat(
+    parsed.artifactCaveRespawn,
+    0,
+    MAX_ARTIFACT_CAVE_RESPAWN_SECONDS,
+  );
+
   return {
     version: 1,
     day: Math.min(999, sanitizeMinInt(parsed.day, 1)),
@@ -570,17 +655,9 @@ export function loadSavedRun(storage?: StorageLike | null): PrimalSaveData | nul
       tranqArrowCount: Math.min(999, sanitizeMinInt(rawPlayer.tranqArrowCount, 0)),
       bolaCount: Math.min(99, sanitizeMinInt(rawPlayer.bolaCount, 0)),
       toolDurability: sanitizeToolDurability(rawPlayer.toolDurability),
-      ...(typeof rawPlayer.cookedMeatSpoilTimer === "number" &&
-      Number.isFinite(rawPlayer.cookedMeatSpoilTimer)
-        ? {
-            cookedMeatSpoilTimer: clampFloat(
-              rawPlayer.cookedMeatSpoilTimer,
-              0,
-              PLAYER_COOKED_MEAT_SPOIL_SECONDS,
-              0,
-            ),
-          }
-        : {}),
+      ...(rawMeatSpoilTimer !== undefined ? { rawMeatSpoilTimer } : {}),
+      ...(cookedMeatSpoilTimer !== undefined ? { cookedMeatSpoilTimer } : {}),
+      ...(berrySpoilTimer !== undefined ? { berrySpoilTimer } : {}),
     },
     resources,
     unlockedBlueprints: [...unlockedSet],
@@ -592,6 +669,13 @@ export function loadSavedRun(storage?: StorageLike | null): PrimalSaveData | nul
     whistleMode,
     sandboxContinued: Boolean(parsed.sandboxContinued),
     bossDefeated: Boolean(parsed.bossDefeated),
+    ...(artifactCaveRespawn !== undefined ? { artifactCaveRespawn } : {}),
+    ...(typeof parsed.rexArtifactGranted === "boolean"
+      ? { rexArtifactGranted: parsed.rexArtifactGranted }
+      : {}),
+    ...(Array.isArray(parsed.depletedNodes)
+      ? { depletedNodes: sanitizeDepletedNodes(parsed.depletedNodes) }
+      : {}),
     weather: parseWeatherKind(parsed.weather),
     stats: {
       dinosTamed: Math.min(999, sanitizeMinInt(rawStats.dinosTamed, 0)),

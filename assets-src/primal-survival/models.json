@@ -2,7 +2,7 @@
   "version": 1,
   "gameId": "primal-survival",
   "textureCompression": "auto",
-  "styleGuide": "Smooth-shaded, UV-mapped PBR prehistoric-meets-sci-fi aesthetic for Primal Survival tuned for 10-foot Xbox TV readability: 11 iconic organic smooth-sculpted Island dinosaurs facing -Y with packed Albedo+Normal+Roughness reptile scales, plumage, keratin armor, marine skin & patagium textures and articulated glTF animations; machined Ancient Relic monoliths with glowing plasma crystal cores; weathered cedar timber, woven thatch & forged-iron bases/stations; lush tropical foliage & stratified coastal boulders; and 10 tactile primitive-to-metal first-person tools.",
+  "styleGuide": "Smooth-shaded, UV-mapped PBR prehistoric-meets-sci-fi aesthetic for Primal Survival tuned for 10-foot Xbox TV readability: 11 iconic organic smooth-sculpted Island dinosaurs facing -Y with packed Albedo+Normal+Roughness reptile scales, plumage, keratin armor, marine skin & patagium textures and articulated glTF animations; machined Ancient Relic monoliths with glowing plasma crystal cores; weathered cedar timber, woven thatch & forged-iron bases/stations; lush tropical foliage & stratified coastal boulders; and 14 tactile primitive-to-metal first-person tools, weapons and held foods.",
   "models": [
     {
       "id": "dodo",
@@ -673,6 +673,58 @@
         "variant": "bola-item"
       },
       "styleNotes": "Primitive Primal Survival Bola: braided fiber cord grip loop (#C8A670) linked to twin leather-cradled weighted river stones (#7E4F2F pouches, #7D868E stones) with dark hide tie knots."
+    },
+    {
+      "id": "cooked-meat",
+      "kind": "prop",
+      "source": "models/food_and_weapons.py",
+      "pivot": "preserve",
+      "targetHeight": 0.4,
+      "flatShading": false,
+      "maxTriangles": 4600,
+      "maxBytes": 1572864,
+      "maxMaterials": 2,
+      "params": { "variant": "cooked-meat" },
+      "styleNotes": "Roasted haunch on the bone gripped at the origin: seared, glazed skin (#C0702F) with char bars, torn pale flesh at both ends and knuckled bone (#F0E4C6) below the fist and above the crown."
+    },
+    {
+      "id": "berry-handful",
+      "kind": "prop",
+      "source": "models/food_and_weapons.py",
+      "pivot": "preserve",
+      "targetHeight": 0.2,
+      "flatShading": false,
+      "maxTriangles": 9000,
+      "maxBytes": 1572864,
+      "maxMaterials": 3,
+      "params": { "variant": "berry-handful" },
+      "styleNotes": "Broad veined leaves (#6E9A34) folded into a cup with the stems in the fist, heaped with glossy crimson (#D8283A) and indigo (#4A3C9C) berries with waxy bloom and dried calyx crowns."
+    },
+    {
+      "id": "metal-pike",
+      "kind": "prop",
+      "source": "models/food_and_weapons.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 1.75,
+      "flatShading": false,
+      "maxTriangles": 2800,
+      "maxBytes": 1572864,
+      "maxMaterials": 4,
+      "params": { "variant": "metal-pike" },
+      "styleNotes": "Long ash shaft (#77502F) with leather grip, riveted steel langets, swept boar-spear wings and a long honed diamond-section blade pointing forward (-Y)."
+    },
+    {
+      "id": "crossbow",
+      "kind": "prop",
+      "source": "models/food_and_weapons.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.74,
+      "flatShading": false,
+      "maxTriangles": 5200,
+      "maxBytes": 1572864,
+      "maxMaterials": 4,
+      "params": { "variant": "crossbow" },
+      "styleNotes": "Carved hardwood tiller (#7C5230) and wrapped pistol grip, steel recurve prod (#84939F), stirrup and latch, cocked cord string and a green-tipped tranquilizer bolt pointing forward (-Y)."
     },
     {
       "id": "survivor-hands",

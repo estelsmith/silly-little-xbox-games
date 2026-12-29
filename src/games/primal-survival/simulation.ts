@@ -8,11 +8,14 @@ import {
   CRAFT_RECIPES,
   DAY_MINUTES,
   DEATH_BEACON_DURATION_SECONDS,
+  DEMOLISH_HOLD_SECONDS,
   DINO_SPECIES_SPECS,
   HOTBAR_SLOT_COUNT,
   INITIAL_TIME_MINUTES,
   ISLAND_BOUNDARY_RADIUS,
   MAX_PITCH_RAD,
+  MAX_STRUCTURES,
+  MAX_TAMED_DINOS,
   MAX_WATERSKIN_CHARGES,
   MIN_PITCH_RAD,
   MINUTES_PER_REAL_SECOND,
@@ -37,7 +40,15 @@ import {
 } from "./storage.ts";
 import {
   CAMPFIRE_COOK_SECONDS,
+  CONTAINER_BERRY_SPOIL_SECONDS,
+  CONTAINER_COOKED_MEAT_SPOIL_SECONDS,
+  CONTAINER_RAW_MEAT_SPOIL_SECONDS,
+  FORGE_SMELT_SECONDS,
+  FOUNDATION_SLAB_HEIGHT,
+  MODULAR_WALL_HEIGHT,
+  PLAYER_BERRY_SPOIL_SECONDS,
   PLAYER_COOKED_MEAT_SPOIL_SECONDS,
+  PLAYER_RAW_MEAT_SPOIL_SECONDS,
   computeDinoMaxStats,
   computeInventoryWeight,
   computeModularBuildCosts,
@@ -49,16 +60,20 @@ import {
   evaluateShelterStatus,
   formatDinoStatGainLabel,
   getDinoXpToNextLevel,
+  getFuelSpec,
   getStructureMaxWeight,
   isBurnableStationKind,
   isContainerStructureKind,
   isModularStructureKind,
+  isSegmentBlockedByStructures,
   pushOutFromOrientedWall,
+  sampleStructureFloorHeight,
   stepFoodSpoilage,
   stepOxygenVital,
   stepStationProcessing,
   transferInventoryItem,
   type SpoilageState,
+  type StructureBlocker,
 } from "./survivalSystems.ts";
 import type {
   ActiveContainerSnapshot,
@@ -76,6 +91,7 @@ import type {
   DinoSpeciesId,
   DinoStance,
   DinoStatKey,
+  DinoVocalCue,
   DroppedSpearSnapshot,
   FieldJournalSnapshot,
   FootstepGait,
@@ -88,6 +104,7 @@ import type {
   PrimalSnapshot,
   ProjectileKind,
   ProjectileSnapshot,
+  PromptHint,
   ResourceId,
   ResourceNodeKind,
   ResourceNodeSnapshot,
@@ -124,6 +141,8 @@ interface MutableDino {
   species: DinoSpeciesId;
   name: string;
   level: number;
+  /** Level before any taming bonus or companion XP; releasing a tame restores it. */
+  wildLevel: number;
   colorVariant: number;
   x: number;
   y: number;
@@ -174,6 +193,28 @@ interface MutableDino {
   bleedTimer: number;
   bleedTickTimer: number;
   slowTimer: number;
+  /** Seconds left in the current melee wind-up; the hit lands when it reaches 0. */
+  windupTimer: number;
+  /** Wild dinosaur a tame is about to hit; unused while ridden, when the front cone decides. */
+  strikeTargetId: string | null;
+  /** While above 0 the player's hits make this wild dinosaur ignore its territory limit. */
+  provokedTimer: number;
+  /** Tamed dinosaur this wild one is fighting; `null` means the player is the target. */
+  foeId: string | null;
+  /** While above 0 a tame's hit cannot pull this dinosaur off the player. */
+  playerFocusTimer: number;
+  /** Seconds this dinosaur has been unable to reach its target. */
+  blockedTimer: number;
+  /** After giving up on an unreachable target: no new aggro until this runs out. */
+  calmTimer: number;
+  detourSign: 1 | -1;
+  detourTimer: number;
+  introTimer: number;
+  swimTargetY: number;
+  vocalCooldown: number;
+  attackVocalCooldown: number;
+  hurtVocalCooldown: number;
+  strideAccum: number;
   inventory: Partial<Record<ResourceId, number>>;
   spoilage: SpoilageState;
   metaVersion: number;
@@ -194,6 +235,8 @@ interface MutableNode {
   depleted: boolean;
   respawnTimer: number;
   hitShake: number;
+  /** Cached `getResourceColliderRadius`; nodes never move or resize. */
+  readonly colliderRadius: number;
 }
 
 interface MutableStructure {
@@ -301,7 +344,25 @@ const FORGE_MAX_FUEL_SECONDS = 360;
 const BOSS_NAME = "Alpha Rex Obelisk Guardian";
 const BOSS_MAX_HP = 2600;
 const BOSS_LEVEL = 45;
-const BOSS_ATTACK_DAMAGE = 155;
+/** Hide Armour leaves 81 of this, so a fresh survivor always survives the first bite. */
+const BOSS_ATTACK_DAMAGE = 125;
+const BOSS_INTRO_SECONDS = 3;
+/** Slower than a sprint, faster than a walk: running buys distance until stamina gives out. */
+const BOSS_CHASE_SPEED = 7.2;
+/** Long enough to see the jaws open and run clear of a bite that would take most of a health bar. */
+const BOSS_WINDUP_SECONDS = 0.65;
+const BOSS_LUNGE_SPEED = 2.2;
+const BOSS_ATTACK_COOLDOWN_SECONDS = 2.4;
+/** After an attack the Guardian stands and recovers until its cooldown falls to this. */
+const BOSS_RECOVERED_AT_COOLDOWN = 0.7;
+const BOSS_MIN_SPAWN_DISTANCE = 21;
+/** The Guardian engages inside this range of the obelisk, and lets go beyond the outer one. */
+const BOSS_ENGAGE_RADIUS = 28;
+const BOSS_ARENA_RADIUS = 34;
+/** Furthest the Guardian itself walks from the obelisk. */
+const BOSS_LEASH_RADIUS = 32;
+const BOSS_REGEN_PER_SECOND = 0.03;
+const BOSS_FORTIFY_SECONDS = 5;
 const BOSS_ROAR_INTERVAL_SECONDS = 14;
 const BOSS_ROAR_RADIUS = 14;
 const BOSS_ROAR_DAMAGE = 12;
@@ -309,7 +370,65 @@ const BOSS_ROAR_STAMINA_DRAIN = 8;
 const ARTIFACT_CAVE_RESPAWN_SECONDS = 240;
 const MEGALODON_MIN_WATER_DEPTH = 1.2;
 
-const ARTIFACT_CAVE_GEOM = (() => {
+/** How far each model's snout reaches ahead of its centre (half the compiled model length). */
+const DINO_SNOUT_REACH: Readonly<Record<DinoSpeciesId, number>> = {
+  dodo: 0.49,
+  parasaur: 2.58,
+  dilophosaur: 1.38,
+  trike: 2.89,
+  raptor: 2.28,
+  trex: 6.36,
+  pteranodon: 1.44,
+  stego: 2.67,
+  anky: 2.37,
+  carno: 3.62,
+  megalodon: 2.73,
+};
+const BOSS_MODEL_SCALE = 1.18;
+/** Gap kept between a snout and the first-person camera when a dinosaur bites. */
+const SNOUT_CAMERA_GAP = 0.45;
+const MELEE_WINDUP_MIN_SECONDS = 0.3;
+const MELEE_WINDUP_MAX_SECONDS = 0.45;
+/** Part of the attack animation that plays after the hit lands. */
+const MELEE_FOLLOW_THROUGH_SECONDS = 0.16;
+/** Wind-up of a tame's or mount's attack: the attack clip reaches its strike pose at this point. */
+const TAME_WINDUP_SECONDS = 0.28;
+/** A wild dinosaur drops a chase this far from home unless the player hurt it recently. */
+const WILD_TERRITORY_RADIUS = 34;
+const PROVOKED_SECONDS = 14;
+/** A wind-up still connects this far past normal reach, so stepping back a little is not enough. */
+const MELEE_STRIKE_GRACE = 0.6;
+/** An overlapping player is eased out of a dinosaur at this speed instead of being teleported. */
+const BODY_EASE_OUT_SPEED = 3;
+const PLAYER_SQUEEZE_SECONDS = 0.6;
+/** Bodies wider than this do not fit through an open doorway. */
+const DOORWAY_BODY_RADIUS = 0.7;
+const FOUNDATION_STEP_HEIGHT = 0.55;
+const PROWL_AFTER_SECONDS = 0.6;
+const GIVE_UP_AFTER_SECONDS = 5;
+const CALM_AFTER_GIVE_UP_SECONDS = 10;
+const TAME_RESPAWN_SECONDS = 120;
+const MAX_SAFE_DISMOUNT_HEIGHT = 3;
+const SADDLE_FIT_RANGE = 8;
+const TORCH_MAX_TEMPERATURE_C = 22;
+const COMBAT_ENTER_RANGE = 26;
+const COMBAT_EXIT_RANGE = 34;
+const COMBAT_TAIL_SECONDS = 4.5;
+const VOCAL_IDLE_RANGE = 45;
+const VOCAL_COMBAT_RANGE = 60;
+const DINO_FOOTSTEP_RANGE = 30;
+/** Distance between footfalls of the species big enough to be heard. */
+const DINO_FOOTSTEP_STRIDE: Readonly<Partial<Record<DinoSpeciesId, number>>> = {
+  trex: 3.6,
+  trike: 2.9,
+  stego: 2.9,
+  anky: 2.7,
+  carno: 2.8,
+};
+const DEMOLISH_LABEL = "Demolish (50% Refund)";
+
+/** Artifact cave layout shared by collision and the third-person camera. */
+export const ARTIFACT_CAVE_GEOM = (() => {
   const ex = ARTIFACT_CAVE_SPEC.entranceX;
   const ez = ARTIFACT_CAVE_SPEC.entranceZ;
   const dx = ARTIFACT_CAVE_SPEC.pedestalX - ex;
@@ -428,6 +547,114 @@ const EMPTY_PROJECTILES: readonly ProjectileSnapshot[] = [];
 const EMPTY_DROPPED_SPEARS: readonly DroppedSpearSnapshot[] = [];
 const EMPTY_HARVEST_FEED: readonly HarvestFeedItem[] = [];
 const EMPTY_BLUEPRINTS: readonly BlueprintId[] = [];
+const EMPTY_HINTS: readonly PromptHint[] = [];
+const IDLE_INPUT: SimInputFrame = Object.freeze(createIdleSimInput());
+
+/** Stack size with missing, NaN, infinite, and negative counts treated as empty. */
+function countOf(
+  inventory: Readonly<Partial<Record<ResourceId, number>>>,
+  resource: ResourceId,
+): number {
+  const qty = inventory[resource];
+  return qty !== undefined && Number.isFinite(qty) && qty > 0 ? qty : 0;
+}
+
+function getSnoutReach(dino: MutableDino): number {
+  return DINO_SNOUT_REACH[dino.species] * (dino.isBoss ? BOSS_MODEL_SCALE : 1);
+}
+
+/** Centre distance at which a wild dinosaur stops in front of the player so its head stays clear. */
+function getBiteStandoff(dino: MutableDino): number {
+  return Math.max(
+    DINO_SPECIES_SPECS[dino.species].radius + PLAYER_COLLIDER_RADIUS,
+    getSnoutReach(dino) + SNOUT_CAMERA_GAP,
+  );
+}
+
+/** Centre distance at which a melee attack connects; never shorter than the model's own head. */
+function getMeleeReach(dino: MutableDino): number {
+  return Math.max(
+    DINO_SPECIES_SPECS[dino.species].attackRange,
+    getSnoutReach(dino) + SNOUT_CAMERA_GAP + 0.35,
+  );
+}
+
+function getMeleeWindupSeconds(dino: MutableDino): number {
+  if (dino.isBoss) {
+    return BOSS_WINDUP_SECONDS;
+  }
+  const size = clamp((DINO_SPECIES_SPECS[dino.species].radius - 0.65) / 1.6, 0, 1, 0);
+  return MELEE_WINDUP_MIN_SECONDS + (MELEE_WINDUP_MAX_SECONDS - MELEE_WINDUP_MIN_SECONDS) * size;
+}
+
+/** Radius a dinosaur keeps from trees and boulders: slimmer than its body, so it can weave through. */
+function getObstacleRadius(bodyRadius: number): number {
+  return Math.min(1.4, bodyRadius * 0.72);
+}
+
+function getMaxLandReachHeight(dino: MutableDino): number {
+  return Math.max(1.2, DINO_SPECIES_SPECS[dino.species].height * 0.6);
+}
+
+function isStructureKindWall(kind: StructureKind): boolean {
+  return (
+    kind === "wall" || kind === "doorframe" || kind === "thatch-hut" || kind === "wood-shelter"
+  );
+}
+
+/** Sits on the ground and gets lifted onto a foundation, unlike the snapping modular pieces. */
+function isFreestandingStructureKind(kind: StructureKind): boolean {
+  return !isModularStructureKind(kind);
+}
+
+/** Moves one kind of food's age along with it, so passing it between bags cannot refresh it. */
+function carryFoodFreshness(
+  from: SpoilageState,
+  fromDuration: number,
+  to: SpoilageState,
+  toDuration: number,
+  key: keyof SpoilageState,
+): void {
+  const fromFraction = from[key] > 0 ? from[key] / fromDuration : 1;
+  const toFraction = to[key] > 0 ? to[key] / toDuration : 1;
+  const fraction = Math.min(1, fromFraction, toFraction);
+  if (fraction < 1) {
+    to[key] = Math.max(0.01, fraction * toDuration);
+  }
+}
+
+function buildPromptHints(
+  kind: ContextPromptSnapshot["kind"],
+  primaryLabel: string,
+  secondaryLabel: string | null,
+): readonly PromptHint[] {
+  if (kind === "none") {
+    return EMPTY_HINTS;
+  }
+  const hints: PromptHint[] = [
+    {
+      action:
+        kind === "mount-dino"
+          ? "mount-or-sedative"
+          : kind === "demolish-structure"
+            ? "demolish-hold"
+            : "interact",
+      label: primaryLabel,
+    },
+  ];
+  if (secondaryLabel !== null) {
+    hints.push({
+      action:
+        kind === "mount-dino"
+          ? "interact"
+          : secondaryLabel === DEMOLISH_LABEL
+            ? "demolish-hold"
+            : "mount-or-sedative",
+      label: secondaryLabel,
+    });
+  }
+  return hints;
+}
 
 function isDinoSnapshotCurrent(d: MutableDino, s: DinoSnapshot): boolean {
   return (
@@ -722,6 +949,9 @@ export class PrimalSimulation {
   private cachedFieldJournalSnapshots: readonly FieldJournalSnapshot[] | null = null;
   private cachedDinoSnapshots: readonly DinoSnapshot[] | null = null;
   private readonly scratchCollisionPos = { x: 0, z: 0 };
+  private readonly scratchSweepPos = { x: 0, z: 0 };
+  private readonly scratchBlocker: StructureBlocker[] = [];
+  private readonly scratchBodies: MutableDino[] = [];
   private readonly scratchSepPos = { x: 0, z: 0 };
   private readonly scratchFormationSlot = { slotIndex: 0, slotCount: 0 };
   private worldRevision = 1;
@@ -758,6 +988,10 @@ export class PrimalSimulation {
   private sprinting = false;
   private footstepAccum = 0;
   private shiverCooldown = 0;
+  private playerSqueezeTimer = 0;
+  /** Where wild dinosaurs aim: the player on foot, or the ridden mount. Refreshed once per step. */
+  private playerBodyY = 0;
+  private playerBodyAltitude = 0;
 
   private hp = PLAYER_BASE_MAX_HP;
   private stamina = PLAYER_BASE_MAX_STAMINA;
@@ -841,6 +1075,19 @@ export class PrimalSimulation {
   private activeContainerId: string | null = null;
   private bossGuardianId: string | null = null;
   private bossDefeated = false;
+  private bossImmuneToastTimer = 0;
+  private rexArtifactGranted = false;
+
+  private inCombat = false;
+  private combatTailTimer = 0;
+  private globalIdleVocalTimer = 3;
+  private globalAttackVocalTimer = 0;
+  /** Separate from `prngState`, so ambience never changes gameplay rolls. */
+  private vocalPrngState = 0x2f6e2b1;
+
+  private demolishHoldTargetId: string | null = null;
+  private demolishHoldTimer = 0;
+  private demolishNeedsRelease = false;
 
   private deathBeacon: {
     x: number;
@@ -865,6 +1112,7 @@ export class PrimalSimulation {
     primaryLabel: "",
     secondaryLabel: null,
     targetId: null,
+    hints: EMPTY_HINTS,
   };
   private whistleMode: WhistleOrder = "follow";
   private whistleWheelSelection: WhistleWheelOption = "follow";
@@ -956,6 +1204,17 @@ export class PrimalSimulation {
     return PLAYER_BASE_MAX_WEIGHT + this.statLevels.weight * 35 + this.getStorageBoxWeightBonus();
   }
 
+  private countResource(resource: ResourceId): number {
+    return countOf(this.resources, resource);
+  }
+
+  /** Every gain and loss goes through here, so one bad count can never spread as NaN. */
+  private addResource(resource: ResourceId, delta: number): void {
+    const next = this.countResource(resource) + delta;
+    this.resources[resource] = Number.isFinite(next) ? Math.max(0, next) : 0;
+    this.invalidateResources();
+  }
+
   private computePlayerWeight(): number {
     return computeInventoryWeight(this.resources, 1);
   }
@@ -978,6 +1237,103 @@ export class PrimalSimulation {
 
   private getSwimSpeed(): number {
     return SWIM_SPEED * (1 + this.statLevels.oxygen * 0.08);
+  }
+
+  /** Single source for level-derived maximums, so the taming bonus survives level-ups and reloads. */
+  private applyDinoStats(dino: MutableDino): void {
+    const stats = computeDinoMaxStats(dino.species, dino.level, dino.statLevels);
+    // Every level earned after taming grants one stat point, spent or not; the rest came from taming
+    let earnedLevels = dino.statPoints;
+    for (const stat of ALL_DINO_STATS) {
+      earnedLevels += dino.statLevels[stat];
+    }
+    const bonusLevels = dino.tamed ? Math.max(0, dino.level - dino.wildLevel - earnedLevels) : 0;
+    dino.maxHp = stats.maxHp;
+    dino.maxStamina = Math.round(stats.maxStamina * (1 + bonusLevels * 0.02));
+    dino.maxWeight = stats.maxWeight;
+  }
+
+  private revertDinoToWild(dino: MutableDino): void {
+    dino.tamed = false;
+    dino.level = dino.wildLevel;
+    dino.xp = 0;
+    dino.statPoints = 0;
+    dino.statLevels = createEmptyDinoStatLevels();
+    this.applyDinoStats(dino);
+    dino.hp = Math.min(dino.hp, dino.maxHp);
+    dino.stamina = Math.min(dino.stamina, dino.maxStamina);
+    dino.saddled = false;
+    dino.saddleArmor = 0;
+    dino.tameProgress = 0;
+    dino.tameEffectiveness = 100;
+    dino.hungerProgress = 1;
+    dino.whistleOrder = "follow";
+    dino.preAttackOrder = "follow";
+    dino.stance = "neutral";
+    dino.flying = false;
+    dino.chargeTimer = 0;
+    dino.speed = 0;
+    this.resetDinoCombatState(dino);
+    dino.metaVersion += 1;
+  }
+
+  private resetDinoCombatState(dino: MutableDino): void {
+    dino.windupTimer = 0;
+    dino.strikeTargetId = null;
+    dino.provokedTimer = 0;
+    dino.attackTimer = 0;
+    dino.foeId = null;
+    dino.playerFocusTimer = 0;
+    dino.blockedTimer = 0;
+    dino.calmTimer = 0;
+    dino.detourTimer = 0;
+    dino.introTimer = 0;
+  }
+
+  private findDinoById(id: string | null): MutableDino | undefined {
+    if (id === null) {
+      return undefined;
+    }
+    for (const dino of this.dinos) {
+      if (dino.id === id) {
+        return dino;
+      }
+    }
+    return undefined;
+  }
+
+  private countLivingTames(): number {
+    let count = 0;
+    for (const dino of this.dinos) {
+      if (dino.tamed && dino.aiState !== "dead") {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  private canKeepAnotherTame(): boolean {
+    if (this.countLivingTames() < MAX_TAMED_DINOS) {
+      return true;
+    }
+    this.showToast(
+      `Tribe full (${String(MAX_TAMED_DINOS)} dinosaurs). Release one before taming another.`,
+      "warn",
+      3.0,
+    );
+    return false;
+  }
+
+  private canPlaceAnotherStructure(): boolean {
+    if (this.structures.length < MAX_STRUCTURES) {
+      return true;
+    }
+    this.showToast(
+      `Base limit reached (${String(MAX_STRUCTURES)} structures). Demolish something first.`,
+      "warn",
+      3.0,
+    );
+    return false;
   }
 
   private getDinoAttackDamage(dino: MutableDino): number {
@@ -1089,6 +1445,60 @@ export class PrimalSimulation {
     return this.prngState / 4294967296;
   }
 
+  private originOf(dino: MutableDino): {
+    readonly dinoId: string;
+    readonly worldX: number;
+    readonly worldY: number;
+    readonly worldZ: number;
+  } {
+    return {
+      dinoId: dino.id,
+      worldX: dino.x,
+      worldY: dino.y + DINO_SPECIES_SPECS[dino.species].height * 0.7,
+      worldZ: dino.z,
+    };
+  }
+
+  private nextVocalRandom(): number {
+    this.vocalPrngState = (this.vocalPrngState * 1664525 + 1013904223) >>> 0;
+    return this.vocalPrngState / 4294967296;
+  }
+
+  private emitDinoVocal(dino: MutableDino, cue: DinoVocalCue): void {
+    this.emit({ type: "dino-vocal", species: dino.species, cue, ...this.originOf(dino) });
+  }
+
+  /** Always heard when a predator notices the player; the two big ones roar instead of calling. */
+  private announceAggro(dino: MutableDino): void {
+    if (dino.species === "trex" || dino.species === "carno") {
+      dino.roarPulse = 1;
+      this.emit({
+        type: "dino-roar",
+        species: dino.species,
+        intense: true,
+        ...this.originOf(dino),
+      });
+    } else {
+      this.emitDinoVocal(dino, "aggro");
+    }
+    dino.vocalCooldown = Math.max(dino.vocalCooldown, 14);
+    dino.attackVocalCooldown = Math.max(dino.attackVocalCooldown, 1.5);
+  }
+
+  private announceAttack(dino: MutableDino): void {
+    if (
+      dino.attackVocalCooldown > 0 ||
+      this.globalAttackVocalTimer > 0 ||
+      Math.hypot(dino.x - this.playerX, dino.z - this.playerZ) > VOCAL_COMBAT_RANGE
+    ) {
+      return;
+    }
+    dino.attackVocalCooldown = 4;
+    dino.vocalCooldown = Math.max(dino.vocalCooldown, 10);
+    this.globalAttackVocalTimer = 1.2;
+    this.emitDinoVocal(dino, "attack");
+  }
+
   private emit(event: SimEvent): void {
     this.pendingEvents.push(event);
   }
@@ -1141,6 +1551,9 @@ export class PrimalSimulation {
     this.sprinting = false;
     this.footstepAccum = 0;
     this.shiverCooldown = 0;
+    this.playerSqueezeTimer = 0;
+    this.playerBodyY = this.playerY;
+    this.playerBodyAltitude = 0;
 
     this.statPoints = 0;
     this.statLevels = createEmptyStatLevels();
@@ -1213,6 +1626,16 @@ export class PrimalSimulation {
     this.activeContainerId = null;
     this.bossGuardianId = null;
     this.bossDefeated = false;
+    this.bossImmuneToastTimer = 0;
+    this.rexArtifactGranted = false;
+    this.inCombat = false;
+    this.combatTailTimer = 0;
+    this.globalIdleVocalTimer = 3;
+    this.globalAttackVocalTimer = 0;
+    this.vocalPrngState = 0x2f6e2b1;
+    this.demolishHoldTargetId = null;
+    this.demolishHoldTimer = 0;
+    this.demolishNeedsRelease = false;
     this.deathBeacon = {
       x: 0,
       y: 0,
@@ -1246,6 +1669,7 @@ export class PrimalSimulation {
       depleted: false,
       respawnTimer: 0,
       hitShake: 0,
+      colliderRadius: getResourceColliderRadius(spec.kind, spec.x, spec.z, spec.scale),
     }));
 
     this.dinos = generateInitialDinos().map((spec) => this.createDinoFromSpawn(spec));
@@ -1272,6 +1696,19 @@ export class PrimalSimulation {
         yaw: 2.3,
       }),
     );
+    // Nobody starts inside a boulder or tree: the first step would pop them out of it
+    for (const dino of this.dinos) {
+      const spec = DINO_SPECIES_SPECS[dino.species];
+      if (spec.flying || spec.aquatic) {
+        continue;
+      }
+      this.resolveObstacleCollisionsInPlace(dino, getObstacleRadius(spec.radius), spec.radius);
+      dino.y = sampleTerrainHeight(dino.x, dino.z);
+      dino.homeX = dino.x;
+      dino.homeZ = dino.z;
+      dino.wanderTargetX = dino.x;
+      dino.wanderTargetZ = dino.z;
+    }
 
     this.invalidateAllSnapshotCaches();
     this.pendingEvents.length = 0;
@@ -1304,6 +1741,7 @@ export class PrimalSimulation {
       species: spec.species,
       name: spec.name,
       level: spec.level,
+      wildLevel: spec.level,
       colorVariant: spec.colorVariant % 4,
       x: spec.x,
       y: spawnY,
@@ -1354,6 +1792,21 @@ export class PrimalSimulation {
       bleedTimer: 0,
       bleedTickTimer: 0,
       slowTimer: 0,
+      windupTimer: 0,
+      strikeTargetId: null,
+      provokedTimer: 0,
+      foeId: null,
+      playerFocusTimer: 0,
+      blockedTimer: 0,
+      calmTimer: 0,
+      detourSign: (extractTrailingNumericId(spec.id) & 1) === 0 ? 1 : -1,
+      detourTimer: 0,
+      introTimer: 0,
+      swimTargetY: WATER_Y - 1.5,
+      vocalCooldown: 3 + this.nextVocalRandom() * 22,
+      attackVocalCooldown: 0,
+      hurtVocalCooldown: 0,
+      strideAccum: 0,
       inventory: {},
       spoilage: createSpoilageState(),
       metaVersion: 1,
@@ -1402,15 +1855,6 @@ export class PrimalSimulation {
       }
     }
 
-    this.playerX = saved.player.x;
-    this.playerZ = saved.player.z;
-    const groundY = sampleTerrainHeight(this.playerX, this.playerZ);
-    const minY = groundY <= WATER_Y - 0.85 ? groundY + 0.35 : Math.max(groundY, WATER_Y - 0.65);
-    this.playerY = Math.max(saved.player.y, minY);
-    this.airbornePeakY = this.playerY;
-    this.wasAirborne = false;
-    this.inWater = isWaterAt(this.playerX, this.playerZ);
-    this.underwater = groundY <= WATER_Y - 0.85 && this.playerY <= WATER_Y - 1.2;
     this.playerYaw = saved.player.yaw;
     this.playerPitch = saved.player.pitch;
     this.hp = clamp(saved.player.hp, 1, this.getPlayerMaxHp());
@@ -1463,16 +1907,26 @@ export class PrimalSimulation {
 
     this.resources = createEmptyResources();
     for (const key of ALL_RESOURCE_IDS) {
-      this.resources[key] = saved.resources[key];
+      this.resources[key] = countOf(saved.resources, key);
     }
-    if (saved.player.cookedMeatSpoilTimer !== undefined && this.resources.cookedMeat > 0) {
-      this.playerSpoilage.cookedMeatTimer = clamp(
-        saved.player.cookedMeatSpoilTimer,
-        0,
-        PLAYER_COOKED_MEAT_SPOIL_SECONDS,
-        0,
-      );
-    }
+    this.playerSpoilage.rawMeatTimer = clamp(
+      saved.player.rawMeatSpoilTimer ?? 0,
+      0,
+      PLAYER_RAW_MEAT_SPOIL_SECONDS,
+      0,
+    );
+    this.playerSpoilage.cookedMeatTimer = clamp(
+      saved.player.cookedMeatSpoilTimer ?? 0,
+      0,
+      PLAYER_COOKED_MEAT_SPOIL_SECONDS,
+      0,
+    );
+    this.playerSpoilage.berryTimer = clamp(
+      saved.player.berrySpoilTimer ?? 0,
+      0,
+      PLAYER_BERRY_SPOIL_SECONDS,
+      0,
+    );
     for (const blueprint of saved.unlockedBlueprints) {
       this.unlockedBlueprints.add(blueprint);
     }
@@ -1511,11 +1965,32 @@ export class PrimalSimulation {
         spoilage: createSpoilageState(),
       };
     });
+    this.liftStructuresOntoFoundations();
+    this.restorePlayerPosition(saved.player.x, saved.player.y, saved.player.z);
+    this.artifactCaveRespawn = clamp(
+      saved.artifactCaveRespawn ?? 0,
+      0,
+      ARTIFACT_CAVE_RESPAWN_SECONDS,
+    );
+    this.artifactCaveReady = this.artifactCaveRespawn <= 0;
+    // Saves from before this flag existed: a tamed T-Rex has already paid out its artifact.
+    this.rexArtifactGranted =
+      saved.rexArtifactGranted ?? saved.tamedDinos.some((d) => d.species === "trex");
+    if (saved.depletedNodes) {
+      for (const savedNode of saved.depletedNodes) {
+        const node = this.nodes.find((n) => n.id === savedNode.id);
+        if (node && savedNode.respawnRemaining > 0) {
+          node.depleted = true;
+          node.hp = 0;
+          node.respawnTimer = Math.min(NODE_RESPAWN_SECONDS, savedNode.respawnRemaining);
+        }
+      }
+    }
     this.lootedBeaconIds = new Set(saved.lootedBeaconIds);
     if (saved.deathBeacon) {
       const restoredDropped = createEmptyResources();
       for (const key of ALL_RESOURCE_IDS) {
-        restoredDropped[key] = saved.deathBeacon.dropped[key];
+        restoredDropped[key] = countOf(saved.deathBeacon.dropped, key);
       }
       this.deathBeacon = {
         x: saved.deathBeacon.x,
@@ -1539,7 +2014,8 @@ export class PrimalSimulation {
           id: savedDino.id,
           species: savedDino.species,
           name: savedDino.name,
-          level: savedDino.level,
+          // Saves from before `wildLevel` existed assume a perfect tame (+50% levels)
+          level: savedDino.wildLevel ?? Math.max(1, Math.floor(savedDino.level / 1.5)),
           colorVariant: savedDino.colorVariant,
           x: savedDino.x,
           z: savedDino.z,
@@ -1558,7 +2034,7 @@ export class PrimalSimulation {
       maxExistingId = Math.max(maxExistingId, extractTrailingNumericId(dino.id));
     }
     this.nextEntityId = Math.max(1, maxExistingId + 1);
-    this.resolveTamedDinoSeparation(8);
+    this.resolveDinoSeparation(8);
     this.invalidateAllSnapshotCaches();
 
     this.refreshEnvironmentAndPrompts();
@@ -1566,29 +2042,102 @@ export class PrimalSimulation {
     return true;
   }
 
+  private restorePlayerPosition(savedX: number, savedY: number, savedZ: number): void {
+    const pos = this.resolveObstacleCollisions(savedX, savedZ, PLAYER_COLLIDER_RADIUS);
+    this.playerX = pos.x;
+    this.playerZ = pos.z;
+    this.playerY = this.getRestingPlayerY(pos.x, savedY, pos.z);
+    this.playerVy = 0;
+    this.onGround = true;
+    this.wasAirborne = false;
+    this.airbornePeakY = this.playerY;
+    this.inWater = isWaterAt(this.playerX, this.playerZ);
+    this.underwater =
+      sampleTerrainHeight(this.playerX, this.playerZ) <= WATER_Y - 0.85 &&
+      this.playerY <= WATER_Y - 1.2;
+  }
+
+  /**
+   * Height a player can safely rest at: the floor on land, or somewhere between seabed and surface in
+   * deep water. Used when saving and when loading, so a save made on a mount, mid-jump, or in flight
+   * never drops the player from the sky.
+   */
+  private getRestingPlayerY(x: number, y: number, z: number): number {
+    const terrainY = sampleTerrainHeight(x, z);
+    if (terrainY <= WATER_Y - 0.85) {
+      return clamp(y, terrainY + 0.35, WATER_Y - 0.65, WATER_Y - 0.65);
+    }
+    return this.getPlayerFloorY(x, z, y);
+  }
+
+  /** Terrain, wading depth, or the top of a foundation low enough to step onto from `fromY`. */
+  private getPlayerFloorY(x: number, z: number, fromY: number): number {
+    const baseY = Math.max(sampleTerrainHeight(x, z), WATER_Y - 0.65);
+    if (this.structures.length === 0) {
+      return baseY;
+    }
+    const slabY = sampleStructureFloorHeight(x, z, fromY + FOUNDATION_STEP_HEIGHT, this.structures);
+    return slabY !== null && slabY > baseY ? slabY : baseY;
+  }
+
+  /** Ground a land dinosaur stands on, foundations included. */
+  private getDinoFloorY(dino: MutableDino, x: number, z: number): number {
+    const baseY = Math.max(
+      sampleTerrainHeight(x, z),
+      WATER_Y - DINO_SPECIES_SPECS[dino.species].height * 0.4,
+    );
+    if (this.structures.length === 0) {
+      return baseY;
+    }
+    const slabY = sampleStructureFloorHeight(
+      x,
+      z,
+      Math.max(dino.y, baseY) + FOUNDATION_STEP_HEIGHT,
+      this.structures,
+    );
+    return slabY !== null && slabY > baseY ? slabY : baseY;
+  }
+
+  /** Older saves put stations at terrain height, buried inside the foundation under them. */
+  private liftStructuresOntoFoundations(): void {
+    for (const st of this.structures) {
+      if (!isFreestandingStructureKind(st.kind)) {
+        continue;
+      }
+      const slabY = sampleStructureFloorHeight(
+        st.x,
+        st.z,
+        st.y + FOUNDATION_SLAB_HEIGHT + 0.1,
+        this.structures,
+      );
+      if (slabY !== null && slabY > st.y) {
+        st.y = slabY;
+      }
+    }
+  }
+
   private applySavedDino(dino: MutableDino, saved: SavedTamedDinoRecord): void {
     const spec = DINO_SPECIES_SPECS[dino.species];
+    dino.wildLevel = Math.max(1, Math.min(saved.level, saved.wildLevel ?? dino.wildLevel));
     dino.level = saved.level;
+    dino.tamed = true;
     dino.statLevels = createEmptyDinoStatLevels();
     if (saved.statLevels) {
       for (const key of ALL_DINO_STATS) {
         dino.statLevels[key] = saved.statLevels[key];
       }
     }
-    const computed = computeDinoMaxStats(dino.species, dino.level, dino.statLevels);
-    dino.maxHp = computed.maxHp;
-    dino.maxStamina = computed.maxStamina;
-    dino.maxWeight = computed.maxWeight;
+    dino.statPoints = saved.statPoints ?? 0;
+    this.applyDinoStats(dino);
     dino.x = saved.x;
     dino.z = saved.z;
     const groundY = sampleTerrainHeight(saved.x, saved.z);
     dino.y = spec.aquatic
       ? Math.max(groundY + 0.45, Math.min(WATER_Y - 0.9, groundY + 0.5))
-      : Math.max(groundY, WATER_Y - spec.height * 0.4);
+      : this.getDinoFloorY(dino, saved.x, saved.z);
     dino.yaw = saved.yaw;
     dino.hp = clamp(saved.hp, 1, dino.maxHp);
     dino.stamina = clamp(saved.stamina, 0, dino.maxStamina);
-    dino.tamed = true;
     dino.tameProgress = 100;
     dino.saddled = saved.saddled || this.hasSaddleFor(dino.species);
     dino.saddleArmor = saved.saddleArmor ?? (dino.saddled ? 25 : 0);
@@ -1596,7 +2145,6 @@ export class PrimalSimulation {
     dino.preAttackOrder = saved.whistleOrder === "stay" ? "stay" : "follow";
     dino.stance = saved.stance ?? "neutral";
     dino.xp = saved.xp ?? 0;
-    dino.statPoints = saved.statPoints ?? 0;
     dino.plateMode = saved.plateMode ?? "hardened";
     dino.inventory = saved.inventory ? { ...saved.inventory } : {};
     dino.aiState = saved.whistleOrder === "stay" ? "stay" : "follow";
@@ -1623,13 +2171,22 @@ export class PrimalSimulation {
     const rawX = bed ? bed.x + Math.sin(bed.yaw) * offset : PLAYER_SPAWN.x;
     const rawZ = bed ? bed.z + Math.cos(bed.yaw) * offset : PLAYER_SPAWN.z;
     const pushed = this.resolveObstacleCollisions(rawX, rawZ, PLAYER_COLLIDER_RADIUS);
-    const y = Math.max(sampleTerrainHeight(pushed.x, pushed.z), WATER_Y - 0.65);
+    const y = this.getPlayerFloorY(pushed.x, pushed.z, bed?.y ?? 0);
     return { x: pushed.x, y, z: pushed.z };
   }
 
   saveToStorage(): boolean {
     if (this.mode === "title") {
       return false;
+    }
+    const depletedNodes: { readonly id: string; readonly respawnRemaining: number }[] = [];
+    for (const node of this.nodes) {
+      if (node.depleted) {
+        depletedNodes.push({
+          id: node.id,
+          respawnRemaining: Math.max(0.1, Math.round(node.respawnTimer * 10) / 10),
+        });
+      }
     }
     const structures: SavedStructureRecord[] = this.structures.map((s) => ({
       id: s.id,
@@ -1652,6 +2209,7 @@ export class PrimalSimulation {
         species: d.species,
         name: d.name,
         level: d.level,
+        wildLevel: d.wildLevel,
         colorVariant: d.colorVariant,
         x: d.x,
         z: d.z,
@@ -1670,14 +2228,17 @@ export class PrimalSimulation {
       }));
 
     // Refund any unplaced ghost structure materials into the saved resource snapshot
-    const savedResources: Record<ResourceId, number> = { ...this.resources };
+    const savedResources = createEmptyResources();
+    for (const key of ALL_RESOURCE_IDS) {
+      savedResources[key] = this.countResource(key);
+    }
     if (this.placementKind !== null) {
       const pendingCosts =
         this.placementChargedCosts ??
         computeModularBuildCosts(this.placementKind, this.placementPaidTier);
       for (const [key, qty] of Object.entries(pendingCosts) as [ResourceId, number | undefined][]) {
         if (qty !== undefined) {
-          savedResources[key] += qty;
+          savedResources[key] = countOf(savedResources, key) + qty;
         }
       }
     }
@@ -1685,7 +2246,11 @@ export class PrimalSimulation {
     const isDeadSave = this.mode === "dead";
     const safePoint = isDeadSave
       ? this.computeSafeRespawnPoint()
-      : { x: this.playerX, y: this.playerY, z: this.playerZ };
+      : {
+          x: this.playerX,
+          y: this.getRestingPlayerY(this.playerX, this.playerY, this.playerZ),
+          z: this.playerZ,
+        };
 
     const savedDurability: Partial<Record<ToolTierId, number>> = {};
     for (const tool of DURABLE_TOOLS) {
@@ -1736,7 +2301,9 @@ export class PrimalSimulation {
         tranqArrowCount: this.tranqArrowCount,
         bolaCount: this.bolaCount,
         toolDurability: savedDurability,
+        rawMeatSpoilTimer: Math.round(this.playerSpoilage.rawMeatTimer * 10) / 10,
         cookedMeatSpoilTimer: Math.round(this.playerSpoilage.cookedMeatTimer * 10) / 10,
+        berrySpoilTimer: Math.round(this.playerSpoilage.berryTimer * 10) / 10,
       },
       resources: savedResources,
       unlockedBlueprints: [...this.unlockedBlueprints],
@@ -1758,6 +2325,11 @@ export class PrimalSimulation {
       whistleMode: this.whistleMode === "stay" ? "stay" : "follow",
       sandboxContinued: this.sandboxContinued,
       bossDefeated: this.bossDefeated,
+      artifactCaveRespawn: this.artifactCaveReady
+        ? 0
+        : Math.max(1, Math.round(this.artifactCaveRespawn)),
+      rexArtifactGranted: this.rexArtifactGranted,
+      ...(depletedNodes.length > 0 ? { depletedNodes } : {}),
       weather: this.weather,
       stats: { ...this.stats },
     };
@@ -1894,6 +2466,7 @@ export class PrimalSimulation {
       if (moved === 0) {
         return false;
       }
+      this.carryFreshness(structure.spoilage, resource, moved > 0);
       this.invalidateResources();
       this.invalidateStructures();
       return true;
@@ -1913,11 +2486,42 @@ export class PrimalSimulation {
       if (moved === 0) {
         return false;
       }
+      this.carryFreshness(dino.spoilage, resource, moved > 0);
       dino.metaVersion += 1;
       this.invalidateResources();
       return true;
     }
     return false;
+  }
+
+  private carryFreshness(
+    container: SpoilageState,
+    resource: ResourceId,
+    intoContainer: boolean,
+  ): void {
+    let key: keyof SpoilageState;
+    let playerSeconds: number;
+    let containerSeconds: number;
+    if (resource === "rawMeat") {
+      key = "rawMeatTimer";
+      playerSeconds = PLAYER_RAW_MEAT_SPOIL_SECONDS;
+      containerSeconds = CONTAINER_RAW_MEAT_SPOIL_SECONDS;
+    } else if (resource === "cookedMeat") {
+      key = "cookedMeatTimer";
+      playerSeconds = PLAYER_COOKED_MEAT_SPOIL_SECONDS;
+      containerSeconds = CONTAINER_COOKED_MEAT_SPOIL_SECONDS;
+    } else if (resource === "sweetberry" || resource === "drowsyberry") {
+      key = "berryTimer";
+      playerSeconds = PLAYER_BERRY_SPOIL_SECONDS;
+      containerSeconds = CONTAINER_BERRY_SPOIL_SECONDS;
+    } else {
+      return;
+    }
+    if (intoContainer) {
+      carryFoodFreshness(this.playerSpoilage, playerSeconds, container, containerSeconds, key);
+    } else {
+      carryFoodFreshness(container, containerSeconds, this.playerSpoilage, playerSeconds, key);
+    }
   }
 
   toggleContainerPower(containerId: string): boolean {
@@ -1964,10 +2568,7 @@ export class PrimalSimulation {
     const prevMaxStam = dino.maxStamina;
     dino.statPoints -= 1;
     dino.statLevels[stat] += 1;
-    const updated = computeDinoMaxStats(dino.species, dino.level, dino.statLevels);
-    dino.maxHp = updated.maxHp;
-    dino.maxStamina = updated.maxStamina;
-    dino.maxWeight = updated.maxWeight;
+    this.applyDinoStats(dino);
     if (stat === "health") {
       dino.hp = Math.min(dino.maxHp, dino.hp + Math.max(0, dino.maxHp - prevMaxHp));
     } else if (stat === "stamina") {
@@ -2166,11 +2767,11 @@ export class PrimalSimulation {
     if (!Number.isFinite(qty) || qty <= 0) {
       return false;
     }
-    const amount = Math.min(this.resources[resource], Math.trunc(qty));
+    const amount = Math.min(this.countResource(resource), Math.trunc(qty));
     if (amount <= 0) {
       return false;
     }
-    this.resources[resource] -= amount;
+    this.addResource(resource, -amount);
     this.invalidateResources();
     this.showToast(`Dropped ${String(amount)} ${RESOURCE_META[resource].label}.`, "info", 2.0);
     return true;
@@ -2191,7 +2792,7 @@ export class PrimalSimulation {
       if (key === "artifact") {
         continue;
       }
-      const owned = this.resources[key];
+      const owned = this.countResource(key);
       if (owned <= 0) {
         continue;
       }
@@ -2395,10 +2996,7 @@ export class PrimalSimulation {
       dino.xp -= getDinoXpToNextLevel(dino.level);
       dino.level += 1;
       dino.statPoints += 1;
-      const updated = computeDinoMaxStats(dino.species, dino.level, dino.statLevels);
-      dino.maxHp = updated.maxHp;
-      dino.maxStamina = updated.maxStamina;
-      dino.maxWeight = updated.maxWeight;
+      this.applyDinoStats(dino);
       dino.hp = Math.min(dino.maxHp, dino.hp + 20);
       leveled = true;
     }
@@ -2457,7 +3055,7 @@ export class PrimalSimulation {
 
   private canAffordCosts(costs: Readonly<Partial<Record<ResourceId, number>>>): boolean {
     for (const [key, qty] of Object.entries(costs) as [ResourceId, number | undefined][]) {
-      if (qty !== undefined && this.resources[key] < qty) {
+      if (qty !== undefined && this.countResource(key) < qty) {
         return false;
       }
     }
@@ -2469,7 +3067,7 @@ export class PrimalSimulation {
     refundedCosts: Readonly<Partial<Record<ResourceId, number>>>,
   ): boolean {
     for (const [key, qty] of Object.entries(targetCosts) as [ResourceId, number | undefined][]) {
-      if (qty !== undefined && this.resources[key] + (refundedCosts[key] ?? 0) < qty) {
+      if (qty !== undefined && this.countResource(key) + countOf(refundedCosts, key) < qty) {
         return false;
       }
     }
@@ -2480,7 +3078,7 @@ export class PrimalSimulation {
     let changed = false;
     for (const [key, qty] of Object.entries(costs) as [ResourceId, number | undefined][]) {
       if (qty !== undefined && qty > 0) {
-        this.resources[key] = Math.max(0, this.resources[key] - qty);
+        this.resources[key] = Math.max(0, this.countResource(key) - qty);
         changed = true;
       }
     }
@@ -2495,7 +3093,7 @@ export class PrimalSimulation {
       if (qty !== undefined) {
         const refunded = ratio >= 1 ? qty : Math.floor(qty * ratio);
         if (refunded > 0) {
-          this.resources[key] += refunded;
+          this.addResource(key, refunded);
           changed = true;
         }
       }
@@ -2526,6 +3124,64 @@ export class PrimalSimulation {
       }
     }
     return best;
+  }
+
+  private findNearbyLitForge(): MutableStructure | null {
+    let best: MutableStructure | null = null;
+    let bestDist = 6.8;
+    for (const s of this.structures) {
+      if (s.kind !== "refining-forge" || !s.lit) {
+        continue;
+      }
+      if (s.id === this.activeContainerId) {
+        return s;
+      }
+      const dist = Math.hypot(s.x - this.playerX, s.z - this.playerZ);
+      if (dist <= bestDist) {
+        bestDist = dist;
+        best = s;
+      }
+    }
+    return best;
+  }
+
+  /** Burns a station's fuel at once for a quick craft. Changes nothing when there is too little. */
+  private burnStationFuel(st: MutableStructure, seconds: number): boolean {
+    let available = st.fuelSeconds;
+    for (const key of ALL_RESOURCE_IDS) {
+      const spec = getFuelSpec(key);
+      if (spec) {
+        available += countOf(st.inventory, key) * spec.seconds;
+      }
+    }
+    if (available < seconds) {
+      return false;
+    }
+    let remaining = seconds;
+    while (remaining > 0 || st.fuelSeconds <= 0) {
+      const burned = Math.min(remaining, st.fuelSeconds);
+      st.fuelSeconds -= burned;
+      remaining -= burned;
+      if (st.fuelSeconds > 0) {
+        break;
+      }
+      if (st.pendingCharcoalFromFuel) {
+        st.inventory.charcoal = countOf(st.inventory, "charcoal") + 1;
+        st.pendingCharcoalFromFuel = false;
+      }
+      const refill = consumeNextFuelItem(st.inventory);
+      if (!refill) {
+        st.fuelSeconds = 0;
+        st.lit = false;
+        st.processProgress = 0;
+        break;
+      }
+      st.fuelSeconds = refill.seconds;
+      st.maxFuelSeconds = Math.max(st.maxFuelSeconds, refill.seconds);
+      st.pendingCharcoalFromFuel = refill.yieldsCharcoal;
+    }
+    this.invalidateStructures();
+    return true;
   }
 
   private hasNearbyStation(
@@ -2630,6 +3286,9 @@ export class PrimalSimulation {
 
     if (isStructure) {
       const structureKind = recipeId as StructureKind;
+      if (!this.canPlaceAnotherStructure()) {
+        return false;
+      }
       if (this.placementKind !== null) {
         this.cancelPlacement();
       }
@@ -2641,17 +3300,28 @@ export class PrimalSimulation {
       this.activeOverlay = "none";
       this.activeContainerId = null;
       this.refreshEnvironmentAndPrompts();
-      this.showToast(
-        `Placing ${recipe.label} — Attack to place, Q/E to rotate, Cancel to refund.`,
-        "info",
-      );
+      this.showToast(`Placing ${recipe.label}. Cancel for a full refund.`, "info");
       return true;
     }
 
     if (recipeId === "dino-saddle") {
       const targetDino = this.findNearestUnsaddledRideableTame();
       if (!targetDino) {
-        this.showToast("No unsaddled or unarmored rideable tamed dino nearby!", "warn", 2.6);
+        this.showToast("Stand next to a rideable tame that has no saddle.", "warn", 2.6);
+        return false;
+      }
+      const saddleBlueprint: BlueprintId =
+        DINO_SPECIES_SPECS[targetDino.species].saddleType === "parasaur"
+          ? "parasaur-saddle"
+          : "apex-saddle";
+      if (!this.unlockedBlueprints.has(saddleBlueprint)) {
+        const blueprintLabel =
+          BLUEPRINT_SPECS.find((spec) => spec.id === saddleBlueprint)?.label ?? "saddle";
+        this.showToast(
+          `Learn the ${blueprintLabel} blueprint before saddling ${targetDino.name}.`,
+          "warn",
+          2.8,
+        );
         return false;
       }
       this.deductCosts(effectiveCosts);
@@ -2691,7 +3361,7 @@ export class PrimalSimulation {
       campfire.fuelSeconds = Math.max(0, campfire.fuelSeconds - CAMPFIRE_COOK_SECONDS);
       if (campfire.fuelSeconds <= 0) {
         if (campfire.pendingCharcoalFromFuel) {
-          campfire.inventory.charcoal = (campfire.inventory.charcoal ?? 0) + 1;
+          campfire.inventory.charcoal = countOf(campfire.inventory, "charcoal") + 1;
           campfire.pendingCharcoalFromFuel = false;
         }
         const refill = consumeNextFuelItem(campfire.inventory);
@@ -2706,6 +3376,14 @@ export class PrimalSimulation {
         }
       }
       this.invalidateStructures();
+    }
+
+    if (recipeId === "smelt-ingot") {
+      const forge = this.findNearbyLitForge();
+      if (!forge || !this.burnStationFuel(forge, FORGE_SMELT_SECONDS)) {
+        this.showToast("Not enough fuel in the Refining Forge to smelt an Ingot.", "warn", 2.6);
+        return false;
+      }
     }
 
     this.deductCosts(effectiveCosts);
@@ -2780,19 +3458,19 @@ export class PrimalSimulation {
         this.tranqArrowCount += 5;
         break;
       case "sedative":
-        this.resources.sedative += 2;
+        this.addResource("sedative", 2);
         break;
       case "flintpowder":
-        this.resources.flintpowder += 2;
+        this.addResource("flintpowder", 2);
         break;
       case "gunpowder":
-        this.resources.gunpowder += 2;
+        this.addResource("gunpowder", 2);
         break;
       case "smelt-ingot":
-        this.resources.metalIngot += 1;
+        this.addResource("metalIngot", 1);
         break;
       case "cook-meat":
-        this.resources.cookedMeat += 1;
+        this.addResource("cookedMeat", 1);
         break;
       case "hide-armor":
         this.hasHideArmor = true;
@@ -2823,7 +3501,7 @@ export class PrimalSimulation {
 
   private findNearestUnsaddledRideableTame(): MutableDino | null {
     let best: MutableDino | null = null;
-    let bestDist = Infinity;
+    let bestDist = SADDLE_FIT_RANGE;
     for (const dino of this.dinos) {
       if (
         !dino.tamed ||
@@ -2834,7 +3512,7 @@ export class PrimalSimulation {
         continue;
       }
       const dist = Math.hypot(dino.x - this.playerX, dino.z - this.playerZ);
-      if (dist < bestDist) {
+      if (dist <= bestDist) {
         bestDist = dist;
         best = dino;
       }
@@ -2911,9 +3589,9 @@ export class PrimalSimulation {
     // Return any items stored inside the demolished container so nothing is destroyed
     let returnedStored = false;
     for (const key of ALL_RESOURCE_IDS) {
-      const storedQty = removed.inventory[key] ?? 0;
+      const storedQty = countOf(removed.inventory, key);
       if (storedQty > 0) {
-        this.resources[key] += storedQty;
+        this.addResource(key, storedQty);
         returnedStored = true;
       }
     }
@@ -2924,6 +3602,7 @@ export class PrimalSimulation {
     this.invalidateStructures();
     const costs = computeModularBuildCosts(removed.kind, removed.tier);
     this.refundCosts(costs, 0.5);
+    this.emit({ type: "structure-demolish", kind: removed.kind });
     this.showToast(
       `Demolished ${getStructureLabel(removed.kind)} (50% materials refunded).`,
       "info",
@@ -2995,8 +3674,16 @@ export class PrimalSimulation {
       return;
     }
 
-    const y = sampleTerrainHeight(clamped.x, clamped.z);
-    const slope = sampleTerrainSlope(clamped.x, clamped.z);
+    const terrainY = sampleTerrainHeight(clamped.x, clamped.z);
+    const slabY = sampleStructureFloorHeight(
+      clamped.x,
+      clamped.z,
+      Math.max(this.playerY, terrainY) + 1,
+      this.structures,
+    );
+    const onSlab = slabY !== null && slabY >= terrainY;
+    const y = onSlab ? slabY : terrainY;
+    const slope = onSlab ? 0 : sampleTerrainSlope(clamped.x, clamped.z);
 
     let valid = !clamped.hitBoundary && y >= 0.15 && slope <= 0.55;
     if (valid && Math.hypot(clamped.x - OBELISK_POS.x, clamped.z - OBELISK_POS.z) < 9.5) {
@@ -3066,6 +3753,9 @@ export class PrimalSimulation {
       this.showToast("Need flatter dry ground or valid snap point.", "warn", 2.2);
       return false;
     }
+    if (!this.canPlaceAnotherStructure()) {
+      return false;
+    }
     const kind = this.placementKind;
     let builtTier: StructureTier | undefined;
     if (isModularStructureKind(kind)) {
@@ -3115,7 +3805,10 @@ export class PrimalSimulation {
     const nextModularCosts = isModularStructureKind(kind)
       ? computeModularBuildCosts(kind, created.tier)
       : null;
-    const keepPlacingModular = nextModularCosts !== null && this.canAffordCosts(nextModularCosts);
+    const keepPlacingModular =
+      nextModularCosts !== null &&
+      this.structures.length < MAX_STRUCTURES &&
+      this.canAffordCosts(nextModularCosts);
     if (nextModularCosts !== null && keepPlacingModular) {
       this.deductCosts(nextModularCosts);
       this.placementKind = kind;
@@ -3156,14 +3849,14 @@ export class PrimalSimulation {
       smithy: "Smithy placed! Craft Metal tools, Pike, Crossbow & Flak Armor.",
       foundation: `${created.tier.toUpperCase()} Foundation snapped!`,
       wall: `${created.tier.toUpperCase()} Wall snapped!`,
-      doorframe: `${created.tier.toUpperCase()} Doorframe placed! Press Interact to open/close.`,
+      doorframe: `${created.tier.toUpperCase()} Doorframe placed! Interact with it to open or close.`,
       roof: `${created.tier.toUpperCase()} Roof snapped!`,
     };
     this.awardXp(xpMap[kind]);
     this.emit({ type: "place-structure", kind });
     this.showToast(
       keepPlacingModular
-        ? `${created.tier.toUpperCase()} ${getStructureLabel(kind)} placed! Attack to place another, B/Esc to stop.`
+        ? `${created.tier.toUpperCase()} ${getStructureLabel(kind)} placed! Place another, or cancel to stop.`
         : toastMap[kind],
       "gain",
     );
@@ -3213,6 +3906,60 @@ export class PrimalSimulation {
     return true;
   }
 
+  /** Dry, gentle, uncluttered ground around the obelisk, well away from the player. */
+  private findBossSpawnPoint(): { readonly x: number; readonly z: number } {
+    const bodyRadius = DINO_SPECIES_SPECS.trex.radius * BOSS_MODEL_SCALE;
+    let bestX = 0;
+    let bestZ = 0;
+    let bestScore = -Infinity;
+    for (let ring = 14; ring <= 26; ring += 3) {
+      for (let i = 0; i < 24; i += 1) {
+        const angle = (i / 24) * Math.PI * 2;
+        const x = OBELISK_POS.x + Math.sin(angle) * ring;
+        const z = OBELISK_POS.z + Math.cos(angle) * ring;
+        const playerDist = Math.hypot(x - this.playerX, z - this.playerZ);
+        if (
+          playerDist < BOSS_MIN_SPAWN_DISTANCE ||
+          sampleTerrainHeight(x, z) < WATER_Y + 0.6 ||
+          sampleTerrainSlope(x, z) > 0.5
+        ) {
+          continue;
+        }
+        const crowdedByNode = this.nodes.some(
+          (node) =>
+            !node.depleted &&
+            node.colliderRadius > 0 &&
+            Math.hypot(node.x - x, node.z - z) < node.colliderRadius + bodyRadius,
+        );
+        const crowdedByStructure = this.structures.some(
+          (st) => Math.hypot(st.x - x, st.z - z) < bodyRadius + SNAP_GRID_SIZE,
+        );
+        if (crowdedByNode || crowdedByStructure) {
+          continue;
+        }
+        const score = playerDist - ring * 0.8;
+        if (score > bestScore) {
+          bestScore = score;
+          bestX = x;
+          bestZ = z;
+        }
+      }
+    }
+    if (bestScore > -Infinity) {
+      return { x: bestX, z: bestZ };
+    }
+    // Everything near the obelisk is built over: use the side opposite the player.
+    const awayX = OBELISK_POS.x - this.playerX;
+    const awayZ = OBELISK_POS.z - this.playerZ;
+    const awayLen = Math.hypot(awayX, awayZ);
+    const nx = awayLen > 0.1 ? awayX / awayLen : 0;
+    const nz = awayLen > 0.1 ? awayZ / awayLen : 1;
+    return {
+      x: OBELISK_POS.x + nx * BOSS_MIN_SPAWN_DISTANCE,
+      z: OBELISK_POS.z + nz * BOSS_MIN_SPAWN_DISTANCE,
+    };
+  }
+
   summonObeliskGuardian(): boolean {
     if (this.mode !== "playing") {
       return false;
@@ -3226,7 +3973,7 @@ export class PrimalSimulation {
       }
     }
 
-    const spawnPos = computeIslandBoundaryPush(OBELISK_POS.x, OBELISK_POS.z - 12);
+    const spawnPos = this.findBossSpawnPoint();
     const guardian = this.createDinoFromSpawn({
       id: `dino-boss-guardian-${String(this.nextEntityId++)}`,
       species: "trex",
@@ -3235,20 +3982,31 @@ export class PrimalSimulation {
       colorVariant: 1,
       x: spawnPos.x,
       z: spawnPos.z,
-      yaw: Math.PI,
+      yaw: Math.atan2(this.playerX - spawnPos.x, this.playerZ - spawnPos.z),
       isBoss: true,
       maxHpOverride: BOSS_MAX_HP,
     });
     guardian.aiState = "chase";
     guardian.aggroTimer = 90;
+    guardian.introTimer = BOSS_INTRO_SECONDS;
     guardian.roarPulse = 1;
     guardian.specialCooldown = BOSS_ROAR_INTERVAL_SECONDS;
     this.dinos.push(guardian);
     this.bossGuardianId = guardian.id;
     this.bossDefeated = false;
+    for (const dino of this.dinos) {
+      if (
+        !dino.tamed &&
+        !dino.isBoss &&
+        (dino.aiState === "chase" || dino.aiState === "attack") &&
+        Math.hypot(dino.x - OBELISK_POS.x, dino.z - OBELISK_POS.z) <= BOSS_ARENA_RADIUS + 16
+      ) {
+        this.giveUpChase(dino);
+      }
+    }
 
     this.emit({ type: "boss-summon", name: guardian.name });
-    this.emit({ type: "dino-roar", species: "trex", intense: true });
+    this.emit({ type: "dino-roar", species: "trex", intense: true, ...this.originOf(guardian) });
     this.showToast(
       `${guardian.name} summoned! Defeat the Guardian to unlock Obelisk Ascension!`,
       "warn",
@@ -3280,12 +4038,12 @@ export class PrimalSimulation {
         count: this.tranqArrowCount,
       };
     }
-    if (this.hasSlingshot && this.resources.stone > 0) {
+    if (this.hasSlingshot && this.countResource("stone") > 0) {
       return {
         itemId: "slingshot",
         label: "Slingshot",
         unlocked: true,
-        count: this.resources.stone,
+        count: this.countResource("stone"),
       };
     }
     if (this.hasClub) {
@@ -3343,7 +4101,7 @@ export class PrimalSimulation {
       case 4:
         return this.hasTorch ? "torch" : "fists";
       case 5: {
-        const hasFood = this.resources.cookedMeat + this.resources.sweetberry > 0;
+        const hasFood = this.countResource("cookedMeat") + this.countResource("sweetberry") > 0;
         const canDrinkWaterskin =
           this.hasWaterskin && this.waterskinCharges > 0 && this.water < PLAYER_MAX_WATER - 1;
         return hasFood || canDrinkWaterskin ? "food" : "fists";
@@ -3378,7 +4136,7 @@ export class PrimalSimulation {
   }
 
   private buildHotbarSnapshot(): readonly HotbarSlotSnapshot[] {
-    const foodCount = this.resources.cookedMeat + this.resources.sweetberry;
+    const foodCount = this.countResource("cookedMeat") + this.countResource("sweetberry");
     const ko = this.resolveKnockoutSlot();
     const pickItem: ToolTierId = this.hasMetalPick
       ? "metal-pick"
@@ -3441,7 +4199,7 @@ export class PrimalSimulation {
         index: 5,
         role: "food",
         itemId: "food",
-        label: this.resources.cookedMeat > 0 ? "Cooked Meat" : "Berries",
+        label: this.countResource("cookedMeat") > 0 ? "Cooked Meat" : "Berries",
         unlocked: foodCount > 0 || (this.hasWaterskin && this.waterskinCharges > 0),
         count: foodCount,
         durability: null,
@@ -3558,18 +4316,22 @@ export class PrimalSimulation {
         dino.aiState = "wander";
         dino.aggroTimer = 0;
         dino.speed = 0;
+        this.resetDinoCombatState(dino);
       }
       if (
         DINO_SPECIES_SPECS[dino.species].temperament === "aggressive" &&
-        !DINO_SPECIES_SPECS[dino.species].aquatic
+        !DINO_SPECIES_SPECS[dino.species].aquatic &&
+        !dino.isBoss
       ) {
         const dist = Math.hypot(dino.x - this.playerX, dino.z - this.playerZ);
         if (dist < 16) {
           const awayX = dino.homeX - this.playerX;
           const awayZ = dino.homeZ - this.playerZ;
           const len = Math.hypot(awayX, awayZ);
-          const nx = len > 0.1 ? dino.homeX : this.playerX + 20;
-          const nz = len > 0.1 ? dino.homeZ : this.playerZ + 20;
+          // A bed can stand right beside its home: then push it out past there, away from the player
+          const push = Math.max(20, len);
+          const nx = this.playerX + (len > 0.1 ? awayX / len : Math.SQRT1_2) * push;
+          const nz = this.playerZ + (len > 0.1 ? awayZ / len : Math.SQRT1_2) * push;
           const pushed = computeIslandBoundaryPush(nx, nz);
           dino.x = pushed.x;
           dino.z = pushed.z;
@@ -3700,6 +4462,10 @@ export class PrimalSimulation {
       }
     }
 
+    this.bossImmuneToastTimer = Math.max(0, this.bossImmuneToastTimer - safeDt);
+    this.globalIdleVocalTimer = Math.max(0, this.globalIdleVocalTimer - safeDt);
+    this.globalAttackVocalTimer = Math.max(0, this.globalAttackVocalTimer - safeDt);
+
     // Artifact Cave pedestal respawn timer
     if (!this.artifactCaveReady) {
       this.artifactCaveRespawn = Math.max(0, this.artifactCaveRespawn - safeDt);
@@ -3763,7 +4529,8 @@ export class PrimalSimulation {
 
     // Movement (mounted, unconscious, or on-foot)
     if (this.isUnconscious) {
-      this.sprinting = false;
+      // No control, but gravity and knockback still apply (e.g. knocked out while flying)
+      this.stepFootMovement(safeDt, IDLE_INPUT);
     } else if (this.mountedDinoId !== null) {
       this.stepMountedMovement(safeDt, input);
     } else {
@@ -3780,19 +4547,64 @@ export class PrimalSimulation {
 
     // Handle player actions
     if (stillPlaying && !this.isUnconscious) {
-      this.handlePlayerActions(input);
+      this.handlePlayerActions(input, safeDt);
+    } else {
+      this.demolishHoldTimer = 0;
+      this.demolishHoldTargetId = null;
     }
 
     // Step world actors
     this.stepNodes(safeDt);
     this.stepBeacons(safeDt);
     if (stillPlaying && this.isPlayingMode()) {
+      this.refreshPlayerBody();
       this.stepProjectiles(safeDt);
       this.stepDinos(safeDt);
     }
+    this.stepCombatState(safeDt);
 
     // Recompute focus scan bracket & context prompt
     this.refreshEnvironmentAndPrompts();
+  }
+
+  private refreshPlayerBody(): void {
+    const mount = this.findDinoById(this.mountedDinoId);
+    this.playerBodyY = mount ? mount.y : this.playerY;
+    const aquatic = mount !== undefined && Boolean(DINO_SPECIES_SPECS[mount.species].aquatic);
+    this.playerBodyAltitude = aquatic
+      ? 0
+      : Math.max(
+          0,
+          this.playerBodyY - this.getPlayerFloorY(this.playerX, this.playerZ, this.playerBodyY),
+        );
+  }
+
+  /** Combat music starts close up, holds a little further out, and fades after a short tail. */
+  private stepCombatState(dt: number): void {
+    if (!this.isPlayingMode()) {
+      this.inCombat = false;
+      this.combatTailTimer = 0;
+      return;
+    }
+    const range = this.inCombat ? COMBAT_EXIT_RANGE : COMBAT_ENTER_RANGE;
+    let threatened = false;
+    for (const dino of this.dinos) {
+      if (
+        !dino.tamed &&
+        (dino.aiState === "chase" || dino.aiState === "attack") &&
+        Math.hypot(dino.x - this.playerX, dino.z - this.playerZ) <= range
+      ) {
+        threatened = true;
+        break;
+      }
+    }
+    if (threatened) {
+      this.inCombat = true;
+      this.combatTailTimer = COMBAT_TAIL_SECONDS;
+    } else if (this.inCombat) {
+      this.combatTailTimer -= dt;
+      this.inCombat = this.combatTailTimer > 0;
+    }
   }
 
   private stepSpoilageAndStations(dt: number): void {
@@ -3875,6 +4687,7 @@ export class PrimalSimulation {
   private resolveObstacleCollisionsInPlace(
     pos: { x: number; z: number },
     entityRadius: number,
+    structureRadius = entityRadius,
   ): void {
     // 1. Solid Alien Obelisk hexagonal Tribute Pedestal
     pushOutFromObstacle(pos, OBELISK_POS.x, OBELISK_POS.z, OBELISK_COLLIDER_RADIUS, entityRadius);
@@ -3891,23 +4704,38 @@ export class PrimalSimulation {
 
     // 2. Non-depleted boulders, metal nodes & tree trunks
     for (const node of this.nodes) {
-      if (node.depleted) {
+      const reach = node.colliderRadius + entityRadius;
+      if (
+        node.depleted ||
+        node.colliderRadius <= 0 ||
+        Math.abs(pos.x - node.x) >= reach ||
+        Math.abs(pos.z - node.z) >= reach
+      ) {
         continue;
       }
-      const radius = getResourceColliderRadius(node.kind, node.x, node.z, node.scale);
-      if (radius > 0) {
-        pushOutFromObstacle(pos, node.x, node.z, radius, entityRadius);
-      }
+      pushOutFromObstacle(pos, node.x, node.z, node.colliderRadius, entityRadius);
     }
 
     // 3. Solid placed structures (oriented walls/closed doors + radial huts/stations)
     for (const st of this.structures) {
-      if (st.kind === "wall" || (st.kind === "doorframe" && !st.doorOpen)) {
-        pushOutFromOrientedWall(pos, st.x, st.z, st.yaw, SNAP_GRID_SIZE * 0.5, 0.22, entityRadius);
+      const reach = SNAP_GRID_SIZE + structureRadius;
+      if (Math.abs(pos.x - st.x) >= reach || Math.abs(pos.z - st.z) >= reach) {
+        continue;
+      }
+      if (this.isSolidWallFor(st, structureRadius)) {
+        pushOutFromOrientedWall(
+          pos,
+          st.x,
+          st.z,
+          st.yaw,
+          SNAP_GRID_SIZE * 0.5,
+          0.22,
+          structureRadius,
+        );
       } else {
         const radius = getStructureColliderRadius(st.kind);
         if (radius > 0) {
-          pushOutFromObstacle(pos, st.x, st.z, radius, entityRadius);
+          pushOutFromObstacle(pos, st.x, st.z, radius, structureRadius);
         }
       }
     }
@@ -3924,6 +4752,288 @@ export class PrimalSimulation {
       pos.x *= scale;
       pos.z *= scale;
     }
+  }
+
+  /** Closed doors stop everyone; open doorways only stop bodies too wide to fit through. */
+  private isSolidWallFor(st: MutableStructure, bodyRadius: number): boolean {
+    return (
+      st.kind === "wall" ||
+      (st.kind === "doorframe" && (!st.doorOpen || bodyRadius > DOORWAY_BODY_RADIUS))
+    );
+  }
+
+  /** True when a straight move changes sides of a wall, whatever the collider pushes did. */
+  private crossesWall(ax: number, az: number, bx: number, bz: number, bodyRadius: number): boolean {
+    for (const st of this.structures) {
+      if (
+        !this.isSolidWallFor(st, bodyRadius) ||
+        Math.abs(ax - st.x) > SNAP_GRID_SIZE ||
+        Math.abs(az - st.z) > SNAP_GRID_SIZE
+      ) {
+        continue;
+      }
+      const cos = Math.cos(st.yaw);
+      const sin = Math.sin(st.yaw);
+      const aSide = (ax - st.x) * sin + (az - st.z) * cos;
+      const bSide = (bx - st.x) * sin + (bz - st.z) * cos;
+      if (aSide === 0 || aSide * bSide > 0 || aSide === bSide) {
+        continue;
+      }
+      const t = aSide / (aSide - bSide);
+      const crossX = ax + (bx - ax) * t - st.x;
+      const crossZ = az + (bz - az) * t - st.z;
+      if (Math.abs(crossX * cos - crossZ * sin) <= SNAP_GRID_SIZE * 0.5) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Moves a body in short steps so fast movement, knockback, and shoves cannot tunnel through walls.
+   * Returns a shared scratch position; copy it before the next sweep.
+   */
+  private sweepObstacleCollisions(
+    fromX: number,
+    fromZ: number,
+    toX: number,
+    toZ: number,
+    nodeRadius: number,
+    structureRadius: number,
+  ): { x: number; z: number } {
+    const pos = this.scratchSweepPos;
+    pos.x = fromX;
+    pos.z = fromZ;
+    const dx = toX - fromX;
+    const dz = toZ - fromZ;
+    const dist = Math.hypot(dx, dz);
+    if (!Number.isFinite(dist)) {
+      return pos;
+    }
+    const steps = Math.max(1, Math.min(16, Math.ceil(dist / 0.4)));
+    for (let i = 0; i < steps; i += 1) {
+      const prevX = pos.x;
+      const prevZ = pos.z;
+      pos.x += dx / steps;
+      pos.z += dz / steps;
+      this.resolveObstacleCollisionsInPlace(pos, nodeRadius, structureRadius);
+      if (
+        this.structures.length > 0 &&
+        this.crossesWall(prevX, prevZ, pos.x, pos.z, structureRadius)
+      ) {
+        pos.x = prevX;
+        pos.z = prevZ;
+        break;
+      }
+    }
+    return pos;
+  }
+
+  /** True when a wall, closed door, or hut stands between two points at that height. */
+  private isShielded(ax: number, az: number, bx: number, bz: number, y: number): boolean {
+    for (const st of this.structures) {
+      if (
+        !isStructureKindWall(st.kind) ||
+        y < st.y - 0.6 ||
+        y > st.y + MODULAR_WALL_HEIGHT ||
+        Math.min(ax, bx) > st.x + SNAP_GRID_SIZE ||
+        Math.max(ax, bx) < st.x - SNAP_GRID_SIZE ||
+        Math.min(az, bz) > st.z + SNAP_GRID_SIZE ||
+        Math.max(az, bz) < st.z - SNAP_GRID_SIZE
+      ) {
+        continue;
+      }
+      this.scratchBlocker[0] = st;
+      if (isSegmentBlockedByStructures(ax, az, bx, bz, this.scratchBlocker)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Air gap between two bodies. Hills do not count between two dinosaurs standing on the ground. */
+  private getBodyGap(a: MutableDino, b: MutableDino): number {
+    const specA = DINO_SPECIES_SPECS[a.species];
+    const specB = DINO_SPECIES_SPECS[b.species];
+    const useWorldY = Boolean(specA.aquatic) || Boolean(specB.aquatic);
+    const ay = useWorldY ? a.y : a.y - this.getDinoFloorY(a, a.x, a.z);
+    const by = useWorldY ? b.y : b.y - this.getDinoFloorY(b, b.x, b.z);
+    return Math.max(0, ay - (by + specB.height), by - (ay + specA.height));
+  }
+
+  private canDinoReachDino(a: MutableDino, b: MutableDino): boolean {
+    return (
+      this.getBodyGap(a, b) <= 1.6 && !this.isShielded(a.x, a.z, b.x, b.z, (a.y + b.y) * 0.5 + 0.8)
+    );
+  }
+
+  /** Pushes a dinosaur without sending it through walls or into deep water. */
+  private shoveDino(dino: MutableDino, dirX: number, dirZ: number, dist: number): void {
+    const spec = DINO_SPECIES_SPECS[dino.species];
+    const pos = this.sweepObstacleCollisions(
+      dino.x,
+      dino.z,
+      dino.x + dirX * dist,
+      dino.z + dirZ * dist,
+      Math.min(1.4, spec.radius * 0.72),
+      spec.radius,
+    );
+    if (
+      !spec.aquatic &&
+      sampleTerrainHeight(pos.x, pos.z) < -0.45 &&
+      sampleTerrainHeight(dino.x, dino.z) >= -0.45
+    ) {
+      return;
+    }
+    dino.x = pos.x;
+    dino.z = pos.z;
+    if (!spec.aquatic) {
+      const floorY = this.getDinoFloorY(dino, dino.x, dino.z);
+      dino.y = dino.flying ? Math.max(dino.y, floorY) : floorY;
+    }
+  }
+
+  /**
+   * Stops the player at living dinosaurs' bodies. A player already inside one is eased out, never
+   * teleported, and one who is truly stuck can squeeze past after a moment.
+   */
+  private keepPlayerOutOfDinos(
+    fromX: number,
+    fromZ: number,
+    pos: { x: number; z: number },
+    wantedDist: number,
+    dt: number,
+  ): void {
+    const squeezing = this.playerSqueezeTimer >= PLAYER_SQUEEZE_SECONDS;
+    let touched = false;
+    let overlapping = false;
+    for (let pass = 0; pass < 2; pass += 1) {
+      let moved = false;
+      for (const dino of this.dinos) {
+        if (dino.aiState === "dead") {
+          continue;
+        }
+        const spec = DINO_SPECIES_SPECS[dino.species];
+        let minDist = spec.radius + PLAYER_COLLIDER_RADIUS;
+        const snoutDist = getSnoutReach(dino) + 0.3;
+        const dx = pos.x - dino.x;
+        const dz = pos.z - dino.z;
+        const dist = Math.hypot(dx, dz);
+        if (
+          dist >= Math.max(minDist, snoutDist) ||
+          this.playerY > dino.y + spec.height * 0.9 ||
+          this.playerY + PLAYER_EYE_HEIGHT < dino.y
+        ) {
+          continue;
+        }
+        if (!dino.tamed && dino.attackTimer > 0 && snoutDist > minDist && dist > 0.05) {
+          // The head is down while biting: clear the space in front of it as well as the body
+          const facing = (dx * Math.sin(dino.yaw) + dz * Math.cos(dino.yaw)) / dist;
+          minDist += (snoutDist - minDist) * clamp((facing - 0.55) / 0.35, 0, 1, 0);
+        }
+        if (dist >= minDist) {
+          continue;
+        }
+        if (squeezing) {
+          overlapping = true;
+          continue;
+        }
+        const prevDx = fromX - dino.x;
+        const prevDz = fromZ - dino.z;
+        const prevDist = Math.hypot(prevDx, prevDz);
+        const allowed = Math.min(minDist, prevDist + BODY_EASE_OUT_SPEED * dt);
+        touched = true;
+        if (dist >= allowed) {
+          continue;
+        }
+        if (dist > 0.05) {
+          pos.x = dino.x + (dx / dist) * allowed;
+          pos.z = dino.z + (dz / dist) * allowed;
+        } else {
+          pos.x = dino.x + Math.cos(dino.yaw) * allowed;
+          pos.z = dino.z - Math.sin(dino.yaw) * allowed;
+        }
+        moved = true;
+      }
+      if (!moved) {
+        break;
+      }
+    }
+
+    if (squeezing) {
+      if (!overlapping) {
+        this.playerSqueezeTimer = 0;
+      }
+      return;
+    }
+    const actualDist = Math.hypot(pos.x - fromX, pos.z - fromZ);
+    if (touched && wantedDist > 1e-4 && actualDist < wantedDist * 0.3) {
+      this.playerSqueezeTimer += dt;
+      const restX = pos.x;
+      const restZ = pos.z;
+      if (
+        this.playerSqueezeTimer >= PLAYER_SQUEEZE_SECONDS &&
+        !this.canSqueezePastBodies(restX, restZ)
+      ) {
+        this.playerSqueezeTimer = PLAYER_SQUEEZE_SECONDS * 0.5;
+      }
+      // The probe sweeps through the same scratch position
+      pos.x = restX;
+      pos.z = restZ;
+    } else {
+      this.playerSqueezeTimer = 0;
+    }
+  }
+
+  /** Tames and sleepers always give way. An awake wild dinosaur only does when there is no way round. */
+  private canSqueezePastBodies(x: number, z: number): boolean {
+    let touchingAwakeWild = false;
+    for (const dino of this.dinos) {
+      if (
+        !dino.tamed &&
+        dino.aiState !== "dead" &&
+        dino.aiState !== "unconscious" &&
+        Math.hypot(dino.x - x, dino.z - z) <
+          DINO_SPECIES_SPECS[dino.species].radius + PLAYER_COLLIDER_RADIUS + 0.1
+      ) {
+        touchingAwakeWild = true;
+        break;
+      }
+    }
+    if (!touchingAwakeWild) {
+      return true;
+    }
+    for (let i = 0; i < 12; i += 1) {
+      const angle = (i / 12) * Math.PI * 2;
+      const testX = x + Math.sin(angle) * 1.3;
+      const testZ = z + Math.cos(angle) * 1.3;
+      const swept = this.sweepObstacleCollisions(
+        x,
+        z,
+        testX,
+        testZ,
+        PLAYER_COLLIDER_RADIUS,
+        PLAYER_COLLIDER_RADIUS,
+      );
+      if (Math.hypot(swept.x - testX, swept.z - testZ) > 0.4) {
+        continue;
+      }
+      let open = true;
+      for (const dino of this.dinos) {
+        if (
+          dino.aiState !== "dead" &&
+          Math.hypot(dino.x - testX, dino.z - testZ) <
+            DINO_SPECIES_SPECS[dino.species].radius + PLAYER_COLLIDER_RADIUS - 0.05
+        ) {
+          open = false;
+          break;
+        }
+      }
+      if (open) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private resolveObstacleCollisions(
@@ -3944,7 +5054,7 @@ export class PrimalSimulation {
       if (!st) {
         continue;
       }
-      if (Math.abs(playerY - st.y) > 0.45) {
+      if (Math.abs(playerY - st.y) > 0.75) {
         continue;
       }
       if (st.kind === "foundation" || st.kind === "roof") {
@@ -4057,13 +5167,30 @@ export class PrimalSimulation {
       this.playerKnockVz = 0;
     }
 
-    const nextPos = this.resolveObstacleCollisions(
-      this.playerX + dx,
-      this.playerZ + dz,
+    const swept = this.sweepObstacleCollisions(
+      prevX,
+      prevZ,
+      prevX + dx,
+      prevZ + dz,
+      PLAYER_COLLIDER_RADIUS,
       PLAYER_COLLIDER_RADIUS,
     );
-    this.playerX = nextPos.x;
-    this.playerZ = nextPos.z;
+    const sweptX = swept.x;
+    const sweptZ = swept.z;
+    this.keepPlayerOutOfDinos(prevX, prevZ, swept, inputMag > 0.15 ? moveSpeed * dt : 0, dt);
+    if (swept.x !== sweptX || swept.z !== sweptZ) {
+      // Walls win over bodies: a dinosaur can never push the player through one
+      this.sweepObstacleCollisions(
+        prevX,
+        prevZ,
+        swept.x,
+        swept.z,
+        PLAYER_COLLIDER_RADIUS,
+        PLAYER_COLLIDER_RADIUS,
+      );
+    }
+    this.playerX = swept.x;
+    this.playerZ = swept.z;
 
     const maxStamina = this.getPlayerMaxStamina();
     if (wantsSprint) {
@@ -4100,7 +5227,24 @@ export class PrimalSimulation {
       this.inWater = true;
       this.underwater = swimStep.underwater;
     } else {
-      const floorY = Math.max(groundY, WATER_Y - 0.65);
+      const terrainFloorY = Math.max(groundY, WATER_Y - 0.65);
+      const floorY = this.getPlayerFloorY(this.playerX, this.playerZ, this.playerY);
+
+      if (this.onGround && this.playerVy <= 0) {
+        // Follow slopes and small steps while walking instead of hopping off every one of them
+        const travelled = Math.hypot(this.playerX - prevX, this.playerZ - prevZ);
+        const followDist = Math.max(travelled * 1.7, 5 * dt);
+        const drop = this.playerY - floorY;
+        if (drop > 0 && drop <= Math.max(0.5, travelled * 1.7)) {
+          this.playerY = Math.max(floorY, this.playerY - followDist);
+        } else if (drop < 0) {
+          this.playerY = Math.min(floorY, Math.max(terrainFloorY, this.playerY + followDist));
+        }
+      }
+      const onFloor =
+        this.onGround &&
+        this.playerY <= floorY + 0.5 &&
+        this.playerY >= floorY - FOUNDATION_STEP_HEIGHT;
 
       if (
         input.jumpPressed &&
@@ -4118,7 +5262,8 @@ export class PrimalSimulation {
         this.stamina = Math.max(0, this.stamina - 12);
       }
 
-      if (!this.onGround || this.playerY > floorY + 0.01) {
+      if (!this.onGround || !onFloor) {
+        this.onGround = false;
         if (!this.wasAirborne) {
           this.wasAirborne = true;
           this.airbornePeakY = this.playerY;
@@ -4134,8 +5279,13 @@ export class PrimalSimulation {
           const drop = this.airbornePeakY - this.playerY;
           this.wasAirborne = false;
           const landedInWater = groundY < WATER_Y - 0.05;
-          if (!landedInWater && drop > FALL_DAMAGE_THRESHOLD_M) {
-            const fallDmg = Math.round((drop - FALL_DAMAGE_THRESHOLD_M) * FALL_DAMAGE_PER_METER);
+          const fallDmg = landedInWater
+            ? 0
+            : Math.max(0, Math.round((drop - FALL_DAMAGE_THRESHOLD_M) * FALL_DAMAGE_PER_METER));
+          if (!landedInWater && drop > 0.5) {
+            this.emit({ type: "player-land", hard: fallDmg > 0 });
+          }
+          if (!landedInWater) {
             if (fallDmg > 0) {
               this.emit({ type: "fall-damage", amount: fallDmg });
               this.applyPlayerDamage(fallDmg, false, true, false);
@@ -4146,14 +5296,12 @@ export class PrimalSimulation {
           }
         }
       } else {
-        this.playerY = floorY;
         this.playerVy = 0;
-        this.onGround = true;
         this.wasAirborne = false;
         this.airbornePeakY = this.playerY;
       }
 
-      this.inWater = groundY < WATER_Y - 0.05;
+      this.inWater = groundY < WATER_Y - 0.05 && floorY <= WATER_Y;
       this.underwater = false;
     }
 
@@ -4302,15 +5450,18 @@ export class PrimalSimulation {
       } else {
         const baseSpeed = wantsSprint ? spec.runSpeed * 0.55 : spec.walkSpeed;
         const moveDist = baseSpeed * dt;
-        const nextPos = this.resolveObstacleCollisions(
+        const nextPos = this.sweepObstacleCollisions(
+          mount.x,
+          mount.z,
           mount.x + (sinY * nf + cosY * ns) * moveDist,
           mount.z + (cosY * nf - sinY * ns) * moveDist,
           Math.min(1.4, spec.radius * 0.75),
+          spec.radius,
         );
         mount.x = nextPos.x;
         mount.z = nextPos.z;
         mount.speed = mag > 0.05 ? baseSpeed : 0;
-        mount.y = Math.max(sampleTerrainHeight(mount.x, mount.z), WATER_Y + 0.1);
+        mount.y = Math.max(this.getDinoFloorY(mount, mount.x, mount.z), WATER_Y + 0.1);
         mount.vy = 0;
         mount.stamina = Math.min(mount.maxStamina, mount.stamina + 24 * dt);
       }
@@ -4410,10 +5561,13 @@ export class PrimalSimulation {
     const speedMult = charging ? 1.45 : 1.0;
 
     const moveDist = baseSpeed * speedMult * dt;
-    const nextPos = this.resolveObstacleCollisions(
+    const nextPos = this.sweepObstacleCollisions(
+      mount.x,
+      mount.z,
       mount.x + (sinY * nf + cosY * ns) * moveDist,
       mount.z + (cosY * nf - sinY * ns) * moveDist,
       Math.min(1.4, spec.radius * 0.75),
+      spec.radius,
     );
     mount.x = nextPos.x;
     mount.z = nextPos.z;
@@ -4426,7 +5580,13 @@ export class PrimalSimulation {
     }
 
     const groundY = sampleTerrainHeight(mount.x, mount.z);
-    const floorY = Math.max(groundY, WATER_Y - spec.height * 0.42);
+    const floorY = this.getDinoFloorY(mount, mount.x, mount.z);
+    if (mount.vy === 0) {
+      const drop = mount.y - floorY;
+      if (drop > 0 && drop <= Math.max(0.5, Math.hypot(mount.x - prevX, mount.z - prevZ) * 1.7)) {
+        mount.y = floorY;
+      }
+    }
     if (input.jumpPressed && mount.y <= floorY + 0.05 && mount.stamina >= 12) {
       mount.vy = mount.species === "raptor" ? 11.2 : 7.8;
       mount.stamina = Math.max(0, mount.stamina - 12);
@@ -4484,6 +5644,14 @@ export class PrimalSimulation {
     }
   }
 
+  private canMountReachNode(mount: MutableDino, node: MutableNode): boolean {
+    if (DINO_SPECIES_SPECS[mount.species].aquatic) {
+      return Math.abs(mount.y - node.y) <= 3;
+    }
+    const altitude = mount.y - this.getDinoFloorY(mount, mount.x, mount.z);
+    return altitude <= (node.kind === "palm-tree" ? 2.6 : 1.6);
+  }
+
   private applyMountChargeImpacts(mount: MutableDino): void {
     const spec = DINO_SPECIES_SPECS[mount.species];
     const mountDmg = this.getDinoAttackDamage(mount);
@@ -4493,7 +5661,10 @@ export class PrimalSimulation {
         continue;
       }
       const dist = Math.hypot(target.x - mount.x, target.z - mount.z);
-      if (dist <= spec.radius + DINO_SPECIES_SPECS[target.species].radius + 1.8) {
+      if (
+        dist <= spec.radius + DINO_SPECIES_SPECS[target.species].radius + 1.8 &&
+        this.canDinoReachDino(mount, target)
+      ) {
         const postHitState = this.damageDino(
           target,
           mountDmg * dmgScale,
@@ -4507,17 +5678,7 @@ export class PrimalSimulation {
           target.bleedTimer = Math.max(target.bleedTimer, 5.0);
         }
         if ((mount.species === "trike" || mount.species === "carno") && postHitState !== "dead") {
-          const pushed = this.resolveObstacleCollisions(
-            target.x + Math.sin(mount.yaw) * 2.6,
-            target.z + Math.cos(mount.yaw) * 2.6,
-            Math.min(1.4, DINO_SPECIES_SPECS[target.species].radius * 0.72),
-          );
-          target.x = pushed.x;
-          target.z = pushed.z;
-          target.y = Math.max(
-            sampleTerrainHeight(target.x, target.z),
-            WATER_Y - DINO_SPECIES_SPECS[target.species].height * 0.4,
-          );
+          this.shoveDino(target, Math.sin(mount.yaw), Math.cos(mount.yaw), 2.6);
         }
         mount.chargeTimer = 0;
         break;
@@ -4529,7 +5690,10 @@ export class PrimalSimulation {
         if (node.depleted || (node.kind !== "berry-bush" && node.kind !== "palm-tree")) {
           continue;
         }
-        if (Math.hypot(node.x - mount.x, node.z - mount.z) <= spec.radius + 1.9) {
+        if (
+          Math.hypot(node.x - mount.x, node.z - mount.z) <= spec.radius + 1.9 &&
+          this.canMountReachNode(mount, node)
+        ) {
           this.harvestNodeForMount(node, mount);
         }
       }
@@ -4563,9 +5727,7 @@ export class PrimalSimulation {
     if (this.inWater || this.underwater) {
       temp -= 5; // Wet-cold penalty (G8)
     }
-    const torchWarm =
-      this.selectedSlot === 4 && this.hasTorch && this.toolDurability.torch > 0 && !this.underwater;
-    if (this.nearFire || torchWarm) {
+    if (this.nearFire) {
       temp += 14;
     }
     temp += shelterEval.warmthBonusC;
@@ -4581,6 +5743,12 @@ export class PrimalSimulation {
       } else if (temp > 28) {
         temp = Math.max(24, temp - shelterEval.hyperInsulation * 0.05);
       }
+    }
+    // A torch takes the chill off but never overheats its bearer
+    const torchWarm =
+      this.selectedSlot === 4 && this.hasTorch && this.toolDurability.torch > 0 && !this.underwater;
+    if (torchWarm && temp < TORCH_MAX_TEMPERATURE_C) {
+      temp = Math.min(TORCH_MAX_TEMPERATURE_C, temp + 14);
     }
     this.temperatureC = Math.round(temp * 10) / 10;
 
@@ -4728,7 +5896,6 @@ export class PrimalSimulation {
         mount.aiState = mount.whistleOrder === "stay" ? "stay" : "follow";
         mount.speed = 0;
         mount.chargeTimer = 0;
-        mount.flying = false;
       }
       this.mountedDinoId = null;
     }
@@ -4742,7 +5909,7 @@ export class PrimalSimulation {
     let droppedCount = 0;
     if (this.deathBeacon.active) {
       for (const key of ALL_RESOURCE_IDS) {
-        const prev = this.deathBeacon.dropped[key];
+        const prev = countOf(this.deathBeacon.dropped, key);
         if (prev > 0) {
           dropped[key] += prev;
           droppedCount += prev;
@@ -4754,9 +5921,9 @@ export class PrimalSimulation {
       if (key === "artifact") {
         continue;
       }
-      const qty = Math.floor(this.resources[key] * 0.5);
+      const qty = Math.floor(this.countResource(key) * 0.5);
       if (qty > 0) {
-        this.resources[key] -= qty;
+        this.addResource(key, -qty);
         dropped[key] += qty;
         droppedCount += qty;
         resourcesChanged = true;
@@ -4785,7 +5952,44 @@ export class PrimalSimulation {
   // Player Actions (Combat, Gathering, Eating, Taming, Mounting, Interact)
   // ============================================================================
 
-  private handlePlayerActions(input: SimInputFrame): void {
+  /** The structure the current prompt offers to demolish, if any. */
+  private getDemolishPromptTarget(): string | null {
+    return this.prompt.kind === "demolish-structure" ||
+      this.prompt.secondaryLabel === DEMOLISH_LABEL
+      ? this.prompt.targetId
+      : null;
+  }
+
+  /** Demolishing needs one unbroken hold on the same structure, then a release before the next. */
+  private stepDemolishHold(held: boolean, dt: number): void {
+    if (!held) {
+      this.demolishNeedsRelease = false;
+    }
+    const targetId = held && !this.demolishNeedsRelease ? this.getDemolishPromptTarget() : null;
+    if (targetId === null) {
+      this.demolishHoldTargetId = null;
+      this.demolishHoldTimer = 0;
+      return;
+    }
+    if (targetId !== this.demolishHoldTargetId) {
+      this.demolishHoldTargetId = targetId;
+      this.demolishHoldTimer = 0;
+    }
+    this.demolishHoldTimer += dt;
+    if (this.demolishHoldTimer >= DEMOLISH_HOLD_SECONDS - 1e-6) {
+      this.demolishHoldTargetId = null;
+      this.demolishHoldTimer = 0;
+      this.demolishNeedsRelease = true;
+      this.demolishNearestStructure(targetId);
+    }
+  }
+
+  private handlePlayerActions(input: SimInputFrame, dt: number): void {
+    this.stepDemolishHold(
+      input.demolishHeld === true && this.placementKind === null && this.mountedDinoId === null,
+      dt,
+    );
+
     // Placement confirmation
     if (this.placementKind !== null) {
       if (input.primaryPressed) {
@@ -4797,7 +6001,7 @@ export class PrimalSimulation {
     // Mounted controls
     if (this.mountedDinoId !== null) {
       if (input.mountOrSedativePressed) {
-        this.dismountDino();
+        this.requestDismount();
         return;
       }
       if (input.primaryPressed) {
@@ -4813,24 +6017,12 @@ export class PrimalSimulation {
       this.handleContextInteract();
     }
 
-    // Context-gated demolish vs. Mount / Feed Sedative (Y / Q)
-    if (input.demolishPressed || input.mountOrSedativePressed) {
-      this.refreshEnvironmentAndPrompts();
-      const nearbyMount = this.findNearbyTamedMount(6.4);
-      const hasNearbySaddledMount = nearbyMount !== null && nearbyMount.saddled;
-      const canDemolishFromPrompt =
-        this.prompt.kind === "demolish-structure" ||
-        ((this.prompt.kind === "storage-box" ||
-          this.prompt.kind === "station" ||
-          this.prompt.kind === "door" ||
-          this.prompt.kind === "campfire") &&
-          !hasNearbySaddledMount);
-
-      if (input.demolishPressed && canDemolishFromPrompt) {
-        this.demolishNearestStructure(this.prompt.targetId);
-      } else if (input.mountOrSedativePressed) {
-        this.handleMountOrSedative();
-      }
+    // Mount / Feed Sedative (Y / Q tap), unless the same button is starting a demolish hold
+    if (
+      input.mountOrSedativePressed &&
+      !(input.demolishHeld === true && this.getDemolishPromptTarget() !== null)
+    ) {
+      this.handleMountOrSedative();
     }
 
     // Primary attack / harvest / shoot / eat / throw bola
@@ -4893,13 +6085,13 @@ export class PrimalSimulation {
         this.showToast("Slingshot cannot fire underwater! Craft a Crossbow.", "warn", 2.2);
         return;
       }
-      if (this.resources.stone <= 0) {
+      if (this.countResource("stone") <= 0) {
         this.showToast("Out of Stones for Slingshot!", "warn", 2.0);
         return;
       }
       const broken = this.toolDurability.slingshot <= 0;
       const durMult = broken ? 0.5 : 1.0;
-      this.resources.stone -= 1;
+      this.addResource("stone", -1);
       this.invalidateResources();
       this.wearTool("slingshot", 2.0);
       this.firePlayerProjectile(
@@ -4990,7 +6182,7 @@ export class PrimalSimulation {
     const durMult = isBrokenTool ? 0.5 : 1.0;
 
     // 1. Check melee hit against live wild dinos first
-    const hitDino = this.findAimedDino(meleeRange, 0.72, true);
+    const hitDino = this.findAimedDino(meleeRange, 0.72, true, true);
     if (hitDino) {
       const { damage, torpor } = this.getMeleeStats(tool);
       const meleeMult = this.getMeleeMultiplier() * durMult;
@@ -5019,17 +6211,7 @@ export class PrimalSimulation {
         const kbDz = hitDino.z - this.playerZ;
         const kbLen = Math.max(0.05, Math.hypot(kbDx, kbDz));
         const pushDist = tool === "pike" ? 1.5 : 1.35;
-        const pushed = this.resolveObstacleCollisions(
-          hitDino.x + (kbDx / kbLen) * pushDist,
-          hitDino.z + (kbDz / kbLen) * pushDist,
-          Math.min(1.4, hitSpec.radius * 0.72),
-        );
-        hitDino.x = pushed.x;
-        hitDino.z = pushed.z;
-        hitDino.y = Math.max(
-          sampleTerrainHeight(hitDino.x, hitDino.z),
-          WATER_Y - hitSpec.height * 0.4,
-        );
+        this.shoveDino(hitDino, kbDx / kbLen, kbDz / kbLen, pushDist);
       }
       if (isBrokenTool) {
         this.showToast("Tool broken (50% power) — repair in Codex!", "warn", 2.2);
@@ -5117,7 +6299,7 @@ export class PrimalSimulation {
   }
 
   private eatFoodRation(): void {
-    const hasFood = this.resources.cookedMeat > 0 || this.resources.sweetberry > 0;
+    const hasFood = this.countResource("cookedMeat") > 0 || this.countResource("sweetberry") > 0;
     if (
       this.hasWaterskin &&
       this.waterskinCharges > 0 &&
@@ -5126,16 +6308,16 @@ export class PrimalSimulation {
       this.drinkWaterskin();
       return;
     }
-    if (this.resources.cookedMeat > 0) {
-      this.resources.cookedMeat -= 1;
+    if (this.countResource("cookedMeat") > 0) {
+      this.addResource("cookedMeat", -1);
       this.invalidateResources();
       this.food = Math.min(PLAYER_MAX_FOOD, this.food + 45);
       this.hp = Math.min(this.getPlayerMaxHp(), this.hp + 20);
       this.attackCooldown = 0.45;
       this.emit({ type: "eat-food" });
       this.showToast("Ate Cooked Meat (+45 Food, +20 HP)", "gain", 2.0);
-    } else if (this.resources.sweetberry > 0) {
-      this.resources.sweetberry -= 1;
+    } else if (this.countResource("sweetberry") > 0) {
+      this.addResource("sweetberry", -1);
       this.invalidateResources();
       this.food = Math.min(PLAYER_MAX_FOOD, this.food + 12);
       this.water = Math.min(PLAYER_MAX_WATER, this.water + 4);
@@ -5184,13 +6366,18 @@ export class PrimalSimulation {
       dino.respawnTimer = 90;
     }
 
-    this.resources.rawMeat += meatGain;
-    this.resources.hide += hideGain;
+    this.addResource("rawMeat", meatGain);
+    this.addResource("hide", hideGain);
     this.invalidateResources();
     this.pushHarvestFeed("rawMeat", meatGain);
     this.pushHarvestFeed("hide", hideGain);
     this.awardXp(5);
-    this.emit({ type: "carcass-harvest", species: dino.species, depleted });
+    this.emit({
+      type: "carcass-harvest",
+      species: dino.species,
+      depleted,
+      ...this.originOf(dino),
+    });
     this.showToast(
       `+${String(meatGain)} Raw Meat, +${String(hideGain)} Hide${depleted ? " (Carcass cleared)" : ""}`,
       "gain",
@@ -5218,8 +6405,8 @@ export class PrimalSimulation {
       if (tool === "fists") {
         const thatchGain = scaleQty(3);
         const woodGain = scaleQty(1);
-        this.resources.thatch += thatchGain;
-        this.resources.wood += woodGain;
+        this.addResource("thatch", thatchGain);
+        this.addResource("wood", woodGain);
         this.invalidateResources();
         this.pushHarvestFeed("thatch", thatchGain);
         this.pushHarvestFeed("wood", woodGain);
@@ -5238,16 +6425,16 @@ export class PrimalSimulation {
       } else if (tool === "stone-hatchet" || tool === "metal-hatchet") {
         const woodGain = scaleQty(4);
         const thatchGain = scaleQty(2);
-        this.resources.wood += woodGain;
-        this.resources.thatch += thatchGain;
+        this.addResource("wood", woodGain);
+        this.addResource("thatch", thatchGain);
         this.pushHarvestFeed("wood", woodGain);
         this.pushHarvestFeed("thatch", thatchGain);
         this.showToast(`+${String(woodGain)} Wood, +${String(thatchGain)} Thatch`, "gain", 1.8);
       } else {
         const thatchGain = scaleQty(5);
         const woodGain = scaleQty(2);
-        this.resources.thatch += thatchGain;
-        this.resources.wood += woodGain;
+        this.addResource("thatch", thatchGain);
+        this.addResource("wood", woodGain);
         this.pushHarvestFeed("thatch", thatchGain);
         this.pushHarvestFeed("wood", woodGain);
         this.showToast(`+${String(thatchGain)} Thatch, +${String(woodGain)} Wood`, "gain", 1.8);
@@ -5257,29 +6444,29 @@ export class PrimalSimulation {
       if (tool === "metal-pick" || tool === "stone-pick") {
         const oreGain = scaleQty(tool === "metal-pick" ? 5 : 3);
         const stoneGain = scaleQty(2);
-        this.resources.metalOre += oreGain;
-        this.resources.stone += stoneGain;
+        this.addResource("metalOre", oreGain);
+        this.addResource("stone", stoneGain);
         this.pushHarvestFeed("metalOre", oreGain);
         this.pushHarvestFeed("stone", stoneGain);
         this.showToast(`+${String(oreGain)} Metal Ore, +${String(stoneGain)} Stone`, "gain", 1.9);
       } else if (tool === "metal-hatchet" || tool === "stone-hatchet") {
         const stoneGain = scaleQty(4);
         const oreGain = scaleQty(1);
-        this.resources.stone += stoneGain;
-        this.resources.metalOre += oreGain;
+        this.addResource("stone", stoneGain);
+        this.addResource("metalOre", oreGain);
         this.pushHarvestFeed("stone", stoneGain);
         this.pushHarvestFeed("metalOre", oreGain);
         this.showToast(`+${String(stoneGain)} Stone, +${String(oreGain)} Metal Ore`, "gain", 1.9);
       } else {
         const stoneGain = scaleQty(1);
-        this.resources.stone += stoneGain;
+        this.addResource("stone", stoneGain);
         this.pushHarvestFeed("stone", stoneGain);
         this.showToast(`+${String(stoneGain)} Stone (Use a Pick for Metal Ore!)`, "info", 2.0);
       }
       this.awardXp(10);
     } else if (node.kind === "silica-pearl") {
       const pearlGain = Math.max(2, Math.round(3 * this.getMeleeMultiplier()));
-      this.resources.silicaPearl += pearlGain;
+      this.addResource("silicaPearl", pearlGain);
       this.pushHarvestFeed("silicaPearl", pearlGain);
       this.showToast(`+${String(pearlGain)} Silica Pearl`, "gain", 1.8);
       this.awardXp(9);
@@ -5287,24 +6474,24 @@ export class PrimalSimulation {
       if (tool === "stone-hatchet" || tool === "metal-hatchet") {
         const stoneGain = scaleQty(4);
         const flintGain = scaleQty(1);
-        this.resources.stone += stoneGain;
-        this.resources.flint += flintGain;
+        this.addResource("stone", stoneGain);
+        this.addResource("flint", flintGain);
         this.pushHarvestFeed("stone", stoneGain);
         this.pushHarvestFeed("flint", flintGain);
         this.showToast(`+${String(stoneGain)} Stone, +${String(flintGain)} Flint`, "gain", 1.8);
       } else if (tool === "stone-pick" || tool === "metal-pick") {
         const flintGain = scaleQty(4);
         const stoneGain = scaleQty(2);
-        this.resources.flint += flintGain;
-        this.resources.stone += stoneGain;
+        this.addResource("flint", flintGain);
+        this.addResource("stone", stoneGain);
         this.pushHarvestFeed("flint", flintGain);
         this.pushHarvestFeed("stone", stoneGain);
         this.showToast(`+${String(flintGain)} Flint, +${String(stoneGain)} Stone`, "gain", 1.8);
       } else {
         const stoneGain = scaleQty(2);
         const flintGain = scaleQty(1);
-        this.resources.stone += stoneGain;
-        this.resources.flint += flintGain;
+        this.addResource("stone", stoneGain);
+        this.addResource("flint", flintGain);
         this.pushHarvestFeed("stone", stoneGain);
         this.pushHarvestFeed("flint", flintGain);
         this.showToast(`+${String(stoneGain)} Stone, +${String(flintGain)} Flint`, "gain", 1.8);
@@ -5314,9 +6501,9 @@ export class PrimalSimulation {
       const fiberGain = scaleQty(4);
       const sweetGain = scaleQty(2);
       const drowsyGain = scaleQty(2);
-      this.resources.fiber += fiberGain;
-      this.resources.sweetberry += sweetGain;
-      this.resources.drowsyberry += drowsyGain;
+      this.addResource("fiber", fiberGain);
+      this.addResource("sweetberry", sweetGain);
+      this.addResource("drowsyberry", drowsyGain);
       this.pushHarvestFeed("fiber", fiberGain);
       this.pushHarvestFeed("sweetberry", sweetGain);
       this.pushHarvestFeed("drowsyberry", drowsyGain);
@@ -5329,8 +6516,8 @@ export class PrimalSimulation {
     } else {
       const stoneGain = scaleQty(2);
       const flintGain = scaleQty(1);
-      this.resources.stone += stoneGain;
-      this.resources.flint += flintGain;
+      this.addResource("stone", stoneGain);
+      this.addResource("flint", flintGain);
       this.pushHarvestFeed("stone", stoneGain);
       this.pushHarvestFeed("flint", flintGain);
       this.showToast(`+${String(stoneGain)} Stone, +${String(flintGain)} Flint`, "gain", 1.8);
@@ -5364,9 +6551,9 @@ export class PrimalSimulation {
         const oreGain = 12;
         const flintGain = 5;
         const stoneGain = 4;
-        this.resources.metalOre += oreGain;
-        this.resources.flint += flintGain;
-        this.resources.stone += stoneGain;
+        this.addResource("metalOre", oreGain);
+        this.addResource("flint", flintGain);
+        this.addResource("stone", stoneGain);
         this.pushHarvestFeed("metalOre", oreGain);
         this.pushHarvestFeed("flint", flintGain);
         this.pushHarvestFeed("stone", stoneGain);
@@ -5378,8 +6565,8 @@ export class PrimalSimulation {
       } else {
         const flintGain = 8;
         const stoneGain = 6;
-        this.resources.flint += flintGain;
-        this.resources.stone += stoneGain;
+        this.addResource("flint", flintGain);
+        this.addResource("stone", stoneGain);
         this.pushHarvestFeed("flint", flintGain);
         this.pushHarvestFeed("stone", stoneGain);
         this.showToast(
@@ -5400,9 +6587,9 @@ export class PrimalSimulation {
       const fiberGain = Math.round(4 * mult);
       const sweetGain = Math.round(2 * mult);
       const drowsyGain = Math.round(2 * mult);
-      this.resources.fiber += fiberGain;
-      this.resources.sweetberry += sweetGain;
-      this.resources.drowsyberry += drowsyGain;
+      this.addResource("fiber", fiberGain);
+      this.addResource("sweetberry", sweetGain);
+      this.addResource("drowsyberry", drowsyGain);
       this.pushHarvestFeed("fiber", fiberGain);
       this.pushHarvestFeed("sweetberry", sweetGain);
       this.pushHarvestFeed("drowsyberry", drowsyGain);
@@ -5425,8 +6612,8 @@ export class PrimalSimulation {
           woodGain = 3;
         }
       }
-      this.resources.thatch += thatchGain;
-      this.resources.wood += woodGain;
+      this.addResource("thatch", thatchGain);
+      this.addResource("wood", woodGain);
       this.pushHarvestFeed("thatch", thatchGain);
       this.pushHarvestFeed("wood", woodGain);
       this.awardXp(7);
@@ -5437,8 +6624,8 @@ export class PrimalSimulation {
         1.8,
       );
     } else {
-      this.resources.stone += 3;
-      this.resources.flint += 2;
+      this.addResource("stone", 3);
+      this.addResource("flint", 2);
       this.pushHarvestFeed("stone", 3);
       this.pushHarvestFeed("flint", 2);
       this.awardXp(5);
@@ -5460,13 +6647,23 @@ export class PrimalSimulation {
     const dirY = Math.sin(this.playerPitch);
     const dirZ = Math.cos(this.playerYaw) * cosPitch;
     const upwardArc = kind === "tranq-arrow" ? 0.6 : kind === "bola" ? 1.5 : 1.25;
+    // Never start a shot on the far side of a wall the player is leaning against
+    const muzzle = this.isShielded(
+      this.playerX,
+      this.playerZ,
+      this.playerX + dirX * 0.8,
+      this.playerZ + dirZ * 0.8,
+      this.playerY + this.getPlayerEyeHeight(),
+    )
+      ? 0
+      : 0.8;
     this.pushProjectile({
       id: `proj-${String(this.nextEntityId++)}`,
       kind,
       fromPlayer: true,
-      x: this.playerX + dirX * 0.8,
-      y: this.playerY + this.getPlayerEyeHeight() - 0.1 + dirY * 0.8,
-      z: this.playerZ + dirZ * 0.8,
+      x: this.playerX + dirX * muzzle,
+      y: this.playerY + this.getPlayerEyeHeight() - 0.1 + dirY * muzzle,
+      z: this.playerZ + dirZ * muzzle,
       vx: dirX * speed,
       vy: dirY * speed + upwardArc,
       vz: dirZ * speed,
@@ -5482,13 +6679,19 @@ export class PrimalSimulation {
     const p = this.prompt;
     if (p.kind === "death-beacon" && this.deathBeacon.active) {
       for (const key of ALL_RESOURCE_IDS) {
-        this.resources[key] += this.deathBeacon.dropped[key];
+        this.addResource(key, countOf(this.deathBeacon.dropped, key));
       }
       this.invalidateResources();
       this.deathBeacon.active = false;
       this.deathBeacon.remainingSeconds = 0;
       this.deathBeacon.dropped = createEmptyResources();
-      this.emit({ type: "beacon-loot" });
+      this.emit({
+        type: "beacon-loot",
+        source: "death-cache",
+        worldX: this.deathBeacon.x,
+        worldY: this.deathBeacon.y,
+        worldZ: this.deathBeacon.z,
+      });
       this.showToast("Recovered all items from your Death Beacon!", "gain", 3.0);
       return;
     }
@@ -5505,13 +6708,19 @@ export class PrimalSimulation {
       }
       this.artifactCaveReady = false;
       this.artifactCaveRespawn = ARTIFACT_CAVE_RESPAWN_SECONDS;
-      this.resources.artifact += 1;
+      this.addResource("artifact", 1);
       this.invalidateResources();
       this.pushHarvestFeed("artifact", 1);
       this.awardXp(120);
-      this.emit({ type: "beacon-loot" });
+      this.emit({
+        type: "beacon-loot",
+        source: "cave",
+        worldX: ARTIFACT_CAVE_SPEC.pedestalX,
+        worldY: sampleTerrainHeight(ARTIFACT_CAVE_SPEC.pedestalX, ARTIFACT_CAVE_SPEC.pedestalZ) + 1,
+        worldZ: ARTIFACT_CAVE_SPEC.pedestalZ,
+      });
       this.showToast(
-        `Claimed Cave Artifact! Island Artifacts: ${String(this.resources.artifact)}/${String(ARTIFACTS_REQUIRED)}`,
+        `Claimed Cave Artifact! Island Artifacts: ${String(this.countResource("artifact"))}/${String(ARTIFACTS_REQUIRED)}`,
         "level",
         4.0,
       );
@@ -5540,13 +6749,13 @@ export class PrimalSimulation {
       const bossActive = this.getActiveBossGuardian() !== null;
       if (bossActive) {
         this.showToast(`Defeat the ${BOSS_NAME} before activating Ascension!`, "warn", 3.4);
-      } else if (this.resources.artifact >= ARTIFACTS_REQUIRED && this.bossDefeated) {
+      } else if (this.countResource("artifact") >= ARTIFACTS_REQUIRED && this.bossDefeated) {
         this.triggerAscension();
-      } else if (this.resources.artifact >= ARTIFACTS_REQUIRED) {
+      } else if (this.countResource("artifact") >= ARTIFACTS_REQUIRED) {
         this.summonObeliskGuardian();
       } else {
         this.showToast(
-          `Obelisk requires ${String(ARTIFACTS_REQUIRED)} Island Artifacts (${String(this.resources.artifact)}/${String(ARTIFACTS_REQUIRED)}). Loot Supply Beacons, the Artifact Cave, or conquer the T-Rex!`,
+          `Obelisk requires ${String(ARTIFACTS_REQUIRED)} Island Artifacts (${String(this.countResource("artifact"))}/${String(ARTIFACTS_REQUIRED)}). Loot Supply Beacons, the Artifact Cave, or conquer the T-Rex!`,
           "warn",
           3.8,
         );
@@ -5643,11 +6852,6 @@ export class PrimalSimulation {
       return;
     }
 
-    if (p.kind === "demolish-structure") {
-      this.demolishNearestStructure(p.targetId);
-      return;
-    }
-
     if (p.kind === "drink-waterskin") {
       this.drinkWaterskin();
     }
@@ -5657,11 +6861,14 @@ export class PrimalSimulation {
     if (dino.feedCooldown > 0) {
       return;
     }
-    if (this.resources.sweetberry <= 0) {
+    if (this.countResource("sweetberry") <= 0) {
       this.showToast("Gather Sweetberries to hand-feed this docile Dodo!", "warn", 2.4);
       return;
     }
-    this.resources.sweetberry -= 1;
+    if (!this.canKeepAnotherTame()) {
+      return;
+    }
+    this.addResource("sweetberry", -1);
     this.invalidateResources();
     dino.feedCooldown = 0.8;
     dino.tameProgress = Math.min(
@@ -5692,7 +6899,9 @@ export class PrimalSimulation {
       }
     }
 
-    const candidate = this.findNearbyTamedMount(6.8);
+    const promptMount =
+      this.prompt.kind === "mount-dino" ? this.findDinoById(this.prompt.targetId) : undefined;
+    const candidate = promptMount ?? this.findNearbyTamedMount(6.8);
     if (candidate) {
       if (!candidate.saddled) {
         const spec = DINO_SPECIES_SPECS[candidate.species];
@@ -5715,15 +6924,15 @@ export class PrimalSimulation {
     const spec = DINO_SPECIES_SPECS[dino.species];
 
     if (sedativeMode) {
-      if (this.resources.sedative > 0) {
-        this.resources.sedative -= 1;
+      if (this.countResource("sedative") > 0) {
+        this.addResource("sedative", -1);
         this.invalidateResources();
         dino.torpor = Math.min(dino.maxTorpor, dino.torpor + dino.maxTorpor * 0.48);
         dino.feedCooldown = 0.6;
         this.emit({ type: "dino-feed", sedative: true });
         this.showToast(`Fed Sedative to ${dino.name} (Torpor boosted!)`, "info", 2.2);
-      } else if (this.resources.drowsyberry > 0) {
-        this.resources.drowsyberry -= 1;
+      } else if (this.countResource("drowsyberry") > 0) {
+        this.addResource("drowsyberry", -1);
         this.invalidateResources();
         dino.torpor = Math.min(dino.maxTorpor, dino.torpor + dino.maxTorpor * 0.2);
         dino.feedCooldown = 0.5;
@@ -5744,25 +6953,29 @@ export class PrimalSimulation {
       return;
     }
 
+    if (!this.canKeepAnotherTame()) {
+      return;
+    }
+
     let gain: number;
     let tePenalty: number;
     if (spec.diet === "herbivore") {
-      if (this.resources.sweetberry <= 0) {
+      if (this.countResource("sweetberry") <= 0) {
         this.showToast("Gather Sweetberries from bushes to tame herbivores!", "warn", 2.4);
         return;
       }
-      this.resources.sweetberry -= 1;
+      this.addResource("sweetberry", -1);
       this.invalidateResources();
       gain = spec.tamePerFeed;
       tePenalty = 1.5;
     } else {
-      if (this.resources.rawMeat > 0) {
-        this.resources.rawMeat -= 1;
+      if (this.countResource("rawMeat") > 0) {
+        this.addResource("rawMeat", -1);
         this.invalidateResources();
         gain = spec.tamePerFeed * 1.2;
         tePenalty = 1.5;
-      } else if (this.resources.cookedMeat > 0) {
-        this.resources.cookedMeat -= 1;
+      } else if (this.countResource("cookedMeat") > 0) {
+        this.addResource("cookedMeat", -1);
         this.invalidateResources();
         gain = spec.tamePerFeed * 0.85;
         tePenalty = 8;
@@ -5792,17 +7005,16 @@ export class PrimalSimulation {
     }
   }
 
-  private completeDinoTame(dino: MutableDino): void {
-    const spec = DINO_SPECIES_SPECS[dino.species];
-    const bonusLevels = Math.floor(dino.level * 0.5 * (dino.tameEffectiveness / 100));
-    if (bonusLevels > 0) {
-      dino.level += bonusLevels;
+  private completeDinoTame(dino: MutableDino): boolean {
+    if (!this.canKeepAnotherTame()) {
+      return false;
     }
-    const updated = computeDinoMaxStats(dino.species, dino.level, dino.statLevels);
-    dino.maxHp = updated.maxHp;
-    dino.maxStamina = Math.round(updated.maxStamina * (1 + bonusLevels * 0.02));
-    dino.maxWeight = updated.maxWeight;
+    const spec = DINO_SPECIES_SPECS[dino.species];
+    const bonusLevels = Math.floor(dino.wildLevel * 0.5 * (dino.tameEffectiveness / 100));
+    dino.level = dino.wildLevel + bonusLevels;
     dino.tamed = true;
+    this.applyDinoStats(dino);
+    this.resetDinoCombatState(dino);
     dino.tameProgress = 100;
     dino.torpor = 0;
     dino.bolaTimer = 0;
@@ -5816,9 +7028,13 @@ export class PrimalSimulation {
     dino.metaVersion += 1;
     this.stats.dinosTamed += 1;
 
-    if (dino.species === "trex" && this.resources.artifact < ARTIFACTS_REQUIRED) {
-      this.resources.artifact += 1;
-      this.invalidateResources();
+    if (
+      dino.species === "trex" &&
+      !this.rexArtifactGranted &&
+      this.countResource("artifact") < ARTIFACTS_REQUIRED
+    ) {
+      this.rexArtifactGranted = true;
+      this.addResource("artifact", 1);
       this.showToast("Tamed the Apex T-Rex! Claimed an Island Artifact!", "tame", 4.2);
     } else if (bonusLevels > 0) {
       this.showToast(
@@ -5833,6 +7049,7 @@ export class PrimalSimulation {
     this.awardXp(spec.xpOnTame);
     this.emit({ type: "dino-tamed", species: dino.species });
     this.saveToStorage();
+    return true;
   }
 
   private lootSupplyBeacon(beacon: MutableBeacon): void {
@@ -5842,39 +7059,45 @@ export class PrimalSimulation {
     this.stats.beaconsLooted += 1;
 
     if (beacon.tier === "white") {
-      this.resources.thatch += 10;
-      this.resources.fiber += 10;
-      this.resources.sweetberry += 6;
-      this.resources.sedative += 2;
-      this.resources.cookedMeat += 2;
+      this.addResource("thatch", 10);
+      this.addResource("fiber", 10);
+      this.addResource("sweetberry", 6);
+      this.addResource("sedative", 2);
+      this.addResource("cookedMeat", 2);
     } else if (beacon.tier === "green") {
-      this.resources.sedative += 3;
-      this.resources.flint += 8;
-      this.resources.hide += 8;
-      this.resources.cookedMeat += 3;
+      this.addResource("sedative", 3);
+      this.addResource("flint", 8);
+      this.addResource("hide", 8);
+      this.addResource("cookedMeat", 3);
     } else if (beacon.tier === "blue") {
-      this.resources.sedative += 5;
-      this.resources.hide += 12;
-      this.resources.wood += 12;
-      this.resources.metalIngot += 2;
+      this.addResource("sedative", 5);
+      this.addResource("hide", 12);
+      this.addResource("wood", 12);
+      this.addResource("metalIngot", 2);
       this.tranqArrowCount += 6;
     } else {
-      this.resources.sedative += 6;
-      this.resources.cookedMeat += 6;
-      this.resources.metalIngot += 4;
+      this.addResource("sedative", 6);
+      this.addResource("cookedMeat", 6);
+      this.addResource("metalIngot", 4);
       this.tranqArrowCount += 10;
     }
 
-    if (this.resources.artifact < ARTIFACTS_REQUIRED) {
-      this.resources.artifact += 1;
+    if (this.countResource("artifact") < ARTIFACTS_REQUIRED) {
+      this.addResource("artifact", 1);
       this.pushHarvestFeed("artifact", 1);
     }
 
     this.invalidateResources();
     this.awardXp(70);
-    this.emit({ type: "beacon-loot" });
+    this.emit({
+      type: "beacon-loot",
+      source: "beacon",
+      worldX: beacon.x,
+      worldY: beacon.groundY + 1,
+      worldZ: beacon.z,
+    });
     this.showToast(
-      `Supply Beacon looted! Island Artifacts: ${String(this.resources.artifact)}/${String(ARTIFACTS_REQUIRED)}`,
+      `Supply Beacon looted! Island Artifacts: ${String(this.countResource("artifact"))}/${String(ARTIFACTS_REQUIRED)}`,
       "gain",
       3.8,
     );
@@ -5886,13 +7109,51 @@ export class PrimalSimulation {
     if (!mount || mount.attackCooldown > 0) {
       return;
     }
+    mount.yaw = this.playerYaw;
+    mount.attackCooldown = DINO_SPECIES_SPECS[mount.species].attackCooldown * 0.85;
+    this.beginTameStrike(mount, null);
+  }
+
+  /** Starts the attack animation; `stepTameStrike` lands the hit when the wind-up runs out. */
+  private beginTameStrike(dino: MutableDino, target: MutableDino | null): void {
+    dino.windupTimer = TAME_WINDUP_SECONDS;
+    dino.attackTimer = TAME_WINDUP_SECONDS + MELEE_FOLLOW_THROUGH_SECONDS;
+    dino.strikeTargetId = target?.id ?? null;
+  }
+
+  private stepTameStrike(dino: MutableDino, dt: number): void {
+    if (!dino.tamed || dino.windupTimer <= 0) {
+      return;
+    }
+    dino.windupTimer -= dt;
+    if (dino.windupTimer > 1e-6) {
+      return;
+    }
+    dino.windupTimer = 0;
+    if (dino.id === this.mountedDinoId) {
+      this.landMountPrimaryAttack(dino);
+      return;
+    }
+    const target = this.findDinoById(dino.strikeTargetId);
+    dino.strikeTargetId = null;
+    if (
+      target &&
+      !target.tamed &&
+      target.aiState !== "dead" &&
+      Math.hypot(target.x - dino.x, target.z - dino.z) <=
+        getMeleeReach(dino) +
+          DINO_SPECIES_SPECS[target.species].radius +
+          0.7 +
+          MELEE_STRIKE_GRACE &&
+      this.canDinoReachDino(dino, target)
+    ) {
+      this.damageDino(target, this.getDinoAttackDamage(dino), 0, true, dino.x, dino.z, dino);
+    }
+  }
+
+  private landMountPrimaryAttack(mount: MutableDino): void {
     const spec = DINO_SPECIES_SPECS[mount.species];
     const mountDmg = this.getDinoAttackDamage(mount);
-    mount.yaw = this.playerYaw;
-    mount.attackCooldown = spec.attackCooldown * 0.85;
-    mount.attackTimer = 0.45;
-    this.emit({ type: "dino-roar", species: mount.species, intense: false });
-
     const reach = spec.attackRange + 2.2;
     const fx = Math.sin(mount.yaw);
     const fz = Math.cos(mount.yaw);
@@ -5908,7 +7169,7 @@ export class PrimalSimulation {
       const dist = Math.hypot(dx, dz);
       if (dist <= reach + DINO_SPECIES_SPECS[target.species].radius) {
         const dot = dist > 0.01 ? (dx * fx + dz * fz) / dist : 1;
-        if (dot >= 0.25) {
+        if (dot >= 0.25 && this.canDinoReachDino(mount, target)) {
           const postState = this.damageDino(target, mountDmg, 10, true, mount.x, mount.z, mount);
           if (postState !== "dead") {
             if (mount.species === "stego" && mount.plateMode === "heavy") {
@@ -5931,7 +7192,11 @@ export class PrimalSimulation {
         const dx = target.x - mount.x;
         const dz = target.z - mount.z;
         const dist = Math.hypot(dx, dz);
-        if (dist <= reach + DINO_SPECIES_SPECS[target.species].radius) {
+        if (
+          dist <= reach + DINO_SPECIES_SPECS[target.species].radius &&
+          this.canDinoReachDino(mount, target)
+        ) {
+          this.emit({ type: "mount-attack", species: mount.species, hit: true });
           this.harvestCarcass(target, "fists", true);
           this.awardDinoXp(mount, 6);
           return;
@@ -5949,9 +7214,8 @@ export class PrimalSimulation {
       const dx = node.x - mount.x;
       const dz = node.z - mount.z;
       const dist = Math.hypot(dx, dz);
-      const nodeRadius = getResourceColliderRadius(node.kind, node.x, node.z, node.scale);
-      const surfaceDist = Math.max(0, dist - nodeRadius);
-      if (surfaceDist <= bestNodeDist) {
+      const surfaceDist = Math.max(0, dist - node.colliderRadius);
+      if (surfaceDist <= bestNodeDist && this.canMountReachNode(mount, node)) {
         const dot = dist > 0.05 ? (dx * fx + dz * fz) / dist : 1;
         if (dot >= 0.05) {
           bestNodeDist = surfaceDist;
@@ -5959,6 +7223,11 @@ export class PrimalSimulation {
         }
       }
     }
+    this.emit({
+      type: "mount-attack",
+      species: mount.species,
+      hit: hitLiveTarget || bestNode !== null,
+    });
     if (bestNode) {
       this.harvestNodeForMount(bestNode, mount);
     }
@@ -5988,7 +7257,12 @@ export class PrimalSimulation {
     mount.specialCooldown = 3.5;
     mount.roarPulse = 1;
     mount.attackTimer = 0.6;
-    this.emit({ type: "dino-roar", species: mount.species, intense: true });
+    this.emit({
+      type: "dino-roar",
+      species: mount.species,
+      intense: true,
+      ...this.originOf(mount),
+    });
 
     if (mount.species === "parasaur") {
       let nearestDist = Infinity;
@@ -6029,7 +7303,8 @@ export class PrimalSimulation {
         if (
           !node.depleted &&
           (node.kind === "metal-node" || node.kind === "boulder") &&
-          Math.hypot(node.x - mount.x, node.z - mount.z) <= spec.attackRange + 2.5
+          Math.hypot(node.x - mount.x, node.z - mount.z) <= spec.attackRange + 2.5 &&
+          this.canMountReachNode(mount, node)
         ) {
           this.harvestNodeForMount(node, mount);
         }
@@ -6055,6 +7330,7 @@ export class PrimalSimulation {
             postHitState !== "dead" &&
             target.species !== "trex"
           ) {
+            target.windupTimer = 0;
             target.aiState = "flee";
             target.aggroTimer = 6;
           }
@@ -6111,7 +7387,7 @@ export class PrimalSimulation {
       let pad = unlootedPad;
       let tier: BeaconTier | null = unlootedPad ? unlootedPad.tier : null;
 
-      if (!pad && (this.sandboxContinued || this.resources.artifact < ARTIFACTS_REQUIRED)) {
+      if (!pad && (this.sandboxContinued || this.countResource("artifact") < ARTIFACTS_REQUIRED)) {
         pad = SUPPLY_BEACON_PADS[this.beaconCycleIndex % SUPPLY_BEACON_PADS.length];
         tier = BEACON_TIER_ROTATION[this.beaconCycleIndex % BEACON_TIER_ROTATION.length] ?? "white";
         this.beaconCycleIndex += 1;
@@ -6212,6 +7488,12 @@ export class PrimalSimulation {
             hitZ = closestZ;
           }
         }
+        if (
+          hitTarget &&
+          this.isShielded(prevX, prevZ, hitTarget.x, hitTarget.z, (prevY + proj.y) * 0.5)
+        ) {
+          hitTarget = null;
+        }
         if (hitTarget) {
           if (proj.kind === "bola") {
             this.applyBolaHit(hitTarget);
@@ -6240,7 +7522,11 @@ export class PrimalSimulation {
         }
       } else if (!remove && !proj.fromPlayer) {
         const horiz = Math.hypot(proj.x - this.playerX, proj.z - this.playerZ);
-        if (horiz <= 1.25 && Math.abs(proj.y - (this.playerY + 1.0)) <= 1.5) {
+        if (
+          horiz <= 1.25 &&
+          Math.abs(proj.y - (this.playerY + 1.0)) <= 1.5 &&
+          !this.isShielded(prevX, prevZ, this.playerX, this.playerZ, proj.y)
+        ) {
           this.venomTimer = Math.max(this.venomTimer, 4.5);
           this.applyPlayerDamage(proj.damage, true, true, true);
           remove = true;
@@ -6248,7 +7534,13 @@ export class PrimalSimulation {
         }
       }
 
-      if (!hitEntity) {
+      if (!hitEntity && this.isShielded(prevX, prevZ, proj.x, proj.z, (prevY + proj.y) * 0.5)) {
+        // Stopped by a wall: a thrown spear drops on the thrower's side
+        proj.x = prevX;
+        proj.z = prevZ;
+        remove = true;
+        hitTerrain = true;
+      } else if (!hitEntity) {
         const groundY = sampleTerrainHeight(proj.x, proj.z);
         if (proj.y <= groundY) {
           remove = true;
@@ -6290,40 +7582,76 @@ export class PrimalSimulation {
     dino.bolaImmunityTimer = BOLA_IMMUNITY_SECONDS;
     dino.speed = 0;
     dino.flying = false;
-    this.emit({ type: "bola-trap", species: dino.species });
+    dino.windupTimer = 0;
+    dino.attackTimer = 0;
+    this.emit({ type: "bola-trap", species: dino.species, ...this.originOf(dino) });
     this.showToast(`Snared ${dino.name} with Bola (${String(BOLA_SNARE_SECONDS)}s)!`, "tame", 2.6);
   }
 
+  /** Herds and packs turn on whoever struck one of them. */
   private alertNearbyKin(struck: MutableDino): void {
-    if (struck.species === "trike" || struck.species === "stego" || struck.species === "anky") {
-      for (const other of this.dinos) {
-        if (
-          other.id !== struck.id &&
-          !other.tamed &&
-          other.species === struck.species &&
-          other.aiState !== "dead" &&
-          other.aiState !== "unconscious" &&
-          Math.hypot(other.x - struck.x, other.z - struck.z) <= 18
-        ) {
-          other.aiState = "chase";
-          other.aggroTimer = 14;
-        }
+    const isHerd =
+      struck.species === "trike" || struck.species === "stego" || struck.species === "anky";
+    const isPack = struck.species === "raptor" || struck.species === "dilophosaur";
+    if (!isHerd && !isPack) {
+      return;
+    }
+    const range = isHerd ? 18 : 16;
+    for (const other of this.dinos) {
+      if (
+        other.id === struck.id ||
+        other.tamed ||
+        other.species !== struck.species ||
+        other.aiState === "dead" ||
+        other.aiState === "unconscious" ||
+        Math.hypot(other.x - struck.x, other.z - struck.z) > range
+      ) {
+        continue;
       }
-    } else if (struck.species === "raptor" || struck.species === "dilophosaur") {
-      for (const other of this.dinos) {
-        if (
-          other.id !== struck.id &&
-          !other.tamed &&
-          other.species === struck.species &&
-          other.aiState !== "dead" &&
-          other.aiState !== "unconscious" &&
-          Math.hypot(other.x - struck.x, other.z - struck.z) <= 16
-        ) {
-          other.aiState = "chase";
-          other.aggroTimer = 14;
-        }
+      if (other.aiState !== "chase" && other.aiState !== "attack") {
+        this.announceAggro(other);
+        other.aiState = "chase";
+        other.blockedTimer = 0;
+        other.foeId = struck.foeId;
+      }
+      other.aggroTimer = 14;
+    }
+  }
+
+  /** Leaves a dead companion's cargo behind. Returns how it can be recovered. */
+  private dropTameCargo(dino: MutableDino): "none" | "new-cache" | "merged" {
+    let carried = 0;
+    for (const key of ALL_RESOURCE_IDS) {
+      carried += countOf(dino.inventory, key);
+    }
+    if (carried <= 0) {
+      return "none";
+    }
+    let cached = 0;
+    if (this.deathBeacon.active) {
+      for (const key of ALL_RESOURCE_IDS) {
+        cached += countOf(this.deathBeacon.dropped, key);
       }
     }
+    const merging = cached > 0;
+    if (!merging) {
+      this.deathBeacon = {
+        x: dino.x,
+        y: Math.max(sampleTerrainHeight(dino.x, dino.z), WATER_Y),
+        z: dino.z,
+        active: true,
+        remainingSeconds: DEATH_BEACON_DURATION_SECONDS,
+        dropped: createEmptyResources(),
+      };
+    }
+    for (const key of ALL_RESOURCE_IDS) {
+      this.deathBeacon.dropped[key] =
+        countOf(this.deathBeacon.dropped, key) + countOf(dino.inventory, key);
+    }
+    this.deathBeacon.remainingSeconds = DEATH_BEACON_DURATION_SECONDS;
+    dino.inventory = {};
+    dino.spoilage = createSpoilageState();
+    return merging ? "merged" : "new-cache";
   }
 
   private handleDinoDeath(
@@ -6347,16 +7675,34 @@ export class PrimalSimulation {
     if (this.whistleTargetDinoId === dino.id) {
       this.whistleTargetDinoId = null;
     }
+    this.resetDinoCombatState(dino);
+    dino.flying = false;
+    if (!spec.aquatic) {
+      dino.y = this.getDinoFloorY(dino, dino.x, dino.z);
+    }
     if (dino.tamed) {
       dino.carcassRemaining = 0;
       dino.carcassDecayTimer = 0;
+      dino.respawnTimer = TAME_RESPAWN_SECONDS;
       this.emit({
         type: "dino-died",
         species: dino.species,
         tamed: true,
         name: dino.name,
+        ...this.originOf(dino),
       });
-      this.showToast(`Your tamed ${dino.name} (Lv ${String(dino.level)}) was killed!`, "warn", 4.5);
+      const cargo = this.dropTameCargo(dino);
+      const cargoNote =
+        cargo === "new-cache"
+          ? " Its cargo lies in a cache where it fell."
+          : cargo === "merged"
+            ? " Its cargo was added to your Death Cache."
+            : "";
+      this.showToast(
+        `Your tamed ${dino.name} (Lv ${String(dino.level)}) was killed!${cargoNote}`,
+        "warn",
+        4.5,
+      );
     } else {
       dino.carcassRemaining = 1.0;
       dino.carcassDecayTimer = CARCASS_DECAY_SECONDS;
@@ -6366,6 +7712,7 @@ export class PrimalSimulation {
         species: dino.species,
         tamed: false,
         name: dino.name,
+        ...this.originOf(dino),
       });
       if (attackerDino && attackerDino.tamed) {
         this.awardDinoXp(attackerDino, spec.xpOnKill);
@@ -6385,8 +7732,13 @@ export class PrimalSimulation {
       } else if (fromPlayer) {
         this.stats.dinosDefeated += 1;
         this.awardXp(spec.xpOnKill);
-        if (dino.species === "trex" && this.resources.artifact < ARTIFACTS_REQUIRED) {
-          this.resources.artifact += 1;
+        if (
+          dino.species === "trex" &&
+          !this.rexArtifactGranted &&
+          this.countResource("artifact") < ARTIFACTS_REQUIRED
+        ) {
+          this.rexArtifactGranted = true;
+          this.addResource("artifact", 1);
           this.invalidateResources();
           this.pushHarvestFeed("artifact", 1);
           this.showToast(
@@ -6415,6 +7767,30 @@ export class PrimalSimulation {
     }
   }
 
+  /**
+   * The Guardian cannot be worn down for free: attacks from outside its grounds do nothing, and
+   * neither do the player's while a wall, water, or altitude keeps it from fighting back.
+   */
+  private canHurtGuardian(boss: MutableDino, attackerDino?: MutableDino): boolean {
+    const isPlayerAttack = attackerDino === undefined || attackerDino.id === this.mountedDinoId;
+    const originX = attackerDino ? attackerDino.x : this.playerX;
+    const originZ = attackerDino ? attackerDino.z : this.playerZ;
+    let reason: string | null = null;
+    if (Math.hypot(originX - OBELISK_POS.x, originZ - OBELISK_POS.z) > BOSS_ARENA_RADIUS) {
+      reason = "The Guardian shrugs off attacks from outside the obelisk grounds.";
+    } else if (isPlayerAttack && boss.blockedTimer >= BOSS_FORTIFY_SECONDS) {
+      reason = "The Guardian shrugs off attacks while it cannot reach you.";
+    }
+    if (reason === null) {
+      return true;
+    }
+    if (this.bossImmuneToastTimer <= 0) {
+      this.bossImmuneToastTimer = 4;
+      this.showToast(reason, "warn", 3.0);
+    }
+    return false;
+  }
+
   private damageDino(
     dino: MutableDino,
     damage: number,
@@ -6425,6 +7801,9 @@ export class PrimalSimulation {
     attackerDino?: MutableDino,
   ): DinoAiState {
     if (dino.aiState === "dead") {
+      return dino.aiState;
+    }
+    if (dino.isBoss && !this.canHurtGuardian(dino, attackerDino)) {
       return dino.aiState;
     }
     const spec = DINO_SPECIES_SPECS[dino.species];
@@ -6499,10 +7878,11 @@ export class PrimalSimulation {
         dino.flying = false;
         dino.y = spec.aquatic
           ? Math.max(sampleTerrainHeight(dino.x, dino.z) + 0.45, Math.min(WATER_Y - 0.9, dino.y))
-          : sampleTerrainHeight(dino.x, dino.z);
+          : this.getDinoFloorY(dino, dino.x, dino.z);
+        this.resetDinoCombatState(dino);
         dino.tameEffectiveness = 100;
         dino.hungerProgress = 1;
-        this.emit({ type: "dino-ko", species: dino.species });
+        this.emit({ type: "dino-ko", species: dino.species, ...this.originOf(dino) });
         this.showToast(
           `${dino.name} knocked unconscious! Feed ${spec.diet === "herbivore" ? "Sweetberries" : "Raw Meat"} to tame!`,
           "tame",
@@ -6523,17 +7903,50 @@ export class PrimalSimulation {
       worldZ: dino.z,
     });
 
+    let calledOut = false;
     if (!dino.tamed && dino.aiState !== "unconscious") {
+      const fromCompanion = attackerDino !== undefined && attackerDino.id !== this.mountedDinoId;
       if (spec.temperament === "docile" || spec.temperament === "skittish") {
+        dino.foeId = fromCompanion ? attackerDino.id : null;
+        dino.windupTimer = 0;
         dino.aiState = "flee";
         dino.aggroTimer = 6.5;
-      } else if (fromPlayer) {
-        dino.aiState = "chase";
-        dino.aggroTimer = 14;
+      } else if (fromCompanion || fromPlayer) {
+        if (!fromCompanion) {
+          dino.foeId = null;
+          dino.playerFocusTimer = 3;
+          dino.provokedTimer = PROVOKED_SECONDS;
+        } else if (dino.playerFocusTimer <= 0) {
+          dino.foeId = attackerDino.id;
+        }
+        if (dino.calmTimer > 0 && !fromCompanion && !dino.isBoss) {
+          // It already found the player out of reach: get out of range instead of standing there
+          dino.windupTimer = 0;
+          dino.aiState = "flee";
+          dino.aggroTimer = 6.5;
+        } else {
+          if (dino.aiState !== "chase" && dino.aiState !== "attack") {
+            this.announceAggro(dino);
+            calledOut = true;
+            dino.aiState = "chase";
+            dino.blockedTimer = 0;
+          }
+          dino.aggroTimer = 14;
+        }
       }
       if (fromPlayer) {
         this.alertNearbyKin(dino);
       }
+    }
+    if (
+      !calledOut &&
+      roundedDmg > 0 &&
+      dino.aiState !== "unconscious" &&
+      dino.hurtVocalCooldown <= 0 &&
+      Math.hypot(dino.x - this.playerX, dino.z - this.playerZ) <= VOCAL_COMBAT_RANGE
+    ) {
+      dino.hurtVocalCooldown = 3;
+      this.emitDinoVocal(dino, "hurt");
     }
     return dino.aiState;
   }
@@ -6549,6 +7962,13 @@ export class PrimalSimulation {
       dino.bolaTimer = Math.max(0, dino.bolaTimer - dt);
       dino.bolaImmunityTimer = Math.max(0, dino.bolaImmunityTimer - dt);
       dino.slowTimer = Math.max(0, dino.slowTimer - dt);
+      dino.playerFocusTimer = Math.max(0, dino.playerFocusTimer - dt);
+      dino.provokedTimer = Math.max(0, dino.provokedTimer - dt);
+      dino.calmTimer = Math.max(0, dino.calmTimer - dt);
+      dino.detourTimer = Math.max(0, dino.detourTimer - dt);
+      dino.vocalCooldown = Math.max(0, dino.vocalCooldown - dt);
+      dino.attackVocalCooldown = Math.max(0, dino.attackVocalCooldown - dt);
+      dino.hurtVocalCooldown = Math.max(0, dino.hurtVocalCooldown - dt);
 
       // Carno bleed tick on living dinos (discrete 0.5s ticks, 2.5% maxHp/s without TE% penalty or hit spam)
       if (dino.aiState !== "dead" && dino.bleedTimer > 0) {
@@ -6575,6 +7995,10 @@ export class PrimalSimulation {
         dino.bleedTickTimer = 0;
       }
 
+      if (dino.aiState !== "dead") {
+        this.stepTameStrike(dino, dt);
+      }
+
       if (dino.aiState === "dead") {
         if (!dino.tamed) {
           if (dino.carcassRemaining > 0) {
@@ -6587,25 +8011,15 @@ export class PrimalSimulation {
           } else if (!dino.isBoss) {
             dino.respawnTimer -= dt;
             if (dino.respawnTimer <= 0) {
-              dino.x = dino.homeX;
-              dino.z = dino.homeZ;
-              const groundY = sampleTerrainHeight(dino.x, dino.z);
-              dino.y = spec.aquatic
-                ? Math.max(groundY + 0.5, Math.min(WATER_Y - 1.1, WATER_Y - 1.5))
-                : groundY;
-              dino.hp = dino.maxHp;
-              dino.torpor = 0;
-              dino.tameProgress = 0;
-              dino.tameEffectiveness = 100;
-              dino.hungerProgress = 1;
-              dino.bolaTimer = 0;
-              dino.bolaImmunityTimer = 0;
-              dino.bleedTimer = 0;
-              dino.bleedTickTimer = 0;
-              dino.slowTimer = 0;
-              dino.flying = false;
-              dino.aiState = "idle";
+              this.respawnDinoAtHome(dino);
             }
+          }
+        } else {
+          // A lost companion's species returns to its old range as a wild dinosaur
+          dino.respawnTimer -= dt;
+          if (dino.respawnTimer <= 0) {
+            this.revertDinoToWild(dino);
+            this.respawnDinoAtHome(dino);
           }
         }
         continue;
@@ -6630,14 +8044,82 @@ export class PrimalSimulation {
         continue;
       }
 
+      const prevX = dino.x;
+      const prevZ = dino.z;
+      dino.swimTargetY = WATER_Y - 1.5;
       if (dino.tamed) {
         this.stepTamedDinoAi(dino, dt);
       } else {
         this.stepWildDinoAi(dino, dt);
       }
+      if (spec.aquatic) {
+        const seabedY = sampleTerrainHeight(dino.x, dino.z) + 0.5;
+        const targetY = Math.max(seabedY, Math.min(WATER_Y - 1.0, dino.swimTargetY));
+        const climb = clamp(targetY - dino.y, -4 * dt, 4 * dt, 0);
+        dino.y = Math.max(seabedY, dino.y + climb);
+      }
+      this.stepDinoPresence(dino, Math.hypot(dino.x - prevX, dino.z - prevZ));
     }
 
-    this.resolveTamedDinoSeparation();
+    this.resolveDinoSeparation();
+  }
+
+  private respawnDinoAtHome(dino: MutableDino): void {
+    const spec = DINO_SPECIES_SPECS[dino.species];
+    dino.x = dino.homeX;
+    dino.z = dino.homeZ;
+    const groundY = sampleTerrainHeight(dino.x, dino.z);
+    dino.y = spec.aquatic ? Math.max(groundY + 0.5, WATER_Y - 1.5) : groundY;
+    dino.hp = dino.maxHp;
+    dino.stamina = dino.maxStamina;
+    dino.torpor = 0;
+    dino.tameProgress = 0;
+    dino.tameEffectiveness = 100;
+    dino.hungerProgress = 1;
+    dino.bolaTimer = 0;
+    dino.bolaImmunityTimer = 0;
+    dino.bleedTimer = 0;
+    dino.bleedTickTimer = 0;
+    dino.slowTimer = 0;
+    dino.flying = false;
+    this.resetDinoCombatState(dino);
+    dino.aiState = "idle";
+  }
+
+  /** Sparse calls and heavy footfalls from the dinosaurs around the player. */
+  private stepDinoPresence(dino: MutableDino, moved: number): void {
+    const distToPlayer = Math.hypot(dino.x - this.playerX, dino.z - this.playerZ);
+    const stride = DINO_FOOTSTEP_STRIDE[dino.species];
+    if (stride !== undefined && moved > 0.002 && distToPlayer <= DINO_FOOTSTEP_RANGE) {
+      dino.strideAccum += moved;
+      if (dino.strideAccum >= stride) {
+        dino.strideAccum %= stride;
+        this.emit({
+          type: "dino-footstep",
+          species: dino.species,
+          weight: dino.species === "carno" ? "light" : "heavy",
+          dinoId: dino.id,
+          worldX: dino.x,
+          worldY: dino.y,
+          worldZ: dino.z,
+        });
+      }
+    }
+    if (dino.vocalCooldown > 0 || this.globalIdleVocalTimer > 0) {
+      return;
+    }
+    if (
+      distToPlayer > VOCAL_IDLE_RANGE ||
+      dino.aiState === "chase" ||
+      dino.aiState === "attack" ||
+      dino.aiState === "flee"
+    ) {
+      dino.vocalCooldown = 2 + this.nextVocalRandom() * 6;
+      return;
+    }
+    dino.vocalCooldown = 14 + this.nextVocalRandom() * 20;
+    this.globalIdleVocalTimer = 4 + this.nextVocalRandom() * 5;
+    this.emitDinoVocal(dino, "idle");
   }
 
   private getTameFormationSlot(
@@ -6771,11 +8253,34 @@ export class PrimalSimulation {
       return;
     }
 
-    const colliderRadius = Math.min(1.4, spec.radius * 0.72);
-    this.resolveObstacleCollisionsInPlace(pos, colliderRadius);
-    dino.x = pos.x;
-    dino.z = pos.z;
-    const baseTerrainY = Math.max(sampleTerrainHeight(dino.x, dino.z), WATER_Y - spec.height * 0.4);
+    const swept = this.sweepObstacleCollisions(
+      dino.x,
+      dino.z,
+      targetX,
+      targetZ,
+      Math.min(1.4, spec.radius * 0.72),
+      spec.radius,
+    );
+    if (
+      !dino.tamed &&
+      sampleTerrainHeight(swept.x, swept.z) < -0.45 &&
+      sampleTerrainHeight(dino.x, dino.z) >= -0.45
+    ) {
+      return;
+    }
+    if (this.mountedDinoId === null) {
+      const bodyDist = spec.radius + PLAYER_COLLIDER_RADIUS;
+      const nextDist = Math.hypot(swept.x - this.playerX, swept.z - this.playerZ);
+      if (
+        nextDist < bodyDist &&
+        nextDist < Math.hypot(dino.x - this.playerX, dino.z - this.playerZ)
+      ) {
+        return;
+      }
+    }
+    dino.x = swept.x;
+    dino.z = swept.z;
+    const baseTerrainY = this.getDinoFloorY(dino, dino.x, dino.z);
     if (dino.flying) {
       const minFlyY = Math.max(baseTerrainY, WATER_Y + 0.1);
       if (dino.y < minFlyY) {
@@ -6786,37 +8291,50 @@ export class PrimalSimulation {
     }
   }
 
-  private resolveTamedDinoSeparation(iterations = 4): void {
-    const count = this.dinos.length;
-    if (count < 2) {
-      return;
+  /** Living dinosaurs never share space: every pair in the same medium is pushed apart. */
+  private resolveDinoSeparation(iterations = 4): void {
+    const bodies = this.scratchBodies;
+    bodies.length = 0;
+    for (const dino of this.dinos) {
+      if (dino.aiState !== "dead") {
+        bodies.push(dino);
+      }
     }
+    const count = bodies.length;
+    const mount = this.findDinoById(this.mountedDinoId);
+    const mountX = mount?.x ?? 0;
+    const mountY = mount?.y ?? 0;
+    const mountZ = mount?.z ?? 0;
+
     for (let iter = 0; iter < iterations; iter += 1) {
       let movedAny = false;
       for (let i = 0; i < count; i += 1) {
-        const a = this.dinos[i];
-        if (!a || !a.tamed || a.aiState === "dead") {
+        const a = bodies[i];
+        if (!a) {
           continue;
         }
         const specA = DINO_SPECIES_SPECS[a.species];
-        const aquaticA = Boolean(specA.aquatic);
         for (let j = i + 1; j < count; j += 1) {
-          const b = this.dinos[j];
-          if (!b || !b.tamed || b.aiState === "dead") {
+          const b = bodies[j];
+          if (!b) {
             continue;
           }
           const specB = DINO_SPECIES_SPECS[b.species];
-          if (aquaticA !== Boolean(specB.aquatic)) {
-            continue;
-          }
-          if (Math.abs(a.y - b.y) > 2.6) {
-            continue;
-          }
-          const minDist = this.getTamedMinSeparation(specA.radius, specB.radius);
+          const bothTamed = a.tamed && b.tamed;
+          const minDist = bothTamed
+            ? this.getTamedMinSeparation(specA.radius, specB.radius)
+            : specA.radius + specB.radius;
           const dx = b.x - a.x;
           const dz = b.z - a.z;
+          if (Math.abs(dx) >= minDist || Math.abs(dz) >= minDist) {
+            continue;
+          }
           const distSq = dx * dx + dz * dz;
-          if (distSq >= minDist * minDist) {
+          if (
+            distSq >= minDist * minDist - 1e-6 ||
+            Math.abs(a.y - b.y) > 2.6 ||
+            Boolean(specA.aquatic) !== Boolean(specB.aquatic)
+          ) {
             continue;
           }
 
@@ -6832,38 +8350,34 @@ export class PrimalSimulation {
             nz = Math.sin(fallbackAngle);
           }
 
-          const aMounted = a.id === this.mountedDinoId;
-          const bMounted = b.id === this.mountedDinoId;
+          const aMounted = a === mount;
+          const bMounted = b === mount;
+          const aPinned = a.aiState === "unconscious" || a.bolaTimer > 0;
+          const bPinned = b.aiState === "unconscious" || b.bolaTimer > 0;
           let wA: number;
-          let wB: number;
-          if (aMounted && !bMounted) {
-            wA = 0;
-            wB = 1;
-          } else if (bMounted && !aMounted) {
-            wA = 1;
-            wB = 0;
-          } else if (aMounted && bMounted) {
+          if (aPinned && bPinned) {
             continue;
-          } else {
+          } else if (aPinned || (aMounted && b.tamed)) {
+            wA = 0;
+          } else if (bPinned || (bMounted && a.tamed)) {
+            wA = 1;
+          } else if (bothTamed) {
             const aStay = a.whistleOrder === "stay";
             const bStay = b.whistleOrder === "stay";
-            if (aStay && !bStay) {
-              wA = 0.25;
-              wB = 0.75;
-            } else if (bStay && !aStay) {
-              wA = 0.75;
-              wB = 0.25;
-            } else {
-              wA = 0.5;
-              wB = 0.5;
-            }
+            wA = aStay === bStay ? 0.5 : aStay ? 0.25 : 0.75;
+          } else {
+            // The heavier body gives less ground
+            const massA = specA.radius * specA.radius;
+            const massB = specB.radius * specB.radius;
+            wA = massB / (massA + massB);
           }
 
-          const overlap = minDist - dist;
+          const overlap = bothTamed ? minDist - dist : Math.min(0.12, minDist - dist);
           if (wA > 0) {
             this.applySeparatedDinoPosition(a, a.x - nx * overlap * wA, a.z - nz * overlap * wA);
           }
-          if (wB > 0) {
+          if (wA < 1) {
+            const wB = 1 - wA;
             this.applySeparatedDinoPosition(b, b.x + nx * overlap * wB, b.z + nz * overlap * wB);
           }
           movedAny = true;
@@ -6873,12 +8387,28 @@ export class PrimalSimulation {
         break;
       }
     }
+
+    if (mount && (mount.x !== mountX || mount.z !== mountZ || mount.y !== mountY)) {
+      this.playerX = mount.x;
+      this.playerZ = mount.z;
+      this.playerY += mount.y - mountY;
+    }
+    bodies.length = 0;
   }
 
   private stepTamedDinoAi(dino: MutableDino, dt: number): void {
     const spec = DINO_SPECIES_SPECS[dino.species];
     dino.hp = Math.min(dino.maxHp, dino.hp + 1.5 * dt);
     dino.stamina = Math.min(dino.maxStamina, dino.stamina + 18 * dt);
+
+    if (dino.flying) {
+      // Riderless in the air: glide down before doing anything else
+      const floorY = this.getDinoFloorY(dino, dino.x, dino.z);
+      dino.speed = 0;
+      dino.y = Math.max(floorY, dino.y - 8 * dt);
+      dino.flying = dino.y > floorY + 0.05;
+      return;
+    }
 
     // 1. Tactical Whistle: Attack Target
     if (dino.whistleOrder === "attack-target") {
@@ -6894,14 +8424,17 @@ export class PrimalSimulation {
           : undefined;
       if (target) {
         const dist = Math.hypot(target.x - dino.x, target.z - dino.z);
-        if (dist <= spec.attackRange + DINO_SPECIES_SPECS[target.species].radius + 0.7) {
+        if (
+          dist <= getMeleeReach(dino) + DINO_SPECIES_SPECS[target.species].radius + 0.7 &&
+          this.canDinoReachDino(dino, target)
+        ) {
           dino.aiState = "attack";
           dino.speed = 0;
           dino.yaw = lerpAngle(dino.yaw, Math.atan2(target.x - dino.x, target.z - dino.z), 8 * dt);
           if (dino.attackCooldown <= 0) {
             dino.attackCooldown = spec.attackCooldown;
-            dino.attackTimer = 0.4;
-            this.damageDino(target, this.getDinoAttackDamage(dino), 0, true, dino.x, dino.z, dino);
+            this.announceAttack(dino);
+            this.beginTameStrike(dino, target);
           }
         } else {
           dino.aiState = "chase";
@@ -6959,7 +8492,7 @@ export class PrimalSimulation {
     if (dino.stance !== "passive") {
       const searchRange =
         dino.whistleOrder === "stay"
-          ? spec.attackRange + 2.2
+          ? getMeleeReach(dino) + 2.8
           : dino.stance === "aggressive"
             ? 18
             : 16;
@@ -6978,7 +8511,7 @@ export class PrimalSimulation {
         const d = Math.hypot(other.x - dino.x, other.z - dino.z);
         const maxRange =
           dino.whistleOrder === "stay"
-            ? spec.attackRange + DINO_SPECIES_SPECS[other.species].radius + 0.6
+            ? getMeleeReach(dino) + DINO_SPECIES_SPECS[other.species].radius + 0.6
             : bestDist;
         if (d < Math.min(bestDist, maxRange)) {
           bestDist = d;
@@ -6989,13 +8522,16 @@ export class PrimalSimulation {
 
     if (threat) {
       const dist = Math.hypot(threat.x - dino.x, threat.z - dino.z);
-      if (dist <= spec.attackRange + DINO_SPECIES_SPECS[threat.species].radius + 0.6) {
+      if (
+        dist <= getMeleeReach(dino) + DINO_SPECIES_SPECS[threat.species].radius + 0.6 &&
+        this.canDinoReachDino(dino, threat)
+      ) {
         dino.speed = 0;
         dino.yaw = lerpAngle(dino.yaw, Math.atan2(threat.x - dino.x, threat.z - dino.z), 8 * dt);
         if (dino.attackCooldown <= 0) {
           dino.attackCooldown = spec.attackCooldown;
-          dino.attackTimer = 0.4;
-          this.damageDino(threat, this.getDinoAttackDamage(dino), 0, true, dino.x, dino.z, dino);
+          this.announceAttack(dino);
+          this.beginTameStrike(dino, threat);
         }
       } else if (dino.whistleOrder !== "stay") {
         this.moveDinoToward(dino, threat.x, threat.z, spec.runSpeed * 0.9, dt);
@@ -7075,6 +8611,59 @@ export class PrimalSimulation {
     this.playerKnockVz += (dz / len) * impulse;
   }
 
+  /** The dinosaur this one is fighting or fleeing, or `null` when that is the player. */
+  private resolveFoe(dino: MutableDino): MutableDino | null {
+    if (dino.foeId === null) {
+      return null;
+    }
+    const foe = this.findDinoById(dino.foeId);
+    if (
+      foe &&
+      foe.aiState !== "dead" &&
+      foe.aiState !== "unconscious" &&
+      foe.id !== this.mountedDinoId &&
+      Math.hypot(foe.x - dino.x, foe.z - dino.z) <= 40
+    ) {
+      return foe;
+    }
+    dino.foeId = null;
+    return null;
+  }
+
+  private canNoticePlayer(dino: MutableDino): boolean {
+    const spec = DINO_SPECIES_SPECS[dino.species];
+    if (dino.calmTimer > 0 || !this.isPlayingMode() || this.isPlayerInGuardianArena()) {
+      return false;
+    }
+    const range = spec.aggroRange * (this.crouching ? 0.6 : 1.0);
+    if (Math.hypot(this.playerX - dino.x, this.playerZ - dino.z) > range) {
+      return false;
+    }
+    if (Math.hypot(this.playerX - dino.homeX, this.playerZ - dino.homeZ) > WILD_TERRITORY_RADIUS) {
+      return false;
+    }
+    if (spec.aquatic ? !this.isPlayerInSharkWater() : this.playerBodyAltitude > spec.height + 2) {
+      return false;
+    }
+    return !this.isShielded(dino.x, dino.z, this.playerX, this.playerZ, this.playerBodyY + 1);
+  }
+
+  /** Local predators keep clear of the obelisk while the Guardian is alive. */
+  private isPlayerInGuardianArena(): boolean {
+    return (
+      this.bossGuardianId !== null &&
+      Math.hypot(this.playerX - OBELISK_POS.x, this.playerZ - OBELISK_POS.z) <= BOSS_ARENA_RADIUS &&
+      this.getActiveBossGuardian() !== null
+    );
+  }
+
+  private isPlayerInSharkWater(): boolean {
+    return (
+      (this.inWater || this.underwater) &&
+      WATER_Y - sampleTerrainHeight(this.playerX, this.playerZ) >= MEGALODON_MIN_WATER_DEPTH
+    );
+  }
+
   private stepWildDinoAi(dino: MutableDino, dt: number): void {
     const spec = DINO_SPECIES_SPECS[dino.species];
     const distToPlayer = Math.hypot(this.playerX - dino.x, this.playerZ - dino.z);
@@ -7084,47 +8673,48 @@ export class PrimalSimulation {
       dino.torpor = Math.max(0, dino.torpor - spec.torporDecayPerSec * 0.5 * dt);
     }
 
-    // Crouch stealth reduces wild aggro detection radius to 0.6× (G1)
-    const effectiveAggroRange = spec.aggroRange * (this.crouching ? 0.6 : 1.0);
-    const playerWaterDepth = WATER_Y - sampleTerrainHeight(this.playerX, this.playerZ);
-    const playerReachable = spec.aquatic
-      ? (this.inWater || this.underwater) && playerWaterDepth >= MEGALODON_MIN_WATER_DEPTH
-      : true;
+    if (dino.isBoss) {
+      this.stepGuardianAi(dino, dt);
+      return;
+    }
 
     if (
       spec.temperament === "aggressive" &&
-      playerReachable &&
       dino.aiState !== "chase" &&
       dino.aiState !== "attack" &&
       dino.aiState !== "flee" &&
-      distToPlayer <= effectiveAggroRange &&
-      this.mode === "playing"
+      this.canNoticePlayer(dino)
     ) {
       dino.aiState = "chase";
       dino.aggroTimer = 12;
-      if (dino.species === "trex" || dino.species === "carno") {
-        dino.roarPulse = 1;
-        this.emit({ type: "dino-roar", species: dino.species, intense: true });
-      }
+      dino.foeId = null;
+      dino.windupTimer = 0;
+      dino.blockedTimer = 0;
+      this.announceAggro(dino);
     }
 
     // Fleeing
     if (dino.aiState === "flee") {
+      const foe = this.resolveFoe(dino);
+      const threatX = foe ? foe.x : this.playerX;
+      const threatZ = foe ? foe.z : this.playerZ;
+      const awayX = dino.x - threatX;
+      const awayZ = dino.z - threatZ;
+      const threatDist = Math.hypot(awayX, awayZ);
       if (dino.bolaTimer > 0) {
         dino.speed = 0;
         dino.flying = false;
         return;
       }
-      if (dino.aggroTimer <= 0 || distToPlayer > 28) {
+      if (dino.aggroTimer <= 0 || threatDist > 28) {
         dino.aiState = "wander";
         dino.speed = 0;
         dino.flying = false;
+        dino.foeId = null;
         return;
       }
       dino.flying = Boolean(spec.flying);
-      const awayX = dino.x - this.playerX;
-      const awayZ = dino.z - this.playerZ;
-      const len = Math.max(0.01, Math.hypot(awayX, awayZ));
+      const len = Math.max(0.01, threatDist);
       this.moveDinoToward(
         dino,
         dino.x + (awayX / len) * 10,
@@ -7136,130 +8726,37 @@ export class PrimalSimulation {
     }
 
     dino.flying = false;
+    if (spec.flying) {
+      const floorY = this.getDinoFloorY(dino, dino.x, dino.z);
+      dino.y = Math.max(floorY, dino.y - 6 * dt);
+    }
 
-    // Chasing / Attacking Player
+    // Chasing / Attacking
     if (dino.aiState === "chase" || dino.aiState === "attack") {
-      if (spec.aquatic && !playerReachable) {
+      const foe = this.resolveFoe(dino);
+      const lostPlayer =
+        !foe &&
+        ((spec.aquatic && !this.isPlayerInSharkWater()) ||
+          distToPlayer > Math.max(spec.aggroRange * 2.4, 48) ||
+          (distToPlayer > Math.max(spec.aggroRange * 1.9, 34) && dino.aggroTimer <= 0));
+      if (lostPlayer) {
         dino.aiState = "wander";
         dino.speed = 0;
+        this.resetDinoCombatState(dino);
         return;
       }
       if (
-        !dino.isBoss &&
-        (distToPlayer > Math.max(spec.aggroRange * 2.4, 48) ||
-          (distToPlayer > Math.max(spec.aggroRange * 1.9, 34) && dino.aggroTimer <= 0))
+        !foe &&
+        dino.provokedTimer <= 0 &&
+        Math.hypot(dino.x - dino.homeX, dino.z - dino.homeZ) > WILD_TERRITORY_RADIUS
       ) {
-        dino.aiState = "wander";
-        dino.speed = 0;
+        this.giveUpChase(dino);
         return;
       }
-
-      // Alpha Rex Obelisk Guardian periodic AoE Roar Shockwave (every 14s within 14m)
-      if (dino.isBoss && distToPlayer <= BOSS_ROAR_RADIUS && dino.specialCooldown <= 0) {
-        dino.specialCooldown = BOSS_ROAR_INTERVAL_SECONDS;
-        dino.roarPulse = 1;
-        this.emit({ type: "dino-roar", species: dino.species, intense: true });
-        const bossMounted =
-          this.mountedDinoId !== null
-            ? this.dinos.find((d) => d.id === this.mountedDinoId && d.aiState !== "dead")
-            : undefined;
-        if (bossMounted) {
-          bossMounted.stamina = Math.max(0, bossMounted.stamina - BOSS_ROAR_STAMINA_DRAIN);
-          this.damageDino(bossMounted, BOSS_ROAR_DAMAGE, 0, false, dino.x, dino.z);
-        } else {
-          const rdx = this.playerX - dino.x;
-          const rdz = this.playerZ - dino.z;
-          const rLen = Math.max(0.05, Math.hypot(rdx, rdz));
-          // 28 m/s initial velocity under exp(-8t) damping yields 3.5m pushback
-          this.playerKnockVx += (rdx / rLen) * 28;
-          this.playerKnockVz += (rdz / rLen) * 28;
-          this.stamina = Math.max(0, this.stamina - BOSS_ROAR_STAMINA_DRAIN);
-          this.applyPlayerDamage(BOSS_ROAR_DAMAGE, false, true, true);
-        }
-        if (this.isPlayingMode()) {
-          this.showToast(`${dino.name} unleashes a seismic Roar Shockwave!`, "warn", 2.6);
-        }
-      }
-
-      if (
-        spec.rangedSpit &&
-        distToPlayer >= 5.2 &&
-        distToPlayer <= 13.5 &&
-        dino.attackCooldown <= 0
-      ) {
-        dino.aiState = "attack";
-        dino.attackCooldown = 2.6;
-        dino.attackTimer = 0.5;
-        dino.yaw = Math.atan2(this.playerX - dino.x, this.playerZ - dino.z);
-        const dx = this.playerX - dino.x;
-        const dy = this.playerY + 1.0 - (dino.y + 0.9);
-        const dz = this.playerZ - dino.z;
-        const dist3 = Math.max(0.1, Math.hypot(dx, dy, dz));
-        const spitSpeed = 18;
-        this.pushProjectile({
-          id: `proj-${String(this.nextEntityId++)}`,
-          kind: "venom",
-          fromPlayer: false,
-          x: dino.x + (dx / dist3) * 0.9,
-          y: dino.y + 1.05,
-          z: dino.z + (dz / dist3) * 0.9,
-          vx: (dx / dist3) * spitSpeed,
-          vy: (dy / dist3) * spitSpeed + 1.4,
-          vz: (dz / dist3) * spitSpeed,
-          age: 0,
-          damage: Math.round(9 * (1 + (dino.level - 1) * 0.03)),
-          torporDamage: 0,
-        });
-        this.emit({ type: "projectile-fire", kind: "venom" });
+      if (!foe && this.trySpitVenom(dino, distToPlayer)) {
         return;
       }
-
-      const mountedMount =
-        this.mountedDinoId !== null
-          ? this.dinos.find((d) => d.id === this.mountedDinoId)
-          : undefined;
-      const effectiveAttackRange =
-        spec.attackRange +
-        (mountedMount ? DINO_SPECIES_SPECS[mountedMount.species].radius * 0.6 : 0);
-
-      if (distToPlayer <= effectiveAttackRange) {
-        dino.aiState = "attack";
-        dino.speed = 0;
-        dino.yaw = lerpAngle(
-          dino.yaw,
-          Math.atan2(this.playerX - dino.x, this.playerZ - dino.z),
-          9 * dt,
-        );
-        if (dino.attackCooldown <= 0) {
-          dino.attackCooldown = spec.attackCooldown;
-          dino.attackTimer = 0.45;
-          const attackDmg = this.getDinoAttackDamage(dino);
-          if (mountedMount) {
-            const postState = this.damageDino(
-              mountedMount,
-              attackDmg * 0.7,
-              0,
-              false,
-              dino.x,
-              dino.z,
-            );
-            if (dino.species === "carno" && postState !== "dead") {
-              mountedMount.bleedTimer = Math.max(mountedMount.bleedTimer, 5.0);
-            }
-          } else {
-            this.applyPlayerKnockback(dino.x, dino.z, dino.species);
-            if (dino.species === "carno") {
-              this.playerBleedTimer = Math.max(this.playerBleedTimer, 5.0);
-            }
-            this.applyPlayerDamage(attackDmg, false, true, true);
-          }
-        }
-      } else if (dino.bolaTimer > 0) {
-        dino.speed = 0;
-      } else {
-        dino.aiState = "chase";
-        this.moveDinoToward(dino, this.playerX, this.playerZ, spec.runSpeed * 0.86, dt);
-      }
+      this.stepWildCombat(dino, foe, dt);
       return;
     }
 
@@ -7269,7 +8766,6 @@ export class PrimalSimulation {
       !spec.aquatic &&
       !spec.flying &&
       spec.temperament !== "skittish" &&
-      !dino.isBoss &&
       dino.bolaTimer <= 0
     ) {
       let nearestPrey: MutableDino | null = null;
@@ -7295,30 +8791,35 @@ export class PrimalSimulation {
       }
       if (nearestPrey) {
         const preySpec = DINO_SPECIES_SPECS[nearestPrey.species];
-        if (nearestPreyDist <= spec.attackRange + preySpec.radius) {
-          dino.speed = 0;
-          dino.yaw = lerpAngle(
-            dino.yaw,
-            Math.atan2(nearestPrey.x - dino.x, nearestPrey.z - dino.z),
-            8 * dt,
+        const reach = spec.attackRange + preySpec.radius;
+        const attack = this.stepMeleeAttack(
+          dino,
+          nearestPrey.x,
+          nearestPrey.z,
+          nearestPreyDist,
+          reach,
+          spec.radius + preySpec.radius + 0.4,
+          this.canDinoReachDino(dino, nearestPrey),
+          false,
+          dt,
+        );
+        if (attack === "strike") {
+          this.damageDino(
+            nearestPrey,
+            this.getDinoAttackDamage(dino) * 0.6,
+            0,
+            false,
+            dino.x,
+            dino.z,
+            dino,
           );
-          if (dino.attackCooldown <= 0) {
-            dino.attackCooldown = spec.attackCooldown;
-            dino.attackTimer = 0.4;
-            this.damageDino(
-              nearestPrey,
-              this.getDinoAttackDamage(dino) * 0.6,
-              0,
-              false,
-              dino.x,
-              dino.z,
-            );
-          }
-        } else {
+        }
+        if (attack === "none") {
           this.moveDinoToward(dino, nearestPrey.x, nearestPrey.z, spec.runSpeed * 0.8, dt);
         }
         return;
       }
+      dino.windupTimer = 0;
     }
 
     if (dino.bolaTimer > 0) {
@@ -7351,103 +8852,577 @@ export class PrimalSimulation {
         dino.aiState = "idle";
         dino.speed = 0;
       } else {
-        this.moveDinoToward(dino, dino.wanderTargetX, dino.wanderTargetZ, spec.walkSpeed, dt);
+        const progress = this.moveDinoToward(
+          dino,
+          dino.wanderTargetX,
+          dino.wanderTargetZ,
+          spec.walkSpeed,
+          dt,
+        );
+        if (progress < 0.2) {
+          // Something is in the way: lose interest sooner instead of walking on the spot
+          dino.wanderTimer -= 3 * dt;
+        }
       }
     }
   }
 
+  private trySpitVenom(dino: MutableDino, distToPlayer: number): boolean {
+    if (
+      !DINO_SPECIES_SPECS[dino.species].rangedSpit ||
+      distToPlayer < 5.2 ||
+      distToPlayer > 13.5 ||
+      dino.attackCooldown > 0 ||
+      dino.windupTimer > 0 ||
+      this.isShielded(dino.x, dino.z, this.playerX, this.playerZ, this.playerBodyY + 1)
+    ) {
+      return false;
+    }
+    dino.aiState = "attack";
+    dino.attackCooldown = 2.6;
+    dino.attackTimer = 0.5;
+    dino.yaw = Math.atan2(this.playerX - dino.x, this.playerZ - dino.z);
+    const dx = this.playerX - dino.x;
+    const dy = this.playerY + 1.0 - (dino.y + 0.9);
+    const dz = this.playerZ - dino.z;
+    const dist3 = Math.max(0.1, Math.hypot(dx, dy, dz));
+    const spitSpeed = 18;
+    this.pushProjectile({
+      id: `proj-${String(this.nextEntityId++)}`,
+      kind: "venom",
+      fromPlayer: false,
+      x: dino.x + (dx / dist3) * 0.9,
+      y: dino.y + 1.05,
+      z: dino.z + (dz / dist3) * 0.9,
+      vx: (dx / dist3) * spitSpeed,
+      vy: (dy / dist3) * spitSpeed + 1.4,
+      vz: (dz / dist3) * spitSpeed,
+      age: 0,
+      damage: Math.round(9 * (1 + (dino.level - 1) * 0.03)),
+      torporDamage: 0,
+    });
+    this.emit({ type: "projectile-fire", kind: "venom" });
+    this.announceAttack(dino);
+    return true;
+  }
+
+  /**
+   * One telegraphed melee attack: face the target, wind up, lunge, then land the hit. Leaving reach
+   * during the wind-up cancels it. `"none"` means the target is out of reach and should be chased.
+   */
+  private stepMeleeAttack(
+    dino: MutableDino,
+    targetX: number,
+    targetZ: number,
+    dist: number,
+    reach: number,
+    standoff: number,
+    canHit: boolean,
+    showsIntent: boolean,
+    dt: number,
+  ): "none" | "busy" | "strike" {
+    const spec = DINO_SPECIES_SPECS[dino.species];
+    const targetYaw = Math.atan2(targetX - dino.x, targetZ - dino.z);
+
+    if (dino.windupTimer > 0) {
+      dino.yaw = lerpAngle(dino.yaw, targetYaw, 3.5 * dt);
+      if (!canHit || dist > reach + MELEE_STRIKE_GRACE) {
+        dino.windupTimer = 0;
+        dino.attackTimer = 0;
+        dino.attackCooldown =
+          (dino.isBoss ? BOSS_ATTACK_COOLDOWN_SECONDS : spec.attackCooldown) * 0.5;
+        dino.speed = 0;
+        if (showsIntent) {
+          dino.aiState = "chase";
+        }
+        return "busy";
+      }
+      dino.windupTimer = Math.max(0, dino.windupTimer - dt);
+      if (dist > standoff + 0.05) {
+        const lungeSpeed = Math.min(
+          dino.isBoss ? BOSS_LUNGE_SPEED : spec.runSpeed * 0.7,
+          (dist - standoff) / dt,
+        );
+        this.moveDinoToward(dino, targetX, targetZ, lungeSpeed, dt, false);
+      } else {
+        dino.speed = 0;
+      }
+      if (dino.windupTimer > 1e-6) {
+        return "busy";
+      }
+      dino.windupTimer = 0;
+      dino.attackTimer = MELEE_FOLLOW_THROUGH_SECONDS;
+      return Math.cos(wrapAngle(targetYaw - dino.yaw)) >= 0.3 ? "strike" : "busy";
+    }
+
+    if (!canHit || dist > reach) {
+      return "none";
+    }
+
+    dino.yaw = lerpAngle(dino.yaw, targetYaw, 9 * dt);
+    if (dino.attackTimer <= 0.02 && dist < standoff - 0.4 && dist > 0.05) {
+      // Too close to bite cleanly: back off while still facing the target
+      const backX = dino.x - (targetX - dino.x) / dist;
+      const backZ = dino.z - (targetZ - dino.z) / dist;
+      this.moveDinoToward(dino, backX, backZ, spec.walkSpeed * 0.8, dt, false);
+    } else if (dist > standoff + 0.3) {
+      this.moveDinoToward(dino, targetX, targetZ, spec.walkSpeed, dt, false);
+    } else {
+      dino.speed = 0;
+    }
+
+    if (dino.attackCooldown <= 0 && Math.cos(wrapAngle(targetYaw - dino.yaw)) >= 0.2) {
+      const windup = getMeleeWindupSeconds(dino);
+      dino.windupTimer = windup;
+      dino.attackTimer = windup + MELEE_FOLLOW_THROUGH_SECONDS;
+      dino.attackCooldown = Math.max(
+        dino.isBoss ? BOSS_ATTACK_COOLDOWN_SECONDS : spec.attackCooldown,
+        windup + 0.25,
+      );
+      this.announceAttack(dino);
+    }
+    if (showsIntent) {
+      dino.aiState = dino.attackTimer > 0 ? "attack" : "chase";
+    }
+    return "busy";
+  }
+
+  /** Chase and fight the player, the player's mount, or a tame that picked a fight. */
+  private stepWildCombat(dino: MutableDino, foe: MutableDino | null, dt: number): void {
+    const spec = DINO_SPECIES_SPECS[dino.species];
+    const target = foe ?? this.findDinoById(this.mountedDinoId);
+    const targetX = target ? target.x : this.playerX;
+    const targetZ = target ? target.z : this.playerZ;
+    const dist = Math.hypot(targetX - dino.x, targetZ - dino.z);
+    const targetRadius = target ? DINO_SPECIES_SPECS[target.species].radius : 0;
+    const reach = getMeleeReach(dino) + targetRadius * 0.6;
+    const standoff = target
+      ? Math.min(
+          reach - 0.3,
+          Math.max(spec.radius + targetRadius, getSnoutReach(dino) + targetRadius * 0.4),
+        )
+      : getBiteStandoff(dino);
+    if (spec.aquatic) {
+      dino.swimTargetY = target ? target.y : this.playerY;
+    }
+
+    let obstructed = false;
+    if (dist <= reach + 5) {
+      const heightOk = foe
+        ? this.getBodyGap(dino, foe) <= 1.6
+        : spec.aquatic
+          ? Math.abs(dino.y - this.playerBodyY) <= 3
+          : this.playerBodyAltitude <= getMaxLandReachHeight(dino);
+      obstructed =
+        !heightOk ||
+        this.isShielded(dino.x, dino.z, targetX, targetZ, (foe ? foe.y : this.playerBodyY) + 1);
+    }
+
+    const attack = this.stepMeleeAttack(
+      dino,
+      targetX,
+      targetZ,
+      dist,
+      reach,
+      standoff,
+      !obstructed,
+      true,
+      dt,
+    );
+    if (attack === "strike") {
+      this.landWildBite(dino, target);
+    }
+    if (attack !== "none") {
+      dino.blockedTimer = Math.max(0, dino.blockedTimer - dt * 2);
+      return;
+    }
+
+    dino.aiState = "chase";
+    if (dino.bolaTimer > 0) {
+      dino.speed = 0;
+      return;
+    }
+
+    if (obstructed && dist <= reach + 1) {
+      // Prowl around the obstacle looking for a way in
+      dino.blockedTimer += dt;
+      if (dino.blockedTimer < PROWL_AFTER_SECONDS) {
+        dino.speed = 0;
+        dino.yaw = lerpAngle(dino.yaw, Math.atan2(targetX - dino.x, targetZ - dino.z), 6 * dt);
+      } else {
+        const angle = Math.atan2(dino.x - targetX, dino.z - targetZ) + dino.detourSign * 0.7;
+        const ring = reach + 0.8;
+        const progress = this.moveDinoToward(
+          dino,
+          targetX + Math.sin(angle) * ring,
+          targetZ + Math.cos(angle) * ring,
+          spec.walkSpeed * 1.3,
+          dt,
+        );
+        if (progress < 0.2 && dino.detourTimer <= 0) {
+          dino.detourSign = dino.detourSign === 1 ? -1 : 1;
+          dino.detourTimer = 0.8;
+        }
+      }
+    } else {
+      const chaseSpeed = dino.isBoss ? BOSS_CHASE_SPEED : spec.runSpeed * 0.86;
+      const progress = this.moveDinoToward(dino, targetX, targetZ, chaseSpeed, dt);
+      if (obstructed || progress < 0.25) {
+        dino.blockedTimer += dt;
+      } else {
+        dino.blockedTimer = Math.max(0, dino.blockedTimer - dt * 0.5);
+      }
+    }
+
+    if (dino.isBoss) {
+      dino.blockedTimer = Math.min(dino.blockedTimer, BOSS_FORTIFY_SECONDS + 1);
+    } else if (dino.blockedTimer >= GIVE_UP_AFTER_SECONDS) {
+      this.giveUpChase(dino);
+    }
+  }
+
+  private giveUpChase(dino: MutableDino): void {
+    this.resetDinoCombatState(dino);
+    dino.aiState = "wander";
+    dino.calmTimer = CALM_AFTER_GIVE_UP_SECONDS;
+    dino.aggroTimer = 0;
+    dino.speed = 0;
+    // Head home, or straight away from the player when already there
+    const awayX = dino.x - this.playerX;
+    const awayZ = dino.z - this.playerZ;
+    const awayLen = Math.max(0.05, Math.hypot(awayX, awayZ));
+    const homeDist = Math.hypot(dino.homeX - dino.x, dino.homeZ - dino.z);
+    dino.wanderTargetX = homeDist > 6 ? dino.homeX : dino.x + (awayX / awayLen) * 14;
+    dino.wanderTargetZ = homeDist > 6 ? dino.homeZ : dino.z + (awayZ / awayLen) * 14;
+    dino.wanderTimer = 6;
+  }
+
+  private landWildBite(dino: MutableDino, target: MutableDino | undefined): void {
+    const damage = this.getDinoAttackDamage(dino);
+    if (target) {
+      const postState = this.damageDino(target, damage * 0.7, 0, false, dino.x, dino.z, dino);
+      if (dino.species === "carno" && postState !== "dead") {
+        target.bleedTimer = Math.max(target.bleedTimer, 5.0);
+      }
+      return;
+    }
+    this.applyPlayerKnockback(dino.x, dino.z, dino.species);
+    if (dino.species === "carno") {
+      this.playerBleedTimer = Math.max(this.playerBleedTimer, 5.0);
+    }
+    this.applyPlayerDamage(damage, false, true, true);
+  }
+
+  /** The Guardian: a roar before it moves, a leash to the obelisk, and healing when left alone. */
+  private stepGuardianAi(boss: MutableDino, dt: number): void {
+    const spec = DINO_SPECIES_SPECS[boss.species];
+    if (boss.introTimer > 0) {
+      const before = boss.introTimer;
+      boss.introTimer = Math.max(0, boss.introTimer - dt);
+      const halfway = BOSS_INTRO_SECONDS * 0.5;
+      if (before > halfway && boss.introTimer <= halfway) {
+        boss.roarPulse = 1;
+      }
+      boss.aiState = "chase";
+      boss.speed = 0;
+      boss.yaw = lerpAngle(
+        boss.yaw,
+        Math.atan2(this.playerX - boss.x, this.playerZ - boss.z),
+        4 * dt,
+      );
+      return;
+    }
+
+    let foe = this.resolveFoe(boss);
+    if (foe && Math.hypot(foe.x - OBELISK_POS.x, foe.z - OBELISK_POS.z) > BOSS_ARENA_RADIUS) {
+      boss.foeId = null;
+      foe = null;
+    }
+    const playerRange = Math.hypot(this.playerX - OBELISK_POS.x, this.playerZ - OBELISK_POS.z);
+    const engaged = boss.aiState === "chase" || boss.aiState === "attack";
+    if (!engaged) {
+      if (foe || (playerRange <= BOSS_ENGAGE_RADIUS && this.isPlayingMode())) {
+        boss.aiState = "chase";
+        boss.blockedTimer = 0;
+        this.announceAggro(boss);
+        return;
+      }
+      boss.hp = Math.min(boss.maxHp, boss.hp + boss.maxHp * BOSS_REGEN_PER_SECOND * dt);
+      if (Math.hypot(boss.homeX - boss.x, boss.homeZ - boss.z) > 1.5) {
+        boss.aiState = "wander";
+        this.moveDinoToward(boss, boss.homeX, boss.homeZ, spec.walkSpeed * 1.4, dt);
+      } else {
+        boss.aiState = "idle";
+        boss.speed = 0;
+      }
+      return;
+    }
+    if (!foe && playerRange > BOSS_ARENA_RADIUS) {
+      this.resetDinoCombatState(boss);
+      boss.aiState = "wander";
+      boss.speed = 0;
+      return;
+    }
+
+    if (boss.blockedTimer >= BOSS_FORTIFY_SECONDS) {
+      boss.hp = Math.min(boss.maxHp, boss.hp + boss.maxHp * BOSS_REGEN_PER_SECOND * dt);
+    }
+
+    const playerDist = Math.hypot(
+      this.playerX - boss.x,
+      this.playerZ - boss.z,
+      this.playerBodyAltitude,
+    );
+    if (playerDist <= BOSS_ROAR_RADIUS && boss.specialCooldown <= 0 && boss.windupTimer <= 0) {
+      this.unleashRoarShockwave(boss);
+      if (!this.isPlayingMode()) {
+        return;
+      }
+    }
+    if (boss.windupTimer <= 0 && boss.attackCooldown > BOSS_RECOVERED_AT_COOLDOWN) {
+      const target = foe ?? this.findDinoById(this.mountedDinoId);
+      const targetYaw = Math.atan2(
+        (target ? target.x : this.playerX) - boss.x,
+        (target ? target.z : this.playerZ) - boss.z,
+      );
+      boss.yaw = lerpAngle(boss.yaw, targetYaw, 1.6 * dt);
+      boss.speed = 0;
+      boss.aiState = boss.attackTimer > 0 ? "attack" : "chase";
+      return;
+    }
+    this.stepWildCombat(boss, foe, dt);
+  }
+
+  private unleashRoarShockwave(boss: MutableDino): void {
+    boss.specialCooldown = BOSS_ROAR_INTERVAL_SECONDS;
+    boss.roarPulse = 1;
+    this.emit({ type: "dino-roar", species: boss.species, intense: true, ...this.originOf(boss) });
+    const mount = this.findDinoById(this.mountedDinoId);
+    if (mount && mount.aiState !== "dead") {
+      mount.stamina = Math.max(0, mount.stamina - BOSS_ROAR_STAMINA_DRAIN);
+      this.damageDino(mount, BOSS_ROAR_DAMAGE, 0, false, boss.x, boss.z);
+    } else {
+      const dx = this.playerX - boss.x;
+      const dz = this.playerZ - boss.z;
+      const len = Math.max(0.05, Math.hypot(dx, dz));
+      // 28 m/s initial velocity under exp(-8t) damping yields 3.5m pushback
+      this.playerKnockVx += (dx / len) * 28;
+      this.playerKnockVz += (dz / len) * 28;
+      this.stamina = Math.max(0, this.stamina - BOSS_ROAR_STAMINA_DRAIN);
+      this.applyPlayerDamage(BOSS_ROAR_DAMAGE, false, true, true);
+    }
+    if (this.isPlayingMode()) {
+      this.showToast(`${boss.name} unleashes a seismic Roar Shockwave!`, "warn", 2.6);
+    }
+  }
+
+  /** Holds a moving dinosaur at the edge of other bodies, so it slides around instead of through. */
+  private keepDinoOutOfBodies(
+    dino: MutableDino,
+    pos: { x: number; z: number },
+    aquatic: boolean,
+    radius: number,
+  ): boolean {
+    let moved = false;
+    for (const other of this.dinos) {
+      if (other === dino || other.aiState === "dead" || (dino.tamed && other.tamed)) {
+        continue;
+      }
+      const otherSpec = DINO_SPECIES_SPECS[other.species];
+      const minDist = radius + otherSpec.radius;
+      const dx = pos.x - other.x;
+      const dz = pos.z - other.z;
+      if (
+        Math.abs(dx) >= minDist ||
+        Math.abs(dz) >= minDist ||
+        Math.abs(other.y - dino.y) > 2.6 ||
+        Boolean(otherSpec.aquatic) !== aquatic
+      ) {
+        continue;
+      }
+      const dist = Math.hypot(dx, dz);
+      const allowed = Math.min(minDist, Math.hypot(dino.x - other.x, dino.z - other.z));
+      if (dist < allowed && dist > 1e-4) {
+        pos.x = other.x + (dx / dist) * allowed;
+        pos.z = other.z + (dz / dist) * allowed;
+        moved = true;
+      }
+    }
+    if (this.mountedDinoId === null) {
+      const minDist = radius + PLAYER_COLLIDER_RADIUS;
+      const dx = pos.x - this.playerX;
+      const dz = pos.z - this.playerZ;
+      const dist = Math.hypot(dx, dz);
+      const allowed = Math.min(minDist, Math.hypot(dino.x - this.playerX, dino.z - this.playerZ));
+      if (dist < allowed && dist > 1e-4) {
+        pos.x = this.playerX + (dx / dist) * allowed;
+        pos.z = this.playerZ + (dz / dist) * allowed;
+        moved = true;
+      }
+    }
+    return moved;
+  }
+
+  /** Tries one land step along `heading`; leaves the resulting position in `scratchSepPos`. */
+  private probeLandStep(
+    dino: MutableDino,
+    heading: number,
+    stepDist: number,
+    colliderRadius: number,
+    bodyRadius: number,
+  ): number {
+    const pos = this.scratchSepPos;
+    const swept = this.sweepObstacleCollisions(
+      dino.x,
+      dino.z,
+      dino.x + Math.sin(heading) * stepDist,
+      dino.z + Math.cos(heading) * stepDist,
+      colliderRadius,
+      bodyRadius,
+    );
+    pos.x = swept.x;
+    pos.z = swept.z;
+    if (this.keepDinoOutOfBodies(dino, pos, false, bodyRadius)) {
+      this.resolveObstacleCollisionsInPlace(pos, colliderRadius, bodyRadius);
+      if (this.crossesWall(dino.x, dino.z, pos.x, pos.z, bodyRadius)) {
+        pos.x = dino.x;
+        pos.z = dino.z;
+      }
+    }
+    if (dino.isBoss) {
+      const range = Math.hypot(pos.x - OBELISK_POS.x, pos.z - OBELISK_POS.z);
+      if (range > BOSS_LEASH_RADIUS) {
+        pos.x = OBELISK_POS.x + ((pos.x - OBELISK_POS.x) / range) * BOSS_LEASH_RADIUS;
+        pos.z = OBELISK_POS.z + ((pos.z - OBELISK_POS.z) / range) * BOSS_LEASH_RADIUS;
+      }
+    }
+    if (
+      !dino.tamed &&
+      sampleTerrainHeight(pos.x, pos.z) < -0.45 &&
+      sampleTerrainHeight(dino.x, dino.z) >= -0.45
+    ) {
+      // Wild land dinosaurs stop at the shoreline
+      pos.x = dino.x;
+      pos.z = dino.z;
+      return 0;
+    }
+    return (pos.x - dino.x) * Math.sin(heading) + (pos.z - dino.z) * Math.cos(heading);
+  }
+
+  /**
+   * Walks a dinosaur toward a point, steering around whatever is in the way. Returns how much of the
+   * step was actual progress toward the target (`1` = unobstructed, `0` or less = none).
+   */
   private moveDinoToward(
     dino: MutableDino,
     targetX: number,
     targetZ: number,
     speed: number,
     dt: number,
-  ): void {
+    turns = true,
+  ): number {
     if (dino.bolaTimer > 0) {
       dino.speed = 0;
-      return;
+      return 0;
     }
     const dx = targetX - dino.x;
     const dz = targetZ - dino.z;
     const dist = Math.hypot(dx, dz);
     if (dist < 0.05) {
       dino.speed = 0;
-      return;
+      return 1;
     }
     const spec = DINO_SPECIES_SPECS[dino.species];
     const effectiveSpeed = dino.slowTimer > 0 ? speed * 0.5 : speed;
-    const colliderRadius = Math.min(1.4, spec.radius * 0.72);
-    const desiredYaw = Math.atan2(dx, dz);
-    dino.yaw = lerpAngle(dino.yaw, desiredYaw, 6 * dt);
     const stepDist = Math.min(dist, effectiveSpeed * dt);
     const dirX = dx / dist;
     const dirZ = dz / dist;
+    const desiredYaw = Math.atan2(dx, dz);
+    const pos = this.scratchSepPos;
 
     if (spec.aquatic) {
+      if (turns) {
+        dino.yaw = lerpAngle(dino.yaw, desiredYaw, 6 * dt);
+      }
       const cand = computeIslandBoundaryPush(dino.x + dirX * stepDist, dino.z + dirZ * stepDist);
-      const nextY = sampleTerrainHeight(cand.x, cand.z);
-      if (nextY <= WATER_Y - 0.85) {
-        dino.x = cand.x;
-        dino.z = cand.z;
-        dino.y = Math.max(nextY + 0.5, Math.min(WATER_Y - 1.0, WATER_Y - 1.5));
+      pos.x = cand.x;
+      pos.z = cand.z;
+      this.keepDinoOutOfBodies(dino, pos, true, spec.radius);
+      if (sampleTerrainHeight(pos.x, pos.z) <= WATER_Y - 0.85) {
+        const progress = ((pos.x - dino.x) * dirX + (pos.z - dino.z) * dirZ) / stepDist;
+        dino.x = pos.x;
+        dino.z = pos.z;
         dino.speed = effectiveSpeed;
-      } else {
-        // Steer smoothly outward into deeper ocean instead of idle<->chase surf thrashing
-        const outLen = Math.max(0.05, Math.hypot(dino.x, dino.z));
-        const outCand = computeIslandBoundaryPush(
-          dino.x + (dino.x / outLen) * stepDist,
-          dino.z + (dino.z / outLen) * stepDist,
-        );
-        const outY = sampleTerrainHeight(outCand.x, outCand.z);
-        if (outY <= WATER_Y - 0.85) {
-          dino.x = outCand.x;
-          dino.z = outCand.z;
-          dino.y = Math.max(outY + 0.5, Math.min(WATER_Y - 1.0, WATER_Y - 1.5));
+        return progress;
+      }
+      // Steer smoothly outward into deeper ocean instead of idle<->chase surf thrashing
+      const outLen = Math.max(0.05, Math.hypot(dino.x, dino.z));
+      const outCand = computeIslandBoundaryPush(
+        dino.x + (dino.x / outLen) * stepDist,
+        dino.z + (dino.z / outLen) * stepDist,
+      );
+      if (sampleTerrainHeight(outCand.x, outCand.z) <= WATER_Y - 0.85) {
+        dino.x = outCand.x;
+        dino.z = outCand.z;
+        if (turns) {
           dino.yaw = lerpAngle(dino.yaw, Math.atan2(dino.x, dino.z), 6 * dt);
         }
-        dino.speed = 0;
-        if (dino.aiState === "wander") {
-          dino.wanderTimer = 0;
+      }
+      dino.speed = 0;
+      if (dino.aiState === "wander") {
+        dino.wanderTimer = 0;
+      }
+      return 0;
+    }
+
+    const colliderRadius = getObstacleRadius(spec.radius);
+    let heading = desiredYaw;
+    let stepped = 0;
+    let nextX = dino.x;
+    let nextZ = dino.z;
+    if (dino.detourTimer <= 0 || !turns) {
+      stepped = this.probeLandStep(dino, heading, stepDist, colliderRadius, spec.radius);
+      nextX = pos.x;
+      nextZ = pos.z;
+    }
+    if (turns && stepped < stepDist * 0.35 && stepDist > 0.005) {
+      // Blocked, or still rounding an obstacle: try progressively wider turns on the same side first
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        const side = attempt < 2 ? dino.detourSign : -dino.detourSign;
+        const altHeading = desiredYaw + side * (attempt % 2 === 0 ? Math.PI / 3 : Math.PI * 0.6);
+        const altStepped = this.probeLandStep(
+          dino,
+          altHeading,
+          stepDist,
+          colliderRadius,
+          spec.radius,
+        );
+        if (altStepped > stepDist * 0.5) {
+          if (dino.detourTimer <= 0) {
+            dino.detourTimer = 0.45;
+          }
+          if (attempt >= 2) {
+            dino.detourSign = dino.detourSign === 1 ? -1 : 1;
+          }
+          heading = altHeading;
+          stepped = altStepped;
+          nextX = pos.x;
+          nextZ = pos.z;
+          break;
         }
       }
-      return;
     }
 
-    let resolved = this.resolveObstacleCollisions(
-      dino.x + dirX * stepDist,
-      dino.z + dirZ * stepDist,
-      colliderRadius,
-    );
-
-    const progress = (resolved.x - dino.x) * dirX + (resolved.z - dino.z) * dirZ;
-    if (stepDist > 0.02 && progress < stepDist * 0.35) {
-      const steerSign = (extractTrailingNumericId(dino.id) & 1) === 0 ? 1 : -1;
-      const steerAngle = desiredYaw + steerSign * (Math.PI / 3);
-      const alt = this.resolveObstacleCollisions(
-        dino.x + Math.sin(steerAngle) * stepDist,
-        dino.z + Math.cos(steerAngle) * stepDist,
-        colliderRadius,
-      );
-      const altProgress = (alt.x - dino.x) * dirX + (alt.z - dino.z) * dirZ;
-      if (altProgress > progress) {
-        resolved = alt;
-        dino.yaw = lerpAngle(dino.yaw, steerAngle, 8 * dt);
-      }
+    const progress = ((nextX - dino.x) * dirX + (nextZ - dino.z) * dirZ) / stepDist;
+    if (turns) {
+      dino.yaw = lerpAngle(dino.yaw, heading, 6 * dt);
     }
-
-    const nextTerrainY = sampleTerrainHeight(resolved.x, resolved.z);
-    if (!dino.tamed && nextTerrainY < -0.45 && sampleTerrainHeight(dino.x, dino.z) >= -0.45) {
-      const inward = computeIslandBoundaryPush(dino.x * 0.96, dino.z * 0.96);
-      dino.x = inward.x;
-      dino.z = inward.z;
-      dino.yaw = lerpAngle(dino.yaw, Math.atan2(-dino.x, -dino.z), 8 * dt);
-    } else {
-      dino.x = resolved.x;
-      dino.z = resolved.z;
-    }
-    const baseTerrainY = Math.max(sampleTerrainHeight(dino.x, dino.z), WATER_Y - spec.height * 0.4);
-    dino.y = dino.flying ? baseTerrainY + 2.2 : baseTerrainY;
-    dino.speed = effectiveSpeed;
+    dino.x = nextX;
+    dino.z = nextZ;
+    const floorY = this.getDinoFloorY(dino, dino.x, dino.z);
+    dino.y = dino.flying ? floorY + 2.2 : floorY;
+    dino.speed = stepped > stepDist * 0.25 ? effectiveSpeed : 0;
+    return progress;
   }
 
   // ============================================================================
@@ -7462,7 +9437,16 @@ export class PrimalSimulation {
     return boss ?? null;
   }
 
-  private findAimedDino(maxRange: number, minDot: number, onlyWild = false): MutableDino | null {
+  /**
+   * The dinosaur under the crosshair. `isMelee` needs a clear line, and also reaches any part of the
+   * animal between body and snout: a T-Rex bites with its body well out of spear range.
+   */
+  private findAimedDino(
+    maxRange: number,
+    minDot: number,
+    onlyWild = false,
+    isMelee = false,
+  ): MutableDino | null {
     const cosPitch = Math.cos(this.playerPitch);
     const fx = Math.sin(this.playerYaw) * cosPitch;
     const fy = Math.sin(this.playerPitch);
@@ -7481,14 +9465,30 @@ export class PrimalSimulation {
       const dy = dino.y + spec.height * 0.55 - eyeY;
       const dz = dino.z - this.playerZ;
       const dist = Math.hypot(dx, dy, dz);
-      if (dist > maxRange + spec.radius || dist < 0.1) {
+      if (dist < 0.1) {
         continue;
+      }
+      if (dist > maxRange + spec.radius) {
+        if (!isMelee) {
+          continue;
+        }
+        const forwardX = Math.sin(dino.yaw);
+        const forwardZ = Math.cos(dino.yaw);
+        const along = clamp(-(dx * forwardX + dz * forwardZ), 0, getSnoutReach(dino), 0);
+        if (Math.hypot(dx + forwardX * along, dy, dz + forwardZ * along) > maxRange) {
+          continue;
+        }
       }
       const dot = (dx * fx + dy * fy + dz * fz) / dist;
       const effectiveMinDot = dist < 4.5 ? Math.min(minDot, 0.55) : minDot;
       if (dot >= effectiveMinDot) {
         const score = dist * (1.25 - dot);
-        if (score < bestScore) {
+        if (
+          score < bestScore &&
+          !(
+            isMelee && this.isShielded(this.playerX, this.playerZ, dino.x, dino.z, this.playerY + 1)
+          )
+        ) {
           bestScore = score;
           best = dino;
         }
@@ -7539,7 +9539,7 @@ export class PrimalSimulation {
       if (node.depleted) {
         continue;
       }
-      const nodeRadius = getResourceColliderRadius(node.kind, node.x, node.z, node.scale);
+      const nodeRadius = node.colliderRadius;
       const dx = node.x - this.playerX;
       const dz = node.z - this.playerZ;
       const horizDist = Math.hypot(dx, dz);
@@ -7592,52 +9592,311 @@ export class PrimalSimulation {
     return best;
   }
 
+  /** Replaces the prompt only when something changed, so its hints are not rebuilt every frame. */
+  private setPrompt(
+    kind: ContextPromptSnapshot["kind"],
+    title: string,
+    primaryLabel: string,
+    secondaryLabel: string | null,
+    targetId: string | null,
+    hints?: readonly PromptHint[],
+  ): void {
+    const holdProgress =
+      targetId !== null && targetId === this.demolishHoldTargetId && this.demolishHoldTimer > 0
+        ? Math.min(1, this.demolishHoldTimer / DEMOLISH_HOLD_SECONDS)
+        : undefined;
+    const prev = this.prompt;
+    const sameText =
+      prev.kind === kind &&
+      prev.title === title &&
+      prev.primaryLabel === primaryLabel &&
+      prev.secondaryLabel === secondaryLabel &&
+      prev.targetId === targetId;
+    if (sameText && prev.holdProgress === holdProgress) {
+      return;
+    }
+    const nextHints =
+      sameText && prev.hints
+        ? prev.hints
+        : (hints ?? buildPromptHints(kind, primaryLabel, secondaryLabel));
+    this.prompt = {
+      kind,
+      title,
+      primaryLabel,
+      secondaryLabel,
+      targetId,
+      hints: nextHints,
+      ...(holdProgress !== undefined ? { holdProgress } : {}),
+    };
+  }
+
+  private setPlacementPrompt(kind: StructureKind): void {
+    const isModular = isModularStructureKind(kind);
+    const title = isModular
+      ? `Place ${this.placementTier.toUpperCase()} ${getStructureLabel(kind)}${this.placementSnapped ? " • SNAPPED" : ""}`
+      : `Place ${getStructureLabel(kind)}`;
+    const primaryLabel = this.placementValid ? "Place Structure" : "Invalid Slope / Snap";
+    const secondaryLabel = isModular ? "Rotate • Change Tier • Cancel" : "Rotate • Cancel (Refund)";
+    if (
+      this.prompt.kind === "placement" &&
+      this.prompt.title === title &&
+      this.prompt.primaryLabel === primaryLabel
+    ) {
+      return;
+    }
+    const hints: PromptHint[] = [
+      { action: "place", label: primaryLabel },
+      { action: "rotate", label: "Rotate" },
+    ];
+    if (isModular) {
+      hints.push({ action: "cycle-tier", label: "Change Tier" });
+    }
+    hints.push({ action: "cancel", label: "Cancel (Refund)" });
+    this.setPrompt("placement", title, primaryLabel, secondaryLabel, null, hints);
+  }
+
+  /** How directly the player faces a point on the ground plane: `1` dead ahead, `-1` behind. */
+  private getFacingDot(x: number, z: number): number {
+    const dx = x - this.playerX;
+    const dz = z - this.playerZ;
+    const dist = Math.hypot(dx, dz);
+    return dist > 0.05 ? (dx * Math.sin(this.playerYaw) + dz * Math.cos(this.playerYaw)) / dist : 1;
+  }
+
+  /** Lower is better: what the player faces first, then what is close by. */
+  private scorePromptTarget(
+    dist: number,
+    dot: number,
+    facedTier: number,
+    sideTier: number,
+  ): number {
+    return (dot >= 0.6 ? facedTier : sideTier) + dist * (1.5 - dot);
+  }
+
+  /** Aim at the nearest part of a building piece, looking up or down included. */
+  private scoreStructurePiece(st: MutableStructure): number {
+    const eyeY = this.playerY + this.getPlayerEyeHeight();
+    let targetX = st.x;
+    let targetZ = st.z;
+    let targetY = st.y + 0.2;
+    if (st.kind === "wall") {
+      const cos = Math.cos(st.yaw);
+      const sin = Math.sin(st.yaw);
+      const along = clamp(
+        (this.playerX - st.x) * cos - (this.playerZ - st.z) * sin,
+        -SNAP_GRID_SIZE * 0.5,
+        SNAP_GRID_SIZE * 0.5,
+        0,
+      );
+      targetX = st.x + along * cos;
+      targetZ = st.z - along * sin;
+      targetY = clamp(eyeY, st.y, st.y + MODULAR_WALL_HEIGHT, eyeY);
+    } else if (st.kind !== "foundation" && st.kind !== "roof") {
+      targetY = clamp(eyeY, st.y, st.y + 2.4, eyeY);
+    }
+    const dx = targetX - this.playerX;
+    const dy = targetY - eyeY;
+    const dz = targetZ - this.playerZ;
+    const dist = Math.hypot(dx, dy, dz);
+    const cosPitch = Math.cos(this.playerPitch);
+    const dot =
+      dist > 0.05
+        ? (dx * Math.sin(this.playerYaw) * cosPitch +
+            dy * Math.sin(this.playerPitch) +
+            dz * Math.cos(this.playerYaw) * cosPitch) /
+          dist
+        : 1;
+    return this.scorePromptTarget(dist, dot, 15, 40);
+  }
+
   private refreshEnvironmentAndPrompts(): void {
     const groundY = sampleTerrainHeight(this.playerX, this.playerZ);
-    this.inWater = groundY < WATER_Y - 0.05;
+    this.inWater =
+      groundY < WATER_Y - 0.05 &&
+      this.getPlayerFloorY(this.playerX, this.playerZ, this.playerY) <= WATER_Y;
     this.focusedDinoId = this.findAimedDino(24, 0.84)?.id ?? null;
 
     if (this.placementKind !== null) {
       this.updatePlacementPreview();
-      const isModular = isModularStructureKind(this.placementKind);
-      this.prompt = {
-        kind: "placement",
-        title: isModular
-          ? `Place ${this.placementTier.toUpperCase()} ${getStructureLabel(this.placementKind)} (D-Pad ↑ / 1: Tier)${this.placementSnapped ? " • SNAPPED" : ""}`
-          : `Place ${getStructureLabel(this.placementKind)}`,
-        primaryLabel: this.placementValid ? "Place Structure" : "Invalid Slope / Snap",
-        secondaryLabel: isModular
-          ? "D-Pad ↑/1 Tier • Q/E Rotate • Cancel"
-          : "Rotate [Q/E] • Cancel (Refund)",
-        targetId: null,
-      };
+      this.setPlacementPrompt(this.placementKind);
       return;
     }
 
     if (this.mountedDinoId !== null) {
-      this.prompt = {
-        kind: "none",
-        title: "",
-        primaryLabel: "",
-        secondaryLabel: null,
-        targetId: null,
-      };
+      this.setPrompt("none", "", "", null, null);
       return;
     }
 
+    if (this.refreshLandmarkPrompt()) {
+      return;
+    }
+
+    // Everything else competes on aim and distance, so the faced object always wins
+    let bestScore = Infinity;
+    let bestDino: MutableDino | null = null;
+    let bestStructure: MutableStructure | null = null;
+    let bestSpear: MutableDroppedSpear | null = null;
+    let bestNode: MutableNode | null = null;
+
+    const nearbyMount = this.findNearbyTamedMount(6.4);
+    const rideLabel = nearbyMount?.saddled ? `Ride ${nearbyMount.name}` : null;
+
+    for (const spear of this.droppedSpears) {
+      const dist = Math.hypot(spear.x - this.playerX, spear.z - this.playerZ);
+      if (dist <= 3.2) {
+        const score = this.scorePromptTarget(dist, this.getFacingDot(spear.x, spear.z), 0, 8);
+        if (score < bestScore) {
+          bestScore = score;
+          bestSpear = spear;
+        }
+      }
+    }
+
+    for (const dino of this.dinos) {
+      const dist = Math.hypot(dino.x - this.playerX, dino.z - this.playerZ);
+      if (dist > 6.4) {
+        continue;
+      }
+      let score = Infinity;
+      const dot = this.getFacingDot(dino.x, dino.z);
+      const bodyDist = Math.max(0, dist - DINO_SPECIES_SPECS[dino.species].radius);
+      if (dino.aiState === "unconscious") {
+        if (dist <= 5.8) {
+          score = this.scorePromptTarget(bodyDist, dot, 0, 5);
+        }
+      } else if (dino === nearbyMount) {
+        score =
+          this.focusedDinoId === dino.id
+            ? this.scorePromptTarget(bodyDist, 1, 0, 0)
+            : 30 + bodyDist * (1.5 - dot);
+      } else if (
+        !dino.tamed &&
+        dino.aiState !== "dead" &&
+        dino.aiState !== "flee" &&
+        Boolean(DINO_SPECIES_SPECS[dino.species].passiveTameable) &&
+        dist <= 3.6
+      ) {
+        score = this.scorePromptTarget(bodyDist, dot, 0, 20);
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        bestDino = dino;
+        bestSpear = null;
+      }
+    }
+
+    const carcass = this.findAimedCarcass(4.2);
+    if (carcass) {
+      const dist = Math.hypot(carcass.x - this.playerX, carcass.z - this.playerZ);
+      const score = this.scorePromptTarget(
+        Math.max(0, dist - DINO_SPECIES_SPECS[carcass.species].radius),
+        this.getFacingDot(carcass.x, carcass.z),
+        0,
+        20,
+      );
+      if (score < bestScore) {
+        bestScore = score;
+        bestDino = carcass;
+        bestSpear = null;
+      }
+    }
+
+    for (const st of this.structures) {
+      const dist = Math.hypot(st.x - this.playerX, st.z - this.playerZ);
+      if (dist > 4.8) {
+        continue;
+      }
+      let score = Infinity;
+      if (st.kind === "doorframe") {
+        if (dist <= 3.4) {
+          score = this.scorePromptTarget(dist, this.getFacingDot(st.x, st.z), 0, 20);
+        }
+      } else if (isContainerStructureKind(st.kind)) {
+        if (dist <= (st.kind === "storage-box" ? 4.0 : 4.2)) {
+          score = this.scorePromptTarget(dist, this.getFacingDot(st.x, st.z), 0, 20);
+        }
+      } else {
+        score = this.scoreStructurePiece(st);
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        bestStructure = st;
+        bestDino = null;
+        bestSpear = null;
+      }
+    }
+
+    const aimedNode = this.findAimedNode(3.8);
+    if (
+      aimedNode &&
+      (aimedNode.kind === "berry-bush" ||
+        aimedNode.kind === "beach-stone" ||
+        aimedNode.kind === "silica-pearl")
+    ) {
+      const dist = Math.hypot(aimedNode.x - this.playerX, aimedNode.z - this.playerZ);
+      const score = this.scorePromptTarget(
+        dist,
+        this.getFacingDot(aimedNode.x, aimedNode.z),
+        0,
+        20,
+      );
+      if (score < bestScore) {
+        bestScore = score;
+        bestNode = aimedNode;
+        bestStructure = null;
+        bestDino = null;
+        bestSpear = null;
+      }
+    }
+
+    // Water and the waterskin only matter when nothing is faced
+    if ((this.inWater || this.playerY < 0.35) && bestScore > 25) {
+      this.setPrompt(
+        "drink-water",
+        "Fresh Water",
+        this.hasWaterskin ? "Drink & Refill Waterskin" : "Drink Water",
+        rideLabel,
+        null,
+      );
+      return;
+    }
+
+    if (bestNode) {
+      this.setNodePrompt(bestNode, rideLabel);
+    } else if (bestStructure) {
+      this.setStructurePrompt(bestStructure, rideLabel);
+    } else if (bestDino) {
+      this.setDinoPrompt(bestDino, rideLabel);
+    } else if (bestSpear) {
+      this.setPrompt("pickup-spear", "Stuck Wooden Spear", "Pick Up Spear", null, bestSpear.id);
+    } else if (this.hasWaterskin && this.waterskinCharges > 0 && this.water < 85) {
+      this.setPrompt(
+        "drink-waterskin",
+        `Waterskin (${String(this.waterskinCharges)}/${String(MAX_WATERSKIN_CHARGES)})`,
+        "Drink Waterskin (+45 Water)",
+        null,
+        null,
+      );
+    } else {
+      this.setPrompt("none", "", "", null, null);
+    }
+  }
+
+  /** Quest landmarks always come first; returns whether one is in range. */
+  private refreshLandmarkPrompt(): boolean {
     // 1. Death Beacon recovery
     if (
       this.deathBeacon.active &&
       Math.hypot(this.deathBeacon.x - this.playerX, this.deathBeacon.z - this.playerZ) <= 4.5
     ) {
-      this.prompt = {
-        kind: "death-beacon",
-        title: `Survivor Death Cache (${String(Math.ceil(this.deathBeacon.remainingSeconds))}s)`,
-        primaryLabel: "Recover Items",
-        secondaryLabel: null,
-        targetId: null,
-      };
-      return;
+      this.setPrompt(
+        "death-beacon",
+        `Survivor Death Cache (${String(Math.ceil(this.deathBeacon.remainingSeconds))}s)`,
+        "Recover Items",
+        null,
+        null,
+      );
+      return true;
     }
 
     // 2. Undiscovered Field Journal
@@ -7646,14 +9905,14 @@ export class PrimalSimulation {
         !this.discoveredJournalIds.has(journal.id) &&
         Math.hypot(journal.x - this.playerX, journal.z - this.playerZ) <= 3.6
       ) {
-        this.prompt = {
-          kind: "field-journal",
-          title: journal.title,
-          primaryLabel: "Inspect Field Journal (2× XP)",
-          secondaryLabel: null,
-          targetId: journal.id,
-        };
-        return;
+        this.setPrompt(
+          "field-journal",
+          journal.title,
+          "Inspect Field Journal (2× XP)",
+          null,
+          journal.id,
+        );
+        return true;
       }
     }
 
@@ -7666,41 +9925,42 @@ export class PrimalSimulation {
         ARTIFACT_CAVE_SPEC.pedestalZ - this.playerZ,
       ) <= 3.8
     ) {
-      this.prompt = {
-        kind: "artifact-pedestal",
-        title: "Cave Artifact Pedestal",
-        primaryLabel: "Claim Island Artifact",
-        secondaryLabel: null,
-        targetId: "artifact-cave-pedestal",
-      };
-      return;
+      this.setPrompt(
+        "artifact-pedestal",
+        "Cave Artifact Pedestal",
+        "Claim Island Artifact",
+        null,
+        "artifact-cave-pedestal",
+      );
+      return true;
     }
 
     // 4. Alien Obelisk Tribute Terminal
     if (Math.hypot(OBELISK_POS.x - this.playerX, OBELISK_POS.z - this.playerZ) <= 8.5) {
       const activeBoss = this.getActiveBossGuardian();
-      if (this.resources.artifact >= ARTIFACTS_REQUIRED && !this.bossDefeated && !activeBoss) {
-        this.prompt = {
-          kind: "summon-guardian",
-          title: "Alien Obelisk Terminal",
-          primaryLabel: `Summon ${BOSS_NAME}`,
-          secondaryLabel: null,
-          targetId: null,
-        };
+      const artifacts = this.countResource("artifact");
+      if (artifacts >= ARTIFACTS_REQUIRED && !this.bossDefeated && !activeBoss) {
+        this.setPrompt(
+          "summon-guardian",
+          "Alien Obelisk Terminal",
+          `Summon ${BOSS_NAME}`,
+          null,
+          null,
+        );
       } else {
-        this.prompt = {
-          kind: "obelisk",
-          title: "Alien Obelisk Terminal",
-          primaryLabel: activeBoss
+        this.setPrompt(
+          "obelisk",
+          "Alien Obelisk Terminal",
+          activeBoss
             ? `Defeat ${BOSS_NAME}!`
-            : this.resources.artifact >= ARTIFACTS_REQUIRED && this.bossDefeated
+            : artifacts >= ARTIFACTS_REQUIRED && this.bossDefeated
               ? "Activate Ascension"
-              : `Tribute Artifacts (${String(this.resources.artifact)}/${String(ARTIFACTS_REQUIRED)})`,
-          secondaryLabel: null,
-          targetId: null,
-        };
+              : `Tribute Artifacts (${String(artifacts)}/${String(ARTIFACTS_REQUIRED)})`,
+          null,
+          null,
+        );
       }
-      return;
+      return true;
     }
 
     // 5. Landed Supply Beacon
@@ -7710,264 +9970,113 @@ export class PrimalSimulation {
         !beacon.looted &&
         Math.hypot(beacon.x - this.playerX, beacon.z - this.playerZ) <= 5.5
       ) {
-        this.prompt = {
-          kind: "supply-beacon",
-          title: `${beacon.tier.toUpperCase()} Supply Beacon`,
-          primaryLabel: "Claim Loot & Artifact",
-          secondaryLabel: null,
-          targetId: beacon.id,
-        };
-        return;
+        this.setPrompt(
+          "supply-beacon",
+          `${beacon.tier.toUpperCase()} Supply Beacon`,
+          "Claim Loot & Artifact",
+          null,
+          beacon.id,
+        );
+        return true;
       }
     }
+    return false;
+  }
 
-    // 6. Stuck Retrievable Wooden Spear
-    for (const spear of this.droppedSpears) {
-      if (Math.hypot(spear.x - this.playerX, spear.z - this.playerZ) <= 3.2) {
-        this.prompt = {
-          kind: "pickup-spear",
-          title: "Stuck Wooden Spear",
-          primaryLabel: "Pick Up Spear",
-          secondaryLabel: null,
-          targetId: spear.id,
-        };
-        return;
-      }
+  private setNodePrompt(node: MutableNode, rideLabel: string | null): void {
+    if (node.kind === "berry-bush") {
+      this.setPrompt(
+        "forage-bush",
+        "Wild Berry Bush",
+        "Forage Berries & Fiber",
+        rideLabel,
+        node.id,
+      );
+    } else if (node.kind === "silica-pearl") {
+      this.setPrompt(
+        "pickup-stone",
+        "Silica Pearl Clam",
+        "Harvest Silica Pearls",
+        rideLabel,
+        node.id,
+      );
+    } else {
+      this.setPrompt("pickup-stone", "Beach Stone", "Pick Up Stone", rideLabel, node.id);
     }
+  }
 
-    // 7. Unconscious Dino Taming
-    let nearestKo: MutableDino | null = null;
-    let nearestKoDist = 5.8;
-    for (const dino of this.dinos) {
-      if (dino.aiState === "unconscious") {
-        const d = Math.hypot(dino.x - this.playerX, dino.z - this.playerZ);
-        if (d <= nearestKoDist) {
-          nearestKoDist = d;
-          nearestKo = dino;
-        }
-      }
+  private setStructurePrompt(st: MutableStructure, rideLabel: string | null): void {
+    const label = getStructureLabel(st.kind);
+    const secondaryLabel = rideLabel ?? DEMOLISH_LABEL;
+    if (st.kind === "doorframe") {
+      this.setPrompt(
+        "door",
+        `${st.tier.toUpperCase()} Door`,
+        st.doorOpen ? "Close Door" : "Open Door",
+        secondaryLabel,
+        st.id,
+      );
+    } else if (st.kind === "campfire") {
+      this.setPrompt(
+        "campfire",
+        st.lit ? "Campfire (Lit)" : "Campfire (Unlit)",
+        "Open Campfire",
+        secondaryLabel,
+        st.id,
+      );
+    } else if (isContainerStructureKind(st.kind)) {
+      this.setPrompt(
+        st.kind === "storage-box" ? "storage-box" : "station",
+        label,
+        `Open ${label}`,
+        secondaryLabel,
+        st.id,
+      );
+    } else {
+      this.setPrompt("demolish-structure", label, DEMOLISH_LABEL, rideLabel, st.id);
     }
-    if (nearestKo) {
-      const spec = DINO_SPECIES_SPECS[nearestKo.species];
+  }
+
+  private setDinoPrompt(dino: MutableDino, rideLabel: string | null): void {
+    if (dino.aiState === "dead") {
+      this.setPrompt(
+        "harvest-carcass",
+        `${dino.name} Carcass (${String(Math.round(dino.carcassRemaining * 100))}%)`,
+        "Harvest Meat & Hide",
+        rideLabel,
+        dino.id,
+      );
+    } else if (dino.aiState === "unconscious") {
       const appetiteLabel =
-        nearestKo.hungerProgress >= 1
-          ? spec.diet === "herbivore"
+        dino.hungerProgress >= 1
+          ? DINO_SPECIES_SPECS[dino.species].diet === "herbivore"
             ? "Feed Sweetberry"
             : "Feed Raw Meat"
-          : `Digesting (${String(Math.round(nearestKo.hungerProgress * 100))}%)`;
-      this.prompt = {
-        kind: "tame-dino",
-        title: `Unconscious ${nearestKo.name} (${String(Math.round(nearestKo.tameProgress))}% • TE ${String(Math.round(nearestKo.tameEffectiveness))}%)`,
-        primaryLabel: appetiteLabel,
-        secondaryLabel: "Feed Sedative / Drowsyberry",
-        targetId: nearestKo.id,
-      };
-      return;
+          : `Digesting (${String(Math.round(dino.hungerProgress * 100))}%)`;
+      this.setPrompt(
+        "tame-dino",
+        `Unconscious ${dino.name} (${String(Math.round(dino.tameProgress))}% • TE ${String(Math.round(dino.tameEffectiveness))}%)`,
+        appetiteLabel,
+        "Feed Sedative / Drowsyberry",
+        dino.id,
+      );
+    } else if (dino.tamed) {
+      this.setPrompt(
+        "mount-dino",
+        `Tamed ${dino.name} (Lv ${String(dino.level)})`,
+        dino.saddled ? "Ride Mount" : "Needs Saddle",
+        "Open Inventory",
+        dino.id,
+      );
+    } else {
+      this.setPrompt(
+        "passive-tame",
+        `Wild ${dino.name} (${String(Math.round(dino.tameProgress))}% Passive Tame)`,
+        "Hand-Feed Sweetberry",
+        rideLabel,
+        dino.id,
+      );
     }
-
-    // 8. Directly-aimed Rideable Tamed Dino
-    const nearbyMount = this.findNearbyTamedMount(6.4);
-    const mountSecondaryHint =
-      nearbyMount && nearbyMount.saddled ? `Ride ${nearbyMount.name}` : null;
-    if (nearbyMount && this.focusedDinoId === nearbyMount.id) {
-      this.prompt = {
-        kind: "mount-dino",
-        title: `Tamed ${nearbyMount.name} (Lv ${String(nearbyMount.level)})`,
-        primaryLabel: nearbyMount.saddled ? "Ride Mount" : "Needs Saddle",
-        secondaryLabel: "Open Inventory",
-        targetId: nearbyMount.id,
-      };
-      return;
-    }
-
-    // 9. Interactive Modular Doorframe (higher priority than wild passive-tame dodos outside!)
-    const nearbyDoor = this.structures.find(
-      (s) => s.kind === "doorframe" && Math.hypot(s.x - this.playerX, s.z - this.playerZ) <= 3.4,
-    );
-    if (nearbyDoor) {
-      this.prompt = {
-        kind: "door",
-        title: `${nearbyDoor.tier.toUpperCase()} Door`,
-        primaryLabel: nearbyDoor.doorOpen ? "Close Door" : "Open Door",
-        secondaryLabel: mountSecondaryHint ?? "Demolish (50% Refund)",
-        targetId: nearbyDoor.id,
-      };
-      return;
-    }
-
-    // 10. Passive Taming for docile wild Dodos (G4)
-    for (const dino of this.dinos) {
-      if (
-        !dino.tamed &&
-        dino.aiState !== "dead" &&
-        dino.aiState !== "unconscious" &&
-        dino.aiState !== "flee" &&
-        Boolean(DINO_SPECIES_SPECS[dino.species].passiveTameable) &&
-        Math.hypot(dino.x - this.playerX, dino.z - this.playerZ) <= 3.6
-      ) {
-        this.prompt = {
-          kind: "passive-tame",
-          title: `Wild ${dino.name} (${String(Math.round(dino.tameProgress))}% Passive Tame)`,
-          primaryLabel: "Hand-Feed Sweetberry",
-          secondaryLabel: mountSecondaryHint,
-          targetId: dino.id,
-        };
-        return;
-      }
-    }
-
-    // 11. Nearby Campfire
-    const campfire = this.structures.find(
-      (s) => s.kind === "campfire" && Math.hypot(s.x - this.playerX, s.z - this.playerZ) <= 4.2,
-    );
-    if (campfire) {
-      this.prompt = {
-        kind: "campfire",
-        title: campfire.lit ? "Campfire (Lit)" : "Campfire (Unlit)",
-        primaryLabel: "Open Campfire",
-        secondaryLabel: mountSecondaryHint ?? "Demolish (50% Refund)",
-        targetId: campfire.id,
-      };
-      return;
-    }
-
-    // 12. Crafting Stations (Mortar & Pestle, Refining Forge, Smithy)
-    const station = this.structures.find(
-      (s) =>
-        (s.kind === "mortar-pestle" || s.kind === "refining-forge" || s.kind === "smithy") &&
-        Math.hypot(s.x - this.playerX, s.z - this.playerZ) <= 4.2,
-    );
-    if (station) {
-      this.prompt = {
-        kind: "station",
-        title: getStructureLabel(station.kind),
-        primaryLabel: `Open ${getStructureLabel(station.kind)}`,
-        secondaryLabel: mountSecondaryHint ?? "Demolish (50% Refund)",
-        targetId: station.id,
-      };
-      return;
-    }
-
-    // 13. Harvestable Dinosaur Carcass
-    const carcass = this.findAimedCarcass(4.2);
-    if (carcass) {
-      this.prompt = {
-        kind: "harvest-carcass",
-        title: `${carcass.name} Carcass (${String(Math.round(carcass.carcassRemaining * 100))}%)`,
-        primaryLabel: "Harvest Meat & Hide",
-        secondaryLabel: mountSecondaryHint,
-        targetId: carcass.id,
-      };
-      return;
-    }
-
-    // 14. Forageable Berry Bush, Beach Stone, or Underwater Silica Pearl
-    const aimedNode = this.findAimedNode(3.8);
-    if (
-      aimedNode &&
-      (aimedNode.kind === "berry-bush" ||
-        aimedNode.kind === "beach-stone" ||
-        aimedNode.kind === "silica-pearl")
-    ) {
-      this.prompt = {
-        kind: aimedNode.kind === "berry-bush" ? "forage-bush" : "pickup-stone",
-        title:
-          aimedNode.kind === "berry-bush"
-            ? "Wild Berry Bush"
-            : aimedNode.kind === "silica-pearl"
-              ? "Silica Pearl Clam"
-              : "Beach Stone",
-        primaryLabel:
-          aimedNode.kind === "berry-bush"
-            ? "Forage Berries & Fiber"
-            : aimedNode.kind === "silica-pearl"
-              ? "Harvest Silica Pearls"
-              : "Pick Up Stone",
-        secondaryLabel: mountSecondaryHint,
-        targetId: aimedNode.id,
-      };
-      return;
-    }
-
-    // 15. Water source
-    if (this.inWater || this.playerY < 0.35) {
-      this.prompt = {
-        kind: "drink-water",
-        title: "Fresh Water",
-        primaryLabel: this.hasWaterskin ? "Drink & Refill Waterskin" : "Drink Water",
-        secondaryLabel: mountSecondaryHint,
-        targetId: null,
-      };
-      return;
-    }
-
-    // 16. Storage Box
-    const storageBox = this.structures.find(
-      (s) => s.kind === "storage-box" && Math.hypot(s.x - this.playerX, s.z - this.playerZ) <= 4.0,
-    );
-    if (storageBox) {
-      this.prompt = {
-        kind: "storage-box",
-        title: "Storage Box",
-        primaryLabel: "Open Storage Box",
-        secondaryLabel: mountSecondaryHint ?? "Demolish (50% Refund)",
-        targetId: storageBox.id,
-      };
-      return;
-    }
-
-    // 17. Nearby Rideable Tamed Dino
-    if (nearbyMount) {
-      this.prompt = {
-        kind: "mount-dino",
-        title: `Tamed ${nearbyMount.name} (Lv ${String(nearbyMount.level)})`,
-        primaryLabel: nearbyMount.saddled ? "Ride Mount" : "Needs Saddle",
-        secondaryLabel: "Open Inventory",
-        targetId: nearbyMount.id,
-      };
-      return;
-    }
-
-    // 18. Nearby Shelter / Modular Piece Demolish Prompt
-    const nearbyShelter = this.structures.find(
-      (s) =>
-        (s.kind === "thatch-hut" ||
-          s.kind === "wood-shelter" ||
-          s.kind === "foundation" ||
-          s.kind === "wall" ||
-          s.kind === "roof") &&
-        Math.hypot(s.x - this.playerX, s.z - this.playerZ) <= 4.8,
-    );
-    if (nearbyShelter) {
-      this.prompt = {
-        kind: "demolish-structure",
-        title: getStructureLabel(nearbyShelter.kind),
-        primaryLabel: "Demolish (50% Refund)",
-        secondaryLabel: null,
-        targetId: nearbyShelter.id,
-      };
-      return;
-    }
-
-    // 19. Waterskin quick sip when thirsty
-    if (this.hasWaterskin && this.waterskinCharges > 0 && this.water < 85) {
-      this.prompt = {
-        kind: "drink-waterskin",
-        title: `Waterskin (${String(this.waterskinCharges)}/${String(MAX_WATERSKIN_CHARGES)})`,
-        primaryLabel: "Drink Waterskin (+45 Water)",
-        secondaryLabel: null,
-        targetId: null,
-      };
-      return;
-    }
-
-    this.prompt = {
-      kind: "none",
-      title: "",
-      primaryLabel: "",
-      secondaryLabel: null,
-      targetId: null,
-    };
   }
 
   // ============================================================================
@@ -7979,8 +10088,13 @@ export class PrimalSimulation {
     this.playerX = clamped.x;
     this.playerZ = clamped.z;
     const groundY = sampleTerrainHeight(clamped.x, clamped.z);
-    const floorY = Math.max(groundY, WATER_Y - 0.65);
-    this.playerY = y !== null && Number.isFinite(y) ? y : groundY;
+    const floorY = this.getPlayerFloorY(clamped.x, clamped.z, y ?? Infinity);
+    this.playerY =
+      y !== null && Number.isFinite(y)
+        ? y
+        : floorY > Math.max(groundY, WATER_Y - 0.65)
+          ? floorY
+          : groundY;
     this.playerVy = 0;
     this.playerKnockVx = 0;
     this.playerKnockVz = 0;
@@ -7992,6 +10106,7 @@ export class PrimalSimulation {
     this.inWater = groundY < WATER_Y - 0.05;
     this.underwater = groundY <= WATER_Y - 0.85 && this.playerY <= WATER_Y - 1.2;
     this.footstepAccum = 0;
+    this.playerSqueezeTimer = 0;
 
     if (this.mountedDinoId !== null) {
       const mount = this.dinos.find((d) => d.id === this.mountedDinoId);
@@ -8030,6 +10145,7 @@ export class PrimalSimulation {
         }
       }
     }
+    this.refreshPlayerBody();
     this.refreshEnvironmentAndPrompts();
   }
 
@@ -8063,22 +10179,22 @@ export class PrimalSimulation {
     this.tranqArrowCount = Math.max(this.tranqArrowCount, 18);
     this.bolaCount = Math.max(this.bolaCount, 4);
 
-    this.resources.thatch += 40;
-    this.resources.wood += 50;
-    this.resources.stone += 30;
-    this.resources.flint += 25;
-    this.resources.fiber += 60;
-    this.resources.sweetberry += 18;
-    this.resources.drowsyberry += 18;
-    this.resources.rawMeat += 12;
-    this.resources.cookedMeat += 10;
-    this.resources.spoiledMeat += 6;
-    this.resources.hide += 40;
-    this.resources.sedative += 10;
-    this.resources.charcoal += 4;
-    this.resources.flintpowder += 4;
-    this.resources.metalOre += 4;
-    this.resources.metalIngot += 2;
+    this.addResource("thatch", 40);
+    this.addResource("wood", 50);
+    this.addResource("stone", 30);
+    this.addResource("flint", 25);
+    this.addResource("fiber", 60);
+    this.addResource("sweetberry", 18);
+    this.addResource("drowsyberry", 18);
+    this.addResource("rawMeat", 12);
+    this.addResource("cookedMeat", 10);
+    this.addResource("spoiledMeat", 6);
+    this.addResource("hide", 40);
+    this.addResource("sedative", 10);
+    this.addResource("charcoal", 4);
+    this.addResource("flintpowder", 4);
+    this.addResource("metalOre", 4);
+    this.addResource("metalIngot", 2);
     this.invalidateResources();
     this.invalidateUnlockedBlueprints();
     this.applySaddlesToTamedDinos();
@@ -8124,8 +10240,12 @@ export class PrimalSimulation {
       const spec = DINO_SPECIES_SPECS[species];
       dino.x = clamped.x;
       dino.z = clamped.z;
+      dino.homeX = clamped.x;
+      dino.homeZ = clamped.z;
       const gY = sampleTerrainHeight(clamped.x, clamped.z);
-      dino.y = spec.aquatic ? Math.max(gY + 0.5, Math.min(WATER_Y - 1.0, WATER_Y - 1.5)) : gY;
+      dino.y = spec.aquatic
+        ? Math.max(gY + 0.5, WATER_Y - 1.5)
+        : this.getDinoFloorY(dino, clamped.x, clamped.z);
       dino.yaw = options?.yaw ?? wrapAngle(this.playerYaw + Math.PI);
       dino.hp = dino.maxHp;
       dino.speed = 0;
@@ -8136,6 +10256,7 @@ export class PrimalSimulation {
       dino.bleedTimer = 0;
       dino.bleedTickTimer = 0;
       dino.flying = false;
+      this.resetDinoCombatState(dino);
       dino.aiState = "idle";
     }
 
@@ -8163,7 +10284,10 @@ export class PrimalSimulation {
     if (this.mountedDinoId === dino.id) {
       this.dismountDino();
     }
-    dino.tamed = false;
+    if (dino.tamed) {
+      this.revertDinoToWild(dino);
+    }
+    this.resetDinoCombatState(dino);
     dino.torpor = dino.maxTorpor;
     dino.tameEffectiveness = 100;
     dino.hungerProgress = 1;
@@ -8171,7 +10295,7 @@ export class PrimalSimulation {
     dino.flying = false;
     dino.aiState = "unconscious";
     dino.speed = 0;
-    this.emit({ type: "dino-ko", species: dino.species });
+    this.emit({ type: "dino-ko", species: dino.species, ...this.originOf(dino) });
     this.refreshEnvironmentAndPrompts();
     return true;
   }
@@ -8181,8 +10305,8 @@ export class PrimalSimulation {
     if (!dino) {
       return false;
     }
-    if (!dino.tamed) {
-      this.completeDinoTame(dino);
+    if (!dino.tamed && !this.completeDinoTame(dino)) {
+      return false;
     }
     this.refreshEnvironmentAndPrompts();
     return true;
@@ -8207,9 +10331,9 @@ export class PrimalSimulation {
 
     let returnedItems = 0;
     for (const res of ALL_RESOURCE_IDS) {
-      const qty = dino.inventory[res] ?? 0;
+      const qty = countOf(dino.inventory, res);
       if (qty > 0) {
-        this.resources[res] += qty;
+        this.addResource(res, qty);
         returnedItems += qty;
       }
     }
@@ -8220,18 +10344,7 @@ export class PrimalSimulation {
     }
 
     const spec = DINO_SPECIES_SPECS[dino.species];
-    dino.tamed = false;
-    dino.tameProgress = 0;
-    dino.tameEffectiveness = 100;
-    dino.hungerProgress = 1;
-    dino.saddled = false;
-    dino.saddleArmor = 0;
-    dino.whistleOrder = "follow";
-    dino.preAttackOrder = "follow";
-    dino.stance = "neutral";
-    dino.flying = false;
-    dino.chargeTimer = 0;
-    dino.speed = 0;
+    this.revertDinoToWild(dino);
     dino.homeX = dino.x;
     dino.homeZ = dino.z;
     dino.aiState = "flee";
@@ -8283,6 +10396,19 @@ export class PrimalSimulation {
     return true;
   }
 
+  /** Climbing off is refused high in the air; being thrown off (`dismountDino`) never is. */
+  private requestDismount(): boolean {
+    const mount = this.findDinoById(this.mountedDinoId);
+    if (
+      mount?.flying &&
+      mount.y - this.getDinoFloorY(mount, mount.x, mount.z) > MAX_SAFE_DISMOUNT_HEIGHT
+    ) {
+      this.showToast("Too high to dismount. Land first!", "warn", 2.2);
+      return false;
+    }
+    return this.dismountDino();
+  }
+
   dismountDino(): boolean {
     if (this.mountedDinoId === null) {
       return false;
@@ -8291,19 +10417,38 @@ export class PrimalSimulation {
     this.mountedDinoId = null;
     if (dino) {
       const spec = DINO_SPECIES_SPECS[dino.species];
-      const side = this.resolveObstacleCollisions(
-        dino.x + Math.cos(dino.yaw) * (spec.radius + 1.8),
-        dino.z - Math.sin(dino.yaw) * (spec.radius + 1.8),
-        PLAYER_COLLIDER_RADIUS,
-      );
-      this.playerX = side.x;
-      this.playerZ = side.z;
-      const gY = sampleTerrainHeight(side.x, side.z);
+      // Step off on whichever side has room, never through a wall
+      const sideDist = spec.radius + 1.8;
+      let bestReach = -1;
+      for (let i = 0; i < 2; i += 1) {
+        const sign = i === 0 ? 1 : -1;
+        const side = this.sweepObstacleCollisions(
+          dino.x,
+          dino.z,
+          dino.x + Math.cos(dino.yaw) * sideDist * sign,
+          dino.z - Math.sin(dino.yaw) * sideDist * sign,
+          PLAYER_COLLIDER_RADIUS,
+          PLAYER_COLLIDER_RADIUS,
+        );
+        const reach = Math.hypot(side.x - dino.x, side.z - dino.z);
+        if (reach > bestReach + 0.3) {
+          bestReach = reach;
+          this.playerX = side.x;
+          this.playerZ = side.z;
+        }
+      }
+      const gY = sampleTerrainHeight(this.playerX, this.playerZ);
+      const floorY = this.getPlayerFloorY(this.playerX, this.playerZ, dino.y);
+      const altitude = dino.y - this.getDinoFloorY(dino, dino.x, dino.z);
+      const falling = !spec.aquatic && altitude > 1;
       this.playerY = spec.aquatic
         ? Math.max(gY + 0.5, Math.min(WATER_Y - 0.72, dino.y))
-        : Math.max(gY, WATER_Y - 0.65);
-      this.onGround = !spec.aquatic;
-      this.wasAirborne = false;
+        : falling
+          ? Math.max(floorY, dino.y)
+          : floorY;
+      this.playerVy = 0;
+      this.onGround = !spec.aquatic && !falling;
+      this.wasAirborne = falling;
       this.airbornePeakY = this.playerY;
       this.inWater = isWaterAt(this.playerX, this.playerZ);
       this.underwater = gY <= WATER_Y - 0.85 && this.playerY <= WATER_Y - 1.2;
@@ -8312,9 +10457,9 @@ export class PrimalSimulation {
       }
       dino.speed = 0;
       dino.chargeTimer = 0;
-      if (dino.flying) {
+      if (dino.flying && altitude <= MAX_SAFE_DISMOUNT_HEIGHT) {
         dino.flying = false;
-        dino.y = Math.max(sampleTerrainHeight(dino.x, dino.z), WATER_Y + 0.1);
+        dino.y = this.getDinoFloorY(dino, dino.x, dino.z);
       }
       this.emit({ type: "dino-mount", mounted: false, species: dino.species });
     }
@@ -8329,10 +10474,18 @@ export class PrimalSimulation {
     yaw = 0,
     tier?: StructureTier,
   ): string {
+    if (!this.canPlaceAnotherStructure()) {
+      return "";
+    }
     const clamped = computeIslandBoundaryPush(x, z);
     let y = sampleTerrainHeight(clamped.x, clamped.z);
     if (kind === "roof") {
-      y += 2.8;
+      y += MODULAR_WALL_HEIGHT;
+    } else if (isFreestandingStructureKind(kind)) {
+      y = Math.max(
+        y,
+        sampleStructureFloorHeight(clamped.x, clamped.z, Infinity, this.structures) ?? y,
+      );
     }
     const created = this.createStructureRecord(kind, clamped.x, y, clamped.z, yaw, tier);
     this.structures.push(created);
@@ -8344,7 +10497,7 @@ export class PrimalSimulation {
   }
 
   triggerAscension(): void {
-    this.resources.artifact = Math.max(this.resources.artifact, ARTIFACTS_REQUIRED);
+    this.resources.artifact = Math.max(this.countResource("artifact"), ARTIFACTS_REQUIRED);
     this.invalidateResources();
     this.mode = "ascended";
     this.activeOverlay = "none";
@@ -8389,6 +10542,7 @@ export class PrimalSimulation {
     }
     for (const dino of this.dinos) {
       dino.attackTimer = 0;
+      dino.windupTimer = 0;
       dino.roarPulse = 0;
     }
   }
@@ -8482,7 +10636,7 @@ export class PrimalSimulation {
         this.stats.beaconsLooted * 250 +
         this.discoveredJournalIds.size * 200 +
         this.level * 150 +
-        this.resources.artifact * 500 +
+        this.countResource("artifact") * 500 +
         (this.bossDefeated ? 600 : 0) -
         this.stats.deaths * 100,
     );
@@ -8491,7 +10645,6 @@ export class PrimalSimulation {
 
     let tamedCount = 0;
     let hasRideableTame = false;
-    let inCombat = false;
     let activeBoss: MutableDino | null = null;
     const prevDinos = this.cachedDinoSnapshots;
     let dinosChanged = prevDinos === null || prevDinos.length !== this.dinos.length;
@@ -8506,13 +10659,6 @@ export class PrimalSimulation {
         if (!hasRideableTame && DINO_SPECIES_SPECS[d.species].rideable) {
           hasRideableTame = true;
         }
-      } else if (
-        !inCombat &&
-        !d.tamed &&
-        (d.aiState === "chase" || d.aiState === "attack") &&
-        Math.hypot(d.x - this.playerX, d.z - this.playerZ) <= 26
-      ) {
-        inCombat = true;
       }
       if (this.bossGuardianId && d.id === this.bossGuardianId && d.aiState !== "dead") {
         activeBoss = d;
@@ -8781,7 +10927,7 @@ export class PrimalSimulation {
       milestones: {
         survivedBuilt: (this.hasPick || this.hasMetalPick) && this.structures.length > 0,
         masteredBeasts: tamedCount >= 2 || hasRideableTame,
-        artifactsCollected: this.resources.artifact,
+        artifactsCollected: this.countResource("artifact"),
         artifactsRequired: ARTIFACTS_REQUIRED,
       },
       whistleMode: this.whistleMode,
@@ -8806,7 +10952,7 @@ export class PrimalSimulation {
         rank,
       },
       sandboxContinued: this.sandboxContinued,
-      inCombat,
+      inCombat: this.inCombat,
       nearObelisk,
       hasSavedRun: this.cachedHasSavedRun,
       weather: this.weather,

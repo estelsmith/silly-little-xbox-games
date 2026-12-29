@@ -1,4 +1,4 @@
-import { createXboxGlyphElement, type XboxGlyphId } from "../../shared/xboxIcons.ts";
+import { appendInlineHintElements, type InlineHintToken } from "../../shared/xboxIcons.ts";
 import type { CraftRecipeId, ToolTierId } from "./types.ts";
 
 export const LOGICAL_W = 1280;
@@ -371,18 +371,55 @@ export function buildIconSvg(
   return svg;
 }
 
-export function appendHintToken(
+/** One control and what it does, for both devices. An empty device list hides the hint there. */
+export interface ControlHint {
+  readonly xbox: readonly InlineHintToken[];
+  readonly keys: readonly string[];
+  readonly label: string;
+  readonly tone?: "danger";
+}
+
+/** Appends `[button] label`, or nothing when the hint has no control on this device. */
+export function appendControlHint(
   doc: Document,
   parent: HTMLElement,
+  hint: ControlHint,
   useXbox: boolean,
-  glyph: XboxGlyphId,
-  kbKey: string,
-  sizePx = 18,
-): void {
+  sizePx: number,
+): HTMLSpanElement | null {
+  if ((useXbox ? hint.xbox.length : hint.keys.length) === 0) {
+    return null;
+  }
+  const pair = doc.createElement("span");
+  pair.className = hint.tone ? `primal-hint-pair ${hint.tone}` : "primal-hint-pair";
   if (useXbox) {
-    parent.appendChild(createXboxGlyphElement(doc, glyph, { sizePx, inline: true }));
+    appendInlineHintElements(doc, pair, hint.xbox, { sizePx, inline: true });
   } else {
-    parent.appendChild(createKeycap(doc, kbKey, true));
+    for (let i = 0; i < hint.keys.length; i += 1) {
+      if (i > 0) {
+        const sep = doc.createElement("span");
+        sep.textContent = "/";
+        pair.appendChild(sep);
+      }
+      pair.appendChild(createKeycap(doc, hint.keys[i] ?? "", true));
+    }
+  }
+  const label = doc.createElement("span");
+  label.textContent = hint.label;
+  pair.appendChild(label);
+  parent.appendChild(pair);
+  return pair;
+}
+
+export function renderControlHints(
+  parent: HTMLElement,
+  hints: readonly ControlHint[],
+  useXbox: boolean,
+  sizePx: number,
+): void {
+  parent.textContent = "";
+  for (const hint of hints) {
+    appendControlHint(parent.ownerDocument, parent, hint, useXbox, sizePx);
   }
 }
 
@@ -433,21 +470,21 @@ export const HUD_STYLES = `
   align-items: center;
   justify-content: center;
   min-width: 24px;
-  padding: 2px 7px;
+  padding: 2px 6px;
   border-radius: 4px;
   background: #0d2a3a;
   border: 1.5px solid #4fe8ff;
   color: #ecfbff;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 900;
-  letter-spacing: 0.45px;
+  letter-spacing: 0.3px;
   line-height: 1.2;
   box-shadow: 0 2px 0 rgba(0, 10, 18, 0.78);
   white-space: nowrap;
 }
 .primal-keycap.inline {
   padding: 1px 5px;
-  font-size: 10.5px;
+  font-size: 12px;
   margin: 0 2px;
 }
 
@@ -532,17 +569,17 @@ export const HUD_STYLES = `
   color: #ff8a38;
 }
 .primal-biome-text {
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 800;
-  letter-spacing: 1.1px;
+  letter-spacing: 0.8px;
   text-transform: uppercase;
   color: #8cefff;
   white-space: nowrap;
 }
 .primal-obelisk-dist {
-  font-size: 11px;
+  font-size: 12.5px;
   font-weight: 900;
-  letter-spacing: 0.6px;
+  letter-spacing: 0.3px;
   color: #5cebff;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -564,9 +601,9 @@ export const HUD_STYLES = `
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 900;
-  letter-spacing: 1.4px;
+  letter-spacing: 1.2px;
   text-transform: uppercase;
   color: #66f0ff;
   border-bottom: 1px solid rgba(79, 232, 255, 0.28);
@@ -576,7 +613,7 @@ export const HUD_STYLES = `
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 700;
   color: #d2f2fa;
 }
@@ -584,13 +621,13 @@ export const HUD_STYLES = `
   color: #6ee7b7;
 }
 .primal-milestone-check {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   border-radius: 3px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 9.5px;
+  font-size: 12px;
   font-weight: 900;
   border: 1.5px solid rgba(79, 232, 255, 0.58);
   color: #4fe8ff;
@@ -613,9 +650,9 @@ export const HUD_STYLES = `
   border-radius: 4px;
   background: rgba(10, 36, 50, 0.92);
   border: 1px solid rgba(79, 232, 255, 0.52);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 900;
-  letter-spacing: 0.6px;
+  letter-spacing: 0.3px;
   text-transform: uppercase;
   color: #9befff;
   white-space: nowrap;
@@ -676,7 +713,7 @@ export const HUD_STYLES = `
   border-top: 1px solid rgba(79, 232, 255, 0.25);
   border-right: 1px solid rgba(79, 232, 255, 0.2);
   border-bottom: 1px solid rgba(79, 232, 255, 0.2);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 900;
   letter-spacing: 0.3px;
   color: #ebfbff;
@@ -695,7 +732,7 @@ export const HUD_STYLES = `
   top: 14px;
   left: 50%;
   transform: translateX(-50%);
-  width: 436px;
+  width: 460px;
   padding: 5px 13px 7px;
   display: flex;
   flex-direction: column;
@@ -705,15 +742,15 @@ export const HUD_STYLES = `
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 900;
-  letter-spacing: 1.1px;
+  letter-spacing: 0.8px;
   color: #8be8ff;
   font-variant-numeric: tabular-nums;
 }
 .primal-compass-track {
   position: relative;
-  height: 20px;
+  height: 22px;
   border-radius: 4px;
   background: rgba(4, 15, 24, 0.88);
   border: 1px solid rgba(79, 232, 255, 0.36);
@@ -738,7 +775,7 @@ export const HUD_STYLES = `
   padding: 0 4px;
   border-radius: 3px;
   background: rgba(4, 15, 24, 0.8);
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 900;
   line-height: 1.25;
   white-space: nowrap;
@@ -746,6 +783,10 @@ export const HUD_STYLES = `
 }
 .primal-compass-marker.visible {
   display: inline-flex;
+}
+.primal-compass-marker.off-edge {
+  opacity: 0.58;
+  background: none;
 }
 .primal-compass-marker.obelisk {
   color: #4fe8ff;
@@ -796,7 +837,7 @@ export const HUD_STYLES = `
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
 }
 .primal-boss-hp {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 900;
   color: #fecaca;
   font-variant-numeric: tabular-nums;
@@ -847,9 +888,9 @@ export const HUD_STYLES = `
   gap: 8px;
 }
 .primal-journal-kicker {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 900;
-  letter-spacing: 1.5px;
+  letter-spacing: 1.2px;
   text-transform: uppercase;
   color: #fde047;
 }
@@ -858,11 +899,12 @@ export const HUD_STYLES = `
   border-radius: 4px;
   background: rgba(250, 204, 21, 0.22);
   border: 1px solid #facc15;
-  font-size: 9.5px;
+  font-size: 12px;
   font-weight: 900;
-  letter-spacing: 0.7px;
+  letter-spacing: 0.4px;
   color: #fef9c3;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .primal-journal-title {
   font-size: 15px;
@@ -871,7 +913,7 @@ export const HUD_STYLES = `
   color: #ffffff;
 }
 .primal-journal-excerpt {
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 600;
   line-height: 1.35;
   color: #f3e8d2;
@@ -890,7 +932,7 @@ export const HUD_STYLES = `
   background: rgba(7, 22, 32, 0.94);
   border: 2px solid #4fe8ff;
   color: #ecfbff;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 800;
   letter-spacing: 0.35px;
   text-align: center;
@@ -904,7 +946,10 @@ export const HUD_STYLES = `
   top: 132px;
 }
 .primal-toast.journal-offset {
-  top: 174px;
+  top: 208px;
+}
+.primal-toast.boss-offset.journal-offset {
+  top: 266px;
 }
 .primal-toast.gain {
   border-color: #34d399;
@@ -993,9 +1038,9 @@ export const HUD_STYLES = `
 .primal-scan-tag {
   padding: 1.5px 6px;
   border-radius: 4px;
-  font-size: 9.5px;
+  font-size: 12px;
   font-weight: 900;
-  letter-spacing: 0.75px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   background: rgba(245, 208, 97, 0.18);
   border: 1px solid #f5d061;
@@ -1022,11 +1067,12 @@ export const HUD_STYLES = `
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  flex-wrap: wrap;
 }
 .primal-scan-diet {
-  font-size: 9.5px;
+  font-size: 12px;
   font-weight: 800;
-  letter-spacing: 0.7px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #9dd9eb;
 }
@@ -1039,9 +1085,9 @@ export const HUD_STYLES = `
   display: none;
   padding: 1px 6px;
   border-radius: 3px;
-  font-size: 9.5px;
+  font-size: 12px;
   font-weight: 900;
-  letter-spacing: 0.6px;
+  letter-spacing: 0.3px;
   text-transform: uppercase;
   white-space: nowrap;
 }
@@ -1079,7 +1125,7 @@ export const HUD_STYLES = `
 .primal-bar-meta {
   display: flex;
   justify-content: space-between;
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.45px;
   color: #d4f3fc;
@@ -1136,9 +1182,9 @@ export const HUD_STYLES = `
   gap: 8px;
 }
 .primal-mount-kicker {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 900;
-  letter-spacing: 1.4px;
+  letter-spacing: 1px;
   text-transform: uppercase;
   color: #6ee7b7;
 }
@@ -1153,9 +1199,9 @@ export const HUD_STYLES = `
   border-radius: 3px;
   background: rgba(79, 232, 255, 0.18);
   border: 1px solid #4fe8ff;
-  font-size: 9.5px;
+  font-size: 12px;
   font-weight: 900;
-  letter-spacing: 0.7px;
+  letter-spacing: 0.3px;
   text-transform: uppercase;
   color: #bef7ff;
   align-self: flex-start;
@@ -1169,7 +1215,7 @@ export const HUD_STYLES = `
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 800;
   color: #bae6fd;
 }
@@ -1295,7 +1341,7 @@ export const HUD_STYLES = `
   align-items: center;
   gap: 4px;
   min-width: 230px;
-  max-width: 460px;
+  max-width: 560px;
   padding: 8px 15px;
   border: 1.5px solid #4fe8ff;
 }
@@ -1306,24 +1352,25 @@ export const HUD_STYLES = `
   border-color: #f87171;
 }
 .primal-prompt-title {
-  font-size: 10.5px;
+  font-size: 12.5px;
   font-weight: 900;
-  letter-spacing: 1.3px;
+  letter-spacing: 0.9px;
   text-transform: uppercase;
   color: #8cefff;
+  text-align: center;
 }
 .primal-prompt-line {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  font-size: 13.5px;
+  gap: 14px;
+  font-size: 15px;
   font-weight: 900;
   color: #ffffff;
   white-space: nowrap;
 }
 .primal-prompt-line.secondary {
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 800;
   color: #d8b4fe;
 }
@@ -1340,15 +1387,15 @@ export const HUD_STYLES = `
   align-items: flex-end;
   gap: 6px;
   flex-wrap: wrap;
-  max-width: 340px;
+  max-width: 326px;
 }
 .primal-status-badge {
   display: none;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  width: 46px;
-  height: 46px;
+  width: 60px;
+  height: 48px;
   border-radius: 6px;
   background: rgba(6, 20, 28, 0.9);
   border: 1.5px solid rgba(79, 232, 255, 0.65);
@@ -1390,9 +1437,9 @@ export const HUD_STYLES = `
   border-color: #93c5fd;
 }
 .primal-status-label {
-  font-size: 8px;
+  font-size: 12px;
   font-weight: 900;
-  letter-spacing: 0.45px;
+  letter-spacing: 0.2px;
   color: #e8faff;
   line-height: 1;
 }
@@ -1411,7 +1458,7 @@ export const HUD_STYLES = `
   display: none;
   flex-direction: column;
   gap: 3px;
-  width: 158px;
+  width: 172px;
   padding: 5px 8px;
   border-radius: 5px;
   background: rgba(24, 10, 38, 0.92);
@@ -1428,9 +1475,9 @@ export const HUD_STYLES = `
 .primal-torpor-head {
   display: flex;
   justify-content: space-between;
-  font-size: 9.5px;
+  font-size: 12px;
   font-weight: 900;
-  letter-spacing: 0.6px;
+  letter-spacing: 0.3px;
   color: #e9d5ff;
   font-variant-numeric: tabular-nums;
 }
@@ -1452,7 +1499,7 @@ export const HUD_STYLES = `
   display: flex;
 }
 .primal-vital-num {
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 900;
   letter-spacing: 0.4px;
   color: #f0fcff;
@@ -1462,7 +1509,7 @@ export const HUD_STYLES = `
   padding: 2px 7px;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
   font-variant-numeric: tabular-nums;
-  min-width: 56px;
+  min-width: 62px;
   text-align: right;
   white-space: nowrap;
 }
@@ -1567,13 +1614,13 @@ export const HUD_STYLES = `
 .primal-hotbar-row {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   pointer-events: auto;
 }
 .primal-slot {
   position: relative;
-  width: 64px;
-  height: 60px;
+  width: 78px;
+  height: 64px;
   border-radius: 6px;
   background-color: rgba(8, 28, 38, 0.86);
   background-image: ${HEX_GRID_BG};
@@ -1607,7 +1654,7 @@ export const HUD_STYLES = `
   position: absolute;
   top: 3px;
   left: 5px;
-  font-size: 9.5px;
+  font-size: 12px;
   font-weight: 900;
   color: #8cefff;
   line-height: 1;
@@ -1616,7 +1663,7 @@ export const HUD_STYLES = `
   position: absolute;
   top: 3px;
   right: 5px;
-  font-size: 10px;
+  font-size: 12.5px;
   font-weight: 900;
   color: #fde68a;
   line-height: 1;
@@ -1631,10 +1678,10 @@ export const HUD_STYLES = `
   margin-top: 5px;
 }
 .primal-slot-label {
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 800;
   color: #dff8ff;
-  max-width: 60px;
+  max-width: 74px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1679,20 +1726,60 @@ export const HUD_STYLES = `
 .primal-hotbar-hints {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 3px 13px;
+  gap: 14px;
+  padding: 4px 14px;
   border-radius: 999px;
   background: rgba(7, 22, 32, 0.86);
   border: 1px solid rgba(79, 232, 255, 0.4);
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 800;
   color: #bdeeff;
+  white-space: nowrap;
 }
 .primal-hint-pair {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   white-space: nowrap;
+}
+
+.primal-hint-pair.danger {
+  padding: 1px 8px;
+  border-radius: 4px;
+  background: rgba(138, 22, 28, 0.94);
+  box-shadow: 0 0 0 1px #f87171;
+  color: #fee2e2;
+}
+.primal-hint-pair.hold {
+  position: relative;
+  padding: 2px 9px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: rgba(88, 18, 24, 0.92);
+  box-shadow: inset 0 0 0 1px #f87171;
+  color: #fee2e2;
+}
+.primal-hold-fill {
+  position: absolute;
+  inset: 0;
+  transform-origin: left center;
+  transform: scaleX(0);
+  background: rgba(239, 68, 68, 0.72);
+}
+.primal-hint-pair.hold > :not(.primal-hold-fill) {
+  position: relative;
+  z-index: 1;
+}
+
+/* The open wheel owns the middle of the screen and its own button hints. */
+.primal-playing-hud.wheel-open .primal-journal-banner,
+.primal-playing-hud.wheel-open .primal-prompt-pill,
+.primal-playing-hud.wheel-open .primal-crosshair,
+.primal-playing-hud.wheel-open .primal-hotbar-hints {
+  visibility: hidden;
+}
+.primal-playing-hud.wheel-open .primal-toast.journal-offset {
+  top: 72px;
 }
 
 /* ---- Whistle Radial Wheel Overlay ---- */
@@ -1702,8 +1789,8 @@ export const HUD_STYLES = `
 }
 .primal-whistle-wheel {
   position: relative;
-  width: 416px;
-  height: 416px;
+  width: 456px;
+  height: 456px;
   border-radius: 50%;
   background-color: rgba(7, 24, 34, 0.84);
   background-image: ${HEX_GRID_BG};
@@ -1714,7 +1801,7 @@ export const HUD_STYLES = `
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 114px;
+  width: 128px;
   padding: 7px 6px;
   border-radius: 8px;
   background: rgba(10, 36, 50, 0.92);
@@ -1741,14 +1828,14 @@ export const HUD_STYLES = `
   box-shadow: 0 0 18px rgba(79, 232, 255, 0.6);
 }
 .primal-whistle-sector-title {
-  font-size: 10.5px;
+  font-size: 13px;
   font-weight: 900;
-  letter-spacing: 0.55px;
+  letter-spacing: 0.2px;
   text-transform: uppercase;
   white-space: nowrap;
 }
 .primal-whistle-sector-sub {
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 700;
   color: #9befff;
   white-space: nowrap;
@@ -1757,10 +1844,10 @@ export const HUD_STYLES = `
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 110px;
-  height: 110px;
-  margin-left: -55px;
-  margin-top: -55px;
+  width: 126px;
+  height: 126px;
+  margin-left: -63px;
+  margin-top: -63px;
   border-radius: 50%;
   background: rgba(6, 20, 30, 0.96);
   border: 2px solid #4fe8ff;
@@ -1776,32 +1863,32 @@ export const HUD_STYLES = `
   text-align: center;
 }
 .primal-whistle-center-kicker {
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 900;
-  letter-spacing: 1.2px;
+  letter-spacing: 0.8px;
   color: #66f0ff;
 }
 .primal-whistle-center-active {
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 900;
   color: #ffffff;
   line-height: 1.15;
 }
 .primal-whistle-center-close {
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 800;
   color: #94a3b8;
 }
 .primal-whistle-hints {
-  margin-top: 10px;
+  margin-top: 6px;
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 16px;
   padding: 5px 16px;
   border-radius: 999px;
   background: rgba(7, 22, 32, 0.92);
   border: 1.5px solid rgba(79, 232, 255, 0.56);
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 800;
   color: #cfeffb;
 }
@@ -1867,6 +1954,18 @@ export const HUD_STYLES = `
   box-shadow: 0 0 18px rgba(250, 204, 21, 0.5);
 }
 
+.primal-btn.confirm-armed,
+.primal-btn.confirm-armed.selected {
+  border-color: #fecaca;
+  background: rgba(185, 28, 28, 0.96);
+  color: #ffffff;
+}
+.primal-btn.confirm-armed.selected {
+  border-color: #ffffff;
+  outline-color: #ff6b6b;
+  box-shadow: 0 0 18px rgba(239, 68, 68, 0.62);
+}
+
 /* ---- Title Screen Overlay ---- */
 .primal-title-overlay {
   justify-content: space-between;
@@ -1888,7 +1987,7 @@ export const HUD_STYLES = `
   box-shadow: 0 12px 34px rgba(0, 0, 0, 0.62), 0 0 28px rgba(79, 232, 255, 0.25);
 }
 .primal-title-eyebrow {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 900;
   letter-spacing: 3.4px;
   text-transform: uppercase;
@@ -1922,9 +2021,10 @@ export const HUD_STYLES = `
   gap: 14px;
 }
 .primal-title-actions .primal-btn {
-  min-width: 224px;
-  padding: 12px 24px;
+  width: 288px;
+  padding: 12px 16px;
   font-size: 15px;
+  white-space: nowrap;
 }
 .primal-title-btn-hidden {
   display: none;
@@ -1932,12 +2032,12 @@ export const HUD_STYLES = `
 .primal-title-hints {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 16px;
   padding: 5px 18px;
   border-radius: 999px;
   background: rgba(7, 22, 32, 0.88);
   border: 1.5px solid rgba(79, 232, 255, 0.5);
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 800;
   color: #cfeffb;
 }
@@ -1996,7 +2096,7 @@ export const HUD_STYLES = `
   border-radius: 5px;
   background: rgba(10, 38, 54, 0.92);
   border: 1.5px solid rgba(79, 232, 255, 0.55);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 900;
   color: #ecfbff;
   font-variant-numeric: tabular-nums;
@@ -2013,7 +2113,7 @@ export const HUD_STYLES = `
 }
 .primal-codex-close {
   padding: 4px 12px;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .primal-codex-tabs {
@@ -2029,7 +2129,7 @@ export const HUD_STYLES = `
   border: 1.5px solid rgba(79, 232, 255, 0.36);
   color: #9dd9eb;
   font-family: inherit;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 900;
   letter-spacing: 1.2px;
   cursor: pointer;
@@ -2066,9 +2166,9 @@ export const HUD_STYLES = `
   min-width: 0;
 }
 .primal-stat-alloc-label {
-  font-size: 10px;
+  font-size: 12.5px;
   font-weight: 900;
-  letter-spacing: 1px;
+  letter-spacing: 0.5px;
   text-transform: uppercase;
   color: #7ee7ff;
   white-space: nowrap;
@@ -2076,8 +2176,8 @@ export const HUD_STYLES = `
 .primal-stat-alloc-hint {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 10.5px;
+  gap: 10px;
+  font-size: 13px;
   font-weight: 800;
   color: #c8f3ff;
   white-space: nowrap;
@@ -2098,7 +2198,7 @@ export const HUD_STYLES = `
   border-radius: 4px;
   background: rgba(12, 38, 52, 0.92);
   border: 1px solid rgba(79, 232, 255, 0.38);
-  font-size: 10px;
+  font-size: 13px;
   font-weight: 800;
   color: #e2f8ff;
   font-variant-numeric: tabular-nums;
@@ -2114,7 +2214,7 @@ export const HUD_STYLES = `
   border: 1.5px solid rgba(79, 232, 255, 0.45);
   color: #8eeeff;
   font-family: inherit;
-  font-size: 10px;
+  font-size: 12.5px;
   font-weight: 900;
   white-space: nowrap;
   cursor: pointer;
@@ -2150,8 +2250,7 @@ export const HUD_STYLES = `
   color: #ffffff;
 }
 .primal-stat-plus-btn:disabled {
-  opacity: 0.38;
-  cursor: default;
+  display: none;
 }
 
 .primal-pouch-bar {
@@ -2163,6 +2262,9 @@ export const HUD_STYLES = `
   background: rgba(4, 15, 24, 0.88);
   border: 1px solid rgba(79, 232, 255, 0.28);
 }
+.primal-pouch-bar.hidden {
+  display: none;
+}
 .primal-pouch-chip {
   display: inline-flex;
   align-items: center;
@@ -2171,7 +2273,7 @@ export const HUD_STYLES = `
   border-radius: 4px;
   background: rgba(12, 34, 48, 0.9);
   border: 1px solid rgba(148, 163, 184, 0.25);
-  font-size: 10px;
+  font-size: 13px;
   font-weight: 800;
   color: #d9f4fc;
   font-variant-numeric: tabular-nums;
@@ -2200,24 +2302,27 @@ export const HUD_STYLES = `
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 3px 6px 26px 3px;
+  padding: 3px 6px 12px 3px;
   scrollbar-width: thin;
   scrollbar-color: rgba(79, 232, 255, 0.58) rgba(6, 20, 30, 0.45);
 }
 .primal-codex-body::-webkit-scrollbar,
 .primal-blueprint-grid-scroll::-webkit-scrollbar,
-.primal-container-col::-webkit-scrollbar {
+.primal-center-box::-webkit-scrollbar,
+.primal-transfer-list::-webkit-scrollbar {
   width: 6px;
 }
 .primal-codex-body::-webkit-scrollbar-track,
 .primal-blueprint-grid-scroll::-webkit-scrollbar-track,
-.primal-container-col::-webkit-scrollbar-track {
+.primal-center-box::-webkit-scrollbar-track,
+.primal-transfer-list::-webkit-scrollbar-track {
   background: rgba(6, 20, 30, 0.48);
   border-radius: 3px;
 }
 .primal-codex-body::-webkit-scrollbar-thumb,
 .primal-blueprint-grid-scroll::-webkit-scrollbar-thumb,
-.primal-container-col::-webkit-scrollbar-thumb {
+.primal-center-box::-webkit-scrollbar-thumb,
+.primal-transfer-list::-webkit-scrollbar-thumb {
   background: rgba(79, 232, 255, 0.58);
   border-radius: 3px;
 }
@@ -2248,7 +2353,7 @@ export const HUD_STYLES = `
   border-radius: 999px;
   background: rgba(8, 32, 46, 0.96);
   border: 1px solid rgba(79, 232, 255, 0.72);
-  font-size: 9.5px;
+  font-size: 12px;
   font-weight: 900;
   letter-spacing: 1px;
   text-transform: uppercase;
@@ -2258,7 +2363,7 @@ export const HUD_STYLES = `
 .primal-recipe-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 5px;
+  gap: 7px;
 }
 .primal-blueprint-layout {
   display: flex;
@@ -2271,14 +2376,14 @@ export const HUD_STYLES = `
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 3px 6px 26px 3px;
+  padding: 3px 6px 12px 3px;
   scrollbar-width: thin;
   scrollbar-color: rgba(79, 232, 255, 0.58) rgba(6, 20, 30, 0.45);
 }
 .primal-blueprint-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 5px;
+  gap: 7px;
 }
 .primal-blueprint-bar {
   flex-shrink: 0;
@@ -2297,13 +2402,13 @@ export const HUD_STYLES = `
 .primal-blueprint-bar .primal-btn,
 .primal-blueprint-bar .primal-mini-btn {
   padding: 5px 12px;
-  font-size: 11.5px;
+  font-size: 13px;
   flex: 0 0 auto;
 }
 .primal-blueprint-pts {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 900;
-  letter-spacing: 0.9px;
+  letter-spacing: 0.5px;
   color: #fef08a;
   font-variant-numeric: tabular-nums;
 }
@@ -2311,8 +2416,8 @@ export const HUD_STYLES = `
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 3px;
-  padding: 5px 8px;
+  gap: 5px;
+  padding: 7px 9px;
   border-radius: 6px;
   background: rgba(10, 32, 46, 0.92);
   border: 1.5px solid rgba(79, 232, 255, 0.36);
@@ -2320,6 +2425,7 @@ export const HUD_STYLES = `
   text-align: left;
   font-family: inherit;
   cursor: pointer;
+  scroll-margin: 8px 0 44px;
 }
 .primal-item-card:hover {
   border-color: #8effff;
@@ -2373,7 +2479,7 @@ export const HUD_STYLES = `
   opacity: 0.92;
 }
 .primal-item-name {
-  font-size: 12px;
+  font-size: 15px;
   font-weight: 900;
   color: #ffffff;
   white-space: nowrap;
@@ -2383,9 +2489,9 @@ export const HUD_STYLES = `
 .primal-item-badge {
   padding: 1px 6px;
   border-radius: 4px;
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 900;
-  letter-spacing: 0.6px;
+  letter-spacing: 0.2px;
   text-transform: uppercase;
   background: rgba(79, 232, 255, 0.16);
   border: 1px solid rgba(79, 232, 255, 0.55);
@@ -2409,9 +2515,9 @@ export const HUD_STYLES = `
   color: #fef08a;
 }
 .primal-item-desc {
-  font-size: 10px;
+  font-size: 13px;
   font-weight: 600;
-  line-height: 1.22;
+  line-height: 1.25;
   color: #b2dfee;
 }
 .primal-cost-row {
@@ -2422,7 +2528,7 @@ export const HUD_STYLES = `
 .primal-cost-pill {
   padding: 1px 5px;
   border-radius: 3px;
-  font-size: 9.5px;
+  font-size: 13px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -2461,7 +2567,7 @@ export const HUD_STYLES = `
   background: rgba(8, 28, 40, 0.92);
   border: 1.5px solid rgba(79, 232, 255, 0.45);
   min-height: 0;
-  overflow-y: auto;
+  overflow-y: hidden;
   scrollbar-width: thin;
   scrollbar-color: rgba(79, 232, 255, 0.58) rgba(6, 20, 30, 0.45);
 }
@@ -2478,14 +2584,14 @@ export const HUD_STYLES = `
   padding-bottom: 4px;
 }
 .primal-container-title {
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 900;
-  letter-spacing: 1.2px;
+  letter-spacing: 0.8px;
   text-transform: uppercase;
   color: #66f0ff;
 }
 .primal-container-sub {
-  font-size: 10.5px;
+  font-size: 13px;
   font-weight: 800;
   color: #b4e9f8;
   font-variant-numeric: tabular-nums;
@@ -2494,6 +2600,12 @@ export const HUD_STYLES = `
   display: flex;
   flex-direction: column;
   gap: 5px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 3px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(79, 232, 255, 0.58) rgba(6, 20, 30, 0.45);
 }
 .primal-transfer-row {
   display: flex;
@@ -2504,6 +2616,8 @@ export const HUD_STYLES = `
   border-radius: 5px;
   background: rgba(12, 36, 50, 0.92);
   border: 1.5px solid rgba(79, 232, 255, 0.28);
+  scroll-margin: 12px 0;
+  flex-shrink: 0;
 }
 .primal-transfer-row.selected {
   background: rgba(22, 74, 98, 0.96);
@@ -2515,7 +2629,7 @@ export const HUD_STYLES = `
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 11.5px;
+  font-size: 14px;
   font-weight: 800;
   color: #ecfbff;
 }
@@ -2532,7 +2646,7 @@ export const HUD_STYLES = `
   border: 1px solid rgba(79, 232, 255, 0.56);
   color: #ecfbff;
   font-family: inherit;
-  font-size: 10px;
+  font-size: 12.5px;
   font-weight: 900;
   cursor: pointer;
   white-space: nowrap;
@@ -2549,6 +2663,7 @@ export const HUD_STYLES = `
   display: flex;
   flex-direction: column;
   gap: 8px;
+  overflow-y: auto;
 }
 .primal-center-box > .primal-mini-btn {
   flex: 0 0 auto;
@@ -2562,21 +2677,6 @@ export const HUD_STYLES = `
 }
 
 /* ---- Tribe Dinos Tab (Order + Stance + Leveling + Inventory Controls) ---- */
-.primal-dino-controls-hint {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 7px;
-  padding: 5px 10px;
-  border-radius: 5px;
-  background: #061620;
-  border: 1px solid rgba(79, 232, 255, 0.44);
-  font-size: 11px;
-  font-weight: 800;
-  color: #c8f3ff;
-}
 .primal-dino-list {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
@@ -2590,6 +2690,7 @@ export const HUD_STYLES = `
   border-radius: 6px;
   background: rgba(10, 32, 46, 0.92);
   border: 1.5px solid rgba(79, 232, 255, 0.4);
+  scroll-margin: 8px 0 44px;
 }
 .primal-dino-card.selected {
   border: 2px solid #ffffff;
@@ -2611,12 +2712,13 @@ export const HUD_STYLES = `
   border: 1.5px solid rgba(79, 232, 255, 0.44);
   color: #d9f4fc;
   font-family: inherit;
-  font-size: 10.5px;
+  font-size: 12.5px;
   font-weight: 900;
-  letter-spacing: 0.55px;
+  letter-spacing: 0.3px;
   text-transform: uppercase;
   cursor: pointer;
   white-space: nowrap;
+  scroll-margin: 12px 0;
 }
 .primal-mini-btn.active {
   background: rgba(16, 185, 129, 0.3);
@@ -2687,7 +2789,7 @@ export const HUD_STYLES = `
 .primal-empty-note {
   padding: 24px;
   text-align: center;
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 700;
   color: #9bd9ea;
 }
@@ -2702,40 +2804,40 @@ export const HUD_STYLES = `
 .primal-island-col {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
 }
 .primal-island-card {
-  padding: 9px 12px;
+  padding: 6px 12px;
   border-radius: 6px;
   background: rgba(10, 32, 46, 0.92);
   border: 1.5px solid rgba(79, 232, 255, 0.4);
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 .primal-island-h3 {
   margin: 0;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 900;
-  letter-spacing: 1.25px;
+  letter-spacing: 0.9px;
   text-transform: uppercase;
   color: #66f0ff;
   border-bottom: 1px solid rgba(79, 232, 255, 0.28);
   padding-bottom: 3px;
 }
 .primal-island-line {
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 700;
-  line-height: 1.32;
+  line-height: 1.25;
   color: #d6f3fb;
 }
 .primal-codex-list {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 .primal-codex-entry {
-  padding: 5px 8px;
+  padding: 3px 8px;
   border-radius: 4px;
   background: rgba(6, 22, 32, 0.92);
   border: 1px solid rgba(79, 232, 255, 0.28);
@@ -2744,19 +2846,19 @@ export const HUD_STYLES = `
   border-color: rgba(250, 204, 21, 0.65);
   background: rgba(28, 28, 18, 0.9);
 }
-.primal-codex-title {
-  font-size: 11px;
+.primal-journal-entry-title {
+  font-size: 13px;
   font-weight: 900;
   color: #fef08a;
 }
-.primal-codex-entry:not(.discovered) .primal-codex-title {
+.primal-codex-entry:not(.discovered) .primal-journal-entry-title {
   color: #7eaec0;
 }
 .primal-codex-excerpt {
-  margin-top: 2px;
-  font-size: 10.5px;
+  margin-top: 1px;
+  font-size: 13px;
   font-weight: 600;
-  line-height: 1.28;
+  line-height: 1.22;
   color: #e6dfd0;
 }
 .primal-map-frame {
@@ -2766,8 +2868,8 @@ export const HUD_STYLES = `
   gap: 7px;
 }
 .primal-map-svg {
-  width: 240px;
-  height: 240px;
+  width: 300px;
+  height: 300px;
   border-radius: 6px;
   background: #0a263c;
   border: 1.5px solid rgba(79, 232, 255, 0.65);
@@ -2777,22 +2879,21 @@ export const HUD_STYLES = `
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 4px;
-  font-size: 9.5px;
+  gap: 3px 12px;
+  font-size: 12px;
   font-weight: 800;
   color: #bdeeff;
   text-align: center;
-  white-space: nowrap;
 }
 .primal-codex-footer {
   display: flex;
   align-items: center;
   justify-content: center;
   flex-wrap: nowrap;
-  gap: 10px;
+  gap: 18px;
   padding-top: 4px;
   border-top: 1px solid rgba(79, 232, 255, 0.26);
-  font-size: 10.5px;
+  font-size: 14px;
   font-weight: 800;
   color: #9ee3f5;
   white-space: nowrap;
@@ -2817,14 +2918,14 @@ export const HUD_STYLES = `
   flex: 1;
 }
 .primal-pause-spacer {
-  width: 174px;
+  width: 196px;
   flex-shrink: 0;
 }
 .primal-pause-audio-btn {
-  width: 174px;
+  width: 196px;
   flex-shrink: 0;
   padding: 8px 12px;
-  font-size: 12px;
+  font-size: 13px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2875,13 +2976,13 @@ export const HUD_STYLES = `
 .primal-ctrl-list {
   display: flex;
   flex-direction: column;
-  gap: 4.5px;
+  gap: 4px;
 }
 .primal-ctrl-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 800;
 }
 .primal-ctrl-action {
@@ -2904,13 +3005,13 @@ export const HUD_STYLES = `
   gap: 9px;
 }
 .primal-tip-title {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 900;
-  letter-spacing: 0.8px;
+  letter-spacing: 0.4px;
 }
 .primal-tip-body {
   margin-top: 2px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   line-height: 1.38;
   color: #cdecf5;
@@ -2941,7 +3042,7 @@ export const HUD_STYLES = `
   box-shadow: 0 14px 40px rgba(0, 0, 0, 0.72), 0 0 28px rgba(239, 68, 68, 0.32);
 }
 .primal-modal-eyebrow {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 900;
   letter-spacing: 2.5px;
   text-transform: uppercase;
@@ -3036,9 +3137,9 @@ export const HUD_STYLES = `
   gap: 3px;
 }
 .primal-stat-label {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 900;
-  letter-spacing: 1.1px;
+  letter-spacing: 0.8px;
   text-transform: uppercase;
   color: #88d8ed;
 }

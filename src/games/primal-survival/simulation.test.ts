@@ -1,14 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
 import type { StorageLike } from "../../shared/storage.ts";
-import { DINO_SPECIES_SPECS, OBELISK_POS, SAVE_STORAGE_KEY } from "./constants.ts";
+import {
+  DINO_SPECIES_SPECS,
+  MAX_STRUCTURES,
+  MAX_TAMED_DINOS,
+  OBELISK_POS,
+  SAVE_STORAGE_KEY,
+} from "./constants.ts";
 import { PrimalSimulation, createIdleSimInput } from "./simulation.ts";
 import { saveRun } from "./storage.ts";
-import type { FootstepSurface, SimInputFrame } from "./types.ts";
+import type { DinoSpeciesId, FootstepSurface, ResourceId, SimInputFrame } from "./types.ts";
 import {
   ARTIFACT_CAVE_SPEC,
   getResourceColliderRadius,
   sampleBiome,
   sampleRiverCenterZ,
+  sampleTerrainHeight,
 } from "./worldData.ts";
 
 function createMemoryStorage(): StorageLike {
@@ -26,6 +33,14 @@ function createMemoryStorage(): StorageLike {
 
 function withInput(overrides: Partial<SimInputFrame>): SimInputFrame {
   return { ...createIdleSimInput(), ...overrides };
+}
+
+/** Releases Y / Q, then holds it for the full demolish time. */
+function holdDemolish(sim: PrimalSimulation): void {
+  sim.step(0.05, createIdleSimInput());
+  for (let i = 0; i < 17; i += 1) {
+    sim.step(0.05, withInput({ demolishHeld: true }));
+  }
 }
 
 describe("PrimalSimulation core loop", () => {
@@ -673,6 +688,7 @@ describe("PrimalSimulation core loop", () => {
     const dodoHpBefore = sim.getSnapshot().dinos.find((d) => d.id === wildDodoId)?.hp ?? 0;
     // Turn camera East (+PI/2) without moving, then bite
     sim.step(0.05, withInput({ lookYawDelta: Math.PI / 2, primaryPressed: true }));
+    for (let w = 0; w < 7; w += 1) sim.step(0.05, createIdleSimInput());
     const dodoHpAfter = sim.getSnapshot().dinos.find((d) => d.id === wildDodoId)?.hp ?? 0;
     expect(dodoHpAfter).toBeLessThan(dodoHpBefore);
 
@@ -1359,6 +1375,7 @@ describe("PrimalSimulation parity features (G1–G9)", () => {
       expect(sim.mountDino(trikeId)).toBe(true);
       const sweetBefore = sim.getSnapshot().resources.sweetberry;
       sim.step(0.05, withInput({ primaryPressed: true }));
+      for (let w = 0; w < 7; w += 1) sim.step(0.05, createIdleSimInput());
       expect(sim.getSnapshot().resources.sweetberry).toBeGreaterThanOrEqual(sweetBefore + 5);
       sim.dismountDino();
     }
@@ -1374,6 +1391,7 @@ describe("PrimalSimulation parity features (G1–G9)", () => {
       for (let w = 0; w < 22; w += 1) sim.step(0.05, createIdleSimInput());
       const meatBefore = sim.getSnapshot().resources.rawMeat;
       sim.step(0.05, withInput({ primaryPressed: true }));
+      for (let w = 0; w < 7; w += 1) sim.step(0.05, createIdleSimInput());
       expect(sim.getSnapshot().resources.rawMeat).toBeGreaterThanOrEqual(meatBefore + 3);
       sim.dismountDino();
     }
@@ -1649,7 +1667,7 @@ describe("PrimalSimulation parity features (G1–G9)", () => {
     expect(rSnap.structures.some((s) => s.kind === "wood-shelter")).toBe(true);
   });
 
-  it("gates demolishPressed by context prompt so mounting/feeding near base never destroys structures", () => {
+  it("gates demolishing by context prompt and a full hold so mounting/feeding near base never destroys structures", () => {
     const sim = new PrimalSimulation(createMemoryStorage());
     sim.startNewRun();
     sim.grantStarterKit();
@@ -1715,22 +1733,24 @@ describe("PrimalSimulation parity features (G1–G9)", () => {
     expect(sim.getSnapshot().structures.some((s) => s.kind === "storage-box")).toBe(true);
     sim.dismountDino();
 
-    // 4. Standing next to a thatch-hut with NO competing dino/campfire/stone prompt -> demolishPressed demolishes it
+    // 4. Standing next to a thatch-hut with NO competing dino/campfire/stone prompt -> only a hold demolishes it
     sim.placeStructureDirect("thatch-hut", 20, -61, 0);
     sim.setPlayerPose(20, null, -64, 0, 0);
     expect(sim.getSnapshot().prompt.kind).toBe("demolish-structure");
     const structuresBeforeDemolish = sim.getSnapshot().structures.length;
     const thatchBeforeDemolish = sim.getSnapshot().resources.thatch;
     sim.step(0.05, withInput({ demolishPressed: true, mountOrSedativePressed: true }));
+    expect(sim.getSnapshot().structures).toHaveLength(structuresBeforeDemolish);
+    holdDemolish(sim);
     expect(sim.getSnapshot().structures).toHaveLength(structuresBeforeDemolish - 1);
     expect(sim.getSnapshot().resources.thatch).toBeGreaterThan(thatchBeforeDemolish);
 
-    // 5. Standing next to a Storage Box with NO nearby mount -> demolishPressed demolishes the storage box
+    // 5. Standing next to a Storage Box with NO nearby mount -> holding demolishes the storage box
     sim.placeStructureDirect("storage-box", 30, -64, 0);
     sim.setPlayerPose(30, null, -66.5, 0, 0);
     expect(sim.getSnapshot().prompt.kind).toBe("storage-box");
     const countBeforeBoxDemolish = sim.getSnapshot().structures.length;
-    sim.step(0.05, withInput({ demolishPressed: true }));
+    holdDemolish(sim);
     expect(sim.getSnapshot().structures).toHaveLength(countBeforeBoxDemolish - 1);
   });
 
@@ -2504,6 +2524,9 @@ describe("PrimalSimulation 95%+ parity expansion (G1–G10)", () => {
 
     // Apply Carno bleed bite, then dismount & KO the target at 100% TE
     sim.step(0.05, withInput({ primaryPressed: true }));
+    for (let w = 0; w < 4; w += 1) sim.step(0.05, createIdleSimInput());
+    expect(sim.getSnapshot().dinos.find((d) => d.id === trikeId)?.bleedTimer ?? 0).toBe(0);
+    sim.step(0.05, createIdleSimInput());
     expect(sim.getSnapshot().dinos.find((d) => d.id === trikeId)?.bleedTimer ?? 0).toBeGreaterThan(
       4.5,
     );
@@ -2519,9 +2542,9 @@ describe("PrimalSimulation 95%+ parity expansion (G1–G10)", () => {
     const hpStart = startDino?.hp ?? 0;
     const maxHp = startDino?.maxHp ?? 1;
 
-    // Bite step already elapsed 0.05s; 26 more frames at 60 FPS (0.483s < 0.5s): no bleed tick yet
+    // The bite landed after the target's own step, so 29 frames at 60 FPS (0.483s < 0.5s): no tick yet
     const dt60 = 1 / 60;
-    for (let i = 0; i < 26; i += 1) {
+    for (let i = 0; i < 29; i += 1) {
       sim.step(dt60, createIdleSimInput());
     }
     expect(sim.getSnapshot().dinos.find((d) => d.id === trikeId)?.hp).toBe(hpStart);
@@ -2529,7 +2552,7 @@ describe("PrimalSimulation 95%+ parity expansion (G1–G10)", () => {
       sim.drainEvents().filter((e) => e.type === "dino-hit" && e.species === "trike"),
     ).toHaveLength(0);
 
-    // Frame 27 crosses 0.5s -> exactly one 1.25% maxHp tick, TE% remains 100%, zero dino-hit events
+    // Frame 30 crosses 0.5s -> exactly one 1.25% maxHp tick, TE% remains 100%, zero dino-hit events
     sim.step(dt60, createIdleSimInput());
     const afterFirstTick = sim.getSnapshot().dinos.find((d) => d.id === trikeId);
     expect(hpStart - (afterFirstTick?.hp ?? hpStart)).toBeCloseTo(maxHp * 0.0125, 2);
@@ -2874,17 +2897,22 @@ describe("PrimalSimulation Round 3 gameplay, boss, AI & loop parity", () => {
       const ingotsBefore = dSim.getSnapshot().resources.metalIngot;
       dSim.setPlayerPose(0, null, -62, Math.PI, 0);
       expect(dSim.getSnapshot().prompt.secondaryLabel).toBe("Demolish (50% Refund)");
-      dSim.step(0.05, withInput({ demolishPressed: true }));
+      holdDemolish(dSim);
       expect(dSim.getSnapshot().structures.find((s) => s.id === id)).toBeUndefined();
       if (kind !== "doorframe") {
         expect(dSim.getSnapshot().resources.metalIngot).toBeGreaterThanOrEqual(ingotsBefore + 2);
       }
     }
 
-    // 3. Modular placement prompt shows D-Pad ↑ / 1 Tier hint
+    // 3. Modular placement prompt offers the tier change as a device-neutral hint
     expect(sim.craftRecipe("foundation")).toBe(true);
     expect(sim.getSnapshot().prompt.kind).toBe("placement");
-    expect(sim.getSnapshot().prompt.title).toContain("D-Pad ↑ / 1");
+    expect(sim.getSnapshot().prompt.hints?.map((hint) => hint.action)).toEqual([
+      "place",
+      "rotate",
+      "cycle-tier",
+      "cancel",
+    ]);
     sim.cancelPlacement();
 
     // 4. dropHeaviestResource escapes overweight and NEVER drops artifact
@@ -2945,7 +2973,10 @@ describe("PrimalSimulation Round 3 gameplay, boss, AI & loop parity", () => {
     for (let i = 0; i < 160; i += 1) {
       const b = sim.getSnapshot().dinos.find((d) => d.isBoss);
       if (b) {
-        sim.setPlayerPose(b.x, null, b.z - 9.5, 0, 0);
+        // Stay in roar range but out of bite range, inside the grounds it is leashed to and
+        // clear of the obelisk itself
+        const side = Math.atan2(OBELISK_POS.x - b.x, OBELISK_POS.z - b.z) + 0.9;
+        sim.setPlayerPose(b.x + Math.sin(side) * 12, null, b.z + Math.cos(side) * 12, 0, 0);
       }
       sim.step(0.1, createIdleSimInput());
       if (sim.getSnapshot().toast?.text.includes("Shockwave")) {
@@ -3630,5 +3661,1395 @@ describe("PrimalSimulation Round 3 gameplay, boss, AI & loop parity", () => {
       ),
     ).toBe(true);
     sim.dismountDino();
+  });
+});
+
+/** The parts of the simulation the audit repros set up directly. */
+interface SimInternals {
+  playerX: number;
+  playerY: number;
+  playerZ: number;
+  playerYaw: number;
+  playerPitch: number;
+  hp: number;
+  food: number;
+  water: number;
+  stamina: number;
+  level: number;
+  mode: string;
+  blueprintPoints: number;
+  temperatureC: number;
+  onGround: boolean;
+  airbornePeakY: number;
+  wasAirborne: boolean;
+  weatherLocked: boolean;
+  hasHideArmor: boolean;
+  hasParasaurSaddle: boolean;
+  hasApexSaddle: boolean;
+  hasTorch: boolean;
+  hasPike: boolean;
+  hasHomeShelter: boolean;
+  tranqArrowCount: number;
+  attackCooldown: number;
+  bossDefeated: boolean;
+  artifactCaveReady: boolean;
+  whistleTargetDinoId: string | null;
+  statLevels: Record<string, number>;
+  resources: Record<ResourceId, number>;
+  unlockedBlueprints: Set<string>;
+  dinos: InternalDino[];
+  nodes: { id: string; kind: string; x: number; z: number; depleted: boolean }[];
+  structures: { id: string; kind: string; x: number; y: number; z: number }[];
+  deathBeacon: { active: boolean };
+  computePlayerWeight(): number;
+  isPlayerOverweight(): boolean;
+  awardDinoXp(dino: InternalDino, amount: number): void;
+  damageDino(dino: InternalDino, damage: number, torpor: number, fromPlayer: boolean): string;
+  getDinoAttackDamage(dino: InternalDino): number;
+}
+
+interface InternalDino {
+  id: string;
+  species: DinoSpeciesId;
+  level: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  homeX: number;
+  homeZ: number;
+  hp: number;
+  maxHp: number;
+  maxStamina: number;
+  tamed: boolean;
+  saddled: boolean;
+  isBoss: boolean;
+  aiState: string;
+  stance: string;
+  whistleOrder: string;
+  wildLevel: number;
+  bolaTimer: number;
+  aggroTimer: number;
+  provokedTimer: number;
+  windupTimer: number;
+  attackTimer: number;
+  attackCooldown: number;
+  introTimer: number;
+  inventory: Partial<Record<ResourceId, number>>;
+}
+
+const FRAME = 1 / 60;
+
+function internals(sim: PrimalSimulation): SimInternals {
+  return sim as unknown as SimInternals;
+}
+
+function startRun(
+  keepDinos: readonly string[] = [],
+  storage: StorageLike = createMemoryStorage(),
+): { sim: PrimalSimulation; s: SimInternals; storage: StorageLike } {
+  const sim = new PrimalSimulation(storage);
+  sim.startNewRun();
+  const s = internals(sim);
+  s.dinos = s.dinos.filter((d) => keepDinos.includes(d.id));
+  s.weatherLocked = true;
+  return { sim, s, storage };
+}
+
+function dinoAt(s: SimInternals, index = 0): InternalDino {
+  const dino = s.dinos[index];
+  if (!dino) {
+    throw new Error(`No dinosaur at index ${String(index)}`);
+  }
+  return dino;
+}
+
+function moveDino(dino: InternalDino, x: number, z: number): void {
+  dino.x = x;
+  dino.z = z;
+  dino.y = sampleTerrainHeight(x, z);
+  dino.homeX = x;
+  dino.homeZ = z;
+}
+
+/** Steps at 60 Hz; stops early when `until` returns true. Returns the seconds simulated. */
+function runFor(
+  sim: PrimalSimulation,
+  seconds: number,
+  input: Partial<SimInputFrame> = {},
+  until?: () => boolean,
+): number {
+  const frame = withInput(input);
+  const steps = Math.round(seconds / FRAME);
+  for (let i = 1; i <= steps; i += 1) {
+    sim.step(FRAME, frame);
+    if (until?.()) {
+      return i * FRAME;
+    }
+  }
+  return seconds;
+}
+
+function reload(storage: StorageLike): { sim: PrimalSimulation; s: SimInternals } {
+  const sim = new PrimalSimulation(storage);
+  expect(sim.continueSavedRun()).toBe(true);
+  return { sim, s: internals(sim) };
+}
+
+function buildStoneBox(sim: PrimalSimulation, x: number, z: number): void {
+  sim.placeStructureDirect("foundation", x, z, 0, "stone");
+  sim.placeStructureDirect("wall", x, z + 1.6, 0, "stone");
+  sim.placeStructureDirect("wall", x, z - 1.6, 0, "stone");
+  sim.placeStructureDirect("wall", x + 1.6, z, Math.PI / 2, "stone");
+  sim.placeStructureDirect("wall", x - 1.6, z, Math.PI / 2, "stone");
+  sim.placeStructureDirect("roof", x, z, 0, "stone");
+}
+
+function wrapAngle(angle: number): number {
+  return Math.atan2(Math.sin(angle), Math.cos(angle));
+}
+
+/** Heading that keeps the most distance from the Guardian while staying dry inside its arena. */
+function pickEscapeHeading(s: SimInternals, boss: InternalDino, previous: number): number {
+  let best = -Infinity;
+  let heading = previous;
+  for (let i = 0; i < 24; i += 1) {
+    const angle = (i * Math.PI) / 12;
+    const x = s.playerX + Math.sin(angle) * 8;
+    const z = s.playerZ + Math.cos(angle) * 8;
+    const midX = s.playerX + Math.sin(angle) * 4;
+    const midZ = s.playerZ + Math.cos(angle) * 4;
+    const range = Math.hypot(x - OBELISK_POS.x, z - OBELISK_POS.z);
+    let score = Math.min(
+      Math.hypot(x - boss.x, z - boss.z),
+      Math.hypot(midX - boss.x, midZ - boss.z) + 4,
+    );
+    score -= Math.max(0, range - 29) * 4 + Math.max(0, 6 - range) * 3;
+    if (sampleTerrainHeight(x, z) < 1 || sampleTerrainHeight(midX, midZ) < 1) {
+      score -= 30;
+    }
+    if (Math.abs(sampleTerrainHeight(midX, midZ) - s.playerY) > 3) {
+      score -= 4;
+    }
+    for (const node of s.nodes) {
+      if (!node.depleted && Math.hypot(node.x - midX, node.z - midZ) < 1.8) {
+        score -= 4;
+      }
+    }
+    score += 2.5 * Math.cos(angle - previous);
+    if (score > best) {
+      best = score;
+      heading = angle;
+    }
+  }
+  return heading;
+}
+
+/** An attentive player: 0.2 s reactions, backs off from every wind-up, shoots a 42 m/s bow. */
+function fightGuardian(
+  sim: PrimalSimulation,
+  seconds: number,
+  shoots: boolean,
+): { seconds: number; boss: InternalDino } {
+  const s = internals(sim);
+  expect(sim.summonObeliskGuardian()).toBe(true);
+  const boss = s.dinos.find((d) => d.isBoss);
+  if (!boss) {
+    throw new Error("The Guardian did not spawn");
+  }
+  let sawWindup = 0;
+  let heading = 0;
+  let elapsed = 0;
+  while (elapsed < seconds && s.mode === "playing" && boss.aiState !== "dead") {
+    const dx = boss.x - s.playerX;
+    const dz = boss.z - s.playerZ;
+    const dist = Math.hypot(dx, dz);
+    const flight = dist / 42;
+    const rise = boss.y + 2.4 - (s.playerY + 1.6) + 7 * flight * flight - 0.6 * flight;
+    s.playerYaw = Math.atan2(dx, dz);
+    s.playerPitch = Math.atan2(rise, dist);
+    sawWindup = boss.windupTimer > 0 ? sawWindup + FRAME : 0;
+    const recovering = boss.windupTimer <= 0 && boss.attackCooldown > 0.7;
+    const input: Partial<Record<"moveX" | "moveY", number>> & {
+      sprint?: boolean;
+      primaryPressed?: boolean;
+    } = { primaryPressed: shoots && s.attackCooldown <= 0 };
+    const holdsGround =
+      boss.introTimer > 0 || (boss.windupTimer > 0 && sawWindup < 0.2) || (recovering && dist > 10);
+    if (!holdsGround) {
+      heading = pickEscapeHeading(s, boss, heading);
+      const relative = wrapAngle(heading - s.playerYaw);
+      input.moveY = -Math.cos(relative);
+      input.moveX = Math.sin(relative);
+      input.sprint = dist < 13 && s.stamina > 3;
+    }
+    sim.step(FRAME, withInput(input));
+    elapsed += FRAME;
+  }
+  return { seconds: elapsed, boss };
+}
+
+describe("PrimalSimulation audit regressions", () => {
+  it("keeps every inventory count finite after food spoils away, and never cooks or carries for free (S1)", () => {
+    const { sim, s } = startRun();
+    s.resources.rawMeat = 1;
+    s.resources.sweetberry = 1;
+    s.resources.cookedMeat = 1;
+    sim.placeStructureDirect("campfire", 2, -64);
+    runFor(sim, 400, {}, () => {
+      s.food = 100;
+      s.water = 100;
+      s.hp = 100;
+      return false;
+    });
+    expect(s.resources.rawMeat).toBe(0);
+    for (const count of Object.values(s.resources)) {
+      expect(Number.isFinite(count)).toBe(true);
+    }
+    expect(sim.craftRecipe("cook-meat")).toBe(false);
+
+    // A key that is missing outright (an old save, a stray delete) counts as 0
+    delete (s.resources as Partial<Record<ResourceId, number>>).rawMeat;
+    delete (s.resources as Partial<Record<ResourceId, number>>).stone;
+    expect(sim.craftRecipe("cook-meat")).toBe(false);
+    expect(Number.isFinite(s.computePlayerWeight())).toBe(true);
+    const boulder = s.nodes.find((n) => n.kind === "boulder" && n.z < -30);
+    if (!boulder) throw new Error("no boulder");
+    sim.setPlayerPose(boulder.x, null, boulder.z - 2.4, 0, -0.2);
+    runFor(sim, 3, { primaryHeld: true, primaryPressed: true });
+    expect(Number.isFinite(sim.getSnapshot().resources.stone)).toBe(true);
+    s.resources.stone = 5000;
+    expect(s.isPlayerOverweight()).toBe(true);
+  });
+
+  it("saves a flying rider at ground height and clamps old airborne saves on load (S2)", () => {
+    const { sim, s, storage } = startRun(["dino-ptera-1"]);
+    s.hasParasaurSaddle = true;
+    sim.tameDino("dino-ptera-1");
+    sim.setPlayerPose(20, null, -40, 0, 0);
+    moveDino(dinoAt(s), 20, -40);
+    expect(sim.mountDino("dino-ptera-1")).toBe(true);
+    runFor(sim, 5, { jumpHeld: true, jumpPressed: true });
+    expect(s.playerY).toBeGreaterThan(20);
+    sim.setPaused(true);
+
+    const loaded = reload(storage);
+    const ground = sampleTerrainHeight(loaded.s.playerX, loaded.s.playerZ);
+    expect(loaded.s.playerY - ground).toBeLessThan(0.5);
+    runFor(loaded.sim, 4);
+    expect(loaded.s.mode).toBe("playing");
+    expect(loaded.s.hp).toBeGreaterThan(95);
+
+    // A save written by the old build, 40 m up
+    const raw = JSON.parse(storage.getItem(SAVE_STORAGE_KEY) ?? "{}") as {
+      player: { y: number };
+    };
+    raw.player.y = ground + 40;
+    storage.setItem(SAVE_STORAGE_KEY, JSON.stringify(raw));
+    const old = reload(storage);
+    old.s.dinos = [];
+    runFor(old.sim, 4);
+    expect(old.s.mode).toBe("playing");
+    expect(old.s.hp).toBeGreaterThan(95);
+  });
+
+  it("spawns the Guardian 20 m away, roars for 3 s first, and never one-shots Hide armour (S4)", () => {
+    for (const [x, z] of [
+      [0, 57],
+      [0, 60.5],
+      [8, 68],
+      [0, 76],
+      [-6, 63],
+    ] as const) {
+      const { sim, s } = startRun();
+      s.hasHideArmor = true;
+      sim.setPlayerPose(x, null, z, 0, 0);
+      sim.drainEvents();
+      expect(sim.summonObeliskGuardian()).toBe(true);
+      const boss = dinoAt(s);
+      expect(Math.hypot(boss.x - s.playerX, boss.z - s.playerZ)).toBeGreaterThanOrEqual(20);
+      expect(sampleTerrainHeight(boss.x, boss.z)).toBeGreaterThan(0.5);
+      expect(sim.drainEvents()).toContainEqual(
+        expect.objectContaining({ type: "dino-roar", intense: true, dinoId: boss.id }),
+      );
+      runFor(sim, 2.9);
+      expect(boss.windupTimer).toBe(0);
+      expect(s.hp).toBeGreaterThan(99);
+
+      // Standing still: the first bite lands but does not kill
+      let hpBefore = s.hp;
+      runFor(sim, 30, {}, () => {
+        if (s.hp < hpBefore - 20) return true;
+        hpBefore = s.hp;
+        return false;
+      });
+      expect(s.mode).toBe("playing");
+      expect(s.hp).toBeGreaterThan(5);
+      expect(s.hp).toBeLessThan(40);
+    }
+    // Still clearly stronger than the wild T-Rex
+    const { sim, s } = startRun(["dino-trex-1"]);
+    const rex = dinoAt(s);
+    sim.setPlayerPose(0, null, 60, 0, 0);
+    sim.summonObeliskGuardian();
+    const boss = dinoAt(s, 1);
+    expect(boss.maxHp).toBeGreaterThan(rex.maxHp * 1.4);
+    expect(s.getDinoAttackDamage(boss)).toBeGreaterThan(s.getDinoAttackDamage(rex) * 1.3);
+  });
+
+  it("leashes the Guardian to the obelisk, heals it when left alone, and denies free outside hits (T14)", () => {
+    const { sim, s } = startRun();
+    sim.setPlayerPose(0, null, 76, 0, 0);
+    sim.summonObeliskGuardian();
+    const boss = dinoAt(s);
+    runFor(sim, 3.2);
+    boss.hp = 1500;
+    sim.setPlayerPose(0, null, -60, 0, 0);
+    runFor(sim, 40, {}, () => {
+      expect(Math.hypot(boss.x - OBELISK_POS.x, boss.z - OBELISK_POS.z)).toBeLessThanOrEqual(33);
+      return s.mode !== "playing";
+    });
+    expect(s.mode).toBe("playing");
+    expect(boss.hp).toBe(boss.maxHp);
+
+    // From outside the arena, a hit does nothing
+    s.damageDino(boss, 200, 0, true);
+    expect(boss.hp).toBe(boss.maxHp);
+    // From inside it counts
+    sim.setPlayerPose(boss.x, null, boss.z + 9, 0, 0);
+    s.damageDino(boss, 200, 0, true);
+    expect(boss.hp).toBe(boss.maxHp - 200);
+  });
+
+  it("keeps local predators out of the Guardian's arena", () => {
+    const { sim, s } = startRun(["dino-trex-1"]);
+    const rex = dinoAt(s);
+    moveDino(rex, 0, 44);
+    sim.setPlayerPose(0, null, 57, 0, 0);
+    rex.aiState = "chase";
+    sim.summonObeliskGuardian();
+    expect(rex.aiState).toBe("wander");
+    s.hp = 1e6;
+    runFor(sim, 12, {}, () => {
+      s.hp = 1e6;
+      return false;
+    });
+    expect(["chase", "attack"]).not.toContain(rex.aiState);
+  });
+
+  it("is beatable on foot with a bow, and a dodging Hide-armoured player outlives the first charge", () => {
+    const dodge = startRun();
+    dodge.s.hasHideArmor = true;
+    dodge.sim.setPlayerPose(5, null, 62, 0, 0);
+    const survived = fightGuardian(dodge.sim, 60, false);
+    expect(survived.seconds).toBeGreaterThanOrEqual(59);
+    expect(dodge.s.mode).toBe("playing");
+
+    const { sim, s } = startRun();
+    sim.grantStarterKit();
+    s.hasHideArmor = true;
+    s.tranqArrowCount = 200;
+    for (const id of Object.keys(s.resources) as ResourceId[]) {
+      // Travel light: an overweight player cannot outrun anything
+      s.resources[id] = id === "artifact" ? 3 : 0;
+    }
+    sim.setPlayerPose(5, null, 62, 0, 0);
+    sim.selectHotbarSlot(3);
+    const fight = fightGuardian(sim, 200, true);
+    expect(fight.boss.aiState).toBe("dead");
+    expect(fight.seconds).toBeGreaterThan(45);
+    expect(s.bossDefeated).toBe(true);
+    expect(s.mode).toBe("playing");
+  });
+
+  it("lets melee reach the head of a T-Rex that is biting from its full neck length", () => {
+    const { sim, s } = startRun(["dino-trex-1"]);
+    const rex = dinoAt(s);
+    s.hasPike = true;
+    s.hp = 1e6;
+    sim.setPlayerPose(20, null, -40, 0, 0);
+    moveDino(rex, 20, -28);
+    rex.aiState = "chase";
+    runFor(sim, 10, {}, () => rex.windupTimer > 0);
+    expect(Math.hypot(rex.x - s.playerX, rex.z - s.playerZ)).toBeGreaterThan(5.5);
+    sim.selectHotbarSlot(2);
+    s.playerYaw = Math.atan2(rex.x - s.playerX, rex.z - s.playerZ);
+    const before = rex.hp;
+    sim.step(FRAME, withInput({ primaryPressed: true }));
+    expect(rex.hp).toBeLessThan(before);
+  });
+
+  it("blocks bites, bodies and player melee with walls, and blocked predators give up (S5)", () => {
+    const x = 40;
+    const z = -40;
+    const { sim, s } = startRun(["dino-trex-1"]);
+    buildStoneBox(sim, x, z);
+    sim.setPlayerPose(x, null, z, 0, 0);
+    const rex = dinoAt(s);
+    moveDino(rex, x, z + 14);
+    rex.aiState = "chase";
+    let nearest = Infinity;
+    runFor(sim, 20, {}, () => {
+      nearest = Math.min(nearest, Math.hypot(rex.x - x, rex.z - z));
+      return s.hp < 99;
+    });
+    expect(s.hp).toBeGreaterThan(99);
+    expect(nearest).toBeGreaterThan(1.6 + DINO_SPECIES_SPECS.trex.radius - 0.15);
+    expect(["wander", "idle"]).toContain(rex.aiState);
+
+    const raptorRun = startRun(["dino-raptor-1"]);
+    raptorRun.sim.placeStructureDirect("wall", x, z + 1.6, 0, "stone");
+    raptorRun.sim.setPlayerPose(x, null, z + 0.9, 0, 0);
+    const raptor = dinoAt(raptorRun.s);
+    moveDino(raptor, x, z + 3);
+    const before = raptor.hp;
+    raptorRun.sim.step(FRAME, withInput({ primaryPressed: true }));
+    expect(raptor.hp).toBe(before);
+  });
+
+  it("stops player projectiles and tame attacks at walls (S5)", () => {
+    const { sim, s } = startRun(["dino-trike-1"]);
+    sim.grantStarterKit();
+    s.tranqArrowCount = 20;
+    const x = 40;
+    const z = -40;
+    for (const dx of [-3.2, 0, 3.2]) {
+      sim.placeStructureDirect("wall", x + dx, z + 3, 0, "stone");
+    }
+    const trike = dinoAt(s);
+    moveDino(trike, x, z + 7);
+    sim.setPlayerPose(x, null, z, 0, 0);
+    sim.selectHotbarSlot(3);
+    const before = trike.hp;
+    sim.step(FRAME, withInput({ primaryPressed: true }));
+    runFor(sim, 0.8);
+    expect(trike.hp).toBe(before);
+  });
+
+  it("ignores targets far above in aggro, bites and mount attacks (S6)", () => {
+    const { sim, s } = startRun(["dino-ptera-1", "dino-trex-1"]);
+    s.hasParasaurSaddle = true;
+    sim.tameDino("dino-ptera-1");
+    const ptera = s.dinos.find((d) => d.species === "pteranodon");
+    const rex = s.dinos.find((d) => d.species === "trex");
+    if (!ptera || !rex) throw new Error("missing dinosaurs");
+    expect(sim.mountDino(ptera.id)).toBe(true);
+    sim.setPlayerPose(rex.x, 45, rex.z, 0, 0);
+    const pteraHp = ptera.hp;
+    const rexHp = rex.hp;
+    for (let i = 0; i < 6; i += 1) {
+      sim.step(FRAME, withInput({ primaryPressed: true }));
+      runFor(sim, 1);
+      ptera.y = Math.max(ptera.y, 40);
+    }
+    expect(ptera.hp).toBeGreaterThanOrEqual(pteraHp);
+    expect(rex.hp).toBe(rexHp);
+    expect(["chase", "attack"]).not.toContain(rex.aiState);
+  });
+
+  it("stops the player at living dinosaurs without ever trapping them (S7)", () => {
+    const { sim, s } = startRun(["dino-trike-1"]);
+    const trike = dinoAt(s);
+    trike.tamed = true;
+    trike.whistleOrder = "stay";
+    moveDino(trike, 20, -36);
+    sim.setPlayerPose(20, null, -42, 0, 0);
+    let nearest = Infinity;
+    runFor(sim, 0.9, { moveY: -1, sprint: true }, () => {
+      nearest = Math.min(nearest, Math.hypot(trike.x - s.playerX, trike.z - s.playerZ));
+      return false;
+    });
+    expect(nearest).toBeGreaterThan(DINO_SPECIES_SPECS.trike.radius);
+
+    // Boxed in by large bodies: the player can always push out
+    const boxed = startRun();
+    boxed.sim.setPlayerPose(20, null, -40, 0, 0);
+    for (let i = 0; i < 6; i += 1) {
+      const angle = (i * Math.PI) / 3;
+      const id = boxed.sim.spawnOrFocusDino("trike", {
+        x: 20 + Math.sin(angle) * 2.6,
+        z: -40 + Math.cos(angle) * 2.6,
+        tamed: true,
+      });
+      boxed.sim.commandDino(id, "stay");
+    }
+    boxed.sim.setPlayerPose(20, null, -40, 0, 0);
+    runFor(boxed.sim, 6, { moveY: -1 });
+    expect(Math.hypot(boxed.s.playerX - 20, boxed.s.playerZ + 40)).toBeGreaterThan(5);
+  });
+
+  it("separates wild and tamed land dinosaurs by body size without jitter or crossing walls (R4)", () => {
+    const { sim, s } = startRun(["dino-trike-1", "dino-stego-1", "dino-anky-1"]);
+    sim.setPlayerPose(20, null, -66, 0, 0);
+    const [a, b, c] = [dinoAt(s, 0), dinoAt(s, 1), dinoAt(s, 2)];
+    c.tamed = true;
+    c.whistleOrder = "stay";
+    moveDino(a, 20, -36);
+    moveDino(b, 20.6, -36);
+    moveDino(c, 20, -35.4);
+    runFor(sim, 6);
+    const gap = (p: InternalDino, q: InternalDino): number =>
+      Math.hypot(p.x - q.x, p.z - q.z) -
+      DINO_SPECIES_SPECS[p.species].radius -
+      DINO_SPECIES_SPECS[q.species].radius;
+    expect(gap(a, b)).toBeGreaterThan(-0.2);
+    expect(gap(a, c)).toBeGreaterThan(-0.2);
+    expect(gap(b, c)).toBeGreaterThan(-0.2);
+    // Once apart, a parked tame holds still
+    const restX = c.x;
+    const restZ = c.z;
+    moveDino(a, -40, -30);
+    moveDino(b, -20, -30);
+    runFor(sim, 2);
+    expect(Math.hypot(c.x - restX, c.z - restZ)).toBeLessThan(0.05);
+
+    // A pack converging on one target stays side by side instead of stacking
+    const hunt = startRun();
+    hunt.sim.setPlayerPose(20, null, -44, 0, 0);
+    for (let i = 0; i < 4; i += 1) {
+      hunt.sim.spawnOrFocusDino("carno", { x: 17 + i * 2, z: -28 - i, tamed: false });
+      const latest = hunt.s.dinos[hunt.s.dinos.length - 1];
+      if (latest && hunt.s.dinos.length <= i) {
+        hunt.s.dinos.push({ ...latest, id: `pack-${String(i)}`, inventory: {} });
+      }
+    }
+    expect(hunt.s.dinos).toHaveLength(4);
+    hunt.s.dinos.forEach((d, i) => {
+      moveDino(d, 17 + i * 2, -28 - i);
+      d.aiState = "chase";
+    });
+    let worst = 0;
+    let time = 0;
+    runFor(hunt.sim, 6, {}, () => {
+      hunt.s.hp = 100;
+      time += FRAME;
+      if (time < 1) return false;
+      hunt.s.dinos.forEach((p, i) => {
+        for (const q of hunt.s.dinos.slice(i + 1)) worst = Math.min(worst, gap(p, q));
+      });
+      return false;
+    });
+    expect(worst).toBeGreaterThan(-0.35);
+
+    // Pressed against a wall, nobody is pushed through it
+    const wall = startRun(["dino-trike-1", "dino-stego-1"]);
+    wall.sim.setPlayerPose(20, null, -66, 0, 0);
+    for (const dx of [-3.2, 0, 3.2]) {
+      wall.sim.placeStructureDirect("wall", 20 + dx, -36, 0, "stone");
+    }
+    const near = dinoAt(wall.s, 0);
+    const far = dinoAt(wall.s, 1);
+    near.tamed = true;
+    near.whistleOrder = "stay";
+    moveDino(near, 20, -36 - DINO_SPECIES_SPECS.trike.radius - 0.2);
+    moveDino(far, 20, near.z - 1.2);
+    runFor(wall.sim, 5);
+    expect(near.z).toBeLessThan(-36 - DINO_SPECIES_SPECS.trike.radius + 0.3);
+  });
+
+  it("starts no land dinosaur inside a tree or boulder", () => {
+    const sim = new PrimalSimulation(createMemoryStorage());
+    sim.startNewRun();
+    const { nodes, dinos } = sim.getSnapshot();
+    for (const dino of dinos) {
+      const spec = DINO_SPECIES_SPECS[dino.species];
+      if (spec.flying === true || spec.aquatic === true) continue;
+      for (const node of nodes) {
+        const solid = getResourceColliderRadius(node.kind, node.x, node.z, node.scale);
+        if (solid > 0) {
+          const gap = Math.hypot(node.x - dino.x, node.z - dino.z) - solid;
+          expect(gap).toBeGreaterThan(Math.min(1.4, spec.radius * 0.72) - 0.05);
+        }
+      }
+    }
+  });
+
+  it("makes wild dinosaurs and the Guardian fight back against attacking tames (S8)", () => {
+    const { sim, s } = startRun(["dino-trex-1", "dino-carno-1"]);
+    const rex = s.dinos.find((d) => d.species === "trex");
+    const carno = s.dinos.find((d) => d.species === "carno");
+    if (!rex || !carno) throw new Error("missing dinosaurs");
+    carno.tamed = true;
+    carno.level = 60;
+    sim.setPlayerPose(0, null, -60, 0, 0);
+    moveDino(rex, 30, -20);
+    moveDino(carno, 30, -30);
+    s.whistleTargetDinoId = rex.id;
+    carno.whistleOrder = "attack-target";
+    const before = carno.hp;
+    runFor(sim, 20, {}, () => carno.hp < before - 10);
+    expect(carno.hp).toBeLessThan(before - 10);
+
+    const arena = startRun(["dino-trex-1"]);
+    const tame = dinoAt(arena.s);
+    tame.tamed = true;
+    arena.sim.setPlayerPose(0, null, 76, 0, 0);
+    moveDino(tame, 0, 52);
+    arena.sim.summonObeliskGuardian();
+    const boss = dinoAt(arena.s, 1);
+    arena.s.whistleTargetDinoId = boss.id;
+    tame.whistleOrder = "attack-target";
+    arena.sim.setPlayerPose(0, null, -60, 0, 0);
+    const tameHp = tame.hp;
+    runFor(arena.sim, 40, {}, () => tame.hp < tameHp - 20);
+    expect(tame.hp).toBeLessThan(tameHp - 20);
+  });
+
+  it("winds up 0.3-0.45 s before a wild bite, lined up with the attack clip, and whiffs if the player leaves (S19)", () => {
+    for (const [id, x] of [
+      ["dino-raptor-1", 20],
+      ["dino-trex-1", 20],
+    ] as const) {
+      const { sim, s } = startRun([id]);
+      s.hasHideArmor = true;
+      sim.setPlayerPose(x, null, -40, 0, 0);
+      const dino = dinoAt(s);
+      moveDino(dino, x, -28);
+      dino.aiState = "chase";
+      runFor(sim, 10, {}, () => dino.windupTimer > 0);
+      const windup = dino.windupTimer;
+      expect(windup).toBeGreaterThanOrEqual(0.29);
+      expect(windup).toBeLessThanOrEqual(0.45);
+      expect(dino.attackTimer).toBeCloseTo(windup + 0.16, 2);
+      expect(s.hp).toBeGreaterThan(99);
+      const landed = runFor(sim, 1, {}, () => s.hp < 95);
+      expect(landed).toBeGreaterThan(windup - 0.03);
+      expect(landed).toBeLessThan(windup + 0.05);
+
+      // Next wind-up: step away and the bite is cancelled
+      s.hp = 100;
+      runFor(sim, 10, {}, () => dino.windupTimer > 0);
+      sim.setPlayerPose(x, null, -56, 0, 0);
+      const hp = s.hp;
+      runFor(sim, 0.5);
+      expect(s.hp).toBeGreaterThanOrEqual(hp - 0.1);
+    }
+  });
+
+  it("never demolishes on interact, and needs a full unbroken hold (S9)", () => {
+    const { sim, s } = startRun();
+    const bush = s.nodes.find((n) => n.kind === "berry-bush" && n.z < -30);
+    if (!bush) throw new Error("no bush");
+    sim.placeStructureDirect("thatch-hut", bush.x + 3.2, bush.z, 0);
+    sim.setPlayerPose(bush.x, null, bush.z - 1.2, 0, -0.4);
+    for (let i = 0; i < 8; i += 1) {
+      sim.step(FRAME, withInput({ interactPressed: true }));
+      runFor(sim, 0.2);
+    }
+    expect(s.structures).toHaveLength(1);
+    expect(sim.getSnapshot().prompt).toMatchObject({
+      primaryLabel: "Demolish (50% Refund)",
+      hints: [{ action: "demolish-hold" }],
+    });
+
+    // Half a hold shows progress; letting go resets it
+    runFor(sim, 0.4, { demolishHeld: true });
+    expect(sim.getSnapshot().prompt.holdProgress).toBeCloseTo(0.5, 1);
+    runFor(sim, 0.1);
+    expect(sim.getSnapshot().prompt.holdProgress ?? 0).toBe(0);
+    runFor(sim, 0.6, { demolishHeld: true });
+    expect(s.structures).toHaveLength(1);
+    runFor(sim, 0.1);
+    sim.drainEvents();
+    runFor(sim, 0.9, { demolishHeld: true });
+    expect(s.structures).toHaveLength(0);
+    expect(sim.drainEvents()).toContainEqual({ type: "structure-demolish", kind: "thatch-hut" });
+  });
+
+  it("offers the thing the player faces, not the door behind them (S10)", () => {
+    const { sim } = startRun();
+    const x = 40;
+    const z = -40;
+    sim.placeStructureDirect("foundation", x, z, 0, "wood");
+    sim.placeStructureDirect("doorframe", x, z - 1.6, 0, "wood");
+    const mortar = sim.placeStructureDirect("mortar-pestle", x, z + 0.9, 0);
+    sim.setPlayerPose(x, null, z - 0.5, 0, -0.3);
+    sim.step(FRAME, createIdleSimInput());
+    expect(sim.getSnapshot().prompt).toMatchObject({ kind: "station", targetId: mortar });
+    sim.setPlayerPose(x, null, z - 0.5, Math.PI, 0);
+    sim.step(FRAME, createIdleSimInput());
+    expect(sim.getSnapshot().prompt.targetId).not.toBe(mortar);
+    expect(sim.getSnapshot().prompt.kind).toBe("door");
+  });
+
+  it("fills prompt hints for every visible action (H3)", () => {
+    const { sim, s } = startRun();
+    const bush = s.nodes.find((n) => n.kind === "berry-bush" && n.z < -30);
+    if (!bush) throw new Error("no bush");
+    sim.setPlayerPose(bush.x, null, bush.z - 1.2, 0, -0.4);
+    sim.step(FRAME, createIdleSimInput());
+    const { prompt } = sim.getSnapshot();
+    expect(prompt.hints).toEqual([{ action: "interact", label: prompt.primaryLabel }]);
+  });
+
+  it("stops chasing land dinosaurs at the shoreline instead of snapping them back (S12)", () => {
+    const { sim, s } = startRun(["dino-raptor-1"]);
+    let z = -75;
+    while (sampleTerrainHeight(0, z) > -1.5) z -= 0.5;
+    sim.setPlayerPose(0, -0.7, z, Math.PI, 0);
+    const raptor = dinoAt(s);
+    moveDino(raptor, 0, z + 16);
+    let largestJump = 0;
+    let [lastX, lastZ] = [raptor.x, raptor.z];
+    runFor(sim, 10, {}, () => {
+      s.hp = 100;
+      largestJump = Math.max(largestJump, Math.hypot(raptor.x - lastX, raptor.z - lastZ));
+      [lastX, lastZ] = [raptor.x, raptor.z];
+      return false;
+    });
+    expect(largestJump).toBeLessThan(0.4);
+    expect(sampleTerrainHeight(raptor.x, raptor.z)).toBeGreaterThan(-0.7);
+  });
+
+  it("remembers the emptied Artifact Cave across a reload (S13)", () => {
+    const { sim, s, storage } = startRun();
+    sim.setPlayerPose(-51, null, 49, 0, 0);
+    sim.step(FRAME, createIdleSimInput());
+    sim.step(FRAME, withInput({ interactPressed: true }));
+    expect(s.resources.artifact).toBe(1);
+    sim.setPaused(true);
+    const loaded = reload(storage);
+    expect(loaded.s.artifactCaveReady).toBe(false);
+    loaded.s.dinos = [];
+    loaded.sim.setPlayerPose(-51, null, 49, 0, 0);
+    loaded.sim.step(FRAME, createIdleSimInput());
+    loaded.sim.step(FRAME, withInput({ interactPressed: true }));
+    expect(loaded.s.resources.artifact).toBe(1);
+  });
+
+  it("returns an unclaimed tame to its wild level, and awards the T-Rex artifact once (S14)", () => {
+    const { sim, s } = startRun(["dino-dodo-4"]);
+    const dodo = dinoAt(s);
+    const wild = dodo.level;
+    const levels = new Set<number>();
+    for (let i = 0; i < 5; i += 1) {
+      expect(sim.tameDino(dodo.id)).toBe(true);
+      levels.add(dodo.level);
+      expect(sim.unclaimDino(dodo.id)).toBe(true);
+      expect(dodo.level).toBe(wild);
+    }
+    expect(levels.size).toBe(1);
+
+    const hunt = startRun(["dino-trex-1"]);
+    const rex = dinoAt(hunt.s);
+    hunt.sim.setPlayerPose(rex.x, null, rex.z - 6, 0, 0);
+    hunt.s.damageDino(rex, 1e6, 0, true);
+    expect(rex.aiState).toBe("dead");
+    const afterFirst = hunt.s.resources.artifact;
+    expect(afterFirst).toBe(1);
+    hunt.sim.setPaused(true);
+    const again = reload(hunt.storage);
+    const secondRex = again.s.dinos.find((d) => d.species === "trex");
+    if (!secondRex) throw new Error("no rex");
+    secondRex.aiState = "wander";
+    secondRex.hp = 10;
+    again.sim.setPlayerPose(secondRex.x, null, secondRex.z - 6, 0, 0);
+    again.s.damageDino(secondRex, 1e6, 0, true);
+    expect(again.s.resources.artifact).toBe(1);
+  });
+
+  it("burns forge fuel for every hand-smelted ingot (S15)", () => {
+    const { sim, s } = startRun();
+    s.resources.metalOre = 100;
+    s.resources.thatch = 1;
+    const forge = sim.placeStructureDirect("refining-forge", 2, -64);
+    sim.transferContainerItem(forge, "thatch", 1);
+    sim.toggleContainerPower(forge);
+    let ingots = 0;
+    while (ingots < 60 && sim.craftRecipe("smelt-ingot")) ingots += 1;
+    expect(ingots).toBeGreaterThan(0);
+    expect(ingots).toBeLessThanOrEqual(2);
+  });
+
+  it("round-trips a base at the structure cap and refuses piece 241 without charging (S16)", () => {
+    const { sim, s, storage } = startRun();
+    sim.grantStarterKit();
+    for (let i = 0; i < MAX_STRUCTURES; i += 1) {
+      const id = sim.placeStructureDirect(
+        "foundation",
+        -50 + (i % 20) * 3.2,
+        -58 + Math.floor(i / 20) * 3.2,
+        0,
+        "thatch",
+      );
+      expect(id).not.toBe("");
+    }
+    expect(sim.placeStructureDirect("foundation", 60, -40, 0, "thatch")).toBe("");
+    s.nodes = [];
+    for (const id of Object.keys(s.resources) as ResourceId[]) {
+      if (id !== "artifact") s.resources[id] = 60;
+    }
+    s.unlockedBlueprints.add("campfire");
+    sim.setPlayerPose(40, null, -20, 0, 0);
+    const before = { ...s.resources };
+    sim.craftRecipe("campfire");
+    sim.step(FRAME, withInput({ primaryPressed: true }));
+    expect(s.structures).toHaveLength(MAX_STRUCTURES);
+    expect(sim.getSnapshot().toast?.text).toMatch(/240/);
+    sim.cancelPlacement();
+    expect(s.resources).toEqual(before);
+
+    sim.saveToStorage();
+    expect(reload(storage).s.structures).toHaveLength(MAX_STRUCTURES);
+  });
+
+  it("refuses a 25th tame and keeps all 24 across a reload (S16)", () => {
+    const { sim, s, storage } = startRun(["dino-dodo-1"]);
+    for (let i = 0; i < MAX_TAMED_DINOS; i += 1) {
+      sim.spawnOrFocusDino("raptor", { x: -30 + i * 2.5, z: -50, tamed: true });
+      const latest = s.dinos[s.dinos.length - 1];
+      if (latest && !latest.tamed) latest.tamed = true;
+    }
+    const tamed = s.dinos.filter((d) => d.tamed).length;
+    if (tamed < MAX_TAMED_DINOS) {
+      const template = s.dinos.find((d) => d.tamed);
+      if (!template) throw new Error("no tame");
+      for (let i = tamed; i < MAX_TAMED_DINOS; i += 1) {
+        s.dinos.push({
+          ...template,
+          id: `test-tame-${String(i)}`,
+          x: template.x + i,
+          inventory: {},
+        });
+      }
+    }
+    expect(sim.tameDino("dino-dodo-1")).toBe(false);
+    expect(s.dinos.find((d) => d.id === "dino-dodo-1")?.tamed).toBe(false);
+    expect(sim.getSnapshot().toast?.text).toMatch(/24/);
+    sim.saveToStorage();
+    expect(reload(storage).s.dinos.filter((d) => d.tamed)).toHaveLength(MAX_TAMED_DINOS);
+  });
+
+  it("drops a dead tame's cargo as a cache, keeps an existing cache, and respawns the species (S17)", () => {
+    const { sim, s } = startRun(["dino-raptor-1"]);
+    s.hasApexSaddle = true;
+    sim.tameDino("dino-raptor-1");
+    const raptor = dinoAt(s);
+    sim.setPlayerPose(raptor.x + 2, null, raptor.z, 0, 0);
+    s.resources.metalIngot = 30;
+    sim.transferContainerItem(raptor.id, "metalIngot", 30);
+    expect(raptor.inventory.metalIngot).toBe(30);
+    raptor.hp = 1;
+    s.damageDino(raptor, 50, 0, false);
+    expect(raptor.aiState).toBe("dead");
+    expect(s.deathBeacon.active).toBe(true);
+    const beacon = sim.getSnapshot().deathBeacon;
+    sim.setPlayerPose(beacon.x, null, beacon.z - 1, 0, 0);
+    sim.step(FRAME, createIdleSimInput());
+    sim.step(FRAME, withInput({ interactPressed: true }));
+    expect(s.resources.metalIngot).toBe(30);
+    sim.setPlayerPose(0, null, -60, 0, 0);
+    runFor(sim, 200, {}, () => {
+      s.food = 100;
+      s.water = 100;
+      s.hp = 100;
+      return s.dinos.some((d) => d.species === "raptor" && d.aiState !== "dead");
+    });
+    expect(s.dinos.some((d) => d.species === "raptor" && !d.tamed && d.aiState !== "dead")).toBe(
+      true,
+    );
+
+    // The player's own death cache still holds items: both survive
+    const both = startRun(["dino-raptor-1"]);
+    both.s.hasApexSaddle = true;
+    both.sim.tameDino("dino-raptor-1");
+    const pack = dinoAt(both.s);
+    both.sim.setPlayerPose(pack.x + 2, null, pack.z, 0, 0);
+    both.s.resources.metalIngot = 7;
+    both.sim.transferContainerItem(pack.id, "metalIngot", 7);
+    both.s.resources.wood = 11;
+    both.sim.triggerDeath();
+    both.sim.respawnPlayer();
+    pack.hp = 1;
+    both.s.damageDino(pack, 50, 0, false);
+    const merged = both.sim.getSnapshot().deathBeacon;
+    both.sim.setPlayerPose(merged.x, null, merged.z - 1, 0, 0);
+    both.sim.step(FRAME, createIdleSimInput());
+    both.sim.step(FRAME, withInput({ interactPressed: true }));
+    expect(both.s.resources.wood).toBeGreaterThanOrEqual(11);
+    expect(both.s.resources.metalIngot).toBe(7);
+  });
+
+  it("stands the player and stations on top of foundations (S18)", () => {
+    const { sim, s } = startRun();
+    sim.placeStructureDirect("foundation", 20, -40, 0, "wood");
+    const slab = (s.structures[0]?.y ?? 0) + 0.36;
+    sim.setPlayerPose(20, null, -44, 0, 0);
+    runFor(sim, 0.75, { moveY: -1 });
+    expect(Math.hypot(s.playerX - 20, s.playerZ + 40)).toBeLessThan(1.5);
+    expect(s.playerY).toBeCloseTo(slab, 1);
+
+    s.nodes = [];
+    s.unlockedBlueprints.add("campfire");
+    s.resources.wood = 40;
+    s.resources.thatch = 40;
+    s.resources.stone = 40;
+    s.resources.flint = 40;
+    sim.setPlayerPose(20, null, -44.2, 0, 0);
+    expect(sim.craftRecipe("campfire")).toBe(true);
+    sim.step(FRAME, withInput({ primaryPressed: true }));
+    expect(s.structures.find((x) => x.kind === "campfire")?.y).toBeCloseTo(slab, 1);
+  });
+
+  it("keeps a tame's bonus stamina through level-ups and reloads (T1)", () => {
+    const { sim, s, storage } = startRun(["dino-trex-1"]);
+    sim.tameDino("dino-trex-1");
+    const rex = dinoAt(s);
+    const before = rex.maxStamina;
+    s.awardDinoXp(rex, 2000);
+    expect(rex.level).toBeGreaterThan(rex.wildLevel);
+    expect(rex.maxStamina).toBe(before);
+    const { maxStamina, maxHp } = rex;
+    sim.saveToStorage();
+    const loaded = reload(storage).s.dinos.find((d) => d.tamed);
+    expect(loaded?.maxStamina).toBeCloseTo(maxStamina, 3);
+    expect(loaded?.maxHp).toBeCloseTo(maxHp, 3);
+  });
+
+  it("saddles only within reach and with the species' own blueprint (T3)", () => {
+    const { sim, s } = startRun(["dino-trex-1"]);
+    sim.tameDino("dino-trex-1");
+    const rex = dinoAt(s);
+    for (const id of Object.keys(s.resources) as ResourceId[]) {
+      if (id !== "artifact") s.resources[id] = 60;
+    }
+    rex.saddled = false;
+    s.unlockedBlueprints.add("parasaur-saddle");
+    sim.setPlayerPose(rex.x + 4, null, rex.z, 0, 0);
+    expect(sim.craftRecipe("dino-saddle")).toBe(false);
+    s.unlockedBlueprints.add("apex-saddle");
+    sim.setPlayerPose(0, null, -66, 0, 0);
+    expect(sim.craftRecipe("dino-saddle")).toBe(false);
+    expect(rex.saddled).toBe(false);
+    sim.setPlayerPose(rex.x + 4, null, rex.z, 0, 0);
+    expect(sim.craftRecipe("dino-saddle")).toBe(true);
+    expect(rex.saddled).toBe(true);
+  });
+
+  it("charges full fall damage however late jump is mashed, and reports the landing (T4)", () => {
+    const damage = [false, true].map((mash) => {
+      const { sim, s } = startRun();
+      sim.setPlayerPose(20, null, -40, 0, 0);
+      const ground = s.playerY;
+      s.playerY = ground + 12;
+      s.onGround = true;
+      s.airbornePeakY = ground;
+      s.wasAirborne = false;
+      sim.drainEvents();
+      for (let i = 0; i < 180; i += 1) {
+        const nearGround = s.playerY < ground + 2;
+        sim.step(FRAME, withInput({ jumpPressed: mash && nearGround && !s.onGround }));
+      }
+      expect(sim.drainEvents()).toContainEqual({ type: "player-land", hard: true });
+      return 100 - s.hp;
+    });
+    expect(damage[0]).toBeGreaterThan(30);
+    expect(damage[1]).toBeCloseTo(damage[0] ?? 0, 0);
+  });
+
+  it("does not reset spoilage by moving food through a box, or by reloading (T5, T10)", () => {
+    const { sim, s } = startRun();
+    const box = sim.placeStructureDirect("storage-box", 2, -64);
+    s.resources.rawMeat = 5;
+    runFor(sim, 85);
+    sim.transferContainerItem(box, "rawMeat", 5);
+    sim.step(FRAME, createIdleSimInput());
+    sim.transferContainerItem(box, "rawMeat", -5);
+    runFor(sim, 10);
+    expect(s.resources.rawMeat).toBe(4);
+
+    const saved = startRun();
+    saved.s.resources.rawMeat = 5;
+    runFor(saved.sim, 80);
+    saved.sim.setPaused(true);
+    const loaded = reload(saved.storage);
+    loaded.s.dinos = [];
+    runFor(loaded.sim, 12);
+    expect(loaded.s.resources.rawMeat).toBe(4);
+  });
+
+  it("keeps harvested-out nodes empty across a reload (T10)", () => {
+    const { sim, s, storage } = startRun();
+    const bush = s.nodes.find((n) => n.kind === "berry-bush" && n.z < -30);
+    if (!bush) throw new Error("no bush");
+    sim.setPlayerPose(bush.x, null, bush.z - 1.2, 0, -0.4);
+    for (let i = 0; i < 60 && !bush.depleted; i += 1) {
+      sim.step(FRAME, withInput({ interactPressed: true }));
+      runFor(sim, 0.3);
+    }
+    expect(bush.depleted).toBe(true);
+    sim.saveToStorage();
+    expect(reload(storage).s.nodes.find((n) => n.id === bush.id)?.depleted).toBe(true);
+  });
+
+  it("refuses to dismount high in the air (T13)", () => {
+    const { sim, s } = startRun(["dino-ptera-1"]);
+    s.hasParasaurSaddle = true;
+    sim.tameDino("dino-ptera-1");
+    sim.setPlayerPose(20, null, -40, 0, 0);
+    moveDino(dinoAt(s), 20, -40);
+    sim.mountDino("dino-ptera-1");
+    runFor(sim, 3, { jumpHeld: true, jumpPressed: true });
+    const altitude = s.playerY;
+    sim.step(FRAME, withInput({ mountOrSedativePressed: true }));
+    expect(sim.getMountedDinoId()).toBe("dino-ptera-1");
+    expect(Math.abs(s.playerY - altitude)).toBeLessThan(1);
+  });
+
+  it("uses a torch only to offset cold, never to overheat (torch cap)", () => {
+    const temperatures = [780, 60].map((minutes) => {
+      const { sim, s } = startRun();
+      s.hasTorch = true;
+      sim.setTimeMinutes(minutes);
+      sim.step(FRAME, createIdleSimInput());
+      const bare = s.temperatureC;
+      sim.selectHotbarSlot(4);
+      sim.step(FRAME, createIdleSimInput());
+      return { bare, torch: s.temperatureC };
+    });
+    const [noon, night] = temperatures;
+    expect(noon?.torch).toBeLessThanOrEqual(Math.max(22, noon?.bare ?? 0) + 0.1);
+    expect(night?.torch).toBeGreaterThan(night?.bare ?? 0);
+    expect(night?.torch).toBeLessThanOrEqual(22);
+  });
+
+  it("gives a sparse soundscape: spaced idle calls with positions, and a call on every aggro (A2, A5)", () => {
+    const { sim, s } = startRun([
+      "dino-dodo-1",
+      "dino-parasaur-1",
+      "dino-trike-1",
+      "dino-stego-1",
+      "dino-anky-1",
+    ]);
+    s.dinos.forEach((d, i) => {
+      moveDino(d, 10 + i * 7, -42);
+    });
+    sim.setPlayerPose(20, null, -54, 0, 0);
+    const calls: { time: number; id: string }[] = [];
+    let time = 0;
+    runFor(sim, 180, {}, () => {
+      time += FRAME;
+      s.food = 100;
+      s.water = 100;
+      s.hp = 100;
+      for (const event of sim.drainEvents()) {
+        if (event.type === "dino-vocal" && event.cue === "idle") {
+          expect(event.worldX).toBeTypeOf("number");
+          expect(event.worldZ).toBeTypeOf("number");
+          calls.push({ time, id: event.dinoId ?? "" });
+        }
+      }
+      return false;
+    });
+    expect(calls.length).toBeGreaterThan(6);
+    expect(calls.length).toBeLessThan(45);
+    calls.forEach((call, i) => {
+      const next = calls[i + 1];
+      if (next) expect(next.time - call.time).toBeGreaterThan(3.9);
+      const own = calls.slice(i + 1).find((c) => c.id === call.id);
+      if (own) expect(own.time - call.time).toBeGreaterThanOrEqual(10);
+    });
+
+    for (const [id, type] of [
+      ["dino-raptor-1", "dino-vocal"],
+      ["dino-carno-1", "dino-roar"],
+    ] as const) {
+      const hunt = startRun([id]);
+      hunt.sim.setPlayerPose(20, null, -40, 0, 0);
+      moveDino(dinoAt(hunt.s), 20, -30);
+      hunt.sim.drainEvents();
+      runFor(hunt.sim, 3, {}, () => dinoAt(hunt.s).aiState === "chase");
+      expect(hunt.sim.drainEvents()).toContainEqual(expect.objectContaining({ type, dinoId: id }));
+    }
+  });
+
+  it("emits footsteps only for large species near the player (A2)", () => {
+    const stepsOf = (id: string, distance: number): number => {
+      const { sim, s } = startRun([id]);
+      sim.setPlayerPose(0, null, -20, 0, 0);
+      const dino = dinoAt(s);
+      dino.tamed = true;
+      dino.whistleOrder = "follow";
+      moveDino(dino, 0, -20 + distance);
+      let steps = 0;
+      runFor(sim, 1.5, {}, () => {
+        steps += sim.drainEvents().filter((e) => e.type === "dino-footstep").length;
+        return false;
+      });
+      return steps;
+    };
+    expect(stepsOf("dino-trike-1", 20)).toBeGreaterThan(0);
+    expect(stepsOf("dino-trike-1", 60)).toBe(0);
+    expect(stepsOf("dino-dodo-1", 20)).toBe(0);
+  });
+
+  it("reports a mount's own attack as mount-attack, not as a roar (A4)", () => {
+    const { sim } = startRun();
+    internals(sim).nodes = [];
+    sim.setPlayerPose(20, null, -40, 0, 0);
+    const id = sim.spawnOrFocusDino("trex", { x: 20, z: -40, tamed: true, saddled: true });
+    expect(sim.mountDino(id)).toBe(true);
+    runFor(sim, 1);
+    sim.drainEvents();
+    sim.step(FRAME, withInput({ primaryPressed: true }));
+    runFor(sim, 0.3);
+    const events = sim.drainEvents();
+    expect(events).toContainEqual({ type: "mount-attack", species: "trex", hit: false });
+    expect(events.some((e) => e.type === "dino-roar")).toBe(false);
+  });
+
+  it("offers Ride beside a wall, where a Y / Q tap already mounts", () => {
+    const { sim } = startRun(["dino-trike-1"]);
+    internals(sim).nodes = [];
+    sim.setPlayerPose(20, null, -43, 0, 0);
+    sim.placeStructureDirect("wall", 20, -41, 0, "thatch");
+    sim.spawnOrFocusDino("trike", { x: 17, z: -43.5, tamed: true, saddled: true });
+    sim.step(FRAME, createIdleSimInput());
+    const { prompt } = sim.getSnapshot();
+    expect(prompt.kind).toBe("demolish-structure");
+    expect(prompt.hints?.map((hint) => hint.action)).toEqual([
+      "demolish-hold",
+      "mount-or-sedative",
+    ]);
+  });
+
+  it("does not throw the player to the probe point when shoving a wild dinosaur", () => {
+    const { sim, s } = startRun(["dino-trike-1"]);
+    s.nodes = [];
+    const trike = dinoAt(s);
+    moveDino(trike, 20, -40);
+    trike.bolaTimer = 1e6;
+    sim.setPlayerPose(20, null, -45, 0, 0);
+    for (let i = 0; i < 180; i += 1) {
+      const { playerX, playerZ } = s;
+      sim.step(FRAME, withInput({ moveY: -1 }));
+      expect(Math.hypot(s.playerX - playerX, s.playerZ - playerZ)).toBeLessThan(0.3);
+    }
+  });
+
+  it("drops a chase at the edge of the predator's territory unless the player hurt it", () => {
+    for (const provoked of [false, true]) {
+      const { sim, s } = startRun(["dino-dilo-1"]);
+      const dilo = dinoAt(s);
+      dilo.z -= 36;
+      sim.setPlayerPose(dilo.x, null, dilo.z - 6, 0, 0);
+      dilo.aiState = "chase";
+      dilo.aggroTimer = 12;
+      dilo.provokedTimer = provoked ? 14 : 0;
+      sim.step(FRAME, createIdleSimInput());
+      expect(["chase", "attack"].includes(dilo.aiState)).toBe(provoked);
+      if (!provoked) {
+        runFor(sim, 12);
+        expect(["chase", "attack"]).not.toContain(dilo.aiState);
+      }
+    }
+  });
+
+  it("holds the combat flag for a short tail so the music does not flap (A8)", () => {
+    const { sim, s } = startRun(["dino-raptor-1"]);
+    s.hp = 1e6;
+    sim.setPlayerPose(20, null, -40, 0, 0);
+    const raptor = dinoAt(s);
+    moveDino(raptor, 20, -30);
+    raptor.aiState = "chase";
+    runFor(sim, 1);
+    expect(sim.getSnapshot().inCombat).toBe(true);
+    s.dinos = [];
+    runFor(sim, 3);
+    expect(sim.getSnapshot().inCombat).toBe(true);
+    runFor(sim, 3);
+    expect(sim.getSnapshot().inCombat).toBe(false);
+  });
+
+  it("tags caches, beacons and the cave with their source (A13)", () => {
+    const { sim, s } = startRun();
+    s.resources.wood = 5;
+    sim.triggerDeath();
+    sim.respawnPlayer();
+    const cache = sim.getSnapshot().deathBeacon;
+    sim.setPlayerPose(cache.x, null, cache.z - 1, 0, 0);
+    sim.step(FRAME, createIdleSimInput());
+    sim.drainEvents();
+    sim.step(FRAME, withInput({ interactPressed: true }));
+    expect(sim.drainEvents()).toContainEqual(
+      expect.objectContaining({ type: "beacon-loot", source: "death-cache" }),
+    );
+    sim.setPlayerPose(-51, null, 49, 0, 0);
+    sim.step(FRAME, createIdleSimInput());
+    sim.drainEvents();
+    sim.step(FRAME, withInput({ interactPressed: true }));
+    expect(sim.drainEvents()).toContainEqual(
+      expect.objectContaining({ type: "beacon-loot", source: "cave" }),
+    );
+  });
+});
+
+/** Hits or forages nodes of one kind with real inputs until `enough`, walking on when one runs out. */
+function gather(
+  sim: PrimalSimulation,
+  kind: string,
+  slot: number,
+  enough: (resources: Record<ResourceId, number>) => boolean,
+): void {
+  const s = internals(sim);
+  sim.selectHotbarSlot(slot);
+  for (const node of s.nodes) {
+    if (node.kind !== kind || node.depleted || sampleTerrainHeight(node.x, node.z) < 0.5) {
+      continue;
+    }
+    sim.setPlayerPose(node.x, null, node.z - 1.9, 0, kind === "berry-bush" ? -0.4 : -0.1);
+    for (let i = 0; i < 40; i += 1) {
+      if (internals(sim).nodes.find((n) => n.id === node.id)?.depleted || enough(s.resources)) {
+        break;
+      }
+      s.hp = 100;
+      sim.step(
+        FRAME,
+        withInput(kind === "berry-bush" ? { interactPressed: true } : { primaryPressed: true }),
+      );
+      runFor(sim, 0.45);
+    }
+    if (enough(s.resources)) {
+      return;
+    }
+  }
+  throw new Error(`Ran out of ${kind}`);
+}
+
+describe("PrimalSimulation full playthrough", () => {
+  it("goes from bare hands to tools, a tame, a home, a mounted Guardian kill, and ascension, across saves", () => {
+    const { sim, s, storage } = startRun(["dino-dodo-1", "dino-dodo-2", "dino-parasaur-1"]);
+
+    // Bare hands to stone tools
+    gather(sim, "palm-tree", 0, (r) => r.thatch >= 24 && r.wood >= 8);
+    gather(sim, "berry-bush", 0, (r) => r.fiber >= 12 && r.sweetberry >= 6);
+    s.resources.stone += 3; // the loose beach stones a new player picks up
+    expect(sim.unlockBlueprint("stone-pick")).toBe(true);
+    expect(sim.craftRecipe("stone-pick")).toBe(true);
+    gather(sim, "boulder", 0, (r) => r.flint >= 10 && r.stone >= 24);
+    expect(sim.unlockBlueprint("stone-hatchet")).toBe(true);
+    expect(sim.craftRecipe("stone-hatchet")).toBe(true);
+    gather(sim, "palm-tree", 1, (r) => r.wood >= 60 && r.thatch >= 60);
+    gather(sim, "berry-bush", 0, (r) => r.fiber >= 40);
+    expect(s.level).toBeGreaterThanOrEqual(3);
+
+    // Club a Parasaur, feed it, ride it
+    expect(sim.unlockBlueprint("wooden-club")).toBe(true);
+    expect(sim.craftRecipe("wooden-club")).toBe(true);
+    const para = s.dinos.find((d) => d.species === "parasaur");
+    if (!para) throw new Error("no parasaur");
+    sim.selectHotbarSlot(3);
+    for (let i = 0; i < 200 && para.aiState !== "unconscious"; i += 1) {
+      const away = 1.8 + DINO_SPECIES_SPECS.parasaur.radius;
+      sim.setPlayerPose(para.x, null, para.z - away, 0, 0);
+      sim.step(FRAME, withInput({ primaryPressed: true }));
+      runFor(sim, 0.3);
+      expect(para.aiState).not.toBe("dead");
+    }
+    expect(para.aiState).toBe("unconscious");
+    s.resources.sweetberry += 30;
+    runFor(sim, 60, {}, () => {
+      sim.setPlayerPose(para.x, null, para.z - 2, 0, -0.3);
+      sim.step(FRAME, withInput({ interactPressed: true }));
+      s.hp = 100;
+      return para.tamed;
+    });
+    expect(para.tamed).toBe(true);
+    s.resources.hide = 12;
+    s.level = Math.max(s.level, 4);
+    s.blueprintPoints += 20;
+    expect(sim.unlockBlueprint("parasaur-saddle")).toBe(true);
+    expect(sim.craftRecipe("parasaur-saddle")).toBe(true);
+    expect(para.saddled).toBe(true);
+    expect(sim.mountDino(para.id)).toBe(true);
+    const from = [s.playerX, s.playerZ] as const;
+    runFor(sim, 1.5, { moveY: -1 });
+    expect(Math.hypot(s.playerX - from[0], s.playerZ - from[1])).toBeGreaterThan(3);
+    expect(sim.dismountDino()).toBe(true);
+    sim.commandDino(para.id, "stay");
+
+    // Build a one-room home with real placements and recover inside it
+    for (const id of ["foundation", "wall", "doorframe", "roof"] as const) {
+      expect(sim.unlockBlueprint(id)).toBe(true);
+    }
+    s.nodes = s.nodes.filter((n) => Math.hypot(n.x - 40, n.z + 40) > 14);
+    const place = (
+      kind: "foundation" | "wall" | "doorframe" | "roof",
+      x: number,
+      z: number,
+      yaw: number,
+    ): void => {
+      s.resources.thatch = 40;
+      s.resources.wood = 40;
+      s.resources.fiber = 40;
+      sim.setPlayerPose(x, null, z, yaw, 0);
+      expect(sim.craftRecipe(kind)).toBe(true);
+      const count = s.structures.length;
+      sim.step(FRAME, withInput({ primaryPressed: true }));
+      expect(s.structures).toHaveLength(count + 1);
+      sim.cancelPlacement();
+      runFor(sim, 0.1);
+    };
+    place("foundation", 40, -44.2, 0);
+    const slab = s.structures[0];
+    if (!slab) throw new Error("no foundation");
+    for (const [kind, angle] of [
+      ["wall", 0],
+      ["wall", Math.PI / 2],
+      ["wall", -Math.PI / 2],
+      ["doorframe", Math.PI],
+    ] as const) {
+      // Stand outside each edge, facing the slab
+      place(kind, slab.x + Math.sin(angle) * 5.8, slab.z + Math.cos(angle) * 5.8, angle + Math.PI);
+    }
+    place("roof", slab.x, slab.z - 4.2, 0);
+    sim.setPlayerPose(slab.x, null, slab.z, 0, 0);
+    s.hp = 40;
+    s.food = 100;
+    s.water = 100;
+    runFor(sim, 20);
+    expect(s.hasHomeShelter).toBe(true);
+    expect(s.hp).toBeGreaterThan(50);
+
+    // Quit and continue: the base, the tame and the player all come back
+    sim.setPaused(true);
+    const next = reload(storage);
+    expect(next.s.structures.map((x) => x.kind).sort()).toEqual(
+      s.structures.map((x) => x.kind).sort(),
+    );
+    expect(next.s.dinos.find((d) => d.tamed)?.species).toBe("parasaur");
+    runFor(next.sim, 1);
+    expect(next.s.hasHomeShelter).toBe(true);
+
+    // Beat the Guardian from the back of a levelled T-Rex, then ascend
+    next.s.dinos = next.s.dinos.filter((d) => d.tamed);
+    next.s.resources.artifact = 3;
+    next.sim.setPlayerPose(0, null, 60, 0, 0);
+    const rexId = next.sim.spawnOrFocusDino("trex", { x: 3, z: 58, tamed: true, saddled: true });
+    expect(next.sim.mountDino(rexId)).toBe(true);
+    expect(next.sim.summonObeliskGuardian()).toBe(true);
+    const boss = next.s.dinos.find((d) => d.isBoss);
+    const rex = next.s.dinos.find((d) => d.id === rexId);
+    if (!boss || !rex) throw new Error("missing fighters");
+    const seconds = runFor(next.sim, 120, {}, () => {
+      next.s.playerYaw = Math.atan2(boss.x - rex.x, boss.z - rex.z);
+      const far = Math.hypot(boss.x - rex.x, boss.z - rex.z) > 7;
+      next.sim.step(FRAME, withInput({ primaryPressed: true, moveY: far ? -1 : 0 }));
+      return boss.aiState === "dead" || rex.aiState === "dead";
+    });
+    expect(seconds).toBeLessThan(120);
+    expect(boss.aiState).toBe("dead");
+    expect(next.s.bossDefeated).toBe(true);
+    next.sim.dismountDino();
+    next.s.dinos = [];
+    next.sim.setPlayerPose(OBELISK_POS.x, null, OBELISK_POS.z - 5, 0, 0);
+    next.sim.step(FRAME, createIdleSimInput());
+    expect(next.sim.getSnapshot().prompt.kind).toBe("obelisk");
+    next.sim.step(FRAME, withInput({ interactPressed: true }));
+    expect(next.sim.getMode()).toBe("ascended");
+    next.sim.continueSandbox();
+    expect(next.sim.getMode()).toBe("playing");
+    next.sim.saveToStorage();
+    expect(reload(storage).s.structures).toHaveLength(6);
   });
 });

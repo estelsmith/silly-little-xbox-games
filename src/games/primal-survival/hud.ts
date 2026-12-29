@@ -1,8 +1,4 @@
-import {
-  appendInlineHintElements,
-  type InlineHintToken,
-  type XboxGlyphId,
-} from "../../shared/xboxIcons.ts";
+import { appendInlineHintElements, type InlineHintToken } from "../../shared/xboxIcons.ts";
 import {
   ALL_PLAYER_STATS,
   ALL_RESOURCE_IDS,
@@ -14,12 +10,15 @@ import {
   OBELISK_POS,
   RESOURCE_META,
   SUPPLY_BEACON_COLORS,
+  WATER_Y,
   formatClockTime,
 } from "./constants.ts";
 import {
   CODEX_TABS,
+  type CodexTabView,
   type ContainerFocusColumn,
   type ContainerFocusState,
+  getCodexControlHints,
   hasNearbyStation,
   renderContainerTab,
   renderCraftTab,
@@ -38,14 +37,17 @@ import {
   TOOL_ICON_PATHS,
   VITAL_ICON_PATHS,
   VITAL_ORDER,
+  type ControlHint,
   type StatusIconKey,
   type VitalKey,
-  appendHintToken,
+  appendControlHint,
   buildIconSvg,
   clamp01,
   createKeycap,
   createSvgElement,
+  renderControlHints,
 } from "./hudStyles.ts";
+import { isModularStructureKind } from "./survivalSystems.ts";
 import type {
   PrimalSnapshot,
   DinoSnapshot,
@@ -55,12 +57,16 @@ import type {
   HotbarSlotSnapshot,
   HudActions,
   CodexTab,
+  ContextPromptSnapshot,
   InputMode,
+  PromptAction,
+  PromptHint,
   StegoPlateMode,
   ToolTierId,
   WeatherKind,
   WhistleWheelOption,
 } from "./types.ts";
+import { sampleTerrainHeight } from "./worldData.ts";
 
 export type { HudActions } from "./types.ts";
 
@@ -79,12 +85,223 @@ const DAMAGE_NUMBER_DURATION_SEC = 0.9;
 const COMPASS_MIN_PCT = 9;
 const COMPASS_MAX_PCT = 91;
 const COMPASS_MIN_GAP_PCT = 16;
+/** Wider spacing while any marker carries its off-edge arrow. */
+const COMPASS_ARROW_GAP_PCT = 19;
+/** Half-angle the compass strip covers; anything further round is off its edge. */
+const COMPASS_EDGE_DEG = 90;
 
 const AUDIO_ON_ICON_PATH =
   "M3 9v6h4l5 4V5L7 9H3Zm13.5 3a4.5 4.5 0 0 0-2.5-4.03v8.05A4.5 4.5 0 0 0 16.5 12ZM14 3.23v2.06a7 7 0 0 1 0 13.42v2.06a9 9 0 0 0 0-17.54Z";
 const AUDIO_MUTED_ICON_PATH =
   "M3 9v6h4l5 4V5L7 9H3Zm12.5 1.5L18 8l1.5 1.5L17 12l2.5 2.5L18 16l-2.5-2.5L13 16l-1.5-1.5L14 12l-2.5-2.5L13 8l2.5 2.5Z";
 const HITMARKER_PATH = "M3 3l6.5 6.5M21 3l-6.5 6.5M3 21l6.5-6.5M21 21l-6.5-6.5";
+
+/** Buttons whose second press overwrites the saved island. */
+type ConfirmTarget = "new-run" | "restart";
+
+const TITLE_START_LABEL = "Wake on Primeval Isle";
+const ASCEND_NEW_LABEL = "New Island Run";
+const PAUSE_RESTART_LABEL = "Restart Island";
+const PAUSE_RESTART_INDEX = 1;
+const CONFIRM_NEW_LABEL = "Erase save & start new?";
+const CONFIRM_RESTART_LABEL = "Erase save & restart?";
+
+const WHISTLE_WHEEL_RADIUS_PX = 164;
+
+/** Depth at which B / Backspace dives instead of opening the Codex (matches sceneController.ts). */
+const DEEP_WATER_MIN_DEPTH = 0.85;
+
+/** The one control each prompt action uses, per device. `label` comes from the prompt itself. */
+const PROMPT_CONTROLS: Readonly<Record<PromptAction, Omit<ControlHint, "label">>> = {
+  place: { xbox: [{ glyph: "RT" }], keys: ["LMB"] },
+  rotate: { xbox: [{ glyph: "RB" }], keys: ["R"] },
+  "cycle-tier": { xbox: [{ glyph: "DPAD" }, "↑"], keys: ["1"] },
+  // Esc releases the pointer lock first, which pauses instead of cancelling.
+  cancel: { xbox: [{ glyph: "B" }], keys: ["B"] },
+  interact: { xbox: [{ glyph: "X" }], keys: ["R"] },
+  "mount-or-sedative": { xbox: [{ glyph: "Y" }], keys: ["Q"] },
+  "demolish-hold": { xbox: ["Hold", { glyph: "Y" }], keys: ["Hold Q"] },
+};
+
+const PROMPT_HOLD_STEPS = 50;
+
+/** Prompt hints, or the two classic labels paired with their controls when a prompt has none. */
+export function resolvePromptHints(prompt: ContextPromptSnapshot): readonly PromptHint[] {
+  if (prompt.hints && prompt.hints.length > 0) {
+    return prompt.hints;
+  }
+  const primary: PromptAction =
+    prompt.kind === "placement"
+      ? "place"
+      : prompt.kind === "mount-dino"
+        ? "mount-or-sedative"
+        : prompt.kind === "demolish-structure"
+          ? "demolish-hold"
+          : "interact";
+  const hints: PromptHint[] = [{ action: primary, label: prompt.primaryLabel }];
+  if (prompt.secondaryLabel) {
+    const secondary: PromptAction =
+      prompt.kind === "placement"
+        ? "cancel"
+        : prompt.kind === "mount-dino"
+          ? "interact"
+          : prompt.secondaryLabel.startsWith("Demolish")
+            ? "demolish-hold"
+            : "mount-or-sedative";
+    hints.push({ action: secondary, label: prompt.secondaryLabel });
+  }
+  return hints;
+}
+
+function samePromptHints(
+  a: readonly PromptHint[] | undefined,
+  b: readonly PromptHint[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i]?.action !== b[i]?.action || a[i]?.label !== b[i]?.label) return false;
+  }
+  return true;
+}
+
+type HintStripState =
+  | "foot"
+  | "swimming"
+  | "mounted"
+  | "mounted-deep"
+  | "perched"
+  | "flying"
+  | "placing"
+  | "placing-modular";
+
+const STRIP_CODEX: ControlHint = { xbox: [{ glyph: "B" }], keys: ["B"], label: "Codex" };
+const STRIP_CODEX_UP: ControlHint = {
+  xbox: [{ glyph: "DPAD" }, "↑"],
+  keys: ["1"],
+  label: "Codex",
+};
+const STRIP_WHISTLE: ControlHint = {
+  xbox: [{ glyph: "DPAD" }, "↓"],
+  keys: ["3"],
+  label: "Whistle",
+};
+const STRIP_CAMERA: ControlHint = {
+  xbox: [{ glyph: "LB" }, "+", { glyph: "DPAD" }, "↓"],
+  keys: ["Shift+3"],
+  label: "Cam",
+};
+const STRIP_PAUSE: ControlHint = { xbox: [{ glyph: "MENU" }], keys: ["Esc"], label: "Pause" };
+const STRIP_SLOT: ControlHint = { xbox: [{ glyph: "RB" }], keys: ["F", "Wheel"], label: "Slot" };
+const STRIP_ATTACK: ControlHint = { xbox: [{ glyph: "RT" }], keys: ["LMB"], label: "Attack" };
+const STRIP_DISMOUNT: ControlHint = { xbox: [{ glyph: "Y" }], keys: ["Q"], label: "Dismount" };
+const stripJump = (label: string): ControlHint => ({
+  xbox: [{ glyph: "A" }],
+  keys: ["Space"],
+  label,
+});
+const stripHoldB = (label: string): ControlHint => ({
+  xbox: ["Hold", { glyph: "B" }],
+  keys: ["Hold B"],
+  label,
+});
+const STRIP_PLACE: ControlHint = { ...PROMPT_CONTROLS.place, label: "Place" };
+const STRIP_ROTATE: ControlHint = { ...PROMPT_CONTROLS.rotate, label: "Rotate" };
+const STRIP_CANCEL: ControlHint = { ...PROMPT_CONTROLS.cancel, label: "Cancel Build" };
+
+const HINT_STRIPS: Readonly<Record<HintStripState, readonly ControlHint[]>> = {
+  foot: [STRIP_SLOT, STRIP_CODEX, STRIP_WHISTLE, STRIP_CAMERA, STRIP_PAUSE],
+  swimming: [
+    stripJump("Swim Up"),
+    stripHoldB("Dive"),
+    STRIP_SLOT,
+    STRIP_CODEX_UP,
+    STRIP_WHISTLE,
+    STRIP_PAUSE,
+  ],
+  mounted: [
+    STRIP_ATTACK,
+    stripJump("Jump"),
+    STRIP_DISMOUNT,
+    STRIP_CODEX,
+    STRIP_WHISTLE,
+    STRIP_PAUSE,
+  ],
+  "mounted-deep": [
+    STRIP_ATTACK,
+    stripJump("Jump"),
+    STRIP_DISMOUNT,
+    STRIP_CODEX_UP,
+    STRIP_WHISTLE,
+    STRIP_PAUSE,
+  ],
+  perched: [
+    STRIP_ATTACK,
+    stripJump("Take Off"),
+    STRIP_DISMOUNT,
+    STRIP_CODEX,
+    STRIP_WHISTLE,
+    STRIP_PAUSE,
+  ],
+  flying: [
+    stripJump("Climb"),
+    stripHoldB("Descend"),
+    STRIP_ATTACK,
+    STRIP_DISMOUNT,
+    STRIP_CODEX_UP,
+    STRIP_PAUSE,
+  ],
+  placing: [STRIP_PLACE, STRIP_ROTATE, STRIP_CANCEL],
+  "placing-modular": [
+    STRIP_PLACE,
+    STRIP_ROTATE,
+    { ...PROMPT_CONTROLS["cycle-tier"], label: "Material" },
+    STRIP_CANCEL,
+  ],
+};
+
+function getHintStripState(snapshot: PrimalSnapshot): HintStripState {
+  const p = snapshot.player;
+  if (p.placementKind !== null) {
+    return isModularStructureKind(p.placementKind) ? "placing-modular" : "placing";
+  }
+  const deep =
+    p.underwater || (p.inWater && WATER_Y - sampleTerrainHeight(p.x, p.z) >= DEEP_WATER_MIN_DEPTH);
+  if (p.mountedDinoId === null) {
+    return deep ? "swimming" : "foot";
+  }
+  const dinos = snapshot.dinos;
+  for (let i = 0; i < dinos.length; i += 1) {
+    const d = dinos[i];
+    if (d?.id !== p.mountedDinoId) continue;
+    if (d.flying) return "flying";
+    if (deep) return "mounted-deep";
+    return d.species === "pteranodon" ? "perched" : "mounted";
+  }
+  return "mounted";
+}
+
+const WHISTLE_WHEEL_HINTS: readonly ControlHint[] = [
+  { xbox: [{ glyph: "LS" }], keys: ["WASD"], label: "Aim" },
+  {
+    xbox: ["Release", { glyph: "DPAD" }, "↓ or", { glyph: "A" }],
+    keys: ["Release 3", "Enter", "Click"],
+    label: "Whistle",
+  },
+  { xbox: [{ glyph: "B" }], keys: ["Esc"], label: "Cancel" },
+];
+
+const TITLE_HINTS: readonly ControlHint[] = [
+  { xbox: [{ glyph: "DPAD" }], keys: ["A", "D"], label: "Select" },
+  { xbox: [{ glyph: "A" }], keys: ["Enter", "Click"], label: "Confirm" },
+  { xbox: [{ glyph: "B" }], keys: ["Esc"], label: "Return to Launcher" },
+];
+
+/** While "Erase save?" is armed, cancel only disarms it. */
+const TITLE_ARMED_HINTS: readonly ControlHint[] = [
+  ...TITLE_HINTS.slice(0, 2),
+  { xbox: [{ glyph: "B" }], keys: ["Esc"], label: "Keep Save" },
+];
 
 const CARDINALS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"] as const;
 
@@ -191,21 +408,17 @@ interface PauseTipSpec {
 const PAUSE_CONTROL_ROWS: readonly PauseControlRow[] = [
   { action: "Move / Steer Mount / Swim", xboxTokens: [{ glyph: "LS" }], keyboardKeys: ["WASD"] },
   { action: "Look / Orbit Camera", xboxTokens: [{ glyph: "RS" }], keyboardKeys: ["Mouse"] },
+  { action: "Harvest / Attack / Place", xboxTokens: [{ glyph: "RT" }], keyboardKeys: ["LMB"] },
   {
-    action: "Harvest / Attack / Place / Repair",
-    xboxTokens: [{ glyph: "RT" }],
-    keyboardKeys: ["LMB"],
-  },
-  {
-    action: "Aim / Throw / Dino Special",
+    action: "Aim / Throw / Mount Special",
     xboxTokens: [{ glyph: "LT" }],
     keyboardKeys: ["RMB", "E"],
   },
-  { action: "Jump / Swim Up / Confirm", xboxTokens: [{ glyph: "A" }], keyboardKeys: ["Space"] },
+  { action: "Jump / Swim Up / Take Off", xboxTokens: [{ glyph: "A" }], keyboardKeys: ["Space"] },
   {
     action: "Sprint / Crouch",
-    xboxTokens: [{ glyph: "LB" }, " · ", { glyph: "LB" }, "+", { glyph: "Y" }],
-    keyboardKeys: ["Shift", "Shift+Q"],
+    xboxTokens: ["Hold ", { glyph: "LB" }, " / ", { glyph: "LB" }, "+", { glyph: "Y" }],
+    keyboardKeys: ["Hold Shift", "Shift+Q"],
   },
   {
     action: "Dive Underwater / Flyer Descend",
@@ -213,19 +426,29 @@ const PAUSE_CONTROL_ROWS: readonly PauseControlRow[] = [
     keyboardKeys: ["Hold B"],
   },
   {
-    action: "Interact / Mount Inv / Drop (Menu)",
+    action: "Interact / Open Tame Inventory",
     xboxTokens: [{ glyph: "X" }],
-    keyboardKeys: ["R", "X"],
+    keyboardKeys: ["R"],
   },
   {
-    action: "Ride Mount / Sedative / Demolish",
+    action: "Ride / Dismount / Feed Sedative",
     xboxTokens: [{ glyph: "Y" }],
     keyboardKeys: ["Q"],
   },
   {
-    action: "7-Slot Hotbar / Rotate Build",
-    xboxTokens: [{ glyph: "RB" }, " / ", { glyph: "DPAD" }, "←→"],
-    keyboardKeys: ["F", "Wheel", "2/4"],
+    action: "Demolish Structure",
+    xboxTokens: ["Hold ", { glyph: "Y" }],
+    keyboardKeys: ["Hold Q"],
+  },
+  {
+    action: "Hotbar Next / Previous",
+    xboxTokens: [{ glyph: "RB" }, " / ", { glyph: "DPAD" }, "←"],
+    keyboardKeys: ["F", "4", "Wheel"],
+  },
+  {
+    action: "Rotate Build Right / Left",
+    xboxTokens: [{ glyph: "RB" }, " / ", { glyph: "LB" }],
+    keyboardKeys: ["R", "Q", "Wheel"],
   },
   {
     action: "Codex / Build Tier Cycle",
@@ -233,11 +456,15 @@ const PAUSE_CONTROL_ROWS: readonly PauseControlRow[] = [
     keyboardKeys: ["B", "1"],
   },
   {
-    action: "Whistle Wheel / 3rd-Person View",
+    action: "Whistle (Hold for Wheel) / 3rd-Person View",
     xboxTokens: [{ glyph: "DPAD" }, "↓ / ", { glyph: "LB" }, "+", { glyph: "DPAD" }, "↓"],
     keyboardKeys: ["3", "Shift+3"],
   },
-  { action: "Pause / Cancel Build", xboxTokens: [{ glyph: "MENU" }], keyboardKeys: ["Esc"] },
+  {
+    action: "Pause / Cancel Build",
+    xboxTokens: [{ glyph: "MENU" }, " / ", { glyph: "B" }],
+    keyboardKeys: ["Esc", "B"],
+  },
 ];
 
 const PAUSE_TIPS: readonly PauseTipSpec[] = [
@@ -249,20 +476,20 @@ const PAUSE_TIPS: readonly PauseTipSpec[] = [
       { glyph: "DPAD" },
       "↑). In 3-column Containers use ",
       { glyph: "DPAD" },
-      "←→ for center recipes/fuel, and repair tools (",
+      "←→ for center recipes/fuel. On the Codex Craft tab, repair tools (",
       { glyph: "RT" },
       ") or drop heavy items (",
       { glyph: "X" },
-      ") in Codex.",
+      ").",
     ],
     keyboardParts: [
       "Snap Foundations, Walls, Doorframes & Roofs (cycle Thatch/Wood/Stone with ",
       { key: "1" },
       "). In 3-column Containers use ",
       { key: "A/D" },
-      " for center recipes/fuel, and click Repair or press ",
+      " for center recipes/fuel. On the Codex Craft tab, click Repair or press ",
       { key: "R" },
-      " to drop heavy items in Codex.",
+      " to drop heavy items.",
     ],
   },
   {
@@ -358,8 +585,8 @@ export function computeDistanceMeters(x1: number, z1: number, x2: number, z2: nu
 }
 
 function bearingToCompassPercent(bearingDeg: number): number {
-  const clamped = Math.max(-90, Math.min(90, bearingDeg));
-  return Math.round(50 + clamped * (45 / 90));
+  const clamped = Math.max(-COMPASS_EDGE_DEG, Math.min(COMPASS_EDGE_DEG, bearingDeg));
+  return Math.round(50 + clamped * (45 / COMPASS_EDGE_DEG));
 }
 
 /**
@@ -417,6 +644,21 @@ export function resolveCompassMarkerPositions(
     }
   }
   return out;
+}
+
+interface CompassMarkerRefs {
+  readonly el: HTMLSpanElement;
+  readonly icon: string;
+  visible: boolean | null;
+  dist: number;
+  /** `-1` / `1` when the target is behind the left / right edge, `0` while it is on the strip. */
+  side: -1 | 0 | 1;
+  rawPct: number;
+  pct: number;
+}
+
+function createCompassMarkerRefs(el: HTMLSpanElement, icon: string): CompassMarkerRefs {
+  return { el, icon, visible: null, dist: -1, side: 0, rawPct: -1, pct: -1 };
 }
 
 interface VitalCellRefs {
@@ -504,16 +746,18 @@ export class PrimalHud {
 
   // Compass, Boss Bar, Field Journal Dossier & Toast
   private readonly compassHeadingEl: HTMLSpanElement | null = null;
-  private readonly compassObeliskEl: HTMLSpanElement | null = null;
-  private readonly compassBeaconEl: HTMLSpanElement | null = null;
-  private readonly compassBedEl: HTMLSpanElement | null = null;
-  private readonly compassDeathEl: HTMLSpanElement | null = null;
+  private readonly compassObelisk: CompassMarkerRefs | null = null;
+  private readonly compassBeacon: CompassMarkerRefs | null = null;
+  private readonly compassBed: CompassMarkerRefs | null = null;
+  private readonly compassDeath: CompassMarkerRefs | null = null;
+  private readonly compassMarkers: readonly CompassMarkerRefs[] = [];
   private readonly bossBarEl: HTMLDivElement | null = null;
   private readonly bossNameEl: HTMLSpanElement | null = null;
   private readonly bossHpTextEl: HTMLSpanElement | null = null;
   private readonly bossHpFillEl: HTMLDivElement | null = null;
   private readonly journalBannerEl: HTMLDivElement | null = null;
   private readonly journalKickerEl: HTMLSpanElement | null = null;
+  private readonly journalXpPillEl: HTMLSpanElement | null = null;
   private readonly journalTitleEl: HTMLDivElement | null = null;
   private readonly journalExcerptEl: HTMLDivElement | null = null;
   private readonly toastEl: HTMLDivElement | null = null;
@@ -684,27 +928,13 @@ export class PrimalHud {
   private lastMsArmorTier = -1;
   private lastCompassYawDeg = -1;
   private lastCompassCardinal = "";
-  private lastCompassObRawPct = -1;
-  private lastCompassObPct = -1;
-  private lastCompassObDist = -1;
-  private lastCompassHasBeacon: boolean | null = null;
-  private lastCompassBeaconRawPct = -1;
-  private lastCompassBeaconPct = -1;
-  private lastCompassBeaconDist = -1;
   private lastCompassBeaconColor = "";
-  private lastCompassHasBed: boolean | null = null;
-  private lastCompassBedRawPct = -1;
-  private lastCompassBedPct = -1;
-  private lastCompassBedDist = -1;
-  private lastCompassHasDeath: boolean | null = null;
-  private lastCompassDeathRawPct = -1;
-  private lastCompassDeathPct = -1;
-  private lastCompassDeathDist = -1;
   private lastBossActive: boolean | null = null;
   private lastBossName = "";
   private lastBossHpInt = -1;
   private lastBossMaxHpInt = -1;
   private lastJournalBannerId: string | null = null;
+  private lastJournalBoostSec = -1;
   private lastJournalBannerBossOffset: boolean | null = null;
   private lastToastText: string | null = null;
   private lastToastTone: string | null = null;
@@ -782,12 +1012,23 @@ export class PrimalHud {
   private lastPromptActiveTarget: boolean | null = null;
   private lastPromptInvalid: boolean | null = null;
   private lastPromptXbox: boolean | null = null;
+  private lastPromptHints: readonly PromptHint[] | undefined = undefined;
+  private lastPromptHoldStep = 0;
+  private promptHoldFillEl: HTMLSpanElement | null = null;
+  private lastHintStripState: HintStripState | null = null;
+  private lastHintStripXbox: boolean | null = null;
+  private confirmArmed: ConfirmTarget | null = null;
   private lastTitleSig = "";
   private lastCodexSig = "";
-  private lastCodexFooterSig = "";
+  private lastCodexViewKey: string | null = null;
+  private lastCodexSelectionKey = "";
+  private codexView: CodexTabView | null = null;
+  /** Set while the mouse owns the scroll position; the next selection change takes it back. */
+  private codexPointerScroll = false;
   private lastPauseGuideSig = "";
   private lastPauseFocus = -1;
   private lastAudioMuted: boolean | null = null;
+  private lastAudioHintXbox: boolean | null = null;
   private lastDeathSig = "";
   private lastAscendSig = "";
   private disposed = false;
@@ -830,6 +1071,12 @@ export class PrimalHud {
     root.dataset["inputMode"] = "keyboard-mouse";
     container.appendChild(root);
     this.root = root;
+    // A clicked button must not keep DOM focus: Enter would click it again besides confirming
+    root.addEventListener("mousedown", (e) => {
+      if (e.target instanceof Element && e.target.closest("button")) {
+        e.preventDefault();
+      }
+    });
 
     // 5 Full-Screen Edge Vignettes
     const makeVignette = (kind: string, field: string): HTMLDivElement => {
@@ -861,16 +1108,23 @@ export class PrimalHud {
     this.packChipEl = playing.packChip;
     this.armorChipEl = playing.armorChip;
     this.compassHeadingEl = playing.compassHeading;
-    this.compassObeliskEl = playing.compassObelisk;
-    this.compassBeaconEl = playing.compassBeacon;
-    this.compassBedEl = playing.compassBed;
-    this.compassDeathEl = playing.compassDeath;
+    this.compassObelisk = createCompassMarkerRefs(playing.compassObelisk, "▲");
+    this.compassBeacon = createCompassMarkerRefs(playing.compassBeacon, "◆");
+    this.compassBed = createCompassMarkerRefs(playing.compassBed, "⌂");
+    this.compassDeath = createCompassMarkerRefs(playing.compassDeath, "✚");
+    this.compassMarkers = [
+      this.compassObelisk,
+      this.compassBeacon,
+      this.compassBed,
+      this.compassDeath,
+    ];
     this.bossBarEl = playing.bossBar;
     this.bossNameEl = playing.bossName;
     this.bossHpTextEl = playing.bossHpText;
     this.bossHpFillEl = playing.bossHpFill;
     this.journalBannerEl = playing.journalBanner;
     this.journalKickerEl = playing.journalKicker;
+    this.journalXpPillEl = playing.journalXpPill;
     this.journalTitleEl = playing.journalTitle;
     this.journalExcerptEl = playing.journalExcerpt;
     this.toastEl = playing.toast;
@@ -1008,6 +1262,7 @@ export class PrimalHud {
     readonly bossHpFill: HTMLDivElement;
     readonly journalBanner: HTMLDivElement;
     readonly journalKicker: HTMLSpanElement;
+    readonly journalXpPill: HTMLSpanElement;
     readonly journalTitle: HTMLDivElement;
     readonly journalExcerpt: HTMLDivElement;
     readonly toast: HTMLDivElement;
@@ -1210,9 +1465,8 @@ export class PrimalHud {
     compassTrack.appendChild(centerTick);
 
     const compassObelisk = doc.createElement("span");
-    compassObelisk.className = "primal-compass-marker obelisk visible";
+    compassObelisk.className = "primal-compass-marker obelisk";
     compassObelisk.dataset["compassMarker"] = "obelisk";
-    compassObelisk.textContent = "▲ 134m";
     const compassBeacon = doc.createElement("span");
     compassBeacon.className = "primal-compass-marker beacon";
     compassBeacon.dataset["compassMarker"] = "beacon";
@@ -1266,7 +1520,7 @@ export class PrimalHud {
     journalKicker.textContent = "FIELD JOURNAL DISCOVERED";
     const journalXpPill = doc.createElement("span");
     journalXpPill.className = "primal-journal-xp-pill";
-    journalXpPill.textContent = "2× XP BOOST · 180s";
+    journalXpPill.dataset["hudField"] = "journal-boost";
     journalHead.appendChild(journalKicker);
     journalHead.appendChild(journalXpPill);
     const journalTitle = doc.createElement("div");
@@ -1622,6 +1876,7 @@ export class PrimalHud {
       bossHpFill,
       journalBanner,
       journalKicker,
+      journalXpPill,
       journalTitle,
       journalExcerpt,
       toast,
@@ -1680,7 +1935,6 @@ export class PrimalHud {
     wheel.className = "primal-whistle-wheel";
     wheel.dataset["whistleWheel"] = "true";
 
-    const radius = 148;
     for (const spec of WHISTLE_WHEEL_SECTORS) {
       const btn = doc.createElement("button");
       btn.type = "button";
@@ -1690,8 +1944,8 @@ export class PrimalHud {
       btn.dataset["whistleOption"] = spec.option;
 
       const rad = (spec.angleDeg * Math.PI) / 180;
-      const dx = Math.round(Math.cos(rad) * radius);
-      const dy = Math.round(Math.sin(rad) * radius);
+      const dx = Math.round(Math.cos(rad) * WHISTLE_WHEEL_RADIUS_PX);
+      const dy = Math.round(Math.sin(rad) * WHISTLE_WHEEL_RADIUS_PX);
       btn.style.transform = `translate(calc(-50% + ${String(dx)}px), calc(-50% + ${String(dy)}px))`;
 
       const title = doc.createElement("span");
@@ -1819,7 +2073,7 @@ export class PrimalHud {
     startBtn.className = "primal-btn primary selected";
     startBtn.dataset["titleOption"] = "0";
     startBtn.dataset["titleAction"] = "start-new";
-    startBtn.textContent = "Wake on Primeval Isle";
+    startBtn.textContent = TITLE_START_LABEL;
     startBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       this.actions.onStartNew();
@@ -1974,8 +2228,13 @@ export class PrimalHud {
     bodyEl.className = "primal-codex-body";
     bodyEl.dataset["codexField"] = "body";
     bodyEl.addEventListener("scroll", () => {
-      this.syncCodexScrollCue(bodyEl);
+      this.syncCodexScrollCue(this.codexView?.cueTarget ?? null);
     });
+    const claimScroll = (): void => {
+      this.codexPointerScroll = true;
+    };
+    bodyEl.addEventListener("wheel", claimScroll, { passive: true });
+    bodyEl.addEventListener("pointerdown", claimScroll);
 
     const scrollCueEl = doc.createElement("div");
     scrollCueEl.className = "primal-codex-scroll-cue";
@@ -1991,6 +2250,7 @@ export class PrimalHud {
 
     const footerEl = doc.createElement("div");
     footerEl.className = "primal-codex-footer";
+    footerEl.dataset["codexField"] = "footer";
     shell.appendChild(footerEl);
 
     overlay.appendChild(shell);
@@ -2040,10 +2300,6 @@ export class PrimalHud {
     audioBtn.tabIndex = 0;
     audioBtn.className = "primal-btn primal-pause-audio-btn";
     audioBtn.dataset["pauseAction"] = "toggle-audio";
-    audioBtn.appendChild(buildIconSvg(doc, AUDIO_ON_ICON_PATH, "#8cefff", 15));
-    const audioBtnLabel = doc.createElement("span");
-    audioBtnLabel.textContent = "AUDIO: ON";
-    audioBtn.appendChild(audioBtnLabel);
     audioBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       this.actions.onToggleAudioMute();
@@ -2094,7 +2350,7 @@ export class PrimalHud {
         },
       },
       {
-        label: "Restart Island",
+        label: PAUSE_RESTART_LABEL,
         fn: () => {
           this.actions.onResetRun();
         },
@@ -2288,7 +2544,7 @@ export class PrimalHud {
     newBtn.className = "primal-btn primary";
     newBtn.dataset["ascendAction"] = "new-run";
     newBtn.dataset["ascendOption"] = "1";
-    newBtn.textContent = "New Island Run";
+    newBtn.textContent = ASCEND_NEW_LABEL;
     newBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       this.actions.onStartNew();
@@ -2455,6 +2711,39 @@ export class PrimalHud {
   }
 
   /**
+   * Shows (or clears with `null`) the second-press warning on the buttons that overwrite the save.
+   * The controller owns the arm / confirm / disarm logic; button boxes are sized for both labels.
+   */
+  setConfirmArmed(target: ConfirmTarget | null): void {
+    if (this.disposed || target === this.confirmArmed) {
+      return;
+    }
+    this.confirmArmed = target;
+    const newRunArmed = target === "new-run";
+    this.setConfirmButton(this.titleStartBtn, newRunArmed, TITLE_START_LABEL, CONFIRM_NEW_LABEL);
+    this.setConfirmButton(this.ascendNewBtn, newRunArmed, ASCEND_NEW_LABEL, CONFIRM_NEW_LABEL);
+    this.setConfirmButton(
+      this.pauseButtons[PAUSE_RESTART_INDEX] ?? null,
+      target === "restart",
+      PAUSE_RESTART_LABEL,
+      CONFIRM_RESTART_LABEL,
+    );
+    this.renderTitleHints(this.lastInputMode === "xbox");
+  }
+
+  private setConfirmButton(
+    btn: HTMLButtonElement | null,
+    armed: boolean,
+    label: string,
+    armedLabel: string,
+  ): void {
+    if (!btn) return;
+    btn.textContent = armed ? armedLabel : label;
+    btn.classList.toggle("confirm-armed", armed);
+    btn.dataset["confirmArmed"] = armed ? "true" : "false";
+  }
+
+  /**
    * Sets or clears the currently armed dinosaur ID for the 2-step Release / Unclaim safeguard.
    */
   setArmedUnclaimDinoId(dinoId: string | null): void {
@@ -2581,7 +2870,6 @@ export class PrimalHud {
       this.lastInputMode = inputMode;
       this.root.dataset["inputMode"] = inputMode;
       this.renderTitleHints(useXbox);
-      this.renderHotbarHints(useXbox);
     }
 
     // 0. Dedicated opaque loading screen overlay (gates all other HUD & modal layers)
@@ -2628,8 +2916,9 @@ export class PrimalHud {
       this.titleOverlayEl?.classList.toggle("visible", snapshot.mode === "title");
       this.codexOverlayEl?.classList.toggle("visible", showCodex);
       if (showCodex && this.codexBodyEl) {
-        this.codexBodyEl.scrollTop = 0;
-        this.syncCodexScrollCue(this.codexBodyEl);
+        // Closing dropped the scroll positions, so always redraw on open.
+        this.lastCodexSig = "";
+        this.lastCodexViewKey = null;
       }
       this.pauseOverlayEl?.classList.toggle("visible", snapshot.mode === "paused");
       this.deathOverlayEl?.classList.toggle("visible", snapshot.mode === "dead");
@@ -2682,6 +2971,7 @@ export class PrimalHud {
     this.updateDinoScan(snapshot);
     this.updateVitals(snapshot);
     this.updateHotbar(snapshot);
+    this.updateHotbarHints(snapshot, useXbox);
     this.updateAdsBrackets(aimDrawProgress);
     this.updateHitFeedback(dtSeconds);
     this.updatePromptAndCrosshair(snapshot, useXbox);
@@ -2755,6 +3045,7 @@ export class PrimalHud {
     if (open !== this.lastWhistleOpen) {
       this.lastWhistleOpen = open;
       this.whistleOverlayEl?.classList.toggle("visible", open);
+      this.playingHudEl?.classList.toggle("wheel-open", open);
     }
 
     if (!open) {
@@ -2776,38 +3067,7 @@ export class PrimalHud {
 
     if (useXbox !== this.lastWhistleHintsXbox && this.whistleHintsEl) {
       this.lastWhistleHintsXbox = useXbox;
-      const doc = this.whistleHintsEl.ownerDocument;
-      this.whistleHintsEl.textContent = "";
-      if (useXbox) {
-        appendInlineHintElements(
-          doc,
-          this.whistleHintsEl,
-          [
-            { glyph: "LS" },
-            " / ",
-            { glyph: "DPAD" },
-            " Aim Sector   ",
-            { glyph: "A" },
-            " Whistle   ",
-            { glyph: "B" },
-            " Cancel",
-          ],
-          { sizePx: 16, inline: true },
-        );
-      } else {
-        this.whistleHintsEl.appendChild(createKeycap(doc, "Mouse / Click", true));
-        const aim = doc.createElement("span");
-        aim.textContent = "Select Order";
-        this.whistleHintsEl.appendChild(aim);
-        this.whistleHintsEl.appendChild(createKeycap(doc, "Release 3 / Enter", true));
-        const go = doc.createElement("span");
-        go.textContent = "Whistle";
-        this.whistleHintsEl.appendChild(go);
-        this.whistleHintsEl.appendChild(createKeycap(doc, "Esc", true));
-        const cancel = doc.createElement("span");
-        cancel.textContent = "Cancel";
-        this.whistleHintsEl.appendChild(cancel);
-      }
+      renderControlHints(this.whistleHintsEl, WHISTLE_WHEEL_HINTS, useXbox, 18);
     }
   }
 
@@ -3134,57 +3394,36 @@ export class PrimalHud {
       }
     }
 
-    const obBearing = computeRelativeBearingDeg(p.x, p.z, p.yaw, OBELISK_POS.x, OBELISK_POS.z);
-    const obDist = computeDistanceMeters(p.x, p.z, OBELISK_POS.x, OBELISK_POS.z);
-    const obRawPct = bearingToCompassPercent(obBearing);
-    if (obDist !== this.lastCompassObDist) {
-      this.lastCompassObDist = obDist;
-      if (this.compassObeliskEl) {
-        this.compassObeliskEl.textContent = `▲ ${String(obDist)}m`;
-      }
-    }
+    let dirty = this.syncCompassMarker(this.compassObelisk, p, true, OBELISK_POS.x, OBELISK_POS.z);
 
     // Nearest active unlooted beacon
-    let hasBeacon = false;
+    let beacon: PrimalSnapshot["beacons"][number] | null = null;
     let beaconDist = 0;
-    let beaconX = 0;
-    let beaconZ = 0;
-    let beaconColor = "";
     const beacons = snapshot.beacons;
     for (let i = 0; i < beacons.length; i += 1) {
       const b = beacons[i];
       if (!b || b.looted) continue;
       const d = computeDistanceMeters(p.x, p.z, b.x, b.z);
-      if (!hasBeacon || d < beaconDist) {
-        hasBeacon = true;
+      if (!beacon || d < beaconDist) {
+        beacon = b;
         beaconDist = d;
-        beaconX = b.x;
-        beaconZ = b.z;
-        beaconColor = SUPPLY_BEACON_COLORS[b.tier];
       }
     }
-
-    const beaconRawPct = hasBeacon
-      ? bearingToCompassPercent(computeRelativeBearingDeg(p.x, p.z, p.yaw, beaconX, beaconZ))
-      : -1;
-    if (this.compassBeaconEl) {
-      if (hasBeacon) {
-        const wasBeacon = this.lastCompassHasBeacon === true;
-        if (!wasBeacon) {
-          this.compassBeaconEl.classList.add("visible");
-        }
-        if (!wasBeacon || beaconColor !== this.lastCompassBeaconColor) {
-          this.lastCompassBeaconColor = beaconColor;
-          this.compassBeaconEl.style.color = beaconColor;
-        }
-        if (!wasBeacon || beaconDist !== this.lastCompassBeaconDist) {
-          this.lastCompassBeaconDist = beaconDist;
-          this.compassBeaconEl.textContent = `◆ ${String(beaconDist)}m`;
-        }
-      } else if (this.lastCompassHasBeacon !== false) {
-        this.compassBeaconEl.classList.remove("visible");
+    if (beacon) {
+      const beaconColor = SUPPLY_BEACON_COLORS[beacon.tier];
+      if (beaconColor !== this.lastCompassBeaconColor && this.compassBeacon) {
+        this.lastCompassBeaconColor = beaconColor;
+        this.compassBeacon.el.style.color = beaconColor;
       }
     }
+    dirty =
+      this.syncCompassMarker(
+        this.compassBeacon,
+        p,
+        beacon !== null,
+        beacon?.x ?? 0,
+        beacon?.z ?? 0,
+      ) || dirty;
 
     // Latest Respawn Shelter or fallback to latest placed structure
     let homeStruct = null;
@@ -3199,133 +3438,77 @@ export class PrimalHud {
     if (!homeStruct && structures.length > 0) {
       homeStruct = structures[structures.length - 1] ?? null;
     }
+    dirty =
+      this.syncCompassMarker(
+        this.compassBed,
+        p,
+        homeStruct !== null,
+        homeStruct?.x ?? 0,
+        homeStruct?.z ?? 0,
+      ) || dirty;
 
-    const hasBed = homeStruct !== null;
-    const bedRawPct = homeStruct
-      ? bearingToCompassPercent(
-          computeRelativeBearingDeg(p.x, p.z, p.yaw, homeStruct.x, homeStruct.z),
-        )
-      : -1;
-    if (this.compassBedEl) {
-      if (homeStruct) {
-        const bedDist = computeDistanceMeters(p.x, p.z, homeStruct.x, homeStruct.z);
-        const wasBed = this.lastCompassHasBed === true;
-        if (!wasBed) {
-          this.compassBedEl.classList.add("visible");
-        }
-        if (!wasBed || bedDist !== this.lastCompassBedDist) {
-          this.lastCompassBedDist = bedDist;
-          this.compassBedEl.textContent = `⌂ ${String(bedDist)}m`;
-        }
-      } else if (this.lastCompassHasBed !== false) {
-        this.compassBedEl.classList.remove("visible");
+    const death = snapshot.deathBeacon;
+    dirty = this.syncCompassMarker(this.compassDeath, p, death.active, death.x, death.z) || dirty;
+
+    if (!dirty) {
+      return;
+    }
+    const shown = this.compassMarkers.filter((m) => m.visible);
+    const resolved = resolveCompassMarkerPositions(
+      shown.map((m) => m.rawPct),
+      shown.some((m) => m.side !== 0) ? COMPASS_ARROW_GAP_PCT : COMPASS_MIN_GAP_PCT,
+    );
+    for (let i = 0; i < shown.length; i += 1) {
+      const marker = shown[i];
+      if (!marker) continue;
+      const pct = resolved[i] ?? marker.rawPct;
+      if (pct !== marker.pct) {
+        marker.pct = pct;
+        marker.el.style.left = `${String(pct)}%`;
       }
     }
+  }
 
-    const hasDeath = snapshot.deathBeacon.active;
-    const deathRawPct = hasDeath
-      ? bearingToCompassPercent(
-          computeRelativeBearingDeg(
-            p.x,
-            p.z,
-            p.yaw,
-            snapshot.deathBeacon.x,
-            snapshot.deathBeacon.z,
-          ),
-        )
-      : -1;
-    if (this.compassDeathEl) {
-      if (hasDeath) {
-        const deathDist = computeDistanceMeters(
-          p.x,
-          p.z,
-          snapshot.deathBeacon.x,
-          snapshot.deathBeacon.z,
-        );
-        const wasDeath = this.lastCompassHasDeath === true;
-        if (!wasDeath) {
-          this.compassDeathEl.classList.add("visible");
-        }
-        if (!wasDeath || deathDist !== this.lastCompassDeathDist) {
-          this.lastCompassDeathDist = deathDist;
-          this.compassDeathEl.textContent = `✚ ${String(deathDist)}m`;
-        }
-      } else if (this.lastCompassHasDeath !== false) {
-        this.compassDeathEl.classList.remove("visible");
-      }
+  /**
+   * Updates one marker's visibility, distance and off-edge arrow.
+   * Returns `true` when the strip positions must be laid out again.
+   */
+  private syncCompassMarker(
+    ref: CompassMarkerRefs | null,
+    player: PrimalSnapshot["player"],
+    visible: boolean,
+    x: number,
+    z: number,
+  ): boolean {
+    if (!ref) return false;
+    const visibilityChanged = visible !== ref.visible;
+    if (visibilityChanged) {
+      ref.visible = visible;
+      ref.el.classList.toggle("visible", visible);
+    }
+    if (!visible) {
+      return visibilityChanged;
     }
 
-    const positionsDirty =
-      obRawPct !== this.lastCompassObRawPct ||
-      hasBeacon !== this.lastCompassHasBeacon ||
-      beaconRawPct !== this.lastCompassBeaconRawPct ||
-      hasBed !== this.lastCompassHasBed ||
-      bedRawPct !== this.lastCompassBedRawPct ||
-      hasDeath !== this.lastCompassHasDeath ||
-      deathRawPct !== this.lastCompassDeathRawPct;
-
-    if (positionsDirty) {
-      this.lastCompassObRawPct = obRawPct;
-      this.lastCompassHasBeacon = hasBeacon;
-      this.lastCompassBeaconRawPct = beaconRawPct;
-      this.lastCompassHasBed = hasBed;
-      this.lastCompassBedRawPct = bedRawPct;
-      this.lastCompassHasDeath = hasDeath;
-      this.lastCompassDeathRawPct = deathRawPct;
-
-      const rawPcts: number[] = [obRawPct];
-      let beaconSlot = -1;
-      let bedSlot = -1;
-      let deathSlot = -1;
-      if (hasBeacon) {
-        beaconSlot = rawPcts.length;
-        rawPcts.push(beaconRawPct);
-      }
-      if (hasBed) {
-        bedSlot = rawPcts.length;
-        rawPcts.push(bedRawPct);
-      }
-      if (hasDeath) {
-        deathSlot = rawPcts.length;
-        rawPcts.push(deathRawPct);
-      }
-
-      const resolved = resolveCompassMarkerPositions(rawPcts);
-      const obPct = resolved[0] ?? obRawPct;
-      if (obPct !== this.lastCompassObPct) {
-        this.lastCompassObPct = obPct;
-        if (this.compassObeliskEl) {
-          this.compassObeliskEl.style.left = `${String(obPct)}%`;
-        }
-      }
-      if (beaconSlot >= 0) {
-        const beaconPct = resolved[beaconSlot] ?? beaconRawPct;
-        if (beaconPct !== this.lastCompassBeaconPct) {
-          this.lastCompassBeaconPct = beaconPct;
-          if (this.compassBeaconEl) {
-            this.compassBeaconEl.style.left = `${String(beaconPct)}%`;
-          }
-        }
-      }
-      if (bedSlot >= 0) {
-        const bedPct = resolved[bedSlot] ?? bedRawPct;
-        if (bedPct !== this.lastCompassBedPct) {
-          this.lastCompassBedPct = bedPct;
-          if (this.compassBedEl) {
-            this.compassBedEl.style.left = `${String(bedPct)}%`;
-          }
-        }
-      }
-      if (deathSlot >= 0) {
-        const deathPct = resolved[deathSlot] ?? deathRawPct;
-        if (deathPct !== this.lastCompassDeathPct) {
-          this.lastCompassDeathPct = deathPct;
-          if (this.compassDeathEl) {
-            this.compassDeathEl.style.left = `${String(deathPct)}%`;
-          }
-        }
-      }
+    const bearing = computeRelativeBearingDeg(player.x, player.z, player.yaw, x, z);
+    const dist = computeDistanceMeters(player.x, player.z, x, z);
+    const side = bearing > COMPASS_EDGE_DEG ? 1 : bearing < -COMPASS_EDGE_DEG ? -1 : 0;
+    const sideChanged = side !== ref.side;
+    if (sideChanged) {
+      ref.el.classList.toggle("off-edge", side !== 0);
+      ref.el.dataset["compassSide"] = side < 0 ? "left" : side > 0 ? "right" : "on";
     }
+    if (sideChanged || dist !== ref.dist) {
+      ref.side = side;
+      ref.dist = dist;
+      const label = `${ref.icon} ${String(dist)}m`;
+      ref.el.textContent = side < 0 ? `◀ ${label}` : side > 0 ? `${label} ▶` : label;
+    }
+
+    const rawPct = bearingToCompassPercent(bearing);
+    const moved = rawPct !== ref.rawPct;
+    ref.rawPct = rawPct;
+    return visibilityChanged || sideChanged || moved;
   }
 
   private updateBossBar(snapshot: PrimalSnapshot): void {
@@ -3363,6 +3546,16 @@ export class PrimalHud {
     const banner = snapshot.activeJournalBanner;
     const nextId = banner && banner.remaining > 0 ? banner.id : null;
     const bossOffset = snapshot.boss.active;
+    if (nextId !== null) {
+      const boostSec = Math.max(0, Math.ceil(snapshot.player.xpBoostTimer));
+      if (boostSec !== this.lastJournalBoostSec) {
+        this.lastJournalBoostSec = boostSec;
+        if (this.journalXpPillEl) {
+          this.journalXpPillEl.textContent =
+            boostSec > 0 ? `2× XP BOOST · ${formatSpoilCountdown(boostSec)}` : "XP BOOST OVER";
+        }
+      }
+    }
     if (nextId === this.lastJournalBannerId && bossOffset === this.lastJournalBannerBossOffset) {
       return;
     }
@@ -3416,7 +3609,7 @@ export class PrimalHud {
       this.toastEl.textContent = "";
       return;
     }
-    const offsetCls = journalOffset ? " journal-offset" : bossOffset ? " boss-offset" : "";
+    const offsetCls = `${bossOffset ? " boss-offset" : ""}${journalOffset ? " journal-offset" : ""}`;
     this.toastEl.className = `primal-toast visible${offsetCls} ${toast.tone}`;
     this.toastEl.textContent = toast.text;
   }
@@ -3763,15 +3956,15 @@ export class PrimalHud {
         const spec = DINO_SPECIES_SPECS[mount.species];
         this.mountHintsEl.textContent = "";
         if (spec.specialLabel) {
-          appendHintToken(doc, this.mountHintsEl, useXbox, "LT", "RMB", 16);
-          const sp = doc.createElement("span");
-          sp.textContent = spec.specialLabel;
-          this.mountHintsEl.appendChild(sp);
+          appendControlHint(
+            doc,
+            this.mountHintsEl,
+            { xbox: [{ glyph: "LT" }], keys: ["RMB"], label: spec.specialLabel },
+            useXbox,
+            18,
+          );
         }
-        appendHintToken(doc, this.mountHintsEl, useXbox, "Y", "Q", 16);
-        const dis = doc.createElement("span");
-        dis.textContent = "Dismount";
-        this.mountHintsEl.appendChild(dis);
+        appendControlHint(doc, this.mountHintsEl, STRIP_DISMOUNT, useXbox, 18);
       }
     }
   }
@@ -4078,44 +4271,17 @@ export class PrimalHud {
     }
   }
 
-  private renderHotbarHints(useXbox: boolean): void {
-    if (!this.hotbarHintsEl) return;
-    const doc = this.hotbarHintsEl.ownerDocument;
-    this.hotbarHintsEl.textContent = "";
-
-    const addPair = (glyph: XboxGlyphId, kb: string, label: string): void => {
-      const pair = doc.createElement("span");
-      pair.className = "primal-hint-pair";
-      appendHintToken(doc, pair, useXbox, glyph, kb, 15);
-      const txt = doc.createElement("span");
-      txt.textContent = label;
-      pair.appendChild(txt);
-      this.hotbarHintsEl?.appendChild(pair);
-    };
-
-    const addComboPair = (
-      xboxTokens: readonly InlineHintToken[],
-      kb: string,
-      label: string,
-    ): void => {
-      const pair = doc.createElement("span");
-      pair.className = "primal-hint-pair";
-      if (useXbox) {
-        appendInlineHintElements(doc, pair, xboxTokens, { sizePx: 15, inline: true });
-      } else {
-        pair.appendChild(createKeycap(doc, kb, true));
-      }
-      const txt = doc.createElement("span");
-      txt.textContent = label;
-      pair.appendChild(txt);
-      this.hotbarHintsEl?.appendChild(pair);
-    };
-
-    addPair("RB", "F / Wheel", "Slot");
-    addPair("B", "B / 1", "Codex");
-    addPair("DPAD", "3", useXbox ? "↓ Whistle" : "Whistle");
-    addComboPair([{ glyph: "LB" }, "+", { glyph: "DPAD" }, "↓"], "Shift+3", "Cam");
-    addPair("MENU", "Esc", "Pause");
+  private updateHotbarHints(snapshot: PrimalSnapshot, useXbox: boolean): void {
+    const state = getHintStripState(snapshot);
+    if (state === this.lastHintStripState && useXbox === this.lastHintStripXbox) {
+      return;
+    }
+    this.lastHintStripState = state;
+    this.lastHintStripXbox = useXbox;
+    if (this.hotbarHintsEl) {
+      this.hotbarHintsEl.dataset["hintState"] = state;
+      renderControlHints(this.hotbarHintsEl, HINT_STRIPS[state], useXbox, 18);
+    }
   }
 
   private updatePromptAndCrosshair(snapshot: PrimalSnapshot, useXbox: boolean): void {
@@ -4136,8 +4302,10 @@ export class PrimalHud {
       prompt.primaryLabel === this.lastPromptPrimary &&
       nextSecondary === this.lastPromptSecondary &&
       invalidPlacement === this.lastPromptInvalid &&
-      useXbox === this.lastPromptXbox
+      useXbox === this.lastPromptXbox &&
+      samePromptHints(prompt.hints, this.lastPromptHints)
     ) {
+      this.syncPromptHoldFill(prompt.holdProgress ?? 0);
       return;
     }
 
@@ -4147,6 +4315,9 @@ export class PrimalHud {
     this.lastPromptSecondary = nextSecondary;
     this.lastPromptInvalid = invalidPlacement;
     this.lastPromptXbox = useXbox;
+    this.lastPromptHints = prompt.hints;
+    this.promptHoldFillEl = null;
+    this.lastPromptHoldStep = 0;
 
     if (!this.promptEl || !this.promptTitleEl || !this.promptPrimaryEl || !this.promptSecondaryEl) {
       return;
@@ -4161,73 +4332,57 @@ export class PrimalHud {
     this.promptEl.classList.toggle("invalid", invalidPlacement);
     this.promptTitleEl.textContent = prompt.title;
 
-    const doc = this.promptEl.ownerDocument;
+    const hints = resolvePromptHints(prompt);
     this.promptPrimaryEl.textContent = "";
-    const primaryGlyph: XboxGlyphId =
-      prompt.kind === "placement"
-        ? "RT"
-        : prompt.kind === "mount-dino" || prompt.kind === "demolish-structure"
-          ? "Y"
-          : "X";
-    const primaryKey =
-      prompt.kind === "placement"
-        ? "LMB"
-        : prompt.kind === "mount-dino" || prompt.kind === "demolish-structure"
-          ? "Q"
-          : "R";
-
-    appendHintToken(doc, this.promptPrimaryEl, useXbox, primaryGlyph, primaryKey, 18);
-    const primSpan = doc.createElement("span");
-    primSpan.textContent = prompt.primaryLabel;
-    this.promptPrimaryEl.appendChild(primSpan);
-
-    if (nextSecondary) {
-      this.promptSecondaryEl.classList.remove("hidden");
-      this.promptSecondaryEl.textContent = "";
-      const secGlyph: XboxGlyphId =
-        prompt.kind === "placement" ? "B" : prompt.kind === "mount-dino" ? "X" : "Y";
-      const secKey = prompt.kind === "placement" ? "Esc" : prompt.kind === "mount-dino" ? "R" : "Q";
-      appendHintToken(doc, this.promptSecondaryEl, useXbox, secGlyph, secKey, 16);
-      const secSpan = doc.createElement("span");
-      secSpan.textContent = nextSecondary;
-      this.promptSecondaryEl.appendChild(secSpan);
-    } else {
-      this.promptSecondaryEl.classList.add("hidden");
-      this.promptSecondaryEl.textContent = "";
+    this.promptSecondaryEl.textContent = "";
+    this.promptSecondaryEl.classList.toggle("hidden", hints.length < 2);
+    for (let i = 0; i < hints.length; i += 1) {
+      const hint = hints[i];
+      if (hint) {
+        this.appendPromptHint(
+          i === 0 ? this.promptPrimaryEl : this.promptSecondaryEl,
+          hint,
+          useXbox,
+        );
+      }
     }
+    this.syncPromptHoldFill(prompt.holdProgress ?? 0);
+  }
+
+  private appendPromptHint(line: HTMLDivElement, hint: PromptHint, useXbox: boolean): void {
+    const doc = line.ownerDocument;
+    const pair = appendControlHint(
+      doc,
+      line,
+      { ...PROMPT_CONTROLS[hint.action], label: hint.label },
+      useXbox,
+      20,
+    );
+    if (!pair) return;
+    pair.dataset["promptAction"] = hint.action;
+    if (hint.action === "demolish-hold") {
+      pair.classList.add("hold");
+      const fill = doc.createElement("span");
+      fill.className = "primal-hold-fill";
+      fill.dataset["promptField"] = "hold-fill";
+      pair.appendChild(fill);
+      this.promptHoldFillEl = fill;
+    }
+  }
+
+  private syncPromptHoldFill(progress: number): void {
+    const step = Math.round(clamp01(progress) * PROMPT_HOLD_STEPS);
+    if (step === this.lastPromptHoldStep || !this.promptHoldFillEl) {
+      return;
+    }
+    this.lastPromptHoldStep = step;
+    this.promptHoldFillEl.style.transform = `scaleX(${String(step / PROMPT_HOLD_STEPS)})`;
   }
 
   private renderTitleHints(useXbox: boolean): void {
     if (!this.titleHintsEl) return;
-    const doc = this.titleHintsEl.ownerDocument;
-    this.titleHintsEl.textContent = "";
-
-    if (useXbox) {
-      appendInlineHintElements(
-        doc,
-        this.titleHintsEl,
-        [
-          { glyph: "LS" },
-          " / ",
-          { glyph: "DPAD" },
-          " Select   ",
-          { glyph: "A" },
-          " Confirm   ",
-          { glyph: "B" },
-          " Back",
-        ],
-        { sizePx: 18, inline: true },
-      );
-    } else {
-      this.titleHintsEl.appendChild(createKeycap(doc, "A / D"));
-      const nav = doc.createElement("span");
-      nav.textContent = "Select";
-      this.titleHintsEl.appendChild(nav);
-      this.titleHintsEl.appendChild(createKeycap(doc, "Enter / Click"));
-      const go = doc.createElement("span");
-      go.textContent = "Confirm";
-      this.titleHintsEl.appendChild(go);
-    }
+    const hints = this.confirmArmed === "new-run" ? TITLE_ARMED_HINTS : TITLE_HINTS;
+    renderControlHints(this.titleHintsEl, hints, useXbox, 20);
   }
 
   private updateTitleOverlay(snapshot: PrimalSnapshot, menuFocusIndex: number): void {
@@ -4257,78 +4412,6 @@ export class PrimalHud {
 
   private updateCodexOverlay(snapshot: PrimalSnapshot, inputMode: InputMode): void {
     const useXbox = inputMode === "xbox";
-    const isContainerTab = snapshot.codexTab === "container";
-    const footerSig = `${inputMode}:${isContainerTab ? "container" : "general"}`;
-    if (this.lastCodexFooterSig !== footerSig && this.codexFooterEl) {
-      this.lastCodexFooterSig = footerSig;
-      const doc = this.codexFooterEl.ownerDocument;
-      this.codexFooterEl.textContent = "";
-      if (useXbox) {
-        appendInlineHintElements(
-          doc,
-          this.codexFooterEl,
-          isContainerTab
-            ? [
-                { glyph: "DPAD" },
-                " ←→ Column   ",
-                { glyph: "DPAD" },
-                " ↑↓ Select   ",
-                { glyph: "A" },
-                " Act   ",
-                { glyph: "X" },
-                " ±5   ",
-                { glyph: "Y" },
-                " Drop/Fire   ",
-                { glyph: "LB" },
-                "/",
-                { glyph: "RB" },
-                " Tabs   ",
-                { glyph: "B" },
-                " Close",
-              ]
-            : [
-                { glyph: "LB" },
-                "/",
-                { glyph: "RB" },
-                " Tabs   ",
-                { glyph: "DPAD" },
-                " Select   ",
-                { glyph: "A" },
-                " Craft/Learn   ",
-                { glyph: "RT" },
-                " Repair   ",
-                { glyph: "X" },
-                " Drop Heavy   ",
-                { glyph: "B" },
-                " Close",
-              ],
-          { sizePx: 16, inline: true },
-        );
-      } else {
-        const addKb = (k: string, t: string): void => {
-          this.codexFooterEl?.appendChild(createKeycap(doc, k, true));
-          const sp = doc.createElement("span");
-          sp.textContent = t;
-          this.codexFooterEl?.appendChild(sp);
-        };
-        if (isContainerTab) {
-          addKb("A / D", "Column");
-          addKb("W / S", "Select");
-          addKb("Enter", "Act");
-          addKb("R", "±5");
-          addKb("Q", "Drop/Fire");
-          addKb("Shift / F", "Tabs");
-          addKb("Esc", "Close");
-        } else {
-          addKb("Shift / F", "Tabs");
-          addKb("WASD / Click", "Select");
-          addKb("Enter / Click", "Craft/Learn");
-          addKb("R / X", "Drop Heavy");
-          addKb("B / Esc", "Close");
-        }
-      }
-    }
-
     let resSig = "";
     for (const id of ALL_RESOURCE_IDS) {
       resSig += `${String(snapshot.resources[id])},`;
@@ -4377,6 +4460,14 @@ export class PrimalHud {
     }
     this.lastCodexSig = sig;
 
+    if (this.codexFooterEl) {
+      renderControlHints(
+        this.codexFooterEl,
+        getCodexControlHints(snapshot, this.containerFocus, this.armedUnclaimDinoId),
+        useXbox,
+        19,
+      );
+    }
     if (this.codexLevelEl) {
       this.codexLevelEl.textContent = `SURVIVOR LV ${String(p.level)} · XP ${String(p.xp)}/${String(p.xpToNext)}`;
     }
@@ -4421,11 +4512,14 @@ export class PrimalHud {
     if (this.codexPouchEl) {
       const doc = this.codexPouchEl.ownerDocument;
       this.codexPouchEl.textContent = "";
+      // The container view lists the same items in its left column.
+      let carried = 0;
       for (const resId of ALL_RESOURCE_IDS) {
         const count = snapshot.resources[resId];
-        if (count === 0 && snapshot.codexTab === "container") {
+        if (count === 0 || snapshot.codexTab === "container") {
           continue;
         }
+        carried += 1;
         const meta = RESOURCE_META[resId];
         const chip = doc.createElement("span");
         const spoilTimerSec =
@@ -4446,62 +4540,97 @@ export class PrimalHud {
         chip.appendChild(txt);
         this.codexPouchEl.appendChild(chip);
       }
+      this.codexPouchEl.classList.toggle("hidden", carried === 0);
     }
 
     if (!this.codexBodyEl) {
       return;
     }
-    const tabChanged = snapshot.codexTab !== this.lastCodexTab;
     this.lastCodexTab = snapshot.codexTab;
-    if (tabChanged) {
-      this.codexBodyEl.scrollTop = 0;
+    this.renderCodexBody(this.codexBodyEl, snapshot, tamedDinos, useXbox);
+  }
+
+  /**
+   * Rebuilds the tab body while keeping each column where the player left it, then brings the
+   * focused element into view unless the mouse is what scrolled it away.
+   */
+  private renderCodexBody(
+    body: HTMLDivElement,
+    snapshot: PrimalSnapshot,
+    tamedDinos: readonly DinoSnapshot[],
+    useXbox: boolean,
+  ): void {
+    const tab = snapshot.codexTab;
+    const viewKey = tab === "container" ? `container:${snapshot.activeContainer?.id ?? ""}` : tab;
+    const selectionKey =
+      tab === "container"
+        ? `${this.containerFocus.column}:${String(this.containerFocus.index)}`
+        : String(snapshot.codexSelection);
+    const sameView = viewKey === this.lastCodexViewKey;
+    if (!sameView || selectionKey !== this.lastCodexSelectionKey) {
+      this.codexPointerScroll = false;
     }
+    this.lastCodexViewKey = viewKey;
+    this.lastCodexSelectionKey = selectionKey;
+    const scrollTops = sameView ? this.codexView?.scrollers.map((el) => el.scrollTop) : undefined;
 
-    this.codexBodyEl.textContent = "";
-    const unlockedSet = new Set<BlueprintId>(snapshot.unlockedBlueprints);
-
-    let selectedEl: HTMLElement | null = null;
-    if (snapshot.codexTab === "craft") {
-      selectedEl = renderCraftTab(this.codexBodyEl, snapshot, unlockedSet, this.actions);
-    } else if (snapshot.codexTab === "blueprints") {
-      selectedEl = renderBlueprintsTab(this.codexBodyEl, snapshot, unlockedSet, this.actions);
-    } else if (snapshot.codexTab === "dinos") {
-      selectedEl = renderDinosTab(
-        this.codexBodyEl,
-        snapshot,
-        tamedDinos,
-        this.actions,
-        useXbox,
-        this.armedUnclaimDinoId,
-      );
-    } else if (snapshot.codexTab === "container") {
-      renderContainerTab(
-        this.codexBodyEl,
-        snapshot,
-        this.containerFocus,
-        this.actions,
-        this.armedUnclaimDinoId,
-      );
-    } else {
-      renderIslandTab(this.codexBodyEl, snapshot, tamedDinos, computeDistanceMeters);
-    }
-
-    if (selectedEl && typeof selectedEl.scrollIntoView === "function") {
-      selectedEl.scrollIntoView({ block: "nearest" });
-    }
-
-    let scrollEl: HTMLElement = this.codexBodyEl;
-    if (snapshot.codexTab === "blueprints") {
-      const layoutEl = this.codexBodyEl.children[0] as HTMLElement | undefined;
-      const blueprintScroll = layoutEl?.children[1] as HTMLElement | undefined;
-      if (blueprintScroll) {
-        scrollEl = blueprintScroll;
-        blueprintScroll.addEventListener("scroll", () => {
-          this.syncCodexScrollCue(blueprintScroll);
+    body.textContent = "";
+    if (!sameView) body.scrollTop = 0;
+    const view = this.drawCodexTab(body, snapshot, tamedDinos);
+    this.codexView = view;
+    for (let i = 0; i < view.scrollers.length; i += 1) {
+      const scroller = view.scrollers[i];
+      if (!scroller) continue;
+      scroller.scrollTop = scrollTops?.[i] ?? 0;
+      if (scroller === view.cueTarget && scroller !== body) {
+        scroller.addEventListener("scroll", () => {
+          this.syncCodexScrollCue(scroller);
         });
       }
     }
-    this.syncCodexScrollCue(scrollEl);
+    if (
+      view.selected &&
+      typeof view.selected.scrollIntoView === "function" &&
+      (useXbox || !this.codexPointerScroll)
+    ) {
+      view.selected.scrollIntoView({ block: "nearest" });
+    }
+    this.syncCodexScrollCue(view.cueTarget);
+  }
+
+  private drawCodexTab(
+    body: HTMLDivElement,
+    snapshot: PrimalSnapshot,
+    tamedDinos: readonly DinoSnapshot[],
+  ): CodexTabView {
+    switch (snapshot.codexTab) {
+      case "craft":
+        return renderCraftTab(
+          body,
+          snapshot,
+          new Set<BlueprintId>(snapshot.unlockedBlueprints),
+          this.actions,
+        );
+      case "blueprints":
+        return renderBlueprintsTab(
+          body,
+          snapshot,
+          new Set<BlueprintId>(snapshot.unlockedBlueprints),
+          this.actions,
+        );
+      case "dinos":
+        return renderDinosTab(body, snapshot, tamedDinos, this.actions, this.armedUnclaimDinoId);
+      case "container":
+        return renderContainerTab(
+          body,
+          snapshot,
+          this.containerFocus,
+          this.actions,
+          this.armedUnclaimDinoId,
+        );
+      case "island":
+        return renderIslandTab(body, snapshot, tamedDinos, computeDistanceMeters);
+    }
   }
 
   private updatePauseOverlay(
@@ -4519,8 +4648,9 @@ export class PrimalHud {
       this.renderPauseGuide(useXbox);
     }
 
-    if (audioMuted !== this.lastAudioMuted) {
+    if (audioMuted !== this.lastAudioMuted || useXbox !== this.lastAudioHintXbox) {
       this.lastAudioMuted = audioMuted;
+      this.lastAudioHintXbox = useXbox;
       if (this.pauseAudioBtn) {
         const doc = this.pauseAudioBtn.ownerDocument;
         this.pauseAudioBtn.textContent = "";
@@ -4532,9 +4662,17 @@ export class PrimalHud {
             15,
           ),
         );
-        const label = doc.createElement("span");
-        label.textContent = audioMuted ? "AUDIO: MUTED" : "AUDIO: ON";
-        this.pauseAudioBtn.appendChild(label);
+        appendControlHint(
+          doc,
+          this.pauseAudioBtn,
+          {
+            xbox: [{ glyph: "X" }],
+            keys: ["R"],
+            label: audioMuted ? "AUDIO: MUTED" : "AUDIO: ON",
+          },
+          useXbox,
+          18,
+        );
         this.pauseAudioBtn.classList.toggle("muted", audioMuted);
         this.pauseAudioBtn.dataset["audioMuted"] = audioMuted ? "true" : "false";
       }

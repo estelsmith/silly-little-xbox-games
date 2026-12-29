@@ -1,4 +1,3 @@
-import { appendInlineHintElements } from "../../shared/xboxIcons.ts";
 import {
   ALL_DINO_STATS,
   ALL_PLAYER_STATS,
@@ -11,7 +10,14 @@ import {
   RESOURCE_WEIGHTS,
 } from "./constants.ts";
 import { buildIslandMapSvg } from "./hudMap.ts";
-import { RECIPE_ICON_META, buildIconSvg, clamp01, createKeycap } from "./hudStyles.ts";
+import {
+  RECIPE_ICON_META,
+  type ControlHint,
+  appendControlHint,
+  buildIconSvg,
+  clamp01,
+  renderControlHints,
+} from "./hudStyles.ts";
 import {
   computeModularBuildCosts,
   formatDinoStatGainLabel,
@@ -100,14 +106,12 @@ const DINO_STANCES: readonly { readonly id: DinoStance; readonly label: string }
   { id: "aggressive", label: "Aggressive" },
 ];
 
-const STAT_META: Readonly<
-  Record<PlayerStatKey, { readonly label: string; readonly short: string; readonly gain: string }>
-> = {
-  health: { label: "Health", short: "HP", gain: "+20" },
-  stamina: { label: "Stamina", short: "STAM", gain: "+20" },
-  oxygen: { label: "Oxygen", short: "O₂", gain: "+20" },
-  weight: { label: "Weight", short: "WT", gain: "+35" },
-  melee: { label: "Melee", short: "DMG", gain: "+12%" },
+const STAT_GAINS: Readonly<Record<PlayerStatKey, string>> = {
+  health: "+20",
+  stamina: "+20",
+  oxygen: "+20",
+  weight: "+35",
+  melee: "+12%",
 };
 
 const DINO_STAT_META: Readonly<
@@ -118,6 +122,16 @@ const DINO_STAT_META: Readonly<
   weight: { label: "Weight", short: "WT" },
   melee: { label: "Melee", short: "DMG" },
 };
+
+const MAP_LEGEND = [
+  "▲ You",
+  "◆ Obelisks",
+  "◇ Beacons",
+  "△ Cave",
+  "★ Journals",
+  "■ Base",
+  "● Tames",
+] as const;
 
 const STATION_LABELS: Readonly<
   Record<"campfire" | "mortar-pestle" | "refining-forge" | "smithy", string>
@@ -186,6 +200,176 @@ export function getContainerCenterActions(
   }
 
   return actions;
+}
+
+/** What one Codex tab drew: the focused element and every element that scrolls inside it. */
+export interface CodexTabView {
+  readonly selected: HTMLElement | null;
+  /** Stable order per tab, so scroll positions can be carried across a rebuild. */
+  readonly scrollers: readonly HTMLElement[];
+  /** Scroller the "more below" cue tracks, or `null` when the tab needs none. */
+  readonly cueTarget: HTMLElement | null;
+}
+
+const HINT_TABS: ControlHint = {
+  xbox: [{ glyph: "LB" }, { glyph: "RB" }],
+  keys: ["Shift", "F"],
+  label: "Tabs",
+};
+const HINT_CLOSE: ControlHint = { xbox: [{ glyph: "B" }], keys: ["Esc"], label: "Close" };
+const HINT_SELECT: ControlHint = { xbox: [{ glyph: "DPAD" }], keys: ["WASD"], label: "Select" };
+const HINT_REPAIR: ControlHint = {
+  xbox: [{ glyph: "RT" }],
+  keys: ["Click"],
+  label: "Repair Tool",
+};
+const HINT_DROP_HEAVY: ControlHint = {
+  xbox: [{ glyph: "X" }],
+  keys: ["R"],
+  label: "Drop Heavy",
+};
+const HINT_COLUMN: ControlHint = {
+  xbox: [{ glyph: "DPAD" }, "←→"],
+  keys: ["A", "D"],
+  label: "Column",
+};
+const HINT_ROW: ControlHint = {
+  xbox: [{ glyph: "DPAD" }, "↑↓"],
+  keys: ["W", "S"],
+  label: "Select",
+};
+const HINT_NEXT_STAT: ControlHint = { xbox: [{ glyph: "Y" }], keys: ["Q"], label: "Next Stat" };
+const HINT_UPGRADE_STAT: ControlHint = {
+  xbox: [{ glyph: "LT" }],
+  keys: ["E"],
+  label: "Upgrade",
+};
+const HINT_CLICK_STAT: ControlHint = { xbox: [], keys: ["Click"], label: "+ to Upgrade" };
+
+const hintConfirm = (label: string, tone?: "danger"): ControlHint => ({
+  xbox: [{ glyph: "A" }],
+  keys: ["Enter"],
+  label,
+  ...(tone ? { tone } : {}),
+});
+const hintBulk = (label: string): ControlHint => ({ xbox: [{ glyph: "X" }], keys: ["R"], label });
+const hintTertiary = (label: string): ControlHint => ({
+  xbox: [{ glyph: "Y" }],
+  keys: ["Q"],
+  label,
+});
+
+function hasTamedDino(snapshot: PrimalSnapshot): boolean {
+  return snapshot.dinos.some((d) => d.tamed && d.aiState !== "dead");
+}
+
+/** Y / LT (Q / E) spend Survivor points except where the tab gives those buttons another job. */
+function statButtonsApply(snapshot: PrimalSnapshot): boolean {
+  if (snapshot.codexTab === "container") return false;
+  return snapshot.codexTab !== "dinos" || !hasTamedDino(snapshot);
+}
+
+function isActiveToolWorn(snapshot: PrimalSnapshot): boolean {
+  const slot = snapshot.hotbar[snapshot.player.selectedSlot];
+  return Boolean(slot && slot.durability !== null && slot.durability < 0.99);
+}
+
+function getContainerHints(
+  snapshot: PrimalSnapshot,
+  container: ActiveContainerSnapshot,
+  focus: ContainerFocusState,
+  armedUnclaimDinoId: string | null,
+): ControlHint[] {
+  const hints: ControlHint[] = [HINT_COLUMN, HINT_ROW];
+  const fireHint = container.canToggleLit
+    ? hintTertiary(container.lit ? "Put Out Fire" : "Light Fire")
+    : null;
+
+  if (focus.column === "center") {
+    const action = getContainerCenterActions(snapshot)[focus.index];
+    if (action?.kind === "toggle-power") {
+      hints.push(hintConfirm(container.lit ? "Put Out Fire" : "Light Fire"));
+    } else if (action?.kind === "craft-recipe") {
+      hints.push(hintConfirm("Craft"));
+    } else if (action?.kind === "dino-stat") {
+      hints.push(hintConfirm("Upgrade Stat"));
+    } else if (action?.kind === "unclaim-dino") {
+      hints.push(
+        hintConfirm(
+          armedUnclaimDinoId === action.dinoId ? "Confirm Release" : "Release Dino",
+          "danger",
+        ),
+      );
+    }
+    if (fireHint) hints.push(fireHint);
+    return hints;
+  }
+
+  const fromPlayer = focus.column === "player";
+  const hasItems = ALL_RESOURCE_IDS.some(
+    (id) => (fromPlayer ? snapshot.resources[id] : (container.inventory[id] ?? 0)) > 0,
+  );
+  if (hasItems) {
+    const verb = fromPlayer ? "Give" : "Take";
+    hints.push(hintConfirm(`${verb} 1`), hintBulk(`${verb} 5`));
+  }
+  if (fromPlayer && hasItems) {
+    hints.push(hintTertiary("Drop 5"));
+  } else if (fireHint) {
+    hints.push(fireHint);
+  }
+  return hints;
+}
+
+/**
+ * Button hints for the open Codex tab. Mirrors `handleCodexInput()` in sceneController.ts: a button
+ * is listed only where it does something, under the name of what it does there.
+ */
+export function getCodexControlHints(
+  snapshot: PrimalSnapshot,
+  focus: ContainerFocusState,
+  armedUnclaimDinoId: string | null = null,
+): readonly ControlHint[] {
+  const tab = snapshot.codexTab;
+  const container = snapshot.activeContainer;
+  const hints: ControlHint[] = [];
+  const releaseTab = tab === "dinos";
+
+  if (tab === "container") {
+    if (container) {
+      hints.push(...getContainerHints(snapshot, container, focus, armedUnclaimDinoId));
+    }
+  } else if (releaseTab) {
+    const tamed = snapshot.dinos.filter((d) => d.tamed && d.aiState !== "dead");
+    if (tamed.length > 0) {
+      const selected = tamed[snapshot.codexSelection];
+      const armed = selected !== undefined && selected.id === armedUnclaimDinoId;
+      hints.push(
+        HINT_SELECT,
+        hintConfirm(selected?.whistleOrder === "follow" ? "Order Stay" : "Order Follow"),
+        hintBulk("Next Stance"),
+        {
+          xbox: [{ glyph: "LT" }, "/", { glyph: "Y" }],
+          keys: ["E", "Q"],
+          label: "Open Inventory",
+        },
+        {
+          xbox: [{ glyph: "RT" }],
+          keys: ["Click"],
+          label: armed ? "Confirm Release" : "Release Dino",
+          tone: "danger",
+        },
+      );
+    }
+  } else {
+    if (tab === "craft") hints.push(HINT_SELECT, hintConfirm("Craft"));
+    if (tab === "blueprints") hints.push(HINT_SELECT, hintConfirm("Learn"));
+    if (findHeaviestDroppableResource(snapshot)) hints.push(HINT_DROP_HEAVY);
+  }
+  // Keyboard players click the repair button itself, which carries its own "Click" keycap.
+  if (!releaseTab && isActiveToolWorn(snapshot)) hints.push({ ...HINT_REPAIR, keys: [] });
+  hints.push(HINT_TABS, HINT_CLOSE);
+  return hints;
 }
 
 function findHeaviestDroppableResource(
@@ -308,30 +492,20 @@ export function renderStatAllocBar(
 
   const lbl = doc.createElement("span");
   lbl.className = "primal-stat-alloc-label";
-  lbl.textContent =
-    p.statPoints > 0 ? `ATTRIBUTES (${String(p.statPoints)} PTS AVAILABLE)` : "SURVIVOR ATTRIBUTES";
+  lbl.textContent = p.statPoints > 0 ? `STATS · ${String(p.statPoints)} TO SPEND` : "STATS";
   head.appendChild(lbl);
 
+  const buttonsApply = statButtonsApply(snapshot);
   if (p.statPoints > 0) {
     const hint = doc.createElement("span");
     hint.className = "primal-stat-alloc-hint";
     hint.dataset["codexField"] = "stat-hint";
-    if (useXbox) {
-      appendInlineHintElements(
-        doc,
-        hint,
-        [{ glyph: "Y" }, " Cycle · ", { glyph: "LT" }, " Upgrade"],
-        { sizePx: 15, inline: true },
-      );
+    if (buttonsApply) {
+      renderControlHints(hint, [HINT_NEXT_STAT, HINT_UPGRADE_STAT], useXbox, 17);
+    } else if (useXbox) {
+      hint.textContent = "Spend them on the Craft tab";
     } else {
-      hint.appendChild(createKeycap(doc, "Q", true));
-      const cycleTxt = doc.createElement("span");
-      cycleTxt.textContent = "Cycle ·";
-      hint.appendChild(cycleTxt);
-      hint.appendChild(createKeycap(doc, "E", true));
-      const upgradeTxt = doc.createElement("span");
-      upgradeTxt.textContent = "Upgrade";
-      hint.appendChild(upgradeTxt);
+      renderControlHints(hint, [HINT_CLICK_STAT], useXbox, 17);
     }
     head.appendChild(hint);
   }
@@ -346,25 +520,25 @@ export function renderStatAllocBar(
     stamina: `${String(Math.round(p.maxStamina))} ST`,
     oxygen: `${String(Math.round(p.maxOxygen))} O₂`,
     weight: `${String(Math.round(p.maxWeight))} WT`,
-    melee: `${String(100 + p.statLevels.melee * 12)}%`,
+    melee: `${String(100 + p.statLevels.melee * 12)}% DMG`,
   };
 
   for (let i = 0; i < ALL_PLAYER_STATS.length; i += 1) {
     const stat = ALL_PLAYER_STATS[i];
     if (!stat) continue;
-    const meta = STAT_META[stat];
     const chip = doc.createElement("span");
     chip.className = "primal-stat-alloc-chip";
 
     const txt = doc.createElement("span");
-    txt.textContent = `${meta.short}: ${statValues[stat]}`;
+    txt.textContent = statValues[stat];
     chip.appendChild(txt);
 
-    const isFocused = p.statPoints > 0 && i === focusIndex;
+    const isFocused = p.statPoints > 0 && buttonsApply && i === focusIndex;
     const plusBtn = doc.createElement("button");
     plusBtn.type = "button";
     plusBtn.tabIndex = -1;
-    plusBtn.disabled = p.statPoints <= 0;
+    // The pad cannot reach these on tabs where Y / LT do something else.
+    plusBtn.disabled = p.statPoints <= 0 || (useXbox && !buttonsApply);
     plusBtn.className =
       p.statPoints > 0
         ? isFocused
@@ -373,7 +547,7 @@ export function renderStatAllocBar(
         : "primal-stat-plus-btn";
     plusBtn.dataset["codexStat"] = stat;
     plusBtn.dataset["focused"] = isFocused ? "true" : "false";
-    plusBtn.textContent = `+${meta.short} (${meta.gain})`;
+    plusBtn.textContent = STAT_GAINS[stat];
     const statIndex = i;
     plusBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -385,28 +559,23 @@ export function renderStatAllocBar(
     statBtnsOut.push(plusBtn);
   }
 
-  // Repair Active Tool quick button if currently selected tool has worn durability
+  // On Xbox a quick button appears only on tabs where its glyph really triggers it.
+  const tab = snapshot.codexTab;
   const activeSlot = snapshot.hotbar[p.selectedSlot];
-  if (activeSlot && activeSlot.durability !== null && activeSlot.durability < 0.99) {
+  if (activeSlot && isActiveToolWorn(snapshot) && (!useXbox || tab !== "dinos")) {
     const repairBtn = doc.createElement("button");
     repairBtn.type = "button";
     repairBtn.tabIndex = -1;
     repairBtn.className = "primal-stat-plus-btn ready";
     repairBtn.dataset["codexAction"] = "repair-tool";
-    const pctText = `${String(Math.round(activeSlot.durability * 100))}%`;
-    if (useXbox) {
-      appendInlineHintElements(
-        doc,
-        repairBtn,
-        [{ glyph: "RT" }, ` REPAIR ${activeSlot.label.toUpperCase()} (${pctText})`],
-        { sizePx: 14, inline: true },
-      );
-    } else {
-      repairBtn.appendChild(createKeycap(doc, "Click", true));
-      const repTxt = doc.createElement("span");
-      repTxt.textContent = `REPAIR ${activeSlot.label.toUpperCase()} (${pctText})`;
-      repairBtn.appendChild(repTxt);
-    }
+    const pctText = `${String(Math.round((activeSlot.durability ?? 1) * 100))}%`;
+    appendControlHint(
+      doc,
+      repairBtn,
+      { ...HINT_REPAIR, label: `REPAIR ${activeSlot.label.toUpperCase()} (${pctText})` },
+      useXbox,
+      16,
+    );
     repairBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       actions.onRepairActiveTool();
@@ -414,9 +583,10 @@ export function renderStatAllocBar(
     items.appendChild(repairBtn);
   }
 
-  // Drop Heavy Item quick button (prevents Xbox/KBM overweight softlock anywhere)
+  // Drop Heavy Item quick button (prevents Xbox/KBM overweight softlock)
   const heaviest = findHeaviestDroppableResource(snapshot, 5);
-  if (heaviest) {
+  const dropKeyApplies = tab !== "dinos" && tab !== "container";
+  if (heaviest && (!useXbox || dropKeyApplies)) {
     const dropBtn = doc.createElement("button");
     dropBtn.type = "button";
     dropBtn.tabIndex = -1;
@@ -427,18 +597,17 @@ export function renderStatAllocBar(
         : "primal-stat-plus-btn drop-btn";
     dropBtn.dataset["codexAction"] = "drop-heavy";
     dropBtn.dataset["dropResource"] = heaviest.id;
-    const dropLabel = `DROP HEAVY (-${String(heaviest.qty)})`;
-    if (useXbox) {
-      appendInlineHintElements(doc, dropBtn, [{ glyph: "X" }, ` ${dropLabel}`], {
-        sizePx: 14,
-        inline: true,
-      });
-    } else {
-      dropBtn.appendChild(createKeycap(doc, "R", true));
-      const dropTxt = doc.createElement("span");
-      dropTxt.textContent = dropLabel;
-      dropBtn.appendChild(dropTxt);
-    }
+    appendControlHint(
+      doc,
+      dropBtn,
+      {
+        xbox: HINT_DROP_HEAVY.xbox,
+        keys: dropKeyApplies ? HINT_DROP_HEAVY.keys : ["Click"],
+        label: `DROP HEAVY (-${String(heaviest.qty)})`,
+      },
+      useXbox,
+      16,
+    );
     const targetRes = heaviest.id;
     const targetQty = heaviest.qty;
     dropBtn.addEventListener("click", (e) => {
@@ -456,7 +625,7 @@ export function renderCraftTab(
   snapshot: PrimalSnapshot,
   unlockedSet: ReadonlySet<BlueprintId>,
   actions: HudActions,
-): HTMLElement | null {
+): CodexTabView {
   const doc = bodyEl.ownerDocument;
   const grid = doc.createElement("div");
   grid.className = "primal-recipe-grid";
@@ -589,7 +758,7 @@ export function renderCraftTab(
   }
 
   bodyEl.appendChild(grid);
-  return selectedCard;
+  return { selected: selectedCard, scrollers: [bodyEl], cueTarget: bodyEl };
 }
 
 export function renderBlueprintsTab(
@@ -597,7 +766,7 @@ export function renderBlueprintsTab(
   snapshot: PrimalSnapshot,
   unlockedSet: ReadonlySet<BlueprintId>,
   actions: HudActions,
-): HTMLElement | null {
+): CodexTabView {
   const doc = bodyEl.ownerDocument;
   const layout = doc.createElement("div");
   layout.className = "primal-blueprint-layout";
@@ -741,7 +910,7 @@ export function renderBlueprintsTab(
   scrollWrap.appendChild(grid);
   layout.appendChild(scrollWrap);
   bodyEl.appendChild(layout);
-  return selectedCard;
+  return { selected: selectedCard, scrollers: [scrollWrap], cueTarget: scrollWrap };
 }
 
 export function renderDinosTab(
@@ -749,9 +918,8 @@ export function renderDinosTab(
   snapshot: PrimalSnapshot,
   tamedDinos: readonly DinoSnapshot[],
   actions: HudActions,
-  useXbox = false,
   armedUnclaimDinoId: string | null = null,
-): HTMLElement | null {
+): CodexTabView {
   const doc = bodyEl.ownerDocument;
   if (tamedDinos.length === 0) {
     const empty = doc.createElement("div");
@@ -759,48 +927,8 @@ export function renderDinosTab(
     empty.textContent =
       "No dinosaurs tamed yet. Hand-feed a docile Dodo, or Bola & knock out Parasaurs, Pteranodons, Trikes, Stegos, Ankys, Raptors, Carnos, Megalodons, or T-Rexes!";
     bodyEl.appendChild(empty);
-    return null;
+    return { selected: null, scrollers: [bodyEl], cueTarget: null };
   }
-
-  const controlsHint = doc.createElement("div");
-  controlsHint.className = "primal-dino-controls-hint";
-  controlsHint.dataset["codexField"] = "dinos-hint";
-  if (useXbox) {
-    appendInlineHintElements(
-      doc,
-      controlsHint,
-      [
-        { glyph: "A" },
-        " Follow / Stay   ·   ",
-        { glyph: "X" },
-        " Cycle Stance   ·   ",
-        { glyph: "LT" },
-        " / ",
-        { glyph: "Y" },
-        " Open Inventory   ·   ",
-        { glyph: "RT" },
-        " Release",
-      ],
-      { sizePx: 15, inline: true },
-    );
-  } else {
-    const addKbHint = (keyLabel: string, text: string, withSep: boolean): void => {
-      if (withSep) {
-        const sep = doc.createElement("span");
-        sep.textContent = "·";
-        controlsHint.appendChild(sep);
-      }
-      controlsHint.appendChild(createKeycap(doc, keyLabel, true));
-      const sp = doc.createElement("span");
-      sp.textContent = text;
-      controlsHint.appendChild(sp);
-    };
-    addKbHint("Enter / Click", "Follow / Stay", false);
-    addKbHint("R / X", "Cycle Stance", true);
-    addKbHint("E / Q / Click", "Open Inventory", true);
-    addKbHint("Click", "Release", true);
-  }
-  bodyEl.appendChild(controlsHint);
 
   const list = doc.createElement("div");
   list.className = "primal-dino-list";
@@ -955,7 +1083,7 @@ export function renderDinosTab(
   }
 
   bodyEl.appendChild(list);
-  return selectedCard;
+  return { selected: selectedCard, scrollers: [bodyEl], cueTarget: bodyEl };
 }
 
 export function renderContainerTab(
@@ -964,8 +1092,9 @@ export function renderContainerTab(
   containerFocus: ContainerFocusState,
   actions: HudActions,
   armedUnclaimDinoId: string | null = null,
-): void {
+): CodexTabView {
   const doc = bodyEl.ownerDocument;
+  let selected: HTMLElement | null = null;
   const container: ActiveContainerSnapshot | null = snapshot.activeContainer;
   if (!container) {
     const empty = doc.createElement("div");
@@ -974,7 +1103,7 @@ export function renderContainerTab(
     empty.textContent =
       "No active container or tame inventory selected. Interact with a Storage Box, Campfire, Mortar & Pestle, Refining Forge, Smithy, or open a Tamed Dino's Inventory.";
     bodyEl.appendChild(empty);
-    return;
+    return { selected: null, scrollers: [bodyEl], cueTarget: null };
   }
 
   const grid = doc.createElement("div");
@@ -1018,10 +1147,9 @@ export function renderContainerTab(
       const itemWt = Math.round(qty * RESOURCE_WEIGHTS[resId] * 10) / 10;
 
       const row = doc.createElement("div");
-      row.className =
-        containerFocus.column === "player" && containerFocus.index === i
-          ? "primal-transfer-row selected"
-          : "primal-transfer-row";
+      const focused = containerFocus.column === "player" && containerFocus.index === i;
+      row.className = focused ? "primal-transfer-row selected" : "primal-transfer-row";
+      if (focused) selected = row;
       row.dataset["transferRow"] = `player:${resId}`;
 
       const info = doc.createElement("span");
@@ -1159,6 +1287,7 @@ export function renderContainerTab(
       actions.onToggleContainerPower(container.id);
     });
     centerCol.appendChild(powerBtn);
+    if (powerFocused) selected = powerBtn;
   }
 
   // Station recipes quick-craft section
@@ -1194,6 +1323,7 @@ export function renderContainerTab(
           actions.onCraftRecipe(recId);
         });
         centerCol.appendChild(craftBtn);
+        if (craftFocused) selected = craftBtn;
       }
     }
   }
@@ -1233,6 +1363,7 @@ export function renderContainerTab(
           actions.onAllocateDinoStat(dino.id, statKey);
         });
         statGrid.appendChild(btn);
+        if (statFocused) selected = btn;
       }
       centerCol.appendChild(statGrid);
 
@@ -1252,6 +1383,7 @@ export function renderContainerTab(
         actions.onUnclaimDino(dino.id);
       });
       centerCol.appendChild(unclaimBtn);
+      if (unclaimFocused) selected = unclaimBtn;
     }
   }
 
@@ -1293,10 +1425,9 @@ export function renderContainerTab(
       const meta = RESOURCE_META[resId];
 
       const row = doc.createElement("div");
-      row.className =
-        containerFocus.column === "container" && containerFocus.index === i
-          ? "primal-transfer-row selected"
-          : "primal-transfer-row";
+      const focused = containerFocus.column === "container" && containerFocus.index === i;
+      row.className = focused ? "primal-transfer-row selected" : "primal-transfer-row";
+      if (focused) selected = row;
       row.dataset["transferRow"] = `container:${resId}`;
 
       const info = doc.createElement("span");
@@ -1347,6 +1478,7 @@ export function renderContainerTab(
   grid.appendChild(centerCol);
   grid.appendChild(rightCol);
   bodyEl.appendChild(grid);
+  return { selected, scrollers: [pList, centerCol, rList], cueTarget: null };
 }
 
 function buildCenterBar(
@@ -1384,7 +1516,7 @@ export function renderIslandTab(
   snapshot: PrimalSnapshot,
   tamedDinos: readonly DinoSnapshot[],
   computeDistanceMeters: (x1: number, z1: number, x2: number, z2: number) => number,
-): void {
+): CodexTabView {
   const doc = bodyEl.ownerDocument;
   const grid = doc.createElement("div");
   grid.className = "primal-island-grid";
@@ -1400,7 +1532,11 @@ export function renderIslandTab(
 
   const legend = doc.createElement("div");
   legend.className = "primal-map-legend";
-  legend.textContent = "▲ You · ◆ Obelisks · ◇ Beacons · △ Cave · ★ Journals · ■ Base · ● Tames";
+  for (const entry of MAP_LEGEND) {
+    const item = doc.createElement("span");
+    item.textContent = entry;
+    legend.appendChild(item);
+  }
   mapCard.appendChild(legend);
 
   // Right Column: Obelisk Tribute + Field Journals Lore Codex + Biome Survival Guide
@@ -1463,7 +1599,7 @@ export function renderIslandTab(
     entry.className = journal.discovered ? "primal-codex-entry discovered" : "primal-codex-entry";
     entry.dataset["codexJournal"] = journal.id;
     const titleEl = doc.createElement("div");
-    titleEl.className = "primal-codex-title";
+    titleEl.className = "primal-journal-entry-title";
     titleEl.textContent = journal.discovered
       ? `★ ${journal.title} — ${journal.author}`
       : `◇ Undiscovered Field Journal`;
@@ -1484,4 +1620,5 @@ export function renderIslandTab(
   grid.appendChild(mapCard);
   grid.appendChild(rightCol);
   bodyEl.appendChild(grid);
+  return { selected: null, scrollers: [bodyEl], cueTarget: bodyEl };
 }

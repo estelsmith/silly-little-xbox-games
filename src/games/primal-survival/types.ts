@@ -34,6 +34,10 @@ export type PrimalModelId =
   | "tranq-bow"
   | "torch-item"
   | "bola-item"
+  | "metal-pike"
+  | "crossbow"
+  | "cooked-meat"
+  | "berry-handful"
   | "survivor-hands"
   | "survivor";
 
@@ -448,6 +452,15 @@ interface DeathBeaconSnapshot {
   readonly remainingSeconds: number;
 }
 
+/** Device-neutral action named by a prompt hint; the HUD maps it to the active device's glyph. */
+export type PromptAction =
+  "place" | "rotate" | "cycle-tier" | "cancel" | "interact" | "mount-or-sedative" | "demolish-hold";
+
+export interface PromptHint {
+  readonly action: PromptAction;
+  readonly label: string;
+}
+
 export interface ContextPromptSnapshot {
   readonly kind:
     | "none"
@@ -476,6 +489,10 @@ export interface ContextPromptSnapshot {
   readonly primaryLabel: string;
   readonly secondaryLabel: string | null;
   readonly targetId: string | null;
+  /** When present, the HUD renders these (one glyph per action) instead of the two labels. */
+  readonly hints?: readonly PromptHint[];
+  /** `0..1` progress of a hold action such as demolishing; absent when nothing is held. */
+  readonly holdProgress?: number;
 }
 
 interface MilestoneSnapshot {
@@ -580,7 +597,10 @@ export interface SimInputFrame {
   readonly hotbarDelta: number;
   readonly whistlePressed: boolean;
   readonly rotatePlacementDelta?: number;
+  /** Legacy edge press; kept for callers, never demolishes on its own. */
   readonly demolishPressed?: boolean;
+  /** Y / Q held down: demolishing needs a continuous 0.8 s hold on the same structure. */
+  readonly demolishHeld?: boolean;
   readonly toggleCameraPressed?: boolean;
   readonly crouchPressed?: boolean;
   readonly jumpHeld?: boolean;
@@ -590,6 +610,16 @@ export interface SimInputFrame {
   readonly cyclePlacementTierPressed?: boolean;
   readonly aimDrawProgress?: number;
 }
+
+/** World position of the exact entity that raised an event (never "nearest of that species"). */
+interface EventOrigin {
+  readonly dinoId?: string;
+  readonly worldX?: number;
+  readonly worldY?: number;
+  readonly worldZ?: number;
+}
+
+export type DinoVocalCue = "idle" | "aggro" | "attack" | "hurt";
 
 export type SimEvent =
   | { readonly type: "harvest-hit"; readonly kind: ResourceNodeKind; readonly depleted: boolean }
@@ -606,11 +636,35 @@ export type SimEvent =
       readonly worldY?: number;
       readonly worldZ?: number;
     }
-  | { readonly type: "dino-ko"; readonly species: DinoSpeciesId }
+  | ({ readonly type: "dino-ko"; readonly species: DinoSpeciesId } & EventOrigin)
   | { readonly type: "dino-feed"; readonly sedative: boolean }
   | { readonly type: "dino-tamed"; readonly species: DinoSpeciesId }
   | { readonly type: "dino-unclaimed"; readonly species: DinoSpeciesId }
-  | { readonly type: "dino-roar"; readonly species: DinoSpeciesId; readonly intense: boolean }
+  | ({
+      readonly type: "dino-roar";
+      readonly species: DinoSpeciesId;
+      readonly intense: boolean;
+    } & EventOrigin)
+  /** Wild/tamed creature call. The simulation rate-limits it per dinosaur and globally. */
+  | ({
+      readonly type: "dino-vocal";
+      readonly species: DinoSpeciesId;
+      readonly cue: DinoVocalCue;
+    } & EventOrigin)
+  /** Footfall of a non-mounted dinosaur near the player. */
+  | ({
+      readonly type: "dino-footstep";
+      readonly species: DinoSpeciesId;
+      readonly weight: MountFootstepWeight;
+    } & EventOrigin)
+  /** The player's mount attacked (hit or miss). Replaces `dino-roar { intense: false }` for this. */
+  | {
+      readonly type: "mount-attack";
+      readonly species: DinoSpeciesId;
+      readonly hit: boolean;
+    }
+  | { readonly type: "structure-demolish"; readonly kind: StructureKind }
+  | { readonly type: "player-land"; readonly hard: boolean }
   | { readonly type: "dino-mount"; readonly mounted: boolean; readonly species: DinoSpeciesId }
   | { readonly type: "player-hurt"; readonly venom: boolean }
   | { readonly type: "player-death" }
@@ -621,20 +675,23 @@ export type SimEvent =
   | { readonly type: "level-up"; readonly level: number }
   | { readonly type: "whistle"; readonly order: WhistleOrder }
   | { readonly type: "beacon-descend"; readonly tier: BeaconTier }
-  | { readonly type: "beacon-loot" }
+  | ({
+      readonly type: "beacon-loot";
+      readonly source?: "beacon" | "death-cache" | "cave";
+    } & EventOrigin)
   | { readonly type: "ascension" }
-  | {
+  | ({
       readonly type: "carcass-harvest";
       readonly species: DinoSpeciesId;
       readonly depleted: boolean;
-    }
-  | { readonly type: "bola-trap"; readonly species: DinoSpeciesId }
-  | {
+    } & EventOrigin)
+  | ({ readonly type: "bola-trap"; readonly species: DinoSpeciesId } & EventOrigin)
+  | ({
       readonly type: "dino-died";
       readonly species: DinoSpeciesId;
       readonly tamed: boolean;
       readonly name: string;
-    }
+    } & EventOrigin)
   | { readonly type: "boss-summon"; readonly name: string }
   | { readonly type: "boss-defeated"; readonly name: string }
   | { readonly type: "fall-damage"; readonly amount: number }

@@ -9,6 +9,7 @@ import { AUDIO_ASSET_LIST } from "./assets/audio.generated.ts";
 import type {
   DayPhase,
   DinoSpeciesId,
+  DinoVocalCue,
   FootstepGait,
   FootstepSurface,
   MountFootstepWeight,
@@ -18,11 +19,13 @@ import type {
   WhistleOrder,
 } from "./types.ts";
 
-export type PrimalMusicMode = "off" | "title" | "explore" | "night" | "combat" | "boss" | "obelisk";
+export type PrimalMusicMode = "off" | "title" | "combat" | "boss" | "obelisk";
 
 export interface PrimalAudioEnvironmentState {
   readonly beachWeight: number;
   readonly jungleWeight: number;
+  /** Open highland wind bed, complementary to the northern edge of the jungle bed. */
+  readonly highlandWeight?: number;
   readonly isNight: boolean;
   readonly campfireDistance: number;
   readonly obeliskDistance: number;
@@ -53,7 +56,7 @@ const BANK_MASTER_GAIN = 0.85;
 const BANK_MUSIC_GAIN = 0.36;
 const BANK_MUSIC_UNDERWATER_GAIN = 0.2;
 const BANK_SFX_GAIN = 0.88;
-const BANK_AMBIENCE_GAIN = 0.38;
+const BANK_AMBIENCE_GAIN = 1;
 const BANK_REVERB_WET = 0.07;
 
 const PRIORITY_CLIP_IDS: readonly string[] = [
@@ -83,10 +86,64 @@ const PRIORITY_CLIP_IDS: readonly string[] = [
   "harvest-bush",
   "melee-swing",
   "hit-flesh",
+  "club-bonk",
+  "player-land",
+  "player-hurt",
+  "build-snap",
+  "craft-complete",
+  "dino-eat-crunch",
+  "drink-water",
+  "amb-jungle-night",
+  "amb-highland-wind",
+  "loop-campfire",
+  "dino-dodo",
+  "dino-parasaur",
+  "dino-raptor",
+  "dino-dilo-hiss",
+  "music-combat",
 ];
 
 const AMBIENT_DINO_VOCAL_SPECIES_COOLDOWN_SEC = 12;
 const AMBIENT_DINO_VOCAL_GLOBAL_COOLDOWN_SEC = 5;
+
+interface DinoVocalCueMix {
+  /** Minimum gap between any two calls of this cue, so a herd stays a sequence of voices. */
+  readonly globalSec: number;
+  readonly speciesSec: number;
+  readonly gain: number;
+  readonly rate: number;
+}
+
+const DINO_VOCAL_CUE_MIX: Readonly<Record<DinoVocalCue, DinoVocalCueMix>> = {
+  idle: {
+    globalSec: AMBIENT_DINO_VOCAL_GLOBAL_COOLDOWN_SEC,
+    speciesSec: AMBIENT_DINO_VOCAL_SPECIES_COOLDOWN_SEC,
+    gain: 0.76,
+    rate: 0.97,
+  },
+  aggro: { globalSec: 0.6, speciesSec: 2.5, gain: 0.98, rate: 1.03 },
+  attack: { globalSec: 0.45, speciesSec: 1.2, gain: 0.88, rate: 1.07 },
+  hurt: { globalSec: 0.35, speciesSec: 0.9, gain: 0.8, rate: 1.12 },
+};
+/** Smallest gap between two creature calls of any cue except an intense roar. */
+const DINO_VOCAL_ANY_CUE_GAP_SEC = 0.22;
+const DINO_VOCAL_MAX_CONCURRENT = 2;
+const MOUNT_ATTACK_VOCAL_GAP_SEC = 0.5;
+const WILD_FOOTSTEP_GAP_SEC = 0.16;
+const WILD_FOOTSTEP_MAX_CONCURRENT = 3;
+const MOUNTED_STOMP_COOLDOWN_SEC = 0.14;
+
+/** Distance-faded events below this gain are inaudible and must not spend cooldowns or voices. */
+const MIN_AUDIBLE_GAIN_SCALE = 0.015;
+
+/** A blunt hit must follow the swing that caused it this closely to use the club impact. */
+const BLUNT_SWING_WINDOW_SEC = 0.4;
+
+/** Added to the simulation's own combat tail (4.5 s) so range-edge flicker cannot restart the track. */
+const COMBAT_MUSIC_HOLD_SEC = 2;
+const COMBAT_MUSIC_RELEASE_FADE_SEC = 3.5;
+
+const STINGER_DUCK_RELEASE_SEC = 0.9;
 
 const CAMPFIRE_MAX_DIST_M = 14;
 const OBELISK_MAX_DIST_M = 32;
@@ -107,8 +164,6 @@ const MUSIC_CLIP_BY_MODE: Readonly<
   Record<Exclude<PrimalMusicMode, "off">, { readonly clipId: string; readonly fadeSec: number }>
 > = {
   title: { clipId: "music-title", fadeSec: 1.4 },
-  explore: { clipId: "music-explore", fadeSec: 1.8 },
-  night: { clipId: "music-night", fadeSec: 2.0 },
   combat: { clipId: "music-combat", fadeSec: 0.65 },
   boss: { clipId: "music-boss", fadeSec: 0.8 },
   obelisk: { clipId: "music-obelisk", fadeSec: 1.6 },
@@ -123,15 +178,16 @@ const DINO_VOCAL_CLIP_BY_SPECIES: Readonly<Record<DinoSpeciesId, string>> = {
   trex: "dino-trex-roar",
   pteranodon: "dino-ptera",
   stego: "dino-stego",
-  anky: "dino-stego",
+  anky: "dino-anky",
   carno: "dino-carno",
-  megalodon: "water-submerge",
+  megalodon: "dino-megalodon",
 };
 
 type EnvLoopId =
   | "amb-beach-waves"
   | "amb-jungle-day"
   | "amb-jungle-night"
+  | "amb-highland-wind"
   | "amb-rain-storm"
   | "amb-underwater"
   | "loop-campfire"
@@ -147,6 +203,7 @@ interface EnvLoopCacheEntry {
   playbackRate: number;
 }
 
+const MIN_LOOP_WEIGHT = 0.001;
 const ENV_LOOP_GAIN_EPSILON = 0.008;
 const ENV_LOOP_LOWPASS_EPSILON = 40;
 const ENV_LOOP_RATE_EPSILON = 0.02;
@@ -155,6 +212,7 @@ const ENV_LOOP_IDS: readonly EnvLoopId[] = [
   "amb-beach-waves",
   "amb-jungle-day",
   "amb-jungle-night",
+  "amb-highland-wind",
   "amb-rain-storm",
   "amb-underwater",
   "loop-campfire",
@@ -162,6 +220,71 @@ const ENV_LOOP_IDS: readonly EnvLoopId[] = [
   "loop-torch-flame",
   "loop-heartbeat",
 ];
+
+/**
+ * Loudness plan for every ambience loop.
+ * - `clipLufs` mirrors the clip's mastered `targetLufs` in `assets-src/primal-survival/audio.json`.
+ * - `outputLufs` is the level the loop should reach at the master output at full weight; the bible
+ *   rubric asks for a bed between -32 and -26 LUFS.
+ */
+export const AMBIENCE_LOOP_LOUDNESS: Readonly<
+  Record<EnvLoopId, { readonly clipLufs: number; readonly outputLufs: number }>
+> = {
+  "amb-beach-waves": { clipLufs: -24, outputLufs: -29 },
+  "amb-jungle-day": { clipLufs: -24, outputLufs: -29 },
+  "amb-jungle-night": { clipLufs: -24, outputLufs: -29 },
+  "amb-highland-wind": { clipLufs: -24, outputLufs: -29.5 },
+  "amb-rain-storm": { clipLufs: -23, outputLufs: -28.5 },
+  "amb-underwater": { clipLufs: -22, outputLufs: -28.5 },
+  "loop-campfire": { clipLufs: -23, outputLufs: -29 },
+  "loop-obelisk-hum": { clipLufs: -22, outputLufs: -29.5 },
+  "loop-torch-flame": { clipLufs: -23, outputLufs: -33 },
+  "loop-heartbeat": { clipLufs: -18, outputLufs: -28 },
+};
+/** Combined ceiling for all loops playing at once. */
+const AMBIENCE_SUM_CEILING_LUFS = -26.5;
+/** Make-up gain of the shared SoundBank compressor for signals below its threshold. */
+const BANK_COMPRESSOR_MAKEUP_DB = 1.5;
+const DEFAULT_LOOP_ASSET_GAIN = 0.72;
+
+function dbToAmplitude(db: number): number {
+  return Math.pow(10, db / 20);
+}
+
+function dbToPower(db: number): number {
+  return Math.pow(10, db / 10);
+}
+
+function mapEnvLoops(compute: (loopId: EnvLoopId) => number): Record<EnvLoopId, number> {
+  return {
+    "amb-beach-waves": compute("amb-beach-waves"),
+    "amb-jungle-day": compute("amb-jungle-day"),
+    "amb-jungle-night": compute("amb-jungle-night"),
+    "amb-highland-wind": compute("amb-highland-wind"),
+    "amb-rain-storm": compute("amb-rain-storm"),
+    "amb-underwater": compute("amb-underwater"),
+    "loop-campfire": compute("loop-campfire"),
+    "loop-obelisk-hum": compute("loop-obelisk-hum"),
+    "loop-torch-flame": compute("loop-torch-flame"),
+    "loop-heartbeat": compute("loop-heartbeat"),
+  };
+}
+
+/** `syncLoop` gain that puts each loop at its planned output loudness at full weight. */
+const ENV_LOOP_FULL_GAIN: Readonly<Record<EnvLoopId, number>> = mapEnvLoops((loopId) => {
+  const { clipLufs, outputLufs } = AMBIENCE_LOOP_LOUDNESS[loopId];
+  const assetGain =
+    AUDIO_ASSET_LIST.find((asset) => asset.id === loopId)?.gain ?? DEFAULT_LOOP_ASSET_GAIN;
+  return (
+    dbToAmplitude(outputLufs - clipLufs - BANK_COMPRESSOR_MAKEUP_DB) /
+    (BANK_MASTER_GAIN * BANK_AMBIENCE_GAIN * assetGain)
+  );
+});
+
+const ENV_LOOP_FULL_POWER: Readonly<Record<EnvLoopId, number>> = mapEnvLoops((loopId) =>
+  dbToPower(AMBIENCE_LOOP_LOUDNESS[loopId].outputLufs),
+);
+const AMBIENCE_SUM_CEILING_POWER = dbToPower(AMBIENCE_SUM_CEILING_LUFS);
 
 const GROUP_CLIP_IDS: Readonly<Record<string, readonly string[]>> = {
   "harvest-wood": ["harvest-wood-1", "harvest-wood-2"],
@@ -192,8 +315,8 @@ const FOOTSTEP_GAIT_MIX: Readonly<
   swim: { gain: 0.72, rate: 0.96 },
 };
 
-// Heroic D minor pentatonic exploration horn & marimba fallback motif
-const EXPLORE_HORN: readonly (number | null)[] = [
+// Heroic D minor pentatonic horn & marimba fallback motif for the title screen
+const TITLE_HORN: readonly (number | null)[] = [
   146.83,
   null,
   null,
@@ -228,7 +351,7 @@ const EXPLORE_HORN: readonly (number | null)[] = [
   null,
 ];
 
-const EXPLORE_MARIMBA: readonly (number | null)[] = [
+const TITLE_MARIMBA: readonly (number | null)[] = [
   293.66,
   null,
   349.23,
@@ -342,7 +465,7 @@ function clampGainScale(gainScale: number | undefined): number {
   if (gainScale === undefined || !Number.isFinite(gainScale)) {
     return 1;
   }
-  return clamp(gainScale, 0.15, 1);
+  return clamp(gainScale, 0, 1);
 }
 
 function isHeavyDino(species: DinoSpeciesId): boolean {
@@ -386,6 +509,13 @@ function createEnvLoopCache(): Record<EnvLoopId, EnvLoopCacheEntry> {
       playbackRate: 1,
     },
     "amb-jungle-night": {
+      initialized: false,
+      active: false,
+      gain: 0,
+      lowpassHz: SURFACE_LOWPASS_HZ,
+      playbackRate: 1,
+    },
+    "amb-highland-wind": {
       initialized: false,
       active: false,
       gain: 0,
@@ -439,7 +569,7 @@ function createEnvLoopCache(): Record<EnvLoopId, EnvLoopCacheEntry> {
 
 /**
  * Sample-backed adaptive Web Audio engine for Primal Survival.
- * - Plays all 86 compiled MP3 clips (`music-*`, `amb-*`, `loop-*`, `stinger-*`, 11-species dino
+ * - Plays every compiled MP3 clip (`music-*`, `amb-*`, `loop-*`, `stinger-*`, 11-species dino
  *   vocals, harvesting/weapon/footstep/weather/underwater/physiology/UI foley) via `SoundBank`.
  * - Falls back seamlessly to lightweight procedural Web Audio synth while buffers decode or in
  *   headless unit tests without fetch/decode.
@@ -479,8 +609,30 @@ export class PrimalAudioEngine {
   private lastTorchHeld = false;
   private lastTorchIgniteTime = Number.NEGATIVE_INFINITY;
   private lastWaterSubmergeTime = Number.NEGATIVE_INFINITY;
-  private lastAmbientDinoVocalGlobal = Number.NEGATIVE_INFINITY;
-  private readonly lastAmbientDinoVocalBySpecies = new Map<DinoSpeciesId, number>();
+  private readonly lastDinoVocalByCue: Record<DinoVocalCue, number> = {
+    idle: Number.NEGATIVE_INFINITY,
+    aggro: Number.NEGATIVE_INFINITY,
+    attack: Number.NEGATIVE_INFINITY,
+    hurt: Number.NEGATIVE_INFINITY,
+  };
+  private readonly lastDinoVocalBySpecies: Record<DinoVocalCue, Map<DinoSpeciesId, number>> = {
+    idle: new Map(),
+    aggro: new Map(),
+    attack: new Map(),
+    hurt: new Map(),
+  };
+  private lastDinoVocalAnyCue = Number.NEGATIVE_INFINITY;
+  private lastMountAttackVocalTime = Number.NEGATIVE_INFINITY;
+  private lastWildFootstepTime = Number.NEGATIVE_INFINITY;
+  private lastMountedStompTime = Number.NEGATIVE_INFINITY;
+  private lastSwingTool: string | null = null;
+  private lastSwingTime = Number.NEGATIVE_INFINITY;
+  private combatHoldUntil = Number.NEGATIVE_INFINITY;
+  private musicFadeOutSec = 1.6;
+  private stingerDuckDepth = 0;
+  private stingerDuckUntil = Number.NEGATIVE_INFINITY;
+  private syncedMusicBusGain = Number.NaN;
+  private readonly envLoopWeights: Record<EnvLoopId, number> = mapEnvLoops(() => 0);
   private thunderTimerSec = THUNDER_INITIAL_DELAY_SEC;
   private thunderRollCount = 0;
 
@@ -594,6 +746,23 @@ export class PrimalAudioEngine {
     }
   }
 
+  /**
+   * Starts decoding before the first sound is needed. Only uses an already existing shared context
+   * (decoding works while it is suspended) and never creates one ahead of a user gesture.
+   */
+  preload(): void {
+    if (this.disposed || this.preloadStarted) {
+      return;
+    }
+    if (!this.ctx && !this.getSharedContext?.()) {
+      return;
+    }
+    const ctx = this.ensureContext();
+    if (ctx && ctx.state !== "closed") {
+      this.startPreload(ctx);
+    }
+  }
+
   unlock(): void {
     const ctx = this.ensureContext();
     if (!ctx) {
@@ -619,10 +788,11 @@ export class PrimalAudioEngine {
     isTitle = false,
     bossActive = false,
   ): void {
+    const heldCombat = this.resolveHeldCombat(active && !isTitle, inCombat);
     const unchanged =
       this.musicActive === active &&
       this.dayPhase === dayPhase &&
-      this.inCombat === inCombat &&
+      this.inCombat === heldCombat &&
       this.nearObelisk === nearObelisk &&
       this.isTitle === isTitle &&
       this.bossActive === bossActive;
@@ -631,9 +801,11 @@ export class PrimalAudioEngine {
       return;
     }
 
+    this.musicFadeOutSec =
+      this.inCombat && !heldCombat && active ? COMBAT_MUSIC_RELEASE_FADE_SEC : 1.6;
     this.musicActive = active;
     this.dayPhase = dayPhase;
-    this.inCombat = inCombat;
+    this.inCombat = heldCombat;
     this.nearObelisk = nearObelisk;
     this.isTitle = isTitle;
     this.bossActive = bossActive;
@@ -659,10 +831,31 @@ export class PrimalAudioEngine {
     this.musicStateSynced = true;
   }
 
+  /**
+   * Combat flag with a release hold, so a dinosaur hovering at the range edge keeps one continuous
+   * track instead of restarting it from the first bar every few seconds.
+   */
+  private resolveHeldCombat(playing: boolean, inCombat: boolean): boolean {
+    if (!playing || !this.ctx) {
+      this.combatHoldUntil = Number.NEGATIVE_INFINITY;
+      return inCombat;
+    }
+    const now = this.ctx.currentTime;
+    if (inCombat) {
+      this.combatHoldUntil = now + COMBAT_MUSIC_HOLD_SEC;
+      return true;
+    }
+    return now < this.combatHoldUntil;
+  }
+
   syncEnvironmentLoops(env: PrimalAudioEnvironmentState): void {
     this.lastEnvState = env;
     if (this.disposed) {
       return;
+    }
+    this.syncMusicBusGain();
+    if (!env.active) {
+      this.clearListenerState();
     }
     if (!env.active || this.muted || this.pageHidden) {
       this.stopAllEnvironmentLoops();
@@ -691,7 +884,11 @@ export class PrimalAudioEngine {
           event.type === "dino-hit")
       ) {
         hasImpactEvent = true;
-        break;
+      }
+      if (event?.type === "weapon-swing") {
+        // Recorded before the swing is skipped below, so the hit knows which tool landed.
+        this.lastSwingTool = event.tool;
+        this.lastSwingTime = this.ctx?.currentTime ?? Number.NEGATIVE_INFINITY;
       }
     }
     const isResolver = typeof resolveSpatial === "function";
@@ -722,6 +919,11 @@ export class PrimalAudioEngine {
   handleEvent(event: SimEvent, spatialPan?: number, gainScale = 1): void {
     const pan = clampPan(spatialPan);
     const scale = clampGainScale(gainScale);
+    // The loss of a tamed companion keeps its unpositioned stinger at any distance.
+    const alwaysAudible = event.type === "dino-died" && event.tamed;
+    if (scale < MIN_AUDIBLE_GAIN_SCALE && !alwaysAudible) {
+      return;
+    }
     switch (event.type) {
       case "harvest-hit":
         this.playHarvestHit(event.kind, event.depleted, pan, scale);
@@ -759,6 +961,21 @@ export class PrimalAudioEngine {
         break;
       case "dino-roar":
         this.playDinoVocal(event.species, event.intense, pan, false, scale);
+        break;
+      case "dino-vocal":
+        this.playDinoVocalCue(event.species, event.cue, pan, scale);
+        break;
+      case "dino-footstep":
+        this.playDinoFootstep(event.weight, pan, scale);
+        break;
+      case "mount-attack":
+        this.playMountAttack(event.species, event.hit);
+        break;
+      case "structure-demolish":
+        this.playStructureDemolish();
+        break;
+      case "player-land":
+        this.playPlayerLand(event.hard);
         break;
       case "dino-mount":
         this.playDinoMount(event.mounted, event.species, pan, scale);
@@ -881,6 +1098,10 @@ export class PrimalAudioEngine {
       }
 
       const stompClipId = mountWeight === "light" ? "dino-stomp-light" : "dino-stomp-heavy";
+      // The bank cooldown is per clip: a wild footfall that just used it must not mute the mount.
+      const stompCooldownSec =
+        this.lastWildFootstepTime > this.lastMountedStompTime ? 0 : MOUNTED_STOMP_COOLDOWN_SEC;
+      this.lastMountedStompTime = ctx.currentTime;
 
       if (surface === "water") {
         const playedSplash = this.tryBankGroup("step-water", {
@@ -894,7 +1115,7 @@ export class PrimalAudioEngine {
           gain: 0.38 * scale,
           rate: mountWeight === "heavy" ? 0.94 : 1.0,
           rateJitter: 0.04,
-          cooldownSec: 0.14,
+          cooldownSec: stompCooldownSec,
           sendToReverb: 0,
         });
         if (playedSplash || playedThud) {
@@ -926,7 +1147,7 @@ export class PrimalAudioEngine {
           gain: stompGain,
           rate: gait === "sprint" ? 1.06 : 1.0,
           rateJitter: 0.04,
-          cooldownSec: 0.14,
+          cooldownSec: stompCooldownSec,
           sendToReverb: 0,
         })
       ) {
@@ -1029,6 +1250,67 @@ export class PrimalAudioEngine {
     });
   }
 
+  /** Footfall of a dinosaur the player is not riding: positional, quiet and globally thinned. */
+  private playDinoFootstep(weight: MountFootstepWeight, pan?: number, gainScale = 1): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    if (now - this.lastWildFootstepTime < WILD_FOOTSTEP_GAP_SEC) {
+      return;
+    }
+    this.lastWildFootstepTime = now;
+    const heavy = weight === "heavy";
+    const gain = (heavy ? 0.6 : 0.34) * clampGainScale(gainScale);
+    if (
+      this.tryBankClip(heavy ? "dino-stomp-heavy" : "dino-stomp-light", {
+        ...(pan !== undefined ? { pan } : {}),
+        gain,
+        rate: heavy ? 0.92 : 1.08,
+        rateJitter: 0.06,
+        maxConcurrent: WILD_FOOTSTEP_MAX_CONCURRENT,
+        sendToReverb: 0,
+      })
+    ) {
+      return;
+    }
+    this.scheduleTone(ctx, heavy ? 88 : 124, heavy ? 40 : 60, 0.12, 0.14 * gain, "triangle", 0);
+  }
+
+  private playStructureDemolish(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    if (
+      this.tryBankClip("structure-demolish", { rateJitter: 0.05, sendToReverb: 0 }) ||
+      this.tryBankClip("build-snap", { rate: 0.7, gain: 0.95, sendToReverb: 0 })
+    ) {
+      return;
+    }
+    this.scheduleTone(ctx, 150, 54, 0.26, 0.17, "sawtooth", 0);
+  }
+
+  private playPlayerLand(hard: boolean): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    if (
+      this.tryBankClip("player-land", {
+        gain: hard ? 1 : 0.6,
+        rate: hard ? 0.92 : 1.05,
+        rateJitter: 0.05,
+        cooldownSec: 0.15,
+        sendToReverb: 0,
+      }) ||
+      this.tryBankClip("dino-stomp-light", {
+        gain: hard ? 0.6 : 0.32,
+        rate: 1.12,
+        cooldownSec: 0.15,
+        sendToReverb: 0,
+      })
+    ) {
+      return;
+    }
+    this.scheduleTone(ctx, 130, 58, 0.1, hard ? 0.15 : 0.08, "triangle", 0);
+  }
+
   playDinoUnclaimed(): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
@@ -1100,12 +1382,7 @@ export class PrimalAudioEngine {
   playFieldJournal(): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
-    if (
-      this.tryBankClip("stinger-field-journal", {
-        duckMusic: 0.35,
-        sendToReverb: 0,
-      })
-    ) {
+    if (this.tryStinger("stinger-field-journal", 0.35, { sendToReverb: 0 })) {
       return;
     }
     this.scheduleTone(ctx, 587.33, 880.0, 0.14, 0.12, "sine", 0);
@@ -1239,12 +1516,7 @@ export class PrimalAudioEngine {
   playTameComplete(): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
-    if (
-      this.tryBankClip("stinger-tame-complete", {
-        duckMusic: 0.4,
-        sendToReverb: 0,
-      })
-    ) {
+    if (this.tryStinger("stinger-tame-complete", 0.4, { sendToReverb: 0 })) {
       return;
     }
     this.scheduleTone(ctx, 293.66, 293.66, 0.14, 0.16, "sawtooth", 0);
@@ -1451,6 +1723,8 @@ export class PrimalAudioEngine {
     if (
       this.tryBankClip("sfx-thunder-roll", {
         ...(pan !== undefined ? { pan } : {}),
+        // Weather, not an event: it rolls over the rain without topping the action sounds.
+        gain: 0.55,
         rateJitter: 0.08,
         sendToReverb: 0.2,
       })
@@ -1474,13 +1748,7 @@ export class PrimalAudioEngine {
     const ctx = this.getRunningContext();
     if (!ctx) return;
     const clipId = phase === "dawn" ? "stinger-dawn" : "stinger-dusk";
-    if (
-      this.tryBankClip(clipId, {
-        duckMusic: 0.25,
-        sendToReverb: 0,
-        cooldownSec: 2.0,
-      })
-    ) {
+    if (this.tryStinger(clipId, 0.25, { sendToReverb: 0, cooldownSec: 2.0 })) {
       return;
     }
     if (phase === "dawn") {
@@ -1656,13 +1924,19 @@ export class PrimalAudioEngine {
     const ctx = this.getRunningContext();
     if (!ctx) return;
     const scale = clampGainScale(gainScale);
-    const clipId = torporHit ? "club-bonk" : "hit-flesh";
+    // Only a club or a fist knocks: torpor arrows and slingshot stones land as sharp body hits.
+    const blunt =
+      torporHit &&
+      (this.lastSwingTool === "wooden-club" || this.lastSwingTool === "fists") &&
+      ctx.currentTime - this.lastSwingTime <= BLUNT_SWING_WINDOW_SEC;
+    const clipId = blunt ? "club-bonk" : "hit-flesh";
     const heavy = isHeavyDino(species);
+    const projectileRate = torporHit && !blunt ? 1.18 : 1;
     if (
       this.tryBankClip(clipId, {
         ...(pan !== undefined ? { pan } : {}),
-        gain: scale,
-        rate: heavy ? 0.9 : 1.0,
+        gain: (projectileRate > 1 ? 0.88 : 1) * scale,
+        rate: (heavy ? 0.9 : 1.0) * projectileRate,
         rateJitter: 0.06,
         cooldownSec: 0.06,
         sendToReverb: 0,
@@ -1671,7 +1945,7 @@ export class PrimalAudioEngine {
       return;
     }
     this.scheduleTone(ctx, 180, 95, 0.1, 0.16 * scale, "triangle", 0);
-    if (torporHit) {
+    if (blunt) {
       this.scheduleTone(ctx, 540, 390, 0.14, 0.13 * scale, "sine", 0.02);
       this.scheduleTone(ctx, 810, 620, 0.11, 0.09 * scale, "triangle", 0.04);
     } else if (heavy) {
@@ -1734,61 +2008,132 @@ export class PrimalAudioEngine {
 
     const now = ctx.currentTime;
     if (!intense && !bypassAmbientThrottle) {
-      if (now - this.lastAmbientDinoVocalGlobal < AMBIENT_DINO_VOCAL_GLOBAL_COOLDOWN_SEC) {
+      if (!this.claimDinoVocalSlot(species, "idle", now)) {
         return;
       }
-      const lastSpeciesTime = this.lastAmbientDinoVocalBySpecies.get(species);
-      if (
-        lastSpeciesTime !== undefined &&
-        now - lastSpeciesTime < AMBIENT_DINO_VOCAL_SPECIES_COOLDOWN_SEC
-      ) {
-        return;
-      }
-      this.lastAmbientDinoVocalGlobal = now;
-      this.lastAmbientDinoVocalBySpecies.set(species, now);
+    } else if (intense) {
+      // A roar already announces the attack: hold back the matching aggro call.
+      this.lastDinoVocalByCue.aggro = now;
+      this.lastDinoVocalBySpecies.aggro.set(species, now);
+      this.lastDinoVocalAnyCue = now;
     }
 
-    if (species === "megalodon") {
-      const playedSurge = this.tryBankClip("water-submerge", {
+    const duckMusic = species === "trex" && intense ? 0.35 * scale : undefined;
+    this.playDinoVocalClip(
+      ctx,
+      species,
+      intense,
+      (intense ? 0.98 : 0.76) * scale,
+      intense ? 1.03 : 0.97,
+      pan,
+      scale,
+      duckMusic,
+    );
+  }
+
+  private claimDinoVocalSlot(species: DinoSpeciesId, cue: DinoVocalCue, now: number): boolean {
+    const mix = DINO_VOCAL_CUE_MIX[cue];
+    const bySpecies = this.lastDinoVocalBySpecies[cue];
+    if (
+      now - this.lastDinoVocalAnyCue < DINO_VOCAL_ANY_CUE_GAP_SEC ||
+      now - this.lastDinoVocalByCue[cue] < mix.globalSec ||
+      now - (bySpecies.get(species) ?? Number.NEGATIVE_INFINITY) < mix.speciesSec
+    ) {
+      return false;
+    }
+    this.lastDinoVocalAnyCue = now;
+    this.lastDinoVocalByCue[cue] = now;
+    bySpecies.set(species, now);
+    return true;
+  }
+
+  private playDinoVocalCue(
+    species: DinoSpeciesId,
+    cue: DinoVocalCue,
+    pan?: number,
+    gainScale = 1,
+  ): void {
+    const ctx = this.getRunningContext();
+    if (!ctx || !this.claimDinoVocalSlot(species, cue, ctx.currentTime)) return;
+    const scale = clampGainScale(gainScale);
+    const mix = DINO_VOCAL_CUE_MIX[cue];
+    this.playDinoVocalClip(ctx, species, cue === "aggro", mix.gain * scale, mix.rate, pan, scale);
+  }
+
+  /** The player's own mount: centred, immediate, with an air whoosh when nothing was hit. */
+  private playMountAttack(species: DinoSpeciesId, hit: boolean): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    if (!hit) {
+      this.tryBankClip("melee-swing", {
+        rate: isHeavyDino(species) ? 0.7 : 0.86,
+        gain: 0.8,
+        cooldownSec: 0.06,
+        sendToReverb: 0,
+      });
+    }
+    const now = ctx.currentTime;
+    if (now - this.lastMountAttackVocalTime < MOUNT_ATTACK_VOCAL_GAP_SEC) {
+      return;
+    }
+    this.lastMountAttackVocalTime = now;
+    this.lastDinoVocalAnyCue = now;
+    this.playDinoVocalClip(ctx, species, false, 0.9, 1.08, undefined, 1);
+  }
+
+  private playDinoVocalClip(
+    ctx: AudioContext,
+    species: DinoSpeciesId,
+    intense: boolean,
+    gain: number,
+    rate: number,
+    pan: number | undefined,
+    scale: number,
+    duckMusic?: number,
+  ): void {
+    const now = ctx.currentTime;
+    const clipId = DINO_VOCAL_CLIP_BY_SPECIES[species];
+    if (
+      this.tryBankClip(clipId, {
         ...(pan !== undefined ? { pan } : {}),
-        rate: intense ? 0.76 : 0.68,
-        gain: (intense ? 0.9 : 0.65) * scale,
+        ...(duckMusic !== undefined ? { duckMusic } : {}),
+        rate,
+        gain,
         rateJitter: 0.05,
         sendToReverb: 0.2,
         cooldownSec: 0.2,
-        maxConcurrent: 2,
-      });
-      if (intense) {
-        this.tryBankClip("hit-flesh", {
-          ...(pan !== undefined ? { pan } : {}),
-          rate: 0.66,
-          gain: 0.5 * scale,
-          sendToReverb: 0,
-          cooldownSec: 0.2,
-          maxConcurrent: 2,
-        });
-      }
-      if (playedSurge) {
-        return;
-      }
-    } else {
-      const clipId = DINO_VOCAL_CLIP_BY_SPECIES[species];
-      const duckMusic = species === "trex" && intense ? 0.35 * scale : undefined;
-      const baseRate = species === "anky" ? (intense ? 0.94 : 0.86) : intense ? 1.03 : 0.97;
-      if (
-        this.tryBankClip(clipId, {
-          ...(pan !== undefined ? { pan } : {}),
-          ...(duckMusic !== undefined ? { duckMusic } : {}),
-          rate: baseRate,
-          gain: (intense ? 0.98 : 0.76) * scale,
-          rateJitter: 0.05,
-          sendToReverb: 0.2,
-          cooldownSec: 0.2,
-          maxConcurrent: 2,
-        })
-      ) {
-        return;
-      }
+        maxConcurrent: DINO_VOCAL_MAX_CONCURRENT,
+      })
+    ) {
+      return;
+    }
+    if (
+      species === "megalodon" &&
+      this.tryBankClip("water-submerge", {
+        ...(pan !== undefined ? { pan } : {}),
+        rate: 0.72 * rate,
+        gain,
+        rateJitter: 0.05,
+        sendToReverb: 0.2,
+        cooldownSec: 0.2,
+        maxConcurrent: DINO_VOCAL_MAX_CONCURRENT,
+      })
+    ) {
+      return;
+    }
+    if (
+      species === "anky" &&
+      this.tryBankClip("dino-stego", {
+        ...(pan !== undefined ? { pan } : {}),
+        rate: 0.9 * rate,
+        gain,
+        rateJitter: 0.05,
+        sendToReverb: 0.2,
+        cooldownSec: 0.2,
+        maxConcurrent: DINO_VOCAL_MAX_CONCURRENT,
+      })
+    ) {
+      return;
     }
     switch (species) {
       case "dodo":
@@ -1918,9 +2263,8 @@ export class PrimalAudioEngine {
       sendToReverb: 0,
     });
     if (tamed) {
-      const playedStinger = this.tryBankClip("stinger-death", {
+      const playedStinger = this.tryStinger("stinger-death", 0.35, {
         gain: 0.72,
-        duckMusic: 0.35,
         sendToReverb: 0,
       });
       if (!playedStinger) {
@@ -1976,10 +2320,9 @@ export class PrimalAudioEngine {
   private playBossDefeated(): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
-    const playedFanfare = this.tryBankClip("stinger-level-up", {
+    const playedFanfare = this.tryStinger("stinger-level-up", 0.45, {
       rate: 0.9,
       gain: 1.0,
-      duckMusic: 0.45,
       sendToReverb: 0,
     });
     const playedShimmer = this.tryBankClip("stinger-field-journal", {
@@ -2029,12 +2372,7 @@ export class PrimalAudioEngine {
   private playPlayerDeath(): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
-    if (
-      this.tryBankClip("stinger-death", {
-        duckMusic: 0.45,
-        sendToReverb: 0,
-      })
-    ) {
+    if (this.tryStinger("stinger-death", 0.45, { sendToReverb: 0 })) {
       return;
     }
     this.scheduleTone(ctx, 320, 140, 0.35, 0.18, "sawtooth", 0);
@@ -2115,12 +2453,7 @@ export class PrimalAudioEngine {
   private playLevelUp(): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
-    if (
-      this.tryBankClip("stinger-level-up", {
-        duckMusic: 0.4,
-        sendToReverb: 0,
-      })
-    ) {
+    if (this.tryStinger("stinger-level-up", 0.4, { sendToReverb: 0 })) {
       return;
     }
     this.scheduleTone(ctx, 440, 440, 0.11, 0.14, "triangle", 0);
@@ -2168,12 +2501,7 @@ export class PrimalAudioEngine {
   private playAscension(): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
-    if (
-      this.tryBankClip("stinger-ascension", {
-        duckMusic: 0.5,
-        sendToReverb: 0,
-      })
-    ) {
+    if (this.tryStinger("stinger-ascension", 0.5, { sendToReverb: 0 })) {
       return;
     }
     const notes = [293.66, 440.0, 587.33, 739.99, 880.0, 1174.66];
@@ -2191,6 +2519,56 @@ export class PrimalAudioEngine {
     }
     this.soundBank.playClip(clipId, options);
     return true;
+  }
+
+  /**
+   * Plays a stinger and holds the music bus down for its whole length. The bank's own `duckMusic`
+   * lets go after 0.65 s at most, which leaves the music fighting the rest of a 2-5 s stinger.
+   */
+  private tryStinger(
+    clipId: string,
+    duckDepth: number,
+    options: Parameters<SoundBank["playClip"]>[1] = {},
+  ): boolean {
+    if (!this.bankAttached || !this.soundBank.hasBuffer(clipId)) {
+      return false;
+    }
+    if (this.soundBank.playClip(clipId, options) && this.ctx) {
+      const now = this.ctx.currentTime;
+      const clipSec =
+        (AUDIO_ASSET_LIST.find((asset) => asset.id === clipId)?.durationSec ?? 1) /
+        (options.rate ?? 1);
+      // Release into the stinger's own tail rather than after it.
+      const holdUntil = now + Math.max(0, clipSec - STINGER_DUCK_RELEASE_SEC);
+      this.stingerDuckDepth =
+        now < this.stingerDuckUntil ? Math.max(this.stingerDuckDepth, duckDepth) : duckDepth;
+      this.stingerDuckUntil = Math.max(holdUntil, this.stingerDuckUntil);
+      this.syncMusicBusGain();
+    }
+    return true;
+  }
+
+  /** Merges the underwater music level with the stinger duck; only writes when the level moves. */
+  private syncMusicBusGain(): void {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== "running" || !this.bankAttached) {
+      return;
+    }
+    const base = this.lastUnderwater ? BANK_MUSIC_UNDERWATER_GAIN : BANK_MUSIC_GAIN;
+    const released = clamp(
+      (ctx.currentTime - this.stingerDuckUntil) / STINGER_DUCK_RELEASE_SEC,
+      0,
+      1,
+    );
+    if (released >= 1) {
+      this.stingerDuckDepth = 0;
+    }
+    const target = base * (1 - this.stingerDuckDepth * (1 - released));
+    if (Math.abs(target - this.syncedMusicBusGain) < 0.002) {
+      return;
+    }
+    this.syncedMusicBusGain = target;
+    this.soundBank.setBusVolumes({ music: target });
   }
 
   private tryBankGroup(
@@ -2227,7 +2605,6 @@ export class PrimalAudioEngine {
       this.soundBank.setBusVolumes({
         master: this.muted ? 0 : BANK_MASTER_GAIN,
         ambience: BANK_AMBIENCE_GAIN,
-        music: this.lastUnderwater ? BANK_MUSIC_UNDERWATER_GAIN : BANK_MUSIC_GAIN,
       });
       this.soundBank.setMasterLowpassHz(
         this.lastUnderwater ? UNDERWATER_LOWPASS_HZ : MASTER_SURFACE_LOWPASS_HZ,
@@ -2235,8 +2612,14 @@ export class PrimalAudioEngine {
       );
       this.soundBank.setSuspended(this.muted || this.pageHidden);
       this.bankAttached = true;
+      this.syncedMusicBusGain = Number.NaN;
+      this.syncMusicBusGain();
       this.resetEnvLoopCache();
     }
+    this.startPreload(ctx);
+  }
+
+  private startPreload(ctx: AudioContext): void {
     if (!this.preloadStarted) {
       this.preloadStarted = true;
       this.preloadInFlight = true;
@@ -2273,7 +2656,8 @@ export class PrimalAudioEngine {
     if (mode === "off" || this.muted || this.pageHidden || this.disposed) {
       this.scheduler.stop();
       if (this.bankAttached) {
-        const fadeSec = this.musicActive && !this.muted && !this.pageHidden ? 1.6 : 0.35;
+        const fadeSec =
+          this.musicActive && !this.muted && !this.pageHidden ? this.musicFadeOutSec : 0.35;
         this.soundBank.setMusicTrack(null, fadeSec);
       }
       return;
@@ -2378,11 +2762,53 @@ export class PrimalAudioEngine {
           underwater ? UNDERWATER_LOWPASS_HZ : MASTER_SURFACE_LOWPASS_HZ,
           UNDERWATER_MUFFLE_RAMP_SEC,
         );
-        this.soundBank.setBusVolumes({
-          music: underwater ? BANK_MUSIC_UNDERWATER_GAIN : BANK_MUSIC_GAIN,
-        });
+        this.syncMusicBusGain();
       }
     }
+  }
+
+  /**
+   * Pause, death and title screens are heard above water, and coming back must not replay a dive
+   * splash or a torch ignite for a state that never changed.
+   */
+  private clearListenerState(): void {
+    this.hasUnderwaterState = false;
+    this.lastUnderwater = false;
+    this.hasTorchState = false;
+    this.lastTorchHeld = false;
+    this.syncUnderwaterMuffle(false);
+  }
+
+  /** Scales every loop so the sum of all active loops stays inside the planned ceiling. */
+  private computeAmbienceCeilingScale(): number {
+    const weights = this.envLoopWeights;
+    let bedPower = 0;
+    for (const loopId of ENV_LOOP_IDS) {
+      if (loopId !== "loop-heartbeat") {
+        bedPower += ENV_LOOP_FULL_POWER[loopId] * weights[loopId] * weights[loopId];
+      }
+    }
+    // The heartbeat is a survival cue: the bed makes room for it, not the other way round.
+    const heartbeat = weights["loop-heartbeat"];
+    const heartbeatPower = ENV_LOOP_FULL_POWER["loop-heartbeat"] * heartbeat * heartbeat;
+    const available = Math.max(
+      AMBIENCE_SUM_CEILING_POWER * 0.25,
+      AMBIENCE_SUM_CEILING_POWER - heartbeatPower,
+    );
+    return bedPower > available ? Math.sqrt(available / bedPower) : 1;
+  }
+
+  private syncWeightedLoop(
+    loopId: EnvLoopId,
+    ceilingScale: number,
+    fadeSec: number,
+    lowpassHz: number,
+    playbackRate?: number,
+  ): void {
+    const weight = this.envLoopWeights[loopId];
+    const gain = weight * ENV_LOOP_FULL_GAIN[loopId] * ceilingScale;
+    const active = weight > MIN_LOOP_WEIGHT;
+    this.syncEnvLoop(loopId, active, active ? gain : 0, fadeSec, lowpassHz, playbackRate);
   }
 
   private applyEnvironmentLoops(env: PrimalAudioEnvironmentState): void {
@@ -2393,10 +2819,12 @@ export class PrimalAudioEngine {
 
     const rawBeach = clamp(env.beachWeight, 0, 1);
     const rawJungle = clamp(env.jungleWeight, 0, 1);
-    const biomeSum = rawBeach + rawJungle;
-    const biomeNorm = biomeSum > 1 ? 1 / biomeSum : 1;
-    const beachWeight = rawBeach * biomeNorm;
-    const jungleWeight = rawJungle * biomeNorm;
+    const rawHighland = clamp(env.highlandWeight ?? 0, 0, 1);
+    const biomeNorm = 1 / Math.max(1, rawBeach + rawJungle + rawHighland);
+    // Equal-power weights: the overall bed keeps its level halfway between two biomes.
+    const beachWeight = Math.sqrt(rawBeach * biomeNorm);
+    const jungleWeight = Math.sqrt(rawJungle * biomeNorm);
+    const highlandWeight = Math.sqrt(rawHighland * biomeNorm);
 
     const weather: WeatherKind = env.weather ?? "clear";
     const underwater = env.underwater === true;
@@ -2422,30 +2850,41 @@ export class PrimalAudioEngine {
     const rainActive = weather === "rain";
     const rainDryDuck = rainActive ? RAIN_DRY_JUNGLE_DUCK : 1;
 
-    const beachGain = beachWeight * 0.62 * surfaceScale;
-    this.syncEnvLoop("amb-beach-waves", beachGain > 0.02, beachGain, 0.35, surfaceLowpass);
+    const campfireProx = Number.isFinite(env.campfireDistance)
+      ? clamp(1 - env.campfireDistance / CAMPFIRE_MAX_DIST_M, 0, 1)
+      : 0;
+    const obeliskProx = Number.isFinite(env.obeliskDistance)
+      ? clamp(1 - env.obeliskDistance / OBELISK_MAX_DIST_M, 0, 1)
+      : 0;
+    const lowHpActive =
+      hpRatio !== undefined &&
+      Number.isFinite(hpRatio) &&
+      hpRatio > 0 &&
+      hpRatio < CRITICAL_HP_RATIO;
+    const severity = lowHpActive
+      ? clamp((CRITICAL_HP_RATIO - hpRatio) / CRITICAL_HP_RATIO, 0, 1)
+      : 0;
 
-    // Zero beach cicada/jungle floor: South Beach (jungleWeight === 0) plays ONLY warm ocean waves!
-    const jungleDayGain = env.isNight ? 0 : jungleWeight * 0.46 * rainDryDuck * surfaceScale;
-    this.syncEnvLoop(
-      "amb-jungle-day",
-      !env.isNight && jungleDayGain > 0.02,
-      jungleDayGain,
-      0.45,
-      surfaceLowpass,
-    );
+    // South Beach (jungleWeight === 0) plays ONLY warm ocean waves: no cicada floor.
+    const weights = this.envLoopWeights;
+    const jungleBed = jungleWeight * rainDryDuck * surfaceScale;
+    weights["amb-beach-waves"] = beachWeight * surfaceScale;
+    weights["amb-jungle-day"] = env.isNight ? 0 : jungleBed;
+    weights["amb-jungle-night"] = env.isNight ? jungleBed : 0;
+    weights["amb-highland-wind"] = highlandWeight * surfaceScale;
+    weights["amb-rain-storm"] = rainActive ? surfaceScale : 0;
+    weights["amb-underwater"] = underwater ? 1 : 0;
+    weights["loop-campfire"] = campfireProx * campfireProx * surfaceScale;
+    weights["loop-obelisk-hum"] = obeliskProx * obeliskProx * surfaceScale;
+    weights["loop-torch-flame"] = torchHeld && !underwater ? 1 : 0;
+    weights["loop-heartbeat"] = lowHpActive ? 0.5 + severity * 0.5 : 0;
+    const ceilingScale = this.computeAmbienceCeilingScale();
 
-    const jungleNightGain = env.isNight ? jungleWeight * 0.44 * rainDryDuck * surfaceScale : 0;
-    this.syncEnvLoop(
-      "amb-jungle-night",
-      env.isNight && jungleNightGain > 0.02,
-      jungleNightGain,
-      0.45,
-      surfaceLowpass,
-    );
-
-    const rainGain = rainActive ? 0.52 * surfaceScale : 0;
-    this.syncEnvLoop("amb-rain-storm", rainActive, rainGain, 0.5, surfaceLowpass);
+    this.syncWeightedLoop("amb-beach-waves", ceilingScale, 0.35, surfaceLowpass);
+    this.syncWeightedLoop("amb-jungle-day", ceilingScale, 0.45, surfaceLowpass);
+    this.syncWeightedLoop("amb-jungle-night", ceilingScale, 0.45, surfaceLowpass);
+    this.syncWeightedLoop("amb-highland-wind", ceilingScale, 0.6, surfaceLowpass);
+    this.syncWeightedLoop("amb-rain-storm", ceilingScale, 0.5, surfaceLowpass);
 
     if (rainActive && !underwater) {
       if (dt > 0) {
@@ -2461,54 +2900,24 @@ export class PrimalAudioEngine {
       this.thunderTimerSec = THUNDER_INITIAL_DELAY_SEC;
     }
 
-    this.syncEnvLoop("amb-underwater", underwater, underwater ? 0.68 : 0, 0.3, 800);
+    this.syncWeightedLoop("amb-underwater", ceilingScale, 0.3, 800);
 
-    const campfireProx = Number.isFinite(env.campfireDistance)
-      ? clamp(1 - env.campfireDistance / CAMPFIRE_MAX_DIST_M, 0, 1)
-      : 0;
-    const campfireActive = campfireProx > 0.01;
-    const campfireLowpass = underwater
-      ? Math.min(UNDERWATER_LOWPASS_HZ, 1200 + campfireProx * 3600)
-      : 1200 + campfireProx * 3600;
-    this.syncEnvLoop(
+    const campfireLowpass = 1200 + campfireProx * 3600;
+    this.syncWeightedLoop(
       "loop-campfire",
-      campfireActive,
-      campfireActive ? campfireProx * campfireProx * 0.42 * surfaceScale : 0,
+      ceilingScale,
       0.2,
-      campfireLowpass,
+      underwater ? Math.min(UNDERWATER_LOWPASS_HZ, campfireLowpass) : campfireLowpass,
     );
-
-    const obeliskProx = Number.isFinite(env.obeliskDistance)
-      ? clamp(1 - env.obeliskDistance / OBELISK_MAX_DIST_M, 0, 1)
-      : 0;
-    const obeliskActive = obeliskProx > 0.01;
-    const obeliskLowpass = underwater
-      ? Math.min(UNDERWATER_LOWPASS_HZ, 1000 + obeliskProx * 3200)
-      : 1000 + obeliskProx * 3200;
-    this.syncEnvLoop(
+    const obeliskLowpass = 1000 + obeliskProx * 3200;
+    this.syncWeightedLoop(
       "loop-obelisk-hum",
-      obeliskActive,
-      obeliskActive ? obeliskProx * obeliskProx * 0.38 * surfaceScale : 0,
+      ceilingScale,
       0.25,
-      obeliskLowpass,
+      underwater ? Math.min(UNDERWATER_LOWPASS_HZ, obeliskLowpass) : obeliskLowpass,
     );
-
-    const torchLoopActive = torchHeld && !underwater;
-    this.syncEnvLoop("loop-torch-flame", torchLoopActive, torchLoopActive ? 0.24 : 0, 0.2, 4200);
-
-    const lowHpActive =
-      hpRatio !== undefined &&
-      Number.isFinite(hpRatio) &&
-      hpRatio > 0 &&
-      hpRatio < CRITICAL_HP_RATIO;
-    if (lowHpActive) {
-      const severity = clamp((CRITICAL_HP_RATIO - hpRatio) / CRITICAL_HP_RATIO, 0, 1);
-      const heartbeatGain = 0.24 + severity * 0.36;
-      const heartbeatRate = 0.95 + severity * 0.33;
-      this.syncEnvLoop("loop-heartbeat", true, heartbeatGain, 0.25, 450, heartbeatRate);
-    } else {
-      this.syncEnvLoop("loop-heartbeat", false, 0, 0.35, 450, 1);
-    }
+    this.syncWeightedLoop("loop-torch-flame", ceilingScale, 0.2, 4200);
+    this.syncWeightedLoop("loop-heartbeat", 1, 0.3, 450, 0.95 + severity * 0.33);
   }
 
   private stopAllEnvironmentLoops(): void {
@@ -2582,11 +2991,11 @@ export class PrimalAudioEngine {
     }
 
     // Title fallback: sweeping pentatonic horn + tropical marimba pulse
-    const horn = EXPLORE_HORN[stepIndex % EXPLORE_HORN.length];
+    const horn = TITLE_HORN[stepIndex % TITLE_HORN.length];
     if (horn) {
       this.scheduleMusicNote(ctx, horn, stepTime, 0.58, 0.095, "triangle");
     }
-    const marimba = EXPLORE_MARIMBA[stepIndex % EXPLORE_MARIMBA.length];
+    const marimba = TITLE_MARIMBA[stepIndex % TITLE_MARIMBA.length];
     if (marimba) {
       this.scheduleMusicNote(ctx, marimba, stepTime, 0.17, 0.045, "sine");
     }
@@ -2841,8 +3250,12 @@ export class PrimalAudioEngine {
     this.syncedUnderwaterMuffle = null;
     this.hasTorchState = false;
     this.lastTorchHeld = false;
-    this.lastAmbientDinoVocalGlobal = Number.NEGATIVE_INFINITY;
-    this.lastAmbientDinoVocalBySpecies.clear();
+    this.lastDinoVocalBySpecies.idle.clear();
+    this.lastDinoVocalBySpecies.aggro.clear();
+    this.lastDinoVocalBySpecies.attack.clear();
+    this.lastDinoVocalBySpecies.hurt.clear();
+    this.lastSwingTool = null;
+    this.combatHoldUntil = Number.NEGATIVE_INFINITY;
     this.thunderTimerSec = THUNDER_INITIAL_DELAY_SEC;
     this.thunderRollCount = 0;
 
