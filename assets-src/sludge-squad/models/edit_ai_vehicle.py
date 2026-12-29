@@ -593,6 +593,50 @@ def _carve_wheel_wells(chassis_obj: Any, wheels: list[dict[str, Any]]) -> int:
     return deleted_count
 
 
+def _carve_maverick_static_turret(chassis_obj: Any) -> int:
+    """Surgically remove Hunyuan3D's baked static roof turret & seat so maverick-hmg-turret.glb rotates cleanly."""
+    mesh = chassis_obj.data
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    bm.verts.ensure_lookup_table()
+    bm.faces.ensure_lookup_table()
+
+    # In Blender Z-up (-Y front, +Y rear):
+    # - Cab roof sits at Z ≈ 2.08-2.13m across Y ∈ [-0.95, +1.05]
+    # - Rear cargo pack sits at Y ∈ [+1.15, +2.40], Z <= 2.25m (keep intact!)
+    # - Baked static roof turret + gunner seat + forward barrel occupy Z > 2.13m for Y < +1.10m
+    turret_faces = [
+        f
+        for f in bm.faces
+        if (
+            max(v.co.z for v in f.verts) > 2.15
+            and min(v.co.y for v in f.verts) < 1.09
+        )
+        or (
+            f.calc_center_median().z > 2.13
+            and f.calc_center_median().y < 1.09
+        )
+    ]
+    deleted = len(turret_faces)
+    if turret_faces:
+        bmesh.ops.delete(bm, geom=turret_faces, context="FACES")
+        loose_verts = [v for v in bm.verts if len(v.link_faces) == 0]
+        if loose_verts:
+            bmesh.ops.delete(bm, geom=loose_verts, context="VERTS")
+        _strip_small_components(bm, min_face_fraction=0.004)
+
+    # Clamp any leftover roof-hatch rim vertices above 2.13m forward of the rear cargo pack
+    for v in bm.verts:
+        if v.co.y < 1.08 and v.co.z > 2.13:
+            v.co.z = 2.125
+
+    bm.normal_update()
+    bm.to_mesh(mesh)
+    mesh.update()
+    bm.free()
+    return deleted
+
+
 def _apply_body_decimation(bpy: Any, chassis_obj: Any, target_triangles: int) -> int:
     """Apply Collapse Decimate directly onto chassis_obj while preserving UVs and smooth shading."""
     mesh = chassis_obj.data
@@ -1087,6 +1131,11 @@ def edit_model(bpy: Any, params: dict[str, Any]) -> None:
     # 2. Surgically carve static baked tires out of the high-res chassis mesh
     _carve_wheel_wells(chassis_obj, wheels)
 
+    # 2b. For Maverick Humvee, also carve off the baked static roof turret & seat so
+    # the articulated maverick-hmg-turret.glb rotates freely 360° with zero static ghost mesh!
+    if preset_key == "maverick":
+        _carve_maverick_static_turret(chassis_obj)
+
     # 3. Decimate carved body cleanly to target triangle budget (preserving UVs + smooth shading)
     _apply_body_decimation(bpy, chassis_obj, target_body_tris)
 
@@ -1107,7 +1156,38 @@ def edit_model(bpy: Any, params: dict[str, Any]) -> None:
     wheel_mat = _build_wheel_atlas_material(bpy, rim_theme, seed=seed_map.get(rim_theme, 701))
 
     # 5. Add dark mud-coated inner wheel-well arch liners (parented to chassis, static)
-    _build_wheel_well_liners(bpy, chassis_obj, wheels, wheel_mat)
+    liner_obj = _build_wheel_well_liners(bpy, chassis_obj, wheels, wheel_mat)
+
+    # 5b. For Maverick, weld a sealed flat dark-gunmetal roof turret cupola collar onto the liner mesh
+    # (zero extra materials; covers the carved roof turret opening cleanly at Z = 2.02..2.135m).
+    if preset_key == "maverick" and liner_obj is not None:
+        bm_cap = bmesh.new()
+        bm_cap.from_mesh(liner_obj.data)
+        uv_cap = bm_cap.loops.layers.uv.verify()
+        # Solid armored roof deck plate + raised circular cupola swivel collar (centered at X=0, Y=0.10 -> glTF Z=-0.10)
+        plate_geom = bmesh.ops.create_cube(bm_cap, size=1.0)
+        bmesh.ops.scale(bm_cap, vec=(1.68, 1.88, 0.14), verts=plate_geom["verts"])
+        bmesh.ops.translate(bm_cap, vec=(0.0, 0.06, 2.055), verts=plate_geom["verts"])
+        ring_geom = bmesh.ops.create_cone(
+            bm_cap,
+            cap_ends=True,
+            cap_tris=False,
+            segments=24,
+            radius1=0.62,
+            radius2=0.58,
+            depth=0.11,
+        )
+        bmesh.ops.translate(bm_cap, vec=(0.0, 0.10, 2.105), verts=ring_geom["verts"])
+        for f in bm_cap.faces:
+            for loop in f.loops:
+                u, v_uv = loop[uv_cap].uv
+                if u == 0.0 and v_uv == 0.0:
+                    loop[uv_cap].uv = (0.75, 0.25)
+        bmesh.ops.recalc_face_normals(bm_cap, faces=bm_cap.faces)
+        bm_cap.normal_update()
+        bm_cap.to_mesh(liner_obj.data)
+        liner_obj.data.update()
+        bm_cap.free()
 
     # 6. Build & parent all 4 articulated wheels using the exact frozen Section 3.2 hierarchy
     for w in wheels:

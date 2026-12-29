@@ -1546,7 +1546,7 @@ export class SludgeSquadAudio {
           gain: 0.9,
           rateJitter: 0.024,
           sendToReverb: 0.06,
-          maxConcurrent: 3,
+          maxConcurrent: 6,
         }) &&
         !this.hasAnyBuffer(AR_SHOT_IDS)
       ) {
@@ -1561,7 +1561,7 @@ export class SludgeSquadAudio {
           rateJitter: 0.03,
           sendToReverb: 0.14,
           duckMusic: 0.22,
-          maxConcurrent: 2,
+          maxConcurrent: 4,
         }) &&
         !this.hasAnyBuffer(SHOTGUN_SHOT_IDS)
       ) {
@@ -1576,7 +1576,7 @@ export class SludgeSquadAudio {
           gain: 0.84,
           rateJitter: 0.025,
           sendToReverb: 0.06,
-          maxConcurrent: 4,
+          maxConcurrent: 7,
         }) &&
         !this.hasAnyBuffer(SMG_SHOT_IDS)
       ) {
@@ -1655,7 +1655,7 @@ export class SludgeSquadAudio {
         pan,
         sendToReverb: 0.06,
         cooldownSec: 0.055,
-        maxConcurrent: 4,
+        maxConcurrent: 7,
       }) &&
       !this.hasAnyBuffer(TURRET_HMG_SHOT_IDS)
     ) {

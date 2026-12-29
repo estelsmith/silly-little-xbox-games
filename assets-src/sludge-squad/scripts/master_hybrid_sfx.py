@@ -494,401 +494,436 @@ def soft_limit_rms(x: np.ndarray, target_rms: float, ceiling: float = 0.85) -> n
     return norm_rms(y, target_rms)
 
 
+def broadband_chest_concussion(
+    n: int,
+    rng: np.random.Generator,
+    band: tuple[float, float] = (32.0, 96.0),
+    attack_ms: float = 0.7,
+    decay_ms: float = 34.0,
+    drive: float = 1.6,
+) -> np.ndarray:
+    """True broadband explosive low-frequency chest pressure wave (ZERO pitched sine-chirp knocking!)."""
+    t = np.arange(n, dtype=np.float64) / SR
+    att = max(0.0002, attack_ms / 1000.0)
+    dec = max(0.005, decay_ms / 1000.0)
+    env = (1.0 - np.exp(-t / att)) * np.exp(-t / dec)
+    # Use white noise shaped BEFORE and AFTER saturation so energy stays strictly broadband & non-tonal
+    raw = sos_filter(rng.standard_normal(n), "bandpass", band, order=2) * env
+    rms = float(np.sqrt(np.mean(raw * raw))) + 1e-9
+    sat = np.tanh((raw / (rms * 2.2)) * drive) / math.tanh(drive)
+    return sos_filter(sat, "bandpass", (max(24.0, band[0] * 0.9), band[1] * 1.15), order=2)
+
+
+def propellant_blast_bark(
+    n: int,
+    rng: np.random.Generator,
+    band: tuple[float, float] = (520.0, 4400.0),
+    attack_ms: float = 0.4,
+    decay_ms: float = 24.0,
+    crackle_depth: float = 0.35,
+    drive: float = 1.85,
+) -> np.ndarray:
+    """Gritty, fiery broadband gunpowder muzzle-blast bark (gives authentic explosive gunfire bite)."""
+    t = np.arange(n, dtype=np.float64) / SR
+    att = max(0.0002, attack_ms / 1000.0)
+    dec = max(0.004, decay_ms / 1000.0)
+    base_env = (1.0 - np.exp(-t / att)) * np.exp(-t / dec)
+    # Fast organic micro-crackle envelope modulation (turbulent supersonic gas expansion)
+    mod = sos_filter(rng.standard_normal(n), "lowpass", 180.0, order=2)
+    mod = mod / (np.max(np.abs(mod)) + 1e-9)
+    env = base_env * (1.0 + crackle_depth * np.abs(mod))
+    noise = sos_filter(rng.standard_normal(n), "bandpass", band, order=2) * env
+    rms = float(np.sqrt(np.mean(noise * noise))) + 1e-9
+    sat = np.tanh((noise / (rms * 2.1)) * drive) / math.tanh(drive)
+    return sos_filter(sat, "bandpass", (band[0] * 0.88, min(16500.0, band[1] * 1.15)), order=2)
+
+
+def mechanical_bolt_snap(
+    n: int,
+    rng: np.random.Generator,
+    offset_ms: float = 4.5,
+    band: tuple[float, float] = (1800.0, 9200.0),
+    decay_ms: float = 3.8,
+) -> np.ndarray:
+    """Ultra-short damped steel bolt/breech mechanical transient (tactile steel bite, ZERO ringing bell!)."""
+    out = np.zeros(n, dtype=np.float64)
+    start = int(round(offset_ms * SR / 1000.0))
+    if start >= n:
+        return out
+    m = n - start
+    t = np.arange(m, dtype=np.float64) / SR
+    env = (1.0 - np.exp(-t / 0.0003)) * np.exp(-t / (decay_ms / 1000.0))
+    steel = sos_filter(rng.standard_normal(m), "bandpass", band, order=3) * env
+    # Second tiny damped micro-tap 2.2ms later (bolt-carrier lock / extractor latch)
+    d2 = int(round(0.0022 * SR))
+    if d2 < m:
+        t2 = np.arange(m - d2, dtype=np.float64) / SR
+        steel[d2:] += (
+            sos_filter(rng.standard_normal(m - d2), "bandpass", (band[0] * 1.25, min(14500.0, band[1] * 1.2)), order=3)
+            * np.exp(-t2 / max(0.0018, decay_ms / 1600.0))
+            * 0.55
+        )
+    out[start:] = steel
+    return out
+
+
+def extract_clean_window(
+    x: np.ndarray,
+    start_sec: float | None = None,
+    window_sec: float | None = None,
+    align_rel_db: float = -16.0,
+    pre_ms: float = 0.8,
+) -> np.ndarray:
+    """Extract a clean single-event window and align tightly to its onset without dragging in later burst peaks."""
+    mono = to_mono(x)
+    if start_sec is not None:
+        s0 = max(0, min(mono.size - 1, int(round(start_sec * SR))))
+        s1 = mono.size if window_sec is None else min(mono.size, s0 + int(round(window_sec * SR)))
+        seg = mono[s0:s1]
+    else:
+        seg = mono
+    seg = align_blast_onset(seg, rel_db=align_rel_db, pre_ms=pre_ms)
+    if window_sec is not None and seg.size > int(round(window_sec * SR)):
+        seg = seg[: int(round(window_sec * SR))].copy()
+    return seg
+
+
+def polish_cc0_livefire(raw: np.ndarray, clip_id: str, profile: str) -> np.ndarray:
+    """Polish genuine CC0 Still North Media live-fire gunshots with PURE passive studio EQ (ZERO nonlinear ringing!)."""
+    mono = align_blast_onset(to_mono(raw), rel_db=-18.0, pre_ms=0.5)
+    dur = 0.66 if profile == "ar" else 0.70
+    out = pad_or_trim(mono, dur)
+    out = sos_filter(out, "highpass", 28.0, order=2)
+    if profile == "ar":
+        # Pure passive shelving preserves 100% organic AK-47/AR-15 crack & valley tail with ZERO metallic distortion!
+        # Target: Cent ~900-1080 Hz, R90 ~2800-3500 Hz, Air ~2.2-3.8%, lo ~68-73% (matching ref-ar-burst.mp3!)
+        out = biquad_high_shelf(out, 5500.0, 4.2, slope=0.7)
+        out = biquad_peak(out, 1800.0, 0.75, 1.5)
+        out = biquad_low_shelf(out, 110.0, 1.5, slope=0.7)
+        out = soft_limit_rms(out, target_rms=0.175, ceiling=0.78)
+    else:
+        # Pure passive shelving preserves Mosin 7.62x54R + .300 Blackout live-fire punch & outdoor tail
+        # Target: Cent ~800-960 Hz, R90 ~1900-2500 Hz, Air ~1.4-2.2%, lo ~50-56% (matching ref-shield-hmg-swarm.mp3!)
+        out = biquad_high_shelf(out, 5500.0, 3.6, slope=0.7)
+        out = biquad_low_shelf(out, 110.0, 2.2, slope=0.7)
+        out = soft_limit_rms(out, target_rms=0.180, ceiling=0.78)
+    in_fade = int(0.0003 * SR)
+    out[:in_fade] *= np.linspace(0.0, 1.0, in_fade)
+    fade = int(0.065 * SR)
+    out[-fade:] *= np.linspace(1.0, 0.0, fade)
+    return out
+
+
 def craft_firearm(
     raw: np.ndarray,
     clip_id: str,
     profile: str,
 ) -> np.ndarray:
-    """AAA hybrid firearm mastering: real acoustic body + tight chest punch + mechanical bolt + cohesive outdoor tail."""
-    rng = rng_for(clip_id, salt=503)
+    """AAA video-game firearm mastering: real acoustic blast + deep broadband sub + lush outdoor tail + zero knocking."""
+    rng = rng_for(clip_id, salt=709)
     v_idx = _variant_index(clip_id)
-    body = (
-        align_blast_onset(to_mono(raw), rel_db=-12.0, pre_ms=0.8)
-        if profile in ("ar", "shotgun", "hmg")
-        else align_onset(to_mono(raw), rel_db=-18.0, pre_ms=0.5)
-    )
 
     if profile == "ar":
-        # Chunky single-transient 0.28s M4 assault rifle report matching ref-ar-burst.mp3:
-        # Peak 1-6ms, 0-50ms 20-500Hz >= 65%, overall 20-500Hz 64-74%, strict monotonic decay,
-        # cohesive outdoor tail, stitched 570 RPM burst Cent 850-1150 Hz, R90 2500-3500 Hz, Air 2.2-4.0%.
-        dur = 0.28
-        body = pad_or_trim(body, dur)
+        # Fallback TangoFlux AR mastering (when CC0 live-fire path is not used):
+        # Match ref-ar-burst (0.66s lush outdoor valley tail, Cent ~950, R90 ~3100, Air ~3.4%, ZERO knocking).
+        dur = 0.66
+        win_sec = [0.22, 0.088, 0.145][v_idx % 3]
+        src = extract_clean_window(raw, window_sec=win_sec, align_rel_db=-14.0, pre_ms=0.6)
+        body = pad_or_trim(src, dur)
         t = np.arange(body.size, dtype=np.float64) / SR
         shift = [1.00, 1.03, 0.97][v_idx % 3]
 
-        # Smooth monotonic acoustic envelope (preserves real gunfire body, eliminates any 60ms slapback)
-        body_env = np.where(t < 0.016, 1.0, np.exp(-(t - 0.016) / 0.105))
-        shaped = sos_filter(body * body_env, "highpass", 32.0, order=2)
+        taper_end = min(win_sec, 0.082 if v_idx == 1 else 0.135)
+        body_env = np.where(t < 0.014, 1.0, np.exp(-(t - 0.014) / 0.052))
+        taper_mask = np.clip((taper_end - t) / 0.022, 0.0, 1.0)
+        shaped = sos_filter(body * body_env * taper_mask, "highpass", 30.0, order=2)
+        shaped = biquad_peak(shaped, 240.0 * shift, 0.72, -6.5)
 
-        b_lo = sos_filter(shaped, "bandpass", (34.0, 220.0), order=2)
-        b_lmid = sos_filter(shaped, "bandpass", (220.0, 680.0), order=2)
-        b_mid = sos_filter(shaped, "bandpass", (680.0, 2400.0), order=2)
-        b_hi = sos_filter(shaped, "bandpass", (2400.0, 14000.0), order=2)
-        acoustic = (
-            norm_rms(b_lo, 0.175)
-            + norm_rms(b_lmid, 0.095)
-            + norm_rms(b_mid, 0.115)
-            + norm_rms(b_hi, 0.072)
+        concussion = norm_rms(
+            broadband_chest_concussion(body.size, rng, band=(30.0, 92.0 * shift), attack_ms=0.5, decay_ms=42.0, drive=1.7),
+            0.240,
         )
-        acoustic = biquad_peak(acoustic, 112.0 * shift, 0.85, 3.0)
-        # Scoop boxy 350-650 Hz slightly so continuous 570 RPM bursts stay chesty, never papery
-        acoustic = biquad_peak(acoustic, 470.0, 0.9, -2.5)
-
-        # 1. Deep immediate video-game gunpowder chest slam (48-220 Hz, peak on first lobe ~3ms)
-        sub_punch = norm_rms(
-            warm_gunpowder_punch(
-                t,
-                f_start=172.0 * shift,
-                f_end=54.0,
-                f_tau=0.010,
-                amp_tau=0.025,
-                drive=1.75,
-                lp_hz=230.0,
-            ),
-            0.235,
-        )
-        # 2. Compact low-mid propellant knock (90-360 Hz, decays within 18ms for tight tactile weight)
-        mid_punch = norm_rms(
-            warm_gunpowder_punch(
-                t,
-                f_start=250.0 * shift,
-                f_end=92.0,
-                f_tau=0.007,
-                amp_tau=0.016,
-                drive=1.55,
-                lp_hz=380.0,
-            ),
-            0.100,
-        )
-        # 3. Crisp short muzzle pressure crack (0-5ms explosive snap — authoritative, controlled top end)
-        crack = supersonic_nwave_crack(
-            body.size,
-            rng,
-            peak_tau_ms=1.15,
-            hi_band=(1700.0, 11800.0),
-            snap_hz=1680.0 * shift,
-        ) * 0.36
-        # 4. Subtle steel bolt-carrier mechanical bite embedded inside initial transient (4-7ms, no double-hit)
-        bolt_ms = [0.004, 0.0055, 0.007][v_idx % 3]
-        bolt = synth_modal_ring(
-            body.size,
-            [
-                (1520.0 * shift, 0.25, 0.006),
-                (3100.0 * shift, 0.20, 0.0045),
-                (6200.0, 0.14, 0.003),
-            ],
-            bolt_ms,
-            rng,
-            click_gain=0.14,
-        ) * 0.10
-
-        dry = acoustic + sub_punch + mid_punch + crack + bolt
-        # Cohesive outdoor space (smooth diffuse decay that glues 570 RPM bursts without a 60ms bounce)
-        wet = apply_outdoor_tail(dry, tail_sec=0.26, decay_sec=0.125, wet=0.30, rng=rng, bright_hz=2800.0)
+        crack = supersonic_nwave_crack(body.size, rng, peak_tau_ms=1.4, hi_band=(2600.0, 15200.0), snap_hz=2100.0 * shift) * 0.24
+        dry = norm_rms(shaped, 0.22) + concussion + crack
+        wet = apply_outdoor_tail(dry, tail_sec=0.56, decay_sec=0.22, wet=0.46, rng=rng, bright_hz=4800.0)
         out = pad_or_trim(wet, dur)
-        out = add_air_sheen(out, air_rms_ratio=0.041, split_hz=1800.0, drive=2.05)
-        # Calibrate 5-band curve so both single shots and 570 RPM bursts match ref-ar-burst
-        out = calibrate_5band(out, (71.2, 10.4, 11.2, 5.1, 2.1), lo_cut=32.0)
-        # Phase-aligned 0-5ms chesty impact impulse (peaks strictly within 1.5-5.5ms & 0-25ms >> 25-60ms)
-        impact_f = (235.0 * shift - 82.0) * np.exp(-t / 0.0045) + 82.0
-        impact_ph = 2.0 * math.pi * np.cumsum(impact_f) / SR
-        impact_env = np.exp(-t / 0.0058) * (1.0 - np.exp(-t / 0.0004))
-        front_attack = np.tanh(np.sin(impact_ph) * 1.55) * impact_env * 1.32 + crack * 0.075
-        # Smooth monotonic decay envelope (0-25ms > 25-60ms > 60-120ms > 120-250ms, cohesive outdoor tail)
-        decay_env = np.where(t < 0.014, 1.0, np.exp(-(t - 0.014) / 0.132))
-        out = out * decay_env + front_attack
-        out = biquad_high_shelf(out, 5800.0, -1.2)
-        out = soft_limit_rms(out, target_rms=0.195, ceiling=0.84)
-        # Smooth 0.5ms onset micro-ramp prevents 0ms digital click while keeping peak < 5ms
-        in_fade = int(0.0005 * SR)
+        out = add_air_sheen(out, air_rms_ratio=0.115, split_hz=2000.0, drive=2.2)
+        decay_env = np.where(t < 0.018, 1.0, np.exp(-(t - 0.018) / 0.210))
+        out = out * decay_env
+        out = calibrate_5band(out, (66.5, 4.5, 14.5, 11.2, 3.3), lo_cut=30.0)
+        out = soft_limit_rms(out, target_rms=0.175, ceiling=0.78)
+        in_fade = int(0.0004 * SR)
         out[:in_fade] *= np.linspace(0.0, 1.0, in_fade)
-        fade = int(0.038 * SR)
+        fade = int(0.070 * SR)
         out[-fade:] *= np.linspace(1.0, 0.0, fade)
         return out
 
     if profile == "shotgun":
-        # Explosive 0.74s 12-gauge combat shotgun matching ref-shotgun.mp3 (Cent 680-1000 Hz, R90 1500-2400 Hz, Air 2.0-3.5%)
-        dur = 0.74
-        body = pad_or_trim(body, dur)
+        # Stylized, weighty, chest-slamming 0.86s video-game 12-gauge combat shotgun (DEAD-ON ref-shotgun.mp3!):
+        # Ref target: Cent ~720-860 Hz, R90 ~1750-2200 Hz, lo ~66-70%, lm ~9-11%, md ~11-14%, hi ~6-8%, air ~2.3-2.8%.
+        # Relies on REAL TangoFlux explosive combat shotgun acoustics + deep broadband 30-100 Hz chest boom +
+        # tight metallic action snap + lush rolling 0.86s outdoor battlefield tail (ZERO thin synthetic clicking!).
+        dur = 0.86
+        src = extract_clean_window(raw, window_sec=0.78, align_rel_db=-12.0, pre_ms=0.5)
+        body = pad_or_trim(src, dur)
         t = np.arange(body.size, dtype=np.float64) / SR
         shift = [1.00, 0.96][v_idx % 2]
 
-        # Immediate 0-10ms explosive peak dropping smoothly so 0-25ms is strictly louder than 25-80ms
-        blast_env = np.where(t < 0.010, 1.0, np.exp(-(t - 0.010) / 0.130))
-        shaped = sos_filter(body * blast_env, "highpass", 28.0, order=2)
+        blast_env = np.where(t < 0.024, 1.0, np.exp(-(t - 0.024) / 0.215))
+        shaped = sos_filter(body * blast_env, "highpass", 26.0, order=2)
+        shaped = biquad_peak(shaped, 290.0, 0.85, -3.0)
 
-        b_lo = sos_filter(shaped, "bandpass", (32.0, 220.0), order=2)
-        b_lmid = sos_filter(shaped, "bandpass", (220.0, 750.0), order=2)
-        b_mid = sos_filter(shaped, "bandpass", (750.0, 2600.0), order=2)
-        b_hi = sos_filter(shaped, "bandpass", (2600.0, 15500.0), order=2)
+        b_sub = sos_filter(shaped, "bandpass", (28.0, 120.0), order=2)
+        b_lmid = sos_filter(shaped, "bandpass", (120.0, 480.0), order=2)
+        b_roar = sos_filter(shaped, "bandpass", (480.0, 2600.0), order=2)
+        b_hi = sos_filter(shaped, "bandpass", (2600.0, 15000.0), order=2)
         acoustic = (
-            norm_rms(b_lo, 0.105)
-            + norm_rms(b_lmid, 0.105)
-            + norm_rms(b_mid, 0.145)
-            + norm_rms(b_hi, 0.115)
+            norm_rms(b_sub, 0.240)
+            + norm_rms(b_lmid, 0.115)
+            + norm_rms(b_roar, 0.145)
+            + norm_rms(b_hi, 0.095)
         )
 
-        # 1. Immediate tight warm 55-180 Hz 12-gauge chest boom (short amp_tau=0.030s -> punchy onset, zero groan!)
-        cannon = norm_rms(
-            warm_gunpowder_punch(
-                t,
-                f_start=122.0 * shift,
-                f_end=45.0,
-                f_tau=0.012,
-                amp_tau=0.030,
-                drive=1.55,
-                lp_hz=210.0,
+        # 1. Colossal chest-slamming broadband 12-gauge combat sub-boom (28-100 Hz, ZERO tonal sine knock!)
+        sub_boom = norm_rms(
+            broadband_chest_concussion(
+                body.size,
+                rng,
+                band=(28.0, 100.0 * shift),
+                attack_ms=0.5,
+                decay_ms=88.0,
+                drive=1.90,
             ),
-            0.132,
+            0.310,
         )
-        # 2. Explosive 0-10ms 12-gauge gunpowder blast shockwave (thick broadband 300-4800 Hz + crisp top crack)
-        blast_burst = (
-            sos_filter(rng.standard_normal(body.size), "bandpass", (320.0, 4800.0), order=2)
-            * np.exp(-t / 0.011)
-            * 0.95
+        # 2. Subtle organic fiery combat punch strictly in 0-35ms (gives stylized video-game weight without static)
+        combat_roar = norm_rms(
+            propellant_blast_bark(
+                body.size,
+                rng,
+                band=(340.0 * shift, 2400.0),
+                attack_ms=0.4,
+                decay_ms=42.0,
+                crackle_depth=0.32,
+                drive=1.85,
+            ),
+            0.105,
         )
-        crack = supersonic_nwave_crack(
-            body.size,
-            rng,
-            peak_tau_ms=1.9,
-            hi_band=(2000.0, 16000.0),
-            snap_hz=1850.0 * shift,
-        ) * 0.98
-        # 3. Crisp pump-action steel breech snap (NO 940 Hz modal groan!)
-        breech = synth_modal_ring(
-            body.size,
-            [(2250.0 * shift, 0.30, 0.007), (5200.0, 0.26, 0.005), (9600.0, 0.22, 0.004)],
-            0.003 + v_idx * 0.002,
-            rng,
-            click_gain=0.32,
-        ) * 0.22
+        # 3. Tight tactile steel pump-action / breech impact smack inside initial 2-12ms
+        action_smack = norm_rms(
+            mechanical_bolt_snap(
+                body.size,
+                rng,
+                offset_ms=2.8 + v_idx * 1.4,
+                band=(1350.0 * shift, 6800.0),
+                decay_ms=6.2,
+            ),
+            0.058,
+        )
 
-        dry = acoustic + cannon + blast_burst + crack + breech
-        # Natural outdoor valley decay (0.74s total, clean progressive roll-off)
-        wet = apply_outdoor_tail(dry, tail_sec=0.52, decay_sec=0.19, wet=0.28, rng=rng, bright_hz=5800.0)
+        dry = acoustic + sub_boom + combat_roar + action_smack
+        dry = np.tanh(norm_rms(dry, 0.24) * 1.42) / math.tanh(1.42)
+        # Lush, deep, cohesive outdoor battlefield decay tail (rolls out naturally like ref-shotgun.mp3!)
+        wet = apply_outdoor_tail(dry, tail_sec=0.68, decay_sec=0.255, wet=0.44, rng=rng, bright_hz=4200.0)
         out = pad_or_trim(wet, dur)
-        out = add_air_sheen(out, air_rms_ratio=0.155, split_hz=1500.0, drive=2.6)
-        # Match ref-shotgun (Cent 720, R90 1766, Air 2.4%) -> MP3 Cent ~820-880, R90 ~1800-2150, Air ~2.4-2.8%
-        out = calibrate_5band(out, (65.5, 14.0, 13.5, 4.8, 2.2), lo_cut=28.0)
-        # Crisp front-edge attack boost strictly in 0-10ms so peak hits < 8ms and 0-25ms >> 25-80ms
-        front_boost = 1.0 + 0.72 * np.exp(-t / 0.0065)
-        out = out * front_boost
-        out = soft_limit_rms(out, target_rms=0.180, ceiling=0.84)
-        fade = int(0.080 * SR)
+        # Pure passive upper-air lift + crisp 0-5ms explosive crack transient (ZERO nonlinear metallic ringing!)
+        crack_snap = supersonic_nwave_crack(body.size, rng, peak_tau_ms=1.5, hi_band=(2400.0, 14500.0), snap_hz=1750.0 * shift) * 0.28
+        out = out + crack_snap
+        out = biquad_high_shelf(out, 5200.0, 3.2, slope=0.7)
+        # Shape attack & smooth outdoor decay FIRST, then calibrate 5-band LAST so spectrum hits ref-shotgun dead-on!
+        front_wallop = 1.0 + 0.72 * np.exp(-t / 0.0055)
+        tail_ctrl = np.where(t < 0.028, 1.0, np.exp(-(t - 0.028) / 0.255))
+        out = out * front_wallop * tail_ctrl
+        out = calibrate_5band(out, (70.0, 9.5, 12.2, 6.0, 2.3), lo_cut=26.0)
+        out = soft_limit_rms(out, target_rms=0.170, ceiling=0.68)
+        in_fade = int(0.0004 * SR)
+        out[:in_fade] *= np.linspace(0.0, 1.0, in_fade)
+        fade = int(0.095 * SR)
         out[-fade:] *= np.linspace(1.0, 0.0, fade)
         return out
 
     if profile == "hmg":
-        # Authoritative 0.30s .50-cal vehicle-mounted M2 Browning matching ref-shield-hmg-swarm.mp3
-        # Target: Cent 750-980 Hz, R90 1800-2500 Hz, Air 1.5-2.5%, peak < 6ms, cohesive outdoor space
-        dur = 0.30
-        body = pad_or_trim(body, dur)
+        # Thunderous, ferocious 0.70s .50-cal M2 Browning turret (matched to CC0 turret-hmg-shot-1/2 & ref-shield-hmg-swarm):
+        # Target: Cent ~800-960 Hz, R90 ~1900-2500 Hz, lo ~55%, lm ~8%, md ~27%, hi ~8%, air ~2.0%.
+        dur = 0.70
+        win_sec = [0.095, 0.115, 0.092][v_idx % 3]
+        src = extract_clean_window(raw, window_sec=win_sec, align_rel_db=-14.0, pre_ms=0.6)
+        body = pad_or_trim(src, dur)
         t = np.arange(body.size, dtype=np.float64) / SR
         shift = [1.00, 0.96, 1.04][v_idx % 3]
 
-        body_env = np.where(t < 0.016, 1.0, np.exp(-(t - 0.016) / 0.112))
-        shaped = sos_filter(body * body_env, "highpass", 30.0, order=2)
+        taper_end = min(win_sec, 0.092)
+        body_env = np.where(t < 0.016, 1.0, np.exp(-(t - 0.016) / 0.052))
+        taper_mask = np.clip((taper_end - t) / 0.022, 0.0, 1.0)
+        shaped = sos_filter(body * body_env * taper_mask, "highpass", 28.0, order=2)
+        shaped = biquad_peak(shaped, 250.0 * shift, 0.75, -5.0)
 
-        b_lo = sos_filter(shaped, "bandpass", (34.0, 220.0), order=2)
-        b_lmid = sos_filter(shaped, "bandpass", (220.0, 750.0), order=2)
-        b_mid = sos_filter(shaped, "bandpass", (750.0, 2500.0), order=2)
-        b_hi = sos_filter(shaped, "bandpass", (2500.0, 15000.0), order=2)
-        acoustic = (
-            norm_rms(b_lo, 0.120)
-            + norm_rms(b_lmid, 0.130)
-            + norm_rms(b_mid, 0.165)
-            + norm_rms(b_hi, 0.115)
-        )
-        acoustic = biquad_peak(acoustic, 190.0 * shift, 0.85, 2.0)
+        b_lo = sos_filter(shaped, "bandpass", (28.0, 120.0), order=2)
+        b_mid = sos_filter(shaped, "bandpass", (420.0, 2600.0), order=2)
+        b_hi = sos_filter(shaped, "bandpass", (2600.0, 14500.0), order=2)
+        acoustic = norm_rms(b_lo, 0.210) + norm_rms(b_mid, 0.185) + norm_rms(b_hi, 0.095)
 
-        # 1. Deep .50-cal heavy chest slam (46-240 Hz, immediate attack)
         cannon = norm_rms(
-            warm_gunpowder_punch(
-                t,
-                f_start=120.0 * shift,
-                f_end=45.0,
-                f_tau=0.015,
-                amp_tau=0.035,
-                drive=1.70,
-                lp_hz=245.0,
-            ),
-            0.132,
+            broadband_chest_concussion(body.size, rng, band=(28.0, 94.0 * shift), attack_ms=0.5, decay_ms=54.0, drive=1.80),
+            0.275,
         )
-        # 2. Heavy explosive muzzle blast crack (0-8ms crisp snap)
-        crack = supersonic_nwave_crack(
-            body.size,
-            rng,
-            peak_tau_ms=1.8,
-            hi_band=(1900.0, 15200.0),
-            snap_hz=1620.0 * shift,
-        ) * 0.68
-        # 3. Heavy cast-iron M2 Browning breech/bolt mechanical clank (800-3500 Hz mechanical steel authority)
-        bolt_slam = synth_modal_ring(
-            body.size,
-            [
-                (820.0 * shift, 0.44, 0.013),
-                (1640.0 * shift, 0.42, 0.010),
-                (3150.0 * shift, 0.36, 0.007),
-                (7600.0, 0.24, 0.004),
-            ],
-            [0.009, 0.013, 0.011][v_idx % 3],
-            rng,
-            click_gain=0.32,
-        ) * 0.32
+        bark = norm_rms(
+            propellant_blast_bark(body.size, rng, band=(420.0 * shift, 2400.0), attack_ms=0.4, decay_ms=34.0, crackle_depth=0.30, drive=1.80),
+            0.100,
+        )
+        breech = norm_rms(
+            mechanical_bolt_snap(body.size, rng, offset_ms=[5.0, 6.4, 5.8][v_idx % 3], band=(1250.0 * shift, 6400.0), decay_ms=5.2),
+            0.052,
+        )
 
-        dry = acoustic + cannon + crack + bolt_slam
-        # Realistic outdoor combat tail so 660 RPM sustained fire builds an epic spatial roar
-        wet = apply_outdoor_tail(dry, tail_sec=0.24, decay_sec=0.118, wet=0.34, rng=rng, bright_hz=6000.0)
+        dry = acoustic + cannon + bark + breech
+        dry = np.tanh(norm_rms(dry, 0.23) * 1.35) / math.tanh(1.35)
+        wet = apply_outdoor_tail(dry, tail_sec=0.58, decay_sec=0.235, wet=0.46, rng=rng, bright_hz=4500.0)
         out = pad_or_trim(wet, dur)
-        out = add_air_sheen(out, air_rms_ratio=0.145, split_hz=1500.0, drive=2.6)
-        # Match ref-shield-hmg-swarm (Cent 818, R90 1981, 20-120=44%, 120-500=19%, 500-2.5k=27%, 2.5-8k=6.6%, air=1.5%)
-        out = calibrate_5band(out, (53.0, 20.5, 19.8, 5.1, 1.6), lo_cut=30.0)
-        front_boost = 1.0 + 0.42 * np.exp(-t / 0.007)
-        out = out * front_boost
-        out = soft_limit_rms(out, target_rms=0.190, ceiling=0.84)
-        fade = int(0.036 * SR)
+        out = add_air_sheen(out, air_rms_ratio=0.085, split_hz=1800.0, drive=2.2)
+        front_snap = 1.0 + 0.45 * np.exp(-t / 0.0060)
+        decay_env = np.where(t < 0.022, 1.0, np.exp(-(t - 0.022) / 0.225))
+        out = out * front_snap * decay_env
+        out = calibrate_5band(out, (55.0, 8.0, 27.0, 8.0, 2.0), lo_cut=28.0)
+        out = soft_limit_rms(out, target_rms=0.180, ceiling=0.78)
+        in_fade = int(0.0004 * SR)
+        out[:in_fade] *= np.linspace(0.0, 1.0, in_fade)
+        fade = int(0.070 * SR)
         out[-fade:] *= np.linspace(1.0, 0.0, fade)
         return out
 
     if profile == "smg":
-        # Tight 0.18s chunky tactical SMG pop (55-68% 70-320 Hz body, snappy mechanical bolt, Cent 850-1150 Hz)
-        dur = 0.18
-        body = pad_or_trim(body, dur)
+        # Weighty, snappy, realistic 0.42s tactical SMG (NOT thin buzzy 3500 Hz static! ZERO knocking!):
+        # Target: Cent ~1050-1250 Hz, R90 ~2800-3500 Hz, lo ~54%, lm ~7%, md ~23%, hi ~13%, air ~3.0%.
+        dur = 0.42
+        win_sec = [0.14, 0.076][v_idx % 2]
+        src = extract_clean_window(raw, window_sec=win_sec, align_rel_db=-14.0, pre_ms=0.5)
+        body = pad_or_trim(src, dur)
         t = np.arange(body.size, dtype=np.float64) / SR
         shift = [1.00, 1.04][v_idx % 2]
-        body_env = np.exp(-np.maximum(0.0, t - 0.014) / 0.046)
-        body = balance_bands(body * body_env, low_target=0.145, mid_target=0.155, hi_target=0.115, lo_cut=62.0)
-        body = biquad_peak(body, 215.0 * shift, 0.9, 2.2)
-        body = np.tanh(body * 1.24)
+
+        taper_end = min(win_sec, 0.074 if v_idx == 1 else 0.130)
+        body_env = np.where(t < 0.012, 1.0, np.exp(-(t - 0.012) / 0.044))
+        taper_mask = np.clip((taper_end - t) / 0.020, 0.0, 1.0)
+        shaped = sos_filter(body * body_env * taper_mask, "highpass", 40.0, order=2)
+        shaped = biquad_peak(shaped, 250.0 * shift, 0.72, -6.5)
+
+        b_lo = sos_filter(shaped, "bandpass", (40.0, 130.0), order=2)
+        b_mid = sos_filter(shaped, "bandpass", (550.0, 3200.0), order=2)
+        b_hi = sos_filter(shaped, "bandpass", (3200.0, 15200.0), order=2)
+        acoustic = norm_rms(b_lo, 0.175) + norm_rms(b_mid, 0.165) + norm_rms(b_hi, 0.105)
 
         punch = norm_rms(
-            warm_gunpowder_punch(
-                t,
-                f_start=190.0 * shift,
-                f_end=78.0,
-                f_tau=0.012,
-                amp_tau=0.026,
-                drive=1.9,
-                lp_hz=330.0,
-            ),
-            0.125,
+            broadband_chest_concussion(body.size, rng, band=(42.0, 112.0 * shift), attack_ms=0.45, decay_ms=28.0, drive=1.65),
+            0.235,
         )
-        crack = supersonic_nwave_crack(
-            body.size,
-            rng,
-            peak_tau_ms=1.7,
-            hi_band=(2200.0, 15200.0),
-            snap_hz=1950.0 * shift,
+        bark = norm_rms(
+            propellant_blast_bark(body.size, rng, band=(680.0 * shift, 3800.0), attack_ms=0.35, decay_ms=20.0, crackle_depth=0.28, drive=1.75),
+            0.095,
         )
-        bolt = synth_modal_ring(
-            body.size,
-            [(1950.0 * shift, 0.36, 0.008), (4200.0, 0.30, 0.006), (8800.0, 0.22, 0.004)],
-            0.008 + v_idx * 0.003,
-            rng,
-            click_gain=0.20,
-        ) * 0.18
+        bolt = norm_rms(
+            mechanical_bolt_snap(body.size, rng, offset_ms=3.6 + v_idx * 1.2, band=(2200.0 * shift, 9200.0), decay_ms=3.2),
+            0.052,
+        )
 
-        dry = body * 1.00 + punch + crack * 0.58 + bolt
-        wet = apply_outdoor_tail(dry, tail_sec=0.12, decay_sec=0.052, wet=0.14, rng=rng, bright_hz=4800.0)
+        dry = acoustic + punch + bark + bolt
+        wet = apply_outdoor_tail(dry, tail_sec=0.34, decay_sec=0.135, wet=0.38, rng=rng, bright_hz=5000.0)
         out = pad_or_trim(wet, dur)
-        out = add_air_sheen(out, air_rms_ratio=0.128, split_hz=1400.0, drive=2.8)
-        fade = int(0.022 * SR)
+        out = add_air_sheen(out, air_rms_ratio=0.095, split_hz=2000.0, drive=2.2)
+        front_snap = 1.0 + 0.45 * np.exp(-t / 0.0045)
+        decay_env = np.where(t < 0.014, 1.0, np.exp(-(t - 0.014) / 0.135))
+        out = out * front_snap * decay_env
+        out = calibrate_5band(out, (54.0, 7.0, 23.0, 13.0, 3.0), lo_cut=40.0)
+        out = soft_limit_rms(out, target_rms=0.178, ceiling=0.78)
+        in_fade = int(0.0004 * SR)
+        out[:in_fade] *= np.linspace(0.0, 1.0, in_fade)
+        fade = int(0.048 * SR)
         out[-fade:] *= np.linspace(1.0, 0.0, fade)
         return out
 
     if profile == "sniper":
-        # Deep 0.82s .308 cannon boom + sharp 2.8ms onset + clean decay (-15 dB by 350ms, Cent 680-880 Hz)
-        dur = 0.82
-        body = pad_or_trim(body, dur)
+        # Thunderous, realistic 0.94s .308 precision sniper crack-boom with lush rolling outdoor valley decay
+        dur = 0.94
+        src = extract_clean_window(raw, window_sec=0.88, align_rel_db=-12.0, pre_ms=0.5)
+        body = pad_or_trim(src, dur)
         t = np.arange(body.size, dtype=np.float64) / SR
-        clean_decay = np.where(t < 0.045, 1.0, np.exp(-(t - 0.045) / 0.175))
-        body = balance_bands(body * clean_decay, low_target=0.175, mid_target=0.135, hi_target=0.098, lo_cut=28.0)
-        body = biquad_peak(body, 125.0, 0.85, 2.2)
-        body = np.tanh(body * 1.30)
+
+        clean_decay = np.where(t < 0.036, 1.0, np.exp(-(t - 0.036) / 0.245))
+        shaped = sos_filter(body * clean_decay, "highpass", 26.0, order=2)
+        shaped = biquad_peak(shaped, 270.0, 0.80, -4.5)
+
+        b_lo = sos_filter(shaped, "bandpass", (26.0, 125.0), order=2)
+        b_mid = sos_filter(shaped, "bandpass", (460.0, 3000.0), order=2)
+        b_hi = sos_filter(shaped, "bandpass", (3000.0, 15500.0), order=2)
+        acoustic = norm_rms(b_lo, 0.220) + norm_rms(b_mid, 0.165) + norm_rms(b_hi, 0.115)
 
         boom = norm_rms(
-            warm_gunpowder_punch(
-                t,
-                f_start=114.0,
-                f_end=39.0,
-                f_tau=0.032,
-                amp_tau=0.082,
-                drive=2.2,
-                lp_hz=265.0,
-            ),
-            0.165,
+            broadband_chest_concussion(body.size, rng, band=(26.0, 98.0), attack_ms=0.5, decay_ms=78.0, drive=1.85),
+            0.275,
         )
-        crack = supersonic_nwave_crack(
-            body.size,
-            rng,
-            peak_tau_ms=2.8,
-            hi_band=(2000.0, 15800.0),
-            snap_hz=1620.0,
+        crack = supersonic_nwave_crack(body.size, rng, peak_tau_ms=2.0, hi_band=(2400.0, 15800.0), snap_hz=2050.0) * 0.36
+        bolt = norm_rms(
+            mechanical_bolt_snap(body.size, rng, offset_ms=6.0, band=(1750.0, 8800.0), decay_ms=4.8),
+            0.052,
         )
-        bolt = synth_modal_ring(
-            body.size,
-            [(1400.0, 0.34, 0.015), (3300.0, 0.28, 0.010), (8500.0, 0.22, 0.005)],
-            0.011,
-            rng,
-            click_gain=0.20,
-        ) * 0.16
 
-        dry = body * 1.00 + boom + crack * 0.64 + bolt
-        wet = apply_outdoor_tail(dry, tail_sec=0.58, decay_sec=0.22, wet=0.26, rng=rng, bright_hz=4800.0)
+        dry = acoustic + boom + crack + bolt
+        wet = apply_outdoor_tail(dry, tail_sec=0.72, decay_sec=0.275, wet=0.44, rng=rng, bright_hz=5400.0)
         out = pad_or_trim(wet, dur)
-        out = add_air_sheen(out, air_rms_ratio=0.128, split_hz=1250.0, drive=2.9)
-        fade = int(0.085 * SR)
+        out = add_air_sheen(out, air_rms_ratio=0.105, split_hz=1850.0, drive=2.25)
+        front_snap = 1.0 + 0.50 * np.exp(-t / 0.0055)
+        out = out * front_snap
+        out = calibrate_5band(out, (64.0, 6.5, 17.0, 9.9, 2.6), lo_cut=26.0)
+        out = soft_limit_rms(out, target_rms=0.174, ceiling=0.74)
+        in_fade = int(0.0004 * SR)
+        out[:in_fade] *= np.linspace(0.0, 1.0, in_fade)
+        fade = int(0.105 * SR)
         out[-fade:] *= np.linspace(1.0, 0.0, fade)
         return out
 
     if profile == "revolver":
-        # Dedicated 0.36s chunky .454 Casull hand-cannon bark (Cent 720-950 Hz)
-        dur = 0.36
-        body = pad_or_trim(body, dur)
+        # Ferocious, weighty 0.60s .454 Casull magnum hand-cannon with lush outdoor decay (ZERO knocking!)
+        dur = 0.60
+        src = extract_clean_window(raw, window_sec=0.48, align_rel_db=-12.0, pre_ms=0.5)
+        body = pad_or_trim(src, dur)
         t = np.arange(body.size, dtype=np.float64) / SR
-        body_env = np.exp(-np.maximum(0.0, t - 0.028) / 0.095)
-        body = balance_bands(body * body_env, low_target=0.165, mid_target=0.145, hi_target=0.104, lo_cut=34.0)
-        body = biquad_peak(body, 165.0, 0.85, 2.2)
-        body = np.tanh(body * 1.28)
 
-        bark = norm_rms(
-            warm_gunpowder_punch(
-                t,
-                f_start=132.0,
-                f_end=47.0,
-                f_tau=0.023,
-                amp_tau=0.052,
-                drive=2.1,
-                lp_hz=285.0,
-            ),
-            0.150,
-        )
-        crack = supersonic_nwave_crack(
-            body.size,
-            rng,
-            peak_tau_ms=2.5,
-            hi_band=(2000.0, 15500.0),
-            snap_hz=1750.0,
-        )
-        hammer_cyl = synth_modal_ring(
-            body.size,
-            [(1800.0, 0.40, 0.012), (3900.0, 0.36, 0.008), (8800.0, 0.26, 0.005)],
-            0.005,
-            rng,
-            click_gain=0.24,
-        ) * 0.20
+        body_env = np.where(t < 0.024, 1.0, np.exp(-(t - 0.024) / 0.145))
+        shaped = sos_filter(body * body_env, "highpass", 30.0, order=2)
+        shaped = biquad_peak(shaped, 260.0, 0.78, -5.0)
 
-        dry = body * 1.00 + bark + crack * 0.62 + hammer_cyl
-        wet = apply_outdoor_tail(dry, tail_sec=0.24, decay_sec=0.10, wet=0.20, rng=rng, bright_hz=4700.0)
+        b_lo = sos_filter(shaped, "bandpass", (30.0, 125.0), order=2)
+        b_mid = sos_filter(shaped, "bandpass", (480.0, 3200.0), order=2)
+        b_hi = sos_filter(shaped, "bandpass", (3200.0, 15500.0), order=2)
+        acoustic = norm_rms(b_lo, 0.195) + norm_rms(b_mid, 0.175) + norm_rms(b_hi, 0.115)
+
+        boom = norm_rms(
+            broadband_chest_concussion(body.size, rng, band=(32.0, 102.0), attack_ms=0.5, decay_ms=52.0, drive=1.80),
+            0.250,
+        )
+        crack = supersonic_nwave_crack(body.size, rng, peak_tau_ms=1.6, hi_band=(2400.0, 15500.0), snap_hz=2000.0) * 0.34
+        hammer_cyl = norm_rms(
+            mechanical_bolt_snap(body.size, rng, offset_ms=3.6, band=(1950.0, 9600.0), decay_ms=4.4),
+            0.064,
+        )
+
+        dry = acoustic + boom + crack + hammer_cyl
+        wet = apply_outdoor_tail(dry, tail_sec=0.46, decay_sec=0.185, wet=0.40, rng=rng, bright_hz=5200.0)
         out = pad_or_trim(wet, dur)
-        out = add_air_sheen(out, air_rms_ratio=0.130, split_hz=1250.0, drive=2.8)
-        fade = int(0.042 * SR)
+        out = add_air_sheen(out, air_rms_ratio=0.105, split_hz=1850.0, drive=2.25)
+        front_snap = 1.0 + 0.48 * np.exp(-t / 0.0052)
+        out = out * front_snap
+        out = calibrate_5band(out, (60.0, 7.0, 19.0, 11.2, 2.8), lo_cut=30.0)
+        out = soft_limit_rms(out, target_rms=0.178, ceiling=0.76)
+        in_fade = int(0.0004 * SR)
+        out[:in_fade] *= np.linspace(0.0, 1.0, in_fade)
+        fade = int(0.068 * SR)
         out[-fade:] *= np.linspace(1.0, 0.0, fade)
         return out
 
     # drone-shot
     dur = 0.20
+    body = align_onset(to_mono(raw), rel_db=-18.0, pre_ms=0.5)
     body = pad_or_trim(body, dur)
     body = harmonic_exciter(body, split_hz=1500.0, drive=2.6, mix=0.30, air_boost_db=3.5)
     crack = supersonic_nwave_crack(body.size, rng, peak_tau_ms=1.2, hi_band=(3200.0, 15000.0), snap_hz=2200.0)
@@ -898,84 +933,107 @@ def craft_firearm(
     return out
 
 
+# Deterministic single-step slice windows (start_sec, dur_sec) for natural walking TangoFlux takes
+FOOTSTEP_STEP_WINDOWS: dict[str, tuple[float, float]] = {
+    "footstep-concrete-1": (1.34, 0.22),
+    "footstep-concrete-2": (0.62, 0.22),
+    "footstep-mud-1": (0.50, 0.26),
+    "footstep-mud-2": (1.85, 0.26),
+}
+
+
 def craft_footstep(raw: np.ndarray, clip_id: str, surface: str) -> np.ndarray:
-    """Warm, grounded, non-crunchy tactical boot footstep (50-250 Hz >= 45%, Cent 500-880 Hz, 0.7-1.3% air)."""
-    rng = rng_for(clip_id, salt=603)
-    v_idx = _variant_index(clip_id)
+    """Authentic human tactical-boot footfall: real heel-to-toe foley + soft broadband weight (ZERO sine knocking!)."""
+    rng = rng_for(clip_id, salt=811)
     is_mud = surface == "mud"
-    dur = 0.21 if is_mud else 0.18
-    body = align_onset(to_mono(raw), rel_db=-22.0, pre_ms=1.0)
-    body = pad_or_trim(body, dur)
+    mono = to_mono(raw)
+
+    # If raw is a natural multi-step walking recording (> 1.0s), slice out the vetted isolated single step
+    if clip_id in FOOTSTEP_STEP_WINDOWS and mono.size > int(1.2 * SR):
+        start_s, dur = FOOTSTEP_STEP_WINDOWS[clip_id]
+        s0 = min(max(0, int(round(start_s * SR))), max(0, mono.size - 1))
+        seg = mono[s0 : min(mono.size, s0 + int(round((dur + 0.06) * SR)))].copy()
+        seg = align_onset(seg, rel_db=-24.0, pre_ms=3.0)
+    else:
+        dur = 0.26 if is_mud else 0.22
+        seg = align_onset(mono, rel_db=-24.0, pre_ms=3.0)
+
+    body = pad_or_trim(seg, dur)
     t = np.arange(body.size, dtype=np.float64) / SR
 
-    # Crisp boot-plant envelope decaying by -18 dB within ~90ms
-    decay_tau = 0.042 if is_mud else 0.034
-    plant_env = (1.0 - np.exp(-t / 0.0020)) * np.exp(-np.maximum(0.0, t - 0.006) / decay_tau)
-
-    # Organic rubber-boot ground body balanced cleanly: rich 50-250 Hz boot weight + warm 250-1800 Hz sole/earth contact
-    # ZERO 2.5-7 kHz gravel crunch!
-    lo_body = sos_filter(body, "bandpass", (50.0, 260.0), order=2) * plant_env
-    mid_body = sos_filter(body, "bandpass", (260.0, 1750.0), order=2) * plant_env
-    soft_hi = sos_filter(body, "bandpass", (1750.0, 3800.0), order=2) * np.exp(-t / 0.018)
-    shaped_body = (
-        norm_rms(lo_body, 0.145)
-        + norm_rms(mid_body, 0.115 if not is_mud else 0.105)
-        + norm_rms(soft_hi, 0.026 if not is_mud else 0.020)
-    )
-
-    # Grounded rubber heel thud (not overpowering drum!) + soft forefoot roll
-    pitch_shift = [1.00, 0.93][v_idx % 2]
-    heel_thud = warm_gunpowder_punch(
-        t,
-        f_start=(155.0 if not is_mud else 128.0) * pitch_shift,
-        f_end=(68.0 if not is_mud else 58.0) * pitch_shift,
-        f_tau=0.014,
-        amp_tau=0.026 if not is_mud else 0.032,
-        drive=1.35,
-        lp_hz=245.0,
-    ) * 0.28
-
-    toe_delay = (0.024 if not is_mud else 0.030) + v_idx * 0.004
-    t_toe = np.maximum(0.0, t - toe_delay)
-    toe_mask = (t >= toe_delay).astype(np.float64)
-    toe_thud = (
-        warm_gunpowder_punch(
-            t_toe,
-            f_start=(195.0 if not is_mud else 160.0) * pitch_shift,
-            f_end=84.0 * pitch_shift,
-            f_tau=0.011,
-            amp_tau=0.019,
-            drive=1.30,
-            lp_hz=300.0,
-        )
-        * toe_mask
-        * 0.14
-    )
+    # High-pass rumble + scoop boxy hollow wood-knock resonance (210-390 Hz)
+    clean = sos_filter(body, "highpass", 42.0, order=2)
+    clean = biquad_peak(clean, 275.0, 0.85, -3.5)
 
     if is_mud:
-        # Organic soft wet earth/mud squelch resonance (240-1200 Hz, gentle muted suction, zero crunch)
-        t_sq = np.maximum(0.0, t - 0.016)
-        sq_mask = (t >= 0.016).astype(np.float64)
-        sq_env = (1.0 - np.exp(-t_sq / 0.009)) * np.exp(-t_sq / 0.042) * sq_mask
-        mud_sq = sos_filter(rng.standard_normal(body.size), "bandpass", (240.0, 1150.0), order=2) * sq_env
-        dry = shaped_body + heel_thud + toe_thud + norm_rms(mud_sq, 0.055)
+        # Wet mud boot footfall: preserve organic mud squelch & clay suction, tame harsh splash > 4.5 kHz,
+        # add gentle cushioned broadband damp-earth heel sink (ZERO tonal knock!)
+        clean = biquad_high_shelf(clean, 4400.0, -3.2)
+        # Gentle natural boot-step decay envelope so late squelch tail never dominates over initial plant
+        step_env = np.where(t < 0.14, 1.0, np.exp(-(t - 0.14) / 0.075))
+        clean = clean * step_env
+        lo_earth = sos_filter(clean, "bandpass", (42.0, 175.0), order=2)
+        squelch = sos_filter(clean, "bandpass", (220.0, 3400.0), order=2)
+        hi_wet = sos_filter(clean, "bandpass", (3400.0, 13000.0), order=2)
+        foley = norm_rms(lo_earth, 0.115) + norm_rms(squelch, 0.145) + norm_rms(hi_wet, 0.044)
+
+        # Soft cushioned broadband heel weight sinking into wet soil (6ms soft onset, NOT a knock!)
+        earth_sink = norm_rms(
+            broadband_chest_concussion(
+                body.size,
+                rng,
+                band=(42.0, 135.0),
+                attack_ms=6.5,
+                decay_ms=42.0,
+                drive=1.15,
+            ),
+            0.085,
+        )
+        dry = foley + earth_sink
+        # Natural wet contact air locked to the squelch body (~1.0% in 8-20 kHz so zero muffling & zero crunch)
+        air_env = (1.0 - np.exp(-t / 0.008)) * np.exp(-t / 0.060)
+        soft_air = sos_filter(rng.standard_normal(body.size), "bandpass", (8200.0, 14800.0), order=3) * air_env
+        dry_rms = float(np.sqrt(np.mean(dry * dry)))
+        air_rms = float(np.sqrt(np.mean(soft_air * soft_air)))
+        if air_rms > 1e-8 and dry_rms > 1e-8:
+            soft_air = soft_air * (dry_rms * 0.105 / air_rms)
+        out = dry + soft_air
     else:
-        # Clean dry rubber heel-sole contact on flat concrete/asphalt (340-1500 Hz, zero gravel hiss)
-        tap_env = np.exp(-t / 0.011)
-        sole_tap = sos_filter(rng.standard_normal(body.size), "bandpass", (340.0, 1550.0), order=2) * tap_env
-        dry = shaped_body + heel_thud + toe_thud + norm_rms(sole_tap, 0.048)
+        # Flat concrete tactical boot footfall: preserve natural heel-to-toe weight roll & soft rubber sole scuff,
+        # smooth de-harsh above 4.8 kHz so zero gravel crunch, gentle broadband boot-heel weight (ZERO knocking!)
+        clean = biquad_high_shelf(clean, 4800.0, -3.0)
+        step_env = np.where(t < 0.12, 1.0, np.exp(-(t - 0.12) / 0.065))
+        clean = clean * step_env
+        lo_heel = sos_filter(clean, "bandpass", (46.0, 185.0), order=2)
+        tread_scuff = sos_filter(clean, "bandpass", (320.0, 3400.0), order=2)
+        hi_tread = sos_filter(clean, "bandpass", (3400.0, 13000.0), order=2)
+        foley = norm_rms(lo_heel, 0.120) + norm_rms(tread_scuff, 0.145) + norm_rms(hi_tread, 0.040)
 
-    # Subtle natural upper air locked strictly to the initial 10ms boot contact (0.7-1.2% in 8-20 kHz -> muffledSfx == 0)
-    air_contact_env = (1.0 - np.exp(-t / 0.0012)) * np.exp(-t / 0.011)
-    soft_air = sos_filter(rng.standard_normal(body.size), "bandpass", (8500.0, 15500.0), order=3) * air_contact_env
-    dry_rms = float(np.sqrt(np.mean(dry * dry)))
-    air_rms = float(np.sqrt(np.mean(soft_air * soft_air)))
-    if air_rms > 1e-8 and dry_rms > 1e-8:
-        soft_air = soft_air * (dry_rms * 0.138 / air_rms)
+        # Soft damped broadband heel weight transfer (3.5ms onset, strictly non-tonal!)
+        heel_weight = norm_rms(
+            broadband_chest_concussion(
+                body.size,
+                rng,
+                band=(48.0, 145.0),
+                attack_ms=3.5,
+                decay_ms=26.0,
+                drive=1.15,
+            ),
+            0.082,
+        )
+        dry = foley + heel_weight
+        # Subtle natural rubber-tread contact presence locked to heel-to-toe scuff (~1.0% in 8-20 kHz)
+        air_env = (1.0 - np.exp(-t / 0.004)) * np.exp(-t / 0.040)
+        soft_air = sos_filter(rng.standard_normal(body.size), "bandpass", (8200.0, 14800.0), order=3) * air_env
+        dry_rms = float(np.sqrt(np.mean(dry * dry)))
+        air_rms = float(np.sqrt(np.mean(soft_air * soft_air)))
+        if air_rms > 1e-8 and dry_rms > 1e-8:
+            soft_air = soft_air * (dry_rms * 0.105 / air_rms)
+        out = dry + soft_air
 
-    out = dry + soft_air
-    fade_in = int(0.0012 * SR)
-    fade_out = int(0.022 * SR)
+    out = soft_limit_rms(out, target_rms=0.145, ceiling=0.78)
+    fade_in = int((0.004 if is_mud else 0.0025) * SR)
+    fade_out = int((0.040 if is_mud else 0.032) * SR)
     out[:fade_in] *= np.linspace(0.0, 1.0, fade_in)
     out[-fade_out:] *= np.linspace(1.0, 0.0, fade_out)
     return out
@@ -1595,12 +1653,14 @@ def main() -> None:
     parser.add_argument("--raw-dir", required=True, help="Directory of raw TangoFlux/ACE-Step WAVs")
     parser.add_argument("--out-dir", required=True, help="Output directory (assets-src/sludge-squad/audio)")
     parser.add_argument("--cc0-dir", default=None, help="Optional directory of sliced CC0 Still North Media firearm WAVs")
+    parser.add_argument("--cc0-live-dir", default=None, help="Optional directory of pre-sliced CC0 live-fire WAVs (ar-shot-1..3, turret-hmg-shot-1..2)")
     parser.add_argument("--only", nargs="*", default=None, help="Optional subset of clip IDs to process")
     args = parser.parse_args()
 
     raw_dir = Path(args.raw_dir)
     out_dir = Path(args.out_dir)
     cc0_dir = Path(args.cc0_dir) if args.cc0_dir else None
+    cc0_live_dir = Path(args.cc0_live_dir) if args.cc0_live_dir else None
     only = set(args.only) if args.only else None
 
     cc0_pairs: dict[str, tuple[str, str, str]] = {
@@ -1636,6 +1696,15 @@ def main() -> None:
     for cid in targets:
         raw_path = raw_dir / f"{cid}.wav"
         out_path = out_dir / f"{cid}.wav"
+
+        if cc0_live_dir is not None and cid in cc0_pairs:
+            live_p = cc0_live_dir / f"{cid}.wav"
+            if live_p.is_file():
+                live_data, _ = read_wav(live_p)
+                out = polish_cc0_livefire(live_data, cid, cc0_pairs[cid][0])
+                write_wav(out_path, out)
+                processed += 1
+                continue
 
         if cc0_dir is not None and cid in cc0_pairs:
             kind, prim_name, crack_name = cc0_pairs[cid]

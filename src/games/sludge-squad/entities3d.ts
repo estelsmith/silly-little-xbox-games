@@ -485,7 +485,9 @@ function initSkeletalAnimState(inst: ModelInstance): SkeletalAnimState {
     const child = childMeshes[i];
     if (child) {
       child.computeBonesUsingShaders = true;
-      child.doNotSyncBoundingInfo = true;
+      // Keep world-matrix bounding box syncing enabled (O(1) rigid transform update, zero CPU vertex skinning!)
+      // so moving skinned heroes (Slob Boss, Zombies, Commandos) are never frustum-culled at the origin!
+      child.doNotSyncBoundingInfo = false;
     }
   }
   const animIdle = findAnimationGroup(inst.animationGroups, "Idle");
@@ -2863,7 +2865,7 @@ export class ToxicEntitiesRenderer {
 
     this.turretYawNode = new TransformNode("maverick-turret-yaw", scene);
     this.turretYawNode.parent = this.maverickChassis;
-    this.turretYawNode.position.set(0, 2.3, -0.25);
+    this.turretYawNode.position.set(0, 2.15, -0.1);
     this.ownedNodes.push(this.turretYawNode);
 
     const yawParts: Mesh[] = [];
@@ -9500,6 +9502,10 @@ export class ToxicEntitiesRenderer {
         inst.root.parent = this.bossBodyPivot;
         inst.root.position.set(0, 0, 0);
         inst.root.rotation.set(0, 0, 0);
+        for (const child of inst.root.getChildMeshes(false)) {
+          child.doNotSyncBoundingInfo = false;
+          child.refreshBoundingInfo(false, false);
+        }
         this.bossInstance = inst;
         this.bossUsingModel = true;
         this.bossSkeletal = initSkeletalAnimState(inst);
@@ -9622,6 +9628,7 @@ export class ToxicEntitiesRenderer {
         inst.root.parent = this.turretYawNode;
         inst.root.position.set(0, 0, 0);
         inst.root.rotation.set(0, 0, 0);
+        inst.root.scaling.set(1.16, 1.16, 1.16);
         this.turretInstance = inst;
         this.turretUsingModel = true;
 
@@ -15485,18 +15492,29 @@ export class ToxicEntitiesRenderer {
         rig.attackAnimHoldSec = Math.max(0, rig.attackAnimHoldSec - dtSec);
       }
 
-      // Position either seated/riding inside the Maverick or moving on foot across Sludge Valley
+      // Position either seated/riding inside the vehicle or moving on foot across Sludge Valley
       let worldX = mate.x;
       let worldY = mate.y;
       let worldZ = mate.z;
       let worldYaw = mate.yaw;
+      const inEnclosedVehicle =
+        mate.inVehicle && !mate.downed && (v.kind === "maverick" || v.kind === "ambulance");
       if (mate.inVehicle) {
         const seats = SQUADMATE_SEATS_BY_VEHICLE[v.kind];
         const seat = seats[i] ?? seats[0];
         if (seat) {
-          worldX = v.x + seat.x * vehCosY + seat.z * vehSinY;
-          worldZ = v.z - seat.x * vehSinY + seat.z * vehCosY;
-          worldY = v.y - vehMudSink + seat.y;
+          // Apply chassis roll (Z) -> pitch (X) -> yaw (Y) so riders move rigidly with suspension tilt
+          const cosR = Math.cos(v.rollTilt);
+          const sinR = Math.sin(v.rollTilt);
+          const cosP = Math.cos(v.pitchTilt);
+          const sinP = Math.sin(v.pitchTilt);
+          const rx = seat.x * cosR - seat.y * sinR;
+          const ry0 = seat.x * sinR + seat.y * cosR;
+          const ry = ry0 * cosP - seat.z * sinP;
+          const rz = ry0 * sinP + seat.z * cosP;
+          worldX = v.x + rx * vehCosY + rz * vehSinY;
+          worldZ = v.z - rx * vehSinY + rz * vehCosY;
+          worldY = v.y - vehMudSink + ry;
         }
         if (i === 0) {
           worldYaw = v.yaw;
@@ -15509,9 +15527,15 @@ export class ToxicEntitiesRenderer {
       }
 
       rig.root.position.set(worldX, worldY, worldZ);
-      rig.root.rotation.set(0, worldYaw, 0);
+      rig.root.rotation.set(
+        mate.inVehicle ? v.pitchTilt : 0,
+        worldYaw,
+        mate.inVehicle ? v.rollTilt : 0,
+      );
 
-      // Attach matching commando-*.glb binding (or fall back cleanly to procedural commando rig)
+      // Attach matching commando-*.glb binding (or fall back cleanly to procedural commando rig).
+      // Inside enclosed armored vehicles (Maverick Humvee & Ambulance #274), keep crew meshes hidden
+      // inside the opaque cabin so bots never clip or pop out through the solid rear armor hatch!
       const downedSinkY = mate.downed ? -0.64 : 0;
       if (binding) {
         this.usedCommandoScratch.add(mate.modelId);
@@ -15522,15 +15546,17 @@ export class ToxicEntitiesRenderer {
         } else {
           binding.root.position.y = downedSinkY;
         }
-        if (!binding.enabled) {
-          binding.enabled = true;
-          binding.root.setEnabled(true);
+        const shouldEnableModel = !inEnclosedVehicle;
+        if (binding.enabled !== shouldEnableModel) {
+          binding.enabled = shouldEnableModel;
+          binding.root.setEnabled(shouldEnableModel);
         }
       }
       rig.fallbackRoot.position.y = downedSinkY;
-      if (rig.fallbackVisible !== !usingModel) {
-        rig.fallbackVisible = !usingModel;
-        rig.fallbackRoot.setEnabled(!usingModel);
+      const shouldShowFallback = !usingModel && !inEnclosedVehicle;
+      if (rig.fallbackVisible !== shouldShowFallback) {
+        rig.fallbackVisible = shouldShowFallback;
+        rig.fallbackRoot.setEnabled(shouldShowFallback);
       }
 
       // Articulated pose: downed collapse, seated vehicle ride, reviving kneel, or combat stride/aim
@@ -15546,28 +15572,34 @@ export class ToxicEntitiesRenderer {
       const swing = Math.sin(mate.walkPhase);
 
       if (binding && hasSkeletalRig) {
-        const botAttacking = !mate.downed && (isFiring || rig.attackAnimHoldSec > 0);
-        const botWalking = canWalk && (botHasMotion || rig.walkHoldSec > 0);
-        if (botAttacking) {
-          applySkeletalClip(binding.skeletal, "attack", 1.15, mate.index + 1);
-        } else if (botWalking) {
-          applySkeletalClip(binding.skeletal, "walk", 1.1, mate.index + 1);
-        } else {
-          applySkeletalClip(binding.skeletal, "idle", 1.0, mate.index + 1);
-        }
-        if (mate.downed) {
-          binding.root.position.y = -0.42;
-          binding.root.rotation.set(0.38, 0, 0.24);
-        } else if (mate.inVehicle) {
-          binding.root.position.y = -0.16;
-          binding.root.rotation.set(0.06, 0, 0);
-        } else if (isReviving) {
-          binding.root.position.y = -0.22;
-          binding.root.rotation.set(0.24, 0, 0);
-        } else {
-          const hitKick = mate.hitFlashSec > 0 ? -0.12 : 0;
+        if (inEnclosedVehicle) {
+          stopSkeletalAnim(binding.skeletal);
           binding.root.position.y = 0;
-          binding.root.rotation.set(hitKick, 0, 0);
+          binding.root.rotation.set(0, 0, 0);
+        } else {
+          const botAttacking = !mate.downed && (isFiring || rig.attackAnimHoldSec > 0);
+          const botWalking = canWalk && (botHasMotion || rig.walkHoldSec > 0);
+          if (botAttacking) {
+            applySkeletalClip(binding.skeletal, "attack", 1.15, mate.index + 1);
+          } else if (botWalking) {
+            applySkeletalClip(binding.skeletal, "walk", 1.1, mate.index + 1);
+          } else {
+            applySkeletalClip(binding.skeletal, "idle", 1.0, mate.index + 1);
+          }
+          if (mate.downed) {
+            binding.root.position.y = -0.42;
+            binding.root.rotation.set(0.38, 0, 0.24);
+          } else if (mate.inVehicle) {
+            binding.root.position.y = -0.22;
+            binding.root.rotation.set(0.06, 0, 0);
+          } else if (isReviving) {
+            binding.root.position.y = -0.22;
+            binding.root.rotation.set(0.24, 0, 0);
+          } else {
+            const hitKick = mate.hitFlashSec > 0 ? -0.12 : 0;
+            binding.root.position.y = 0;
+            binding.root.rotation.set(hitKick, 0, 0);
+          }
         }
       } else if (mate.downed) {
         // Seated wounded collapse grounded cleanly on terrainY (zero floating legs or torso-hip gap)

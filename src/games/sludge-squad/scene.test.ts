@@ -4620,9 +4620,10 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect(roamerBody?.computeBonesUsingShaders).toBe(true);
     expect(bossBody?.computeBonesUsingShaders).toBe(true);
     expect(walterBody?.computeBonesUsingShaders).toBe(true);
-    expect(roamerBody?.doNotSyncBoundingInfo).toBe(true);
-    expect(bossBody?.doNotSyncBoundingInfo).toBe(true);
-    expect(walterBody?.doNotSyncBoundingInfo).toBe(true);
+    // World-matrix bounding info MUST stay synced so moving skinned heroes (especially Slob Boss!) are never frustum-culled at origin
+    expect(roamerBody?.doNotSyncBoundingInfo).toBe(false);
+    expect(bossBody?.doNotSyncBoundingInfo).toBe(false);
+    expect(walterBody?.doNotSyncBoundingInfo).toBe(false);
 
     // Spawn 1 roamer + 1 sprinter right in front of camera
     const roamer = sim.spawnGoon(0, 4, 0);
@@ -5210,6 +5211,45 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
       expect(bossWalk.isPlaying).toBe(true);
       expect(bossWalk.enableBlending).toBe(true);
       expect(bossWalk.blendingSpeed).toBeCloseTo(0.14, 4);
+
+      // 5. Moving Slob Boss far from origin MUST sync its world bounding box so frustum culling never hides it
+      boss.x = 42;
+      boss.y = 0;
+      boss.z = -96;
+      entities.sync(sim, 1 / 60);
+      const bossMesh = scene.getMeshByName("glb-slob-boss_BodyPivot");
+      expect(bossMesh).not.toBeNull();
+      bossMesh?.computeWorldMatrix(true);
+      const centerWorld = bossMesh?.getBoundingInfo().boundingBox.centerWorld;
+      expect(centerWorld?.x ?? 0).toBeCloseTo(42, 0);
+      expect(centerWorld?.z ?? 0).toBeCloseTo(-96, 0);
+    }
+
+    // 6. Enclosed Maverick hides riding crew meshes inside the armored cab (zero rear-hatch pop-out),
+    //    while open-bed Thunder keeps riders visible and aligned with chassis pitch/roll tilt.
+    sim.setInVehicle(true);
+    sim.vehicle.kind = "maverick";
+    sim.vehicle.pitchTilt = 0.12;
+    sim.vehicle.rollTilt = -0.08;
+    for (const mate of sim.squadmates) {
+      mate.downed = false;
+      mate.inVehicle = true;
+    }
+    entities.sync(sim, 1 / 60);
+    const maverickSeat1 = sim.squadmates[1];
+    expect(maverickSeat1).toBeDefined();
+    if (maverickSeat1) {
+      const mate1ModelRoot = scene.getTransformNodeByName(`glb-${maverickSeat1.modelId}_root`);
+      expect(mate1ModelRoot?.isEnabled()).toBe(false);
+    }
+    sim.vehicle.kind = "thunder";
+    entities.sync(sim, 1 / 60);
+    if (maverickSeat1) {
+      const mate1ModelRoot = scene.getTransformNodeByName(`glb-${maverickSeat1.modelId}_root`);
+      expect(mate1ModelRoot?.isEnabled()).toBe(true);
+      const seat1Rig = scene.getTransformNodeByName("squadmate-root-1");
+      expect(seat1Rig?.rotation.x ?? 0).toBeCloseTo(0.12, 3);
+      expect(seat1Rig?.rotation.z ?? 0).toBeCloseTo(-0.08, 3);
     }
 
     entities.dispose();
