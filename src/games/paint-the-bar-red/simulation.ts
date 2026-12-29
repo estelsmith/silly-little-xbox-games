@@ -140,7 +140,7 @@ import {
 import { getLevelDefinition, type LevelDefinition, type MutableLevelNavGoal } from "./levels.ts";
 
 export type GameMode = "menu" | "playing" | "paused" | "victory" | "defeat";
-export type PatronAIState =
+type PatronAIState =
   | "calm"
   | "seek_weapon"
   | "chase"

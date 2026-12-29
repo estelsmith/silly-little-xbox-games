@@ -127,7 +127,6 @@ export const KICK_REACH = 2.2;
 export const KICK_DAMAGE = 14;
 export const KICK_IMPULSE = 7.5;
 export const KICK_LIFT_VELOCITY = 5.6;
-export const KICK_COOLDOWN_SEC = 0.62;
 export const PUSH_KICK_COOLDOWN_SEC = 0.62;
 export const KO_KICK_COOLDOWN_SEC = 4.0;
 export const KICK_DURATION_SEC = 0.34;
@@ -256,7 +255,7 @@ export type RagePowerId = "shockwave" | "berserk" | "smite";
 export type HitZone = "head" | "torso" | "leftArm" | "rightArm" | "legs";
 export type SeveredLimb = "head" | "leftArm" | "rightArm";
 export type BossPhase = 1 | 2;
-export type BossSignatureStyle = "biker-cleave" | "dragon-flurry" | "iron-juggernaut";
+type BossSignatureStyle = "biker-cleave" | "dragon-flurry" | "iron-juggernaut";
 
 export const HIT_ZONE_MULTIPLIERS: Readonly<Record<HitZone, number>> = {
   head: 1.9,

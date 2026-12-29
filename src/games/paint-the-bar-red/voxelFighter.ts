@@ -537,7 +537,7 @@ export class VoxelFighterSharedAssets {
   }
 }
 
-export interface FaceCanvasGradient {
+interface FaceCanvasGradient {
   addColorStop(offset: number, color: string): void;
 }
 
