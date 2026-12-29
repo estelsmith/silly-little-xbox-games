@@ -234,6 +234,7 @@ function createAllEvents(): SimEvent[] {
     { type: "dino-feed", sedative: true },
     { type: "dino-passive-feed", species: "dodo" },
     { type: "dino-tamed", species: "trex" },
+    { type: "dino-unclaimed", species: "raptor" },
     { type: "dino-mount", mounted: true, species: "parasaur" },
     { type: "dino-mount", mounted: false, species: "parasaur" },
     { type: "dino-died", species: "raptor", tamed: true, name: "Swift" },
@@ -259,11 +260,16 @@ function createAllEvents(): SimEvent[] {
     { type: "beacon-descend", tier: "gold" },
     { type: "beacon-loot" },
     { type: "ascension" },
-    { type: "footstep", surface: "sand", mounted: false },
-    { type: "footstep", surface: "dirt", mounted: false },
-    { type: "footstep", surface: "water", mounted: false },
-    { type: "footstep", surface: "swim", mounted: false },
-    { type: "footstep", surface: "dirt", mounted: true },
+    { type: "footstep", surface: "sand", mounted: false, gait: "walk" },
+    { type: "footstep", surface: "dirt", mounted: false, gait: "sprint" },
+    { type: "footstep", surface: "rock", mounted: false, gait: "walk" },
+    { type: "footstep", surface: "wood", mounted: false, gait: "crouch" },
+    { type: "footstep", surface: "water", mounted: false, gait: "walk" },
+    { type: "footstep", surface: "swim", mounted: false, gait: "swim" },
+    { type: "footstep", surface: "dirt", mounted: true, gait: "walk", mountWeight: "heavy" },
+    { type: "footstep", surface: "rock", mounted: true, gait: "sprint", mountWeight: "light" },
+    { type: "footstep", surface: "water", mounted: true, gait: "walk", mountWeight: "heavy" },
+    { type: "footstep", surface: "swim", mounted: true, gait: "swim", mountWeight: "heavy" },
     { type: "bow-draw" },
     { type: "spear-break" },
     { type: "torch-ignite" },
@@ -302,7 +308,7 @@ describe("PrimalAudioEngine", () => {
     vi.useRealTimers();
   });
 
-  it("reports all 72 compiled clips and plays decoded SoundBank SFX, groups, stereo pan, boss music, and all SimEvents", async () => {
+  it("reports all 86 compiled clips and plays decoded SoundBank SFX, groups, stereo pan, boss music, and all SimEvents", async () => {
     const mockCtx = createMockAudioContext("running");
     const decodedByUrl = new Map<string, AudioBuffer>();
     const loader = vi.fn((url: string) => {
@@ -315,12 +321,12 @@ describe("PrimalAudioEngine", () => {
     });
 
     const audio = new PrimalAudioEngine(() => mockCtx as unknown as AudioContext, { loader });
-    expect(audio.getTotalClipCount()).toBe(72);
+    expect(audio.getTotalClipCount()).toBe(86);
     expect(audio.getLoadedClipCount()).toBe(0);
 
     audio.unlock();
-    await flushMicrotasks(48);
-    expect(audio.getLoadedClipCount()).toBe(72);
+    await flushMicrotasks(96);
+    expect(audio.getLoadedClipCount()).toBe(86);
 
     // Adaptive music: title, obelisk, combat, boss play music; calm day/night exploration stays silent ("off")
     const oscBeforeMusic = mockCtx.createOscillator.mock.calls.length;
@@ -413,7 +419,23 @@ describe("PrimalAudioEngine", () => {
     expect(playedIds.has("dino-stego")).toBe(true);
     expect(playedIds.has("dino-carno")).toBe(true);
     expect(playedIds.has("dino-saddle-mount")).toBe(true);
-    expect(playedIds.has("step-dirt-1") || playedIds.has("step-dirt-2")).toBe(true);
+    expect(
+      playedIds.has("step-dirt-1") ||
+        playedIds.has("step-dirt-2") ||
+        playedIds.has("step-dirt-3") ||
+        playedIds.has("step-dirt-4"),
+    ).toBe(true);
+    expect(
+      playedIds.has("step-rock-1") || playedIds.has("step-rock-2") || playedIds.has("step-rock-3"),
+    ).toBe(true);
+    expect(
+      playedIds.has("step-wood-1") || playedIds.has("step-wood-2") || playedIds.has("step-wood-3"),
+    ).toBe(true);
+    expect(playedIds.has("step-water-1") || playedIds.has("step-water-2")).toBe(true);
+    expect(playedIds.has("step-swim-1") || playedIds.has("step-swim-2")).toBe(true);
+    expect(playedIds.has("dino-stomp-heavy")).toBe(true);
+    expect(playedIds.has("dino-stomp-light")).toBe(true);
+    expect(playedIds.has("ui-back")).toBe(true);
 
     // Mute and unmute cleans loops and restores cleanly
     audio.setMuted(true);
@@ -437,8 +459,8 @@ describe("PrimalAudioEngine", () => {
 
     const audio = new PrimalAudioEngine(() => mockCtx as unknown as AudioContext, { loader });
     audio.unlock();
-    await flushMicrotasks(48);
-    expect(audio.getLoadedClipCount()).toBe(72);
+    await flushMicrotasks(96);
+    expect(audio.getLoadedClipCount()).toBe(86);
 
     const soundBank = (
       audio as unknown as {
@@ -822,8 +844,8 @@ describe("PrimalAudioEngine", () => {
 
     const audio = new PrimalAudioEngine(() => mockCtx as unknown as AudioContext, { loader });
     audio.unlock();
-    await flushMicrotasks(48);
-    expect(audio.getLoadedClipCount()).toBe(72);
+    await flushMicrotasks(96);
+    expect(audio.getLoadedClipCount()).toBe(86);
 
     const soundBank = (
       audio as unknown as { soundBank: { syncLoop: (...args: unknown[]) => boolean } }
@@ -978,7 +1000,7 @@ describe("PrimalAudioEngine", () => {
     for (const resolve of pendingResolvers) {
       resolve(createFakeAudioBuffer(0.8));
     }
-    await flushMicrotasks(48);
+    await flushMicrotasks(96);
     expect(preloadCtx.createOscillator).not.toHaveBeenCalled();
     expect(preloadCtx.bufferSources.some((src) => src.loop)).toBe(true);
     preloadingAudio.dispose();
@@ -989,7 +1011,7 @@ describe("PrimalAudioEngine", () => {
     const loader = vi.fn(() => Promise.resolve(createFakeAudioBuffer(0.6)));
     const bankAudio = new PrimalAudioEngine(() => bankCtx as unknown as AudioContext, { loader });
     bankAudio.unlock();
-    await flushMicrotasks(48);
+    await flushMicrotasks(96);
 
     const soundBank = (
       bankAudio as unknown as {
@@ -1217,7 +1239,7 @@ describe("PrimalAudioEngine", () => {
     const loader = vi.fn(() => Promise.resolve(createFakeAudioBuffer(0.6)));
     const audio = new PrimalAudioEngine(() => mockCtx as unknown as AudioContext, { loader });
     audio.unlock();
-    await flushMicrotasks(48);
+    await flushMicrotasks(96);
 
     const soundBank = (
       audio as unknown as {
@@ -1318,5 +1340,329 @@ describe("PrimalAudioEngine", () => {
     );
 
     audio.dispose();
+  });
+
+  it("preloads all required priority clips and routes all 6 footstep surfaces, 4 gaits, mounted light/heavy/water/swim steps, and dino-unclaimed", async () => {
+    const mockCtx = createMockAudioContext("running");
+    const loader = vi.fn(() => Promise.resolve(createFakeAudioBuffer(0.4)));
+    const audio = new PrimalAudioEngine(() => mockCtx as unknown as AudioContext, { loader });
+
+    const soundBank = (
+      audio as unknown as {
+        soundBank: {
+          preload: (
+            ctx: AudioContext,
+            opts?: { priorityIds?: readonly string[] },
+          ) => Promise<number>;
+          playClip: (...args: unknown[]) => boolean;
+          playGroup: (...args: unknown[]) => boolean;
+        };
+      }
+    ).soundBank;
+    const preloadSpy = vi.spyOn(soundBank, "preload");
+    const playClipSpy = vi.spyOn(soundBank, "playClip");
+    const playGroupSpy = vi.spyOn(soundBank, "playGroup");
+
+    audio.unlock();
+    await flushMicrotasks(96);
+    expect(audio.getLoadedClipCount()).toBe(86);
+
+    // 1. Verify PRIORITY_CLIP_IDS includes every required title/ambience/UI/footstep/harvest/combat clip
+    expect(preloadSpy).toHaveBeenCalledTimes(1);
+    const priorityIds = preloadSpy.mock.calls[0]?.[1]?.priorityIds ?? [];
+    const expectedPriorityIds = [
+      "music-title",
+      "amb-beach-waves",
+      "amb-jungle-day",
+      "ui-click",
+      "ui-confirm",
+      "ui-back",
+      "step-sand-1",
+      "step-sand-2",
+      "step-sand-3",
+      "step-sand-4",
+      "step-dirt-1",
+      "step-dirt-2",
+      "step-dirt-3",
+      "step-dirt-4",
+      "step-rock-1",
+      "step-wood-1",
+      "step-water-1",
+      "dino-stomp-heavy",
+      "dino-stomp-light",
+      "harvest-wood-1",
+      "harvest-wood-2",
+      "harvest-stone-1",
+      "harvest-stone-2",
+      "harvest-bush",
+      "melee-swing",
+      "hit-flesh",
+    ];
+    for (const id of expectedPriorityIds) {
+      expect(priorityIds).toContain(id);
+    }
+
+    // 2. Round-robin cycling across all 6 footstep surface groups
+    const surfaceGroups = [
+      {
+        surface: "sand" as const,
+        group: "step-sand",
+        clips: ["step-sand-1", "step-sand-2", "step-sand-3", "step-sand-4"],
+        cooldownSec: 0.11,
+      },
+      {
+        surface: "dirt" as const,
+        group: "step-dirt",
+        clips: ["step-dirt-1", "step-dirt-2", "step-dirt-3", "step-dirt-4"],
+        cooldownSec: 0.11,
+      },
+      {
+        surface: "rock" as const,
+        group: "step-rock",
+        clips: ["step-rock-1", "step-rock-2", "step-rock-3"],
+        cooldownSec: 0.11,
+      },
+      {
+        surface: "wood" as const,
+        group: "step-wood",
+        clips: ["step-wood-1", "step-wood-2", "step-wood-3"],
+        cooldownSec: 0.11,
+      },
+      {
+        surface: "water" as const,
+        group: "step-water",
+        clips: ["step-water-1", "step-water-2"],
+        cooldownSec: 0.11,
+      },
+      {
+        surface: "swim" as const,
+        group: "step-swim",
+        clips: ["step-swim-1", "step-swim-2"],
+        cooldownSec: 0.22,
+      },
+    ];
+
+    for (const entry of surfaceGroups) {
+      playClipSpy.mockClear();
+      playGroupSpy.mockClear();
+      for (const expectedClip of entry.clips) {
+        mockCtx.currentTime += 0.3;
+        audio.playFootstep(entry.surface, false);
+        expect(playGroupSpy).toHaveBeenLastCalledWith(
+          entry.group,
+          expect.objectContaining({
+            rateJitter: 0.04,
+            cooldownSec: entry.cooldownSec,
+            sendToReverb: 0,
+          }),
+        );
+        expect(playClipSpy).toHaveBeenLastCalledWith(
+          expectedClip,
+          expect.objectContaining({
+            rateJitter: 0.04,
+            cooldownSec: entry.cooldownSec,
+            sendToReverb: 0,
+          }),
+        );
+      }
+    }
+
+    // 3. All 4 on-foot gaits via handleEvent() forwarding gait + gainScale
+    const gaitExpectations = [
+      { surface: "dirt" as const, gait: "crouch" as const, gain: 0.52, rate: 0.92 },
+      { surface: "rock" as const, gait: "walk" as const, gain: 0.78, rate: 1.0 },
+      { surface: "wood" as const, gait: "sprint" as const, gain: 1.0, rate: 1.07 },
+      { surface: "swim" as const, gait: "swim" as const, gain: 0.72, rate: 0.96 },
+    ];
+    for (const entry of gaitExpectations) {
+      playGroupSpy.mockClear();
+      mockCtx.currentTime += 0.3;
+      audio.handleEvent(
+        { type: "footstep", surface: entry.surface, mounted: false, gait: entry.gait },
+        undefined,
+        0.5,
+      );
+      const opts = playGroupSpy.mock.calls[0]?.[1] as {
+        gain: number;
+        rate: number;
+        rateJitter: number;
+        sendToReverb: number;
+      };
+      expect(opts.gain).toBeCloseTo(entry.gain * 0.5, 4);
+      expect(opts.rate).toBeCloseTo(entry.rate, 4);
+      expect(opts.rateJitter).toBe(0.04);
+      expect(opts.sendToReverb).toBe(0);
+    }
+
+    // 4. Mounted dry-ground light vs heavy stomps, walk vs sprint
+    playClipSpy.mockClear();
+    mockCtx.currentTime += 0.3;
+    audio.handleEvent({
+      type: "footstep",
+      surface: "dirt",
+      mounted: true,
+      gait: "walk",
+      mountWeight: "light",
+    });
+    expect(playClipSpy).toHaveBeenCalledWith(
+      "dino-stomp-light",
+      expect.objectContaining({
+        gain: 0.82,
+        rate: 1.0,
+        rateJitter: 0.04,
+        cooldownSec: 0.14,
+        sendToReverb: 0,
+      }),
+    );
+
+    playClipSpy.mockClear();
+    mockCtx.currentTime += 0.3;
+    audio.handleEvent({
+      type: "footstep",
+      surface: "rock",
+      mounted: true,
+      gait: "sprint",
+      mountWeight: "heavy",
+    });
+    expect(playClipSpy).toHaveBeenCalledWith(
+      "dino-stomp-heavy",
+      expect.objectContaining({
+        gain: 1.0,
+        rate: 1.06,
+        rateJitter: 0.04,
+        cooldownSec: 0.14,
+        sendToReverb: 0,
+      }),
+    );
+
+    // 5. Mounted water wading plays BOTH step-water splash AND low stomp thud (light & heavy)
+    playClipSpy.mockClear();
+    playGroupSpy.mockClear();
+    mockCtx.currentTime += 0.3;
+    audio.handleEvent(
+      {
+        type: "footstep",
+        surface: "water",
+        mounted: true,
+        gait: "walk",
+        mountWeight: "heavy",
+      },
+      undefined,
+      0.8,
+    );
+    expect(playGroupSpy).toHaveBeenCalledWith(
+      "step-water",
+      expect.objectContaining({
+        rate: 0.84,
+        rateJitter: 0.04,
+        cooldownSec: 0.14,
+        sendToReverb: 0,
+      }),
+    );
+    const heavySplashOpts = playGroupSpy.mock.calls[0]?.[1] as { gain: number };
+    expect(heavySplashOpts.gain).toBeCloseTo(0.95 * 0.8, 4);
+    const heavyThudCall = playClipSpy.mock.calls.find((c) => c[0] === "dino-stomp-heavy");
+    expect(heavyThudCall).toBeDefined();
+    const heavyThudOpts = heavyThudCall?.[1] as { gain: number; rate: number };
+    expect(heavyThudOpts.gain).toBeCloseTo(0.38 * 0.8, 4);
+    expect(heavyThudOpts.rate).toBeCloseTo(0.94, 4);
+
+    playClipSpy.mockClear();
+    playGroupSpy.mockClear();
+    mockCtx.currentTime += 0.3;
+    audio.playFootstep("water", true, 1, "sprint", "light");
+    expect(playGroupSpy).toHaveBeenCalledWith(
+      "step-water",
+      expect.objectContaining({ gain: 0.95, rate: 0.96, sendToReverb: 0 }),
+    );
+    expect(playClipSpy).toHaveBeenCalledWith(
+      "dino-stomp-light",
+      expect.objectContaining({ gain: 0.38, rate: 1.0, sendToReverb: 0 }),
+    );
+
+    // 6. Mounted swim routes to step-swim (not dino-stomp)
+    playClipSpy.mockClear();
+    playGroupSpy.mockClear();
+    mockCtx.currentTime += 0.3;
+    audio.handleEvent({
+      type: "footstep",
+      surface: "swim",
+      mounted: true,
+      gait: "swim",
+      mountWeight: "heavy",
+    });
+    expect(playGroupSpy).toHaveBeenCalledWith(
+      "step-swim",
+      expect.objectContaining({
+        gain: 0.9,
+        rate: 0.85,
+        rateJitter: 0.04,
+        cooldownSec: 0.22,
+        sendToReverb: 0,
+      }),
+    );
+    expect(playClipSpy).not.toHaveBeenCalledWith("dino-stomp-heavy", expect.anything());
+    expect(playClipSpy).not.toHaveBeenCalledWith("dino-stomp-light", expect.anything());
+
+    // 7. dino-unclaimed plays ui-back cleanly via both handleEvent and direct helper
+    playClipSpy.mockClear();
+    mockCtx.currentTime += 0.3;
+    audio.handleEvent({ type: "dino-unclaimed", species: "trike" });
+    expect(playClipSpy).toHaveBeenCalledWith(
+      "ui-back",
+      expect.objectContaining({ rate: 0.92, gain: 0.9, sendToReverb: 0, cooldownSec: 0.08 }),
+    );
+
+    playClipSpy.mockClear();
+    mockCtx.currentTime += 0.3;
+    audio.playDinoUnclaimed();
+    expect(playClipSpy).toHaveBeenCalledWith(
+      "ui-back",
+      expect.objectContaining({ sendToReverb: 0 }),
+    );
+
+    audio.dispose();
+
+    // 8. Procedural fallback coverage for all footstep branches + playDinoUnclaimed + suspended gating
+    const fbCtx = createMockAudioContext("running");
+    const fbAudio = new PrimalAudioEngine(() => fbCtx as unknown as AudioContext, {
+      loader: () => Promise.resolve(null),
+    });
+    fbAudio.unlock();
+
+    const oscBefore = fbCtx.oscillators.length;
+    const srcBefore = fbCtx.bufferSources.length;
+    fbAudio.playFootstep("sand", false, 1, "walk");
+    fbAudio.playFootstep("dirt", false, 1, "sprint");
+    fbAudio.playFootstep("rock", false, 1, "walk");
+    fbAudio.playFootstep("wood", false, 1, "crouch");
+    fbAudio.playFootstep("water", false, 1, "walk");
+    fbAudio.playFootstep("swim", false, 1, "swim");
+    fbAudio.playFootstep("swim", true, 1, "swim", "heavy");
+    fbAudio.playFootstep("water", true, 1, "walk", "heavy");
+    fbAudio.playFootstep("water", true, 1, "walk", "light");
+    fbAudio.playFootstep("dirt", true, 1, "walk", "heavy");
+    fbAudio.playFootstep("dirt", true, 1, "sprint", "light");
+    fbAudio.playDinoUnclaimed();
+
+    // 9 noise bursts (6 on-foot + mounted swim + 2 mounted water) & 6 tones (2 mounted water + 2 mounted dry + 2 unclaim)
+    expect(fbCtx.bufferSources.length).toBe(srcBefore + 9);
+    expect(fbCtx.oscillators.length).toBe(oscBefore + 6);
+    for (const osc of fbCtx.oscillators.slice(oscBefore)) {
+      expect(osc.onended).toBeTypeOf("function");
+    }
+
+    // Suspended context (pending resume) strictly blocks footstep and dino-unclaimed playback
+    fbCtx.state = "suspended";
+    fbCtx.resume = vi.fn(() => new Promise<void>(() => {}));
+    const oscSuspended = fbCtx.oscillators.length;
+    const srcSuspended = fbCtx.bufferSources.length;
+    fbAudio.playFootstep("rock", false, 1, "walk");
+    fbAudio.playDinoUnclaimed();
+    expect(fbCtx.oscillators.length).toBe(oscSuspended);
+    expect(fbCtx.bufferSources.length).toBe(srcSuspended);
+
+    fbAudio.dispose();
+    expect(fbCtx.close).not.toHaveBeenCalled();
   });
 });

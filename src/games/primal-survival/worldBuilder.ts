@@ -8695,6 +8695,24 @@ export class PrimalWorldBuilder {
     this.rebuildResourceBatch(nextBatch, refX, refZ);
   }
 
+  private createStandaloneShakerMesh(proto: Mesh, name: string, parent: TransformNode): Mesh {
+    // Clone a standalone Mesh decoupled from proto's ThinInstance-backed Geometry:
+    // Babylon early-returns in _processRendering when sourceMesh.hasThinInstances === true,
+    // which would otherwise drop InstancedMesh shakers completely while sibling nodes exist.
+    const clone = proto.clone(name, parent, true);
+    clone.makeGeometryUnique();
+    for (const attr of ["world0", "world1", "world2", "world3"]) {
+      clone.removeVerticesData(attr);
+    }
+    clone.unfreezeWorldMatrix();
+    clone.isVisible = true;
+    clone.setEnabled(true);
+    clone.isPickable = false;
+    clone.doNotSyncBoundingInfo = false;
+    clone.refreshBoundingInfo(false);
+    return clone;
+  }
+
   private createPooledShaker(batch: ResourceNodeBatch, poolIndex: number): PooledShakerVisual {
     const root = new TransformNode(`primal-shaker-${batch.key}-${String(poolIndex)}`, this.scene);
     root.parent = this.worldRoot;
@@ -8723,48 +8741,58 @@ export class PrimalWorldBuilder {
     if (!instance) {
       const world = this.world;
       if (batch.key === "beach-stone" && world) {
-        const stone = world.beachStoneProto.createInstance(
+        const stone = this.createStandaloneShakerMesh(
+          world.beachStoneProto,
           `primal-shake-stone-${String(poolIndex)}`,
+          root,
         );
-        stone.position.y = 0.16;
-        stone.isPickable = false;
-        stone.parent = root;
         meshes.push(stone);
       } else if (batch.key === "metal-node" && world) {
-        const rock = world.metalRockProto.createInstance(`primal-shake-metal-${String(poolIndex)}`);
-        rock.position.y = 0.62;
-        rock.isPickable = false;
-        rock.parent = root;
-        const vein = world.metalVeinProto.createInstance(`primal-shake-vein-${String(poolIndex)}`);
-        vein.position.y = 0.62;
-        vein.isPickable = false;
-        vein.parent = root;
+        const rock = this.createStandaloneShakerMesh(
+          world.metalRockProto,
+          `primal-shake-metal-${String(poolIndex)}`,
+          root,
+        );
+        const vein = this.createStandaloneShakerMesh(
+          world.metalVeinProto,
+          `primal-shake-vein-${String(poolIndex)}`,
+          root,
+        );
         meshes.push(rock, vein);
       } else if (batch.key === "silica-pearl" && world) {
-        const shell = world.pearlShellProto.createInstance(
+        const shell = this.createStandaloneShakerMesh(
+          world.pearlShellProto,
           `primal-shake-pearl-${String(poolIndex)}`,
+          root,
         );
-        shell.isPickable = false;
-        shell.parent = root;
-        const core = world.pearlCoreProto.createInstance(
+        const core = this.createStandaloneShakerMesh(
+          world.pearlCoreProto,
           `primal-shake-pearl-core-${String(poolIndex)}`,
+          root,
         );
-        core.position.set(0, 0.28, 0.04);
-        core.isPickable = false;
-        core.parent = root;
         meshes.push(shell, core);
       } else if (batch.key === "island-boulder" && this.boulderProto) {
-        const b = this.boulderProto.createInstance(`primal-shake-boulder-${String(poolIndex)}`);
-        b.position.y = 0.58;
-        b.isPickable = false;
-        b.parent = root;
+        const b = this.createStandaloneShakerMesh(
+          this.boulderProto,
+          `primal-shake-boulder-${String(poolIndex)}`,
+          root,
+        );
         meshes.push(b);
       } else if (batch.key === "berry-bush" && this.bushFoliageProto) {
-        const bush = this.bushFoliageProto.createInstance(`primal-shake-bush-${String(poolIndex)}`);
-        bush.position.y = 0.44;
-        bush.isPickable = false;
-        bush.parent = root;
+        const bush = this.createStandaloneShakerMesh(
+          this.bushFoliageProto,
+          `primal-shake-bush-${String(poolIndex)}`,
+          root,
+        );
         meshes.push(bush);
+        if (this.bushBerryProto) {
+          const berry = this.createStandaloneShakerMesh(
+            this.bushBerryProto,
+            `primal-shake-bush-berry-${String(poolIndex)}`,
+            root,
+          );
+          meshes.push(berry);
+        }
       } else {
         const trunk = CreateCylinder(
           `primal-shake-trunk-${batch.key}-${String(poolIndex)}`,

@@ -8,7 +8,7 @@ import { RawTexture } from "@babylonjs/core/Materials/Textures/rawTexture";
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { Color3, Color4 } from "@babylonjs/core/Maths/math.color";
-import { Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
@@ -3004,6 +3004,609 @@ describe("PrimalEntities3D", () => {
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
     expect(scene.textures.filter((t) => t !== scene.environmentBRDFTexture)).toHaveLength(0);
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("upgrades 1P hands to compiled survivor-hands (flip wrapper, grip/bow toggle, CodexCrystal pulse), upgrades 3P & mounted survivor with 6 skeletal clips + Hand_R tool anchor, covers Stage 5 warmup, and disposes cleanly", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("primal-cam", new Vector3(0, 2, -66), scene);
+    const sunLight = new PointLight("mock-sun", new Vector3(0, 30, 0), scene);
+    const activeCasters = new Set<string>();
+
+    interface MockAnimClip {
+      name: string;
+      from: number;
+      to: number;
+      speedRatio: number;
+      enableBlending: boolean;
+      blendingSpeed: number;
+      isPlaying: boolean;
+      start: ReturnType<typeof vi.fn>;
+      stop: ReturnType<typeof vi.fn>;
+      goToFrame: ReturnType<typeof vi.fn>;
+      dispose: ReturnType<typeof vi.fn>;
+    }
+
+    const survivorClipsByPrefix = new Map<string, Record<string, MockAnimClip>>();
+    const makeAnimClip = (fullName: string): MockAnimClip => {
+      const clip: MockAnimClip = {
+        name: fullName,
+        from: 0,
+        to: 24,
+        speedRatio: 1,
+        enableBlending: false,
+        blendingSpeed: 0.05,
+        isPlaying: false,
+        start: vi.fn((_loop?: boolean, speedRatio?: number) => {
+          clip.isPlaying = true;
+          if (typeof speedRatio === "number") {
+            clip.speedRatio = speedRatio;
+          }
+        }),
+        stop: vi.fn(() => {
+          clip.isPlaying = false;
+        }),
+        goToFrame: vi.fn(),
+        dispose: vi.fn(),
+      };
+      return clip;
+    };
+
+    const compiledSurvivorLoader = vi.fn((source: string | ArrayBufferView, targetScene: Scene) => {
+      const srcStr = typeof source === "string" ? source : "buf";
+
+      if (srcStr.includes("survivor-hands")) {
+        const skinMat = new PBRMaterial("SurvivorSkinMat", targetScene);
+        skinMat.albedoColor = new Color3(0.75, 0.56, 0.42);
+        skinMat.maxSimultaneousLights = 2;
+        const crystalMat = new PBRMaterial("CodexCrystalMat", targetScene);
+        crystalMat.emissiveColor = new Color3(0.2, 0.95, 1.0);
+        crystalMat.emissiveIntensity = 3.4;
+
+        const container = {
+          materials: [skinMat, crystalMat],
+          meshes: [],
+          instantiateModelsToScene: (nameFn: (n: string) => string) => {
+            const gltfRoot = new TransformNode(nameFn("__root__"), targetScene);
+            gltfRoot.rotationQuaternion = new Quaternion(0, 1, 0, 0);
+            gltfRoot.scaling.set(1, 1, -1);
+
+            const handLeft = new TransformNode(nameFn("SurvivorHandLeft"), targetScene);
+            handLeft.position.set(0.187, 0, 0);
+            handLeft.parent = gltfRoot;
+            const leftPrim = new Mesh(nameFn("SurvivorHandLeft_primitive0"), targetScene);
+            leftPrim.material = skinMat;
+            leftPrim.isPickable = true;
+            leftPrim.parent = handLeft;
+
+            const codex = new Mesh(nameFn("CodexCrystal"), targetScene);
+            codex.material = crystalMat;
+            codex.position.set(-0.048, 0.05, 0.152);
+            codex.isPickable = true;
+            codex.parent = handLeft;
+
+            const handRightGrip = new TransformNode(nameFn("SurvivorHandRightGrip"), targetScene);
+            handRightGrip.position.set(0, 0, 0);
+            handRightGrip.parent = gltfRoot;
+            const gripPrim = new Mesh(nameFn("SurvivorHandRightGrip_primitive0"), targetScene);
+            gripPrim.material = skinMat;
+            gripPrim.isPickable = true;
+            gripPrim.parent = handRightGrip;
+
+            const handRightBow = new TransformNode(nameFn("SurvivorHandRightBow"), targetScene);
+            handRightBow.position.set(-0.187, 0, 0);
+            handRightBow.parent = gltfRoot;
+            const bowPrim = new Mesh(nameFn("SurvivorHandRightBow_primitive0"), targetScene);
+            bowPrim.material = skinMat;
+            bowPrim.isPickable = true;
+            bowPrim.parent = handRightBow;
+
+            const created: TransformNode[] = [
+              gltfRoot,
+              handLeft,
+              leftPrim,
+              codex,
+              handRightGrip,
+              gripPrim,
+              handRightBow,
+              bowPrim,
+            ];
+            return {
+              rootNodes: [gltfRoot],
+              animationGroups: [],
+              skeletons: [],
+              dispose: () => {
+                for (let i = created.length - 1; i >= 0; i -= 1) {
+                  const node = created[i];
+                  if (node && !node.isDisposed()) {
+                    node.dispose();
+                  }
+                }
+              },
+            };
+          },
+          dispose: () => {
+            skinMat.dispose();
+            crystalMat.dispose();
+          },
+        } as unknown as AssetContainer;
+        return Promise.resolve(container);
+      }
+
+      if (srcStr.includes("survivor")) {
+        const bodyMat = new PBRMaterial("SurvivorBodyMat", targetScene);
+        bodyMat.albedoColor = new Color3(0.65, 0.55, 0.45);
+        bodyMat.maxSimultaneousLights = 2;
+
+        const container = {
+          materials: [bodyMat],
+          meshes: [],
+          instantiateModelsToScene: (nameFn: (n: string) => string) => {
+            const gltfRoot = new TransformNode(nameFn("__root__"), targetScene);
+            gltfRoot.rotationQuaternion = new Quaternion(0, 1, 0, 0);
+            gltfRoot.scaling.set(1, 1, -1);
+
+            const armature = new TransformNode(nameFn("Survivor_Armature"), targetScene);
+            armature.parent = gltfRoot;
+            const bodyMesh = new Mesh(nameFn("Survivor_Body"), targetScene);
+            bodyMesh.material = bodyMat;
+            bodyMesh.isPickable = true;
+            bodyMesh.parent = armature;
+
+            const handRNode = new TransformNode(nameFn("Hand_R"), targetScene);
+            handRNode.parent = armature;
+
+            const clipNames = ["Idle", "Walk", "Run", "Swim", "Attack", "Ride"] as const;
+            const clips: Record<string, MockAnimClip> = {};
+            const groups: MockAnimClip[] = [];
+            for (const clipName of clipNames) {
+              const clip = makeAnimClip(nameFn(clipName));
+              clips[clipName] = clip;
+              groups.push(clip);
+            }
+            const prefixKey = nameFn("probe").replace(/_probe$/, "");
+            survivorClipsByPrefix.set(prefixKey, clips);
+
+            const created: TransformNode[] = [gltfRoot, armature, bodyMesh, handRNode];
+            return {
+              rootNodes: [gltfRoot],
+              animationGroups: groups,
+              skeletons: [
+                {
+                  name: nameFn("Survivor_Skeleton"),
+                  bones: [
+                    {
+                      name: nameFn("Hand_R"),
+                      getTransformNode: () => handRNode,
+                    },
+                  ],
+                },
+              ],
+              dispose: () => {
+                for (const g of groups) {
+                  g.stop();
+                }
+                for (let i = created.length - 1; i >= 0; i -= 1) {
+                  const node = created[i];
+                  if (node && !node.isDisposed()) {
+                    node.dispose();
+                  }
+                }
+              },
+            };
+          },
+          dispose: () => {
+            bodyMat.dispose();
+          },
+        } as unknown as AssetContainer;
+        return Promise.resolve(container);
+      }
+
+      // Generic dino/tool container
+      const genericMat = new PBRMaterial("GenericPbr", targetScene);
+      const container = {
+        materials: [genericMat],
+        meshes: [],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const rootNode = new TransformNode(nameFn("__root__"), targetScene);
+          const body = new Mesh(nameFn("Dino_Body"), targetScene);
+          body.material = genericMat;
+          body.parent = rootNode;
+          return {
+            rootNodes: [rootNode],
+            animationGroups: [],
+            skeletons: [],
+            dispose: () => {
+              if (!body.isDisposed()) body.dispose();
+              if (!rootNode.isDisposed()) rootNode.dispose();
+            },
+          };
+        },
+        dispose: () => {
+          genericMat.dispose();
+        },
+      } as unknown as AssetContainer;
+      return Promise.resolve(container);
+    });
+
+    const catalog = new PrimalModelCatalog(scene, {
+      loader: compiledSurvivorLoader,
+      autoLoad: false,
+    });
+    const entities = new PrimalEntities3D(scene, camera, catalog, {
+      onAddShadowCaster: (m) => {
+        activeCasters.add(m.name);
+      },
+      onRemoveShadowCaster: (m) => {
+        activeCasters.delete(m.name);
+      },
+    });
+    const sim = new PrimalSimulation(null);
+
+    // 1. Pre-load fallback path: procedural 1P hands & 3P mannequin exist, mounted Raptor builds fallback rider
+    const titleSnap = sim.getSnapshot();
+    expect(scene.getMeshByName("primal-vm-right-palm")).not.toBeNull();
+    expect(scene.getMeshByName("primal-vm-codex-crystal")).not.toBeNull();
+    expect(scene.getMeshByName("primal-3p-neck")).not.toBeNull();
+
+    sim.startNewRun();
+    sim.grantStarterKit();
+    const startSnap = sim.getSnapshot();
+    const raptor = startSnap.dinos.find((d) => d.species === "raptor") as DinoSnapshot;
+    const mountedRaptorSnap: PrimalSnapshot = {
+      ...startSnap,
+      player: { ...startSnap.player, mountedDinoId: raptor.id },
+      dinos: startSnap.dinos.map((d) =>
+        d.id === raptor.id ? { ...d, tamed: true, saddled: true } : d,
+      ),
+    };
+    entities.sync(mountedRaptorSnap, 0.05, false);
+    expect(scene.getMeshByName(`primal-rider-torso-${raptor.id}`)).not.toBeNull();
+
+    // 2. Load all 37 compiled models and upgrade dinos/survivor/rider + 1P hands/tools
+    await catalog.loadProgressive({ batchSize: 12 });
+    entities.rebuildFromModels();
+
+    // Procedural fallback hand & 3P body meshes disposed; pivots & food/shadow preserved
+    expect(scene.getMeshByName("primal-vm-right-palm")).toBeNull();
+    expect(scene.getMeshByName("primal-vm-codex-crystal")).toBeNull();
+    expect(scene.getMeshByName("primal-3p-neck")).toBeNull();
+    expect(scene.getMeshByName("primal-vm-food-ration")).not.toBeNull();
+    expect(scene.getMeshByName("primal-3p-shadow")).not.toBeNull();
+    expect(scene.getTransformNodeByName("primal-vm-left-arm")).not.toBeNull();
+    expect(scene.getTransformNodeByName("primal-vm-right-arm-visuals")).not.toBeNull();
+
+    // Flip wrappers preserve glTF __root__ handedness/Z-forward transform
+    const leftFlip = scene.getTransformNodeByName("primal-vm-hands-left-flip");
+    const rightFlip = scene.getTransformNodeByName("primal-vm-hands-right-flip");
+    expect(leftFlip?.scaling.z).toBe(-1);
+    expect(rightFlip?.scaling.z).toBe(-1);
+    expect(leftFlip?.rotationQuaternion?.y).toBeCloseTo(1, 4);
+    expect(rightFlip?.rotationQuaternion?.y).toBeCloseTo(1, 4);
+
+    // Compiled hand nodes zeroed to local (0,0,0) under their flip wrappers
+    const handLeft = scene.getTransformNodeByName("primal-vm-hands_SurvivorHandLeft");
+    const handRightGrip = scene.getTransformNodeByName("primal-vm-hands_SurvivorHandRightGrip");
+    const handRightBow = scene.getTransformNodeByName("primal-vm-hands_SurvivorHandRightBow");
+    const compiledCodex = scene.getMeshByName("primal-vm-hands_CodexCrystal");
+    const gripPrim = scene.getMeshByName("primal-vm-hands_SurvivorHandRightGrip_primitive0");
+    expect(handLeft?.parent).toBe(leftFlip);
+    expect(handRightGrip?.parent).toBe(rightFlip);
+    expect(handRightBow?.parent).toBe(rightFlip);
+    expect(handLeft?.position.x).toBe(0);
+    expect(handRightGrip?.position.x).toBe(0);
+    expect(handRightBow?.position.x).toBe(0);
+    expect(gripPrim?.isPickable).toBe(false);
+    expect(gripPrim?.doNotSyncBoundingInfo).toBe(true);
+    expect(gripPrim?.alwaysSelectAsActiveMesh).toBe(true);
+    expect(gripPrim?.renderingGroupId).toBe(0);
+    expect((gripPrim?.material as PBRMaterial | null)?.maxSimultaneousLights).toBe(4);
+    expect((compiledCodex?.material as PBRMaterial | null)?.unlit).toBe(true);
+    expect(compiledCodex?.material?.isFrozen).toBe(true);
+
+    // 3. Grip <-> Bow pose toggle & uniform CodexCrystal pulse
+    const pickSnap: PrimalSnapshot = {
+      ...startSnap,
+      player: {
+        ...startSnap.player,
+        mountedDinoId: null,
+        selectedSlot: 0,
+        awakeningProgress: 0.5,
+      },
+    };
+    entities.sync(pickSnap, 0.2, false, 0);
+    expect(handRightGrip?.isEnabled()).toBe(true);
+    expect(handRightBow?.isEnabled()).toBe(false);
+    expect(compiledCodex?.scaling.x).toBeGreaterThan(1.1);
+    expect(compiledCodex?.scaling.y).toBeCloseTo(compiledCodex?.scaling.x ?? 0, 5);
+    expect(compiledCodex?.scaling.z).toBeCloseTo(compiledCodex?.scaling.x ?? 0, 5);
+
+    const bowSnap: PrimalSnapshot = {
+      ...pickSnap,
+      hotbar: pickSnap.hotbar.map((slot, idx) =>
+        idx === 3 ? { ...slot, itemId: "tranq-bow", unlocked: true, count: 10 } : slot,
+      ),
+      player: { ...pickSnap.player, selectedSlot: 3, awakeningProgress: 0 },
+    };
+    entities.sync(bowSnap, 0.3, false, 0.8);
+    expect(handRightGrip?.isEnabled()).toBe(false);
+    expect(handRightBow?.isEnabled()).toBe(true);
+
+    // Swap back to pick -> restores grip pose
+    entities.sync(pickSnap, 0.4, false, 0);
+    expect(handRightGrip?.isEnabled()).toBe(true);
+    expect(handRightBow?.isEnabled()).toBe(false);
+
+    // 4. Mounted Raptor rider upgraded from fallback -> compiled survivor playing Ride at y = -0.31
+    expect(scene.getMeshByName(`primal-rider-torso-${raptor.id}`)).toBeNull();
+    const riderCompiledRoot = scene.getTransformNodeByName(`primal-rider-${raptor.id}_root`);
+    expect(riderCompiledRoot).not.toBeNull();
+    expect(riderCompiledRoot?.position.y).toBeCloseTo(-0.31, 4);
+    const riderClips = survivorClipsByPrefix.get(`primal-rider-${raptor.id}`);
+    expect(riderClips?.Ride?.enableBlending).toBe(true);
+    expect(riderClips?.Ride?.start).toHaveBeenCalledWith(true, 1.0);
+    // Dismounted on pickSnap above -> Ride clip stops cleanly
+    expect(riderClips?.Ride?.stop).toHaveBeenCalled();
+
+    // 5. 3P On-Foot Survivor: Hand_R tool anchor, shadow caster, and Idle -> Walk -> Run -> Attack -> Swim transitions
+    const toolAnchor3p = scene.getTransformNodeByName("primal-3p-hand-tool-anchor");
+    const handR3p = scene.getTransformNodeByName("primal-3p-survivor_Hand_R");
+    const body3p = scene.getMeshByName("primal-3p-survivor_Survivor_Body");
+    expect(toolAnchor3p?.parent).toBe(handR3p);
+    expect(toolAnchor3p?.position.x).toBeCloseTo(0.025, 3);
+    expect(toolAnchor3p?.position.y).toBeCloseTo(0.068, 3);
+    expect(toolAnchor3p?.position.z).toBeCloseTo(0.015, 3);
+    expect(toolAnchor3p?.rotation.x).toBeCloseTo(-0.68, 3);
+    expect(toolAnchor3p?.rotation.y).toBeCloseTo(0.22, 3);
+    expect(toolAnchor3p?.rotation.z).toBeCloseTo(Math.PI, 4);
+    expect(toolAnchor3p?.scaling.x).toBe(-1);
+    expect(body3p?.isPickable).toBe(false);
+
+    // 5b. 1P compiled tool grip alignment inside SurvivorHandRightGrip cavity (x ≈ 0, z ≈ +0.056)
+    const torchRoot1p = scene.getTransformNodeByName("primal-vm-torch-item_root");
+    const stonePickRoot1p = scene.getTransformNodeByName("primal-vm-stone-pick_root");
+    const tranqBowRoot1p = scene.getTransformNodeByName("primal-vm-tranq-bow_root");
+    expect(Math.abs(torchRoot1p?.position.x ?? 99)).toBeLessThanOrEqual(0.01);
+    expect(torchRoot1p?.position.y).toBeCloseTo(0.01, 3);
+    expect(torchRoot1p?.position.z).toBeCloseTo(0.058, 3);
+    expect(Math.abs(stonePickRoot1p?.position.x ?? 99)).toBeLessThanOrEqual(0.01);
+    expect(stonePickRoot1p?.position.y).toBeCloseTo(-0.1, 3);
+    expect(stonePickRoot1p?.position.z).toBeCloseTo(0.104, 3);
+    expect(tranqBowRoot1p?.position.x).toBeCloseTo(-0.024, 3);
+    expect(tranqBowRoot1p?.position.z).toBeCloseTo(0.236, 3);
+
+    const onFootClips = survivorClipsByPrefix.get("primal-3p-survivor");
+    expect(onFootClips?.Idle?.enableBlending).toBe(true);
+    expect(onFootClips?.Idle?.blendingSpeed).toBeCloseTo(0.16, 4);
+
+    // Stationary 3P -> Idle + shadow caster registered
+    const tpIdleSnap: PrimalSnapshot = {
+      ...pickSnap,
+      player: {
+        ...pickSnap.player,
+        cameraView: "third-person",
+        x: 10,
+        y: 1,
+        z: 10,
+        sprinting: false,
+        inWater: false,
+        underwater: false,
+        swingProgress: 0,
+      },
+    };
+    entities.sync(tpIdleSnap, 0.5, false);
+    entities.sync(tpIdleSnap, 0.6, false);
+    expect(entities.isThirdPersonSurvivorVisible()).toBe(true);
+    expect(activeCasters.has("primal-3p-survivor_Survivor_Body")).toBe(true);
+    expect(onFootClips?.Idle?.start).toHaveBeenCalled();
+
+    // Walking -> Walk
+    entities.sync(
+      {
+        ...tpIdleSnap,
+        player: { ...tpIdleSnap.player, x: 10.6, sprinting: false },
+      },
+      0.7,
+      false,
+    );
+    expect(onFootClips?.Walk?.start).toHaveBeenCalled();
+
+    // Sprinting -> Run
+    entities.sync(
+      {
+        ...tpIdleSnap,
+        player: { ...tpIdleSnap.player, x: 11.6, sprinting: true },
+      },
+      0.8,
+      false,
+    );
+    expect(onFootClips?.Run?.start).toHaveBeenCalled();
+
+    // Attacking -> Attack
+    entities.sync(
+      {
+        ...tpIdleSnap,
+        player: { ...tpIdleSnap.player, x: 11.6, swingProgress: 0.4 },
+      },
+      0.9,
+      false,
+    );
+    expect(onFootClips?.Attack?.start).toHaveBeenCalled();
+
+    // Swimming -> Swim
+    entities.sync(
+      {
+        ...tpIdleSnap,
+        player: { ...tpIdleSnap.player, x: 11.6, inWater: true, swingProgress: 0 },
+      },
+      1.0,
+      false,
+    );
+    expect(onFootClips?.Swim?.start).toHaveBeenCalled();
+
+    // Returning to Title hides 3P survivor, stops clips, and unregisters shadow caster
+    entities.sync(titleSnap, 1.1, true);
+    expect(entities.isViewmodelVisible()).toBe(false);
+    expect(entities.isThirdPersonSurvivorVisible()).toBe(false);
+    expect(activeCasters.has("primal-3p-survivor_Survivor_Body")).toBe(false);
+    expect(onFootClips?.Swim?.stop).toHaveBeenCalled();
+
+    // 6. Stage 5 shader warmup exposes BOTH grip & bow hands AND skinned 3P survivor with alwaysSelectAsActiveMesh, then restores cleanly
+    entities.setShaderWarmupViewmodelVisible(true);
+    expect(entities.isViewmodelVisible()).toBe(true);
+    expect(entities.isThirdPersonSurvivorVisible()).toBe(true);
+    expect(handRightGrip?.isEnabled()).toBe(true);
+    expect(handRightBow?.isEnabled()).toBe(true);
+    expect(body3p?.alwaysSelectAsActiveMesh).toBe(true);
+
+    entities.sync(titleSnap, 1.2, true);
+    expect(entities.isViewmodelVisible()).toBe(true);
+    expect(entities.isThirdPersonSurvivorVisible()).toBe(true);
+    expect(handRightBow?.isEnabled()).toBe(true);
+
+    entities.setShaderWarmupViewmodelVisible(false);
+    expect(entities.isViewmodelVisible()).toBe(false);
+    expect(entities.isThirdPersonSurvivorVisible()).toBe(false);
+    expect(handRightGrip?.isEnabled(false)).toBe(true);
+    expect(handRightBow?.isEnabled(false)).toBe(false);
+    expect(body3p?.alwaysSelectAsActiveMesh).toBe(false);
+
+    // Light resync covers compiled hands, 3P survivor, and rider without error
+    entities.resyncVariantLights(sunLight);
+
+    // 7. Zero-leak disposal
+    entities.dispose();
+    catalog.dispose();
+    sunLight.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.textures.filter((t) => t.name.startsWith("primal-"))).toHaveLength(0);
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("calibrates forward saddle & rider placement across rideable dinos (Raptor, Megalodon, Carno, T-Rex, Anky, Pteranodon) and disables collar, saddle, and rider when unclaimed", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("primal-cam", new Vector3(0, 2, -66), scene);
+    const catalog = new PrimalModelCatalog(scene);
+    const entities = new PrimalEntities3D(scene, camera, catalog);
+    const sim = new PrimalSimulation(null);
+    sim.startNewRun();
+
+    const baseSnap = sim.getSnapshot();
+    const raptor = baseSnap.dinos.find((d) => d.species === "raptor") as DinoSnapshot;
+    const megalodon = baseSnap.dinos.find((d) => d.species === "megalodon") as DinoSnapshot;
+    const carno = baseSnap.dinos.find((d) => d.species === "carno") as DinoSnapshot;
+    const trex = baseSnap.dinos.find((d) => d.species === "trex") as DinoSnapshot;
+    const anky = baseSnap.dinos.find((d) => d.species === "anky") as DinoSnapshot;
+    const ptera = baseSnap.dinos.find((d) => d.species === "pteranodon") as DinoSnapshot;
+
+    const targetIds = new Set([raptor.id, megalodon.id, carno.id, trex.id, anky.id, ptera.id]);
+
+    // Step 1: Tame Raptor unsaddled first so tamedCollar is created
+    entities.sync(
+      {
+        ...baseSnap,
+        dinos: baseSnap.dinos.map((d) =>
+          d.id === raptor.id
+            ? { ...d, x: 0, z: -60, tamed: true, saddled: false }
+            : targetIds.has(d.id)
+              ? { ...d, x: 0, z: -60, tamed: true, saddled: true }
+              : d,
+        ),
+      },
+      0.1,
+      false,
+    );
+    const raptorCollar = scene.getMeshByName(`primal-dino-collar-${raptor.id}`);
+    expect(raptorCollar?.isEnabled()).toBe(true);
+
+    // Step 2: Saddle & mount Raptor -> verify forward saddle & aligned rider
+    entities.sync(
+      {
+        ...baseSnap,
+        player: { ...baseSnap.player, mountedDinoId: raptor.id },
+        dinos: baseSnap.dinos.map((d) =>
+          targetIds.has(d.id) ? { ...d, x: 0, z: -60, tamed: true, saddled: true } : d,
+        ),
+      },
+      0.2,
+      false,
+    );
+    const raptorSaddle = scene.getTransformNodeByName(`primal-dino-saddle-${raptor.id}`);
+    const raptorRider = scene.getTransformNodeByName(`primal-dino-rider-${raptor.id}`);
+    expect(raptorCollar?.isEnabled()).toBe(false);
+    expect(raptorSaddle?.isEnabled()).toBe(true);
+    expect(raptorRider?.isEnabled()).toBe(true);
+    expect(raptorSaddle?.position.z).toBeCloseTo(0.78, 3);
+    expect(raptorSaddle?.position.z ?? 0).toBeGreaterThanOrEqual(0.7);
+    expect(raptorSaddle?.position.y).toBeCloseTo(1.43, 3);
+    expect(raptorSaddle?.scaling.x).toBeCloseTo(0.68, 3);
+    expect(raptorRider?.position.z).toBeCloseTo(raptorSaddle?.position.z ?? -99, 5);
+    expect(raptorRider?.position.y).toBeCloseTo(1.43 + 0.08 * 0.68, 4);
+
+    // Step 3: Mount Megalodon -> verify shoulder saddle (behind snout, ahead of dorsal fin), tucked strap & aligned rider
+    entities.sync(
+      {
+        ...baseSnap,
+        player: { ...baseSnap.player, mountedDinoId: megalodon.id },
+        dinos: baseSnap.dinos.map((d) =>
+          targetIds.has(d.id) ? { ...d, x: 0, z: -60, tamed: true, saddled: true } : d,
+        ),
+      },
+      0.3,
+      false,
+    );
+    const megaSaddle = scene.getTransformNodeByName(`primal-dino-saddle-${megalodon.id}`);
+    const megaRider = scene.getTransformNodeByName(`primal-dino-rider-${megalodon.id}`);
+    const megaStrapL = scene.getMeshByName(`primal-saddle-strap-${megalodon.id}-l`);
+    expect(megaSaddle?.position.z).toBeCloseTo(0.88, 3);
+    expect(megaSaddle?.position.z ?? 0).toBeGreaterThanOrEqual(0.78);
+    expect(megaSaddle?.position.z ?? 99).toBeLessThanOrEqual(0.95);
+    expect(megaSaddle?.position.y).toBeCloseTo(1.62, 3);
+    expect(megaSaddle?.scaling.x).toBeCloseTo(0.86, 3);
+    expect(megaStrapL?.scaling.y ?? 99).toBeLessThanOrEqual(0.5);
+    expect(megaStrapL?.position.y ?? -99).toBeGreaterThanOrEqual(-0.12);
+    expect(megaRider?.position.z).toBeCloseTo(megaSaddle?.position.z ?? -99, 5);
+    expect(megaRider?.position.y).toBeCloseTo(1.62 + 0.08 * 0.86, 4);
+
+    // Verify sister calibrated rideable species anchors
+    const carnoSaddle = scene.getTransformNodeByName(`primal-dino-saddle-${carno.id}`);
+    const trexSaddle = scene.getTransformNodeByName(`primal-dino-saddle-${trex.id}`);
+    const ankySaddle = scene.getTransformNodeByName(`primal-dino-saddle-${anky.id}`);
+    const pteraSaddle = scene.getTransformNodeByName(`primal-dino-saddle-${ptera.id}`);
+    expect(carnoSaddle?.position.z).toBeCloseTo(1.1, 3);
+    expect(carnoSaddle?.position.y).toBeCloseTo(2.66, 3);
+    expect(trexSaddle?.position.z).toBeCloseTo(1.65, 3);
+    expect(trexSaddle?.position.y).toBeCloseTo(4.1, 3);
+    expect(ankySaddle?.position.z).toBeCloseTo(0.28, 3);
+    expect(ankySaddle?.position.y).toBeCloseTo(1.72, 3);
+    expect(pteraSaddle?.position.z).toBeCloseTo(-0.08, 3);
+    expect(pteraSaddle?.position.y).toBeCloseTo(0.86, 3);
+
+    // Step 4: Unclaim Raptor (tamed: false, saddled: false, dismounted) -> collar, saddle & rider all disable cleanly
+    entities.sync(
+      {
+        ...baseSnap,
+        player: { ...baseSnap.player, mountedDinoId: null },
+        dinos: baseSnap.dinos.map((d) =>
+          d.id === raptor.id ? { ...d, x: 0, z: -60, tamed: false, saddled: false } : d,
+        ),
+      },
+      0.4,
+      false,
+    );
+    expect(raptorCollar?.isEnabled()).toBe(false);
+    expect(raptorSaddle?.isEnabled()).toBe(false);
+    expect(raptorRider?.isEnabled()).toBe(false);
+
+    entities.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
     scene.dispose();
     engine.dispose();
   });

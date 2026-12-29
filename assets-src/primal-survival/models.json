@@ -673,6 +673,43 @@
         "variant": "bola-item"
       },
       "styleNotes": "Primitive Primal Survival Bola: braided fiber cord grip loop (#C8A670) linked to twin leather-cradled weighted river stones (#7E4F2F pouches, #7D868E stones) with dark hide tie knots."
+    },
+    {
+      "id": "survivor-hands",
+      "kind": "prop",
+      "source": "models/survivor_hands_pbr.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.65,
+      "flatShading": false,
+      "exportAnimations": false,
+      "maxTriangles": 8500,
+      "maxBytes": 4194304,
+      "maxMaterials": 6,
+      "styleNotes": "1024px UV-PBR organic first-person survivor hands: sculpted forearms, overlapping olive-tan linen wrist wraps, stitched dark-brown rawhide bracer, 5 articulated fingers + thumbnails, recessed brushed gunmetal Specimen Implant bezel, and glowing cyan diamond CodexCrystal child mesh."
+    },
+    {
+      "id": "survivor",
+      "kind": "character",
+      "source": "models/ai-raw/survivor.raw.glb",
+      "editScript": "models/rig_survivor.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.75,
+      "flatShading": false,
+      "exportAnimations": true,
+      "requiredAnimations": ["Idle", "Walk", "Run", "Swim", "Attack", "Ride"],
+      "maxTriangles": 12500,
+      "maxBytes": 4194304,
+      "maxMaterials": 4,
+      "params": {
+        "maxTextureSize": 1024,
+        "primaryMeshName": "Survivor_Body",
+        "minIslandFraction": 0.05,
+        "trimBottomFraction": 0.012,
+        "decimateRatio": 0.27,
+        "targetHeight": 1.75,
+        "pivot": "bottom-center"
+      },
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR island survivor facing -Y with 17-bone humanoid armature (sub-armpit BFS skinning) and 6 looping glTF animations (Idle, Walk, Run, Swim, Attack, Ride)."
     }
   ]
 }

@@ -27,7 +27,12 @@ import {
 } from "./constants.ts";
 import { PrimalEntities3D } from "./entities3d.ts";
 import { PrimalHud, type PrimalLoadingState } from "./hud.ts";
-import { getContainerCenterActions, type ContainerFocusColumn } from "./hudCodex.ts";
+import {
+  getCodexGridColumns,
+  getContainerCenterActions,
+  stepCodexGridSelection,
+  type ContainerFocusColumn,
+} from "./hudCodex.ts";
 import { PrimalModelCatalog } from "./modelCatalog.ts";
 import { PrimalSimulation } from "./simulation.ts";
 import type {
@@ -572,11 +577,20 @@ export class PrimalSceneController {
       onSelectCodexTab: (tab) => {
         this.audio.unlock();
         this.audio.playUiMove();
+        this.clearArmedUnclaim();
         this.sim.setCodexTab(tab);
         this.flushAndSync(0);
       },
       onSelectCodexItem: (index) => {
         this.audio.unlock();
+        if (this.sim.getCodexTab() === "dinos") {
+          const target = this.findSelectedTamedDino(index);
+          if (!target || target.id !== this.hud.getArmedUnclaimDinoId()) {
+            this.clearArmedUnclaim();
+          }
+        } else {
+          this.clearArmedUnclaim();
+        }
         this.sim.setCodexSelection(index);
         this.flushAndSync(0);
       },
@@ -604,12 +618,14 @@ export class PrimalSceneController {
       },
       onCommandDino: (dinoId, order) => {
         this.audio.unlock();
+        this.clearArmedUnclaim();
         this.sim.commandDino(dinoId, order);
         this.flushAndSync(0);
       },
       onCloseCodex: () => {
         this.audio.unlock();
         this.audio.playUiBack();
+        this.clearArmedUnclaim();
         this.sim.closeCodex();
         this.postTransitionGuardFrames = 2;
         this.interactLockUntilRelease = true;
@@ -664,6 +680,7 @@ export class PrimalSceneController {
       },
       onSetDinoStance: (dinoId, stance) => {
         this.audio.unlock();
+        this.clearArmedUnclaim();
         if (this.sim.setDinoStance(dinoId, stance)) {
           this.audio.playUiConfirm();
         } else {
@@ -682,6 +699,7 @@ export class PrimalSceneController {
       },
       onTransferItem: (containerId, resource, delta) => {
         this.audio.unlock();
+        this.clearArmedUnclaim();
         if (this.sim.transferContainerItem(containerId, resource, delta)) {
           this.audio.playUiConfirm();
         } else {
@@ -700,6 +718,7 @@ export class PrimalSceneController {
       },
       onAllocateDinoStat: (dinoId, stat) => {
         this.audio.unlock();
+        this.clearArmedUnclaim();
         if (this.sim.allocateDinoStat(dinoId, stat)) {
           this.audio.playUiConfirm();
         } else {
@@ -750,6 +769,7 @@ export class PrimalSceneController {
       },
       onOpenDinoInventory: (dinoId) => {
         this.audio.unlock();
+        this.clearArmedUnclaim();
         if (this.sim.openContainer(dinoId)) {
           this.containerColumn = "player";
           this.containerRowIndex = 0;
@@ -758,6 +778,11 @@ export class PrimalSceneController {
         } else {
           this.audio.playUiBack();
         }
+        this.flushAndSync(0);
+      },
+      onUnclaimDino: (dinoId) => {
+        this.audio.unlock();
+        this.handleUnclaimDinoStep(dinoId);
         this.flushAndSync(0);
       },
     };
@@ -1144,7 +1169,11 @@ export class PrimalSceneController {
         return;
       }
 
-      this.setLoadingProgress(0.89, "STAGING GROVES & DINOSAURS", "Rigging island dinosaurs...");
+      this.setLoadingProgress(
+        0.89,
+        "STAGING GROVES & DINOSAURS",
+        "Rigging dinosaurs & survivor...",
+      );
       this.entities3d.rebuildDinoModelsFromCatalog();
       if (isCancelled()) {
         return;
@@ -1158,7 +1187,7 @@ export class PrimalSceneController {
       this.setLoadingProgress(
         0.91,
         "STAGING GROVES & DINOSAURS",
-        "Equipping survival tools & resyncing lights...",
+        "Equipping survivor hands, tools & resyncing lights...",
       );
       this.entities3d.rebuildToolModelsFromCatalog();
       this.entities3d.finalizeModelRebuild();
@@ -1991,6 +2020,55 @@ export class PrimalSceneController {
     return null;
   }
 
+  private countLivingTamedDinos(): number {
+    let count = 0;
+    const dinos = this.lastSnapshot.dinos;
+    for (let i = 0; i < dinos.length; i += 1) {
+      const d = dinos[i];
+      if (d && d.tamed && d.aiState !== "dead") {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  private getCodexTabItemCount(tab: CodexTab): number {
+    if (tab === "craft") {
+      return CRAFT_RECIPES.length;
+    }
+    if (tab === "blueprints") {
+      return BLUEPRINT_SPECS.length;
+    }
+    if (tab === "dinos") {
+      return this.countLivingTamedDinos();
+    }
+    return 0;
+  }
+
+  private clearArmedUnclaim(): void {
+    if (this.hud.getArmedUnclaimDinoId() !== null) {
+      this.hud.setArmedUnclaimDinoId(null);
+    }
+  }
+
+  private handleUnclaimDinoStep(dinoId: string): boolean {
+    if (this.hud.getArmedUnclaimDinoId() !== dinoId) {
+      this.hud.setArmedUnclaimDinoId(dinoId);
+      this.audio.playUiMove();
+      return false;
+    }
+    this.hud.setArmedUnclaimDinoId(null);
+    const ok = this.sim.unclaimDino(dinoId);
+    if (ok) {
+      this.containerColumn = "player";
+      this.containerRowIndex = 0;
+      this.hud.setContainerFocus("player", 0);
+      return true;
+    }
+    this.audio.playUiBack();
+    return false;
+  }
+
   private computeCameraAimMoveToDistance(): number {
     const p = this.lastSnapshot.player;
     const minDist = 6;
@@ -2066,6 +2144,7 @@ export class PrimalSceneController {
     const centerActions = getContainerCenterActions(this.lastSnapshot);
     const columns = centerActions.length > 0 ? CONTAINER_COLUMNS_3 : CONTAINER_COLUMNS_2;
     if (this.containerColumn === "center" && centerActions.length === 0) {
+      this.clearArmedUnclaim();
       this.containerColumn = "player";
       this.containerRowIndex = 0;
       this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
@@ -2076,6 +2155,7 @@ export class PrimalSceneController {
       const nextIdx = Math.max(0, (colIdx >= 0 ? colIdx : 0) - 1);
       const nextCol = columns[nextIdx] ?? "player";
       if (nextCol !== this.containerColumn) {
+        this.clearArmedUnclaim();
         this.containerColumn = nextCol;
         this.containerRowIndex = 0;
         this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
@@ -2088,6 +2168,7 @@ export class PrimalSceneController {
       const nextIdx = Math.min(columns.length - 1, (colIdx >= 0 ? colIdx : 0) + 1);
       const nextCol = columns[nextIdx] ?? "container";
       if (nextCol !== this.containerColumn) {
+        this.clearArmedUnclaim();
         this.containerColumn = nextCol;
         this.containerRowIndex = 0;
         this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
@@ -2099,12 +2180,14 @@ export class PrimalSceneController {
     if (this.containerColumn === "center") {
       const count = centerActions.length;
       if (count > 0 && this.containerRowIndex >= count) {
+        this.clearArmedUnclaim();
         this.containerRowIndex = count - 1;
         this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
       }
 
       if (input.justPressed.up || input.justPressed.dpadUp) {
         if (count > 0) {
+          this.clearArmedUnclaim();
           this.containerRowIndex = (this.containerRowIndex - 1 + count) % count;
           this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
           this.audio.playUiMove();
@@ -2113,6 +2196,7 @@ export class PrimalSceneController {
       }
       if (input.justPressed.down || input.justPressed.dpadDown) {
         if (count > 0) {
+          this.clearArmedUnclaim();
           this.containerRowIndex = (this.containerRowIndex + 1) % count;
           this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
           this.audio.playUiMove();
@@ -2151,6 +2235,8 @@ export class PrimalSceneController {
           } else {
             this.audio.playUiBack();
           }
+        } else if (action.kind === "unclaim-dino") {
+          this.handleUnclaimDinoStep(action.dinoId);
         } else {
           if (this.sim.allocateDinoStat(action.dinoId, action.stat)) {
             this.audio.playUiConfirm();
@@ -2170,6 +2256,7 @@ export class PrimalSceneController {
 
     if (input.justPressed.up || input.justPressed.dpadUp) {
       if (items.length > 0) {
+        this.clearArmedUnclaim();
         this.containerRowIndex = (this.containerRowIndex - 1 + items.length) % items.length;
         this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
         this.audio.playUiMove();
@@ -2178,6 +2265,7 @@ export class PrimalSceneController {
     }
     if (input.justPressed.down || input.justPressed.dpadDown) {
       if (items.length > 0) {
+        this.clearArmedUnclaim();
         this.containerRowIndex = (this.containerRowIndex + 1) % items.length;
         this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
         this.audio.playUiMove();
@@ -2304,6 +2392,7 @@ export class PrimalSceneController {
   private handleCodexInput(input: InputSnapshot): void {
     if (input.justPressed.pause || input.justPressed.cancel) {
       this.audio.playUiBack();
+      this.clearArmedUnclaim();
       if (this.lastSnapshot.activeContainer !== null) {
         this.sim.closeContainer();
       }
@@ -2317,6 +2406,7 @@ export class PrimalSceneController {
     const tabs =
       this.lastSnapshot.activeContainer !== null ? CODEX_TABS_WITH_CONTAINER : CODEX_TABS;
     if (input.justPressed.bumperLeft || input.justPressed.bumperRight) {
+      this.clearArmedUnclaim();
       const curIdx = tabs.indexOf(codexTab);
       const safeIdx = curIdx >= 0 ? curIdx : 0;
       const delta = input.justPressed.bumperRight ? 1 : -1;
@@ -2326,6 +2416,20 @@ export class PrimalSceneController {
         this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
       }
       this.audio.playUiMove();
+      return;
+    }
+
+    // Xbox Gamepad RT 2-step Arm -> Confirm Unclaim on TRIBE DINOS tab (strictly gated to Xbox mode
+    // so KBM MouseLeft clicks never collide, and handled before RT tool repair)
+    if (
+      codexTab === "dinos" &&
+      this.getActiveInputMode() === "xbox" &&
+      input.justPressed.triggerRight
+    ) {
+      const target = this.findSelectedTamedDino(this.sim.getCodexSelection());
+      if (target) {
+        this.handleUnclaimDinoStep(target.id);
+      }
       return;
     }
 
@@ -2355,6 +2459,7 @@ export class PrimalSceneController {
     ) {
       const target = this.findSelectedTamedDino(this.sim.getCodexSelection());
       if (target) {
+        this.clearArmedUnclaim();
         if (this.sim.openContainer(target.id)) {
           this.containerColumn = "player";
           this.containerRowIndex = 0;
@@ -2396,30 +2501,37 @@ export class PrimalSceneController {
       return;
     }
 
-    const rowStride = codexTab === "dinos" ? 1 : 3;
     const prevSel = this.sim.getCodexSelection();
-    let moved = false;
+    const itemCount = this.getCodexTabItemCount(codexTab);
+    const cols = getCodexGridColumns(codexTab);
+    let dRow = 0;
+    let dCol = 0;
     if (input.justPressed.left || input.justPressed.dpadLeft) {
-      this.sim.setCodexSelection(prevSel - 1);
-      moved = true;
+      dCol = -1;
     } else if (input.justPressed.right || input.justPressed.dpadRight) {
-      this.sim.setCodexSelection(prevSel + 1);
-      moved = true;
+      dCol = 1;
     } else if (input.justPressed.up || input.justPressed.dpadUp) {
-      this.sim.setCodexSelection(prevSel - rowStride);
-      moved = true;
+      dRow = -1;
     } else if (input.justPressed.down || input.justPressed.dpadDown) {
-      this.sim.setCodexSelection(prevSel + rowStride);
-      moved = true;
+      dRow = 1;
+    }
+    const moved = dRow !== 0 || dCol !== 0;
+    if (moved && itemCount > 0) {
+      const nextSel = stepCodexGridSelection(prevSel, itemCount, cols, dRow, dCol);
+      this.sim.setCodexSelection(nextSel);
     }
     const currentSel = this.sim.getCodexSelection();
     if (moved && currentSel !== prevSel) {
+      if (codexTab === "dinos") {
+        this.clearArmedUnclaim();
+      }
       this.audio.playUiMove();
     }
 
     if (codexTab === "dinos" && input.justPressed.actionSecondary) {
       const target = this.findSelectedTamedDino(currentSel);
       if (target) {
+        this.clearArmedUnclaim();
         const curStanceIdx = DINO_STANCE_CYCLE.indexOf(target.stance);
         const nextStance =
           DINO_STANCE_CYCLE[(curStanceIdx + 1) % DINO_STANCE_CYCLE.length] ?? "neutral";
@@ -2455,6 +2567,7 @@ export class PrimalSceneController {
       } else if (codexTab === "dinos") {
         const target = this.findSelectedTamedDino(currentSel);
         if (target) {
+          this.clearArmedUnclaim();
           const nextOrder = target.whistleOrder === "follow" ? "stay" : "follow";
           this.sim.commandDino(target.id, nextOrder);
           this.audio.playUiConfirm();
@@ -2869,7 +2982,7 @@ export class PrimalSceneController {
     ) {
       const speedEst = movedDist / Math.max(0.001, dt);
       if (speedEst > 0.35) {
-        const freq = snapshot.player.sprinting ? 11.5 : 8.2;
+        const freq = snapshot.player.sprinting ? 11.5 : snapshot.player.crouching ? 5.65 : 8.2;
         this.walkBobPhase = (this.walkBobPhase + dt * freq) % (Math.PI * 200);
         const speedRatio = Math.min(1, speedEst / 6.5);
         bobY = Math.sin(this.walkBobPhase * 2) * 0.032 * speedRatio;
@@ -2933,6 +3046,7 @@ export class PrimalSceneController {
 
     if (snap.worldRevision !== this.lastWorldRevision) {
       this.lastWorldRevision = snap.worldRevision;
+      this.clearArmedUnclaim();
       this.codexStatFocusIndex = 0;
       this.containerColumn = "player";
       this.containerRowIndex = 0;
@@ -2956,6 +3070,7 @@ export class PrimalSceneController {
     const currentContainerId = snap.activeContainer?.id ?? null;
     if (currentContainerId !== this.lastActiveContainerId) {
       this.lastActiveContainerId = currentContainerId;
+      this.clearArmedUnclaim();
       if (currentContainerId !== null) {
         this.containerColumn = "player";
         this.containerRowIndex = 0;
@@ -3427,8 +3542,23 @@ export class PrimalSceneController {
           this.flushAndSync(0);
         },
         closeCodex: () => {
+          this.clearArmedUnclaim();
           this.sim.closeCodex();
           this.flushAndSync(0);
+        },
+        unclaimDino: (dinoId: unknown) => {
+          if (typeof dinoId !== "string") {
+            return false;
+          }
+          this.clearArmedUnclaim();
+          const ok = this.sim.unclaimDino(dinoId);
+          if (ok) {
+            this.containerColumn = "player";
+            this.containerRowIndex = 0;
+            this.hud.setContainerFocus("player", 0);
+          }
+          this.flushAndSync(0);
+          return ok;
         },
         grantStarterKit: () => {
           this.ensurePlayingMode();
@@ -3759,6 +3889,9 @@ export class PrimalSceneController {
           debugPanelPaused: this.debugPanelPaused,
           activeOverlay: snap.activeOverlay,
           codexTab: snap.codexTab,
+          codexSelection: snap.codexSelection,
+          armedUnclaimDinoId: this.hud.getArmedUnclaimDinoId(),
+          liveTamedDinos: snap.dinos.filter((d) => d.tamed && d.aiState !== "dead").length,
           day: snap.day,
           timeMinutes: Number(snap.timeMinutes.toFixed(1)),
           dayPhase: snap.dayPhase,

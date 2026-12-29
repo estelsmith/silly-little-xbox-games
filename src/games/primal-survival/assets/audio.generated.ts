@@ -10,68 +10,82 @@
 // @source-hash amb-jungle-night:efbf93ace2fe7e75
 // @source-hash loop-campfire:5b939bc14435ed35
 // @source-hash loop-obelisk-hum:3c7cd1a34639af26
-// @source-hash stinger-level-up:076b6397e0a4766f
-// @source-hash stinger-tame-complete:d7167c0de62f5f2a
-// @source-hash stinger-death:55cda516b16c120d
-// @source-hash stinger-ascension:51213946eccf39b5
-// @source-hash harvest-wood-1:b40c61201bd3e12f
-// @source-hash harvest-wood-2:1b660b5d23a2fb08
-// @source-hash harvest-stone-1:8ac5bd528a58f84a
-// @source-hash harvest-stone-2:c0434ab64b5631c9
-// @source-hash harvest-bush:62ee3796ae648485
-// @source-hash step-sand-1:7752ee7341a20436
-// @source-hash step-sand-2:82ec78d31ccd60c4
-// @source-hash step-water:abd1500c388d17b8
-// @source-hash dino-stomp:2bf27359a5b9f81e
-// @source-hash melee-swing:78f47f9ce1fe4446
-// @source-hash spear-thrust:24e3c936ee51dc98
-// @source-hash bow-release:7189c757e44adc9c
-// @source-hash slingshot-fire:4fd858dbd70ff17d
-// @source-hash bola-throw:a6097bfaab03ecec
-// @source-hash hit-flesh:cedb0bab089076ca
-// @source-hash club-bonk:422ca83a9de27750
-// @source-hash venom-splash:5918c94f67a1aa16
-// @source-hash player-hurt:2d18c46036af34a1
-// @source-hash dino-dodo:ed959c46c6464f22
-// @source-hash dino-parasaur:ca2bf0020be92542
-// @source-hash dino-dilo-hiss:7fe6c1acb16eb360
-// @source-hash dino-trike:2b04406d14d457de
-// @source-hash dino-raptor:16d8db9d212873eb
-// @source-hash dino-trex-roar:dd1e7981b082a6b7
-// @source-hash dino-ko-thud:6d58f9be309500df
-// @source-hash dino-eat-crunch:e35d95fe6f11dfdc
-// @source-hash whistle-follow:e2487c2f5c64a74b
-// @source-hash whistle-stay:32703c1162c6e45e
-// @source-hash ui-click:0cfd9aee91fb62b8
-// @source-hash ui-confirm:a49b0b9bc7bce6e0
-// @source-hash ui-back:4c8390a074ea80a6
-// @source-hash craft-complete:4448f5f6b287c6cc
-// @source-hash build-snap:b55f1e0604b9c03d
-// @source-hash drink-water:a990398f1e15727b
-// @source-hash beacon-chime:4f94c626c6a7f0d0
+// @source-hash stinger-level-up:d4f93053b300f17e
+// @source-hash stinger-tame-complete:e4c6f634f59311c5
+// @source-hash stinger-death:3fdde4c5d67db8c2
+// @source-hash stinger-ascension:97c71f71648fb787
+// @source-hash harvest-wood-1:834ea156b65710bc
+// @source-hash harvest-wood-2:b4653a8f0db07dc1
+// @source-hash harvest-stone-1:9edb2bb68af0c060
+// @source-hash harvest-stone-2:2ac726b04eb34f17
+// @source-hash harvest-bush:9f6d087605d7e771
+// @source-hash step-sand-1:00a55286d30ff461
+// @source-hash step-sand-2:e662c9c6447f6cc8
+// @source-hash step-sand-3:d0c31bf9af1c8e4b
+// @source-hash step-sand-4:8edef3abe4f90721
+// @source-hash step-dirt-1:9f9b3e6d9e690fbe
+// @source-hash step-dirt-2:3f50bd03802daefe
+// @source-hash step-dirt-3:c2822a03ab260347
+// @source-hash step-dirt-4:91f3d29ce158921e
+// @source-hash step-rock-1:e83119341adb4ffa
+// @source-hash step-rock-2:9986431f330b5283
+// @source-hash step-rock-3:c0dedf971df331e7
+// @source-hash step-wood-1:ced69bd02b068cae
+// @source-hash step-wood-2:04f4ef2445ad5baf
+// @source-hash step-wood-3:16ef0dae80d32aa1
+// @source-hash step-water-1:538c7da0a74aa048
+// @source-hash step-water-2:e9d6aa79a9648a2a
+// @source-hash step-swim-1:ec7c82fcbc02a17c
+// @source-hash step-swim-2:1d32684eaeadb4b7
+// @source-hash dino-stomp-heavy:e0224c1fb900faf8
+// @source-hash dino-stomp-light:b0a6df2f6381ee9f
+// @source-hash melee-swing:165b18bf548aa22c
+// @source-hash spear-thrust:2e1935a919e0a757
+// @source-hash bow-release:b7dd74f05bd9eb8a
+// @source-hash slingshot-fire:12db83d2cf683e55
+// @source-hash bola-throw:2924b75705d7f1fc
+// @source-hash hit-flesh:f17268329752cbd5
+// @source-hash club-bonk:feeaa2954a49c856
+// @source-hash venom-splash:9dabd24d2e9f4ef3
+// @source-hash player-hurt:14f0a0040f1291c3
+// @source-hash dino-dodo:9eacd486590b16e2
+// @source-hash dino-parasaur:26ac0e739dd10066
+// @source-hash dino-dilo-hiss:15a201ee5979cb82
+// @source-hash dino-trike:ae7e22314167b383
+// @source-hash dino-raptor:9f38b9a0a140beef
+// @source-hash dino-trex-roar:e2d69c614bec536b
+// @source-hash dino-ko-thud:8c39a408fe57948c
+// @source-hash dino-eat-crunch:5f25b32b141e9a39
+// @source-hash whistle-follow:bc7eadb7aea9d388
+// @source-hash whistle-stay:5244eb024705685b
+// @source-hash ui-click:6698f36333b4d252
+// @source-hash ui-confirm:071ab65f810e9675
+// @source-hash ui-back:ad43ebce58068188
+// @source-hash craft-complete:dcd7f3de35b2c908
+// @source-hash build-snap:a64cfe55e22e2f70
+// @source-hash drink-water:7a7463e095095e22
+// @source-hash beacon-chime:00f332a42edd8b3d
 // @source-hash music-boss:987d28ac81f9e14f
-// @source-hash stinger-dawn:e1d324f33c80ce1b
+// @source-hash stinger-dawn:e1656477b1843289
 // @source-hash stinger-dusk:dc726da1e2fb431d
-// @source-hash stinger-field-journal:1ade6559d9e01a69
+// @source-hash stinger-field-journal:e28efa941ff18721
 // @source-hash amb-rain-storm:cd5637c8ffb87c03
 // @source-hash amb-underwater:a3eb6d8277d6ea91
 // @source-hash loop-torch-flame:71a872c21728efcc
 // @source-hash loop-heartbeat:86eea717ce7db5e3
-// @source-hash sfx-thunder-roll:a5f673e4ec8d83ca
-// @source-hash water-submerge:c549469e7c5f4ec5
-// @source-hash bow-draw:5693fc04a6857077
-// @source-hash spear-break:e9f6f71d297fb971
-// @source-hash harvest-carcass:48252aada557dda0
-// @source-hash harvest-tree-fall:d47652b8f20120bf
-// @source-hash step-dirt-1:1792f458908734de
-// @source-hash step-dirt-2:c5608beb52239bbb
-// @source-hash torch-ignite:8b571200a804cc4b
-// @source-hash status-shiver:ebda961d54ff14b3
-// @source-hash whistle-attack:9f6c42a08cc423a2
-// @source-hash dino-ptera:e29461217c92ad78
-// @source-hash dino-stego:06af7d0098b376e6
-// @source-hash dino-carno:650c857945931481
-// @source-hash dino-saddle-mount:e5841deb37cf5d6c
+// @source-hash sfx-thunder-roll:0a0d835bc085ee0b
+// @source-hash water-submerge:916b8f5cf789c9e4
+// @source-hash bow-draw:f2d0bc16904a6417
+// @source-hash spear-break:9ad03cde6661b399
+// @source-hash harvest-carcass:4cced3bded5e5eef
+// @source-hash harvest-tree-fall:0af42f6577f3a714
+// @source-hash torch-ignite:a2b9878f8e26c962
+// @source-hash status-shiver:abfd8f838dab1e82
+// @source-hash whistle-attack:f79d21c586ffb1bd
+// @source-hash dino-ptera:8b76056367c2422b
+// @source-hash dino-stego:bfdc9b33ecf72b34
+// @source-hash dino-carno:4067bac39d299a5d
+// @source-hash dino-saddle-mount:13b3b6ca5faeb09a
 
 import type { CompiledAudioAsset } from "../../../shared/soundAssets.ts";
 import musicTitleAudioUrl from "./audio/music-title.mp3";
@@ -95,8 +109,24 @@ import harvestStone2AudioUrl from "./audio/harvest-stone-2.mp3";
 import harvestBushAudioUrl from "./audio/harvest-bush.mp3";
 import stepSand1AudioUrl from "./audio/step-sand-1.mp3";
 import stepSand2AudioUrl from "./audio/step-sand-2.mp3";
-import stepWaterAudioUrl from "./audio/step-water.mp3";
-import dinoStompAudioUrl from "./audio/dino-stomp.mp3";
+import stepSand3AudioUrl from "./audio/step-sand-3.mp3";
+import stepSand4AudioUrl from "./audio/step-sand-4.mp3";
+import stepDirt1AudioUrl from "./audio/step-dirt-1.mp3";
+import stepDirt2AudioUrl from "./audio/step-dirt-2.mp3";
+import stepDirt3AudioUrl from "./audio/step-dirt-3.mp3";
+import stepDirt4AudioUrl from "./audio/step-dirt-4.mp3";
+import stepRock1AudioUrl from "./audio/step-rock-1.mp3";
+import stepRock2AudioUrl from "./audio/step-rock-2.mp3";
+import stepRock3AudioUrl from "./audio/step-rock-3.mp3";
+import stepWood1AudioUrl from "./audio/step-wood-1.mp3";
+import stepWood2AudioUrl from "./audio/step-wood-2.mp3";
+import stepWood3AudioUrl from "./audio/step-wood-3.mp3";
+import stepWater1AudioUrl from "./audio/step-water-1.mp3";
+import stepWater2AudioUrl from "./audio/step-water-2.mp3";
+import stepSwim1AudioUrl from "./audio/step-swim-1.mp3";
+import stepSwim2AudioUrl from "./audio/step-swim-2.mp3";
+import dinoStompHeavyAudioUrl from "./audio/dino-stomp-heavy.mp3";
+import dinoStompLightAudioUrl from "./audio/dino-stomp-light.mp3";
 import meleeSwingAudioUrl from "./audio/melee-swing.mp3";
 import spearThrustAudioUrl from "./audio/spear-thrust.mp3";
 import bowReleaseAudioUrl from "./audio/bow-release.mp3";
@@ -137,8 +167,6 @@ import bowDrawAudioUrl from "./audio/bow-draw.mp3";
 import spearBreakAudioUrl from "./audio/spear-break.mp3";
 import harvestCarcassAudioUrl from "./audio/harvest-carcass.mp3";
 import harvestTreeFallAudioUrl from "./audio/harvest-tree-fall.mp3";
-import stepDirt1AudioUrl from "./audio/step-dirt-1.mp3";
-import stepDirt2AudioUrl from "./audio/step-dirt-2.mp3";
 import torchIgniteAudioUrl from "./audio/torch-ignite.mp3";
 import statusShiverAudioUrl from "./audio/status-shiver.mp3";
 import whistleAttackAudioUrl from "./audio/whistle-attack.mp3";
@@ -295,10 +323,10 @@ const STINGER_DEATH_AUDIO: CompiledAudioAsset = {
   id: "stinger-death",
   url: stingerDeathAudioUrl,
   kind: "sfx",
-  durationSec: 3.422,
+  durationSec: 3.448,
   sampleRate: 44100,
   channels: 2,
-  bytes: 55214,
+  bytes: 55632,
   loop: false,
   gain: 0.88,
 };
@@ -307,10 +335,10 @@ const STINGER_ASCENSION_AUDIO: CompiledAudioAsset = {
   id: "stinger-ascension",
   url: stingerAscensionAudioUrl,
   kind: "sfx",
-  durationSec: 4.624,
+  durationSec: 4.65,
   sampleRate: 44100,
   channels: 2,
-  bytes: 74440,
+  bytes: 74858,
   loop: false,
   gain: 0.92,
 };
@@ -332,10 +360,10 @@ const HARVEST_WOOD_2_AUDIO: CompiledAudioAsset = {
   id: "harvest-wood-2",
   url: harvestWood2AudioUrl,
   kind: "sfx",
-  durationSec: 0.47,
+  durationSec: 0.444,
   sampleRate: 44100,
   channels: 1,
-  bytes: 6000,
+  bytes: 5687,
   loop: false,
   gain: 0.85,
   group: "harvest-wood",
@@ -358,10 +386,10 @@ const HARVEST_STONE_2_AUDIO: CompiledAudioAsset = {
   id: "harvest-stone-2",
   url: harvestStone2AudioUrl,
   kind: "sfx",
-  durationSec: 0.444,
+  durationSec: 0.47,
   sampleRate: 44100,
   channels: 1,
-  bytes: 5687,
+  bytes: 6000,
   loop: false,
   gain: 0.85,
   group: "harvest-stone",
@@ -383,12 +411,12 @@ const STEP_SAND_1_AUDIO: CompiledAudioAsset = {
   id: "step-sand-1",
   url: stepSand1AudioUrl,
   kind: "sfx",
-  durationSec: 0.313,
+  durationSec: 0.261,
   sampleRate: 44100,
   channels: 1,
-  bytes: 4120,
+  bytes: 3493,
   loop: false,
-  gain: 0.64,
+  gain: 0.68,
   group: "step-sand",
 };
 
@@ -396,30 +424,226 @@ const STEP_SAND_2_AUDIO: CompiledAudioAsset = {
   id: "step-sand-2",
   url: stepSand2AudioUrl,
   kind: "sfx",
-  durationSec: 0.313,
+  durationSec: 0.261,
   sampleRate: 44100,
   channels: 1,
-  bytes: 4120,
+  bytes: 3493,
   loop: false,
-  gain: 0.64,
+  gain: 0.68,
   group: "step-sand",
 };
 
-const STEP_WATER_AUDIO: CompiledAudioAsset = {
-  id: "step-water",
-  url: stepWaterAudioUrl,
+const STEP_SAND_3_AUDIO: CompiledAudioAsset = {
+  id: "step-sand-3",
+  url: stepSand3AudioUrl,
   kind: "sfx",
-  durationSec: 0.418,
+  durationSec: 0.261,
   sampleRate: 44100,
   channels: 1,
-  bytes: 5374,
+  bytes: 3493,
   loop: false,
-  gain: 0.72,
+  gain: 0.68,
+  group: "step-sand",
 };
 
-const DINO_STOMP_AUDIO: CompiledAudioAsset = {
-  id: "dino-stomp",
-  url: dinoStompAudioUrl,
+const STEP_SAND_4_AUDIO: CompiledAudioAsset = {
+  id: "step-sand-4",
+  url: stepSand4AudioUrl,
+  kind: "sfx",
+  durationSec: 0.261,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 3493,
+  loop: false,
+  gain: 0.68,
+  group: "step-sand",
+};
+
+const STEP_DIRT_1_AUDIO: CompiledAudioAsset = {
+  id: "step-dirt-1",
+  url: stepDirt1AudioUrl,
+  kind: "sfx",
+  durationSec: 0.261,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 3493,
+  loop: false,
+  gain: 0.68,
+  group: "step-dirt",
+};
+
+const STEP_DIRT_2_AUDIO: CompiledAudioAsset = {
+  id: "step-dirt-2",
+  url: stepDirt2AudioUrl,
+  kind: "sfx",
+  durationSec: 0.261,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 3493,
+  loop: false,
+  gain: 0.68,
+  group: "step-dirt",
+};
+
+const STEP_DIRT_3_AUDIO: CompiledAudioAsset = {
+  id: "step-dirt-3",
+  url: stepDirt3AudioUrl,
+  kind: "sfx",
+  durationSec: 0.261,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 3493,
+  loop: false,
+  gain: 0.68,
+  group: "step-dirt",
+};
+
+const STEP_DIRT_4_AUDIO: CompiledAudioAsset = {
+  id: "step-dirt-4",
+  url: stepDirt4AudioUrl,
+  kind: "sfx",
+  durationSec: 0.261,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 3493,
+  loop: false,
+  gain: 0.68,
+  group: "step-dirt",
+};
+
+const STEP_ROCK_1_AUDIO: CompiledAudioAsset = {
+  id: "step-rock-1",
+  url: stepRock1AudioUrl,
+  kind: "sfx",
+  durationSec: 0.235,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 3179,
+  loop: false,
+  gain: 0.68,
+  group: "step-rock",
+};
+
+const STEP_ROCK_2_AUDIO: CompiledAudioAsset = {
+  id: "step-rock-2",
+  url: stepRock2AudioUrl,
+  kind: "sfx",
+  durationSec: 0.235,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 3179,
+  loop: false,
+  gain: 0.68,
+  group: "step-rock",
+};
+
+const STEP_ROCK_3_AUDIO: CompiledAudioAsset = {
+  id: "step-rock-3",
+  url: stepRock3AudioUrl,
+  kind: "sfx",
+  durationSec: 0.235,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 3179,
+  loop: false,
+  gain: 0.68,
+  group: "step-rock",
+};
+
+const STEP_WOOD_1_AUDIO: CompiledAudioAsset = {
+  id: "step-wood-1",
+  url: stepWood1AudioUrl,
+  kind: "sfx",
+  durationSec: 0.235,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 3179,
+  loop: false,
+  gain: 0.7,
+  group: "step-wood",
+};
+
+const STEP_WOOD_2_AUDIO: CompiledAudioAsset = {
+  id: "step-wood-2",
+  url: stepWood2AudioUrl,
+  kind: "sfx",
+  durationSec: 0.235,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 3179,
+  loop: false,
+  gain: 0.7,
+  group: "step-wood",
+};
+
+const STEP_WOOD_3_AUDIO: CompiledAudioAsset = {
+  id: "step-wood-3",
+  url: stepWood3AudioUrl,
+  kind: "sfx",
+  durationSec: 0.235,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 3179,
+  loop: false,
+  gain: 0.7,
+  group: "step-wood",
+};
+
+const STEP_WATER_1_AUDIO: CompiledAudioAsset = {
+  id: "step-water-1",
+  url: stepWater1AudioUrl,
+  kind: "sfx",
+  durationSec: 0.366,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 4747,
+  loop: false,
+  gain: 0.74,
+  group: "step-water",
+};
+
+const STEP_WATER_2_AUDIO: CompiledAudioAsset = {
+  id: "step-water-2",
+  url: stepWater2AudioUrl,
+  kind: "sfx",
+  durationSec: 0.366,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 4747,
+  loop: false,
+  gain: 0.74,
+  group: "step-water",
+};
+
+const STEP_SWIM_1_AUDIO: CompiledAudioAsset = {
+  id: "step-swim-1",
+  url: stepSwim1AudioUrl,
+  kind: "sfx",
+  durationSec: 0.392,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 5060,
+  loop: false,
+  gain: 0.72,
+  group: "step-swim",
+};
+
+const STEP_SWIM_2_AUDIO: CompiledAudioAsset = {
+  id: "step-swim-2",
+  url: stepSwim2AudioUrl,
+  kind: "sfx",
+  durationSec: 0.392,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 5060,
+  loop: false,
+  gain: 0.72,
+  group: "step-swim",
+};
+
+const DINO_STOMP_HEAVY_AUDIO: CompiledAudioAsset = {
+  id: "dino-stomp-heavy",
+  url: dinoStompHeavyAudioUrl,
   kind: "sfx",
   durationSec: 0.496,
   sampleRate: 44100,
@@ -429,14 +653,26 @@ const DINO_STOMP_AUDIO: CompiledAudioAsset = {
   gain: 0.88,
 };
 
-const MELEE_SWING_AUDIO: CompiledAudioAsset = {
-  id: "melee-swing",
-  url: meleeSwingAudioUrl,
+const DINO_STOMP_LIGHT_AUDIO: CompiledAudioAsset = {
+  id: "dino-stomp-light",
+  url: dinoStompLightAudioUrl,
   kind: "sfx",
   durationSec: 0.313,
   sampleRate: 44100,
   channels: 1,
   bytes: 4120,
+  loop: false,
+  gain: 0.78,
+};
+
+const MELEE_SWING_AUDIO: CompiledAudioAsset = {
+  id: "melee-swing",
+  url: meleeSwingAudioUrl,
+  kind: "sfx",
+  durationSec: 0.34,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 4433,
   loop: false,
   gain: 0.7,
 };
@@ -445,10 +681,10 @@ const SPEAR_THRUST_AUDIO: CompiledAudioAsset = {
   id: "spear-thrust",
   url: spearThrustAudioUrl,
   kind: "sfx",
-  durationSec: 0.366,
+  durationSec: 0.287,
   sampleRate: 44100,
   channels: 1,
-  bytes: 4747,
+  bytes: 3806,
   loop: false,
   gain: 0.8,
 };
@@ -457,10 +693,10 @@ const BOW_RELEASE_AUDIO: CompiledAudioAsset = {
   id: "bow-release",
   url: bowReleaseAudioUrl,
   kind: "sfx",
-  durationSec: 0.392,
+  durationSec: 0.47,
   sampleRate: 44100,
   channels: 1,
-  bytes: 5060,
+  bytes: 6000,
   loop: false,
   gain: 0.86,
 };
@@ -505,10 +741,10 @@ const CLUB_BONK_AUDIO: CompiledAudioAsset = {
   id: "club-bonk",
   url: clubBonkAudioUrl,
   kind: "sfx",
-  durationSec: 0.392,
+  durationSec: 0.418,
   sampleRate: 44100,
   channels: 1,
-  bytes: 5060,
+  bytes: 5374,
   loop: false,
   gain: 0.88,
 };
@@ -529,10 +765,10 @@ const PLAYER_HURT_AUDIO: CompiledAudioAsset = {
   id: "player-hurt",
   url: playerHurtAudioUrl,
   kind: "sfx",
-  durationSec: 0.444,
+  durationSec: 0.47,
   sampleRate: 44100,
   channels: 1,
-  bytes: 5687,
+  bytes: 6000,
   loop: false,
   gain: 0.88,
 };
@@ -541,10 +777,10 @@ const DINO_DODO_AUDIO: CompiledAudioAsset = {
   id: "dino-dodo",
   url: dinoDodoAudioUrl,
   kind: "sfx",
-  durationSec: 0.679,
+  durationSec: 0.731,
   sampleRate: 44100,
   channels: 1,
-  bytes: 8508,
+  bytes: 9135,
   loop: false,
   gain: 0.82,
 };
@@ -589,10 +825,10 @@ const DINO_RAPTOR_AUDIO: CompiledAudioAsset = {
   id: "dino-raptor",
   url: dinoRaptorAudioUrl,
   kind: "sfx",
-  durationSec: 0.888,
+  durationSec: 0.967,
   sampleRate: 44100,
   channels: 1,
-  bytes: 11016,
+  bytes: 11956,
   loop: false,
   gain: 0.84,
 };
@@ -613,10 +849,10 @@ const DINO_KO_THUD_AUDIO: CompiledAudioAsset = {
   id: "dino-ko-thud",
   url: dinoKoThudAudioUrl,
   kind: "sfx",
-  durationSec: 0.967,
+  durationSec: 0.914,
   sampleRate: 44100,
   channels: 1,
-  bytes: 11956,
+  bytes: 11329,
   loop: false,
   gain: 0.88,
 };
@@ -661,10 +897,10 @@ const UI_CLICK_AUDIO: CompiledAudioAsset = {
   id: "ui-click",
   url: uiClickAudioUrl,
   kind: "sfx",
-  durationSec: 0.157,
+  durationSec: 0.183,
   sampleRate: 44100,
   channels: 1,
-  bytes: 2239,
+  bytes: 2552,
   loop: false,
   gain: 0.65,
 };
@@ -697,10 +933,10 @@ const CRAFT_COMPLETE_AUDIO: CompiledAudioAsset = {
   id: "craft-complete",
   url: craftCompleteAudioUrl,
   kind: "sfx",
-  durationSec: 0.627,
+  durationSec: 0.496,
   sampleRate: 44100,
   channels: 1,
-  bytes: 7881,
+  bytes: 6314,
   loop: false,
   gain: 0.84,
 };
@@ -709,10 +945,10 @@ const BUILD_SNAP_AUDIO: CompiledAudioAsset = {
   id: "build-snap",
   url: buildSnapAudioUrl,
   kind: "sfx",
-  durationSec: 0.522,
+  durationSec: 0.549,
   sampleRate: 44100,
   channels: 1,
-  bytes: 6627,
+  bytes: 6941,
   loop: false,
   gain: 0.86,
 };
@@ -889,10 +1125,10 @@ const HARVEST_CARCASS_AUDIO: CompiledAudioAsset = {
   id: "harvest-carcass",
   url: harvestCarcassAudioUrl,
   kind: "sfx",
-  durationSec: 0.444,
+  durationSec: 0.157,
   sampleRate: 44100,
   channels: 1,
-  bytes: 5687,
+  bytes: 2239,
   loop: false,
   gain: 0.85,
 };
@@ -907,32 +1143,6 @@ const HARVEST_TREE_FALL_AUDIO: CompiledAudioAsset = {
   bytes: 20420,
   loop: false,
   gain: 0.88,
-};
-
-const STEP_DIRT_1_AUDIO: CompiledAudioAsset = {
-  id: "step-dirt-1",
-  url: stepDirt1AudioUrl,
-  kind: "sfx",
-  durationSec: 0.261,
-  sampleRate: 44100,
-  channels: 1,
-  bytes: 3493,
-  loop: false,
-  gain: 0.62,
-  group: "step-dirt",
-};
-
-const STEP_DIRT_2_AUDIO: CompiledAudioAsset = {
-  id: "step-dirt-2",
-  url: stepDirt2AudioUrl,
-  kind: "sfx",
-  durationSec: 0.287,
-  sampleRate: 44100,
-  channels: 1,
-  bytes: 3806,
-  loop: false,
-  gain: 0.64,
-  group: "step-dirt",
 };
 
 const TORCH_IGNITE_AUDIO: CompiledAudioAsset = {
@@ -951,10 +1161,10 @@ const STATUS_SHIVER_AUDIO: CompiledAudioAsset = {
   id: "status-shiver",
   url: statusShiverAudioUrl,
   kind: "sfx",
-  durationSec: 0.784,
+  durationSec: 0.731,
   sampleRate: 44100,
   channels: 1,
-  bytes: 9762,
+  bytes: 9135,
   loop: false,
   gain: 0.74,
 };
@@ -975,10 +1185,10 @@ const DINO_PTERA_AUDIO: CompiledAudioAsset = {
   id: "dino-ptera",
   url: dinoPteraAudioUrl,
   kind: "sfx",
-  durationSec: 1.176,
+  durationSec: 1.202,
   sampleRate: 44100,
   channels: 1,
-  bytes: 14464,
+  bytes: 14778,
   loop: false,
   gain: 0.84,
 };
@@ -987,10 +1197,10 @@ const DINO_STEGO_AUDIO: CompiledAudioAsset = {
   id: "dino-stego",
   url: dinoStegoAudioUrl,
   kind: "sfx",
-  durationSec: 1.28,
+  durationSec: 1.071,
   sampleRate: 44100,
   channels: 1,
-  bytes: 15718,
+  bytes: 13210,
   loop: false,
   gain: 0.86,
 };
@@ -999,10 +1209,10 @@ const DINO_CARNO_AUDIO: CompiledAudioAsset = {
   id: "dino-carno",
   url: dinoCarnoAudioUrl,
   kind: "sfx",
-  durationSec: 1.28,
+  durationSec: 1.306,
   sampleRate: 44100,
   channels: 1,
-  bytes: 15718,
+  bytes: 16031,
   loop: false,
   gain: 0.88,
 };
@@ -1041,8 +1251,24 @@ export const AUDIO_ASSET_LIST: readonly CompiledAudioAsset[] = [
   HARVEST_BUSH_AUDIO,
   STEP_SAND_1_AUDIO,
   STEP_SAND_2_AUDIO,
-  STEP_WATER_AUDIO,
-  DINO_STOMP_AUDIO,
+  STEP_SAND_3_AUDIO,
+  STEP_SAND_4_AUDIO,
+  STEP_DIRT_1_AUDIO,
+  STEP_DIRT_2_AUDIO,
+  STEP_DIRT_3_AUDIO,
+  STEP_DIRT_4_AUDIO,
+  STEP_ROCK_1_AUDIO,
+  STEP_ROCK_2_AUDIO,
+  STEP_ROCK_3_AUDIO,
+  STEP_WOOD_1_AUDIO,
+  STEP_WOOD_2_AUDIO,
+  STEP_WOOD_3_AUDIO,
+  STEP_WATER_1_AUDIO,
+  STEP_WATER_2_AUDIO,
+  STEP_SWIM_1_AUDIO,
+  STEP_SWIM_2_AUDIO,
+  DINO_STOMP_HEAVY_AUDIO,
+  DINO_STOMP_LIGHT_AUDIO,
   MELEE_SWING_AUDIO,
   SPEAR_THRUST_AUDIO,
   BOW_RELEASE_AUDIO,
@@ -1083,8 +1309,6 @@ export const AUDIO_ASSET_LIST: readonly CompiledAudioAsset[] = [
   SPEAR_BREAK_AUDIO,
   HARVEST_CARCASS_AUDIO,
   HARVEST_TREE_FALL_AUDIO,
-  STEP_DIRT_1_AUDIO,
-  STEP_DIRT_2_AUDIO,
   TORCH_IGNITE_AUDIO,
   STATUS_SHIVER_AUDIO,
   WHISTLE_ATTACK_AUDIO,

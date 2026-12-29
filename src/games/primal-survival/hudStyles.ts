@@ -2654,6 +2654,36 @@ export const HUD_STYLES = `
   color: #ffffff;
   box-shadow: 0 0 12px rgba(250, 204, 21, 0.55);
 }
+.primal-mini-btn.danger {
+  background: rgba(88, 18, 24, 0.92);
+  border-color: #f87171;
+  color: #fee2e2;
+}
+.primal-mini-btn.danger:hover {
+  background: rgba(127, 29, 29, 0.96);
+  border-color: #fecaca;
+  color: #ffffff;
+}
+.primal-mini-btn.danger.selected {
+  background: rgba(138, 24, 32, 0.98);
+  border: 2px solid #ffffff;
+  outline: 1.5px solid #f87171;
+  outline-offset: 1px;
+  color: #ffffff;
+  box-shadow: 0 0 14px rgba(248, 113, 113, 0.65);
+}
+.primal-mini-btn.danger.armed {
+  background: rgba(185, 28, 28, 0.98);
+  border: 2px solid #ff4545;
+  color: #ffffff;
+  box-shadow: 0 0 16px rgba(239, 68, 68, 0.85);
+  animation: primal-pulse-crimson 0.9s ease-in-out infinite;
+}
+.primal-mini-btn.danger.armed.selected {
+  border: 2px solid #ffffff;
+  outline: 2px solid #ff6b6b;
+  outline-offset: 1px;
+}
 .primal-empty-note {
   padding: 24px;
   text-align: center;

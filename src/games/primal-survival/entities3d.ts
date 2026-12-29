@@ -165,6 +165,10 @@ interface DinoRig {
   tamedCollar: AbstractMesh | null;
   saddleRoot: TransformNode | null;
   riderRoot: TransformNode | null;
+  riderInstance: ModelInstance | null;
+  riderCompiledMeshes: AbstractMesh[];
+  riderAnimRide: AnimationGroup | null;
+  riderUsingCompiled: boolean;
   sleepStarsRoot: TransformNode | null;
   sleepStars: AbstractMesh[];
   sleepHalo: AbstractMesh | null;
@@ -247,6 +251,8 @@ interface VfxRing {
   baseY: number;
 }
 
+type SurvivorAnimClip = "none" | "idle" | "walk" | "run" | "swim" | "attack";
+
 interface ThirdPersonSurvivorRig {
   readonly root: TransformNode;
   readonly bodyPivot: TransformNode;
@@ -256,8 +262,21 @@ interface ThirdPersonSurvivorRig {
   readonly rightArm: TransformNode;
   readonly rightHandToolAnchor: TransformNode;
   readonly handToolNodes: Readonly<Record<ToolTierId, TransformNode>>;
-  readonly meshes: readonly AbstractMesh[];
+  readonly fallbackBodyMeshes: AbstractMesh[];
+  readonly toolMeshes: readonly AbstractMesh[];
+  readonly shadowMesh: AbstractMesh;
   readonly nodes: readonly TransformNode[];
+  instance: ModelInstance | null;
+  compiledMeshes: AbstractMesh[];
+  animIdle: AnimationGroup | null;
+  animWalk: AnimationGroup | null;
+  animRun: AnimationGroup | null;
+  animSwim: AnimationGroup | null;
+  animAttack: AnimationGroup | null;
+  activeAnimClip: SurvivorAnimClip;
+  shadowCasterMesh: AbstractMesh | null;
+  isShadowCaster: boolean;
+  usingCompiled: boolean;
 }
 
 interface DrawablePartRef {
@@ -316,9 +335,9 @@ const SPECIES_ANCHORS: Readonly<Record<DinoSpeciesId, SpeciesMountAnchor>> = {
     collarZ: 0.96,
     collarDiameter: 0.42,
     collarRotX: 0.42,
-    saddleY: 1.72,
-    saddleZ: 0.05,
-    saddleScale: 0.92,
+    saddleY: 1.88,
+    saddleZ: 0.42,
+    saddleScale: 0.9,
     sleepY: 0.98,
     sleepZ: 0.52,
     roarColorHex: "#40d8ff",
@@ -328,31 +347,31 @@ const SPECIES_ANCHORS: Readonly<Record<DinoSpeciesId, SpeciesMountAnchor>> = {
     collarZ: 1.18,
     collarDiameter: 0.64,
     collarRotX: 0.35,
-    saddleY: 1.98,
-    saddleZ: -0.08,
-    saddleScale: 1.15,
+    saddleY: 2.15,
+    saddleZ: 0.1,
+    saddleScale: 1.12,
     sleepY: 1.24,
     sleepZ: 0.65,
     roarColorHex: "#ff9b40",
   },
   raptor: {
-    collarY: 1.24,
-    collarZ: 0.56,
+    collarY: 1.32,
+    collarZ: 1.25,
     collarDiameter: 0.44,
-    saddleY: 1.38,
-    saddleZ: 0.04,
-    saddleScale: 0.78,
+    saddleY: 1.43,
+    saddleZ: 0.78,
+    saddleScale: 0.68,
     sleepY: 0.86,
     sleepZ: 0.46,
     roarColorHex: "#ff8636",
   },
   trex: {
     collarY: 3.12,
-    collarZ: 1.55,
+    collarZ: 3.15,
     collarDiameter: 1.35,
-    saddleY: 3.55,
-    saddleZ: 0.15,
-    saddleScale: 1.55,
+    saddleY: 4.1,
+    saddleZ: 1.65,
+    saddleScale: 1.5,
     sleepY: 1.78,
     sleepZ: 1.12,
     roarColorHex: "#ff5a2b",
@@ -361,8 +380,8 @@ const SPECIES_ANCHORS: Readonly<Record<DinoSpeciesId, SpeciesMountAnchor>> = {
     collarY: 0.95,
     collarZ: 0.32,
     collarDiameter: 0.36,
-    saddleY: 0.98,
-    saddleZ: -0.05,
+    saddleY: 0.86,
+    saddleZ: -0.08,
     saddleScale: 0.68,
     sleepY: 0.78,
     sleepZ: 0.38,
@@ -373,9 +392,9 @@ const SPECIES_ANCHORS: Readonly<Record<DinoSpeciesId, SpeciesMountAnchor>> = {
     collarZ: 0.98,
     collarDiameter: 0.56,
     collarRotX: 0.28,
-    saddleY: 1.92,
-    saddleZ: 0.08,
-    saddleScale: 1.05,
+    saddleY: 2.02,
+    saddleZ: 0.25,
+    saddleScale: 1.0,
     sleepY: 1.18,
     sleepZ: 0.72,
     roarColorHex: "#e8a848",
@@ -385,8 +404,8 @@ const SPECIES_ANCHORS: Readonly<Record<DinoSpeciesId, SpeciesMountAnchor>> = {
     collarZ: 0.82,
     collarDiameter: 0.64,
     collarRotX: 0.24,
-    saddleY: 1.36,
-    saddleZ: 0.02,
+    saddleY: 1.72,
+    saddleZ: 0.28,
     saddleScale: 0.98,
     sleepY: 0.92,
     sleepZ: 0.64,
@@ -394,10 +413,10 @@ const SPECIES_ANCHORS: Readonly<Record<DinoSpeciesId, SpeciesMountAnchor>> = {
   },
   carno: {
     collarY: 2.08,
-    collarZ: 0.96,
+    collarZ: 1.95,
     collarDiameter: 0.76,
-    saddleY: 2.34,
-    saddleZ: 0.06,
+    saddleY: 2.66,
+    saddleZ: 1.1,
     saddleScale: 1.05,
     sleepY: 1.25,
     sleepZ: 0.82,
@@ -408,9 +427,9 @@ const SPECIES_ANCHORS: Readonly<Record<DinoSpeciesId, SpeciesMountAnchor>> = {
     collarZ: 0.98,
     collarDiameter: 0.88,
     collarRotX: 0.22,
-    saddleY: 1.42,
-    saddleZ: 0.14,
-    saddleScale: 0.95,
+    saddleY: 1.62,
+    saddleZ: 0.88,
+    saddleScale: 0.86,
     sleepY: 0.96,
     sleepZ: 0.85,
     roarColorHex: "#3bb8ff",
@@ -421,70 +440,70 @@ const COMPILED_TOOL_SPECS: readonly CompiledToolSpec[] = [
   {
     toolId: "stone-pick",
     modelId: "stone-pick",
-    pos: [0, -0.02, 0.04],
-    rot: [0.18, 0, 0],
+    pos: [-0.001, -0.1, 0.104],
+    rot: [0.16, 0, 0],
     scale: 1.12,
   },
   {
     toolId: "metal-pick",
     modelId: "metal-pick",
-    pos: [0, -0.02, 0.04],
+    pos: [-0.002, -0.02, 0.054],
     rot: [0.18, 0, 0],
     scale: 1.14,
   },
   {
     toolId: "stone-hatchet",
     modelId: "stone-hatchet",
-    pos: [0, -0.02, 0.04],
+    pos: [-0.002, -0.02, 0.054],
     rot: [0.16, 0, 0],
     scale: 1.12,
   },
   {
     toolId: "metal-hatchet",
     modelId: "metal-hatchet",
-    pos: [0, -0.02, 0.04],
+    pos: [-0.002, -0.02, 0.054],
     rot: [0.16, 0, 0],
     scale: 1.14,
   },
   {
     toolId: "wooden-spear",
     modelId: "wooden-spear",
-    pos: [0.02, 0.05, 0.2],
+    pos: [-0.012, 0.01, 0.2],
     rot: [-0.08, -0.08, 0],
     scale: 1.05,
   },
   {
     toolId: "wooden-club",
     modelId: "wooden-club",
-    pos: [0, -0.02, 0.05],
+    pos: [-0.002, -0.02, 0.052],
     rot: [0.22, 0, 0],
     scale: 1.08,
   },
   {
     toolId: "slingshot",
     modelId: "slingshot",
-    pos: [-0.06, 0.02, 0.12],
+    pos: [-0.002, 0.03, 0.06],
     rot: [0.04, 0, 0],
     scale: 1.14,
   },
   {
     toolId: "tranq-bow",
     modelId: "tranq-bow",
-    pos: [-0.03, 0.02, 0.22],
+    pos: [-0.024, 0.02, 0.236],
     rot: [0.02, -0.04, -0.14],
     scale: 1.04,
   },
   {
     toolId: "torch",
     modelId: "torch-item",
-    pos: [0.07, -0.15, 0.09],
-    rot: [0.16, 0.04, -0.12],
-    scale: 0.68,
+    pos: [0.001, 0.01, 0.058],
+    rot: [0.14, 0, -0.04],
+    scale: 0.76,
   },
   {
     toolId: "bola",
     modelId: "bola-item",
-    pos: [0, 0.1, 0.1],
+    pos: [0.015, 0.03, 0.06],
     rot: [0.12, 0.2, 0],
     scale: 1.08,
   },
@@ -529,6 +548,13 @@ const MAX_DINO_SHADOWS = 48;
 const PLASMA_PILLAR_MOTE_COUNT = 14;
 const SKY_BEAM_V_SCALE = 3.0;
 const SURVIVOR_TEX_SIZE = 128;
+/**
+ * Calibrated vertical offset for mounted `survivor.glb` under `riderRoot`:
+ * in the baked `Ride` clip, seated glutes/crotch underside sits at `y = 0.312m`
+ * above the survivor's bottom-center origin, so `-0.31m` seats the rider flush
+ * inside the leather saddle pad.
+ */
+const COMPILED_RIDER_SEAT_OFFSET_Y = -0.31;
 const DINO_VARIANT_TINT_CACHE = new Map<string, Color4>();
 
 function writeYawTrsToBuffer(
@@ -1219,7 +1245,7 @@ function matchesPartSuffix(name: string, suffix: string): boolean {
 
 function findNamedAnimationGroup(
   groups: readonly AnimationGroup[],
-  targetName: "Idle" | "Walk" | "Attack",
+  targetName: "Idle" | "Walk" | "Run" | "Swim" | "Attack" | "Ride",
 ): AnimationGroup | null {
   const needle = targetName.toLowerCase();
   const suffixUnderscore = `_${needle}`;
@@ -1245,6 +1271,53 @@ function findNamedAnimationGroup(
     }
   }
   return fallbackMatch;
+}
+
+function copyNodeTransform(target: TransformNode, source: TransformNode): void {
+  target.position.copyFrom(source.position);
+  if (source.rotationQuaternion) {
+    target.rotationQuaternion = source.rotationQuaternion.clone();
+  } else {
+    target.rotationQuaternion = null;
+    target.rotation.copyFrom(source.rotation);
+  }
+  target.scaling.copyFrom(source.scaling);
+}
+
+function findMatchingNode(root: TransformNode, suffix: string): TransformNode | null {
+  const transformNodes = root.getChildTransformNodes(false);
+  for (let i = 0; i < transformNodes.length; i += 1) {
+    const node = transformNodes[i];
+    if (node && !node.name.includes("_primitive") && matchesPartSuffix(node.name, suffix)) {
+      return node;
+    }
+  }
+  const meshes = root.getChildMeshes(false);
+  for (let i = 0; i < meshes.length; i += 1) {
+    const mesh = meshes[i];
+    if (mesh && !mesh.name.includes("_primitive") && matchesPartSuffix(mesh.name, suffix)) {
+      return mesh;
+    }
+  }
+  return null;
+}
+
+function ensureMeshLightCap(mesh: AbstractMesh, minLights: number): void {
+  const rawMat = mesh instanceof InstancedMesh ? mesh.sourceMesh.material : mesh.material;
+  const mat = rawMat as TintableMaterial | null;
+  if (!mat || mat.unlit === true || mat.disableLighting === true) {
+    return;
+  }
+  if (typeof mat.maxSimultaneousLights === "number" && mat.maxSimultaneousLights < minLights) {
+    const wasFrozen = mat.isFrozen;
+    if (wasFrozen) {
+      mat.unfreeze();
+    }
+    mat.maxSimultaneousLights = minLights;
+    if (wasFrozen) {
+      mat.freeze();
+    }
+  }
 }
 
 function findArticulatedParts(root: TransformNode, hasAnimGroup: boolean): ArticulatedParts {
@@ -1662,10 +1735,19 @@ export class PrimalEntities3D {
   private rightArmVisuals!: TransformNode;
   private rightHandMeshes!: RightHandMeshes;
   private rightHandInBowDrawPose = false;
-  private codexCrystalMesh!: Mesh;
+  private codexCrystalMesh!: TransformNode;
   private toolAnchors!: Readonly<Record<ToolTierId, TransformNode>>;
   private toolVisuals: readonly ToolSlotVisual[] = [];
   private readonly viewmodelStaticMeshes: Mesh[] = [];
+  private readonly fallbackHandMeshes: Mesh[] = [];
+  private compiledHandsInstance: ModelInstance | null = null;
+  private compiledHandsLeftFlip: TransformNode | null = null;
+  private compiledHandsRightFlip: TransformNode | null = null;
+  private compiledRightHandGrip: TransformNode | null = null;
+  private compiledRightHandBow: TransformNode | null = null;
+  private compiledCodexCrystal: TransformNode | null = null;
+  private compiledHandMeshes: AbstractMesh[] = [];
+  private compiledHandsLoaded = false;
   private readonly drawablePartsByTool = new Map<ToolTierId, DrawablePartRef[]>();
   private torchFlameRig: TorchFlameRig | null = null;
 
@@ -1695,6 +1777,7 @@ export class PrimalEntities3D {
   private lastViewmodelVisible = true;
   private shaderWarmupViewmodelActive = false;
   private preWarmupViewmodelVisible = false;
+  private preWarmupThirdPersonVisible = false;
   private activeTool: ToolTierId = "fists";
   private baseResourcesBuilt = false;
   private modelsUpgraded = false;
@@ -2595,10 +2678,16 @@ export class PrimalEntities3D {
     this.codexCrystalMesh = vm.codexCrystal;
     this.toolAnchors = vm.toolAnchors;
     this.toolVisuals = vm.toolVisuals;
+    if (this.catalog.isLoaded("survivor-hands")) {
+      this.attachCompiledHandsModel();
+    }
 
     // Build articulated 3rd-person survivor avatar (shown when cameraView === "third-person" on foot)
     this.thirdPersonSurvivor = this.buildThirdPersonSurvivor();
     this.thirdPersonSurvivor.root.setEnabled(false);
+    if (this.catalog.isLoaded("survivor")) {
+      this.attachCompiledThirdPersonSurvivor();
+    }
 
     // Pre-allocate 40 pooled impact & celebration particles sharing 1 geometry & frozen burst materials
     for (let i = 0; i < MAX_PARTICLES; i += 1) {
@@ -2790,6 +2879,10 @@ export class PrimalEntities3D {
         const m = rig.compiledMeshes[i];
         if (m) syncMeshWithSource(m);
       }
+      for (let i = 0; i < rig.riderCompiledMeshes.length; i += 1) {
+        const m = rig.riderCompiledMeshes[i];
+        if (m) syncMeshWithSource(m);
+      }
     }
 
     for (let i = 0; i < this.toolVisuals.length; i += 1) {
@@ -2810,10 +2903,29 @@ export class PrimalEntities3D {
       if (m) syncMeshWithSource(m);
     }
 
-    for (let i = 0; i < this.thirdPersonSurvivor.meshes.length; i += 1) {
-      const m = this.thirdPersonSurvivor.meshes[i];
+    for (let i = 0; i < this.fallbackHandMeshes.length; i += 1) {
+      const m = this.fallbackHandMeshes[i];
       if (m) syncMeshWithSource(m);
     }
+
+    for (let i = 0; i < this.compiledHandMeshes.length; i += 1) {
+      const m = this.compiledHandMeshes[i];
+      if (m) syncMeshWithSource(m);
+    }
+
+    for (let i = 0; i < this.thirdPersonSurvivor.fallbackBodyMeshes.length; i += 1) {
+      const m = this.thirdPersonSurvivor.fallbackBodyMeshes[i];
+      if (m) syncMeshWithSource(m);
+    }
+    for (let i = 0; i < this.thirdPersonSurvivor.toolMeshes.length; i += 1) {
+      const m = this.thirdPersonSurvivor.toolMeshes[i];
+      if (m) syncMeshWithSource(m);
+    }
+    for (let i = 0; i < this.thirdPersonSurvivor.compiledMeshes.length; i += 1) {
+      const m = this.thirdPersonSurvivor.compiledMeshes[i];
+      if (m) syncMeshWithSource(m);
+    }
+    syncMeshWithSource(this.thirdPersonSurvivor.shadowMesh);
     this.resyncedMeshes.clear();
   }
 
@@ -2863,6 +2975,19 @@ export class PrimalEntities3D {
       for (const anchor of Object.values(this.toolAnchors)) {
         anchor.setEnabled(true);
       }
+      if (this.compiledHandsLoaded) {
+        this.compiledRightHandGrip?.setEnabled(true);
+        this.compiledRightHandBow?.setEnabled(true);
+      }
+      this.preWarmupThirdPersonVisible = this.thirdPersonSurvivor.root.isEnabled();
+      this.thirdPersonSurvivor.root.setEnabled(true);
+      this.lastThirdPersonVisible = true;
+      for (let i = 0; i < this.thirdPersonSurvivor.compiledMeshes.length; i += 1) {
+        const mesh = this.thirdPersonSurvivor.compiledMeshes[i];
+        if (mesh && !mesh.isDisposed()) {
+          mesh.alwaysSelectAsActiveMesh = true;
+        }
+      }
       return;
     }
     for (const [toolId, anchor] of Object.entries(this.toolAnchors) as [
@@ -2871,31 +2996,53 @@ export class PrimalEntities3D {
     ][]) {
       anchor.setEnabled(toolId === this.activeTool);
     }
+    if (this.compiledHandsLoaded) {
+      this.compiledRightHandGrip?.setEnabled(!this.rightHandInBowDrawPose);
+      this.compiledRightHandBow?.setEnabled(this.rightHandInBowDrawPose);
+    }
     this.viewmodelRoot.setEnabled(this.preWarmupViewmodelVisible);
     this.lastViewmodelVisible = this.preWarmupViewmodelVisible;
+    for (let i = 0; i < this.thirdPersonSurvivor.compiledMeshes.length; i += 1) {
+      const mesh = this.thirdPersonSurvivor.compiledMeshes[i];
+      if (mesh && !mesh.isDisposed()) {
+        mesh.alwaysSelectAsActiveMesh = false;
+      }
+    }
+    this.thirdPersonSurvivor.root.setEnabled(this.preWarmupThirdPersonVisible);
+    this.lastThirdPersonVisible = this.preWarmupThirdPersonVisible;
   }
 
   /**
-   * Stage 4A: Upgrades all live dinosaur rigs to compiled `.glb` instances.
+   * Stage 4A: Upgrades all live dinosaur rigs, 3P on-foot survivor, and any active
+   * mounted riders to compiled `.glb` instances.
    */
   rebuildDinoModelsFromCatalog(): void {
     if (this.disposed || !this.baseResourcesBuilt) {
       return;
     }
+    const survivorLoaded = this.catalog.isLoaded("survivor");
     for (const rig of this.dinoRigs.values()) {
-      if (rig.usingCompiled || !this.catalog.isLoaded(rig.species)) {
-        continue;
+      if (!rig.usingCompiled && this.catalog.isLoaded(rig.species)) {
+        this.attachCompiledDinoModel(rig);
       }
-      this.attachCompiledDinoModel(rig);
+      if (survivorLoaded && rig.riderRoot && !rig.riderUsingCompiled) {
+        this.attachCompiledRiderModel(rig, rig.riderRoot);
+      }
+    }
+    if (survivorLoaded && !this.thirdPersonSurvivor.usingCompiled) {
+      this.attachCompiledThirdPersonSurvivor();
     }
   }
 
   /**
-   * Stage 4B: Upgrades all compiled first-person survival tools.
+   * Stage 4B: Upgrades all compiled first-person survival tools and sculpted PBR hands.
    */
   rebuildToolModelsFromCatalog(): void {
     if (this.disposed || !this.baseResourcesBuilt) {
       return;
+    }
+    if (!this.compiledHandsLoaded && this.catalog.isLoaded("survivor-hands")) {
+      this.attachCompiledHandsModel();
     }
     for (const tv of this.toolVisuals) {
       if (tv.usingCompiled || !this.catalog.isLoaded(tv.spec.modelId)) {
@@ -3572,11 +3719,25 @@ export class PrimalEntities3D {
       rig.saddleRoot.dispose();
       rig.saddleRoot = null;
     }
+    if (rig.riderAnimRide) {
+      rig.riderAnimRide.stop();
+      rig.riderAnimRide = null;
+    }
+    if (rig.riderInstance) {
+      rig.riderInstance.dispose();
+      rig.riderInstance = null;
+    }
+    rig.riderCompiledMeshes = [];
+    rig.riderUsingCompiled = false;
     if (rig.riderRoot) {
       for (const m of rig.riderRoot.getChildMeshes(false)) {
-        m.dispose();
+        if (!m.isDisposed()) {
+          m.dispose();
+        }
       }
-      rig.riderRoot.dispose();
+      if (!rig.riderRoot.isDisposed()) {
+        rig.riderRoot.dispose();
+      }
       rig.riderRoot = null;
     }
     if (rig.bolaSnareRoot) {
@@ -3987,9 +4148,11 @@ export class PrimalEntities3D {
     saddleSeat.isPickable = false;
     saddleSeat.parent = saddleRoot;
 
+    const isAquaticMount = rig.species === "megalodon";
+
     // Raised curved rear cantle rim cradling the lower back
     const saddleBack = this.saddleBackProto.createInstance(`primal-saddle-back-${rig.id}`);
-    saddleBack.position.set(0, 0.11, -0.34);
+    saddleBack.position.set(0, 0.11, isAquaticMount ? -0.26 : -0.34);
     saddleBack.rotation.x = 0.42;
     saddleBack.scaling.set(1.06, 0.62, 0.72);
     saddleBack.isPickable = false;
@@ -4020,26 +4183,43 @@ export class PrimalEntities3D {
       bolster.isPickable = false;
       bolster.parent = saddleRoot;
 
-      // Contoured rawhide girth/cinch straps curving down the flanks
+      // Contoured rawhide girth/cinch straps curving down the flanks (tucked high on aquatic
+      // torpedo hulls so straps hug the broad shoulders with zero underside chin/belly protrusion)
       const strap = this.saddleStrapProto.createInstance(`primal-saddle-strap-${rig.id}-${side}`);
-      strap.position.set(sx * 0.43, -0.2, 0.06);
-      strap.rotation.z = sx * 0.18;
-      strap.scaling.set(0.75, 1.0, 1.35);
+      if (isAquaticMount) {
+        strap.position.set(sx * 0.37, -0.08, 0.04);
+        strap.rotation.z = sx * 0.26;
+        strap.scaling.set(0.66, 0.42, 1.1);
+      } else {
+        strap.position.set(sx * 0.43, -0.2, 0.06);
+        strap.rotation.z = sx * 0.18;
+        strap.scaling.set(0.75, 1.0, 1.35);
+      }
       strap.isPickable = false;
       strap.parent = saddleRoot;
 
       // Rounded stitched-leather side saddlebags + brass clasp
       const bag = this.saddleBagProto.createInstance(`primal-saddle-bag-${rig.id}-${side}`);
-      bag.position.set(sx * 0.43, -0.06, -0.24);
-      bag.rotation.set(Math.PI * 0.5, 0, sx * 0.22);
-      bag.scaling.set(0.72, 1.0, 0.92);
+      if (isAquaticMount) {
+        bag.position.set(sx * 0.37, -0.04, -0.18);
+        bag.rotation.set(Math.PI * 0.5, 0, sx * 0.26);
+        bag.scaling.set(0.62, 0.88, 0.82);
+      } else {
+        bag.position.set(sx * 0.43, -0.06, -0.24);
+        bag.rotation.set(Math.PI * 0.5, 0, sx * 0.22);
+        bag.scaling.set(0.72, 1.0, 0.92);
+      }
       bag.isPickable = false;
       bag.parent = saddleRoot;
 
       const clasp = this.survivorBeltBuckleProto.createInstance(
         `primal-saddle-clasp-${rig.id}-${side}`,
       );
-      clasp.position.set(sx * 0.49, -0.04, -0.24);
+      clasp.position.set(
+        sx * (isAquaticMount ? 0.42 : 0.49),
+        -0.03,
+        isAquaticMount ? -0.18 : -0.24,
+      );
       clasp.rotation.y = sx * Math.PI * 0.5;
       clasp.scaling.set(0.85, 0.85, 0.85);
       clasp.isPickable = false;
@@ -4048,6 +4228,62 @@ export class PrimalEntities3D {
 
     rig.saddleRoot = saddleRoot;
     return saddleRoot;
+  }
+
+  private attachCompiledRiderModel(rig: DinoRig, riderRoot: TransformNode): boolean {
+    const inst = this.catalog.instantiate("survivor", {
+      namePrefix: `primal-rider-${rig.id}`,
+    });
+    if (!inst) {
+      return false;
+    }
+
+    const animRide =
+      findNamedAnimationGroup(inst.animationGroups, "Ride") ??
+      findNamedAnimationGroup(inst.animationGroups, "Idle");
+    const survivorNode =
+      findMatchingNode(inst.root, "Survivor_Body") ??
+      findMatchingNode(inst.root, "Survivor_Armature");
+    if (!survivorNode && !animRide) {
+      inst.dispose();
+      return false;
+    }
+
+    for (const m of riderRoot.getChildMeshes(false)) {
+      if (!m.isDisposed()) {
+        m.dispose();
+      }
+    }
+
+    for (let i = 0; i < inst.animationGroups.length; i += 1) {
+      inst.animationGroups[i]?.stop();
+    }
+    if (animRide) {
+      animRide.enableBlending = true;
+      animRide.blendingSpeed = 0.16;
+    }
+
+    inst.root.parent = riderRoot;
+    inst.root.position.set(0, COMPILED_RIDER_SEAT_OFFSET_Y, 0);
+    inst.root.rotation.set(0, 0, 0);
+    inst.root.scaling.set(1, 1, 1);
+
+    const compiledMeshes = inst.root.getChildMeshes(false);
+    for (let i = 0; i < compiledMeshes.length; i += 1) {
+      const m = compiledMeshes[i];
+      if (!m) continue;
+      m.isPickable = false;
+      ensureMeshLightCap(m, 4);
+    }
+
+    rig.riderInstance = inst;
+    rig.riderCompiledMeshes = compiledMeshes;
+    rig.riderAnimRide = animRide;
+    rig.riderUsingCompiled = true;
+    if (animRide && (rig.lastMounted || riderRoot.isEnabled())) {
+      animRide.start(true, 1.0);
+    }
+    return true;
   }
 
   private ensureRiderRoot(rig: DinoRig): TransformNode | null {
@@ -4059,8 +4295,13 @@ export class PrimalEntities3D {
     }
     const anchor = SPECIES_ANCHORS[rig.species];
     const riderRoot = new TransformNode(`primal-dino-rider-${rig.id}`, this.scene);
-    riderRoot.position.set(0, anchor.saddleY + 0.1 * anchor.saddleScale, anchor.saddleZ);
+    riderRoot.position.set(0, anchor.saddleY + 0.08 * anchor.saddleScale, anchor.saddleZ);
     riderRoot.parent = rig.bodyPivot;
+    rig.riderRoot = riderRoot;
+
+    if (this.catalog.isLoaded("survivor") && this.attachCompiledRiderModel(rig, riderRoot)) {
+      return riderRoot;
+    }
 
     // Tapered athletic chest + waist + leather belt
     const riderTorso = this.riderTorsoProto.createInstance(`primal-rider-torso-${rig.id}`);
@@ -4293,6 +4534,10 @@ export class PrimalEntities3D {
       tamedCollar: null,
       saddleRoot: null,
       riderRoot: null,
+      riderInstance: null,
+      riderCompiledMeshes: [],
+      riderAnimRide: null,
+      riderUsingCompiled: false,
       sleepStarsRoot: null,
       sleepStars: [],
       sleepHalo: null,
@@ -4569,8 +4814,14 @@ export class PrimalEntities3D {
       if (isMounted !== rig.lastMounted) {
         if (isMounted) {
           this.ensureRiderRoot(rig)?.setEnabled(true);
-        } else if (rig.riderRoot) {
-          rig.riderRoot.setEnabled(false);
+          if (rig.riderAnimRide && !rig.riderAnimRide.isPlaying) {
+            rig.riderAnimRide.start(true, 1.0);
+          }
+        } else {
+          if (rig.riderRoot) {
+            rig.riderRoot.setEnabled(false);
+          }
+          rig.riderAnimRide?.stop();
         }
         rig.lastMounted = isMounted;
       }
@@ -5720,8 +5971,8 @@ export class PrimalEntities3D {
           ),
           this.woodMat,
         );
-        stick.position.set(0.06, 0.05, 0.08);
-        stick.rotation.set(0.14, 0, -0.1);
+        stick.position.set(0, 0.05, 0.06);
+        stick.rotation.set(0.14, 0, -0.04);
         const wrap = add(
           CreateCylinder(
             "primal-vm-torch-fb-wrap",
@@ -5730,11 +5981,11 @@ export class PrimalEntities3D {
           ),
           this.rawhideMat,
         );
-        wrap.position.set(0.075, 0.21, 0.1);
+        wrap.position.set(0.008, 0.21, 0.08);
         this.disposeTorchFlameRig();
         this.torchFlameRig = this.buildVolumetricTorchFlameRig(
           anchor,
-          [0.08, 0.245, 0.11],
+          [0.01, 0.245, 0.09],
           0.16,
           0.21,
           "primal-vm-torch-fb",
@@ -5796,12 +6047,22 @@ export class PrimalEntities3D {
       return mesh;
     };
 
+    const addVmHandMesh = (mesh: Mesh, mat: StandardMaterial, parent: TransformNode): Mesh => {
+      mesh.material = mat;
+      mesh.isPickable = false;
+      mesh.doNotSyncBoundingInfo = true;
+      mesh.alwaysSelectAsActiveMesh = true;
+      mesh.parent = parent;
+      this.fallbackHandMeshes.push(mesh);
+      return mesh;
+    };
+
     // --- Sculpted Left Forearm, Cloth Wrist Wraps, Rounded Hand & Cyan Diamond Wrist Codex ---
     const leftArmPivot = new TransformNode("primal-vm-left-arm", this.scene);
     leftArmPivot.position.set(-0.34, -0.34, 0.56);
     leftArmPivot.parent = root;
 
-    const leftForearm = addVmMesh(
+    const leftForearm = addVmHandMesh(
       CreateCylinder(
         "primal-vm-left-forearm",
         { height: 0.46, diameterTop: 0.078, diameterBottom: 0.112, tessellation: 12 },
@@ -5813,7 +6074,7 @@ export class PrimalEntities3D {
     leftForearm.rotation.x = Math.PI * 0.46;
     leftForearm.rotation.z = -0.22;
 
-    const leftWrapLower = addVmMesh(
+    const leftWrapLower = addVmHandMesh(
       CreateCylinder(
         "primal-vm-left-cloth-lower",
         { height: 0.11, diameterTop: 0.094, diameterBottom: 0.104, tessellation: 12 },
@@ -5826,7 +6087,7 @@ export class PrimalEntities3D {
     leftWrapLower.rotation.x = Math.PI * 0.46;
     leftWrapLower.rotation.z = -0.22;
 
-    const leftWrapUpper = addVmMesh(
+    const leftWrapUpper = addVmHandMesh(
       CreateCylinder(
         "primal-vm-left-cloth-upper",
         { height: 0.07, diameterTop: 0.09, diameterBottom: 0.096, tessellation: 12 },
@@ -5840,7 +6101,7 @@ export class PrimalEntities3D {
     leftWrapUpper.rotation.z = -0.18;
 
     // Anatomically sculpted curled left hand: flattened tapered palm, curved knuckle/finger wrap & tucked opposing thumb
-    const leftPalm = addVmMesh(
+    const leftPalm = addVmHandMesh(
       CreateCapsule(
         "primal-vm-left-palm",
         {
@@ -5859,7 +6120,7 @@ export class PrimalEntities3D {
     leftPalm.rotation.set(Math.PI * 0.46, 0.05, -0.2);
     leftPalm.scaling.set(1.12, 1.0, 0.62);
 
-    const leftKnuckles = addVmMesh(
+    const leftKnuckles = addVmHandMesh(
       CreateCapsule(
         "primal-vm-left-knuckles",
         { height: 0.088, radius: 0.022, tessellation: 10, capSubdivisions: 3 },
@@ -5872,7 +6133,7 @@ export class PrimalEntities3D {
     leftKnuckles.rotation.set(0.08, -0.16, Math.PI * 0.5 - 0.14);
     leftKnuckles.scaling.set(0.95, 1.0, 1.08);
 
-    const leftFingers = addVmMesh(
+    const leftFingers = addVmHandMesh(
       CreateCapsule(
         "primal-vm-left-fingers",
         { height: 0.084, radius: 0.02, tessellation: 10, capSubdivisions: 3 },
@@ -5884,7 +6145,7 @@ export class PrimalEntities3D {
     leftFingers.position.set(0.062, 0.004, 0.296);
     leftFingers.rotation.set(0.12, -0.18, Math.PI * 0.5 - 0.16);
 
-    const leftFingersTip = addVmMesh(
+    const leftFingersTip = addVmHandMesh(
       CreateCapsule(
         "primal-vm-left-fingers-tip",
         { height: 0.076, radius: 0.017, tessellation: 10, capSubdivisions: 3 },
@@ -5896,7 +6157,7 @@ export class PrimalEntities3D {
     leftFingersTip.position.set(0.058, -0.014, 0.278);
     leftFingersTip.rotation.set(0.14, -0.18, Math.PI * 0.5 - 0.16);
 
-    const leftThumbBase = addVmMesh(
+    const leftThumbBase = addVmHandMesh(
       CreateCapsule(
         "primal-vm-left-thumb-base",
         {
@@ -5914,7 +6175,7 @@ export class PrimalEntities3D {
     leftThumbBase.position.set(0.084, 0.024, 0.238);
     leftThumbBase.rotation.set(Math.PI * 0.48, 0.26, -0.18);
 
-    const leftThumb = addVmMesh(
+    const leftThumb = addVmHandMesh(
       CreateCapsule(
         "primal-vm-left-thumb",
         {
@@ -5933,7 +6194,7 @@ export class PrimalEntities3D {
     leftThumb.rotation.set(Math.PI * 0.58, -0.22, 0.12);
 
     // Sleek dermal-flush Wrist Codex recessed tightly into the inner left wrist (~43% height)
-    const codexBezel = addVmMesh(
+    const codexBezel = addVmHandMesh(
       CreateCylinder(
         "primal-vm-codex-bezel",
         { height: 0.009, diameterTop: 0.056, diameterBottom: 0.07, tessellation: 4 },
@@ -5946,7 +6207,7 @@ export class PrimalEntities3D {
     codexBezel.rotation.set(0.06, 0, -Math.PI * 0.28);
     codexBezel.scaling.set(0.74, 1.0, 1.46);
 
-    const codexRim = addVmMesh(
+    const codexRim = addVmHandMesh(
       CreateCylinder(
         "primal-vm-codex-rim",
         { height: 0.011, diameterTop: 0.046, diameterBottom: 0.054, tessellation: 4 },
@@ -5959,7 +6220,7 @@ export class PrimalEntities3D {
     codexRim.rotation.set(0.06, 0, -Math.PI * 0.28);
     codexRim.scaling.set(0.7, 1.0, 1.4);
 
-    const codexCrystal = addVmMesh(
+    const codexCrystal = addVmHandMesh(
       CreateCylinder(
         "primal-vm-codex-crystal",
         { height: 0.013, diameterTop: 0.032, diameterBottom: 0.044, tessellation: 4 },
@@ -5972,7 +6233,7 @@ export class PrimalEntities3D {
     codexCrystal.rotation.set(0.06, 0, -Math.PI * 0.28);
     codexCrystal.scaling.set(0.64, 1.0, 1.32);
 
-    const codexInnerCore = addVmMesh(
+    const codexInnerCore = addVmHandMesh(
       CreateIcoSphere(
         "primal-vm-codex-core",
         { radius: 0.014, subdivisions: 0, flat: true },
@@ -5993,7 +6254,7 @@ export class PrimalEntities3D {
     const rightArmVisuals = new TransformNode("primal-vm-right-arm-visuals", this.scene);
     rightArmVisuals.parent = rightArmPivot;
 
-    const rightForearm = addVmMesh(
+    const rightForearm = addVmHandMesh(
       CreateCylinder(
         "primal-vm-right-forearm",
         { height: 0.44, diameterTop: 0.08, diameterBottom: 0.114, tessellation: 12 },
@@ -6006,7 +6267,7 @@ export class PrimalEntities3D {
     rightForearm.rotation.x = Math.PI * 0.44;
     rightForearm.rotation.z = 0.22;
 
-    const rightWrap = addVmMesh(
+    const rightWrap = addVmHandMesh(
       CreateCylinder(
         "primal-vm-right-cloth",
         { height: 0.13, diameterTop: 0.094, diameterBottom: 0.104, tessellation: 12 },
@@ -6019,7 +6280,7 @@ export class PrimalEntities3D {
     rightWrap.rotation.x = Math.PI * 0.44;
     rightWrap.rotation.z = 0.22;
 
-    const rightBracer = addVmMesh(
+    const rightBracer = addVmHandMesh(
       CreateCylinder(
         "primal-vm-right-bracer",
         { height: 0.068, diameterTop: 0.092, diameterBottom: 0.098, tessellation: 12 },
@@ -6034,7 +6295,7 @@ export class PrimalEntities3D {
 
     // Sculpted curled right grip hand wrapping naturally around tool handles (reposed cleanly
     // into an archery string-pinch draw pose when holding the 2H Tranq Bow)
-    const rightPalm = addVmMesh(
+    const rightPalm = addVmHandMesh(
       CreateCapsule(
         "primal-vm-right-palm",
         {
@@ -6050,7 +6311,7 @@ export class PrimalEntities3D {
       rightArmVisuals,
     );
 
-    const rightKnuckles = addVmMesh(
+    const rightKnuckles = addVmHandMesh(
       CreateCapsule(
         "primal-vm-right-knuckles",
         { height: 0.088, radius: 0.021, tessellation: 10, capSubdivisions: 3 },
@@ -6060,7 +6321,7 @@ export class PrimalEntities3D {
       rightArmVisuals,
     );
 
-    const rightFingers = addVmMesh(
+    const rightFingers = addVmHandMesh(
       CreateCapsule(
         "primal-vm-right-fingers",
         { height: 0.084, radius: 0.019, tessellation: 10, capSubdivisions: 3 },
@@ -6070,7 +6331,7 @@ export class PrimalEntities3D {
       rightArmVisuals,
     );
 
-    const rightFingersTip = addVmMesh(
+    const rightFingersTip = addVmHandMesh(
       CreateCapsule(
         "primal-vm-right-fingers-tip",
         { height: 0.078, radius: 0.016, tessellation: 10, capSubdivisions: 3 },
@@ -6080,7 +6341,7 @@ export class PrimalEntities3D {
       rightArmVisuals,
     );
 
-    const rightThumbBase = addVmMesh(
+    const rightThumbBase = addVmHandMesh(
       CreateCapsule(
         "primal-vm-right-thumb-base",
         {
@@ -6096,7 +6357,7 @@ export class PrimalEntities3D {
       rightArmVisuals,
     );
 
-    const rightThumb = addVmMesh(
+    const rightThumb = addVmHandMesh(
       CreateCapsule(
         "primal-vm-right-thumb",
         {
@@ -6201,7 +6462,97 @@ export class PrimalEntities3D {
     };
   }
 
+  private attachCompiledHandsModel(): boolean {
+    if (this.compiledHandsLoaded) {
+      return true;
+    }
+    const inst = this.catalog.instantiate("survivor-hands", {
+      namePrefix: "primal-vm-hands",
+    });
+    if (!inst) {
+      return false;
+    }
+
+    const handLeft = findMatchingNode(inst.root, "SurvivorHandLeft");
+    const handRightGrip = findMatchingNode(inst.root, "SurvivorHandRightGrip");
+    const handRightBow = findMatchingNode(inst.root, "SurvivorHandRightBow");
+    if (!handLeft || !handRightGrip || !handRightBow) {
+      inst.dispose();
+      return false;
+    }
+    const codexCrystal = findMatchingNode(handLeft, "CodexCrystal");
+
+    const gltfRoot =
+      inst.rootNodes.find((n): n is TransformNode => n instanceof TransformNode) ?? null;
+
+    // Preserve glTF __root__ handedness/Z-forward flip (rotY = pi, scale = (1, 1, -1))
+    // under both leftArmPivot and rightArmVisuals so each hand maps 1:1 to viewmodel space.
+    const leftFlip = new TransformNode("primal-vm-hands-left-flip", this.scene);
+    leftFlip.parent = this.leftArmPivot;
+    const rightFlip = new TransformNode("primal-vm-hands-right-flip", this.scene);
+    rightFlip.parent = this.rightArmVisuals;
+    if (gltfRoot) {
+      copyNodeTransform(leftFlip, gltfRoot);
+      copyNodeTransform(rightFlip, gltfRoot);
+    }
+
+    inst.root.parent = this.viewmodelRoot;
+    handLeft.parent = leftFlip;
+    handLeft.position.set(0, 0, 0);
+    handRightGrip.parent = rightFlip;
+    handRightGrip.position.set(0, 0, 0);
+    handRightBow.parent = rightFlip;
+    handRightBow.position.set(0, 0, 0);
+
+    const compiledMeshes = [...leftFlip.getChildMeshes(false), ...rightFlip.getChildMeshes(false)];
+    for (let i = 0; i < compiledMeshes.length; i += 1) {
+      const m = compiledMeshes[i];
+      if (!m) continue;
+      m.isPickable = false;
+      m.doNotSyncBoundingInfo = true;
+      m.alwaysSelectAsActiveMesh = true;
+      m.renderingGroupId = 0;
+      ensureMeshLightCap(m, 4);
+    }
+
+    for (let i = 0; i < this.fallbackHandMeshes.length; i += 1) {
+      const fb = this.fallbackHandMeshes[i];
+      if (fb && !fb.isDisposed()) {
+        fb.dispose();
+      }
+    }
+    this.fallbackHandMeshes.length = 0;
+
+    this.compiledHandsInstance = inst;
+    this.compiledHandsLeftFlip = leftFlip;
+    this.compiledHandsRightFlip = rightFlip;
+    this.compiledRightHandGrip = handRightGrip;
+    this.compiledRightHandBow = handRightBow;
+    this.compiledCodexCrystal = codexCrystal;
+    this.compiledHandMeshes = compiledMeshes;
+    this.compiledHandsLoaded = true;
+    if (codexCrystal) {
+      this.codexCrystalMesh = codexCrystal;
+    }
+
+    if (this.shaderWarmupViewmodelActive) {
+      handRightGrip.setEnabled(true);
+      handRightBow.setEnabled(true);
+    } else {
+      handRightGrip.setEnabled(!this.rightHandInBowDrawPose);
+      handRightBow.setEnabled(this.rightHandInBowDrawPose);
+    }
+    return true;
+  }
+
   private applyRightHandPose(hand: RightHandMeshes, bowDraw: boolean): void {
+    if (this.compiledHandsLoaded && this.compiledRightHandGrip && this.compiledRightHandBow) {
+      if (!this.shaderWarmupViewmodelActive) {
+        this.compiledRightHandGrip.setEnabled(!bowDraw);
+        this.compiledRightHandBow.setEnabled(bowDraw);
+      }
+      return;
+    }
     if (bowDraw) {
       // Sleek archery string-hook / nock-pinch draw pose aligned directly behind the bowstring
       // and arrow nock (vertical palm, parallel stacked finger hooks, thumb anchor above nock)
@@ -6264,13 +6615,14 @@ export class PrimalEntities3D {
     const bodyPivot = new TransformNode("primal-3p-survivor-body", this.scene);
     bodyPivot.parent = root;
 
-    const meshes: AbstractMesh[] = [];
+    const fallbackBodyMeshes: AbstractMesh[] = [];
+    const toolMeshes: AbstractMesh[] = [];
     const nodes: TransformNode[] = [bodyPivot];
 
     const attach = (inst: AbstractMesh, parent: TransformNode): AbstractMesh => {
       inst.isPickable = false;
       inst.parent = parent;
-      meshes.push(inst);
+      fallbackBodyMeshes.push(inst);
       return inst;
     };
 
@@ -6472,7 +6824,7 @@ export class PrimalEntities3D {
       mesh.material = mat;
       mesh.isPickable = false;
       mesh.parent = parent;
-      meshes.push(mesh);
+      toolMeshes.push(mesh);
       return mesh;
     };
 
@@ -6495,16 +6847,17 @@ export class PrimalEntities3D {
         CreateBox(
           `primal-3p-${tid}-head`,
           {
-            width: isPick ? 0.05 : 0.04,
-            height: isPick ? 0.08 : 0.18,
-            depth: isPick ? 0.34 : 0.18,
+            width: isPick ? 0.048 : 0.04,
+            height: isPick ? 0.3 : 0.18,
+            depth: isPick ? 0.075 : 0.18,
           },
           this.scene,
         ),
         isMetal ? this.steelMat : this.flintMat,
         parent,
       );
-      head.position.set(0, 0.08, 0.42);
+      head.position.set(0, isPick ? 0.04 : 0.08, isPick ? 0.43 : 0.42);
+      head.rotation.x = isPick ? -0.14 : 0;
     }
 
     for (const tid of ["wooden-spear", "pike"] as const) {
@@ -6603,7 +6956,9 @@ export class PrimalEntities3D {
     );
     food3p.position.set(0, 0.02, 0.1);
 
-    const shadow = attach(this.contactShadowProto.createInstance("primal-3p-shadow"), root);
+    const shadow = this.contactShadowProto.createInstance("primal-3p-shadow");
+    shadow.isPickable = false;
+    shadow.parent = root;
     shadow.position.set(0, 0.04, 0);
     shadow.rotation.x = Math.PI * 0.5;
     shadow.scaling.set(0.45, 0.45, 1);
@@ -6617,9 +6972,175 @@ export class PrimalEntities3D {
       rightArm,
       rightHandToolAnchor,
       handToolNodes,
-      meshes,
+      fallbackBodyMeshes,
+      toolMeshes,
+      shadowMesh: shadow,
       nodes,
+      instance: null,
+      compiledMeshes: [],
+      animIdle: null,
+      animWalk: null,
+      animRun: null,
+      animSwim: null,
+      animAttack: null,
+      activeAnimClip: "none",
+      shadowCasterMesh: null,
+      isShadowCaster: false,
+      usingCompiled: false,
     };
+  }
+
+  private setThirdPersonShadowCaster(wantShadow: boolean): void {
+    const rig = this.thirdPersonSurvivor;
+    if (wantShadow === rig.isShadowCaster) {
+      return;
+    }
+    const caster = rig.shadowCasterMesh;
+    if (!caster || caster.isDisposed()) {
+      rig.isShadowCaster = false;
+      return;
+    }
+    if (wantShadow) {
+      this.onAddShadowCaster?.(caster);
+      rig.isShadowCaster = true;
+    } else {
+      this.onRemoveShadowCaster?.(caster);
+      rig.isShadowCaster = false;
+    }
+  }
+
+  private stopThirdPersonSurvivorAnimations(): void {
+    const rig = this.thirdPersonSurvivor;
+    if (rig.activeAnimClip === "none") {
+      return;
+    }
+    rig.animIdle?.stop();
+    rig.animWalk?.stop();
+    rig.animRun?.stop();
+    rig.animSwim?.stop();
+    rig.animAttack?.stop();
+    rig.activeAnimClip = "none";
+  }
+
+  private attachCompiledThirdPersonSurvivor(): boolean {
+    const rig = this.thirdPersonSurvivor;
+    if (rig.usingCompiled) {
+      return true;
+    }
+    const inst = this.catalog.instantiate("survivor", {
+      namePrefix: "primal-3p-survivor",
+    });
+    if (!inst) {
+      return false;
+    }
+
+    const animIdle = findNamedAnimationGroup(inst.animationGroups, "Idle");
+    const animWalk = findNamedAnimationGroup(inst.animationGroups, "Walk");
+    const animRun = findNamedAnimationGroup(inst.animationGroups, "Run");
+    const animSwim = findNamedAnimationGroup(inst.animationGroups, "Swim");
+    const animAttack = findNamedAnimationGroup(inst.animationGroups, "Attack");
+    const survivorNode =
+      findMatchingNode(inst.root, "Survivor_Body") ??
+      findMatchingNode(inst.root, "Survivor_Armature");
+    if (!survivorNode && !animIdle && !animWalk && !animRun && !animSwim && !animAttack) {
+      inst.dispose();
+      return false;
+    }
+
+    for (let i = 0; i < inst.animationGroups.length; i += 1) {
+      inst.animationGroups[i]?.stop();
+    }
+    for (const clip of [animIdle, animWalk, animRun, animSwim, animAttack]) {
+      if (clip) {
+        clip.enableBlending = true;
+        clip.blendingSpeed = 0.16;
+      }
+    }
+
+    inst.root.parent = rig.bodyPivot;
+    inst.root.position.set(0, 0, 0);
+    inst.root.rotation.set(0, 0, 0);
+    inst.root.scaling.set(1, 1, 1);
+
+    const compiledMeshes = inst.root.getChildMeshes(false);
+    for (let i = 0; i < compiledMeshes.length; i += 1) {
+      const m = compiledMeshes[i];
+      if (!m) continue;
+      m.isPickable = false;
+      ensureMeshLightCap(m, 4);
+      if (this.shaderWarmupViewmodelActive) {
+        m.alwaysSelectAsActiveMesh = true;
+      }
+    }
+
+    // Dispose procedural capsule/sphere fallback body meshes while keeping shadow & tool anchor
+    for (let i = 0; i < rig.fallbackBodyMeshes.length; i += 1) {
+      const fb = rig.fallbackBodyMeshes[i];
+      if (fb && !fb.isDisposed()) {
+        fb.dispose();
+      }
+    }
+    rig.fallbackBodyMeshes.length = 0;
+
+    // Attach 3P tool anchor to rigged Hand_R bone TransformNode (falls back to rightArm if absent)
+    let handRNode = findMatchingNode(inst.root, "Hand_R");
+    if (!handRNode) {
+      const skeleton = inst.skeletons[0];
+      if (skeleton && Array.isArray(skeleton.bones)) {
+        for (let i = 0; i < skeleton.bones.length; i += 1) {
+          const bone = skeleton.bones[i];
+          if (bone && matchesPartSuffix(bone.name, "Hand_R")) {
+            handRNode = bone.getTransformNode();
+            break;
+          }
+        }
+      }
+    }
+    if (handRNode) {
+      const gltfRoot =
+        inst.rootNodes.find((n): n is TransformNode => n instanceof TransformNode) ?? null;
+      const isFlippedGltf = gltfRoot ? gltfRoot.scaling.z < 0 : false;
+      rig.rightHandToolAnchor.parent = handRNode;
+      rig.rightHandToolAnchor.position.set(0.025, 0.068, 0.015);
+      rig.rightHandToolAnchor.rotation.set(-0.68, 0.22, Math.PI);
+      rig.rightHandToolAnchor.scaling.set(isFlippedGltf ? -1 : 1, 1, 1);
+    }
+
+    const primaryMesh =
+      compiledMeshes.find((m) => m.name.includes("Survivor_Body")) ?? compiledMeshes[0] ?? null;
+
+    rig.instance = inst;
+    rig.compiledMeshes = compiledMeshes;
+    rig.animIdle = animIdle;
+    rig.animWalk = animWalk;
+    rig.animRun = animRun;
+    rig.animSwim = animSwim;
+    rig.animAttack = animAttack;
+    rig.activeAnimClip = "none";
+    rig.shadowCasterMesh = primaryMesh;
+    rig.usingCompiled = true;
+    if (this.lastThirdPersonVisible && !this.shaderWarmupViewmodelActive) {
+      this.setThirdPersonShadowCaster(true);
+    }
+    return true;
+  }
+
+  private getThirdPersonAnimGroup(clip: SurvivorAnimClip): AnimationGroup | null {
+    const rig = this.thirdPersonSurvivor;
+    switch (clip) {
+      case "idle":
+        return rig.animIdle;
+      case "walk":
+        return rig.animWalk ?? rig.animIdle;
+      case "run":
+        return rig.animRun ?? rig.animWalk ?? rig.animIdle;
+      case "swim":
+        return rig.animSwim ?? rig.animWalk ?? rig.animIdle;
+      case "attack":
+        return rig.animAttack ?? rig.animIdle;
+      case "none":
+        return null;
+    }
   }
 
   private syncThirdPersonSurvivor(
@@ -6627,17 +7148,25 @@ export class PrimalEntities3D {
     elapsedSeconds: number,
     dt: number,
   ): void {
-    const show =
+    const gameplayShow =
       snapshot.mode !== "title" &&
       snapshot.player.mountedDinoId === null &&
       snapshot.player.cameraView === "third-person";
+    const show = this.shaderWarmupViewmodelActive || gameplayShow;
 
     if (show !== this.lastThirdPersonVisible) {
       this.thirdPersonSurvivor.root.setEnabled(show);
       this.lastThirdPersonVisible = show;
     }
-    if (!show) {
+    if (!gameplayShow) {
+      this.setThirdPersonShadowCaster(false);
+      if (!show) {
+        this.stopThirdPersonSurvivorAnimations();
+      }
       return;
+    }
+    if (this.thirdPersonSurvivor.usingCompiled) {
+      this.setThirdPersonShadowCaster(true);
     }
 
     const p = snapshot.player;
@@ -6655,26 +7184,67 @@ export class PrimalEntities3D {
 
     const speedEst = dt > 0 ? moved / dt : 0;
     const moving = speedEst > 0.25;
-    if (moving && dt > 0) {
-      const freq = p.sprinting ? 11.5 : 7.5;
-      this.thirdPersonStridePhase = (this.thirdPersonStridePhase + dt * freq) % (Math.PI * 200);
-    }
-
-    const stride = moving ? Math.sin(this.thirdPersonStridePhase) * 0.52 : 0;
-    const bob = moving ? Math.abs(Math.sin(this.thirdPersonStridePhase)) * 0.06 : 0;
-    const swing = Math.sin(p.swingProgress * Math.PI);
-    const crouchDrop = p.crouching && !p.underwater ? -0.34 : 0;
 
     this.thirdPersonSurvivor.root.position.set(p.x, p.y, p.z);
     this.thirdPersonSurvivor.root.rotation.y = p.yaw;
-    this.thirdPersonSurvivor.bodyPivot.position.y =
-      bob + crouchDrop + (p.inWater ? Math.sin(elapsedSeconds * 3.2) * 0.04 : 0);
-    this.thirdPersonSurvivor.bodyPivot.rotation.x = p.underwater ? 0.55 : p.crouching ? 0.22 : 0;
 
-    this.thirdPersonSurvivor.leftLeg.rotation.x = stride;
-    this.thirdPersonSurvivor.rightLeg.rotation.x = -stride;
-    this.thirdPersonSurvivor.leftArm.rotation.x = -stride * 0.7;
-    this.thirdPersonSurvivor.rightArm.rotation.x = stride * 0.7 - swing * 1.15;
+    if (this.thirdPersonSurvivor.usingCompiled) {
+      const rig = this.thirdPersonSurvivor;
+      const crouchDrop = p.crouching && !p.underwater ? -0.22 : 0;
+      rig.bodyPivot.position.y =
+        crouchDrop + (p.inWater ? Math.sin(elapsedSeconds * 3.2) * 0.04 : 0);
+      rig.bodyPivot.rotation.x = p.crouching && !p.underwater && !p.inWater ? 0.18 : 0;
+
+      const desiredClip: SurvivorAnimClip =
+        p.underwater || p.inWater
+          ? "swim"
+          : p.swingProgress > 0.02
+            ? "attack"
+            : moving && p.sprinting
+              ? "run"
+              : moving
+                ? "walk"
+                : "idle";
+
+      if (desiredClip !== rig.activeAnimClip) {
+        const prevGroup = this.getThirdPersonAnimGroup(rig.activeAnimClip);
+        const nextGroup = this.getThirdPersonAnimGroup(desiredClip);
+        if (prevGroup && prevGroup !== nextGroup) {
+          prevGroup.stop();
+        }
+        if (nextGroup) {
+          const speedRatio =
+            desiredClip === "attack"
+              ? 1.25
+              : desiredClip === "run"
+                ? 1.15
+                : desiredClip === "walk"
+                  ? 1.05
+                  : 1.0;
+          nextGroup.start(true, speedRatio);
+        }
+        rig.activeAnimClip = desiredClip;
+      }
+    } else {
+      if (moving && dt > 0) {
+        const freq = p.sprinting ? 11.5 : 7.5;
+        this.thirdPersonStridePhase = (this.thirdPersonStridePhase + dt * freq) % (Math.PI * 200);
+      }
+
+      const stride = moving ? Math.sin(this.thirdPersonStridePhase) * 0.52 : 0;
+      const bob = moving ? Math.abs(Math.sin(this.thirdPersonStridePhase)) * 0.06 : 0;
+      const swing = Math.sin(p.swingProgress * Math.PI);
+      const crouchDrop = p.crouching && !p.underwater ? -0.34 : 0;
+
+      this.thirdPersonSurvivor.bodyPivot.position.y =
+        bob + crouchDrop + (p.inWater ? Math.sin(elapsedSeconds * 3.2) * 0.04 : 0);
+      this.thirdPersonSurvivor.bodyPivot.rotation.x = p.underwater ? 0.55 : p.crouching ? 0.22 : 0;
+
+      this.thirdPersonSurvivor.leftLeg.rotation.x = stride;
+      this.thirdPersonSurvivor.rightLeg.rotation.x = -stride;
+      this.thirdPersonSurvivor.leftArm.rotation.x = -stride * 0.7;
+      this.thirdPersonSurvivor.rightArm.rotation.x = stride * 0.7 - swing * 1.15;
+    }
 
     if (nextTool === "torch" && this.thirdPersonTorchFlameMesh) {
       const phase = elapsedSeconds * 15.5;
@@ -6840,7 +7410,11 @@ export class PrimalEntities3D {
 
     // Subtle Wrist Codex pulse when inspecting or leveling up
     const codexPulse = 1 + awake * 0.18 + Math.sin(elapsedSeconds * 3.6) * 0.04;
-    this.codexCrystalMesh.scaling.set(0.64 * codexPulse, 1.0, 1.32 * codexPulse);
+    if (this.compiledHandsLoaded && this.compiledCodexCrystal) {
+      this.compiledCodexCrystal.scaling.setAll(codexPulse);
+    } else if (!this.codexCrystalMesh.isDisposed()) {
+      this.codexCrystalMesh.scaling.set(0.64 * codexPulse, 1.0, 1.32 * codexPulse);
+    }
 
     // Flicker & sway merged 3-quad additive 1P torch flame + batched ThinInstance rising orange-gold embers
     if (nextTool === "torch" && this.torchFlameRig) {
@@ -7294,17 +7868,74 @@ export class PrimalEntities3D {
       this.dinoContactShadowMesh.dispose();
 
       for (const m of this.viewmodelStaticMeshes) {
-        m.dispose();
+        if (!m.isDisposed()) {
+          m.dispose();
+        }
       }
       this.viewmodelStaticMeshes.length = 0;
 
-      for (const m of this.thirdPersonSurvivor.meshes) {
-        m.dispose();
+      for (const m of this.fallbackHandMeshes) {
+        if (!m.isDisposed()) {
+          m.dispose();
+        }
+      }
+      this.fallbackHandMeshes.length = 0;
+
+      this.compiledHandsInstance?.dispose();
+      this.compiledHandsInstance = null;
+      for (const m of this.compiledHandMeshes) {
+        if (!m.isDisposed()) {
+          m.dispose();
+        }
+      }
+      this.compiledHandMeshes = [];
+      if (this.compiledHandsLeftFlip && !this.compiledHandsLeftFlip.isDisposed()) {
+        this.compiledHandsLeftFlip.dispose();
+      }
+      this.compiledHandsLeftFlip = null;
+      if (this.compiledHandsRightFlip && !this.compiledHandsRightFlip.isDisposed()) {
+        this.compiledHandsRightFlip.dispose();
+      }
+      this.compiledHandsRightFlip = null;
+      this.compiledRightHandGrip = null;
+      this.compiledRightHandBow = null;
+      this.compiledCodexCrystal = null;
+      this.compiledHandsLoaded = false;
+
+      this.setThirdPersonShadowCaster(false);
+      this.stopThirdPersonSurvivorAnimations();
+      this.thirdPersonSurvivor.instance?.dispose();
+      this.thirdPersonSurvivor.instance = null;
+      this.thirdPersonSurvivor.compiledMeshes = [];
+      this.thirdPersonSurvivor.animIdle = null;
+      this.thirdPersonSurvivor.animWalk = null;
+      this.thirdPersonSurvivor.animRun = null;
+      this.thirdPersonSurvivor.animSwim = null;
+      this.thirdPersonSurvivor.animAttack = null;
+      this.thirdPersonSurvivor.shadowCasterMesh = null;
+      this.thirdPersonSurvivor.usingCompiled = false;
+      for (const m of this.thirdPersonSurvivor.fallbackBodyMeshes) {
+        if (!m.isDisposed()) {
+          m.dispose();
+        }
+      }
+      this.thirdPersonSurvivor.fallbackBodyMeshes.length = 0;
+      for (const m of this.thirdPersonSurvivor.toolMeshes) {
+        if (!m.isDisposed()) {
+          m.dispose();
+        }
+      }
+      if (!this.thirdPersonSurvivor.shadowMesh.isDisposed()) {
+        this.thirdPersonSurvivor.shadowMesh.dispose();
       }
       for (const n of this.thirdPersonSurvivor.nodes) {
-        n.dispose();
+        if (!n.isDisposed()) {
+          n.dispose();
+        }
       }
-      this.thirdPersonSurvivor.root.dispose();
+      if (!this.thirdPersonSurvivor.root.isDisposed()) {
+        this.thirdPersonSurvivor.root.dispose();
+      }
 
       for (const p of this.particles) {
         p.mesh.dispose();

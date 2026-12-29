@@ -9,6 +9,9 @@ import { AUDIO_ASSET_LIST } from "./assets/audio.generated.ts";
 import type {
   DayPhase,
   DinoSpeciesId,
+  FootstepGait,
+  FootstepSurface,
+  MountFootstepWeight,
   SimEvent,
   StegoPlateMode,
   WeatherKind,
@@ -56,14 +59,27 @@ const BANK_REVERB_WET = 0.07;
 const PRIORITY_CLIP_IDS: readonly string[] = [
   "music-title",
   "amb-beach-waves",
+  "amb-jungle-day",
   "ui-click",
   "ui-confirm",
   "ui-back",
   "step-sand-1",
   "step-sand-2",
+  "step-sand-3",
+  "step-sand-4",
+  "step-dirt-1",
+  "step-dirt-2",
+  "step-dirt-3",
+  "step-dirt-4",
+  "step-rock-1",
+  "step-wood-1",
+  "step-water-1",
+  "dino-stomp-heavy",
+  "dino-stomp-light",
   "harvest-wood-1",
   "harvest-wood-2",
   "harvest-stone-1",
+  "harvest-stone-2",
   "harvest-bush",
   "melee-swing",
   "hit-flesh",
@@ -150,8 +166,30 @@ const ENV_LOOP_IDS: readonly EnvLoopId[] = [
 const GROUP_CLIP_IDS: Readonly<Record<string, readonly string[]>> = {
   "harvest-wood": ["harvest-wood-1", "harvest-wood-2"],
   "harvest-stone": ["harvest-stone-1", "harvest-stone-2"],
-  "step-sand": ["step-sand-1", "step-sand-2"],
-  "step-dirt": ["step-dirt-1", "step-dirt-2"],
+  "step-sand": ["step-sand-1", "step-sand-2", "step-sand-3", "step-sand-4"],
+  "step-dirt": ["step-dirt-1", "step-dirt-2", "step-dirt-3", "step-dirt-4"],
+  "step-rock": ["step-rock-1", "step-rock-2", "step-rock-3"],
+  "step-wood": ["step-wood-1", "step-wood-2", "step-wood-3"],
+  "step-water": ["step-water-1", "step-water-2"],
+  "step-swim": ["step-swim-1", "step-swim-2"],
+};
+
+const FOOTSTEP_GROUP_BY_SURFACE: Readonly<Record<FootstepSurface, string>> = {
+  sand: "step-sand",
+  dirt: "step-dirt",
+  rock: "step-rock",
+  wood: "step-wood",
+  water: "step-water",
+  swim: "step-swim",
+};
+
+const FOOTSTEP_GAIT_MIX: Readonly<
+  Record<FootstepGait, { readonly gain: number; readonly rate: number }>
+> = {
+  crouch: { gain: 0.52, rate: 0.92 },
+  walk: { gain: 0.78, rate: 1.0 },
+  sprint: { gain: 1.0, rate: 1.07 },
+  swim: { gain: 0.72, rate: 0.96 },
 };
 
 // Heroic D minor pentatonic exploration horn & marimba fallback motif
@@ -401,7 +439,7 @@ function createEnvLoopCache(): Record<EnvLoopId, EnvLoopCacheEntry> {
 
 /**
  * Sample-backed adaptive Web Audio engine for Primal Survival.
- * - Plays all 72 compiled MP3 clips (`music-*`, `amb-*`, `loop-*`, `stinger-*`, 11-species dino
+ * - Plays all 86 compiled MP3 clips (`music-*`, `amb-*`, `loop-*`, `stinger-*`, 11-species dino
  *   vocals, harvesting/weapon/footstep/weather/underwater/physiology/UI foley) via `SoundBank`.
  * - Falls back seamlessly to lightweight procedural Web Audio synth while buffers decode or in
  *   headless unit tests without fetch/decode.
@@ -716,6 +754,9 @@ export class PrimalAudioEngine {
       case "dino-tamed":
         this.playTameComplete();
         break;
+      case "dino-unclaimed":
+        this.playDinoUnclaimed();
+        break;
       case "dino-roar":
         this.playDinoVocal(event.species, event.intense, pan, false, scale);
         break;
@@ -771,7 +812,7 @@ export class PrimalAudioEngine {
         this.playAscension();
         break;
       case "footstep":
-        this.playFootstep(event.surface, event.mounted, scale);
+        this.playFootstep(event.surface, event.mounted, scale, event.gait, event.mountWeight);
         break;
       case "bow-draw":
         this.playBowDraw();
@@ -803,108 +844,201 @@ export class PrimalAudioEngine {
     }
   }
 
-  playFootstep(surface: "sand" | "dirt" | "water" | "swim", mounted: boolean, gainScale = 1): void {
+  playFootstep(
+    surface: FootstepSurface,
+    mounted: boolean,
+    gainScale = 1,
+    gait: FootstepGait = "walk",
+    mountWeight: MountFootstepWeight = "heavy",
+  ): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
 
+    const scale = clampGainScale(gainScale);
+
     if (mounted) {
-      const scale = clampGainScale(gainScale);
+      if (surface === "swim") {
+        if (
+          this.tryBankGroup("step-swim", {
+            gain: 0.9 * scale,
+            rate: 0.85,
+            rateJitter: 0.04,
+            cooldownSec: 0.22,
+            sendToReverb: 0,
+          })
+        ) {
+          return;
+        }
+        this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), ctx.currentTime, {
+          filterType: "lowpass",
+          freqStart: 540,
+          freqEnd: 210,
+          q: 1.1,
+          peak: 0.13 * scale,
+          dur: 0.2,
+        });
+        return;
+      }
+
+      const stompClipId = mountWeight === "light" ? "dino-stomp-light" : "dino-stomp-heavy";
+
+      if (surface === "water") {
+        const playedSplash = this.tryBankGroup("step-water", {
+          gain: 0.95 * scale,
+          rate: mountWeight === "heavy" ? 0.84 : 0.96,
+          rateJitter: 0.04,
+          cooldownSec: 0.14,
+          sendToReverb: 0,
+        });
+        const playedThud = this.tryBankClip(stompClipId, {
+          gain: 0.38 * scale,
+          rate: mountWeight === "heavy" ? 0.94 : 1.0,
+          rateJitter: 0.04,
+          cooldownSec: 0.14,
+          sendToReverb: 0,
+        });
+        if (playedSplash || playedThud) {
+          return;
+        }
+        this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), ctx.currentTime, {
+          filterType: "bandpass",
+          freqStart: 1200,
+          freqEnd: 2300,
+          q: 1.3,
+          peak: 0.13 * scale,
+          dur: 0.13,
+        });
+        this.scheduleTone(
+          ctx,
+          mountWeight === "light" ? 118 : 86,
+          mountWeight === "light" ? 56 : 38,
+          0.12,
+          0.09 * scale,
+          "triangle",
+          0,
+        );
+        return;
+      }
+
+      const stompGain = (gait === "sprint" ? 1.0 : 0.82) * scale;
       if (
-        this.tryBankClip("dino-stomp", {
-          gain: scale,
-          rateJitter: 0.07,
+        this.tryBankClip(stompClipId, {
+          gain: stompGain,
+          rate: gait === "sprint" ? 1.06 : 1.0,
+          rateJitter: 0.04,
           cooldownSec: 0.14,
           sendToReverb: 0,
         })
       ) {
         return;
       }
-      this.scheduleTone(ctx, 92, 42, 0.14, 0.16 * scale, "triangle", 0);
+      this.scheduleTone(
+        ctx,
+        mountWeight === "light" ? 128 : 92,
+        mountWeight === "light" ? 58 : 42,
+        mountWeight === "light" ? 0.1 : 0.14,
+        (mountWeight === "light" ? 0.12 : 0.16) * stompGain,
+        "triangle",
+        0,
+      );
+      return;
+    }
+
+    const gaitMix = FOOTSTEP_GAIT_MIX[gait];
+    const stepGain = gaitMix.gain * scale;
+    const groupId = FOOTSTEP_GROUP_BY_SURFACE[surface];
+    if (
+      this.tryBankGroup(groupId, {
+        gain: stepGain,
+        rate: gaitMix.rate,
+        rateJitter: 0.04,
+        cooldownSec: surface === "swim" ? 0.22 : 0.11,
+        sendToReverb: 0,
+      })
+    ) {
       return;
     }
 
     if (surface === "swim") {
-      if (
-        this.tryBankClip("step-water", {
-          rate: 0.76,
-          gain: 0.65,
-          rateJitter: 0.08,
-          cooldownSec: 0.22,
-          sendToReverb: 0,
-        })
-      ) {
-        return;
-      }
       this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), ctx.currentTime, {
         filterType: "lowpass",
         freqStart: 620,
         freqEnd: 260,
         q: 1.2,
-        peak: 0.1,
+        peak: 0.1 * stepGain,
         dur: 0.16,
       });
       return;
     }
 
     if (surface === "water") {
-      if (
-        this.tryBankClip("step-water", {
-          rateJitter: 0.08,
-          cooldownSec: 0.12,
-          sendToReverb: 0,
-        })
-      ) {
-        return;
-      }
       this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), ctx.currentTime, {
         filterType: "bandpass",
         freqStart: 1400,
         freqEnd: 2600,
         q: 1.4,
-        peak: 0.12,
+        peak: 0.12 * stepGain,
         dur: 0.11,
       });
       return;
     }
 
+    if (surface === "rock") {
+      this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), ctx.currentTime, {
+        filterType: "bandpass",
+        freqStart: 1800,
+        freqEnd: 920,
+        q: 2.2,
+        peak: 0.09 * stepGain,
+        dur: 0.055,
+      });
+      return;
+    }
+
+    if (surface === "wood") {
+      this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), ctx.currentTime, {
+        filterType: "bandpass",
+        freqStart: 520,
+        freqEnd: 240,
+        q: 2.4,
+        peak: 0.09 * stepGain,
+        dur: 0.065,
+      });
+      return;
+    }
+
     if (surface === "dirt") {
-      if (
-        this.tryBankGroup("step-dirt", {
-          rateJitter: 0.07,
-          cooldownSec: 0.12,
-          sendToReverb: 0,
-        })
-      ) {
-        return;
-      }
       this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), ctx.currentTime, {
         filterType: "bandpass",
         freqStart: 680,
         freqEnd: 340,
         q: 1.5,
-        peak: 0.08,
+        peak: 0.08 * stepGain,
         dur: 0.07,
       });
       return;
     }
 
-    if (
-      this.tryBankGroup("step-sand", {
-        rateJitter: 0.08,
-        cooldownSec: 0.12,
-        sendToReverb: 0,
-      })
-    ) {
-      return;
-    }
     this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), ctx.currentTime, {
       filterType: "bandpass",
       freqStart: 1200,
       freqEnd: 720,
       q: 1.5,
-      peak: 0.08,
+      peak: 0.08 * stepGain,
       dur: 0.07,
     });
+  }
+
+  playDinoUnclaimed(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    if (
+      this.tryBankClip("ui-back", { rate: 0.92, gain: 0.9, sendToReverb: 0, cooldownSec: 0.08 })
+    ) {
+      return;
+    }
+    this.scheduleTone(ctx, 420, 260, 0.12, 0.1, "triangle", 0);
+    this.scheduleTone(ctx, 290, 195, 0.14, 0.09, "sine", 0.06);
   }
 
   playDiloSpit(pan?: number, gainScale = 1): void {

@@ -29,7 +29,7 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait for progressive loading + all 35 compiled 3D .glb models + shader warmup to finish
+    // Wait for progressive loading + all 37 compiled 3D .glb models + shader warmup to finish
     await page.waitForFunction(
       () => {
         const state = window.__GAME_DEBUG__?.getState();
@@ -60,11 +60,11 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
     });
     expect(initialMetrics.loading).toBe(false);
     expect(initialMetrics.coldLoadMs).not.toBeNull();
-    expect(initialMetrics.loadedModels).toBe(35);
-    expect(initialMetrics.totalModels).toBe(35);
+    expect(initialMetrics.loadedModels).toBe(37);
+    expect(initialMetrics.totalModels).toBe(37);
     expect(initialMetrics.dinosRigged).toBeGreaterThan(0);
     expect(initialMetrics.activeLights).toBeLessThanOrEqual(4);
-    expect(initialMetrics.audioTotalClips).toBe(72);
+    expect(initialMetrics.audioTotalClips).toBe(86);
     expect(initialMetrics.drawCalls).toBeGreaterThan(0);
     expect(initialMetrics.activeMeshCount).toBeGreaterThan(0);
     expect(initialMetrics.meshCount).toBeGreaterThan(0);
@@ -467,6 +467,64 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
     expect(containerMetrics.codexTab).toBe("container");
     expect(containerMetrics.activeContainerId).not.toBeNull();
     expect(containerMetrics.discoveredJournals).toBeGreaterThanOrEqual(1);
+
+    // Verify Engrams ("blueprints") 4-column straight-down grid navigation (0 -> 4, Right -> 5, Down -> 9)
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      dbg?.invoke("freezeSim", false);
+      dbg?.getActive()?.actions?.["openCodex"]?.("blueprints");
+    });
+    await waitForAnimationFrames(page, 2);
+    expect(
+      await page.evaluate(() =>
+        Number(window.__GAME_DEBUG__?.getState()?.["codexSelection"] ?? -1),
+      ),
+    ).toBe(0);
+    await pressKeyHeld(page, "ArrowDown");
+    await page.waitForFunction(
+      () => window.__GAME_DEBUG__?.getState()?.["codexSelection"] === 4,
+      undefined,
+      { timeout: 5_000 },
+    );
+    await pressKeyHeld(page, "ArrowRight");
+    await page.waitForFunction(
+      () => window.__GAME_DEBUG__?.getState()?.["codexSelection"] === 5,
+      undefined,
+      { timeout: 5_000 },
+    );
+    await pressKeyHeld(page, "ArrowDown");
+    await page.waitForFunction(
+      () => window.__GAME_DEBUG__?.getState()?.["codexSelection"] === 9,
+      undefined,
+      { timeout: 5_000 },
+    );
+
+    // Verify 2-step Untame / Release dino flow in Tribe Dinos tab decrements liveTamedDinos cleanly
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      dbg?.getActive()?.actions?.["spawnDino"]?.("parasaur", 0, -56, false, true);
+      dbg?.getActive()?.actions?.["openCodex"]?.("dinos");
+    });
+    await waitForAnimationFrames(page, 2);
+    const tamedBeforeUntame = await page.evaluate(() =>
+      Number(window.__GAME_DEBUG__?.getState()?.["liveTamedDinos"] ?? 0),
+    );
+    expect(tamedBeforeUntame).toBeGreaterThanOrEqual(1);
+    const unclaimBtn = page.locator('[data-dino-action="unclaim"]').first();
+    await expect(unclaimBtn).toBeVisible();
+    await expect(unclaimBtn).toHaveAttribute("data-dino-armed", "false");
+    await unclaimBtn.click();
+    await waitForAnimationFrames(page, 2);
+    await expect(unclaimBtn).toHaveAttribute("data-dino-armed", "true");
+    expect(
+      await page.evaluate(() => Number(window.__GAME_DEBUG__?.getState()?.["liveTamedDinos"] ?? 0)),
+    ).toBe(tamedBeforeUntame);
+    await unclaimBtn.click();
+    await page.waitForFunction(
+      (expected) => window.__GAME_DEBUG__?.getState()?.["liveTamedDinos"] === expected,
+      tamedBeforeUntame - 1,
+      { timeout: 5_000 },
+    );
 
     // 9. Obelisk Ascension victory overlay
     await page.evaluate(() => {

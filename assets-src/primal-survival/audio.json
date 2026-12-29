@@ -274,7 +274,8 @@
         "seed": 53047,
         "bpm": 96,
         "keyScale": "D major"
-      }
+      },
+      "highShelfDb": 6.0
     },
     {
       "id": "stinger-tame-complete",
@@ -300,14 +301,15 @@
         "seed": 88327,
         "bpm": 88,
         "keyScale": "D major"
-      }
+      },
+      "highShelfDb": 2.5
     },
     {
       "id": "stinger-death",
       "kind": "sfx",
       "source": "raw/stinger-death.wav",
       "gain": 0.88,
-      "trimSilence": true,
+      "trimSilence": false,
       "maxDurationSec": 3.4,
       "fadeInMs": 10,
       "fadeOutMs": 400,
@@ -325,16 +327,18 @@
         "seed": 43051,
         "bpm": 72,
         "keyScale": "D minor"
-      }
+      },
+      "trimStartSec": 1.25,
+      "highShelfDb": 4.0
     },
     {
       "id": "stinger-ascension",
       "kind": "sfx",
       "source": "raw/stinger-ascension.wav",
       "gain": 0.92,
-      "trimSilence": true,
+      "trimSilence": false,
       "maxDurationSec": 4.6,
-      "fadeInMs": 15,
+      "fadeInMs": 5,
       "fadeOutMs": 500,
       "targetLufs": -15,
       "channels": 2,
@@ -350,7 +354,9 @@
         "seed": 53129,
         "bpm": 84,
         "keyScale": "D major"
-      }
+      },
+      "trimStartSec": 0.85,
+      "highShelfDb": 2.5
     },
     {
       "id": "harvest-wood-1",
@@ -358,12 +364,11 @@
       "group": "harvest-wood",
       "source": "raw/harvest-wood-1.wav",
       "gain": 0.85,
-      "trimSilence": true,
+      "trimSilence": false,
       "maxDurationSec": 0.44,
       "fadeInMs": 1,
       "fadeOutMs": 40,
       "highpassHz": 65,
-      "lowpassHz": 5400,
       "targetLufs": -16,
       "channels": 1,
       "sampleRate": 44100,
@@ -376,7 +381,8 @@
         "steps": 40,
         "seed": 73141,
         "guidanceScale": 4.5
-      }
+      },
+      "trimStartSec": 0.3
     },
     {
       "id": "harvest-wood-2",
@@ -384,12 +390,11 @@
       "group": "harvest-wood",
       "source": "raw/harvest-wood-2.wav",
       "gain": 0.85,
-      "trimSilence": true,
-      "maxDurationSec": 0.44,
+      "trimSilence": false,
+      "maxDurationSec": 0.4,
       "fadeInMs": 1,
       "fadeOutMs": 40,
       "highpassHz": 65,
-      "lowpassHz": 5400,
       "targetLufs": -18,
       "channels": 1,
       "sampleRate": 44100,
@@ -402,7 +407,9 @@
         "steps": 40,
         "seed": 83191,
         "guidanceScale": 4.5
-      }
+      },
+      "trimStartSec": 1.09,
+      "highShelfDb": 4.5
     },
     {
       "id": "harvest-stone-1",
@@ -410,7 +417,7 @@
       "group": "harvest-stone",
       "source": "raw/harvest-stone-1.wav",
       "gain": 0.85,
-      "trimSilence": true,
+      "trimSilence": false,
       "maxDurationSec": 0.44,
       "fadeInMs": 1,
       "fadeOutMs": 40,
@@ -428,7 +435,7 @@
         "seed": 73217,
         "guidanceScale": 4.5
       },
-      "lowpassHz": 6800
+      "trimStartSec": 0.09
     },
     {
       "id": "harvest-stone-2",
@@ -436,7 +443,7 @@
       "group": "harvest-stone",
       "source": "raw/harvest-stone-2.wav",
       "gain": 0.85,
-      "trimSilence": true,
+      "trimSilence": false,
       "maxDurationSec": 0.44,
       "fadeInMs": 1,
       "fadeOutMs": 40,
@@ -454,18 +461,18 @@
         "seed": 44059,
         "guidanceScale": 4.5
       },
-      "lowpassHz": 6800
+      "trimStartSec": 0.2
     },
     {
       "id": "harvest-bush",
       "kind": "sfx",
       "source": "raw/harvest-bush.wav",
       "gain": 0.78,
-      "trimSilence": true,
+      "trimSilence": false,
       "maxDurationSec": 0.38,
-      "fadeInMs": 5,
+      "fadeInMs": 4,
       "fadeOutMs": 45,
-      "highpassHz": 160,
+      "highpassHz": 150,
       "targetLufs": -16,
       "channels": 1,
       "sampleRate": 44100,
@@ -478,71 +485,18 @@
         "steps": 40,
         "seed": 73243,
         "guidanceScale": 4.5
-      },
-      "lowpassHz": 4800
+      }
     },
     {
       "id": "step-sand-1",
       "kind": "sfx",
-      "group": "step-sand",
       "source": "raw/step-sand-1.wav",
-      "gain": 0.64,
-      "trimSilence": true,
-      "maxDurationSec": 0.28,
-      "fadeInMs": 4,
-      "fadeOutMs": 35,
-      "highpassHz": 95,
-      "lowpassHz": 4600,
-      "targetLufs": -20,
-      "channels": 1,
-      "sampleRate": 44100,
-      "bitrateKbps": 96,
-      "maxBytes": 98304,
-      "generator": {
-        "engine": "tangoflux",
-        "prompt": "Single clear natural leather boot footstep pressing into dry granular beach sand outdoors, clean warm sand crunch",
-        "durationSec": 1.2,
-        "steps": 40,
-        "seed": 83017,
-        "guidanceScale": 4.5
-      }
-    },
-    {
-      "id": "step-sand-2",
-      "kind": "sfx",
-      "group": "step-sand",
-      "source": "raw/step-sand-2.wav",
-      "gain": 0.64,
-      "trimSilence": true,
-      "maxDurationSec": 0.28,
-      "fadeInMs": 4,
-      "fadeOutMs": 35,
-      "highpassHz": 95,
-      "lowpassHz": 4600,
-      "targetLufs": -20,
-      "channels": 1,
-      "sampleRate": 44100,
-      "bitrateKbps": 96,
-      "maxBytes": 98304,
-      "generator": {
-        "engine": "tangoflux",
-        "prompt": "Single clear natural boot footstep stepping onto dry coastal beach sand outdoors, clean warm soft sand crunch",
-        "durationSec": 1.2,
-        "steps": 40,
-        "seed": 83047,
-        "guidanceScale": 4.5
-      }
-    },
-    {
-      "id": "step-water",
-      "kind": "sfx",
-      "source": "raw/step-water.wav",
-      "gain": 0.72,
-      "trimSilence": true,
-      "maxDurationSec": 0.38,
-      "fadeInMs": 4,
-      "fadeOutMs": 45,
-      "highpassHz": 120,
+      "gain": 0.68,
+      "trimSilence": false,
+      "maxDurationSec": 0.22,
+      "fadeInMs": 2,
+      "fadeOutMs": 25,
+      "highpassHz": 55,
       "targetLufs": -19,
       "channels": 1,
       "sampleRate": 44100,
@@ -550,25 +504,449 @@
       "maxBytes": 98304,
       "generator": {
         "engine": "tangoflux",
-        "prompt": "Single natural human boot wading step splashing cleanly through shallow clear shoreline water outdoors, natural water splash droplets",
-        "durationSec": 1.4,
-        "steps": 40,
-        "seed": 73121,
+        "prompt": "Close dry outdoor foley recording of leather boots walking steadily across dry granular beach sand, crisp natural sand grain crunch on each distinct step",
+        "durationSec": 4.2,
+        "steps": 36,
+        "seed": 91011,
         "guidanceScale": 4.5
       },
-      "lowpassHz": 5600
+      "group": "step-sand"
     },
     {
-      "id": "dino-stomp",
+      "id": "step-sand-2",
       "kind": "sfx",
-      "source": "raw/dino-stomp.wav",
+      "source": "raw/step-sand-2.wav",
+      "gain": 0.68,
+      "trimSilence": false,
+      "maxDurationSec": 0.22,
+      "fadeInMs": 2,
+      "fadeOutMs": 25,
+      "highpassHz": 55,
+      "targetLufs": -19,
+      "channels": 1,
+      "sampleRate": 44100,
+      "bitrateKbps": 96,
+      "maxBytes": 98304,
+      "generator": {
+        "engine": "tangoflux",
+        "prompt": "Close dry outdoor foley recording of leather boots walking steadily across dry granular beach sand, crisp natural sand grain crunch on each distinct step",
+        "durationSec": 4.2,
+        "steps": 36,
+        "seed": 91012,
+        "guidanceScale": 4.5
+      },
+      "group": "step-sand"
+    },
+    {
+      "id": "step-sand-3",
+      "kind": "sfx",
+      "source": "raw/step-sand-3.wav",
+      "gain": 0.68,
+      "trimSilence": false,
+      "maxDurationSec": 0.22,
+      "fadeInMs": 2,
+      "fadeOutMs": 25,
+      "highpassHz": 55,
+      "targetLufs": -19,
+      "channels": 1,
+      "sampleRate": 44100,
+      "bitrateKbps": 96,
+      "maxBytes": 98304,
+      "generator": {
+        "engine": "tangoflux",
+        "prompt": "Close dry outdoor foley recording of leather boots walking steadily across dry granular beach sand, crisp natural sand grain crunch on each distinct step",
+        "durationSec": 4.2,
+        "steps": 36,
+        "seed": 91013,
+        "guidanceScale": 4.5
+      },
+      "group": "step-sand"
+    },
+    {
+      "id": "step-sand-4",
+      "kind": "sfx",
+      "source": "raw/step-sand-4.wav",
+      "gain": 0.68,
+      "trimSilence": false,
+      "maxDurationSec": 0.22,
+      "fadeInMs": 2,
+      "fadeOutMs": 25,
+      "highpassHz": 55,
+      "targetLufs": -19,
+      "channels": 1,
+      "sampleRate": 44100,
+      "bitrateKbps": 96,
+      "maxBytes": 98304,
+      "generator": {
+        "engine": "tangoflux",
+        "prompt": "Close dry outdoor foley recording of leather boots walking steadily across dry granular beach sand, crisp natural sand grain crunch on each distinct step",
+        "durationSec": 4.2,
+        "steps": 36,
+        "seed": 91014,
+        "guidanceScale": 4.5
+      },
+      "group": "step-sand"
+    },
+    {
+      "id": "step-dirt-1",
+      "kind": "sfx",
+      "source": "raw/step-dirt-1.wav",
+      "gain": 0.68,
+      "trimSilence": false,
+      "maxDurationSec": 0.21,
+      "fadeInMs": 2,
+      "fadeOutMs": 25,
+      "highpassHz": 50,
+      "targetLufs": -19,
+      "channels": 1,
+      "sampleRate": 44100,
+      "bitrateKbps": 96,
+      "maxBytes": 98304,
+      "generator": {
+        "engine": "tangoflux",
+        "prompt": "Close outdoor foley of sturdy leather boots walking evenly on dry woodland dirt path and fine gravel soil, warm grounded sole thud and crisp dry dirt grit",
+        "durationSec": 4.2,
+        "steps": 36,
+        "seed": 91049,
+        "guidanceScale": 4.5
+      },
+      "group": "step-dirt"
+    },
+    {
+      "id": "step-dirt-2",
+      "kind": "sfx",
+      "source": "raw/step-dirt-2.wav",
+      "gain": 0.68,
+      "trimSilence": false,
+      "maxDurationSec": 0.21,
+      "fadeInMs": 2,
+      "fadeOutMs": 25,
+      "highpassHz": 50,
+      "targetLufs": -19,
+      "channels": 1,
+      "sampleRate": 44100,
+      "bitrateKbps": 96,
+      "maxBytes": 98304,
+      "generator": {
+        "engine": "tangoflux",
+        "prompt": "Close outdoor foley of sturdy leather boots walking evenly on dry woodland dirt path and fine gravel soil, warm grounded sole thud and crisp dry dirt grit",
+        "durationSec": 4.2,
+        "steps": 36,
+        "seed": 91050,
+        "guidanceScale": 4.5
+      },
+      "group": "step-dirt"
+    },
+    {
+      "id": "step-dirt-3",
+      "kind": "sfx",
+      "source": "raw/step-dirt-3.wav",
+      "gain": 0.68,
+      "trimSilence": false,
+      "maxDurationSec": 0.21,
+      "fadeInMs": 2,
+      "fadeOutMs": 25,
+      "highpassHz": 50,
+      "targetLufs": -19,
+      "channels": 1,
+      "sampleRate": 44100,
+      "bitrateKbps": 96,
+      "maxBytes": 98304,
+      "generator": {
+        "engine": "tangoflux",
+        "prompt": "Close outdoor foley of sturdy leather boots walking evenly on dry woodland dirt path and fine gravel soil, warm grounded sole thud and crisp dry dirt grit",
+        "durationSec": 4.2,
+        "steps": 36,
+        "seed": 91051,
+        "guidanceScale": 4.5
+      },
+      "group": "step-dirt"
+    },
+    {
+      "id": "step-dirt-4",
+      "kind": "sfx",
+      "source": "raw/step-dirt-4.wav",
+      "gain": 0.68,
+      "trimSilence": false,
+      "maxDurationSec": 0.21,
+      "fadeInMs": 2,
+      "fadeOutMs": 25,
+      "highpassHz": 50,
+      "targetLufs": -19,
+      "channels": 1,
+      "sampleRate": 44100,
+      "bitrateKbps": 96,
+      "maxBytes": 98304,
+      "generator": {
+        "engine": "tangoflux",
+        "prompt": "Close outdoor foley of sturdy leather boots walking evenly on dry woodland dirt path and fine gravel soil, warm grounded sole thud and crisp dry dirt grit",
+        "durationSec": 4.2,
+        "steps": 36,
+        "seed": 91052,
+        "guidanceScale": 4.5
+      },
+      "group": "step-dirt"
+    },
+    {
+      "id": "step-rock-1",
+      "kind": "sfx",
+      "source": "raw/step-rock-1.wav",
+      "gain": 0.68,
+      "trimSilence": false,
+      "maxDurationSec": 0.19,
+      "fadeInMs": 2,
+      "fadeOutMs": 25,
+      "highpassHz": 110,
+      "targetLufs": -19,
+      "channels": 1,
+      "sampleRate": 44100,
+      "bitrateKbps": 96,
+      "maxBytes": 98304,
+      "generator": {
+        "engine": "tangoflux",
+        "prompt": "Close dry outdoor foley recording of sturdy boots walking steadily across rough flat stone rock and fine loose gravel, crisp hard mineral sole tap and gritty pebble scrape",
+        "durationSec": 4.0,
+        "steps": 36,
+        "seed": 91061,
+        "guidanceScale": 4.5
+      },
+      "group": "step-rock"
+    },
+    {
+      "id": "step-rock-2",
+      "kind": "sfx",
+      "source": "raw/step-rock-2.wav",
+      "gain": 0.68,
+      "trimSilence": false,
+      "maxDurationSec": 0.19,
+      "fadeInMs": 2,
+      "fadeOutMs": 25,
+      "highpassHz": 110,
+      "targetLufs": -19,
+      "channels": 1,
+      "sampleRate": 44100,
+      "bitrateKbps": 96,
+      "maxBytes": 98304,
+      "generator": {
+        "engine": "tangoflux",
+        "prompt": "Close dry outdoor foley recording of sturdy boots walking steadily across rough flat stone rock and fine loose gravel, crisp hard mineral sole tap and gritty pebble scrape",
+        "durationSec": 4.0,
+        "steps": 36,
+        "seed": 91062,
+        "guidanceScale": 4.5
+      },
+      "group": "step-rock"
+    },
+    {
+      "id": "step-rock-3",
+      "kind": "sfx",
+      "source": "raw/step-rock-3.wav",
+      "gain": 0.68,
+      "trimSilence": false,
+      "maxDurationSec": 0.19,
+      "fadeInMs": 2,
+      "fadeOutMs": 25,
+      "highpassHz": 110,
+      "targetLufs": -19,
+      "channels": 1,
+      "sampleRate": 44100,
+      "bitrateKbps": 96,
+      "maxBytes": 98304,
+      "generator": {
+        "engine": "tangoflux",
+        "prompt": "Close dry outdoor foley recording of sturdy boots walking steadily across rough flat stone rock and fine loose gravel, crisp hard mineral sole tap and gritty pebble scrape",
+        "durationSec": 4.0,
+        "steps": 36,
+        "seed": 91063,
+        "guidanceScale": 4.5
+      },
+      "group": "step-rock"
+    },
+    {
+      "id": "step-wood-1",
+      "kind": "sfx",
+      "source": "raw/step-wood-1.wav",
+      "gain": 0.7,
+      "trimSilence": false,
+      "maxDurationSec": 0.19,
+      "fadeInMs": 2,
+      "fadeOutMs": 25,
+      "highpassHz": 75,
+      "targetLufs": -19,
+      "channels": 1,
+      "sampleRate": 44100,
+      "bitrateKbps": 96,
+      "maxBytes": 98304,
+      "generator": {
+        "engine": "tangoflux",
+        "prompt": "Close outdoor foley recording of leather boots walking steadily across rough heavy wooden timber deck planks, warm resonant hollow board thud and crisp wooden plank tap",
+        "durationSec": 4.0,
+        "steps": 36,
+        "seed": 91085,
+        "guidanceScale": 4.5
+      },
+      "group": "step-wood"
+    },
+    {
+      "id": "step-wood-2",
+      "kind": "sfx",
+      "source": "raw/step-wood-2.wav",
+      "gain": 0.7,
+      "trimSilence": false,
+      "maxDurationSec": 0.19,
+      "fadeInMs": 2,
+      "fadeOutMs": 25,
+      "highpassHz": 75,
+      "targetLufs": -19,
+      "channels": 1,
+      "sampleRate": 44100,
+      "bitrateKbps": 96,
+      "maxBytes": 98304,
+      "generator": {
+        "engine": "tangoflux",
+        "prompt": "Close outdoor foley recording of leather boots walking steadily across rough heavy wooden timber deck planks, warm resonant hollow board thud and crisp wooden plank tap",
+        "durationSec": 4.0,
+        "steps": 36,
+        "seed": 91086,
+        "guidanceScale": 4.5
+      },
+      "group": "step-wood"
+    },
+    {
+      "id": "step-wood-3",
+      "kind": "sfx",
+      "source": "raw/step-wood-3.wav",
+      "gain": 0.7,
+      "trimSilence": false,
+      "maxDurationSec": 0.19,
+      "fadeInMs": 2,
+      "fadeOutMs": 25,
+      "highpassHz": 75,
+      "targetLufs": -19,
+      "channels": 1,
+      "sampleRate": 44100,
+      "bitrateKbps": 96,
+      "maxBytes": 98304,
+      "generator": {
+        "engine": "tangoflux",
+        "prompt": "Close outdoor foley recording of leather boots walking steadily across rough heavy wooden timber deck planks, warm resonant hollow board thud and crisp wooden plank tap",
+        "durationSec": 4.0,
+        "steps": 36,
+        "seed": 91087,
+        "guidanceScale": 4.5
+      },
+      "group": "step-wood"
+    },
+    {
+      "id": "step-water-1",
+      "kind": "sfx",
+      "source": "raw/step-water-1.wav",
+      "gain": 0.74,
+      "trimSilence": false,
+      "maxDurationSec": 0.32,
+      "fadeInMs": 2,
+      "fadeOutMs": 35,
+      "highpassHz": 120,
+      "targetLufs": -18,
+      "channels": 1,
+      "sampleRate": 44100,
+      "bitrateKbps": 96,
+      "maxBytes": 98304,
+      "generator": {
+        "engine": "tangoflux",
+        "prompt": "Close outdoor foley of leather boots stepping through shallow clear river water, brisk fresh splashing water spray and crisp wet droplets",
+        "durationSec": 3.6,
+        "steps": 36,
+        "seed": 91127,
+        "guidanceScale": 4.5
+      },
+      "group": "step-water"
+    },
+    {
+      "id": "step-water-2",
+      "kind": "sfx",
+      "source": "raw/step-water-2.wav",
+      "gain": 0.74,
+      "trimSilence": false,
+      "maxDurationSec": 0.32,
+      "fadeInMs": 2,
+      "fadeOutMs": 35,
+      "highpassHz": 120,
+      "targetLufs": -18,
+      "channels": 1,
+      "sampleRate": 44100,
+      "bitrateKbps": 96,
+      "maxBytes": 98304,
+      "generator": {
+        "engine": "tangoflux",
+        "prompt": "Close outdoor foley of leather boots stepping through shallow clear river water, brisk fresh splashing water spray and crisp wet droplets",
+        "durationSec": 3.6,
+        "steps": 36,
+        "seed": 91128,
+        "guidanceScale": 4.5
+      },
+      "group": "step-water"
+    },
+    {
+      "id": "step-swim-1",
+      "kind": "sfx",
+      "source": "raw/step-swim-1.wav",
+      "gain": 0.72,
+      "trimSilence": false,
+      "maxDurationSec": 0.34,
+      "fadeInMs": 4,
+      "fadeOutMs": 40,
+      "highpassHz": 90,
+      "targetLufs": -18,
+      "channels": 1,
+      "sampleRate": 44100,
+      "bitrateKbps": 96,
+      "maxBytes": 98304,
+      "generator": {
+        "engine": "tangoflux",
+        "prompt": "Close clear water swimming strokes, rhythmic splashing hand entry and rushing liquid sweep through open sea water",
+        "durationSec": 3.6,
+        "steps": 36,
+        "seed": 91153,
+        "guidanceScale": 4.5
+      },
+      "group": "step-swim"
+    },
+    {
+      "id": "step-swim-2",
+      "kind": "sfx",
+      "source": "raw/step-swim-2.wav",
+      "gain": 0.72,
+      "trimSilence": false,
+      "maxDurationSec": 0.34,
+      "fadeInMs": 4,
+      "fadeOutMs": 40,
+      "highpassHz": 90,
+      "targetLufs": -18,
+      "channels": 1,
+      "sampleRate": 44100,
+      "bitrateKbps": 96,
+      "maxBytes": 98304,
+      "generator": {
+        "engine": "tangoflux",
+        "prompt": "Close clear water swimming strokes, rhythmic splashing hand entry and rushing liquid sweep through open sea water",
+        "durationSec": 3.6,
+        "steps": 36,
+        "seed": 91154,
+        "guidanceScale": 4.5
+      },
+      "group": "step-swim"
+    },
+    {
+      "id": "dino-stomp-heavy",
+      "kind": "sfx",
+      "source": "raw/dino-stomp-heavy.wav",
       "gain": 0.88,
-      "trimSilence": true,
-      "maxDurationSec": 0.48,
+      "trimSilence": false,
+      "maxDurationSec": 0.46,
       "fadeInMs": 0,
       "fadeOutMs": 45,
       "highpassHz": 28,
-      "lowpassHz": 2600,
       "targetLufs": -15,
       "channels": 1,
       "sampleRate": 44100,
@@ -576,10 +954,34 @@
       "maxBytes": 98304,
       "generator": {
         "engine": "tangoflux",
-        "prompt": "Single massive heavy elephant foot stomping hard onto dirt earth outdoors, deep ground-shaking sub-bass thump and heavy crunching soil impact",
-        "durationSec": 1.5,
-        "steps": 40,
-        "seed": 44131,
+        "prompt": "Single massive heavy giant creature foot stomping firmly onto rocky dirt earth outdoors, deep ground-shaking low bass thump layered with crisp gravel and dry topsoil crunch",
+        "durationSec": 3.6,
+        "steps": 36,
+        "seed": 91171,
+        "guidanceScale": 4.5
+      }
+    },
+    {
+      "id": "dino-stomp-light",
+      "kind": "sfx",
+      "source": "raw/dino-stomp-light.wav",
+      "gain": 0.78,
+      "trimSilence": false,
+      "maxDurationSec": 0.28,
+      "fadeInMs": 0,
+      "fadeOutMs": 35,
+      "highpassHz": 60,
+      "targetLufs": -17,
+      "channels": 1,
+      "sampleRate": 44100,
+      "bitrateKbps": 96,
+      "maxBytes": 98304,
+      "generator": {
+        "engine": "tangoflux",
+        "prompt": "Close outdoor foley of a large heavy clawed bird or bipedal reptile stepping briskly on hard dirt and fine gravel, punchy nimble clawed footstep thud with crisp gritty soil scuff",
+        "durationSec": 3.6,
+        "steps": 36,
+        "seed": 91199,
         "guidanceScale": 4.5
       }
     },
@@ -588,11 +990,11 @@
       "kind": "sfx",
       "source": "raw/melee-swing.wav",
       "gain": 0.7,
-      "trimSilence": true,
-      "maxDurationSec": 0.28,
-      "fadeInMs": 8,
-      "fadeOutMs": 40,
-      "highpassHz": 100,
+      "trimSilence": false,
+      "maxDurationSec": 0.3,
+      "fadeInMs": 4,
+      "fadeOutMs": 35,
+      "highpassHz": 110,
       "targetLufs": -19,
       "channels": 1,
       "sampleRate": 44100,
@@ -605,19 +1007,18 @@
         "steps": 40,
         "seed": 73259,
         "guidanceScale": 4.5
-      },
-      "lowpassHz": 4000
+      }
     },
     {
       "id": "spear-thrust",
       "kind": "sfx",
       "source": "raw/spear-thrust.wav",
       "gain": 0.8,
-      "trimSilence": true,
-      "maxDurationSec": 0.34,
-      "fadeInMs": 0,
+      "trimSilence": false,
+      "maxDurationSec": 0.245,
+      "fadeInMs": 2,
       "fadeOutMs": 30,
-      "highpassHz": 140,
+      "highpassHz": 130,
       "targetLufs": -17,
       "channels": 1,
       "sampleRate": 44100,
@@ -630,16 +1031,15 @@
         "steps": 38,
         "seed": 44171,
         "guidanceScale": 4.5
-      },
-      "lowpassHz": 5200
+      }
     },
     {
       "id": "bow-release",
       "kind": "sfx",
       "source": "raw/bow-release.wav",
       "gain": 0.86,
-      "trimSilence": true,
-      "maxDurationSec": 0.36,
+      "trimSilence": false,
+      "maxDurationSec": 0.42,
       "fadeInMs": 1,
       "fadeOutMs": 35,
       "highpassHz": 110,
@@ -656,7 +1056,7 @@
         "seed": 73309,
         "guidanceScale": 4.5
       },
-      "lowpassHz": 6000
+      "trimStartSec": 0.7
     },
     {
       "id": "slingshot-fire",
@@ -680,8 +1080,7 @@
         "steps": 38,
         "seed": 44203,
         "guidanceScale": 4.5
-      },
-      "lowpassHz": 5600
+      }
     },
     {
       "id": "bola-throw",
@@ -705,20 +1104,18 @@
         "steps": 40,
         "seed": 44221,
         "guidanceScale": 4.5
-      },
-      "lowpassHz": 5600
+      }
     },
     {
       "id": "hit-flesh",
       "kind": "sfx",
       "source": "raw/hit-flesh.wav",
       "gain": 0.88,
-      "trimSilence": true,
-      "maxDurationSec": 0.36,
+      "trimSilence": false,
+      "maxDurationSec": 0.34,
       "fadeInMs": 1,
       "fadeOutMs": 35,
-      "highpassHz": 50,
-      "lowpassHz": 4800,
+      "highpassHz": 45,
       "targetLufs": -16,
       "channels": 1,
       "sampleRate": 44100,
@@ -738,12 +1135,11 @@
       "kind": "sfx",
       "source": "raw/club-bonk.wav",
       "gain": 0.88,
-      "trimSilence": true,
-      "maxDurationSec": 0.36,
+      "trimSilence": false,
+      "maxDurationSec": 0.38,
       "fadeInMs": 0,
       "fadeOutMs": 30,
       "highpassHz": 40,
-      "lowpassHz": 4800,
       "targetLufs": -15,
       "channels": 1,
       "sampleRate": 44100,
@@ -756,7 +1152,9 @@
         "steps": 40,
         "seed": 44263,
         "guidanceScale": 4.5
-      }
+      },
+      "trimStartSec": 0.71,
+      "highShelfDb": 5.0
     },
     {
       "id": "venom-splash",
@@ -780,20 +1178,18 @@
         "steps": 38,
         "seed": 44279,
         "guidanceScale": 4.5
-      },
-      "lowpassHz": 5600
+      }
     },
     {
       "id": "player-hurt",
       "kind": "sfx",
       "source": "raw/player-hurt.wav",
       "gain": 0.88,
-      "trimSilence": true,
+      "trimSilence": false,
       "maxDurationSec": 0.42,
       "fadeInMs": 0,
       "fadeOutMs": 35,
       "highpassHz": 45,
-      "lowpassHz": 5000,
       "targetLufs": -15,
       "channels": 1,
       "sampleRate": 44100,
@@ -806,18 +1202,20 @@
         "steps": 40,
         "seed": 44293,
         "guidanceScale": 4.5
-      }
+      },
+      "trimStartSec": 0.41,
+      "highShelfDb": 4.5
     },
     {
       "id": "dino-dodo",
       "kind": "sfx",
       "source": "raw/dino-dodo.wav",
       "gain": 0.82,
-      "trimSilence": true,
-      "maxDurationSec": 0.65,
-      "fadeInMs": 6,
+      "trimSilence": false,
+      "maxDurationSec": 0.68,
+      "fadeInMs": 5,
       "fadeOutMs": 50,
-      "highpassHz": 180,
+      "highpassHz": 160,
       "targetLufs": -17,
       "channels": 1,
       "sampleRate": 44100,
@@ -830,8 +1228,7 @@
         "steps": 42,
         "seed": 74017,
         "guidanceScale": 4.5
-      },
-      "lowpassHz": 4400
+      }
     },
     {
       "id": "dino-parasaur",
@@ -843,7 +1240,6 @@
       "fadeInMs": 10,
       "fadeOutMs": 80,
       "highpassHz": 85,
-      "lowpassHz": 4200,
       "targetLufs": -16,
       "channels": 1,
       "sampleRate": 44100,
@@ -856,7 +1252,8 @@
         "steps": 42,
         "seed": 74047,
         "guidanceScale": 4.5
-      }
+      },
+      "highShelfDb": 2.0
     },
     {
       "id": "dino-dilo-hiss",
@@ -880,8 +1277,7 @@
         "steps": 42,
         "seed": 74131,
         "guidanceScale": 4.5
-      },
-      "lowpassHz": 4800
+      }
     },
     {
       "id": "dino-trike",
@@ -893,7 +1289,6 @@
       "fadeInMs": 5,
       "fadeOutMs": 65,
       "highpassHz": 45,
-      "lowpassHz": 3600,
       "targetLufs": -15,
       "channels": 1,
       "sampleRate": 44100,
@@ -906,18 +1301,19 @@
         "steps": 42,
         "seed": 45061,
         "guidanceScale": 4.5
-      }
+      },
+      "highShelfDb": 2.0
     },
     {
       "id": "dino-raptor",
       "kind": "sfx",
       "source": "raw/dino-raptor.wav",
       "gain": 0.84,
-      "trimSilence": true,
-      "maxDurationSec": 0.85,
-      "fadeInMs": 6,
+      "trimSilence": false,
+      "maxDurationSec": 0.92,
+      "fadeInMs": 4,
       "fadeOutMs": 55,
-      "highpassHz": 160,
+      "highpassHz": 140,
       "targetLufs": -16,
       "channels": 1,
       "sampleRate": 44100,
@@ -930,8 +1326,7 @@
         "steps": 42,
         "seed": 74071,
         "guidanceScale": 4.5
-      },
-      "lowpassHz": 4600
+      }
     },
     {
       "id": "dino-trex-roar",
@@ -943,7 +1338,6 @@
       "fadeInMs": 5,
       "fadeOutMs": 120,
       "highpassHz": 28,
-      "lowpassHz": 4200,
       "targetLufs": -15,
       "channels": 1,
       "sampleRate": 44100,
@@ -956,19 +1350,19 @@
         "steps": 45,
         "seed": 45083,
         "guidanceScale": 4.5
-      }
+      },
+      "highShelfDb": 2.0
     },
     {
       "id": "dino-ko-thud",
       "kind": "sfx",
       "source": "raw/dino-ko-thud.wav",
       "gain": 0.88,
-      "trimSilence": true,
-      "maxDurationSec": 0.95,
+      "trimSilence": false,
+      "maxDurationSec": 0.88,
       "fadeInMs": 0,
       "fadeOutMs": 60,
-      "highpassHz": 35,
-      "lowpassHz": 3200,
+      "highpassHz": 32,
       "targetLufs": -15,
       "channels": 1,
       "sampleRate": 44100,
@@ -988,7 +1382,7 @@
       "kind": "sfx",
       "source": "raw/dino-eat-crunch.wav",
       "gain": 0.8,
-      "trimSilence": true,
+      "trimSilence": false,
       "maxDurationSec": 0.52,
       "fadeInMs": 5,
       "fadeOutMs": 45,
@@ -1006,7 +1400,7 @@
         "seed": 74197,
         "guidanceScale": 4.5
       },
-      "lowpassHz": 4800
+      "trimStartSec": 0.38
     },
     {
       "id": "whistle-follow",
@@ -1018,7 +1412,6 @@
       "fadeInMs": 8,
       "fadeOutMs": 55,
       "highpassHz": 700,
-      "lowpassHz": 4000,
       "targetLufs": -17,
       "channels": 1,
       "sampleRate": 44100,
@@ -1031,7 +1424,8 @@
         "steps": 42,
         "seed": 72091,
         "guidanceScale": 4.5
-      }
+      },
+      "highShelfDb": 1.5
     },
     {
       "id": "whistle-stay",
@@ -1043,7 +1437,6 @@
       "fadeInMs": 8,
       "fadeOutMs": 50,
       "highpassHz": 700,
-      "lowpassHz": 4000,
       "targetLufs": -17,
       "channels": 1,
       "sampleRate": 44100,
@@ -1056,14 +1449,15 @@
         "steps": 42,
         "seed": 72109,
         "guidanceScale": 4.5
-      }
+      },
+      "highShelfDb": 1.5
     },
     {
       "id": "ui-click",
       "kind": "sfx",
       "source": "raw/ui-click.wav",
       "gain": 0.65,
-      "trimSilence": true,
+      "trimSilence": false,
       "maxDurationSec": 0.14,
       "fadeInMs": 2,
       "fadeOutMs": 20,
@@ -1081,7 +1475,8 @@
         "seed": 82021,
         "guidanceScale": 4.5
       },
-      "lowpassHz": 5200
+      "trimStartSec": 0.58,
+      "highShelfDb": 2.0
     },
     {
       "id": "ui-confirm",
@@ -1105,15 +1500,14 @@
         "steps": 40,
         "seed": 72043,
         "guidanceScale": 4.5
-      },
-      "lowpassHz": 5600
+      }
     },
     {
       "id": "ui-back",
       "kind": "sfx",
       "source": "raw/ui-back.wav",
       "gain": 0.66,
-      "trimSilence": true,
+      "trimSilence": false,
       "maxDurationSec": 0.22,
       "fadeInMs": 3,
       "fadeOutMs": 35,
@@ -1131,15 +1525,16 @@
         "seed": 72089,
         "guidanceScale": 4.5
       },
-      "lowpassHz": 4500
+      "trimStartSec": 0.0,
+      "highShelfDb": 2.0
     },
     {
       "id": "craft-complete",
       "kind": "sfx",
       "source": "raw/craft-complete.wav",
       "gain": 0.84,
-      "trimSilence": true,
-      "maxDurationSec": 0.6,
+      "trimSilence": false,
+      "maxDurationSec": 0.47,
       "fadeInMs": 2,
       "fadeOutMs": 40,
       "highpassHz": 120,
@@ -1156,14 +1551,15 @@
         "seed": 46103,
         "guidanceScale": 4.5
       },
-      "lowpassHz": 6000
+      "trimStartSec": 1.043,
+      "highShelfDb": 4.5
     },
     {
       "id": "build-snap",
       "kind": "sfx",
       "source": "raw/build-snap.wav",
       "gain": 0.86,
-      "trimSilence": true,
+      "trimSilence": false,
       "maxDurationSec": 0.5,
       "fadeInMs": 0,
       "fadeOutMs": 35,
@@ -1181,18 +1577,18 @@
         "seed": 46133,
         "guidanceScale": 4.5
       },
-      "lowpassHz": 5800
+      "trimStartSec": 0.62
     },
     {
       "id": "drink-water",
       "kind": "sfx",
       "source": "raw/drink-water.wav",
       "gain": 0.8,
-      "trimSilence": true,
+      "trimSilence": false,
       "maxDurationSec": 0.65,
-      "fadeInMs": 5,
+      "fadeInMs": 4,
       "fadeOutMs": 40,
-      "highpassHz": 140,
+      "highpassHz": 130,
       "targetLufs": -17,
       "channels": 1,
       "sampleRate": 44100,
@@ -1205,8 +1601,7 @@
         "steps": 40,
         "seed": 56179,
         "guidanceScale": 4.5
-      },
-      "lowpassHz": 5600
+      }
     },
     {
       "id": "beacon-chime",
@@ -1230,8 +1625,7 @@
         "steps": 40,
         "seed": 46171,
         "guidanceScale": 4.5
-      },
-      "lowpassHz": 6500
+      }
     },
     {
       "id": "music-boss",
@@ -1281,7 +1675,8 @@
         "seed": 61027,
         "bpm": 88,
         "keyScale": "D major"
-      }
+      },
+      "highShelfDb": 4.5
     },
     {
       "id": "stinger-dusk",
@@ -1332,7 +1727,8 @@
         "seed": 61057,
         "bpm": 92,
         "keyScale": "D major"
-      }
+      },
+      "highShelfDb": 2.0
     },
     {
       "id": "amb-rain-storm",
@@ -1442,7 +1838,6 @@
       "fadeInMs": 5,
       "fadeOutMs": 250,
       "highpassHz": 28,
-      "lowpassHz": 3200,
       "targetLufs": -15,
       "channels": 2,
       "sampleRate": 44100,
@@ -1462,12 +1857,11 @@
       "kind": "sfx",
       "source": "raw/water-submerge.wav",
       "gain": 0.84,
-      "trimSilence": true,
+      "trimSilence": false,
       "maxDurationSec": 0.72,
-      "fadeInMs": 5,
+      "fadeInMs": 4,
       "fadeOutMs": 60,
       "highpassHz": 55,
-      "lowpassHz": 5400,
       "targetLufs": -15,
       "channels": 1,
       "sampleRate": 44100,
@@ -1504,8 +1898,7 @@
         "steps": 38,
         "seed": 63079,
         "guidanceScale": 4.5
-      },
-      "lowpassHz": 5200
+      }
     },
     {
       "id": "spear-break",
@@ -1529,20 +1922,18 @@
         "steps": 40,
         "seed": 83299,
         "guidanceScale": 4.5
-      },
-      "lowpassHz": 6000
+      }
     },
     {
       "id": "harvest-carcass",
       "kind": "sfx",
       "source": "raw/harvest-carcass.wav",
       "gain": 0.85,
-      "trimSilence": true,
-      "maxDurationSec": 0.42,
+      "trimSilence": false,
+      "maxDurationSec": 0.24,
       "fadeInMs": 0,
       "fadeOutMs": 30,
       "highpassHz": 75,
-      "lowpassHz": 5400,
       "targetLufs": -16,
       "channels": 1,
       "sampleRate": 44100,
@@ -1555,7 +1946,8 @@
         "steps": 40,
         "seed": 63113,
         "guidanceScale": 4.5
-      }
+      },
+      "trimStartSec": 1.08
     },
     {
       "id": "harvest-tree-fall",
@@ -1578,59 +1970,6 @@
         "durationSec": 2.5,
         "steps": 42,
         "seed": 63127,
-        "guidanceScale": 4.5
-      },
-      "lowpassHz": 5000
-    },
-    {
-      "id": "step-dirt-1",
-      "kind": "sfx",
-      "group": "step-dirt",
-      "source": "raw/step-dirt-1.wav",
-      "gain": 0.62,
-      "trimSilence": true,
-      "maxDurationSec": 0.24,
-      "fadeInMs": 3,
-      "fadeOutMs": 30,
-      "highpassHz": 95,
-      "lowpassHz": 4500,
-      "targetLufs": -20,
-      "channels": 1,
-      "sampleRate": 44100,
-      "bitrateKbps": 96,
-      "maxBytes": 98304,
-      "generator": {
-        "engine": "tangoflux",
-        "prompt": "Single soft natural leather boot footstep walking on packed forest dirt earth trail outdoors, muted warm earthy thud",
-        "durationSec": 1.2,
-        "steps": 40,
-        "seed": 73061,
-        "guidanceScale": 4.5
-      }
-    },
-    {
-      "id": "step-dirt-2",
-      "kind": "sfx",
-      "group": "step-dirt",
-      "source": "raw/step-dirt-2.wav",
-      "gain": 0.64,
-      "trimSilence": true,
-      "maxDurationSec": 0.26,
-      "fadeInMs": 3,
-      "fadeOutMs": 30,
-      "highpassHz": 95,
-      "lowpassHz": 4500,
-      "targetLufs": -20,
-      "channels": 1,
-      "sampleRate": 44100,
-      "bitrateKbps": 96,
-      "maxBytes": 98304,
-      "generator": {
-        "engine": "tangoflux",
-        "prompt": "Single solid natural leather boot footstep walking on packed forest dirt earth trail outdoors, warm earthy step thud",
-        "durationSec": 1.2,
-        "steps": 40,
-        "seed": 83089,
         "guidanceScale": 4.5
       }
     },
@@ -1657,15 +1996,15 @@
         "seed": 63197,
         "guidanceScale": 4.5
       },
-      "lowpassHz": 5400
+      "highShelfDb": 1.5
     },
     {
       "id": "status-shiver",
       "kind": "sfx",
       "source": "raw/status-shiver.wav",
       "gain": 0.74,
-      "trimSilence": true,
-      "maxDurationSec": 0.75,
+      "trimSilence": false,
+      "maxDurationSec": 0.7,
       "fadeInMs": 15,
       "fadeOutMs": 60,
       "highpassHz": 250,
@@ -1682,7 +2021,7 @@
         "seed": 63211,
         "guidanceScale": 4.5
       },
-      "lowpassHz": 5000
+      "trimStartSec": 0.8
     },
     {
       "id": "whistle-attack",
@@ -1694,7 +2033,6 @@
       "fadeInMs": 6,
       "fadeOutMs": 45,
       "highpassHz": 700,
-      "lowpassHz": 4200,
       "targetLufs": -17,
       "channels": 1,
       "sampleRate": 44100,
@@ -1707,14 +2045,15 @@
         "steps": 42,
         "seed": 89143,
         "guidanceScale": 4.5
-      }
+      },
+      "highShelfDb": 1.5
     },
     {
       "id": "dino-ptera",
       "kind": "sfx",
       "source": "raw/dino-ptera.wav",
       "gain": 0.84,
-      "trimSilence": true,
+      "trimSilence": false,
       "maxDurationSec": 1.15,
       "fadeInMs": 8,
       "fadeOutMs": 75,
@@ -1732,19 +2071,18 @@
         "seed": 74167,
         "guidanceScale": 4.5
       },
-      "lowpassHz": 4400
+      "trimStartSec": 0.68
     },
     {
       "id": "dino-stego",
       "kind": "sfx",
       "source": "raw/dino-stego.wav",
       "gain": 0.86,
-      "trimSilence": true,
-      "maxDurationSec": 1.25,
+      "trimSilence": false,
+      "maxDurationSec": 1.04,
       "fadeInMs": 5,
       "fadeOutMs": 65,
       "highpassHz": 45,
-      "lowpassHz": 3600,
       "targetLufs": -16,
       "channels": 1,
       "sampleRate": 44100,
@@ -1764,12 +2102,11 @@
       "kind": "sfx",
       "source": "raw/dino-carno.wav",
       "gain": 0.88,
-      "trimSilence": true,
-      "maxDurationSec": 1.25,
-      "fadeInMs": 6,
+      "trimSilence": false,
+      "maxDurationSec": 1.28,
+      "fadeInMs": 5,
       "fadeOutMs": 75,
-      "highpassHz": 65,
-      "lowpassHz": 4000,
+      "highpassHz": 60,
       "targetLufs": -15,
       "channels": 1,
       "sampleRate": 44100,
@@ -1806,8 +2143,7 @@
         "steps": 38,
         "seed": 64063,
         "guidanceScale": 4.5
-      },
-      "lowpassHz": 5400
+      }
     }
   ]
 }

@@ -1,10 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import type { StorageLike } from "../../shared/storage.ts";
-import { OBELISK_POS, SAVE_STORAGE_KEY } from "./constants.ts";
+import { DINO_SPECIES_SPECS, OBELISK_POS, SAVE_STORAGE_KEY } from "./constants.ts";
 import { PrimalSimulation, createIdleSimInput } from "./simulation.ts";
 import { saveRun } from "./storage.ts";
-import type { SimInputFrame } from "./types.ts";
-import { getResourceColliderRadius, sampleBiome, sampleRiverCenterZ } from "./worldData.ts";
+import type { FootstepSurface, SimInputFrame } from "./types.ts";
+import {
+  ARTIFACT_CAVE_SPEC,
+  getResourceColliderRadius,
+  sampleBiome,
+  sampleRiverCenterZ,
+} from "./worldData.ts";
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -3278,5 +3283,352 @@ describe("PrimalSimulation Round 3 gameplay, boss, AI & loop parity", () => {
       jungleSim.step(0.05, withInput({ moveY: -1, sprint: true }));
     }
     expect(jungleSim.getSnapshot().player.z).toBeGreaterThan(jungleTree.z + 0.5);
+  });
+
+  it("unclaims tamed dinos safely: dismounts, returns inventory, closes container, grants predator flee grace, and clamps codex selection", () => {
+    const store = createMemoryStorage();
+    const sim = new PrimalSimulation(store);
+    sim.startNewRun();
+    sim.grantStarterKit();
+
+    // Missing / wild dinos cannot be unclaimed
+    expect(sim.unclaimDino("nonexistent-dino")).toBe(false);
+    const wildDodoId = sim.spawnOrFocusDino("dodo", { x: 4, z: -60, tamed: false });
+    expect(sim.unclaimDino(wildDodoId)).toBe(false);
+
+    // Tame a Raptor & a Dodo, transfer wood into Raptor, mount Raptor, then unclaim while mounted
+    const dodoId = sim.spawnOrFocusDino("dodo", { x: -4, z: -60, tamed: true });
+    const raptorId = sim.spawnOrFocusDino("raptor", {
+      x: 0,
+      z: -60,
+      tamed: true,
+      saddled: true,
+    });
+    expect(sim.transferContainerItem(raptorId, "wood", 5)).toBe(true);
+    const woodBeforeUnclaim = sim.getSnapshot().resources.wood;
+    const tamedStatBefore = sim.getSnapshot().stats.dinosTamed;
+    expect(sim.getSnapshot().milestones.masteredBeasts).toBe(true);
+
+    expect(sim.mountDino(raptorId)).toBe(true);
+    expect(sim.getSnapshot().player.mountedDinoId).toBe(raptorId);
+
+    sim.drainEvents();
+    expect(sim.unclaimDino(raptorId)).toBe(true);
+
+    const events = sim.drainEvents();
+    expect(
+      events.some((e) => e.type === "dino-mount" && !e.mounted && e.species === "raptor"),
+    ).toBe(true);
+    expect(events.some((e) => e.type === "dino-unclaimed" && e.species === "raptor")).toBe(true);
+
+    const afterRaptor = sim.getSnapshot();
+    expect(afterRaptor.player.mountedDinoId).toBeNull();
+    expect(afterRaptor.resources.wood).toBe(woodBeforeUnclaim + 5);
+    expect(afterRaptor.stats.dinosTamed).toBe(tamedStatBefore);
+    expect(afterRaptor.milestones.masteredBeasts).toBe(false); // Only 1 non-rideable dodo left
+    expect(afterRaptor.toast?.text).toContain("returned 5 items");
+
+    const releasedRaptor = afterRaptor.dinos.find((d) => d.id === raptorId);
+    expect(releasedRaptor?.tamed).toBe(false);
+    expect(releasedRaptor?.saddled).toBe(false);
+    expect(releasedRaptor?.saddleArmor).toBe(0);
+    expect(releasedRaptor?.tameProgress).toBe(0);
+    expect(releasedRaptor?.aiState).toBe("flee");
+    expect(releasedRaptor?.inventory).toEqual({});
+
+    // Released aggressive Raptor flees safely instead of instantly mauling player
+    const hpBeforeFlee = afterRaptor.player.hp;
+    const distBeforeFlee = Math.hypot(
+      (releasedRaptor?.x ?? 0) - afterRaptor.player.x,
+      (releasedRaptor?.z ?? 0) - afterRaptor.player.z,
+    );
+    for (let i = 0; i < 20; i += 1) {
+      sim.step(0.05, createIdleSimInput());
+    }
+    const afterFlee = sim.getSnapshot();
+    const fleeingRaptor = afterFlee.dinos.find((d) => d.id === raptorId);
+    const distAfterFlee = Math.hypot(
+      (fleeingRaptor?.x ?? 0) - afterFlee.player.x,
+      (fleeingRaptor?.z ?? 0) - afterFlee.player.z,
+    );
+    expect(afterFlee.player.hp).toBeGreaterThanOrEqual(hpBeforeFlee - 0.1);
+    expect(distAfterFlee).toBeGreaterThan(distBeforeFlee + 2);
+
+    // Open remaining tame container, unclaim it -> closes container, returns to "dinos" tab, clamps selection
+    expect(sim.openContainer(dodoId)).toBe(true);
+    expect(sim.getSnapshot().activeOverlay).toBe("codex");
+    expect(sim.getSnapshot().codexTab).toBe("container");
+    expect(sim.getSnapshot().activeContainer?.dinoId).toBe(dodoId);
+
+    expect(sim.unclaimDino(dodoId)).toBe(true);
+    const afterDodo = sim.getSnapshot();
+    expect(afterDodo.activeContainer).toBeNull();
+    expect(afterDodo.codexTab).toBe("dinos");
+    expect(afterDodo.codexSelection).toBe(0);
+    expect(afterDodo.toast?.text).toContain("back to the wild");
+    expect(sim.unclaimDino(dodoId)).toBe(false);
+  });
+
+  it("separates stacked tamed dinos across follow, stay, and move-to while keeping active mounts immovable", () => {
+    const sim = new PrimalSimulation(createMemoryStorage());
+    sim.startNewRun();
+    sim.grantStarterKit();
+    sim.setPlayerPose(0, null, -58, 0, 0);
+
+    // Spawn 4 distinct tamed dinos at the exact same coordinate (0, -64)
+    const ids = [
+      sim.spawnOrFocusDino("parasaur", { x: 0, z: -64, tamed: true, saddled: true }),
+      sim.spawnOrFocusDino("raptor", { x: 0, z: -64, tamed: true, saddled: true }),
+      sim.spawnOrFocusDino("trike", { x: 0, z: -64, tamed: true, saddled: true }),
+      sim.spawnOrFocusDino("dodo", { x: 0, z: -64, tamed: true }),
+    ];
+
+    const assertPairwiseSeparated = (): void => {
+      const snap = sim.getSnapshot();
+      const group = ids
+        .map((id) => snap.dinos.find((d) => d.id === id))
+        .filter((d): d is NonNullable<typeof d> => d !== undefined);
+      expect(group).toHaveLength(4);
+      for (let i = 0; i < group.length; i += 1) {
+        const a = group[i];
+        if (!a) continue;
+        for (let j = i + 1; j < group.length; j += 1) {
+          const b = group[j];
+          if (!b) continue;
+          const minRequired = Math.max(
+            1.8,
+            (DINO_SPECIES_SPECS[a.species].radius + DINO_SPECIES_SPECS[b.species].radius) * 1.2,
+          );
+          const dist = Math.hypot(b.x - a.x, b.z - a.z);
+          expect(dist).toBeGreaterThanOrEqual(minRequired);
+        }
+      }
+    };
+
+    // 1. Follow mode separation
+    sim.whistleAll("follow");
+    for (let i = 0; i < 40; i += 1) {
+      sim.step(0.05, createIdleSimInput());
+    }
+    assertPairwiseSeparated();
+
+    // 2. Stay mode separation from identical coordinates
+    for (const id of ids) {
+      const sp = sim.getSnapshot().dinos.find((d) => d.id === id)?.species ?? "dodo";
+      sim.spawnOrFocusDino(sp, { x: 2, z: -64, tamed: true });
+    }
+    sim.whistleAll("stay");
+    for (let i = 0; i < 40; i += 1) {
+      sim.step(0.05, createIdleSimInput());
+    }
+    assertPairwiseSeparated();
+
+    // 3. Move-to formation: all 4 move toward target, arrive in stay, with zero overlap
+    sim.setPlayerPose(0, null, -64, 0, 0);
+    sim.issueWhistleWheel("move-to");
+    for (let i = 0; i < 120; i += 1) {
+      sim.step(0.05, createIdleSimInput());
+    }
+    const postMoveSnap = sim.getSnapshot();
+    for (const id of ids) {
+      const d = postMoveSnap.dinos.find((entry) => entry.id === id);
+      expect(d?.whistleOrder).toBe("stay");
+    }
+    assertPairwiseSeparated();
+
+    // 4. Mounted dino remains immovable while packmates yield around it
+    const trikeId = ids[2];
+    const raptorId = ids[1];
+    expect(trikeId).toBeDefined();
+    expect(raptorId).toBeDefined();
+    if (trikeId && raptorId) {
+      expect(sim.mountDino(trikeId)).toBe(true);
+      sim.setPlayerPose(-6, null, -62, 0, 0);
+      const mountBefore = sim.getSnapshot().dinos.find((d) => d.id === trikeId);
+      // Park raptor directly on top of mounted trike
+      sim.spawnOrFocusDino("raptor", {
+        x: mountBefore?.x ?? -6,
+        z: mountBefore?.z ?? -62,
+        tamed: true,
+        saddled: true,
+      });
+      sim.whistleAll("stay");
+      for (let i = 0; i < 15; i += 1) {
+        sim.step(0.05, createIdleSimInput());
+      }
+      const snapAfterMount = sim.getSnapshot();
+      const mountAfter = snapAfterMount.dinos.find((d) => d.id === trikeId);
+      const yieldedRaptor = snapAfterMount.dinos.find((d) => d.id === raptorId);
+      expect(mountAfter?.x).toBeCloseTo(mountBefore?.x ?? -6, 3);
+      expect(mountAfter?.z).toBeCloseTo(mountBefore?.z ?? -62, 3);
+      const minMountDist = Math.max(
+        1.8,
+        (DINO_SPECIES_SPECS.trike.radius + DINO_SPECIES_SPECS.raptor.radius) * 1.2,
+      );
+      expect(
+        Math.hypot(
+          (yieldedRaptor?.x ?? 0) - (mountAfter?.x ?? 0),
+          (yieldedRaptor?.z ?? 0) - (mountAfter?.z ?? 0),
+        ),
+      ).toBeGreaterThanOrEqual(minMountDist);
+      sim.dismountDino();
+    }
+  });
+
+  it("emits accurate footsteps across all 6 surfaces, 4 gaits, walk-bob strides, and light/heavy/water/swim mounts", () => {
+    const sim = new PrimalSimulation(createMemoryStorage());
+    sim.startNewRun();
+
+    const collectFootsteps = (
+      steps: number,
+      input: Partial<SimInputFrame>,
+      dt = 0.05,
+    ): readonly Extract<
+      ReturnType<PrimalSimulation["drainEvents"]>[number],
+      { type: "footstep" }
+    >[] => {
+      sim.drainEvents();
+      const out: Extract<
+        ReturnType<PrimalSimulation["drainEvents"]>[number],
+        { type: "footstep" }
+      >[] = [];
+      for (let i = 0; i < steps; i += 1) {
+        sim.step(dt, withInput(input));
+        for (const ev of sim.drainEvents()) {
+          if (ev.type === "footstep") {
+            out.push(ev);
+          }
+        }
+      }
+      return out;
+    };
+
+    const seenSurfaces = new Set<FootstepSurface>();
+
+    // 1. South Beach sand + walk vs sprint vs crouch gaits
+    sim.setPlayerPose(0, null, -66, 0, 0);
+    const walkSteps = collectFootsteps(16, { moveY: -1 });
+    expect(walkSteps.length).toBeGreaterThanOrEqual(1);
+    expect(walkSteps[0]).toMatchObject({ surface: "sand", mounted: false, gait: "walk" });
+    seenSurfaces.add("sand");
+
+    // Idle reset clamps accumulator so sprint starts cleanly
+    sim.step(0.05, createIdleSimInput());
+    sim.setPlayerPose(0, null, -66, 0, 0);
+    const sprintSteps = collectFootsteps(14, { moveY: -1, sprint: true });
+    expect(sprintSteps.some((e) => e.surface === "sand" && e.gait === "sprint" && !e.mounted)).toBe(
+      true,
+    );
+
+    // Crouch gait on sand
+    sim.setPlayerPose(0, null, -66, 0, 0);
+    sim.step(0.05, withInput({ crouchPressed: true }));
+    const crouchSteps = collectFootsteps(24, { moveY: -1 });
+    expect(crouchSteps.some((e) => e.surface === "sand" && e.gait === "crouch" && !e.mounted)).toBe(
+      true,
+    );
+    sim.step(0.05, withInput({ crouchPressed: true })); // uncrouch
+
+    // 2. Emerald Jungle dirt
+    sim.setPlayerPose(0, null, -20, 0, 0);
+    const dirtSteps = collectFootsteps(16, { moveY: -1 });
+    expect(dirtSteps.some((e) => e.surface === "dirt" && !e.mounted)).toBe(true);
+    seenSurfaces.add("dirt");
+
+    // 3. Obelisk Plateau / Artifact Cave rock
+    sim.setPlayerPose(0, null, 58, 0, 0);
+    const ridgeSteps = collectFootsteps(16, { moveY: -1 });
+    expect(ridgeSteps.some((e) => e.surface === "rock" && !e.mounted)).toBe(true);
+    seenSurfaces.add("rock");
+
+    sim.setPlayerPose(
+      (ARTIFACT_CAVE_SPEC.entranceX + ARTIFACT_CAVE_SPEC.pedestalX) * 0.5,
+      null,
+      (ARTIFACT_CAVE_SPEC.entranceZ + ARTIFACT_CAVE_SPEC.pedestalZ) * 0.5,
+      -0.75,
+      0,
+    );
+    const caveSteps = collectFootsteps(16, { moveY: -1 });
+    expect(caveSteps.some((e) => e.surface === "rock" && !e.mounted)).toBe(true);
+
+    // 4. Placed structures: wood foundation -> "wood", stone foundation -> "rock"
+    sim.placeStructureDirect("foundation", -20, -64, 0, "wood");
+    sim.placeStructureDirect("foundation", -20, -60.8, 0, "wood");
+    sim.setPlayerPose(-20, null, -64.5, 0, 0);
+    const woodSteps = collectFootsteps(18, { moveY: -1 });
+    expect(woodSteps.some((e) => e.surface === "wood" && !e.mounted)).toBe(true);
+    seenSurfaces.add("wood");
+
+    sim.placeStructureDirect("foundation", -28, -64, 0, "stone");
+    sim.placeStructureDirect("foundation", -28, -60.8, 0, "stone");
+    sim.setPlayerPose(-28, null, -64.5, 0, 0);
+    const stoneStructSteps = collectFootsteps(18, { moveY: -1 });
+    expect(stoneStructSteps.some((e) => e.surface === "rock" && !e.mounted)).toBe(true);
+
+    // 5. Shallow river water
+    const riverZ = sampleRiverCenterZ(0);
+    sim.setPlayerPose(0, null, riverZ, Math.PI / 2, 0);
+    const waterSteps = collectFootsteps(20, { moveY: -1 });
+    expect(waterSteps.some((e) => e.surface === "water" && !e.mounted)).toBe(true);
+    seenSurfaces.add("water");
+
+    // 6. Deep ocean swim (shark-free deep shelf south of South Beach at (0, -94))
+    sim.setPlayerPose(0, -2.2, -94, Math.PI / 2, 0);
+    const swimSteps = collectFootsteps(24, { moveY: -1, diveHeld: true });
+    expect(swimSteps.some((e) => e.surface === "swim" && e.gait === "swim" && !e.mounted)).toBe(
+      true,
+    );
+    seenSurfaces.add("swim");
+
+    expect(seenSurfaces.size).toBe(6);
+
+    // 7. Mounted footsteps: Raptor ("light"), Trike ("heavy"), mounted water wading, and Megalodon swim
+    const raptorId = sim.spawnOrFocusDino("raptor", { x: 0, z: -66, tamed: true, saddled: true });
+    expect(sim.mountDino(raptorId)).toBe(true);
+    sim.setPlayerPose(0, null, -66, 0, 0);
+    const raptorSteps = collectFootsteps(16, { moveY: -1, sprint: true });
+    expect(
+      raptorSteps.some(
+        (e) =>
+          e.mounted && e.mountWeight === "light" && e.surface === "sand" && e.gait === "sprint",
+      ),
+    ).toBe(true);
+    sim.dismountDino();
+
+    const trikeId = sim.spawnOrFocusDino("trike", { x: 0, z: -26, tamed: true, saddled: true });
+    expect(sim.mountDino(trikeId)).toBe(true);
+    sim.setPlayerPose(0, null, -26, Math.PI / 2, 0);
+    const trikeSteps = collectFootsteps(30, { moveY: -1 });
+    expect(
+      trikeSteps.some(
+        (e) => e.mounted && e.mountWeight === "heavy" && e.surface === "dirt" && e.gait === "walk",
+      ),
+    ).toBe(true);
+
+    // Mounted wading in shallow river -> emits surface: "water"
+    sim.setPlayerPose(0, null, riverZ, Math.PI / 2, 0);
+    const mountedWaterSteps = collectFootsteps(24, { moveY: -1 });
+    expect(
+      mountedWaterSteps.some(
+        (e) => e.mounted && e.mountWeight === "heavy" && e.surface === "water",
+      ),
+    ).toBe(true);
+    sim.dismountDino();
+
+    // Mounted aquatic Megalodon -> emits surface: "swim", gait: "swim", mountWeight: "heavy"
+    const sharkId = sim.spawnOrFocusDino("megalodon", {
+      x: 62,
+      z: -72,
+      tamed: true,
+      saddled: true,
+    });
+    expect(sim.mountDino(sharkId)).toBe(true);
+    const sharkSteps = collectFootsteps(24, { moveY: -1 });
+    expect(
+      sharkSteps.some(
+        (e) => e.mounted && e.surface === "swim" && e.gait === "swim" && e.mountWeight === "heavy",
+      ),
+    ).toBe(true);
+    sim.dismountDino();
   });
 });

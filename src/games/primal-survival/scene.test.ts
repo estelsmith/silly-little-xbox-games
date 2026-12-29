@@ -2906,4 +2906,346 @@ describe("mountPrimalSurvival headless NullEngine integration", () => {
     scene.dispose();
     engine.dispose();
   });
+
+  it("navigates Codex grids with column-preserving strides across blueprints (4 cols), dinos (2 cols), and craft (3 cols)", () => {
+    const { doc, container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const canvas = doc.createElement("canvas") as unknown as HTMLCanvasElement;
+
+    const controller = new PrimalSceneController({
+      scene,
+      canvas,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      storage: createMemoryStorage(),
+      startInMenu: false,
+    });
+
+    expect(PRIMAL_MODEL_IDS.length).toBe(37);
+    expect(debug.getState()?.["totalModels"]).toBe(37);
+
+    const actions = debug.getActive()?.actions;
+    const stepInput = (jp: Partial<Record<InputAction, boolean>>): void => {
+      inputCtrl.setJustPressed(jp);
+      controller.update(1 / 60);
+      inputCtrl.setJustPressed({});
+    };
+
+    // 1. Blueprints (4 columns): down moves 0 -> 4 -> 8, right then down moves 0 -> 1 -> 5, up moves 5 -> 1, wrap preserves col 1
+    actions?.["openCodex"]?.("blueprints");
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    expect(debug.getState()?.["codexSelection"]).toBe(0);
+
+    stepInput({ down: true });
+    expect(debug.getState()?.["codexSelection"]).toBe(4);
+    stepInput({ down: true });
+    expect(debug.getState()?.["codexSelection"]).toBe(8);
+
+    controller.sim.setCodexSelection(0);
+    controller.update(1 / 60);
+    stepInput({ right: true });
+    expect(debug.getState()?.["codexSelection"]).toBe(1);
+    stepInput({ down: true });
+    expect(debug.getState()?.["codexSelection"]).toBe(5);
+    stepInput({ up: true });
+    expect(debug.getState()?.["codexSelection"]).toBe(1);
+    // Up from col 1 row 0 wraps to last row of col 1 (index 25), and down wraps 25 -> 1
+    stepInput({ up: true });
+    expect(debug.getState()?.["codexSelection"]).toBe(25);
+    stepInput({ down: true });
+    expect(debug.getState()?.["codexSelection"]).toBe(1);
+
+    // 2. Craft (3 columns): down moves 0 -> 3
+    actions?.["openCodex"]?.("craft");
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    expect(debug.getState()?.["codexSelection"]).toBe(0);
+    stepInput({ down: true });
+    expect(debug.getState()?.["codexSelection"]).toBe(3);
+
+    // 3. Tribe Dinos (2 columns, 3 living tames): down moves 0 -> 2, up moves 2 -> 0, ragged col 1 stays on 1
+    controller.sim.spawnOrFocusDino("dodo", { x: 0, z: -55, tamed: true });
+    controller.sim.spawnOrFocusDino("parasaur", { x: 4, z: -55, tamed: true, saddled: true });
+    controller.sim.spawnOrFocusDino("raptor", { x: -4, z: -55, tamed: true, saddled: true });
+    actions?.["openCodex"]?.("dinos");
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    expect(debug.getState()?.["liveTamedDinos"]).toBe(3);
+    expect(debug.getState()?.["codexSelection"]).toBe(0);
+
+    stepInput({ down: true });
+    expect(debug.getState()?.["codexSelection"]).toBe(2);
+    stepInput({ up: true });
+    expect(debug.getState()?.["codexSelection"]).toBe(0);
+    stepInput({ right: true });
+    expect(debug.getState()?.["codexSelection"]).toBe(1);
+    stepInput({ down: true });
+    expect(debug.getState()?.["codexSelection"]).toBe(1);
+
+    controller.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("supports 2-step arm -> confirm dino unclaim across Container center column, Xbox RT, mouse click, and debug action without KBM collision", () => {
+    const { doc, container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const canvas = doc.createElement("canvas") as unknown as HTMLCanvasElement;
+
+    const controller = new PrimalSceneController({
+      scene,
+      canvas,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      storage: createMemoryStorage(),
+      startInMenu: false,
+    });
+
+    const actions = debug.getActive()?.actions;
+    const stepInput = (jp: Partial<Record<InputAction, boolean>>): void => {
+      inputCtrl.setJustPressed(jp);
+      controller.update(1 / 60);
+      inputCtrl.setJustPressed({});
+    };
+
+    const dinoA = controller.sim.spawnOrFocusDino("parasaur", {
+      x: 0,
+      z: -56,
+      tamed: true,
+      saddled: true,
+    });
+    const dinoB = controller.sim.spawnOrFocusDino("raptor", {
+      x: 4,
+      z: -56,
+      tamed: true,
+      saddled: true,
+    });
+    const dinoC = controller.sim.spawnOrFocusDino("trike", {
+      x: -4,
+      z: -56,
+      tamed: true,
+      saddled: true,
+    });
+    const dinoD = controller.sim.spawnOrFocusDino("dodo", {
+      x: 8,
+      z: -56,
+      tamed: true,
+    });
+    controller.update(1 / 60);
+    expect(debug.getState()?.["liveTamedDinos"]).toBe(4);
+
+    // 1. Dino Container center column: arm -> disarm on focus move, mouse transfer, or mouse stat click -> arm -> confirm release
+    controller.sim.grantStarterKit();
+    expect(actions?.["openContainer"]?.(dinoA)).toBe(true);
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    expect(debug.getState()?.["codexTab"]).toBe("container");
+
+    // Move right to center column, then down 4 times past the 4 dino-stat rows to unclaim-dino
+    stepInput({ right: true });
+    for (let i = 0; i < 4; i += 1) {
+      stepInput({ down: true });
+    }
+    // 1st confirm: arms dinoA without releasing
+    stepInput({ confirm: true });
+    expect(debug.getState()?.["armedUnclaimDinoId"]).toBe(dinoA);
+    expect(controller.sim.getSnapshot().dinos.find((d) => d.id === dinoA)?.tamed).toBe(true);
+    const armedContainerBtn = rawContainer.findOne(
+      (el) => el.dataset["containerAction"] === "unclaim-dino",
+    );
+    expect(armedContainerBtn?.textContent).toBe("CONFIRM RELEASE?");
+
+    // Mouse clicking a transfer button (onTransferItem) disarms armedUnclaimDinoId
+    const depositBtn = rawContainer.findOne(
+      (el) => el.dataset["transferAction"]?.startsWith("deposit-one:") === true,
+    );
+    expect(depositBtn).not.toBeNull();
+    depositBtn?.dispatch("click");
+    expect(debug.getState()?.["armedUnclaimDinoId"]).toBeNull();
+
+    // Re-arm via confirm, then mouse clicking a dino stat button (onAllocateDinoStat) disarms
+    stepInput({ confirm: true });
+    expect(debug.getState()?.["armedUnclaimDinoId"]).toBe(dinoA);
+    const dinoStatBtn = rawContainer.findOne((el) => el.dataset["containerDinoStat"] === "health");
+    expect(dinoStatBtn).not.toBeNull();
+    dinoStatBtn?.dispatch("click");
+    expect(debug.getState()?.["armedUnclaimDinoId"]).toBeNull();
+
+    // Re-arm via confirm, then moving focus away disarms
+    stepInput({ confirm: true });
+    expect(debug.getState()?.["armedUnclaimDinoId"]).toBe(dinoA);
+    stepInput({ up: true });
+    expect(debug.getState()?.["armedUnclaimDinoId"]).toBeNull();
+    // Move back down to unclaim-dino and press confirm twice -> releases dinoA & switches back to dinos tab
+    stepInput({ down: true });
+    stepInput({ confirm: true });
+    expect(debug.getState()?.["armedUnclaimDinoId"]).toBe(dinoA);
+    stepInput({ confirm: true });
+    expect(debug.getState()?.["armedUnclaimDinoId"]).toBeNull();
+    expect(debug.getState()?.["codexTab"]).toBe("dinos");
+    expect(controller.sim.getSnapshot().dinos.find((d) => d.id === dinoA)?.tamed).toBe(false);
+    expect(debug.getState()?.["liveTamedDinos"]).toBe(3);
+
+    // 2. Tribe Dinos tab: KBM triggerRight must NOT trigger Xbox RT hotkey; Xbox RT arms, disarms on move, then confirms
+    actions?.["openCodex"]?.("dinos");
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    const orderedAfterFirst = controller.sim
+      .getSnapshot()
+      .dinos.filter((d) => d.tamed && d.aiState !== "dead");
+    const firstTameId = orderedAfterFirst[0]?.id ?? "";
+    const secondTameId = orderedAfterFirst[1]?.id ?? "";
+    const thirdTameId = orderedAfterFirst[2]?.id ?? "";
+    expect(firstTameId).not.toBe("");
+    expect(secondTameId).not.toBe("");
+    expect(thirdTameId).not.toBe("");
+
+    inputCtrl.setGamepadConnected(false);
+    stepInput({ triggerRight: true });
+    expect(debug.getState()?.["armedUnclaimDinoId"]).toBeNull();
+    expect(controller.sim.getSnapshot().dinos.find((d) => d.id === firstTameId)?.tamed).toBe(true);
+
+    // Switch to Xbox mode: RT arms index 0, moving right to index 1 disarms, RT twice releases index 1
+    inputCtrl.setGamepadConnected(true);
+    stepInput({ triggerRight: true });
+    expect(debug.getState()?.["armedUnclaimDinoId"]).toBe(firstTameId);
+    expect(controller.sim.getSnapshot().dinos.find((d) => d.id === firstTameId)?.tamed).toBe(true);
+
+    stepInput({ right: true });
+    expect(debug.getState()?.["armedUnclaimDinoId"]).toBeNull();
+    stepInput({ triggerRight: true });
+    expect(debug.getState()?.["armedUnclaimDinoId"]).toBe(secondTameId);
+    stepInput({ triggerRight: true });
+    expect(debug.getState()?.["armedUnclaimDinoId"]).toBeNull();
+    expect(controller.sim.getSnapshot().dinos.find((d) => d.id === secondTameId)?.tamed).toBe(
+      false,
+    );
+    expect(debug.getState()?.["liveTamedDinos"]).toBe(2);
+    inputCtrl.setGamepadConnected(false);
+
+    // 3. Mouse clicking data-dino-action="unclaim" twice on Tribe Dinos tab releases firstTameId
+    const findUnclaimBtnForDino = (id: string) =>
+      rawContainer
+        .findOne((el) => el.dataset["dinoId"] === id)
+        ?.findOne((el) => el.dataset["dinoAction"] === "unclaim") ?? null;
+
+    const firstClickBtn = findUnclaimBtnForDino(firstTameId);
+    expect(firstClickBtn?.textContent).toBe("Release");
+    firstClickBtn?.dispatch("click");
+    expect(debug.getState()?.["armedUnclaimDinoId"]).toBe(firstTameId);
+    expect(controller.sim.getSnapshot().dinos.find((d) => d.id === firstTameId)?.tamed).toBe(true);
+
+    // Clicking a different dino card disarms firstTameId
+    const otherCard = rawContainer.findOne((el) => el.dataset["dinoId"] === thirdTameId);
+    otherCard?.dispatch("click");
+    expect(debug.getState()?.["armedUnclaimDinoId"]).toBeNull();
+
+    // Click Release twice on firstTameId -> arms then confirms release
+    findUnclaimBtnForDino(firstTameId)?.dispatch("click");
+    expect(debug.getState()?.["armedUnclaimDinoId"]).toBe(firstTameId);
+    expect(findUnclaimBtnForDino(firstTameId)?.textContent).toBe("Confirm?");
+    findUnclaimBtnForDino(firstTameId)?.dispatch("click");
+    expect(debug.getState()?.["armedUnclaimDinoId"]).toBeNull();
+    expect(controller.sim.getSnapshot().dinos.find((d) => d.id === firstTameId)?.tamed).toBe(false);
+    expect(debug.getState()?.["liveTamedDinos"]).toBe(1);
+
+    // 4. Debug action unclaimDino releases remaining dino cleanly and rejects invalid inputs
+    expect(actions?.["unclaimDino"]?.(123)).toBe(false);
+    expect(actions?.["unclaimDino"]?.("missing-dino")).toBe(false);
+    expect(actions?.["unclaimDino"]?.(thirdTameId)).toBe(true);
+    expect(controller.sim.getSnapshot().dinos.find((d) => d.id === thirdTameId)?.tamed).toBe(false);
+    expect(debug.getState()?.["liveTamedDinos"]).toBe(0);
+
+    // Keep dinoB/dinoC/dinoD referenced cleanly
+    expect([dinoB, dinoC, dinoD]).toContain(firstTameId);
+
+    controller.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("syncs first-person head-bob frequency across crouch, walk, and sprint gaits without NaN", () => {
+    const { doc, container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const canvas = doc.createElement("canvas") as unknown as HTMLCanvasElement;
+
+    const controller = new PrimalSceneController({
+      scene,
+      canvas,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      storage: createMemoryStorage(),
+      startInMenu: false,
+    });
+
+    // Clear initial guard frames
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+
+    // Toggle crouch via LB + Y and walk forward several frames
+    inputCtrl.setHeld({ bumperLeft: true });
+    inputCtrl.setJustPressed({ actionTertiary: true });
+    controller.update(1 / 60);
+    inputCtrl.setHeld({});
+    inputCtrl.setJustPressed({});
+    expect((debug.getState()?.["player"] as { crouching: boolean }).crouching).toBe(true);
+
+    inputCtrl.setAxes({ moveY: -1 });
+    for (let i = 0; i < 12; i += 1) {
+      controller.update(1 / 60);
+    }
+    const crouchCam = controller.getCamera();
+    expect(Number.isFinite(crouchCam.y)).toBe(true);
+    expect(crouchCam.y).toBeGreaterThan(sampleTerrainHeight(crouchCam.x, crouchCam.z) + 0.5);
+
+    // Uncrouch and sprint several frames
+    inputCtrl.setHeld({ bumperLeft: true });
+    inputCtrl.setJustPressed({ actionTertiary: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    for (let i = 0; i < 12; i += 1) {
+      controller.update(1 / 60);
+    }
+    const sprintCam = controller.getCamera();
+    expect(Number.isFinite(sprintCam.y)).toBe(true);
+    expect(sprintCam.y).toBeGreaterThan(sampleTerrainHeight(sprintCam.x, sprintCam.z) + 0.5);
+
+    controller.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
 });

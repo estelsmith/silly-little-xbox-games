@@ -2843,4 +2843,233 @@ describe("PrimalWorldBuilder", () => {
       engine.dispose();
     }
   });
+
+  it("uses standalone non-thin-instanced shaker meshes for metal-node, beach-stone, silica-pearl, and procedural boulder/bush fallbacks without leaking geometry or materials", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const catalog = new PrimalModelCatalog(scene, { autoLoad: false });
+    const world = new PrimalWorldBuilder(scene, catalog);
+    const baseSnap = createTestSnapshot({ timeMinutes: 780 });
+
+    const assertStandaloneShakerMesh = (mesh: Mesh, proto: Mesh): void => {
+      expect(mesh).toBeInstanceOf(Mesh);
+      expect(mesh).not.toBeInstanceOf(InstancedMesh);
+      expect(mesh.isEnabled()).toBe(true);
+      expect(mesh.isVisible).toBe(true);
+      expect(mesh.isPickable).toBe(false);
+      expect(mesh.hasThinInstances).toBe(false);
+      expect(mesh.thinInstanceCount).toBe(0);
+      expect(mesh.isWorldMatrixFrozen).toBe(false);
+      expect(mesh.doNotSyncBoundingInfo).toBe(false);
+      for (const attr of ["world0", "world1", "world2", "world3"]) {
+        expect(mesh.isVerticesDataPresent(attr)).toBe(false);
+      }
+      expect(mesh.geometry).not.toBeNull();
+      expect(mesh.geometry).not.toBe(proto.geometry);
+      expect(mesh.material).toBe(proto.material);
+      expect(proto.isVerticesDataPresent("world0")).toBe(true);
+    };
+
+    // 1. Highland Ridge: metal-node shaker stays standalone while sibling metal nodes remain thin-instanced
+    const highlandSnap: PrimalSnapshot = {
+      ...baseSnap,
+      player: { ...baseSnap.player, x: 0, y: 10, z: 34 },
+    };
+    world.sync(highlandSnap, 0.5);
+
+    const metalRockProto = scene.getMeshByName("primal-metal-node-rock-proto") as Mesh | null;
+    const metalVeinProto = scene.getMeshByName("primal-metal-node-vein-proto") as Mesh | null;
+    expect(metalRockProto).toBeInstanceOf(Mesh);
+    expect(metalVeinProto).toBeInstanceOf(Mesh);
+    if (!metalRockProto || !metalVeinProto) {
+      throw new Error("Expected metal-node prototype meshes");
+    }
+    expect(metalRockProto.hasThinInstances).toBe(true);
+    expect(metalVeinProto.hasThinInstances).toBe(true);
+    const metalCountBefore = metalRockProto.thinInstanceCount;
+    expect(metalCountBefore).toBeGreaterThanOrEqual(5);
+
+    const activeMetalNode = highlandSnap.nodes.find(
+      (n) =>
+        n.kind === "metal-node" &&
+        !n.depleted &&
+        Math.hypot(n.x - highlandSnap.player.x, n.z - highlandSnap.player.z) <= 60,
+    );
+    expect(activeMetalNode).toBeDefined();
+    if (!activeMetalNode) {
+      throw new Error("Expected nearby Highland metal-node");
+    }
+
+    world.sync(
+      {
+        ...highlandSnap,
+        nodes: highlandSnap.nodes.map((n) =>
+          n.id === activeMetalNode.id ? { ...n, hitShake: 0.9 } : n,
+        ),
+      },
+      0.75,
+    );
+
+    expect(metalRockProto.hasThinInstances).toBe(true);
+    expect(metalRockProto.thinInstanceCount).toBe(metalCountBefore - 1);
+    expect(metalVeinProto.thinInstanceCount).toBe(metalCountBefore - 1);
+
+    const metalShakerRoot = scene.getTransformNodeByName("primal-shaker-metal-node-0");
+    expect(metalShakerRoot?.isEnabled()).toBe(true);
+    const shakeRock = scene.getMeshByName("primal-shake-metal-0") as Mesh | null;
+    const shakeVein = scene.getMeshByName("primal-shake-vein-0") as Mesh | null;
+    expect(shakeRock).toBeInstanceOf(Mesh);
+    expect(shakeVein).toBeInstanceOf(Mesh);
+    if (!shakeRock || !shakeVein) {
+      throw new Error("Expected metal-node standalone shaker meshes");
+    }
+    assertStandaloneShakerMesh(shakeRock, metalRockProto);
+    assertStandaloneShakerMesh(shakeVein, metalVeinProto);
+    expect(shakeRock.position.y).toBeCloseTo(0.62, 4);
+    expect(shakeRock.scaling.x).toBeCloseTo(1.22, 4);
+    expect(shakeRock.scaling.y).toBeCloseTo(0.92, 4);
+    expect(shakeRock.scaling.z).toBeCloseTo(1.08, 4);
+    expect(shakeVein.position.y).toBeCloseTo(0.62, 4);
+    expect(shakeVein.scaling.x).toBeCloseTo(1, 4);
+
+    // Return hitShake to 0 -> shaker disables and ThinInstance count restores cleanly
+    world.sync(highlandSnap, 1.0);
+    expect(metalShakerRoot?.isEnabled()).toBe(false);
+    expect(metalShakerRoot?.rotation.z).toBe(0);
+    expect(metalRockProto.thinInstanceCount).toBe(metalCountBefore);
+    expect(metalVeinProto.thinInstanceCount).toBe(metalCountBefore);
+
+    // 2. South Beach: beach-stone, silica-pearl, and procedural fallback island-boulder & berry-bush shakers
+    world.sync(baseSnap, 1.25);
+
+    const beachStoneProto = scene.getMeshByName("primal-beach-stone-proto") as Mesh | null;
+    const pearlShellProto = scene.getMeshByName("primal-silica-pearl-shell-proto") as Mesh | null;
+    const pearlCoreProto = scene.getMeshByName("primal-silica-pearl-core-proto") as Mesh | null;
+    const boulderProto = scene.getMeshByName("primal-boulder-proto") as Mesh | null;
+    const bushFoliageProto = scene.getMeshByName("primal-bush-foliage-proto") as Mesh | null;
+    const bushBerryProto = scene.getMeshByName("primal-bush-berry-proto") as Mesh | null;
+    expect(beachStoneProto?.hasThinInstances).toBe(true);
+    expect(pearlShellProto?.hasThinInstances).toBe(true);
+    expect(pearlCoreProto?.hasThinInstances).toBe(true);
+    expect(boulderProto?.hasThinInstances).toBe(true);
+    expect(bushFoliageProto?.hasThinInstances).toBe(true);
+    expect(bushBerryProto?.hasThinInstances).toBe(true);
+    if (
+      !beachStoneProto ||
+      !pearlShellProto ||
+      !pearlCoreProto ||
+      !boulderProto ||
+      !bushFoliageProto ||
+      !bushBerryProto
+    ) {
+      throw new Error("Expected procedural resource prototype meshes");
+    }
+
+    const stoneCountBefore = beachStoneProto.thinInstanceCount;
+    const pearlCountBefore = pearlCoreProto.thinInstanceCount;
+    const boulderCountBefore = boulderProto.thinInstanceCount;
+    const bushCountBefore = bushFoliageProto.thinInstanceCount;
+
+    const findNearNode = (kind: ResourceNodeSnapshot["kind"], maxDist: number) =>
+      baseSnap.nodes.find(
+        (n) =>
+          n.kind === kind &&
+          !n.depleted &&
+          Math.hypot(n.x - baseSnap.player.x, n.z - baseSnap.player.z) <= maxDist,
+      );
+    const stoneNode = findNearNode("beach-stone", 36);
+    const pearlNode = findNearNode("silica-pearl", 55);
+    const boulderNode = findNearNode("boulder", 60);
+    const bushNode = findNearNode("berry-bush", 44);
+    expect(stoneNode).toBeDefined();
+    expect(pearlNode).toBeDefined();
+    expect(boulderNode).toBeDefined();
+    expect(bushNode).toBeDefined();
+    if (!stoneNode || !pearlNode || !boulderNode || !bushNode) {
+      throw new Error("Expected nearby South Beach procedural nodes");
+    }
+
+    const beachShakeIds = new Set([stoneNode.id, pearlNode.id, boulderNode.id, bushNode.id]);
+    world.sync(
+      {
+        ...baseSnap,
+        nodes: baseSnap.nodes.map((n) => (beachShakeIds.has(n.id) ? { ...n, hitShake: 0.9 } : n)),
+      },
+      1.5,
+    );
+
+    expect(beachStoneProto.thinInstanceCount).toBe(stoneCountBefore - 1);
+    expect(pearlShellProto.thinInstanceCount).toBe(pearlCountBefore - 1);
+    expect(pearlCoreProto.thinInstanceCount).toBe(pearlCountBefore - 1);
+    expect(boulderProto.thinInstanceCount).toBe(boulderCountBefore - 1);
+    expect(bushFoliageProto.thinInstanceCount).toBe(bushCountBefore - 1);
+    expect(bushBerryProto.thinInstanceCount).toBe(bushCountBefore - 1);
+
+    const shakeStone = scene.getMeshByName("primal-shake-stone-0") as Mesh | null;
+    const shakePearl = scene.getMeshByName("primal-shake-pearl-0") as Mesh | null;
+    const shakePearlCore = scene.getMeshByName("primal-shake-pearl-core-0") as Mesh | null;
+    const shakeBoulder = scene.getMeshByName("primal-shake-boulder-0") as Mesh | null;
+    const shakeBush = scene.getMeshByName("primal-shake-bush-0") as Mesh | null;
+    const shakeBushBerry = scene.getMeshByName("primal-shake-bush-berry-0") as Mesh | null;
+    expect(shakeStone).toBeInstanceOf(Mesh);
+    expect(shakePearl).toBeInstanceOf(Mesh);
+    expect(shakePearlCore).toBeInstanceOf(Mesh);
+    expect(shakeBoulder).toBeInstanceOf(Mesh);
+    expect(shakeBush).toBeInstanceOf(Mesh);
+    expect(shakeBushBerry).toBeInstanceOf(Mesh);
+    if (
+      !shakeStone ||
+      !shakePearl ||
+      !shakePearlCore ||
+      !shakeBoulder ||
+      !shakeBush ||
+      !shakeBushBerry
+    ) {
+      throw new Error("Expected all procedural standalone shaker meshes");
+    }
+
+    assertStandaloneShakerMesh(shakeStone, beachStoneProto);
+    assertStandaloneShakerMesh(shakePearl, pearlShellProto);
+    assertStandaloneShakerMesh(shakePearlCore, pearlCoreProto);
+    assertStandaloneShakerMesh(shakeBoulder, boulderProto);
+    assertStandaloneShakerMesh(shakeBush, bushFoliageProto);
+    assertStandaloneShakerMesh(shakeBushBerry, bushBerryProto);
+
+    expect(shakeStone.position.y).toBeCloseTo(0.16, 4);
+    expect(shakeStone.scaling.x).toBeCloseTo(1.3, 4);
+    expect(shakePearlCore.position.y).toBeCloseTo(0.28, 4);
+    expect(shakePearlCore.position.z).toBeCloseTo(0.04, 4);
+    expect(shakeBoulder.position.y).toBeCloseTo(0.58, 4);
+    expect(shakeBush.position.y).toBeCloseTo(0.44, 4);
+    expect(shakeBushBerry.position.x).toBeCloseTo(0.32, 4);
+    expect(shakeBushBerry.position.y).toBeCloseTo(0.72, 4);
+    expect(shakeBushBerry.position.z).toBeCloseTo(0.24, 4);
+
+    // Return hitShake to 0 -> ThinInstance counts restore cleanly across all batches
+    world.sync(baseSnap, 1.75);
+    expect(beachStoneProto.thinInstanceCount).toBe(stoneCountBefore);
+    expect(pearlCoreProto.thinInstanceCount).toBe(pearlCountBefore);
+    expect(boulderProto.thinInstanceCount).toBe(boulderCountBefore);
+    expect(bushFoliageProto.thinInstanceCount).toBe(bushCountBefore);
+    expect(bushBerryProto.thinInstanceCount).toBe(bushCountBefore);
+
+    // Resetting worldRevision disposes cloned shaker geometries without disposing shared prototype materials
+    world.sync({ ...baseSnap, worldRevision: 2 }, 2.0);
+    expect(scene.getMeshByName("primal-shake-metal-0")).toBeNull();
+    expect(scene.getMeshByName("primal-shake-bush-berry-0")).toBeNull();
+    expect(metalRockProto.material?.name).toBe("primal-metal-node-rock-mat");
+    expect(scene.getMaterialByName("primal-metal-node-rock-mat")).not.toBeNull();
+
+    // Final dispose leaves zero mesh, material, light, texture, or geometry leaks
+    world.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.lights).toHaveLength(0);
+    expect(scene.textures).toHaveLength(0);
+    expect(scene.geometries).toHaveLength(0);
+    expect(scene.environmentTexture).toBeNull();
+    scene.dispose();
+    engine.dispose();
+  });
 });

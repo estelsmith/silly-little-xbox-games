@@ -603,6 +603,7 @@ export class PrimalHud {
   private readonly codexStatBtns: HTMLButtonElement[] = [];
   private codexStatFocusIndex: number | null = 0;
   private containerFocus: ContainerFocusState = { column: "player", index: 0 };
+  private armedUnclaimDinoId: string | null = null;
   private readonly codexPouchEl: HTMLDivElement | null = null;
   private readonly codexBodyEl: HTMLDivElement | null = null;
   private readonly codexScrollCueEl: HTMLDivElement | null = null;
@@ -2453,6 +2454,20 @@ export class PrimalHud {
     this.containerFocus = { column, index: safeIdx };
   }
 
+  /**
+   * Sets or clears the currently armed dinosaur ID for the 2-step Release / Unclaim safeguard.
+   */
+  setArmedUnclaimDinoId(dinoId: string | null): void {
+    this.armedUnclaimDinoId = dinoId;
+  }
+
+  /**
+   * Returns the currently armed dinosaur ID awaiting Release / Unclaim confirmation, or null.
+   */
+  getArmedUnclaimDinoId(): string | null {
+    return this.armedUnclaimDinoId;
+  }
+
   private syncCodexScrollCue(scrollTarget: HTMLElement | null): void {
     if (!this.codexScrollCueEl) {
       return;
@@ -2585,6 +2600,8 @@ export class PrimalHud {
         this.lastMode = null;
         this.lastOverlay = null;
         this.lastWhistleOpen = false;
+        this.armedUnclaimDinoId = null;
+        this.lastCodexTab = null;
       }
     }
 
@@ -2603,6 +2620,10 @@ export class PrimalHud {
         (snapshot.activeOverlay === "none" || snapshot.activeOverlay === "whistle-wheel");
 
       const showCodex = inPlaying && snapshot.activeOverlay === "codex";
+      if (!showCodex) {
+        this.armedUnclaimDinoId = null;
+        this.lastCodexTab = null;
+      }
       this.playingHudEl?.classList.toggle("visible", showLiveHud);
       this.titleOverlayEl?.classList.toggle("visible", snapshot.mode === "title");
       this.codexOverlayEl?.classList.toggle("visible", showCodex);
@@ -4341,11 +4362,16 @@ export class PrimalHud {
     const containerSig = ac
       ? `${ac.id}:${ac.lit ? "1" : "0"}:${String(Math.ceil(ac.fuelSeconds))}:${String(Math.round(ac.processProgress * 20))}:${String(Math.round(ac.weight))}:${ALL_RESOURCE_IDS.map((id) => String(ac.inventory[id] ?? 0)).join(",")}:${this.containerFocus.column}:${String(this.containerFocus.index)}`
       : "none";
+    if (this.lastCodexTab !== null && snapshot.codexTab !== this.lastCodexTab) {
+      this.armedUnclaimDinoId = null;
+    }
+
+    const armedSig = this.armedUnclaimDinoId ?? "";
     const mapSig =
       snapshot.codexTab === "island"
         ? `:${String(Math.round(p.x))},${String(Math.round(p.z))},${String(Math.round((p.yaw * 36) / Math.PI))}:${String(snapshot.structures.length)}:${snapshot.beacons.map((b) => (b.looted ? "0" : b.tier[0])).join("")}:${snapshot.boss.active ? "a" : snapshot.boss.defeated ? "d" : "i"}:${snapshot.deathBeacon.active ? "1" : "0"}:${snapshot.artifactCave.artifactReady ? "1" : "0"}:${snapshot.fieldJournals.map((n) => (n.discovered ? "1" : "0")).join("")}`
         : "";
-    const sig = `${inputMode}:${snapshot.codexTab}:${String(snapshot.codexSelection)}:${p.placementTier}:${String(p.level)}:${String(p.xp)}/${String(p.xpToNext)}:${String(p.blueprintPoints)}:${statSig}:${stationSig}:${String(rawSpoilSec)}:${String(cookedSpoilSec)}:${ownedSig}:${durSig}:${snapshot.unlockedBlueprints.join(",")}:${resSig}:${dinoSig}:${ms.survivedBuilt ? "1" : "0"}:${ms.masteredBeasts ? "1" : "0"}:${String(ms.artifactsCollected)}:${containerSig}${mapSig}`;
+    const sig = `${inputMode}:${snapshot.codexTab}:${String(snapshot.codexSelection)}:${p.placementTier}:${String(p.level)}:${String(p.xp)}/${String(p.xpToNext)}:${String(p.blueprintPoints)}:${statSig}:${stationSig}:${String(rawSpoilSec)}:${String(cookedSpoilSec)}:${ownedSig}:${durSig}:${snapshot.unlockedBlueprints.join(",")}:${resSig}:${dinoSig}:${ms.survivedBuilt ? "1" : "0"}:${ms.masteredBeasts ? "1" : "0"}:${String(ms.artifactsCollected)}:${containerSig}:${armedSig}${mapSig}`;
     if (sig === this.lastCodexSig) {
       return;
     }
@@ -4440,9 +4466,22 @@ export class PrimalHud {
     } else if (snapshot.codexTab === "blueprints") {
       selectedEl = renderBlueprintsTab(this.codexBodyEl, snapshot, unlockedSet, this.actions);
     } else if (snapshot.codexTab === "dinos") {
-      selectedEl = renderDinosTab(this.codexBodyEl, snapshot, tamedDinos, this.actions, useXbox);
+      selectedEl = renderDinosTab(
+        this.codexBodyEl,
+        snapshot,
+        tamedDinos,
+        this.actions,
+        useXbox,
+        this.armedUnclaimDinoId,
+      );
     } else if (snapshot.codexTab === "container") {
-      renderContainerTab(this.codexBodyEl, snapshot, this.containerFocus, this.actions);
+      renderContainerTab(
+        this.codexBodyEl,
+        snapshot,
+        this.containerFocus,
+        this.actions,
+        this.armedUnclaimDinoId,
+      );
     } else {
       renderIslandTab(this.codexBodyEl, snapshot, tamedDinos, computeDistanceMeters);
     }

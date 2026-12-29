@@ -28,13 +28,13 @@ const METALLIC_LANDMARKS: ReadonlySet<PrimalModelId> = new Set([
 ]);
 
 describe("PrimalModelCatalog", () => {
-  it("stays ready synchronously on NullEngine without a loader and exposes all 35 model specs and glTF animations", () => {
+  it("stays ready synchronously on NullEngine without a loader and exposes all 37 model specs and glTF animations", () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const catalog = new PrimalModelCatalog(scene);
 
-    expect(PRIMAL_MODEL_IDS).toHaveLength(35);
-    expect(catalog.getTotalCount()).toBe(35);
+    expect(PRIMAL_MODEL_IDS).toHaveLength(37);
+    expect(catalog.getTotalCount()).toBe(37);
     expect(catalog.areModelsReady()).toBe(true);
     expect(catalog.getLoadedCount()).toBe(0);
 
@@ -55,6 +55,15 @@ describe("PrimalModelCatalog", () => {
       expect(catalog.getAnimationNames(id)).toEqual(spec?.animations ?? []);
     }
     expect(catalog.getAnimationNames("dodo")).toEqual(["Attack", "Idle", "Walk"]);
+    expect(catalog.getAnimationNames("survivor-hands")).toEqual([]);
+    expect(catalog.getAnimationNames("survivor")).toEqual([
+      "Attack",
+      "Idle",
+      "Ride",
+      "Run",
+      "Swim",
+      "Walk",
+    ]);
     expect(catalog.getAnimationNames("palm-tree")).toEqual([]);
     expect(catalog.getAnimationNames("unknown-id" as PrimalModelId)).toEqual([]);
 
@@ -63,7 +72,7 @@ describe("PrimalModelCatalog", () => {
     engine.dispose();
   });
 
-  it("loads all 35 models with a mock loader, enforces 4-light budgets, lifts metallic PBR response, and instantiates cleanly", async () => {
+  it("loads all 37 models with a mock loader, enforces 4-light budgets, lifts metallic PBR response, and instantiates cleanly", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
@@ -121,7 +130,7 @@ describe("PrimalModelCatalog", () => {
       expect(catalog.areModelsReady()).toBe(true);
     });
 
-    expect(catalog.getLoadedCount()).toBe(35);
+    expect(catalog.getLoadedCount()).toBe(37);
     expect(onAllLoaded).toHaveBeenCalledOnce();
 
     for (const id of PRIMAL_MODEL_IDS) {
@@ -173,6 +182,8 @@ describe("PrimalModelCatalog", () => {
       "metal-pick",
       "metal-hatchet",
       "field-journal",
+      "survivor-hands",
+      "survivor",
     ] as const) {
       const newInst = catalog.instantiate(newId, { namePrefix: `test-${newId}` });
       expect(newInst).not.toBeNull();
@@ -409,7 +420,7 @@ describe("PrimalModelCatalog", () => {
     engine.dispose();
   });
 
-  it("preserves full UV-textured PBRMaterials (albedo, normal bump, ORM metallic, emissive) across all 35 models with balanced IBL and 4-light support", async () => {
+  it("preserves full UV-textured PBRMaterials (albedo, normal bump, ORM metallic, emissive) across all 37 models with balanced IBL and 4-light support", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const createdTextures: RawTexture[] = [];
@@ -498,7 +509,7 @@ describe("PrimalModelCatalog", () => {
     engine.dispose();
   });
 
-  it("bounds concurrent model loads to MAX_CONCURRENT_MODEL_LOADS (6) and loads all 35 models cleanly", async () => {
+  it("bounds concurrent model loads to MAX_CONCURRENT_MODEL_LOADS (6) and loads all 37 models cleanly", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
@@ -542,8 +553,8 @@ describe("PrimalModelCatalog", () => {
     }
 
     expect(catalog.areModelsReady()).toBe(true);
-    expect(catalog.getLoadedCount()).toBe(35);
-    expect(mockLoader).toHaveBeenCalledTimes(35);
+    expect(catalog.getLoadedCount()).toBe(37);
+    expect(mockLoader).toHaveBeenCalledTimes(37);
     expect(peakActiveLoads).toBeLessThanOrEqual(MAX_CONCURRENT_MODEL_LOADS);
     expect(peakActiveLoads).toBe(MAX_CONCURRENT_MODEL_LOADS);
     expect(onAllLoaded).toHaveBeenCalledOnce();
@@ -684,6 +695,16 @@ describe("PrimalModelCatalog", () => {
             withEmissiveTexture: true,
           }),
         );
+      } else if (srcStr.includes("survivor-hands")) {
+        mats.push(
+          makeTexturedPbr("CodexCrystalMat", targetScene, {
+            emissiveColor: new Color3(1, 1, 1),
+            emissiveIntensity: 3.4,
+            withEmissiveTexture: true,
+          }),
+          makeTexturedPbr("SurvivorSkinMat", targetScene),
+          makeTexturedPbr("CodexBezelMat", targetScene),
+        );
       }
 
       const container = {
@@ -715,6 +736,7 @@ describe("PrimalModelCatalog", () => {
       "ForgeMoltenHearth",
       "SmithyHotIngot",
       "BowTranqTipGreen",
+      "CodexCrystalMat",
     ]) {
       const mat = matsByName.get(emissiveName);
       expect(mat, emissiveName).toBeDefined();
@@ -733,6 +755,8 @@ describe("PrimalModelCatalog", () => {
       "RexHide",
       "RexEyeFieryAmber",
       "CampfireEmberBed",
+      "SurvivorSkinMat",
+      "CodexBezelMat",
     ]) {
       const mat = matsByName.get(litName);
       expect(mat, litName).toBeDefined();
@@ -816,7 +840,7 @@ describe("PrimalModelCatalog", () => {
       expect(catalog.areModelsReady()).toBe(true);
     });
 
-    expect(catalog.getLoadedCount()).toBe(35);
+    expect(catalog.getLoadedCount()).toBe(37);
 
     for (const id of PRIMAL_MODEL_IDS) {
       const spec = catalog.getAssetSpec(id);
@@ -858,7 +882,7 @@ describe("PrimalModelCatalog", () => {
     engine.dispose();
   });
 
-  it("defers loading when autoLoad is false and streams all 35 models in bounded batches with frame yields and monotonic progress", async () => {
+  it("defers loading when autoLoad is false and streams all 37 models in bounded batches with frame yields and monotonic progress", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
@@ -922,23 +946,23 @@ describe("PrimalModelCatalog", () => {
 
     expect(ok).toBe(true);
     expect(catalog.areModelsReady()).toBe(true);
-    expect(catalog.getLoadedCount()).toBe(35);
-    expect(mockLoader).toHaveBeenCalledTimes(35);
+    expect(catalog.getLoadedCount()).toBe(37);
+    expect(mockLoader).toHaveBeenCalledTimes(37);
     expect(peakActiveLoads).toBe(3);
-    expect(yieldFrame).toHaveBeenCalledTimes(Math.ceil(35 / 3) - 1);
+    expect(yieldFrame).toHaveBeenCalledTimes(Math.ceil(37 / 3) - 1);
     expect(onAllLoaded).toHaveBeenCalledOnce();
 
-    expect(progressEvents).toHaveLength(35);
+    expect(progressEvents).toHaveLength(37);
     const reportedIds = new Set<PrimalModelId>();
     for (let i = 0; i < progressEvents.length; i += 1) {
       const ev = progressEvents[i];
       expect(ev?.loaded).toBe(i + 1);
-      expect(ev?.total).toBe(35);
+      expect(ev?.total).toBe(37);
       if (ev) {
         reportedIds.add(ev.id);
       }
     }
-    expect(reportedIds.size).toBe(35);
+    expect(reportedIds.size).toBe(37);
 
     for (const id of PRIMAL_MODEL_IDS) {
       expect(catalog.isLoaded(id)).toBe(true);
@@ -953,8 +977,8 @@ describe("PrimalModelCatalog", () => {
     // Calling loadProgressive() again once ready is an idempotent no-op
     const secondOk = await catalog.loadProgressive(options);
     expect(secondOk).toBe(true);
-    expect(mockLoader).toHaveBeenCalledTimes(35);
-    expect(yieldFrame).toHaveBeenCalledTimes(Math.ceil(35 / 3) - 1);
+    expect(mockLoader).toHaveBeenCalledTimes(37);
+    expect(yieldFrame).toHaveBeenCalledTimes(Math.ceil(37 / 3) - 1);
     expect(onAllLoaded).toHaveBeenCalledOnce();
 
     catalog.dispose();
@@ -1007,7 +1031,7 @@ describe("PrimalModelCatalog", () => {
 
     const results = await Promise.all([p1, p2]);
     expect(results).toEqual([true, true]);
-    expect(mockLoader).toHaveBeenCalledTimes(35);
+    expect(mockLoader).toHaveBeenCalledTimes(37);
     expect(catalog.areModelsReady()).toBe(true);
     expect(onAllLoaded).toHaveBeenCalledOnce();
 
@@ -1209,10 +1233,10 @@ describe("PrimalModelCatalog", () => {
 
     expect(ok).toBe(true);
     expect(catalog.areModelsReady()).toBe(true);
-    expect(catalog.getLoadedCount()).toBe(34);
-    expect(progressLoaded).toHaveLength(34);
+    expect(catalog.getLoadedCount()).toBe(36);
+    expect(progressLoaded).toHaveLength(36);
     expect(progressLoaded[0]).toBe(1);
-    expect(progressLoaded[33]).toBe(34);
+    expect(progressLoaded[35]).toBe(36);
     expect(onAllLoaded).toHaveBeenCalledOnce();
 
     catalog.dispose();

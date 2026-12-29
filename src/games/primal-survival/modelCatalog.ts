@@ -39,6 +39,8 @@ import {
   STONE_PICK_MODEL,
   STORAGE_BOX_MODEL,
   SUPPLY_BEACON_MODEL,
+  SURVIVOR_HANDS_MODEL,
+  SURVIVOR_MODEL,
   THATCH_HUT_MODEL,
   TORCH_ITEM_MODEL,
   TRANQ_BOW_MODEL,
@@ -96,6 +98,9 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "tranq-bow", asset: TRANQ_BOW_MODEL, maxSimultaneousLights: 4 },
   { id: "torch-item", asset: TORCH_ITEM_MODEL, maxSimultaneousLights: 4 },
   { id: "bola-item", asset: BOLA_ITEM_MODEL, maxSimultaneousLights: 4 },
+  // Sculpted 1P survivor hands & 17-bone rigged 3P organic survivor (4-light budget, full UV-PBR preserved)
+  { id: "survivor-hands", asset: SURVIVOR_HANDS_MODEL, maxSimultaneousLights: 4 },
+  { id: "survivor", asset: SURVIVOR_MODEL, maxSimultaneousLights: 4 },
 ];
 
 export const PRIMAL_MODEL_IDS: readonly PrimalModelId[] = CATALOG_SPECS.map((spec) => spec.id);
@@ -114,7 +119,7 @@ const THATCH_MAX_ALBEDO_CHANNEL = 0.72;
 const THATCH_TEXTURED_MAX_ALBEDO_CHANNEL = 0.84;
 const PBR_ORGANIC_ENV_INTENSITY = 1.12;
 const PBR_METALLIC_ENV_INTENSITY = 1.22;
-const PURE_EMISSIVE_NAME_PATTERN = /flame|plasma|core|holo/i;
+const PURE_EMISSIVE_NAME_PATTERN = /flame|plasma|core|holo|crystal/i;
 const PURE_EMISSIVE_INTENSITY_THRESHOLD = 1.5;
 const EMPTY_ANIMATIONS: readonly string[] = [];
 
@@ -324,7 +329,7 @@ export interface ProgressiveModelLoadOptions {
 
 /**
  * Manages asynchronous loading, light-budget capping, animation metadata, and instancing
- * for all 35 compiled `.glb` models in `primal-survival`.
+ * for all 37 compiled `.glb` models in `primal-survival`.
  */
 export class PrimalModelCatalog {
   private readonly scene: Scene;

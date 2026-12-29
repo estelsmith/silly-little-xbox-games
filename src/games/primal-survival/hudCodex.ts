@@ -41,6 +41,59 @@ export const CODEX_TABS: readonly { readonly id: CodexTab; readonly label: strin
   { id: "container", label: "CONTAINER" },
 ];
 
+/**
+ * Single source of truth for Codex CSS grid column counts, shared between
+ * hudCodex.ts/hudStyles.ts and sceneController.ts D-Pad / arrow navigation.
+ */
+export function getCodexGridColumns(tab: CodexTab): number {
+  switch (tab) {
+    case "blueprints":
+      return 4;
+    case "craft":
+      return 3;
+    case "dinos":
+      return 2;
+    default:
+      return 1;
+  }
+}
+
+/**
+ * Steps a flat Codex grid selection index by `(dRow, dCol)` while preserving exact column
+ * alignment on vertical moves and vertical wraps, including ragged final rows.
+ */
+export function stepCodexGridSelection(
+  current: number,
+  count: number,
+  columns: number,
+  dRow: number,
+  dCol: number,
+): number {
+  const safeCount = Number.isFinite(count) ? Math.trunc(count) : 0;
+  if (safeCount <= 0) {
+    return 0;
+  }
+  const cols = Math.max(1, Number.isFinite(columns) ? Math.trunc(columns) : 1);
+  const rawCurrent = Number.isFinite(current) ? Math.trunc(current) : 0;
+  let idx = ((rawCurrent % safeCount) + safeCount) % safeCount;
+
+  const colDelta = Number.isFinite(dCol) ? Math.trunc(dCol) : 0;
+  if (colDelta !== 0) {
+    idx = (((idx + colDelta) % safeCount) + safeCount) % safeCount;
+  }
+
+  const rowDelta = Number.isFinite(dRow) ? Math.trunc(dRow) : 0;
+  if (rowDelta !== 0) {
+    const row = Math.floor(idx / cols);
+    const col = idx % cols;
+    const rowsInCol = Math.floor((safeCount - 1 - col) / cols) + 1;
+    const nextRow = (((row + rowDelta) % rowsInCol) + rowsInCol) % rowsInCol;
+    idx = nextRow * cols + col;
+  }
+
+  return idx;
+}
+
 const DINO_STANCES: readonly { readonly id: DinoStance; readonly label: string }[] = [
   { id: "passive", label: "Passive" },
   { id: "neutral", label: "Neutral" },
@@ -85,7 +138,8 @@ export interface ContainerFocusState {
 export type ContainerCenterAction =
   | { readonly kind: "toggle-power"; readonly containerId: string }
   | { readonly kind: "craft-recipe"; readonly recipeId: CraftRecipeId }
-  | { readonly kind: "dino-stat"; readonly dinoId: string; readonly stat: DinoStatKey };
+  | { readonly kind: "dino-stat"; readonly dinoId: string; readonly stat: DinoStatKey }
+  | { readonly kind: "unclaim-dino"; readonly dinoId: string };
 
 /**
  * Pure deterministic list of focusable center-column actions for the active container,
@@ -127,6 +181,7 @@ export function getContainerCenterActions(
       for (const stat of ALL_DINO_STATS) {
         actions.push({ kind: "dino-stat", dinoId: dino.id, stat });
       }
+      actions.push({ kind: "unclaim-dino", dinoId: dino.id });
     }
   }
 
@@ -695,6 +750,7 @@ export function renderDinosTab(
   tamedDinos: readonly DinoSnapshot[],
   actions: HudActions,
   useXbox = false,
+  armedUnclaimDinoId: string | null = null,
 ): HTMLElement | null {
   const doc = bodyEl.ownerDocument;
   if (tamedDinos.length === 0) {
@@ -721,7 +777,9 @@ export function renderDinosTab(
         { glyph: "LT" },
         " / ",
         { glyph: "Y" },
-        " Open Inventory",
+        " Open Inventory   ·   ",
+        { glyph: "RT" },
+        " Release",
       ],
       { sizePx: 15, inline: true },
     );
@@ -740,6 +798,7 @@ export function renderDinosTab(
     addKbHint("Enter / Click", "Follow / Stay", false);
     addKbHint("R / X", "Cycle Stance", true);
     addKbHint("E / Q / Click", "Open Inventory", true);
+    addKbHint("Click", "Release", true);
   }
   bodyEl.appendChild(controlsHint);
 
@@ -822,9 +881,24 @@ export function renderDinosTab(
       actions.onOpenDinoInventory(dino.id);
     });
 
+    const isArmed = armedUnclaimDinoId === dino.id;
+    const unclaimBtn = doc.createElement("button");
+    unclaimBtn.type = "button";
+    unclaimBtn.tabIndex = -1;
+    unclaimBtn.className = isArmed ? "primal-mini-btn danger armed" : "primal-mini-btn danger";
+    unclaimBtn.dataset["dinoAction"] = "unclaim";
+    unclaimBtn.dataset["dinoArmed"] = isArmed ? "true" : "false";
+    unclaimBtn.textContent = isArmed ? "Confirm?" : "Release";
+    unclaimBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      actions.onSelectCodexItem(i);
+      actions.onUnclaimDino(dino.id);
+    });
+
     orderRow.appendChild(followBtn);
     orderRow.appendChild(stayBtn);
     orderRow.appendChild(invBtn);
+    orderRow.appendChild(unclaimBtn);
 
     // Stance selector row (Passive / Neutral / Aggressive)
     const stanceRow = doc.createElement("div");
@@ -889,6 +963,7 @@ export function renderContainerTab(
   snapshot: PrimalSnapshot,
   containerFocus: ContainerFocusState,
   actions: HudActions,
+  armedUnclaimDinoId: string | null = null,
 ): void {
   const doc = bodyEl.ownerDocument;
   const container: ActiveContainerSnapshot | null = snapshot.activeContainer;
@@ -1014,8 +1089,11 @@ export function renderContainerTab(
   centerCol.dataset["containerColumn"] = "center";
 
   let centerActionIdx = 0;
-  const isCenterFocused = (idx: number): boolean =>
-    containerFocus.column === "center" && containerFocus.index === idx;
+  const consumeCenterFocus = (): boolean => {
+    const focused = containerFocus.column === "center" && containerFocus.index === centerActionIdx;
+    centerActionIdx += 1;
+    return focused;
+  };
 
   const cHead = doc.createElement("div");
   cHead.className = "primal-container-head";
@@ -1062,8 +1140,7 @@ export function renderContainerTab(
       centerCol.appendChild(procBar);
     }
 
-    const powerFocused = isCenterFocused(centerActionIdx);
-    centerActionIdx += 1;
+    const powerFocused = consumeCenterFocus();
     const powerBtn = doc.createElement("button");
     powerBtn.type = "button";
     powerBtn.tabIndex = -1;
@@ -1103,8 +1180,7 @@ export function renderContainerTab(
       centerCol.appendChild(sLbl);
 
       for (const rec of stationRecipes) {
-        const craftFocused = isCenterFocused(centerActionIdx);
-        centerActionIdx += 1;
+        const craftFocused = consumeCenterFocus();
         const craftBtn = doc.createElement("button");
         craftBtn.type = "button";
         craftBtn.tabIndex = -1;
@@ -1142,8 +1218,7 @@ export function renderContainerTab(
       for (const statKey of ALL_DINO_STATS) {
         const meta = DINO_STAT_META[statKey];
         const gain = formatDinoStatGainLabel(dino.species, statKey);
-        const statFocused = isCenterFocused(centerActionIdx);
-        centerActionIdx += 1;
+        const statFocused = consumeCenterFocus();
         const btn = doc.createElement("button");
         btn.type = "button";
         btn.tabIndex = -1;
@@ -1160,6 +1235,23 @@ export function renderContainerTab(
         statGrid.appendChild(btn);
       }
       centerCol.appendChild(statGrid);
+
+      const unclaimFocused = consumeCenterFocus();
+      const isArmed = armedUnclaimDinoId === dino.id;
+      const unclaimBtn = doc.createElement("button");
+      unclaimBtn.type = "button";
+      unclaimBtn.tabIndex = -1;
+      const unclaimBaseCls = isArmed ? "primal-mini-btn danger armed" : "primal-mini-btn danger";
+      unclaimBtn.className = unclaimFocused ? `${unclaimBaseCls} selected` : unclaimBaseCls;
+      unclaimBtn.dataset["containerAction"] = "unclaim-dino";
+      unclaimBtn.dataset["dinoArmed"] = isArmed ? "true" : "false";
+      unclaimBtn.dataset["focused"] = unclaimFocused ? "true" : "false";
+      unclaimBtn.textContent = isArmed ? "CONFIRM RELEASE?" : "RELEASE DINO";
+      unclaimBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        actions.onUnclaimDino(dino.id);
+      });
+      centerCol.appendChild(unclaimBtn);
     }
   }
 

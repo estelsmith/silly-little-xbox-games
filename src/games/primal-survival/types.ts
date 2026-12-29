@@ -33,7 +33,13 @@ export type PrimalModelId =
   | "slingshot"
   | "tranq-bow"
   | "torch-item"
-  | "bola-item";
+  | "bola-item"
+  | "survivor-hands"
+  | "survivor";
+
+export type FootstepSurface = "sand" | "dirt" | "rock" | "wood" | "water" | "swim";
+export type FootstepGait = "crouch" | "walk" | "sprint" | "swim";
+export type MountFootstepWeight = "light" | "heavy";
 
 export type WeatherKind = "clear" | "rain" | "fog";
 export type PlayerStatKey = "health" | "stamina" | "oxygen" | "weight" | "melee";
@@ -603,6 +609,7 @@ export type SimEvent =
   | { readonly type: "dino-ko"; readonly species: DinoSpeciesId }
   | { readonly type: "dino-feed"; readonly sedative: boolean }
   | { readonly type: "dino-tamed"; readonly species: DinoSpeciesId }
+  | { readonly type: "dino-unclaimed"; readonly species: DinoSpeciesId }
   | { readonly type: "dino-roar"; readonly species: DinoSpeciesId; readonly intense: boolean }
   | { readonly type: "dino-mount"; readonly mounted: boolean; readonly species: DinoSpeciesId }
   | { readonly type: "player-hurt"; readonly venom: boolean }
@@ -633,8 +640,10 @@ export type SimEvent =
   | { readonly type: "fall-damage"; readonly amount: number }
   | {
       readonly type: "footstep";
-      readonly surface: "sand" | "dirt" | "water" | "swim";
+      readonly surface: FootstepSurface;
       readonly mounted: boolean;
+      readonly gait?: FootstepGait;
+      readonly mountWeight?: MountFootstepWeight;
     }
   | { readonly type: "bow-draw" }
   | { readonly type: "spear-break" }
@@ -673,6 +682,7 @@ export interface HudActions {
   readonly onRepairActiveTool: () => void;
   readonly onDropResource: (resource: ResourceId, qty: number) => void;
   readonly onOpenDinoInventory: (dinoId: string) => void;
+  readonly onUnclaimDino: (dinoId: string) => void;
 }
 
 export interface BlueprintSpec {

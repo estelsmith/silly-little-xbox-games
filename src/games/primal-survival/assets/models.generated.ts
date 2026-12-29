@@ -35,6 +35,8 @@
 // @source-hash tranq-bow:0dfa8487593915b4
 // @source-hash torch-item:10d11240077ddf73
 // @source-hash bola-item:4467b987275fe5a2
+// @source-hash survivor-hands:2ff38df8386cb279
+// @source-hash survivor:edb7dcb9e1b21e36
 
 import type { CompiledModelAsset } from "../../../shared/modelAssets.ts";
 import dodoModelUrl from "./dodo.glb";
@@ -72,6 +74,8 @@ import slingshotModelUrl from "./slingshot.glb";
 import tranqBowModelUrl from "./tranq-bow.glb";
 import torchItemModelUrl from "./torch-item.glb";
 import bolaItemModelUrl from "./bola-item.glb";
+import survivorHandsModelUrl from "./survivor-hands.glb";
+import survivorModelUrl from "./survivor.glb";
 
 export const DODO_MODEL: CompiledModelAsset = {
   id: "dodo",
@@ -596,4 +600,34 @@ export const BOLA_ITEM_MODEL: CompiledModelAsset = {
   triangles: 2032,
   materials: 4,
   animations: [],
+};
+
+export const SURVIVOR_HANDS_MODEL: CompiledModelAsset = {
+  id: "survivor-hands",
+  url: survivorHandsModelUrl,
+  kind: "prop",
+  pivot: "preserve",
+  bounds: {
+    width: 0.634,
+    height: 0.23,
+    depth: 0.65,
+  },
+  triangles: 6556,
+  materials: 6,
+  animations: [],
+};
+
+export const SURVIVOR_MODEL: CompiledModelAsset = {
+  id: "survivor",
+  url: survivorModelUrl,
+  kind: "character",
+  pivot: "bottom-center",
+  bounds: {
+    width: 0.848,
+    height: 1.75,
+    depth: 0.369,
+  },
+  triangles: 9740,
+  materials: 1,
+  animations: ["Attack", "Idle", "Ride", "Run", "Swim", "Walk"],
 };

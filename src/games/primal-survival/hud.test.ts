@@ -10,7 +10,13 @@ import {
   formatSpoilCountdown,
   resolveCompassMarkerPositions,
 } from "./hud.ts";
-import { getContainerCenterActions, hasNearbyStation, isRecipeOwned } from "./hudCodex.ts";
+import {
+  getCodexGridColumns,
+  getContainerCenterActions,
+  hasNearbyStation,
+  isRecipeOwned,
+  stepCodexGridSelection,
+} from "./hudCodex.ts";
 import { worldToMapCoord } from "./hudMap.ts";
 import { HUD_STYLES, buildIconSvg, clamp01, createSvgElement } from "./hudStyles.ts";
 import { formatDinoStatGainLabel } from "./survivalSystems.ts";
@@ -205,6 +211,7 @@ function createMockActions(): MockHudActions {
     onRepairActiveTool: vi.fn(),
     onDropResource: vi.fn(),
     onOpenDinoInventory: vi.fn(),
+    onUnclaimDino: vi.fn(),
   };
 }
 
@@ -2058,6 +2065,7 @@ describe("PrimalHud Round 3 Parity: Distinct Mount Prompts, 3-Column Container F
       { kind: "dino-stat", dinoId: "trike-lvl-1", stat: "stamina" },
       { kind: "dino-stat", dinoId: "trike-lvl-1", stat: "weight" },
       { kind: "dino-stat", dinoId: "trike-lvl-1", stat: "melee" },
+      { kind: "unclaim-dino", dinoId: "trike-lvl-1" },
     ]);
 
     hud.setContainerFocus("center", 2);
@@ -2336,5 +2344,189 @@ describe("PrimalHud Round 3 Parity: Distinct Mount Prompts, 3-Column Container F
     hud.dispose();
     expect(container.children).toHaveLength(0);
     expect(doc.head.children).toHaveLength(0);
+  });
+
+  it("matches HUD_STYLES CSS grid columns to getCodexGridColumns() and steps full & ragged grids column-preservingly", () => {
+    expect(getCodexGridColumns("craft")).toBe(3);
+    expect(getCodexGridColumns("blueprints")).toBe(4);
+    expect(getCodexGridColumns("dinos")).toBe(2);
+    expect(getCodexGridColumns("island")).toBe(1);
+    expect(getCodexGridColumns("container")).toBe(1);
+
+    const extractGridCols = (selector: string): number => {
+      const rule = new RegExp(`(?:^|\\n)\\.${selector}\\s*\\{([^}]*)\\}`).exec(HUD_STYLES);
+      expect(rule).not.toBeNull();
+      const match = /grid-template-columns\s*:\s*repeat\((\d+)\s*,\s*1fr\)/.exec(rule?.[1] ?? "");
+      expect(match).not.toBeNull();
+      return Number(match?.[1]);
+    };
+
+    expect(extractGridCols("primal-recipe-grid")).toBe(getCodexGridColumns("craft"));
+    expect(extractGridCols("primal-blueprint-grid")).toBe(getCodexGridColumns("blueprints"));
+    expect(extractGridCols("primal-dino-list")).toBe(getCodexGridColumns("dinos"));
+
+    // Full 4-col Blueprints grid (28 items)
+    expect(stepCodexGridSelection(0, 28, 4, 1, 0)).toBe(4);
+    expect(stepCodexGridSelection(1, 28, 4, 1, 0)).toBe(5);
+    expect(stepCodexGridSelection(5, 28, 4, -1, 0)).toBe(1);
+    expect(stepCodexGridSelection(25, 28, 4, 1, 0)).toBe(1);
+    expect(stepCodexGridSelection(1, 28, 4, -1, 0)).toBe(25);
+    expect(stepCodexGridSelection(0, 28, 4, 0, -1)).toBe(27);
+    expect(stepCodexGridSelection(27, 28, 4, 0, 1)).toBe(0);
+
+    // Ragged 4-col grid (26 items: last row has indices 24, 25)
+    expect(stepCodexGridSelection(25, 26, 4, 1, 0)).toBe(1);
+    expect(stepCodexGridSelection(24, 26, 4, 1, 0)).toBe(0);
+    expect(stepCodexGridSelection(22, 26, 4, 1, 0)).toBe(2);
+    expect(stepCodexGridSelection(23, 26, 4, 1, 0)).toBe(3);
+    expect(stepCodexGridSelection(2, 26, 4, -1, 0)).toBe(22);
+    expect(stepCodexGridSelection(3, 26, 4, -1, 0)).toBe(23);
+
+    // Ragged 3-col Craft grid (35 recipes: last row has indices 33, 34)
+    expect(stepCodexGridSelection(30, 35, 3, 1, 0)).toBe(33);
+    expect(stepCodexGridSelection(33, 35, 3, 1, 0)).toBe(0);
+    expect(stepCodexGridSelection(31, 35, 3, 1, 0)).toBe(34);
+    expect(stepCodexGridSelection(34, 35, 3, 1, 0)).toBe(1);
+    expect(stepCodexGridSelection(32, 35, 3, 1, 0)).toBe(2);
+    expect(stepCodexGridSelection(2, 35, 3, -1, 0)).toBe(32);
+
+    // Ragged 2-col Tribe Dinos grid (3 dinos: col 0 = [0, 2], col 1 = [1])
+    expect(stepCodexGridSelection(0, 3, 2, 1, 0)).toBe(2);
+    expect(stepCodexGridSelection(2, 3, 2, 1, 0)).toBe(0);
+    expect(stepCodexGridSelection(1, 3, 2, 1, 0)).toBe(1);
+    expect(stepCodexGridSelection(1, 3, 2, -1, 0)).toBe(1);
+
+    // Degenerate / non-finite edge cases
+    expect(stepCodexGridSelection(0, 0, 4, 1, 0)).toBe(0);
+    expect(stepCodexGridSelection(0, 1, 4, 1, 1)).toBe(0);
+    expect(stepCodexGridSelection(Number.NaN, 12, Number.NaN, 0, 0)).toBe(0);
+  });
+
+  it("renders 2-step Arm -> Confirm unclaim controls in Tribe Dinos and Dino Container tabs, dispatches onUnclaimDino, and disarms on tab switch or close", () => {
+    expect(HUD_STYLES).toContain(".primal-mini-btn.danger");
+    expect(HUD_STYLES).toContain(".primal-mini-btn.danger.selected");
+    expect(HUD_STYLES).toContain(".primal-mini-btn.danger.armed");
+    expect(HUD_STYLES).not.toContain("backdrop-filter");
+
+    const { root, actions, hud } = createHarness();
+    const tamedRaptor = createMockDino({
+      id: "raptor-rel-1",
+      species: "raptor",
+      name: "Velociraptor",
+      tamed: true,
+      saddled: true,
+      aiState: "follow",
+      statPoints: 1,
+    });
+    const tamedDodo = createMockDino({
+      id: "dodo-rel-2",
+      species: "dodo",
+      name: "Dodo",
+      tamed: true,
+      saddled: false,
+      rideable: false,
+      aiState: "stay",
+    });
+    const dinoContainer: ActiveContainerSnapshot = {
+      id: tamedRaptor.id,
+      kind: "dino",
+      title: "Velociraptor Inventory",
+      subtitle: "Companion saddle pack & leveling",
+      structureKind: null,
+      dinoId: tamedRaptor.id,
+      lit: false,
+      canToggleLit: false,
+      fuelSeconds: 0,
+      maxFuelSeconds: 0,
+      processProgress: 0,
+      weight: 4,
+      maxWeight: 180,
+      inventory: { rawMeat: 3 },
+    };
+
+    const dinosSnap = createMockSnapshot({
+      activeOverlay: "codex",
+      codexTab: "dinos",
+      codexSelection: 0,
+      dinos: [tamedRaptor, tamedDodo],
+      activeContainer: dinoContainer,
+    });
+
+    // 1. Tribe Dinos tab: Xbox & KBM hints preserve LT/Y Open Inventory and append Release
+    hud.update(dinosSnap, "xbox");
+    const xboxHint = root.findAll((el) => el.dataset["codexField"] === "dinos-hint")[0];
+    expect(xboxHint?.textContent).toContain("Open Inventory");
+    expect(xboxHint?.textContent).toContain("Release");
+    const xboxGlyphs = xboxHint
+      ?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)
+      .map((el) => el.dataset["xboxGlyph"]);
+    expect(xboxGlyphs).toEqual(["A", "X", "LT", "Y", "RT"]);
+
+    hud.update(dinosSnap, "keyboard-mouse");
+    const kbmHint = root.findAll((el) => el.dataset["codexField"] === "dinos-hint")[0];
+    expect(kbmHint?.textContent).toContain("Open Inventory");
+    expect(kbmHint?.textContent).toContain("Release");
+
+    // Unarmed Release buttons on both cards
+    const releaseBtns = root.findAll((el) => el.dataset["dinoAction"] === "unclaim");
+    expect(releaseBtns).toHaveLength(2);
+    expect(releaseBtns[0]?.textContent).toBe("Release");
+    expect(releaseBtns[0]?.dataset["dinoArmed"]).toBe("false");
+    expect(releaseBtns[0]?.classList.contains("danger")).toBe(true);
+    expect(releaseBtns[0]?.classList.contains("armed")).toBe(false);
+
+    // Click dispatches onSelectCodexItem + onUnclaimDino
+    releaseBtns[1]?.dispatch("click");
+    expect(actions.onSelectCodexItem).toHaveBeenCalledWith(1);
+    expect(actions.onUnclaimDino).toHaveBeenCalledWith(tamedDodo.id);
+
+    // Arming tamedRaptor immediately triggers re-render on identical snapshot
+    expect(hud.getArmedUnclaimDinoId()).toBeNull();
+    hud.setArmedUnclaimDinoId(tamedRaptor.id);
+    expect(hud.getArmedUnclaimDinoId()).toBe(tamedRaptor.id);
+    hud.update(dinosSnap, "keyboard-mouse");
+    const armedBtns = root.findAll((el) => el.dataset["dinoAction"] === "unclaim");
+    expect(armedBtns[0]?.textContent).toBe("Confirm?");
+    expect(armedBtns[0]?.dataset["dinoArmed"]).toBe("true");
+    expect(armedBtns[0]?.classList.contains("armed")).toBe(true);
+    expect(armedBtns[1]?.textContent).toBe("Release");
+    expect(armedBtns[1]?.dataset["dinoArmed"]).toBe("false");
+
+    // 2. Switching codexTab disarms armedUnclaimDinoId automatically
+    const containerSnap: PrimalSnapshot = { ...dinosSnap, codexTab: "container" };
+    hud.setContainerFocus("center", 4);
+    hud.update(containerSnap, "xbox");
+    expect(hud.getArmedUnclaimDinoId()).toBeNull();
+
+    const containerUnclaimBtn = root.findAll(
+      (el) => el.dataset["containerAction"] === "unclaim-dino",
+    )[0];
+    expect(containerUnclaimBtn?.textContent).toBe("RELEASE DINO");
+    expect(containerUnclaimBtn?.dataset["dinoArmed"]).toBe("false");
+    expect(containerUnclaimBtn?.dataset["focused"]).toBe("true");
+    expect(containerUnclaimBtn?.classList.contains("danger")).toBe(true);
+    expect(containerUnclaimBtn?.classList.contains("selected")).toBe(true);
+    expect(containerUnclaimBtn?.classList.contains("armed")).toBe(false);
+
+    // Arming in Container tab immediately updates to CONFIRM RELEASE? + armed + selected
+    hud.setArmedUnclaimDinoId(tamedRaptor.id);
+    hud.update(containerSnap, "xbox");
+    const armedContainerBtn = root.findAll(
+      (el) => el.dataset["containerAction"] === "unclaim-dino",
+    )[0];
+    expect(armedContainerBtn?.textContent).toBe("CONFIRM RELEASE?");
+    expect(armedContainerBtn?.dataset["dinoArmed"]).toBe("true");
+    expect(armedContainerBtn?.dataset["focused"]).toBe("true");
+    expect(armedContainerBtn?.classList.contains("armed")).toBe(true);
+    expect(armedContainerBtn?.classList.contains("selected")).toBe(true);
+
+    armedContainerBtn?.dispatch("click");
+    expect(actions.onUnclaimDino).toHaveBeenCalledWith(tamedRaptor.id);
+
+    // 3. Closing Codex clears armedUnclaimDinoId cleanly
+    hud.update({ ...containerSnap, activeOverlay: "none" }, "xbox");
+    expect(hud.getArmedUnclaimDinoId()).toBeNull();
+
+    hud.dispose();
   });
 });

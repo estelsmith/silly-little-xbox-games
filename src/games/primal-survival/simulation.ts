@@ -11,6 +11,7 @@ import {
   DINO_SPECIES_SPECS,
   HOTBAR_SLOT_COUNT,
   INITIAL_TIME_MINUTES,
+  ISLAND_BOUNDARY_RADIUS,
   MAX_PITCH_RAD,
   MAX_WATERSKIN_CHARGES,
   MIN_PITCH_RAD,
@@ -77,9 +78,12 @@ import type {
   DinoStatKey,
   DroppedSpearSnapshot,
   FieldJournalSnapshot,
+  FootstepGait,
+  FootstepSurface,
   GameMode,
   HarvestFeedItem,
   HotbarSlotSnapshot,
+  MountFootstepWeight,
   PlayerStatKey,
   PrimalSnapshot,
   ProjectileKind,
@@ -718,6 +722,8 @@ export class PrimalSimulation {
   private cachedFieldJournalSnapshots: readonly FieldJournalSnapshot[] | null = null;
   private cachedDinoSnapshots: readonly DinoSnapshot[] | null = null;
   private readonly scratchCollisionPos = { x: 0, z: 0 };
+  private readonly scratchSepPos = { x: 0, z: 0 };
+  private readonly scratchFormationSlot = { slotIndex: 0, slotCount: 0 };
   private worldRevision = 1;
   private mode: GameMode = "title";
   private activeOverlay: ActiveOverlay = "none";
@@ -1552,6 +1558,7 @@ export class PrimalSimulation {
       maxExistingId = Math.max(maxExistingId, extractTrailingNumericId(dino.id));
     }
     this.nextEntityId = Math.max(1, maxExistingId + 1);
+    this.resolveTamedDinoSeparation(8);
     this.invalidateAllSnapshotCaches();
 
     this.refreshEnvironmentAndPrompts();
@@ -3865,15 +3872,10 @@ export class PrimalSimulation {
     return this.mode === "playing";
   }
 
-  private resolveObstacleCollisions(
-    rawX: number,
-    rawZ: number,
+  private resolveObstacleCollisionsInPlace(
+    pos: { x: number; z: number },
     entityRadius: number,
-  ): { readonly x: number; readonly z: number } {
-    const pos = this.scratchCollisionPos;
-    pos.x = rawX;
-    pos.z = rawZ;
-
+  ): void {
     // 1. Solid Alien Obelisk hexagonal Tribute Pedestal
     pushOutFromObstacle(pos, OBELISK_POS.x, OBELISK_POS.z, OBELISK_COLLIDER_RADIUS, entityRadius);
 
@@ -3910,7 +3912,90 @@ export class PrimalSimulation {
       }
     }
 
+    // 4. Soft island boundary radius clamp (zero-alloc)
+    if (!Number.isFinite(pos.x) || !Number.isFinite(pos.z)) {
+      pos.x = 0;
+      pos.z = 0;
+      return;
+    }
+    const dist = Math.hypot(pos.x, pos.z);
+    if (dist > ISLAND_BOUNDARY_RADIUS && dist > 0) {
+      const scale = ISLAND_BOUNDARY_RADIUS / dist;
+      pos.x *= scale;
+      pos.z *= scale;
+    }
+  }
+
+  private resolveObstacleCollisions(
+    rawX: number,
+    rawZ: number,
+    entityRadius: number,
+  ): { readonly x: number; readonly z: number } {
+    const pos = this.scratchCollisionPos;
+    pos.x = rawX;
+    pos.z = rawZ;
+    this.resolveObstacleCollisionsInPlace(pos, entityRadius);
     return computeIslandBoundaryPush(pos.x, pos.z);
+  }
+
+  private detectGroundFootstepSurface(x: number, z: number, playerY: number): FootstepSurface {
+    for (let i = 0; i < this.structures.length; i += 1) {
+      const st = this.structures[i];
+      if (!st) {
+        continue;
+      }
+      if (Math.abs(playerY - st.y) > 0.45) {
+        continue;
+      }
+      if (st.kind === "foundation" || st.kind === "roof") {
+        const dx = x - st.x;
+        const dz = z - st.z;
+        const cos = Math.cos(st.yaw);
+        const sin = Math.sin(st.yaw);
+        const localX = dx * cos - dz * sin;
+        const localZ = dx * sin + dz * cos;
+        const half = SNAP_GRID_SIZE * 0.5 + 0.15;
+        if (Math.abs(localX) <= half && Math.abs(localZ) <= half) {
+          return st.tier === "stone" ? "rock" : "wood";
+        }
+      } else if (
+        st.kind === "refining-forge" ||
+        st.kind === "smithy" ||
+        st.kind === "mortar-pestle"
+      ) {
+        if (Math.hypot(x - st.x, z - st.z) <= STATION_COLLIDER_RADIUS + 0.25) {
+          return "rock";
+        }
+      } else if (st.kind === "storage-box") {
+        if (Math.hypot(x - st.x, z - st.z) <= STORAGE_BOX_COLLIDER_RADIUS + 0.25) {
+          return "wood";
+        }
+      } else if (st.kind === "thatch-hut") {
+        if (Math.hypot(x - st.x, z - st.z) <= THATCH_HUT_COLLIDER_RADIUS + 0.35) {
+          return "wood";
+        }
+      } else if (st.kind === "wood-shelter") {
+        if (Math.hypot(x - st.x, z - st.z) <= WOOD_SHELTER_COLLIDER_RADIUS + 0.35) {
+          return "wood";
+        }
+      }
+    }
+
+    if (isInsideArtifactCave(x, z)) {
+      return "rock";
+    }
+    const biome = sampleBiome(x, z);
+    if (
+      biome === "highland-ridge" ||
+      biome === "obelisk-plateau" ||
+      sampleTerrainSlope(x, z) > 0.42
+    ) {
+      return "rock";
+    }
+    if (biome === "south-beach") {
+      return "sand";
+    }
+    return "dirt";
   }
 
   private stepFootMovement(dt: number, input: SimInputFrame): void {
@@ -4081,20 +4166,31 @@ export class PrimalSimulation {
       this.invalidateHotbar();
     }
 
-    // Footstep / swim stroke telemetry
+    // Footstep / swim stroke telemetry (strides synced with sceneController head-bob frequencies)
     if (this.onGround || this.inWater || this.underwater) {
+      const gait: FootstepGait = this.underwater
+        ? "swim"
+        : this.sprinting
+          ? "sprint"
+          : this.crouching
+            ? "crouch"
+            : "walk";
+      const stride =
+        gait === "sprint" ? 2.4 : gait === "crouch" ? 1.65 : gait === "swim" ? 2.1 : 2.05;
       const moved = Math.hypot(this.playerX - prevX, this.playerZ - prevZ);
-      this.footstepAccum += moved;
-      if (this.footstepAccum >= 2.4) {
-        this.footstepAccum -= 2.4;
-        const surface: "sand" | "dirt" | "water" | "swim" = this.underwater
-          ? "swim"
-          : this.inWater
-            ? "water"
-            : sampleBiome(this.playerX, this.playerZ) === "south-beach"
-              ? "sand"
-              : "dirt";
-        this.emit({ type: "footstep", surface, mounted: false });
+      if (moved < 0.005) {
+        this.footstepAccum = Math.min(this.footstepAccum, stride * 0.65);
+      } else {
+        this.footstepAccum += moved;
+        if (this.footstepAccum >= stride) {
+          this.footstepAccum %= stride;
+          const surface: FootstepSurface = this.underwater
+            ? "swim"
+            : this.inWater
+              ? "water"
+              : this.detectGroundFootstepSurface(this.playerX, this.playerZ, this.playerY);
+          this.emit({ type: "footstep", surface, mounted: false, gait });
+        }
       }
     }
   }
@@ -4288,6 +4384,24 @@ export class PrimalSimulation {
         this.emit({ type: "water-submerge", submerged: this.underwater });
       }
       this.stamina = Math.min(this.getPlayerMaxStamina(), this.stamina + 16 * dt);
+
+      const swimStride = 3.2;
+      const moved = Math.hypot(mount.x - prevX, mount.z - prevZ);
+      if (moved < 0.005) {
+        this.footstepAccum = Math.min(this.footstepAccum, swimStride * 0.65);
+      } else {
+        this.footstepAccum += moved;
+        if (this.footstepAccum >= swimStride) {
+          this.footstepAccum %= swimStride;
+          this.emit({
+            type: "footstep",
+            surface: "swim",
+            mounted: true,
+            gait: "swim",
+            mountWeight: "heavy",
+          });
+        }
+      }
       return;
     }
 
@@ -4343,16 +4457,29 @@ export class PrimalSimulation {
     this.stamina = Math.min(this.getPlayerMaxStamina(), this.stamina + 16 * dt);
 
     if (this.onGround || this.inWater) {
+      const mountWeight: MountFootstepWeight =
+        mount.species === "raptor" || mount.species === "parasaur" || mount.species === "carno"
+          ? "light"
+          : "heavy";
+      const stride = mountWeight === "light" ? 2.3 : 2.9;
       const moved = Math.hypot(mount.x - prevX, mount.z - prevZ);
-      this.footstepAccum += moved;
-      if (this.footstepAccum >= 2.6) {
-        this.footstepAccum -= 2.6;
-        const surface: "sand" | "dirt" | "water" = this.inWater
-          ? "water"
-          : sampleBiome(mount.x, mount.z) === "south-beach"
-            ? "sand"
-            : "dirt";
-        this.emit({ type: "footstep", surface, mounted: true });
+      if (moved < 0.005) {
+        this.footstepAccum = Math.min(this.footstepAccum, stride * 0.65);
+      } else {
+        this.footstepAccum += moved;
+        if (this.footstepAccum >= stride) {
+          this.footstepAccum %= stride;
+          const surface: FootstepSurface = this.inWater
+            ? "water"
+            : this.detectGroundFootstepSurface(mount.x, mount.z, mount.y);
+          this.emit({
+            type: "footstep",
+            surface,
+            mounted: true,
+            gait: this.sprinting ? "sprint" : "walk",
+            mountWeight,
+          });
+        }
       }
     }
   }
@@ -6509,6 +6636,243 @@ export class PrimalSimulation {
         this.stepWildDinoAi(dino, dt);
       }
     }
+
+    this.resolveTamedDinoSeparation();
+  }
+
+  private getTameFormationSlot(
+    dino: MutableDino,
+    order: "follow" | "move-to",
+  ): { readonly slotIndex: number; readonly slotCount: number } {
+    const isAquatic = Boolean(DINO_SPECIES_SPECS[dino.species].aquatic);
+    const moveTarget = order === "move-to" ? this.whistleMoveTarget : null;
+    let slotIndex = 0;
+    let slotCount = 0;
+    for (let i = 0; i < this.dinos.length; i += 1) {
+      const d = this.dinos[i];
+      if (
+        !d ||
+        !d.tamed ||
+        d.aiState === "dead" ||
+        d.id === this.mountedDinoId ||
+        Boolean(DINO_SPECIES_SPECS[d.species].aquatic) !== isAquatic
+      ) {
+        continue;
+      }
+      const inOrder =
+        d.whistleOrder === order ||
+        (order === "move-to" &&
+          moveTarget !== null &&
+          d.whistleOrder === "stay" &&
+          Math.hypot(d.x - moveTarget.x, d.z - moveTarget.z) <= 18);
+      if (!inOrder) {
+        continue;
+      }
+      if (d.id === dino.id) {
+        slotIndex = slotCount;
+      }
+      slotCount += 1;
+    }
+    this.scratchFormationSlot.slotIndex = slotIndex;
+    this.scratchFormationSlot.slotCount = slotCount;
+    return this.scratchFormationSlot;
+  }
+
+  private getTamedMinSeparation(radiusA: number, radiusB: number): number {
+    return Math.max(1.85, (radiusA + radiusB) * 1.28);
+  }
+
+  private wouldStepOverlapTame(
+    dino: MutableDino,
+    targetX: number,
+    targetZ: number,
+    maxStep: number,
+  ): boolean {
+    const dx = targetX - dino.x;
+    const dz = targetZ - dino.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist <= 1e-4) {
+      return false;
+    }
+    const step = Math.min(dist, maxStep);
+    const cx = dino.x + (dx / dist) * step;
+    const cz = dino.z + (dz / dist) * step;
+    const spec = DINO_SPECIES_SPECS[dino.species];
+    const isAquatic = Boolean(spec.aquatic);
+
+    for (let i = 0; i < this.dinos.length; i += 1) {
+      const other = this.dinos[i];
+      if (!other || other === dino || !other.tamed || other.aiState === "dead") {
+        continue;
+      }
+      if (other.id !== this.mountedDinoId && other.speed > 0.05) {
+        continue;
+      }
+      const otherSpec = DINO_SPECIES_SPECS[other.species];
+      if (isAquatic !== Boolean(otherSpec.aquatic)) {
+        continue;
+      }
+      if (Math.abs(other.y - dino.y) > 2.6) {
+        continue;
+      }
+      const minDist = this.getTamedMinSeparation(spec.radius, otherSpec.radius);
+      const curDx = other.x - dino.x;
+      const curDz = other.z - dino.z;
+      const curDistSq = curDx * curDx + curDz * curDz;
+      const nextDx = other.x - cx;
+      const nextDz = other.z - cz;
+      const nextDistSq = nextDx * nextDx + nextDz * nextDz;
+      if (nextDistSq < minDist * minDist && nextDistSq < curDistSq - 1e-4) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private applySeparatedDinoPosition(dino: MutableDino, targetX: number, targetZ: number): void {
+    const spec = DINO_SPECIES_SPECS[dino.species];
+    const pos = this.scratchSepPos;
+    pos.x = targetX;
+    pos.z = targetZ;
+
+    if (spec.aquatic) {
+      if (!Number.isFinite(pos.x) || !Number.isFinite(pos.z)) {
+        return;
+      }
+      const radial = Math.hypot(pos.x, pos.z);
+      if (radial > ISLAND_BOUNDARY_RADIUS && radial > 0) {
+        const scale = ISLAND_BOUNDARY_RADIUS / radial;
+        pos.x *= scale;
+        pos.z *= scale;
+      }
+      const nextGroundY = sampleTerrainHeight(pos.x, pos.z);
+      if (nextGroundY <= WATER_Y - 0.85) {
+        dino.x = pos.x;
+        dino.z = pos.z;
+        dino.y = Math.max(nextGroundY + 0.5, Math.min(WATER_Y - 0.85, dino.y));
+      } else {
+        const outLen = Math.max(0.05, Math.hypot(dino.x, dino.z));
+        const pushStep = Math.hypot(pos.x - dino.x, pos.z - dino.z);
+        pos.x = dino.x + (dino.x / outLen) * pushStep;
+        pos.z = dino.z + (dino.z / outLen) * pushStep;
+        const outRadial = Math.hypot(pos.x, pos.z);
+        if (outRadial > ISLAND_BOUNDARY_RADIUS && outRadial > 0) {
+          const scale = ISLAND_BOUNDARY_RADIUS / outRadial;
+          pos.x *= scale;
+          pos.z *= scale;
+        }
+        const outGroundY = sampleTerrainHeight(pos.x, pos.z);
+        if (outGroundY <= WATER_Y - 0.85) {
+          dino.x = pos.x;
+          dino.z = pos.z;
+          dino.y = Math.max(outGroundY + 0.5, Math.min(WATER_Y - 0.85, dino.y));
+        }
+      }
+      return;
+    }
+
+    const colliderRadius = Math.min(1.4, spec.radius * 0.72);
+    this.resolveObstacleCollisionsInPlace(pos, colliderRadius);
+    dino.x = pos.x;
+    dino.z = pos.z;
+    const baseTerrainY = Math.max(sampleTerrainHeight(dino.x, dino.z), WATER_Y - spec.height * 0.4);
+    if (dino.flying) {
+      const minFlyY = Math.max(baseTerrainY, WATER_Y + 0.1);
+      if (dino.y < minFlyY) {
+        dino.y = minFlyY;
+      }
+    } else {
+      dino.y = baseTerrainY;
+    }
+  }
+
+  private resolveTamedDinoSeparation(iterations = 4): void {
+    const count = this.dinos.length;
+    if (count < 2) {
+      return;
+    }
+    for (let iter = 0; iter < iterations; iter += 1) {
+      let movedAny = false;
+      for (let i = 0; i < count; i += 1) {
+        const a = this.dinos[i];
+        if (!a || !a.tamed || a.aiState === "dead") {
+          continue;
+        }
+        const specA = DINO_SPECIES_SPECS[a.species];
+        const aquaticA = Boolean(specA.aquatic);
+        for (let j = i + 1; j < count; j += 1) {
+          const b = this.dinos[j];
+          if (!b || !b.tamed || b.aiState === "dead") {
+            continue;
+          }
+          const specB = DINO_SPECIES_SPECS[b.species];
+          if (aquaticA !== Boolean(specB.aquatic)) {
+            continue;
+          }
+          if (Math.abs(a.y - b.y) > 2.6) {
+            continue;
+          }
+          const minDist = this.getTamedMinSeparation(specA.radius, specB.radius);
+          const dx = b.x - a.x;
+          const dz = b.z - a.z;
+          const distSq = dx * dx + dz * dz;
+          if (distSq >= minDist * minDist) {
+            continue;
+          }
+
+          const dist = Math.sqrt(distSq);
+          let nx: number;
+          let nz: number;
+          if (dist > 1e-4) {
+            nx = dx / dist;
+            nz = dz / dist;
+          } else {
+            const fallbackAngle = (i + 1) * 1.6180339 + (j + 1) * 2.3999632;
+            nx = Math.cos(fallbackAngle);
+            nz = Math.sin(fallbackAngle);
+          }
+
+          const aMounted = a.id === this.mountedDinoId;
+          const bMounted = b.id === this.mountedDinoId;
+          let wA: number;
+          let wB: number;
+          if (aMounted && !bMounted) {
+            wA = 0;
+            wB = 1;
+          } else if (bMounted && !aMounted) {
+            wA = 1;
+            wB = 0;
+          } else if (aMounted && bMounted) {
+            continue;
+          } else {
+            const aStay = a.whistleOrder === "stay";
+            const bStay = b.whistleOrder === "stay";
+            if (aStay && !bStay) {
+              wA = 0.25;
+              wB = 0.75;
+            } else if (bStay && !aStay) {
+              wA = 0.75;
+              wB = 0.25;
+            } else {
+              wA = 0.5;
+              wB = 0.5;
+            }
+          }
+
+          const overlap = minDist - dist;
+          if (wA > 0) {
+            this.applySeparatedDinoPosition(a, a.x - nx * overlap * wA, a.z - nz * overlap * wA);
+          }
+          if (wB > 0) {
+            this.applySeparatedDinoPosition(b, b.x + nx * overlap * wB, b.z + nz * overlap * wB);
+          }
+          movedAny = true;
+        }
+      }
+      if (!movedAny) {
+        break;
+      }
+    }
   }
 
   private stepTamedDinoAi(dino: MutableDino, dt: number): void {
@@ -6552,16 +6916,35 @@ export class PrimalSimulation {
 
     // 2. Tactical Whistle: Move To
     if (dino.whistleOrder === "move-to" && this.whistleMoveTarget) {
-      const dist = Math.hypot(this.whistleMoveTarget.x - dino.x, this.whistleMoveTarget.z - dino.z);
-      if (dist > Math.max(2.4, spec.radius + 1.2)) {
+      const slot = this.getTameFormationSlot(dino, "move-to");
+      let moveTargetX = this.whistleMoveTarget.x;
+      let moveTargetZ = this.whistleMoveTarget.z;
+      let arriveDist = Math.max(2.4, spec.radius + 1.2);
+      if (slot.slotCount > 1) {
+        const ring = Math.floor(slot.slotIndex / 6);
+        const inRing = slot.slotIndex % 6;
+        const inRingCount = Math.min(6, slot.slotCount - ring * 6);
+        const ringRadius = 3.2 + ring * 3.8;
+        const angle = (inRing / inRingCount) * Math.PI * 2 + ring * 0.52;
+        moveTargetX += Math.cos(angle) * ringRadius;
+        moveTargetZ += Math.sin(angle) * ringRadius;
+        const targetRadial = Math.hypot(moveTargetX, moveTargetZ);
+        if (targetRadial > ISLAND_BOUNDARY_RADIUS && targetRadial > 0) {
+          const scale = ISLAND_BOUNDARY_RADIUS / targetRadial;
+          moveTargetX *= scale;
+          moveTargetZ *= scale;
+        }
+        arriveDist = 1.2;
+      }
+      const dist = Math.hypot(moveTargetX - dino.x, moveTargetZ - dino.z);
+      const moveSpeed = spec.runSpeed * 0.9;
+      const blockedNearSlot =
+        slot.slotCount > 1 &&
+        dist <= Math.max(2.4, spec.radius + 1.5) &&
+        this.wouldStepOverlapTame(dino, moveTargetX, moveTargetZ, moveSpeed * dt);
+      if (dist > arriveDist && !blockedNearSlot) {
         dino.aiState = "follow";
-        this.moveDinoToward(
-          dino,
-          this.whistleMoveTarget.x,
-          this.whistleMoveTarget.z,
-          spec.runSpeed * 0.9,
-          dt,
-        );
+        this.moveDinoToward(dino, moveTargetX, moveTargetZ, moveSpeed, dt);
         return;
       }
       // Arrived at destination: hold position & fall through into Stance defense
@@ -6629,11 +7012,45 @@ export class PrimalSimulation {
     dino.aiState = "follow";
     const distToPlayer = Math.hypot(this.playerX - dino.x, this.playerZ - dino.z);
     const stopDist = spec.radius + 4.2;
-    if (distToPlayer > stopDist) {
-      const moveSpeed = distToPlayer > 14 ? spec.runSpeed : spec.walkSpeed * 1.15;
-      this.moveDinoToward(dino, this.playerX, this.playerZ, moveSpeed, dt);
+    const followSlot = this.getTameFormationSlot(dino, "follow");
+    if (followSlot.slotCount <= 1) {
+      if (distToPlayer > stopDist) {
+        const moveSpeed = distToPlayer > 14 ? spec.runSpeed : spec.walkSpeed * 1.15;
+        this.moveDinoToward(dino, this.playerX, this.playerZ, moveSpeed, dt);
+      } else {
+        dino.speed = 0;
+      }
     } else {
-      dino.speed = 0;
+      const ring = Math.floor(followSlot.slotIndex / 5);
+      const inRing = followSlot.slotIndex % 5;
+      const inRingCount = Math.min(5, followSlot.slotCount - ring * 5);
+      const spreadSpan = Math.min(2.6, 0.85 * (inRingCount - 1));
+      const spread = inRingCount > 1 ? (inRing / (inRingCount - 1) - 0.5) * spreadSpan : 0;
+      const angle = this.playerYaw + Math.PI + spread;
+      const slotDist = spec.radius + 4.8 + ring * 3.8;
+      let targetX = this.playerX + Math.sin(angle) * slotDist;
+      let targetZ = this.playerZ + Math.cos(angle) * slotDist;
+      const targetRadial = Math.hypot(targetX, targetZ);
+      if (targetRadial > ISLAND_BOUNDARY_RADIUS && targetRadial > 0) {
+        const scale = ISLAND_BOUNDARY_RADIUS / targetRadial;
+        targetX *= scale;
+        targetZ *= scale;
+      }
+      const distToSlot = Math.hypot(targetX - dino.x, targetZ - dino.z);
+      if (distToSlot <= 1.2) {
+        dino.speed = 0;
+      } else {
+        const moveSpeed =
+          distToSlot > 14 || distToPlayer > 14 ? spec.runSpeed : spec.walkSpeed * 1.15;
+        if (
+          distToSlot <= Math.max(2.0, spec.radius + 1.0) &&
+          this.wouldStepOverlapTame(dino, targetX, targetZ, moveSpeed * dt)
+        ) {
+          dino.speed = 0;
+        } else {
+          this.moveDinoToward(dino, targetX, targetZ, moveSpeed, dt);
+        }
+      }
     }
   }
 
@@ -7768,6 +8185,75 @@ export class PrimalSimulation {
       this.completeDinoTame(dino);
     }
     this.refreshEnvironmentAndPrompts();
+    return true;
+  }
+
+  unclaimDino(dinoId: string): boolean {
+    const dino = this.dinos.find((d) => d.id === dinoId && d.tamed && d.aiState !== "dead");
+    if (!dino) {
+      return false;
+    }
+
+    if (this.mountedDinoId === dino.id) {
+      this.dismountDino();
+    }
+
+    if (this.activeContainerId === dino.id) {
+      this.activeContainerId = null;
+      if (this.activeOverlay === "codex" && this.codexTab === "container") {
+        this.codexTab = "dinos";
+      }
+    }
+
+    let returnedItems = 0;
+    for (const res of ALL_RESOURCE_IDS) {
+      const qty = dino.inventory[res] ?? 0;
+      if (qty > 0) {
+        this.resources[res] += qty;
+        returnedItems += qty;
+      }
+    }
+    dino.inventory = {};
+    dino.spoilage = createSpoilageState();
+    if (returnedItems > 0) {
+      this.invalidateResources();
+    }
+
+    const spec = DINO_SPECIES_SPECS[dino.species];
+    dino.tamed = false;
+    dino.tameProgress = 0;
+    dino.tameEffectiveness = 100;
+    dino.hungerProgress = 1;
+    dino.saddled = false;
+    dino.saddleArmor = 0;
+    dino.whistleOrder = "follow";
+    dino.preAttackOrder = "follow";
+    dino.stance = "neutral";
+    dino.flying = false;
+    dino.chargeTimer = 0;
+    dino.speed = 0;
+    dino.homeX = dino.x;
+    dino.homeZ = dino.z;
+    dino.aiState = "flee";
+    dino.aggroTimer = spec.temperament === "aggressive" ? 5.0 : 3.5;
+    dino.wanderTimer = 0;
+    dino.metaVersion += 1;
+
+    if (this.codexTab === "dinos") {
+      const remainingTamed = this.getCodexItemCount("dinos");
+      this.setCodexSelection(Math.min(this.codexSelection, Math.max(0, remainingTamed - 1)));
+    }
+
+    this.emit({ type: "dino-unclaimed", species: dino.species });
+    this.showToast(
+      returnedItems > 0
+        ? `Released ${dino.name} to the wild (returned ${String(returnedItems)} items).`
+        : `Released ${dino.name} back to the wild.`,
+      "info",
+      3.0,
+    );
+    this.refreshEnvironmentAndPrompts();
+    this.saveToStorage();
     return true;
   }
 

@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { StorageLike } from "../../shared/storage.ts";
 import {
   DEATH_BEACON_DURATION_SECONDS,
+  DINO_SPECIES_SPECS,
   HOTBAR_SLOT_COUNT,
   ISLAND_BOUNDARY_RADIUS,
   MAX_WATERSKIN_CHARGES,
   SAVE_STORAGE_KEY,
 } from "./constants.ts";
+import { PrimalSimulation } from "./simulation.ts";
 import {
   clearSavedRun,
   hasSavedRun,
@@ -800,5 +802,110 @@ describe("primal-survival storage", () => {
       }),
     );
     expect(loadSavedRun(store)?.player.cookedMeatSpoilTimer).toBe(0);
+  });
+
+  it("persists unclaimed dinos across reload and separates legacy stacked tames on loadFromStorage", () => {
+    const store = createMemoryStorage();
+    const sim = new PrimalSimulation(store);
+    sim.startNewRun();
+    sim.grantStarterKit();
+
+    const keptId = sim.spawnOrFocusDino("parasaur", { x: -4, z: -60, tamed: true, saddled: true });
+    const releasedId = sim.spawnOrFocusDino("raptor", { x: 4, z: -60, tamed: true, saddled: true });
+    expect(sim.transferContainerItem(releasedId, "stone", 4)).toBe(true);
+    const stoneBeforeUnclaim = sim.getSnapshot().resources.stone;
+
+    expect(sim.unclaimDino(releasedId)).toBe(true);
+
+    // Reload from persisted storage: released raptor must NOT resurrect as tamed, kept parasaur & returned stone persist
+    const reloaded = new PrimalSimulation(store);
+    expect(reloaded.continueSavedRun()).toBe(true);
+    const rSnap = reloaded.getSnapshot();
+    expect(rSnap.resources.stone).toBe(stoneBeforeUnclaim + 4);
+    expect(rSnap.dinos.find((d) => d.id === keptId)?.tamed).toBe(true);
+    expect(rSnap.dinos.find((d) => d.id === releasedId)?.tamed).toBe(false);
+
+    // Legacy save with 4 overlapping tamed dinos at identical (x, z) separates cleanly on load
+    const stackedStore = createMemoryStorage();
+    const stackedSave: PrimalSaveData = {
+      ...makeSampleSave(),
+      tamedDinos: [
+        {
+          id: "stack-1",
+          species: "parasaur",
+          name: "P1",
+          level: 10,
+          colorVariant: 0,
+          x: 0,
+          z: -62,
+          yaw: 0,
+          hp: 200,
+          stamina: 100,
+          saddled: true,
+          whistleOrder: "stay",
+        },
+        {
+          id: "stack-2",
+          species: "raptor",
+          name: "R1",
+          level: 10,
+          colorVariant: 0,
+          x: 0,
+          z: -62,
+          yaw: 0,
+          hp: 200,
+          stamina: 100,
+          saddled: true,
+          whistleOrder: "stay",
+        },
+        {
+          id: "stack-3",
+          species: "trike",
+          name: "T1",
+          level: 10,
+          colorVariant: 0,
+          x: 0,
+          z: -62,
+          yaw: 0,
+          hp: 300,
+          stamina: 100,
+          saddled: true,
+          whistleOrder: "stay",
+        },
+        {
+          id: "stack-4",
+          species: "dodo",
+          name: "D1",
+          level: 10,
+          colorVariant: 0,
+          x: 0,
+          z: -62,
+          yaw: 0,
+          hp: 60,
+          stamina: 60,
+          saddled: false,
+          whistleOrder: "stay",
+        },
+      ],
+    };
+    expect(saveRun(stackedSave, stackedStore)).toBe(true);
+
+    const loadedSim = new PrimalSimulation(stackedStore);
+    expect(loadedSim.continueSavedRun()).toBe(true);
+    const loadedDinos = ["stack-1", "stack-2", "stack-3", "stack-4"]
+      .map((id) => loadedSim.getSnapshot().dinos.find((d) => d.id === id))
+      .filter((d): d is NonNullable<typeof d> => d !== undefined);
+    expect(loadedDinos).toHaveLength(4);
+    for (let i = 0; i < loadedDinos.length; i += 1) {
+      const a = loadedDinos[i];
+      if (!a) continue;
+      for (let j = i + 1; j < loadedDinos.length; j += 1) {
+        const b = loadedDinos[j];
+        if (!b) continue;
+        const minDist =
+          (DINO_SPECIES_SPECS[a.species].radius + DINO_SPECIES_SPECS[b.species].radius) * 0.9;
+        expect(Math.hypot(b.x - a.x, b.z - a.z)).toBeGreaterThanOrEqual(minDist);
+      }
+    }
   });
 });
