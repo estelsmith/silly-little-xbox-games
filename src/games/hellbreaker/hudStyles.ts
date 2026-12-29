@@ -51,10 +51,12 @@ export function buildHellbreakerStyles(): string {
 }
 .hb-damage-vignette,
 .hb-lowhp-vignette,
-.hb-parry-vignette {
+.hb-parry-vignette,
+.hb-pickup-vignette {
   position: absolute;
   inset: 0;
   opacity: 0;
+  pointer-events: none;
   transition: opacity 70ms linear;
 }
 .hb-lowhp-vignette {
@@ -68,6 +70,36 @@ export function buildHellbreakerStyles(): string {
 }
 .hb-parry-vignette.is-active {
   opacity: 1;
+}
+.hb-pickup-vignette {
+  transition: opacity 90ms ease-out;
+}
+.hb-pickup-vignette.is-health {
+  box-shadow: inset 0 0 88px 14px rgba(46, 156, 255, 0.28);
+}
+.hb-pickup-vignette.is-armor {
+  box-shadow: inset 0 0 88px 14px rgba(40, 224, 104, 0.28);
+}
+.hb-pickup-vignette.is-shells {
+  box-shadow: inset 0 0 84px 12px rgba(255, 189, 69, 0.26);
+}
+.hb-pickup-vignette.is-ammo {
+  box-shadow: inset 0 0 84px 12px rgba(126, 230, 242, 0.26);
+}
+.hb-pickup-vignette.is-gold {
+  box-shadow: inset 0 0 84px 12px rgba(245, 185, 53, 0.26);
+}
+.hb-pickup-vignette.is-ruby {
+  box-shadow: inset 0 0 92px 16px rgba(232, 66, 40, 0.28);
+}
+.hb-pickup-vignette.is-wraithstone {
+  box-shadow: inset 0 0 92px 16px rgba(158, 107, 255, 0.28);
+}
+.hb-pickup-vignette.is-essence {
+  box-shadow: inset 0 0 92px 16px rgba(255, 106, 36, 0.30);
+}
+.hb-pickup-vignette.is-sigil {
+  box-shadow: inset 0 0 92px 16px rgba(88, 240, 120, 0.30);
 }
 
 /* Playing Combat HUD */
@@ -535,6 +567,11 @@ export function buildHellbreakerStyles(): string {
   font-weight: 700;
   text-shadow: 0 2px 5px rgba(0, 0, 0, 0.95);
   line-height: 1;
+  transition: transform 90ms ease-out;
+}
+.hb-currency-item.is-pickup-pulse {
+  transform: scale(1.14);
+  text-shadow: 0 0 12px currentColor, 0 2px 5px rgba(0, 0, 0, 0.95);
 }
 .hb-currency-gold {
   color: ${PALETTE.currencyGold};
@@ -723,6 +760,96 @@ export function buildHellbreakerStyles(): string {
 .hb-reticle-parry-ring.is-active {
   opacity: 1;
 }
+.hb-green-threat-arc {
+  position: absolute;
+  left: -60px;
+  top: -60px;
+  width: 120px;
+  height: 120px;
+  pointer-events: none;
+  filter: drop-shadow(0 0 6px rgba(34, 232, 94, 0.85));
+}
+.hb-green-threat-arc.is-imminent {
+  filter: drop-shadow(0 0 11px rgba(124, 255, 158, 0.96));
+}
+.hb-green-threat-svg {
+  width: 120px;
+  height: 120px;
+  overflow: visible;
+}
+.hb-pickup-delta {
+  position: absolute;
+  left: 50%;
+  bottom: 102px;
+  transform: translate(-50%, 0px);
+  padding: 2px 14px;
+  background: linear-gradient(90deg, rgba(7, 13, 14, 0.92), rgba(11, 22, 26, 0.92));
+  border: 1px solid rgba(126, 230, 242, 0.52);
+  border-left: 3px solid ${PALETTE.hudCyan};
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1.15;
+  color: #E8FAFF;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.96);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.hb-pickup-delta.is-health {
+  color: #8FD4FF;
+  border-color: rgba(46, 156, 255, 0.62);
+  border-left-color: ${PALETTE.healthBlue};
+  box-shadow: 0 0 12px rgba(46, 156, 255, 0.28);
+}
+.hb-pickup-delta.is-armor {
+  color: #8FFFB8;
+  border-color: rgba(40, 224, 104, 0.62);
+  border-left-color: ${PALETTE.armorGreen};
+  box-shadow: 0 0 12px rgba(40, 224, 104, 0.28);
+}
+.hb-pickup-delta.is-shells {
+  color: #FFD88A;
+  border-color: rgba(255, 189, 69, 0.62);
+  border-left-color: #FFBD45;
+  box-shadow: 0 0 12px rgba(255, 189, 69, 0.26);
+}
+.hb-pickup-delta.is-ammo {
+  color: #B4F4FF;
+  border-color: rgba(126, 230, 242, 0.62);
+  border-left-color: ${PALETTE.hudCyan};
+  box-shadow: 0 0 12px rgba(126, 230, 242, 0.26);
+}
+.hb-pickup-delta.is-gold {
+  color: #FFE494;
+  border-color: rgba(245, 185, 53, 0.65);
+  border-left-color: ${PALETTE.currencyGold};
+  box-shadow: 0 0 12px rgba(245, 185, 53, 0.28);
+}
+.hb-pickup-delta.is-ruby {
+  color: #FF9A86;
+  border-color: rgba(232, 66, 40, 0.68);
+  border-left-color: ${PALETTE.currencyRuby};
+  box-shadow: 0 0 14px rgba(232, 66, 40, 0.34);
+}
+.hb-pickup-delta.is-wraithstone {
+  color: #DFC8FF;
+  border-color: rgba(158, 107, 255, 0.68);
+  border-left-color: ${PALETTE.currencyWraithstone};
+  box-shadow: 0 0 14px rgba(158, 107, 255, 0.34);
+}
+.hb-pickup-delta.is-essence {
+  color: #FFC694;
+  border-color: rgba(255, 106, 36, 0.7);
+  border-left-color: ${PALETTE.focusEmber};
+  box-shadow: 0 0 14px rgba(255, 106, 36, 0.36);
+}
+.hb-pickup-delta.is-sigil {
+  color: #B4FFCC;
+  border-color: rgba(88, 240, 120, 0.7);
+  border-left-color: ${PALETTE.sigilEmerald};
+  box-shadow: 0 0 14px rgba(88, 240, 120, 0.36);
+}
 .hb-reticle-pips {
   position: absolute;
   left: -26px;
@@ -891,6 +1018,11 @@ export function buildHellbreakerStyles(): string {
   min-width: 48px;
   line-height: 1;
   text-shadow: 0 2px 6px rgba(0, 0, 0, 0.95);
+  transition: transform 90ms ease-out;
+}
+.hb-vital-num.is-pickup-pulse {
+  transform: scale(1.14);
+  text-shadow: 0 0 14px currentColor, 0 2px 6px rgba(0, 0, 0, 0.95);
 }
 .hb-armor-num {
   text-align: right;
@@ -907,6 +1039,16 @@ export function buildHellbreakerStyles(): string {
   width: 52px;
   height: 58px;
   flex-shrink: 0;
+  transition: transform 90ms ease-out;
+}
+.hb-chevron-svg.is-pickup-pulse {
+  transform: scale(1.1);
+}
+.hb-chevron-armor.is-pickup-pulse {
+  filter: drop-shadow(0 0 8px rgba(40, 224, 104, 0.85));
+}
+.hb-chevron-health.is-pickup-pulse {
+  filter: drop-shadow(0 0 8px rgba(46, 156, 255, 0.85));
 }
 .hb-slayer-portrait {
   width: 52px;
@@ -1014,6 +1156,11 @@ export function buildHellbreakerStyles(): string {
   color: #F2FAFC;
   text-shadow: 0 2px 6px rgba(0, 0, 0, 0.95);
   line-height: 1;
+  transition: transform 90ms ease-out;
+}
+.hb-ammo-count.is-pickup-pulse {
+  transform: scale(1.14);
+  text-shadow: 0 0 14px rgba(255, 206, 112, 0.92), 0 2px 6px rgba(0, 0, 0, 0.95);
 }
 .hb-ammo-count.is-low {
   color: #FFB84D;

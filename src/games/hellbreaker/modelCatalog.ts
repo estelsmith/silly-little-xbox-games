@@ -19,6 +19,15 @@ import {
   ENEMY_MANCUBUS_MODEL,
   ENEMY_SHIELD_SOLDIER_MODEL,
   ENEMY_VAGARY_BOSS_MODEL,
+  PICKUP_AMMO_MODEL,
+  PICKUP_ARMOR_MODEL,
+  PICKUP_ESSENCE_MODEL,
+  PICKUP_GOLD_MODEL,
+  PICKUP_HEALTH_MODEL,
+  PICKUP_RUBY_MODEL,
+  PICKUP_SHELLS_MODEL,
+  PICKUP_SIGIL_MODEL,
+  PICKUP_WRAITHSTONE_MODEL,
   PROP_BRAZIER_MODEL,
   PROP_GOTHIC_ARCH_MODEL,
   PROP_SENTINEL_SHRINE_MODEL,
@@ -121,6 +130,20 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "prop-brazier", asset: PROP_BRAZIER_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
   { id: "prop-war-banner", asset: PROP_WAR_BANNER_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
   { id: "slayer-diorama", asset: SLAYER_DIORAMA_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
+  // 9 Gothic 3D Pickup models (4-light budget)
+  { id: "pickup-health", asset: PICKUP_HEALTH_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
+  { id: "pickup-armor", asset: PICKUP_ARMOR_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
+  { id: "pickup-shells", asset: PICKUP_SHELLS_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
+  { id: "pickup-ammo", asset: PICKUP_AMMO_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
+  { id: "pickup-gold", asset: PICKUP_GOLD_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
+  { id: "pickup-ruby", asset: PICKUP_RUBY_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
+  {
+    id: "pickup-wraithstone",
+    asset: PICKUP_WRAITHSTONE_MODEL,
+    maxSimultaneousLights: MAX_SCENE_LIGHTS,
+  },
+  { id: "pickup-essence", asset: PICKUP_ESSENCE_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
+  { id: "pickup-sigil", asset: PICKUP_SIGIL_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
 ];
 
 interface LightCappedPbrMaterial extends Material {
@@ -180,7 +203,7 @@ interface HellbreakerInstanceOptions extends ModelInstanceOptions {
 
 /**
  * Manages asynchronous loading, packed PBR material tuning, light-budget capping (<= 4 lights),
- * and instancing for all 22 compiled `.glb` models in `hellbreaker`.
+ * and instancing for all 31 compiled `.glb` models in `hellbreaker`.
  */
 export class HellbreakerModelCatalog {
   static readonly MODEL_IDS: readonly HellbreakerModelId[] = CATALOG_SPECS.map((spec) => spec.id);

@@ -10,7 +10,7 @@ import {
 } from "./helpers.ts";
 
 test.describe("Hellbreaker (3D Babylon.js)", () => {
-  test("launches from launcher, waits for all 22 .glb models, exercises live controls, captures 9 deterministic frames, verifies victory & returns to launcher", async ({
+  test("launches from launcher, waits for all 31 .glb models, exercises live controls, captures 9 deterministic frames, verifies victory & returns to launcher", async ({
     page,
   }) => {
     test.setTimeout(150_000);
@@ -29,12 +29,12 @@ test.describe("Hellbreaker (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait cleanly for all 22 compiled Blender .glb models to load before capturing screenshots
+    // Wait cleanly for all 31 compiled Blender .glb models to load before capturing screenshots
     await page.evaluate(() => {
       window.__GAME_DEBUG__?.getActive()?.actions?.["preloadModels"]?.();
     });
     await page.waitForFunction(
-      () => Number(window.__GAME_DEBUG__?.getState()?.["modelsLoaded"] ?? 0) >= 22,
+      () => Number(window.__GAME_DEBUG__?.getState()?.["modelsLoaded"] ?? 0) >= 31,
       undefined,
       { timeout: 30_000 },
     );
@@ -209,6 +209,7 @@ test.describe("Hellbreaker (3D Babylon.js)", () => {
       actions?.["setInputMode"]?.("keyboard-mouse");
       actions?.["openWeaponWheel"]?.(false);
       actions?.["startBossFight"]?.();
+      actions?.["resetVisualPhase"]?.();
       dbg?.invoke("stepFrame");
     });
     await waitForAnimationFrames(page, 4);
@@ -233,6 +234,7 @@ test.describe("Hellbreaker (3D Babylon.js)", () => {
       dbg?.invoke("freezeSim", true);
       actions?.["setInputMode"]?.("keyboard-mouse");
       actions?.["startAtlanClimax"]?.();
+      actions?.["resetVisualPhase"]?.();
       dbg?.invoke("stepFrame");
     });
     await waitForAnimationFrames(page, 4);

@@ -1,8 +1,9 @@
 import type { AnimationGroup } from "@babylonjs/core/Animations/animationGroup";
+import { Constants } from "@babylonjs/core/Engines/constants";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
-import { Color3 } from "@babylonjs/core/Maths/math.color";
+import { Color3, Color4 } from "@babylonjs/core/Maths/math.color";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { CreateCylinder } from "@babylonjs/core/Meshes/Builders/cylinderBuilder";
@@ -15,8 +16,10 @@ import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
-import { PALETTE } from "./constants.ts";
+import { PALETTE, PICKUP_DESPAWN_WARN_SEC } from "./constants.ts";
+import { ENEMY_ARCHETYPES } from "./enemies.ts";
 import type { HellbreakerModelCatalog } from "./modelCatalog.ts";
+import { getBaseFloorY } from "./simGeometry.ts";
 import type {
   EnemyKind,
   EnemyState,
@@ -35,6 +38,7 @@ const MAX_SIMULTANEOUS_LIGHTS = 4;
 const MAX_ENEMY_POOL = 24;
 const MAX_PROJECTILE_POOL = 48;
 const MAX_PICKUP_POOL = 32;
+const PICKUP_MOTES_PER_RIG = 2;
 const MAX_HAZARD_POOL = 8;
 const ACID_BUBBLES_PER_POOL = 5;
 const SUPERHEAT_EMBERS_PER_RIG = 4;
@@ -50,7 +54,174 @@ const TRACKED_ENTITY_MODEL_IDS: readonly HellbreakerModelId[] = [
   "enemy-mancubus",
   "enemy-vagary-boss",
   "enemy-atlan-titan",
+  "pickup-health",
+  "pickup-armor",
+  "pickup-shells",
+  "pickup-ammo",
+  "pickup-gold",
+  "pickup-ruby",
+  "pickup-wraithstone",
+  "pickup-essence",
+  "pickup-sigil",
 ];
+
+const ALL_PICKUP_KINDS: readonly PickupKind[] = [
+  "health",
+  "armor",
+  "shells",
+  "universal-ammo",
+  "gold",
+  "ruby",
+  "wraithstone",
+  "demonic-essence",
+  "life-sigil",
+];
+
+const PICKUP_MODEL_ID_BY_KIND: Readonly<Record<PickupKind, HellbreakerModelId>> = {
+  health: "pickup-health",
+  armor: "pickup-armor",
+  shells: "pickup-shells",
+  "universal-ammo": "pickup-ammo",
+  gold: "pickup-gold",
+  ruby: "pickup-ruby",
+  wraithstone: "pickup-wraithstone",
+  "demonic-essence": "pickup-essence",
+  "life-sigil": "pickup-sigil",
+};
+
+interface PickupVisualStyle {
+  readonly r: number;
+  readonly g: number;
+  readonly b: number;
+  readonly isRare: boolean;
+  readonly glbPoolSize: number;
+  readonly glbScale: number;
+  readonly beamHeight: number;
+  readonly beamAlpha: number;
+  readonly auraAlpha: number;
+  readonly fallbackShape: "health" | "armor" | "shells" | "crate" | "gem" | "orb";
+}
+
+const PICKUP_VISUAL_STYLES: Readonly<Record<PickupKind, PickupVisualStyle>> = {
+  health: {
+    r: 0.18,
+    g: 0.61,
+    b: 1.0,
+    isRare: false,
+    glbPoolSize: 4,
+    glbScale: 1.12,
+    beamHeight: 0.95,
+    beamAlpha: 0.72,
+    auraAlpha: 0.72,
+    fallbackShape: "health",
+  },
+  armor: {
+    r: 0.16,
+    g: 0.88,
+    b: 0.41,
+    isRare: false,
+    glbPoolSize: 4,
+    glbScale: 1.12,
+    beamHeight: 0.95,
+    beamAlpha: 0.72,
+    auraAlpha: 0.72,
+    fallbackShape: "armor",
+  },
+  shells: {
+    r: 1.0,
+    g: 0.72,
+    b: 0.3,
+    isRare: false,
+    glbPoolSize: 4,
+    glbScale: 1.12,
+    beamHeight: 0.95,
+    beamAlpha: 0.68,
+    auraAlpha: 0.68,
+    fallbackShape: "shells",
+  },
+  "universal-ammo": {
+    r: 0.49,
+    g: 0.9,
+    b: 0.95,
+    isRare: false,
+    glbPoolSize: 4,
+    glbScale: 1.12,
+    beamHeight: 0.95,
+    beamAlpha: 0.72,
+    auraAlpha: 0.72,
+    fallbackShape: "crate",
+  },
+  gold: {
+    r: 0.96,
+    g: 0.73,
+    b: 0.21,
+    isRare: false,
+    glbPoolSize: 4,
+    glbScale: 1.12,
+    beamHeight: 0.95,
+    beamAlpha: 0.72,
+    auraAlpha: 0.72,
+    fallbackShape: "crate",
+  },
+  ruby: {
+    r: 0.91,
+    g: 0.26,
+    b: 0.16,
+    isRare: true,
+    glbPoolSize: 2,
+    glbScale: 1.2,
+    beamHeight: 1.45,
+    beamAlpha: 0.92,
+    auraAlpha: 0.86,
+    fallbackShape: "gem",
+  },
+  wraithstone: {
+    r: 0.62,
+    g: 0.42,
+    b: 1.0,
+    isRare: true,
+    glbPoolSize: 2,
+    glbScale: 1.2,
+    beamHeight: 1.45,
+    beamAlpha: 0.92,
+    auraAlpha: 0.86,
+    fallbackShape: "gem",
+  },
+  "demonic-essence": {
+    r: 1.0,
+    g: 0.35,
+    b: 0.1,
+    isRare: true,
+    glbPoolSize: 2,
+    glbScale: 1.2,
+    beamHeight: 1.45,
+    beamAlpha: 0.92,
+    auraAlpha: 0.88,
+    fallbackShape: "orb",
+  },
+  "life-sigil": {
+    r: 0.35,
+    g: 0.94,
+    b: 0.47,
+    isRare: true,
+    glbPoolSize: 2,
+    glbScale: 1.2,
+    beamHeight: 1.45,
+    beamAlpha: 0.92,
+    auraAlpha: 0.88,
+    fallbackShape: "orb",
+  },
+};
+
+function hasFloorWarningRing(kind: EnemyKind): boolean {
+  return (
+    kind === "hell-knight" ||
+    kind === "hell-titan" ||
+    kind === "vagary-champion" ||
+    kind === "mancubus" ||
+    kind === "leader-demon"
+  );
+}
 
 const EMPTY_ENEMIES: readonly EnemyState[] = [];
 const EMPTY_PROJECTILES: readonly ProjectileState[] = [];
@@ -257,6 +428,12 @@ interface EnemyRig {
   readonly telegraphOrbRed: InstancedMesh;
   readonly telegraphRingGreen: InstancedMesh;
   readonly telegraphRingRed: InstancedMesh;
+  readonly telegraphFlareGreen: InstancedMesh;
+  readonly telegraphFlareRed: InstancedMesh;
+  readonly telegraphConvergeGreen: InstancedMesh;
+  readonly telegraphConvergeRed: InstancedMesh;
+  readonly telegraphGroundGreen: InstancedMesh;
+  readonly telegraphGroundRed: InstancedMesh;
   readonly superheatWarmEmbers: readonly InstancedMesh[];
   readonly superheatHotEmbers: readonly InstancedMesh[];
   readonly hitSparks: readonly InstancedMesh[];
@@ -273,6 +450,7 @@ interface EnemyRig {
   activeEnemyId: number | null;
   activeKind: EnemyKind | null;
   lastTelegraph: "none" | "green" | "red";
+  lastTelegraphGround: boolean;
   lastSuperheatTier: 0 | 1 | 2;
   lastHitSparksEnabled: boolean;
   deathCollapseTimer: number;
@@ -281,26 +459,62 @@ interface EnemyRig {
 
 interface ProjectileRig {
   readonly root: TransformNode;
-  readonly core: Mesh;
+  readonly core: InstancedMesh;
+  readonly coreColor: Color4;
+  readonly outerShell: InstancedMesh;
+  readonly shellColor: Color4;
   readonly halo: Mesh;
-  readonly runeRing: Mesh;
-  readonly boltBody: Mesh;
+  readonly wakeTail: InstancedMesh;
+  readonly wakeColor: Color4;
+  readonly runeRing: InstancedMesh;
+  readonly runeRingColor: Color4;
+  readonly runeRing2: InstancedMesh;
+  readonly runeRing2Color: Color4;
+  readonly boltBody: InstancedMesh;
+  readonly boltColor: Color4;
   inUse: boolean;
   lastKind: ProjectileKind | null;
   lastCharged: boolean;
 }
 
+interface PickupGlbSlot {
+  readonly kind: PickupKind;
+  readonly instance: ModelInstance;
+  inUse: boolean;
+}
+
 interface PickupRig {
   readonly root: TransformNode;
-  readonly ring: Mesh;
-  readonly healthGroup: TransformNode;
-  readonly armorShard: Mesh;
-  readonly shellsGroup: TransformNode;
-  readonly crateBox: Mesh;
-  readonly gemCrystal: Mesh;
-  readonly orbCore: Mesh;
+  readonly bodyPivot: TransformNode;
+  readonly fallbackRoot: TransformNode;
+  readonly runeDisc: InstancedMesh;
+  readonly runeColor: Color4;
+  readonly auraHalo: InstancedMesh;
+  readonly auraColor: Color4;
+  readonly beaconBeam: InstancedMesh;
+  readonly beamColor: Color4;
+  readonly motes: readonly InstancedMesh[];
+  readonly moteColors: readonly Color4[];
+  readonly fbCrossV: InstancedMesh;
+  readonly fbCrossVColor: Color4;
+  readonly fbCrossH: InstancedMesh;
+  readonly fbCrossHColor: Color4;
+  readonly fbArmor: InstancedMesh;
+  readonly fbArmorColor: Color4;
+  readonly fbShellL: InstancedMesh;
+  readonly fbShellLColor: Color4;
+  readonly fbShellR: InstancedMesh;
+  readonly fbShellRColor: Color4;
+  readonly fbCrate: InstancedMesh;
+  readonly fbCrateColor: Color4;
+  readonly fbGem: InstancedMesh;
+  readonly fbGemColor: Color4;
+  readonly fbOrb: InstancedMesh;
+  readonly fbOrbColor: Color4;
+  assignedGlb: PickupGlbSlot | null;
   inUse: boolean;
   lastKind: PickupKind | null;
+  lastUsingGlb: boolean;
 }
 
 interface AcidBubbleRig {
@@ -439,13 +653,303 @@ function buildOrganicSplatterTexture(
   return tex;
 }
 
-function buildRadialGlowSpriteTexture(
+function buildProjectileCoronaTexture(
   scene: Scene,
   name: string,
-  centerRgba: string,
-  midRgba: string,
-  outerRgba: string,
+  style: "parry" | "red" | "energy" | "acid" | "bfc",
 ): DynamicTexture {
+  const size = 128;
+  const half = size * 0.5;
+  const tex = new DynamicTexture(name, { width: size, height: size }, scene, true);
+  const ctx = tex.getContext();
+  if (typeof ctx.clearRect === "function") {
+    ctx.clearRect(0, 0, size, size);
+  }
+
+  // Base multi-stop radial glow
+  if (typeof ctx.createRadialGradient === "function") {
+    const grad = ctx.createRadialGradient(half, half, 2, half, half, half * 0.94);
+    if (style === "parry") {
+      grad.addColorStop(0.0, "rgba(236, 255, 244, 0.96)");
+      grad.addColorStop(0.24, "rgba(104, 255, 160, 0.72)");
+      grad.addColorStop(0.58, "rgba(28, 224, 92, 0.28)");
+      grad.addColorStop(1.0, "rgba(0, 0, 0, 0.0)");
+    } else if (style === "red") {
+      grad.addColorStop(0.0, "rgba(255, 240, 180, 0.96)");
+      grad.addColorStop(0.28, "rgba(255, 114, 34, 0.72)");
+      grad.addColorStop(0.62, "rgba(210, 32, 10, 0.3)");
+      grad.addColorStop(1.0, "rgba(0, 0, 0, 0.0)");
+    } else if (style === "energy") {
+      grad.addColorStop(0.0, "rgba(236, 252, 255, 0.95)");
+      grad.addColorStop(0.28, "rgba(92, 214, 244, 0.68)");
+      grad.addColorStop(0.6, "rgba(156, 78, 232, 0.28)");
+      grad.addColorStop(1.0, "rgba(0, 0, 0, 0.0)");
+    } else if (style === "acid") {
+      grad.addColorStop(0.0, "rgba(218, 248, 108, 0.82)");
+      grad.addColorStop(0.28, "rgba(132, 198, 32, 0.56)");
+      grad.addColorStop(0.62, "rgba(66, 118, 18, 0.22)");
+      grad.addColorStop(1.0, "rgba(0, 0, 0, 0.0)");
+    } else {
+      grad.addColorStop(0.0, "rgba(242, 255, 248, 0.98)");
+      grad.addColorStop(0.28, "rgba(104, 255, 178, 0.78)");
+      grad.addColorStop(0.64, "rgba(56, 204, 232, 0.3)");
+      grad.addColorStop(1.0, "rgba(0, 0, 0, 0.0)");
+    }
+    ctx.fillStyle = grad;
+  } else {
+    ctx.fillStyle = style === "parry" ? "#48FF8E" : style === "red" ? "#FF6A1E" : "#6EE4F8";
+  }
+  ctx.beginPath();
+  ctx.arc(half, half, half * 0.94, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Style-specific signature corona silhouette for instant 10-foot TV recognition
+  if (style === "parry" || style === "bfc") {
+    const spikes = style === "bfc" ? 12 : 8;
+    ctx.fillStyle = style === "bfc" ? "rgba(210, 255, 242, 0.78)" : "rgba(182, 255, 208, 0.84)";
+    for (let i = 0; i < spikes; i += 1) {
+      const a = (i / spikes) * Math.PI * 2;
+      const tipR = half * (i % 2 === 0 ? 0.96 : 0.72);
+      const baseHalfW = i % 2 === 0 ? 5.2 : 3.6;
+      const px = -Math.sin(a) * baseHalfW;
+      const py = Math.cos(a) * baseHalfW;
+      ctx.beginPath();
+      ctx.moveTo(half + px, half + py);
+      ctx.lineTo(half + Math.cos(a) * tipR, half + Math.sin(a) * tipR);
+      ctx.lineTo(half - px, half - py);
+      ctx.closePath();
+      ctx.fill();
+    }
+  } else if (style === "red") {
+    // Swirling multi-lobed fiery crimson-orange flame tendrils
+    for (let i = 0; i < 7; i += 1) {
+      const a = (i / 7) * Math.PI * 2 + 0.3;
+      const tipR = half * (0.74 + (i % 3) * 0.08);
+      ctx.beginPath();
+      ctx.moveTo(half, half);
+      ctx.lineTo(
+        half + Math.cos(a - 0.16) * (half * 0.44),
+        half + Math.sin(a - 0.16) * (half * 0.44),
+      );
+      ctx.lineTo(half + Math.cos(a + 0.08) * tipR, half + Math.sin(a + 0.08) * tipR);
+      ctx.lineTo(
+        half + Math.cos(a + 0.22) * (half * 0.38),
+        half + Math.sin(a + 0.22) * (half * 0.38),
+      );
+      ctx.closePath();
+      ctx.fillStyle = i % 2 === 0 ? "rgba(255, 162, 58, 0.56)" : "rgba(235, 52, 16, 0.44)";
+      ctx.fill();
+    }
+  } else if (style === "energy") {
+    // Subtle crackling cyan-violet plasma arcs (softened to avoid stiff spoke look)
+    ctx.lineWidth = 1.6;
+    for (let i = 0; i < 6; i += 1) {
+      const a = (i / 6) * Math.PI * 2 + 0.2;
+      const r1 = half * 0.3;
+      const r2 = half * 0.56;
+      const r3 = half * 0.82;
+      ctx.beginPath();
+      ctx.moveTo(half + Math.cos(a) * 8, half + Math.sin(a) * 8);
+      ctx.lineTo(half + Math.cos(a + 0.18) * r1, half + Math.sin(a + 0.18) * r1);
+      ctx.lineTo(half + Math.cos(a - 0.15) * r2, half + Math.sin(a - 0.15) * r2);
+      ctx.lineTo(half + Math.cos(a + 0.06) * r3, half + Math.sin(a + 0.06) * r3);
+      ctx.strokeStyle = i % 2 === 0 ? "rgba(190, 246, 255, 0.58)" : "rgba(176, 108, 246, 0.46)";
+      ctx.stroke();
+    }
+  } else {
+    // Venomous boiling bile droplets around perimeter
+    for (let i = 0; i < 10; i += 1) {
+      const a = (i / 10) * Math.PI * 2 + 0.15;
+      const dist = half * (0.56 + (i % 3) * 0.13);
+      const r = 3.2 + (i % 3) * 2.1;
+      ctx.beginPath();
+      ctx.arc(half + Math.cos(a) * dist, half + Math.sin(a) * dist, r, 0, Math.PI * 2);
+      ctx.fillStyle = i % 2 === 0 ? "rgba(182, 232, 58, 0.62)" : "rgba(98, 154, 22, 0.48)";
+      ctx.fill();
+    }
+  }
+
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  tex.update(true);
+  return tex;
+}
+
+function buildTelegraphFlareTexture(
+  scene: Scene,
+  name: string,
+  tone: "green" | "red",
+): DynamicTexture {
+  const size = 128;
+  const half = size * 0.5;
+  const tex = new DynamicTexture(name, { width: size, height: size }, scene, true);
+  const ctx = tex.getContext();
+  if (typeof ctx.clearRect === "function") {
+    ctx.clearRect(0, 0, size, size);
+  }
+
+  if (typeof ctx.createRadialGradient === "function") {
+    const grad = ctx.createRadialGradient(half, half, 2, half, half, half * 0.85);
+    if (tone === "green") {
+      grad.addColorStop(0.0, "rgba(240, 255, 245, 0.98)");
+      grad.addColorStop(0.25, "rgba(86, 255, 156, 0.78)");
+      grad.addColorStop(0.6, "rgba(24, 200, 88, 0.25)");
+      grad.addColorStop(1.0, "rgba(0, 0, 0, 0.0)");
+    } else {
+      grad.addColorStop(0.0, "rgba(255, 244, 196, 0.98)");
+      grad.addColorStop(0.25, "rgba(255, 92, 28, 0.78)");
+      grad.addColorStop(0.6, "rgba(196, 24, 10, 0.26)");
+      grad.addColorStop(1.0, "rgba(0, 0, 0, 0.0)");
+    }
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(half, half, half * 0.85, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Crisp 4-point primary star-flare + 4 diagonal flare needles
+  const rayFillPrimary =
+    tone === "green" ? "rgba(218, 255, 232, 0.92)" : "rgba(255, 224, 148, 0.92)";
+  const rayFillSecondary =
+    tone === "green" ? "rgba(86, 255, 156, 0.72)" : "rgba(255, 96, 32, 0.72)";
+  for (let i = 0; i < 8; i += 1) {
+    const a = (i / 8) * Math.PI * 2;
+    const isCardinal = i % 2 === 0;
+    const tipR = half * (isCardinal ? 0.98 : 0.66);
+    const baseW = isCardinal ? 5.5 : 3.2;
+    const px = -Math.sin(a) * baseW;
+    const py = Math.cos(a) * baseW;
+    ctx.beginPath();
+    ctx.moveTo(half + px, half + py);
+    ctx.lineTo(half + Math.cos(a) * tipR, half + Math.sin(a) * tipR);
+    ctx.lineTo(half - px, half - py);
+    ctx.closePath();
+    ctx.fillStyle = isCardinal ? rayFillPrimary : rayFillSecondary;
+    ctx.fill();
+  }
+
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  tex.update(true);
+  return tex;
+}
+
+function buildFloorWarningRingTexture(
+  scene: Scene,
+  name: string,
+  tone: "green" | "red",
+): DynamicTexture {
+  const size = 256;
+  const half = size * 0.5;
+  const tex = new DynamicTexture(name, { width: size, height: size }, scene, true);
+  const ctx = tex.getContext();
+  if (typeof ctx.clearRect === "function") {
+    ctx.clearRect(0, 0, size, size);
+  }
+
+  // Crisp translucent inner threat wash (never an overwhelming solid disc)
+  if (typeof ctx.createRadialGradient === "function") {
+    const grad = ctx.createRadialGradient(half, half, half * 0.14, half, half, half * 0.92);
+    if (tone === "green") {
+      grad.addColorStop(0.0, "rgba(86, 255, 156, 0.03)");
+      grad.addColorStop(0.68, "rgba(42, 232, 110, 0.14)");
+      grad.addColorStop(0.9, "rgba(124, 255, 158, 0.42)");
+      grad.addColorStop(1.0, "rgba(0, 0, 0, 0.0)");
+    } else {
+      grad.addColorStop(0.0, "rgba(255, 86, 28, 0.03)");
+      grad.addColorStop(0.68, "rgba(255, 64, 20, 0.15)");
+      grad.addColorStop(0.9, "rgba(255, 168, 64, 0.45)");
+      grad.addColorStop(1.0, "rgba(0, 0, 0, 0.0)");
+    }
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(half, half, half * 0.92, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Sharp outer solid warning ring
+  ctx.beginPath();
+  ctx.arc(half, half, half * 0.88, 0, Math.PI * 2);
+  ctx.strokeStyle = tone === "green" ? "rgba(168, 255, 200, 0.94)" : "rgba(255, 212, 120, 0.94)";
+  ctx.lineWidth = 6;
+  ctx.stroke();
+
+  // Inner segmented runic threat ring + 8 inward warning ticks
+  ctx.strokeStyle = tone === "green" ? "rgba(86, 255, 156, 0.82)" : "rgba(255, 92, 32, 0.84)";
+  ctx.lineWidth = 4;
+  for (let i = 0; i < 8; i += 1) {
+    const a0 = (i / 8) * Math.PI * 2 + 0.08;
+    const a1 = ((i + 1) / 8) * Math.PI * 2 - 0.08;
+    ctx.beginPath();
+    ctx.arc(half, half, half * 0.68, a0, a1);
+    ctx.stroke();
+
+    const am = (i / 8) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(half + Math.cos(am) * (half * 0.88), half + Math.sin(am) * (half * 0.88));
+    ctx.lineTo(half + Math.cos(am) * (half * 0.56), half + Math.sin(am) * (half * 0.56));
+    ctx.stroke();
+  }
+
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  tex.update(true);
+  return tex;
+}
+
+function buildPickupRuneTexture(scene: Scene, name: string): DynamicTexture {
+  const size = 128;
+  const half = size * 0.5;
+  const tex = new DynamicTexture(name, { width: size, height: size }, scene, true);
+  const ctx = tex.getContext();
+  if (typeof ctx.clearRect === "function") {
+    ctx.clearRect(0, 0, size, size);
+  }
+
+  // White-alpha concentric Sentinel rune circle + radial floor wash (tinted via instancedBuffers.color)
+  if (typeof ctx.createRadialGradient === "function") {
+    const grad = ctx.createRadialGradient(half, half, 4, half, half, half * 0.92);
+    grad.addColorStop(0.0, "rgba(255, 255, 255, 0.45)");
+    grad.addColorStop(0.52, "rgba(255, 255, 255, 0.24)");
+    grad.addColorStop(0.84, "rgba(255, 255, 255, 0.48)");
+    grad.addColorStop(1.0, "rgba(255, 255, 255, 0.0)");
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(half, half, half * 0.92, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.94)";
+  ctx.lineWidth = 3.2;
+  ctx.beginPath();
+  ctx.arc(half, half, half * 0.84, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.72)";
+  ctx.lineWidth = 2.0;
+  ctx.beginPath();
+  ctx.arc(half, half, half * 0.56, 0, Math.PI * 2);
+  ctx.stroke();
+
+  for (let i = 0; i < 8; i += 1) {
+    const a = (i / 8) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(half + Math.cos(a) * (half * 0.56), half + Math.sin(a) * (half * 0.56));
+    ctx.lineTo(half + Math.cos(a) * (half * 0.88), half + Math.sin(a) * (half * 0.88));
+    ctx.stroke();
+  }
+
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  tex.update(true);
+  return tex;
+}
+
+function buildPickupAuraTexture(scene: Scene, name: string): DynamicTexture {
   const size = 128;
   const half = size * 0.5;
   const tex = new DynamicTexture(name, { width: size, height: size }, scene, true);
@@ -455,13 +959,13 @@ function buildRadialGlowSpriteTexture(
   }
   if (typeof ctx.createRadialGradient === "function") {
     const grad = ctx.createRadialGradient(half, half, 2, half, half, half * 0.96);
-    grad.addColorStop(0.0, centerRgba);
-    grad.addColorStop(0.32, midRgba);
-    grad.addColorStop(0.68, outerRgba);
-    grad.addColorStop(1.0, "rgba(0, 0, 0, 0.0)");
+    grad.addColorStop(0.0, "rgba(255, 255, 255, 0.68)");
+    grad.addColorStop(0.28, "rgba(255, 255, 255, 0.36)");
+    grad.addColorStop(0.62, "rgba(255, 255, 255, 0.12)");
+    grad.addColorStop(1.0, "rgba(255, 255, 255, 0.0)");
     ctx.fillStyle = grad;
   } else {
-    ctx.fillStyle = midRgba;
+    ctx.fillStyle = "rgba(255, 255, 255, 0.4)";
   }
   ctx.beginPath();
   ctx.arc(half, half, half * 0.96, 0, Math.PI * 2);
@@ -472,6 +976,103 @@ function buildRadialGlowSpriteTexture(
   tex.wrapV = Texture.CLAMP_ADDRESSMODE;
   tex.update(true);
   return tex;
+}
+
+function buildVerticalBeaconTexture(scene: Scene, name: string): DynamicTexture {
+  const width = 64;
+  const height = 128;
+  const tex = new DynamicTexture(name, { width, height }, scene, true);
+  const ctx = tex.getContext();
+  if (typeof ctx.clearRect === "function") {
+    ctx.clearRect(0, 0, width, height);
+  }
+  // Cylinder V=0 is bottom (y=height in canvas) and V=1 is top (y=0 in canvas).
+  // Smooth wispy vertical light veil fading cleanly to 0 at BOTH top and bottom edges,
+  // with seamless sinusoidal circumference modulation so the light shaft feels ethereal.
+  if (typeof ctx.createLinearGradient === "function") {
+    const strips = 16;
+    const stripW = width / strips;
+    for (let i = 0; i < strips; i += 1) {
+      const u = (i + 0.5) / strips;
+      const wisp = 0.72 + 0.28 * Math.sin(u * Math.PI * 4);
+      const grad = ctx.createLinearGradient(0, 0, 0, height);
+      grad.addColorStop(0.0, "rgba(255, 255, 255, 0.0)");
+      grad.addColorStop(0.18, `rgba(255, 255, 255, ${(0.08 * wisp).toFixed(3)})`);
+      grad.addColorStop(0.48, `rgba(255, 255, 255, ${(0.34 * wisp).toFixed(3)})`);
+      grad.addColorStop(0.76, `rgba(255, 255, 255, ${(0.58 * wisp).toFixed(3)})`);
+      grad.addColorStop(0.92, `rgba(255, 255, 255, ${(0.22 * wisp).toFixed(3)})`);
+      grad.addColorStop(1.0, "rgba(255, 255, 255, 0.0)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(i * stripW, 0, stripW + 0.5, height);
+    }
+  } else {
+    ctx.fillStyle = "rgba(255, 255, 255, 0.35)";
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.WRAP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  tex.update(true);
+  return tex;
+}
+
+function buildProjectileWakeTexture(scene: Scene, name: string): DynamicTexture {
+  const width = 64;
+  const height = 128;
+  const tex = new DynamicTexture(name, { width, height }, scene, true);
+  const ctx = tex.getContext();
+  if (typeof ctx.clearRect === "function") {
+    ctx.clearRect(0, 0, width, height);
+  }
+  // Wake cylinder is rotated -PI/2 around X:
+  // canvas y=0 (V=1, +Y) maps to -Z tail tip -> fades smoothly to 0.0
+  // canvas y=height (V=0, -Y) maps to +Z projectile head -> brightest streak tapering gently at core seam
+  if (typeof ctx.createLinearGradient === "function") {
+    const strips = 16;
+    const stripW = width / strips;
+    for (let i = 0; i < strips; i += 1) {
+      const u = (i + 0.5) / strips;
+      const streak = 0.68 + 0.32 * Math.sin(u * Math.PI * 6);
+      const grad = ctx.createLinearGradient(0, 0, 0, height);
+      grad.addColorStop(0.0, "rgba(255, 255, 255, 0.0)");
+      grad.addColorStop(0.32, `rgba(255, 255, 255, ${(0.16 * streak).toFixed(3)})`);
+      grad.addColorStop(0.66, `rgba(255, 255, 255, ${(0.58 * streak).toFixed(3)})`);
+      grad.addColorStop(0.88, `rgba(255, 255, 255, ${(0.94 * streak).toFixed(3)})`);
+      grad.addColorStop(1.0, `rgba(255, 255, 255, ${(0.18 * streak).toFixed(3)})`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(i * stripW, 0, stripW + 0.5, height);
+    }
+  } else {
+    ctx.fillStyle = "rgba(255, 255, 255, 0.5)";
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.WRAP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  tex.update(true);
+  return tex;
+}
+
+function createAdditiveMaterial(
+  name: string,
+  scene: Scene,
+  emissiveHex: string,
+  alpha = 1,
+  backFaceCulling = false,
+): StandardMaterial {
+  const mat = new StandardMaterial(name, scene);
+  mat.disableLighting = true;
+  mat.diffuseColor = Color3.Black();
+  mat.specularColor = Color3.Black();
+  mat.emissiveColor = Color3.FromHexString(emissiveHex);
+  mat.alpha = alpha;
+  mat.alphaMode = Constants.ALPHA_ADD;
+  mat.transparencyMode = StandardMaterial.MATERIAL_ALPHABLEND;
+  mat.disableDepthWrite = true;
+  mat.backFaceCulling = backFaceCulling;
+  return mat;
 }
 
 function createLitMaterial(
@@ -619,18 +1220,26 @@ export class HellbreakerEntities3d {
 
   // Unlit orthogonal emissive materials (disableLighting = true)
   private readonly matContactShadow: StandardMaterial;
-  private readonly matParryCore: StandardMaterial;
-  private readonly matParryRing: StandardMaterial;
-  private readonly matReflectedCore: StandardMaterial;
-  private readonly matRedCore: StandardMaterial;
+  private readonly matTeleOrbGreen: StandardMaterial;
+  private readonly matTeleOrbRed: StandardMaterial;
+  private readonly matTeleRingGreen: StandardMaterial;
+  private readonly matTeleRingRed: StandardMaterial;
+  private readonly matTeleFlareGreen: StandardMaterial;
+  private readonly matTeleFlareRed: StandardMaterial;
+  private readonly matTeleGroundGreen: StandardMaterial;
+  private readonly matTeleGroundRed: StandardMaterial;
   private readonly matRedHalo: StandardMaterial;
-  private readonly matSuperheatHot: StandardMaterial;
   private readonly matSuperheatWarmEmber: StandardMaterial;
   private readonly matSuperheatHotEmber: StandardMaterial;
   private readonly matHitSpark: StandardMaterial;
   private readonly matEnergyCore: StandardMaterial;
   private readonly matEnergyDome: StandardMaterial;
   private readonly matEnergyTowerPane: StandardMaterial;
+  private readonly matProjCoreInstanced: StandardMaterial;
+  private readonly matProjShellInstanced: StandardMaterial;
+  private readonly matProjWakeInstanced: StandardMaterial;
+  private readonly matProjRingInstanced: StandardMaterial;
+  private readonly matProjBoltInstanced: StandardMaterial;
   private readonly matProjHaloParry: StandardMaterial;
   private readonly matProjHaloRed: StandardMaterial;
   private readonly matProjHaloEnergy: StandardMaterial;
@@ -639,7 +1248,6 @@ export class HellbreakerEntities3d {
   private readonly matMoraleDome: StandardMaterial;
   private readonly matMoraleRing: StandardMaterial;
   private readonly matDazeViolet: StandardMaterial;
-  private readonly matAcidCore: StandardMaterial;
   private readonly matAcidOuter: StandardMaterial;
   private readonly matAcidPool: StandardMaterial;
   private readonly matAcidBubble: StandardMaterial;
@@ -648,25 +1256,22 @@ export class HellbreakerEntities3d {
   private readonly matKnightVisor: StandardMaterial;
   private readonly matMancubusFurnace: StandardMaterial;
   private readonly matBurnFire: StandardMaterial;
-  private readonly matChainIron: StandardMaterial;
   private readonly matSlayerMark: StandardMaterial;
   private readonly matShieldCyanAura: StandardMaterial;
 
-  // Pickup unlit materials
-  private readonly matPickupHealth: StandardMaterial;
-  private readonly matPickupArmor: StandardMaterial;
-  private readonly matPickupShells: StandardMaterial;
-  private readonly matPickupUniversal: StandardMaterial;
-  private readonly matPickupGold: StandardMaterial;
-  private readonly matPickupRuby: StandardMaterial;
-  private readonly matPickupWraithstone: StandardMaterial;
-  private readonly matPickupEssence: StandardMaterial;
-  private readonly matPickupSigil: StandardMaterial;
+  // Instanced 4-layer pickup materials (tinted per-instance via instancedBuffers.color)
+  private readonly matPickupRune: StandardMaterial;
+  private readonly matPickupAura: StandardMaterial;
+  private readonly matPickupBeam: StandardMaterial;
+  private readonly matPickupMote: StandardMaterial;
+  private readonly matPickupFallback: StandardMaterial;
 
   // Pools
   private readonly enemyPool: EnemyRig[] = [];
   private readonly projectilePool: ProjectileRig[] = [];
   private readonly pickupPool: PickupRig[] = [];
+  private readonly pickupGlbPools = new Map<PickupKind, PickupGlbSlot[]>();
+  private readonly pickupGlbPoolReady = new Set<PickupKind>();
   private readonly hazardPool: HazardRig[] = [];
 
   // Thrown / embedded Shield Saw
@@ -780,22 +1385,34 @@ export class HellbreakerEntities3d {
     this.matContactShadow = this.registerMaterial(
       createUnlitMaterial("hb-mat-contact-shadow", scene, "#090808", 0.56),
     );
-    this.matParryCore = this.registerMaterial(
-      createUnlitMaterial("hb-mat-parry-core", scene, PALETTE.parryGreenCore, 1),
+    this.matTeleOrbGreen = this.registerMaterial(
+      createUnlitMaterial("hb-mat-tele-orb-green", scene, "#E8FFF0", 1),
     );
-    this.matParryRing = this.registerMaterial(
-      createUnlitMaterial("hb-mat-parry-ring", scene, PALETTE.parryGreenCore, 0.48, false),
+    this.matTeleOrbRed = this.registerMaterial(
+      createUnlitMaterial("hb-mat-tele-orb-red", scene, "#FFF0B8", 1),
     );
-    this.matReflectedCore = this.registerMaterial(
-      createUnlitMaterial("hb-mat-reflected-core", scene, "#D4FFE2", 1),
+    this.matTeleRingGreen = this.registerMaterial(
+      createAdditiveMaterial("hb-mat-tele-ring-green", scene, PALETTE.parryGreenCore, 0.34),
     );
-    this.matRedCore = this.registerMaterial(
-      createUnlitMaterial("hb-mat-red-core", scene, PALETTE.redFireCore, 1),
+    this.matTeleRingRed = this.registerMaterial(
+      createAdditiveMaterial("hb-mat-tele-ring-red", scene, PALETTE.redFireHalo, 0.34),
+    );
+    this.matTeleFlareGreen = this.registerMaterial(
+      createAdditiveMaterial("hb-mat-tele-flare-green", scene, "#56FF9C", 0.76),
+    );
+    this.matTeleFlareRed = this.registerMaterial(
+      createAdditiveMaterial("hb-mat-tele-flare-red", scene, PALETTE.redFireHalo, 0.76),
+    );
+    this.matTeleGroundGreen = this.registerMaterial(
+      createAdditiveMaterial("hb-mat-tele-ground-green", scene, PALETTE.parryGreenCore, 0.4),
+    );
+    this.matTeleGroundRed = this.registerMaterial(
+      createAdditiveMaterial("hb-mat-tele-ground-red", scene, PALETTE.redFireHalo, 0.4),
     );
     this.matRedHalo = this.registerMaterial(
       createUnlitMaterial("hb-mat-red-halo", scene, PALETTE.redFireHalo, 0.46, false),
     );
-    this.matSuperheatHot = this.registerMaterial(
+    this.registerMaterial(
       createUnlitMaterial("hb-mat-superheat-hot", scene, PALETTE.superheatWhite, 0.34, true),
     );
     this.matSuperheatWarmEmber = this.registerMaterial(
@@ -816,20 +1433,39 @@ export class HellbreakerEntities3d {
     this.matEnergyTowerPane = this.registerMaterial(
       createUnlitMaterial("hb-mat-energy-tower-pane", scene, PALETTE.plasmaBlue, 0.62, false),
     );
+
+    // GPU-instanced additive projectile sub-layer materials (tinted per instance via instancedBuffers.color)
+    this.matProjCoreInstanced = this.registerMaterial(
+      createUnlitMaterial("hb-mat-proj-core-inst", scene, "#FFFFFF", 1),
+    );
+    this.matProjShellInstanced = this.registerMaterial(
+      createAdditiveMaterial("hb-mat-proj-shell-inst", scene, "#FFFFFF", 0.68),
+    );
+    this.matProjWakeInstanced = this.registerMaterial(
+      createAdditiveMaterial("hb-mat-proj-wake-inst", scene, "#FFFFFF", 0.44),
+    );
+    this.matProjRingInstanced = this.registerMaterial(
+      createAdditiveMaterial("hb-mat-proj-ring-inst", scene, "#FFFFFF", 0.38),
+    );
+    this.matProjBoltInstanced = this.registerMaterial(
+      createUnlitMaterial("hb-mat-proj-bolt-inst", scene, "#FFFFFF", 1, false),
+    );
+
+    // Additive billboarded projectile corona halo materials
     this.matProjHaloParry = this.registerMaterial(
-      createUnlitMaterial("hb-mat-proj-halo-parry", scene, PALETTE.parryGreenHalo, 0.46, false),
+      createAdditiveMaterial("hb-mat-proj-halo-parry", scene, PALETTE.parryGreenHalo, 0.82),
     );
     this.matProjHaloRed = this.registerMaterial(
-      createUnlitMaterial("hb-mat-proj-halo-red", scene, PALETTE.redFireHalo, 0.5, false),
+      createAdditiveMaterial("hb-mat-proj-halo-red", scene, PALETTE.redFireHalo, 0.86),
     );
     this.matProjHaloEnergy = this.registerMaterial(
-      createUnlitMaterial("hb-mat-proj-halo-energy", scene, PALETTE.plasmaBlue, 0.48, false),
+      createAdditiveMaterial("hb-mat-proj-halo-energy", scene, PALETTE.plasmaBlue, 0.78),
     );
     this.matProjHaloAcid = this.registerMaterial(
-      createUnlitMaterial("hb-mat-proj-halo-acid", scene, PALETTE.acidChartreuse, 0.52, false),
+      createAdditiveMaterial("hb-mat-proj-halo-acid", scene, PALETTE.acidChartreuse, 0.62),
     );
     this.matProjHaloBfc = this.registerMaterial(
-      createUnlitMaterial("hb-mat-proj-halo-bfc", scene, PALETTE.parryGreenCore, 0.54, false),
+      createAdditiveMaterial("hb-mat-proj-halo-bfc", scene, PALETTE.parryGreenCore, 0.88),
     );
     this.matMoraleDome = this.registerMaterial(
       createUnlitMaterial("hb-mat-morale-dome", scene, PALETTE.currencyGold, 0.36, false),
@@ -839,9 +1475,6 @@ export class HellbreakerEntities3d {
     );
     this.matDazeViolet = this.registerMaterial(
       createUnlitMaterial("hb-mat-daze-violet", scene, PALETTE.dazeViolet, 0.9, false),
-    );
-    this.matAcidCore = this.registerMaterial(
-      createUnlitMaterial("hb-mat-acid-core", scene, PALETTE.acidCore, 1),
     );
     this.matAcidOuter = this.registerMaterial(
       createUnlitMaterial("hb-mat-acid-outer", scene, "#5B7418", 0.72, false),
@@ -857,6 +1490,23 @@ export class HellbreakerEntities3d {
     );
     this.matFissureCore = this.registerMaterial(
       createUnlitMaterial("hb-mat-fissure-core", scene, PALETTE.hellRiftCore, 0.94, false),
+    );
+
+    // Instanced 4-layer pickup materials (tinted per instance via instancedBuffers.color)
+    this.matPickupRune = this.registerMaterial(
+      createAdditiveMaterial("hb-mat-pickup-rune", scene, "#FFFFFF", 0.85),
+    );
+    this.matPickupAura = this.registerMaterial(
+      createAdditiveMaterial("hb-mat-pickup-aura", scene, "#FFFFFF", 0.34),
+    );
+    this.matPickupBeam = this.registerMaterial(
+      createAdditiveMaterial("hb-mat-pickup-beam", scene, "#FFFFFF", 0.22, true),
+    );
+    this.matPickupMote = this.registerMaterial(
+      createAdditiveMaterial("hb-mat-pickup-mote", scene, "#FFFFFF", 0.92),
+    );
+    this.matPickupFallback = this.registerMaterial(
+      createUnlitMaterial("hb-mat-pickup-fallback", scene, "#FFFFFF", 1),
     );
 
     if (canCreateProceduralTexture(scene)) {
@@ -895,55 +1545,67 @@ export class HellbreakerEntities3d {
       this.matFissureCore.emissiveColor = Color3.Black();
       this.matFissureCore.alpha = 1;
 
-      // Soft radial-alpha glowing sprite textures for projectiles (zero solid opaque balls!)
-      const projParryTex = buildRadialGlowSpriteTexture(
-        scene,
-        "hb-tex-proj-halo-parry",
-        "rgba(216, 255, 228, 0.85)",
-        "rgba(96, 255, 152, 0.46)",
-        "rgba(42, 200, 102, 0.12)",
-      );
-      const projRedTex = buildRadialGlowSpriteTexture(
-        scene,
-        "hb-tex-proj-halo-red",
-        "rgba(255, 232, 168, 0.88)",
-        "rgba(255, 118, 42, 0.48)",
-        "rgba(200, 38, 12, 0.14)",
-      );
-      const projEnergyTex = buildRadialGlowSpriteTexture(
+      // Rich bespoke multi-stop corona sprite textures for additive projectiles
+      const projParryTex = buildProjectileCoronaTexture(scene, "hb-tex-proj-halo-parry", "parry");
+      const projRedTex = buildProjectileCoronaTexture(scene, "hb-tex-proj-halo-red", "red");
+      const projEnergyTex = buildProjectileCoronaTexture(
         scene,
         "hb-tex-proj-halo-energy",
-        "rgba(222, 252, 255, 0.86)",
-        "rgba(92, 210, 235, 0.46)",
-        "rgba(36, 136, 198, 0.12)",
+        "energy",
       );
-      const projAcidTex = buildRadialGlowSpriteTexture(
-        scene,
-        "hb-tex-proj-halo-acid",
-        "rgba(244, 252, 140, 0.86)",
-        "rgba(202, 224, 48, 0.48)",
-        "rgba(116, 156, 24, 0.14)",
-      );
-      const projBfcTex = buildRadialGlowSpriteTexture(
-        scene,
-        "hb-tex-proj-halo-bfc",
-        "rgba(232, 255, 240, 0.92)",
-        "rgba(104, 255, 168, 0.56)",
-        "rgba(58, 204, 226, 0.16)",
-      );
+      const projAcidTex = buildProjectileCoronaTexture(scene, "hb-tex-proj-halo-acid", "acid");
+      const projBfcTex = buildProjectileCoronaTexture(scene, "hb-tex-proj-halo-bfc", "bfc");
       this.textures.push(projParryTex, projRedTex, projEnergyTex, projAcidTex, projBfcTex);
 
-      const bindRadialSprite = (mat: StandardMaterial, tex: DynamicTexture): void => {
+      const bindAdditiveSprite = (mat: StandardMaterial, tex: DynamicTexture): void => {
         mat.emissiveTexture = tex;
         mat.opacityTexture = tex;
         mat.emissiveColor = Color3.Black();
-        mat.alpha = 1;
+        mat.transparencyMode = StandardMaterial.MATERIAL_ALPHABLEND;
       };
-      bindRadialSprite(this.matProjHaloParry, projParryTex);
-      bindRadialSprite(this.matProjHaloRed, projRedTex);
-      bindRadialSprite(this.matProjHaloEnergy, projEnergyTex);
-      bindRadialSprite(this.matProjHaloAcid, projAcidTex);
-      bindRadialSprite(this.matProjHaloBfc, projBfcTex);
+      bindAdditiveSprite(this.matProjHaloParry, projParryTex);
+      bindAdditiveSprite(this.matProjHaloRed, projRedTex);
+      bindAdditiveSprite(this.matProjHaloEnergy, projEnergyTex);
+      bindAdditiveSprite(this.matProjHaloAcid, projAcidTex);
+      bindAdditiveSprite(this.matProjHaloBfc, projBfcTex);
+
+      // Converging windup telegraph star-flare & floor warning ring textures
+      const teleFlareGreenTex = buildTelegraphFlareTexture(
+        scene,
+        "hb-tex-tele-flare-green",
+        "green",
+      );
+      const teleFlareRedTex = buildTelegraphFlareTexture(scene, "hb-tex-tele-flare-red", "red");
+      const teleGroundGreenTex = buildFloorWarningRingTexture(
+        scene,
+        "hb-tex-tele-ground-green",
+        "green",
+      );
+      const teleGroundRedTex = buildFloorWarningRingTexture(scene, "hb-tex-tele-ground-red", "red");
+      this.textures.push(teleFlareGreenTex, teleFlareRedTex, teleGroundGreenTex, teleGroundRedTex);
+      bindAdditiveSprite(this.matTeleFlareGreen, teleFlareGreenTex);
+      bindAdditiveSprite(this.matTeleFlareRed, teleFlareRedTex);
+      bindAdditiveSprite(this.matTeleGroundGreen, teleGroundGreenTex);
+      bindAdditiveSprite(this.matTeleGroundRed, teleGroundRedTex);
+
+      // Instanced white-alpha pickup & wake textures (multiplied by per-instance instancedBuffers.color;
+      // emissiveColor stays Black so Babylon never blasts white over instancedBuffers.color!)
+      const pickupRuneTex = buildPickupRuneTexture(scene, "hb-tex-pickup-rune");
+      const pickupAuraTex = buildPickupAuraTexture(scene, "hb-tex-pickup-aura");
+      const beaconGradTex = buildVerticalBeaconTexture(scene, "hb-tex-pickup-beam");
+      const projWakeTex = buildProjectileWakeTexture(scene, "hb-tex-proj-wake");
+      this.textures.push(pickupRuneTex, pickupAuraTex, beaconGradTex, projWakeTex);
+
+      const bindTintedEmissiveSprite = (mat: StandardMaterial, tex: DynamicTexture): void => {
+        mat.emissiveTexture = tex;
+        mat.opacityTexture = tex;
+        mat.emissiveColor = Color3.Black();
+        mat.transparencyMode = StandardMaterial.MATERIAL_ALPHABLEND;
+      };
+      bindTintedEmissiveSprite(this.matPickupRune, pickupRuneTex);
+      bindTintedEmissiveSprite(this.matPickupAura, pickupAuraTex);
+      bindTintedEmissiveSprite(this.matPickupBeam, beaconGradTex);
+      bindTintedEmissiveSprite(this.matProjWakeInstanced, projWakeTex);
     }
     this.matKnightVisor = this.registerMaterial(
       createUnlitMaterial("hb-mat-knight-visor", scene, PALETTE.knightVisor, 1),
@@ -954,43 +1616,11 @@ export class HellbreakerEntities3d {
     this.matBurnFire = this.registerMaterial(
       createUnlitMaterial("hb-mat-burn-fire", scene, PALETTE.hellRiftGlow, 0.78, false),
     );
-    this.matChainIron = this.registerMaterial(
-      createUnlitMaterial("hb-mat-proj-chainshot", scene, "#FF9A2E", 1),
-    );
     this.matSlayerMark = this.registerMaterial(
       createUnlitMaterial("hb-mat-ent-slayer-mark", scene, PALETTE.slayerMark, 1),
     );
     this.matShieldCyanAura = this.registerMaterial(
       createUnlitMaterial("hb-mat-thrown-shield-aura", scene, PALETTE.shieldCyan, 0.85, false),
-    );
-
-    // Pickup materials
-    this.matPickupHealth = this.registerMaterial(
-      createUnlitMaterial("hb-mat-pickup-health", scene, PALETTE.healthBlue, 1),
-    );
-    this.matPickupArmor = this.registerMaterial(
-      createUnlitMaterial("hb-mat-pickup-armor", scene, PALETTE.armorGreen, 1),
-    );
-    this.matPickupShells = this.registerMaterial(
-      createUnlitMaterial("hb-mat-pickup-shells", scene, "#FFB84D", 1),
-    );
-    this.matPickupUniversal = this.registerMaterial(
-      createUnlitMaterial("hb-mat-pickup-universal", scene, PALETTE.hudCyan, 1),
-    );
-    this.matPickupGold = this.registerMaterial(
-      createUnlitMaterial("hb-mat-pickup-gold", scene, PALETTE.currencyGold, 1),
-    );
-    this.matPickupRuby = this.registerMaterial(
-      createUnlitMaterial("hb-mat-pickup-ruby", scene, PALETTE.currencyRuby, 1),
-    );
-    this.matPickupWraithstone = this.registerMaterial(
-      createUnlitMaterial("hb-mat-pickup-wraithstone", scene, PALETTE.currencyWraithstone, 1),
-    );
-    this.matPickupEssence = this.registerMaterial(
-      createUnlitMaterial("hb-mat-pickup-essence", scene, PALETTE.hellRiftGlow, 1),
-    );
-    this.matPickupSigil = this.registerMaterial(
-      createUnlitMaterial("hb-mat-pickup-sigil", scene, PALETTE.sigilEmerald, 1),
     );
 
     // Build pre-allocated pools
@@ -1072,7 +1702,36 @@ export class HellbreakerEntities3d {
       }
     }
 
-    // 2. Refresh active enemy rigs whenever any newly-loaded archetype .glb arrives
+    // 2. Pre-warm bounded gothic pickup .glb pool once per kind (ZERO sync() allocations!)
+    for (let i = 0; i < ALL_PICKUP_KINDS.length; i += 1) {
+      const kind = ALL_PICKUP_KINDS[i];
+      if (!kind || this.pickupGlbPoolReady.has(kind)) {
+        continue;
+      }
+      const modelId = PICKUP_MODEL_ID_BY_KIND[kind];
+      if (!this.catalog.isLoaded(modelId)) {
+        continue;
+      }
+      const style = PICKUP_VISUAL_STYLES[kind];
+      const pool: PickupGlbSlot[] = [];
+      for (let pIdx = 0; pIdx < style.glbPoolSize; pIdx += 1) {
+        const inst = this.catalog.instantiate(modelId, {
+          namePrefix: `hb-pickup-glb-${kind}-${String(pIdx)}`,
+          maxSimultaneousLights: MAX_SIMULTANEOUS_LIGHTS,
+        });
+        if (!inst) {
+          continue;
+        }
+        inst.root.scaling.set(style.glbScale, style.glbScale, style.glbScale);
+        inst.root.setEnabled(false);
+        this.modelInstances.push(inst);
+        pool.push({ kind, instance: inst, inUse: false });
+      }
+      this.pickupGlbPools.set(kind, pool);
+      this.pickupGlbPoolReady.add(kind);
+    }
+
+    // 3. Refresh active enemy rigs whenever any newly-loaded archetype .glb arrives
     if (newlyLoaded) {
       for (let i = 0; i < this.enemyPool.length; i += 1) {
         const rig = this.enemyPool[i];
@@ -1155,11 +1814,41 @@ export class HellbreakerEntities3d {
         continue;
       }
       this.stopRigAnimations(rig);
+      this.hideRigOverlays(rig);
       rig.deathCollapseTimer = 0;
       rig.activeEnemyId = null;
       rig.inUse = false;
       if (rig.root.isEnabled()) {
         rig.root.setEnabled(false);
+      }
+    }
+    for (let i = 0; i < this.projectilePool.length; i += 1) {
+      const rig = this.projectilePool[i];
+      if (rig) {
+        rig.inUse = false;
+        if (rig.root.isEnabled()) {
+          rig.root.setEnabled(false);
+        }
+      }
+    }
+    for (let i = 0; i < this.pickupPool.length; i += 1) {
+      const rig = this.pickupPool[i];
+      if (!rig) {
+        continue;
+      }
+      this.releasePickupGlb(rig);
+      rig.inUse = false;
+      if (rig.root.isEnabled()) {
+        rig.root.setEnabled(false);
+      }
+    }
+    for (let i = 0; i < this.hazardPool.length; i += 1) {
+      const rig = this.hazardPool[i];
+      if (rig) {
+        rig.inUse = false;
+        if (rig.root.isEnabled()) {
+          rig.root.setEnabled(false);
+        }
       }
     }
   }
@@ -1231,6 +1920,8 @@ export class HellbreakerEntities3d {
     this.enemyPool.length = 0;
     this.projectilePool.length = 0;
     this.pickupPool.length = 0;
+    this.pickupGlbPools.clear();
+    this.pickupGlbPoolReady.clear();
     this.hazardPool.length = 0;
     this.upgradedModelIds.clear();
     this.shadowCasterMeshes.length = 0;
@@ -1335,36 +2026,80 @@ export class HellbreakerEntities3d {
     shadowProto.setEnabled(false);
 
     const teleOrbGreenProto = this.trackMesh(
-      CreateSphere("hb-enemy-tele-orb-g-proto", { diameter: 0.44, segments: 8 }, this.scene),
+      CreateSphere("hb-enemy-tele-orb-g-proto", { diameter: 0.28, segments: 8 }, this.scene),
     );
-    teleOrbGreenProto.material = this.matParryCore;
+    teleOrbGreenProto.material = this.matTeleOrbGreen;
     teleOrbGreenProto.setEnabled(false);
 
     const teleOrbRedProto = this.trackMesh(
-      CreateSphere("hb-enemy-tele-orb-r-proto", { diameter: 0.44, segments: 8 }, this.scene),
+      CreateSphere("hb-enemy-tele-orb-r-proto", { diameter: 0.28, segments: 8 }, this.scene),
     );
-    teleOrbRedProto.material = this.matRedCore;
+    teleOrbRedProto.material = this.matTeleOrbRed;
     teleOrbRedProto.setEnabled(false);
 
     const teleRingGreenProto = this.trackMesh(
       CreateTorus(
         "hb-enemy-tele-ring-g-proto",
-        { diameter: 1.5, thickness: 0.055, tessellation: 18 },
+        { diameter: 0.56, thickness: 0.018, tessellation: 24 },
         this.scene,
       ),
     );
-    teleRingGreenProto.material = this.matParryRing;
+    teleRingGreenProto.material = this.matTeleRingGreen;
     teleRingGreenProto.setEnabled(false);
 
     const teleRingRedProto = this.trackMesh(
       CreateTorus(
         "hb-enemy-tele-ring-r-proto",
-        { diameter: 1.5, thickness: 0.055, tessellation: 18 },
+        { diameter: 0.56, thickness: 0.018, tessellation: 24 },
         this.scene,
       ),
     );
-    teleRingRedProto.material = this.matRedHalo;
+    teleRingRedProto.material = this.matTeleRingRed;
     teleRingRedProto.setEnabled(false);
+
+    const teleFlareGreenProto = this.trackMesh(
+      CreatePlane("hb-enemy-tele-flare-g-proto", { size: 1.08 }, this.scene),
+    );
+    teleFlareGreenProto.material = this.matTeleFlareGreen;
+    teleFlareGreenProto.setEnabled(false);
+
+    const teleFlareRedProto = this.trackMesh(
+      CreatePlane("hb-enemy-tele-flare-r-proto", { size: 1.08 }, this.scene),
+    );
+    teleFlareRedProto.material = this.matTeleFlareRed;
+    teleFlareRedProto.setEnabled(false);
+
+    const teleConvergeGreenProto = this.trackMesh(
+      CreateTorus(
+        "hb-enemy-tele-converge-g-proto",
+        { diameter: 0.86, thickness: 0.016, tessellation: 24 },
+        this.scene,
+      ),
+    );
+    teleConvergeGreenProto.material = this.matTeleRingGreen;
+    teleConvergeGreenProto.setEnabled(false);
+
+    const teleConvergeRedProto = this.trackMesh(
+      CreateTorus(
+        "hb-enemy-tele-converge-r-proto",
+        { diameter: 0.86, thickness: 0.016, tessellation: 24 },
+        this.scene,
+      ),
+    );
+    teleConvergeRedProto.material = this.matTeleRingRed;
+    teleConvergeRedProto.setEnabled(false);
+
+    const teleGroundGreenProto = this.trackMesh(
+      CreatePlane("hb-enemy-tele-ground-g-proto", { size: 2.0 }, this.scene),
+    );
+    teleGroundGreenProto.material = this.matTeleGroundGreen;
+    teleGroundGreenProto.setEnabled(false);
+
+    const teleGroundRedProto = this.trackMesh(
+      CreatePlane("hb-enemy-tele-ground-r-proto", { size: 2.0 }, this.scene),
+    );
+    teleGroundRedProto.material = this.matTeleGroundRed;
+    teleGroundRedProto.setEnabled(false);
 
     const superheatWarmEmberProto = this.trackMesh(
       CreateBox(
@@ -1466,7 +2201,7 @@ export class HellbreakerEntities3d {
       shadow.rotation.x = Math.PI * 0.5;
       shadow.setEnabled(true);
 
-      // 1. Telegraph orb + pulsing ring (Green Hell Surge vs Molten Red — instanced)
+      // 1. Converging windup telegraph (incandescent core + star-flare + contracting ring + floor warning)
       const telegraphOrbGreen = makeInst(
         teleOrbGreenProto,
         `hb-enemy-tele-orb-g-${String(i)}`,
@@ -1483,6 +2218,40 @@ export class HellbreakerEntities3d {
         `hb-enemy-tele-ring-r-${String(i)}`,
         root,
       );
+      const telegraphFlareGreen = makeInst(
+        teleFlareGreenProto,
+        `hb-enemy-tele-flare-g-${String(i)}`,
+        root,
+      );
+      telegraphFlareGreen.billboardMode = Mesh.BILLBOARDMODE_ALL;
+      const telegraphFlareRed = makeInst(
+        teleFlareRedProto,
+        `hb-enemy-tele-flare-r-${String(i)}`,
+        root,
+      );
+      telegraphFlareRed.billboardMode = Mesh.BILLBOARDMODE_ALL;
+      const telegraphConvergeGreen = makeInst(
+        teleConvergeGreenProto,
+        `hb-enemy-tele-converge-g-${String(i)}`,
+        root,
+      );
+      const telegraphConvergeRed = makeInst(
+        teleConvergeRedProto,
+        `hb-enemy-tele-converge-r-${String(i)}`,
+        root,
+      );
+      const telegraphGroundGreen = makeInst(
+        teleGroundGreenProto,
+        `hb-enemy-tele-ground-g-${String(i)}`,
+        root,
+      );
+      telegraphGroundGreen.rotation.x = Math.PI * 0.5;
+      const telegraphGroundRed = makeInst(
+        teleGroundRedProto,
+        `hb-enemy-tele-ground-r-${String(i)}`,
+        root,
+      );
+      telegraphGroundRed.rotation.x = Math.PI * 0.5;
 
       // 2. Superheated Metal Rising Molten Embers (replaces ugly 8-sided orange cylinder!)
       const superheatWarmEmbers: InstancedMesh[] = [];
@@ -1539,6 +2308,12 @@ export class HellbreakerEntities3d {
         telegraphOrbRed,
         telegraphRingGreen,
         telegraphRingRed,
+        telegraphFlareGreen,
+        telegraphFlareRed,
+        telegraphConvergeGreen,
+        telegraphConvergeRed,
+        telegraphGroundGreen,
+        telegraphGroundRed,
         superheatWarmEmbers,
         superheatHotEmbers,
         hitSparks,
@@ -1555,6 +2330,7 @@ export class HellbreakerEntities3d {
         activeEnemyId: null,
         activeKind: null,
         lastTelegraph: "none",
+        lastTelegraphGround: false,
         lastSuperheatTier: 0,
         lastHitSparksEnabled: false,
         deathCollapseTimer: 0,
@@ -2276,12 +3052,23 @@ export class HellbreakerEntities3d {
     if (rig.telegraphOrbGreen.isEnabled()) {
       rig.telegraphOrbGreen.setEnabled(false);
       rig.telegraphRingGreen.setEnabled(false);
+      rig.telegraphFlareGreen.setEnabled(false);
+      rig.telegraphConvergeGreen.setEnabled(false);
     }
     if (rig.telegraphOrbRed.isEnabled()) {
       rig.telegraphOrbRed.setEnabled(false);
       rig.telegraphRingRed.setEnabled(false);
+      rig.telegraphFlareRed.setEnabled(false);
+      rig.telegraphConvergeRed.setEnabled(false);
+    }
+    if (rig.telegraphGroundGreen.isEnabled()) {
+      rig.telegraphGroundGreen.setEnabled(false);
+    }
+    if (rig.telegraphGroundRed.isEnabled()) {
+      rig.telegraphGroundRed.setEnabled(false);
     }
     rig.lastTelegraph = "none";
+    rig.lastTelegraphGround = false;
 
     if (rig.lastSuperheatTier !== 0) {
       rig.lastSuperheatTier = 0;
@@ -2480,9 +3267,11 @@ export class HellbreakerEntities3d {
           }
         }
       }
-      // Vagary pulsing Acid Sac weakpoint (joint-driven when bound, fallback to sub-meshes)
+      // Vagary pulsing Acid Sac weakpoint (joint-driven when bound, fallback to sub-meshes; intensifies on windup)
       if (!att.joints.acidSac && att.acidSacMeshes.length > 0) {
-        const sacPulse = 1 + Math.sin(clock * 6.5) * 0.06;
+        const isVagaryWindup = e.aiState === "windup-green" || e.aiState === "windup-red";
+        const sacPulse =
+          1 + Math.sin(clock * (isVagaryWindup ? 15.0 : 6.5)) * (isVagaryWindup ? 0.14 : 0.06);
         for (let mIdx = 0; mIdx < att.acidSacMeshes.length; mIdx += 1) {
           const mesh = att.acidSacMeshes[mIdx];
           if (mesh) {
@@ -2585,30 +3374,117 @@ export class HellbreakerEntities3d {
     }
 
     // --- 6 Orthogonal Status & Telegraph Overlays (V4 — all GPU-instanced, zero cylinders!) ---
-    // 1. Green Hell Surge vs Molten Red Windup Telegraph
+    // 1. Converging Progress-Driven Windup Telegraph (Green Hell Surge vs Molten Red) + Floor Warning Ring
     const teleMode: "none" | "green" | "red" =
       e.aiState === "windup-green" ? "green" : e.aiState === "windup-red" ? "red" : "none";
-    if (teleMode !== rig.lastTelegraph) {
+    const showGroundWarning = teleMode !== "none" && hasFloorWarningRing(e.kind);
+    if (teleMode !== rig.lastTelegraph || showGroundWarning !== rig.lastTelegraphGround) {
       rig.lastTelegraph = teleMode;
+      rig.lastTelegraphGround = showGroundWarning;
       const showGreen = teleMode === "green";
       const showRed = teleMode === "red";
       rig.telegraphOrbGreen.setEnabled(showGreen);
       rig.telegraphRingGreen.setEnabled(showGreen);
+      rig.telegraphFlareGreen.setEnabled(showGreen);
+      rig.telegraphConvergeGreen.setEnabled(showGreen);
+      rig.telegraphGroundGreen.setEnabled(showGreen && showGroundWarning);
+
       rig.telegraphOrbRed.setEnabled(showRed);
       rig.telegraphRingRed.setEnabled(showRed);
+      rig.telegraphFlareRed.setEnabled(showRed);
+      rig.telegraphConvergeRed.setEnabled(showRed);
+      rig.telegraphGroundRed.setEnabled(showRed && showGroundWarning);
     }
     if (teleMode !== "none") {
-      const pulse = 1 + Math.sin(clock * 22) * 0.18;
-      const orbY = h * 0.64;
-      const orbZ = r + 0.34;
-      const orbScale = Math.max(0.95, r * 0.85) * pulse;
+      const windupSec = Math.max(0.15, ENEMY_ARCHETYPES[e.kind].windupSec);
+      const windupProgress = clamp(1 - e.stateTimer / windupSec, 0, 1);
+
+      // Archetype-specific weapon / hand / cannon anchor
+      let orbX: number;
+      let orbY: number;
+      let orbZ: number;
+      if (e.kind === "imp-stalker") {
+        orbX = 0.24;
+        orbY = h * 0.68;
+        orbZ = r + 0.36;
+      } else if (e.kind === "shield-soldier-metal" || e.kind === "shield-soldier-energy") {
+        orbX = 0.38;
+        orbY = h * 0.62;
+        orbZ = r + 0.46;
+      } else if (e.kind === "hell-knight" || e.kind === "leader-demon") {
+        orbX = r * 0.56;
+        orbY = h * 0.78;
+        orbZ = r + 0.36;
+      } else if (e.kind === "mancubus") {
+        orbX = 0;
+        orbY = h * 0.58;
+        orbZ = r + 0.62;
+      } else if (e.kind === "vagary-champion") {
+        orbX = r * 0.54;
+        orbY = h * 0.66;
+        orbZ = r + 0.52;
+      } else {
+        // hell-titan raised right war-club / strike fist
+        orbX = r * 0.85;
+        orbY = h * 0.72;
+        orbZ = r + 1.15;
+      }
+
+      const baseScale =
+        e.kind === "hell-titan"
+          ? 1.65
+          : e.kind === "vagary-champion"
+            ? 1.15
+            : Math.min(1.05, Math.max(0.76, r * 0.82));
+      const accelFreq = 18 + windupProgress * 26;
+      const pulse = 1 + Math.sin(clock * accelFreq) * (0.12 + windupProgress * 0.08);
+      // High-frequency 36 Hz imminent-strike strobe flash when > 75% wound up
+      const finalStrobe =
+        windupProgress > 0.75 ? (Math.sin(clock * 36 * Math.PI * 2) > 0 ? 1.24 : 0.9) : 1.0;
+
+      const orbScale = baseScale * (0.78 + windupProgress * 0.36) * pulse * finalStrobe;
+      const flareScale = baseScale * (0.58 + windupProgress * 0.54) * finalStrobe;
+      const convergeScale = baseScale * (1.02 - windupProgress * 0.62);
+      const innerRingScale = baseScale * (0.86 - windupProgress * 0.24) * pulse;
+
       const orb = teleMode === "green" ? rig.telegraphOrbGreen : rig.telegraphOrbRed;
       const ring = teleMode === "green" ? rig.telegraphRingGreen : rig.telegraphRingRed;
-      orb.position.set(0, orbY, orbZ);
+      const flare = teleMode === "green" ? rig.telegraphFlareGreen : rig.telegraphFlareRed;
+      const converge = teleMode === "green" ? rig.telegraphConvergeGreen : rig.telegraphConvergeRed;
+
+      orb.position.set(orbX, orbY, orbZ);
       orb.scaling.set(orbScale, orbScale, orbScale);
-      ring.position.set(0, orbY, orbZ);
-      ring.scaling.set(orbScale * 0.82, orbScale * 0.82, orbScale * 0.82);
-      ring.rotation.set(Math.PI * 0.5, 0, clock * 5.2);
+
+      flare.position.set(orbX, orbY, orbZ);
+      flare.scaling.set(flareScale, flareScale, 1);
+
+      ring.position.set(orbX, orbY, orbZ);
+      ring.scaling.set(innerRingScale, innerRingScale, innerRingScale);
+      ring.rotation.set(Math.PI * 0.5, 0, clock * (5.2 + windupProgress * 4.5));
+
+      converge.position.set(orbX, orbY, orbZ);
+      converge.scaling.set(convergeScale, convergeScale, convergeScale);
+      converge.rotation.set(Math.PI * 0.5, 0, -clock * (5.8 + windupProgress * 6.5));
+
+      if (showGroundWarning) {
+        const ground = teleMode === "green" ? rig.telegraphGroundGreen : rig.telegraphGroundRed;
+        const groundRadius =
+          e.kind === "hell-titan"
+            ? 6.4
+            : e.kind === "vagary-champion"
+              ? 3.4
+              : e.kind === "mancubus"
+                ? 2.6
+                : e.kind === "leader-demon"
+                  ? 2.5
+                  : 2.3;
+        const groundFwd =
+          e.kind === "hell-titan" ? r * 0.75 : e.kind === "vagary-champion" ? r * 0.6 : r * 0.5;
+        const gScale = groundRadius * (0.72 + windupProgress * 0.32) * (finalStrobe > 1 ? 1.08 : 1);
+        ground.position.set(0, 0.04, groundFwd);
+        ground.scaling.set(gScale, gScale, 1);
+        ground.rotation.set(Math.PI * 0.5, 0, clock * (teleMode === "green" ? 1.8 : -1.4));
+      }
     }
 
     // 2. Superheated Metal Rising Molten Embers (replaces ugly translucent cylinder cage!)
@@ -3194,55 +4070,135 @@ export class HellbreakerEntities3d {
   }
 
   private buildProjectilePool(): void {
+    // Shared GPU-instanced prototypes (per-instance Color4 via instancedBuffers.color)
+    const coreProto = this.trackMesh(
+      CreateSphere("hb-proj-core-proto", { diameter: 0.24, segments: 8 }, this.scene),
+    );
+    coreProto.material = this.matProjCoreInstanced;
+    coreProto.registerInstancedBuffer("color", 4);
+    coreProto.instancedBuffers.color = new Color4(1, 1, 1, 1);
+    coreProto.setEnabled(false);
+
+    const shellProto = this.trackMesh(
+      CreateSphere("hb-proj-shell-proto", { diameter: 0.44, segments: 4 }, this.scene),
+    );
+    shellProto.material = this.matProjShellInstanced;
+    shellProto.registerInstancedBuffer("color", 4);
+    shellProto.instancedBuffers.color = new Color4(1, 1, 1, 0.72);
+    shellProto.setEnabled(false);
+
+    const wakeProto = this.trackMesh(
+      CreateCylinder(
+        "hb-proj-wake-proto",
+        {
+          height: 1.0,
+          diameterTop: 0.02,
+          diameterBottom: 0.34,
+          tessellation: 10,
+          cap: Mesh.NO_CAP,
+        },
+        this.scene,
+      ),
+    );
+    wakeProto.material = this.matProjWakeInstanced;
+    wakeProto.registerInstancedBuffer("color", 4);
+    wakeProto.instancedBuffers.color = new Color4(1, 1, 1, 0.85);
+    wakeProto.setEnabled(false);
+
+    const ringProto = this.trackMesh(
+      CreateTorus(
+        "hb-proj-ring-proto",
+        { diameter: 0.76, thickness: 0.02, tessellation: 24 },
+        this.scene,
+      ),
+    );
+    ringProto.material = this.matProjRingInstanced;
+    ringProto.registerInstancedBuffer("color", 4);
+    ringProto.instancedBuffers.color = new Color4(1, 1, 1, 0.78);
+    ringProto.setEnabled(false);
+
+    const boltProto = this.trackMesh(
+      CreateCylinder(
+        "hb-proj-bolt-proto",
+        { height: 1.1, diameterTop: 0.06, diameterBottom: 0.22, tessellation: 6 },
+        this.scene,
+      ),
+    );
+    boltProto.material = this.matProjBoltInstanced;
+    boltProto.registerInstancedBuffer("color", 4);
+    boltProto.instancedBuffers.color = new Color4(1, 1, 1, 1);
+    boltProto.setEnabled(false);
+
+    const makeProjInst = (
+      proto: Mesh,
+      name: string,
+      parent: TransformNode,
+      color: Color4,
+    ): InstancedMesh => {
+      const inst = proto.createInstance(name);
+      inst.isPickable = false;
+      inst.parent = parent;
+      inst.instancedBuffers.color = color;
+      this.disposables.push(inst);
+      return inst;
+    };
+
     for (let i = 0; i < MAX_PROJECTILE_POOL; i += 1) {
       const root = this.trackNode(new TransformNode(`hb-proj-${String(i)}`, this.scene));
       root.setEnabled(false);
 
-      // Compact luminous energy core (no giant opaque flat-color ball!)
-      const core = this.trackMesh(
-        CreateSphere(`hb-proj-core-${String(i)}`, { diameter: 0.26, segments: 8 }, this.scene),
-      );
-      core.parent = root;
-      core.material = this.matRedCore;
+      // Layer 1: Compact incandescent energy nucleus (GPU-instanced)
+      const coreColor = new Color4(1, 1, 1, 1);
+      const core = makeProjInst(coreProto, `hb-proj-core-${String(i)}`, root, coreColor);
 
-      // Soft radial-alpha billboarded glow sprite halo
+      // Layer 2: Additive faceted outer plasma/flame shell counter-spinning along local Z
+      const shellColor = new Color4(1, 0.45, 0.15, 0.72);
+      const outerShell = makeProjInst(shellProto, `hb-proj-shell-${String(i)}`, root, shellColor);
+      outerShell.scaling.set(1, 1, 1.28);
+
+      // Layer 3: Bespoke additive billboarded corona halo (preserves BILLBOARDMODE_ALL on hb-proj-halo-*)
       const halo = this.trackMesh(
-        CreatePlane(`hb-proj-halo-${String(i)}`, { size: 1.32 }, this.scene),
+        CreatePlane(`hb-proj-halo-${String(i)}`, { size: 1.48 }, this.scene),
       );
       halo.parent = root;
       halo.billboardMode = Mesh.BILLBOARDMODE_ALL;
       halo.material = this.matProjHaloRed;
 
-      // Sleek thin translucent energy rune ring
-      const runeRing = this.trackMesh(
-        CreateTorus(
-          `hb-proj-ring-${String(i)}`,
-          { diameter: 0.82, thickness: 0.036, tessellation: 18 },
-          this.scene,
-        ),
-      );
-      runeRing.parent = root;
-      runeRing.material = this.matParryRing;
+      // Layer 4: Tapered velocity-aligned additive wake cone pointing backward along -Z
+      const wakeColor = new Color4(1, 0.4, 0.12, 0.62);
+      const wakeTail = makeProjInst(wakeProto, `hb-proj-wake-${String(i)}`, root, wakeColor);
+      wakeTail.rotation.x = -Math.PI * 0.5;
+      wakeTail.position.set(0, 0, -0.6);
+
+      // Layer 5: Dual counter-rotating tilted orbital energy rune rings
+      const runeRingColor = new Color4(0.48, 1.0, 0.62, 0.88);
+      const runeRing = makeProjInst(ringProto, `hb-proj-ring-${String(i)}`, root, runeRingColor);
       runeRing.setEnabled(false);
 
-      const boltBody = this.trackMesh(
-        CreateCylinder(
-          `hb-proj-bolt-${String(i)}`,
-          { height: 1.1, diameterTop: 0.06, diameterBottom: 0.22, tessellation: 6 },
-          this.scene,
-        ),
-      );
-      boltBody.parent = root;
+      const runeRing2Color = new Color4(0.84, 1.0, 0.9, 0.76);
+      const runeRing2 = makeProjInst(ringProto, `hb-proj-ring2-${String(i)}`, root, runeRing2Color);
+      runeRing2.setEnabled(false);
+
+      const boltColor = new Color4(0.48, 1.0, 0.62, 1);
+      const boltBody = makeProjInst(boltProto, `hb-proj-bolt-${String(i)}`, root, boltColor);
       boltBody.rotation.x = Math.PI * 0.5;
-      boltBody.material = this.matParryCore;
       boltBody.setEnabled(false);
 
       this.projectilePool.push({
         root,
         core,
+        coreColor,
+        outerShell,
+        shellColor,
         halo,
+        wakeTail,
+        wakeColor,
         runeRing,
+        runeRingColor,
+        runeRing2,
+        runeRing2Color,
         boltBody,
+        boltColor,
         inUse: false,
         lastKind: null,
         lastCharged: false,
@@ -3272,25 +4228,65 @@ export class HellbreakerEntities3d {
         this.applyProjectileStyle(rig, proj.kind, proj.charged);
       }
 
-      // Orient elongated bolts along velocity
-      if (proj.kind === "holy-dagger" || proj.kind === "turret-bolt" || proj.kind === "bfc-bolt") {
-        const horizSpeed = Math.hypot(proj.vx, proj.vz);
-        if (horizSpeed > 0.01) {
-          rig.root.rotation.y = Math.atan2(proj.vx, proj.vz);
-          rig.root.rotation.x = -Math.atan2(proj.vy, horizSpeed);
-        }
+      // Orient EVERY moving projectile cleanly along its velocity vector (+Z forward, wake cone trails -Z)
+      const horizSpeed = Math.hypot(proj.vx, proj.vz);
+      const speed = Math.hypot(horizSpeed, proj.vy);
+      if (horizSpeed > 0.01) {
+        rig.root.rotation.set(-Math.atan2(proj.vy, horizSpeed), Math.atan2(proj.vx, proj.vz), 0);
+      } else if (Math.abs(proj.vy) > 0.01) {
+        rig.root.rotation.set(proj.vy > 0 ? -Math.PI * 0.5 : Math.PI * 0.5, 0, 0);
       } else {
         rig.root.rotation.set(0, 0, 0);
       }
 
-      const scaleBase = Math.max(0.55, proj.radius / 0.32);
-      const pulse = 1 + Math.sin(clock * 18 + proj.id) * 0.1;
-      const mult = proj.kind === "bfc-bolt" ? 1.85 : proj.kind === "chainshot-ball" ? 1.25 : 1.0;
+      // Respect proj.radius scaling so Hell Titan (0.72m) & Mancubus/Vagary (0.44m) volleys read massive
+      const scaleBase = Math.max(0.55, proj.radius / 0.36);
+      const pulse = 1 + Math.sin(clock * 18 + proj.id) * 0.09;
+      const mult =
+        proj.kind === "bfc-bolt"
+          ? 1.85
+          : proj.kind === "reflected-surge"
+            ? 1.28
+            : proj.kind === "chainshot-ball"
+              ? 1.25
+              : 1.0;
       const s = scaleBase * pulse * mult;
       rig.root.scaling.set(s, s, s);
 
+      // 24 Hz incandescent core pulse
+      if (rig.core.isEnabled()) {
+        const corePulse = 1 + Math.sin(clock * 24 + proj.id * 1.7) * 0.16;
+        rig.core.scaling.set(corePulse, corePulse, corePulse);
+      }
+
+      // Counter-spinning outer additive plasma/flame shell along local Z
+      if (rig.outerShell.isEnabled()) {
+        const shellScale = 1 + Math.cos(clock * 16 + proj.id) * 0.1;
+        rig.outerShell.rotation.set(clock * 3.4, clock * 2.1, -clock * 9.0 + proj.id);
+        rig.outerShell.scaling.set(shellScale, shellScale, shellScale * 1.32);
+      }
+
+      // Velocity-scaled wake cone stretching backward along -Z
+      if (rig.wakeTail.isEnabled()) {
+        const speedMul =
+          proj.kind === "reflected-surge" || proj.kind === "bfc-bolt" ? 0.115 : 0.088;
+        const tailLen = clamp(speed * speedMul, 0.72, 2.4);
+        const tailWidth = proj.kind === "acid-glob" ? 0.85 : 1.0;
+        rig.wakeTail.position.set(0, 0, -tailLen * 0.5);
+        rig.wakeTail.scaling.set(tailWidth, tailLen, tailWidth);
+      }
+
+      // Subtle counter-rotating arcane orbital rings (strictly on green-surge/reflected-surge/plasma/bfc/chainshot)
       if (rig.runeRing.isEnabled()) {
-        rig.runeRing.rotation.set(clock * 5.2 + proj.id, clock * 3.8, 0);
+        const rScale =
+          proj.kind === "plasma-enemy" ? 0.8 : proj.kind === "reflected-surge" ? 0.86 : 0.96;
+        rig.runeRing.scaling.set(rScale, rScale, rScale);
+        rig.runeRing.rotation.set(clock * 6.0 + proj.id, clock * 4.4, 0.45);
+      }
+      if (rig.runeRing2.isEnabled()) {
+        const r2Scale = proj.kind === "reflected-surge" ? 1.02 : 1.12;
+        rig.runeRing2.rotation.set(-clock * 5.2 + proj.id * 0.7, -clock * 6.2, -0.72);
+        rig.runeRing2.scaling.set(r2Scale, r2Scale, r2Scale);
       }
     }
 
@@ -3307,185 +4303,419 @@ export class HellbreakerEntities3d {
 
   private applyProjectileStyle(rig: ProjectileRig, kind: ProjectileKind, charged: boolean): void {
     rig.core.setEnabled(true);
+    rig.outerShell.setEnabled(true);
     rig.halo.setEnabled(true);
+    rig.wakeTail.setEnabled(true);
     rig.runeRing.setEnabled(false);
+    rig.runeRing2.setEnabled(false);
     rig.boltBody.setEnabled(false);
 
     switch (kind) {
       case "green-surge":
-        rig.core.material = this.matParryCore;
+        // Vivid unmistakable emerald-green parryable Hell Surge with sleek counter-rotating arcane rings
+        rig.coreColor.set(0.88, 1.0, 0.92, 1.0);
+        rig.shellColor.set(0.18, 0.96, 0.44, 0.72);
+        rig.wakeColor.set(0.16, 0.94, 0.42, 0.88);
+        rig.runeRingColor.set(0.38, 0.96, 0.56, 0.78);
+        rig.runeRing2Color.set(0.62, 0.98, 0.76, 0.56);
         rig.halo.material = this.matProjHaloParry;
-        rig.runeRing.material = this.matParryRing;
         rig.runeRing.setEnabled(true);
+        rig.runeRing2.setEnabled(true);
         break;
       case "reflected-surge":
-        rig.core.material = this.matReflectedCore;
+        // Supercharged emerald parried reflection with slim translucent rings so reticle stays razor-clear
+        rig.coreColor.set(0.92, 1.0, 0.95, 1.0);
+        rig.shellColor.set(0.34, 0.96, 0.58, 0.7);
+        rig.wakeColor.set(0.28, 0.96, 0.54, 0.88);
+        rig.runeRingColor.set(0.52, 1.0, 0.72, 0.76);
+        rig.runeRing2Color.set(0.24, 0.92, 0.52, 0.54);
         rig.halo.material = this.matProjHaloParry;
-        rig.runeRing.material = this.matParryRing;
         rig.runeRing.setEnabled(true);
+        rig.runeRing2.setEnabled(true);
         break;
       case "red-fire":
-        rig.core.material = this.matRedCore;
+        // Roaring molten fireball: gold-amber nucleus + crimson-orange flame shell + trailing fire streak (zero geometric rings!)
+        rig.coreColor.set(1.0, 0.88, 0.48, 1.0);
+        rig.shellColor.set(1.0, 0.32, 0.06, 0.76);
+        rig.wakeColor.set(1.0, 0.36, 0.08, 0.92);
         rig.halo.material = this.matProjHaloRed;
         break;
       case "plasma-enemy":
-        rig.core.material = this.matEnergyCore;
+        // Electric cyan core + crackling cyan-violet shell & subtle plasma collar ring
+        rig.coreColor.set(0.84, 0.98, 1.0, 1.0);
+        rig.shellColor.set(0.32, 0.78, 0.96, 0.72);
+        rig.wakeColor.set(0.56, 0.38, 0.98, 0.85);
+        rig.runeRingColor.set(0.38, 0.82, 0.98, 0.58);
         rig.halo.material = this.matProjHaloEnergy;
+        rig.runeRing.setEnabled(true);
         break;
       case "acid-glob":
-        rig.core.material = this.matAcidCore;
+        // Toxic glowing bile-green core + venomous mottled caustic shell + bile wake (zero geometric rings)
+        rig.coreColor.set(0.76, 0.94, 0.32, 1.0);
+        rig.shellColor.set(0.42, 0.74, 0.14, 0.62);
+        rig.wakeColor.set(0.38, 0.68, 0.12, 0.78);
         rig.halo.material = this.matProjHaloAcid;
         break;
       case "chainshot-ball":
-        rig.core.material = charged ? this.matRedCore : this.matChainIron;
+        rig.coreColor.set(1.0, charged ? 0.92 : 0.68, charged ? 0.52 : 0.22, 1.0);
+        rig.shellColor.set(1.0, 0.46, 0.14, 0.76);
+        rig.wakeColor.set(1.0, 0.36, 0.1, 0.68);
+        rig.runeRingColor.set(1.0, charged ? 0.94 : 0.52, charged ? 0.7 : 0.18, 0.88);
+        rig.runeRing2Color.set(1.0, 0.76, 0.32, 0.76);
         rig.halo.material = this.matProjHaloRed;
-        rig.runeRing.material = charged ? this.matSuperheatHot : this.matRedHalo;
         rig.runeRing.setEnabled(true);
+        rig.runeRing2.setEnabled(charged);
         break;
       case "bfc-bolt":
-        rig.core.material = this.matParryCore;
+        rig.coreColor.set(0.92, 1.0, 0.96, 1.0);
+        rig.shellColor.set(0.34, 1.0, 0.66, 0.85);
+        rig.wakeColor.set(0.26, 0.92, 0.76, 0.82);
+        rig.runeRingColor.set(0.48, 1.0, 0.68, 0.94);
+        rig.runeRing2Color.set(0.44, 0.9, 1.0, 0.86);
+        rig.boltColor.set(0.52, 1.0, 0.66, 1.0);
         rig.halo.material = this.matProjHaloBfc;
-        rig.runeRing.material = this.matParryRing;
         rig.runeRing.setEnabled(true);
-        rig.boltBody.material = this.matParryCore;
+        rig.runeRing2.setEnabled(true);
         rig.boltBody.setEnabled(true);
         break;
       case "holy-dagger":
         rig.core.setEnabled(false);
+        rig.outerShell.setEnabled(false);
+        rig.wakeColor.set(1.0, 0.84, 0.4, 0.68);
+        rig.boltColor.set(1.0, 0.84, 0.4, 1.0);
         rig.halo.material = this.matProjHaloParry;
-        rig.boltBody.material = this.matMoraleRing;
         rig.boltBody.setEnabled(true);
         break;
       case "turret-bolt":
         rig.core.setEnabled(false);
+        rig.outerShell.setEnabled(false);
         rig.halo.setEnabled(false);
-        rig.boltBody.material = this.matRedCore;
+        rig.wakeColor.set(1.0, 0.68, 0.24, 0.66);
+        rig.boltColor.set(1.0, 0.88, 0.48, 1.0);
         rig.boltBody.setEnabled(true);
         break;
     }
   }
 
   private buildPickupPool(): void {
+    // Shared GPU-instanced prototypes for ALL 4 pickup layers + procedural fallback shapes (1 draw call each!)
+    const runeProto = this.trackMesh(
+      CreatePlane("hb-pickup-rune-proto", { size: 1.05 }, this.scene),
+    );
+    runeProto.material = this.matPickupRune;
+    runeProto.registerInstancedBuffer("color", 4);
+    runeProto.instancedBuffers.color = new Color4(1, 1, 1, 0.85);
+    runeProto.setEnabled(false);
+
+    const auraProto = this.trackMesh(
+      CreatePlane("hb-pickup-aura-proto", { size: 1.28 }, this.scene),
+    );
+    auraProto.material = this.matPickupAura;
+    auraProto.registerInstancedBuffer("color", 4);
+    auraProto.instancedBuffers.color = new Color4(1, 1, 1, 0.52);
+    auraProto.setEnabled(false);
+
+    const beamProto = this.trackMesh(
+      CreateCylinder(
+        "hb-pickup-beam-proto",
+        {
+          height: 1.55,
+          diameterTop: 0.34,
+          diameterBottom: 0.16,
+          tessellation: 12,
+          cap: Mesh.NO_CAP,
+        },
+        this.scene,
+      ),
+    );
+    beamProto.material = this.matPickupBeam;
+    beamProto.registerInstancedBuffer("color", 4);
+    beamProto.instancedBuffers.color = new Color4(1, 1, 1, 0.72);
+    beamProto.setEnabled(false);
+
+    const moteProto = this.trackMesh(
+      CreateBox("hb-pickup-mote-proto", { width: 0.055, height: 0.09, depth: 0.055 }, this.scene),
+    );
+    moteProto.material = this.matPickupMote;
+    moteProto.registerInstancedBuffer("color", 4);
+    moteProto.instancedBuffers.color = new Color4(1, 1, 1, 0.9);
+    moteProto.setEnabled(false);
+
+    // Instanced procedural fallback shape prototypes (eliminates 288 unique mesh bloat!)
+    const makeFbProto = (mesh: Mesh): Mesh => {
+      const tracked = this.trackMesh(mesh);
+      tracked.material = this.matPickupFallback;
+      tracked.registerInstancedBuffer("color", 4);
+      tracked.instancedBuffers.color = new Color4(1, 1, 1, 1);
+      tracked.setEnabled(false);
+      return tracked;
+    };
+
+    const fbCrossVProto = makeFbProto(
+      CreateBox(
+        "hb-pickup-fb-cross-v-proto",
+        { width: 0.16, height: 0.44, depth: 0.14 },
+        this.scene,
+      ),
+    );
+    const fbCrossHProto = makeFbProto(
+      CreateBox(
+        "hb-pickup-fb-cross-h-proto",
+        { width: 0.44, height: 0.16, depth: 0.14 },
+        this.scene,
+      ),
+    );
+    const fbArmorProto = makeFbProto(
+      CreateCylinder(
+        "hb-pickup-fb-armor-proto",
+        { height: 0.46, diameterTop: 0.12, diameterBottom: 0.42, tessellation: 6 },
+        this.scene,
+      ),
+    );
+    const fbShellProto = makeFbProto(
+      CreateCylinder(
+        "hb-pickup-fb-shell-proto",
+        { height: 0.36, diameter: 0.14, tessellation: 8 },
+        this.scene,
+      ),
+    );
+    const fbCrateProto = makeFbProto(
+      CreateBox("hb-pickup-fb-crate-proto", { width: 0.42, height: 0.3, depth: 0.32 }, this.scene),
+    );
+    const fbGemProto = makeFbProto(
+      CreateCylinder(
+        "hb-pickup-fb-gem-proto",
+        { height: 0.54, diameterTop: 0.04, diameterBottom: 0.36, tessellation: 5 },
+        this.scene,
+      ),
+    );
+    const fbOrbProto = makeFbProto(
+      CreateSphere("hb-pickup-fb-orb-proto", { diameter: 0.44, segments: 8 }, this.scene),
+    );
+
+    const makeColorInst = (
+      proto: Mesh,
+      name: string,
+      parent: TransformNode,
+      color: Color4,
+    ): InstancedMesh => {
+      const inst = proto.createInstance(name);
+      inst.isPickable = false;
+      inst.parent = parent;
+      inst.instancedBuffers.color = color;
+      this.disposables.push(inst);
+      return inst;
+    };
+
     for (let i = 0; i < MAX_PICKUP_POOL; i += 1) {
       const root = this.trackNode(new TransformNode(`hb-pickup-${String(i)}`, this.scene));
       root.setEnabled(false);
 
-      const ring = this.trackMesh(
-        CreateTorus(
-          `hb-pickup-ring-${String(i)}`,
-          { diameter: 0.72, thickness: 0.055, tessellation: 16 },
-          this.scene,
-        ),
-      );
-      ring.parent = root;
-      ring.position.y = 0.05;
-      ring.material = this.matPickupHealth;
+      // Layer 1: Grounded Floor Rune Disc pinned cleanly to floorY + 0.03 (NEVER bobs!)
+      const runeColor = new Color4(1, 1, 1, 0.85);
+      const runeDisc = makeColorInst(runeProto, `hb-pickup-rune-${String(i)}`, root, runeColor);
+      runeDisc.position.set(0, 0.03, 0);
+      runeDisc.rotation.x = Math.PI * 0.5;
 
-      const healthGroup = this.trackNode(
-        new TransformNode(`hb-pickup-hp-${String(i)}`, this.scene),
+      // Layer 2: Bobbing/spinning body pivot holding either pre-warmed .glb or instanced fallback
+      const bodyPivot = this.trackNode(
+        new TransformNode(`hb-pickup-body-${String(i)}`, this.scene),
       );
-      healthGroup.parent = root;
-      const crossV = this.trackMesh(
-        CreateBox(
-          `hb-pickup-hp-v-${String(i)}`,
-          { width: 0.16, height: 0.44, depth: 0.14 },
-          this.scene,
-        ),
-      );
-      crossV.parent = healthGroup;
-      crossV.position.y = 0.45;
-      crossV.material = this.matPickupHealth;
-      const crossH = this.trackMesh(
-        CreateBox(
-          `hb-pickup-hp-h-${String(i)}`,
-          { width: 0.44, height: 0.16, depth: 0.14 },
-          this.scene,
-        ),
-      );
-      crossH.parent = healthGroup;
-      crossH.position.y = 0.45;
-      crossH.material = this.matPickupHealth;
+      bodyPivot.parent = root;
+      bodyPivot.position.set(0, 0.48, 0);
 
-      const armorShard = this.trackMesh(
-        CreateCylinder(
-          `hb-pickup-armor-${String(i)}`,
-          { height: 0.46, diameterTop: 0.12, diameterBottom: 0.42, tessellation: 6 },
-          this.scene,
-        ),
+      const fallbackRoot = this.trackNode(
+        new TransformNode(`hb-pickup-fb-${String(i)}`, this.scene),
       );
-      armorShard.parent = root;
-      armorShard.position.y = 0.45;
-      armorShard.material = this.matPickupArmor;
-      armorShard.setEnabled(false);
+      fallbackRoot.parent = bodyPivot;
 
-      const shellsGroup = this.trackNode(
-        new TransformNode(`hb-pickup-shells-${String(i)}`, this.scene),
+      const fbCrossVColor = new Color4(1, 1, 1, 1);
+      const fbCrossV = makeColorInst(
+        fbCrossVProto,
+        `hb-pickup-hp-v-${String(i)}`,
+        fallbackRoot,
+        fbCrossVColor,
       );
-      shellsGroup.parent = root;
-      shellsGroup.setEnabled(false);
-      for (let s = -1; s <= 1; s += 2) {
-        const casing = this.trackMesh(
-          CreateCylinder(
-            `hb-pickup-shell-${String(i)}-${s < 0 ? "l" : "r"}`,
-            { height: 0.36, diameter: 0.14, tessellation: 8 },
-            this.scene,
-          ),
+      fbCrossV.setEnabled(false);
+
+      const fbCrossHColor = new Color4(1, 1, 1, 1);
+      const fbCrossH = makeColorInst(
+        fbCrossHProto,
+        `hb-pickup-hp-h-${String(i)}`,
+        fallbackRoot,
+        fbCrossHColor,
+      );
+      fbCrossH.setEnabled(false);
+
+      const fbArmorColor = new Color4(1, 1, 1, 1);
+      const fbArmor = makeColorInst(
+        fbArmorProto,
+        `hb-pickup-armor-${String(i)}`,
+        fallbackRoot,
+        fbArmorColor,
+      );
+      fbArmor.setEnabled(false);
+
+      const fbShellLColor = new Color4(1, 1, 1, 1);
+      const fbShellL = makeColorInst(
+        fbShellProto,
+        `hb-pickup-shell-${String(i)}-l`,
+        fallbackRoot,
+        fbShellLColor,
+      );
+      fbShellL.position.set(-0.12, 0, 0);
+      fbShellL.setEnabled(false);
+
+      const fbShellRColor = new Color4(1, 1, 1, 1);
+      const fbShellR = makeColorInst(
+        fbShellProto,
+        `hb-pickup-shell-${String(i)}-r`,
+        fallbackRoot,
+        fbShellRColor,
+      );
+      fbShellR.position.set(0.12, 0, 0);
+      fbShellR.setEnabled(false);
+
+      const fbCrateColor = new Color4(1, 1, 1, 1);
+      const fbCrate = makeColorInst(
+        fbCrateProto,
+        `hb-pickup-crate-${String(i)}`,
+        fallbackRoot,
+        fbCrateColor,
+      );
+      fbCrate.setEnabled(false);
+
+      const fbGemColor = new Color4(1, 1, 1, 1);
+      const fbGem = makeColorInst(
+        fbGemProto,
+        `hb-pickup-gem-${String(i)}`,
+        fallbackRoot,
+        fbGemColor,
+      );
+      fbGem.setEnabled(false);
+
+      const fbOrbColor = new Color4(1, 1, 1, 1);
+      const fbOrb = makeColorInst(
+        fbOrbProto,
+        `hb-pickup-orb-${String(i)}`,
+        fallbackRoot,
+        fbOrbColor,
+      );
+      fbOrb.setEnabled(false);
+
+      // Layer 3: Additive billboard radial aura halo echoing DOOM: The Dark Ages luminous pickup halos
+      const auraColor = new Color4(1, 1, 1, 0.52);
+      const auraHalo = makeColorInst(
+        auraProto,
+        `hb-pickup-aura-${String(i)}`,
+        bodyPivot,
+        auraColor,
+      );
+      auraHalo.billboardMode = Mesh.BILLBOARDMODE_ALL;
+
+      // Layer 4A: Translucent tapered vertical light beacon shaft
+      const beamColor = new Color4(1, 1, 1, 0.18);
+      const beaconBeam = makeColorInst(beamProto, `hb-pickup-beam-${String(i)}`, root, beamColor);
+
+      // Layer 4B: 2 GPU-instanced rising/orbiting energy motes per pickup (1 draw call for all 64 motes)
+      const motes: InstancedMesh[] = [];
+      const moteColors: Color4[] = [];
+      for (let mIdx = 0; mIdx < PICKUP_MOTES_PER_RIG; mIdx += 1) {
+        const mColor = new Color4(1, 1, 1, 0.85);
+        const mote = makeColorInst(
+          moteProto,
+          `hb-pickup-mote-${String(i)}-${String(mIdx)}`,
+          root,
+          mColor,
         );
-        casing.parent = shellsGroup;
-        casing.position.set(s * 0.12, 0.42, 0);
-        casing.material = this.matPickupShells;
+        motes.push(mote);
+        moteColors.push(mColor);
       }
-
-      const crateBox = this.trackMesh(
-        CreateBox(
-          `hb-pickup-crate-${String(i)}`,
-          { width: 0.42, height: 0.3, depth: 0.32 },
-          this.scene,
-        ),
-      );
-      crateBox.parent = root;
-      crateBox.position.y = 0.44;
-      crateBox.material = this.matPickupUniversal;
-      crateBox.setEnabled(false);
-
-      const gemCrystal = this.trackMesh(
-        CreateCylinder(
-          `hb-pickup-gem-${String(i)}`,
-          { height: 0.54, diameterTop: 0.04, diameterBottom: 0.36, tessellation: 5 },
-          this.scene,
-        ),
-      );
-      gemCrystal.parent = root;
-      gemCrystal.position.y = 0.48;
-      gemCrystal.material = this.matPickupRuby;
-      gemCrystal.setEnabled(false);
-
-      const orbCore = this.trackMesh(
-        CreateSphere(`hb-pickup-orb-${String(i)}`, { diameter: 0.44, segments: 8 }, this.scene),
-      );
-      orbCore.parent = root;
-      orbCore.position.y = 0.52;
-      orbCore.material = this.matPickupEssence;
-      orbCore.setEnabled(false);
 
       this.pickupPool.push({
         root,
-        ring,
-        healthGroup,
-        armorShard,
-        shellsGroup,
-        crateBox,
-        gemCrystal,
-        orbCore,
+        bodyPivot,
+        fallbackRoot,
+        runeDisc,
+        runeColor,
+        auraHalo,
+        auraColor,
+        beaconBeam,
+        beamColor,
+        motes,
+        moteColors,
+        fbCrossV,
+        fbCrossVColor,
+        fbCrossH,
+        fbCrossHColor,
+        fbArmor,
+        fbArmorColor,
+        fbShellL,
+        fbShellLColor,
+        fbShellR,
+        fbShellRColor,
+        fbCrate,
+        fbCrateColor,
+        fbGem,
+        fbGemColor,
+        fbOrb,
+        fbOrbColor,
+        assignedGlb: null,
         inUse: false,
         lastKind: null,
+        lastUsingGlb: false,
       });
     }
+  }
+
+  private releasePickupGlb(rig: PickupRig): void {
+    const slot = rig.assignedGlb;
+    if (!slot) {
+      return;
+    }
+    slot.inUse = false;
+    slot.instance.root.setEnabled(false);
+    slot.instance.root.parent = null;
+    rig.assignedGlb = null;
+  }
+
+  private acquirePickupGlb(kind: PickupKind): PickupGlbSlot | null {
+    const pool = this.pickupGlbPools.get(kind);
+    if (!pool) {
+      return null;
+    }
+    for (let i = 0; i < pool.length; i += 1) {
+      const slot = pool[i];
+      if (slot && !slot.inUse) {
+        slot.inUse = true;
+        return slot;
+      }
+    }
+    return null;
   }
 
   private syncPickups(pickups: readonly PickupState[], clock: number): void {
     const count = Math.min(pickups.length, this.pickupPool.length);
 
+    // Pass 1: Release any pre-warmed .glb instances whose slot is no longer active or changed kind
+    for (let i = 0; i < this.pickupPool.length; i += 1) {
+      const rig = this.pickupPool[i];
+      if (!rig) {
+        continue;
+      }
+      const p = i < count ? pickups[i] : undefined;
+      if (!p) {
+        this.releasePickupGlb(rig);
+        rig.inUse = false;
+        if (rig.root.isEnabled()) {
+          rig.root.setEnabled(false);
+        }
+      } else if (rig.assignedGlb && rig.assignedGlb.kind !== p.kind) {
+        this.releasePickupGlb(rig);
+      }
+    }
+
+    // Pass 2: Sync all active pickups (zero heap allocations!)
     for (let i = 0; i < count; i += 1) {
       const p = pickups[i];
       const rig = this.pickupPool[i];
@@ -3497,77 +4727,164 @@ export class HellbreakerEntities3d {
         rig.root.setEnabled(true);
       }
 
-      const bob = Math.sin(clock * 3.8 + p.bobPhase) * 0.1;
-      rig.root.position.set(p.x, p.y + bob, p.z);
-      rig.root.rotation.y = clock * 2.4 + p.bobPhase;
+      const style = PICKUP_VISUAL_STYLES[p.kind];
 
-      if (rig.lastKind !== p.kind) {
-        rig.lastKind = p.kind;
-        this.applyPickupKind(rig, p.kind);
-      }
-    }
-
-    for (let i = count; i < this.pickupPool.length; i += 1) {
-      const rig = this.pickupPool[i];
-      if (rig) {
-        rig.inUse = false;
-        if (rig.root.isEnabled()) {
-          rig.root.setEnabled(false);
+      // Attach a pre-warmed .glb instance if available (never allocates in sync!)
+      if (!rig.assignedGlb) {
+        const glbSlot = this.acquirePickupGlb(p.kind);
+        if (glbSlot) {
+          glbSlot.instance.root.parent = rig.bodyPivot;
+          glbSlot.instance.root.position.set(0, 0, 0);
+          glbSlot.instance.root.rotation.set(0, 0, 0);
+          glbSlot.instance.root.scaling.set(style.glbScale, style.glbScale, style.glbScale);
+          glbSlot.instance.root.setEnabled(true);
+          rig.assignedGlb = glbSlot;
         }
+      }
+
+      const usingGlb = rig.assignedGlb !== null;
+      if (rig.lastKind !== p.kind || rig.lastUsingGlb !== usingGlb) {
+        rig.lastKind = p.kind;
+        rig.lastUsingGlb = usingGlb;
+        this.applyPickupKind(rig, p.kind, usingGlb);
+      }
+
+      const floorY = p.floorY ?? getBaseFloorY(p.z);
+      const vacuuming = p.vacuuming === true;
+      const isDespawnWarn = p.life < PICKUP_DESPAWN_WARN_SEC;
+      const blinkFreq = p.life < 1.5 ? 28 : 16;
+      const blinkVisible = !isDespawnWarn || Math.sin(clock * blinkFreq + p.id) >= -0.15;
+
+      // Root pinned strictly to floorY so Layer 1 floor rune disc NEVER floats or bobs!
+      rig.root.position.set(p.x, floorY, p.z);
+
+      // Layer 1: Grounded Floor Rune Disc at local y = 0.03
+      const runeScale = vacuuming ? 0.52 : style.isRare ? 1.16 : 0.96;
+      const runePulse = 1 + Math.sin(clock * 3.2 + p.id) * 0.05;
+      rig.runeDisc.position.set(0, 0.03, 0);
+      rig.runeDisc.rotation.set(Math.PI * 0.5, 0, clock * 0.9 + p.id);
+      rig.runeDisc.scaling.set(runeScale * runePulse, runeScale * runePulse, 1);
+      rig.runeColor.set(style.r, style.g, style.b, vacuuming ? 0.25 : blinkVisible ? 0.86 : 0.22);
+
+      // Layer 2: Single smooth bobPhase bob + clean spin (fixes double-bobPhase wobble bug!)
+      const localBodyY = Math.max(0.48, p.y - floorY + 0.48);
+      const bob = vacuuming ? 0 : Math.sin(p.bobPhase) * 0.09;
+      rig.bodyPivot.position.set(0, localBodyY + bob, 0);
+      rig.bodyPivot.rotation.set(
+        vacuuming ? 0.34 : 0,
+        p.bobPhase * 0.85,
+        vacuuming ? Math.sin(clock * 18 + p.id) * 0.14 : 0,
+      );
+      if (vacuuming) {
+        rig.bodyPivot.scaling.set(0.76, 1.18, 0.76);
+      } else {
+        rig.bodyPivot.scaling.set(1, 1, 1);
+      }
+      if (rig.bodyPivot.isEnabled() !== blinkVisible) {
+        rig.bodyPivot.setEnabled(blinkVisible);
+      }
+
+      // Layer 3: Luminous billboard radial aura halo around pickup body
+      const auraPulse = (style.isRare ? 1.16 : 0.96) * (1 + Math.sin(clock * 4.5 + p.id) * 0.08);
+      rig.auraHalo.scaling.set(auraPulse, auraPulse, 1);
+      rig.auraColor.set(
+        style.r,
+        style.g,
+        style.b,
+        blinkVisible ? style.auraAlpha * (vacuuming ? 0.85 : 1.0) : 0.1,
+      );
+
+      // Layer 4A: Ultra-subtle open-ended wispy vertical light column (zero washout over .glb pickups)
+      const showBeam = !vacuuming && blinkVisible;
+      if (rig.beaconBeam.isEnabled() !== showBeam) {
+        rig.beaconBeam.setEnabled(showBeam);
+      }
+      if (showBeam) {
+        const beamPulse = 1 + Math.sin(clock * 2.8 + p.id * 1.3) * 0.06;
+        const beamScaleY = style.beamHeight / 1.55;
+        rig.beaconBeam.position.set(0, style.beamHeight * 0.5 + 0.1, 0);
+        rig.beaconBeam.scaling.set(beamPulse, beamScaleY, beamPulse);
+        rig.beamColor.set(style.r, style.g, style.b, style.beamAlpha);
+      }
+
+      // Layer 4B: 2 GPU-instanced rising/orbiting energy motes
+      const showMotes = !vacuuming && blinkVisible;
+      for (let mIdx = 0; mIdx < rig.motes.length; mIdx += 1) {
+        const mote = rig.motes[mIdx];
+        const mColor = rig.moteColors[mIdx];
+        if (!mote || !mColor) {
+          continue;
+        }
+        if (mote.isEnabled() !== showMotes) {
+          mote.setEnabled(showMotes);
+        }
+        if (!showMotes) {
+          continue;
+        }
+        const cycle = (clock * 0.72 + mIdx * 0.5 + p.id * 0.23) % 1;
+        const angle = clock * 2.1 + mIdx * Math.PI + p.id * 1.1;
+        const orbitR = (style.isRare ? 0.36 : 0.28) * (1 - cycle * 0.25);
+        const riseY = 0.16 + cycle * (style.isRare ? 1.55 : 1.05);
+        const env = cycle < 0.2 ? cycle / 0.2 : cycle > 0.75 ? (1 - cycle) / 0.25 : 1.0;
+        const ms = Math.max(0.15, env * (style.isRare ? 1.1 : 0.85));
+        mote.position.set(Math.cos(angle) * orbitR, riseY, Math.sin(angle) * orbitR);
+        mote.rotation.set(clock * 3.5 + mIdx, angle, clock * 2.6);
+        mote.scaling.set(ms, ms, ms);
+        mColor.set(
+          Math.min(1, style.r + 0.25),
+          Math.min(1, style.g + 0.25),
+          Math.min(1, style.b + 0.25),
+          env * 0.88,
+        );
       }
     }
   }
 
-  private applyPickupKind(rig: PickupRig, kind: PickupKind): void {
-    rig.healthGroup.setEnabled(false);
-    rig.armorShard.setEnabled(false);
-    rig.shellsGroup.setEnabled(false);
-    rig.crateBox.setEnabled(false);
-    rig.gemCrystal.setEnabled(false);
-    rig.orbCore.setEnabled(false);
+  private applyPickupKind(rig: PickupRig, kind: PickupKind, usingGlb: boolean): void {
+    const style = PICKUP_VISUAL_STYLES[kind];
+    rig.fallbackRoot.setEnabled(!usingGlb);
 
-    switch (kind) {
+    rig.fbCrossV.setEnabled(false);
+    rig.fbCrossH.setEnabled(false);
+    rig.fbArmor.setEnabled(false);
+    rig.fbShellL.setEnabled(false);
+    rig.fbShellR.setEnabled(false);
+    rig.fbCrate.setEnabled(false);
+    rig.fbGem.setEnabled(false);
+    rig.fbOrb.setEnabled(false);
+
+    if (usingGlb) {
+      return;
+    }
+
+    switch (style.fallbackShape) {
       case "health":
-        rig.healthGroup.setEnabled(true);
-        rig.ring.material = this.matPickupHealth;
+        rig.fbCrossV.setEnabled(true);
+        rig.fbCrossH.setEnabled(true);
+        rig.fbCrossVColor.set(style.r, style.g, style.b, 1);
+        rig.fbCrossHColor.set(style.r, style.g, style.b, 1);
         break;
       case "armor":
-        rig.armorShard.setEnabled(true);
-        rig.ring.material = this.matPickupArmor;
+        rig.fbArmor.setEnabled(true);
+        rig.fbArmorColor.set(style.r, style.g, style.b, 1);
         break;
       case "shells":
-        rig.shellsGroup.setEnabled(true);
-        rig.ring.material = this.matPickupShells;
+        rig.fbShellL.setEnabled(true);
+        rig.fbShellR.setEnabled(true);
+        rig.fbShellLColor.set(style.r, style.g, style.b, 1);
+        rig.fbShellRColor.set(style.r, style.g, style.b, 1);
         break;
-      case "universal-ammo":
-        rig.crateBox.setEnabled(true);
-        rig.crateBox.material = this.matPickupUniversal;
-        rig.ring.material = this.matPickupUniversal;
+      case "crate":
+        rig.fbCrate.setEnabled(true);
+        rig.fbCrateColor.set(style.r, style.g, style.b, 1);
         break;
-      case "gold":
-        rig.crateBox.setEnabled(true);
-        rig.crateBox.material = this.matPickupGold;
-        rig.ring.material = this.matPickupGold;
+      case "gem":
+        rig.fbGem.setEnabled(true);
+        rig.fbGemColor.set(style.r, style.g, style.b, 1);
         break;
-      case "ruby":
-        rig.gemCrystal.setEnabled(true);
-        rig.gemCrystal.material = this.matPickupRuby;
-        rig.ring.material = this.matPickupRuby;
-        break;
-      case "wraithstone":
-        rig.gemCrystal.setEnabled(true);
-        rig.gemCrystal.material = this.matPickupWraithstone;
-        rig.ring.material = this.matPickupWraithstone;
-        break;
-      case "demonic-essence":
-        rig.orbCore.setEnabled(true);
-        rig.orbCore.material = this.matPickupEssence;
-        rig.ring.material = this.matPickupEssence;
-        break;
-      case "life-sigil":
-        rig.orbCore.setEnabled(true);
-        rig.orbCore.material = this.matPickupSigil;
-        rig.ring.material = this.matPickupSigil;
+      case "orb":
+        rig.fbOrb.setEnabled(true);
+        rig.fbOrbColor.set(style.r, style.g, style.b, 1);
         break;
     }
   }

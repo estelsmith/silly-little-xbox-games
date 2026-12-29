@@ -35,6 +35,28 @@ const PRIORITY_AUDIO_IDS: readonly HellbreakerAudioClipId[] = [
   "shield-parry-1",
   "shield-parry-2",
   "stinger-parry-slowmo",
+  "shield-block",
+  "shield-throw-1",
+  "shield-charge",
+  "melee-gauntlet-1",
+  "hit-confirm",
+  "player-hurt",
+  "parry-telegraph",
+  "enemy-telegraph-red",
+  "demon-fireball",
+  "enemy-heavy-mortar",
+  "enemy-plasma-shot",
+  "enemy-melee-strike",
+  "enemy-projectile-impact",
+  "demon-fodder",
+  "demon-heavy",
+  "demon-death",
+  "armor-shatter",
+  "pickup-health",
+  "pickup-armor",
+  "pickup-ammo",
+  "pickup-gold",
+  "pickup-relic",
   "loop-shield-saw-rev",
   "music-combat",
 ];
@@ -151,9 +173,9 @@ export class HellbreakerAudio {
     this.getSharedAudioContext = getSharedAudioContext;
     this.bank = new SoundBank(AUDIO_ASSET_LIST, {
       masterGain: MASTER_GAIN,
-      musicGain: 0.72,
-      sfxGain: 0.95,
-      ambienceGain: 0.85,
+      musicGain: 0.6,
+      sfxGain: 1.08,
+      ambienceGain: 0.72,
       reverbIrClipId: "ir-gothic-hall",
       reverbWet: 0.14,
       enableCompressor: true,
@@ -636,7 +658,8 @@ export class HellbreakerAudio {
   private playPickupEvent(kind: PickupKind): "played" | "throttled" | "missing" {
     switch (kind) {
       case "health":
-        return this.playClip("pickup-vitals", {
+        return this.playClip("pickup-health", {
+          gain: 1.05,
           rate: 1.0,
           cooldownSec: 0.05,
           maxConcurrent: 3,
@@ -645,29 +668,20 @@ export class HellbreakerAudio {
           duckMusic: 0,
         });
       case "armor":
-        return this.playClip("pickup-vitals", {
-          rate: 0.84,
+        return this.playClip("pickup-armor", {
+          gain: 1.08,
+          rate: 1.0,
           cooldownSec: 0.05,
           maxConcurrent: 3,
           rateJitter: 0.04,
           sendToReverb: 0.06,
           duckMusic: 0,
         });
-      case "demonic-essence":
-      case "life-sigil":
-        return this.playClip("pickup-vitals", {
-          gain: 1.14,
-          rate: 1.16,
-          cooldownSec: 0.08,
-          maxConcurrent: 2,
-          rateJitter: 0.02,
-          sendToReverb: 0.16,
-          duckMusic: 0,
-        });
       case "shells":
       case "universal-ammo":
         return this.playClip("pickup-ammo", {
-          rate: kind === "universal-ammo" ? 1.08 : 1.0,
+          gain: 1.04,
+          rate: kind === "universal-ammo" ? 1.06 : 1.0,
           cooldownSec: 0.05,
           maxConcurrent: 3,
           rateJitter: 0.04,
@@ -675,16 +689,37 @@ export class HellbreakerAudio {
           duckMusic: 0,
         });
       case "gold":
-      case "ruby":
-      case "wraithstone":
         return this.playClip("pickup-gold", {
-          rate: kind === "wraithstone" ? 1.22 : kind === "ruby" ? 1.12 : 1.0,
+          gain: 1.06,
+          rate: 1.0,
           cooldownSec: 0.05,
           maxConcurrent: 3,
           rateJitter: 0.04,
           sendToReverb: 0.06,
           duckMusic: 0,
         });
+      case "ruby":
+      case "wraithstone":
+      case "demonic-essence":
+      case "life-sigil": {
+        const rate =
+          kind === "life-sigil"
+            ? 1.14
+            : kind === "demonic-essence"
+              ? 1.08
+              : kind === "wraithstone"
+                ? 1.04
+                : 1.0;
+        return this.playClip("pickup-relic", {
+          gain: 1.12,
+          rate,
+          cooldownSec: 0.08,
+          maxConcurrent: 2,
+          rateJitter: 0.02,
+          sendToReverb: 0.16,
+          duckMusic: 0,
+        });
+      }
     }
   }
 
@@ -725,9 +760,8 @@ export class HellbreakerAudio {
         break;
 
       case "shield-block":
-        status = this.playClip("shield-parry-1", {
-          rate: 0.65,
-          gain: 0.72,
+        status = this.playClip("shield-block", {
+          gain: 0.96,
           cooldownSec: 0.06,
           maxConcurrent: 2,
           rateJitter: 0.04,
@@ -1131,9 +1165,8 @@ export class HellbreakerAudio {
         break;
 
       case "player-damage":
-        status = this.playClip("melee-gauntlet-2", {
-          rate: 0.72,
-          gain: 0.95,
+        status = this.playClip("player-hurt", {
+          gain: 1.05,
           cooldownSec: 0.09,
           maxConcurrent: 2,
           rateJitter: 0.05,
@@ -1154,6 +1187,20 @@ export class HellbreakerAudio {
           duckMusic: 0,
         });
         fallbackCooldownSec = 0.09;
+        break;
+
+      case "enemy-telegraph-red":
+        status = this.playClip("enemy-telegraph-red", {
+          gain: this.getDistanceGain(event.position, 0.55),
+          rate: isBossEnemy(event.enemyKind) ? 0.88 : isHeavyEnemy(event.enemyKind) ? 0.95 : 1.0,
+          pan: clampPan(event.pan),
+          cooldownSec: 0.14,
+          maxConcurrent: 2,
+          rateJitter: 0.03,
+          sendToReverb: 0.14,
+          duckMusic: 0,
+        });
+        fallbackCooldownSec = 0.12;
         break;
 
       case "enemy-roar":
@@ -1191,9 +1238,16 @@ export class HellbreakerAudio {
         fallbackCooldownSec = 0.18;
         break;
 
-      case "enemy-fireball":
-        status = this.playClip("demon-fireball", {
-          gain: this.getDistanceGain(event.position),
+      case "enemy-fireball": {
+        const clipId: HellbreakerAudioClipId =
+          event.projectileKind === "plasma-enemy"
+            ? "enemy-plasma-shot"
+            : event.enemyKind === "mancubus" || event.enemyKind === "hell-titan"
+              ? "enemy-heavy-mortar"
+              : "demon-fireball";
+        status = this.playClip(clipId, {
+          gain: 1.05 * this.getDistanceGain(event.position, 0.45),
+          rate: event.enemyKind === "hell-titan" ? 0.84 : 1.0,
           pan: clampPan(event.pan),
           cooldownSec: 0.14,
           maxConcurrent: 3,
@@ -1202,6 +1256,45 @@ export class HellbreakerAudio {
           duckMusic: 0,
         });
         fallbackCooldownSec = 0.12;
+        break;
+      }
+
+      case "enemy-melee-attack": {
+        const isTitan = event.enemyKind === "hell-titan";
+        const baseGain = (isTitan ? 1.2 : 1.05) * (event.hit ? 1.08 : 0.92);
+        status = this.playClip("enemy-melee-strike", {
+          gain: baseGain * this.getDistanceGain(event.position, 0.5),
+          rate: isTitan ? 0.78 : 1.0,
+          pan: clampPan(event.pan),
+          cooldownSec: 0.12,
+          maxConcurrent: 2,
+          rateJitter: 0.04,
+          sendToReverb: isTitan ? 0.24 : 0.16,
+          duckMusic: 0,
+        });
+        fallbackCooldownSec = 0.1;
+        break;
+      }
+
+      case "projectile-impact":
+        if (event.hitType === "wall" || event.hitType === "floor" || event.hitType === "enemy") {
+          status = this.playClip("enemy-projectile-impact", {
+            gain:
+              (event.projectileKind === "reflected-surge" ? 1.15 : 0.85) *
+              this.getDistanceGain(event.position),
+            rate: event.projectileKind === "reflected-surge" ? 1.12 : 1.0,
+            pan: clampPan(event.pan),
+            cooldownSec: 0.08,
+            maxConcurrent: 3,
+            rateJitter: 0.06,
+            sendToReverb: 0.14,
+            duckMusic: 0,
+          });
+          fallbackCooldownSec = 0.08;
+        } else {
+          // Shield-block and player-hurt already own shield/player impact cues; skip to prevent mud.
+          status = "throttled";
+        }
         break;
 
       case "enemy-hit": {
@@ -1228,13 +1321,12 @@ export class HellbreakerAudio {
             });
           }
         } else {
-          status = this.playClip("melee-gauntlet-1", {
+          status = this.playClip("hit-confirm", {
             pan: clampPan(event.pan),
-            gain: 0.45 * distGain,
-            rate: 1.32,
+            gain: 0.88 * distGain,
             cooldownSec: 0.05,
             maxConcurrent: 3,
-            rateJitter: 0.06,
+            rateJitter: 0.05,
             sendToReverb: 0.06,
             duckMusic: 0,
           });
@@ -1381,7 +1473,11 @@ export class HellbreakerAudio {
     }
     this.syncMusicTrack(ctx);
 
-    const targetLowpassHz = snapshot.slowMoTimer > 0 || snapshot.weaponWheelOpen ? 2400 : 20000;
+    const targetLowpassHz = snapshot.weaponWheelOpen
+      ? 2400
+      : snapshot.slowMoTimer > 0
+        ? 8500
+        : 20000;
     if (Math.abs(targetLowpassHz - this.lastMasterLowpassHz) > 50) {
       this.lastMasterLowpassHz = targetLowpassHz;
       this.bank.setMasterLowpassHz(targetLowpassHz, 0.12);

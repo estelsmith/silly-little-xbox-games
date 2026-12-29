@@ -22,6 +22,15 @@
 // @source-hash prop-brazier:afb9a94ebc2b6ccd
 // @source-hash prop-war-banner:99717ebeb79032bd
 // @source-hash slayer-diorama:0ed53bbc7d6d5c4f
+// @source-hash pickup-health:ab7e79fa5753f824
+// @source-hash pickup-armor:114a5d79df0ac998
+// @source-hash pickup-shells:e7ab120de375d510
+// @source-hash pickup-ammo:817538878ea5dfe9
+// @source-hash pickup-gold:0f05786790d2fc0e
+// @source-hash pickup-ruby:5a0abb325975cc30
+// @source-hash pickup-wraithstone:1358ddcbd74f25db
+// @source-hash pickup-essence:c923cb0a442798eb
+// @source-hash pickup-sigil:90b35f2cb2e908bf
 
 import type { CompiledModelAsset } from "../../../shared/modelAssets.ts";
 import vmShieldSawModelUrl from "./vm-shield-saw.glb";
@@ -46,6 +55,15 @@ import propGothicArchModelUrl from "./prop-gothic-arch.glb";
 import propBrazierModelUrl from "./prop-brazier.glb";
 import propWarBannerModelUrl from "./prop-war-banner.glb";
 import slayerDioramaModelUrl from "./slayer-diorama.glb";
+import pickupHealthModelUrl from "./pickup-health.glb";
+import pickupArmorModelUrl from "./pickup-armor.glb";
+import pickupShellsModelUrl from "./pickup-shells.glb";
+import pickupAmmoModelUrl from "./pickup-ammo.glb";
+import pickupGoldModelUrl from "./pickup-gold.glb";
+import pickupRubyModelUrl from "./pickup-ruby.glb";
+import pickupWraithstoneModelUrl from "./pickup-wraithstone.glb";
+import pickupEssenceModelUrl from "./pickup-essence.glb";
+import pickupSigilModelUrl from "./pickup-sigil.glb";
 
 export const VM_SHIELD_SAW_MODEL: CompiledModelAsset = {
   id: "vm-shield-saw",
@@ -375,4 +393,139 @@ export const SLAYER_DIORAMA_MODEL: CompiledModelAsset = {
   triangles: 17679,
   materials: 1,
   animations: ["Idle"],
+};
+
+export const PICKUP_HEALTH_MODEL: CompiledModelAsset = {
+  id: "pickup-health",
+  url: pickupHealthModelUrl,
+  kind: "prop",
+  pivot: "center",
+  bounds: {
+    width: 0.408,
+    height: 0.56,
+    depth: 0.331,
+  },
+  triangles: 1080,
+  materials: 4,
+  animations: [],
+};
+
+export const PICKUP_ARMOR_MODEL: CompiledModelAsset = {
+  id: "pickup-armor",
+  url: pickupArmorModelUrl,
+  kind: "prop",
+  pivot: "center",
+  bounds: {
+    width: 0.51,
+    height: 0.58,
+    depth: 0.157,
+  },
+  triangles: 976,
+  materials: 4,
+  animations: [],
+};
+
+export const PICKUP_SHELLS_MODEL: CompiledModelAsset = {
+  id: "pickup-shells",
+  url: pickupShellsModelUrl,
+  kind: "prop",
+  pivot: "center",
+  bounds: {
+    width: 0.52,
+    height: 0.489,
+    depth: 0.187,
+  },
+  triangles: 1192,
+  materials: 4,
+  animations: [],
+};
+
+export const PICKUP_AMMO_MODEL: CompiledModelAsset = {
+  id: "pickup-ammo",
+  url: pickupAmmoModelUrl,
+  kind: "prop",
+  pivot: "center",
+  bounds: {
+    width: 0.6,
+    height: 0.49,
+    depth: 0.384,
+  },
+  triangles: 1400,
+  materials: 3,
+  animations: [],
+};
+
+export const PICKUP_GOLD_MODEL: CompiledModelAsset = {
+  id: "pickup-gold",
+  url: pickupGoldModelUrl,
+  kind: "prop",
+  pivot: "center",
+  bounds: {
+    width: 0.56,
+    height: 0.515,
+    depth: 0.331,
+  },
+  triangles: 684,
+  materials: 3,
+  animations: [],
+};
+
+export const PICKUP_RUBY_MODEL: CompiledModelAsset = {
+  id: "pickup-ruby",
+  url: pickupRubyModelUrl,
+  kind: "prop",
+  pivot: "center",
+  bounds: {
+    width: 0.342,
+    height: 0.58,
+    depth: 0.334,
+  },
+  triangles: 760,
+  materials: 3,
+  animations: [],
+};
+
+export const PICKUP_WRAITHSTONE_MODEL: CompiledModelAsset = {
+  id: "pickup-wraithstone",
+  url: pickupWraithstoneModelUrl,
+  kind: "prop",
+  pivot: "center",
+  bounds: {
+    width: 0.416,
+    height: 0.58,
+    depth: 0.374,
+  },
+  triangles: 732,
+  materials: 3,
+  animations: [],
+};
+
+export const PICKUP_ESSENCE_MODEL: CompiledModelAsset = {
+  id: "pickup-essence",
+  url: pickupEssenceModelUrl,
+  kind: "prop",
+  pivot: "center",
+  bounds: {
+    width: 0.6,
+    height: 0.565,
+    depth: 0.523,
+  },
+  triangles: 840,
+  materials: 3,
+  animations: [],
+};
+
+export const PICKUP_SIGIL_MODEL: CompiledModelAsset = {
+  id: "pickup-sigil",
+  url: pickupSigilModelUrl,
+  kind: "prop",
+  pivot: "center",
+  bounds: {
+    width: 0.573,
+    height: 0.6,
+    depth: 0.192,
+  },
+  triangles: 1174,
+  materials: 3,
+  animations: [],
 };

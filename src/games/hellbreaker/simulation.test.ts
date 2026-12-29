@@ -12,6 +12,11 @@ import {
   PARRY_HITSTOP_SEC,
   PARRY_REFLECT_MULTIPLIER,
   PARRY_SLOWMO_SCALE,
+  PICKUP_HOP_DURATION_SEC,
+  PICKUP_HOP_PEAK_Y,
+  PICKUP_VACUUM_MAX_SPEED,
+  PICKUP_VACUUM_MIN_SPEED,
+  PICKUP_VACUUM_RADIUS,
   PLAYER_MAX_ARMOR,
   PLAYER_MAX_HP,
   PLAYER_RADIUS,
@@ -820,7 +825,10 @@ describe("HellbreakerSimulation", () => {
           (e) => e.kind === "melee-swing" && e.meleeId === "gauntlet" && e.comboStep === 1 && e.hit,
         ),
       ).toBe(true);
-      expect(sim.getSnapshot().pickups.some((pk) => pk.kind === "universal-ammo")).toBe(true);
+      expect(
+        sim.getSnapshot().pickups.some((pk) => pk.kind === "universal-ammo") ||
+          ev1.some((e) => e.kind === "pickup-collected" && e.pickupKind === "universal-ammo"),
+      ).toBe(true);
       stepFrames(sim, 22, 1 / 60);
       expect(sim.getSnapshot().player.shells).toBeGreaterThan(0);
 
@@ -1542,6 +1550,392 @@ describe("HellbreakerSimulation", () => {
       sim.goToZone("warfront");
       expect(sim.getSnapshot().activeZone).toBe("warfront");
       expect(sim.getSnapshot().atlan.active).toBe(true);
+    });
+  });
+
+  describe("Pickup physics, ground-pinned floorY, hop arc, vacuum magnetism & debug helpers", () => {
+    it("spawns pickups grounded on floorY, hops along a parabolic arc, and settles cleanly", () => {
+      const sim = new HellbreakerSimulation(true);
+      sim.clearEnemiesAndProjectiles();
+      sim.setPlayerPose(0, 0, 10, Math.PI, 0);
+      sim.setPlayerVitals(PLAYER_MAX_HP, PLAYER_MAX_ARMOR, 14, SHIELD_MAX_HP);
+
+      // Kill an imp far enough away (> PICKUP_VACUUM_RADIUS) so the drop hops and settles on floorY
+      sim.spawnEnemy("imp-stalker", 0, 2, "advance");
+      sim.equipWeapon("impaler", true);
+      sim.step(1 / 60, makeInput({ fireJustPressed: true }));
+      const initialDrop = sim.getSnapshot().pickups.find((pk) => pk.kind === "gold");
+      expect(initialDrop).toBeDefined();
+      if (!initialDrop) return;
+      expect(initialDrop.floorY).toBeCloseTo(0, 4);
+      expect(initialDrop.vacuuming).toBe(false);
+
+      // Halfway through PICKUP_HOP_DURATION_SEC, pickup rises near PICKUP_HOP_PEAK_Y while floorY stays 0
+      stepFrames(sim, Math.round((PICKUP_HOP_DURATION_SEC * 0.5) / (1 / 60)), 1 / 60);
+      const midHop = sim.getSnapshot().pickups.find((pk) => pk.id === initialDrop.id);
+      expect(midHop).toBeDefined();
+      expect(midHop?.floorY).toBeCloseTo(0, 4);
+      expect(midHop?.y ?? 0).toBeGreaterThan(PICKUP_HOP_PEAK_Y * 0.85);
+
+      // After PICKUP_HOP_DURATION_SEC, pickup settles back cleanly onto floorY
+      stepFrames(sim, Math.ceil((PICKUP_HOP_DURATION_SEC * 0.65) / (1 / 60)), 1 / 60);
+      const settled = sim.getSnapshot().pickups.find((pk) => pk.id === initialDrop.id);
+      expect(settled).toBeDefined();
+      expect(settled?.floorY).toBeCloseTo(0, 4);
+      expect(settled?.y).toBeCloseTo(0, 4);
+    });
+
+    it("vacuums usable pickups within 5.0m faster than SPRINT_SPEED, lifts toward chest height, and emits position on collection", () => {
+      const sim = new HellbreakerSimulation(true);
+      sim.clearEnemiesAndProjectiles();
+      sim.setPlayerPose(0, 0, 0, 0, 0);
+      sim.setPlayerVitals(40, 10, 10, SHIELD_MAX_HP);
+
+      // Spawn a usable health pickup at 4.6m (within PICKUP_VACUUM_RADIUS=5.0m, outside old 3.5m)
+      const hpId = sim.spawnPickupDebug("health", 0, 4.6);
+      const before = sim.getSnapshot().pickups.find((pk) => pk.id === hpId);
+      expect(before).toBeDefined();
+      expect(before?.amount).toBe(25);
+      expect(before?.spawnAge).toBe(PICKUP_HOP_DURATION_SEC);
+      expect(before?.y).toBeCloseTo(0, 4);
+      expect(before?.floorY).toBeCloseTo(0, 4);
+
+      const dt = 1 / 60;
+      sim.step(dt, EMPTY_FRAME_INPUT);
+      const afterStep1 = sim.getSnapshot().pickups.find((pk) => pk.id === hpId);
+      expect(afterStep1).toBeDefined();
+      expect(afterStep1?.vacuuming).toBe(true);
+      const step1DistMoved = (before?.z ?? 0) - (afterStep1?.z ?? 0);
+      const step1Speed = step1DistMoved / dt;
+      expect(step1Speed).toBeGreaterThanOrEqual(PICKUP_VACUUM_MIN_SPEED - 0.01);
+      expect(step1Speed).toBeGreaterThan(SPRINT_SPEED);
+      expect(step1Speed).toBeLessThanOrEqual(PICKUP_VACUUM_MAX_SPEED + 0.01);
+      // Lifts above floorY toward player chest height while floorY stays grounded
+      expect(afterStep1?.y ?? 0).toBeGreaterThan(0.05);
+      expect(afterStep1?.floorY).toBeCloseTo(0, 4);
+
+      // Step until collected and verify pickup-collected carries position
+      const collectEv = stepFrames(sim, 25, dt);
+      const collected = collectEv.find(
+        (e) => e.kind === "pickup-collected" && e.pickupKind === "health",
+      );
+      expect(collected).toBeDefined();
+      if (collected?.kind === "pickup-collected") {
+        expect(collected.amount).toBe(25);
+        expect(collected.position).toBeDefined();
+        expect(Number.isFinite(collected.position?.x)).toBe(true);
+        expect(Number.isFinite(collected.position?.y)).toBe(true);
+        expect(Number.isFinite(collected.position?.z)).toBe(true);
+      }
+
+      // Unusable health pickup (full HP) does NOT vacuum even within PICKUP_VACUUM_RADIUS
+      sim.setPlayerVitals(PLAYER_MAX_HP, PLAYER_MAX_ARMOR, 14, SHIELD_MAX_HP);
+      const unusedId = sim.spawnPickupDebug("health", 0, 3.0);
+      stepFrames(sim, 10, dt);
+      const unused = sim.getSnapshot().pickups.find((pk) => pk.id === unusedId);
+      expect(unused).toBeDefined();
+      expect(unused?.vacuuming).toBe(false);
+      expect(unused?.z).toBeCloseTo(3.0, 4);
+      expect(PICKUP_VACUUM_RADIUS).toBe(5.0);
+    });
+
+    it("supports spawnPickupDebug defaults/overrides, clearPickups, emitShowcaseEvent, and resetVisualPhase settling", () => {
+      const sim = new HellbreakerSimulation(true);
+      sim.clearEnemiesAndProjectiles();
+      sim.goToZone("citadel");
+
+      const armorId = sim.spawnPickupDebug("armor", 2, -40);
+      const shellsId = sim.spawnPickupDebug("shells", -2, -40);
+      const ammoId = sim.spawnPickupDebug("universal-ammo", 4, -40);
+      const goldId = sim.spawnPickupDebug("gold", -4, -40);
+      const rubyId = sim.spawnPickupDebug("ruby", 6, -40);
+      const customId = sim.spawnPickupDebug("gold", -6, -40, 123);
+
+      const pks = sim.getSnapshot().pickups;
+      expect(pks.find((pk) => pk.id === armorId)?.amount).toBe(15);
+      expect(pks.find((pk) => pk.id === armorId)?.floorY).toBeCloseTo(ZONE_3_BASIN_FLOOR_Y, 4);
+      expect(pks.find((pk) => pk.id === shellsId)?.amount).toBe(4);
+      expect(pks.find((pk) => pk.id === ammoId)?.amount).toBe(35);
+      expect(pks.find((pk) => pk.id === goldId)?.amount).toBe(50);
+      expect(pks.find((pk) => pk.id === rubyId)?.amount).toBe(1);
+      expect(pks.find((pk) => pk.id === customId)?.amount).toBe(123);
+
+      sim.resetVisualPhase();
+      for (const pk of sim.getSnapshot().pickups) {
+        expect(pk.bobPhase).toBe(0);
+        expect(pk.spawnAge).toBe(PICKUP_HOP_DURATION_SEC);
+        expect(pk.y).toBeCloseTo(ZONE_3_BASIN_FLOOR_Y, 4);
+        expect(pk.vacuuming).toBe(false);
+      }
+
+      sim.clearPickups();
+      expect(sim.getSnapshot().pickups).toHaveLength(0);
+
+      sim.emitShowcaseEvent({
+        kind: "enemy-telegraph-red",
+        enemyKind: "mancubus",
+        position: { x: 1, y: 2, z: 3 },
+        pan: 0.2,
+      });
+      expect(sim.consumeEvents()).toContainEqual({
+        kind: "enemy-telegraph-red",
+        enemyKind: "mancubus",
+        position: { x: 1, y: 2, z: 3 },
+        pan: 0.2,
+      });
+    });
+  });
+
+  describe("Enemy attack events, melee swings, projectile scaling & projectile-impact", () => {
+    it("emits enemy-telegraph-red on windup-red and enriched enemy-fireball with scaled projectile radii", () => {
+      const sim = new HellbreakerSimulation(true);
+      sim.clearEnemiesAndProjectiles();
+      sim.setPlayerPose(0, 0, 10, Math.PI, 0);
+
+      // Ranged enemy (index 1 -> starts on red attackCycle = 1)
+      sim.spawnEnemy("shield-soldier-energy", -4, -4, "advance");
+      sim.spawnEnemy("mancubus", 4, -4, "advance");
+      const rangedEv = stepFrames(sim, 160, 1 / 60);
+
+      expect(
+        rangedEv.some((e) => e.kind === "enemy-telegraph-red" && e.enemyKind === "mancubus"),
+      ).toBe(true);
+
+      const energyFire = rangedEv.find(
+        (e) => e.kind === "enemy-fireball" && e.enemyKind === "shield-soldier-energy",
+      );
+      expect(energyFire).toBeDefined();
+      if (energyFire?.kind === "enemy-fireball") {
+        expect(energyFire.projectileKind).toBe("plasma-enemy");
+        expect(typeof energyFire.isGreen).toBe("boolean");
+      }
+
+      // Verify Mancubus spawns 0.44m scaled projectiles
+      sim.clearEnemiesAndProjectiles();
+      sim.setPlayerPose(0, 0, 10, Math.PI, 0);
+      sim.spawnEnemy("mancubus", 0, -4, "windup-red");
+      const mancEv = stepFrames(sim, 50, 1 / 60);
+      expect(
+        mancEv.some(
+          (e) =>
+            e.kind === "enemy-fireball" &&
+            e.enemyKind === "mancubus" &&
+            e.isGreen === false &&
+            e.projectileKind === "red-fire",
+        ),
+      ).toBe(true);
+      const mancProjs = sim.getSnapshot().projectiles;
+      expect(mancProjs.length).toBeGreaterThan(0);
+      expect(mancProjs.every((pr) => pr.radius === 0.44)).toBe(true);
+
+      // Hell Titan far ranged volley emits enemy-telegraph-red, enemy-fireball, and 0.72m projectiles
+      sim.startAtlanShowcase();
+      sim.clearEnemiesAndProjectiles();
+      sim.setPlayerPose(0, ZONE_3_BASIN_FLOOR_Y, -24, Math.PI, 0);
+      sim.spawnEnemy("hell-titan", 0, -52, "windup-red");
+      const titanFarEv = stepFrames(sim, 60, 1 / 60);
+      expect(
+        titanFarEv.some(
+          (e) =>
+            e.kind === "enemy-fireball" &&
+            e.enemyKind === "hell-titan" &&
+            e.isGreen === false &&
+            e.projectileKind === "red-fire",
+        ),
+      ).toBe(true);
+      const titanProjs = sim.getSnapshot().projectiles;
+      expect(titanProjs.length).toBe(5);
+      expect(titanProjs.every((pr) => pr.radius === 0.72)).toBe(true);
+    });
+
+    it("emits enemy-melee-attack for Hell Knight (hit, miss, red, suppressed on parry) and Hell Titan (hit & dodged)", () => {
+      const sim = new HellbreakerSimulation(true);
+      sim.clearEnemiesAndProjectiles();
+      sim.setPlayerPose(0, 0, 0, 0, 0);
+      sim.setPlayerVitals(100, 0, 14, SHIELD_MAX_HP);
+
+      // 1. Hell Knight green melee HIT
+      sim.spawnEnemy("hell-knight", 0, 2.2, "windup-green");
+      const hitEv = stepFrames(sim, 40, 1 / 60);
+      expect(
+        hitEv.some(
+          (e) =>
+            e.kind === "enemy-melee-attack" && e.enemyKind === "hell-knight" && e.isGreen && e.hit,
+        ),
+      ).toBe(true);
+
+      // 2. Hell Knight green melee CLOSE LUNGE MISS (player just outside meleeReach but within +2.5m)
+      sim.clearEnemiesAndProjectiles();
+      sim.setPlayerPose(0, 0, 0, 0, 0);
+      sim.spawnEnemy("hell-knight", 0, 6.2, "windup-green");
+      const missEv = stepFrames(sim, 40, 1 / 60);
+      expect(
+        missEv.some(
+          (e) =>
+            e.kind === "enemy-melee-attack" && e.enemyKind === "hell-knight" && e.isGreen && !e.hit,
+        ),
+      ).toBe(true);
+
+      // 3. Hell Knight green melee PARRIED suppresses enemy-melee-attack (pure emerald parry frame)
+      sim.clearEnemiesAndProjectiles();
+      sim.setPlayerPose(0, 0, 0, 0, 0);
+      sim.spawnEnemy("hell-knight", 0, 2.2, "windup-green");
+      stepFrames(sim, 28, 1 / 60);
+      sim.step(1 / 60, makeInput({ blockJustPressed: true, blockHeld: true }));
+      const parryEv = stepFrames(sim, 12, 1 / 60, makeInput({ blockHeld: true }));
+      expect(parryEv.some((e) => e.kind === "shield-parry")).toBe(true);
+      expect(parryEv.some((e) => e.kind === "enemy-melee-attack")).toBe(false);
+
+      // 4. Hell Knight red telegraph + red melee hit
+      sim.clearEnemiesAndProjectiles();
+      sim.setPlayerPose(0, 0, 0, 0, 0);
+      sim.setPlayerVitals(100, 50, 14, SHIELD_MAX_HP);
+      sim.spawnEnemy("hell-knight", 0, 2.5, "advance");
+      // First cycle is green (0.55s windup + 0.45s attack = 60 frames); second cycle triggers windup-red + red melee hit!
+      const redCycleEv = stepFrames(sim, 110, 1 / 60);
+      expect(
+        redCycleEv.some((e) => e.kind === "enemy-telegraph-red" && e.enemyKind === "hell-knight"),
+      ).toBe(true);
+      expect(
+        redCycleEv.some(
+          (e) =>
+            e.kind === "enemy-melee-attack" && e.enemyKind === "hell-knight" && !e.isGreen && e.hit,
+        ),
+      ).toBe(true);
+
+      // 5. Hell Titan close melee slam (hit + perfect-dodged miss) & windup-red telegraph
+      sim.startAtlanShowcase();
+      sim.clearEnemiesAndProjectiles();
+      sim.setPlayerPose(0, ZONE_3_BASIN_FLOOR_Y, -38, Math.PI, 0);
+      sim.spawnEnemy("hell-titan", 0, -48, "windup-red");
+      const titanHitEv = stepFrames(sim, 60, 1 / 60);
+      expect(
+        titanHitEv.some(
+          (e) =>
+            e.kind === "enemy-melee-attack" && e.enemyKind === "hell-titan" && !e.isGreen && e.hit,
+        ),
+      ).toBe(true);
+
+      // Titan close melee slam perfect-dodged -> hit: false
+      sim.startAtlanShowcase();
+      sim.clearEnemiesAndProjectiles();
+      sim.setPlayerPose(0, ZONE_3_BASIN_FLOOR_Y, -38, Math.PI, 0);
+      sim.spawnEnemy("hell-titan", 0, -48, "windup-green");
+      stepFrames(sim, 45, 1 / 60);
+      sim.step(1 / 60, makeInput({ blockJustPressed: true }));
+      const titanDodgeEv = stepFrames(sim, 12, 1 / 60);
+      expect(
+        titanDodgeEv.some(
+          (e) =>
+            e.kind === "enemy-melee-attack" && e.enemyKind === "hell-titan" && e.isGreen && !e.hit,
+        ),
+      ).toBe(true);
+
+      // Titan natural windup-red emits enemy-telegraph-red
+      sim.startAtlanShowcase();
+      sim.clearEnemiesAndProjectiles();
+      sim.setPlayerPose(0, ZONE_3_BASIN_FLOOR_Y, -38, Math.PI, 0);
+      sim.spawnEnemy("hell-titan", 0, -48, "advance");
+      const titanCycleEv = stepFrames(sim, 220, 1 / 60);
+      expect(
+        titanCycleEv.some((e) => e.kind === "enemy-telegraph-red" && e.enemyKind === "hell-titan"),
+      ).toBe(true);
+    });
+
+    it("emits projectile-impact on wall, floor, enemy, player, and shield hits (and not on parries)", () => {
+      const sim = new HellbreakerSimulation(true);
+      sim.clearEnemiesAndProjectiles();
+      sim.setPlayerPose(0, 0, 0, 0, 0);
+      sim.setPlayerVitals(100, 50, 14, SHIELD_MAX_HP);
+
+      // Wall impact (into courtyard east wall x = +22)
+      sim.spawnProjectile("red-fire", 21.5, 1.5, 0, 20, 0, 0, 16);
+      const wallEv = stepFrames(sim, 5, 1 / 60);
+      expect(
+        wallEv.some(
+          (e) =>
+            e.kind === "projectile-impact" &&
+            e.projectileKind === "red-fire" &&
+            e.hitType === "wall",
+        ),
+      ).toBe(true);
+
+      // Floor impact
+      sim.spawnProjectile("acid-glob", 0, 0.2, 5, 0, -10, 0, 16);
+      const floorEv = stepFrames(sim, 5, 1 / 60);
+      expect(
+        floorEv.some(
+          (e) =>
+            e.kind === "projectile-impact" &&
+            e.projectileKind === "acid-glob" &&
+            e.hitType === "floor",
+        ),
+      ).toBe(true);
+
+      // Enemy impact (reflected-surge)
+      sim.spawnEnemy("hell-knight", 0, 6, "advance");
+      sim.spawnProjectile("reflected-surge", 0, 1.4, 3.0, 0, 0, 32, 40);
+      const enemyEv = stepFrames(sim, 10, 1 / 60);
+      expect(
+        enemyEv.some(
+          (e) =>
+            e.kind === "projectile-impact" &&
+            e.projectileKind === "reflected-surge" &&
+            e.hitType === "enemy",
+        ),
+      ).toBe(true);
+
+      // Player direct hit
+      sim.clearEnemiesAndProjectiles();
+      sim.setPlayerPose(0, 0, 0, 0, 0);
+      sim.spawnProjectile("plasma-enemy", 0, 1.3, 0.8, 0, 0, -18, 14);
+      const playerEv = stepFrames(sim, 5, 1 / 60);
+      expect(
+        playerEv.some(
+          (e) =>
+            e.kind === "projectile-impact" &&
+            e.projectileKind === "plasma-enemy" &&
+            e.hitType === "player",
+        ),
+      ).toBe(true);
+
+      // Shield block impact
+      sim.step(1 / 60, makeInput({ blockJustPressed: true, blockHeld: true }));
+      stepFrames(sim, 4, 1 / 60, makeInput({ blockHeld: true }));
+      sim.spawnProjectile("red-fire", 0, 1.3, 1.0, 0, 0, -18, 16);
+      const shieldEv = stepFrames(sim, 6, 1 / 60, makeInput({ blockHeld: true }));
+      expect(
+        shieldEv.some(
+          (e) =>
+            e.kind === "projectile-impact" &&
+            e.projectileKind === "red-fire" &&
+            e.hitType === "shield",
+        ),
+      ).toBe(true);
+
+      // Parried green-surge must NOT emit projectile-impact on parry frame
+      stepFrames(sim, 10, 1 / 60);
+      sim.spawnProjectile("green-surge", 0, 1.3, 1.2, 0, 0, -18, 16);
+      sim.step(1 / 60, makeInput({ blockJustPressed: true, blockHeld: true }));
+      const parryProjEv = stepFrames(sim, 2, 1 / 60, makeInput({ blockHeld: true }));
+      expect(parryProjEv.some((e) => e.kind === "shield-parry")).toBe(true);
+      expect(parryProjEv.some((e) => e.kind === "projectile-impact")).toBe(false);
+
+      // Atlan mode direct projectile hit emits projectile-impact (hitType: "player")
+      sim.startAtlanShowcase();
+      sim.clearEnemiesAndProjectiles();
+      sim.setPlayerPose(0, ZONE_3_BASIN_FLOOR_Y, -36, Math.PI, 0);
+      const pa = sim.getSnapshot().player;
+      sim.spawnProjectile("red-fire", pa.x, pa.y + 4, pa.z - 0.5, 0, 0, 18, 40);
+      const atlanImpactEv = stepFrames(sim, 4, 1 / 60);
+      expect(
+        atlanImpactEv.some(
+          (e) =>
+            e.kind === "projectile-impact" &&
+            e.projectileKind === "red-fire" &&
+            e.hitType === "player",
+        ),
+      ).toBe(true);
     });
   });
 });

@@ -322,6 +322,26 @@ describe("hellbreaker enemies — buildEnemyAttackProjectiles", () => {
     const samePosShots = buildEnemyAttackProjectiles(imp, { x: imp.x, y: 1.2, z: imp.z }, true, 1);
     expect(samePosShots).toHaveLength(3);
   });
+
+  it("assigns scaled radiusOverride for Hell Titan (0.72) and Mancubus/Vagary (0.44) while leaving lighter foes default", () => {
+    const titan = createEnemyState(20, "hell-titan", 0, -48, "advance", null, 0);
+    const mancubus = createEnemyState(21, "mancubus", 0, -10, "advance", null, 0);
+    const vagary = createEnemyState(22, "vagary-champion", 0, -46, "advance", null, 0);
+    const imp = createEnemyState(23, "imp-stalker", 0, -10, "advance", null, 0);
+    const knight = createEnemyState(24, "hell-knight", 0, -10, "advance", null, 0);
+
+    const titanShots = buildEnemyAttackProjectiles(titan, { x: 0, y: 4, z: -30 }, false, 1.0);
+    const mancShots = buildEnemyAttackProjectiles(mancubus, playerTarget, false, 1.0);
+    const vagaryShots = buildEnemyAttackProjectiles(vagary, { x: 0, y: 0, z: -30 }, true, 1.0);
+    const impShots = buildEnemyAttackProjectiles(imp, playerTarget, true, 1.0);
+    const knightShots = buildEnemyAttackProjectiles(knight, playerTarget, false, 1.0);
+
+    expect(titanShots.every((s) => s.radiusOverride === 0.72)).toBe(true);
+    expect(mancShots.every((s) => s.radiusOverride === 0.44)).toBe(true);
+    expect(vagaryShots.every((s) => s.radiusOverride === 0.44)).toBe(true);
+    expect(impShots.every((s) => s.radiusOverride === undefined)).toBe(true);
+    expect(knightShots.every((s) => s.radiusOverride === undefined)).toBe(true);
+  });
 });
 
 describe("hellbreaker enemies — Leader Morale Shield, Boss Phases & Purple-Dazed", () => {

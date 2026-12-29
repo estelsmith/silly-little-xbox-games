@@ -173,16 +173,33 @@ export class HellbreakerAudioFallback {
   }
 
   private playPickup(ctx: AudioContext, dest: AudioNode, kind: PickupKind): void {
-    if (kind === "gold" || kind === "ruby" || kind === "wraithstone") {
-      this.playTone(ctx, dest, 880, 1174.66, 0.11, 0.15, "sine");
-      return;
+    switch (kind) {
+      case "health":
+        this.playTone(ctx, dest, 523.25, 783.99, 0.11, 0.16, "sine");
+        this.playTone(ctx, dest, 1046.5, 1318.5, 0.1, 0.12, "sine", 0.03);
+        return;
+      case "armor":
+        this.playTone(ctx, dest, 260, 196, 0.12, 0.18, "triangle");
+        this.playTone(ctx, dest, 587.33, 659.25, 0.1, 0.14, "triangle", 0.02);
+        this.playNoise(ctx, dest, 0.07, 0.15, "highpass", 2800, 1200, 1.8);
+        return;
+      case "shells":
+      case "universal-ammo":
+        this.playTone(ctx, dest, 329.63, 493.88, 0.09, 0.15, "triangle");
+        this.playNoise(ctx, dest, 0.05, 0.14, "bandpass", 2100, 900, 1.6);
+        return;
+      case "gold":
+        this.playTone(ctx, dest, 880, 1318.5, 0.1, 0.15, "sine");
+        this.playTone(ctx, dest, 1318.5, 1760, 0.11, 0.12, "sine", 0.03);
+        return;
+      case "ruby":
+      case "wraithstone":
+      case "demonic-essence":
+      case "life-sigil":
+        this.playTone(ctx, dest, 440, 659.25, 0.15, 0.16, "triangle");
+        this.playTone(ctx, dest, 659.25, 987.77, 0.18, 0.14, "sine", 0.025);
+        return;
     }
-    if (kind === "shells" || kind === "universal-ammo") {
-      this.playTone(ctx, dest, 329.63, 493.88, 0.09, 0.15, "triangle");
-      return;
-    }
-    const base = kind === "armor" ? 392 : 523.25;
-    this.playTone(ctx, dest, base, base * 1.25, 0.12, 0.16, "sine");
   }
 
   playEvent(ctx: AudioContext, dest: AudioNode, event: SimEvent): void {
@@ -200,7 +217,8 @@ export class HellbreakerAudioFallback {
         this.playTone(ctx, dest, 210, 410, 0.08, 0.14, "triangle");
         return;
       case "shield-block":
-        this.playTone(ctx, dest, 155, 62, 0.13, 0.28, "triangle");
+        this.playTone(ctx, dest, 180, 72, 0.13, 0.28, "triangle");
+        this.playNoise(ctx, dest, 0.09, 0.2, "highpass", 2400, 950, 1.8);
         if (event.guardBroken) {
           this.playTone(ctx, dest, 320, 92, 0.32, 0.3, "sawtooth");
           this.playNoise(ctx, dest, 0.28, 0.28, "bandpass", 1400, 240, 1.5);
@@ -292,22 +310,82 @@ export class HellbreakerAudioFallback {
         return;
       case "player-damage":
         this.playTone(ctx, dest, 125, 44, 0.18, 0.32, "sawtooth");
+        this.playNoise(ctx, dest, 0.12, 0.22, "bandpass", 1100, 280, 1.2);
         return;
       case "enemy-telegraph-green":
         this.playTone(ctx, dest, 440, 880, 0.18, 0.18, "sine", 0, event.pan);
         this.playTone(ctx, dest, 660, 1120, 0.15, 0.12, "triangle", 0.03, event.pan);
         return;
+      case "enemy-telegraph-red":
+        this.playTone(ctx, dest, 185, 330, 0.2, 0.2, "sawtooth", 0, event.pan);
+        this.playNoise(ctx, dest, 0.16, 0.14, "bandpass", 1400, 620, 1.6, 0, event.pan);
+        return;
       case "enemy-roar":
         this.playTone(ctx, dest, 130, 62, 0.32, 0.24, "sawtooth", 0, event.pan);
         return;
       case "enemy-fireball":
-        this.playNoise(ctx, dest, 0.16, 0.18, "bandpass", 1200, 380, 1.2, 0, event.pan);
+        if (event.projectileKind === "plasma-enemy") {
+          this.playTone(ctx, dest, 920, 260, 0.14, 0.2, "sawtooth", 0, event.pan);
+          this.playNoise(ctx, dest, 0.1, 0.16, "highpass", 2600, 1100, 2.0, 0, event.pan);
+        } else if (event.enemyKind === "mancubus" || event.enemyKind === "hell-titan") {
+          this.playTone(ctx, dest, 110, 38, 0.24, 0.3, "sine", 0, event.pan);
+          this.playNoise(ctx, dest, 0.22, 0.26, "bandpass", 950, 220, 1.0, 0, event.pan);
+        } else {
+          this.playTone(ctx, dest, 220, 90, 0.15, 0.18, "triangle", 0, event.pan);
+          this.playNoise(ctx, dest, 0.16, 0.18, "bandpass", 1200, 380, 1.2, 0, event.pan);
+        }
+        return;
+      case "enemy-melee-attack": {
+        const isTitan = event.enemyKind === "hell-titan";
+        const vol = event.hit ? 0.34 : 0.24;
+        this.playTone(
+          ctx,
+          dest,
+          isTitan ? 75 : 135,
+          isTitan ? 24 : 48,
+          isTitan ? 0.3 : 0.18,
+          isTitan ? vol * 1.15 : vol,
+          isTitan ? "sine" : "triangle",
+          0,
+          event.pan,
+        );
+        this.playNoise(
+          ctx,
+          dest,
+          isTitan ? 0.26 : 0.16,
+          vol * 0.85,
+          "bandpass",
+          isTitan ? 900 : 1400,
+          isTitan ? 180 : 280,
+          1.1,
+          0,
+          event.pan,
+        );
+        return;
+      }
+      case "projectile-impact":
+        if (event.hitType === "wall" || event.hitType === "floor" || event.hitType === "enemy") {
+          const reflected = event.projectileKind === "reflected-surge";
+          this.playTone(
+            ctx,
+            dest,
+            reflected ? 340 : 145,
+            reflected ? 95 : 42,
+            0.16,
+            reflected ? 0.28 : 0.2,
+            reflected ? "triangle" : "sine",
+            0,
+            event.pan,
+          );
+          this.playNoise(ctx, dest, 0.16, 0.2, "bandpass", 1600, 320, 1.2, 0, event.pan);
+        }
         return;
       case "enemy-hit":
         if (event.killed) {
           this.playTone(ctx, dest, 150, 46, 0.24, 0.26, "sawtooth", 0, event.pan);
         } else {
-          this.playTone(ctx, dest, 210, 95, 0.07, 0.14, "triangle", 0, event.pan);
+          this.playTone(ctx, dest, 720, 420, 0.055, 0.16, "triangle", 0, event.pan);
+          this.playNoise(ctx, dest, 0.04, 0.12, "highpass", 2600, 1400, 1.5, 0, event.pan);
         }
         return;
       case "pickup-collected":

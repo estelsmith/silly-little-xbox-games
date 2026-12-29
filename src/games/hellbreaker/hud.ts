@@ -20,10 +20,12 @@ import type {
   HudMenuNavInput,
   InputMode,
   MeleeWeaponId,
+  PickupKind,
   ReticleStyle,
   ShieldRuneId,
   ShieldState,
   SiegeZoneId,
+  SimSnapshot,
   SlayerPortraitMood,
   WeaponId,
 } from "./types.ts";
@@ -33,6 +35,95 @@ const SHIELD_ARC_CIRCUMFERENCE = 2 * Math.PI * 28; // r = 28
 const COMPASS_DOT_COUNT = 11;
 const CARDINAL_LABELS: readonly string[] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
 const ZONE_TRANSITION_TOAST_SEC = 2.4;
+const PICKUP_VIGNETTE_SEC = 0.32;
+const PICKUP_PULSE_SEC = 0.32;
+const PICKUP_DELTA_SEC = 0.65;
+const GREEN_TELEGRAPH_HOLD_SEC = 0.36;
+const GREEN_PROJECTILE_THREAT_RANGE = 14.0;
+const GREEN_ENEMY_THREAT_RANGE = 18.0;
+const GREEN_THREAT_CENTER_ANGLE_RAD = 0.36;
+const GREEN_ENEMY_FOV_MAX_RAD = 2.0;
+
+type PickupTone =
+  "health" | "armor" | "shells" | "ammo" | "gold" | "ruby" | "wraithstone" | "essence" | "sigil";
+
+type GreenThreatSide = "none" | "center" | "left" | "right";
+
+const PICKUP_TONE_CLASSES: readonly PickupTone[] = [
+  "health",
+  "armor",
+  "shells",
+  "ammo",
+  "gold",
+  "ruby",
+  "wraithstone",
+  "essence",
+  "sigil",
+];
+
+function pickupToneForKind(kind: PickupKind): PickupTone {
+  switch (kind) {
+    case "health":
+      return "health";
+    case "armor":
+      return "armor";
+    case "shells":
+      return "shells";
+    case "universal-ammo":
+      return "ammo";
+    case "gold":
+      return "gold";
+    case "ruby":
+      return "ruby";
+    case "wraithstone":
+      return "wraithstone";
+    case "demonic-essence":
+      return "essence";
+    case "life-sigil":
+      return "sigil";
+  }
+}
+
+function pickupPriority(kind: PickupKind): number {
+  switch (kind) {
+    case "life-sigil":
+    case "demonic-essence":
+    case "wraithstone":
+    case "ruby":
+      return 3;
+    case "health":
+    case "armor":
+      return 2;
+    case "shells":
+    case "universal-ammo":
+    case "gold":
+      return 1;
+  }
+}
+
+function formatPickupDelta(kind: PickupKind, amount: number): string {
+  const n = Math.max(0, Math.round(amount));
+  switch (kind) {
+    case "health":
+      return n > 0 ? `+${String(n)} HP` : "+HP";
+    case "armor":
+      return n > 0 ? `+${String(n)} ARMOR` : "+ARMOR";
+    case "shells":
+      return n > 0 ? `+${String(n)} SHELLS` : "+SHELLS";
+    case "universal-ammo":
+      return n > 0 ? `+${String(n)} AMMO` : "+AMMO";
+    case "gold":
+      return n > 0 ? `+${String(n)} GOLD` : "+GOLD";
+    case "ruby":
+      return n > 1 ? `+${String(n)} RUBIES` : "+1 RUBY";
+    case "wraithstone":
+      return n > 1 ? `+${String(n)} WRAITHSTONES` : "+1 WRAITHSTONE";
+    case "demonic-essence":
+      return n > 1 ? `+${String(n)} ESSENCE` : "+1 ESSENCE";
+    case "life-sigil":
+      return n > 1 ? `+${String(n)} LIFE SIGILS` : "+1 LIFE SIGIL";
+  }
+}
 
 const SIEGE_ZONE_LABELS: Readonly<Record<SiegeZoneId, string>> = {
   viaduct: "OUTER VIADUCT",
@@ -90,6 +181,7 @@ export class HellbreakerHud {
   private readonly damageVignette: HTMLDivElement | null = null;
   private readonly lowHpVignette: HTMLDivElement | null = null;
   private readonly parryVignette: HTMLDivElement | null = null;
+  private readonly pickupVignette: HTMLDivElement | null = null;
 
   // Combat HUD container
   private readonly playingHud: HTMLDivElement | null = null;
@@ -132,14 +224,19 @@ export class HellbreakerHud {
   private readonly atlanFinisherStateEl: HTMLSpanElement | null = null;
 
   // Top-right Currencies & Life Sigils
+  private readonly goldItemEl: HTMLSpanElement | null = null;
   private readonly goldValEl: HTMLSpanElement | null = null;
+  private readonly rubyItemEl: HTMLSpanElement | null = null;
   private readonly rubyValEl: HTMLSpanElement | null = null;
+  private readonly wraithItemEl: HTMLSpanElement | null = null;
   private readonly wraithValEl: HTMLSpanElement | null = null;
+  private readonly sigilItemEl: HTMLSpanElement | null = null;
   private readonly sigilValEl: HTMLSpanElement | null = null;
 
   // Ephemeral banners & prompts
   private readonly waveBannerEl: HTMLDivElement | null = null;
   private readonly toastEl: HTMLDivElement | null = null;
+  private readonly pickupDeltaEl: HTMLDivElement | null = null;
   private readonly pointerHintEl: HTMLDivElement | null = null;
   private readonly shrinePromptEl: HTMLDivElement | null = null;
   private readonly shrinePromptKeyEl: HTMLSpanElement | null = null;
@@ -159,6 +256,10 @@ export class HellbreakerHud {
   private readonly reticleHitLine1: Element | null = null;
   private readonly reticleHitLine2: Element | null = null;
   private readonly reticleParryRing: HTMLDivElement | null = null;
+  private readonly greenThreatEl: HTMLDivElement | null = null;
+  private readonly greenThreatCenterGroup: Element | null = null;
+  private readonly greenThreatLeftGroup: Element | null = null;
+  private readonly greenThreatRightGroup: Element | null = null;
   private readonly reticlePipsWrapEl: HTMLDivElement | null = null;
   private readonly reticlePips: HTMLDivElement[] = [];
   private readonly gloryLockEl: HTMLDivElement | null = null;
@@ -177,8 +278,10 @@ export class HellbreakerHud {
 
   // Bottom-center Survival Cluster
   private readonly armorNumEl: HTMLDivElement | null = null;
+  private readonly armorChevronSvg: Element | null = null;
   private readonly armorFillRect: Element | null = null;
   private readonly healthNumEl: HTMLDivElement | null = null;
+  private readonly healthChevronSvg: Element | null = null;
   private readonly healthFillRect: Element | null = null;
   private readonly healthChevronStroke: Element | null = null;
   private readonly portraitSvg: Element | null = null;
@@ -255,6 +358,17 @@ export class HellbreakerHud {
   private lastGloryLockVisible = false;
   private lastDamageKey = "";
   private lastLowHp = false;
+  private pickupFlashKind: PickupKind | null = null;
+  private pickupFlashText = "";
+  private pickupFlashStartSec = -1;
+  private lastPickupVignetteKey = "0";
+  private lastPickupPulseKey = "";
+  private lastPickupDeltaKey = "0";
+  private recentGreenTelegraphX = 0;
+  private recentGreenTelegraphZ = 0;
+  private recentGreenTelegraphStartSec = -1;
+  private recentGreenTelegraphUntilSec = -1;
+  private lastGreenThreatKey = "none";
   private lastWidth = -1;
   private lastHeight = -1;
 
@@ -298,13 +412,18 @@ export class HellbreakerHud {
     lowHpVignette.className = "hb-lowhp-vignette";
     const parryVignette = doc.createElement("div");
     parryVignette.className = "hb-parry-vignette";
+    const pickupVignette = doc.createElement("div");
+    pickupVignette.className = "hb-pickup-vignette";
+    pickupVignette.dataset["pickupVignette"] = "true";
     vignetteLayer.appendChild(damageVignette);
     vignetteLayer.appendChild(lowHpVignette);
     vignetteLayer.appendChild(parryVignette);
+    vignetteLayer.appendChild(pickupVignette);
     stage.appendChild(vignetteLayer);
     this.damageVignette = damageVignette;
     this.lowHpVignette = lowHpVignette;
     this.parryVignette = parryVignette;
+    this.pickupVignette = pickupVignette;
 
     // 2. Playing Combat HUD
     const playingHud = doc.createElement("div");
@@ -485,21 +604,30 @@ export class HellbreakerHud {
       kind: "gold" | "ruby" | "wraithstone" | "life-sigil",
       cls: string,
       initial: string,
-    ): HTMLSpanElement => {
+    ): { wrap: HTMLSpanElement; val: HTMLSpanElement } => {
       const wrap = doc.createElement("span");
       wrap.className = `hb-currency-item ${cls}`;
+      wrap.dataset["currencyItem"] = kind;
       wrap.appendChild(buildCurrencyIconSvg(doc, kind, { size: 18 }));
       const val = doc.createElement("span");
       val.dataset["currency"] = kind;
       val.textContent = initial;
       wrap.appendChild(val);
       currencyStrip.appendChild(wrap);
-      return val;
+      return { wrap, val };
     };
-    this.goldValEl = addCurrency("gold", "hb-currency-gold", "0");
-    this.rubyValEl = addCurrency("ruby", "hb-currency-ruby", "0");
-    this.wraithValEl = addCurrency("wraithstone", "hb-currency-wraith", "0");
-    this.sigilValEl = addCurrency("life-sigil", "hb-currency-sigil", "1/3");
+    const goldEntry = addCurrency("gold", "hb-currency-gold", "0");
+    const rubyEntry = addCurrency("ruby", "hb-currency-ruby", "0");
+    const wraithEntry = addCurrency("wraithstone", "hb-currency-wraith", "0");
+    const sigilEntry = addCurrency("life-sigil", "hb-currency-sigil", "1/3");
+    this.goldItemEl = goldEntry.wrap;
+    this.goldValEl = goldEntry.val;
+    this.rubyItemEl = rubyEntry.wrap;
+    this.rubyValEl = rubyEntry.val;
+    this.wraithItemEl = wraithEntry.wrap;
+    this.wraithValEl = wraithEntry.val;
+    this.sigilItemEl = sigilEntry.wrap;
+    this.sigilValEl = sigilEntry.val;
     playingHud.appendChild(currencyStrip);
 
     // Ephemeral banners & non-colliding pointer hint (top: 88px below currency strip)
@@ -514,6 +642,12 @@ export class HellbreakerHud {
     toastEl.dataset["toast"] = "info";
     playingHud.appendChild(toastEl);
     this.toastEl = toastEl;
+
+    const pickupDeltaEl = doc.createElement("div");
+    pickupDeltaEl.className = "hb-pickup-delta hb-hidden";
+    pickupDeltaEl.dataset["pickupDelta"] = "true";
+    playingHud.appendChild(pickupDeltaEl);
+    this.pickupDeltaEl = pickupDeltaEl;
 
     const pointerHint = doc.createElement("div");
     pointerHint.className = "hb-pointer-hint hb-hidden";
@@ -650,6 +784,93 @@ export class HellbreakerHud {
     const parryRing = doc.createElement("div");
     parryRing.className = "hb-reticle-parry-ring";
 
+    // Incoming Green-Surge Directional Threat Cue (left/right/center emerald chevron/arc)
+    const greenThreatEl = doc.createElement("div");
+    greenThreatEl.className = "hb-green-threat-arc hb-hidden";
+    greenThreatEl.dataset["greenThreat"] = "none";
+    const greenThreatSvg = createSvgElement(doc, "svg");
+    setAttrs(greenThreatSvg, { class: "hb-green-threat-svg", viewBox: "0 0 120 120" });
+
+    const threatCenterG = createSvgElement(doc, "g");
+    setAttrs(threatCenterG, { class: "hb-hidden", "data-threat-dir": "center" });
+    const threatCenterArc = createSvgElement(doc, "path");
+    setAttrs(threatCenterArc, {
+      d: "M 24 35 A 44 44 0 0 1 96 35",
+      fill: "none",
+      stroke: "#56FF9C",
+      "stroke-width": "3.2",
+      "stroke-linecap": "round",
+    });
+    const threatCenterCore = createSvgElement(doc, "path");
+    setAttrs(threatCenterCore, {
+      d: "M 34 26 A 44 44 0 0 1 86 26",
+      fill: "none",
+      stroke: "#D8FFE8",
+      "stroke-width": "1.6",
+      "stroke-linecap": "round",
+    });
+    const threatCenterTick = createSvgElement(doc, "path");
+    setAttrs(threatCenterTick, {
+      d: "M 54 12 L 60 6 L 66 12 M 14 52 L 22 60 L 14 68 M 106 52 L 98 60 L 106 68",
+      fill: "none",
+      stroke: "#7CFF9E",
+      "stroke-width": "2.4",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+    });
+    threatCenterG.appendChild(threatCenterArc);
+    threatCenterG.appendChild(threatCenterCore);
+    threatCenterG.appendChild(threatCenterTick);
+
+    const threatLeftG = createSvgElement(doc, "g");
+    setAttrs(threatLeftG, { class: "hb-hidden", "data-threat-dir": "left" });
+    const threatLeftArc = createSvgElement(doc, "path");
+    setAttrs(threatLeftArc, {
+      d: "M 28 29 A 44 44 0 0 0 28 91",
+      fill: "none",
+      stroke: "#56FF9C",
+      "stroke-width": "3.2",
+      "stroke-linecap": "round",
+    });
+    const threatLeftChevron = createSvgElement(doc, "path");
+    setAttrs(threatLeftChevron, {
+      d: "M 15 47 L 4 60 L 15 73 M 23 51 L 14 60 L 23 69",
+      fill: "none",
+      stroke: "#D8FFE8",
+      "stroke-width": "2.6",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+    });
+    threatLeftG.appendChild(threatLeftArc);
+    threatLeftG.appendChild(threatLeftChevron);
+
+    const threatRightG = createSvgElement(doc, "g");
+    setAttrs(threatRightG, { class: "hb-hidden", "data-threat-dir": "right" });
+    const threatRightArc = createSvgElement(doc, "path");
+    setAttrs(threatRightArc, {
+      d: "M 92 29 A 44 44 0 0 1 92 91",
+      fill: "none",
+      stroke: "#56FF9C",
+      "stroke-width": "3.2",
+      "stroke-linecap": "round",
+    });
+    const threatRightChevron = createSvgElement(doc, "path");
+    setAttrs(threatRightChevron, {
+      d: "M 105 47 L 116 60 L 105 73 M 97 51 L 106 60 L 97 69",
+      fill: "none",
+      stroke: "#D8FFE8",
+      "stroke-width": "2.6",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+    });
+    threatRightG.appendChild(threatRightArc);
+    threatRightG.appendChild(threatRightChevron);
+
+    greenThreatSvg.appendChild(threatCenterG);
+    greenThreatSvg.appendChild(threatLeftG);
+    greenThreatSvg.appendChild(threatRightG);
+    greenThreatEl.appendChild(greenThreatSvg);
+
     // Up to 4 underslung melee pips at +28px Y
     const reticlePipsWrap = doc.createElement("div");
     reticlePipsWrap.className = "hb-reticle-pips";
@@ -669,6 +890,7 @@ export class HellbreakerHud {
     reticle.appendChild(bfcSvg);
     reticle.appendChild(hitSvg);
     reticle.appendChild(parryRing);
+    reticle.appendChild(greenThreatEl);
     reticle.appendChild(reticlePipsWrap);
     playingHud.appendChild(reticle);
 
@@ -684,6 +906,10 @@ export class HellbreakerHud {
     this.reticleHitLine1 = hitLine1;
     this.reticleHitLine2 = hitLine2;
     this.reticleParryRing = parryRing;
+    this.greenThreatEl = greenThreatEl;
+    this.greenThreatCenterGroup = threatCenterG;
+    this.greenThreatLeftGroup = threatLeftG;
+    this.greenThreatRightGroup = threatRightG;
     this.reticlePipsWrapEl = reticlePipsWrap;
 
     // Purple Glory Strike Lock Prompt (U3)
@@ -859,8 +1085,10 @@ export class HellbreakerHud {
     playingHud.appendChild(survival);
 
     this.armorNumEl = armorNum;
+    this.armorChevronSvg = armorSvg;
     this.armorFillRect = armorFill;
     this.healthNumEl = healthNum;
+    this.healthChevronSvg = healthSvg;
     this.healthFillRect = healthFill;
     this.healthChevronStroke = healthStroke;
     this.portraitSvg = portrait.svg;
@@ -1091,7 +1319,10 @@ export class HellbreakerHud {
     const pocketPoints = isLeft ? "54,10 18,32 54,54" : "4,10 40,32 4,54";
 
     const svg = createSvgElement(doc, "svg");
-    setAttrs(svg, { class: "hb-chevron-svg", viewBox: "0 0 58 64" });
+    setAttrs(svg, {
+      class: isLeft ? "hb-chevron-svg hb-chevron-armor" : "hb-chevron-svg hb-chevron-health",
+      viewBox: "0 0 58 64",
+    });
 
     const defs = createSvgElement(doc, "defs");
     const clipPath = createSvgElement(doc, "clipPath");
@@ -1269,6 +1500,7 @@ export class HellbreakerHud {
       this.lastGate2Open = snapshot.zoneGate2Open;
       this.zoneTransitionToastText = "";
       this.zoneTransitionToastUntilSec = 0;
+      this.clearCombatFeedback();
     } else {
       if (!this.lastGate1Open && snapshot.zoneGate1Open) {
         this.zoneTransitionToastText = "IRON SIEGE GATE BREACHED · SENTINEL COURTYARD";
@@ -1835,6 +2067,294 @@ export class HellbreakerHud {
         }
       }
     }
+
+    // --- 11. Pickup Collection Feedback & Incoming Green-Surge Directional Threat Cue ---
+    this.consumeRecentEvents(state.recentEvents, snapshot.visualClockSec);
+    this.updatePickupFeedback(snapshot.visualClockSec, snapshot.weaponWheelOpen);
+    this.updateGreenThreatCue(snapshot);
+  }
+
+  private consumeRecentEvents(
+    recentEvents: HellbreakerHudRenderState["recentEvents"],
+    visualClockSec: number,
+  ): void {
+    if (!recentEvents || recentEvents.length === 0) return;
+
+    let bestPickupKind: PickupKind | null = null;
+    let bestPickupAmount = 0;
+    let bestPickupPriority = -1;
+
+    for (let i = 0; i < recentEvents.length; i += 1) {
+      const ev = recentEvents[i];
+      if (!ev) continue;
+      if (ev.kind === "pickup-collected") {
+        const prio = pickupPriority(ev.pickupKind);
+        if (bestPickupKind === ev.pickupKind) {
+          bestPickupAmount += ev.amount;
+        } else if (prio >= bestPickupPriority) {
+          bestPickupKind = ev.pickupKind;
+          bestPickupAmount = ev.amount;
+          bestPickupPriority = prio;
+        }
+      } else if (ev.kind === "enemy-telegraph-green") {
+        this.recentGreenTelegraphX = ev.position.x;
+        this.recentGreenTelegraphZ = ev.position.z;
+        this.recentGreenTelegraphStartSec = visualClockSec;
+        this.recentGreenTelegraphUntilSec = visualClockSec + GREEN_TELEGRAPH_HOLD_SEC;
+      }
+    }
+
+    if (bestPickupKind !== null) {
+      this.pickupFlashKind = bestPickupKind;
+      this.pickupFlashText = formatPickupDelta(bestPickupKind, bestPickupAmount);
+      this.pickupFlashStartSec = visualClockSec;
+    }
+  }
+
+  private updatePickupFeedback(visualClockSec: number, suppressed: boolean): void {
+    if (this.pickupFlashKind !== null) {
+      const elapsed = visualClockSec - this.pickupFlashStartSec;
+      if (elapsed < 0 || elapsed >= PICKUP_DELTA_SEC) {
+        this.pickupFlashKind = null;
+        this.pickupFlashText = "";
+        this.pickupFlashStartSec = -1;
+      }
+    }
+
+    const activeKind = this.pickupFlashKind;
+    const age = activeKind !== null ? visualClockSec - this.pickupFlashStartSec : PICKUP_DELTA_SEC;
+    const tone = activeKind !== null && !suppressed ? pickupToneForKind(activeKind) : null;
+
+    // 1. Subtle screen-edge pickup vignette tint
+    let vigOpacity = 0;
+    if (tone !== null && age < PICKUP_VIGNETTE_SEC) {
+      vigOpacity =
+        age < 0.12
+          ? 1
+          : Math.max(0, Math.round((1 - (age - 0.12) / (PICKUP_VIGNETTE_SEC - 0.12)) * 10) / 10);
+    }
+    const vigKey = tone !== null && vigOpacity > 0 ? `${tone}|${vigOpacity.toFixed(1)}` : "0";
+    if (vigKey !== this.lastPickupVignetteKey) {
+      this.lastPickupVignetteKey = vigKey;
+      if (this.pickupVignette) {
+        if (tone === null || vigOpacity <= 0) {
+          this.pickupVignette.style.opacity = "0";
+          this.pickupVignette.dataset["pickupTone"] = "none";
+          for (const t of PICKUP_TONE_CLASSES) {
+            this.pickupVignette.classList.remove(`is-${t}`);
+          }
+        } else {
+          this.pickupVignette.dataset["pickupTone"] = tone;
+          for (const t of PICKUP_TONE_CLASSES) {
+            this.pickupVignette.classList.toggle(`is-${t}`, t === tone);
+          }
+          this.pickupVignette.style.opacity = String(vigOpacity);
+        }
+      }
+    }
+
+    // 2. Tactile stat pill / chevron pulse
+    const pulseKey = tone !== null && age < PICKUP_PULSE_SEC ? tone : "";
+    if (pulseKey !== this.lastPickupPulseKey) {
+      this.lastPickupPulseKey = pulseKey;
+      const pulseHealth = pulseKey === "health" || pulseKey === "essence";
+      const pulseArmor = pulseKey === "armor" || pulseKey === "essence";
+      const pulseAmmo = pulseKey === "shells" || pulseKey === "ammo";
+      this.healthNumEl?.classList.toggle("is-pickup-pulse", pulseHealth);
+      this.healthChevronSvg?.classList.toggle("is-pickup-pulse", pulseHealth);
+      this.armorNumEl?.classList.toggle("is-pickup-pulse", pulseArmor);
+      this.armorChevronSvg?.classList.toggle("is-pickup-pulse", pulseArmor);
+      this.ammoCountEl?.classList.toggle("is-pickup-pulse", pulseAmmo);
+      this.goldItemEl?.classList.toggle("is-pickup-pulse", pulseKey === "gold");
+      this.rubyItemEl?.classList.toggle("is-pickup-pulse", pulseKey === "ruby");
+      this.wraithItemEl?.classList.toggle("is-pickup-pulse", pulseKey === "wraithstone");
+      this.sigilItemEl?.classList.toggle("is-pickup-pulse", pulseKey === "sigil");
+    }
+
+    // 3. Floating +DELTA pickup readout badge
+    let deltaOpacity = 0;
+    let risePx = 0;
+    if (tone !== null && age < PICKUP_DELTA_SEC && this.pickupFlashText.length > 0) {
+      const progress = Math.max(0, Math.min(1, age / PICKUP_DELTA_SEC));
+      risePx = Math.round(progress * 14);
+      deltaOpacity =
+        progress < 0.65 ? 1 : Math.max(0, Math.round((1 - (progress - 0.65) / 0.35) * 10) / 10);
+    }
+    const deltaKey =
+      tone !== null && deltaOpacity > 0
+        ? `${tone}|${this.pickupFlashText}|${String(risePx)}|${deltaOpacity.toFixed(1)}`
+        : "0";
+    if (deltaKey !== this.lastPickupDeltaKey) {
+      this.lastPickupDeltaKey = deltaKey;
+      if (this.pickupDeltaEl) {
+        if (tone === null || deltaOpacity <= 0) {
+          this.pickupDeltaEl.classList.add("hb-hidden");
+          this.pickupDeltaEl.dataset["pickupTone"] = "none";
+          for (const t of PICKUP_TONE_CLASSES) {
+            this.pickupDeltaEl.classList.remove(`is-${t}`);
+          }
+        } else {
+          this.pickupDeltaEl.classList.remove("hb-hidden");
+          this.pickupDeltaEl.dataset["pickupTone"] = tone;
+          for (const t of PICKUP_TONE_CLASSES) {
+            this.pickupDeltaEl.classList.toggle(`is-${t}`, t === tone);
+          }
+          this.pickupDeltaEl.textContent = this.pickupFlashText;
+          this.pickupDeltaEl.style.transform = `translate(-50%, -${String(risePx)}px)`;
+          this.pickupDeltaEl.style.opacity = String(deltaOpacity);
+        }
+      }
+    }
+  }
+
+  private updateGreenThreatCue(snapshot: SimSnapshot): void {
+    let side: GreenThreatSide = "none";
+    let imminent = false;
+
+    if (!snapshot.weaponWheelOpen) {
+      const { player, projectiles, enemies, visualClockSec } = snapshot;
+      let bestUrgency = -Infinity;
+      let bestRel = 0;
+
+      for (let i = 0; i < projectiles.length; i += 1) {
+        const proj = projectiles[i];
+        if (!proj || proj.kind !== "green-surge" || proj.fromPlayer || proj.life <= 0) continue;
+        const dx = proj.x - player.x;
+        const dz = proj.z - player.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > GREEN_PROJECTILE_THREAT_RANGE) continue;
+        const speedSq = proj.vx * proj.vx + proj.vz * proj.vz;
+        if (speedSq > 0.01 && dist > 1.5) {
+          const toPlayerDot = proj.vx * -dx + proj.vz * -dz;
+          if (toPlayerDot <= 0) continue;
+        }
+        const urgency = 100 - dist * 5;
+        if (urgency > bestUrgency) {
+          bestUrgency = urgency;
+          bestRel = normalizeAngleRad(Math.atan2(dx, dz) - player.yaw);
+          imminent = dist <= 6.5;
+        }
+      }
+
+      for (let i = 0; i < enemies.length; i += 1) {
+        const enemy = enemies[i];
+        if (!enemy || enemy.aiState !== "windup-green" || enemy.hp <= 0) continue;
+        const dx = enemy.x - player.x;
+        const dz = enemy.z - player.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > GREEN_ENEMY_THREAT_RANGE) continue;
+        const rel = normalizeAngleRad(Math.atan2(dx, dz) - player.yaw);
+        if (dist > 8.0 && Math.abs(rel) > GREEN_ENEMY_FOV_MAX_RAD) continue;
+        const urgency = 60 - dist * 2;
+        if (urgency > bestUrgency) {
+          bestUrgency = urgency;
+          bestRel = rel;
+          imminent = enemy.stateTimer <= 0.25 || dist <= 5.5;
+        }
+      }
+
+      if (
+        bestUrgency === -Infinity &&
+        this.recentGreenTelegraphUntilSec > 0 &&
+        visualClockSec >= this.recentGreenTelegraphStartSec &&
+        visualClockSec < this.recentGreenTelegraphUntilSec
+      ) {
+        const dx = this.recentGreenTelegraphX - player.x;
+        const dz = this.recentGreenTelegraphZ - player.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= GREEN_ENEMY_THREAT_RANGE) {
+          bestUrgency = 40;
+          bestRel = normalizeAngleRad(Math.atan2(dx, dz) - player.yaw);
+          imminent = dist <= 6.5;
+        }
+      } else if (
+        this.recentGreenTelegraphUntilSec > 0 &&
+        (visualClockSec < this.recentGreenTelegraphStartSec ||
+          visualClockSec >= this.recentGreenTelegraphUntilSec)
+      ) {
+        this.recentGreenTelegraphStartSec = -1;
+        this.recentGreenTelegraphUntilSec = -1;
+      }
+
+      if (bestUrgency > -Infinity) {
+        if (Math.abs(bestRel) <= GREEN_THREAT_CENTER_ANGLE_RAD) {
+          side = "center";
+        } else {
+          side = bestRel < 0 ? "left" : "right";
+        }
+      }
+    }
+
+    const threatKey = side === "none" ? "none" : `${side}|${imminent ? "1" : "0"}`;
+    if (threatKey !== this.lastGreenThreatKey) {
+      this.lastGreenThreatKey = threatKey;
+      if (this.greenThreatEl) {
+        this.greenThreatEl.classList.toggle("hb-hidden", side === "none");
+        this.greenThreatEl.dataset["greenThreat"] = side;
+        this.greenThreatEl.classList.toggle("is-center", side === "center");
+        this.greenThreatEl.classList.toggle("is-left", side === "left");
+        this.greenThreatEl.classList.toggle("is-right", side === "right");
+        this.greenThreatEl.classList.toggle("is-imminent", side !== "none" && imminent);
+      }
+      this.greenThreatCenterGroup?.classList.toggle("hb-hidden", side !== "center");
+      this.greenThreatLeftGroup?.classList.toggle("hb-hidden", side !== "left");
+      this.greenThreatRightGroup?.classList.toggle("hb-hidden", side !== "right");
+    }
+  }
+
+  private clearCombatFeedback(): void {
+    this.pickupFlashKind = null;
+    this.pickupFlashText = "";
+    this.pickupFlashStartSec = -1;
+    this.recentGreenTelegraphStartSec = -1;
+    this.recentGreenTelegraphUntilSec = -1;
+
+    if (this.lastPickupVignetteKey !== "0") {
+      this.lastPickupVignetteKey = "0";
+      if (this.pickupVignette) {
+        this.pickupVignette.style.opacity = "0";
+        this.pickupVignette.dataset["pickupTone"] = "none";
+        for (const t of PICKUP_TONE_CLASSES) {
+          this.pickupVignette.classList.remove(`is-${t}`);
+        }
+      }
+    }
+    if (this.lastPickupPulseKey !== "") {
+      this.lastPickupPulseKey = "";
+      this.healthNumEl?.classList.remove("is-pickup-pulse");
+      this.healthChevronSvg?.classList.remove("is-pickup-pulse");
+      this.armorNumEl?.classList.remove("is-pickup-pulse");
+      this.armorChevronSvg?.classList.remove("is-pickup-pulse");
+      this.ammoCountEl?.classList.remove("is-pickup-pulse");
+      this.goldItemEl?.classList.remove("is-pickup-pulse");
+      this.rubyItemEl?.classList.remove("is-pickup-pulse");
+      this.wraithItemEl?.classList.remove("is-pickup-pulse");
+      this.sigilItemEl?.classList.remove("is-pickup-pulse");
+    }
+    if (this.lastPickupDeltaKey !== "0") {
+      this.lastPickupDeltaKey = "0";
+      if (this.pickupDeltaEl) {
+        this.pickupDeltaEl.classList.add("hb-hidden");
+        this.pickupDeltaEl.dataset["pickupTone"] = "none";
+        for (const t of PICKUP_TONE_CLASSES) {
+          this.pickupDeltaEl.classList.remove(`is-${t}`);
+        }
+      }
+    }
+    if (this.lastGreenThreatKey !== "none") {
+      this.lastGreenThreatKey = "none";
+      if (this.greenThreatEl) {
+        this.greenThreatEl.classList.add("hb-hidden");
+        this.greenThreatEl.dataset["greenThreat"] = "none";
+        this.greenThreatEl.classList.remove("is-center");
+        this.greenThreatEl.classList.remove("is-left");
+        this.greenThreatEl.classList.remove("is-right");
+        this.greenThreatEl.classList.remove("is-imminent");
+      }
+      this.greenThreatCenterGroup?.classList.add("hb-hidden");
+      this.greenThreatLeftGroup?.classList.add("hb-hidden");
+      this.greenThreatRightGroup?.classList.add("hb-hidden");
+    }
   }
 
   private setVignettesZero(): void {
@@ -1852,6 +2372,7 @@ export class HellbreakerHud {
       this.parryVignette?.classList.remove("is-active");
       this.reticleParryRing?.classList.remove("is-active");
     }
+    this.clearCombatFeedback();
   }
 
   handleMenuNav(nav: HudMenuNavInput, mode: GameMode): boolean {
@@ -1911,6 +2432,7 @@ export class HellbreakerHud {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.clearCombatFeedback();
     this.menus?.dispose();
     if (this.root && typeof this.root.remove === "function") {
       this.root.remove();

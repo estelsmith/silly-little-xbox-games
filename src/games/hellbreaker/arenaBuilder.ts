@@ -973,8 +973,8 @@ export class HellbreakerArenaBuilder {
     const darkIronMat = this.registerMaterial(
       createLitMaterial("hb-mat-arena-iron", scene, PALETTE.gunmetal, {
         maxLights: MAX_SIMULTANEOUS_LIGHTS,
-        specularHex: "#8A949E",
-        specularPower: 48,
+        specularHex: "#3C4248",
+        specularPower: 22,
       }),
     );
     const bronzeMat = this.registerMaterial(

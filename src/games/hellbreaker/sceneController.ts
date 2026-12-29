@@ -38,6 +38,7 @@ import type {
   HudMenuNavInput,
   InputMode,
   MeleeWeaponId,
+  PickupKind,
   ProjectileKind,
   ShieldRuneId,
   ShrineUpgradeId,
@@ -130,6 +131,17 @@ const VALID_SHRINE_UPGRADES: readonly ShrineUpgradeId[] = [
   "melee-capstone",
 ];
 const VALID_SIEGE_ZONES: readonly SiegeZoneId[] = ["viaduct", "courtyard", "citadel", "warfront"];
+const VALID_PICKUP_KINDS: readonly PickupKind[] = [
+  "health",
+  "armor",
+  "shells",
+  "universal-ammo",
+  "gold",
+  "ruby",
+  "wraithstone",
+  "demonic-essence",
+  "life-sigil",
+];
 
 function isGameMode(value: unknown): value is GameMode {
   return typeof value === "string" && (VALID_GAME_MODES as readonly string[]).includes(value);
@@ -169,6 +181,10 @@ function isShrineUpgradeId(value: unknown): value is ShrineUpgradeId {
 
 function isSiegeZoneId(value: unknown): value is SiegeZoneId {
   return typeof value === "string" && (VALID_SIEGE_ZONES as readonly string[]).includes(value);
+}
+
+function isPickupKind(value: unknown): value is PickupKind {
+  return typeof value === "string" && (VALID_PICKUP_KINDS as readonly string[]).includes(value);
 }
 
 function finiteNumber(value: unknown, fallback: number): number {
@@ -281,6 +297,7 @@ export class HellbreakerSceneController {
     tabRight: false,
   };
   private readonly scratchHudState: Mutable<HellbreakerHudRenderState>;
+  private readonly pendingHudEvents: SimEvent[] = [];
 
   // Bound DOM listeners (strictly detached in dispose())
   private readonly handleCanvasMouseDown: (event: MouseEvent) => void;
@@ -318,7 +335,7 @@ export class HellbreakerSceneController {
     this.audio.setCombatActive(startPlaying);
     this.audio.setMusicState(startPlaying ? "combat" : "title");
 
-    // Non-blocking 21-model .glb preload (instant no-op in headless NullEngine)
+    // Non-blocking 31-model .glb preload (instant no-op in headless NullEngine)
     void this.worldRenderer
       .preloadModels()
       .then((count) => {
@@ -338,6 +355,7 @@ export class HellbreakerSceneController {
       waveBannerTimer: 0,
       toastText: null,
       weaponWheelHovered: null,
+      recentEvents: this.pendingHudEvents,
     };
 
     const hudActions: HellbreakerHudActions = {
@@ -984,6 +1002,56 @@ export class HellbreakerSceneController {
           this.audio.setMusicState("none");
           break;
 
+        case "pickup-collected":
+          switch (ev.pickupKind) {
+            case "ruby":
+              this.setToast("RUBY ACQUIRED");
+              this.rumble(110, 0.34, 0.58);
+              break;
+            case "wraithstone":
+              this.setToast("WRAITHSTONE ACQUIRED");
+              this.rumble(110, 0.34, 0.58);
+              break;
+            case "demonic-essence":
+              this.setToast("DEMONIC ESSENCE · CAPS RAISED");
+              this.rumble(110, 0.34, 0.58);
+              break;
+            case "life-sigil":
+              this.setToast("LIFE SIGIL ACQUIRED");
+              this.rumble(110, 0.34, 0.58);
+              break;
+            case "health":
+            case "armor":
+            case "shells":
+            case "universal-ammo":
+            case "gold":
+              this.rumble(55, 0.16, 0.34);
+              break;
+          }
+          break;
+
+        case "enemy-melee-attack": {
+          const p = this.sim.getLiveView().player;
+          const dist = Math.hypot(ev.position.x - p.x, ev.position.z - p.z);
+          if (ev.enemyKind === "hell-titan") {
+            if (dist <= 28) {
+              this.rumble(130, 0.6, 0.45);
+            }
+          } else if (dist <= 6.5) {
+            this.rumble(85, 0.38, 0.3);
+          }
+          break;
+        }
+
+        case "projectile-impact": {
+          const p = this.sim.getLiveView().player;
+          const dist = Math.hypot(ev.position.x - p.x, ev.position.z - p.z);
+          if (ev.hitType !== "player" && ev.hitType !== "shield" && dist <= 5.5) {
+            this.rumble(65, 0.28, 0.22);
+          }
+          break;
+        }
+
         case "weapon-dry":
         case "shield-raise":
         case "acid-pool-spawn":
@@ -991,10 +1059,10 @@ export class HellbreakerSceneController {
         case "player-mantle":
         case "player-footstep":
         case "enemy-telegraph-green":
+        case "enemy-telegraph-red":
         case "enemy-roar":
         case "enemy-fireball":
         case "enemy-hit":
-        case "pickup-collected":
           break;
       }
     }
@@ -1210,6 +1278,7 @@ export class HellbreakerSceneController {
     state.waveBannerTimer = this.waveBannerTimer;
     state.toastText = this.toastText;
     state.weaponWheelHovered = this.weaponWheelHovered;
+    state.recentEvents = this.pendingHudEvents;
     return state;
   }
 
@@ -1217,6 +1286,7 @@ export class HellbreakerSceneController {
     if (this.disposed) {
       return;
     }
+    this.pendingHudEvents.length = 0;
     this.hud.render(this.populateHudState(this.sim.getLiveView()));
   }
 
@@ -1230,7 +1300,15 @@ export class HellbreakerSceneController {
     );
     this.worldRenderer.sync(snapshot, events, dtSec);
     this.audio.update(dtSec, snapshot);
+    this.pendingHudEvents.length = 0;
+    for (let i = 0; i < events.length; i += 1) {
+      const ev = events[i];
+      if (ev) {
+        this.pendingHudEvents.push(ev);
+      }
+    }
     this.hud.render(this.populateHudState(snapshot));
+    this.pendingHudEvents.length = 0;
   }
 
   public update(dtSeconds: number): void {
@@ -1832,6 +1910,113 @@ export class HellbreakerSceneController {
           );
           this.syncPresentation(0, EMPTY_EVENTS);
           return id;
+        },
+        spawnPickup: (kind: unknown, x: unknown, z: unknown, amount?: unknown) => {
+          if (!isPickupKind(kind)) {
+            return -1;
+          }
+          const cur = this.sim.getLiveView().player;
+          const defaultX = cur.x + Math.sin(cur.yaw) * 3.5;
+          const defaultZ = cur.z + Math.cos(cur.yaw) * 3.5;
+          const cleanAmount =
+            typeof amount === "number" && Number.isFinite(amount) && amount > 0
+              ? amount
+              : undefined;
+          const id = this.sim.spawnPickupDebug(
+            kind,
+            finiteNumber(x, defaultX),
+            finiteNumber(z, defaultZ),
+            cleanAmount,
+          );
+          this.syncPresentation(0, EMPTY_EVENTS);
+          return id;
+        },
+        spawnPickupShowcase: () => {
+          resetRunAction(true);
+          this.sim.clearEnemiesAndProjectiles();
+          this.sim.clearPickups();
+          // Pitch slightly downward (0.21 rad) from z=11.0 so both staggered rows sit cleanly
+          // in the central viewport window, clear of both Shield Saw (bottom-left) & Shotgun (bottom-right)
+          this.sim.setPlayerPose(0, 0, 11.0, Math.PI, 0.21);
+          this.sim.consumeEvents();
+          this.sim.setPlayerVitals(92, 36, 14, 150);
+          this.sim.grantCurrencies(175, 2, 1, 2);
+          // Front semicircular arc (5 common pickups, 5.1m-6.1m away — beyond 5.0m vacuum radius;
+          // in Babylon LH with yaw=PI, +X is screen-left and -X is screen-right)
+          this.sim.spawnPickupDebug("gold", 1.55, 5.8, 50);
+          this.sim.spawnPickupDebug("universal-ammo", 0.35, 5.9, 35);
+          this.sim.spawnPickupDebug("shells", -0.85, 5.95, 4);
+          this.sim.spawnPickupDebug("armor", -2.05, 5.9, 15);
+          this.sim.spawnPickupDebug("health", -3.25, 5.8, 25);
+          // Rear staggered arc (4 rare pickups, 6.4m-6.78m away in the gaps between front pickups)
+          this.sim.spawnPickupDebug("life-sigil", 1.15, 4.7, 1);
+          this.sim.spawnPickupDebug("demonic-essence", -0.3, 4.6, 1);
+          this.sim.spawnPickupDebug("wraithstone", -1.75, 4.6, 1);
+          this.sim.spawnPickupDebug("ruby", -3.05, 4.95, 1);
+          this.waveBannerText = null;
+          this.waveBannerTimer = 0;
+          this.toastText = null;
+          this.toastTimer = 0;
+          this.frozen = true;
+          this.sim.resetVisualPhase();
+          this.syncPresentation(0, EMPTY_EVENTS);
+        },
+        spawnAttackVfxShowcase: () => {
+          resetRunAction(true);
+          this.sim.clearEnemiesAndProjectiles();
+          this.sim.clearPickups();
+          this.sim.setPlayerPose(0, 0, 11.0, Math.PI, 0.03);
+          this.sim.consumeEvents();
+          this.sim.setPlayerVitals(92, 36, 14, 150);
+          this.sim.grantCurrencies(175, 2, 1, 2);
+          // Stage 3 live enemy windup telegraphs across wide non-overlapping courtyard lanes
+          // (+X = screen-left, -X = screen-right, clear of Shield Saw & Combat Shotgun)
+          this.sim.spawnEnemy("mancubus", 3.6, -0.2, "windup-red");
+          this.sim.spawnEnemy("hell-knight", -0.6, 1.4, "windup-green");
+          this.sim.spawnEnemy("imp-stalker", -5.4, 0.8, "windup-green");
+          // Stage 4 layered mid-air enemy projectiles on 3/4 oblique crossing trajectories in the
+          // open gaps between/above enemies so velocity-aligned wake tails & embers read cleanly
+          this.sim.spawnProjectile("acid-glob", 5.4, 2.45, 4.9, -7.8, -1.8, 5.0);
+          this.sim.spawnProjectile("red-fire", 1.7, 2.55, 4.5, -8.5, -1.2, 5.5);
+          this.sim.spawnProjectile("plasma-enemy", -2.2, 2.7, 4.3, 8.0, -1.0, 5.5);
+          this.sim.spawnProjectile("green-surge", -5.6, 1.95, 4.8, 9.2, -0.5, 5.2);
+          // Step 2 frames so wake trails and converging telegraph phases advance cleanly
+          for (let i = 0; i < 2; i += 1) {
+            const stepEvents = this.stepSimulationWithEvents(FIXED_STEP_SECONDS, EMPTY_FRAME_INPUT);
+            this.syncPresentation(FIXED_STEP_SECONDS, stepEvents);
+          }
+          // Emit deterministic showcase cast, floor impact & melee slam VFX events on open sightlines
+          this.sim.emitShowcaseEvent({
+            kind: "enemy-fireball",
+            position: { x: 3.1, y: 2.1, z: 0.9 },
+            pan: -0.35,
+            isGreen: false,
+            projectileKind: "red-fire",
+            enemyKind: "mancubus",
+          });
+          this.sim.emitShowcaseEvent({
+            kind: "projectile-impact",
+            projectileKind: "red-fire",
+            position: { x: -2.8, y: 0.35, z: 3.4 },
+            hitType: "floor",
+            pan: 0.28,
+          });
+          this.sim.emitShowcaseEvent({
+            kind: "enemy-melee-attack",
+            enemyKind: "hell-knight",
+            position: { x: -0.6, y: 0.2, z: 2.4 },
+            isGreen: true,
+            hit: false,
+            pan: 0,
+          });
+          const showcaseEvents = this.sim.consumeEvents();
+          this.handleSimEvents(showcaseEvents);
+          this.waveBannerText = null;
+          this.waveBannerTimer = 0;
+          this.toastText = null;
+          this.toastTimer = 0;
+          this.frozen = true;
+          this.syncPresentation(0.05, showcaseEvents);
         },
         clearEnemiesAndProjectiles: () => {
           this.sim.clearEnemiesAndProjectiles();

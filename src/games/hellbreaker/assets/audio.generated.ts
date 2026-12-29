@@ -7,48 +7,58 @@
 // @source-hash ambience-battlements:a10abe6f5be58bc5
 // @source-hash loop-shield-saw-rev:7f14b1e06bf323dc
 // @source-hash loop-hellfire-embers:8241c10d6e7eb069
-// @source-hash ir-gothic-hall:92d291be93bea702
-// @source-hash shotgun-1:d55b4d74c7d3c12e
-// @source-hash shotgun-2:2f93fa2597b76a15
-// @source-hash super-shotgun:0a94af9ec524ff7b
-// @source-hash shredder:33c4740914183e93
-// @source-hash accelerator:69dbda72a58ca901
-// @source-hash chainshot:0e3469a61ef5a51e
-// @source-hash impaler:4a1785635ae1ebe5
-// @source-hash bfc:ee8bbb512b71aa6f
-// @source-hash shield-parry-1:930ac82cc510f47c
-// @source-hash shield-parry-2:93b86222e9fffe4a
-// @source-hash stinger-parry-slowmo:96045abb48ec7fc4
-// @source-hash shield-throw-1:88b90c15b51fdbd6
-// @source-hash shield-throw-2:71bc42791e3d24ba
-// @source-hash shield-embed:04fa0985894333aa
-// @source-hash shield-charge:09e4c9e3941bea42
-// @source-hash melee-gauntlet-1:8d62c40a026bb648
-// @source-hash melee-gauntlet-2:6e024f93f4fa6fae
-// @source-hash melee-flail:65a7f6ffeb5bb0fc
-// @source-hash melee-dreadmace:485903182af696e7
-// @source-hash glory-strike:744be48c555a430a
-// @source-hash armor-shatter:c12a79b500b1b400
-// @source-hash plasma-overload:6a69ac1ce4bb6684
+// @source-hash ir-gothic-hall:cf620ef7ba4c52c5
+// @source-hash shotgun-1:9a7221ff5de79028
+// @source-hash shotgun-2:f7d9902d7e620e6c
+// @source-hash super-shotgun:3d37b5eb6d5c18f0
+// @source-hash shredder:fa68bb400d6de80a
+// @source-hash accelerator:8dea2871ef9669d6
+// @source-hash chainshot:2d6b00b4c776bf68
+// @source-hash impaler:7bcd00d401f2b070
+// @source-hash bfc:5ebc01ff5c58cca3
+// @source-hash shield-parry-1:36df51c398852b9b
+// @source-hash shield-parry-2:abc0aa04798ca159
+// @source-hash stinger-parry-slowmo:19285afd9c60b286
+// @source-hash shield-throw-1:c183330816e6f2fc
+// @source-hash shield-throw-2:1da5f8932180ccd6
+// @source-hash shield-embed:1fe2741ff8dc3696
+// @source-hash shield-charge:8738d8e2dd5d6a34
+// @source-hash shield-block:57051bdc0059b625
+// @source-hash melee-gauntlet-1:9034b72372235c25
+// @source-hash melee-gauntlet-2:71fa21c25cca49e4
+// @source-hash melee-flail:6b16eef9407aa9da
+// @source-hash melee-dreadmace:9556c05b5c5526b9
+// @source-hash glory-strike:d828b35d663761ae
+// @source-hash armor-shatter:904abfa5f9c82ab4
+// @source-hash plasma-overload:f15903cf44587db0
+// @source-hash hit-confirm:082cf123cdb72948
+// @source-hash player-hurt:a5db6f8242736e6f
 // @source-hash footstep-1:c1b0c4c95eb907e7
 // @source-hash footstep-2:bbac5655273d3294
-// @source-hash land-heavy:608ce29788800c5a
-// @source-hash parry-telegraph:2608d657e286084d
-// @source-hash demon-fodder:6a3f651958b15a13
-// @source-hash demon-heavy:5c0f5783841a4239
-// @source-hash demon-boss-roar:eaadd628aa3ec90d
-// @source-hash demon-death:ade53214391cbdf3
-// @source-hash demon-fireball:4f0d5fd16b5e7396
-// @source-hash pickup-vitals:c67fdd5a98503c4d
-// @source-hash pickup-ammo:939cf4ba4d2cb3e1
-// @source-hash pickup-gold:76c9aad3b0c2407a
+// @source-hash land-heavy:1d0762aa69cf18d5
+// @source-hash parry-telegraph:46bd35c519c30350
+// @source-hash enemy-telegraph-red:24b571b1ce22cd0c
+// @source-hash demon-fodder:3f7574608530abfc
+// @source-hash demon-heavy:208d453850f00390
+// @source-hash demon-boss-roar:3d49d1c1aa290c16
+// @source-hash demon-death:d90902a5f33aec8b
+// @source-hash demon-fireball:f7f23de77fe33def
+// @source-hash enemy-heavy-mortar:87941f2502a2aa1e
+// @source-hash enemy-plasma-shot:434a041261970cd9
+// @source-hash enemy-melee-strike:525c98bd3773896a
+// @source-hash enemy-projectile-impact:db07f1c7ec3eb2d3
+// @source-hash pickup-health:f2c42870778caf9e
+// @source-hash pickup-armor:04fb057a5201f1d8
+// @source-hash pickup-relic:ba67a639ca6a2e21
+// @source-hash pickup-ammo:51e082ce2fc53fa5
+// @source-hash pickup-gold:7505bac72c96ed62
 // @source-hash ui-focus:9be6207c51cf549b
-// @source-hash ui-confirm:e00bd96c5957d677
-// @source-hash ui-cancel:56e18d1e75a00dfb
-// @source-hash stinger-encounter-clear:c0abecd891707632
-// @source-hash stinger-boss-intro:b5f7526e6d89e9cc
-// @source-hash stinger-upgrade-forge:2de60a48f5199b9a
-// @source-hash stinger-defeat:e5d13cacc5d64079
+// @source-hash ui-confirm:aa3ae80014527d35
+// @source-hash ui-cancel:043bb6811bad9515
+// @source-hash stinger-encounter-clear:e6a2c1a9370b747a
+// @source-hash stinger-boss-intro:c7211c25660c92b6
+// @source-hash stinger-upgrade-forge:bd12b342150386a5
+// @source-hash stinger-defeat:e6ee2a6a7b7560c4
 
 import type { CompiledAudioAsset } from "../../../shared/soundAssets.ts";
 import musicTitleAudioUrl from "./audio/music-title.mp3";
@@ -74,6 +84,7 @@ import shieldThrow1AudioUrl from "./audio/shield-throw-1.mp3";
 import shieldThrow2AudioUrl from "./audio/shield-throw-2.mp3";
 import shieldEmbedAudioUrl from "./audio/shield-embed.mp3";
 import shieldChargeAudioUrl from "./audio/shield-charge.mp3";
+import shieldBlockAudioUrl from "./audio/shield-block.mp3";
 import meleeGauntlet1AudioUrl from "./audio/melee-gauntlet-1.mp3";
 import meleeGauntlet2AudioUrl from "./audio/melee-gauntlet-2.mp3";
 import meleeFlailAudioUrl from "./audio/melee-flail.mp3";
@@ -81,16 +92,25 @@ import meleeDreadmaceAudioUrl from "./audio/melee-dreadmace.mp3";
 import gloryStrikeAudioUrl from "./audio/glory-strike.mp3";
 import armorShatterAudioUrl from "./audio/armor-shatter.mp3";
 import plasmaOverloadAudioUrl from "./audio/plasma-overload.mp3";
+import hitConfirmAudioUrl from "./audio/hit-confirm.mp3";
+import playerHurtAudioUrl from "./audio/player-hurt.mp3";
 import footstep1AudioUrl from "./audio/footstep-1.mp3";
 import footstep2AudioUrl from "./audio/footstep-2.mp3";
 import landHeavyAudioUrl from "./audio/land-heavy.mp3";
 import parryTelegraphAudioUrl from "./audio/parry-telegraph.mp3";
+import enemyTelegraphRedAudioUrl from "./audio/enemy-telegraph-red.mp3";
 import demonFodderAudioUrl from "./audio/demon-fodder.mp3";
 import demonHeavyAudioUrl from "./audio/demon-heavy.mp3";
 import demonBossRoarAudioUrl from "./audio/demon-boss-roar.mp3";
 import demonDeathAudioUrl from "./audio/demon-death.mp3";
 import demonFireballAudioUrl from "./audio/demon-fireball.mp3";
-import pickupVitalsAudioUrl from "./audio/pickup-vitals.mp3";
+import enemyHeavyMortarAudioUrl from "./audio/enemy-heavy-mortar.mp3";
+import enemyPlasmaShotAudioUrl from "./audio/enemy-plasma-shot.mp3";
+import enemyMeleeStrikeAudioUrl from "./audio/enemy-melee-strike.mp3";
+import enemyProjectileImpactAudioUrl from "./audio/enemy-projectile-impact.mp3";
+import pickupHealthAudioUrl from "./audio/pickup-health.mp3";
+import pickupArmorAudioUrl from "./audio/pickup-armor.mp3";
+import pickupRelicAudioUrl from "./audio/pickup-relic.mp3";
 import pickupAmmoAudioUrl from "./audio/pickup-ammo.mp3";
 import pickupGoldAudioUrl from "./audio/pickup-gold.mp3";
 import uiFocusAudioUrl from "./audio/ui-focus.mp3";
@@ -201,12 +221,12 @@ const SHOTGUN_1_AUDIO: CompiledAudioAsset = {
   id: "shotgun-1",
   url: shotgun1AudioUrl,
   kind: "sfx",
-  durationSec: 0.392,
+  durationSec: 0.627,
   sampleRate: 44100,
   channels: 1,
-  bytes: 5060,
+  bytes: 7881,
   loop: false,
-  gain: 1.05,
+  gain: 1.1,
   group: "shotgun",
 };
 
@@ -214,12 +234,12 @@ const SHOTGUN_2_AUDIO: CompiledAudioAsset = {
   id: "shotgun-2",
   url: shotgun2AudioUrl,
   kind: "sfx",
-  durationSec: 0.392,
+  durationSec: 0.627,
   sampleRate: 44100,
   channels: 1,
-  bytes: 5060,
+  bytes: 7881,
   loop: false,
-  gain: 1.05,
+  gain: 1.1,
   group: "shotgun",
 };
 
@@ -227,84 +247,84 @@ const SUPER_SHOTGUN_AUDIO: CompiledAudioAsset = {
   id: "super-shotgun",
   url: superShotgunAudioUrl,
   kind: "sfx",
-  durationSec: 0.575,
+  durationSec: 0.862,
   sampleRate: 44100,
   channels: 1,
-  bytes: 7254,
+  bytes: 10703,
   loop: false,
-  gain: 1.15,
+  gain: 1.18,
 };
 
 const SHREDDER_AUDIO: CompiledAudioAsset = {
   id: "shredder",
   url: shredderAudioUrl,
   kind: "sfx",
-  durationSec: 0.287,
+  durationSec: 0.392,
   sampleRate: 44100,
   channels: 1,
-  bytes: 3806,
+  bytes: 5060,
   loop: false,
-  gain: 0.96,
+  gain: 0.98,
 };
 
 const ACCELERATOR_AUDIO: CompiledAudioAsset = {
   id: "accelerator",
   url: acceleratorAudioUrl,
   kind: "sfx",
-  durationSec: 0.261,
+  durationSec: 0.392,
   sampleRate: 44100,
   channels: 1,
-  bytes: 3493,
+  bytes: 5060,
   loop: false,
-  gain: 0.94,
+  gain: 0.96,
 };
 
 const CHAINSHOT_AUDIO: CompiledAudioAsset = {
   id: "chainshot",
   url: chainshotAudioUrl,
   kind: "sfx",
-  durationSec: 0.496,
+  durationSec: 0.731,
   sampleRate: 44100,
   channels: 1,
-  bytes: 6314,
+  bytes: 9135,
   loop: false,
-  gain: 1.08,
+  gain: 1.1,
 };
 
 const IMPALER_AUDIO: CompiledAudioAsset = {
   id: "impaler",
   url: impalerAudioUrl,
   kind: "sfx",
-  durationSec: 0.366,
+  durationSec: 0.549,
   sampleRate: 44100,
   channels: 1,
-  bytes: 4747,
+  bytes: 6941,
   loop: false,
-  gain: 1.04,
+  gain: 1.08,
 };
 
 const BFC_AUDIO: CompiledAudioAsset = {
   id: "bfc",
   url: bfcAudioUrl,
   kind: "sfx",
-  durationSec: 1.384,
+  durationSec: 1.593,
   sampleRate: 44100,
   channels: 2,
-  bytes: 22613,
+  bytes: 25957,
   loop: false,
-  gain: 1.2,
+  gain: 1.22,
 };
 
 const SHIELD_PARRY_1_AUDIO: CompiledAudioAsset = {
   id: "shield-parry-1",
   url: shieldParry1AudioUrl,
   kind: "sfx",
-  durationSec: 0.888,
+  durationSec: 1.019,
   sampleRate: 44100,
   channels: 1,
-  bytes: 11016,
+  bytes: 12583,
   loop: false,
-  gain: 1.18,
+  gain: 1.2,
   group: "shield-parry",
 };
 
@@ -312,12 +332,12 @@ const SHIELD_PARRY_2_AUDIO: CompiledAudioAsset = {
   id: "shield-parry-2",
   url: shieldParry2AudioUrl,
   kind: "sfx",
-  durationSec: 0.888,
+  durationSec: 1.019,
   sampleRate: 44100,
   channels: 1,
-  bytes: 11016,
+  bytes: 12583,
   loop: false,
-  gain: 1.18,
+  gain: 1.2,
   group: "shield-parry",
 };
 
@@ -325,10 +345,10 @@ const STINGER_PARRY_SLOWMO_AUDIO: CompiledAudioAsset = {
   id: "stinger-parry-slowmo",
   url: stingerParrySlowmoAudioUrl,
   kind: "sfx",
-  durationSec: 1.384,
+  durationSec: 1.437,
   sampleRate: 44100,
   channels: 2,
-  bytes: 22613,
+  bytes: 23449,
   loop: false,
   gain: 1.15,
 };
@@ -342,7 +362,7 @@ const SHIELD_THROW_1_AUDIO: CompiledAudioAsset = {
   channels: 1,
   bytes: 8508,
   loop: false,
-  gain: 1,
+  gain: 1.04,
   group: "shield-throw",
 };
 
@@ -355,7 +375,7 @@ const SHIELD_THROW_2_AUDIO: CompiledAudioAsset = {
   channels: 1,
   bytes: 8508,
   loop: false,
-  gain: 1,
+  gain: 1.04,
   group: "shield-throw",
 };
 
@@ -368,7 +388,7 @@ const SHIELD_EMBED_AUDIO: CompiledAudioAsset = {
   channels: 1,
   bytes: 8508,
   loop: false,
-  gain: 1.06,
+  gain: 1.08,
 };
 
 const SHIELD_CHARGE_AUDIO: CompiledAudioAsset = {
@@ -380,19 +400,31 @@ const SHIELD_CHARGE_AUDIO: CompiledAudioAsset = {
   channels: 1,
   bytes: 9449,
   loop: false,
-  gain: 1.12,
+  gain: 1.14,
+};
+
+const SHIELD_BLOCK_AUDIO: CompiledAudioAsset = {
+  id: "shield-block",
+  url: shieldBlockAudioUrl,
+  kind: "sfx",
+  durationSec: 0.627,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 7881,
+  loop: false,
+  gain: 1.1,
 };
 
 const MELEE_GAUNTLET_1_AUDIO: CompiledAudioAsset = {
   id: "melee-gauntlet-1",
   url: meleeGauntlet1AudioUrl,
   kind: "sfx",
-  durationSec: 0.418,
+  durationSec: 0.522,
   sampleRate: 44100,
   channels: 1,
-  bytes: 5374,
+  bytes: 6627,
   loop: false,
-  gain: 1.05,
+  gain: 1.08,
   group: "melee-gauntlet",
 };
 
@@ -400,12 +432,12 @@ const MELEE_GAUNTLET_2_AUDIO: CompiledAudioAsset = {
   id: "melee-gauntlet-2",
   url: meleeGauntlet2AudioUrl,
   kind: "sfx",
-  durationSec: 0.418,
+  durationSec: 0.522,
   sampleRate: 44100,
   channels: 1,
-  bytes: 5374,
+  bytes: 6627,
   loop: false,
-  gain: 1.05,
+  gain: 1.08,
   group: "melee-gauntlet",
 };
 
@@ -413,60 +445,84 @@ const MELEE_FLAIL_AUDIO: CompiledAudioAsset = {
   id: "melee-flail",
   url: meleeFlailAudioUrl,
   kind: "sfx",
-  durationSec: 0.731,
+  durationSec: 0.888,
   sampleRate: 44100,
   channels: 1,
-  bytes: 9135,
+  bytes: 11016,
   loop: false,
-  gain: 1.1,
+  gain: 1.12,
 };
 
 const MELEE_DREADMACE_AUDIO: CompiledAudioAsset = {
   id: "melee-dreadmace",
   url: meleeDreadmaceAudioUrl,
   kind: "sfx",
-  durationSec: 0.653,
+  durationSec: 1.123,
   sampleRate: 44100,
   channels: 1,
-  bytes: 8195,
+  bytes: 13837,
   loop: false,
-  gain: 1.18,
+  gain: 1.2,
 };
 
 const GLORY_STRIKE_AUDIO: CompiledAudioAsset = {
   id: "glory-strike",
   url: gloryStrikeAudioUrl,
   kind: "sfx",
-  durationSec: 0.81,
+  durationSec: 0.993,
   sampleRate: 44100,
   channels: 1,
-  bytes: 10076,
+  bytes: 12270,
   loop: false,
-  gain: 1.18,
+  gain: 1.2,
 };
 
 const ARMOR_SHATTER_AUDIO: CompiledAudioAsset = {
   id: "armor-shatter",
   url: armorShatterAudioUrl,
   kind: "sfx",
-  durationSec: 0.731,
+  durationSec: 0.862,
   sampleRate: 44100,
   channels: 1,
-  bytes: 9135,
+  bytes: 10703,
   loop: false,
-  gain: 1.12,
+  gain: 1.14,
 };
 
 const PLASMA_OVERLOAD_AUDIO: CompiledAudioAsset = {
   id: "plasma-overload",
   url: plasmaOverloadAudioUrl,
   kind: "sfx",
-  durationSec: 0.784,
+  durationSec: 0.888,
   sampleRate: 44100,
   channels: 1,
-  bytes: 9762,
+  bytes: 11016,
   loop: false,
-  gain: 1.1,
+  gain: 1.12,
+};
+
+const HIT_CONFIRM_AUDIO: CompiledAudioAsset = {
+  id: "hit-confirm",
+  url: hitConfirmAudioUrl,
+  kind: "sfx",
+  durationSec: 0.235,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 3179,
+  loop: false,
+  gain: 1,
+};
+
+const PLAYER_HURT_AUDIO: CompiledAudioAsset = {
+  id: "player-hurt",
+  url: playerHurtAudioUrl,
+  kind: "sfx",
+  durationSec: 0.47,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 6000,
+  loop: false,
+  gain: 1.14,
 };
 
 const FOOTSTEP_1_AUDIO: CompiledAudioAsset = {
@@ -504,36 +560,72 @@ const LAND_HEAVY_AUDIO: CompiledAudioAsset = {
   channels: 1,
   bytes: 8508,
   loop: false,
-  gain: 1.14,
+  gain: 1.15,
 };
 
 const PARRY_TELEGRAPH_AUDIO: CompiledAudioAsset = {
   id: "parry-telegraph",
   url: parryTelegraphAudioUrl,
   kind: "sfx",
-  durationSec: 0.444,
+  durationSec: 0.496,
   sampleRate: 44100,
   channels: 1,
-  bytes: 5687,
+  bytes: 6314,
   loop: false,
-  gain: 1.12,
+  gain: 1.16,
+};
+
+const ENEMY_TELEGRAPH_RED_AUDIO: CompiledAudioAsset = {
+  id: "enemy-telegraph-red",
+  url: enemyTelegraphRedAudioUrl,
+  kind: "sfx",
+  durationSec: 0.627,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 7881,
+  loop: false,
+  gain: 1.1,
 };
 
 const DEMON_FODDER_AUDIO: CompiledAudioAsset = {
   id: "demon-fodder",
   url: demonFodderAudioUrl,
   kind: "sfx",
-  durationSec: 0.679,
+  durationSec: 0.758,
   sampleRate: 44100,
   channels: 1,
-  bytes: 8508,
+  bytes: 9449,
   loop: false,
-  gain: 0.98,
+  gain: 1.04,
 };
 
 const DEMON_HEAVY_AUDIO: CompiledAudioAsset = {
   id: "demon-heavy",
   url: demonHeavyAudioUrl,
+  kind: "sfx",
+  durationSec: 1.228,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 15091,
+  loop: false,
+  gain: 1.14,
+};
+
+const DEMON_BOSS_ROAR_AUDIO: CompiledAudioAsset = {
+  id: "demon-boss-roar",
+  url: demonBossRoarAudioUrl,
+  kind: "sfx",
+  durationSec: 1.75,
+  sampleRate: 44100,
+  channels: 2,
+  bytes: 28465,
+  loop: false,
+  gain: 1.2,
+};
+
+const DEMON_DEATH_AUDIO: CompiledAudioAsset = {
+  id: "demon-death",
+  url: demonDeathAudioUrl,
   kind: "sfx",
   durationSec: 1.071,
   sampleRate: 44100,
@@ -543,76 +635,124 @@ const DEMON_HEAVY_AUDIO: CompiledAudioAsset = {
   gain: 1.08,
 };
 
-const DEMON_BOSS_ROAR_AUDIO: CompiledAudioAsset = {
-  id: "demon-boss-roar",
-  url: demonBossRoarAudioUrl,
-  kind: "sfx",
-  durationSec: 1.567,
-  sampleRate: 44100,
-  channels: 2,
-  bytes: 25539,
-  loop: false,
-  gain: 1.16,
-};
-
-const DEMON_DEATH_AUDIO: CompiledAudioAsset = {
-  id: "demon-death",
-  url: demonDeathAudioUrl,
-  kind: "sfx",
-  durationSec: 0.888,
-  sampleRate: 44100,
-  channels: 1,
-  bytes: 11016,
-  loop: false,
-  gain: 1.02,
-};
-
 const DEMON_FIREBALL_AUDIO: CompiledAudioAsset = {
   id: "demon-fireball",
   url: demonFireballAudioUrl,
   kind: "sfx",
-  durationSec: 0.575,
+  durationSec: 0.784,
   sampleRate: 44100,
   channels: 1,
-  bytes: 7254,
+  bytes: 9762,
   loop: false,
-  gain: 0.96,
+  gain: 1.08,
 };
 
-const PICKUP_VITALS_AUDIO: CompiledAudioAsset = {
-  id: "pickup-vitals",
-  url: pickupVitalsAudioUrl,
+const ENEMY_HEAVY_MORTAR_AUDIO: CompiledAudioAsset = {
+  id: "enemy-heavy-mortar",
+  url: enemyHeavyMortarAudioUrl,
   kind: "sfx",
-  durationSec: 0.418,
+  durationSec: 0.967,
   sampleRate: 44100,
   channels: 1,
-  bytes: 5374,
+  bytes: 11956,
   loop: false,
-  gain: 0.92,
+  gain: 1.16,
+};
+
+const ENEMY_PLASMA_SHOT_AUDIO: CompiledAudioAsset = {
+  id: "enemy-plasma-shot",
+  url: enemyPlasmaShotAudioUrl,
+  kind: "sfx",
+  durationSec: 0.522,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 6627,
+  loop: false,
+  gain: 1.06,
+};
+
+const ENEMY_MELEE_STRIKE_AUDIO: CompiledAudioAsset = {
+  id: "enemy-melee-strike",
+  url: enemyMeleeStrikeAudioUrl,
+  kind: "sfx",
+  durationSec: 0.81,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 10076,
+  loop: false,
+  gain: 1.16,
+};
+
+const ENEMY_PROJECTILE_IMPACT_AUDIO: CompiledAudioAsset = {
+  id: "enemy-projectile-impact",
+  url: enemyProjectileImpactAudioUrl,
+  kind: "sfx",
+  durationSec: 0.784,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 9762,
+  loop: false,
+  gain: 1.12,
+};
+
+const PICKUP_HEALTH_AUDIO: CompiledAudioAsset = {
+  id: "pickup-health",
+  url: pickupHealthAudioUrl,
+  kind: "sfx",
+  durationSec: 0.549,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 6941,
+  loop: false,
+  gain: 1.08,
+};
+
+const PICKUP_ARMOR_AUDIO: CompiledAudioAsset = {
+  id: "pickup-armor",
+  url: pickupArmorAudioUrl,
+  kind: "sfx",
+  durationSec: 0.601,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 7568,
+  loop: false,
+  gain: 1.1,
+};
+
+const PICKUP_RELIC_AUDIO: CompiledAudioAsset = {
+  id: "pickup-relic",
+  url: pickupRelicAudioUrl,
+  kind: "sfx",
+  durationSec: 0.81,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 10076,
+  loop: false,
+  gain: 1.12,
 };
 
 const PICKUP_AMMO_AUDIO: CompiledAudioAsset = {
   id: "pickup-ammo",
   url: pickupAmmoAudioUrl,
   kind: "sfx",
-  durationSec: 0.34,
+  durationSec: 0.496,
   sampleRate: 44100,
   channels: 1,
-  bytes: 4433,
+  bytes: 6314,
   loop: false,
-  gain: 0.94,
+  gain: 1.06,
 };
 
 const PICKUP_GOLD_AUDIO: CompiledAudioAsset = {
   id: "pickup-gold",
   url: pickupGoldAudioUrl,
   kind: "sfx",
-  durationSec: 0.444,
+  durationSec: 0.575,
   sampleRate: 44100,
   channels: 1,
-  bytes: 5687,
+  bytes: 7254,
   loop: false,
-  gain: 0.94,
+  gain: 1.08,
 };
 
 const UI_FOCUS_AUDIO: CompiledAudioAsset = {
@@ -636,7 +776,7 @@ const UI_CONFIRM_AUDIO: CompiledAudioAsset = {
   channels: 1,
   bytes: 5374,
   loop: false,
-  gain: 0.94,
+  gain: 0.98,
 };
 
 const UI_CANCEL_AUDIO: CompiledAudioAsset = {
@@ -648,55 +788,55 @@ const UI_CANCEL_AUDIO: CompiledAudioAsset = {
   channels: 1,
   bytes: 3806,
   loop: false,
-  gain: 0.84,
+  gain: 0.88,
 };
 
 const STINGER_ENCOUNTER_CLEAR_AUDIO: CompiledAudioAsset = {
   id: "stinger-encounter-clear",
   url: stingerEncounterClearAudioUrl,
   kind: "sfx",
-  durationSec: 2.638,
+  durationSec: 2.429,
   sampleRate: 44100,
   channels: 2,
-  bytes: 42675,
+  bytes: 39332,
   loop: false,
-  gain: 1.08,
+  gain: 1.1,
 };
 
 const STINGER_BOSS_INTRO_AUDIO: CompiledAudioAsset = {
   id: "stinger-boss-intro",
   url: stingerBossIntroAudioUrl,
   kind: "sfx",
-  durationSec: 3.03,
+  durationSec: 2.847,
   sampleRate: 44100,
   channels: 2,
-  bytes: 48945,
+  bytes: 46019,
   loop: false,
-  gain: 1.14,
+  gain: 1.16,
 };
 
 const STINGER_UPGRADE_FORGE_AUDIO: CompiledAudioAsset = {
   id: "stinger-upgrade-forge",
   url: stingerUpgradeForgeAudioUrl,
   kind: "sfx",
-  durationSec: 2.142,
+  durationSec: 2.038,
   sampleRate: 44100,
   channels: 2,
-  bytes: 34734,
+  bytes: 33062,
   loop: false,
-  gain: 1.08,
+  gain: 1.1,
 };
 
 const STINGER_DEFEAT_AUDIO: CompiledAudioAsset = {
   id: "stinger-defeat",
   url: stingerDefeatAudioUrl,
   kind: "sfx",
-  durationSec: 3.03,
+  durationSec: 2.847,
   sampleRate: 44100,
   channels: 2,
-  bytes: 48945,
+  bytes: 46019,
   loop: false,
-  gain: 1.1,
+  gain: 1.12,
 };
 
 export const AUDIO_ASSET_LIST: readonly CompiledAudioAsset[] = [
@@ -723,6 +863,7 @@ export const AUDIO_ASSET_LIST: readonly CompiledAudioAsset[] = [
   SHIELD_THROW_2_AUDIO,
   SHIELD_EMBED_AUDIO,
   SHIELD_CHARGE_AUDIO,
+  SHIELD_BLOCK_AUDIO,
   MELEE_GAUNTLET_1_AUDIO,
   MELEE_GAUNTLET_2_AUDIO,
   MELEE_FLAIL_AUDIO,
@@ -730,16 +871,25 @@ export const AUDIO_ASSET_LIST: readonly CompiledAudioAsset[] = [
   GLORY_STRIKE_AUDIO,
   ARMOR_SHATTER_AUDIO,
   PLASMA_OVERLOAD_AUDIO,
+  HIT_CONFIRM_AUDIO,
+  PLAYER_HURT_AUDIO,
   FOOTSTEP_1_AUDIO,
   FOOTSTEP_2_AUDIO,
   LAND_HEAVY_AUDIO,
   PARRY_TELEGRAPH_AUDIO,
+  ENEMY_TELEGRAPH_RED_AUDIO,
   DEMON_FODDER_AUDIO,
   DEMON_HEAVY_AUDIO,
   DEMON_BOSS_ROAR_AUDIO,
   DEMON_DEATH_AUDIO,
   DEMON_FIREBALL_AUDIO,
-  PICKUP_VITALS_AUDIO,
+  ENEMY_HEAVY_MORTAR_AUDIO,
+  ENEMY_PLASMA_SHOT_AUDIO,
+  ENEMY_MELEE_STRIKE_AUDIO,
+  ENEMY_PROJECTILE_IMPACT_AUDIO,
+  PICKUP_HEALTH_AUDIO,
+  PICKUP_ARMOR_AUDIO,
+  PICKUP_RELIC_AUDIO,
   PICKUP_AMMO_AUDIO,
   PICKUP_GOLD_AUDIO,
   UI_FOCUS_AUDIO,

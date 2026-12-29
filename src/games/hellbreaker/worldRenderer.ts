@@ -18,7 +18,7 @@ import { HellbreakerArenaBuilder, type ArenaLightsRig } from "./arenaBuilder.ts"
 import { BASE_FOV_RAD, PLAYER_EYE_HEIGHT } from "./constants.ts";
 import { HellbreakerEntities3d } from "./entities3d.ts";
 import { HellbreakerModelCatalog } from "./modelCatalog.ts";
-import type { BiomeMood, SimEvent, SimSnapshot } from "./types.ts";
+import type { BiomeMood, PickupKind, ProjectileKind, SimEvent, SimSnapshot } from "./types.ts";
 import { HellbreakerVfx3d } from "./vfx3d.ts";
 import { HellbreakerViewmodels3d } from "./viewmodels3d.ts";
 
@@ -97,6 +97,46 @@ const GLORY_VIOLET_LIGHT = Color3.FromHexString("#B25CFF");
 const THROWN_SHIELD_LIGHT = Color3.FromHexString("#66E8C4");
 const HEAVY_LAND_LIGHT = Color3.FromHexString("#FF7A2A");
 const GOLD_SHATTER_LIGHT = Color3.FromHexString("#FFD166");
+const PICKUP_HEALTH_LIGHT = Color3.FromHexString("#2E9CFF");
+const PICKUP_ARMOR_LIGHT = Color3.FromHexString("#28E068");
+const PICKUP_AMMO_LIGHT = Color3.FromHexString("#7EE6F2");
+const ENEMY_FIRE_LIGHT = Color3.FromHexString("#FF5A1A");
+const ACID_LIGHT = Color3.FromHexString("#C8F228");
+
+function getPickupLightColor(kind: PickupKind): Color3 {
+  switch (kind) {
+    case "health":
+      return PICKUP_HEALTH_LIGHT;
+    case "armor":
+    case "life-sigil":
+      return PICKUP_ARMOR_LIGHT;
+    case "shells":
+      return MUZZLE_AMBER_LIGHT;
+    case "universal-ammo":
+      return PICKUP_AMMO_LIGHT;
+    case "gold":
+      return GOLD_SHATTER_LIGHT;
+    case "ruby":
+      return ENEMY_FIRE_LIGHT;
+    case "wraithstone":
+      return GLORY_VIOLET_LIGHT;
+    case "demonic-essence":
+      return HEAVY_LAND_LIGHT;
+  }
+}
+
+function getProjectileLightColor(kind: ProjectileKind | undefined, isGreen?: boolean): Color3 {
+  if (kind === "green-surge" || kind === "reflected-surge" || kind === "bfc-bolt" || isGreen) {
+    return PARRY_GREEN_LIGHT;
+  }
+  if (kind === "plasma-enemy") {
+    return PLASMA_CYAN_LIGHT;
+  }
+  if (kind === "acid-glob") {
+    return ACID_LIGHT;
+  }
+  return ENEMY_FIRE_LIGHT;
+}
 
 export interface HellbreakerRendererTelemetry {
   readonly activeLights: number;
@@ -162,7 +202,7 @@ export function scoreShadowCasterMesh(mesh: AbstractMesh): number {
 
 /**
  * Thin 3D world renderer orchestrator combining:
- * - `HellbreakerModelCatalog` (22 Blender `.glb` assets, `<= 4` lights/material)
+ * - `HellbreakerModelCatalog` (31 Blender `.glb` assets, `<= 4` lights/material)
  * - `HellbreakerArenaBuilder` (connected 3-zone Gothic Siege, gates, barricades, Shrine, Title Diorama, 4 biome moods)
  * - `HellbreakerViewmodels3d` (heroic angled Shield Saw, 8 firearms w/ MuzzlePivot, 3 melees, Wave 5 dual Atlan gauntlets)
  * - `HellbreakerEntities3d` (articulated 8 enemy/boss rigs, 6 status overlays, 3-layer bubbling acid pools, thrown shield)
@@ -767,6 +807,27 @@ export class HellbreakerWorldRenderer {
       if (ev.kind === "glory-strike") {
         this.gloryRollSign = -this.gloryRollSign;
         this.gloryPunchAmount = 1;
+      } else if (ev.kind === "shield-parry") {
+        this.impactPunchAmount = Math.max(this.impactPunchAmount, 0.45);
+      } else if (ev.kind === "shield-block") {
+        this.impactPunchAmount = Math.max(this.impactPunchAmount, ev.guardBroken ? 0.85 : 0.28);
+        if (ev.guardBroken) {
+          this.impactDipAmount = Math.max(this.impactDipAmount, 0.14);
+        }
+      } else if (ev.kind === "enemy-melee-attack") {
+        if (ev.enemyKind === "hell-titan") {
+          this.impactPunchAmount = Math.max(this.impactPunchAmount, 0.75);
+          this.impactDipAmount = Math.max(this.impactDipAmount, 0.22);
+        } else {
+          const dist = Math.hypot(
+            ev.position.x - snapshot.player.x,
+            ev.position.z - snapshot.player.z,
+          );
+          if (dist <= 6.5) {
+            this.impactPunchAmount = Math.max(this.impactPunchAmount, 0.35);
+            this.impactDipAmount = Math.max(this.impactDipAmount, 0.08);
+          }
+        }
       } else if (ev.kind === "player-land" && ev.heavy) {
         this.impactPunchAmount = Math.max(this.impactPunchAmount, 0.85);
         this.impactDipAmount = Math.max(this.impactDipAmount, 0.22);
@@ -778,6 +839,9 @@ export class HellbreakerWorldRenderer {
         this.impactDipAmount = Math.max(this.impactDipAmount, 0.32);
       }
     }
+
+    this.impactPunchAmount = clamp(this.impactPunchAmount, 0, 1);
+    this.impactDipAmount = clamp(this.impactDipAmount, 0, 0.36);
 
     if (snapshot.player.gloryStrikeTimer > 0) {
       const timerRatio = clamp(snapshot.player.gloryStrikeTimer / 0.35, 0.25, 1);
@@ -882,7 +946,7 @@ export class HellbreakerWorldRenderer {
   ): void {
     this.brazierFocusLight.position.set(x, y, z);
     this.brazierFocusLight.diffuse.copyFrom(color);
-    this.brazierFocusLight.specular.copyFrom(color);
+    color.scaleToRef(0.35, this.brazierFocusLight.specular);
     this.brazierFocusLight.intensity = intensity;
     this.accentLightTimer = Math.max(this.accentLightTimer, durationSec);
     this.setPooledLightEnabled(this.brazierFocusLight, true);
@@ -894,7 +958,10 @@ export class HellbreakerWorldRenderer {
     dtSec: number,
     muzzleWorldPos: Vector3 | null,
   ): void {
-    // 1. Trigger transient lights from combat events
+    const p = snapshot.player;
+    const eyeH = snapshot.simMode === "atlan" ? ATLAN_EYE_HEIGHT : PLAYER_EYE_HEIGHT;
+
+    // 1. Trigger transient lights from combat & pickup events
     for (let i = 0; i < events.length; i += 1) {
       const ev = events[i];
       if (!ev) {
@@ -909,6 +976,16 @@ export class HellbreakerWorldRenderer {
             PARRY_GREEN_LIGHT,
             4.2,
             0.22,
+          );
+          break;
+        case "shield-block":
+          this.triggerCombatLight(
+            p.x + Math.sin(p.yaw) * 1.1,
+            p.y + eyeH - 0.15,
+            p.z + Math.cos(p.yaw) * 1.1,
+            ev.guardBroken ? ENEMY_FIRE_LIGHT : THROWN_SHIELD_LIGHT,
+            ev.guardBroken ? 3.8 : 2.8,
+            ev.guardBroken ? 0.2 : 0.12,
           );
           break;
         case "armor-shatter":
@@ -994,14 +1071,78 @@ export class HellbreakerWorldRenderer {
             0.32,
           );
           break;
+        case "pickup-collected":
+          if (this.accentLightTimer < 0.06) {
+            const px = ev.position ? ev.position.x : p.x + Math.sin(p.yaw) * 1.0;
+            const py = ev.position ? ev.position.y + 0.3 : p.y + eyeH - 0.35;
+            const pz = ev.position ? ev.position.z : p.z + Math.cos(p.yaw) * 1.0;
+            this.triggerAccentLight(px, py, pz, getPickupLightColor(ev.pickupKind), 2.6, 0.12);
+          }
+          break;
+        case "enemy-telegraph-green":
+          if (this.accentLightTimer < 0.05) {
+            this.triggerAccentLight(
+              ev.position.x,
+              ev.position.y + 0.4,
+              ev.position.z,
+              PARRY_GREEN_LIGHT,
+              2.0,
+              0.1,
+            );
+          }
+          break;
+        case "enemy-telegraph-red":
+          if (this.accentLightTimer < 0.05) {
+            this.triggerAccentLight(
+              ev.position.x,
+              ev.position.y + 0.4,
+              ev.position.z,
+              ENEMY_FIRE_LIGHT,
+              2.0,
+              0.1,
+            );
+          }
+          break;
+        case "enemy-fireball":
+          if (this.accentLightTimer < 0.06) {
+            this.triggerAccentLight(
+              ev.position.x,
+              ev.position.y + 0.3,
+              ev.position.z,
+              getProjectileLightColor(ev.projectileKind, ev.isGreen),
+              2.2,
+              0.11,
+            );
+          }
+          break;
+        case "enemy-melee-attack":
+          this.triggerAccentLight(
+            ev.position.x,
+            ev.position.y + 0.5,
+            ev.position.z,
+            ev.isGreen ? PARRY_GREEN_LIGHT : ENEMY_FIRE_LIGHT,
+            ev.enemyKind === "hell-titan" ? 4.4 : 3.4,
+            0.18,
+          );
+          break;
+        case "projectile-impact":
+          if (this.accentLightTimer < 0.06) {
+            this.triggerAccentLight(
+              ev.position.x,
+              ev.position.y + 0.3,
+              ev.position.z,
+              getProjectileLightColor(ev.projectileKind),
+              ev.projectileKind === "reflected-surge" ? 2.2 : 2.6,
+              0.12,
+            );
+          }
+          break;
         default:
           break;
       }
     }
 
     // 2. Continuous per-frame combat flash checks (parry flash / weapon muzzle flash)
-    const p = snapshot.player;
-    const eyeH = snapshot.simMode === "atlan" ? ATLAN_EYE_HEIGHT : PLAYER_EYE_HEIGHT;
     if (p.parryFlashTimer > 0) {
       this.triggerCombatLight(
         p.x + Math.sin(p.yaw) * 1.1,

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AUDIO_ASSET_LIST } from "./assets/audio.generated.ts";
 import { HellbreakerAudio } from "./audio.ts";
 import { BRAZIER_PLACEMENTS, DEFAULT_DIFFICULTY_SLIDERS } from "./constants.ts";
-import type { ShieldState, SimEvent, SimSnapshot } from "./types.ts";
+import type { PickupKind, ShieldState, SimEvent, SimSnapshot } from "./types.ts";
 
 interface MockAudioParam {
   value: number;
@@ -519,10 +520,69 @@ function buildAllSimEvents(): SimEvent[] {
     { kind: "player-footstep", sprinting: true },
     { kind: "player-damage", amount: 18, angleRad: 0.4 },
     { kind: "enemy-telegraph-green", position: pos, pan: -0.95 },
+    { kind: "enemy-telegraph-red", enemyKind: "mancubus", position: pos, pan: 0.45 },
+    { kind: "enemy-telegraph-red", enemyKind: "hell-titan", position: pos, pan: -0.35 },
     { kind: "enemy-roar", enemyKind: "imp-stalker", position: pos, pan: -0.5 },
     { kind: "enemy-roar", enemyKind: "hell-knight", position: pos, pan: 0.4 },
     { kind: "enemy-roar", enemyKind: "vagary-champion", position: pos, pan: 0.2 },
-    { kind: "enemy-fireball", position: pos, pan: 0.6 },
+    {
+      kind: "enemy-fireball",
+      position: pos,
+      pan: 0.6,
+      projectileKind: "red-fire",
+      enemyKind: "imp-stalker",
+    },
+    {
+      kind: "enemy-fireball",
+      position: pos,
+      pan: -0.4,
+      projectileKind: "plasma-enemy",
+      enemyKind: "shield-soldier-energy",
+    },
+    {
+      kind: "enemy-fireball",
+      position: pos,
+      pan: 0.3,
+      projectileKind: "red-fire",
+      enemyKind: "mancubus",
+    },
+    {
+      kind: "enemy-melee-attack",
+      enemyKind: "hell-knight",
+      position: pos,
+      isGreen: false,
+      hit: true,
+      pan: -0.25,
+    },
+    {
+      kind: "enemy-melee-attack",
+      enemyKind: "hell-titan",
+      position: pos,
+      isGreen: true,
+      hit: false,
+      pan: 0.35,
+    },
+    {
+      kind: "projectile-impact",
+      projectileKind: "red-fire",
+      position: pos,
+      hitType: "wall",
+      pan: -0.5,
+    },
+    {
+      kind: "projectile-impact",
+      projectileKind: "reflected-surge",
+      position: pos,
+      hitType: "enemy",
+      pan: 0.2,
+    },
+    {
+      kind: "projectile-impact",
+      projectileKind: "green-surge",
+      position: pos,
+      hitType: "shield",
+      pan: 0.1,
+    },
     {
       kind: "enemy-hit",
       position: pos,
@@ -542,6 +602,7 @@ function buildAllSimEvents(): SimEvent[] {
     { kind: "pickup-collected", pickupKind: "health", amount: 25 },
     { kind: "pickup-collected", pickupKind: "armor", amount: 15 },
     { kind: "pickup-collected", pickupKind: "demonic-essence", amount: 1 },
+    { kind: "pickup-collected", pickupKind: "life-sigil", amount: 1 },
     { kind: "pickup-collected", pickupKind: "shells", amount: 4 },
     { kind: "pickup-collected", pickupKind: "universal-ammo", amount: 1 },
     { kind: "pickup-collected", pickupKind: "gold", amount: 25 },
@@ -570,7 +631,7 @@ describe("HellbreakerAudio", () => {
     vi.unstubAllGlobals();
   });
 
-  it("preloads SoundBank clips, wires gothic hall IR reverb, and routes all 49 audio cues & 4 music states", async () => {
+  it("preloads SoundBank clips, wires gothic hall IR reverb, and routes all 59 audio cues & 4 music states", async () => {
     const fake = createFakeAudioContext("running");
     const loadedUrls: string[] = [];
     const loader = vi.fn((url: string) => {
@@ -582,8 +643,8 @@ describe("HellbreakerAudio", () => {
     audio.unlock();
     await flushMicrotasks(20);
 
-    // All 49 canonical clips decoded & IR wired into convolver
-    expect(loadedUrls.length).toBe(49);
+    // All 59 canonical clips decoded & IR wired into convolver
+    expect(loadedUrls.length).toBe(59);
     expect(fake.convolvers.length).toBe(1);
     expect(fake.convolvers[0]?.buffer).not.toBeNull();
     expect(fake.compressors.length).toBe(1);
@@ -1084,5 +1145,299 @@ describe("HellbreakerAudio", () => {
     expect(suspFake.bufferSources.length).toBe(0);
     expect(suspFake.oscillators.length).toBe(0);
     suspAudio.dispose();
+  });
+
+  it("routes distinct pickup, enemy-attack, hit-confirm, player-hurt, and shield-block clips cleanly with zero music ducking", async () => {
+    const fake = createFakeAudioContext("running");
+    const urlToId = new Map(AUDIO_ASSET_LIST.map((asset) => [asset.url, asset.id]));
+    const bufferToId = new WeakMap<AudioBuffer, string>();
+    const loadedIds: string[] = [];
+
+    const loader = vi.fn((url: string) => {
+      const id = urlToId.get(url) ?? url;
+      loadedIds.push(id);
+      const buf = createFakeAudioBuffer(id.startsWith("music-") ? 22.0 : 0.45);
+      bufferToId.set(buf, id);
+      return Promise.resolve(buf);
+    });
+
+    const audio = new HellbreakerAudio(() => fake.ctx, { loader });
+    audio.unlock();
+    await flushMicrotasks(24);
+
+    // Verify rebalanced SoundBank bus gains: sfx=1.08, ambience=0.72, music=0.60
+    expect(fake.gains[1]?.gain.value).toBeCloseTo(1.08, 3);
+    expect(fake.gains[2]?.gain.value).toBeCloseTo(0.72, 3);
+    expect(fake.gains[4]?.gain.value).toBeCloseTo(0.6, 3);
+
+    // Verify PRIORITY_AUDIO_IDS loads Wave-1 combat/pickup/enemy-attack SFX ahead of music-boss & music-atlan
+    const bossIdx = loadedIds.indexOf("music-boss");
+    const atlanIdx = loadedIds.indexOf("music-atlan");
+    expect(bossIdx).toBeGreaterThan(-1);
+    expect(atlanIdx).toBeGreaterThan(-1);
+    const earliestLateMusicIdx = Math.min(bossIdx, atlanIdx);
+    const priorityCombatIds = [
+      "shotgun-1",
+      "shield-block",
+      "hit-confirm",
+      "player-hurt",
+      "parry-telegraph",
+      "enemy-telegraph-red",
+      "demon-fireball",
+      "enemy-heavy-mortar",
+      "enemy-plasma-shot",
+      "enemy-melee-strike",
+      "enemy-projectile-impact",
+      "pickup-health",
+      "pickup-armor",
+      "pickup-ammo",
+      "pickup-gold",
+      "pickup-relic",
+      "music-combat",
+    ];
+    for (const id of priorityCombatIds) {
+      const idx = loadedIds.indexOf(id);
+      expect(idx, `${id} should preload ahead of music-boss/music-atlan`).toBeGreaterThan(-1);
+      expect(idx, `${id} should preload ahead of music-boss/music-atlan`).toBeLessThan(
+        earliestLateMusicIdx,
+      );
+    }
+
+    // Place player at origin for deterministic spatial gain
+    audio.update(0.016, makeSnapshot({ mode: "playing", playerX: 0, playerZ: 0 }));
+
+    const musicDuckGain = fake.gains[3];
+    const duckRampsBefore = musicDuckGain?.gain.linearRampToValueAtTime.mock.calls.length ?? 0;
+
+    const triggerAndInspect = (
+      event: SimEvent,
+    ): {
+      readonly clipIds: readonly string[];
+      readonly gains: readonly number[];
+      readonly rates: readonly number[];
+    } => {
+      const sourcesBefore = fake.bufferSources.length;
+      const gainsBefore = fake.gains.length;
+      fake.raw.currentTime += 1.0;
+      audio.playSimEvent(event);
+      const addedSources = fake.bufferSources.slice(sourcesBefore).filter((s) => !s.loop);
+      const addedGains = fake.gains.slice(gainsBefore);
+      const clipIds = addedSources.map((s) => (s.buffer ? (bufferToId.get(s.buffer) ?? "") : ""));
+      const rates = addedSources.map((s) => s.playbackRate.value);
+      const gains = addedSources.map((_, idx) => addedGains[idx * 2]?.gain.value ?? 0);
+      for (const src of addedSources) {
+        src.onended?.(new Event("ended"));
+      }
+      return { clipIds, gains, rates };
+    };
+
+    // 1. Distinct per-type pickup routing
+    const expectedPickups: ReadonlyArray<readonly [PickupKind, string]> = [
+      ["health", "pickup-health"],
+      ["armor", "pickup-armor"],
+      ["shells", "pickup-ammo"],
+      ["universal-ammo", "pickup-ammo"],
+      ["gold", "pickup-gold"],
+      ["ruby", "pickup-relic"],
+      ["wraithstone", "pickup-relic"],
+      ["demonic-essence", "pickup-relic"],
+      ["life-sigil", "pickup-relic"],
+    ];
+    for (const [pickupKind, expectedClip] of expectedPickups) {
+      const res = triggerAndInspect({ kind: "pickup-collected", pickupKind, amount: 10 });
+      expect(res.clipIds).toEqual([expectedClip]);
+    }
+
+    const pos = { x: 0, y: 1, z: -4 };
+
+    // 2. Enemy telegraph red
+    expect(
+      triggerAndInspect({
+        kind: "enemy-telegraph-red",
+        enemyKind: "mancubus",
+        position: pos,
+        pan: 0.3,
+      }).clipIds,
+    ).toEqual(["enemy-telegraph-red"]);
+
+    // 3. Enemy fireball variant routing
+    expect(
+      triggerAndInspect({
+        kind: "enemy-fireball",
+        position: pos,
+        pan: 0.2,
+        projectileKind: "plasma-enemy",
+        enemyKind: "shield-soldier-energy",
+      }).clipIds,
+    ).toEqual(["enemy-plasma-shot"]);
+
+    expect(
+      triggerAndInspect({
+        kind: "enemy-fireball",
+        position: pos,
+        pan: -0.2,
+        projectileKind: "red-fire",
+        enemyKind: "mancubus",
+      }).clipIds,
+    ).toEqual(["enemy-heavy-mortar"]);
+
+    expect(
+      triggerAndInspect({
+        kind: "enemy-fireball",
+        position: pos,
+        pan: 0.1,
+        projectileKind: "green-surge",
+        enemyKind: "hell-titan",
+      }).clipIds,
+    ).toEqual(["enemy-heavy-mortar"]);
+
+    expect(
+      triggerAndInspect({
+        kind: "enemy-fireball",
+        position: pos,
+        pan: 0.4,
+        projectileKind: "red-fire",
+        enemyKind: "imp-stalker",
+      }).clipIds,
+    ).toEqual(["demon-fireball"]);
+
+    // 4. Enemy melee attack scaling (hell-titan heavier/deeper & hit louder than miss)
+    const knightMiss = triggerAndInspect({
+      kind: "enemy-melee-attack",
+      enemyKind: "hell-knight",
+      position: pos,
+      isGreen: false,
+      hit: false,
+      pan: 0,
+    });
+    const knightHit = triggerAndInspect({
+      kind: "enemy-melee-attack",
+      enemyKind: "hell-knight",
+      position: pos,
+      isGreen: false,
+      hit: true,
+      pan: 0,
+    });
+    const titanHit = triggerAndInspect({
+      kind: "enemy-melee-attack",
+      enemyKind: "hell-titan",
+      position: pos,
+      isGreen: true,
+      hit: true,
+      pan: 0,
+    });
+    expect(knightMiss.clipIds).toEqual(["enemy-melee-strike"]);
+    expect(knightHit.clipIds).toEqual(["enemy-melee-strike"]);
+    expect(titanHit.clipIds).toEqual(["enemy-melee-strike"]);
+    expect(knightHit.gains[0]).toBeGreaterThan(knightMiss.gains[0] ?? 0);
+    expect(titanHit.gains[0]).toBeGreaterThan(knightHit.gains[0] ?? 0);
+    expect(titanHit.rates[0]).toBeLessThan(knightHit.rates[0] ?? 1);
+
+    // 5. Projectile impact routing (plays on wall/floor/enemy, skips shield/player to avoid mud)
+    const wallImpact = triggerAndInspect({
+      kind: "projectile-impact",
+      projectileKind: "red-fire",
+      position: pos,
+      hitType: "wall",
+      pan: 0,
+    });
+    const reflectedImpact = triggerAndInspect({
+      kind: "projectile-impact",
+      projectileKind: "reflected-surge",
+      position: pos,
+      hitType: "enemy",
+      pan: 0,
+    });
+    const shieldImpact = triggerAndInspect({
+      kind: "projectile-impact",
+      projectileKind: "red-fire",
+      position: pos,
+      hitType: "shield",
+      pan: 0,
+    });
+    const playerImpact = triggerAndInspect({
+      kind: "projectile-impact",
+      projectileKind: "red-fire",
+      position: pos,
+      hitType: "player",
+      pan: 0,
+    });
+    expect(wallImpact.clipIds).toEqual(["enemy-projectile-impact"]);
+    expect(reflectedImpact.clipIds).toEqual(["enemy-projectile-impact"]);
+    expect(reflectedImpact.gains[0]).toBeGreaterThan(wallImpact.gains[0] ?? 0);
+    expect(shieldImpact.clipIds).toEqual([]);
+    expect(playerImpact.clipIds).toEqual([]);
+
+    // 6. Hit-confirm, player-hurt, and shield-block dedicated clips
+    const hitConfirm = triggerAndInspect({
+      kind: "enemy-hit",
+      position: pos,
+      enemyKind: "imp-stalker",
+      killed: false,
+      burningKill: false,
+      pan: 0,
+    });
+    expect(hitConfirm.clipIds).toEqual(["hit-confirm"]);
+    expect(hitConfirm.gains[0]).toBeGreaterThan(0.7);
+
+    expect(triggerAndInspect({ kind: "player-damage", amount: 15, angleRad: 0.2 }).clipIds).toEqual(
+      ["player-hurt"],
+    );
+
+    expect(
+      triggerAndInspect({ kind: "shield-block", absorbed: 20, guardBroken: false }).clipIds,
+    ).toEqual(["shield-block"]);
+
+    // None of the above pickups, enemy attacks, hits, hurt, or non-guard-broken blocks duck music
+    expect(musicDuckGain?.gain.linearRampToValueAtTime.mock.calls.length).toBe(duckRampsBefore);
+
+    // Guard-broken shield-block layers shield-block + armor-shatter
+    expect(
+      triggerAndInspect({ kind: "shield-block", absorbed: 40, guardBroken: true }).clipIds,
+    ).toEqual(["shield-block", "armor-shatter"]);
+
+    audio.dispose();
+  });
+
+  it("keeps master lowpass open at 8500 Hz during parry slow-mo while dampening weapon wheel to 2400 Hz", async () => {
+    const fake = createFakeAudioContext("running");
+    const loader = vi.fn(() => Promise.resolve(createFakeAudioBuffer(0.45)));
+    const audio = new HellbreakerAudio(() => fake.ctx, { loader });
+    audio.unlock();
+    await flushMicrotasks(20);
+
+    const masterLowpass = fake.filters[0];
+    expect(masterLowpass).toBeDefined();
+
+    // Parry slow-mo keeps high frequencies bright at 8500 Hz (never muffled to 2400 Hz)
+    audio.update(
+      0.016,
+      makeSnapshot({ mode: "playing", slowMoTimer: 0.25, weaponWheelOpen: false }),
+    );
+    expect(masterLowpass?.frequency.linearRampToValueAtTime).toHaveBeenLastCalledWith(
+      8500,
+      fake.raw.currentTime + 0.12,
+    );
+
+    // Weapon wheel dampens focus cleanly to 2400 Hz (even if slowMoTimer is also active)
+    fake.raw.currentTime += 0.2;
+    audio.update(
+      0.016,
+      makeSnapshot({ mode: "playing", slowMoTimer: 0.25, weaponWheelOpen: true }),
+    );
+    expect(masterLowpass?.frequency.linearRampToValueAtTime).toHaveBeenLastCalledWith(
+      2400,
+      fake.raw.currentTime + 0.12,
+    );
+
+    // Returning to normal combat opens filter back to 20000 Hz
+    fake.raw.currentTime += 0.2;
+    audio.update(0.016, makeSnapshot({ mode: "playing", slowMoTimer: 0, weaponWheelOpen: false }));
+    expect(masterLowpass?.frequency.linearRampToValueAtTime).toHaveBeenLastCalledWith(
+      20000,
+      fake.raw.currentTime + 0.12,
+    );
+
+    audio.dispose();
   });
 });

@@ -1,5 +1,6 @@
 import { AssetContainer } from "@babylonjs/core/assetContainer";
 import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
+import { Constants } from "@babylonjs/core/Engines/constants";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
@@ -9,7 +10,17 @@ import { describe, expect, it } from "vitest";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import { BASE_FOV_RAD, DEFAULT_DIFFICULTY_SLIDERS, PLAYER_EYE_HEIGHT } from "./constants.ts";
 import { HellbreakerModelCatalog } from "./modelCatalog.ts";
-import type { MeleeWeaponId, PlayerState, SimSnapshot, WeaponId } from "./types.ts";
+import type {
+  MeleeWeaponId,
+  PickupKind,
+  PlayerState,
+  ProjectileKind,
+  ProjectileState,
+  SimEvent,
+  SimSnapshot,
+  WeaponId,
+} from "./types.ts";
+import { HellbreakerVfx3d } from "./vfx3d.ts";
 import { HellbreakerViewmodels3d } from "./viewmodels3d.ts";
 
 function makePlayer(overrides: Partial<PlayerState> = {}): PlayerState {
@@ -263,7 +274,7 @@ function createViewmodelMockLoader(): ModelContainerLoader {
 }
 
 describe("HellbreakerViewmodels3d", () => {
-  it("frames Shield Saw heroically inward (front dome + SlayerMark visible), clear of HUD/reticle, and enforces <= 4 lights", () => {
+  it("holds Shield Saw on the Slayer's left forearm facing forward toward enemies (idle low-left -> braced upright block), clear of reticle, and enforces <= 4 lights", () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const camera = new UniversalCamera("hb-vm-cam", new Vector3(0, PLAYER_EYE_HEIGHT, 12), scene);
@@ -290,7 +301,8 @@ describe("HellbreakerViewmodels3d", () => {
     expect(vmRoot?.isEnabled()).toBe(false);
     expect(vm.getActiveMuzzleWorldPosition(muzzleOut)).toBe(false);
 
-    // Idle playing pose: Shield Saw angled heroically inward (rotY > 1.5 so convex dome + SlayerMark face camera)
+    // Idle playing pose: Shield Saw strapped low on left forearm, front (+Z) facing forward toward enemies
+    // (negative rotY near 0, positive rotX tilting top saw rim forward so player sees inner bronze rim & teeth)
     const meshCountBefore = scene.meshes.length;
     vm.update(
       makeSnapshot({
@@ -302,9 +314,11 @@ describe("HellbreakerViewmodels3d", () => {
     );
     expect(vmRoot?.isEnabled()).toBe(true);
     expect(shieldRoot?.isEnabled()).toBe(true);
-    expect(shieldRoot?.position.x ?? 0).toBeLessThan(-0.4);
-    expect(shieldRoot?.position.y ?? 0).toBeLessThan(-0.18);
-    expect(shieldRoot?.rotation.y ?? 0).toBeGreaterThan(1.5);
+    expect(shieldRoot?.position.x ?? 0).toBeLessThan(-0.38);
+    expect(shieldRoot?.position.y ?? 0).toBeLessThan(-0.48);
+    expect(shieldRoot?.rotation.x ?? 0).toBeGreaterThan(0.6);
+    expect(shieldRoot?.rotation.y ?? 99).toBeLessThan(0);
+    expect(shieldRoot?.rotation.y ?? -99).toBeGreaterThan(-0.5);
     expect(parryGlow?.isEnabled()).toBe(false);
 
     // getActiveMuzzleWorldPosition returns true and writes valid world coordinates into out
@@ -314,7 +328,7 @@ describe("HellbreakerViewmodels3d", () => {
     expect(Number.isFinite(muzzleOut.z)).toBe(true);
     expect(muzzleOut.z).toBeGreaterThan(12.5);
 
-    // Blocking + Parry window raises cleanly inward while staying clear of center reticle
+    // Blocking + Parry window heaves left forearm up & inward into braced guard (front still facing forward!)
     vm.update(
       makeSnapshot({
         visualClockSec: 1.2,
@@ -327,9 +341,12 @@ describe("HellbreakerViewmodels3d", () => {
       }),
       0.016,
     );
-    expect(shieldRoot?.position.x ?? 0).toBeGreaterThan(-0.38);
-    expect(shieldRoot?.position.x ?? 0).toBeLessThan(-0.3);
-    expect(shieldRoot?.rotation.y ?? 0).toBeGreaterThan(2.0);
+    expect(shieldRoot?.position.x ?? 0).toBeGreaterThan(-0.34);
+    expect(shieldRoot?.position.x ?? 0).toBeLessThan(-0.24);
+    expect(shieldRoot?.position.y ?? -99).toBeGreaterThan(-0.38);
+    expect(shieldRoot?.rotation.x ?? 99).toBeLessThan(0.36);
+    expect(shieldRoot?.rotation.y ?? 99).toBeLessThan(0);
+    expect(shieldRoot?.rotation.y ?? -99).toBeGreaterThan(-0.4);
     expect(parryGlow?.isEnabled()).toBe(true);
 
     // Shield Charge forward ram lunge
@@ -351,7 +368,8 @@ describe("HellbreakerViewmodels3d", () => {
       }),
       0.016,
     );
-    expect(shieldRoot?.position.z ?? 0).toBeGreaterThanOrEqual(0.84);
+    expect(shieldRoot?.position.z ?? 0).toBeGreaterThanOrEqual(0.6);
+    expect(shieldRoot?.position.x ?? -99).toBeGreaterThan(-0.26);
     expect(parryGlow?.isEnabled()).toBe(true);
 
     // Guard Break swaps fallback plate material and drops shield
@@ -363,7 +381,7 @@ describe("HellbreakerViewmodels3d", () => {
       0.016,
     );
     expect(shieldPlate?.material?.name).toBe("hb-mat-shield-broken");
-    expect(shieldRoot?.position.y ?? 0).toBeLessThan(-0.34);
+    expect(shieldRoot?.position.y ?? 0).toBeLessThan(-0.62);
 
     // Thrown Shield hides left-hand viewmodel
     vm.update(
@@ -806,6 +824,353 @@ describe("HellbreakerViewmodels3d", () => {
 
     vm.dispose();
     catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("renders Shield Saw parry rim seated inside the beveled rim with rich translucent additive emerald glow and disposes cleanly", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("hb-vm-cam", new Vector3(0, PLAYER_EYE_HEIGHT, 12), scene);
+    const catalog = new HellbreakerModelCatalog(scene);
+    const vm = new HellbreakerViewmodels3d(scene, camera, catalog);
+
+    const parryGlow = scene.getMeshByName("hb-vm-shield-parry-glow");
+    const parryGlowMat = parryGlow?.material as StandardMaterial | null;
+    expect(parryGlow).not.toBeNull();
+    expect(parryGlowMat).toBeInstanceOf(StandardMaterial);
+    expect(parryGlowMat?.disableLighting).toBe(true);
+    expect(parryGlowMat?.alphaMode).toBe(Constants.ALPHA_ADD);
+    expect(parryGlowMat?.disableDepthWrite).toBe(true);
+    expect(parryGlowMat?.alpha ?? 1).toBeGreaterThanOrEqual(0.28);
+    expect(parryGlowMat?.alpha ?? 1).toBeLessThanOrEqual(0.34);
+
+    // Seated inside the rear inner bronze bezel (-Z facing player, outer diameter ~0.549, thickness 0.009)
+    const ext = parryGlow?.getBoundingInfo().boundingBox.extendSize;
+    const outerDiameter = (ext?.x ?? 99) * 2;
+    const tubeThickness = (ext?.y ?? 99) * 2;
+    expect(outerDiameter).toBeGreaterThanOrEqual(0.53);
+    expect(outerDiameter).toBeLessThanOrEqual(0.57);
+    expect(tubeThickness).toBeCloseTo(0.009, 3);
+    expect(parryGlow?.position.z ?? 99).toBeCloseTo(-0.052, 3);
+
+    // Parry window pulses subtly while staying within 0.28..0.34 alpha and <= 1.02 scale
+    vm.update(
+      makeSnapshot({
+        visualClockSec: 0.5,
+        player: makePlayer({
+          shieldState: "blocking",
+          shieldRaiseProgress: 1,
+          parryWindowTimer: 0.2,
+          parryFlashTimer: 0,
+        }),
+      }),
+      0.016,
+    );
+    expect(parryGlow?.isEnabled()).toBe(true);
+    expect(parryGlow?.scaling.x ?? 99).toBeLessThanOrEqual(1.02);
+    expect(parryGlowMat?.alpha ?? 1).toBeGreaterThanOrEqual(0.28);
+    expect(parryGlowMat?.alpha ?? 1).toBeLessThanOrEqual(0.34);
+
+    // Parry flash pops crisply while staying snug (<= 1.02) and translucent (0.28..0.34)
+    vm.update(
+      makeSnapshot({
+        visualClockSec: 0.6,
+        player: makePlayer({
+          shieldState: "blocking",
+          shieldRaiseProgress: 1,
+          parryWindowTimer: 0,
+          parryFlashTimer: 0.12,
+        }),
+      }),
+      0.016,
+    );
+    expect(parryGlow?.isEnabled()).toBe(true);
+    expect(parryGlow?.scaling.x ?? 99).toBeLessThanOrEqual(1.02);
+    expect(parryGlowMat?.alpha ?? 1).toBeGreaterThanOrEqual(0.28);
+    expect(parryGlowMat?.alpha ?? 1).toBeLessThanOrEqual(0.34);
+
+    // Idle disables rim cleanly and resets scaling
+    vm.update(
+      makeSnapshot({
+        visualClockSec: 0.8,
+        player: makePlayer({ shieldState: "ready", parryWindowTimer: 0, parryFlashTimer: 0 }),
+      }),
+      0.016,
+    );
+    expect(parryGlow?.isEnabled()).toBe(false);
+    expect(parryGlow?.scaling.x).toBeCloseTo(1, 3);
+
+    vm.dispose();
+    expect(scene.getMeshByName("hb-vm-shield-parry-glow")).toBeNull();
+    expect(scene.getMaterialByName("hb-vm-mat-parry-glow")).toBeNull();
+
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+});
+
+describe("HellbreakerVfx3d (combat, pickup & projectile trail VFX)", () => {
+  it("enforces exact 24 parry sparks, translucent additive parry ring (alpha <= 0.55), and zero runtime mesh allocations across all new events and trails", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const vfx = new HellbreakerVfx3d(scene);
+    const meshCountBefore = scene.meshes.length;
+
+    // 1. Exact 24 hb-vfx-p-* particles on single shield-parry + parry ring alpha <= 0.55 & ALPHA_ADD
+    const baseSnap = makeSnapshot({ worldRevision: 1, visualClockSec: 0 });
+    vfx.handleEvents(
+      [{ kind: "shield-parry", position: { x: 0, y: 1.5, z: 6 }, reflected: true, heavy: true }],
+      baseSnap,
+    );
+    vfx.update(baseSnap, 0.016);
+
+    const parryRingMat = scene.getMaterialByName(
+      "hb-vfx-mat-ring-parry",
+    ) as StandardMaterial | null;
+    expect(parryRingMat?.alpha ?? 1).toBeGreaterThanOrEqual(0.26);
+    expect(parryRingMat?.alpha ?? 1).toBeLessThanOrEqual(0.32);
+    expect(parryRingMat?.alphaMode).toBe(Constants.ALPHA_ADD);
+    expect(parryRingMat?.disableLighting).toBe(true);
+    const activeParryParticles = scene.meshes.filter(
+      (m) => m.name.startsWith("hb-vfx-p-") && m.isEnabled(),
+    );
+    expect(activeParryParticles).toHaveLength(24);
+    for (const spark of activeParryParticles) {
+      const radialDist = Math.hypot(
+        spark.position.x - 0,
+        spark.position.y - 1.5,
+        spark.position.z - 6,
+      );
+      expect(radialDist).toBeGreaterThanOrEqual(0.28);
+    }
+    // Floor-pinned parry shockwave strictly hugs floorY + 0.06 rather than lifting to eye height
+    const activeParryRings = scene.meshes.filter(
+      (m) => m.name.startsWith("hb-vfx-ring-") && m.isEnabled(),
+    );
+    expect(activeParryRings.some((r) => Math.abs(r.position.y - 0.06) < 0.02)).toBe(true);
+
+    // 1b. Vacuumed pickup right at player chest pins floor ring to floorY + 0.06 and clamps sparkles >= 1.8m away
+    vfx.flush();
+    vfx.handleEvents(
+      [
+        {
+          kind: "pickup-collected",
+          pickupKind: "armor",
+          amount: 15,
+          position: { x: baseSnap.player.x, y: baseSnap.player.y + 1.05, z: baseSnap.player.z },
+        },
+      ],
+      baseSnap,
+    );
+    vfx.update(baseSnap, 0.001);
+    const vacuumRings = scene.meshes.filter(
+      (m) => m.name.startsWith("hb-vfx-ring-") && m.isEnabled(),
+    );
+    expect(vacuumRings).toHaveLength(1);
+    expect(vacuumRings[0]?.position.y ?? 99).toBeCloseTo(0.06, 2);
+    const vacuumSparkles = scene.meshes.filter(
+      (m) => m.name.startsWith("hb-vfx-p-") && m.isEnabled(),
+    );
+    expect(vacuumSparkles.length).toBeGreaterThanOrEqual(8);
+    for (const mote of vacuumSparkles) {
+      const horizDist = Math.hypot(
+        mote.position.x - baseSnap.player.x,
+        mote.position.z - baseSnap.player.z,
+      );
+      expect(horizDist).toBeGreaterThanOrEqual(1.55);
+      expect(mote.scaling.x).toBeLessThanOrEqual(0.42);
+    }
+
+    // 1c. Additive particle materials stay moderated (<= 0.72 alpha) to prevent white clipping
+    const additiveParticleMats = [
+      "hb-vfx-mat-parry",
+      "hb-vfx-mat-parry-white",
+      "hb-vfx-mat-spark",
+      "hb-vfx-mat-fire",
+      "hb-vfx-mat-daze",
+      "hb-vfx-mat-superheat",
+      "hb-vfx-mat-plasma",
+      "hb-vfx-mat-acid",
+      "hb-vfx-mat-gold",
+      "hb-vfx-mat-sigil",
+    ];
+    for (const matName of additiveParticleMats) {
+      const mat = scene.getMaterialByName(matName) as StandardMaterial | null;
+      expect(mat?.alpha ?? 1).toBeLessThanOrEqual(0.72);
+    }
+
+    // 2. Wire all pickup-collected kinds (with explicit position and player-relative fallback)
+    vfx.flush();
+    const pickupKinds: readonly PickupKind[] = [
+      "health",
+      "armor",
+      "shells",
+      "universal-ammo",
+      "gold",
+      "ruby",
+      "wraithstone",
+      "demonic-essence",
+      "life-sigil",
+    ];
+    const pickupEvents: SimEvent[] = pickupKinds.map((pickupKind, idx) =>
+      idx === 0
+        ? { kind: "pickup-collected", pickupKind, amount: 25 }
+        : {
+            kind: "pickup-collected",
+            pickupKind,
+            amount: 10,
+            position: { x: idx - 4, y: 0.6, z: 4 },
+          },
+    );
+    vfx.handleEvents(pickupEvents, baseSnap);
+    vfx.update(baseSnap, 0.016);
+    expect(
+      scene.meshes.filter((m) => m.name.startsWith("hb-vfx-p-") && m.isEnabled()).length,
+    ).toBeGreaterThan(20);
+    expect(
+      scene.meshes.filter((m) => m.name.startsWith("hb-vfx-ring-") && m.isEnabled()).length,
+    ).toBeGreaterThan(0);
+
+    // 3. Wire enemy telegraphs, roars, fireballs, melee attacks, projectile impacts, shield-block & player-damage
+    vfx.flush();
+    const projKinds: readonly ProjectileKind[] = [
+      "red-fire",
+      "green-surge",
+      "reflected-surge",
+      "plasma-enemy",
+      "acid-glob",
+      "chainshot-ball",
+      "bfc-bolt",
+      "holy-dagger",
+      "turret-bolt",
+    ];
+    const attackEvents: SimEvent[] = [
+      { kind: "enemy-telegraph-green", position: { x: -2, y: 1.4, z: -4 }, pan: -0.2 },
+      {
+        kind: "enemy-telegraph-red",
+        enemyKind: "hell-titan",
+        position: { x: 0, y: 5.0, z: -12 },
+        pan: 0,
+      },
+      {
+        kind: "enemy-telegraph-red",
+        enemyKind: "imp-stalker",
+        position: { x: 2, y: 1.2, z: -4 },
+        pan: 0.2,
+      },
+      { kind: "enemy-roar", enemyKind: "imp-stalker", position: { x: -3, y: 1.4, z: -5 }, pan: 0 },
+      { kind: "enemy-roar", enemyKind: "hell-titan", position: { x: 0, y: 6.0, z: -14 }, pan: 0 },
+      {
+        kind: "enemy-fireball",
+        position: { x: -2, y: 1.4, z: -5 },
+        pan: -0.2,
+        isGreen: true,
+        projectileKind: "green-surge",
+        enemyKind: "imp-stalker",
+      },
+      {
+        kind: "enemy-fireball",
+        position: { x: 2, y: 1.4, z: -5 },
+        pan: 0.2,
+        isGreen: false,
+        projectileKind: "plasma-enemy",
+        enemyKind: "shield-soldier-energy",
+      },
+      {
+        kind: "enemy-fireball",
+        position: { x: 3, y: 2.2, z: -8 },
+        pan: 0.3,
+        isGreen: false,
+        projectileKind: "acid-glob",
+        enemyKind: "vagary-champion",
+      },
+      {
+        kind: "enemy-fireball",
+        position: { x: 0, y: 4.5, z: -12 },
+        pan: 0,
+        isGreen: false,
+        projectileKind: "red-fire",
+        enemyKind: "hell-titan",
+      },
+      {
+        kind: "enemy-melee-attack",
+        enemyKind: "hell-knight",
+        position: { x: 1, y: 1.2, z: 3 },
+        isGreen: true,
+        hit: false,
+        pan: 0.1,
+      },
+      {
+        kind: "enemy-melee-attack",
+        enemyKind: "hell-titan",
+        position: { x: 0, y: 0.4, z: -8 },
+        isGreen: false,
+        hit: true,
+        pan: 0,
+      },
+      { kind: "shield-block", absorbed: 24, guardBroken: false },
+      { kind: "shield-block", absorbed: 60, guardBroken: true },
+      { kind: "player-damage", amount: 18, angleRad: 0.4 },
+      ...projKinds.map((projectileKind, idx): SimEvent => ({
+        kind: "projectile-impact",
+        projectileKind,
+        position: { x: idx - 4, y: 0.8, z: -2 },
+        hitType: idx % 2 === 0 ? "floor" : "wall",
+        pan: 0,
+      })),
+    ];
+    vfx.handleEvents(attackEvents, baseSnap);
+    vfx.update(baseSnap, 0.016);
+    expect(
+      scene.meshes.filter((m) => m.name.startsWith("hb-vfx-gate-debris-") && m.isEnabled()).length,
+    ).toBeGreaterThanOrEqual(6);
+    expect(
+      scene.meshes.filter((m) => m.name.startsWith("hb-vfx-smoke-") && m.isEnabled()).length,
+    ).toBeGreaterThan(0);
+
+    // 4. Continuous projectile wake trails (throttled every 0.045s, capped <= 6 per tick, zero allocs)
+    vfx.flush();
+    const liveProjectiles: ProjectileState[] = projKinds.map((kind, idx) => ({
+      id: 50 + idx,
+      kind,
+      x: idx - 4,
+      y: 1.6,
+      z: -3,
+      vx: 0,
+      vy: 0,
+      vz: 14,
+      radius: kind === "red-fire" ? 0.72 : 0.36,
+      damage: 15,
+      life: 2.5,
+      ownerEnemyId: 1,
+      fromPlayer: kind === "reflected-surge" || kind === "chainshot-ball" || kind === "bfc-bolt",
+      charged: false,
+    }));
+    const trailSnap = makeSnapshot({ projectiles: liveProjectiles });
+    vfx.update(trailSnap, 0.02);
+    expect(
+      scene.meshes.filter((m) => m.name.startsWith("hb-vfx-p-") && m.isEnabled()),
+    ).toHaveLength(0);
+    vfx.update(trailSnap, 0.03);
+    const trailActive = scene.meshes.filter((m) => m.name.startsWith("hb-vfx-p-") && m.isEnabled());
+    expect(trailActive.length).toBeGreaterThan(0);
+    expect(trailActive.length).toBeLessThanOrEqual(6);
+
+    // Zero runtime mesh allocations across all events & trails
+    expect(scene.meshes.length).toBe(meshCountBefore);
+
+    // All unlit VFX materials have disableLighting = true
+    for (const mat of scene.materials) {
+      if (mat instanceof StandardMaterial) {
+        expect(mat.disableLighting).toBe(true);
+      }
+    }
+
+    vfx.dispose();
+    expect(scene.meshes.length).toBe(0);
+    expect(scene.materials.length).toBe(0);
     scene.dispose();
     engine.dispose();
   });

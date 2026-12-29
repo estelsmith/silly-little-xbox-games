@@ -1,4 +1,5 @@
 import type { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
+import { Constants } from "@babylonjs/core/Engines/constants";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
@@ -210,6 +211,7 @@ export class HellbreakerViewmodels3d {
   private readonly shieldFallbackPlate: Mesh;
   private readonly shieldFallbackSawRing: TransformNode;
   private readonly shieldParryGlow: Mesh;
+  private readonly matParryGlow: StandardMaterial;
   private readonly matShieldPlate: StandardMaterial;
   private readonly matShieldBroken: StandardMaterial;
   private glbSawTeethNode: AbstractMesh | null = null;
@@ -290,7 +292,13 @@ export class HellbreakerViewmodels3d {
       createUnlitMaterial("hb-vm-mat-slayer-mark", scene, PALETTE.slayerMark, 1),
     );
     const parryGlowMat = this.registerMaterial(
-      createUnlitMaterial("hb-vm-mat-parry-glow", scene, PALETTE.parryGreenCore, 0.92),
+      createUnlitMaterial("hb-vm-mat-parry-glow", scene, "#24B864", 0.3, false),
+    );
+    parryGlowMat.alphaMode = Constants.ALPHA_ADD;
+    parryGlowMat.disableDepthWrite = true;
+    this.matParryGlow = parryGlowMat;
+    const bfcEmeraldMat = this.registerMaterial(
+      createUnlitMaterial("hb-vm-mat-bfc-emerald", scene, PALETTE.parryGreenCore, 0.94),
     );
     const cyclerCyanMat = this.registerMaterial(
       createUnlitMaterial("hb-vm-mat-cycler-cyan", scene, PALETTE.plasmaCore, 0.92),
@@ -344,7 +352,7 @@ export class HellbreakerViewmodels3d {
       boneMat,
       cyclerCyanMat,
       dreadEmberMat,
-      parryGlowMat,
+      bfcEmeraldMat,
     );
 
     this.muzzleFlashRoot = this.buildMuzzleFlashRoot();
@@ -409,7 +417,7 @@ export class HellbreakerViewmodels3d {
         parent: this.shieldVmRoot,
       });
       if (inst) {
-        inst.root.scaling.set(0.53, 0.53, 0.53);
+        inst.root.scaling.set(0.78, 0.78, 0.78);
         this.modelInstances.push(inst);
         this.shieldFallbackRoot.setEnabled(false);
         this.swappedModels.add("vm-shield-saw");
@@ -764,27 +772,29 @@ export class HellbreakerViewmodels3d {
       this.shieldFallbackPlate.material = broken ? this.matShieldBroken : this.matShieldPlate;
     }
 
-    // Heroic 3/4 inward angle: front dome (+Z local) rotated ~101°..125° around Y so player
-    // clearly sees the riveted olive-iron dome, aged-bronze bezel, crimson Slayer's Mark,
-    // and spinning razor-hooked SawTeethRing — never a flat dark rear slab!
+    // DOOM: The Dark Ages held-forearm stance: front dome (+Z local) faces FORWARD toward enemies
+    // while the Slayer holds the strapped rear (-Z) low on his left forearm.
+    // Idle anchors the lower half off-screen bottom-left tilted forward (+rotX) so the heavy riveted
+    // upper rim and curved saw teeth sweep cleanly across the lower-left foreground; blocking/parrying
+    // heaves the forearm up & inward into a braced guard facing incoming attacks.
     if (charging) {
       const chargeShake = Math.sin(snapshot.visualClockSec * 55) * 0.01;
-      this.shieldVmRoot.position.set(-0.28 + chargeShake, -0.16, 0.86);
-      this.shieldVmRoot.rotation.set(-0.06, 1.64, -0.04);
+      this.shieldVmRoot.position.set(-0.22 + chargeShake, -0.28, 0.62);
+      this.shieldVmRoot.rotation.set(0.22, -0.12, -0.06);
     } else {
-      const brokenDrop = broken ? -0.16 : 0;
+      const brokenDrop = broken ? -0.14 : 0;
       const brokenJitter = broken ? Math.sin(snapshot.visualClockSec * 42) * 0.015 : 0;
 
-      // HUD-safe framing: idle (-0.46, -0.22) clear of bottom-left prompts -> block (-0.34, -0.17) clear of center reticle
+      // Held left-forearm framing: idle (-0.42, -0.54, 0.56) low bottom-left arc -> braced block (-0.30, -0.34, 0.56)
       this.shieldVmRoot.position.set(
-        lerp(-0.46, -0.34, raise) + swayX * (1 - raise * 0.65) + brokenJitter,
-        lerp(-0.22, -0.17, raise) + swayY * (1 - raise * 0.65) + brokenDrop,
-        lerp(0.74, 0.68, raise),
+        lerp(-0.42, -0.3, raise) + swayX * (1 - raise * 0.65) + brokenJitter,
+        lerp(-0.54, -0.34, raise) + swayY * (1 - raise * 0.65) + brokenDrop,
+        lerp(0.56, 0.56, raise),
       );
       this.shieldVmRoot.rotation.set(
-        lerp(-0.14, -0.08, raise) + (broken ? 0.24 : 0),
-        lerp(1.76, 2.18, raise) + (broken ? -0.28 : 0),
-        lerp(-0.16, -0.06, raise) + (broken ? -0.26 : 0),
+        lerp(0.76, 0.3, raise) + (broken ? 0.22 : 0),
+        lerp(-0.24, -0.16, raise) + (broken ? -0.34 : 0),
+        lerp(-0.22, -0.08, raise) + (broken ? 0.26 : 0),
       );
     }
 
@@ -813,8 +823,14 @@ export class HellbreakerViewmodels3d {
       this.shieldParryGlow.setEnabled(showParryGlow);
     }
     if (showParryGlow) {
-      const pulse = p.parryFlashTimer > 0 ? 1.06 : charging ? 1.04 : 1.01;
+      const shimmer = Math.sin(snapshot.visualClockSec * 24) * 0.02;
+      const pulse = p.parryFlashTimer > 0 ? 1.02 : charging ? 1.015 : 1.0 + shimmer * 0.4;
       this.shieldParryGlow.scaling.set(pulse, pulse, pulse);
+      this.matParryGlow.alpha =
+        p.parryFlashTimer > 0 ? 0.34 : charging ? 0.32 : clamp(0.3 + shimmer, 0.28, 0.34);
+    } else {
+      this.shieldParryGlow.scaling.set(1, 1, 1);
+      this.matParryGlow.alpha = 0.3;
     }
   }
 
@@ -1064,8 +1080,8 @@ export class HellbreakerViewmodels3d {
   } {
     const root = this.trackNode(new TransformNode("hb-vm-shield-root", this.scene));
     root.parent = this.infantryRoot;
-    root.position.set(-0.46, -0.22, 0.74);
-    root.rotation.set(-0.14, 1.76, -0.16);
+    root.position.set(-0.42, -0.54, 0.56);
+    root.rotation.set(0.76, -0.24, -0.22);
 
     const fallbackRoot = this.trackNode(new TransformNode("hb-vm-shield-fb", this.scene));
     fallbackRoot.parent = root;
@@ -1073,7 +1089,7 @@ export class HellbreakerViewmodels3d {
     const plate = this.trackMesh(
       CreateCylinder(
         "hb-vm-shield-plate",
-        { height: 0.06, diameter: 0.54, tessellation: 20 },
+        { height: 0.06, diameter: 0.7, tessellation: 20 },
         this.scene,
       ),
     );
@@ -1084,7 +1100,7 @@ export class HellbreakerViewmodels3d {
     const rim = this.trackMesh(
       CreateTorus(
         "hb-vm-shield-rim",
-        { diameter: 0.55, thickness: 0.052, tessellation: 24 },
+        { diameter: 0.71, thickness: 0.06, tessellation: 24 },
         this.scene,
       ),
     );
@@ -1094,7 +1110,7 @@ export class HellbreakerViewmodels3d {
 
     // Front dome boss & embossed crimson Slayer's Mark face +Z (matching vm-shield-saw.glb!)
     const boss = this.trackMesh(
-      CreateSphere("hb-vm-shield-boss", { diameter: 0.16, segments: 10 }, this.scene),
+      CreateSphere("hb-vm-shield-boss", { diameter: 0.2, segments: 10 }, this.scene),
     );
     boss.parent = fallbackRoot;
     boss.scaling.z = 0.45;
@@ -1123,25 +1139,26 @@ export class HellbreakerViewmodels3d {
       const tooth = this.trackMesh(
         CreateBox(
           `hb-vm-saw-tooth-${String(i)}`,
-          { width: 0.075, height: 0.095, depth: 0.022 },
+          { width: 0.088, height: 0.115, depth: 0.026 },
           this.scene,
         ),
       );
       tooth.parent = sawRing;
-      tooth.position.set(Math.cos(angle) * 0.305, Math.sin(angle) * 0.305, 0);
+      tooth.position.set(Math.cos(angle) * 0.39, Math.sin(angle) * 0.39, 0);
       tooth.rotation.z = angle - 0.38;
       tooth.material = steelMat;
     }
 
-    // Slim emerald parry rim glow (parented directly to shieldVmRoot so it frames .glb too)
+    // Sleek additive emerald parry energy rim seated flush on the rear inner bronze bezel (-Z facing player)
     const parryGlow = this.trackMesh(
       CreateTorus(
         "hb-vm-shield-parry-glow",
-        { diameter: 0.54, thickness: 0.022, tessellation: 24 },
+        { diameter: 0.54, thickness: 0.009, tessellation: 36 },
         this.scene,
       ),
     );
     parryGlow.parent = root;
+    parryGlow.position.set(0, 0, -0.052);
     parryGlow.rotation.x = Math.PI * 0.5;
     parryGlow.material = parryGlowMat;
     parryGlow.setEnabled(false);

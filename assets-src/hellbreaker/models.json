@@ -492,6 +492,150 @@
         "character": "slayer-diorama"
       },
       "styleNotes": "Hunyuan3D-2.1-mlx PBR 2.35m Title Slayer Diorama: olive Praetor plate armor, amber-visored helmet, sculpted black fur cape, serrated Shield Saw, spiked medieval flail, and skull-studded basalt crag plinth, rigged with 8s heroic look-around Idle animation, KTX2-compressed."
+    },
+    {
+      "id": "pickup-health",
+      "kind": "prop",
+      "source": "models/pickups.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.56,
+      "flatShading": false,
+      "textureCompression": "auto",
+      "maxTriangles": 1600,
+      "maxBytes": 524288,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "pickup-health"
+      },
+      "styleNotes": "Gothic apothecary hexagonal dark-iron & aged-bronze reliquary cage enclosing a glowing cobalt-blue plasma canister with raised glowing medical cross crests on front & back, KTX2-compressed."
+    },
+    {
+      "id": "pickup-armor",
+      "kind": "prop",
+      "source": "models/pickups.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.58,
+      "flatShading": false,
+      "textureCompression": "auto",
+      "maxTriangles": 1600,
+      "maxBytes": 524288,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "pickup-armor"
+      },
+      "styleNotes": "Sculpted Praetor gothic heater-plate armor shard: beveled weathered olive-iron chest plate, riveted aged-bronze chevron border, and recessed glowing emerald energy seams, KTX2-compressed."
+    },
+    {
+      "id": "pickup-shells",
+      "kind": "prop",
+      "source": "models/pickups.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.52,
+      "flatShading": false,
+      "textureCompression": "auto",
+      "maxTriangles": 1600,
+      "maxBytes": 524288,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "pickup-shells"
+      },
+      "styleNotes": "Fanned trio of heavy 12-gauge gothic buckshot shells with ribbed crimson hulls, forged brass base rims, and glowing amber primer bands inside a riveted dark-iron bandolier clasp, KTX2-compressed."
+    },
+    {
+      "id": "pickup-ammo",
+      "kind": "prop",
+      "source": "models/pickups.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.6,
+      "flatShading": false,
+      "textureCompression": "auto",
+      "maxTriangles": 1600,
+      "maxBytes": 524288,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "pickup-ammo"
+      },
+      "styleNotes": "Iron-bound Sentinel munitions coffer: chamfered dark-iron war crate with weathered bronze corner brackets, dual latches, arched carry handle, and recessed glowing Sentinel-cyan energy strip, KTX2-compressed."
+    },
+    {
+      "id": "pickup-gold",
+      "kind": "prop",
+      "source": "models/pickups.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.56,
+      "flatShading": false,
+      "textureCompression": "auto",
+      "maxTriangles": 1600,
+      "maxBytes": 524288,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "pickup-gold"
+      },
+      "styleNotes": "Stacked chamfered hammered Sentinel gold bullion bars in an iron cradle crowned by an upright embossed glowing triangular Sentinel Crest, KTX2-compressed."
+    },
+    {
+      "id": "pickup-ruby",
+      "kind": "prop",
+      "source": "models/pickups.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.58,
+      "flatShading": false,
+      "textureCompression": "auto",
+      "maxTriangles": 1600,
+      "maxBytes": 524288,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "pickup-ruby"
+      },
+      "styleNotes": "Faceted asymmetric double-terminated Blood Ruby crystal spire gripped by four curved blackened-bronze gothic talons on an octagonal dark-iron pedestal, KTX2-compressed."
+    },
+    {
+      "id": "pickup-wraithstone",
+      "kind": "prop",
+      "source": "models/pickups.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.58,
+      "flatShading": false,
+      "textureCompression": "auto",
+      "maxTriangles": 1600,
+      "maxBytes": 524288,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "pickup-wraithstone"
+      },
+      "styleNotes": "Tall faceted Arcane Violet Wraithstone crystal prism encircled by a tilted notched aged-bronze runic astrolabe collar and twisted dark-iron base prongs, KTX2-compressed."
+    },
+    {
+      "id": "pickup-essence",
+      "kind": "prop",
+      "source": "models/pickups.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.6,
+      "flatShading": false,
+      "textureCompression": "auto",
+      "maxTriangles": 1600,
+      "maxBytes": 524288,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "pickup-essence"
+      },
+      "styleNotes": "Caged Hell-Heart relic: jagged cracked-obsidian & hammered-iron thorny meridian rib-cage enclosing a blazing molten-orange hellfire core sphere, KTX2-compressed."
+    },
+    {
+      "id": "pickup-sigil",
+      "kind": "prop",
+      "source": "models/pickups.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.6,
+      "flatShading": false,
+      "textureCompression": "auto",
+      "maxTriangles": 1600,
+      "maxBytes": 524288,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "pickup-sigil"
+      },
+      "styleNotes": "Ornate winged dark-bronze Extra-Life heater-shield medallion featuring a sculpted glowing emerald horned gothic skull relief & halo crown, KTX2-compressed."
     }
   ]
 }

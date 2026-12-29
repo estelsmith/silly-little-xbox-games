@@ -8,6 +8,7 @@ import type {
   BossHudState,
   CurrencyState,
   DifficultySliders,
+  EnemyState,
   GameMode,
   HellbreakerHudActions,
   HellbreakerHudRenderState,
@@ -15,10 +16,13 @@ import type {
   HudMenuNavInput,
   InputMode,
   MeleeWeaponId,
+  PickupKind,
   PlayerState,
+  ProjectileState,
   ShieldRuneId,
   ShieldState,
   SiegeZoneId,
+  SimEvent,
   SimSnapshot,
   SlayerPortraitMood,
   WeaponId,
@@ -209,6 +213,7 @@ function makeRenderState(overrides?: {
   waveBannerTimer?: number;
   toastText?: string | null;
   weaponWheelHovered?: WeaponId | null;
+  recentEvents?: readonly SimEvent[];
   records?: Partial<HellbreakerRecords>;
   snapshot?: Partial<SimSnapshot>;
   player?: Partial<PlayerState>;
@@ -421,6 +426,7 @@ function makeRenderState(overrides?: {
     waveBannerTimer: overrides?.waveBannerTimer ?? 0,
     toastText: overrides?.toastText ?? null,
     weaponWheelHovered: overrides?.weaponWheelHovered ?? null,
+    recentEvents: overrides?.recentEvents,
   };
 }
 
@@ -1520,5 +1526,420 @@ describe("HellbreakerHud", () => {
     expect(waveBannerEl?.classList.contains("hb-hidden")).toBe(false);
 
     hud.dispose();
+  });
+
+  it("renders pickup edge vignette, stat pill pulse, and floating +DELTA badge across all pickup kinds with clean expiry and zero idle churn", () => {
+    const doc = new FakeDocument();
+    const container = doc.createElement("div");
+    const hud = new HellbreakerHud(container as unknown as HTMLElement, createActions());
+
+    const pickupVig = container.findOne((el) => el.dataset["pickupVignette"] === "true");
+    const pickupDelta = container.findOne((el) => el.dataset["pickupDelta"] === "true");
+    const hpEl = container.findOne((el) => el.classList.contains("hb-health-num"));
+    const hpChevron = container.findOne((el) => el.classList.contains("hb-chevron-health"));
+    const armorEl = container.findOne((el) => el.classList.contains("hb-armor-num"));
+    const armorChevron = container.findOne((el) => el.classList.contains("hb-chevron-armor"));
+    const ammoEl = container.findOne((el) => el.classList.contains("hb-ammo-count"));
+    const goldItem = container.findOne((el) => el.dataset["currencyItem"] === "gold");
+    const rubyItem = container.findOne((el) => el.dataset["currencyItem"] === "ruby");
+    const wraithItem = container.findOne((el) => el.dataset["currencyItem"] === "wraithstone");
+    const sigilItem = container.findOne((el) => el.dataset["currencyItem"] === "life-sigil");
+
+    const cases: readonly {
+      kind: PickupKind;
+      amount: number;
+      expectedText: string;
+      expectedTone: string;
+      pulsed: (FakeElement | null)[];
+    }[] = [
+      {
+        kind: "health",
+        amount: 25,
+        expectedText: "+25 HP",
+        expectedTone: "health",
+        pulsed: [hpEl, hpChevron],
+      },
+      {
+        kind: "armor",
+        amount: 20,
+        expectedText: "+20 ARMOR",
+        expectedTone: "armor",
+        pulsed: [armorEl, armorChevron],
+      },
+      {
+        kind: "shells",
+        amount: 8,
+        expectedText: "+8 SHELLS",
+        expectedTone: "shells",
+        pulsed: [ammoEl],
+      },
+      {
+        kind: "universal-ammo",
+        amount: 35,
+        expectedText: "+35 AMMO",
+        expectedTone: "ammo",
+        pulsed: [ammoEl],
+      },
+      {
+        kind: "gold",
+        amount: 50,
+        expectedText: "+50 GOLD",
+        expectedTone: "gold",
+        pulsed: [goldItem],
+      },
+      {
+        kind: "ruby",
+        amount: 1,
+        expectedText: "+1 RUBY",
+        expectedTone: "ruby",
+        pulsed: [rubyItem],
+      },
+      {
+        kind: "wraithstone",
+        amount: 1,
+        expectedText: "+1 WRAITHSTONE",
+        expectedTone: "wraithstone",
+        pulsed: [wraithItem],
+      },
+      {
+        kind: "demonic-essence",
+        amount: 1,
+        expectedText: "+1 ESSENCE",
+        expectedTone: "essence",
+        pulsed: [hpEl, hpChevron, armorEl, armorChevron],
+      },
+      {
+        kind: "life-sigil",
+        amount: 1,
+        expectedText: "+1 LIFE SIGIL",
+        expectedTone: "sigil",
+        pulsed: [sigilItem],
+      },
+    ];
+
+    let clock = 2.0;
+    for (const c of cases) {
+      clock += 1.0;
+      hud.render(
+        makeRenderState({
+          mode: "playing",
+          snapshot: { worldRevision: 1, visualClockSec: clock },
+          recentEvents: [{ kind: "pickup-collected", pickupKind: c.kind, amount: c.amount }],
+        }),
+      );
+      expect(pickupVig?.dataset["pickupTone"]).toBe(c.expectedTone);
+      expect(pickupVig?.classList.contains(`is-${c.expectedTone}`)).toBe(true);
+      expect(Number(pickupVig?.style["opacity"] ?? "0")).toBeGreaterThan(0);
+      expect(pickupDelta?.classList.contains("hb-hidden")).toBe(false);
+      expect(pickupDelta?.textContent).toBe(c.expectedText);
+      expect(pickupDelta?.dataset["pickupTone"]).toBe(c.expectedTone);
+      for (const el of c.pulsed) {
+        expect(el?.classList.contains("is-pickup-pulse")).toBe(true);
+      }
+    }
+
+    // Same-frame identical-kind pickups sum cleanly; zero DOM churn on repeated identical frame
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        snapshot: { worldRevision: 1, visualClockSec: 20.0 },
+        recentEvents: [
+          { kind: "pickup-collected", pickupKind: "gold", amount: 15 },
+          { kind: "pickup-collected", pickupKind: "gold", amount: 25 },
+        ],
+      }),
+    );
+    expect(pickupDelta?.textContent).toBe("+40 GOLD");
+    const deltaMutBefore = pickupDelta?.textMutations ?? 0;
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        snapshot: { worldRevision: 1, visualClockSec: 20.0 },
+      }),
+    );
+    expect(pickupDelta?.textMutations).toBe(deltaMutBefore);
+
+    // Mid-fade (~0.20s): vignette fades partially, delta still visible and rising
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        snapshot: { worldRevision: 1, visualClockSec: 20.2 },
+      }),
+    );
+    expect(Number(pickupVig?.style["opacity"] ?? "1")).toBeLessThan(1);
+    expect(Number(pickupVig?.style["opacity"] ?? "0")).toBeGreaterThan(0);
+    expect(pickupDelta?.classList.contains("hb-hidden")).toBe(false);
+
+    // Past vignette/pulse (0.40s): vignette & pulse cleared, delta still fading out
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        snapshot: { worldRevision: 1, visualClockSec: 20.4 },
+      }),
+    );
+    expect(pickupVig?.style["opacity"]).toBe("0");
+    expect(goldItem?.classList.contains("is-pickup-pulse")).toBe(false);
+    expect(pickupDelta?.classList.contains("hb-hidden")).toBe(false);
+
+    // Past delta duration (0.70s): badge hidden cleanly
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        snapshot: { worldRevision: 1, visualClockSec: 20.7 },
+      }),
+    );
+    expect(pickupDelta?.classList.contains("hb-hidden")).toBe(true);
+
+    // Rare pickup outranks common pickup in the same frame; weapon wheel suppresses, pause clears
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        snapshot: { worldRevision: 1, visualClockSec: 25.0 },
+        recentEvents: [
+          { kind: "pickup-collected", pickupKind: "gold", amount: 10 },
+          { kind: "pickup-collected", pickupKind: "ruby", amount: 2 },
+        ],
+      }),
+    );
+    expect(pickupDelta?.textContent).toBe("+2 RUBIES");
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        snapshot: { worldRevision: 1, visualClockSec: 25.05, weaponWheelOpen: true },
+      }),
+    );
+    expect(pickupDelta?.classList.contains("hb-hidden")).toBe(true);
+    expect(pickupVig?.style["opacity"]).toBe("0");
+
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        snapshot: { worldRevision: 1, visualClockSec: 25.1, weaponWheelOpen: false },
+      }),
+    );
+    expect(pickupDelta?.classList.contains("hb-hidden")).toBe(false);
+
+    // Pausing clears active pickup feedback cleanly
+    hud.render(
+      makeRenderState({
+        mode: "paused",
+        snapshot: { worldRevision: 1, visualClockSec: 25.12 },
+      }),
+    );
+    expect(pickupVig?.style["opacity"]).toBe("0");
+    expect(pickupDelta?.classList.contains("hb-hidden")).toBe(true);
+    expect(rubyItem?.classList.contains("is-pickup-pulse")).toBe(false);
+
+    hud.dispose();
+  });
+
+  it("displays directional green-surge threat cue (center/left/right) for incoming parryable attacks and hides cleanly when idle, paused, or reset", () => {
+    const doc = new FakeDocument();
+    const container = doc.createElement("div");
+    const hud = new HellbreakerHud(container as unknown as HTMLElement, createActions());
+
+    const threatEl = container.findOne((el) => typeof el.dataset["greenThreat"] === "string");
+    const centerGroup = container.findOne((el) => el.getAttribute("data-threat-dir") === "center");
+    const leftGroup = container.findOne((el) => el.getAttribute("data-threat-dir") === "left");
+    const rightGroup = container.findOne((el) => el.getAttribute("data-threat-dir") === "right");
+
+    const makeProj = (overrides: Partial<ProjectileState>): ProjectileState => ({
+      id: 1,
+      kind: "green-surge",
+      x: 0,
+      y: 1.2,
+      z: 8,
+      vx: 0,
+      vy: 0,
+      vz: -12,
+      radius: 0.36,
+      damage: 18,
+      life: 2.0,
+      ownerEnemyId: 10,
+      fromPlayer: false,
+      charged: false,
+      ...overrides,
+    });
+
+    const makeEnemy = (overrides: Partial<EnemyState>): EnemyState => ({
+      id: 10,
+      kind: "hell-knight",
+      tier: "heavy",
+      x: 0,
+      y: 0,
+      z: 10,
+      yaw: Math.PI,
+      radius: 0.7,
+      height: 2.4,
+      hp: 150,
+      maxHp: 150,
+      metalArmor: 0,
+      maxMetalArmor: 0,
+      armorHeat: 0,
+      superheated: false,
+      energyShield: 0,
+      maxEnergyShield: 0,
+      plasmaOverload: 0,
+      moraleShieldActive: false,
+      moraleLinkGroupId: null,
+      stagger: 0,
+      maxStagger: 100,
+      bossPhase: 1,
+      embeddedSpikes: 0,
+      shockedTimer: 0,
+      dazeTimer: 0,
+      aiState: "windup-green",
+      stateTimer: 0.4,
+      hitFlashTimer: 0,
+      burningTimer: 0,
+      staggerTimer: 0,
+      walkPhase: 0,
+      ...overrides,
+    });
+
+    // Idle playing state -> hidden
+    hud.render(makeRenderState({ mode: "playing", player: { x: 0, z: 0, yaw: 0 } }));
+    expect(threatEl?.classList.contains("hb-hidden")).toBe(true);
+    expect(threatEl?.dataset["greenThreat"]).toBe("none");
+
+    // Incoming green-surge directly ahead (player yaw = 0 faces +Z)
+    const centerState = makeRenderState({
+      mode: "playing",
+      player: { x: 0, z: 0, yaw: 0 },
+      snapshot: { projectiles: [makeProj({ x: 0, z: 5.5, vx: 0, vz: -14 })] },
+    });
+    hud.render(centerState);
+    expect(threatEl?.classList.contains("hb-hidden")).toBe(false);
+    expect(threatEl?.dataset["greenThreat"]).toBe("center");
+    expect(threatEl?.classList.contains("is-imminent")).toBe(true);
+    expect(centerGroup?.classList.contains("hb-hidden")).toBe(false);
+    expect(leftGroup?.classList.contains("hb-hidden")).toBe(true);
+    expect(rightGroup?.classList.contains("hb-hidden")).toBe(true);
+
+    // Zero DOM churn on identical repeat render
+    const centerAttrBefore = threatEl?.attrMutations ?? 0;
+    hud.render(centerState);
+    expect(threatEl?.attrMutations).toBe(centerAttrBefore);
+
+    // Incoming green-surge from LEFT (x = -6, z = 6 when facing +Z)
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        player: { x: 0, z: 0, yaw: 0 },
+        snapshot: { projectiles: [makeProj({ x: -6, z: 6, vx: 8, vz: -8 })] },
+      }),
+    );
+    expect(threatEl?.dataset["greenThreat"]).toBe("left");
+    expect(leftGroup?.classList.contains("hb-hidden")).toBe(false);
+    expect(centerGroup?.classList.contains("hb-hidden")).toBe(true);
+
+    // Incoming green-surge from RIGHT (x = 6, z = 6 when facing +Z)
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        player: { x: 0, z: 0, yaw: 0 },
+        snapshot: { projectiles: [makeProj({ x: 6, z: 6, vx: -8, vz: -8 })] },
+      }),
+    );
+    expect(threatEl?.dataset["greenThreat"]).toBe("right");
+    expect(rightGroup?.classList.contains("hb-hidden")).toBe(false);
+
+    // Projectile flying AWAY from player or player-owned reflected surge -> hidden
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        player: { x: 0, z: 0, yaw: 0 },
+        snapshot: {
+          projectiles: [
+            makeProj({ x: 0, z: 6, vx: 0, vz: 14 }),
+            makeProj({ id: 2, x: 0, z: 4, vx: 0, vz: -12, fromPlayer: true }),
+          ],
+        },
+      }),
+    );
+    expect(threatEl?.classList.contains("hb-hidden")).toBe(true);
+
+    // Enemy windup-green to the RIGHT when player faces -Z (yaw = Math.PI -> right is -X)
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        player: { x: 0, z: 10, yaw: Math.PI },
+        snapshot: {
+          enemies: [
+            makeEnemy({ x: -6, z: 4, aiState: "windup-green", stateTimer: 0.2 }),
+            makeEnemy({ id: 11, x: 0, z: 2, aiState: "windup-red", stateTimer: 0.1 }),
+          ],
+        },
+      }),
+    );
+    expect(threatEl?.classList.contains("hb-hidden")).toBe(false);
+    expect(threatEl?.dataset["greenThreat"]).toBe("right");
+    expect(threatEl?.classList.contains("is-imminent")).toBe(true);
+
+    // Event-driven enemy-telegraph-green fallback activates & expires cleanly
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        player: { x: 0, z: 0, yaw: 0 },
+        snapshot: { worldRevision: 1, visualClockSec: 30.0, enemies: [], projectiles: [] },
+        recentEvents: [
+          { kind: "enemy-telegraph-green", position: { x: -7, y: 1.5, z: 7 }, pan: -0.5 },
+        ],
+      }),
+    );
+    expect(threatEl?.dataset["greenThreat"]).toBe("left");
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        player: { x: 0, z: 0, yaw: 0 },
+        snapshot: { worldRevision: 1, visualClockSec: 30.5, enemies: [], projectiles: [] },
+      }),
+    );
+    expect(threatEl?.classList.contains("hb-hidden")).toBe(true);
+
+    // World revision change & non-playing modes clear threat cue cleanly
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        player: { x: 0, z: 0, yaw: 0 },
+        snapshot: {
+          worldRevision: 1,
+          visualClockSec: 31.0,
+          projectiles: [makeProj({ x: 0, z: 5, vx: 0, vz: -12 })],
+        },
+      }),
+    );
+    expect(threatEl?.classList.contains("hb-hidden")).toBe(false);
+
+    hud.render(
+      makeRenderState({
+        mode: "shrine",
+        player: { x: 0, z: 0, yaw: 0 },
+        snapshot: {
+          worldRevision: 1,
+          visualClockSec: 31.1,
+          projectiles: [makeProj({ x: 0, z: 5, vx: 0, vz: -12 })],
+        },
+      }),
+    );
+    expect(threatEl?.classList.contains("hb-hidden")).toBe(true);
+    expect(threatEl?.dataset["greenThreat"]).toBe("none");
+
+    hud.render(
+      makeRenderState({
+        mode: "playing",
+        player: { x: 0, z: 0, yaw: 0 },
+        snapshot: {
+          worldRevision: 2,
+          visualClockSec: 1.0,
+          projectiles: [makeProj({ x: 0, z: 5, vx: 0, vz: -12 })],
+        },
+      }),
+    );
+    expect(threatEl?.classList.contains("hb-hidden")).toBe(false);
+
+    hud.dispose();
+    expect(threatEl?.classList.contains("hb-hidden")).toBe(true);
+    expect(container.children.length).toBe(0);
   });
 });

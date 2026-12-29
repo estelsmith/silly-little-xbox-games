@@ -59,15 +59,30 @@ function createMockContainerLoader(options?: {
   };
 }
 
+const EXPECTED_PICKUP_MODEL_IDS = [
+  "pickup-health",
+  "pickup-armor",
+  "pickup-shells",
+  "pickup-ammo",
+  "pickup-gold",
+  "pickup-ruby",
+  "pickup-wraithstone",
+  "pickup-essence",
+  "pickup-sigil",
+] as const;
+
 describe("HellbreakerModelCatalog", () => {
-  it("declares all 22 Hellbreaker models (including vm-atlan-gauntlet) and stays safely synchronous in headless NullEngine", async () => {
+  it("declares all 31 Hellbreaker models (including vm-atlan-gauntlet and 9 pickup models) and stays safely synchronous in headless NullEngine", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const catalog = new HellbreakerModelCatalog(scene);
 
-    expect(HellbreakerModelCatalog.MODEL_IDS).toHaveLength(22);
+    expect(HellbreakerModelCatalog.MODEL_IDS).toHaveLength(31);
     expect(HellbreakerModelCatalog.MODEL_IDS).toContain("vm-atlan-gauntlet");
-    expect(catalog.getTotalCount()).toBe(22);
+    for (const pickupId of EXPECTED_PICKUP_MODEL_IDS) {
+      expect(HellbreakerModelCatalog.MODEL_IDS).toContain(pickupId);
+    }
+    expect(catalog.getTotalCount()).toBe(31);
     expect(catalog.getLoadedCount()).toBe(0);
 
     for (const id of HellbreakerModelCatalog.MODEL_IDS) {
@@ -86,7 +101,7 @@ describe("HellbreakerModelCatalog", () => {
     engine.dispose();
   });
 
-  it("loads all 22 models via injectable loader, preserves packed PBR materials with fire-vs-storm tuning, and caps lights <= 4 (<= 2 on skybox titan)", async () => {
+  it("loads all 31 models via injectable loader, preserves packed PBR materials with fire-vs-storm tuning, and caps lights <= 4 (<= 2 on skybox titan)", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const loader = vi.fn(createMockContainerLoader({ usePbr: true }));
@@ -94,10 +109,10 @@ describe("HellbreakerModelCatalog", () => {
 
     // Coalesced concurrent preloadAll / ensureAllLoaded calls
     const [countA, countB] = await Promise.all([catalog.ensureAllLoaded(), catalog.preloadAll()]);
-    expect(countA).toBe(22);
-    expect(countB).toBe(22);
-    expect(loader).toHaveBeenCalledTimes(22);
-    expect(catalog.getLoadedCount()).toBe(22);
+    expect(countA).toBe(31);
+    expect(countB).toBe(31);
+    expect(loader).toHaveBeenCalledTimes(31);
+    expect(catalog.getLoadedCount()).toBe(31);
 
     for (const id of HellbreakerModelCatalog.MODEL_IDS) {
       expect(catalog.isLoaded(id)).toBe(true);
@@ -133,6 +148,22 @@ describe("HellbreakerModelCatalog", () => {
       }
     }
     expect(sawPbr).toBe(true);
+
+    // All 9 pickup models instantiate cleanly with maxSimultaneousLights <= 4
+    for (const pickupId of EXPECTED_PICKUP_MODEL_IDS) {
+      const pickupInst = catalog.instantiate(pickupId, {
+        namePrefix: `test-${pickupId}`,
+        maxSimultaneousLights: 8,
+      });
+      expect(pickupInst).not.toBeNull();
+      for (const mesh of pickupInst?.root.getChildMeshes(false) ?? []) {
+        expect(mesh.isPickable).toBe(false);
+        if (mesh.material instanceof PBRMaterial) {
+          expect(mesh.material.maxSimultaneousLights).toBeLessThanOrEqual(4);
+        }
+      }
+      pickupInst?.dispose();
+    }
 
     // Distant horizon titan defaults to maxSimultaneousLights <= 2
     const titanInst = catalog.instantiate("enemy-atlan-titan", {
@@ -181,10 +212,11 @@ describe("HellbreakerModelCatalog", () => {
     });
 
     const loaded = await catalog.ensureAllLoaded();
-    expect(loaded).toBe(20);
+    expect(loaded).toBe(29);
     expect(catalog.isLoaded("vm-bfc")).toBe(false);
     expect(catalog.isLoaded("prop-brazier")).toBe(false);
     expect(catalog.isLoaded("vm-atlan-gauntlet")).toBe(true);
+    expect(catalog.isLoaded("pickup-health")).toBe(true);
     expect(catalog.instantiate("vm-bfc")).toBeNull();
 
     catalog.dispose();
@@ -232,9 +264,10 @@ describe("HellbreakerModelCatalog", () => {
     for (const release of deferred) {
       release();
     }
-    expect(await promise).toBe(22);
-    expect(catalog.getLoadedCount()).toBe(22);
+    expect(await promise).toBe(31);
+    expect(catalog.getLoadedCount()).toBe(31);
     expect(catalog.isLoaded("prop-sentinel-shrine")).toBe(true);
+    expect(catalog.isLoaded("pickup-sigil")).toBe(true);
 
     catalog.dispose();
     scene.dispose();

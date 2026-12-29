@@ -1,3 +1,4 @@
+import { Constants } from "@babylonjs/core/Engines/constants";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
@@ -15,7 +16,17 @@ import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
 import { ARENA_HALF_SIZE, PALETTE } from "./constants.ts";
 import { getBaseFloorY } from "./simGeometry.ts";
-import type { EnemyState, ShieldRuneId, SimEvent, SimSnapshot, Vec3, WeaponId } from "./types.ts";
+import type {
+  EnemyState,
+  PickupKind,
+  ProjectileKind,
+  ProjectileState,
+  ShieldRuneId,
+  SimEvent,
+  SimSnapshot,
+  Vec3,
+  WeaponId,
+} from "./types.ts";
 
 const MAX_SMOKE_PUFFS = 18;
 const MAX_SHELL_CASINGS = 14;
@@ -45,24 +56,34 @@ type ParticleStyle =
   | "sigil";
 
 type ShockwaveStyle =
-  "parry" | "landing" | "embed" | "superheat" | "plasma" | "glory" | "sigil" | "gold";
+  | "parry"
+  | "landing"
+  | "embed"
+  | "superheat"
+  | "plasma"
+  | "glory"
+  | "sigil"
+  | "gold"
+  | "enemy-red"
+  | "pickup-blue"
+  | "acid";
 
 type TracerStyle = "amber" | "cyan" | "molten" | "bfc" | "turret";
 type TracerBucket = "amber" | "cyan" | "molten" | "bfc";
 
 const PARTICLE_POOL_SIZES: Readonly<Record<ParticleStyle, number>> = {
-  parry: 24,
+  parry: 28,
   "parry-white": 16,
-  spark: 24,
+  spark: 28,
   blood: 18,
-  fire: 18,
-  daze: 14,
+  fire: 28,
+  daze: 16,
   superheat: 20,
-  plasma: 18,
-  acid: 14,
+  plasma: 22,
+  acid: 18,
   wood: 14,
   gold: 18,
-  sigil: 16,
+  sigil: 18,
 };
 
 const TRACER_POOL_SIZES: Readonly<Record<TracerBucket, number>> = {
@@ -73,14 +94,17 @@ const TRACER_POOL_SIZES: Readonly<Record<TracerBucket, number>> = {
 };
 
 const SHOCKWAVE_POOL_SIZES: Readonly<Record<ShockwaveStyle, number>> = {
-  parry: 3,
+  parry: 4,
   landing: 3,
   embed: 2,
   superheat: 2,
-  plasma: 2,
+  plasma: 3,
   glory: 2,
   sigil: 2,
   gold: 2,
+  "enemy-red": 3,
+  "pickup-blue": 2,
+  acid: 2,
 };
 
 interface VfxParticleSlot {
@@ -322,6 +346,7 @@ function createUnlitMaterial(
   emissiveHex: string,
   alpha = 1,
   backFaceCulling = true,
+  additive = false,
 ): StandardMaterial {
   const mat = new StandardMaterial(name, scene);
   mat.disableLighting = true;
@@ -330,7 +355,58 @@ function createUnlitMaterial(
   mat.emissiveColor = Color3.FromHexString(emissiveHex);
   mat.alpha = alpha;
   mat.backFaceCulling = backFaceCulling;
+  if (additive) {
+    mat.alphaMode = Constants.ALPHA_ADD;
+    mat.disableDepthWrite = true;
+  }
   return mat;
+}
+
+function getProjectileTrailStyle(kind: ProjectileKind): ParticleStyle | null {
+  switch (kind) {
+    case "green-surge":
+    case "reflected-surge":
+    case "bfc-bolt":
+      return "parry";
+    case "red-fire":
+    case "chainshot-ball":
+      return "fire";
+    case "plasma-enemy":
+      return "plasma";
+    case "acid-glob":
+      return "acid";
+    case "holy-dagger":
+    case "turret-bolt":
+      return null;
+  }
+}
+
+function getPickupVfxStyles(kind: PickupKind): {
+  readonly particle: ParticleStyle;
+  readonly shockwave: ShockwaveStyle;
+  readonly count: number;
+  readonly endScale: number;
+} {
+  switch (kind) {
+    case "health":
+      return { particle: "plasma", shockwave: "pickup-blue", count: 8, endScale: 0.88 };
+    case "armor":
+      return { particle: "sigil", shockwave: "sigil", count: 8, endScale: 0.88 };
+    case "shells":
+      return { particle: "spark", shockwave: "gold", count: 8, endScale: 0.85 };
+    case "universal-ammo":
+      return { particle: "plasma", shockwave: "plasma", count: 9, endScale: 0.9 };
+    case "gold":
+      return { particle: "gold", shockwave: "gold", count: 8, endScale: 0.88 };
+    case "ruby":
+      return { particle: "fire", shockwave: "enemy-red", count: 9, endScale: 0.95 };
+    case "wraithstone":
+      return { particle: "daze", shockwave: "glory", count: 9, endScale: 0.95 };
+    case "demonic-essence":
+      return { particle: "superheat", shockwave: "superheat", count: 10, endScale: 1.0 };
+    case "life-sigil":
+      return { particle: "sigil", shockwave: "sigil", count: 10, endScale: 1.0 };
+  }
 }
 
 function isBallisticWeapon(weaponId: WeaponId): boolean {
@@ -402,6 +478,9 @@ export class HellbreakerVfx3d {
   private readonly matRingGlory: StandardMaterial;
   private readonly matRingSigil: StandardMaterial;
   private readonly matRingGold: StandardMaterial;
+  private readonly matRingEnemyRed: StandardMaterial;
+  private readonly matRingPickupBlue: StandardMaterial;
+  private readonly matRingAcid: StandardMaterial;
 
   private readonly matTracerAmber: StandardMaterial;
   private readonly matTracerCyan: StandardMaterial;
@@ -457,73 +536,91 @@ export class HellbreakerVfx3d {
   private gateDebrisCursor = 0;
   private seedCounter = 1;
   private embedSparkAccum = 0;
+  private projectileTrailAccum = 0;
+  private projectileTrailCursor = 0;
   private disposed = false;
 
   constructor(scene: Scene) {
     this.scene = scene;
 
-    // Unlit emissive VFX materials
+    // Unlit emissive VFX materials (moderated additive alpha <= 0.72 to prevent white blowout; opaque for blood/wood)
     this.matParry = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-parry", scene, "#72FFA4", 0.96),
+      createUnlitMaterial("hb-vfx-mat-parry", scene, "#28CC68", 0.68, true, true),
     );
     this.matParryWhite = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-parry-white", scene, "#E6FFF0", 0.98),
+      createUnlitMaterial("hb-vfx-mat-parry-white", scene, "#B8F29A", 0.68, true, true),
     );
     this.matSpark = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-spark", scene, PALETTE.hellRiftCore, 1),
+      createUnlitMaterial("hb-vfx-mat-spark", scene, PALETTE.hellRiftCore, 0.7, true, true),
     );
     this.matBlood = this.registerMaterial(
       createUnlitMaterial("hb-vfx-mat-blood", scene, PALETTE.bloodDark, 0.94),
     );
     this.matFire = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-fire", scene, PALETTE.hellRiftGlow, 0.92),
+      createUnlitMaterial("hb-vfx-mat-fire", scene, PALETTE.hellRiftGlow, 0.68, true, true),
     );
     this.matDaze = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-daze", scene, PALETTE.dazeViolet, 0.92),
+      createUnlitMaterial("hb-vfx-mat-daze", scene, PALETTE.dazeViolet, 0.68, true, true),
     );
     this.matSuperheat = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-superheat", scene, PALETTE.superheatWhite, 1),
+      createUnlitMaterial("hb-vfx-mat-superheat", scene, PALETTE.superheatWhite, 0.72, true, true),
     );
     this.matPlasma = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-plasma", scene, PALETTE.plasmaCore, 1),
+      createUnlitMaterial("hb-vfx-mat-plasma", scene, PALETTE.plasmaCore, 0.68, true, true),
     );
     this.matAcid = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-acid", scene, PALETTE.acidChartreuse, 0.94),
+      createUnlitMaterial("hb-vfx-mat-acid", scene, PALETTE.acidChartreuse, 0.64, true, true),
     );
     this.matWood = this.registerMaterial(
       createUnlitMaterial("hb-vfx-mat-wood", scene, PALETTE.bronze, 0.95),
     );
     this.matGold = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-gold", scene, PALETTE.moraleGold, 1),
+      createUnlitMaterial("hb-vfx-mat-gold", scene, PALETTE.moraleGold, 0.7, true, true),
     );
     this.matSigil = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-sigil", scene, PALETTE.sigilEmerald, 1),
+      createUnlitMaterial("hb-vfx-mat-sigil", scene, PALETTE.sigilEmerald, 0.68, true, true),
     );
 
-    // Sleek translucent atmospheric shockwave rings (zero thick opaque cartoon donuts!)
+    // Sleek translucent additive shockwave rings (zero thick opaque cartoon donuts!)
     this.matRingParry = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-ring-parry", scene, "#58FF96", 0.26, false),
+      createUnlitMaterial("hb-vfx-mat-ring-parry", scene, "#22C462", 0.28, false, true),
     );
     this.matRingLanding = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-ring-landing", scene, "#FF9447", 0.36, false),
+      createUnlitMaterial("hb-vfx-mat-ring-landing", scene, "#FF9447", 0.34, false, true),
     );
     this.matRingEmbed = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-ring-embed", scene, PALETTE.shieldCyan, 0.36, false),
+      createUnlitMaterial("hb-vfx-mat-ring-embed", scene, PALETTE.shieldCyan, 0.34, false, true),
     );
     this.matRingSuperheat = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-ring-superheat", scene, PALETTE.superheatWhite, 0.42, false),
+      createUnlitMaterial(
+        "hb-vfx-mat-ring-superheat",
+        scene,
+        PALETTE.superheatWhite,
+        0.38,
+        false,
+        true,
+      ),
     );
     this.matRingPlasma = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-ring-plasma", scene, PALETTE.plasmaBlue, 0.38, false),
+      createUnlitMaterial("hb-vfx-mat-ring-plasma", scene, PALETTE.plasmaBlue, 0.34, false, true),
     );
     this.matRingGlory = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-ring-glory", scene, PALETTE.dazeViolet, 0.4, false),
+      createUnlitMaterial("hb-vfx-mat-ring-glory", scene, PALETTE.dazeViolet, 0.36, false, true),
     );
     this.matRingSigil = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-ring-sigil", scene, PALETTE.sigilEmerald, 0.4, false),
+      createUnlitMaterial("hb-vfx-mat-ring-sigil", scene, PALETTE.sigilEmerald, 0.34, false, true),
     );
     this.matRingGold = this.registerMaterial(
-      createUnlitMaterial("hb-vfx-mat-ring-gold", scene, PALETTE.moraleGold, 0.42, false),
+      createUnlitMaterial("hb-vfx-mat-ring-gold", scene, PALETTE.moraleGold, 0.36, false, true),
+    );
+    this.matRingEnemyRed = this.registerMaterial(
+      createUnlitMaterial("hb-vfx-mat-ring-enemy-red", scene, "#FF4818", 0.38, false, true),
+    );
+    this.matRingPickupBlue = this.registerMaterial(
+      createUnlitMaterial("hb-vfx-mat-ring-pickup-blue", scene, "#2E9CFF", 0.34, false, true),
+    );
+    this.matRingAcid = this.registerMaterial(
+      createUnlitMaterial("hb-vfx-mat-ring-acid", scene, PALETTE.acidChartreuse, 0.34, false, true),
     );
 
     this.matTracerAmber = this.registerMaterial(
@@ -675,6 +772,8 @@ export class HellbreakerVfx3d {
 
     this.chargeSpeedlinesRoot.setEnabled(false);
     this.embedSparkAccum = 0;
+    this.projectileTrailAccum = 0;
+    this.projectileTrailCursor = 0;
   }
 
   public handleEvents(
@@ -703,7 +802,8 @@ export class HellbreakerVfx3d {
     const safeDt = Number.isFinite(dtSec) && dtSec > 0 ? Math.min(dtSec, 0.1) : 0;
     const clock = snapshot.visualClockSec;
 
-    this.updateParticles(safeDt);
+    const eyeY = snapshot.player.y + (snapshot.simMode === "atlan" ? 4.8 : 1.75);
+    this.updateParticles(safeDt, snapshot.player.x, eyeY, snapshot.player.z);
     this.updateTracers(safeDt);
     this.updateShockwaves(safeDt);
     this.updateSmokePuffs(safeDt);
@@ -713,6 +813,7 @@ export class HellbreakerVfx3d {
     this.updatePhysicalDebrisPool(this.gateDebris, safeDt);
     this.updateSpecialRigs(safeDt, clock);
     this.updateEmbeddedShieldSparks(snapshot, safeDt);
+    this.updateProjectileTrails(snapshot.projectiles, safeDt);
     this.updateChargeSpeedlines(snapshot, clock);
     this.updateAtmosphere(
       clock,
@@ -828,6 +929,12 @@ export class HellbreakerVfx3d {
         return this.matRingSigil;
       case "gold":
         return this.matRingGold;
+      case "enemy-red":
+        return this.matRingEnemyRed;
+      case "pickup-blue":
+        return this.matRingPickupBlue;
+      case "acid":
+        return this.matRingAcid;
     }
   }
 
@@ -874,7 +981,7 @@ export class HellbreakerVfx3d {
       const proto = this.trackMesh(
         CreateBox(
           `hb-vfx-p-proto-${style}`,
-          { width: 0.085, height: 0.085, depth: 0.24 },
+          { width: 0.028, height: 0.028, depth: 0.2 },
           this.scene,
         ),
       );
@@ -947,7 +1054,7 @@ export class HellbreakerVfx3d {
       this.tracerPools.set(bucket, { slots, cursor: 0 });
     }
 
-    // 3. Strictly GPU-instanced slim shockwave rings (thickness 0.04 vs old chunky 0.14!)
+    // 3. Strictly GPU-instanced slim shockwave rings (thickness 0.024, additive!)
     const shockwaveStyles: readonly ShockwaveStyle[] = [
       "parry",
       "landing",
@@ -957,6 +1064,9 @@ export class HellbreakerVfx3d {
       "glory",
       "sigil",
       "gold",
+      "enemy-red",
+      "pickup-blue",
+      "acid",
     ];
     let rIndex = 0;
     for (let swIdx = 0; swIdx < shockwaveStyles.length; swIdx += 1) {
@@ -968,7 +1078,11 @@ export class HellbreakerVfx3d {
       const proto = this.trackMesh(
         CreateTorus(
           `hb-vfx-ring-proto-${style}`,
-          { diameter: 1.0, thickness: 0.024, tessellation: 24 },
+          {
+            diameter: 1.0,
+            thickness: style === "parry" ? 0.016 : 0.02,
+            tessellation: style === "parry" ? 36 : 28,
+          },
           this.scene,
         ),
       );
@@ -1407,10 +1521,11 @@ export class HellbreakerVfx3d {
         break;
       }
       case "shield-parry": {
-        // Sleek thin translucent emerald shock ring (alpha 0.46) + 24 directional emerald-white sparks!
-        this.spawnShockwave(ev.position, "parry", 0.36, ev.heavy ? 3.0 : 2.4, 0.28, false);
-        this.spawnParticleBurst(ev.position, 16, "parry", 11.4, 0.34, 2.7);
-        this.spawnParticleBurst(ev.position, 8, "parry-white", 12.8, 0.26, 2.9);
+        // Sleek translucent emerald shock rings (alpha 0.28 <= 0.55; vertical halo + floor-pinned wave) + exact 24 radial sparks!
+        this.spawnShockwave(ev.position, "parry", 0.52, ev.heavy ? 2.65 : 2.35, 0.26, false);
+        this.spawnShockwave(ev.position, "parry", 0.36, ev.heavy ? 2.4 : 2.1, 0.22, true);
+        this.spawnParticleBurst(ev.position, 16, "parry", 10.8, 0.3, 1.8, 0.3);
+        this.spawnParticleBurst(ev.position, 8, "parry-white", 12.0, 0.24, 1.95, 0.32);
         break;
       }
       case "shield-block": {
@@ -1420,13 +1535,21 @@ export class HellbreakerVfx3d {
         this.tmpPosScratch.x = fx;
         this.tmpPosScratch.y = p.y + 1.45;
         this.tmpPosScratch.z = fz;
+        this.spawnShockwave(
+          this.tmpPosScratch,
+          ev.guardBroken ? "enemy-red" : "embed",
+          ev.guardBroken ? 0.5 : 0.35,
+          ev.guardBroken ? 3.4 : 1.9,
+          ev.guardBroken ? 0.32 : 0.22,
+          false,
+        );
         this.spawnParticleBurst(
           this.tmpPosScratch,
-          ev.guardBroken ? 12 : 6,
-          ev.guardBroken ? "fire" : "spark",
-          6.5,
-          0.26,
-          1.4,
+          ev.guardBroken ? 16 : 10,
+          ev.guardBroken ? "fire" : "gold",
+          ev.guardBroken ? 8.8 : 7.4,
+          ev.guardBroken ? 0.32 : 0.26,
+          ev.guardBroken ? 2.1 : 1.8,
         );
         break;
       }
@@ -1548,6 +1671,247 @@ export class HellbreakerVfx3d {
         if (ev.heavy) {
           this.spawnShockwave(ev.position, "landing", 0.7, 5.4, 0.38, true);
           this.spawnParticleBurst(ev.position, 12, "fire", 7.2, 0.34, 1.6);
+        }
+        break;
+      }
+      case "player-damage": {
+        const p = snapshot.player;
+        const worldAngle = p.yaw + ev.angleRad;
+        this.tmpPosScratch.x = p.x + Math.sin(worldAngle) * 1.2;
+        this.tmpPosScratch.y = p.y + (snapshot.simMode === "atlan" ? 4.4 : 1.45);
+        this.tmpPosScratch.z = p.z + Math.cos(worldAngle) * 1.2;
+        this.spawnParticleBurst(this.tmpPosScratch, 4, "fire", 6.2, 0.22, 1.8);
+        this.spawnParticleBurst(this.tmpPosScratch, 2, "spark", 7.0, 0.2, 1.9);
+        break;
+      }
+      case "pickup-collected": {
+        const cfg = getPickupVfxStyles(ev.pickupKind);
+        const p = snapshot.player;
+        const fwdX = Math.sin(p.yaw);
+        const fwdZ = Math.cos(p.yaw);
+        let outX: number;
+        let outZ: number;
+        let rawY: number;
+        if (ev.position) {
+          const dx = ev.position.x - p.x;
+          const dz = ev.position.z - p.z;
+          const horizDist = Math.hypot(dx, dz);
+          if (horizDist < 1.85) {
+            const dotFwd = horizDist > 0.05 ? (dx * fwdX + dz * fwdZ) / horizDist : 0;
+            if (dotFwd > 0.35 && horizDist > 0.05) {
+              outX = p.x + (dx / horizDist) * 1.85;
+              outZ = p.z + (dz / horizDist) * 1.85;
+            } else {
+              outX = p.x + fwdX * 1.85;
+              outZ = p.z + fwdZ * 1.85;
+            }
+          } else {
+            outX = ev.position.x;
+            outZ = ev.position.z;
+          }
+          rawY = ev.position.y;
+        } else {
+          outX = p.x + fwdX * 1.9;
+          outZ = p.z + fwdZ * 1.9;
+          rawY = getBaseFloorY(outZ) + 0.48;
+        }
+        const floorY = getBaseFloorY(outZ);
+        this.tmpPosScratch.x = outX;
+        this.tmpPosScratch.y = clamp(rawY, floorY + 0.22, floorY + 0.55);
+        this.tmpPosScratch.z = outZ;
+        this.spawnShockwave(this.tmpPosScratch, cfg.shockwave, 0.22, cfg.endScale, 0.22, true);
+        this.spawnRisingSparkleBurst(this.tmpPosScratch, cfg.count, cfg.particle, 3.1, 0.32);
+        break;
+      }
+      case "enemy-telegraph-green": {
+        this.spawnShockwave(ev.position, "parry", 1.25, 0.3, 0.22, false);
+        this.spawnConvergingChargeSparks(ev.position, 6, "parry", 0.72, 0.22);
+        break;
+      }
+      case "enemy-telegraph-red": {
+        const isMassive =
+          ev.enemyKind === "hell-titan" ||
+          ev.enemyKind === "mancubus" ||
+          ev.enemyKind === "vagary-champion";
+        this.spawnShockwave(
+          ev.position,
+          "enemy-red",
+          isMassive ? 1.85 : 1.3,
+          isMassive ? 0.45 : 0.3,
+          0.24,
+          false,
+        );
+        this.spawnConvergingChargeSparks(ev.position, 6, "fire", isMassive ? 1.05 : 0.72, 0.24);
+        break;
+      }
+      case "enemy-roar": {
+        const isHeavyVoice =
+          ev.enemyKind === "mancubus" ||
+          ev.enemyKind === "leader-demon" ||
+          ev.enemyKind === "vagary-champion" ||
+          ev.enemyKind === "hell-titan";
+        if (isHeavyVoice) {
+          const isTitan = ev.enemyKind === "hell-titan";
+          this.spawnShockwave(ev.position, "enemy-red", 0.6, isTitan ? 5.8 : 3.8, 0.34, false);
+          this.spawnParticleBurst(
+            ev.position,
+            isTitan ? 12 : 8,
+            "fire",
+            isTitan ? 9.4 : 7.0,
+            0.36,
+            1.9,
+          );
+        } else {
+          this.spawnParticleBurst(ev.position, 4, "fire", 5.2, 0.26, 1.5);
+        }
+        break;
+      }
+      case "enemy-fireball": {
+        const projKind: ProjectileKind =
+          ev.projectileKind ?? (ev.isGreen ? "green-surge" : "red-fire");
+        const isTitan = ev.enemyKind === "hell-titan";
+        const isHeavy =
+          isTitan || ev.enemyKind === "mancubus" || ev.enemyKind === "vagary-champion";
+        if (projKind === "green-surge" || projKind === "reflected-surge") {
+          this.spawnShockwave(
+            ev.position,
+            "parry",
+            0.28,
+            isTitan ? 2.4 : isHeavy ? 1.8 : 1.3,
+            0.2,
+            false,
+          );
+          this.spawnParticleBurst(
+            ev.position,
+            isHeavy ? 10 : 8,
+            "parry",
+            isHeavy ? 8.8 : 7.2,
+            0.26,
+            2.2,
+          );
+          this.spawnParticleBurst(ev.position, 2, "parry-white", 9.6, 0.2, 2.4);
+        } else if (projKind === "plasma-enemy") {
+          this.spawnShockwave(ev.position, "plasma", 0.26, isHeavy ? 1.7 : 1.25, 0.2, false);
+          this.spawnParticleBurst(ev.position, isHeavy ? 10 : 8, "plasma", 7.8, 0.26, 2.1);
+        } else if (projKind === "acid-glob") {
+          this.spawnShockwave(ev.position, "acid", 0.3, isHeavy ? 1.9 : 1.35, 0.22, false);
+          this.spawnParticleBurst(ev.position, isHeavy ? 10 : 8, "acid", 7.2, 0.28, 1.7);
+        } else {
+          this.spawnShockwave(
+            ev.position,
+            "enemy-red",
+            0.3,
+            isTitan ? 2.6 : isHeavy ? 1.9 : 1.35,
+            0.22,
+            false,
+          );
+          this.spawnParticleBurst(
+            ev.position,
+            isHeavy ? 8 : 6,
+            "fire",
+            isHeavy ? 8.8 : 7.0,
+            0.28,
+            2.0,
+          );
+          this.spawnParticleBurst(ev.position, 4, "spark", 8.2, 0.24, 2.1);
+        }
+        if (ev.enemyKind === "mancubus" || isTitan) {
+          this.spawnWorldSmokePuffs(ev.position, 2, isTitan ? 1.8 : 1.25);
+        }
+        break;
+      }
+      case "enemy-melee-attack": {
+        const isTitan = ev.enemyKind === "hell-titan";
+        const ringStyle: ShockwaveStyle = ev.isGreen ? "parry" : "enemy-red";
+        this.spawnShockwave(
+          ev.position,
+          ringStyle,
+          isTitan ? 1.1 : 0.45,
+          isTitan ? 11.5 : 4.4,
+          isTitan ? 0.46 : 0.32,
+          true,
+        );
+        this.spawnShockwave(
+          ev.position,
+          ringStyle,
+          isTitan ? 0.95 : 0.4,
+          isTitan ? 6.8 : 2.8,
+          0.24,
+          false,
+        );
+        this.spawnParticleBurst(
+          ev.position,
+          14,
+          ev.isGreen ? "parry" : "fire",
+          isTitan ? 12.5 : 9.2,
+          0.32,
+          2.5,
+        );
+        this.spawnParticleBurst(
+          ev.position,
+          4,
+          ev.isGreen ? "parry-white" : "spark",
+          isTitan ? 13.0 : 9.8,
+          0.26,
+          2.6,
+        );
+        if (isTitan) {
+          this.spawnPhysicalDebrisBurst(this.gateDebris, "gate", ev.position, 6, 10.2, 0.95, 1.05);
+        }
+        break;
+      }
+      case "projectile-impact": {
+        const floorFlat = ev.hitType === "floor";
+        switch (ev.projectileKind) {
+          case "red-fire": {
+            this.spawnShockwave(ev.position, "enemy-red", 0.35, 2.4, 0.26, floorFlat);
+            this.spawnParticleBurst(ev.position, 6, "fire", 7.8, 0.3, 2.0);
+            this.spawnParticleBurst(ev.position, 4, "spark", 8.6, 0.24, 2.2);
+            this.spawnWorldSmokePuffs(ev.position, 1, 1.0);
+            break;
+          }
+          case "green-surge": {
+            this.spawnShockwave(ev.position, "parry", 0.3, 2.2, 0.24, floorFlat);
+            this.spawnParticleBurst(ev.position, 7, "parry", 8.4, 0.28, 2.3);
+            this.spawnParticleBurst(ev.position, 3, "parry-white", 9.2, 0.22, 2.5);
+            break;
+          }
+          case "reflected-surge": {
+            this.spawnShockwave(ev.position, "parry", 0.45, 4.2, 0.32, false);
+            this.spawnParticleBurst(ev.position, 10, "parry", 11.2, 0.34, 2.7);
+            this.spawnParticleBurst(ev.position, 6, "parry-white", 12.2, 0.26, 2.9);
+            break;
+          }
+          case "plasma-enemy": {
+            this.spawnShockwave(ev.position, "plasma", 0.3, 2.2, 0.24, floorFlat);
+            this.spawnParticleBurst(ev.position, 10, "plasma", 8.2, 0.28, 2.2);
+            break;
+          }
+          case "acid-glob": {
+            this.spawnShockwave(ev.position, "acid", 0.3, 2.4, 0.28, true);
+            this.spawnParticleBurst(ev.position, 12, "acid", 6.8, 0.34, 1.6);
+            break;
+          }
+          case "chainshot-ball": {
+            this.spawnShockwave(ev.position, "superheat", 0.35, 2.6, 0.26, false);
+            this.spawnParticleBurst(ev.position, 8, "fire", 8.8, 0.3, 2.0);
+            this.spawnParticleBurst(ev.position, 4, "spark", 9.4, 0.24, 2.2);
+            break;
+          }
+          case "bfc-bolt": {
+            this.spawnShockwave(ev.position, "parry", 0.5, 4.5, 0.34, false);
+            this.spawnParticleBurst(ev.position, 12, "parry", 11.6, 0.34, 2.6);
+            this.spawnParticleBurst(ev.position, 4, "parry-white", 12.4, 0.26, 2.8);
+            break;
+          }
+          case "holy-dagger": {
+            this.spawnParticleBurst(ev.position, 6, "gold", 6.4, 0.24, 1.8);
+            break;
+          }
+          case "turret-bolt": {
+            this.spawnParticleBurst(ev.position, 6, "spark", 6.4, 0.22, 1.8);
+            break;
+          }
         }
         break;
       }
@@ -1724,6 +2088,33 @@ export class HellbreakerVfx3d {
     }
   }
 
+  private spawnWorldSmokePuffs(origin: Vec3, count: number, scaleMult = 1): void {
+    for (let i = 0; i < count; i += 1) {
+      const slot = this.smokePuffs[this.smokeCursor];
+      this.smokeCursor = (this.smokeCursor + 1) % this.smokePuffs.length;
+      if (!slot) {
+        continue;
+      }
+      const theta = this.nextRand() * Math.PI * 2;
+      const spd = 0.6 + this.nextRand() * 1.1;
+      slot.active = true;
+      slot.age = 0;
+      slot.life = 0.34 + this.nextRand() * 0.22;
+      slot.vx = Math.cos(theta) * spd;
+      slot.vy = 0.7 + this.nextRand() * 0.85;
+      slot.vz = Math.sin(theta) * spd;
+      slot.startScale = (0.38 + this.nextRand() * 0.2) * scaleMult;
+      slot.endScale = (1.45 + this.nextRand() * 0.65) * scaleMult;
+      slot.mesh.position.set(
+        origin.x + (this.nextRand() - 0.5) * 0.25,
+        origin.y + (this.nextRand() - 0.3) * 0.2,
+        origin.z + (this.nextRand() - 0.5) * 0.25,
+      );
+      slot.mesh.scaling.set(slot.startScale, slot.startScale, slot.startScale);
+      slot.mesh.setEnabled(true);
+    }
+  }
+
   private spawnBrassShellCasings(origin: Vec3, playerYaw: number, count: number): void {
     const rightX = Math.cos(playerYaw);
     const rightZ = -Math.sin(playerYaw);
@@ -1829,6 +2220,7 @@ export class HellbreakerVfx3d {
     speed: number,
     life: number,
     elongate: number,
+    radialOffset = 0,
   ): void {
     const pool = this.particlePools.get(style);
     if (!pool || pool.slots.length === 0) {
@@ -1857,13 +2249,22 @@ export class HellbreakerVfx3d {
       slot.vz = Math.sin(theta) * spd;
       slot.gravity = style === "blood" || style === "wood" ? 16 : isParrySpark ? 8 : 11;
       slot.baseScale = isParrySpark
-        ? 0.58 + this.nextRand() * 0.42
+        ? 0.4 + this.nextRand() * 0.22
         : style === "superheat"
-          ? 1.15
-          : 0.72 + this.nextRand() * 0.6;
+          ? 1.0
+          : 0.62 + this.nextRand() * 0.48;
       slot.elongate = elongate;
 
-      slot.mesh.position.set(pos.x, pos.y, pos.z);
+      let sx = pos.x;
+      let sy = pos.y;
+      let sz = pos.z;
+      if (radialOffset > 0) {
+        const invNorm = 1 / (Math.hypot(slot.vx, slot.vy, slot.vz) || 1);
+        sx += slot.vx * invNorm * radialOffset;
+        sy += slot.vy * invNorm * radialOffset;
+        sz += slot.vz * invNorm * radialOffset;
+      }
+      slot.mesh.position.set(sx, sy, sz);
       slot.mesh.scaling.set(slot.baseScale, slot.baseScale, slot.baseScale * elongate);
       slot.mesh.rotation.set(
         -Math.atan2(slot.vy, Math.hypot(slot.vx, slot.vz) + 0.01),
@@ -1872,6 +2273,176 @@ export class HellbreakerVfx3d {
       );
       slot.mesh.setEnabled(true);
     }
+  }
+
+  private spawnRisingSparkleBurst(
+    pos: Vec3,
+    count: number,
+    style: ParticleStyle,
+    speed: number,
+    life: number,
+  ): void {
+    const pool = this.particlePools.get(style);
+    if (!pool || pool.slots.length === 0) {
+      return;
+    }
+    for (let i = 0; i < count; i += 1) {
+      const slot = pool.slots[pool.cursor];
+      pool.cursor = (pool.cursor + 1) % pool.slots.length;
+      if (!slot) {
+        continue;
+      }
+      const theta = (i / Math.max(1, count)) * Math.PI * 2 + (this.nextRand() - 0.5) * 0.35;
+      const radialSpd = speed * (0.24 + this.nextRand() * 0.34);
+      const upSpd = speed * (0.55 + this.nextRand() * 0.55);
+
+      slot.active = true;
+      slot.age = 0;
+      slot.life = life * (0.75 + this.nextRand() * 0.45);
+      slot.vx = Math.cos(theta) * radialSpd;
+      slot.vy = upSpd;
+      slot.vz = Math.sin(theta) * radialSpd;
+      slot.gravity = 2.6;
+      slot.baseScale = 0.24 + this.nextRand() * 0.16;
+      slot.elongate = 1.0 + this.nextRand() * 0.2;
+
+      slot.mesh.position.set(
+        pos.x + Math.cos(theta) * 0.22,
+        pos.y + (this.nextRand() - 0.35) * 0.16,
+        pos.z + Math.sin(theta) * 0.22,
+      );
+      slot.mesh.scaling.set(slot.baseScale, slot.baseScale, slot.baseScale * slot.elongate);
+      slot.mesh.rotation.set(
+        -Math.atan2(slot.vy, Math.hypot(slot.vx, slot.vz) + 0.01),
+        Math.atan2(slot.vx, slot.vz),
+        0,
+      );
+      slot.mesh.setEnabled(true);
+    }
+  }
+
+  private spawnConvergingChargeSparks(
+    pos: Vec3,
+    count: number,
+    style: ParticleStyle,
+    radius: number,
+    life: number,
+  ): void {
+    const pool = this.particlePools.get(style);
+    if (!pool || pool.slots.length === 0) {
+      return;
+    }
+    const safeLife = Math.max(0.12, life);
+    for (let i = 0; i < count; i += 1) {
+      const slot = pool.slots[pool.cursor];
+      pool.cursor = (pool.cursor + 1) % pool.slots.length;
+      if (!slot) {
+        continue;
+      }
+      const theta = (i / Math.max(1, count)) * Math.PI * 2 + (this.nextRand() - 0.5) * 0.35;
+      const elev = (this.nextRand() - 0.5) * 1.1;
+      const cosElev = Math.cos(elev);
+      const r = radius * (0.75 + this.nextRand() * 0.45);
+      const ox = Math.cos(theta) * cosElev * r;
+      const oy = Math.sin(elev) * r;
+      const oz = Math.sin(theta) * cosElev * r;
+      const invLife = 1 / safeLife;
+
+      slot.active = true;
+      slot.age = 0;
+      slot.life = safeLife * (0.85 + this.nextRand() * 0.3);
+      slot.vx = -ox * invLife;
+      slot.vy = -oy * invLife;
+      slot.vz = -oz * invLife;
+      slot.gravity = 0;
+      slot.baseScale = 0.75 + this.nextRand() * 0.4;
+      slot.elongate = 2.2;
+
+      slot.mesh.position.set(pos.x + ox, pos.y + oy, pos.z + oz);
+      slot.mesh.scaling.set(slot.baseScale, slot.baseScale, slot.baseScale * slot.elongate);
+      slot.mesh.rotation.set(
+        -Math.atan2(slot.vy, Math.hypot(slot.vx, slot.vz) + 0.01),
+        Math.atan2(slot.vx, slot.vz),
+        0,
+      );
+      slot.mesh.setEnabled(true);
+    }
+  }
+
+  public updateProjectileTrails(projectiles: readonly ProjectileState[], dtSec: number): void {
+    if (this.disposed || projectiles.length === 0 || dtSec <= 0) {
+      if (projectiles.length === 0) {
+        this.projectileTrailAccum = 0;
+      }
+      return;
+    }
+
+    this.projectileTrailAccum += dtSec;
+    if (this.projectileTrailAccum < 0.045) {
+      return;
+    }
+    this.projectileTrailAccum = 0;
+
+    let emitted = 0;
+    const count = projectiles.length;
+    for (let offset = 0; offset < count && emitted < 6; offset += 1) {
+      const idx = (this.projectileTrailCursor + offset) % count;
+      const proj = projectiles[idx];
+      if (!proj) {
+        continue;
+      }
+      const style = getProjectileTrailStyle(proj.kind);
+      if (style === null) {
+        continue;
+      }
+      this.emitProjectileTrailMote(proj, style);
+      emitted += 1;
+    }
+    this.projectileTrailCursor = (this.projectileTrailCursor + Math.max(1, emitted)) % count;
+  }
+
+  private emitProjectileTrailMote(proj: ProjectileState, style: ParticleStyle): void {
+    const pool = this.particlePools.get(style);
+    if (!pool || pool.slots.length === 0) {
+      return;
+    }
+    const slot = pool.slots[pool.cursor];
+    pool.cursor = (pool.cursor + 1) % pool.slots.length;
+    if (!slot) {
+      return;
+    }
+
+    const spd = Math.hypot(proj.vx, proj.vy, proj.vz) || 1;
+    const invSpd = 1 / spd;
+    const backX = -proj.vx * invSpd;
+    const backY = -proj.vy * invSpd;
+    const backZ = -proj.vz * invSpd;
+    const sizeScale = clamp(proj.radius / 0.36, 0.65, 1.25);
+    const jitter = proj.radius * 0.38;
+    const driftSpd = 1.4 + this.nextRand() * 1.4;
+
+    slot.active = true;
+    slot.age = 0;
+    slot.life = 0.16 + this.nextRand() * 0.09;
+    slot.vx = backX * driftSpd + (this.nextRand() - 0.5) * 1.2;
+    slot.vy = backY * driftSpd + (this.nextRand() - 0.35) * 1.0;
+    slot.vz = backZ * driftSpd + (this.nextRand() - 0.5) * 1.2;
+    slot.gravity = style === "fire" || style === "acid" ? 4.2 : 1.8;
+    slot.baseScale = (0.4 + this.nextRand() * 0.24) * sizeScale;
+    slot.elongate = 1.45;
+
+    slot.mesh.position.set(
+      proj.x + backX * proj.radius * 0.65 + (this.nextRand() - 0.5) * jitter,
+      proj.y + backY * proj.radius * 0.65 + (this.nextRand() - 0.5) * jitter,
+      proj.z + backZ * proj.radius * 0.65 + (this.nextRand() - 0.5) * jitter,
+    );
+    slot.mesh.scaling.set(slot.baseScale, slot.baseScale, slot.baseScale * slot.elongate);
+    slot.mesh.rotation.set(
+      -Math.atan2(slot.vy, Math.hypot(slot.vx, slot.vz) + 0.01),
+      Math.atan2(slot.vx, slot.vz),
+      0,
+    );
+    slot.mesh.setEnabled(true);
   }
 
   private spawnTracer(origin: Vec3, target: Vec3, style: TracerStyle, thickness: number): void {
@@ -1935,11 +2506,7 @@ export class HellbreakerVfx3d {
     slot.flatOnFloor = flatOnFloor;
 
     const floorY = getBaseFloorY(pos.z);
-    slot.mesh.position.set(
-      pos.x,
-      flatOnFloor ? Math.max(floorY + 0.08, pos.y + 0.08) : pos.y,
-      pos.z,
-    );
+    slot.mesh.position.set(pos.x, flatOnFloor ? floorY + 0.06 : pos.y, pos.z);
     slot.mesh.rotation.set(flatOnFloor ? 0 : Math.PI * 0.5, 0, 0);
     slot.mesh.scaling.set(startScale, flatOnFloor ? 0.65 : startScale, startScale);
     slot.mesh.setEnabled(true);
@@ -2019,7 +2586,7 @@ export class HellbreakerVfx3d {
     }
   }
 
-  private updateParticles(dtSec: number): void {
+  private updateParticles(dtSec: number, eyeX: number, eyeY: number, eyeZ: number): void {
     for (let i = 0; i < this.particles.length; i += 1) {
       const p = this.particles[i];
       if (!p || !p.active) {
@@ -2037,7 +2604,13 @@ export class HellbreakerVfx3d {
       const floorY = getBaseFloorY(p.mesh.position.z) + 0.05;
       p.mesh.position.y = Math.max(floorY, p.mesh.position.y + p.vy * dtSec);
       const remain = 1 - p.age / p.life;
-      const s = p.baseScale * remain;
+      const ageFade = remain * (0.45 + 0.55 * remain);
+      const dx = p.mesh.position.x - eyeX;
+      const dy = p.mesh.position.y - eyeY;
+      const dz = p.mesh.position.z - eyeZ;
+      const distSq = dx * dx + dy * dy + dz * dz;
+      const nearFade = distSq < 2.25 ? clamp((Math.sqrt(distSq) - 0.55) / 0.95, 0.14, 1) : 1;
+      const s = p.baseScale * ageFade * nearFade;
       p.mesh.scaling.set(s, s, s * p.elongate);
     }
   }

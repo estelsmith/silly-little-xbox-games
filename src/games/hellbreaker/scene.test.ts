@@ -1237,4 +1237,151 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     fx.controller.update(0.05);
     fx.controller.resize(640, 360);
   });
+
+  it("supports spawnPickup, spawnPickupShowcase, spawnAttackVfxShowcase, pickup rumble/toast, enemy-attack rumble, and recentEvents HUD forwarding", () => {
+    const fx = createControllerFixture({ startInTitle: false });
+    activeCleanups.push(() => {
+      fx.cleanup();
+    });
+
+    const actions = fx.debug.getActive()?.actions;
+    expect(actions).toBeDefined();
+
+    // 1. spawnPickup validates PickupKind and spawns at explicit or default forward coordinates
+    expect(actions?.["spawnPickup"]?.("not-a-pickup", 0, 0)).toBe(-1);
+    actions?.["clearEnemiesAndProjectiles"]?.();
+    actions?.["setPlayerPose"]?.(0, 0, 10, Math.PI, 0);
+    const healthId = actions?.["spawnPickup"]?.("health", 0, 4, 25);
+    expect(typeof healthId).toBe("number");
+    expect((healthId as number) > 0).toBe(true);
+    const defaultPosId = actions?.["spawnPickup"]?.("gold", undefined, undefined);
+    expect((defaultPosId as number) > 0).toBe(true);
+    expect(fx.controller.sim.getSnapshot().pickups.length).toBe(2);
+
+    // 2. spawnPickupShowcase frames all 9 distinct PickupKinds in unobstructed courtyard positions and freezes cleanly
+    actions?.["spawnPickupShowcase"]?.();
+    const showcaseSnap = fx.controller.sim.getSnapshot();
+    expect(fx.debug.getState()?.["frozen"]).toBe(true);
+    expect(showcaseSnap.activeZone).toBe("courtyard");
+    expect(showcaseSnap.enemies.length).toBe(0);
+    expect(showcaseSnap.projectiles.length).toBe(0);
+    expect(showcaseSnap.pickups.length).toBe(9);
+    const uniqueKinds = new Set(showcaseSnap.pickups.map((pk) => pk.kind));
+    expect(uniqueKinds.size).toBe(9);
+    for (const pk of showcaseSnap.pickups) {
+      const dist = Math.hypot(pk.x - showcaseSnap.player.x, pk.z - showcaseSnap.player.z);
+      expect(dist).toBeGreaterThanOrEqual(4.4);
+      // Keep every pickup outside the bottom-left Shield Saw occlusion cone (+X = screen-left at yaw=PI)
+      expect(pk.x).toBeLessThanOrEqual(1.8);
+    }
+
+    // Confirm frozen simulation keeps all 9 showcase pickups posed in place across update() ticks
+    fx.controller.update(0.25);
+    expect(fx.controller.sim.getSnapshot().pickups.length).toBe(9);
+    actions?.["setFreezeSim"]?.(false);
+
+    // 3. Pickup collection forwards recentEvents to hud.render (and clears immediately after),
+    // triggers tactile rumble, and displays toast text for rare pickups
+    const observedEventsByCall: string[][] = [];
+    const origRender = fx.controller.hud.render.bind(fx.controller.hud);
+    vi.spyOn(fx.controller.hud, "render").mockImplementation((state) => {
+      observedEventsByCall.push((state.recentEvents ?? []).map((ev) => ev.kind));
+      origRender(state);
+    });
+
+    actions?.["clearEnemiesAndProjectiles"]?.();
+    actions?.["setPlayerPose"]?.(0, 0, 10, Math.PI, 0);
+    actions?.["setPlayerVitals"]?.(60, 10, 10, 150);
+
+    // Common pickup (health): light rumble + recentEvents delivery
+    const rumbleBeforeHealth = fx.input.rumbleCalls.length;
+    actions?.["spawnPickup"]?.("health", 0, 9.8, 25);
+    fx.controller.update(1 / 60);
+    expect(fx.input.rumbleCalls.length).toBeGreaterThan(rumbleBeforeHealth);
+    expect(observedEventsByCall.some((kinds) => kinds.includes("pickup-collected"))).toBe(true);
+
+    // Subsequent HUD-only render must NOT replay stale recentEvents
+    const callsBeforeHudOnly = observedEventsByCall.length;
+    actions?.["setInputMode"]?.("gamepad");
+    expect(observedEventsByCall.length).toBeGreaterThan(callsBeforeHudOnly);
+    expect(observedEventsByCall.at(-1)).toEqual([]);
+
+    // Rare pickups (ruby, wraithstone, demonic-essence, life-sigil): stronger rumble + concise toast
+    const rareExpectations: readonly {
+      readonly kind: "ruby" | "wraithstone" | "demonic-essence" | "life-sigil";
+      readonly toast: string;
+    }[] = [
+      { kind: "ruby", toast: "RUBY ACQUIRED" },
+      { kind: "wraithstone", toast: "WRAITHSTONE ACQUIRED" },
+      { kind: "demonic-essence", toast: "DEMONIC ESSENCE · CAPS RAISED" },
+      { kind: "life-sigil", toast: "LIFE SIGIL ACQUIRED" },
+    ];
+    for (const rare of rareExpectations) {
+      const rumbleBeforeRare = fx.input.rumbleCalls.length;
+      fx.controller.sim.emitShowcaseEvent({
+        kind: "pickup-collected",
+        pickupKind: rare.kind,
+        amount: 1,
+        position: { x: 0, y: 1, z: 9.8 },
+      });
+      actions?.["stepSim"]?.(1 / 60);
+      expect(fx.input.rumbleCalls.length).toBeGreaterThan(rumbleBeforeRare);
+      expect(fx.input.rumbleCalls.at(-1)?.durationMs).toBe(110);
+      expect(fx.container.textContent).toContain(rare.toast);
+    }
+
+    // 4. Exhaustive enemy-telegraph-red, enemy-melee-attack, and projectile-impact rumble handling
+    const rumbleBeforeAttacks = fx.input.rumbleCalls.length;
+    fx.controller.sim.emitShowcaseEvent({
+      kind: "enemy-telegraph-red",
+      enemyKind: "mancubus",
+      position: { x: 0, y: 2, z: 4 },
+      pan: 0,
+    });
+    fx.controller.sim.emitShowcaseEvent({
+      kind: "enemy-melee-attack",
+      enemyKind: "hell-titan",
+      position: { x: 0, y: 0, z: 0 },
+      isGreen: false,
+      hit: true,
+      pan: 0,
+    });
+    fx.controller.sim.emitShowcaseEvent({
+      kind: "enemy-melee-attack",
+      enemyKind: "hell-knight",
+      position: { x: 0, y: 0.2, z: 8 },
+      isGreen: true,
+      hit: false,
+      pan: 0,
+    });
+    fx.controller.sim.emitShowcaseEvent({
+      kind: "projectile-impact",
+      projectileKind: "red-fire",
+      position: { x: 0, y: 1.0, z: 7.5 },
+      hitType: "wall",
+      pan: 0,
+    });
+    actions?.["stepSim"]?.(1 / 60);
+    expect(fx.input.rumbleCalls.length).toBeGreaterThanOrEqual(rumbleBeforeAttacks + 3);
+    expect(observedEventsByCall.at(-1)).toContain("enemy-telegraph-red");
+    expect(observedEventsByCall.at(-1)).toContain("enemy-melee-attack");
+    expect(observedEventsByCall.at(-1)).toContain("projectile-impact");
+
+    // 5. spawnAttackVfxShowcase stages 3 winding-up enemies, 4 oblique layered projectiles, showcase VFX, and freezes cleanly
+    actions?.["spawnAttackVfxShowcase"]?.();
+    const vfxSnap = fx.controller.sim.getSnapshot();
+    expect(fx.debug.getState()?.["frozen"]).toBe(true);
+    expect(vfxSnap.activeZone).toBe("courtyard");
+    expect(vfxSnap.enemies.length).toBe(3);
+    expect(vfxSnap.enemies.some((e) => e.aiState === "windup-green")).toBe(true);
+    expect(vfxSnap.enemies.some((e) => e.aiState === "windup-red")).toBe(true);
+    expect(vfxSnap.projectiles.length).toBe(4);
+    for (const proj of vfxSnap.projectiles) {
+      expect(Math.abs(proj.vx)).toBeGreaterThanOrEqual(5);
+      expect(proj.vz).toBeGreaterThan(0);
+    }
+    expect(observedEventsByCall.at(-1)).toContain("enemy-fireball");
+    expect(observedEventsByCall.at(-1)).toContain("projectile-impact");
+    expect(observedEventsByCall.at(-1)).toContain("enemy-melee-attack");
+  });
 });

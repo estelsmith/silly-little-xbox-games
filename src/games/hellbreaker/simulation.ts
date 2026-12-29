@@ -19,6 +19,11 @@ import {
   PARRY_REFLECT_MULTIPLIER,
   PARRY_SLOWMO_SCALE,
   PARRY_SLOWMO_SEC,
+  PICKUP_HOP_DURATION_SEC,
+  PICKUP_HOP_PEAK_Y,
+  PICKUP_VACUUM_MAX_SPEED,
+  PICKUP_VACUUM_MIN_SPEED,
+  PICKUP_VACUUM_RADIUS,
   PLAYER_EYE_HEIGHT,
   PLAYER_MAX_ARMOR,
   PLAYER_MAX_HP,
@@ -186,7 +191,6 @@ const PARRY_MELEE_STAGGER_SEC = 2.4;
 const PARRY_SCORE_BONUS = 150;
 const GLORY_STRIKE_SCORE_BONUS = 250;
 const PICKUP_LIFETIME_SEC = 24;
-const PICKUP_VACUUM_RADIUS = 3.5;
 const PICKUP_COLLECT_RADIUS = 1.5;
 const PICKUP_ARMOR_AMOUNT = 12;
 const PICKUP_HEALTH_STD_AMOUNT = 15;
@@ -263,7 +267,11 @@ type MutableCurrencyState = Mutable<CurrencyState>;
 type MutableShieldChargeState = Mutable<ShieldChargeState>;
 type MutableThrownShield = Mutable<ThrownShieldState>;
 type MutableProjectile = Mutable<ProjectileState> & { zapTimer: number };
-type MutablePickup = Mutable<PickupState>;
+interface MutablePickup extends Mutable<PickupState> {
+  floorY: number;
+  spawnAge: number;
+  vacuuming: boolean;
+}
 type MutableHazardZone = Mutable<HazardZoneState>;
 type MutableAtlanState = Mutable<AtlanState>;
 type MutableBossHudState = Mutable<BossHudState>;
@@ -3449,6 +3457,7 @@ export class HellbreakerSimulation {
             s.damage,
             false,
             false,
+            s.radiusOverride,
           );
         }
         const pan = computeStereoPan(
@@ -3462,6 +3471,9 @@ export class HellbreakerSimulation {
           kind: "enemy-fireball",
           position: { x: enemy.x, y: enemy.y + enemy.height * 0.65, z: enemy.z },
           pan,
+          isGreen,
+          projectileKind: specs[0]?.kind ?? (isGreen ? "green-surge" : "red-fire"),
+          enemyKind: enemy.kind,
         });
         enemy.aiState = "attack";
         enemy.stateTimer = enemy.kind === "vagary-champion" ? 0.35 : 0.25;
@@ -3523,6 +3535,13 @@ export class HellbreakerSimulation {
           position: { x: enemy.x, y: enemy.y + enemy.height * 0.65, z: enemy.z },
           pan,
         });
+      } else {
+        this.pushEvent({
+          kind: "enemy-telegraph-red",
+          enemyKind: enemy.kind,
+          position: { x: enemy.x, y: enemy.y + enemy.height * 0.65, z: enemy.z },
+          pan,
+        });
       }
       if (enemy.tier === "boss" || enemy.tier === "super-heavy") {
         this.pushEvent({
@@ -3560,8 +3579,21 @@ export class HellbreakerSimulation {
       enemy.stateTimer -= simDt;
       if (enemy.stateTimer <= 0) {
         const strikeDist = Math.hypot(this.player.x - enemy.x, this.player.z - enemy.z);
+        const meleeReach = KNIGHT_MELEE_RANGE + PLAYER_RADIUS + enemy.radius;
+        const pan = computeStereoPan(
+          this.player.x,
+          this.player.z,
+          this.player.yaw,
+          enemy.x,
+          enemy.z,
+        );
+        const meleePos: Vec3 = {
+          x: enemy.x + dirX * 1.1,
+          y: enemy.y + 0.2,
+          z: enemy.z + dirZ * 1.1,
+        };
         if (isGreen) {
-          if (strikeDist <= KNIGHT_MELEE_RANGE + PLAYER_RADIUS + enemy.radius) {
+          if (strikeDist <= meleeReach) {
             const outcome = this.resolveIncomingAttack({
               sourceX: enemy.x,
               sourceY: enemy.y + 1.5,
@@ -3573,15 +3605,40 @@ export class HellbreakerSimulation {
             if (outcome === "parried") {
               return;
             }
+            this.pushEvent({
+              kind: "enemy-melee-attack",
+              enemyKind: "hell-knight",
+              position: meleePos,
+              isGreen: true,
+              hit: outcome === "hit",
+              pan,
+            });
+          } else if (strikeDist <= meleeReach + 2.5) {
+            this.pushEvent({
+              kind: "enemy-melee-attack",
+              enemyKind: "hell-knight",
+              position: meleePos,
+              isGreen: true,
+              hit: false,
+              pan,
+            });
           }
-        } else if (strikeDist <= KNIGHT_MELEE_RANGE + PLAYER_RADIUS + enemy.radius) {
-          this.resolveIncomingAttack({
+        } else if (strikeDist <= meleeReach) {
+          const outcome = this.resolveIncomingAttack({
             sourceX: enemy.x,
             sourceY: enemy.y + 1.5,
             sourceZ: enemy.z,
             damage: KNIGHT_MELEE_DAMAGE,
             isGreenSurge: false,
             meleeAttacker: enemy,
+          });
+          this.pushEvent({
+            kind: "enemy-melee-attack",
+            enemyKind: "hell-knight",
+            position: meleePos,
+            isGreen: false,
+            hit: outcome === "hit",
+            pan,
           });
         } else {
           const speedScale = getProjectileSpeedScale(this.sliders.projectileSpeedTier);
@@ -3606,19 +3663,16 @@ export class HellbreakerSimulation {
               s.damage,
               false,
               false,
+              s.radiusOverride,
             );
           }
-          const pan = computeStereoPan(
-            this.player.x,
-            this.player.z,
-            this.player.yaw,
-            enemy.x,
-            enemy.z,
-          );
           this.pushEvent({
             kind: "enemy-fireball",
             position: { x: enemy.x, y: enemy.y + 1.65, z: enemy.z },
             pan,
+            isGreen: false,
+            projectileKind: "red-fire",
+            enemyKind: "hell-knight",
           });
         }
         enemy.aiState = "attack";
@@ -3642,16 +3696,17 @@ export class HellbreakerSimulation {
       enemy.attackCycle += 1;
       enemy.aiState = nextIsGreen ? "windup-green" : "windup-red";
       enemy.stateTimer = nextIsGreen ? def.windupSec : def.windupSec * 0.85;
+      const pan = computeStereoPan(this.player.x, this.player.z, this.player.yaw, enemy.x, enemy.z);
       if (nextIsGreen) {
-        const pan = computeStereoPan(
-          this.player.x,
-          this.player.z,
-          this.player.yaw,
-          enemy.x,
-          enemy.z,
-        );
         this.pushEvent({
           kind: "enemy-telegraph-green",
+          position: { x: enemy.x, y: enemy.y + 1.65, z: enemy.z },
+          pan,
+        });
+      } else {
+        this.pushEvent({
+          kind: "enemy-telegraph-red",
+          enemyKind: "hell-knight",
           position: { x: enemy.x, y: enemy.y + 1.65, z: enemy.z },
           pan,
         });
@@ -3685,8 +3740,25 @@ export class HellbreakerSimulation {
       if (enemy.stateTimer <= 0) {
         const isGreen = enemy.aiState === "windup-green";
         const strikeDist = Math.hypot(this.player.x - enemy.x, this.player.z - enemy.z);
+        const pan = computeStereoPan(
+          this.player.x,
+          this.player.z,
+          this.player.yaw,
+          enemy.x,
+          enemy.z,
+        );
         if (strikeDist <= def.engageRange + 3) {
-          this.resolveAtlanIncomingStrike(enemy, isGreen ? 85 : 105);
+          const outcome = this.resolveAtlanIncomingStrike(enemy, isGreen ? 85 : 105);
+          const slamX = enemy.x + dirX * (enemy.radius + 2.5);
+          const slamZ = enemy.z + dirZ * (enemy.radius + 2.5);
+          this.pushEvent({
+            kind: "enemy-melee-attack",
+            enemyKind: "hell-titan",
+            position: { x: slamX, y: getBaseFloorY(slamZ) + 0.25, z: slamZ },
+            isGreen,
+            hit: outcome === "hit",
+            pan,
+          });
         } else {
           const speedScale = getProjectileSpeedScale(this.sliders.projectileSpeedTier);
           const specs = buildEnemyAttackProjectiles(
@@ -3710,8 +3782,17 @@ export class HellbreakerSimulation {
               s.damage,
               false,
               false,
+              s.radiusOverride,
             );
           }
+          this.pushEvent({
+            kind: "enemy-fireball",
+            position: { x: enemy.x, y: enemy.y + enemy.height * 0.58, z: enemy.z },
+            pan,
+            isGreen,
+            projectileKind: isGreen ? "green-surge" : "red-fire",
+            enemyKind: "hell-titan",
+          });
         }
         enemy.aiState = "attack";
         enemy.stateTimer = 0.55;
@@ -3752,6 +3833,13 @@ export class HellbreakerSimulation {
       if (isGreen) {
         this.pushEvent({
           kind: "enemy-telegraph-green",
+          position: { x: enemy.x, y: enemy.y + enemy.height * 0.55, z: enemy.z },
+          pan,
+        });
+      } else {
+        this.pushEvent({
+          kind: "enemy-telegraph-red",
+          enemyKind: "hell-titan",
           position: { x: enemy.x, y: enemy.y + enemy.height * 0.55, z: enemy.z },
           pan,
         });
@@ -3935,7 +4023,10 @@ export class HellbreakerSimulation {
     this.updatePortraitMood();
   }
 
-  private resolveAtlanIncomingStrike(attacker: MutableEnemy | null, baseDamage: number): void {
+  private resolveAtlanIncomingStrike(
+    attacker: MutableEnemy | null,
+    baseDamage: number,
+  ): "dodged" | "hit" {
     const p = this.player;
     const at = this.atlan;
     if (at.dodgeWindowTimer > 0) {
@@ -3959,7 +4050,7 @@ export class HellbreakerSimulation {
         kind: "atlan-perfect-dodge",
         position: { x: p.x, y: p.y + 6, z: p.z },
       });
-      return;
+      return "dodged";
     }
 
     const dmg = Math.max(1, Math.round(baseDamage * this.sliders.damageToPlayerScale));
@@ -3978,6 +4069,7 @@ export class HellbreakerSimulation {
       this.mode = "defeat";
       this.pushEvent({ kind: "run-defeat" });
     }
+    return "hit";
   }
 
   private spawnHazardZone(
@@ -4157,6 +4249,23 @@ export class HellbreakerSimulation {
         } else if (proj.kind === "bfc-bolt") {
           this.detonateBfcBolt(proj);
         }
+        if (
+          proj.life > 0 &&
+          proj.y <= 22 &&
+          proj.kind !== "holy-dagger" &&
+          proj.kind !== "turret-bolt" &&
+          proj.kind !== "bfc-bolt"
+        ) {
+          const hitType = proj.y <= floorY + 0.1 ? "floor" : "wall";
+          const pan = computeStereoPan(p.x, p.z, p.yaw, proj.x, proj.z);
+          this.pushEvent({
+            kind: "projectile-impact",
+            projectileKind: proj.kind,
+            position: { x: proj.x, y: Math.max(floorY + 0.1, proj.y), z: proj.z },
+            hitType,
+            pan,
+          });
+        }
         continue;
       }
 
@@ -4213,6 +4322,16 @@ export class HellbreakerSimulation {
                 enemy.staggerTimer = Math.max(enemy.staggerTimer, 1.2);
                 enemy.stateTimer = enemy.staggerTimer;
               }
+              if (proj.kind === "reflected-surge" || proj.kind === "chainshot-ball") {
+                const pan = computeStereoPan(p.x, p.z, p.yaw, proj.x, proj.z);
+                this.pushEvent({
+                  kind: "projectile-impact",
+                  projectileKind: proj.kind,
+                  position: { x: proj.x, y: proj.y, z: proj.z },
+                  hitType: "enemy",
+                  pan,
+                });
+              }
             }
             hitEnemy = true;
             break;
@@ -4232,7 +4351,17 @@ export class HellbreakerSimulation {
           proj.y <= p.y + hitHeight
         ) {
           if (this.simMode === "atlan") {
-            this.resolveAtlanIncomingStrike(null, proj.damage);
+            const atlanOutcome = this.resolveAtlanIncomingStrike(null, proj.damage);
+            if (atlanOutcome === "hit") {
+              const pan = computeStereoPan(p.x, p.z, p.yaw, proj.x, proj.z);
+              this.pushEvent({
+                kind: "projectile-impact",
+                projectileKind: proj.kind,
+                position: { x: proj.x, y: proj.y, z: proj.z },
+                hitType: "player",
+                pan,
+              });
+            }
           } else {
             const outcome = this.resolveIncomingAttack({
               sourceX: proj.x,
@@ -4245,15 +4374,25 @@ export class HellbreakerSimulation {
             if (outcome === "parried") {
               this.projectiles[writeIdx] = proj;
               writeIdx += 1;
-            } else if (proj.kind === "acid-glob") {
-              this.spawnHazardZone(
-                "acid-pool",
-                proj.x,
-                proj.z,
-                ACID_POOL_RADIUS,
-                ACID_POOL_DPS,
-                ACID_POOL_LIFE_SEC,
-              );
+            } else {
+              if (proj.kind === "acid-glob") {
+                this.spawnHazardZone(
+                  "acid-pool",
+                  proj.x,
+                  proj.z,
+                  ACID_POOL_RADIUS,
+                  ACID_POOL_DPS,
+                  ACID_POOL_LIFE_SEC,
+                );
+              }
+              const pan = computeStereoPan(p.x, p.z, p.yaw, proj.x, proj.z);
+              this.pushEvent({
+                kind: "projectile-impact",
+                projectileKind: proj.kind,
+                position: { x: proj.x, y: proj.y, z: proj.z },
+                hitType: outcome === "blocked" ? "shield" : "player",
+                pan,
+              });
             }
           }
           if (this.mode !== "playing") {
@@ -4289,7 +4428,13 @@ export class HellbreakerSimulation {
     }
   }
 
-  private spawnPickup(kind: PickupKind, x: number, z: number, amount: number): void {
+  private spawnPickup(
+    kind: PickupKind,
+    x: number,
+    z: number,
+    amount: number,
+    initialSpawnAge = 0,
+  ): number {
     const approxY = getBaseFloorY(z);
     resolveCircleArenaAndObstacles(
       x,
@@ -4304,16 +4449,21 @@ export class HellbreakerSimulation {
     if (this.pickups.length >= MAX_PICKUPS) {
       this.pickups.shift();
     }
+    const id = this.nextEntityId++;
     this.pickups.push({
-      id: this.nextEntityId++,
+      id,
       kind,
       x: this.tmpXZ.x,
-      y: floorY + 0.45,
+      y: floorY,
       z: this.tmpXZ.z,
       amount,
       life: PICKUP_LIFETIME_SEC,
-      bobPhase: 0,
+      bobPhase: (id * 1.37) % (Math.PI * 2),
+      floorY,
+      spawnAge: initialSpawnAge,
+      vacuuming: false,
     });
+    return id;
   }
 
   private canUsePickup(kind: PickupKind): boolean {
@@ -4434,10 +4584,17 @@ export class HellbreakerSimulation {
       const pk = this.pickups[i];
       if (!pk) continue;
 
-      pk.bobPhase += rawDt * 3.2;
+      pk.bobPhase += rawDt * 2.6;
+      pk.spawnAge += simDt;
       pk.life -= simDt;
       if (pk.life <= 0) {
         continue;
+      }
+
+      let hopY = 0;
+      if (pk.spawnAge < PICKUP_HOP_DURATION_SEC) {
+        const tHop = clamp(pk.spawnAge / PICKUP_HOP_DURATION_SEC, 0, 1);
+        hopY = 4 * tHop * (1 - tHop) * PICKUP_HOP_PEAK_Y;
       }
 
       const dx = p.x - pk.x;
@@ -4446,10 +4603,23 @@ export class HellbreakerSimulation {
       const usable = this.canUsePickup(pk.kind);
 
       if (usable && dist <= PICKUP_VACUUM_RADIUS && dist > 1e-4) {
-        const pull = Math.min(dist, 10.5 * simDt);
+        pk.vacuuming = true;
+        const tDist = clamp(1 - dist / PICKUP_VACUUM_RADIUS, 0, 1);
+        const pullSpeed =
+          PICKUP_VACUUM_MIN_SPEED + (PICKUP_VACUUM_MAX_SPEED - PICKUP_VACUUM_MIN_SPEED) * tDist;
+        const pull = Math.min(dist, pullSpeed * simDt);
         pk.x += (dx / dist) * pull;
         pk.z += (dz / dist) * pull;
-        pk.y = getBaseFloorY(pk.z) + 0.45;
+        pk.floorY = getBaseFloorY(pk.z);
+        const postVacuumDist = Math.hypot(p.x - pk.x, p.z - pk.z);
+        const tLift = clamp(1 - postVacuumDist / PICKUP_VACUUM_RADIUS, 0, 1);
+        const baseY = pk.floorY + hopY;
+        const targetChestY = p.y + 1.05;
+        pk.y = baseY + (targetChestY - baseY) * tLift;
+      } else {
+        pk.vacuuming = false;
+        pk.floorY = getBaseFloorY(pk.z);
+        pk.y = pk.floorY + hopY;
       }
 
       const postDist = Math.hypot(p.x - pk.x, p.z - pk.z);
@@ -4460,6 +4630,7 @@ export class HellbreakerSimulation {
             kind: "pickup-collected",
             pickupKind: pk.kind,
             amount: gained,
+            position: { x: pk.x, y: pk.y + 0.5, z: pk.z },
           });
         }
         continue;
@@ -4629,19 +4800,22 @@ export class HellbreakerSimulation {
     damageOverride?: number,
     fromPlayer = false,
     charged = false,
+    radiusOverride?: number,
   ): number {
     if (this.projectiles.length >= MAX_PROJECTILES) {
       this.projectiles.shift();
     }
     const id = this.nextEntityId++;
     const radius =
-      kind === "bfc-bolt"
-        ? 0.55
-        : kind === "chainshot-ball"
-          ? 0.42
-          : kind === "red-fire"
-            ? 0.34
-            : 0.38;
+      radiusOverride !== undefined
+        ? radiusOverride
+        : kind === "bfc-bolt"
+          ? 0.55
+          : kind === "chainshot-ball"
+            ? 0.42
+            : kind === "red-fire"
+              ? 0.34
+              : 0.38;
     const damage =
       damageOverride !== undefined
         ? damageOverride
@@ -4994,6 +5168,40 @@ export class HellbreakerSimulation {
     );
   }
 
+  public spawnPickupDebug(kind: PickupKind, x: number, z: number, amount?: number): number {
+    const defaultAmount =
+      kind === "health"
+        ? 25
+        : kind === "armor"
+          ? 15
+          : kind === "shells"
+            ? 4
+            : kind === "universal-ammo"
+              ? 35
+              : kind === "gold"
+                ? 50
+                : 1;
+    const cleanAmount =
+      amount !== undefined && Number.isFinite(amount) && amount > 0
+        ? Math.floor(amount)
+        : defaultAmount;
+    return this.spawnPickup(
+      kind,
+      finiteOrZero(x),
+      finiteOrZero(z),
+      cleanAmount,
+      PICKUP_HOP_DURATION_SEC,
+    );
+  }
+
+  public clearPickups(): void {
+    this.pickups.length = 0;
+  }
+
+  public emitShowcaseEvent(event: SimEvent): void {
+    this.pushEvent(event);
+  }
+
   public clearEnemiesAndProjectiles(): void {
     this.enemies.length = 0;
     this.projectiles.length = 0;
@@ -5232,6 +5440,10 @@ export class HellbreakerSimulation {
       const pk = this.pickups[i];
       if (pk) {
         pk.bobPhase = 0;
+        pk.spawnAge = PICKUP_HOP_DURATION_SEC;
+        pk.floorY = getBaseFloorY(pk.z);
+        pk.y = pk.floorY;
+        pk.vacuuming = false;
       }
     }
   }

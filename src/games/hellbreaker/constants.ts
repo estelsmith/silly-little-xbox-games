@@ -279,6 +279,14 @@ export const ESSENCE_MAX_ARMOR_CAP = 150;
 export const MAX_LIFE_SIGILS = 3;
 export const START_LIFE_SIGILS = 1;
 
+// Pickups & Magnetism
+export const PICKUP_VACUUM_RADIUS = 5.0;
+export const PICKUP_VACUUM_MIN_SPEED = 14.5; // > SPRINT_SPEED (12.5)
+export const PICKUP_VACUUM_MAX_SPEED = 24.0;
+export const PICKUP_HOP_DURATION_SEC = 0.42;
+export const PICKUP_HOP_PEAK_Y = 0.72;
+export const PICKUP_DESPAWN_WARN_SEC = 4.0;
+
 export const SHOTGUN_MAX_SHELLS = 18;
 export const SHOTGUN_START_SHELLS = 14;
 export const SHOTGUN_COOLDOWN_SEC = 0.62;

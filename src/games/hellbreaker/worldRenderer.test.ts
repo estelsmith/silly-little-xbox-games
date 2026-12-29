@@ -1012,9 +1012,9 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     expect(renderer.getLoadedModelCount()).toBe(0);
 
     const loaded = await renderer.preloadModels();
-    expect(loaded).toBe(22);
-    expect(renderer.getLoadedModelCount()).toBe(22);
-    expect(renderer.getTelemetry().loadedModelCount).toBe(22);
+    expect(loaded).toBe(31);
+    expect(renderer.getLoadedModelCount()).toBe(31);
+    expect(renderer.getTelemetry().loadedModelCount).toBe(31);
 
     const enemies: EnemyState[] = [
       makeEnemy(1, "shield-soldier-metal", {
@@ -1265,7 +1265,7 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     const renderer = new HellbreakerWorldRenderer(scene, camera, {
       loader: gltfMultiPrimitiveLoader,
     });
-    expect(await renderer.preloadModels()).toBe(22);
+    expect(await renderer.preloadModels()).toBe(31);
 
     // 1. Sleek parry shock ring stays translucent (<= 0.55 alpha) and superheat glow stays subtle
     const parryRingMat = scene.getMaterialByName(
@@ -1425,7 +1425,7 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     expect(activeParrySparks.length).toBe(24);
 
     // Load all .glb models and verify asymmetric battle-ready stances at idle t = 0, walkPhase = 0
-    expect(await renderer.preloadModels()).toBe(22);
+    expect(await renderer.preloadModels()).toBe(31);
     const idleEnemies: EnemyState[] = [
       makeEnemy(10, "imp-stalker", { x: -6, z: -8, aiState: "idle", walkPhase: 0 }),
       makeEnemy(11, "hell-knight", { x: -2, z: -8, aiState: "idle", walkPhase: 0 }),
@@ -1512,7 +1512,7 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     expect(casters.length).toBeGreaterThan(0);
 
     // Load all .glb models and verify asymmetric stances at idle t = 0, walkPhase = 0
-    expect(await catalog.ensureAllLoaded()).toBe(22);
+    expect(await catalog.ensureAllLoaded()).toBe(31);
     entities.onModelsLoaded();
 
     const idleEnemies: EnemyState[] = [
@@ -1666,7 +1666,7 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     // Inject mock ShadowGenerator into renderer to verify live shadow-caster pruning & refreshRate gating
     Reflect.set(renderer, "shadowGenerator", mockShadowGen);
 
-    expect(await renderer.preloadModels()).toBe(22);
+    expect(await renderer.preloadModels()).toBe(31);
 
     // Sync Wave 4 boss pit with 5 enemies (Vagary + 2 Imps + 2 Shield Soldiers)
     const wave4Enemies: EnemyState[] = [
@@ -1851,6 +1851,238 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     renderer.sync(makeSnapshot({ mode: "title", visualClockSec: 2.0, enemies: [] }), [], 0.016);
     expect(renderer.getRiggedEnemyCount()).toBe(0);
     expect(totalStops).toBeGreaterThan(stopsBeforeTitle);
+
+    renderer.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("triggers color-coded pooled lights and clamped camera punches for pickups, enemy attacks, shield blocks, and impacts within the 4-light budget", () => {
+    const { engine, scene, camera } = createHeadlessHarness();
+    const renderer = new HellbreakerWorldRenderer(scene, camera);
+
+    const actionLight = scene.getLightByName("hb-action-point");
+    const accentLight = scene.getLightByName("hb-accent-point");
+    expect(actionLight).not.toBeNull();
+    expect(accentLight).not.toBeNull();
+    expect(scene.lights.length).toBe(4);
+    expect(renderer.getActiveLightCount()).toBe(2);
+
+    const meshCountBefore = scene.meshes.length;
+
+    // 1. Pickup-collected events drive the pooled accent light with pickup-specific colors
+    const pickupCases: readonly { readonly kind: PickupKind; readonly checkBlue?: boolean }[] = [
+      { kind: "health", checkBlue: true },
+      { kind: "armor" },
+      { kind: "shells" },
+      { kind: "universal-ammo" },
+      { kind: "gold" },
+      { kind: "ruby" },
+      { kind: "wraithstone" },
+      { kind: "demonic-essence" },
+      { kind: "life-sigil" },
+    ];
+    for (let i = 0; i < pickupCases.length; i += 1) {
+      const entry = pickupCases[i];
+      if (!entry) continue;
+      // Bump revision so accentLightTimer starts at 0 for each isolated pickup check
+      renderer.sync(
+        makeSnapshot({ worldRevision: 10 + i }),
+        [
+          {
+            kind: "pickup-collected",
+            pickupKind: entry.kind,
+            amount: 10,
+            position: i === 0 ? { x: 1.5, y: 0.6, z: 4.0 } : undefined,
+          },
+        ],
+        0.016,
+      );
+      expect(scene.lights.length).toBe(4);
+      expect(renderer.getActiveLightCount()).toBe(3);
+      expect(accentLight?.isEnabled()).toBe(true);
+      if (entry.checkBlue && accentLight) {
+        expect(accentLight.diffuse.b).toBeGreaterThan(accentLight.diffuse.r);
+      }
+    }
+
+    // Decay pooled accent light back to 2 active idle lights
+    for (let i = 0; i < 6; i += 1) {
+      renderer.sync(makeSnapshot({ worldRevision: 18 }), [], 0.05);
+    }
+    expect(renderer.getActiveLightCount()).toBe(2);
+    expect(accentLight?.isEnabled()).toBe(false);
+
+    // 2. Enemy telegraphs, fireballs, projectile impacts, and shield blocks reuse pooled lights
+    const attackLightEvents: readonly SimEvent[] = [
+      { kind: "enemy-telegraph-green", position: { x: -2, y: 1.4, z: -4 }, pan: -0.2 },
+      {
+        kind: "enemy-telegraph-red",
+        enemyKind: "mancubus",
+        position: { x: 3, y: 1.8, z: -5 },
+        pan: 0.3,
+      },
+      {
+        kind: "enemy-fireball",
+        position: { x: 2, y: 1.6, z: -4 },
+        pan: 0.2,
+        isGreen: false,
+        projectileKind: "plasma-enemy",
+        enemyKind: "shield-soldier-energy",
+      },
+      {
+        kind: "enemy-fireball",
+        position: { x: -2, y: 1.5, z: -4 },
+        pan: -0.2,
+        isGreen: true,
+        projectileKind: "green-surge",
+        enemyKind: "imp-stalker",
+      },
+      {
+        kind: "projectile-impact",
+        projectileKind: "acid-glob",
+        position: { x: 0, y: 0.2, z: 2 },
+        hitType: "floor",
+        pan: 0,
+      },
+      {
+        kind: "projectile-impact",
+        projectileKind: "reflected-surge",
+        position: { x: 0, y: 1.5, z: -5 },
+        hitType: "enemy",
+        pan: 0,
+      },
+      {
+        kind: "enemy-melee-attack",
+        enemyKind: "hell-knight",
+        position: { x: 0, y: 0.2, z: 10 },
+        isGreen: false,
+        hit: true,
+        pan: 0,
+      },
+    ];
+    for (let i = 0; i < attackLightEvents.length; i += 1) {
+      const ev = attackLightEvents[i];
+      if (!ev) continue;
+      renderer.sync(makeSnapshot({ worldRevision: 30 + i }), [ev], 0.016);
+      expect(scene.lights.length).toBe(4);
+      expect(renderer.getActiveLightCount()).toBe(3);
+      expect(accentLight?.isEnabled()).toBe(true);
+      if (
+        ev.kind === "projectile-impact" &&
+        ev.projectileKind === "reflected-surge" &&
+        accentLight
+      ) {
+        const specMax = Math.max(
+          accentLight.specular.r,
+          accentLight.specular.g,
+          accentLight.specular.b,
+        );
+        expect(specMax).toBeLessThanOrEqual(0.4);
+        expect(accentLight.intensity).toBeLessThanOrEqual(2.2);
+      }
+    }
+
+    // 3. Shield block deflection flash + subtle camera micro-punch (normal vs guardBroken)
+    renderer.sync(
+      makeSnapshot({ worldRevision: 50, player: makePlayer({ x: 0, y: 0, z: 12 }) }),
+      [{ kind: "shield-block", absorbed: 20, guardBroken: false }],
+      0.016,
+    );
+    expect(actionLight?.isEnabled()).toBe(true);
+    expect(renderer.getActiveLightCount()).toBe(3);
+    const blockFov = camera.fov;
+    expect(blockFov).toBeGreaterThan(BASE_FOV_RAD + 0.01);
+
+    renderer.sync(
+      makeSnapshot({ worldRevision: 51, player: makePlayer({ x: 0, y: 0, z: 12 }) }),
+      [{ kind: "shield-block", absorbed: 40, guardBroken: true }],
+      0.016,
+    );
+    expect(camera.fov).toBeGreaterThan(blockFov);
+    expect(camera.position.y).toBeLessThan(PLAYER_EYE_HEIGHT);
+
+    // 4. Close-range Hell Knight melee slam punches camera; distant Hell Knight melee does not
+    renderer.sync(
+      makeSnapshot({ worldRevision: 52, player: makePlayer({ x: 0, y: 0, z: 12 }) }),
+      [
+        {
+          kind: "enemy-melee-attack",
+          enemyKind: "hell-knight",
+          position: { x: 0, y: 0.2, z: 2 },
+          isGreen: false,
+          hit: false,
+          pan: 0,
+        },
+      ],
+      0.016,
+    );
+    expect(camera.fov).toBeCloseTo(BASE_FOV_RAD, 4);
+    expect(camera.position.y).toBeCloseTo(PLAYER_EYE_HEIGHT, 3);
+
+    renderer.sync(
+      makeSnapshot({ worldRevision: 53, player: makePlayer({ x: 0, y: 0, z: 12 }) }),
+      [
+        {
+          kind: "enemy-melee-attack",
+          enemyKind: "hell-knight",
+          position: { x: 0, y: 0.2, z: 9.5 },
+          isGreen: true,
+          hit: false,
+          pan: 0,
+        },
+      ],
+      0.016,
+    );
+    expect(camera.fov).toBeGreaterThan(BASE_FOV_RAD + 0.015);
+    expect(camera.position.y).toBeLessThan(PLAYER_EYE_HEIGHT - 0.04);
+
+    // Hell Titan slam punches harder and decays cleanly back to idle baseline
+    renderer.sync(
+      makeSnapshot({ worldRevision: 54, player: makePlayer({ x: 0, y: 0, z: 12 }) }),
+      [
+        {
+          kind: "enemy-melee-attack",
+          enemyKind: "hell-titan",
+          position: { x: 0, y: 0, z: -4 },
+          isGreen: false,
+          hit: true,
+          pan: 0,
+        },
+      ],
+      0.016,
+    );
+    expect(camera.fov).toBeGreaterThan(BASE_FOV_RAD + 0.03);
+    expect(camera.position.y).toBeLessThan(PLAYER_EYE_HEIGHT - 0.15);
+
+    for (let i = 0; i < 12; i += 1) {
+      renderer.sync(
+        makeSnapshot({ worldRevision: 54, player: makePlayer({ x: 0, y: 0, z: 12 }) }),
+        [],
+        0.05,
+      );
+    }
+    expect(camera.fov).toBeCloseTo(BASE_FOV_RAD, 4);
+    expect(camera.position.y).toBeCloseTo(PLAYER_EYE_HEIGHT, 3);
+    expect(renderer.getActiveLightCount()).toBe(2);
+
+    // Shield parry punch resets cleanly on worldRevision bump
+    renderer.sync(
+      makeSnapshot({ worldRevision: 55, player: makePlayer({ x: 0, y: 0, z: 12 }) }),
+      [{ kind: "shield-parry", position: { x: 0, y: 1.5, z: 10 }, reflected: true, heavy: false }],
+      0.016,
+    );
+    expect(camera.fov).toBeGreaterThan(BASE_FOV_RAD + 0.02);
+    renderer.sync(
+      makeSnapshot({ worldRevision: 56, player: makePlayer({ x: 0, y: 0, z: 12 }) }),
+      [],
+      0.016,
+    );
+    expect(camera.fov).toBeCloseTo(BASE_FOV_RAD, 4);
+
+    // Zero runtime mesh allocations across all new event handlers
+    expect(scene.meshes.length).toBe(meshCountBefore);
+    expect(scene.lights.length).toBe(4);
 
     renderer.dispose();
     scene.dispose();

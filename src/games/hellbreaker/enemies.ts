@@ -65,6 +65,7 @@ export interface EnemyProjectileSpec {
   readonly vy: number;
   readonly vz: number;
   readonly damage: number;
+  readonly radiusOverride?: number;
 }
 
 interface PatternShotDef {
@@ -582,6 +583,13 @@ export function buildEnemyAttackProjectiles(
       : Math.max(ty, targetFloorY + 1.15);
   const acidAimY = targetFloorY + Math.max(0.25, (ty - targetFloorY) * 0.35 + 0.25);
 
+  const radiusOverride =
+    enemy.kind === "hell-titan"
+      ? 0.72
+      : enemy.kind === "mancubus" || enemy.kind === "vagary-champion"
+        ? 0.44
+        : undefined;
+
   const specs: EnemyProjectileSpec[] = [];
   for (let i = 0; i < pattern.length; i += 1) {
     const shot = pattern[i];
@@ -603,6 +611,7 @@ export function buildEnemyAttackProjectiles(
       vy: dirY * invLen * speed,
       vz: dirZ * invLen * speed,
       damage: shot.damage,
+      ...(radiusOverride !== undefined ? { radiusOverride } : {}),
     });
   }
 

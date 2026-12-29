@@ -147,7 +147,16 @@ export type HellbreakerModelId =
   | "prop-gothic-arch"
   | "prop-brazier"
   | "prop-war-banner"
-  | "slayer-diorama";
+  | "slayer-diorama"
+  | "pickup-health"
+  | "pickup-armor"
+  | "pickup-shells"
+  | "pickup-ammo"
+  | "pickup-gold"
+  | "pickup-ruby"
+  | "pickup-wraithstone"
+  | "pickup-essence"
+  | "pickup-sigil";
 
 export type HellbreakerAudioClipId =
   // Adaptive Music (4)
@@ -169,7 +178,7 @@ export type HellbreakerAudioClipId =
   | "chainshot"
   | "impaler"
   | "bfc"
-  // Shield Saw & Melee (14)
+  // Shield Saw, Melee & Combat Hits (17)
   | "shield-parry-1"
   | "shield-parry-2"
   | "stinger-parry-slowmo"
@@ -177,6 +186,7 @@ export type HellbreakerAudioClipId =
   | "shield-throw-2"
   | "shield-embed"
   | "shield-charge"
+  | "shield-block"
   | "melee-gauntlet-1"
   | "melee-gauntlet-2"
   | "melee-flail"
@@ -184,18 +194,27 @@ export type HellbreakerAudioClipId =
   | "glory-strike"
   | "armor-shatter"
   | "plasma-overload"
-  // Movement, Telegraphs & Demon Vocals (9)
+  | "hit-confirm"
+  | "player-hurt"
+  // Movement, Telegraphs, Enemy Attacks & Demon Vocals (14)
   | "footstep-1"
   | "footstep-2"
   | "land-heavy"
   | "parry-telegraph"
+  | "enemy-telegraph-red"
   | "demon-fodder"
   | "demon-heavy"
   | "demon-boss-roar"
   | "demon-death"
   | "demon-fireball"
-  // Pickups, UI & Stingers (10)
-  | "pickup-vitals"
+  | "enemy-heavy-mortar"
+  | "enemy-plasma-shot"
+  | "enemy-melee-strike"
+  | "enemy-projectile-impact"
+  // Pickups, UI & Stingers (12)
+  | "pickup-health"
+  | "pickup-armor"
+  | "pickup-relic"
   | "pickup-ammo"
   | "pickup-gold"
   | "ui-focus"
@@ -430,6 +449,9 @@ export interface PickupState {
   readonly amount: number;
   readonly life: number;
   readonly bobPhase: number;
+  readonly floorY?: number;
+  readonly spawnAge?: number;
+  readonly vacuuming?: boolean;
 }
 
 export interface HazardZoneState {
@@ -540,12 +562,40 @@ export type SimEvent =
   | { readonly kind: "player-damage"; readonly amount: number; readonly angleRad: number }
   | { readonly kind: "enemy-telegraph-green"; readonly position: Vec3; readonly pan: number }
   | {
+      readonly kind: "enemy-telegraph-red";
+      readonly enemyKind: EnemyKind;
+      readonly position: Vec3;
+      readonly pan: number;
+    }
+  | {
       readonly kind: "enemy-roar";
       readonly enemyKind: EnemyKind;
       readonly position: Vec3;
       readonly pan: number;
     }
-  | { readonly kind: "enemy-fireball"; readonly position: Vec3; readonly pan: number }
+  | {
+      readonly kind: "enemy-fireball";
+      readonly position: Vec3;
+      readonly pan: number;
+      readonly isGreen?: boolean;
+      readonly projectileKind?: ProjectileKind;
+      readonly enemyKind?: EnemyKind;
+    }
+  | {
+      readonly kind: "enemy-melee-attack";
+      readonly enemyKind: EnemyKind;
+      readonly position: Vec3;
+      readonly isGreen: boolean;
+      readonly hit: boolean;
+      readonly pan: number;
+    }
+  | {
+      readonly kind: "projectile-impact";
+      readonly projectileKind: ProjectileKind;
+      readonly position: Vec3;
+      readonly hitType: "wall" | "floor" | "enemy" | "player" | "shield";
+      readonly pan: number;
+    }
   | {
       readonly kind: "enemy-hit";
       readonly position: Vec3;
@@ -554,7 +604,12 @@ export type SimEvent =
       readonly burningKill: boolean;
       readonly pan: number;
     }
-  | { readonly kind: "pickup-collected"; readonly pickupKind: PickupKind; readonly amount: number }
+  | {
+      readonly kind: "pickup-collected";
+      readonly pickupKind: PickupKind;
+      readonly amount: number;
+      readonly position?: Vec3;
+    }
   | {
       readonly kind: "atlan-punch";
       readonly comboStep: 1 | 2 | 3;
@@ -657,6 +712,7 @@ export interface HellbreakerHudRenderState {
   readonly waveBannerTimer: number;
   readonly toastText: string | null;
   readonly weaponWheelHovered: WeaponId | null;
+  readonly recentEvents?: readonly SimEvent[];
 }
 
 export interface HellbreakerDebugState extends Record<string, unknown> {
