@@ -69,13 +69,13 @@ const FORT_HOLO_CULL_DIST_SQ = 30 * 30;
 const FORT_BUILT_CULL_DIST_SQ = 76 * 76;
 const ZOMBIE_FAR_CULL_DIST_SQ = 66 * 66;
 const ZOMBIE_FAR_CULL_CATACLYSM_DIST_SQ = 52 * 52;
-const ZOMBIE_LOD_DIST_SQ = 22 * 22;
-const ZOMBIE_LOD_CATACLYSM_DIST_SQ = 18 * 18;
+const ZOMBIE_LOD_DIST_SQ = 36 * 36;
+const ZOMBIE_LOD_CATACLYSM_DIST_SQ = 28 * 28;
 const ZOMBIE_SNIPER_LOD_MULT_SQ = 2.6 * 2.6;
 const ZOMBIE_EYE_CULL_DIST_SQ = 24 * 24;
-const CORPSE_FULL_CAP = 6;
-const CORPSE_FULL_DIST_SQ = 24 * 24;
-const CORPSE_FULL_CATACLYSM_DIST_SQ = 18 * 18;
+const CORPSE_FULL_CAP = 8;
+const CORPSE_FULL_DIST_SQ = 38 * 38;
+const CORPSE_FULL_CATACLYSM_DIST_SQ = 32 * 32;
 const CORPSE_BEHIND_CAM_DOT = -0.25;
 const SLUDGE_SEED_CULL_DIST_SQ = 38 * 38;
 const COMMANDO_MODEL_IDS: readonly CommandoModelId[] = [
@@ -338,14 +338,14 @@ const ZOMBIE_MODEL_IDS: Readonly<Record<RegularZombieKind, ToxicModelId>> = {
 };
 
 const ZOMBIE_LOD_COLORS: Readonly<Record<RegularZombieKind, readonly [number, number, number]>> = {
-  roamer: [0.42, 0.36, 0.28],
-  sprinter: [0.64, 0.24, 0.22],
-  nuker: [0.76, 0.28, 0.14],
-  spitter: [0.3, 0.56, 0.24],
-  goon: [0.34, 0.2, 0.22],
-  skunk: [0.68, 0.62, 0.2],
-  snare: [0.34, 0.2, 0.36],
-  stalker: [0.24, 0.28, 0.32],
+  roamer: [0.22, 0.2, 0.17],
+  sprinter: [0.26, 0.19, 0.17],
+  nuker: [0.29, 0.2, 0.15],
+  spitter: [0.19, 0.25, 0.18],
+  goon: [0.21, 0.17, 0.18],
+  skunk: [0.3, 0.28, 0.18],
+  snare: [0.2, 0.17, 0.22],
+  stalker: [0.16, 0.18, 0.2],
 };
 
 const ZOMBIE_LOD_SCALES: Readonly<Record<RegularZombieKind, number>> = {
@@ -2390,6 +2390,11 @@ export class ToxicEntitiesRenderer {
         this.registerMeshListShadowCasters(fort.shadowMeshes);
       }
     }
+
+    // AI Commando squadmates
+    for (const binding of this.commandoModelBindings.values()) {
+      this.registerHeroShadowCasters(binding.root, true);
+    }
   }
 
   private unregisterAllShadowCasters(): void {
@@ -2426,6 +2431,10 @@ export class ToxicEntitiesRenderer {
         this.unregisterHeroShadowCasters(fort.modelInstance.root);
       }
       this.unregisterMeshListShadowCasters(fort.shadowMeshes);
+    }
+
+    for (const binding of this.commandoModelBindings.values()) {
+      this.unregisterHeroShadowCasters(binding.root);
     }
   }
 
@@ -2676,14 +2685,14 @@ export class ToxicEntitiesRenderer {
       rootNodeName: "maverick-turret-flash",
       parent: this.turretPitchNode,
       renderingGroupId: 0,
-      starSize: 0.88,
-      plumeLength: 1.3,
-      plumeWidth: 0.44,
-      sideVentWidth: 0.82,
-      sideVentHeight: 0.28,
-      coreSize: 0.42,
-      sparkSize: 1.15,
-      includeInGlow: true,
+      starSize: 0.3,
+      plumeLength: 0.46,
+      plumeWidth: 0.17,
+      sideVentWidth: 0.28,
+      sideVentHeight: 0.11,
+      coreSize: 0.18,
+      sparkSize: 0.36,
+      excludeFromGlow: true,
     });
     this.turretFlashRig.root.position.set(0.08, 0.04, 1.58);
     this.turretFlashRig.setEnabled(false);
@@ -3738,11 +3747,12 @@ export class ToxicEntitiesRenderer {
     thNozzle.isPickable = false;
     this.thunderFallbacks.push(thFlamerTube, thNozzle);
 
-    // ThinInstance billowing multi-stage volumetric flame + interleaved dark rolling smoke for Thunder Flamethrower (1 draw call, 0 lights!)
+    // ThinInstance billowing multi-stage volumetric fireball + dark rolling smoke for Thunder Flamethrower (1 draw call, 0 lights!)
+    // Uses 3 tilted diagonal star planes + soft central volumetric puff sphere (NO edge-on horizontal plane!)
     const thunderFlameTex =
       this.goreTextures?.fireballCloud ?? this.goreTextures?.smokePlume ?? this.groundFireFlameTex;
     const thunderFlameMat = this.makeEmissiveMat("thunder-flame-jet-mat", "#FFFFFF", {
-      alpha: 0.96,
+      alpha: 0.82,
       backFaceCulling: false,
       freeze: false,
     });
@@ -3754,12 +3764,36 @@ export class ToxicEntitiesRenderer {
     }
     thunderFlameMat.freeze();
 
-    this.thunderFlameBatchMesh = this.createCrossedQuadProto(
-      "thunder-flame-jet-batch",
-      1,
-      thunderFlameMat,
-      { addHorizontalPlane: true },
+    const thunderPuffParts: Mesh[] = [];
+    for (let p = 0; p < 3; p += 1) {
+      const yaw = (p * Math.PI) / 3;
+      const tilt = p === 0 ? 0.34 : p === 1 ? -0.38 : 0.28;
+      const plane = CreatePlane(
+        `thunder-flame-lobe-${String(p)}`,
+        { width: 0.84, height: 0.84 },
+        scene,
+      );
+      plane.rotation.set(tilt, yaw, (p - 1) * 0.24);
+      plane.computeWorldMatrix(true);
+      thunderPuffParts.push(plane);
+    }
+    const thunderCoreOrb = CreateSphere(
+      "thunder-flame-core-orb",
+      { diameter: 0.44, segments: 5 },
+      scene,
     );
+    thunderCoreOrb.computeWorldMatrix(true);
+    thunderPuffParts.push(thunderCoreOrb);
+    const thunderFlameBatch =
+      Mesh.MergeMeshes(thunderPuffParts, true, true, undefined, false, false) ??
+      thunderPuffParts[0];
+    if (!thunderFlameBatch) {
+      throw new Error("Failed to build thunder-flame-jet-batch mesh");
+    }
+    thunderFlameBatch.name = "thunder-flame-jet-batch";
+    thunderFlameBatch.material = thunderFlameMat;
+    this.ownedMeshes.push(thunderFlameBatch);
+    this.thunderFlameBatchMesh = thunderFlameBatch;
     this.thunderFlameBatchMesh.parent = this.entitiesRoot;
     this.thunderFlameBatchMesh.isVisible = true;
     this.thunderFlameBatchMesh.isPickable = false;
@@ -3999,21 +4033,17 @@ export class ToxicEntitiesRenderer {
         }),
       );
     }
-    const burnFireTex = this.groundFireFlameTex;
-    const burnMat = this.makeEmissiveMat("zombie-burn-mat", "#FF7816", {
-      alpha: 0.92,
+    const burnCloudTex = this.goreTextures?.fireballCloud ?? this.groundFireFlameTex;
+    const burnMat = this.makeEmissiveMat("zombie-burn-mat", "#FF8C24", {
+      alpha: 0.9,
       backFaceCulling: false,
       freeze: false,
     });
-    burnMat.alphaMode = Constants.ALPHA_COMBINE;
+    burnMat.alphaMode = Constants.ALPHA_ADD;
     burnMat.disableDepthWrite = true;
     burnMat.maxSimultaneousLights = 0;
-    if (burnFireTex) {
-      burnMat.emissiveTexture = burnFireTex;
-      burnMat.opacityTexture = burnFireTex;
-      burnMat.emissiveColor = Color3.Black();
-    } else if (this.goreTextures?.fireballCloud) {
-      burnMat.opacityTexture = this.goreTextures.fireballCloud;
+    if (burnCloudTex) {
+      burnMat.opacityTexture = burnCloudTex;
     }
     burnMat.freeze();
 
@@ -4082,16 +4112,51 @@ export class ToxicEntitiesRenderer {
     skunkTankProto.isVisible = false;
     skunkTankProto.isPickable = false;
 
-    // Shared crossed-quad flame prototype persists across fallback & .glb articulated zombie pools (1 instanced draw call)
-    const burnPlaneA = CreatePlane("z-burn-proto-a", { width: 0.95, height: 1.35 }, this.scene);
-    burnPlaneA.computeWorldMatrix(true);
-    const burnPlaneB = CreatePlane("z-burn-proto-b", { width: 0.95, height: 1.35 }, this.scene);
-    burnPlaneB.rotation.y = Math.PI * 0.5;
-    burnPlaneB.computeWorldMatrix(true);
+    // Volumetric multi-lobe billowing fireball cluster prototype for burning zombies (replaces flat vertical flame cards!)
+    const burnLobeSpecs: readonly {
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly size: number;
+      readonly rx: number;
+      readonly ry: number;
+      readonly rz: number;
+      readonly hex: string;
+    }[] = [
+      { x: 0.0, y: -0.14, z: 0.0, size: 0.88, rx: 0.22, ry: 0.2, rz: 0.12, hex: "#FFAE38" },
+      { x: 0.18, y: 0.06, z: 0.14, size: 0.74, rx: -0.26, ry: 1.15, rz: -0.18, hex: "#FF7214" },
+      { x: -0.18, y: 0.12, z: -0.12, size: 0.72, rx: 0.3, ry: 2.25, rz: 0.16, hex: "#FF6410" },
+      { x: 0.06, y: 0.34, z: -0.14, size: 0.62, rx: -0.18, ry: 0.75, rz: 0.24, hex: "#E8420C" },
+      { x: -0.12, y: -0.32, z: 0.16, size: 0.68, rx: 0.28, ry: 1.72, rz: -0.14, hex: "#FFD264" },
+    ];
+    const burnLobes: Mesh[] = [];
+    for (let i = 0; i < burnLobeSpecs.length; i += 1) {
+      const sp = burnLobeSpecs[i];
+      if (!sp) continue;
+      const puff = CreatePlane(`z-burn-lobe-${String(i)}`, { size: sp.size }, this.scene);
+      puff.position.set(sp.x, sp.y, sp.z);
+      puff.rotation.set(sp.rx, sp.ry, sp.rz);
+      bakeVertexColor(puff, sp.hex);
+      puff.computeWorldMatrix(true);
+      burnLobes.push(puff);
+    }
+    const burnCoreSphere = CreateSphere(
+      "z-burn-core-orb",
+      { diameter: 0.56, segments: 5 },
+      this.scene,
+    );
+    burnCoreSphere.position.set(0, -0.08, 0);
+    bakeVertexColor(burnCoreSphere, "#FFC852");
+    burnCoreSphere.computeWorldMatrix(true);
+    burnLobes.push(burnCoreSphere);
     const burnProto =
-      Mesh.MergeMeshes([burnPlaneA, burnPlaneB], true, true, undefined, false, false) ?? burnPlaneA;
+      Mesh.MergeMeshes(burnLobes, true, true, undefined, false, false) ?? burnLobes[0];
+    if (!burnProto) {
+      throw new Error("Failed to build z-burn-proto mesh");
+    }
     burnProto.name = "z-burn-proto";
     burnProto.material = burnMat;
+    burnProto.useVertexColors = true;
     burnProto.isVisible = false;
     burnProto.isPickable = false;
     this.excludeFromGlowLayers(burnProto);
@@ -5994,8 +6059,8 @@ export class ToxicEntitiesRenderer {
     const scene = this.scene;
     const fireTex = this.groundFireFlameTex;
 
-    const baseMat = this.makeEmissiveMat("ground-fire-base-mat", "#FF4A0E", {
-      alpha: 0.54,
+    const baseMat = this.makeEmissiveMat("ground-fire-base-mat", "#D04814", {
+      alpha: 0.26,
       backFaceCulling: false,
       freeze: false,
     });
@@ -6025,8 +6090,8 @@ export class ToxicEntitiesRenderer {
     this.ownedMeshes.push(baseProto);
     this.groundFireBaseMesh = baseProto;
 
-    const flameMat = this.makeEmissiveMat("ground-fire-flame-mat", "#FF6E12", {
-      alpha: 0.94,
+    const flameMat = this.makeEmissiveMat("ground-fire-flame-mat", "#D86214", {
+      alpha: 0.62,
       backFaceCulling: false,
       freeze: false,
     });
@@ -6041,7 +6106,43 @@ export class ToxicEntitiesRenderer {
       flameMat.opacityTexture = this.goreTextures.fireballCloud;
     }
     flameMat.freeze();
-    const flameProto = this.createCrossedQuadProto("ground-fire-flame-proto", 1.0, flameMat);
+    const flameParts: Mesh[] = [];
+    const groundFlameSpecs: readonly {
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly w: number;
+      readonly h: number;
+      readonly rx: number;
+      readonly ry: number;
+    }[] = [
+      { x: 0, y: 0, z: 0, w: 0.74, h: 0.68, rx: 0.14, ry: 0 },
+      { x: 0.12, y: -0.05, z: 0.08, w: 0.66, h: 0.62, rx: -0.18, ry: 0.84 },
+      { x: -0.12, y: -0.04, z: -0.08, w: 0.64, h: 0.64, rx: 0.2, ry: 1.68 },
+      { x: 0.04, y: 0.05, z: -0.1, w: 0.58, h: 0.56, rx: -0.14, ry: 2.52 },
+    ];
+    for (let i = 0; i < groundFlameSpecs.length; i += 1) {
+      const sp = groundFlameSpecs[i];
+      if (!sp) continue;
+      const p = CreatePlane(
+        `ground-fire-flame-lobe-${String(i)}`,
+        { width: sp.w, height: sp.h },
+        this.scene,
+      );
+      p.position.set(sp.x, sp.y, sp.z);
+      p.rotation.set(sp.rx, sp.ry, 0);
+      p.computeWorldMatrix(true);
+      flameParts.push(p);
+    }
+    const flameProto =
+      Mesh.MergeMeshes(flameParts, true, true, undefined, false, false) ?? flameParts[0];
+    if (!flameProto) {
+      throw new Error("Failed to build ground-fire-flame-proto mesh");
+    }
+    flameProto.name = "ground-fire-flame-proto";
+    flameProto.material = flameMat;
+    this.excludeFromGlowLayers(flameProto);
+    this.ownedMeshes.push(flameProto);
     flameProto.parent = this.entitiesRoot;
     flameProto.isVisible = true;
     flameProto.thinInstanceSetBuffer("matrix", this.groundFireFlameMatrices, 16, false);
@@ -7411,13 +7512,13 @@ export class ToxicEntitiesRenderer {
           rootNodeName: `fort-turret-flash-${def.id}`,
           parent: turretHead,
           renderingGroupId: 0,
-          starSize: 0.5,
-          plumeLength: 0.72,
-          plumeWidth: 0.26,
-          sideVentWidth: 0.48,
-          sideVentHeight: 0.16,
-          coreSize: 0.24,
-          includeInGlow: true,
+          starSize: 0.18,
+          plumeLength: 0.26,
+          plumeWidth: 0.11,
+          sideVentWidth: 0.16,
+          sideVentHeight: 0.06,
+          coreSize: 0.1,
+          excludeFromGlow: true,
         });
         turretFlashRig.root.position.set(0.1, -0.02, 1.22);
         turretFlashRig.setEnabled(false);
@@ -7902,13 +8003,13 @@ export class ToxicEntitiesRenderer {
         rootNodeName: `squadmate-flash-${String(i)}`,
         parent: root,
         renderingGroupId: 0,
-        starSize: 0.42,
-        plumeLength: 0.56,
-        plumeWidth: 0.22,
-        sideVentWidth: 0.34,
-        sideVentHeight: 0.14,
-        coreSize: 0.18,
-        includeInGlow: true,
+        starSize: 0.15,
+        plumeLength: 0.22,
+        plumeWidth: 0.09,
+        sideVentWidth: 0.13,
+        sideVentHeight: 0.055,
+        coreSize: 0.09,
+        excludeFromGlow: true,
       });
       muzzleFlashRig.root.position.set(0.24, 1.24, 0.88);
       muzzleFlashRig.setEnabled(false);
@@ -8189,13 +8290,13 @@ export class ToxicEntitiesRenderer {
   private buildSpecialInfectedVfx(): void {
     const scene = this.scene;
 
-    // 1. Skunk pulsing toxic yellow-green #B8FF42 ground buff aura rings (1 shared mat + instanced prototype = 1 draw call!)
-    const skunkAuraMat = this.makeEmissiveMat("skunk-aura-mat", "#B8FF42", {
-      alpha: 0.44,
+    // 1. Skunk subtle low-opacity dusty olive-amber bio-mist ring (ZERO bright neon-green arcade circles on roads!)
+    const skunkAuraMat = this.makeEmissiveMat("skunk-aura-mat", "#6A7442", {
+      alpha: 0.22,
       backFaceCulling: false,
       freeze: false,
     });
-    skunkAuraMat.alphaMode = Constants.ALPHA_ADD;
+    skunkAuraMat.alphaMode = Constants.ALPHA_COMBINE;
     skunkAuraMat.disableDepthWrite = true;
     skunkAuraMat.maxSimultaneousLights = 0;
     skunkAuraMat.zOffset = -1.42;
@@ -9025,6 +9126,7 @@ export class ToxicEntitiesRenderer {
           includeMeshInGlow(this.scene, child);
         }
       }
+      this.registerHeroShadowCasters(inst.root, true);
 
       this.commandoModelBindings.set(modelId, {
         modelId,
@@ -9350,12 +9452,21 @@ export class ToxicEntitiesRenderer {
       }
     }
 
-    // Headless mock-loader fallback: apply frozen variant material to primary child mesh when no named flannel exists
+    // Headless mock-loader fallback: apply frozen variant material ONLY when no textured PBR material is present
+    // (never overwrite Hunyuan3D organic PBR albedo/normal/metallicRoughness textures!)
     if (!matchedTorsoFlannel) {
       for (let i = 0; i < childMeshes.length; i += 1) {
         const child = childMeshes[i];
         if (child && child instanceof Mesh) {
-          const stdSource = child.material instanceof StandardMaterial ? child.material : null;
+          const currentMat = child.material;
+          const hasNativePbrAlbedo =
+            currentMat !== null &&
+            currentMat.getClassName() === "PBRMaterial" &&
+            Boolean(Reflect.get(currentMat, "albedoTexture"));
+          if (hasNativePbrAlbedo) {
+            break;
+          }
+          const stdSource = currentMat instanceof StandardMaterial ? currentMat : null;
           this.ensureRoamerClothVariantMaterials(stdSource);
           const variantMat = this.roamerClothVariantMats[cloneIdx];
           if (variantMat) {
@@ -11483,15 +11594,15 @@ export class ToxicEntitiesRenderer {
     this.thunderFlameCursor = (this.thunderFlameCursor + 1) % this.thunderFlamePool.length;
     if (!puff) return;
 
-    const jitterSide = (((seed * 17) % 100) * 0.01 - 0.5) * (isSmoke ? 0.34 : 0.22);
-    const jitterUp = (((seed * 29) % 100) * 0.01 - 0.5) * (isSmoke ? 0.24 : 0.16);
-    const speed = isSmoke ? 12.6 + ((seed * 13) % 45) * 0.09 : 17.0 + ((seed * 13) % 45) * 0.11;
+    const jitterSide = (((seed * 17) % 100) * 0.01 - 0.5) * (isSmoke ? 0.22 : 0.12);
+    const jitterUp = (((seed * 29) % 100) * 0.01 - 0.5) * (isSmoke ? 0.18 : 0.1);
+    const speed = isSmoke ? 12.2 + ((seed * 13) % 45) * 0.08 : 17.5 + ((seed * 13) % 45) * 0.1;
     const vx0 = (dirX + rightX * jitterSide) * speed;
-    const vy0 = (dirY + jitterUp) * speed + (isSmoke ? 1.05 : 0.55);
+    const vy0 = (dirY + jitterUp) * speed + (isSmoke ? 1.15 : 0.42);
     const vz0 = (dirZ + rightZ * jitterSide) * speed;
     const maxAgeSec = isSmoke
-      ? 0.64 + ((seed * 19) % 24) * 0.01
-      : 0.44 + ((seed * 19) % 20) * 0.009;
+      ? 0.58 + ((seed * 19) % 20) * 0.01
+      : 0.36 + ((seed * 19) % 16) * 0.008;
     const turbPhase = ((seed * 37) % 628) * 0.01;
     const turbSign = seed % 2 === 0 ? 1 : -1;
 
@@ -11504,7 +11615,7 @@ export class ToxicEntitiesRenderer {
     puff.turbAxisX = rightX * turbSign;
     puff.turbAxisZ = rightZ * turbSign;
     puff.maxAgeSec = maxAgeSec;
-    puff.sizeScale = (isSmoke ? 1.24 : 0.86) + ((seed * 23) % 32) * 0.01;
+    puff.sizeScale = (isSmoke ? 0.92 : 0.58) + ((seed * 23) % 24) * 0.008;
     puff.roll = ((seed * 31) % 628) * 0.01;
     puff.spin = ((isSmoke ? 1.5 : 2.4) + ((seed * 11) % 24) * 0.1) * turbSign;
 
@@ -11672,11 +11783,11 @@ export class ToxicEntitiesRenderer {
         if (!puff || !puff.active || puff.isSmoke !== wantSmoke) continue;
         const u = puff.ageSec / puff.maxAgeSec;
         const baseScale = wantSmoke
-          ? (0.48 + Math.pow(u, 0.72) * 2.15) * puff.sizeScale
-          : (0.3 + Math.pow(u, 0.78) * 1.65) * puff.sizeScale;
+          ? (0.36 + Math.pow(u, 0.72) * 1.38) * puff.sizeScale
+          : (0.22 + Math.pow(u, 0.78) * 0.88) * puff.sizeScale;
         puff.scale = baseScale;
-        const nozzleStretch = !wantSmoke && u < 0.22 ? 1 + (1 - u / 0.22) * 0.55 : 1;
-        const billowStretchY = 1 + u * (wantSmoke ? 0.34 : 0.22);
+        const nozzleStretch = !wantSmoke && u < 0.22 ? 1 + (1 - u / 0.22) * 0.45 : 1;
+        const billowStretchY = 1 + u * (wantSmoke ? 0.36 : 0.18);
         Quaternion.RotationYawPitchRollToRef(
           Math.atan2(puff.dirX, puff.dirZ) + puff.roll * 0.35,
           0.18 + Math.sin(puff.turbPhase + u * 4.2) * 0.25,
@@ -11701,39 +11812,39 @@ export class ToxicEntitiesRenderer {
         let b: number;
         let a: number;
         if (wantSmoke) {
-          // Rolling dark charcoal soot-smoke with warm ember underglow near ignition -> cool dark plume
-          const cool = Math.min(1, u * 1.45);
-          r = 0.22 - cool * 0.13;
-          g = 0.12 - cool * 0.04;
-          b = 0.09 + cool * 0.01;
+          // Rising dark charcoal soot billows framing the directional napalm stream
+          const cool = Math.min(1, u * 1.5);
+          r = 0.16 - cool * 0.09;
+          g = 0.11 - cool * 0.04;
+          b = 0.09 - cool * 0.02;
           const fadeIn = u < 0.18 ? u / 0.18 : 1;
-          const fadeOut = u > 0.58 ? Math.max(0.03, (1 - u) / 0.42) : 1;
-          a = 0.7 * fadeIn * fadeOut;
+          const fadeOut = u > 0.56 ? Math.max(0.03, (1 - u) / 0.44) : 1;
+          a = 0.56 * fadeIn * fadeOut;
         } else if (u < 0.16) {
-          // 4-stage blackbody temperature ramp: white-gold nozzle -> blazing solar orange -> deep crimson ember
+          // Controlled pressurized napalm blackbody ramp (alpha <= 0.64 so fire never washes out the viewport!)
           const k = u / 0.16;
-          r = 1.0;
-          g = 0.97 - k * 0.14;
-          b = 0.76 - k * 0.44;
-          a = 0.95;
+          r = 0.98;
+          g = 0.84 - k * 0.14;
+          b = 0.46 - k * 0.26;
+          a = 0.64;
         } else if (u < 0.46) {
           const k = (u - 0.16) / 0.3;
-          r = 1.0;
-          g = 0.83 - k * 0.36;
-          b = 0.32 - k * 0.24;
-          a = 0.93 - k * 0.1;
+          r = 0.95;
+          g = 0.7 - k * 0.3;
+          b = 0.2 - k * 0.14;
+          a = 0.6 - k * 0.08;
         } else if (u < 0.76) {
           const k = (u - 0.46) / 0.3;
-          r = 1.0 - k * 0.14;
-          g = 0.47 - k * 0.27;
-          b = 0.08 - k * 0.05;
-          a = 0.83 - k * 0.28;
+          r = 0.9 - k * 0.18;
+          g = 0.4 - k * 0.22;
+          b = 0.06 - k * 0.04;
+          a = 0.52 - k * 0.2;
         } else {
           const k = (u - 0.76) / 0.24;
-          r = 0.86 - k * 0.32;
-          g = 0.2 - k * 0.12;
-          b = 0.03 - k * 0.02;
-          a = Math.max(0.03, 0.55 * (1 - k));
+          r = 0.72 - k * 0.34;
+          g = 0.18 - k * 0.11;
+          b = 0.02 - k * 0.01;
+          a = Math.max(0.03, 0.32 * (1 - k));
         }
         this.thunderFlameColors[ci] = r;
         this.thunderFlameColors[ci + 1] = g;
@@ -12261,6 +12372,9 @@ export class ToxicEntitiesRenderer {
         slot.bodyPivot.rotation.set(crouchLean * (1 - easeFall), 0, sideSkew * 0.32 * easeFall);
         const charSlump = enemy.charred ? 0.93 : 1;
         slot.bodyPivot.scaling.set(charSlump, charSlump, charSlump);
+      } else {
+        const charSlump = enemy.charred ? 0.94 : 1;
+        slot.root.scaling.set(charSlump, charSlump, charSlump);
       }
       if (slot.head) {
         slot.head.rotation.set(
@@ -12503,6 +12617,32 @@ export class ToxicEntitiesRenderer {
         );
         // Directional hit stagger replaces uniform 1.09 balloon scaling
         slot.bodyPivot.scaling.set(1, 1, 1);
+      } else {
+        // Single-mesh organic Hunyuan3D locomotion: smooth full-body gait lean, sway, attack lunge & hit stagger
+        if (!isClinging) {
+          slot.root.rotation.set(
+            crouchLean * 0.45 +
+              bob * 0.045 +
+              emergePitch * 0.65 +
+              climbPitch * 0.72 +
+              atkPitch * 0.78 +
+              stagPitch * 0.88,
+            enemy.yaw - (swing * 0.075 + idSkew * 0.25 + atkYaw * 0.7 + stagYaw * 0.55),
+            -(
+              swing * 0.095 +
+              idSkew * 0.25 +
+              emergeRoll +
+              proxQuiver +
+              goonSlamShudder -
+              stagYaw * 0.42
+            ),
+          );
+        }
+        if (enemy.hitFlashSec > 0) {
+          slot.root.scaling.set(1.035, 0.965, 1.035);
+        } else {
+          slot.root.scaling.set(1, 1, 1);
+        }
       }
       if (slot.head) {
         slot.head.rotation.set(
@@ -14233,6 +14373,9 @@ export class ToxicEntitiesRenderer {
         if (bodyPivot) {
           bodyPivot.position.y = basePivotY;
           bodyPivot.rotation.set(0.18, 0, 0.16);
+        } else if (binding) {
+          binding.root.position.y = -0.42;
+          binding.root.rotation.set(0.38, 0, 0.24);
         }
         if (head) {
           head.rotation.set(0.24 + Math.sin(t * 2.2 + i) * 0.06, 0, -0.14);
@@ -14245,6 +14388,9 @@ export class ToxicEntitiesRenderer {
         if (bodyPivot) {
           bodyPivot.position.y = basePivotY - 0.32;
           bodyPivot.rotation.set(0.14, 0, 0);
+        } else if (binding) {
+          binding.root.position.y = -0.16;
+          binding.root.rotation.set(0.08 + (isFiring ? -0.05 : 0), 0, 0);
         }
         if (head) {
           head.rotation.set(-0.04, Math.sin(t * 1.4 + i) * 0.12, 0);
@@ -14257,6 +14403,9 @@ export class ToxicEntitiesRenderer {
         if (bodyPivot) {
           bodyPivot.position.y = basePivotY - 0.28;
           bodyPivot.rotation.set(0.32, 0, 0);
+        } else if (binding) {
+          binding.root.position.y = -0.22;
+          binding.root.rotation.set(0.28, 0, 0);
         }
         if (head) head.rotation.set(0.22, 0, 0);
         if (armL) armL.rotation.set(-0.92, 0.18, 0);
@@ -14268,6 +14417,13 @@ export class ToxicEntitiesRenderer {
         if (bodyPivot) {
           bodyPivot.position.y = basePivotY;
           bodyPivot.rotation.set(0.08 + hitKick, -swing * 0.06, -swing * 0.05);
+        } else if (binding) {
+          binding.root.position.y = 0;
+          binding.root.rotation.set(
+            0.06 + hitKick + (isFiring ? -0.05 : 0),
+            -swing * 0.055,
+            -swing * 0.05,
+          );
         }
         if (head) {
           head.rotation.set(-0.04, Math.sin(t * 1.1 + i * 2.1) * 0.08, 0);
@@ -15227,13 +15383,18 @@ export class ToxicEntitiesRenderer {
 
   private syncTracers(sim: EntitiesSimState): void {
     const maxCount = Math.min(sim.tracers.length, MAX_POOLED_TRACERS);
+    const thunderFlameActive = sim.vehicle.kind === "thunder";
     let written = 0;
     for (let i = 0; i < maxCount; i += 1) {
       const tr = sim.tracers[i];
       if (!tr) continue;
+      // Suppress rigid straight beam cylinder for Thunder's flamethrower stream (rendered by billowing thunderFlameBatchMesh!)
+      if (thunderFlameActive && tr.colorHex.toUpperCase() === "#FF6A1A") {
+        continue;
+      }
 
       const ratio = tr.maxTtlSec > 0 ? Math.max(0, Math.min(1, tr.ttlSec / tr.maxTtlSec)) : 0;
-      const thickness = 0.014 + ratio * 0.056;
+      const thickness = 0.008 + ratio * 0.018;
       const ok = this.writeSegmentThinInstanceMatrix(
         this.tracerMatrices,
         written,
@@ -15253,7 +15414,7 @@ export class ToxicEntitiesRenderer {
       this.tracerColors[ci] = this.tracerColorScratch.r;
       this.tracerColors[ci + 1] = this.tracerColorScratch.g;
       this.tracerColors[ci + 2] = this.tracerColorScratch.b;
-      this.tracerColors[ci + 3] = 0.92;
+      this.tracerColors[ci + 3] = 0.68;
       written += 1;
     }
 
@@ -15491,8 +15652,8 @@ export class ToxicEntitiesRenderer {
             camDist < EXPLOSION_CAMERA_CLAMP_DIST
               ? Math.max(0.28, camDist / EXPLOSION_CAMERA_CLAMP_DIST)
               : 1;
-          const peakScale = radius * (0.58 + (p % 3) * 0.1);
-          const puffSize = (radius * 0.22 + (peakScale - radius * 0.22) * expandEase) * nearClamp;
+          const peakScale = radius * (0.48 + (p % 3) * 0.08);
+          const puffSize = (radius * 0.18 + (peakScale - radius * 0.18) * expandEase) * nearClamp;
           const roll = seed * 0.7 + elapsedSec * (p % 2 === 0 ? 1.15 : -0.95);
           const yaw = ang + elapsedSec * (p % 2 === 0 ? 0.45 : -0.35);
           const pitch = ((p % 3) - 1) * 0.28 + elapsedSec * 0.22;
@@ -15513,8 +15674,8 @@ export class ToxicEntitiesRenderer {
           this.explosionFireColors[ci + 1] = fg;
           this.explosionFireColors[ci + 2] = fb;
           this.explosionFireColors[ci + 3] = Math.min(
-            0.8,
-            Math.max(0.01, fireEnv * 0.74 * nearClamp),
+            0.58,
+            Math.max(0.01, fireEnv * 0.56 * nearClamp),
           );
           fireCount += 1;
         }
@@ -16221,8 +16382,8 @@ export class ToxicEntitiesRenderer {
         const fx = patch.x + Math.cos(ang) * offsetR;
         const fz = patch.z + Math.sin(ang) * offsetR;
         const fGround = sampleTerrainHeight(fx, fz);
-        const flickW = (0.82 + Math.sin(t * 16 + patch.id + f * 2.3) * 0.16) * r * 0.66;
-        const flickH = (1.15 + Math.cos(t * 21 + patch.id * 1.4 + f * 1.7) * 0.24) * r * 0.84;
+        const flickW = (0.72 + Math.sin(t * 16 + patch.id + f * 2.3) * 0.14) * r * 0.52;
+        const flickH = (0.94 + Math.cos(t * 21 + patch.id * 1.4 + f * 1.7) * 0.2) * r * 0.58;
         const flameYaw = ang + Math.sin(t * 2.2 + f) * 0.25;
         Quaternion.RotationYawPitchRollToRef(flameYaw, 0, 0, this.thinRotScratch);
         this.writeThinInstanceMatrix(
@@ -16233,7 +16394,7 @@ export class ToxicEntitiesRenderer {
           flickW,
           this.thinRotScratch,
           fx,
-          fGround + flickH * 0.44,
+          fGround + flickH * 0.38,
           fz,
         );
         flameCount += 1;

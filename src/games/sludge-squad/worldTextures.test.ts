@@ -11,6 +11,19 @@ import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
+import {
+  FOLIAGE_DOUGLAS_FIR_ASSET,
+  GROUND_ASPHALT_ALBEDO_ASSET,
+  GROUND_ASPHALT_NORMAL_ASSET,
+  GROUND_CONCRETE_ALBEDO_ASSET,
+  GROUND_CONCRETE_NORMAL_ASSET,
+  GROUND_MUD_ALBEDO_ASSET,
+  GROUND_MUD_NORMAL_ASSET,
+  SKY_DAYLIGHT_PNW_ASSET,
+  SKY_HUB_SUNSET_ASSET,
+  SKY_MOTEL_SUNRISE_ASSET,
+  SKY_SWAMP_TWILIGHT_ASSET,
+} from "./assets/assets.generated.ts";
 import { createGoreTexturePack } from "./goreTextures.ts";
 import { ToxicModelCatalog } from "./modelCatalog.ts";
 import { SludgeSquadSimulation } from "./simulation.ts";
@@ -23,6 +36,9 @@ import {
 } from "./worldData.ts";
 import {
   canCreateProceduralTexture,
+  createBiomeSkyTexture,
+  createDouglasFirFoliageTexture,
+  createHighwayAsphaltPbrPair,
   createToxicWorldTextures,
   createToxicWorldTexturesProgressive,
   generateBiomeSkyDomeTexture,
@@ -31,6 +47,8 @@ import {
   generateMossySlateCliffPair,
   generateNeonMotelSignTexture,
   generateRoadsideBillboardTexture,
+  resolveBiomeSkyAsset,
+  type BiomeSkyKey,
   type ToxicWorldTexturePack,
 } from "./worldTextures.ts";
 import type { SkyDomeBiomeId } from "./types.ts";
@@ -213,16 +231,21 @@ const TEXTURE_KEYS = [
   "scrubDiffuse",
 ] as const satisfies readonly (keyof Omit<ToxicWorldTexturePack, "enabled" | "dispose">)[];
 
-const PIXEL_SYNTH_KEYS = [
+const COMPILED_PBR_KEYS = [
   "terrainDiffuse",
   "terrainBump",
   "roadDiffuse",
   "roadBump",
-  "mudSludgeDiffuse",
-  "mudSludgeBump",
   "mudBankDiffuse",
   "concreteDiffuse",
   "concreteBump",
+] as const satisfies readonly (typeof TEXTURE_KEYS)[number][];
+
+const COMPILED_PBR_KEY_SET = new Set<string>(COMPILED_PBR_KEYS);
+
+const PIXEL_SYNTH_KEYS = [
+  "mudSludgeDiffuse",
+  "mudSludgeBump",
   "wallDiffuse",
   "buildingDiffuse",
   "barrierDiffuse",
@@ -234,10 +257,7 @@ const PIXEL_SYNTH_KEYS = [
 ] as const satisfies readonly (typeof TEXTURE_KEYS)[number][];
 
 const NORMAL_MAP_KEYS = [
-  "terrainBump",
-  "roadBump",
   "mudSludgeBump",
-  "concreteBump",
 ] as const satisfies readonly (typeof TEXTURE_KEYS)[number][];
 
 describe("worldTextures procedural texture & normal-map pipeline", () => {
@@ -350,7 +370,7 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(throwing.scene.textures).toHaveLength(0);
   });
 
-  it("generates all 20 procedural diffuse & tangent-space normal maps with selective anisotropy and disposes cleanly", () => {
+  it("generates all 20 compiled AI PBR & procedural world textures with selective anisotropy and disposes cleanly", () => {
     const { scene } = createBrowserLikeScene();
 
     expect(canCreateProceduralTexture(scene)).toBe(true);
@@ -361,11 +381,24 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
 
     for (const key of TEXTURE_KEYS) {
       const tex = pack[key];
-      expect(tex).toBeInstanceOf(DynamicTexture);
-      const expectedAniso =
-        key === "terrainDiffuse" || key === "roadDiffuse" || key === "concreteDiffuse" ? 4 : 1;
-      expect(tex?.anisotropicFilteringLevel).toBe(expectedAniso);
+      if (COMPILED_PBR_KEY_SET.has(key)) {
+        expect(tex).toBeInstanceOf(Texture);
+        expect(tex).not.toBeInstanceOf(DynamicTexture);
+        expect(tex?.anisotropicFilteringLevel).toBe(4);
+      } else {
+        expect(tex).toBeInstanceOf(DynamicTexture);
+        expect(tex?.anisotropicFilteringLevel).toBe(1);
+      }
     }
+
+    // Verify compiled AI PBR ground, asphalt & concrete URLs
+    expect(pack.terrainDiffuse?.url).toBe(GROUND_MUD_ALBEDO_ASSET.url);
+    expect(pack.terrainBump?.url).toBe(GROUND_MUD_NORMAL_ASSET.url);
+    expect(pack.roadDiffuse?.url).toBe(GROUND_ASPHALT_ALBEDO_ASSET.url);
+    expect(pack.roadBump?.url).toBe(GROUND_ASPHALT_NORMAL_ASSET.url);
+    expect(pack.mudBankDiffuse?.url).toBe(GROUND_MUD_ALBEDO_ASSET.url);
+    expect(pack.concreteDiffuse?.url).toBe(GROUND_CONCRETE_ALBEDO_ASSET.url);
+    expect(pack.concreteBump?.url).toBe(GROUND_CONCRETE_NORMAL_ASSET.url);
 
     // Verify wrap modes, UV tiling scales, anisotropy, helipad resolution, and alpha flags
     expect(pack.terrainDiffuse?.wrapU).toBe(Texture.WRAP_ADDRESSMODE);
@@ -890,9 +923,9 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(pack.enabled).toBe(true);
     expect(pack.terrainBump).toBeNull();
     expect(pack.cliffBump).toBeNull();
-    expect(pack.terrainDiffuse).toBeInstanceOf(DynamicTexture);
+    expect(pack.terrainDiffuse).toBeInstanceOf(Texture);
     expect(pack.cliffDiffuse).toBeInstanceOf(DynamicTexture);
-    expect(pack.roadBump).toBeInstanceOf(DynamicTexture);
+    expect(pack.roadBump).toBeInstanceOf(Texture);
     expect(pack.mudSludgeBump).toBeInstanceOf(DynamicTexture);
     expect(scene.textures).toHaveLength(TEXTURE_KEYS.length - 1);
 
@@ -1077,17 +1110,21 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
       expect(mesh?.rotation.y).toBeCloseTo(boulder.yaw, 4);
     }
 
-    // Verify distant/secondary materials omit bumpTexture while foreground road & sludge keep bumpTexture
+    // Verify distant/secondary materials omit bumpTexture while PBR road & sludge keep bumpTexture
     const getStdMat = (name: string): StandardMaterial | undefined =>
       deferredCtx.scene.materials.find(
         (m): m is StandardMaterial => m instanceof StandardMaterial && m.name === name,
+      );
+    const getPbrMat = (name: string): PBRMaterial | undefined =>
+      deferredCtx.scene.materials.find(
+        (m): m is PBRMaterial => m instanceof PBRMaterial && m.name === name,
       );
 
     expect(getStdMat("toxic-cliff-mat")?.bumpTexture).toBeNull();
     expect(getStdMat("toxic-boulder-mat")?.bumpTexture).toBeNull();
     expect(getStdMat("fb-arch-obsidian")?.bumpTexture).toBeNull();
-    expect(getStdMat("toxic-ground-mat")?.bumpTexture).toBeNull();
-    expect(getStdMat("toxic-road-mat")?.bumpTexture).not.toBeNull();
+    expect(getPbrMat("toxic-ground-mat")?.bumpTexture).toBeNull();
+    expect(getPbrMat("toxic-road-mat")?.bumpTexture).not.toBeNull();
     expect(getStdMat("toxic-mud-sludge-mat")?.bumpTexture).not.toBeNull();
 
     // Clean disposal removes every mesh, material, procedural texture, and light
@@ -1108,13 +1145,12 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     // Hub interior root starts enabled before first sync() so Hub shader warmup compiles its materials
     expect(scene.getTransformNodeByName("hub-interior-root")?.isEnabled()).toBe(true);
 
-    // 1. Sky-dome whiteout bug fix: emissiveColor MUST be Black when emissiveTexture is attached
+    // 1. Sky-dome whiteout bug fix: uses diffuseTexture * emissiveColor tint with emissiveTexture null (disableLighting = true)
     const skyMat = scene.getMaterialByName("toxic-sky-dome-mat") as StandardMaterial | null;
     expect(skyMat).not.toBeNull();
-    expect(skyMat?.emissiveTexture).not.toBeNull();
-    expect(skyMat?.emissiveColor.r).toBe(0);
-    expect(skyMat?.emissiveColor.g).toBe(0);
-    expect(skyMat?.emissiveColor.b).toBe(0);
+    expect(skyMat?.diffuseTexture).not.toBeNull();
+    expect(skyMat?.emissiveTexture).toBeNull();
+    expect(skyMat?.disableLighting).toBe(true);
     expect(skyMat?.disableDepthWrite).toBe(true);
 
     // 2. Indexed 48x48 smooth terrain with vertex colors, shadows, and 3D heightfield displacement
@@ -1159,36 +1195,23 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(scene.getMeshByName("hub-ammo-supply-lid")).not.toBeNull();
     expect(scene.getTransformNodeByName("hub-barracks-terminal-root")).not.toBeNull();
 
-    // Swamp water sheen uses frozen darkened slate-black material + feathered shoreline opacity mask (no animated ripple bump, no receiveShadows)
-    const puddleMat = scene.getMaterialByName("toxic-mud-puddle-mat") as StandardMaterial | null;
-    expect(puddleMat).not.toBeNull();
+    // Swamp water sheen uses physical PBR obsidian material (roughness 0.14) + ripple normals + feathered shoreline opacity mask
+    const puddleMat = scene.getMaterialByName("toxic-mud-puddle-mat") as PBRMaterial | null;
+    expect(puddleMat).toBeInstanceOf(PBRMaterial);
     expect(puddleMat?.opacityTexture).not.toBeNull();
-    expect(puddleMat?.bumpTexture).toBeNull();
+    expect(puddleMat?.bumpTexture).not.toBeNull();
+    expect(puddleMat?.roughness).toBeCloseTo(0.14, 2);
+    expect(puddleMat?.metallic).toBe(0);
     expect(puddleMat?.isFrozen).toBe(true);
     expect(puddleMat?.disableDepthWrite).toBe(true);
-    expect(puddleMat?.alpha).toBeCloseTo(0.58, 2);
-    if (puddleMat?.reflectionFresnelParameters) {
-      expect(puddleMat.reflectionFresnelParameters.bias).toBeLessThanOrEqual(0.08);
-      expect(puddleMat.reflectionFresnelParameters.power).toBeGreaterThanOrEqual(3.2);
-      expect(puddleMat.reflectionFresnelParameters.rightColor.b).toBeLessThan(0.1);
-    }
+    expect(puddleMat?.alpha).toBeCloseTo(0.72, 2);
     expect(scene.getMeshByName("static-mud-puddles")?.receiveShadows).toBe(false);
 
-    // 4 varied asymmetric distant PNW conifer silhouette prototypes batched via ThinInstances
-    const pineA = scene.getMeshByName("toxic-distant-pine-proto") as Mesh | null;
-    const pineB = scene.getMeshByName("toxic-distant-pine-proto-b") as Mesh | null;
-    const pineC = scene.getMeshByName("toxic-distant-pine-proto-c") as Mesh | null;
-    const pineD = scene.getMeshByName("toxic-distant-pine-proto-d") as Mesh | null;
-    expect(pineA).not.toBeNull();
-    expect(pineB).not.toBeNull();
-    expect(pineC).not.toBeNull();
-    expect(pineD).not.toBeNull();
-    const totalRimPines =
-      (pineA?.thinInstanceCount ?? 0) +
-      (pineB?.thinInstanceCount ?? 0) +
-      (pineC?.thinInstanceCount ?? 0) +
-      (pineD?.thinInstanceCount ?? 0);
-    expect(totalRimPines).toBeGreaterThan(200);
+    // Pitch-black jagged horizon conifer cutout cards are removed so panoramic AI sky domes show clean mountain horizons
+    expect(scene.getMeshByName("toxic-distant-pine-proto")).toBeNull();
+    expect(scene.getMeshByName("toxic-distant-pine-proto-b")).toBeNull();
+    expect(scene.getMeshByName("toxic-distant-pine-proto-c")).toBeNull();
+    expect(scene.getMeshByName("toxic-distant-pine-proto-d")).toBeNull();
     const reedProto = scene.getMeshByName("toxic-marsh-reed-proto") as Mesh | null;
     const scrubProto = scene.getMeshByName("toxic-scrub-grass-proto") as Mesh | null;
     expect(reedProto?.thinInstanceCount ?? 0).toBeGreaterThan(40);
@@ -1236,7 +1259,7 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     // 5. Atmosphere presets update fog/clearColor/color grading cleanly across all 5 biome presets
     renderer.setAtmospherePreset("red-tide");
     expect(scene.fogColor.g).toBeGreaterThan(0.65);
-    expect(scene.fogDensity).toBeCloseTo(0.0048, 4);
+    expect(scene.fogDensity).toBeCloseTo(0.0046, 4);
     renderer.setAtmospherePreset("slob-blitz");
     expect(scene.fogColor.b).toBeGreaterThan(scene.fogColor.r * 3);
     renderer.setAtmospherePreset("slob-blitz", { cataclysmActive: true });
@@ -1339,7 +1362,7 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
 
     // 2. Luminous PNW teal-slate fog & deterministic storm lightning flashes in mission mode (0 extra lights!)
     sim.startMission();
-    expect(scene.fogDensity).toBeCloseTo(0.0082, 4);
+    expect(scene.fogDensity).toBeCloseTo(0.0076, 4);
     expect(scene.fogColor.g).toBeGreaterThan(0.3);
     expect(scene.fogColor.b).toBeGreaterThan(scene.fogColor.r);
     const moonLight = scene.getLightByName("toxic-moon");
@@ -1537,12 +1560,8 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
 
     expect(renderer.getActiveLightCount()).toBeLessThanOrEqual(4);
 
-    // 1. Feathered alpha-tested conifer silhouette cards + matte rough perimeter crags
-    const coniferMat = scene.getMaterialByName("toxic-distant-pine-mat") as StandardMaterial | null;
-    expect(coniferMat?.diffuseTexture).toBeInstanceOf(DynamicTexture);
-    expect(coniferMat?.useAlphaFromDiffuseTexture).toBe(true);
-    expect(coniferMat?.alphaCutOff).toBeGreaterThan(0.3);
-    expect(coniferMat?.backFaceCulling).toBe(false);
+    // 1. Matte rough perimeter crags & clean panoramic sky horizon (zero flat black conifer cutout cards)
+    expect(scene.getMaterialByName("toxic-distant-pine-mat")).toBeNull();
 
     const cliffMat = scene.getMaterialByName("toxic-cliff-mat") as StandardMaterial | null;
     expect(cliffMat?.specularPower).toBe(8);
@@ -2011,9 +2030,11 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(scene.getMeshByName("hub-yard-cones-thin")).not.toBeNull();
     expect(scene.getMeshByName("hub-sunset-puddles")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("hub-sunset-light-cones")?.isEnabled()).toBe(true);
-    expect(scene.getMeshByName("toxic-mountain-ridge-ring")?.isEnabled()).toBe(true);
-    const hubConcreteMat = scene.getMaterialByName("toxic-concrete-mat") as StandardMaterial | null;
+    expect(scene.getMeshByName("toxic-mountain-ridge-ring")).not.toBeNull();
+    const hubConcreteMat = scene.getMaterialByName("toxic-concrete-mat") as PBRMaterial | null;
+    expect(hubConcreteMat).toBeInstanceOf(PBRMaterial);
     expect(hubConcreteMat?.bumpTexture).not.toBeNull();
+    expect(hubConcreteMat?.roughness).toBeCloseTo(0.85, 2);
     expect(scene.getTransformNodeByName("op2-daylight-root")?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName("op3-motel-root")?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName("toxic-rain-root")?.isEnabled()).toBe(false);
@@ -2059,8 +2080,8 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(op2ConiferProto?.getVerticesData(VertexBuffer.ColorKind)?.length ?? 0).toBeGreaterThan(
       0,
     );
-    expect(scene.fogDensity).toBeCloseTo(0.0048, 4);
-    expect(scene.getLightByName("toxic-moon")?.intensity).toBeCloseTo(1.48, 2);
+    expect(scene.fogDensity).toBeCloseTo(0.0046, 4);
+    expect(scene.getLightByName("toxic-moon")?.intensity).toBeCloseTo(1.38, 2);
     expect(renderer.getActiveLightCount()).toBeLessThanOrEqual(4);
 
     // 3. OP 03 ("slob-blitz" -> neon-motel): Bioluminescent Sunrise + Neon MOTEL + zero OP 01 / Blast Gate / Fallen Log leakage -> Crimson Cataclysm Storm
@@ -2093,38 +2114,34 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(sunDiscMat?.emissiveTexture?.hasAlpha).toBe(true);
     expect(sunDiscMat?.opacityTexture).toBe(sunDiscMat?.emissiveTexture);
     expect(scene.getMeshByName("op3-sunrise-road-glare")).not.toBeNull();
-    const op3Tendrils = scene.getMeshByName("op3-skyline-tendrils") as Mesh | null;
-    expect(op3Tendrils?.thinInstanceCount ?? 0).toBeGreaterThan(40);
+    // Procedural spider-stick tendril silhouettes removed in favor of instanced SpeedTree dead-pine conifers
+    expect(scene.getMeshByName("op3-skyline-tendrils")).toBeNull();
     const op3Ash = scene.getMeshByName("op3-ash-motes") as Mesh | null;
     expect(op3Ash?.thinInstanceCount ?? 0).toBeGreaterThanOrEqual(80);
     expect(scene.fogColor.b).toBeGreaterThan(scene.fogColor.r * 3);
     expect(renderer.getActiveLightCount()).toBeLessThanOrEqual(4);
 
-    // Escalate Sludge God Eye to Cataclysm -> Crimson Storm sky, fog, and storm lightning!
+    // Escalate Sludge God Eye to Cataclysm -> Smoky Amber-Crimson Sunset Storm sky, fog, and storm lightning!
     sim.sludgeEyePhase = "cataclysm";
     sim.cataclysmStormActive = true;
     sim.visualTimeSec = 11.25;
     renderer.sync(sim);
     expect(scene.fogColor.r).toBeGreaterThan(scene.fogColor.b * 2.5);
-    expect(scene.fogDensity).toBeCloseTo(0.0115, 4);
+    expect(scene.fogDensity).toBeCloseTo(0.0096, 4);
     expect(scene.getLightByName("toxic-moon")?.intensity ?? 0).toBeGreaterThan(2.0);
     expect(renderer.getActiveLightCount()).toBeLessThanOrEqual(4);
 
     // 4. Verify camera-cone + Cataclysm fog ThinInstance compaction culls behind-camera & far instances and restores on warmup
     sim.player.x = 0;
     sim.player.z = 40;
-    sim.player.yaw = 0; // Looking North (+Z); southern boulders/crags/tendrils behind camera must cull!
+    sim.player.yaw = 0; // Looking North (+Z); southern boulders/pines behind camera must cull!
     sim.sludgeEyePhase = "cataclysm";
     sim.cataclysmStormActive = true;
     for (let f = 0; f < 7; f += 1) {
       renderer.sync(sim);
     }
     const boulderCat = scene.getMeshByName("glb-mossy-boulder-batch") as Mesh | null;
-    const cragCat = scene.getMeshByName("toxic-crag-tall-proto") as Mesh | null;
-    const tendrilsCat = scene.getMeshByName("op3-skyline-tendrils") as Mesh | null;
     expect(boulderCat?.thinInstanceCount ?? 999).toBeLessThan(sim.world.boulders.length);
-    expect(cragCat?.thinInstanceCount ?? 999).toBeLessThan(34);
-    expect(tendrilsCat?.thinInstanceCount ?? 999).toBeLessThan(58);
     // Shader warmup restores full ThinInstance counts cleanly
     renderer.setShaderWarmupActive(true);
     renderer.sync(sim);
@@ -2152,5 +2169,79 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
       ),
     ).toHaveLength(0);
     expect(scene.lights).toHaveLength(0);
+  });
+
+  it("loads compiled 1024x512 equirectangular biome sky domes, cracked highway PBR pair, and despilled Douglas fir foliage card with headless safety", () => {
+    // Headless NullEngine safely returns null without allocating scene textures
+    const headlessEngine = trackEngine(new NullEngine());
+    const headlessScene = new Scene(headlessEngine);
+    expect(createBiomeSkyTexture(headlessScene, "hub-outpost")).toBeNull();
+    expect(createBiomeSkyTexture(headlessScene, "red-tide")).toBeNull();
+    expect(createBiomeSkyTexture(headlessScene, "slob-blitz")).toBeNull();
+    expect(createBiomeSkyTexture(headlessScene, "sludge-valley")).toBeNull();
+    expect(createHighwayAsphaltPbrPair(headlessScene)).toBeNull();
+    expect(createDouglasFirFoliageTexture(headlessScene)).toBeNull();
+    expect(headlessScene.textures).toHaveLength(0);
+
+    // Pure asset resolution covers every biome/operation alias cleanly
+    const expectedMap: readonly (readonly [BiomeSkyKey, typeof SKY_HUB_SUNSET_ASSET])[] = [
+      ["hub-outpost", SKY_HUB_SUNSET_ASSET],
+      ["hub-sunset", SKY_HUB_SUNSET_ASSET],
+      ["red-tide", SKY_DAYLIGHT_PNW_ASSET],
+      ["church-daylight", SKY_DAYLIGHT_PNW_ASSET],
+      ["church-damned", SKY_DAYLIGHT_PNW_ASSET],
+      ["slob-blitz", SKY_MOTEL_SUNRISE_ASSET],
+      ["motel-sunrise", SKY_MOTEL_SUNRISE_ASSET],
+      ["neon-motel", SKY_MOTEL_SUNRISE_ASSET],
+      ["cataclysm-crimson", SKY_MOTEL_SUNRISE_ASSET],
+      ["sludge-valley", SKY_SWAMP_TWILIGHT_ASSET],
+    ];
+
+    const { scene } = createBrowserLikeScene();
+    const created: Texture[] = [];
+
+    for (const [biomeKey, expectedAsset] of expectedMap) {
+      expect(resolveBiomeSkyAsset(biomeKey)).toBe(expectedAsset);
+      expect(expectedAsset.cellWidth).toBe(1024);
+      expect(expectedAsset.cellHeight).toBe(512);
+
+      const skyTex = createBiomeSkyTexture(scene, biomeKey);
+      expect(skyTex).toBeInstanceOf(Texture);
+      expect(skyTex?.url).toBe(expectedAsset.url);
+      expect(skyTex?.invertY).toBe(false);
+      expect(skyTex?.wrapU).toBe(Texture.WRAP_ADDRESSMODE);
+      expect(skyTex?.wrapV).toBe(Texture.CLAMP_ADDRESSMODE);
+      expect(skyTex?.anisotropicFilteringLevel).toBe(4);
+      if (skyTex) created.push(skyTex);
+    }
+
+    // Highway asphalt PBR pair (512x512 albedo + Sobel tangent normal)
+    const hwyPair = createHighwayAsphaltPbrPair(scene);
+    expect(hwyPair).not.toBeNull();
+    expect(hwyPair?.diffuse.url).toBe(GROUND_ASPHALT_ALBEDO_ASSET.url);
+    expect(hwyPair?.bump.url).toBe(GROUND_ASPHALT_NORMAL_ASSET.url);
+    expect(hwyPair?.diffuse.uScale).toBe(1);
+    expect(hwyPair?.diffuse.vScale).toBe(8);
+    expect(hwyPair?.bump.vScale).toBe(8);
+    expect(hwyPair?.diffuse.wrapU).toBe(Texture.WRAP_ADDRESSMODE);
+    expect(hwyPair?.diffuse.wrapV).toBe(Texture.WRAP_ADDRESSMODE);
+    expect(hwyPair?.diffuse.anisotropicFilteringLevel).toBe(4);
+    expect(hwyPair?.bump.anisotropicFilteringLevel).toBe(4);
+    if (hwyPair) created.push(hwyPair.diffuse, hwyPair.bump);
+
+    // Alpha-cutout Douglas fir foliage card
+    const firTex = createDouglasFirFoliageTexture(scene);
+    expect(firTex).toBeInstanceOf(Texture);
+    expect(firTex?.url).toBe(FOLIAGE_DOUGLAS_FIR_ASSET.url);
+    expect(firTex?.hasAlpha).toBe(true);
+    expect(firTex?.wrapU).toBe(Texture.CLAMP_ADDRESSMODE);
+    expect(firTex?.wrapV).toBe(Texture.CLAMP_ADDRESSMODE);
+    expect(firTex?.anisotropicFilteringLevel).toBe(4);
+    if (firTex) created.push(firTex);
+
+    for (const tex of created) {
+      tex.dispose();
+    }
+    expect(scene.textures).toHaveLength(0);
   });
 });

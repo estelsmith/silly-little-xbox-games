@@ -29,7 +29,7 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait for progressive startup (textures, 3D terrain, 52 PBR .glb models & shader warmup) to finish
+    // Wait for progressive startup (textures, 3D terrain, 55 PBR .glb models & shader warmup) to finish
     await page.waitForFunction(
       () => {
         const state = window.__GAME_DEBUG__?.getState();
@@ -51,8 +51,8 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
       };
     });
     expect(initialMetrics.loading).toBe(false);
-    expect(initialMetrics.loadedModels).toBe(52);
-    expect(initialMetrics.totalModels).toBe(52);
+    expect(initialMetrics.loadedModels).toBe(55);
+    expect(initialMetrics.totalModels).toBe(55);
     expect(initialMetrics.activeLights).toBeLessThanOrEqual(4);
     expect(initialMetrics.mode).toBe("hub");
     expect(initialMetrics.hubModal).toBe("none");
@@ -349,7 +349,7 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
     await expect(page.locator('[data-pause-action="toggle-invert-y"]')).toBeVisible();
     await expect(page).toHaveScreenshot("pause-kbm.png");
 
-    // 7. Pause overlay in Xbox controller glyph mode (LB, LS, Y present; 0 DPAD; 0 PC keycaps; Return to Outpost Hub)
+    // 7. Pause overlay in Xbox controller glyph mode (LB, LS, Y, DPAD present; 0 PC keycaps; Return to Outpost Hub)
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       dbg?.getActive()?.actions?.["setInputMode"]?.("xbox");
@@ -371,9 +371,9 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
     expect(
       await page.locator('[data-pause-controls-card="true"] img[data-xbox-glyph="Y"]').count(),
     ).toBeGreaterThan(0);
-    await expect(page.locator('[data-overlay="paused"] img[data-xbox-glyph="DPAD"]')).toHaveCount(
-      0,
-    );
+    expect(
+      await page.locator('[data-overlay="paused"] img[data-xbox-glyph="DPAD"]').count(),
+    ).toBeGreaterThanOrEqual(1);
     await expect(page.locator('[data-overlay="paused"] [data-keycap="true"]')).toHaveCount(0);
     await expect(page.locator('[data-pause-action="hub"]')).toBeVisible();
     await expect(page.locator('[data-pause-action="hub"]')).toHaveText("RETURN TO OUTPOST HUB");
@@ -437,8 +437,8 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
       return stats ?? null;
     });
     expect(perfStats).not.toBeNull();
-    expect(perfStats?.loadedModels).toBe(52);
-    expect(perfStats?.totalModels).toBe(52);
+    expect(perfStats?.loadedModels).toBe(55);
+    expect(perfStats?.totalModels).toBe(55);
     expect(perfStats?.activeLights ?? 99).toBeLessThanOrEqual(4);
     expect(perfStats?.explosionFireInstances ?? 0).toBeGreaterThan(0);
     expect(perfStats?.explosionSmokeInstances ?? 0).toBeGreaterThan(0);

@@ -1,0 +1,249 @@
+{
+  "version": 1,
+  "gameId": "sludge-squad",
+  "styleGuide": "Sludge Squad photorealistic Pacific Northwest horror-action PBR ground surface pairs (512x512 seamless mud ruts, cracked mountain highway asphalt, and weathered outpost concrete tarmac albedo + periodic Sobel tangent-space normal maps), 360-degree horizontally seamless 1024x512 equirectangular sky domes across all four biomes, and despilled 512x512 alpha-cutout Douglas fir conifer bough foliage card.",
+  "assets": [
+    {
+      "id": "ground-mud-albedo",
+      "kind": "background",
+      "cellSize": [512, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 786432,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "tile",
+          "source": "ground-mud-albedo.raw.png",
+          "prompt": "Seamless 512x512 photorealistic wet Pacific Northwest mud ruts, dark loam, scattered river pebbles, and fallen conifer needles."
+        }
+      ]
+    },
+    {
+      "id": "ground-mud-normal",
+      "kind": "background",
+      "cellSize": [512, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 786432,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "tile",
+          "source": "ground-mud-normal.raw.png",
+          "prompt": "Seamless tangent-space Sobel normal map (strength 3.6) derived from ground-mud-albedo.raw.png for crisp mud-rut and pebble relief."
+        }
+      ]
+    },
+    {
+      "id": "ground-asphalt-albedo",
+      "kind": "background",
+      "cellSize": [512, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 786432,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "tile",
+          "source": "ground-asphalt-albedo.raw.png",
+          "prompt": "Seamless 512x512 photorealistic weathered cracked Pacific Northwest mountain highway asphalt with tar seams and damp mineral aggregate."
+        }
+      ]
+    },
+    {
+      "id": "ground-asphalt-normal",
+      "kind": "background",
+      "cellSize": [512, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 786432,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "tile",
+          "source": "ground-asphalt-normal.raw.png",
+          "prompt": "Seamless tangent-space Sobel normal map (strength 4.0) derived from ground-asphalt-albedo.raw.png for crisp cracked asphalt relief."
+        }
+      ]
+    },
+    {
+      "id": "ground-concrete-albedo",
+      "kind": "background",
+      "cellSize": [512, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 786432,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "tile",
+          "source": "ground-concrete-albedo.raw.png",
+          "prompt": "Seamless 512x512 photorealistic weathered military outpost concrete tarmac slabs with expansion joints, hairline fractures, and oil stains."
+        }
+      ]
+    },
+    {
+      "id": "ground-concrete-normal",
+      "kind": "background",
+      "cellSize": [512, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 786432,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "tile",
+          "source": "ground-concrete-normal.raw.png",
+          "prompt": "Seamless tangent-space Sobel normal map (strength 3.8) derived from ground-concrete-albedo.raw.png for expansion-joint and aggregate relief."
+        }
+      ]
+    },
+    {
+      "id": "sky-daylight-pnw",
+      "kind": "background",
+      "cellSize": [1024, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 786432,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "panorama",
+          "source": "sky-daylight-pnw.raw.png",
+          "prompt": "360-degree horizontally seamless 1024x512 Pacific Northwest overcast daylight sky dome panorama with snow-dusted alpine peaks and valley mist."
+        }
+      ]
+    },
+    {
+      "id": "sky-motel-sunrise",
+      "kind": "background",
+      "cellSize": [1024, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 786432,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "panorama",
+          "source": "sky-motel-sunrise.raw.png",
+          "prompt": "360-degree horizontally seamless 1024x512 cerulean-blue twilight and blazing golden-amber sunrise rays sky dome panorama over misty PNW pine ridges."
+        }
+      ]
+    },
+    {
+      "id": "sky-swamp-twilight",
+      "kind": "background",
+      "cellSize": [1024, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 786432,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "panorama",
+          "source": "sky-swamp-twilight.raw.png",
+          "prompt": "360-degree horizontally seamless 1024x512 moody stormy PNW swamp twilight sky dome panorama with dark slate storm clouds, evergreen treeline, and distant cooling towers."
+        }
+      ]
+    },
+    {
+      "id": "sky-hub-sunset",
+      "kind": "background",
+      "cellSize": [1024, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "center",
+      "scaleMode": "cover",
+      "format": "webp",
+      "bleed": true,
+      "maxBytes": 786432,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "panorama",
+          "source": "sky-hub-sunset.raw.png",
+          "prompt": "360-degree horizontally seamless 1024x512 golden-hour outpost sunset sky dome panorama with backlit amber-peach clouds over dark PNW ridges and valley fog."
+        }
+      ]
+    },
+    {
+      "id": "foliage-douglas-fir",
+      "kind": "background",
+      "cellSize": [512, 512],
+      "hiDpiScale": 1,
+      "padding": 0,
+      "anchor": "bottom-center",
+      "scaleMode": "cover",
+      "format": "png",
+      "bleed": true,
+      "maxBytes": 786432,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        {
+          "name": "card",
+          "source": "foliage-douglas-fir.raw.png",
+          "prompt": "Alpha-cutout despilled 512x512 photorealistic Pacific Northwest Douglas fir bough and pinecone foliage card with green-edge RGB bleed fill for crisp mipmapping."
+        }
+      ]
+    }
+  ]
+}

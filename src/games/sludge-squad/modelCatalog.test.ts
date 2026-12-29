@@ -16,6 +16,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ToxicEntitiesRenderer } from "./entities3d.ts";
 import {
   HORDE_AND_PROP_IDS,
+  NATIVE_PBR_ORGANIC_IDS,
   TOXIC_MODEL_IDS,
   ToxicModelCatalog,
   type CatalogModelId,
@@ -24,7 +25,14 @@ import { SludgeSquadSimulation } from "./simulation.ts";
 import type { SimInputFrame } from "./types.ts";
 import { ToxicViewmodelRenderer } from "./viewmodels.ts";
 import { ToxicWorldRenderer } from "./worldBuilder.ts";
-import { MARSH_WATER_LEVEL_Y, sampleTerrainHeight, sampleTerrainNormal } from "./worldData.ts";
+import {
+  createToxicWorldLayout,
+  createWorldLayoutForOperation,
+  MARSH_WATER_LEVEL_Y,
+  sampleTerrainHeight,
+  sampleTerrainNormal,
+} from "./worldData.ts";
+import { createToxicWorldTextures } from "./worldTextures.ts";
 
 const NEUTRAL_INPUT: SimInputFrame = {
   moveX: 0,
@@ -213,16 +221,16 @@ const EXPECTED_LIGHT_BUDGETS: Readonly<Record<CatalogModelId, number>> = {
   "operator-drone": 4,
   "slob-boss": 4,
   "sludge-nest": 4,
-  "zombie-roamer": 2,
-  "zombie-sprinter": 2,
-  "zombie-nuker": 2,
-  "zombie-spitter": 2,
-  "zombie-goon": 2,
-  "commando-walter": 2,
-  "commando-ruby": 2,
-  "commando-cato": 2,
-  "commando-astrid": 2,
-  "npc-leon": 2,
+  "zombie-roamer": 3,
+  "zombie-sprinter": 3,
+  "zombie-nuker": 4,
+  "zombie-spitter": 3,
+  "zombie-goon": 4,
+  "commando-walter": 4,
+  "commando-ruby": 4,
+  "commando-cato": 4,
+  "commando-astrid": 4,
+  "npc-leon": 4,
   "winch-pylon": 2,
   "dead-pine": 2,
   "explosive-barrel": 2,
@@ -252,10 +260,13 @@ const EXPECTED_LIGHT_BUDGETS: Readonly<Record<CatalogModelId, number>> = {
   "vm-sidearm": 4,
   "vm-katana": 4,
   "vm-fire-axe": 4,
-  "zombie-skunk": 2,
-  "zombie-snare": 2,
-  "zombie-stalker": 2,
+  "zombie-skunk": 4,
+  "zombie-snare": 3,
+  "zombie-stalker": 3,
   "landmark-church": 4,
+  "motel-wing": 4,
+  "cliff-boulder": 4,
+  "sludge-tendril-arch": 4,
 };
 
 describe("ToxicModelCatalog", () => {
@@ -264,8 +275,8 @@ describe("ToxicModelCatalog", () => {
     const scene = new Scene(engine);
     const catalog = new ToxicModelCatalog(scene);
 
-    expect(TOXIC_MODEL_IDS).toHaveLength(52);
-    expect(catalog.getTotalModelCount()).toBe(52);
+    expect(TOXIC_MODEL_IDS).toHaveLength(55);
+    expect(catalog.getTotalModelCount()).toBe(55);
     expect(catalog.areModelsReady()).toBe(true);
     expect(catalog.getLoadedModelCount()).toBe(0);
 
@@ -321,7 +332,7 @@ describe("ToxicModelCatalog", () => {
     engine.dispose();
   });
 
-  it("loads all 52 models with a mock loader, converts horde/prop PBR to frozen 2-light StandardMaterial, keeps hero PBR at 4 lights, and instantiates cleanly", async () => {
+  it("loads all 55 models with a mock loader, converts horde/prop PBR to frozen 2-light StandardMaterial, keeps hero PBR at 4 lights, and instantiates cleanly", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
@@ -334,20 +345,23 @@ describe("ToxicModelCatalog", () => {
       expect(catalog.areModelsReady()).toBe(true);
     });
 
-    expect(catalog.getLoadedModelCount()).toBe(52);
+    expect(catalog.getLoadedModelCount()).toBe(55);
+    // 4 aliased organic models (zombie-spitter, zombie-snare, commando-astrid, npc-leon) share canonical URLs -> 51 unique loads
+    expect(mockLoader).toHaveBeenCalledTimes(51);
     expect(onAllLoaded).toHaveBeenCalledOnce();
+    expect(NATIVE_PBR_ORGANIC_IDS.size).toBe(23);
+    expect(NATIVE_PBR_ORGANIC_IDS.has("motel-wing")).toBe(true);
+    expect(NATIVE_PBR_ORGANIC_IDS.has("cliff-boulder")).toBe(true);
+    expect(NATIVE_PBR_ORGANIC_IDS.has("sludge-tendril-arch")).toBe(true);
+    for (const id of NATIVE_PBR_ORGANIC_IDS) {
+      expect(HORDE_AND_PROP_IDS.has(id)).toBe(false);
+    }
     expect(HORDE_AND_PROP_IDS.has("frag-grenade")).toBe(false);
     expect(HORDE_AND_PROP_IDS.has("maverick-hmg-turret")).toBe(false);
     expect(HORDE_AND_PROP_IDS.has("extraction-chopper")).toBe(false);
     expect(HORDE_AND_PROP_IDS.has("class-locker")).toBe(false);
     expect(HORDE_AND_PROP_IDS.has("landmark-church")).toBe(false);
     for (const id of [
-      "zombie-goon",
-      "commando-walter",
-      "commando-ruby",
-      "commando-cato",
-      "commando-astrid",
-      "npc-leon",
       "helipad-flare",
       "fort-shock-coil",
       "fort-auto-turret",
@@ -952,7 +966,7 @@ describe("ToxicModelCatalog", () => {
     }
 
     // 2. Load .glb models and swap Maverick: fallbacks disposed, .glb front pivots negate steerAngle & wheels keep +spin
-    await catalog.loadProgressive({ batchSize: 52 });
+    await catalog.loadProgressive({ batchSize: 55 });
     entities.rebuildHeroModels();
 
     expect(scene.getTransformNodeByName("fb-mav-wheel-fl-pivot")).toBeNull();
@@ -1225,15 +1239,17 @@ describe("ToxicModelCatalog", () => {
 
     expect(completed).toBe(true);
     expect(catalog.areModelsReady()).toBe(true);
-    expect(catalog.getLoadedModelCount()).toBe(52);
+    expect(catalog.getLoadedModelCount()).toBe(55);
+    // 4 aliased organic models (zombie-spitter, zombie-snare, commando-astrid, npc-leon) share canonical URLs -> 51 unique loads
+    expect(mockLoader).toHaveBeenCalledTimes(51);
     expect(onAllLoaded).toHaveBeenCalledOnce();
     expect(HORDE_AND_PROP_IDS.has("frag-grenade")).toBe(false);
-    expect(progressLog).toHaveLength(52);
+    expect(progressLog).toHaveLength(55);
     expect(progressLog[0]?.loaded).toBe(1);
-    expect(progressLog[51]?.loaded).toBe(52);
-    expect(progressLog.every((p) => p.total === 52)).toBe(true);
-    // 52 models in batches of 3 -> 18 batches -> 17 inter-batch yields
-    expect(yieldFrame).toHaveBeenCalledTimes(17);
+    expect(progressLog[54]?.loaded).toBe(55);
+    expect(progressLog.every((p) => p.total === 55)).toBe(true);
+    // 55 models in batches of 3 -> 19 batches -> 18 inter-batch yields
+    expect(yieldFrame).toHaveBeenCalledTimes(18);
 
     catalog.dispose();
 
@@ -1571,7 +1587,7 @@ describe("ToxicModelCatalog", () => {
     });
     const entities = new ToxicEntitiesRenderer(scene, catalog);
 
-    await catalog.loadProgressive({ batchSize: 52 });
+    await catalog.loadProgressive({ batchSize: 55 });
     entities.rebuildFromModels();
 
     // Activate shader warmup: 1 representative slot of each zombie archetype, boss, drone, tracer, explosion, mist, puddle
@@ -1648,7 +1664,7 @@ describe("ToxicModelCatalog", () => {
       shadowCasterRegistrar: mockRegistrar,
     });
 
-    await catalog.loadProgressive({ batchSize: 52 });
+    await catalog.loadProgressive({ batchSize: 55 });
     entities.rebuildFromModels();
 
     // Zero zombies, drone, or range targets registered as shadow casters (only Maverick, Boss, Fortifications)
@@ -1709,7 +1725,7 @@ describe("ToxicModelCatalog", () => {
       },
     });
 
-    await catalog.loadProgressive({ batchSize: 52 });
+    await catalog.loadProgressive({ batchSize: 55 });
     entities.rebuildFromModels();
 
     // 1. Maverick roof HMG flash is a multi-plane TransformNode rig (ZERO CreateSphere yellow balls, excluded from shadow casters)
@@ -1882,11 +1898,11 @@ describe("ToxicModelCatalog", () => {
       expect(catalog.areModelsReady()).toBe(true);
     });
 
-    const roamerSpec = catalog.getAssetSpec("zombie-roamer");
-    const roamerContainer = roamerSpec ? containerBySource.get(roamerSpec.url) : undefined;
-    const wetStd = roamerContainer?.materials[0] as StandardMaterial | undefined;
-    const skinStd = roamerContainer?.materials[1] as StandardMaterial | undefined;
-    const clothStd = roamerContainer?.materials[2] as StandardMaterial | undefined;
+    const propSpec = catalog.getAssetSpec("sandbag-bunker");
+    const propContainer = propSpec ? containerBySource.get(propSpec.url) : undefined;
+    const wetStd = propContainer?.materials[0] as StandardMaterial | undefined;
+    const skinStd = propContainer?.materials[1] as StandardMaterial | undefined;
+    const clothStd = propContainer?.materials[2] as StandardMaterial | undefined;
 
     expect(wetStd).toBeInstanceOf(StandardMaterial);
     expect(wetStd?.specularPower).toBe(64);
@@ -1906,6 +1922,17 @@ describe("ToxicModelCatalog", () => {
     expect(clothStd?.specularPower).toBe(10);
     expect(clothStd?.specularColor.r ?? 0).toBeCloseTo(0.04, 2);
 
+    // Hunyuan3D organic matte PBR models retain native PBRMaterial and clamp untextured scalar roughness >= 0.45
+    const roamerSpec = catalog.getAssetSpec("zombie-roamer");
+    const roamerContainer = roamerSpec ? containerBySource.get(roamerSpec.url) : undefined;
+    const roamerMat0 = roamerContainer?.materials[0] as PBRMaterial | undefined;
+    const roamerMat1 = roamerContainer?.materials[1] as PBRMaterial | undefined;
+    expect(roamerMat0).toBeInstanceOf(PBRMaterial);
+    expect(roamerMat0?.roughness).toBeCloseTo(0.45, 2);
+    expect(roamerMat0?.maxSimultaneousLights).toBe(3);
+    expect(roamerMat1).toBeInstanceOf(PBRMaterial);
+    expect(roamerMat1?.roughness).toBeCloseTo(0.48, 2);
+
     catalog.dispose();
     scene.dispose();
     engine.dispose();
@@ -1923,7 +1950,7 @@ describe("ToxicModelCatalog", () => {
     });
     const entities = new ToxicEntitiesRenderer(scene, catalog);
 
-    await catalog.loadProgressive({ batchSize: 52 });
+    await catalog.loadProgressive({ batchSize: 55 });
     entities.rebuildFromModels();
 
     // 1. Warmup stages all new E1 VFX rigs & pools, then cleanly disables them
@@ -2489,7 +2516,7 @@ describe("ToxicModelCatalog", () => {
     expect(rangeSparkMat0?.alphaMode).toBe(Constants.ALPHA_ADD);
 
     // 2. Load all 41 models & swap hero/fortification rigs
-    await catalog.loadProgressive({ batchSize: 52 });
+    await catalog.loadProgressive({ batchSize: 55 });
     entities.rebuildHeroModels();
 
     // Maverick Roof HMG Turret (.glb): fallbacks disposed, TurretPitch & BarrelL/R bound
@@ -2843,7 +2870,7 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getMeshByName("goon-slam-ring-0")?.isEnabled()).toBe(true);
 
     // 2. Load all 41 models and hot-swap Goon + Floodlight Generator rigs
-    await catalog.loadProgressive({ batchSize: 52 });
+    await catalog.loadProgressive({ batchSize: 55 });
     entities.rebuildFromModels();
 
     // Goon .glb rig: CrystalCrown bound, arms raised overhead on goon-slam-windup, slam lunge on goon-slam-recover
@@ -3066,7 +3093,7 @@ describe("ToxicModelCatalog", () => {
     const entities = new ToxicEntitiesRenderer(scene, catalog);
 
     // Load all 41 models & swap to .glb pools BEFORE any Goon slam occurs (triggers disposeZombieFallbacks())
-    await catalog.loadProgressive({ batchSize: 52 });
+    await catalog.loadProgressive({ batchSize: 55 });
     entities.rebuildFromModels();
     expect(scene.getTransformNodeByName("zombie-slot-0")).toBeNull();
 
@@ -3285,10 +3312,10 @@ describe("ToxicModelCatalog", () => {
     });
 
     const catalog = new ToxicModelCatalog(scene, { loader: mockLoader, autoLoad: false });
-    await catalog.loadProgressive({ batchSize: 52 });
+    await catalog.loadProgressive({ batchSize: 55 });
 
-    const zombieSpec = catalog.getAssetSpec("zombie-roamer");
-    const zombieRec = zombieSpec ? recordsBySource.get(zombieSpec.url) : undefined;
+    const propSpec = catalog.getAssetSpec("sandbag-bunker");
+    const zombieRec = propSpec ? recordsBySource.get(propSpec.url) : undefined;
     expect(zombieRec).toBeDefined();
     if (zombieRec) {
       // Orphaned metallic/ambient/unlit-bump maps are disposed immediately and removed from container.textures
@@ -3329,9 +3356,9 @@ describe("ToxicModelCatalog", () => {
       expect(convertedUnlit.isFrozen).toBe(true);
     }
 
-    // Hero PBR models (including promoted landmark-church) keep all PBR textures intact
-    for (const heroId of ["maverick-truck", "landmark-church"] as const) {
-      const heroSpec = catalog.getAssetSpec(heroId);
+    // All 16 Hunyuan3D organic PBR models keep native PBRMaterial & every texture (albedo/bump/metallic/ambient) with anisotropy=4
+    for (const organicId of NATIVE_PBR_ORGANIC_IDS) {
+      const heroSpec = catalog.getAssetSpec(organicId);
       const heroRec = heroSpec ? recordsBySource.get(heroSpec.url) : undefined;
       expect(heroRec).toBeDefined();
       if (heroRec) {
@@ -3339,6 +3366,13 @@ describe("ToxicModelCatalog", () => {
         expect(heroRec.metallicDispose).not.toHaveBeenCalled();
         expect(heroRec.ambientDispose).not.toHaveBeenCalled();
         expect(heroRec.container.textures).toHaveLength(7);
+        const pbr = heroRec.container.materials[0] as PBRMaterial;
+        expect(pbr).toBeInstanceOf(PBRMaterial);
+        expect(pbr.albedoTexture?.anisotropicFilteringLevel).toBe(4);
+        expect(pbr.bumpTexture?.anisotropicFilteringLevel).toBe(4);
+        expect(pbr.metallicTexture?.anisotropicFilteringLevel).toBe(4);
+        expect(pbr.ambientTexture?.anisotropicFilteringLevel).toBe(4);
+        expect(pbr.maxSimultaneousLights).toBeLessThanOrEqual(4);
       }
     }
 
@@ -3466,19 +3500,17 @@ describe("ToxicModelCatalog", () => {
     const world = new ToxicWorldRenderer(scene, sim.world, catalog);
     const entities = new ToxicEntitiesRenderer(scene, catalog);
 
-    // V2: Reflective wet mud puddles & sludge wired cleanly with 0 extra lights + Outpost Hub clutter
+    // V2: Physical PBR wet mud puddles (roughness 0.14, dark obsidian tint) & sludge wired cleanly with 0 extra lights + Outpost Hub clutter
     expect(world.getActiveLightCount()).toBeLessThanOrEqual(4);
-    const puddleMat = scene.getMaterialByName("toxic-mud-puddle-mat") as StandardMaterial | null;
+    const puddleMat = scene.getMaterialByName("toxic-mud-puddle-mat") as PBRMaterial | null;
     const mudSludgeMat = scene.getMaterialByName("toxic-mud-sludge-mat") as StandardMaterial | null;
-    expect(puddleMat).not.toBeNull();
+    expect(puddleMat).toBeInstanceOf(PBRMaterial);
     expect(puddleMat?.isFrozen).toBe(true);
     expect(puddleMat?.maxSimultaneousLights).toBe(2);
+    expect(puddleMat?.roughness).toBeCloseTo(0.14, 2);
+    expect(puddleMat?.metallic).toBe(0);
     expect(mudSludgeMat).not.toBeNull();
-    if (scene.environmentTexture) {
-      expect(puddleMat?.reflectionTexture).toBe(scene.environmentTexture);
-      expect(puddleMat?.reflectionFresnelParameters.isEnabled).toBe(true);
-      expect(mudSludgeMat?.reflectionTexture).toBe(scene.environmentTexture);
-    }
+    expect(mudSludgeMat?.reflectionTexture).toBeNull();
     expect(scene.getMeshByName("hub-clutter-tarp")).not.toBeNull();
     expect(scene.getMeshByName("hub-clutter-tarp")?.isWorldMatrixFrozen).toBe(true);
 
@@ -3489,7 +3521,7 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getTransformNodeByName("hub-leon-npc-root")?.isEnabled()).toBe(true);
 
     // Load all 41 models & hot-swap Leon NPC, 4 Commando rigs, and 3-tint Roamer pool
-    await catalog.loadProgressive({ batchSize: 52 });
+    await catalog.loadProgressive({ batchSize: 55 });
     world.rebuildFromModels();
     entities.rebuildHeroModels();
     entities.buildZombieModelPoolForKind("roamer");
@@ -3808,7 +3840,7 @@ describe("ToxicModelCatalog", () => {
 
     const catalog = new ToxicModelCatalog(scene, { loader, autoLoad: false });
     const entities = new ToxicEntitiesRenderer(scene, catalog);
-    await catalog.loadProgressive({ batchSize: 52 });
+    await catalog.loadProgressive({ batchSize: 55 });
     entities.buildZombieModelPoolForKind("roamer");
 
     // Exactly 2 cloned templates (crimson & denim) — never 9 templates across ArmL/ArmR/olive!
@@ -3819,23 +3851,23 @@ describe("ToxicModelCatalog", () => {
       "roamer-cloth-denim",
     ]);
 
-    // Variant 0 (slot 0) keeps original olive TatteredFlannel on Torso, ArmL, and ArmR
+    // Variant 0 (slot 0) keeps original olive TatteredFlannel PBR on Torso, ArmL, and ArmR
     const slot0Torso = scene.getTransformNodeByName("glb-zombie-roamer-0_Torso");
-    expect(slot0Torso?.getChildMeshes(false)[0]?.material?.name).toBe("TatteredFlannel_lite");
+    expect(slot0Torso?.getChildMeshes(false)[0]?.material?.name).toBe("TatteredFlannel");
 
-    // Variant 1 (slot 1) swaps Torso to crimson while keeping ArmL & ArmR on shared TatteredFlannel
+    // Variant 1 (slot 1) swaps Torso to crimson while keeping ArmL & ArmR on shared TatteredFlannel PBR
     const slot1Torso = scene.getTransformNodeByName("glb-zombie-roamer-1_Torso");
     const slot1ArmL = scene.getTransformNodeByName("glb-zombie-roamer-1_ArmL");
     const slot1ArmR = scene.getTransformNodeByName("glb-zombie-roamer-1_ArmR");
     expect(slot1Torso?.getChildMeshes(false)[0]?.material?.name).toBe("roamer-cloth-crimson");
-    expect(slot1ArmL?.getChildMeshes(false)[0]?.material?.name).toBe("TatteredFlannel_lite");
-    expect(slot1ArmR?.getChildMeshes(false)[0]?.material?.name).toBe("TatteredFlannel_lite");
+    expect(slot1ArmL?.getChildMeshes(false)[0]?.material?.name).toBe("TatteredFlannel");
+    expect(slot1ArmR?.getChildMeshes(false)[0]?.material?.name).toBe("TatteredFlannel");
 
-    // Variant 2 (slot 2) swaps Torso to denim while keeping ArmL & ArmR on shared TatteredFlannel
+    // Variant 2 (slot 2) swaps Torso to denim while keeping ArmL & ArmR on shared TatteredFlannel PBR
     const slot2Torso = scene.getTransformNodeByName("glb-zombie-roamer-2_Torso");
     const slot2ArmL = scene.getTransformNodeByName("glb-zombie-roamer-2_ArmL");
     expect(slot2Torso?.getChildMeshes(false)[0]?.material?.name).toBe("roamer-cloth-denim");
-    expect(slot2ArmL?.getChildMeshes(false)[0]?.material?.name).toBe("TatteredFlannel_lite");
+    expect(slot2ArmL?.getChildMeshes(false)[0]?.material?.name).toBe("TatteredFlannel");
 
     entities.dispose();
     catalog.dispose();
@@ -3855,7 +3887,7 @@ describe("ToxicModelCatalog", () => {
     const entities = new ToxicEntitiesRenderer(scene, catalog);
     const initialLightCount = scene.lights.length;
 
-    await catalog.loadProgressive({ batchSize: 52 });
+    await catalog.loadProgressive({ batchSize: 55 });
     entities.rebuildFromModels();
 
     sim.startMission("strike");
@@ -4063,21 +4095,21 @@ describe("ToxicModelCatalog", () => {
       expect(scene.getTransformNodeByName(`fort-wreckage-${fort0.id}`)?.isEnabled()).toBe(true);
     }
 
-    // 6. Sniper Scope ADS extends mid-distance zombie LOD threshold (2.6x) so zoomed targets at 24m render full sculpted .glb models
+    // 6. Sniper Scope ADS extends distant zombie LOD threshold (2.6x) so zoomed targets at 61m render full sculpted .glb models
     const prevCamera = scene.activeCamera;
     const scopeCam = new UniversalCamera("sniper-lod-test-cam", new Vector3(0, 1.7, 17), scene);
-    scopeCam.setTarget(new Vector3(0, 1.7, 42));
+    scopeCam.setTarget(new Vector3(0, 1.7, 78));
     scene.activeCamera = scopeCam;
     sim.player.x = 0;
     sim.player.z = 17;
     sim.player.inVehicle = false;
     sim.enemies = [
-      makeSpecial(201, "roamer", { x: -3.0, z: 41.5 }),
-      makeSpecial(202, "skunk", { x: -1.8, z: 41.5 }),
-      makeSpecial(203, "roamer", { x: -0.6, z: 41.5 }),
-      makeSpecial(204, "goon", { x: 0.6, z: 41.5 }),
-      makeSpecial(205, "sprinter", { x: 1.8, z: 41.5 }),
-      makeSpecial(206, "stalker", { x: 3.0, z: 41.5 }),
+      makeSpecial(201, "roamer", { x: -3.0, z: 78 }),
+      makeSpecial(202, "skunk", { x: -1.8, z: 78 }),
+      makeSpecial(203, "roamer", { x: -0.6, z: 78 }),
+      makeSpecial(204, "goon", { x: 0.6, z: 78 }),
+      makeSpecial(205, "sprinter", { x: 1.8, z: 78 }),
+      makeSpecial(206, "stalker", { x: 3.0, z: 78 }),
     ];
     sim.player.activeWeapon = "assault-rifle";
     sim.player.adsBlend = 0;
@@ -4085,6 +4117,36 @@ describe("ToxicModelCatalog", () => {
     const lodBatch = scene.getMeshByName("zombie-lod-batch") as Mesh | null;
     expect(lodBatch?.thinInstanceCount ?? 0).toBe(6);
 
+    // Mid-distance enemies at 30m ALWAYS stay full sculpted Hunyuan3D .glb (zero boxy mannequins in combat!)
+    sim.enemies = [
+      makeSpecial(211, "roamer", { x: -2.0, z: 47 }),
+      makeSpecial(212, "sprinter", { x: 0.0, z: 47 }),
+      makeSpecial(213, "skunk", { x: 2.0, z: 47 }),
+      makeSpecial(214, "snare", { x: -1.0, z: 49 }),
+      makeSpecial(215, "goon", { x: 1.0, z: 49 }),
+    ];
+    entities.sync(sim, 1 / 60);
+    expect(lodBatch?.thinInstanceCount ?? 0).toBe(0);
+
+    // Far-mid horde beyond 36m (at 40m) smoothly transitions into the 1-draw-call LOD batch for Xbox Series S perf
+    sim.enemies = [
+      makeSpecial(221, "roamer", { x: -2.0, z: 57 }),
+      makeSpecial(222, "sprinter", { x: 0.0, z: 57 }),
+      makeSpecial(223, "skunk", { x: 2.0, z: 57 }),
+      makeSpecial(224, "snare", { x: -1.0, z: 58 }),
+      makeSpecial(225, "goon", { x: 1.0, z: 58 }),
+    ];
+    entities.sync(sim, 1 / 60);
+    expect(lodBatch?.thinInstanceCount ?? 0).toBe(5);
+
+    sim.enemies = [
+      makeSpecial(201, "roamer", { x: -3.0, z: 78 }),
+      makeSpecial(202, "skunk", { x: -1.8, z: 78 }),
+      makeSpecial(203, "roamer", { x: -0.6, z: 78 }),
+      makeSpecial(204, "goon", { x: 0.6, z: 78 }),
+      makeSpecial(205, "sprinter", { x: 1.8, z: 78 }),
+      makeSpecial(206, "stalker", { x: 3.0, z: 78 }),
+    ];
     sim.player.activeWeapon = "mk110-sniper";
     sim.player.adsBlend = 1;
     entities.sync(sim, 1 / 60);
@@ -4098,6 +4160,280 @@ describe("ToxicModelCatalog", () => {
     entities.dispose();
     catalog.dispose();
     expect(scene.getTransformNodeByName("toxic-entities-root")).toBeNull();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("animates single-mesh organic Hunyuan3D zombies & commandos without legacy subparts, suppresses Thunder #FF6A1A beam cylinders, and wires OP 02 Douglas Fir foliage & Hub foreground props cleanly", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("organic-test-cam", new Vector3(0, 2, -60), scene);
+    scene.activeCamera = camera;
+    const sim = new SludgeSquadSimulation("strike");
+
+    // Mock single-mesh organic Hunyuan3D loader with NO legacy procedural sub-mesh names (BodyPivot, Head, ArmL, etc.)
+    const organicLoader = vi.fn((source: string | ArrayBufferView, targetScene: Scene) => {
+      const srcStr = typeof source === "string" ? source : "buf";
+      const pbrMat = new PBRMaterial(`organic-pbr-${srcStr}`, targetScene);
+      const albedoTex = new BaseTexture(targetScene);
+      pbrMat.albedoTexture = albedoTex;
+      const srcMesh = new Mesh(`organic-src-${srcStr}`, targetScene);
+      srcMesh.material = pbrMat;
+      const container = {
+        materials: [pbrMat],
+        meshes: [srcMesh],
+        textures: [albedoTex],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const rootNode = new TransformNode(nameFn("Root"), targetScene);
+          const bodyMesh = new Mesh(nameFn("OrganicMesh"), targetScene);
+          bodyMesh.material = pbrMat;
+          bodyMesh.parent = rootNode;
+          return {
+            rootNodes: [rootNode],
+            animationGroups: [],
+            dispose: () => {
+              bodyMesh.dispose();
+              rootNode.dispose();
+            },
+          };
+        },
+        dispose: () => {
+          srcMesh.dispose();
+          pbrMat.dispose(false, false);
+          albedoTex.dispose();
+        },
+      } as unknown as AssetContainer;
+      return Promise.resolve(container);
+    });
+
+    const catalog = new ToxicModelCatalog(scene, { loader: organicLoader, autoLoad: false });
+    const world = new ToxicWorldRenderer(scene, sim.world, catalog);
+    const entities = new ToxicEntitiesRenderer(scene, catalog);
+    await catalog.loadProgressive({ batchSize: 55 });
+    world.rebuildFromModels();
+    entities.rebuildFromModels();
+
+    // Verify OP 02 Douglas Fir foliage prototype, highway centerlines, and Hub sculpted foreground sandbags/crates/cables
+    expect(scene.getMeshByName("op2-conifer-foliage-proto")).not.toBeNull();
+    expect(scene.getMeshByName("op2-highway-centerlines")).not.toBeNull();
+    expect(scene.getMeshByName("hub-fg-sandbag-stacks")).not.toBeNull();
+    expect(scene.getMeshByName("hub-fg-supply-crates")).not.toBeNull();
+    expect(scene.getMeshByName("hub-fg-power-cables")).not.toBeNull();
+
+    // Verify biome atmosphere switches sync scene.environmentIntensity cleanly
+    world.setAtmospherePreset("red-tide");
+    expect(scene.environmentIntensity).toBeCloseTo(0.92, 2);
+    world.setAtmospherePreset("slob-blitz");
+    expect(scene.environmentIntensity).toBeCloseTo(0.86, 2);
+    world.setAtmospherePreset("sludge-valley", { hubMode: true });
+    expect(scene.environmentIntensity).toBeCloseTo(0.85, 2);
+
+    // Single-mesh organic Roamer retains its native PBRMaterial (never overwritten by procedural plaid!)
+    sim.startMission("strike");
+    sim.enemies = [];
+    sim.spawnHordeAround(0, -48, 2, false);
+    const z0 = sim.enemies[0];
+    if (z0) {
+      sim.enemies[0] = {
+        ...z0,
+        kind: "roamer",
+        walkPhase: 1.1,
+        hitFlashSec: 0.12,
+        burnSec: 2.0,
+      };
+    }
+    if (sim.squadmates[0]) {
+      sim.squadmates[0].walkPhase = 1.2;
+      sim.squadmates[0].fireFlashSec = 0.08;
+    }
+    entities.sync(sim, 1 / 60);
+
+    const roamerRoot = scene.getTransformNodeByName("glb-zombie-roamer-0_root");
+    expect(roamerRoot).not.toBeNull();
+    expect(Math.abs(roamerRoot?.rotation.z ?? 0)).toBeGreaterThan(0.01);
+    const roamerBody = roamerRoot
+      ?.getChildMeshes(false)
+      .find((m) => m.name.includes("OrganicMesh"));
+    expect(roamerBody?.material).toBeInstanceOf(PBRMaterial);
+
+    // Burning zombie uses multi-lobe additive flame cluster (zero flat vertical rectangle cards!)
+    const burnMat = scene.getMaterialByName("zombie-burn-mat") as StandardMaterial | null;
+    expect(burnMat?.alphaMode).toBe(Constants.ALPHA_ADD);
+
+    // Thunder suppresses rigid #FF6A1A tracer beam cylinders while still rendering billowing flame puffs
+    sim.vehicle.kind = "thunder";
+    sim.vehicle.turretCooldownSec = 0.25;
+    sim.tracers = [
+      {
+        id: 9001,
+        x0: 0,
+        y0: 2,
+        z0: -50,
+        x1: 0,
+        y1: 2,
+        z1: -34,
+        colorHex: "#FF6A1A",
+        ttlSec: 0.08,
+        maxTtlSec: 0.1,
+      },
+    ];
+    entities.sync(sim, 1 / 60);
+    const tracerMesh = scene.getMeshByName("tracer-slot-0") as Mesh | null;
+    expect(tracerMesh?.thinInstanceCount ?? 0).toBe(0);
+    const flameMesh = scene.getMeshByName("thunder-flame-jet-batch") as Mesh | null;
+    expect(flameMesh?.thinInstanceCount ?? 0).toBeGreaterThan(0);
+
+    // 3 new Hunyuan3D world props (motel-wing, cliff-boulder, sludge-tendril-arch) wire cleanly & hide boxy procedural fallbacks
+    expect(scene.getTransformNodeByName("glb-motel-wing-w_root")).not.toBeNull();
+    expect(scene.getTransformNodeByName("glb-motel-wing-e_root")).not.toBeNull();
+    expect(scene.getTransformNodeByName("glb-motel-wing-nw_root")).not.toBeNull();
+    expect(scene.getTransformNodeByName("glb-motel-wing-ne_root")).not.toBeNull();
+    expect(scene.getMeshByName("op3-motel-buildings")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("op3-motel-windows")?.isEnabled()).toBe(false);
+    const cliffBatch = scene.getMeshByName("glb-cliff-boulder-batch") as Mesh | null;
+    expect(cliffBatch?.thinInstanceCount ?? 0).toBeGreaterThan(10);
+    expect(scene.getMeshByName("op2-cliff-escarpments")?.isVisible).toBe(false);
+    const archHorizonBatch = scene.getMeshByName("glb-sludge-arch-horizon-batch") as Mesh | null;
+    expect(archHorizonBatch?.thinInstanceCount ?? 0).toBeGreaterThanOrEqual(4);
+
+    world.dispose();
+    entities.dispose();
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("deduplicates aliased Hunyuan3D ManagedModelAssets by canonical URL and disposes each unique AssetContainer once", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const loadCountByUrl = new Map<string, number>();
+    const disposeSpyByUrl = new Map<string, ReturnType<typeof vi.fn>>();
+    const baseLoader = createMockAssetLoader();
+    const wrappedLoader = vi.fn(async (source: string | ArrayBufferView, targetScene: Scene) => {
+      const key = typeof source === "string" ? source : "buf";
+      loadCountByUrl.set(key, (loadCountByUrl.get(key) ?? 0) + 1);
+      const container = await baseLoader(source, targetScene);
+      const origDispose = container.dispose.bind(container);
+      const disposeSpy = vi.fn(() => {
+        origDispose();
+      });
+      container.dispose = disposeSpy;
+      disposeSpyByUrl.set(key, disposeSpy);
+      return container;
+    });
+
+    const catalog = new ToxicModelCatalog(scene, { loader: wrappedLoader });
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+
+    // 55 catalog IDs share 4 canonical URLs -> exactly 51 unique loader invocations
+    expect(catalog.getTotalModelCount()).toBe(55);
+    expect(catalog.getLoadedModelCount()).toBe(55);
+    expect(wrappedLoader).toHaveBeenCalledTimes(51);
+    for (const count of loadCountByUrl.values()) {
+      expect(count).toBe(1);
+    }
+
+    const aliasPairs: readonly (readonly [CatalogModelId, CatalogModelId])[] = [
+      ["zombie-spitter", "zombie-roamer"],
+      ["zombie-snare", "zombie-stalker"],
+      ["commando-astrid", "commando-ruby"],
+      ["npc-leon", "commando-walter"],
+    ];
+    for (const [aliasId, canonicalId] of aliasPairs) {
+      const aliasSpec = catalog.getAssetSpec(aliasId);
+      const canonicalSpec = catalog.getAssetSpec(canonicalId);
+      expect(aliasSpec?.id).toBe(aliasId);
+      expect(aliasSpec?.url).toBe(canonicalSpec?.url);
+      expect(catalog.isLoaded(aliasId)).toBe(true);
+      const inst = catalog.instantiate(aliasId, { namePrefix: `dedup-${aliasId}` });
+      expect(inst).not.toBeNull();
+      inst?.dispose();
+    }
+
+    // Disposing catalog (even twice) must dispose every unique AssetContainer exactly once
+    catalog.dispose();
+    catalog.dispose();
+    expect(disposeSpyByUrl.size).toBe(51);
+    for (const spy of disposeSpyByUrl.values()) {
+      expect(spy).toHaveBeenCalledTimes(1);
+    }
+
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("preserves authored OP 03 motel wing & pylon shadow-cull coordinates across biome toggles and unregisters superseded op3MotelBuildingsMesh", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const catalog = new ToxicModelCatalog(scene, { loader: createMockAssetLoader() });
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+
+    const valleyLayout = createToxicWorldLayout();
+    const motelLayout = createWorldLayoutForOperation("slob-blitz");
+    const world = new ToxicWorldRenderer(scene, valleyLayout, catalog, { deferBuild: true });
+
+    const mockShadowGenerator = {
+      addShadowCaster: vi.fn(),
+      removeShadowCaster: vi.fn(),
+    };
+    Reflect.set(world, "shadowGenerator", mockShadowGenerator);
+    const textures = createToxicWorldTextures(scene, { skipHeavyBumps: true });
+    world.buildWithTextures(textures);
+    world.rebuildFromModels();
+
+    const getCasters = (): Array<{
+      readonly mesh: AbstractMesh;
+      readonly x: number;
+      readonly z: number;
+      readonly biomeHidden: boolean;
+    }> =>
+      Reflect.get(world, "staticShadowCasters") as Array<{
+        readonly mesh: AbstractMesh;
+        readonly x: number;
+        readonly z: number;
+        readonly biomeHidden: boolean;
+      }>;
+
+    // Superseded boxy op3-motel-buildings must be unregistered once glb-motel-wing-* instances replace it
+    expect(getCasters().some((c) => c.mesh.name === "op3-motel-buildings")).toBe(false);
+
+    // Toggle biomes: sludge-valley -> neon-motel -> sludge-valley -> neon-motel
+    world.rebuildForBiome(motelLayout);
+    world.rebuildForBiome(valleyLayout);
+    world.rebuildForBiome(motelLayout);
+
+    const pylonEntry = getCasters().find((c) => c.mesh.name === "op3-motel-sign-pylon");
+    const wingWEntry = getCasters().find((c) => c.mesh.name.startsWith("glb-motel-wing-w_"));
+    const wingEEntry = getCasters().find((c) => c.mesh.name.startsWith("glb-motel-wing-e_"));
+    expect(pylonEntry).toBeDefined();
+    expect(wingWEntry).toBeDefined();
+    expect(wingEEntry).toBeDefined();
+    expect(pylonEntry?.x).toBeCloseTo(11.5, 2);
+    expect(pylonEntry?.z).toBeCloseTo(24.5, 2);
+    expect(pylonEntry?.biomeHidden).toBe(false);
+    expect(wingWEntry?.x).toBeCloseTo(-21.8, 2);
+    expect(wingWEntry?.z).toBeCloseTo(36.0, 2);
+    expect(wingWEntry?.biomeHidden).toBe(false);
+    expect(wingEEntry?.x).toBeCloseTo(21.8, 2);
+    expect(wingEEntry?.z).toBeCloseTo(36.0, 2);
+    expect(wingEEntry?.biomeHidden).toBe(false);
+
+    // Switching back out of OP 03 hides the OP 03 casters WITHOUT overwriting their authored (x, z)
+    world.rebuildForBiome(valleyLayout);
+    expect(pylonEntry?.biomeHidden).toBe(true);
+    expect(pylonEntry?.x).toBeCloseTo(11.5, 2);
+    expect(pylonEntry?.z).toBeCloseTo(24.5, 2);
+    expect(wingWEntry?.biomeHidden).toBe(true);
+    expect(wingWEntry?.x).toBeCloseTo(-21.8, 2);
+    expect(wingWEntry?.z).toBeCloseTo(36.0, 2);
+
+    Reflect.set(world, "shadowGenerator", null);
+    world.dispose();
+    catalog.dispose();
     scene.dispose();
     engine.dispose();
   });

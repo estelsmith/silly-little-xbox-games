@@ -78,7 +78,16 @@ export type WeaponId =
 export type MeleeWeaponId = "wonderboy-bat" | "katana" | "fire-axe";
 export type ThrowableKind = "frag" | "molotov" | "bait-grenade";
 export type WeaponRarityTier = 0 | 1 | 2 | 3 | 4;
-export type BarracksTabId = "play" | "class" | "loadout" | "armory";
+export type BarracksTabId = "play" | "class" | "loadout" | "armory" | "personalization";
+export type VisorAccentId = "sludge-cyan" | "crimson-ops" | "hazard-amber" | "toxic-lime";
+export type SquadPatchId = "skull-ops" | "hazard-core" | "v8-turbo" | "omega-shield";
+export type VehicleLiveryId = "olive-drab" | "midnight-ops" | "bio-hazard" | "crimson-raider";
+
+export interface PersonalizationSelection {
+  readonly visorAccent: VisorAccentId;
+  readonly squadPatch: SquadPatchId;
+  readonly vehicleLivery: VehicleLiveryId;
+}
 export type SludgeEyePhase = "dormant" | "watching" | "surge" | "cataclysm";
 export type SkillMorphId =
   | "base"
@@ -343,6 +352,8 @@ export interface SquadmateSimState {
   maxHp: number;
   downed: boolean;
   bleedoutSec: number;
+  cocooned?: boolean;
+  cocoonRespawnSec?: number;
   reviveProgress: number;
   revivingTarget: "none" | "player" | number;
   spareParts: number;
@@ -407,6 +418,8 @@ export interface SquadmateHudEntry {
   readonly maxHp: number;
   readonly downed: boolean;
   readonly bleedoutSec: number;
+  readonly cocooned?: boolean;
+  readonly cocoonRespawnSec?: number;
   readonly reviveProgress: number;
   readonly spareParts: number;
   readonly medkits: number;
@@ -678,6 +691,8 @@ export interface PlayerSimState {
   maxHearts: number;
   downed: boolean;
   bleedoutSec: number;
+  cocooned?: boolean;
+  cocoonSec?: number;
   reviveProgress: number;
   medkits: number;
   maxMedkits: number;
@@ -1154,6 +1169,7 @@ export interface ToxicHudSnapshot {
   readonly extractionRemainingSec: number;
   readonly extractionTotalSec: number;
   readonly extractionInside: boolean;
+  readonly extractionReadyToBoard?: boolean;
   readonly hp: number;
   readonly maxHp: number;
   readonly sludgeContamination: number;
@@ -1210,12 +1226,14 @@ export interface ToxicHudSnapshot {
   readonly audioMuted?: boolean;
   readonly lookSensitivity?: LookSensitivityPreset;
   readonly invertY?: boolean;
-  readonly barracksFocusSection: "operation" | "class" | "deploy";
+  readonly barracksFocusSection: "operation" | "class" | "deploy" | "jukebox";
   readonly loading?: ToxicLoadingState | null;
   readonly hearts?: number;
   readonly maxHearts?: number;
   readonly downed?: boolean;
   readonly bleedoutSec?: number;
+  readonly cocooned?: boolean;
+  readonly cocoonSec?: number;
   readonly reviveProgress?: number;
   readonly medkits?: number;
   readonly maxMedkits?: number;
@@ -1262,6 +1280,7 @@ export interface ToxicHudSnapshot {
   readonly barracksTab?: BarracksTabId;
   readonly selectedVehicle?: VehicleKind | "auto";
   readonly jukeboxTrack?: "hub" | "explore" | "horde" | "boss";
+  readonly personalization?: PersonalizationSelection;
   readonly sfxVolume?: number;
   readonly musicVolume?: number;
   readonly voiceVolume?: number;
@@ -1291,4 +1310,5 @@ export interface ToxicHudActions {
   readonly onUpgradeWeapon?: (weaponId: WeaponId) => void;
   readonly onAdjustVolume?: (channel: "sfx" | "music" | "voice", delta: number) => void;
   readonly onToggleSubtitles?: () => void;
+  readonly onSelectPersonalization?: (partial: Partial<PersonalizationSelection>) => void;
 }

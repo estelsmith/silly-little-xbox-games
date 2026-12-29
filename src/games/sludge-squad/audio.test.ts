@@ -4,6 +4,7 @@ import {
   computeStereoPan,
   computeVehicleTransmission,
   type MusicIntensityState,
+  PRIORITY_AUDIO_IDS,
   SludgeSquadAudio,
 } from "./audio.ts";
 import { AUDIO_ASSET_LIST } from "./assets/audio.generated.ts";
@@ -1730,6 +1731,40 @@ describe("SludgeSquadAudio", () => {
       .slice(beforeAfterCooldown)
       .map((s) => (s.buffer as MockAudioBuffer | null)?.__url ?? "");
     expect(afterCooldownUrls.filter((u) => /molotov-shatter\.mp3/.test(u))).toHaveLength(1);
+
+    audio.dispose();
+  });
+
+  it("prioritizes core UI, primary weapons, hit feedback, radio, and active music in SoundBank preload order", async () => {
+    const fake = createFakeAudioContext("running");
+    const requestedUrls: string[] = [];
+    const loader = vi.fn(async (url: string) => {
+      requestedUrls.push(url);
+      return Promise.resolve({
+        duration: 0.25,
+        length: 11025,
+        numberOfChannels: 1,
+        sampleRate: 44100,
+        __url: url,
+      } as unknown as AudioBuffer);
+    });
+    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
+
+    audio.unlock();
+    await flushMicrotasks();
+
+    // Every priority ID must correspond to a valid compiled asset
+    const assetIds = new Set(AUDIO_ASSET_LIST.map((a) => a.id));
+    for (const id of PRIORITY_AUDIO_IDS) {
+      expect(assetIds.has(id)).toBe(true);
+    }
+
+    // The first N decode requests must be exactly the priority IDs in order
+    const firstPriorityBatch = requestedUrls.slice(0, PRIORITY_AUDIO_IDS.length);
+    for (let i = 0; i < PRIORITY_AUDIO_IDS.length; i += 1) {
+      const id = PRIORITY_AUDIO_IDS[i] ?? "";
+      expect(firstPriorityBatch[i]).toMatch(new RegExp(`${id}\\.mp3`));
+    }
 
     audio.dispose();
   });

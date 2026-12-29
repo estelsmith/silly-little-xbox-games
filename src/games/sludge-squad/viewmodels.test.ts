@@ -791,7 +791,9 @@ describe("ToxicViewmodelRenderer", () => {
     const baseNodes = scene.transformNodes.length;
 
     const renderer = new ToxicViewmodelRenderer(scene, camera, catalog);
-    expect(scene.textures.length).toBe(baseTextures + 12);
+    expect(scene.textures.length).toBe(baseTextures + 15);
+    const starMat = scene.getMaterialByName("vm-muzzle-mat") as StandardMaterial | null;
+    expect(starMat?.emissiveTexture?.name).toBe("vm-tex-soft-muzzle-glow");
 
     const weapons: readonly WeaponId[] = ["assault-rifle", "holo-shotgun", "flamethrower"];
     const sim = createTestSim();
@@ -1960,5 +1962,59 @@ describe("ToxicViewmodelRenderer", () => {
     expect(scene.transformNodes.length).toBe(baselineCounts.nodes);
     catalog.dispose();
     expect(scene.materials.length).toBe(baselineCounts.materials);
+  });
+
+  it("handles single-mesh organic Hunyuan3D assault-rifle and vm-smg without legacy sub-parts across ADS, recoil, and reload", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("single-mesh-vm-cam", new Vector3(0, 4.1, -70), scene);
+    camera.rotation.set(0, 0, 0);
+
+    const singleMeshLoader: ModelContainerLoader = (url, targetScene) => {
+      const container = new AssetContainer(targetScene);
+      const root = new TransformNode(
+        `single-root-${typeof url === "string" ? url : "buf"}`,
+        targetScene,
+      );
+      container.transformNodes.push(root);
+      const mesh = CreateBox("SingleOrganicWeaponMesh", { size: 0.08 }, targetScene);
+      mesh.parent = root;
+      targetScene.removeMesh(mesh);
+      container.meshes.push(mesh);
+      targetScene.removeTransformNode(root);
+      return Promise.resolve(container);
+    };
+
+    const catalog = new ToxicModelCatalog(scene, { autoLoad: false, loader: singleMeshLoader });
+    const renderer = new ToxicViewmodelRenderer(scene, camera, catalog);
+    cleanups.push(() => {
+      renderer.dispose();
+      catalog.dispose();
+      scene.dispose();
+      engine.dispose();
+    });
+
+    await catalog.loadProgressive({ batchSize: 55 });
+    renderer.rebuildFromModels();
+
+    const gunPivot = scene.getTransformNodeByName("toxic-vm-gun-pivot");
+    const sim = createTestSim({ mode: "playing" });
+
+    for (const weapon of ["assault-rifle", "keris-smg"] as const) {
+      sim.player.activeWeapon = weapon;
+      sim.player.adsBlend = 0;
+      sim.player.reloadingSec = 0;
+      sim.player.recoilKick = 0.7;
+      sim.player.fireCooldownSec = 0.08;
+      renderer.sync(sim, 1 / 60, createZeroMotion({ lookDeltaYaw: 0.04 }));
+      expect(Number.isFinite(gunPivot?.position.z ?? Number.NaN)).toBe(true);
+
+      sim.player.adsBlend = 1;
+      sim.player.recoilKick = 0;
+      sim.player.reloadDurationSec = 1.6;
+      sim.player.reloadingSec = 0.8;
+      renderer.sync(sim, 1 / 60, createZeroMotion());
+      expect(Number.isFinite(gunPivot?.rotation.z ?? Number.NaN)).toBe(true);
+    }
   });
 });

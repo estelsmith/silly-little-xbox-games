@@ -34,8 +34,11 @@ import {
   PRIMARY_WEAPON_ORDER,
   SECONDARY_WEAPON_ORDER,
   SKILL_MORPH_SPECS,
+  SQUAD_PATCH_ORDER,
   THROWABLE_ORDER,
+  VEHICLE_LIVERY_ORDER,
   VEHICLE_ORDER,
+  VISOR_ACCENT_ORDER,
   WEAPON_ORDER,
 } from "./constants.ts";
 import { ToxicEntitiesRenderer, type VehicleCabCameraPose } from "./entities3d.ts";
@@ -44,8 +47,6 @@ import { SludgeSquadHud } from "./hud.ts";
 import { ToxicModelCatalog } from "./modelCatalog.ts";
 import { SludgeSquadSimulation } from "./simulation.ts";
 import {
-  getWeaponTier,
-  getWeaponUpgradeCost,
   isMorphUnlocked,
   loadProgress,
   recordMissionResult,
@@ -64,6 +65,7 @@ import type {
   MissionStage,
   OperationId,
   PersistentProgress,
+  PersonalizationSelection,
   ProjectedScreenMarker,
   SimEvent,
   SimInputFrame,
@@ -76,7 +78,6 @@ import type {
   VehicleCameraMode,
   VehicleKind,
   WeaponId,
-  WeaponRarityTier,
 } from "./types.ts";
 import { ToxicViewmodelRenderer, type ViewmodelMotionInput } from "./viewmodels.ts";
 import { ToxicWorldRenderer } from "./worldBuilder.ts";
@@ -162,6 +163,20 @@ function computePercentiles(values: readonly number[]): SludgePerfPercentiles {
   };
 }
 
+/**
+ * Returns true only when the Babylon scene is backed by a live WebGL canvas (real desktop/Xbox GPU),
+ * gating HDR `DefaultRenderingPipeline` post-processes and real-time shadows off in headless `NullEngine`.
+ */
+export function supportsGpuPostProcessing(scene: Scene): boolean {
+  const engine = scene.getEngine();
+  return (
+    engine.getClassName() !== "NullEngine" &&
+    engine.constructor.name !== "NullEngine" &&
+    Boolean(engine.getRenderingCanvas()) &&
+    Boolean(Reflect.get(engine, "_gl"))
+  );
+}
+
 function readWebglRendererString(scene: Scene): string | null {
   try {
     const engine = scene.getEngine();
@@ -194,7 +209,19 @@ const PROGRESSIVE_ZOMBIE_KINDS = [
   "snare",
   "stalker",
 ] as const;
-const BARRACKS_TAB_ORDER: readonly BarracksTabId[] = ["play", "class", "loadout", "armory"];
+const BARRACKS_TAB_ORDER: readonly BarracksTabId[] = [
+  "play",
+  "class",
+  "loadout",
+  "armory",
+  "personalization",
+];
+const JUKEBOX_TRACK_ORDER: readonly ("hub" | "explore" | "horde" | "boss")[] = [
+  "hub",
+  "explore",
+  "horde",
+  "boss",
+];
 const VEHICLE_SELECTION_ORDER: readonly (VehicleKind | "auto")[] = [
   "auto",
   "maverick",
@@ -603,7 +630,6 @@ export class SludgeSquadSceneController {
   private musicVolume = 1;
   private voiceVolume = 1;
   private subtitlesEnabled = true;
-  private vehicleCameraMode: VehicleCameraMode = "chase";
   private lastAtmosphereOp: OperationId | null = null;
   private lastAtmosphereHubMode = false;
   private lastAtmosphereCataclysm = false;
@@ -625,6 +651,8 @@ export class SludgeSquadSceneController {
   private gameOverGuardSec = 0;
   private fireLatchActive = false;
   private gamepadSprintLatched = false;
+  private kbmShiftHeldPrev = false;
+  private kbmShiftConsumed = false;
   private pendingMouseYaw = 0;
   private pendingMousePitch = 0;
 
@@ -635,6 +663,7 @@ export class SludgeSquadSceneController {
   private disposed = false;
 
   private currentFov = BASE_FPS_FOV;
+  private lastSyncedVehicleCameraMode: VehicleCameraMode = "chase";
   private currentEyeHeight = PLAYER_EYE_HEIGHT;
   private shakeTime = 0;
   private shakeIntensity = 0;
@@ -882,15 +911,14 @@ export class SludgeSquadSceneController {
       }
     }
 
-    // Gate real-time shadows on a live WebGL context (enabled on GPU browsers & Xbox WebView2, false in NullEngine)
-    const hasGpuCanvas =
-      Boolean(options.scene.getEngine().getRenderingCanvas()) &&
-      Boolean(Reflect.get(options.scene.getEngine(), "_gl"));
+    // Gate real-time shadows and HDR ACES DefaultRenderingPipeline on a live WebGL context
+    // (enabled on GPU browsers & Xbox WebView2, false in headless NullEngine)
+    const hasGpuCanvas = supportsGpuPostProcessing(options.scene);
     options.scene.shadowsEnabled = hasGpuCanvas;
     options.scene.probesEnabled = false;
     options.scene.lensFlaresEnabled = false;
     options.scene.proceduralTexturesEnabled = false;
-    options.scene.postProcessesEnabled = false;
+    options.scene.postProcessesEnabled = hasGpuCanvas;
     options.scene.particlesEnabled = false;
     options.scene.spritesEnabled = false;
     options.scene.collisionsEnabled = false;
@@ -1096,6 +1124,10 @@ export class SludgeSquadSceneController {
       onToggleSubtitles: () => {
         this.audio.unlock();
         this.setSubtitlesEnabled(!this.subtitlesEnabled, true);
+      },
+      onSelectPersonalization: (partial) => {
+        this.audio.unlock();
+        this.selectPersonalization(partial, true);
       },
     };
     this.hud = new SludgeSquadHud(options.container, hudActions);
@@ -1612,36 +1644,7 @@ export class SludgeSquadSceneController {
   }
 
   private hydrateSimFromProgress(): void {
-    const savedSludgite = this.progress.sludgite ?? 0;
-    if (savedSludgite > 0) {
-      this.sim.grantSludgite(savedSludgite);
-    }
-    for (const cid of CLASS_ORDER) {
-      const xp = this.progress.classXp?.[cid] ?? 0;
-      if (xp > 0) {
-        this.sim.grantClassXp(cid, xp);
-      }
-      const morph = this.progress.selectedMorphs?.[cid];
-      if (morph && morph !== "base" && isMorphUnlocked(this.progress, morph)) {
-        this.sim.setSkillMorph(cid, morph);
-      }
-    }
-    for (const wid of ALL_WEAPON_IDS) {
-      const savedTier = getWeaponTier(this.progress, wid);
-      for (let t = 0; t < savedTier; t += 1) {
-        const cost = getWeaponUpgradeCost(t as WeaponRarityTier) ?? 0;
-        if (cost > 0) {
-          this.sim.grantSludgite(cost);
-        }
-        this.sim.upgradeWeaponRarity(wid);
-      }
-    }
-    if (this.progress.selectedLoadout) {
-      this.sim.setLoadout(this.progress.selectedLoadout);
-    }
-    if (this.progress.selectedVehicle) {
-      this.sim.setSelectedVehicle(this.progress.selectedVehicle);
-    }
+    this.sim.applyPersistentProgress(this.progress);
   }
 
   private syncAtmosphereIfNeeded(force = false): void {
@@ -1692,15 +1695,26 @@ export class SludgeSquadSceneController {
   }
 
   private setVehicleCameraMode(mode: VehicleCameraMode, playSound = false): void {
-    if (this.vehicleCameraMode === mode) {
+    if (this.sim.vehicleCameraMode === mode) {
       return;
     }
-    this.vehicleCameraMode = mode;
+    this.sim.setVehicleCameraMode(mode);
     setEntitiesVehicleCameraMode(this.entitiesRenderer, mode);
     if (playSound) {
       this.audio.playUiMove();
     }
     this.syncVisualsAndHud(0);
+  }
+
+  private selectPersonalization(
+    partial: Partial<PersonalizationSelection>,
+    playSound = false,
+  ): void {
+    this.sim.setPersonalization(partial);
+    if (playSound) {
+      this.audio.playUiConfirm();
+    }
+    this.syncHudOnly();
   }
 
   private selectJukeboxTrack(track: "hub" | "explore" | "horde" | "boss", playSound = false): void {
@@ -2027,7 +2041,7 @@ export class SludgeSquadSceneController {
     this.pauseInputGuardFrames = 0;
     this.gameOverGuardSec = 0;
     this.fireLatchActive = this.context.input.isHeld("triggerRight");
-    this.gamepadSprintLatched = false;
+    this.resetMovementLatchState();
     this.pendingMouseYaw = 0;
     this.pendingMousePitch = 0;
     this.shakeTime = 0;
@@ -2036,7 +2050,7 @@ export class SludgeSquadSceneController {
     this.resetBlastFlashState();
     this.wasPlayerAirborne = false;
     this.resetVmMotionScratch();
-    this.vehicleCameraMode = "chase";
+    this.sim.setVehicleCameraMode("chase");
     setEntitiesVehicleCameraMode(this.entitiesRenderer, "chase");
     this.audio.setJukeboxOverride(null);
     this.sim.startMission(this.sim.classId, this.sim.operationId);
@@ -2058,7 +2072,7 @@ export class SludgeSquadSceneController {
     this.pauseInputGuardFrames = 0;
     this.gameOverGuardSec = 0;
     this.fireLatchActive = this.context.input.isHeld("triggerRight");
-    this.gamepadSprintLatched = false;
+    this.resetMovementLatchState();
     this.pendingMouseYaw = 0;
     this.pendingMousePitch = 0;
     this.shakeTime = 0;
@@ -2067,7 +2081,7 @@ export class SludgeSquadSceneController {
     this.resetBlastFlashState();
     this.wasPlayerAirborne = false;
     this.resetVmMotionScratch();
-    this.vehicleCameraMode = "chase";
+    this.sim.setVehicleCameraMode("chase");
     setEntitiesVehicleCameraMode(this.entitiesRenderer, "chase");
     this.releasePointerLock();
     this.sim.enterHub(classId ?? this.sim.classId);
@@ -2091,7 +2105,7 @@ export class SludgeSquadSceneController {
       if (this.sim.mode === "hub" && this.sim.hubModal !== "none") {
         this.sim.setHubModal("none");
       }
-      this.gamepadSprintLatched = false;
+      this.resetMovementLatchState();
       this.releasePointerLock();
     } else {
       this.postTransitionGuardFrames = 1;
@@ -2420,17 +2434,69 @@ export class SludgeSquadSceneController {
       return false;
     }
 
-    // Default "play" tab: preserves exact Up/Down operation -> class -> deploy navigation
+    if (activeTab === "personalization") {
+      const rowCount = 3;
+      if (jp.up || jp.dpadUp) {
+        this.focusIndex = (this.focusIndex + rowCount - 1) % rowCount;
+        this.audio.playUiMove();
+        return false;
+      }
+      if (jp.down || jp.dpadDown) {
+        this.focusIndex = (this.focusIndex + 1) % rowCount;
+        this.audio.playUiMove();
+        return false;
+      }
+      if (jp.left || jp.dpadLeft || jp.right || jp.dpadRight || jp.confirm) {
+        const dir = jp.left || jp.dpadLeft ? -1 : 1;
+        const cur = this.sim.personalization;
+        const row = this.focusIndex % rowCount;
+        if (row === 0) {
+          const idx = Math.max(0, VISOR_ACCENT_ORDER.indexOf(cur.visorAccent));
+          const next =
+            VISOR_ACCENT_ORDER[
+              (idx + dir + VISOR_ACCENT_ORDER.length) % VISOR_ACCENT_ORDER.length
+            ] ?? "sludge-cyan";
+          this.selectPersonalization({ visorAccent: next }, true);
+        } else if (row === 1) {
+          const idx = Math.max(0, SQUAD_PATCH_ORDER.indexOf(cur.squadPatch));
+          const next =
+            SQUAD_PATCH_ORDER[(idx + dir + SQUAD_PATCH_ORDER.length) % SQUAD_PATCH_ORDER.length] ??
+            "skull-ops";
+          this.selectPersonalization({ squadPatch: next }, true);
+        } else {
+          const idx = Math.max(0, VEHICLE_LIVERY_ORDER.indexOf(cur.vehicleLivery));
+          const next =
+            VEHICLE_LIVERY_ORDER[
+              (idx + dir + VEHICLE_LIVERY_ORDER.length) % VEHICLE_LIVERY_ORDER.length
+            ] ?? "olive-drab";
+          this.selectPersonalization({ vehicleLivery: next }, true);
+        }
+        return false;
+      }
+      return false;
+    }
+
+    // Default "play" tab: preserves exact Up/Down operation -> class -> deploy -> jukebox navigation
+    if (jp.actionTertiary) {
+      const idx = Math.max(0, JUKEBOX_TRACK_ORDER.indexOf(this.sim.jukeboxTrack));
+      const nextTrack = JUKEBOX_TRACK_ORDER[(idx + 1) % JUKEBOX_TRACK_ORDER.length] ?? "hub";
+      this.selectJukeboxTrack(nextTrack, true);
+      return false;
+    }
+
     if (jp.up || jp.dpadUp) {
-      if (this.barracksFocusSection === "deploy") {
+      if (this.barracksFocusSection === "jukebox") {
+        this.barracksFocusSection = "deploy";
+        this.focusIndex = 0;
+      } else if (this.barracksFocusSection === "deploy") {
         this.barracksFocusSection = "class";
         this.focusIndex = Math.max(0, CLASS_ORDER.indexOf(this.sim.classId));
       } else if (this.barracksFocusSection === "class") {
         this.barracksFocusSection = "operation";
         this.focusIndex = Math.max(0, OPERATION_ORDER.indexOf(this.sim.operationId));
       } else {
-        this.barracksFocusSection = "deploy";
-        this.focusIndex = 0;
+        this.barracksFocusSection = "jukebox";
+        this.focusIndex = Math.max(0, JUKEBOX_TRACK_ORDER.indexOf(this.sim.jukeboxTrack));
       }
       this.sim.barracksFocusSection = this.barracksFocusSection;
       this.audio.playUiMove();
@@ -2444,6 +2510,9 @@ export class SludgeSquadSceneController {
       } else if (this.barracksFocusSection === "class") {
         this.barracksFocusSection = "deploy";
         this.focusIndex = 0;
+      } else if (this.barracksFocusSection === "deploy") {
+        this.barracksFocusSection = "jukebox";
+        this.focusIndex = Math.max(0, JUKEBOX_TRACK_ORDER.indexOf(this.sim.jukeboxTrack));
       } else {
         this.barracksFocusSection = "operation";
         this.focusIndex = Math.max(0, OPERATION_ORDER.indexOf(this.sim.operationId));
@@ -2466,6 +2535,12 @@ export class SludgeSquadSceneController {
         const nextClass = CLASS_ORDER[nextIdx] ?? "strike";
         this.focusIndex = nextIdx;
         this.selectClass(nextClass, true);
+      } else if (this.barracksFocusSection === "jukebox") {
+        const idx = Math.max(0, JUKEBOX_TRACK_ORDER.indexOf(this.sim.jukeboxTrack));
+        const nextIdx = (idx + JUKEBOX_TRACK_ORDER.length - 1) % JUKEBOX_TRACK_ORDER.length;
+        const nextTrack = JUKEBOX_TRACK_ORDER[nextIdx] ?? "hub";
+        this.focusIndex = nextIdx;
+        this.selectJukeboxTrack(nextTrack, true);
       } else {
         const idx = Math.max(0, VEHICLE_SELECTION_ORDER.indexOf(this.sim.selectedVehicle));
         const nextIdx = (idx + VEHICLE_SELECTION_ORDER.length - 1) % VEHICLE_SELECTION_ORDER.length;
@@ -2488,6 +2563,12 @@ export class SludgeSquadSceneController {
         const nextClass = CLASS_ORDER[nextIdx] ?? "strike";
         this.focusIndex = nextIdx;
         this.selectClass(nextClass, true);
+      } else if (this.barracksFocusSection === "jukebox") {
+        const idx = Math.max(0, JUKEBOX_TRACK_ORDER.indexOf(this.sim.jukeboxTrack));
+        const nextIdx = (idx + 1) % JUKEBOX_TRACK_ORDER.length;
+        const nextTrack = JUKEBOX_TRACK_ORDER[nextIdx] ?? "hub";
+        this.focusIndex = nextIdx;
+        this.selectJukeboxTrack(nextTrack, true);
       } else {
         const idx = Math.max(0, VEHICLE_SELECTION_ORDER.indexOf(this.sim.selectedVehicle));
         const nextIdx = (idx + 1) % VEHICLE_SELECTION_ORDER.length;
@@ -2498,6 +2579,14 @@ export class SludgeSquadSceneController {
     }
 
     if (jp.confirm) {
+      if (this.barracksFocusSection === "jukebox") {
+        const idx = Math.max(0, JUKEBOX_TRACK_ORDER.indexOf(this.sim.jukeboxTrack));
+        const nextIdx = (idx + 1) % JUKEBOX_TRACK_ORDER.length;
+        const nextTrack = JUKEBOX_TRACK_ORDER[nextIdx] ?? "hub";
+        this.focusIndex = nextIdx;
+        this.selectJukeboxTrack(nextTrack, true);
+        return false;
+      }
       this.audio.playUiConfirm();
       this.sim.setHubModal("none");
       this.startMission();
@@ -2696,6 +2785,12 @@ export class SludgeSquadSceneController {
     return false;
   }
 
+  private resetMovementLatchState(): void {
+    this.gamepadSprintLatched = false;
+    this.kbmShiftHeldPrev = false;
+    this.kbmShiftConsumed = false;
+  }
+
   private buildPlayingSimInput(input: InputSnapshot, dtSec: number): SimInputFrame {
     // Release pointer-lock click latch once triggerRight / LMB is released
     if (this.fireLatchActive && !input.held.triggerRight) {
@@ -2724,7 +2819,7 @@ export class SludgeSquadSceneController {
     const scratch = this.playingSimInputScratch;
     if (this.postTransitionGuardFrames > 0) {
       this.postTransitionGuardFrames -= 1;
-      this.gamepadSprintLatched = false;
+      this.resetMovementLatchState();
       scratch.moveX = input.moveX;
       scratch.moveY = input.moveY;
       scratch.aimDeltaYaw = aimDeltaYaw;
@@ -2757,6 +2852,7 @@ export class SludgeSquadSceneController {
     const inVehicle = this.sim.player.inVehicle;
 
     let kbHeldStickLeft = false;
+    let kbJustPressedStickLeft = false;
     let kbJustPressedDpadUp = false;
     let kbJustPressedDpadRight = false;
     let kbJustPressedDpadDown = false;
@@ -2770,6 +2866,7 @@ export class SludgeSquadSceneController {
     const kbSnap = this.context.input.getChannelSnapshot?.(KEYBOARD_CHANNEL_BINDING);
     if (kbSnap) {
       kbHeldStickLeft = kbSnap.held.stickLeft;
+      kbJustPressedStickLeft = kbSnap.justPressed.stickLeft;
       kbJustPressedDpadUp = kbSnap.justPressed.dpadUp;
       kbJustPressedDpadRight = kbSnap.justPressed.dpadRight;
       kbJustPressedDpadDown = kbSnap.justPressed.dpadDown;
@@ -2826,6 +2923,7 @@ export class SludgeSquadSceneController {
         padJustPressedDpadDown = jp.dpadDown;
       } else {
         kbHeldStickLeft = held.stickLeft;
+        kbJustPressedStickLeft = jp.stickLeft;
         kbJustPressedDpadUp = jp.dpadUp;
         kbJustPressedDpadRight = jp.dpadRight;
         kbJustPressedDpadDown = jp.dpadDown;
@@ -2833,9 +2931,11 @@ export class SludgeSquadSceneController {
       }
     }
 
-    // 1P Cab / 3P Chase Vehicle Camera Toggle (dpadDown = 3 on KBM / D-Pad Down on Xbox)
-    if (inVehicle && (kbJustPressedDpadDown || padJustPressedDpadDown)) {
-      this.setVehicleCameraMode(this.vehicleCameraMode === "chase" ? "cab" : "chase", true);
+    // 1P Cab / 3P Chase Vehicle Camera Toggle (routed via simulation crouchTogglePressed in vehicle!)
+    const vehicleCameraTogglePressed =
+      inVehicle && (kbJustPressedDpadDown || padJustPressedDpadDown);
+    if (vehicleCameraTogglePressed) {
+      this.audio.playUiMove();
     }
 
     const adsHeld = !inVehicle && (held.triggerLeft || this.debugAdsOverride === true);
@@ -2868,9 +2968,15 @@ export class SludgeSquadSceneController {
       }
     }
 
-    const kbmOnFootPing = !inVehicle && held.triggerLeft && jp.actionTertiary;
+    const kbmOnFootPing =
+      !inVehicle &&
+      ((kbHeldStickLeft && jp.actionTertiary) || (held.triggerLeft && jp.actionTertiary));
     const pingPressed = padJustPressedDpadUp || (inVehicle && jp.actionTertiary) || kbmOnFootPing;
-    const kbmOnFootMedkit = !inVehicle && held.triggerLeft && kbJustPressedDpadLeft;
+    const kbmOnFootMedkit =
+      !inVehicle &&
+      ((kbHeldStickLeft && kbJustPressedDpadLeft) ||
+        (held.triggerLeft && kbJustPressedDpadLeft) ||
+        (kbJustPressedDpadLeft && this.sim.player.grenades === 0 && this.sim.player.medkits > 0));
     const medkitPressed =
       padJustPressedDpadRight || (inVehicle && kbJustPressedDpadLeft) || kbmOnFootMedkit;
     const hornPressed = inVehicle && ((jp.cancel && !jp.pause) || padJustPressedStickLeft);
@@ -2879,11 +2985,41 @@ export class SludgeSquadSceneController {
     const skillCheckTapPressed =
       repairSkillCheckActive && (jp.confirm || (jp.triggerRight && !this.fireLatchActive));
 
-    const kbmDodgeOrCrouch =
-      !inVehicle && !repairSkillCheckActive && held.triggerLeft && jp.confirm;
-    const dodgeOrCrouchTrigger = !inVehicle && (padJustPressedDpadDown || kbmDodgeOrCrouch);
-    const dodgePressed = dodgeOrCrouchTrigger && moveMag >= 0.2;
-    const crouchTogglePressed = dodgeOrCrouchTrigger && moveMag < 0.2;
+    const kbmDodge =
+      !inVehicle && !repairSkillCheckActive && moveMag >= 0.2 && kbHeldStickLeft && jp.confirm;
+    let kbmCrouch = false;
+    if (inVehicle) {
+      this.kbmShiftHeldPrev = false;
+      this.kbmShiftConsumed = false;
+    } else {
+      if (kbJustPressedStickLeft || (kbHeldStickLeft && !this.kbmShiftHeldPrev)) {
+        this.kbmShiftConsumed = false;
+      }
+      if (kbHeldStickLeft) {
+        if (
+          kbmOnFootPing ||
+          kbmOnFootMedkit ||
+          kbmDodge ||
+          jp.confirm ||
+          repairSkillCheckActive ||
+          canSprint ||
+          moveMag >= 0.2
+        ) {
+          this.kbmShiftConsumed = true;
+        }
+      } else if (this.kbmShiftHeldPrev) {
+        if (!this.kbmShiftConsumed && !repairSkillCheckActive && moveMag < 0.2) {
+          kbmCrouch = true;
+        }
+        this.kbmShiftConsumed = false;
+      }
+      this.kbmShiftHeldPrev = kbHeldStickLeft;
+    }
+    const dodgePressed = (!inVehicle && padJustPressedDpadDown && moveMag >= 0.2) || kbmDodge;
+    const crouchTogglePressed =
+      vehicleCameraTogglePressed ||
+      (!inVehicle && padJustPressedDpadDown && moveMag < 0.2) ||
+      kbmCrouch;
 
     const cycleFortificationPressed =
       !inVehicle && !adsHeld && jp.actionTertiary && this.isNearUnbuiltFortificationPad();
@@ -2896,7 +3032,8 @@ export class SludgeSquadSceneController {
     scratch.adsHeld = adsHeld;
     scratch.sprintHeld = sprintHeld;
     scratch.winchHeld = inVehicle && (held.triggerLeft || held.bumperLeft);
-    scratch.jumpPressed = !inVehicle && jp.confirm && !kbmDodgeOrCrouch && !skillCheckTapPressed;
+    scratch.jumpPressed =
+      !inVehicle && jp.confirm && !(kbHeldStickLeft && moveMag >= 0.2) && !skillCheckTapPressed;
     scratch.meleePressed = !inVehicle && jp.cancel && !jp.pause;
     scratch.interactOrReloadPressed = jp.actionSecondary;
     scratch.interactOrReloadHeld = held.actionSecondary;
@@ -3107,7 +3244,7 @@ export class SludgeSquadSceneController {
         }
         case "vehicle-toggle": {
           this.postTransitionGuardFrames = 1;
-          this.gamepadSprintLatched = false;
+          this.resetMovementLatchState();
           this.queueRumble(canRumble, 90, 0.35, 0.3);
           break;
         }
@@ -3138,12 +3275,12 @@ export class SludgeSquadSceneController {
             this.barracksFocusSection = "operation";
             this.sim.barracksFocusSection = "operation";
             this.focusIndex = Math.max(0, OPERATION_ORDER.indexOf(this.sim.operationId));
-            this.gamepadSprintLatched = false;
+            this.resetMovementLatchState();
             this.postTransitionGuardFrames = 1;
             this.releasePointerLock();
           } else if (ev.station === "locker") {
             this.focusIndex = Math.max(0, CLASS_ORDER.indexOf(this.sim.classId));
-            this.gamepadSprintLatched = false;
+            this.resetMovementLatchState();
             this.postTransitionGuardFrames = 1;
             this.releasePointerLock();
           } else {
@@ -3572,7 +3709,9 @@ export class SludgeSquadSceneController {
 
     if (this.sim.player.inVehicle) {
       const veh = this.sim.vehicle;
-      if (this.vehicleCameraMode === "cab") {
+      const camModeSwitched = this.sim.vehicleCameraMode !== this.lastSyncedVehicleCameraMode;
+      this.lastSyncedVehicleCameraMode = this.sim.vehicleCameraMode;
+      if (this.sim.vehicleCameraMode === "cab") {
         const cabPose = this.entitiesRenderer.getVehicleCabCameraPose(veh, this.cabCamScratch);
         const camY = cabPose.y + Math.sin(shakePitch * 8) * 0.05;
         const camYaw = cabPose.yaw + shakeYaw * 0.65;
@@ -3583,7 +3722,7 @@ export class SludgeSquadSceneController {
 
         const targetFov = VEHICLE_CAB_FOV;
         this.currentFov =
-          dt <= 0
+          dt <= 0 || camModeSwitched
             ? targetFov
             : this.currentFov + (targetFov - this.currentFov) * Math.min(1, dt * 10);
         this.camera.fov = this.currentFov + blastFovKick;
@@ -3806,7 +3945,7 @@ export class SludgeSquadSceneController {
     };
     mutableSnap.screenPingMarker = projectedPing;
     mutableSnap.screenReviveMarkers = this.screenReviveOutScratch;
-    mutableSnap.vehicleCameraMode = this.vehicleCameraMode;
+    mutableSnap.vehicleCameraMode = this.sim.vehicleCameraMode;
     mutableSnap.sfxVolume = this.sfxVolume;
     mutableSnap.musicVolume = this.musicVolume;
     mutableSnap.voiceVolume = this.voiceVolume;
@@ -3830,7 +3969,7 @@ export class SludgeSquadSceneController {
     let needsVisualSync = forceVisualSync;
     if (this.sim.worldRevision !== this.lastWorldRevision) {
       this.lastWorldRevision = this.sim.worldRevision;
-      this.gamepadSprintLatched = false;
+      this.resetMovementLatchState();
       this.shakeTime = 0;
       this.shakeIntensity = 0;
       this.currentEyeHeight = PLAYER_EYE_HEIGHT;
@@ -3862,7 +4001,7 @@ export class SludgeSquadSceneController {
     this.syncCamera(visualDt);
     this.worldRenderer.sync(this.sim);
     this.syncBlastLightFlash(visualDt);
-    setEntitiesVehicleCameraMode(this.entitiesRenderer, this.vehicleCameraMode);
+    setEntitiesVehicleCameraMode(this.entitiesRenderer, this.sim.vehicleCameraMode);
     this.entitiesRenderer.sync(this.sim, visualDt);
     const vmMotion: ViewmodelMotionInput = this.vmMotionScratch;
     this.viewmodelRenderer.sync(this.sim, visualDt, vmMotion);
@@ -4097,9 +4236,9 @@ export class SludgeSquadSceneController {
       if (isVehicleCameraMode(mode)) {
         this.setVehicleCameraMode(mode, false);
       } else {
-        this.setVehicleCameraMode(this.vehicleCameraMode === "chase" ? "cab" : "chase", false);
+        this.setVehicleCameraMode(this.sim.vehicleCameraMode === "chase" ? "cab" : "chase", false);
       }
-      return this.vehicleCameraMode;
+      return this.sim.vehicleCameraMode;
     };
 
     const openBarracksTabAction = (tab?: unknown) => {
@@ -5065,7 +5204,7 @@ export class SludgeSquadSceneController {
           this.ensurePlaying();
           this.debugCameraOverride = null;
           this.debugAdsOverride = null;
-          this.gamepadSprintLatched = false;
+          this.resetMovementLatchState();
           this.sim.setInVehicle(true);
           this.syncVisualsAndHud(0);
         },
@@ -5189,10 +5328,11 @@ export class SludgeSquadSceneController {
           barracksTab: this.sim.barracksTab,
           barracksFocusSection: this.barracksFocusSection,
           jukeboxTrack: this.sim.jukeboxTrack,
+          personalization: this.sim.personalization,
           stage: this.sim.stage,
           classId: this.sim.classId,
           vehicleKind: this.sim.vehicle.kind,
-          vehicleCameraMode: this.vehicleCameraMode,
+          vehicleCameraMode: this.sim.vehicleCameraMode,
           selectedVehicle: this.sim.selectedVehicle,
           activeWeapon: this.sim.player.activeWeapon,
           equippedMelee: this.sim.player.equippedMelee,
@@ -5310,7 +5450,7 @@ export class SludgeSquadSceneController {
           })),
           vehicle: {
             kind: this.sim.vehicle.kind,
-            cameraMode: this.vehicleCameraMode,
+            cameraMode: this.sim.vehicleCameraMode,
             x: Number(this.sim.vehicle.x.toFixed(2)),
             y: Number(this.sim.vehicle.y.toFixed(2)),
             z: Number(this.sim.vehicle.z.toFixed(2)),

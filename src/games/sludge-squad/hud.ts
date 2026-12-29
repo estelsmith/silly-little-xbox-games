@@ -9,6 +9,7 @@ import {
   CLASS_ORDER,
   CLASS_SPECS,
   DEFAULT_LOADOUT,
+  DEFAULT_PERSONALIZATION,
   FORTIFICATION_COSTS,
   FORTIFICATION_CYCLE_ORDER,
   GAME_TITLE,
@@ -17,14 +18,18 @@ import {
   MELEE_WEAPON_SPECS,
   OPERATION_ORDER,
   OPERATION_SPECS,
+  PLAYER_COCOON_RESPAWN_SEC,
   PLAYER_DOWNED_BLEEDOUT_SEC,
   PLAYER_MAX_HEARTS,
   PRIMARY_WEAPON_ORDER,
   SECONDARY_WEAPON_ORDER,
   SKILL_MORPH_SPECS,
+  SQUAD_PATCH_ORDER,
   THROWABLE_ORDER,
+  VEHICLE_LIVERY_ORDER,
   VEHICLE_ORDER,
   VEHICLE_SPECS,
+  VISOR_ACCENT_ORDER,
   WEAPON_ORDER,
   WEAPON_RARITY_DAMAGE_MULT,
   WEAPON_RARITY_HEX,
@@ -50,10 +55,12 @@ import type {
   MissionRank,
   MissionStage,
   OperationId,
+  PersonalizationSelection,
   ProjectedScreenMarker,
   SkillMorphId,
   SludgeEyePhase,
   SquadDebriefEntry,
+  SquadPatchId,
   SquadmateHudEntry,
   ThrowableKind,
   ToxicHudActions,
@@ -61,6 +68,8 @@ import type {
   ToxicLoadingState,
   VehicleCameraMode,
   VehicleKind,
+  VehicleLiveryId,
+  VisorAccentId,
   WeaponId,
   WeaponRarityTier,
 } from "./types.ts";
@@ -89,12 +98,42 @@ const EMPTY_REVIVE_MARKERS: readonly ProjectedScreenMarker[] = [];
 const EMPTY_COMPASS_POIS: readonly CompassPoiMarker[] = [];
 const EMPTY_DEBRIEF: readonly SquadDebriefEntry[] = [];
 
-const BARRACKS_TAB_ORDER: readonly BarracksTabId[] = ["play", "class", "loadout", "armory"];
+const BARRACKS_TAB_ORDER: readonly BarracksTabId[] = [
+  "play",
+  "class",
+  "loadout",
+  "armory",
+  "personalization",
+];
 const BARRACKS_TAB_LABELS: Readonly<Record<BarracksTabId, string>> = {
   play: "PLAY",
   class: "CLASS",
   loadout: "LOADOUT",
   armory: "ARMORY",
+  personalization: "PERSONALIZATION",
+};
+
+const VISOR_ACCENT_META: Readonly<
+  Record<VisorAccentId, { readonly label: string; readonly hex: string }>
+> = {
+  "sludge-cyan": { label: "SLUDGE CYAN", hex: "#38BDF8" },
+  "crimson-ops": { label: "CRIMSON OPS", hex: "#DC2626" },
+  "hazard-amber": { label: "HAZARD AMBER", hex: "#F59E0B" },
+  "toxic-lime": { label: "TOXIC LIME", hex: "#2CE66D" },
+};
+
+const SQUAD_PATCH_LABELS: Readonly<Record<SquadPatchId, string>> = {
+  "skull-ops": "SKULL OPS",
+  "hazard-core": "BIO-CORE",
+  "v8-turbo": "V8 TURBO",
+  "omega-shield": "AEGIS UNIT",
+};
+
+const VEHICLE_LIVERY_LABELS: Readonly<Record<VehicleLiveryId, string>> = {
+  "olive-drab": "OLIVE DRAB",
+  "midnight-ops": "MIDNIGHT OPS",
+  "bio-hazard": "BIO-HAZARD",
+  "crimson-raider": "CRIMSON RAIDER",
 };
 
 const JUKEBOX_TRACK_ORDER: readonly ("hub" | "explore" | "horde" | "boss")[] = [
@@ -194,8 +233,8 @@ const ON_FOOT_CONTROL_ROWS: readonly PauseControlRow[] = [
   },
   {
     action: "Tactical Ping / Medkit",
-    xboxTokens: ["D-Pad ↑ / D-Pad →"],
-    keyboardKeys: ["RMB+Q", "RMB+G"],
+    xboxTokens: [{ glyph: "DPAD" }, " ↑ / ", { glyph: "DPAD" }, " →"],
+    keyboardKeys: ["Shift+Q", "Shift+G"],
   },
 ];
 
@@ -2335,10 +2374,10 @@ const HUD_STYLES = `
   text-align: right;
 }
 .tc-wslot.active {
-  color: #2ce66d;
+  color: #f4f7fa;
 }
 .tc-wslot.active .tc-wslot-svg {
-  filter: drop-shadow(0 0 6px rgba(44, 230, 109, 0.4));
+  filter: drop-shadow(0 0 6px rgba(244, 247, 250, 0.35));
 }
 .tc-weapon-meta-row {
   display: flex;
@@ -3151,6 +3190,62 @@ const HUD_STYLES = `
   padding: 11px 30px;
   font-size: 18px;
   letter-spacing: 2.2px;
+}
+.tc-personalization-split {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr;
+  gap: 18px;
+  min-height: 0;
+  flex: 1;
+}
+.tc-pers-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.tc-pers-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 18px;
+  background: rgba(8, 10, 14, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-top: 3px solid #38bdf8;
+}
+.tc-pers-portrait-frame {
+  width: 96px;
+  height: 96px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(14, 18, 26, 0.95);
+  border: 2px solid #38bdf8;
+}
+.tc-pers-preview-name {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 22px;
+  font-weight: 900;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: #ffffff;
+}
+.tc-pers-preview-meta {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: #9ca3af;
+  text-align: center;
+}
+.tc-pers-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  vertical-align: middle;
 }
 
 /* ---- Armory // Class Locker Overlay ---- */
@@ -6594,6 +6689,7 @@ export class SludgeSquadHud {
   private readonly barracksOpCards = new Map<OperationId, HTMLButtonElement>();
   private readonly barracksClassCards = new Map<CommandoClassId, HTMLButtonElement>();
   private readonly barracksVehicleBtns = new Map<VehicleKind | "auto", HTMLButtonElement>();
+  private readonly barracksJukeboxGroupEl: HTMLDivElement | null = null;
   private readonly barracksJukeboxBtns = new Map<
     "hub" | "explore" | "horde" | "boss",
     HTMLButtonElement
@@ -6609,6 +6705,15 @@ export class SludgeSquadHud {
     readonly btn: HTMLButtonElement;
   }[] = [];
   private readonly barracksArmoryViews: ArmoryWeaponView[] = [];
+  private readonly barracksPersonalizationCards: {
+    readonly slot: keyof PersonalizationSelection;
+    readonly value: string;
+    readonly btn: HTMLButtonElement;
+  }[] = [];
+  private readonly barracksPersPreviewEl: HTMLDivElement | null = null;
+  private readonly barracksPersPortraitEl: HTMLDivElement | null = null;
+  private readonly barracksPersNameEl: HTMLDivElement | null = null;
+  private readonly barracksPersMetaEl: HTMLDivElement | null = null;
   private readonly barracksHintsEl: HTMLDivElement | null = null;
 
   // Armory // Class Locker overlay
@@ -6687,6 +6792,7 @@ export class SludgeSquadHud {
   private lastBarracksClassKey = "";
   private lastBarracksLoadoutKey = "";
   private lastBarracksArmoryKey = "";
+  private lastBarracksPersKey = "";
   private lastBarracksHintMode: InputDisplayMode | null = null;
 
   private lastLockerClassId: CommandoClassId | null = null;
@@ -6755,6 +6861,7 @@ export class SludgeSquadHud {
   private lastDownedRingStep = -1;
   private lastDownedText = "";
   private lastDownedBadgeKey = "";
+  private lastDownedCocooned: boolean | null = null;
 
   private lastSkillCheckVisible: boolean | null = null;
   private lastSkillCheckCursorPx = -1;
@@ -7104,9 +7211,14 @@ export class SludgeSquadHud {
     this.barracksTabRbEl = barracks.tabRbEl;
     this.barracksOpSectionEl = barracks.opSection;
     this.barracksClassSectionEl = barracks.classSection;
+    this.barracksJukeboxGroupEl = barracks.jukeboxGroup;
     this.barracksDeployBtnEl = barracks.deployBtn;
     this.barracksSkillTreeNodes = barracks.skillTreeNodes;
     this.barracksMasteryBadgeEl = barracks.masteryBadgeEl;
+    this.barracksPersPreviewEl = barracks.persPreview;
+    this.barracksPersPortraitEl = barracks.persPortrait;
+    this.barracksPersNameEl = barracks.persName;
+    this.barracksPersMetaEl = barracks.persMeta;
     this.barracksHintsEl = barracks.hints;
 
     // Build Armory // Class Locker Overlay
@@ -9234,6 +9346,110 @@ export class SludgeSquadHud {
     armoryPanel.appendChild(armoryGrid);
     frame.appendChild(armoryPanel);
 
+    // ---- TAB 5: PERSONALIZATION (Visor Accent, Squad Patch Emblem & Vehicle Livery Trim) ----
+    const persPanel = doc.createElement("div");
+    persPanel.className = "tc-barracks-panel";
+    persPanel.dataset["barracksPanel"] = "personalization";
+    this.barracksPanels.set("personalization", persPanel);
+
+    const persSplit = doc.createElement("div");
+    persSplit.className = "tc-personalization-split";
+
+    const persRows = doc.createElement("div");
+    persRows.className = "tc-pers-rows";
+
+    const persDefs: readonly {
+      readonly slot: keyof PersonalizationSelection;
+      readonly heading: string;
+      readonly items: readonly {
+        readonly value: string;
+        readonly label: string;
+        readonly swatchHex?: string;
+      }[];
+    }[] = [
+      {
+        slot: "visorAccent",
+        heading: "01 // VISOR & HUD INSIGNIA ACCENT",
+        items: VISOR_ACCENT_ORDER.map((id) => ({
+          value: id,
+          label: VISOR_ACCENT_META[id].label,
+          swatchHex: VISOR_ACCENT_META[id].hex,
+        })),
+      },
+      {
+        slot: "squadPatch",
+        heading: "02 // SQUAD CALLSIGN PATCH",
+        items: SQUAD_PATCH_ORDER.map((id) => ({
+          value: id,
+          label: SQUAD_PATCH_LABELS[id],
+        })),
+      },
+      {
+        slot: "vehicleLivery",
+        heading: "03 // FLEET VEHICLE LIVERY TRIM",
+        items: VEHICLE_LIVERY_ORDER.map((id) => ({
+          value: id,
+          label: VEHICLE_LIVERY_LABELS[id],
+        })),
+      },
+    ];
+
+    for (const def of persDefs) {
+      const row = doc.createElement("div");
+      row.className = "tc-loadout-row";
+      const rowLbl = doc.createElement("div");
+      rowLbl.className = "tc-loadout-row-lbl";
+      rowLbl.textContent = def.heading;
+      const opts = doc.createElement("div");
+      opts.className = "tc-loadout-options";
+      for (const item of def.items) {
+        const btn = doc.createElement("button");
+        btn.type = "button";
+        btn.tabIndex = -1;
+        btn.className = "tc-loadout-card";
+        btn.dataset["personalizationSlot"] = def.slot;
+        btn.dataset["personalizationValue"] = item.value;
+        const nameEl = doc.createElement("span");
+        nameEl.className = "tc-loadout-card-name";
+        if (item.swatchHex) {
+          const swatch = doc.createElement("span");
+          swatch.className = "tc-pers-swatch";
+          swatch.style.backgroundColor = item.swatchHex;
+          nameEl.appendChild(swatch);
+        }
+        const lblSpan = doc.createElement("span");
+        lblSpan.textContent = item.label;
+        nameEl.appendChild(lblSpan);
+        btn.appendChild(nameEl);
+        this.bindClick(btn, () => {
+          this.actions.onSelectPersonalization?.({ [def.slot]: item.value });
+        });
+        opts.appendChild(btn);
+        this.barracksPersonalizationCards.push({ slot: def.slot, value: item.value, btn });
+      }
+      row.appendChild(rowLbl);
+      row.appendChild(opts);
+      persRows.appendChild(row);
+    }
+
+    const persPreview = doc.createElement("div");
+    persPreview.className = "tc-pers-preview";
+    persPreview.dataset["barracksField"] = "personalization-preview";
+    const persPortrait = doc.createElement("div");
+    persPortrait.className = "tc-pers-portrait-frame";
+    const persName = doc.createElement("div");
+    persName.className = "tc-pers-preview-name";
+    const persMeta = doc.createElement("div");
+    persMeta.className = "tc-pers-preview-meta";
+    persPreview.appendChild(persPortrait);
+    persPreview.appendChild(persName);
+    persPreview.appendChild(persMeta);
+
+    persSplit.appendChild(persRows);
+    persSplit.appendChild(persPreview);
+    persPanel.appendChild(persSplit);
+    frame.appendChild(persPanel);
+
     overlay.appendChild(frame);
 
     const hints = doc.createElement("div");
@@ -9251,10 +9467,15 @@ export class SludgeSquadHud {
       tabRbEl,
       opSection,
       classSection,
+      jukeboxGroup,
       deployBtn,
       skillTreeNodes: cobaltSvg.tierNodes,
       morphListEl,
       masteryBadgeEl,
+      persPreview,
+      persPortrait,
+      persName,
+      persMeta,
       hints,
     };
   }
@@ -10308,9 +10529,11 @@ export class SludgeSquadHud {
       const isOpSection = activeTab === "play" && snapshot.barracksFocusSection === "operation";
       const isClassSection = activeTab === "play" && snapshot.barracksFocusSection === "class";
       const isDeploySection = activeTab === "play" && snapshot.barracksFocusSection === "deploy";
+      const isJukeboxSection = activeTab === "play" && snapshot.barracksFocusSection === "jukebox";
 
       this.barracksOpSectionEl?.classList.toggle("focused", isOpSection);
       this.barracksClassSectionEl?.classList.toggle("focused", isClassSection);
+      this.barracksJukeboxGroupEl?.classList.toggle("tc-focus-ring", isJukeboxSection);
 
       const focusedOpIdx = clampIndex(snapshot.focusIndex, OPERATION_ORDER.length);
       for (let i = 0; i < OPERATION_ORDER.length; i += 1) {
@@ -10480,6 +10703,50 @@ export class SludgeSquadHud {
           "tc-focus-ring",
           activeTab === "armory" && i === focusedArmoryIdx,
         );
+      }
+    }
+
+    // PERSONALIZATION tab: Visor Accent, Squad Patch Emblem, Vehicle Livery Trim & Live Merc Preview
+    const pers = snapshot.personalization ?? DEFAULT_PERSONALIZATION;
+    const persKey = `${activeTab}|${snapshot.classId}|${pers.visorAccent}|${pers.squadPatch}|${pers.vehicleLivery}|${String(snapshot.focusIndex)}`;
+    if (persKey !== this.lastBarracksPersKey) {
+      this.lastBarracksPersKey = persKey;
+      const focusedRow = clampIndex(snapshot.focusIndex, 3);
+      const rowSlots: readonly (keyof PersonalizationSelection)[] = [
+        "visorAccent",
+        "squadPatch",
+        "vehicleLivery",
+      ];
+      const focusedSlot = rowSlots[focusedRow];
+      for (const card of this.barracksPersonalizationCards) {
+        const isSelected = pers[card.slot] === card.value;
+        card.btn.classList.toggle("selected", isSelected);
+        card.btn.classList.toggle(
+          "tc-focus-ring",
+          activeTab === "personalization" && card.slot === focusedSlot && isSelected,
+        );
+      }
+      const accentMeta = VISOR_ACCENT_META[pers.visorAccent];
+      const spec = CLASS_SPECS[snapshot.classId];
+      if (this.barracksPersPreviewEl) {
+        this.barracksPersPreviewEl.style.borderTopColor = accentMeta.hex;
+      }
+      if (this.barracksPersPortraitEl) {
+        this.barracksPersPortraitEl.style.borderColor = accentMeta.hex;
+        this.barracksPersPortraitEl.textContent = "";
+        this.barracksPersPortraitEl.appendChild(
+          buildMercPortraitSvg(
+            this.barracksPersPortraitEl.ownerDocument,
+            classIdToPortraitKey(snapshot.classId),
+            72,
+          ),
+        );
+      }
+      if (this.barracksPersNameEl) {
+        this.barracksPersNameEl.textContent = `${spec.mercName.toUpperCase()} • ${spec.name.toUpperCase()}`;
+      }
+      if (this.barracksPersMetaEl) {
+        this.barracksPersMetaEl.textContent = `${accentMeta.label} • ${SQUAD_PATCH_LABELS[pers.squadPatch]} • ${VEHICLE_LIVERY_LABELS[pers.vehicleLivery]}`;
       }
     }
 
@@ -11416,19 +11683,24 @@ export class SludgeSquadHud {
       return;
     }
 
-    const rawBleed = snapshot.bleedoutSec ?? PLAYER_DOWNED_BLEEDOUT_SEC;
-    const clampedBleed = Number.isFinite(rawBleed)
-      ? Math.max(0, Math.min(PLAYER_DOWNED_BLEEDOUT_SEC, rawBleed))
+    const isCocooned = snapshot.cocooned === true;
+    const maxWindowSec = isCocooned ? PLAYER_COCOON_RESPAWN_SEC : PLAYER_DOWNED_BLEEDOUT_SEC;
+    const rawRemain = isCocooned
+      ? (snapshot.cocoonSec ?? PLAYER_COCOON_RESPAWN_SEC)
+      : (snapshot.bleedoutSec ?? PLAYER_DOWNED_BLEEDOUT_SEC);
+    const clampedRemain = Number.isFinite(rawRemain)
+      ? Math.max(0, Math.min(maxWindowSec, rawRemain))
       : 0;
-    const secCeil = Math.ceil(clampedBleed);
-    if (secCeil !== this.lastDownedSecCeil) {
+    const secCeil = Math.ceil(clampedRemain);
+    if (secCeil !== this.lastDownedSecCeil || isCocooned !== this.lastDownedCocooned) {
       this.lastDownedSecCeil = secCeil;
+      this.lastDownedCocooned = isCocooned;
       if (this.downedSecEl) {
         this.downedSecEl.textContent = `${String(secCeil)}s`;
       }
     }
 
-    const ringStep = Math.round((clampedBleed / Math.max(1, PLAYER_DOWNED_BLEEDOUT_SEC)) * 100);
+    const ringStep = Math.round((clampedRemain / Math.max(1, maxWindowSec)) * 100);
     if (ringStep !== this.lastDownedRingStep) {
       this.lastDownedRingStep = ringStep;
       if (this.downedRingArcEl) {
@@ -11439,13 +11711,15 @@ export class SludgeSquadHud {
 
     const revPct = Math.round(Math.max(0, Math.min(1, snapshot.reviveProgress ?? 0)) * 100);
     const hasSeed = snapshot.hasSludgeSeed === true;
-    const nextText = hasSeed
-      ? revPct > 0
-        ? `SQUAD REVIVING — ${String(revPct)}% • SLUDGE SEED SELF-REVIVE:`
-        : "BOT INCOMING • SLUDGE SEED SELF-REVIVE:"
-      : revPct > 0
-        ? `SQUAD REVIVING — ${String(revPct)}%`
-        : "BOT INCOMING — CRAWL TO COVER";
+    const nextText = isCocooned
+      ? `SLUDGE COCOON — SQUAD RESCUE IN ${String(secCeil)}s`
+      : hasSeed
+        ? revPct > 0
+          ? `SQUAD REVIVING — ${String(revPct)}% • SLUDGE SEED SELF-REVIVE:`
+          : "BOT INCOMING • SLUDGE SEED SELF-REVIVE:"
+        : revPct > 0
+          ? `SQUAD REVIVING — ${String(revPct)}%`
+          : "BOT INCOMING — CRAWL TO COVER";
     if (nextText !== this.lastDownedText) {
       this.lastDownedText = nextText;
       if (this.downedPromptTextEl) {
@@ -11735,7 +12009,7 @@ export class SludgeSquadHud {
           pill.textContent = "D-PAD →";
           this.medkitKeySlotEl.appendChild(pill);
         } else {
-          this.medkitKeySlotEl.appendChild(createKeycap(doc, snapshot.inVehicle ? "G" : "RMB+G"));
+          this.medkitKeySlotEl.appendChild(createKeycap(doc, snapshot.inVehicle ? "G" : "Shift+G"));
         }
       }
     }
@@ -12032,11 +12306,15 @@ export class SludgeSquadHud {
           slot.lastActive = isActive;
           slot.slotEl.classList.toggle("active", isActive);
           slot.slotEl.dataset["rarityTier"] = String(slotTier);
-          slot.slotEl.style.color = isActive && slotTier > 0 ? WEAPON_RARITY_HEX[slotTier] : "";
+          slot.slotEl.style.color = isActive
+            ? slotTier > 0
+              ? WEAPON_RARITY_HEX[slotTier]
+              : "#F4F7FA"
+            : "";
         }
       }
 
-      // Active weapon name, 5-tier rarity color & 1-4 ♦ pips
+      // Active weapon name, 5-tier rarity color (Common tier-0 = crisp white #F4F7FA, no blank pips)
       const activeTier = resolveWeaponTier(snapshot.activeWeapon);
       if (snapshot.activeWeapon !== this.lastWepActive || activeTier !== this.lastWepActiveTier) {
         this.lastWepActive = snapshot.activeWeapon;
@@ -12044,11 +12322,14 @@ export class SludgeSquadHud {
         const spec = WEAPON_SPECS[snapshot.activeWeapon];
         if (this.weaponNameEl) {
           this.weaponNameEl.textContent = spec.name;
-          this.weaponNameEl.style.color = activeTier > 0 ? WEAPON_RARITY_HEX[activeTier] : "";
+          this.weaponNameEl.style.color =
+            activeTier > 0 ? WEAPON_RARITY_HEX[activeTier] : "#F4F7FA";
         }
         if (this.weaponRarityPipsEl) {
           this.weaponRarityPipsEl.textContent = activeTier > 0 ? "♦".repeat(activeTier) : "";
-          this.weaponRarityPipsEl.style.color = WEAPON_RARITY_HEX[activeTier];
+          this.weaponRarityPipsEl.style.display = activeTier > 0 ? "" : "none";
+          this.weaponRarityPipsEl.style.color =
+            activeTier > 0 ? WEAPON_RARITY_HEX[activeTier] : "#F4F7FA";
           this.weaponRarityPipsEl.dataset["rarityTier"] = String(activeTier);
         }
       }
@@ -12418,7 +12699,9 @@ export class SludgeSquadHud {
             { glyph: "LS" },
             " Navigate   ",
             { glyph: "A" },
-            " / ◄ ► Adjust",
+            " / ",
+            { glyph: "DPAD" },
+            " Adjust",
           ],
           { sizePx: 18, inline: true },
         );

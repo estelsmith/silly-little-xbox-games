@@ -42,59 +42,64 @@ const TWILIGHT_CUBE_SIZE = 32;
 
 const BIOME_GRADING_PRESETS: Readonly<Record<SkyDomeBiomeId, OperationGradingPreset>> = {
   "hub-sunset": {
-    exposure: 1.15,
-    contrast: 1.15,
-    vignetteWeight: 1.24,
-    vignetteStretch: 0.52,
+    exposure: 1.04,
+    contrast: 1.12,
+    vignetteWeight: 1.12,
+    vignetteStretch: 0.54,
     vignetteR: 0.08,
     vignetteG: 0.04,
     vignetteB: 0.03,
   },
   "sludge-valley": {
-    exposure: 1.12,
-    contrast: 1.14,
-    vignetteWeight: 1.45,
-    vignetteStretch: 0.5,
+    exposure: 1.04,
+    contrast: 1.12,
+    vignetteWeight: 1.32,
+    vignetteStretch: 0.52,
     vignetteR: 0.03,
     vignetteG: 0.05,
     vignetteB: 0.08,
   },
   "church-daylight": {
-    exposure: 1.2,
-    contrast: 1.14,
-    vignetteWeight: 1.02,
+    exposure: 1.06,
+    contrast: 1.1,
+    vignetteWeight: 0.94,
     vignetteStretch: 0.58,
     vignetteR: 0.04,
     vignetteG: 0.06,
     vignetteB: 0.07,
   },
   "motel-sunrise": {
-    exposure: 1.16,
-    contrast: 1.22,
-    vignetteWeight: 1.52,
-    vignetteStretch: 0.46,
+    exposure: 1.04,
+    contrast: 1.14,
+    vignetteWeight: 1.34,
+    vignetteStretch: 0.48,
     vignetteR: 0.02,
     vignetteG: 0.05,
     vignetteB: 0.1,
   },
   "cataclysm-crimson": {
-    exposure: 1.08,
-    contrast: 1.28,
-    vignetteWeight: 1.76,
-    vignetteStretch: 0.42,
-    vignetteR: 0.14,
-    vignetteG: 0.02,
+    exposure: 1.02,
+    contrast: 1.16,
+    vignetteWeight: 1.48,
+    vignetteStretch: 0.46,
+    vignetteR: 0.12,
+    vignetteG: 0.04,
     vignetteB: 0.02,
   },
 };
 
 const BIOME_ENV_INTENSITY: Readonly<Record<SkyDomeBiomeId, number>> = {
-  "hub-sunset": 1.04,
-  "sludge-valley": 0.88,
-  "church-daylight": 1.12,
-  "motel-sunrise": 1.04,
-  "cataclysm-crimson": 0.92,
+  "hub-sunset": 0.85,
+  "sludge-valley": 0.78,
+  "church-daylight": 0.92,
+  "motel-sunrise": 0.86,
+  "cataclysm-crimson": 0.82,
 };
+
+/** Returns the photometrically tuned PBR environment intensity for a biome. */
+export function getBiomeEnvironmentIntensity(biome: SkyDomeBiomeId): number {
+  return BIOME_ENV_INTENSITY[biome];
+}
 
 function resolveGradingBiome(
   operationId: OperationId,
@@ -137,57 +142,61 @@ function normalizeDir(x: number, y: number, z: number): readonly [number, number
 const BIOME_CUBE_PALETTES: Readonly<
   Record<Exclude<SkyDomeBiomeId, "sludge-valley">, BiomeCubePalette>
 > = {
+  // Photometrically matched to sky-hub-sunset.webp (warm golden-apricot sunset with natural concrete bounce)
   "hub-sunset": {
-    skyHorizon: [244, 146, 78],
-    skyZenith: [44, 40, 74],
-    cloudLift: [32, 20, 14],
-    groundHorizon: [68, 44, 38],
-    groundNadir: [20, 16, 26],
-    horizonBandAdd: [52, 30, 14],
+    skyHorizon: [224, 168, 118],
+    skyZenith: [74, 68, 90],
+    cloudLift: [38, 28, 22],
+    groundHorizon: [98, 82, 72],
+    groundNadir: [48, 42, 40],
+    horizonBandAdd: [44, 30, 18],
     keyDir: normalizeDir(-0.24, 0.24, 0.94),
-    keyHalo: [98, 64, 24],
-    keyGlint: [240, 174, 84],
+    keyHalo: [92, 68, 36],
+    keyGlint: [232, 192, 134],
     rimDir: normalizeDir(0.38, 0.08, -0.92),
-    rimGlow: [52, 36, 48],
+    rimGlow: [64, 48, 56],
   },
+  // Photometrically matched to sky-daylight-pnw.webp (crisp overcast PNW alpine daylight & silver-mist clouds)
   "church-daylight": {
-    skyHorizon: [198, 218, 204],
-    skyZenith: [134, 168, 160],
-    cloudLift: [24, 25, 21],
-    groundHorizon: [76, 90, 68],
-    groundNadir: [36, 46, 34],
-    horizonBandAdd: [30, 32, 26],
+    skyHorizon: [194, 208, 206],
+    skyZenith: [126, 162, 172],
+    cloudLift: [28, 30, 28],
+    groundHorizon: [82, 92, 78],
+    groundNadir: [46, 54, 44],
+    horizonBandAdd: [28, 32, 30],
     keyDir: normalizeDir(-0.34, 0.72, 0.6),
-    keyHalo: [78, 74, 56],
-    keyGlint: [218, 206, 166],
+    keyHalo: [72, 76, 70],
+    keyGlint: [228, 228, 218],
     rimDir: normalizeDir(0.45, 0.14, -0.88),
-    rimGlow: [34, 42, 36],
+    rimGlow: [42, 50, 48],
   },
+  // Photometrically matched to sky-motel-sunrise.webp (deep cerulean zenith + warm golden sunrise + natural mud bounce)
   "motel-sunrise": {
-    skyHorizon: [42, 114, 138],
-    skyZenith: [12, 48, 76],
-    cloudLift: [22, 30, 32],
-    groundHorizon: [26, 42, 48],
-    groundNadir: [10, 18, 26],
-    horizonBandAdd: [28, 44, 48],
+    skyHorizon: [72, 118, 134],
+    skyZenith: [22, 76, 104],
+    cloudLift: [24, 34, 36],
+    groundHorizon: [48, 54, 56],
+    groundNadir: [26, 32, 36],
+    horizonBandAdd: [30, 42, 44],
     keyDir: normalizeDir(0.0, 0.16, 0.99),
-    keyHalo: [148, 122, 54],
-    keyGlint: [255, 224, 128],
-    rimDir: normalizeDir(-0.48, 0.12, -0.86),
-    rimGlow: [20, 68, 92],
+    keyHalo: [126, 104, 58],
+    keyGlint: [242, 210, 148],
+    rimDir: normalizeDir(-0.56, 0.1, -0.82),
+    rimGlow: [86, 44, 42],
   },
+  // Smoky amber-crimson sunset haze (ref-sniper-ads-goon-sunset.jpg: warm earthy ochre/rust lighting, zero neon-red lava)
   "cataclysm-crimson": {
-    skyHorizon: [204, 52, 34],
-    skyZenith: [42, 10, 14],
-    cloudLift: [42, 14, 10],
-    groundHorizon: [58, 18, 16],
-    groundNadir: [20, 8, 10],
-    horizonBandAdd: [56, 16, 12],
+    skyHorizon: [214, 110, 56],
+    skyZenith: [66, 34, 28],
+    cloudLift: [42, 24, 16],
+    groundHorizon: [82, 50, 34],
+    groundNadir: [38, 26, 20],
+    horizonBandAdd: [48, 26, 14],
     keyDir: normalizeDir(-0.28, 0.44, 0.85),
-    keyHalo: [102, 30, 16],
-    keyGlint: [215, 78, 36],
+    keyHalo: [112, 62, 28],
+    keyGlint: [248, 178, 104],
     rimDir: normalizeDir(0.42, 0.08, -0.9),
-    rimGlow: [74, 20, 14],
+    rimGlow: [74, 34, 20],
   },
 };
 
@@ -364,13 +373,13 @@ export function buildTwilightCubeFaces(
           g += horizonBand * 40;
           b += horizonBand * 42;
 
-          // Crisp upper-front-left moon glint lobe + wider cold silver-teal lunar halo
+          // Crisp upper-front-left moon glint lobe + wider cold silver-teal lunar halo (calibrated to sky-swamp-twilight.webp)
           const moonDot = Math.max(0, nx * MOON_DIR_X + ny * MOON_DIR_Y + nz * MOON_DIR_Z);
-          const moonHalo = Math.pow(moonDot, 6);
-          const moonGlint = Math.pow(moonDot, 28);
-          r += moonHalo * 36 + moonGlint * 158;
-          g += moonHalo * 52 + moonGlint * 176;
-          b += moonHalo * 64 + moonGlint * 192;
+          const moonHalo = Math.pow(moonDot, 5);
+          const moonGlint = Math.pow(moonDot, 32);
+          r += moonHalo * 40 + moonGlint * 176;
+          g += moonHalo * 58 + moonGlint * 196;
+          b += moonHalo * 70 + moonGlint * 210;
 
           // Subtle warm amber Outpost floodlight/barracks bounce along southern horizon
           const outpostDot = Math.max(
@@ -447,18 +456,18 @@ export function buildTwilightCubeFaces(
         b += horizonBand * pal.horizonBandAdd[2];
 
         const keyDot = Math.max(0, nx * pal.keyDir[0] + ny * pal.keyDir[1] + nz * pal.keyDir[2]);
-        const keyHalo = Math.pow(keyDot, 6);
-        const keyGlint = Math.pow(keyDot, 26);
+        const keyHalo = Math.pow(keyDot, 5);
+        const keyGlint = Math.pow(keyDot, 30);
         r += keyHalo * pal.keyHalo[0] + keyGlint * pal.keyGlint[0];
         g += keyHalo * pal.keyHalo[1] + keyGlint * pal.keyGlint[1];
         b += keyHalo * pal.keyHalo[2] + keyGlint * pal.keyGlint[2];
 
-        // Extra wide low-horizon golden sunrise glare scatter in motel-sunrise for mirror-wet mud reflections
+        // Controlled low-horizon golden sunrise scatter in motel-sunrise for wet puddle glints
         if (biome === "motel-sunrise") {
           const sunSpread = Math.pow(keyDot, 12) * Math.exp(-Math.pow((ny - 0.14) / 0.22, 2));
-          r += sunSpread * 112;
-          g += sunSpread * 94;
-          b += sunSpread * 42;
+          r += sunSpread * 64;
+          g += sunSpread * 52;
+          b += sunSpread * 24;
         }
 
         const rimDot = Math.max(0, nx * pal.rimDir[0] + ny * pal.rimDir[1] + nz * pal.rimDir[2]);
@@ -602,7 +611,7 @@ export function setupPs3Environment(scene: Scene): Ps3EnvironmentBundle {
     mainTextureFixedSize: 128,
     blurKernelSize: 12,
   });
-  glowLayer.intensity = 0.52;
+  glowLayer.intensity = 0.34;
   glowLayer.renderingGroupId = 0;
 
   let disposed = false;

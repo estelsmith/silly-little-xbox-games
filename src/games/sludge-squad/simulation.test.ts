@@ -579,8 +579,8 @@ describe("SludgeSquadSimulation", () => {
     expect(events.some((e) => e.type === "explosion" && e.kind === "nuker")).toBe(true);
     expect(events.some((e) => e.type === "player-hurt")).toBe(true);
 
-    // Low HP combat defeat on final heart
-    sim.player.hearts = 1;
+    // Low HP combat defeat with 0 hearts remaining (after all 4 revivable downs are spent)
+    sim.player.hearts = 0;
     sim.player.hp = 1;
     stepFrames(sim, 120, emptyInput());
     expect(sim.mode).toBe("defeat");
@@ -3731,7 +3731,7 @@ describe("SludgeSquadSimulation", () => {
     const ex = sim.world.extractionCenter.x;
     const ez = sim.world.extractionCenter.z;
     sim.setPlayerPose(ex, ez, 0, 0);
-    sim.player.hearts = 1;
+    sim.player.hearts = 0;
     sim.player.hp = 1;
     sim.extractionRemainingSec = FIXED_DT * 0.5;
 
@@ -5084,5 +5084,328 @@ describe("SludgeSquadSimulation", () => {
     sim.grantClassXp("strike", Number.POSITIVE_INFINITY);
     sim.grantClassXp("strike", 50_000_000);
     expect(sim.classXp.strike).toBe(9_999_999);
+  });
+
+  it("accumulates exact fractional DoT damage at 60 Hz for Mud, Acid, and Snare without 60-120 DPS rounding or double ticks (P0 G7)", () => {
+    // 1. Snare single tick deals ~6 DPS (NEVER 60 or 120 DPS!) over 60 frames = 1.0s
+    const snareSim = new SludgeSquadSimulation("strike", 960);
+    snareSim.startMission("strike", "sludge-valley");
+    snareSim.enemies = [];
+    for (const mate of snareSim.squadmates) {
+      mate.x = 60;
+      mate.z = 60;
+    }
+    snareSim.setPlayerPose(0, -60, 0, 0);
+    const snare = snareSim.spawnSpecialEnemy("snare", 0, -55);
+    expect(snare).not.toBeNull();
+    if (!snare) return;
+    snare.hp = 600;
+    snare.maxHp = 600;
+    snare.attackCooldownSec = 0;
+    snareSim.step(FIXED_DT, emptyInput());
+    expect(snareSim.player.snaredByEnemyId).toBe(snare.id);
+    const hpStartSnare = snareSim.player.hp;
+    stepFrames(snareSim, 60, emptyInput()); // 1.0s at 60 Hz
+    const snareLoss = hpStartSnare - snareSim.player.hp;
+    expect(snareLoss).toBeGreaterThanOrEqual(5);
+    expect(snareLoss).toBeLessThanOrEqual(7);
+    expect(snareSim.player.downed).toBe(false);
+
+    // 2. Acid puddle deals ~11 DPS at 60 Hz (NEVER 60 DPS!)
+    const acidSim = new SludgeSquadSimulation("strike", 961);
+    acidSim.startMission("strike", "sludge-valley");
+    acidSim.enemies = [];
+    acidSim.setPlayerPose(0, -60, 0, 0);
+    acidSim.acidPuddles.push({
+      id: 9001,
+      x: 0,
+      z: -60,
+      radius: 3.5,
+      ttlSec: 5,
+      maxTtlSec: 5,
+    });
+    const hpStartAcid = acidSim.player.hp;
+    stepFrames(acidSim, 60, emptyInput()); // 1.0s at 60 Hz
+    const acidLoss = hpStartAcid - acidSim.player.hp;
+    expect(acidLoss).toBeGreaterThanOrEqual(10);
+    expect(acidLoss).toBeLessThanOrEqual(12);
+
+    // 3. Mud contamination >= 75 deals ~3 DPS at 60 Hz (NEVER 60 DPS!)
+    const mudSim = new SludgeSquadSimulation("strike", 962);
+    mudSim.startMission("strike", "sludge-valley");
+    mudSim.enemies = [];
+    const mudZone = mudSim.world.mudZones[0];
+    expect(mudZone).toBeDefined();
+    if (mudZone) {
+      mudSim.setPlayerPose(mudZone.x, mudZone.z, 0, 0);
+      mudSim.player.sludgeContamination = 85;
+      const hpStartMud = mudSim.player.hp;
+      stepFrames(mudSim, 60, emptyInput()); // 1.0s at 60 Hz
+      const mudLoss = hpStartMud - mudSim.player.hp;
+      expect(mudLoss).toBeGreaterThanOrEqual(2);
+      expect(mudLoss).toBeLessThanOrEqual(4);
+    }
+  });
+
+  it("enforces wall occlusion and objective damage (Nests, Barrels, Blast Gate) on Thunder bed flamethrower (P1 G4)", () => {
+    const sim = new SludgeSquadSimulation("strike", 963);
+    sim.startMission("strike", "sludge-valley");
+    sim.enemies = [];
+    sim.selectVehicle("thunder");
+    sim.setInVehicle(true);
+
+    // 1. Enemy behind solid outpost-wall-nw (x in [-25.4, -5.0], z in [-49.0, -47.6]) is occluded
+    sim.setVehiclePose(-12, -53, 0, 0);
+    sim.spawnHordeAround(-12, -44, 1, false, 0);
+    const hiddenEnemy = sim.enemies[0];
+    expect(hiddenEnemy).toBeDefined();
+    if (hiddenEnemy) {
+      hiddenEnemy.x = -12;
+      hiddenEnemy.z = -44;
+      const hpBefore = hiddenEnemy.hp;
+      stepFrames(sim, 10, emptyInput({ fireHeld: true }));
+      expect(hiddenEnemy.hp).toBe(hpBefore);
+      expect(hiddenEnemy.burnSec).toBe(0);
+    }
+
+    // 2. Open Sludge Nest in front of Thunder takes damage
+    const nest = sim.nests[0];
+    expect(nest).toBeDefined();
+    if (nest) {
+      sim.setVehiclePose(nest.x, nest.z - 10, 0, 0);
+      const nestHpBefore = nest.hp;
+      stepFrames(sim, 10, emptyInput({ fireHeld: true }));
+      expect(nest.hp).toBeLessThan(nestHpBefore);
+    }
+
+    // 3. Open Red Barrel detonates from Thunder bed flamethrower
+    const barrel = sim.barrels.find((b) => !b.exploded);
+    expect(barrel).toBeDefined();
+    if (barrel) {
+      sim.setVehiclePose(barrel.x, barrel.z - 8, 0, 0);
+      stepFrames(sim, 10, emptyInput({ fireHeld: true }));
+      expect(barrel.exploded).toBe(true);
+    }
+
+    // 4. Closed Blast Gate takes damage from Thunder bed flamethrower
+    sim.blastGateOpen = false;
+    sim.blastGateHp = 220;
+    sim.setVehiclePose(0, sim.world.blastGateCenter.z - 10, 0, 0);
+    const gateHpBefore = sim.blastGateHp;
+    stepFrames(sim, 10, emptyInput({ fireHeld: true }));
+    expect(sim.blastGateHp).toBeLessThan(gateHpBefore);
+  });
+
+  it("replenishes bot spare parts, enforces fort costs, uses bot medkits, and resolves bot bleedout into Sludge Cocoon respawn (P1 G5)", () => {
+    const sim = new SludgeSquadSimulation("strike", 964);
+    sim.startMission("strike", "sludge-valley");
+    sim.enemies = [];
+    sim.openBlastGate();
+
+    // 1. 1-part bots CANNOT build a 2-part Auto-Turret for free
+    const twoPartFort = sim.fortifications.find((f) => f.cost === 2);
+    expect(twoPartFort).toBeDefined();
+    if (twoPartFort) {
+      for (const mate of sim.squadmates) {
+        mate.spareParts = 1;
+        mate.x = twoPartFort.x;
+        mate.z = twoPartFort.z - 2;
+      }
+      sim.setPlayerPose(twoPartFort.x, twoPartFort.z - 6, 0, 0);
+      sim.activePing = {
+        id: 501,
+        kind: "fortification",
+        label: twoPartFort.label,
+        x: twoPartFort.x,
+        y: 1,
+        z: twoPartFort.z,
+        ttlSec: 10,
+        maxTtlSec: 12,
+        targetEnemyId: null,
+        targetFortId: twoPartFort.id,
+      };
+      stepFrames(sim, 40, emptyInput());
+      expect(twoPartFort.built).toBe(false);
+
+      // 2. Opening a Supply Crate replenishes bot spareParts (+1 -> 2), now bot CAN build & spends exact 2 parts!
+      const crate = sim.crates[0];
+      expect(crate).toBeDefined();
+      if (crate) {
+        sim.setPlayerPose(crate.x, crate.z - 1.6, 0, 0);
+        holdInteract(sim, 0.8);
+        expect(sim.squadmates.every((m) => m.spareParts === 2)).toBe(true);
+      }
+
+      for (const mate of sim.squadmates) {
+        mate.x = twoPartFort.x;
+        mate.z = twoPartFort.z - 2;
+      }
+      sim.setPlayerPose(twoPartFort.x, twoPartFort.z - 6, 0, 0);
+      sim.activePing = {
+        id: 502,
+        kind: "fortification",
+        label: twoPartFort.label,
+        x: twoPartFort.x,
+        y: 1,
+        z: twoPartFort.z,
+        ttlSec: 10,
+        maxTtlSec: 12,
+        targetEnemyId: null,
+        targetFortId: twoPartFort.id,
+      };
+      stepFrames(sim, 40, emptyInput());
+      expect(twoPartFort.built).toBe(true);
+      expect(sim.squadmates.some((m) => m.spareParts === 0)).toBe(true);
+    }
+
+    // 3. Injured bot consumes its own medkit to self-heal
+    const injuredBot = sim.squadmates[0];
+    expect(injuredBot).toBeDefined();
+    if (injuredBot) {
+      injuredBot.medkits = 1;
+      injuredBot.hp = Math.round(injuredBot.maxHp * 0.25);
+      const medEv = sim.step(FIXED_DT, emptyInput());
+      expect(medEv.some((e) => e.type === "medkit-used")).toBe(true);
+      expect(injuredBot.medkits).toBe(0);
+      expect(injuredBot.hp).toBeGreaterThan(Math.round(injuredBot.maxHp * 0.6));
+    }
+
+    // 4. Downed bot hitting 0s bleedout transitions to Sludge Cocoon and respawns after countdown
+    const cocoonBot = sim.squadmates[1];
+    expect(cocoonBot).toBeDefined();
+    if (cocoonBot) {
+      // Keep other bots far away so they don't manually revive cocoonBot before bleedout hits 0
+      for (const other of sim.squadmates) {
+        if (other.index !== cocoonBot.index) {
+          other.x = -60;
+          other.z = -60;
+        }
+      }
+      sim.setPlayerPose(-60, -60, 0, 0);
+      cocoonBot.x = 20;
+      cocoonBot.z = 20;
+      cocoonBot.downed = true;
+      cocoonBot.bleedoutSec = FIXED_DT * 0.5;
+      sim.step(FIXED_DT, emptyInput());
+      expect(cocoonBot.cocooned).toBe(true);
+      expect(cocoonBot.cocoonRespawnSec).toBeGreaterThan(0);
+
+      cocoonBot.cocoonRespawnSec = FIXED_DT * 0.5;
+      const freeEv = sim.step(FIXED_DT, emptyInput());
+      expect(freeEv.some((e) => e.type === "player-revived")).toBe(true);
+      expect(cocoonBot.downed).toBe(false);
+      expect(cocoonBot.cocooned).toBe(false);
+      expect(cocoonBot.hp).toBeGreaterThan(0);
+    }
+  });
+
+  it("grants 4 full revivable hearts, player Sludge Cocoon respawn, physical extraction boarding, Sludge Seed XP, EMP bull-rush stun, and 1-part fort reload (P1 G1/G6/G8/G9/G10)", () => {
+    const sim = new SludgeSquadSimulation("strike", 965);
+    sim.startMission("strike", "sludge-valley");
+    sim.enemies = [];
+
+    // 1. All 4 hearts grant 4 revivable downs; only the 5th knock (when hearts === 0) causes defeat
+    for (let downNum = 1; downNum <= 4; downNum += 1) {
+      sim.player.hp = 1;
+      sim.triggerPlayerHurtFrom(0, -56, 25);
+      sim.step(FIXED_DT, emptyInput());
+      expect(sim.mode).toBe("playing");
+      expect(sim.player.downed).toBe(true);
+      expect(sim.player.hearts).toBe(4 - downNum);
+      sim.setPlayerDowned(false);
+    }
+    expect(sim.player.hearts).toBe(0);
+    sim.player.hp = 1;
+    sim.triggerPlayerHurtFrom(0, -56, 25);
+    sim.step(FIXED_DT, emptyInput());
+    expect(sim.mode).toBe("defeat");
+
+    // 2. Player bleeding out while bots survive & hearts > 0 enters Sludge Cocoon and respawns instead of defeat
+    const cocoonSim = new SludgeSquadSimulation("strike", 966);
+    cocoonSim.startMission("strike", "sludge-valley");
+    cocoonSim.enemies = [];
+    cocoonSim.setPlayerPose(0, -60, 0, 0);
+    for (const mate of cocoonSim.squadmates) {
+      mate.x = 12;
+      mate.z = -60;
+    }
+    cocoonSim.setPlayerDowned(true);
+    expect(cocoonSim.player.hearts).toBe(3);
+    cocoonSim.player.bleedoutSec = FIXED_DT * 0.5;
+    cocoonSim.step(FIXED_DT, emptyInput());
+    expect(cocoonSim.mode).toBe("playing");
+    expect(cocoonSim.player.cocooned).toBe(true);
+    expect(cocoonSim.player.cocoonSec).toBeGreaterThan(0);
+    cocoonSim.player.cocoonSec = FIXED_DT * 0.5;
+    const respawnEv = cocoonSim.step(FIXED_DT, emptyInput());
+    expect(respawnEv.some((e) => e.type === "player-revived")).toBe(true);
+    expect(cocoonSim.player.downed).toBe(false);
+    expect(cocoonSim.player.cocooned).toBe(false);
+
+    // 3. Maverick EMP stuns a charging Slob Boss Bull Rush
+    const empSim = new SludgeSquadSimulation("operator", 967);
+    empSim.startMission("operator", "sludge-valley");
+    empSim.enemies = [];
+    empSim.setVehiclePose(0, 62, 0, 0);
+    empSim.setInVehicle(true);
+    empSim.spawnSlobBossAt(0, 68, 0);
+    const boss = empSim.enemies.find((e) => e.kind === "slob-boss");
+    expect(boss).toBeDefined();
+    if (!boss) return;
+    boss.bossAttackKind = "charge-rush";
+    boss.bossAttackTimerSec = 1.5;
+    empSim.vehicle.empCooldownSec = 0;
+    empSim.step(FIXED_DT, emptyInput({ empPressed: true }));
+    expect(boss.bossAttackKind).toBe("charge-stun");
+
+    // 4. Empty ammo fort reload charges 1 Spare Part and blocks free 0-part reload
+    const fortSim = new SludgeSquadSimulation("operator", 968);
+    fortSim.startMission("operator", "sludge-valley");
+    fortSim.enemies = [];
+    fortSim.spareParts = 3;
+    const turretSlot = fortSim.fortifications[1];
+    expect(turretSlot).toBeDefined();
+    if (turretSlot) {
+      fortSim.cycleNearbyFortificationKind(turretSlot.id, "auto-turret");
+      expect(fortSim.buildFortification(turretSlot.id)).toBe(true); // costs 2 -> 1 left
+      fortSim.setFortificationAmmo(turretSlot.id, 0);
+      turretSlot.hp = turretSlot.maxHp;
+      fortSim.spareParts = 0;
+      fortSim.setPlayerPose(turretSlot.x, turretSlot.z - 1.5, 0, 0);
+      holdInteract(fortSim, 0.8);
+      expect(turretSlot.ammo).toBe(0); // refused free reload at 0 parts!
+      fortSim.spareParts = 1;
+      holdInteract(fortSim, 0.8);
+      expect(turretSlot.ammo).toBe(turretSlot.maxAmmo);
+      expect(fortSim.spareParts).toBe(0);
+    }
+
+    // 5. Extraction requires physical arrival inside inner boarding pad + awards Sludge Seed Class XP
+    const extSim = new SludgeSquadSimulation("strike", 969);
+    extSim.startMission("strike", "sludge-valley");
+    extSim.enemies = [];
+    extSim.pickupSludgeSeed();
+    extSim.triggerExtractionPhase();
+    // Stand on outer perimeter (8m away: inside radius=10m, outside boarding pad=4.2m)
+    extSim.setPlayerPose(
+      extSim.world.extractionCenter.x + 8,
+      extSim.world.extractionCenter.z,
+      0,
+      0,
+    );
+    extSim.extractionRemainingSec = FIXED_DT * 0.5;
+    stepFrames(extSim, 20, emptyInput());
+    expect(extSim.extractionRemainingSec).toBe(0);
+    expect(extSim.extractionReadyToBoard).toBe(true);
+    expect(extSim.mode).toBe("playing"); // NO passive outer-ring auto-win!
+
+    // Move physically onto the landed chopper boarding pad -> wins & grants +150 Sludge Seed XP!
+    extSim.setPlayerPose(extSim.world.extractionCenter.x, extSim.world.extractionCenter.z, 0, 0);
+    stepFrames(extSim, 20, emptyInput());
+    expect(extSim.mode).toBe("victory");
+    const baseWin = new SludgeSquadSimulation("strike", 969);
+    baseWin.startMission("strike", "sludge-valley");
+    baseWin.triggerVictory();
+    expect(extSim.lastEarnedXp - baseWin.lastEarnedXp).toBe(150);
   });
 });

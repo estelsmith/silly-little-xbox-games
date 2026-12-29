@@ -25,7 +25,10 @@ import { GAME_ID, PLAYER_EYE_HEIGHT } from "./constants.ts";
 import { ToxicEntitiesRenderer, VEHICLE_CAB_EYE_OFFSETS } from "./entities3d.ts";
 import { mountSludgeSquad } from "./index.ts";
 import { TOXIC_MODEL_IDS, ToxicModelCatalog } from "./modelCatalog.ts";
-import { createTransparentSubMeshComparator } from "./sceneController.ts";
+import {
+  createTransparentSubMeshComparator,
+  supportsGpuPostProcessing,
+} from "./sceneController.ts";
 import { loadProgress } from "./storage.ts";
 import { ToxicViewmodelRenderer } from "./viewmodels.ts";
 import { ToxicWorldRenderer } from "./worldBuilder.ts";
@@ -571,7 +574,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect(initialState?.["mode"]).toBe("hub");
     expect(initialState?.["hubModal"]).toBe("none");
     expect(initialState?.["operationId"]).toBe("sludge-valley");
-    expect(initialState?.["totalModels"]).toBe(52);
+    expect(initialState?.["totalModels"]).toBe(55);
     expect(initialState?.["totalModels"]).toBe(TOXIC_MODEL_IDS.length);
     expect(initialState?.["modelsReady"]).toBe(true);
     expect(Number(initialState?.["activeLights"])).toBeLessThanOrEqual(4);
@@ -841,7 +844,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     await vi.waitFor(() => {
       expect(debug.getState()?.["modelsReady"]).toBe(true);
     });
-    expect(debug.getState()?.["loadedModels"]).toBe(52);
+    expect(debug.getState()?.["loadedModels"]).toBe(55);
     expect(debug.getState()?.["totalModels"]).toBe(TOXIC_MODEL_IDS.length);
 
     const active = debug.getActive();
@@ -1487,7 +1490,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect(debug.getState()?.["loading"]).toBe(false);
     expect(debug.getState()?.["loadingProgress"]).toBe(1);
     expect(debug.getState()?.["modelsReady"]).toBe(true);
-    expect(debug.getState()?.["loadedModels"]).toBe(52);
+    expect(debug.getState()?.["loadedModels"]).toBe(55);
     expect(debug.getState()?.["loadedModels"]).toBe(TOXIC_MODEL_IDS.length);
     expect(debug.getState()?.["mode"]).toBe("hub");
     expect(loadingOverlay?.classList.contains("visible")).toBe(false);
@@ -2880,7 +2883,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     );
 
     const actions1 = debug.getActive()?.actions;
-    expect(debug.getState()?.["totalModels"]).toBe(52);
+    expect(debug.getState()?.["totalModels"]).toBe(55);
     expect(debug.getState()?.["audioMuted"]).toBe(false);
     expect(debug.getState()?.["lookSensitivity"]).toBe("medium");
     expect(debug.getState()?.["invertY"]).toBe(false);
@@ -3002,7 +3005,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
           explosionSmokeInstances: number;
         }
       | undefined;
-    expect(renderStats?.totalModels).toBe(52);
+    expect(renderStats?.totalModels).toBe(55);
     expect(renderStats?.activeLights).toBeLessThanOrEqual(4);
     expect(typeof renderStats?.activeMeshes).toBe("number");
     expect(typeof renderStats?.drawCalls).toBe("number");
@@ -4156,5 +4159,201 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
       globalThis.requestAnimationFrame = origRaf;
       globalThis.cancelAnimationFrame = origCancelRaf;
     }
+  });
+
+  it("supports un-chorded non-ADS KBM Crouch/Dodge/Ping/Medkit, Barracks Jukebox keyboard nav, and 5th PERSONALIZATION tab", () => {
+    const { container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createChannelAwareInput();
+    const storage = createMemoryStorage();
+
+    const handle = mountSludgeSquad(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        storage,
+        startInTitle: true,
+        progressiveLoading: false,
+      },
+    );
+
+    const actions = debug.getActive()?.actions;
+    debug.invoke("stepFrame");
+
+    // 1. Barracks Jukebox keyboard/gamepad navigation (operation -> class -> deploy -> jukebox)
+    actions?.["openBarracks"]?.();
+    expect(debug.getState()?.["barracksFocusSection"]).toBe("operation");
+    inputCtrl.setKeyboard({ justPressed: { down: true } });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["barracksFocusSection"]).toBe("class");
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["barracksFocusSection"]).toBe("deploy");
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["barracksFocusSection"]).toBe("jukebox");
+    inputCtrl.setKeyboard({ justPressed: { right: true } });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["jukeboxTrack"]).toBe("explore");
+
+    // 2. 5th Barracks tab: PERSONALIZATION navigation & option cycling
+    actions?.["openBarracksTab"]?.("personalization");
+    expect(debug.getState()?.["barracksTab"]).toBe("personalization");
+    inputCtrl.setKeyboard({ justPressed: { right: true } });
+    debug.invoke("stepFrame");
+    expect((debug.getState()?.["personalization"] as { visorAccent: string }).visorAccent).toBe(
+      "crimson-ops",
+    );
+    inputCtrl.setKeyboard({ justPressed: { down: true } });
+    debug.invoke("stepFrame");
+    inputCtrl.setKeyboard({ justPressed: { right: true } });
+    debug.invoke("stepFrame");
+    expect((debug.getState()?.["personalization"] as { squadPatch: string }).squadPatch).toBe(
+      "hazard-core",
+    );
+    inputCtrl.setKeyboard({});
+
+    // 3. Un-chorded non-ADS KBM Crouch (stationary Shift), Dodge (strafe Shift), Ping (Shift+Q), Medkit (Shift+G)
+    actions?.["startMission"]?.("strike", "sludge-valley");
+    debug.invoke("stepFrame");
+
+    // Stationary Shift tap-release toggles crouch without ADS (holding Shift alone does not misfire)
+    inputCtrl.setKeyboard({
+      held: { stickLeft: true, bumperLeft: true },
+      justPressed: { stickLeft: true, bumperLeft: true },
+    });
+    debug.invoke("stepFrame");
+    expect((debug.getState()?.["player"] as { crouching: boolean }).crouching).toBe(false);
+    inputCtrl.setKeyboard({});
+    debug.invoke("stepFrame");
+    expect((debug.getState()?.["player"] as { crouching: boolean }).crouching).toBe(true);
+
+    // Strafing Shift alone never misfires dodge; Shift+Space while moving triggers directional Dodge
+    inputCtrl.setKeyboard({
+      moveX: 1,
+      held: { stickLeft: true, bumperLeft: true },
+      justPressed: { stickLeft: true, bumperLeft: true },
+    });
+    debug.invoke("stepFrame");
+    expect(
+      (debug.getState()?.["player"] as { crouching: boolean; dodgeSec: number }).dodgeSec,
+    ).toBe(0);
+    expect((debug.getState()?.["player"] as { crouching: boolean }).crouching).toBe(true);
+    inputCtrl.setKeyboard({
+      moveX: 1,
+      held: { stickLeft: true, bumperLeft: true, confirm: true },
+      justPressed: { confirm: true },
+    });
+    debug.invoke("stepFrame");
+    expect(
+      (debug.getState()?.["player"] as { crouching: boolean; dodgeSec: number }).dodgeSec,
+    ).toBeGreaterThan(0);
+    expect((debug.getState()?.["player"] as { crouching: boolean }).crouching).toBe(false);
+    inputCtrl.setKeyboard({});
+    debug.invoke("stepFrame");
+
+    // Multi-frame Shift+Q chord (press Shift -> hold Shift + tap Q -> release Shift) NEVER misfires crouch or dodge
+    for (let f = 0; f < 40; f += 1) {
+      debug.invoke("stepFrame");
+    }
+    expect(
+      (debug.getState()?.["player"] as { crouching: boolean; dodgeSec: number }).crouching,
+    ).toBe(false);
+    expect((debug.getState()?.["player"] as { dodgeSec: number }).dodgeSec).toBe(0);
+    inputCtrl.setKeyboard({
+      held: { stickLeft: true, bumperLeft: true },
+      justPressed: { stickLeft: true, bumperLeft: true },
+    });
+    debug.invoke("stepFrame");
+    expect((debug.getState()?.["player"] as { crouching: boolean }).crouching).toBe(false);
+    inputCtrl.setKeyboard({
+      held: { stickLeft: true, bumperLeft: true, actionTertiary: true },
+      justPressed: { actionTertiary: true },
+    });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["activePing"]).not.toBeNull();
+    expect((debug.getState()?.["player"] as { activeWeapon: string }).activeWeapon).toBe(
+      "assault-rifle",
+    );
+    expect((debug.getState()?.["player"] as { crouching: boolean }).crouching).toBe(false);
+    expect((debug.getState()?.["player"] as { dodgeSec: number }).dodgeSec).toBe(0);
+    inputCtrl.setKeyboard({});
+    debug.invoke("stepFrame");
+    expect((debug.getState()?.["player"] as { crouching: boolean }).crouching).toBe(false);
+
+    // Multi-frame Shift+G chord while strafing (press Shift -> hold Shift + tap G -> release Shift) NEVER misfires dodge or crouch
+    actions?.["setPlayerHp"]?.(70);
+    const grenadesBefore = (debug.getState()?.["player"] as { grenades: number }).grenades;
+    inputCtrl.setKeyboard({
+      moveX: -1,
+      held: { stickLeft: true, bumperLeft: true },
+      justPressed: { stickLeft: true, bumperLeft: true },
+    });
+    debug.invoke("stepFrame");
+    expect((debug.getState()?.["player"] as { dodgeSec: number }).dodgeSec).toBe(0);
+    expect((debug.getState()?.["player"] as { crouching: boolean }).crouching).toBe(false);
+    inputCtrl.setKeyboard({
+      moveX: -1,
+      held: { stickLeft: true, bumperLeft: true, dpadLeft: true },
+      justPressed: { dpadLeft: true },
+    });
+    debug.invoke("stepFrame");
+    inputCtrl.setKeyboard({});
+    debug.invoke("stepFrame");
+    expect((debug.getState()?.["player"] as { grenades: number }).grenades).toBe(grenadesBefore);
+    expect((debug.getState()?.["player"] as { hp: number }).hp).toBe(150);
+    expect((debug.getState()?.["player"] as { dodgeSec: number }).dodgeSec).toBe(0);
+    expect((debug.getState()?.["player"] as { crouching: boolean }).crouching).toBe(false);
+
+    // Sprinting forward with Shift then releasing Shift while stopping NEVER misfires crouch
+    inputCtrl.setKeyboard({
+      moveY: -1,
+      held: { stickLeft: true, bumperLeft: true },
+      justPressed: { stickLeft: true, bumperLeft: true },
+    });
+    debug.invoke("stepFrame");
+    inputCtrl.setKeyboard({});
+    debug.invoke("stepFrame");
+    expect((debug.getState()?.["player"] as { crouching: boolean }).crouching).toBe(false);
+
+    handle.dispose();
+  });
+
+  it("enables HDR postProcessesEnabled only on real WebGL GPU canvases and keeps NullEngine false", () => {
+    const nullEngine = new NullEngine();
+    const nullScene = new Scene(nullEngine);
+    expect(supportsGpuPostProcessing(nullScene)).toBe(false);
+
+    // Even if a test attaches a fake canvas/_gl onto NullEngine, getClassName() === "NullEngine" stays false
+    Reflect.set(nullEngine, "_gl", {});
+    vi.spyOn(nullEngine, "getRenderingCanvas").mockReturnValue({} as unknown as HTMLCanvasElement);
+    expect(supportsGpuPostProcessing(nullScene)).toBe(false);
+
+    // Real WebGL2 GPU engine with rendering canvas + _gl returns true
+    const fakeGpuScene = {
+      getEngine: () => ({
+        getClassName: () => "Engine",
+        getRenderingCanvas: () => ({}),
+        _gl: {},
+      }),
+    } as unknown as Scene;
+    expect(supportsGpuPostProcessing(fakeGpuScene)).toBe(true);
+
+    // Non-NullEngine missing _gl returns false
+    const noGlScene = {
+      getEngine: () => ({
+        getClassName: () => "Engine",
+        getRenderingCanvas: () => ({}),
+      }),
+    } as unknown as Scene;
+    expect(supportsGpuPostProcessing(noGlScene)).toBe(false);
+
+    nullScene.dispose();
+    nullEngine.dispose();
   });
 });

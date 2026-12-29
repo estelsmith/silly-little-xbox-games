@@ -2,11 +2,13 @@ import {
   ACID_PUDDLE_DURATION_SEC,
   ALL_WEAPON_IDS,
   BLAST_GATE_HP,
+  BOT_COCOON_RESPAWN_SEC,
   BOT_DAMAGE,
   BOT_FIRE_INTERVAL_SEC,
   BOT_FIRE_RANGE,
   BOT_FOLLOW_SPEED,
   BOT_MAX_HP,
+  BOT_MAX_SPARE_PARTS,
   BOT_REVIVE_TIME_SEC,
   BOT_TELEPORT_DIST,
   CLASS_ORDER,
@@ -15,6 +17,9 @@ import {
   CORPSE_LIFETIME_SEC,
   CRATE_RESPAWN_SEC,
   DEFAULT_LOADOUT,
+  DEFAULT_PERSONALIZATION,
+  EXTRACTION_BOARDING_HOLD_SEC,
+  EXTRACTION_BOARDING_RADIUS,
   FLOODLIGHT_CRIT_AMP_MULT,
   FLOODLIGHT_DAMAGE_MULT,
   FLOODLIGHT_RADIUS,
@@ -44,6 +49,7 @@ import {
   OPERATION_SPECS,
   PING_MAX_RANGE,
   PING_TTL_SEC,
+  PLAYER_COCOON_RESPAWN_SEC,
   PLAYER_DOWNED_BLEEDOUT_SEC,
   PLAYER_DOWNED_CRAWL_SPEED,
   PLAYER_DOWNED_EYE_HEIGHT,
@@ -60,6 +66,7 @@ import {
   SKILL_MORPH_SPECS,
   SLOB_BOSS_MAX_HP,
   SLUDGE_SEED_BONUS_SCORE,
+  SLUDGE_SEED_BONUS_XP,
   SLUDGE_SEED_INTERACT_RADIUS,
   VEHICLE_AMMO_BOX_COOLDOWN_SEC,
   VEHICLE_AMMO_BOX_INTERACT_RADIUS,
@@ -112,6 +119,7 @@ import type {
   NestSimState,
   OperationId,
   PersistentProgress,
+  PersonalizationSelection,
   PhaseBannerState,
   PingSimState,
   PingTargetKind,
@@ -751,7 +759,7 @@ export class SludgeSquadSimulation {
   classId: CommandoClassId;
   operationId: OperationId = "sludge-valley";
   hubModal: HubModalKind = "none";
-  barracksFocusSection: "operation" | "class" | "deploy" = "operation";
+  barracksFocusSection: "operation" | "class" | "deploy" | "jukebox" = "operation";
 
   player!: PlayerSimState;
   vehicle!: VehicleSimState;
@@ -815,6 +823,9 @@ export class SludgeSquadSimulation {
   blastGatePullSec = 0;
   extractionRemainingSec = OPERATION_SPECS["sludge-valley"].extractionDurationSec;
   extractionInside = false;
+  extractionReadyToBoard = false;
+  private extractionBoardElapsedSec = 0;
+  private playerDotRemainder = 0;
   stats!: RunStats;
   radio: RadioBannerState | null = null;
   godMode = false;
@@ -850,6 +861,7 @@ export class SludgeSquadSimulation {
   };
   barracksTab: BarracksTabId = "play";
   jukeboxTrack: "hub" | "explore" | "horde" | "boss" = "hub";
+  personalization: PersonalizationSelection = { ...DEFAULT_PERSONALIZATION };
   lastEarnedXp = 0;
   lastEarnedSludgite = 0;
   sludgite = 0;
@@ -1358,6 +1370,8 @@ export class SludgeSquadSimulation {
     if (this.player.downed) {
       let anyMateRevivingPlayer = false;
       let allMatesDowned = this.squadmates.length > 0;
+      let nearestAliveMate: SquadmateSimState | null = null;
+      let nearestAliveDistSq = Infinity;
       for (let i = 0; i < this.squadmates.length; i += 1) {
         const mate = this.squadmates[i];
         if (!mate) continue;
@@ -1366,20 +1380,73 @@ export class SludgeSquadSimulation {
         }
         if (!mate.downed) {
           allMatesDowned = false;
+          const dx = mate.x - this.player.x;
+          const dz = mate.z - this.player.z;
+          const dSq = dx * dx + dz * dz;
+          if (dSq < nearestAliveDistSq) {
+            nearestAliveDistSq = dSq;
+            nearestAliveMate = mate;
+          }
         }
       }
-      if (!anyMateRevivingPlayer) {
-        this.player.bleedoutSec = Math.max(0, this.player.bleedoutSec - dt);
-        this.player.reviveProgress = Math.max(0, this.player.reviveProgress - dt * 0.5);
-      }
-      if (this.player.hasSludgeSeed && this.player.bleedoutSec <= 0.1) {
-        this.triggerSludgeSeedSelfRevive();
-      } else if (this.player.bleedoutSec <= 0 && !this.godMode) {
-        this.finishMission(false);
-        return this.pendingEvents;
-      } else if (allMatesDowned && !this.player.hasSludgeSeed && !this.godMode) {
-        this.finishMission(false);
-        return this.pendingEvents;
+
+      if (this.player.cocooned) {
+        if (allMatesDowned && !this.player.hasSludgeSeed && !this.godMode) {
+          this.finishMission(false);
+          return this.pendingEvents;
+        }
+        if (this.player.hasSludgeSeed) {
+          this.triggerSludgeSeedSelfRevive();
+        } else {
+          const nextCocoonSec = Math.max(0, (this.player.cocoonSec ?? 0) - dt);
+          this.player.cocoonSec = nextCocoonSec;
+          if (nextCocoonSec <= 0) {
+            if (nearestAliveMate) {
+              const respawnPose = this.resolveDynamicCollisions(
+                nearestAliveMate.x + 1.4,
+                nearestAliveMate.z - 1.4,
+                PLAYER_RADIUS,
+                true,
+                true,
+                true,
+              );
+              this.player.x = respawnPose.x;
+              this.player.z = respawnPose.z;
+              this.player.y = sampleTerrainHeight(this.player.x, this.player.z);
+            }
+            this.revivePlayer(false, nearestAliveMate?.mercName ?? "SQUAD");
+          }
+        }
+      } else {
+        if (!anyMateRevivingPlayer) {
+          this.player.bleedoutSec = Math.max(0, this.player.bleedoutSec - dt);
+          this.player.reviveProgress = Math.max(0, this.player.reviveProgress - dt * 0.5);
+        }
+        if (this.player.hasSludgeSeed && this.player.bleedoutSec <= 0.1) {
+          this.triggerSludgeSeedSelfRevive();
+        } else if (this.player.bleedoutSec <= 0 && !this.godMode) {
+          if (!allMatesDowned && this.player.hearts > 0) {
+            this.player.cocooned = true;
+            this.player.cocoonSec = PLAYER_COCOON_RESPAWN_SEC;
+            this.player.reviveProgress = 0;
+            this.setPhaseBanner(
+              "SLUDGE COCOON",
+              `Squad cutting you free — respawn in ${String(Math.ceil(PLAYER_COCOON_RESPAWN_SEC))}s`,
+            );
+            this.setRadio(
+              "LEON DORSEY",
+              "Encased in a Sludge Cocoon! Hold tight — your squad is cutting you free!",
+              4.5,
+              true,
+            );
+          } else {
+            this.finishMission(false);
+            return this.pendingEvents;
+          }
+        } else if (allMatesDowned && !this.player.hasSludgeSeed && !this.godMode) {
+          this.finishMission(false);
+          return this.pendingEvents;
+        }
       }
     }
 
@@ -1436,7 +1503,7 @@ export class SludgeSquadSimulation {
     inputMode: InputDisplayMode,
     progress: PersistentProgress,
     focusIndex: number,
-    barracksFocusSection?: "operation" | "class" | "deploy",
+    barracksFocusSection?: "operation" | "class" | "deploy" | "jukebox",
   ): ToxicHudSnapshot {
     const classSpec = CLASS_SPECS[this.classId];
     const opSpec = OPERATION_SPECS[this.operationId];
@@ -1531,6 +1598,8 @@ export class SludgeSquadSimulation {
         entry.maxHp = mate.maxHp;
         entry.downed = mate.downed;
         entry.bleedoutSec = Math.max(0, mate.bleedoutSec);
+        entry.cocooned = mate.cocooned === true;
+        entry.cocoonRespawnSec = Math.max(0, mate.cocoonRespawnSec ?? 0);
         entry.reviveProgress = clamp(mate.reviveProgress, 0, 1);
         entry.spareParts = mate.spareParts;
         entry.medkits = mate.medkits;
@@ -1623,6 +1692,7 @@ export class SludgeSquadSimulation {
         extractionRemainingSec: Math.max(0, this.extractionRemainingSec),
         extractionTotalSec: opSpec.extractionDurationSec,
         extractionInside: this.extractionInside,
+        extractionReadyToBoard: this.extractionReadyToBoard,
         hp: Math.max(0, Math.ceil(this.player.hp)),
         maxHp: this.player.maxHp,
         sludgeContamination: Math.round(this.player.sludgeContamination),
@@ -1681,6 +1751,8 @@ export class SludgeSquadSimulation {
         maxHearts: this.player.maxHearts,
         downed: this.player.downed,
         bleedoutSec: Math.max(0, this.player.bleedoutSec),
+        cocooned: this.player.cocooned === true,
+        cocoonSec: Math.max(0, this.player.cocoonSec ?? 0),
         reviveProgress: clamp(this.player.reviveProgress, 0, 1),
         medkits: this.player.medkits,
         maxMedkits: this.player.maxMedkits,
@@ -1715,6 +1787,7 @@ export class SludgeSquadSimulation {
         barracksTab: this.barracksTab,
         selectedVehicle: this.selectedVehicle,
         jukeboxTrack: this.jukeboxTrack,
+        personalization: this.personalization,
         sfxVolume: progress.sfxVolume ?? 1,
         musicVolume: progress.musicVolume ?? 1,
         voiceVolume: progress.voiceVolume ?? 1,
@@ -1746,6 +1819,7 @@ export class SludgeSquadSimulation {
     snap.extractionRemainingSec = Math.max(0, this.extractionRemainingSec);
     snap.extractionTotalSec = opSpec.extractionDurationSec;
     snap.extractionInside = this.extractionInside;
+    snap.extractionReadyToBoard = this.extractionReadyToBoard;
     snap.hp = Math.max(0, Math.ceil(this.player.hp));
     snap.maxHp = this.player.maxHp;
     snap.sludgeContamination = Math.round(this.player.sludgeContamination);
@@ -1804,6 +1878,8 @@ export class SludgeSquadSimulation {
     snap.maxHearts = this.player.maxHearts;
     snap.downed = this.player.downed;
     snap.bleedoutSec = Math.max(0, this.player.bleedoutSec);
+    snap.cocooned = this.player.cocooned === true;
+    snap.cocoonSec = Math.max(0, this.player.cocoonSec ?? 0);
     snap.reviveProgress = clamp(this.player.reviveProgress, 0, 1);
     snap.medkits = this.player.medkits;
     snap.maxMedkits = this.player.maxMedkits;
@@ -1838,6 +1914,7 @@ export class SludgeSquadSimulation {
     snap.barracksTab = this.barracksTab;
     snap.selectedVehicle = this.selectedVehicle;
     snap.jukeboxTrack = this.jukeboxTrack;
+    snap.personalization = this.personalization;
     snap.sfxVolume = progress.sfxVolume ?? 1;
     snap.musicVolume = progress.musicVolume ?? 1;
     snap.voiceVolume = progress.voiceVolume ?? 1;
@@ -1983,7 +2060,17 @@ export class SludgeSquadSimulation {
     }
     if (progress.selectedMorphs) {
       for (const cid of CLASS_ORDER) {
-        this.selectedMorphs[cid] = progress.selectedMorphs[cid];
+        const morphId = progress.selectedMorphs[cid];
+        if (morphId === "base") {
+          this.selectedMorphs[cid] = "base";
+        } else {
+          const morphSpec = SKILL_MORPH_SPECS.find(
+            (spec) => spec.classId === cid && spec.id === morphId,
+          );
+          const classLvl = Math.min(40, 1 + Math.floor(this.classXp[cid] / 250));
+          this.selectedMorphs[cid] =
+            morphSpec && classLvl >= morphSpec.unlockLevel ? morphId : "base";
+        }
       }
     }
     this.weaponTiers = {};
@@ -2448,6 +2535,14 @@ export class SludgeSquadSimulation {
     this.jukeboxTrack = track;
   }
 
+  setPersonalization(partial: Partial<PersonalizationSelection>): void {
+    this.personalization = {
+      visorAccent: partial.visorAccent ?? this.personalization.visorAccent,
+      squadPatch: partial.squadPatch ?? this.personalization.squadPatch,
+      vehicleLivery: partial.vehicleLivery ?? this.personalization.vehicleLivery,
+    };
+  }
+
   // ============================================================================
   // Deterministic Debug & E2E Helpers
   // ============================================================================
@@ -2804,6 +2899,8 @@ export class SludgeSquadSimulation {
     }
     const extractSec = OPERATION_SPECS[this.operationId].extractionDurationSec;
     this.extractionRemainingSec = extractSec;
+    this.extractionReadyToBoard = false;
+    this.extractionBoardElapsedSec = 0;
     this.emit({ type: "extraction-started" });
     this.emit({ type: "horror-stinger" });
     this.setPhaseBanner(
@@ -3144,9 +3241,12 @@ export class SludgeSquadSimulation {
         this.player.hearts = Math.max(1, this.player.hearts - 1);
       }
       this.player.downed = true;
+      this.player.cocooned = false;
+      this.player.cocoonSec = 0;
       this.player.hp = 0;
       this.player.bleedoutSec = PLAYER_DOWNED_BLEEDOUT_SEC;
       this.player.reviveProgress = 0;
+      this.playerDotRemainder = 0;
       this.emit({ type: "player-downed" });
       this.setRadio(
         CLASS_SPECS[this.classId].mercName.toUpperCase(),
@@ -3164,8 +3264,11 @@ export class SludgeSquadSimulation {
       return;
     }
     this.player.hp = clamp(hp, 0, PLAYER_OVERHEAL_CAP);
+    this.playerDotRemainder = 0;
     if (this.player.hp > 0 && this.player.downed) {
       this.player.downed = false;
+      this.player.cocooned = false;
+      this.player.cocoonSec = 0;
       this.player.bleedoutSec = 0;
       this.player.reviveProgress = 0;
     }
@@ -3386,6 +3489,9 @@ export class SludgeSquadSimulation {
       consumedForRevive: false,
     };
     this.spareParts = 0;
+    this.extractionReadyToBoard = false;
+    this.extractionBoardElapsedSec = 0;
+    this.playerDotRemainder = 0;
     this.lootedCrateIds.clear();
     this.vehicleRamCooldownByEnemyId.clear();
     this.pendingEvents.length = 0;
@@ -3452,6 +3558,8 @@ export class SludgeSquadSimulation {
       maxHearts: PLAYER_MAX_HEARTS,
       downed: false,
       bleedoutSec: 0,
+      cocooned: false,
+      cocoonSec: 0,
       reviveProgress: 0,
       medkits: MEDKIT_STARTING_COUNT,
       maxMedkits: MEDKIT_MAX_CARRY,
@@ -4486,6 +4594,8 @@ export class SludgeSquadSimulation {
               const mate = this.squadmates[completedSquadIdx];
               if (mate?.downed) {
                 mate.downed = false;
+                mate.cocooned = false;
+                mate.cocoonRespawnSec = 0;
                 mate.bleedoutSec = 0;
                 mate.reviveProgress = 0;
                 mate.hp = Math.round(mate.maxHp * 0.8);
@@ -4645,6 +4755,12 @@ export class SludgeSquadSimulation {
         return;
       }
 
+      if (this.player.cocooned) {
+        this.player.vy = 0;
+        this.stepUnmannedVehicle(dt);
+        return;
+      }
+
       const rawMoveY = Number.isFinite(input.moveY) ? input.moveY : 0;
       const rawMoveX = Number.isFinite(input.moveX) ? input.moveX : 0;
       const forwardInput = clamp(-rawMoveY, -1, 1, 0);
@@ -4771,7 +4887,7 @@ export class SludgeSquadSimulation {
     if (this.player.inMud) {
       this.player.sludgeContamination = Math.min(100, this.player.sludgeContamination + dt * 8);
       if (this.player.sludgeContamination >= 75) {
-        this.damagePlayer(dt * 3);
+        this.damagePlayer(dt * 3, false, undefined, undefined, true);
       }
     } else if (!this.isPlayerInAcidPuddle()) {
       this.player.sludgeContamination = Math.max(0, this.player.sludgeContamination - dt * 14);
@@ -4782,7 +4898,7 @@ export class SludgeSquadSimulation {
     const normStrafe = moveLen > 1 ? strafeInput / moveLen : strafeInput;
     moveLen = Math.min(1, moveLen);
 
-    // Snare vine root check
+    // Snare vine root check (authoritative SNARE_DPS tick runs in stepEnemies)
     const isSnared = this.player.snaredByEnemyId !== null;
     if (isSnared) {
       const snareEnemy = this.enemies.find(
@@ -4791,8 +4907,6 @@ export class SludgeSquadSimulation {
       if (!snareEnemy) {
         this.player.snaredByEnemyId = null;
         this.player.snareBreakHp = 0;
-      } else {
-        this.damagePlayer(SNARE_DPS * dt, false, snareEnemy.x, snareEnemy.z);
       }
     }
 
@@ -6535,6 +6649,8 @@ export class SludgeSquadSimulation {
           const d = Math.hypot(mate.x - this.player.x, mate.z - this.player.z);
           if (mate.downed && d <= 22) {
             mate.downed = false;
+            mate.cocooned = false;
+            mate.cocoonRespawnSec = 0;
             mate.bleedoutSec = 0;
             mate.reviveProgress = 0;
             mate.hp = Math.round(mate.maxHp * 0.85);
@@ -7120,13 +7236,15 @@ export class SludgeSquadSimulation {
     const classDmgMult = CLASS_SPECS[this.classId].damageMult;
 
     if (vKind === "thunder") {
-      // Thunder Pyro Pickup: Rear-Bed Heavy Flamethrower Turret (24m cone, ignites horde + ground fire!)
+      // Thunder Pyro Pickup: Rear-Bed Heavy Flamethrower Turret (24m cone, occluded by walls, ignites horde + objectives + ground fire!)
       this.vehicle.fuel = Math.max(0, this.vehicle.fuel - 0.04);
       const yaw = this.vehicle.turretAimYaw;
       const flatFx = Math.sin(yaw);
       const flatFz = Math.cos(yaw);
       const flameRange = 24;
       const rangeSq = flameRange * flameRange;
+      const coneCos = 0.86;
+      const flameDmg = 22 * classDmgMult;
       let patchX: number | null = null;
       let patchZ: number | null = null;
       for (const enemy of this.enemies) {
@@ -7137,7 +7255,19 @@ export class SludgeSquadSimulation {
         if (dSq > rangeSq) continue;
         const dist = Math.sqrt(dSq);
         const dot = dist > 0.01 ? (edx * flatFx + edz * flatFz) / dist : 1;
-        if (dot < 0.86) continue;
+        if (dot < coneCos) continue;
+        if (
+          this.isOccludedByWorld(
+            turretX,
+            turretY,
+            turretZ,
+            enemy.x,
+            enemy.y + enemy.height * 0.55,
+            enemy.z,
+          )
+        ) {
+          continue;
+        }
         enemy.burnSec = Math.max(enemy.burnSec, 5.0);
         if (patchX === null) {
           patchX = enemy.x;
@@ -7145,8 +7275,74 @@ export class SludgeSquadSimulation {
         }
         const nx = dist > 0.01 ? edx / dist : flatFx;
         const nz = dist > 0.01 ? edz / dist : flatFz;
-        this.damageEnemy(enemy, 22 * classDmgMult, false, false, false, nx, nz, 2.2);
+        this.damageEnemy(enemy, flameDmg, false, false, false, nx, nz, 2.2);
       }
+
+      // Damage Sludge Nests in cone (with world wall occlusion)
+      const nestRangeSq = (flameRange + 2.2) * (flameRange + 2.2);
+      for (const nest of this.nests) {
+        if (nest.destroyed) continue;
+        const ndx = nest.x - turretX;
+        const ndz = nest.z - turretZ;
+        const dSq = ndx * ndx + ndz * ndz;
+        if (dSq > nestRangeSq) continue;
+        const dist = Math.sqrt(dSq);
+        const dot = dist > 0.01 ? (ndx * flatFx + ndz * flatFz) / dist : 1;
+        if (dot < coneCos) continue;
+        const nestBaseY = this.getStaticBaseY(nest.id, nest.x, nest.z);
+        if (!this.isOccludedByWorld(turretX, turretY, turretZ, nest.x, nestBaseY + 1.8, nest.z)) {
+          if (patchX === null) {
+            patchX = nest.x;
+            patchZ = nest.z;
+          }
+          this.damageNest(nest, flameDmg);
+        }
+      }
+
+      // Detonate Explosive Barrels in cone (with world wall occlusion)
+      for (const barrel of this.barrels) {
+        if (barrel.exploded) continue;
+        const bdx = barrel.x - turretX;
+        const bdz = barrel.z - turretZ;
+        const dSq = bdx * bdx + bdz * bdz;
+        if (dSq > rangeSq) continue;
+        const dist = Math.sqrt(dSq);
+        const dot = dist > 0.01 ? (bdx * flatFx + bdz * flatFz) / dist : 1;
+        if (dot < coneCos) continue;
+        const barrelBaseY = this.getStaticBaseY(barrel.id, barrel.x, barrel.z);
+        if (
+          !this.isOccludedByWorld(turretX, turretY, turretZ, barrel.x, barrelBaseY + 0.75, barrel.z)
+        ) {
+          this.detonateBarrel(barrel);
+        }
+      }
+
+      // Damage closed Blast Gate in cone (skipping blast-gate collider during LOS check)
+      if (!this.blastGateOpen) {
+        const closestGateX = clamp(turretX, -9, 9);
+        const gx = closestGateX - turretX;
+        const gz = this.world.blastGateCenter.z - turretZ;
+        const dist = Math.hypot(gx, gz);
+        if (dist <= flameRange + 2.5) {
+          const dot = dist > 0.01 ? (gx * flatFx + gz * flatFz) / dist : 1;
+          const gateBaseY = sampleTerrainHeight(closestGateX, this.world.blastGateCenter.z);
+          if (
+            dot >= coneCos &&
+            !this.isOccludedByWorld(
+              turretX,
+              turretY,
+              turretZ,
+              closestGateX,
+              gateBaseY + 1.6,
+              this.world.blastGateCenter.z,
+              true,
+            )
+          ) {
+            this.damageBlastGate(flameDmg);
+          }
+        }
+      }
+
       const endX = turretX + flatFx * 16;
       const endZ = turretZ + flatFz * 16;
       this.pushTracerVfx(
@@ -7162,8 +7358,20 @@ export class SludgeSquadSimulation {
       if (this.flamethrowerFirePatchCooldownSec <= 0) {
         const fx = patchX ?? turretX + flatFx * 11;
         const fz = patchZ ?? turretZ + flatFz * 11;
-        this.spawnGroundFirePatch(fx, fz, 2.5, 5.2);
-        this.flamethrowerFirePatchCooldownSec = FLAMETHROWER_FIRE_PATCH_COOLDOWN_SEC;
+        if (
+          patchX !== null ||
+          !this.isOccludedByWorld(
+            turretX,
+            turretY,
+            turretZ,
+            fx,
+            sampleTerrainHeight(fx, fz) + 0.6,
+            fz,
+          )
+        ) {
+          this.spawnGroundFirePatch(fx, fz, 2.5, 5.2);
+          this.flamethrowerFirePatchCooldownSec = FLAMETHROWER_FIRE_PATCH_COOLDOWN_SEC;
+        }
       }
       return;
     }
@@ -7366,6 +7574,21 @@ export class SludgeSquadSimulation {
       if (dist <= VEHICLE_EMP_RADIUS) {
         const nx = dist > 0.01 ? dx / dist : 0;
         const nz = dist > 0.01 ? dz / dist : 1;
+        if (
+          enemy.kind === "slob-boss" &&
+          (enemy.bossAttackKind === "charge-windup" || enemy.bossAttackKind === "charge-rush")
+        ) {
+          enemy.bossAttackKind = "charge-stun";
+          enemy.bossAttackTimerSec = BOSS_CHARGE_STUN_SEC;
+          this.bossChargeLane.active = false;
+          this.bossChargeLane.progress = 0;
+          this.emit({ type: "boss-attack", kind: "charge-crash", x: enemy.x, z: enemy.z });
+          this.setRadio(
+            "LEON DORSEY",
+            "EMP scrambled the Slob's Bull Rush! Light up its glowing pustules!",
+            3.2,
+          );
+        }
         this.damageEnemy(enemy, 110, false, false, false, nx, nz, 16);
       }
     }
@@ -7595,6 +7818,15 @@ export class SludgeSquadSimulation {
             if (d <= 8.0) {
               if (e.kind !== "slob-boss") {
                 e.staggerSec = Math.max(e.staggerSec, 0.75);
+              } else if (
+                e.bossAttackKind === "charge-windup" ||
+                e.bossAttackKind === "charge-rush"
+              ) {
+                e.bossAttackKind = "charge-stun";
+                e.bossAttackTimerSec = BOSS_CHARGE_STUN_SEC;
+                this.bossChargeLane.active = false;
+                this.bossChargeLane.progress = 0;
+                this.emit({ type: "boss-attack", kind: "charge-crash", x: e.x, z: e.z });
               }
               this.damageEnemy(e, 65, false, false, false, 0, 0, 4, true);
             }
@@ -7892,11 +8124,28 @@ export class SludgeSquadSimulation {
   }
 
   private repairFortification(slot: FortificationSlotState): boolean {
-    const needsAmmo = slot.maxAmmo > 0 && slot.ammo < slot.maxAmmo;
-    if (!slot.built || (slot.hp >= slot.maxHp && !needsAmmo)) {
+    const needsHp = slot.hp < slot.maxHp;
+    const isEmptyAmmo = slot.maxAmmo > 0 && slot.ammo === 0;
+    const needsPartialAmmo = slot.maxAmmo > 0 && slot.ammo > 0 && slot.ammo < slot.maxAmmo;
+    if (!slot.built || (!needsHp && !isEmptyAmmo && !needsPartialAmmo)) {
       return false;
     }
-    if (slot.maxAmmo > 0 && slot.ammo === 0 && this.spareParts >= 1) {
+    if (isEmptyAmmo) {
+      if (this.spareParts < 1) {
+        if (!needsHp) {
+          this.setRadio("LEON DORSEY", `Need 1 Spare Part to reload ${slot.label}!`, 2.8);
+          return false;
+        }
+        slot.hp = slot.maxHp;
+        slot.flashSec = 0.35;
+        this.emit({ type: "fortification-built", kind: slot.kind });
+        this.setRadio(
+          "LEON DORSEY",
+          `${slot.label} patched! Need 1 Spare Part to reload empty ammo.`,
+          3.2,
+        );
+        return true;
+      }
       this.spareParts -= 1;
     }
     slot.hp = slot.maxHp;
@@ -8242,7 +8491,7 @@ export class SludgeSquadSimulation {
       100,
       this.player.sludgeContamination + ACID_PUDDLE_SLUDGE_PER_SEC * dt,
     );
-    this.damagePlayer(ACID_PUDDLE_DPS * dt);
+    this.damagePlayer(ACID_PUDDLE_DPS * dt, false, undefined, undefined, true);
   }
 
   // ============================================================================
@@ -8761,6 +9010,12 @@ export class SludgeSquadSimulation {
     if (!this.lootedCrateIds.has(crate.id)) {
       this.lootedCrateIds.add(crate.id);
       this.spareParts += 1;
+      for (const mate of this.squadmates) {
+        mate.spareParts = Math.min(BOT_MAX_SPARE_PARTS, mate.spareParts + 1);
+        if (mate.medkits < 1) {
+          mate.medkits = 1;
+        }
+      }
     }
 
     this.emit({ type: "pickup-crate" });
@@ -8799,6 +9054,9 @@ export class SludgeSquadSimulation {
       nest.surgeSec = 0;
       nest.collapseSec = 1.0;
       this.spareParts += 1;
+      for (const mate of this.squadmates) {
+        mate.spareParts = Math.min(BOT_MAX_SPARE_PARTS, mate.spareParts + 1);
+      }
       this.runEarnedSludgite += 25;
       this.runEarnedXp += 60;
       this.pushKillFeed("NEST PURGED", 300, false);
@@ -9143,6 +9401,7 @@ export class SludgeSquadSimulation {
     isZombieMelee = false,
     attackerX?: number,
     attackerZ?: number,
+    isDot = false,
   ): void {
     if (
       this.godMode ||
@@ -9159,7 +9418,18 @@ export class SludgeSquadSimulation {
       this.selectedMorphs.defender === "defender-aegis"
         ? 0.65
         : 1.0;
-    const finalAmount = Math.max(1, Math.round(amount * aegisMult));
+    const scaledAmount = amount * aegisMult;
+    let finalAmount: number;
+    if (isDot || scaledAmount < 1) {
+      this.playerDotRemainder += scaledAmount;
+      finalAmount = Math.floor(this.playerDotRemainder);
+      if (finalAmount < 1) {
+        return;
+      }
+      this.playerDotRemainder -= finalAmount;
+    } else {
+      finalAmount = Math.max(1, Math.round(scaledAmount));
+    }
     this.player.hp = Math.max(0, this.player.hp - finalAmount);
     this.player.damageFlashSec = 0.34;
     if (isZombieMelee) {
@@ -9516,7 +9786,7 @@ export class SludgeSquadSimulation {
           enemy.snareTargetPlayer = false;
         } else {
           enemy.yaw = Math.atan2(dx, dz);
-          this.damagePlayer(SNARE_DPS * dt, false, enemy.x, enemy.z);
+          this.damagePlayer(SNARE_DPS * dt, false, enemy.x, enemy.z, true);
           continue;
         }
       }
@@ -10355,6 +10625,8 @@ export class SludgeSquadSimulation {
   private stepMissionObjectives(dt: number): void {
     if (this.stage !== "extraction") {
       this.extractionInside = false;
+      this.extractionReadyToBoard = false;
+      this.extractionBoardElapsedSec = 0;
       return;
     }
     const dist = Math.hypot(
@@ -10362,11 +10634,34 @@ export class SludgeSquadSimulation {
       this.player.z - this.world.extractionCenter.z,
     );
     this.extractionInside = !this.player.downed && dist <= this.world.extractionCenter.radius;
-    if (this.extractionInside) {
-      this.extractionRemainingSec = Math.max(0, this.extractionRemainingSec - dt);
-      if (this.extractionRemainingSec <= 0) {
+    if (this.extractionRemainingSec > 0) {
+      if (this.extractionInside) {
+        this.extractionRemainingSec = Math.max(0, this.extractionRemainingSec - dt);
+      }
+      if (this.extractionRemainingSec <= 0 && !this.extractionReadyToBoard) {
+        this.extractionReadyToBoard = true;
+        this.extractionBoardElapsedSec = 0;
+        this.setPhaseBanner("CHOPPER LANDED", "Move onto the center boarding pad to extract!");
+        this.setRadio(
+          "LEON DORSEY",
+          "Chopper is on the deck! Get into the center boarding zone now!",
+          4.5,
+          true,
+        );
+      }
+      return;
+    }
+
+    // Chopper is on the deck: require physical arrival inside the center boarding zone!
+    this.extractionReadyToBoard = true;
+    const insideBoardingPad = !this.player.downed && dist <= EXTRACTION_BOARDING_RADIUS;
+    if (insideBoardingPad) {
+      this.extractionBoardElapsedSec += dt;
+      if (this.extractionBoardElapsedSec >= EXTRACTION_BOARDING_HOLD_SEC) {
         this.finishMission(true);
       }
+    } else {
+      this.extractionBoardElapsedSec = Math.max(0, this.extractionBoardElapsedSec - dt * 1.5);
     }
   }
 
@@ -10380,8 +10675,9 @@ export class SludgeSquadSimulation {
     const op = OPERATION_SPECS[this.operationId];
     const completionSludgite = victory ? Math.round(100 * op.scoreMult) : 20;
     const completionXp = victory ? Math.round(220 * op.scoreMult) : 60;
+    const sludgeSeedBonusXp = victory && this.player.hasSludgeSeed ? SLUDGE_SEED_BONUS_XP : 0;
     this.runEarnedSludgite += completionSludgite;
-    this.runEarnedXp += completionXp;
+    this.runEarnedXp += completionXp + sludgeSeedBonusXp;
     this.sludgite = Math.min(MAX_PROGRESSION_VALUE, this.sludgite + this.runEarnedSludgite);
     this.classXp[this.classId] = Math.min(
       MAX_PROGRESSION_VALUE,
@@ -10771,7 +11067,10 @@ export class SludgeSquadSimulation {
     let targetZ = this.world.extractionCenter.z;
     let title = "HOLD EXTRACTION HELIPAD";
     let detail = "Get inside the Extraction Helipad ring!";
-    if (this.extractionInside) {
+    if (this.extractionReadyToBoard || this.extractionRemainingSec <= 0) {
+      title = "BOARD EXTRACTION CHOPPER";
+      detail = "Move onto the landed chopper boarding pad!";
+    } else if (this.extractionInside) {
       const extractSec = Math.ceil(this.extractionRemainingSec);
       if (extractSec !== this.cachedExtractionCeilSec) {
         this.cachedExtractionCeilSec = extractSec;
@@ -11083,6 +11382,8 @@ export class SludgeSquadSimulation {
         maxHp: BOT_MAX_HP,
         downed: false,
         bleedoutSec: 0,
+        cocooned: false,
+        cocoonRespawnSec: 0,
         reviveProgress: 0,
         revivingTarget: "none",
         spareParts: 1,
@@ -11139,7 +11440,11 @@ export class SludgeSquadSimulation {
     this.resetInteractHold(true);
     this.player.adsBlend = 0;
     this.player.sprinting = false;
-    this.player.hearts = Math.max(0, this.player.hearts - 1);
+    this.playerDotRemainder = 0;
+    const hadHeart = this.player.hearts > 0;
+    if (hadHeart) {
+      this.player.hearts -= 1;
+    }
 
     let anyAliveSquadmate = false;
     for (let i = 0; i < this.squadmates.length; i += 1) {
@@ -11150,7 +11455,7 @@ export class SludgeSquadSimulation {
       }
     }
     if (
-      (this.player.hearts <= 0 && !this.player.hasSludgeSeed) ||
+      (!hadHeart && !this.player.hasSludgeSeed) ||
       (!anyAliveSquadmate && !this.player.hasSludgeSeed)
     ) {
       this.finishMission(false);
@@ -11158,6 +11463,8 @@ export class SludgeSquadSimulation {
     }
 
     this.player.downed = true;
+    this.player.cocooned = false;
+    this.player.cocoonSec = 0;
     this.player.hp = 0;
     this.player.bleedoutSec = PLAYER_DOWNED_BLEEDOUT_SEC;
     this.player.reviveProgress = 0;
@@ -11172,8 +11479,11 @@ export class SludgeSquadSimulation {
 
   private revivePlayer(selfRevive: boolean, rescuerName?: string): void {
     this.player.downed = false;
+    this.player.cocooned = false;
+    this.player.cocoonSec = 0;
     this.player.bleedoutSec = 0;
     this.player.reviveProgress = 0;
+    this.playerDotRemainder = 0;
     this.player.hp = Math.round(this.player.maxHp * (selfRevive ? 0.75 : 0.55));
     this.player.sludgeContamination = 0;
     for (let i = 0; i < this.squadmates.length; i += 1) {
@@ -11416,8 +11726,6 @@ export class SludgeSquadSimulation {
       if (pingedFort) {
         let bestFullDistSq = Infinity;
         let bestFullIdx = -1;
-        let bestAnyPartsDistSq = Infinity;
-        let bestAnyPartsIdx = -1;
         for (const mate of this.squadmates) {
           if (mate.downed || mate.index === playerRescuerIdx) continue;
           const dx = mate.x - pingedFort.x;
@@ -11428,14 +11736,9 @@ export class SludgeSquadSimulation {
               bestFullDistSq = dSq;
               bestFullIdx = mate.index;
             }
-          } else if (mate.spareParts >= 1) {
-            if (dSq < bestAnyPartsDistSq) {
-              bestAnyPartsDistSq = dSq;
-              bestAnyPartsIdx = mate.index;
-            }
           }
         }
-        fortBuilderIdx = bestFullIdx >= 0 ? bestFullIdx : bestAnyPartsIdx;
+        fortBuilderIdx = bestFullIdx;
       }
     }
 
@@ -11464,15 +11767,86 @@ export class SludgeSquadSimulation {
       mate.skillCooldownSec = Math.max(0, mate.skillCooldownSec - dt);
       mate.skillReady = mate.skillCooldownSec <= 0;
 
-      // Priority 1: Downed bot bleeds down to 0 and waits for revive
+      // Priority 1: Downed bot bleeds down to 0 -> enters Sludge Cocoon rescue/respawn cycle
       if (mate.downed) {
         mate.inVehicle = false;
         mate.revivingTarget = "none";
         mate.targetEnemyId = null;
         mate.targetFortId = null;
         mate.order = "follow";
-        mate.bleedoutSec = Math.max(0, mate.bleedoutSec - dt);
+        if (mate.cocooned) {
+          const anySquadStanding =
+            !this.player.downed || this.squadmates.some((other) => !other.downed);
+          if (anySquadStanding) {
+            const rem = Math.max(0, (mate.cocoonRespawnSec ?? 0) - dt);
+            mate.cocoonRespawnSec = rem;
+            if (rem <= 0) {
+              mate.downed = false;
+              mate.cocooned = false;
+              mate.cocoonRespawnSec = 0;
+              mate.bleedoutSec = 0;
+              mate.reviveProgress = 0;
+              mate.hp = Math.round(mate.maxHp * 0.65);
+              const spawnNear = this.resolveDynamicCollisions(
+                this.player.x + 2.0,
+                this.player.z - 2.0,
+                PLAYER_RADIUS,
+                true,
+                true,
+                true,
+              );
+              mate.x = spawnNear.x;
+              mate.z = spawnNear.z;
+              mate.y = sampleTerrainHeight(mate.x, mate.z);
+              this.emit({ type: "player-revived", selfRevive: false });
+              this.setRadio(
+                mate.mercName.toUpperCase(),
+                "Broke out of the Sludge Cocoon! Back on line!",
+                3.2,
+              );
+            }
+          }
+        } else {
+          mate.bleedoutSec = Math.max(0, mate.bleedoutSec - dt);
+          if (mate.bleedoutSec <= 0) {
+            mate.cocooned = true;
+            mate.cocoonRespawnSec = BOT_COCOON_RESPAWN_SEC;
+            mate.reviveProgress = 0;
+            this.setRadio(
+              "LEON DORSEY",
+              `${mate.mercName} encased in a Sludge Cocoon! Cut them free or hold out ${String(BOT_COCOON_RESPAWN_SEC)}s!`,
+              3.8,
+            );
+          }
+        }
         continue;
+      }
+
+      // Priority 1.5: Standing bots actively consume their carried Medkit for self-triage or critical squadmates
+      if (mate.medkits > 0) {
+        if (mate.hp > 0 && mate.hp <= mate.maxHp * 0.35) {
+          mate.medkits -= 1;
+          mate.hp = Math.min(mate.maxHp, mate.hp + MEDKIT_HEAL_AMOUNT);
+          this.pushExplosionVfx(mate.x, mate.y + 1.0, mate.z, 2.2, "#38BDF8");
+          this.emit({ type: "medkit-used" });
+          this.setRadio(mate.mercName.toUpperCase(), "Popping a Medkit — back in shape!", 2.6);
+        } else if (mate.hp > mate.maxHp * 0.5) {
+          for (const other of this.squadmates) {
+            if (other.index === mate.index || other.downed || other.medkits > 0) continue;
+            if (
+              other.hp > 0 &&
+              other.hp <= other.maxHp * 0.3 &&
+              Math.hypot(other.x - mate.x, other.z - mate.z) <= 5.0
+            ) {
+              mate.medkits -= 1;
+              other.hp = Math.min(other.maxHp, other.hp + MEDKIT_HEAL_AMOUNT);
+              this.pushExplosionVfx(other.x, other.y + 1.0, other.z, 2.2, "#38BDF8");
+              this.emit({ type: "medkit-used" });
+              this.setRadio(mate.mercName.toUpperCase(), `Patched up ${other.mercName}!`, 2.6);
+              break;
+            }
+          }
+        }
       }
 
       // Priority 2: Board Maverick automatically when player drives
@@ -11655,6 +12029,8 @@ export class SludgeSquadSimulation {
           );
           if (downedPeer.reviveProgress >= 1) {
             downedPeer.downed = false;
+            downedPeer.cocooned = false;
+            downedPeer.cocoonRespawnSec = 0;
             downedPeer.bleedoutSec = 0;
             downedPeer.reviveProgress = 0;
             downedPeer.hp = Math.round(downedPeer.maxHp * 0.75);
@@ -11687,10 +12063,12 @@ export class SludgeSquadSimulation {
         );
         if (remDist <= 3.2) {
           if (!pingedFort.built) {
-            mate.spareParts = Math.max(
-              0,
-              mate.spareParts - Math.min(mate.spareParts, pingedFort.cost),
-            );
+            if (mate.spareParts < pingedFort.cost) {
+              this.activePing = null;
+              mate.targetFortId = null;
+              continue;
+            }
+            mate.spareParts -= pingedFort.cost;
             pingedFort.built = true;
             pingedFort.hp = pingedFort.maxHp;
             pingedFort.ammo = pingedFort.maxAmmo;

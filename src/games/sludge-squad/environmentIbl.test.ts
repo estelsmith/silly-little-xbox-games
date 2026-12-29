@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   applyOperationColorGrading,
   buildTwilightCubeFaces,
+  getBiomeEnvironmentIntensity,
   includeMeshInGlow,
   setupPs3Environment,
   type ShadowCasterRegistrar,
@@ -150,11 +151,11 @@ describe("environmentIbl PS3 Twilight IBL, ACES grading & GlowLayer", () => {
     const ip = headlessScene.imageProcessingConfiguration;
     expect(ip.toneMappingEnabled).toBe(true);
     expect(ip.toneMappingType).toBe(ImageProcessingConfiguration.TONEMAPPING_ACES);
-    expect(ip.exposure).toBeCloseTo(1.12, 3);
-    expect(ip.contrast).toBeCloseTo(1.14, 3);
+    expect(ip.exposure).toBeCloseTo(1.04, 3);
+    expect(ip.contrast).toBeCloseTo(1.12, 3);
     expect(ip.vignetteEnabled).toBe(true);
-    expect(ip.vignetteWeight).toBeCloseTo(1.45, 3);
-    expect(ip.vignetteStretch).toBeCloseTo(0.5, 3);
+    expect(ip.vignetteWeight).toBeCloseTo(1.32, 3);
+    expect(ip.vignetteStretch).toBeCloseTo(0.52, 3);
 
     expect(() => {
       bundle.dispose();
@@ -195,38 +196,38 @@ describe("environmentIbl PS3 Twilight IBL, ACES grading & GlowLayer", () => {
     expect(ip.toneMappingEnabled).toBe(true);
     expect(ip.toneMappingType).toBe(ImageProcessingConfiguration.TONEMAPPING_ACES);
     expect(ip.vignetteEnabled).toBe(true);
-    expect(ip.exposure).toBeCloseTo(1.12, 3);
-    expect(ip.contrast).toBeCloseTo(1.14, 3);
+    expect(ip.exposure).toBeCloseTo(1.04, 3);
+    expect(ip.contrast).toBeCloseTo(1.12, 3);
     expect(ip.vignetteColor.b).toBeGreaterThan(ip.vignetteColor.r);
 
     // OP 02 ("red-tide"): Church of the Damned bright daylight PNW preset
     applyOperationColorGrading(scene, "red-tide");
     expect(ip.toneMappingEnabled).toBe(true);
     expect(ip.toneMappingType).toBe(ImageProcessingConfiguration.TONEMAPPING_ACES);
-    expect(ip.exposure).toBeCloseTo(1.2, 3);
-    expect(ip.contrast).toBeCloseTo(1.14, 3);
-    expect(ip.vignetteWeight).toBeCloseTo(1.02, 3);
+    expect(ip.exposure).toBeCloseTo(1.06, 3);
+    expect(ip.contrast).toBeCloseTo(1.1, 3);
+    expect(ip.vignetteWeight).toBeCloseTo(0.94, 3);
     expect(ip.vignetteColor.b).toBeGreaterThan(ip.vignetteColor.r);
 
     // OP 03 ("slob-blitz"): Bioluminescent blue sunrise preset
     applyOperationColorGrading(scene, "slob-blitz");
     expect(ip.toneMappingEnabled).toBe(true);
     expect(ip.toneMappingType).toBe(ImageProcessingConfiguration.TONEMAPPING_ACES);
-    expect(ip.exposure).toBeCloseTo(1.16, 3);
-    expect(ip.contrast).toBeCloseTo(1.22, 3);
-    expect(ip.vignetteWeight).toBeCloseTo(1.52, 3);
+    expect(ip.exposure).toBeCloseTo(1.04, 3);
+    expect(ip.contrast).toBeCloseTo(1.14, 3);
+    expect(ip.vignetteWeight).toBeCloseTo(1.34, 3);
     expect(ip.vignetteColor.b).toBeGreaterThan(ip.vignetteColor.r * 3);
 
     // Outpost Hub Sunset preset
     applyOperationColorGrading(scene, "sludge-valley", { hubMode: true });
-    expect(ip.exposure).toBeCloseTo(1.15, 3);
+    expect(ip.exposure).toBeCloseTo(1.04, 3);
     expect(ip.vignetteColor.r).toBeGreaterThan(ip.vignetteColor.b * 2);
 
-    // OP 03 Cataclysm Crimson Storm climax preset
+    // OP 03 Cataclysm Smoky Amber-Crimson Sunset climax preset
     applyOperationColorGrading(scene, "slob-blitz", { cataclysmActive: true });
-    expect(ip.exposure).toBeCloseTo(1.08, 3);
-    expect(ip.contrast).toBeCloseTo(1.28, 3);
-    expect(ip.vignetteWeight).toBeCloseTo(1.76, 3);
+    expect(ip.exposure).toBeCloseTo(1.02, 3);
+    expect(ip.contrast).toBeCloseTo(1.16, 3);
+    expect(ip.vignetteWeight).toBeCloseTo(1.48, 3);
     expect(ip.vignetteColor.r).toBeGreaterThan(ip.vignetteColor.b * 4);
   });
 
@@ -266,10 +267,12 @@ describe("environmentIbl PS3 Twilight IBL, ACES grading & GlowLayer", () => {
       zenithLumaByBiome.set(biome, lumZenith);
     }
 
-    // Bright daylight OP 02 has the brightest sky cubemap
+    // Bright daylight OP 02 has the brightest sky cubemap with cool misty PNW alpine zenith (B >= R)
     expect(zenithLumaByBiome.get("church-daylight") ?? 0).toBeGreaterThan(
       (zenithLumaByBiome.get("sludge-valley") ?? 0) + 45,
     );
+    const dayZenith = buildTwilightCubeFaces(32, "church-daylight")[2];
+    expect(avgChannel(dayZenith, 2)).toBeGreaterThan(avgChannel(dayZenith, 0));
 
     // Hub sunset horizon (+Z) is warm peach-amber (R > B)
     const hubFront = buildTwilightCubeFaces(32, "hub-sunset")[4];
@@ -285,6 +288,13 @@ describe("environmentIbl PS3 Twilight IBL, ACES grading & GlowLayer", () => {
     // Cataclysm crimson horizon (+Z) is apocalyptic crimson-red (R >> B)
     const cataclysmFront = buildTwilightCubeFaces(32, "cataclysm-crimson")[4];
     expect(avgChannel(cataclysmFront, 0)).toBeGreaterThan(avgChannel(cataclysmFront, 2) * 2.5);
+
+    // Photometrically calibrated per-biome PBR environment intensities
+    expect(getBiomeEnvironmentIntensity("church-daylight")).toBeCloseTo(0.92, 3);
+    expect(getBiomeEnvironmentIntensity("hub-sunset")).toBeCloseTo(0.85, 3);
+    expect(getBiomeEnvironmentIntensity("motel-sunrise")).toBeCloseTo(0.86, 3);
+    expect(getBiomeEnvironmentIntensity("sludge-valley")).toBeCloseTo(0.78, 3);
+    expect(getBiomeEnvironmentIntensity("cataclysm-crimson")).toBeCloseTo(0.82, 3);
   });
 
   it("initializes RawCubeTexture IBL, sphericalPolynomial, and GlowLayer on a WebGL-capable engine and disposes cleanly", () => {
@@ -341,11 +351,11 @@ describe("environmentIbl PS3 Twilight IBL, ACES grading & GlowLayer", () => {
     expect(bundle.envTexture).toBeInstanceOf(RawCubeTexture);
     expect(bundle.glowLayer).toBeInstanceOf(GlowLayer);
     expect(scene.environmentTexture).toBe(bundle.envTexture);
-    expect(scene.environmentIntensity).toBeCloseTo(0.88, 3);
+    expect(scene.environmentIntensity).toBeCloseTo(0.78, 3);
     expect(bundle.envTexture?.sphericalPolynomial).not.toBeNull();
     expect(bundle.envTexture?.gammaSpace).toBe(true);
     expect(bundle.glowLayer?.name).toBe("toxic-glow");
-    expect(bundle.glowLayer?.intensity).toBeCloseTo(0.52, 3);
+    expect(bundle.glowLayer?.intensity).toBeCloseTo(0.34, 3);
     expect(bundle.glowLayer?.renderingGroupId).toBe(0);
     expect(bundle.glowLayer?.blurKernelSize).toBe(12);
     expect(scene.effectLayers).toContain(bundle.glowLayer);
@@ -384,7 +394,7 @@ describe("environmentIbl PS3 Twilight IBL, ACES grading & GlowLayer", () => {
     const dayTex = bundle.setBiome?.("church-daylight");
     expect(dayTex).toBeInstanceOf(RawCubeTexture);
     expect(scene.environmentTexture).toBe(dayTex);
-    expect(scene.environmentIntensity).toBeCloseTo(1.12, 3);
+    expect(scene.environmentIntensity).toBeCloseTo(0.92, 3);
     expect(bundle.setBiome?.("church-daylight")).toBe(dayTex);
 
     const sunriseTex = bundle.setBiome?.("motel-sunrise");

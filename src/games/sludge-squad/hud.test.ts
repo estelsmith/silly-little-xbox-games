@@ -197,6 +197,7 @@ function createMockActions(): MockHudActions {
     onUpgradeWeapon: vi.fn(),
     onAdjustVolume: vi.fn(),
     onToggleSubtitles: vi.fn(),
+    onSelectPersonalization: vi.fn(),
   };
 }
 
@@ -814,7 +815,7 @@ describe("SludgeSquadHud Playable Outpost Hub, Barracks Terminal & Class Locker"
     expect(medkitSlot?.textContent).toContain("MED ×2");
     const medkitKeycaps = medkitSlot?.findAll((el) => el.dataset["keycap"] === "true") ?? [];
     expect(medkitKeycaps).toHaveLength(1);
-    expect(medkitKeycaps[0]?.textContent).toBe("RMB+G");
+    expect(medkitKeycaps[0]?.textContent).toBe("Shift+G");
     const seedBadge = root.findAll((el) => el.dataset["hudField"] === "sludge-seed")[0];
     expect(seedBadge?.classList.contains("visible")).toBe(true);
 
@@ -1295,12 +1296,15 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
       10,
     );
     expect(ctrlCard?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
-    expect(ctrlCard?.findAll((el) => el.dataset["xboxGlyph"] === "DPAD")).toHaveLength(0);
+    expect(
+      ctrlCard?.findAll((el) => el.dataset["xboxGlyph"] === "DPAD").length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(ctrlCard?.textContent).not.toContain("D-Pad");
     expect(tipsCard?.findAll((el) => el.dataset["xboxGlyph"] !== undefined).length).toBeGreaterThan(
       3,
     );
     expect(tipsCard?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
-    expect(pauseHints?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(3);
+    expect(pauseHints?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(4);
     expect(pauseHints?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
 
     const resumeBtn = root.findAll((el) => el.dataset["pauseAction"] === "resume")[0];
@@ -1377,8 +1381,8 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     expect(pauseHints?.textContent).toContain("← →");
     expect(pauseHints?.textContent).toContain("Adjust");
     hud.update({ ...pausedKbm, inputMode: "xbox", focusIndex: 4 });
-    expect(pauseHints?.textContent).toContain("◄ ► Adjust");
-    expect(pauseHints?.findAll((el) => el.dataset["xboxGlyph"] === "DPAD")).toHaveLength(0);
+    expect(pauseHints?.textContent).toContain("Adjust");
+    expect(pauseHints?.findAll((el) => el.dataset["xboxGlyph"] === "DPAD")).toHaveLength(1);
     expect(pauseHints?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
 
     hud.dispose();
@@ -2381,7 +2385,7 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     expect(medkitSlot?.textContent).toContain("MED ×2");
     const medkitKeycaps = medkitSlot?.findAll((el) => el.dataset["keycap"] === "true") ?? [];
     expect(medkitKeycaps).toHaveLength(1);
-    expect(medkitKeycaps[0]?.textContent).toBe("RMB+G");
+    expect(medkitKeycaps[0]?.textContent).toBe("Shift+G");
     const seedBadge = root.findAll((el) => el.dataset["hudField"] === "sludge-seed")[0];
     expect(seedBadge?.classList.contains("visible")).toBe(true);
 
@@ -3232,6 +3236,89 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     );
     expect(scEl?.classList.contains("visible")).toBe(false);
     expect(fortEl?.classList.contains("visible")).toBe(true);
+
+    hud.dispose();
+  });
+
+  it("renders Common tier-0 weapons in crisp white (#F4F7FA, hidden pips), 5th PERSONALIZATION Barracks tab with zero backdrop-filter, and Sludge Cocoon countdown (U3/U7/U8)", () => {
+    const { doc, root, hud, actions } = createHarness();
+    const styleEl = doc.head.children[0];
+    expect(styleEl).toBeDefined();
+    expect(styleEl?.textContent).not.toContain("backdrop-filter");
+
+    // 1. Common tier-0 active weapon renders crisp #F4F7FA white (never emerald #2CE66D) with hidden pips
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        activeWeapon: "assault-rifle",
+        weaponTiers: { "assault-rifle": 0 },
+      }),
+    );
+    const arSlot = root.findAll((el) => el.dataset["weaponSlot"] === "assault-rifle")[0];
+    const pipsEl = root.findAll((el) => el.dataset["hudField"] === "weapon-rarity-pips")[0];
+    expect(arSlot?.style["color"]).toBe("#F4F7FA");
+    expect(pipsEl?.style["display"]).toBe("none");
+    expect(pipsEl?.textContent).toBe("");
+
+    // Uncommon tier-1 differentiates clearly in emerald #2CE66D with 1 pip
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        activeWeapon: "assault-rifle",
+        weaponTiers: { "assault-rifle": 1 },
+      }),
+    );
+    expect(arSlot?.style["color"]).toBe("#2CE66D");
+    expect(pipsEl?.style["display"]).toBe("");
+    expect(pipsEl?.textContent).toBe("♦");
+
+    // 2. 5th PERSONALIZATION Barracks tab renders 3 customization rows + live preview and dispatches selection
+    hud.update(
+      createSnapshot({
+        mode: "hub",
+        hubModal: "barracks",
+        barracksTab: "personalization",
+        personalization: {
+          visorAccent: "crimson-ops",
+          squadPatch: "v8-turbo",
+          vehicleLivery: "midnight-ops",
+        },
+      }),
+    );
+    const persTabBtn = root.findAll((el) => el.dataset["barracksTab"] === "personalization")[0];
+    const persPanel = root.findAll((el) => el.dataset["barracksPanel"] === "personalization")[0];
+    const persPreview = root.findAll(
+      (el) => el.dataset["barracksField"] === "personalization-preview",
+    )[0];
+    expect(persTabBtn?.textContent).toBe("PERSONALIZATION");
+    expect(persTabBtn?.classList.contains("active")).toBe(true);
+    expect(persPanel?.classList.contains("visible")).toBe(true);
+    expect(persPreview?.textContent).toContain("CRIMSON OPS");
+    expect(persPreview?.textContent).toContain("V8 TURBO");
+    expect(persPreview?.textContent).toContain("MIDNIGHT OPS");
+
+    const limeBtn = root.findAll(
+      (el) =>
+        el.dataset["personalizationSlot"] === "visorAccent" &&
+        el.dataset["personalizationValue"] === "toxic-lime",
+    )[0];
+    limeBtn?.clickPrimary();
+    expect(actions.onSelectPersonalization).toHaveBeenCalledWith({ visorAccent: "toxic-lime" });
+
+    // 3. Player Sludge Cocoon downed overlay displays rescue countdown cleanly
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        hubModal: "none",
+        downed: true,
+        cocooned: true,
+        cocoonSec: 4.3,
+        bleedoutSec: 0,
+      }),
+    );
+    const downedPrompt = root.findAll((el) => el.dataset["hudField"] === "downed-prompt")[0];
+    expect(downedPrompt?.textContent).toContain("SLUDGE COCOON");
+    expect(downedPrompt?.textContent).toContain("5s");
 
     hud.dispose();
   });

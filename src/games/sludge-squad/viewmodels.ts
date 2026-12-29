@@ -221,7 +221,7 @@ const FLAME_PUFF_TIERS: readonly (readonly [number, number, number, number])[] =
   [184 / 255, 34 / 255, 8 / 255, 0.66 / FLAME_PUFF_BASE_ALPHA],
 ];
 const FLAME_SPARK_RGB: readonly [number, number, number] = [1.0, 224 / 255, 122 / 255];
-const FLAME_SMOKE_RGB: readonly [number, number, number] = [38 / 255, 33 / 255, 31 / 255];
+const FLAME_SMOKE_RGB: readonly [number, number, number] = [108 / 255, 104 / 255, 100 / 255];
 const IDENTITY_QUAT = Quaternion.Identity();
 
 const AR_SHELL_POOL_SIZE = 24;
@@ -856,6 +856,160 @@ function createFlamePuffTexture(scene: Scene): DynamicTexture {
   }
 
   ctx.putImageData(img, 0, 0);
+  tex.update(true);
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  return tex;
+}
+
+function createSoftMuzzleGlowTexture(scene: Scene): DynamicTexture {
+  const size = FLASH_TEX_SIZE;
+  const half = size * 0.5;
+  const tex = new DynamicTexture(
+    "vm-tex-soft-muzzle-glow",
+    { width: size, height: size },
+    scene,
+    false,
+  );
+  const ctx = tex.getContext();
+  ctx.clearRect(0, 0, size, size);
+
+  // Smooth Gaussian photographic muzzle flash bloom (zero cartoon jagged spikes)
+  const outer = ctx.createRadialGradient(half, half, 1, half, half, half * 0.88);
+  outer.addColorStop(0.0, "rgba(255, 252, 236, 0.98)");
+  outer.addColorStop(0.18, "rgba(255, 230, 152, 0.82)");
+  outer.addColorStop(0.42, "rgba(255, 162, 62, 0.38)");
+  outer.addColorStop(0.7, "rgba(220, 96, 26, 0.11)");
+  outer.addColorStop(1.0, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = outer;
+  ctx.beginPath();
+  ctx.arc(half, half, half * 0.88, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Subtle organic warm cloudlets around the core for natural gas turbulence
+  const puffs: readonly (readonly [number, number, number, number])[] = [
+    [half + 7, half - 5, 22, 0.24],
+    [half - 8, half + 6, 20, 0.22],
+    [half + 5, half + 8, 18, 0.18],
+    [half - 6, half - 7, 19, 0.2],
+  ];
+  for (let i = 0; i < puffs.length; i += 1) {
+    const p = puffs[i];
+    if (!p) continue;
+    const g = ctx.createRadialGradient(p[0], p[1], 1, p[0], p[1], p[2]);
+    g.addColorStop(0.0, `rgba(255, 218, 128, ${p[3].toFixed(2)})`);
+    g.addColorStop(0.6, `rgba(240, 134, 48, ${(p[3] * 0.35).toFixed(2)})`);
+    g.addColorStop(1.0, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(p[0], p[1], p[2], 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Hot compact incandescent center
+  const core = ctx.createRadialGradient(half, half, 0.5, half, half, half * 0.3);
+  core.addColorStop(0.0, "rgba(255, 255, 250, 1.0)");
+  core.addColorStop(0.48, "rgba(255, 245, 204, 0.85)");
+  core.addColorStop(1.0, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = core;
+  ctx.beginPath();
+  ctx.arc(half, half, half * 0.3, 0, Math.PI * 2);
+  ctx.fill();
+
+  tex.update(true);
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  return tex;
+}
+
+function createSoftMuzzleGasPlumeTexture(scene: Scene): DynamicTexture {
+  const size = FLASH_TEX_SIZE;
+  const midY = size * 0.5;
+  const tex = new DynamicTexture(
+    "vm-tex-soft-muzzle-plume",
+    { width: size, height: size },
+    scene,
+    false,
+  );
+  const ctx = tex.getContext();
+  ctx.clearRect(0, 0, size, size);
+
+  // Soft layered forward-expanding teardrop gas puffs (no ctx.scale for headless mock compatibility, zero spiky rays)
+  const blobs: readonly (readonly [number, number, number, string, string])[] = [
+    [size * 0.24, midY, size * 0.22, "rgba(255, 252, 232, 0.94)", "rgba(255, 212, 118, 0.42)"],
+    [size * 0.42, midY, size * 0.28, "rgba(255, 206, 108, 0.62)", "rgba(232, 126, 44, 0.2)"],
+    [size * 0.6, midY, size * 0.24, "rgba(238, 146, 62, 0.34)", "rgba(204, 96, 32, 0.08)"],
+  ];
+  for (let i = 0; i < blobs.length; i += 1) {
+    const b = blobs[i];
+    if (!b) continue;
+    const grad = ctx.createRadialGradient(b[0], b[1], 1, b[0], b[1], b[2]);
+    grad.addColorStop(0.0, b[3]);
+    grad.addColorStop(0.55, b[4]);
+    grad.addColorStop(1.0, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(b[0], b[1], b[2], 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  tex.update(true);
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  return tex;
+}
+
+function createSoftMuzzleEmberTexture(scene: Scene): DynamicTexture {
+  const size = FLASH_TEX_SIZE;
+  const half = size * 0.5;
+  const tex = new DynamicTexture(
+    "vm-tex-soft-muzzle-embers",
+    { width: size, height: size },
+    scene,
+    false,
+  );
+  const ctx = tex.getContext();
+  ctx.clearRect(0, 0, size, size);
+
+  // Subtle translucent gunpowder haze + tiny hot unburned powder flecks (no jagged spiky needles)
+  const mist = ctx.createRadialGradient(half, half, 4, half, half, half * 0.78);
+  mist.addColorStop(0.0, "rgba(255, 224, 152, 0.28)");
+  mist.addColorStop(0.55, "rgba(210, 178, 148, 0.1)");
+  mist.addColorStop(1.0, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = mist;
+  ctx.beginPath();
+  ctx.arc(half, half, half * 0.78, 0, Math.PI * 2);
+  ctx.fill();
+
+  const specks: readonly (readonly [number, number, number])[] = [
+    [0.24, -0.32, 3.2],
+    [-0.38, -0.18, 2.8],
+    [0.44, 0.14, 2.5],
+    [-0.22, 0.36, 3.0],
+    [0.12, -0.46, 2.2],
+    [-0.44, 0.24, 2.4],
+    [0.34, 0.38, 2.6],
+    [-0.14, -0.38, 2.1],
+  ];
+  for (let i = 0; i < specks.length; i += 1) {
+    const sp = specks[i];
+    if (!sp) continue;
+    const cx = half + sp[0] * half;
+    const cy = half + sp[1] * half;
+    const r = sp[2];
+    const g = ctx.createRadialGradient(cx, cy, 0.2, cx, cy, r);
+    g.addColorStop(0.0, "rgba(255, 248, 214, 0.92)");
+    g.addColorStop(0.55, "rgba(255, 186, 82, 0.45)");
+    g.addColorStop(1.0, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   tex.update(true);
   tex.hasAlpha = true;
   tex.wrapU = Texture.CLAMP_ADDRESSMODE;
@@ -1931,6 +2085,9 @@ export class ToxicViewmodelRenderer {
     const arHoloReticleTex = hasFlashTextures ? createArHoloReticleTexture(scene) : null;
     const sgHoloReticleTex = hasFlashTextures ? createShotgunHoloReticleTexture(scene) : null;
     const batSlashTex = hasFlashTextures ? createBatSlashTexture(scene) : null;
+    const softMuzzleGlowTex = hasFlashTextures ? createSoftMuzzleGlowTexture(scene) : null;
+    const softMuzzlePlumeTex = hasFlashTextures ? createSoftMuzzleGasPlumeTexture(scene) : null;
+    const softMuzzleEmberTex = hasFlashTextures ? createSoftMuzzleEmberTexture(scene) : null;
     if (flamePuffTex) this.ownedTextures.push(flamePuffTex);
     if (smokeWispTex) this.ownedTextures.push(smokeWispTex);
     if (emberSparkTex) this.ownedTextures.push(emberSparkTex);
@@ -1939,6 +2096,9 @@ export class ToxicViewmodelRenderer {
     if (arHoloReticleTex) this.ownedTextures.push(arHoloReticleTex);
     if (sgHoloReticleTex) this.ownedTextures.push(sgHoloReticleTex);
     if (batSlashTex) this.ownedTextures.push(batSlashTex);
+    if (softMuzzleGlowTex) this.ownedTextures.push(softMuzzleGlowTex);
+    if (softMuzzlePlumeTex) this.ownedTextures.push(softMuzzlePlumeTex);
+    if (softMuzzleEmberTex) this.ownedTextures.push(softMuzzleEmberTex);
 
     // Per-class frozen additive materials for offhand skill cast palm energy flares (zero per-frame alloc)
     this.skillFlareMats = {
@@ -2106,7 +2266,7 @@ export class ToxicViewmodelRenderer {
     this.batSlashArcMesh.setEnabled(false);
     this.ownedMeshes.push(this.batSlashArcMesh);
 
-    // Upgraded 6-plane additive firearm muzzle flash rig (starburst, axial plumes, compensator side-vents, hot core, spark needles)
+    // Compact photographic radial muzzle glow core + subtle gas bloom (zero jagged cartoon starburst spikes)
     this.muzzleFlashRig = createMuzzleFlashRig(scene, {
       namePrefix: "vm-muzzle",
       rootNodeName: "vm-muzzle-node",
@@ -2118,23 +2278,55 @@ export class ToxicViewmodelRenderer {
       sparkMeshName: "vm-muzzle-spark",
       parent: this.gunRigPivot,
       renderingGroupId: VIEWMODEL_RENDERING_GROUP,
-      starSize: 0.27,
-      plumeLength: 0.3,
-      plumeWidth: 0.15,
-      sideVentWidth: 0.28,
-      sideVentHeight: 0.09,
-      coreSize: 0.13,
-      sparkSize: 0.34,
+      starSize: 0.15,
+      plumeLength: 0.17,
+      plumeWidth: 0.085,
+      sideVentWidth: 0.14,
+      sideVentHeight: 0.055,
+      coreSize: 0.095,
+      sparkSize: 0.17,
       excludeFromGlow: true,
     });
     this.muzzleFlashNode = this.muzzleFlashRig.root;
     this.gunFlashMeshes = this.muzzleFlashRig.getMeshes();
 
+    // Swap jagged spiky starburst textures on viewmodel flash planes for smooth Gaussian radial glow & fine powder embers
+    const overrideFlashMat = (
+      mat: Material | null,
+      tex: DynamicTexture | null,
+      alpha: number,
+    ): void => {
+      if (!(mat instanceof StandardMaterial)) {
+        return;
+      }
+      const wasFrozen = mat.isFrozen;
+      if (wasFrozen) mat.unfreeze();
+      mat.alpha = alpha;
+      if (tex) {
+        mat.emissiveTexture = tex;
+        mat.opacityTexture = tex;
+      }
+      if (wasFrozen) mat.freeze();
+    };
+    overrideFlashMat(this.muzzleFlashRig.starPlane.material, softMuzzleGlowTex, 0.78);
+    overrideFlashMat(this.muzzleFlashRig.coreGlow.material, softMuzzleGlowTex, 0.92);
+    overrideFlashMat(this.muzzleFlashRig.plumeH.material, softMuzzlePlumeTex, 0.62);
+    overrideFlashMat(this.muzzleFlashRig.sideVentPlane.material, softMuzzleGlowTex, 0.42);
+    overrideFlashMat(this.muzzleFlashRig.sparkCross.material, softMuzzleEmberTex, 0.66);
+
     // Consolidate crossed horizontal + vertical muzzle flash plumes into 1 draw call on plumeH
     // while keeping plumeV in-scene (isVisible = false) to preserve rig lifecycle & test contracts.
-    const plumePlaneA = CreatePlane("vm-muzzle-plume-merge-a", { width: 0.3, height: 0.15 }, scene);
+    const plumePlaneA = CreatePlane(
+      "vm-muzzle-plume-merge-a",
+      { width: 0.17, height: 0.085 },
+      scene,
+    );
     plumePlaneA.computeWorldMatrix(true);
-    const plumePlaneB = CreatePlane("vm-muzzle-plume-merge-b", { width: 0.3, height: 0.15 }, scene);
+    const plumePlaneB = CreatePlane(
+      "vm-muzzle-plume-merge-b",
+      { width: 0.17, height: 0.085 },
+      scene,
+    );
     plumePlaneB.rotation.x = Math.PI * 0.5;
     plumePlaneB.computeWorldMatrix(true);
     const mergedPlume = Mesh.MergeMeshes([plumePlaneA, plumePlaneB], true, true);
@@ -4760,7 +4952,12 @@ export class ToxicViewmodelRenderer {
         displayWeapon === "keris-smg" ||
         displayWeapon === "mk110-sniper"
       ) {
-        this.animateAssaultRifleReload(reloadProgress, rig, displayWeapon === "assault-rifle");
+        const hasArSubParts =
+          displayWeapon === "assault-rifle" &&
+          (this.arMagazine !== null ||
+            this.arChargingHandle !== null ||
+            this.arBoltCarrier !== null);
+        this.animateAssaultRifleReload(reloadProgress, rig, hasArSubParts);
       } else if (displayWeapon === "holo-shotgun") {
         this.animateShotgunReload(player, reloadProgress, rig);
       } else if (displayWeapon === "casull-revolver" || displayWeapon === "thumper-gl") {
@@ -5011,12 +5208,20 @@ export class ToxicViewmodelRenderer {
         this.muzzleFlashRig.updatePulse(scale, roll, lengthScale, ventScale, sparkAlpha);
         // Scale crossed vertical plume quad inside merged plumeH symmetrically with plumeWidthScale
         this.muzzleFlashRig.plumeH.scaling.z = this.muzzleFlashRig.plumeH.scaling.y;
-        if (newShotSpike && this.barrelHeat >= 0.5) {
+        // Emit a subtle volumetric grey gun-smoke puff on every crisp shot (plus denser puffs when barrel is hot)
+        if (wasOff || newShotSpike) {
           this.spawnBarrelSmokeWisp(
             gx + pose.muzzleX,
-            gy + pose.muzzleY + 0.02,
-            gz + pose.muzzleZ + 0.04,
+            gy + pose.muzzleY + 0.018,
+            gz + pose.muzzleZ + 0.045,
           );
+          if (this.barrelHeat >= 0.5) {
+            this.spawnBarrelSmokeWisp(
+              gx + pose.muzzleX + 0.012,
+              gy + pose.muzzleY + 0.025,
+              gz + pose.muzzleZ + 0.075,
+            );
+          }
         }
       }
     } else {

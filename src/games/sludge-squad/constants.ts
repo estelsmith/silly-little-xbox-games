@@ -9,12 +9,16 @@ import type {
   MeleeWeaponSpec,
   OperationId,
   OperationSpec,
+  PersonalizationSelection,
   PrimaryWeaponId,
   SecondaryWeaponId,
   SkillMorphSpec,
+  SquadPatchId,
   ThrowableKind,
   VehicleKind,
+  VehicleLiveryId,
   VehicleSpec,
+  VisorAccentId,
   WeaponId,
   WeaponSpec,
 } from "./types.ts";
@@ -431,7 +435,7 @@ export const WEAPON_RARITY_LABELS: readonly [string, string, string, string, str
 ];
 
 export const WEAPON_RARITY_HEX: readonly [string, string, string, string, string] = [
-  "#E2E8F0",
+  "#F4F7FA",
   "#2CE66D",
   "#38BDF8",
   "#A855F7",
@@ -590,6 +594,11 @@ export const COMMANDO_MODEL_BY_CLASS: Readonly<
 
 export const PLAYER_MAX_HEARTS = 4;
 export const PLAYER_DOWNED_BLEEDOUT_SEC = 20;
+export const PLAYER_COCOON_RESPAWN_SEC = 6.0;
+export const BOT_COCOON_RESPAWN_SEC = 12.0;
+export const BOT_MAX_SPARE_PARTS = 2;
+export const EXTRACTION_BOARDING_RADIUS = 4.2;
+export const EXTRACTION_BOARDING_HOLD_SEC = 0.2;
 export const PLAYER_DOWNED_EYE_HEIGHT = 0.55;
 export const PLAYER_DOWNED_CRAWL_SPEED = 1.65;
 export const PLAYER_REVIVE_HOLD_SEC = 2.2;
@@ -600,6 +609,7 @@ export const MEDKIT_MAX_CARRY = 2;
 export const MEDKIT_STARTING_COUNT = 1;
 export const MEDKIT_HEAL_AMOUNT = 85;
 export const SLUDGE_SEED_BONUS_SCORE = 500;
+export const SLUDGE_SEED_BONUS_XP = 150;
 export const SLUDGE_SEED_INTERACT_RADIUS = 3.0;
 export const PING_TTL_SEC = 12.0;
 export const PING_MAX_RANGE = 90;
@@ -630,4 +640,31 @@ export const FORTIFICATION_MAX_AMMO: Readonly<Record<FortificationKind, number>>
   "floodlight-generator": 0,
   "saw-trap": 0,
   mortar: 6,
+};
+
+export const VISOR_ACCENT_ORDER: readonly VisorAccentId[] = [
+  "sludge-cyan",
+  "crimson-ops",
+  "hazard-amber",
+  "toxic-lime",
+];
+
+export const SQUAD_PATCH_ORDER: readonly SquadPatchId[] = [
+  "skull-ops",
+  "hazard-core",
+  "v8-turbo",
+  "omega-shield",
+];
+
+export const VEHICLE_LIVERY_ORDER: readonly VehicleLiveryId[] = [
+  "olive-drab",
+  "midnight-ops",
+  "bio-hazard",
+  "crimson-raider",
+];
+
+export const DEFAULT_PERSONALIZATION: PersonalizationSelection = {
+  visorAccent: "sludge-cyan",
+  squadPatch: "skull-ops",
+  vehicleLivery: "olive-drab",
 };

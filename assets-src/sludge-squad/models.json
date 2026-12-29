@@ -1,39 +1,48 @@
 {
   "version": 1,
   "gameId": "sludge-squad",
+  "textureCompression": "auto",
   "styleGuide": "Sludge Squad PS3-era UV-PBR 80s horror-action 3D aesthetic: gritty Pacific Northwest mud, weathered/rusted industrial steel, mud-splattered armored military olive, brushed gunmetal firearms with hollow see-through optics, textured gruesome zombies, obsidian sludge tendrils, and visceral obsidian-crimson and molten-amber bioluminescent contrast.",
   "models": [
     {
       "id": "maverick-truck",
       "kind": "vehicle",
-      "source": "models/maverick_truck.py",
+      "source": "models/ai-raw/maverick-truck.raw.glb",
       "pivot": "bottom-center",
-      "targetMaxExtent": 5.2,
       "flatShading": false,
-      "maxTriangles": 11500,
-      "maxBytes": 580000,
-      "maxMaterials": 12,
+      "maxTriangles": 14000,
+      "maxBytes": 3670016,
+      "maxMaterials": 4,
       "params": {
-        "variant": "maverick-truck",
-        "texVersion": 2
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "targetTriangles": 11500,
+        "preRotationDeg": [0, 0, 0]
       },
-      "styleNotes": "High-detail UV-PBR armored olive-drab Maverick 4x4 Humvee facing -Y with mud-splattered hull, weathered rusted tubular exo-cage bullbar, winch drum, anti-zombie door spike racks, helical concertina roof razor wire, circular cupola swivel ring, twin rear jerrycans, mud-caked knobby tires, and crimson bullbar gore smears."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR armored olive-drab Maverick 4x4 Humvee facing -Y grounded on z=0 with mud-splattered hull, weathered rusted tubular exo-cage bullbar, front winch, armored doors, roof HMG cupola, twin rear jerrycans, and knobby mud tires.",
+      "editScript": "models/edit_ai_hero.py",
+      "targetMaxExtent": 5.2
     },
     {
       "id": "assault-rifle",
       "kind": "prop",
-      "source": "models/weapons.py",
+      "source": "models/ai-raw/assault-rifle.raw.glb",
       "pivot": "preserve",
-      "targetMaxExtent": 0.72,
       "flatShading": false,
-      "maxTriangles": 4500,
-      "maxBytes": 260000,
-      "maxMaterials": 8,
+      "maxTriangles": 8500,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "assault-rifle",
-        "texVersion": 2
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.003,
+        "targetTriangles": 7000,
+        "bakeTargetMaxExtent": 0.72,
+        "postCenterAndOffset": [0.0, -0.1, 0.004],
+        "preRotationDeg": [0, 0, 90]
       },
-      "styleNotes": "Detailed M4-Tactical AR viewmodel pointing -Y with grip at origin: brushed gunmetal edge-wear receiver, Picatinny rails, scratched safety-orange vented M-LOK handguard exposing steel barrel, fluted flash hider, stippled curved PMAG, and hollow see-through tubular red-dot optic."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR M4-Tactical carbine viewmodel pointing -Y with grip aligned near origin: weathered brushed gunmetal receiver, quad Picatinny handguard, vertical foregrip, curved STANAG magazine, telescoping stock, and holographic optic.",
+      "editScript": "models/edit_ai_hero.py",
+      "targetMaxExtent": 0.72
     },
     {
       "id": "holo-shotgun",
@@ -43,7 +52,7 @@
       "targetMaxExtent": 0.78,
       "flatShading": false,
       "maxTriangles": 4500,
-      "maxBytes": 260000,
+      "maxBytes": 2097152,
       "maxMaterials": 8,
       "params": {
         "variant": "holo-shotgun",
@@ -59,7 +68,7 @@
       "targetMaxExtent": 0.82,
       "flatShading": false,
       "maxTriangles": 4500,
-      "maxBytes": 260000,
+      "maxBytes": 2097152,
       "maxMaterials": 8,
       "params": {
         "variant": "flamethrower",
@@ -75,7 +84,7 @@
       "targetMaxExtent": 0.76,
       "flatShading": false,
       "maxTriangles": 3500,
-      "maxBytes": 220000,
+      "maxBytes": 2097152,
       "maxMaterials": 7,
       "params": {
         "variant": "wonderboy-bat",
@@ -91,7 +100,7 @@
       "targetMaxExtent": 0.56,
       "flatShading": false,
       "maxTriangles": 2200,
-      "maxBytes": 180000,
+      "maxBytes": 2097152,
       "maxMaterials": 6,
       "params": {
         "variant": "tactical-hands",
@@ -107,7 +116,7 @@
       "targetMaxExtent": 0.95,
       "flatShading": false,
       "maxTriangles": 4200,
-      "maxBytes": 260000,
+      "maxBytes": 2097152,
       "maxMaterials": 8,
       "params": {
         "variant": "operator-drone",
@@ -118,66 +127,89 @@
     {
       "id": "slob-boss",
       "kind": "character",
-      "source": "models/enemies_and_drone.py",
+      "source": "models/ai-raw/slob-boss.raw.glb",
       "pivot": "bottom-center",
-      "targetHeight": 4.1,
       "flatShading": false,
-      "maxTriangles": 10500,
-      "maxBytes": 480000,
-      "maxMaterials": 10,
+      "maxTriangles": 14000,
+      "maxBytes": 3670016,
+      "maxMaterials": 4,
       "params": {
-        "variant": "slob-boss",
-        "texVersion": 2
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "targetTriangles": 11000,
+        "bakeTargetHeight": 4.1,
+        "bakePivot": "bottom-center",
+        "preRotationDeg": [0, 0, 0]
       },
-      "styleNotes": "Towering 4.1m organic sculpted Slob Abomination Boss facing -Y: asymmetrical gorilla musculature, wet fractured obsidian with crimson fissure veins, sunken pale skull face, blood-stained ivory ribcage over wet crimson viscera, clawed arms, and glossy multi-berry ruby shoulder pustule clusters."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR towering 4.1m Slob Abomination Boss facing -Y grounded on z=0: asymmetrical hulking musculature, spiked obsidian club arm, cracked molten-crimson torso fissures, glowing ruby shoulder pustules, and torn denim overalls.",
+      "editScript": "models/edit_ai_hero.py",
+      "targetHeight": 4.1
     },
     {
       "id": "zombie-roamer",
       "kind": "character",
-      "source": "models/zombie_horde.py",
+      "source": "models/ai-raw/zombie-roamer.raw.glb",
       "pivot": "bottom-center",
-      "targetHeight": 1.76,
       "flatShading": false,
-      "maxTriangles": 5000,
-      "maxBytes": 320000,
-      "maxMaterials": 10,
+      "maxTriangles": 8500,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "zombie-roamer",
-        "texVersion": 2
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "targetTriangles": 6200,
+        "primaryMeshName": "BodyPivot",
+        "bakeTargetHeight": 1.76,
+        "bakePivot": "bottom-center",
+        "preRotationDeg": [0, 0, 0]
       },
-      "styleNotes": "Articulated organic sculpted Roamer infected with mottled necrotic skin, woven plaid flannel and muddy bloody denim, exposed chest ribs, gnarled claws, obsidian shoulder shards, and glowing amber eyes."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR PNW Roamer infected facing -Y grounded on z=0: tattered bloody plaid flannel, grimy denim, leather work boots, mottled necrotic flesh, and BodyPivot root for procedural locomotion.",
+      "editScript": "models/edit_ai_hero.py",
+      "targetHeight": 1.76
     },
     {
       "id": "zombie-sprinter",
       "kind": "character",
-      "source": "models/zombie_horde.py",
+      "source": "models/ai-raw/zombie-sprinter.raw.glb",
       "pivot": "bottom-center",
-      "targetHeight": 1.68,
       "flatShading": false,
-      "maxTriangles": 5000,
-      "maxBytes": 320000,
-      "maxMaterials": 10,
+      "maxTriangles": 8500,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "zombie-sprinter",
-        "texVersion": 2
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "targetTriangles": 6200,
+        "primaryMeshName": "BodyPivot",
+        "bakeTargetHeight": 1.68,
+        "bakePivot": "bottom-center",
+        "preRotationDeg": [0, 0, 0]
       },
-      "styleNotes": "Articulated organic sculpted feral Sprinter runner in blood-drenched hoodie rags with mottled necrotic skin, predatory forward hunch, jagged obsidian spine spikes, bloody claws, and fierce red-orange eyes."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 1.68m feral Sprinter infected facing -Y grounded on z=0: blood-drenched olive zip hoodie, torn joggers, muddy sneakers, feral necrotic face, and BodyPivot root.",
+      "editScript": "models/edit_ai_hero.py",
+      "targetHeight": 1.68
     },
     {
       "id": "zombie-nuker",
       "kind": "character",
-      "source": "models/zombie_horde.py",
+      "source": "models/ai-raw/zombie-nuker.raw.glb",
       "pivot": "bottom-center",
-      "targetHeight": 1.88,
       "flatShading": false,
-      "maxTriangles": 5000,
-      "maxBytes": 320000,
-      "maxMaterials": 10,
+      "maxTriangles": 8500,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "zombie-nuker",
-        "texVersion": 2
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "targetTriangles": 6500,
+        "primaryMeshName": "BodyPivot",
+        "bakeTargetHeight": 1.88,
+        "bakePivot": "bottom-center",
+        "preRotationDeg": [0, 0, 0]
       },
-      "styleNotes": "Articulated organic sculpted bloated Nuker bio-bomber with mottled necrotic flesh, ruptured ribcage, obsidian shoulder spikes, and detachable glossy glowing ruby-magma pustule cluster (NukerSac)."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 1.88m bloated Nuker bio-bomber facing -Y grounded on z=0: mottled necrotic flesh studded with glowing molten-amber volatile pustules, ruptured ribs, tattered cargo trousers, and BodyPivot root.",
+      "editScript": "models/edit_ai_hero.py",
+      "targetHeight": 1.88
     },
     {
       "id": "zombie-spitter",
@@ -187,7 +219,7 @@
       "targetHeight": 1.74,
       "flatShading": false,
       "maxTriangles": 5000,
-      "maxBytes": 320000,
+      "maxBytes": 2097152,
       "maxMaterials": 10,
       "params": {
         "variant": "zombie-spitter",
@@ -203,7 +235,7 @@
       "targetHeight": 4.8,
       "flatShading": false,
       "maxTriangles": 6500,
-      "maxBytes": 300000,
+      "maxBytes": 2097152,
       "maxMaterials": 8,
       "params": {
         "variant": "sludge-nest",
@@ -219,7 +251,7 @@
       "targetHeight": 2.4,
       "flatShading": false,
       "maxTriangles": 3200,
-      "maxBytes": 240000,
+      "maxBytes": 2097152,
       "maxMaterials": 6,
       "params": {
         "variant": "winch-pylon",
@@ -230,18 +262,19 @@
     {
       "id": "dead-pine",
       "kind": "environment",
-      "source": "models/world_props.py",
+      "source": "models/trees_pnw_speedtree.py",
       "pivot": "bottom-center",
       "targetHeight": 7.2,
       "flatShading": false,
-      "maxTriangles": 3600,
-      "maxBytes": 260000,
-      "maxMaterials": 5,
+      "maxTriangles": 4200,
+      "maxBytes": 2097152,
+      "maxMaterials": 4,
+      "doubleSidedMaterials": ["DouglasFirFoliageMat"],
       "params": {
         "variant": "dead-pine",
-        "texVersion": 2
+        "texVersion": 3
       },
-      "styleNotes": "Pacific Northwest weathered conifer with furrowed wet mossy bark trunk, splayed roots, crooked dead snag limbs, and layered drooping dark-evergreen conifer needle bough clusters."
+      "styleNotes": "Photorealistic SpeedTree-style Pacific Northwest Douglas Fir: furrowed wet mossy PBR bark trunk, 5 splayed root buttresses grounded on z=0, weathered lower dead snags, and multi-tiered conical whorls of curved double-sided alpha-cutout Douglas Fir needle boughs."
     },
     {
       "id": "explosive-barrel",
@@ -251,7 +284,7 @@
       "targetHeight": 1.18,
       "flatShading": false,
       "maxTriangles": 2000,
-      "maxBytes": 180000,
+      "maxBytes": 2097152,
       "maxMaterials": 6,
       "params": {
         "variant": "explosive-barrel",
@@ -267,7 +300,7 @@
       "targetHeight": 0.96,
       "flatShading": false,
       "maxTriangles": 2200,
-      "maxBytes": 200000,
+      "maxBytes": 2097152,
       "maxMaterials": 6,
       "params": {
         "variant": "supply-crate",
@@ -283,7 +316,7 @@
       "targetHeight": 9.5,
       "flatShading": false,
       "maxTriangles": 5500,
-      "maxBytes": 280000,
+      "maxBytes": 2097152,
       "maxMaterials": 6,
       "params": {
         "variant": "tendril-arch",
@@ -299,7 +332,7 @@
       "targetMaxExtent": 4.5,
       "flatShading": false,
       "maxTriangles": 3800,
-      "maxBytes": 260000,
+      "maxBytes": 2097152,
       "maxMaterials": 7,
       "params": {
         "variant": "wrecked-car",
@@ -315,7 +348,7 @@
       "targetMaxExtent": 4.0,
       "flatShading": false,
       "maxTriangles": 2800,
-      "maxBytes": 220000,
+      "maxBytes": 2097152,
       "maxMaterials": 5,
       "params": {
         "variant": "sandbag-bunker",
@@ -331,7 +364,7 @@
       "targetMaxExtent": 2.2,
       "flatShading": false,
       "maxTriangles": 3000,
-      "maxBytes": 240000,
+      "maxBytes": 2097152,
       "maxMaterials": 7,
       "params": {
         "variant": "barracks-terminal",
@@ -347,7 +380,7 @@
       "targetHeight": 1.85,
       "flatShading": false,
       "maxTriangles": 1800,
-      "maxBytes": 160000,
+      "maxBytes": 2097152,
       "maxMaterials": 6,
       "params": {
         "variant": "range-target",
@@ -363,7 +396,7 @@
       "targetMaxExtent": 0.24,
       "flatShading": false,
       "maxTriangles": 1800,
-      "maxBytes": 120000,
+      "maxBytes": 2097152,
       "maxMaterials": 5,
       "params": {
         "variant": "frag-grenade",
@@ -379,7 +412,7 @@
       "targetHeight": 0.42,
       "flatShading": false,
       "maxTriangles": 1600,
-      "maxBytes": 150000,
+      "maxBytes": 2097152,
       "maxMaterials": 5,
       "params": {
         "variant": "helipad-flare",
@@ -395,7 +428,7 @@
       "targetHeight": 2.25,
       "flatShading": false,
       "maxTriangles": 3600,
-      "maxBytes": 240000,
+      "maxBytes": 2097152,
       "maxMaterials": 6,
       "params": {
         "variant": "fort-shock-coil",
@@ -411,7 +444,7 @@
       "targetHeight": 1.72,
       "flatShading": false,
       "maxTriangles": 3800,
-      "maxBytes": 260000,
+      "maxBytes": 2097152,
       "maxMaterials": 6,
       "params": {
         "variant": "fort-auto-turret",
@@ -427,7 +460,7 @@
       "targetMaxExtent": 3.8,
       "flatShading": false,
       "maxTriangles": 3200,
-      "maxBytes": 220000,
+      "maxBytes": 2097152,
       "maxMaterials": 5,
       "params": {
         "variant": "fort-barbed-wire",
@@ -443,7 +476,7 @@
       "targetMaxExtent": 1.95,
       "flatShading": false,
       "maxTriangles": 4200,
-      "maxBytes": 280000,
+      "maxBytes": 2097152,
       "maxMaterials": 6,
       "params": {
         "variant": "maverick-hmg-turret",
@@ -459,7 +492,7 @@
       "targetMaxExtent": 3.7,
       "flatShading": false,
       "maxTriangles": 3600,
-      "maxBytes": 260000,
+      "maxBytes": 2097152,
       "maxMaterials": 6,
       "params": {
         "variant": "class-locker",
@@ -475,7 +508,7 @@
       "targetMaxExtent": 6.0,
       "flatShading": false,
       "maxTriangles": 2200,
-      "maxBytes": 180000,
+      "maxBytes": 2097152,
       "maxMaterials": 4,
       "params": {
         "variant": "jersey-barrier",
@@ -491,7 +524,7 @@
       "targetMaxExtent": 12.8,
       "flatShading": false,
       "maxTriangles": 7500,
-      "maxBytes": 380000,
+      "maxBytes": 2097152,
       "maxMaterials": 9,
       "params": {
         "variant": "extraction-chopper",
@@ -507,7 +540,7 @@
       "targetMaxExtent": 4.9,
       "flatShading": false,
       "maxTriangles": 2600,
-      "maxBytes": 220000,
+      "maxBytes": 2097152,
       "maxMaterials": 5,
       "params": {
         "variant": "sludge-nest-crater",
@@ -523,7 +556,7 @@
       "targetMaxExtent": 1.55,
       "flatShading": false,
       "maxTriangles": 1100,
-      "maxBytes": 120000,
+      "maxBytes": 2097152,
       "maxMaterials": 1,
       "params": {
         "variant": "mossy-boulder",
@@ -539,7 +572,7 @@
       "targetMaxExtent": 4.2,
       "flatShading": false,
       "maxTriangles": 1300,
-      "maxBytes": 130000,
+      "maxBytes": 2097152,
       "maxMaterials": 1,
       "params": {
         "variant": "fallen-log",
@@ -550,18 +583,24 @@
     {
       "id": "zombie-goon",
       "kind": "character",
-      "source": "models/zombie_goon.py",
+      "source": "models/ai-raw/zombie-goon.raw.glb",
       "pivot": "bottom-center",
-      "targetHeight": 2.35,
       "flatShading": false,
-      "maxTriangles": 4500,
-      "maxBytes": 320000,
-      "maxMaterials": 6,
+      "maxTriangles": 8500,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "zombie-goon",
-        "texVersion": 1
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "targetTriangles": 7000,
+        "primaryMeshName": "BodyPivot",
+        "bakeTargetHeight": 2.35,
+        "bakePivot": "bottom-center",
+        "preRotationDeg": [0, 0, 0]
       },
-      "styleNotes": "Hulking 2.35m articulated Goon crystal-brute mini-boss facing -Y with BodyPivot, Torso, Head (carrying detachable CrystalCrown, EyeL, EyeR), ArmL, ArmR, LegL, and LegR: striated dark wet obsidian-charred carapace armor plates, muscular crimson-brown under-flesh, angled fiery ember-orange/crimson crystal pips across shoulders, chest, and forearms, towering jagged glowing crimson-amber crystal crown weak spot, and molten amber eyes."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 2.35m Goon crystal-brute mini-boss facing -Y grounded on z=0: muscular scarred necrotic torso studded with glowing crimson-obsidian crystal clusters, torn work pants, combat boots, and BodyPivot root.",
+      "editScript": "models/edit_ai_hero.py",
+      "targetHeight": 2.35
     },
     {
       "id": "fort-floodlight",
@@ -571,7 +610,7 @@
       "targetHeight": 3.1,
       "flatShading": false,
       "maxTriangles": 2500,
-      "maxBytes": 240000,
+      "maxBytes": 2097152,
       "maxMaterials": 6,
       "params": {
         "variant": "fort-floodlight",
@@ -582,50 +621,68 @@
     {
       "id": "commando-walter",
       "kind": "character",
-      "source": "models/commandos.py",
+      "source": "models/ai-raw/commando-walter.raw.glb",
       "pivot": "bottom-center",
-      "targetHeight": 1.82,
       "flatShading": false,
-      "maxTriangles": 3000,
-      "maxBytes": 240000,
-      "maxMaterials": 6,
+      "maxTriangles": 8500,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "commando-walter",
-        "texVersion": 1
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "targetTriangles": 6500,
+        "primaryMeshName": "BodyPivot",
+        "bakeTargetHeight": 1.82,
+        "bakePivot": "bottom-center",
+        "preRotationDeg": [0, 0, 0]
       },
-      "styleNotes": "Articulated 1.82m UV-PBR Strike Commando Walter facing -Y grounded at z=0 with BodyPivot, Torso, Head, ArmL, ArmR, LegL, and LegR: olive tactical plate carrier, rolled camo sleeves, coyote rigging & pouches, striker pauldrons, rugged beard + comms headset, glowing electric-cyan #32F5C8 Sludge-Core chest medallion, and compact tactical M4 carbine mounted on ArmR."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 1.82m Strike Commando Walter facing -Y grounded on z=0: olive combat helmet with goggles, rolled field fatigues, tactical MOLLE plate carrier with glowing cyan Sludge-Core chest medallion, combat boots, and BodyPivot root.",
+      "editScript": "models/edit_ai_hero.py",
+      "targetHeight": 1.82
     },
     {
       "id": "commando-ruby",
       "kind": "character",
-      "source": "models/commandos.py",
+      "source": "models/ai-raw/commando-ruby.raw.glb",
       "pivot": "bottom-center",
-      "targetHeight": 1.74,
       "flatShading": false,
-      "maxTriangles": 3000,
-      "maxBytes": 240000,
-      "maxMaterials": 6,
+      "maxTriangles": 8500,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "commando-ruby",
-        "texVersion": 1
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "targetTriangles": 6500,
+        "primaryMeshName": "BodyPivot",
+        "bakeTargetHeight": 1.74,
+        "bakePivot": "bottom-center",
+        "preRotationDeg": [0, 0, 0]
       },
-      "styleNotes": "Articulated 1.74m UV-PBR Operator Commando Ruby facing -Y grounded at z=0 with BodyPivot, Torso, Head, ArmL, ArmR, LegL, and LegR: crimson-accent cropped bomber jacket, dark tactical trousers, operator tech backpack with amber accent panel & dual antennae, glowing electric-cyan #32F5C8 Sludge-Core chest medallion, and compact tactical SMG mounted on ArmR."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 1.74m Operator Commando Ruby facing -Y grounded on z=0: comms headset, dark tactical field jacket, coyote MOLLE rig with glowing cyan Sludge-Core medallion and field trauma kit, combat boots, and BodyPivot root.",
+      "editScript": "models/edit_ai_hero.py",
+      "targetHeight": 1.74
     },
     {
       "id": "commando-cato",
       "kind": "character",
-      "source": "models/commandos.py",
+      "source": "models/ai-raw/commando-cato.raw.glb",
       "pivot": "bottom-center",
-      "targetHeight": 1.86,
       "flatShading": false,
-      "maxTriangles": 3000,
-      "maxBytes": 240000,
-      "maxMaterials": 6,
+      "maxTriangles": 8500,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "commando-cato",
-        "texVersion": 1
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "targetTriangles": 6800,
+        "primaryMeshName": "BodyPivot",
+        "bakeTargetHeight": 1.86,
+        "bakePivot": "bottom-center",
+        "preRotationDeg": [0, 0, 0]
       },
-      "styleNotes": "Articulated 1.86m UV-PBR Defender Commando Cato facing -Y grounded at z=0 with BodyPivot, Torso, Head, ArmL, ArmR, LegL, and LegR: broad heavy slate-blue breacher armor plates & pauldrons, enclosed combat helmet with reflective ballistic visor, glowing electric-cyan #32F5C8 Sludge-Core chest medallion, and heavy breacher shotgun mounted on ArmR."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 1.86m Defender Commando Cato facing -Y grounded on z=0: heavy slate-blue breacher carapace armor and pauldrons, steel helmet, glowing cyan Sludge-Core chest reactor, armored gauntlets, combat boots, and BodyPivot root.",
+      "editScript": "models/edit_ai_hero.py",
+      "targetHeight": 1.86
     },
     {
       "id": "commando-astrid",
@@ -635,7 +692,7 @@
       "targetHeight": 1.72,
       "flatShading": false,
       "maxTriangles": 3000,
-      "maxBytes": 240000,
+      "maxBytes": 2097152,
       "maxMaterials": 6,
       "params": {
         "variant": "commando-astrid",
@@ -651,7 +708,7 @@
       "targetHeight": 1.78,
       "flatShading": false,
       "maxTriangles": 3000,
-      "maxBytes": 240000,
+      "maxBytes": 2097152,
       "maxMaterials": 6,
       "params": {
         "variant": "npc-leon",
@@ -662,50 +719,61 @@
     {
       "id": "vehicle-thunder",
       "kind": "vehicle",
-      "source": "models/vehicles_fleet.py",
+      "source": "models/ai-raw/vehicle-thunder.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "bottom-center",
       "targetMaxExtent": 5.4,
       "flatShading": false,
-      "maxTriangles": 7000,
-      "maxBytes": 480000,
-      "maxMaterials": 3,
+      "maxTriangles": 14000,
+      "maxBytes": 3670016,
+      "maxMaterials": 4,
       "params": {
-        "variant": "vehicle-thunder",
-        "texVersion": 1
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "targetTriangles": 11000,
+        "preRotationDeg": [0, 0, 90]
       },
-      "styleNotes": "UV-Atlas lime-green (#58B838) lifted crew-cab off-road pickup facing -Y grounded at z=0 with mud/gore splatter, winch bullbar, rear-bed rollcage, knobby mud tires, and articulated dual-tank Flamethrower Turret (TurretYaw, TurretPitch, FlamerNozzle)."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR Thunder lifted armored lime-olive pickup facing -Y grounded on z=0 with mud splatter, steel roll-cage, bullbar winch, knobby mud tires, and bed-mounted dual-tank flamethrower turret."
     },
     {
       "id": "vehicle-ambulance",
       "kind": "vehicle",
-      "source": "models/vehicles_fleet.py",
+      "source": "models/ai-raw/vehicle-ambulance.raw.glb",
       "pivot": "bottom-center",
-      "targetMaxExtent": 5.8,
       "flatShading": false,
-      "maxTriangles": 6000,
-      "maxBytes": 420000,
-      "maxMaterials": 3,
+      "maxTriangles": 14000,
+      "maxBytes": 3670016,
+      "maxMaterials": 4,
       "params": {
-        "variant": "vehicle-ambulance",
-        "texVersion": 1
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "targetTriangles": 10500,
+        "preRotationDeg": [0, 0, 0]
       },
-      "styleNotes": "UV-Atlas Type-I Rescue Ambulance #274 box medical truck facing -Y grounded at z=0 with weathered white/navy/crimson rescue livery, raised 3D red-cross emblems, armored steel front bumper, dual rear wheels, rear double doors, and emissive roof StrobeBar."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR Type-I Rescue Ambulance #274 box medical truck facing -Y grounded on z=0 with weathered mud-spattered white/crimson rescue livery, steel bullbar, roof strobe bar, and dual rear wheels.",
+      "editScript": "models/edit_ai_hero.py",
+      "targetMaxExtent": 5.8
     },
     {
       "id": "vm-smg",
       "kind": "prop",
-      "source": "models/weapons_wave2.py",
+      "source": "models/ai-raw/vm-smg.raw.glb",
       "pivot": "preserve",
-      "targetMaxExtent": 0.54,
       "flatShading": false,
-      "maxTriangles": 3500,
-      "maxBytes": 220000,
-      "maxMaterials": 3,
+      "maxTriangles": 8500,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "vm-smg",
-        "texVersion": 1
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.003,
+        "targetTriangles": 6500,
+        "bakeTargetMaxExtent": 0.54,
+        "postCenterAndOffset": [0.0, -0.088, -0.033],
+        "preRotationDeg": [0, 0, 90]
       },
-      "styleNotes": "UV-Atlas Keris V10 compact tactical SMG viewmodel pointing -Y with grip at origin: angular drop-bolt chassis, vertical foregrip, extended angled stick mag, short shrouded barrel, folding skeleton stock, and hollow see-through reflex sight."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR Keris V10 suppressed tactical SMG viewmodel pointing -Y with grip aligned near origin: monolithic gunmetal receiver, suppressor, angled foregrip, extended stick mag, folding skeleton stock, and EOTech holo optic.",
+      "editScript": "models/edit_ai_hero.py",
+      "targetMaxExtent": 0.54
     },
     {
       "id": "vm-sniper",
@@ -715,7 +783,7 @@
       "targetMaxExtent": 0.96,
       "flatShading": false,
       "maxTriangles": 4000,
-      "maxBytes": 240000,
+      "maxBytes": 2097152,
       "maxMaterials": 3,
       "params": {
         "variant": "vm-sniper",
@@ -731,7 +799,7 @@
       "targetMaxExtent": 0.34,
       "flatShading": false,
       "maxTriangles": 2800,
-      "maxBytes": 180000,
+      "maxBytes": 2097152,
       "maxMaterials": 3,
       "params": {
         "variant": "vm-sidearm",
@@ -747,7 +815,7 @@
       "targetMaxExtent": 0.92,
       "flatShading": false,
       "maxTriangles": 2400,
-      "maxBytes": 160000,
+      "maxBytes": 2097152,
       "maxMaterials": 2,
       "params": {
         "variant": "vm-katana",
@@ -763,7 +831,7 @@
       "targetMaxExtent": 0.78,
       "flatShading": false,
       "maxTriangles": 2400,
-      "maxBytes": 160000,
+      "maxBytes": 2097152,
       "maxMaterials": 2,
       "params": {
         "variant": "vm-fire-axe",
@@ -774,18 +842,24 @@
     {
       "id": "zombie-skunk",
       "kind": "character",
-      "source": "models/specials_wave2.py",
+      "source": "models/ai-raw/zombie-skunk.raw.glb",
       "pivot": "bottom-center",
-      "targetHeight": 1.82,
       "flatShading": false,
-      "maxTriangles": 4400,
-      "maxBytes": 280000,
-      "maxMaterials": 2,
+      "maxTriangles": 8500,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "zombie-skunk",
-        "texVersion": 1
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "targetTriangles": 6500,
+        "primaryMeshName": "BodyPivot",
+        "bakeTargetHeight": 1.82,
+        "bakePivot": "bottom-center",
+        "preRotationDeg": [0, 0, 0]
       },
-      "styleNotes": "UV-Atlas 1.82m bloated hazmat-suited Skunk special infected facing -Y grounded at z=0 with 7-node hierarchy and detachable glowing toxic-green dorsal gas tank (SkunkTank under Torso), weathered #C4A62C yellow bio-suit, and torn respirator gas mask."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 1.82m Skunk hazmat special infected facing -Y grounded on z=0: weathered yellow bio-suit, shattered respirator gas mask, rusted twin dorsal chemical tanks, and BodyPivot root.",
+      "editScript": "models/edit_ai_hero.py",
+      "targetHeight": 1.82
     },
     {
       "id": "zombie-snare",
@@ -795,7 +869,7 @@
       "targetHeight": 1.92,
       "flatShading": false,
       "maxTriangles": 4000,
-      "maxBytes": 240000,
+      "maxBytes": 2097152,
       "maxMaterials": 2,
       "params": {
         "variant": "zombie-snare",
@@ -806,34 +880,100 @@
     {
       "id": "zombie-stalker",
       "kind": "character",
-      "source": "models/specials_wave2.py",
+      "source": "models/ai-raw/zombie-stalker.raw.glb",
       "pivot": "bottom-center",
-      "targetHeight": 1.62,
       "flatShading": false,
-      "maxTriangles": 3400,
-      "maxBytes": 240000,
-      "maxMaterials": 2,
+      "maxTriangles": 8500,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "zombie-stalker",
-        "texVersion": 1
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "targetTriangles": 6200,
+        "primaryMeshName": "BodyPivot",
+        "bakeTargetHeight": 1.62,
+        "bakePivot": "bottom-center",
+        "preRotationDeg": [0, 0, 0]
       },
-      "styleNotes": "UV-Atlas 1.62m lean crouched Stalker hunter-sniper infected facing -Y grounded at z=0 with 7-node hierarchy, tattered ghillie/coat rags, obsidian armor shards, and blazing crimson glowing ocular sniper visor (StalkerEye under Head)."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 1.62m hooded Stalker hunter-sniper infected facing -Y grounded on z=0: ragged mud-stained poncho hood, blazing crimson ocular sniper visor, clawed charred arms, and BodyPivot root.",
+      "editScript": "models/edit_ai_hero.py",
+      "targetHeight": 1.62
     },
     {
       "id": "landmark-church",
       "kind": "environment",
-      "source": "models/landmarks_wave2.py",
+      "source": "models/ai-raw/landmark-church.raw.glb",
       "pivot": "bottom-center",
-      "targetHeight": 16.0,
       "flatShading": false,
-      "maxTriangles": 5200,
-      "maxBytes": 480000,
-      "maxMaterials": 2,
+      "maxTriangles": 14000,
+      "maxBytes": 3670016,
+      "maxMaterials": 4,
       "params": {
-        "variant": "landmark-church",
-        "texVersion": 1
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "targetTriangles": 11500,
+        "preRotationDeg": [0, 0, 0]
       },
-      "styleNotes": "UV-Atlas 16.0m St. Godard's Gothic Church hero landmark facing -Y grounded at z=0 (2 mats, 2 draw calls): mossy ashlar stone nave with chamfered buttresses, pitched dark slate roof, open pointed archway entrance, stained-glass rose window and side lancets, tall belfry steeple with octagonal spire and wrought-iron cross."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 16.0m St. Godard's Gothic Church hero landmark facing -Y grounded on z=0: mossy weathered ashlar stone nave, stone buttresses, pitched dark slate roof, arched oak doors, rose window, lancet stained glass, and tall gothic spire belfry.",
+      "editScript": "models/edit_ai_hero.py",
+      "targetHeight": 16.0
+    },
+    {
+      "id": "motel-wing",
+      "kind": "environment",
+      "source": "models/ai-raw/motel-wing.raw.glb",
+      "pivot": "bottom-center",
+      "flatShading": false,
+      "maxTriangles": 14000,
+      "maxBytes": 3670016,
+      "maxMaterials": 4,
+      "params": {
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "targetTriangles": 11000,
+        "preRotationDeg": [0, 0, 0]
+      },
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR two-story Pacific Northwest weathered roadside Motel Wing facing -Y grounded on z=0: mossy stained stucco and cedar plank siding, second-floor timber balcony railing and exterior stairs, recessed dark room doors/windows, warm porch sconces, and pitched weathered shingle roof.",
+      "editScript": "models/edit_ai_hero.py",
+      "targetMaxExtent": 18.0
+    },
+    {
+      "id": "cliff-boulder",
+      "kind": "environment",
+      "source": "models/ai-raw/cliff-boulder.raw.glb",
+      "pivot": "bottom-center",
+      "flatShading": false,
+      "maxTriangles": 8500,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
+      "params": {
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "targetTriangles": 6500,
+        "preRotationDeg": [0, 0, 0]
+      },
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR rugged fractured Pacific Northwest basalt cliff boulder outcrop grounded on z=0 with layered stratified rock shelves, lichen patches, and damp emerald forest moss in crevices.",
+      "editScript": "models/edit_ai_hero.py",
+      "targetMaxExtent": 5.5
+    },
+    {
+      "id": "sludge-tendril-arch",
+      "kind": "environment",
+      "source": "models/ai-raw/sludge-tendril-arch.raw.glb",
+      "pivot": "bottom-center",
+      "flatShading": false,
+      "maxTriangles": 11500,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
+      "params": {
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "targetTriangles": 9000,
+        "preRotationDeg": [0, 0, 0]
+      },
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR towering 11m gnarled obsidian-black intertwined eldritch Sludge Tendril Arch grounded on z=0 with splayed root footings, wet organic bark-like vine coils, and glowing molten-crimson inner fissures.",
+      "editScript": "models/edit_ai_hero.py",
+      "targetHeight": 11.0
     }
   ]
 }

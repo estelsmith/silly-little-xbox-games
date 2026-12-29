@@ -180,6 +180,28 @@ const MUSIC_CLIP_BY_STATE: Readonly<Record<Exclude<MusicIntensityState, "silent"
   boss: "music-boss",
 };
 
+export const PRIORITY_AUDIO_IDS: readonly string[] = [
+  "ui-focus",
+  "ui-confirm",
+  "ui-back",
+  "ar-shot-1",
+  "ar-shot-2",
+  "ar-shot-3",
+  "shotgun-shot-1",
+  "shotgun-shot-2",
+  "reload-pump-rack",
+  "hit-body-1",
+  "hit-body-2",
+  "hit-crit",
+  "melee-hit",
+  "music-hub",
+  "music-explore",
+  "music-horde",
+  "radio-squelch-in",
+  "player-hurt",
+  "rain-ambience",
+];
+
 const SKILL_CLIP_BY_CLASS: Readonly<Record<CommandoClassId, string>> = {
   strike: "skill-fireball",
   operator: "skill-drone",
@@ -405,6 +427,7 @@ export class SludgeSquadAudio {
       musicGain: BASE_MUSIC_GAIN_LEVEL,
       reverbWet: 0.16,
       enableCompressor: true,
+      priorityIds: PRIORITY_AUDIO_IDS,
     });
 
     this.unsubscribeVisibility = subscribeVisibilityChange((hidden) => {

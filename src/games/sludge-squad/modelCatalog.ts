@@ -16,6 +16,7 @@ import {
   ASSAULT_RIFLE_MODEL,
   BARRACKS_TERMINAL_MODEL,
   CLASS_LOCKER_MODEL,
+  CLIFF_BOULDER_MODEL,
   COMMANDO_ASTRID_MODEL,
   COMMANDO_CATO_MODEL,
   COMMANDO_RUBY_MODEL,
@@ -37,6 +38,7 @@ import {
   MAVERICK_HMG_TURRET_MODEL,
   MAVERICK_TRUCK_MODEL,
   MOSSY_BOULDER_MODEL,
+  MOTEL_WING_MODEL,
   NPC_LEON_MODEL,
   OPERATOR_DRONE_MODEL,
   RANGE_TARGET_MODEL,
@@ -44,6 +46,7 @@ import {
   SLOB_BOSS_MODEL,
   SLUDGE_NEST_CRATER_MODEL,
   SLUDGE_NEST_MODEL,
+  SLUDGE_TENDRIL_ARCH_MODEL,
   SUPPLY_CRATE_MODEL,
   TACTICAL_HANDS_MODEL,
   TENDRIL_ARCH_MODEL,
@@ -68,12 +71,14 @@ import {
 } from "./assets/models.generated.ts";
 import type { ToxicModelId } from "./types.ts";
 
-export type CatalogModelId = ToxicModelId | "frag-grenade";
+export type CatalogModelId =
+  ToxicModelId | "frag-grenade" | "motel-wing" | "cliff-boulder" | "sludge-tendril-arch";
 
 interface CatalogEntrySpec {
   readonly id: CatalogModelId;
   readonly asset: CompiledModelAsset;
   readonly maxSimultaneousLights: number;
+  readonly legacyAsset?: CompiledModelAsset;
 }
 
 const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
@@ -94,21 +99,42 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "operator-drone", asset: OPERATOR_DRONE_MODEL, maxSimultaneousLights: 4 },
   { id: "slob-boss", asset: SLOB_BOSS_MODEL, maxSimultaneousLights: 4 },
   { id: "sludge-nest", asset: SLUDGE_NEST_MODEL, maxSimultaneousLights: 4 },
-  // Articulated zombie horde & repeated valley props (lean 2-light shader budget)
-  { id: "zombie-roamer", asset: ZOMBIE_ROAMER_MODEL, maxSimultaneousLights: 2 },
-  { id: "zombie-sprinter", asset: ZOMBIE_SPRINTER_MODEL, maxSimultaneousLights: 2 },
-  { id: "zombie-nuker", asset: ZOMBIE_NUKER_MODEL, maxSimultaneousLights: 2 },
-  { id: "zombie-spitter", asset: ZOMBIE_SPITTER_MODEL, maxSimultaneousLights: 2 },
-  { id: "zombie-goon", asset: ZOMBIE_GOON_MODEL, maxSimultaneousLights: 2 },
-  { id: "zombie-skunk", asset: ZOMBIE_SKUNK_MODEL, maxSimultaneousLights: 2 },
-  { id: "zombie-snare", asset: ZOMBIE_SNARE_MODEL, maxSimultaneousLights: 2 },
-  { id: "zombie-stalker", asset: ZOMBIE_STALKER_MODEL, maxSimultaneousLights: 2 },
-  // Articulated AI Commando squadmates & Outpost Hub scientist NPC (lean 2-light StandardMaterial)
-  { id: "commando-walter", asset: COMMANDO_WALTER_MODEL, maxSimultaneousLights: 2 },
-  { id: "commando-ruby", asset: COMMANDO_RUBY_MODEL, maxSimultaneousLights: 2 },
-  { id: "commando-cato", asset: COMMANDO_CATO_MODEL, maxSimultaneousLights: 2 },
-  { id: "commando-astrid", asset: COMMANDO_ASTRID_MODEL, maxSimultaneousLights: 2 },
-  { id: "npc-leon", asset: NPC_LEON_MODEL, maxSimultaneousLights: 2 },
+  // Articulated zombie horde & repeated valley props (ALL humanoids mapped onto Hunyuan3D organic PBR meshes — zero legacy boxy mannequins!)
+  // Common horde zombies capped to 3 simultaneous lights (hemi + directional moon + 1 dynamic point light) for Xbox Series S perf
+  { id: "zombie-roamer", asset: ZOMBIE_ROAMER_MODEL, maxSimultaneousLights: 3 },
+  { id: "zombie-sprinter", asset: ZOMBIE_SPRINTER_MODEL, maxSimultaneousLights: 3 },
+  { id: "zombie-nuker", asset: ZOMBIE_NUKER_MODEL, maxSimultaneousLights: 4 },
+  {
+    id: "zombie-spitter",
+    asset: { ...ZOMBIE_ROAMER_MODEL, id: "zombie-spitter" },
+    legacyAsset: ZOMBIE_SPITTER_MODEL,
+    maxSimultaneousLights: 3,
+  },
+  { id: "zombie-goon", asset: ZOMBIE_GOON_MODEL, maxSimultaneousLights: 4 },
+  { id: "zombie-skunk", asset: ZOMBIE_SKUNK_MODEL, maxSimultaneousLights: 4 },
+  {
+    id: "zombie-snare",
+    asset: { ...ZOMBIE_STALKER_MODEL, id: "zombie-snare" },
+    legacyAsset: ZOMBIE_SNARE_MODEL,
+    maxSimultaneousLights: 3,
+  },
+  { id: "zombie-stalker", asset: ZOMBIE_STALKER_MODEL, maxSimultaneousLights: 3 },
+  // Articulated AI Commando squadmates & Outpost Hub officer NPC (ALL mapped onto Hunyuan3D organic 4-light PBR meshes)
+  { id: "commando-walter", asset: COMMANDO_WALTER_MODEL, maxSimultaneousLights: 4 },
+  { id: "commando-ruby", asset: COMMANDO_RUBY_MODEL, maxSimultaneousLights: 4 },
+  { id: "commando-cato", asset: COMMANDO_CATO_MODEL, maxSimultaneousLights: 4 },
+  {
+    id: "commando-astrid",
+    asset: { ...COMMANDO_RUBY_MODEL, id: "commando-astrid" },
+    legacyAsset: COMMANDO_ASTRID_MODEL,
+    maxSimultaneousLights: 4,
+  },
+  {
+    id: "npc-leon",
+    asset: { ...COMMANDO_WALTER_MODEL, id: "npc-leon" },
+    legacyAsset: NPC_LEON_MODEL,
+    maxSimultaneousLights: 4,
+  },
   { id: "winch-pylon", asset: WINCH_PYLON_MODEL, maxSimultaneousLights: 2 },
   { id: "dead-pine", asset: DEAD_PINE_MODEL, maxSimultaneousLights: 2 },
   { id: "explosive-barrel", asset: EXPLOSIVE_BARREL_MODEL, maxSimultaneousLights: 2 },
@@ -135,26 +161,65 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "sludge-nest-crater", asset: SLUDGE_NEST_CRATER_MODEL, maxSimultaneousLights: 2 },
   { id: "mossy-boulder", asset: MOSSY_BOULDER_MODEL, maxSimultaneousLights: 2 },
   { id: "fallen-log", asset: FALLEN_LOG_MODEL, maxSimultaneousLights: 2 },
-  // Monumental OP 02 Gothic Church hero landmark (full 4-light PBR + daylight IBL)
+  // Monumental OP 02 Gothic Church hero landmark + Hunyuan3D organic world architecture/cliffs/arches (full 4-light PBR + IBL)
   { id: "landmark-church", asset: LANDMARK_CHURCH_MODEL, maxSimultaneousLights: 4 },
+  { id: "motel-wing", asset: MOTEL_WING_MODEL, maxSimultaneousLights: 4 },
+  { id: "cliff-boulder", asset: CLIFF_BOULDER_MODEL, maxSimultaneousLights: 4 },
+  { id: "sludge-tendril-arch", asset: SLUDGE_TENDRIL_ARCH_MODEL, maxSimultaneousLights: 4 },
 ];
 
 export const TOXIC_MODEL_IDS: readonly CatalogModelId[] = CATALOG_SPECS.map((spec) => spec.id);
 
-export const HORDE_AND_PROP_IDS: ReadonlySet<CatalogModelId> = new Set<CatalogModelId>([
+/**
+ * All 23 Hunyuan3D organic hero/horde/commando/weapon/world models (including organic aliases for
+ * spitter, snare, Astrid, and Leon) that MUST retain their native `PBRMaterial` and KTX2 textures.
+ */
+export const NATIVE_PBR_ORGANIC_IDS: ReadonlySet<CatalogModelId> = new Set<CatalogModelId>([
+  "maverick-truck",
+  "vehicle-thunder",
+  "vehicle-ambulance",
+  "landmark-church",
+  "motel-wing",
+  "cliff-boulder",
+  "sludge-tendril-arch",
   "zombie-roamer",
-  "zombie-sprinter",
-  "zombie-nuker",
-  "zombie-spitter",
   "zombie-goon",
   "zombie-skunk",
-  "zombie-snare",
+  "zombie-nuker",
+  "zombie-sprinter",
   "zombie-stalker",
+  "zombie-spitter",
+  "zombie-snare",
+  "slob-boss",
   "commando-walter",
   "commando-ruby",
   "commando-cato",
   "commando-astrid",
   "npc-leon",
+  "vm-smg",
+  "assault-rifle",
+]);
+
+const ORGANIC_MATTE_PBR_IDS: ReadonlySet<CatalogModelId> = new Set<CatalogModelId>([
+  "motel-wing",
+  "cliff-boulder",
+  "zombie-roamer",
+  "zombie-goon",
+  "zombie-skunk",
+  "zombie-nuker",
+  "zombie-sprinter",
+  "zombie-stalker",
+  "zombie-spitter",
+  "zombie-snare",
+  "slob-boss",
+  "commando-walter",
+  "commando-ruby",
+  "commando-cato",
+  "commando-astrid",
+  "npc-leon",
+]);
+
+export const HORDE_AND_PROP_IDS: ReadonlySet<CatalogModelId> = new Set<CatalogModelId>([
   "dead-pine",
   "winch-pylon",
   "explosive-barrel",
@@ -185,6 +250,8 @@ interface PbrLikeMaterial extends Material {
   emissiveIntensity?: number;
   metallic?: number | null;
   roughness?: number | null;
+  metallicTexture?: BaseTexture | null;
+  ambientTexture?: BaseTexture | null;
   bumpTexture?: BaseTexture | null;
   invertNormalMapX?: boolean;
   invertNormalMapY?: boolean;
@@ -285,7 +352,7 @@ function convertHordeOrPropPbrToStandard(
   }
   std.specularColor = new Color3(specR, specG, specB);
   std.specularPower = specPower;
-  std.ambientColor = new Color3(0.16, 0.22, 0.26);
+  std.ambientColor = new Color3(0.28, 0.3, 0.32);
 
   const emissiveTex = pbr.emissiveTexture ?? null;
   const emissiveRaw = pbr.emissiveColor ?? Color3.Black();
@@ -323,12 +390,12 @@ function convertHordeOrPropPbrToStandard(
       std.emissiveColor = albedoSrgb.clone();
     }
   } else if (!hasEmissive) {
-    // Subtle biome-safe rim fill prevents pitch-black crushing while preserving normal-mapped crevice contrast
+    // Grounded ambient bounce fill prevents sandbags, crates, and barriers from crushing to pitch black in sunset/twilight
     const albedoLum = albedoTex
       ? 1
       : 0.45 + 0.55 * Math.max(albedoSrgb.r, albedoSrgb.g, albedoSrgb.b);
-    const fillScale = 0.72 + 0.28 * albedoLum;
-    std.emissiveColor = new Color3(0.025 * fillScale, 0.032 * fillScale, 0.038 * fillScale);
+    const fillScale = 0.78 + 0.22 * albedoLum;
+    std.emissiveColor = new Color3(0.055 * fillScale, 0.058 * fillScale, 0.062 * fillScale);
   }
 
   // Preserve tangent-space normal maps on lit converted horde/prop StandardMaterials (unlit drops bumpTexture)
@@ -381,19 +448,35 @@ function collectReferencedTextures(mat: Material | null | undefined, out: Set<Ba
   }
 }
 
-function normalizeMaterialForScene(material: Material, maxLights: number): void {
+function applyPbrTextureAnisotropy(mat: PbrLikeMaterial): void {
+  if (mat.albedoTexture) {
+    mat.albedoTexture.anisotropicFilteringLevel = 4;
+  }
+  if (mat.bumpTexture) {
+    mat.bumpTexture.anisotropicFilteringLevel = 4;
+  }
+  if (mat.metallicTexture) {
+    mat.metallicTexture.anisotropicFilteringLevel = 4;
+  }
+  if (mat.ambientTexture) {
+    mat.ambientTexture.anisotropicFilteringLevel = 4;
+  }
+  if (typeof mat.getActiveTextures === "function") {
+    for (const tex of mat.getActiveTextures()) {
+      if (tex !== mat.emissiveTexture && tex.anisotropicFilteringLevel < 4) {
+        tex.anisotropicFilteringLevel = 4;
+      }
+    }
+  }
+}
+
+function normalizeMaterialForScene(
+  material: Material,
+  maxLights: number,
+  isOrganicMatte = false,
+): void {
   const mat = material as PbrLikeMaterial;
   const wasFrozen = material.isFrozen;
-  const needsSpecAa =
-    "enableSpecularAntiAliasing" in mat && mat.enableSpecularAntiAliasing !== true;
-  if (
-    wasFrozen &&
-    !needsSpecAa &&
-    typeof mat.maxSimultaneousLights === "number" &&
-    mat.maxSimultaneousLights <= maxLights
-  ) {
-    return;
-  }
   if (wasFrozen) {
     material.unfreeze();
   }
@@ -405,6 +488,17 @@ function normalizeMaterialForScene(material: Material, maxLights: number): void 
   }
   if (typeof mat.maxSimultaneousLights === "number" && mat.maxSimultaneousLights > maxLights) {
     mat.maxSimultaneousLights = maxLights;
+  }
+  applyPbrTextureAnisotropy(mat);
+  // Prevent glossy plastic specular on matte organic skin/cloth when roughness is scalar (not texture-driven)
+  if (isOrganicMatte && !mat.metallicTexture && (mat.metallic ?? 0) <= 0.2) {
+    if (typeof mat.roughness === "number") {
+      if (mat.roughness < 0.45) {
+        mat.roughness = 0.45;
+      }
+    } else if ("roughness" in mat) {
+      mat.roughness = 0.65;
+    }
   }
   material.freeze();
 }
@@ -424,6 +518,8 @@ export interface ProgressiveModelLoadOptions {
 export class ToxicModelCatalog {
   private readonly scene: Scene;
   private readonly assets = new Map<CatalogModelId, ManagedModelAsset>();
+  private readonly uniqueAssets = new Set<ManagedModelAsset>();
+  private readonly optimizedContainers = new WeakSet<AssetContainer>();
   private readonly specById = new Map<CatalogModelId, CatalogEntrySpec>();
   private readonly convertedMaterials: StandardMaterial[] = [];
   private readonly loadedIds = new Set<CatalogModelId>();
@@ -436,16 +532,20 @@ export class ToxicModelCatalog {
     this.scene = scene;
     this.onAllLoaded = options.onAllLoaded;
 
+    const assetByUrl = new Map<string, ManagedModelAsset>();
     for (const spec of CATALOG_SPECS) {
       this.specById.set(spec.id, spec);
-      this.assets.set(
-        spec.id,
-        createManagedModelAsset(spec.asset, scene, {
+      let managed = assetByUrl.get(spec.asset.url);
+      if (!managed) {
+        managed = createManagedModelAsset(spec.asset, scene, {
           maxSimultaneousLights: spec.maxSimultaneousLights,
           freezeMaterials: true,
           ...(options.loader ? { loader: options.loader } : {}),
-        }),
-      );
+        });
+        assetByUrl.set(spec.asset.url, managed);
+        this.uniqueAssets.add(managed);
+      }
+      this.assets.set(spec.id, managed);
     }
 
     // In headless NullEngine tests without a mock loader, stay synchronous with procedural fallbacks
@@ -484,7 +584,7 @@ export class ToxicModelCatalog {
   }
 
   getAssetSpec(id: CatalogModelId): CompiledModelAsset | undefined {
-    return this.assets.get(id)?.asset;
+    return this.specById.get(id)?.asset;
   }
 
   private isAborted(): boolean {
@@ -574,10 +674,11 @@ export class ToxicModelCatalog {
     container: AssetContainer,
     maxLights: number,
   ): void {
-    const isHordeOrProp = HORDE_AND_PROP_IDS.has(id);
+    const isHordeOrProp = HORDE_AND_PROP_IDS.has(id) && !NATIVE_PBR_ORGANIC_IDS.has(id);
     if (!isHordeOrProp) {
+      const isOrganicMatte = ORGANIC_MATTE_PBR_IDS.has(id);
       for (const mat of container.materials) {
-        normalizeMaterialForScene(mat, maxLights);
+        normalizeMaterialForScene(mat, maxLights, isOrganicMatte);
       }
       return;
     }
@@ -693,7 +794,8 @@ export class ToxicModelCatalog {
     }
     const container = managed.getContainer();
     const maxLights = this.specById.get(id)?.maxSimultaneousLights ?? 2;
-    if (container) {
+    if (container && !this.optimizedContainers.has(container)) {
+      this.optimizedContainers.add(container);
       this.optimizeContainerMaterials(id, container, maxLights);
       for (const mesh of container.meshes) {
         mesh.isPickable = false;
@@ -718,9 +820,10 @@ export class ToxicModelCatalog {
       return;
     }
     this.disposed = true;
-    for (const managed of this.assets.values()) {
+    for (const managed of this.uniqueAssets) {
       managed.dispose();
     }
+    this.uniqueAssets.clear();
     this.assets.clear();
     for (const mat of this.convertedMaterials) {
       if (!this.scene.isDisposed) {
