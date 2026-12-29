@@ -1258,8 +1258,9 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
 
     // 5. Atmosphere presets update fog/clearColor/color grading cleanly across all 5 biome presets
     renderer.setAtmospherePreset("red-tide");
-    expect(scene.fogColor.g).toBeGreaterThan(0.65);
-    expect(scene.fogDensity).toBeCloseTo(0.0046, 4);
+    expect(scene.fogColor.g).toBeGreaterThan(scene.fogColor.r);
+    expect(scene.fogColor.g).toBeGreaterThanOrEqual(0.5);
+    expect(scene.fogDensity).toBeCloseTo(0.0062, 4);
     renderer.setAtmospherePreset("slob-blitz");
     expect(scene.fogColor.b).toBeGreaterThan(scene.fogColor.r * 3);
     renderer.setAtmospherePreset("slob-blitz", { cataclysmActive: true });
@@ -2080,8 +2081,8 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(op2ConiferProto?.getVerticesData(VertexBuffer.ColorKind)?.length ?? 0).toBeGreaterThan(
       0,
     );
-    expect(scene.fogDensity).toBeCloseTo(0.0046, 4);
-    expect(scene.getLightByName("toxic-moon")?.intensity).toBeCloseTo(1.38, 2);
+    expect(scene.fogDensity).toBeCloseTo(0.0062, 4);
+    expect(scene.getLightByName("toxic-moon")?.intensity).toBeCloseTo(1.72, 2);
     expect(renderer.getActiveLightCount()).toBeLessThanOrEqual(4);
 
     // 3. OP 03 ("slob-blitz" -> neon-motel): Bioluminescent Sunrise + Neon MOTEL + zero OP 01 / Blast Gate / Fallen Log leakage -> Crimson Cataclysm Storm

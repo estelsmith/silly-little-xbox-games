@@ -2,10 +2,10 @@
 // Source manifest: assets-src/sludge-squad/models.json
 // @source-hash maverick-truck:8a0001bb0e9b7b9b
 // @source-hash assault-rifle:5cf9fd90e0228474
-// @source-hash holo-shotgun:c50e256d79fda947
+// @source-hash holo-shotgun:b6f85bd12c4b3390
 // @source-hash flamethrower:be065cd67b2dd2f6
 // @source-hash wonderboy-bat:946a72544e385d9c
-// @source-hash tactical-hands:278511b9dd6c4c15
+// @source-hash tactical-hands:f038f624d4408f79
 // @source-hash operator-drone:00de6af2d75ce1d6
 // @source-hash slob-boss:65336d931ef4884c
 // @source-hash zombie-roamer:600aa12384487d4e
@@ -19,7 +19,7 @@
 // @source-hash supply-crate:ce5e79dbd1953ee4
 // @source-hash tendril-arch:c647587c68209288
 // @source-hash wrecked-car:0fbbdef18c573c9c
-// @source-hash sandbag-bunker:f178dd16e06c3721
+// @source-hash sandbag-bunker:7d00c3b81bc76bb6
 // @source-hash barracks-terminal:9b907e807ef5fa70
 // @source-hash range-target:b13bffabe74d262f
 // @source-hash frag-grenade:d808767d9d748b08
@@ -55,6 +55,8 @@
 // @source-hash motel-wing:1612a0bcf0a8e4e7
 // @source-hash cliff-boulder:43b0851004c4cc96
 // @source-hash sludge-tendril-arch:ee3031edb1a066be
+// @source-hash hub-barracks:63c0ae6f4bd8d77b
+// @source-hash mil-crate-cluster:65dab43bcdb8412f
 
 import type { CompiledModelAsset } from "../../../shared/modelAssets.ts";
 import maverickTruckModelUrl from "./maverick-truck.glb";
@@ -112,6 +114,8 @@ import landmarkChurchModelUrl from "./landmark-church.glb";
 import motelWingModelUrl from "./motel-wing.glb";
 import cliffBoulderModelUrl from "./cliff-boulder.glb";
 import sludgeTendrilArchModelUrl from "./sludge-tendril-arch.glb";
+import hubBarracksModelUrl from "./hub-barracks.glb";
+import milCrateClusterModelUrl from "./mil-crate-cluster.glb";
 
 export const MAVERICK_TRUCK_MODEL: CompiledModelAsset = {
   id: "maverick-truck",
@@ -149,12 +153,12 @@ export const HOLO_SHOTGUN_MODEL: CompiledModelAsset = {
   kind: "prop",
   pivot: "preserve",
   bounds: {
-    width: 0.092,
-    height: 0.249,
+    width: 0.086,
+    height: 0.214,
     depth: 0.78,
   },
-  triangles: 3888,
-  materials: 8,
+  triangles: 7000,
+  materials: 1,
   animations: [],
 };
 
@@ -194,12 +198,12 @@ export const TACTICAL_HANDS_MODEL: CompiledModelAsset = {
   kind: "prop",
   pivot: "preserve",
   bounds: {
-    width: 0.4,
-    height: 0.279,
+    width: 0.396,
+    height: 0.27,
     depth: 0.56,
   },
-  triangles: 1864,
-  materials: 6,
+  triangles: 2736,
+  materials: 5,
   animations: [],
 };
 
@@ -405,11 +409,11 @@ export const SANDBAG_BUNKER_MODEL: CompiledModelAsset = {
   pivot: "bottom-center",
   bounds: {
     width: 4,
-    height: 1.03,
-    depth: 1.137,
+    height: 1.065,
+    depth: 1.283,
   },
-  triangles: 2616,
-  materials: 4,
+  triangles: 6110,
+  materials: 3,
   animations: [],
 };
 
@@ -934,6 +938,36 @@ export const SLUDGE_TENDRIL_ARCH_MODEL: CompiledModelAsset = {
     depth: 5.023,
   },
   triangles: 9000,
+  materials: 1,
+  animations: [],
+};
+
+export const HUB_BARRACKS_MODEL: CompiledModelAsset = {
+  id: "hub-barracks",
+  url: hubBarracksModelUrl,
+  kind: "prop",
+  pivot: "bottom-center",
+  bounds: {
+    width: 17.5,
+    height: 8.507,
+    depth: 14.447,
+  },
+  triangles: 10999,
+  materials: 1,
+  animations: [],
+};
+
+export const MIL_CRATE_CLUSTER_MODEL: CompiledModelAsset = {
+  id: "mil-crate-cluster",
+  url: milCrateClusterModelUrl,
+  kind: "prop",
+  pivot: "bottom-center",
+  bounds: {
+    width: 2.6,
+    height: 1.925,
+    depth: 2.588,
+  },
+  triangles: 6499,
   materials: 1,
   animations: [],
 };

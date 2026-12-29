@@ -4807,46 +4807,77 @@ function buildSniperScopeSvg(doc: Document): Element {
 
   const defs = createSvgElement(doc, "defs");
 
-  // Peripheral optical dusk vignette outside scope tube (keeps live world softly framed around housing, zero blur)
+  // Peripheral optical dusk vignette outside scope tube (heavy soft-edge outer eye-relief mask, ZERO CSS blur!)
   const outerVignette = createSvgElement(doc, "radialGradient");
   outerVignette.setAttribute("id", "tc-scope-outer-vignette");
   outerVignette.setAttribute("cx", "50%");
   outerVignette.setAttribute("cy", "50%");
   outerVignette.setAttribute("r", "68%");
-  addSvgGradientStop(doc, outerVignette, "0%", "#04060a", "0.66");
-  addSvgGradientStop(doc, outerVignette, "54%", "#05070b", "0.52");
-  addSvgGradientStop(doc, outerVignette, "72%", "#05070c", "0.46");
-  addSvgGradientStop(doc, outerVignette, "89%", "#030407", "0.78");
-  addSvgGradientStop(doc, outerVignette, "100%", "#020305", "0.93");
+  addSvgGradientStop(doc, outerVignette, "0%", "#020306", "0.94");
+  addSvgGradientStop(doc, outerVignette, "48%", "#030408", "0.88");
+  addSvgGradientStop(doc, outerVignette, "58%", "#05070c", "0.72");
+  addSvgGradientStop(doc, outerVignette, "74%", "#04060b", "0.76");
+  addSvgGradientStop(doc, outerVignette, "88%", "#020306", "0.91");
+  addSvgGradientStop(doc, outerVignette, "100%", "#010204", "0.98");
   defs.appendChild(outerVignette);
 
-  // Anodized brushed gunmetal directional metallic sheen for main ocular tube housing
+  // Soft cast shadow halo immediately outside the ocular housing barrel (simulates eyepiece depth-of-field falloff)
+  const outerTubeShadow = createSvgElement(doc, "radialGradient");
+  outerTubeShadow.setAttribute("id", "tc-scope-outer-tube-shadow");
+  outerTubeShadow.setAttribute("cx", "50%");
+  outerTubeShadow.setAttribute("cy", "50%");
+  outerTubeShadow.setAttribute("r", "56%");
+  addSvgGradientStop(doc, outerTubeShadow, "54%", "#010204", "0.92");
+  addSvgGradientStop(doc, outerTubeShadow, "63%", "#020408", "0.66");
+  addSvgGradientStop(doc, outerTubeShadow, "75%", "#04060c", "0.24");
+  addSvgGradientStop(doc, outerTubeShadow, "100%", "#04060c", "0");
+  defs.appendChild(outerTubeShadow);
+
+  // Heavy weathered brushed-gunmetal 3D cylindrical directional metallic shading for main ocular tube housing
   const barrelMetal = createSvgElement(doc, "linearGradient");
   barrelMetal.setAttribute("id", "tc-scope-barrel-metal");
-  barrelMetal.setAttribute("x1", "14%");
-  barrelMetal.setAttribute("y1", "8%");
-  barrelMetal.setAttribute("x2", "86%");
-  barrelMetal.setAttribute("y2", "92%");
-  addSvgGradientStop(doc, barrelMetal, "0%", "#4a535e");
-  addSvgGradientStop(doc, barrelMetal, "18%", "#22272f");
-  addSvgGradientStop(doc, barrelMetal, "46%", "#0d1015");
-  addSvgGradientStop(doc, barrelMetal, "72%", "#1b212a");
-  addSvgGradientStop(doc, barrelMetal, "88%", "#363f4b");
-  addSvgGradientStop(doc, barrelMetal, "100%", "#0c0f14");
+  barrelMetal.setAttribute("x1", "10%");
+  barrelMetal.setAttribute("y1", "6%");
+  barrelMetal.setAttribute("x2", "90%");
+  barrelMetal.setAttribute("y2", "94%");
+  addSvgGradientStop(doc, barrelMetal, "0%", "#687382");
+  addSvgGradientStop(doc, barrelMetal, "12%", "#3c4552");
+  addSvgGradientStop(doc, barrelMetal, "26%", "#1b2028");
+  addSvgGradientStop(doc, barrelMetal, "48%", "#0a0d12");
+  addSvgGradientStop(doc, barrelMetal, "68%", "#1d242e");
+  addSvgGradientStop(doc, barrelMetal, "82%", "#495362");
+  addSvgGradientStop(doc, barrelMetal, "92%", "#222832");
+  addSvgGradientStop(doc, barrelMetal, "100%", "#080a0e");
   defs.appendChild(barrelMetal);
 
-  // Specular chamfered outer gunmetal edge highlight
+  // Recessed internal lens barrel tunnel radial shading (creates deep physical 3D optical barrel depth)
+  const innerTunnelGrad = createSvgElement(doc, "radialGradient");
+  innerTunnelGrad.setAttribute("id", "tc-scope-inner-tunnel");
+  innerTunnelGrad.setAttribute("cx", "48%");
+  innerTunnelGrad.setAttribute("cy", "47%");
+  innerTunnelGrad.setAttribute("r", "50%");
+  addSvgGradientStop(doc, innerTunnelGrad, "80%", "#020305", "0");
+  addSvgGradientStop(doc, innerTunnelGrad, "84%", "#04060a", "0.96");
+  addSvgGradientStop(doc, innerTunnelGrad, "89%", "#181e27", "0.98");
+  addSvgGradientStop(doc, innerTunnelGrad, "93%", "#06080d", "0.99");
+  addSvgGradientStop(doc, innerTunnelGrad, "97%", "#2c3440", "0.98");
+  addSvgGradientStop(doc, innerTunnelGrad, "100%", "#0b0e14", "1");
+  defs.appendChild(innerTunnelGrad);
+
+  // Specular chamfered outer gunmetal edge highlight (warm sunset rim top-left + cool steel opposing edge)
   const bevelRim = createSvgElement(doc, "linearGradient");
   bevelRim.setAttribute("id", "tc-scope-bevel-rim");
-  bevelRim.setAttribute("x1", "10%");
-  bevelRim.setAttribute("y1", "6%");
-  bevelRim.setAttribute("x2", "90%");
-  bevelRim.setAttribute("y2", "94%");
-  addSvgGradientStop(doc, bevelRim, "0%", "#cbd5e1", "0.68");
-  addSvgGradientStop(doc, bevelRim, "26%", "#64748b", "0.42");
-  addSvgGradientStop(doc, bevelRim, "55%", "#1e293b", "0.78");
-  addSvgGradientStop(doc, bevelRim, "82%", "#94a3b8", "0.48");
-  addSvgGradientStop(doc, bevelRim, "100%", "#334155", "0.62");
+  bevelRim.setAttribute("x1", "8%");
+  bevelRim.setAttribute("y1", "4%");
+  bevelRim.setAttribute("x2", "92%");
+  bevelRim.setAttribute("y2", "96%");
+  addSvgGradientStop(doc, bevelRim, "0%", "#f1d7b4", "0.86");
+  addSvgGradientStop(doc, bevelRim, "16%", "#cbd5e1", "0.62");
+  addSvgGradientStop(doc, bevelRim, "34%", "#475569", "0.38");
+  addSvgGradientStop(doc, bevelRim, "56%", "#0f172a", "0.84");
+  addSvgGradientStop(doc, bevelRim, "78%", "#94a3b8", "0.58");
+  addSvgGradientStop(doc, bevelRim, "91%", "#e2e8f0", "0.42");
+  addSvgGradientStop(doc, bevelRim, "100%", "#1e293b", "0.72");
   defs.appendChild(bevelRim);
 
   // Cylindrical machined turret shading (elevation & windage drums)
@@ -4856,11 +4887,12 @@ function buildSniperScopeSvg(doc: Document): Element {
   turretMetal.setAttribute("y1", "0%");
   turretMetal.setAttribute("x2", "0%");
   turretMetal.setAttribute("y2", "100%");
-  addSvgGradientStop(doc, turretMetal, "0%", "#475261");
-  addSvgGradientStop(doc, turretMetal, "24%", "#242a33");
-  addSvgGradientStop(doc, turretMetal, "62%", "#0c0f14");
-  addSvgGradientStop(doc, turretMetal, "88%", "#272e38");
-  addSvgGradientStop(doc, turretMetal, "100%", "#0a0c10");
+  addSvgGradientStop(doc, turretMetal, "0%", "#647080");
+  addSvgGradientStop(doc, turretMetal, "16%", "#353e4a");
+  addSvgGradientStop(doc, turretMetal, "42%", "#171c23");
+  addSvgGradientStop(doc, turretMetal, "68%", "#090c10");
+  addSvgGradientStop(doc, turretMetal, "86%", "#2b3340");
+  addSvgGradientStop(doc, turretMetal, "100%", "#080a0e");
   defs.appendChild(turretMetal);
 
   // Horizontal cylindrical turret shading for top elevation drum
@@ -4870,11 +4902,12 @@ function buildSniperScopeSvg(doc: Document): Element {
   topTurretMetal.setAttribute("y1", "0%");
   topTurretMetal.setAttribute("x2", "100%");
   topTurretMetal.setAttribute("y2", "0%");
-  addSvgGradientStop(doc, topTurretMetal, "0%", "#11151b");
-  addSvgGradientStop(doc, topTurretMetal, "26%", "#3d4652");
-  addSvgGradientStop(doc, topTurretMetal, "52%", "#1f252e");
-  addSvgGradientStop(doc, topTurretMetal, "82%", "#0b0e13");
-  addSvgGradientStop(doc, topTurretMetal, "100%", "#2a313c");
+  addSvgGradientStop(doc, topTurretMetal, "0%", "#0d1117");
+  addSvgGradientStop(doc, topTurretMetal, "22%", "#556070");
+  addSvgGradientStop(doc, topTurretMetal, "44%", "#252d38");
+  addSvgGradientStop(doc, topTurretMetal, "76%", "#0a0d12");
+  addSvgGradientStop(doc, topTurretMetal, "92%", "#36404e");
+  addSvgGradientStop(doc, topTurretMetal, "100%", "#141820");
   defs.appendChild(topTurretMetal);
 
   // Weathered tactical crimson receiver/scope-mount lug accent (matches MK110 receiver silhouette)
@@ -4884,24 +4917,38 @@ function buildSniperScopeSvg(doc: Document): Element {
   mountCrimson.setAttribute("y1", "0%");
   mountCrimson.setAttribute("x2", "100%");
   mountCrimson.setAttribute("y2", "100%");
-  addSvgGradientStop(doc, mountCrimson, "0%", "#7f1d1d");
-  addSvgGradientStop(doc, mountCrimson, "45%", "#450a0a");
-  addSvgGradientStop(doc, mountCrimson, "100%", "#160608");
+  addSvgGradientStop(doc, mountCrimson, "0%", "#8a2222");
+  addSvgGradientStop(doc, mountCrimson, "45%", "#470c0c");
+  addSvgGradientStop(doc, mountCrimson, "100%", "#140507");
   defs.appendChild(mountCrimson);
 
-  // Realistic inner eye-relief shadow ring inside glass aperture (r=288)
+  // Realistic inner eye-relief shadow & peripheral optical lens vignetting inside glass aperture (r=288)
   const eyeRelief = createSvgElement(doc, "radialGradient");
   eyeRelief.setAttribute("id", "tc-scope-eye-relief");
   eyeRelief.setAttribute("cx", "50%");
   eyeRelief.setAttribute("cy", "50%");
   eyeRelief.setAttribute("r", "50%");
   addSvgGradientStop(doc, eyeRelief, "0%", "#000000", "0");
-  addSvgGradientStop(doc, eyeRelief, "72%", "#000000", "0");
-  addSvgGradientStop(doc, eyeRelief, "83%", "#05070b", "0.14");
-  addSvgGradientStop(doc, eyeRelief, "91%", "#040509", "0.44");
-  addSvgGradientStop(doc, eyeRelief, "97%", "#020306", "0.82");
-  addSvgGradientStop(doc, eyeRelief, "100%", "#010204", "0.96");
+  addSvgGradientStop(doc, eyeRelief, "64%", "#000000", "0");
+  addSvgGradientStop(doc, eyeRelief, "76%", "#04080a", "0.14");
+  addSvgGradientStop(doc, eyeRelief, "85%", "#04070b", "0.34");
+  addSvgGradientStop(doc, eyeRelief, "92%", "#030508", "0.64");
+  addSvgGradientStop(doc, eyeRelief, "97%", "#020306", "0.88");
+  addSvgGradientStop(doc, eyeRelief, "100%", "#010204", "0.98");
   defs.appendChild(eyeRelief);
+
+  // Subtle green-cyan anti-reflective lens coating glass tint around outer optical ring
+  const arCoatingRing = createSvgElement(doc, "radialGradient");
+  arCoatingRing.setAttribute("id", "tc-scope-ar-coating");
+  arCoatingRing.setAttribute("cx", "46%");
+  arCoatingRing.setAttribute("cy", "44%");
+  arCoatingRing.setAttribute("r", "54%");
+  addSvgGradientStop(doc, arCoatingRing, "0%", "#10b981", "0");
+  addSvgGradientStop(doc, arCoatingRing, "68%", "#0d9488", "0");
+  addSvgGradientStop(doc, arCoatingRing, "84%", "#14b8a6", "0.09");
+  addSvgGradientStop(doc, arCoatingRing, "94%", "#22d3ee", "0.16");
+  addSvgGradientStop(doc, arCoatingRing, "100%", "#0891b2", "0.04");
+  defs.appendChild(arCoatingRing);
 
   // Warm amber-bronze anti-reflective multi-coat lens rim sheen (upper-left arc)
   const warmSheen = createSvgElement(doc, "linearGradient");
@@ -4910,22 +4957,36 @@ function buildSniperScopeSvg(doc: Document): Element {
   warmSheen.setAttribute("y1", "0%");
   warmSheen.setAttribute("x2", "100%");
   warmSheen.setAttribute("y2", "100%");
-  addSvgGradientStop(doc, warmSheen, "0%", "#ffd29d", "0.34");
-  addSvgGradientStop(doc, warmSheen, "45%", "#fb923c", "0.14");
+  addSvgGradientStop(doc, warmSheen, "0%", "#ffe0b2", "0.42");
+  addSvgGradientStop(doc, warmSheen, "38%", "#fb923c", "0.18");
+  addSvgGradientStop(doc, warmSheen, "72%", "#34d399", "0.08");
   addSvgGradientStop(doc, warmSheen, "100%", "#fb923c", "0");
   defs.appendChild(warmSheen);
 
-  // Subtle cool emerald-cyan opposing lens coating rim sheen (lower-right arc)
+  // Green-cyan opposing optical AR coating rim sheen (lower-right arc)
   const coolSheen = createSvgElement(doc, "linearGradient");
   coolSheen.setAttribute("id", "tc-scope-lens-sheen-cool");
   coolSheen.setAttribute("x1", "100%");
   coolSheen.setAttribute("y1", "100%");
   coolSheen.setAttribute("x2", "0%");
   coolSheen.setAttribute("y2", "0%");
-  addSvgGradientStop(doc, coolSheen, "0%", "#38bdf8", "0.24");
-  addSvgGradientStop(doc, coolSheen, "50%", "#2dd4bf", "0.08");
+  addSvgGradientStop(doc, coolSheen, "0%", "#34d399", "0.34");
+  addSvgGradientStop(doc, coolSheen, "42%", "#22d3ee", "0.18");
+  addSvgGradientStop(doc, coolSheen, "78%", "#38bdf8", "0.06");
   addSvgGradientStop(doc, coolSheen, "100%", "#38bdf8", "0");
   defs.appendChild(coolSheen);
+
+  // Subtle curved specular glass reflection band across upper-left objective lens surface
+  const glassGlare = createSvgElement(doc, "linearGradient");
+  glassGlare.setAttribute("id", "tc-scope-glass-glare");
+  glassGlare.setAttribute("x1", "12%");
+  glassGlare.setAttribute("y1", "8%");
+  glassGlare.setAttribute("x2", "68%");
+  glassGlare.setAttribute("y2", "62%");
+  addSvgGradientStop(doc, glassGlare, "0%", "#e2f8f5", "0.14");
+  addSvgGradientStop(doc, glassGlare, "35%", "#67e8f9", "0.06");
+  addSvgGradientStop(doc, glassGlare, "100%", "#ffffff", "0");
+  defs.appendChild(glassGlare);
 
   // Illuminated crimson reticle core halo (pure radial gradient, zero filter blur)
   const centerGlow = createSvgElement(doc, "radialGradient");
@@ -4940,15 +5001,26 @@ function buildSniperScopeSvg(doc: Document): Element {
 
   svg.appendChild(defs);
 
-  // 1. Soft peripheral optical vignette outside the metallic barrel (outer barrel radius r=340)
+  // 1. Darkened soft-edge outer eye-relief mask outside the metallic barrel (outer barrel radius r=344)
   const mask = createSvgElement(doc, "path");
+  mask.setAttribute("data-scope-part", "eye-relief-mask");
   mask.setAttribute(
     "d",
-    "M0 0 H1280 V720 H0 Z M640 20 A340 340 0 1 0 640 700 A340 340 0 1 0 640 20 Z",
+    "M0 0 H1280 V720 H0 Z M640 16 A344 344 0 1 0 640 704 A344 344 0 1 0 640 16 Z",
   );
   mask.setAttribute("fill", "url(#tc-scope-outer-vignette)");
   mask.setAttribute("fill-rule", "evenodd");
   svg.appendChild(mask);
+
+  // Soft unfocused eyepiece cast-shadow halo around outer barrel (no CSS blur!)
+  const tubeShadowHalo = createSvgElement(doc, "path");
+  tubeShadowHalo.setAttribute(
+    "d",
+    "M0 0 H1280 V720 H0 Z M640 16 A344 344 0 1 0 640 704 A344 344 0 1 0 640 16 Z",
+  );
+  tubeShadowHalo.setAttribute("fill", "url(#tc-scope-outer-tube-shadow)");
+  tubeShadowHalo.setAttribute("fill-rule", "evenodd");
+  svg.appendChild(tubeShadowHalo);
 
   // 2. Protruding metallic turret & rifle-mount silhouettes attached around the scope barrel
   const hardwareGroup = createSvgElement(doc, "g");
@@ -5084,62 +5156,84 @@ function buildSniperScopeSvg(doc: Document): Element {
 
   svg.appendChild(hardwareGroup);
 
-  // 3. Layered Brushed Gunmetal Ocular Tube Housing (r=288 inner aperture -> r=342 outer casing)
+  // 3. Heavy Weathered Brushed-Gunmetal 3D Ocular Tube Housing (r=288 inner aperture -> r=346 outer casing)
   const housingGroup = createSvgElement(doc, "g");
   housingGroup.setAttribute("data-scope-part", "housing");
 
   const barrelBody = createSvgElement(doc, "path");
   barrelBody.setAttribute(
     "d",
-    "M640 18 A342 342 0 1 0 640 702 A342 342 0 1 0 640 18 Z M640 72 A288 288 0 1 1 640 648 A288 288 0 1 1 640 72 Z",
+    "M640 14 A346 346 0 1 0 640 706 A346 346 0 1 0 640 14 Z M640 72 A288 288 0 1 1 640 648 A288 288 0 1 1 640 72 Z",
   );
   barrelBody.setAttribute("fill", "url(#tc-scope-barrel-metal)");
   barrelBody.setAttribute("fill-rule", "evenodd");
   housingGroup.appendChild(barrelBody);
 
-  // Outer chamfered brushed-steel rim highlight
+  // Deep internal recessed lens barrel shadow tunnel (r=288..324)
+  const barrelTunnel = createSvgElement(doc, "path");
+  barrelTunnel.setAttribute(
+    "d",
+    "M640 36 A324 324 0 1 0 640 684 A324 324 0 1 0 640 36 Z M640 72 A288 288 0 1 1 640 648 A288 288 0 1 1 640 72 Z",
+  );
+  barrelTunnel.setAttribute("fill", "url(#tc-scope-inner-tunnel)");
+  barrelTunnel.setAttribute("fill-rule", "evenodd");
+  housingGroup.appendChild(barrelTunnel);
+
+  // Outer chamfered brushed-steel rim highlight + weathered edge wear ticks
   const outerRim = createSvgElement(doc, "circle");
   outerRim.setAttribute("cx", "640");
   outerRim.setAttribute("cy", "360");
-  outerRim.setAttribute("r", "341");
+  outerRim.setAttribute("r", "345");
   outerRim.setAttribute("fill", "none");
   outerRim.setAttribute("stroke", "url(#tc-scope-bevel-rim)");
-  outerRim.setAttribute("stroke-width", "2.6");
+  outerRim.setAttribute("stroke-width", "3.2");
   housingGroup.appendChild(outerRim);
 
-  // Knurled diopter ring grip dashes & machined recessed channel
+  // Heavy machined rubberized diopter knurling (dual offset groove rings for physical 3D relief)
+  const knurlDark = createSvgElement(doc, "circle");
+  knurlDark.setAttribute("cx", "640");
+  knurlDark.setAttribute("cy", "360");
+  knurlDark.setAttribute("r", "337");
+  knurlDark.setAttribute("fill", "none");
+  knurlDark.setAttribute("stroke", "rgba(4, 6, 10, 0.85)");
+  knurlDark.setAttribute("stroke-width", "7");
+  knurlDark.setAttribute("stroke-dasharray", "3 4");
+  housingGroup.appendChild(knurlDark);
+
   const knurlRing = createSvgElement(doc, "circle");
   knurlRing.setAttribute("cx", "640");
   knurlRing.setAttribute("cy", "360");
-  knurlRing.setAttribute("r", "334");
+  knurlRing.setAttribute("r", "336.5");
   knurlRing.setAttribute("fill", "none");
-  knurlRing.setAttribute("stroke", "rgba(226, 232, 240, 0.16)");
-  knurlRing.setAttribute("stroke-width", "4");
-  knurlRing.setAttribute("stroke-dasharray", "2 5");
+  knurlRing.setAttribute("stroke", "rgba(226, 232, 240, 0.24)");
+  knurlRing.setAttribute("stroke-width", "4.2");
+  knurlRing.setAttribute("stroke-dasharray", "1.4 5.6");
   housingGroup.appendChild(knurlRing);
 
   const diopterGroove = createSvgElement(doc, "circle");
   diopterGroove.setAttribute("cx", "640");
   diopterGroove.setAttribute("cy", "360");
-  diopterGroove.setAttribute("r", "325");
+  diopterGroove.setAttribute("r", "327");
   diopterGroove.setAttribute("fill", "none");
-  diopterGroove.setAttribute("stroke", "#06080c");
-  diopterGroove.setAttribute("stroke-width", "5.5");
+  diopterGroove.setAttribute("stroke", "#05070b");
+  diopterGroove.setAttribute("stroke-width", "6.2");
   housingGroup.appendChild(diopterGroove);
 
-  // Stepped concentric metallic inner barrel bevel rings (gives true tube tunnel depth)
+  // Stepped concentric anti-glare internal baffle rings receding into the lens barrel
   const barrelRings: ReadonlyArray<{
     readonly r: number;
     readonly stroke: string;
     readonly width: string;
   }> = [
-    { r: 328, stroke: "rgba(148, 163, 184, 0.28)", width: "1.2" },
-    { r: 322, stroke: "rgba(148, 163, 184, 0.22)", width: "1.1" },
-    { r: 313, stroke: "#090c11", width: "8" },
-    { r: 309, stroke: "rgba(100, 116, 139, 0.34)", width: "1.4" },
-    { r: 301, stroke: "#05070a", width: "9" },
-    { r: 296, stroke: "rgba(148, 163, 184, 0.24)", width: "1.1" },
-    { r: 290, stroke: "#040609", width: "5" },
+    { r: 330, stroke: "rgba(203, 213, 225, 0.34)", width: "1.4" },
+    { r: 323, stroke: "rgba(148, 163, 184, 0.26)", width: "1.2" },
+    { r: 315, stroke: "#07090e", width: "8.5" },
+    { r: 311, stroke: "rgba(148, 163, 184, 0.32)", width: "1.3" },
+    { r: 304, stroke: "#04060a", width: "8.5" },
+    { r: 300, stroke: "rgba(100, 116, 139, 0.28)", width: "1.1" },
+    { r: 294, stroke: "#030407", width: "6.5" },
+    { r: 290, stroke: "rgba(148, 163, 184, 0.22)", width: "1.0" },
+    { r: 288.5, stroke: "#020305", width: "3.5" },
   ];
   for (const ring of barrelRings) {
     const c = createSvgElement(doc, "circle");
@@ -5151,6 +5245,17 @@ function buildSniperScopeSvg(doc: Document): Element {
     c.setAttribute("stroke-width", ring.width);
     housingGroup.appendChild(c);
   }
+
+  // Weathered gunmetal micro-scratches & worn bare-steel edge chips along outer bezel
+  const bezelWear = createSvgElement(doc, "path");
+  bezelWear.setAttribute(
+    "d",
+    "M404 128 L414 134 M420 112 L429 116 M358 214 L366 218 M326 440 L335 436 M882 132 L874 139 M946 244 L938 249 M912 536 L902 529 M468 626 L478 618 M784 644 L774 636 M548 34 L559 38",
+  );
+  bezelWear.setAttribute("stroke", "rgba(226, 232, 240, 0.34)");
+  bezelWear.setAttribute("stroke-width", "1.1");
+  bezelWear.setAttribute("stroke-linecap", "round");
+  housingGroup.appendChild(bezelWear);
 
   // Subtle etched optical housing markings on the anodized ring
   const opticMarkingLeft = createSvgElement(doc, "text");
@@ -5167,39 +5272,101 @@ function buildSniperScopeSvg(doc: Document): Element {
 
   svg.appendChild(housingGroup);
 
-  // 4. Inner Eye-Relief Shadow Ring & Warm/Cool Anti-Reflective Lens Edge Sheen (inside r=288)
+  // 4. Physical Lens Optics: Peripheral Eye-Relief Vignetting, Green-Cyan AR Coating, Glare & Micro Dust Specks
+  const lensOpticsGroup = createSvgElement(doc, "g");
+  lensOpticsGroup.setAttribute("data-scope-part", "lens-optics");
+
+  // Green-cyan anti-reflective multi-coating edge sheen across outer aperture glass
+  const arCoatingDisc = createSvgElement(doc, "circle");
+  arCoatingDisc.setAttribute("cx", "640");
+  arCoatingDisc.setAttribute("cy", "360");
+  arCoatingDisc.setAttribute("r", "288");
+  arCoatingDisc.setAttribute("fill", "url(#tc-scope-ar-coating)");
+  lensOpticsGroup.appendChild(arCoatingDisc);
+
+  // Deep internal optical eye-relief shadow ring inside glass aperture (r=288)
   const eyeReliefDisc = createSvgElement(doc, "circle");
   eyeReliefDisc.setAttribute("cx", "640");
   eyeReliefDisc.setAttribute("cy", "360");
   eyeReliefDisc.setAttribute("r", "288");
   eyeReliefDisc.setAttribute("fill", "url(#tc-scope-eye-relief)");
-  svg.appendChild(eyeReliefDisc);
+  lensOpticsGroup.appendChild(eyeReliefDisc);
+
+  // Subtle curved specular glass glare reflection on upper-left quadrant
+  const glareArc = createSvgElement(doc, "path");
+  glareArc.setAttribute("d", "M408 212 A266 266 0 0 1 686 98 A230 230 0 0 0 432 238 Z");
+  glareArc.setAttribute("fill", "url(#tc-scope-glass-glare)");
+  lensOpticsGroup.appendChild(glareArc);
 
   // Warm amber-bronze AR coating rim glint along upper-left lens edge
   const warmArc = createSvgElement(doc, "path");
   warmArc.setAttribute("d", "M380 250 A282 282 0 0 1 736 95");
   warmArc.setAttribute("fill", "none");
   warmArc.setAttribute("stroke", "url(#tc-scope-lens-sheen-warm)");
-  warmArc.setAttribute("stroke-width", "6");
+  warmArc.setAttribute("stroke-width", "7.5");
   warmArc.setAttribute("stroke-linecap", "round");
-  svg.appendChild(warmArc);
+  lensOpticsGroup.appendChild(warmArc);
 
   const warmInnerFlare = createSvgElement(doc, "path");
   warmInnerFlare.setAttribute("d", "M405 220 A275 275 0 0 1 650 86");
   warmInnerFlare.setAttribute("fill", "none");
-  warmInnerFlare.setAttribute("stroke", "rgba(255, 224, 178, 0.16)");
-  warmInnerFlare.setAttribute("stroke-width", "2");
+  warmInnerFlare.setAttribute("stroke", "rgba(255, 224, 178, 0.22)");
+  warmInnerFlare.setAttribute("stroke-width", "2.2");
   warmInnerFlare.setAttribute("stroke-linecap", "round");
-  svg.appendChild(warmInnerFlare);
+  lensOpticsGroup.appendChild(warmInnerFlare);
 
-  // Subtle cool emerald-cyan opposing AR coating glint along lower-right lens edge
+  // Green-cyan opposing AR coating glint along lower-right & right lens edge
   const coolArc = createSvgElement(doc, "path");
-  coolArc.setAttribute("d", "M896 476 A282 282 0 0 1 698 636");
+  coolArc.setAttribute("d", "M904 456 A282 282 0 0 1 682 640");
   coolArc.setAttribute("fill", "none");
   coolArc.setAttribute("stroke", "url(#tc-scope-lens-sheen-cool)");
-  coolArc.setAttribute("stroke-width", "4.5");
+  coolArc.setAttribute("stroke-width", "6.5");
   coolArc.setAttribute("stroke-linecap", "round");
-  svg.appendChild(coolArc);
+  lensOpticsGroup.appendChild(coolArc);
+
+  const cyanCausticRim = createSvgElement(doc, "path");
+  cyanCausticRim.setAttribute("d", "M886 242 A278 278 0 0 1 898 468");
+  cyanCausticRim.setAttribute("fill", "none");
+  cyanCausticRim.setAttribute("stroke", "rgba(45, 212, 191, 0.18)");
+  cyanCausticRim.setAttribute("stroke-width", "2.4");
+  cyanCausticRim.setAttribute("stroke-linecap", "round");
+  lensOpticsGroup.appendChild(cyanCausticRim);
+
+  // Micro glass dust specks & faint peripheral lens-edge micro-scratches (strictly r > 195 so center sightline is spotless!)
+  const dustSpecks: ReadonlyArray<readonly [number, number, number, string]> = [
+    [438, 232, 1.3, "rgba(226, 245, 242, 0.28)"],
+    [462, 198, 0.9, "rgba(255, 232, 196, 0.24)"],
+    [418, 444, 1.4, "rgba(186, 230, 253, 0.22)"],
+    [474, 526, 1.1, "rgba(226, 232, 240, 0.24)"],
+    [838, 216, 1.2, "rgba(204, 251, 241, 0.26)"],
+    [864, 294, 0.95, "rgba(255, 237, 213, 0.24)"],
+    [852, 468, 1.5, "rgba(167, 243, 208, 0.26)"],
+    [796, 542, 1.0, "rgba(226, 232, 240, 0.22)"],
+    [542, 128, 1.1, "rgba(254, 243, 199, 0.25)"],
+    [742, 136, 0.9, "rgba(165, 243, 252, 0.22)"],
+    [396, 336, 1.2, "rgba(226, 232, 240, 0.2)"],
+    [882, 388, 1.1, "rgba(153, 246, 228, 0.22)"],
+  ];
+  for (const [dx, dy, dr, fill] of dustSpecks) {
+    const speck = createSvgElement(doc, "circle");
+    speck.setAttribute("cx", String(dx));
+    speck.setAttribute("cy", String(dy));
+    speck.setAttribute("r", String(dr));
+    speck.setAttribute("fill", fill);
+    lensOpticsGroup.appendChild(speck);
+  }
+
+  const microGlassScratches = createSvgElement(doc, "path");
+  microGlassScratches.setAttribute(
+    "d",
+    "M432 246 L448 238 M822 496 L838 484 M468 512 L480 520 M808 198 L820 205",
+  );
+  microGlassScratches.setAttribute("stroke", "rgba(226, 248, 245, 0.16)");
+  microGlassScratches.setAttribute("stroke-width", "0.85");
+  microGlassScratches.setAttribute("stroke-linecap", "round");
+  lensOpticsGroup.appendChild(microGlassScratches);
+
+  svg.appendChild(lensOpticsGroup);
 
   // 5. Precision Mil-Dot Crosshair Reticle + Illuminated Crimson Center Cross
   // Heavy tapered outer duplex posts near the rim

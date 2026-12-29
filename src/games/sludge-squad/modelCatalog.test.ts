@@ -267,6 +267,8 @@ const EXPECTED_LIGHT_BUDGETS: Readonly<Record<CatalogModelId, number>> = {
   "motel-wing": 4,
   "cliff-boulder": 4,
   "sludge-tendril-arch": 4,
+  "hub-barracks": 4,
+  "mil-crate-cluster": 4,
 };
 
 describe("ToxicModelCatalog", () => {
@@ -275,8 +277,8 @@ describe("ToxicModelCatalog", () => {
     const scene = new Scene(engine);
     const catalog = new ToxicModelCatalog(scene);
 
-    expect(TOXIC_MODEL_IDS).toHaveLength(55);
-    expect(catalog.getTotalModelCount()).toBe(55);
+    expect(TOXIC_MODEL_IDS).toHaveLength(57);
+    expect(catalog.getTotalModelCount()).toBe(57);
     expect(catalog.areModelsReady()).toBe(true);
     expect(catalog.getLoadedModelCount()).toBe(0);
 
@@ -332,7 +334,7 @@ describe("ToxicModelCatalog", () => {
     engine.dispose();
   });
 
-  it("loads all 55 models with a mock loader, converts horde/prop PBR to frozen 2-light StandardMaterial, keeps hero PBR at 4 lights, and instantiates cleanly", async () => {
+  it("loads all 57 models with a mock loader, converts horde/prop PBR to frozen 2-light StandardMaterial, keeps hero PBR at 4 lights, and instantiates cleanly", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
@@ -345,14 +347,19 @@ describe("ToxicModelCatalog", () => {
       expect(catalog.areModelsReady()).toBe(true);
     });
 
-    expect(catalog.getLoadedModelCount()).toBe(55);
-    // 4 aliased organic models (zombie-spitter, zombie-snare, commando-astrid, npc-leon) share canonical URLs -> 51 unique loads
-    expect(mockLoader).toHaveBeenCalledTimes(51);
+    expect(catalog.getLoadedModelCount()).toBe(57);
+    // 4 aliased organic models (zombie-spitter, zombie-snare, commando-astrid, npc-leon) share canonical URLs -> 53 unique loads
+    expect(mockLoader).toHaveBeenCalledTimes(53);
     expect(onAllLoaded).toHaveBeenCalledOnce();
-    expect(NATIVE_PBR_ORGANIC_IDS.size).toBe(23);
+    expect(NATIVE_PBR_ORGANIC_IDS.size).toBe(28);
     expect(NATIVE_PBR_ORGANIC_IDS.has("motel-wing")).toBe(true);
     expect(NATIVE_PBR_ORGANIC_IDS.has("cliff-boulder")).toBe(true);
     expect(NATIVE_PBR_ORGANIC_IDS.has("sludge-tendril-arch")).toBe(true);
+    expect(NATIVE_PBR_ORGANIC_IDS.has("hub-barracks")).toBe(true);
+    expect(NATIVE_PBR_ORGANIC_IDS.has("mil-crate-cluster")).toBe(true);
+    expect(NATIVE_PBR_ORGANIC_IDS.has("holo-shotgun")).toBe(true);
+    expect(NATIVE_PBR_ORGANIC_IDS.has("tactical-hands")).toBe(true);
+    expect(NATIVE_PBR_ORGANIC_IDS.has("sandbag-bunker")).toBe(true);
     for (const id of NATIVE_PBR_ORGANIC_IDS) {
       expect(HORDE_AND_PROP_IDS.has(id)).toBe(false);
     }
@@ -966,7 +973,7 @@ describe("ToxicModelCatalog", () => {
     }
 
     // 2. Load .glb models and swap Maverick: fallbacks disposed, .glb front pivots negate steerAngle & wheels keep +spin
-    await catalog.loadProgressive({ batchSize: 55 });
+    await catalog.loadProgressive({ batchSize: 57 });
     entities.rebuildHeroModels();
 
     expect(scene.getTransformNodeByName("fb-mav-wheel-fl-pivot")).toBeNull();
@@ -1239,16 +1246,16 @@ describe("ToxicModelCatalog", () => {
 
     expect(completed).toBe(true);
     expect(catalog.areModelsReady()).toBe(true);
-    expect(catalog.getLoadedModelCount()).toBe(55);
-    // 4 aliased organic models (zombie-spitter, zombie-snare, commando-astrid, npc-leon) share canonical URLs -> 51 unique loads
-    expect(mockLoader).toHaveBeenCalledTimes(51);
+    expect(catalog.getLoadedModelCount()).toBe(57);
+    // 4 aliased organic models (zombie-spitter, zombie-snare, commando-astrid, npc-leon) share canonical URLs -> 53 unique loads
+    expect(mockLoader).toHaveBeenCalledTimes(53);
     expect(onAllLoaded).toHaveBeenCalledOnce();
     expect(HORDE_AND_PROP_IDS.has("frag-grenade")).toBe(false);
-    expect(progressLog).toHaveLength(55);
+    expect(progressLog).toHaveLength(57);
     expect(progressLog[0]?.loaded).toBe(1);
-    expect(progressLog[54]?.loaded).toBe(55);
-    expect(progressLog.every((p) => p.total === 55)).toBe(true);
-    // 55 models in batches of 3 -> 19 batches -> 18 inter-batch yields
+    expect(progressLog[56]?.loaded).toBe(57);
+    expect(progressLog.every((p) => p.total === 57)).toBe(true);
+    // 57 models in batches of 3 -> 19 batches -> 18 inter-batch yields
     expect(yieldFrame).toHaveBeenCalledTimes(18);
 
     catalog.dispose();
@@ -1587,7 +1594,7 @@ describe("ToxicModelCatalog", () => {
     });
     const entities = new ToxicEntitiesRenderer(scene, catalog);
 
-    await catalog.loadProgressive({ batchSize: 55 });
+    await catalog.loadProgressive({ batchSize: 57 });
     entities.rebuildFromModels();
 
     // Activate shader warmup: 1 representative slot of each zombie archetype, boss, drone, tracer, explosion, mist, puddle
@@ -1664,7 +1671,7 @@ describe("ToxicModelCatalog", () => {
       shadowCasterRegistrar: mockRegistrar,
     });
 
-    await catalog.loadProgressive({ batchSize: 55 });
+    await catalog.loadProgressive({ batchSize: 57 });
     entities.rebuildFromModels();
 
     // Zero zombies, drone, or range targets registered as shadow casters (only Maverick, Boss, Fortifications)
@@ -1725,7 +1732,7 @@ describe("ToxicModelCatalog", () => {
       },
     });
 
-    await catalog.loadProgressive({ batchSize: 55 });
+    await catalog.loadProgressive({ batchSize: 57 });
     entities.rebuildFromModels();
 
     // 1. Maverick roof HMG flash is a multi-plane TransformNode rig (ZERO CreateSphere yellow balls, excluded from shadow casters)
@@ -1898,7 +1905,7 @@ describe("ToxicModelCatalog", () => {
       expect(catalog.areModelsReady()).toBe(true);
     });
 
-    const propSpec = catalog.getAssetSpec("sandbag-bunker");
+    const propSpec = catalog.getAssetSpec("jersey-barrier");
     const propContainer = propSpec ? containerBySource.get(propSpec.url) : undefined;
     const wetStd = propContainer?.materials[0] as StandardMaterial | undefined;
     const skinStd = propContainer?.materials[1] as StandardMaterial | undefined;
@@ -1950,7 +1957,7 @@ describe("ToxicModelCatalog", () => {
     });
     const entities = new ToxicEntitiesRenderer(scene, catalog);
 
-    await catalog.loadProgressive({ batchSize: 55 });
+    await catalog.loadProgressive({ batchSize: 57 });
     entities.rebuildFromModels();
 
     // 1. Warmup stages all new E1 VFX rigs & pools, then cleanly disables them
@@ -2516,7 +2523,7 @@ describe("ToxicModelCatalog", () => {
     expect(rangeSparkMat0?.alphaMode).toBe(Constants.ALPHA_ADD);
 
     // 2. Load all 41 models & swap hero/fortification rigs
-    await catalog.loadProgressive({ batchSize: 55 });
+    await catalog.loadProgressive({ batchSize: 57 });
     entities.rebuildHeroModels();
 
     // Maverick Roof HMG Turret (.glb): fallbacks disposed, TurretPitch & BarrelL/R bound
@@ -2870,7 +2877,7 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getMeshByName("goon-slam-ring-0")?.isEnabled()).toBe(true);
 
     // 2. Load all 41 models and hot-swap Goon + Floodlight Generator rigs
-    await catalog.loadProgressive({ batchSize: 55 });
+    await catalog.loadProgressive({ batchSize: 57 });
     entities.rebuildFromModels();
 
     // Goon .glb rig: CrystalCrown bound, arms raised overhead on goon-slam-windup, slam lunge on goon-slam-recover
@@ -3093,7 +3100,7 @@ describe("ToxicModelCatalog", () => {
     const entities = new ToxicEntitiesRenderer(scene, catalog);
 
     // Load all 41 models & swap to .glb pools BEFORE any Goon slam occurs (triggers disposeZombieFallbacks())
-    await catalog.loadProgressive({ batchSize: 55 });
+    await catalog.loadProgressive({ batchSize: 57 });
     entities.rebuildFromModels();
     expect(scene.getTransformNodeByName("zombie-slot-0")).toBeNull();
 
@@ -3312,9 +3319,9 @@ describe("ToxicModelCatalog", () => {
     });
 
     const catalog = new ToxicModelCatalog(scene, { loader: mockLoader, autoLoad: false });
-    await catalog.loadProgressive({ batchSize: 55 });
+    await catalog.loadProgressive({ batchSize: 57 });
 
-    const propSpec = catalog.getAssetSpec("sandbag-bunker");
+    const propSpec = catalog.getAssetSpec("jersey-barrier");
     const zombieRec = propSpec ? recordsBySource.get(propSpec.url) : undefined;
     expect(zombieRec).toBeDefined();
     if (zombieRec) {
@@ -3521,7 +3528,7 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getTransformNodeByName("hub-leon-npc-root")?.isEnabled()).toBe(true);
 
     // Load all 41 models & hot-swap Leon NPC, 4 Commando rigs, and 3-tint Roamer pool
-    await catalog.loadProgressive({ batchSize: 55 });
+    await catalog.loadProgressive({ batchSize: 57 });
     world.rebuildFromModels();
     entities.rebuildHeroModels();
     entities.buildZombieModelPoolForKind("roamer");
@@ -3840,7 +3847,7 @@ describe("ToxicModelCatalog", () => {
 
     const catalog = new ToxicModelCatalog(scene, { loader, autoLoad: false });
     const entities = new ToxicEntitiesRenderer(scene, catalog);
-    await catalog.loadProgressive({ batchSize: 55 });
+    await catalog.loadProgressive({ batchSize: 57 });
     entities.buildZombieModelPoolForKind("roamer");
 
     // Exactly 2 cloned templates (crimson & denim) — never 9 templates across ArmL/ArmR/olive!
@@ -3887,7 +3894,7 @@ describe("ToxicModelCatalog", () => {
     const entities = new ToxicEntitiesRenderer(scene, catalog);
     const initialLightCount = scene.lights.length;
 
-    await catalog.loadProgressive({ batchSize: 55 });
+    await catalog.loadProgressive({ batchSize: 57 });
     entities.rebuildFromModels();
 
     sim.startMission("strike");
@@ -4209,7 +4216,7 @@ describe("ToxicModelCatalog", () => {
     const catalog = new ToxicModelCatalog(scene, { loader: organicLoader, autoLoad: false });
     const world = new ToxicWorldRenderer(scene, sim.world, catalog);
     const entities = new ToxicEntitiesRenderer(scene, catalog);
-    await catalog.loadProgressive({ batchSize: 55 });
+    await catalog.loadProgressive({ batchSize: 57 });
     world.rebuildFromModels();
     entities.rebuildFromModels();
 
@@ -4217,8 +4224,37 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getMeshByName("op2-conifer-foliage-proto")).not.toBeNull();
     expect(scene.getMeshByName("op2-highway-centerlines")).not.toBeNull();
     expect(scene.getMeshByName("hub-fg-sandbag-stacks")).not.toBeNull();
+    expect(scene.getMeshByName("hub-fg-sandbag-stacks")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("glb-hub-fg-sandbag-0_root")).not.toBeNull();
+    expect(scene.getTransformNodeByName("glb-hub-barracks_root")).not.toBeNull();
+    expect(scene.getMeshByName("hub-barracks-shell-walls")?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("hub-fg-supply-crates")).not.toBeNull();
+    expect(scene.getMeshByName("hub-fg-supply-crates")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("glb-hub-mil-crate-0_root")).not.toBeNull();
+    expect(scene.getTransformNodeByName("glb-ext-mil-crate-0_root")).not.toBeNull();
     expect(scene.getMeshByName("hub-fg-power-cables")).not.toBeNull();
+    expect(scene.getMeshByName("hub-oil-grime-decals")).not.toBeNull();
+    expect(scene.getMeshByName("hub-contact-shadows")).not.toBeNull();
+    expect(scene.getMeshByName("world-contact-shadows")).not.toBeNull();
+    expect(scene.getMeshByName("roadside-rubble-pebbles-thin")).not.toBeNull();
+    expect(scene.getMeshByName("roadside-fern-tussocks-thin")).not.toBeNull();
+    expect(scene.getMeshByName("op1-wet-mud-ruts-puddles")).not.toBeNull();
+    expect(scene.getMeshByName("op2-highway-wet-puddles")).not.toBeNull();
+    expect(scene.getMeshByName("op2-valley-light-shafts")).not.toBeNull();
+    expect(scene.getMeshByName("op3-motel-wet-puddles")).not.toBeNull();
+    expect(scene.getMeshByName("op3-sunrise-god-rays")).not.toBeNull();
+    expect(scene.getMeshByName("op3-ember-motes")).not.toBeNull();
+    const wetRutMat = scene.getMaterialByName("toxic-wet-rut-puddle-mat") as PBRMaterial | null;
+    expect(wetRutMat).toBeInstanceOf(PBRMaterial);
+    expect(wetRutMat?.roughness).toBeCloseTo(0.16, 2);
+    expect(wetRutMat?.metallic).toBeCloseTo(0.04, 2);
+    expect(wetRutMat?.environmentIntensity).toBeCloseTo(0.52, 2);
+    const tussockMat = scene.getMaterialByName(
+      "roadside-fern-tussock-mat",
+    ) as StandardMaterial | null;
+    expect(tussockMat).not.toBeNull();
+    expect(tussockMat?.disableLighting).toBe(false);
+    expect(tussockMat?.backFaceCulling).toBe(false);
 
     // Verify biome atmosphere switches sync scene.environmentIntensity cleanly
     world.setAtmospherePreset("red-tide");
@@ -4283,6 +4319,39 @@ describe("ToxicModelCatalog", () => {
     const flameMesh = scene.getMeshByName("thunder-flame-jet-batch") as Mesh | null;
     expect(flameMesh?.thinInstanceCount ?? 0).toBeGreaterThan(0);
 
+    // Dynamic firelight bounce via fxPointLight for Thunder flamethrower (strictly <= 4 lights!)
+    world.sync(sim);
+    const fxLight = scene.getLightByName("toxic-fx-flash");
+    expect(fxLight?.intensity ?? 0).toBeGreaterThan(2.0);
+    expect(world.getActiveLightCount()).toBeLessThanOrEqual(4);
+
+    // 1-draw ThinInstance contact shadow batch grounds active vehicle, squadmates & zombies, and Goon gets rim haze!
+    const goonEnemy = sim.enemies[1];
+    if (goonEnemy) {
+      sim.enemies[1] = { ...goonEnemy, kind: "goon", alive: true };
+    }
+    sim.tracers = [
+      {
+        id: 9002,
+        x0: 0,
+        y0: 1.5,
+        z0: -48,
+        x1: 0,
+        y1: 1.5,
+        z1: -30,
+        colorHex: "#FFD166",
+        ttlSec: 0.08,
+        maxTtlSec: 0.1,
+      },
+    ];
+    entities.sync(sim, 1 / 60);
+    const contactShadowBatch = scene.getMeshByName("contact-shadow-proto") as Mesh | null;
+    expect(contactShadowBatch?.thinInstanceCount ?? 0).toBeGreaterThanOrEqual(3);
+    const sparkBatch = scene.getMeshByName("tracer-spark-batch") as Mesh | null;
+    expect(sparkBatch?.thinInstanceCount ?? 0).toBe(2);
+    const goonHazeBatch = scene.getMeshByName("goon-rim-haze-batch") as Mesh | null;
+    expect(goonHazeBatch?.thinInstanceCount ?? 0).toBeGreaterThanOrEqual(2);
+
     // 3 new Hunyuan3D world props (motel-wing, cliff-boulder, sludge-tendril-arch) wire cleanly & hide boxy procedural fallbacks
     expect(scene.getTransformNodeByName("glb-motel-wing-w_root")).not.toBeNull();
     expect(scene.getTransformNodeByName("glb-motel-wing-e_root")).not.toBeNull();
@@ -4327,10 +4396,10 @@ describe("ToxicModelCatalog", () => {
       expect(catalog.areModelsReady()).toBe(true);
     });
 
-    // 55 catalog IDs share 4 canonical URLs -> exactly 51 unique loader invocations
-    expect(catalog.getTotalModelCount()).toBe(55);
-    expect(catalog.getLoadedModelCount()).toBe(55);
-    expect(wrappedLoader).toHaveBeenCalledTimes(51);
+    // 57 catalog IDs share 4 canonical URLs -> exactly 53 unique loader invocations
+    expect(catalog.getTotalModelCount()).toBe(57);
+    expect(catalog.getLoadedModelCount()).toBe(57);
+    expect(wrappedLoader).toHaveBeenCalledTimes(53);
     for (const count of loadCountByUrl.values()) {
       expect(count).toBe(1);
     }
@@ -4355,7 +4424,7 @@ describe("ToxicModelCatalog", () => {
     // Disposing catalog (even twice) must dispose every unique AssetContainer exactly once
     catalog.dispose();
     catalog.dispose();
-    expect(disposeSpyByUrl.size).toBe(51);
+    expect(disposeSpyByUrl.size).toBe(53);
     for (const spy of disposeSpyByUrl.values()) {
       expect(spy).toHaveBeenCalledTimes(1);
     }

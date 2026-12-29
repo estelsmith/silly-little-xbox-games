@@ -33,10 +33,12 @@ import {
   FRAG_GRENADE_MODEL,
   HELIPAD_FLARE_MODEL,
   HOLO_SHOTGUN_MODEL,
+  HUB_BARRACKS_MODEL,
   JERSEY_BARRIER_MODEL,
   LANDMARK_CHURCH_MODEL,
   MAVERICK_HMG_TURRET_MODEL,
   MAVERICK_TRUCK_MODEL,
+  MIL_CRATE_CLUSTER_MODEL,
   MOSSY_BOULDER_MODEL,
   MOTEL_WING_MODEL,
   NPC_LEON_MODEL,
@@ -72,7 +74,13 @@ import {
 import type { ToxicModelId } from "./types.ts";
 
 export type CatalogModelId =
-  ToxicModelId | "frag-grenade" | "motel-wing" | "cliff-boulder" | "sludge-tendril-arch";
+  | ToxicModelId
+  | "frag-grenade"
+  | "motel-wing"
+  | "cliff-boulder"
+  | "sludge-tendril-arch"
+  | "hub-barracks"
+  | "mil-crate-cluster";
 
 interface CatalogEntrySpec {
   readonly id: CatalogModelId;
@@ -166,13 +174,17 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "motel-wing", asset: MOTEL_WING_MODEL, maxSimultaneousLights: 4 },
   { id: "cliff-boulder", asset: CLIFF_BOULDER_MODEL, maxSimultaneousLights: 4 },
   { id: "sludge-tendril-arch", asset: SLUDGE_TENDRIL_ARCH_MODEL, maxSimultaneousLights: 4 },
+  { id: "hub-barracks", asset: HUB_BARRACKS_MODEL, maxSimultaneousLights: 4 },
+  { id: "mil-crate-cluster", asset: MIL_CRATE_CLUSTER_MODEL, maxSimultaneousLights: 4 },
 ];
 
 export const TOXIC_MODEL_IDS: readonly CatalogModelId[] = CATALOG_SPECS.map((spec) => spec.id);
 
 /**
- * All 23 Hunyuan3D organic hero/horde/commando/weapon/world models (including organic aliases for
- * spitter, snare, Astrid, and Leon) that MUST retain their native `PBRMaterial` and KTX2 textures.
+ * All 28 organic/hero/horde/commando/weapon/hands/world models (including organic aliases for
+ * spitter, snare, Astrid, and Leon, plus upgraded holo-shotgun, tactical-hands, burlap
+ * sandbag-bunker, hub-barracks, and mil-crate-cluster) that MUST retain their native
+ * `PBRMaterial` and KTX2 textures.
  */
 export const NATIVE_PBR_ORGANIC_IDS: ReadonlySet<CatalogModelId> = new Set<CatalogModelId>([
   "maverick-truck",
@@ -182,6 +194,8 @@ export const NATIVE_PBR_ORGANIC_IDS: ReadonlySet<CatalogModelId> = new Set<Catal
   "motel-wing",
   "cliff-boulder",
   "sludge-tendril-arch",
+  "hub-barracks",
+  "mil-crate-cluster",
   "zombie-roamer",
   "zombie-goon",
   "zombie-skunk",
@@ -198,11 +212,18 @@ export const NATIVE_PBR_ORGANIC_IDS: ReadonlySet<CatalogModelId> = new Set<Catal
   "npc-leon",
   "vm-smg",
   "assault-rifle",
+  "holo-shotgun",
+  "tactical-hands",
+  "sandbag-bunker",
 ]);
 
 const ORGANIC_MATTE_PBR_IDS: ReadonlySet<CatalogModelId> = new Set<CatalogModelId>([
   "motel-wing",
   "cliff-boulder",
+  "hub-barracks",
+  "mil-crate-cluster",
+  "sandbag-bunker",
+  "tactical-hands",
   "zombie-roamer",
   "zombie-goon",
   "zombie-skunk",
@@ -225,7 +246,6 @@ export const HORDE_AND_PROP_IDS: ReadonlySet<CatalogModelId> = new Set<CatalogMo
   "explosive-barrel",
   "supply-crate",
   "wrecked-car",
-  "sandbag-bunker",
   "tendril-arch",
   "range-target",
   "helipad-flare",

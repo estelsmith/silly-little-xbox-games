@@ -1744,6 +1744,22 @@ describe("ToxicViewmodelRenderer", () => {
       renderer.spawnShellCasing(weapon);
       renderer.spawnDroppedMag(weapon);
     }
+
+    // Single-mesh holo-shotgun (no legacy ShotgunPumpForend/ShotgunReloadShell sub-meshes) animates post-shot pump & reload cleanly
+    sim.player.activeWeapon = "holo-shotgun";
+    sim.player.reloadingSec = 0;
+    sim.player.fireCooldownSec = 0.36;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(gunPivot?.isEnabled()).toBe(true);
+    sim.player.fireCooldownSec = 0;
+    sim.player.reloadingSec = 0.6;
+    sim.player.reloadDurationSec = 1.2;
+    sim.player.shotgunReloadPhase = "pump";
+    sim.player.shotgunPhaseElapsedSec = 0.22;
+    sim.player.shotgunPhaseDurationSec = 0.45;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(Math.abs(gunPivot?.rotation.z ?? 0)).toBeGreaterThan(0.01);
+    sim.player.shotgunReloadPhase = "none";
     sim.player.reloadingSec = 0;
     sim.player.fireCooldownSec = 0;
 

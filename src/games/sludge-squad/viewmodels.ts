@@ -3878,15 +3878,34 @@ export class ToxicViewmodelRenderer {
     }
 
     applySubPartOffset(this.shotgunPumpForend, 0, 0, -0.095 * rackBack);
+    // When holo-shotgun is a single-mesh Hunyuan3D PBR model (no separate forend sub-mesh), amplify whole-rig
+    // pump-rack & shell-seat mechanical kick slightly so recoil/pump/reload choreography reads with tactile weight!
+    const singleMeshPumpBoost = this.shotgunPumpForend === null ? 1.38 : 1.0;
 
     // Lift into center-left open frame; clockwise roll (-Z) & left yaw (-Y) open the underside loading port toward camera
     rig.posX = -0.15 * loadCant - 0.09 * pumpPose;
-    rig.posY = 0.13 * loadCant + 0.085 * pumpPose + 0.024 * shellJolt - 0.008 * pumpSlam;
-    rig.posZ = 0.06 * loadCant + 0.03 * pumpPose - 0.022 * rackBack + 0.015 * pumpSlam;
+    rig.posY =
+      0.13 * loadCant +
+      0.085 * pumpPose +
+      0.024 * shellJolt * singleMeshPumpBoost -
+      0.008 * pumpSlam * singleMeshPumpBoost;
+    rig.posZ =
+      0.06 * loadCant +
+      0.03 * pumpPose -
+      0.022 * rackBack * singleMeshPumpBoost +
+      0.015 * pumpSlam * singleMeshPumpBoost;
     rig.rotX =
-      -0.18 * loadCant - 0.07 * pumpPose - 0.068 * shellJolt + 0.065 * rackBack + 0.04 * pumpSlam;
+      -0.18 * loadCant -
+      0.07 * pumpPose -
+      0.068 * shellJolt * singleMeshPumpBoost +
+      0.065 * rackBack * singleMeshPumpBoost +
+      0.04 * pumpSlam * singleMeshPumpBoost;
     rig.rotY = -0.38 * loadCant - 0.1 * pumpPose;
-    rig.rotZ = -0.95 * loadCant - 0.14 * pumpPose - 0.045 * shellJolt + 0.05 * pumpSlam;
+    rig.rotZ =
+      -0.95 * loadCant -
+      0.14 * pumpPose -
+      0.045 * shellJolt * singleMeshPumpBoost +
+      0.05 * pumpSlam * singleMeshPumpBoost;
 
     const pathDx = lerp(-0.025, -0.005, strokeT);
     const pathDy = lerp(-0.14, -0.015, strokeT);
@@ -3987,9 +4006,10 @@ export class ToxicViewmodelRenderer {
     applySubPartOffset(this.shotgunPumpForend, 0, 0, -0.095 * rack);
     applySubPartOffset(this.handLeft, 0, -0.008 * rack, -0.095 * rack, 0.06 * rack, 0, 0);
 
-    rig.posZ = (-0.018 * rack + 0.01 * lockSnap) * adsDamp;
-    rig.rotX = (0.058 * rack - 0.028 * lockSnap) * adsDamp;
-    rig.rotZ = (0.085 * rack - 0.032 * lockSnap) * adsDamp;
+    const singleMeshPumpBoost = this.shotgunPumpForend === null ? 1.38 : 1.0;
+    rig.posZ = (-0.018 * rack + 0.01 * lockSnap) * adsDamp * singleMeshPumpBoost;
+    rig.rotX = (0.058 * rack - 0.028 * lockSnap) * adsDamp * singleMeshPumpBoost;
+    rig.rotZ = (0.085 * rack - 0.032 * lockSnap) * adsDamp * singleMeshPumpBoost;
   }
 
   private animateWeaponSwap(swapProgress: number, rig: RigPoseOffset): void {

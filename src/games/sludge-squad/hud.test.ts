@@ -2816,6 +2816,12 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
       1,
     );
     expect(
+      scopeEl?.findAll((el) => el.getAttribute("data-scope-part") === "eye-relief-mask"),
+    ).toHaveLength(1);
+    expect(
+      scopeEl?.findAll((el) => el.getAttribute("data-scope-part") === "lens-optics"),
+    ).toHaveLength(1);
+    expect(
       scopeEl?.findAll((el) => el.getAttribute("data-scope-turret") === "elevation"),
     ).toHaveLength(1);
     expect(
@@ -2824,7 +2830,16 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     expect(
       scopeEl?.findAll((el) => el.getAttribute("id") === "tc-scope-barrel-metal"),
     ).toHaveLength(1);
+    expect(
+      scopeEl?.findAll((el) => el.getAttribute("id") === "tc-scope-inner-tunnel"),
+    ).toHaveLength(1);
     expect(scopeEl?.findAll((el) => el.getAttribute("id") === "tc-scope-eye-relief")).toHaveLength(
+      1,
+    );
+    expect(scopeEl?.findAll((el) => el.getAttribute("id") === "tc-scope-ar-coating")).toHaveLength(
+      1,
+    );
+    expect(scopeEl?.findAll((el) => el.getAttribute("id") === "tc-scope-glass-glare")).toHaveLength(
       1,
     );
     expect(

@@ -29,7 +29,7 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait for progressive startup (textures, 3D terrain, 55 PBR .glb models & shader warmup) to finish
+    // Wait for progressive startup (textures, 3D terrain, 57 PBR .glb models & shader warmup) to finish
     await page.waitForFunction(
       () => {
         const state = window.__GAME_DEBUG__?.getState();
@@ -51,8 +51,8 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
       };
     });
     expect(initialMetrics.loading).toBe(false);
-    expect(initialMetrics.loadedModels).toBe(55);
-    expect(initialMetrics.totalModels).toBe(55);
+    expect(initialMetrics.loadedModels).toBe(57);
+    expect(initialMetrics.totalModels).toBe(57);
     expect(initialMetrics.activeLights).toBeLessThanOrEqual(4);
     expect(initialMetrics.mode).toBe("hub");
     expect(initialMetrics.hubModal).toBe("none");
@@ -437,8 +437,8 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
       return stats ?? null;
     });
     expect(perfStats).not.toBeNull();
-    expect(perfStats?.loadedModels).toBe(55);
-    expect(perfStats?.totalModels).toBe(55);
+    expect(perfStats?.loadedModels).toBe(57);
+    expect(perfStats?.totalModels).toBe(57);
     expect(perfStats?.activeLights ?? 99).toBeLessThanOrEqual(4);
     expect(perfStats?.explosionFireInstances ?? 0).toBeGreaterThan(0);
     expect(perfStats?.explosionSmokeInstances ?? 0).toBeGreaterThan(0);

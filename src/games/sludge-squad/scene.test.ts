@@ -574,7 +574,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect(initialState?.["mode"]).toBe("hub");
     expect(initialState?.["hubModal"]).toBe("none");
     expect(initialState?.["operationId"]).toBe("sludge-valley");
-    expect(initialState?.["totalModels"]).toBe(55);
+    expect(initialState?.["totalModels"]).toBe(57);
     expect(initialState?.["totalModels"]).toBe(TOXIC_MODEL_IDS.length);
     expect(initialState?.["modelsReady"]).toBe(true);
     expect(Number(initialState?.["activeLights"])).toBeLessThanOrEqual(4);
@@ -844,7 +844,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     await vi.waitFor(() => {
       expect(debug.getState()?.["modelsReady"]).toBe(true);
     });
-    expect(debug.getState()?.["loadedModels"]).toBe(55);
+    expect(debug.getState()?.["loadedModels"]).toBe(57);
     expect(debug.getState()?.["totalModels"]).toBe(TOXIC_MODEL_IDS.length);
 
     const active = debug.getActive();
@@ -1490,7 +1490,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect(debug.getState()?.["loading"]).toBe(false);
     expect(debug.getState()?.["loadingProgress"]).toBe(1);
     expect(debug.getState()?.["modelsReady"]).toBe(true);
-    expect(debug.getState()?.["loadedModels"]).toBe(55);
+    expect(debug.getState()?.["loadedModels"]).toBe(57);
     expect(debug.getState()?.["loadedModels"]).toBe(TOXIC_MODEL_IDS.length);
     expect(debug.getState()?.["mode"]).toBe("hub");
     expect(loadingOverlay?.classList.contains("visible")).toBe(false);
@@ -2883,7 +2883,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     );
 
     const actions1 = debug.getActive()?.actions;
-    expect(debug.getState()?.["totalModels"]).toBe(55);
+    expect(debug.getState()?.["totalModels"]).toBe(57);
     expect(debug.getState()?.["audioMuted"]).toBe(false);
     expect(debug.getState()?.["lookSensitivity"]).toBe("medium");
     expect(debug.getState()?.["invertY"]).toBe(false);
@@ -3005,7 +3005,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
           explosionSmokeInstances: number;
         }
       | undefined;
-    expect(renderStats?.totalModels).toBe(55);
+    expect(renderStats?.totalModels).toBe(57);
     expect(renderStats?.activeLights).toBeLessThanOrEqual(4);
     expect(typeof renderStats?.activeMeshes).toBe("number");
     expect(typeof renderStats?.drawCalls).toBe("number");

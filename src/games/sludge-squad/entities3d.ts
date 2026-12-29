@@ -61,7 +61,9 @@ import {
 import { canCreateProceduralTexture } from "./worldTextures.ts";
 
 const MAX_POOLED_ZOMBIES = MAX_ACTIVE_ZOMBIES + MAX_ZOMBIE_CORPSES;
-const MAX_CONTACT_SHADOWS = MAX_POOLED_ZOMBIES + 4;
+const MAX_CONTACT_SHADOWS = MAX_POOLED_ZOMBIES + 8;
+const MAX_TRACER_SPARKS = 48;
+const MAX_GOON_HAZE_INSTANCES = MAX_ACTIVE_GOONS * 2;
 const SQUADMATE_COUNT = 3;
 const SLUDGE_SEED_MOTE_COUNT = 3;
 const FORT_DAMAGE_SPARK_COUNT = 2;
@@ -135,7 +137,7 @@ const VEHICLE_CLINGER_SOCKETS: readonly {
 
 const MAX_FLYING_LIMB_GIBS = 48;
 const MAX_CHARRED_EMBERS = 48;
-const MAX_THUNDER_FLAME_PUFFS = 64;
+const MAX_THUNDER_FLAME_PUFFS = 96;
 const MAX_SKUNK_AURAS = 4;
 const MAX_SNARE_TETHERS = 2;
 const MAX_STALKER_LASERS = 4;
@@ -170,7 +172,7 @@ const MAX_POOLED_BLAST_SCORCHES = 12;
 const BLAST_SCORCH_LIFETIME_SEC = 14;
 const BLAST_SCORCH_FADE_SEC = 2.5;
 const EXPLOSION_CAMERA_CLAMP_DIST = 2.5;
-const HEADLIGHT_BASE_ALPHA = 0.055;
+const HEADLIGHT_BASE_ALPHA = 0.044;
 const EXPLOSION_CORE_COLOR = Color3.FromHexString("#FFF8D6");
 const EXPLOSION_HOT_GOLD_COLOR = Color3.FromHexString("#FFE47A");
 const EXPLOSION_ROAR_ORANGE_COLOR = Color3.FromHexString("#FF7A14");
@@ -437,9 +439,11 @@ interface FlyingLimbGibSlot {
   b: number;
 }
 
+type ThunderFlamePuffKind = "fire" | "smoke" | "ember";
+
 interface ThunderFlamePuffSlot {
   active: boolean;
-  isSmoke: boolean;
+  kind: ThunderFlamePuffKind;
   x: number;
   y: number;
   z: number;
@@ -812,11 +816,6 @@ interface BloodDecalSlot {
   lastDiameter: number;
 }
 
-interface ContactShadowSlot {
-  readonly mesh: InstancedMesh;
-  active: boolean;
-}
-
 interface AcidPuddleSlot {
   readonly mesh: InstancedMesh;
   readonly bubbleRing: InstancedMesh;
@@ -916,6 +915,7 @@ export class ToxicEntitiesRenderer {
   private readonly ownedMaterials: StandardMaterial[] = [];
   private shadowCasterRegistrar: ShadowCasterRegistrar | null = null;
   private contactShadowTex: DynamicTexture | null = null;
+  private tracerStreakTex: DynamicTexture | null = null;
   private headlightBeamTex: DynamicTexture | null = null;
   private floodlightBeamTex: DynamicTexture | null = null;
   private floodlightGroundTex: DynamicTexture | null = null;
@@ -1227,6 +1227,14 @@ export class ToxicEntitiesRenderer {
   private readonly tracerColors = new Float32Array(MAX_POOLED_TRACERS * 4);
   private tracerActiveCount = 0;
   private readonly tracerColorScratch = new Color3();
+  private tracerSparkBatchMesh!: Mesh;
+  private readonly tracerSparkMatrices = new Float32Array(MAX_TRACER_SPARKS * 16);
+  private readonly tracerSparkColors = new Float32Array(MAX_TRACER_SPARKS * 4);
+  private tracerSparkActiveCount = 0;
+  private goonRimHazeBatchMesh!: Mesh;
+  private readonly goonRimHazeMatrices = new Float32Array(MAX_GOON_HAZE_INSTANCES * 16);
+  private readonly goonRimHazeColors = new Float32Array(MAX_GOON_HAZE_INSTANCES * 4);
+  private goonRimHazeActiveCount = 0;
   private readonly explosionSlots: ExplosionSlot[] = [];
   private explosionFireBatchMesh!: Mesh;
   private explosionSmokeBatchMesh!: Mesh;
@@ -1273,8 +1281,11 @@ export class ToxicEntitiesRenderer {
     molten: 0,
   };
   private bloodDecalMats!: Readonly<Record<BloodKind, StandardMaterial>>;
-  private readonly contactShadowSlots: ContactShadowSlot[] = [];
+  private contactShadowBatchMesh!: Mesh;
+  private readonly contactShadowMatrices = new Float32Array(MAX_CONTACT_SHADOWS * 16);
   private contactShadowCursor = 0;
+  private contactShadowActiveCount = 0;
+  private readonly contactShadowQuatScratch = new Quaternion();
   private readonly acidPuddleSlots: AcidPuddleSlot[] = [];
   private readonly rangeTargetRigs: RangeTargetRig[] = [];
   private readonly rangeTargetFallbackMaterials: StandardMaterial[] = [];
@@ -1383,25 +1394,26 @@ export class ToxicEntitiesRenderer {
     if (!canCreateProceduralTexture(this.scene)) {
       return null;
     }
-    const width = 32;
+    const width = 64;
     const height = 128;
-    const tex = new DynamicTexture(
-      "toxic-tex-headlight-beam",
-      { width, height },
-      this.scene,
-      false,
-    );
+    const tex = new DynamicTexture("toxic-tex-headlight-beam", { width, height }, this.scene, true);
     const ctx = tex.getContext();
     const img = ctx.getImageData(0, 0, width, height);
     const data = img.data;
     let offset = 0;
     for (let y = 0; y < height; y += 1) {
-      // DynamicTexture invertY=true: canvas y=0 -> v=1 (far beam tip), y=height-1 -> v=0 (near lens)
+      // DynamicTexture update(true) flips canvas Y: y=0 -> uv.v=1 (far wide cone end, MUST be 0!),
+      // y=height-1 -> uv.v=0 (near lens end). Smooth feathered falloff prevents hard rectangular ground pools!
       const v = 1 - (y + 0.5) / height;
-      const nearRamp = v < 0.06 ? v / 0.06 : 1;
-      const distFade = Math.pow(Math.max(0, 1 - v), 2.35);
-      const alphaByte = Math.max(0, Math.min(255, Math.round(nearRamp * distFade * 255)));
+      const nearRamp = v < 0.1 ? (v / 0.1) * (v / 0.1) * (3 - 2 * (v / 0.1)) : 1;
+      const farT = Math.max(0, Math.min(1, (0.94 - v) / 0.84));
+      const distFade = farT * farT * farT;
+      const baseAlpha = nearRamp * distFade;
       for (let x = 0; x < width; x += 1) {
+        const u = (x + 0.5) / width;
+        // Soft circumferential beam modulation so silhouette edges dissolve organically
+        const softBeam = 0.78 + 0.22 * Math.sin(u * Math.PI * 2);
+        const alphaByte = Math.max(0, Math.min(255, Math.round(baseAlpha * softBeam * 255)));
         data[offset] = 255;
         data[offset + 1] = 255;
         data[offset + 2] = 255;
@@ -1410,7 +1422,7 @@ export class ToxicEntitiesRenderer {
       }
     }
     ctx.putImageData(img, 0, 0);
-    tex.update(false);
+    tex.update(true);
     tex.hasAlpha = true;
     tex.wrapU = Texture.WRAP_ADDRESSMODE;
     tex.wrapV = Texture.CLAMP_ADDRESSMODE;
@@ -2833,16 +2845,16 @@ export class ToxicEntitiesRenderer {
       const cone = CreateCylinder(
         `maverick-hl-cone-${String(sx)}`,
         {
-          height: 10.5,
-          diameterTop: 2.8,
-          diameterBottom: 0.3,
+          height: 9.2,
+          diameterTop: 2.5,
+          diameterBottom: 0.28,
           tessellation: 12,
           cap: Mesh.NO_CAP,
         },
         scene,
       );
-      cone.rotation.x = Math.PI * 0.5 + 0.065;
-      cone.position.set(sx, 0.74, 7.5);
+      cone.rotation.x = Math.PI * 0.5 + 0.025;
+      cone.position.set(sx, 0.86, 6.8);
       cone.computeWorldMatrix(true);
       hlCones.push(cone);
     }
@@ -3814,7 +3826,7 @@ export class ToxicEntitiesRenderer {
     for (let i = 0; i < MAX_THUNDER_FLAME_PUFFS; i += 1) {
       this.thunderFlamePool.push({
         active: false,
-        isSmoke: false,
+        kind: "fire",
         x: 0,
         y: 0,
         z: 0,
@@ -5408,19 +5420,79 @@ export class ToxicEntitiesRenderer {
       });
     }
 
-    // 4. 24-Capacity ThinInstance Bullet/Flame/Laser Tracer Batch (1 draw call for all active tracers, 0 lights!)
+    // 4. 24-Capacity ThinInstance Feathered Tapered Bullet/Flame/Laser Tracer Batch + Hot Spark Trail (2 draw calls, 0 lights!)
+    let tracerStreakTex: DynamicTexture | null = null;
+    if (canCreateProceduralTexture(this.scene)) {
+      const tw = 32;
+      const th = 64;
+      const tex = new DynamicTexture(
+        "toxic-tex-tracer-streak",
+        { width: tw, height: th },
+        this.scene,
+        true,
+      );
+      const ctx = tex.getContext();
+      const img = ctx.getImageData(0, 0, tw, th);
+      const data = img.data;
+      for (let y = 0; y < th; y += 1) {
+        // v = 0 (head/tip) -> v = 1 (feathered tail); Babylon Plane UVs map y=0 to top (+Y, tip)
+        const v = y / (th - 1);
+        const lengthProfile =
+          v < 0.14 ? Math.pow(v / 0.14, 0.55) : Math.pow(Math.max(0, 1 - (v - 0.14) / 0.86), 1.65);
+        // Taper width smoothly toward tail so streaks read as sleek aerodynamic needles
+        const halfWidth = 0.18 + (1 - v) * 0.72;
+        for (let x = 0; x < tw; x += 1) {
+          const nx = Math.abs((x / (tw - 1)) * 2 - 1);
+          const radial = nx >= halfWidth ? 0 : Math.pow(1 - nx / halfWidth, 1.85);
+          const hotCore = nx < halfWidth * 0.34 ? 1.0 : 0.72;
+          const alpha = Math.max(0, Math.min(1, lengthProfile * radial));
+          const idx = (y * tw + x) * 4;
+          data[idx] = 255;
+          data[idx + 1] = Math.round(235 + 20 * hotCore);
+          data[idx + 2] = Math.round(190 + 65 * hotCore);
+          data[idx + 3] = Math.round(alpha * 255);
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+      tex.hasAlpha = true;
+      tex.getAlphaFromRGB = false;
+      tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+      tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+      tex.update(true);
+      this.tracerStreakTex = tex;
+      tracerStreakTex = tex;
+    }
+
     const tracerMat = this.makeEmissiveMat("tracer-mat-#FFD166", "#FFFFFF", {
-      alpha: 0.9,
+      alpha: 0.96,
+      backFaceCulling: false,
       freeze: false,
     });
+    tracerMat.disableLighting = true;
+    tracerMat.maxSimultaneousLights = 0;
+    tracerMat.alphaMode = Constants.ALPHA_ADD;
     tracerMat.disableDepthWrite = true;
+    if (tracerStreakTex) {
+      tracerMat.opacityTexture = tracerStreakTex;
+    }
     tracerMat.freeze();
 
-    const tracerBatch = CreateCylinder(
-      "tracer-slot-0",
-      { height: 1, diameter: 1, tessellation: 5 },
-      this.scene,
-    );
+    // Sleek 2-crossed feathered streak planes along local +Y (replaces blunt flat solid-line cylinders!)
+    const tracerPlanes: Mesh[] = [];
+    for (let p = 0; p < 2; p += 1) {
+      const plane = CreatePlane(
+        `tracer-streak-plane-${String(p)}`,
+        { width: 1, height: 1 },
+        this.scene,
+      );
+      plane.rotation.y = p * Math.PI * 0.5;
+      plane.computeWorldMatrix(true);
+      tracerPlanes.push(plane);
+    }
+    const tracerBatch =
+      Mesh.MergeMeshes(tracerPlanes, true, true, undefined, false, false) ??
+      CreateCylinder("tracer-slot-0", { height: 1, diameter: 1, tessellation: 5 }, this.scene);
+    tracerBatch.name = "tracer-slot-0";
     tracerBatch.parent = this.entitiesRoot;
     tracerBatch.material = tracerMat;
     tracerBatch.isVisible = true;
@@ -5435,6 +5507,64 @@ export class ToxicEntitiesRenderer {
     this.excludeFromGlowLayers(tracerBatch);
     this.ownedMeshes.push(tracerBatch);
     this.tracerBatchMesh = tracerBatch;
+
+    // Companion 1-draw ThinInstance hot spark trail motes drifting behind active bullet tracers
+    const tracerSparkMat = this.makeEmissiveMat("tracer-spark-mat", "#FFFFFF", {
+      alpha: 0.95,
+      backFaceCulling: false,
+      freeze: false,
+    });
+    tracerSparkMat.disableLighting = true;
+    tracerSparkMat.maxSimultaneousLights = 0;
+    tracerSparkMat.alphaMode = Constants.ALPHA_ADD;
+    tracerSparkMat.disableDepthWrite = true;
+    if (this.explosionCoreTex) {
+      tracerSparkMat.opacityTexture = this.explosionCoreTex;
+    }
+    tracerSparkMat.freeze();
+
+    const tracerSparkBatch = this.createCrossedQuadProto("tracer-spark-batch", 1, tracerSparkMat);
+    tracerSparkBatch.parent = this.entitiesRoot;
+    tracerSparkBatch.isVisible = true;
+    tracerSparkBatch.isPickable = false;
+    tracerSparkBatch.useVertexColors = true;
+    tracerSparkBatch.thinInstanceEnablePicking = false;
+    tracerSparkBatch.thinInstanceSetBuffer("matrix", this.tracerSparkMatrices, 16, false);
+    tracerSparkBatch.thinInstanceSetBuffer("color", this.tracerSparkColors, 4, false);
+    tracerSparkBatch.thinInstanceCount = 0;
+    tracerSparkBatch.alwaysSelectAsActiveMesh = false;
+    tracerSparkBatch.setEnabled(false);
+    this.excludeFromGlowLayers(tracerSparkBatch);
+    this.tracerSparkBatchMesh = tracerSparkBatch;
+
+    // 1-draw ThinInstance warm amber atmospheric rim-glow / smoky haze halo around active Goon brutes (0 extra lights!)
+    const goonHazeMat = this.makeEmissiveMat("goon-rim-haze-mat", "#FFFFFF", {
+      alpha: 0.42,
+      backFaceCulling: false,
+      freeze: false,
+    });
+    goonHazeMat.disableLighting = true;
+    goonHazeMat.maxSimultaneousLights = 0;
+    goonHazeMat.alphaMode = Constants.ALPHA_ADD;
+    goonHazeMat.disableDepthWrite = true;
+    if (this.explosionCoreTex) {
+      goonHazeMat.opacityTexture = this.explosionCoreTex;
+    }
+    goonHazeMat.freeze();
+
+    const goonRimHazeBatch = this.createCrossedQuadProto("goon-rim-haze-batch", 1, goonHazeMat);
+    goonRimHazeBatch.parent = this.entitiesRoot;
+    goonRimHazeBatch.isVisible = true;
+    goonRimHazeBatch.isPickable = false;
+    goonRimHazeBatch.useVertexColors = true;
+    goonRimHazeBatch.thinInstanceEnablePicking = false;
+    goonRimHazeBatch.thinInstanceSetBuffer("matrix", this.goonRimHazeMatrices, 16, false);
+    goonRimHazeBatch.thinInstanceSetBuffer("color", this.goonRimHazeColors, 4, false);
+    goonRimHazeBatch.thinInstanceCount = 0;
+    goonRimHazeBatch.alwaysSelectAsActiveMesh = false;
+    goonRimHazeBatch.setEnabled(false);
+    this.excludeFromGlowLayers(goonRimHazeBatch);
+    this.goonRimHazeBatchMesh = goonRimHazeBatch;
 
     // 5. 12 Pooled Multi-Stage Explosions + 2 Global Zero-Alloc ThinInstance Fire & Smoke Batches
     // Replaces 72 individual fire planes + 60 individual smoke planes with 2 volumetric 3-crossed-quad ThinInstance batches!
@@ -6273,8 +6403,9 @@ export class ToxicEntitiesRenderer {
       const half = size * 0.5;
       ctx.clearRect(0, 0, size, size);
       const grad = ctx.createRadialGradient(half, half, 2, half, half, half);
-      grad.addColorStop(0, "rgba(0, 0, 0, 0.72)");
-      grad.addColorStop(0.55, "rgba(0, 0, 0, 0.42)");
+      grad.addColorStop(0, "rgba(0, 0, 0, 0.88)");
+      grad.addColorStop(0.42, "rgba(0, 0, 0, 0.62)");
+      grad.addColorStop(0.74, "rgba(0, 0, 0, 0.24)");
       grad.addColorStop(1, "rgba(0, 0, 0, 0)");
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, size, size);
@@ -6284,32 +6415,31 @@ export class ToxicEntitiesRenderer {
       tex.wrapV = Texture.CLAMP_ADDRESSMODE;
       this.contactShadowTex = tex;
       mat.opacityTexture = tex;
-      mat.alpha = 0.85;
+      mat.alpha = 0.92;
     } else {
-      mat.alpha = 0.46;
+      mat.alpha = 0.56;
     }
     mat.freeze();
     this.ownedMaterials.push(mat);
 
+    // 1-draw ThinInstance soft radial contact-shadow decal batch covering vehicles, squadmates, zombies & boss!
     const proto = CreateGround(
       "contact-shadow-proto",
       { width: 1, height: 1, subdivisions: 1 },
       this.scene,
     );
+    proto.parent = this.entitiesRoot;
     proto.material = mat;
-    proto.isVisible = false;
+    proto.isVisible = true;
     proto.isPickable = false;
+    proto.thinInstanceEnablePicking = false;
+    proto.thinInstanceSetBuffer("matrix", this.contactShadowMatrices, 16, false);
+    proto.thinInstanceCount = 0;
+    proto.alwaysSelectAsActiveMesh = false;
+    proto.setEnabled(false);
+    this.excludeFromGlowLayers(proto);
     this.ownedMeshes.push(proto);
-
-    for (let i = 0; i < MAX_CONTACT_SHADOWS; i += 1) {
-      const inst = proto.createInstance(`contact-shadow-${String(i)}`);
-      inst.parent = this.entitiesRoot;
-      inst.rotationQuaternion = new Quaternion();
-      inst.isPickable = false;
-      inst.setEnabled(false);
-      this.ownedMeshes.push(inst);
-      this.contactShadowSlots.push({ mesh: inst, active: false });
-    }
+    this.contactShadowBatchMesh = proto;
   }
 
   private buildMudClodPool(): void {
@@ -9863,12 +9993,14 @@ export class ToxicEntitiesRenderer {
       this.baitLureRoot.setEnabled(true);
       this.baitLureVisibleCached = true;
 
-      const cs = this.contactShadowSlots[0];
-      if (cs) {
-        cs.active = true;
-        cs.mesh.position.set(wx, wy + 0.04, wz);
-        cs.mesh.setEnabled(true);
-      }
+      this.stageWarmupThinInstance(
+        this.contactShadowBatchMesh,
+        this.contactShadowMatrices,
+        wx,
+        wy + 0.04,
+        wz,
+      );
+      this.contactShadowActiveCount = 1;
       this.stageWarmupThinInstance(this.mudClodMesh, this.mudClodMatrices, wx - 0.8, wy + 0.8, wz);
       this.mudClodsActiveCount = 1;
 
@@ -9949,6 +10081,32 @@ export class ToxicEntitiesRenderer {
       this.tracerBatchMesh.thinInstanceBufferUpdated("matrix");
       this.tracerBatchMesh.thinInstanceBufferUpdated("color");
       this.tracerActiveCount = 1;
+      this.tracerSparkColors[0] = 1;
+      this.tracerSparkColors[1] = 0.92;
+      this.tracerSparkColors[2] = 0.65;
+      this.tracerSparkColors[3] = 0.9;
+      this.stageWarmupThinInstance(
+        this.tracerSparkBatchMesh,
+        this.tracerSparkMatrices,
+        wx,
+        wy + 1.2,
+        wz,
+      );
+      this.tracerSparkBatchMesh.thinInstanceBufferUpdated("color");
+      this.tracerSparkActiveCount = 1;
+      this.goonRimHazeColors[0] = 1;
+      this.goonRimHazeColors[1] = 0.68;
+      this.goonRimHazeColors[2] = 0.28;
+      this.goonRimHazeColors[3] = 0.4;
+      this.stageWarmupThinInstance(
+        this.goonRimHazeBatchMesh,
+        this.goonRimHazeMatrices,
+        wx + 1.6,
+        wy + 1.5,
+        wz,
+      );
+      this.goonRimHazeBatchMesh.thinInstanceBufferUpdated("color");
+      this.goonRimHazeActiveCount = 1;
       const exp = this.explosionSlots[0];
       if (exp) {
         exp.active = true;
@@ -10348,17 +10506,18 @@ export class ToxicEntitiesRenderer {
     this.baitLureVisibleCached = false;
     this.baitLureRoot.setEnabled(false);
 
-    for (const cs of this.contactShadowSlots) {
-      if (cs.active) {
-        cs.active = false;
-        cs.mesh.setEnabled(false);
-      }
-    }
+    this.clearThinPool(this.contactShadowBatchMesh);
+    this.contactShadowActiveCount = 0;
+    this.contactShadowCursor = 0;
     this.clearThinPool(this.mudClodMesh);
     this.mudClodsActiveCount = 0;
     this.resetAllProjectilePools();
     this.clearThinPool(this.tracerBatchMesh);
     this.tracerActiveCount = 0;
+    this.clearThinPool(this.tracerSparkBatchMesh);
+    this.tracerSparkActiveCount = 0;
+    this.clearThinPool(this.goonRimHazeBatchMesh);
+    this.goonRimHazeActiveCount = 0;
     for (const exp of this.explosionSlots) {
       if (exp.lightningVisible) {
         exp.lightningVisible = false;
@@ -10549,53 +10708,77 @@ export class ToxicEntitiesRenderer {
   private placeContactShadow(
     x: number,
     z: number,
-    diameter: number,
+    widthX: number,
     yOffset = 0.032,
     settledEnemyId?: number,
+    depthZ = widthX,
+    yaw = 0,
   ): void {
-    if (this.contactShadowCursor >= this.contactShadowSlots.length) {
+    if (this.contactShadowCursor >= MAX_CONTACT_SHADOWS) {
       return;
     }
-    const slot = this.contactShadowSlots[this.contactShadowCursor];
+    const idx = this.contactShadowCursor;
     this.contactShadowCursor += 1;
-    if (!slot) {
-      return;
-    }
-    if (!slot.active) {
-      slot.active = true;
-      slot.mesh.setEnabled(true);
-    }
 
     if (settledEnemyId !== undefined) {
       const cached = this.corpseShadowCache.get(settledEnemyId);
       if (cached && Math.abs(cached.x - x) < 1e-3 && Math.abs(cached.z - z) < 1e-3) {
-        slot.mesh.position.set(x, cached.groundY + yOffset, z);
-        slot.mesh.scaling.set(diameter, 1, diameter);
-        if (slot.mesh.rotationQuaternion) {
-          slot.mesh.rotationQuaternion.set(cached.qx, cached.qy, cached.qz, cached.qw);
-        }
+        this.contactShadowQuatScratch.set(cached.qx, cached.qy, cached.qz, cached.qw);
+        this.writeThinInstanceMatrix(
+          this.contactShadowMatrices,
+          idx,
+          widthX,
+          1,
+          depthZ,
+          this.contactShadowQuatScratch,
+          x,
+          cached.groundY + yOffset,
+          z,
+        );
         return;
       }
     }
 
     const groundY = sampleTerrainHeight(x, z);
-    slot.mesh.position.set(x, groundY + yOffset, z);
-    slot.mesh.scaling.set(diameter, 1, diameter);
-    if (slot.mesh.rotationQuaternion) {
-      this.orientToTerrainNormal(x, z, 0, slot.mesh.rotationQuaternion);
-      if (settledEnemyId !== undefined) {
-        const q = slot.mesh.rotationQuaternion;
-        this.corpseShadowCache.set(settledEnemyId, {
-          x,
-          z,
-          groundY,
-          qx: q.x,
-          qy: q.y,
-          qz: q.z,
-          qw: q.w,
-        });
-      }
+    this.orientToTerrainNormal(x, z, yaw, this.contactShadowQuatScratch);
+    if (settledEnemyId !== undefined) {
+      const q = this.contactShadowQuatScratch;
+      this.corpseShadowCache.set(settledEnemyId, {
+        x,
+        z,
+        groundY,
+        qx: q.x,
+        qy: q.y,
+        qz: q.z,
+        qw: q.w,
+      });
     }
+    this.writeThinInstanceMatrix(
+      this.contactShadowMatrices,
+      idx,
+      widthX,
+      1,
+      depthZ,
+      this.contactShadowQuatScratch,
+      x,
+      groundY + yOffset,
+      z,
+    );
+  }
+
+  private flushContactShadows(): void {
+    const count = this.contactShadowCursor;
+    if (count > 0) {
+      this.contactShadowBatchMesh.thinInstanceCount = count;
+      this.contactShadowBatchMesh.alwaysSelectAsActiveMesh = true;
+      if (!this.contactShadowBatchMesh.isEnabled()) {
+        this.contactShadowBatchMesh.setEnabled(true);
+      }
+      this.contactShadowBatchMesh.thinInstanceBufferUpdated("matrix");
+    } else if (this.contactShadowActiveCount > 0 || this.contactShadowBatchMesh.isEnabled()) {
+      this.clearThinPool(this.contactShadowBatchMesh);
+    }
+    this.contactShadowActiveCount = count;
   }
 
   private orientToVelocity(vx: number, vy: number, vz: number, targetQuat: Quaternion): void {
@@ -10881,12 +11064,13 @@ export class ToxicEntitiesRenderer {
           }
         }
       }
-      for (const shadow of this.contactShadowSlots) {
-        if (shadow.active) {
-          shadow.active = false;
-          shadow.mesh.setEnabled(false);
-        }
-      }
+      this.clearThinPool(this.contactShadowBatchMesh);
+      this.contactShadowActiveCount = 0;
+      this.contactShadowCursor = 0;
+      this.clearThinPool(this.tracerSparkBatchMesh);
+      this.tracerSparkActiveCount = 0;
+      this.clearThinPool(this.goonRimHazeBatchMesh);
+      this.goonRimHazeActiveCount = 0;
       this.resetAllProjectilePools();
       for (const kind of BLOOD_KINDS) {
         for (const drop of this.bloodDropletPools[kind]) {
@@ -10980,9 +11164,11 @@ export class ToxicEntitiesRenderer {
     const t = sim.visualTimeSec;
     const safeDt = Number.isFinite(dtSec) ? Math.max(0, Math.min(0.1, dtSec)) : 0;
 
+    this.contactShadowCursor = 0;
     this.syncMaverick(sim, safeDt, t);
     this.syncEnemiesAndBoss(sim, t);
     this.syncSquadmates(sim, t);
+    this.flushContactShadows();
     this.syncSludgeSeed(sim, t);
     this.syncTacticalPing(sim, t);
     this.syncFuelCans(sim, t);
@@ -11043,6 +11229,11 @@ export class ToxicEntitiesRenderer {
     const mudSink = v.mudDepth * 0.14;
     this.maverickRoot.position.set(v.x, v.y - mudSink, v.z);
     this.maverickRoot.rotation.y = v.yaw;
+
+    // Grounded soft radial undercarriage contact shadow beneath active Maverick / Thunder / Ambulance
+    const shadowW = vehKind === "thunder" ? 3.4 : vehKind === "ambulance" ? 3.3 : 3.15;
+    const shadowL = vehKind === "ambulance" ? 6.4 : vehKind === "thunder" ? 6.0 : 5.5;
+    this.placeContactShadow(v.x, v.z, shadowW, 0.032, undefined, shadowL, v.yaw);
 
     // Maverick horn air-blast chassis rumble & pulsing headlight cones
     const hornPulseSec = v.hornCooldownSec > 0.55 ? v.hornCooldownSec - 0.55 : 0;
@@ -11588,26 +11779,35 @@ export class ToxicEntitiesRenderer {
     rightZ: number,
     seed: number,
     initialAgeSec: number,
-    isSmoke = false,
+    kind: ThunderFlamePuffKind = "fire",
   ): void {
     const puff = this.thunderFlamePool[this.thunderFlameCursor];
     this.thunderFlameCursor = (this.thunderFlameCursor + 1) % this.thunderFlamePool.length;
     if (!puff) return;
 
-    const jitterSide = (((seed * 17) % 100) * 0.01 - 0.5) * (isSmoke ? 0.22 : 0.12);
-    const jitterUp = (((seed * 29) % 100) * 0.01 - 0.5) * (isSmoke ? 0.18 : 0.1);
-    const speed = isSmoke ? 12.2 + ((seed * 13) % 45) * 0.08 : 17.5 + ((seed * 13) % 45) * 0.1;
+    const isSmoke = kind === "smoke";
+    const isEmber = kind === "ember";
+    const jitterSide =
+      (((seed * 17) % 100) * 0.01 - 0.5) * (isEmber ? 0.38 : isSmoke ? 0.26 : 0.12);
+    const jitterUp = (((seed * 29) % 100) * 0.01 - 0.5) * (isEmber ? 0.34 : isSmoke ? 0.2 : 0.1);
+    const speed = isEmber
+      ? 11.4 + ((seed * 13) % 55) * 0.12
+      : isSmoke
+        ? 11.6 + ((seed * 13) % 45) * 0.08
+        : 17.8 + ((seed * 13) % 45) * 0.1;
     const vx0 = (dirX + rightX * jitterSide) * speed;
-    const vy0 = (dirY + jitterUp) * speed + (isSmoke ? 1.15 : 0.42);
+    const vy0 = (dirY + jitterUp) * speed + (isEmber ? 2.6 : isSmoke ? 1.55 : 0.42);
     const vz0 = (dirZ + rightZ * jitterSide) * speed;
-    const maxAgeSec = isSmoke
-      ? 0.58 + ((seed * 19) % 20) * 0.01
-      : 0.36 + ((seed * 19) % 16) * 0.008;
+    const maxAgeSec = isEmber
+      ? 0.68 + ((seed * 19) % 24) * 0.012
+      : isSmoke
+        ? 0.66 + ((seed * 19) % 22) * 0.011
+        : 0.36 + ((seed * 19) % 16) * 0.008;
     const turbPhase = ((seed * 37) % 628) * 0.01;
     const turbSign = seed % 2 === 0 ? 1 : -1;
 
     puff.active = true;
-    puff.isSmoke = isSmoke;
+    puff.kind = kind;
     puff.dirX = dirX;
     puff.dirY = dirY;
     puff.dirZ = dirZ;
@@ -11615,26 +11815,32 @@ export class ToxicEntitiesRenderer {
     puff.turbAxisX = rightX * turbSign;
     puff.turbAxisZ = rightZ * turbSign;
     puff.maxAgeSec = maxAgeSec;
-    puff.sizeScale = (isSmoke ? 0.92 : 0.58) + ((seed * 23) % 24) * 0.008;
+    puff.sizeScale =
+      (isEmber ? 0.14 : isSmoke ? 1.12 : 0.6) + ((seed * 23) % 24) * (isEmber ? 0.004 : 0.009);
     puff.roll = ((seed * 31) % 628) * 0.01;
-    puff.spin = ((isSmoke ? 1.5 : 2.4) + ((seed * 11) % 24) * 0.1) * turbSign;
+    puff.spin = ((isEmber ? 4.2 : isSmoke ? 1.4 : 2.4) + ((seed * 11) % 24) * 0.1) * turbSign;
 
-    // Offset smoke puffs slightly forward & above nozzle so rolling charcoal smoke envelops the fire stream
-    const spawnX = isSmoke ? nx + dirX * 0.45 : nx;
-    const spawnY = isSmoke ? ny + dirY * 0.45 + 0.18 : ny;
-    const spawnZ = isSmoke ? nz + dirZ * 0.45 : nz;
+    // Offset billowing charcoal smoke slightly above/along stream & embers rising through the plume
+    const spawnX = isSmoke ? nx + dirX * 0.65 : isEmber ? nx + dirX * 1.1 : nx;
+    const spawnY = isSmoke ? ny + dirY * 0.65 + 0.28 : isEmber ? ny + dirY * 1.1 + 0.22 : ny;
+    const spawnZ = isSmoke ? nz + dirZ * 0.65 : isEmber ? nz + dirZ * 1.1 : nz;
 
     if (initialAgeSec > 0) {
-      // Closed-form drag + buoyancy integration for pre-seeded initial burst stream
-      const dragK = isSmoke ? 2.45 : 2.85;
+      const dragK = isEmber ? 1.65 : isSmoke ? 2.3 : 2.85;
       const decay = Math.exp(-dragK * initialAgeSec);
       const distScale = (1 - decay) / dragK;
-      const lateralWobble = Math.sin(turbPhase + initialAgeSec * 9.0) * 0.34 * initialAgeSec;
+      const lateralWobble =
+        Math.sin(turbPhase + initialAgeSec * (isEmber ? 11.5 : 9.0)) *
+        (isEmber ? 0.56 : 0.36) *
+        initialAgeSec;
       puff.x = spawnX + vx0 * distScale + puff.turbAxisX * lateralWobble;
-      puff.y = spawnY + vy0 * distScale + (isSmoke ? 2.15 : 1.45) * initialAgeSec * initialAgeSec;
+      puff.y =
+        spawnY +
+        vy0 * distScale +
+        (isEmber ? 3.2 : isSmoke ? 2.55 : 1.45) * initialAgeSec * initialAgeSec;
       puff.z = spawnZ + vz0 * distScale + puff.turbAxisZ * lateralWobble;
       puff.vx = vx0 * decay;
-      puff.vy = vy0 * decay + (isSmoke ? 3.8 : 2.8) * initialAgeSec;
+      puff.vy = vy0 * decay + (isEmber ? 4.6 : isSmoke ? 4.2 : 2.8) * initialAgeSec;
       puff.vz = vz0 * decay;
       puff.ageSec = Math.min(maxAgeSec * 0.88, initialAgeSec);
       puff.roll += puff.spin * initialAgeSec;
@@ -11647,7 +11853,7 @@ export class ToxicEntitiesRenderer {
       puff.vz = vz0;
       puff.ageSec = 0;
     }
-    puff.scale = (isSmoke ? 0.44 : 0.32) * puff.sizeScale;
+    puff.scale = (isEmber ? 0.16 : isSmoke ? 0.54 : 0.32) * puff.sizeScale;
   }
 
   private syncThunderFlameJet(
@@ -11681,10 +11887,10 @@ export class ToxicEntitiesRenderer {
       const rightX = dirZ / horizLen;
       const rightZ = -dirX / horizLen;
 
-      // On ignition (or single-frame debug burst), pre-seed a staggered multi-stage volumetric flame + dark smoke plume
+      // On ignition (or single-frame debug burst), pre-seed a rich multi-stage flame + charcoal smoke + rising ember burst
       if (this.thunderFlameActiveCount === 0) {
         const seedBase = Math.floor(t * 60) + 17;
-        for (let k = 0; k < 10; k += 1) {
+        for (let k = 0; k < 12; k += 1) {
           this.emitThunderFlamePuff(
             nx,
             ny,
@@ -11695,10 +11901,10 @@ export class ToxicEntitiesRenderer {
             rightX,
             rightZ,
             seedBase + k * 41,
-            0.015 + k * 0.036,
-            false,
+            0.015 + k * 0.032,
+            "fire",
           );
-          if ((k & 1) === 1) {
+          if ((k & 1) === 1 || k >= 6) {
             this.emitThunderFlamePuff(
               nx,
               ny,
@@ -11709,8 +11915,23 @@ export class ToxicEntitiesRenderer {
               rightX,
               rightZ,
               seedBase + k * 67 + 9,
-              0.09 + k * 0.052,
-              true,
+              0.08 + k * 0.048,
+              "smoke",
+            );
+          }
+          if (k % 2 === 0) {
+            this.emitThunderFlamePuff(
+              nx,
+              ny,
+              nz,
+              dirX,
+              dirY,
+              dirZ,
+              rightX,
+              rightZ,
+              seedBase + k * 89 + 23,
+              0.06 + k * 0.05,
+              "ember",
             );
           }
         }
@@ -11722,7 +11943,7 @@ export class ToxicEntitiesRenderer {
         this.thunderFlameEmitAccum -= 1 / 60;
         emitted += 1;
         const seed = this.thunderFlameCursor * 43 + Math.floor(t * 60) + emitted * 19;
-        this.emitThunderFlamePuff(nx, ny, nz, dirX, dirY, dirZ, rightX, rightZ, seed, 0, false);
+        this.emitThunderFlamePuff(nx, ny, nz, dirX, dirY, dirZ, rightX, rightZ, seed, 0, "fire");
         if ((this.thunderFlameCursor & 1) === 0) {
           this.emitThunderFlamePuff(
             nx,
@@ -11735,7 +11956,22 @@ export class ToxicEntitiesRenderer {
             rightZ,
             seed + 29,
             0.04,
-            true,
+            "smoke",
+          );
+        }
+        if (this.thunderFlameCursor % 3 === 0) {
+          this.emitThunderFlamePuff(
+            nx,
+            ny,
+            nz,
+            dirX,
+            dirY,
+            dirZ,
+            rightX,
+            rightZ,
+            seed + 53,
+            0.03,
+            "ember",
           );
         }
       }
@@ -11744,7 +11980,8 @@ export class ToxicEntitiesRenderer {
     }
 
     const fireDrag = Math.exp(-2.85 * dtSec);
-    const smokeDrag = Math.exp(-2.45 * dtSec);
+    const smokeDrag = Math.exp(-2.3 * dtSec);
+    const emberDrag = Math.exp(-1.65 * dtSec);
     // Step physics once for all active puffs
     for (let i = 0; i < this.thunderFlamePool.length; i += 1) {
       const puff = this.thunderFlamePool[i];
@@ -11755,17 +11992,21 @@ export class ToxicEntitiesRenderer {
         continue;
       }
       const u = puff.ageSec / puff.maxAgeSec;
-      const drag = puff.isSmoke ? smokeDrag : fireDrag;
+      const isSmoke = puff.kind === "smoke";
+      const isEmber = puff.kind === "ember";
+      const drag = isEmber ? emberDrag : isSmoke ? smokeDrag : fireDrag;
       const turbVel =
-        Math.cos(puff.turbPhase + puff.ageSec * (puff.isSmoke ? 7.5 : 10.5)) * (0.7 + u * 2.2);
+        Math.cos(puff.turbPhase + puff.ageSec * (isEmber ? 12.5 : isSmoke ? 7.2 : 10.5)) *
+        (isEmber ? 1.4 + u * 2.8 : 0.7 + u * 2.2);
       puff.vx *= drag;
       puff.vy =
-        puff.vy * drag + ((puff.isSmoke ? 3.4 : 2.2) + u * (puff.isSmoke ? 3.2 : 2.6)) * dtSec;
+        puff.vy * drag +
+        ((isEmber ? 4.4 : isSmoke ? 3.8 : 2.2) + u * (isEmber ? 3.6 : isSmoke ? 3.4 : 2.6)) * dtSec;
       puff.vz *= drag;
       puff.x += (puff.vx + puff.turbAxisX * turbVel) * dtSec;
       puff.y += puff.vy * dtSec;
       puff.z += (puff.vz + puff.turbAxisZ * turbVel) * dtSec;
-      const gY = sampleTerrainHeight(puff.x, puff.z) + (puff.isSmoke ? 0.36 : 0.24);
+      const gY = sampleTerrainHeight(puff.x, puff.z) + (isSmoke ? 0.42 : 0.24);
       if (puff.y < gY) {
         puff.y = gY;
         if (puff.vy < 0) puff.vy = 0.6;
@@ -11773,21 +12014,28 @@ export class ToxicEntitiesRenderer {
       puff.roll += puff.spin * dtSec;
     }
 
-    // 2-pass zero-alloc ThinInstance upload (0 extra draw calls):
-    // Pass 0 writes dark rolling charcoal smoke puffs FIRST (behind); Pass 1 writes blazing fire core puffs SECOND (over)!
+    // 3-pass zero-alloc ThinInstance upload (0 extra draw calls):
+    // Pass 0: dark billowing charcoal smoke plumes (behind)
+    // Pass 1: hot golden-orange flame core (mid)
+    // Pass 2: bright rising golden embers (front)
     let count = 0;
-    for (let pass = 0; pass < 2; pass += 1) {
-      const wantSmoke = pass === 0;
+    const passKinds: readonly ThunderFlamePuffKind[] = ["smoke", "fire", "ember"];
+    for (let pass = 0; pass < 3; pass += 1) {
+      const wantKind = passKinds[pass];
+      const wantSmoke = wantKind === "smoke";
+      const wantEmber = wantKind === "ember";
       for (let i = 0; i < this.thunderFlamePool.length; i += 1) {
         const puff = this.thunderFlamePool[i];
-        if (!puff || !puff.active || puff.isSmoke !== wantSmoke) continue;
+        if (!puff || !puff.active || puff.kind !== wantKind) continue;
         const u = puff.ageSec / puff.maxAgeSec;
-        const baseScale = wantSmoke
-          ? (0.36 + Math.pow(u, 0.72) * 1.38) * puff.sizeScale
-          : (0.22 + Math.pow(u, 0.78) * 0.88) * puff.sizeScale;
+        const baseScale = wantEmber
+          ? (0.95 - u * 0.48) * puff.sizeScale
+          : wantSmoke
+            ? (0.48 + Math.pow(u, 0.68) * 1.82) * puff.sizeScale
+            : (0.24 + Math.pow(u, 0.76) * 0.92) * puff.sizeScale;
         puff.scale = baseScale;
-        const nozzleStretch = !wantSmoke && u < 0.22 ? 1 + (1 - u / 0.22) * 0.45 : 1;
-        const billowStretchY = 1 + u * (wantSmoke ? 0.36 : 0.18);
+        const nozzleStretch = !wantSmoke && !wantEmber && u < 0.22 ? 1 + (1 - u / 0.22) * 0.48 : 1;
+        const billowStretchY = wantEmber ? 1.55 : 1 + u * (wantSmoke ? 0.42 : 0.18);
         Quaternion.RotationYawPitchRollToRef(
           Math.atan2(puff.dirX, puff.dirZ) + puff.roll * 0.35,
           0.18 + Math.sin(puff.turbPhase + u * 4.2) * 0.25,
@@ -11812,39 +12060,46 @@ export class ToxicEntitiesRenderer {
         let b: number;
         let a: number;
         if (wantSmoke) {
-          // Rising dark charcoal soot billows framing the directional napalm stream
-          const cool = Math.min(1, u * 1.5);
-          r = 0.16 - cool * 0.09;
-          g = 0.11 - cool * 0.04;
-          b = 0.09 - cool * 0.02;
-          const fadeIn = u < 0.18 ? u / 0.18 : 1;
-          const fadeOut = u > 0.56 ? Math.max(0.03, (1 - u) / 0.44) : 1;
-          a = 0.56 * fadeIn * fadeOut;
+          // Dense dark charcoal volumetric soot plumes contrasting starkly against the hot fire core
+          const cool = Math.min(1, u * 1.35);
+          r = 0.11 - cool * 0.065;
+          g = 0.085 - cool * 0.04;
+          b = 0.08 - cool * 0.032;
+          const fadeIn = u < 0.16 ? u / 0.16 : 1;
+          const fadeOut = u > 0.58 ? Math.max(0.04, (1 - u) / 0.42) : 1;
+          a = 0.76 * fadeIn * fadeOut;
+        } else if (wantEmber) {
+          // Bright incandescent rising golden-orange ember sparks cutting across dark charcoal smoke
+          const fadeOut = u > 0.62 ? Math.max(0.05, (1 - u) / 0.38) : 1;
+          r = 1.0;
+          g = 0.88 - u * 0.42;
+          b = 0.38 - u * 0.32;
+          a = 0.94 * fadeOut;
         } else if (u < 0.16) {
-          // Controlled pressurized napalm blackbody ramp (alpha <= 0.64 so fire never washes out the viewport!)
+          // High-contrast hot white-gold -> molten orange napalm core
           const k = u / 0.16;
-          r = 0.98;
-          g = 0.84 - k * 0.14;
-          b = 0.46 - k * 0.26;
-          a = 0.64;
+          r = 1.0;
+          g = 0.9 - k * 0.14;
+          b = 0.56 - k * 0.32;
+          a = 0.78;
         } else if (u < 0.46) {
           const k = (u - 0.16) / 0.3;
-          r = 0.95;
-          g = 0.7 - k * 0.3;
-          b = 0.2 - k * 0.14;
-          a = 0.6 - k * 0.08;
+          r = 0.98;
+          g = 0.76 - k * 0.34;
+          b = 0.24 - k * 0.18;
+          a = 0.72 - k * 0.1;
         } else if (u < 0.76) {
           const k = (u - 0.46) / 0.3;
-          r = 0.9 - k * 0.18;
-          g = 0.4 - k * 0.22;
+          r = 0.94 - k * 0.18;
+          g = 0.42 - k * 0.24;
           b = 0.06 - k * 0.04;
-          a = 0.52 - k * 0.2;
+          a = 0.6 - k * 0.22;
         } else {
           const k = (u - 0.76) / 0.24;
-          r = 0.72 - k * 0.34;
-          g = 0.18 - k * 0.11;
+          r = 0.76 - k * 0.38;
+          g = 0.18 - k * 0.12;
           b = 0.02 - k * 0.01;
-          a = Math.max(0.03, 0.32 * (1 - k));
+          a = Math.max(0.04, 0.38 * (1 - k));
         }
         this.thunderFlameColors[ci] = r;
         this.thunderFlameColors[ci + 1] = g;
@@ -12786,6 +13041,7 @@ export class ToxicEntitiesRenderer {
   private syncEnemiesAndBoss(sim: EntitiesSimState, t: number): void {
     let zombieIdx = 0;
     let goonSlamRingIdx = 0;
+    let goonHazeCount = 0;
     let skunkAuraIdx = 0;
     let snareTetherIdx = 0;
     let stalkerLaserIdx = 0;
@@ -12796,7 +13052,6 @@ export class ToxicEntitiesRenderer {
     let bossSlamDiscOn = false;
     let bossChargeDustOn = false;
     let bossStunArcsOn = false;
-    this.contactShadowCursor = 0;
 
     const targetX = sim.player.inVehicle ? sim.vehicle.x : sim.player.x;
     const targetZ = sim.player.inVehicle ? sim.vehicle.z : sim.player.z;
@@ -13194,6 +13449,54 @@ export class ToxicEntitiesRenderer {
         }
       }
 
+      // Warm amber directional rim-haze & smoky silhouette separation behind towering Goon brutes (0 extra lights!)
+      if (enemy.kind === "goon" && goonHazeCount + 2 <= MAX_GOON_HAZE_INSTANCES) {
+        const toCamX = camX - enemy.x;
+        const toCamZ = camZ - enemy.z;
+        const toCamLen = Math.hypot(toCamX, toCamZ) || 1;
+        const backX = -toCamX / toCamLen;
+        const backZ = -toCamZ / toCamLen;
+        const pulse = 0.92 + Math.sin(t * 2.6 + enemy.id) * 0.08;
+        // Primary warm golden-amber backlit shoulder rim haze (lifts dark Goon silhouette dramatically in OP 03 sniper ADS!)
+        Quaternion.RotationYawPitchRollToRef(t * 0.25 + enemy.id, 0, 0, this.thinRotScratch);
+        this.writeThinInstanceMatrix(
+          this.goonRimHazeMatrices,
+          goonHazeCount,
+          3.4 * pulse,
+          3.1 * pulse,
+          3.4 * pulse,
+          this.thinRotScratch,
+          enemy.x + backX * 0.65,
+          enemy.y + 1.85,
+          enemy.z + backZ * 0.65,
+        );
+        const ci0 = goonHazeCount * 4;
+        this.goonRimHazeColors[ci0] = 1.0;
+        this.goonRimHazeColors[ci0 + 1] = 0.64;
+        this.goonRimHazeColors[ci0 + 2] = 0.24;
+        this.goonRimHazeColors[ci0 + 3] = 0.44;
+        goonHazeCount += 1;
+
+        // Low drifting smoky ground mist wisp hugging Goon's legs
+        this.writeThinInstanceMatrix(
+          this.goonRimHazeMatrices,
+          goonHazeCount,
+          4.2 * pulse,
+          1.75,
+          4.2 * pulse,
+          this.thinRotScratch,
+          enemy.x + backX * 0.35 + Math.sin(t * 1.1 + enemy.id) * 0.25,
+          enemy.y + 0.72,
+          enemy.z + backZ * 0.35,
+        );
+        const ci1 = goonHazeCount * 4;
+        this.goonRimHazeColors[ci1] = 0.92;
+        this.goonRimHazeColors[ci1 + 1] = 0.52;
+        this.goonRimHazeColors[ci1 + 2] = 0.26;
+        this.goonRimHazeColors[ci1 + 3] = 0.28;
+        goonHazeCount += 1;
+      }
+
       // Special Infected visual tells: Skunk buff aura, Snare vine tether, Stalker red targeting laser
       if (enemy.kind === "skunk" && enemy.tankIntact && skunkAuraIdx < this.skunkAuraSlots.length) {
         const auraSlot = this.skunkAuraSlots[skunkAuraIdx];
@@ -13346,7 +13649,7 @@ export class ToxicEntitiesRenderer {
               this.placeContactShadow(
                 enemy.x,
                 enemy.z,
-                (enemy.kind === "goon" ? 1.62 : enemy.kind === "nuker" ? 1.28 : 1.06) * emergeScale,
+                (enemy.kind === "goon" ? 1.82 : enemy.kind === "nuker" ? 1.38 : 1.18) * emergeScale,
               );
             }
           }
@@ -13365,7 +13668,7 @@ export class ToxicEntitiesRenderer {
             this.placeContactShadow(
               enemy.x,
               enemy.z,
-              (enemy.kind === "goon" ? 1.62 : enemy.kind === "nuker" ? 1.28 : 1.06) * emergeScale,
+              (enemy.kind === "goon" ? 1.82 : enemy.kind === "nuker" ? 1.38 : 1.18) * emergeScale,
             );
           }
         }
@@ -13561,7 +13864,21 @@ export class ToxicEntitiesRenderer {
     }
     this.charredEmberActiveCount = charredEmberCount;
 
-    // Park unused fallback zombie pool slots & contact shadows hidden offscreen
+    // Flush Goon warm-amber backlit rim haze ThinInstance batch
+    if (goonHazeCount > 0) {
+      this.goonRimHazeBatchMesh.thinInstanceCount = goonHazeCount;
+      this.goonRimHazeBatchMesh.alwaysSelectAsActiveMesh = true;
+      if (!this.goonRimHazeBatchMesh.isEnabled()) {
+        this.goonRimHazeBatchMesh.setEnabled(true);
+      }
+      this.goonRimHazeBatchMesh.thinInstanceBufferUpdated("matrix");
+      this.goonRimHazeBatchMesh.thinInstanceBufferUpdated("color");
+    } else if (this.goonRimHazeActiveCount > 0 || this.goonRimHazeBatchMesh.isEnabled()) {
+      this.clearThinPool(this.goonRimHazeBatchMesh);
+    }
+    this.goonRimHazeActiveCount = goonHazeCount;
+
+    // Park unused fallback zombie pool slots hidden offscreen
     if (!useModels) {
       for (let i = zombieIdx; i < this.zombieSlots.length; i += 1) {
         const slot = this.zombieSlots[i];
@@ -13569,14 +13886,6 @@ export class ToxicEntitiesRenderer {
           slot.active = false;
           slot.root.setEnabled(false);
         }
-      }
-    }
-
-    for (let i = this.contactShadowCursor; i < this.contactShadowSlots.length; i += 1) {
-      const shadow = this.contactShadowSlots[i];
-      if (shadow && shadow.active) {
-        shadow.active = false;
-        shadow.mesh.setEnabled(false);
       }
     }
 
@@ -14325,7 +14634,7 @@ export class ToxicEntitiesRenderer {
       } else {
         const gaitBob = mate.downed ? 0 : Math.abs(Math.sin(mate.walkPhase)) * 0.045;
         worldY = mate.y + gaitBob;
-        this.placeContactShadow(worldX, worldZ, mate.downed ? 1.25 : 1.02, 0.032);
+        this.placeContactShadow(worldX, worldZ, mate.downed ? 1.48 : 1.28, 0.032);
       }
 
       rig.root.position.set(worldX, worldY, worldZ);
@@ -15385,6 +15694,7 @@ export class ToxicEntitiesRenderer {
     const maxCount = Math.min(sim.tracers.length, MAX_POOLED_TRACERS);
     const thunderFlameActive = sim.vehicle.kind === "thunder";
     let written = 0;
+    let sparkWritten = 0;
     for (let i = 0; i < maxCount; i += 1) {
       const tr = sim.tracers[i];
       if (!tr) continue;
@@ -15394,7 +15704,8 @@ export class ToxicEntitiesRenderer {
       }
 
       const ratio = tr.maxTtlSec > 0 ? Math.max(0, Math.min(1, tr.ttlSec / tr.maxTtlSec)) : 0;
-      const thickness = 0.008 + ratio * 0.018;
+      // Sleek feathered tapered ribbon streak (wider soft glow halo with hot inner core)
+      const thickness = 0.042 + ratio * 0.056;
       const ok = this.writeSegmentThinInstanceMatrix(
         this.tracerMatrices,
         written,
@@ -15408,14 +15719,46 @@ export class ToxicEntitiesRenderer {
       );
       if (!ok) continue;
 
-      this.tracerColorScratch.set(1, 0.82, 0.4);
+      this.tracerColorScratch.set(1, 0.86, 0.48);
       setColor3FromHex(tr.colorHex, this.tracerColorScratch);
       const ci = written * 4;
-      this.tracerColors[ci] = this.tracerColorScratch.r;
-      this.tracerColors[ci + 1] = this.tracerColorScratch.g;
-      this.tracerColors[ci + 2] = this.tracerColorScratch.b;
-      this.tracerColors[ci + 3] = 0.68;
+      this.tracerColors[ci] = Math.min(1, this.tracerColorScratch.r * 1.15);
+      this.tracerColors[ci + 1] = Math.min(1, this.tracerColorScratch.g * 1.12);
+      this.tracerColors[ci + 2] = Math.min(1, this.tracerColorScratch.b * 1.08);
+      this.tracerColors[ci + 3] = 0.35 + ratio * 0.6;
       written += 1;
+
+      // Two tiny hot white-gold trailing sparks along the tracer trajectory
+      if (sparkWritten + 2 <= MAX_TRACER_SPARKS) {
+        const dx = tr.x1 - tr.x0;
+        const dy = tr.y1 - tr.y0;
+        const dz = tr.z1 - tr.z0;
+        for (let s = 0; s < 2; s += 1) {
+          const frac = s === 0 ? 0.34 + (1 - ratio) * 0.28 : 0.68 + (1 - ratio) * 0.22;
+          const jitter = ((tr.id * 19 + s * 37) % 100) * 0.002 - 0.1;
+          const sx = tr.x0 + dx * frac + jitter;
+          const sy = tr.y0 + dy * frac + Math.abs(jitter) * 0.45;
+          const sz = tr.z0 + dz * frac - jitter * 0.7;
+          const sparkSize = (0.055 + ratio * 0.045) * (s === 0 ? 1.1 : 0.78);
+          this.writeThinInstanceMatrix(
+            this.tracerSparkMatrices,
+            sparkWritten,
+            sparkSize,
+            sparkSize,
+            sparkSize,
+            IDENTITY_QUAT,
+            sx,
+            sy,
+            sz,
+          );
+          const si = sparkWritten * 4;
+          this.tracerSparkColors[si] = 1.0;
+          this.tracerSparkColors[si + 1] = 0.92;
+          this.tracerSparkColors[si + 2] = 0.66;
+          this.tracerSparkColors[si + 3] = 0.55 + ratio * 0.42;
+          sparkWritten += 1;
+        }
+      }
     }
 
     if (written > 0) {
@@ -15430,6 +15773,19 @@ export class ToxicEntitiesRenderer {
       this.clearThinPool(this.tracerBatchMesh);
     }
     this.tracerActiveCount = written;
+
+    if (sparkWritten > 0) {
+      this.tracerSparkBatchMesh.thinInstanceCount = sparkWritten;
+      this.tracerSparkBatchMesh.alwaysSelectAsActiveMesh = true;
+      if (!this.tracerSparkBatchMesh.isEnabled()) {
+        this.tracerSparkBatchMesh.setEnabled(true);
+      }
+      this.tracerSparkBatchMesh.thinInstanceBufferUpdated("matrix");
+      this.tracerSparkBatchMesh.thinInstanceBufferUpdated("color");
+    } else if (this.tracerSparkActiveCount > 0 || this.tracerSparkBatchMesh.isEnabled()) {
+      this.clearThinPool(this.tracerSparkBatchMesh);
+    }
+    this.tracerSparkActiveCount = sparkWritten;
   }
 
   private stampBlastScorch(expId: number, x: number, z: number, radius: number): void {
@@ -16717,6 +17073,8 @@ export class ToxicEntitiesRenderer {
 
     this.contactShadowTex?.dispose();
     this.contactShadowTex = null;
+    this.tracerStreakTex?.dispose();
+    this.tracerStreakTex = null;
 
     this.headlightBeamTex?.dispose();
     this.headlightBeamTex = null;
@@ -16799,7 +17157,10 @@ export class ToxicEntitiesRenderer {
     this.bulletImpactMetalSlots.length = 0;
     this.bulletImpactMudSlots.length = 0;
     this.bulletImpactFleshSlots.length = 0;
-    this.contactShadowSlots.length = 0;
+    this.contactShadowActiveCount = 0;
+    this.contactShadowCursor = 0;
+    this.tracerSparkActiveCount = 0;
+    this.goonRimHazeActiveCount = 0;
     this.acidPuddleSlots.length = 0;
     this.fortificationRigs.length = 0;
     this.grenadeSlots.length = 0;

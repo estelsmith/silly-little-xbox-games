@@ -552,6 +552,7 @@ function loadConcretePbrPair(scene: Scene): {
 function generateWallTexture(scene: Scene): DynamicTexture {
   const size = 256;
   const fbm = createFbmSampler(8, 3, 14519);
+  const fbmMoss = createFbmSampler(10, 3, 14561);
   const rng = createRng(14533);
 
   const tex = new DynamicTexture("toxic-tex-wall", { width: size, height: size }, scene, true);
@@ -561,17 +562,34 @@ function generateWallTexture(scene: Scene): DynamicTexture {
 
   for (let y = 0; y < size; y += 1) {
     const v = y / size;
-    // Bottom mud splash (y near bottom = size)
-    const mudSplash = v > 0.72 ? smoothstep((v - 0.72) / 0.28) : 0;
+    // Bottom mud splash & damp dark Pacific Northwest moss creeping up from base
+    const mudSplash = v > 0.64 ? smoothstep((v - 0.64) / 0.36) : 0;
+    const topDamp = v < 0.2 ? smoothstep((0.2 - v) / 0.2) : 0;
     for (let x = 0; x < size; x += 1) {
       const u = x / size;
       const n = fbm(u, v);
-      let r = lerp(78, 112, n);
-      let g = lerp(84, 118, n);
-      let b = lerp(92, 126, n);
-      r = lerp(r, 42, mudSplash * 0.65);
-      g = lerp(g, 38, mudSplash * 0.65);
-      b = lerp(b, 32, mudSplash * 0.65);
+      const mossNoise = fbmMoss(u, v);
+      // Subtle vertical concrete formwork ribbing & shadow troughs
+      const rib = Math.sin(u * Math.PI * 16) * 0.5 + 0.5;
+      let r = lerp(64, 100, n) + (rib - 0.5) * 14;
+      let g = lerp(70, 108, n) + (rib - 0.5) * 14;
+      let b = lerp(76, 114, n) + (rib - 0.5) * 14;
+
+      // Vertical damp moss bands near lower third & dark water-runoff near coping
+      const mossPatch =
+        smoothstep(Math.max(0, Math.min(1, (mossNoise - 0.44) / 0.36))) *
+        (mudSplash * 0.72 + topDamp * 0.38);
+      r = lerp(r, 34, mossPatch * 0.68);
+      g = lerp(g, 52, mossPatch * 0.62);
+      b = lerp(b, 32, mossPatch * 0.68);
+
+      r = lerp(r, 34, mudSplash * 0.66);
+      g = lerp(g, 32, mudSplash * 0.66);
+      b = lerp(b, 28, mudSplash * 0.66);
+      r = lerp(r, 38, topDamp * 0.36);
+      g = lerp(g, 44, topDamp * 0.36);
+      b = lerp(b, 46, topDamp * 0.36);
+
       const idx = (y * size + x) * 4;
       data[idx] = clampByte(r);
       data[idx + 1] = clampByte(g);
@@ -581,28 +599,36 @@ function generateWallTexture(scene: Scene): DynamicTexture {
   }
   ctx.putImageData(img, 0, 0);
 
-  // Horizontal precast military concrete seams & chamfer bevels
+  // Horizontal precast military concrete seams & deep shadow bevels
   for (const py of [64, 128, 192]) {
-    ctx.fillStyle = "rgba(18, 22, 28, 0.65)";
-    ctx.fillRect(0, py - 2, size, 3);
-    ctx.fillStyle = "rgba(130, 148, 165, 0.22)";
-    ctx.fillRect(0, py + 1, size, 2);
+    ctx.fillStyle = "rgba(12, 16, 20, 0.78)";
+    ctx.fillRect(0, py - 2, size, 4);
+    ctx.fillStyle = "rgba(128, 144, 158, 0.2)";
+    ctx.fillRect(0, py + 2, size, 2);
   }
-  // Vertical panel joints
-  for (const px of [0, 128]) {
-    ctx.fillStyle = "rgba(18, 22, 28, 0.62)";
-    ctx.fillRect(px, 0, 3, size);
+  // Vertical recessed panel joints & shadow ribs
+  for (const px of [0, 64, 128, 192]) {
+    ctx.fillStyle = "rgba(14, 18, 22, 0.72)";
+    ctx.fillRect(px, 0, px % 128 === 0 ? 4 : 2, size);
+    ctx.fillStyle = "rgba(118, 134, 146, 0.14)";
+    ctx.fillRect(px + (px % 128 === 0 ? 4 : 2), 0, 2, size);
   }
 
-  // Vertical rain & rust streaks draining from coping
-  for (let i = 0; i < 28; i += 1) {
+  // Heavy vertical rain, soot, moss & rust streaks draining from coping
+  for (let i = 0; i < 42; i += 1) {
     const sx = rng() * size;
-    const len = 36 + rng() * 140;
-    const w = 1.5 + rng() * 4.5;
-    const isRust = rng() > 0.55;
+    const len = 54 + rng() * 185;
+    const w = 2 + rng() * 6.5;
+    const kind = rng();
     const grad = ctx.createLinearGradient(sx, 0, sx, len);
-    grad.addColorStop(0, isRust ? "rgba(86, 46, 26, 0.42)" : "rgba(24, 30, 36, 0.42)");
-    grad.addColorStop(1, "rgba(24, 30, 36, 0)");
+    if (kind > 0.65) {
+      grad.addColorStop(0, "rgba(84, 44, 22, 0.5)");
+    } else if (kind > 0.35) {
+      grad.addColorStop(0, "rgba(26, 44, 26, 0.48)");
+    } else {
+      grad.addColorStop(0, "rgba(16, 22, 26, 0.54)");
+    }
+    grad.addColorStop(1, "rgba(18, 24, 28, 0)");
     ctx.fillStyle = grad;
     ctx.fillRect(sx, 0, w, len);
   }
@@ -1037,22 +1063,22 @@ const BIOME_SKY_PALETTES: Readonly<
     cloudSeedOffset: 1301,
   },
   "church-daylight": {
-    // Sunlit misty olive-sage Pacific Northwest valley daylight sky (#7C9A94 -> #9EB8AE -> #BCCEC0)
-    zenith: [124, 154, 148],
-    mid: [158, 184, 174],
-    horizon: [188, 206, 192],
-    cloudLift: [242, 244, 232],
-    wispGlow: [254, 248, 226],
-    mistAdd: [20, 22, 18],
-    lowerMist: [152, 174, 162],
-    nadir: [72, 88, 78],
+    // Rich misty Pacific Northwest emerald-teal valley daylight sky (ref-church-road-daylight.jpg!)
+    zenith: [66, 110, 104],
+    mid: [96, 142, 132],
+    horizon: [148, 178, 162],
+    cloudLift: [216, 232, 222],
+    wispGlow: [248, 240, 210],
+    mistAdd: [14, 28, 24],
+    lowerMist: [108, 148, 134],
+    nadir: [42, 68, 60],
     orbU: 0.72,
     orbV: 0.27,
-    orbRadius: 0.4,
+    orbRadius: 0.42,
     orbCoreRadius: 0.08,
-    orbGlow: [255, 246, 212],
-    orbStrength: 0.56,
-    cloudShadeStrength: 0.14,
+    orbGlow: [255, 244, 204],
+    orbStrength: 0.62,
+    cloudShadeStrength: 0.2,
     cloudSeedOffset: 2609,
   },
   "motel-sunrise": {

@@ -47,18 +47,23 @@
     {
       "id": "holo-shotgun",
       "kind": "prop",
-      "source": "models/weapons.py",
+      "source": "models/ai-raw/holo-shotgun.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
       "pivot": "preserve",
       "targetMaxExtent": 0.78,
       "flatShading": false,
-      "maxTriangles": 4500,
-      "maxBytes": 2097152,
-      "maxMaterials": 8,
+      "maxTriangles": 8000,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
       "params": {
-        "variant": "holo-shotgun",
-        "texVersion": 2
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.003,
+        "targetTriangles": 7000,
+        "bakeTargetMaxExtent": 0.78,
+        "postCenterAndOffset": [0.0, -0.12, 0.048],
+        "preRotationDeg": [0, 0, 90]
       },
-      "styleNotes": "Detailed Trench Holo Shotgun viewmodel pointing -Y with grip at origin: worn gunmetal receiver, ventilated ribbed barrel shroud, compensator slots, underbarrel mag tube, stippled pump forend, loaded 12ga side shell saddle, and hollow see-through scratched coyote-tan EOTech holo sight."
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR Trench Holo Shotgun viewmodel pointing -Y with grip aligned near origin: weathered gunmetal receiver, perforated barrel heat shroud, tactical muzzle breacher, ribbed pump forend, loaded red 12ga side shell saddle, pistol grip, telescoping stock, and EOTech holo optic."
     },
     {
       "id": "flamethrower",
@@ -95,18 +100,18 @@
     {
       "id": "tactical-hands",
       "kind": "prop",
-      "source": "models/weapons.py",
+      "source": "models/tactical_hands_pbr.py",
       "pivot": "preserve",
       "targetMaxExtent": 0.56,
       "flatShading": false,
-      "maxTriangles": 2200,
-      "maxBytes": 2097152,
-      "maxMaterials": 6,
+      "maxTriangles": 5200,
+      "maxBytes": 3145728,
+      "maxMaterials": 5,
       "params": {
         "variant": "tactical-hands",
-        "texVersion": 2
+        "texVersion": 3
       },
-      "styleNotes": "First-person ballistic-weave gloved tactical right trigger hand and C-clamp support left hand with carbon knuckle plates, olive wrist straps, tattooed forearms, and rolled charcoal ripstop sleeves."
+      "styleNotes": "High-craft 1024px UV-PBR first-person commando forearms & gloved hands: full weathered olive-charcoal military ripstop combat jacket sleeves with normal-mapped cloth folds, stitched cuffs & mud stains (zero orange tiger stripes), heavy olive Velcro wrist straps, worn matte dark-charcoal pebbled-leather tactical gloves with molded 2x2 carbon-fiber knuckle guards, and weathered skin fingertips."
     },
     {
       "id": "operator-drone",
@@ -343,18 +348,18 @@
     {
       "id": "sandbag-bunker",
       "kind": "environment",
-      "source": "models/set_dressing.py",
+      "source": "models/sandbag_bunker_pbr.py",
       "pivot": "bottom-center",
       "targetMaxExtent": 4.0,
       "flatShading": false,
-      "maxTriangles": 2800,
-      "maxBytes": 2097152,
+      "maxTriangles": 6500,
+      "maxBytes": 3145728,
       "maxMaterials": 5,
       "params": {
         "variant": "sandbag-bunker",
-        "texVersion": 3
+        "texVersion": 4
       },
-      "styleNotes": "Curved chest-high (~1.16m tall, 4.0m wide) military fighting position built from staggered bulging weathered burlap sandbags with damp mud lower course and dark weathered timber/steel revetment stakes."
+      "styleNotes": "High-detail sculpted PBR curved chest-high (~1.16m tall, 4.0m wide) military fighting position built from 29 individually deformed slumped pillow burlap sandbags with pinched dog-ear ends, stitched seam ridges, 1024px woven hessian albedo/normal/matte-roughness maps, mud-soaked lower course, split-timber revetment stakes, and rusted steel wing pickets."
     },
     {
       "id": "barracks-terminal",
@@ -974,6 +979,44 @@
       "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR towering 11m gnarled obsidian-black intertwined eldritch Sludge Tendril Arch grounded on z=0 with splayed root footings, wet organic bark-like vine coils, and glowing molten-crimson inner fissures.",
       "editScript": "models/edit_ai_hero.py",
       "targetHeight": 11.0
+    },
+    {
+      "id": "hub-barracks",
+      "kind": "prop",
+      "source": "models/ai-raw/hub-barracks.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
+      "pivot": "bottom-center",
+      "targetMaxExtent": 17.5,
+      "flatShading": false,
+      "maxTriangles": 12000,
+      "maxBytes": 3670016,
+      "maxMaterials": 4,
+      "params": {
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "targetTriangles": 11000,
+        "preRotationDeg": [0, 0, 0]
+      },
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 17.5m weathered corrugated-steel military Hub Barracks & garage facing -Y grounded on z=0: rusted corrugated roof with rooftop HVAC ductwork, weathered olive-drab metal walls over concrete plinth, front steel canopy awning over personnel door, roll-up garage bay, and hazard stripes."
+    },
+    {
+      "id": "mil-crate-cluster",
+      "kind": "prop",
+      "source": "models/ai-raw/mil-crate-cluster.raw.glb",
+      "editScript": "models/edit_ai_hero.py",
+      "pivot": "bottom-center",
+      "targetMaxExtent": 2.6,
+      "flatShading": false,
+      "maxTriangles": 7500,
+      "maxBytes": 3145728,
+      "maxMaterials": 4,
+      "params": {
+        "maxTextureSize": 1024,
+        "minIslandFraction": 0.005,
+        "targetTriangles": 6500,
+        "preRotationDeg": [0, 0, 0]
+      },
+      "styleNotes": "Hunyuan3D-2.1-mlx photorealistic PBR 2.6m military supply cluster grounded on z=0: stacked olive-drab stenciled wood-and-steel ordnance crates with corner brackets, draped olive canvas tarp, and rusted red-and-olive 55-gallon fuel drum."
     }
   ]
 }
