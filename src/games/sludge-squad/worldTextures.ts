@@ -2618,3 +2618,285 @@ export async function createToxicWorldTexturesProgressive(
     },
   };
 }
+
+/**
+ * Generates a high-contrast 4×4 animated fire flipbook sprite sheet (`512×512`, 16 cells of `128×128`)
+ * with incandescent yellow-white cores, saturated fiery orange tongues, crisp curling charred soot
+ * fringes, and scattered hot spark flecks (replaces soft radial alpha blobs).
+ */
+export function generateFireFlipbook4x4Texture(scene: Scene): DynamicTexture {
+  const sheetSize = 512;
+  const cells = 4;
+  const cellSize = sheetSize / cells;
+  const invCell = 1 / cellSize;
+
+  const fbmMain = createFbmSampler(4, 3, 21107);
+  const fbmWarp = createFbmSampler(3, 2, 21139);
+  const fbmFine = createFbmSampler(8, 2, 21163);
+  const sparkRng = createRng(21211);
+
+  const tex = new DynamicTexture(
+    "toxic-tex-vfx-fire-flipbook-4x4",
+    { width: sheetSize, height: sheetSize },
+    scene,
+    true,
+  );
+  const ctx = tex.getContext();
+  const img = ctx.getImageData(0, 0, sheetSize, sheetSize);
+  const data = img.data;
+
+  // Deterministic spark specks per frame orbiting flame tongues
+  const frameSparks: {
+    readonly x: number;
+    readonly y: number;
+    readonly r: number;
+    readonly bright: number;
+  }[][] = [];
+  for (let f = 0; f < 16; f += 1) {
+    const sparks: {
+      readonly x: number;
+      readonly y: number;
+      readonly r: number;
+      readonly bright: number;
+    }[] = [];
+    for (let s = 0; s < 6; s += 1) {
+      const ang = (s / 6) * Math.PI * 2 + f * 0.24 + (sparkRng() - 0.5) * 0.6;
+      const rad = 0.48 + sparkRng() * 0.36;
+      sparks.push({
+        x: Math.cos(ang) * rad,
+        y: Math.sin(ang) * rad - 0.08 - (f / 16) * 0.12,
+        r: 0.024 + sparkRng() * 0.022,
+        bright: 0.78 + sparkRng() * 0.22,
+      });
+    }
+    frameSparks.push(sparks);
+  }
+
+  for (let row = 0; row < cells; row += 1) {
+    for (let col = 0; col < cells; col += 1) {
+      const frame = row * cells + col;
+      const phase = frame / 16;
+      const scrollY = phase * 1.45;
+      const scrollX = Math.sin(phase * Math.PI * 2) * 0.16;
+      const cellX0 = col * cellSize;
+      const cellY0 = row * cellSize;
+      const sparks = frameSparks[frame] ?? [];
+
+      for (let ly = 0; ly < cellSize; ly += 1) {
+        const v = (ly + 0.5) * invCell;
+        // ny: -1 at top (flame tips), +1 at bottom (hot flame root)
+        const ny = v * 2 - 1;
+        const py = cellY0 + ly;
+        for (let lx = 0; lx < cellSize; lx += 1) {
+          const u = (lx + 0.5) * invCell;
+          const nx = u * 2 - 1;
+          const px = cellX0 + lx;
+          const idx = (py * sheetSize + px) * 4;
+
+          // Tapered upward flame-lick coordinate domain
+          const tipTaper = 1 + Math.max(0, -ny) * 0.42;
+          const r = Math.hypot(nx * tipTaper, ny * 0.92 + 0.08);
+          const edgeClip = Math.max(Math.abs(nx), Math.abs(ny));
+          if (edgeClip >= 0.94) {
+            data[idx] = 0;
+            data[idx + 1] = 0;
+            data[idx + 2] = 0;
+            data[idx + 3] = 0;
+            continue;
+          }
+
+          const su = u * 1.45 + scrollX;
+          const sv = v * 1.55 + scrollY;
+          const warp = (fbmWarp(su * 0.9, sv * 0.9) - 0.5) * 0.34;
+          const nMain = fbmMain(su + warp, sv - warp * 0.6);
+          const nFine = fbmFine(su * 1.6 - warp * 0.5, sv * 1.6 + phase * 0.8);
+
+          // High-contrast turbulent flame silhouette with licking upward tongues
+          const tongueBias = (0.5 - v) * 0.18 + (nMain - 0.48) * 0.68 + (nFine - 0.5) * 0.28;
+          const field = 0.82 - r + tongueBias;
+          const borderGuard = smoothstep(Math.max(0, Math.min(1, (0.94 - edgeClip) / 0.1)));
+
+          // Check orbiting crisp incandescent spark flecks
+          let sparkGlow = 0;
+          for (let s = 0; s < sparks.length; s += 1) {
+            const sp = sparks[s];
+            if (!sp) continue;
+            const sd = Math.hypot(nx - sp.x, ny - sp.y);
+            if (sd < sp.r * 1.6) {
+              const sg =
+                smoothstep(Math.max(0, Math.min(1, (sp.r * 1.6 - sd) / (sp.r * 1.1)))) * sp.bright;
+              if (sg > sparkGlow) sparkGlow = sg;
+            }
+          }
+
+          // Razor-crisp eroded alpha edge (0.14 band -> ZERO soft blurry circular glow!)
+          const flameAlpha =
+            smoothstep(Math.max(0, Math.min(1, (field - 0.06) / 0.16))) * borderGuard;
+          const alpha = Math.max(flameAlpha, sparkGlow * borderGuard);
+          if (alpha <= 0.01) {
+            data[idx] = 0;
+            data[idx + 1] = 0;
+            data[idx + 2] = 0;
+            data[idx + 3] = 0;
+            continue;
+          }
+
+          // High-contrast heat ramp: crisp charred soot edge -> crimson -> blazing orange -> incandescent yellow-white core
+          const heat = Math.max(
+            0,
+            Math.min(1, (field - 0.08) * 1.55 + (nFine - 0.48) * 0.34 + (v - 0.45) * 0.22),
+          );
+          let red: number;
+          let green: number;
+          let blue: number;
+          if (sparkGlow > flameAlpha * 0.85) {
+            red = 255;
+            green = lerp(205, 252, sparkGlow);
+            blue = lerp(90, 215, sparkGlow);
+          } else if (heat < 0.16) {
+            // Crisp dark-charred charcoal/crimson soot curling rim
+            const k = heat / 0.16;
+            red = lerp(24, 118, k);
+            green = lerp(14, 24, k);
+            blue = lerp(14, 10, k);
+          } else if (heat < 0.42) {
+            // Deep fiery ember crimson -> blazing orange
+            const k = (heat - 0.16) / 0.26;
+            red = lerp(118, 250, k);
+            green = lerp(24, 104, k);
+            blue = lerp(10, 14, k);
+          } else if (heat < 0.72) {
+            // Blazing orange -> molten gold
+            const k = (heat - 0.42) / 0.3;
+            red = 255;
+            green = lerp(104, 218, k);
+            blue = lerp(14, 68, k);
+          } else {
+            // Incandescent white-yellow plasma core
+            const k = (heat - 0.72) / 0.28;
+            red = 255;
+            green = lerp(218, 253, k);
+            blue = lerp(68, 224, k);
+          }
+
+          data[idx] = clampByte(red);
+          data[idx + 1] = clampByte(green);
+          data[idx + 2] = clampByte(blue);
+          data[idx + 3] = clampByte(alpha * 255);
+        }
+      }
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  tex.hasAlpha = true;
+  tex.anisotropicFilteringLevel = 2;
+  tex.update(true);
+  return tex;
+}
+
+/**
+ * Generates a high-contrast 4×4 animated dark-smoke flipbook sprite sheet (`512×512`, 16 cells of `128×128`)
+ * with curling dark-charcoal cauliflower soot billows and crisp eroded silhouette edges.
+ */
+export function generateSmokeFlipbook4x4Texture(scene: Scene): DynamicTexture {
+  const sheetSize = 512;
+  const cells = 4;
+  const cellSize = sheetSize / cells;
+  const invCell = 1 / cellSize;
+
+  const fbmBillow = createFbmSampler(4, 3, 22109);
+  const fbmWarp = createFbmSampler(3, 2, 22147);
+  const fbmCurl = createFbmSampler(7, 2, 22189);
+
+  const tex = new DynamicTexture(
+    "toxic-tex-vfx-smoke-flipbook-4x4",
+    { width: sheetSize, height: sheetSize },
+    scene,
+    true,
+  );
+  const ctx = tex.getContext();
+  const img = ctx.getImageData(0, 0, sheetSize, sheetSize);
+  const data = img.data;
+
+  for (let row = 0; row < cells; row += 1) {
+    for (let col = 0; col < cells; col += 1) {
+      const frame = row * cells + col;
+      const phase = frame / 16;
+      const swirlAng = phase * Math.PI * 0.55;
+      const cosS = Math.cos(swirlAng);
+      const sinS = Math.sin(swirlAng);
+      const cellX0 = col * cellSize;
+      const cellY0 = row * cellSize;
+
+      for (let ly = 0; ly < cellSize; ly += 1) {
+        const v = (ly + 0.5) * invCell;
+        const ny = v * 2 - 1;
+        const py = cellY0 + ly;
+        for (let lx = 0; lx < cellSize; lx += 1) {
+          const u = (lx + 0.5) * invCell;
+          const nx = u * 2 - 1;
+          const px = cellX0 + lx;
+          const idx = (py * sheetSize + px) * 4;
+
+          const edgeClip = Math.max(Math.abs(nx), Math.abs(ny));
+          if (edgeClip >= 0.94) {
+            data[idx] = 0;
+            data[idx + 1] = 0;
+            data[idx + 2] = 0;
+            data[idx + 3] = 0;
+            continue;
+          }
+
+          const rx = nx * cosS - ny * sinS;
+          const ry = nx * sinS + ny * cosS;
+          const r = Math.hypot(nx, ny);
+          const su = (rx * 0.5 + 0.5) * 1.4 + phase * 0.32;
+          const sv = (ry * 0.5 + 0.5) * 1.4 + phase * 0.85;
+          const warp = (fbmWarp(su * 0.95, sv * 0.95) - 0.5) * 0.3;
+          const billow = fbmBillow(su + warp, sv - warp * 0.7);
+          const curl = fbmCurl(su * 1.45 - warp * 0.6, sv * 1.45 + phase * 0.4);
+
+          const ang = Math.atan2(ry, rx);
+          const cauliflower =
+            0.12 * Math.sin(ang * 4 + phase * 3.1) +
+            0.08 * Math.cos(ang * 6 - phase * 2.4) +
+            (billow - 0.48) * 0.58 +
+            (curl - 0.5) * 0.24;
+          const field = 0.84 - r + cauliflower;
+          const borderGuard = smoothstep(Math.max(0, Math.min(1, (0.94 - edgeClip) / 0.12)));
+          // Crisp billowing smoke edge (tight erosion band, dense soot core)
+          const alpha = smoothstep(Math.max(0, Math.min(1, (field - 0.04) / 0.22))) * borderGuard;
+          if (alpha <= 0.01) {
+            data[idx] = 0;
+            data[idx + 1] = 0;
+            data[idx + 2] = 0;
+            data[idx + 3] = 0;
+            continue;
+          }
+
+          // Directional rim-lit billowing charcoal shading (dark soot creases vs warm ash upper-left folds)
+          const foldShade = Math.max(
+            0,
+            Math.min(1, 0.22 + billow * 0.46 + (curl - 0.5) * 0.3 - ny * 0.16 - nx * 0.08),
+          );
+          const lum = lerp(16, 108, foldShade);
+          data[idx] = clampByte(lum * 1.04);
+          data[idx + 1] = clampByte(lum * 0.98);
+          data[idx + 2] = clampByte(lum * 0.96);
+          data[idx + 3] = clampByte(alpha * 0.96 * 255);
+        }
+      }
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  tex.hasAlpha = true;
+  tex.anisotropicFilteringLevel = 2;
+  tex.update(true);
+  return tex;
+}

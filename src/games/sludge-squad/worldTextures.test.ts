@@ -43,6 +43,8 @@ import {
   createToxicWorldTexturesProgressive,
   generateBiomeSkyDomeTexture,
   generateDamStencilTexture,
+  generateFireFlipbook4x4Texture,
+  generateSmokeFlipbook4x4Texture,
   generateHighwayAsphaltTexture,
   generateMossySlateCliffPair,
   generateNeonMotelSignTexture,
@@ -1968,6 +1970,15 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     }
     expect(yellowPixels).toBeGreaterThan(400);
 
+    // High-contrast 4×4 animated fire & dark-smoke flipbook sprite sheets (512×512 RGBA)
+    const fireFlip = generateFireFlipbook4x4Texture(scene);
+    const smokeFlip = generateSmokeFlipbook4x4Texture(scene);
+    expect(fireFlip.getSize()).toEqual({ width: 512, height: 512 });
+    expect(smokeFlip.getSize()).toEqual({ width: 512, height: 512 });
+    expect(fireFlip.hasAlpha).toBe(true);
+    expect(smokeFlip.hasAlpha).toBe(true);
+    created.push(fireFlip, smokeFlip);
+
     for (const tex of created) {
       tex.dispose();
     }
@@ -2082,7 +2093,9 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
       0,
     );
     expect(scene.fogDensity).toBeCloseTo(0.0062, 4);
-    expect(scene.getLightByName("toxic-moon")?.intensity).toBeCloseTo(1.72, 2);
+    expect(scene.getLightByName("toxic-moon")?.intensity).toBeCloseTo(2.48, 2);
+    expect(scene.getMeshByName("op2-sculpted-highway-berms")).not.toBeNull();
+    expect(scene.getMeshByName("op2-ground-seam-ao")).not.toBeNull();
     expect(renderer.getActiveLightCount()).toBeLessThanOrEqual(4);
 
     // 3. OP 03 ("slob-blitz" -> neon-motel): Bioluminescent Sunrise + Neon MOTEL + zero OP 01 / Blast Gate / Fallen Log leakage -> Crimson Cataclysm Storm
@@ -2115,6 +2128,12 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(sunDiscMat?.emissiveTexture?.hasAlpha).toBe(true);
     expect(sunDiscMat?.opacityTexture).toBe(sunDiscMat?.emissiveTexture);
     expect(scene.getMeshByName("op3-sunrise-road-glare")).not.toBeNull();
+    expect(scene.getMeshByName("op3-sculpted-mud-ruts")).not.toBeNull();
+    expect(scene.getMeshByName("op3-sculpted-roadside-berms")).not.toBeNull();
+    expect(scene.getMeshByName("op3-ground-seam-ao")).not.toBeNull();
+    expect(scene.getMeshByName("static-valley-roads")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("op1-wall-base-berms")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("hub-ground-seam-ao")).not.toBeNull();
     // Procedural spider-stick tendril silhouettes removed in favor of instanced SpeedTree dead-pine conifers
     expect(scene.getMeshByName("op3-skyline-tendrils")).toBeNull();
     const op3Ash = scene.getMeshByName("op3-ash-motes") as Mesh | null;
@@ -2239,6 +2258,15 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(firTex?.wrapV).toBe(Texture.CLAMP_ADDRESSMODE);
     expect(firTex?.anisotropicFilteringLevel).toBe(4);
     if (firTex) created.push(firTex);
+
+    // High-contrast 4×4 animated fire & dark-smoke flipbook sprite sheets (512×512 RGBA)
+    const fireFlip = generateFireFlipbook4x4Texture(scene);
+    const smokeFlip = generateSmokeFlipbook4x4Texture(scene);
+    expect(fireFlip.getSize()).toEqual({ width: 512, height: 512 });
+    expect(smokeFlip.getSize()).toEqual({ width: 512, height: 512 });
+    expect(fireFlip.hasAlpha).toBe(true);
+    expect(smokeFlip.hasAlpha).toBe(true);
+    created.push(fireFlip, smokeFlip);
 
     for (const tex of created) {
       tex.dispose();

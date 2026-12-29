@@ -2,12 +2,14 @@ import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
 import { Constants } from "@babylonjs/core/Engines/constants";
 import { SceneInstrumentation } from "@babylonjs/core/Instrumentation/sceneInstrumentation";
 import { PointLight } from "@babylonjs/core/Lights/pointLight";
+import { Effect } from "@babylonjs/core/Materials/effect";
 import type { Material } from "@babylonjs/core/Materials/material";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { Viewport } from "@babylonjs/core/Maths/math.viewport";
 import type { SubMesh } from "@babylonjs/core/Meshes/subMesh";
 import type { Observer } from "@babylonjs/core/Misc/observable";
+import { PostProcess } from "@babylonjs/core/PostProcesses/postProcess";
 import type { Scene } from "@babylonjs/core/scene";
 import type { GameDebugHandle } from "../../shared/debug.ts";
 import { isXboxHostApp } from "../../shared/hostBridge.ts";
@@ -167,6 +169,73 @@ function computePercentiles(values: readonly number[]): SludgePerfPercentiles {
  * Returns true only when the Babylon scene is backed by a live WebGL canvas (real desktop/Xbox GPU),
  * gating HDR `DefaultRenderingPipeline` post-processes and real-time shadows off in headless `NullEngine`.
  */
+const SCOPE_PERIPHERAL_BLUR_FRAGMENT_SHADER = `
+precision highp float;
+varying vec2 vUV;
+uniform sampler2D textureSampler;
+uniform vec2 uScreenSize;
+uniform float uScopeActive;
+uniform float uInnerRadius;
+uniform float uOuterRadius;
+
+void main(void) {
+  vec2 aspect = vec2(uScreenSize.x / max(1.0, uScreenSize.y), 1.0);
+  vec2 delta = (vUV - vec2(0.5)) * aspect;
+  float dist = length(delta);
+
+  if (uScopeActive < 0.01 || dist < uInnerRadius * 0.88) {
+    gl_FragColor = texture2D(textureSampler, vUV);
+    return;
+  }
+
+  // Subtle optical glass chromatic dispersion & eye-relief vignette right at the inner lens perimeter
+  if (dist < uInnerRadius) {
+    float edgeT = smoothstep(uInnerRadius * 0.88, uInnerRadius, dist);
+    vec2 dir = delta / max(0.0001, dist);
+    vec2 shift = (dir / aspect) * (0.0022 * edgeT);
+    float r = texture2D(textureSampler, vUV + shift).r;
+    float g = texture2D(textureSampler, vUV).g;
+    float b = texture2D(textureSampler, vUV - shift).b;
+    float vig = 1.0 - edgeT * edgeT * 0.36;
+    gl_FragColor = vec4(vec3(r, g, b) * vig, 1.0);
+    return;
+  }
+
+  // Real 12-tap Vogel-disk peripheral depth-of-field blur outside the 3D optical lens:
+  // subtle close-eye softness across the 3D scope housing (uInnerRadius..uOuterRadius),
+  // full circular bokeh defocus across the live peripheral world (> uOuterRadius)!
+  float outerT = smoothstep(uOuterRadius - 0.015, uOuterRadius + 0.035, dist);
+  vec2 texel = 1.0 / max(vec2(1.0), uScreenSize);
+  float blurPx = mix(2.2, 13.5, outerT) * uScopeActive;
+  vec3 acc = texture2D(textureSampler, vUV).rgb * 0.14;
+  float wSum = 0.14;
+  for (int i = 0; i < 12; i++) {
+    float fi = float(i);
+    float ang = fi * 2.3999632 + 0.35;
+    float rad = sqrt((fi + 0.5) / 12.0) * blurPx;
+    vec2 off = vec2(cos(ang), sin(ang)) * rad * texel;
+    vec2 sampleUv = clamp(vUV + off, vec2(0.002), vec2(0.998));
+    acc += texture2D(textureSampler, sampleUv).rgb;
+    wSum += 1.0;
+  }
+  vec3 blurred = acc / wSum;
+  // Gentle natural optical peripheral falloff while keeping the blurred sunset world richly visible
+  float outerVig = mix(1.0, mix(0.76, 0.56, smoothstep(uOuterRadius, 0.96, dist)), outerT);
+  gl_FragColor = vec4(blurred * outerVig, 1.0);
+}
+`;
+
+let scopePeripheralBlurShaderRegistered = false;
+
+function ensureScopePeripheralBlurShader(): void {
+  if (scopePeripheralBlurShaderRegistered) {
+    return;
+  }
+  Effect.ShadersStore["toxicScopePeripheralBlurFragmentShader"] =
+    SCOPE_PERIPHERAL_BLUR_FRAGMENT_SHADER;
+  scopePeripheralBlurShaderRegistered = true;
+}
+
 export function supportsGpuPostProcessing(scene: Scene): boolean {
   const engine = scene.getEngine();
   return (
@@ -643,6 +712,9 @@ export class SludgeSquadSceneController {
   private debugInputModeOverride: InputDisplayMode | null = null;
   private debugCameraOverride: DebugCameraOverride | null = null;
   private debugAdsOverride: boolean | null = null;
+  private readonly gpuPostProcessSupported: boolean;
+  private scopePeripheralBlurPostProcess: PostProcess | null = null;
+  private scopePeripheralBlurAttached = false;
 
   private focusIndex = 0;
   private barracksFocusSection: BarracksFocusSection = "operation";
@@ -914,6 +986,7 @@ export class SludgeSquadSceneController {
     // Gate real-time shadows and HDR ACES DefaultRenderingPipeline on a live WebGL context
     // (enabled on GPU browsers & Xbox WebView2, false in headless NullEngine)
     const hasGpuCanvas = supportsGpuPostProcessing(options.scene);
+    this.gpuPostProcessSupported = hasGpuCanvas;
     options.scene.shadowsEnabled = hasGpuCanvas;
     options.scene.probesEnabled = false;
     options.scene.lensFlaresEnabled = false;
@@ -4005,8 +4078,53 @@ export class SludgeSquadSceneController {
     this.entitiesRenderer.sync(this.sim, visualDt);
     const vmMotion: ViewmodelMotionInput = this.vmMotionScratch;
     this.viewmodelRenderer.sync(this.sim, visualDt, vmMotion);
+    this.syncSniperScopePeripheralBlur();
     this.staticVisualsSynced = isStaticFrame;
     this.syncHudOnly();
+  }
+
+  private syncSniperScopePeripheralBlur(): void {
+    const active =
+      this.gpuPostProcessSupported &&
+      !this.sim.player.inVehicle &&
+      this.sim.player.activeWeapon === "mk110-sniper" &&
+      this.sim.player.adsBlend > 0.72 &&
+      this.sim.player.reloadingSec <= 0 &&
+      this.sim.player.grenadeThrowTimerSec <= 0;
+
+    if (active === this.scopePeripheralBlurAttached) {
+      return;
+    }
+
+    if (active) {
+      if (!this.scopePeripheralBlurPostProcess) {
+        ensureScopePeripheralBlurShader();
+        const pp = new PostProcess(
+          "toxic-sniper-scope-dof",
+          "toxicScopePeripheralBlur",
+          ["uScreenSize", "uScopeActive", "uInnerRadius", "uOuterRadius"],
+          null,
+          1.0,
+          null,
+          Constants.TEXTURE_BILINEAR_SAMPLINGMODE,
+          this.scene.getEngine(),
+          false,
+        );
+        pp.onApply = (effect): void => {
+          const eng = this.scene.getEngine();
+          effect.setFloat2("uScreenSize", eng.getRenderWidth(), eng.getRenderHeight());
+          effect.setFloat("uScopeActive", this.scopePeripheralBlurAttached ? 1.0 : 0.0);
+          effect.setFloat("uInnerRadius", 0.4);
+          effect.setFloat("uOuterRadius", 0.482);
+        };
+        this.scopePeripheralBlurPostProcess = pp;
+      }
+      this.camera.attachPostProcess(this.scopePeripheralBlurPostProcess);
+      this.scopePeripheralBlurAttached = true;
+    } else if (this.scopePeripheralBlurPostProcess) {
+      this.camera.detachPostProcess(this.scopePeripheralBlurPostProcess);
+      this.scopePeripheralBlurAttached = false;
+    }
   }
 
   public update(dtSeconds: number): void {
@@ -5707,6 +5825,14 @@ export class SludgeSquadSceneController {
     this.container.style.cursor = "default";
     this.context.debug?.unregister(GAME_ID);
 
+    if (this.scopePeripheralBlurPostProcess) {
+      if (this.scopePeripheralBlurAttached) {
+        this.camera.detachPostProcess(this.scopePeripheralBlurPostProcess);
+        this.scopePeripheralBlurAttached = false;
+      }
+      this.scopePeripheralBlurPostProcess.dispose();
+      this.scopePeripheralBlurPostProcess = null;
+    }
     this.scene.setRenderingOrder(0, null, null, null);
     this.audio.dispose();
     this.hud.dispose();

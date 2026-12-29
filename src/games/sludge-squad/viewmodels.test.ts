@@ -1763,21 +1763,27 @@ describe("ToxicViewmodelRenderer", () => {
     sim.player.reloadingSec = 0;
     sim.player.fireCooldownSec = 0;
 
-    // 2. MK110 Sniper hides 1P gunRigPivot & muzzle flash cleanly when ADS glass scope is active
+    // 2. MK110 Sniper hides 1P gunRigPivot & muzzle flash cleanly and enables the 3D optical ADS scope housing
+    const adsScopeRoot = scene.getTransformNodeByName("vm-sniper-ads-scope-root");
+    expect(adsScopeRoot).not.toBeNull();
+    expect(adsScopeRoot?.isEnabled()).toBe(false);
     sim.player.activeWeapon = "mk110-sniper";
     sim.player.adsBlend = 1;
     sim.player.recoilKick = 0.5;
     sim.player.fireCooldownSec = 0.1;
     renderer.sync(sim, 1 / 60, createZeroMotion());
     expect(gunPivot?.isEnabled()).toBe(false);
+    expect(adsScopeRoot?.isEnabled()).toBe(true);
+    expect(adsScopeRoot?.scaling.x ?? 0).toBeGreaterThan(0.05);
     expect(scene.getTransformNodeByName("vm-muzzle-node")?.isEnabled()).toBe(false);
 
-    // Dropping out of ADS restores the 1P sniper mesh immediately
+    // Dropping out of ADS restores the 1P sniper mesh and hides the 3D scope housing immediately
     sim.player.adsBlend = 0;
     for (let i = 0; i < 20; i += 1) {
       renderer.sync(sim, 1 / 60, createZeroMotion());
     }
     expect(gunPivot?.isEnabled()).toBe(true);
+    expect(adsScopeRoot?.isEnabled()).toBe(false);
 
     // 3. All 3 melee viewmodels toggle under batRigPivot based on equippedMelee
     const allMelees = ["wonderboy-bat", "katana", "fire-axe"] as const;

@@ -2703,7 +2703,7 @@ describe("ToxicModelCatalog", () => {
     expect(smokeBatch?.isEnabled()).toBe(false);
     expect(fireMat?.disableLighting).toBe(true);
     expect(fireMat?.maxSimultaneousLights).toBe(0);
-    expect(fireMat?.alphaMode).toBe(Constants.ALPHA_ADD);
+    expect(fireMat?.alphaMode).toBe(Constants.ALPHA_COMBINE);
     expect(fireMat?.isFrozen).toBe(true);
     expect(smokeMat?.disableLighting).toBe(true);
     expect(smokeMat?.maxSimultaneousLights).toBe(0);
@@ -4292,9 +4292,9 @@ describe("ToxicModelCatalog", () => {
       .find((m) => m.name.includes("OrganicMesh"));
     expect(roamerBody?.material).toBeInstanceOf(PBRMaterial);
 
-    // Burning zombie uses multi-lobe additive flame cluster (zero flat vertical rectangle cards!)
+    // Burning zombie uses high-contrast 4×4 alpha-combined fire flipbook cluster (zero blurry additive blobs!)
     const burnMat = scene.getMaterialByName("zombie-burn-mat") as StandardMaterial | null;
-    expect(burnMat?.alphaMode).toBe(Constants.ALPHA_ADD);
+    expect(burnMat?.alphaMode).toBe(Constants.ALPHA_COMBINE);
 
     // Thunder suppresses rigid #FF6A1A tracer beam cylinders while still rendering billowing flame puffs
     sim.vehicle.kind = "thunder";

@@ -4807,29 +4807,28 @@ function buildSniperScopeSvg(doc: Document): Element {
 
   const defs = createSvgElement(doc, "defs");
 
-  // Peripheral optical dusk vignette outside scope tube (heavy soft-edge outer eye-relief mask, ZERO CSS blur!)
+  // Ultra-subtle outer corner vignette only — real WebGL2 peripheral bokeh blur & 3D scope housing own the outside!
   const outerVignette = createSvgElement(doc, "radialGradient");
   outerVignette.setAttribute("id", "tc-scope-outer-vignette");
   outerVignette.setAttribute("cx", "50%");
   outerVignette.setAttribute("cy", "50%");
-  outerVignette.setAttribute("r", "68%");
-  addSvgGradientStop(doc, outerVignette, "0%", "#020306", "0.94");
-  addSvgGradientStop(doc, outerVignette, "48%", "#030408", "0.88");
-  addSvgGradientStop(doc, outerVignette, "58%", "#05070c", "0.72");
-  addSvgGradientStop(doc, outerVignette, "74%", "#04060b", "0.76");
-  addSvgGradientStop(doc, outerVignette, "88%", "#020306", "0.91");
-  addSvgGradientStop(doc, outerVignette, "100%", "#010204", "0.98");
+  outerVignette.setAttribute("r", "70%");
+  addSvgGradientStop(doc, outerVignette, "0%", "#020306", "0");
+  addSvgGradientStop(doc, outerVignette, "52%", "#030408", "0");
+  addSvgGradientStop(doc, outerVignette, "68%", "#04060b", "0.08");
+  addSvgGradientStop(doc, outerVignette, "86%", "#020306", "0.18");
+  addSvgGradientStop(doc, outerVignette, "100%", "#010204", "0.28");
   defs.appendChild(outerVignette);
 
-  // Soft cast shadow halo immediately outside the ocular housing barrel (simulates eyepiece depth-of-field falloff)
+  // Ultra-light outer drop-shadow framing the 3D optical barrel (ZERO CSS blur!)
   const outerTubeShadow = createSvgElement(doc, "radialGradient");
   outerTubeShadow.setAttribute("id", "tc-scope-outer-tube-shadow");
   outerTubeShadow.setAttribute("cx", "50%");
   outerTubeShadow.setAttribute("cy", "50%");
   outerTubeShadow.setAttribute("r", "56%");
-  addSvgGradientStop(doc, outerTubeShadow, "54%", "#010204", "0.92");
-  addSvgGradientStop(doc, outerTubeShadow, "63%", "#020408", "0.66");
-  addSvgGradientStop(doc, outerTubeShadow, "75%", "#04060c", "0.24");
+  addSvgGradientStop(doc, outerTubeShadow, "54%", "#010204", "0.22");
+  addSvgGradientStop(doc, outerTubeShadow, "63%", "#020408", "0.1");
+  addSvgGradientStop(doc, outerTubeShadow, "75%", "#04060c", "0.02");
   addSvgGradientStop(doc, outerTubeShadow, "100%", "#04060c", "0");
   defs.appendChild(outerTubeShadow);
 
@@ -5022,9 +5021,10 @@ function buildSniperScopeSvg(doc: Document): Element {
   tubeShadowHalo.setAttribute("fill-rule", "evenodd");
   svg.appendChild(tubeShadowHalo);
 
-  // 2. Protruding metallic turret & rifle-mount silhouettes attached around the scope barrel
+  // 2. 2D turret silhouettes kept semantically in DOM at opacity=0 so the real physically-lit 3D scope housing mesh renders cleanly
   const hardwareGroup = createSvgElement(doc, "g");
   hardwareGroup.setAttribute("data-scope-part", "turrets");
+  hardwareGroup.setAttribute("opacity", "0");
 
   // 2a. Top Elevation Turret (machined knurled cylindrical drum crowning upper-left/top shoulder, clear of compass)
   const elevTurretGroup = createSvgElement(doc, "g");
@@ -5156,9 +5156,10 @@ function buildSniperScopeSvg(doc: Document): Element {
 
   svg.appendChild(hardwareGroup);
 
-  // 3. Heavy Weathered Brushed-Gunmetal 3D Ocular Tube Housing (r=288 inner aperture -> r=346 outer casing)
+  // 3. 2D barrel housing kept semantically in DOM at opacity=0 so the physically-lit 3D PBR scope barrel renders unobstructed
   const housingGroup = createSvgElement(doc, "g");
   housingGroup.setAttribute("data-scope-part", "housing");
+  housingGroup.setAttribute("opacity", "0");
 
   const barrelBody = createSvgElement(doc, "path");
   barrelBody.setAttribute(

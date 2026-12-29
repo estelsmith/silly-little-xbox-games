@@ -7,6 +7,7 @@ import { Constants } from "@babylonjs/core/Engines/constants";
 import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
 import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
 import { PointLight } from "@babylonjs/core/Lights/pointLight";
+import { CascadedShadowGenerator } from "@babylonjs/core/Lights/Shadows/cascadedShadowGenerator";
 import { ShadowGenerator } from "@babylonjs/core/Lights/Shadows/shadowGenerator";
 import { ImageProcessingConfiguration } from "@babylonjs/core/Materials/imageProcessingConfiguration";
 import { Material } from "@babylonjs/core/Materials/material";
@@ -629,10 +630,10 @@ function sculptCraggyRockMesh(
   mesh.convertToFlatShadedMesh();
 }
 
-const SHADOW_MAP_SIZE = 1024;
+const SHADOW_MAP_SIZE = 768;
 const SHADOW_FRUSTUM_SIZE = 76;
 const SHADOW_TEXEL_WORLD = SHADOW_FRUSTUM_SIZE / SHADOW_MAP_SIZE;
-const SHADOW_CULL_RADIUS = 24;
+const SHADOW_CULL_RADIUS = 28;
 const SHADOW_CULL_RADIUS_SQ = SHADOW_CULL_RADIUS * SHADOW_CULL_RADIUS;
 const SHADOW_CULL_RADIUS_CATACLYSM = 22;
 const SHADOW_CULL_RADIUS_CATACLYSM_SQ = SHADOW_CULL_RADIUS_CATACLYSM * SHADOW_CULL_RADIUS_CATACLYSM;
@@ -735,6 +736,9 @@ interface AtmospherePreset {
   readonly fogDensity: number;
   readonly moonHex: string;
   readonly moonIntensity: number;
+  readonly sunDirX: number;
+  readonly sunDirY: number;
+  readonly sunDirZ: number;
   readonly ambientSkyHex: string;
   readonly ambientGroundHex: string;
   readonly ambientIntensity: number;
@@ -764,11 +768,14 @@ const ATMOSPHERE_PRESETS: Readonly<Record<SkyDomeBiomeId, AtmospherePreset>> = {
     fogG: 0.39,
     fogB: 0.31,
     fogDensity: 0.0046,
-    moonHex: "#FFBE6E",
-    moonIntensity: 1.78,
-    ambientSkyHex: "#BA9E8E",
-    ambientGroundHex: "#6E5644",
-    ambientIntensity: 0.92,
+    moonHex: "#FFBC64",
+    moonIntensity: 2.55,
+    sunDirX: 0.56,
+    sunDirY: -0.52,
+    sunDirZ: 0.64,
+    ambientSkyHex: "#9A8EB0",
+    ambientGroundHex: "#2C2019",
+    ambientIntensity: 0.56,
     horizonHex: "#D89A6C",
     horizonAlpha: 0.17,
     distantRidgeHex: "#44324A",
@@ -779,9 +786,9 @@ const ATMOSPHERE_PRESETS: Readonly<Record<SkyDomeBiomeId, AtmospherePreset>> = {
     skyTintR: 1,
     skyTintG: 1,
     skyTintB: 1,
-    pipelineExposure: 1.07,
-    pipelineContrast: 1.18,
-    shadowDarkness: 0.14,
+    pipelineExposure: 1.08,
+    pipelineContrast: 1.25,
+    shadowDarkness: 0.07,
     stormLightning: false,
     rainVisible: false,
   },
@@ -793,11 +800,14 @@ const ATMOSPHERE_PRESETS: Readonly<Record<SkyDomeBiomeId, AtmospherePreset>> = {
     fogG: 0.31,
     fogB: 0.34,
     fogDensity: 0.0076,
-    moonHex: "#BCE4F8",
-    moonIntensity: 1.42,
-    ambientSkyHex: "#8CB8C6",
-    ambientGroundHex: "#4A5C66",
-    ambientIntensity: 0.88,
+    moonHex: "#CBEBFC",
+    moonIntensity: 2.15,
+    sunDirX: -0.48,
+    sunDirY: -0.68,
+    sunDirZ: 0.55,
+    ambientSkyHex: "#6A98A8",
+    ambientGroundHex: "#1A242B",
+    ambientIntensity: 0.52,
     horizonHex: "#3C626C",
     horizonAlpha: 0.16,
     distantRidgeHex: "#1A333C",
@@ -808,9 +818,9 @@ const ATMOSPHERE_PRESETS: Readonly<Record<SkyDomeBiomeId, AtmospherePreset>> = {
     skyTintR: 1,
     skyTintG: 1,
     skyTintB: 1,
-    pipelineExposure: 1.06,
-    pipelineContrast: 1.18,
-    shadowDarkness: 0.14,
+    pipelineExposure: 1.07,
+    pipelineContrast: 1.24,
+    shadowDarkness: 0.07,
     stormLightning: true,
     rainVisible: true,
   },
@@ -822,11 +832,14 @@ const ATMOSPHERE_PRESETS: Readonly<Record<SkyDomeBiomeId, AtmospherePreset>> = {
     fogG: 0.51,
     fogB: 0.48,
     fogDensity: 0.0062,
-    moonHex: "#FFF0CE",
-    moonIntensity: 1.72,
-    ambientSkyHex: "#9AC2B8",
-    ambientGroundHex: "#485E4C",
-    ambientIntensity: 0.88,
+    moonHex: "#FFF1CE",
+    moonIntensity: 2.48,
+    sunDirX: -0.58,
+    sunDirY: -0.66,
+    sunDirZ: 0.48,
+    ambientSkyHex: "#7CA8B0",
+    ambientGroundHex: "#202E24",
+    ambientIntensity: 0.54,
     horizonHex: "#6A948A",
     horizonAlpha: 0.18,
     distantRidgeHex: "#2C4C46",
@@ -837,9 +850,9 @@ const ATMOSPHERE_PRESETS: Readonly<Record<SkyDomeBiomeId, AtmospherePreset>> = {
     skyTintR: 0.9,
     skyTintG: 1.0,
     skyTintB: 0.96,
-    pipelineExposure: 1.04,
-    pipelineContrast: 1.18,
-    shadowDarkness: 0.14,
+    pipelineExposure: 1.06,
+    pipelineContrast: 1.24,
+    shadowDarkness: 0.07,
     stormLightning: false,
     rainVisible: false,
   },
@@ -851,24 +864,27 @@ const ATMOSPHERE_PRESETS: Readonly<Record<SkyDomeBiomeId, AtmospherePreset>> = {
     fogG: 0.24,
     fogB: 0.34,
     fogDensity: 0.0066,
-    moonHex: "#FFD082",
-    moonIntensity: 1.62,
-    ambientSkyHex: "#7EA6BA",
-    ambientGroundHex: "#826248",
-    ambientIntensity: 0.96,
+    moonHex: "#FFD280",
+    moonIntensity: 2.42,
+    sunDirX: -0.22,
+    sunDirY: -0.44,
+    sunDirZ: -0.87,
+    ambientSkyHex: "#5C8FA8",
+    ambientGroundHex: "#28221D",
+    ambientIntensity: 0.58,
     horizonHex: "#588290",
     horizonAlpha: 0.16,
     distantRidgeHex: "#164860",
     distantRidgeAlpha: 0.11,
-    groundRoughness: 0.58,
-    groundTintHex: "#9E968E",
+    groundRoughness: 0.54,
+    groundTintHex: "#968E86",
     skyUOffset: -0.46,
     skyTintR: 1,
     skyTintG: 1,
     skyTintB: 1,
-    pipelineExposure: 1.06,
-    pipelineContrast: 1.18,
-    shadowDarkness: 0.14,
+    pipelineExposure: 1.08,
+    pipelineContrast: 1.26,
+    shadowDarkness: 0.07,
     stormLightning: false,
     rainVisible: true,
   },
@@ -880,24 +896,27 @@ const ATMOSPHERE_PRESETS: Readonly<Record<SkyDomeBiomeId, AtmospherePreset>> = {
     fogG: 0.25,
     fogB: 0.15,
     fogDensity: 0.0096,
-    moonHex: "#FFA668",
-    moonIntensity: 1.28,
-    ambientSkyHex: "#D89060",
-    ambientGroundHex: "#5A4032",
-    ambientIntensity: 0.9,
+    moonHex: "#FFAA66",
+    moonIntensity: 2.1,
+    sunDirX: -0.46,
+    sunDirY: -0.54,
+    sunDirZ: -0.7,
+    ambientSkyHex: "#B87450",
+    ambientGroundHex: "#2A1B16",
+    ambientIntensity: 0.56,
     horizonHex: "#B8663A",
     horizonAlpha: 0.2,
     distantRidgeHex: "#562E22",
     distantRidgeAlpha: 0.16,
-    groundRoughness: 0.74,
-    groundTintHex: "#A89484",
+    groundRoughness: 0.72,
+    groundTintHex: "#A48E7E",
     skyUOffset: 0.03,
     skyTintR: 1.08,
     skyTintG: 0.64,
     skyTintB: 0.46,
-    pipelineExposure: 1.02,
-    pipelineContrast: 1.16,
-    shadowDarkness: 0.2,
+    pipelineExposure: 1.05,
+    pipelineContrast: 1.24,
+    shadowDarkness: 0.1,
     stormLightning: true,
     rainVisible: true,
   },
@@ -1203,22 +1222,30 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       this.moonLight.autoCalcShadowZBounds = false;
       this.moonLight.shadowFrustumSize = SHADOW_FRUSTUM_SIZE;
       this.moonLight.shadowMinZ = -40;
-      this.moonLight.shadowMaxZ = 95;
+      this.moonLight.shadowMaxZ = 92;
       this.moonLight.shadowOrthoScale = 0.05;
 
-      const sg = new ShadowGenerator(SHADOW_MAP_SIZE, this.moonLight);
-      sg.usePercentageCloserFiltering = true;
-      sg.filteringQuality = ShadowGenerator.QUALITY_LOW;
-      sg.forceBackFacesOnly = true;
-      sg.bias = 0.0005;
-      sg.normalBias = 0.018;
-      sg.darkness = 0.18;
-      sg.frustumEdgeFalloff = 0.14;
-      const shadowMap = sg.getShadowMap();
+      // Crisp 2-cascade Cascaded Shadow Maps (CSM) for tight near-field ground/vehicle/structure shadows
+      // within 30 Hz refreshRate budget (ZERO SSAO2RenderingPipeline — avoids GlowLayer+HDR blank-canvas conflict!)
+      const csm = new CascadedShadowGenerator(SHADOW_MAP_SIZE, this.moonLight);
+      csm.numCascades = 2;
+      csm.stabilizeCascades = true;
+      csm.lambda = 0.78;
+      csm.cascadeBlendPercentage = 0.08;
+      csm.autoCalcDepthBounds = false;
+      csm.shadowMaxZ = 68;
+      csm.usePercentageCloserFiltering = true;
+      csm.filteringQuality = ShadowGenerator.QUALITY_LOW;
+      csm.forceBackFacesOnly = true;
+      csm.bias = 0.0007;
+      csm.normalBias = 0.016;
+      csm.darkness = 0.08;
+      csm.penumbraDarkness = 0.74;
+      const shadowMap = csm.getShadowMap();
       if (shadowMap) {
-        shadowMap.refreshRate = 2; // 30 Hz shadows at 60 FPS: cuts shadow-pass CPU/GPU cost in half
+        shadowMap.refreshRate = 3; // 20 Hz CSM cascade updates at 60 FPS: keeps Metal/Xbox GPU spikes at 0 frames > 33ms
       }
-      this.shadowGenerator = sg;
+      this.shadowGenerator = csm;
 
       const hubY = sampleTerrainHeight(layout.hubSpawn.x, layout.hubSpawn.z);
       this.updateShadowFrustum(layout.hubSpawn.x, hubY, layout.hubSpawn.z, layout.hubSpawn.yaw);
@@ -1284,6 +1311,12 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       this.scene.fogDensity = preset.fogDensity;
       this.moonLight.diffuse.copyFrom(Color3.FromHexString(preset.moonHex));
       this.moonLight.intensity = preset.moonIntensity;
+      this.lightDir.set(preset.sunDirX, preset.sunDirY, preset.sunDirZ).normalize();
+      this.moonLight.direction.copyFrom(this.lightDir);
+      Vector3.CrossToRef(Vector3.Up(), this.lightDir, this.lightRight);
+      this.lightRight.normalize();
+      Vector3.CrossToRef(this.lightDir, this.lightRight, this.lightUp);
+      this.lightUp.normalize();
       this.ambientLight.diffuse.copyFrom(Color3.FromHexString(preset.ambientSkyHex));
       this.ambientLight.groundColor.copyFrom(Color3.FromHexString(preset.ambientGroundHex));
       this.ambientLight.intensity = preset.ambientIntensity;
@@ -1431,7 +1464,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     const isOp3 = biomeId === "neon-motel";
     this.op2DaylightRoot?.setEnabled(biomeId === "church-damned");
     this.op3MotelRoot?.setEnabled(isOp3);
-    this.op1ValleyRoadMesh?.setEnabled(biomeId !== "church-damned");
+    this.op1ValleyRoadMesh?.setEnabled(isOp1);
     this.helipadSkirtMesh?.setEnabled(biomeId !== "church-damned");
     this.helipadPadMesh?.setEnabled(biomeId !== "church-damned");
     this.op1FissureRimsMesh?.setEnabled(isOp1);
@@ -1620,30 +1653,31 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         radii.push(4.8 * sc);
       };
       // Northern horizon PNW conifer clusters framing the sunrise corridor with varied old-growth & sapling silhouettes
-      const groveCenters = [-66, -50, -35, -22, 22, 36, 51, 67] as const;
+      // (3 tiers per grove trims far fog-occluded >90m conifers for peak Cataclysm triangle headroom)
+      const groveCenters = [-60, -45, -32, -21, 21, 33, 46, 60] as const;
       for (const gx of groveCenters) {
-        for (let k = 0; k < 4; k += 1) {
-          const tx = gx + (motelRng() - 0.5) * 12.0;
+        for (let k = 0; k < 3; k += 1) {
+          const tx = gx + (motelRng() - 0.5) * 10.5;
           if (Math.abs(tx) < 13.5) continue;
-          const tz = 65 + k * 7.2 + motelRng() * 9.5;
+          const tz = 65 + k * 7.4 + motelRng() * 7.5;
           const tierScale =
             k === 0
-              ? 0.72 + motelRng() * 0.42
+              ? 0.78 + motelRng() * 0.42
               : k === 1
-                ? 1.18 + motelRng() * 0.58
-                : 1.52 + motelRng() * 0.72;
+                ? 1.22 + motelRng() * 0.55
+                : 1.54 + motelRng() * 0.65;
           addMotelFir(tx, tz, tierScale);
         }
       }
       // Irregular flanking conifer groves along West & East valley approaches (breaking uniform rows!)
-      for (let z = -34; z <= 58; z += 9.5) {
+      for (let z = -32; z <= 54; z += 10.5) {
         for (const side of [-1, 1] as const) {
           const baseDist = z > 14 ? 27.5 : 17.5;
-          const clusterCount = motelRng() > 0.38 ? 2 : 1;
+          const clusterCount = motelRng() > 0.5 ? 2 : 1;
           for (let c = 0; c < clusterCount; c += 1) {
-            const tx = side * (baseDist + c * 6.5 + motelRng() * 11.5);
-            const tz = z + (motelRng() - 0.5) * 4.8;
-            const sc = c === 0 ? 0.8 + motelRng() * 0.95 : 1.35 + motelRng() * 0.75;
+            const tx = side * (baseDist + c * 6.5 + motelRng() * 9.5);
+            const tz = z + (motelRng() - 0.5) * 4.5;
+            const sc = c === 0 ? 0.85 + motelRng() * 0.9 : 1.35 + motelRng() * 0.7;
             addMotelFir(tx, tz, sc);
           }
         }
@@ -2135,9 +2169,10 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         }
         if (distSq > keepSq) {
           const along = dx * fwdX + dz * fwdZ;
-          if (along < -rad - 2.5) {
+          const behindCos = cataclysmActive ? 0.02 : -0.14;
+          if (along < -rad - 2.0) {
             const invDist = 1 / Math.sqrt(distSq);
-            if (along * invDist < -0.22) {
+            if (along * invDist < behindCos) {
               continue;
             }
           }
@@ -2762,7 +2797,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       this.applyThinInstanceBatchMatrices(this.pineBatchInstance, this.pineBatchData, {
         cullBatchId: "dead-pine",
         maxDistDefault: 96,
-        maxDistCataclysm: 58,
+        maxDistCataclysm: 48,
         keepWithinDist: 12,
       });
     } else {
@@ -2812,7 +2847,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
           singleMeshName: "glb-cliff-boulder-batch",
           cullBatchId: "cliff-boulder",
           maxDistDefault: 145,
-          maxDistCataclysm: 92,
+          maxDistCataclysm: 70,
           keepWithinDist: 16,
         },
       );
@@ -2823,7 +2858,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         singleMeshName: "glb-sludge-arch-horizon-batch",
         cullBatchId: "sludge-tendril-arch-horizon",
         maxDistDefault: 165,
-        maxDistCataclysm: 105,
+        maxDistCataclysm: 82,
         keepWithinDist: 20,
       });
     }
@@ -3196,6 +3231,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     this.buildStaticColliders();
     this.buildOutpostHubStructures();
     this.buildBiomeLandmarks();
+    this.buildSculptedTerrainReliefAndAoSkirts();
     this.buildExteriorMilCrateAnchors();
     this.buildSetDressing();
     this.buildPropsAndPylons();
@@ -5133,11 +5169,23 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       mudPuddleMeshes.push(craterWater);
     }
 
-    this.mergeStaticGroup("static-mud-banks", mudBankMeshes, mudBankMat);
-    this.mergeStaticGroup("static-mud-sludge", mudSludgeMeshes, mudSludgeMat, {
-      receiveShadows: true,
-    });
-    this.mergeStaticGroup("static-mud-puddles", mudPuddleMeshes, puddleMat);
+    const mergedMudBanks = this.mergeStaticGroup("static-mud-banks", mudBankMeshes, mudBankMat);
+    const mergedMudSludge = this.mergeStaticGroup(
+      "static-mud-sludge",
+      mudSludgeMeshes,
+      mudSludgeMat,
+      {
+        receiveShadows: true,
+      },
+    );
+    const mergedMudPuddles = this.mergeStaticGroup(
+      "static-mud-puddles",
+      mudPuddleMeshes,
+      puddleMat,
+    );
+    if (mergedMudBanks) this.op1OnlyNodes.push(mergedMudBanks);
+    if (mergedMudSludge) this.op1OnlyNodes.push(mergedMudSludge);
+    if (mergedMudPuddles) this.op1OnlyNodes.push(mergedMudPuddles);
 
     // Sculpted wet-mud tire-rut track ribbons & organic roadside puddle patches along OP 01 Swamp road & shoulders (1 draw call!)
     const op1WetRutParts: Mesh[] = [];
@@ -5990,57 +6038,105 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       const baseY = sampleTerrainHeight(cx, cz);
 
       if (box.kind === "wall") {
-        // Segment long perimeter walls along X so they step cleanly up hillside flanks with buried skirts
-        const segCount = Math.max(1, Math.ceil(w / 14));
+        // Segment long perimeter walls along X with weathered height variation, breach notches & vertical damp-grime vertex AO
+        const segCount = Math.max(1, Math.ceil(w / 10));
         const segW = w / segCount;
         const skirtH = 2.2;
+        const wallRng = createRng(Math.abs(Math.round(box.minX * 31 + box.maxX * 17)) + 4129);
         for (let s = 0; s < segCount; s += 1) {
           const sx = box.minX + (s + 0.5) * segW;
           const segY = sampleTerrainHeight(sx, cz);
+          const isDamagedSeg =
+            (s === 2 || s === 5 || s === 7) && Math.abs(sx) > 13 && Math.abs(sx) < 48;
+          const heightJitter = isDamagedSeg ? -0.78 - wallRng() * 0.42 : (wallRng() - 0.5) * 0.32;
+          const segHeight = Math.max(2.6, box.height + heightJitter);
           const wallMesh = CreateBox(
             `collider-${box.id}-seg-${String(s)}`,
-            { width: segW + 0.08, height: box.height + skirtH, depth: d },
+            { width: segW + 0.08, height: segHeight + skirtH, depth: d },
             this.scene,
           );
+          // Bake dark damp mud/moss vertex-color AO gradient from bottom up to weathered concrete top
+          applyMeshVertexColorGradient(wallMesh, 0.36, 0.39, 0.37, 0.96, 0.98, 0.95);
           wallMesh.parent = this.worldRoot;
-          wallMesh.position.set(sx, segY + (box.height - skirtH) * 0.5, cz);
+          wallMesh.position.set(sx, segY + (segHeight - skirtH) * 0.5, cz);
           wallMeshes.push(wallMesh);
 
+          // Stepped concrete coping slab (broken/tilted on damaged breach segments)
           const cap = CreateBox(
             `wall-cap-${box.id}-${String(s)}`,
-            { width: segW + 0.22, height: 0.36, depth: d + 0.44 },
+            {
+              width: isDamagedSeg ? segW * 0.62 : segW + 0.22,
+              height: 0.36,
+              depth: d + 0.44,
+            },
             this.scene,
           );
           cap.parent = this.worldRoot;
-          cap.position.set(sx, segY + box.height + 0.16, cz);
+          cap.position.set(
+            sx + (isDamagedSeg ? (s % 2 === 0 ? -0.9 : 0.9) : 0),
+            segY + segHeight + 0.14,
+            cz,
+          );
+          if (isDamagedSeg) {
+            cap.rotation.z = s % 2 === 0 ? -0.09 : 0.09;
+          }
           op1SteelTrimMeshes.push(cap);
 
-          const rail = CreateBox(
-            `wall-rail-${box.id}-${String(s)}`,
-            { width: segW + 0.08, height: 0.1, depth: 0.12 },
-            this.scene,
-          );
-          rail.parent = this.worldRoot;
-          rail.position.set(sx, segY + box.height + 0.72, cz - d * 0.45);
-          op1SteelTrimMeshes.push(rail);
+          if (!isDamagedSeg) {
+            const rail = CreateBox(
+              `wall-rail-${box.id}-${String(s)}`,
+              { width: segW + 0.08, height: 0.1, depth: 0.12 },
+              this.scene,
+            );
+            rail.parent = this.worldRoot;
+            rail.position.set(sx, segY + segHeight + 0.72, cz - d * 0.45);
+            op1SteelTrimMeshes.push(rail);
+          } else {
+            // Exposed bent steel rebar stubs protruding from weathered concrete breach notch
+            for (let rb = -1; rb <= 1; rb += 1) {
+              const rebar = CreateCylinder(
+                `wall-rebar-${box.id}-${String(s)}-${String(rb)}`,
+                { height: 0.95, diameter: 0.06, tessellation: 5 },
+                this.scene,
+              );
+              rebar.parent = this.worldRoot;
+              rebar.position.set(sx + rb * 1.15, segY + segHeight + 0.35, cz - d * 0.15);
+              rebar.rotation.set(0.22 * rb, 0, -0.28 + rb * 0.18);
+              op1SteelTrimMeshes.push(rebar);
+            }
+          }
         }
 
-        // Reinforced vertical structural buttresses & intermediate shadow ribs every 7m along OP 01 perimeter walls
-        for (let px = box.minX + 3.5; px <= box.maxX - 3.5; px += 7) {
+        // Reinforced vertical structural buttresses, angled foot gussets & shadow ribs every 6.5m along OP 01 perimeter walls
+        for (let px = box.minX + 3.5; px <= box.maxX - 3.5; px += 6.5) {
           const py = sampleTerrainHeight(px, cz);
-          const isMajor = Math.round((px - box.minX) / 7) % 2 === 0;
+          const isMajor = Math.round((px - box.minX) / 6.5) % 2 === 0;
           const pilaster = CreateBox(
             `wall-pil-${box.id}-${String(Math.round(px))}`,
             {
-              width: isMajor ? 0.92 : 0.38,
-              height: box.height + (isMajor ? 1.8 : 1.4),
-              depth: isMajor ? 3.35 : d + 0.36,
+              width: isMajor ? 0.96 : 0.42,
+              height: box.height + (isMajor ? 1.85 : 1.4),
+              depth: isMajor ? 3.55 : d + 0.44,
             },
             this.scene,
           );
           pilaster.parent = this.worldRoot;
           pilaster.position.set(px, py + (box.height - 1.4) * 0.5, cz);
           op1SteelTrimMeshes.push(pilaster);
+
+          if (isMajor && Math.abs(px) < 52) {
+            // Sloped concrete buttress knee bracing the wall foot into the swamp soil
+            const gusset = CreateBox(
+              `wall-gusset-${box.id}-${String(Math.round(px))}`,
+              { width: 0.84, height: 2.1, depth: 1.55 },
+              this.scene,
+            );
+            gusset.parent = this.worldRoot;
+            gusset.position.set(px, py + 0.62, cz - d * 0.62);
+            gusset.rotation.x = 0.42;
+            applyMeshVertexColorGradient(gusset, 0.32, 0.35, 0.34, 0.86, 0.88, 0.86);
+            wallMeshes.push(gusset);
+          }
         }
       } else if (box.kind === "building") {
         if (box.height <= 1.35) {
@@ -6270,6 +6366,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
     const mergedOp1Walls = this.mergeStaticGroup("static-colliders-walls", wallMeshes, wallMat, {
       castShadows: true,
+      receiveShadows: true,
     });
     if (mergedOp1Walls) {
       this.op1OnlyNodes.push(mergedOp1Walls);
@@ -10003,6 +10100,786 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     return tex;
   }
 
+  private createGroundSeamAoTexture(): DynamicTexture | null {
+    if (!canCreateProceduralTexture(this.scene)) {
+      return null;
+    }
+    const width = 32;
+    const height = 64;
+    const tex = new DynamicTexture(
+      "toxic-tex-ground-seam-ao",
+      { width, height },
+      this.scene,
+      false,
+    );
+    const ctx = tex.getContext();
+    const img = ctx.getImageData(0, 0, width, height);
+    const data = img.data;
+    // DynamicTexture has invertY = true: canvas bottom (y = height - 1) maps to UV v = 0 (wall seam),
+    // and canvas top (y = 0) maps to UV v = 1 (outer edge fading smoothly to 0.0).
+    for (let y = 0; y < height; y += 1) {
+      const uvV = 1 - y / (height - 1);
+      const falloff = Math.pow(Math.max(0, 1 - uvV), 1.85);
+      const a = Math.round(falloff * 0.68 * 255);
+      for (let x = 0; x < width; x += 1) {
+        const idx = (y * width + x) * 4;
+        // Subtle organic grit modulation along the seam length
+        const grit = 0.88 + 0.12 * Math.sin(x * 1.15 + y * 0.35);
+        data[idx] = 10;
+        data[idx + 1] = 12;
+        data[idx + 2] = 15;
+        data[idx + 3] = Math.min(255, Math.max(0, Math.round(a * grit)));
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    tex.wrapU = Texture.WRAP_ADDRESSMODE;
+    tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+    tex.hasAlpha = true;
+    tex.anisotropicFilteringLevel = 1;
+    tex.update(false);
+    this.ownedTextures.push(tex);
+    return tex;
+  }
+
+  /**
+   * Builds sculpted vertex-displaced roadside embankment berms, sunken 3D muddy wheel-rut channels,
+   * weathered OP 01 perimeter wall rubble mounds, Hub exterior berms/curbs, and baked dark
+   * ground-seam / wall-base ambient occlusion skirts across OP 01, OP 02, OP 03, and Outpost Hub.
+   * All walkable rut heights remain subtle (+0.01..+0.15m) with outer berms strictly outside road lanes.
+   */
+  private buildSculptedTerrainReliefAndAoSkirts(): void {
+    const aoTex = this.createGroundSeamAoTexture();
+    const aoSkirtMat = this.makeEmissiveMat("toxic-ground-seam-ao-mat", "#090B0E", {
+      alpha: 0.92,
+      backFaceCulling: false,
+      disableDepthWrite: true,
+      freeze: false,
+    });
+    aoSkirtMat.alphaMode = Constants.ALPHA_COMBINE;
+    aoSkirtMat.zOffset = -1.6;
+    aoSkirtMat.maxSimultaneousLights = 0;
+    if (aoTex) {
+      aoSkirtMat.opacityTexture = aoTex;
+    }
+    aoSkirtMat.freeze();
+
+    // Helper: creates a ground-hugging AO strip running along a wall segment (fades outward along normal)
+    const makeAoFloorStrip = (
+      name: string,
+      x0: number,
+      z0: number,
+      x1: number,
+      z1: number,
+      widthOut: number,
+      normalSign: 1 | -1,
+      biomeId: BiomeId,
+      yBias = 0.042,
+    ): Mesh => {
+      const dx = x1 - x0;
+      const dz = z1 - z0;
+      const len = Math.max(0.5, Math.hypot(dx, dz));
+      const nx = (-dz / len) * normalSign;
+      const nz = (dx / len) * normalSign;
+      const segs = Math.max(2, Math.min(18, Math.ceil(len / 5.5)));
+      const positions: number[] = [];
+      const normals: number[] = [];
+      const uvs: number[] = [];
+      const indices: number[] = [];
+      for (let i = 0; i <= segs; i += 1) {
+        const t = i / segs;
+        const px = x0 + dx * t;
+        const pz = z0 + dz * t;
+        const ox = px + nx * widthOut;
+        const oz = pz + nz * widthOut;
+        const py = sampleTerrainHeightAnalytical(px, pz, biomeId) + yBias;
+        const oy = sampleTerrainHeightAnalytical(ox, oz, biomeId) + yBias;
+        positions.push(px, py, pz, ox, oy, oz);
+        normals.push(0, 1, 0, 0, 1, 0);
+        uvs.push(t * len * 0.25, 0, t * len * 0.25, 1);
+        if (i < segs) {
+          const base = i * 2;
+          indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+        }
+      }
+      const mesh = new Mesh(name, this.scene);
+      const vd = new VertexData();
+      vd.positions = positions;
+      vd.normals = normals;
+      vd.uvs = uvs;
+      vd.indices = indices;
+      vd.applyToMesh(mesh, false);
+      return mesh;
+    };
+
+    // Helper: creates a vertical wall-base AO skirt rising up from the floor seam
+    const makeAoWallStrip = (
+      name: string,
+      x0: number,
+      z0: number,
+      x1: number,
+      z1: number,
+      heightUp: number,
+      normalOffset: number,
+      normalSign: 1 | -1,
+      biomeId: BiomeId,
+    ): Mesh => {
+      const dx = x1 - x0;
+      const dz = z1 - z0;
+      const len = Math.max(0.5, Math.hypot(dx, dz));
+      const nx = (-dz / len) * normalSign;
+      const nz = (dx / len) * normalSign;
+      const segs = Math.max(2, Math.min(18, Math.ceil(len / 5.5)));
+      const positions: number[] = [];
+      const normals: number[] = [];
+      const uvs: number[] = [];
+      const indices: number[] = [];
+      for (let i = 0; i <= segs; i += 1) {
+        const t = i / segs;
+        const px = x0 + dx * t + nx * normalOffset;
+        const pz = z0 + dz * t + nz * normalOffset;
+        const py = sampleTerrainHeightAnalytical(px, pz, biomeId) - 0.04;
+        positions.push(px, py, pz, px, py + heightUp, pz);
+        normals.push(nx, 0, nz, nx, 0, nz);
+        uvs.push(t * len * 0.25, 0, t * len * 0.25, 1);
+        if (i < segs) {
+          const base = i * 2;
+          indices.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+        }
+      }
+      const mesh = new Mesh(name, this.scene);
+      const vd = new VertexData();
+      vd.positions = positions;
+      vd.normals = normals;
+      vd.uvs = uvs;
+      vd.indices = indices;
+      vd.applyToMesh(mesh, false);
+      return mesh;
+    };
+
+    // Helper: sculpted vertex-displaced roadside embankment berm ribbon (strictly outside walkable road lanes)
+    const makeSculptedBermRibbon = (
+      name: string,
+      biomeId: BiomeId,
+      zStart: number,
+      zEnd: number,
+      side: -1 | 1,
+      innerDist: number,
+      outerDist: number,
+      peakHeight: number,
+      subX: number,
+      subZ: number,
+      seed: number,
+      centerXFn: (z: number) => number,
+      tintBase: readonly [number, number, number],
+      tintCrest: readonly [number, number, number],
+      excludeZRange?: readonly [number, number],
+    ): Mesh => {
+      const width = outerDist - innerDist;
+      const length = zEnd - zStart;
+      const midZ = (zStart + zEnd) * 0.5;
+      const mesh = CreateGround(
+        name,
+        { width, height: length, subdivisionsX: subX, subdivisionsY: subZ, updatable: false },
+        this.scene,
+      );
+      const pos = mesh.getVerticesData(VertexBuffer.PositionKind);
+      const uvs = mesh.getVerticesData(VertexBuffer.UVKind);
+      const indices = mesh.getIndices();
+      if (pos && indices) {
+        const out = new Float32Array(pos.length);
+        const colors = new Float32Array((pos.length / 3) * 4);
+        const tiledUvs = uvs ? new Float32Array(uvs.length) : null;
+        for (let i = 0; i < pos.length; i += 3) {
+          const lx = pos[i] ?? 0;
+          const lz = pos[i + 2] ?? 0;
+          const wz = midZ + lz;
+          // u across berm width: 0 at inner road shoulder, 1 at outer ridge edge
+          const uRaw = lx / width + 0.5;
+          const u = side > 0 ? uRaw : 1 - uRaw;
+          const distFromCenter = innerDist + u * width;
+          const wx = centerXFn(wz) + side * distFromCenter;
+          const baseY = sampleTerrainHeightAnalytical(wx, wz, biomeId);
+
+          // Smooth bell-shaped embankment profile: buried -0.14m at road edge, crests around u=0.58, tucks back at u=1
+          const riseProfile = Math.sin(Math.pow(Math.max(0, Math.min(1, u)), 0.78) * Math.PI);
+          const zFade =
+            smoothstepRange(zStart, zStart + 4.5, wz) * (1 - smoothstepRange(zEnd - 4.5, zEnd, wz));
+          let gateFade = 1;
+          if (excludeZRange) {
+            const [g0, g1] = excludeZRange;
+            if (wz > g0 && wz < g1) {
+              const distEdge = Math.min(wz - g0, g1 - wz);
+              gateFade = Math.max(0, 1 - distEdge / 2.2);
+            }
+          }
+          const n1 = Math.sin(wz * 0.24 + seed * 1.3 + u * 4.2);
+          const n2 = Math.cos(wz * 0.53 - seed * 2.1 + u * 7.8);
+          const n3 = Math.sin(wz * 0.11 + side * 1.7);
+          const crag = Math.sin(wx * 1.35 + wz * 1.15 + seed) * 0.14 * riseProfile;
+          const undulation = 0.62 + 0.26 * n1 + 0.14 * n2 + 0.14 * n3;
+          const shoulderTuck =
+            u < 0.08 ? -0.16 * (1 - u / 0.08) : u > 0.92 ? -0.22 * ((u - 0.92) / 0.08) : 0;
+          const h = Math.max(
+            -0.18,
+            riseProfile * peakHeight * undulation * zFade * gateFade + crag + shoulderTuck,
+          );
+
+          out[i] = wx;
+          out[i + 1] = baseY + h;
+          out[i + 2] = wz;
+
+          // World-space planar UVs matching toxic-valley-ground (224x224 with uScale=28 -> crisp 8m/tile PBR detail!)
+          if (tiledUvs) {
+            const ui = (i / 3) * 2;
+            tiledUvs[ui] = wx / 224 + 0.5;
+            tiledUvs[ui + 1] = wz / 224 + 0.5;
+          }
+
+          const ci = (i / 3) * 4;
+          const crestT = Math.max(0, Math.min(1, h / Math.max(0.25, peakHeight)));
+          // Darken road-to-berm ditch seam (u < 0.22) for baked crevice AO
+          const seamAo = u < 0.22 ? 0.56 + 0.44 * (u / 0.22) : 1.0;
+          colors[ci] = (tintBase[0] + (tintCrest[0] - tintBase[0]) * crestT) * seamAo;
+          colors[ci + 1] = (tintBase[1] + (tintCrest[1] - tintBase[1]) * crestT) * seamAo;
+          colors[ci + 2] = (tintBase[2] + (tintCrest[2] - tintBase[2]) * crestT) * seamAo;
+          colors[ci + 3] = 1;
+        }
+        const normals = new Float32Array(out.length);
+        VertexData.ComputeNormals(out, indices, normals);
+        mesh.setVerticesData(VertexBuffer.PositionKind, out, false);
+        mesh.setVerticesData(VertexBuffer.NormalKind, normals, false);
+        mesh.setVerticesData(VertexBuffer.ColorKind, colors, false);
+        if (tiledUvs) {
+          mesh.setVerticesData(VertexBuffer.UVKind, tiledUvs, false);
+        }
+        mesh.refreshBoundingInfo();
+      }
+      return mesh;
+    };
+
+    // Helper: sculpted 3D muddy wheel-rut channel corridor (subtle +0.01..+0.15m ridges + displaced normals!)
+    const makeSculptedMudRutsMesh = (
+      name: string,
+      biomeId: BiomeId,
+      zStart: number,
+      zEnd: number,
+      width: number,
+      subX: number,
+      subZ: number,
+      seed: number,
+    ): Mesh => {
+      const length = zEnd - zStart;
+      const midZ = (zStart + zEnd) * 0.5;
+      const mesh = CreateGround(
+        name,
+        { width, height: length, subdivisionsX: subX, subdivisionsY: subZ, updatable: false },
+        this.scene,
+      );
+      const pos = mesh.getVerticesData(VertexBuffer.PositionKind);
+      const uvs = mesh.getVerticesData(VertexBuffer.UVKind);
+      const indices = mesh.getIndices();
+      if (pos && indices) {
+        const out = new Float32Array(pos.length);
+        const colors = new Float32Array((pos.length / 3) * 4);
+        const halfW = width * 0.5;
+        const tiledUvs = uvs ? new Float32Array(uvs.length) : null;
+        for (let i = 0; i < pos.length; i += 3) {
+          const lx = pos[i] ?? 0;
+          const lz = pos[i + 2] ?? 0;
+          const wz = midZ + lz;
+          const wx = lx;
+          const baseY = sampleTerrainHeightAnalytical(wx, wz, biomeId);
+
+          const edgeXFade = Math.max(0, 1 - Math.pow(Math.abs(lx) / Math.max(0.1, halfW), 2.2));
+          const edgeZFade =
+            smoothstepRange(zStart, zStart + 4.0, wz) * (1 - smoothstepRange(zEnd - 4.0, zEnd, wz));
+          const envelope = edgeXFade * edgeZFade;
+
+          // Twin left/right vehicle wheel tracks meandering organically along Z
+          const trackShiftL = Math.sin(wz * 0.085 + seed) * 0.42;
+          const trackShiftR = Math.cos(wz * 0.072 - seed * 0.7) * 0.36;
+          const tracks = [
+            -3.35 + trackShiftL,
+            -1.45 + trackShiftL,
+            1.45 + trackShiftR,
+            3.35 + trackShiftR,
+          ];
+          let minTrackDist = 99;
+          for (let tIdx = 0; tIdx < tracks.length; tIdx += 1) {
+            const d = Math.abs(wx - (tracks[tIdx] ?? 0));
+            if (d < minTrackDist) minTrackDist = d;
+          }
+          // Sunken glossy wheel trough (d < 0.44m) flanked by churned wet-mud ridge rims (d ~ 0.65..1.15m)
+          const trough = Math.exp(-Math.pow(minTrackDist / 0.46, 2));
+          const rim = Math.exp(-Math.pow((minTrackDist - 0.86) / 0.48, 2));
+          const mudNoise =
+            Math.sin(wx * 1.9 + wz * 0.95 + seed) * 0.025 + Math.cos(wx * 3.4 - wz * 1.65) * 0.016;
+          const baseLift = biomeId === "sludge-valley" ? 0.078 : 0.045;
+          const rutHeight = (baseLift + rim * 0.115 - trough * 0.036 + mudNoise) * envelope;
+          const edgeTuck = envelope < 0.08 ? -0.055 * (1 - envelope / 0.08) : 0;
+
+          out[i] = wx;
+          out[i + 1] = baseY + rutHeight + edgeTuck;
+          out[i + 2] = wz;
+
+          // World-space planar UVs matching toxic-valley-ground (224x224 with uScale=28 -> crisp muddy soil grain!)
+          if (tiledUvs) {
+            const ui = (i / 3) * 2;
+            tiledUvs[ui] = wx / 224 + 0.5;
+            tiledUvs[ui + 1] = wz / 224 + 0.5;
+          }
+
+          // Deep wet dark-chocolate mud inside sunken troughs, warmer damp earth on raised ridges
+          const ci = (i / 3) * 4;
+          const shade = 0.74 + rim * 0.24 - trough * 0.36;
+          colors[ci] = Math.max(0.24, Math.min(1, shade * 0.98));
+          colors[ci + 1] = Math.max(0.24, Math.min(1, shade * 0.94));
+          colors[ci + 2] = Math.max(0.24, Math.min(1, shade * 0.9));
+          colors[ci + 3] = 1;
+        }
+        const normals = new Float32Array(out.length);
+        VertexData.ComputeNormals(out, indices, normals);
+        mesh.setVerticesData(VertexBuffer.PositionKind, out, false);
+        mesh.setVerticesData(VertexBuffer.NormalKind, normals, false);
+        mesh.setVerticesData(VertexBuffer.ColorKind, colors, false);
+        if (tiledUvs) {
+          mesh.setVerticesData(VertexBuffer.UVKind, tiledUvs, false);
+        }
+        mesh.refreshBoundingInfo();
+      }
+      return mesh;
+    };
+
+    // Shared PBR earth/mud berm materials (frozen, 0 extra textures — reuses existing compiled terrain/mud PBR maps!)
+    const mossyBermMat = this.makePbrSurfaceMat("toxic-sculpted-berm-moss-mat", "#7E8E72", {
+      albedoTexture: this.textures?.terrainDiffuse ?? null,
+      bumpTexture: this.textures?.terrainBump ?? null,
+      bumpLevel: 0.95,
+      roughness: 0.78,
+      metallic: 0.0,
+      environmentIntensity: 0.42,
+      maxLights: 3,
+      freeze: true,
+    });
+    const wetMudRutMat = this.makePbrSurfaceMat("toxic-sculpted-mud-rut-mat", "#5A5046", {
+      albedoTexture: this.textures?.terrainDiffuse ?? null,
+      bumpTexture: this.textures?.terrainBump ?? null,
+      bumpLevel: 1.35,
+      roughness: 0.54,
+      metallic: 0.0,
+      environmentIntensity: 0.36,
+      maxLights: 4,
+      freeze: true,
+    });
+    const rubbleConcreteMat = this.makePbrSurfaceMat("toxic-sculpted-rubble-mat", "#7E8284", {
+      albedoTexture: this.textures?.concreteDiffuse ?? null,
+      bumpTexture: this.textures?.concreteBump ?? null,
+      bumpLevel: 0.88,
+      roughness: 0.84,
+      metallic: 0.0,
+      environmentIntensity: 0.38,
+      maxLights: 3,
+      freeze: true,
+    });
+
+    // =========================================================================
+    // 1. OP 02 (Church of the Damned): Sculpted Mossy Highway Berms + Forecourt Apron + AO Skirts
+    // =========================================================================
+    if (this.op2DaylightRoot) {
+      const op2BermParts: Mesh[] = [];
+      for (const side of [-1, 1] as const) {
+        op2BermParts.push(
+          makeSculptedBermRibbon(
+            `op2-highway-berm-${String(side)}`,
+            "church-damned",
+            -46,
+            46,
+            side,
+            5.35,
+            17.5,
+            1.85,
+            8,
+            34,
+            side > 0 ? 11.4 : 23.7,
+            sampleChurchHighwayCenterX,
+            [0.64, 0.76, 0.52],
+            [0.94, 1.0, 0.78],
+            [11.5, 19.5],
+          ),
+        );
+        // Sculpted mossy earth embankment softening the church cloister flanks (z = 44..74)
+        op2BermParts.push(
+          makeSculptedBermRibbon(
+            `op2-church-flank-berm-${String(side)}`,
+            "church-damned",
+            42,
+            74,
+            side,
+            12.4,
+            23.0,
+            2.15,
+            6,
+            14,
+            side > 0 ? 37.2 : 41.9,
+            () => 0,
+            [0.62, 0.74, 0.5],
+            [0.9, 0.98, 0.74],
+          ),
+        );
+      }
+      this.mergeStaticGroup("op2-sculpted-highway-berms", op2BermParts, mossyBermMat, {
+        parent: this.op2DaylightRoot,
+        receiveShadows: true,
+      });
+
+      // OP 02 Baked Ground-Seam AO Skirts around Church base, cloister walls & forecourt curb
+      const op2AoParts: Mesh[] = [
+        makeAoFloorStrip("op2-ao-cloister-w", -22.2, 38, -22.2, 62, 2.2, -1, "church-damned"),
+        makeAoFloorStrip("op2-ao-cloister-e", 22.2, 38, 22.2, 62, 2.2, 1, "church-damned"),
+        makeAoWallStrip(
+          "op2-ao-cloister-w-up",
+          -22.2,
+          38,
+          -22.2,
+          62,
+          1.15,
+          0.06,
+          -1,
+          "church-damned",
+        ),
+        makeAoWallStrip("op2-ao-cloister-e-up", 22.2, 38, 22.2, 62, 1.15, 0.06, 1, "church-damned"),
+        makeAoFloorStrip("op2-ao-church-front", -8.8, 52.8, 8.8, 52.8, 2.6, -1, "church-damned"),
+        makeAoFloorStrip("op2-ao-church-west", -8.8, 52.8, -8.8, 72.0, 2.4, 1, "church-damned"),
+        makeAoFloorStrip("op2-ao-church-east", 8.8, 52.8, 8.8, 72.0, 2.4, -1, "church-damned"),
+      ];
+      this.mergeStaticGroup("op2-ground-seam-ao", op2AoParts, aoSkirtMat, {
+        parent: this.op2DaylightRoot,
+      });
+    }
+
+    // =========================================================================
+    // 2. OP 03 (Neon Motel Cataclysm): Sculpted 3D Muddy Wheel-Rut Channels + Embankments + Motel Curbs + AO
+    // =========================================================================
+    if (this.op3MotelRoot) {
+      const op3Ruts = makeSculptedMudRutsMesh(
+        "op3-sculpted-mud-ruts",
+        "neon-motel",
+        -38,
+        48,
+        16.4,
+        24,
+        44,
+        5.3,
+      );
+      this.mergeStaticGroup("op3-sculpted-mud-ruts", [op3Ruts], wetMudRutMat, {
+        parent: this.op3MotelRoot,
+        receiveShadows: true,
+      });
+
+      const op3BermParts: Mesh[] = [];
+      for (const side of [-1, 1] as const) {
+        op3BermParts.push(
+          makeSculptedBermRibbon(
+            `op3-roadside-berm-${String(side)}`,
+            "neon-motel",
+            -38,
+            19,
+            side,
+            8.0,
+            19.8,
+            1.75,
+            8,
+            24,
+            side > 0 ? 61.3 : 73.1,
+            () => 0,
+            [0.36, 0.34, 0.32],
+            [0.62, 0.58, 0.52],
+          ),
+        );
+      }
+      this.mergeStaticGroup("op3-sculpted-roadside-berms", op3BermParts, mossyBermMat, {
+        parent: this.op3MotelRoot,
+        receiveShadows: true,
+      });
+
+      // Broken weathered concrete parking curb stops framing Motel courtyard flanks (grounds motel wings & Ambulance!)
+      const op3CurbParts: Mesh[] = [];
+      const curbRng = createRng(82411);
+      for (const side of [-1, 1] as const) {
+        for (let z = 21; z <= 49; z += 4.2) {
+          const cx = side * 14.35 + (curbRng() - 0.5) * 0.14;
+          const cy = sampleTerrainHeightAnalytical(cx, z, "neon-motel");
+          const curb = CreateBox(
+            `op3-parking-curb-${String(side)}-${String(z)}`,
+            { width: 0.42, height: 0.26, depth: 3.1 + curbRng() * 0.6 },
+            this.scene,
+          );
+          curb.position.set(cx, cy + 0.08, z);
+          curb.rotation.set(
+            (curbRng() - 0.5) * 0.05,
+            (curbRng() - 0.5) * 0.07,
+            (curbRng() - 0.5) * 0.06,
+          );
+          applyMeshVertexColorGradient(curb, 0.42, 0.42, 0.44, 0.88, 0.86, 0.84);
+          op3CurbParts.push(curb);
+        }
+      }
+      this.mergeStaticGroup("op3-motel-parking-curbs", op3CurbParts, rubbleConcreteMat, {
+        parent: this.op3MotelRoot,
+        receiveShadows: true,
+      });
+
+      // OP 03 Baked Ground-Seam AO Skirts along Motel West/East wings & North Lobby base
+      const op3AoParts: Mesh[] = [
+        makeAoFloorStrip("op3-ao-motel-w", -16.8, 20, -16.8, 52, 2.5, -1, "neon-motel"),
+        makeAoFloorStrip("op3-ao-motel-e", 16.8, 20, 16.8, 52, 2.5, 1, "neon-motel"),
+        makeAoFloorStrip("op3-ao-motel-nw", -24.0, 52.0, -8.0, 52.0, 2.4, -1, "neon-motel"),
+        makeAoFloorStrip("op3-ao-motel-ne", 8.0, 52.0, 24.0, 52.0, 2.4, -1, "neon-motel"),
+        makeAoWallStrip("op3-ao-motel-w-up", -16.8, 20, -16.8, 52, 1.05, 0.08, -1, "neon-motel"),
+        makeAoWallStrip("op3-ao-motel-e-up", 16.8, 20, 16.8, 52, 1.05, 0.08, 1, "neon-motel"),
+      ];
+      this.mergeStaticGroup("op3-ground-seam-ao", op3AoParts, aoSkirtMat, {
+        parent: this.op3MotelRoot,
+      });
+    }
+
+    // =========================================================================
+    // 3. OP 01 (Sludge Valley Swamp): Wall-Base Earthen Mounds, Concrete Rubble Slabs, Mud Ruts & Wall AO
+    // =========================================================================
+    const op1Ruts = makeSculptedMudRutsMesh(
+      "op1-sculpted-mud-ruts",
+      "sludge-valley",
+      -42,
+      8.5,
+      11.6,
+      18,
+      28,
+      2.1,
+    );
+    const mergedOp1Ruts = this.mergeStaticGroup("op1-sculpted-mud-ruts", [op1Ruts], wetMudRutMat, {
+      receiveShadows: true,
+    });
+    if (mergedOp1Ruts) {
+      this.op1OnlyNodes.push(mergedOp1Ruts);
+    }
+
+    // Sculpted earthen mounds piled irregularly against OP 01 concrete perimeter wall faces (breaks flat floor-wall seam!)
+    const op1WallMoundParts: Mesh[] = [];
+    const op1RubbleParts: Mesh[] = [];
+    const op1Rng = createRng(91237);
+    const wallSideSpans: readonly (readonly [number, number])[] = [
+      [-48, -10.4],
+      [10.4, 48],
+    ];
+    for (const [xStart, xEnd] of wallSideSpans) {
+      const spanW = xEnd - xStart;
+      const midX = (xStart + xEnd) * 0.5;
+      const mound = CreateGround(
+        `op1-wall-mound-${String(Math.round(midX))}`,
+        { width: spanW, height: 5.2, subdivisionsX: 20, subdivisionsY: 5, updatable: false },
+        this.scene,
+      );
+      const pos = mound.getVerticesData(VertexBuffer.PositionKind);
+      const uvs = mound.getVerticesData(VertexBuffer.UVKind);
+      const indices = mound.getIndices();
+      if (pos && indices) {
+        const out = new Float32Array(pos.length);
+        const colors = new Float32Array((pos.length / 3) * 4);
+        const tiledUvs = uvs ? new Float32Array(uvs.length) : null;
+        for (let i = 0; i < pos.length; i += 3) {
+          const lx = pos[i] ?? 0;
+          const lz = pos[i + 2] ?? 0;
+          const wx = midX + lx;
+          // lz runs from -2.6 (south ground) to +2.6 (piled high right against wall face at z=10.8)
+          const wz = 8.4 + lz;
+          const baseY = sampleTerrainHeightAnalytical(wx, wz, "sludge-valley");
+          const vWall = Math.max(0, Math.min(1, (lz + 2.6) / 5.2));
+          const xFade =
+            smoothstepRange(xStart, xStart + 2.8, wx) * (1 - smoothstepRange(xEnd - 2.8, xEnd, wx));
+          const moundWave =
+            0.55 + 0.35 * Math.sin(wx * 0.32 + 1.2) + 0.22 * Math.cos(wx * 0.71 - 0.8);
+          const peakH = Math.pow(vWall, 1.45) * 1.55 * moundWave * xFade;
+          const edgeTuck = vWall < 0.14 ? -0.14 * (1 - vWall / 0.14) : 0;
+          out[i] = wx;
+          out[i + 1] = baseY + peakH + edgeTuck;
+          out[i + 2] = wz;
+
+          if (tiledUvs) {
+            const ui = (i / 3) * 2;
+            tiledUvs[ui] = wx / 224 + 0.5;
+            tiledUvs[ui + 1] = wz / 224 + 0.5;
+          }
+
+          const ci = (i / 3) * 4;
+          // Deep damp mud-earth darkening right at the wall seam & base
+          const aoShade = 0.42 + 0.34 * (1 - vWall * 0.55);
+          colors[ci] = aoShade * 0.88;
+          colors[ci + 1] = aoShade * 0.94;
+          colors[ci + 2] = aoShade * 0.84;
+          colors[ci + 3] = 1;
+        }
+        const normals = new Float32Array(out.length);
+        VertexData.ComputeNormals(out, indices, normals);
+        mound.setVerticesData(VertexBuffer.PositionKind, out, false);
+        mound.setVerticesData(VertexBuffer.NormalKind, normals, false);
+        mound.setVerticesData(VertexBuffer.ColorKind, colors, false);
+        if (tiledUvs) {
+          mound.setVerticesData(VertexBuffer.UVKind, tiledUvs, false);
+        }
+        mound.refreshBoundingInfo();
+      }
+      op1WallMoundParts.push(mound);
+
+      // Tumbled broken concrete rubble slabs leaning against the wall foot
+      for (let rx = xStart + 2.5; rx <= xEnd - 2.5; rx += 5.4) {
+        const rz = 9.4 + (op1Rng() - 0.5) * 1.25;
+        const ry = sampleTerrainHeightAnalytical(rx, rz, "sludge-valley");
+        const slab = CreateBox(
+          `op1-wall-rubble-${String(Math.round(rx))}`,
+          {
+            width: 1.05 + op1Rng() * 1.15,
+            height: 0.34 + op1Rng() * 0.38,
+            depth: 0.85 + op1Rng() * 0.72,
+          },
+          this.scene,
+        );
+        slab.position.set(rx, ry + 0.18 + op1Rng() * 0.25, rz);
+        slab.rotation.set(
+          0.18 + (op1Rng() - 0.5) * 0.42,
+          op1Rng() * Math.PI,
+          (op1Rng() - 0.5) * 0.35,
+        );
+        applyMeshVertexColorGradient(slab, 0.34, 0.38, 0.38, 0.82, 0.85, 0.84);
+        op1RubbleParts.push(slab);
+      }
+    }
+    const mergedOp1Mounds = this.mergeStaticGroup(
+      "op1-wall-base-berms",
+      op1WallMoundParts,
+      mossyBermMat,
+      { receiveShadows: true },
+    );
+    if (mergedOp1Mounds) {
+      this.op1OnlyNodes.push(mergedOp1Mounds);
+    }
+    const mergedOp1Rubble = this.mergeStaticGroup(
+      "op1-wall-rubble-slabs",
+      op1RubbleParts,
+      rubbleConcreteMat,
+      { receiveShadows: true },
+    );
+    if (mergedOp1Rubble) {
+      this.op1OnlyNodes.push(mergedOp1Rubble);
+    }
+
+    // OP 01 Baked Ground-Seam AO Skirts hugging perimeter walls & Blast Gate footings
+    const op1AoParts: Mesh[] = [
+      makeAoFloorStrip("op1-ao-wall-w-s", -52, 10.5, -9.2, 10.5, 2.8, -1, "sludge-valley"),
+      makeAoFloorStrip("op1-ao-wall-e-s", 9.2, 10.5, 52, 10.5, 2.8, -1, "sludge-valley"),
+      makeAoWallStrip("op1-ao-wall-w-up", -52, 10.55, -9.2, 10.55, 1.35, 0.08, -1, "sludge-valley"),
+      makeAoWallStrip("op1-ao-wall-e-up", 9.2, 10.55, 52, 10.55, 1.35, 0.08, -1, "sludge-valley"),
+    ];
+    const mergedOp1Ao = this.mergeStaticGroup("op1-ground-seam-ao", op1AoParts, aoSkirtMat);
+    if (mergedOp1Ao) {
+      this.op1OnlyNodes.push(mergedOp1Ao);
+    }
+
+    // =========================================================================
+    // 4. Outpost Hub: Exterior Rocky/Earthen Berms + Tarmac Curbs + Wall-Base AO Skirts
+    // =========================================================================
+    const hubBermParts: Mesh[] = [
+      makeSculptedBermRibbon(
+        "hub-ext-berm-w",
+        "sludge-valley",
+        -88,
+        -46,
+        -1,
+        24.2,
+        36.0,
+        2.35,
+        6,
+        16,
+        103.4,
+        () => 0,
+        [0.44, 0.4, 0.36],
+        [0.72, 0.68, 0.58],
+      ),
+      makeSculptedBermRibbon(
+        "hub-ext-berm-e",
+        "sludge-valley",
+        -88,
+        -46,
+        1,
+        21.6,
+        34.0,
+        2.25,
+        6,
+        16,
+        117.9,
+        () => 0,
+        [0.44, 0.4, 0.36],
+        [0.72, 0.68, 0.58],
+      ),
+    ];
+    this.mergeStaticGroup("hub-exterior-berms", hubBermParts, mossyBermMat, {
+      receiveShadows: true,
+    });
+
+    // Hub Perimeter Concrete Curbs & Ground-Seam AO Skirts grounding Barracks & 360° perimeter walls
+    const hubCurbParts: Mesh[] = [];
+    const hubY = sampleTerrainHeight(-2, -66);
+    for (const [cx, cz, cw, cd] of [
+      [-14.2, -48.95, 19.6, 0.52],
+      [12.2, -48.95, 16.4, 0.52],
+      [-23.9, -66.8, 0.52, 35.6],
+      [20.2, -55.0, 0.52, 12.0],
+      [-2.0, -84.6, 44.2, 0.52],
+      [11.8, -71.5, 0.36, 15.8],
+    ] as const) {
+      const curb = CreateBox(
+        `hub-tarmac-curb-${String(cx)}-${String(cz)}`,
+        { width: cw, height: 0.24, depth: cd },
+        this.scene,
+      );
+      curb.position.set(cx, hubY + 0.08, cz);
+      applyMeshVertexColorGradient(curb, 0.46, 0.44, 0.42, 0.9, 0.88, 0.84);
+      hubCurbParts.push(curb);
+    }
+    this.mergeStaticGroup("hub-perimeter-curbs", hubCurbParts, rubbleConcreteMat, {
+      receiveShadows: true,
+    });
+
+    const hubAoParts: Mesh[] = [
+      makeAoFloorStrip(
+        "hub-ao-north-w",
+        -24.0,
+        -49.1,
+        -6.2,
+        -49.1,
+        2.1,
+        -1,
+        "sludge-valley",
+        0.052,
+      ),
+      makeAoFloorStrip("hub-ao-north-e", 4.2, -49.1, 20.5, -49.1, 2.1, -1, "sludge-valley", 0.052),
+      makeAoFloorStrip("hub-ao-west", -23.8, -84.5, -23.8, -49.1, 2.1, -1, "sludge-valley", 0.052),
+      makeAoFloorStrip("hub-ao-east", 20.2, -62.0, 20.2, -49.1, 2.1, 1, "sludge-valley", 0.052),
+      makeAoFloorStrip(
+        "hub-ao-barracks-front",
+        11.9,
+        -79.0,
+        11.9,
+        -64.0,
+        2.2,
+        1,
+        "sludge-valley",
+        0.052,
+      ),
+      makeAoFloorStrip("hub-ao-south", -24.0, -84.5, 20.5, -84.5, 2.0, 1, "sludge-valley", 0.052),
+    ];
+    this.mergeStaticGroup("hub-ground-seam-ao", hubAoParts, aoSkirtMat);
+  }
+
   /**
    * Creates biome-gated TransformNode anchors for exterior `mil-crate-cluster.glb` tactical clutter
    * across OP 01 Swamp perimeter, OP 02 Church highway/pad, and OP 03 Motel lot.
@@ -11812,6 +12689,20 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       }
     }
 
+    // Ground heavy structural landmarks & Hub fixtures firmly into terrain with dark contact AO pads
+    addWorldDecal(17.2, -71.5, 11.2, 17.5, 0); // Hub Barracks footprint
+    addWorldDecal(-10.5, -59.5, 7.6, 5.2, 0); // Hub Firing Range sandbag pit
+    addWorldDecal(7.5, -60.5, 6.4, 9.6, 0); // Hub Vehicle Canopy bay
+    if (biomeId === "sludge-valley") {
+      addWorldDecal(-10.2, 12.0, 4.4, 5.2, 0); // Blast Gate West pylon
+      addWorldDecal(10.2, 12.0, 4.4, 5.2, 0); // Blast Gate East pylon
+    } else if (biomeId === "church-damned") {
+      addWorldDecal(0, 62.5, 21.0, 26.0, 0); // St. Godard's Church base
+    } else {
+      addWorldDecal(-10.4, 6.8, 4.6, 3.8, 0.22); // Neon MOTEL sign plinth
+      addWorldDecal(-15.5, -12.0, 4.2, 4.2, 0.42); // Roadside billboard footing
+    }
+
     mesh.unfreezeWorldMatrix();
     mesh.doNotSyncBoundingInfo = false;
     if (mats.length > 0) {
@@ -11918,14 +12809,16 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     const rubbleMats: number[] = [];
     const tussockMats: number[] = [];
 
-    // Road shoulders & embankments across OP 01, OP 02, and OP 03
-    for (let z = -44; z <= 54; z += 3.8) {
-      if (z > 8 && z < 15.5) continue;
+    // Road shoulders & sculpted embankments across OP 01, OP 02, and OP 03 (dense low-ground basalt rubble + PNW undergrowth!)
+    for (let z = -44; z <= 56; z += 2.8) {
+      if (z > 8.5 && z < 15.0) continue;
+      const roadCenterX = biomeId === "church-damned" ? sampleChurchHighwayCenterX(z) : 0;
       for (const side of [-1, 1]) {
-        const rx = side * (5.8 + rng() * 4.6);
-        const rz = z + (rng() - 0.5) * 2.2;
+        const innerOff = biomeId === "neon-motel" ? 5.6 : 5.4;
+        const rx = roadCenterX + side * (innerOff + rng() * 6.2);
+        const rz = z + (rng() - 0.5) * 2.1;
         const ry = this.sampleBiomeHeight(rx, rz, biomeId);
-        const rScale = 0.72 + rng() * 1.15;
+        const rScale = 0.68 + rng() * 1.25;
         pushThinInstanceMatrix(
           rubbleMats,
           rx,
@@ -11935,7 +12828,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
           rng() * Math.PI * 2,
           0,
           rScale,
-          rScale * (0.75 + rng() * 0.45),
+          rScale * (0.72 + rng() * 0.5),
           rScale,
           sc,
           pos,
@@ -11943,10 +12836,10 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
           m,
         );
 
-        const tx = side * (6.2 + rng() * 5.2);
-        const tz = z + (rng() - 0.5) * 2.4;
+        const tx = roadCenterX + side * (innerOff + 0.4 + rng() * 6.8);
+        const tz = z + (rng() - 0.5) * 2.2;
         const ty = this.sampleBiomeHeight(tx, tz, biomeId);
-        const tScale = 0.78 + rng() * 0.85;
+        const tScale = 0.72 + rng() * 0.92;
         pushThinInstanceMatrix(
           tussockMats,
           tx,
@@ -11956,7 +12849,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
           rng() * Math.PI * 2,
           0,
           tScale,
-          tScale * (0.75 + rng() * 0.5),
+          tScale * (0.72 + rng() * 0.52),
           tScale,
           sc,
           pos,
@@ -11966,23 +12859,167 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       }
     }
 
+    // Biome-specific seam-breaking rubble & undergrowth (perimeter wall bases, church cloister, motel curbs)
+    if (biomeId === "sludge-valley") {
+      for (let wx = -44; wx <= 44; wx += 4.2) {
+        if (Math.abs(wx) < 10.5) continue;
+        const wz = 9.4 + (rng() - 0.5) * 1.8;
+        const wy = this.sampleBiomeHeight(wx, wz, biomeId);
+        const rs = 0.95 + rng() * 1.35;
+        pushThinInstanceMatrix(
+          rubbleMats,
+          wx,
+          wy - 0.02,
+          wz,
+          0,
+          rng() * Math.PI * 2,
+          0,
+          rs * 1.2,
+          rs * 0.95,
+          rs,
+          sc,
+          pos,
+          q,
+          m,
+        );
+        if (rng() > 0.35) {
+          const ts = 0.85 + rng() * 0.75;
+          pushThinInstanceMatrix(
+            tussockMats,
+            wx + (rng() - 0.5) * 1.6,
+            wy - 0.03,
+            wz - 0.9,
+            0,
+            rng() * Math.PI * 2,
+            0,
+            ts,
+            ts * 0.9,
+            ts,
+            sc,
+            pos,
+            q,
+            m,
+          );
+        }
+      }
+    } else if (biomeId === "church-damned") {
+      for (let z = 36; z <= 68; z += 4.4) {
+        for (const side of [-1, 1]) {
+          const cx = side * (12.8 + rng() * 5.8);
+          const cy = this.sampleBiomeHeight(cx, z, biomeId);
+          const rs = 0.88 + rng() * 1.1;
+          pushThinInstanceMatrix(
+            rubbleMats,
+            cx,
+            cy - 0.03,
+            z,
+            0,
+            rng() * Math.PI * 2,
+            0,
+            rs,
+            rs * 0.85,
+            rs,
+            sc,
+            pos,
+            q,
+            m,
+          );
+          const ts = 0.92 + rng() * 0.85;
+          pushThinInstanceMatrix(
+            tussockMats,
+            cx + side * 0.9,
+            cy - 0.04,
+            z + 1.1,
+            0,
+            rng() * Math.PI * 2,
+            0,
+            ts,
+            ts * 1.05,
+            ts,
+            sc,
+            pos,
+            q,
+            m,
+          );
+        }
+      }
+    } else {
+      // Sparse wet mud gravel chunks along rut shoulders & motel curb seams (keeps central rut lanes clean!)
+      for (let z = -30; z <= 48; z += 4.6) {
+        for (const side of [-1, 1]) {
+          const mx = side * (13.6 + rng() * 2.8);
+          const my = this.sampleBiomeHeight(mx, z, biomeId);
+          const rs = 0.85 + rng() * 1.05;
+          pushThinInstanceMatrix(
+            rubbleMats,
+            mx,
+            my - 0.03,
+            z,
+            0,
+            rng() * Math.PI * 2,
+            0,
+            rs,
+            rs * 0.78,
+            rs,
+            sc,
+            pos,
+            q,
+            m,
+          );
+          if (z < 20 && rng() > 0.35) {
+            const shoulderX = side * (4.4 + rng() * 2.2);
+            const sy = this.sampleBiomeHeight(shoulderX, z, biomeId);
+            const sScale = 0.52 + rng() * 0.55;
+            pushThinInstanceMatrix(
+              rubbleMats,
+              shoulderX,
+              sy - 0.02,
+              z + (rng() - 0.5) * 1.4,
+              0,
+              rng() * Math.PI * 2,
+              0,
+              sScale,
+              sScale * 0.55,
+              sScale,
+              sc,
+              pos,
+              q,
+              m,
+            );
+          }
+        }
+      }
+    }
+
     // Hub yard rubble near curbs & organic grass tussocks strictly along outer dirt/concrete perimeter fences (ZERO grass in middle of concrete yard!)
     for (const [hx, hz, isTussock] of [
       [-13.8, -50.2, false],
       [-9.2, -52.4, false],
       [-4.2, -50.4, false],
+      [4.4, -50.2, false],
+      [11.6, -50.6, false],
       [14.8, -51.4, false],
       [-13.6, -68.0, false],
+      [-21.2, -62.4, false],
+      [-21.5, -73.2, false],
+      [-12.4, -81.8, false],
       [-6.4, -79.6, false],
+      [6.8, -81.6, false],
       [12.4, -79.4, false],
       [14.2, -64.8, false],
+      [14.0, -76.4, false],
       [-15.2, -56.4, true],
+      [-22.2, -54.8, true],
+      [-22.4, -66.5, true],
+      [-22.0, -78.4, true],
       [-15.4, -64.8, true],
       [-15.0, -79.8, true],
       [-4.6, -80.4, true],
       [5.2, -80.2, true],
       [18.2, -64.2, true],
       [18.0, -56.8, true],
+      [14.2, -49.6, true],
+      [-12.4, -49.6, true],
     ] as const) {
       const hy = sampleTerrainHeight(hx, hz);
       const s = 0.65 + rng() * 0.48;
@@ -13856,7 +14893,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
               singleMeshName: "glb-cliff-boulder-batch",
               cullBatchId: "cliff-boulder",
               maxDistDefault: 145,
-              maxDistCataclysm: 92,
+              maxDistCataclysm: 70,
               keepWithinDist: 16,
             });
             this.cliffBoulderBatchInstance = inst;
@@ -13892,7 +14929,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
               singleMeshName: "glb-sludge-arch-horizon-batch",
               cullBatchId: "sludge-tendril-arch-horizon",
               maxDistDefault: 165,
-              maxDistCataclysm: 105,
+              maxDistCataclysm: 82,
               keepWithinDist: 20,
             });
             this.sludgeArchBatchInstance = inst;

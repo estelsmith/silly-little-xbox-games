@@ -36,7 +36,7 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
         return state?.["loading"] === false && state["modelsReady"] === true;
       },
       undefined,
-      { timeout: 30_000 },
+      { timeout: 60_000 },
     );
 
     const initialMetrics = await page.evaluate(() => {

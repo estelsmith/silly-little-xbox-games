@@ -3,6 +3,7 @@ import "@babylonjs/core/Meshes/thinInstanceMesh";
 import type { Camera } from "@babylonjs/core/Cameras/camera";
 import { Constants } from "@babylonjs/core/Engines/constants";
 import type { Material } from "@babylonjs/core/Materials/material";
+import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
@@ -1417,6 +1418,7 @@ export class ToxicViewmodelRenderer {
 
   private readonly viewmodelRoot: TransformNode;
   private readonly gunRigPivot: TransformNode;
+  private readonly sniperAdsScopeRoot: TransformNode;
   private readonly batRigPivot: TransformNode;
   private readonly batHandAnchor: TransformNode;
   private readonly offhandThrowRoot: TransformNode;
@@ -1550,7 +1552,7 @@ export class ToxicViewmodelRenderer {
   private handRight: AnimatedSubPart | null = null;
   private handLeft: AnimatedSubPart | null = null;
 
-  private readonly ownedMaterials: StandardMaterial[] = [];
+  private readonly ownedMaterials: Material[] = [];
   private readonly fallbackMaterials: StandardMaterial[] = [];
   private readonly ownedMeshes: Mesh[] = [];
   private readonly ownedTextures: DynamicTexture[] = [];
@@ -1607,6 +1609,10 @@ export class ToxicViewmodelRenderer {
 
     this.gunRigPivot = new TransformNode("toxic-vm-gun-pivot", scene);
     this.gunRigPivot.parent = this.viewmodelRoot;
+
+    this.sniperAdsScopeRoot = this.buildSniperAdsScopeHousing(scene);
+    this.sniperAdsScopeRoot.parent = this.viewmodelRoot;
+    this.sniperAdsScopeRoot.setEnabled(false);
 
     this.batRigPivot = new TransformNode("toxic-vm-bat-pivot", scene);
     this.batRigPivot.parent = this.viewmodelRoot;
@@ -2958,7 +2964,7 @@ export class ToxicViewmodelRenderer {
     hex: string,
     spec: number,
     maxLights: number,
-    bucket: StandardMaterial[],
+    bucket: Material[],
   ): StandardMaterial {
     const mat = new StandardMaterial(name, this.scene);
     mat.diffuseColor = Color3.FromHexString(hex);
@@ -4920,6 +4926,20 @@ export class ToxicViewmodelRenderer {
     if (this.sniperScopeHiddenCached !== sniperScopeActive) {
       this.sniperScopeHiddenCached = sniperScopeActive;
       this.gunRigPivot.setEnabled(!sniperScopeActive);
+      this.sniperAdsScopeRoot.setEnabled(sniperScopeActive);
+    }
+    if (sniperScopeActive) {
+      // Align 3D optical scope inner aperture (r=1.0 at zLocal=0) pixel-accurately with r=288/360=0.800 NDC
+      const scopeDistZ = 0.42;
+      const halfHeightAtZ = scopeDistZ * Math.tan(Math.max(0.18, this.camera.fov) * 0.5);
+      const scopeScale = halfHeightAtZ * 0.8;
+      // Subtle breathing + recoil kick so the physically lit 3D housing feels attached to the rifle
+      const breathT = sim.visualTimeSec;
+      const breathX = Math.cos(breathT * 1.45) * 0.0012 * halfHeightAtZ;
+      const breathY = Math.sin(breathT * 2.15) * 0.0016 * halfHeightAtZ;
+      const recoilZ = -player.recoilKick * 0.018;
+      this.sniperAdsScopeRoot.position.set(breathX, breathY, scopeDistZ + recoilZ);
+      this.sniperAdsScopeRoot.scaling.set(scopeScale, scopeScale, scopeScale);
     }
 
     // Modulate EOTech holo reticle, tinted optical glass, and shotgun tritium dot visibility cleanly with ADS blend
@@ -5389,7 +5409,229 @@ export class ToxicViewmodelRenderer {
     this.offhandThrowRoot.dispose();
     this.batHandAnchor.dispose();
     this.batRigPivot.dispose();
+    this.sniperAdsScopeRoot.dispose();
     this.gunRigPivot.dispose();
     this.viewmodelRoot.dispose();
+  }
+
+  /**
+   * Builds a physically lit 3D PBR MK110 Sniper optical ocular housing mounted directly in front
+   * of the ADS camera: stepped baffled gunmetal barrel, chamfered bevel rim, machined windage &
+   * elevation turrets, upper-right cantilever strut, and lower-left crimson receiver lug.
+   */
+  private buildSniperAdsScopeHousing(scene: Scene): TransformNode {
+    const root = new TransformNode("vm-sniper-ads-scope-root", scene);
+
+    // Use physical PBRMaterial when scene IBL is active (live game), falling back to lit StandardMaterial
+    // in isolated NullEngine unit tests so PBR doesn't lazily allocate an unowned environmentBRDFTexture.
+    const makeScopeMat = (
+      matName: string,
+      hex: string,
+      metallic: number,
+      roughness: number,
+      envIntensity: number,
+      backFaceCulling: boolean,
+    ): Material => {
+      if (scene.environmentTexture) {
+        const pbr = new PBRMaterial(matName, scene);
+        pbr.albedoColor = Color3.FromHexString(hex);
+        pbr.metallic = metallic;
+        pbr.roughness = roughness;
+        pbr.environmentIntensity = envIntensity;
+        pbr.backFaceCulling = backFaceCulling;
+        pbr.maxSimultaneousLights = 4;
+        pbr.freeze();
+        this.ownedMaterials.push(pbr);
+        return pbr;
+      }
+      const std = new StandardMaterial(matName, scene);
+      std.diffuseColor = Color3.FromHexString(hex);
+      const spec = Math.max(0.08, 1 - roughness) * (0.4 + metallic * 0.6);
+      std.specularColor = new Color3(spec, spec, spec);
+      std.specularPower = 18 + (1 - roughness) * 48;
+      std.backFaceCulling = backFaceCulling;
+      std.maxSimultaneousLights = 4;
+      std.freeze();
+      this.ownedMaterials.push(std);
+      return std;
+    };
+
+    const barrelMat = makeScopeMat("vm-sniper-ads-barrel-pbr", "#242A34", 0.8, 0.28, 1.0, false);
+    const rubberMat = makeScopeMat("vm-sniper-ads-rubber-pbr", "#101318", 0.08, 0.78, 0.65, false);
+    const crimsonLugMat = makeScopeMat(
+      "vm-sniper-ads-crimson-pbr",
+      "#6C181C",
+      0.62,
+      0.42,
+      0.85,
+      true,
+    );
+
+    // Helper: builds a 48-segment revolved hollow cylindrical tube section around Z axis
+    // Profile points are [radius, z] ordered from inner aperture -> front rim -> outer casing -> rear rim -> inner aperture
+    const buildRevolvedRing = (
+      name: string,
+      profile: readonly (readonly [number, number])[],
+      segments: number,
+    ): Mesh => {
+      const positions: number[] = [];
+      const normals: number[] = [];
+      const uvs: number[] = [];
+      const indices: number[] = [];
+      const profLen = profile.length;
+      for (let s = 0; s <= segments; s += 1) {
+        const u = s / segments;
+        const ang = u * Math.PI * 2;
+        const ca = Math.cos(ang);
+        const sa = Math.sin(ang);
+        for (let p = 0; p < profLen; p += 1) {
+          const cur = profile[p];
+          if (!cur) continue;
+          const prev = profile[(p - 1 + profLen) % profLen] ?? cur;
+          const next = profile[(p + 1) % profLen] ?? cur;
+          const [rad, z] = cur;
+          positions.push(ca * rad, sa * rad, z);
+          // Outward profile normal: points -Z on camera-facing rear bevel, -R on inner lens tunnel, +R on outer casing
+          const dr = next[0] - prev[0];
+          const dz = next[1] - prev[1];
+          const len = Math.hypot(dr, dz) || 1;
+          const nr = -dz / len;
+          const nz = dr / len;
+          normals.push(ca * nr, sa * nr, nz);
+          uvs.push(u, p / Math.max(1, profLen - 1));
+        }
+      }
+      for (let s = 0; s < segments; s += 1) {
+        const ringA = s * profLen;
+        const ringB = (s + 1) * profLen;
+        for (let p = 0; p < profLen; p += 1) {
+          const pNext = (p + 1) % profLen;
+          const a0 = ringA + p;
+          const a1 = ringA + pNext;
+          const b0 = ringB + p;
+          const b1 = ringB + pNext;
+          indices.push(a0, a1, b0, a1, b1, b0);
+        }
+      }
+      const mesh = new Mesh(name, scene);
+      const vd = new VertexData();
+      vd.positions = positions;
+      vd.normals = normals;
+      vd.uvs = uvs;
+      vd.indices = indices;
+      vd.applyToMesh(mesh, false);
+      return mesh;
+    };
+
+    // 1. Main anodized gunmetal ocular housing & recessed stepped inner baffle barrel
+    const barrelProfile: readonly (readonly [number, number])[] = [
+      [1.0, 0.0],
+      [1.01, 0.04],
+      [1.03, 0.045],
+      [1.03, 0.09],
+      [1.05, 0.095],
+      [1.05, 0.14],
+      [1.09, 0.16],
+      [1.19, 0.15],
+      [1.21, 0.08],
+      [1.21, -0.05],
+      [1.17, -0.08],
+      [1.08, -0.08],
+      [1.03, -0.04],
+    ];
+    const barrelParts: Mesh[] = [buildRevolvedRing("vm-sniper-ads-barrel-ring", barrelProfile, 48)];
+
+    // Machined 3 o'clock windage turret drum + collar
+    const windCollar = CreateCylinder(
+      "vm-sniper-ads-wind-collar",
+      { height: 0.16, diameterTop: 0.3, diameterBottom: 0.34, tessellation: 14 },
+      scene,
+    );
+    windCollar.rotation.z = Math.PI * 0.5;
+    windCollar.position.set(1.24, 0, 0.03);
+    windCollar.computeWorldMatrix(true);
+    barrelParts.push(windCollar);
+
+    const windDrum = CreateCylinder(
+      "vm-sniper-ads-wind-drum",
+      { height: 0.14, diameterTop: 0.25, diameterBottom: 0.27, tessellation: 16 },
+      scene,
+    );
+    windDrum.rotation.z = Math.PI * 0.5;
+    windDrum.position.set(1.36, 0, 0.03);
+    windDrum.computeWorldMatrix(true);
+    barrelParts.push(windDrum);
+
+    // Top-left 11 o'clock elevation turret cap
+    const elevTurret = CreateCylinder(
+      "vm-sniper-ads-elev-turret",
+      { height: 0.18, diameterTop: 0.24, diameterBottom: 0.28, tessellation: 14 },
+      scene,
+    );
+    elevTurret.rotation.z = 0.48;
+    elevTurret.position.set(-0.58, 1.14, 0.04);
+    elevTurret.computeWorldMatrix(true);
+    barrelParts.push(elevTurret);
+
+    // Upper-right 1:30 angled cantilever scope-mount strut (matches reference 1:30 silhouette)
+    const upperStrut = CreateBox(
+      "vm-sniper-ads-upper-strut",
+      { width: 0.28, height: 0.64, depth: 0.16 },
+      scene,
+    );
+    upperStrut.position.set(0.96, 1.02, 0.02);
+    upperStrut.rotation.z = -0.68;
+    upperStrut.computeWorldMatrix(true);
+    barrelParts.push(upperStrut);
+
+    const mergedBarrel =
+      Mesh.MergeMeshes(barrelParts, true, true, undefined, false, false) ?? barrelParts[0];
+    if (mergedBarrel) {
+      mergedBarrel.name = "vm-sniper-ads-housing-metal";
+      mergedBarrel.parent = root;
+      mergedBarrel.material = barrelMat;
+      mergedBarrel.isPickable = false;
+      mergedBarrel.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+      this.ownedMeshes.push(mergedBarrel);
+    }
+
+    // 2. Matte rubberized outer diopter grip collar
+    const rubberProfile: readonly (readonly [number, number])[] = [
+      [1.205, 0.06],
+      [1.235, 0.055],
+      [1.235, -0.045],
+      [1.205, -0.05],
+    ];
+    const rubberRing = buildRevolvedRing("vm-sniper-ads-rubber-collar", rubberProfile, 48);
+    rubberRing.parent = root;
+    rubberRing.material = rubberMat;
+    rubberRing.isPickable = false;
+    rubberRing.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.ownedMeshes.push(rubberRing);
+
+    // 3. Lower-left 7:30 weathered crimson-anodized receiver lug (matches MK110 reference!)
+    const lugParts: Mesh[] = [];
+    const lugPlate = CreateBox(
+      "vm-sniper-ads-crimson-lug",
+      { width: 0.34, height: 0.62, depth: 0.18 },
+      scene,
+    );
+    lugPlate.position.set(-0.92, -0.98, 0.02);
+    lugPlate.rotation.z = -0.74;
+    lugPlate.computeWorldMatrix(true);
+    lugParts.push(lugPlate);
+
+    const mergedLug =
+      Mesh.MergeMeshes(lugParts, true, true, undefined, false, false) ?? lugParts[0];
+    if (mergedLug) {
+      mergedLug.name = "vm-sniper-ads-crimson-mount";
+      mergedLug.parent = root;
+      mergedLug.material = crimsonLugMat;
+      mergedLug.isPickable = false;
+      mergedLug.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+      this.ownedMeshes.push(mergedLug);
+    }
+
+    return root;
   }
 }
