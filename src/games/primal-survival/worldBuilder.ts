@@ -5204,6 +5204,37 @@ export class PrimalWorldBuilder {
   }
 
   /**
+   * Incrementally upgrades only the world visuals matching a single newly loaded Tier-2 model ID.
+   * Returns `true` if any live scene mesh was upgraded.
+   */
+  upgradeLoadedModel(id: PrimalModelId): boolean {
+    if (this.disposed || !this.world || !this.catalog.isLoaded(id)) {
+      return false;
+    }
+    if (id === "alien-obelisk" || id === "supply-beacon" || id === "field-journal") {
+      this.rebuildLandmarksFromModels();
+      return true;
+    }
+    if (
+      id === "palm-tree" ||
+      id === "jungle-tree" ||
+      id === "island-boulder" ||
+      id === "berry-bush"
+    ) {
+      this.rebuildResourceBatchesFromModels();
+      return true;
+    }
+    let upgraded = false;
+    for (const st of this.structureVisuals.values()) {
+      if (!st.usingCompiled && getStructureModelId(st.kind) === id) {
+        this.upgradeStructureVisual(st);
+        upgraded = true;
+      }
+    }
+    return upgraded;
+  }
+
+  /**
    * Toggles Stage 5 shader warmup mode: while active, disables resource distance culling
    * so all compiled foliage, boulder, and ore ThinInstance shaders compile behind the loading screen.
    */

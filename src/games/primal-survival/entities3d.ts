@@ -3255,6 +3255,54 @@ export class PrimalEntities3D {
     this.finalizeModelRebuild();
   }
 
+  /**
+   * Incrementally upgrades only the entity/tool rigs matching a single newly loaded Tier-2 model ID.
+   * Returns `true` if any live entity or viewmodel mesh was upgraded.
+   */
+  upgradeLoadedModel(id: PrimalModelId): boolean {
+    if (this.disposed || !this.baseResourcesBuilt || !this.catalog.isLoaded(id)) {
+      return false;
+    }
+    let upgraded = false;
+    if (id === "survivor-hands") {
+      if (!this.compiledHandsLoaded) {
+        upgraded = this.attachCompiledHandsModel();
+      }
+      return upgraded;
+    }
+    if (id === "survivor") {
+      if (!this.thirdPersonSurvivor.usingCompiled) {
+        this.attachCompiledThirdPersonSurvivor();
+        upgraded = true;
+      }
+      for (const rig of this.dinoRigs.values()) {
+        if (rig.riderRoot && !rig.riderUsingCompiled) {
+          this.attachCompiledRiderModel(rig, rig.riderRoot);
+          upgraded = true;
+        }
+      }
+      return upgraded;
+    }
+    for (const rig of this.dinoRigs.values()) {
+      if (!rig.usingCompiled && rig.species === id) {
+        this.attachCompiledDinoModel(rig);
+        upgraded = true;
+      }
+    }
+    let toolUpgraded = false;
+    for (const tv of this.toolVisuals) {
+      if (!tv.usingCompiled && tv.spec.modelId === id) {
+        this.attachCompiledToolModel(tv);
+        toolUpgraded = true;
+        upgraded = true;
+      }
+    }
+    if (toolUpgraded) {
+      this.attachCompiledHandTools();
+    }
+    return upgraded;
+  }
+
   private purgeUnusedDinoFallbackMaterials(): void {
     if (this.dinoFallbackMats.size === 0) {
       return;

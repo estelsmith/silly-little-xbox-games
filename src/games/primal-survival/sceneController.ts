@@ -33,7 +33,7 @@ import {
   stepCodexGridSelection,
   type ContainerFocusColumn,
 } from "./hudCodex.ts";
-import { PrimalModelCatalog } from "./modelCatalog.ts";
+import { PrimalModelCatalog, TIER1_STARTUP_MODEL_IDS } from "./modelCatalog.ts";
 import { ARTIFACT_CAVE_GEOM, PrimalSimulation } from "./simulation.ts";
 import type {
   CameraViewMode,
@@ -46,6 +46,7 @@ import type {
   HudActions,
   InputMode,
   PlayerStatKey,
+  PrimalModelId,
   PrimalSnapshot,
   PromptAction,
   ResourceId,
@@ -102,6 +103,59 @@ const WHISTLE_WHEEL_OPTIONS: readonly WhistleWheelOption[] = [
 ];
 
 const VALID_SPECIES: readonly DinoSpeciesId[] = ALL_DINO_SPECIES;
+
+const STRUCTURE_TO_MODEL_ID: Readonly<Partial<Record<StructureKind, PrimalModelId>>> = {
+  campfire: "campfire",
+  "thatch-hut": "thatch-hut",
+  "wood-shelter": "wood-shelter",
+  "storage-box": "storage-box",
+  "mortar-pestle": "mortar-pestle",
+  "refining-forge": "refining-forge",
+  smithy: "smithy",
+};
+
+const TOOL_TO_MODEL_IDS: Readonly<Partial<Record<ToolTierId, readonly PrimalModelId[]>>> = {
+  "stone-pick": ["stone-pick"],
+  "metal-pick": ["metal-pick"],
+  "stone-hatchet": ["stone-hatchet"],
+  "metal-hatchet": ["metal-hatchet"],
+  "wooden-spear": ["wooden-spear"],
+  "wooden-club": ["wooden-club"],
+  slingshot: ["slingshot"],
+  "tranq-bow": ["tranq-bow"],
+  torch: ["torch-item"],
+  bola: ["bola-item"],
+  pike: ["metal-pike"],
+  crossbow: ["crossbow"],
+  food: ["cooked-meat", "berry-handful"],
+};
+
+function computeTier1StartupModelIds(
+  snap: PrimalSnapshot,
+  activeTool: ToolTierId,
+): PrimalModelId[] {
+  const ids: PrimalModelId[] = [...TIER1_STARTUP_MODEL_IDS];
+  const seen = new Set<PrimalModelId>(ids);
+  const add = (id: PrimalModelId | undefined): void => {
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      ids.push(id);
+    }
+  };
+  for (const st of snap.structures) {
+    add(STRUCTURE_TO_MODEL_ID[st.kind]);
+  }
+  const toolModels = TOOL_TO_MODEL_IDS[activeTool];
+  if (toolModels) {
+    for (const mid of toolModels) {
+      add(mid);
+    }
+  }
+  if (snap.player.cameraView === "third-person" || snap.player.mountedDinoId !== null) {
+    add("survivor");
+  }
+  return ids;
+}
 
 interface TeleportPreset {
   readonly x: number;
@@ -770,6 +824,8 @@ export class PrimalSceneController {
   private loadingState: PrimalLoadingState | null = null;
   private coldLoadMs: number | null = null;
   private shaderWarmupPass: 0 | 1 | 2 = 0;
+  private pendingTier2UpgradeIds: PrimalModelId[] = [];
+  private tier2StreamFinalized = false;
   private pendingYieldRafId: number | null = null;
   private pendingYieldTimeoutId: ReturnType<typeof setTimeout> | null = null;
   private pendingYieldResolve: (() => void) | null = null;
@@ -902,6 +958,8 @@ export class PrimalSceneController {
     if (useProgressive) {
       this.isLoading = true;
       this.sceneBuilt = false;
+      this.camera.layerMask = 0;
+      options.scene.shadowsEnabled = false;
       this.loadingState = {
         active: true,
         progress: 0.04,
@@ -1463,6 +1521,28 @@ export class PrimalSceneController {
         return;
       }
 
+      // Kick off Tier-1 critical GLB/KTX2 fetches immediately in parallel with texture & terrain setup
+      // so the network and KTX2 WASM workers stay saturated instead of sitting idle during Stages 1-2.
+      const tier1Ids = computeTier1StartupModelIds(this.lastSnapshot, this.sim.getActiveTool());
+      let inModelStreamStage = false;
+      let tier1LoadedCount = 0;
+      const tier1Total = tier1Ids.length;
+      const tier1Promise = this.catalog.loadProgressive({
+        ids: tier1Ids,
+        concurrency: 6,
+        onModelLoaded: (loaded, total) => {
+          tier1LoadedCount = loaded;
+          if (inModelStreamStage && !isCancelled()) {
+            const ratio = total > 0 ? loaded / total : 1;
+            this.setLoadingProgress(
+              0.34 + 0.44 * ratio,
+              "STREAMING 3D MODELS",
+              `Loading core island models (${String(loaded)}/${String(total)})...`,
+            );
+          }
+        },
+      });
+
       await yieldFrame();
       if (isCancelled()) {
         return;
@@ -1544,20 +1624,15 @@ export class PrimalSceneController {
         return;
       }
 
-      // Stage 3 (0.34 -> 0.78): Throttled 3-wide GLB/KTX2 model streaming
-      this.setLoadingProgress(0.34, "STREAMING 3D MODELS", "Loading island models...");
-      const modelsOk = await this.catalog.loadProgressive({
-        batchSize: 3,
-        yieldFrame,
-        onModelLoaded: (loaded, total) => {
-          const ratio = total > 0 ? loaded / total : 1;
-          this.setLoadingProgress(
-            0.34 + 0.44 * ratio,
-            "STREAMING 3D MODELS",
-            `Loading island models (${String(loaded)}/${String(total)})...`,
-          );
-        },
-      });
+      // Stage 3 (0.34 -> 0.78): Await critical Tier-1 GLB/KTX2 models (already prefetching since Stage 1)
+      inModelStreamStage = true;
+      const initialRatio = tier1Total > 0 ? tier1LoadedCount / tier1Total : 1;
+      this.setLoadingProgress(
+        0.34 + 0.44 * initialRatio,
+        "STREAMING 3D MODELS",
+        `Loading core island models (${String(tier1LoadedCount)}/${String(tier1Total)})...`,
+      );
+      const modelsOk = await tier1Promise;
       if (!modelsOk || isCancelled()) {
         return;
       }
@@ -1647,6 +1722,8 @@ export class PrimalSceneController {
 
       // Stage 5 (0.92 -> 1.00): 2-pass wide-FOV 360° shader warmup behind opaque loading overlay
       this.setLoadingProgress(0.94, "COMPILING SHADERS", "Warming forward island shaders...");
+      this.camera.layerMask = 0x0fffffff;
+      scene.shadowsEnabled = true;
       this.shaderWarmupPass = 1;
       this.worldBuilder.setShaderWarmupActive(true);
       this.entities3d.setShaderWarmupViewmodelVisible(true);
@@ -1684,7 +1761,13 @@ export class PrimalSceneController {
       }
       this.postTransitionGuardFrames = 2;
       this.flushAndSync(0);
+
+      // Stage 6 (Non-blocking): Stream remaining Tier-2 models silently in the background
+      // while the player interacts with the Title Screen or explores South Beach.
+      void this.runBackgroundTier2Streaming(scene);
     } catch {
+      this.camera.layerMask = 0x0fffffff;
+      scene.shadowsEnabled = true;
       clearShaderWarmup();
       if (!isCancelled()) {
         let readyForFallback = this.sceneBuilt;
@@ -1723,6 +1806,106 @@ export class PrimalSceneController {
           };
           this.syncHudOnly();
         }
+      }
+    }
+  }
+
+  private async runBackgroundTier2Streaming(scene: Scene): Promise<void> {
+    const isCancelled = (): boolean => this.isStartupCancelled(scene);
+    if (isCancelled()) {
+      return;
+    }
+    try {
+      const ok = await this.catalog.loadProgressive({
+        concurrency: 6,
+        onModelLoaded: (_loaded, _total, id) => {
+          if (!isCancelled()) {
+            this.pendingTier2UpgradeIds.push(id);
+          }
+        },
+      });
+      if (!ok || isCancelled()) {
+        return;
+      }
+
+      // Drain any remaining Tier-2 upgrades: flush immediately on Title/Paused screens, or time-budget
+      // during live gameplay so 60 FPS stays smooth while software E2E renderers finish without extra RAF stalls.
+      while (!isCancelled() && this.pendingTier2UpgradeIds.length > 0) {
+        const budgetMs = this.lastSnapshot.mode === "playing" ? 4 : Number.POSITIVE_INFINITY;
+        this.flushPendingTier2Upgrades(budgetMs);
+        if (this.pendingTier2UpgradeIds.length > 0) {
+          await this.yieldNextFrame();
+        }
+      }
+
+      if (isCancelled()) {
+        return;
+      }
+      this.finalizeTier2Streaming();
+    } catch {
+      // Background Tier-2 failures are non-fatal; procedural fallbacks remain active
+    }
+  }
+
+  private flushPendingTier2Upgrades(budgetMs: number): void {
+    if (this.disposed || !this.sceneBuilt || this.pendingTier2UpgradeIds.length === 0) {
+      return;
+    }
+    const startMs = nowPerfMs();
+    let anyUpgraded = false;
+    let processed = 0;
+    while (this.pendingTier2UpgradeIds.length > 0) {
+      const id = this.pendingTier2UpgradeIds.shift();
+      if (!id) {
+        continue;
+      }
+      if (this.worldBuilder.upgradeLoadedModel(id)) {
+        anyUpgraded = true;
+      }
+      if (this.entities3d.upgradeLoadedModel(id)) {
+        anyUpgraded = true;
+      }
+      processed += 1;
+      if (processed >= 1 && nowPerfMs() - startMs >= budgetMs) {
+        break;
+      }
+    }
+    if (anyUpgraded) {
+      this.catalog.resyncContainerLights();
+    }
+    if (this.catalog.areModelsReady() && this.pendingTier2UpgradeIds.length === 0) {
+      this.finalizeTier2Streaming();
+    }
+  }
+
+  private finalizeTier2Streaming(): void {
+    if (this.disposed || this.tier2StreamFinalized) {
+      return;
+    }
+    this.tier2StreamFinalized = true;
+    this.worldBuilder.rebuildStructuresAndFinalizeModels();
+    this.entities3d.finalizeModelRebuild();
+    this.catalog.resyncContainerLights();
+  }
+
+  private prioritizeNeededTier2Models(snap: PrimalSnapshot): void {
+    if (this.catalog.areModelsReady()) {
+      return;
+    }
+    const activeTool = this.sim.getActiveTool();
+    const toolModels = TOOL_TO_MODEL_IDS[activeTool];
+    if (toolModels) {
+      for (const mid of toolModels) {
+        this.catalog.prioritize(mid);
+      }
+    }
+    if (snap.player.cameraView === "third-person" || snap.player.mountedDinoId !== null) {
+      this.catalog.prioritize("survivor");
+    }
+    for (const st of snap.structures) {
+      const mid = STRUCTURE_TO_MODEL_ID[st.kind];
+      if (mid) {
+        this.catalog.prioritize(mid);
       }
     }
   }
@@ -4157,6 +4340,15 @@ export class PrimalSceneController {
       return;
     }
 
+    // Drain background-loaded Tier-2 models within a 4ms gameplay budget (or immediately on Title/Pause)
+    if (this.pendingTier2UpgradeIds.length > 0) {
+      const budgetMs = this.lastSnapshot.mode === "playing" ? 4 : Number.POSITIVE_INFINITY;
+      this.flushPendingTier2Upgrades(budgetMs);
+    }
+    if (!this.catalog.areModelsReady()) {
+      this.prioritizeNeededTier2Models(this.lastSnapshot);
+    }
+
     if (
       inputSnap.justPressed.confirm ||
       inputSnap.justPressed.triggerRight ||
@@ -4919,7 +5111,10 @@ export class PrimalSceneController {
           cameraView: snap.player.cameraView,
           loading: this.isLoading,
           loadingProgress: Number((this.loadingState?.progress ?? 1).toFixed(2)),
-          modelsReady: !this.isLoading && this.catalog.areModelsReady(),
+          modelsReady:
+            !this.isLoading &&
+            this.catalog.areModelsReady() &&
+            this.pendingTier2UpgradeIds.length === 0,
           coldLoadMs: this.coldLoadMs,
           loadedModels: this.catalog.getLoadedCount(),
           totalModels: this.catalog.getTotalCount(),
@@ -4986,6 +5181,9 @@ export class PrimalSceneController {
     this.cancelPendingYieldFrame();
     this.isLoading = false;
     this.loadingState = null;
+    this.pendingTier2UpgradeIds.length = 0;
+    this.camera.layerMask = 0x0fffffff;
+    this.scene.shadowsEnabled = true;
     this.shaderWarmupPass = 0;
     this.debugPanelPaused = false;
     this.frozen = false;

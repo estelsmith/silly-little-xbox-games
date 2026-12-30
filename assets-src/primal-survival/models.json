@@ -1,7 +1,7 @@
 {
   "version": 1,
   "gameId": "primal-survival",
-  "textureCompression": "auto",
+  "textureCompression": "etc1s",
   "styleGuide": "Smooth-shaded, UV-mapped PBR prehistoric-meets-sci-fi aesthetic for Primal Survival tuned for 10-foot Xbox TV readability: 11 iconic organic smooth-sculpted Island dinosaurs facing -Y with packed Albedo+Normal+Roughness reptile scales, plumage, keratin armor, marine skin & patagium textures and articulated glTF animations; machined Ancient Relic monoliths with glowing plasma crystal cores; weathered cedar timber, woven thatch & forged-iron bases/stations; lush tropical foliage & stratified coastal boulders; and 14 tactile primitive-to-metal first-person tools, weapons and held foods.",
   "models": [
     {
@@ -734,10 +734,10 @@
       "targetMaxExtent": 0.65,
       "flatShading": false,
       "exportAnimations": false,
-      "maxTriangles": 8500,
-      "maxBytes": 4194304,
+      "maxTriangles": 24000,
+      "maxBytes": 2621440,
       "maxMaterials": 6,
-      "styleNotes": "1024px UV-PBR organic first-person survivor hands: sculpted forearms, overlapping olive-tan linen wrist wraps, stitched dark-brown rawhide bracer, 5 articulated fingers + thumbnails, recessed brushed gunmetal Specimen Implant bezel, and glowing cyan diamond CodexCrystal child mesh."
+      "styleNotes": "Voxel-remeshed anatomical organic first-person survivor hands with BVH-baked AO & anatomical skin shading, helical spiral linen wrist wraps, laced & brass-buckled stitched rawhide bracers, curved keratin fingernails, dermal-embedded machined gunmetal Specimen Implant bezel & glowing cyan diamond CodexCrystal child mesh."
     },
     {
       "id": "survivor",

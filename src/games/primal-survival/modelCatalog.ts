@@ -114,6 +114,27 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
 export const PRIMAL_MODEL_IDS: readonly PrimalModelId[] = CATALOG_SPECS.map((spec) => spec.id);
 export const MAX_CONCURRENT_MODEL_LOADS = 6;
 
+/**
+ * Critical Tier-1 models visible on the Title Screen and South Beach spawn.
+ * Loaded first behind the loading overlay so the game becomes playable quickly,
+ * while distant-biome dinos, non-starter tools, unbuilt structures, and the 3P
+ * survivor stream silently in the background via Tier 2.
+ */
+export const TIER1_STARTUP_MODEL_IDS: readonly PrimalModelId[] = [
+  "alien-obelisk",
+  "palm-tree",
+  "jungle-tree",
+  "island-boulder",
+  "berry-bush",
+  "supply-beacon",
+  "field-journal",
+  "dodo",
+  "parasaur",
+  "dilophosaur",
+  "survivor-hands",
+  "stone-pick",
+];
+
 const METALLIC_LANDMARK_IDS: ReadonlySet<PrimalModelId> = new Set([
   "alien-obelisk",
   "supply-beacon",
@@ -332,7 +353,15 @@ export interface PrimalModelCatalogOptions {
 }
 
 export interface ProgressiveModelLoadOptions {
+  /** Lockstep batch size (used when `concurrency` is omitted). */
   readonly batchSize?: number;
+  /**
+   * Sliding-window worker pool concurrency. Keeps N fetches/KTX2 transcodes continuously
+   * saturated with zero head-of-line stalls between models.
+   */
+  readonly concurrency?: number;
+  /** Optional subset of model IDs to load in this pass (defaults to all remaining models). */
+  readonly ids?: readonly PrimalModelId[];
   readonly yieldFrame?: () => Promise<void>;
   readonly onModelLoaded?: (loaded: number, total: number, id: PrimalModelId) => void;
 }
@@ -348,6 +377,8 @@ export class PrimalModelCatalog {
   private readonly onAllLoaded: (() => void) | undefined;
   private readonly skipNetworkLoad: boolean;
   private activeLoadPromise: Promise<boolean> | null = null;
+  private activeQueue: PrimalModelId[] = [];
+  private allLoadedNotified = false;
   private disposed = false;
   private ready = false;
 
@@ -396,6 +427,25 @@ export class PrimalModelCatalog {
 
   getTotalCount(): number {
     return this.assets.size;
+  }
+
+  getRemainingIds(): PrimalModelId[] {
+    return PRIMAL_MODEL_IDS.filter((id) => !this.loadedIds.has(id));
+  }
+
+  /**
+   * Bumps a still-queued model ID to the front of the active background streaming queue
+   * so on-demand equips, placements, or camera switches get their compiled model next.
+   */
+  prioritize(id: PrimalModelId): void {
+    if (this.isInactive() || this.loadedIds.has(id)) {
+      return;
+    }
+    const idx = this.activeQueue.indexOf(id);
+    if (idx > 0) {
+      this.activeQueue.splice(idx, 1);
+      this.activeQueue.unshift(id);
+    }
   }
 
   isLoaded(id: PrimalModelId): boolean {
@@ -478,7 +528,7 @@ export class PrimalModelCatalog {
     if (this.ready) {
       return true;
     }
-    if (this.activeLoadPromise) {
+    if (options.ids === undefined && this.activeLoadPromise) {
       return this.activeLoadPromise;
     }
     return this.startTrackedLoad(() => this.runProgressiveLoad(options));
@@ -494,26 +544,100 @@ export class PrimalModelCatalog {
     return run;
   }
 
+  private markAllLoadedIfComplete(isFullPass: boolean): void {
+    if (this.isInactive()) {
+      return;
+    }
+    if (isFullPass || this.loadedIds.size >= PRIMAL_MODEL_IDS.length) {
+      this.ready = true;
+      if (!this.allLoadedNotified) {
+        this.allLoadedNotified = true;
+        this.onAllLoaded?.();
+      }
+    }
+  }
+
   private async runProgressiveLoad(options: ProgressiveModelLoadOptions): Promise<boolean> {
     if (this.isInactive()) {
       return false;
     }
+
+    const isFullPass = options.ids === undefined;
 
     if (this.skipNetworkLoad) {
       await options.yieldFrame?.();
       if (this.isInactive()) {
         return false;
       }
-      this.ready = true;
-      this.onAllLoaded?.();
+      this.markAllLoadedIfComplete(isFullPass);
+      return true;
+    }
+
+    const requestedIds = options.ids ?? PRIMAL_MODEL_IDS;
+    const seen = new Set<PrimalModelId>();
+    const uniqueTargetIds: PrimalModelId[] = [];
+    for (const id of requestedIds) {
+      if (this.assets.has(id) && !seen.has(id)) {
+        seen.add(id);
+        uniqueTargetIds.push(id);
+      }
+    }
+
+    const total = uniqueTargetIds.length;
+    let completed = 0;
+    const pendingIds: PrimalModelId[] = [];
+    for (const id of uniqueTargetIds) {
+      if (this.loadedIds.has(id)) {
+        completed += 1;
+      } else {
+        pendingIds.push(id);
+      }
+    }
+
+    if (options.concurrency !== undefined) {
+      const rawConcurrency = options.concurrency;
+      const workerCount = Math.min(
+        pendingIds.length,
+        Number.isFinite(rawConcurrency) ? Math.max(1, Math.floor(rawConcurrency)) : 6,
+      );
+      this.activeQueue = [...pendingIds];
+
+      const runWorker = async (): Promise<void> => {
+        while (!this.isInactive()) {
+          const id = this.activeQueue.shift();
+          if (!id) {
+            return;
+          }
+          const ok = await this.loadSingleModel(id);
+          if (this.isInactive()) {
+            return;
+          }
+          if (ok) {
+            completed += 1;
+            options.onModelLoaded?.(completed, total, id);
+          }
+          if (options.yieldFrame && this.activeQueue.length > 0) {
+            await options.yieldFrame();
+          }
+        }
+      };
+
+      const workers: Promise<void>[] = [];
+      for (let i = 0; i < workerCount; i += 1) {
+        workers.push(runWorker());
+      }
+      await Promise.all(workers);
+      this.activeQueue = [];
+
+      if (this.isInactive()) {
+        return false;
+      }
+      this.markAllLoadedIfComplete(isFullPass);
       return true;
     }
 
     const rawBatchSize = options.batchSize ?? 3;
     const batchSize = Number.isFinite(rawBatchSize) ? Math.max(1, Math.floor(rawBatchSize)) : 3;
-    const total = PRIMAL_MODEL_IDS.length;
-    let completed = this.loadedIds.size;
-    const pendingIds = PRIMAL_MODEL_IDS.filter((id) => !this.loadedIds.has(id));
 
     for (let i = 0; i < pendingIds.length; i += batchSize) {
       if (this.isInactive()) {
@@ -550,8 +674,7 @@ export class PrimalModelCatalog {
       return false;
     }
 
-    this.ready = true;
-    this.onAllLoaded?.();
+    this.markAllLoadedIfComplete(isFullPass);
     return true;
   }
 
@@ -622,6 +745,7 @@ export class PrimalModelCatalog {
       return;
     }
     this.disposed = true;
+    this.activeQueue = [];
     for (const managed of this.assets.values()) {
       managed.dispose();
     }

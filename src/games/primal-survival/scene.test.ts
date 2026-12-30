@@ -17,7 +17,7 @@ import type { StorageLike } from "../../shared/storage.ts";
 import { GAME_ID, WATER_Y } from "./constants.ts";
 import { getCodexControlHints } from "./hudCodex.ts";
 import { mountPrimalSurvival } from "./index.ts";
-import { PRIMAL_MODEL_IDS } from "./modelCatalog.ts";
+import { PRIMAL_MODEL_IDS, TIER1_STARTUP_MODEL_IDS } from "./modelCatalog.ts";
 import { PrimalSceneController } from "./sceneController.ts";
 import { PrimalSimulation } from "./simulation.ts";
 import type { SimEvent, SimInputFrame } from "./types.ts";
@@ -2824,14 +2824,16 @@ describe("mountPrimalSurvival headless NullEngine integration", () => {
     expect(observedWarmupPass1).toBe(true);
     expect(observedWarmupPass2).toBe(true);
 
-    // Every audio call made while loading stayed inactive; final completion enables title music
-    const finalState = debug.getState();
-    expect(finalState?.["loading"]).toBe(false);
-    expect(finalState?.["loadingProgress"]).toBe(1);
-    expect(finalState?.["modelsReady"]).toBe(true);
-    expect(finalState?.["loadedModels"]).toBe(PRIMAL_MODEL_IDS.length);
-    expect(Number(finalState?.["coldLoadMs"])).toBeGreaterThanOrEqual(0);
-    expect(Number(finalState?.["dinosRigged"])).toBeGreaterThan(0);
+    // Stage 1-5 complete as soon as critical Tier-1 models & shader warmup finish, making the
+    // title screen interactive while Tier-2 models continue streaming silently in the background.
+    const tier1State = debug.getState();
+    expect(tier1State?.["loading"]).toBe(false);
+    expect(tier1State?.["loadingProgress"]).toBe(1);
+    expect(Number(tier1State?.["loadedModels"])).toBeGreaterThanOrEqual(
+      TIER1_STARTUP_MODEL_IDS.length,
+    );
+    expect(Number(tier1State?.["coldLoadMs"])).toBeGreaterThanOrEqual(0);
+    expect(Number(tier1State?.["dinosRigged"])).toBeGreaterThan(0);
     expect(loadingEl?.classList.contains("visible")).toBe(false);
     expect(titleEl?.classList.contains("visible")).toBe(true);
     expect(controller.audio.getMusicMode()).toBe("title");
@@ -2844,6 +2846,24 @@ describe("mountPrimalSurvival headless NullEngine integration", () => {
       false,
     );
     expect(envAudioSpy).toHaveBeenCalled();
+
+    // Stepping remaining background RAF yields finishes Tier-2 streaming cleanly to 41/41
+    let bgGuard = 0;
+    while (debug.getState()?.["modelsReady"] !== true && bgGuard < 80) {
+      bgGuard += 1;
+      const next = pendingYields.shift();
+      if (next) {
+        next();
+      }
+      controller.update(1 / 60);
+      await flushMicrotasks();
+    }
+    expect(bgGuard).toBeLessThan(80);
+
+    const finalState = debug.getState();
+    expect(finalState?.["loading"]).toBe(false);
+    expect(finalState?.["modelsReady"]).toBe(true);
+    expect(finalState?.["loadedModels"]).toBe(PRIMAL_MODEL_IDS.length);
 
     controller.dispose();
     scene.dispose();

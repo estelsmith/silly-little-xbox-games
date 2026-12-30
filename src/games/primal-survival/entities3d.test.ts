@@ -2985,9 +2985,12 @@ describe("PrimalEntities3D", () => {
     expect(entities.isViewmodelVisible()).toBe(false);
     expect(entities.getCompiledToolCount()).toBe(0);
 
+    expect(entities.upgradeLoadedModel("crossbow")).toBe(false);
     await catalog.loadProgressive({ batchSize: 12 });
+    expect(entities.upgradeLoadedModel("survivor")).toBe(true);
+    expect(entities.upgradeLoadedModel("crossbow")).toBe(true);
+    expect(entities.getCompiledToolCount()).toBe(1);
     entities.rebuildDinoModelsFromCatalog();
-    expect(entities.getCompiledToolCount()).toBe(0);
     entities.rebuildToolModelsFromCatalog();
     expect(entities.getCompiledToolCount()).toBe(14);
     entities.finalizeModelRebuild();

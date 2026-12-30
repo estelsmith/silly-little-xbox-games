@@ -77,6 +77,7 @@ def weld_and_clean_mesh(mesh: Any, min_face_fraction: float) -> int:
 
 def edit_model(bpy: Any, params: dict[str, Any]) -> None:
     max_tex = int(params.get("maxTextureSize", 1024))
+    max_orm_tex = int(params.get("maxOrmTextureSize", min(512, max_tex) if max_tex > 0 else 512))
     pre_rot = params.get("preRotationDeg")  # optional [rx, ry, rz] in degrees
     primary_mesh_name = params.get("primaryMeshName")
     min_island_frac = float(params.get("minIslandFraction", 0.005))
@@ -86,12 +87,27 @@ def edit_model(bpy: Any, params: dict[str, Any]) -> None:
     emissive_color = params.get("emissiveColor")  # optional [r, g, b] in linear 0..1
     trim_bottom_frac = float(params.get("trimBottomFraction", 0.0))
 
-    # 1. Downscale packed textures cleanly before export + KTX2 encoding
+    # 1. Downscale packed textures cleanly before export + KTX2 encoding.
+    #    Keep sRGB Base Color maps at maxTextureSize (1024px) for crisp silhouette/surface detail,
+    #    while downscaling linear Non-Color ORM maps to maxOrmTextureSize (512px) for 4x smaller
+    #    download, 4x faster KTX2 WASM transcode, and 4x lower VRAM with zero visual loss.
     if max_tex > 0:
+        color_images: set[Any] = set()
+        for mat in bpy.data.materials:
+            if not mat or not mat.use_nodes or not mat.node_tree:
+                continue
+            for node in mat.node_tree.nodes:
+                if node.type == "TEX_IMAGE" and node.image is not None:
+                    for link in node.outputs["Color"].links:
+                        if link.to_socket.name in ("Base Color", "Emission Color"):
+                            color_images.add(node.image)
+
         for img in bpy.data.images:
             w, h = img.size[0], img.size[1]
-            if w > max_tex or h > max_tex:
-                scale = min(max_tex / float(w), max_tex / float(h))
+            is_color = img in color_images or img.colorspace_settings.name == "sRGB"
+            limit = max_tex if is_color else min(max_tex, max_orm_tex)
+            if limit > 0 and (w > limit or h > limit):
+                scale = min(limit / float(w), limit / float(h))
                 nw = max(64, int(round(w * scale)))
                 nh = max(64, int(round(h * scale)))
                 nw = max(64, (nw // 4) * 4)

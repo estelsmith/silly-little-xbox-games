@@ -14,6 +14,7 @@ import {
   PRIMAL_MODEL_IDS,
   PrimalModelCatalog,
   MAX_CONCURRENT_MODEL_LOADS,
+  TIER1_STARTUP_MODEL_IDS,
   type ProgressiveModelLoadOptions,
 } from "./modelCatalog.ts";
 import type { PrimalModelId } from "./types.ts";
@@ -1240,6 +1241,94 @@ describe("PrimalModelCatalog", () => {
     expect(progressLoaded[0]).toBe(1);
     expect(progressLoaded[39]).toBe(40);
     expect(onAllLoaded).toHaveBeenCalledOnce();
+
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("supports two-tier sliding-window streaming (ids + concurrency) and on-demand prioritize()", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const onAllLoaded = vi.fn();
+
+    let activeLoads = 0;
+    let peakActiveLoads = 0;
+    const loadOrder: string[] = [];
+    const resolvers = new Map<string, () => void>();
+
+    const mockLoader = vi.fn(
+      (source: string | ArrayBufferView, _targetScene: Scene) =>
+        new Promise<AssetContainer>((resolve) => {
+          const url = typeof source === "string" ? source : "";
+          loadOrder.push(url);
+          activeLoads += 1;
+          peakActiveLoads = Math.max(peakActiveLoads, activeLoads);
+          resolvers.set(url, () => {
+            activeLoads -= 1;
+            resolve({
+              materials: [],
+              meshes: [],
+              dispose: vi.fn(),
+            } as unknown as AssetContainer);
+          });
+        }),
+    );
+
+    const catalog = new PrimalModelCatalog(scene, {
+      loader: mockLoader,
+      onAllLoaded,
+      autoLoad: false,
+    });
+
+    const flushAll = async (): Promise<void> => {
+      let safety = 0;
+      while (resolvers.size > 0 && safety < 60) {
+        safety += 1;
+        const entries = Array.from(resolvers.entries());
+        resolvers.clear();
+        for (const [, done] of entries) {
+          done();
+        }
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 0);
+        });
+      }
+    };
+
+    // Tier 1: load only the 12 critical startup models with sliding-window concurrency 6
+    const tier1Promise = catalog.loadProgressive({
+      ids: TIER1_STARTUP_MODEL_IDS,
+      concurrency: 6,
+    });
+
+    expect(peakActiveLoads).toBe(6);
+    await flushAll();
+
+    expect(await tier1Promise).toBe(true);
+    expect(catalog.getLoadedCount()).toBe(TIER1_STARTUP_MODEL_IDS.length);
+    expect(catalog.areModelsReady()).toBe(false);
+    expect(onAllLoaded).not.toHaveBeenCalled();
+    expect(catalog.getRemainingIds()).toHaveLength(
+      PRIMAL_MODEL_IDS.length - TIER1_STARTUP_MODEL_IDS.length,
+    );
+
+    // Tier 2: stream remaining models with concurrency 2 and prioritize "survivor" to the front
+    loadOrder.length = 0;
+    peakActiveLoads = 0;
+    const survivorUrl = catalog.getAssetSpec("survivor")?.url ?? "";
+    const tier2Promise = catalog.loadProgressive({ concurrency: 2 });
+    expect(peakActiveLoads).toBe(2);
+    catalog.prioritize("survivor");
+
+    await flushAll();
+
+    expect(await tier2Promise).toBe(true);
+    expect(catalog.areModelsReady()).toBe(true);
+    expect(catalog.getLoadedCount()).toBe(PRIMAL_MODEL_IDS.length);
+    expect(onAllLoaded).toHaveBeenCalledOnce();
+    // "survivor" is last in PRIMAL_MODEL_IDS, so prioritize() must pull it ahead into the 3rd slot
+    expect(loadOrder.indexOf(survivorUrl)).toBe(2);
 
     catalog.dispose();
     scene.dispose();

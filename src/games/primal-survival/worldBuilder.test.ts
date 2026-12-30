@@ -2717,8 +2717,13 @@ describe("PrimalWorldBuilder", () => {
       world.setShaderWarmupActive(false);
       expect(metalRock?.thinInstanceCount).toBe(0);
 
-      // Staged model upgrades after progressive model streaming
+      // Staged model upgrades after progressive model streaming (including targeted Tier-2 upgradeLoadedModel)
+      expect(world.upgradeLoadedModel("campfire")).toBe(false);
       await catalog.loadProgressive({ batchSize: 12, yieldFrame: () => Promise.resolve() });
+      expect(world.upgradeLoadedModel("alien-obelisk")).toBe(true);
+      expect(world.upgradeLoadedModel("palm-tree")).toBe(true);
+      expect(world.upgradeLoadedModel("campfire")).toBe(true);
+      expect(world.upgradeLoadedModel("dodo")).toBe(false);
       world.rebuildLandmarksFromModels();
       world.rebuildResourceBatchesFromModels();
       world.rebuildStructuresAndFinalizeModels();
