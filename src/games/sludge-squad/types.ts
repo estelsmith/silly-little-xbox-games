@@ -49,7 +49,15 @@ export type ToxicModelId =
   | "zombie-skunk"
   | "zombie-snare"
   | "zombie-stalker"
-  | "landmark-church";
+  | "landmark-church"
+  | "vm-thumper"
+  | "squad-rifle"
+  | "squad-shotgun"
+  | "squad-smg"
+  | "vehicle-cab-interior"
+  | "throwable-molotov"
+  | "throwable-bait"
+  | "jerry-can";
 
 export type GameMode = "hub" | "playing" | "victory" | "defeat";
 export type HubModalKind = "none" | "barracks" | "locker";
@@ -123,11 +131,12 @@ type BossAttackKind =
   | "goon-slam-recover";
 export type LookSensitivityPreset = "low" | "medium" | "high";
 export type BossTelegraphKind = "none" | "slam" | "charge" | "artillery";
-export type FootstepSurface = "mud" | "concrete";
+export type FootstepSurface = "mud" | "concrete" | "dirt" | "grass" | "wood" | "metal";
+export type FootstepGait = "walk" | "sprint" | "crouch";
 export type MissionRank = "S" | "A" | "B" | "C";
 export type InputDisplayMode = "keyboard-mouse" | "xbox";
 
-interface Vec3Like {
+export interface Vec3Like {
   readonly x: number;
   readonly y: number;
   readonly z: number;
@@ -495,6 +504,8 @@ export interface MudZoneDef {
   readonly radiusX: number;
   readonly radiusZ: number;
   readonly drag: number;
+  /** The bog swallows the road too. By default the raised road crown stays dry. */
+  readonly floodsRoad?: boolean;
 }
 
 export interface WinchAnchorDef {
@@ -661,6 +672,8 @@ export interface PlayerSimState {
   shotgunShellsLoaded: number;
   shotgunShellsTarget: number;
   fireCooldownSec: number;
+  /** 0 when idle; runs 0 -> 1 while the shotgun pump or sniper bolt is being worked. */
+  weaponCycleRatio?: number;
   meleeSwingSec: number;
   meleeCooldownSec: number;
   meleeSwingIndex?: number;
@@ -698,6 +711,8 @@ export interface PlayerSimState {
   maxMedkits: number;
   hasSludgeSeed: boolean;
   hitIndicator: HitIndicatorState;
+  /** Brief damage immunity after getting back up; attacking ends it early. */
+  reviveGraceSec?: number;
   loadout: LoadoutSelection;
   equippedMelee: MeleeWeaponId;
   equippedThrowable: ThrowableKind;
@@ -800,7 +815,8 @@ export interface EnemySimState {
   stalkerTargetZ: number;
   clingingSlot: -1 | 0 | 1 | 2 | 3;
   climbingProgress: number;
-  steerBiasDir: -1 | 0 | 1;
+  /** Side taken around an obstacle; ±2 backs out of a corner that blocks both sides. */
+  steerBiasDir: -2 | -1 | 0 | 1 | 2;
   stuckSec: number;
   charred: boolean;
 }
@@ -898,6 +914,8 @@ export interface ExplosionVfxState {
   readonly y: number;
   readonly z: number;
   readonly radius: number;
+  /** "ground-slam" is dust, debris and a ground crack with no fireball. Default: "fireball". */
+  readonly style?: "fireball" | "ground-slam";
   readonly colorHex: string;
   ttlSec: number;
   readonly maxTtlSec: number;
@@ -1030,7 +1048,24 @@ export type SimEvent =
       readonly z?: number;
     }
   | { readonly type: "weapon-swap"; readonly weapon: WeaponId }
-  | { readonly type: "footstep"; readonly surface: FootstepSurface }
+  | {
+      readonly type: "footstep";
+      readonly surface: FootstepSurface;
+      readonly gait?: FootstepGait;
+    }
+  /** Action cycled after a shot (shotgun pump, sniper bolt), once the shot itself has cleared. */
+  | { readonly type: "weapon-cycle"; readonly weapon: "holo-shotgun" | "mk110-sniper" }
+  | {
+      readonly type: "squad-fire";
+      readonly x: number;
+      readonly z: number;
+      readonly classId: CommandoClassId;
+    }
+  | { readonly type: "player-jump" }
+  /** `impact` is 0..1: about 0.5 for a jump on level ground, 1 for a long fall. */
+  | { readonly type: "player-land"; readonly impact: number; readonly surface: FootstepSurface }
+  | { readonly type: "player-dodge" }
+  | { readonly type: "grenade-throw"; readonly kind: ThrowableKind }
   | { readonly type: "sludge-emerge"; readonly x: number; readonly z: number }
   | {
       readonly type: "melee-swing";
@@ -1038,7 +1073,13 @@ export type SimEvent =
       readonly meleeWeapon?: MeleeWeaponId;
     }
   | { readonly type: "enemy-hit"; readonly crit: boolean }
-  | { readonly type: "enemy-killed"; readonly kind: EnemyKind; readonly roadkill: boolean }
+  | {
+      readonly type: "enemy-killed";
+      readonly kind: EnemyKind;
+      readonly roadkill: boolean;
+      readonly x?: number;
+      readonly z?: number;
+    }
   | {
       readonly type: "explosion";
       readonly x: number;

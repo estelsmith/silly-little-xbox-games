@@ -1534,6 +1534,14 @@ def build_flamethrower(bpy: Any) -> None:
         bevel_depth=0.0025,
     )
 
+    # Open sights: rear ring on the carry handle, front tower on the collar, sight line z = 0.180
+    add_box(bm_dark, (0.020, 0.024, 0.010), (0.0, 0.014, 0.1575), bevel=0.0015)
+    add_hollow_tube_y(
+        bm_dark, y_back=0.0175, y_front=0.0105, z_center=0.180, r_inner=0.0150, r_outer=0.0185, segments=20, bevel_depth=0.0
+    )
+    add_box(bm_dark, (0.030, 0.052, 0.008), (0.0, -0.468, 0.106), bevel=0.0015)
+    add_extruded_yz(bm_dark, [(-0.446, 0.108), (-0.490, 0.108), (-0.470, 0.172), (-0.464, 0.172)], 0.0060, bevel=0.0)
+
     new_mesh_object(bpy, "FlamerChassis", bm_dark, mat_dark, smooth_angle_deg=36.0, uv_scale=3.4)
 
     # --- 2. Animated Twin Pressurized Acid-Green Fuel Canisters + Brass Valves ---
@@ -1658,6 +1666,7 @@ def build_flamethrower(bpy: Any) -> None:
     add_cylinder_between(bm_hazard, (0.053, -0.005, 0.111), (0.058, 0.001, 0.116), 0.0175, 0.0175, segments=14)
     for sx in (-1.0, 1.0):
         add_box(bm_hazard, (0.004, 0.075, 0.012), (sx * 0.043, -0.095, 0.078))
+    add_box(bm_hazard, (0.0045, 0.0075, 0.0100), (0.0, -0.467, 0.1745))  # front sight tip, top at z = 0.1795
     new_mesh_object(bpy, "FlamerHazardAccents", bm_hazard, mat_hazard, smooth_angle_deg=36.0, uv_scale=5.0)
 
     # --- 6. Glowing Orange-Amber Pilot Flame & Nozzle Glow ---

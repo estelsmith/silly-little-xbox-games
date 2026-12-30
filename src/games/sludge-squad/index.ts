@@ -36,6 +36,8 @@ export function mountSludgeSquad(
     maxBackingWidth: xboxHost ? XBOX_MAX_BACKING_WIDTH : DESKTOP_MAX_BACKING_WIDTH,
     maxBackingHeight: xboxHost ? XBOX_MAX_BACKING_HEIGHT : DESKTOP_MAX_BACKING_HEIGHT,
     clearColor: new Color4(0.106, 0.141, 0.18, 1),
+    // The scene renders into a 1-sample HDR pipeline with FXAA, so a 4x MSAA backbuffer adds nothing.
+    antialias: false,
     engineFactory: options.engineFactory,
     setup({ scene, canvas, fittedWidth, fittedHeight }) {
       const controller = new SludgeSquadSceneController({

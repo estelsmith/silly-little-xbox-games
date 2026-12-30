@@ -29,14 +29,14 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait for progressive startup (textures, 3D terrain, 57 PBR .glb models & shader warmup) to finish
+    // Wait for progressive startup (textures, 3D terrain, 65 PBR .glb models & shader warmup) to finish
     await page.waitForFunction(
       () => {
         const state = window.__GAME_DEBUG__?.getState();
         return state?.["loading"] === false && state["modelsReady"] === true;
       },
       undefined,
-      { timeout: 60_000 },
+      { timeout: 120_000 },
     );
 
     const initialMetrics = await page.evaluate(() => {
@@ -51,8 +51,8 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
       };
     });
     expect(initialMetrics.loading).toBe(false);
-    expect(initialMetrics.loadedModels).toBe(57);
-    expect(initialMetrics.totalModels).toBe(57);
+    expect(initialMetrics.loadedModels).toBe(65);
+    expect(initialMetrics.totalModels).toBe(65);
     expect(initialMetrics.activeLights).toBeLessThanOrEqual(4);
     expect(initialMetrics.mode).toBe("hub");
     expect(initialMetrics.hubModal).toBe("none");
@@ -437,8 +437,8 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
       return stats ?? null;
     });
     expect(perfStats).not.toBeNull();
-    expect(perfStats?.loadedModels).toBe(57);
-    expect(perfStats?.totalModels).toBe(57);
+    expect(perfStats?.loadedModels).toBe(65);
+    expect(perfStats?.totalModels).toBe(65);
     expect(perfStats?.activeLights ?? 99).toBeLessThanOrEqual(4);
     expect(perfStats?.explosionFireInstances ?? 0).toBeGreaterThan(0);
     expect(perfStats?.explosionSmokeInstances ?? 0).toBeGreaterThan(0);
@@ -531,6 +531,101 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
     // Verify Excalibur Launcher stays responsive after returning
     await pressKeyHeld(page, "ArrowLeft");
     await waitForAnimationFrames(page, 3);
+
+    errors.assertNoErrors();
+  });
+
+  test("turns the drawn gun with the aim on all three vehicles and draws the boss during the fight", async ({
+    page,
+  }) => {
+    test.setTimeout(240_000);
+    const errors = attachErrorCollectors(page);
+    await page.addInitScript(() => {
+      const buttons = Array.from({ length: 17 }, () => ({
+        pressed: false,
+        touched: false,
+        value: 0,
+      }));
+      const pad = { index: 0, id: "e2e", connected: true, mapping: "standard", buttons };
+      navigator.getGamepads = () => {
+        const aimX = Number(document.documentElement.dataset["e2eAimX"] ?? 0);
+        return [{ ...pad, axes: [0, 0, aimX, 0], timestamp: performance.now() }] as never;
+      };
+    });
+    await waitForAppReady(page);
+    await enterLauncherFromSplash(page);
+    await launchLauncherCard(page, 9, "sludge-squad", 3);
+    await page.waitForFunction(
+      () => {
+        const state = window.__GAME_DEBUG__?.getState();
+        return state?.["loading"] === false && state["modelsReady"] === true;
+      },
+      undefined,
+      { timeout: 120_000 },
+    );
+    const readDrawn = () =>
+      page.evaluate(() => {
+        const dbg = window.__GAME_DEBUG__;
+        const stats = dbg?.getActive()?.actions?.["getRenderStats"]?.() as
+          { readonly gunYaw?: number | null; readonly bossMeshes?: number } | undefined;
+        const camera = dbg?.getState()?.["camera"] as { readonly yaw?: number } | undefined;
+        return {
+          gunYaw: stats?.gunYaw ?? Number.NaN,
+          cameraYaw: camera?.yaw ?? Number.NaN,
+          bossMeshes: stats?.bossMeshes ?? -1,
+        };
+      });
+    const angleBetween = (a: number, b: number) =>
+      Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+
+    for (const kind of ["maverick", "thunder", "ambulance"]) {
+      await page.evaluate((vehicle) => {
+        const dbg = window.__GAME_DEBUG__;
+        const actions = dbg?.getActive()?.actions;
+        actions?.["startMission"]?.("strike", "sludge-valley");
+        dbg?.invoke("godMode", true);
+        dbg?.invoke("freezeSim", false);
+        actions?.["setVehicleKind"]?.(vehicle);
+        actions?.["enterVehicle"]?.();
+        actions?.["setVehicleCameraMode"]?.("chase");
+      }, kind);
+      await waitForAnimationFrames(page, 8);
+      const before = await readDrawn();
+      expect(angleBetween(before.gunYaw, before.cameraYaw), kind).toBeLessThan(0.25);
+      // Swing the right stick until the view has come round by a good quarter turn
+      await page.evaluate(() => (document.documentElement.dataset["e2eAimX"] = "1"));
+      await page.waitForFunction(
+        (from) => {
+          const camera = window.__GAME_DEBUG__?.getState()?.["camera"] as
+            { yaw: number } | undefined;
+          const turned = (camera?.yaw ?? from) - from;
+          return Math.abs(Math.atan2(Math.sin(turned), Math.cos(turned))) > 1.7;
+        },
+        before.cameraYaw,
+        { timeout: 10_000 },
+      );
+      await page.evaluate(() => (document.documentElement.dataset["e2eAimX"] = "0"));
+      await waitForAnimationFrames(page, 8);
+      const after = await readDrawn();
+      expect(angleBetween(after.gunYaw, before.gunYaw), kind).toBeGreaterThan(1.3);
+      expect(angleBetween(after.gunYaw, after.cameraYaw), kind).toBeLessThan(0.25);
+    }
+
+    // The boss is really among the drawn meshes, both on the way in and while he attacks
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      const actions = dbg?.getActive()?.actions;
+      actions?.["startMission"]?.("strike", "sludge-valley");
+      dbg?.invoke("godMode", true);
+      actions?.["setPhase"]?.("boss");
+    });
+    await waitForAnimationFrames(page, 10);
+    expect((await readDrawn()).bossMeshes).toBeGreaterThan(0);
+    await page.evaluate(() => {
+      window.__GAME_DEBUG__?.getActive()?.actions?.["triggerBossCharge"]?.();
+    });
+    await waitForAnimationFrames(page, 12);
+    expect((await readDrawn()).bossMeshes).toBeGreaterThan(0);
 
     errors.assertNoErrors();
   });

@@ -830,19 +830,19 @@ function generateGateArmorTexture(scene: Scene): DynamicTexture {
 }
 
 function generateGateHazardTexture(scene: Scene): DynamicTexture {
-  const width = 256;
-  const height = 64;
+  const width = 512;
+  const height = 128;
   const rng = createRng(18911);
   const tex = new DynamicTexture("toxic-tex-gate-hazard", { width, height }, scene, true);
   const ctx = tex.getContext();
 
   // Industrial hazard yellow base
-  ctx.fillStyle = "#D99F24";
+  ctx.fillStyle = "#C9922A";
   ctx.fillRect(0, 0, width, height);
 
-  // Diagonal black chevron stripes
-  ctx.fillStyle = "#161A1E";
-  const stride = 42;
+  // Diagonal black chevron stripes. The stride divides the width so the pattern tiles.
+  ctx.fillStyle = "#1A1C1E";
+  const stride = width / 6;
   for (let x = -height; x < width + height; x += stride) {
     ctx.beginPath();
     ctx.moveTo(x, height);
@@ -853,23 +853,30 @@ function generateGateHazardTexture(scene: Scene): DynamicTexture {
     ctx.fill();
   }
 
-  // Paint chipping, grime & scorch wear
-  for (let i = 0; i < 140; i += 1) {
+  // Chipped paint and grime: many small soft-edged scratches, no blocks that read as pixels up close
+  for (let i = 0; i < 420; i += 1) {
     const px = rng() * width;
     const py = rng() * height;
-    const w = 2 + rng() * 7;
-    const h = 1.5 + rng() * 4;
-    ctx.fillStyle = rng() > 0.5 ? "rgba(32, 36, 42, 0.42)" : "rgba(74, 46, 22, 0.28)";
-    ctx.fillRect(px, py, w, h);
+    const length = 2 + rng() * 16;
+    const lean = (rng() - 0.5) * 0.9;
+    ctx.strokeStyle =
+      rng() > 0.4
+        ? `rgba(40, 40, 40, ${(0.12 + rng() * 0.3).toFixed(2)})`
+        : `rgba(96, 62, 30, ${(0.1 + rng() * 0.25).toFixed(2)})`;
+    ctx.lineWidth = 0.6 + rng() * 1.8;
+    ctx.beginPath();
+    ctx.moveTo(px, py);
+    ctx.lineTo(px + length, py + length * lean);
+    ctx.stroke();
   }
 
   // Dark steel border top/bottom
   ctx.fillStyle = "rgba(18, 22, 26, 0.9)";
-  ctx.fillRect(0, 0, width, 4);
-  ctx.fillRect(0, height - 4, width, 4);
+  ctx.fillRect(0, 0, width, 8);
+  ctx.fillRect(0, height - 8, width, 8);
 
   tex.update(true);
-  return configureTexture(tex, { uScale: 3, vScale: 1, anisotropy: 1 });
+  return configureTexture(tex, { uScale: 3, vScale: 1, anisotropy: 4 });
 }
 
 function generateCliffTexture(scene: Scene): DynamicTexture {

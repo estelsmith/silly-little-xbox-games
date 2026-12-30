@@ -3,11 +3,14 @@
 Any claim about audio, SFX, or soundscape parity with an original game must pass **two independent
 checks**:
 
-- **Blind Audio Gate:** a fresh blind judge listens to anonymous A/B audio pairs (reference first,
-  silence gap, candidate second) alongside hidden original-vs-original control pairs, without
-  knowing clip names, prompts, rubrics, or targets.
-- **Objective Forensic Audit (`blind_audio_pairs.py audit`):** measured pass/fail telemetry for
-  clipping, dead-air lead-in, cross-group WAV cloning, and high-frequency spectral muffling.
+- **Blind Audio Gate:** a fresh judge that **can really hear** listens to anonymous A/B pairs in
+  random order. It is never told that one clip is a reference, nor that some pairs are controls or a
+  trap.
+- **Objective Forensic Audit (`blind_audio_pairs.py audit`):** pass/fail measurements of the compiled
+  clips **and of recordings of the running game** (peak, loudness, music restarts).
+
+Both commands exit non-zero unless they pass. A failed or missing check can never be reported as
+done, whatever a rubric says.
 
 **Why this exists:** Sludge Squad's Pillar 4 rubric scored **96 / 100 (`VERDICT: PASS`)** across
 two independent audio judges while:
@@ -19,6 +22,11 @@ two independent audio judges while:
 3. Primed judges batched **10–15 clips per turn** after reading the audit plan and hallucinated
    expected prompt descriptions onto off-tone clips (passing a soft lo-fi chillout pad as a "dark
    John Carpenter distorted synth brass stinger" and fairy wind-chimes as a horror combat revive).
+
+4. The next round then "fixed" it by scooping `250–750 Hz` and boosting sub-bass: guns ended up with
+   `1–9%` of their energy in `120–500 Hz` (a click over a thump, i.e. a knock), the running game
+   peaked at `+3.1 dBFS`, footsteps were one 10 ms tick, and music restarted 12 times a minute. The
+   clip-only audit passed all of it, and the judge prompt said which clip was the reference.
 
 Checklist rubrics alone ("104 clips exist", "0 clipped samples") cannot measure whether sound
 effects actually sound good.
@@ -52,29 +60,44 @@ Write `<AUDIO_TARGET_FILE>` before generating or overhauling a game's sound bank
 
 ## 2. Objective Forensic Audit (Hard Hygiene Gate)
 
-Run every round on the compiled audio bank before launching the Blind Audio Judge:
+Clip files cannot show what a fight sounds like, so record the running game first. Serve a debug
+build, then record at least one busy fight, one minute of ordinary play, walking, and (if the game
+has them) a boss and a vehicle:
 
 ```bash
-python3 "<AUDIO_PAIR_SCRIPT>" audit --game "<GAME_ID>" --repo-root "<REPO_ROOT>"
+node scripts/audio/cli.ts record --url http://127.0.0.1:<PORT>/ --scenario <GATE_DIR>/fight.mjs --out <GATE_DIR>/runtime
+python3 "<AUDIO_PAIR_SCRIPT>" audit --game "<GAME_ID>" --repo-root "<REPO_ROOT>" \
+  --combat <GATE_DIR>/runtime/horde.wav --recording <GATE_DIR>/runtime/walk.wav
 ```
 
-**Hard P0 / P1 rules from `audit` output:**
+The scenario's default export gets `{ page, record, wait }` (Playwright page); see
+`scripts/audio/recordRuntime.ts`.
 
-- **P0 — Digital Clipping:** `clippedClipCount > 0` (`|x| >= 0.999` on native channel layout).
-- **P0 — Cross-Weapon / Cross-Group Source Cloning:** `crossGroupClonedSources > 0` (distinct weapon
-  classes or distinct sound categories sharing byte-identical source `.wav` files pitched up/down).
-- **P1 — Dead-Air Lead-In:** `leadInOver20msCount > 0` (any one-shot `sfx` taking `> 20 ms` to cross
-  `-40 dBFS`).
-- **P1 — Blanket Muffling / Dead High-End:** Any firearm, reload, melee blade, glass shatter, or
-  crisp impact flagged in `muffledSfx` (`< 0.5%` energy in `8–20 kHz` AND `90%` spectral rolloff
-  `< 2000 Hz`) or capped by an aggressive `lowpassHz <= 8000` without an explicit acoustic reason
-  when the matching reference clip has `>= 1.5%` energy in `8–20 kHz`.
+**Blocking (the command exits 1):**
+
+- `runtime`: no `--combat` recording, true peak above `-1 dBFS`, combat outside `-21..-14 LUFS`, or
+  music started more than 4 times a minute.
+- `clipped`: any sample `>= 0.999` in a compiled clip.
+- `crossGroupClones`: different sounds share a byte-identical source `.wav`.
+- `leadInOver20ms`: a one-shot takes `> 20 ms` to cross `-40 dBFS` (deliberate swells with
+  `fadeInMs >= 200` are exempt).
+- `hollowGuns`: a gunshot with `< 15%` of its energy in `120–500 Hz`, or `> 50%` below `120 Hz`.
+- `clickyFootsteps`: over half of a step's energy above 300 Hz sits in one 10 ms tick.
+- `gunFoleyAsLoudAsGuns`: a pump, bolt, magazine or casing peaks within 3 dB of the loudest gunshot.
+
+**Review by hand:** `muffledSfx` (`< 0.5%` energy above 8 kHz and 90% rolloff `< 2 kHz`) and
+`lowpassLeq8k` are P1 for firearms, reloads, blades and glass unless the sound is meant to be dull
+(footfalls, flesh hits, distant thunder). Never fix them with synthetic noise or band matching.
 
 ## 3. Blind Audio Gate
 
 Run every round on fresh compiled `.mp3` clips (and freshly stitched rapid-fire bursts). Keep the
 **Blind Audio Judge** strictly separate from the regular Independent Audio Judge—never combine them
 into one subagent.
+
+**The judge must be able to hear.** Most agents, including Claude Code subagents, get no sound from
+`.mp3` files and will invent plausible scores. If no hearing judge is available, do not run this
+gate: hand the user labelled recordings and report audio as **NOT VERIFIED BY EAR**, never as done.
 
 1. Write `<GATE_DIR>/audio-clips.json` with absolute paths using the matched audio pairs:
    `[{ "label": "ar-burst", "ref": "/abs/refs/ref-ar-burst.mp3", "candidate": "/abs/bursts/ar-burst.mp3" }]`
@@ -89,6 +112,9 @@ into one subagent.
      --key "<GATE_DIR>/audio-round-<N>-key.json"
    ```
 
+   Order inside each pair is random, and a hidden trap pair (a clip against a muffled copy of itself)
+   is added; a judge that scores the trap above 60 is not hearing the files.
+
    The command outputs JSON containing `"files": ["/abs/.../pair-1.mp3", ...]`.
 
 3. Spawn a **new** subagent using the prompt below, substituting **only** `<READ_TOOL>` and
@@ -97,8 +123,7 @@ into one subagent.
    Never reuse an earlier judge:
    - **Antigravity:** `invoke_subagent` with `TypeName: "self"` and
      `Role: "Blind Audio Judge R<N>"` (never reuse via `send_message`; avoid `research`).
-   - **Claude Code:** `Agent` with `subagent_type: "general-purpose"` and
-     `description: "Blind Audio Judge R<N>"` (never `fork`).
+   - **Claude Code:** not possible today (its `Read` tool returns no sound); use the user's ears.
    - **Batching Limit (Critical):** The Blind Audio Judge reads **at most 3 audio files per turn**
      across consecutive turns so it actually listens closely to every A/B pair instead of
      hallucinating over a 10–15 file batch.
@@ -106,11 +131,12 @@ into one subagent.
 
    ```bash
    python3 "<AUDIO_PAIR_SCRIPT>" score --key "<GATE_DIR>/audio-round-<N>-key.json" \
-     --scores "<GATE_DIR>/audio-round-<N>-scores.json"
+     --scores "<GATE_DIR>/audio-round-<N>-scores.json" --floor <FLOOR>
    ```
 
-If any control scores below **80**, the round is invalid: use a fresh judge or better-matched
-control pairs (e.g., two combat SFX refs paired together, and two music/ambience refs paired
+The verdict is `TARGET MET` only if the mean reaches the floor and no pair is below 70. `NOT MET`
+means audio is not done: list the worst pairs as open P1s. `INVALID ROUND` (a control below **80**,
+or the trap above 60) needs a fresh judge or better-matched control pairs (e.g., two combat SFX refs paired together, and two music/ambience refs paired
 together).
 
 **Pillar 4 score = the lower of the rubric score and the blind audio score.** The rubric is a to-do
@@ -126,38 +152,25 @@ any other file, run shell commands, search the repository, or use the web.
 Audio files to audition:
 <PAIR_FILES>
 
-Each audio file plays TWO clips back-to-back separated by ~0.8 seconds of silence:
+Each file plays TWO clips, A then B, separated by about 0.8 seconds of silence. Both are sound from
+video games. You are not told anything else about them.
 
-- **Clip A (first):** reference game audio.
-- **Clip B (second):** candidate game audio.
+If you cannot actually hear the files (for example you only receive bytes, metadata or a transcript),
+reply with exactly `CANNOT HEAR` and stop. Never estimate a score.
 
-Ignore differences in exact musical notes, specific enemy/weapon variant, or background chatter.
-Judge strictly **audio craft, transient punch, spectral clarity, realism, and tonal fit**: how
-closely does Clip B match Clip A as audio from the same high-production video game?
+Ignore differences in musical notes, weapon or enemy type, and background chatter. Judge craft:
+attack and weight, clarity, realism, and fit with a big-budget game. Listen for muffled or boxy
+sound, a click or knock where there should be a bang or a footstep, thin or synthetic ringing,
+clipping, and wrong mood.
 
-Watch specifically for common low-quality defects in Clip B:
-
-- Muffled / "under a blanket" / heavy low-pass thuds lacking crisp upper crack or mechanical bite
-- Thin, papery, synthetic, or lo-fi metallic ringing / buzz
-- Off-tone genre mismatch (e.g., dreamy chillout pads or whimsical fairy chimes in gritty action)
-- Flat, muddy, repetitive, or clipped bursts
-
-Score each pair 0–100 for:
-
-- `punch` (transient attack, weight, impact)
-- `clarity` (crisp high-frequency detail vs muffled/muddy)
-- `realism` (authentic foley/instrumentation vs synthetic/ringing/lo-fi)
-- `tone` (genre, mood, and mix cohesion with Clip A)
-- `overall` (holistic audio quality match to Clip A)
-
-Scale: 100 = indistinguishable production quality from Clip A; 75 = same vibe, noticeably less crisp
-or punchy; 50 = recognizable intent, clearly muffled, synthetic, or lower craft; 25 = rough
-placeholder or badly off-tone; 0 = broken or unrelated.
+For each pair give `overall` 0–100: how likely is it that A and B come from the same high-quality
+game? 100 = same production quality; 75 = one is noticeably weaker; 50 = one is clearly lower craft;
+25 = one sounds like a placeholder; 0 = broken or unrelated. Say which clip is `weaker` (`"A"`, `"B"`
+or `"same"`) and what is wrong with it.
 
 Reply with ONLY a raw JSON array (no markdown fences or extra prose), using the basename without
 `.mp3` as `"pair"`:
-[{ "pair": "pair-1", "punch": 0, "clarity": 0, "realism": 0, "tone": 0, "overall": 0,
-"differences": ["largest audible defect or difference in Clip B", "second", "third"] }]
+[{ "pair": "pair-1", "overall": 0, "weaker": "A", "differences": ["largest audible defect, naming the clip", "second"] }]
 ```
 
 ## 4. Audio Craft Ceiling (Honesty Rule)
@@ -173,4 +186,7 @@ sound category. Never inflate a Pillar 4 score to hit a target:
   transient+body DSP composition or CC0 recorded foley), each measured with a fresh Blind Audio
   Judge, where neither gained `>= 5` points. Report the real blind score and list the remaining
   audio P1s with evidence.
-- **NOT MET:** anything else, including running out of rounds or failing the forensic audit.
+- **NOT MET:** anything else, including a low blind score, running out of rounds or failing the
+  forensic audit.
+- **NOT VERIFIED BY EAR:** the forensic audit passes but nobody who can hear has judged it. Say so in
+  the final report and give the user the recordings.

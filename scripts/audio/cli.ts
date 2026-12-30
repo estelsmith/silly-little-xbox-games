@@ -24,6 +24,12 @@ type ParsedCliArgs =
       readonly mode: "check";
       readonly gameFilter?: string;
       readonly assetFilter?: string;
+    }
+  | {
+      readonly mode: "record";
+      readonly url: string;
+      readonly scenario: string;
+      readonly outDir: string;
     };
 
 function requireArg(argv: readonly string[], index: number, flag: string): string {
@@ -129,7 +135,25 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
     };
   }
 
-  throw new Error("Usage: node scripts/audio/cli.ts <setup|generate|build|check> [options]");
+  if (rawMode === "record") {
+    const values = new Map<string, string>();
+    for (let i = 1; i < argv.length; i += 2) {
+      const flag = argv[i] ?? "";
+      if (!["--url", "--scenario", "--out"].includes(flag)) {
+        throw new Error(`Unknown argument: ${flag}`);
+      }
+      values.set(flag, requireArg(argv, i, flag));
+    }
+    const url = values.get("--url");
+    const scenario = values.get("--scenario");
+    const outDir = values.get("--out");
+    if (!url || !scenario || !outDir) {
+      throw new Error("Usage: node scripts/audio/cli.ts record --url <u> --scenario <f> --out <d>");
+    }
+    return { mode: "record", url, scenario, outDir };
+  }
+
+  throw new Error("Usage: node scripts/audio/cli.ts <setup|generate|build|check|record> [options]");
 }
 
 async function main(): Promise<void> {
@@ -150,6 +174,13 @@ async function main(): Promise<void> {
     if (proc.status !== 0) {
       process.exitCode = proc.status ?? 1;
     }
+    return;
+  }
+
+  if (parsed.mode === "record") {
+    // Loaded on demand: `audio:check` must keep working without Playwright installed.
+    const { recordRuntimeAudio } = await import("./recordRuntime.ts");
+    await recordRuntimeAudio({ rootDir, ...parsed });
     return;
   }
 

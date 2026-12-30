@@ -1,10 +1,7 @@
-import {
-  acquireAudioContext,
-  disconnectOnEnded,
-  subscribeVisibilityChange,
-} from "../../shared/audio.ts";
+import { acquireAudioContext, subscribeVisibilityChange } from "../../shared/audio.ts";
 import {
   type AudioBufferDecoder,
+  type PlaySfxOptions,
   SoundBank,
   type SyncLoopOptions,
 } from "../../shared/soundAssets.ts";
@@ -13,10 +10,12 @@ import type {
   BiomeId,
   CommandoClassId,
   EnemyKind,
+  FootstepGait,
   FootstepSurface,
   FortificationKind,
   MeleeWeaponId,
   SimEvent,
+  ThrowableKind,
   VehicleKind,
   WeaponId,
 } from "./types.ts";
@@ -58,24 +57,392 @@ export interface SludgeSquadAudioOptions {
   readonly loader?: AudioBufferDecoder;
 }
 
-const MASTER_GAIN_LEVEL = 0.94;
-const BASE_MUSIC_GAIN_LEVEL = 0.4;
-const UI_MASTER_GAIN_LEVEL = 0.45;
-const THUNDER_INTERVAL_MS = 22000;
+/**
+ * Output ceiling. Levels of individual sounds are NOT set here: each clip is mastered to its place in
+ * the level plan (`targetMomentaryLufs` / `targetLufs` in audio.json, table in the README), so every
+ * gain in this file is a change for context (distance, gait, kind) and 1 means "as planned".
+ */
+/** Trim ahead of the limiter; sets how loud a full fight is without touching the balance. */
+const MASTER_GAIN = 0.85;
+const OUTPUT_LIMITER = { ceilingDb: -1.5, thresholdDb: -3.5, releaseSec: 0.12 } as const;
+const THUNDER_MIN_GAP_MS = 14000;
+const THUNDER_GAP_RANGE_MS = 24000;
 const FLAMER_HOLD_MS = 190;
 const RADIO_SQUELCH_OUT_DELAY_MS = 1800;
 const ZOMBIE_VOCAL_COOLDOWN_SEC = 0.9;
-const EXPLOSION_NEAR_DIST_M = 8;
-const EXPLOSION_FAR_DIST_M = 58;
-const EXPLOSION_MIN_ATTENUATION = 0.28;
-const ENGINE_GAIN_EPSILON = 0.002;
-const ENGINE_RATE_EPSILON = 0.002;
-const ENGINE_LOWPASS_EPSILON = 2;
+/** The swing leads and the impact lands on the arc, not on the button press. */
+const MELEE_IMPACT_DELAY_SEC = 0.09;
+const SHELL_DROP_DELAY_SEC = 0.42;
+/** A throttle blip with no road speed (winching out of mud) starts with one rev. */
+const REV_BOOST_START = 0.4;
+/** With the darker tone below, keeps the squad well behind the player's own weapon at arm's length. */
+const SQUAD_FIRE_GAIN = 0.56;
+/** Even a squadmate beside you sounds like someone else's gun: the crack belongs to the player's. */
+const SQUAD_FIRE_LOWPASS_HZ = 5200;
+const OPEN_LOWPASS_HZ = 18000;
+const MIN_AUDIBLE_GAIN = 0.02;
+const LAYER_GAIN_EPSILON = 0.002;
+const LAYER_RATE_EPSILON = 0.002;
+const LAYER_LOWPASS_EPSILON = 2;
 
-const V8_OFF_OPTS: SyncLoopOptions = { active: false, gain: 0, fadeSec: 0.12 };
-const MUD_OFF_OPTS: SyncLoopOptions = { active: false, gain: 0, fadeSec: 0.14 };
-const RAIN_OFF_OPTS: SyncLoopOptions = { active: false, gain: 0, fadeSec: 0.25, bus: "ambience" };
-const AMBIENCE_CROSSFADE_OFF_OPTS: SyncLoopOptions = {
+/**
+ * One row per one-shot sound. `clip` is a clip id, or a group of shuffled takes when `takes` is set.
+ * `nearM`/`farM` make it positional: full level up to `nearM`, silent (not played) past `farM`.
+ */
+interface SfxSpec {
+  readonly clip: string;
+  readonly takes?: true;
+  readonly rateJitter?: number;
+  readonly gainJitterDb?: number;
+  readonly reverb?: number;
+  readonly duck?: number;
+  readonly cooldownSec?: number;
+  readonly voices: number;
+  readonly nearM?: number;
+  readonly farM?: number;
+  /** Tone ceiling at any distance. */
+  readonly lowpassHz?: number;
+}
+
+const GUN_VARIATION = { takes: true, rateJitter: 0.04, gainJitterDb: 1.5 } as const;
+const FOLEY_VARIATION = { rateJitter: 0.05, gainJitterDb: 1.5 } as const;
+const STEP_VARIATION = {
+  takes: true,
+  rateJitter: 0.07,
+  gainJitterDb: 2,
+  cooldownSec: 0.12,
+  voices: 3,
+} as const;
+/** Voices of ordinary enemies: a wall of them at 40 m must not sit on top of the one behind you. */
+const CREATURE_RANGE = { nearM: 6, farM: 45 } as const;
+/** Lethal tells carry further because the player has to react to them. */
+const TELL_RANGE = { nearM: 9, farM: 60 } as const;
+const BOSS_RANGE = { nearM: 14, farM: 130 } as const;
+const BLAST_RANGE = { nearM: 14, farM: 150 } as const;
+const PROP_RANGE = { nearM: 5, farM: 50 } as const;
+
+const SFX = {
+  ar: { clip: "ar-shot", ...GUN_VARIATION, reverb: 0.08, voices: 5 },
+  smg: { clip: "smg-shot", ...GUN_VARIATION, reverb: 0.07, voices: 6 },
+  shotgun: { clip: "shotgun-shot", ...GUN_VARIATION, reverb: 0.16, duck: 0.22, voices: 3 },
+  revolver: { clip: "revolver-shot", ...GUN_VARIATION, reverb: 0.16, duck: 0.14, voices: 3 },
+  sniper: { clip: "sniper-shot", ...GUN_VARIATION, reverb: 0.24, duck: 0.25, voices: 2 },
+  thumper: { clip: "gl-thump", ...GUN_VARIATION, reverb: 0.16, duck: 0.16, voices: 2 },
+  hmg: { clip: "turret-hmg-shot", ...GUN_VARIATION, reverb: 0.08, voices: 6, nearM: 10, farM: 110 },
+  drone: { clip: "drone-shot", ...GUN_VARIATION, reverb: 0.08, cooldownSec: 0.08, voices: 2 },
+  squadRifle: squadGun("squad-rifle"),
+  squadSmg: squadGun("squad-smg"),
+  squadShotgun: squadGun("squad-shotgun"),
+
+  shotgunPump: { clip: "shotgun-pump", takes: true, ...FOLEY_VARIATION, voices: 2 },
+  sniperBolt: { clip: "sniper-bolt", takes: true, ...FOLEY_VARIATION, voices: 2 },
+  arMagOut: { clip: "reload-mag-out", ...FOLEY_VARIATION, voices: 2 },
+  arMagIn: { clip: "ar-reload-mag-in", ...FOLEY_VARIATION, voices: 2 },
+  arBolt: { clip: "reload-bolt-rack", ...FOLEY_VARIATION, voices: 2 },
+  smgMagOut: { clip: "smg-mag-out", ...FOLEY_VARIATION, voices: 2 },
+  smgMagIn: { clip: "smg-mag-in", ...FOLEY_VARIATION, voices: 2 },
+  smgBolt: { clip: "smg-bolt", ...FOLEY_VARIATION, voices: 2 },
+  sniperMagOut: { clip: "sniper-mag-out", ...FOLEY_VARIATION, voices: 2 },
+  sniperMagIn: { clip: "sniper-mag-in", ...FOLEY_VARIATION, voices: 2 },
+  revolverOpen: { clip: "revolver-open", ...FOLEY_VARIATION, voices: 2 },
+  revolverLoad: { clip: "revolver-load", ...FOLEY_VARIATION, voices: 2 },
+  revolverClose: { clip: "revolver-close", ...FOLEY_VARIATION, voices: 2 },
+  thumperOpen: { clip: "thumper-open", ...FOLEY_VARIATION, voices: 2 },
+  thumperLoad: { clip: "thumper-load", ...FOLEY_VARIATION, voices: 2 },
+  thumperClose: { clip: "thumper-close", ...FOLEY_VARIATION, voices: 2 },
+  shellInsert: { clip: "reload-shell-insert", takes: true, ...FOLEY_VARIATION, voices: 2 },
+  tankHiss: { clip: "reload-tank-hiss", rateJitter: 0.03, voices: 2 },
+  dryFire: { clip: "weapon-dry-fire", ...FOLEY_VARIATION, cooldownSec: 0.12, voices: 2 },
+  weaponSwap: { clip: "weapon-swap", ...FOLEY_VARIATION, voices: 1 },
+  casing: { clip: "casing-drop", takes: true, ...FOLEY_VARIATION, cooldownSec: 0.2, voices: 2 },
+  shell: { clip: "shell-drop", takes: true, ...FOLEY_VARIATION, voices: 2 },
+
+  meleeSwing: { clip: "melee-swing", takes: true, ...FOLEY_VARIATION, voices: 2 },
+  bladeSlice: { clip: "melee-blade-slice", ...FOLEY_VARIATION, reverb: 0.08, voices: 2 },
+  meleeHit: { clip: "melee-hit", takes: true, ...FOLEY_VARIATION, reverb: 0.1, voices: 2 },
+  hitBody: { clip: "hit-body", takes: true, ...FOLEY_VARIATION, cooldownSec: 0.06, voices: 3 },
+  hitCrit: { clip: "hit-crit", takes: true, ...FOLEY_VARIATION, cooldownSec: 0.06, voices: 2 },
+  roadkill: { clip: "roadkill-crunch", rateJitter: 0.08, reverb: 0.12, duck: 0.12, voices: 2 },
+  rangeTarget: { clip: "range-target-steel", reverb: 0.22, voices: 4 },
+
+  stepConcrete: { clip: "footstep-concrete", ...STEP_VARIATION },
+  stepDirt: { clip: "footstep-dirt", ...STEP_VARIATION },
+  stepGrass: { clip: "footstep-grass", ...STEP_VARIATION },
+  stepMud: { clip: "footstep-mud", ...STEP_VARIATION },
+  stepWood: { clip: "footstep-wood", ...STEP_VARIATION },
+  stepMetal: { clip: "footstep-metal", ...STEP_VARIATION },
+  land: { clip: "player-land", takes: true, ...FOLEY_VARIATION, voices: 1 },
+  jump: { clip: "player-jump", ...FOLEY_VARIATION, voices: 1 },
+  dodge: { clip: "player-dodge", ...FOLEY_VARIATION, voices: 1 },
+  throwArm: { clip: "grenade-throw", ...FOLEY_VARIATION, voices: 2 },
+
+  growl: { clip: "zombie-growl", ...creature(0.09), voices: 2 },
+  shriek: { clip: "sprinter-shriek", ...creature(0.08), voices: 2 },
+  gurgle: { clip: "spitter-gurgle", ...creature(0.08), takes: undefined, voices: 2 },
+  death: { clip: "zombie-death", ...creature(0.1), cooldownSec: 0.16, voices: 3 },
+  emerge: {
+    clip: "sludge-emerge",
+    ...creature(0.08),
+    takes: undefined,
+    cooldownSec: 0.35,
+    voices: 2,
+  },
+  nukerTell: { clip: "nuker-fuse-shriek", ...tell(0.14), voices: 2 },
+  stalker: { clip: "stalker-screech", ...tell(0.16), voices: 2 },
+  skunk: { clip: "skunk-hiss", ...tell(0.12), voices: 2 },
+  snare: { clip: "snare-vine-snap", ...tell(0.14), voices: 2 },
+  goon: { clip: "goon-roar", ...tell(0.2), voices: 2 },
+  hordeRoar: {
+    clip: "horde-swarm-roar",
+    takes: true,
+    rateJitter: 0.14,
+    gainJitterDb: 2,
+    reverb: 0.24,
+    duck: 0.16,
+    cooldownSec: 11,
+    voices: 1,
+    nearM: 10,
+    farM: 70,
+  },
+  bossRoar: {
+    clip: "boss-roar",
+    rateJitter: 0.05,
+    reverb: 0.28,
+    duck: 0.28,
+    voices: 2,
+    ...BOSS_RANGE,
+  },
+  bossSlam: {
+    clip: "boss-slam",
+    rateJitter: 0.04,
+    reverb: 0.26,
+    duck: 0.3,
+    voices: 2,
+    ...BOSS_RANGE,
+  },
+  artillery: {
+    clip: "artillery-launch",
+    rateJitter: 0.05,
+    reverb: 0.24,
+    duck: 0.22,
+    voices: 2,
+    ...BOSS_RANGE,
+  },
+
+  blast: { clip: "grenade-explosion", ...blast(0.24) },
+  heavyBlast: { clip: "explosion-heavy", ...blast(0.26) },
+  molotov: {
+    clip: "molotov-shatter",
+    rateJitter: 0.05,
+    reverb: 0.18,
+    duck: 0.14,
+    cooldownSec: 0.12,
+    voices: 2,
+    nearM: 8,
+    farM: 70,
+  },
+  emp: { clip: "emp-blast", reverb: 0.2, duck: 0.28, voices: 1 },
+  shockZap: {
+    clip: "shock-coil-zap",
+    rateJitter: 0.06,
+    reverb: 0.1,
+    cooldownSec: 0.12,
+    voices: 2,
+    ...PROP_RANGE,
+  },
+  grenadeBounce: {
+    clip: "grenade-pin-bounce",
+    rateJitter: 0.06,
+    reverb: 0.1,
+    voices: 2,
+    ...PROP_RANGE,
+  },
+
+  winch: { clip: "winch-ratchet", rateJitter: 0.03, cooldownSec: 0.5, voices: 2 },
+  winchSnap: { clip: "winch-cable-snap", rateJitter: 0.03, reverb: 0.18, duck: 0.14, voices: 1 },
+  ignition: { clip: "vehicle-ignition", rateJitter: 0.03, reverb: 0.1, voices: 1 },
+  shutoff: { clip: "vehicle-shutoff", rateJitter: 0.03, reverb: 0.08, voices: 1 },
+  rev: { clip: "maverick-rev", rateJitter: 0.03, reverb: 0.12, cooldownSec: 3, voices: 1 },
+  horn: { clip: "vehicle-horn", rateJitter: 0.02, reverb: 0.18, voices: 1 },
+  hullHit: {
+    clip: "vehicle-hull-hit",
+    rateJitter: 0.08,
+    gainJitterDb: 2,
+    reverb: 0.1,
+    cooldownSec: 0.14,
+    voices: 2,
+    ...PROP_RANGE,
+  },
+  mudSplash: {
+    clip: "mud-splash",
+    rateJitter: 0.08,
+    reverb: 0.06,
+    cooldownSec: 0.24,
+    voices: 2,
+    ...PROP_RANGE,
+  },
+  healPulse: {
+    clip: "ambulance-heal-pulse",
+    rateJitter: 0.02,
+    reverb: 0.16,
+    voices: 2,
+    ...PROP_RANGE,
+  },
+  chopper: { clip: "extraction-chopper", reverb: 0.16, duck: 0.12, voices: 1 },
+  refuel: { clip: "reload-tank-hiss", rateJitter: 0.03, voices: 1 },
+
+  thunder: {
+    clip: "thunder-clap",
+    takes: true,
+    rateJitter: 0.1,
+    gainJitterDb: 2,
+    reverb: 0.16,
+    voices: 1,
+  },
+  farThunder: { clip: "thunder-distant", rateJitter: 0.14, gainJitterDb: 3, voices: 1 },
+  churchBell: { clip: "church-bell", reverb: 0.3, duck: 0.2, voices: 1 },
+  alarm: { clip: "perimeter-alarm", reverb: 0.24, duck: 0.2, cooldownSec: 1, voices: 1 },
+
+  fireball: { clip: "skill-fireball", rateJitter: 0.04, reverb: 0.16, voices: 2 },
+  droneDeploy: { clip: "skill-drone", rateJitter: 0.03, reverb: 0.12, voices: 2 },
+  healDome: { clip: "skill-heal-dome", rateJitter: 0.03, reverb: 0.16, voices: 2 },
+  barricade: { clip: "skill-barricade", rateJitter: 0.03, reverb: 0.16, voices: 2 },
+  fortify: { clip: "fortification-build", rateJitter: 0.03, reverb: 0.14, voices: 2 },
+  crate: { clip: "pickup-crate", rateJitter: 0.05, voices: 2 },
+  hurt: {
+    clip: "player-hurt",
+    rateJitter: 0.07,
+    gainJitterDb: 1.5,
+    duck: 0.16,
+    cooldownSec: 0.12,
+    voices: 2,
+  },
+  revive: { clip: "player-revive", rateJitter: 0.02, reverb: 0.16, duck: 0.14, voices: 1 },
+  medkit: { clip: "medkit-use", rateJitter: 0.03, reverb: 0.08, voices: 1 },
+  ping: { clip: "ping-chime", rateJitter: 0.02, voices: 2 },
+  radioIn: { clip: "radio-squelch-in", rateJitter: 0.03, voices: 2 },
+  radioAlert: { clip: "radio-callout-alert", rateJitter: 0.02, voices: 2 },
+  radioOut: { clip: "radio-squelch-out", rateJitter: 0.03, voices: 2 },
+
+  uiFocus: { clip: "ui-focus", rateJitter: 0.03, voices: 2 },
+  uiConfirm: { clip: "ui-confirm", rateJitter: 0.02, voices: 2 },
+  uiBack: { clip: "ui-back", rateJitter: 0.02, voices: 2 },
+  uiTerminal: { clip: "ui-terminal-open", reverb: 0.1, voices: 1 },
+  stingerHorror: { clip: "stinger-horror-alert", reverb: 0.2, duck: 0.3, voices: 1 },
+  stingerVictory: { clip: "stinger-victory", reverb: 0.16, voices: 1 },
+  stingerDefeat: { clip: "stinger-defeat", reverb: 0.2, voices: 1 },
+} as const satisfies Record<string, SfxSpec>;
+
+type SfxName = keyof typeof SFX;
+
+function squadGun(clip: string) {
+  // One voice cap per gun type keeps four firing squadmates from burying the player's own gun.
+  return {
+    clip,
+    ...GUN_VARIATION,
+    reverb: 0.14,
+    cooldownSec: 0.07,
+    voices: 2,
+    nearM: 3,
+    farM: 80,
+    lowpassHz: SQUAD_FIRE_LOWPASS_HZ,
+  };
+}
+
+function creature(rateJitter: number) {
+  return { takes: true, rateJitter, gainJitterDb: 2, reverb: 0.08, ...CREATURE_RANGE } as const;
+}
+
+function tell(duck: number) {
+  return { rateJitter: 0.05, reverb: 0.16, duck, cooldownSec: 0.3, ...TELL_RANGE } as const;
+}
+
+function blast(reverb: number) {
+  return {
+    takes: true,
+    rateJitter: 0.07,
+    gainJitterDb: 1,
+    reverb,
+    duck: 0.26,
+    voices: 3,
+    ...BLAST_RANGE,
+  } as const;
+}
+
+interface ReloadFoley {
+  readonly "mag-out": SfxName;
+  readonly "mag-in": SfxName;
+  readonly "bolt-rack": SfxName;
+}
+
+const AR_RELOAD: ReloadFoley = {
+  "mag-out": "arMagOut",
+  "mag-in": "arMagIn",
+  "bolt-rack": "arBolt",
+};
+const RELOAD_FOLEY: Readonly<Record<WeaponId, ReloadFoley>> = {
+  "assault-rifle": AR_RELOAD,
+  "holo-shotgun": AR_RELOAD,
+  flamethrower: AR_RELOAD,
+  "keris-smg": { "mag-out": "smgMagOut", "mag-in": "smgMagIn", "bolt-rack": "smgBolt" },
+  "mk110-sniper": { "mag-out": "sniperMagOut", "mag-in": "sniperMagIn", "bolt-rack": "sniperBolt" },
+  "casull-revolver": {
+    "mag-out": "revolverOpen",
+    "mag-in": "revolverLoad",
+    "bolt-rack": "revolverClose",
+  },
+  "thumper-gl": { "mag-out": "thumperOpen", "mag-in": "thumperLoad", "bolt-rack": "thumperClose" },
+};
+
+const GUN_SFX: Readonly<Record<Exclude<WeaponId, "flamethrower">, SfxName>> = {
+  "assault-rifle": "ar",
+  "holo-shotgun": "shotgun",
+  "keris-smg": "smg",
+  "mk110-sniper": "sniper",
+  "casull-revolver": "revolver",
+  "thumper-gl": "thumper",
+};
+
+const SQUAD_GUN_SFX: Readonly<Record<CommandoClassId, SfxName>> = {
+  strike: "squadRifle",
+  operator: "squadSmg",
+  medic: "squadSmg",
+  defender: "squadShotgun",
+};
+
+const STEP_SFX: Readonly<Record<FootstepSurface, SfxName>> = {
+  concrete: "stepConcrete",
+  dirt: "stepDirt",
+  grass: "stepGrass",
+  mud: "stepMud",
+  wood: "stepWood",
+  metal: "stepMetal",
+};
+
+const STEP_GAIN_BY_GAIT: Readonly<Record<FootstepGait, number>> = {
+  sprint: 1.3,
+  walk: 0.95,
+  crouch: 0.5,
+};
+const STEP_RATE_BY_GAIT: Readonly<Record<FootstepGait, number>> = {
+  sprint: 1.06,
+  walk: 1,
+  crouch: 0.94,
+};
+
+const SKILL_SFX: Readonly<Record<CommandoClassId, SfxName>> = {
+  strike: "fireball",
+  operator: "droneDeploy",
+  medic: "healDome",
+  defender: "barricade",
+};
+
+/** Spent brass only rings on something hard; on dirt, grass and mud it is silent. */
+function isHardSurface(surface: FootstepSurface): boolean {
+  return surface === "concrete" || surface === "metal" || surface === "wood";
+}
+
+const AMBIENCE_OFF_OPTS: SyncLoopOptions = {
   active: false,
   gain: 0,
   fadeSec: 0.45,
@@ -84,77 +451,38 @@ const AMBIENCE_CROSSFADE_OFF_OPTS: SyncLoopOptions = {
 const HEARTBEAT_OFF_OPTS: SyncLoopOptions = { active: false, gain: 0, fadeSec: 0.2 };
 const FIRE_POOL_ON_OPTS: SyncLoopOptions = {
   active: true,
-  gain: 0.48,
-  lowpassHz: 4800,
+  gain: 1,
+  lowpassHz: 6500,
   fadeSec: 0.28,
-  bus: "ambience",
-};
-const FIRE_POOL_OFF_OPTS: SyncLoopOptions = {
-  active: false,
-  gain: 0,
-  fadeSec: 0.3,
   bus: "ambience",
 };
 const GENERATOR_ON_OPTS: SyncLoopOptions = {
   active: true,
-  gain: 0.34,
-  lowpassHz: 2800,
+  gain: 1,
+  lowpassHz: 5000,
   fadeSec: 0.32,
   bus: "ambience",
 };
-const GENERATOR_OFF_OPTS: SyncLoopOptions = {
-  active: false,
-  gain: 0,
-  fadeSec: 0.32,
-  bus: "ambience",
-};
-const RAIN_ON_OPEN_OPTS: SyncLoopOptions = {
+const AMBIENT_OPEN_OPTS: SyncLoopOptions = {
   active: true,
-  gain: 0.46,
+  gain: 1,
   lowpassHz: 9500,
-  fadeSec: 0.3,
-  bus: "ambience",
-};
-const RAIN_ON_DAMPENED_OPTS: SyncLoopOptions = {
-  active: true,
-  gain: 0.24,
-  lowpassHz: 1450,
-  fadeSec: 0.3,
-  bus: "ambience",
-};
-const DAYLIGHT_WIND_OPEN_OPTS: SyncLoopOptions = {
-  active: true,
-  gain: 0.44,
-  lowpassHz: 8800,
   fadeSec: 0.42,
   bus: "ambience",
 };
-const DAYLIGHT_WIND_DAMPENED_OPTS: SyncLoopOptions = {
+/** Under a roof or inside a cab. */
+const AMBIENT_DAMPENED_OPTS: SyncLoopOptions = {
   active: true,
-  gain: 0.22,
+  gain: 0.7,
   lowpassHz: 1500,
-  fadeSec: 0.42,
-  bus: "ambience",
-};
-const CHURCH_DUSK_OPEN_OPTS: SyncLoopOptions = {
-  active: true,
-  gain: 0.46,
-  lowpassHz: 8200,
-  fadeSec: 0.42,
-  bus: "ambience",
-};
-const CHURCH_DUSK_DAMPENED_OPTS: SyncLoopOptions = {
-  active: true,
-  gain: 0.24,
-  lowpassHz: 1450,
   fadeSec: 0.42,
   bus: "ambience",
 };
 const FLAMER_ON_OPTS: SyncLoopOptions = {
   active: true,
-  gain: 0.85,
+  gain: 1,
   playbackRate: 1.0,
-  lowpassHz: 6200,
+  lowpassHz: 9000,
   fadeSec: 0.05,
 };
 const FLAMER_OFF_RELEASE_OPTS: SyncLoopOptions = { active: false, gain: 0, fadeSec: 0.14 };
@@ -180,56 +508,39 @@ const MUSIC_CLIP_BY_STATE: Readonly<Record<Exclude<MusicIntensityState, "silent"
   boss: "music-boss",
 };
 
-export const PRIORITY_AUDIO_IDS: readonly string[] = [
-  "ui-focus",
-  "ui-confirm",
-  "ui-back",
-  "ar-shot-1",
-  "ar-shot-2",
-  "ar-shot-3",
-  "shotgun-shot-1",
-  "shotgun-shot-2",
-  "revolver-shot",
-  "turret-hmg-shot-1",
-  "turret-hmg-shot-2",
-  "turret-hmg-shot-3",
-  "reload-pump-rack",
-  "hit-body-1",
-  "hit-body-2",
-  "hit-crit",
-  "melee-hit",
+/** Decode order. Everything up to the vehicles must be ready before a mission starts. */
+const COMBAT_CLIP_PREFIXES: readonly string[] = [
+  "ui-",
   "music-hub",
+  "ar-",
+  "shotgun-",
+  "smg-",
+  "revolver-",
+  "hit-",
+  "footstep-",
+  "reload-",
+  "melee-",
+  "weapon-",
+  "squad-",
+  "zombie-",
+  "grenade-",
+  "sniper-",
+  "thumper-",
+  "gl-",
+  "turret-",
+  "drone-",
+  "flamethrower-",
+  "player-",
+  "explosion-",
   "music-explore",
   "music-horde",
-  "radio-squelch-in",
-  "player-hurt",
-  "rain-ambience",
+  "rain-",
+  "ambience-",
 ];
 
-const AR_SHOT_IDS: readonly string[] = ["ar-shot-1", "ar-shot-2", "ar-shot-3"];
-const SHOTGUN_SHOT_IDS: readonly string[] = ["shotgun-shot-1", "shotgun-shot-2"];
-const SMG_SHOT_IDS: readonly string[] = ["smg-shot-1", "smg-shot-2"];
-const TURRET_HMG_SHOT_IDS: readonly string[] = [
-  "turret-hmg-shot-1",
-  "turret-hmg-shot-2",
-  "turret-hmg-shot-3",
-];
-const EXPLOSION_HEAVY_IDS: readonly string[] = ["explosion-heavy-1", "explosion-heavy-2"];
-const GRENADE_EXPLOSION_IDS: readonly string[] = ["grenade-explosion-1", "grenade-explosion-2"];
-
-const SKILL_CLIP_BY_CLASS: Readonly<Record<CommandoClassId, string>> = {
-  strike: "skill-fireball",
-  operator: "skill-drone",
-  medic: "skill-heal-dome",
-  defender: "skill-barricade",
-};
-
-const SKILL_RATE_BY_CLASS: Readonly<Record<CommandoClassId, number>> = {
-  strike: 1.0,
-  operator: 1.12,
-  medic: 1.18,
-  defender: 0.9,
-};
+export const PRIORITY_AUDIO_IDS: readonly string[] = COMBAT_CLIP_PREFIXES.flatMap((prefix) =>
+  AUDIO_ASSET_LIST.filter((asset) => asset.id.startsWith(prefix)).map((asset) => asset.id),
+);
 
 const FORTIFICATION_RATE_BY_KIND: Readonly<Record<FortificationKind, number>> = {
   "barbed-wire": 1.08,
@@ -238,6 +549,12 @@ const FORTIFICATION_RATE_BY_KIND: Readonly<Record<FortificationKind, number>> = 
   "floodlight-generator": 1.14,
   "saw-trap": 0.96,
   mortar: 0.86,
+};
+
+const THROW_RATE_BY_KIND: Readonly<Record<ThrowableKind, number>> = {
+  frag: 1,
+  molotov: 0.9,
+  "bait-grenade": 1.08,
 };
 
 /**
@@ -322,32 +639,95 @@ export function computeStereoPan(
 }
 
 /**
- * Sample-based Web Audio Engine for Sludge Squad.
- *
- * Uses the shared `SoundBank` runtime (`src/shared/soundAssets.ts`) to play all 106 mastered MP3
- * clips compiled from `assets-src/sludge-squad/audio.json`:
- * - Warm chunky firearms (M4 AR, .50-cal HMG, Keris V10 SMG, MK110 Sniper, Casull 6 Revolver,
- *   12-gauge Shotgun, Thumper GL, Sludge-Melter Flamethrower, Operator Drone) & metallic reloads
- * - Blunt bat vs bladed Katana / Fire Axe melee, Molotov shatter + fire-pool loop, gore/impacts
- * - All special-infected telegraphs bypassing horde vocal cooldown (Stalker, Skunk, Snare, Nuker,
- *   Goon, Slob Boss, Horde Roar)
- * - 3-gear V8 transmission pitch-dip engine loop, mud churn, mud splash, winch ratchet & snap,
- *   Ambulance heal pulse, vehicle horn/hull-hit, perimeter alarm, generator loop, and church bell
- * - Multi-biome ambient beds crossfading between Storm Rain (`rain-ambience`), Daylight Pine Wind
- *   (`ambience-daylight-wind`), and Dusk Gothic Wind (`ambience-church-dusk`)
- * - 4-state ACE-Step 1.5 MLX 80s horror D-minor adaptive soundtrack + Outpost Jukebox preview
- * - Independent SFX, Music, and Voice/Radio channel volume controls + strict shared context lifecycle
+ * Level, low-pass and extra reverb for a source `distanceM` away. Past `nearM` the level falls with
+ * distance and the last quarter of the range fades to nothing, so culling at `farM` is never a pop.
+ */
+export function computeDistanceMix(
+  distanceM: number,
+  nearM: number,
+  farM: number,
+): { readonly gain: number; readonly lowpassHz: number; readonly reverb: number } {
+  if (!Number.isFinite(distanceM) || distanceM <= nearM) {
+    return { gain: 1, lowpassHz: OPEN_LOWPASS_HZ, reverb: 0 };
+  }
+  if (distanceM >= farM) {
+    return { gain: 0, lowpassHz: OPEN_LOWPASS_HZ, reverb: 0 };
+  }
+  const pastNear = distanceM - nearM;
+  const edgeFade = Math.min(1, (farM - distanceM) / (farM * 0.25));
+  return {
+    gain: (nearM / distanceM) ** 0.85 * edgeFade,
+    lowpassHz: Math.max(1100, OPEN_LOWPASS_HZ * 2 ** (-pastNear / 13)),
+    reverb: 0.3 * (pastNear / (farM - nearM)),
+  };
+}
+
+/** One continuous loop whose parameters are only sent when they really change. */
+class LoopLayer {
+  private active = false;
+  private gain = Number.NaN;
+  private rate = Number.NaN;
+  private lowpassHz = Number.NaN;
+  private readonly options = { active: true, gain: 0, playbackRate: 1, lowpassHz: 0, fadeSec: 0.1 };
+
+  private readonly bank: SoundBank;
+  private readonly clipId: string;
+
+  constructor(bank: SoundBank, clipId: string) {
+    this.bank = bank;
+    this.clipId = clipId;
+  }
+
+  sync(gain: number, rate: number, lowpassHz: number, fadeInSec: number): void {
+    if (
+      this.active &&
+      Math.abs(gain - this.gain) < LAYER_GAIN_EPSILON &&
+      Math.abs(rate - this.rate) < LAYER_RATE_EPSILON &&
+      Math.abs(lowpassHz - this.lowpassHz) < LAYER_LOWPASS_EPSILON
+    ) {
+      return;
+    }
+    const options = this.options;
+    options.active = true;
+    options.gain = gain;
+    options.playbackRate = rate;
+    options.lowpassHz = lowpassHz;
+    options.fadeSec = this.active ? 0.1 : fadeInSec;
+    if (this.bank.syncLoop(this.clipId, options)) {
+      this.active = true;
+      this.gain = gain;
+      this.rate = rate;
+      this.lowpassHz = lowpassHz;
+    }
+  }
+
+  stop(fadeSec: number): void {
+    if (!this.active) {
+      return;
+    }
+    this.active = false;
+    this.options.active = false;
+    this.options.gain = 0;
+    this.options.fadeSec = fadeSec;
+    this.bank.syncLoop(this.clipId, this.options);
+  }
+}
+
+/**
+ * Sludge Squad sound: a `SoundBank` of mastered clips behind one table of one-shots (`SFX`) plus the
+ * continuous layers (score, weather, engine, fire, generator, heartbeat). Everything is a sample; a
+ * clip that has not decoded yet is silent rather than replaced by a synthetic beep.
  */
 export class SludgeSquadAudio {
   private ctx: AudioContext | null = null;
   private ownedContext = false;
-  private uiMasterGain: GainNode | null = null;
 
   private readonly soundBank: SoundBank;
   private readonly getSharedContext: (() => AudioContext | null) | undefined;
   private readonly unsubscribeVisibility: () => void;
 
   private preloadStarted = false;
+  private preloadSettled = false;
   private resumePending = false;
   private pageHidden = typeof document !== "undefined" ? document.hidden : false;
   private muted = false;
@@ -368,7 +748,7 @@ export class SludgeSquadAudio {
   private rainLoopAppliedActive = false;
   private rainLoopAppliedDampened = false;
   private appliedAmbientClipId: AmbientBedClipId | null = null;
-  private thunderTimer: ReturnType<typeof setInterval> | null = null;
+  private thunderTimer: ReturnType<typeof setTimeout> | null = null;
 
   private firePoolWanted = false;
   private firePoolLoopActive = false;
@@ -376,39 +756,15 @@ export class SludgeSquadAudio {
   private generatorLoopActive = false;
 
   private engineWanted = false;
-  private engineLoopWasActive = false;
-  private mudLoopWasActive = false;
   private engineSpeedNorm = 0;
   private engineInMud = false;
   private engineRevBoost = 0;
   private vehicleKind: VehicleKind = "maverick";
   private currentVehicleGear: 1 | 2 | 3 = 1;
-  private lastAppliedEngineGain = Number.NaN;
-  private lastAppliedEngineRate = Number.NaN;
-  private lastAppliedEngineCutoff = Number.NaN;
-  private lastAppliedMudGain = Number.NaN;
-  private lastAppliedMudRate = Number.NaN;
-  private lastAppliedMudCutoff = Number.NaN;
-
-  private readonly v8LoopScratch = {
-    active: true,
-    gain: 0,
-    playbackRate: 1,
-    lowpassHz: 1450,
-    fadeSec: 0.1,
-  };
-  private readonly mudLoopScratch = {
-    active: false,
-    gain: 0,
-    playbackRate: 0.85,
-    lowpassHz: 1500,
-    fadeSec: 0.12,
-  };
-  private readonly flamerOffScratch = {
-    active: false,
-    gain: 0,
-    fadeSec: 0.05,
-  };
+  private readonly engineIdle: LoopLayer;
+  private readonly engineLoad: LoopLayer;
+  private readonly mudChurn: LoopLayer;
+  private readonly flamerOffScratch = { active: false, gain: 0, fadeSec: 0.05 };
   private readonly heartbeatLoopScratch = {
     active: true,
     gain: 0.72,
@@ -426,6 +782,24 @@ export class SludgeSquadAudio {
   private lastAppliedHeartbeatGain = Number.NaN;
   private lastAppliedHeartbeatRate = Number.NaN;
 
+  /** Reused for every one-shot; `SoundBank` reads it synchronously. */
+  private readonly voice = {
+    gain: 1,
+    rate: 1,
+    rateJitter: 0,
+    gainJitterDb: 0,
+    lowpassHz: OPEN_LOWPASS_HZ,
+    delaySec: 0,
+    pan: 0,
+    sendToReverb: 0,
+    duckMusic: 0,
+    cooldownSec: 0,
+    maxConcurrent: 0,
+    maxGroupConcurrent: 0,
+    groupCooldownSec: 0,
+  } satisfies PlaySfxOptions;
+  private groundSurface: FootstepSurface = "dirt";
+
   private lastZombieVocalTimeSec = -999;
   private hasListenerPos = false;
   private listenerX = 0;
@@ -436,14 +810,17 @@ export class SludgeSquadAudio {
     this.getSharedContext = getSharedContext;
     this.soundBank = new SoundBank(AUDIO_ASSET_LIST, {
       loader: options.loader,
-      masterGain: MASTER_GAIN_LEVEL,
-      sfxGain: 1.0,
-      ambienceGain: 1.0,
-      musicGain: BASE_MUSIC_GAIN_LEVEL,
-      reverbWet: 0.16,
-      enableCompressor: true,
+      masterGain: MASTER_GAIN,
+      reverbWet: 1,
+      musicGain: 1,
+      limiter: OUTPUT_LIMITER,
+      variation: "shuffle",
+      resumeMusic: true,
       priorityIds: PRIORITY_AUDIO_IDS,
     });
+    this.engineIdle = new LoopLayer(this.soundBank, "v8-idle-loop");
+    this.engineLoad = new LoopLayer(this.soundBank, "v8-load-loop");
+    this.mudChurn = new LoopLayer(this.soundBank, "mud-churn-loop");
 
     this.unsubscribeVisibility = subscribeVisibilityChange((hidden) => {
       this.pageHidden = hidden;
@@ -495,7 +872,6 @@ export class SludgeSquadAudio {
       this.voiceVolume = clamp(volumes.voice, 0, 1);
     }
     this.applyChannelBusVolumes();
-    this.rampUiMasterGain();
   }
 
   getChannelVolumes(): ChannelVolumes {
@@ -510,19 +886,27 @@ export class SludgeSquadAudio {
     return this.currentVehicleGear;
   }
 
+  /** Starts downloading and decoding, which needs no user gesture, only an audio context. */
+  beginPreload(): void {
+    this.ensureContext();
+  }
+
+  /** True while combat sounds are still on their way. False without audio or once loading ended. */
+  isCombatAudioPending(): boolean {
+    return this.preloadStarted && !this.preloadSettled && !this.isCombatAudioReady();
+  }
+
+  /** True once every sound a mission can need in its first seconds has decoded. */
+  isCombatAudioReady(): boolean {
+    return PRIORITY_AUDIO_IDS.every((id) => this.soundBank.hasBuffer(id));
+  }
+
   /**
    * Overrides the adaptive music track (e.g., Outpost Jukebox preview) until cleared with `null`.
    */
   setJukeboxOverride(track: MusicIntensityState | null): void {
     this.jukeboxOverride = track;
     this.syncMusicLayer();
-  }
-
-  /**
-   * Convenience alias for Outpost Jukebox track preview selection.
-   */
-  setJukeboxTrack(track: MusicIntensityState | null): void {
-    this.setJukeboxOverride(track);
   }
 
   unlock(): void {
@@ -613,18 +997,6 @@ export class SludgeSquadAudio {
         this.appliedMusicState = effective;
       }
     }
-  }
-
-  /**
-   * Backwards-compatible wrapper mapping legacy `"calm"` intensity to `"explore"`.
-   */
-  setPlayingMusic(active: boolean, intensity: "calm" | MusicIntensityState): void {
-    if (!active || intensity === "silent") {
-      this.setMusicIntensity("silent");
-      return;
-    }
-    const mapped: MusicIntensityState = intensity === "calm" ? "explore" : intensity;
-    this.setMusicIntensity(mapped);
   }
 
   /**
@@ -775,13 +1147,17 @@ export class SludgeSquadAudio {
     this.engineWanted = active;
     this.engineSpeedNorm = clamp(speedNorm, 0, 1);
     this.engineInMud = inMud;
+    const revving = active && revBoost >= REV_BOOST_START && this.engineRevBoost < REV_BOOST_START;
     this.engineRevBoost = clamp(revBoost, 0, 1);
+    if (revving) {
+      this.play("rev", 1, VEHICLE_ENGINE_PITCH_MULT[this.vehicleKind]);
+    }
     if (vehicleKind !== undefined) {
       this.vehicleKind = vehicleKind;
     }
 
     if (!active || this.pageHidden || this.muted || this.disposed) {
-      this.stopEngineLoopsIfActive();
+      this.stopEngineLoops();
       return;
     }
 
@@ -808,13 +1184,17 @@ export class SludgeSquadAudio {
     if (listenerPos && Number.isFinite(listenerPos.x) && Number.isFinite(listenerPos.z)) {
       this.setListenerPosition(listenerPos.x, listenerPos.z, listenerPos.yaw);
     }
-    // Deduplicate simultaneous stacked hits/kills/explosions in a single tick (e.g. 6-pellet shotgun / AoE)
+    // A shotgun blast or an explosion hits many targets in one tick: play each kind once.
     let hitNormalPlayed = false;
     let hitCritPlayed = false;
     let killNormalPlayed = false;
     let killRoadPlayed = false;
     let molotovShatterPlayed = false;
     let explosionsPlayed = 0;
+    // Hits caused by a melee swing arrive in the same tick as the swing; they wait for the arc.
+    const impactDelaySec = events.some((event) => event.type === "melee-swing")
+      ? MELEE_IMPACT_DELAY_SEC
+      : 0;
 
     for (const event of events) {
       if (event.type === "enemy-hit") {
@@ -825,6 +1205,8 @@ export class SludgeSquadAudio {
           if (hitNormalPlayed) continue;
           hitNormalPlayed = true;
         }
+        this.play(event.crit ? "hitCrit" : "hitBody", 1, 1, impactDelaySec);
+        continue;
       } else if (event.type === "enemy-killed") {
         if (event.roadkill) {
           if (killRoadPlayed) continue;
@@ -848,436 +1230,16 @@ export class SludgeSquadAudio {
     }
   }
 
-  playReloadShell(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    if (
-      !this.soundBank.playClip("reload-shell-insert", {
-        rateJitter: 0.05,
-        maxConcurrent: 2,
-      }) &&
-      !this.soundBank.hasBuffer("reload-shell-insert")
-    ) {
-      this.scheduleUiTone(ctx, 1180, 1520, 0.035, 0.11, "triangle", 0);
-    }
-  }
-
   playUiMove(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    if (
-      !this.soundBank.playClip("ui-focus", {
-        rateJitter: 0.03,
-        maxConcurrent: 2,
-      }) &&
-      !this.soundBank.hasBuffer("ui-focus")
-    ) {
-      this.scheduleUiTone(ctx, 320, 440, 0.045, 0.12, "triangle", 0);
-    }
+    this.play("uiFocus");
   }
 
   playUiConfirm(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    if (
-      !this.soundBank.playClip("ui-confirm", {
-        rateJitter: 0.02,
-        maxConcurrent: 2,
-      }) &&
-      !this.soundBank.hasBuffer("ui-confirm")
-    ) {
-      this.scheduleUiTone(ctx, 293.66, 440, 0.075, 0.16, "sawtooth", 0);
-      this.scheduleUiTone(ctx, 587.33, 587.33, 0.12, 0.14, "triangle", 0.055);
-    }
+    this.play("uiConfirm");
   }
 
   playUiBack(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    if (
-      !this.soundBank.playClip("ui-back", {
-        rateJitter: 0.02,
-        maxConcurrent: 2,
-      }) &&
-      !this.soundBank.hasBuffer("ui-back")
-    ) {
-      this.scheduleUiTone(ctx, 349.23, 220, 0.085, 0.14, "triangle", 0);
-    }
-  }
-
-  playFootstep(surface: FootstepSurface): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playGroup(surface === "mud" ? "footstep-mud" : "footstep-concrete", {
-      gain: 0.42,
-      rateJitter: 0.08,
-      cooldownSec: 0.2,
-      maxConcurrent: 3,
-    });
-  }
-
-  playWeaponSwap(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("weapon-swap", {
-      rateJitter: 0.05,
-      maxConcurrent: 1,
-    });
-  }
-
-  playSludgeEmerge(pan = 0): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("sludge-emerge", {
-      pan: clamp(pan, -0.85, 0.85),
-      gain: 0.72,
-      rateJitter: 0.08,
-      cooldownSec: 0.35,
-      maxConcurrent: 2,
-    });
-  }
-
-  playGoonRoar(pan = 0): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("goon-roar", {
-      pan: clamp(pan, -0.85, 0.85),
-      rateJitter: 0.05,
-      sendToReverb: 0.24,
-      duckMusic: 0.22,
-      maxConcurrent: 2,
-    });
-  }
-
-  playArtilleryLaunch(pan = 0): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("artillery-launch", {
-      pan: clamp(pan, -0.85, 0.85),
-      rateJitter: 0.04,
-      sendToReverb: 0.24,
-      duckMusic: 0.24,
-      maxConcurrent: 2,
-    });
-  }
-
-  playRadioTransmission(urgent = false): void {
-    const ctx = this.getRunningContext();
-    if (!ctx || this.voiceVolume <= 0) return;
-    this.ensureAudioGraphReady(ctx);
-    this.stopRadioSquelchTimer();
-    const voiceGain = clamp(this.voiceVolume, 0, 1);
-    this.soundBank.playClip("radio-squelch-in", {
-      gain: voiceGain,
-      rateJitter: 0.03,
-      maxConcurrent: 2,
-    });
-    if (urgent) {
-      this.soundBank.playClip("radio-callout-alert", {
-        gain: voiceGain,
-        rateJitter: 0.02,
-        maxConcurrent: 2,
-      });
-    }
-    this.radioSquelchOutTimer = setTimeout(() => {
-      this.radioSquelchOutTimer = null;
-      if (
-        this.disposed ||
-        this.pageHidden ||
-        this.muted ||
-        this.voiceVolume <= 0 ||
-        !this.ctx ||
-        this.ctx.state !== "running"
-      ) {
-        return;
-      }
-      this.soundBank.playClip("radio-squelch-out", {
-        gain: clamp(this.voiceVolume, 0, 1),
-        rateJitter: 0.03,
-        maxConcurrent: 2,
-      });
-    }, RADIO_SQUELCH_OUT_DELAY_MS);
-  }
-
-  playHorrorStinger(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("stinger-horror-alert", {
-      sendToReverb: 0.24,
-      duckMusic: 0.3,
-      maxConcurrent: 1,
-    });
-  }
-
-  playNukerTell(pan = 0): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("nuker-fuse-shriek", {
-      pan: clamp(pan, -0.85, 0.85),
-      rateJitter: 0.04,
-      sendToReverb: 0.18,
-      duckMusic: 0.14,
-      cooldownSec: 0.35,
-      maxConcurrent: 2,
-    });
-  }
-
-  playHordeRoar(pan = 0): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("horde-swarm-roar", {
-      pan: clamp(pan, -0.85, 0.85),
-      rateJitter: 0.04,
-      sendToReverb: 0.28,
-      duckMusic: 0.24,
-      maxConcurrent: 1,
-    });
-  }
-
-  playPlayerRevive(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("player-revive", {
-      rateJitter: 0.02,
-      sendToReverb: 0.18,
-      duckMusic: 0.16,
-      maxConcurrent: 1,
-    });
-  }
-
-  playMedkitUse(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("medkit-use", {
-      rateJitter: 0.03,
-      sendToReverb: 0.12,
-      maxConcurrent: 1,
-    });
-  }
-
-  playPingChime(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("ping-chime", {
-      rateJitter: 0.02,
-      maxConcurrent: 2,
-    });
-  }
-
-  playVehicleHorn(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("vehicle-horn", {
-      rateJitter: 0.02,
-      sendToReverb: 0.18,
-      maxConcurrent: 1,
-    });
-  }
-
-  playVehicleHullHit(pan = 0): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("vehicle-hull-hit", {
-      pan: clamp(pan, -0.85, 0.85),
-      rateJitter: 0.06,
-      sendToReverb: 0.12,
-      cooldownSec: 0.14,
-      maxConcurrent: 2,
-    });
-  }
-
-  playDryFire(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("weapon-dry-fire", {
-      rateJitter: 0.04,
-      cooldownSec: 0.12,
-      maxConcurrent: 2,
-    });
-  }
-
-  playGrenadeBounce(pan = 0): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("grenade-pin-bounce", {
-      pan: clamp(pan, -0.85, 0.85),
-      rateJitter: 0.05,
-      sendToReverb: 0.14,
-      maxConcurrent: 2,
-    });
-  }
-
-  playShockCoilZap(pan = 0): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("shock-coil-zap", {
-      pan: clamp(pan, -0.85, 0.85),
-      rateJitter: 0.06,
-      sendToReverb: 0.14,
-      cooldownSec: 0.12,
-      maxConcurrent: 2,
-    });
-  }
-
-  playStalkerScreech(pan = 0): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("stalker-screech", {
-      pan: clamp(pan, -0.85, 0.85),
-      rateJitter: 0.04,
-      sendToReverb: 0.22,
-      duckMusic: 0.16,
-      cooldownSec: 0.3,
-      maxConcurrent: 2,
-    });
-  }
-
-  playSkunkHiss(pan = 0): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("skunk-hiss", {
-      pan: clamp(pan, -0.85, 0.85),
-      rateJitter: 0.05,
-      sendToReverb: 0.18,
-      duckMusic: 0.12,
-      cooldownSec: 0.35,
-      maxConcurrent: 2,
-    });
-  }
-
-  playSnareVineSnap(pan = 0): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("snare-vine-snap", {
-      pan: clamp(pan, -0.85, 0.85),
-      rateJitter: 0.04,
-      sendToReverb: 0.16,
-      duckMusic: 0.14,
-      cooldownSec: 0.25,
-      maxConcurrent: 2,
-    });
-  }
-
-  playMeleeBladeSlice(rate = 1.0): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("melee-blade-slice", {
-      rate,
-      rateJitter: 0.05,
-      sendToReverb: 0.1,
-      maxConcurrent: 2,
-    });
-  }
-
-  playMolotovShatter(pan = 0): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("molotov-shatter", {
-      pan: clamp(pan, -0.85, 0.85),
-      rateJitter: 0.04,
-      sendToReverb: 0.18,
-      duckMusic: 0.16,
-      cooldownSec: 0.12,
-      maxConcurrent: 2,
-    });
-  }
-
-  playMudSplash(pan = 0): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("mud-splash", {
-      pan: clamp(pan, -0.85, 0.85),
-      rateJitter: 0.07,
-      sendToReverb: 0.1,
-      cooldownSec: 0.24,
-      maxConcurrent: 2,
-    });
-  }
-
-  playWinchCableSnap(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("winch-cable-snap", {
-      rateJitter: 0.03,
-      sendToReverb: 0.18,
-      duckMusic: 0.14,
-      maxConcurrent: 1,
-    });
-  }
-
-  playAmbulanceHealPulse(pan = 0): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("ambulance-heal-pulse", {
-      pan: clamp(pan, -0.85, 0.85),
-      rateJitter: 0.02,
-      sendToReverb: 0.2,
-      maxConcurrent: 2,
-    });
-  }
-
-  playPerimeterAlarm(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("perimeter-alarm", {
-      sendToReverb: 0.26,
-      duckMusic: 0.22,
-      cooldownSec: 1.0,
-      maxConcurrent: 1,
-    });
-  }
-
-  playChurchBell(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("church-bell", {
-      sendToReverb: 0.34,
-      duckMusic: 0.28,
-      maxConcurrent: 1,
-    });
-  }
-
-  playVehicleRev(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("maverick-rev", {
-      rate: VEHICLE_ENGINE_PITCH_MULT[this.vehicleKind],
-      rateJitter: 0.03,
-      sendToReverb: 0.14,
-      cooldownSec: 0.6,
-      maxConcurrent: 1,
-    });
+    this.play("uiBack");
   }
 
   dispose(): void {
@@ -1291,15 +1253,7 @@ export class SludgeSquadAudio {
     this.jukeboxOverride = null;
     this.appliedMusicState = "silent";
     this.engineWanted = false;
-    this.engineLoopWasActive = false;
-    this.mudLoopWasActive = false;
     this.currentVehicleGear = 1;
-    this.lastAppliedEngineGain = Number.NaN;
-    this.lastAppliedEngineRate = Number.NaN;
-    this.lastAppliedEngineCutoff = Number.NaN;
-    this.lastAppliedMudGain = Number.NaN;
-    this.lastAppliedMudRate = Number.NaN;
-    this.lastAppliedMudCutoff = Number.NaN;
     this.heartbeatWanted = false;
     this.heartbeatLoopWasActive = false;
     this.lastAppliedHeartbeatGain = Number.NaN;
@@ -1319,15 +1273,6 @@ export class SludgeSquadAudio {
 
     this.soundBank.dispose();
 
-    if (this.uiMasterGain) {
-      try {
-        this.uiMasterGain.disconnect();
-      } catch {
-        // Ignore already disconnected node
-      }
-      this.uiMasterGain = null;
-    }
-
     if (this.ctx) {
       if (this.ownedContext) {
         void this.ctx.close().catch(() => {});
@@ -1338,37 +1283,112 @@ export class SludgeSquadAudio {
   }
 
   // ============================================================================
-  // SimEvent SFX Dispatcher
+  // One-shot sounds
   // ============================================================================
+
+  /** Plays a sound at the listener (own gun, UI, own body). */
+  private play(name: SfxName, gain = 1, rate = 1, delaySec = 0): boolean {
+    const ctx = this.getRunningContext();
+    if (!ctx) {
+      return false;
+    }
+    this.ensureAudioGraphReady(ctx);
+    return this.playVoice(SFX[name], gain, rate, delaySec, 0, OPEN_LOWPASS_HZ, 0);
+  }
+
+  /** Plays a sound in the world. Without a known position (or listener) it plays at the listener. */
+  private playAt(name: SfxName, x: number | undefined, z: number | undefined, gain = 1, rate = 1) {
+    const ctx = this.getRunningContext();
+    if (!ctx) {
+      return false;
+    }
+    this.ensureAudioGraphReady(ctx);
+    const spec: SfxSpec = SFX[name];
+    if (!this.hasListenerPos || x === undefined || z === undefined || spec.farM === undefined) {
+      return this.playVoice(spec, gain, rate, 0, 0, OPEN_LOWPASS_HZ, 0);
+    }
+    const distanceM = Math.hypot(x - this.listenerX, z - this.listenerZ);
+    const mix = computeDistanceMix(distanceM, spec.nearM ?? 1, spec.farM);
+    if (mix.gain < MIN_AUDIBLE_GAIN) {
+      return false;
+    }
+    const pan = computeStereoPan(this.listenerX, this.listenerZ, this.listenerYaw, x, z);
+    const lowpassHz = Math.min(mix.lowpassHz, spec.lowpassHz ?? OPEN_LOWPASS_HZ);
+    return this.playVoice(spec, gain * mix.gain, rate, 0, pan, lowpassHz, mix.reverb);
+  }
+
+  private playVoice(
+    spec: SfxSpec,
+    gain: number,
+    rate: number,
+    delaySec: number,
+    pan: number,
+    lowpassHz: number,
+    extraReverb: number,
+  ): boolean {
+    const voice = this.voice;
+    voice.gain = gain;
+    voice.rate = rate;
+    voice.rateJitter = spec.rateJitter ?? 0;
+    voice.gainJitterDb = spec.gainJitterDb ?? 0;
+    voice.delaySec = delaySec;
+    voice.pan = pan;
+    voice.lowpassHz = lowpassHz;
+    voice.sendToReverb = (spec.reverb ?? 0) + extraReverb;
+    voice.duckMusic = (spec.duck ?? 0) * Math.min(1, gain);
+    voice.maxConcurrent = spec.voices;
+    voice.maxGroupConcurrent = spec.voices;
+    voice.cooldownSec = spec.takes ? 0 : (spec.cooldownSec ?? 0);
+    voice.groupCooldownSec = spec.cooldownSec ?? 0;
+    return spec.takes
+      ? this.soundBank.playGroup(spec.clip, voice)
+      : this.soundBank.playClip(spec.clip, voice);
+  }
 
   private handleEvent(event: SimEvent): void {
     switch (event.type) {
       case "weapon-fire":
         this.playWeaponFire(event.weapon);
         break;
+      case "weapon-cycle":
+        this.playWeaponCycle(event.weapon);
+        break;
+      case "squad-fire":
+        this.playAt(SQUAD_GUN_SFX[event.classId], event.x, event.z, SQUAD_FIRE_GAIN);
+        break;
       case "turret-fire":
-        this.playTurretFire(event.x, event.z);
+        this.playAt("hmg", event.x, event.z);
         break;
       case "drone-fire":
-        this.playDroneFire();
-        break;
-      case "reload-start":
-        this.playReloadStart();
+        this.play("drone");
         break;
       case "reload-shell":
-        this.playReloadShell();
+        this.play("shellInsert");
         break;
       case "reload-stage":
         this.playReloadStage(event.weapon, event.stage);
         break;
-      case "range-target-hit":
-        this.playRangeTargetHit(event.headshot, event.streak);
+      case "range-target-hit": {
+        const streakRate = 1 + clamp(event.streak - 1, 0, 10) * 0.045;
+        this.play(
+          "rangeTarget",
+          event.headshot ? 1.2 : 1,
+          event.headshot ? 1.1 * streakRate : 0.94,
+        );
         break;
+      }
       case "hub-interact":
-        this.playHubInteract(event.station);
+        if (event.station === "barracks") {
+          this.play("uiTerminal");
+        } else {
+          this.play("crate", 1, event.station === "locker" ? 0.88 : 1.05);
+        }
         break;
       case "fortification-built":
-        this.playFortificationBuilt(event.kind);
+        this.play("fortify", 1, FORTIFICATION_RATE_BY_KIND[event.kind]);
+        break;
+      case "fortification-cycle":
+        this.playUiMove();
         break;
       case "boss-attack":
         this.playBossAttack(event.kind, event.x, event.z);
@@ -1377,425 +1397,204 @@ export class SludgeSquadAudio {
         this.playZombieVocal(event.kind, event.x, event.z);
         break;
       case "weapon-swap":
-        this.playWeaponSwap();
+        this.play("weaponSwap");
         break;
       case "footstep":
-        this.playFootstep(event.surface);
+        this.playFootstep(event.surface, event.gait ?? "walk");
+        break;
+      case "player-jump":
+        this.play("jump");
+        break;
+      case "player-land":
+        this.groundSurface = event.surface;
+        this.play("land", 0.5 + 0.7 * clamp(event.impact, 0, 1));
+        this.play(STEP_SFX[event.surface], 1 + 0.5 * clamp(event.impact, 0, 1), 0.94);
+        break;
+      case "player-dodge":
+        this.play("dodge");
+        break;
+      case "grenade-throw":
+        this.play("throwArm", 1, THROW_RATE_BY_KIND[event.kind]);
         break;
       case "sludge-emerge":
-        this.playSludgeEmerge(this.computePan(event.x, event.z));
+        this.playAt("emerge", event.x, event.z);
         break;
       case "melee-swing":
         this.playMeleeSwing(event.hitCount, event.meleeWeapon);
         break;
-      case "enemy-hit":
-        this.playEnemyHit(event.crit);
-        break;
       case "enemy-killed":
-        this.playEnemyKilled(event.roadkill);
+        this.playAt(event.roadkill ? "roadkill" : "death", event.x, event.z);
         break;
       case "explosion":
         this.playExplosion(event.kind, event.x, event.z);
         break;
       case "emp-blast":
-        this.playEmpBlast();
+        this.play("emp");
         break;
       case "winch-tick":
-        this.playWinchTick(event.pullingGate);
+        this.play("winch", 1, event.pullingGate ? 0.86 : 1.04);
+        break;
+      case "winch-cable-snap":
+        this.play("winchSnap");
         break;
       case "vehicle-toggle":
-        this.playVehicleToggle(event.entered);
+        if (!event.entered) {
+          this.stopEngineLoops();
+        }
+        this.play(event.entered ? "ignition" : "shutoff");
+        break;
+      case "vehicle-horn":
+        this.play("horn");
+        break;
+      case "vehicle-hull-hit":
+        this.playAt("hullHit", event.x, event.z);
+        break;
+      case "vehicle-clinger-latch":
+        this.play("hullHit");
+        break;
+      case "vehicle-refuel":
+        this.play("refuel", 1, 0.92);
         break;
       case "pickup-crate":
-        this.playPickupCrate();
+        this.play("crate");
         break;
       case "skill-used":
-        this.playSkillUsed(event.classId);
+        this.play(SKILL_SFX[event.classId]);
         break;
       case "player-hurt":
-        this.playPlayerHurt();
+        this.play("hurt");
         break;
       case "boss-spawned":
-        this.playBossSpawned();
+        this.play("bossRoar", 1.12, 0.88);
+        this.play("thunder");
         break;
       case "extraction-started":
-        this.playExtractionStarted();
+        this.play("chopper");
         break;
       case "mission-end":
-        this.playMissionEnd(event.victory);
+        this.play(event.victory ? "chopper" : "thunder", 0.8);
+        this.play(event.victory ? "stingerVictory" : "stingerDefeat");
         break;
       case "radio-transmission":
         this.playRadioTransmission(event.urgent === true);
         break;
       case "squad-ping":
-        this.playPingChime();
+        this.play("ping");
+        break;
+      case "skill-check-result":
+        this.play(event.success ? "ping" : "dryFire");
         break;
       case "player-downed":
-        this.playHorrorStinger();
-        break;
-      case "player-revived":
-        this.playPlayerRevive();
-        break;
-      case "medkit-used":
-        this.playMedkitUse();
-        break;
-      case "vehicle-horn":
-        this.playVehicleHorn();
-        break;
-      case "vehicle-hull-hit":
-        this.playVehicleHullHit(this.computePan(event.x, event.z));
-        break;
-      case "dry-fire":
-        this.playDryFire();
-        break;
-      case "grenade-bounce":
-        this.playGrenadeBounce(this.computePan(event.x, event.z));
-        break;
-      case "nuker-tell":
-        this.playNukerTell(this.computePan(event.x, event.z));
-        break;
-      case "horde-roar":
-        this.playHordeRoar(this.computePan(event.x, event.z));
-        break;
       case "horror-stinger":
-        this.playHorrorStinger();
-        break;
-      case "shock-zap":
-        this.playShockCoilZap(this.computePan(event.x, event.z));
-        break;
-      case "fortification-cycle":
-        this.playUiMove();
+        this.play("stingerHorror");
         break;
       case "gallagher-shockwave":
         this.playExplosion("gallagher", event.x, event.z);
-        this.playHorrorStinger();
+        this.play("stingerHorror");
         break;
-      case "skill-check-result":
-        if (event.success) {
-          this.playPingChime();
-        } else {
-          this.playDryFire();
-        }
+      case "player-revived":
+        this.play("revive");
         break;
-      case "vehicle-refuel": {
-        const ctx = this.getRunningContext();
-        if (ctx) {
-          this.ensureAudioGraphReady(ctx);
-          this.soundBank.playClip("reload-tank-hiss", {
-            rate: 0.92,
-            rateJitter: 0.03,
-            maxConcurrent: 1,
-          });
-        }
+      case "medkit-used":
+        this.play("medkit");
         break;
-      }
-      case "vehicle-clinger-latch":
-        this.playVehicleHullHit(0);
+      case "dry-fire":
+        this.play("dryFire");
+        break;
+      case "grenade-bounce":
+        this.playAt("grenadeBounce", event.x, event.z);
+        break;
+      case "nuker-tell":
+        this.playAt("nukerTell", event.x, event.z);
+        break;
+      case "horde-roar":
+        this.playAt("hordeRoar", event.x, event.z);
+        break;
+      case "shock-zap":
+        this.playAt("shockZap", event.x, event.z);
         break;
       case "mud-splash":
-        this.playMudSplash(this.computePan(event.x, event.z));
-        break;
-      case "winch-cable-snap":
-        this.playWinchCableSnap();
+        this.playAt("mudSplash", event.x, event.z);
         break;
       case "ambulance-heal-pulse":
-        this.playAmbulanceHealPulse(this.computePan(event.x, event.z));
+        this.playAt("healPulse", event.x, event.z);
         break;
       case "molotov-shatter":
-        this.playMolotovShatter(this.computePan(event.x, event.z));
+        this.playAt("molotov", event.x, event.z);
         break;
       case "skunk-hiss":
-        this.playSkunkHiss(this.computePan(event.x, event.z));
+        this.playAt("skunk", event.x, event.z);
         break;
       case "skunk-tank-pop":
         this.playExplosion("grenade", event.x, event.z);
-        this.playSkunkHiss(this.computePan(event.x, event.z));
+        this.playAt("skunk", event.x, event.z);
         break;
       case "snare-vine-snap":
-        this.playSnareVineSnap(this.computePan(event.x, event.z));
+        this.playAt("snare", event.x, event.z);
         break;
       case "stalker-screech":
-        this.playStalkerScreech(this.computePan(event.x, event.z));
+        this.playAt("stalker", event.x, event.z);
         break;
       case "perimeter-alarm":
-        this.playPerimeterAlarm();
+        this.play("alarm");
         break;
       case "church-bell":
-        this.playChurchBell();
+        this.play("churchBell");
+        break;
+      case "reload-start":
+      case "enemy-hit":
+        // Reloads sound per stage; hits are played by `handleEvents`.
         break;
     }
-  }
-
-  private hasAnyBuffer(ids: readonly string[]): boolean {
-    for (const id of ids) {
-      if (this.soundBank.hasBuffer(id)) {
-        return true;
-      }
-    }
-    return false;
   }
 
   private playWeaponFire(weapon: WeaponId): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-
-    if (weapon === "assault-rifle") {
-      if (
-        !this.soundBank.playGroup("ar-shot", {
-          gain: 0.9,
-          rateJitter: 0.024,
-          sendToReverb: 0.06,
-          maxConcurrent: 6,
-        }) &&
-        !this.hasAnyBuffer(AR_SHOT_IDS)
-      ) {
-        this.scheduleUiTone(ctx, 130, 44, 0.075, 0.22, "triangle", 0);
-      }
+    if (weapon === "flamethrower") {
+      this.pulseFlamerLoop();
       return;
     }
-
-    if (weapon === "holo-shotgun") {
-      if (
-        !this.soundBank.playGroup("shotgun-shot", {
-          rateJitter: 0.03,
-          sendToReverb: 0.14,
-          duckMusic: 0.22,
-          maxConcurrent: 4,
-        }) &&
-        !this.hasAnyBuffer(SHOTGUN_SHOT_IDS)
-      ) {
-        this.scheduleUiTone(ctx, 96, 32, 0.18, 0.3, "sawtooth", 0);
-      }
-      return;
-    }
-
-    if (weapon === "keris-smg") {
-      if (
-        !this.soundBank.playGroup("smg-shot", {
-          gain: 0.84,
-          rateJitter: 0.025,
-          sendToReverb: 0.06,
-          maxConcurrent: 7,
-        }) &&
-        !this.hasAnyBuffer(SMG_SHOT_IDS)
-      ) {
-        this.scheduleUiTone(ctx, 175, 58, 0.055, 0.18, "triangle", 0);
-      }
-      return;
-    }
-
-    if (weapon === "mk110-sniper") {
-      if (
-        !this.soundBank.playClip("sniper-shot", {
-          gain: 1.12,
-          rateJitter: 0.02,
-          sendToReverb: 0.22,
-          duckMusic: 0.25,
-          maxConcurrent: 2,
-        }) &&
-        !this.soundBank.hasBuffer("sniper-shot")
-      ) {
-        this.scheduleUiTone(ctx, 110, 28, 0.24, 0.32, "sawtooth", 0);
-      }
-      return;
-    }
-
-    if (weapon === "casull-revolver") {
-      if (
-        !this.soundBank.playClip("revolver-shot", {
-          gain: 1.0,
-          rateJitter: 0.025,
-          sendToReverb: 0.14,
-          duckMusic: 0.14,
-          maxConcurrent: 2,
-        }) &&
-        !this.soundBank.hasBuffer("revolver-shot")
-      ) {
-        this.scheduleUiTone(ctx, 108, 36, 0.14, 0.26, "sawtooth", 0);
-      }
-      return;
-    }
-
-    if (weapon === "thumper-gl") {
-      if (
-        !this.soundBank.playClip("gl-thump", {
-          gain: 1.02,
-          rateJitter: 0.03,
-          sendToReverb: 0.16,
-          duckMusic: 0.16,
-          maxConcurrent: 2,
-        }) &&
-        !this.soundBank.hasBuffer("gl-thump")
-      ) {
-        this.scheduleUiTone(ctx, 88, 38, 0.18, 0.24, "sine", 0);
-      }
-      return;
-    }
-
-    this.pulseFlamerLoop(ctx);
-  }
-
-  private computePan(srcX?: number, srcZ?: number): number {
-    if (!this.hasListenerPos || srcX === undefined || srcZ === undefined) {
-      return 0;
-    }
-    return computeStereoPan(this.listenerX, this.listenerZ, this.listenerYaw, srcX, srcZ);
-  }
-
-  private playTurretFire(x?: number, z?: number): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    const pan = this.computePan(x, z);
+    this.play(GUN_SFX[weapon]);
     if (
-      !this.soundBank.playGroup("turret-hmg-shot", {
-        gain: 0.94,
-        rateJitter: 0.025,
-        pan,
-        sendToReverb: 0.06,
-        cooldownSec: 0.055,
-        maxConcurrent: 7,
-      }) &&
-      !this.hasAnyBuffer(TURRET_HMG_SHOT_IDS)
+      (weapon === "assault-rifle" || weapon === "keris-smg") &&
+      isHardSurface(this.groundSurface)
     ) {
-      this.scheduleUiTone(ctx, 118, 38, 0.09, 0.2, "sawtooth", 0);
+      this.play("casing", 1, 1, SHELL_DROP_DELAY_SEC);
     }
   }
 
-  private playDroneFire(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    if (
-      !this.soundBank.playClip("drone-shot", {
-        rateJitter: 0.035,
-        sendToReverb: 0.08,
-        cooldownSec: 0.08,
-        maxConcurrent: 2,
-      }) &&
-      !this.soundBank.hasBuffer("drone-shot")
-    ) {
-      this.scheduleUiTone(ctx, 185, 64, 0.06, 0.16, "triangle", 0);
+  private playWeaponCycle(weapon: "holo-shotgun" | "mk110-sniper"): void {
+    this.play(weapon === "holo-shotgun" ? "shotgunPump" : "sniperBolt");
+    if (isHardSurface(this.groundSurface)) {
+      this.play(weapon === "holo-shotgun" ? "shell" : "casing", 1, 1, SHELL_DROP_DELAY_SEC);
     }
-  }
-
-  private playReloadStart(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    // Individual reload foley stages emit explicit reload-stage / reload-shell events.
   }
 
   private playReloadStage(
     weapon: WeaponId,
     stage: "mag-out" | "mag-in" | "bolt-rack" | "pump-rack" | "tank-hiss",
   ): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-
-    switch (stage) {
-      case "mag-out":
-        this.soundBank.playClip("reload-mag-out", { rateJitter: 0.03, maxConcurrent: 2 });
-        break;
-      case "mag-in":
-        this.soundBank.playClip("ar-reload-mag-in", {
-          rate: weapon === "flamethrower" ? 0.86 : 1.0,
-          rateJitter: 0.03,
-          maxConcurrent: 2,
-        });
-        break;
-      case "bolt-rack":
-        this.soundBank.playClip("reload-bolt-rack", { rateJitter: 0.03, maxConcurrent: 2 });
-        break;
-      case "pump-rack":
-        this.soundBank.playClip("reload-pump-rack", { rateJitter: 0.03, maxConcurrent: 2 });
-        break;
-      case "tank-hiss":
-        this.soundBank.playClip("reload-tank-hiss", { rateJitter: 0.03, maxConcurrent: 2 });
-        break;
+    if (stage === "pump-rack") {
+      this.play("shotgunPump");
+    } else if (stage === "tank-hiss") {
+      this.play("tankHiss");
+    } else {
+      this.play(RELOAD_FOLEY[weapon][stage]);
     }
   }
 
-  private playRangeTargetHit(headshot: boolean, streak: number): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    const streakMult = 1 + clamp(streak - 1, 0, 10) * 0.045;
-    const rate = headshot ? 1.1 * streakMult : 0.94;
-    if (
-      !this.soundBank.playClip("range-target-steel", {
-        rate,
-        gain: headshot ? 1.05 : 0.86,
-        sendToReverb: 0.22,
-        maxConcurrent: 4,
-      }) &&
-      !this.soundBank.hasBuffer("range-target-steel")
-    ) {
-      this.scheduleUiTone(
-        ctx,
-        headshot ? 1650 * streakMult : 1150,
-        headshot ? 1630 * streakMult : 1135,
-        0.35,
-        0.16,
-        "sine",
-        0,
-      );
-    }
+  private playFootstep(surface: FootstepSurface, gait: FootstepGait): void {
+    this.groundSurface = surface;
+    this.play(STEP_SFX[surface], STEP_GAIN_BY_GAIT[gait], STEP_RATE_BY_GAIT[gait]);
   }
 
-  private playHubInteract(station: "barracks" | "locker" | "ammo"): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-
-    switch (station) {
-      case "barracks":
-        if (
-          !this.soundBank.playClip("ui-terminal-open", {
-            sendToReverb: 0.1,
-            maxConcurrent: 1,
-          }) &&
-          !this.soundBank.hasBuffer("ui-terminal-open")
-        ) {
-          // Crisp 80s tactical CRT terminal activation chirp fallback
-          this.scheduleUiTone(ctx, 880, 880, 0.055, 0.14, "square", 0);
-          this.scheduleUiTone(ctx, 1318.5, 1318.5, 0.095, 0.13, "triangle", 0.06);
-        }
-        break;
-      case "locker":
-        if (
-          !this.soundBank.playClip("pickup-crate", { rate: 0.88, maxConcurrent: 2 }) &&
-          !this.soundBank.hasBuffer("pickup-crate")
-        ) {
-          this.scheduleUiTone(ctx, 320, 180, 0.06, 0.14, "square", 0);
-        }
-        break;
-      case "ammo":
-        if (
-          !this.soundBank.playClip("pickup-crate", { rate: 1.05, maxConcurrent: 2 }) &&
-          !this.soundBank.hasBuffer("pickup-crate")
-        ) {
-          this.scheduleUiTone(ctx, 660, 990, 0.09, 0.14, "triangle", 0);
-        }
-        break;
+  private playMeleeSwing(hitCount: number, meleeWeapon?: MeleeWeaponId): void {
+    if (meleeWeapon === "katana" || meleeWeapon === "fire-axe") {
+      this.play("bladeSlice", 1, meleeWeapon === "fire-axe" ? 0.84 : 1.04);
+    } else {
+      this.play("meleeSwing");
     }
-  }
-
-  private playFortificationBuilt(kind: FortificationKind): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    if (
-      !this.soundBank.playClip("fortification-build", {
-        rate: FORTIFICATION_RATE_BY_KIND[kind],
-        sendToReverb: 0.16,
-        maxConcurrent: 2,
-      }) &&
-      !this.soundBank.hasBuffer("fortification-build")
-    ) {
-      this.scheduleUiTone(ctx, 185, 420, 0.16, 0.18, "sawtooth", 0);
+    if (hitCount > 0) {
+      this.play("meleeHit", 1, 1, MELEE_IMPACT_DELAY_SEC);
     }
   }
 
@@ -1810,459 +1609,112 @@ export class SludgeSquadAudio {
     x?: number,
     z?: number,
   ): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    const pan = this.computePan(x, z);
-
     switch (kind) {
       case "slam-windup":
-        this.soundBank.playClip("boss-roar", {
-          rate: 1.14,
-          gain: 0.84,
-          pan,
-          sendToReverb: 0.22,
-          maxConcurrent: 2,
-        });
+        this.playAt("bossRoar", x, z, 0.8, 1.14);
         break;
       case "slam-impact":
-        this.soundBank.playClip("boss-slam", {
-          rate: 0.96,
-          pan,
-          sendToReverb: 0.3,
-          duckMusic: 0.35,
-          maxConcurrent: 2,
-        });
+        this.playAt("bossSlam", x, z, 1, 0.96);
         break;
       case "charge-roar":
-        this.soundBank.playClip("boss-roar", {
-          rate: 0.95,
-          pan,
-          sendToReverb: 0.28,
-          duckMusic: 0.26,
-          maxConcurrent: 2,
-        });
+        this.playAt("bossRoar", x, z, 1, 0.95);
         break;
       case "charge-crash":
-        this.soundBank.playClip("boss-slam", {
-          rate: 1.08,
-          gain: 0.92,
-          pan,
-          sendToReverb: 0.26,
-          duckMusic: 0.25,
-          maxConcurrent: 2,
-        });
+        this.playAt("bossSlam", x, z, 0.9, 1.08);
         break;
       case "artillery-launch":
-        this.playArtilleryLaunch(pan);
+        this.playAt("artillery", x, z);
         break;
       case "goon-slam":
-        this.soundBank.playClip("boss-slam", {
-          rate: 1.18,
-          gain: 0.82,
-          pan,
-          sendToReverb: 0.24,
-          duckMusic: 0.22,
-          maxConcurrent: 2,
-        });
+        this.playAt("bossSlam", x, z, 0.8, 1.18);
         break;
     }
   }
 
   private playZombieVocal(kind: EnemyKind, x?: number, z?: number): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    const now = ctx.currentTime;
-    const pan = this.computePan(x, z);
-
-    // Special infected threat telegraphs MUST bypass ZOMBIE_VOCAL_COOLDOWN_SEC so lethal tells are always heard
-    if (kind === "nuker") {
-      this.playNukerTell(pan);
-      return;
-    }
-    if (kind === "stalker") {
-      this.playStalkerScreech(pan);
-      return;
-    }
-    if (kind === "skunk") {
-      this.playSkunkHiss(pan);
-      return;
-    }
-    if (kind === "snare") {
-      this.playSnareVineSnap(pan);
-      return;
-    }
-    if (kind === "goon") {
-      this.playGoonRoar(pan);
-      return;
-    }
-    if (kind === "slob-boss") {
-      this.soundBank.playClip("boss-roar", {
-        pan,
-        rateJitter: 0.04,
-        sendToReverb: 0.28,
-        duckMusic: 0.28,
-        maxConcurrent: 2,
-      });
-      return;
+    // Tells of special enemies ignore the shared vocal cooldown: the player must always hear them.
+    switch (kind) {
+      case "nuker":
+        this.playAt("nukerTell", x, z);
+        return;
+      case "stalker":
+        this.playAt("stalker", x, z);
+        return;
+      case "skunk":
+        this.playAt("skunk", x, z);
+        return;
+      case "snare":
+        this.playAt("snare", x, z);
+        return;
+      case "goon":
+        this.playAt("goon", x, z);
+        return;
+      case "slob-boss":
+        this.playAt("bossRoar", x, z);
+        return;
+      default:
+        break;
     }
 
-    // Rate-limit common horde vocalizations so swarms sound terrifying without voice spam
+    const now = this.ctx?.currentTime ?? 0;
     if (now - this.lastZombieVocalTimeSec < ZOMBIE_VOCAL_COOLDOWN_SEC) {
       return;
     }
-    this.lastZombieVocalTimeSec = now;
-
-    if (kind === "sprinter") {
-      this.soundBank.playGroup("sprinter-shriek", {
-        pan,
-        rateJitter: 0.07,
-        sendToReverb: 0.16,
-        maxConcurrent: 2,
-      });
-      return;
+    const name = kind === "sprinter" ? "shriek" : kind === "spitter" ? "gurgle" : "growl";
+    // Only a voice that was heard starts the cooldown, so far enemies cannot silence a near one.
+    if (this.playAt(name, x, z)) {
+      this.lastZombieVocalTimeSec = now;
     }
-
-    if (kind === "spitter") {
-      this.soundBank.playClip("spitter-gurgle", {
-        pan,
-        rateJitter: 0.07,
-        sendToReverb: 0.16,
-        maxConcurrent: 2,
-      });
-      return;
-    }
-
-    this.soundBank.playGroup("zombie-growl", {
-      pan,
-      rate: 1.0,
-      rateJitter: 0.07,
-      sendToReverb: 0.16,
-      maxConcurrent: 2,
-    });
-  }
-
-  private playMeleeSwing(hitCount: number, meleeWeapon?: MeleeWeaponId): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    if (meleeWeapon === "katana" || meleeWeapon === "fire-axe") {
-      this.playMeleeBladeSlice(meleeWeapon === "fire-axe" ? 0.84 : 1.04);
-    } else {
-      this.soundBank.playClip("melee-swing", {
-        rateJitter: 0.06,
-        maxConcurrent: 2,
-      });
-    }
-    if (hitCount > 0) {
-      this.soundBank.playClip("melee-hit", {
-        rateJitter: 0.06,
-        sendToReverb: 0.12,
-        maxConcurrent: 2,
-      });
-    }
-  }
-
-  private playEnemyHit(crit: boolean): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-
-    if (crit) {
-      this.soundBank.playClip("hit-crit", {
-        rateJitter: 0.05,
-        sendToReverb: 0.1,
-        maxConcurrent: 3,
-      });
-    } else {
-      this.soundBank.playGroup("hit-body", {
-        rateJitter: 0.08,
-        cooldownSec: 0.04,
-        maxConcurrent: 4,
-      });
-    }
-  }
-
-  private playEnemyKilled(roadkill: boolean): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-
-    if (roadkill) {
-      this.soundBank.playClip("roadkill-crunch", {
-        rateJitter: 0.06,
-        sendToReverb: 0.12,
-        duckMusic: 0.12,
-        maxConcurrent: 2,
-      });
-    } else {
-      this.soundBank.playClip("zombie-death", {
-        gain: 0.72,
-        rateJitter: 0.09,
-        cooldownSec: 0.18,
-        maxConcurrent: 2,
-      });
-    }
-  }
-
-  private computeExplosionAttenuation(x: number, z: number): number {
-    if (!this.hasListenerPos || !Number.isFinite(x) || !Number.isFinite(z)) {
-      return 1;
-    }
-    const dist = Math.hypot(x - this.listenerX, z - this.listenerZ);
-    if (dist <= EXPLOSION_NEAR_DIST_M) {
-      return 1;
-    }
-    const t = clamp(
-      (dist - EXPLOSION_NEAR_DIST_M) / (EXPLOSION_FAR_DIST_M - EXPLOSION_NEAR_DIST_M),
-      0,
-      1,
-    );
-    // Smooth cosine roll-off so distant blasts sit warmly in the valley without disappearing abruptly.
-    const smooth = 0.5 * (1 + Math.cos(Math.PI * t));
-    return EXPLOSION_MIN_ATTENUATION + (1 - EXPLOSION_MIN_ATTENUATION) * smooth;
   }
 
   private playExplosion(
-    kind:
-      | "barrel"
-      | "grenade"
-      | "molotov"
-      | "thumper"
-      | "mortar"
-      | "fireball"
-      | "nuker"
-      | "nest"
-      | "gate"
-      | "gallagher",
+    kind: Extract<SimEvent, { readonly type: "explosion" }>["kind"],
     x: number,
     z: number,
   ): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
+    switch (kind) {
+      case "molotov":
+        this.playAt("molotov", x, z);
+        break;
+      case "barrel":
+      case "nest":
+        this.playAt("heavyBlast", x, z, 0.95, 0.96);
+        break;
+      case "gate":
+        this.playAt("heavyBlast", x, z, 0.95, 0.9);
+        break;
+      case "gallagher":
+        this.playAt("heavyBlast", x, z, 1.12, 0.9);
+        break;
+      case "fireball":
+        this.playAt("blast", x, z, 0.7, 1.08);
+        break;
+      case "nuker":
+      case "mortar":
+        this.playAt("blast", x, z, 1, 0.92);
+        break;
+      case "grenade":
+      case "thumper":
+        this.playAt("blast", x, z);
+        break;
+    }
+  }
 
-    const attenuation = this.computeExplosionAttenuation(x, z);
-    const pan = this.computePan(x, z);
-
-    if (kind === "molotov") {
-      this.playMolotovShatter(pan);
+  private playRadioTransmission(urgent: boolean): void {
+    if (this.voiceVolume <= 0) {
       return;
     }
-
-    const useHeavyGroup =
-      kind === "barrel" || kind === "gate" || kind === "nest" || kind === "gallagher";
-
-    if (useHeavyGroup) {
-      if (
-        !this.soundBank.playGroup("explosion-heavy", {
-          gain: (kind === "gallagher" ? 1.12 : 0.92) * attenuation,
-          rate: kind === "gate" || kind === "gallagher" ? 0.9 : 0.96,
-          rateJitter: 0.05,
-          pan,
-          sendToReverb: 0.26,
-          duckMusic: 0.24 * attenuation,
-          maxConcurrent: 3,
-        }) &&
-        !this.hasAnyBuffer(EXPLOSION_HEAVY_IDS)
-      ) {
-        this.scheduleUiTone(ctx, 112, 30, 0.42, 0.24 * attenuation, "sawtooth", 0);
+    this.stopRadioSquelchTimer();
+    this.play("radioIn", this.voiceVolume);
+    if (urgent) {
+      this.play("radioAlert", this.voiceVolume);
+    }
+    this.radioSquelchOutTimer = setTimeout(() => {
+      this.radioSquelchOutTimer = null;
+      if (this.voiceVolume > 0) {
+        this.play("radioOut", this.voiceVolume);
       }
-      return;
-    }
-
-    const isFireball = kind === "fireball";
-    const baseGain = isFireball ? 0.78 : kind === "nuker" ? 0.86 : kind === "mortar" ? 1.04 : 0.98;
-    const baseRate = isFireball ? 1.08 : kind === "nuker" || kind === "mortar" ? 0.92 : 1.0;
-    const baseDuck = isFireball ? 0.14 : kind === "nuker" ? 0.18 : 0.26;
-
-    if (
-      !this.soundBank.playGroup("grenade-explosion", {
-        gain: baseGain * attenuation,
-        rate: baseRate,
-        rateJitter: 0.05,
-        pan,
-        sendToReverb: isFireball ? 0.2 : 0.22,
-        duckMusic: baseDuck * attenuation,
-        maxConcurrent: 3,
-      }) &&
-      !this.hasAnyBuffer(GRENADE_EXPLOSION_IDS)
-    ) {
-      this.scheduleUiTone(ctx, 135, 30, 0.28, 0.22 * attenuation, "sawtooth", 0);
-    }
-  }
-
-  private playEmpBlast(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    if (
-      !this.soundBank.playClip("emp-blast", {
-        sendToReverb: 0.25,
-        duckMusic: 0.28,
-        maxConcurrent: 2,
-      }) &&
-      !this.soundBank.hasBuffer("emp-blast")
-    ) {
-      this.scheduleUiTone(ctx, 1180, 88, 0.34, 0.22, "sawtooth", 0);
-    }
-  }
-
-  private playWinchTick(pullingGate: boolean): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("winch-ratchet", {
-      rate: pullingGate ? 0.86 : 1.04,
-      cooldownSec: 0.14,
-      maxConcurrent: 2,
-    });
-  }
-
-  private playVehicleToggle(entered: boolean): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    if (entered) {
-      if (
-        !this.soundBank.playClip("vehicle-ignition", {
-          rateJitter: 0.03,
-          sendToReverb: 0.12,
-          maxConcurrent: 1,
-        }) &&
-        !this.soundBank.hasBuffer("vehicle-ignition")
-      ) {
-        this.scheduleUiTone(ctx, 52, 128, 0.28, 0.18, "sawtooth", 0);
-      }
-      return;
-    }
-
-    this.stopEngineLoopsIfActive();
-    if (
-      !this.soundBank.playClip("vehicle-shutoff", {
-        rateJitter: 0.03,
-        sendToReverb: 0.1,
-        maxConcurrent: 1,
-      }) &&
-      !this.soundBank.hasBuffer("vehicle-shutoff")
-    ) {
-      this.scheduleUiTone(ctx, 118, 42, 0.26, 0.16, "sawtooth", 0);
-    }
-  }
-
-  private playPickupCrate(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("pickup-crate", {
-      rateJitter: 0.05,
-      maxConcurrent: 2,
-    });
-  }
-
-  private playSkillUsed(classId: CommandoClassId): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    const clipId = SKILL_CLIP_BY_CLASS[classId];
-    if (
-      !this.soundBank.playClip(clipId, {
-        rateJitter: 0.03,
-        sendToReverb: 0.16,
-        maxConcurrent: 2,
-      })
-    ) {
-      this.soundBank.playClip("skill-activate", {
-        rate: SKILL_RATE_BY_CLASS[classId],
-        sendToReverb: 0.16,
-        maxConcurrent: 2,
-      });
-    }
-  }
-
-  private playPlayerHurt(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("player-hurt", {
-      rateJitter: 0.06,
-      cooldownSec: 0.12,
-      duckMusic: 0.16,
-      maxConcurrent: 2,
-    });
-  }
-
-  private playBossSpawned(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("boss-roar", {
-      rate: 0.88,
-      gain: 1.15,
-      sendToReverb: 0.32,
-      duckMusic: 0.4,
-      maxConcurrent: 1,
-    });
-    this.soundBank.playClip("thunder-clap", {
-      gain: 0.85,
-      sendToReverb: 0.22,
-      maxConcurrent: 1,
-    });
-  }
-
-  private playExtractionStarted(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    this.soundBank.playClip("extraction-chopper", {
-      gain: 0.95,
-      sendToReverb: 0.22,
-      duckMusic: 0.18,
-      maxConcurrent: 1,
-    });
-  }
-
-  private playMissionEnd(victory: boolean): void {
-    const ctx = this.getRunningContext();
-    if (!ctx) return;
-    this.ensureAudioGraphReady(ctx);
-    if (victory) {
-      this.soundBank.playClip("extraction-chopper", {
-        gain: 0.78,
-        sendToReverb: 0.2,
-        maxConcurrent: 1,
-      });
-      if (
-        !this.soundBank.playClip("stinger-victory", {
-          sendToReverb: 0.18,
-          maxConcurrent: 1,
-        }) &&
-        !this.soundBank.hasBuffer("stinger-victory")
-      ) {
-        this.scheduleUiTone(ctx, 293.66, 293.66, 0.14, 0.16, "sawtooth", 0);
-        this.scheduleUiTone(ctx, 440, 440, 0.14, 0.16, "sawtooth", 0.12);
-        this.scheduleUiTone(ctx, 587.33, 587.33, 0.16, 0.16, "triangle", 0.24);
-        this.scheduleUiTone(ctx, 880, 880, 0.42, 0.18, "triangle", 0.36);
-      }
-    } else {
-      this.soundBank.playClip("thunder-clap", {
-        gain: 0.9,
-        sendToReverb: 0.2,
-        maxConcurrent: 1,
-      });
-      if (
-        !this.soundBank.playClip("stinger-defeat", {
-          sendToReverb: 0.22,
-          maxConcurrent: 1,
-        }) &&
-        !this.soundBank.hasBuffer("stinger-defeat")
-      ) {
-        this.scheduleUiTone(ctx, 293.66, 261.63, 0.22, 0.18, "sawtooth", 0);
-        this.scheduleUiTone(ctx, 233.08, 196, 0.25, 0.17, "sawtooth", 0.2);
-        this.scheduleUiTone(ctx, 146.83, 98, 0.45, 0.18, "triangle", 0.42);
-      }
-    }
+    }, RADIO_SQUELCH_OUT_DELAY_MS);
   }
 
   // ============================================================================
@@ -2273,35 +1725,18 @@ export class SludgeSquadAudio {
     this.soundBank.setBusVolumes({
       sfx: this.sfxVolume,
       ambience: this.sfxVolume,
-      music: BASE_MUSIC_GAIN_LEVEL * this.musicVolume,
+      music: this.musicVolume,
     });
   }
 
   private applyMuteState(): void {
     this.soundBank.setSuspended(this.pageHidden || this.muted);
     this.soundBank.setBusVolumes({
-      master: this.muted ? 0 : MASTER_GAIN_LEVEL,
+      master: this.muted ? 0 : MASTER_GAIN,
       sfx: this.sfxVolume,
       ambience: this.sfxVolume,
-      music: BASE_MUSIC_GAIN_LEVEL * this.musicVolume,
+      music: this.musicVolume,
     });
-    this.rampUiMasterGain();
-  }
-
-  private rampUiMasterGain(): void {
-    const ctx = this.ctx;
-    if (!ctx || ctx.state !== "running" || !this.uiMasterGain) {
-      return;
-    }
-    const now = ctx.currentTime;
-    const param = this.uiMasterGain.gain;
-    const target = this.pageHidden || this.muted ? 0 : UI_MASTER_GAIN_LEVEL * this.sfxVolume;
-    if (typeof param.cancelScheduledValues === "function") {
-      param.cancelScheduledValues(now);
-    }
-    const currentValue = Number.isFinite(param.value) ? param.value : target;
-    param.setValueAtTime(currentValue, now);
-    param.linearRampToValueAtTime(target, now + 0.03);
   }
 
   private ensureContext(): AudioContext | null {
@@ -2318,22 +1753,15 @@ export class SludgeSquadAudio {
     this.ctx = acquired.context;
     this.ownedContext = acquired.owned;
 
-    const uiMaster = acquired.context.createGain();
-    uiMaster.gain.setValueAtTime(
-      this.pageHidden || this.muted ? 0 : UI_MASTER_GAIN_LEVEL * this.sfxVolume,
-      acquired.context.currentTime,
-    );
-    uiMaster.connect(acquired.context.destination);
-    this.uiMasterGain = uiMaster;
-
     this.soundBank.setSuspended(this.pageHidden || this.muted);
     this.soundBank.setBusVolumes({
-      master: this.muted ? 0 : MASTER_GAIN_LEVEL,
+      master: this.muted ? 0 : MASTER_GAIN,
       sfx: this.sfxVolume,
       ambience: this.sfxVolume,
-      music: BASE_MUSIC_GAIN_LEVEL * this.musicVolume,
+      music: this.musicVolume,
     });
-    this.soundBank.attachContext(acquired.context);
+    // Decoding works on a suspended context, so the bank loads while the player is still in the hub.
+    this.ensureAudioGraphReady(acquired.context);
     return acquired.context;
   }
 
@@ -2380,12 +1808,17 @@ export class SludgeSquadAudio {
     this.soundBank.attachContext(ctx);
     if (!this.preloadStarted) {
       this.preloadStarted = true;
-      void this.soundBank.preload(ctx, {
-        concurrency: 6,
-        onClipLoaded: (_loaded, _total, id) => {
-          this.handleClipLoaded(id);
-        },
-      });
+      const settle = (): void => {
+        this.preloadSettled = true;
+      };
+      this.soundBank
+        .preload(ctx, {
+          concurrency: 6,
+          onClipLoaded: (_loaded, _total, id) => {
+            this.handleClipLoaded(id);
+          },
+        })
+        .then(settle, settle);
     }
   }
 
@@ -2414,7 +1847,10 @@ export class SludgeSquadAudio {
     ) {
       this.syncRainLayer();
     }
-    if ((clipId === "v8-engine-loop" || clipId === "mud-churn-loop") && this.engineWanted) {
+    if (
+      (clipId === "v8-idle-loop" || clipId === "v8-load-loop" || clipId === "mud-churn-loop") &&
+      this.engineWanted
+    ) {
       this.syncEngineLayers();
     }
     if (clipId === "heartbeat-low-hp" && this.heartbeatWanted) {
@@ -2457,16 +1893,6 @@ export class SludgeSquadAudio {
     }
   }
 
-  private getAmbientLoopOpts(clipId: AmbientBedClipId, dampened: boolean): SyncLoopOptions {
-    if (clipId === "ambience-daylight-wind") {
-      return dampened ? DAYLIGHT_WIND_DAMPENED_OPTS : DAYLIGHT_WIND_OPEN_OPTS;
-    }
-    if (clipId === "ambience-church-dusk") {
-      return dampened ? CHURCH_DUSK_DAMPENED_OPTS : CHURCH_DUSK_OPEN_OPTS;
-    }
-    return dampened ? RAIN_ON_DAMPENED_OPTS : RAIN_ON_OPEN_OPTS;
-  }
-
   private syncRainLayer(): void {
     const shouldPlay =
       this.rainWanted &&
@@ -2481,7 +1907,7 @@ export class SludgeSquadAudio {
         const prevClip = this.appliedAmbientClipId;
         this.rainLoopAppliedActive = false;
         this.appliedAmbientClipId = null;
-        this.soundBank.syncLoop(prevClip, RAIN_OFF_OPTS);
+        this.soundBank.syncLoop(prevClip, AMBIENCE_OFF_OPTS);
       }
       this.stopThunderTimer();
       return;
@@ -2495,7 +1921,7 @@ export class SludgeSquadAudio {
       this.appliedAmbientClipId !== null &&
       this.appliedAmbientClipId !== targetClip
     ) {
-      this.soundBank.syncLoop(this.appliedAmbientClipId, AMBIENCE_CROSSFADE_OFF_OPTS);
+      this.soundBank.syncLoop(this.appliedAmbientClipId, AMBIENCE_OFF_OPTS);
       this.rainLoopAppliedActive = false;
       this.appliedAmbientClipId = null;
     }
@@ -2507,7 +1933,7 @@ export class SludgeSquadAudio {
     ) {
       const started = this.soundBank.syncLoop(
         targetClip,
-        this.getAmbientLoopOpts(targetClip, this.rainDampened),
+        this.rainDampened ? AMBIENT_DAMPENED_OPTS : AMBIENT_OPEN_OPTS,
       );
       if (started) {
         this.rainLoopAppliedActive = true;
@@ -2522,32 +1948,25 @@ export class SludgeSquadAudio {
     }
 
     if (this.thunderTimer === null) {
-      this.thunderTimer = setInterval(() => {
-        if (
-          this.disposed ||
-          this.pageHidden ||
-          this.muted ||
-          !this.rainWanted ||
-          this.appliedAmbientClipId !== "rain-ambience" ||
-          !this.ctx ||
-          this.ctx.state !== "running"
-        ) {
-          return;
-        }
-        this.soundBank.playClip("thunder-clap", {
-          gain: this.rainDampened ? 0.38 : 0.68,
-          rateJitter: 0.08,
-          sendToReverb: 0.2,
-          maxConcurrent: 1,
-        });
-      }, THUNDER_INTERVAL_MS);
+      this.scheduleThunder();
     }
+  }
+
+  /** Thunder at uneven gaps, near or far. */
+  private scheduleThunder(): void {
+    this.thunderTimer = setTimeout(
+      () => {
+        this.scheduleThunder();
+        this.play(Math.random() < 0.45 ? "thunder" : "farThunder", this.rainDampened ? 0.6 : 1);
+      },
+      THUNDER_MIN_GAP_MS + Math.random() * THUNDER_GAP_RANGE_MS,
+    );
   }
 
   private stopFirePoolLoopIfActive(): void {
     if (this.firePoolLoopActive) {
       this.firePoolLoopActive = false;
-      this.soundBank.syncLoop("fire-pool-loop", FIRE_POOL_OFF_OPTS);
+      this.soundBank.syncLoop("fire-pool-loop", AMBIENCE_OFF_OPTS);
     }
   }
 
@@ -2571,7 +1990,7 @@ export class SludgeSquadAudio {
   private stopGeneratorLoopIfActive(): void {
     if (this.generatorLoopActive) {
       this.generatorLoopActive = false;
-      this.soundBank.syncLoop("generator-loop", GENERATOR_OFF_OPTS);
+      this.soundBank.syncLoop("generator-loop", AMBIENCE_OFF_OPTS);
     }
   }
 
@@ -2594,7 +2013,7 @@ export class SludgeSquadAudio {
 
   private stopThunderTimer(): void {
     if (this.thunderTimer !== null) {
-      clearInterval(this.thunderTimer);
+      clearTimeout(this.thunderTimer);
       this.thunderTimer = null;
     }
   }
@@ -2629,8 +2048,8 @@ export class SludgeSquadAudio {
     const rate = 0.92 + this.heartbeatIntensity * 0.24;
     if (
       !this.heartbeatLoopWasActive ||
-      !(Math.abs(gain - this.lastAppliedHeartbeatGain) < ENGINE_GAIN_EPSILON) ||
-      !(Math.abs(rate - this.lastAppliedHeartbeatRate) < ENGINE_RATE_EPSILON)
+      !(Math.abs(gain - this.lastAppliedHeartbeatGain) < LAYER_GAIN_EPSILON) ||
+      !(Math.abs(rate - this.lastAppliedHeartbeatRate) < LAYER_RATE_EPSILON)
     ) {
       const opts = this.heartbeatLoopScratch;
       opts.active = true;
@@ -2646,15 +2065,12 @@ export class SludgeSquadAudio {
     }
   }
 
-  private pulseFlamerLoop(ctx: AudioContext): void {
-    if (this.disposed || this.pageHidden || this.muted) {
+  private pulseFlamerLoop(): void {
+    if (!this.getRunningContext()) {
       return;
     }
     this.flamerActive = true;
-    const playing = this.soundBank.syncLoop("flamethrower-loop", FLAMER_ON_OPTS);
-    if (!playing && !this.soundBank.hasBuffer("flamethrower-loop")) {
-      this.scheduleUiTone(ctx, 84, 58, 0.12, 0.14, "sawtooth", 0);
-    }
+    this.soundBank.syncLoop("flamethrower-loop", FLAMER_ON_OPTS);
     if (this.flamerStopTimer !== null) {
       clearTimeout(this.flamerStopTimer);
     }
@@ -2680,34 +2096,21 @@ export class SludgeSquadAudio {
     this.soundBank.syncLoop("flamethrower-loop", this.flamerOffScratch);
   }
 
-  private stopEngineLoopsIfActive(): void {
-    if (this.engineLoopWasActive) {
-      this.engineLoopWasActive = false;
-      this.lastAppliedEngineGain = Number.NaN;
-      this.lastAppliedEngineRate = Number.NaN;
-      this.lastAppliedEngineCutoff = Number.NaN;
-      this.soundBank.syncLoop("v8-engine-loop", V8_OFF_OPTS);
-    }
-    if (this.mudLoopWasActive) {
-      this.mudLoopWasActive = false;
-      this.lastAppliedMudGain = Number.NaN;
-      this.lastAppliedMudRate = Number.NaN;
-      this.lastAppliedMudCutoff = Number.NaN;
-      this.soundBank.syncLoop("mud-churn-loop", MUD_OFF_OPTS);
-    }
+  private stopEngineLoops(): void {
+    this.engineIdle.stop(0.12);
+    this.engineLoad.stop(0.12);
+    this.mudChurn.stop(0.14);
   }
 
+  /**
+   * Two recordings of a V8 crossfaded by throttle: an idle that fades under load and a full-load
+   * note that takes over. Both follow the gearbox rpm, each only over a range it can be stretched.
+   */
   private syncEngineLayers(): void {
-    if (
-      this.disposed ||
-      this.pageHidden ||
-      this.muted ||
-      !this.ctx ||
-      this.ctx.state !== "running"
-    ) {
+    if (!this.getRunningContext()) {
       return;
     }
-    const effectiveThrottle = Math.max(this.engineSpeedNorm, this.engineRevBoost);
+    const throttle = Math.max(this.engineSpeedNorm, this.engineRevBoost);
     const transmission = computeVehicleTransmission(
       this.engineSpeedNorm,
       this.engineInMud,
@@ -2715,103 +2118,16 @@ export class SludgeSquadAudio {
       this.vehicleKind,
     );
     this.currentVehicleGear = transmission.gear;
-    const engineRate = transmission.playbackRate;
-    const engineCutoff = this.engineInMud
-      ? 620 + effectiveThrottle * 620
-      : 1450 + effectiveThrottle * 3600;
-    const engineGain = this.engineInMud
-      ? 0.48 + effectiveThrottle * 0.26
-      : 0.38 + effectiveThrottle * 0.34;
+    const rpm = transmission.playbackRate;
+    const cutoffHz = (this.engineInMud ? 1300 : 2400) + throttle * 5000;
+    this.engineIdle.sync(1 - 0.65 * throttle, 0.25 + rpm, cutoffHz, 0.35);
+    this.engineLoad.sync(0.06 + 0.94 * throttle ** 0.8, 0.86 * rpm, cutoffHz, 0.35);
 
-    const risingFromOff = !this.engineLoopWasActive;
-    if (
-      risingFromOff ||
-      !(Math.abs(engineGain - this.lastAppliedEngineGain) < ENGINE_GAIN_EPSILON) ||
-      !(Math.abs(engineRate - this.lastAppliedEngineRate) < ENGINE_RATE_EPSILON) ||
-      !(Math.abs(engineCutoff - this.lastAppliedEngineCutoff) < ENGINE_LOWPASS_EPSILON)
-    ) {
-      const opts = this.v8LoopScratch;
-      opts.active = true;
-      opts.gain = engineGain;
-      opts.playbackRate = engineRate;
-      opts.lowpassHz = engineCutoff;
-      opts.fadeSec = risingFromOff ? 0.35 : 0.1;
-      const v8Started = this.soundBank.syncLoop("v8-engine-loop", opts);
-      if (v8Started) {
-        this.engineLoopWasActive = true;
-        this.lastAppliedEngineGain = engineGain;
-        this.lastAppliedEngineRate = engineRate;
-        this.lastAppliedEngineCutoff = engineCutoff;
-      }
+    if (this.engineInMud && this.engineSpeedNorm > 0.05) {
+      const speed = this.engineSpeedNorm;
+      this.mudChurn.sync(0.55 + speed * 0.45, 0.85 + speed * 0.45, 2500 + speed * 3000, 0.12);
+    } else {
+      this.mudChurn.stop(0.14);
     }
-
-    const mudActive = this.engineInMud && this.engineSpeedNorm > 0.05;
-    if (!mudActive) {
-      if (this.mudLoopWasActive) {
-        this.mudLoopWasActive = false;
-        this.lastAppliedMudGain = Number.NaN;
-        this.lastAppliedMudRate = Number.NaN;
-        this.lastAppliedMudCutoff = Number.NaN;
-        this.soundBank.syncLoop("mud-churn-loop", MUD_OFF_OPTS);
-      }
-      return;
-    }
-
-    const mudGain = 0.32 + this.engineSpeedNorm * 0.36;
-    const mudRate = 0.85 + this.engineSpeedNorm * 0.45;
-    const mudCutoff = 1500 + this.engineSpeedNorm * 1800;
-    if (
-      !this.mudLoopWasActive ||
-      !(Math.abs(mudGain - this.lastAppliedMudGain) < ENGINE_GAIN_EPSILON) ||
-      !(Math.abs(mudRate - this.lastAppliedMudRate) < ENGINE_RATE_EPSILON) ||
-      !(Math.abs(mudCutoff - this.lastAppliedMudCutoff) < ENGINE_LOWPASS_EPSILON)
-    ) {
-      const opts = this.mudLoopScratch;
-      opts.active = true;
-      opts.gain = mudGain;
-      opts.playbackRate = mudRate;
-      opts.lowpassHz = mudCutoff;
-      opts.fadeSec = 0.12;
-      const mudStarted = this.soundBank.syncLoop("mud-churn-loop", opts);
-      if (mudStarted) {
-        this.mudLoopWasActive = true;
-        this.lastAppliedMudGain = mudGain;
-        this.lastAppliedMudRate = mudRate;
-        this.lastAppliedMudCutoff = mudCutoff;
-      }
-    }
-  }
-
-  private scheduleUiTone(
-    ctx: AudioContext,
-    startFreq: number,
-    endFreq: number,
-    durationSec: number,
-    volume: number,
-    type: OscillatorType,
-    delaySec: number,
-  ): void {
-    if (!this.uiMasterGain || this.muted || this.pageHidden) {
-      return;
-    }
-    const t = ctx.currentTime + delaySec;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(Math.max(1, startFreq), t);
-    if (endFreq !== startFreq) {
-      osc.frequency.exponentialRampToValueAtTime(Math.max(1, endFreq), t + durationSec);
-    }
-    gain.gain.setValueAtTime(0.0001, t);
-    gain.gain.linearRampToValueAtTime(
-      Math.max(0.0002, volume),
-      t + Math.min(0.015, durationSec * 0.25),
-    );
-    gain.gain.exponentialRampToValueAtTime(0.0001, t + durationSec);
-    osc.connect(gain);
-    gain.connect(this.uiMasterGain);
-    disconnectOnEnded(osc, [osc, gain]);
-    osc.start(t);
-    osc.stop(t + durationSec + 0.015);
   }
 }

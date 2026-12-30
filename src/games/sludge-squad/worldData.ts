@@ -9,6 +9,7 @@ import type {
   BoulderPlacementDef,
   BoxColliderDef,
   CircleColliderDef,
+  FootstepSurface,
   FortificationSlotDef,
   HubStationDef,
   MudZoneDef,
@@ -16,10 +17,12 @@ import type {
   PropPlacementDef,
   RangeTargetDef,
   SandbagPlacementDef,
+  VehicleKind,
   WinchAnchorDef,
   WorldLayout,
   WreckPlacementDef,
 } from "./types.ts";
+import { churchHighwayCenterX, getWorldPines, getWorldRocks } from "./scenery.ts";
 
 const ARENA_HALF_EXTENT = 92;
 const HUB_TERRACE_Y = 2.4;
@@ -355,16 +358,17 @@ const SANDBAG_BUNKERS: readonly SandbagPlacementDef[] = [
 const MUD_ZONES: readonly MudZoneDef[] = [
   { id: "marsh-west", x: -12, z: -20, radiusX: 24, radiusZ: 16, drag: 0.78 },
   { id: "marsh-east", x: 18, z: -14, radiusX: 22, radiusZ: 15, drag: 0.78 },
-  { id: "drill-pit", x: 0, z: 30, radiusX: 18, radiusZ: 10, drag: 0.74 },
-  { id: "sludge-crater", x: 0, z: 56, radiusX: 14, radiusZ: 8, drag: 0.72 },
+  { id: "drill-pit", x: 0, z: 30, radiusX: 18, radiusZ: 10, drag: 0.74, floodsRoad: true },
+  { id: "sludge-crater", x: 0, z: 56, radiusX: 14, radiusZ: 8, drag: 0.72, floodsRoad: true },
 ];
 
 const WINCH_ANCHORS: readonly WinchAnchorDef[] = [
   // 6 Black Sludge Marsh pylons ensuring every bog tile is <= 34m from an anchor
   { id: "pylon-marsh-sw", x: -34, y: 1.8, z: -36 },
   { id: "pylon-marsh-nw", x: -34, y: 1.8, z: -2 },
-  { id: "pylon-marsh-cs", x: 0, y: 1.8, z: -38 },
-  { id: "pylon-marsh-cn", x: 0, y: 1.8, z: 2 },
+  // Centre pylons stand on the verge so the road out of the Outpost stays clear
+  { id: "pylon-marsh-cs", x: 7.4, y: 1.8, z: -31 },
+  { id: "pylon-marsh-cn", x: 8, y: 1.8, z: 2 },
   { id: "pylon-marsh-se", x: 38, y: 1.8, z: -30 },
   { id: "pylon-marsh-ne", x: 38, y: 1.8, z: 2 },
   // 2 Ruined Drill Site pylons
@@ -787,11 +791,6 @@ const BOULDERS: readonly BoulderPlacementDef[] = generateDeterministicBoulders({
 // Containment Dam A-11, and St. Godard's Gothic Church Courtyard
 // ---------------------------------------------------------------------------
 
-function churchHighwayCenterX(z: number): number {
-  const midBlend = smoothstep(-34, -22, z) * (1 - smoothstep(0, 12, z));
-  return 14 * Math.sin((z + 20) * 0.035) * midBlend;
-}
-
 const CHURCH_EXTRACTION_CENTER = { x: 0, z: 48, radius: 14 } as const;
 const CHURCH_BLAST_GATE_CENTER = { x: 0, z: 16, width: 18 } as const;
 
@@ -958,8 +957,8 @@ const CHURCH_MUD_ZONES: readonly MudZoneDef[] = [
 const CHURCH_WINCH_ANCHORS: readonly WinchAnchorDef[] = [
   { id: "pylon-hwy-sw", x: -30, y: 1.8, z: -26 },
   { id: "pylon-hwy-nw", x: -30, y: 1.8, z: -4 },
-  { id: "pylon-hwy-cs", x: -2, y: 1.8, z: -28 },
-  { id: "pylon-hwy-cm", x: -2, y: 1.8, z: -6 },
+  { id: "pylon-hwy-cs", x: 6.4, y: 1.8, z: -26 },
+  { id: "pylon-hwy-cm", x: -2.5, y: 1.8, z: -6 },
   { id: "pylon-hwy-se", x: 34, y: 1.8, z: -16 },
   { id: "pylon-hwy-ne", x: 34, y: 1.8, z: 8 },
   { id: "pylon-creek-w", x: -26, y: 1.8, z: 28 },
@@ -1307,14 +1306,22 @@ const MOTEL_SANDBAG_BUNKERS: readonly SandbagPlacementDef[] = [
 const MOTEL_MUD_ZONES: readonly MudZoneDef[] = [
   { id: "motel-ditch-w", x: -20, z: -16, radiusX: 16, radiusZ: 13, drag: 0.74 },
   { id: "motel-ditch-e", x: 20, z: -12, radiusX: 16, radiusZ: 13, drag: 0.74 },
-  { id: "motel-parking-basin", x: 0, z: 44, radiusX: 11, radiusZ: 6, drag: 0.7 },
+  {
+    id: "motel-parking-basin",
+    x: 0,
+    z: 44,
+    radiusX: 11,
+    radiusZ: 6,
+    drag: 0.7,
+    floodsRoad: true,
+  },
 ];
 
 const MOTEL_WINCH_ANCHORS: readonly WinchAnchorDef[] = [
   { id: "pylon-motel-sw", x: -34, y: 1.8, z: -26 },
   { id: "pylon-motel-nw", x: -34, y: 1.8, z: -4 },
-  { id: "pylon-motel-cs", x: 0, y: 1.8, z: -28 },
-  { id: "pylon-motel-cn", x: 0, y: 1.8, z: -2 },
+  { id: "pylon-motel-cs", x: 7.6, y: 1.8, z: -28 },
+  { id: "pylon-motel-cn", x: 7.6, y: 1.8, z: -2 },
   { id: "pylon-motel-se", x: 34, y: 1.8, z: -22 },
   { id: "pylon-motel-ne", x: 34, y: 1.8, z: 2 },
   { id: "pylon-court-w", x: -13, y: 1.8, z: 36 },
@@ -2081,6 +2088,92 @@ export function computeVehicleChaseCameraPose(
   return out;
 }
 
+/** Driver eye in vehicle space, just ahead of each model's opaque windscreen. */
+export const VEHICLE_CAB_EYE_OFFSETS: Readonly<
+  Record<VehicleKind, { readonly x: number; readonly y: number; readonly z: number }>
+> = {
+  maverick: { x: -0.46, y: 1.82, z: 0.94 },
+  thunder: { x: -0.46, y: 1.86, z: 1.02 },
+  ambulance: { x: -0.48, y: 2.05, z: 1.66 },
+};
+/**
+ * Gun mount per vehicle, in body space: `y`/`z` place the pitch axis, `muzzle` is the barrel length
+ * ahead of it and `barrelSide` the half spacing of twin barrels. Measured from the models.
+ */
+export const VEHICLE_GUN_MOUNTS: Readonly<
+  Record<
+    VehicleKind,
+    {
+      readonly y: number;
+      readonly z: number;
+      readonly muzzle: number;
+      readonly barrelSide: number;
+    }
+  >
+> = {
+  maverick: { y: 2.33, z: -0.1, muzzle: 1.47, barrelSide: 0.085 },
+  thunder: { y: 2.54, z: -1.42, muzzle: 1.18, barrelSide: 0 },
+  ambulance: { y: 2.725, z: -0.05, muzzle: 0.74, barrelSide: 0 },
+};
+
+/** World position of a vehicle's gun pivot. `y` is the rendered body height, as for the cab camera. */
+export function computeVehicleGunPivot(
+  kind: VehicleKind,
+  x: number,
+  y: number,
+  z: number,
+  yaw: number,
+  pitchTilt: number,
+  rollTilt: number,
+  out: { x: number; y: number; z: number },
+): { x: number; y: number; z: number } {
+  const mount = VEHICLE_GUN_MOUNTS[kind];
+  const right = -mount.y * Math.sin(rollTilt);
+  const up = mount.y * Math.cos(rollTilt);
+  const fwd = up * Math.sin(pitchTilt) + mount.z * Math.cos(pitchTilt);
+  out.x = x + right * Math.cos(yaw) + fwd * Math.sin(yaw);
+  out.y = y + up * Math.cos(pitchTilt) - mount.z * Math.sin(pitchTilt);
+  out.z = z - right * Math.sin(yaw) + fwd * Math.cos(yaw);
+  return out;
+}
+
+/** How far the rendered body sinks per unit of `mudDepth`. */
+export const VEHICLE_MUD_SINK_M = 0.14;
+/** The driver can lean this far either side of the vehicle heading. */
+export const CAB_MAX_LEAN_YAW_RAD = (75 * Math.PI) / 180;
+
+/**
+ * First-person cab camera pose, shared by the renderer, turret aim and pings so shots go where the
+ * crosshair points. `y` is the rendered body height, so callers subtract the mud sink
+ * (`mudDepth * VEHICLE_MUD_SINK_M`) from `vehicle.y` first.
+ */
+export function computeVehicleCabCameraPose(
+  kind: VehicleKind,
+  x: number,
+  y: number,
+  z: number,
+  yaw: number,
+  turretYaw: number,
+  turretPitch: number,
+  pitchTilt: number,
+  rollTilt: number,
+  out: VehicleChaseCameraPose,
+): VehicleChaseCameraPose {
+  const offset = VEHICLE_CAB_EYE_OFFSETS[kind];
+  const sinY = Math.sin(yaw);
+  const cosY = Math.cos(yaw);
+  out.x = x + offset.x * cosY + offset.z * sinY;
+  out.y = y + offset.y - offset.z * Math.sin(pitchTilt) + offset.x * Math.sin(rollTilt);
+  out.z = z - offset.x * sinY + offset.z * cosY;
+
+  let relYaw = turretYaw - yaw;
+  while (relYaw > Math.PI) relYaw -= Math.PI * 2;
+  while (relYaw < -Math.PI) relYaw += Math.PI * 2;
+  out.yaw = yaw + Math.max(-CAB_MAX_LEAN_YAW_RAD, Math.min(CAB_MAX_LEAN_YAW_RAD, relYaw));
+  out.pitch = Math.max(-0.55, Math.min(0.45, turretPitch + pitchTilt * 0.65));
+  return out;
+}
+
 /**
  * Resolves a moving circle `(cx, cz, radius)` against a solid circular obstacle `(ox, oz, obsRadius)`.
  */
@@ -2180,6 +2273,14 @@ export function resolveCircleVsObb(
   return out;
 }
 
+/** 1 on the raised road crown, 0 on the verge. Crowned road stays dry where a bog crosses it. */
+function sampleDryRoadMask(biomeId: BiomeId, x: number, z: number): number {
+  if (biomeId === "church-damned") {
+    return 1 - smoothstep(5.2, 8.5, Math.abs(x - churchHighwayCenterX(z)));
+  }
+  return 1 - smoothstep(4.5, 8, Math.abs(x));
+}
+
 /**
  * Samples mud bog depth/drag factor in `[0, 1]` at world coordinate `(x, z)`.
  */
@@ -2197,7 +2298,10 @@ export function sampleMudFactor(layout: WorldLayout, x: number, z: number): numb
     }
     const dist = Math.sqrt(distSq);
     const edgeFactor = Math.min(1, (1 - dist) / 0.25);
-    const drag = zone.drag * edgeFactor;
+    let drag = zone.drag * edgeFactor;
+    if (drag > maxDrag && !zone.floodsRoad) {
+      drag *= 1 - sampleDryRoadMask(layout.biomeId, x, z);
+    }
     if (drag > maxDrag) {
       maxDrag = drag;
     }
@@ -2217,6 +2321,7 @@ interface IndexedBoxObstacle {
   readonly maxZ: number;
   readonly topY: number;
   readonly walkable: boolean;
+  readonly surface: FootstepSurface;
   stamp: number;
 }
 
@@ -2227,6 +2332,7 @@ interface IndexedCircleObstacle {
   readonly radius: number;
   readonly topY: number;
   readonly walkable: boolean;
+  readonly surface: FootstepSurface;
   stamp: number;
 }
 
@@ -2241,6 +2347,7 @@ interface IndexedObbObstacle {
   readonly boundRadius: number;
   readonly topY: number;
   readonly walkable: boolean;
+  readonly surface: FootstepSurface;
   stamp: number;
 }
 
@@ -2325,6 +2432,7 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
         maxZ: box.maxZ,
         topY,
         walkable: box.walkable === true,
+        surface: box.kind === "structure" ? "metal" : "concrete",
         stamp: 0,
       },
       box.minX,
@@ -2347,6 +2455,7 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
         radius: r,
         topY: sampleTerrainHeightForBiome(anchor.x, anchor.z, biomeId) + 2.6,
         walkable: false,
+        surface: "concrete",
         stamp: 0,
       },
       anchor.x - r,
@@ -2383,6 +2492,7 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
           boundRadius,
           topY: pierY + 0.62,
           walkable: true,
+          surface: "wood",
           stamp: 0,
         },
         prop.x - ex,
@@ -2393,31 +2503,83 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
       continue;
     }
 
-    const r =
-      prop.kind === "dead-pine"
-        ? 0.48 * prop.scale
-        : prop.kind === "floodlight"
-          ? 0.42 * prop.scale
-          : 0;
-    if (r <= 0) {
+    if (prop.kind !== "floodlight") {
       continue;
     }
+    const r = 0.42 * prop.scale;
     insert(
       {
         kind: 1,
         x: prop.x,
         z: prop.z,
         radius: r,
-        topY:
-          sampleTerrainHeightForBiome(prop.x, prop.z, biomeId) +
-          (prop.kind === "dead-pine" ? 8 : 6) * prop.scale,
+        topY: sampleTerrainHeightForBiome(prop.x, prop.z, biomeId) + 6 * prop.scale,
         walkable: false,
+        surface: "concrete",
         stamp: 0,
       },
       prop.x - r,
       prop.x + r,
       prop.z - r,
       prop.z + r,
+    );
+  }
+
+  const reach = layout.arenaHalfExtent + 1;
+  for (const pine of getWorldPines(layout)) {
+    const r = pine.trunkRadius;
+    if (Math.max(Math.abs(pine.x), Math.abs(pine.z)) - r > reach) {
+      continue;
+    }
+    insert(
+      {
+        kind: 1,
+        x: pine.x,
+        z: pine.z,
+        radius: r,
+        topY: sampleTerrainHeightForBiome(pine.x, pine.z, biomeId) + 8 * pine.height,
+        walkable: false,
+        surface: "wood",
+        stamp: 0,
+      },
+      pine.x - r,
+      pine.x + r,
+      pine.z - r,
+      pine.z + r,
+    );
+  }
+
+  for (const rock of getWorldRocks(layout)) {
+    const topY = sampleTerrainHeightForBiome(rock.x, rock.z, biomeId) + rock.solidHeight;
+    const cosY = Math.cos(rock.yaw);
+    const sinY = Math.sin(rock.yaw);
+    const round = rock.shape === "cliff";
+    const ex = round ? rock.solidX : Math.abs(cosY) * rock.solidX + Math.abs(sinY) * rock.solidZ;
+    const ez = round ? rock.solidZ : Math.abs(sinY) * rock.solidX + Math.abs(cosY) * rock.solidZ;
+    const shared = {
+      x: rock.x,
+      z: rock.z,
+      topY,
+      walkable: false,
+      surface: "concrete",
+      stamp: 0,
+    } as const;
+    insert(
+      round
+        ? { ...shared, kind: 1, radius: rock.solidX }
+        : {
+            ...shared,
+            kind: 2,
+            halfW: rock.solidX,
+            halfL: rock.solidZ,
+            cosY,
+            sinY,
+            boundRadius: Math.hypot(rock.solidX, rock.solidZ),
+          },
+      rock.x - ex,
+      rock.x + ex,
+      rock.z - ez,
+      rock.z + ez,
     );
   }
 
@@ -2431,6 +2593,7 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
         radius: r,
         topY: sampleTerrainHeightForBiome(footing.x, footing.z, biomeId) + 5.0,
         walkable: false,
+        surface: "concrete",
         stamp: 0,
       },
       footing.x - r,
@@ -2452,6 +2615,7 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
         radius: r,
         topY,
         walkable: true,
+        surface: "concrete",
         stamp: 0,
       },
       boulder.x - r,
@@ -2482,6 +2646,7 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
         boundRadius,
         topY: wy + 1.25 * wreck.scale,
         walkable: true,
+        surface: "metal",
         stamp: 0,
       },
       wreck.x - ex,
@@ -2512,6 +2677,7 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
         boundRadius,
         topY: by + 1.12 * bunker.scale,
         walkable: true,
+        surface: "dirt",
         stamp: 0,
       },
       bunker.x - ex,
@@ -2529,6 +2695,9 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
     queryStamp: 0,
   };
 }
+
+/** Material of the collider that supplied the last `sampleSupportHeight` result, or null on terrain. */
+let lastSupportSurface: FootstepSurface | null = null;
 
 function getWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
   let index = worldCollisionIndexCache.get(layout);
@@ -2556,6 +2725,7 @@ export function sampleSupportHeight(
   stepUpHeight = WALKABLE_STEP_UP_HEIGHT,
 ): number {
   let supportY = sampleTerrainHeightForBiome(x, z, layout.biomeId);
+  lastSupportSurface = null;
   if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(currentY)) {
     return supportY;
   }
@@ -2629,6 +2799,7 @@ export function sampleSupportHeight(
           const dz = z - closestZ;
           if (dx * dx + dz * dz <= supportRadiusSq) {
             supportY = obs.topY;
+            lastSupportSurface = obs.surface;
           }
         } else if (obs.kind === 1) {
           const dx = x - obs.x;
@@ -2636,6 +2807,7 @@ export function sampleSupportHeight(
           const hitR = obs.radius + supportRadius;
           if (dx * dx + dz * dz <= hitR * hitR) {
             supportY = obs.topY;
+            lastSupportSurface = obs.surface;
           }
         } else {
           const relX = x - obs.x;
@@ -2652,6 +2824,7 @@ export function sampleSupportHeight(
           const dz = localZ - clampedZ;
           if (dx * dx + dz * dz <= supportRadiusSq) {
             supportY = obs.topY;
+            lastSupportSurface = obs.surface;
           }
         }
       }
@@ -2659,6 +2832,56 @@ export function sampleSupportHeight(
   }
 
   return supportY;
+}
+
+const FOOTSTEP_MUD_FACTOR = 0.15;
+const FOOTSTEP_GRASS_MIN_Y = 0.9;
+
+/**
+ * Material underfoot, following the ground the renderer builds: outpost pad, helipad decks, road
+ * strips, church highway and forecourt are paved; bogs are mud; the valley flanks are grass. Standing
+ * on a dock, wreck, boulder or sandbag uses that prop's material. Call per step, not per frame.
+ */
+export function sampleFootstepSurface(
+  layout: WorldLayout,
+  x: number,
+  z: number,
+  footY: number,
+): FootstepSurface {
+  const terrainY = sampleTerrainHeightForBiome(x, z, layout.biomeId);
+  if (footY > terrainY + 0.2) {
+    sampleSupportHeight(layout, true, x, z, footY, undefined, 0.1);
+    if (lastSupportSurface !== null) {
+      return lastSupportSurface;
+    }
+  }
+  if (sampleMudFactor(layout, x, z) > FOOTSTEP_MUD_FACTOR) {
+    return "mud";
+  }
+  if (x >= -25 && x <= 21 && z >= -85 && z <= -47) {
+    return "concrete";
+  }
+  const absX = Math.abs(x);
+  if (layout.biomeId === "church-damned") {
+    const roadHalfW = 5.3 * (1 + 1.05 * smoothstep(34, 54, z));
+    const onHighway = z >= -48 && z <= 56 && Math.abs(x - churchHighwayCenterX(z)) <= roadHalfW;
+    if (onHighway || (absX <= 13 && z >= 44 && z <= 72)) {
+      return "concrete";
+    }
+  } else {
+    const padX = x - layout.extractionCenter.x;
+    const padZ = z - layout.extractionCenter.z;
+    if (padX * padX + padZ * padZ <= 12 * 12) {
+      return "concrete";
+    }
+    if (layout.biomeId === "sludge-valley") {
+      const roadHalfW = z < -47 || z > 64 ? 0 : z < -5 ? 4.75 : z < 29 ? 8 : 6;
+      if (absX <= roadHalfW) {
+        return "concrete";
+      }
+    }
+  }
+  return terrainY > FOOTSTEP_GRASS_MIN_Y ? "grass" : "dirt";
 }
 
 /**
@@ -2938,4 +3161,471 @@ export function findBestWinchAnchor(
   }
 
   return best;
+}
+
+// ============================================================================
+// Walking routes around walls
+// ============================================================================
+
+const NAV_CELL_M = 1.5;
+const NAV_WALKER_RADIUS = 0.6;
+const NAV_UNREACHED = 0xffff;
+/** Walls are widened by this when testing the straight line, so walkers clear the corners. */
+const NAV_LINE_MARGIN_M = 0.45;
+const NAV_LOOKAHEAD_STEPS = 2;
+
+/**
+ * Walking distance from everywhere in the arena to one target, as a breadth-first field over a
+ * 1.5 m grid. Buffers are allocated once; `updateNavField` refills them only when the target changes
+ * cell or the Blast Gate opens.
+ */
+export interface NavField {
+  layout: WorldLayout | null;
+  gateOpen: boolean;
+  dim: number;
+  min: number;
+  targetX: number;
+  targetZ: number;
+  targetCell: number;
+  steps: Uint16Array;
+  queue: Uint16Array;
+  walkable: Uint8Array;
+}
+
+const navWalkableCache = new WeakMap<WorldLayout, [Uint8Array | null, Uint8Array | null]>();
+
+function navDim(layout: WorldLayout): number {
+  return Math.max(4, Math.ceil((layout.arenaHalfExtent * 2) / NAV_CELL_M));
+}
+
+function getNavWalkable(layout: WorldLayout, gateOpen: boolean): Uint8Array {
+  let pair = navWalkableCache.get(layout);
+  if (!pair) {
+    pair = [null, null];
+    navWalkableCache.set(layout, pair);
+  }
+  const slot = gateOpen ? 1 : 0;
+  const cached = pair[slot];
+  if (cached) {
+    return cached;
+  }
+  const dim = navDim(layout);
+  const min = -layout.arenaHalfExtent;
+  const grid = new Uint8Array(dim * dim);
+  const probe: CircleCollisionResult = { x: 0, z: 0, collided: false };
+  for (let iz = 0; iz < dim; iz += 1) {
+    for (let ix = 0; ix < dim; ix += 1) {
+      const x = min + (ix + 0.5) * NAV_CELL_M;
+      const z = min + (iz + 0.5) * NAV_CELL_M;
+      resolveCircleWorldCollisions(layout, gateOpen, x, z, NAV_WALKER_RADIUS, probe);
+      grid[iz * dim + ix] = probe.collided ? 0 : 1;
+    }
+  }
+  pair[slot] = grid;
+  return grid;
+}
+
+export function createNavField(): NavField {
+  return {
+    layout: null,
+    gateOpen: false,
+    dim: 0,
+    min: 0,
+    targetX: 0,
+    targetZ: 0,
+    targetCell: -1,
+    steps: new Uint16Array(0),
+    queue: new Uint16Array(0),
+    walkable: new Uint8Array(0),
+  };
+}
+
+function navCellAt(field: NavField, x: number, z: number): number {
+  const last = field.dim - 1;
+  const ix = Math.max(0, Math.min(last, Math.floor((x - field.min) / NAV_CELL_M)));
+  const iz = Math.max(0, Math.min(last, Math.floor((z - field.min) / NAV_CELL_M)));
+  return iz * field.dim + ix;
+}
+
+export function updateNavField(
+  field: NavField,
+  layout: WorldLayout,
+  gateOpen: boolean,
+  targetX: number,
+  targetZ: number,
+): void {
+  if (!Number.isFinite(targetX) || !Number.isFinite(targetZ)) {
+    return;
+  }
+  const dim = navDim(layout);
+  if (field.dim !== dim) {
+    field.dim = dim;
+    field.steps = new Uint16Array(dim * dim);
+    field.queue = new Uint16Array(dim * dim);
+  }
+  field.min = -layout.arenaHalfExtent;
+  field.targetX = targetX;
+  field.targetZ = targetZ;
+  const cell = navCellAt(field, targetX, targetZ);
+  if (field.layout === layout && field.gateOpen === gateOpen && field.targetCell === cell) {
+    return;
+  }
+  field.layout = layout;
+  field.gateOpen = gateOpen;
+  field.targetCell = cell;
+  field.walkable = getNavWalkable(layout, gateOpen);
+
+  const { steps, queue, walkable } = field;
+  steps.fill(NAV_UNREACHED);
+  let tail = 0;
+  // A target pressed against a wall or standing on cover sits in a blocked cell: start beside it
+  const cx = cell % dim;
+  const cz = (cell - cx) / dim;
+  for (let ring = 0; ring <= 2 && tail === 0; ring += 1) {
+    for (let iz = Math.max(0, cz - ring); iz <= Math.min(dim - 1, cz + ring); iz += 1) {
+      for (let ix = Math.max(0, cx - ring); ix <= Math.min(dim - 1, cx + ring); ix += 1) {
+        const c = iz * dim + ix;
+        const x = field.min + (ix + 0.5) * NAV_CELL_M;
+        const z = field.min + (iz + 0.5) * NAV_CELL_M;
+        if (
+          walkable[c] === 1 &&
+          steps[c] === NAV_UNREACHED &&
+          (ring === 0 || !isWalkBlocked(layout, gateOpen, x, z, targetX, targetZ))
+        ) {
+          steps[c] = ring;
+          queue[tail++] = c;
+        }
+      }
+    }
+  }
+  for (let head = 0; head < tail; head += 1) {
+    const c = queue[head] ?? 0;
+    const next = (steps[c] ?? 0) + 1;
+    const ix = c % dim;
+    if (ix > 0 && walkable[c - 1] === 1 && steps[c - 1] === NAV_UNREACHED) {
+      steps[c - 1] = next;
+      queue[tail++] = c - 1;
+    }
+    if (ix < dim - 1 && walkable[c + 1] === 1 && steps[c + 1] === NAV_UNREACHED) {
+      steps[c + 1] = next;
+      queue[tail++] = c + 1;
+    }
+    if (c >= dim && walkable[c - dim] === 1 && steps[c - dim] === NAV_UNREACHED) {
+      steps[c - dim] = next;
+      queue[tail++] = c - dim;
+    }
+    if (c < dim * (dim - 1) && walkable[c + dim] === 1 && steps[c + dim] === NAV_UNREACHED) {
+      steps[c + dim] = next;
+      queue[tail++] = c + dim;
+    }
+  }
+}
+
+/** True when a wall, building or barrier crosses the segment on the ground plane. */
+function isWalkBlocked(
+  layout: WorldLayout,
+  gateOpen: boolean,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  margin = 0,
+): boolean {
+  for (const box of layout.colliders) {
+    if (gateOpen && box.kind === "blast-gate") {
+      continue;
+    }
+    let t0 = 0;
+    let t1 = 1;
+    let hit = true;
+    for (let axis = 0; axis < 2 && hit; axis += 1) {
+      const from = axis === 0 ? ax : az;
+      const delta = axis === 0 ? bx - ax : bz - az;
+      const lo = (axis === 0 ? box.minX : box.minZ) - margin;
+      const hi = (axis === 0 ? box.maxX : box.maxZ) + margin;
+      if (Math.abs(delta) < 1e-6) {
+        hit = from > lo && from < hi;
+        continue;
+      }
+      const ta = (lo - from) / delta;
+      const tb = (hi - from) / delta;
+      t0 = Math.max(t0, Math.min(ta, tb));
+      t1 = Math.min(t1, Math.max(ta, tb));
+      hit = t0 < t1;
+    }
+    if (hit) {
+      return true;
+    }
+  }
+  const dx = bx - ax;
+  const dz = bz - az;
+  const lenSq = dx * dx + dz * dz;
+  for (const rock of getWorldRocks(layout)) {
+    const relX = rock.x - ax;
+    const relZ = rock.z - az;
+    const t = lenSq > 1e-9 ? Math.max(0, Math.min(1, (relX * dx + relZ * dz) / lenSq)) : 0;
+    const offX = relX - dx * t;
+    const offZ = relZ - dz * t;
+    const r = (rock.solidX + rock.solidZ) * 0.5 + margin;
+    if (offX * offX + offZ * offZ < r * r) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Lowest-step walkable cell among `cell` and its neighbours, or -1. Diagonals never cut a corner. */
+function bestNavNeighbour(field: NavField, cell: number): number {
+  const { dim, steps, walkable } = field;
+  const ix = cell % dim;
+  const iz = (cell - ix) / dim;
+  const cornerRule = walkable[cell] === 1;
+  let best = -1;
+  let bestSteps = cornerRule ? (steps[cell] ?? NAV_UNREACHED) : NAV_UNREACHED;
+  for (let oz = -1; oz <= 1; oz += 1) {
+    for (let ox = -1; ox <= 1; ox += 1) {
+      const nx = ix + ox;
+      const nz = iz + oz;
+      if (nx < 0 || nz < 0 || nx >= dim || nz >= dim) continue;
+      if (
+        cornerRule &&
+        ox !== 0 &&
+        oz !== 0 &&
+        (walkable[iz * dim + nx] !== 1 || walkable[nz * dim + ix] !== 1)
+      ) {
+        continue;
+      }
+      const c = nz * dim + nx;
+      const s = steps[c] ?? NAV_UNREACHED;
+      if (s < bestSteps) {
+        bestSteps = s;
+        best = c;
+      }
+    }
+  }
+  return best;
+}
+
+/** Walking distance in metres from `(x, z)` to the field's target, or `Infinity` with no route. */
+export function sampleNavDistance(field: NavField, x: number, z: number): number {
+  if (field.layout === null) {
+    return Infinity;
+  }
+  const cell = navCellAt(field, x, z);
+  let steps = field.steps[cell] ?? NAV_UNREACHED;
+  if (steps === NAV_UNREACHED) {
+    const near = bestNavNeighbour(field, cell);
+    steps = near >= 0 ? (field.steps[near] ?? NAV_UNREACHED) : NAV_UNREACHED;
+  }
+  return steps === NAV_UNREACHED ? Infinity : steps * NAV_CELL_M;
+}
+
+/** Whether a walker standing exactly at `(x, z)` is on open ground with a route to the target. */
+export function isNavReachable(field: NavField, x: number, z: number): boolean {
+  return field.layout !== null && field.steps[navCellAt(field, x, z)] !== NAV_UNREACHED;
+}
+
+/**
+ * When a wall stands between `(x, z)` and the field's target, writes the unit direction of the way
+ * around it and returns true. Returns false when the straight line is clear or no route exists.
+ */
+export function sampleNavDetour(
+  field: NavField,
+  x: number,
+  z: number,
+  out: { x: number; z: number },
+): boolean {
+  if (field.layout === null || !Number.isFinite(x) || !Number.isFinite(z)) {
+    return false;
+  }
+  const { dim, layout, gateOpen, targetX, targetZ } = field;
+  const cell = navCellAt(field, x, z);
+  if (!isWalkBlocked(layout, gateOpen, x, z, targetX, targetZ, NAV_LINE_MARGIN_M)) {
+    return false;
+  }
+  let next = cell;
+  for (let i = 0; i < NAV_LOOKAHEAD_STEPS; i += 1) {
+    const step = bestNavNeighbour(field, next);
+    if (step < 0) break;
+    next = step;
+  }
+  if (next === cell) {
+    return false;
+  }
+  const dx = field.min + ((next % dim) + 0.5) * NAV_CELL_M - x;
+  const dz = field.min + (Math.floor(next / dim) + 0.5) * NAV_CELL_M - z;
+  const len = Math.hypot(dx, dz);
+  if (len < 1e-4) {
+    return false;
+  }
+  out.x = dx / len;
+  out.z = dz / len;
+  return true;
+}
+
+// ============================================================================
+// Bullets against low cover
+// ============================================================================
+
+/** Must match the prototype spheres and vertical offset the renderer uses for boulders. */
+const BOULDER_PROTO_RADIUS = [0.75, 0.7] as const;
+const BOULDER_CENTER_LIFT = 0.2;
+
+/** Nearest boulder on the ray within `maxDist`, as the squashed sphere the renderer draws, or null. */
+export function raycastBoulders(
+  layout: WorldLayout,
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  maxDist: number,
+): number | null {
+  let best = maxDist;
+  let hit = false;
+  const flatSq = dx * dx + dz * dz;
+  for (const b of layout.boulders) {
+    const relX = ox - b.x;
+    const relZ = oz - b.z;
+    const protoR = BOULDER_PROTO_RADIUS[b.variant];
+    const reach = protoR * Math.max(b.scaleX, b.scaleZ);
+    // Cheap flat reject before touching the terrain height
+    const along = -(relX * dx + relZ * dz);
+    const cross = relX * dz - relZ * dx;
+    if (cross * cross > reach * reach * flatSq || along < -reach || along > best * flatSq + reach) {
+      continue;
+    }
+    const centerY =
+      sampleTerrainHeightForBiome(b.x, b.z, layout.biomeId) + b.scaleY * BOULDER_CENTER_LIFT;
+    const cosY = Math.cos(b.yaw);
+    const sinY = Math.sin(b.yaw);
+    const invX = 1 / (protoR * b.scaleX);
+    const invY = 1 / (protoR * b.scaleY);
+    const invZ = 1 / (protoR * b.scaleZ);
+    const px = (relX * cosY - relZ * sinY) * invX;
+    const py = (oy - centerY) * invY;
+    const pz = (relX * sinY + relZ * cosY) * invZ;
+    const vx = (dx * cosY - dz * sinY) * invX;
+    const vy = dy * invY;
+    const vz = (dx * sinY + dz * cosY) * invZ;
+    const a = vx * vx + vy * vy + vz * vz;
+    const halfB = px * vx + py * vy + pz * vz;
+    const c = px * px + py * py + pz * pz - 1;
+    const disc = halfB * halfB - a * c;
+    // Standing on or in the rock (c <= 0) must not swallow the shot
+    if (disc < 0 || c <= 0 || a < 1e-9) {
+      continue;
+    }
+    const t = (-halfB - Math.sqrt(disc)) / a;
+    if (t >= 0 && t < best) {
+      best = t;
+      hit = true;
+    }
+  }
+  return hit ? best : null;
+}
+
+/** Nearest roadside rock on the ray within `maxDist`, as an upright round column, or null. */
+export function raycastRocks(
+  layout: WorldLayout,
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  maxDist: number,
+): number | null {
+  const a = dx * dx + dz * dz;
+  if (a < 1e-9) {
+    return null;
+  }
+  let best = maxDist;
+  let hit = false;
+  for (const rock of getWorldRocks(layout)) {
+    const r = Math.min(rock.solidX, rock.solidZ);
+    const relX = ox - rock.x;
+    const relZ = oz - rock.z;
+    const half = relX * dx + relZ * dz;
+    const c = relX * relX + relZ * relZ - r * r;
+    const disc = half * half - a * c;
+    if (disc <= 0 || c <= 0) {
+      continue;
+    }
+    const t = (-half - Math.sqrt(disc)) / a;
+    if (t < 0 || t >= best) {
+      continue;
+    }
+    const top = sampleTerrainHeightForBiome(rock.x, rock.z, layout.biomeId) + rock.solidHeight;
+    if (oy + dy * t < top) {
+      best = t;
+      hit = true;
+    }
+  }
+  return hit ? best : null;
+}
+
+/** Solid part of each prop, measured from its model: half width, half length and height in metres. */
+const WRECK_BODY = { halfW: 0.95, halfL: 2.2, height: 0.86 } as const;
+const SANDBAG_BODY = { halfW: 1.9, halfL: 0.42, height: 0.86 } as const;
+
+/**
+ * Nearest burnt-out car body or sandbag wall on the ray within `maxDist`, or null. The cars have no
+ * glass, so only the body below the window line stops a bullet; both can be fired over.
+ */
+export function raycastLowCover(
+  layout: WorldLayout,
+  kind: "wreck" | "sandbag",
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  maxDist: number,
+): number | null {
+  const body = kind === "wreck" ? WRECK_BODY : SANDBAG_BODY;
+  const props = kind === "wreck" ? layout.wreckedCars : layout.sandbagBunkers;
+  const flatSq = dx * dx + dz * dz;
+  let best = maxDist;
+  let hit = false;
+  for (const p of props) {
+    const halfW = body.halfW * p.scale;
+    const halfL = body.halfL * p.scale;
+    const reach = halfW + halfL;
+    const relX = ox - p.x;
+    const relZ = oz - p.z;
+    const along = -(relX * dx + relZ * dz);
+    const cross = relX * dz - relZ * dx;
+    if (cross * cross > reach * reach * flatSq || along < -reach || along > best * flatSq + reach) {
+      continue;
+    }
+    const baseY = sampleTerrainHeightForBiome(p.x, p.z, layout.biomeId);
+    const cosY = Math.cos(p.yaw);
+    const sinY = Math.sin(p.yaw);
+    let tNear = -Infinity;
+    let tFar = best;
+    for (let axis = 0; axis < 3; axis += 1) {
+      const from =
+        axis === 0 ? relX * cosY - relZ * sinY : axis === 1 ? oy : relX * sinY + relZ * cosY;
+      const step = axis === 0 ? dx * cosY - dz * sinY : axis === 1 ? dy : dx * sinY + dz * cosY;
+      const lo = axis === 0 ? -halfW : axis === 1 ? baseY - 1 : -halfL;
+      const hi = axis === 0 ? halfW : axis === 1 ? baseY + body.height * p.scale : halfL;
+      if (Math.abs(step) < 1e-9) {
+        if (from < lo || from > hi) tFar = -Infinity;
+        continue;
+      }
+      const ta = (lo - from) / step;
+      const tb = (hi - from) / step;
+      tNear = Math.max(tNear, Math.min(ta, tb));
+      tFar = Math.min(tFar, Math.max(ta, tb));
+    }
+    // A shot that starts inside (standing on the cover) must not be swallowed
+    if (tNear > 0 && tNear <= tFar && tNear < best) {
+      best = tNear;
+      hit = true;
+    }
+  }
+  return hit ? best : null;
 }

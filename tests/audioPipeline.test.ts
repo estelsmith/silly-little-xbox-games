@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  buildMomentaryNormFilter,
   buildPreNormFilterGraph,
   buildShortClipNormFilter,
   buildTwoPassLoudnormFilter,
@@ -11,6 +12,7 @@ import {
   generateAudioModuleCode,
   parseExistingAudioSourceHashes,
   parseLoudnormJson,
+  parseMaxMomentaryLufs,
   resolveFfmpegBinary,
   runAudioAssetPipeline,
 } from "../scripts/audio/compiler.ts";
@@ -1032,6 +1034,8 @@ fs.copyFileSync(isShort ? ${JSON.stringify(monoTemplate)} : ${JSON.stringify(ste
     const baseHash = computeAudioSourceHash(gameSrcDir, baseEntry);
     const shapedHash = computeAudioSourceHash(gameSrcDir, shapedEntry);
     expect(shapedHash).not.toBe(baseHash);
+    const momentaryEntry = { ...baseEntry, targetMomentaryLufs: -26 };
+    expect(computeAudioSourceHash(gameSrcDir, momentaryEntry)).not.toBe(baseHash);
 
     // Re-verifying with explicit undefined optional fields produces the exact same base hash
     const omittedHash = computeAudioSourceHash(gameSrcDir, { ...baseEntry });
@@ -1238,5 +1242,105 @@ fs.copyFileSync(isShort ? ${JSON.stringify(monoTemplate)} : ${JSON.stringify(ste
     const longMax = /max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/.exec(longOut);
     expect(longMax).not.toBeNull();
     expect(Number(longMax?.[1])).toBeLessThanOrEqual(-1.5);
+  });
+
+  it("reads the loudest momentary value and limits how far a click may be driven", () => {
+    const output = "lavfi.r128.M=-120.7\nlavfi.r128.M=-31.2\nlavfi.r128.M=-24.9\nlavfi.r128.M=-40";
+    expect(parseMaxMomentaryLufs(output)).toBe(-24.9);
+    expect(parseMaxMomentaryLufs("lavfi.r128.M=nan")).toBeNull();
+    expect(buildMomentaryNormFilter(-3, -17, -25)).toMatch(/^volume=-8\.00dB,alimiter=/);
+    expect(buildMomentaryNormFilter(-3, -40, -20)).toMatch(/^volume=7\.00dB,/);
+  });
+
+  it("matches short clips by perceived loudness, so a sub-heavy clip is not left quiet", async () => {
+    const ffmpegBin = resolveFfmpegBinary();
+    if (!ffmpegBin) {
+      return;
+    }
+    const rootDir = createTempWorkspace();
+    const srcDir = path.join(rootDir, "assets-src", "loudness");
+    const outDir = path.join(rootDir, "src", "games", "loudness", "assets", "audio");
+    fs.mkdirSync(path.join(srcDir, "audio"), { recursive: true });
+    fs.mkdirSync(outDir, { recursive: true });
+    const tones = [
+      ["sub", 40],
+      ["mid", 1000],
+    ] as const;
+    for (const [id, hz] of tones) {
+      const wav = path.join(srcDir, "audio", `${id}.wav`);
+      const graph = `sine=frequency=${String(hz)}:sample_rate=44100:duration=0.3`;
+      const gen = spawnSync(ffmpegBin, ["-v", "error", "-y", "-f", "lavfi", "-i", graph, wav]);
+      expect(gen.status).toBe(0);
+    }
+    const clips = tones.map(([id]) => ({
+      id,
+      kind: "sfx",
+      source: `audio/${id}.wav`,
+      trimSilence: false,
+      targetMomentaryLufs: -26,
+    }));
+    fs.writeFileSync(
+      path.join(srcDir, "audio.json"),
+      JSON.stringify({ version: 1, gameId: "loudness", clips }),
+    );
+    const res = await runAudioAssetPipeline({
+      rootDir,
+      mode: "build",
+      gameFilter: "loudness",
+      ffmpegBin,
+    });
+    expect(res.errors).toEqual([]);
+
+    const measured = tones.map(([id]) => {
+      const meter = "volumedetect,apad=pad_dur=0.4,ebur128=metadata=1,ametadata=mode=print:file=-";
+      const run = spawnSync(
+        ffmpegBin,
+        ["-hide_banner", "-i", path.join(outDir, `${id}.mp3`), "-af", meter, "-f", "null", "-"],
+        { encoding: "utf8" },
+      );
+      const text = `${run.stdout}\n${run.stderr}`;
+      const mean = Number(/mean_volume:\s*(-?[\d.]+)/.exec(text)?.[1]);
+      return { momentary: parseMaxMomentaryLufs(text) ?? 0, mean };
+    });
+    expect(measured[0]?.momentary).toBeCloseTo(-26, 0);
+    expect(measured[1]?.momentary).toBeCloseTo(-26, 0);
+    expect(measured[0]?.mean).toBeGreaterThan((measured[1]?.mean ?? 0) + 3);
+  });
+
+  it("refuses to pass a low or deaf blind audio judgement", () => {
+    const script = path.resolve(".agents/skills/game-reference-bible/scripts/blind_audio_pairs.py");
+    const dir = createTempWorkspace();
+    const key = path.join(dir, "key.json");
+    const pair = (kind: string, swapped: boolean) => ({ kind, first: "a", second: "b", swapped });
+    fs.writeFileSync(
+      key,
+      JSON.stringify({
+        "pair-1": pair("candidate", true),
+        "pair-2": pair("control", false),
+        "pair-3": pair("trap", false),
+      }),
+    );
+    const judge = (candidate: number, trap: number): string | null => {
+      const scores = path.join(dir, "scores.json");
+      const rows = [candidate, 95, trap].map((overall, i) => ({
+        pair: `pair-${String(i + 1)}`,
+        overall,
+        weaker: "A",
+      }));
+      fs.writeFileSync(scores, JSON.stringify(rows));
+      const run = spawnSync("python3", ["-B", script, "score", "--key", key, "--scores", scores], {
+        encoding: "utf8",
+      });
+      const verdict = /"verdict": "([^"]+)"/.exec(run.stdout)?.[1] ?? null;
+      expect(run.status === 0).toBe(verdict === "TARGET MET");
+      return verdict;
+    };
+    if (spawnSync("python3", ["--version"]).status !== 0) {
+      return;
+    }
+    expect(judge(92, 20)).toBe("TARGET MET");
+    expect(judge(72, 20)).toBe("NOT MET");
+    // Calling a heavily muffled copy "the same" means the judge is not hearing the files.
+    expect(judge(92, 90)).toBe("INVALID ROUND");
   });
 });

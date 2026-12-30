@@ -34,6 +34,7 @@ import {
   HELIPAD_FLARE_MODEL,
   HOLO_SHOTGUN_MODEL,
   HUB_BARRACKS_MODEL,
+  JERRY_CAN_MODEL,
   JERSEY_BARRIER_MODEL,
   LANDMARK_CHURCH_MODEL,
   MAVERICK_HMG_TURRET_MODEL,
@@ -49,16 +50,23 @@ import {
   SLUDGE_NEST_CRATER_MODEL,
   SLUDGE_NEST_MODEL,
   SLUDGE_TENDRIL_ARCH_MODEL,
+  SQUAD_RIFLE_MODEL,
+  SQUAD_SHOTGUN_MODEL,
+  SQUAD_SMG_MODEL,
   SUPPLY_CRATE_MODEL,
   TACTICAL_HANDS_MODEL,
   TENDRIL_ARCH_MODEL,
+  THROWABLE_BAIT_MODEL,
+  THROWABLE_MOLOTOV_MODEL,
   VEHICLE_AMBULANCE_MODEL,
+  VEHICLE_CAB_INTERIOR_MODEL,
   VEHICLE_THUNDER_MODEL,
   VM_FIRE_AXE_MODEL,
   VM_KATANA_MODEL,
   VM_SIDEARM_MODEL,
   VM_SMG_MODEL,
   VM_SNIPER_MODEL,
+  VM_THUMPER_MODEL,
   WINCH_PYLON_MODEL,
   WONDERBOY_BAT_MODEL,
   WRECKED_CAR_MODEL,
@@ -86,7 +94,6 @@ interface CatalogEntrySpec {
   readonly id: CatalogModelId;
   readonly asset: CompiledModelAsset;
   readonly maxSimultaneousLights: number;
-  readonly legacyAsset?: CompiledModelAsset;
 }
 
 const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
@@ -107,42 +114,22 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "operator-drone", asset: OPERATOR_DRONE_MODEL, maxSimultaneousLights: 4 },
   { id: "slob-boss", asset: SLOB_BOSS_MODEL, maxSimultaneousLights: 4 },
   { id: "sludge-nest", asset: SLUDGE_NEST_MODEL, maxSimultaneousLights: 4 },
-  // Articulated zombie horde & repeated valley props (ALL humanoids mapped onto Hunyuan3D organic PBR meshes — zero legacy boxy mannequins!)
+  // Skinned zombie horde: every kind has its own mesh, texture and Death / Death_B clips
   // Common horde zombies capped to 3 simultaneous lights (hemi + directional moon + 1 dynamic point light) for Xbox Series S perf
   { id: "zombie-roamer", asset: ZOMBIE_ROAMER_MODEL, maxSimultaneousLights: 3 },
   { id: "zombie-sprinter", asset: ZOMBIE_SPRINTER_MODEL, maxSimultaneousLights: 3 },
   { id: "zombie-nuker", asset: ZOMBIE_NUKER_MODEL, maxSimultaneousLights: 4 },
-  {
-    id: "zombie-spitter",
-    asset: { ...ZOMBIE_ROAMER_MODEL, id: "zombie-spitter" },
-    legacyAsset: ZOMBIE_SPITTER_MODEL,
-    maxSimultaneousLights: 3,
-  },
+  { id: "zombie-spitter", asset: ZOMBIE_SPITTER_MODEL, maxSimultaneousLights: 3 },
   { id: "zombie-goon", asset: ZOMBIE_GOON_MODEL, maxSimultaneousLights: 4 },
   { id: "zombie-skunk", asset: ZOMBIE_SKUNK_MODEL, maxSimultaneousLights: 4 },
-  {
-    id: "zombie-snare",
-    asset: { ...ZOMBIE_STALKER_MODEL, id: "zombie-snare" },
-    legacyAsset: ZOMBIE_SNARE_MODEL,
-    maxSimultaneousLights: 3,
-  },
+  { id: "zombie-snare", asset: ZOMBIE_SNARE_MODEL, maxSimultaneousLights: 3 },
   { id: "zombie-stalker", asset: ZOMBIE_STALKER_MODEL, maxSimultaneousLights: 3 },
-  // Articulated AI Commando squadmates & Outpost Hub officer NPC (ALL mapped onto Hunyuan3D organic 4-light PBR meshes)
+  // Skinned commando squadmates (each with a WeaponSocket_R joint) & Outpost Hub scientist NPC (4-light PBR)
   { id: "commando-walter", asset: COMMANDO_WALTER_MODEL, maxSimultaneousLights: 4 },
   { id: "commando-ruby", asset: COMMANDO_RUBY_MODEL, maxSimultaneousLights: 4 },
   { id: "commando-cato", asset: COMMANDO_CATO_MODEL, maxSimultaneousLights: 4 },
-  {
-    id: "commando-astrid",
-    asset: { ...COMMANDO_RUBY_MODEL, id: "commando-astrid" },
-    legacyAsset: COMMANDO_ASTRID_MODEL,
-    maxSimultaneousLights: 4,
-  },
-  {
-    id: "npc-leon",
-    asset: { ...COMMANDO_WALTER_MODEL, id: "npc-leon" },
-    legacyAsset: NPC_LEON_MODEL,
-    maxSimultaneousLights: 4,
-  },
+  { id: "commando-astrid", asset: COMMANDO_ASTRID_MODEL, maxSimultaneousLights: 4 },
+  { id: "npc-leon", asset: NPC_LEON_MODEL, maxSimultaneousLights: 4 },
   { id: "winch-pylon", asset: WINCH_PYLON_MODEL, maxSimultaneousLights: 2 },
   { id: "dead-pine", asset: DEAD_PINE_MODEL, maxSimultaneousLights: 2 },
   { id: "explosive-barrel", asset: EXPLOSIVE_BARREL_MODEL, maxSimultaneousLights: 2 },
@@ -176,14 +163,42 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "sludge-tendril-arch", asset: SLUDGE_TENDRIL_ARCH_MODEL, maxSimultaneousLights: 4 },
   { id: "hub-barracks", asset: HUB_BARRACKS_MODEL, maxSimultaneousLights: 4 },
   { id: "mil-crate-cluster", asset: MIL_CRATE_CLUSTER_MODEL, maxSimultaneousLights: 4 },
+  // hardware
+  { id: "vm-thumper", asset: VM_THUMPER_MODEL, maxSimultaneousLights: 4 },
+  { id: "squad-rifle", asset: SQUAD_RIFLE_MODEL, maxSimultaneousLights: 3 },
+  { id: "squad-shotgun", asset: SQUAD_SHOTGUN_MODEL, maxSimultaneousLights: 3 },
+  { id: "squad-smg", asset: SQUAD_SMG_MODEL, maxSimultaneousLights: 3 },
+  { id: "vehicle-cab-interior", asset: VEHICLE_CAB_INTERIOR_MODEL, maxSimultaneousLights: 4 },
+  { id: "throwable-molotov", asset: THROWABLE_MOLOTOV_MODEL, maxSimultaneousLights: 4 },
+  { id: "throwable-bait", asset: THROWABLE_BAIT_MODEL, maxSimultaneousLights: 4 },
+  { id: "jerry-can", asset: JERRY_CAN_MODEL, maxSimultaneousLights: 2 },
 ];
+
+/**
+ * Ground speed (m/s) at which the planted foot of each `Walk` clip stays still, at scale 1 and
+ * `speedRatio` 1. Play the clip at `groundSpeed / (stride * scale)` and the feet do not skate.
+ * Measured from the skinned soles in the compiled GLBs; modelCatalog.test.ts re-measures them.
+ */
+export const MODEL_WALK_STRIDE_MPS: Readonly<Partial<Record<CatalogModelId, number>>> = {
+  "zombie-roamer": 2.92,
+  "zombie-sprinter": 5.6,
+  "zombie-nuker": 3.57,
+  "zombie-spitter": 3.4,
+  "zombie-goon": 2.89,
+  "zombie-skunk": 3.73,
+  "zombie-snare": 3.76,
+  "zombie-stalker": 3.06,
+  "slob-boss": 4.23,
+  "commando-walter": 5.09,
+  "commando-ruby": 4.86,
+  "commando-cato": 5.2,
+  "commando-astrid": 4.81,
+};
 
 export const TOXIC_MODEL_IDS: readonly CatalogModelId[] = CATALOG_SPECS.map((spec) => spec.id);
 
 /**
- * All 28 organic/hero/horde/commando/weapon/hands/world models (including organic aliases for
- * spitter, snare, Astrid, and Leon, plus upgraded holo-shotgun, tactical-hands, burlap
- * sandbag-bunker, hub-barracks, and mil-crate-cluster) that MUST retain their native
+ * All 28 organic/hero/horde/commando/weapon/hands/world models that MUST retain their native
  * `PBRMaterial` and KTX2 textures.
  */
 export const NATIVE_PBR_ORGANIC_IDS: ReadonlySet<CatalogModelId> = new Set<CatalogModelId>([
@@ -257,6 +272,7 @@ export const HORDE_AND_PROP_IDS: ReadonlySet<CatalogModelId> = new Set<CatalogMo
   "sludge-nest-crater",
   "mossy-boulder",
   "fallen-log",
+  "jerry-can",
 ]);
 
 interface PbrLikeMaterial extends Material {
@@ -538,7 +554,6 @@ export interface ProgressiveModelLoadOptions {
 export class ToxicModelCatalog {
   private readonly scene: Scene;
   private readonly assets = new Map<CatalogModelId, ManagedModelAsset>();
-  private readonly uniqueAssets = new Set<ManagedModelAsset>();
   private readonly optimizedContainers = new WeakSet<AssetContainer>();
   private readonly specById = new Map<CatalogModelId, CatalogEntrySpec>();
   private readonly convertedMaterials: StandardMaterial[] = [];
@@ -552,20 +567,16 @@ export class ToxicModelCatalog {
     this.scene = scene;
     this.onAllLoaded = options.onAllLoaded;
 
-    const assetByUrl = new Map<string, ManagedModelAsset>();
     for (const spec of CATALOG_SPECS) {
       this.specById.set(spec.id, spec);
-      let managed = assetByUrl.get(spec.asset.url);
-      if (!managed) {
-        managed = createManagedModelAsset(spec.asset, scene, {
+      this.assets.set(
+        spec.id,
+        createManagedModelAsset(spec.asset, scene, {
           maxSimultaneousLights: spec.maxSimultaneousLights,
           freezeMaterials: true,
           ...(options.loader ? { loader: options.loader } : {}),
-        });
-        assetByUrl.set(spec.asset.url, managed);
-        this.uniqueAssets.add(managed);
-      }
-      this.assets.set(spec.id, managed);
+        }),
+      );
     }
 
     // In headless NullEngine tests without a mock loader, stay synchronous with procedural fallbacks
@@ -850,10 +861,9 @@ export class ToxicModelCatalog {
       return;
     }
     this.disposed = true;
-    for (const managed of this.uniqueAssets) {
+    for (const managed of this.assets.values()) {
       managed.dispose();
     }
-    this.uniqueAssets.clear();
     this.assets.clear();
     for (const mat of this.convertedMaterials) {
       if (!this.scene.isDisposed) {

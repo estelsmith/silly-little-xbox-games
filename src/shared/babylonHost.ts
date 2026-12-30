@@ -1,5 +1,6 @@
 import type { AbstractEngine } from "@babylonjs/core/Engines/abstractEngine";
 import { Engine as BabylonEngine } from "@babylonjs/core/Engines/engine";
+import { FloatingOriginCurrentScene } from "@babylonjs/core/Materials/floatingOriginMatrixOverrides";
 import { Color4 } from "@babylonjs/core/Maths/math.color";
 import { Scene as BabylonScene } from "@babylonjs/core/scene";
 import { isXboxHostApp } from "./hostBridge.ts";
@@ -133,6 +134,19 @@ function releaseCanvasElement(canvas: HTMLCanvasElement): void {
   canvas.remove();
 }
 
+/**
+ * Disposes a scene and drops the last references Babylon keeps to it.
+ *
+ * Babylon stores a callback of the last rendered scene in a module-level variable, which kept every
+ * mesh and material of a closed game in memory while the launcher was open. Resetting it is safe for
+ * any other scene: `Scene.render()` sets it again before each frame.
+ */
+function disposeScene(scene: BabylonScene): void {
+  scene.dispose();
+  scene.objectRenderers.length = 0;
+  FloatingOriginCurrentScene.getScene = () => undefined;
+}
+
 export function mountBabylonGame(
   container: HTMLElement,
   context: CustomGameContext,
@@ -229,7 +243,7 @@ export function mountBabylonGame(
     });
   } catch (error) {
     context.debug?.unregister(config.gameId);
-    scene.dispose();
+    disposeScene(scene);
     engine.dispose();
     releaseCanvasElement(canvas);
     throw error;
@@ -312,7 +326,7 @@ export function mountBabylonGame(
         callbacks?.onDispose?.();
       } finally {
         context.debug?.unregister(config.gameId);
-        scene.dispose();
+        disposeScene(scene);
         engine.dispose();
         releaseCanvasElement(canvas);
         container.style.cursor = "default";

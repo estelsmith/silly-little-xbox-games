@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SoundBank } from "../../shared/soundAssets.ts";
 import {
+  computeDistanceMix,
   computeStereoPan,
   computeVehicleTransmission,
-  type MusicIntensityState,
   PRIORITY_AUDIO_IDS,
   SludgeSquadAudio,
 } from "./audio.ts";
@@ -101,6 +101,11 @@ function createFakeAudioContext(state: AudioContextState = "running") {
     connect: ReturnType<typeof vi.fn>;
     disconnect: ReturnType<typeof vi.fn>;
   }> = [];
+  const shapers: Array<{
+    curve: Float32Array | null;
+    connect: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
+  }> = [];
   const close = vi.fn().mockResolvedValue(undefined);
   const resume = vi.fn().mockResolvedValue(undefined);
   const destination = {} as AudioDestinationNode;
@@ -163,6 +168,15 @@ function createFakeAudioContext(state: AudioContextState = "running") {
       compressors.push(node);
       return node;
     },
+    createWaveShaper: () => {
+      const node = {
+        curve: null as Float32Array | null,
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      shapers.push(node);
+      return node;
+    },
     createBuffer: (_ch: number, len: number, sampleRate = 44100) => ({
       length: len,
       sampleRate,
@@ -208,6 +222,7 @@ function createFakeAudioContext(state: AudioContextState = "running") {
     bufferSources,
     convolvers,
     compressors,
+    shapers,
     close,
     resume,
   };
@@ -229,9 +244,38 @@ function createImmediateMockLoader() {
 }
 
 async function flushMicrotasks(): Promise<void> {
-  for (let i = 0; i < 40; i += 1) {
+  for (let i = 0; i < 600; i += 1) {
     await Promise.resolve();
   }
+}
+
+function clipOf(src: MockBufferSource | undefined): string {
+  const url = (src?.buffer as MockAudioBuffer | null | undefined)?.__url ?? "";
+  return /([a-z0-9-]+)\.mp3/.exec(url)?.[1] ?? "";
+}
+
+/** A running, fully loaded audio system plus a helper that returns the clips one batch started. */
+async function createLoadedAudio() {
+  const fake = createFakeAudioContext("running");
+  const clock = fake.ctx as unknown as { currentTime: number };
+  const audio = new SludgeSquadAudio(() => fake.ctx, { loader: createImmediateMockLoader() });
+  audio.unlock();
+  await flushMicrotasks();
+  const play = (...events: SimEvent[]): string[] => {
+    const before = fake.bufferSources.length;
+    audio.handleEvents(events);
+    return fake.bufferSources.slice(before).map(clipOf);
+  };
+  /** Ends every running one-shot and moves past all cooldowns. */
+  const settle = (): void => {
+    for (const src of fake.bufferSources) {
+      if (!src.loop) {
+        src.onended?.({} as Event);
+      }
+    }
+    clock.currentTime += 12;
+  };
+  return { fake, clock, audio, play, settle };
 }
 
 afterEach(() => {
@@ -240,46 +284,510 @@ afterEach(() => {
 });
 
 describe("SludgeSquadAudio", () => {
-  it("never closes a shared AudioContext and disconnects SoundBank + UI buses on dispose", async () => {
-    const fake = createFakeAudioContext("running");
-    const loader = createImmediateMockLoader();
-    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
+  it("ends in a ceiling limiter, never closes a shared context and releases its nodes on dispose", async () => {
+    const { fake, audio } = await createLoadedAudio();
 
-    audio.unlock();
-    await flushMicrotasks();
+    const limiter = fake.compressors[0];
+    expect(fake.compressors).toHaveLength(1);
+    expect(limiter?.attack.value).toBe(0);
+    expect(limiter?.ratio.value).toBe(20);
+    const curve = fake.shapers[0]?.curve;
+    expect(Math.max(...(curve ?? [9]))).toBeLessThan(10 ** (-1.4 / 20));
+    // The soft clipper is the last node, so nothing can be added after the ceiling.
+    expect(fake.shapers[0]?.connect).toHaveBeenCalledWith(fake.ctx.destination);
+    for (const gain of fake.gains) {
+      expect(gain.connect).not.toHaveBeenCalledWith(fake.ctx.destination);
+    }
 
-    expect(loader).toHaveBeenCalledTimes(AUDIO_ASSET_LIST.length);
-    expect(AUDIO_ASSET_LIST.length).toBe(106);
-    expect(fake.convolvers.length).toBe(1);
-    expect(fake.compressors.length).toBe(1);
-
-    // Compiled UI clips play via SoundBank when loaded (zero oscillator fallback)
-    const beforeUi = fake.bufferSources.length;
-    audio.playUiMove();
-    audio.playUiConfirm();
-    audio.playUiBack();
-    expect(fake.oscillators.length).toBe(0);
-    const uiUrls = fake.bufferSources
-      .slice(beforeUi)
-      .map((s) => (s.buffer as MockAudioBuffer | null)?.__url ?? "");
-    expect(uiUrls[0]).toMatch(/ui-focus\.mp3/);
-    expect(uiUrls[1]).toMatch(/ui-confirm\.mp3/);
-    expect(uiUrls[2]).toMatch(/ui-back\.mp3/);
-
-    // Firing onended disconnects transient buffer source voice nodes
-    const firstSrc = fake.bufferSources[beforeUi];
-    firstSrc?.onended?.({} as Event);
-    expect(firstSrc?.disconnect).toHaveBeenCalledTimes(1);
-
+    audio.dispose();
     audio.dispose();
     expect(fake.close).not.toHaveBeenCalled();
     expect(fake.gains[0]?.disconnect).toHaveBeenCalledTimes(1);
-    expect(fake.convolvers[0]?.disconnect).toHaveBeenCalledTimes(1);
-    expect(fake.compressors[0]?.disconnect).toHaveBeenCalledTimes(1);
+    expect(fake.shapers[0]?.disconnect).toHaveBeenCalledTimes(1);
+  });
 
-    // Idempotent second dispose
+  it("resumes each adaptive track where it left off instead of restarting it", async () => {
+    vi.useFakeTimers();
+    const { fake, clock, audio } = await createLoadedAudio();
+    const started = (): MockBufferSource | undefined =>
+      fake.bufferSources.filter((src) => clipOf(src).startsWith("music-")).at(-1);
+
+    audio.setMusicIntensity("explore");
+    expect(clipOf(started())).toBe("music-explore");
+    clock.currentTime += 0.4;
+    audio.setMusicIntensity("horde");
+    expect(clipOf(started())).toBe("music-horde");
+    vi.advanceTimersByTime(5000);
+    clock.currentTime += 5;
+    audio.setMusicIntensity("explore");
+    expect(clipOf(started())).toBe("music-explore");
+    expect(started()?.start.mock.calls[0]?.[1]).toBeCloseTo(0.4, 5);
+
+    const beforeSilent = fake.bufferSources.length;
+    audio.setMusicIntensity("silent");
+    expect(fake.bufferSources).toHaveLength(beforeSilent);
     audio.dispose();
-    expect(fake.close).not.toHaveBeenCalled();
+  });
+
+  it("plays the right recording for every event", async () => {
+    const { audio, play, settle } = await createLoadedAudio();
+    const cases: readonly (readonly [SimEvent, readonly RegExp[]])[] = [
+      [{ type: "weapon-fire", weapon: "assault-rifle" }, [/^ar-shot-\d$/]],
+      [{ type: "weapon-fire", weapon: "keris-smg" }, [/^smg-shot-\d$/]],
+      [{ type: "weapon-fire", weapon: "holo-shotgun" }, [/^shotgun-shot-\d$/]],
+      [{ type: "weapon-fire", weapon: "casull-revolver" }, [/^revolver-shot-\d$/]],
+      [{ type: "weapon-fire", weapon: "mk110-sniper" }, [/^sniper-shot-\d$/]],
+      [{ type: "weapon-fire", weapon: "thumper-gl" }, [/^gl-thump-\d$/]],
+      [{ type: "weapon-cycle", weapon: "holo-shotgun" }, [/^shotgun-pump-\d$/]],
+      [{ type: "weapon-cycle", weapon: "mk110-sniper" }, [/^sniper-bolt-\d$/]],
+      [{ type: "turret-fire", x: 4, z: 0 }, [/^turret-hmg-shot-\d$/]],
+      [{ type: "drone-fire" }, [/^drone-shot-\d$/]],
+      [{ type: "squad-fire", x: 4, z: 0, classId: "strike" }, [/^squad-rifle-\d$/]],
+      [{ type: "squad-fire", x: 4, z: 0, classId: "medic" }, [/^squad-smg-\d$/]],
+      [{ type: "squad-fire", x: 4, z: 0, classId: "defender" }, [/^squad-shotgun-\d$/]],
+      [{ type: "reload-shell" }, [/^reload-shell-insert-\d$/]],
+      [{ type: "reload-stage", weapon: "assault-rifle", stage: "mag-out" }, [/^reload-mag-out$/]],
+      [{ type: "reload-stage", weapon: "keris-smg", stage: "mag-in" }, [/^smg-mag-in$/]],
+      [{ type: "reload-stage", weapon: "mk110-sniper", stage: "bolt-rack" }, [/^sniper-bolt-\d$/]],
+      [{ type: "reload-stage", weapon: "casull-revolver", stage: "mag-out" }, [/^revolver-open$/]],
+      [{ type: "reload-stage", weapon: "casull-revolver", stage: "mag-in" }, [/^revolver-load$/]],
+      [{ type: "reload-stage", weapon: "thumper-gl", stage: "bolt-rack" }, [/^thumper-close$/]],
+      [{ type: "reload-stage", weapon: "holo-shotgun", stage: "pump-rack" }, [/^shotgun-pump-\d$/]],
+      [
+        { type: "reload-stage", weapon: "flamethrower", stage: "tank-hiss" },
+        [/^reload-tank-hiss$/],
+      ],
+      [{ type: "dry-fire" }, [/^weapon-dry-fire$/]],
+      [{ type: "weapon-swap", weapon: "holo-shotgun" }, [/^weapon-swap$/]],
+      [{ type: "footstep", surface: "concrete" }, [/^footstep-concrete-\d$/]],
+      [{ type: "footstep", surface: "dirt" }, [/^footstep-dirt-\d$/]],
+      [{ type: "footstep", surface: "wood" }, [/^footstep-wood-\d$/]],
+      [{ type: "footstep", surface: "metal" }, [/^footstep-metal-\d$/]],
+      [{ type: "footstep", surface: "mud" }, [/^footstep-mud-\d$/]],
+      [{ type: "player-jump" }, [/^player-jump$/]],
+      [
+        { type: "player-land", impact: 0.5, surface: "grass" },
+        [/^player-land-\d$/, /^footstep-grass-\d$/],
+      ],
+      [{ type: "player-dodge" }, [/^player-dodge$/]],
+      [{ type: "grenade-throw", kind: "frag" }, [/^grenade-throw$/]],
+      [{ type: "grenade-bounce", x: 2, z: 0 }, [/^grenade-pin-bounce$/]],
+      [{ type: "enemy-hit", crit: false }, [/^hit-body-\d$/]],
+      [{ type: "enemy-hit", crit: true }, [/^hit-crit-\d$/]],
+      [{ type: "enemy-killed", kind: "roamer", roadkill: false }, [/^zombie-death-\d$/]],
+      [{ type: "enemy-killed", kind: "roamer", roadkill: true }, [/^roadkill-crunch$/]],
+      [{ type: "explosion", x: 3, y: 1, z: 0, kind: "grenade" }, [/^grenade-explosion-\d$/]],
+      [{ type: "explosion", x: 3, y: 1, z: 0, kind: "fireball" }, [/^grenade-explosion-\d$/]],
+      [{ type: "explosion", x: 3, y: 1, z: 0, kind: "barrel" }, [/^explosion-heavy-\d$/]],
+      [{ type: "explosion", x: 3, y: 1, z: 0, kind: "gate" }, [/^explosion-heavy-\d$/]],
+      [
+        { type: "gallagher-shockwave", x: 3, z: 0 },
+        [/^explosion-heavy-\d$/, /^stinger-horror-alert$/],
+      ],
+      [{ type: "molotov-shatter", x: 3, z: 0 }, [/^molotov-shatter$/]],
+      [{ type: "emp-blast" }, [/^emp-blast$/]],
+      [{ type: "shock-zap", x: 3, z: 0 }, [/^shock-coil-zap$/]],
+      [{ type: "zombie-vocal", kind: "roamer", x: 3, z: 0 }, [/^zombie-growl-\d$/]],
+      [{ type: "zombie-vocal", kind: "sprinter", x: 3, z: 0 }, [/^sprinter-shriek-\d$/]],
+      [{ type: "zombie-vocal", kind: "spitter", x: 3, z: 0 }, [/^spitter-gurgle$/]],
+      [{ type: "zombie-vocal", kind: "goon", x: 3, z: 0 }, [/^goon-roar$/]],
+      [{ type: "zombie-vocal", kind: "slob-boss", x: 3, z: 0 }, [/^boss-roar$/]],
+      [{ type: "nuker-tell", x: 3, z: 0 }, [/^nuker-fuse-shriek$/]],
+      [{ type: "skunk-tank-pop", x: 3, z: 0 }, [/^grenade-explosion-\d$/, /^skunk-hiss$/]],
+      [{ type: "snare-vine-snap", x: 3, z: 0 }, [/^snare-vine-snap$/]],
+      [{ type: "stalker-screech", x: 3, z: 0 }, [/^stalker-screech$/]],
+      [{ type: "horde-roar", x: 3, z: 0 }, [/^horde-swarm-roar-\d$/]],
+      [{ type: "sludge-emerge", x: 3, z: 0 }, [/^sludge-emerge$/]],
+      [{ type: "boss-attack", kind: "slam-impact", x: 3, z: 0 }, [/^boss-slam$/]],
+      [{ type: "boss-attack", kind: "artillery-launch", x: 3, z: 0 }, [/^artillery-launch$/]],
+      [{ type: "boss-spawned" }, [/^boss-roar$/, /^thunder-clap-\d$/]],
+      [{ type: "vehicle-toggle", entered: true }, [/^vehicle-ignition$/]],
+      [{ type: "vehicle-toggle", entered: false }, [/^vehicle-shutoff$/]],
+      [{ type: "vehicle-horn" }, [/^vehicle-horn$/]],
+      [{ type: "vehicle-hull-hit", x: 2, z: 0 }, [/^vehicle-hull-hit$/]],
+      [{ type: "vehicle-refuel" }, [/^reload-tank-hiss$/]],
+      [{ type: "mud-splash", x: 2, z: 0 }, [/^mud-splash$/]],
+      [{ type: "winch-tick", pullingGate: true }, [/^winch-ratchet$/]],
+      [{ type: "winch-cable-snap" }, [/^winch-cable-snap$/]],
+      [{ type: "ambulance-heal-pulse", x: 2, z: 0 }, [/^ambulance-heal-pulse$/]],
+      [{ type: "extraction-started" }, [/^extraction-chopper$/]],
+      [
+        { type: "mission-end", victory: true, rank: "S", score: 1 },
+        [/^extraction-chopper$/, /^stinger-victory$/],
+      ],
+      [
+        { type: "mission-end", victory: false, rank: "C", score: 1 },
+        [/^thunder-clap-\d$/, /^stinger-defeat$/],
+      ],
+      [{ type: "skill-used", classId: "strike" }, [/^skill-fireball$/]],
+      [{ type: "skill-used", classId: "defender" }, [/^skill-barricade$/]],
+      [{ type: "fortification-built", kind: "mortar" }, [/^fortification-build$/]],
+      [{ type: "pickup-crate" }, [/^pickup-crate$/]],
+      [{ type: "hub-interact", station: "barracks" }, [/^ui-terminal-open$/]],
+      [{ type: "player-hurt", amount: 5 }, [/^player-hurt$/]],
+      [{ type: "player-downed" }, [/^stinger-horror-alert$/]],
+      [{ type: "player-revived", selfRevive: false }, [/^player-revive$/]],
+      [{ type: "medkit-used" }, [/^medkit-use$/]],
+      [{ type: "squad-ping", kind: "move", x: 0, z: 0 }, [/^ping-chime$/]],
+      [
+        { type: "radio-transmission", speaker: "CO", urgent: true },
+        [/^radio-squelch-in$/, /^radio-callout-alert$/],
+      ],
+      [{ type: "perimeter-alarm" }, [/^perimeter-alarm$/]],
+      [{ type: "church-bell" }, [/^church-bell$/]],
+    ];
+    audio.setListenerPosition(0, 0, 0);
+    audio.handleEvents([{ type: "footstep", surface: "dirt" }]);
+    for (const [event, expected] of cases) {
+      settle();
+      const clips = play(event);
+      expect(clips, JSON.stringify(event)).toHaveLength(expected.length);
+      clips.forEach((clip, i) => {
+        expect(clip, JSON.stringify(event)).toMatch(expected[i] ?? /$^/);
+      });
+      if (event.type === "footstep") {
+        audio.handleEvents([{ type: "footstep", surface: "dirt" }]);
+        settle();
+        audio.handleEvents([{ type: "footstep", surface: "dirt" }]);
+      }
+    }
+    audio.playUiMove();
+    audio.playUiConfirm();
+    audio.playUiBack();
+    audio.dispose();
+  });
+
+  it("uses at least 6 takes per automatic gun and footstep surface and never repeats one back to back", async () => {
+    const { audio, play, settle } = await createLoadedAudio();
+    const sequences: readonly SimEvent[] = [
+      { type: "weapon-fire", weapon: "assault-rifle" },
+      { type: "weapon-fire", weapon: "keris-smg" },
+      { type: "turret-fire" },
+      { type: "footstep", surface: "mud" },
+      { type: "footstep", surface: "grass" },
+    ];
+    for (const event of sequences) {
+      const clips: string[] = [];
+      for (let i = 0; i < 24; i += 1) {
+        settle();
+        clips.push(play(event)[0] ?? "");
+      }
+      expect(new Set(clips).size).toBeGreaterThanOrEqual(6);
+      expect(clips.some((clip, i) => clip === clips[i - 1])).toBe(false);
+      expect(clips.slice(0, 6)).not.toEqual(clips.slice(12, 18));
+    }
+    audio.dispose();
+  });
+
+  it("sustains HMG fire at 660 rpm without dropping a shot", async () => {
+    const { clock, fake, audio } = await createLoadedAudio();
+    const before = fake.bufferSources.length;
+    const ends: { at: number; src: MockBufferSource }[] = [];
+    for (let i = 0; i < 15; i += 1) {
+      clock.currentTime += 60 / 660;
+      for (const entry of ends) {
+        if (entry.at <= clock.currentTime) {
+          entry.src.onended?.({} as Event);
+          entry.at = Number.POSITIVE_INFINITY;
+        }
+      }
+      audio.handleEvents([{ type: "turret-fire" }]);
+      const src = fake.bufferSources.at(-1);
+      if (src) {
+        ends.push({ at: clock.currentTime + 0.5, src });
+      }
+    }
+    expect(fake.bufferSources).toHaveLength(before + 15);
+    audio.dispose();
+  });
+
+  it("lands melee hits after the swing has started", async () => {
+    const { fake, clock, audio, play } = await createLoadedAudio();
+    const before = fake.bufferSources.length;
+    const clips = play(
+      { type: "enemy-hit", crit: false },
+      { type: "melee-swing", hitCount: 1, meleeWeapon: "wonderboy-bat" },
+    );
+    const delayOf = (pattern: RegExp): number => {
+      const index = clips.findIndex((clip) => pattern.test(clip));
+      return (
+        Number(fake.bufferSources[before + index]?.start.mock.calls[0]?.[0]) - clock.currentTime
+      );
+    };
+    expect(delayOf(/^melee-swing/)).toBe(0);
+    expect(delayOf(/^melee-hit/)).toBeGreaterThan(0.05);
+    expect(delayOf(/^hit-body/)).toBeGreaterThan(0.05);
+    audio.dispose();
+  });
+
+  it("makes distant sources quieter, duller and finally silent", () => {
+    const near = computeDistanceMix(5, 6, 45);
+    const mid = computeDistanceMix(20, 6, 45);
+    const far = computeDistanceMix(40, 6, 45);
+    expect(near.gain).toBe(1);
+    expect(mid.gain).toBeLessThan(0.5);
+    expect(far.gain).toBeLessThan(mid.gain / 2);
+    expect(far.lowpassHz).toBeLessThan(mid.lowpassHz);
+    expect(mid.lowpassHz).toBeLessThan(near.lowpassHz);
+    expect(far.reverb).toBeGreaterThan(mid.reverb);
+    expect(computeDistanceMix(45, 6, 45).gain).toBe(0);
+    expect(computeDistanceMix(44.99, 6, 45).gain).toBeLessThan(0.001);
+  });
+
+  it("attenuates, filters and culls enemy, squad and nest sounds by position", async () => {
+    const { fake, audio, play, settle } = await createLoadedAudio();
+    audio.setListenerPosition(0, 0, 0);
+    const levelAt = (event: SimEvent): number => {
+      settle();
+      const gains = fake.gains.length;
+      play(event);
+      return fake.gains[gains]?.gain.value ?? 0;
+    };
+    const death = (x: number): SimEvent => ({
+      type: "enemy-killed",
+      kind: "roamer",
+      roadkill: false,
+      x,
+      z: 0,
+    });
+    const nearDeath = levelAt(death(3));
+    const filtersBefore = fake.filters.length;
+    const farDeath = levelAt(death(30));
+    expect(fake.filters.length).toBe(filtersBefore + 1);
+    expect(farDeath).toBeLessThan(nearDeath * 0.45);
+    expect(levelAt(death(60))).toBe(0);
+    expect(fake.panners.at(-1)?.pan.value).toBeCloseTo(0.85, 2);
+    expect(levelAt({ type: "horde-roar", x: 0, z: 80 })).toBe(0);
+    expect(levelAt({ type: "squad-fire", x: 40, z: 0, classId: "strike" })).toBeLessThan(0.4);
+    // A squadmate at arm's length must stay clearly under the player's own weapon.
+    expect(levelAt({ type: "squad-fire", x: 1, z: 0, classId: "strike" })).toBeLessThan(0.8);
+    // Explosions are heard from much further away than growls.
+    expect(levelAt({ type: "explosion", kind: "grenade", x: 60, y: 0, z: 0 })).toBeGreaterThan(0.1);
+    audio.dispose();
+  });
+
+  it("does not let an inaudible far growl use up the vocal cooldown, and never delays lethal tells", async () => {
+    const { clock, audio, play, settle } = await createLoadedAudio();
+    audio.setListenerPosition(0, 0, 0);
+    settle();
+    expect(play({ type: "zombie-vocal", kind: "roamer", x: 0, z: 90 })).toEqual([]);
+    expect(play({ type: "zombie-vocal", kind: "roamer", x: 0, z: 4 })).toHaveLength(1);
+    clock.currentTime += 0.3;
+    expect(play({ type: "zombie-vocal", kind: "sprinter", x: 0, z: 4 })).toEqual([]);
+    expect(play({ type: "zombie-vocal", kind: "nuker", x: 0, z: 4 })).toEqual([
+      "nuker-fuse-shriek",
+    ]);
+    audio.dispose();
+  });
+
+  it("keeps squad fire behind the player's gun: darker at any distance, and never the same few takes", async () => {
+    const { fake, clock, audio, play, settle } = await createLoadedAudio();
+    audio.setListenerPosition(0, 0, 0);
+    for (const classId of ["strike", "operator", "defender"] as const) {
+      settle();
+      const heard = new Set<string>();
+      for (let i = 0; i < 24; i += 1) {
+        clock.currentTime += 2;
+        settle();
+        for (const id of play({ type: "squad-fire", x: 1, z: 0, classId })) heard.add(id);
+      }
+      expect(heard.size, classId).toBeGreaterThanOrEqual(6);
+      expect(fake.filters.at(-1)?.frequency.value, classId).toBeLessThan(6000);
+    }
+    settle();
+    const gains = fake.gains.length;
+    play({ type: "squad-fire", x: 8, z: 0, classId: "defender" });
+    expect(fake.gains[gains]?.gain.value).toBeLessThan(0.35);
+    const filters = fake.filters.length;
+    settle();
+    play({ type: "weapon-fire", weapon: "holo-shotgun" });
+    expect(fake.filters.length).toBe(filters);
+    audio.dispose();
+  });
+
+  it("caps squad fire and drops repeated horde roars", async () => {
+    const { clock, audio, play, settle } = await createLoadedAudio();
+    audio.setListenerPosition(0, 0, 0);
+    settle();
+    let heard = 0;
+    for (let i = 0; i < 12; i += 1) {
+      clock.currentTime += 0.08;
+      heard += play({ type: "squad-fire", x: 5, z: 0, classId: "strike" }).length;
+    }
+    expect(heard).toBe(2);
+
+    expect(play({ type: "horde-roar", x: 5, z: 0 })).toHaveLength(1);
+    settle();
+    clock.currentTime -= 5;
+    expect(play({ type: "horde-roar", x: 5, z: 0 })).toHaveLength(0);
+    audio.dispose();
+  });
+
+  it("scales footsteps by gait and rings spent brass only on hard ground", async () => {
+    const { fake, audio, play, settle } = await createLoadedAudio();
+    const stepLevel = (gait: "walk" | "sprint" | "crouch"): number => {
+      let sum = 0;
+      for (let i = 0; i < 30; i += 1) {
+        settle();
+        const gains = fake.gains.length;
+        play({ type: "footstep", surface: "dirt", gait });
+        sum += fake.gains[gains]?.gain.value ?? 0;
+      }
+      return sum;
+    };
+    const walk = stepLevel("walk");
+    expect(stepLevel("sprint")).toBeGreaterThan(walk * 1.1);
+    expect(stepLevel("crouch")).toBeLessThan(walk * 0.8);
+
+    settle();
+    expect(play({ type: "weapon-fire", weapon: "assault-rifle" })).toHaveLength(1);
+    play({ type: "footstep", surface: "concrete" });
+    settle();
+    expect(play({ type: "weapon-fire", weapon: "assault-rifle" })[1]).toMatch(/^casing-drop-\d$/);
+    audio.dispose();
+  });
+
+  it("deduplicates stacked hits, kills and explosions in one tick", async () => {
+    const { audio, play, settle } = await createLoadedAudio();
+    settle();
+    expect(
+      play(
+        { type: "enemy-hit", crit: false },
+        { type: "enemy-hit", crit: false },
+        { type: "enemy-hit", crit: true },
+        { type: "enemy-hit", crit: true },
+        { type: "enemy-killed", kind: "roamer", roadkill: false },
+        { type: "enemy-killed", kind: "roamer", roadkill: false },
+      ),
+    ).toHaveLength(3);
+    settle();
+    const blast: SimEvent = { type: "explosion", x: 0, y: 0, z: 0, kind: "grenade" };
+    expect(play(blast, blast, blast)).toHaveLength(2);
+    audio.dispose();
+  });
+
+  it("raises the firing range ring with the headshot streak", async () => {
+    const { fake, audio, play } = await createLoadedAudio();
+    play({ type: "range-target-hit", headshot: true, streak: 1 });
+    const first = fake.bufferSources.at(-1)?.playbackRate.value ?? 0;
+    play({ type: "range-target-hit", headshot: true, streak: 6 });
+    expect(fake.bufferSources.at(-1)?.playbackRate.value ?? 0).toBeGreaterThan(first);
+    audio.dispose();
+  });
+
+  it("stays silent instead of beeping while clips are still loading, and reports when combat is ready", async () => {
+    const fake = createFakeAudioContext("running");
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const decode = createImmediateMockLoader();
+    const audio = new SludgeSquadAudio(() => fake.ctx, {
+      loader: async (url) => {
+        await gate;
+        return decode(url);
+      },
+    });
+    audio.unlock();
+    audio.handleEvents([
+      { type: "weapon-fire", weapon: "assault-rifle" },
+      { type: "weapon-fire", weapon: "flamethrower" },
+      { type: "explosion", x: 0, y: 0, z: 0, kind: "barrel" },
+      { type: "mission-end", victory: true, rank: "A", score: 1 },
+    ]);
+    audio.playUiConfirm();
+    expect(fake.oscillators).toHaveLength(0);
+    expect(fake.bufferSources).toHaveLength(0);
+    expect(audio.isCombatAudioReady()).toBe(false);
+    expect(audio.isCombatAudioPending()).toBe(true);
+
+    release();
+    await flushMicrotasks();
+    expect(audio.isCombatAudioReady()).toBe(true);
+    expect(audio.isCombatAudioPending()).toBe(false);
+    audio.dispose();
+  });
+
+  it("stops waiting for combat audio that cannot be had", async () => {
+    const silent = new SludgeSquadAudio(() => null);
+    silent.beginPreload();
+    expect(silent.isCombatAudioPending()).toBe(false);
+
+    const fake = createFakeAudioContext("running");
+    const failing = new SludgeSquadAudio(() => fake.ctx, {
+      loader: () => Promise.reject(new Error("offline")),
+    });
+    failing.beginPreload();
+    expect(failing.isCombatAudioPending()).toBe(true);
+    for (let i = 0; i < 40; i += 1) await flushMicrotasks();
+    expect(failing.isCombatAudioReady()).toBe(false);
+    expect(failing.isCombatAudioPending()).toBe(false);
+    silent.dispose();
+    failing.dispose();
+  });
+
+  it("decodes clips while the context is still suspended, guns and footsteps before scenery", async () => {
+    const fake = createFakeAudioContext("suspended");
+    const loader = createImmediateMockLoader();
+    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
+    audio.unlock();
+    await flushMicrotasks();
+    const order = loader.mock.calls.map(([url]) => /([a-z0-9-]+)\.mp3/.exec(url)?.[1] ?? "");
+    expect(order.length).toBe(AUDIO_ASSET_LIST.length);
+    expect(order.indexOf("ar-shot-1")).toBeLessThan(order.indexOf("vehicle-horn"));
+    expect(order.indexOf("footstep-dirt-1")).toBeLessThan(order.indexOf("church-bell"));
+    expect(new Set(PRIORITY_AUDIO_IDS).size).toBe(PRIORITY_AUDIO_IDS.length);
+    audio.dispose();
+  });
+
+  it("crossfades the idle and load engine recordings with throttle and plays one rev on a winch pull", async () => {
+    const { fake, audio, settle } = await createLoadedAudio();
+    const layer = (clip: string) => {
+      const index = fake.bufferSources.findIndex((src) => src.loop && clipOf(src) === clip);
+      return fake.bufferSources[index];
+    };
+    const gainNodeOf = (gainIndex: number): number => fake.gains[gainIndex]?.gain.value ?? 0;
+    const gains = fake.gains.length;
+    audio.setEngineLoop(true, 0, false);
+    const idleAtRest = gainNodeOf(gains);
+    const loadAtRest = gainNodeOf(gains + 1);
+    const idleRate = layer("v8-idle-loop")?.playbackRate.value ?? 0;
+    audio.setEngineLoop(true, 1, false);
+    expect(gainNodeOf(gains)).toBeLessThan(idleAtRest * 0.6);
+    expect(gainNodeOf(gains + 1)).toBeGreaterThan(loadAtRest * 5);
+    expect(layer("v8-idle-loop")?.playbackRate.value ?? 0).toBeGreaterThan(idleRate);
+    expect(layer("v8-load-loop")).toBeDefined();
+
+    settle();
+    const before = fake.bufferSources.length;
+    audio.setEngineLoop(true, 0, true, 0.9);
+    audio.setEngineLoop(true, 0, true, 1);
+    expect(fake.bufferSources.slice(before).map(clipOf)).toEqual(["maverick-rev"]);
+    audio.dispose();
+  });
+
+  it("varies thunder timing and takes and stops it with the rain", async () => {
+    vi.useFakeTimers();
+    const { fake, audio } = await createLoadedAudio();
+    audio.setRainAmbience(true, false, "sludge-valley");
+    const thunder: { clip: string; at: number }[] = [];
+    let seen = fake.bufferSources.length;
+    for (let sec = 0; sec < 600; sec += 1) {
+      vi.advanceTimersByTime(1000);
+      for (const src of fake.bufferSources.slice(seen)) {
+        thunder.push({ clip: clipOf(src), at: sec });
+        src.onended?.({} as Event);
+      }
+      seen = fake.bufferSources.length;
+    }
+    const gaps = thunder.slice(1).map((entry, i) => entry.at - (thunder[i]?.at ?? 0));
+    expect(thunder.length).toBeGreaterThan(12);
+    expect(new Set(thunder.map((entry) => entry.clip)).size).toBeGreaterThan(1);
+    expect(new Set(gaps).size).toBeGreaterThan(3);
+    audio.setRainAmbience(false);
+    vi.advanceTimersByTime(120000);
+    expect(fake.bufferSources).toHaveLength(seen);
+    audio.dispose();
   });
 
   it("gates all SFX, continuous loops, rain, and music scheduling when AudioContext is suspended", () => {
@@ -306,42 +814,6 @@ describe("SludgeSquadAudio", () => {
     expect(fake.oscillators.length).toBe(0);
     expect(fake.bufferSources.length).toBe(0);
     expect(fake.resume).toHaveBeenCalled();
-
-    audio.dispose();
-  });
-
-  it("crossfades all 4 80s horror darksynth tracks (hub, explore, horde, boss) and stops cleanly on silent", async () => {
-    const fake = createFakeAudioContext("running");
-    const loader = createImmediateMockLoader();
-    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
-
-    audio.unlock();
-    await flushMicrotasks();
-
-    const states: readonly Exclude<MusicIntensityState, "silent">[] = [
-      "hub",
-      "explore",
-      "horde",
-      "boss",
-    ];
-    for (const state of states) {
-      const before = fake.bufferSources.length;
-      audio.setMusicIntensity(state);
-      expect(fake.bufferSources.length).toBeGreaterThan(before);
-    }
-
-    const loopingMusic = fake.bufferSources.filter((src) => src.loop);
-    expect(loopingMusic.length).toBeGreaterThanOrEqual(4);
-
-    // Switching to silent fades out active music without spawning new sources
-    const countBeforeSilent = fake.bufferSources.length;
-    audio.setMusicIntensity("silent");
-    expect(fake.bufferSources.length).toBe(countBeforeSilent);
-
-    // Legacy setPlayingMusic("calm") shim maps cleanly to "explore"
-    audio.setPlayingMusic(true, "calm");
-    expect(fake.bufferSources.length).toBeGreaterThan(countBeforeSilent);
-    audio.setPlayingMusic(false, "calm");
 
     audio.dispose();
   });
@@ -376,331 +848,12 @@ describe("SludgeSquadAudio", () => {
     // Before preload finishes, no buffer sources have started yet
     expect(fake.bufferSources.length).toBe(0);
 
-    // Once buffers decode, music + rain + V8 + mud loops start automatically
+    // Once buffers decode, music, rain, both engine layers and mud start automatically
     releasePreload();
     await flushMicrotasks();
 
     const loopingSources = fake.bufferSources.filter((src) => src.loop);
-    expect(loopingSources.length).toBeGreaterThanOrEqual(4);
-
-    audio.dispose();
-  });
-
-  it("plays studio audio samples for every SimEvent type, deduplicates stacked hits, and rate-limits zombie vocals", async () => {
-    const fake = createFakeAudioContext("running");
-    const mutableCtx = fake.ctx as unknown as { currentTime: number };
-    const loader = createImmediateMockLoader();
-    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
-
-    audio.unlock();
-    await flushMicrotasks();
-
-    const events: readonly SimEvent[] = [
-      { type: "weapon-fire", weapon: "assault-rifle" },
-      { type: "weapon-fire", weapon: "holo-shotgun" },
-      { type: "weapon-fire", weapon: "flamethrower" },
-      { type: "turret-fire" },
-      { type: "drone-fire" },
-      { type: "reload-start" },
-      { type: "reload-shell" },
-      { type: "reload-stage", weapon: "assault-rifle", stage: "mag-out" },
-      { type: "reload-stage", weapon: "assault-rifle", stage: "mag-in" },
-      { type: "reload-stage", weapon: "flamethrower", stage: "mag-in" },
-      { type: "reload-stage", weapon: "assault-rifle", stage: "bolt-rack" },
-      { type: "reload-stage", weapon: "holo-shotgun", stage: "pump-rack" },
-      { type: "reload-stage", weapon: "flamethrower", stage: "tank-hiss" },
-      { type: "range-target-hit", headshot: false, streak: 1 },
-      { type: "range-target-hit", headshot: true, streak: 4 },
-      { type: "hub-interact", station: "barracks" },
-      { type: "hub-interact", station: "locker" },
-      { type: "hub-interact", station: "ammo" },
-      { type: "fortification-built", kind: "barbed-wire" },
-      { type: "fortification-built", kind: "shock-coil" },
-      { type: "fortification-built", kind: "auto-turret" },
-      { type: "fortification-built", kind: "floodlight-generator" },
-      { type: "boss-attack", kind: "slam-windup", x: 10, z: 0 },
-      { type: "boss-attack", kind: "slam-impact", x: 10, z: 0 },
-      { type: "boss-attack", kind: "charge-roar", x: -10, z: 0 },
-      { type: "boss-attack", kind: "charge-crash", x: -10, z: 0 },
-      { type: "boss-attack", kind: "artillery-launch", x: 8, z: 5 },
-      { type: "boss-attack", kind: "goon-slam", x: -6, z: 4 },
-      { type: "weapon-swap", weapon: "holo-shotgun" },
-      { type: "footstep", surface: "mud" },
-      { type: "footstep", surface: "concrete" },
-      { type: "sludge-emerge", x: 6, z: 8 },
-      { type: "melee-swing", hitCount: 0 },
-      { type: "melee-swing", hitCount: 2 },
-      { type: "enemy-hit", crit: false },
-      { type: "enemy-hit", crit: true },
-      { type: "enemy-killed", kind: "roamer", roadkill: false },
-      { type: "enemy-killed", kind: "sprinter", roadkill: true },
-      { type: "explosion", x: 0, y: 1, z: 0, kind: "barrel" },
-      { type: "explosion", x: 0, y: 1, z: 0, kind: "grenade" },
-      { type: "explosion", x: 0, y: 1, z: 0, kind: "gate" }, // Capped at 2 per tick
-      { type: "emp-blast" },
-      { type: "winch-tick", pullingGate: false },
-      { type: "winch-tick", pullingGate: true },
-      { type: "vehicle-toggle", entered: true },
-      { type: "vehicle-toggle", entered: false },
-      { type: "pickup-crate" },
-      { type: "skill-used", classId: "strike" },
-      { type: "skill-used", classId: "operator" },
-      { type: "skill-used", classId: "medic" },
-      { type: "skill-used", classId: "defender" },
-      { type: "player-hurt", amount: 15 },
-      { type: "boss-spawned" },
-      { type: "extraction-started" },
-      { type: "mission-end", victory: true, rank: "S", score: 4500 },
-      { type: "mission-end", victory: false, rank: "C", score: 800 },
-    ];
-
-    audio.handleEvents(events);
-    expect(fake.bufferSources.length).toBeGreaterThanOrEqual(35);
-
-    // Finish active mock voices before verifying cooldown & deduplication behavior
-    for (const src of fake.bufferSources) {
-      src.onended?.({} as Event);
-    }
-
-    // Rate-limited zombie vocals across all 5 EnemyKinds
-    const beforeVocals = fake.bufferSources.length;
-    audio.handleEvents([
-      { type: "zombie-vocal", kind: "roamer" },
-      { type: "zombie-vocal", kind: "sprinter" }, // Suppressed by 0.9s cooldown
-    ]);
-    expect(fake.bufferSources.length).toBe(beforeVocals + 1);
-
-    mutableCtx.currentTime += 1.2;
-    audio.handleEvents([{ type: "zombie-vocal", kind: "sprinter" }]);
-    mutableCtx.currentTime += 1.2;
-    audio.handleEvents([{ type: "zombie-vocal", kind: "nuker" }]);
-    mutableCtx.currentTime += 1.2;
-    audio.handleEvents([{ type: "zombie-vocal", kind: "spitter" }]);
-    // Slob boss vocal bypasses horde cooldown
-    audio.handleEvents([{ type: "zombie-vocal", kind: "slob-boss" }]);
-    expect(fake.bufferSources.length).toBe(beforeVocals + 5);
-
-    // Single-tick deduplication caps stacked hits & kills
-    mutableCtx.currentTime += 1.0;
-    const beforeDedup = fake.bufferSources.length;
-    audio.handleEvents([
-      { type: "enemy-hit", crit: false },
-      { type: "enemy-hit", crit: false },
-      { type: "enemy-hit", crit: true },
-      { type: "enemy-hit", crit: true },
-      { type: "enemy-killed", kind: "roamer", roadkill: false },
-      { type: "enemy-killed", kind: "roamer", roadkill: false },
-      { type: "enemy-killed", kind: "sprinter", roadkill: true },
-      { type: "enemy-killed", kind: "sprinter", roadkill: true },
-    ]);
-    expect(fake.bufferSources.length).toBe(beforeDedup + 4);
-
-    audio.dispose();
-  });
-
-  it("routes grenade and fireball explosions to grenade-explosion group, barrel and gate to explosion-heavy, and attenuates by distance", async () => {
-    const fake = createFakeAudioContext("running");
-    const loader = createImmediateMockLoader();
-    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
-
-    audio.unlock();
-    await flushMicrotasks();
-
-    audio.setListenerPosition(0, 0);
-
-    const beforeGrenade = fake.bufferSources.length;
-    audio.handleEvents([{ type: "explosion", x: 3, y: 1, z: 0, kind: "grenade" }]);
-    const grenadeSrc = fake.bufferSources[beforeGrenade];
-    const grenadeUrl = (grenadeSrc?.buffer as MockAudioBuffer | null)?.__url ?? "";
-    expect(grenadeUrl).toMatch(/grenade-explosion-[12]\.mp3/);
-
-    const beforeFireball = fake.bufferSources.length;
-    audio.handleEvents([{ type: "explosion", x: 3, y: 1, z: 0, kind: "fireball" }]);
-    const fireballSrc = fake.bufferSources[beforeFireball];
-    const fireballUrl = (fireballSrc?.buffer as MockAudioBuffer | null)?.__url ?? "";
-    expect(fireballUrl).toMatch(/grenade-explosion-[12]\.mp3/);
-    expect(fireballSrc?.playbackRate.value ?? 0).toBeGreaterThan(1.0);
-
-    const beforeBarrel = fake.bufferSources.length;
-    audio.handleEvents([{ type: "explosion", x: 3, y: 1, z: 0, kind: "barrel" }]);
-    const barrelSrc = fake.bufferSources[beforeBarrel];
-    const barrelUrl = (barrelSrc?.buffer as MockAudioBuffer | null)?.__url ?? "";
-    expect(barrelUrl).toMatch(/explosion-heavy-[12]\.mp3/);
-
-    const beforeGate = fake.bufferSources.length;
-    audio.handleEvents([{ type: "explosion", x: 3, y: 1, z: 0, kind: "gate" }]);
-    const gateSrc = fake.bufferSources[beforeGate];
-    const gateUrl = (gateSrc?.buffer as MockAudioBuffer | null)?.__url ?? "";
-    expect(gateUrl).toMatch(/explosion-heavy-[12]\.mp3/);
-
-    // Release active voices and compare close vs distant explosion voice gains
-    for (const src of fake.bufferSources) {
-      src.onended?.({} as Event);
-    }
-
-    const gainsBeforeClose = fake.gains.length;
-    audio.handleEvents([{ type: "explosion", x: 2, y: 1, z: 0, kind: "grenade" }], { x: 0, z: 0 });
-    const closeGainNode = fake.gains[gainsBeforeClose];
-    const closeGain = closeGainNode?.gain.value ?? 0;
-
-    const gainsBeforeFar = fake.gains.length;
-    audio.handleEvents([{ type: "explosion", x: 48, y: 1, z: 0, kind: "grenade" }], { x: 0, z: 0 });
-    const farGainNode = fake.gains[gainsBeforeFar];
-    const farGain = farGainNode?.gain.value ?? 0;
-
-    expect(closeGain).toBeGreaterThan(farGain);
-    expect(farGain).toBeGreaterThan(0);
-
-    audio.dispose();
-  });
-
-  it("plays vehicle-ignition on enter, vehicle-shutoff on exit, blends v8-engine-loop smoothly, and contains no vehicle-door asset", async () => {
-    const assetIds = AUDIO_ASSET_LIST.map((asset) => asset.id);
-    expect(assetIds).toContain("vehicle-ignition");
-    expect(assetIds).toContain("vehicle-shutoff");
-    expect(assetIds).not.toContain("vehicle-door");
-
-    const fake = createFakeAudioContext("running");
-    const loader = createImmediateMockLoader();
-    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
-
-    audio.unlock();
-    await flushMicrotasks();
-
-    const beforeEnter = fake.bufferSources.length;
-    audio.handleEvents([{ type: "vehicle-toggle", entered: true }]);
-    const enterSrc = fake.bufferSources[beforeEnter];
-    const enterUrl = (enterSrc?.buffer as MockAudioBuffer | null)?.__url ?? "";
-    expect(enterUrl).toMatch(/vehicle-ignition\.mp3/);
-
-    // Rising edge of v8-engine-loop fades in over ~0.35s to blend cleanly under ignition roar
-    const gainsBeforeEngine = fake.gains.length;
-    audio.setEngineLoop(true, 0.0, false, 0);
-    const engineGainNode = fake.gains[gainsBeforeEngine];
-    const fadeInRamp = engineGainNode?.gain.linearRampToValueAtTime.mock.calls.at(-1);
-    expect(fadeInRamp?.[1]).toBeCloseTo(fake.ctx.currentTime + 0.35, 2);
-
-    const beforeExit = fake.bufferSources.length;
-    audio.handleEvents([{ type: "vehicle-toggle", entered: false }]);
-    const exitSrc = fake.bufferSources[beforeExit];
-    const exitUrl = (exitSrc?.buffer as MockAudioBuffer | null)?.__url ?? "";
-    expect(exitUrl).toMatch(/vehicle-shutoff\.mp3/);
-
-    audio.dispose();
-  });
-
-  it("plays dedicated .50-cal turret-hmg-shot group for truck and auto-turret machine gun fire with stereo pan", async () => {
-    const fake = createFakeAudioContext("running");
-    const loader = createImmediateMockLoader();
-    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
-
-    audio.unlock();
-    await flushMicrotasks();
-
-    audio.setListenerPosition(0, 0, 0);
-    const before = fake.bufferSources.length;
-    const pannersBefore = fake.panners.length;
-    audio.handleEvents([{ type: "turret-fire", x: 10, z: 0 }]);
-    const turretSrc = fake.bufferSources[before];
-    const turretUrl = (turretSrc?.buffer as MockAudioBuffer | null)?.__url ?? "";
-
-    expect(turretUrl).toMatch(/turret-hmg-shot-[123]\.mp3/);
-    expect(fake.panners.length).toBe(pannersBefore + 1);
-    expect(fake.panners[pannersBefore]?.pan.value).toBeCloseTo(0.85, 2);
-
-    audio.dispose();
-  });
-
-  it("scales Firing Range headshot steel TING! playbackRate upward with streak", async () => {
-    const fake = createFakeAudioContext("running");
-    const loader = createImmediateMockLoader();
-    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
-
-    audio.unlock();
-    await flushMicrotasks();
-
-    audio.handleEvents([{ type: "range-target-hit", headshot: true, streak: 1 }]);
-    const streak1Rate = fake.bufferSources[0]?.playbackRate.value ?? 0;
-
-    audio.handleEvents([{ type: "range-target-hit", headshot: true, streak: 6 }]);
-    const streak6Rate = fake.bufferSources[1]?.playbackRate.value ?? 0;
-
-    expect(streak1Rate).toBeCloseTo(1.1, 2);
-    expect(streak6Rate).toBeGreaterThan(streak1Rate);
-
-    audio.dispose();
-  });
-
-  it("falls back to lightweight procedural cue if fired before SoundBank buffers finish loading", () => {
-    const fake = createFakeAudioContext("running");
-    const neverResolvingLoader = vi.fn(() => new Promise<AudioBuffer | null>(() => {}));
-    const audio = new SludgeSquadAudio(() => fake.ctx, { loader: neverResolvingLoader });
-
-    audio.handleEvents([
-      { type: "weapon-fire", weapon: "assault-rifle" },
-      { type: "weapon-fire", weapon: "holo-shotgun" },
-      { type: "weapon-fire", weapon: "flamethrower" },
-      { type: "turret-fire" },
-      { type: "drone-fire" },
-      { type: "reload-shell" },
-      { type: "range-target-hit", headshot: true, streak: 2 },
-      { type: "hub-interact", station: "barracks" },
-      { type: "hub-interact", station: "locker" },
-      { type: "hub-interact", station: "ammo" },
-      { type: "fortification-built", kind: "auto-turret" },
-      { type: "explosion", x: 0, y: 0, z: 0, kind: "barrel" },
-      { type: "emp-blast" },
-      { type: "vehicle-toggle", entered: true },
-      { type: "vehicle-toggle", entered: false },
-      { type: "mission-end", victory: true, rank: "A", score: 3100 },
-      { type: "mission-end", victory: false, rank: "C", score: 500 },
-    ]);
-    audio.playUiMove();
-    audio.playUiConfirm();
-    audio.playUiBack();
-
-    expect(fake.oscillators.length).toBeGreaterThanOrEqual(23);
-    const firstOsc = fake.oscillators[0];
-    firstOsc?.onended?.();
-    expect(firstOsc?.disconnect).toHaveBeenCalledTimes(1);
-    audio.dispose();
-  });
-
-  it("modulates V8 engine loop + mud churn loop and triggers periodic storm thunder", async () => {
-    vi.useFakeTimers();
-    const fake = createFakeAudioContext("running");
-    const loader = createImmediateMockLoader();
-    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
-
-    audio.unlock();
-    await flushMicrotasks();
-
-    audio.syncContinuous({
-      music: "explore",
-      engineActive: true,
-      engineSpeedNorm: 0.7,
-      engineInMud: true,
-      engineRevBoost: 0.25,
-      rainActive: true,
-      rainDampened: false,
-    });
-
-    const beforeThunder = fake.bufferSources.length;
-    vi.advanceTimersByTime(22500);
-    expect(fake.bufferSources.length).toBeGreaterThan(beforeThunder);
-
-    // Stopping engine and rain fades loops cleanly and stops thunder timer
-    audio.syncContinuous({
-      music: "silent",
-      engineActive: false,
-      engineSpeedNorm: 0,
-      engineInMud: false,
-      rainActive: false,
-      rainDampened: true,
-    });
-    const afterStop = fake.bufferSources.length;
-    vi.advanceTimersByTime(45000);
-    expect(fake.bufferSources.length).toBe(afterStop);
+    expect(loopingSources.length).toBeGreaterThanOrEqual(5);
 
     audio.dispose();
   });
@@ -812,47 +965,6 @@ describe("SludgeSquadAudio", () => {
     expect(computeStereoPan(0, 0, 0, Number.NaN, 10)).toBe(0);
   });
 
-  it("supports setMuted()/isMuted() smoothly across SoundBank master bus and uiMasterGain without closing shared context", async () => {
-    const fake = createFakeAudioContext("running");
-    const loader = createImmediateMockLoader();
-    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
-
-    expect(audio.isMuted()).toBe(false);
-    // Pre-unlock mute initializes buses at 0
-    audio.setMuted(true);
-    expect(audio.isMuted()).toBe(true);
-
-    audio.unlock();
-    await flushMicrotasks();
-
-    // gains[0] is uiMasterGain, gains[1] is SoundBank masterBus
-    const uiMaster = fake.gains[0];
-    const bankMaster = fake.gains[1];
-    expect(uiMaster?.gain.value).toBe(0);
-    expect(bankMaster?.gain.value).toBe(0);
-
-    // Unmuting ramps master buses back to active gain levels with anchored ramps
-    audio.setMuted(false);
-    expect(audio.isMuted()).toBe(false);
-    expect(uiMaster?.gain.cancelScheduledValues).toHaveBeenCalled();
-    expect(uiMaster?.gain.linearRampToValueAtTime).toHaveBeenCalledWith(
-      0.45,
-      fake.ctx.currentTime + 0.03,
-    );
-    expect(bankMaster?.gain.linearRampToValueAtTime).toHaveBeenCalledWith(
-      0.94,
-      fake.ctx.currentTime + 0.03,
-    );
-
-    // Re-muting ramps back down to 0
-    audio.setMuted(true);
-    expect(uiMaster?.gain.value).toBe(0);
-    expect(bankMaster?.gain.value).toBe(0);
-
-    audio.dispose();
-    expect(fake.close).not.toHaveBeenCalled();
-  });
-
   it("re-syncs muted gains and keeps SoundBank suspended when setMuted(true) is called while AudioContext is suspended and later resumes", async () => {
     const fake = createFakeAudioContext("suspended");
     const mutableCtx = fake.ctx as unknown as { state: AudioContextState };
@@ -870,179 +982,37 @@ describe("SludgeSquadAudio", () => {
     const loader = createImmediateMockLoader();
     const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
 
-    // Attach suspended AudioContext while still unmuted (gains start at 0.45 / 0.94)
+    // Attach suspended AudioContext while still unmuted
     audio.unlock();
     audio.setMusicIntensity("horde");
 
-    const uiMaster = fake.gains[0];
-    const bankMaster = fake.gains[1];
-    expect(uiMaster?.gain.value).toBeCloseTo(0.45, 5);
-    expect(bankMaster?.gain.value).toBeCloseTo(0.94, 5);
+    const bankMaster = fake.gains[0];
+    expect(bankMaster?.gain.value).toBeGreaterThan(0.5);
 
     // Mute while ctx.state === "suspended": no AudioParam ramps yet, SoundBank state updates immediately
     audio.setMuted(true);
     expect(audio.isMuted()).toBe(true);
-    expect(uiMaster?.gain.linearRampToValueAtTime).not.toHaveBeenCalled();
     expect(bankMaster?.gain.linearRampToValueAtTime).not.toHaveBeenCalled();
 
-    // Resolving ctx.resume() must immediately sync both master gains to 0 and keep SoundBank muted/suspended
+    // Resolving ctx.resume() must immediately sync the master gain to 0 and keep SoundBank muted/suspended
     resolveResume();
     await flushMicrotasks();
 
-    expect(uiMaster?.gain.value).toBe(0);
     expect(bankMaster?.gain.value).toBe(0);
-    expect(uiMaster?.gain.linearRampToValueAtTime).toHaveBeenCalledWith(
-      0,
-      fake.ctx.currentTime + 0.03,
-    );
     expect(fake.bufferSources.length).toBe(0);
-    expect(fake.oscillators.length).toBe(0);
 
     // Triggering UI/gameplay cues while still muted spawns no audible voices or fallback oscillators
     audio.playUiMove();
     audio.handleEvents([{ type: "weapon-fire", weapon: "assault-rifle" }]);
     expect(fake.bufferSources.length).toBe(0);
-    expect(fake.oscillators.length).toBe(0);
 
-    // Unmuting restores both master gains and starts the queued adaptive music layer
+    // Unmuting restores the master gain and starts the queued adaptive music layer
     audio.setMuted(false);
-    expect(uiMaster?.gain.value).toBeCloseTo(0.45, 5);
-    expect(bankMaster?.gain.value).toBeCloseTo(0.94, 5);
+    expect(bankMaster?.gain.value).toBeGreaterThan(0.5);
     expect(fake.bufferSources.some((src) => src.loop)).toBe(true);
 
     audio.dispose();
     expect(fake.close).not.toHaveBeenCalled();
-  });
-
-  it("routes all 20 new compiled clips (UI, stingers, per-class skills, footsteps, swap, emerge, Goon roar, artillery) with spatial pan", async () => {
-    const fake = createFakeAudioContext("running");
-    const loader = createImmediateMockLoader();
-    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
-
-    const expectedNewIds = [
-      "ui-focus",
-      "ui-confirm",
-      "ui-back",
-      "ui-terminal-open",
-      "stinger-victory",
-      "stinger-defeat",
-      "turret-hmg-shot-1",
-      "turret-hmg-shot-2",
-      "footstep-mud-1",
-      "footstep-mud-2",
-      "footstep-concrete-1",
-      "footstep-concrete-2",
-      "weapon-swap",
-      "sludge-emerge",
-      "skill-fireball",
-      "skill-drone",
-      "skill-heal-dome",
-      "skill-barricade",
-      "goon-roar",
-      "artillery-launch",
-    ];
-    const assetIds = AUDIO_ASSET_LIST.map((a) => a.id);
-    for (const id of expectedNewIds) {
-      expect(assetIds).toContain(id);
-    }
-
-    audio.unlock();
-    await flushMicrotasks();
-    audio.setListenerPosition(0, 0, 0);
-
-    const recordUrl = (fn: () => void): { url: string; pan: number | undefined } => {
-      const beforeSrc = fake.bufferSources.length;
-      const beforePan = fake.panners.length;
-      fn();
-      const src = fake.bufferSources[beforeSrc];
-      const url = (src?.buffer as MockAudioBuffer | null)?.__url ?? "";
-      const pan = fake.panners.length > beforePan ? fake.panners[beforePan]?.pan.value : undefined;
-      return { url, pan };
-    };
-
-    expect(
-      recordUrl(() => {
-        audio.handleEvents([{ type: "hub-interact", station: "barracks" }]);
-      }).url,
-    ).toMatch(/ui-terminal-open\.mp3/);
-    expect(
-      recordUrl(() => {
-        audio.handleEvents([{ type: "skill-used", classId: "strike" }]);
-      }).url,
-    ).toMatch(/skill-fireball\.mp3/);
-    expect(
-      recordUrl(() => {
-        audio.handleEvents([{ type: "skill-used", classId: "operator" }]);
-      }).url,
-    ).toMatch(/skill-drone\.mp3/);
-    expect(
-      recordUrl(() => {
-        audio.handleEvents([{ type: "skill-used", classId: "medic" }]);
-      }).url,
-    ).toMatch(/skill-heal-dome\.mp3/);
-    expect(
-      recordUrl(() => {
-        audio.handleEvents([{ type: "skill-used", classId: "defender" }]);
-      }).url,
-    ).toMatch(/skill-barricade\.mp3/);
-    expect(
-      recordUrl(() => {
-        audio.playFootstep("mud");
-      }).url,
-    ).toMatch(/footstep-mud-[12]\.mp3/);
-    expect(
-      recordUrl(() => {
-        audio.playFootstep("concrete");
-      }).url,
-    ).toMatch(/footstep-concrete-[12]\.mp3/);
-    expect(
-      recordUrl(() => {
-        audio.playWeaponSwap();
-      }).url,
-    ).toMatch(/weapon-swap\.mp3/);
-
-    const emergeLeft = recordUrl(() => {
-      audio.handleEvents([{ type: "sludge-emerge", x: -12, z: 0 }]);
-    });
-    expect(emergeLeft.url).toMatch(/sludge-emerge\.mp3/);
-    expect(emergeLeft.pan).toBeCloseTo(-0.85, 2);
-
-    const goonRight = recordUrl(() => {
-      audio.handleEvents([{ type: "zombie-vocal", kind: "goon", x: 14, z: 0 }]);
-    });
-    expect(goonRight.url).toMatch(/goon-roar\.mp3/);
-    expect(goonRight.pan).toBeCloseTo(0.85, 2);
-
-    const artLeft = recordUrl(() => {
-      audio.handleEvents([{ type: "boss-attack", kind: "artillery-launch", x: -15, z: 0 }]);
-    });
-    expect(artLeft.url).toMatch(/artillery-launch\.mp3/);
-    expect(artLeft.pan).toBeCloseTo(-0.85, 2);
-
-    const blastRight = recordUrl(() => {
-      audio.handleEvents([{ type: "explosion", x: 10, y: 1, z: 0, kind: "grenade" }]);
-    });
-    expect(blastRight.url).toMatch(/grenade-explosion-[12]\.mp3/);
-    expect(blastRight.pan).toBeCloseTo(0.85, 2);
-
-    // Compiled victory & defeat stingers play without oscillator fallback
-    const oscBeforeStingers = fake.oscillators.length;
-    const srcBeforeVictory = fake.bufferSources.length;
-    audio.handleEvents([{ type: "mission-end", victory: true, rank: "S", score: 5000 }]);
-    const victoryUrls = fake.bufferSources
-      .slice(srcBeforeVictory)
-      .map((s) => (s.buffer as MockAudioBuffer | null)?.__url ?? "");
-    expect(victoryUrls.some((u) => /stinger-victory\.mp3/.test(u))).toBe(true);
-
-    const srcBeforeDefeat = fake.bufferSources.length;
-    audio.handleEvents([{ type: "mission-end", victory: false, rank: "C", score: 400 }]);
-    const defeatUrls = fake.bufferSources
-      .slice(srcBeforeDefeat)
-      .map((s) => (s.buffer as MockAudioBuffer | null)?.__url ?? "");
-    expect(defeatUrls.some((u) => /stinger-defeat\.mp3/.test(u))).toBe(true);
-    expect(fake.oscillators.length).toBe(oscBeforeStingers);
-
-    audio.dispose();
   });
 
   it("blocks flamethrower timers and late clip loads while muted, then restores queued layers on unmute", async () => {
@@ -1088,7 +1058,6 @@ describe("SludgeSquadAudio", () => {
     expect(syncLoopSpy).not.toHaveBeenCalled();
     expect(setMusicSpy).not.toHaveBeenCalled();
     expect(fake.bufferSources.length).toBe(0);
-    expect(fake.oscillators.length).toBe(0);
 
     // Late clip loads finishing while still muted must NOT leak loops, music, or timers
     releasePreload();
@@ -1112,7 +1081,7 @@ describe("SludgeSquadAudio", () => {
     );
     expect(startedUrls.some((u) => /music-horde\.mp3/.test(u))).toBe(true);
     expect(startedUrls.some((u) => /rain-ambience\.mp3/.test(u))).toBe(true);
-    expect(startedUrls.some((u) => /v8-engine-loop\.mp3/.test(u))).toBe(true);
+    expect(startedUrls.some((u) => /v8-idle-loop\.mp3/.test(u))).toBe(true);
     expect(startedUrls.some((u) => /mud-churn-loop\.mp3/.test(u))).toBe(true);
     expect(startedUrls.some((u) => /flamethrower-loop\.mp3/.test(u))).toBe(false);
 
@@ -1166,7 +1135,7 @@ describe("SludgeSquadAudio", () => {
       rainDampened: true,
     };
     audio.syncContinuous(drivingState);
-    expect(syncLoopSpy).toHaveBeenCalledTimes(3); // rain dampened + v8 + mud
+    expect(syncLoopSpy).toHaveBeenCalledTimes(4); // dampened rain, two engine layers, mud
 
     syncLoopSpy.mockClear();
     for (let i = 0; i < 30; i += 1) {
@@ -1174,367 +1143,6 @@ describe("SludgeSquadAudio", () => {
     }
     expect(syncLoopSpy).not.toHaveBeenCalled();
     expect(setMusicSpy).not.toHaveBeenCalled();
-
-    audio.dispose();
-  });
-
-  it("wires all 15 new clips (radio squelches, horror stinger, Nuker cooldown bypass, horde roar, heartbeat loop, revive, medkit, ping, horn, hull hit, dry-fire, bounce, shock-zap)", async () => {
-    vi.useFakeTimers();
-    const fake = createFakeAudioContext("running");
-    const loader = createImmediateMockLoader();
-    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
-
-    const expected15Ids = [
-      "radio-squelch-in",
-      "radio-squelch-out",
-      "radio-callout-alert",
-      "stinger-horror-alert",
-      "nuker-fuse-shriek",
-      "horde-swarm-roar",
-      "heartbeat-low-hp",
-      "player-revive",
-      "medkit-use",
-      "ping-chime",
-      "vehicle-horn",
-      "vehicle-hull-hit",
-      "weapon-dry-fire",
-      "grenade-pin-bounce",
-      "shock-coil-zap",
-    ];
-    const assetIds = AUDIO_ASSET_LIST.map((a) => a.id);
-    for (const id of expected15Ids) {
-      expect(assetIds).toContain(id);
-    }
-
-    audio.unlock();
-    await flushMicrotasks();
-    audio.setListenerPosition(0, 0, 0);
-
-    const recordUrls = (fn: () => void): string[] => {
-      const before = fake.bufferSources.length;
-      fn();
-      return fake.bufferSources
-        .slice(before)
-        .map((s) => (s.buffer as MockAudioBuffer | null)?.__url ?? "");
-    };
-
-    // 1. Radio transmission: squelch-in + urgent callout alert + scheduled squelch-out tail
-    const urgentRadioUrls = recordUrls(() => {
-      audio.handleEvents([{ type: "radio-transmission", speaker: "WALTER", urgent: true }]);
-    });
-    expect(urgentRadioUrls.some((u) => /radio-squelch-in\.mp3/.test(u))).toBe(true);
-    expect(urgentRadioUrls.some((u) => /radio-callout-alert\.mp3/.test(u))).toBe(true);
-    const tailUrls = recordUrls(() => {
-      vi.advanceTimersByTime(1900);
-    });
-    expect(tailUrls.some((u) => /radio-squelch-out\.mp3/.test(u))).toBe(true);
-
-    // Release completed mock voices before testing next radio transmission
-    for (const src of fake.bufferSources) {
-      src.onended?.({} as Event);
-    }
-
-    // Non-urgent radio does not play callout alert; setMuted(true) cancels pending squelch-out timer cleanly
-    const normalRadioUrls = recordUrls(() => {
-      audio.playRadioTransmission(false);
-    });
-    expect(normalRadioUrls.some((u) => /radio-squelch-in\.mp3/.test(u))).toBe(true);
-    expect(normalRadioUrls.some((u) => /radio-callout-alert\.mp3/.test(u))).toBe(false);
-    audio.setMuted(true);
-    const mutedTail = recordUrls(() => {
-      vi.advanceTimersByTime(2500);
-    });
-    expect(mutedTail).toHaveLength(0);
-    audio.setMuted(false);
-
-    // 2. Nuker fuse-shriek MUST bypass ZOMBIE_VOCAL_COOLDOWN_SEC (0.9s) immediately after a Roamer growl!
-    const vocalBurst = recordUrls(() => {
-      audio.handleEvents([
-        { type: "zombie-vocal", kind: "roamer", x: -8, z: 0 },
-        { type: "zombie-vocal", kind: "nuker", x: 10, z: 0 },
-      ]);
-    });
-    expect(vocalBurst.some((u) => /zombie-growl-[123]\.mp3/.test(u))).toBe(true);
-    expect(vocalBurst.some((u) => /nuker-fuse-shriek\.mp3/.test(u))).toBe(true);
-
-    // Direct nuker-tell event also routes to nuker-fuse-shriek with stereo pan
-    const mutableCtx = fake.ctx as unknown as { currentTime: number };
-    mutableCtx.currentTime += 1.0;
-    const pannersBeforeNuker = fake.panners.length;
-    const nukerTellUrls = recordUrls(() => {
-      audio.handleEvents([{ type: "nuker-tell", x: -12, z: 0 }]);
-    });
-    expect(nukerTellUrls.some((u) => /nuker-fuse-shriek\.mp3/.test(u))).toBe(true);
-    expect(fake.panners[pannersBeforeNuker]?.pan.value).toBeCloseTo(-0.85, 2);
-
-    // 3. Remaining 11 new SFX events
-    expect(
-      recordUrls(() => {
-        audio.handleEvents([{ type: "horror-stinger" }]);
-      }).some((u) => /stinger-horror-alert\.mp3/.test(u)),
-    ).toBe(true);
-    for (const src of fake.bufferSources) {
-      src.onended?.({} as Event);
-    }
-    expect(
-      recordUrls(() => {
-        audio.handleEvents([{ type: "player-downed" }]);
-      }).some((u) => /stinger-horror-alert\.mp3/.test(u)),
-    ).toBe(true);
-    expect(
-      recordUrls(() => {
-        audio.handleEvents([{ type: "horde-roar", x: 12, z: 4 }]);
-      }).some((u) => /horde-swarm-roar\.mp3/.test(u)),
-    ).toBe(true);
-    expect(
-      recordUrls(() => {
-        audio.handleEvents([{ type: "player-revived", selfRevive: false }]);
-      }).some((u) => /player-revive\.mp3/.test(u)),
-    ).toBe(true);
-    expect(
-      recordUrls(() => {
-        audio.handleEvents([{ type: "medkit-used" }]);
-      }).some((u) => /medkit-use\.mp3/.test(u)),
-    ).toBe(true);
-    expect(
-      recordUrls(() => {
-        audio.handleEvents([{ type: "squad-ping", kind: "fortification", x: 4, z: 6 }]);
-      }).some((u) => /ping-chime\.mp3/.test(u)),
-    ).toBe(true);
-    expect(
-      recordUrls(() => {
-        audio.handleEvents([{ type: "vehicle-horn" }]);
-      }).some((u) => /vehicle-horn\.mp3/.test(u)),
-    ).toBe(true);
-    expect(
-      recordUrls(() => {
-        audio.handleEvents([{ type: "vehicle-hull-hit", x: 5, z: 0 }]);
-      }).some((u) => /vehicle-hull-hit\.mp3/.test(u)),
-    ).toBe(true);
-    expect(
-      recordUrls(() => {
-        audio.handleEvents([{ type: "dry-fire" }]);
-      }).some((u) => /weapon-dry-fire\.mp3/.test(u)),
-    ).toBe(true);
-    expect(
-      recordUrls(() => {
-        audio.handleEvents([{ type: "grenade-bounce", x: 6, z: 2 }]);
-      }).some((u) => /grenade-pin-bounce\.mp3/.test(u)),
-    ).toBe(true);
-    expect(
-      recordUrls(() => {
-        audio.handleEvents([{ type: "shock-zap", x: -6, z: 2 }]);
-      }).some((u) => /shock-coil-zap\.mp3/.test(u)),
-    ).toBe(true);
-
-    // 4. Seamless heartbeat-low-hp loop: starts cleanly, zero steady-state churn, stops cleanly on off/dispose
-    const hbBefore = fake.bufferSources.length;
-    audio.setLowHpHeartbeat(true, 0.85);
-    const hbLoopSrc = fake.bufferSources
-      .slice(hbBefore)
-      .find((s) => /heartbeat-low-hp\.mp3/.test((s.buffer as MockAudioBuffer | null)?.__url ?? ""));
-    expect(hbLoopSrc).toBeDefined();
-    expect(hbLoopSrc?.loop).toBe(true);
-
-    const syncSpy = vi.spyOn(SoundBank.prototype, "syncLoop");
-    for (let i = 0; i < 15; i += 1) {
-      audio.setLowHpHeartbeat(true, 0.85);
-    }
-    expect(syncSpy).not.toHaveBeenCalled();
-
-    audio.setLowHpHeartbeat(false);
-    expect(syncSpy).toHaveBeenCalledWith(
-      "heartbeat-low-hp",
-      expect.objectContaining({ active: false }),
-    );
-
-    // Pending radio squelch-out timer is cancelled on setMusicIntensity("silent") (Pause / leaving gameplay)
-    audio.setMusicIntensity("horde");
-    audio.playRadioTransmission(false);
-    audio.setMusicIntensity("silent");
-    const afterSilentUrls = recordUrls(() => {
-      vi.advanceTimersByTime(5000);
-    });
-    expect(afterSilentUrls.some((u) => /radio-squelch-out\.mp3/.test(u))).toBe(false);
-
-    // Pending radio squelch-out timer is cancelled on dispose()
-    audio.setMusicIntensity("horde");
-    audio.playRadioTransmission(false);
-    audio.dispose();
-    const afterDisposeUrls = recordUrls(() => {
-      vi.advanceTimersByTime(5000);
-    });
-    expect(afterDisposeUrls).toHaveLength(0);
-  });
-
-  it("routes all 18 Wave 2/3 compiled clips (104 total), new firearms, bladed melee, special cooldown bypass, setpieces & loops", async () => {
-    vi.useFakeTimers();
-    const fake = createFakeAudioContext("running");
-    const loader = createImmediateMockLoader();
-    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
-
-    const expected18Ids = [
-      "stalker-screech",
-      "skunk-hiss",
-      "snare-vine-snap",
-      "smg-shot-1",
-      "smg-shot-2",
-      "sniper-shot",
-      "gl-thump",
-      "melee-blade-slice",
-      "molotov-shatter",
-      "fire-pool-loop",
-      "mud-splash",
-      "winch-cable-snap",
-      "ambulance-heal-pulse",
-      "perimeter-alarm",
-      "generator-loop",
-      "church-bell",
-      "ambience-daylight-wind",
-      "ambience-church-dusk",
-    ];
-    const assetIds = AUDIO_ASSET_LIST.map((a) => a.id);
-    expect(AUDIO_ASSET_LIST).toHaveLength(106);
-    for (const id of expected18Ids) {
-      expect(assetIds).toContain(id);
-    }
-
-    audio.unlock();
-    await flushMicrotasks();
-    audio.setListenerPosition(0, 0, 0);
-
-    const recordUrls = (fn: () => void): string[] => {
-      const before = fake.bufferSources.length;
-      fn();
-      return fake.bufferSources
-        .slice(before)
-        .map((s) => (s.buffer as MockAudioBuffer | null)?.__url ?? "");
-    };
-
-    // 1. Expanded firearms: keris-smg, mk110-sniper, casull-revolver, thumper-gl
-    expect(
-      recordUrls(() => {
-        audio.handleEvents([{ type: "weapon-fire", weapon: "keris-smg" }]);
-      }).some((u) => /smg-shot-[12]\.mp3/.test(u)),
-    ).toBe(true);
-
-    expect(
-      recordUrls(() => {
-        audio.handleEvents([{ type: "weapon-fire", weapon: "mk110-sniper" }]);
-      }).some((u) => /sniper-shot\.mp3/.test(u)),
-    ).toBe(true);
-
-    const beforeRev = fake.bufferSources.length;
-    audio.handleEvents([{ type: "weapon-fire", weapon: "casull-revolver" }]);
-    const revSrc = fake.bufferSources[beforeRev];
-    expect((revSrc?.buffer as MockAudioBuffer | null)?.__url ?? "").toMatch(/revolver-shot\.mp3/);
-    expect(revSrc?.playbackRate.value ?? 0).toBeGreaterThan(0.9);
-
-    expect(
-      recordUrls(() => {
-        audio.handleEvents([{ type: "weapon-fire", weapon: "thumper-gl" }]);
-      }).some((u) => /gl-thump\.mp3/.test(u)),
-    ).toBe(true);
-
-    // 2. Bladed melee (katana / fire-axe -> melee-blade-slice) vs blunt bat (-> melee-swing)
-    expect(
-      recordUrls(() => {
-        audio.handleEvents([{ type: "melee-swing", hitCount: 0, meleeWeapon: "katana" }]);
-      }).some((u) => /melee-blade-slice\.mp3/.test(u)),
-    ).toBe(true);
-    expect(
-      recordUrls(() => {
-        audio.handleEvents([{ type: "melee-swing", hitCount: 1, meleeWeapon: "fire-axe" }]);
-      }).some((u) => /melee-blade-slice\.mp3/.test(u)),
-    ).toBe(true);
-    expect(
-      recordUrls(() => {
-        audio.handleEvents([{ type: "melee-swing", hitCount: 0, meleeWeapon: "wonderboy-bat" }]);
-      }).some((u) => /melee-swing\.mp3/.test(u)),
-    ).toBe(true);
-
-    // 3. All special telegraphs bypass ZOMBIE_VOCAL_COOLDOWN_SEC immediately after a Roamer growl
-    for (const src of fake.bufferSources) {
-      src.onended?.({} as Event);
-    }
-    const specialBurst = recordUrls(() => {
-      audio.handleEvents([
-        { type: "zombie-vocal", kind: "roamer", x: -5, z: 0 },
-        { type: "zombie-vocal", kind: "stalker", x: 12, z: 0 },
-        { type: "zombie-vocal", kind: "skunk", x: -12, z: 0 },
-        { type: "zombie-vocal", kind: "snare", x: 8, z: 4 },
-      ]);
-    });
-    expect(specialBurst.some((u) => /zombie-growl-[123]\.mp3/.test(u))).toBe(true);
-    expect(specialBurst.some((u) => /stalker-screech\.mp3/.test(u))).toBe(true);
-    expect(specialBurst.some((u) => /skunk-hiss\.mp3/.test(u))).toBe(true);
-    expect(specialBurst.some((u) => /snare-vine-snap\.mp3/.test(u))).toBe(true);
-
-    // 4. Molotov shatter, vehicle/fort/setpiece cues & new SimEvents
-    const mutableCtx = fake.ctx as unknown as { currentTime: number };
-    mutableCtx.currentTime += 2.0;
-    for (const src of fake.bufferSources) {
-      src.onended?.({} as Event);
-    }
-    const setpieceUrls = recordUrls(() => {
-      audio.handleEvents([
-        { type: "molotov-shatter", x: 6, z: 0 },
-        { type: "mud-splash", x: -4, z: 2 },
-        { type: "winch-cable-snap" },
-        { type: "ambulance-heal-pulse", x: 0, z: 4 },
-        { type: "perimeter-alarm" },
-        { type: "church-bell" },
-        { type: "fortification-built", kind: "saw-trap" },
-        { type: "fortification-built", kind: "mortar" },
-        { type: "fortification-cycle", slotId: "f1", kind: "mortar" },
-        { type: "skill-check-result", success: true },
-        { type: "skill-check-result", success: false },
-        { type: "vehicle-refuel" },
-        { type: "vehicle-clinger-latch" },
-        { type: "gallagher-shockwave", x: 10, z: 10 },
-        { type: "skunk-tank-pop", x: -8, z: 6 },
-      ]);
-      audio.playVehicleRev();
-    });
-    expect(setpieceUrls.some((u) => /molotov-shatter\.mp3/.test(u))).toBe(true);
-    expect(setpieceUrls.some((u) => /mud-splash\.mp3/.test(u))).toBe(true);
-    expect(setpieceUrls.some((u) => /winch-cable-snap\.mp3/.test(u))).toBe(true);
-    expect(setpieceUrls.some((u) => /ambulance-heal-pulse\.mp3/.test(u))).toBe(true);
-    expect(setpieceUrls.some((u) => /perimeter-alarm\.mp3/.test(u))).toBe(true);
-    expect(setpieceUrls.some((u) => /church-bell\.mp3/.test(u))).toBe(true);
-    expect(setpieceUrls.some((u) => /maverick-rev\.mp3/.test(u))).toBe(true);
-
-    // 5. Continuous fire-pool-loop & generator-loop start and stop cleanly
-    const loopUrls = recordUrls(() => {
-      audio.syncContinuous({
-        music: "horde",
-        engineActive: false,
-        engineSpeedNorm: 0,
-        engineInMud: false,
-        firePoolActive: true,
-        generatorActive: true,
-      });
-    });
-    expect(loopUrls.some((u) => /fire-pool-loop\.mp3/.test(u))).toBe(true);
-    expect(loopUrls.some((u) => /generator-loop\.mp3/.test(u))).toBe(true);
-
-    const syncSpy = vi.spyOn(SoundBank.prototype, "syncLoop");
-    audio.syncContinuous({
-      music: "horde",
-      engineActive: false,
-      engineSpeedNorm: 0,
-      engineInMud: false,
-      firePoolActive: false,
-      generatorActive: false,
-    });
-    expect(syncSpy).toHaveBeenCalledWith(
-      "fire-pool-loop",
-      expect.objectContaining({ active: false }),
-    );
-    expect(syncSpy).toHaveBeenCalledWith(
-      "generator-loop",
-      expect.objectContaining({ active: false }),
-    );
 
     audio.dispose();
   });
@@ -1640,19 +1248,19 @@ describe("SludgeSquadAudio", () => {
 
     // Voice volume 0 silences radio transmission cues cleanly
     const beforeSilentRadio = fake.bufferSources.length;
-    audio.playRadioTransmission(true);
+    audio.handleEvents([{ type: "radio-transmission", speaker: "CO", urgent: true }]);
     expect(fake.bufferSources.length).toBe(beforeSilentRadio);
 
     // Restoring voice volume re-enables radio cues
     audio.setChannelVolumes({ voice: 0.8 });
     const beforeActiveRadio = fake.bufferSources.length;
-    audio.playRadioTransmission(false);
+    audio.handleEvents([{ type: "radio-transmission", speaker: "CO" }]);
     expect(fake.bufferSources.length).toBeGreaterThan(beforeActiveRadio);
 
     // 4. Outpost Jukebox track override previews tracks while in Hub & reverts on null
     audio.setMusicIntensity("hub");
     const beforeJukebox = fake.bufferSources.length;
-    audio.setJukeboxTrack("boss");
+    audio.setJukeboxOverride("boss");
     expect(
       fake.bufferSources
         .slice(beforeJukebox)
@@ -1675,6 +1283,7 @@ describe("SludgeSquadAudio", () => {
     ).toBe(false);
 
     // Clearing Jukebox override returns to Hub music
+    vi.advanceTimersByTime(3000);
     const beforeRevert = fake.bufferSources.length;
     audio.setJukeboxOverride(null);
     expect(
@@ -1731,210 +1340,6 @@ describe("SludgeSquadAudio", () => {
       .slice(beforeAfterCooldown)
       .map((s) => (s.buffer as MockAudioBuffer | null)?.__url ?? "");
     expect(afterCooldownUrls.filter((u) => /molotov-shatter\.mp3/.test(u))).toHaveLength(1);
-
-    audio.dispose();
-  });
-
-  it("prioritizes core UI, primary weapons, hit feedback, radio, and active music in SoundBank preload order", async () => {
-    const fake = createFakeAudioContext("running");
-    const requestedUrls: string[] = [];
-    const loader = vi.fn(async (url: string) => {
-      requestedUrls.push(url);
-      return Promise.resolve({
-        duration: 0.25,
-        length: 11025,
-        numberOfChannels: 1,
-        sampleRate: 44100,
-        __url: url,
-      } as unknown as AudioBuffer);
-    });
-    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
-
-    audio.unlock();
-    await flushMicrotasks();
-
-    // Every priority ID must correspond to a valid compiled asset
-    const assetIds = new Set(AUDIO_ASSET_LIST.map((a) => a.id));
-    for (const id of PRIORITY_AUDIO_IDS) {
-      expect(assetIds.has(id)).toBe(true);
-    }
-
-    // The first N decode requests must be exactly the priority IDs in order
-    const firstPriorityBatch = requestedUrls.slice(0, PRIORITY_AUDIO_IDS.length);
-    for (let i = 0; i < PRIORITY_AUDIO_IDS.length; i += 1) {
-      const id = PRIORITY_AUDIO_IDS[i] ?? "";
-      expect(firstPriorityBatch[i]).toMatch(new RegExp(`${id}\\.mp3`));
-    }
-
-    audio.dispose();
-  });
-
-  it("sustains 15 continuous 660 RPM Maverick HMG shots across turret-hmg-shot-1..3 with zero dropped shots and zero oscillator fallbacks", async () => {
-    const fake = createFakeAudioContext("running");
-    const mutableCtx = fake.ctx as unknown as { currentTime: number };
-    const loader = createImmediateMockLoader();
-    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
-
-    audio.unlock();
-    await flushMicrotasks();
-
-    const assetIds = AUDIO_ASSET_LIST.map((a) => a.id);
-    expect(assetIds).toContain("turret-hmg-shot-1");
-    expect(assetIds).toContain("turret-hmg-shot-2");
-    expect(assetIds).toContain("turret-hmg-shot-3");
-
-    const intervalSec = 1 / 11; // 90.9ms (660 RPM Maverick HMG)
-    const clipDurationSec = 0.3;
-    const activeEnds: Array<{ endAt: number; src: MockBufferSource }> = [];
-    const beforeCount = fake.bufferSources.length;
-
-    for (let i = 0; i < 15; i += 1) {
-      const now = mutableCtx.currentTime;
-      for (let j = activeEnds.length - 1; j >= 0; j -= 1) {
-        const entry = activeEnds[j];
-        if (entry && entry.endAt <= now) {
-          entry.src.onended?.({} as Event);
-          activeEnds.splice(j, 1);
-        }
-      }
-
-      const prevLen = fake.bufferSources.length;
-      audio.handleEvents([{ type: "turret-fire", x: 0, z: 4 }]);
-      expect(fake.bufferSources.length).toBe(prevLen + 1);
-      const started = fake.bufferSources[prevLen];
-      if (started) {
-        activeEnds.push({ endAt: now + clipDurationSec, src: started });
-      }
-      mutableCtx.currentTime += intervalSec;
-    }
-
-    const playedUrls = fake.bufferSources
-      .slice(beforeCount)
-      .map((src) => (src.buffer as MockAudioBuffer | null)?.__url ?? "");
-    expect(playedUrls).toHaveLength(15);
-    expect(playedUrls.some((u) => /turret-hmg-shot-1\.mp3/.test(u))).toBe(true);
-    expect(playedUrls.some((u) => /turret-hmg-shot-2\.mp3/.test(u))).toBe(true);
-    expect(playedUrls.some((u) => /turret-hmg-shot-3\.mp3/.test(u))).toBe(true);
-    expect(fake.oscillators.length).toBe(0);
-
-    audio.dispose();
-  });
-
-  it("never falls back to raw oscillator beeps when loaded firearms or turret hit cooldown or voice caps", async () => {
-    const fake = createFakeAudioContext("running");
-    const loader = createImmediateMockLoader();
-    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
-
-    audio.unlock();
-    await flushMicrotasks();
-
-    // Spam every rapid-fire and single-shot weapon at the exact same timestamp without releasing voices
-    for (let i = 0; i < 20; i += 1) {
-      audio.handleEvents([
-        { type: "weapon-fire", weapon: "assault-rifle" },
-        { type: "weapon-fire", weapon: "keris-smg" },
-        { type: "weapon-fire", weapon: "holo-shotgun" },
-        { type: "weapon-fire", weapon: "mk110-sniper" },
-        { type: "weapon-fire", weapon: "casull-revolver" },
-        { type: "weapon-fire", weapon: "thumper-gl" },
-        { type: "turret-fire", x: 2, z: 2 },
-        { type: "drone-fire" },
-      ]);
-    }
-
-    expect(fake.bufferSources.length).toBeGreaterThan(0);
-    expect(fake.oscillators.length).toBe(0);
-
-    audio.dispose();
-  });
-
-  it("routes casull-revolver to dedicated revolver-shot and plays balanced footsteps with updated gain, cooldown, and concurrency", async () => {
-    const fake = createFakeAudioContext("running");
-    const loader = createImmediateMockLoader();
-    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
-
-    expect(PRIORITY_AUDIO_IDS).toContain("revolver-shot");
-    const footstepAssets = AUDIO_ASSET_LIST.filter((a) => a.id.startsWith("footstep-"));
-    expect(footstepAssets).toHaveLength(4);
-    for (const asset of footstepAssets) {
-      expect(asset.gain).toBeCloseTo(0.72, 2);
-    }
-
-    audio.unlock();
-    await flushMicrotasks();
-
-    const playGroupSpy = vi.spyOn(SoundBank.prototype, "playGroup");
-    audio.playFootstep("concrete");
-    audio.playFootstep("mud");
-
-    expect(playGroupSpy).toHaveBeenCalledWith(
-      "footstep-concrete",
-      expect.objectContaining({ gain: 0.42, cooldownSec: 0.2, maxConcurrent: 3 }),
-    );
-    expect(playGroupSpy).toHaveBeenCalledWith(
-      "footstep-mud",
-      expect.objectContaining({ gain: 0.42, cooldownSec: 0.2, maxConcurrent: 3 }),
-    );
-
-    const beforeRev = fake.bufferSources.length;
-    audio.handleEvents([{ type: "weapon-fire", weapon: "casull-revolver" }]);
-    const revUrl = (fake.bufferSources[beforeRev]?.buffer as MockAudioBuffer | null)?.__url ?? "";
-    expect(revUrl).toMatch(/revolver-shot\.mp3/);
-    expect(fake.oscillators.length).toBe(0);
-
-    audio.dispose();
-  });
-
-  it("never falls back to oscillator beeps when loaded UI or reload-shell clips hit maxConcurrent", async () => {
-    const fake = createFakeAudioContext("running");
-    const loader = createImmediateMockLoader();
-    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
-
-    audio.unlock();
-    await flushMicrotasks();
-
-    // Spam UI & reload-shell playback past maxConcurrent: 2 without releasing voices
-    for (let i = 0; i < 8; i += 1) {
-      audio.playReloadShell();
-      audio.playUiMove();
-      audio.playUiConfirm();
-      audio.playUiBack();
-    }
-
-    expect(fake.bufferSources.length).toBeGreaterThan(0);
-    expect(fake.oscillators.length).toBe(0);
-
-    audio.dispose();
-  });
-
-  it("never falls back to oscillator tones when loaded explosions, range hits, hub, fortification, EMP, vehicle, mission end, or flamer hit voice caps", async () => {
-    const fake = createFakeAudioContext("running");
-    const loader = createImmediateMockLoader();
-    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
-
-    audio.unlock();
-    await flushMicrotasks();
-
-    // Spam every guarded event past its maxConcurrent limit without releasing voices
-    for (let i = 0; i < 8; i += 1) {
-      audio.handleEvents([
-        { type: "explosion", kind: "barrel", x: 1, y: 0, z: 2 },
-        { type: "explosion", kind: "grenade", x: 2, y: 0, z: 3 },
-        { type: "range-target-hit", headshot: i % 2 === 0, streak: i + 1 },
-        { type: "hub-interact", station: "barracks" },
-        { type: "hub-interact", station: "locker" },
-        { type: "hub-interact", station: "ammo" },
-        { type: "fortification-built", kind: "shock-coil" },
-        { type: "emp-blast" },
-        { type: "vehicle-toggle", entered: true },
-        { type: "vehicle-toggle", entered: false },
-        { type: "mission-end", victory: i % 2 === 0, rank: "A", score: 1000 },
-        { type: "weapon-fire", weapon: "flamethrower" },
-      ]);
-    }
-
-    expect(fake.bufferSources.length).toBeGreaterThan(0);
-    expect(fake.oscillators.length).toBe(0);
 
     audio.dispose();
   });

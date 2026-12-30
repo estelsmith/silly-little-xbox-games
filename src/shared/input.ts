@@ -630,6 +630,21 @@ export class SharedInput implements InputController {
     }
   };
 
+  /**
+   * While one mouse button is held, browsers report every other button's press and release as a
+   * `pointermove` whose `button` names the button that changed, not as pointerdown/pointerup.
+   */
+  private readonly handlePointerMove = (event: PointerEvent): void => {
+    if (event.button !== 0 && event.button !== 2) {
+      return;
+    }
+    if ((event.buttons & (event.button === 0 ? 1 : 2)) !== 0) {
+      this.handlePointerDown(event);
+    } else {
+      this.handlePointerUp(event);
+    }
+  };
+
   private readonly handlePointerUp = (event: PointerEvent): void => {
     if (event.button === 0) this.mouseLeftHeld = false;
     if (event.button === 2) this.mouseRightHeld = false;
@@ -676,6 +691,7 @@ export class SharedInput implements InputController {
       window.addEventListener("keydown", this.handleKeyDown, { capture: true });
       window.addEventListener("keyup", this.handleKeyUp, { capture: true });
       window.addEventListener("pointerdown", this.handlePointerDown, { capture: true });
+      window.addEventListener("pointermove", this.handlePointerMove, { capture: true });
       window.addEventListener("pointerup", this.handlePointerUp, { capture: true });
       window.addEventListener("pointercancel", this.handlePointerCancel, { capture: true });
       window.addEventListener("blur", this.handleBlur);
@@ -690,6 +706,7 @@ export class SharedInput implements InputController {
       window.removeEventListener("keydown", this.handleKeyDown, { capture: true });
       window.removeEventListener("keyup", this.handleKeyUp, { capture: true });
       window.removeEventListener("pointerdown", this.handlePointerDown, { capture: true });
+      window.removeEventListener("pointermove", this.handlePointerMove, { capture: true });
       window.removeEventListener("pointerup", this.handlePointerUp, { capture: true });
       window.removeEventListener("pointercancel", this.handlePointerCancel, { capture: true });
       window.removeEventListener("blur", this.handleBlur);

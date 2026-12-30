@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { CHOPPER_BODY } from "./chopperApproach.ts";
 import {
   ACID_PUDDLE_DURATION_SEC,
+  BOSS_BODY_RADIUS_M,
+  BOSS_DEATH_ANIM_SEC,
   BOT_MAX_HP,
   BOT_REVIVE_TIME_SEC,
   BOT_TELEPORT_DIST,
@@ -44,11 +47,33 @@ import {
   VEHICLE_HORN_COOLDOWN_SEC,
   WEAPON_SPECS,
   WINCH_GATE_PULL_SEC,
+  GRENADE_RELEASE_SEC,
+  THUNDER_FLAME_RANGE_M,
 } from "./constants.ts";
 import { SludgeSquadSimulation } from "./simulation.ts";
 import { DEFAULT_PROGRESS } from "./storage.ts";
-import type { SimInputFrame } from "./types.ts";
-import { resolveCircleWorldCollisions, sampleTerrainHeight } from "./worldData.ts";
+import type {
+  CommandoClassId,
+  EnemyKind,
+  EnemySimState,
+  OperationId,
+  SimEvent,
+  SimInputFrame,
+} from "./types.ts";
+import { churchHighwayCenterX, getWorldPines, getWorldRocks } from "./scenery.ts";
+import {
+  createNavField,
+  raycastRocks,
+  sampleNavDistance,
+  updateNavField,
+  computeVehicleCabCameraPose,
+  computeVehicleChaseCameraPose,
+  resolveCircleWorldCollisions,
+  sampleMudFactor,
+  sampleTerrainHeight,
+  VEHICLE_MUD_SINK_M,
+  computeVehicleGunPivot,
+} from "./worldData.ts";
 
 function emptyInput(overrides: Partial<SimInputFrame> = {}): SimInputFrame {
   return {
@@ -84,6 +109,14 @@ function stepFrames(
     allEvents.push(...sim.step(dt, input));
   }
   return allEvents;
+}
+
+/** Presses the throw button and steps until the wind-up ends and the throwable is in the air. */
+function throwAndRelease(sim: SludgeSquadSimulation) {
+  return [
+    ...sim.step(FIXED_DT, emptyInput({ grenadePressed: true })),
+    ...stepFrames(sim, Math.ceil(GRENADE_RELEASE_SEC / FIXED_DT)),
+  ];
 }
 
 function holdInteract(sim: SludgeSquadSimulation, durationSec: number, releaseAfter = true) {
@@ -246,7 +279,7 @@ describe("SludgeSquadSimulation", () => {
 
     // Frag grenade arc & detonation
     const grenadesBefore = sim.player.grenades;
-    sim.step(FIXED_DT, emptyInput({ grenadePressed: true }));
+    throwAndRelease(sim);
     expect(sim.player.grenades).toBe(grenadesBefore - 1);
     const boomEvents = stepFrames(sim, 160, emptyInput());
     expect(boomEvents.some((e) => e.type === "explosion" && e.kind === "grenade")).toBe(true);
@@ -317,9 +350,15 @@ describe("SludgeSquadSimulation", () => {
     expect(barrel4?.exploded).toBe(true);
     expect(events.filter((e) => e.type === "explosion" && e.kind === "barrel").length).toBe(2);
 
-    // Anti-softlock: Blast Gate can also be breached via barrels + gunfire without winch
+    // Anti-softlock: the Blast Gate can also be breached without the winch, by its barrels plus fire
     sim.setPlayerPose(-4.5, 4, 0, 0.12);
     stepFrames(sim, 30, emptyInput({ fireHeld: true, adsHeld: true }));
+    expect(sim.blastGateOpen).toBe(false);
+    for (let i = 0; i < 60 * 25 && !sim.blastGateOpen; i += 1) {
+      sim.enemies = [];
+      sim.setPlayerPose(-2.5, 4, 0, 0);
+      sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+    }
     expect(sim.blastGateOpen).toBe(true);
   });
 
@@ -452,7 +491,11 @@ describe("SludgeSquadSimulation", () => {
     // Move into Extraction Helipad and survive countdown to Victory
     sim.setPlayerPose(sim.world.extractionCenter.x, sim.world.extractionCenter.z, 0);
     sim.extractionRemainingSec = 0.25;
-    const endEvents = stepFrames(sim, 30, emptyInput());
+    // The landed chopper stays in view for a moment before boarding ends the mission
+    stepFrames(sim, 90, emptyInput());
+    expect(sim.extractionReadyToBoard).toBe(true);
+    expect(sim.mode).toBe("playing");
+    const endEvents = stepFrames(sim, 90, emptyInput());
     expect(sim.mode).toBe("victory");
     expect(endEvents.some((e) => e.type === "mission-end" && e.victory)).toBe(true);
 
@@ -699,7 +742,7 @@ describe("SludgeSquadSimulation", () => {
     // 4. Frag grenade arcs cleanly OVER 1.3m waist-high cover barrier (extract-barrier-w at z in [72, 73.5])
     sim.openBlastGate();
     sim.setPlayerPose(-15, 69.5, 0, -0.35);
-    sim.step(FIXED_DT, emptyInput({ grenadePressed: true }));
+    throwAndRelease(sim);
     // Step 15 frames (~0.25s, grenade passes over z = 72..73.5 well above y = 1.3m) — must NOT explode mid-air on barrier
     const earlyEvents = stepFrames(sim, 15, emptyInput());
     expect(earlyEvents.some((e) => e.type === "explosion" && e.kind === "grenade")).toBe(false);
@@ -2572,7 +2615,7 @@ describe("SludgeSquadSimulation", () => {
     // 2. Frag grenade bounces once off terrain, populates grenadeHazard within 14m, and detonates at fuse end
     sim.enemies = [];
     sim.setPlayerPose(0, -60, 0, 0.35); // pitch down slightly so it hits flat ground ~10m ahead within 14m hazard range
-    sim.step(FIXED_DT, emptyInput({ grenadePressed: true }));
+    throwAndRelease(sim);
     expect(sim.projectiles.some((p) => p.kind === "grenade")).toBe(true);
 
     // Right after throw, grenadeHazard is populated with distance, bearing ~0 deg, and rising fuseRatio
@@ -2770,7 +2813,7 @@ describe("SludgeSquadSimulation", () => {
 
     sim.groundFirePatches = [];
     sim.setPlayerPose(0, -60, 0, 0.35);
-    sim.step(FIXED_DT, emptyInput({ grenadePressed: true }));
+    throwAndRelease(sim);
     stepFrames(sim, 140, emptyInput());
     expect(sim.groundFirePatches.length).toBeGreaterThanOrEqual(1);
   });
@@ -3268,6 +3311,7 @@ describe("SludgeSquadSimulation", () => {
     expect(sim.explosions.some((ex) => ex.colorHex === "#FF5418")).toBe(true);
 
     // 4. Lethal crown kill grants GOON CRUSHED killfeed (220 pts), headPopped, and +180 bonus score
+    sim.stats.kills = 5;
     const scoreBeforeKill = sim.computeScoreAndRank().score;
     slamGoon.x = 0;
     slamGoon.z = -52;
@@ -3444,10 +3488,12 @@ describe("SludgeSquadSimulation", () => {
     const unlit = sim.enemies[0];
     expect(unlit).toBeDefined();
     if (unlit) {
-      unlit.x = floodSlot.x + 20;
-      unlit.z = floodSlot.z;
+      unlit.x = floodSlot.x;
+      unlit.z = floodSlot.z + 20;
+      unlit.y = sampleTerrainHeight(unlit.x, unlit.z);
       unlit.hp = 500;
-      sim.setPlayerPose(unlit.x, unlit.z - 8, 0, 0.08);
+      const drop = sampleTerrainHeight(unlit.x, unlit.z - 8) - unlit.y;
+      sim.setPlayerPose(unlit.x, unlit.z - 8, 0, 0.08 + Math.atan2(drop, 8));
       sim.player.adsBlend = 1;
       sim.player.fireCooldownSec = 0;
       sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
@@ -4190,9 +4236,10 @@ describe("SludgeSquadSimulation", () => {
     const dry2 = sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
     expect(dry2.some((e) => e.type === "dry-fire")).toBe(false);
 
-    // 4. Grenade throw & bounce emit grenade-bounce
-    const throwEv = sim.step(FIXED_DT, emptyInput({ grenadePressed: true }));
-    expect(throwEv.some((e) => e.type === "grenade-bounce")).toBe(true);
+    // 4. Grenade throw emits grenade-throw, and grenade-bounce only once it lands
+    const throwEv = throwAndRelease(sim);
+    expect(throwEv.some((e) => e.type === "grenade-throw")).toBe(true);
+    expect(throwEv.some((e) => e.type === "grenade-bounce")).toBe(false);
     const bounceEv = stepFrames(sim, 60, emptyInput());
     expect(bounceEv.some((e) => e.type === "grenade-bounce")).toBe(true);
 
@@ -4704,7 +4751,7 @@ describe("SludgeSquadSimulation", () => {
     sim.player.meleeHitstopSec = 0;
     sim.player.grenades = 3;
     sim.player.grenadeCooldownSec = 0;
-    sim.step(FIXED_DT, emptyInput({ grenadePressed: true }));
+    throwAndRelease(sim);
     expect(sim.projectiles.some((p) => p.kind === "molotov")).toBe(true);
     const molotovEv = stepFrames(sim, 90, emptyInput());
     expect(molotovEv.some((e) => e.type === "molotov-shatter")).toBe(true);
@@ -4714,7 +4761,7 @@ describe("SludgeSquadSimulation", () => {
     sim.enemies = [];
     sim.setPlayerPose(0, -60, 0, 0);
     sim.player.grenadeCooldownSec = 0;
-    sim.step(FIXED_DT, emptyInput({ grenadePressed: true }));
+    throwAndRelease(sim);
     expect(sim.projectiles.some((p) => p.kind === "bait-grenade")).toBe(true);
     stepFrames(sim, 60, emptyInput());
     expect(sim.baitLure.active).toBe(true);
@@ -5401,7 +5448,7 @@ describe("SludgeSquadSimulation", () => {
 
     // Move physically onto the landed chopper boarding pad -> wins & grants +150 Sludge Seed XP!
     extSim.setPlayerPose(extSim.world.extractionCenter.x, extSim.world.extractionCenter.z, 0, 0);
-    stepFrames(extSim, 20, emptyInput());
+    stepFrames(extSim, 180, emptyInput());
     expect(extSim.mode).toBe("victory");
     const baseWin = new SludgeSquadSimulation("strike", 969);
     baseWin.startMission("strike", "sludge-valley");
@@ -5513,5 +5560,1404 @@ describe("SludgeSquadSimulation", () => {
     }
     expect(smgMagOutProgress).toBeGreaterThanOrEqual(0.2);
     expect(smgMagOutProgress).toBeLessThan(0.28);
+  });
+});
+
+describe("SludgeSquadSimulation audit fixes (2026-12)", () => {
+  /** A started mission with no enemies, spawns, squadmates or barrels, so one behaviour can be watched. */
+  function arena(
+    operation: OperationId = "sludge-valley",
+    classId: CommandoClassId = "strike",
+  ): SludgeSquadSimulation {
+    const sim = new SludgeSquadSimulation(classId, 41, operation);
+    sim.startMission(classId, operation);
+    sim.squadmates.length = 0;
+    sim.barrels = [];
+    hush(sim);
+    return sim;
+  }
+
+  function hush(sim: SludgeSquadSimulation): void {
+    sim.enemies = [];
+    for (const nest of sim.nests) {
+      nest.spawnTimerSec = 1e9;
+    }
+  }
+
+  function addEnemy(
+    sim: SludgeSquadSimulation,
+    x: number,
+    z: number,
+    kind: EnemyKind = "roamer",
+    hp = 1e5,
+  ): EnemySimState {
+    sim.spawnHordeAround(x, z, 1);
+    const spawned = sim.enemies.at(-1);
+    if (!spawned) throw new Error("spawnHordeAround added nothing");
+    const enemy: EnemySimState = { ...spawned, kind };
+    sim.enemies[sim.enemies.length - 1] = enemy;
+    enemy.emergeSec = 0;
+    enemy.x = x;
+    enemy.z = z;
+    enemy.y = sampleTerrainHeight(x, z);
+    enemy.hp = hp;
+    enemy.maxHp = hp;
+    return enemy;
+  }
+
+  function eventsOf<T extends SimEvent["type"]>(
+    events: readonly SimEvent[],
+    type: T,
+  ): Extract<SimEvent, { type: T }>[] {
+    return events.filter((e): e is Extract<SimEvent, { type: T }> => e.type === type);
+  }
+
+  const DRIVE = emptyInput({ moveY: -1 });
+
+  describe("vehicle contact", () => {
+    // The Blast Gate wall runs along x at z = 10.6; the truck drives along its south face
+    function scrape(deg: number, hz: number): { speed: number; moved: number } {
+      const sim = arena();
+      sim.setVehiclePose(9, 8.3, Math.PI / 2 - (deg * Math.PI) / 180, 14);
+      sim.setInVehicle(true);
+      const startX = sim.vehicle.x;
+      stepFrames(sim, Math.round(1.5 * hz), DRIVE, 1 / hz);
+      return { speed: sim.vehicle.speed, moved: sim.vehicle.x - startX };
+    }
+
+    it.each([3, 15, 30])("slides along a wall hit at %i degrees and keeps driving", (deg) => {
+      const fast = scrape(deg, 60);
+      const slow = scrape(deg, 30);
+      expect(fast.speed).toBeGreaterThan(9);
+      expect(fast.moved).toBeGreaterThan(14);
+      expect(slow.moved / fast.moved).toBeGreaterThan(0.93);
+      expect(slow.moved / fast.moved).toBeLessThan(1.07);
+    });
+
+    it("stops dead when driven straight into the wall, and can reverse out", () => {
+      const sim = arena();
+      sim.setVehiclePose(-40, 2, 0, 14);
+      sim.setInVehicle(true);
+      stepFrames(sim, 60, DRIVE);
+      expect(Math.abs(sim.vehicle.speed)).toBeLessThan(1);
+      const wallZ = sim.vehicle.z;
+      stepFrames(sim, 60, emptyInput({ moveY: 1 }));
+      expect(sim.vehicle.z).toBeLessThan(wallZ - 2);
+    });
+
+    it("slides past a boulder clipped with the corner", () => {
+      const sim = arena("slob-blitz");
+      const boulder = sim.world.boulders.find((b) => {
+        for (let dz = -12; dz <= 8; dz += 1) {
+          const r = resolveCircleWorldCollisions(
+            sim.world,
+            false,
+            b.x + b.colliderRadius + 3.4,
+            b.z + dz,
+            2.2,
+          );
+          if (r.collided || sampleMudFactor(sim.world, b.x, b.z + dz) > 0) return false;
+        }
+        return true;
+      });
+      if (!boulder) throw new Error("no boulder with an open lane");
+      sim.setVehiclePose(boulder.x + boulder.colliderRadius + 1.6, boulder.z - 11, 0, 14);
+      sim.setInVehicle(true);
+      stepFrames(sim, 90, DRIVE);
+      expect(sim.vehicle.z).toBeGreaterThan(boulder.z + 3);
+    });
+  });
+
+  it("drives out of every operation's spawn on the opening heading without touching anything", () => {
+    for (const operation of ["sludge-valley", "red-tide", "slob-blitz"] as const) {
+      const sim = arena(operation);
+      const startX = sim.vehicle.x;
+      const startZ = sim.vehicle.z;
+      const startYaw = sim.vehicle.yaw;
+      sim.setInVehicle(true);
+      for (let i = 0; i < 220; i += 1) {
+        hush(sim);
+        sim.step(FIXED_DT, DRIVE);
+      }
+      // Any contact turns the nose along the surface it touched
+      expect(sim.vehicle.yaw, operation).toBeCloseTo(startYaw, 6);
+      const travelled = Math.hypot(sim.vehicle.x - startX, sim.vehicle.z - startZ);
+      expect(travelled, operation).toBeGreaterThan(24);
+    }
+  });
+
+  describe("vehicle clingers", () => {
+    it("are not killed as roadkill by the vehicle they hang on", () => {
+      const sim = arena();
+      sim.setVehiclePose(0, -44, 0, 0);
+      sim.setInVehicle(true);
+      sim.attachVehicleClinger(4);
+      const events = stepFrames(sim, 150, DRIVE);
+      expect(sim.vehicle.clingerCount).toBe(4);
+      expect(eventsOf(events, "enemy-killed")).toHaveLength(0);
+    });
+
+    it("can be shaken off by swerving at the speed a loaded truck reaches", () => {
+      const sim = arena();
+      sim.setVehiclePose(0, -44, 0, 8);
+      sim.setInVehicle(true);
+      sim.attachVehicleClinger(4);
+      stepFrames(sim, 30, DRIVE);
+      expect(sim.vehicle.clingerCount).toBe(4);
+      stepFrames(sim, 75, emptyInput({ moveY: -1, moveX: 1 }));
+      expect(sim.vehicle.clingerCount).toBe(0);
+    });
+  });
+
+  describe("siege and boss balance", () => {
+    it("lets only one stalker line up a laser at a time", () => {
+      const sim = arena("red-tide");
+      sim.godMode = true;
+      const { x, z } = sim.player;
+      const pack = [-6, 0, 6].map((dx) => sim.spawnSpecialEnemy("stalker", x + dx, z + 14));
+      let shots = 0;
+      for (let i = 0; i < 60 * 12; i += 1) {
+        for (const event of sim.step(FIXED_DT, emptyInput())) {
+          if (event.type === "stalker-screech") shots += 1;
+        }
+        for (const stalker of pack) if (stalker) stalker.hp = stalker.maxHp;
+        const aiming = sim.enemies.filter((e) => e.alive && e.stalkerTelegraphSec > 0);
+        expect(aiming.length).toBeLessThanOrEqual(1);
+      }
+      expect(shots).toBeGreaterThan(4);
+    });
+
+    it("sends flank pushes through a church wave no faster than every five seconds", () => {
+      const sim = arena("red-tide");
+      sim.godMode = true;
+      sim.setChurchWave(1);
+      const pushes: number[] = [];
+      for (let i = 0; i < 60 * 21; i += 1) {
+        for (const event of sim.step(FIXED_DT, emptyInput())) {
+          if (event.type === "horde-roar" && event.z === 56) pushes.push(i / 60);
+        }
+      }
+      expect(pushes.length).toBeGreaterThanOrEqual(3);
+      expect(pushes.length).toBeLessThanOrEqual(4);
+      for (let i = 1; i < pushes.length; i += 1) {
+        expect((pushes[i] ?? 0) - (pushes[i - 1] ?? 0)).toBeGreaterThan(4.9);
+      }
+    });
+
+    it("leaves time to breathe between pushes at the extraction", () => {
+      const sim = arena("sludge-valley");
+      sim.godMode = true;
+      sim.openBlastGate();
+      sim.triggerExtractionPhase();
+      const pushes: number[] = [];
+      for (let i = 0; i < 60 * 24; i += 1) {
+        for (const event of sim.step(FIXED_DT, emptyInput())) {
+          if (event.type === "horde-roar") pushes.push(i / 60);
+        }
+      }
+      expect(pushes.length).toBeGreaterThanOrEqual(3);
+      for (let i = 1; i < pushes.length; i += 1) {
+        expect((pushes[i] ?? 0) - (pushes[i - 1] ?? 0)).toBeGreaterThan(5.5);
+      }
+    });
+
+    it("raises zombies where they can reach the player, not behind the churchyard walls", () => {
+      const nav = createNavField();
+      let spawned = 0;
+      let sealedOff = 0;
+      for (const side of [-16, 16]) {
+        for (let round = 0; round < 40; round += 1) {
+          const sim = arena("red-tide");
+          sim.godMode = true;
+          sim.openBlastGate();
+          sim.setPlayerPose(0, 46, 0);
+          for (let i = 0; i < round; i += 1) sim.spawnHordeAround(side, 56, 1);
+          sim.step(FIXED_DT, emptyInput());
+          sim.enemies = [];
+          sim.spawnHordeAround(side, 56, 8);
+          updateNavField(nav, sim.world, true, 0, 46);
+          for (const enemy of sim.enemies) {
+            spawned += 1;
+            if (!Number.isFinite(sampleNavDistance(nav, enemy.x, enemy.z))) sealedOff += 1;
+          }
+        }
+      }
+      expect(spawned).toBeGreaterThan(500);
+      expect(sealedOff / spawned).toBeLessThan(0.002);
+    });
+
+    it("keeps the boss alive for a real fight against every mounted gun", () => {
+      const times: string[] = [];
+      for (const kind of ["maverick", "thunder", "ambulance"] as const) {
+        const sim = arena("sludge-valley");
+        sim.godMode = true;
+        sim.openBlastGate();
+        sim.selectVehicle(kind);
+        const { x, z } = sim.world.extractionCenter;
+        sim.spawnSlobBossAt(x, z);
+        const boss = sim.enemies.find((e) => e.kind === "slob-boss");
+        if (!boss) throw new Error("no boss");
+        sim.vehicle.x = x;
+        sim.vehicle.z = z - 9;
+        sim.vehicle.yaw = 0;
+        sim.setInVehicle(true);
+        sim.vehicle.turretYaw = 0;
+        let sec = 0;
+        while (boss.alive && sec < 60) {
+          boss.x = x;
+          boss.z = z;
+          boss.bossAttackKind = "none";
+          sim.vehicle.turretYaw = 0;
+          sim.vehicle.turretPitch = 0;
+          sim.vehicle.x = x;
+          sim.vehicle.z = z - 9;
+          sim.vehicle.fuel = sim.vehicle.maxFuel;
+          sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+          sec += FIXED_DT;
+        }
+        expect(boss.alive, kind).toBe(false);
+        times.push(`${kind} ${sec.toFixed(1)}`);
+        expect(sec, times.join()).toBeGreaterThan(10);
+        expect(sec, kind).toBeLessThan(45);
+      }
+    });
+  });
+
+  describe("solid boss", () => {
+    function withBoss(operation: OperationId = "sludge-valley"): {
+      sim: SludgeSquadSimulation;
+      boss: EnemySimState;
+    } {
+      const sim = arena(operation);
+      sim.godMode = true;
+      sim.openBlastGate();
+      const { x, z } = sim.world.extractionCenter;
+      sim.spawnSlobBossAt(x, z);
+      const boss = sim.enemies.find((e) => e.kind === "slob-boss");
+      if (!boss) throw new Error("no boss");
+      return { sim, boss };
+    }
+
+    /** Smallest distance between his middle and the player's eye over the steps. */
+    function closest(
+      sim: SludgeSquadSimulation,
+      boss: EnemySimState,
+      frames: number,
+      input: (i: number) => SimInputFrame,
+    ): number {
+      let least = Infinity;
+      for (let i = 0; i < frames; i += 1) {
+        sim.step(FIXED_DT, input(i));
+        least = Math.min(least, Math.hypot(sim.player.x - boss.x, sim.player.z - boss.z));
+      }
+      return least;
+    }
+
+    const towards = (sim: SludgeSquadSimulation, boss: EnemySimState): number =>
+      Math.atan2(boss.x - sim.player.x, boss.z - sim.player.z);
+
+    it("cannot be walked, sprinted or dodged through", () => {
+      const { sim, boss } = withBoss();
+      sim.setPlayerPose(boss.x, boss.z - 7, 0);
+      const least = closest(sim, boss, 600, (i) => {
+        sim.player.yaw = towards(sim, boss);
+        return emptyInput({ moveY: -1, sprintHeld: true, dodgePressed: i % 60 === 0 });
+      });
+      expect(least).toBeGreaterThan(BOSS_BODY_RADIUS_M + 0.5);
+      expect(least).toBeLessThan(4);
+    });
+
+    it("stops at the player instead of running over the camera when he charges", () => {
+      for (const operation of ["sludge-valley", "red-tide", "slob-blitz"] as const) {
+        for (const bearing of [0, 1, 2, 3, 4, 5]) {
+          const { sim, boss } = withBoss(operation);
+          const { x, z } = sim.world.extractionCenter;
+          sim.setPlayerPose(x + Math.sin(bearing) * 9, z + Math.cos(bearing) * 9, 0);
+          boss.bossAttackKind = "charge-windup";
+          boss.bossAttackTimerSec = 0.02;
+          expect(
+            closest(sim, boss, 240, () => emptyInput()),
+            operation,
+          ).toBeGreaterThan(BOSS_BODY_RADIUS_M + 0.5);
+        }
+      }
+    });
+
+    it("lets a player he has backed into a corner get out", () => {
+      const { sim, boss } = withBoss();
+      const wall = sim.world.colliders.find((c) => c.kind === "wall" && c.maxX - c.minX > 20);
+      if (!wall) throw new Error("no wall");
+      // A made-up corner between the wall's south face and a slab
+      const x = (wall.minX + wall.maxX) / 2;
+      const z = wall.minZ;
+      const slab = { id: "corner", kind: "wall", height: 6, minX: x, maxX: x + 1 } as const;
+      sim.world = {
+        ...sim.world,
+        colliders: [...sim.world.colliders, { ...slab, minZ: z - 12, maxZ: z }],
+      };
+      sim.setPlayerPose(x - 0.6, z - 0.6, 0);
+      boss.x = x - 2.3;
+      boss.z = z - 2.3;
+      boss.bossAttackKind = "slam-windup";
+      boss.bossAttackTimerSec = 5;
+      closest(sim, boss, 150, () => {
+        sim.player.yaw = -Math.PI / 2;
+        return emptyInput({ moveY: -1 });
+      });
+      expect(sim.player.x).toBeLessThan(x - 4);
+    });
+
+    it("bumps a ramming vehicle back and never lets it drive through him", () => {
+      const { sim, boss } = withBoss();
+      sim.setVehiclePose(boss.x, boss.z - 16, 0, 16);
+      sim.setInVehicle(true);
+      const before = boss.hp;
+      let backwards = false;
+      let least = Infinity;
+      for (let i = 0; i < 240; i += 1) {
+        boss.attackCooldownSec = 9;
+        sim.step(FIXED_DT, emptyInput({ moveY: -1 }));
+        backwards ||= sim.vehicle.speed < -1;
+        least = Math.min(least, Math.hypot(sim.vehicle.x - boss.x, sim.vehicle.z - boss.z));
+      }
+      expect(backwards).toBe(true);
+      expect(boss.hp).toBeLessThan(before);
+      // Half the hull's width plus his body: nothing of the hull is ever inside him
+      expect(least).toBeGreaterThan(1.28 + BOSS_BODY_RADIUS_M - 0.02);
+    });
+  });
+
+  it("lands the chopper on nobody and shows it on the ground before the mission ends", () => {
+    for (const [dx, dz] of [
+      [0, 0],
+      [-5, 3.4],
+      [-5, 2.2],
+      [3, 4],
+    ] as const) {
+      const sim = arena();
+      sim.godMode = true;
+      sim.triggerExtractionPhase();
+      hush(sim);
+      const pad = sim.world.extractionCenter;
+      sim.setPlayerPose(pad.x + dx, pad.z + dz, 0);
+      sim.extractionRemainingSec = 14;
+      let landedSec = 0;
+      let last = { x: sim.player.x, z: sim.player.z };
+      for (let i = 0; i < 60 * 25 && sim.mode === "playing"; i += 1) {
+        const home = Math.atan2(pad.x - sim.player.x, pad.z - 1 - sim.player.z);
+        sim.player.yaw = home;
+        const ready = sim.extractionReadyToBoard;
+        hush(sim);
+        sim.step(FIXED_DT, emptyInput({ moveY: ready ? -1 : 0 }));
+        // Eased aside, not teleported
+        expect(Math.hypot(sim.player.x - last.x, sim.player.z - last.z)).toBeLessThan(0.3);
+        last = { x: sim.player.x, z: sim.player.z };
+        if (sim.extractionReadyToBoard) {
+          landedSec += FIXED_DT;
+          const inX = Math.abs(sim.player.x - pad.x - CHOPPER_BODY.x) < CHOPPER_BODY.halfX;
+          const inZ = Math.abs(sim.player.z - pad.z - CHOPPER_BODY.z) < CHOPPER_BODY.halfZ;
+          expect(inX && inZ).toBe(false);
+        }
+      }
+      expect(sim.mode).toBe("victory");
+      expect(landedSec).toBeGreaterThan(1.8);
+      expect(landedSec).toBeLessThan(5);
+    }
+  });
+
+  it("stands a crouching player up when they go down", () => {
+    const sim = arena();
+    sim.setCrouching(true);
+    sim.setPlayerDowned(true);
+    expect(sim.player.crouching).toBe(false);
+  });
+
+  it("makes trees and roadside rocks solid for people, vehicles and squadmates alike", () => {
+    for (const operation of ["sludge-valley", "red-tide", "slob-blitz"] as const) {
+      const sim = arena(operation);
+      const { world } = sim;
+      const free = { x: 0, z: 0, collided: false };
+      const inReach = (p: { x: number; z: number }): boolean =>
+        Math.max(Math.abs(p.x), Math.abs(p.z)) < world.arenaHalfExtent - 1;
+      const solids = [
+        ...getWorldPines(world)
+          .filter(inReach)
+          .map((p) => ({ ...p, r: p.trunkRadius })),
+        ...getWorldRocks(world)
+          .filter(inReach)
+          .map((p) => ({ ...p, r: Math.min(p.solidX, p.solidZ) })),
+      ];
+      expect(solids.length).toBeGreaterThan(20);
+      for (const { x, z, r } of solids) {
+        resolveCircleWorldCollisions(world, true, x + r * 0.5, z, 0.55, free);
+        expect(free.collided, `${operation} ${String(x)},${String(z)}`).toBe(true);
+      }
+      const places = [
+        ...world.nestSpawns,
+        ...world.fortificationSlots,
+        ...world.crateSpawns,
+        ...world.barrelSpawns,
+        ...world.fuelCanSpawns,
+        world.playerSpawn,
+        world.maverickSpawn,
+        world.sludgeSeedSpawn,
+      ];
+      const nav = createNavField();
+      updateNavField(nav, world, true, world.playerSpawn.x, world.playerSpawn.z);
+      for (const p of places) {
+        expect(
+          sampleNavDistance(nav, p.x, p.z),
+          `${operation} ${String(p.x)},${String(p.z)}`,
+        ).toBeLessThan(400);
+        for (const s of solids) {
+          expect(Math.hypot(p.x - s.x, p.z - s.z)).toBeGreaterThan(s.r + 0.9);
+        }
+      }
+      const pad = world.extractionCenter;
+      for (const s of solids) {
+        expect(Math.hypot(pad.x - s.x, pad.z - s.z)).toBeGreaterThan(pad.radius);
+      }
+    }
+  });
+
+  it("stops bullets at a roadside rock", () => {
+    const sim = arena();
+    const rock = getWorldRocks(sim.world).find((r) => r.x < -40 && r.z < 0);
+    if (!rock) throw new Error("no rock");
+    const y = sampleTerrainHeight(rock.x, rock.z) + 1;
+    const hit = raycastRocks(sim.world, rock.x - 12, y, rock.z, 1, 0, 0, 30);
+    expect(hit).toBeCloseTo(12 - rock.solidX, 5);
+    expect(raycastRocks(sim.world, rock.x - 12, y + 12, rock.z, 1, 0, 0, 30)).toBeNull();
+  });
+
+  describe("vehicle aim", () => {
+    /** Points the active camera's crosshair at the enemy and counts hits over two seconds of fire. */
+    function hitsFrom(mode: "chase" | "cab", bearingRad: number, distance: number): number {
+      const sim = arena();
+      sim.setVehiclePose(60, -36, 0, 0);
+      sim.setInVehicle(true);
+      sim.setVehicleCameraMode(mode);
+      const v = sim.vehicle;
+      const homeX = v.x;
+      const homeZ = v.z;
+      const x = homeX + Math.sin(bearingRad) * distance;
+      const z = homeZ + Math.cos(bearingRad) * distance;
+      const enemy = addEnemy(sim, x, z);
+      const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
+      const aim = (): void => {
+        for (let i = 0; i < 12; i += 1) {
+          if (mode === "chase") {
+            const half = sim.world.arenaHalfExtent;
+            computeVehicleChaseCameraPose(half, v.x, v.y, v.z, v.turretYaw, v.turretPitch, pose);
+          } else {
+            computeVehicleCabCameraPose(
+              v.kind,
+              v.x,
+              v.y - v.mudDepth * VEHICLE_MUD_SINK_M,
+              v.z,
+              v.yaw,
+              v.turretYaw,
+              v.turretPitch,
+              v.pitchTilt,
+              v.rollTilt,
+              pose,
+            );
+          }
+          const dx = x - pose.x;
+          const dz = z - pose.z;
+          const dy = enemy.y + enemy.height * 0.55 - pose.y;
+          v.turretYaw += Math.atan2(dx, dz) - pose.yaw;
+          const pitch = v.turretPitch + Math.atan2(-dy, Math.hypot(dx, dz)) - pose.pitch;
+          v.turretPitch = Math.max(-0.52, Math.min(0.24, pitch));
+        }
+      };
+      aim();
+      let hits = 0;
+      for (let i = 0; i < 120; i += 1) {
+        enemy.x = x;
+        enemy.z = z;
+        enemy.emergeSec = 0.5;
+        v.x = homeX;
+        v.z = homeZ;
+        v.speed = 0;
+        const before = enemy.hp;
+        sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+        if (enemy.hp < before) hits += 1;
+      }
+      return hits;
+    }
+
+    it.each([5, 10, 25])("cab shots land on the cab crosshair at %i m", (distance) => {
+      expect(hitsFrom("cab", 0, distance)).toBeGreaterThan(15);
+      expect(hitsFrom("cab", 0.8, distance)).toBeGreaterThan(15);
+    });
+
+    it.each([3, 6, 20])("chase shots land on the chase crosshair at %i m", (distance) => {
+      expect(hitsFrom("chase", 0, distance)).toBeGreaterThan(15);
+      expect(hitsFrom("chase", Math.PI / 2, distance)).toBeGreaterThan(15);
+    });
+
+    it("pings what the cab crosshair points at", () => {
+      const sim = arena();
+      sim.setVehiclePose(-45, -30, 0, 0);
+      sim.setInVehicle(true);
+      sim.setVehicleCameraMode("cab");
+      const v = sim.vehicle;
+      const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
+      v.turretYaw = -1;
+      v.turretPitch = 0.2;
+      computeVehicleCabCameraPose(
+        v.kind,
+        v.x,
+        v.y - v.mudDepth * VEHICLE_MUD_SINK_M,
+        v.z,
+        v.yaw,
+        v.turretYaw,
+        v.turretPitch,
+        v.pitchTilt,
+        v.rollTilt,
+        pose,
+      );
+      expect(sim.triggerPingAtAim()).toBe(true);
+      const ping = sim.activePing;
+      if (ping?.kind !== "move") throw new Error("expected a ground ping");
+      const range = Math.hypot(ping.x - pose.x, ping.z - pose.z);
+      const sideways =
+        (ping.x - pose.x) * Math.cos(pose.yaw) - (ping.z - pose.z) * Math.sin(pose.yaw);
+      expect(range).toBeGreaterThan(3);
+      expect(Math.abs(sideways)).toBeLessThan(0.15);
+    });
+  });
+
+  describe("walking around walls", () => {
+    it("squadmates reach a downed player on the far side of the gate wall", () => {
+      const sim = new SludgeSquadSimulation("strike", 41);
+      sim.startMission("strike", "sludge-valley");
+      sim.openBlastGate();
+      sim.barrels = [];
+      sim.setPlayerPose(-28, 16, 0);
+      for (const mate of sim.squadmates) {
+        mate.x = -28 + mate.index * 2;
+        mate.z = 9.5;
+      }
+      sim.setPlayerDowned(true);
+      let elapsed = 0;
+      while (sim.player.downed && elapsed < 15) {
+        hush(sim);
+        sim.step(FIXED_DT, emptyInput());
+        elapsed += FIXED_DT;
+      }
+      expect(sim.player.downed).toBe(false);
+      expect(sim.player.cocooned).toBe(false);
+      expect(elapsed).toBeLessThan(9);
+    });
+
+    it("zombies walk through the open gate to a player behind the wall", () => {
+      const sim = arena();
+      sim.godMode = true;
+      sim.openBlastGate();
+      sim.setPlayerPose(-26, 20, 0);
+      const enemy = addEnemy(sim, -26, 4);
+      for (let i = 0; i < 60 * 25; i += 1) {
+        sim.enemies = [enemy];
+        sim.step(FIXED_DT, emptyInput());
+        if (Math.hypot(enemy.x - sim.player.x, enemy.z - sim.player.z) < 3) break;
+      }
+      expect(Math.hypot(enemy.x - sim.player.x, enemy.z - sim.player.z)).toBeLessThan(3);
+    });
+
+    it("a zombie wedged between two obstacles backs out", () => {
+      const sim = arena("slob-blitz");
+      sim.godMode = true;
+      sim.setPlayerPose(0, 68, 0);
+      const enemy = addEnemy(sim, -22.02, 62.88, "sprinter");
+      for (let i = 0; i < 60 * 15; i += 1) {
+        sim.enemies = [enemy];
+        sim.step(FIXED_DT, emptyInput());
+      }
+      expect(Math.hypot(enemy.x - sim.player.x, enemy.z - sim.player.z)).toBeLessThan(4);
+    });
+  });
+
+  it("a squadmate shoots the zombie it can see when a nearer one is hidden behind a wall", () => {
+    const sim = new SludgeSquadSimulation("strike", 41);
+    sim.startMission("strike", "sludge-valley");
+    sim.godMode = true;
+    sim.squadmates.length = 1;
+    const mate = sim.squadmates[0];
+    if (!mate) throw new Error("no squadmate");
+    sim.setPlayerPose(-40, 6, 0);
+    hush(sim);
+    const visible = addEnemy(sim, -34, -2);
+    const hidden = addEnemy(sim, -40, 15.5);
+    const events: SimEvent[] = [];
+    for (let i = 0; i < 180; i += 1) {
+      sim.enemies = [visible, hidden];
+      mate.x = -40;
+      mate.z = 8;
+      Object.assign(visible, { x: -34, z: -2, emergeSec: 1 });
+      Object.assign(hidden, { x: -40, z: 15.5, emergeSec: 1 });
+      events.push(...sim.step(FIXED_DT, emptyInput()));
+    }
+    expect(visible.hp).toBeLessThan(visible.maxHp);
+    expect(hidden.hp).toBe(hidden.maxHp);
+
+    // Each of those shots is audible from where the squadmate stands
+    const shots = eventsOf(events, "squad-fire");
+    expect(shots.length).toBeGreaterThanOrEqual(4);
+    expect(shots[0]?.classId).toBe(mate.classId);
+    expect(shots[0]?.x).toBeCloseTo(-40, 0);
+    expect(shots[0]?.z).toBeCloseTo(8, 0);
+    // ...and none of them lights up the player's own hitmarker
+    expect(eventsOf(events, "enemy-hit")).toHaveLength(0);
+    expect(sim.player.hitMarkerSec).toBe(0);
+  });
+
+  it("credits squadmate kills to the squadmate in the debrief", () => {
+    const sim = new SludgeSquadSimulation("strike", 41);
+    sim.startMission("strike", "sludge-valley");
+    sim.godMode = true;
+    sim.setPlayerPose(-45, -30, 0);
+    hush(sim);
+    const targets = [0, 1, 2, 3, 4, 5].map((k) =>
+      addEnemy(sim, -50 + k * 2, -16 - k, "roamer", 20),
+    );
+    for (let i = 0; i < 900 && targets.some((e) => e.alive); i += 1) {
+      sim.enemies = targets.filter((e) => sim.enemies.includes(e));
+      sim.step(FIXED_DT, emptyInput());
+    }
+    const debrief = sim.getHudSnapshot(false, "xbox", DEFAULT_PROGRESS, 0).squadDebrief ?? [];
+    expect(sim.stats.kills).toBe(6);
+    expect(debrief.find((d) => d.isPlayer)?.kills).toBe(0);
+    expect(debrief.reduce((sum, d) => sum + d.kills, 0)).toBe(6);
+  });
+
+  describe("sound events", () => {
+    it("spaces footsteps by the ground covered in each gait", () => {
+      const strideOf = (input: SimInputFrame, crouch = false): number => {
+        const sim = arena();
+        sim.setPlayerPose(0, -58, 0);
+        sim.setCrouching(crouch);
+        const stepZ: number[] = [];
+        for (let i = 0; i < 150; i += 1) {
+          const events = sim.step(FIXED_DT, input);
+          if (eventsOf(events, "footstep").length > 0) stepZ.push(sim.player.z);
+        }
+        return ((stepZ.at(-1) ?? 0) - (stepZ[0] ?? 0)) / (stepZ.length - 1);
+      };
+      const walk = strideOf(DRIVE);
+      const sprint = strideOf(emptyInput({ moveY: -1, sprintHeld: true }));
+      const crouch = strideOf(DRIVE, true);
+      expect(walk).toBeGreaterThan(1.9);
+      expect(walk).toBeLessThan(3);
+      expect(sprint).toBeGreaterThan(walk);
+      expect(crouch).toBeLessThan(walk);
+    });
+
+    it("takes no steps while pushing against a wall", () => {
+      const sim = arena();
+      sim.setPlayerPose(-40, 9.9, 0);
+      stepFrames(sim, 30, DRIVE);
+      const events = stepFrames(sim, 120, DRIVE);
+      expect(eventsOf(events, "footstep").length).toBeLessThanOrEqual(1);
+    });
+
+    it("reports jump, landing strength and dodge", () => {
+      const sim = arena();
+      sim.setPlayerPose(0, -58, 0);
+      const hop = sim.step(FIXED_DT, emptyInput({ jumpPressed: true }));
+      expect(eventsOf(hop, "player-jump")).toHaveLength(1);
+      const flatLanding = eventsOf(stepFrames(sim, 90), "player-land");
+      expect(flatLanding).toHaveLength(1);
+
+      sim.player.y += 6;
+      const hardLanding = eventsOf(stepFrames(sim, 120), "player-land");
+      expect(hardLanding).toHaveLength(1);
+      expect(hardLanding[0]?.impact).toBeGreaterThan(flatLanding[0]?.impact ?? 1);
+
+      const dodge = sim.step(FIXED_DT, emptyInput({ moveX: 1, dodgePressed: true }));
+      expect(eventsOf(dodge, "player-dodge")).toHaveLength(1);
+    });
+
+    it("cycles the shotgun a moment after the shot, and not when a reload interrupts", () => {
+      const sim = arena();
+      sim.player.activeWeapon = "holo-shotgun";
+      sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+      let cycleAt = -1;
+      let peakRatio = 0;
+      for (let i = 1; i <= 50; i += 1) {
+        const events = sim.step(FIXED_DT, emptyInput());
+        if (cycleAt < 0 && eventsOf(events, "weapon-cycle").length > 0) cycleAt = i * FIXED_DT;
+        peakRatio = Math.max(peakRatio, sim.player.weaponCycleRatio ?? 0);
+      }
+      expect(cycleAt).toBeGreaterThan(0.2);
+      expect(cycleAt).toBeLessThan(0.34);
+      expect(peakRatio).toBeGreaterThan(0.9);
+      expect(sim.player.weaponCycleRatio).toBe(0);
+
+      sim.player.fireCooldownSec = 0;
+      sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+      sim.triggerDebugReload();
+      expect(eventsOf(stepFrames(sim, 40), "weapon-cycle")).toHaveLength(0);
+    });
+
+    it("does not cycle after the last shell", () => {
+      const sim = arena();
+      sim.player.activeWeapon = "holo-shotgun";
+      sim.player.ammo["holo-shotgun"].mag = 1;
+      sim.player.ammo["holo-shotgun"].reserve = 0;
+      const events = [
+        ...sim.step(FIXED_DT, emptyInput({ fireHeld: true })),
+        ...stepFrames(sim, 40),
+      ];
+      expect(eventsOf(events, "weapon-fire")).toHaveLength(1);
+      expect(eventsOf(events, "weapon-cycle")).toHaveLength(0);
+    });
+
+    it("names the thrown item and places every kill", () => {
+      const sim = arena();
+      sim.setPlayerPose(-60, -34, 0);
+      sim.setLoadout({ throwable: "molotov" });
+      const thrown = sim.step(FIXED_DT, emptyInput({ grenadePressed: true }));
+      expect(eventsOf(thrown, "grenade-throw")).toEqual([
+        { type: "grenade-throw", kind: "molotov" },
+      ]);
+
+      sim.player.fireCooldownSec = 0;
+      const enemy = addEnemy(sim, -60, -28, "roamer", 1);
+      const kills = eventsOf(
+        stepFrames(sim, 20, emptyInput({ fireHeld: true, adsHeld: true })),
+        "enemy-killed",
+      );
+      expect(kills).toHaveLength(1);
+      expect(kills[0]?.x).toBeCloseTo(enemy.x, 0);
+      expect(kills[0]?.z).toBeCloseTo(enemy.z, 0);
+    });
+  });
+
+  it("keeps the dead boss in place with a counting death timer until the mission ends", () => {
+    const sim = arena();
+    sim.godMode = true;
+    sim.openBlastGate();
+    sim.spawnSlobBossAt(0, 62);
+    const boss = sim.enemies.find((e) => e.kind === "slob-boss");
+    if (!boss) throw new Error("no boss");
+    sim.setPlayerPose(0, 40, 0);
+    boss.hp = 1;
+    stepFrames(sim, 60, emptyInput({ fireHeld: true, adsHeld: true }));
+    expect(boss.alive).toBe(false);
+    expect(boss.deathDurationSec).toBe(BOSS_DEATH_ANIM_SEC);
+    expect(sim.stage).toBe("extraction");
+    stepFrames(sim, 60 * 6);
+    expect(sim.enemies).toContain(boss);
+    expect(boss.deathElapsedSec).toBeGreaterThan(BOSS_DEATH_ANIM_SEC);
+  });
+
+  it("draws a goon slam as a ground slam, not a fireball", () => {
+    const sim = arena();
+    sim.godMode = true;
+    sim.setPlayerPose(-45, -30, 0);
+    const goon = sim.spawnGoonAt(-45, -26);
+    goon.attackCooldownSec = 0;
+    let slam: string | undefined;
+    for (let i = 0; i < 240 && slam === undefined; i += 1) {
+      sim.enemies = [goon];
+      sim.step(FIXED_DT, emptyInput());
+      slam = sim.explosions.find((e) => e.ttlSec > 0 && e.colorHex === "#FF5418")?.style;
+    }
+    expect(slam).toBe("ground-slam");
+  });
+
+  describe("balance", () => {
+    it("the Blast Gate shrugs off a magazine of rifle fire but opens to the winch", () => {
+      const sim = arena();
+      const full = sim.blastGateHp;
+      sim.setPlayerPose(0, 0, 0, 0);
+      stepFrames(sim, 84, emptyInput({ fireHeld: true, adsHeld: true }));
+      expect(sim.blastGateHp).toBeLessThan(full);
+      expect(sim.blastGateHp).toBeGreaterThan(full * 0.75);
+
+      sim.setVehiclePose(0, 2, 0, 0);
+      sim.setInVehicle(true);
+      stepFrames(sim, 120, emptyInput({ winchHeld: true }));
+      expect(sim.blastGateOpen).toBe(true);
+    });
+
+    it("the Slob Boss lives long enough under full squad fire to make its first attack", () => {
+      const sim = new SludgeSquadSimulation("strike", 41);
+      sim.startMission("strike", "sludge-valley");
+      sim.godMode = true;
+      sim.openBlastGate();
+      hush(sim);
+      sim.setPlayerPose(0, 46, 0);
+      sim.spawnSlobBossAt(0, 62);
+      const boss = sim.enemies.find((e) => e.kind === "slob-boss");
+      if (!boss) throw new Error("no boss");
+      let attacks = 0;
+      for (let i = 0; i < 60 * 20 && boss.alive && attacks === 0; i += 1) {
+        const p = sim.player;
+        p.ammo["assault-rifle"].mag = 30;
+        p.yaw = Math.atan2(boss.x - p.x, boss.z - p.z);
+        const drop = p.y + PLAYER_EYE_HEIGHT - (boss.y + boss.height * 0.6);
+        p.pitch = Math.atan2(drop, Math.hypot(boss.x - p.x, boss.z - p.z));
+        const events = sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+        attacks += eventsOf(events, "boss-attack").length;
+      }
+      expect(attacks).toBeGreaterThan(0);
+    });
+
+    it.each(["assault-rifle", "keris-smg", "flamethrower"] as const)(
+      "%s fires at its rated speed whatever the frame rate",
+      (weapon) => {
+        const shotsAt = (hz: number): number => {
+          const sim = arena();
+          sim.player.activeWeapon = weapon;
+          sim.player.yaw = Math.PI / 2;
+          const magBefore = sim.player.ammo[weapon].mag;
+          const seconds = 1;
+          stepFrames(sim, seconds * hz, emptyInput({ fireHeld: true }), 1 / hz);
+          return magBefore - sim.player.ammo[weapon].mag;
+        };
+        const nominal = 1 / WEAPON_SPECS[weapon].fireIntervalSec;
+        for (const hz of [30, 45, 50, 60, 144]) {
+          expect(Math.abs(shotsAt(hz) - nominal), `${String(hz)} Hz`).toBeLessThanOrEqual(1.01);
+        }
+      },
+    );
+  });
+
+  describe("vehicle repair", () => {
+    function beginRepair(armorRatio: number, wrecked: boolean): SludgeSquadSimulation {
+      const sim = arena();
+      const v = sim.vehicle;
+      v.armor = v.maxArmor * armorRatio;
+      if (wrecked) {
+        v.disabledSec = 6;
+        v.wrecked = true;
+      }
+      sim.setPlayerPose(v.x + Math.sin(v.yaw) * 3.2, v.z + Math.cos(v.yaw) * 3.2, v.yaw + Math.PI);
+      return sim;
+    }
+
+    /** Holds repair and taps once in the good zone when asked; returns the armor ratio it ends on. */
+    function finishRepair(sim: SludgeSquadSimulation, tapInZone: boolean): number {
+      let tapped = false;
+      for (let i = 0; i < 240; i += 1) {
+        const check = sim.repairSkillCheck;
+        const inZone =
+          check.active && check.cursor > check.zoneStart + 0.04 && check.cursor < check.zoneEnd;
+        const tap: boolean = tapInZone && !tapped && inZone;
+        tapped ||= tap;
+        const events = sim.step(
+          FIXED_DT,
+          emptyInput({
+            interactOrReloadHeld: true,
+            interactOrReloadPressed: i === 0,
+            skillCheckTapPressed: tap,
+          }),
+        );
+        if (eventsOf(events, "pickup-crate").length > 0) break;
+      }
+      return sim.vehicle.armor / sim.vehicle.maxArmor;
+    }
+
+    it.each([
+      [0, true],
+      [0.65, false],
+      [0.3, false],
+    ])("a good skill check at armor %d never ends worse than no check", (armor, wrecked) => {
+      const plain = finishRepair(beginRepair(armor, wrecked), false);
+      const skilled = finishRepair(beginRepair(armor, wrecked), true);
+      expect(plain).toBeGreaterThan(armor);
+      expect(skilled).toBeGreaterThanOrEqual(plain);
+    });
+
+    it("a supply crate clears the wreck, so the next field repair costs no part", () => {
+      const sim = beginRepair(0, true);
+      const crate = sim.crates[1];
+      if (!crate) throw new Error("no crate");
+      sim.setPlayerPose(crate.x, crate.z - 1.6, 0);
+      holdInteract(sim, 1.2);
+      expect(crate.available).toBe(false);
+      expect(sim.vehicle.wrecked).toBe(false);
+      expect(sim.vehicle.disabledSec).toBe(0);
+    });
+  });
+
+  describe("standing back up", () => {
+    function crowdedRevive(): SludgeSquadSimulation {
+      const sim = arena();
+      sim.setPlayerPose(-45, -30, 0);
+      sim.setPlayerDowned(true);
+      for (let k = 0; k < 5; k += 1) {
+        const enemy = addEnemy(sim, -45 + Math.sin(k * 1.25), -30 + Math.cos(k * 1.25));
+        enemy.attackCooldownSec = 0;
+      }
+      sim.setPlayerDowned(false);
+      return sim;
+    }
+
+    it("takes no damage for the first two seconds", () => {
+      const sim = crowdedRevive();
+      const hp = sim.player.hp;
+      stepFrames(sim, 120);
+      expect(sim.player.hp).toBeGreaterThanOrEqual(hp);
+      stepFrames(sim, 240);
+      expect(sim.player.hp).toBeLessThan(hp);
+    });
+
+    it("gives the protection up early when the player attacks", () => {
+      const sim = crowdedRevive();
+      stepFrames(sim, 66, emptyInput({ fireHeld: true }));
+      expect(sim.player.reviveGraceSec).toBe(0);
+    });
+  });
+
+  it("does not hand the player a hitmarker for the auto-turret's shots", () => {
+    const sim = arena();
+    sim.godMode = true;
+    sim.setPlayerPose(0, 60, 0);
+    sim.spareParts = 9;
+    const slot = sim.fortifications.find((f) => f.kind === "auto-turret");
+    if (!slot) throw new Error("no auto-turret slot");
+    expect(sim.buildFortification(slot.id)).toBe(true);
+    const target = addEnemy(sim, slot.x + 5, slot.z - 6);
+    let markerFrames = 0;
+    const events: SimEvent[] = [];
+    for (let i = 0; i < 180; i += 1) {
+      sim.enemies = [target];
+      events.push(...sim.step(FIXED_DT, emptyInput()));
+      if (sim.player.hitMarkerSec > 0) markerFrames += 1;
+    }
+    expect(target.hp).toBeLessThan(target.maxHp);
+    expect(eventsOf(events, "enemy-hit")).toHaveLength(0);
+    expect(markerFrames).toBe(0);
+  });
+
+  it("the ambulance heal pulse never lowers overhealed HP", () => {
+    const sim = arena("slob-blitz", "medic");
+    expect(sim.vehicle.kind).toBe("ambulance");
+    sim.setInVehicle(true);
+    sim.player.hp = 150;
+    sim.step(FIXED_DT, emptyInput({ empPressed: true }));
+    expect(sim.player.hp).toBeGreaterThan(149);
+  });
+
+  it("boards the vehicle while carrying a fuel can when the tank is already full", () => {
+    const sim = arena();
+    const v = sim.vehicle;
+    v.fuel = v.maxFuel;
+    sim.giveFuelCan();
+    sim.setPlayerPose(
+      v.x - Math.cos(v.yaw) * 2.6,
+      v.z + Math.sin(v.yaw) * 2.6,
+      v.yaw + Math.PI / 2,
+    );
+    holdInteract(sim, 0.7);
+    expect(sim.player.inVehicle).toBe(true);
+  });
+
+  it("only promises to build a pinged fortification when someone has the parts", () => {
+    const sim = new SludgeSquadSimulation("strike", 41);
+    sim.startMission("strike", "sludge-valley");
+    hush(sim);
+    const slot = sim.fortifications.find((f) => f.cost === 2);
+    if (!slot) throw new Error("no two-part slot");
+    const pingWith = (parts: number): string => {
+      sim.setPlayerPose(slot.x, slot.z - 9, 0, 0.1);
+      for (const mate of sim.squadmates) mate.spareParts = parts;
+      sim.clearRadio();
+      stepFrames(sim, 60 * 3);
+      sim.setPlayerPose(slot.x, slot.z - 9, 0, 0.1);
+      sim.step(FIXED_DT, emptyInput({ pingPressed: true }));
+      expect(sim.activePing?.kind).toBe("fortification");
+      return sim.radio?.text ?? "";
+    };
+    expect(pingWith(1)).toContain("needs 2 Spare Parts");
+    expect(pingWith(2)).toContain("spend parts to build it");
+  });
+
+  it("reloads when asked while fire is held down", () => {
+    const sim = arena();
+    sim.player.yaw = Math.PI / 2;
+    stepFrames(sim, 40, emptyInput({ fireHeld: true }));
+    const mag = sim.player.ammo["assault-rifle"].mag;
+    for (let i = 0; i < 24; i += 1) {
+      sim.step(
+        FIXED_DT,
+        emptyInput({
+          fireHeld: true,
+          interactOrReloadPressed: i === 0,
+          interactOrReloadHeld: i < 8,
+        }),
+      );
+    }
+    expect(sim.player.reloadingSec).toBeGreaterThan(0);
+    stepFrames(sim, 200, emptyInput({ fireHeld: true }));
+    expect(sim.player.ammo["assault-rifle"].mag).not.toBe(mag);
+  });
+
+  it("the live score starts at zero and does not tick down while idle", () => {
+    const sim = arena();
+    const scoreNow = (): number => sim.getHudSnapshot(false, "xbox", DEFAULT_PROGRESS, 0).score;
+    expect(scoreNow()).toBe(0);
+    sim.stats.kills = 5;
+    const before = scoreNow();
+    for (let i = 0; i < 600; i += 1) {
+      hush(sim);
+      sim.step(FIXED_DT, emptyInput());
+    }
+    expect(scoreNow()).toBe(before);
+  });
+
+  it("a held winch lets go at the pylon once instead of grabbing it again every frame", () => {
+    const sim = arena();
+    const pylon = sim.world.winchAnchors[0];
+    if (!pylon) throw new Error("no pylon");
+    sim.setVehiclePose(pylon.x, pylon.z - 8, 0, 0);
+    sim.setInVehicle(true);
+    let attachments = 0;
+    let wasActive = false;
+    const events: SimEvent[] = [];
+    for (let i = 0; i < 600; i += 1) {
+      events.push(...sim.step(FIXED_DT, emptyInput({ winchHeld: true })));
+      if (sim.vehicle.winchActive && !wasActive) attachments += 1;
+      wasActive = sim.vehicle.winchActive;
+    }
+    expect(attachments).toBe(1);
+    expect(eventsOf(events, "winch-tick").length).toBeLessThan(30);
+
+    // Letting go and pressing again still works
+    sim.step(FIXED_DT, emptyInput());
+    sim.setVehiclePose(pylon.x, pylon.z - 8, 0, 0);
+    sim.step(FIXED_DT, emptyInput({ winchHeld: true }));
+    expect(sim.vehicle.winchActive).toBe(true);
+  });
+
+  it("boulders stop bullets", () => {
+    const sim = arena();
+    let tested = 0;
+    for (const boulder of sim.world.boulders) {
+      const gap = boulder.colliderRadius + 1.9;
+      const px = boulder.x;
+      const pz = boulder.z - gap;
+      const ez = boulder.z + gap;
+      const open = [pz, ez].every(
+        (z) => !resolveCircleWorldCollisions(sim.world, false, px, z, 0.6).collided,
+      );
+      const eyeY = sampleTerrainHeight(px, pz) + PLAYER_EYE_HEIGHT;
+      const aimY = sampleTerrainHeight(px, ez) + 0.6;
+      const rockY = sampleTerrainHeight(boulder.x, boulder.z);
+      // Only rocks tall enough to cover the middle of the line of fire
+      if (!open || (eyeY + aimY) / 2 > rockY + boulder.scaleY * 0.7) continue;
+      sim.setPlayerPose(px, pz, 0, Math.atan2(eyeY - aimY, gap * 2));
+      const enemy = addEnemy(sim, px, ez);
+      for (let i = 0; i < 20; i += 1) {
+        Object.assign(enemy, { x: px, z: ez, emergeSec: 1 });
+        sim.enemies = [enemy];
+        sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+      }
+      expect(enemy.hp, boulder.id).toBe(enemy.maxHp);
+      tested += 1;
+    }
+    expect(tested).toBeGreaterThan(0);
+  });
+
+  it("lets go of a throwable a moment after the press, and keeps it if the throw is interrupted", () => {
+    const sim = new SludgeSquadSimulation("strike", 41);
+    sim.startMission();
+    sim.enemies = [];
+    sim.nests.forEach((n) => (n.destroyed = true));
+    const press = emptyInput({ grenadePressed: true });
+    const inAir = () => sim.projectiles.filter((p) => p.kind === "grenade").length;
+    const start = sim.player.grenades;
+
+    // Held for the wind-up, then released along the aim at that moment
+    expect(sim.step(FIXED_DT, press).some((e) => e.type === "grenade-throw")).toBe(true);
+    stepFrames(sim, 5);
+    expect([inAir(), sim.player.grenades]).toEqual([0, start]);
+    sim.setPlayerPose(sim.player.x, sim.player.z, Math.PI / 2, 0);
+    stepFrames(sim, 3);
+    expect([inAir(), sim.player.grenades]).toEqual([1, start - 1]);
+    const thrown = sim.projectiles.find((p) => p.kind === "grenade");
+    expect(thrown?.vx ?? 0).toBeGreaterThan(15);
+
+    // Mashing the button inside the cooldown throws nothing more
+    stepFrames(sim, 30, press);
+    expect(sim.player.grenades).toBe(start - 1);
+    stepFrames(sim, 60);
+
+    // Swapping weapons does not stop the left hand
+    sim.step(FIXED_DT, press);
+    sim.step(FIXED_DT, emptyInput({ cycleWeaponPressed: true }));
+    stepFrames(sim, 10);
+    expect(sim.player.grenades).toBe(start - 2);
+    stepFrames(sim, 60);
+
+    // Going down or boarding does: nothing is thrown, nothing is spent, and it is ready at once
+    for (const interrupt of ["downed", "vehicle"] as const) {
+      sim.projectiles = [];
+      sim.step(FIXED_DT, press);
+      if (interrupt === "downed") sim.setPlayerDowned(true);
+      else sim.setInVehicle(true);
+      stepFrames(sim, 12);
+      expect([inAir(), sim.player.grenades], interrupt).toEqual([0, start - 2]);
+      if (interrupt === "downed") sim.setPlayerDowned(false);
+      else sim.setInVehicle(false);
+      stepFrames(sim, 12);
+      expect([inAir(), sim.player.grenadeCooldownSec], interrupt).toEqual([0, 0]);
+    }
+    expect(start).toBeGreaterThan(2);
+  });
+
+  it("drops an interact hold on request without reading the release as a reload tap", () => {
+    const sim = new SludgeSquadSimulation("strike", 41);
+    sim.startMission();
+    sim.enemies = [];
+    sim.setPlayerPose(sim.vehicle.x + 2.6, sim.vehicle.z, -Math.PI / 2);
+    sim.player.ammo["assault-rifle"].mag = 5;
+    const hold = emptyInput({ interactOrReloadHeld: true });
+    sim.step(FIXED_DT, emptyInput({ interactOrReloadHeld: true, interactOrReloadPressed: true }));
+    stepFrames(sim, 4, hold);
+    sim.cancelInteract();
+    // Still down: must not start again until it is let go
+    stepFrames(sim, 90, hold);
+    expect(sim.player.inVehicle).toBe(false);
+    stepFrames(sim, 2);
+    expect(sim.player.reloadingSec).toBe(0);
+    stepFrames(sim, 90, hold);
+    expect(sim.player.inVehicle).toBe(true);
+  });
+
+  it("lowers the sights while the left hand throws", () => {
+    const sim = new SludgeSquadSimulation("strike", 41);
+    sim.startMission();
+    sim.enemies = [];
+    const aim = emptyInput({ adsHeld: true });
+    stepFrames(sim, 60, aim);
+    expect(sim.player.adsBlend).toBe(1);
+    sim.step(FIXED_DT, emptyInput({ adsHeld: true, grenadePressed: true }));
+    stepFrames(sim, 15, aim);
+    expect(sim.player.adsBlend).toBeLessThan(0.2);
+    stepFrames(sim, 80, aim);
+    expect(sim.player.adsBlend).toBe(1);
+  });
+
+  it("stops bullets at burnt-out cars and sandbags but not over them", () => {
+    const sim = new SludgeSquadSimulation("strike", 41);
+    sim.startMission();
+    sim.nests.forEach((n) => (n.destroyed = true));
+    const cover = [
+      ...sim.world.wreckedCars.map((c) => ({ ...c, reach: 3.4 })),
+      ...sim.world.sandbagBunkers.map((c) => ({ ...c, reach: 2.4 })),
+    ].filter((c) => c.z > -40);
+    let blocked = 0;
+    let over = 0;
+    for (const c of cover) {
+      // Across the short side: the shooter stands off one flank, the zombie hugs the other
+      const isCar = c.reach > 3;
+      const ax = isCar ? Math.cos(c.yaw) : Math.sin(c.yaw);
+      const az = isCar ? -Math.sin(c.yaw) : Math.cos(c.yaw);
+      for (const aimY of [0.45, 1.5]) {
+        sim.enemies = [];
+        sim.setPlayerPose(c.x - ax * 6, c.z - az * 6, 0);
+        if (Math.hypot(sim.player.x - (c.x - ax * 6), sim.player.z - (c.z - az * 6)) > 0.1)
+          continue;
+        sim.spawnHordeAround(c.x + ax * 3, c.z + az * 3, 1, false);
+        const enemy = sim.enemies[0];
+        if (!enemy) throw new Error("no enemy");
+        const ex = c.x + ax * 2.6;
+        const ez = c.z + az * 2.6;
+        Object.assign(enemy, { x: ex, z: ez, emergeSec: 0, hp: 1e6, maxHp: 1e6 });
+        enemy.y = sampleTerrainHeight(ex, ez);
+        const eye = sim.player.y + PLAYER_EYE_HEIGHT;
+        const yaw = Math.atan2(ex - sim.player.x, ez - sim.player.z);
+        const dist = Math.hypot(ex - sim.player.x, ez - sim.player.z);
+        sim.player.yaw = yaw;
+        sim.player.pitch = Math.atan2(eye - (enemy.y + aimY), dist);
+        sim.player.adsBlend = 1;
+        sim.setActiveWeapon("mk110-sniper");
+        sim.player.fireCooldownSec = 0;
+        sim.player.weaponSwapTimerSec = 0;
+        // Skip spots where a slope or another prop is in the way
+        const between = sampleTerrainHeight(c.x, c.z);
+        if (Math.abs(between - enemy.y) > 0.25 || Math.abs(between - sim.player.y) > 0.25) continue;
+        sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+        if (aimY < 1) {
+          expect(enemy.hp, `${c.id} low`).toBe(1e6);
+          blocked += 1;
+        } else if (enemy.hp < 1e6) {
+          over += 1;
+        }
+      }
+    }
+    expect(blocked).toBeGreaterThan(1);
+    expect(over).toBeGreaterThan(1);
+  });
+
+  it("names the vehicle you brought and the place behind the gate for each operation", () => {
+    const sim = new SludgeSquadSimulation("strike", 41);
+    sim.selectVehicle("thunder");
+    sim.startMission();
+    expect(sim.radio?.text).toContain("Hop in the Thunder");
+    sim.openBlastGate();
+    expect(sim.radio?.text).toContain("Drill Site");
+    sim.selectOperation("red-tide");
+    sim.startMission();
+    sim.openBlastGate();
+    expect(sim.radio?.text).toContain("Church");
+    expect(sim.radio?.text).not.toContain("Drill Site");
+  });
+
+  it("stops thrown grenades at a boulder but lets them pass over it", () => {
+    const sim = new SludgeSquadSimulation("strike", 41);
+    sim.startMission();
+    const boulder = sim.world.boulders.reduce((a, b) => (b.scaleY > a.scaleY ? b : a));
+    const groundY = sampleTerrainHeight(boulder.x, boulder.z);
+    const throwAt = (height: number): number => {
+      sim.enemies = [];
+      sim.projectiles = [
+        {
+          id: 9001,
+          kind: "grenade",
+          x: boulder.x,
+          y: groundY + height,
+          z: boulder.z - 4,
+          vx: 0,
+          vy: 0,
+          vz: 40,
+          ttlSec: 5,
+          fromPlayer: true,
+        },
+      ];
+      let z = boulder.z - 4;
+      for (let i = 0; i < 12; i += 1) {
+        sim.step(FIXED_DT, emptyInput({}));
+        const live = sim.projectiles.find((p) => p.id === 9001);
+        if (!live) break;
+        z = live.z;
+      }
+      return z;
+    };
+    expect(throwAt(boulder.scaleY * 0.4)).toBeLessThan(boulder.z);
+    expect(throwAt(boulder.scaleY + 1.5)).toBeGreaterThan(boulder.z + 1);
+  });
+
+  it("points the Thunder's flame at the crosshair where the flame ends, in chase and cab view", () => {
+    for (const mode of ["chase", "cab"] as const) {
+      for (const pitch of [-0.1, 0, 0.1]) {
+        for (const lean of [0, 0.6]) {
+          const sim = new SludgeSquadSimulation("strike", 41);
+          sim.selectVehicle("thunder");
+          sim.startMission();
+          sim.enemies = [];
+          sim.nests.forEach((n) => (n.destroyed = true));
+          sim.setVehiclePose(0, -45, 0, 0);
+          sim.setInVehicle(true);
+          sim.setVehicleCameraMode(mode);
+          sim.vehicle.turretYaw = lean;
+          sim.vehicle.turretPitch = pitch;
+          stepFrames(sim, 30);
+          const v = sim.vehicle;
+          const cam = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
+          const bodyY = v.y - v.mudDepth * VEHICLE_MUD_SINK_M;
+          if (mode === "cab") {
+            computeVehicleCabCameraPose(
+              v.kind,
+              v.x,
+              bodyY,
+              v.z,
+              v.yaw,
+              v.turretYaw,
+              v.turretPitch,
+              v.pitchTilt,
+              v.rollTilt,
+              cam,
+            );
+          } else {
+            computeVehicleChaseCameraPose(
+              sim.world.arenaHalfExtent,
+              v.x,
+              v.y,
+              v.z,
+              v.turretYaw,
+              v.turretPitch,
+              cam,
+            );
+          }
+          const nozzle = computeVehicleGunPivot(
+            v.kind,
+            v.x,
+            bodyY,
+            v.z,
+            v.yaw,
+            v.pitchTilt,
+            v.rollTilt,
+            { x: 0, y: 0, z: 0 },
+          );
+          // Follow the flame until it ends or meets the ground, then measure its angle from the crosshair
+          let tip = nozzle;
+          for (let r = 0.5; r <= THUNDER_FLAME_RANGE_M; r += 0.25) {
+            const flat = Math.cos(v.turretAimPitch) * r;
+            const next = {
+              x: nozzle.x + Math.sin(v.turretAimYaw) * flat,
+              y: nozzle.y - Math.sin(v.turretAimPitch) * r,
+              z: nozzle.z + Math.cos(v.turretAimYaw) * flat,
+            };
+            tip = next;
+            if (next.y < sampleTerrainHeight(next.x, next.z)) break;
+          }
+          const dx = tip.x - cam.x;
+          const dy = tip.y - cam.y;
+          const dz = tip.z - cam.z;
+          const offPitch = Math.atan2(-dy, Math.hypot(dx, dz)) - cam.pitch;
+          const offYaw = Math.atan2(dx, dz) - cam.yaw;
+          // 1 degree is about 14 px on a 720p screen
+          expect(
+            Math.abs(offPitch),
+            `${mode} pitch ${String(pitch)} lean ${String(lean)}`,
+          ).toBeLessThan(0.02);
+          expect(
+            Math.abs(offYaw),
+            `${mode} pitch ${String(pitch)} lean ${String(lean)}`,
+          ).toBeLessThan(0.02);
+        }
+      }
+    }
+  });
+
+  it("drives out of the hub and up the church highway without touching anything", () => {
+    for (const kind of ["maverick", "thunder", "ambulance"] as const) {
+      const sim = new SludgeSquadSimulation("strike", 41, "red-tide");
+      sim.selectVehicle(kind);
+      sim.startMission("strike", "red-tide");
+      sim.setInVehicle(true);
+      const v = sim.vehicle;
+      let slowest = Infinity;
+      let widest = 0;
+      let frames = 0;
+      for (; frames < 60 * 10 && v.z < 8; frames += 1) {
+        sim.enemies = [];
+        const err = Math.atan2(churchHighwayCenterX(v.z + 7) - v.x, 7) - v.yaw;
+        sim.step(FIXED_DT, emptyInput({ moveY: -1, moveX: Math.max(-1, Math.min(1, err * 3)) }));
+        if (frames > 60) slowest = Math.min(slowest, v.speed);
+        if (v.z > -34) widest = Math.max(widest, Math.abs(v.x - churchHighwayCenterX(v.z)));
+      }
+      expect(v.z, kind).toBeGreaterThanOrEqual(8);
+      expect(slowest, kind).toBeGreaterThan(10);
+      expect(widest, kind).toBeLessThan(2);
+    }
+  });
+
+  it("a bait grenade thrown in the hub burns out", () => {
+    const sim = new SludgeSquadSimulation("strike", 41);
+    sim.enterHub("strike");
+    sim.setLoadout({ throwable: "bait-grenade" });
+    sim.setPlayerPose(0, -60, Math.PI, -0.2);
+    throwAndRelease(sim);
+    stepFrames(sim, 180);
+    expect(sim.baitLure.active).toBe(true);
+    stepFrames(sim, 60 * 25);
+    expect(sim.baitLure.active).toBe(false);
   });
 });

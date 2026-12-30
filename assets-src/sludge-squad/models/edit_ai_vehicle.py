@@ -13,7 +13,11 @@ Processes monolithic Hunyuan3D-2.1-mlx vehicle scans (`maverick-truck`, `vehicle
   4. Builds true-circular, sculpted PBR articulated wheels (`humvee`, `offroad`,
      `ambulance-front`, `ambulance-dually`) sharing ONE 512x512 UV-PBR material
      (`VehicleWheelPBR`, also reused by `WheelWellLiners`) so total materials stay <= 2.
-  5. Exports the exact frozen Sludge Squad wheel hierarchy:
+  5. Repaints garbled AI texture areas in 3D space (Thunder's plaid windows, the Ambulance's
+     fake lettering, emblems and rear doors) and splits the roof gun off the body:
+       TurretYaw (swivel ring + yoke) > TurretPitch (gun, pivot on the trunnion) > Muzzle.
+     The Thunder's flamethrower is cut out of the scan; the Ambulance gets a modelled SMG.
+  6. Exports the exact frozen Sludge Squad wheel hierarchy:
        <Chassis Mesh>
        ├── WheelFLPivot (Empty at FL axle, scale 1,1,1) -> WheelFL (local 0,0,0, scale 1,1,1)
        ├── WheelFRPivot (Empty at FR axle, scale 1,1,1) -> WheelFR (local 0,0,0, scale 1,1,1)
@@ -190,6 +194,12 @@ VEHICLE_PRESETS: dict[str, dict[str, Any]] = {
     },
 }
 
+
+# Vehicles whose GLB carries its own turret, and the paint colour of that turret's armour.
+TURRET_PAINT_BY_RIM_THEME: dict[str, tuple[float, float, float]] = {
+    "offroad": (0.40, 0.45, 0.24),
+    "ambulance": (0.62, 0.61, 0.57),
+}
 
 # ---------------------------------------------------------------------------
 # 1. Shared 512x512 UV-PBR Wheel + Wheel-Well Atlas Material
@@ -422,6 +432,26 @@ def _build_wheel_atlas_material(bpy: Any, rim_theme: str, seed: int = 701) -> An
     rough[0:half, half:size] = np.clip(0.90 + 0.06 * (n_micro - 0.5), 0.82, 0.97)
     metal[0:half, half:size] = 0.04
     bump[0:half, half:size] = np.clip(0.42 + 0.22 * n_fine + 0.10 * n_micro, 0.0, 1.0)
+
+    # Turret steel: the liner only samples v 0.08-0.42, so on trucks with a built-in turret the
+    # liner is squeezed into the lower half (see _build_wheel_well_liners) and the upper half of
+    # this quadrant holds brushed gunmetal (left) and scuffed paint (right).
+    if rim_theme in TURRET_PAINT_BY_RIM_THEME:
+        r0, r1 = half // 2, half
+        c1 = half + half // 2
+        gm_a, gm_r, gm_b = pbr.gen_brushed_metal_maps(size=half, seed=seed + 31, base=(0.20, 0.215, 0.235), wear=0.42)
+        pt_a, pt_r, pt_b = pbr.gen_painted_armor_maps(
+            size=half, seed=seed + 32, base=TURRET_PAINT_BY_RIM_THEME[rim_theme], mud_bottom=0.10, scratches=0.34
+        )
+        h2 = half // 2
+        albedo[r0:r1, half:c1] = gm_a[:h2, :h2]
+        rough[r0:r1, half:c1] = np.clip(gm_r[:h2, :h2] + 0.06, 0.30, 0.70)
+        metal[r0:r1, half:c1] = 0.80
+        bump[r0:r1, half:c1] = gm_b[:h2, :h2]
+        albedo[r0:r1, c1:size] = pt_a[:h2, :h2]
+        rough[r0:r1, c1:size] = np.clip(pt_r[:h2, :h2], 0.40, 0.85)
+        metal[r0:r1, c1:size] = 0.18
+        bump[r0:r1, c1:size] = pt_b[:h2, :h2]
 
     return pbr.make_pbr_textured_material(
         "VehicleWheelPBR",
@@ -674,6 +704,7 @@ def _build_wheel_well_liners(
     chassis_obj: Any,
     wheels: list[dict[str, Any]],
     wheel_mat: Any,
+    v_scale: float = 1.0,
 ) -> Any:
     """Create dark rubberized inner wheel-well arch drums + vertical backing plates."""
     bm = bmesh.new()
@@ -746,7 +777,7 @@ def _build_wheel_well_liners(
         for loop in face.loops:
             co = loop.vert.co
             u = 0.58 + (abs(co.y * 0.25) % 0.34)
-            v = 0.08 + (abs(co.z * 0.35) % 0.34)
+            v = (0.08 + (abs(co.z * 0.35) % 0.34)) * v_scale
             loop[uv_layer].uv = (u, v)
 
     mesh = bpy.data.meshes.new("WheelWellLinersMesh")
@@ -1071,6 +1102,551 @@ def _build_wheel_mesh(
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# 5b. Texture repaint in 3D space (fixes garbled AI lettering and plaid glass)
+# ---------------------------------------------------------------------------
+
+
+def _texel_maps(mesh: Any, size: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Rasterize the UV charts: per-texel position and face normal, plus a 3 px gutter."""
+    pos = np.zeros((size, size, 3), dtype=np.float32)
+    nrm = np.zeros((size, size, 3), dtype=np.float32)
+    valid = np.zeros((size, size), dtype=bool)
+    mesh.calc_loop_triangles()
+    uv = np.empty(len(mesh.loops) * 2, dtype=np.float32)
+    mesh.uv_layers.active.data.foreach_get("uv", uv)
+    uv = uv.reshape(-1, 2) * size - 0.5
+    co = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
+    mesh.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    for tri in mesh.loop_triangles:
+        a, b, c = uv[tri.loops[0]], uv[tri.loops[1]], uv[tri.loops[2]]
+        x0 = max(0, int(math.floor(min(a[0], b[0], c[0]))))
+        x1 = min(size - 1, int(math.ceil(max(a[0], b[0], c[0]))))
+        y0 = max(0, int(math.floor(min(a[1], b[1], c[1]))))
+        y1 = min(size - 1, int(math.ceil(max(a[1], b[1], c[1]))))
+        den = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1])
+        if x1 < x0 or y1 < y0 or abs(den) < 1e-9:
+            continue
+        gy, gx = np.mgrid[y0 : y1 + 1, x0 : x1 + 1]
+        wa = ((b[1] - c[1]) * (gx - c[0]) + (c[0] - b[0]) * (gy - c[1])) / den
+        wb = ((c[1] - a[1]) * (gx - c[0]) + (a[0] - c[0]) * (gy - c[1])) / den
+        wc = 1.0 - wa - wb
+        inside = (wa >= -0.02) & (wb >= -0.02) & (wc >= -0.02)
+        if not inside.any():
+            continue
+        ys, xs = gy[inside], gx[inside]
+        p = (
+            wa[inside][:, None] * co[tri.vertices[0]]
+            + wb[inside][:, None] * co[tri.vertices[1]]
+            + wc[inside][:, None] * co[tri.vertices[2]]
+        )
+        pos[ys, xs] = p
+        nrm[ys, xs] = tri.normal
+        valid[ys, xs] = True
+    for _ in range(3):
+        for axis, step in ((0, 1), (0, -1), (1, 1), (1, -1)):
+            src = np.roll(valid, step, axis=axis) & ~valid
+            if src.any():
+                pos[src] = np.roll(pos, step, axis=axis)[src]
+                nrm[src] = np.roll(nrm, step, axis=axis)[src]
+                valid = valid | src
+    return pos, nrm, valid
+
+
+class _BodyPainter:
+    """Edits the scan's albedo and occlusion/roughness/metallic images through 3D masks."""
+
+    def __init__(self, bpy: Any, chassis_obj: Any) -> None:
+        self.albedo_img: Any = None
+        self.orm_img: Any = None
+        for node in chassis_obj.data.materials[0].node_tree.nodes:
+            if node.type == "TEX_IMAGE" and node.image is not None:
+                if node.image.colorspace_settings.name == "sRGB":
+                    self.albedo_img = node.image
+                else:
+                    self.orm_img = node.image
+        if self.albedo_img is None or self.orm_img is None:
+            raise RuntimeError("edit_ai_vehicle.py: body material needs albedo and ORM images")
+        self.size = int(self.albedo_img.size[0])
+        self.albedo = self._read(self.albedo_img)
+        self.orm = self._read(self.orm_img)
+        self.pos, self.nrm, self.valid = _texel_maps(chassis_obj.data, self.size)
+
+    def _read(self, img: Any) -> np.ndarray:
+        px = np.empty(img.size[0] * img.size[1] * 4, dtype=np.float32)
+        img.pixels.foreach_get(px)
+        return px.reshape(img.size[1], img.size[0], 4)
+
+    def fill(self, alpha: np.ndarray, rgb: Any, rough: float | None, metal: float | None) -> None:
+        a = np.clip(alpha, 0.0, 1.0) * self.valid
+        self.albedo[..., :3] += (np.asarray(rgb, dtype=np.float32) - self.albedo[..., :3]) * a[..., None]
+        if rough is not None:
+            self.orm[..., 1] += (rough - self.orm[..., 1]) * a
+        if metal is not None:
+            self.orm[..., 2] += (metal - self.orm[..., 2]) * a
+
+    def commit(self) -> None:
+        for img, arr in ((self.albedo_img, self.albedo), (self.orm_img, self.orm)):
+            img.pixels.foreach_set(np.clip(arr, 0.0, 1.0).ravel())
+            img.update()
+            img.pack()
+
+
+def _polygon_sdf(u: np.ndarray, v: np.ndarray, pts: list[tuple[float, float]]) -> np.ndarray:
+    """Signed distance to a closed polygon (negative inside)."""
+    best = np.full(u.shape, 1e9, dtype=np.float32)
+    inside = np.zeros(u.shape, dtype=bool)
+    n = len(pts)
+    for i in range(n):
+        ax, ay = pts[i]
+        bx, by = pts[(i + 1) % n]
+        ex, ey = bx - ax, by - ay
+        t = np.clip(((u - ax) * ex + (v - ay) * ey) / (ex * ex + ey * ey), 0.0, 1.0)
+        best = np.minimum(best, np.hypot(u - ax - t * ex, v - ay - t * ey))
+        if abs(ey) > 1e-9:
+            inside ^= ((ay > v) != (by > v)) & (u < ex * (v - ay) / ey + ax)
+    return np.where(inside, -best, best)
+
+
+_AA_M = 0.007  # about one texel on the body, in metres
+
+
+def _cover(sdf: np.ndarray) -> np.ndarray:
+    return np.clip(0.5 - sdf / _AA_M, 0.0, 1.0)
+
+
+_GLYPHS: dict[str, list[list[tuple[float, float]]]] = {
+    "R": [
+        [(0, 0), (0, 1), (0.42, 1), (0.56, 0.88), (0.56, 0.62), (0.42, 0.5), (0, 0.5)],
+        [(0.28, 0.5), (0.56, 0)],
+    ],
+    "E": [[(0.54, 1), (0, 1), (0, 0), (0.54, 0)], [(0, 0.5), (0.46, 0.5)]],
+    "S": [
+        [
+            (0.56, 0.86), (0.44, 1), (0.12, 1), (0, 0.88), (0, 0.64), (0.12, 0.53),
+            (0.44, 0.47), (0.56, 0.36), (0.56, 0.12), (0.44, 0), (0.12, 0), (0, 0.14),
+        ]
+    ],
+    "C": [[(0.56, 0.84), (0.44, 1), (0.12, 1), (0, 0.86), (0, 0.14), (0.12, 0), (0.44, 0), (0.56, 0.16)]],
+    "U": [[(0, 1), (0, 0.14), (0.12, 0), (0.44, 0), (0.56, 0.14), (0.56, 1)]],
+    "2": [[(0, 0.84), (0.12, 1), (0.44, 1), (0.56, 0.86), (0.56, 0.64), (0, 0), (0.56, 0)]],
+    "7": [[(0, 1), (0.56, 1), (0.2, 0)]],
+    "4": [[(0.44, 0), (0.44, 1), (0, 0.32), (0.6, 0.32)]],
+}
+
+
+def _text_sdf(
+    u: np.ndarray, v: np.ndarray, text: str, u0: float, v0: float, height: float, advance: float, stroke: float
+) -> np.ndarray:
+    """Signed distance to stroked block letters whose baseline starts at (u0, v0)."""
+    best = np.full(u.shape, 1e9, dtype=np.float32)
+    for i, ch in enumerate(text):
+        for line in _GLYPHS[ch]:
+            for (ax, ay), (bx, by) in zip(line, line[1:]):
+                px, py = u0 + i * advance + ax * height, v0 + ay * height
+                ex, ey = (bx - ax) * height, (by - ay) * height
+                t = np.clip(((u - px) * ex + (v - py) * ey) / (ex * ex + ey * ey), 0.0, 1.0)
+                best = np.minimum(best, np.hypot(u - px - t * ex, v - py - t * ey))
+    return best - stroke * 0.5
+
+
+def _flatten_window(chassis_obj: Any, axes: tuple[int, int], poly: list[tuple[float, float]], accept: Any) -> None:
+    """Project the crumpled scan vertices of one window onto their best-fit plane."""
+    mesh = chassis_obj.data
+    n = len(mesh.vertices)
+    co = np.empty(n * 3, dtype=np.float32)
+    mesh.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    no = np.empty(n * 3, dtype=np.float32)
+    mesh.vertices.foreach_get("normal", no)
+    no = no.reshape(-1, 3)
+    sdf = _polygon_sdf(co[:, axes[0]], co[:, axes[1]], poly)
+    sel = (sdf < 0.0) & accept(co, no)
+    if sel.sum() < 12:
+        raise RuntimeError("edit_ai_vehicle.py: window region matched too few vertices")
+    pts = co[sel]
+    for _ in range(3):  # refit without outliers such as mirror stalks
+        centre = pts.mean(axis=0)
+        normal = np.linalg.svd(pts - centre, full_matrices=False)[2][2]
+        d = np.abs((pts - centre) @ normal)
+        pts = pts[d <= max(0.006, float(np.quantile(d, 0.85)))]
+    d_all = (co - centre) @ normal
+    w = np.clip(-sdf / 0.015, 0.0, 1.0) * sel * (np.abs(d_all) < 0.07)
+    co -= (w * d_all)[:, None] * normal[None, :]
+    mesh.vertices.foreach_set("co", co.ravel())
+    mesh.update()
+
+
+def _thunder_windows() -> list[tuple[tuple[int, int], list[tuple[float, float]], Any]]:
+    """Window outlines as (projection axes, polygon, which points belong to that window)."""
+
+    def screen_y(z: np.ndarray) -> np.ndarray:
+        return -1.25 + (z - 1.6) * 0.95
+
+    windows: list[tuple[tuple[int, int], list[tuple[float, float]], Any]] = []
+    for sx in (-1.0, 1.0):
+        screen = [(sx * 0.045, 1.655), (sx * 0.80, 1.655), (sx * 0.655, 2.045), (sx * 0.045, 2.075)]
+        windows.append(((0, 2), screen, lambda p, n: (n[..., 1] < 0.25) & (np.abs(p[..., 1] - screen_y(p[..., 2])) < 0.17)))
+        roof = [(sx * 0.065, -0.60), (sx * 0.665, -0.60), (sx * 0.665, 0.20), (sx * 0.065, 0.20)]
+        windows.append(((0, 1), roof, lambda p, n: (n[..., 2] > 0.6) & (p[..., 2] > 2.02)))
+        side = [(-0.86, 1.60), (-0.84, 1.69), (-0.56, 1.985), (0.06, 1.995), (0.135, 1.60)]
+        windows.append(
+            (
+                (1, 2),
+                side,
+                lambda p, n, s=sx: (n[..., 0] * s > 0.05) & (p[..., 0] * s > 0.55) & (p[..., 0] * s < 1.0),
+            )
+        )
+
+    return windows
+
+
+def _set_thunder_glass_normals(chassis_obj: Any) -> None:
+    """Give each pane its own nearly flat normals so frame creases do not smear into the glass."""
+    mesh = chassis_obj.data
+    normals = [Vector(c.vector) for c in mesh.corner_normals]
+    for axes, poly, accept in _thunder_windows():
+        faces = []
+        for f in mesh.polygons:
+            c = np.array(f.center, dtype=np.float32)
+            if accept(c, np.array(f.normal, dtype=np.float32)) and (
+                _polygon_sdf(c[axes[0]], c[axes[1]], poly) < 0.0
+            ):
+                faces.append(f)
+        plane = Vector((0.0, 0.0, 0.0))
+        for f in faces:
+            plane += f.normal * f.area
+        plane.normalize()
+        cu = sum(q[0] for q in poly) / len(poly)
+        cv = sum(q[1] for q in poly) / len(poly)
+        for f in faces:
+            for li in f.loop_indices:
+                co = mesh.vertices[mesh.loops[li].vertex_index].co
+                bend = Vector((0.0, 0.0, 0.0))
+                bend[axes[0]] = (co[axes[0]] - cu) * 0.22
+                bend[axes[1]] = (co[axes[1]] - cv) * 0.22
+                normals[li] = (plane + bend).normalized()
+    mesh.normals_split_custom_set([tuple(v) for v in normals])
+    mesh.update()
+
+
+def _repaint_thunder_windows(bpy: Any, chassis_obj: Any) -> None:
+    """Replace the plaid windscreen, side glass and roof panels with plain smoked glass."""
+    windows = _thunder_windows()
+    painter = _BodyPainter(bpy, chassis_obj)
+    for axes, poly, accept in windows:
+        u, v = painter.pos[..., axes[0]], painter.pos[..., axes[1]]
+        near = accept(painter.pos, painter.nrm)
+        sdf = _polygon_sdf(u, v, poly)
+        painter.fill(_cover(sdf - 0.045) * near, (0.055, 0.056, 0.058), 0.82, 0.0)
+        lo = min(q[1] for q in poly)
+        hi = max(q[1] for q in poly)
+        t = np.clip((v - lo) / (hi - lo), 0.0, 1.0)[..., None]
+        glass = np.array([0.150, 0.185, 0.195], dtype=np.float32) * (1.0 - t) + np.array(
+            [0.070, 0.090, 0.100], dtype=np.float32
+        ) * t
+        painter.fill(_cover(sdf) * near, glass, 0.20, 0.0)
+    # Stray body-green slivers inside the load bed and on the cab's back wall
+    x, y, z = painter.pos[..., 0], painter.pos[..., 1], painter.pos[..., 2]
+    rgb = painter.albedo[..., :3]
+    green = (rgb[..., 1] > 0.16) & (rgb[..., 1] > rgb[..., 0] * 0.98) & (rgb[..., 1] > rgb[..., 2] * 1.18)
+    bed = (np.abs(x) < 0.72) & (y > 0.08) & (y < 2.42) & (z > 1.15) & (z < 2.12)
+    painter.fill((green & bed).astype(np.float32), (0.13, 0.13, 0.125), 0.7, 0.3)
+    painter.commit()
+
+
+def _repaint_ambulance_markings(bpy: Any, chassis_obj: Any) -> None:
+    """Paint out the garbled lettering and emblems, then add one clean livery."""
+    painter = _BodyPainter(bpy, chassis_obj)
+    pos, nrm = painter.pos, painter.nrm
+    x, y, z = pos[..., 0], pos[..., 1], pos[..., 2]
+    noise = pbr.gen_fbm(256, 911, octaves=4, base_freq=4)
+    # Match the surrounding weathered white
+    bright = (np.abs(nrm[..., 0]) > 0.8) & (y > 0.3) & (y < 1.6) & (z > 1.45) & (z < 2.25)
+    bright &= painter.albedo[..., :3].min(axis=-1) > 0.55
+    tone = np.median(painter.albedo[bright][:, :3], axis=0)
+
+    def white(u: np.ndarray, v: np.ndarray) -> np.ndarray:
+        n = noise[(v * 150.0).astype(int) % 256, (u * 150.0).astype(int) % 256]
+        return tone * (0.965 + 0.07 * n[..., None])
+
+    def rect(u: np.ndarray, v: np.ndarray, u0: float, u1: float, v0: float, v1: float, r: float) -> np.ndarray:
+        du = np.abs(u - (u0 + u1) * 0.5) - (u1 - u0) * 0.5 + r
+        dv = np.abs(v - (v0 + v1) * 0.5) - (v1 - v0) * 0.5 + r
+        return np.hypot(np.maximum(du, 0.0), np.maximum(dv, 0.0)) + np.minimum(np.maximum(du, dv), 0.0) - r
+
+    red = (0.560, 0.075, 0.060)
+    ink = (0.120, 0.125, 0.135)
+
+    def emblem(u: np.ndarray, v: np.ndarray, near: np.ndarray, cu: float, cv: float, r: float) -> None:
+        dist = np.hypot(u - cu, v - cv)
+        painter.fill(_cover(dist - r) * near, red, 0.45, 0.0)
+        star = np.full(u.shape, 1e9, dtype=np.float32)
+        for k in range(3):
+            a = math.pi * k / 3.0 + math.pi * 0.5
+            along = (u - cu) * math.cos(a) + (v - cv) * math.sin(a)
+            across = -(u - cu) * math.sin(a) + (v - cv) * math.cos(a)
+            star = np.minimum(star, np.maximum(np.abs(along) - r * 0.74, np.abs(across) - r * 0.17))
+        painter.fill(_cover(star) * near, (0.86, 0.85, 0.82), 0.45, 0.0)
+
+    for s in (-1.0, 1.0):
+        side = (nrm[..., 0] * s > 0.55) & (x * s > 0.80)
+        u = y * s  # reads left to right from outside
+        paint = white(y, z)
+        # Box side: garbled lettering, the stray window shape and smudges between the lamps
+        lo, hi = sorted((0.36 * s, 1.93 * s))
+        feather = np.clip(-rect(u, z, lo, hi, 1.435, 2.08, 0.04) / 0.045, 0.0, 1.0)
+        painter.fill(feather * side, paint, 0.52, 0.0)
+        mid = 1.09 * s
+        painter.fill(
+            _cover(_text_sdf(u, z, "RESCUE", mid - 0.585, 1.575, 0.210, 0.211, 0.042)) * side, red, 0.45, 0.0
+        )
+        painter.fill(
+            _cover(_text_sdf(u, z, "274", mid - 0.165, 1.880, 0.110, 0.125, 0.023)) * side, ink, 0.50, 0.0
+        )
+        # Box door and cab door emblems
+        for cy, cz, r in ((-0.365, 1.695, 0.160), (-1.215, 0.875, 0.150)):
+            painter.fill(_cover(np.hypot(y - cy, z - cz) - (r + 0.035)) * side, paint, 0.52, 0.0)
+            emblem(u, z, side, cy * s, cz, r)
+
+    # Rear doors: flat white, dark windows, the red band carried round from the sides
+    rear = (nrm[..., 1] > -0.35) & (y > 2.52)
+    painter.fill(_cover(rect(x, z, -1.13, 1.13, 1.00, 2.03, 0.02)) * rear, white(x, z), 0.52, 0.0)
+    painter.fill(_cover(rect(x, z, -1.20, 1.20, 1.085, 1.335, 0.0)) * rear, red, 0.45, 0.0)
+    painter.fill(_cover(rect(x, z, -1.20, 1.20, 1.120, 1.140, 0.0)) * rear, (0.80, 0.78, 0.74), 0.5, 0.0)
+    painter.fill(_cover(np.abs(x) - 0.007) * rear * (z > 0.85) * (z < 2.05), ink, 0.8, 0.0)
+    for s in (-1.0, 1.0):
+        w0, w1 = sorted((0.27 * s, 0.90 * s))
+        painter.fill(_cover(rect(x, z, w0 - 0.03, w1 + 0.03, 1.47, 1.93, 0.07)) * rear, (0.055, 0.056, 0.058), 0.82, 0.0)
+        painter.fill(_cover(rect(x, z, w0, w1, 1.50, 1.90, 0.05)) * rear, (0.085, 0.108, 0.118), 0.14, 0.0)
+    painter.commit()
+
+
+# ---------------------------------------------------------------------------
+# 5c. Roof guns
+# ---------------------------------------------------------------------------
+
+# Thunder: the scan is cut on this plane, between the cab roof (2.19 m) and the gun housing.
+THUNDER_CUT_Z = 2.24
+# The gun sits on a 7 cm riser so the barrel clears the cab at full depression.
+THUNDER_YAW = (0.0, 1.42, THUNDER_CUT_Z + 0.07)
+THUNDER_PITCH_LIFT = 0.23
+AMBULANCE_YAW = (0.0, 0.05, 2.455)
+AMBULANCE_PITCH_LIFT = 0.27
+
+# Gunmetal and scuffed-paint patches of VehicleWheelPBR (u0, v0, u1, v1)
+_UV_STEEL = (0.515, 0.265, 0.735, 0.485)
+_UV_PAINT = (0.765, 0.265, 0.985, 0.485)
+
+
+def _split_thunder_gun(bpy: Any, chassis_obj: Any) -> Any:
+    """Cut the baked flamethrower off the body and cap both sides of the cut."""
+    mesh = chassis_obj.data
+    dark_uv = _darkest_steel_uv(chassis_obj)
+    result: list[Any] = []
+    for keep_top in (True, False):
+        bm = bmesh.new()
+        bm.from_mesh(mesh)
+        uv = bm.loops.layers.uv.active
+        cut = bmesh.ops.bisect_plane(
+            bm,
+            geom=list(bm.verts) + list(bm.edges) + list(bm.faces),
+            dist=1e-5,
+            plane_co=(0.0, 0.0, THUNDER_CUT_Z),
+            plane_no=(0.0, 0.0, 1.0),
+            clear_outer=not keep_top,
+            clear_inner=keep_top,
+        )
+        rim = [e for e in cut["geom_cut"] if isinstance(e, bmesh.types.BMEdge)]
+        caps = bmesh.ops.holes_fill(bm, edges=rim, sides=0)["faces"]
+        for face in caps:
+            face.smooth = False
+            for loop in face.loops:
+                loop[uv].uv = dark_uv
+        bmesh.ops.recalc_face_normals(bm, faces=caps)
+        if keep_top:
+            _strip_small_components(bm, min_face_fraction=0.03)
+        for face in caps:
+            if face.is_valid:
+                face.normal_flip() if (face.normal.z > 0.0) == keep_top else None
+        result.append(bm)
+
+    gun_mesh = bpy.data.meshes.new("TurretPitch")
+    result[0].to_mesh(gun_mesh)
+    result[1].to_mesh(mesh)
+    for bm in result:
+        bm.free()
+    mesh.update()
+    gun_mesh.materials.append(mesh.materials[0])
+    gun_obj = bpy.data.objects.new("TurretPitch", gun_mesh)
+    bpy.context.scene.collection.objects.link(gun_obj)
+    lo, hi = edit_ai_hero._compute_mesh_bounds([gun_obj])
+    if hi.x - lo.x > 1.0 or hi.y - lo.y > 2.2:
+        raise RuntimeError(f"edit_ai_vehicle.py: gun cut caught body geometry {lo} {hi}")
+    return gun_obj
+
+
+def _darkest_steel_uv(chassis_obj: Any) -> tuple[float, float]:
+    """UV of a dark texel on the gun pedestal, used to colour the cut caps."""
+    mesh = chassis_obj.data
+    img = next(
+        n.image
+        for n in mesh.materials[0].node_tree.nodes
+        if n.type == "TEX_IMAGE" and n.image is not None and n.image.colorspace_settings.name == "sRGB"
+    )
+    w, h = img.size
+    px = np.empty(w * h * 4, dtype=np.float32)
+    img.pixels.foreach_get(px)
+    px = px.reshape(h, w, 4)
+    uv = mesh.uv_layers.active.data
+    best = (9.0, 0.5, 0.5)
+    for poly in mesh.polygons:
+        c = poly.center
+        if abs(c.x) < 0.25 and 1.2 < c.y < 1.6 and 2.05 < c.z < 2.3:
+            u = sum(uv[i].uv[0] for i in poly.loop_indices) / poly.loop_total
+            v = sum(uv[i].uv[1] for i in poly.loop_indices) / poly.loop_total
+            lum = float(px[min(h - 1, int(v * h)), min(w - 1, int(u * w)), :3].sum())
+            if 0.25 < lum < best[0]:
+                best = (lum, u, v)
+    return best[1], best[2]
+
+
+class _TurretBuilder:
+    """Beveled boxes and cylinders mapped onto the turret patches of VehicleWheelPBR."""
+
+    def __init__(self) -> None:
+        self.bm = bmesh.new()
+        self.uv = self.bm.loops.layers.uv.verify()
+
+    def _merge(self, tmp: Any, rect: tuple[float, float, float, float], split_deg: float) -> None:
+        tmp.normal_update()
+        sharp = [e for e in tmp.edges if len(e.link_faces) == 2 and e.calc_face_angle(0.0) > math.radians(split_deg)]
+        bmesh.ops.split_edges(tmp, edges=sharp)
+        pbr.apply_box_uvs(tmp, scale=2.2)
+        src = tmp.loops.layers.uv.verify()
+        u0, v0, u1, v1 = rect
+        verts = {v: self.bm.verts.new(v.co) for v in tmp.verts}
+        for f in tmp.faces:
+            nf = self.bm.faces.new([verts[v] for v in f.verts])
+            nf.smooth = True
+            us = [l[src].uv[0] for l in f.loops]
+            vs = [l[src].uv[1] for l in f.loops]
+            # Slide each face into the patch as a whole so no triangle wraps across its edge
+            du, dv = math.floor(min(us)), math.floor(min(vs))
+            span = max(max(us) - du, max(vs) - dv, 1.0)
+            for l, nl in zip(f.loops, nf.loops):
+                a, b = (l[src].uv[0] - du) / span, (l[src].uv[1] - dv) / span
+                nl[self.uv].uv = (u0 + (u1 - u0) * a, v0 + (v1 - v0) * b)
+        tmp.free()
+
+    def box(self, c: Any, s: Any, rect: Any = _UV_STEEL, rot_x: float = 0.0, rot_z: float = 0.0, bevel: float = 0.008) -> None:
+        tmp = bmesh.new()
+        bmesh.ops.create_cube(tmp, size=1.0)
+        bmesh.ops.scale(tmp, vec=s, verts=tmp.verts)
+        if bevel > 0.0:
+            bmesh.ops.bevel(tmp, geom=list(tmp.edges), offset=bevel, segments=1, affect="EDGES", clamp_overlap=True)
+        m = Matrix.Translation(Vector(c)) @ Matrix.Rotation(rot_z, 4, "Z") @ Matrix.Rotation(rot_x, 4, "X")
+        bmesh.ops.transform(tmp, matrix=m, verts=tmp.verts)
+        self._merge(tmp, rect, 60.0)
+
+    def cyl(self, p0: Any, p1: Any, r0: float, r1: float, rect: Any = _UV_STEEL, segs: int = 12) -> None:
+        a, b = Vector(p0), Vector(p1)
+        tmp = bmesh.new()
+        bmesh.ops.create_cone(tmp, cap_ends=True, segments=segs, radius1=r0, radius2=r1, depth=(b - a).length)
+        q = Vector((0.0, 0.0, 1.0)).rotation_difference((b - a).normalized())
+        bmesh.ops.transform(tmp, matrix=Matrix.Translation((a + b) * 0.5) @ q.to_matrix().to_4x4(), verts=tmp.verts)
+        self._merge(tmp, rect, 50.0)
+
+    def build(self, bpy: Any, name: str, mat: Any) -> Any:
+        mesh = bpy.data.meshes.new(name)
+        self.bm.to_mesh(mesh)
+        self.bm.free()
+        mesh.materials.append(mat)
+        obj = bpy.data.objects.new(name, mesh)
+        bpy.context.scene.collection.objects.link(obj)
+        return obj
+
+
+def _link_turret(bpy: Any, chassis_obj: Any, yaw: Any, pitch: Any, yaw_at: Any, lift: float, muzzle: Any) -> None:
+    yaw.parent = chassis_obj
+    yaw.location = Vector(yaw_at)
+    pitch.parent = yaw
+    pitch.location = Vector((0.0, 0.0, lift))
+    # A mesh with no vertices exports as a plain glTF node; the runner drops leaf empties.
+    tip = bpy.data.objects.new("Muzzle", bpy.data.meshes.new("Muzzle"))
+    bpy.context.scene.collection.objects.link(tip)
+    tip.parent = pitch
+    tip.location = Vector(muzzle)
+
+
+def _attach_thunder_turret(bpy: Any, chassis_obj: Any, gun_obj: Any, steel_mat: Any) -> None:
+    """Hang the cut-out flamethrower on a swivel ring and yoke."""
+    yx, yy, _ = THUNDER_YAW
+    gun_obj.data.transform(Matrix.Translation(Vector((-yx, -yy, -(THUNDER_CUT_Z + THUNDER_PITCH_LIFT)))))
+    gun_obj.data.update()
+    tip = min((v.co for v in gun_obj.data.vertices), key=lambda co: co.y)
+
+    ring = _TurretBuilder()
+    # Swivel drum hides the cut; its skirt reaches 5 cm below the plane, over the pedestal
+    ring.cyl((0, 0, -0.125), (0, 0, -0.030), 0.185, 0.185, segs=20)
+    ring.cyl((0, 0, -0.030), (0, 0, 0.012), 0.205, 0.205, segs=20)
+    for s in (-1.0, 1.0):
+        ring.box((s * 0.265, 0.0, -0.008), (0.250, 0.130, 0.032))
+        ring.box((s * 0.372, 0.0, 0.120), (0.028, 0.110, 0.285))
+        ring.cyl((s * 0.300, 0, THUNDER_PITCH_LIFT), (s * 0.402, 0, THUNDER_PITCH_LIFT), 0.042, 0.038, segs=12)
+    yaw = ring.build(bpy, "TurretYaw", steel_mat)
+    _link_turret(bpy, chassis_obj, yaw, gun_obj, THUNDER_YAW, THUNDER_PITCH_LIFT, (0.0, tip.y - 0.01, tip.z))
+
+
+def _attach_ambulance_turret(bpy: Any, chassis_obj: Any, steel_mat: Any) -> None:
+    """Small pintle-mounted SMG on the box roof, sized to sit behind the light bar."""
+    base = _TurretBuilder()
+    base.cyl((0, 0, -0.02), (0, 0, 0.035), 0.24, 0.24, _UV_PAINT, segs=20)
+    base.cyl((0, 0, 0.035), (0, 0, 0.060), 0.19, 0.17, segs=20)
+    for k in range(6):
+        a = math.pi * k / 3.0
+        base.cyl((math.cos(a) * 0.215, math.sin(a) * 0.215, 0.03), (math.cos(a) * 0.215, math.sin(a) * 0.215, 0.048), 0.014, 0.012, segs=6)
+    base.cyl((0, 0, 0.05), (0, 0, 0.150), 0.055, 0.042, segs=12)
+    base.box((0, 0, 0.160), (0.190, 0.085, 0.028))
+    lift = AMBULANCE_PITCH_LIFT
+    for s in (-1.0, 1.0):
+        base.box((s * 0.084, 0, 0.222), (0.020, 0.075, 0.130))
+        base.cyl((s * 0.074, 0, lift), (s * 0.108, 0, lift), 0.026, 0.023, segs=10)
+    yaw = base.build(bpy, "TurretYaw", steel_mat)
+
+    gun = _TurretBuilder()
+    # Receiver, top cover, ejection port and bolt handle
+    gun.box((0, 0.02, 0.0), (0.110, 0.400, 0.115), bevel=0.012)
+    gun.box((0, 0.03, 0.068), (0.082, 0.330, 0.030), _UV_PAINT, bevel=0.010)
+    gun.box((0.056, -0.03, 0.018), (0.010, 0.110, 0.045), bevel=0.003)
+    gun.cyl((0.050, 0.10, 0.02), (0.100, 0.10, 0.02), 0.010, 0.012, segs=8)
+    # Barrel, perforated-look shroud rings and flash hider
+    gun.cyl((0, -0.17, 0.010), (0, -0.50, 0.010), 0.040, 0.037, segs=12)
+    for k in range(4):
+        gun.cyl((0, -0.215 - k * 0.075, 0.010), (0, -0.240 - k * 0.075, 0.010), 0.047, 0.047, segs=12)
+    gun.cyl((0, -0.49, 0.010), (0, -0.66, 0.010), 0.020, 0.019, segs=10)
+    gun.cyl((0, -0.64, 0.010), (0, -0.735, 0.010), 0.027, 0.031, segs=10)
+    # Drum magazine under the receiver
+    gun.box((0, -0.055, -0.085), (0.060, 0.080, 0.075), bevel=0.006)
+    gun.cyl((-0.050, -0.055, -0.155), (0.050, -0.055, -0.155), 0.082, 0.082, segs=18)
+    gun.cyl((-0.058, -0.055, -0.155), (0.058, -0.055, -0.155), 0.030, 0.030, segs=10)
+    # Split armour shield with a centre gap for the sights
+    for s in (-1.0, 1.0):
+        gun.box((s * 0.165, -0.165, 0.055), (0.190, 0.016, 0.270), _UV_PAINT, rot_x=0.16, rot_z=s * 0.24, bevel=0.004)
+        gun.box((s * 0.070, -0.150, 0.000), (0.060, 0.030, 0.030), bevel=0.004)
+        # Spade grips
+        gun.cyl((s * 0.055, 0.265, -0.050), (s * 0.055, 0.265, 0.060), 0.016, 0.016, segs=8)
+    gun.box((0, 0.262, 0.064), (0.145, 0.026, 0.018), bevel=0.004)
+    gun.box((0, 0.262, -0.054), (0.145, 0.026, 0.018), bevel=0.004)
+    gun.box((0, 0.235, 0.0), (0.040, 0.060, 0.036), bevel=0.005)
+    # Ring sight and post
+    gun.box((0, 0.13, 0.100), (0.012, 0.014, 0.045), bevel=0.0)
+    gun.box((0, -0.46, 0.070), (0.008, 0.012, 0.060), bevel=0.0)
+    pitch = gun.build(bpy, "TurretPitch", steel_mat)
+    _link_turret(bpy, chassis_obj, yaw, pitch, AMBULANCE_YAW, lift, (0.0, -0.74, 0.010))
+
+
 def _resolve_vehicle_config(params: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
     preset_key = str(params.get("vehiclePreset") or params.get("preset") or "").strip().lower()
     preset = VEHICLE_PRESETS.get(preset_key, {})
@@ -1136,8 +1712,22 @@ def edit_model(bpy: Any, params: dict[str, Any]) -> None:
     if preset_key == "maverick":
         _carve_maverick_static_turret(chassis_obj)
 
+    # 2c. Level the crumpled window panes and split off the gun while the mesh is still dense
+    gun_obj = None
+    if preset_key == "thunder":
+        for axes, poly, accept in _thunder_windows():
+            _flatten_window(chassis_obj, axes, poly, accept)
+        gun_obj = _split_thunder_gun(bpy, chassis_obj)
+        _apply_body_decimation(bpy, gun_obj, int(params.get("gunTriangles", 1700)))
+
     # 3. Decimate carved body cleanly to target triangle budget (preserving UVs + smooth shading)
     _apply_body_decimation(bpy, chassis_obj, target_body_tris)
+    # Paint after decimation: the reduced triangles no longer follow the original UV chart edges
+    if preset_key == "thunder":
+        _set_thunder_glass_normals(chassis_obj)
+        _repaint_thunder_windows(bpy, chassis_obj)
+    elif preset_key == "ambulance":
+        _repaint_ambulance_markings(bpy, chassis_obj)
 
     # 3b. Re-lock exact bakeTargetMaxExtent on chassis_obj after decimation so blender_runner.py
     # sees scale_factor == 1.000000 and keeps exact identity scale (1, 1, 1) on every node!
@@ -1156,7 +1746,13 @@ def edit_model(bpy: Any, params: dict[str, Any]) -> None:
     wheel_mat = _build_wheel_atlas_material(bpy, rim_theme, seed=seed_map.get(rim_theme, 701))
 
     # 5. Add dark mud-coated inner wheel-well arch liners (parented to chassis, static)
-    liner_obj = _build_wheel_well_liners(bpy, chassis_obj, wheels, wheel_mat)
+    liner_obj = _build_wheel_well_liners(
+        bpy,
+        chassis_obj,
+        wheels,
+        wheel_mat,
+        v_scale=0.52 if rim_theme in TURRET_PAINT_BY_RIM_THEME else 1.0,
+    )
 
     # 5b. For Maverick, weld a sealed flat dark-gunmetal roof turret cupola collar onto the liner mesh
     # (zero extra materials; covers the carved roof turret opening cleanly at Z = 2.02..2.135m).
@@ -1221,6 +1817,12 @@ def edit_model(bpy: Any, params: dict[str, Any]) -> None:
             wheel_obj.location = Vector((ax, ay, az))
             wheel_obj.rotation_euler = (0.0, 0.0, 0.0)
             wheel_obj.scale = Vector((1.0, 1.0, 1.0))
+
+    # 6b. Roof gun hierarchy
+    if preset_key == "thunder" and gun_obj is not None:
+        _attach_thunder_turret(bpy, chassis_obj, gun_obj, wheel_mat)
+    elif preset_key == "ambulance":
+        _attach_ambulance_turret(bpy, chassis_obj, wheel_mat)
 
     # 7. Guarantee chassis does not droop below z = 0.000 anywhere (wheels rest flush on ground)
     bpy.context.view_layer.update()

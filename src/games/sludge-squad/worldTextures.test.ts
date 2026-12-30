@@ -9,6 +9,9 @@ import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
+import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
+import { Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { CreateSphere } from "@babylonjs/core/Meshes/Builders/sphereBuilder";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
@@ -27,7 +30,6 @@ import {
   SKY_MOTEL_SUNRISE_ASSET,
   SKY_SWAMP_TWILIGHT_ASSET,
 } from "./assets/assets.generated.ts";
-import { createGoreTexturePack } from "./goreTextures.ts";
 import { ToxicModelCatalog } from "./modelCatalog.ts";
 import { SludgeSquadSimulation } from "./simulation.ts";
 import { ToxicWorldRenderer } from "./worldBuilder.ts";
@@ -392,7 +394,8 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
         expect(tex?.anisotropicFilteringLevel).toBe(4);
       } else {
         expect(tex).toBeInstanceOf(DynamicTexture);
-        expect(tex?.anisotropicFilteringLevel).toBe(1);
+        // The gate's hazard stripes are read at a steep angle from the road
+        expect(tex?.anisotropicFilteringLevel).toBe(key === "gateHazardDiffuse" ? 4 : 1);
       }
     }
 
@@ -859,21 +862,47 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(mainRotor?.rotation.y).not.toBeCloseTo(rotorY1, 2);
     expect(tailRotor?.rotation.x).not.toBeCloseTo(tailX1, 2);
 
-    // Victory keeps extraction chopper hovering cleanly over the helipad
-    sim.mode = "victory";
+    const beam = scene.getMeshByName("extraction-sky-beam");
+    const boardingRing = scene.getMeshByName("extraction-boarding-ring");
+    expect(beam?.isVisible).toBe(true);
+    expect(boardingRing?.isVisible).toBe(false);
+
+    // An evenly scaled mesh uses another shader; the pulsing beam must never pass through that size
+    for (let step = 0; step < 400; step += 1) {
+      sim.visualTimeSec = 2 + step * 0.01;
+      renderer.sync(sim);
+      expect(Math.abs((beam?.scaling.x ?? 1) - (beam?.scaling.y ?? 1))).toBeGreaterThan(0.001);
+    }
+
+    // The chopper is on its skids, still and without a beam, once the simulation says "board"
     sim.extractionRemainingSec = 0;
+    sim.extractionReadyToBoard = true;
+    sim.visualTimeSec = 2.5;
+    renderer.sync(sim);
+    expect(chopperRoot?.position.y).toBeCloseTo(0, 4);
+    const parkedX = chopperRoot?.position.x;
+    expect(beam?.isVisible).toBe(false);
+    expect(boardingRing?.isVisible).toBe(true);
+
+    sim.mode = "victory";
     sim.visualTimeSec = 3.0;
     renderer.sync(sim);
     expect(scene.getTransformNodeByName("extraction-beacon-root")?.isEnabled()).toBe(true);
-    expect(chopperRoot?.position.y ?? 99).toBeLessThan(8.5);
+    expect(chopperRoot?.position.y).toBeCloseTo(0, 4);
+    expect(chopperRoot?.position.x).toBeCloseTo(parkedX ?? 99, 4);
 
-    // World reset restores extraction chopper altitude cleanly
+    // The next mission's extraction starts with the chopper high up again
     sim.worldRevision += 1;
     sim.mode = "hub";
     sim.stage = "nests";
     renderer.sync(sim);
     expect(scene.getTransformNodeByName("extraction-beacon-root")?.isEnabled()).toBe(false);
-    expect(chopperRoot?.position.y).toBeCloseTo(26, 2);
+    sim.mode = "playing";
+    sim.stage = "extraction";
+    sim.extractionReadyToBoard = false;
+    sim.extractionRemainingSec = 35;
+    renderer.sync(sim);
+    expect(chopperRoot?.position.y).toBeGreaterThan(22);
 
     // Clean disposal leaves zero leaked meshes, materials, procedural textures, or lights
     renderer.dispose();
@@ -882,43 +911,6 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(scene.materials).toHaveLength(0);
     expect(scene.textures.filter((t) => t.name.startsWith("toxic-tex-"))).toHaveLength(0);
     expect(scene.lights).toHaveLength(0);
-  });
-
-  it("generates all 3 procedural gore splatter textures (crimson, toxic, molten) and disposes cleanly", () => {
-    const headlessEngine = trackEngine(new NullEngine());
-    const headlessScene = new Scene(headlessEngine);
-    const headlessPack = createGoreTexturePack(headlessScene);
-    expect(headlessPack.enabled).toBe(false);
-    expect(headlessPack.crimson).toBeNull();
-    expect(headlessPack.toxic).toBeNull();
-    expect(headlessPack.molten).toBeNull();
-    expect(() => {
-      headlessPack.dispose();
-    }).not.toThrow();
-
-    const { scene } = createBrowserLikeScene();
-    const pack = createGoreTexturePack(scene);
-    expect(pack.enabled).toBe(true);
-    expect(scene.textures).toHaveLength(11);
-
-    for (const key of ["crimson", "toxic", "molten"] as const) {
-      const tex = pack[key];
-      expect(tex).toBeInstanceOf(DynamicTexture);
-      expect(tex?.hasAlpha).toBe(true);
-      expect(tex?.wrapU).toBe(Texture.CLAMP_ADDRESSMODE);
-      expect(tex?.wrapV).toBe(Texture.CLAMP_ADDRESSMODE);
-      expect(tex?.anisotropicFilteringLevel).toBe(4);
-      const ctx = tex?.getContext() as unknown as MockCanvas2DContext;
-      expect(ctx.drawCalls).toBeGreaterThan(40);
-    }
-
-    // Idempotent disposal leaves zero leaked textures
-    pack.dispose();
-    expect(scene.textures).toHaveLength(0);
-    expect(() => {
-      pack.dispose();
-    }).not.toThrow();
-    expect(scene.textures).toHaveLength(0);
   });
 
   it("skips terrainBump when skipHeavyBumps is true (with cliffBump always null) while preserving foreground road/sludge bumps", () => {
@@ -1141,7 +1133,7 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(deferredCtx.scene.lights).toHaveLength(0);
   });
 
-  it("fixes sky-dome whiteout, builds 48x48 3D vertex-colored terrain, ThinInstance props, Hub landmarks, weather, and atmosphere presets", () => {
+  it("fixes sky-dome whiteout, builds 96x96 3D vertex-colored terrain, ThinInstance props, Hub landmarks, weather, and atmosphere presets", () => {
     const { scene } = createBrowserLikeScene();
     const sim = new SludgeSquadSimulation("operator");
     const catalog = new ToxicModelCatalog(scene);
@@ -1158,15 +1150,15 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(skyMat?.disableLighting).toBe(true);
     expect(skyMat?.disableDepthWrite).toBe(true);
 
-    // 2. Indexed 48x48 smooth terrain with vertex colors, shadows, and 3D heightfield displacement
+    // 2. Indexed 96x96 smooth terrain with vertex colors, shadows, and 3D heightfield displacement
     const ground = scene.getMeshByName("toxic-valley-ground") as Mesh | null;
     expect(ground).not.toBeNull();
     expect(ground?.isUnIndexed).toBe(false);
     expect(ground?.receiveShadows).toBe(true);
     const positions = ground?.getVerticesData(VertexBuffer.PositionKind);
     const colors = ground?.getVerticesData(VertexBuffer.ColorKind);
-    expect(positions?.length).toBe(49 * 49 * 3);
-    expect(colors?.length).toBe(49 * 49 * 4);
+    expect(positions?.length).toBe(97 * 97 * 3);
+    expect(colors?.length).toBe(97 * 97 * 4);
     let minY = Infinity;
     let maxY = -Infinity;
     if (positions) {
@@ -2068,6 +2060,13 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(hubThinMat?.diffuseTexture).not.toBeNull();
     expect(scene.getMeshByName("hub-sunset-puddles")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("hub-sunset-light-cones")?.isEnabled()).toBe(true);
+    // Outpost furniture hides with the Outpost interior, or missions show floating table legs
+    const hubInterior = scene.getTransformNodeByName("hub-interior-root");
+    for (const name of ["hub-props-steel", "hub-props-concrete"]) {
+      const props = scene.getMeshByName(name);
+      expect(props?.isEnabled()).toBe(true);
+      expect(props?.isDescendantOf(hubInterior as TransformNode)).toBe(true);
+    }
     expect(scene.getMeshByName("toxic-mountain-ridge-ring")).not.toBeNull();
     const hubConcreteMat = scene.getMaterialByName("toxic-concrete-mat") as PBRMaterial | null;
     expect(hubConcreteMat).toBeInstanceOf(PBRMaterial);
@@ -2095,7 +2094,10 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(scene.getMeshByName("static-colliders-steel-trim")?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("static-colliders-drill-plinths")?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName("drill-rig-drill-rig-w")?.isEnabled()).toBe(false);
-    expect(scene.getMeshByName("op2-highway-asphalt")).not.toBeNull();
+    // The see-through road must be drawn before the blood, scorch and shadow decals lying on it
+    const road = scene.getMeshByName("op2-highway-asphalt");
+    expect(road?.alphaIndex ?? Infinity).toBeLessThan(new Mesh("any-decal", scene).alphaIndex);
+    scene.getMeshByName("any-decal")?.dispose();
     expect(scene.getMeshByName("op2-dam-a11-body")).not.toBeNull();
     const damStencil = scene.getMeshByName("op2-dam-a11-stencil");
     expect(damStencil).not.toBeNull();
@@ -2120,7 +2122,6 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     );
     expect(scene.fogDensity).toBeCloseTo(0.0062, 4);
     expect(scene.getLightByName("toxic-moon")?.intensity).toBeCloseTo(2.48, 2);
-    expect(scene.getMeshByName("op2-sculpted-highway-berms")).not.toBeNull();
     expect(scene.getMeshByName("op2-ground-seam-ao")).not.toBeNull();
     expect(renderer.getActiveLightCount()).toBeLessThanOrEqual(4);
 
@@ -2155,7 +2156,6 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(sunDiscMat?.opacityTexture).toBe(sunDiscMat?.emissiveTexture);
     expect(scene.getMeshByName("op3-sunrise-road-glare")).not.toBeNull();
     expect(scene.getMeshByName("op3-sculpted-mud-ruts")).not.toBeNull();
-    expect(scene.getMeshByName("op3-sculpted-roadside-berms")).not.toBeNull();
     expect(scene.getMeshByName("op3-ground-seam-ao")).not.toBeNull();
     expect(scene.getMeshByName("static-valley-roads")?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("op1-wall-base-berms")?.isEnabled()).toBe(false);
@@ -2300,6 +2300,93 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(scene.textures).toHaveLength(0);
   });
 
+  it("draws distant boulders with fewer triangles and drops those off to the side of the view", async () => {
+    const { scene } = createBrowserLikeScene();
+    const sim = new SludgeSquadSimulation("strike");
+    const loader: ModelContainerLoader = (_source, targetScene) => {
+      const containers = {
+        materials: [],
+        meshes: [],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const rootNode = new TransformNode(nameFn("Root"), targetScene);
+          const rock = CreateSphere(nameFn("Rock"), { diameter: 3, segments: 8 }, targetScene);
+          rock.parent = rootNode;
+          return {
+            rootNodes: [rootNode],
+            skeletons: [],
+            animationGroups: [],
+            dispose: () => {
+              rootNode.dispose();
+            },
+          };
+        },
+        dispose: () => undefined,
+      } as unknown as AssetContainer;
+      return Promise.resolve(containers);
+    };
+    const catalog = new ToxicModelCatalog(scene, { loader, autoLoad: false });
+    const renderer = new ToxicWorldRenderer(scene, sim.world, catalog);
+    await catalog.loadProgressive({ batchSize: 65 });
+    renderer.rebuildFromModels();
+    sim.startMission();
+    const camera = new UniversalCamera("cull-cam", new Vector3(0, 3, -40), scene);
+    scene.activeCamera = camera;
+
+    const near = scene.getMeshByName("glb-cliff-boulder-batch");
+    const far = scene.getMeshByName("glb-cliff-boulder-batch-far");
+    if (!(near instanceof Mesh) || !(far instanceof Mesh)) {
+      throw new Error("no boulder batch");
+    }
+    expect(far.getTotalIndices()).toBeLessThan(near.getTotalIndices() * 0.45);
+    const drawn = (yaw: number): { near: Vector3[]; far: Vector3[] } => {
+      camera.rotation.set(0, yaw, 0);
+      camera.computeWorldMatrix();
+      renderer.sync(sim);
+      const at = (mesh: Mesh): Vector3[] => {
+        mesh._thinInstanceDataStorage.worldMatrices = null;
+        return mesh
+          .thinInstanceGetWorldMatrices()
+          .slice(0, mesh.thinInstanceCount)
+          .map((m) => m.multiply(mesh.computeWorldMatrix(true)).getTranslation());
+      };
+      return { near: at(near), far: at(far) };
+    };
+    const distance = (p: Vector3): number =>
+      Math.hypot(p.x - camera.position.x, p.z - camera.position.z);
+    const angleOff = (p: Vector3, yaw: number): number => {
+      const d = Math.atan2(p.x - camera.position.x, p.z - camera.position.z) - yaw;
+      return Math.abs(Math.atan2(Math.sin(d), Math.cos(d)));
+    };
+
+    const north = drawn(0);
+    expect(north.far.length).toBeGreaterThan(3);
+    expect(Math.min(...north.far.map(distance))).toBeGreaterThan(18);
+    for (const p of north.near) expect(distance(p)).toBeLessThan(26);
+    // Every direction is covered once the camera looks there, and one turn is enough to switch
+    const south = drawn(Math.PI);
+    const shared = north.far.filter((p) => south.far.some((q) => Vector3.Distance(p, q) < 0.01));
+    expect(south.far.length).toBeGreaterThan(0);
+    expect(shared.filter((p) => distance(p) > 30)).toHaveLength(0);
+    for (const p of north.far) {
+      if (distance(p) > 40) expect(angleOff(p, 0)).toBeLessThan(1.4);
+    }
+
+    // Nothing on screen is missing: whatever any heading shows inside this view, this view shows
+    const everything = [0, 1, 2, 3, 4, 5, 6, 7].flatMap((k) => {
+      const seen = drawn((k * Math.PI) / 4);
+      return [...seen.near, ...seen.far];
+    });
+    const northAll = [...north.near, ...north.far];
+    for (const p of everything) {
+      if (angleOff(p, 0) < 0.9) {
+        expect(northAll.some((q) => Vector3.Distance(p, q) < 0.01)).toBe(true);
+      }
+    }
+
+    renderer.dispose();
+    catalog.dispose();
+  });
+
   it("plays skeletal Idle animation for Hub NPC Leon when skinned, stops it outside Hub, and cleans up without leaking", async () => {
     const { scene } = createBrowserLikeScene();
     const sim = new SludgeSquadSimulation("strike");
@@ -2313,7 +2400,7 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
       const mat = new PBRMaterial("mock-leon-pbr", targetScene);
       const mesh = new Mesh("mock-leon-mesh", targetScene);
       mesh.material = mat;
-      const isLeon = typeof source === "string" && source.includes("commando-walter");
+      const isLeon = typeof source === "string" && source.includes("npc-leon");
       const container = {
         materials: [mat],
         meshes: [mesh],

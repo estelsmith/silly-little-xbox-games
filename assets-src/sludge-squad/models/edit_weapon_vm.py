@@ -1,6 +1,6 @@
 """Blender viewmodel surgery editScript for Sludge Squad Hunyuan3D firearms.
 
-Upgrades monolithic Hunyuan3D viewmodels (`assault-rifle`, `holo-shotgun`) with:
+Upgrades monolithic Hunyuan3D viewmodels (`assault-rifle`, `holo-shotgun`, `vm-smg`) with:
   1. Full edit_ai_hero.py normalization & decimation baked cleanly into vertices
      with exact targetMaxExtent preservation (pivot="preserve" compatible).
   2. Surgical excision of the solid opaque Hunyuan3D optic lump down to the top
@@ -8,6 +8,7 @@ Upgrades monolithic Hunyuan3D viewmodels (`assault-rifle`, `holo-shotgun`) with:
      EOTech holographic sight hood at exact frozen Section 3.1 coordinates,
      verified by a hard script-level zero-blocking-vertex/face assertion.
   3. Articulated reload & pump sub-parts matching viewmodels.ts contracts:
+       - vm-smg: SmgBody > SmgMagazine (pivot Blender (0.0, -0.122, -0.031)) and SmgOpticHood
        - assault-rifle:
            * ARMagazine (detached curved STANAG mag keeping Hunyuan3D UV-PBR
              material, capped upper feed lips/follower, recessed dark magwell
@@ -85,6 +86,37 @@ OPTIC_SPECS: dict[str, dict[str, float]] = {
         "rail_seat_z": 0.103,
         "battery_y_front": -0.124,
         "default_extent": 0.78,
+    },
+    "vm-smg": {
+        # glTF (0.0, 0.078, 0.082) -> Blender (0.0, -0.082, 0.078)
+        "center_x": 0.0,
+        "center_y": -0.082,
+        "center_z": 0.078,
+        "inner_w": 0.040,
+        "inner_h": 0.032,
+        "outer_w": 0.047,
+        "outer_h": 0.039,
+        "outer_d": 0.046,
+        "corner_r": 0.0034,
+        "cut_z": 0.048,
+        "cut_y_min": -0.122,
+        "cut_y_max": -0.045,
+        "rail_seat_z": 0.043,
+        "battery_y_front": -0.128,
+        "default_extent": 0.54,
+    },
+}
+
+# Magazine cuts: the plane at the magwell mouth, the Y span searched below it (`y_min_slope` follows a
+# raked magazine so a foregrip in front stays put), how far the neck reaches up, and the node pivot.
+MAGAZINE_SPECS: dict[str, dict[str, Any]] = {
+    "assault-rifle": {
+        "name": "ARMagazine", "cut_z": -0.014, "y_min": -0.148, "y_max": -0.046, "y_min_slope": 0.0,
+        "neck": 0.018, "neck_taper": (0.88, 0.90), "pocket": 0.020, "pivot": (0.0, -0.095, 0.004),
+    },
+    "vm-smg": {
+        "name": "SmgMagazine", "cut_z": -0.0545, "y_min": -0.149, "y_max": -0.0985, "y_min_slope": 0.19,
+        "neck": 0.0235, "neck_taper": (0.70, 0.80), "pocket": 0.022, "pivot": (0.0, -0.122, -0.031),
     },
 }
 
@@ -551,6 +583,7 @@ def _cap_open_boundary_loops(
     boundary_edges: list[bmesh.types.BMEdge],
     dark_uv: tuple[float, float],
     recess_dz: float = 0.0,
+    taper: tuple[float, float] = (0.88, 0.90),
 ) -> None:
     """Cap open boundary loops cleanly (optionally extruding a dark recessed pocket first)."""
     valid_edges = [e for e in boundary_edges if e.is_valid and len(e.link_faces) == 1]
@@ -568,8 +601,8 @@ def _cap_open_boundary_loops(
             cy = sum(v.co.y for v in new_verts) / len(new_verts)
             for v in new_verts:
                 # Slight inward taper so pocket never pokes outside receiver walls
-                v.co.x = cx + (v.co.x - cx) * 0.88
-                v.co.y = cy + (v.co.y - cy) * 0.90
+                v.co.x = cx + (v.co.x - cx) * taper[0]
+                v.co.y = cy + (v.co.y - cy) * taper[1]
                 v.co.z += recess_dz
         _assign_uvs_to_faces(bm, new_faces, dark_uv)
         fill_edges = [e for e in new_edges if e.is_valid and len(e.link_faces) == 1]
@@ -806,12 +839,13 @@ def _build_hollow_eotech_hood_bmesh(
         )
 
 
-def _detach_ar_magazine(
+def _detach_magazine(
     bpy: Any,
     receiver_obj: Any,
     dark_uv: tuple[float, float],
+    mag_spec: dict[str, Any],
 ) -> Any:
-    """Detach curved STANAG magazine into ARMagazine preserving Hunyuan3D UVs/material."""
+    """Detach the scanned magazine into its own node, preserving Hunyuan3D UVs/material."""
     mesh = receiver_obj.data
     bm = bmesh.new()
     bm.from_mesh(mesh)
@@ -819,12 +853,13 @@ def _detach_ar_magazine(
     bm.edges.ensure_lookup_table()
     bm.faces.ensure_lookup_table()
 
-    # Cut cleanly right at the flared M4 magwell mouth (Z=-0.014) inside Y in [-0.148, -0.046]
-    # so the receiver keeps its flared magwell collar & trigger guard untouched, while
-    # ARMagazine retains 100% of the curved STANAG mag + a dark-capped upper tower up to Z=+0.004!
-    cut_z = -0.014
-    y_min = -0.148
-    y_max = -0.046
+    # Cut right at the flared magwell mouth so the receiver keeps its collar & trigger guard, while
+    # the magazine keeps its whole body + a dark-capped neck reaching up into the well
+    name = str(mag_spec["name"])
+    cut_z = float(mag_spec["cut_z"])
+    y_min = float(mag_spec["y_min"])
+    y_max = float(mag_spec["y_max"])
+    slope = float(mag_spec["y_min_slope"])
 
     mag_region_faces = [
         f
@@ -855,12 +890,12 @@ def _detach_ar_magazine(
         for f in bm.faces
         if (
             f.calc_center_median().z < cut_z - 0.0003
-            and y_min <= f.calc_center_median().y <= y_max
+            and y_min + (f.calc_center_median().z - cut_z) * slope <= f.calc_center_median().y <= y_max
         )
     ]
     if not candidate_faces:
         bm.free()
-        raise RuntimeError("Failed to find ARMagazine faces in assault-rifle mesh")
+        raise RuntimeError(f"Failed to find {name} faces in the weapon mesh")
 
     # Connected component BFS on candidate faces: keep only the main magazine body,
     # discard any tiny detached slivers so nothing floats behind on reload!
@@ -888,7 +923,7 @@ def _detach_ar_magazine(
     mag_face_set = set(mag_faces)
     stray_faces = [f for comp in components[1:] for f in comp]
 
-    # Copy mag faces + exact UVs into a new BMesh for ARMagazine
+    # Copy mag faces + exact UVs into a new BMesh
     uv_src = bm.loops.layers.uv.active
     bm_mag = bmesh.new()
     uv_dst = bm_mag.loops.layers.uv.new(uv_src.name if uv_src else "UVMap")
@@ -911,14 +946,14 @@ def _detach_ar_magazine(
         except ValueError:
             pass
 
-    # Extrude upper magazine neck from cut_z (-0.014) up to magwell top (Z=+0.004) + cap feed lips!
+    # Extrude the magazine neck up into the magwell + cap feed lips
     bm_mag.edges.ensure_lookup_table()
     top_open_edges = [
         e
         for e in bm_mag.edges
         if len(e.link_faces) == 1 and all(abs(v.co.z - cut_z) < 0.008 for v in e.verts)
     ]
-    _cap_open_boundary_loops(bm_mag, top_open_edges, dark_uv, recess_dz=0.018)
+    _cap_open_boundary_loops(bm_mag, top_open_edges, dark_uv, recess_dz=float(mag_spec["neck"]), taper=mag_spec["neck_taper"])
 
     # Delete magazine faces + any tiny stray slivers from receiver mesh
     bmesh.ops.delete(bm, geom=list(mag_face_set) + stray_faces, context="FACES")
@@ -926,7 +961,7 @@ def _detach_ar_magazine(
     if loose_v:
         bmesh.ops.delete(bm, geom=loose_v, context="VERTS")
 
-    # Cap receiver magwell underside with a recessed dark pocket (+0.020m upward into magwell)
+    # Cap receiver magwell underside with a recessed dark pocket
     bm.edges.ensure_lookup_table()
     magwell_open_edges = [
         e
@@ -937,7 +972,7 @@ def _detach_ar_magazine(
             for v in e.verts
         )
     ]
-    _cap_open_boundary_loops(bm, magwell_open_edges, dark_uv, recess_dz=0.020)
+    _cap_open_boundary_loops(bm, magwell_open_edges, dark_uv, recess_dz=float(mag_spec["pocket"]))
 
     bmesh.ops.dissolve_degenerate(bm, dist=1e-6, edges=list(bm.edges))
     bm.to_mesh(mesh)
@@ -945,18 +980,41 @@ def _detach_ar_magazine(
     mesh.update()
     bm.free()
 
-    # Build ARMagazine with frozen Section 3.1 pivot Blender (0.0, -0.095, 0.004)
-    # -> glTF (0.0, 0.004, 0.095)
-    pivot = (0.0, -0.095, 0.004)
     mag_obj = _create_mesh_object(
         bpy,
-        "ARMagazine",
+        name,
         bm_mag,
         list(receiver_obj.data.materials),
-        pivot=pivot,
+        pivot=mag_spec["pivot"],
         parent=receiver_obj,
     )
     return mag_obj
+
+
+def _repaint_ar_stock(bpy: Any, receiver_obj: Any) -> None:
+    """Replace the smeared bare-metal scan texture of the stock with matte polymer and a rubber pad."""
+    models_dir = str(Path(__file__).resolve().parent)
+    if models_dir not in sys.path:
+        sys.path.insert(0, models_dir)
+    import numpy as np
+
+    import _pbr_textures as pbr
+    from edit_ai_vehicle import _BodyPainter
+
+    painter = _BodyPainter(bpy, receiver_obj)
+    y, z = painter.pos[..., 1], painter.pos[..., 2]
+    grain = pbr.gen_fbm(256, 641, octaves=4, base_freq=6)
+    n = grain[(z * 900.0).astype(int) % 256, (y * 900.0).astype(int) % 256]
+    # Keep a little of the scan's own shading so slots and edges still read
+    lum = painter.albedo[..., :3].mean(axis=-1)
+    stock = np.clip((y - 0.104) / 0.006, 0.0, 1.0)
+    tone = np.median(lum[painter.valid & (stock > 0.5)])
+    shade = np.clip(0.90 + (lum - tone) * 0.55, 0.62, 1.10) * (0.92 + 0.16 * n)
+    painter.fill(stock, np.asarray((0.170, 0.175, 0.182), dtype=np.float32) * shade[..., None], 0.66, 0.0)
+    pad = np.clip((y - 0.2475) / 0.002, 0.0, 1.0)
+    rib = 0.80 + 0.20 * (np.sin(z * 2.0 * np.pi / 0.0085) > -0.3)
+    painter.fill(pad, np.asarray((0.085, 0.086, 0.088), dtype=np.float32) * rib[..., None], 0.88, 0.0)
+    painter.commit()
 
 
 def _build_ar_charging_handle(
@@ -1306,7 +1364,7 @@ def edit_model(bpy: Any, params: dict[str, Any]) -> None:
     # Reserve ~1,400 tris for hollow optic hood, caps & articulated sub-parts under manifest maxTriangles
     hero_params = dict(params)
     raw_target = int(hero_params.get("targetTriangles", 7000))
-    reserve = 1400 if role == "assault-rifle" else 1500
+    reserve = 1500 if role == "holo-shotgun" else 1400
     if raw_target > 5000:
         hero_params["targetTriangles"] = max(4800, raw_target - reserve)
     if "bakeTargetMaxExtent" not in hero_params:
@@ -1329,6 +1387,8 @@ def edit_model(bpy: Any, params: dict[str, Any]) -> None:
 
     # Identify primary receiver mesh
     receiver_obj = max(mesh_objs, key=lambda o: len(o.data.polygons) if o.data else 0)
+    if role == "assault-rifle":
+        _repaint_ar_stock(bpy, receiver_obj)
     dark_uv = _find_dark_albedo_uv(receiver_obj)
 
     # Shared brushed weathered parkerized gunmetal PBR material (1 extra mat for optic/hardware)
@@ -1349,11 +1409,23 @@ def edit_model(bpy: Any, params: dict[str, Any]) -> None:
 
     # 4. Weapon-specific articulated reload & pump sub-parts
     if role == "assault-rifle":
-        _detach_ar_magazine(bpy, receiver_obj, dark_uv)
+        _detach_magazine(bpy, receiver_obj, dark_uv, MAGAZINE_SPECS[role])
         _build_ar_charging_handle(bpy, receiver_obj, mat_gunmetal)
         _create_mesh_object(
             bpy,
             "AROpticHood",
+            bm_hood,
+            [mat_gunmetal],
+            pivot=(0.0, 0.0, 0.0),
+            parent=receiver_obj,
+        )
+    elif role == "vm-smg":
+        receiver_obj.name = "SmgBody"
+        receiver_obj.data.name = "SmgBody"
+        _detach_magazine(bpy, receiver_obj, dark_uv, MAGAZINE_SPECS[role])
+        _create_mesh_object(
+            bpy,
+            "SmgOpticHood",
             bm_hood,
             [mat_gunmetal],
             pivot=(0.0, 0.0, 0.0),

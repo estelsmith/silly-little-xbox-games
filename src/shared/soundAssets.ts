@@ -21,12 +21,33 @@ export interface PlaySfxOptions {
   readonly gain?: number;
   readonly rate?: number;
   readonly rateJitter?: number;
+  /** Random level change per play, in dB either way. Only used with `variation: "shuffle"`. */
+  readonly gainJitterDb?: number;
+  /** Per-voice low-pass, e.g. for distance. Omit (or >= 18000) to skip the filter node. */
+  readonly lowpassHz?: number;
+  /** Start this many seconds from now, sample-accurately. */
+  readonly delaySec?: number;
   readonly detuneCents?: number;
   readonly pan?: number;
   readonly sendToReverb?: number;
   readonly duckMusic?: number;
   readonly cooldownSec?: number;
   readonly maxConcurrent?: number;
+  /** `playGroup` only: voice cap across every take of the group. */
+  readonly maxGroupConcurrent?: number;
+  /** `playGroup` only: `cooldownSec` counts per take, this counts for the whole group. */
+  readonly groupCooldownSec?: number;
+}
+
+/**
+ * Hard output ceiling: a fast 20:1 compressor whose automatic make-up gain is cancelled, then a
+ * soft-clip curve that cannot pass `ceilingDb`. Without this option a bank keeps the older gentle
+ * compressor and its mix; only samples near full scale are bent by the same curve instead of clipping.
+ */
+export interface CeilingLimiterOptions {
+  readonly ceilingDb: number;
+  readonly thresholdDb?: number;
+  readonly releaseSec?: number;
 }
 
 export type LoopBusKind = "sfx" | "ambience";
@@ -49,6 +70,15 @@ export interface SoundBankOptions {
   readonly reverbWet?: number;
   readonly reverbIrClipId?: string;
   readonly enableCompressor?: boolean;
+  readonly limiter?: CeilingLimiterOptions;
+  /**
+   * How repeated sounds vary. `"cycle"` (default) plays takes in fixed order with a fixed jitter
+   * table; `"shuffle"` plays every take once in random order, never the same take twice in a row,
+   * with random pitch and level jitter.
+   */
+  readonly variation?: "cycle" | "shuffle";
+  /** Continue a music track from where it was left instead of from 0:00 when it returns. */
+  readonly resumeMusic?: boolean;
   readonly priorityIds?: readonly string[];
 }
 
@@ -71,6 +101,8 @@ interface ActiveMusicTrack {
   readonly source: AudioBufferSourceNode;
   readonly gainNode: GainNode;
   readonly targetGain: number;
+  readonly startedAt: number;
+  readonly durationSec: number;
   stopTimer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -99,6 +131,40 @@ const MIN_RAMP_GAIN = 0.0001;
 const LOOP_GAIN_EPSILON = 0.002;
 const LOOP_RATE_EPSILON = 0.002;
 const LOOP_LOWPASS_EPSILON = 2;
+const DEFAULT_CEILING_DB = -1;
+const LIMITER_RATIO = 20;
+const SOFT_CLIP_INPUT_RANGE = 4;
+const SOFT_CLIP_KNEE = 0.75;
+const OPEN_LOWPASS_HZ = 18000;
+
+function dbToGain(db: number): number {
+  return Math.pow(10, db / 20);
+}
+
+/** Make-up gain (dB) the Web Audio compressor adds by itself for a hard-knee curve. */
+export function computeCompressorMakeupDb(thresholdDb: number, ratio: number): number {
+  return 0.6 * -thresholdDb * (1 - 1 / ratio);
+}
+
+/** Straight line up to 75% of the ceiling, then a smooth bend that never passes the ceiling. */
+export function softClipSample(value: number, ceiling: number): number {
+  const magnitude = Math.abs(value);
+  const knee = ceiling * SOFT_CLIP_KNEE;
+  if (magnitude <= knee) {
+    return value;
+  }
+  const room = ceiling - knee;
+  return Math.sign(value) * (knee + room * Math.tanh((magnitude - knee) / room));
+}
+
+function createSoftClipCurve(ceiling: number): Float32Array<ArrayBuffer> {
+  const curve = new Float32Array(new ArrayBuffer(4097 * Float32Array.BYTES_PER_ELEMENT));
+  const half = (curve.length - 1) / 2;
+  for (let i = 0; i < curve.length; i += 1) {
+    curve[i] = softClipSample(((i - half) / half) * SOFT_CLIP_INPUT_RANGE, ceiling);
+  }
+  return curve;
+}
 
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) {
@@ -238,6 +304,9 @@ export class SoundBank {
   private readonly loader: AudioBufferDecoder;
   private readonly reverbIrClipId: string | undefined;
   private readonly enableCompressor: boolean;
+  private readonly limiter: CeilingLimiterOptions | undefined;
+  private readonly shuffleVariation: boolean;
+  private readonly resumeMusic: boolean;
   private readonly defaultPriorityIds: readonly string[] | undefined;
 
   private masterGainTarget: number;
@@ -251,6 +320,8 @@ export class SoundBank {
   private masterBus: GainNode | null = null;
   private masterLowpass: BiquadFilterNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
+  private limiterTrim: GainNode | null = null;
+  private limiterClip: WaveShaperNode | null = null;
   private sfxBus: GainNode | null = null;
   private ambienceBus: GainNode | null = null;
   private musicBus: GainNode | null = null;
@@ -265,6 +336,12 @@ export class SoundBank {
   private readonly activeSfxVoices = new Set<ActiveSfxVoice>();
   private readonly groupCursors = new Map<string, number>();
   private readonly jitterCursors = new Map<string, number>();
+  private readonly shuffleBags = new Map<string, number[]>();
+  private readonly lastTakeByGroup = new Map<string, number>();
+  private readonly groupLastPlayedAt = new Map<string, number>();
+  private readonly activeCountByGroup = new Map<string, number>();
+  private readonly musicOffsets = new Map<string, number>();
+  private randomState = 0x2f6e2b1;
 
   private currentMusic: ActiveMusicTrack | null = null;
   private readonly fadingMusic = new Set<ActiveMusicTrack>();
@@ -283,6 +360,9 @@ export class SoundBank {
     this.reverbWetTarget = clamp(options.reverbWet ?? 0.18, 0, 1);
     this.reverbIrClipId = options.reverbIrClipId;
     this.enableCompressor = options.enableCompressor ?? true;
+    this.limiter = options.limiter;
+    this.shuffleVariation = options.variation === "shuffle";
+    this.resumeMusic = options.resumeMusic === true;
     this.defaultPriorityIds = options.priorityIds;
 
     for (const asset of assets) {
@@ -312,24 +392,7 @@ export class SoundBank {
     const masterBus = ctx.createGain();
     setParamValue(masterBus.gain, this.suspended ? 0 : this.masterGainTarget, now);
 
-    let compressor: DynamicsCompressorNode | null = null;
-    if (this.enableCompressor && typeof ctx.createDynamicsCompressor === "function") {
-      try {
-        compressor = ctx.createDynamicsCompressor();
-        // Protective safety limiter that preserves crisp 0–10ms weapon/impact transients
-        // instead of squashing already-mastered (-11 to -19 LUFS) clips during busy combat.
-        setParamValue(compressor.threshold, -6, now);
-        setParamValue(compressor.knee, 12, now);
-        setParamValue(compressor.ratio, 6, now);
-        setParamValue(compressor.attack, 0.01, now);
-        setParamValue(compressor.release, 0.15, now);
-        masterBus.connect(compressor);
-        compressor.connect(ctx.destination);
-      } catch {
-        compressor = null;
-        masterBus.connect(ctx.destination);
-      }
-    } else {
+    if (!this.connectLimiter(ctx, masterBus, now)) {
       masterBus.connect(ctx.destination);
     }
 
@@ -406,7 +469,6 @@ export class SoundBank {
 
     this.masterBus = masterBus;
     this.masterLowpass = masterLowpass;
-    this.compressor = compressor;
     this.sfxBus = sfxBus;
     this.ambienceBus = ambienceBus;
     this.musicBus = musicBus;
@@ -428,6 +490,7 @@ export class SoundBank {
     }
     this.activeSfxVoices.clear();
     this.activeCountByClip.clear();
+    this.activeCountByGroup.clear();
 
     // Stop active & fading music tracks
     if (this.currentMusic) {
@@ -456,6 +519,8 @@ export class SoundBank {
     safeDisconnect(this.masterLowpass);
     safeDisconnect(this.masterBus);
     safeDisconnect(this.compressor);
+    safeDisconnect(this.limiterTrim);
+    safeDisconnect(this.limiterClip);
 
     this.reverbSend = null;
     this.convolver = null;
@@ -467,7 +532,59 @@ export class SoundBank {
     this.masterLowpass = null;
     this.masterBus = null;
     this.compressor = null;
+    this.limiterTrim = null;
+    this.limiterClip = null;
     this.ctx = null;
+  }
+
+  /** Inserts the compressor or ceiling limiter before the output. False when none was connected. */
+  private connectLimiter(ctx: AudioContext, input: GainNode, now: number): boolean {
+    if (!this.enableCompressor || typeof ctx.createDynamicsCompressor !== "function") {
+      return false;
+    }
+    const limiter = this.limiter;
+    const thresholdDb = limiter ? (limiter.thresholdDb ?? limiter.ceilingDb - 4) : -6;
+    let compressor: DynamicsCompressorNode | null = null;
+    let trim: GainNode | null = null;
+    let clip: WaveShaperNode | null = null;
+    try {
+      compressor = ctx.createDynamicsCompressor();
+      // Default: a gentle compressor that leaves the first 10 ms of a transient alone.
+      setParamValue(compressor.threshold, thresholdDb, now);
+      setParamValue(compressor.knee, limiter ? 0 : 12, now);
+      setParamValue(compressor.ratio, limiter ? LIMITER_RATIO : 6, now);
+      setParamValue(compressor.attack, limiter ? 0 : 0.01, now);
+      setParamValue(compressor.release, limiter?.releaseSec ?? 0.15, now);
+      let output: AudioNode = compressor;
+      clip = typeof ctx.createWaveShaper === "function" ? ctx.createWaveShaper() : null;
+      if (limiter || clip) {
+        trim = ctx.createGain();
+        const makeupDb = limiter ? computeCompressorMakeupDb(thresholdDb, LIMITER_RATIO) : 0;
+        setParamValue(
+          trim.gain,
+          dbToGain(-makeupDb) / (clip === null ? 1 : SOFT_CLIP_INPUT_RANGE),
+          now,
+        );
+        compressor.connect(trim);
+        output = trim;
+        if (clip) {
+          clip.curve = createSoftClipCurve(dbToGain(limiter?.ceilingDb ?? DEFAULT_CEILING_DB));
+          trim.connect(clip);
+          output = clip;
+        }
+      }
+      output.connect(ctx.destination);
+      input.connect(compressor);
+    } catch {
+      safeDisconnect(compressor);
+      safeDisconnect(trim);
+      safeDisconnect(clip);
+      return false;
+    }
+    this.compressor = compressor;
+    this.limiterTrim = trim;
+    this.limiterClip = clip;
+    return true;
   }
 
   async preload(ctx: AudioContext, options: PreloadOptions = {}): Promise<number> {
@@ -598,7 +715,9 @@ export class SoundBank {
     source.buffer = buffer;
 
     let playbackRate = options.rate ?? 1;
-    if (options.rateJitter !== undefined && options.rateJitter > 0) {
+    if (options.rateJitter !== undefined && options.rateJitter > 0 && this.shuffleVariation) {
+      playbackRate += (this.nextRandom() * 2 - 1) * options.rateJitter;
+    } else if (options.rateJitter !== undefined && options.rateJitter > 0) {
       const jitterIdx = this.jitterCursors.get(id) ?? 0;
       this.jitterCursors.set(id, (jitterIdx + 1) % DETERMINISTIC_JITTER_STEPS.length);
       const offset = DETERMINISTIC_JITTER_STEPS[jitterIdx] ?? 0;
@@ -612,11 +731,26 @@ export class SoundBank {
     }
 
     const gainNode = ctx.createGain();
-    const targetGain = clamp(asset.gain * (options.gain ?? 1), 0, 4);
+    const jitterDb = this.shuffleVariation ? (options.gainJitterDb ?? 0) : 0;
+    const levelJitter = jitterDb > 0 ? dbToGain((this.nextRandom() * 2 - 1) * jitterDb) : 1;
+    const targetGain = clamp(asset.gain * (options.gain ?? 1) * levelJitter, 0, 4);
     setParamValue(gainNode.gain, targetGain, now);
 
     const ownedNodes: AudioNode[] = [source, gainNode];
-    source.connect(gainNode);
+    if (
+      options.lowpassHz !== undefined &&
+      options.lowpassHz < OPEN_LOWPASS_HZ &&
+      typeof ctx.createBiquadFilter === "function"
+    ) {
+      const filter = ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      setParamValue(filter.frequency, clamp(options.lowpassHz, 80, OPEN_LOWPASS_HZ), now);
+      source.connect(filter);
+      filter.connect(gainNode);
+      ownedNodes.push(filter);
+    } else {
+      source.connect(gainNode);
+    }
 
     let outputNode: AudioNode = gainNode;
     if (
@@ -660,6 +794,11 @@ export class SoundBank {
     };
     this.activeSfxVoices.add(voice);
     this.activeCountByClip.set(id, activeCount + 1);
+    const group = asset.group;
+    if (group !== undefined) {
+      this.activeCountByGroup.set(group, (this.activeCountByGroup.get(group) ?? 0) + 1);
+      this.groupLastPlayedAt.set(group, now);
+    }
     this.lastPlayedAt.set(id, now);
 
     disconnectOnEnded(source, ownedNodes);
@@ -674,14 +813,54 @@ export class SoundBank {
         } else {
           this.activeCountByClip.set(id, remaining);
         }
+        if (group !== undefined) {
+          const left = (this.activeCountByGroup.get(group) ?? 1) - 1;
+          this.activeCountByGroup.set(group, Math.max(0, left));
+        }
       }
       if (typeof originalOnEnded === "function") {
         originalOnEnded.call(source, ev);
       }
     };
 
-    source.start(now);
+    source.start(now + Math.max(0, options.delaySec ?? 0));
     return true;
+  }
+
+  private nextRandom(): number {
+    this.randomState = (Math.imul(this.randomState, 1664525) + 1013904223) >>> 0;
+    return this.randomState / 0x100000000;
+  }
+
+  /** Takes left to play, next one last: every take once per bag, never the same take twice in a row. */
+  private fillShuffleBag(group: string, takes: readonly CompiledAudioAsset[]): number[] {
+    let bag = this.shuffleBags.get(group);
+    if (!bag) {
+      bag = [];
+      this.shuffleBags.set(group, bag);
+    }
+    if (bag.length === 0) {
+      for (let i = 0; i < takes.length; i += 1) {
+        const take = takes[i];
+        if (take && this.buffers.has(take.id)) {
+          bag.push(i);
+        }
+      }
+      for (let i = bag.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(this.nextRandom() * (i + 1));
+        const held = bag[i] ?? 0;
+        bag[i] = bag[j] ?? 0;
+        bag[j] = held;
+      }
+      // Takes are popped from the end, so the last entry must differ from the previous bag's final.
+      const last = bag.length - 1;
+      const next = bag[last];
+      if (last > 0 && next !== undefined && next === this.lastTakeByGroup.get(group)) {
+        bag[last] = bag[0] ?? next;
+        bag[0] = next;
+      }
+    }
+    return bag;
   }
 
   playGroup(group: string, options: PlaySfxOptions = {}): boolean {
@@ -690,14 +869,47 @@ export class SoundBank {
       return false;
     }
 
+    if (
+      options.maxGroupConcurrent !== undefined &&
+      (this.activeCountByGroup.get(group) ?? 0) >= options.maxGroupConcurrent
+    ) {
+      return false;
+    }
+    const lastGroupPlay = this.groupLastPlayedAt.get(group);
+    if (
+      options.groupCooldownSec !== undefined &&
+      lastGroupPlay !== undefined &&
+      this.ctx !== null &&
+      this.ctx.currentTime - lastGroupPlay < options.groupCooldownSec
+    ) {
+      return false;
+    }
+
+    // Cooldowns and voice caps count per take. A take that refuses is passed over for the next one
+    // that may play, so one long or recent take cannot silence its group, and the order only moves on
+    // when something was heard.
+    if (this.shuffleVariation) {
+      const bag = this.fillShuffleBag(group, groupAssets);
+      for (let i = bag.length - 1; i >= 0; i -= 1) {
+        const take = bag[i] ?? 0;
+        const asset = groupAssets[take];
+        if (asset && this.playClip(asset.id, options)) {
+          bag.splice(i, 1);
+          this.lastTakeByGroup.set(group, take);
+          return true;
+        }
+      }
+      return false;
+    }
+
     const len = groupAssets.length;
     const start = (this.groupCursors.get(group) ?? 0) % len;
     for (let offset = 0; offset < len; offset += 1) {
       const idx = (start + offset) % len;
       const asset = groupAssets[idx];
-      if (asset && this.buffers.has(asset.id)) {
+      if (asset && this.playClip(asset.id, options)) {
         this.groupCursors.set(group, (idx + 1) % len);
-        return this.playClip(asset.id, options);
+        return true;
       }
     }
     return false;
@@ -739,12 +951,27 @@ export class SoundBank {
     }
 
     const now = ctx.currentTime;
+    const targetGain = clamp(asset.gain, 0, 4);
+    if (this.resumeMusic) {
+      for (const fading of this.fadingMusic) {
+        if (fading.clipId === clipId) {
+          this.fadingMusic.delete(fading);
+          if (fading.stopTimer !== null) {
+            clearTimeout(fading.stopTimer);
+            fading.stopTimer = null;
+          }
+          rampParamLinear(fading.gainNode.gain, targetGain, now, safeFade);
+          this.currentMusic = fading;
+          return true;
+        }
+      }
+    }
+
     const source = ctx.createBufferSource();
     source.buffer = buffer;
     source.loop = true;
 
     const gainNode = ctx.createGain();
-    const targetGain = clamp(asset.gain, 0, 4);
 
     if (safeFade > 0) {
       setParamValue(gainNode.gain, MIN_RAMP_GAIN, now);
@@ -755,13 +982,20 @@ export class SoundBank {
 
     source.connect(gainNode);
     gainNode.connect(this.musicBus);
-    source.start(now);
+    const offsetSec = this.resumeMusic ? (this.musicOffsets.get(clipId) ?? 0) : 0;
+    if (offsetSec > 0) {
+      source.start(now, offsetSec);
+    } else {
+      source.start(now);
+    }
 
     this.currentMusic = {
       clipId,
       source,
       gainNode,
       targetGain,
+      startedAt: now - offsetSec,
+      durationSec: buffer.duration,
       stopTimer: null,
     };
     return true;
@@ -944,6 +1178,10 @@ export class SoundBank {
     this.lastPlayedAt.clear();
     this.groupCursors.clear();
     this.jitterCursors.clear();
+    this.shuffleBags.clear();
+    this.lastTakeByGroup.clear();
+    this.musicOffsets.clear();
+    this.groupLastPlayedAt.clear();
     this.suspended = false;
     this.masterLowpassTargetHz = 20000;
   }
@@ -952,6 +1190,10 @@ export class SoundBank {
     if (track.stopTimer !== null) {
       clearTimeout(track.stopTimer);
       track.stopTimer = null;
+    }
+    if (this.resumeMusic && track.durationSec > 0) {
+      const playedSec = Math.max(0, ctx.currentTime - track.startedAt);
+      this.musicOffsets.set(track.clipId, playedSec % track.durationSec);
     }
     if (ctx.state !== "running" || fadeSec <= 0) {
       this.cleanupMusicTrack(track);

@@ -1,6 +1,7 @@
 import "@babylonjs/core/Meshes/instancedMesh";
 import "@babylonjs/core/Meshes/thinInstanceMesh";
 import type { Camera } from "@babylonjs/core/Cameras/camera";
+import { TargetCamera } from "@babylonjs/core/Cameras/targetCamera";
 import { Constants } from "@babylonjs/core/Engines/constants";
 import type { Material } from "@babylonjs/core/Materials/material";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
@@ -13,13 +14,14 @@ import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { CreateCylinder } from "@babylonjs/core/Meshes/Builders/cylinderBuilder";
 import { CreatePlane } from "@babylonjs/core/Meshes/Builders/planeBuilder";
-import type { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
+import { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { VertexData } from "@babylonjs/core/Meshes/mesh.vertexData";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Node } from "@babylonjs/core/node";
 import type { Scene } from "@babylonjs/core/scene";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
+import { GRENADE_RELEASE_SEC, GRENADE_THROW_ANIM_SEC, WEAPON_SPECS } from "./constants.ts";
 import type { ToxicModelCatalog } from "./modelCatalog.ts";
 import { createMuzzleFlashRig, type MuzzleFlashRig } from "./muzzleFlash.ts";
 import type {
@@ -73,6 +75,7 @@ const VIEWMODEL_MODEL_IDS: Readonly<Partial<Record<ViewmodelSlotId, ToxicModelId
   "mk110-sniper": "vm-sniper",
   "casull-revolver": "vm-sidearm",
   flamethrower: "flamethrower",
+  "thumper-gl": "vm-thumper",
   "wonderboy-bat": "wonderboy-bat",
   katana: "vm-katana",
   "fire-axe": "vm-fire-axe",
@@ -85,10 +88,21 @@ const GLB_VIEWMODEL_SLOT_IDS: readonly ViewmodelSlotId[] = [
   "mk110-sniper",
   "casull-revolver",
   "flamethrower",
+  "thumper-gl",
   "wonderboy-bat",
   "katana",
   "fire-axe",
 ];
+
+/** Sight centres in weapon space. The ADS pose is their negation, which puts them on the view axis. */
+const SMG_SIGHT_Y = 0.078;
+const SMG_SIGHT_Z = 0.082;
+const FLAMER_SIGHT_Y = 0.1804;
+const FLAMER_SIGHT_Z = 0.014;
+const REVOLVER_SIGHT_Y = 0.1145;
+const REVOLVER_SIGHT_Z = 0.046;
+const THUMPER_SIGHT_Y = 0.152;
+const THUMPER_SIGHT_Z = 0.205;
 
 interface WeaponPoseConfig {
   readonly hipX: number;
@@ -133,7 +147,7 @@ const WEAPON_POSE_CONFIGS: Readonly<Record<WeaponId, WeaponPoseConfig>> = {
     hipY: -0.21,
     hipZ: 0.42,
     adsX: 0.0,
-    adsY: -0.126,
+    adsY: -SMG_SIGHT_Y,
     adsZ: 0.23,
     muzzleX: 0.0,
     muzzleY: 0.056,
@@ -157,7 +171,7 @@ const WEAPON_POSE_CONFIGS: Readonly<Record<WeaponId, WeaponPoseConfig>> = {
     hipY: -0.2,
     hipZ: 0.43,
     adsX: 0.0,
-    adsY: -0.114,
+    adsY: -REVOLVER_SIGHT_Y,
     adsZ: 0.26,
     muzzleX: 0.0,
     muzzleY: 0.072,
@@ -169,7 +183,7 @@ const WEAPON_POSE_CONFIGS: Readonly<Record<WeaponId, WeaponPoseConfig>> = {
     hipY: -0.24,
     hipZ: 0.48,
     adsX: 0.0,
-    adsY: -0.175,
+    adsY: -FLAMER_SIGHT_Y,
     adsZ: 0.34,
     muzzleX: 0.0,
     muzzleY: 0.0684,
@@ -181,11 +195,11 @@ const WEAPON_POSE_CONFIGS: Readonly<Record<WeaponId, WeaponPoseConfig>> = {
     hipY: -0.23,
     hipZ: 0.45,
     adsX: 0.0,
-    adsY: -0.135,
+    adsY: -THUMPER_SIGHT_Y,
     adsZ: 0.26,
     muzzleX: 0.0,
-    muzzleY: 0.062,
-    muzzleZ: 0.46,
+    muzzleY: 0.068,
+    muzzleZ: 0.458,
     scale: 1.0,
   },
 };
@@ -194,22 +208,31 @@ const VIEWMODEL_RENDERING_GROUP = 1;
 const WORLD_RENDERING_GROUP = 0;
 const MELEE_TOTAL_DURATION_SEC = 0.32;
 const WEAPON_SWAP_CUTOVER = 0.44;
-const GRENADE_THROW_DURATION_SEC = 0.5;
-const OFFHAND_GRENADE_RELEASE_T = 0.06;
+/** Fraction of the throw animation at which the simulation spawns the live projectile. */
+const OFFHAND_GRENADE_RELEASE_T = GRENADE_RELEASE_SEC / GRENADE_THROW_ANIM_SEC;
 const SKILL_CAST_DURATION_SEC = 0.42;
+/** Every shot shows its flash for at least this long, however light its recoil. */
+const SHOT_FLASH_HOLD_SEC = 0.034;
 const FLASH_TEX_SIZE = 128;
 const GOLDEN_ANGLE_RAD = 2.399963229728653;
 
-const FLAME_PUFF_POOL_SIZE = 44;
+const FLAME_PUFF_POOL_SIZE = 56;
 const FLAME_SPARK_POOL_SIZE = 26;
 const FLAME_SMOKE_POOL_SIZE = 14;
-const FLAME_PUFF_EMIT_INTERVAL_SEC = 1 / 55;
+const FLAME_PUFF_EMIT_INTERVAL_SEC = 1 / 76;
 const FLAME_SPARK_EMIT_INTERVAL_SEC = 1 / 30;
 const FLAME_SMOKE_EMIT_INTERVAL_SEC = 1 / 16;
-const FLAME_AIR_DRAG = 3.1;
+const FLAME_AIR_DRAG = 1.5;
+const FLAME_PUFF_LIFE_SEC = 0.66;
+/** Muzzle speed at which an average puff fades out right at the weapon's damage range. */
+const FLAME_PUFF_SPEED =
+  (WEAPON_SPECS.flamethrower.range * FLAME_AIR_DRAG) /
+  (1 - Math.exp(-FLAME_AIR_DRAG * FLAME_PUFF_LIFE_SEC));
+/** Range at which the stream meets the reticle. */
+const FLAME_CONVERGE_M = 10;
 const FLAME_SPARK_DRAG = 1.45;
 const FLAME_SMOKE_DRAG = 3.2;
-const FLAME_BUOYANCY = 2.8;
+const FLAME_BUOYANCY = 1.5;
 const FLAME_GROUND_CLEARANCE = 0.22;
 const FLAME_PUFF_BASE_ALPHA = 0.92;
 const FLAME_SPARK_BASE_ALPHA = 0.92;
@@ -227,12 +250,21 @@ const IDENTITY_QUAT = Quaternion.Identity();
 
 const AR_SHELL_POOL_SIZE = 24;
 const SG_SHELL_POOL_SIZE = 12;
-const DROPPED_MAG_POOL_SIZE = 6;
+const DROPPED_PART_POOL_SIZE = 2;
 const BALLISTIC_GRAVITY = 14.0;
 const BALLISTIC_RESTITUTION = 0.38;
 const BALLISTIC_REST_DURATION_SEC = 2.2;
 const BALLISTIC_MAX_LIFE_SEC = 5.0;
 const BALLISTIC_RNG_SEED = 0x54434d31;
+
+const REVOLVER_CHAMBERS = 6;
+/** [diameter, length] multipliers on the 11 x 36 mm case prototype. */
+const CASING_SCALE_DEFAULT: readonly [number, number] = [1, 1];
+const CASING_SCALES: Readonly<Partial<Record<WeaponId, readonly [number, number]>>> = {
+  "assault-rifle": [0.87, 1.05],
+  "keris-smg": [0.9, 0.55],
+  "mk110-sniper": [1.1, 1.5],
+};
 
 const LOCAL_RIGHT = new Vector3(1, 0, 0);
 const LOCAL_UP = new Vector3(0, 1, 0);
@@ -339,10 +371,12 @@ interface SpringAxis {
 }
 
 interface BallisticBodySlot {
-  readonly mesh: InstancedMesh;
-  readonly altMesh: InstancedMesh | null;
+  readonly node: TransformNode;
+  /** Set only for real weapon parts, which keep the exact orientation they had in the weapon. */
+  readonly quat: Quaternion | null;
+  /** Local axis along which the part is thinnest; it settles with this axis vertical. */
+  readonly thinAxis: Vector3 | null;
   active: boolean;
-  usingAlt: boolean;
   x: number;
   y: number;
   z: number;
@@ -362,6 +396,26 @@ interface BallisticBodySlot {
   lifeRemainingSec: number;
   settled: boolean;
 }
+
+/** A detachable weapon part (magazine, fuel tank, spent shell) plus its pooled world-space copies. */
+interface DroppablePart {
+  readonly part: AnimatedSubPart;
+  readonly slots: BallisticBodySlot[];
+  cursor: number;
+}
+
+/** Sight window in weapon space; the reticle is projected onto it along the true line of fire. */
+interface HoloSight {
+  readonly reticle: Mesh;
+  readonly glass: Mesh | null;
+  readonly centerY: number;
+  readonly centerZ: number;
+  readonly halfWidth: number;
+  readonly halfHeight: number;
+}
+
+/** Keyframe: [progress, x, y, z, rotX, rotY, rotZ] in weapon space (+X screen right, +Z muzzle). */
+type PoseKey = readonly [number, number, number, number, number, number, number];
 
 interface IdleMergedGroup {
   readonly mergedMeshes: Mesh[];
@@ -402,11 +456,196 @@ interface RigPoseOffset {
   rotZ: number;
 }
 
+function createRigPoseOffset(): RigPoseOffset {
+  return { posX: 0, posY: 0, posZ: 0, rotX: 0, rotY: 0, rotZ: 0 };
+}
+
 function assignViewmodelRenderingGroup(node: TransformNode): void {
   for (const mesh of node.getChildMeshes(false)) {
     mesh.isPickable = false;
     mesh.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
   }
+}
+
+/** Rest positions of the two hands of tactical-hands.glb, in weapon space (+X screen right). */
+const HAND_LEFT_REST = { x: -0.024, y: 0.03, z: 0.222 } as const;
+
+/** Left forearm direction (hand to elbow) in the hand model's own mirrored space. */
+const FOREARM_LEFT_DIR = new Vector3(0.2, -0.16, -0.32).normalize();
+/** Where the left elbow points during reloads, camera space: low and just outside the frame. */
+const SHOULDER_LEFT_CAM = new Vector3(-0.3, -0.6, 0.05);
+
+/** Reload cue points shared with the simulation's `reload-stage` events. */
+const RELOAD_MAG_IN_P = 0.58;
+const RELOAD_ACTION_P = 0.78;
+
+interface MagazineReloadSpec {
+  /** Progress at which the old magazine lets go (the `mag-out` cue). */
+  readonly releaseP: number;
+  /** Progress from which the fresh magazine is in the hand, still below the screen. */
+  readonly freshP: number;
+  /** Magazine offset from its seated position. */
+  readonly magTrack: readonly PoseKey[];
+  /** Left hand position while it holds the seated magazine. */
+  readonly grip: PoseKey;
+}
+
+const POUCH_KEY_REST = [-0.12, -0.27, -0.12, 0.35, 0, 0.3] as const;
+const MAGAZINE_RELOADS: Readonly<
+  Record<"assault-rifle" | "keris-smg" | "mk110-sniper", MagazineReloadSpec>
+> = {
+  "assault-rifle": {
+    releaseP: 0.345,
+    freshP: 0.4,
+    magTrack: [
+      [0.08, 0, 0, 0, 0, 0, 0],
+      [0.2, 0, -0.034, 0.004, 0.03, 0, 0],
+      [0.34, -0.014, -0.132, 0.02, 0.18, 0, 0.08],
+      [0.42, ...POUCH_KEY_REST],
+      [0.53, 0, -0.07, 0.012, 0.08, 0, 0.02],
+      [RELOAD_MAG_IN_P, 0, 0, 0, 0, 0, 0],
+    ],
+    grip: [0, -0.006, -0.066, 0.102, -0.18, 0, 0.18],
+  },
+  "keris-smg": {
+    releaseP: 0.205,
+    freshP: 0.35,
+    magTrack: [
+      [0.1, 0, 0, 0, 0, 0, 0],
+      [0.2, 0, -0.06, 0.006, 0.06, 0, 0],
+      [0.35, ...POUCH_KEY_REST],
+      [0.51, 0, -0.07, 0.01, 0.08, 0, 0.02],
+      [RELOAD_MAG_IN_P, 0, 0, 0, 0, 0, 0],
+    ],
+    grip: [0, -0.006, -0.09, 0.1, -0.18, 0, 0.18],
+  },
+  "mk110-sniper": {
+    releaseP: 0.205,
+    freshP: 0.35,
+    magTrack: [
+      [0.1, 0, 0, 0, 0, 0, 0],
+      [0.2, 0, -0.055, 0.008, 0.1, 0, 0],
+      [0.35, ...POUCH_KEY_REST],
+      [0.51, 0, -0.065, 0.012, 0.1, 0, 0.02],
+      [RELOAD_MAG_IN_P, 0, 0, 0, 0, 0, 0],
+    ],
+    grip: [0, -0.006, -0.08, 0.1, -0.18, 0, 0.18],
+  },
+};
+
+/** Held props sit close to the lens; full size would fill a quarter of the frame. */
+const OFFHAND_THROWABLE_SCALE = 0.62;
+/** Straight-pull bolt: travel, and the left hand on its knob on the left side of the receiver. */
+const SNIPER_BOLT_TRAVEL = 0.045;
+/** Chamber centre of the opened revolver cylinder, weapon space. */
+const REVOLVER_OPEN_CHAMBER = { x: -0.044, y: 0.041, z: -0.004 } as const;
+
+/** Swing poses of the melee pivot. Both start with the weapon raised in view, not off-screen. */
+const MELEE_FOREHAND: readonly PoseKey[] = [
+  [0, 0.21, -0.2, 0.52, 0.42, -0.2, -0.1],
+  [0.12, 0.23, -0.17, 0.5, 0.32, -0.32, -0.2],
+  [0.4, 0.06, -0.06, 0.6, 0.92, 0.1, 0.52],
+  [0.68, -0.26, -0.27, 0.56, 0.95, 0.62, 1.2],
+  [1, -0.4, -0.42, 0.45, 0.55, 0.9, 1.4],
+];
+const MELEE_BACKHAND: readonly PoseKey[] = [
+  [0, -0.13, -0.27, 0.52, 0.5, 0.4, 0.5],
+  [0.12, -0.16, -0.27, 0.5, 0.42, 0.5, 0.68],
+  [0.4, -0.08, -0.16, 0.6, 0.9, 0.2, 0.55],
+  [0.68, 0.26, -0.06, 0.56, 0.95, -0.35, -0.2],
+  [1, 0.46, -0.26, 0.5, 0.4, -0.6, -0.75],
+];
+const MELEE_TRAIL_SEGMENTS = 10;
+/** Share of the swing that the trail reaches back. */
+const MELEE_TRAIL_SPAN = 0.2;
+/** Inner and outer end of the striking edge along each weapon, melee pivot space. */
+const MELEE_EDGE: Readonly<Record<MeleeWeaponId, readonly [Vector3, Vector3]>> = {
+  "wonderboy-bat": [new Vector3(0, 0.36, -0.09), new Vector3(0, 0.67, -0.18)],
+  katana: [new Vector3(0, 0.24, -0.06), new Vector3(0, 0.79, -0.25)],
+  "fire-axe": [new Vector3(0, 0.44, -0.1), new Vector3(0, 0.65, -0.26)],
+};
+
+/** Left hand on a charging handle; `aimForearm` turns the elbow down and out of the view. */
+const CHARGE_HAND_AR: PoseKey = [0, -0.062, 0.03, -0.035, 0.1, 0.15, 0];
+const CHARGE_HAND_SMG: PoseKey = [0, -0.055, 0.0, 0.035, 0.1, 0.15, 0];
+const CHARGE_HAND_SNIPER: PoseKey = [0, -0.1, 0.022, -0.02, 0.1, 0.15, 0];
+
+/** Revolver: cylinder swings out on the crane, cases drop, a full speedloader goes in. */
+const REVOLVER_SWING_RAD = 1.745;
+const SPEEDLOADER_TRACK: readonly PoseKey[] = [
+  [0.34, -0.12, -0.24, -0.1, 0.4, 0, 0.3],
+  [0.5, 0, 0, -0.07, 0, 0, 0],
+  [RELOAD_MAG_IN_P, 0, 0, -0.012, 0, 0, 0],
+];
+
+/** Thumper: barrel drops on its hinge, the spent case comes out and a fresh round slides in. */
+const THUMPER_BREAK_RAD = 0.73;
+const THUMPER_SHELL_TRACK: readonly PoseKey[] = [
+  [0.34, -0.14, -0.22, -0.2, 0.5, 0, 0.3],
+  [0.49, 0, 0.006, -0.12, 0.06, 0, 0],
+  [RELOAD_MAG_IN_P, 0, 0, 0, 0, 0, 0],
+];
+
+/**
+ * Samples a keyframe track with monotone cubic easing: motion flows through intermediate keys,
+ * stops at reversals and holds, and never overshoots a key.
+ */
+function samplePoseTrack(keys: readonly PoseKey[], p: number, out: RigPoseOffset): void {
+  const last = keys.length - 1;
+  let seg = 0;
+  while (seg < last - 1 && p > (keys[seg + 1]?.[0] ?? 1)) {
+    seg += 1;
+  }
+  out.posX = samplePoseChannel(keys, seg, last, p, 1);
+  out.posY = samplePoseChannel(keys, seg, last, p, 2);
+  out.posZ = samplePoseChannel(keys, seg, last, p, 3);
+  out.rotX = samplePoseChannel(keys, seg, last, p, 4);
+  out.rotY = samplePoseChannel(keys, seg, last, p, 5);
+  out.rotZ = samplePoseChannel(keys, seg, last, p, 6);
+}
+
+/** Barrel closing stroke of the Thumper, landing on the `bolt-rack` cue. */
+function closeEase(p: number): number {
+  const t = clamp01((p - 0.69) / (RELOAD_ACTION_P - 0.69));
+  return t * t;
+}
+
+function samplePoseChannel(
+  keys: readonly PoseKey[],
+  seg: number,
+  last: number,
+  p: number,
+  channel: 1 | 2 | 3 | 4 | 5 | 6,
+): number {
+  const a = keys[seg];
+  const b = keys[Math.min(last, seg + 1)];
+  if (!a || !b) {
+    return 0;
+  }
+  const span = b[0] - a[0];
+  if (p <= a[0] || span <= 0) {
+    return a[channel];
+  }
+  if (p >= b[0]) {
+    return b[channel];
+  }
+  const slope = (b[channel] - a[channel]) / span;
+  const before = seg > 0 ? keys[seg - 1] : undefined;
+  const after = seg + 2 <= last ? keys[seg + 2] : undefined;
+  const slopeIn = before ? (a[channel] - before[channel]) / Math.max(1e-4, a[0] - before[0]) : 0;
+  const slopeOut = after ? (after[channel] - b[channel]) / Math.max(1e-4, after[0] - b[0]) : 0;
+  // Harmonic-mean tangents (Fritsch-Butland): zero at reversals, no overshoot
+  const m0 = slopeIn * slope > 0 ? (2 * slopeIn * slope) / (slopeIn + slope) : 0;
+  const m1 = slopeOut * slope > 0 ? (2 * slopeOut * slope) / (slopeOut + slope) : 0;
+  const t = (p - a[0]) / span;
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return (
+    (2 * t3 - 3 * t2 + 1) * a[channel] +
+    (t3 - 2 * t2 + t) * span * m0 +
+    (3 * t2 - 2 * t3) * b[channel] +
+    (t3 - t2) * span * m1
+  );
 }
 
 const SHOTGUN_HAND_RIGHT_OFFSET_X = -0.002;
@@ -587,6 +826,38 @@ function clamp01(value: number): number {
 
 function createSpringAxis(): SpringAxis {
   return { value: 0, velocity: 0 };
+}
+
+function createBallisticSlot(
+  node: TransformNode,
+  quat: Quaternion | null,
+  thinAxis: Vector3 | null,
+  restHalfHeight: number,
+): BallisticBodySlot {
+  return {
+    node,
+    quat,
+    thinAxis,
+    active: false,
+    x: 0,
+    y: 0,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    rx: 0,
+    ry: 0,
+    rz: 0,
+    avx: 0,
+    avy: 0,
+    avz: 0,
+    restHalfHeight,
+    restitution: BALLISTIC_RESTITUTION,
+    groundFriction: 0.6,
+    restTimerSec: BALLISTIC_REST_DURATION_SEC,
+    lifeRemainingSec: BALLISTIC_MAX_LIFE_SEC,
+    settled: false,
+  };
 }
 
 function resetSpring(axis: SpringAxis): void {
@@ -1393,42 +1664,97 @@ function createShotgunHoloReticleTexture(scene: Scene): DynamicTexture {
   return tex;
 }
 
-function createBatSlashTexture(scene: Scene): DynamicTexture {
-  const width = 128;
-  const height = 64;
+/** Motion smear: bright at the weapon, fading along the trail (U) and towards the hands (V). */
+function createMeleeTrailTexture(scene: Scene): DynamicTexture {
+  const width = 64;
+  const height = 32;
   const tex = new DynamicTexture("vm-tex-bat-slash", { width, height }, scene, false);
   const ctx = tex.getContext();
   ctx.clearRect(0, 0, width, height);
+  for (let row = 0; row < height; row += 1) {
+    // Canvas row 0 is V = 1, the tip of the weapon
+    const across = 1 - row / (height - 1);
+    const strength = across * across * Math.min(1, (1 - across) * 9);
+    const grad = ctx.createLinearGradient(0, 0, width, 0);
+    grad.addColorStop(0.0, `rgba(255, 248, 240, ${strength.toFixed(3)})`);
+    grad.addColorStop(0.35, `rgba(236, 206, 196, ${(0.62 * strength).toFixed(3)})`);
+    grad.addColorStop(1.0, "rgba(190, 120, 112, 0)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, row, width, 1);
+  }
+  tex.update(true);
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  return tex;
+}
 
-  // Curved crimson-white motion-smear crescent sweeping across the quad
-  const grad = ctx.createLinearGradient(8, height * 0.5, width - 8, height * 0.5);
-  grad.addColorStop(0.0, "rgba(220, 28, 44, 0)");
-  grad.addColorStop(0.28, "rgba(235, 36, 52, 0.52)");
-  grad.addColorStop(0.68, "rgba(255, 96, 108, 0.88)");
-  grad.addColorStop(0.92, "rgba(255, 232, 236, 0.95)");
-  grad.addColorStop(1.0, "rgba(255, 255, 255, 0)");
-  ctx.fillStyle = grad;
+/** Small red dot for sights whose window is too small for a ring. */
+function createDotReticleTexture(scene: Scene): DynamicTexture {
+  const size = 32;
+  const half = size * 0.5;
+  const tex = new DynamicTexture("vm-tex-dot-reticle", { width: size, height: size }, scene, false);
+  const ctx = tex.getContext();
+  ctx.clearRect(0, 0, size, size);
+  const dot = ctx.createRadialGradient(half, half, 1, half, half, 12);
+  dot.addColorStop(0.0, "rgba(255, 236, 228, 1)");
+  dot.addColorStop(0.32, "rgba(255, 64, 48, 1)");
+  dot.addColorStop(0.5, "rgba(255, 40, 40, 0.3)");
+  dot.addColorStop(1.0, "rgba(255, 32, 32, 0)");
+  ctx.fillStyle = dot;
   ctx.beginPath();
-  ctx.moveTo(8, height * 0.72);
-  ctx.quadraticCurveTo(width * 0.52, height * 0.08, width - 6, height * 0.42);
-  ctx.quadraticCurveTo(width * 0.52, height * 0.36, 8, height * 0.72);
-  ctx.closePath();
+  ctx.arc(half, half, 12, 0, Math.PI * 2);
   ctx.fill();
+  tex.update(true);
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  return tex;
+}
 
-  // Bright leading crimson edge streak
-  const core = ctx.createLinearGradient(20, height * 0.5, width - 8, height * 0.42);
-  core.addColorStop(0.0, "rgba(255, 255, 255, 0)");
-  core.addColorStop(0.6, "rgba(255, 198, 206, 0.65)");
-  core.addColorStop(0.92, "rgba(255, 255, 255, 0.95)");
-  core.addColorStop(1.0, "rgba(255, 255, 255, 0)");
-  ctx.fillStyle = core;
-  ctx.beginPath();
-  ctx.moveTo(20, height * 0.62);
-  ctx.quadraticCurveTo(width * 0.54, height * 0.16, width - 8, height * 0.42);
-  ctx.quadraticCurveTo(width * 0.54, height * 0.25, 20, height * 0.62);
-  ctx.closePath();
-  ctx.fill();
+/**
+ * Height of the 40 mm round relative to the line of sight, as an angle (radians, positive above),
+ * when it has travelled `rangeM`. Mirrors the launch in `simulation.ts` (28 m/s forward, 4.2 m/s
+ * upward, 15 m/s2 drop, muzzle 0.065 m under and 0.76 m ahead of the eye,
+ * integrated in 1/60 s steps).
+ */
+export function thumperImpactAngleRad(rangeM: number): number {
+  const t = Math.max(0, rangeM - 0.76) / 28;
+  return Math.atan2(-0.065 + 4.2 * t - 7.5 * t * (t + 1 / 60), rangeM);
+}
 
+/** Ladder for the Thumper leaf sight: each bar marks where the round lands at that range. */
+const THUMPER_LADDER_RANGES_M: readonly number[] = [15, 20, 25, 30];
+const THUMPER_LADDER_HALF_ANGLE_RAD = 0.16;
+
+function createThumperLadderTexture(scene: Scene): DynamicTexture {
+  const size = FLASH_TEX_SIZE;
+  const half = size * 0.5;
+  const tex = new DynamicTexture("vm-tex-gl-ladder", { width: size, height: size }, scene, false);
+  const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+  ctx.clearRect(0, 0, size, size);
+  ctx.strokeStyle = "rgba(255, 150, 40, 0.95)";
+  ctx.fillStyle = "rgba(255, 176, 72, 1)";
+  ctx.lineWidth = 2;
+  ctx.font = "700 11px sans-serif";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  THUMPER_LADDER_RANGES_M.forEach((rangeM, i) => {
+    const y =
+      half -
+      (Math.tan(thumperImpactAngleRad(rangeM)) / Math.tan(THUMPER_LADDER_HALF_ANGLE_RAD)) * half;
+    const reach = i === 0 ? 15 : 11 - i;
+    ctx.beginPath();
+    ctx.moveTo(half - reach, y);
+    ctx.lineTo(half - 3.5, y);
+    ctx.moveTo(half + 3.5, y);
+    ctx.lineTo(half + reach, y);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(half, y, i === 0 ? 2 : 1.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillText(String(rangeM), half + 18, y);
+  });
   tex.update(true);
   tex.hasAlpha = true;
   tex.wrapU = Texture.CLAMP_ADDRESSMODE;
@@ -1443,6 +1769,14 @@ export class ToxicViewmodelRenderer {
 
   private readonly viewmodelRoot: TransformNode;
   private readonly gunRigPivot: TransformNode;
+  private readonly forearmScratch = {
+    pivotQuat: Quaternion.Identity(),
+    handQuat: Quaternion.Identity(),
+    arc: Quaternion.Identity(),
+    target: new Vector3(),
+    current: new Vector3(),
+  };
+  private forearmLeftWeight = 0;
   private readonly sniperAdsScopeRoot: TransformNode;
   private readonly batRigPivot: TransformNode;
   private readonly batHandAnchor: TransformNode;
@@ -1473,6 +1807,13 @@ export class ToxicViewmodelRenderer {
   private readonly sgTritiumRearLMesh: Mesh;
   private readonly sgTritiumRearRMesh: Mesh;
   private readonly batSlashArcMesh: Mesh;
+  private readonly meleeTrailPositions = new Float32Array((MELEE_TRAIL_SEGMENTS + 1) * 6);
+  private readonly holoSights = new Map<WeaponId, HoloSight>();
+  private readonly aimCamera: TargetCamera | null;
+  private readonly sightQuatScratch = new Quaternion();
+  private readonly sightOriginScratch = new Vector3();
+  private readonly sightDirScratch = new Vector3();
+  private readonly scopeLensMat: Material;
 
   // World-space billowing flamethrower stream ThinInstance batches (outside camera hierarchy, renderingGroupId = 0)
   private readonly flameStreamRoot: TransformNode;
@@ -1507,16 +1848,26 @@ export class ToxicViewmodelRenderer {
   private flameSparkEmitAccum = 0;
   private flameSmokeEmitAccum = 0;
   private wasFlamingThisStream = false;
+  /** Lateral aim that brings the off-axis nozzle stream onto the line of sight. */
+  private flameConvergeR = 0;
+  private flameConvergeU = 0;
 
   // World-space ballistic shell casing & dropped magazine pools (outside camera hierarchy)
   private readonly ballisticsRoot: TransformNode;
   private readonly ballisticPrototypes: Mesh[] = [];
   private readonly arShellPool: BallisticBodySlot[] = [];
   private readonly sgShellPool: BallisticBodySlot[] = [];
-  private readonly droppedMagPool: BallisticBodySlot[] = [];
+  private readonly droppables = new Map<WeaponId, DroppablePart[]>();
   private arShellCursor = 0;
   private sgShellCursor = 0;
-  private droppedMagCursor = 0;
+  /** Spent case still in the chamber of a manually worked action. */
+  private pendingCasing: WeaponId | null = null;
+  private carriedStrafeVel = 0;
+  private carriedForwardVel = 0;
+  private lastReloadProgress = 0;
+  private readonly slotAxisScratch = new Vector3();
+  private readonly slotThinScratch = new Vector3();
+  private readonly slotQuatScratch = new Quaternion();
   private activeBallisticCount = 0;
   private ballisticRngState = BALLISTIC_RNG_SEED;
   private readonly camRightScratch = new Vector3();
@@ -1565,11 +1916,20 @@ export class ToxicViewmodelRenderer {
   private readonly offhandGrenadeFallbackMaterials: StandardMaterial[] = [];
   private offhandGrenadeInstance: ModelInstance | null = null;
   private offhandGrenadeUsingModel = false;
+  private readonly offhandThrowableInstances = new Map<ToxicModelId, ModelInstance>();
 
   // Cached animated weapon & tactical-hand sub-parts captured on rebuildFromModels()
   private arMagazine: AnimatedSubPart | null = null;
   private arChargingHandle: AnimatedSubPart | null = null;
   private arBoltCarrier: AnimatedSubPart | null = null;
+  private smgMagazine: AnimatedSubPart | null = null;
+  private sniperMagazine: AnimatedSubPart | null = null;
+  private sniperBolt: AnimatedSubPart | null = null;
+  private revolverCylinder: AnimatedSubPart | null = null;
+  private thumperBarrel: AnimatedSubPart | null = null;
+  private thumperShell: AnimatedSubPart | null = null;
+  private readonly speedloader: TransformNode;
+  private speedloaderEnabledCached = false;
   private shotgunPumpForend: AnimatedSubPart | null = null;
   private shotgunReloadShell: AnimatedSubPart | null = null;
   private shotgunFallbackShell: AnimatedSubPart | null = null;
@@ -1588,14 +1948,9 @@ export class ToxicViewmodelRenderer {
   private readonly flameNozzleMat: StandardMaterial;
 
   // Reusable zero-alloc scratch pose for reload, weapon swap, grenade throw & post-shot pump choreography
-  private readonly rigOffsetScratch: RigPoseOffset = {
-    posX: 0,
-    posY: 0,
-    posZ: 0,
-    rotX: 0,
-    rotY: 0,
-    rotZ: 0,
-  };
+  private readonly rigOffsetScratch: RigPoseOffset = createRigPoseOffset();
+  private readonly partPoseScratch: RigPoseOffset = createRigPoseOffset();
+  private readonly handPoseScratch: RigPoseOffset = createRigPoseOffset();
 
   private lastWorldRevision = -1;
   private smoothAds = 0;
@@ -1616,6 +1971,7 @@ export class ToxicViewmodelRenderer {
   private batSlashEnabledCached = false;
   private meleeFrozenProgress: number | null = null;
   private barrelHeat = 0;
+  private shotFlashHoldSec = 0;
   private muzzleFlashEnabledCached = false;
   private flameModeCached = false;
   private shaderWarmupActive = false;
@@ -1624,6 +1980,7 @@ export class ToxicViewmodelRenderer {
   constructor(scene: Scene, camera: Camera, catalog: ToxicModelCatalog) {
     this.scene = scene;
     this.camera = camera;
+    this.aimCamera = camera instanceof TargetCamera ? camera : null;
     this.catalog = catalog;
 
     // Clear depth buffer before rendering viewmodels so FPS weapons never clip into walls/zombies
@@ -1638,6 +1995,8 @@ export class ToxicViewmodelRenderer {
     this.gunRigPivot = new TransformNode("toxic-vm-gun-pivot", scene);
     this.gunRigPivot.parent = this.viewmodelRoot;
 
+    // Coated scope lens seen from outside: near-black glass that reads by its sky reflection
+    this.scopeLensMat = this.makePhysicalMat("vm-scope-lens", "#05080C", 0, 0.06, 1.3, true, 0.78);
     this.sniperAdsScopeRoot = this.buildSniperAdsScopeHousing(scene);
     this.sniperAdsScopeRoot.parent = this.viewmodelRoot;
     this.sniperAdsScopeRoot.setEnabled(false);
@@ -2071,6 +2430,8 @@ export class ToxicViewmodelRenderer {
       this.makeFallbackBox("vm-gl-sight", 0.046, 0.068, 0.012, 0, 0.125, 0.22, matGlBrass),
     ]);
 
+    this.speedloader = this.buildSpeedloader(revolverSlot.root);
+
     const batSlot = this.createWeaponSlot("wonderboy-bat", this.batRigPivot, [
       this.makeFallbackCylinder("vm-bat-barrel", 0.68, 0.082, 0.036, 0, 0.34, 0.06, matDark),
       this.makeFallbackCylinder("vm-bat-crown", 0.12, 0.048, 0.084, 0, 0.68, 0.11, matCrimson),
@@ -2118,7 +2479,9 @@ export class ToxicViewmodelRenderer {
     const opticGlassTex = hasFlashTextures ? createOpticGlassTexture(scene) : null;
     const arHoloReticleTex = hasFlashTextures ? createArHoloReticleTexture(scene) : null;
     const sgHoloReticleTex = hasFlashTextures ? createShotgunHoloReticleTexture(scene) : null;
-    const batSlashTex = hasFlashTextures ? createBatSlashTexture(scene) : null;
+    const batSlashTex = hasFlashTextures ? createMeleeTrailTexture(scene) : null;
+    const dotReticleTex = hasFlashTextures ? createDotReticleTexture(scene) : null;
+    const thumperLadderTex = hasFlashTextures ? createThumperLadderTexture(scene) : null;
     const softMuzzleGlowTex = hasFlashTextures ? createSoftMuzzleGlowTexture(scene) : null;
     const softMuzzlePlumeTex = hasFlashTextures ? createSoftMuzzleGasPlumeTexture(scene) : null;
     const softMuzzleEmberTex = hasFlashTextures ? createSoftMuzzleEmberTexture(scene) : null;
@@ -2130,6 +2493,8 @@ export class ToxicViewmodelRenderer {
     if (arHoloReticleTex) this.ownedTextures.push(arHoloReticleTex);
     if (sgHoloReticleTex) this.ownedTextures.push(sgHoloReticleTex);
     if (batSlashTex) this.ownedTextures.push(batSlashTex);
+    if (dotReticleTex) this.ownedTextures.push(dotReticleTex);
+    if (thumperLadderTex) this.ownedTextures.push(thumperLadderTex);
     if (softMuzzleGlowTex) this.ownedTextures.push(softMuzzleGlowTex);
     if (softMuzzlePlumeTex) this.ownedTextures.push(softMuzzlePlumeTex);
     if (softMuzzleEmberTex) this.ownedTextures.push(softMuzzleEmberTex);
@@ -2207,7 +2572,7 @@ export class ToxicViewmodelRenderer {
       0.92,
       skillFlareTex,
     );
-    const batSlashMat = this.makeAdditiveFlashMat("vm-bat-slash-mat", "#FF3444", 0.78, batSlashTex);
+    const batSlashMat = this.makeAdditiveFlashMat("vm-bat-slash-mat", "#FFF2EA", 0.9, batSlashTex);
 
     // AR optic lens & holographic ring-and-dot reticle strictly inside hollow AROpticHood (0.044 x 0.036 at (0, 0.120, 0.060))
     this.arOpticGlassMesh = CreatePlane(
@@ -2263,6 +2628,89 @@ export class ToxicViewmodelRenderer {
     this.sgHoloReticleMesh.visibility = 0.35;
     this.ownedMeshes.push(this.sgHoloReticleMesh);
 
+    // Keris SMG: ring-and-dot projected into the model's own open reflex window
+    const smgReticle = this.createSightPlane("vm-smg-holo-reticle", 0.026, 0.026, arHoloMat);
+    const smgGlass = this.createSightPlane("vm-smg-optic-glass", 0.04, 0.032, opticGlassMat);
+    // Flamethrower: ring-and-dot inside the model's rear ring sight
+    const flameReticle = this.createSightPlane("vm-fl-holo-reticle", 0.02, 0.02, sgHoloMat);
+    const revolverDotMat = this.makeAdditiveFlashMat(
+      "vm-rev-dot-mat",
+      "#FF4030",
+      0.98,
+      dotReticleTex,
+    );
+    const revolverReticle = this.createSightPlane(
+      "vm-rev-dot-reticle",
+      0.006,
+      0.006,
+      revolverDotMat,
+    );
+    const ladderMat = this.makeAdditiveFlashMat(
+      "vm-gl-ladder-mat",
+      "#FFB04A",
+      0.95,
+      thumperLadderTex,
+    );
+    const ladderSize =
+      2 *
+      Math.tan(THUMPER_LADDER_HALF_ANGLE_RAD) *
+      (WEAPON_POSE_CONFIGS["thumper-gl"].adsZ + THUMPER_SIGHT_Z);
+    const thumperReticle = this.createSightPlane(
+      "vm-gl-ladder-reticle",
+      ladderSize,
+      ladderSize,
+      ladderMat,
+    );
+
+    this.registerSight("assault-rifle", {
+      reticle: this.arHoloReticleMesh,
+      glass: this.arOpticGlassMesh,
+      centerY: 0.12,
+      centerZ: 0.061,
+      halfWidth: 0.0205,
+      halfHeight: 0.0165,
+    });
+    this.registerSight("holo-shotgun", {
+      reticle: this.sgHoloReticleMesh,
+      glass: this.sgOpticGlassMesh,
+      centerY: 0.141,
+      centerZ: 0.071,
+      halfWidth: 0.0215,
+      halfHeight: 0.0175,
+    });
+    this.registerSight("keris-smg", {
+      reticle: smgReticle,
+      glass: smgGlass,
+      centerY: SMG_SIGHT_Y,
+      centerZ: SMG_SIGHT_Z,
+      halfWidth: 0.0185,
+      halfHeight: 0.015,
+    });
+    this.registerSight("flamethrower", {
+      reticle: flameReticle,
+      glass: null,
+      centerY: FLAMER_SIGHT_Y,
+      centerZ: FLAMER_SIGHT_Z,
+      halfWidth: 0.0135,
+      halfHeight: 0.0135,
+    });
+    this.registerSight("casull-revolver", {
+      reticle: revolverReticle,
+      glass: null,
+      centerY: REVOLVER_SIGHT_Y,
+      centerZ: REVOLVER_SIGHT_Z,
+      halfWidth: 0.009,
+      halfHeight: 0.0075,
+    });
+    this.registerSight("thumper-gl", {
+      reticle: thumperReticle,
+      glass: null,
+      centerY: THUMPER_SIGHT_Y,
+      centerZ: THUMPER_SIGHT_Z,
+      halfWidth: 0.03,
+      halfHeight: 0.03,
+    });
+
     this.sgTritiumFrontMesh = CreatePlane("vm-sg-tritium-front", { size: 0.011 }, scene);
     this.sgTritiumFrontMesh.parent = sgSlot.root;
     this.sgTritiumFrontMesh.position.set(0, 0.109, 0.449);
@@ -2290,12 +2738,27 @@ export class ToxicViewmodelRenderer {
     this.sgTritiumRearRMesh.visibility = 0.45;
     this.ownedMeshes.push(this.sgTritiumRearRMesh);
 
-    // Translucent crimson-white motion-smear slash arc peaking mid-swing on Wonderboy bat cleaves
-    this.batSlashArcMesh = CreatePlane("vm-bat-slash-arc", { width: 0.92, height: 0.28 }, scene);
+    // Motion trail swept by the actual weapon edge (vertices rewritten in place during a swing)
+    this.batSlashArcMesh = new Mesh("vm-bat-slash-arc", scene);
+    const trailData = new VertexData();
+    trailData.positions = this.meleeTrailPositions;
+    const trailUvs: number[] = [];
+    const trailIndices: number[] = [];
+    for (let i = 0; i <= MELEE_TRAIL_SEGMENTS; i += 1) {
+      const u = i / MELEE_TRAIL_SEGMENTS;
+      trailUvs.push(u, 0, u, 1);
+      if (i < MELEE_TRAIL_SEGMENTS) {
+        const a = i * 2;
+        trailIndices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+      }
+    }
+    trailData.uvs = trailUvs;
+    trailData.indices = trailIndices;
+    trailData.applyToMesh(this.batSlashArcMesh, true);
     this.batSlashArcMesh.parent = this.viewmodelRoot;
-    this.batSlashArcMesh.position.set(0, -0.04, 0.56);
     this.batSlashArcMesh.material = batSlashMat;
     this.batSlashArcMesh.isPickable = false;
+    this.batSlashArcMesh.alwaysSelectAsActiveMesh = true;
     this.batSlashArcMesh.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
     this.batSlashArcMesh.setEnabled(false);
     this.ownedMeshes.push(this.batSlashArcMesh);
@@ -2426,6 +2889,153 @@ export class ToxicViewmodelRenderer {
     this.buildFlameStreamPools();
     this.buildBallisticPools();
     this.rebuildFromModels();
+  }
+
+  /** Six cartridges in a knobbed holder, lined up along +Z for the cylinder. */
+  private buildSpeedloader(parent: TransformNode): TransformNode {
+    const root = new TransformNode("vm-rev-speedloader", this.scene);
+    root.parent = parent;
+    const brassMat = this.makeMat("vm-speedloader-brass", "#8C6426", 0.62, 4, this.ownedMaterials);
+    const holderMat = this.makeMat("vm-speedloader-holder", "#191C20", 0.3, 4, this.ownedMaterials);
+    const rounds: Mesh[] = [];
+    for (let i = 0; i < REVOLVER_CHAMBERS; i += 1) {
+      const angle = (i / REVOLVER_CHAMBERS) * Math.PI * 2;
+      const round = CreateCylinder(
+        "vm-speedloader-round",
+        { height: 0.036, diameterTop: 0.0085, diameterBottom: 0.011, tessellation: 8 },
+        this.scene,
+      );
+      round.rotation.x = Math.PI * 0.5;
+      round.position.set(Math.cos(angle) * 0.0165, Math.sin(angle) * 0.0165, 0.006);
+      round.computeWorldMatrix(true);
+      rounds.push(round);
+    }
+    const holderParts: Mesh[] = [];
+    for (const [height, diameter, z] of [
+      [0.012, 0.045, -0.018],
+      [0.018, 0.018, -0.032],
+    ] as const) {
+      const part = CreateCylinder(
+        "vm-speedloader-holder",
+        { height, diameter, tessellation: 14 },
+        this.scene,
+      );
+      part.rotation.x = Math.PI * 0.5;
+      part.position.z = z;
+      part.computeWorldMatrix(true);
+      holderParts.push(part);
+    }
+    for (const [parts, mat] of [
+      [rounds, brassMat],
+      [holderParts, holderMat],
+    ] as const) {
+      const merged = Mesh.MergeMeshes([...parts], true, true);
+      if (merged) {
+        merged.parent = root;
+        merged.material = mat;
+        merged.isPickable = false;
+        merged.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+        this.ownedMeshes.push(merged);
+      }
+    }
+    root.setEnabled(false);
+    return root;
+  }
+
+  /** Shows one pooled body of each kind in front of the camera so its shader compiles at load. */
+  private setPoolWarmup(active: boolean): void {
+    const show = (slot: BallisticBodySlot | undefined): void => {
+      if (!slot) {
+        return;
+      }
+      if (active) {
+        this.refreshCameraBasis();
+        const fwd = this.camForwardScratch;
+        const pos = this.camera.position;
+        slot.node.position.set(pos.x + fwd.x * 2, pos.y + fwd.y * 2, pos.z + fwd.z * 2);
+      }
+      slot.node.setEnabled(active);
+    };
+    show(this.arShellPool[0]);
+    show(this.sgShellPool[0]);
+    for (const parts of this.droppables.values()) {
+      for (const droppable of parts) {
+        show(droppable.slots[0]);
+      }
+    }
+  }
+
+  private createSightPlane(name: string, width: number, height: number, mat: Material): Mesh {
+    const mesh = CreatePlane(name, { width, height }, this.scene);
+    mesh.material = mat;
+    mesh.isPickable = false;
+    mesh.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.ownedMeshes.push(mesh);
+    return mesh;
+  }
+
+  private registerSight(weapon: WeaponId, sight: HoloSight): void {
+    const root = this.slots[weapon].root;
+    sight.reticle.parent = root;
+    sight.reticle.position.set(0, sight.centerY, sight.centerZ);
+    sight.reticle.visibility = 0;
+    if (sight.glass) {
+      sight.glass.parent = root;
+      sight.glass.position.set(0, sight.centerY, sight.centerZ - 0.002);
+      sight.glass.visibility = 0.55;
+    }
+    this.holoSights.set(weapon, sight);
+  }
+
+  /**
+   * Collimated reticle: drawn where the player's true line of fire crosses the sight window, so it
+   * marks the point of impact at any distance and stays on it while the gun kicks and sways. It
+   * fades out when that line leaves the window, as in a real reflex sight.
+   */
+  private updateHoloSight(weapon: WeaponId, player: PlayerSimState): void {
+    const sight = this.holoSights.get(weapon);
+    if (!sight) {
+      return;
+    }
+    const ads = this.smoothAds;
+    if (sight.glass) {
+      sight.glass.visibility = 0.55 + 0.45 * ads;
+    }
+
+    let yaw = 0;
+    let pitch = 0;
+    if (this.aimCamera) {
+      yaw = player.yaw - this.aimCamera.rotation.y;
+      pitch = player.pitch - this.aimCamera.rotation.x;
+      // A detached debug camera does not look along the player's aim
+      if (Math.abs(yaw) > 0.25 || Math.abs(pitch) > 0.25) {
+        yaw = 0;
+        pitch = 0;
+      }
+    }
+
+    const pivot = this.gunRigPivot;
+    Quaternion.RotationYawPitchRollToRef(
+      pivot.rotation.y,
+      pivot.rotation.x,
+      pivot.rotation.z,
+      this.sightQuatScratch,
+    );
+    this.sightQuatScratch.conjugateInPlace();
+    const origin = this.sightOriginScratch;
+    const dir = this.sightDirScratch;
+    origin.set(-pivot.position.x, -pivot.position.y, -pivot.position.z);
+    origin.rotateByQuaternionToRef(this.sightQuatScratch, origin);
+    dir.set(Math.tan(yaw), -Math.tan(pitch), 1);
+    dir.rotateByQuaternionToRef(this.sightQuatScratch, dir);
+    const reach = dir.z > 0.2 ? (sight.centerZ - origin.z) / dir.z : 0;
+    const dx = (origin.x + dir.x * reach) * ads;
+    const dy = (origin.y + dir.y * reach - sight.centerY) * ads;
+    const outside = Math.max(Math.abs(dx) / sight.halfWidth, Math.abs(dy) / sight.halfHeight);
+    const inWindow = clamp01(1 - (outside - 0.85) / 0.35);
+    sight.reticle.position.x = clamp(dx, -sight.halfWidth, sight.halfWidth);
+    sight.reticle.position.y = sight.centerY + clamp(dy, -sight.halfHeight, sight.halfHeight);
+    sight.reticle.visibility = ads * inWindow;
   }
 
   private createFlameCrossedQuadProto(
@@ -2579,26 +3189,12 @@ export class ToxicViewmodelRenderer {
   private buildBallisticPools(): void {
     const brassMat = this.makeMat(
       "vm-ballistic-brass-mat",
-      "#D8A842",
-      0.78,
+      "#8C6426",
+      0.62,
       2,
       this.ownedMaterials,
     );
-    const hullMat = this.makeMat("vm-ballistic-hull-mat", "#C2241E", 0.45, 2, this.ownedMaterials);
-    const polymerMagMat = this.makeMat(
-      "vm-ballistic-mag-mat",
-      "#20252C",
-      0.28,
-      2,
-      this.ownedMaterials,
-    );
-    const canisterMat = this.makeMat(
-      "vm-ballistic-canister-mat",
-      "#4CC438",
-      0.42,
-      2,
-      this.ownedMaterials,
-    );
+    const hullMat = this.makeMat("vm-ballistic-hull-mat", "#8E1D18", 0.3, 2, this.ownedMaterials);
 
     const arProto = CreateCylinder(
       "vm-shell-ar-proto",
@@ -2624,87 +3220,91 @@ export class ToxicViewmodelRenderer {
     sgProto.renderingGroupId = WORLD_RENDERING_GROUP;
     this.ballisticPrototypes.push(sgProto);
 
-    const magProto = CreateBox(
-      "vm-dropped-mag-proto",
-      { width: 0.028, height: 0.145, depth: 0.064 },
-      this.scene,
-    );
-    magProto.parent = this.ballisticsRoot;
-    magProto.material = polymerMagMat;
-    magProto.isVisible = false;
-    magProto.isPickable = false;
-    magProto.renderingGroupId = WORLD_RENDERING_GROUP;
-    this.ballisticPrototypes.push(magProto);
-
-    const canisterProto = CreateBox(
-      "vm-dropped-canister-proto",
-      { width: 0.066, height: 0.185, depth: 0.066 },
-      this.scene,
-    );
-    canisterProto.parent = this.ballisticsRoot;
-    canisterProto.material = canisterMat;
-    canisterProto.isVisible = false;
-    canisterProto.isPickable = false;
-    canisterProto.renderingGroupId = WORLD_RENDERING_GROUP;
-    this.ballisticPrototypes.push(canisterProto);
-
     for (let i = 0; i < AR_SHELL_POOL_SIZE; i += 1) {
-      this.arShellPool.push(this.createBallisticSlot(arProto, null, `vm-shell-ar-${String(i)}`));
+      this.arShellPool.push(this.createShellSlot(arProto, `vm-shell-ar-${String(i)}`));
     }
     for (let i = 0; i < SG_SHELL_POOL_SIZE; i += 1) {
-      this.sgShellPool.push(this.createBallisticSlot(sgProto, null, `vm-shell-sg-${String(i)}`));
-    }
-    for (let i = 0; i < DROPPED_MAG_POOL_SIZE; i += 1) {
-      this.droppedMagPool.push(
-        this.createBallisticSlot(magProto, canisterProto, `vm-dropped-mag-${String(i)}`),
-      );
+      this.sgShellPool.push(this.createShellSlot(sgProto, `vm-shell-sg-${String(i)}`));
     }
   }
 
-  private createBallisticSlot(
-    primaryProto: Mesh,
-    altProto: Mesh | null,
-    name: string,
-  ): BallisticBodySlot {
-    const mesh = primaryProto.createInstance(name);
+  private createShellSlot(proto: Mesh, name: string): BallisticBodySlot {
+    const mesh = proto.createInstance(name);
     mesh.parent = this.ballisticsRoot;
     mesh.isPickable = false;
     mesh.renderingGroupId = WORLD_RENDERING_GROUP;
     mesh.setEnabled(false);
+    return createBallisticSlot(mesh, null, null, 0.01);
+  }
 
-    let altMesh: InstancedMesh | null = null;
-    if (altProto) {
-      altMesh = altProto.createInstance(`${name}-alt`);
-      altMesh.parent = this.ballisticsRoot;
-      altMesh.isPickable = false;
-      altMesh.renderingGroupId = WORLD_RENDERING_GROUP;
-      altMesh.setEnabled(false);
+  /**
+   * Pools world-space copies of a real weapon part. Copies share geometry and material with the
+   * weapon, so what falls to the ground is exactly what was in the gun.
+   */
+  private registerDroppablePart(weapon: WeaponId, part: AnimatedSubPart | null): void {
+    if (!part) {
+      return;
+    }
+    const node = part.node;
+    const toPartSpace = node.computeWorldMatrix(true).clone().invert();
+    const sources: Mesh[] = [];
+    if (node instanceof Mesh && node.getTotalVertices() > 0) {
+      sources.push(node);
+    }
+    for (const child of node.getChildMeshes(false)) {
+      if (child instanceof Mesh && child.getTotalVertices() > 0) {
+        sources.push(child);
+      }
+    }
+    if (sources.length === 0) {
+      return;
     }
 
-    return {
-      mesh,
-      altMesh,
-      active: false,
-      usingAlt: false,
-      x: 0,
-      y: 0,
-      z: 0,
-      vx: 0,
-      vy: 0,
-      vz: 0,
-      rx: 0,
-      ry: 0,
-      rz: 0,
-      avx: 0,
-      avy: 0,
-      avz: 0,
-      restHalfHeight: 0.01,
-      restitution: BALLISTIC_RESTITUTION,
-      groundFriction: 0.6,
-      restTimerSec: BALLISTIC_REST_DURATION_SEC,
-      lifeRemainingSec: BALLISTIC_MAX_LIFE_SEC,
-      settled: false,
-    };
+    const min = new Vector3(Infinity, Infinity, Infinity);
+    const max = new Vector3(-Infinity, -Infinity, -Infinity);
+    for (const src of sources) {
+      const rel = src.computeWorldMatrix(true).multiply(toPartSpace);
+      for (const corner of src.getBoundingInfo().boundingBox.vectors) {
+        const local = Vector3.TransformCoordinates(corner, rel);
+        min.minimizeInPlace(local);
+        max.maximizeInPlace(local);
+      }
+    }
+    const size = max.subtract(min);
+    const thinAxis =
+      size.x <= size.y && size.x <= size.z
+        ? LOCAL_RIGHT
+        : size.y <= size.z
+          ? LOCAL_UP
+          : LOCAL_FORWARD;
+    const halfThickness = Math.max(0.004, Math.min(size.x, size.y, size.z) * 0.5);
+
+    const slots: BallisticBodySlot[] = [];
+    for (let i = 0; i < DROPPED_PART_POOL_SIZE; i += 1) {
+      const root = new TransformNode(`vm-dropped-${node.name}-${String(i)}`, this.scene);
+      root.parent = this.ballisticsRoot;
+      const quat = Quaternion.Identity();
+      root.rotationQuaternion = quat;
+      for (const src of sources) {
+        const copy = src.clone(`vm-dropped-mesh-${src.name}-${String(i)}`, root, true, false);
+        const rel = src.computeWorldMatrix(true).multiply(toPartSpace);
+        const copyQuat = new Quaternion();
+        rel.decompose(copy.scaling, copyQuat, copy.position);
+        copy.rotationQuaternion = copyQuat;
+        copy.isPickable = false;
+        copy.isVisible = true;
+        copy.renderingGroupId = WORLD_RENDERING_GROUP;
+        copy.setEnabled(true);
+      }
+      root.setEnabled(false);
+      slots.push(createBallisticSlot(root, quat, thinAxis, halfThickness));
+    }
+    const parts = this.droppables.get(weapon);
+    if (parts) {
+      parts.push({ part, slots, cursor: 0 });
+    } else {
+      this.droppables.set(weapon, [{ part, slots, cursor: 0 }]);
+    }
   }
 
   private nextBallisticRandom(): number {
@@ -2747,8 +3347,7 @@ export class ToxicViewmodelRenderer {
       if (slot.active) {
         slot.active = false;
         slot.settled = false;
-        slot.mesh.setEnabled(false);
-        slot.altMesh?.setEnabled(false);
+        slot.node.setEnabled(false);
       }
     }
   }
@@ -2756,14 +3355,24 @@ export class ToxicViewmodelRenderer {
   private clearAllBallistics(): void {
     this.clearBallisticPool(this.arShellPool);
     this.clearBallisticPool(this.sgShellPool);
-    this.clearBallisticPool(this.droppedMagPool);
+    for (const parts of this.droppables.values()) {
+      for (const droppable of parts) {
+        this.clearBallisticPool(droppable.slots);
+        droppable.cursor = 0;
+      }
+    }
     this.arShellCursor = 0;
     this.sgShellCursor = 0;
-    this.droppedMagCursor = 0;
+    this.pendingCasing = null;
     this.activeBallisticCount = 0;
     this.ballisticRngState = BALLISTIC_RNG_SEED;
   }
 
+  /**
+   * Called once per shot. Automatic weapons eject immediately; the pump shotgun and the bolt-action
+   * sniper keep the spent case chambered until the action is worked; the revolver and the Thumper
+   * hold theirs until the reload.
+   */
   spawnShellCasing(weapon: WeaponId): void {
     if (
       this.disposed ||
@@ -2773,8 +3382,21 @@ export class ToxicViewmodelRenderer {
     ) {
       return;
     }
+    if (weapon === "holo-shotgun" || weapon === "mk110-sniper") {
+      this.pendingCasing = weapon;
+      return;
+    }
+    this.ejectCasing(weapon);
+  }
 
-    const isShotgun = weapon === "holo-shotgun";
+  private flushPendingCasing(): void {
+    if (this.pendingCasing !== null) {
+      this.ejectCasing(this.pendingCasing);
+      this.pendingCasing = null;
+    }
+  }
+
+  private acquireShellSlot(isShotgun: boolean): BallisticBodySlot | null {
     const pool = isShotgun ? this.sgShellPool : this.arShellPool;
     const idx = isShotgun ? this.sgShellCursor : this.arShellCursor;
     if (isShotgun) {
@@ -2782,34 +3404,90 @@ export class ToxicViewmodelRenderer {
     } else {
       this.arShellCursor = (this.arShellCursor + 1) % pool.length;
     }
+    return pool[idx] ?? null;
+  }
 
-    const slot = pool[idx];
-    if (!slot) {
-      return;
-    }
-
-    this.refreshCameraBasis();
+  private launchSlot(
+    slot: BallisticBodySlot,
+    localR: number,
+    localU: number,
+    localF: number,
+    speedR: number,
+    speedU: number,
+    speedF: number,
+  ): void {
     const camPos = this.camera.position;
     const right = this.camRightScratch;
     const up = this.camUpScratch;
     const fwd = this.camForwardScratch;
-
-    const ads = this.smoothAds;
-    const localR = lerp(isShotgun ? 0.31 : 0.29, isShotgun ? 0.07 : 0.06, ads);
-    const localU = lerp(isShotgun ? -0.16 : -0.15, isShotgun ? -0.1 : -0.09, ads);
-    const localF = lerp(isShotgun ? 0.54 : 0.52, isShotgun ? 0.36 : 0.34, ads);
-
     slot.x = camPos.x + right.x * localR + up.x * localU + fwd.x * localF;
     slot.y = camPos.y + right.y * localR + up.y * localU + fwd.y * localF;
     slot.z = camPos.z + right.z * localR + up.z * localU + fwd.z * localF;
+    this.setSlotVelocity(slot, speedR, speedU, speedF);
+  }
 
-    const speedR = (isShotgun ? 2.45 : 2.2) + this.nextBallisticRandom() * 1.1;
-    const speedU = (isShotgun ? 1.55 : 1.35) + this.nextBallisticRandom() * 0.75;
-    const speedF = (isShotgun ? -0.45 : -0.35) + this.nextBallisticSigned() * 0.42;
-
+  /** Launch velocity in camera axes plus the player's own ground velocity. */
+  private setSlotVelocity(
+    slot: BallisticBodySlot,
+    speedR: number,
+    speedU: number,
+    speedF: number,
+  ): void {
+    const right = this.camRightScratch;
+    const up = this.camUpScratch;
+    const fwd = this.camForwardScratch;
     slot.vx = right.x * speedR + up.x * speedU + fwd.x * speedF;
     slot.vy = right.y * speedR + up.y * speedU + fwd.y * speedF;
     slot.vz = right.z * speedR + up.z * speedU + fwd.z * speedF;
+    const flat = Math.hypot(fwd.x, fwd.z);
+    if (flat > 1e-3) {
+      slot.vx += right.x * this.carriedStrafeVel + (fwd.x / flat) * this.carriedForwardVel;
+      slot.vz += right.z * this.carriedStrafeVel + (fwd.z / flat) * this.carriedForwardVel;
+    }
+  }
+
+  private activateSlot(slot: BallisticBodySlot): void {
+    slot.restitution = BALLISTIC_RESTITUTION;
+    slot.restTimerSec = BALLISTIC_REST_DURATION_SEC;
+    slot.lifeRemainingSec = BALLISTIC_MAX_LIFE_SEC;
+    slot.settled = false;
+    if (!slot.active) {
+      slot.active = true;
+      this.activeBallisticCount += 1;
+    }
+    slot.node.position.set(slot.x, slot.y, slot.z);
+    if (!slot.quat) {
+      slot.node.rotation.set(slot.rx, slot.ry, slot.rz);
+    }
+    slot.node.setEnabled(true);
+  }
+
+  private ejectCasing(weapon: WeaponId): void {
+    const isShotgun = weapon === "holo-shotgun";
+    const slot = this.acquireShellSlot(isShotgun);
+    if (!slot) {
+      return;
+    }
+    this.refreshCameraBasis();
+
+    const ads = this.smoothAds;
+    // The rifle's ejection port is on its left, by the bolt knob
+    const side = weapon === "mk110-sniper" ? -1 : 1;
+    const hipR = isShotgun ? 0.31 : side < 0 ? 0.15 : 0.29;
+    // Down the sights the port sits almost on the lens, so cases leave further out and smaller
+    this.launchSlot(
+      slot,
+      lerp(hipR, (isShotgun ? 0.085 : 0.075) * side, ads),
+      lerp(isShotgun ? -0.16 : -0.15, isShotgun ? -0.095 : -0.085, ads),
+      lerp(isShotgun ? 0.54 : 0.52, 0.46, ads),
+      ((isShotgun ? 2.45 : 2.2) + this.nextBallisticRandom() * 1.1 + ads * 0.8) * side,
+      (isShotgun ? 1.55 : side < 0 ? 0.7 : 1.35) + this.nextBallisticRandom() * 0.75 - ads * 0.5,
+      (isShotgun ? -0.45 : -0.35) + this.nextBallisticSigned() * 0.42 + ads * 0.5,
+    );
+
+    const calibre = CASING_SCALES[weapon] ?? CASING_SCALE_DEFAULT;
+    const viewScale = lerp(1, 0.58, ads);
+    slot.node.scaling.set(calibre[0] * viewScale, calibre[1] * viewScale, calibre[0] * viewScale);
 
     slot.rx = Math.PI * 0.5 + this.nextBallisticSigned() * 0.4;
     slot.ry = this.nextBallisticSigned() * Math.PI;
@@ -2821,88 +3499,121 @@ export class ToxicViewmodelRenderer {
     slot.avz = (-14 + this.nextBallisticSigned() * 14) * spinScale;
 
     slot.restHalfHeight = isShotgun ? 0.012 : 0.008;
-    slot.restitution = BALLISTIC_RESTITUTION;
     slot.groundFriction = isShotgun ? 0.6 : 0.62;
-    slot.restTimerSec = BALLISTIC_REST_DURATION_SEC;
-    slot.lifeRemainingSec = BALLISTIC_MAX_LIFE_SEC;
-    slot.settled = false;
-    slot.usingAlt = false;
-    if (!slot.active) {
-      slot.active = true;
-      this.activeBallisticCount += 1;
-    }
-
-    slot.mesh.position.set(slot.x, slot.y, slot.z);
-    slot.mesh.rotation.set(slot.rx, slot.ry, slot.rz);
-    slot.mesh.setEnabled(true);
+    this.activateSlot(slot);
   }
 
-  spawnDroppedMag(weapon: WeaponId): void {
-    if (
-      this.disposed ||
-      weapon === "holo-shotgun" ||
-      weapon === "casull-revolver" ||
-      weapon === "thumper-gl"
-    ) {
-      return;
-    }
-
-    const pool = this.droppedMagPool;
-    const slot = pool[this.droppedMagCursor];
-    this.droppedMagCursor = (this.droppedMagCursor + 1) % pool.length;
-    if (!slot) {
-      return;
-    }
-
-    const isCanister = weapon === "flamethrower";
+  /** Six spent cases tipped out of the open cylinder. */
+  private dumpRevolverCases(): void {
+    const cylinder = this.revolverCylinder;
     this.refreshCameraBasis();
-    const camPos = this.camera.position;
-    const right = this.camRightScratch;
-    const up = this.camUpScratch;
-    const fwd = this.camForwardScratch;
-
-    const localR = isCanister ? 0.08 : 0.05;
-    const localU = isCanister ? -0.26 : -0.16;
-    const localF = isCanister ? 0.5 : 0.44;
-
-    slot.x = camPos.x + right.x * localR + up.x * localU + fwd.x * localF;
-    slot.y = camPos.y + right.y * localR + up.y * localU + fwd.y * localF;
-    slot.z = camPos.z + right.z * localR + up.z * localU + fwd.z * localF;
-
-    const speedR = (isCanister ? -0.35 : -0.25) + this.nextBallisticSigned() * 0.48;
-    const speedU = (isCanister ? -0.28 : -0.36) + this.nextBallisticRandom() * 0.52;
-    const speedF = (isCanister ? 0.62 : 0.54) + this.nextBallisticRandom() * 0.42;
-
-    slot.vx = right.x * speedR + up.x * speedU + fwd.x * speedF;
-    slot.vy = right.y * speedR + up.y * speedU + fwd.y * speedF;
-    slot.vz = right.z * speedR + up.z * speedU + fwd.z * speedF;
-
-    slot.rx = 0.25 + this.nextBallisticSigned() * 0.35;
-    slot.ry = this.nextBallisticSigned() * 0.7;
-    slot.rz = -0.32 + this.nextBallisticSigned() * 0.35;
-
-    slot.avx = (isCanister ? 5.2 : 6.8) + this.nextBallisticSigned() * 3.4;
-    slot.avy = this.nextBallisticSigned() * (isCanister ? 4.2 : 5.5);
-    slot.avz = (isCanister ? 4.4 : -5.2) + this.nextBallisticSigned() * 3.6;
-
-    slot.restHalfHeight = isCanister ? 0.036 : 0.022;
-    slot.restitution = BALLISTIC_RESTITUTION;
-    slot.groundFriction = isCanister ? 0.52 : 0.56;
-    slot.restTimerSec = BALLISTIC_REST_DURATION_SEC;
-    slot.lifeRemainingSec = BALLISTIC_MAX_LIFE_SEC;
-    slot.settled = false;
-    slot.usingAlt = isCanister && slot.altMesh !== null;
-    if (!slot.active) {
-      slot.active = true;
-      this.activeBallisticCount += 1;
+    for (let i = 0; i < REVOLVER_CHAMBERS; i += 1) {
+      const slot = this.acquireShellSlot(false);
+      if (!slot) {
+        return;
+      }
+      if (cylinder) {
+        const origin = cylinder.node.getAbsolutePosition();
+        slot.x = origin.x;
+        slot.y = origin.y;
+        slot.z = origin.z;
+        this.setSlotVelocity(slot, 0, 0, 0);
+      } else {
+        this.launchSlot(slot, 0.05, -0.1, 0.42, 0, 0, 0);
+      }
+      const jitterR = this.nextBallisticSigned();
+      const jitterF = this.nextBallisticSigned();
+      slot.x += (this.camRightScratch.x * jitterR + this.camForwardScratch.x * jitterF) * 0.016;
+      slot.z += (this.camRightScratch.z * jitterR + this.camForwardScratch.z * jitterF) * 0.016;
+      slot.vx += this.camRightScratch.x * jitterR * 0.32 - this.camForwardScratch.x * 0.22;
+      slot.vz += this.camRightScratch.z * jitterR * 0.32 - this.camForwardScratch.z * 0.22;
+      slot.vy -= 0.35 + this.nextBallisticRandom() * 0.5;
+      slot.node.scaling.set(0.95, 0.95, 0.95);
+      slot.rx = this.nextBallisticSigned() * 0.5;
+      slot.ry = this.nextBallisticSigned() * Math.PI;
+      slot.rz = this.nextBallisticSigned() * 0.5;
+      slot.avx = this.nextBallisticSigned() * 9;
+      slot.avy = this.nextBallisticSigned() * 5;
+      slot.avz = this.nextBallisticSigned() * 9;
+      slot.restHalfHeight = 0.008;
+      slot.groundFriction = 0.6;
+      this.activateSlot(slot);
     }
+  }
 
-    const activeMesh = slot.usingAlt && slot.altMesh ? slot.altMesh : slot.mesh;
-    const inactiveMesh = slot.usingAlt ? slot.mesh : slot.altMesh;
-    inactiveMesh?.setEnabled(false);
-    activeMesh.position.set(slot.x, slot.y, slot.z);
-    activeMesh.rotation.set(slot.rx, slot.ry, slot.rz);
-    activeMesh.setEnabled(true);
+  /**
+   * Lets the emptied magazine, fuel tanks or spent 40 mm case fall from exactly where the weapon
+   * holds them. Weapons whose model has no separate part drop nothing.
+   */
+  spawnDroppedMag(weapon: WeaponId): void {
+    // The flamethrower cues its hiss again when the fresh tanks lock; only the first one drops tanks
+    if (this.disposed || this.lastReloadProgress > 0.5) {
+      return;
+    }
+    if (weapon === "casull-revolver") {
+      this.dumpRevolverCases();
+      return;
+    }
+    const parts = this.droppables.get(weapon);
+    if (!parts) {
+      return;
+    }
+    this.refreshCameraBasis();
+    for (const droppable of parts) {
+      const slot = droppable.slots[droppable.cursor];
+      droppable.cursor = (droppable.cursor + 1) % droppable.slots.length;
+      if (!slot?.quat) {
+        continue;
+      }
+      droppable.part.node
+        .computeWorldMatrix(true)
+        .decompose(slot.node.scaling, slot.quat, slot.node.position);
+      slot.x = slot.node.position.x;
+      slot.y = slot.node.position.y;
+      slot.z = slot.node.position.z;
+      const isSpentRound = weapon === "thumper-gl";
+      this.setSlotVelocity(
+        slot,
+        -0.12 + this.nextBallisticSigned() * 0.14,
+        isSpentRound ? 0.5 : -0.35,
+        isSpentRound ? -0.9 : 0.12 + this.nextBallisticRandom() * 0.18,
+      );
+      slot.avx = this.nextBallisticSigned() * 2.6;
+      slot.avy = this.nextBallisticSigned() * 1.8;
+      slot.avz = this.nextBallisticSigned() * 2.6;
+      slot.groundFriction = 0.54;
+      this.activateSlot(slot);
+    }
+  }
+
+  /** World-space spin plus, once on the ground, a turn that lays the part on its broad side. */
+  private integrateSlotOrientation(
+    slot: BallisticBodySlot,
+    quat: Quaternion,
+    dt: number,
+    grounded: boolean,
+  ): void {
+    const spin = Math.hypot(slot.avx, slot.avy, slot.avz);
+    if (spin > 1e-3) {
+      this.slotAxisScratch.set(slot.avx / spin, slot.avy / spin, slot.avz / spin);
+      Quaternion.RotationAxisToRef(this.slotAxisScratch, spin * dt, this.slotQuatScratch);
+      this.slotQuatScratch.multiplyToRef(quat, quat);
+    }
+    if (grounded && slot.thinAxis) {
+      slot.thinAxis.rotateByQuaternionToRef(quat, this.slotThinScratch);
+      if (this.slotThinScratch.y < 0) {
+        this.slotThinScratch.scaleInPlace(-1);
+      }
+      Vector3.CrossToRef(this.slotThinScratch, LOCAL_UP, this.slotAxisScratch);
+      const sin = this.slotAxisScratch.length();
+      if (sin > 1e-3) {
+        const angle = Math.atan2(sin, this.slotThinScratch.y) * Math.min(1, dt * 14);
+        this.slotAxisScratch.scaleInPlace(1 / sin);
+        Quaternion.RotationAxisToRef(this.slotAxisScratch, angle, this.slotQuatScratch);
+        this.slotQuatScratch.multiplyToRef(quat, quat);
+      }
+    }
+    quat.normalize();
   }
 
   private stepBallisticPool(pool: BallisticBodySlot[], dt: number): void {
@@ -2912,13 +3623,12 @@ export class ToxicViewmodelRenderer {
         continue;
       }
 
-      const activeMesh = slot.usingAlt && slot.altMesh ? slot.altMesh : slot.mesh;
       slot.lifeRemainingSec -= dt;
       if (slot.lifeRemainingSec <= 0) {
         slot.active = false;
         slot.settled = false;
         this.activeBallisticCount = Math.max(0, this.activeBallisticCount - 1);
-        activeMesh.setEnabled(false);
+        slot.node.setEnabled(false);
         continue;
       }
 
@@ -2928,7 +3638,7 @@ export class ToxicViewmodelRenderer {
           slot.active = false;
           slot.settled = false;
           this.activeBallisticCount = Math.max(0, this.activeBallisticCount - 1);
-          activeMesh.setEnabled(false);
+          slot.node.setEnabled(false);
         }
         continue;
       }
@@ -2973,8 +3683,12 @@ export class ToxicViewmodelRenderer {
         }
       }
 
-      activeMesh.position.set(slot.x, slot.y, slot.z);
-      activeMesh.rotation.set(slot.rx, slot.ry, slot.rz);
+      slot.node.position.set(slot.x, slot.y, slot.z);
+      if (slot.quat) {
+        this.integrateSlotOrientation(slot, slot.quat, dt, slot.y <= floorY + 1e-4);
+      } else {
+        slot.node.rotation.set(slot.rx, slot.ry, slot.rz);
+      }
     }
   }
 
@@ -2984,7 +3698,18 @@ export class ToxicViewmodelRenderer {
     }
     this.stepBallisticPool(this.arShellPool, dt);
     this.stepBallisticPool(this.sgShellPool, dt);
-    this.stepBallisticPool(this.droppedMagPool, dt);
+    for (let i = 0; i < FIREARM_SLOT_IDS.length; i += 1) {
+      const weapon = FIREARM_SLOT_IDS[i];
+      const parts = weapon ? this.droppables.get(weapon) : undefined;
+      if (parts) {
+        for (let j = 0; j < parts.length; j += 1) {
+          const droppable = parts[j];
+          if (droppable) {
+            this.stepBallisticPool(droppable.slots, dt);
+          }
+        }
+      }
+    }
   }
 
   private makeMat(
@@ -3210,7 +3935,13 @@ export class ToxicViewmodelRenderer {
     this.wasFlamingThisStream = false;
   }
 
-  private spawnFlamePuff(nozzleX: number, nozzleY: number, nozzleZ: number): void {
+  /** `headStartSec` spreads puffs born in the same frame along the stream instead of stacking them. */
+  private spawnFlamePuff(
+    nozzleX: number,
+    nozzleY: number,
+    nozzleZ: number,
+    headStartSec = 0,
+  ): void {
     const slot = this.flamePuffPool[this.flamePuffCursor];
     this.flamePuffCursor = (this.flamePuffCursor + 1) % this.flamePuffPool.length;
     if (!slot) {
@@ -3228,15 +3959,18 @@ export class ToxicViewmodelRenderer {
     slot.y = nozzleY + right.y * jitterR + up.y * jitterU + fwd.y * jitterF;
     slot.z = nozzleZ + right.z * jitterR + up.z * jitterU + fwd.z * jitterF;
 
-    const speed = 17.0 + this.nextBallisticRandom() * 4.0;
-    const spreadR = this.nextBallisticSigned() * 0.085;
-    const spreadU = this.nextBallisticSigned() * 0.085;
+    const speed = FLAME_PUFF_SPEED * (0.94 + this.nextBallisticRandom() * 0.12);
+    const spreadR = this.flameConvergeR + this.nextBallisticSigned() * 0.055;
+    const spreadU = this.flameConvergeU + this.nextBallisticSigned() * 0.05;
     slot.vx = (fwd.x + right.x * spreadR + up.x * spreadU) * speed;
     slot.vy = (fwd.y + right.y * spreadR + up.y * spreadU) * speed;
     slot.vz = (fwd.z + right.z * spreadR + up.z * spreadU) * speed;
+    slot.x += slot.vx * headStartSec;
+    slot.y += slot.vy * headStartSec;
+    slot.z += slot.vz * headStartSec;
 
-    slot.ageSec = 0;
-    slot.maxAgeSec = 0.42 + this.nextBallisticRandom() * 0.16;
+    slot.ageSec = headStartSec;
+    slot.maxAgeSec = FLAME_PUFF_LIFE_SEC * (0.9 + this.nextBallisticRandom() * 0.2);
     slot.roll = this.nextBallisticRandom() * Math.PI * 2;
     slot.yaw = (slot.roll * 1.37) % (Math.PI * 2);
     slot.pitch = Math.sin(slot.roll * 2.13) * 0.42;
@@ -3272,8 +4006,8 @@ export class ToxicViewmodelRenderer {
     slot.y = nozzleY + fwd.y * jitterF;
     slot.z = nozzleZ + fwd.z * jitterF;
 
-    const speed = 20.0 + this.nextBallisticRandom() * 6.5;
-    const spreadR = this.nextBallisticSigned() * 0.2;
+    const speed = 30.0 + this.nextBallisticRandom() * 8.0;
+    const spreadR = this.flameConvergeR + this.nextBallisticSigned() * 0.2;
     const spreadU = this.nextBallisticSigned() * 0.18 + 0.04;
     slot.vx = (fwd.x + right.x * spreadR + up.x * spreadU) * speed;
     slot.vy = (fwd.y + right.y * spreadR + up.y * spreadU) * speed;
@@ -3309,15 +4043,15 @@ export class ToxicViewmodelRenderer {
     const fwd = this.camForwardScratch;
 
     // Seed curling dark smoke slightly ahead along the cooling tail of the fire stream
-    const ahead = 1.1 + this.nextBallisticRandom() * 1.4;
+    const ahead = 1.6 + this.nextBallisticRandom() * 4.0;
     const offR = this.nextBallisticSigned() * 0.28;
     const offU = 0.1 + this.nextBallisticRandom() * 0.24;
     slot.x = nozzleX + fwd.x * ahead + right.x * offR + up.x * offU;
     slot.y = nozzleY + fwd.y * ahead + right.y * offR + up.y * offU;
     slot.z = nozzleZ + fwd.z * ahead + right.z * offR + up.z * offU;
 
-    const speed = 9.5 + this.nextBallisticRandom() * 4.0;
-    const spreadR = this.nextBallisticSigned() * 0.18;
+    const speed = 20.0 + this.nextBallisticRandom() * 6.0;
+    const spreadR = this.flameConvergeR + this.nextBallisticSigned() * 0.18;
     const spreadU = 0.08 + this.nextBallisticRandom() * 0.12;
     slot.vx = (fwd.x + right.x * spreadR + up.x * spreadU) * speed;
     slot.vy = (fwd.y + right.y * spreadR + up.y * spreadU) * speed;
@@ -3352,6 +4086,8 @@ export class ToxicViewmodelRenderer {
     const up = this.camUpScratch;
     const fwd = this.camForwardScratch;
 
+    this.flameConvergeR = -localNozzleX / FLAME_CONVERGE_M;
+    this.flameConvergeU = -localNozzleY / FLAME_CONVERGE_M;
     const nozzleX = camPos.x + right.x * localNozzleX + up.x * localNozzleY + fwd.x * localNozzleZ;
     const nozzleY = camPos.y + right.y * localNozzleX + up.y * localNozzleY + fwd.y * localNozzleZ;
     const nozzleZ = camPos.z + right.z * localNozzleX + up.z * localNozzleY + fwd.z * localNozzleZ;
@@ -3373,7 +4109,7 @@ export class ToxicViewmodelRenderer {
     let puffEmits = 0;
     while (this.flamePuffEmitAccum >= FLAME_PUFF_EMIT_INTERVAL_SEC && puffEmits < 4) {
       this.flamePuffEmitAccum -= FLAME_PUFF_EMIT_INTERVAL_SEC;
-      this.spawnFlamePuff(nozzleX, nozzleY, nozzleZ);
+      this.spawnFlamePuff(nozzleX, nozzleY, nozzleZ, Math.min(this.flamePuffEmitAccum, 0.05));
       puffEmits += 1;
     }
 
@@ -3439,7 +4175,7 @@ export class ToxicViewmodelRenderer {
       slot.roll += slot.spin * dt;
       slot.yaw += slot.spin * 0.32 * dt;
       const expand = Math.pow(ageRatio, 0.64);
-      slot.scale = lerp(0.18, 1.35, expand) * slot.sizeScale;
+      slot.scale = lerp(0.18, 1.6, expand) * slot.sizeScale;
       const fadeIn = smoothstep(0, 0.08, ageRatio);
       const fadeOut = 1 - smoothstep(0.64, 1.0, ageRatio);
       slot.alpha = fadeIn * fadeOut;
@@ -3793,6 +4529,23 @@ export class ToxicViewmodelRenderer {
       this.arMagazine = captureSubPart(root, "ARMagazine");
       this.arChargingHandle = captureSubPart(root, "ARChargingHandle");
       this.arBoltCarrier = captureSubPart(root, "ARBoltCarrier");
+      this.registerDroppablePart(id, this.arMagazine);
+    } else if (id === "keris-smg") {
+      this.smgMagazine = captureSubPart(root, "SmgMagazine");
+      this.registerDroppablePart(id, this.smgMagazine);
+    } else if (id === "mk110-sniper") {
+      this.sniperMagazine = captureSubPart(root, "Mk110Magazine");
+      this.sniperBolt = captureSubPart(root, "Mk110Bolt");
+      this.registerDroppablePart(id, this.sniperMagazine);
+      this.applyScopeLensMaterial(root);
+    } else if (id === "casull-revolver") {
+      this.revolverCylinder = captureSubPart(root, "CasullCylinder");
+      // The baked dot is glued to the gun; the projected reticle replaces it
+      setSubPartEnabled(captureSubPart(root, "CasullOpticReticle"), false);
+    } else if (id === "thumper-gl") {
+      this.thumperBarrel = captureSubPart(root, "ThumperBarrel");
+      this.thumperShell = captureSubPart(root, "ThumperShell");
+      this.registerDroppablePart(id, this.thumperShell);
     } else if (id === "holo-shotgun") {
       this.shotgunPumpForend = captureSubPart(root, "ShotgunPumpForend");
       this.shotgunReloadShell = captureSubPart(root, "ShotgunReloadShell");
@@ -3808,119 +4561,282 @@ export class ToxicViewmodelRenderer {
     } else if (id === "flamethrower") {
       this.flamerTankL = captureSubPart(root, "FlamerFuelTankL");
       this.flamerTankR = captureSubPart(root, "FlamerFuelTankR");
+      this.registerDroppablePart(id, this.flamerTankL);
+      this.registerDroppablePart(id, this.flamerTankR);
     }
   }
 
-  private resetAllSubParts(): void {
+  private resetWeaponSubParts(): void {
     resetSubPart(this.arMagazine, true);
     resetSubPart(this.arChargingHandle, true);
     resetSubPart(this.arBoltCarrier, true);
+    resetSubPart(this.smgMagazine, true);
+    resetSubPart(this.sniperMagazine, true);
+    resetSubPart(this.sniperBolt, true);
+    resetSubPart(this.revolverCylinder, true);
+    resetSubPart(this.thumperBarrel, true);
+    resetSubPart(this.thumperShell, true);
     resetSubPart(this.shotgunPumpForend, true);
+    // Unconditionally hide & unscale the shotgun reload shells, whatever interrupted the reload
     resetSubPart(this.shotgunReloadShell, false);
     resetSubPart(this.shotgunFallbackShell, false);
     resetSubPart(this.flamerTankL, true);
     resetSubPart(this.flamerTankR, true);
     resetSubPart(this.handRight, true);
+    this.setSpeedloaderEnabled(false);
+  }
+
+  private resetAllSubParts(): void {
+    this.resetWeaponSubParts();
     resetSubPart(this.handLeft, true);
     this.subPartsDirty = false;
   }
 
-  private animateAssaultRifleReload(p: number, rig: RigPoseOffset, hasArSubParts = true): void {
-    // Phase 1 (0.00-0.34): cant rifle high for clear magwell sightline & drop ARMagazine in-frame (-0.132m)
-    // Phase 2 (0.34-0.44): magazine hidden off-screen while support hand grabs fresh STANAG mag
-    // Phase 3 (0.44-0.72): fresh ARMagazine rises from below & seats crisply at 0.72
-    // Phase 4 (0.72-1.00): ARChargingHandle pulls rearward (-0.065m) & snaps forward, rifle recovers
-    const cantIn = p < 0.12 ? overshootEase(p / 0.12, 0.85) : 1;
-    const cantOut = p > 0.88 ? 1 - easeInOutCubic((p - 0.88) / 0.12) : 1;
-    const cant = cantIn * cantOut;
-
-    const wristFlourish = bellCurve(0.04, 0.2, p);
-    const magTugAnticipation = bellCurve(0.06, 0.12, p);
-    const seatThump = snapCurve(0.66, 0.72, 0.79, p);
-    const pullBack =
-      p < 0.84 ? easeInOutCubic(clamp01((p - 0.73) / 0.11)) : 1 - smoothstep(0.84, 0.91, p);
-    const boltSlapFollow = snapCurve(0.84, 0.89, 0.97, p);
-
-    // Lift & pull inward above/left of bottom-right Weapon HUD; clockwise roll exposes magwell & keeps full ejecting mag in-frame
-    rig.posX = -0.115 * cant - 0.008 * wristFlourish;
-    rig.posY = 0.152 * cant + 0.025 * seatThump - 0.007 * magTugAnticipation;
-    rig.posZ = 0.055 * cant - 0.016 * pullBack + 0.014 * boltSlapFollow;
-    rig.rotX =
-      -0.15 * cant - 0.072 * seatThump + 0.068 * boltSlapFollow + 0.028 * magTugAnticipation;
-    rig.rotY = -0.2 * cant - 0.035 * wristFlourish + 0.025 * boltSlapFollow;
-    rig.rotZ = -0.36 * cant - 0.055 * wristFlourish - 0.042 * seatThump + 0.048 * boltSlapFollow;
-
-    if (hasArSubParts) {
-      // Visible through 0.34 (synchronized with simulation.ts "mag-out" cue), hidden in (0.345, 0.44), visible on fresh insert >= 0.44
-      const magVisible = p <= 0.345 || p >= 0.44;
-      let magDrop: number;
-      if (p <= 0.345) {
-        magDrop = easeInOutCubic(clamp01((p - 0.08) / 0.26));
-      } else if (p < 0.44) {
-        magDrop = 1;
-      } else if (p < 0.72) {
-        magDrop = 1 - easeInOutCubic(clamp01((p - 0.44) / 0.28));
-      } else {
-        magDrop = 0;
-      }
-      setSubPartEnabled(this.arMagazine, magVisible);
-      applySubPartOffset(
-        this.arMagazine,
-        -0.016 * magDrop,
-        -0.132 * magDrop + 0.008 * magTugAnticipation,
-        0.022 * magDrop,
-        0.18 * magDrop,
-        0,
-        -0.08 * magDrop,
-      );
-
-      applySubPartOffset(this.arChargingHandle, 0, 0, -0.065 * pullBack);
-      applySubPartOffset(this.arBoltCarrier, 0, 0, -0.065 * pullBack);
+  private setSpeedloaderEnabled(enabled: boolean): void {
+    if (this.speedloaderEnabledCached !== enabled) {
+      this.speedloaderEnabledCached = enabled;
+      this.speedloader.setEnabled(enabled);
     }
+  }
 
-    const toMag = trapezoid(0.06, 0.14, 0.68, 0.74, p);
-    const toCharge = trapezoid(0.7, 0.76, 0.88, 0.96, p);
-    const handMagDrop =
-      p < 0.42
-        ? easeInOutCubic(clamp01((p - 0.08) / 0.28))
-        : 1 - easeInOutCubic(clamp01((p - 0.44) / 0.28));
-
-    // HandLeft stays cleanly on screen-LEFT & strictly below/left of the EOTech optic while racking
+  /** Blends a hand from its rest grip towards a weapon-space target; `weight` 0 leaves it at rest. */
+  private poseHand(
+    hand: AnimatedSubPart | null,
+    rest: { readonly x: number; readonly y: number; readonly z: number },
+    target: RigPoseOffset,
+    weight: number,
+  ): void {
     applySubPartOffset(
-      this.handLeft,
-      0.018 * toMag - 0.042 * toCharge,
-      (-0.095 - 0.132 * handMagDrop) * toMag + (0.02 + 0.012 * seatThump) * toCharge,
-      -0.12 * toMag + (-0.27 - 0.065 * pullBack + 0.015 * boltSlapFollow) * toCharge,
-      -0.18 * toMag + (0.1 + 0.05 * boltSlapFollow) * toCharge,
-      0,
-      (-0.18 - 0.08 * seatThump) * toMag - (0.14 + 0.06 * boltSlapFollow) * toCharge,
+      hand,
+      (target.posX - rest.x) * weight,
+      (target.posY - rest.y) * weight,
+      (target.posZ - rest.z) * weight,
+      target.rotX * weight,
+      -target.rotY * weight,
+      -target.rotZ * weight,
     );
   }
 
-  private animateBreakActionReload(p: number, rig: RigPoseOffset): void {
-    const cantIn = p < 0.18 ? overshootEase(p / 0.18, 0.75) : 1;
-    const cantOut = p > 0.82 ? 1 - easeInOutCubic((p - 0.82) / 0.18) : 1;
+  /**
+   * Box-magazine reload, timed to the `mag-out`, `mag-in` and `bolt-rack` cues. The left hand strips
+   * the old magazine, which then falls as a real object, fetches a fresh one from below the frame
+   * and seats it, then works the action.
+   */
+  private animateMagazineReload(
+    weapon: "assault-rifle" | "keris-smg" | "mk110-sniper",
+    p: number,
+    rig: RigPoseOffset,
+  ): void {
+    const spec = MAGAZINE_RELOADS[weapon];
+    const magazine =
+      weapon === "assault-rifle"
+        ? this.arMagazine
+        : weapon === "keris-smg"
+          ? this.smgMagazine
+          : this.sniperMagazine;
+
+    const cantIn = p < 0.12 ? overshootEase(p / 0.12, 0.85) : 1;
+    const cantOut = p > 0.86 ? 1 - easeInOutCubic((p - 0.86) / 0.14) : 1;
     const cant = cantIn * cantOut;
-    const breakOpen = trapezoid(0.14, 0.24, 0.7, 0.82, p);
-    const loadSnap = snapCurve(0.56, 0.64, 0.76, p);
-    const closeSnap = snapCurve(0.75, 0.82, 0.94, p);
+    const tug = bellCurve(spec.releaseP - 0.16, spec.releaseP + 0.02, p);
+    const seat = snapCurve(RELOAD_MAG_IN_P - 0.025, RELOAD_MAG_IN_P + 0.01, 0.68, p);
+    const pull =
+      p < RELOAD_ACTION_P
+        ? easeInOutCubic(clamp01((p - 0.7) / (RELOAD_ACTION_P - 0.7)))
+        : 1 - smoothstep(RELOAD_ACTION_P, 0.835, p);
+    const slam = snapCurve(0.815, 0.84, 0.93, p);
 
-    rig.posX = -0.09 * cant;
-    rig.posY = 0.085 * cant + 0.02 * loadSnap - 0.014 * closeSnap;
-    rig.posZ = 0.04 * cant;
-    rig.rotX = 0.22 * breakOpen - 0.09 * closeSnap;
-    rig.rotY = -0.22 * cant;
-    rig.rotZ = -0.44 * cant + 0.06 * closeSnap;
+    // Lift the receiver above the weapon panel and roll it so the magazine well faces the player
+    rig.posX = -0.115 * cant;
+    rig.posY = 0.152 * cant + 0.022 * seat - 0.008 * tug;
+    rig.posZ = 0.055 * cant - 0.016 * pull + 0.014 * slam;
+    rig.rotX = -0.15 * cant - 0.06 * seat + 0.05 * slam + 0.03 * tug;
+    rig.rotY = -0.2 * cant + 0.02 * slam;
+    rig.rotZ = -0.36 * cant - 0.04 * seat + 0.04 * slam;
 
-    applySubPartOffset(
-      this.handLeft,
-      0.025 * breakOpen,
-      (-0.08 + 0.06 * loadSnap) * breakOpen,
-      -0.14 * breakOpen,
-      -0.2 * breakOpen,
-      0,
-      -0.16 * breakOpen,
+    const mag = this.partPoseScratch;
+    samplePoseTrack(spec.magTrack, p, mag);
+    setSubPartEnabled(magazine, p <= spec.releaseP || p >= spec.freshP);
+    applySubPartOffset(magazine, mag.posX, mag.posY, mag.posZ, mag.rotX, -mag.rotY, -mag.rotZ);
+
+    const hand = this.handPoseScratch;
+    const onMag = trapezoid(0.02, spec.releaseP - 0.12, 0.6, 0.69, p);
+    const onHandle = trapezoid(0.61, 0.7, 0.84, 0.95, p);
+    const travel = (weapon === "mk110-sniper" ? SNIPER_BOLT_TRAVEL : 0.065) * pull;
+    const total = onMag + onHandle;
+    if (total > 1e-4) {
+      const toHandle = onHandle / total;
+      const grip = spec.grip;
+      const charge =
+        weapon === "keris-smg"
+          ? CHARGE_HAND_SMG
+          : weapon === "mk110-sniper"
+            ? CHARGE_HAND_SNIPER
+            : CHARGE_HAND_AR;
+      hand.posX = lerp(grip[1] + mag.posX, charge[1], toHandle);
+      hand.posY = lerp(grip[2] + mag.posY, charge[2], toHandle);
+      hand.posZ = lerp(grip[3] + mag.posZ, charge[3] - travel, toHandle);
+      hand.rotX = lerp(grip[4] + mag.rotX, charge[4], toHandle);
+      hand.rotY = lerp(grip[5] + mag.rotY, charge[5], toHandle);
+      hand.rotZ = lerp(grip[6] + mag.rotZ, charge[6], toHandle);
+    }
+    this.poseHand(this.handLeft, HAND_LEFT_REST, hand, Math.min(1, total));
+
+    if (weapon === "assault-rifle") {
+      applySubPartOffset(this.arChargingHandle, 0, 0, -travel);
+      applySubPartOffset(this.arBoltCarrier, 0, 0, -travel);
+    } else if (weapon === "mk110-sniper") {
+      applySubPartOffset(this.sniperBolt, 0, 0, -travel);
+      if (p >= RELOAD_ACTION_P) {
+        this.flushPendingCasing();
+      }
+    }
+  }
+
+  /**
+   * Turns a hand about its grip so the forearm points at the shoulder. A raised weapon would
+   * otherwise carry the whole sleeve across the middle of the screen.
+   */
+  private aimForearm(
+    hand: AnimatedSubPart | null,
+    restDir: Vector3,
+    shoulderCam: Vector3,
+    weight: number,
+  ): void {
+    if (!hand || weight <= 1e-3) {
+      return;
+    }
+    const pivot = this.gunRigPivot;
+    const scratch = this.forearmScratch;
+    Quaternion.RotationYawPitchRollToRef(
+      pivot.rotation.y,
+      pivot.rotation.x,
+      pivot.rotation.z,
+      scratch.pivotQuat,
     );
+    scratch.pivotQuat.conjugateInPlace();
+    shoulderCam.subtractToRef(pivot.position, scratch.target);
+    scratch.target.applyRotationQuaternionInPlace(scratch.pivotQuat);
+    if (hand.invertX) {
+      scratch.target.x = -scratch.target.x;
+    }
+    scratch.target.subtractInPlace(hand.node.position).normalize();
+    const rot = hand.node.rotation;
+    Quaternion.RotationYawPitchRollToRef(rot.y, rot.x, rot.z, scratch.handQuat);
+    restDir.applyRotationQuaternionToRef(scratch.handQuat, scratch.current);
+    Quaternion.FromUnitVectorsToRef(scratch.current, scratch.target, scratch.arc);
+    Quaternion.SlerpToRef(IDENTITY_QUAT, scratch.arc, weight, scratch.arc);
+    scratch.arc.multiplyToRef(scratch.handQuat, scratch.handQuat);
+    scratch.handQuat.toEulerAnglesToRef(rot);
+  }
+
+  private animateRevolverReload(p: number, rig: RigPoseOffset): void {
+    const cantIn = p < 0.16 ? overshootEase(p / 0.16, 0.75) : 1;
+    const cantOut = p > 0.84 ? 1 - easeInOutCubic((p - 0.84) / 0.16) : 1;
+    const cant = cantIn * cantOut;
+    const open = trapezoid(0.08, 0.17, 0.68, RELOAD_ACTION_P, p);
+    // Muzzle up while the cases fall, then level again for the speedloader
+    const dump = trapezoid(0.12, 0.2, 0.3, 0.42, p);
+    const seat = snapCurve(RELOAD_MAG_IN_P - 0.025, RELOAD_MAG_IN_P + 0.01, 0.68, p);
+    const slam = snapCurve(RELOAD_ACTION_P - 0.02, RELOAD_ACTION_P + 0.02, 0.9, p);
+
+    rig.posX = -0.11 * cant;
+    rig.posY = 0.1 * cant - 0.012 * seat;
+    rig.posZ = 0.05 * cant;
+    rig.rotX = -0.2 * cant - 0.62 * dump + 0.05 * seat - 0.03 * slam;
+    rig.rotY = 0.16 * cant;
+    rig.rotZ = 0.12 * cant + 0.18 * slam;
+
+    applySubPartOffset(this.revolverCylinder, 0, 0, 0, 0, 0, -REVOLVER_SWING_RAD * open);
+
+    const loader = this.partPoseScratch;
+    samplePoseTrack(SPEEDLOADER_TRACK, p, loader);
+    const loaderVisible = p >= 0.34 && p < 0.66 && this.revolverCylinder !== null;
+    this.setSpeedloaderEnabled(loaderVisible);
+    const cylinder = this.revolverCylinder;
+    const chamberX = cylinder ? REVOLVER_OPEN_CHAMBER.x : -0.05;
+    const chamberY = cylinder ? REVOLVER_OPEN_CHAMBER.y : 0.03;
+    const chamberZ = cylinder ? REVOLVER_OPEN_CHAMBER.z : 0;
+    // Once the rounds are in, the empty loader is pulled away and dropped with the hand
+    const away = smoothstep(0.6, 0.66, p);
+    if (loaderVisible) {
+      this.speedloader.position.set(
+        chamberX + loader.posX - 0.03 * away,
+        chamberY + loader.posY - 0.05 * away,
+        chamberZ + loader.posZ - 0.05 * away,
+      );
+      this.speedloader.rotation.set(loader.rotX, loader.rotY, loader.rotZ);
+    }
+
+    const hand = this.handPoseScratch;
+    // Hand opens the cylinder, fetches the loader, then rolls the cylinder shut with the palm
+    const fetch = smoothstep(0.2, 0.34, p) * (1 - smoothstep(0.64, 0.7, p));
+    hand.posX = lerp(chamberX - 0.035, chamberX + loader.posX - 0.012, fetch) - 0.03 * away * fetch;
+    hand.posY = lerp(chamberY - 0.02, chamberY + loader.posY - 0.03, fetch) - 0.05 * away * fetch;
+    hand.posZ = lerp(chamberZ + 0.01, chamberZ + loader.posZ - 0.05, fetch);
+    hand.rotX = lerp(0, loader.rotX * 0.5, fetch);
+    hand.rotY = lerp(0.55, 0.35, fetch);
+    hand.rotZ = lerp(0.1, loader.rotZ * 0.5, fetch);
+    this.poseHand(this.handLeft, HAND_LEFT_REST, hand, trapezoid(0.02, 0.12, 0.8, 0.94, p));
+  }
+
+  private animateThumperReload(p: number, rig: RigPoseOffset): void {
+    const cantIn = p < 0.14 ? overshootEase(p / 0.14, 0.75) : 1;
+    const cantOut = p > 0.84 ? 1 - easeInOutCubic((p - 0.84) / 0.16) : 1;
+    const cant = cantIn * cantOut;
+    const open = p < 0.4 ? overshootEase(clamp01((p - 0.1) / 0.11), 0.6) : 1 - closeEase(p);
+    const angle = THUMPER_BREAK_RAD * open;
+    const seat = snapCurve(RELOAD_MAG_IN_P - 0.025, RELOAD_MAG_IN_P + 0.01, 0.68, p);
+    const slam = snapCurve(RELOAD_ACTION_P - 0.015, RELOAD_ACTION_P + 0.02, 0.92, p);
+
+    // Receiver tipped up: the stock drops out of view and the opened breech faces the player
+    rig.posX = -0.15 * cant;
+    rig.posY = 0.06 * cant - 0.014 * seat + 0.016 * slam;
+    rig.posZ = 0.08 * cant;
+    rig.rotX = -0.62 * cant + 0.04 * seat - 0.06 * slam;
+    rig.rotY = -0.2 * cant;
+    rig.rotZ = -0.16 * cant + 0.05 * slam;
+
+    applySubPartOffset(this.thumperBarrel, 0, 0, 0, angle, 0, 0);
+
+    const round = this.partPoseScratch;
+    samplePoseTrack(THUMPER_SHELL_TRACK, p, round);
+    setSubPartEnabled(this.thumperShell, p <= 0.205 || p >= 0.34);
+    if (p >= 0.34) {
+      applySubPartOffset(
+        this.thumperShell,
+        round.posX,
+        round.posY,
+        round.posZ,
+        round.rotX,
+        -round.rotY,
+        -round.rotZ,
+      );
+    } else {
+      applySubPartOffset(this.thumperShell, 0, 0, -0.03 * smoothstep(0.17, 0.205, p));
+    }
+
+    // Barrel hinge and shell seat in weapon space, so the hand rides whichever part it holds
+    const hingeY = this.thumperBarrel?.baseY ?? 0.04;
+    const hingeZ = this.thumperBarrel?.baseZ ?? 0.1;
+    const cosA = Math.cos(angle);
+    const sinA = Math.sin(angle);
+    const foreY = HAND_LEFT_REST.y - hingeY;
+    const foreZ = HAND_LEFT_REST.z - hingeZ;
+    const shellY = (this.thumperShell?.baseY ?? 0.03) + round.posY;
+    const shellZ = (this.thumperShell?.baseZ ?? -0.04) + round.posZ;
+
+    const hand = this.handPoseScratch;
+    const fetch = smoothstep(0.2, 0.34, p) * (1 - smoothstep(0.6, 0.67, p));
+    hand.posX = lerp(HAND_LEFT_REST.x, round.posX - 0.055, fetch);
+    hand.posY =
+      hingeY + lerp(foreY * cosA - foreZ * sinA, shellY * cosA - shellZ * sinA - 0.06, fetch);
+    hand.posZ =
+      hingeZ + lerp(foreY * sinA + foreZ * cosA, shellY * sinA + shellZ * cosA - 0.05, fetch);
+    hand.rotX = lerp(angle, angle * 0.5 + round.rotX * 0.5, fetch);
+    hand.rotY = 0.45 * fetch;
+    hand.rotZ = round.rotZ * 0.5 * fetch;
+    this.poseHand(this.handLeft, HAND_LEFT_REST, hand, 1);
   }
 
   private animateShotgunReload(
@@ -3984,9 +4900,9 @@ export class ToxicViewmodelRenderer {
           0,
         );
         activeShell.node.scaling.set(
-          activeShell.baseScaleX * 1.4,
-          activeShell.baseScaleY * 1.4,
-          activeShell.baseScaleZ * 1.4,
+          activeShell.baseScaleX * 1.15,
+          activeShell.baseScaleY * 1.15,
+          activeShell.baseScaleZ * 1.15,
         );
       } else {
         resetSubPart(this.shotgunReloadShell, false);
@@ -4004,6 +4920,9 @@ export class ToxicViewmodelRenderer {
         phaseT < 0.5
           ? easeInOutCubic(clamp01((phaseT - 0.22) / 0.28))
           : 1 - smoothstep(0.5, 0.76, phaseT);
+      if (phaseT > 0.46) {
+        this.flushPendingCasing();
+      }
       pumpSlam = snapCurve(0.54, 0.67, 0.94, phaseT);
       toBreech = 1 - easeInOutCubic(clamp01(phaseT / 0.24));
       toPump = trapezoid(0.14, 0.24, 0.76, 0.92, phaseT);
@@ -4045,7 +4964,7 @@ export class ToxicViewmodelRenderer {
     const pathDz = lerp(-0.025, 0.048, strokeT);
 
     // Keep HandLeft thumb/fingers aligned directly behind & beneath the 12ga shell as it feeds into the port
-    const breechHandX = pathDx - 0.018;
+    const breechHandX = pathDx - 0.004;
     const breechHandY = pathDy - 0.064;
     const breechHandZ = pathDz - 0.195;
 
@@ -4069,24 +4988,24 @@ export class ToxicViewmodelRenderer {
   }
 
   private animateFlamethrowerReload(p: number, rig: RigPoseOffset): void {
-    // 0.00-0.16 weighty lift & cant, 0.16-0.46 unlatch/twist/drop twin tanks, 0.48-0.84 hoist/lock + thump, 0.84-1.00 recover
-    const cantIn = p < 0.16 ? overshootEase(p / 0.16, 0.78) : 1;
+    // 0.00-0.14 lift & cant, 0.14-0.22 unlatch: on the first hiss the empty tanks fall away.
+    // 0.42-0.68 fresh pair comes up and locks on the second hiss, then recover.
+    const cantIn = p < 0.14 ? overshootEase(p / 0.14, 0.78) : 1;
     const cantOut = p > 0.84 ? 1 - easeInOutCubic((p - 0.84) / 0.16) : 1;
     const cant = cantIn * cantOut;
 
-    const unlatchTwist = snapCurve(0.14, 0.2, 0.3, p);
-    const lockTwist = bellCurve(0.72, 0.85, p);
-    const lockBump = snapCurve(0.73, 0.78, 0.89, p);
+    const unlatchTwist = snapCurve(0.12, 0.18, 0.28, p);
+    const lockTwist = bellCurve(0.6, 0.76, p);
+    const lockBump = snapCurve(0.655, 0.69, 0.82, p);
 
-    const dropAmount =
-      p < 0.48
-        ? easeInOutCubic(clamp01((p - 0.2) / 0.25))
-        : 1 - overshootEase(clamp01((p - 0.5) / 0.25), 0.42);
-    const twistHold =
-      p < 0.48
-        ? 0.42 * easeInOutCubic(clamp01((p - 0.16) / 0.1))
-        : 0.42 * (1 - easeInOutCubic(clamp01((p - 0.74) / 0.1)));
-    const tanksVisible = p < 0.44 || p > 0.5;
+    const fresh = p >= 0.4;
+    const dropAmount = fresh
+      ? 1.7 * (1 - easeInOutCubic(clamp01((p - 0.4) / 0.26)))
+      : 0.12 * smoothstep(0.15, 0.22, p) + 1.58 * easeInOutCubic(clamp01((p - 0.22) / 0.16));
+    const twistHold = fresh
+      ? 0.42 * (1 - easeInOutCubic(clamp01((p - 0.62) / 0.07)))
+      : 0.42 * easeInOutCubic(clamp01((p - 0.14) / 0.08));
+    const tanksVisible = p <= 0.225 || fresh;
     const outward = 0.055 * dropAmount;
     const tankTwist = twistHold + 0.18 * unlatchTwist;
 
@@ -4132,18 +5051,20 @@ export class ToxicViewmodelRenderer {
     );
   }
 
-  private animateShotgunPostShotPump(fireCooldownSec: number, rig: RigPoseOffset): void {
+  /** Pump stroke after a shot, driven by `weaponCycleRatio` so it moves with the rack sound. */
+  private animateShotgunPump(cycle: number, rig: RigPoseOffset): void {
     // Ensure reload shell stays hidden & unscaled even when fire-interrupting straight into post-shot pump
     resetSubPart(this.shotgunReloadShell, false);
     resetSubPart(this.shotgunFallbackShell, false);
-    // Post-shot pump cycle during fireCooldownSec in (0.10, 0.56)
-    const pumpProgress = clamp01((0.56 - fireCooldownSec) / (0.56 - 0.1));
     const rack =
-      pumpProgress < 0.38
-        ? easeInOutCubic(pumpProgress / 0.38)
-        : 1 - easeInOutCubic(clamp01((pumpProgress - 0.38) / 0.48));
-    const lockSnap = snapCurve(0.62, 0.74, 0.96, pumpProgress);
+      cycle < 0.42
+        ? easeInOutCubic(cycle / 0.42)
+        : 1 - easeInOutCubic(clamp01((cycle - 0.48) / 0.36));
+    const lockSnap = snapCurve(0.78, 0.86, 1, cycle);
     const adsDamp = 1 - this.smoothAds * 0.55;
+    if (cycle > 0.4) {
+      this.flushPendingCasing();
+    }
 
     applySubPartOffset(this.shotgunPumpForend, 0, 0, -0.095 * rack);
     applySubPartOffset(
@@ -4155,9 +5076,41 @@ export class ToxicViewmodelRenderer {
     applySubPartOffset(this.handLeft, 0, -0.008 * rack, -0.095 * rack, 0.06 * rack, 0, 0);
 
     const singleMeshPumpBoost = this.shotgunPumpForend === null ? 1.38 : 1.0;
-    rig.posZ = (-0.018 * rack + 0.01 * lockSnap) * adsDamp * singleMeshPumpBoost;
-    rig.rotX = (0.058 * rack - 0.028 * lockSnap) * adsDamp * singleMeshPumpBoost;
+    rig.posX = -0.03 * rack * (1 - this.smoothAds);
+    rig.posY = 0.03 * rack * (1 - this.smoothAds);
+    rig.posZ = (-0.018 * rack + 0.014 * lockSnap) * adsDamp * singleMeshPumpBoost;
+    rig.rotX = (0.058 * rack - 0.032 * lockSnap) * adsDamp * singleMeshPumpBoost;
     rig.rotZ = (0.085 * rack - 0.032 * lockSnap) * adsDamp * singleMeshPumpBoost;
+  }
+
+  /** Bolt stroke after a shot, driven by `weaponCycleRatio`. */
+  private animateSniperCycle(cycle: number, rig: RigPoseOffset): void {
+    const work = trapezoid(0, 0.2, 0.8, 1, cycle);
+    const back = bellCurve(0.2, 0.85, cycle);
+    if (cycle > 0.42) {
+      this.flushPendingCasing();
+    }
+    const pull = cycle < 0.5 ? smoothstep(0.22, 0.46, cycle) : 1 - smoothstep(0.54, 0.76, cycle);
+    const travel = SNIPER_BOLT_TRAVEL * pull;
+    applySubPartOffset(this.sniperBolt, 0, 0, -travel);
+
+    // Roll the rifle right so the knob on its left side faces the player
+    rig.posX = -0.05 * work;
+    rig.posY = 0.05 * work;
+    rig.posZ = -0.016 * back;
+    rig.rotX = -0.05 * work + 0.03 * back;
+    rig.rotY = -0.1 * work;
+    rig.rotZ = -0.2 * work;
+
+    const hand = this.handPoseScratch;
+    hand.posX = CHARGE_HAND_SNIPER[1];
+    hand.posY = CHARGE_HAND_SNIPER[2];
+    hand.posZ = CHARGE_HAND_SNIPER[3] - travel;
+    hand.rotX = CHARGE_HAND_SNIPER[4];
+    hand.rotY = CHARGE_HAND_SNIPER[5];
+    hand.rotZ = CHARGE_HAND_SNIPER[6];
+    this.poseHand(this.handLeft, HAND_LEFT_REST, hand, work);
+    this.forearmLeftWeight = 0.85 * work;
   }
 
   private animateWeaponSwap(swapProgress: number, rig: RigPoseOffset): void {
@@ -4206,7 +5159,7 @@ export class ToxicViewmodelRenderer {
     // Hide the gun-attached left hand while the slim offhand throw rig follows through in lower-left
     setSubPartEnabled(this.handLeft, false);
     this.setOffhandThrowEnabled(true);
-    // Simulation spawns the live 3D projectile immediately at throwT = 0; hide held prop right on release
+    // The held prop disappears on the frame the simulation spawns the live projectile
     const heldVisible = throwT < OFFHAND_GRENADE_RELEASE_T;
     this.setOffhandGrenadeEnabled(heldVisible, throwable);
     if (heldVisible && throwable === "molotov") {
@@ -4224,33 +5177,35 @@ export class ToxicViewmodelRenderer {
     let ory: number;
     let orz: number;
 
-    if (throwT < 0.24) {
-      // Snappy forward release thrust lifted slightly to clear bottom-left vitals bar while staying in lower-left quadrant
-      const u = easeInOutCubic(throwT / 0.24);
-      ox = lerp(-0.38, -0.26, u);
-      oy = lerp(-0.27, -0.165, u);
-      oz = lerp(0.3, 0.44, u);
-      orx = lerp(0.34, -0.1, u);
-      ory = lerp(0.28, 0.1, u);
-      orz = lerp(-0.22, -0.06, u);
+    // Cocked and in view on the first frame, whipped forward to arm's length at the release
+    if (throwT < OFFHAND_GRENADE_RELEASE_T) {
+      const u = throwT / OFFHAND_GRENADE_RELEASE_T;
+      const whip = u * u;
+      ox = lerp(-0.265, -0.215, whip);
+      oy = lerp(-0.165, -0.145, u);
+      oz = lerp(0.4, 0.56, whip);
+      orx = lerp(-0.62, -0.12, whip);
+      ory = lerp(0.24, 0.06, u);
+      orz = lerp(-0.16, 0.04, u);
     } else if (throwT < 0.56) {
-      // Open-hand follow-through flick strictly in lower-left quadrant (oy <= -0.14, never crosses crosshair)
-      const u = easeInOutCubic((throwT - 0.24) / 0.32);
-      const whipArc = Math.sin(u * Math.PI);
-      ox = lerp(-0.26, -0.22, u);
-      oy = lerp(-0.165, -0.17, u) + whipArc * 0.022;
-      oz = lerp(0.44, 0.52, u);
-      orx = lerp(-0.1, -0.52, u);
-      ory = lerp(0.1, -0.12, u);
-      orz = lerp(-0.06, 0.14, u);
+      // Open-hand follow-through: the wrist folds down and the arm drifts left
+      const u = easeInOutCubic(
+        (throwT - OFFHAND_GRENADE_RELEASE_T) / (0.56 - OFFHAND_GRENADE_RELEASE_T),
+      );
+      ox = lerp(-0.215, -0.24, u);
+      oy = lerp(-0.145, -0.2, u);
+      oz = lerp(0.56, 0.52, u);
+      orx = lerp(-0.12, 0.3, u);
+      ory = lerp(0.06, -0.08, u);
+      orz = lerp(0.04, 0.14, u);
     } else {
       // Clean retract back down-left below viewport
       const u = easeInOutCubic((throwT - 0.56) / 0.44);
-      ox = lerp(-0.22, -0.42, u);
-      oy = lerp(-0.17, -0.44, u);
+      ox = lerp(-0.24, -0.42, u);
+      oy = lerp(-0.2, -0.46, u);
       oz = lerp(0.52, 0.28, u);
-      orx = lerp(-0.52, 0.36, u);
-      ory = lerp(-0.12, 0.3, u);
+      orx = lerp(0.3, 0.45, u);
+      ory = lerp(-0.08, 0.3, u);
       orz = lerp(0.14, -0.24, u);
     }
 
@@ -4635,6 +5590,9 @@ export class ToxicViewmodelRenderer {
       }
     }
 
+    this.mountOffhandThrowable("throwable-molotov", this.offhandMolotovRoot, 0.022);
+    this.mountOffhandThrowable("throwable-bait", this.offhandBaitRoot, 0);
+
     // Swap procedural offhand grenade fallback for the real sculpted frag-grenade .glb when available
     if (!this.offhandGrenadeUsingModel && this.catalog.isLoaded("frag-grenade")) {
       const inst = this.catalog.instantiate("frag-grenade", {
@@ -4662,6 +5620,55 @@ export class ToxicViewmodelRenderer {
         this.offhandGrenadeFallbackMaterials.length = 0;
       }
     }
+  }
+
+  /** Replaces a primitive bottle or canister with its real model; flame and beacon stay animated. */
+  private mountOffhandThrowable(id: ToxicModelId, parent: TransformNode, offsetY: number): void {
+    if (this.offhandThrowableInstances.has(id) || !this.catalog.isLoaded(id)) {
+      return;
+    }
+    const inst = this.catalog.instantiate(id, {
+      namePrefix: `vm-offhand-${id}`,
+      freezeWorldMatrix: false,
+      doNotInstantiate: true,
+    });
+    if (!inst) {
+      return;
+    }
+    for (const primitive of parent.getChildMeshes(true)) {
+      primitive.isVisible = primitive === this.offhandMolotovWick;
+    }
+    inst.root.parent = parent;
+    inst.root.position.set(0, offsetY, 0);
+    inst.root.rotation.set(0, 0, 0);
+    inst.root.scaling.setAll(OFFHAND_THROWABLE_SCALE);
+    assignViewmodelRenderingGroup(inst.root);
+    this.offhandThrowableInstances.set(id, inst);
+  }
+
+  /** Rewrites the trail so its leading edge lies on the weapon and its tail where the weapon was. */
+  private updateMeleeTrail(
+    swing: readonly PoseKey[],
+    progress: number,
+    weapon: MeleeWeaponId,
+    pose: RigPoseOffset,
+  ): void {
+    const edge = MELEE_EDGE[weapon];
+    const out = this.meleeTrailPositions;
+    for (let i = 0; i <= MELEE_TRAIL_SEGMENTS; i += 1) {
+      const p = Math.max(0, progress - (i / MELEE_TRAIL_SEGMENTS) * MELEE_TRAIL_SPAN);
+      samplePoseTrack(swing, p, pose);
+      Quaternion.RotationYawPitchRollToRef(pose.rotY, pose.rotX, pose.rotZ, this.batQuatScratch);
+      for (let end = 0; end < 2; end += 1) {
+        const local = end === 0 ? edge[0] : edge[1];
+        local.rotateByQuaternionToRef(this.batQuatScratch, this.batSideScratch);
+        const o = (i * 2 + end) * 3;
+        out[o] = this.batSideScratch.x + pose.posX;
+        out[o + 1] = this.batSideScratch.y + pose.posY;
+        out[o + 2] = this.batSideScratch.z + pose.posZ;
+      }
+    }
+    this.batSlashArcMesh.updateVerticesData(VertexBuffer.PositionKind, out, false, false);
   }
 
   private updateBatHandPose(
@@ -4827,10 +5834,16 @@ export class ToxicViewmodelRenderer {
       this.flameSmokeBatchMesh.thinInstanceBufferUpdated("color");
       this.flameSmokeActiveCount = 1;
 
-      this.arShellPool[0]?.mesh.setEnabled(true);
-      this.sgShellPool[0]?.mesh.setEnabled(true);
-      this.droppedMagPool[0]?.mesh.setEnabled(true);
-      this.droppedMagPool[0]?.altMesh?.setEnabled(true);
+      this.setPoolWarmup(true);
+      this.speedloader.setEnabled(true);
+      this.sniperAdsScopeRoot.position.set(0, 0, 0.42);
+      this.sniperAdsScopeRoot.scaling.setAll(0.1);
+      this.sniperAdsScopeRoot.setEnabled(true);
+      // Hidden sub-parts and faded reticles would otherwise skip compilation
+      this.shotgunReloadShell?.node.setEnabled(true);
+      for (const sight of this.holoSights.values()) {
+        sight.reticle.visibility = 1;
+      }
       return;
     }
 
@@ -4868,11 +5881,13 @@ export class ToxicViewmodelRenderer {
     }
     this.clearFlameStream();
     this.clearAllBallistics();
-    if (this.arShellPool[0]) this.arShellPool[0].mesh.setEnabled(false);
-    if (this.sgShellPool[0]) this.sgShellPool[0].mesh.setEnabled(false);
-    if (this.droppedMagPool[0]) {
-      this.droppedMagPool[0].mesh.setEnabled(false);
-      this.droppedMagPool[0].altMesh?.setEnabled(false);
+    this.setPoolWarmup(false);
+    this.speedloader.setEnabled(false);
+    this.speedloaderEnabledCached = false;
+    this.sniperAdsScopeRoot.setEnabled(false);
+    this.shotgunReloadShell?.node.setEnabled(false);
+    for (const sight of this.holoSights.values()) {
+      sight.reticle.visibility = 0;
     }
   }
 
@@ -4891,6 +5906,7 @@ export class ToxicViewmodelRenderer {
       this.currentFlashRoll = 0;
       this.meleeFrozenProgress = null;
       this.barrelHeat = 0;
+      this.shotFlashHoldSec = 0;
       this.resetAllSubParts();
       this.resetAllSprings();
       this.clearAllBallistics();
@@ -4969,54 +5985,23 @@ export class ToxicViewmodelRenderer {
         progress = rawProgress;
       }
 
-      const swingEase = easeInOutCubic(progress);
-      const swingCurve = Math.sin(progress * Math.PI);
       const shudder = hitstopActive ? Math.sin(sim.visualTimeSec * 240) * 0.012 : 0;
       const isBackhand = ((player.meleeSwingIndex ?? 0) & 1) === 1;
+      const swing = isBackhand ? MELEE_BACKHAND : MELEE_FOREHAND;
+      const pose = this.partPoseScratch;
+      this.updateMeleeTrail(swing, progress, equippedMelee, pose);
+      samplePoseTrack(swing, progress, pose);
+      const bx = pose.posX + shudder;
+      const by = pose.posY + shudder * 0.6;
+      this.batRigPivot.position.set(bx, by, pose.posZ);
+      this.batRigPivot.rotation.set(pose.rotX, pose.rotY, pose.rotZ);
+      this.updateBatHandPose(bx, by, pose.posZ, pose.rotX, pose.rotY, pose.rotZ);
 
-      let bx: number;
-      let by: number;
-      let bz: number;
-      let batRx: number;
-      let batRy: number;
-      let batRz: number;
-      if (isBackhand) {
-        // Reverse low-left-to-high-right backhand horizontal slash
-        bx = lerp(-0.36, 0.38, swingEase) + shudder;
-        by = lerp(-0.28, 0.06, swingEase) + swingCurve * 0.1 + BAT_SWING_Y_OFFSET + shudder * 0.6;
-        bz = 0.42 + swingCurve * 0.17;
-        batRx = 0.24 + swingCurve * 0.82;
-        batRy = lerp(0.82, -0.52, swingEase);
-        batRz = lerp(1.42, -0.48, swingEase);
-      } else {
-        // Forehand high-right-to-low-left diagonal power cleave
-        bx = lerp(0.38, -0.36, swingEase) + shudder;
-        by = lerp(0.1, -0.34, swingEase) + swingCurve * 0.14 + BAT_SWING_Y_OFFSET + shudder * 0.6;
-        bz = 0.42 + swingCurve * 0.18;
-        batRx = 0.18 + swingCurve * 0.96;
-        batRy = lerp(-0.48, 0.88, swingEase);
-        batRz = lerp(-0.42, 1.52, swingEase);
-      }
-      this.batRigPivot.position.set(bx, by, bz);
-      this.batRigPivot.rotation.set(batRx, batRy, batRz);
-      this.updateBatHandPose(bx, by, bz, batRx, batRy, batRz);
-
-      // Crimson-white motion-smear slash arc peaking mid-swing (progress 0.22..0.72)
-      const slashAlpha = bellCurve(0.22, 0.72, progress) * (hitstopActive ? 1.0 : 0.82);
+      const slashAlpha = trapezoid(0.16, 0.34, 0.6, 0.86, progress);
       const showSlash = slashAlpha > 0.02;
       this.setBatSlashEnabled(showSlash);
       if (showSlash) {
-        const meleeWidthBoost =
-          equippedMelee === "katana" ? 1.16 : equippedMelee === "fire-axe" ? 0.96 : 1.0;
-        this.batSlashArcMesh.position.set(
-          isBackhand ? lerp(-0.1, 0.12, progress) : lerp(0.1, -0.12, progress),
-          isBackhand ? -0.06 : -0.03,
-          0.56,
-        );
-        this.batSlashArcMesh.rotation.set(0, 0, isBackhand ? 0.32 : -0.34);
-        const arcScale = (0.88 + slashAlpha * 0.24) * meleeWidthBoost;
-        this.batSlashArcMesh.scaling.set(isBackhand ? -arcScale : arcScale, arcScale, 1);
-        this.batSlashArcMesh.visibility = clamp01(slashAlpha);
+        this.batSlashArcMesh.visibility = slashAlpha;
       }
       this.updateFlameStream();
       return;
@@ -5045,6 +6030,7 @@ export class ToxicViewmodelRenderer {
       }
       this.gunRigPivot.scaling.set(pose.scale, pose.scale, pose.scale);
       this.resetAllSubParts();
+      this.pendingCasing = null;
     }
 
     const grenadeActive = player.grenadeThrowTimerSec > 0;
@@ -5080,26 +6066,29 @@ export class ToxicViewmodelRenderer {
       const breathX = Math.cos(breathT * 1.45) * 0.0012 * halfHeightAtZ;
       const breathY = Math.sin(breathT * 2.15) * 0.0016 * halfHeightAtZ;
       const recoilZ = -player.recoilKick * 0.018;
-      this.sniperAdsScopeRoot.position.set(breathX, breathY, scopeDistZ + recoilZ);
+      // Working the bolt shakes the housing slightly while the reticle stays on target
+      const boltJolt = bellCurve(0.15, 0.9, player.weaponCycleRatio ?? 0) * halfHeightAtZ;
+      this.sniperAdsScopeRoot.position.set(
+        breathX - boltJolt * 0.022,
+        breathY - boltJolt * 0.014,
+        scopeDistZ + recoilZ,
+      );
+      this.sniperAdsScopeRoot.rotation.z = boltJolt * 0.12;
+      if ((player.weaponCycleRatio ?? 0) > 0.42) {
+        this.flushPendingCasing();
+      }
       this.sniperAdsScopeRoot.scaling.set(scopeScale, scopeScale, scopeScale);
     }
 
-    // Modulate EOTech holo reticle, tinted optical glass, and fallback shotgun tritium visibility cleanly with ADS blend
-    if (displayWeapon === "assault-rifle") {
-      this.arHoloReticleMesh.visibility = 0.35 + 0.65 * this.smoothAds;
-      this.arOpticGlassMesh.visibility = 0.55 + 0.45 * this.smoothAds;
-    } else if (displayWeapon === "holo-shotgun") {
-      this.sgHoloReticleMesh.visibility = 0.35 + 0.65 * this.smoothAds;
-      this.sgOpticGlassMesh.visibility = 0.55 + 0.45 * this.smoothAds;
-      if (!this.slots["holo-shotgun"].usingModel) {
-        const tritiumVis = 0.45 + 0.55 * this.smoothAds;
-        this.sgTritiumFrontMesh.visibility = tritiumVis;
-        this.sgTritiumRearLMesh.visibility = tritiumVis;
-        this.sgTritiumRearRMesh.visibility = tritiumVis;
-      }
+    if (displayWeapon === "holo-shotgun" && !this.slots["holo-shotgun"].usingModel) {
+      const tritiumVis = 0.45 + 0.55 * this.smoothAds;
+      this.sgTritiumFrontMesh.visibility = tritiumVis;
+      this.sgTritiumRearLMesh.visibility = tritiumVis;
+      this.sgTritiumRearRMesh.visibility = tritiumVis;
     }
 
     // Multi-stage weapon reload, post-shot pump, 2-phase swap, offhand grenade throw & class skill cast choreography
+    this.forearmLeftWeight = 0;
     const rig = this.rigOffsetScratch;
     rig.posX = 0;
     rig.posY = 0;
@@ -5115,13 +6104,17 @@ export class ToxicViewmodelRenderer {
     }
 
     const reloadingWeapon = player.reloadingSec > 0 && !swapActive;
-    const shotgunPostShotPump =
+    if (!reloadingWeapon) {
+      this.lastReloadProgress = 0;
+    }
+    const cycleRatio = player.weaponCycleRatio ?? 0;
+    const actionCycling =
       !reloadingWeapon &&
       !swapActive &&
-      displayWeapon === "holo-shotgun" &&
-      player.fireCooldownSec > 0.1 &&
-      player.fireCooldownSec < 0.56;
-    const weaponNeedsSplit = reloadingWeapon || shotgunPostShotPump;
+      cycleRatio > 0 &&
+      cycleRatio < 1 &&
+      (displayWeapon === "holo-shotgun" || displayWeapon === "mk110-sniper");
+    const weaponNeedsSplit = reloadingWeapon || actionCycling;
     const handsNeedSplit = weaponNeedsSplit || grenadeActive || skillCastActive;
     setIdleMergedGroupActive(this.slots[displayWeapon].idleMergedGroup, !weaponNeedsSplit);
     setIdleMergedGroupActive(this.handsMergedGroup, !handsNeedSplit);
@@ -5130,43 +6123,37 @@ export class ToxicViewmodelRenderer {
       const reloadProgress = clamp01(
         1 - player.reloadingSec / Math.max(0.01, player.reloadDurationSec),
       );
+      this.lastReloadProgress = reloadProgress;
       this.subPartsDirty = true;
+      this.forearmLeftWeight = 0.85 * trapezoid(0, 0.08, 0.88, 0.99, reloadProgress);
       if (
         displayWeapon === "assault-rifle" ||
         displayWeapon === "keris-smg" ||
         displayWeapon === "mk110-sniper"
       ) {
-        const hasArSubParts =
-          displayWeapon === "assault-rifle" &&
-          (this.arMagazine !== null ||
-            this.arChargingHandle !== null ||
-            this.arBoltCarrier !== null);
-        this.animateAssaultRifleReload(reloadProgress, rig, hasArSubParts);
+        this.animateMagazineReload(displayWeapon, reloadProgress, rig);
       } else if (displayWeapon === "holo-shotgun") {
         this.animateShotgunReload(player, reloadProgress, rig);
-      } else if (displayWeapon === "casull-revolver" || displayWeapon === "thumper-gl") {
-        this.animateBreakActionReload(reloadProgress, rig);
+      } else if (displayWeapon === "casull-revolver") {
+        this.animateRevolverReload(reloadProgress, rig);
+      } else if (displayWeapon === "thumper-gl") {
+        this.animateThumperReload(reloadProgress, rig);
       } else {
         this.animateFlamethrowerReload(reloadProgress, rig);
       }
-    } else if (shotgunPostShotPump) {
+    } else if (actionCycling) {
       this.subPartsDirty = true;
-      this.animateShotgunPostShotPump(player.fireCooldownSec, rig);
+      if (displayWeapon === "mk110-sniper") {
+        this.animateSniperCycle(cycleRatio, rig);
+      } else {
+        this.animateShotgunPump(cycleRatio, rig);
+      }
     } else if (this.subPartsDirty) {
       if (!grenadeActive && !skillCastActive) {
         this.resetAllSubParts();
       } else {
-        // Unconditionally hide & unscale shotgun reload shells (and reset weapon reload sub-parts)
-        // even when reload ends directly into a grenade throw or skill cast (leaving handLeft to offhand anim).
-        resetSubPart(this.arMagazine, true);
-        resetSubPart(this.arChargingHandle, true);
-        resetSubPart(this.arBoltCarrier, true);
-        resetSubPart(this.shotgunPumpForend, true);
-        resetSubPart(this.shotgunReloadShell, false);
-        resetSubPart(this.shotgunFallbackShell, false);
-        resetSubPart(this.flamerTankL, true);
-        resetSubPart(this.flamerTankR, true);
-        resetSubPart(this.handRight, true);
+        // Reload interrupted by a throw or skill cast: the weapon resets, the left hand stays with the offhand
+        this.resetWeaponSubParts();
       }
     }
 
@@ -5177,7 +6164,7 @@ export class ToxicViewmodelRenderer {
     if (grenadeActive) {
       this.subPartsDirty = true;
       this.setSkillFlareEnabled(false);
-      const throwT = clamp01(1 - player.grenadeThrowTimerSec / GRENADE_THROW_DURATION_SEC);
+      const throwT = clamp01(1 - player.grenadeThrowTimerSec / GRENADE_THROW_ANIM_SEC);
       const throwable: ThrowableKind = player.equippedThrowable;
       this.animateGrenadeThrow(throwT, throwable, sim.visualTimeSec, rig);
     } else if (skillCastActive) {
@@ -5199,6 +6186,9 @@ export class ToxicViewmodelRenderer {
     const forwardVel = motion ? clamp(motion.forwardVel, -12, 14) : 0;
     const verticalVel = motion ? clamp(motion.verticalVel, -16, 12) : 0;
     const landedImpulse = motion ? clamp(motion.landedImpulse, 0, 2.0) : 0;
+
+    this.carriedStrafeVel = motion ? clamp(motion.strafeVel, -12, 12) : 0;
+    this.carriedForwardVel = forwardVel;
 
     if (landedImpulse > 0.01) {
       this.verticalSpring.velocity -= landedImpulse * 0.42 * adsWeightDamp;
@@ -5333,15 +6323,25 @@ export class ToxicViewmodelRenderer {
         rattleRotZ,
     );
 
+    this.aimForearm(this.handLeft, FOREARM_LEFT_DIR, SHOULDER_LEFT_CAM, this.forearmLeftWeight);
+
+    this.updateHoloSight(displayWeapon, player);
+
     // Translucent additive muzzle flash (guns) / tight nozzle ignition + world-space billowing fire stream (flamethrower)
     const swapBlocksFire = swapActive && swapProgress < 0.82;
+    if (newShotSpike) {
+      this.shotFlashHoldSec = SHOT_FLASH_HOLD_SEC;
+    }
+    const flashHeld = this.shotFlashHoldSec > 0;
+    this.shotFlashHoldSec = Math.max(0, this.shotFlashHoldSec - dt);
     const firingFlash =
       !sniperScopeActive &&
       !swapBlocksFire &&
       player.reloadingSec <= 0 &&
       (isFlamer
         ? player.fireCooldownSec > 0 || recoil > 0.04
-        : recoil > 0.42 ||
+        : flashHeld ||
+          recoil > 0.42 ||
           (displayWeapon === "assault-rifle" && player.fireCooldownSec > 0.045 && recoil > 0.14) ||
           (displayWeapon === "keris-smg" && player.fireCooldownSec > 0.025 && recoil > 0.12) ||
           (displayWeapon === "holo-shotgun" && player.fireCooldownSec > 0.665 && recoil > 0.2) ||
@@ -5443,6 +6443,12 @@ export class ToxicViewmodelRenderer {
     this.arMagazine = null;
     this.arChargingHandle = null;
     this.arBoltCarrier = null;
+    this.smgMagazine = null;
+    this.sniperMagazine = null;
+    this.sniperBolt = null;
+    this.revolverCylinder = null;
+    this.thumperBarrel = null;
+    this.thumperShell = null;
     this.shotgunPumpForend = null;
     this.shotgunReloadShell = null;
     this.disposeShotgunFallbackShell();
@@ -5503,6 +6509,10 @@ export class ToxicViewmodelRenderer {
     }
     this.offhandHandFallbackMaterials.length = 0;
 
+    for (const inst of this.offhandThrowableInstances.values()) {
+      inst.dispose();
+    }
+    this.offhandThrowableInstances.clear();
     this.offhandGrenadeInstance?.dispose();
     this.offhandGrenadeInstance = null;
     for (const fb of this.offhandGrenadeFallbacks) {
@@ -5529,13 +6539,20 @@ export class ToxicViewmodelRenderer {
     this.flameSmokeActiveCount = 0;
     this.flameStreamDirty = false;
 
-    for (const pool of [this.arShellPool, this.sgShellPool, this.droppedMagPool]) {
+    for (const pool of [this.arShellPool, this.sgShellPool]) {
       for (const slot of pool) {
-        slot.mesh.dispose();
-        slot.altMesh?.dispose();
+        slot.node.dispose();
       }
       pool.length = 0;
     }
+    for (const parts of this.droppables.values()) {
+      for (const droppable of parts) {
+        for (const slot of droppable.slots) {
+          slot.node.dispose(false, false);
+        }
+      }
+    }
+    this.droppables.clear();
     for (const proto of this.ballisticPrototypes) {
       proto.dispose();
     }
@@ -5569,8 +6586,55 @@ export class ToxicViewmodelRenderer {
     this.batHandAnchor.dispose();
     this.batRigPivot.dispose();
     this.sniperAdsScopeRoot.dispose();
+    this.speedloader.dispose();
     this.gunRigPivot.dispose();
     this.viewmodelRoot.dispose();
+  }
+
+  /**
+   * Physical PBRMaterial when scene IBL is active (live game), lit StandardMaterial in isolated
+   * NullEngine unit tests so PBR doesn't lazily allocate an unowned environmentBRDFTexture.
+   */
+  private makePhysicalMat(
+    matName: string,
+    hex: string,
+    metallic: number,
+    roughness: number,
+    envIntensity: number,
+    backFaceCulling: boolean,
+    alpha = 1,
+  ): Material {
+    if (this.scene.environmentTexture) {
+      const pbr = new PBRMaterial(matName, this.scene);
+      pbr.albedoColor = Color3.FromHexString(hex);
+      pbr.metallic = metallic;
+      pbr.roughness = roughness;
+      pbr.environmentIntensity = envIntensity;
+      pbr.backFaceCulling = backFaceCulling;
+      pbr.maxSimultaneousLights = 4;
+      pbr.alpha = alpha;
+      pbr.freeze();
+      this.ownedMaterials.push(pbr);
+      return pbr;
+    }
+    const std = new StandardMaterial(matName, this.scene);
+    std.diffuseColor = Color3.FromHexString(hex);
+    const spec = Math.max(0.08, 1 - roughness) * (0.4 + metallic * 0.6);
+    std.specularColor = new Color3(spec, spec, spec);
+    std.specularPower = 18 + (1 - roughness) * 48;
+    std.backFaceCulling = backFaceCulling;
+    std.maxSimultaneousLights = 4;
+    std.alpha = alpha;
+    std.freeze();
+    this.ownedMaterials.push(std);
+    return std;
+  }
+
+  private applyScopeLensMaterial(root: TransformNode): void {
+    const lens = findModelNode(root, "Mk110ScopeGlassMesh");
+    if (lens instanceof AbstractMesh) {
+      lens.material = this.scopeLensMat;
+    }
   }
 
   /**
@@ -5581,43 +6645,23 @@ export class ToxicViewmodelRenderer {
   private buildSniperAdsScopeHousing(scene: Scene): TransformNode {
     const root = new TransformNode("vm-sniper-ads-scope-root", scene);
 
-    // Use physical PBRMaterial when scene IBL is active (live game), falling back to lit StandardMaterial
-    // in isolated NullEngine unit tests so PBR doesn't lazily allocate an unowned environmentBRDFTexture.
-    const makeScopeMat = (
-      matName: string,
-      hex: string,
-      metallic: number,
-      roughness: number,
-      envIntensity: number,
-      backFaceCulling: boolean,
-    ): Material => {
-      if (scene.environmentTexture) {
-        const pbr = new PBRMaterial(matName, scene);
-        pbr.albedoColor = Color3.FromHexString(hex);
-        pbr.metallic = metallic;
-        pbr.roughness = roughness;
-        pbr.environmentIntensity = envIntensity;
-        pbr.backFaceCulling = backFaceCulling;
-        pbr.maxSimultaneousLights = 4;
-        pbr.freeze();
-        this.ownedMaterials.push(pbr);
-        return pbr;
-      }
-      const std = new StandardMaterial(matName, scene);
-      std.diffuseColor = Color3.FromHexString(hex);
-      const spec = Math.max(0.08, 1 - roughness) * (0.4 + metallic * 0.6);
-      std.specularColor = new Color3(spec, spec, spec);
-      std.specularPower = 18 + (1 - roughness) * 48;
-      std.backFaceCulling = backFaceCulling;
-      std.maxSimultaneousLights = 4;
-      std.freeze();
-      this.ownedMaterials.push(std);
-      return std;
-    };
-
-    const barrelMat = makeScopeMat("vm-sniper-ads-barrel-pbr", "#242A34", 0.8, 0.28, 1.0, false);
-    const rubberMat = makeScopeMat("vm-sniper-ads-rubber-pbr", "#101318", 0.08, 0.78, 0.65, false);
-    const crimsonLugMat = makeScopeMat(
+    const barrelMat = this.makePhysicalMat(
+      "vm-sniper-ads-barrel-pbr",
+      "#242A34",
+      0.8,
+      0.28,
+      1.0,
+      false,
+    );
+    const rubberMat = this.makePhysicalMat(
+      "vm-sniper-ads-rubber-pbr",
+      "#101318",
+      0.08,
+      0.78,
+      0.65,
+      false,
+    );
+    const crimsonLugMat = this.makePhysicalMat(
       "vm-sniper-ads-crimson-pbr",
       "#6C181C",
       0.62,

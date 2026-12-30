@@ -31,6 +31,11 @@ export interface ResolvedAudioManifestEntry {
   readonly seamlessLoop: boolean;
   readonly loopCrossfadeMs: number;
   readonly targetLufs: number | null;
+  /**
+   * Loudest 0.4 s in K-weighted LUFS. Use it for every short sound: unlike `targetLufs` it hears a
+   * sub-heavy clip as quiet as an ear does. Replaces `targetLufs` when set.
+   */
+  readonly targetMomentaryLufs?: number;
   readonly highpassHz?: number;
   readonly lowpassHz?: number;
   readonly playbackRate?: number;
@@ -336,6 +341,15 @@ function validateClipEntry(raw: unknown, index: number): ResolvedAudioManifestEn
     }
   }
 
+  let targetMomentaryLufs: number | undefined;
+  if (raw["targetMomentaryLufs"] !== undefined) {
+    const value = raw["targetMomentaryLufs"];
+    if (typeof value !== "number" || !Number.isFinite(value) || value < -50 || value > -6) {
+      throw new Error(`${prefix}.targetMomentaryLufs must be a finite number between -50 and -6`);
+    }
+    targetMomentaryLufs = value;
+  }
+
   let highpassHz: number | undefined;
   if (raw["highpassHz"] !== undefined) {
     highpassHz = assertPositiveNumber(raw["highpassHz"], `${prefix}.highpassHz`);
@@ -434,6 +448,7 @@ function validateClipEntry(raw: unknown, index: number): ResolvedAudioManifestEn
     seamlessLoop,
     loopCrossfadeMs,
     targetLufs,
+    ...(targetMomentaryLufs !== undefined ? { targetMomentaryLufs } : {}),
     ...(highpassHz !== undefined ? { highpassHz } : {}),
     ...(lowpassHz !== undefined ? { lowpassHz } : {}),
     ...(playbackRate !== undefined ? { playbackRate } : {}),

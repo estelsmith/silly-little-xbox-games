@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  computeCompressorMakeupDb,
+  softClipSample,
   SoundBank,
   type AudioBufferDecoder,
   type AudioClipKind,
@@ -97,6 +99,7 @@ interface MockWebAudioHarness {
     connect: ReturnType<typeof vi.fn>;
     disconnect: ReturnType<typeof vi.fn>;
   }[];
+  readonly shapers: { curve: Float32Array | null; connect: ReturnType<typeof vi.fn> }[];
   readonly closeSpy: ReturnType<typeof vi.fn>;
   setState(next: AudioContextState): void;
   setTime(sec: number): void;
@@ -119,6 +122,7 @@ function createMockWebAudioContext(options?: {
   }[] = [];
   const convolvers: MockConvolverNode[] = [];
   const compressors: MockWebAudioHarness["compressors"] = [];
+  const shapers: MockWebAudioHarness["shapers"] = [];
   const closeSpy = vi.fn(() => Promise.resolve());
 
   const base: Record<string, unknown> = {
@@ -172,6 +176,11 @@ function createMockWebAudioContext(options?: {
       compressors.push(comp);
       return comp;
     });
+    base["createWaveShaper"] = vi.fn(() => {
+      const shaper = { curve: null, connect: vi.fn(), disconnect: vi.fn() };
+      shapers.push(shaper);
+      return shaper;
+    });
     base["createConvolver"] = vi.fn(() => {
       const conv: MockConvolverNode = {
         buffer: null,
@@ -221,6 +230,7 @@ function createMockWebAudioContext(options?: {
     panners,
     convolvers,
     compressors,
+    shapers,
     closeSpy,
     setState(next: AudioContextState) {
       state = next;
@@ -720,9 +730,9 @@ describe("SoundBank", () => {
 
     await bank.preload(harness.ctx);
 
-    // gains order in attachContext: [0]=masterBus, [1]=sfxBus, [2]=ambienceBus, [3]=musicDuckGain, [4]=musicBus, [5]=reverbSend, [6]=reverbWetGain
-    const sfxBus = harness.gains[1];
-    const ambienceBus = harness.gains[2];
+    // gains order in attachContext: [0]=masterBus, [1]=ceiling trim, [2]=sfxBus, [3]=ambienceBus, [4]=musicDuckGain, [5]=musicBus
+    const sfxBus = harness.gains[2];
+    const ambienceBus = harness.gains[3];
     const masterFilter = harness.filters[0];
     expect(ambienceBus?.gain.value).toBeCloseTo(0.42, 4);
     expect(masterFilter?.type).toBe("lowpass");
@@ -836,5 +846,182 @@ describe("SoundBank", () => {
     expect(comp?.release.value).toBeCloseTo(0.15, 4);
 
     bank.dispose();
+  });
+
+  it("ends every bank in a unity-gain ceiling, and only the limiter option changes the compressor", () => {
+    const makeups: readonly number[] = [0, computeCompressorMakeupDb(-3.5, 20)];
+    [undefined, { ceilingDb: -1.5, thresholdDb: -3.5 }].forEach((limiter, index) => {
+      const harness = createMockWebAudioContext();
+      const bank = new SoundBank(
+        [makeAsset("shot", "sfx")],
+        limiter === undefined ? {} : { limiter },
+      );
+      bank.attachContext(harness.ctx);
+      const comp = harness.compressors[0];
+      expect(comp?.attack.value).toBe(limiter ? 0 : 0.01);
+      expect(comp?.ratio.value).toBe(limiter ? 20 : 6);
+
+      // Quiet material must leave at the level it came in: make-up x trim x curve slope = 1.
+      const shaper = harness.shapers[0];
+      const trim = harness.gains.find((node) => node.connect.mock.calls[0]?.[0] === shaper);
+      const curve = shaper?.curve ?? new Float32Array(3);
+      const middle = (curve.length - 1) / 2;
+      const slope = ((curve[middle + 1] ?? 0) - (curve[middle] ?? 0)) * middle;
+      const makeup = 10 ** ((makeups[index] ?? 0) / 20);
+      expect(makeup * (trim?.gain.value ?? 0) * slope).toBeCloseTo(1, 3);
+      expect(Math.max(...curve)).toBeLessThan(0.9);
+      expect(shaper?.connect).toHaveBeenCalledWith(harness.ctx.destination);
+      bank.dispose();
+    });
+  });
+
+  it("soft-clips without ever passing the ceiling and leaves normal levels untouched", () => {
+    const ceiling = 0.84;
+    expect(softClipSample(0.5, ceiling)).toBe(0.5);
+    let previous = 0;
+    for (let x = 0; x <= 8; x += 0.05) {
+      const y = softClipSample(x, ceiling);
+      expect(y).toBeGreaterThanOrEqual(previous);
+      expect(y).toBeLessThanOrEqual(ceiling);
+      expect(softClipSample(-x, ceiling)).toBeCloseTo(-y, 10);
+      previous = y;
+    }
+  });
+
+  it("shuffles takes without back-to-back repeats and varies pitch and level", async () => {
+    const takes = [1, 2, 3, 4].map((n) => makeAsset(`shot-${String(n)}`, "sfx", { group: "shot" }));
+    const buffers = new Map<AudioBuffer, string>();
+    const harness = createMockWebAudioContext();
+    const bank = new SoundBank(takes, {
+      variation: "shuffle",
+      loader: (url) => {
+        const buffer = makeFakeBuffer(0.2);
+        buffers.set(buffer, url);
+        return Promise.resolve(buffer);
+      },
+    });
+    await bank.preload(harness.ctx);
+    const order: (string | undefined)[] = [];
+    const rates = new Set<number | undefined>();
+    for (let i = 0; i < 40; i += 1) {
+      expect(bank.playGroup("shot", { rateJitter: 0.05, gainJitterDb: 2 })).toBe(true);
+      const source = harness.sources.at(-1);
+      order.push(source?.buffer ? buffers.get(source.buffer) : undefined);
+      rates.add(source?.playbackRate.value);
+    }
+    for (let i = 1; i < order.length; i += 1) {
+      expect(order[i]).not.toBe(order[i - 1]);
+    }
+    for (let bag = 0; bag < 10; bag += 1) {
+      expect(new Set(order.slice(bag * 4, bag * 4 + 4)).size).toBe(4);
+    }
+    expect(order.slice(0, 12)).not.toEqual(order.slice(12, 24));
+    expect(rates.size).toBeGreaterThan(30);
+    bank.dispose();
+  });
+
+  it("keeps the next take queued when a play is refused", async () => {
+    const urls: string[] = [];
+    const buffers = new Map<AudioBuffer, string>();
+    const harness = createMockWebAudioContext();
+    const bank = new SoundBank(
+      [
+        makeAsset("step-1", "sfx", { group: "step" }),
+        makeAsset("step-2", "sfx", { group: "step" }),
+      ],
+      {
+        loader: (url) => {
+          const buffer = makeFakeBuffer(0.2);
+          buffers.set(buffer, url);
+          return Promise.resolve(buffer);
+        },
+      },
+    );
+    await bank.preload(harness.ctx);
+    const play = (options: PlaySfxOptions): boolean => {
+      const played = bank.playGroup("step", options);
+      const buffer = harness.sources.at(-1)?.buffer;
+      if (played && buffer) {
+        urls.push(buffers.get(buffer) ?? "");
+      }
+      return played;
+    };
+    expect(play({ maxConcurrent: 1 })).toBe(true);
+    expect(play({ maxConcurrent: 1 })).toBe(true);
+    expect(play({ maxConcurrent: 1 })).toBe(false);
+    harness.sources[0]?.onended?.({} as Event);
+    expect(play({ maxConcurrent: 1 })).toBe(true);
+    expect(urls).toEqual(["/audio/step-1.mp3", "/audio/step-2.mp3", "/audio/step-1.mp3"]);
+    bank.dispose();
+  });
+
+  it.each(["cycle", "shuffle"] as const)(
+    "lets a free take answer when the next one in line refuses (%s)",
+    async (variation) => {
+      const harness = createMockWebAudioContext();
+      const bank = new SoundBank(
+        [1, 2, 3].map((n) => makeAsset(`hit-${String(n)}`, "sfx", { group: "hit" })),
+        { variation, loader: () => Promise.resolve(makeFakeBuffer(0.2)) },
+      );
+      await bank.preload(harness.ctx);
+      const play = (): boolean => bank.playGroup("hit", { maxConcurrent: 1, cooldownSec: 0.1 });
+      expect([play(), play(), play(), play()]).toEqual([true, true, true, false]);
+      harness.setTime(5);
+      // Only the take played last has finished; the two before it still sound.
+      harness.sources[2]?.onended?.({} as Event);
+      expect(play()).toBe(true);
+      expect(harness.sources[3]?.buffer).toBe(harness.sources[2]?.buffer);
+      expect(play()).toBe(false);
+      bank.dispose();
+    },
+  );
+
+  it("applies group voice caps, group cooldowns, delayed starts and per-voice low-pass", async () => {
+    const harness = createMockWebAudioContext();
+    const bank = new SoundBank(
+      [1, 2, 3].map((n) => makeAsset(`far-${String(n)}`, "sfx", { group: "far" })),
+      { variation: "shuffle", loader: () => Promise.resolve(makeFakeBuffer(0.2)) },
+    );
+    await bank.preload(harness.ctx);
+    const filters = harness.filters.length;
+    expect(bank.playGroup("far", { delaySec: 0.25, lowpassHz: 1500 })).toBe(true);
+    expect(harness.sources[0]?.start).toHaveBeenCalledWith(1.25);
+    expect(harness.filters[filters]?.frequency.value).toBe(1500);
+    // The next take has its own clip id, so only a group rule can stop it.
+    expect(bank.playGroup("far", { groupCooldownSec: 0.5 })).toBe(false);
+    harness.setTime(1.6);
+    expect(bank.playGroup("far", { groupCooldownSec: 0.5, maxGroupConcurrent: 2 })).toBe(true);
+    harness.setTime(3);
+    expect(bank.playGroup("far", { maxGroupConcurrent: 2 })).toBe(false);
+    harness.sources[0]?.onended?.({} as Event);
+    expect(bank.playGroup("far", { maxGroupConcurrent: 2 })).toBe(true);
+    bank.dispose();
+  });
+
+  it("resumes music where it stopped only with resumeMusic, and revives a track that is still fading", async () => {
+    vi.useFakeTimers();
+    for (const resumeMusic of [false, true]) {
+      const harness = createMockWebAudioContext();
+      const bank = new SoundBank([makeAsset("calm", "music"), makeAsset("fight", "music")], {
+        resumeMusic,
+        loader: () => Promise.resolve(makeFakeBuffer(10)),
+      });
+      await bank.preload(harness.ctx);
+      bank.setMusicTrack("calm", 1);
+      harness.setTime(5);
+      bank.setMusicTrack("fight", 1);
+      harness.setTime(5.5);
+      bank.setMusicTrack("calm", 1);
+      expect(harness.sources).toHaveLength(resumeMusic ? 2 : 3);
+      harness.setTime(14);
+      bank.setMusicTrack("fight", 1);
+      vi.advanceTimersByTime(2000);
+      harness.setTime(20);
+      bank.setMusicTrack("calm", 1);
+      // 13 s into a 10 s loop when it was left.
+      expect(harness.sources.at(-1)?.start.mock.calls[0]).toEqual(resumeMusic ? [20, 3] : [20]);
+      bank.dispose();
+    }
+    vi.useRealTimers();
   });
 });

@@ -17,6 +17,10 @@ const SOURCE_HASH_COMMENT_PATTERN = /^\/\/ @source-hash ([a-z0-9-]+):([a-z0-9]+)
 const FFMPEG_DURATION_PATTERN = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/;
 const FFMPEG_MEAN_VOLUME_PATTERN = /mean_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/;
 const FFMPEG_MAX_VOLUME_PATTERN = /max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/;
+const FFMPEG_MOMENTARY_PATTERN = /lavfi\.r128\.M=(-?\d+(?:\.\d+)?)/g;
+const MOMENTARY_WINDOW_SEC = 0.4;
+/** How far a click may be pushed into the limiter so quiet-bodied foley still reaches its level. */
+const MAX_TICK_LIMITING_DB = 6;
 const FFMPEG_N_SAMPLES_PATTERN = /n_samples:\s*(\d+)/g;
 const MIN_AUDIBLE_PEAK_DB = -65;
 const SHORT_CLIP_NORM_THRESHOLD_SEC = 1.2;
@@ -187,6 +191,9 @@ export function computeAudioSourceHash(
       ...(entry.playbackRate !== undefined ? { playbackRate: entry.playbackRate } : {}),
       ...(entry.lowShelfDb !== undefined ? { lowShelfDb: entry.lowShelfDb } : {}),
       ...(entry.highShelfDb !== undefined ? { highShelfDb: entry.highShelfDb } : {}),
+      ...(entry.targetMomentaryLufs !== undefined
+        ? { targetMomentaryLufs: entry.targetMomentaryLufs }
+        : {}),
     }),
   );
 
@@ -350,6 +357,47 @@ export function buildShortClipNormFilter(
     return `volume=${gainDb.toFixed(2)}dB,${SAFE_ALIMITER_FILTER}`;
   }
   return SAFE_ALIMITER_FILTER;
+}
+
+/** Linear gain to a momentary-loudness target; only a peak above -2 dBFS reaches the limiter. */
+export function buildMomentaryNormFilter(
+  maxVolumeDb: number | null,
+  measuredMomentaryLufs: number,
+  targetMomentaryLufs: number,
+): string {
+  const wanted = targetMomentaryLufs - measuredMomentaryLufs;
+  const allowed = maxVolumeDb === null ? wanted : -2 - maxVolumeDb + MAX_TICK_LIMITING_DB;
+  const gainDb = Math.max(-48, Math.min(36, wanted, allowed));
+  return `volume=${gainDb.toFixed(2)}dB,${SAFE_ALIMITER_FILTER}`;
+}
+
+/** Loudest momentary (0.4 s) value in `ebur128=metadata=1,ametadata=print` output. */
+export function parseMaxMomentaryLufs(output: string): number | null {
+  let loudest: number | null = null;
+  for (const match of output.matchAll(FFMPEG_MOMENTARY_PATTERN)) {
+    const value = Number(match[1]);
+    if (Number.isFinite(value) && value > -100 && (loudest === null || value > loudest)) {
+      loudest = value;
+    }
+  }
+  return loudest;
+}
+
+function measureMaxMomentaryLufs(
+  ffmpegBin: string,
+  sourcePath: string,
+  filterComplex: string,
+  outputLabel: string,
+): number | null {
+  // The window needs 0.4 s of input, so short clips get silence after them.
+  const meter = `apad=pad_dur=${String(MOMENTARY_WINDOW_SEC)},ebur128=metadata=1:framelog=quiet,ametadata=mode=print:key=lavfi.r128.M:file=-`;
+  const graph = `${filterComplex ? `${filterComplex};` : ""}[${outputLabel}]${meter}[lm]`;
+  const proc = spawnSync(
+    ffmpegBin,
+    ["-hide_banner", "-i", sourcePath, "-filter_complex", graph, "-map", "[lm]", "-f", "null", "-"],
+    { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 },
+  );
+  return parseMaxMomentaryLufs(`${proc.stdout || ""}\n${proc.stderr || ""}`);
 }
 
 export function parseLoudnormJson(output: string): LoudnormMeasuredStats | null {
@@ -593,6 +641,26 @@ function compileClipWithFfmpeg(
     throw new Error(
       `Filtered audio is effectively silent (peak ${volumeStats.maxVolumeDb.toFixed(1)} dB <= ${String(MIN_AUDIBLE_PEAK_DB)} dB). Regenerate "${entry.source}" with a different prompt or seed.`,
     );
+  }
+
+  if (entry.targetMomentaryLufs !== undefined) {
+    const momentary = measureMaxMomentaryLufs(ffmpegBin, sourcePath, filterComplex, outputLabel);
+    if (momentary === null) {
+      throw new Error(`Could not measure the momentary loudness of "${entry.source}"`);
+    }
+    const res = runFfmpegEncode(
+      ffmpegBin,
+      sourcePath,
+      outPath,
+      entry,
+      filterComplex,
+      outputLabel,
+      buildMomentaryNormFilter(volumeStats.maxVolumeDb, momentary, entry.targetMomentaryLufs),
+    );
+    if (!res.ok) {
+      throw new Error(res.errorOutput);
+    }
+    return;
   }
 
   const buildPeakNormFilter = (): string => buildShortClipNormFilter(volumeStats, entry.targetLufs);

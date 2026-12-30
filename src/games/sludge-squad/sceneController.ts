@@ -4,9 +4,11 @@ import { SceneInstrumentation } from "@babylonjs/core/Instrumentation/sceneInstr
 import { PointLight } from "@babylonjs/core/Lights/pointLight";
 import { Effect } from "@babylonjs/core/Materials/effect";
 import type { Material } from "@babylonjs/core/Materials/material";
+import type { InternalTexture } from "@babylonjs/core/Materials/Textures/internalTexture";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { Viewport } from "@babylonjs/core/Maths/math.viewport";
+import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import type { SubMesh } from "@babylonjs/core/Meshes/subMesh";
 import type { Observer } from "@babylonjs/core/Misc/observable";
 import { PostProcess } from "@babylonjs/core/PostProcesses/postProcess";
@@ -18,14 +20,22 @@ import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import { getSafeStorage, type StorageLike } from "../../shared/storage.ts";
 import type { CustomGameContext } from "../../shared/types.ts";
 import { SludgeSquadAudio, type MusicIntensityState } from "./audio.ts";
+import { BarracksArtStudio } from "./barracksArt.ts";
+import {
+  ChaseCameraOcclusion,
+  type MovingOccluder,
+  type OccluderBox,
+} from "./chaseCameraOcclusion.ts";
 import {
   ALL_WEAPON_IDS,
+  BOSS_BODY_RADIUS_M,
   CLASS_ORDER,
   DEFAULT_LOADOUT,
   FIXED_DT,
   FORTIFICATION_CYCLE_ORDER,
   GAME_ID,
   GAME_TITLE,
+  GRENADE_THROW_ANIM_SEC,
   HEAVY_WEAPON_ORDER,
   LOOK_SENSITIVITY_MULT,
   LOOK_SENSITIVITY_ORDER,
@@ -108,6 +118,19 @@ const STICK_PITCH_RATE = 1.75;
 const ADS_LOOK_MULT = 0.56;
 const SNIPER_ADS_LOOK_MULT = 0.34;
 const PLAYER_SUPPORT_RADIUS = 0.55;
+/** Matches the radius within which the simulation offers to build or cycle a fortification. */
+const FORTIFICATION_CYCLE_RADIUS = 3.6;
+const HORDE_MUSIC_RADIUS_M = 45;
+const HORDE_MUSIC_ENTER_COUNT = 8;
+const HORDE_MUSIC_LEAVE_COUNT = 3;
+const HORDE_MUSIC_LEAVE_DELAY_SEC = 12;
+const OCCLUDER_RESCAN_SEC = 1;
+/** Overhead structures without a simulation collider that sit at chase-camera height. */
+const OVERHEAD_OCCLUDER_MESH_NAMES: ReadonlySet<string> = new Set([
+  "hub-gate-gantry-beam",
+  "hub-gate-sign-face",
+  "op3-motel-neon-face",
+]);
 const MAX_DEBUG_EXPLOSIONS = 12;
 const PERF_SAMPLE_RING_CAPACITY = 2400;
 
@@ -224,6 +247,9 @@ void main(void) {
   gl_FragColor = vec4(blurred * outerVig, 1.0);
 }
 `;
+
+/** Longest time the loading screen waits for combat sounds that are still downloading. */
+const COMBAT_AUDIO_WAIT_MAX_MS = 8000;
 
 let scopePeripheralBlurShaderRegistered = false;
 
@@ -615,6 +641,8 @@ type MutableProjectedScreenMarker = {
   -readonly [K in keyof ProjectedScreenMarker]: ProjectedScreenMarker[K];
 };
 
+const EMPTY_THROWABLE_EVENTS: readonly SimEvent[] = [{ type: "dry-fire" }];
+
 function createEmptySimInput(): MutableSimInputFrame {
   return {
     moveX: 0,
@@ -642,6 +670,70 @@ function createEmptySimInput(): MutableSimInputFrame {
     cycleFortificationPressed: false,
     skillCheckTapPressed: false,
   };
+}
+
+function bitsPerTexel(format: number, type: number): number {
+  switch (format) {
+    case Constants.TEXTUREFORMAT_COMPRESSED_RGB_S3TC_DXT1:
+    case Constants.TEXTUREFORMAT_COMPRESSED_RGBA_S3TC_DXT1:
+    case Constants.TEXTUREFORMAT_COMPRESSED_SRGB_S3TC_DXT1_EXT:
+    case Constants.TEXTUREFORMAT_COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT:
+    case Constants.TEXTUREFORMAT_COMPRESSED_RGB_ETC1_WEBGL:
+    case Constants.TEXTUREFORMAT_COMPRESSED_RGB8_ETC2:
+    case Constants.TEXTUREFORMAT_COMPRESSED_SRGB8_ETC2:
+      return 4;
+    case Constants.TEXTUREFORMAT_COMPRESSED_RGBA_BPTC_UNORM:
+    case Constants.TEXTUREFORMAT_COMPRESSED_SRGB_ALPHA_BPTC_UNORM:
+    case Constants.TEXTUREFORMAT_COMPRESSED_RGBA_S3TC_DXT5:
+    case Constants.TEXTUREFORMAT_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT:
+    case Constants.TEXTUREFORMAT_COMPRESSED_RGBA_ASTC_4x4:
+    case Constants.TEXTUREFORMAT_COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR:
+    case Constants.TEXTUREFORMAT_COMPRESSED_RGBA8_ETC2_EAC:
+    case Constants.TEXTUREFORMAT_COMPRESSED_SRGB8_ALPHA8_ETC2_EAC:
+      return 8;
+    default: {
+      const channels =
+        format === Constants.TEXTUREFORMAT_R ? 1 : format === Constants.TEXTUREFORMAT_RG ? 2 : 4;
+      const channelBits =
+        type === Constants.TEXTURETYPE_FLOAT
+          ? 32
+          : type === Constants.TEXTURETYPE_HALF_FLOAT
+            ? 16
+            : 8;
+      return channels * channelBits;
+    }
+  }
+}
+
+export function estimateTextureBytes(
+  tex: Pick<
+    InternalTexture,
+    | "width"
+    | "height"
+    | "baseWidth"
+    | "baseHeight"
+    | "format"
+    | "type"
+    | "isCube"
+    | "generateMipMaps"
+  >,
+): number {
+  const w = tex.width > 0 ? tex.width : tex.baseWidth;
+  const h = tex.height > 0 ? tex.height : tex.baseHeight;
+  if (w <= 0 || h <= 0) {
+    return 0;
+  }
+  const mipFactor = tex.generateMipMaps ? 4 / 3 : 1;
+  const faces = tex.isCube ? 6 : 1;
+  return Math.round((w * h * bitsPerTexel(tex.format, tex.type) * faces * mipFactor) / 8);
+}
+
+function worldOccluderBox(mesh: AbstractMesh): OccluderBox {
+  mesh.computeWorldMatrix(true);
+  const box = mesh.getBoundingInfo().boundingBox;
+  const lo = box.minimumWorld;
+  const hi = box.maximumWorld;
+  return { minX: lo.x, maxX: hi.x, minY: lo.y, maxY: hi.y, minZ: lo.z, maxZ: hi.z };
 }
 
 export class SludgeSquadSceneController {
@@ -689,7 +781,6 @@ export class SludgeSquadSceneController {
   private readonly perfDrawCallsBuf = new Uint32Array(PERF_SAMPLE_RING_CAPACITY);
   private readonly perfTrianglesBuf = new Uint32Array(PERF_SAMPLE_RING_CAPACITY);
   private readonly perfLightsBuf = new Uint16Array(PERF_SAMPLE_RING_CAPACITY);
-  private readonly seenTextureIdsScratch = new Set<number>();
 
   private progress: PersistentProgress;
   private audioMuted = false;
@@ -722,9 +813,8 @@ export class SludgeSquadSceneController {
   private pauseInputGuardFrames = 0;
   private gameOverGuardSec = 0;
   private fireLatchActive = false;
+  private interactLatchActive = false;
   private gamepadSprintLatched = false;
-  private kbmShiftHeldPrev = false;
-  private kbmShiftConsumed = false;
   private pendingMouseYaw = 0;
   private pendingMousePitch = 0;
 
@@ -865,6 +955,16 @@ export class SludgeSquadSceneController {
     yaw: 0,
     pitch: 0,
   };
+  private readonly barracksArt: BarracksArtStudio;
+  private barracksArtOpen = false;
+  private readonly chaseOcclusion = new ChaseCameraOcclusion();
+  private readonly bossOccluder: MovingOccluder = { x: 0, z: 0, radius: 0, topY: 0 };
+  private occluderWorld: SludgeSquadSimulation["world"] | null = null;
+  private occluderMeshCount = -1;
+  private occluderRescanSec = 0;
+  private wasInVehicleView = false;
+  private hordeMusicActive = false;
+  private hordeMusicCalmSec = 0;
   private readonly cabCamScratch: VehicleCabCameraPose = {
     x: 0,
     y: 0,
@@ -1205,6 +1305,15 @@ export class SludgeSquadSceneController {
     };
     this.hud = new SludgeSquadHud(options.container, hudActions);
     this.hud.resize(options.fittedWidth, options.fittedHeight);
+    this.barracksArt = new BarracksArtStudio(
+      this.scene,
+      this.catalog,
+      options.container.ownerDocument,
+      () => {
+        this.hud.refreshBarracksArt();
+      },
+    );
+    this.hud.setBarracksArtSource((id) => this.barracksArt.request(id));
 
     this.wasPointerLocked = this.isPointerLocked();
 
@@ -1383,6 +1492,9 @@ export class SludgeSquadSceneController {
         cleanupPendingTextures();
         return;
       }
+
+      // Decoding runs beside the 3D load, on another thread
+      this.audio.beginPreload();
 
       // Stage 1 (0.05 -> 0.35): Procedural terrain/mud textures + gore decals
       this.setLoadingProgress(0.05, "SYNTHESIZING TERRAIN & MUD", "Generating valley ground...");
@@ -1579,6 +1691,20 @@ export class SludgeSquadSceneController {
       await yieldFrame();
       if (this.isStartupCancelled(scene)) {
         return;
+      }
+
+      // Guns and footsteps must not be silent at the start of a mission. A download that hangs only
+      // costs the wait below; one that fails ends it at once.
+      const audioWaitStartMs = nowPerfMs();
+      while (
+        this.audio.isCombatAudioPending() &&
+        nowPerfMs() - audioWaitStartMs < COMBAT_AUDIO_WAIT_MAX_MS
+      ) {
+        this.setLoadingProgress(0.99, "LOADING SOUND", "Decoding weapon and combat audio...");
+        await yieldFrame();
+        if (this.isStartupCancelled(scene)) {
+          return;
+        }
       }
 
       this.isLoading = false;
@@ -1946,7 +2072,7 @@ export class SludgeSquadSceneController {
     const px = this.sim.player.x;
     const pz = this.sim.player.z;
     const forts = this.sim.fortifications;
-    const maxDistSq = 4.2 * 4.2;
+    const maxDistSq = FORTIFICATION_CYCLE_RADIUS * FORTIFICATION_CYCLE_RADIUS;
     for (let i = 0; i < forts.length; i += 1) {
       const slot = forts[i];
       if (!slot || slot.built) {
@@ -2175,9 +2301,9 @@ export class SludgeSquadSceneController {
     this.pendingMouseYaw = 0;
     this.pendingMousePitch = 0;
     if (paused) {
-      if (this.sim.mode === "hub" && this.sim.hubModal !== "none") {
-        this.sim.setHubModal("none");
-      }
+      // Opening a menu drops any half-finished interact hold, so letting go of X/R in the pause menu
+      // is not read as a reload tap on resume.
+      this.sim.cancelInteract();
       this.resetMovementLatchState();
       this.releasePointerLock();
     } else {
@@ -2186,6 +2312,7 @@ export class SludgeSquadSceneController {
       if (this.context.input.isHeld("triggerRight")) {
         this.fireLatchActive = true;
       }
+      this.interactLatchActive = this.context.input.isHeld("actionSecondary");
     }
     this.syncAudioState();
     this.syncHudOnly();
@@ -2860,14 +2987,15 @@ export class SludgeSquadSceneController {
 
   private resetMovementLatchState(): void {
     this.gamepadSprintLatched = false;
-    this.kbmShiftHeldPrev = false;
-    this.kbmShiftConsumed = false;
   }
 
   private buildPlayingSimInput(input: InputSnapshot, dtSec: number): SimInputFrame {
     // Release pointer-lock click latch once triggerRight / LMB is released
     if (this.fireLatchActive && !input.held.triggerRight) {
       this.fireLatchActive = false;
+    }
+    if (this.interactLatchActive && !input.held.actionSecondary) {
+      this.interactLatchActive = false;
     }
 
     const isSniperScoped =
@@ -2904,7 +3032,9 @@ export class SludgeSquadSceneController {
       scratch.jumpPressed = false;
       scratch.meleePressed = false;
       scratch.interactOrReloadPressed = false;
-      scratch.interactOrReloadHeld = false;
+      // A hold is a state, not a press: reporting it as released here would re-arm it mid-hold, and
+      // the hold that boarded the vehicle would climb straight back out
+      scratch.interactOrReloadHeld = input.held.actionSecondary && !this.interactLatchActive;
       scratch.cycleWeaponPressed = false;
       scratch.selectWeapon = null;
       scratch.grenadePressed = false;
@@ -2925,7 +3055,11 @@ export class SludgeSquadSceneController {
     const inVehicle = this.sim.player.inVehicle;
 
     let kbHeldStickLeft = false;
-    let kbJustPressedStickLeft = false;
+    // Holding aim (right mouse or E) turns Space/Q/G into dodge/ping/medkit. Keyboard and mouse only:
+    // on a gamepad the same three live on the D-pad, so LT+Y must stay a plain weapon swap.
+    let kbHeldAimChord = false;
+    let kbJustPressedConfirm = false;
+    let kbJustPressedTertiary = false;
     let kbJustPressedDpadUp = false;
     let kbJustPressedDpadRight = false;
     let kbJustPressedDpadDown = false;
@@ -2939,7 +3073,9 @@ export class SludgeSquadSceneController {
     const kbSnap = this.context.input.getChannelSnapshot?.(KEYBOARD_CHANNEL_BINDING);
     if (kbSnap) {
       kbHeldStickLeft = kbSnap.held.stickLeft;
-      kbJustPressedStickLeft = kbSnap.justPressed.stickLeft;
+      kbHeldAimChord = kbSnap.held.triggerLeft;
+      kbJustPressedConfirm = kbSnap.justPressed.confirm;
+      kbJustPressedTertiary = kbSnap.justPressed.actionTertiary;
       kbJustPressedDpadUp = kbSnap.justPressed.dpadUp;
       kbJustPressedDpadRight = kbSnap.justPressed.dpadRight;
       kbJustPressedDpadDown = kbSnap.justPressed.dpadDown;
@@ -2996,7 +3132,9 @@ export class SludgeSquadSceneController {
         padJustPressedDpadDown = jp.dpadDown;
       } else {
         kbHeldStickLeft = held.stickLeft;
-        kbJustPressedStickLeft = jp.stickLeft;
+        kbHeldAimChord = held.triggerLeft;
+        kbJustPressedConfirm = jp.confirm;
+        kbJustPressedTertiary = jp.actionTertiary;
         kbJustPressedDpadUp = jp.dpadUp;
         kbJustPressedDpadRight = jp.dpadRight;
         kbJustPressedDpadDown = jp.dpadDown;
@@ -3041,15 +3179,10 @@ export class SludgeSquadSceneController {
       }
     }
 
-    const kbmOnFootPing =
-      !inVehicle &&
-      ((kbHeldStickLeft && jp.actionTertiary) || (held.triggerLeft && jp.actionTertiary));
+    const kbChord = !inVehicle && kbHeldAimChord;
+    const kbmOnFootPing = kbChord && kbJustPressedTertiary;
     const pingPressed = padJustPressedDpadUp || (inVehicle && jp.actionTertiary) || kbmOnFootPing;
-    const kbmOnFootMedkit =
-      !inVehicle &&
-      ((kbHeldStickLeft && kbJustPressedDpadLeft) ||
-        (held.triggerLeft && kbJustPressedDpadLeft) ||
-        (kbJustPressedDpadLeft && this.sim.player.grenades === 0 && this.sim.player.medkits > 0));
+    const kbmOnFootMedkit = kbChord && kbJustPressedDpadLeft;
     const medkitPressed =
       padJustPressedDpadRight || (inVehicle && kbJustPressedDpadLeft) || kbmOnFootMedkit;
     const hornPressed = inVehicle && ((jp.cancel && !jp.pause) || padJustPressedStickLeft);
@@ -3058,41 +3191,22 @@ export class SludgeSquadSceneController {
     const skillCheckTapPressed =
       repairSkillCheckActive && (jp.confirm || (jp.triggerRight && !this.fireLatchActive));
 
-    const kbmDodge =
-      !inVehicle && !repairSkillCheckActive && moveMag >= 0.2 && kbHeldStickLeft && jp.confirm;
-    let kbmCrouch = false;
-    if (inVehicle) {
-      this.kbmShiftHeldPrev = false;
-      this.kbmShiftConsumed = false;
-    } else {
-      if (kbJustPressedStickLeft || (kbHeldStickLeft && !this.kbmShiftHeldPrev)) {
-        this.kbmShiftConsumed = false;
-      }
-      if (kbHeldStickLeft) {
-        if (
-          kbmOnFootPing ||
-          kbmOnFootMedkit ||
-          kbmDodge ||
-          jp.confirm ||
-          repairSkillCheckActive ||
-          canSprint ||
-          moveMag >= 0.2
-        ) {
-          this.kbmShiftConsumed = true;
-        }
-      } else if (this.kbmShiftHeldPrev) {
-        if (!this.kbmShiftConsumed && !repairSkillCheckActive && moveMag < 0.2) {
-          kbmCrouch = true;
-        }
-        this.kbmShiftConsumed = false;
-      }
-      this.kbmShiftHeldPrev = kbHeldStickLeft;
+    if (skillCheckTapPressed && held.triggerRight) {
+      // The trigger answered the skill check, so it must not start firing until it is pressed again.
+      this.fireLatchActive = true;
     }
-    const dodgePressed = (!inVehicle && padJustPressedDpadDown && moveMag >= 0.2) || kbmDodge;
+
+    const kbmDodgeOrCrouch = kbChord && kbJustPressedConfirm && !repairSkillCheckActive;
+    const padDodgeOrCrouch = !inVehicle && padJustPressedDpadDown;
+    const dodgePressed = (kbmDodgeOrCrouch || padDodgeOrCrouch) && moveMag >= 0.2;
     const crouchTogglePressed =
-      vehicleCameraTogglePressed ||
-      (!inVehicle && padJustPressedDpadDown && moveMag < 0.2) ||
-      kbmCrouch;
+      vehicleCameraTogglePressed || ((kbmDodgeOrCrouch || padDodgeOrCrouch) && moveMag < 0.2);
+
+    const grenadePressed =
+      !inVehicle && (padJustPressedBumperLeft || (kbJustPressedDpadLeft && !kbmOnFootMedkit));
+    if (grenadePressed && this.sim.player.grenades <= 0 && !this.sim.player.downed) {
+      this.signalEmptyThrowable();
+    }
 
     const cycleFortificationPressed =
       !inVehicle && !adsHeld && jp.actionTertiary && this.isNearUnbuiltFortificationPad();
@@ -3105,16 +3219,14 @@ export class SludgeSquadSceneController {
     scratch.adsHeld = adsHeld;
     scratch.sprintHeld = sprintHeld;
     scratch.winchHeld = inVehicle && (held.triggerLeft || held.bumperLeft);
-    scratch.jumpPressed =
-      !inVehicle && jp.confirm && !(kbHeldStickLeft && moveMag >= 0.2) && !skillCheckTapPressed;
+    scratch.jumpPressed = !inVehicle && jp.confirm && !kbmDodgeOrCrouch && !skillCheckTapPressed;
     scratch.meleePressed = !inVehicle && jp.cancel && !jp.pause;
-    scratch.interactOrReloadPressed = jp.actionSecondary;
-    scratch.interactOrReloadHeld = held.actionSecondary;
+    scratch.interactOrReloadPressed = jp.actionSecondary && !this.interactLatchActive;
+    scratch.interactOrReloadHeld = held.actionSecondary && !this.interactLatchActive;
     scratch.cycleWeaponPressed =
       !inVehicle && jp.actionTertiary && !kbmOnFootPing && !cycleFortificationPressed;
     scratch.selectWeapon = selectWeapon;
-    scratch.grenadePressed =
-      !inVehicle && (padJustPressedBumperLeft || (kbJustPressedDpadLeft && !kbmOnFootMedkit));
+    scratch.grenadePressed = grenadePressed;
     scratch.skillPressed = !inVehicle && jp.bumperRight;
     scratch.empPressed = inVehicle && (jp.bumperRight || jp.confirm);
     scratch.pingPressed = pingPressed;
@@ -3125,6 +3237,11 @@ export class SludgeSquadSceneController {
     scratch.cycleFortificationPressed = cycleFortificationPressed;
     scratch.skillCheckTapPressed = skillCheckTapPressed;
     return scratch;
+  }
+
+  private signalEmptyThrowable(): void {
+    this.audio.handleEvents(EMPTY_THROWABLE_EVENTS);
+    this.hud.flashEmptyThrowable();
   }
 
   private queueRumble(
@@ -3528,6 +3645,24 @@ export class SludgeSquadSceneController {
           this.queueRumble(canRumble, 110, 0.42, 0.28);
           break;
         }
+        case "weapon-cycle": {
+          this.addCameraShake(0.004, 0.06);
+          this.queueRumble(canRumble, 45, 0.22, 0.1);
+          break;
+        }
+        case "player-land": {
+          const impact = clamp(ev.impact, 0, 1);
+          if (impact > 0.15) {
+            this.addCameraShake(0.018 * impact, 0.12);
+            this.queueRumble(canRumble, 40 + 70 * impact, 0.18 * impact, 0.5 * impact);
+          }
+          break;
+        }
+        case "player-dodge": {
+          this.addCameraShake(0.007, 0.1);
+          this.queueRumble(canRumble, 60, 0.26, 0.16);
+          break;
+        }
         case "church-bell": {
           this.addCameraShake(0.02, 0.25);
           this.queueRumble(canRumble, 190, 0.45, 0.55);
@@ -3556,25 +3691,48 @@ export class SludgeSquadSceneController {
     if (this.sim.mode === "hub") {
       return "hub";
     }
-    let aliveHorde = 0;
-    let bossAlive = false;
-    const enemies = this.sim.enemies;
-    for (let i = 0; i < enemies.length; i += 1) {
-      const enemy = enemies[i];
-      if (enemy?.alive) {
-        aliveHorde += 1;
-        if (enemy.kind === "slob-boss") {
-          bossAlive = true;
-        }
+    for (let i = 0; i < this.sim.enemies.length; i += 1) {
+      const enemy = this.sim.enemies[i];
+      if (enemy?.alive && enemy.kind === "slob-boss") {
+        return "boss";
       }
     }
-    if (bossAlive) {
-      return "boss";
+    return this.hordeMusicActive || this.sim.stage === "extraction" ? "horde" : "explore";
+  }
+
+  /** Enters horde music on a real crowd and only leaves once it has stayed quiet for a while. */
+  private updateHordeMusicState(dt: number): void {
+    if (this.sim.mode !== "playing") {
+      this.hordeMusicActive = false;
+      this.hordeMusicCalmSec = 0;
+      return;
     }
-    if (aliveHorde >= 6 || this.sim.stage === "extraction") {
-      return "horde";
+    const px = this.sim.player.inVehicle ? this.sim.vehicle.x : this.sim.player.x;
+    const pz = this.sim.player.inVehicle ? this.sim.vehicle.z : this.sim.player.z;
+    let nearby = 0;
+    for (let i = 0; i < this.sim.enemies.length; i += 1) {
+      const enemy = this.sim.enemies[i];
+      if (!enemy?.alive) {
+        continue;
+      }
+      const dx = enemy.x - px;
+      const dz = enemy.z - pz;
+      if (dx * dx + dz * dz <= HORDE_MUSIC_RADIUS_M * HORDE_MUSIC_RADIUS_M) {
+        nearby += 1;
+      }
     }
-    return "explore";
+    if (nearby >= HORDE_MUSIC_ENTER_COUNT) {
+      this.hordeMusicActive = true;
+    }
+    if (nearby >= HORDE_MUSIC_LEAVE_COUNT) {
+      this.hordeMusicCalmSec = 0;
+    } else if (this.hordeMusicActive) {
+      this.hordeMusicCalmSec += dt;
+      if (this.hordeMusicCalmSec >= HORDE_MUSIC_LEAVE_DELAY_SEC) {
+        this.hordeMusicActive = false;
+        this.hordeMusicCalmSec = 0;
+      }
+    }
   }
 
   private syncAudioState(): void {
@@ -3735,6 +3893,47 @@ export class SludgeSquadSceneController {
     return groundY;
   }
 
+  /** Rebuilds the occluder list when the map changes or overhead structures finish loading. */
+  private refreshChaseOccluders(dt: number): void {
+    const world = this.sim.world;
+    this.occluderRescanSec -= dt;
+    const meshCount = this.scene.meshes.length;
+    if (
+      world !== this.occluderWorld ||
+      (meshCount !== this.occluderMeshCount && this.occluderRescanSec <= 0)
+    ) {
+      if (world !== this.occluderWorld) {
+        this.chaseOcclusion.snap();
+      }
+      this.occluderWorld = world;
+      this.occluderMeshCount = meshCount;
+      this.occluderRescanSec = OCCLUDER_RESCAN_SEC;
+      const boxes: OccluderBox[] = [];
+      for (const mesh of this.scene.meshes) {
+        if (OVERHEAD_OCCLUDER_MESH_NAMES.has(mesh.name) && mesh.isEnabled()) {
+          boxes.push(worldOccluderBox(mesh));
+        }
+      }
+      this.chaseOcclusion.setWorld(world, boxes);
+    }
+  }
+
+  /** The living boss, which the chase camera must not end up inside of. */
+  private findBossOccluder(): MovingOccluder | null {
+    const enemies = this.sim.enemies;
+    for (let i = 0; i < enemies.length; i += 1) {
+      const enemy = enemies[i];
+      if (enemy?.kind === "slob-boss" && enemy.alive) {
+        this.bossOccluder.x = enemy.x;
+        this.bossOccluder.z = enemy.z;
+        this.bossOccluder.radius = BOSS_BODY_RADIUS_M;
+        this.bossOccluder.topY = enemy.y + enemy.height;
+        return this.bossOccluder;
+      }
+    }
+    return null;
+  }
+
   private syncCamera(dtSec: number): void {
     const dt = Number.isFinite(dtSec) ? clamp(dtSec, 0, 0.1) : 0;
 
@@ -3811,6 +4010,21 @@ export class SludgeSquadSceneController {
         veh.turretPitch,
         this.chaseCamScratch,
       );
+      if (camModeSwitched || !this.wasInVehicleView) {
+        this.chaseOcclusion.snap();
+      }
+      this.wasInVehicleView = true;
+      this.refreshChaseOccluders(dt);
+      this.chaseOcclusion.update(
+        dt,
+        pose,
+        veh.x,
+        veh.y,
+        veh.z,
+        this.sim.blastGateOpen,
+        this.sim.vehicleAimPoint,
+        this.findBossOccluder(),
+      );
       const camY = pose.y + Math.sin(shakePitch * 8) * 0.14;
 
       this.camera.position.set(pose.x, camY, pose.z);
@@ -3822,6 +4036,8 @@ export class SludgeSquadSceneController {
       this.camera.fov = this.currentFov + blastFovKick;
       return;
     }
+
+    this.wasInVehicleView = false;
 
     // On-foot 1st-person eye camera (active in both Outpost Hub and Mission play; lowers cleanly when crouched or downed)
     const player = this.sim.player;
@@ -3945,7 +4161,19 @@ export class SludgeSquadSceneController {
     }
   }
 
+  /** Pictures of the gear exist only while the Barracks is open. */
+  private stepBarracksArt(): void {
+    const open = this.sim.mode === "hub" && this.sim.hubModal === "barracks";
+    if (open) {
+      this.barracksArt.update();
+    } else if (this.barracksArtOpen) {
+      this.barracksArt.clear();
+    }
+    this.barracksArtOpen = open;
+  }
+
   private syncHudOnly(): void {
+    this.stepBarracksArt();
     const baseSnap = this.sim.getHudSnapshot(
       this.isPaused,
       this.getActiveInputMode(),
@@ -4024,6 +4252,9 @@ export class SludgeSquadSceneController {
     mutableSnap.voiceVolume = this.voiceVolume;
     mutableSnap.subtitlesEnabled = this.subtitlesEnabled;
 
+    this.hud.setHeading(
+      this.sim.player.inVehicle ? this.sim.vehicle.turretYaw : this.sim.player.yaw,
+    );
     const snap = this.loadingState ? { ...baseSnap, loading: this.loadingState } : baseSnap;
     this.hud.update(snap);
   }
@@ -4043,6 +4274,9 @@ export class SludgeSquadSceneController {
     if (this.sim.worldRevision !== this.lastWorldRevision) {
       this.lastWorldRevision = this.sim.worldRevision;
       this.resetMovementLatchState();
+      this.hordeMusicActive = false;
+      this.hordeMusicCalmSec = 0;
+      this.chaseOcclusion.snap();
       this.shakeTime = 0;
       this.shakeIntensity = 0;
       this.currentEyeHeight = PLAYER_EYE_HEIGHT;
@@ -4085,13 +4319,15 @@ export class SludgeSquadSceneController {
   }
 
   private syncSniperScopePeripheralBlur(): void {
+    // Drawn during the warm-up too, so the first look through the scope does not wait for its shader
     const active =
       this.gpuPostProcessSupported &&
-      !this.sim.player.inVehicle &&
-      this.sim.player.activeWeapon === "mk110-sniper" &&
-      this.sim.player.adsBlend > 0.72 &&
-      this.sim.player.reloadingSec <= 0 &&
-      this.sim.player.grenadeThrowTimerSec <= 0;
+      (this.shaderWarmupPass !== 0 ||
+        (!this.sim.player.inVehicle &&
+          this.sim.player.activeWeapon === "mk110-sniper" &&
+          this.sim.player.adsBlend > 0.72 &&
+          this.sim.player.reloadingSec <= 0 &&
+          this.sim.player.grenadeThrowTimerSec <= 0));
 
     if (active === this.scopePeripheralBlurAttached) {
       return;
@@ -4228,6 +4464,7 @@ export class SludgeSquadSceneController {
           }
 
           this.handleSimEvents(events);
+          this.updateHordeMusicState(dt);
         }
       }
     }
@@ -4960,7 +5197,8 @@ export class SludgeSquadSceneController {
           this.sim.player.grenades = Math.max(1, this.sim.player.grenades);
           this.sim.player.grenadeCooldownSec = 0;
           if (typeof progress === "number" && Number.isFinite(progress)) {
-            this.sim.player.grenadeThrowTimerSec = 0.5 * (1 - clamp(progress, 0, 1));
+            this.sim.player.grenadeThrowTimerSec =
+              GRENADE_THROW_ANIM_SEC * (1 - clamp(progress, 0, 1));
             this.syncVisualsAndHud(0);
             return;
           }
@@ -5166,6 +5404,7 @@ export class SludgeSquadSceneController {
             coldLoadMs: this.coldLoadMs,
             explosionFireInstances: batchCounts.fire,
             explosionSmokeInstances: batchCounts.smoke,
+            ...this.entitiesRenderer.getDrawnProbe(),
           };
         },
         startPerfSampling: () => {
@@ -5726,33 +5965,18 @@ export class SludgeSquadSceneController {
     return active;
   }
 
+  /** Estimated GPU texture memory: every texture the engine holds, at its real compressed size. */
   private getDecodedTextureBytes(): number {
     if (this.disposed || this.scene.isDisposed) {
       return 0;
     }
-    const seen = this.seenTextureIdsScratch;
-    seen.clear();
     let totalBytes = 0;
-    const textures = this.scene.textures;
+    const textures = this.scene.getEngine().getLoadedTexturesCache();
     for (let i = 0; i < textures.length; i += 1) {
       const tex = textures[i];
-      const internal = tex?.getInternalTexture();
-      if (!internal) {
-        continue;
+      if (tex) {
+        totalBytes += estimateTextureBytes(tex);
       }
-      const uid = internal.uniqueId;
-      if (seen.has(uid)) {
-        continue;
-      }
-      seen.add(uid);
-      const w = internal.width > 0 ? internal.width : internal.baseWidth;
-      const h = internal.height > 0 ? internal.height : internal.baseHeight;
-      if (w <= 0 || h <= 0) {
-        continue;
-      }
-      const faces = internal.isCube ? 6 : 1;
-      const mipFactor = internal.generateMipMaps ? 1.333 : 1;
-      totalBytes += Math.round(w * h * 4 * faces * mipFactor);
     }
     return totalBytes;
   }
@@ -5880,7 +6104,6 @@ export class SludgeSquadSceneController {
         // Ignore non-configurable window environments in tests
       }
     }
-    this.seenTextureIdsScratch.clear();
     this.cancelPendingYieldFrame();
     this.isLoading = false;
     this.loadingState = null;
@@ -5920,6 +6143,7 @@ export class SludgeSquadSceneController {
     }
     this.scene.setRenderingOrder(0, null, null, null);
     this.audio.dispose();
+    this.barracksArt.dispose();
     this.hud.dispose();
     this.viewmodelRenderer.dispose();
     this.entitiesRenderer.dispose();

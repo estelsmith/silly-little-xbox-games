@@ -207,8 +207,9 @@ contract consumers for zero-race local `tsc --noEmit`):
    - For audio parity / SFX overhaul work, the coordinator also runs the **blind audio gate** with
      a **separate** fresh Blind Audio Judge (from `audio-quality-gate.md`, seeing ONLY anonymous
      `pair-N.mp3` A/B files in batches of `<= 3` per turn—never merge it with the regular
-     Independent Audio Judge above). A failed forensic audit (`clipping > 0` or cross-group WAV
-     cloning) is a P0.
+     Independent Audio Judge above). A failed forensic audit (non-zero exit, including
+     a missing recording of the running game) is a P0. A blind verdict other than `TARGET MET`, or no
+     judge that can hear, means audio is reported as **not done / not verified by ear**.
    - **Code / Perf / Memory Judge** (for non-trivial simulation, rendering, or lifecycle changes):
      Audits `git diff` for hot-loop allocations, disposal leaks, `src/shared/input.ts` compliance,
      `maxSimultaneousLights` / pooling rules, and shared `AudioContext` hygiene.

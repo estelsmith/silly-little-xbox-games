@@ -1,7 +1,10 @@
+import { chopperSolidity, resolveCircleVsChopper } from "./chopperApproach.ts";
 import {
   ACID_PUDDLE_DURATION_SEC,
   ALL_WEAPON_IDS,
   BLAST_GATE_HP,
+  BOSS_BODY_RADIUS_M,
+  BOSS_DEATH_ANIM_SEC,
   BOT_COCOON_RESPAWN_SEC,
   BOT_DAMAGE,
   BOT_FIRE_INTERVAL_SEC,
@@ -20,6 +23,7 @@ import {
   DEFAULT_PERSONALIZATION,
   EXTRACTION_BOARDING_HOLD_SEC,
   EXTRACTION_BOARDING_RADIUS,
+  EXTRACTION_LANDED_BEAT_SEC,
   FLOODLIGHT_CRIT_AMP_MULT,
   FLOODLIGHT_DAMAGE_MULT,
   FLOODLIGHT_RADIUS,
@@ -68,6 +72,9 @@ import {
   SLUDGE_SEED_BONUS_SCORE,
   SLUDGE_SEED_BONUS_XP,
   SLUDGE_SEED_INTERACT_RADIUS,
+  GRENADE_RELEASE_SEC,
+  GRENADE_THROW_ANIM_SEC,
+  THUNDER_FLAME_RANGE_M,
   VEHICLE_AMMO_BOX_COOLDOWN_SEC,
   VEHICLE_AMMO_BOX_INTERACT_RADIUS,
   VEHICLE_HORN_COOLDOWN_SEC,
@@ -102,6 +109,8 @@ import type {
   EnemyKind,
   EnemySimState,
   ExplosionVfxState,
+  FootstepGait,
+  FootstepSurface,
   FortificationKind,
   FortificationSlotState,
   FuelCanSimState,
@@ -150,28 +159,57 @@ import type {
   WeaponRarityTier,
   WinchAnchorDef,
   WorldLayout,
+  Vec3Like,
 } from "./types.ts";
 import {
   type CircleCollisionResult,
+  CAB_MAX_LEAN_YAW_RAD,
+  computeVehicleCabCameraPose,
+  computeVehicleGunPivot,
+  VEHICLE_GUN_MOUNTS,
   computeVehicleChaseCameraPose,
+  createNavField,
   createWorldLayoutForOperation,
   findBestWinchAnchor,
+  type NavField,
+  raycastBoulders,
+  raycastRocks,
+  raycastLowCover,
   raycastTerrain,
   resolveCircleVsCircle,
   resolveCircleVsObb,
   resolveCircleWorldCollisions,
+  sampleFootstepSurface,
   sampleMudFactor,
+  isNavReachable,
+  sampleNavDetour,
+  sampleNavDistance,
   sampleSupportHeight,
   sampleTerrainHeight,
   sampleTerrainNormal,
   setActiveBiome,
+  updateNavField,
+  VEHICLE_MUD_SINK_M,
   type VehicleChaseCameraPose,
 } from "./worldData.ts";
 
+const VEHICLE_RADIO_NAMES: Readonly<Record<VehicleKind, string>> = {
+  maverick: "Maverick",
+  thunder: "Thunder",
+  ambulance: "Ambulance",
+};
 const PLAYER_RADIUS = 0.55;
 const VEHICLE_RADIUS = 2.0;
 const VEHICLE_OBB_HALF_W = 1.28;
 const VEHICLE_OBB_HALF_L = 2.55;
+/** Bullets barely mark the gate; the winch or explosives are the quick ways through. */
+const GATE_SMALL_ARMS_MULT = 0.3;
+const GATE_TURRET_MULT = 0.4;
+const REVIVE_GRACE_SEC = 2.25;
+/** Attacking ends the revive protection, but never within this long of standing up. */
+const REVIVE_GRACE_MIN_SEC = 1;
+const REVIVE_KNOCKBACK_RADIUS = 4.5;
+const REVIVE_KNOCKBACK_SPEED = 9;
 const BARREL_COLLIDER_RADIUS = 0.65;
 const NEST_COLLIDER_RADIUS = 2.05;
 const CRATE_HALF_W = 0.84;
@@ -211,12 +249,21 @@ const SNARE_DPS = 6.0;
 const STALKER_TELEGRAPH_SEC = 1.45;
 const STALKER_DAMAGE_PLAYER = 24;
 const STALKER_DAMAGE_VEHICLE = 16;
+const SPAWN_INWARD_STEPS = [1, 0.7, 0.4, 0] as const;
 const CHURCH_WAVE_DURATION_SEC = 22.0;
+/** Gaps between pushes in the siege and the extraction, before the operation's swarm multiplier. */
+const CHURCH_REINFORCE_SEC = 7;
+const EXTRACTION_WAVE_SEC = 5.75;
 const DODGE_DURATION_SEC = 0.26;
 const DODGE_COOLDOWN_SEC = 1.35;
 const DODGE_SPEED = 13.5;
 const DODGE_STAMINA_COST = 0.8;
 const CLINGER_MAX_COUNT = 4;
+/** Fighting time a fresh Slob Boss waits before its first slam, charge or volley. */
+const BOSS_FIRST_SPECIAL_DELAY_SEC = 3.5;
+/** Four clingers hold the vehicle to about 8 m/s, so shaking them must work below that. */
+const CLINGER_SHAKE_MIN_SPEED = 5.5;
+const CLINGER_SHAKE_SEC = 0.6;
 const CLINGER_OFFSETS: readonly (readonly [number, number])[] = [
   [0, 1.9],
   [-1.35, 0.2],
@@ -243,7 +290,18 @@ const BOT_FOLLOW_OFFSETS: readonly (readonly [number, number])[] = [
   [3.8, -3.2],
   [-5.2, 1.4],
 ];
+/** Stuck time before a squadmate is moved to its target; shorter when someone is bleeding out. */
+const MATE_STALL_LIMIT_SEC = 3;
+const MATE_STALL_LIMIT_REVIVE_SEC = 1.5;
+/** A spot within a few steps of the target on foot, so never through a wall from it. */
+const MATE_SPOT_MAX_WALK_M = 7.5;
+const MATE_ANCHOR_MAX_WALK_M = 12;
 const BOT_FOLLOW_FALLBACK: readonly [number, number] = [0, -3.5];
+
+/** Who dealt the damage: the player, a squadmate (by index), or an automated defence. */
+type HitSource = "player" | "defense" | 0 | 1 | 2;
+
+type SteerBias = EnemySimState["steerBiasDir"];
 
 type MutableSquadmateHudEntry = {
   -readonly [K in keyof SquadmateHudEntry]: SquadmateHudEntry[K];
@@ -267,12 +325,19 @@ function createSquadmateHudScratch(index: 0 | 1 | 2): MutableSquadmateHudEntry {
   };
 }
 const INTERACT_TAP_RELOAD_MAX_SEC = 0.22;
+const FOOTSTEP_STRIDE_WALK_M = 2.4;
+const FOOTSTEP_STRIDE_SPRINT_M = 2.7;
+const FOOTSTEP_STRIDE_CROUCH_M = 1.7;
+/** Touchdowns slower than this (kerbs, slopes) are not reported as landings. */
+const LANDING_MIN_FALL_SPEED = 3;
+const LANDING_FULL_FALL_SPEED = 16;
+/** The pump or bolt starts moving once the shot itself has cleared. */
+const WEAPON_CYCLE_DELAY_SEC = 0.26;
+const WEAPON_CYCLE_DURATION_SEC = 0.3;
 const GRENADE_FUSE_SEC = 1.7;
 const GRENADE_GRAVITY = 17.0;
 const GRENADE_HAZARD_RADIUS_M = 14.0;
-const TURRET_PIVOT_HEIGHT = 2.48;
-const TURRET_PIVOT_LOCAL_Z = -0.25;
-const TURRET_MUZZLE_OFFSET = 1.42;
+const LOW_COVER_KINDS = ["wreck", "sandbag"] as const;
 const GRAVITY = 23;
 const JUMP_IMPULSE = 8.1;
 const WALK_SPEED = 7.2;
@@ -284,7 +349,10 @@ const WEAPON_SWAP_FIRE_BLOCK_RATIO = 0.45;
 const MELEE_DURATION_SEC = 0.32;
 const MAX_GRENADES = 4;
 const GRENADE_COOLDOWN_SEC = 0.9;
-const GRENADE_THROW_ANIM_SEC = 0.5;
+/** Release point seen from the eye. It lies on the same line of sight as the viewmodel's open hand. */
+const THROW_FWD_M = 0.9;
+const THROW_LEFT_M = 0.34;
+const THROW_DOWN_M = 0.23;
 const EXPLOSION_VFX_DURATION_SEC = 1.55;
 const EXPLOSION_SHAKE_RANGE = 24;
 const EXPLOSION_SHAKE_HEAVY = 0.28;
@@ -292,11 +360,21 @@ const EXPLOSION_SHAKE_MEDIUM = 0.22;
 const VEHICLE_MAX_FUEL = 100;
 const VEHICLE_REVERSE_SPEED = 7.5;
 const VEHICLE_ROADKILL_SPEED = 6.5;
+/** Sine of the impact angle above which a hit counts as head-on and stops the vehicle. */
+const VEHICLE_HEAD_ON_INTO = 0.97;
+const VEHICLE_SCRAPE_FRICTION = 6;
+const VEHICLE_SCRAPE_ALIGN_RATE = 3;
+const VEHICLE_CONTACT_MEMORY_SEC = 0.15;
+const VEHICLE_SAME_SURFACE_DOT = 0.8;
 const VEHICLE_WINCH_PULL_SPEED = 5.0;
 const VEHICLE_DISABLED_RECOVER_SEC = 6;
 const VEHICLE_EMP_RADIUS = 13;
 const VEHICLE_TURRET_INTERVAL_SEC = 1 / 11;
-const VEHICLE_TURRET_DAMAGE = 32;
+const VEHICLE_TURRET_DAMAGE = 29;
+const THUNDER_FLAME_DAMAGE = 18;
+/** Mounted guns never reload or overheat; at full damage they ended the boss fight in five seconds. */
+const BOSS_VEHICLE_GUN_MULT = 0.4;
+const AMBULANCE_SMG_DAMAGE = 21;
 const VEHICLE_TURRET_RANGE = 95;
 const DRONE_DURATION_SEC = 12;
 const DRONE_RANGE = 22;
@@ -335,7 +413,12 @@ const BOSS_SLAM_RADIUS = 7.5;
 const BOSS_CHARGE_WINDUP_SEC = 0.85;
 const BOSS_CHARGE_RUSH_SEC = 1.35;
 const BOSS_CHARGE_STUN_SEC = 1.6;
+const ROCK_RAYCASTS = [raycastBoulders, raycastRocks] as const;
 const BOSS_CHARGE_SPEED = 15.5;
+const BOSS_BACK_OFF_SPEED = 2.5;
+const BOSS_PERSONAL_SPACE_M = 0.25;
+/** Measured to the hull's middle: just outside his personal space at the bumper, inside his reach. */
+const BOSS_STOP_DIST_VEHICLE_M = 4.75;
 const BOSS_ARTILLERY_WINDUP_SEC = 0.95;
 const BOSS_ARTILLERY_RECOVER_SEC = 0.75;
 const BOSS_ARTILLERY_GRAVITY = 12.5;
@@ -630,6 +713,24 @@ function rayVsAabbDist(
   return tMin >= 0 && tMin <= maxDist ? tMin : null;
 }
 
+/**
+ * Blends the heading `(nx, nz)` with its tangent on the `bias` side; `bias` 0 leaves it unchanged and
+ * ±2 heads backward along the tangent instead.
+ */
+function steerAroundX(nx: number, nz: number, bias: SteerBias): number {
+  if (bias === 0) return nx;
+  const along = Math.abs(bias) === 2 ? -0.35 : 0.35;
+  return (nx * along - nz * Math.sign(bias) * 0.65) / STEER_BLEND_LEN;
+}
+
+function steerAroundZ(nx: number, nz: number, bias: SteerBias): number {
+  if (bias === 0) return nz;
+  const along = Math.abs(bias) === 2 ? -0.35 : 0.35;
+  return (nz * along + nx * Math.sign(bias) * 0.65) / STEER_BLEND_LEN;
+}
+
+const STEER_BLEND_LEN = Math.hypot(0.35, 0.65);
+
 const cylinderHitScratch = { dist: 0, hitY: 0, localY: 0 };
 
 /**
@@ -825,6 +926,10 @@ export class SludgeSquadSimulation {
   extractionInside = false;
   extractionReadyToBoard = false;
   private extractionBoardElapsedSec = 0;
+  private extractionLandedSec = 0;
+  /** Set once per step: how much of the landing chopper is solid, 0 to 1. */
+  private chopperSolidity = 0;
+  private readonly bossGapDir = { x: 0, z: 1 };
   private playerDotRemainder = 0;
   stats!: RunStats;
   radio: RadioBannerState | null = null;
@@ -934,10 +1039,38 @@ export class SludgeSquadSimulation {
   private bossWaveTimerSec = 5.5;
   private extractionWaveTimerSec = 3.5;
   private bossAcidTimerSec = 4.2;
-  private bossSpecialCooldownSec = 5.5;
+  private bossSpecialCooldownSec = BOSS_FIRST_SPECIAL_DELAY_SEC;
   private bossLastRangedWasArtillery = true;
   private goonKills = 0;
   private lastFootstepCycle = 0;
+  /** Counts down from the shot to the pump/bolt; below 0 it is how long the action has been moving. */
+  private weaponCycleTimerSec = 0;
+  /** Source of the damage being applied right now; chained explosions inherit it. */
+  private hitSource: HitSource = "player";
+  private vehicleGunFiring = false;
+  /** Time by which this step overshot the end of the shot cooldown; carried into the next shot. */
+  private fireCarrySec = 0;
+  private turretCarrySec = 0;
+  /** A reload asked for with fire held is not interrupted until fire is released and pressed again. */
+  private reloadIgnoresHeldFire = false;
+  /** Set when the winch lets go by itself; the button must be released before it grabs again. */
+  private winchAwaitingRelease = false;
+  private vehicleContactSec = 0;
+  private clingerShakeSec = 0;
+  private vehicleContactNx = 0;
+  private vehicleContactNz = 0;
+  /** Walking routes to the player, and per squadmate to whatever else it was sent to. */
+  private readonly playerNav: NavField = createNavField();
+  private readonly mateNav: readonly [NavField, NavField, NavField] = [
+    createNavField(),
+    createNavField(),
+    createNavField(),
+  ];
+  private readonly navDirScratch = { x: 0, z: 0 };
+  private readonly mateSteerBias: [SteerBias, SteerBias, SteerBias] = [0, 0, 0];
+  private readonly mateSteerSec: [number, number, number] = [0, 0, 0];
+  private readonly mateStalledSec: [number, number, number] = [0, 0, 0];
+  private weaponCycleWeapon: "holo-shotgun" | "mk110-sniper" | null = null;
   private blitzWaveTimerSec = 0;
   private blitzSpawnPulseSec = 2.0;
   private zombieVocalTimerSec = 2.6;
@@ -1022,7 +1155,10 @@ export class SludgeSquadSimulation {
     yaw: 0,
     pitch: 0,
   };
+  /** The arm is winding up; the throwable leaves the hand at `GRENADE_RELEASE_SEC`. */
+  private throwPending = false;
   private readonly turretAimScratch = { x: 0, y: 0, z: 0 };
+  private readonly gunPivotScratch = { x: 0, y: 0, z: 0 };
   private readonly muzzlePosScratch = { x: 0, y: 0, z: 0 };
   private turretBarrelParity = 1;
   private readonly objectiveScratch = {
@@ -1295,7 +1431,7 @@ export class SludgeSquadSimulation {
       "LEON DORSEY",
       op.missionTemplate === "church-siege"
         ? "OP 02 CHURCH OF THE DAMNED! Clear the highway blockades and hold St. Godard's Church for Gallagher!"
-        : "Welcome to the Toxic Valley! Hop in the Maverick and purge all 3 Sludge Nests.",
+        : `Welcome to the Toxic Valley! Hop in the ${VEHICLE_RADIO_NAMES[this.vehicle.kind]} and purge all 3 Sludge Nests.`,
       6.5,
     );
   }
@@ -1326,9 +1462,12 @@ export class SludgeSquadSimulation {
         this.player.sprinting = false;
         this.stepUnmannedVehicle(dt);
       }
+      this.hitSource = "defense";
       this.stepDrone(dt);
+      this.hitSource = "player";
       this.stepBarricade(dt);
       this.stepMedicHealDome(dt);
+      this.stepBaitLure(dt);
       this.stepProjectiles(dt);
       return this.pendingEvents;
     }
@@ -1337,16 +1476,21 @@ export class SludgeSquadSimulation {
 
     this.tickTimersAndVfx(dt);
 
+    if (this.player.inVehicle || this.player.downed) {
+      this.cancelPendingThrow();
+    }
     if (this.player.inVehicle) {
       this.stepVehicleControl(dt, input);
     } else {
       this.stepOnFootControl(dt, input);
     }
 
+    this.hitSource = "defense";
     this.stepDrone(dt);
+    this.stepFortifications(dt);
+    this.hitSource = "player";
     this.stepBarricade(dt);
     this.stepMedicHealDome(dt);
-    this.stepFortifications(dt);
     this.stepAcidPuddles(dt);
     this.stepGroundFirePatches(dt);
     this.stepBaitLure(dt);
@@ -1354,8 +1498,14 @@ export class SludgeSquadSimulation {
     this.stepCrates(dt);
     this.stepSludgeEye(dt);
     this.stepNestsAndSpawners(dt);
+    updateNavField(this.playerNav, this.world, this.blastGateOpen, this.player.x, this.player.z);
     this.stepEnemies(dt);
     this.stepSquadmates(dt);
+    const boss = this.findLivingBoss();
+    if (boss) {
+      this.stepBossBody(boss, dt);
+    }
+    this.hitSource = "player";
     this.pruneExcessCorpses();
 
     if (this.player.hp <= 0 && !this.godMode) {
@@ -1402,13 +1552,18 @@ export class SludgeSquadSimulation {
           this.player.cocoonSec = nextCocoonSec;
           if (nextCocoonSec <= 0) {
             if (nearestAliveMate) {
-              const respawnPose = this.resolveDynamicCollisions(
-                nearestAliveMate.x + 1.4,
-                nearestAliveMate.z - 1.4,
-                PLAYER_RADIUS,
-                true,
-                true,
-                true,
+              const mateNav = this.mateNav[nearestAliveMate.index];
+              updateNavField(
+                mateNav,
+                this.world,
+                this.blastGateOpen,
+                nearestAliveMate.x,
+                nearestAliveMate.z,
+              );
+              const respawnPose = this.findClearSpotNear(
+                nearestAliveMate.x,
+                nearestAliveMate.z,
+                mateNav,
               );
               this.player.x = respawnPose.x;
               this.player.z = respawnPose.z;
@@ -1464,7 +1619,9 @@ export class SludgeSquadSimulation {
     const victoryBonus = this.mode === "victory" ? 1500 : 0;
     const sludgeSeedBonus =
       this.mode === "victory" && this.player.hasSludgeSeed ? SLUDGE_SEED_BONUS_SCORE : 0;
-    const timeBonus = Math.max(0, Math.round((300 - this.stats.elapsedSec) * 4));
+    // Paid at the end of the run, so the live score never counts down
+    const timeBonus =
+      this.mode === "playing" ? 0 : Math.max(0, Math.round((300 - this.stats.elapsedSec) * 4));
     const rawScore =
       this.stats.kills * 40 +
       this.goonKills * 180 +
@@ -1688,7 +1845,7 @@ export class SludgeSquadSimulation {
         blastGatePullRatio: clamp(this.blastGatePullSec / WINCH_GATE_PULL_SEC, 0, 1),
         bossVisible: boss !== null,
         bossHp: boss ? Math.max(0, Math.ceil(boss.hp)) : 0,
-        bossMaxHp: boss ? boss.maxHp : Math.round(SLOB_BOSS_MAX_HP * opSpec.enemyHpMult),
+        bossMaxHp: boss ? boss.maxHp : SLOB_BOSS_MAX_HP,
         extractionRemainingSec: Math.max(0, this.extractionRemainingSec),
         extractionTotalSec: opSpec.extractionDurationSec,
         extractionInside: this.extractionInside,
@@ -1815,7 +1972,7 @@ export class SludgeSquadSimulation {
     snap.blastGatePullRatio = clamp(this.blastGatePullSec / WINCH_GATE_PULL_SEC, 0, 1);
     snap.bossVisible = boss !== null;
     snap.bossHp = boss ? Math.max(0, Math.ceil(boss.hp)) : 0;
-    snap.bossMaxHp = boss ? boss.maxHp : Math.round(SLOB_BOSS_MAX_HP * opSpec.enemyHpMult);
+    snap.bossMaxHp = boss ? boss.maxHp : SLOB_BOSS_MAX_HP;
     snap.extractionRemainingSec = Math.max(0, this.extractionRemainingSec);
     snap.extractionTotalSec = opSpec.extractionDurationSec;
     snap.extractionInside = this.extractionInside;
@@ -2018,7 +2175,10 @@ export class SludgeSquadSimulation {
     pSlot.name = pSpec.mercName;
     pSlot.classId = this.classId;
     pSlot.isPlayer = true;
-    pSlot.kills = this.stats.kills;
+    pSlot.kills = Math.max(
+      0,
+      this.stats.kills - this.botKills[0] - this.botKills[1] - this.botKills[2],
+    );
     pSlot.revives = this.playerRevives;
     for (let i = 0; i < 3; i += 1) {
       const mate = this.squadmates[i];
@@ -2510,6 +2670,7 @@ export class SludgeSquadSimulation {
     this.player.dodgeDirZ = nz;
     this.player.crouching = false;
     this.player.sprinting = false;
+    this.emit({ type: "player-dodge" });
     return true;
   }
 
@@ -2608,11 +2769,17 @@ export class SludgeSquadSimulation {
     }
   }
 
+  /** World point under the vehicle crosshair as of the last step. */
+  get vehicleAimPoint(): Readonly<Vec3Like> {
+    return this.turretAimScratch;
+  }
+
   setInVehicle(entered: boolean): void {
     this.resetInteractHold(false);
     if (entered) {
       if (this.vehicle.disabledSec > 0) {
         this.vehicle.disabledSec = 0;
+        this.vehicle.wrecked = false;
         this.vehicle.armor = Math.max(this.vehicle.armor, Math.round(this.vehicle.maxArmor * 0.5));
       }
       this.player.inVehicle = true;
@@ -2640,6 +2807,7 @@ export class SludgeSquadSimulation {
     }
     this.player.inVehicle = false;
     this.detachWinch();
+    this.winchAwaitingRelease = false;
     const exitPos = this.findSafeVehicleExitPose();
     this.player.x = exitPos.x;
     this.player.z = exitPos.z;
@@ -2682,10 +2850,16 @@ export class SludgeSquadSimulation {
     this.pushExplosionVfx(x, gateY, z, 7.5, "#FF7A14");
     this.applyExplosionCameraShake(x, z, "gate");
     this.emit({ type: "explosion", x, y: gateY, z, kind: "gate" });
-    this.setPhaseBanner("BLAST GATE BREACHED", "Advance north to the Drill Site");
+    const toChurch = this.world.biomeId === "church-damned";
+    this.setPhaseBanner(
+      "BLAST GATE BREACHED",
+      toChurch ? "Advance north to St. Godard's Church" : "Advance north to the Drill Site",
+    );
     this.setRadio(
       "LEON DORSEY",
-      "Blast Gate is ripped wide open! Push north to the Drill Site and Sludge Pit!",
+      toChurch
+        ? "Blast Gate is ripped wide open! Push north to St. Godard's Church!"
+        : "Blast Gate is ripped wide open! Push north to the Drill Site and Sludge Pit!",
       5.5,
     );
   }
@@ -2708,8 +2882,28 @@ export class SludgeSquadSimulation {
       const rawX = cx + Math.cos(angle) * dist;
       const rawZ = cz + Math.sin(angle) * dist;
       const kind = this.pickHordeKind(i, includeSpecials);
-      this.spawnEnemy(kind, rawX, rawZ, emergeDurationSec, 0);
+      const inward = this.pickReachableSpawn(cx, cz, rawX, rawZ);
+      this.spawnEnemy(
+        kind,
+        cx + (rawX - cx) * inward,
+        cz + (rawZ - cz) * inward,
+        emergeDurationSec,
+        0,
+      );
     }
+  }
+
+  /**
+   * How far out from the horde's centre (1 = where it was rolled) a zombie can rise and still walk to
+   * the player. Behind an arena wall it would only stand there and use up a slot of the horde cap.
+   */
+  private pickReachableSpawn(cx: number, cz: number, x: number, z: number): number {
+    for (const t of SPAWN_INWARD_STEPS) {
+      if (isNavReachable(this.playerNav, cx + (x - cx) * t, cz + (z - cz) * t)) {
+        return t;
+      }
+    }
+    return 1;
   }
 
   spawnEmergingHordeAround(cx: number, cz: number, count: number, initialProgress = 0.45): void {
@@ -2837,7 +3031,7 @@ export class SludgeSquadSimulation {
     this.blastGateHp = 0;
     this.stage = "boss";
     this.blitzWaveTimerSec = 0;
-    this.bossSpecialCooldownSec = 5.5;
+    this.bossSpecialCooldownSec = BOSS_FIRST_SPECIAL_DELAY_SEC;
     this.bossLastRangedWasArtillery = true;
 
     const existing = this.findActiveBoss();
@@ -2863,6 +3057,11 @@ export class SludgeSquadSimulation {
       return;
     }
 
+    for (let i = this.enemies.length - 1; i >= 0; i -= 1) {
+      if (this.enemies[i]?.kind === "slob-boss") {
+        this.enemies.splice(i, 1);
+      }
+    }
     this.spawnEnemy("slob-boss", x, z, emergeDurationSec, 0);
     this.emit({ type: "boss-spawned" });
     this.emit({ type: "horror-stinger" });
@@ -2884,6 +3083,12 @@ export class SludgeSquadSimulation {
       if (enemy.kind === "slob-boss" && enemy.alive) {
         enemy.alive = false;
         enemy.hp = 0;
+        enemy.bossAttackKind = "none";
+        enemy.bossAttackTimerSec = 0;
+        enemy.deathStyle = "collapse";
+        enemy.deathElapsedSec = 0;
+        enemy.deathDurationSec = BOSS_DEATH_ANIM_SEC;
+        enemy.ragdollSec = CORPSE_LIFETIME_SEC;
       }
     }
     this.blastGateOpen = true;
@@ -2901,6 +3106,8 @@ export class SludgeSquadSimulation {
     this.extractionRemainingSec = extractSec;
     this.extractionReadyToBoard = false;
     this.extractionBoardElapsedSec = 0;
+    this.extractionLandedSec = 0;
+    this.chopperSolidity = 0;
     this.emit({ type: "extraction-started" });
     this.emit({ type: "horror-stinger" });
     this.setPhaseBanner(
@@ -2929,6 +3136,7 @@ export class SludgeSquadSimulation {
   }
 
   setActiveWeapon(weaponId: WeaponId): void {
+    this.cancelWeaponCycle();
     this.player.activeWeapon = weaponId;
     this.player.weaponSwapFrom = weaponId;
     this.player.weaponSwapTimerSec = 0;
@@ -3034,15 +3242,7 @@ export class SludgeSquadSimulation {
     let aimYaw: number;
     let aimPitch: number;
     if (this.player.inVehicle) {
-      const cam = computeVehicleChaseCameraPose(
-        this.world.arenaHalfExtent,
-        this.vehicle.x,
-        this.vehicle.y,
-        this.vehicle.z,
-        this.vehicle.turretYaw,
-        this.vehicle.turretPitch,
-        this.chaseCamScratch,
-      );
+      const cam = this.computeVehicleAimCamera();
       ox = cam.x;
       oy = cam.y;
       oz = cam.z;
@@ -3210,7 +3410,7 @@ export class SludgeSquadSimulation {
 
     const speaker = CLASS_SPECS[this.classId].mercName.toUpperCase();
     if (bestKind === "fortification") {
-      this.setRadio(speaker, `Fortify ${bestLabel}! Squad, spend parts to build it!`, 3.4);
+      this.setRadio(speaker, this.describeFortificationPing(bestFortId, bestLabel), 3.4);
     } else if (bestKind === "enemy") {
       this.setRadio(speaker, `Target marked: ${bestLabel}! Focus fire!`, 3.0);
     } else if (bestKind === "supply") {
@@ -3220,6 +3420,18 @@ export class SludgeSquadSimulation {
     }
 
     return true;
+  }
+
+  private describeFortificationPing(fortId: string | null, label: string): string {
+    const fort = this.fortifications.find((f) => f.id === fortId);
+    if (fort?.built) {
+      return `Patch up ${label}! Get it back in the fight!`;
+    }
+    const cost = fort?.cost ?? 0;
+    if (this.squadmates.some((mate) => !mate.downed && mate.spareParts >= cost)) {
+      return `Fortify ${label}! Squad, spend parts to build it!`;
+    }
+    return `${label} needs ${String(cost)} Spare Parts and the squad is short! Loot a crate or purge a nest!`;
   }
 
   triggerPing(): boolean {
@@ -3235,6 +3447,7 @@ export class SludgeSquadSimulation {
       }
       this.cancelReload();
       this.resetInteractHold(true);
+      this.setCrouching(false);
       this.player.adsBlend = 0;
       this.player.sprinting = false;
       if (wasStanding) {
@@ -3344,7 +3557,9 @@ export class SludgeSquadSimulation {
     return true;
   }
 
+  /** Debug hit: always lands, so it also ends any revive protection. */
   triggerPlayerHurtFrom(attackerX: number, attackerZ: number, amount = 15): void {
+    this.player.reviveGraceSec = 0;
     this.damagePlayer(amount, true, attackerX, attackerZ);
   }
 
@@ -3413,6 +3628,7 @@ export class SludgeSquadSimulation {
     this.rngState = this.baseSeed;
     this.nextEntityId = 1;
     this.mode = nextMode;
+    this.throwPending = false;
     this.stage = "nests";
     this.hubModal = "none";
     this.barracksFocusSection = "operation";
@@ -3428,12 +3644,24 @@ export class SludgeSquadSimulation {
     this.bossWaveTimerSec = 5.5;
     this.extractionWaveTimerSec = 3.5;
     this.bossAcidTimerSec = 4.2;
-    this.bossSpecialCooldownSec = 5.5;
+    this.bossSpecialCooldownSec = BOSS_FIRST_SPECIAL_DELAY_SEC;
     this.blitzWaveTimerSec = 0;
     this.blitzSpawnPulseSec = 2.0;
     this.bossLastRangedWasArtillery = true;
     this.goonKills = 0;
+    this.hitSource = "player";
+    this.fireCarrySec = 0;
+    this.turretCarrySec = 0;
+    this.reloadIgnoresHeldFire = false;
+    this.winchAwaitingRelease = false;
+    this.vehicleContactSec = 0;
+    this.clingerShakeSec = 0;
+    this.mateSteerSec.fill(0);
+    this.mateSteerBias.fill(0);
+    this.mateStalledSec.fill(0);
     this.lastFootstepCycle = 0;
+    this.weaponCycleTimerSec = 0;
+    this.weaponCycleWeapon = null;
     this.zombieVocalTimerSec = 2.6;
     this.reloadStageFlags = 0;
     this.flamethrowerFirePatchCooldownSec = 0;
@@ -3528,6 +3756,7 @@ export class SludgeSquadSimulation {
       shotgunShellsLoaded: 0,
       shotgunShellsTarget: 0,
       fireCooldownSec: 0,
+      weaponCycleRatio: 0,
       meleeSwingSec: 0,
       meleeCooldownSec: 0,
       meleeSwingIndex: 0,
@@ -3564,6 +3793,7 @@ export class SludgeSquadSimulation {
       medkits: MEDKIT_STARTING_COUNT,
       maxMedkits: MEDKIT_MAX_CARRY,
       hasSludgeSeed: false,
+      reviveGraceSec: 0,
       hitIndicator: {
         bearingDeg: 0,
         ttlSec: 0,
@@ -3906,6 +4136,23 @@ export class SludgeSquadSimulation {
       }
     }
 
+    if (this.stage === "extraction" && this.mode === "playing") {
+      const pad = this.world.extractionCenter;
+      const spot = resolveCircleVsChopper(
+        this.chopperSolidity,
+        cx - pad.x,
+        cz - pad.z,
+        radius,
+        this.obstacleScratch,
+      );
+      if (spot.collided) {
+        cx = spot.x + pad.x;
+        cz = spot.z + pad.z;
+        collided = true;
+        dynamicPushed = true;
+      }
+    }
+
     if (dynamicPushed) {
       const clamped = resolveCircleWorldCollisions(
         this.world,
@@ -3959,7 +4206,10 @@ export class SludgeSquadSimulation {
 
   private tickTimersAndVfx(dt: number): void {
     this.cameraShake = Math.max(0, this.cameraShake - dt * 1.15);
+    this.fireCarrySec =
+      this.player.fireCooldownSec > 0 ? Math.max(0, dt - this.player.fireCooldownSec) : 0;
     this.player.fireCooldownSec = Math.max(0, this.player.fireCooldownSec - dt);
+    this.player.reviveGraceSec = Math.max(0, (this.player.reviveGraceSec ?? 0) - dt);
     if (this.player.weaponSwapTimerSec > 0) {
       this.player.weaponSwapTimerSec = Math.max(0, this.player.weaponSwapTimerSec - dt);
       if (this.player.weaponSwapTimerSec === 0) {
@@ -4024,6 +4274,8 @@ export class SludgeSquadSimulation {
 
     this.vehicle.empCooldownSec = Math.max(0, this.vehicle.empCooldownSec - dt);
     this.vehicle.empFlashSec = Math.max(0, this.vehicle.empFlashSec - dt);
+    this.turretCarrySec =
+      this.vehicle.turretCooldownSec > 0 ? Math.max(0, dt - this.vehicle.turretCooldownSec) : 0;
     this.vehicle.turretCooldownSec = Math.max(0, this.vehicle.turretCooldownSec - dt);
     this.vehicle.turretRecoilLeft = Math.max(
       0,
@@ -4077,6 +4329,7 @@ export class SludgeSquadSimulation {
     if (this.player.reloadingSec > 0 || this.player.shotgunReloadPhase !== "none") {
       this.stepReload(dt);
     }
+    this.stepWeaponCycle(dt);
 
     if (this.radio) {
       this.radio.remainingSec -= dt;
@@ -4297,6 +4550,15 @@ export class SludgeSquadSimulation {
   // ============================================================================
   // On-Foot Controls, Firearms, Melee, Grenades & Skills
   // ============================================================================
+
+  /**
+   * Drops any hold-to-interact in progress, for example when the game is paused. The button has to
+   * be pressed again to start a new one.
+   */
+  cancelInteract(): void {
+    this.resetInteractHold(true);
+    this.interactHoldConsumed = true;
+  }
 
   private resetInteractHold(clearConsumed = false): void {
     this.interactHoldElapsedSec = 0;
@@ -4629,10 +4891,11 @@ export class SludgeSquadSimulation {
               const vName = VEHICLE_SPECS[this.vehicle.kind].shortName;
               if (wasWrecked) {
                 if (skillCheckHits > 0) {
-                  this.vehicle.armor = Math.min(
-                    this.vehicle.maxArmor,
-                    Math.max(this.vehicle.armor, Math.round(this.vehicle.maxArmor * 0.9)),
-                  );
+                  // A good skill check does the work of a spare part without using it up
+                  this.vehicle.armor =
+                    this.spareParts >= 1
+                      ? this.vehicle.maxArmor
+                      : Math.max(this.vehicle.armor, Math.round(this.vehicle.maxArmor * 0.9));
                 } else if (this.spareParts >= 1) {
                   this.spareParts -= 1;
                   this.vehicle.armor = this.vehicle.maxArmor;
@@ -4823,6 +5086,12 @@ export class SludgeSquadSimulation {
       weaponSwapped = true;
     }
 
+    if (!input.fireHeld) {
+      this.reloadIgnoresHeldFire = false;
+    } else if (input.interactOrReloadPressed && !weaponSwapped && this.tryStartReload()) {
+      this.reloadIgnoresHeldFire = true;
+    }
+
     // Unified Hold-to-Interact / Instant Hub Terminals / Tap-to-Reload
     const combatInterrupt =
       weaponSwapped ||
@@ -4835,11 +5104,20 @@ export class SludgeSquadSimulation {
     }
 
     // ADS & Sprint
+    if (
+      (input.fireHeld || input.meleePressed || input.grenadePressed) &&
+      (this.player.reviveGraceSec ?? 0) < REVIVE_GRACE_SEC - REVIVE_GRACE_MIN_SEC
+    ) {
+      this.player.reviveGraceSec = 0;
+    }
     const swapBlockingFire = this.isWeaponSwapBlockingFire();
     const targetAds =
       input.adsHeld &&
       this.player.reloadingSec <= 0 &&
       this.player.meleeSwingSec <= 0 &&
+      // The gun is lowered while the left hand throws or casts, so the sights are not on the eye
+      this.player.grenadeThrowTimerSec <= 0 &&
+      (this.player.skillCastTimerSec ?? 0) <= 0 &&
       !swapBlockingFire
         ? 1
         : 0;
@@ -4932,6 +5210,8 @@ export class SludgeSquadSimulation {
       vx = (sinY * normForward + cosY * normStrafe) * speed;
       vz = (cosY * normForward - sinY * normStrafe) * speed;
     }
+    const prevX = this.player.x;
+    const prevZ = this.player.z;
     const resolved = this.resolveDynamicCollisions(
       this.player.x + vx * dt,
       this.player.z + vz * dt,
@@ -4944,6 +5224,11 @@ export class SludgeSquadSimulation {
     );
     this.player.x = resolved.x;
     this.player.z = resolved.z;
+    const boss = this.findLivingBoss();
+    if (boss) {
+      this.stopPlayerAtBoss(boss);
+    }
+    const movedM = Math.hypot(this.player.x - prevX, this.player.z - prevZ);
     this.syncCarriedFuelCanPose();
 
     if (this.player.activeWeapon === "mk110-sniper" && this.player.adsBlend > 0.35) {
@@ -4966,28 +5251,46 @@ export class SludgeSquadSimulation {
     const wasAirborne = this.player.vy !== 0;
     const onGround = !wasAirborne && this.player.y <= groundY + 0.05;
 
-    if (moveLen > 0.08 && onGround) {
-      this.player.walkPhase += dt * (this.player.sprinting ? 12.5 : 8.5) * moveLen;
+    if (moveLen > 0.08 && onGround && this.player.dodgeSec <= 0) {
+      // Steps follow the ground actually covered, so mud, crouching and walls slow the cadence too
+      const gait: FootstepGait = this.player.sprinting
+        ? "sprint"
+        : this.player.crouching
+          ? "crouch"
+          : "walk";
+      const strideM =
+        gait === "sprint"
+          ? FOOTSTEP_STRIDE_SPRINT_M
+          : gait === "crouch"
+            ? FOOTSTEP_STRIDE_CROUCH_M
+            : FOOTSTEP_STRIDE_WALK_M;
+      this.player.walkPhase += (Math.min(movedM, SPRINT_SPEED * dt) / strideM) * Math.PI;
       const footstepCycle = Math.floor(this.player.walkPhase / Math.PI);
       if (footstepCycle > this.lastFootstepCycle) {
         this.lastFootstepCycle = footstepCycle;
-        this.emit({
-          type: "footstep",
-          surface: this.player.inMud ? "mud" : "concrete",
-        });
+        this.emit({ type: "footstep", surface: this.samplePlayerFootSurface(), gait });
       }
     }
 
     // Jump & 3D terrain / walkable-surface vertical physics
     if (input.jumpPressed && onGround) {
       this.player.vy = JUMP_IMPULSE;
+      this.emit({ type: "player-jump" });
     }
     if (this.player.vy !== 0 || this.player.y > groundY + 0.35) {
       this.player.y += this.player.vy * dt;
       this.player.vy -= GRAVITY * dt;
       if (this.player.vy <= 0 && this.player.y <= groundY) {
+        const fallSpeed = -this.player.vy;
         this.player.y = groundY;
         this.player.vy = 0;
+        if (fallSpeed >= LANDING_MIN_FALL_SPEED) {
+          this.emit({
+            type: "player-land",
+            impact: Math.min(1, fallSpeed / LANDING_FULL_FALL_SPEED),
+            surface: this.samplePlayerFootSurface(),
+          });
+        }
       } else if (this.player.y < terrainY) {
         this.player.y = terrainY;
         if (this.player.vy < 0) {
@@ -5006,9 +5309,27 @@ export class SludgeSquadSimulation {
     }
 
     // Throwable (Frag / Molotov / Bait Grenade)
-    if (input.grenadePressed && this.player.grenades > 0 && this.player.grenadeCooldownSec <= 0) {
+    if (
+      input.grenadePressed &&
+      !this.throwPending &&
+      this.player.grenades > 0 &&
+      this.player.grenadeCooldownSec <= 0
+    ) {
       this.dropCarriedFuelCan();
-      this.throwGrenade();
+      this.throwPending = true;
+      this.player.grenadeCooldownSec = GRENADE_COOLDOWN_SEC;
+      this.player.grenadeThrowTimerSec = GRENADE_THROW_ANIM_SEC;
+      this.emit({ type: "grenade-throw", kind: this.player.equippedThrowable });
+    } else if (this.throwPending) {
+      if (this.player.grenadeThrowTimerSec <= 0) {
+        this.cancelPendingThrow();
+      } else if (
+        this.player.grenadeThrowTimerSec <=
+        GRENADE_THROW_ANIM_SEC - GRENADE_RELEASE_SEC + 1e-6
+      ) {
+        this.throwPending = false;
+        this.releaseThrowable();
+      }
     }
 
     // Class Tactical Skill
@@ -5019,6 +5340,7 @@ export class SludgeSquadSimulation {
     // Fire-to-interrupt shotgun shell-by-shell reload once at least 1 shell is in the tube
     if (
       input.fireHeld &&
+      !this.reloadIgnoresHeldFire &&
       this.player.activeWeapon === "holo-shotgun" &&
       this.player.shotgunReloadPhase !== "none" &&
       this.player.ammo["holo-shotgun"].mag > 0 &&
@@ -5038,11 +5360,21 @@ export class SludgeSquadSimulation {
       !swapBlockingFire
     ) {
       this.dropCarriedFuelCan();
-      this.fireActiveWeapon();
+      do {
+        this.fireActiveWeapon();
+        const carry = Math.min(this.fireCarrySec, this.player.fireCooldownSec);
+        this.player.fireCooldownSec -= carry;
+        this.fireCarrySec -= carry;
+        if (carry <= 0) break;
+      } while (this.player.fireCooldownSec <= 0 && this.player.reloadingSec <= 0);
     }
 
     // Idle unmanned vehicle coasting, leveling & steering recenter
     this.stepUnmannedVehicle(dt);
+  }
+
+  private samplePlayerFootSurface(): FootstepSurface {
+    return sampleFootstepSurface(this.world, this.player.x, this.player.z, this.player.y);
   }
 
   private stepUnmannedVehicle(dt: number): void {
@@ -5204,7 +5536,7 @@ export class SludgeSquadSimulation {
   }
 
   private canRefuelVehicle(): boolean {
-    if (this.player.carryingFuelCanId === null) {
+    if (this.player.carryingFuelCanId === null || this.vehicle.fuel >= this.vehicle.maxFuel - 0.5) {
       return false;
     }
     const dist = Math.hypot(this.player.x - this.vehicle.x, this.player.z - this.vehicle.z);
@@ -5309,7 +5641,11 @@ export class SludgeSquadSimulation {
 
   private canRepairVehicle(): boolean {
     const isWrecked = this.vehicle.disabledSec > 0;
-    const isDamaged = !isWrecked && this.vehicle.armor < this.vehicle.maxArmor * 0.75;
+    // A repair already under way stays valid while skill-check bonuses push armor past the limit
+    const isRepairing =
+      this.interactHoldKind === "repair-vehicle" && this.interactHoldElapsedSec > 0;
+    const isDamaged =
+      !isWrecked && (isRepairing || this.vehicle.armor < this.vehicle.maxArmor * 0.75);
     if (!isWrecked && !isDamaged) {
       return false;
     }
@@ -5418,6 +5754,33 @@ export class SludgeSquadSimulation {
     this.player.shotgunShellsLoaded = 0;
     this.player.shotgunShellsTarget = 0;
     this.reloadStageFlags = 0;
+    this.cancelWeaponCycle();
+  }
+
+  private stepWeaponCycle(dt: number): void {
+    if (this.weaponCycleWeapon === null) {
+      return;
+    }
+    const wasWaiting = this.weaponCycleTimerSec > 0;
+    this.weaponCycleTimerSec -= dt;
+    if (this.weaponCycleTimerSec > 0) {
+      return;
+    }
+    if (wasWaiting) {
+      this.emit({ type: "weapon-cycle", weapon: this.weaponCycleWeapon });
+    }
+    const ratio = -this.weaponCycleTimerSec / WEAPON_CYCLE_DURATION_SEC;
+    if (ratio >= 1) {
+      this.cancelWeaponCycle();
+    } else {
+      this.player.weaponCycleRatio = ratio;
+    }
+  }
+
+  private cancelWeaponCycle(): void {
+    this.weaponCycleTimerSec = 0;
+    this.weaponCycleWeapon = null;
+    this.player.weaponCycleRatio = 0;
   }
 
   private tryStartReload(): boolean {
@@ -5433,6 +5796,7 @@ export class SludgeSquadSimulation {
       return false;
     }
     this.reloadStageFlags = 0;
+    this.cancelWeaponCycle();
     const invMult =
       this.getWeaponRarityReloadMult(weapon) / CLASS_SPECS[this.classId].reloadSpeedMult;
 
@@ -5605,6 +5969,11 @@ export class SludgeSquadSimulation {
       1,
     );
     this.emit({ type: "weapon-fire", weapon });
+    if ((weapon === "holo-shotgun" || weapon === "mk110-sniper") && ammo.mag > 0) {
+      this.weaponCycleTimerSec = WEAPON_CYCLE_DELAY_SEC;
+      this.weaponCycleWeapon = weapon;
+      this.player.weaponCycleRatio = 0;
+    }
 
     const ox = this.player.x;
     const oy =
@@ -5727,7 +6096,7 @@ export class SludgeSquadSimulation {
         return true;
       }
     }
-    return false;
+    return raycastRocks(this.world, ox, oy, oz, ndx, ndy, ndz, dist - 0.1) !== null;
   }
 
   private computePlayerWeaponMuzzlePos(): { x: number; y: number; z: number } {
@@ -5914,7 +6283,7 @@ export class SludgeSquadSimulation {
             true,
           )
         ) {
-          this.damageBlastGate(damage);
+          this.damageBlastGate(damage * GATE_SMALL_ARMS_MULT);
         }
       }
     }
@@ -6027,6 +6396,7 @@ export class SludgeSquadSimulation {
       "none" | "world" | "gate" | "barrel" | "fuel-can" | "nest" | "enemy" | "range-target" =
       "none";
     let worldHitIsTerrain = false;
+    let worldHitIsRock = false;
     let hitBarrel: BarrelSimState | null = null;
     let hitFuelCan: FuelCanSimState | null = null;
     let hitNest: NestSimState | null = null;
@@ -6072,6 +6442,25 @@ export class SludgeSquadSimulation {
         bestDist = dist;
         hitType = box.kind === "blast-gate" ? "gate" : "world";
         worldHitIsTerrain = false;
+      }
+    }
+
+    for (const raycast of ROCK_RAYCASTS) {
+      const rockDist = raycast(this.world, ox, oy, oz, dx, dy, dz, bestDist);
+      if (rockDist !== null) {
+        bestDist = rockDist;
+        hitType = "world";
+        worldHitIsTerrain = false;
+        worldHitIsRock = true;
+      }
+    }
+    for (const kind of LOW_COVER_KINDS) {
+      const coverDist = raycastLowCover(this.world, kind, ox, oy, oz, dx, dy, dz, bestDist);
+      if (coverDist !== null) {
+        bestDist = coverDist;
+        hitType = "world";
+        worldHitIsTerrain = false;
+        worldHitIsRock = kind === "sandbag";
       }
     }
 
@@ -6300,7 +6689,7 @@ export class SludgeSquadSimulation {
         impNy = n.y;
         impNz = n.z;
       } else {
-        impactSurface = "metal";
+        impactSurface = worldHitIsRock ? "mud" : "metal";
       }
       this.pushBulletImpactVfx(endX, endY, endZ, impNx, impNy, impNz, impactSurface);
     }
@@ -6344,7 +6733,9 @@ export class SludgeSquadSimulation {
     } else if (hitType === "fuel-can" && hitFuelCan) {
       this.detonateFuelCan(hitFuelCan);
     } else if (hitType === "gate") {
-      this.damageBlastGate(damage);
+      this.damageBlastGate(
+        damage * (this.player.inVehicle ? GATE_TURRET_MULT : GATE_SMALL_ARMS_MULT),
+      );
     }
   }
 
@@ -6517,7 +6908,7 @@ export class SludgeSquadSimulation {
           )
         ) {
           hitCount += 1;
-          this.damageBlastGate(baseDamage);
+          this.damageBlastGate(baseDamage * GATE_SMALL_ARMS_MULT);
         }
       }
     }
@@ -6529,17 +6920,30 @@ export class SludgeSquadSimulation {
     this.emit({ type: "melee-swing", hitCount, meleeWeapon: meleeId });
   }
 
-  private throwGrenade(): void {
-    this.player.grenades -= 1;
-    this.player.grenadeCooldownSec = GRENADE_COOLDOWN_SEC;
-    this.player.grenadeThrowTimerSec = GRENADE_THROW_ANIM_SEC;
+  /** Going down or boarding during the wind-up keeps the throwable and makes it ready again. */
+  private cancelPendingThrow(): void {
+    if (!this.throwPending) {
+      return;
+    }
+    this.throwPending = false;
+    this.player.grenadeThrowTimerSec = 0;
+    this.player.grenadeCooldownSec = 0;
+  }
 
+  private releaseThrowable(): void {
+    this.player.grenades -= 1;
+
+    const sinPitch = Math.sin(this.player.pitch);
     const cosPitch = Math.cos(this.player.pitch);
     const fx = Math.sin(this.player.yaw) * cosPitch;
     const fy = -Math.sin(this.player.pitch);
     const fz = Math.cos(this.player.yaw) * cosPitch;
     const rightX = Math.cos(this.player.yaw);
     const rightZ = -Math.sin(this.player.yaw);
+    const upX = Math.sin(this.player.yaw) * sinPitch;
+    const upZ = Math.cos(this.player.yaw) * sinPitch;
+    const eyeY =
+      this.player.y + (this.player.crouching ? PLAYER_EYE_HEIGHT - 0.52 : PLAYER_EYE_HEIGHT);
     const throwable = this.player.equippedThrowable;
     const projKind =
       throwable === "molotov"
@@ -6549,16 +6953,15 @@ export class SludgeSquadSimulation {
           : "grenade";
     this.spawnProjectile({
       kind: projKind,
-      x: this.player.x + fx * 0.9 - rightX * 0.18,
-      y: this.player.y + PLAYER_EYE_HEIGHT - 0.18,
-      z: this.player.z + fz * 0.9 - rightZ * 0.18,
+      x: this.player.x + fx * THROW_FWD_M - upX * THROW_DOWN_M - rightX * THROW_LEFT_M,
+      y: eyeY + fy * THROW_FWD_M - cosPitch * THROW_DOWN_M,
+      z: this.player.z + fz * THROW_FWD_M - upZ * THROW_DOWN_M - rightZ * THROW_LEFT_M,
       vx: fx * 17.5,
       vy: fy * 13.0 + 6.2,
       vz: fz * 17.5,
       ttlSec: projKind === "grenade" ? GRENADE_FUSE_SEC : 2.5,
       fromPlayer: true,
     });
-    this.emit({ type: "grenade-bounce", x: this.player.x, z: this.player.z });
   }
 
   private activateClassSkill(): void {
@@ -6837,7 +7240,10 @@ export class SludgeSquadSimulation {
     let dxMove = Math.sin(this.vehicle.yaw) * this.vehicle.speed * dt;
     let dzMove = Math.cos(this.vehicle.yaw) * this.vehicle.speed * dt;
 
-    if (input.winchHeld) {
+    if (!input.winchHeld) {
+      this.winchAwaitingRelease = false;
+    }
+    if (input.winchHeld && !this.winchAwaitingRelease) {
       if (this.stepVehicleWinch(dt, throttle)) {
         dxMove = this.winchPullScratch.dx;
         dzMove = this.winchPullScratch.dz;
@@ -6848,9 +7254,11 @@ export class SludgeSquadSimulation {
 
     const canRamBarrels =
       Math.abs(this.vehicle.speed) >= VEHICLE_ROADKILL_SPEED && this.vehicle.disabledSec <= 0;
+    const intendedX = this.vehicle.x + dxMove;
+    const intendedZ = this.vehicle.z + dzMove;
     const resolved = this.resolveDynamicCollisions(
-      this.vehicle.x + dxMove,
-      this.vehicle.z + dzMove,
+      intendedX,
+      intendedZ,
       VEHICLE_RADIUS,
       false,
       !canRamBarrels,
@@ -6858,8 +7266,12 @@ export class SludgeSquadSimulation {
     );
     this.vehicle.x = resolved.x;
     this.vehicle.z = resolved.z;
-    if (resolved.collided && !this.vehicle.winchActive) {
-      this.vehicle.speed *= 0.35;
+    this.vehicleContactSec = Math.max(0, this.vehicleContactSec - dt);
+    const boss = this.findLivingBoss();
+    const hitBoss = boss !== null && this.stopPlayerAtBoss(boss);
+    // A ram keeps its speed for `checkVehicleImpacts`, which deals the damage and bounces the hull off
+    if (hitBoss ? !this.canRamBoss(boss) : resolved.collided && !this.vehicle.winchActive) {
+      this.applyVehicleContact(dt, this.vehicle.x - intendedX, this.vehicle.z - intendedZ);
     }
 
     const slipDir = throttle > 0.05 ? 1 : throttle < -0.05 ? -1 : 0;
@@ -6896,12 +7308,24 @@ export class SludgeSquadSimulation {
       this.vehicle.wheelSlip = 0;
     }
 
-    // Hard high-speed sideswipe shakes clingers off the hull!
-    if (
+    if (this.vehicleCameraMode === "cab") {
+      const lean = wrapAngleRad(this.vehicle.turretYaw - this.vehicle.yaw);
+      this.vehicle.turretYaw = wrapAngleRad(
+        this.vehicle.yaw + clamp(lean, -CAB_MAX_LEAN_YAW_RAD, CAB_MAX_LEAN_YAW_RAD, 0),
+      );
+    }
+
+    // Swerving shakes clingers off: at once at high speed, after a moment at the pace a loaded hull allows
+    const swerving =
       this.vehicle.clingerCount > 0 &&
-      Math.abs(this.vehicle.speed) >= 13.0 &&
-      Math.abs(steer) > 0.6
+      Math.abs(steer) > 0.6 &&
+      Math.abs(this.vehicle.speed) >= CLINGER_SHAKE_MIN_SPEED;
+    this.clingerShakeSec = swerving ? this.clingerShakeSec + dt : 0;
+    if (
+      swerving &&
+      (Math.abs(this.vehicle.speed) >= 13.0 || this.clingerShakeSec >= CLINGER_SHAKE_SEC)
     ) {
+      this.clingerShakeSec = 0;
       this.peelAllVehicleClingers(45, 16);
     }
 
@@ -6925,13 +7349,63 @@ export class SludgeSquadSimulation {
 
     // Roof HMG Turret
     if (input.fireHeld && this.vehicle.turretCooldownSec <= 0) {
-      this.fireVehicleTurret();
+      do {
+        this.fireVehicleTurret();
+        const carry = Math.min(this.turretCarrySec, this.vehicle.turretCooldownSec);
+        this.vehicle.turretCooldownSec -= carry;
+        this.turretCarrySec -= carry;
+        if (carry <= 0) break;
+      } while (this.vehicle.turretCooldownSec <= 0);
     }
 
     // EMP Shockwave Blast
     if (input.empPressed && this.vehicle.empCooldownSec <= 0) {
       this.triggerVehicleEmp();
     }
+  }
+
+  /**
+   * Contact response from the push-out vector. A new contact removes the part of the speed driving
+   * into the surface, so glancing hits slide and head-on hits stop; staying on the surface then costs
+   * mild friction while the nose is turned to run along it.
+   */
+  private applyVehicleContact(dt: number, pushX: number, pushZ: number): void {
+    const v = this.vehicle;
+    const pushLen = Math.hypot(pushX, pushZ);
+    if (pushLen < 1e-6 || v.speed === 0) {
+      return;
+    }
+    const nx = pushX / pushLen;
+    const nz = pushZ / pushLen;
+    const travel = Math.sign(v.speed);
+    const dirX = Math.sin(v.yaw) * travel;
+    const dirZ = Math.cos(v.yaw) * travel;
+    const into = Math.min(1, -(dirX * nx + dirZ * nz));
+    if (into <= 0) {
+      return;
+    }
+    const isNewContact =
+      this.vehicleContactSec <= 0 ||
+      nx * this.vehicleContactNx + nz * this.vehicleContactNz < VEHICLE_SAME_SURFACE_DOT;
+    this.vehicleContactSec = VEHICLE_CONTACT_MEMORY_SEC;
+    this.vehicleContactNx = nx;
+    this.vehicleContactNz = nz;
+
+    if (into >= VEHICLE_HEAD_ON_INTO) {
+      v.speed = 0;
+      return;
+    }
+    v.speed *= isNewContact
+      ? Math.sqrt(1 - into * into)
+      : Math.exp(-VEHICLE_SCRAPE_FRICTION * into * dt);
+
+    const alongX = dirX + nx * into;
+    const alongZ = dirZ + nz * into;
+    const turn = wrapAngleRad(Math.atan2(alongX, alongZ) - Math.atan2(dirX, dirZ));
+    const grip = Math.min(1, Math.abs(v.speed) / 5.5);
+    const yawDelta = turn * grip * (1 - Math.exp(-VEHICLE_SCRAPE_ALIGN_RATE * dt));
+    v.yaw = wrapAngleRad(v.yaw + yawDelta);
+    v.turretYaw = wrapAngleRad(v.turretYaw + yawDelta);
   }
 
   private stepVehicleWinch(dt: number, throttle: number): boolean {
@@ -6953,6 +7427,7 @@ export class SludgeSquadSimulation {
 
     if (this.vehicle.winchPullingGate && this.blastGateOpen) {
       this.detachWinch();
+      this.winchAwaitingRelease = true;
       return false;
     }
 
@@ -6963,6 +7438,7 @@ export class SludgeSquadSimulation {
     if (dist > WINCH_MAX_RANGE + 5) {
       this.emit({ type: "winch-cable-snap" });
       this.detachWinch();
+      this.winchAwaitingRelease = true;
       return false;
     }
 
@@ -6976,6 +7452,7 @@ export class SludgeSquadSimulation {
       this.blastGatePullSec += dt * classSpec.winchPullMult;
       if (this.blastGatePullSec >= WINCH_GATE_PULL_SEC) {
         this.openBlastGate();
+        this.winchAwaitingRelease = true;
       }
       return false;
     }
@@ -6983,6 +7460,7 @@ export class SludgeSquadSimulation {
     // Pulling toward a sturdy winch pylon — steady, methodical taut-cable draw without catapulting
     if (dist <= 3.2) {
       this.detachWinch();
+      this.winchAwaitingRelease = true;
       return false;
     }
 
@@ -7028,6 +7506,11 @@ export class SludgeSquadSimulation {
     );
   }
 
+  private canRamBoss(boss: EnemySimState): boolean {
+    const readyAt = this.vehicleRamCooldownByEnemyId.get(boss.id);
+    return this.canVehicleImpact() && (readyAt === undefined || this.visualTimeSec >= readyAt);
+  }
+
   private checkVehicleImpacts(): void {
     if (!this.canVehicleImpact()) {
       return;
@@ -7037,15 +7520,16 @@ export class SludgeSquadSimulation {
     const fz = Math.cos(this.vehicle.yaw) * Math.sign(this.vehicle.speed || 1);
 
     for (const enemy of this.enemies) {
-      if (!enemy.alive) continue;
+      // Zombies already hanging on the hull are shaken off, not run over
+      if (!enemy.alive || enemy.clingingSlot >= 0) continue;
       const dx = enemy.x - this.vehicle.x;
       const dz = enemy.z - this.vehicle.z;
-      const maxHitR = 2.65 + enemy.radius;
+      const maxHitR =
+        2.65 + (enemy.kind === "slob-boss" ? BOSS_BODY_RADIUS_M + 0.25 : enemy.radius);
       if (dx * dx + dz * dz > maxHitR * maxHitR) continue;
 
       if (enemy.kind === "slob-boss") {
-        const ramCooldownUntil = this.vehicleRamCooldownByEnemyId.get(enemy.id);
-        if (ramCooldownUntil !== undefined && this.visualTimeSec < ramCooldownUntil) {
+        if (!this.canRamBoss(enemy)) {
           continue;
         }
         this.vehicleRamCooldownByEnemyId.set(enemy.id, this.visualTimeSec + 0.5);
@@ -7084,22 +7568,61 @@ export class SludgeSquadSimulation {
     }
   }
 
-  private updateVehicleTurretAim(): void {
-    const cam = computeVehicleChaseCameraPose(
+  /** The camera the player is looking through, so shots and pings follow the crosshair. */
+  private computeVehicleAimCamera(): VehicleChaseCameraPose {
+    const v = this.vehicle;
+    if (this.vehicleCameraMode === "cab") {
+      return computeVehicleCabCameraPose(
+        v.kind,
+        v.x,
+        v.y - v.mudDepth * VEHICLE_MUD_SINK_M,
+        v.z,
+        v.yaw,
+        v.turretYaw,
+        v.turretPitch,
+        v.pitchTilt,
+        v.rollTilt,
+        this.chaseCamScratch,
+      );
+    }
+    return computeVehicleChaseCameraPose(
       this.world.arenaHalfExtent,
-      this.vehicle.x,
-      this.vehicle.y,
-      this.vehicle.z,
-      this.vehicle.turretYaw,
-      this.vehicle.turretPitch,
+      v.x,
+      v.y,
+      v.z,
+      v.turretYaw,
+      v.turretPitch,
       this.chaseCamScratch,
     );
+  }
+
+  private computeGunPivot(): { x: number; y: number; z: number } {
+    const v = this.vehicle;
+    return computeVehicleGunPivot(
+      v.kind,
+      v.x,
+      v.y - v.mudDepth * VEHICLE_MUD_SINK_M,
+      v.z,
+      v.yaw,
+      v.pitchTilt,
+      v.rollTilt,
+      this.gunPivotScratch,
+    );
+  }
+
+  private updateVehicleTurretAim(): void {
+    const cam = this.computeVehicleAimCamera();
     const cosPitch = Math.cos(cam.pitch);
     const dx = Math.sin(cam.yaw) * cosPitch;
     const dy = -Math.sin(cam.pitch);
     const dz = Math.cos(cam.yaw) * cosPitch;
 
-    const minHitDist = 11.2;
+    // Scenery beside the vehicle is ignored in chase view, but anything past the hull can be aimed at
+    const minHitDist = this.vehicleCameraMode === "cab" ? 0.4 : 11.2;
+    const hullDist =
+      ((this.vehicle.x - cam.x) * dx + (this.vehicle.z - cam.z) * dz) /
+      Math.max(0.01, dx * dx + dz * dz);
+    const minTargetDist = Math.max(0.4, hullDist + 0.3);
     let bestDist = VEHICLE_TURRET_RANGE + 10;
 
     // 1. World solid walls/buildings + Blast Gate
@@ -7148,7 +7671,7 @@ export class SludgeSquadSimulation {
         1.45,
         bestDist,
       );
-      if (hit && hit.dist >= minHitDist && hit.dist < bestDist) {
+      if (hit && hit.dist >= minTargetDist && hit.dist < bestDist) {
         bestDist = hit.dist;
       }
     }
@@ -7170,7 +7693,7 @@ export class SludgeSquadSimulation {
         4.6,
         bestDist,
       );
-      if (hit && hit.dist >= minHitDist && hit.dist < bestDist) {
+      if (hit && hit.dist >= minTargetDist && hit.dist < bestDist) {
         bestDist = hit.dist;
       }
     }
@@ -7192,7 +7715,7 @@ export class SludgeSquadSimulation {
         enemy.height,
         bestDist,
       );
-      if (hit && hit.dist >= minHitDist && hit.dist < bestDist) {
+      if (hit && hit.dist >= minTargetDist && hit.dist < bestDist) {
         bestDist = hit.dist;
       }
     }
@@ -7203,6 +7726,20 @@ export class SludgeSquadSimulation {
       bestDist = terrainHit;
     }
 
+    const { x: turretX, y: turretY, z: turretZ } = this.computeGunPivot();
+    if (this.vehicle.kind === "thunder") {
+      // The camera and the nozzle are metres apart, so a far aim point would leave the end of the
+      // flame well off the crosshair. Meet the crosshair where the flame ends instead.
+      const fx = cam.x - turretX;
+      const fy = cam.y - turretY;
+      const fz = cam.z - turretZ;
+      const b = fx * dx + fy * dy + fz * dz;
+      const c = fx * fx + fy * fy + fz * fz - THUNDER_FLAME_RANGE_M * THUNDER_FLAME_RANGE_M;
+      if (c < 0) {
+        bestDist = Math.min(bestDist, -b + Math.sqrt(b * b - c));
+      }
+    }
+
     const aimX = cam.x + dx * bestDist;
     const aimZ = cam.z + dz * bestDist;
     const aimY = Math.max(sampleTerrainHeight(aimX, aimZ) + 0.05, cam.y + dy * bestDist);
@@ -7210,10 +7747,6 @@ export class SludgeSquadSimulation {
     this.turretAimScratch.y = aimY;
     this.turretAimScratch.z = aimZ;
 
-    const mudSink = this.vehicle.mudDepth * 0.14;
-    const turretY = this.vehicle.y + TURRET_PIVOT_HEIGHT - mudSink;
-    const turretX = this.vehicle.x + Math.sin(this.vehicle.yaw) * TURRET_PIVOT_LOCAL_Z;
-    const turretZ = this.vehicle.z + Math.cos(this.vehicle.yaw) * TURRET_PIVOT_LOCAL_Z;
     const tx = aimX - turretX;
     const ty = aimY - turretY;
     const tz = aimZ - turretZ;
@@ -7228,6 +7761,12 @@ export class SludgeSquadSimulation {
   }
 
   private fireVehicleTurret(): void {
+    this.vehicleGunFiring = true;
+    this.fireVehicleGun();
+    this.vehicleGunFiring = false;
+  }
+
+  private fireVehicleGun(): void {
     const vKind = this.vehicle.kind;
     this.vehicle.turretCooldownSec =
       vKind === "thunder" ? 1 / 12 : vKind === "ambulance" ? 1 / 9 : VEHICLE_TURRET_INTERVAL_SEC;
@@ -7237,22 +7776,19 @@ export class SludgeSquadSimulation {
       this.emit({ type: "turret-fire", x: this.vehicle.x, z: this.vehicle.z });
     }
 
-    const mudSink = this.vehicle.mudDepth * 0.14;
-    const turretY = this.vehicle.y + TURRET_PIVOT_HEIGHT - mudSink;
-    const turretX = this.vehicle.x + Math.sin(this.vehicle.yaw) * TURRET_PIVOT_LOCAL_Z;
-    const turretZ = this.vehicle.z + Math.cos(this.vehicle.yaw) * TURRET_PIVOT_LOCAL_Z;
+    const { x: turretX, y: turretY, z: turretZ } = this.computeGunPivot();
     const classDmgMult = CLASS_SPECS[this.classId].damageMult;
 
     if (vKind === "thunder") {
-      // Thunder Pyro Pickup: Rear-Bed Heavy Flamethrower Turret (24m cone, occluded by walls, ignites horde + objectives + ground fire!)
+      // Thunder Pyro Pickup: Rear-Bed Heavy Flamethrower Turret (cone, occluded by walls, ignites horde + objectives + ground fire!)
       this.vehicle.fuel = Math.max(0, this.vehicle.fuel - 0.04);
       const yaw = this.vehicle.turretAimYaw;
       const flatFx = Math.sin(yaw);
       const flatFz = Math.cos(yaw);
-      const flameRange = 24;
+      const flameRange = THUNDER_FLAME_RANGE_M;
       const rangeSq = flameRange * flameRange;
       const coneCos = 0.86;
-      const flameDmg = 22 * classDmgMult;
+      const flameDmg = THUNDER_FLAME_DAMAGE * classDmgMult;
       let patchX: number | null = null;
       let patchZ: number | null = null;
       for (const enemy of this.enemies) {
@@ -7346,7 +7882,7 @@ export class SludgeSquadSimulation {
               true,
             )
           ) {
-            this.damageBlastGate(flameDmg);
+            this.damageBlastGate(flameDmg * GATE_TURRET_MULT);
           }
         }
       }
@@ -7364,8 +7900,14 @@ export class SludgeSquadSimulation {
         0.1,
       );
       if (this.flamethrowerFirePatchCooldownSec <= 0) {
-        const fx = patchX ?? turretX + flatFx * 11;
-        const fz = patchZ ?? turretZ + flatFz * 11;
+        // With nothing caught in the flame, light the ground it is pointed at
+        const aimDist = Math.hypot(
+          this.turretAimScratch.x - turretX,
+          this.turretAimScratch.z - turretZ,
+        );
+        const groundDist = clamp(aimDist, 5, flameRange * 0.75, 11);
+        const fx = patchX ?? turretX + flatFx * groundDist;
+        const fz = patchZ ?? turretZ + flatFz * groundDist;
         if (
           patchX !== null ||
           !this.isOccludedByWorld(
@@ -7394,11 +7936,12 @@ export class SludgeSquadSimulation {
     const dx = Math.sin(yaw) * Math.cos(pitch);
     const dy = -Math.sin(pitch);
     const dz = Math.cos(yaw) * Math.cos(pitch);
-    const baseDmg = vKind === "ambulance" ? 22 : VEHICLE_TURRET_DAMAGE;
+    const baseDmg = vKind === "ambulance" ? AMBULANCE_SMG_DAMAGE : VEHICLE_TURRET_DAMAGE;
     const damage = baseDmg * classDmgMult;
 
     // Alternate left & right twin barrel tips so tracers erupt visibly from the rotating barrels
-    const barrelSide = this.turretBarrelParity * 0.08;
+    const mount = VEHICLE_GUN_MOUNTS[vKind];
+    const barrelSide = this.turretBarrelParity * mount.barrelSide;
     if (this.turretBarrelParity < 0) {
       this.vehicle.turretRecoilLeft = 1;
     } else {
@@ -7407,9 +7950,9 @@ export class SludgeSquadSimulation {
     this.turretBarrelParity = -this.turretBarrelParity;
     const rightX = Math.cos(yaw);
     const rightZ = -Math.sin(yaw);
-    const muzzleX = turretX + dx * TURRET_MUZZLE_OFFSET + rightX * barrelSide;
-    const muzzleY = turretY + dy * TURRET_MUZZLE_OFFSET + 0.04;
-    const muzzleZ = turretZ + dz * TURRET_MUZZLE_OFFSET + rightZ * barrelSide;
+    const muzzleX = turretX + dx * mount.muzzle + rightX * barrelSide;
+    const muzzleY = turretY + dy * mount.muzzle + 0.04;
+    const muzzleZ = turretZ + dz * mount.muzzle + rightZ * barrelSide;
 
     this.fireHitscanRay(
       turretX,
@@ -7541,7 +8084,7 @@ export class SludgeSquadSimulation {
       this.emit({ type: "ambulance-heal-pulse", x: this.vehicle.x, z: this.vehicle.z });
       this.pushExplosionVfx(this.vehicle.x, this.vehicle.y + 1.2, this.vehicle.z, 11, "#32D94E");
       if (!this.player.downed) {
-        const healCap = Math.max(this.player.maxHp, 130);
+        const healCap = Math.max(this.player.maxHp, this.player.hp, 130);
         this.player.hp = Math.min(healCap, this.player.hp + 38);
         this.player.sludgeContamination = 0;
       }
@@ -8536,12 +9079,20 @@ export class SludgeSquadSimulation {
         p.vy -= BOSS_ARTILLERY_GRAVITY * dt;
       }
 
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.z += p.vz * dt;
+      // Boulders are not box colliders, so test this step's path against the drawn rock
+      const moveX = p.vx * dt;
+      const moveY = p.vy * dt;
+      const moveZ = p.vz * dt;
+      const boulderStep =
+        raycastBoulders(this.world, p.x, p.y, p.z, moveX, moveY, moveZ, 1) ??
+        raycastRocks(this.world, p.x, p.y, p.z, moveX, moveY, moveZ, 1);
+      const stepDt = boulderStep === null ? dt : dt * boulderStep;
+      p.x += p.vx * stepDt;
+      p.y += p.vy * stepDt;
+      p.z += p.vz * stepDt;
 
       const groundY = sampleTerrainHeight(p.x, p.z);
-      let impacted = p.ttlSec <= 0;
+      let impacted = p.ttlSec <= 0 || boulderStep !== null;
 
       if (!impacted && p.y <= groundY + 0.14) {
         if (p.kind === "grenade") {
@@ -8698,6 +9249,7 @@ export class SludgeSquadSimulation {
         );
       } else if (p.kind === "mortar") {
         this.spawnGroundFirePatch(p.x, p.z, 2.6, 4.0);
+        this.hitSource = "defense";
         this.triggerAreaExplosion(
           p.x,
           Math.max(groundY + 0.5, p.y),
@@ -8709,6 +9261,7 @@ export class SludgeSquadSimulation {
           true,
           22,
         );
+        this.hitSource = "player";
       } else if (p.kind === "fireball") {
         const masteryMult = this.getActiveClassLevel("strike") >= 15 ? 1.2 : 1.0;
         this.spawnGroundFirePatch(p.x, p.z, 3.0, 5.5);
@@ -9011,9 +9564,8 @@ export class SludgeSquadSimulation {
       this.vehicle.maxArmor,
       this.vehicle.armor + Math.round(this.vehicle.maxArmor * 0.5),
     );
-    if (this.vehicle.disabledSec > 0) {
-      this.vehicle.disabledSec = 0;
-    }
+    this.vehicle.disabledSec = 0;
+    this.vehicle.wrecked = false;
 
     if (!this.lootedCrateIds.has(crate.id)) {
       this.lootedCrateIds.add(crate.id);
@@ -9038,9 +9590,11 @@ export class SludgeSquadSimulation {
       return;
     }
     this.blastGateHp = Math.max(0, this.blastGateHp - amount);
-    this.player.hitMarkerSec = 0.14;
-    this.player.hitMarkerCrit = false;
-    this.player.hitMarkerKind = "hit";
+    if (this.hitSource === "player") {
+      this.player.hitMarkerSec = 0.14;
+      this.player.hitMarkerCrit = false;
+      this.player.hitMarkerKind = "hit";
+    }
     if (this.blastGateHp <= 0) {
       this.openBlastGate();
     }
@@ -9052,10 +9606,12 @@ export class SludgeSquadSimulation {
     }
     nest.hp = Math.max(0, nest.hp - amount);
     nest.hitFlashSec = 0.14;
-    this.player.hitMarkerSec = 0.14;
-    this.player.hitMarkerCrit = false;
-    this.player.hitMarkerKind = nest.hp <= 0 ? "kill" : "hit";
-    this.emit({ type: "enemy-hit", crit: false });
+    if (this.hitSource === "player") {
+      this.player.hitMarkerSec = 0.14;
+      this.player.hitMarkerCrit = false;
+      this.player.hitMarkerKind = nest.hp <= 0 ? "kill" : "hit";
+      this.emit({ type: "enemy-hit", crit: false });
+    }
 
     if (nest.hp <= 0) {
       nest.destroyed = true;
@@ -9107,7 +9663,10 @@ export class SludgeSquadSimulation {
     if (!enemy.alive || !Number.isFinite(amount) || amount <= 0) {
       return enemy.alive;
     }
-    const effectiveAmount = enemy.skunkBuffedSec > 0 ? amount * SKUNK_INCOMING_DMG_MULT : amount;
+    let effectiveAmount = enemy.skunkBuffedSec > 0 ? amount * SKUNK_INCOMING_DMG_MULT : amount;
+    if (this.vehicleGunFiring && enemy.kind === "slob-boss") {
+      effectiveAmount *= BOSS_VEHICLE_GUN_MULT;
+    }
     enemy.hp -= effectiveAmount;
     if (enemy.id === this.player.snaredByEnemyId && this.player.snareBreakHp > 0) {
       this.player.snareBreakHp = Math.max(0, this.player.snareBreakHp - effectiveAmount);
@@ -9118,10 +9677,12 @@ export class SludgeSquadSimulation {
     }
     if (!silentHit) {
       enemy.hitFlashSec = 0.14;
-      this.player.hitMarkerSec = enemy.hp <= 0 ? 0.22 : 0.16;
-      this.player.hitMarkerCrit = crit;
-      this.player.hitMarkerKind = enemy.hp <= 0 ? "kill" : crit ? "crit" : "hit";
-      this.emit({ type: "enemy-hit", crit });
+      if (this.hitSource === "player") {
+        this.player.hitMarkerSec = enemy.hp <= 0 ? 0.22 : 0.16;
+        this.player.hitMarkerCrit = crit;
+        this.player.hitMarkerKind = enemy.hp <= 0 ? "kill" : crit ? "crit" : "hit";
+        this.emit({ type: "enemy-hit", crit });
+      }
     }
     if (crit) {
       this.stats.crits += 1;
@@ -9169,7 +9730,8 @@ export class SludgeSquadSimulation {
       const isLaunch =
         enemy.kind !== "slob-boss" && enemy.kind !== "goon" && (roadkill || knockback >= 11);
       enemy.deathStyle = isLaunch ? "launch" : "collapse";
-      enemy.deathDurationSec = isLaunch ? 0.72 : 0.52;
+      enemy.deathDurationSec =
+        enemy.kind === "slob-boss" ? BOSS_DEATH_ANIM_SEC : isLaunch ? 0.72 : 0.52;
       // Fall backward when struck from the front, or forward when struck from behind
       const facingDot = Math.sin(enemy.yaw) * knockX + Math.cos(enemy.yaw) * knockZ;
       if (Math.abs(facingDot) > 0.15) {
@@ -9177,7 +9739,7 @@ export class SludgeSquadSimulation {
       } else {
         enemy.deathFallDir = enemy.id % 2 === 0 ? -1 : 1;
       }
-      enemy.ragdollSec = enemy.kind === "slob-boss" ? 0.65 : CORPSE_LIFETIME_SEC;
+      enemy.ragdollSec = CORPSE_LIFETIME_SEC;
       if (enemy.burnSec > 0) {
         enemy.charred = true;
       }
@@ -9214,10 +9776,13 @@ export class SludgeSquadSimulation {
       }
 
       this.stats.kills += 1;
+      if (typeof this.hitSource === "number") {
+        this.botKills[this.hitSource] += 1;
+      }
       if (enemy.kind === "goon") this.goonKills += 1;
       if (roadkill) this.stats.roadkills += 1;
       if (melee) this.stats.meleeKills += 1;
-      this.emit({ type: "enemy-killed", kind: enemy.kind, roadkill });
+      this.emit({ type: "enemy-killed", kind: enemy.kind, roadkill, x: enemy.x, z: enemy.z });
 
       if (enemy.kind === "slob-boss") {
         this.pushKillFeed("SLOB SLAIN", 800, crit);
@@ -9416,7 +9981,8 @@ export class SludgeSquadSimulation {
       amount <= 0 ||
       this.mode !== "playing" ||
       this.player.downed ||
-      this.player.dodgeSec > 0.06
+      this.player.dodgeSec > 0.06 ||
+      (this.player.reviveGraceSec ?? 0) > 0
     ) {
       return;
     }
@@ -9515,7 +10081,7 @@ export class SludgeSquadSimulation {
         this.churchWaveRemainingSec = Math.max(0, this.churchWaveRemainingSec - dt);
         this.churchReinforceTimerSec -= dt;
         if (this.churchReinforceTimerSec <= 0) {
-          this.churchReinforceTimerSec = 5.5 / op.swarmMult;
+          this.churchReinforceTimerSec = CHURCH_REINFORCE_SEC / op.swarmMult;
           const side = this.nextRandom() > 0.5 ? 16 : -16;
           this.spawnHordeAround(
             side,
@@ -9572,7 +10138,7 @@ export class SludgeSquadSimulation {
     // Extraction holdout wave pressure
     this.extractionWaveTimerSec -= dt;
     if (this.extractionWaveTimerSec <= 0) {
-      this.extractionWaveTimerSec = 5.0 / op.swarmMult;
+      this.extractionWaveTimerSec = EXTRACTION_WAVE_SEC / op.swarmMult;
       const angle = this.nextRandom() * Math.PI * 2;
       const sx = this.world.extractionCenter.x + Math.cos(angle) * 22;
       const sz = clamp(this.world.extractionCenter.z + Math.sin(angle) * 22, 46, 86);
@@ -9585,6 +10151,49 @@ export class SludgeSquadSimulation {
       );
       this.emit({ type: "horde-roar", x: sx, z: sz });
     }
+  }
+
+  /** Probes 55 degrees to each side, 1.6 m ahead, and picks the open side to slip past a pillar. */
+  private pickSteerBias(
+    x: number,
+    z: number,
+    nx: number,
+    nz: number,
+    radius: number,
+    current: SteerBias,
+    id: number,
+  ): SteerBias {
+    const leftClear = this.isSteerProbeClear(x, z, nx, nz, 0.5735764, 0.819152, radius);
+    const rightClear = this.isSteerProbeClear(x, z, nx, nz, 0.5735764, -0.819152, radius);
+    if (leftClear !== rightClear) {
+      return leftClear ? 1 : -1;
+    }
+    const side = current !== 0 ? Math.sign(current) : id % 2 === 0 ? 1 : -1;
+    if (leftClear) {
+      return side > 0 ? 1 : -1;
+    }
+    // Wedged between two obstacles: back out on whichever side is open behind
+    const backClear = this.isSteerProbeClear(x, z, nx, nz, -0.4741, side * 0.8805, radius);
+    return side > 0 === backClear ? 2 : -2;
+  }
+
+  private isSteerProbeClear(
+    x: number,
+    z: number,
+    nx: number,
+    nz: number,
+    along: number,
+    across: number,
+    radius: number,
+  ): boolean {
+    return !resolveCircleWorldCollisions(
+      this.world,
+      this.blastGateOpen,
+      x + (nx * along - nz * across) * 1.6,
+      z + (nx * across + nz * along) * 1.6,
+      radius,
+      this.obstacleScratch,
+    ).collided;
   }
 
   private isSlowedByBarbedWire(x: number, z: number): boolean {
@@ -9683,7 +10292,10 @@ export class SludgeSquadSimulation {
 
       if (!enemy.alive) {
         enemy.deathElapsedSec += dt;
-        enemy.ragdollSec -= dt;
+        // The boss body stays where it fell until the mission ends
+        if (enemy.kind !== "slob-boss") {
+          enemy.ragdollSec -= dt;
+        }
         if (enemy.burnSec > 0) {
           enemy.burnSec = Math.max(0, enemy.burnSec - dt * 4);
         }
@@ -9935,7 +10547,12 @@ export class SludgeSquadSimulation {
       const sdz = steerTargetZ - enemy.z;
       const steerDist = Math.sqrt(sdx * sdx + sdz * sdz);
 
-      enemy.yaw = Math.atan2(sdx, sdz);
+      // Walk around long walls instead of pressing against them
+      const detouring =
+        !luredByBait && sampleNavDetour(this.playerNav, enemy.x, enemy.z, this.navDirScratch);
+      const detourX = this.navDirScratch.x;
+      const detourZ = this.navDirScratch.z;
+      enemy.yaw = detouring ? Math.atan2(detourX, detourZ) : Math.atan2(sdx, sdz);
 
       const bdx = enemy.x - this.barricade.x;
       const bdz = enemy.z - this.barricade.z;
@@ -9956,22 +10573,15 @@ export class SludgeSquadSimulation {
             ? 24
             : enemy.kind === "snare"
               ? SNARE_RANGE * 0.88
-              : spec.attackRange * 0.85;
-      if (steerDist > stopDist && steerDist > 0.01) {
-        let dirX = sdx / steerDist;
-        let dirZ = sdz / steerDist;
-        // Blend sticky 2-whisker tangential steering when navigating around pillars/boulders
-        if (enemy.stuckSec > 0 && enemy.steerBiasDir !== 0) {
-          const tanX = -dirZ * enemy.steerBiasDir;
-          const tanZ = dirX * enemy.steerBiasDir;
-          dirX = dirX * 0.35 + tanX * 0.65;
-          dirZ = dirZ * 0.35 + tanZ * 0.65;
-          const dLen = Math.hypot(dirX, dirZ);
-          if (dLen > 1e-4) {
-            dirX /= dLen;
-            dirZ /= dLen;
-          }
-        }
+              : enemy.kind === "slob-boss" && this.player.inVehicle
+                ? BOSS_STOP_DIST_VEHICLE_M
+                : spec.attackRange * 0.85;
+      if ((detouring || steerDist > stopDist) && steerDist > 0.01) {
+        const baseNx = detouring ? detourX : sdx / steerDist;
+        const baseNz = detouring ? detourZ : sdz / steerDist;
+        const bias = enemy.stuckSec > 0 ? enemy.steerBiasDir : 0;
+        const dirX = steerAroundX(baseNx, baseNz, bias);
+        const dirZ = steerAroundZ(baseNx, baseNz, bias);
         const prevX = enemy.x;
         const prevZ = enemy.z;
         const resolved = this.resolveDynamicCollisions(
@@ -9986,36 +10596,15 @@ export class SludgeSquadSimulation {
         enemy.z = resolved.z;
         const movedDist = Math.hypot(enemy.x - prevX, enemy.z - prevZ);
         if ((resolved.collided || movedDist < moveSpeed * dt * 0.35) && moveSpeed > 0.5) {
-          // 2-whisker zero-alloc probe at +/-55 deg, 1.6m ahead
-          const baseNx = sdx / steerDist;
-          const baseNz = sdz / steerDist;
-          const cos55 = 0.5735764;
-          const sin55 = 0.819152;
-          const leftRes = resolveCircleWorldCollisions(
-            this.world,
-            this.blastGateOpen,
-            prevX + (baseNx * cos55 - baseNz * sin55) * 1.6,
-            prevZ + (baseNx * sin55 + baseNz * cos55) * 1.6,
+          enemy.steerBiasDir = this.pickSteerBias(
+            prevX,
+            prevZ,
+            baseNx,
+            baseNz,
             enemy.radius,
-            this.obstacleScratch,
+            enemy.steerBiasDir,
+            enemy.id,
           );
-          const leftClear = !leftRes.collided;
-          const rightRes = resolveCircleWorldCollisions(
-            this.world,
-            this.blastGateOpen,
-            prevX + (baseNx * cos55 + baseNz * sin55) * 1.6,
-            prevZ + (-baseNx * sin55 + baseNz * cos55) * 1.6,
-            enemy.radius,
-            this.obstacleScratch,
-          );
-          const rightClear = !rightRes.collided;
-          if (leftClear && !rightClear) {
-            enemy.steerBiasDir = 1;
-          } else if (rightClear && !leftClear) {
-            enemy.steerBiasDir = -1;
-          } else if (enemy.steerBiasDir === 0) {
-            enemy.steerBiasDir = enemy.id % 2 === 0 ? 1 : -1;
-          }
           enemy.stuckSec = 0.65;
         }
         enemy.walkPhase += dt * moveSpeed * 1.65;
@@ -10120,6 +10709,7 @@ export class SludgeSquadSimulation {
           !luredByBait &&
           dist <= spec.attackRange &&
           enemy.attackCooldownSec <= 0 &&
+          !this.isAnyStalkerAiming() &&
           !this.isOccludedByWorld(
             enemy.x,
             enemy.y + 1.55,
@@ -10406,7 +10996,14 @@ export class SludgeSquadSimulation {
       enemy.yaw = Math.atan2(dx, dz);
       enemy.bossAttackTimerSec -= dt;
       if (enemy.bossAttackTimerSec <= 0) {
-        this.pushExplosionVfx(enemy.x, enemy.y + 0.5, enemy.z, GOON_SLAM_RADIUS, "#FF5418");
+        this.pushExplosionVfx(
+          enemy.x,
+          enemy.y + 0.5,
+          enemy.z,
+          GOON_SLAM_RADIUS,
+          "#FF5418",
+          "ground-slam",
+        );
         this.emit({ type: "boss-attack", kind: "goon-slam", x: enemy.x, z: enemy.z });
         const reach = GOON_SLAM_RADIUS + (this.player.inVehicle ? 1.4 : 0);
         if (dist <= reach && Math.abs(this.player.y - enemy.y) <= 2.6) {
@@ -10513,7 +11110,14 @@ export class SludgeSquadSimulation {
       enemy.yaw = Math.atan2(dx, dz);
       enemy.bossAttackTimerSec -= dt;
       if (enemy.bossAttackTimerSec <= 0) {
-        this.pushExplosionVfx(enemy.x, enemy.y + 0.6, enemy.z, BOSS_SLAM_RADIUS, "#FF2B3A");
+        this.pushExplosionVfx(
+          enemy.x,
+          enemy.y + 0.6,
+          enemy.z,
+          BOSS_SLAM_RADIUS,
+          "#FF2B3A",
+          "ground-slam",
+        );
         this.emit({ type: "boss-attack", kind: "slam-impact", x: enemy.x, z: enemy.z });
         const reach = BOSS_SLAM_RADIUS + (this.player.inVehicle ? 1.5 : 0);
         if (dist <= reach) {
@@ -10610,8 +11214,7 @@ export class SludgeSquadSimulation {
       return;
     }
 
-    const curDist = Math.hypot(this.player.x - enemy.x, this.player.z - enemy.z);
-    if (curDist <= enemy.radius + (this.player.inVehicle ? 2.1 : 1.0)) {
+    if (this.measureBossGap(enemy) <= 0.3) {
       if (this.player.inVehicle) {
         this.damageVehicle(28, enemy.x, enemy.z);
       } else {
@@ -10630,13 +11233,138 @@ export class SludgeSquadSimulation {
     this.syncBossChargeLane(enemy);
   }
 
+  /**
+   * The living boss is solid, and whoever moved gives way: he stops at the player, a squadmate or the
+   * hull, and they stop at him. He also keeps an arm's length away unless he is charging, so a player
+   * he has backed into a corner can always slip out.
+   */
+  private stepBossBody(boss: EnemySimState, dt: number): void {
+    for (const mate of this.squadmates) {
+      if (!mate.inVehicle && !mate.downed && this.stopAtBoss(boss, mate)) {
+        mate.y = sampleTerrainHeight(mate.x, mate.z);
+      }
+    }
+    const gap = this.measureBossGap(boss);
+    const give = boss.bossAttackKind === "charge-rush" ? -gap : BOSS_PERSONAL_SPACE_M - gap;
+    if (give <= 1e-4) {
+      return;
+    }
+    const step = Math.max(-gap, Math.min(give, BOSS_BACK_OFF_SPEED * dt));
+    const spot = resolveCircleWorldCollisions(
+      this.world,
+      this.blastGateOpen,
+      boss.x - this.bossGapDir.x * step,
+      boss.z - this.bossGapDir.z * step,
+      boss.radius,
+      this.collisionScratch,
+    );
+    boss.x = spot.x;
+    boss.z = spot.z;
+    boss.y = sampleTerrainHeight(boss.x, boss.z);
+    if (this.measureBossGap(boss) < -1e-3) {
+      this.stopPlayerAtBoss(boss);
+    }
+  }
+
+  /** Free distance between the boss and the player or hull; `bossGapDir` points from him to them. */
+  private measureBossGap(boss: EnemySimState): number {
+    const dir = this.bossGapDir;
+    if (!this.player.inVehicle) {
+      const dx = this.player.x - boss.x;
+      const dz = this.player.z - boss.z;
+      const dist = Math.hypot(dx, dz);
+      dir.x = dist > 0.01 ? dx / dist : Math.sin(boss.yaw);
+      dir.z = dist > 0.01 ? dz / dist : Math.cos(boss.yaw);
+      return dist - BOSS_BODY_RADIUS_M - PLAYER_RADIUS;
+    }
+    const v = this.vehicle;
+    const sin = Math.sin(v.yaw);
+    const cos = Math.cos(v.yaw);
+    const relX = boss.x - v.x;
+    const relZ = boss.z - v.z;
+    const localX = relX * cos - relZ * sin;
+    const localZ = relX * sin + relZ * cos;
+    const outX = localX - clamp(localX, -VEHICLE_OBB_HALF_W, VEHICLE_OBB_HALF_W);
+    const outZ = localZ - clamp(localZ, -VEHICLE_OBB_HALF_L, VEHICLE_OBB_HALF_L);
+    const dist = Math.hypot(outX, outZ);
+    if (dist > 0.01) {
+      dir.x = -(outX * cos + outZ * sin) / dist;
+      dir.z = -(outZ * cos - outX * sin) / dist;
+      return dist - BOSS_BODY_RADIUS_M;
+    }
+    // His middle is inside the hull: the short way out is through the nearer side
+    const side = localX >= 0 ? 1 : -1;
+    dir.x = -side * cos;
+    dir.z = side * sin;
+    return Math.abs(localX) - VEHICLE_OBB_HALF_W - BOSS_BODY_RADIUS_M;
+  }
+
+  /** Puts the player, or the vehicle they drive, back at the boss's skin. True when they had overlapped. */
+  private stopPlayerAtBoss(boss: EnemySimState): boolean {
+    const gap = this.measureBossGap(boss);
+    if (gap >= 0) {
+      return false;
+    }
+    const mover = this.player.inVehicle ? this.vehicle : this.player;
+    const spot = resolveCircleWorldCollisions(
+      this.world,
+      this.blastGateOpen,
+      mover.x - this.bossGapDir.x * gap,
+      mover.z - this.bossGapDir.z * gap,
+      this.player.inVehicle ? VEHICLE_RADIUS : PLAYER_RADIUS,
+      this.collisionScratch,
+    );
+    mover.x = spot.x;
+    mover.z = spot.z;
+    return true;
+  }
+
+  private stopAtBoss(boss: EnemySimState, mate: SquadmateSimState): boolean {
+    const res = resolveCircleVsCircle(
+      mate.x,
+      mate.z,
+      PLAYER_RADIUS,
+      boss.x,
+      boss.z,
+      BOSS_BODY_RADIUS_M,
+      this.obstacleScratch,
+    );
+    if (res.collided) {
+      const spot = resolveCircleWorldCollisions(
+        this.world,
+        this.blastGateOpen,
+        res.x,
+        res.z,
+        PLAYER_RADIUS,
+        this.collisionScratch,
+      );
+      mate.x = spot.x;
+      mate.z = spot.z;
+    }
+    return res.collided;
+  }
+
+  private findLivingBoss(): EnemySimState | null {
+    for (const enemy of this.enemies) {
+      if (enemy.alive && enemy.kind === "slob-boss") {
+        return enemy;
+      }
+    }
+    return null;
+  }
+
   private stepMissionObjectives(dt: number): void {
     if (this.stage !== "extraction") {
       this.extractionInside = false;
       this.extractionReadyToBoard = false;
       this.extractionBoardElapsedSec = 0;
+      this.extractionLandedSec = 0;
+      this.chopperSolidity = 0;
       return;
     }
+    this.chopperSolidity = chopperSolidity(
+      1 - this.extractionRemainingSec / OPERATION_SPECS[this.operationId].extractionDurationSec,
+    );
     const dist = Math.hypot(
       this.player.x - this.world.extractionCenter.x,
       this.player.z - this.world.extractionCenter.z,
@@ -10649,6 +11377,7 @@ export class SludgeSquadSimulation {
       if (this.extractionRemainingSec <= 0 && !this.extractionReadyToBoard) {
         this.extractionReadyToBoard = true;
         this.extractionBoardElapsedSec = 0;
+        this.extractionLandedSec = 0;
         this.setPhaseBanner("CHOPPER LANDED", "Move onto the center boarding pad to extract!");
         this.setRadio(
           "LEON DORSEY",
@@ -10662,7 +11391,11 @@ export class SludgeSquadSimulation {
 
     // Chopper is on the deck: require physical arrival inside the center boarding zone!
     this.extractionReadyToBoard = true;
-    const insideBoardingPad = !this.player.downed && dist <= EXTRACTION_BOARDING_RADIUS;
+    this.extractionLandedSec += dt;
+    const insideBoardingPad =
+      !this.player.downed &&
+      dist <= EXTRACTION_BOARDING_RADIUS &&
+      this.extractionLandedSec > EXTRACTION_LANDED_BEAT_SEC;
     if (insideBoardingPad) {
       this.extractionBoardElapsedSec += dt;
       if (this.extractionBoardElapsedSec >= EXTRACTION_BOARDING_HOLD_SEC) {
@@ -10705,7 +11438,8 @@ export class SludgeSquadSimulation {
     initialProgress = 0,
   ): EnemySimState {
     const spec = ENEMY_SPECS[kind];
-    const hpMult = OPERATION_SPECS[this.operationId].enemyHpMult;
+    // The boss total is the same everywhere: the hard operation already adds escorts around it
+    const hpMult = kind === "slob-boss" ? 1 : OPERATION_SPECS[this.operationId].enemyHpMult;
     const scaledHp = Math.round(spec.hp * hpMult);
     const resolved = this.resolveDynamicCollisions(rawX, rawZ, spec.radius, true, true, true);
     const safeDur = Number.isFinite(emergeDurationSec) ? Math.max(0, emergeDurationSec) : 0;
@@ -10843,6 +11577,14 @@ export class SludgeSquadSimulation {
     return "roamer";
   }
 
+  /** Stalkers take turns: a laser can be dodged or broken, three at once cannot. */
+  private isAnyStalkerAiming(): boolean {
+    for (const enemy of this.enemies) {
+      if (enemy.alive && enemy.kind === "stalker" && enemy.stalkerTelegraphSec > 0) return true;
+    }
+    return false;
+  }
+
   private countAliveGoons(): number {
     let count = 0;
     for (const enemy of this.enemies) {
@@ -10918,6 +11660,7 @@ export class SludgeSquadSimulation {
     z: number,
     radius: number,
     colorHex: string,
+    style: "fireball" | "ground-slam" = "fireball",
   ): void {
     if (this.explosions.length >= MAX_EXPLOSIONS) {
       this.explosions.shift();
@@ -10928,6 +11671,7 @@ export class SludgeSquadSimulation {
       y,
       z,
       radius,
+      style,
       colorHex,
       ttlSec: EXPLOSION_VFX_DURATION_SEC,
       maxTtlSec: EXPLOSION_VFX_DURATION_SEC,
@@ -11446,6 +12190,7 @@ export class SludgeSquadSimulation {
     }
     this.cancelReload();
     this.resetInteractHold(true);
+    this.setCrouching(false);
     this.player.adsBlend = 0;
     this.player.sprinting = false;
     this.playerDotRemainder = 0;
@@ -11492,6 +12237,8 @@ export class SludgeSquadSimulation {
     this.player.bleedoutSec = 0;
     this.player.reviveProgress = 0;
     this.playerDotRemainder = 0;
+    this.player.reviveGraceSec = REVIVE_GRACE_SEC;
+    this.shoveEnemiesFromPlayer();
     this.player.hp = Math.round(this.player.maxHp * (selfRevive ? 0.75 : 0.55));
     this.player.sludgeContamination = 0;
     for (let i = 0; i < this.squadmates.length; i += 1) {
@@ -11505,6 +12252,21 @@ export class SludgeSquadSimulation {
       this.setRadio("BIO-SEED", "Sludge Seed surge! Back on your feet!", 4.0);
     } else {
       this.setRadio((rescuerName ?? "SQUAD").toUpperCase(), "You're up! Stay in the fight!", 3.5);
+    }
+  }
+
+  /** Pushes the crowd back a step so a revived player is not standing inside it. */
+  private shoveEnemiesFromPlayer(): void {
+    for (const enemy of this.enemies) {
+      if (!enemy.alive || enemy.emergeSec > 0 || enemy.kind === "slob-boss") continue;
+      const dx = enemy.x - this.player.x;
+      const dz = enemy.z - this.player.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > REVIVE_KNOCKBACK_RADIUS) continue;
+      const push = REVIVE_KNOCKBACK_SPEED * (enemy.kind === "goon" ? 0.35 : 1);
+      enemy.vx += (dist > 0.01 ? dx / dist : 0) * push;
+      enemy.vz += (dist > 0.01 ? dz / dist : 1) * push;
+      enemy.staggerSec = Math.max(enemy.staggerSec, 0.5);
     }
   }
 
@@ -11535,19 +12297,29 @@ export class SludgeSquadSimulation {
     targetZ: number,
     speed: number,
     dt: number,
+    nav: NavField,
+    stallLimitSec: number,
   ): number {
+    const i = mate.index;
     const dx = targetX - mate.x;
     const dz = targetZ - mate.z;
     const dist = Math.hypot(dx, dz);
     if (dist <= 0.15) {
       return dist;
     }
-    const stepDist = Math.min(dist, speed * dt);
-    const nx = dx / dist;
-    const nz = dz / dist;
+    const detouring = sampleNavDetour(nav, mate.x, mate.z, this.navDirScratch);
+    const nx = detouring ? this.navDirScratch.x : dx / dist;
+    const nz = detouring ? this.navDirScratch.z : dz / dist;
+    this.mateSteerSec[i] = Math.max(0, this.mateSteerSec[i] - dt);
+    const bias = this.mateSteerSec[i] > 0 ? this.mateSteerBias[i] : 0;
+    const dirX = steerAroundX(nx, nz, bias);
+    const dirZ = steerAroundZ(nx, nz, bias);
+    const stepDist = detouring ? speed * dt : Math.min(dist, speed * dt);
+    const prevX = mate.x;
+    const prevZ = mate.z;
     const resolved = this.resolveDynamicCollisions(
-      mate.x + nx * stepDist,
-      mate.z + nz * stepDist,
+      prevX + dirX * stepDist,
+      prevZ + dirZ * stepDist,
       PLAYER_RADIUS,
       true,
       true,
@@ -11556,9 +12328,69 @@ export class SludgeSquadSimulation {
     mate.x = resolved.x;
     mate.z = resolved.z;
     mate.y = sampleTerrainHeight(mate.x, mate.z);
-    mate.yaw = Math.atan2(nx, nz);
-    mate.walkPhase += dt * speed * 1.45;
+    mate.yaw = Math.atan2(dirX, dirZ);
+    const moved = Math.hypot(mate.x - prevX, mate.z - prevZ);
+    mate.walkPhase += moved * 1.45;
+
+    if (resolved.collided && moved < stepDist * 0.6) {
+      this.mateSteerBias[i] = this.pickSteerBias(
+        prevX,
+        prevZ,
+        nx,
+        nz,
+        PLAYER_RADIUS,
+        this.mateSteerBias[i],
+        i,
+      );
+      this.mateSteerSec[i] = 0.65;
+      this.mateStalledSec[i] += dt;
+      if (this.mateStalledSec[i] >= stallLimitSec) {
+        this.teleportSquadmateNear(mate, targetX, targetZ, nav);
+      }
+    } else {
+      this.mateStalledSec[i] = Math.max(0, this.mateStalledSec[i] - dt * 0.5);
+    }
     return Math.hypot(targetX - mate.x, targetZ - mate.z);
+  }
+
+  /** Last resort for a squadmate that cannot walk there: a clear spot on the target's side of any wall. */
+  private teleportSquadmateNear(
+    mate: SquadmateSimState,
+    targetX: number,
+    targetZ: number,
+    nav: NavField,
+  ): void {
+    const spot = this.findClearSpotNear(targetX, targetZ, nav);
+    mate.x = spot.x;
+    mate.z = spot.z;
+    mate.y = sampleTerrainHeight(mate.x, mate.z);
+    this.mateStalledSec[mate.index] = 0;
+    this.mateSteerSec[mate.index] = 0;
+  }
+
+  private findClearSpotNear(
+    targetX: number,
+    targetZ: number,
+    nav: NavField,
+  ): CircleCollisionResult {
+    for (let k = 0; k < 8; k += 1) {
+      const ang = -2.35 + (k % 2 === 0 ? k : -(k + 1)) * (Math.PI / 8);
+      const spot = this.resolveDynamicCollisions(
+        targetX + Math.sin(ang) * 2.2,
+        targetZ + Math.cos(ang) * 2.2,
+        PLAYER_RADIUS,
+        true,
+        true,
+        true,
+      );
+      if (
+        sampleNavDistance(nav, spot.x, spot.z) <= MATE_SPOT_MAX_WALK_M &&
+        Math.hypot(spot.x - targetX, spot.z - targetZ) <= 4
+      ) {
+        return spot;
+      }
+    }
+    return this.resolveDynamicCollisions(targetX, targetZ, PLAYER_RADIUS, true, true, true);
   }
 
   private castSquadmateSkill(mate: SquadmateSimState, targetEnemy: EnemySimState | null): void {
@@ -11671,6 +12503,41 @@ export class SludgeSquadSimulation {
     }
   }
 
+  /** Nearest enemy in plain view. Checks at most three candidates, nearest first. */
+  private findNearestVisibleEnemy(
+    mate: SquadmateSimState,
+    eyeY: number,
+    rangeSq: number,
+  ): EnemySimState | null {
+    let skippedDistSq = -1;
+    let skippedId = -1;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      let best: EnemySimState | null = null;
+      let bestDistSq = rangeSq;
+      for (const enemy of this.enemies) {
+        if (!enemy.alive) continue;
+        const dx = enemy.x - mate.x;
+        const dz = enemy.z - mate.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq >= bestDistSq || dSq < skippedDistSq) continue;
+        if (dSq === skippedDistSq && enemy.id <= skippedId) continue;
+        bestDistSq = dSq;
+        best = enemy;
+      }
+      if (!best) {
+        return null;
+      }
+      if (
+        !this.isOccludedByWorld(mate.x, eyeY, mate.z, best.x, best.y + best.height * 0.6, best.z)
+      ) {
+        return best;
+      }
+      skippedDistSq = bestDistSq;
+      skippedId = best.id;
+    }
+    return null;
+  }
+
   private stepSquadmates(dt: number): void {
     // 1. Tick active Tactical Ping (12s TTL; track moving pinged enemy)
     if (this.activePing) {
@@ -11769,6 +12636,7 @@ export class SludgeSquadSimulation {
     const vehFireRangeSq = 22 * 22;
 
     for (const mate of this.squadmates) {
+      this.hitSource = mate.index;
       mate.fireCooldownSec = Math.max(0, mate.fireCooldownSec - dt);
       mate.fireFlashSec = Math.max(0, mate.fireFlashSec - dt);
       mate.hitFlashSec = Math.max(0, mate.hitFlashSec - dt);
@@ -11795,17 +12663,7 @@ export class SludgeSquadSimulation {
               mate.bleedoutSec = 0;
               mate.reviveProgress = 0;
               mate.hp = Math.round(mate.maxHp * 0.65);
-              const spawnNear = this.resolveDynamicCollisions(
-                this.player.x + 2.0,
-                this.player.z - 2.0,
-                PLAYER_RADIUS,
-                true,
-                true,
-                true,
-              );
-              mate.x = spawnNear.x;
-              mate.z = spawnNear.z;
-              mate.y = sampleTerrainHeight(mate.x, mate.z);
+              this.teleportSquadmateNear(mate, this.player.x, this.player.z, this.playerNav);
               this.emit({ type: "player-revived", selfRevive: false });
               this.setRadio(
                 mate.mercName.toUpperCase(),
@@ -11872,46 +12730,20 @@ export class SludgeSquadSimulation {
         // Covering tracers from vehicle windows/bed: prioritize Clingers first, then nearest enemy within 22m
         if (mate.fireCooldownSec <= 0) {
           let target: EnemySimState | null = null;
-          let bestDistSq = vehFireRangeSq;
           for (const enemy of this.enemies) {
             if (!enemy.alive || enemy.clingingSlot < 0) continue;
             target = enemy;
-            bestDistSq = Math.max(
-              0.25,
-              (enemy.x - mate.x) * (enemy.x - mate.x) + (enemy.z - mate.z) * (enemy.z - mate.z),
-            );
             break;
           }
-          if (!target) {
-            for (const enemy of this.enemies) {
-              if (!enemy.alive) continue;
-              const edx = enemy.x - mate.x;
-              const edz = enemy.z - mate.z;
-              const dSq = edx * edx + edz * edz;
-              if (dSq < bestDistSq) {
-                bestDistSq = dSq;
-                target = enemy;
-              }
-            }
-          }
-          if (
-            target &&
-            (target.clingingSlot >= 0 ||
-              !this.isOccludedByWorld(
-                mate.x,
-                mate.y + 0.9,
-                mate.z,
-                target.x,
-                target.y + target.height * 0.6,
-                target.z,
-              ))
-          ) {
+          target ??= this.findNearestVisibleEnemy(mate, mate.y + 0.9, vehFireRangeSq);
+          if (target) {
             mate.fireCooldownSec = BOT_FIRE_INTERVAL_SEC * 1.15;
             mate.fireFlashSec = 0.1;
+            this.emit({ type: "squad-fire", x: mate.x, z: mate.z, classId: mate.classId });
             mate.targetEnemyId = target.id;
             const dx = target.x - mate.x;
             const dz = target.z - mate.z;
-            const dist = Math.max(0.01, Math.sqrt(bestDistSq));
+            const dist = Math.max(0.5, Math.hypot(dx, dz));
             mate.yaw = Math.atan2(dx, dz);
             this.pushTracerVfx(
               mate.x,
@@ -11923,7 +12755,7 @@ export class SludgeSquadSimulation {
               "#FFE8A3",
               0.08,
             );
-            const stillAlive = this.damageEnemy(
+            this.damageEnemy(
               target,
               BOT_DAMAGE * 0.85,
               false,
@@ -11934,9 +12766,6 @@ export class SludgeSquadSimulation {
               1.6,
               true,
             );
-            if (!stillAlive) {
-              this.botKills[mate.index] += 1;
-            }
           } else {
             mate.targetEnemyId = null;
           }
@@ -11952,17 +12781,7 @@ export class SludgeSquadSimulation {
         mate.targetFortId = null;
         const distToPlayer = Math.hypot(this.player.x - mate.x, this.player.z - mate.z);
         if (distToPlayer > BOT_TELEPORT_DIST) {
-          const catchup = this.resolveDynamicCollisions(
-            this.player.x + 2.2,
-            this.player.z - 2.2,
-            PLAYER_RADIUS,
-            true,
-            true,
-            true,
-          );
-          mate.x = catchup.x;
-          mate.z = catchup.z;
-          mate.y = sampleTerrainHeight(mate.x, mate.z);
+          this.teleportSquadmateNear(mate, this.player.x, this.player.z, this.playerNav);
         }
         const remDist =
           distToPlayer > 2.2
@@ -11972,6 +12791,8 @@ export class SludgeSquadSimulation {
                 this.player.z,
                 BOT_FOLLOW_SPEED * 1.2,
                 dt,
+                this.playerNav,
+                MATE_STALL_LIMIT_REVIVE_SEC,
               )
             : distToPlayer;
         if (remDist <= 2.4) {
@@ -12017,6 +12838,8 @@ export class SludgeSquadSimulation {
         mate.order = "revive-mate";
         mate.targetFortId = null;
         const distPeer = Math.sqrt(bestPeerDistSq);
+        const peerNav = this.mateNav[mate.index];
+        updateNavField(peerNav, this.world, this.blastGateOpen, downedPeer.x, downedPeer.z);
         const remDist =
           distPeer > 2.2
             ? this.moveSquadmateToward(
@@ -12025,6 +12848,8 @@ export class SludgeSquadSimulation {
                 downedPeer.z,
                 BOT_FOLLOW_SPEED * 1.12,
                 dt,
+                peerNav,
+                MATE_STALL_LIMIT_REVIVE_SEC,
               )
             : distPeer;
         if (remDist <= 2.4) {
@@ -12062,12 +12887,16 @@ export class SludgeSquadSimulation {
         mate.order = "build-fort";
         mate.targetFortId = pingedFort.id;
         mate.revivingTarget = "none";
+        const fortNav = this.mateNav[mate.index];
+        updateNavField(fortNav, this.world, this.blastGateOpen, pingedFort.x, pingedFort.z);
         const remDist = this.moveSquadmateToward(
           mate,
           pingedFort.x,
           pingedFort.z,
           BOT_FOLLOW_SPEED * 1.1,
           dt,
+          fortNav,
+          MATE_STALL_LIMIT_SEC,
         );
         if (remDist <= 3.2) {
           if (!pingedFort.built) {
@@ -12115,26 +12944,30 @@ export class SludgeSquadSimulation {
       mate.targetFortId = null;
 
       const fOff = BOT_FOLLOW_OFFSETS[mate.index] ?? BOT_FOLLOW_FALLBACK;
-      const anchorX = this.player.x + playerCos * fOff[0] + playerSin * fOff[1];
-      const anchorZ = this.player.z - playerSin * fOff[0] + playerCos * fOff[1];
+      let anchorX = this.player.x + playerCos * fOff[0] + playerSin * fOff[1];
+      let anchorZ = this.player.z - playerSin * fOff[0] + playerCos * fOff[1];
+      // A formation slot inside or beyond a wall is no use: close up on the player instead
+      if (sampleNavDistance(this.playerNav, anchorX, anchorZ) > MATE_ANCHOR_MAX_WALK_M) {
+        anchorX = this.player.x;
+        anchorZ = this.player.z;
+      }
       const distToPlayer = Math.hypot(this.player.x - mate.x, this.player.z - mate.z);
       if (distToPlayer > BOT_TELEPORT_DIST) {
-        const teleported = this.resolveDynamicCollisions(
-          anchorX,
-          anchorZ,
-          PLAYER_RADIUS,
-          true,
-          true,
-          true,
-        );
-        mate.x = teleported.x;
-        mate.z = teleported.z;
-        mate.y = sampleTerrainHeight(mate.x, mate.z);
+        this.teleportSquadmateNear(mate, anchorX, anchorZ, this.playerNav);
       } else {
         const distToAnchor = Math.hypot(anchorX - mate.x, anchorZ - mate.z);
-        if (distToAnchor > 1.6) {
+        const arriveDist = anchorX === this.player.x && anchorZ === this.player.z ? 2.6 : 1.6;
+        if (distToAnchor > arriveDist) {
           const speed = distToPlayer > 12 ? BOT_FOLLOW_SPEED * 1.2 : BOT_FOLLOW_SPEED;
-          this.moveSquadmateToward(mate, anchorX, anchorZ, speed, dt);
+          this.moveSquadmateToward(
+            mate,
+            anchorX,
+            anchorZ,
+            speed,
+            dt,
+            this.playerNav,
+            MATE_STALL_LIMIT_SEC,
+          );
         }
       }
 
@@ -12171,32 +13004,7 @@ export class SludgeSquadSimulation {
         }
       }
 
-      if (!combatTarget) {
-        let bestDistSq = fireRangeSq;
-        for (const enemy of this.enemies) {
-          if (!enemy.alive) continue;
-          const edx = enemy.x - mate.x;
-          const edz = enemy.z - mate.z;
-          const dSq = edx * edx + edz * edz;
-          if (dSq < bestDistSq) {
-            bestDistSq = dSq;
-            combatTarget = enemy;
-          }
-        }
-        if (
-          combatTarget &&
-          this.isOccludedByWorld(
-            mate.x,
-            mate.y + 1.45,
-            mate.z,
-            combatTarget.x,
-            combatTarget.y + combatTarget.height * 0.6,
-            combatTarget.z,
-          )
-        ) {
-          combatTarget = null;
-        }
-      }
+      combatTarget ??= this.findNearestVisibleEnemy(mate, mate.y + 1.45, fireRangeSq);
 
       if (combatTarget) {
         mate.order = isFocusPing ? "focus-ping" : "engage";
@@ -12209,6 +13017,7 @@ export class SludgeSquadSimulation {
         if (mate.fireCooldownSec <= 0) {
           mate.fireCooldownSec = BOT_FIRE_INTERVAL_SEC;
           mate.fireFlashSec = 0.11;
+          this.emit({ type: "squad-fire", x: mate.x, z: mate.z, classId: mate.classId });
           this.pushTracerVfx(
             mate.x,
             mate.y + 1.38,
@@ -12220,7 +13029,7 @@ export class SludgeSquadSimulation {
             0.08,
           );
           const floodMult = this.getFloodlightDamageMult(combatTarget.x, combatTarget.z, false);
-          const stillAlive = this.damageEnemy(
+          this.damageEnemy(
             combatTarget,
             BOT_DAMAGE * floodMult,
             false,
@@ -12231,9 +13040,6 @@ export class SludgeSquadSimulation {
             2.0,
             true,
           );
-          if (!stillAlive) {
-            this.botKills[mate.index] += 1;
-          }
         }
         if (combatTarget.alive) {
           this.castSquadmateSkill(mate, combatTarget);

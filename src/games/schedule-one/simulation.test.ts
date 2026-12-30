@@ -155,6 +155,12 @@ describe("ScheduleOneSimulation", () => {
     expect(afterHarvest.pots[0]?.stage).toBe("empty");
     expect(getBudInventorySlots(afterHarvest.hotbar).length).toBeGreaterThan(0);
     expect(afterHarvest.xp).toBeGreaterThan(0);
+
+    // A new empire starts with still hands, not halfway through the last snip
+    expect(afterHarvest.viewActionTimer).toBeGreaterThan(0);
+    sim.resetEmpire();
+    expect(sim.getStateSnapshot().viewActionTimer).toBe(0);
+    expect(sim.getStateSnapshot().viewActionKind).toBe("none");
   });
 
   it("supports mixing custom strains, packaging into baggies, and completing curfew-bonus deals", () => {

@@ -696,6 +696,15 @@ def _add_extruded_xz_y(
     pb.merge_closed(tmp, slot, smooth=smooth, split_angle_deg=split_angle_deg)
 
 
+def _attach_part(bpy: Any, pb: SplitPartBuilder, name: str, mat: Any, parent: Any, pivot: tuple[float, float, float]) -> Any:
+    """Build a moving part modelled in weapon space as a child node with its origin at `pivot`."""
+    obj = pb.build_object(bpy, name, mat)
+    obj.data.transform(Matrix.Translation(-Vector(pivot)))
+    obj.parent = parent
+    obj.location = Vector(pivot)
+    return obj
+
+
 def _add_picatinny_rail(
     pb: SplitPartBuilder,
     y_back: float,
@@ -1062,7 +1071,7 @@ def build_vm_sniper(bpy: Any) -> None:
         jpeg_quality=74,
     )
     mat_glass = make_solid_material(
-        bpy, "Mk110ScopeGlass", "#1C6294", roughness=0.06, metallic=0.28, emission_hex="#2894D8", emission_strength=0.95
+        bpy, "Mk110ScopeGlass", "#0C1B2B", roughness=0.05, metallic=0.40
     )
     mat_led = make_solid_material(
         bpy, "Mk110RangeLed", "#FF3424", emission_hex="#FF2A18", emission_strength=3.8
@@ -1083,16 +1092,14 @@ def build_vm_sniper(bpy: Any) -> None:
     _add_box(pb, (0.0, -0.026, 0.036), (0.042, 0.212, 0.036), "secondary", bevel=0.004, bevel_segs=1)
     # Recessed ejection port, dust cover, brass deflector, forward assist & T-charging handle
     _add_box(pb, (0.0228, -0.046, 0.070), (0.005, 0.072, 0.017), "grip")
-    _add_box(pb, (0.0218, -0.044, 0.070), (0.004, 0.054, 0.012), "steel")
+    # Dark raceway behind the deflector for the reciprocating bolt handle
+    _add_box(pb, (0.0221, 0.036, 0.0735), (0.003, 0.068, 0.0075), "grip")
     _add_box(pb, (0.027, -0.002, 0.070), (0.008, 0.016, 0.016), "primary", rot=(0.0, 0.0, 0.42), bevel=0.0018)
     _add_cyl(pb, (0.022, 0.034, 0.062), (0.034, 0.056, 0.060), 0.0075, 0.009, "steel", segments=8)
     _add_box(pb, (0.0, 0.108, 0.082), (0.042, 0.016, 0.011), "steel", bevel=0.002)
     # Flared 7.62 magwell + ribbed 20-round DMR magazine with floorplate
     _add_box(pb, (0.0, -0.104, 0.020), (0.047, 0.078, 0.044), "secondary", bevel=0.004, bevel_segs=1)
-    _add_box(pb, (0.0, -0.106, -0.054), (0.031, 0.062, 0.126), "primary", bevel=0.003, bevel_segs=1)
-    for ry in (-0.088, -0.106, -0.124):
-        _add_box(pb, (0.0, ry, -0.054), (0.034, 0.007, 0.108), "primary")
-    _add_box(pb, (0.0, -0.106, -0.118), (0.035, 0.068, 0.012), "grip", bevel=0.002)
+    _add_box(pb, (0.0, -0.106, -0.0022), (0.033, 0.064, 0.0015), "grip")  # dark well mouth, seen with the magazine out
 
     # 2. Ergonomic Checkered Pistol Grip at (0, 0, 0) + Trigger Guard & Match Trigger
     grip_prof = [
@@ -1195,7 +1202,28 @@ def build_vm_sniper(bpy: Any) -> None:
     _add_cyl(pb, (0.018, -0.062, 0.140), (0.040, -0.062, 0.140), 0.0125, 0.0115, "steel", segments=12)
     _add_cyl(pb, (-0.018, -0.062, 0.140), (-0.036, -0.062, 0.140), 0.0118, 0.0108, "accent", segments=12)
 
-    pb.build_object(bpy, "Mk110SniperBody", mat_atlas)
+    body = pb.build_object(bpy, "Mk110SniperBody", mat_atlas)
+
+    # Detachable magazine: the neck reaches into the well, so it slides out without a gap
+    mag = SplitPartBuilder(default_split_deg=48.0)
+    _add_box(mag, (0.0, -0.106, -0.054), (0.031, 0.062, 0.126), "primary", bevel=0.003, bevel_segs=1)
+    for ry in (-0.088, -0.106, -0.124):
+        _add_box(mag, (0.0, ry, -0.054), (0.034, 0.007, 0.108), "primary")
+    _add_box(mag, (0.0, -0.106, -0.118), (0.035, 0.068, 0.012), "grip", bevel=0.002)
+    for sx in (-1.0, 1.0):
+        _add_box(mag, (sx * 0.0125, -0.108, 0.013), (0.003, 0.050, 0.010), "primary")
+    _add_cyl(mag, (0.0, -0.084, 0.010), (0.0, -0.118, 0.010), 0.0060, 0.0060, "brass", segments=10)
+    _add_cyl(mag, (0.0, -0.118, 0.010), (0.0, -0.136, 0.010), 0.0042, 0.0012, "steel", segments=10)
+    _attach_part(bpy, mag, "Mk110Magazine", mat_atlas, body, (0.0, -0.106, 0.0))
+
+    # Straight-pull bolt: carrier in the ejection port, slide block and knob behind the deflector
+    bolt = SplitPartBuilder(default_split_deg=48.0)
+    _add_box(bolt, (0.0244, -0.043, 0.0715), (0.0036, 0.058, 0.0095), "steel", bevel=0.0008)
+    _add_box(bolt, (0.0236, 0.016, 0.0735), (0.0050, 0.022, 0.0065), "steel", bevel=0.0010)
+    _add_cyl(bolt, (0.0240, 0.017, 0.0740), (0.0470, 0.020, 0.0690), 0.0036, 0.0032, "steel", segments=8)
+    _add_cyl(bolt, (0.0450, 0.020, 0.0694), (0.0510, 0.0205, 0.0682), 0.0058, 0.0082, "grip", segments=12)
+    _add_cyl(bolt, (0.0510, 0.0205, 0.0682), (0.0570, 0.0210, 0.0670), 0.0082, 0.0060, "grip", segments=12)
+    _attach_part(bpy, bolt, "Mk110Bolt", mat_atlas, body, (0.0, 0.016, 0.0720))
 
     # Recessed blue-coated sapphire objective & ocular glass lenses
     gl = SplitPartBuilder()
@@ -1263,6 +1291,10 @@ def _add_fluted_revolver_cylinder(
     tmp.faces.new(list(reversed(rings[0])))
     tmp.faces.new(rings[-1])
     pb.merge_closed(tmp, slot, smooth=True, split_angle_deg=48.0)
+
+
+# Hinge axis of the crane (parallel to Y) at the frame's lower left edge; the shooter's left is +X
+CASULL_CRANE = (0.0150, -0.0415, 0.0310)
 
 
 def build_vm_sidearm(bpy: Any) -> None:
@@ -1351,17 +1383,6 @@ def build_vm_sidearm(bpy: Any) -> None:
     ]
     _add_extruded_yz(pb, hammer_prof, 0.010, "secondary", bevel=0.0018, bevel_segs=1)
 
-    # 2. True Deeply Fluted 6-Chamber Heavy Revolver Cylinder + 6 Individual Brass Cartridge Rims!
-    _add_fluted_revolver_cylinder(pb, y_back=-0.004, y_front=-0.079, z_center=0.058, radius=0.0268, flute_depth=0.0048, slot="secondary")
-    # Central crane axle & star extractor
-    _add_cyl(pb, (0.0, 0.002, 0.058), (0.0, -0.084, 0.058), 0.0055, 0.0055, "steel", segments=8)
-    # 6 visible .454 Casull brass cartridge rims protruding slightly at rear cylinder face!
-    for k in range(6):
-        ang = (2.0 * math.pi * k) / 6.0 + math.pi / 6.0
-        cx = math.cos(ang) * 0.0170
-        cz = 0.058 + math.sin(ang) * 0.0170
-        _add_cyl(pb, (cx, 0.002, cz), (cx, -0.008, cz), 0.0066, 0.0066, "brass", segments=8)
-
     # 3. Sculpted Heavy Slab-Sided Barrel + True Vented Top Rib + Full Underlug (muzzle y=-0.258, z=0.072)
     barrel_xz = [
         (-0.0135, 0.042),
@@ -1441,7 +1462,25 @@ def build_vm_sidearm(bpy: Any) -> None:
         is_compact=True,
     )
 
-    pb.build_object(bpy, "CasullRevolverBody", mat_atlas)
+    body = pb.build_object(bpy, "CasullRevolverBody", mat_atlas)
+
+    cyl = SplitPartBuilder(default_split_deg=48.0)
+    # 2. True Deeply Fluted 6-Chamber Heavy Revolver Cylinder + 6 Individual Brass Cartridge Rims!
+    _add_fluted_revolver_cylinder(cyl, y_back=-0.004, y_front=-0.079, z_center=0.058, radius=0.0268, flute_depth=0.0048, slot="secondary")
+    # Central crane axle & star extractor
+    _add_cyl(cyl, (0.0, 0.002, 0.058), (0.0, -0.084, 0.058), 0.0055, 0.0055, "steel", segments=8)
+    # 6 visible .454 Casull brass cartridge rims protruding slightly at rear cylinder face!
+    for k in range(6):
+        ang = (2.0 * math.pi * k) / 6.0 + math.pi / 6.0
+        cx = math.cos(ang) * 0.0170
+        cz = 0.058 + math.sin(ang) * 0.0170
+        _add_cyl(cyl, (cx, 0.002, cz), (cx, -0.008, cz), 0.0066, 0.0066, "brass", segments=8)
+    # Crane yoke from the hinge to the axle, hidden inside the frame's front post while closed
+    _add_extruded_xz_y(
+        cyl, [(0.0190, 0.027), (0.0190, 0.036), (0.0055, 0.064), (-0.0055, 0.064), (-0.0055, 0.054), (0.0100, 0.027)], -0.0805, -0.0845, "primary"
+    )
+    _add_cyl(cyl, (CASULL_CRANE[0], -0.0800, CASULL_CRANE[2]), (CASULL_CRANE[0], -0.0900, CASULL_CRANE[2]), 0.0042, 0.0042, "steel", segments=10)
+    _attach_part(bpy, cyl, "CasullCylinder", mat_atlas, body, CASULL_CRANE)
 
     # Recessed blue-tinted semi-transparent lens glass inside micro reflex frame
     gl = SplitPartBuilder()

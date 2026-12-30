@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { CLASS_ORDER, OPERATION_ORDER, WEAPON_ORDER } from "./constants.ts";
+import { CLASS_ORDER, OPERATION_ORDER, WEAPON_ORDER, ALL_WEAPON_IDS } from "./constants.ts";
 import { formatBearingLabel, formatMissionTime, SludgeSquadHud } from "./hud.ts";
 import type { PersistentProgress, ToxicHudActions, ToxicHudSnapshot } from "./types.ts";
 
@@ -78,6 +78,10 @@ class FakeElement {
   set textContent(val: string) {
     this._textContent = val;
     this.children.length = 0;
+  }
+
+  getContext(): null {
+    return null;
   }
 
   appendChild<T extends FakeElement>(child: T): T {
@@ -815,7 +819,7 @@ describe("SludgeSquadHud Playable Outpost Hub, Barracks Terminal & Class Locker"
     expect(medkitSlot?.textContent).toContain("MED ×2");
     const medkitKeycaps = medkitSlot?.findAll((el) => el.dataset["keycap"] === "true") ?? [];
     expect(medkitKeycaps).toHaveLength(1);
-    expect(medkitKeycaps[0]?.textContent).toBe("Shift+G");
+    expect(medkitKeycaps[0]?.textContent).toBe("RMB+G");
     const seedBadge = root.findAll((el) => el.dataset["hudField"] === "sludge-seed")[0];
     expect(seedBadge?.classList.contains("visible")).toBe(true);
 
@@ -869,8 +873,8 @@ describe("SludgeSquadHud Playable Outpost Hub, Barracks Terminal & Class Locker"
     const downedPrompt = root.findAll((el) => el.dataset["hudField"] === "downed-prompt")[0];
     expect(downedOverlay?.classList.contains("visible")).toBe(true);
     expect(downedOverlay?.textContent).toContain("13s");
-    expect(downedPrompt?.textContent).toContain("BOT INCOMING");
-    expect(downedPrompt?.textContent).toContain("SLUDGE SEED SELF-REVIVE:");
+    expect(downedPrompt?.textContent).toContain("HELP IS COMING");
+    expect(downedPrompt?.textContent).toContain("USE SLUDGE SEED");
     expect(downedPrompt?.findAll((el) => el.dataset["keycap"] === "true")[0]?.textContent).toBe(
       "Space",
     );
@@ -886,7 +890,7 @@ describe("SludgeSquadHud Playable Outpost Hub, Barracks Terminal & Class Locker"
       reviveProgress: 0.45,
     });
     expect(downedPrompt?.textContent).toContain("SQUAD REVIVING — 45%");
-    expect(downedPrompt?.textContent).toContain("SLUDGE SEED SELF-REVIVE:");
+    expect(downedPrompt?.textContent).toContain("USE SLUDGE SEED");
     expect(downedPrompt?.findAll((el) => el.dataset["keycap"] === "true")[0]?.textContent).toBe(
       "Space",
     );
@@ -910,7 +914,7 @@ describe("SludgeSquadHud Playable Outpost Hub, Barracks Terminal & Class Locker"
       hasSludgeSeed: false,
       reviveProgress: 0,
     });
-    expect(downedPrompt?.textContent).toBe("BOT INCOMING — CRAWL TO COVER");
+    expect(downedPrompt?.textContent).toBe("HELP IS COMING — CRAWL TO COVER");
     expect(downedPrompt?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
 
     hud.update({
@@ -925,7 +929,7 @@ describe("SludgeSquadHud Playable Outpost Hub, Barracks Terminal & Class Locker"
     expect(downedOverlay?.classList.contains("visible")).toBe(true);
     expect(downedOverlay?.textContent).toContain("13s");
     expect(downedPrompt?.textContent).toContain("SQUAD REVIVING — 45%");
-    expect(downedPrompt?.textContent).toContain("SLUDGE SEED SELF-REVIVE:");
+    expect(downedPrompt?.textContent).toContain("USE SLUDGE SEED");
     expect(downedOverlay?.findAll((el) => el.dataset["xboxGlyph"] === "A")).toHaveLength(1);
     expect(medkitSlot?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
     expect(medkitSlot?.findAll((el) => el.dataset["xboxGlyph"] === "DPAD")).toHaveLength(0);
@@ -1184,7 +1188,9 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     expect(empPill?.textContent).toContain("EMP READY");
     expect(
       vehicleControls?.findAll((el) => el.dataset["keycap"] === "true").length,
-    ).toBeGreaterThanOrEqual(5);
+    ).toBeGreaterThanOrEqual(4);
+    // The winch and special keep their keys on their own badges, so the strip must not repeat them
+    expect(vehicleControls?.textContent).not.toContain("Winch");
     expect(vehicleControls?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
 
     hud.dispose();
@@ -1280,8 +1286,8 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     expect(ctrlCard?.findAll((el) => el.dataset["keycap"] === "true").length).toBeGreaterThan(10);
     expect(ctrlCard?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
     expect(tipsCard?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
-    expect(tipsCard?.textContent).toContain("FORTIFICATIONS");
-    expect(tipsCard?.textContent).toContain("BARRACKS");
+    expect(tipsCard?.textContent).toContain("FORTIFY THE HELIPAD");
+    expect(tipsCard?.textContent).toContain("KILLING THE SLOB");
     const pauseHints = root.findAll((el) => el.dataset["pauseField"] === "hints")[0];
     expect(pauseHints?.findAll((el) => el.dataset["keycap"] === "true").length).toBeGreaterThan(0);
     expect(pauseHints?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
@@ -1507,14 +1513,15 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     hud.dispose();
   });
 
-  it("syncs screen-edge blood spatter opacity & cluster variants cleanly and clears on pause/modal", () => {
+  it("fades one pre-painted blood overlay with intensity, mirrors it by seed, and clears on pause/modal", () => {
     const { root, hud } = createHarness();
     const baseSnap = createSnapshot({ mode: "playing" });
 
     const bloodEl = root.findAll((el) => el.dataset["hudField"] === "blood-spatter")[0];
     expect(bloodEl).toBeDefined();
-    const clusters = bloodEl?.findAll((el) => el.getAttribute("data-blood-cluster") !== null) ?? [];
-    expect(clusters).toHaveLength(4);
+    // One bitmap to composite, not layered vector shapes
+    expect(bloodEl?.findAll((el) => el.tagName === "CANVAS")).toHaveLength(1);
+    expect(bloodEl?.findAll((el) => el.tagName === "PATH")).toHaveLength(0);
 
     // Safe default when optional fields are omitted
     const {
@@ -1526,34 +1533,27 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     expect(initialSeed).toBe(0);
     hud.update(withoutBlood);
     expect(bloodEl?.style["opacity"]).toBe("0");
-    expect(clusters.filter((c) => c.classList.contains("active"))).toHaveLength(0);
 
-    // Light spatter activates 1 cluster selected by seed % 4
     hud.update({ ...baseSnap, screenBloodIntensity: 0.2, screenBloodSeed: 1 });
-    expect(Number(bloodEl?.style["opacity"])).toBeGreaterThan(0);
-    expect(bloodEl?.dataset["bloodSeed"]).toBe("1");
-    expect(clusters.filter((c) => c.classList.contains("active"))).toHaveLength(1);
-    expect(clusters[1]?.classList.contains("active")).toBe(true);
+    const light = Number(bloodEl?.style["opacity"]);
+    expect(light).toBeGreaterThan(0);
+    const seedOneTransform = bloodEl?.style["transform"];
 
     // Unchanged quantized intensity + seed performs zero DOM writes
     if (bloodEl) bloodEl.style["opacity"] = "SENTINEL";
     hud.update({ ...baseSnap, screenBloodIntensity: 0.2, screenBloodSeed: 1 });
     expect(bloodEl?.style["opacity"]).toBe("SENTINEL");
 
-    // Heavy drenched spatter activates all 4 perimeter clusters
-    hud.update({ ...baseSnap, screenBloodIntensity: 0.9, screenBloodSeed: 3 });
-    expect(Number(bloodEl?.style["opacity"])).toBeGreaterThan(0.7);
-    expect(clusters.filter((c) => c.classList.contains("active"))).toHaveLength(4);
+    // A new hit looks different and a heavier one covers more
+    hud.update({ ...baseSnap, screenBloodIntensity: 0.9, screenBloodSeed: 2 });
+    expect(Number(bloodEl?.style["opacity"])).toBeGreaterThan(light);
+    expect(bloodEl?.style["transform"]).not.toBe(seedOneTransform);
 
-    // Pausing hides screen blood spatter cleanly
-    hud.update({ ...baseSnap, isPaused: true, screenBloodIntensity: 0.9, screenBloodSeed: 3 });
+    hud.update({ ...baseSnap, isPaused: true, screenBloodIntensity: 0.9, screenBloodSeed: 2 });
     expect(bloodEl?.style["opacity"]).toBe("0");
-    expect(clusters.filter((c) => c.classList.contains("active"))).toHaveLength(0);
 
-    // Restores when unpaused and clears when opening Barracks modal in Hub
     hud.update({ ...baseSnap, isPaused: false, screenBloodIntensity: 0.6, screenBloodSeed: 2 });
     expect(Number(bloodEl?.style["opacity"])).toBeGreaterThan(0.4);
-    expect(clusters.filter((c) => c.classList.contains("active"))).toHaveLength(3);
 
     hud.update({
       ...baseSnap,
@@ -1563,7 +1563,25 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
       screenBloodSeed: 2,
     });
     expect(bloodEl?.style["opacity"]).toBe("0");
-    expect(clusters.filter((c) => c.classList.contains("active"))).toHaveLength(0);
+
+    hud.dispose();
+  });
+
+  it("keeps blood on screen while the player is close to death, after the hit itself has faded", () => {
+    const { root, hud } = createHarness();
+    const bloodEl = root.findAll((el) => el.dataset["hudField"] === "blood-spatter")[0];
+    const opacityAt = (overrides: Partial<ToxicHudSnapshot>) => {
+      hud.update(createSnapshot({ mode: "playing", screenBloodIntensity: 0, ...overrides }));
+      return Number(bloodEl?.style["opacity"]);
+    };
+
+    expect(opacityAt({ hp: 60, maxHp: 100 })).toBe(0);
+    const hurt = opacityAt({ hp: 25, maxHp: 100 });
+    expect(hurt).toBeGreaterThan(0);
+    expect(opacityAt({ hp: 8, maxHp: 100 })).toBeGreaterThan(hurt);
+    // Downed has its own overlay
+    expect(opacityAt({ hp: 0, maxHp: 100, downed: true })).toBe(0);
+    expect(opacityAt({ hp: 80, maxHp: 100 })).toBe(0);
 
     hud.dispose();
   });
@@ -1695,7 +1713,7 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     hud.dispose();
   });
 
-  it("hides vignettes and blood spatter via display:none at opacity 0 and avoids SVG cluster churn on fade ticks", () => {
+  it("hides vignettes and blood spatter via display:none at opacity 0 and changes only opacity on fade ticks", () => {
     const { doc, root, hud } = createHarness();
     const styleText = doc.head.children[0]?.textContent ?? "";
 
@@ -1716,8 +1734,6 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     const damageVig = root.findAll((el) => el.dataset["hudField"] === "damage-vignette")[0];
     const sludgeVig = root.findAll((el) => el.dataset["hudField"] === "sludge-vignette")[0];
     const bloodEl = root.findAll((el) => el.dataset["hudField"] === "blood-spatter")[0];
-    const clusters = bloodEl?.findAll((el) => el.getAttribute("data-blood-cluster") !== null) ?? [];
-    expect(clusters).toHaveLength(4);
 
     // At opacity 0, all full-screen overlays are removed from paint/compositor via display:none
     expect(damageVig?.style["display"]).toBe("none");
@@ -1735,12 +1751,9 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     expect(damageVig?.style["display"]).toBe("block");
     expect(sludgeVig?.style["display"]).toBe("block");
     expect(bloodEl?.style["display"]).toBe("block");
-    expect(clusters.filter((c) => c.classList.contains("active"))).toHaveLength(4);
 
-    // Pure opacity fade tick within the same 4-cluster tier (buckets 23 -> 22 -> 21 -> 20 -> 19)
-    // updates opacity ONLY and never touches cluster classLists or bloodSeed dataset
-    const toggleSpies = clusters.map((c) => vi.spyOn(c.classList, "toggle"));
-    if (bloodEl) bloodEl.dataset["bloodSeed"] = "SENTINEL_SEED";
+    // Fade ticks update opacity only and never touch the mirroring transform
+    if (bloodEl) bloodEl.style["transform"] = "SENTINEL";
     for (const intensity of [0.88, 0.84, 0.8, 0.76]) {
       hud.update({
         ...baseSnap,
@@ -1750,10 +1763,7 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
         screenBloodSeed: 2,
       });
     }
-    for (const spy of toggleSpies) {
-      expect(spy).not.toHaveBeenCalled();
-    }
-    expect(bloodEl?.dataset["bloodSeed"]).toBe("SENTINEL_SEED");
+    expect(bloodEl?.style["transform"]).toBe("SENTINEL");
 
     // Clearing returns all overlays cleanly to display:none
     hud.update({
@@ -2047,12 +2057,7 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     expect(sludgeVig).toBeDefined();
     expect(healVig).toBeDefined();
 
-    // Dripping obsidian-black tar (#0B0E13 / #090B0E) + arterial crimson vein (#B81422) SVG elements
-    const sludgePaths = sludgeVig?.findAll((el) => el.tagName === "PATH") ?? [];
-    const sludgeEllipses = sludgeVig?.findAll((el) => el.tagName === "ELLIPSE") ?? [];
-    expect(sludgePaths.some((p) => p.getAttribute("fill") === "#0B0E13")).toBe(true);
-    expect(sludgePaths.some((p) => p.getAttribute("stroke") === "#B81422")).toBe(true);
-    expect(sludgeEllipses.some((e) => e.getAttribute("fill") === "#B81422")).toBe(true);
+    expect(sludgeVig?.findAll((el) => el.tagName === "CANVAS")).toHaveLength(1);
 
     const baseSnap = createSnapshot({ mode: "playing" });
     hud.update(baseSnap);
@@ -2097,8 +2102,9 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
   it("distinguishes hit, crit, and crimson kill-confirm hitmarker states with unobtrusive ADS dot", () => {
     const { doc, root, hud } = createHarness();
     const styleText = doc.head.children[0]?.textContent ?? "";
-    expect(styleText).toContain(".tc-crosshair.ads .tc-ch-dot");
-    expect(styleText).toContain("opacity: 0.18");
+    // Aiming must not fade the arms out: only weapons whose optic draws a reticle hide them
+    const adsArms = /\.tc-crosshair\.ads \.tc-ch-arm\s*\{[^}]*opacity: ([\d.]+)/.exec(styleText);
+    expect(Number(adsArms?.[1])).toBeGreaterThanOrEqual(0.7);
 
     const hitmarker = root.findAll((el) => el.dataset["hudField"] === "hitmarker")[0];
     expect(hitmarker).toBeDefined();
@@ -2385,7 +2391,7 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     expect(medkitSlot?.textContent).toContain("MED ×2");
     const medkitKeycaps = medkitSlot?.findAll((el) => el.dataset["keycap"] === "true") ?? [];
     expect(medkitKeycaps).toHaveLength(1);
-    expect(medkitKeycaps[0]?.textContent).toBe("Shift+G");
+    expect(medkitKeycaps[0]?.textContent).toBe("RMB+G");
     const seedBadge = root.findAll((el) => el.dataset["hudField"] === "sludge-seed")[0];
     expect(seedBadge?.classList.contains("visible")).toBe(true);
 
@@ -2439,8 +2445,8 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     const downedPrompt = root.findAll((el) => el.dataset["hudField"] === "downed-prompt")[0];
     expect(downedOverlay?.classList.contains("visible")).toBe(true);
     expect(downedOverlay?.textContent).toContain("13s");
-    expect(downedPrompt?.textContent).toContain("BOT INCOMING");
-    expect(downedPrompt?.textContent).toContain("SLUDGE SEED SELF-REVIVE:");
+    expect(downedPrompt?.textContent).toContain("HELP IS COMING");
+    expect(downedPrompt?.textContent).toContain("USE SLUDGE SEED");
     expect(downedPrompt?.findAll((el) => el.dataset["keycap"] === "true")[0]?.textContent).toBe(
       "Space",
     );
@@ -2456,7 +2462,7 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
       reviveProgress: 0.45,
     });
     expect(downedPrompt?.textContent).toContain("SQUAD REVIVING — 45%");
-    expect(downedPrompt?.textContent).toContain("SLUDGE SEED SELF-REVIVE:");
+    expect(downedPrompt?.textContent).toContain("USE SLUDGE SEED");
     expect(downedPrompt?.findAll((el) => el.dataset["keycap"] === "true")[0]?.textContent).toBe(
       "Space",
     );
@@ -2480,7 +2486,7 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
       hasSludgeSeed: false,
       reviveProgress: 0,
     });
-    expect(downedPrompt?.textContent).toBe("BOT INCOMING — CRAWL TO COVER");
+    expect(downedPrompt?.textContent).toBe("HELP IS COMING — CRAWL TO COVER");
     expect(downedPrompt?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
 
     hud.update({
@@ -2495,7 +2501,7 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     expect(downedOverlay?.classList.contains("visible")).toBe(true);
     expect(downedOverlay?.textContent).toContain("13s");
     expect(downedPrompt?.textContent).toContain("SQUAD REVIVING — 45%");
-    expect(downedPrompt?.textContent).toContain("SLUDGE SEED SELF-REVIVE:");
+    expect(downedPrompt?.textContent).toContain("USE SLUDGE SEED");
     expect(downedOverlay?.findAll((el) => el.dataset["xboxGlyph"] === "A")).toHaveLength(1);
     expect(medkitSlot?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
     expect(medkitSlot?.findAll((el) => el.dataset["xboxGlyph"] === "DPAD")).toHaveLength(0);
@@ -2518,13 +2524,17 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     hud.dispose();
   });
 
-  it("places compass aux pins on a dedicated lower track (top: 24px) and clamps projected world ping clear of the top-center boss bar", () => {
+  it("places compass aux pins on a dedicated row below the heading labels and clamps projected world ping clear of the top-center boss bar", () => {
     const { doc, root, hud } = createHarness();
     const styleText = doc.head.children[0]?.textContent ?? "";
 
-    // 1. Auxiliary compass pins (ping & revive skull) sit on a dedicated lower track at top: 24px
+    // 1. Auxiliary compass pins (ping & revive skull) sit on their own row
     const auxPinBlock = /\.tc-compass-aux-pin\s*\{[^}]*\}/.exec(styleText)?.[0] ?? "";
-    expect(auxPinBlock).toContain("top: 24px");
+    const auxTop = Number(/top: (\d+)px/.exec(auxPinBlock)?.[1]);
+    const poiBlock = /\.tc-compass-poi-pin\s*\{[^}]*\}/.exec(styleText)?.[0] ?? "";
+    // Pin row 16 + rail 3 + heading labels 26: anything above 45 px covers the labels
+    expect(auxTop).toBeGreaterThanOrEqual(45);
+    expect(Number(/top: (\d+)px/.exec(poiBlock)?.[1])).toBeGreaterThanOrEqual(45);
     const mainPinBlock = /\.tc-compass-pin\s*\{[^}]*\}/.exec(styleText)?.[0] ?? "";
     expect(mainPinBlock).toContain("top: 0");
     const topCenterBlock = /\.tc-top-center\s*\{[^}]*\}/.exec(styleText)?.[0] ?? "";
@@ -2758,6 +2768,217 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     expect(sniperUpgradeBtn?.textContent).toBe("MAX LEGENDARY");
     expect(sniperUpgradeBtn?.classList.contains("disabled")).toBe(true);
 
+    hud.dispose();
+  });
+
+  it("rings the equipped card of the focused Loadout row and previews that item", () => {
+    const { root, hud } = createHarness();
+    const base = createSnapshot({
+      mode: "hub",
+      hubModal: "barracks",
+      barracksTab: "loadout",
+      progress: {
+        ...DEFAULT_PROGRESS,
+        selectedLoadout: {
+          primary: "keris-smg",
+          secondary: "casull-revolver",
+          heavy: "thumper-gl",
+          melee: "katana",
+          throwable: "bait-grenade",
+        },
+      },
+    });
+    const cards = root.findAll((el) => el.dataset["loadoutSlot"] !== undefined);
+    const ringed = () =>
+      cards
+        .filter((c) => c.classList.contains("tc-focus-ring"))
+        .map((c) => c.dataset["loadoutValue"]);
+    const preview = root.findAll((el) => el.dataset["barracksField"] === "loadout-preview")[0];
+
+    // focusIndex is the row the player moved to, not a card number
+    const expected = [
+      ["keris-smg", "Keris V10 SMG", "FIRE RATE"],
+      ["casull-revolver", "Casull 6 Revolver", "MAGAZINE"],
+      ["thumper-gl", "Thumper Break-Action GL", "DAMAGE"],
+      ["katana", "Tachibana Katana", "REACH"],
+      ["bait-grenade", "Sludge Bait Grenade", "LURES FROM"],
+    ] as const;
+    for (const [row, [value, title, stat]] of expected.entries()) {
+      hud.update({ ...base, focusIndex: row });
+      expect(ringed()).toEqual([value]);
+      expect(preview?.textContent).toContain(title);
+      expect(preview?.textContent).toContain(stat);
+    }
+    hud.dispose();
+  });
+
+  it("shows a picture of the gear once one is ready and a drawn silhouette until then", () => {
+    const { doc, root, hud } = createHarness();
+    const picture = doc.createElement("canvas");
+    let ready = false;
+    const asked: string[] = [];
+    hud.setBarracksArtSource((id) => {
+      asked.push(id);
+      return ready ? (picture as unknown as HTMLCanvasElement) : null;
+    });
+    const snap = createSnapshot({ mode: "hub", hubModal: "barracks", barracksTab: "armory" });
+    hud.update(snap);
+    const preview = root.findAll((el) => el.dataset["barracksField"] === "armory-preview")[0];
+    expect(asked).toContain("assault-rifle");
+    expect(preview?.findAll((el) => el.tagName === "SVG").length).toBeGreaterThan(0);
+
+    ready = true;
+    hud.refreshBarracksArt();
+    hud.update(snap);
+    expect(preview?.findAll((el) => el === picture)).toHaveLength(1);
+    expect(preview?.findAll((el) => el.tagName === "SVG")).toHaveLength(0);
+
+    // An idle menu asks for nothing more
+    asked.length = 0;
+    hud.update(snap);
+    expect(asked).toHaveLength(0);
+    hud.dispose();
+  });
+
+  it("rings the equipped skill on the Class tab whichever class row is focused", () => {
+    const { root, hud } = createHarness();
+    hud.update(
+      createSnapshot({
+        mode: "hub",
+        hubModal: "barracks",
+        barracksTab: "class",
+        classId: "defender",
+        focusIndex: 3,
+        progress: {
+          ...DEFAULT_PROGRESS,
+          classXp: { strike: 0, operator: 0, medic: 0, defender: 3000 },
+          selectedMorphs: {
+            strike: "base",
+            operator: "base",
+            medic: "base",
+            defender: "defender-aegis",
+          },
+        },
+      }),
+    );
+    const ringed = root
+      .findAll((el) => el.dataset["morphSlot"] !== undefined)
+      .filter((el) => el.classList.contains("tc-focus-ring"));
+    expect(ringed.map((el) => el.dataset["morphId"])).toEqual(["defender-aegis"]);
+    hud.dispose();
+  });
+
+  it("carries the Barracks accent colour and squad patch onto the live HUD", () => {
+    const { root, hud } = createHarness();
+    const hudRoot = root.findAll((el) => el.classList.contains("tc-hud-root"))[0];
+    const patch = root.findAll((el) => el.dataset["hudField"] === "squad-patch")[0];
+    const shown = () =>
+      patch?.findAll((el) => el.tagName === "SVG")[0]?.getAttribute("data-squad-patch");
+    hud.update(createSnapshot({ mode: "playing" }));
+    const before = [hudRoot?.dataset["accent"], shown()];
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        personalization: {
+          visorAccent: "toxic-lime",
+          squadPatch: "v8-turbo",
+          vehicleLivery: "olive-drab",
+        },
+      }),
+    );
+    expect(hudRoot?.dataset["accent"]).toBe("toxic-lime");
+    expect(shown()).toBe("v8-turbo");
+    expect(before).not.toEqual(["toxic-lime", "v8-turbo"]);
+    hud.dispose();
+  });
+
+  it("shows exactly one aiming mark down the sights, whichever weapon draws it", () => {
+    const { root, hud } = createHarness();
+    const crosshair = root.findAll((el) => el.dataset["hudField"] === "crosshair")[0];
+    for (const weapon of ALL_WEAPON_IDS) {
+      hud.update(createSnapshot({ mode: "playing", activeWeapon: weapon, adsBlend: 1 }));
+      const hudMarkShown =
+        crosshair?.style["display"] !== "none" && !crosshair?.classList.contains("ads-holo");
+      // The sniper's scope overlay replaces both the model's sight and the crosshair
+      expect(hudMarkShown, weapon).toBe(false);
+      hud.update(createSnapshot({ mode: "playing", activeWeapon: weapon, adsBlend: 0 }));
+      expect(crosshair?.style["display"], weapon).not.toBe("none");
+      expect(crosshair?.classList.contains("ads-holo"), weapon).toBe(false);
+    }
+    hud.dispose();
+  });
+
+  it("names the gear and vehicle the player actually has in the pause guide", () => {
+    const { root, hud } = createHarness();
+    const paused = createSnapshot({
+      mode: "playing",
+      isPaused: true,
+      classId: "medic",
+      equippedMelee: "katana",
+      equippedThrowable: "molotov",
+      vehicleKind: "ambulance",
+    });
+    hud.update(paused);
+    const guide = () =>
+      root
+        .findAll(
+          (el) =>
+            el.dataset["pauseControlsCard"] === "true" || el.dataset["pauseTipsCard"] === "true",
+        )
+        .map((el) => el.textContent)
+        .join(" ");
+    expect(guide()).toContain("Katana");
+    expect(guide()).toContain("Molotov");
+    expect(guide()).toContain("SMG");
+    expect(guide()).not.toMatch(/Wonderboy|HMG|EMP Blast/);
+
+    hud.update({ ...paused, equippedMelee: "fire-axe", vehicleKind: "thunder" });
+    expect(guide()).toContain("Fire Axe");
+    expect(guide()).not.toContain("Katana");
+    expect(guide()).toContain("Flame");
+    hud.dispose();
+  });
+
+  it("scrolls the compass tape with the player's heading and only when it changes", () => {
+    const { root, hud } = createHarness();
+    const tape = root.findAll((el) => el.classList.contains("tc-compass-tape"))[0];
+    const offset = () =>
+      Number(/translateX\((-?\d+)px\)/.exec(tape?.style["transform"] ?? "")?.[1]);
+    hud.setHeading(0);
+    const north = offset();
+    hud.setHeading(Math.PI / 2);
+    const east = offset();
+    expect(east).toBeLessThan(north);
+    hud.setHeading(Math.PI / 2 + Math.PI * 4);
+    expect(offset()).toBe(east);
+    if (tape) tape.style["transform"] = "SENTINEL";
+    hud.setHeading(Math.PI / 2);
+    expect(tape?.style["transform"]).toBe("SENTINEL");
+    hud.dispose();
+  });
+
+  it("restarts the throwable counter shake on every empty throw", () => {
+    const { root, hud } = createHarness();
+    const pill = root.findAll((el) => el.dataset["hudField"] === "grenades")[0];
+    expect(pill).toBeDefined();
+    hud.flashEmptyThrowable();
+    const first = pill?.classList.contains("dry-a");
+    hud.flashEmptyThrowable();
+    expect(pill?.classList.contains("dry-a")).toBe(!first);
+    expect(pill?.classList.contains("dry-b")).toBe(first);
+    hud.dispose();
+  });
+
+  it("sets no HUD text below 16 px at the 1280x720 logical size", () => {
+    const { doc, root, hud } = createHarness();
+    const styleText = doc.head.children[0]?.textContent ?? "";
+    const sizes = Array.from(styleText.matchAll(/font-size:\s*([\d.]+)px/g), (m) => Number(m[1]));
+    expect(sizes.length).toBeGreaterThan(100);
+    expect(sizes.filter((px) => px < 16)).toEqual([]);
+    const inline = root
+      .findAll((el) => el.style["fontSize"] !== undefined)
+      .map((el) => Number.parseFloat(el.style["fontSize"] ?? "16"));
+    expect(inline.filter((px) => px < 16)).toEqual([]);
     hud.dispose();
   });
 
@@ -3013,7 +3234,7 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     expect(vehCrew?.textContent).toBe("DRIVER • 3 CREW • 3P");
     expect(vehClinger?.classList.contains("visible")).toBe(false);
     expect(empPill?.textContent).toContain("HEAL 5s");
-    expect(vehControls?.textContent).toContain("Heal Pulse");
+    expect(vehControls?.textContent).toContain("Roof SMG");
     expect(vehControls?.textContent).toContain("D-PAD ↓");
     expect(vehControls?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
 
@@ -3124,9 +3345,9 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     expect(debriefRows).toHaveLength(4);
     expect(debriefRows[0]?.classList.contains("player")).toBe(true);
     expect(debriefRows[0]?.textContent).toContain("YOU • Walter");
-    expect(debriefRows[0]?.textContent).toContain("64K • 2R");
+    expect(debriefRows[0]?.textContent).toContain("64 KILLS • 2 REV");
     expect(debriefRows[2]?.textContent).toContain("Astrid");
-    expect(debriefRows[2]?.textContent).toContain("22K • 4R");
+    expect(debriefRows[2]?.textContent).toContain("22 KILLS • 4 REV");
 
     hud.dispose();
   });
@@ -3332,13 +3553,19 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
       }),
     );
     const downedPrompt = root.findAll((el) => el.dataset["hudField"] === "downed-prompt")[0];
-    expect(downedPrompt?.textContent).toContain("SLUDGE COCOON");
-    expect(downedPrompt?.textContent).toContain("5s");
+    const downedOverlay = root.findAll((el) => el.classList.contains("tc-downed-overlay"))[0];
+    expect(downedOverlay?.textContent).toContain("SLUDGE COCOON");
+    expect(downedOverlay?.textContent).not.toContain("BLEEDING OUT");
+    expect(downedOverlay?.textContent).toContain("5s");
+    expect(downedPrompt?.textContent).toBe("SQUAD IS CUTTING YOU FREE");
+    // The tar vignette closes in even when the contamination meter reads zero
+    const tar = root.findAll((el) => el.dataset["hudField"] === "sludge-vignette")[0];
+    expect(tar?.style["display"]).toBe("block");
 
     hud.dispose();
   });
 
-  it("toggles .ads-holo on the crosshair to hide the redundant 2D center dot during M4 & Shotgun ADS and restores it at hip-fire, non-holo weapons, and vehicle mode", () => {
+  it("toggles .ads-holo on the crosshair to hide the redundant 2D center dot during M4 & Shotgun ADS and restores it at hip-fire and in vehicle mode", () => {
     const { doc, root, hud } = createHarness();
     const styleText = doc.head.children[0]?.textContent ?? "";
     expect(styleText).toContain(".tc-crosshair.ads-holo .tc-ch-dot");
@@ -3371,13 +3598,6 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     hud.update(createSnapshot({ mode: "playing", activeWeapon: "holo-shotgun", adsBlend: 0 }));
     expect(crosshair?.classList.contains("ads")).toBe(false);
     expect(crosshair?.classList.contains("ads-holo")).toBe(false);
-
-    // Non-holo weapons keep their normal ADS dot (never .ads-holo)
-    for (const weapon of ["keris-smg", "casull-revolver", "flamethrower", "thumper-gl"] as const) {
-      hud.update(createSnapshot({ mode: "playing", activeWeapon: weapon, adsBlend: 1.0 }));
-      expect(crosshair?.classList.contains("ads")).toBe(true);
-      expect(crosshair?.classList.contains("ads-holo")).toBe(false);
-    }
 
     // Vehicle mode never sets .ads-holo
     hud.update(

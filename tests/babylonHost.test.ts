@@ -1,6 +1,9 @@
 import { FreeCamera } from "@babylonjs/core/Cameras/freeCamera";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
+import { FloatingOriginCurrentScene } from "@babylonjs/core/Materials/floatingOriginMatrixOverrides";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { ObjectRenderer } from "@babylonjs/core/Rendering/objectRenderer";
+import type { Scene } from "@babylonjs/core/scene";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   computeFittedViewport,
@@ -507,6 +510,52 @@ describe("mountBabylonGame (with real Babylon NullEngine)", () => {
       });
       input.dispose();
     }
+  });
+
+  it("lets go of a closed game's scene, and a game opened before or after it keeps rendering", () => {
+    installFakeWindow(1280, 720, 1);
+    const input = new SharedInput();
+    const mount = (gameId: string) => {
+      const { container } = createFakeDomHost(1280, 720);
+      const manual = createManualNullEngine();
+      let mounted: Scene | null = null;
+      const handle = mountBabylonGame(
+        container,
+        { input, pollInput: () => input.poll(), returnToLauncher: vi.fn() },
+        {
+          gameId,
+          engineFactory: () => manual.engine,
+          setup({ scene }) {
+            mounted = scene;
+            new FreeCamera("cam", Vector3.Zero(), scene);
+            new ObjectRenderer(`${gameId}-pass`, scene);
+            return {};
+          },
+        },
+      );
+      handle.start();
+      manual.stepRenderFrame();
+      return { handle, manual, scene: mounted as Scene | null };
+    };
+
+    const survivor = mount("survivor");
+    const closed = mount("closed");
+    const getterOfClosedScene = FloatingOriginCurrentScene.getScene;
+    expect(closed.scene?.objectRenderers.length).toBeGreaterThan(0);
+
+    closed.handle.dispose();
+
+    expect(FloatingOriginCurrentScene.getScene).not.toBe(getterOfClosedScene);
+    expect(FloatingOriginCurrentScene.getScene()).toBeUndefined();
+    expect(closed.scene?.objectRenderers).toHaveLength(0);
+
+    const renderers = survivor.scene?.objectRenderers.length ?? 0;
+    const frameBefore = survivor.scene?.getFrameId() ?? 0;
+    survivor.manual.stepRenderFrame();
+    expect(survivor.scene?.getFrameId()).toBe(frameBefore + 1);
+    expect(renderers).toBeGreaterThan(0);
+    survivor.handle.dispose();
+    input.dispose();
   });
 
   it("cleans up scene, engine, and canvas if setup throws", () => {

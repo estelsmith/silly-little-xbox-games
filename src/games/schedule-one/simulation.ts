@@ -836,6 +836,8 @@ export class ScheduleOneSimulation {
     this.playerYaw = PLAYER_START_POSE.yaw;
     this.playerPitch = PLAYER_START_POSE.pitch;
     this.playerSpeed = 0;
+    this.viewActionTimer = 0;
+    this.viewActionKind = "none";
     this.isGrounded = true;
     this.isCrouching = false;
     this.ridingSkateboard = false;

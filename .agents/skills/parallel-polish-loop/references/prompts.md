@@ -215,7 +215,7 @@ name, and asset ID in `<SCRATCH_DIR>/plan.md` verbatim.
    and iterate across multiple seeds, layered DSP, or CC0 dry foley if quality or parity falls
    short. If touching audio, run
    `python3 <REPO_ROOT>/.agents/skills/game-reference-bible/scripts/blind_audio_pairs.py audit --game <GAME_ID> --repo-root <REPO_ROOT>`
-   before returning.
+   before returning (without a `--combat` recording its only allowed failure is `runtime`).
 3. Add or update colocated unit tests (`*.test.ts`) covering all new behaviors and edge cases.
 4. Run targeted verification before returning (use `mise exec -- yarn ...` if `yarn` is not on
    `PATH`):
@@ -374,8 +374,11 @@ earlier score or target you come across.
 4. Run the objective forensic sweep:
    ```bash
    python3 "<REPO_ROOT>/.agents/skills/game-reference-bible/scripts/blind_audio_pairs.py" audit \
-     --game "<GAME_ID>" --repo-root "<REPO_ROOT>"
+     --game "<GAME_ID>" --repo-root "<REPO_ROOT>" --combat "<recorded fight.wav>"
    ```
+   Record the running game as described in `audio-quality-gate.md` section 2. A non-zero exit is P0.
+   If you cannot hear audio files, say so, skip Step 1, and end with `VERDICT: NOT VERIFIED BY EAR`
+   (never `PASS`).
 ````
 
 5. Read `<SCRATCH_DIR>/plan.md`, `<SCRATCH_DIR>/ref-findings.md` (if present),

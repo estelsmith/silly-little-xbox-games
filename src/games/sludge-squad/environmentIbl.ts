@@ -4,6 +4,7 @@ import { GlowLayer } from "@babylonjs/core/Layers/glowLayer";
 import { ImageProcessingConfiguration } from "@babylonjs/core/Materials/imageProcessingConfiguration";
 import { RawCubeTexture } from "@babylonjs/core/Materials/Textures/rawCubeTexture";
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
+import type { SphericalPolynomial } from "@babylonjs/core/Maths/sphericalPolynomial";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
@@ -491,15 +492,20 @@ export function buildTwilightCubeFaces(
 /**
  * Tunes ACES filmic tone mapping, exposure, contrast, and vignette tint per Operation & Biome.
  * Safe under both real WebGL engines and headless `NullEngine`.
+ *
+ * Pass the post-process's own configuration as `target` once it exists. Every material observes
+ * `scene.imageProcessingConfiguration`, and each exposure or contrast change there makes all of them
+ * walk all scene meshes (about 90 ms per change in this scene).
  */
 export function applyOperationColorGrading(
   scene: Scene,
   operationId: OperationId,
   options?: OperationGradingOptions,
+  target?: ImageProcessingConfiguration,
 ): void {
   const biome = resolveGradingBiome(operationId, options);
   const preset = BIOME_GRADING_PRESETS[biome];
-  const ip = scene.imageProcessingConfiguration;
+  const ip = target ?? scene.imageProcessingConfiguration;
   ip.toneMappingEnabled = true;
   ip.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
   ip.exposure = preset.exposure;
@@ -520,20 +526,39 @@ function canUseWebGlEnvironment(scene: Scene): boolean {
   return Boolean(Reflect.get(engine, "_gl"));
 }
 
+const glowAllowlistByScene = new WeakMap<Scene, Set<number>>();
+
+const NO_GLOW_SOURCES: ReadonlySet<number> = new Set();
+
+/** Unique ids of the meshes (or instance sources) registered through `includeMeshInGlow`. */
+export function getGlowSourceIds(scene: Scene): ReadonlySet<number> {
+  return glowAllowlistByScene.get(scene) ?? NO_GLOW_SOURCES;
+}
+
+function resolveGlowSource(mesh: AbstractMesh): Mesh | null {
+  if (mesh instanceof Mesh) {
+    return mesh;
+  }
+  return mesh.getClassName() === "InstancedMesh"
+    ? ((mesh as unknown as { readonly sourceMesh?: Mesh }).sourceMesh ?? null)
+    : null;
+}
+
 /**
  * Registers an emissive mesh on all scene GlowLayers via strict allowlist (`addIncludedOnlyMesh`).
  * Handles both `Mesh` and `InstancedMesh` (registering its `sourceMesh`).
  */
 export function includeMeshInGlow(scene: Scene, mesh: AbstractMesh): void {
-  const target: Mesh | null =
-    mesh instanceof Mesh
-      ? mesh
-      : mesh.getClassName() === "InstancedMesh"
-        ? ((mesh as unknown as { readonly sourceMesh?: Mesh }).sourceMesh ?? null)
-        : null;
+  const target = resolveGlowSource(mesh);
   if (!target) {
     return;
   }
+  let allowlist = glowAllowlistByScene.get(scene);
+  if (!allowlist) {
+    allowlist = new Set();
+    glowAllowlistByScene.set(scene, allowlist);
+  }
+  allowlist.add(target.uniqueId);
   const layers = scene.effectLayers;
   for (let i = 0; i < layers.length; i += 1) {
     const layer = layers[i];
@@ -547,24 +572,40 @@ export function includeMeshInGlow(scene: Scene, mesh: AbstractMesh): void {
   }
 }
 
-function createBiomeCubeTexture(scene: Scene, biome: SkyDomeBiomeId): RawCubeTexture {
+/**
+ * Writes the active meshes that are on the glow allowlist (by themselves or through their instance
+ * source) into `out`. Without this the glow pass prepares every active mesh just to skip most of them.
+ */
+export function collectGlowMeshes(
+  active: readonly AbstractMesh[],
+  activeLength: number,
+  allowlist: ReadonlySet<number>,
+  out: AbstractMesh[],
+): AbstractMesh[] {
+  let count = 0;
+  for (let i = 0; i < activeLength; i += 1) {
+    const mesh = active[i];
+    const source = mesh ? resolveGlowSource(mesh) : null;
+    if (mesh && source && allowlist.has(source.uniqueId)) {
+      out[count] = mesh;
+      count += 1;
+    }
+  }
+  out.length = count;
+  return out;
+}
+
+interface BiomeCubeData {
+  readonly faces: ReturnType<typeof buildTwilightCubeFaces>;
+  readonly polynomial: SphericalPolynomial | null;
+}
+
+function createBiomeCubeData(biome: SkyDomeBiomeId): BiomeCubeData {
   const faces = buildTwilightCubeFaces(TWILIGHT_CUBE_SIZE, biome);
   const [right, left, up, down, front, back] = faces;
-
-  const envTex = new RawCubeTexture(
-    scene,
-    [right, left, up, down, front, back],
-    TWILIGHT_CUBE_SIZE,
-    Constants.TEXTUREFORMAT_RGBA,
-    Constants.TEXTURETYPE_UNSIGNED_BYTE,
-    true,
-    false,
-    Texture.TRILINEAR_SAMPLINGMODE,
-  );
-  envTex.name = biome === "sludge-valley" ? "toxic-twilight-ibl" : `toxic-${biome}-ibl`;
-  envTex.gammaSpace = true;
-  envTex.sphericalPolynomial =
-    CubeMapToSphericalPolynomialTools.ConvertCubeMapToSphericalPolynomial({
+  return {
+    faces,
+    polynomial: CubeMapToSphericalPolynomialTools.ConvertCubeMapToSphericalPolynomial({
       right,
       left,
       up,
@@ -575,7 +616,24 @@ function createBiomeCubeTexture(scene: Scene, biome: SkyDomeBiomeId): RawCubeTex
       format: Constants.TEXTUREFORMAT_RGBA,
       type: Constants.TEXTURETYPE_UNSIGNED_BYTE,
       gammaSpace: true,
-    });
+    }),
+  };
+}
+
+function createBiomeCubeTexture(scene: Scene, data: BiomeCubeData): RawCubeTexture {
+  const envTex = new RawCubeTexture(
+    scene,
+    [...data.faces],
+    TWILIGHT_CUBE_SIZE,
+    Constants.TEXTUREFORMAT_RGBA,
+    Constants.TEXTURETYPE_UNSIGNED_BYTE,
+    true,
+    false,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  envTex.name = "toxic-biome-ibl";
+  envTex.gammaSpace = true;
+  envTex.sphericalPolynomial = data.polynomial;
   return envTex;
 }
 
@@ -599,13 +657,19 @@ export function setupPs3Environment(scene: Scene): Ps3EnvironmentBundle {
     };
   }
 
-  const cubeCache = new Map<SkyDomeBiomeId, RawCubeTexture>();
-  const initialEnvTex = createBiomeCubeTexture(scene, "sludge-valley");
-  cubeCache.set("sludge-valley", initialEnvTex);
-  let activeEnvTex: RawCubeTexture | null = initialEnvTex;
-
-  scene.environmentTexture = initialEnvTex;
-  scene.environmentIntensity = BIOME_ENV_INTENSITY["sludge-valley"];
+  // One cube texture serves all biomes and is refilled in place. Assigning a different texture to
+  // `scene.environmentTexture` marks every material dirty, which froze each deploy for about 45 ms.
+  const cubeCache = new Map<SkyDomeBiomeId, BiomeCubeData>();
+  for (const biome of Object.keys(BIOME_ENV_INTENSITY) as SkyDomeBiomeId[]) {
+    cubeCache.set(biome, createBiomeCubeData(biome));
+  }
+  let activeBiome: SkyDomeBiomeId = "sludge-valley";
+  const envTex = createBiomeCubeTexture(
+    scene,
+    cubeCache.get(activeBiome) ?? createBiomeCubeData(activeBiome),
+  );
+  scene.environmentTexture = envTex;
+  scene.environmentIntensity = BIOME_ENV_INTENSITY[activeBiome];
 
   const glowLayer = new GlowLayer("toxic-glow", scene, {
     mainTextureFixedSize: 128,
@@ -613,40 +677,50 @@ export function setupPs3Environment(scene: Scene): Ps3EnvironmentBundle {
   });
   glowLayer.intensity = 0.34;
   glowLayer.renderingGroupId = 0;
+  const glowMeshes: AbstractMesh[] = [];
+  glowLayer.mainTexture.getCustomRenderList = (_layer, renderList, renderListLength) => {
+    const allowlist = glowAllowlistByScene.get(scene);
+    return allowlist && renderList
+      ? collectGlowMeshes(renderList, renderListLength, allowlist, glowMeshes)
+      : null;
+  };
 
   let disposed = false;
   return {
     get envTexture(): RawCubeTexture | null {
-      return activeEnvTex;
+      return disposed ? null : envTex;
     },
     glowLayer,
     setBiome(biome: SkyDomeBiomeId): RawCubeTexture | null {
       if (disposed || scene.isDisposed) {
         return null;
       }
-      let cached = cubeCache.get(biome);
-      if (!cached) {
-        cached = createBiomeCubeTexture(scene, biome);
-        cubeCache.set(biome, cached);
+      const data = cubeCache.get(biome);
+      if (biome !== activeBiome && data) {
+        activeBiome = biome;
+        envTex.update(
+          [...data.faces],
+          Constants.TEXTUREFORMAT_RGBA,
+          Constants.TEXTURETYPE_UNSIGNED_BYTE,
+          false,
+        );
+        envTex.sphericalPolynomial = data.polynomial;
       }
-      activeEnvTex = cached;
-      scene.environmentTexture = cached;
       scene.environmentIntensity = BIOME_ENV_INTENSITY[biome];
-      return cached;
+      return envTex;
     },
     dispose(): void {
       if (disposed) {
         return;
       }
       disposed = true;
-      for (const tex of cubeCache.values()) {
-        if (scene.environmentTexture === tex) {
-          scene.environmentTexture = null;
-        }
-        tex.dispose();
+      if (scene.environmentTexture === envTex) {
+        scene.environmentTexture = null;
       }
+      envTex.dispose();
       cubeCache.clear();
-      activeEnvTex = null;
+      glowMeshes.length = 0;
+      glowAllowlistByScene.delete(scene);
       glowLayer.dispose();
     },
   };

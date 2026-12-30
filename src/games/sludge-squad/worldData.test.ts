@@ -1,3 +1,4 @@
+import { churchHighwayCenterX } from "./scenery.ts";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   FORTIFICATION_COSTS,
@@ -10,23 +11,31 @@ import {
   WINCH_MAX_RANGE,
 } from "./constants.ts";
 import {
+  CAB_MAX_LEAN_YAW_RAD,
+  computeVehicleCabCameraPose,
   computeVehicleChaseCameraPose,
+  createNavField,
   createToxicWorldLayout,
   createWorldLayoutForOperation,
   findBestWinchAnchor,
   getActiveBiome,
   getTendrilArchFootings,
   MARSH_WATER_LEVEL_Y,
+  raycastBoulders,
   raycastTerrain,
   resolveCircleVsCircle,
   resolveCircleVsObb,
   resolveCircleWorldCollisions,
+  sampleFootstepSurface,
   sampleMudFactor,
+  sampleNavDetour,
+  sampleNavDistance,
   sampleSupportHeight,
   sampleTerrainHeight,
   sampleTerrainHeightAnalytical,
   sampleTerrainNormal,
   setActiveBiome,
+  updateNavField,
   WALKABLE_PASS_MARGIN,
 } from "./worldData.ts";
 
@@ -1630,5 +1639,111 @@ describe("worldData", () => {
         expect(sClear, `OP 03 ${veh.kind} vs ${sb.id}`).toBeGreaterThan(0.5);
       }
     }
+  });
+});
+
+describe("worldData audit fixes (2026-12)", () => {
+  afterEach(() => {
+    setActiveBiome("sludge-valley");
+  });
+
+  it("keeps the marsh road dry between its bogs but floods the marked road zones", () => {
+    const layout = createWorldLayoutForOperation("sludge-valley");
+    for (let z = -40; z <= 0; z += 2) {
+      expect(sampleMudFactor(layout, 0, z), `z ${String(z)}`).toBe(0);
+      expect(sampleMudFactor(layout, 4, z), `z ${String(z)}`).toBe(0);
+    }
+    expect(sampleMudFactor(layout, -14, -20)).toBeGreaterThan(0.5);
+    expect(sampleMudFactor(layout, 0, 30)).toBeGreaterThan(0.5);
+  });
+
+  it("names the material underfoot from the ground that is drawn there", () => {
+    const layout = createWorldLayoutForOperation("sludge-valley");
+    const at = (x: number, z: number): string =>
+      sampleFootstepSurface(layout, x, z, sampleTerrainHeight(x, z));
+    expect(at(0, -60)).toBe("concrete");
+    expect(at(0, -20)).toBe("concrete");
+    expect(at(-14, -20)).toBe("mud");
+    expect(at(-60, 30)).toBe("grass");
+
+    const pier = layout.props.find((p) => p.kind === "pier");
+    if (!pier) throw new Error("no pier");
+    const deckY = sampleSupportHeight(layout, false, pier.x, pier.z, 10);
+    expect(sampleFootstepSurface(layout, pier.x, pier.z, deckY)).toBe("wood");
+  });
+
+  it("routes walkers around the gate wall and stays out of the way when the line is clear", () => {
+    const layout = createWorldLayoutForOperation("sludge-valley");
+    const field = createNavField();
+    const out = { x: 0, z: 0 };
+
+    updateNavField(field, layout, false, -28, 20);
+    expect(sampleNavDistance(field, -28, 4)).toBe(Infinity);
+    expect(sampleNavDetour(field, -28, 4, out)).toBe(false);
+
+    updateNavField(field, layout, true, -28, 20);
+    // 16 m apart through the wall, but the walk goes by the gate near x = 0
+    expect(sampleNavDistance(field, -28, 4)).toBeGreaterThan(40);
+    expect(sampleNavDistance(field, -28, 4)).toBeLessThan(90);
+    expect(sampleNavDetour(field, -28, 4, out)).toBe(true);
+    expect(out.x).toBeGreaterThan(0.5);
+    expect(Math.hypot(out.x, out.z)).toBeCloseTo(1, 6);
+
+    expect(sampleNavDetour(field, -28, 27, out)).toBe(false);
+  });
+
+  it("curves the church highway gently and keeps every solid prop off it", () => {
+    const layout = createWorldLayoutForOperation("red-tide");
+    let tightest = Infinity;
+    for (let z = -50; z <= 20; z += 0.5) {
+      const slope = (churchHighwayCenterX(z + 0.5) - churchHighwayCenterX(z - 0.5)) / 1;
+      const bend =
+        churchHighwayCenterX(z + 0.5) - 2 * churchHighwayCenterX(z) + churchHighwayCenterX(z - 0.5);
+      const radius = Math.pow(1 + slope * slope, 1.5) / Math.max(1e-9, Math.abs(bend) / 0.25);
+      tightest = Math.min(tightest, radius);
+    }
+    // A 1.7 m wide truck turns inside this; the old curve pinched to 3 m before the gate
+    expect(tightest).toBeGreaterThan(10);
+
+    const solids = [
+      ...layout.winchAnchors.filter((a) => !a.isBlastGate).map((a) => ({ ...a, r: 0.62 })),
+      ...layout.boulders.map((b) => ({ ...b, r: b.colliderRadius })),
+      ...layout.wreckedCars.map((w) => ({ ...w, r: 2.4 })),
+      ...layout.props.filter((p) => p.kind === "dead-pine").map((p) => ({ ...p, r: 0.6 })),
+    ].filter((o) => o.z > -40 && o.z < 14);
+    for (const o of solids) {
+      expect(Math.abs(o.x - churchHighwayCenterX(o.z)) - o.r, o.id).toBeGreaterThan(4.8);
+    }
+  });
+
+  it("hits a boulder with a low ray and passes over it with a high one", () => {
+    const layout = createWorldLayoutForOperation("sludge-valley");
+    const boulder = [...layout.boulders].sort((a, b) => b.scaleY - a.scaleY)[0];
+    if (!boulder) throw new Error("no boulder");
+    const groundY = sampleTerrainHeight(boulder.x, boulder.z);
+    const from = boulder.z - 5;
+    const low = raycastBoulders(layout, boulder.x, groundY + 0.3, from, 0, 0, 1, 20);
+    expect(low).not.toBeNull();
+    expect(low ?? 0).toBeGreaterThan(5 - boulder.colliderRadius - 1.5);
+    expect(low ?? 99).toBeLessThan(5);
+    expect(
+      raycastBoulders(layout, boulder.x, groundY + boulder.scaleY + 1, from, 0, 0, 1, 7),
+    ).toBeNull();
+    expect(raycastBoulders(layout, boulder.x, groundY + 0.3, from, 0, 0, 1, 2)).toBeNull();
+  });
+
+  it("puts the cab camera in the driver's seat and limits how far it turns", () => {
+    const out = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
+    computeVehicleCabCameraPose("maverick", 10, 1, 20, Math.PI / 2, Math.PI / 2, 0, 0, 0, out);
+    // Heading +x: forward is +x and the driver's left is +z
+    expect(out.x).toBeGreaterThan(10.5);
+    expect(out.z).toBeGreaterThan(20.2);
+    expect(out.y).toBeGreaterThan(2.5);
+    expect(out.yaw).toBeCloseTo(Math.PI / 2, 6);
+
+    computeVehicleCabCameraPose("maverick", 0, 0, 0, 3, -3, 0, 0, 0, out);
+    expect(out.yaw).toBeCloseTo(3 + (Math.PI * 2 - 6), 6);
+    computeVehicleCabCameraPose("maverick", 0, 0, 0, 0, 2.5, 0, 0, 0, out);
+    expect(out.yaw).toBeCloseTo(CAB_MAX_LEAN_YAW_RAD, 6);
   });
 });

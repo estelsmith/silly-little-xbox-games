@@ -2,14 +2,13 @@
 """Build anonymous reference/candidate audio pairs for a blind audio judge, score them, and audit banks.
 
 Mirrors `blind_pairs.py` for Pillar 4 (Audio, Music & Soundscape Parity):
-- `build`: Normalizes each reference & candidate clip to equal loudness (-16 LUFS), stitches them
-  into anonymous `pair-N.mp3` files (Clip A, 0.8s silence gap, Clip B) with shuffled order plus
-  original-vs-original control pairs. Writes the key outside `--pairs-dir` so the blind judge
-  never sees clip names, prompts, or which pairs are controls.
-- `score`: Validates the blind judge's JSON scores, checks control calibration (>= 80), and
-  outputs the capped blind audio score alongside worst-first pairs and objective FFT deltas.
-- `audit`: Runs an objective forensic sweep over a game's compiled audio bank and `audio.json`
-  manifest (clipping, lead-in dead air, spectral bandwidth / muffling, cross-group WAV cloning).
+- `build`: Normalizes both clips to equal loudness, puts them in random A/B order in anonymous
+  `pair-N.mp3` files, and adds original-vs-original controls plus one trap pair (a reference against
+  a muffled copy of itself). The key stays outside `--pairs-dir`.
+- `score`: Checks the controls (>= 80) and the trap (<= 60, proves the judge can hear), then gives
+  the blind score and a verdict. Exits 1 unless the verdict is TARGET MET.
+- `audit`: Objective sweep over the compiled bank and over recordings of the running game's output.
+  Exits 1 while any P0/P1 remains or when no combat recording was given.
 
 Requires ffmpeg (auto-discovers mise/homebrew/PATH).
 """
@@ -30,7 +29,19 @@ from pathlib import Path
 from typing import Any
 
 MIN_CONTROL_SCORE = 80
-SUBSCORE_KEYS = ("punch", "clarity", "realism", "tone")
+MAX_TRAP_SCORE = 60
+DEFAULT_FLOOR = 88
+MIN_PAIR_SCORE = 70
+# Bank checks. A gun needs body (120-500 Hz) or it is a click over a sub thump, i.e. a knock.
+GUN_SHOT = re.compile(r"(^|-)(shot|gunshot|blast)(-\d+)?$|^(ar|smg|hmg|shotgun|revolver|sniper|rifle|pistol)(-fire)?(-\d+)?$")
+GUN_FOLEY = re.compile(r"reload|mag-(in|out)|bolt|pump|shell-insert|dry-fire|casing")
+MIN_GUN_BODY_PCT = 15.0
+MAX_GUN_SUB_PCT = 50.0
+MAX_STEP_CLICK_PCT = 50.0
+# Runtime checks on the recorded output.
+MAX_TRUE_PEAK_DB = -1.0
+COMBAT_LUFS = (-21.0, -14.0)
+MAX_MUSIC_STARTS_PER_MIN = 4.0
 PAIR_MAX_CLIP_SEC = 6.0
 PAIR_GAP_SEC = 0.8
 PAIR_TARGET_LUFS = -16.0
@@ -119,6 +130,38 @@ def compute_lead_in_ms(samples: list[float], threshold_db: float = -40.0) -> flo
         if abs(s) >= thresh:
             return round((idx / PAIR_SAMPLE_RATE) * 1000.0, 1)
     return round((len(samples) / PAIR_SAMPLE_RATE) * 1000.0, 1)
+
+
+def step_click_pct(samples: list[float]) -> float:
+    """Share of the energy above 300 Hz that sits in the loudest 10 ms. High = one tick, not a step."""
+    alpha = 1.0 / (1.0 + 2.0 * math.pi * 300.0 / PAIR_SAMPLE_RATE)
+    for _ in range(2):
+        prev_in = prev_out = 0.0
+        out: list[float] = []
+        for s in samples:
+            prev_out = alpha * (prev_out + s - prev_in)
+            prev_in = s
+            out.append(prev_out)
+        samples = out
+    window = PAIR_SAMPLE_RATE // 100
+    total = running = best = 0.0
+    for i, s in enumerate(samples):
+        total += s * s
+        running += s * s - (samples[i - window] ** 2 if i >= window else 0.0)
+        best = max(best, running)
+    return round(100.0 * best / total, 1) if total > 0 else 0.0
+
+
+def measure_recording(ffmpeg_bin: str, path: Path) -> dict[str, float]:
+    """Integrated loudness and true peak of a recording of the running game."""
+    cmd = [ffmpeg_bin, "-hide_banner", "-nostats", "-i", str(path), "-af", "ebur128=peak=true", "-f", "null", "-"]
+    text = subprocess.run(cmd, capture_output=True, check=True, text=True).stderr
+    summary = text[text.rfind("Summary:") :]
+    lufs = re.search(r"I:\s*(-?[\d.]+) LUFS", summary)
+    peak = re.search(r"Peak:\s*(-?[\d.]+) dBFS", summary)
+    if not lufs or not peak:
+        raise SystemExit(f"could not measure {path}; is it silent?")
+    return {"integratedLufs": float(lufs[1]), "truePeakDb": float(peak[1])}
 
 
 def _fft_radix2(re_vals: list[float], im_vals: list[float]) -> None:
@@ -306,6 +349,8 @@ def stitch_pair(
             f"{PAIR_BITRATE_KBPS}k",
             "-write_xing",
             "1",
+            "-map_metadata",
+            "-1",
             str(out),
         ],
         check=True,
@@ -353,6 +398,17 @@ def build(args: argparse.Namespace) -> None:
         if Path(ref_a).resolve() == Path(ref_b).resolve():
             raise SystemExit("a control needs two different original reference audio clips")
         entries.append({"kind": "control", "first": ref_a, "second": ref_b})
+    # A judge that cannot hear (or guesses from context) will not spot the muffled copy.
+    trap = key_path.parent / f"{key_path.stem}-trap.wav"
+    trap.parent.mkdir(parents=True, exist_ok=True)
+    trap_ref = args.control[0][0]
+    if not Path(trap_ref).is_file():
+        raise SystemExit(f"missing audio clip: {trap_ref}")
+    subprocess.run(
+        [ffmpeg_bin, "-v", "error", "-y", "-i", trap_ref, "-af", "lowpass=f=500,lowpass=f=500", str(trap)],
+        check=True,
+    )
+    entries.append({"kind": "trap", "first": trap_ref, "second": str(trap)})
 
     for entry in entries:
         for side in ("first", "second"):
@@ -368,10 +424,12 @@ def build(args: argparse.Namespace) -> None:
     for index, entry in enumerate(entries, start=1):
         name = f"pair-{index}"
         out_file = pairs_dir / f"{name}.mp3"
+        swapped = random.random() < 0.5
+        sides = ("second", "first") if swapped else ("first", "second")
         spec_a, spec_b = stitch_pair(
             ffmpeg_bin,
-            Path(entry["first"]),
-            Path(entry["second"]),
+            Path(entry[sides[0]]),
+            Path(entry[sides[1]]),
             out_file,
             max_sec=args.max_clip_sec,
             gap_sec=args.gap_sec,
@@ -380,8 +438,9 @@ def build(args: argparse.Namespace) -> None:
         key[name] = {
             **entry,
             "pairAudio": str(out_file),
-            "firstSpectrum": spec_a,
-            "secondSpectrum": spec_b,
+            "swapped": swapped,
+            "firstSpectrum": spec_b if swapped else spec_a,
+            "secondSpectrum": spec_a if swapped else spec_b,
         }
 
     key_path.write_text(json.dumps(key, indent=2) + "\n")
@@ -421,6 +480,8 @@ def score(args: argparse.Namespace) -> None:
     if not controls:
         raise SystemExit("key contains no control pairs")
 
+    traps = [scores[n]["overall"] for n, e in key.items() if e["kind"] == "trap"]
+
     pairs_out: list[dict[str, Any]] = []
     for name, entry in key.items():
         if entry["kind"] != "candidate":
@@ -436,9 +497,9 @@ def score(args: argparse.Namespace) -> None:
             "candidate": entry["second"],
             "overall": row["overall"],
         }
-        for subkey in SUBSCORE_KEYS:
-            if subkey in row and is_valid_score(row[subkey]):
-                item[subkey] = row[subkey]
+        item["candidateIs"] = "A" if entry.get("swapped") else "B"
+        if row.get("weaker") in ("A", "B", "same"):
+            item["candidateJudgedWeaker"] = row["weaker"] == item["candidateIs"]
         item["differences"] = row.get("differences", [])
         item["spectralComparison"] = {
             "refAir8k20kPct": ref_spec.get("bandsPct", {}).get("8k-20k"),
@@ -451,19 +512,71 @@ def score(args: argparse.Namespace) -> None:
         pairs_out.append(item)
 
     pairs_out.sort(key=lambda item: item["overall"])
-    valid = min(controls) >= MIN_CONTROL_SCORE
+    problems = []
+    if min(controls) < MIN_CONTROL_SCORE:
+        problems.append(f"a control scored below {MIN_CONTROL_SCORE}")
+    if not traps or max(traps) > MAX_TRAP_SCORE:
+        problems.append("the judge did not notice a heavily muffled copy, so it probably cannot hear")
+    blind = round(sum(p["overall"] for p in pairs_out) / len(pairs_out), 1)
+    weak = [p["pair"] for p in pairs_out if p["overall"] < MIN_PAIR_SCORE]
+    if problems:
+        verdict = "INVALID ROUND"
+    elif blind >= args.floor and not weak:
+        verdict = "TARGET MET"
+    else:
+        verdict = "NOT MET"
     result = {
-        "valid": valid,
-        "minControlRequired": MIN_CONTROL_SCORE,
+        "verdict": verdict,
+        "problems": problems,
+        "floor": args.floor,
         "controls": controls,
-        "blindScore": round(sum(p["overall"] for p in pairs_out) / len(pairs_out), 1)
-        if valid
-        else None,
+        "traps": traps,
+        "blindScore": None if problems else blind,
+        f"pairsBelow{MIN_PAIR_SCORE}": weak,
         "worstFirst": pairs_out,
     }
     print(json.dumps(result, indent=2))
-    if not valid:
-        raise SystemExit(f"INVALID ROUND: a control scored below {MIN_CONTROL_SCORE}")
+    if verdict != "TARGET MET":
+        raise SystemExit(f"{verdict}: audio must not be reported as done")
+
+
+BLOCKING_DEFECTS = (
+    "runtime",
+    "clipped",
+    "crossGroupClones",
+    "leadInOver20ms",
+    "hollowGuns",
+    "clickyFootsteps",
+    "gunFoleyAsLoudAsGuns",
+)
+
+
+def audit_runtime(ffmpeg_bin: str, args: argparse.Namespace) -> tuple[list[dict[str, Any]], list[str]]:
+    """Peak, loudness and music-restart rate of recordings made by `record_runtime_audio.mjs`."""
+    rows: list[dict[str, Any]] = []
+    defects: list[str] = []
+    if not args.combat:
+        defects.append("no --combat recording: clip files cannot show what the mix does in a fight")
+    for kind, raw in [("combat", p) for p in args.combat] + [("other", p) for p in args.recording]:
+        path = Path(raw)
+        row: dict[str, Any] = {"file": path.name, "kind": kind, **measure_recording(ffmpeg_bin, path)}
+        rows.append(row)
+        if row["truePeakDb"] > MAX_TRUE_PEAK_DB:
+            defects.append(f"{path.name}: true peak {row['truePeakDb']} dBFS is over {MAX_TRUE_PEAK_DB}")
+        low, high = COMBAT_LUFS
+        if kind == "combat" and not low <= row["integratedLufs"] <= high:
+            defects.append(f"{path.name}: {row['integratedLufs']} LUFS is outside {low}..{high}")
+        log_path = path.with_suffix(".json")
+        if not log_path.is_file():
+            defects.append(f"{path.name}: no {log_path.name} play log next to it")
+            continue
+        log = json.loads(log_path.read_text())
+        starts = sum(1 for e in log["starts"] if "music" in e["id"])
+        row["musicStarts"] = starts
+        # Two starts are a normal change of track however short the recording is.
+        if starts > max(2.0, MAX_MUSIC_STARTS_PER_MIN * log["durationSec"] / 60.0):
+            defects.append(f"{path.name}: music started {starts} times in {log['durationSec']} s")
+    return rows, defects
 
 
 def audit(args: argparse.Namespace) -> None:
@@ -487,6 +600,8 @@ def audit(args: argparse.Namespace) -> None:
     lead_in_flagged: list[dict[str, Any]] = []
     muffled_sfx: list[dict[str, Any]] = []
     per_clip: list[dict[str, Any]] = []
+    hollow_guns: list[dict[str, Any]] = []
+    clicky_steps: list[dict[str, Any]] = []
 
     sub_bass_exempt = ("heartbeat", "rumble", "sub", "thunder", "engine", "mud", "generator", "shutoff")
 
@@ -534,9 +649,18 @@ def audit(args: argparse.Namespace) -> None:
         }
         per_clip.append(row)
 
+        if kind == "sfx" and GUN_SHOT.search(cid) and not GUN_FOLEY.search(cid):
+            bands = spec["bandsPct"]
+            if bands["120-500"] < MIN_GUN_BODY_PCT or bands["20-120"] > MAX_GUN_SUB_PCT:
+                hollow_guns.append({"id": cid, "body120to500Pct": bands["120-500"], "sub20to120Pct": bands["20-120"]})
+        if kind == "sfx" and "footstep" in cid:
+            click = step_click_pct(samples)
+            if click > MAX_STEP_CLICK_PCT:
+                clicky_steps.append({"id": cid, "loudest10msPct": click})
         if clipped_count > 0:
             clipped_clips.append({"id": cid, "clippedSamples": clipped_count, "peakDb": peak_db})
-        if kind == "sfx" and lead_ms > 20.0:
+        # A long manifest fade-in is a deliberate swell (an approaching helicopter), not dead air.
+        if kind == "sfx" and lead_ms > 20.0 and entry.get("fadeInMs", 0) < 200:
             lead_in_flagged.append({"id": cid, "leadInMs": lead_ms})
         if kind == "sfx" and not any(tok in cid for tok in sub_bass_exempt):
             if spec["bandsPct"]["8k-20k"] < 0.5 and spec["rolloff90Hz"] < 2000:
@@ -559,6 +683,17 @@ def audit(args: argparse.Namespace) -> None:
         bucket = cross_group_clones if len(distinct_groups) > 1 else same_group_clones
         bucket.append({"sha256": digest, "groups": distinct_groups, "clips": members})
 
+    # Metal clicks that peak like gunshots are heard as knocking.
+    gun_peaks = [r["peakDb"] for r in per_clip if GUN_SHOT.search(r["id"]) and not GUN_FOLEY.search(r["id"])]
+    gun_peak = max(gun_peaks, default=0.0)
+    loud_foley = [
+        {"id": r["id"], "peakDb": r["peakDb"], "loudestGunPeakDb": gun_peak}
+        for r in per_clip
+        if gun_peaks and GUN_FOLEY.search(r["id"]) and r["peakDb"] > gun_peak - 3.0
+    ]
+
+    runtime, runtime_defects = audit_runtime(ffmpeg_bin, args)
+
     sfx_rows = [r for r in per_clip if r["kind"] == "sfx"]
     dead_air_8k = sum(1 for r in sfx_rows if r["air8k20kPct"] < 0.5)
     rolloff_sub2k = sum(1 for r in sfx_rows if r["rolloff90Hz"] < 2000)
@@ -577,8 +712,16 @@ def audit(args: argparse.Namespace) -> None:
             "sfxWithAir8k20kUnder0_5Pct": dead_air_8k,
             "sfxWithRolloff90Under2kHz": rolloff_sub2k,
             "muffledSfxFlaggedCount": len(muffled_sfx),
+            "hollowGunCount": len(hollow_guns),
+            "clickyFootstepCount": len(clicky_steps),
+            "gunFoleyAsLoudAsGunsCount": len(loud_foley),
         },
+        "runtime": runtime,
         "defects": {
+            "runtime": runtime_defects,
+            "hollowGuns": hollow_guns,
+            "clickyFootsteps": clicky_steps,
+            "gunFoleyAsLoudAsGuns": loud_foley,
             "clipped": clipped_clips,
             "leadInOver20ms": lead_in_flagged,
             "crossGroupClones": cross_group_clones,
@@ -590,7 +733,12 @@ def audit(args: argparse.Namespace) -> None:
     }
     if args.full:
         report["clips"] = per_clip
+    blocking = [name for name in BLOCKING_DEFECTS if report["defects"][name]]
+    report["verdict"] = "FAIL" if blocking else "PASS"
+    report["blocking"] = blocking
     print(json.dumps(report, indent=2))
+    if blocking:
+        raise SystemExit(f"AUDIT FAIL: {', '.join(blocking)}")
 
 
 def main() -> None:
@@ -618,6 +766,7 @@ def main() -> None:
     score_cmd = commands.add_parser("score", help="Combine blind judge scores with the hidden key")
     score_cmd.add_argument("--key", required=True)
     score_cmd.add_argument("--scores", required=True, help="Blind Audio Judge JSON array")
+    score_cmd.add_argument("--floor", type=float, default=DEFAULT_FLOOR, help="Lowest passing score")
     score_cmd.set_defaults(run=score)
 
     audit_cmd = commands.add_parser(
@@ -625,6 +774,12 @@ def main() -> None:
     )
     audit_cmd.add_argument("--game", required=True, help="Game ID under src/games/<game-id>/")
     audit_cmd.add_argument("--repo-root", default=".", help="Repository root path")
+    audit_cmd.add_argument(
+        "--combat", action="append", default=[], help="Runtime recording of a fight (repeatable)"
+    )
+    audit_cmd.add_argument(
+        "--recording", action="append", default=[], help="Any other runtime recording (repeatable)"
+    )
     audit_cmd.add_argument("--full", action="store_true", help="Include per-clip telemetry rows")
     audit_cmd.set_defaults(run=audit)
 

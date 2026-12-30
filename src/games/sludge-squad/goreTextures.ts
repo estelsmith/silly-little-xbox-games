@@ -1,48 +1,27 @@
+import { Constants } from "@babylonjs/core/Engines/constants";
 import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
+import { RawTexture } from "@babylonjs/core/Materials/Textures/rawTexture";
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
 import type { Scene } from "@babylonjs/core/scene";
-import type { BloodKind } from "./types.ts";
 import { canCreateProceduralTexture } from "./worldTextures.ts";
 
 export interface GoreTexturePack {
   readonly enabled: boolean;
   readonly crimson: DynamicTexture | null;
-  readonly toxic: DynamicTexture | null;
-  readonly molten: DynamicTexture | null;
-  readonly bloodMist: DynamicTexture | null;
-  readonly bloodPoolAtlas: DynamicTexture | null;
   readonly acidPuddle: DynamicTexture | null;
-  readonly mudClod: DynamicTexture | null;
   readonly fireballCloud: DynamicTexture | null;
   readonly smokePlume: DynamicTexture | null;
   readonly sparkStreak: DynamicTexture | null;
   readonly blastScorch: DynamicTexture | null;
+  /** 4x2 cells of 128 px: see `synthesizeGoreSplashAtlas`. */
+  readonly splashAtlas: RawTexture | null;
   dispose(): void;
-}
-
-interface GorePalette {
-  readonly seed: number;
-  readonly coreRgba: string;
-  readonly midRgba: string;
-  readonly edgeRgba: string;
-  readonly streakColor: string;
-  readonly dropColor: string;
-  readonly highlightRgba: string;
 }
 
 interface PeriodicLattice {
   readonly size: number;
   readonly mask: number;
   readonly values: Float32Array;
-}
-
-interface PoolLobe {
-  readonly cx: number;
-  readonly cy: number;
-  readonly invRx: number;
-  readonly invRy: number;
-  readonly cos: number;
-  readonly sin: number;
 }
 
 interface PoolStreak {
@@ -52,59 +31,11 @@ interface PoolStreak {
   readonly halfAng: number;
 }
 
-interface PoolDroplet {
-  readonly cx: number;
-  readonly cy: number;
-  readonly invRx: number;
-  readonly invRy: number;
-  readonly cos: number;
-  readonly sin: number;
-}
-
-interface PoolSheen {
-  readonly cx: number;
-  readonly cy: number;
-  readonly invRx: number;
-  readonly invRy: number;
-  readonly cos: number;
-  readonly sin: number;
-}
-
 interface AcidBubble {
   readonly cx: number;
   readonly cy: number;
   readonly r: number;
 }
-
-const GORE_PALETTES: Readonly<Record<BloodKind, GorePalette>> = {
-  crimson: {
-    seed: 9101,
-    coreRgba: "rgba(142, 10, 14, 0.97)",
-    midRgba: "rgba(196, 20, 24, 0.94)",
-    edgeRgba: "rgba(142, 10, 14, 0)",
-    streakColor: "rgba(182, 16, 22, 0.92)",
-    dropColor: "rgba(224, 24, 34, 0.96)",
-    highlightRgba: "rgba(255, 208, 212, 0.32)",
-  },
-  toxic: {
-    seed: 9203,
-    coreRgba: "rgba(28, 110, 24, 0.94)",
-    midRgba: "rgba(82, 240, 56, 0.86)",
-    edgeRgba: "rgba(44, 158, 28, 0)",
-    streakColor: "rgba(56, 184, 36, 0.86)",
-    dropColor: "rgba(90, 242, 62, 0.90)",
-    highlightRgba: "rgba(218, 255, 174, 0.36)",
-  },
-  molten: {
-    seed: 9311,
-    coreRgba: "rgba(30, 10, 8, 0.96)",
-    midRgba: "rgba(204, 34, 16, 0.88)",
-    edgeRgba: "rgba(36, 12, 8, 0)",
-    streakColor: "rgba(158, 26, 12, 0.86)",
-    dropColor: "rgba(216, 48, 20, 0.90)",
-    highlightRgba: "rgba(255, 148, 56, 0.42)",
-  },
-};
 
 function createRng(seed: number): () => number {
   let s = seed >>> 0;
@@ -236,421 +167,6 @@ function finalizeAlphaTexture(tex: DynamicTexture): DynamicTexture {
   return tex;
 }
 
-function fillEllipse(
-  ctx: ReturnType<DynamicTexture["getContext"]>,
-  cx: number,
-  cy: number,
-  rx: number,
-  ry: number,
-  rot: number,
-): void {
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.rotate(rot);
-  ctx.scale(rx, ry);
-  ctx.beginPath();
-  ctx.arc(0, 0, 1, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-}
-
-function generateBloodSplatterTexture(scene: Scene, kind: BloodKind): DynamicTexture {
-  const size = 256;
-  const half = size * 0.5;
-  const palette = GORE_PALETTES[kind];
-  const rng = createRng(palette.seed);
-
-  const tex = new DynamicTexture(
-    `toxic-tex-gore-${kind}`,
-    { width: size, height: size },
-    scene,
-    true,
-  );
-  const ctx = tex.getContext();
-  ctx.clearRect(0, 0, size, size);
-
-  // 1. Organic multi-lobe central blood pool
-  for (let i = 0; i < 8; i += 1) {
-    const ang = (i / 8) * Math.PI * 2 + (rng() - 0.5) * 0.55;
-    const dist = i === 0 ? 0 : 12 + rng() * 28;
-    const cx = half + Math.cos(ang) * dist;
-    const cy = half + Math.sin(ang) * dist;
-    const rad = i === 0 ? 58 : 30 + rng() * 28;
-    const grad = ctx.createRadialGradient(cx, cy, rad * 0.14, cx, cy, rad);
-    grad.addColorStop(0, palette.coreRgba);
-    grad.addColorStop(0.62, palette.midRgba);
-    grad.addColorStop(1, palette.edgeRgba);
-    ctx.fillStyle = grad;
-    fillEllipse(ctx, cx, cy, rad, rad * (0.76 + rng() * 0.34), rng() * Math.PI);
-  }
-
-  // 2. Radial directional spatter streaks bursting outward
-  ctx.fillStyle = palette.streakColor;
-  for (let i = 0; i < 14; i += 1) {
-    const ang = (i / 14) * Math.PI * 2 + (rng() - 0.5) * 0.32;
-    const len = 46 + rng() * 58;
-    const baseW = 5.5 + rng() * 6.5;
-    const tipR = 2.2 + rng() * 3.8;
-    const cos = Math.cos(ang);
-    const sin = Math.sin(ang);
-    const px = -sin;
-    const py = cos;
-    const startR = 24 + rng() * 14;
-    const sx = half + cos * startR;
-    const sy = half + sin * startR;
-    const ex = half + cos * (startR + len);
-    const ey = half + sin * (startR + len);
-
-    ctx.beginPath();
-    ctx.moveTo(sx + px * baseW, sy + py * baseW);
-    ctx.quadraticCurveTo(
-      half + cos * (startR + len * 0.52) + px * (baseW * 0.42),
-      half + sin * (startR + len * 0.52) + py * (baseW * 0.42),
-      ex + px * tipR,
-      ey + py * tipR,
-    );
-    ctx.arc(ex, ey, tipR, ang - Math.PI * 0.5, ang + Math.PI * 0.5);
-    ctx.quadraticCurveTo(
-      half + cos * (startR + len * 0.52) - px * (baseW * 0.42),
-      half + sin * (startR + len * 0.52) - py * (baseW * 0.42),
-      sx - px * baseW,
-      sy - py * baseW,
-    );
-    ctx.closePath();
-    ctx.fill();
-  }
-
-  // 3. Satellite splatter droplets around outer rim
-  ctx.fillStyle = palette.dropColor;
-  for (let i = 0; i < 28; i += 1) {
-    const ang = rng() * Math.PI * 2;
-    const dist = 56 + rng() * 60;
-    const rx = 1.8 + rng() * 4.4;
-    const ry = rx * (0.65 + rng() * 0.85);
-    const dx = half + Math.cos(ang) * dist;
-    const dy = half + Math.sin(ang) * dist;
-    fillEllipse(ctx, dx, dy, rx * 1.25, ry, ang);
-  }
-
-  // 4. Glossy wet highlight sheen / molten core embers near center
-  ctx.fillStyle = palette.highlightRgba;
-  for (let i = 0; i < 5; i += 1) {
-    const ang = rng() * Math.PI * 2;
-    const dist = 6 + rng() * 24;
-    const hx = half + Math.cos(ang) * dist;
-    const hy = half + Math.sin(ang) * dist;
-    const hr = 5 + rng() * 11;
-    fillEllipse(ctx, hx, hy, hr, hr * 0.45, ang + 0.5);
-  }
-
-  return finalizeAlphaTexture(tex);
-}
-
-/**
- * 256×256 soft wispy organic crimson aerosol cloud fading smoothly to (0,0,0,0)
- * around edges for directional PS3 blood-mist billboards.
- */
-function generateBloodMistTexture(scene: Scene): DynamicTexture {
-  const size = 256;
-  const invHalf = 1 / (size * 0.5);
-  const invSize = 1 / size;
-
-  const fbmCloud = createFbmSampler(4, 4, 9401);
-  const fbmWarpX = createFbmSampler(3, 2, 9419);
-  const fbmWarpY = createFbmSampler(3, 2, 9437);
-  const fbmSpeckle = createFbmSampler(12, 2, 9461);
-
-  const tex = new DynamicTexture(
-    "toxic-tex-gore-blood-mist",
-    { width: size, height: size },
-    scene,
-    true,
-  );
-  const ctx = tex.getContext();
-  const img = ctx.getImageData(0, 0, size, size);
-  const data = img.data;
-
-  let offset = 0;
-  for (let y = 0; y < size; y += 1) {
-    const v = (y + 0.5) * invSize;
-    const ny = (y + 0.5) * invHalf - 1;
-    for (let x = 0; x < size; x += 1) {
-      const u = (x + 0.5) * invSize;
-      const nx = (x + 0.5) * invHalf - 1;
-      const r = Math.hypot(nx, ny);
-
-      if (r >= 0.96) {
-        data[offset] = 0;
-        data[offset + 1] = 0;
-        data[offset + 2] = 0;
-        data[offset + 3] = 0;
-        offset += 4;
-        continue;
-      }
-
-      const warpX = (fbmWarpX(u, v) - 0.5) * 0.24;
-      const warpY = (fbmWarpY(u, v) - 0.5) * 0.24;
-      const cloud = fbmCloud(u + warpX, v + warpY);
-      const speckle = fbmSpeckle(u, v);
-
-      const radial = smoothstep01((0.95 - r) / 0.95);
-      const coreFade = radial * radial;
-      const edgeMask = smoothstep01((0.96 - r) / 0.22);
-
-      let density =
-        coreFade * (0.44 + 0.9 * cloud) + coreFade * radial * 0.24 - (1 - radial) * 0.16;
-      if (r > 0.24 && speckle > 0.68) {
-        density += (speckle - 0.68) * 1.75 * radial;
-      }
-
-      const alphaF = clamp01(density * edgeMask * 0.9);
-      if (alphaF <= 0.004) {
-        data[offset] = 0;
-        data[offset + 1] = 0;
-        data[offset + 2] = 0;
-        data[offset + 3] = 0;
-        offset += 4;
-        continue;
-      }
-
-      const coreMix = clamp01(coreFade * 0.78 + cloud * 0.24);
-      const red = lerp(228, 142, coreMix) + (speckle - 0.5) * 26;
-      const green = lerp(22, 8, coreMix);
-      const blue = lerp(28, 12, coreMix);
-
-      data[offset] = clampByte(red);
-      data[offset + 1] = clampByte(green);
-      data[offset + 2] = clampByte(blue);
-      data[offset + 3] = clampByte(alphaF * 255);
-      offset += 4;
-    }
-  }
-
-  ctx.putImageData(img, 0, 0);
-  return finalizeAlphaTexture(tex);
-}
-
-/**
- * 512×512 2×2 UV atlas containing 4 distinct organic ragged arterial blood pools
- * with satellite spatter droplets, glossy dark-red coagulated centers, and clean margins.
- */
-function generateBloodPoolAtlasTexture(scene: Scene): DynamicTexture {
-  const atlasSize = 512;
-  const tileSize = 256;
-  const invHalfTile = 1 / (tileSize * 0.5);
-  const invTile = 1 / tileSize;
-
-  const tex = new DynamicTexture(
-    "toxic-tex-gore-blood-pool-atlas",
-    { width: atlasSize, height: atlasSize },
-    scene,
-    true,
-  );
-  const ctx = tex.getContext();
-  const img = ctx.getImageData(0, 0, atlasSize, atlasSize);
-  const data = img.data;
-
-  for (let tileIdx = 0; tileIdx < 4; tileIdx += 1) {
-    const col = tileIdx & 1;
-    const row = tileIdx >> 1;
-    const ox = col * tileSize;
-    const oy = row * tileSize;
-
-    const rng = createRng(9503 + tileIdx * 197);
-    const tileFbm = createFbmSampler(4, 3, 9547 + tileIdx * 233);
-
-    const lobes: PoolLobe[] = [];
-    for (let i = 0; i < 7; i += 1) {
-      const ang = (i / 7) * Math.PI * 2 + (rng() - 0.5) * 0.65;
-      const dist = i === 0 ? 0 : 0.08 + rng() * 0.24;
-      const rx = i === 0 ? 0.42 : 0.22 + rng() * 0.22;
-      const ry = rx * (0.72 + rng() * 0.36);
-      const rot = rng() * Math.PI;
-      lobes.push({
-        cx: Math.cos(ang) * dist,
-        cy: Math.sin(ang) * dist,
-        invRx: 1 / rx,
-        invRy: 1 / ry,
-        cos: Math.cos(rot),
-        sin: Math.sin(rot),
-      });
-    }
-
-    const streaks: PoolStreak[] = [];
-    for (let i = 0; i < 9; i += 1) {
-      const ang = (i / 9) * Math.PI * 2 + (rng() - 0.5) * 0.42;
-      const startR = 0.24 + rng() * 0.14;
-      const endR = startR + 0.26 + rng() * 0.26;
-      const halfAng = 0.045 + rng() * 0.045;
-      streaks.push({ ang, startR, endR, halfAng });
-    }
-
-    const droplets: PoolDroplet[] = [];
-    for (let i = 0; i < 20; i += 1) {
-      const ang = rng() * Math.PI * 2;
-      const dist = 0.48 + rng() * 0.34;
-      const rx = 0.022 + rng() * 0.044;
-      const ry = rx * (0.58 + rng() * 0.55);
-      droplets.push({
-        cx: Math.cos(ang) * dist,
-        cy: Math.sin(ang) * dist,
-        invRx: 1 / rx,
-        invRy: 1 / ry,
-        cos: Math.cos(ang),
-        sin: Math.sin(ang),
-      });
-    }
-
-    const sheens: PoolSheen[] = [];
-    for (let i = 0; i < 4; i += 1) {
-      const ang = rng() * Math.PI * 2;
-      const dist = 0.05 + rng() * 0.2;
-      const rx = 0.06 + rng() * 0.11;
-      const ry = rx * 0.42;
-      const rot = ang + 0.45;
-      sheens.push({
-        cx: Math.cos(ang) * dist,
-        cy: Math.sin(ang) * dist,
-        invRx: 1 / rx,
-        invRy: 1 / ry,
-        cos: Math.cos(rot),
-        sin: Math.sin(rot),
-      });
-    }
-
-    for (let ly = 0; ly < tileSize; ly += 1) {
-      const v = (ly + 0.5) * invTile;
-      const ny = (ly + 0.5) * invHalfTile - 1;
-      const rowOffset = (oy + ly) * atlasSize;
-      for (let lx = 0; lx < tileSize; lx += 1) {
-        const u = (lx + 0.5) * invTile;
-        const nx = (lx + 0.5) * invHalfTile - 1;
-        const idx = (rowOffset + ox + lx) * 4;
-
-        // Clean margin guard so UV atlas quadrants never bleed across tile edges
-        if (Math.abs(nx) >= 0.94 || Math.abs(ny) >= 0.94) {
-          data[idx] = 0;
-          data[idx + 1] = 0;
-          data[idx + 2] = 0;
-          data[idx + 3] = 0;
-          continue;
-        }
-
-        const edgeNoise = (tileFbm(u * 1.4, v * 1.4) - 0.5) * 0.28;
-        let poolStrength = 0;
-
-        for (let i = 0; i < lobes.length; i += 1) {
-          const lobe = lobes[i];
-          if (!lobe) {
-            continue;
-          }
-          const dx = nx - lobe.cx;
-          const dy = ny - lobe.cy;
-          const rx = (dx * lobe.cos + dy * lobe.sin) * lobe.invRx;
-          const ry = (-dx * lobe.sin + dy * lobe.cos) * lobe.invRy;
-          const d = Math.hypot(rx, ry) + edgeNoise;
-          const s = smoothstep01((1.0 - d) / 0.24);
-          if (s > poolStrength) {
-            poolStrength = s;
-          }
-        }
-
-        const r = Math.hypot(nx, ny);
-        const theta = Math.atan2(ny, nx);
-        for (let i = 0; i < streaks.length; i += 1) {
-          const st = streaks[i];
-          if (!st) {
-            continue;
-          }
-          if (r >= st.startR && r <= st.endR + 0.05) {
-            const tAlong = clamp01((r - st.startR) / Math.max(0.01, st.endR - st.startR));
-            const taper = lerp(1.0, 0.28, tAlong);
-            const angDist = Math.abs(wrapAngleDelta(theta, st.ang));
-            const halfW = st.halfAng * taper;
-            if (angDist < halfW * 1.35) {
-              const streakS =
-                smoothstep01((halfW * 1.35 - angDist) / (halfW * 0.55)) *
-                smoothstep01((st.endR + 0.04 - r) / 0.08);
-              if (streakS > poolStrength) {
-                poolStrength = streakS;
-              }
-            }
-          }
-        }
-
-        let dropletStrength = 0;
-        for (let i = 0; i < droplets.length; i += 1) {
-          const drop = droplets[i];
-          if (!drop) {
-            continue;
-          }
-          const dx = nx - drop.cx;
-          const dy = ny - drop.cy;
-          const rx = (dx * drop.cos + dy * drop.sin) * drop.invRx;
-          const ry = (-dx * drop.sin + dy * drop.cos) * drop.invRy;
-          const d = Math.hypot(rx, ry);
-          if (d < 1.15) {
-            const ds = smoothstep01((1.15 - d) / 0.3);
-            if (ds > dropletStrength) {
-              dropletStrength = ds;
-            }
-          }
-        }
-
-        const combined = Math.max(poolStrength, dropletStrength);
-        if (combined <= 0.01) {
-          data[idx] = 0;
-          data[idx + 1] = 0;
-          data[idx + 2] = 0;
-          data[idx + 3] = 0;
-          continue;
-        }
-
-        // Saturated arterial crimson core -> deep wet crimson rim
-        const coreWeight = smoothstep01((0.52 - r + edgeNoise * 0.5) / 0.44) * poolStrength;
-        let red = lerp(196, 94, coreWeight) + edgeNoise * 30;
-        let green = lerp(18, 6, coreWeight);
-        let blue = lerp(22, 10, coreWeight);
-
-        // Subtle wet glossy moonlight sheen inside the coagulated pool center
-        let sheenFactor = 0;
-        if (poolStrength > 0.65) {
-          for (let i = 0; i < sheens.length; i += 1) {
-            const sh = sheens[i];
-            if (!sh) {
-              continue;
-            }
-            const dx = nx - sh.cx;
-            const dy = ny - sh.cy;
-            const rx = (dx * sh.cos + dy * sh.sin) * sh.invRx;
-            const ry = (-dx * sh.sin + dy * sh.cos) * sh.invRy;
-            const d = Math.hypot(rx, ry);
-            if (d < 1) {
-              const sf = (1 - d * d) * 0.4;
-              if (sf > sheenFactor) {
-                sheenFactor = sf;
-              }
-            }
-          }
-        }
-
-        red = lerp(red, 232, sheenFactor);
-        green = lerp(green, 178, sheenFactor);
-        blue = lerp(blue, 186, sheenFactor);
-
-        const alphaF = clamp01(combined * lerp(0.88, 0.97, coreWeight));
-        data[idx] = clampByte(red);
-        data[idx + 1] = clampByte(green);
-        data[idx + 2] = clampByte(blue);
-        data[idx + 3] = clampByte(alphaF * 255);
-      }
-    }
-  }
-
-  ctx.putImageData(img, 0, 0);
-  return finalizeAlphaTexture(tex);
-}
-
 /**
  * 256×256 bubbling toxic-lime/emerald caustic sludge puddle with glowing inner veins
  * and ragged translucent rim for lingering Spitter acid hazards.
@@ -758,118 +274,6 @@ function generateAcidPuddleTexture(scene: Scene): DynamicTexture {
       data[offset + 1] = clampByte(green);
       data[offset + 2] = clampByte(blue);
       data[offset + 3] = clampByte(alphaF * 255);
-      offset += 4;
-    }
-  }
-
-  ctx.putImageData(img, 0, 0);
-  return finalizeAlphaTexture(tex);
-}
-
-/**
- * 128×128 dark wet mud splatter chunk texture for Maverick spinning-tire rooster-tails.
- */
-function generateMudClodTexture(scene: Scene): DynamicTexture {
-  const size = 128;
-  const invHalf = 1 / (size * 0.5);
-  const invSize = 1 / size;
-
-  const rng = createRng(9803);
-  const fbmLump = createFbmSampler(4, 3, 9817);
-  const fbmGrit = createFbmSampler(10, 2, 9839);
-
-  const specks: PoolDroplet[] = [];
-  for (let i = 0; i < 10; i += 1) {
-    const ang = rng() * Math.PI * 2;
-    const dist = 0.54 + rng() * 0.3;
-    const rx = 0.04 + rng() * 0.055;
-    const ry = rx * (0.65 + rng() * 0.55);
-    specks.push({
-      cx: Math.cos(ang) * dist,
-      cy: Math.sin(ang) * dist,
-      invRx: 1 / rx,
-      invRy: 1 / ry,
-      cos: Math.cos(ang),
-      sin: Math.sin(ang),
-    });
-  }
-
-  const tex = new DynamicTexture(
-    "toxic-tex-gore-mud-clod",
-    { width: size, height: size },
-    scene,
-    true,
-  );
-  const ctx = tex.getContext();
-  const img = ctx.getImageData(0, 0, size, size);
-  const data = img.data;
-
-  let offset = 0;
-  for (let y = 0; y < size; y += 1) {
-    const v = (y + 0.5) * invSize;
-    const ny = (y + 0.5) * invHalf - 1;
-    for (let x = 0; x < size; x += 1) {
-      const u = (x + 0.5) * invSize;
-      const nx = (x + 0.5) * invHalf - 1;
-      const r = Math.hypot(nx, ny);
-
-      if (r >= 0.95) {
-        data[offset] = 0;
-        data[offset + 1] = 0;
-        data[offset + 2] = 0;
-        data[offset + 3] = 0;
-        offset += 4;
-        continue;
-      }
-
-      const lump = fbmLump(u * 1.25, v * 1.25);
-      const grit = fbmGrit(u * 1.5, v * 1.5);
-
-      const dist = r + (lump - 0.5) * 0.44;
-      let mask = smoothstep01((0.68 - dist) / 0.16);
-
-      for (let i = 0; i < specks.length; i += 1) {
-        const sp = specks[i];
-        if (!sp) {
-          continue;
-        }
-        const dx = nx - sp.cx;
-        const dy = ny - sp.cy;
-        const rx = (dx * sp.cos + dy * sp.sin) * sp.invRx;
-        const ry = (-dx * sp.sin + dy * sp.cos) * sp.invRy;
-        const d = Math.hypot(rx, ry);
-        if (d < 1.15) {
-          const s = smoothstep01((1.15 - d) / 0.32);
-          if (s > mask) {
-            mask = s;
-          }
-        }
-      }
-
-      mask *= smoothstep01((0.95 - r) / 0.1);
-      if (mask <= 0.01) {
-        data[offset] = 0;
-        data[offset + 1] = 0;
-        data[offset + 2] = 0;
-        data[offset + 3] = 0;
-        offset += 4;
-        continue;
-      }
-
-      // Dark wet peat/mud tones with gritty pebbles & subtle top-left moisture glint
-      const shade = clamp01(0.35 + lump * 0.45 + (grit - 0.5) * 0.35);
-      const wetGlint =
-        smoothstep01((0.55 - Math.hypot(nx + 0.22, ny + 0.22)) / 0.45) *
-        smoothstep01((lump - 0.48) / 0.35);
-
-      const red = lerp(24, 60, shade) + wetGlint * 38;
-      const green = lerp(19, 46, shade) + wetGlint * 34;
-      const blue = lerp(15, 34, shade) + wetGlint * 30;
-
-      data[offset] = clampByte(red);
-      data[offset + 1] = clampByte(green);
-      data[offset + 2] = clampByte(blue);
-      data[offset + 3] = clampByte(clamp01(mask * 0.96) * 255);
       offset += 4;
     }
   }
@@ -1273,69 +677,228 @@ function generateBlastScorchTexture(scene: Scene): DynamicTexture {
   return finalizeAlphaTexture(tex);
 }
 
+export const GORE_ATLAS_COLS = 4;
+export const GORE_ATLAS_ROWS = 2;
+export const GORE_ATLAS_CELL = 128;
+/** First frame and frame count of each kind of cell in the splash atlas. */
+export const GORE_FRAME_SPLASH = 0;
+export const GORE_SPLASH_FRAMES = 4;
+export const GORE_FRAME_STREAK = 4;
+export const GORE_STREAK_FRAMES = 2;
+export const GORE_FRAME_PUFF = 6;
+export const GORE_PUFF_FRAMES = 2;
+
+/**
+ * Colourless splash atlas shared by blood, bile, mud and dust. RG = surface slope, B = thickness,
+ * A = height field: the sprite shader erodes A over a splash's life, so it tears into strands and
+ * drops instead of fading as a solid card. Frames 0-3 radial splashes, 4-5 flying streaks (head at
+ * the top), 6-7 soft puffs.
+ */
+export function synthesizeGoreSplashAtlas(): Uint8Array {
+  const cell = GORE_ATLAS_CELL;
+  const width = cell * GORE_ATLAS_COLS;
+  const out = new Uint8Array(width * cell * GORE_ATLAS_ROWS * 4);
+  const height = new Float32Array(cell * cell);
+  const invHalf = 2 / cell;
+
+  for (let frame = 0; frame < GORE_ATLAS_COLS * GORE_ATLAS_ROWS; frame += 1) {
+    const rng = createRng(7121 + frame * 409);
+    const fbm = createFbmSampler(4, 3, 7307 + frame * 131);
+    const fine = createFbmSampler(10, 2, 7507 + frame * 173);
+    const rim = createFbmSampler(8, 2, 7703 + frame * 211);
+    const isStreak = frame >= GORE_FRAME_STREAK && frame < GORE_FRAME_PUFF;
+    const isPuff = frame >= GORE_FRAME_PUFF;
+
+    // Drops thrown clear of the body: x, y, direction cos/sin, half length, half width
+    const drops: number[] = [];
+    const dropCount = isPuff ? 0 : isStreak ? 9 : 30;
+    for (let i = 0; i < dropCount; i += 1) {
+      if (isStreak) {
+        const along = 0.2 - rng() * 1.05;
+        const size = 0.025 + rng() * 0.055;
+        drops.push((rng() - 0.5) * 0.42, along, 0, 1, size * (1.4 + rng()), size);
+      } else {
+        const ang = rng() * Math.PI * 2;
+        const dist = 0.34 + Math.sqrt(rng()) * 0.5;
+        const size = (0.018 + rng() * rng() * 0.075) * (1.2 - dist * 0.6);
+        const c = Math.cos(ang);
+        const s = Math.sin(ang);
+        drops.push(c * dist, s * dist, c, s, size * (1 + rng() * 1.8), size);
+      }
+    }
+
+    for (let y = 0; y < cell; y += 1) {
+      const ny = (y + 0.5) * invHalf - 1;
+      const v = (y + 0.5) / cell;
+      for (let x = 0; x < cell; x += 1) {
+        const nx = (x + 0.5) * invHalf - 1;
+        const u = (x + 0.5) / cell;
+        const cloud = fbm(u, v);
+        const grain = fine(u, v);
+        const r = Math.hypot(nx, ny);
+        let h: number;
+        if (isPuff) {
+          const billow = rim(u * 0.7 + cloud * 0.12, v * 0.7);
+          h = smoothstep01((0.94 - r) / 0.86) * (cloud * 0.95 + billow * 0.7) - (1 - billow) * 0.14;
+        } else if (isStreak) {
+          // Blunt wet head near the top, tail thinning and wandering towards the bottom
+          const along = clamp01((ny + 0.92) / 1.7);
+          const wander = (fbm(0.5, v * 1.6) - 0.5) * 0.34 * (1 - along);
+          const headRound = Math.sqrt(clamp01((0.86 - ny) / 0.34));
+          const halfWidth = 0.035 + 0.2 * Math.pow(along, 1.7) * headRound;
+          const across = Math.abs(nx - wander) / Math.max(0.02, halfWidth);
+          h = clamp01(1.25 - across) * smoothstep01((ny + 0.95) / 0.35);
+          h *= (0.5 + cloud * 0.75) * smoothstep01((0.88 - ny) / 0.08);
+        } else {
+          // Ragged body whose radius swings hard with direction, so it throws uneven ligaments
+          const wx = nx + (cloud - 0.5) * 0.3;
+          const wy = ny + (fbm(v + 0.37, u + 0.61) - 0.5) * 0.3;
+          const wr = Math.hypot(wx, wy);
+          const swing = rim(0.5 + (wx / (wr + 1e-3)) * 0.24, 0.5 + (wy / (wr + 1e-3)) * 0.24);
+          const spike = Math.pow(clamp01((swing - 0.34) * 2.3), 1.8);
+          const reach = 0.24 + spike * 0.66;
+          h = clamp01((1 - wr / reach) * 1.7) * (0.5 + cloud * 0.75);
+          h -= Math.max(0, grain - 0.5) * 1.3 * smoothstep01((r - 0.12) / 0.4);
+        }
+        for (let i = 0; i < drops.length; i += 6) {
+          const dx = nx - (drops[i] ?? 0);
+          const dy = ny - (drops[i + 1] ?? 0);
+          const c = drops[i + 2] ?? 1;
+          const s = drops[i + 3] ?? 0;
+          const d = Math.hypot(
+            (dx * c + dy * s) / (drops[i + 4] ?? 1),
+            (-dx * s + dy * c) / (drops[i + 5] ?? 1),
+          );
+          if (d < 1.2) {
+            h = Math.max(h, clamp01((1.2 - d) * 1.1) * (0.62 + cloud * 0.35));
+          }
+        }
+        const edge = Math.max(Math.abs(nx), Math.abs(ny));
+        height[y * cell + x] = clamp01(h) * smoothstep01((0.97 - edge) / 0.12);
+      }
+    }
+
+    const ox = (frame % GORE_ATLAS_COLS) * cell;
+    const oy = Math.floor(frame / GORE_ATLAS_COLS) * cell;
+    const slopeGain = isPuff ? 3.2 : 4.6;
+    for (let y = 0; y < cell; y += 1) {
+      for (let x = 0; x < cell; x += 1) {
+        const at = (px: number, py: number): number =>
+          height[
+            Math.min(cell - 1, Math.max(0, py)) * cell + Math.min(cell - 1, Math.max(0, px))
+          ] ?? 0;
+        const h = at(x, y);
+        const sx = (at(x - 1, y) - at(x + 1, y)) * slopeGain;
+        const sy = (at(x, y - 1) - at(x, y + 1)) * slopeGain;
+        const o = ((oy + y) * width + ox + x) * 4;
+        out[o] = clampByte((sx * 0.5 + 0.5) * 255);
+        out[o + 1] = clampByte((sy * 0.5 + 0.5) * 255);
+        out[o + 2] = clampByte(h * 255);
+        out[o + 3] = clampByte(h * 255);
+      }
+    }
+  }
+  return out;
+}
+
+/** One atlas splash baked to colour, for the lit gore cards on vehicle bodywork. */
+function generateDriedBloodTexture(scene: Scene, atlas: Uint8Array): DynamicTexture {
+  const size = GORE_ATLAS_CELL;
+  const tex = new DynamicTexture(
+    "toxic-tex-gore-crimson",
+    { width: size, height: size },
+    scene,
+    true,
+  );
+  const ctx = tex.getContext();
+  const img = ctx.getImageData(0, 0, size, size);
+  const data = img.data;
+  const stride = size * GORE_ATLAS_COLS * 4;
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const thickness = (atlas[y * stride + x * 4 + 3] ?? 0) / 255;
+      const o = (y * size + x) * 4;
+      const alpha = smoothstep01((thickness - 0.1) / 0.16);
+      if (alpha <= 0) {
+        continue;
+      }
+      const dark = smoothstep01((thickness - 0.25) / 0.6);
+      data[o] = clampByte(lerp(118, 52, dark));
+      data[o + 1] = clampByte(lerp(10, 4, dark));
+      data[o + 2] = clampByte(lerp(12, 6, dark));
+      data[o + 3] = clampByte(alpha * 245);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return finalizeAlphaTexture(tex);
+}
+
+function createGoreSplashAtlasTexture(scene: Scene, pixels: Uint8Array): RawTexture {
+  const tex = new RawTexture(
+    pixels,
+    GORE_ATLAS_CELL * GORE_ATLAS_COLS,
+    GORE_ATLAS_CELL * GORE_ATLAS_ROWS,
+    Constants.TEXTUREFORMAT_RGBA,
+    scene,
+    true,
+    false,
+    Constants.TEXTURE_TRILINEAR_SAMPLINGMODE,
+  );
+  tex.name = "toxic-tex-gore-splash-atlas";
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  return tex;
+}
+
 export function createGoreTexturePack(scene: Scene): GoreTexturePack {
   if (!canCreateProceduralTexture(scene)) {
     return {
       enabled: false,
       crimson: null,
-      toxic: null,
-      molten: null,
-      bloodMist: null,
-      bloodPoolAtlas: null,
       acidPuddle: null,
-      mudClod: null,
       fireballCloud: null,
       smokePlume: null,
       sparkStreak: null,
       blastScorch: null,
+      splashAtlas: null,
       dispose(): void {
         // Headless fallback: no textures allocated.
       },
     };
   }
 
-  const crimson = generateBloodSplatterTexture(scene, "crimson");
-  const toxic = generateBloodSplatterTexture(scene, "toxic");
-  const molten = generateBloodSplatterTexture(scene, "molten");
-  const bloodMist = generateBloodMistTexture(scene);
-  const bloodPoolAtlas = generateBloodPoolAtlasTexture(scene);
   const acidPuddle = generateAcidPuddleTexture(scene);
-  const mudClod = generateMudClodTexture(scene);
   const fireballCloud = generateFireballCloudTexture(scene);
   const smokePlume = generateSmokePlumeTexture(scene);
   const sparkStreak = generateSparkStreakTexture(scene);
   const blastScorch = generateBlastScorchTexture(scene);
+  const splashPixels = synthesizeGoreSplashAtlas();
+  const splashAtlas = createGoreSplashAtlasTexture(scene, splashPixels);
+  const crimson = generateDriedBloodTexture(scene, splashPixels);
 
   let disposed = false;
   return {
     enabled: true,
     crimson,
-    toxic,
-    molten,
-    bloodMist,
-    bloodPoolAtlas,
     acidPuddle,
-    mudClod,
     fireballCloud,
     smokePlume,
     sparkStreak,
     blastScorch,
+    splashAtlas,
     dispose(): void {
       if (disposed) {
         return;
       }
       disposed = true;
       crimson.dispose();
-      toxic.dispose();
-      molten.dispose();
-      bloodMist.dispose();
-      bloodPoolAtlas.dispose();
       acidPuddle.dispose();
-      mudClod.dispose();
       fireballCloud.dispose();
       smokePlume.dispose();
       sparkStreak.dispose();
       blastScorch.dispose();
+      splashAtlas.dispose();
     },
   };
 }

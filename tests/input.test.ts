@@ -303,7 +303,7 @@ describe("SharedInput", () => {
     expect(snap.held.triggerLeft).toBe(false);
 
     input.dispose();
-    expect(mockWindow.removeEventListener).toHaveBeenCalledTimes(7);
+    expect(mockWindow.removeEventListener).toHaveBeenCalledTimes(8);
   });
 
   it("consumes native WebView2 gamepad messages, forwards rumble, and unsubscribes on dispose", () => {
@@ -664,6 +664,30 @@ describe("SharedInput", () => {
     snap = input.poll();
     expect(snap.held.triggerLeft).toBe(true);
     expect(snap.justPressed.triggerLeft).toBe(true);
+
+    input.dispose();
+  });
+
+  it("reads a second mouse button pressed or released while another is held (reported as pointermove)", () => {
+    const { emit } = installMockWindow();
+    const input = new SharedInput();
+
+    emit("pointerdown", { button: 2, buttons: 2, target: {} });
+    emit("pointermove", { button: 0, buttons: 3, target: {} });
+    let snap = input.poll();
+    expect(snap.held.triggerLeft).toBe(true);
+    expect(snap.justPressed.triggerRight).toBe(true);
+
+    // Plain movement (button -1) changes nothing
+    emit("pointermove", { button: -1, buttons: 3, target: {} });
+    expect(input.poll().held.triggerRight).toBe(true);
+
+    emit("pointermove", { button: 0, buttons: 2, target: {} });
+    snap = input.poll();
+    expect(snap.held.triggerRight).toBe(false);
+    expect(snap.held.triggerLeft).toBe(true);
+    emit("pointerup", { button: 2, buttons: 0 });
+    expect(input.poll().held.triggerLeft).toBe(false);
 
     input.dispose();
   });

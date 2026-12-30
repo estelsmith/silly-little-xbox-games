@@ -27,6 +27,8 @@ import {
   SQUAD_PATCH_ORDER,
   THROWABLE_ORDER,
   VEHICLE_LIVERY_ORDER,
+  VEHICLE_LIVERY_PAINT,
+  WEAPONS_WITH_SIGHT_RETICLE,
   VEHICLE_ORDER,
   VEHICLE_SPECS,
   VISOR_ACCENT_ORDER,
@@ -37,6 +39,9 @@ import {
   WEAPON_RARITY_RELOAD_MULT,
   WEAPON_SPECS,
 } from "./constants.ts";
+import type { BarracksArtId } from "./barracksArt.ts";
+import { type GearSheet, getMeleeSheet, getThrowableSheet, getWeaponSheet } from "./gearStats.ts";
+import { createScreenGrimeCanvas, type ScreenGrimeKind } from "./screenGrime.ts";
 import { getClassLevel, getWeaponTier, getWeaponUpgradeCost, isMorphUnlocked } from "./storage.ts";
 import type {
   BarracksTabId,
@@ -78,6 +83,11 @@ const LOGICAL_W = 1280;
 const LOGICAL_H = 720;
 const SVG_NS = "http://www.w3.org/2000/svg";
 const COMPASS_HALF_TRAVEL_PX = 152;
+const COMPASS_PX_PER_DEG = COMPASS_HALF_TRAVEL_PX / 90;
+/** The heading tape repeats past 0-360 so both edges stay filled at any heading. */
+const COMPASS_TAPE_FIRST_DEG = -120;
+const COMPASS_TAPE_LAST_DEG = 480;
+const COMPASS_CARDINALS: Readonly<Record<number, string>> = { 0: "N", 90: "E", 180: "S", 270: "W" };
 const GAUGE_RADIUS = 14.5;
 const GAUGE_CIRCUMFERENCE = Number((2 * Math.PI * GAUGE_RADIUS).toFixed(2));
 const PROMPT_RING_RADIUS = 19;
@@ -130,11 +140,37 @@ const SQUAD_PATCH_LABELS: Readonly<Record<SquadPatchId, string>> = {
 };
 
 const VEHICLE_LIVERY_LABELS: Readonly<Record<VehicleLiveryId, string>> = {
-  "olive-drab": "OLIVE DRAB",
+  "olive-drab": "FACTORY PAINT",
   "midnight-ops": "MIDNIGHT OPS",
   "bio-hazard": "BIO-HAZARD",
   "crimson-raider": "CRIMSON RAIDER",
 };
+
+/** One-sentence briefs that fit the Barracks cards. The long taglines still show in the mission intro. */
+const OPERATION_BRIEFS: Readonly<Record<OperationId, string>> = {
+  "sludge-valley": "Burn out three nests, kill the Slob, then hold the helipad.",
+  "red-tide": "Fight up the highway to St. Godard's and survive a church siege.",
+  "slob-blitz": "The Slob hits the motel in seconds. Fortify, then hold out.",
+};
+
+/** What each class skill does, short enough for the Barracks quick-select cards. */
+const CLASS_SKILL_BRIEFS: Readonly<Record<CommandoClassId, string>> = {
+  strike: "Fires an explosive orb: 180 damage over 7.5 m.",
+  operator: "Drone shoots the horde and repairs the truck for 12 s.",
+  medic: "Heals 55 HP, clears sludge and shoves the horde back.",
+  defender: "Electric barrier slows and shocks the horde for 10 s.",
+};
+
+const LOADOUT_ROW_ORDER: readonly (keyof LoadoutSelection)[] = [
+  "primary",
+  "secondary",
+  "heavy",
+  "melee",
+  "throwable",
+];
+
+/** The most stats any gear sheet lists. */
+const GEAR_STAT_ROWS = 5;
 
 const JUKEBOX_TRACK_ORDER: readonly ("hub" | "explore" | "horde" | "boss")[] = [
   "hub",
@@ -173,7 +209,7 @@ const VEHICLE_SPECIAL_SHORT: Readonly<Record<VehicleKind, string>> = {
 const VEHICLE_WEAPON_SHORT: Readonly<Record<VehicleKind, string>> = {
   maverick: "HMG",
   thunder: "FLAME",
-  ambulance: "MED",
+  ambulance: "SMG",
 };
 
 type TextOrKeyPart = string | { readonly key: string };
@@ -193,146 +229,194 @@ interface PauseTipSpec {
   readonly keyboardParts: readonly TextOrKeyPart[];
 }
 
-const ON_FOOT_CONTROL_ROWS: readonly PauseControlRow[] = [
-  { action: "Move / Strafe", xboxTokens: [{ glyph: "LS" }], keyboardKeys: ["W A S D"] },
-  { action: "Aim / Look", xboxTokens: [{ glyph: "RS" }], keyboardKeys: ["Mouse"] },
-  {
-    action: "Fire / Aim Down Sights",
-    xboxTokens: [{ glyph: "RT" }, " / ", { glyph: "LT" }],
-    keyboardKeys: ["LMB", "RMB / E"],
-  },
-  {
-    action: "Jump / Sprint",
-    xboxTokens: [{ glyph: "A" }, " / ", { glyph: "LS" }, " Click"],
-    keyboardKeys: ["Space", "Shift"],
-  },
-  {
-    action: '"WONDERBOY" Quick Melee',
-    xboxTokens: [{ glyph: "B" }],
-    keyboardKeys: ["B", "Backspace"],
-  },
-  {
-    action: "Reload / Interact / Fortify",
-    xboxTokens: [{ glyph: "X" }],
-    keyboardKeys: ["R", "X"],
-  },
-  {
-    action: "Cycle / Select Weapon",
-    xboxTokens: [{ glyph: "Y" }],
-    keyboardKeys: ["Q", "1 2 3"],
-  },
-  {
-    action: "Throw Frag Grenade",
-    xboxTokens: [{ glyph: "LB" }],
-    keyboardKeys: ["G", "4"],
-  },
-  {
-    action: "Class Tactical Skill",
-    xboxTokens: [{ glyph: "RB" }],
-    keyboardKeys: ["F"],
-  },
-  {
-    action: "Tactical Ping / Medkit",
-    xboxTokens: [{ glyph: "DPAD" }, " ↑ / ", { glyph: "DPAD" }, " →"],
-    keyboardKeys: ["Shift+Q", "Shift+G"],
-  },
-];
+const VEHICLE_WEAPON_NAME: Readonly<Record<VehicleKind, string>> = {
+  maverick: "Roof HMG",
+  thunder: "Flame Bed",
+  ambulance: "Roof SMG",
+};
 
-const VEHICLE_CONTROL_ROWS: readonly PauseControlRow[] = [
-  { action: "Drive / Reverse / Steer", xboxTokens: [{ glyph: "LS" }], keyboardKeys: ["W A S D"] },
-  {
-    action: "Roof HMG Aim & Fire",
-    xboxTokens: [{ glyph: "RS" }, " + ", { glyph: "RT" }],
-    keyboardKeys: ["Mouse", "LMB"],
-  },
-  {
-    action: "Steel Winch (Mud / Gate)",
-    xboxTokens: [{ glyph: "LT" }, " / ", { glyph: "LB" }],
-    keyboardKeys: ["RMB", "Shift / E"],
-  },
-  {
-    action: "EMP Shockwave Blast",
-    xboxTokens: [{ glyph: "RB" }, " / ", { glyph: "A" }],
-    keyboardKeys: ["F", "Space"],
-  },
-  {
-    action: "Vehicle Horn / Tactical Ping",
-    xboxTokens: [{ glyph: "B" }, " / ", { glyph: "Y" }],
-    keyboardKeys: ["B", "Q"],
-  },
-  {
-    action: "Exit Maverick / Pause",
-    xboxTokens: [{ glyph: "X" }, " / ", { glyph: "MENU" }],
-    keyboardKeys: ["R / X", "Esc"],
-  },
-];
+const VEHICLE_SPECIAL_NAME: Readonly<Record<VehicleKind, string>> = {
+  maverick: "EMP Blast",
+  thunder: "Flame Ring",
+  ambulance: "Heal Pulse",
+};
 
-const PAUSE_TIPS: readonly PauseTipSpec[] = [
-  {
-    title: "OUTPOST HUB & BARRACKS OPS",
-    accentHex: "#E8C938",
-    xboxTokens: [
-      "Test weapons on the Firing Range, swap classes at the Armory Locker, and tap ",
-      { glyph: "X" },
-      " at the Barracks Terminal to choose an Operation & deploy.",
-    ],
-    keyboardParts: [
-      "Test weapons on the Firing Range, swap classes at the Armory Locker, and tap ",
-      { key: "R / X" },
-      " at the Barracks Terminal to choose an Operation & deploy.",
-    ],
-  },
-  {
-    title: "HELIPAD FORTIFICATIONS • SPARE PARTS",
-    accentHex: "#3B82F6",
-    xboxTokens: [
-      "Earn Spare Parts from Sludge Nests & Supply Crates. Hold ",
-      { glyph: "X" },
-      " on Helipad choke pads to deploy Barbed Wire, Shock Coils & Auto-Turrets.",
-    ],
-    keyboardParts: [
-      "Earn Spare Parts from Sludge Nests & Supply Crates. Hold ",
-      { key: "R / X" },
-      " on Helipad choke pads to deploy Barbed Wire, Shock Coils & Auto-Turrets.",
-    ],
-  },
-  {
-    title: "SLOB PUSTULES & TELEGRAPHS",
-    accentHex: "#DC2626",
-    xboxTokens: [
-      "Aim down sights (",
-      { glyph: "LT" },
-      ") at glowing crimson shoulder pustules for 2.5× crits. Evade immediately when Ground Slam or Bull Rush warnings flash.",
-    ],
-    keyboardParts: [
-      "Aim down sights (",
-      { key: "RMB" },
-      ") at glowing crimson shoulder pustules for 2.5× crits. Evade immediately when Ground Slam or Bull Rush warnings flash.",
-    ],
-  },
-  {
-    title: "STEEL WINCH, BAT & EMP RECOVERY",
-    accentHex: "#2CE66D",
-    xboxTokens: [
-      "Hold ",
-      { glyph: "LT" },
-      " in the Maverick to winch out of mud or rip open the Blast Gate. Tap ",
-      { glyph: "B" },
-      " for Wonderboy bat knockback & ",
-      { glyph: "RB" },
-      " for vehicle EMP.",
-    ],
-    keyboardParts: [
-      "Hold ",
-      { key: "RMB" },
-      " in the Maverick to winch out of mud or rip open the Blast Gate. Tap ",
-      { key: "B" },
-      " for Wonderboy bat knockback & ",
-      { key: "F" },
-      " for vehicle EMP.",
-    ],
-  },
-];
+const THROWABLE_NAMES: Readonly<Record<ThrowableKind, string>> = {
+  frag: "Frag Grenade",
+  molotov: "Molotov",
+  "bait-grenade": "Bait Grenade",
+};
+
+function buildOnFootControlRows(
+  melee: MeleeWeaponId,
+  throwable: ThrowableKind,
+  classId: CommandoClassId,
+): readonly PauseControlRow[] {
+  return [
+    {
+      action: "Move / Look",
+      xboxTokens: [{ glyph: "LS" }, " / ", { glyph: "RS" }],
+      keyboardKeys: ["W A S D", "Mouse"],
+    },
+    {
+      action: "Fire / Aim",
+      xboxTokens: [{ glyph: "RT" }, " / ", { glyph: "LT" }],
+      keyboardKeys: ["LMB", "RMB / E"],
+    },
+    {
+      action: "Jump / Sprint",
+      xboxTokens: [{ glyph: "A" }, " / ", { glyph: "LS" }, " Click"],
+      keyboardKeys: ["Space", "Shift"],
+    },
+    {
+      action: "Dodge (Moving) / Crouch",
+      xboxTokens: [{ glyph: "DPAD" }, " ↓"],
+      keyboardKeys: ["RMB+Space"],
+    },
+    {
+      action: MELEE_WEAPON_SPECS[melee].name,
+      xboxTokens: [{ glyph: "B" }],
+      keyboardKeys: ["B"],
+    },
+    {
+      action: "Reload / Hold to Interact",
+      xboxTokens: [{ glyph: "X" }],
+      keyboardKeys: ["R"],
+    },
+    {
+      action: "Swap / Pick Weapon",
+      xboxTokens: [{ glyph: "Y" }],
+      keyboardKeys: ["Q", "1 2 3"],
+    },
+    {
+      action: `Throw ${THROWABLE_NAMES[throwable]}`,
+      xboxTokens: [{ glyph: "LB" }],
+      keyboardKeys: ["G"],
+    },
+    {
+      action: CLASS_SPECS[classId].skillName,
+      xboxTokens: [{ glyph: "RB" }],
+      keyboardKeys: ["F"],
+    },
+    {
+      action: "Ping / Medkit",
+      xboxTokens: [{ glyph: "DPAD" }, " ↑ / ", { glyph: "DPAD" }, " →"],
+      keyboardKeys: ["RMB+Q", "RMB+G"],
+    },
+  ];
+}
+
+function buildVehicleControlRows(kind: VehicleKind): readonly PauseControlRow[] {
+  return [
+    {
+      action: "Drive / Steer",
+      xboxTokens: [{ glyph: "LS" }],
+      keyboardKeys: ["W A S D"],
+    },
+    {
+      action: `${VEHICLE_WEAPON_NAME[kind]} Aim / Fire`,
+      xboxTokens: [{ glyph: "RS" }, " / ", { glyph: "RT" }],
+      keyboardKeys: ["Mouse", "LMB"],
+    },
+    {
+      action: "Steel Winch",
+      xboxTokens: [{ glyph: "LT" }, " / ", { glyph: "LB" }],
+      keyboardKeys: ["RMB", "Shift"],
+    },
+    {
+      action: VEHICLE_SPECIAL_NAME[kind],
+      xboxTokens: [{ glyph: "RB" }, " / ", { glyph: "A" }],
+      keyboardKeys: ["F", "Space"],
+    },
+    {
+      action: "Horn / Ping",
+      xboxTokens: [{ glyph: "B" }, " / ", { glyph: "DPAD" }, " ↑"],
+      keyboardKeys: ["B", "Q"],
+    },
+    {
+      action: "Medkit / Camera",
+      xboxTokens: [{ glyph: "DPAD" }, " → / ", { glyph: "DPAD" }, " ↓"],
+      keyboardKeys: ["G", "3"],
+    },
+    {
+      action: "Hold to Exit",
+      xboxTokens: [{ glyph: "X" }],
+      keyboardKeys: ["R"],
+    },
+  ];
+}
+
+function buildPauseTips(melee: MeleeWeaponId, vehicle: VehicleKind): readonly PauseTipSpec[] {
+  const truck = VEHICLE_SPECS[vehicle].shortName;
+  const meleeName = MELEE_WEAPON_SPECS[melee].name;
+  const special = VEHICLE_SPECIAL_NAME[vehicle];
+  return [
+    {
+      title: "FORTIFY THE HELIPAD",
+      accentHex: "#3B82F6",
+      xboxTokens: [
+        "Nests and crates drop Spare Parts. At a helipad pad, tap ",
+        { glyph: "Y" },
+        " to pick a defence and hold ",
+        { glyph: "X" },
+        " to build it.",
+      ],
+      keyboardParts: [
+        "Nests and crates drop Spare Parts. At a helipad pad, tap ",
+        { key: "Q" },
+        " to pick a defence and hold ",
+        { key: "R" },
+        " to build it.",
+      ],
+    },
+    {
+      title: "KILLING THE SLOB",
+      accentHex: "#EF4444",
+      xboxTokens: [
+        "Aim with ",
+        { glyph: "LT" },
+        " at the glowing shoulder pustules for 2.5× damage. Move as soon as a slam or rush warning shows.",
+      ],
+      keyboardParts: [
+        "Aim with ",
+        { key: "RMB" },
+        " at the glowing shoulder pustules for 2.5× damage. Move as soon as a slam or rush warning shows.",
+      ],
+    },
+    {
+      title: "GETTING UNSTUCK",
+      accentHex: "#2CE66D",
+      xboxTokens: [
+        `In the ${truck}, hold `,
+        { glyph: "LT" },
+        " to winch out of mud or pull down the Blast Gate. Surrounded? ",
+        { glyph: "RB" },
+        ` sets off the ${special}.`,
+      ],
+      keyboardParts: [
+        `In the ${truck}, hold `,
+        { key: "RMB" },
+        " to winch out of mud or pull down the Blast Gate. Surrounded? ",
+        { key: "F" },
+        ` sets off the ${special}.`,
+      ],
+    },
+    {
+      title: "ON FOOT IN A CROWD",
+      accentHex: "#E8C938",
+      xboxTokens: [
+        `The ${meleeName} (`,
+        { glyph: "B" },
+        ") knocks attackers back but tires you after a few swings. It recovers when you stop.",
+      ],
+      keyboardParts: [
+        `The ${meleeName} (`,
+        { key: "B" },
+        ") knocks attackers back but tires you after a few swings. It recovers when you stop.",
+      ],
+    },
+  ];
+}
 
 const CLASS_ICON_PATHS: Readonly<Record<CommandoClassId, string>> = {
   strike:
@@ -359,6 +443,7 @@ const WEAPON_SILHOUETTE_PATHS: Readonly<Record<WeaponId, string>> = {
 };
 
 const HUD_STYLES = `
+${VISOR_ACCENT_ORDER.map((id) => `.tc-hud-root[data-accent="${id}"] { --tc-user-accent: ${VISOR_ACCENT_META[id].hex}; }`).join("\n")}
 .tc-hud-root {
   --tc-bg-obsidian: rgba(5, 5, 8, 0.92);
   --tc-surface-dark: rgba(12, 13, 17, 0.88);
@@ -408,7 +493,7 @@ const HUD_STYLES = `
   border: 1px solid rgba(255, 255, 255, 0.62);
   color: #f5f7fa;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 11px;
+  font-size: 16px;
   font-weight: 800;
   letter-spacing: 0.45px;
   line-height: 1;
@@ -419,7 +504,7 @@ const HUD_STYLES = `
   height: 18px;
   min-width: 19px;
   padding: 0 5px;
-  font-size: 10.5px;
+  font-size: 16px;
   margin: 0 2px;
 }
 .tc-focus-ring {
@@ -440,16 +525,8 @@ const HUD_STYLES = `
 .tc-vignette.damage {
   background: radial-gradient(circle at center, rgba(220, 38, 38, 0) 48%, rgba(185, 20, 28, 0.74) 100%);
 }
-.tc-vignette.sludge {
-  background: radial-gradient(
-    ellipse at center,
-    rgba(11, 14, 19, 0) 52%,
-    rgba(11, 14, 19, 0.56) 80%,
-    rgba(184, 20, 34, 0.3) 93%,
-    rgba(9, 11, 14, 0.92) 100%
-  );
-}
-.tc-vignette.sludge svg {
+.tc-vignette canvas,
+.tc-blood-spatter canvas {
   display: block;
   width: 100%;
   height: 100%;
@@ -486,18 +563,6 @@ const HUD_STYLES = `
   will-change: opacity;
   z-index: 1;
 }
-.tc-blood-spatter svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-.tc-blood-cluster {
-  opacity: 0;
-}
-.tc-blood-cluster.active {
-  opacity: 1;
-}
-
 /* ---- Live HUD Root (Playable Outpost Hub + Active Mission) ---- */
 .tc-playing-hud {
   position: absolute;
@@ -545,7 +610,7 @@ const HUD_STYLES = `
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 700;
   letter-spacing: 0.4px;
   color: #f5f7fa;
@@ -553,7 +618,7 @@ const HUD_STYLES = `
   line-height: 1.25;
 }
 .tc-obj-line.secondary {
-  font-size: 12px;
+  font-size: 16px;
   color: rgba(245, 247, 250, 0.8);
 }
 .tc-diamond-icon {
@@ -575,9 +640,9 @@ const HUD_STYLES = `
   display: none;
 }
 .tc-stage-tag {
-  font-size: 10px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 1.6px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: rgba(245, 247, 250, 0.72);
   text-shadow: var(--tc-hud-shadow);
@@ -593,7 +658,7 @@ const HUD_STYLES = `
   line-height: 1.08;
 }
 .tc-obj-detail {
-  font-size: 12.5px;
+  font-size: 16px;
   font-weight: 700;
   color: #f5f7fa;
   text-shadow: var(--tc-hud-shadow);
@@ -609,9 +674,9 @@ const HUD_STYLES = `
 .tc-gate-label {
   display: flex;
   justify-content: space-between;
-  font-size: 10.5px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.1px;
+  letter-spacing: 0.4px;
   color: #e8c938;
   text-shadow: var(--tc-hud-shadow);
   margin-bottom: 3px;
@@ -675,15 +740,15 @@ const HUD_STYLES = `
   background: #dc2626;
 }
 .tc-radio-speaker {
-  font-size: 10.5px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.5px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #e8c938;
   text-shadow: var(--tc-hud-shadow);
 }
 .tc-radio-text {
-  font-size: 12.5px;
+  font-size: 16px;
   font-weight: 700;
   line-height: 1.28;
   color: #f5f7fa;
@@ -707,7 +772,7 @@ const HUD_STYLES = `
 .tc-compass-strip {
   position: relative;
   width: 380px;
-  height: 36px;
+  height: 66px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -735,7 +800,7 @@ const HUD_STYLES = `
   contain: layout style;
 }
 .tc-compass-chev {
-  font-size: 11px;
+  font-size: 16px;
   font-weight: 900;
   color: #e8c938;
   text-shadow: var(--tc-hud-shadow);
@@ -757,7 +822,7 @@ const HUD_STYLES = `
 }
 .tc-compass-dist {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 11.5px;
+  font-size: 16px;
   font-weight: 800;
   letter-spacing: 0.5px;
   color: #f5f7fa;
@@ -783,28 +848,42 @@ const HUD_STYLES = `
   position: absolute;
   left: 50%;
   top: -2px;
-  width: 1px;
-  height: 6px;
-  background: rgba(255, 255, 255, 0.85);
+  width: 2px;
+  margin-left: -1px;
+  height: 8px;
+  background: var(--tc-user-accent);
 }
 .tc-compass-ticks {
-  width: 310px;
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
+  position: relative;
+  width: 340px;
+  height: 26px;
   margin-top: 2px;
+  overflow: hidden;
+  contain: strict;
+}
+.tc-compass-tape {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 0;
+  height: 100%;
+  will-change: transform;
 }
 .tc-compass-tick {
+  position: absolute;
+  top: 0;
+  width: 44px;
+  margin-left: -22px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 1px;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 9.5px;
+  font-size: 16px;
+  line-height: 1.1;
   font-weight: 700;
-  letter-spacing: 0.6px;
-  color: rgba(245, 247, 250, 0.66);
-  text-shadow: var(--tc-hud-shadow);
+  letter-spacing: 0.4px;
+  color: rgba(245, 247, 250, 0.72);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.96);
 }
 .tc-compass-tick::before {
   content: "";
@@ -823,7 +902,7 @@ const HUD_STYLES = `
 .tc-compass-aux-pin {
   position: absolute;
   left: 50%;
-  top: 24px;
+  top: 46px;
   margin-left: -34px;
   width: 68px;
   display: none;
@@ -831,10 +910,10 @@ const HUD_STYLES = `
   justify-content: center;
   gap: 3px;
   padding: 0 3px;
-  background: rgba(6, 10, 16, 0.72);
+  background: rgba(6, 10, 16, 0.96);
   will-change: transform;
   contain: layout style;
-  z-index: 2;
+  z-index: 3;
 }
 .tc-compass-aux-pin.visible {
   display: flex;
@@ -847,7 +926,7 @@ const HUD_STYLES = `
 }
 .tc-compass-aux-dist {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 10.5px;
+  font-size: 16px;
   font-weight: 900;
   letter-spacing: 0.4px;
   font-variant-numeric: tabular-nums;
@@ -892,9 +971,9 @@ const HUD_STYLES = `
   text-align: center;
 }
 .tc-phase-sub {
-  font-size: 11px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 1.4px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #f5f7fa;
   text-shadow: var(--tc-hud-shadow);
@@ -930,16 +1009,16 @@ const HUD_STYLES = `
 }
 .tc-boss-name {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.8px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #f5f7fa;
   text-shadow: var(--tc-hud-shadow);
 }
 .tc-boss-hp {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 800;
   color: #fca5a5;
   font-variant-numeric: tabular-nums;
@@ -963,9 +1042,9 @@ const HUD_STYLES = `
 }
 .tc-boss-hint {
   margin-top: 3px;
-  font-size: 10px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 1.1px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: rgba(252, 165, 165, 0.88);
   text-align: center;
@@ -993,9 +1072,9 @@ const HUD_STYLES = `
   border-right: 3px solid #dc2626;
   color: #fff1f2;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 2px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   text-align: center;
   will-change: transform, opacity;
@@ -1027,9 +1106,9 @@ const HUD_STYLES = `
 }
 .tc-extract-title {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.5px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #f5f7fa;
   text-shadow: var(--tc-hud-shadow);
@@ -1037,9 +1116,9 @@ const HUD_STYLES = `
 .tc-extract-status {
   padding: 1px 7px;
   border-radius: 0;
-  font-size: 10px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   background: rgba(120, 18, 24, 0.85);
   border: 1px solid #dc2626;
@@ -1095,9 +1174,9 @@ const HUD_STYLES = `
   border-left: none;
 }
 .tc-stat-mini-lbl {
-  font-size: 9px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 1.3px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: rgba(245, 247, 250, 0.66);
   text-shadow: var(--tc-hud-shadow);
@@ -1130,9 +1209,9 @@ const HUD_STYLES = `
   padding: 2px 0 2px 10px;
   border-left: 2px solid #dc2626;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.4px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #f5f7fa;
   text-shadow: var(--tc-hud-shadow);
@@ -1150,18 +1229,18 @@ const HUD_STYLES = `
   display: inline-flex;
 }
 .tc-range-tag {
-  font-size: 10px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.4px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #e8c938;
   text-shadow: var(--tc-hud-shadow);
 }
 .tc-range-stats {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 0.9px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #2ce66d;
   font-variant-numeric: tabular-nums;
@@ -1185,9 +1264,9 @@ const HUD_STYLES = `
   background: linear-gradient(270deg, rgba(5, 6, 9, 0.44) 0%, rgba(5, 6, 9, 0) 100%);
   border-right: 2px solid rgba(239, 68, 68, 0.82);
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 0.9px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   line-height: 1.15;
   color: #f5f7fa;
@@ -1272,14 +1351,24 @@ const HUD_STYLES = `
   background: rgba(255, 255, 255, 0.92);
   box-shadow: 0 0 2px rgba(0, 0, 0, 0.95);
 }
+/* Aiming keeps a fine red reticle; only optics that draw their own reticle (ads-holo) hide it. */
 .tc-crosshair.ads .tc-ch-arm {
-  opacity: 0;
+  opacity: 0.75;
 }
 .tc-crosshair.ads .tc-ch-dot {
-  opacity: 0.18;
-  background: #ef4444;
+  left: 17.5px;
+  top: 17.5px;
+  width: 5px;
+  height: 5px;
+  background: #ff3b30;
+  box-shadow: 0 0 3px rgba(0, 0, 0, 0.95);
 }
-.tc-crosshair.ads-holo .tc-ch-dot {
+.tc-crosshair.ads-holo .tc-ch-arm,
+.tc-crosshair.ads-holo .tc-ch-bracket,
+.tc-crosshair.ads-holo .tc-ch-dot,
+.tc-crosshair.downed .tc-ch-arm,
+.tc-crosshair.downed .tc-ch-bracket,
+.tc-crosshair.downed .tc-ch-flame-ring {
   opacity: 0;
 }
 .tc-crosshair.vehicle .tc-ch-arm {
@@ -1325,9 +1414,6 @@ const HUD_STYLES = `
 .tc-crosshair.reticle-shotgun .tc-ch-bracket {
   display: block;
 }
-.tc-crosshair.ads.reticle-shotgun .tc-ch-bracket {
-  opacity: 0;
-}
 .tc-ch-flame-ring {
   position: absolute;
   left: 4px;
@@ -1346,7 +1432,10 @@ const HUD_STYLES = `
   display: block;
 }
 .tc-crosshair.ads.reticle-flamer .tc-ch-flame-ring {
-  opacity: 0.25;
+  opacity: 0.7;
+}
+.tc-crosshair.ads-holo.reticle-flamer .tc-ch-flame-ring {
+  opacity: 0;
 }
 .tc-ch-melee-flash {
   position: absolute;
@@ -1408,7 +1497,7 @@ const HUD_STYLES = `
 }
 .tc-world-ping-dist {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 12px;
+  font-size: 16px;
   font-weight: 900;
   letter-spacing: 0.6px;
   color: #e0f2fe;
@@ -1442,7 +1531,7 @@ const HUD_STYLES = `
 }
 .tc-world-revive-dist {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 11.5px;
+  font-size: 16px;
   font-weight: 900;
   letter-spacing: 0.5px;
   color: #f8fafc;
@@ -1460,7 +1549,7 @@ const HUD_STYLES = `
   align-items: center;
   justify-content: flex-end;
   padding-bottom: 132px;
-  background: radial-gradient(circle at center, rgba(120, 12, 18, 0) 44%, rgba(127, 15, 22, 0.62) 100%);
+  background: radial-gradient(circle at center, rgba(120, 12, 18, 0) 50%, rgba(127, 15, 22, 0.36) 100%);
   pointer-events: none;
   z-index: 3;
   contain: layout style;
@@ -1508,9 +1597,9 @@ const HUD_STYLES = `
   gap: 6px;
   margin-top: 4px;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 13.5px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #38bdf8;
   text-shadow: var(--tc-hud-shadow);
@@ -1551,9 +1640,9 @@ const HUD_STYLES = `
   transform: translateX(-50%);
   display: none;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 12px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.3px;
+  letter-spacing: 0.4px;
   color: #f5b82e;
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.96);
   white-space: nowrap;
@@ -1626,9 +1715,9 @@ const HUD_STYLES = `
 }
 .tc-grenade-hazard-dist {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 12px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 0.9px;
+  letter-spacing: 0.4px;
   line-height: 1;
   color: #fecaca;
   font-variant-numeric: tabular-nums;
@@ -1701,14 +1790,14 @@ const HUD_STYLES = `
   padding: 0;
   color: #ffffff;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 800;
   line-height: 1;
   letter-spacing: 0.2px;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
 }
 .tc-prompt-key.compact {
-  font-size: 9.5px;
+  font-size: 16px;
   letter-spacing: 0.1px;
 }
 .tc-prompt-label {
@@ -1843,9 +1932,9 @@ const HUD_STYLES = `
 }
 .tc-sq-name {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 12px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 0.7px;
+  letter-spacing: 0.4px;
   color: #f5f7fa;
   text-shadow: var(--tc-hud-shadow);
   white-space: nowrap;
@@ -1856,12 +1945,12 @@ const HUD_STYLES = `
 .tc-sq-name-diamond {
   color: #38bdf8;
   margin-right: 3px;
-  font-size: 9px;
+  font-size: 16px;
 }
 .tc-sq-downed-tag {
   display: none;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 10.5px;
+  font-size: 16px;
   font-weight: 900;
   letter-spacing: 0.6px;
   color: #bae6fd;
@@ -1911,7 +2000,7 @@ const HUD_STYLES = `
   align-items: center;
   gap: 8px;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 10px;
+  font-size: 16px;
   font-weight: 800;
   color: rgba(245, 247, 250, 0.84);
   font-variant-numeric: tabular-nums;
@@ -1975,7 +2064,7 @@ const HUD_STYLES = `
   align-items: center;
   justify-content: center;
   background: rgba(8, 10, 13, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.3);
+  border: 1px solid var(--tc-user-accent);
   border-radius: 0;
   flex-shrink: 0;
 }
@@ -1985,11 +2074,21 @@ const HUD_STYLES = `
   gap: 4px;
   width: 152px;
 }
+.tc-class-tag-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.tc-class-patch {
+  display: flex;
+  color: var(--tc-user-accent);
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.9));
+}
 .tc-class-tag {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 12px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 1.2px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: rgba(245, 247, 250, 0.92);
   text-shadow: var(--tc-hud-shadow);
@@ -2019,16 +2118,6 @@ const HUD_STYLES = `
 }
 .tc-hp-fill.overheal {
   background: #38bdf8;
-}
-.tc-stamina-track {
-  height: 2px;
-  width: 100%;
-  background: rgba(255, 255, 255, 0.16);
-}
-.tc-stamina-fill {
-  height: 100%;
-  width: 100%;
-  background: rgba(245, 247, 250, 0.68);
 }
 .tc-hp-readout {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
@@ -2113,9 +2202,9 @@ const HUD_STYLES = `
 }
 .tc-skill-name {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 11.5px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 0.8px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: rgba(245, 247, 250, 0.92);
   text-shadow: var(--tc-hud-shadow);
@@ -2123,9 +2212,9 @@ const HUD_STYLES = `
 }
 .tc-skill-status {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 11.5px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 0.8px;
+  letter-spacing: 0.4px;
   color: #2ce66d;
   font-variant-numeric: tabular-nums;
   text-shadow: var(--tc-hud-shadow);
@@ -2156,9 +2245,9 @@ const HUD_STYLES = `
 }
 .tc-spare-parts-main {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 0.9px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #e8c938;
   font-variant-numeric: tabular-nums;
@@ -2175,9 +2264,9 @@ const HUD_STYLES = `
   align-items: center;
   gap: 5px;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 12.5px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 0.7px;
+  letter-spacing: 0.4px;
   color: #f5f7fa;
   font-variant-numeric: tabular-nums;
   text-shadow: var(--tc-hud-shadow);
@@ -2197,7 +2286,7 @@ const HUD_STYLES = `
   border: 1px solid rgba(148, 163, 184, 0.65);
   color: #f8fafc;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 10px;
+  font-size: 16px;
   font-weight: 900;
   letter-spacing: 0.4px;
   line-height: 1;
@@ -2212,9 +2301,9 @@ const HUD_STYLES = `
   border: 1px solid #38bdf8;
   color: #bae6fd;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 11px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 0.9px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   text-shadow: var(--tc-hud-shadow);
   white-space: nowrap;
@@ -2234,9 +2323,9 @@ const HUD_STYLES = `
 .tc-sludge-head {
   display: flex;
   justify-content: space-between;
-  font-size: 10px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.1px;
+  letter-spacing: 0.4px;
   color: #2ce66d;
   text-shadow: var(--tc-hud-shadow);
 }
@@ -2257,9 +2346,9 @@ const HUD_STYLES = `
   border-left: 2px solid #e8c938;
   color: #fde68a;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 11.5px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   width: fit-content;
 }
@@ -2291,9 +2380,9 @@ const HUD_STYLES = `
   border-right: 3px solid #e8c938;
   color: #fef08a;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 12.5px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.6px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
 }
 .tc-mud-badge.visible {
@@ -2312,9 +2401,9 @@ const HUD_STYLES = `
     rgba(0, 0, 0, 0) 100%
   );
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 12.5px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 0.8px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #f5f7fa;
   text-shadow: var(--tc-hud-shadow);
@@ -2359,9 +2448,9 @@ const HUD_STYLES = `
   gap: 7px;
   color: rgba(245, 247, 250, 0.36);
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 11px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 0.9px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   text-shadow: var(--tc-hud-shadow);
 }
@@ -2371,7 +2460,7 @@ const HUD_STYLES = `
   filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.9));
 }
 .tc-wslot-key {
-  font-size: 10px;
+  font-size: 16px;
   opacity: 0.72;
   min-width: 12px;
   text-align: right;
@@ -2390,9 +2479,9 @@ const HUD_STYLES = `
 }
 .tc-weapon-name {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 12px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 1.2px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: rgba(245, 247, 250, 0.8);
   text-shadow: var(--tc-hud-shadow);
@@ -2449,9 +2538,9 @@ const HUD_STYLES = `
   display: flex;
 }
 .tc-reload-label {
-  font-size: 10px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.3px;
+  letter-spacing: 0.4px;
   color: #e8c938;
   text-shadow: var(--tc-hud-shadow);
 }
@@ -2471,7 +2560,7 @@ const HUD_STYLES = `
   gap: 6px;
   color: #f5f7fa;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 900;
   letter-spacing: 0.6px;
   font-variant-numeric: tabular-nums;
@@ -2479,16 +2568,34 @@ const HUD_STYLES = `
   white-space: nowrap;
 }
 .tc-grenade-pill.empty {
-  color: rgba(245, 247, 250, 0.42);
+  color: rgba(245, 247, 250, 0.6);
+}
+@keyframes tc-dry-shake-a {
+  0%, 100% { transform: translateX(0); opacity: 1; }
+  20%, 60% { transform: translateX(-6px); opacity: 0.55; }
+  40%, 80% { transform: translateX(6px); opacity: 1; }
+}
+@keyframes tc-dry-shake-b {
+  0%, 100% { transform: translateX(0); opacity: 1; }
+  20%, 60% { transform: translateX(-6px); opacity: 0.55; }
+  40%, 80% { transform: translateX(6px); opacity: 1; }
+}
+.tc-grenade-pill.empty.dry-a {
+  color: #ff6b5e;
+  animation: tc-dry-shake-a 0.36s ease-out 1;
+}
+.tc-grenade-pill.empty.dry-b {
+  color: #ff6b5e;
+  animation: tc-dry-shake-b 0.36s ease-out 1;
 }
 .tc-melee-hint {
   display: inline-flex;
   align-items: center;
   gap: 10px;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 12px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 0.7px;
+  letter-spacing: 0.4px;
   color: rgba(245, 247, 250, 0.88);
   text-shadow: var(--tc-hud-shadow);
 }
@@ -2535,9 +2642,9 @@ const HUD_STYLES = `
 }
 .tc-veh-title {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 11.5px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 1.4px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: rgba(245, 247, 250, 0.78);
   text-shadow: var(--tc-hud-shadow);
@@ -2590,9 +2697,9 @@ const HUD_STYLES = `
   align-items: center;
   gap: 4px;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 11px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 0.8px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: rgba(245, 247, 250, 0.86);
   text-shadow: var(--tc-hud-shadow);
@@ -2649,7 +2756,7 @@ const HUD_STYLES = `
 }
 .tc-veh-gauge-val {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 11px;
+  font-size: 16px;
   font-weight: 800;
   letter-spacing: 0.5px;
   color: rgba(245, 247, 250, 0.82);
@@ -2716,17 +2823,17 @@ const HUD_STYLES = `
 }
 .tc-kicker {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 12px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 3.4px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #dc2626;
 }
 .tc-title-sub {
   margin-top: 4px;
-  font-size: 12px;
+  font-size: 16px;
   font-weight: 700;
-  letter-spacing: 2px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #9ca3af;
 }
@@ -2743,16 +2850,16 @@ const HUD_STYLES = `
 }
 .tc-best-top {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1px;
+  letter-spacing: 0.4px;
   color: #e8c938;
   font-variant-numeric: tabular-nums;
 }
 .tc-best-sub {
-  font-size: 10.5px;
+  font-size: 16px;
   font-weight: 700;
-  letter-spacing: 0.9px;
+  letter-spacing: 0.4px;
   color: #9ca3af;
   font-variant-numeric: tabular-nums;
 }
@@ -2763,9 +2870,9 @@ const HUD_STYLES = `
   background: rgba(12, 13, 17, 0.9);
   color: #f5f7fa;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 1.4px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   cursor: pointer;
 }
@@ -2815,7 +2922,7 @@ const HUD_STYLES = `
   background: transparent;
   border: none;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 700;
   letter-spacing: 0.6px;
   color: rgba(245, 247, 250, 0.84);
@@ -2827,8 +2934,8 @@ const HUD_STYLES = `
     radial-gradient(ellipse at 0% 50%, rgba(118, 14, 20, 0.28) 0%, rgba(5, 5, 7, 0) 46%),
     rgba(5, 5, 7, 0.96);
   justify-content: space-between;
-  gap: 10px;
-  padding: 20px 36px 18px;
+  gap: 8px;
+  padding: 14px 36px 12px;
 }
 .tc-barracks-frame {
   width: 100%;
@@ -2848,20 +2955,13 @@ const HUD_STYLES = `
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding-bottom: 10px;
+  padding-bottom: 8px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.16);
 }
 .tc-barracks-title-wrap {
   display: flex;
   flex-direction: column;
   gap: 4px;
-}
-.tc-barracks-kicker {
-  font-size: 10.5px;
-  font-weight: 800;
-  letter-spacing: 2.6px;
-  text-transform: uppercase;
-  color: #9ca3af;
 }
 .tc-barracks-title {
   margin: 0;
@@ -2882,9 +2982,9 @@ const HUD_STYLES = `
 .tc-camp-tab {
   padding: 3px 10px;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 12.5px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 1.5px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #9ca3af;
   border-bottom: 2px solid transparent;
@@ -2902,8 +3002,8 @@ const HUD_STYLES = `
 .tc-terminal-section {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 8px 0 8px 12px;
+  gap: 6px;
+  padding: 2px 0 2px 12px;
   border-radius: 0;
   background: transparent;
   border-left: 2px solid rgba(255, 255, 255, 0.14);
@@ -2918,9 +3018,9 @@ const HUD_STYLES = `
   padding-bottom: 4px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 1.8px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #9ca3af;
 }
@@ -2946,7 +3046,6 @@ const HUD_STYLES = `
   font-family: inherit;
   text-align: left;
   cursor: pointer;
-  min-height: 118px;
 }
 .tc-op-card:hover {
   border-color: rgba(255, 255, 255, 0.55);
@@ -2966,9 +3065,9 @@ const HUD_STYLES = `
 }
 .tc-op-code-name {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 16.5px;
+  font-size: 20px;
   font-weight: 900;
-  letter-spacing: 0.9px;
+  letter-spacing: 0.6px;
   text-transform: uppercase;
   color: #ffffff;
 }
@@ -2976,14 +3075,14 @@ const HUD_STYLES = `
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
+  white-space: nowrap;
 }
 .tc-op-tag {
   padding: 1px 6px;
   border-radius: 0;
-  font-size: 9.5px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 1px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   background: rgba(8, 9, 12, 0.9);
   border: 1px solid rgba(255, 255, 255, 0.34);
@@ -2992,24 +3091,25 @@ const HUD_STYLES = `
 .tc-op-mult {
   padding: 1px 6px;
   border-radius: 0;
-  font-size: 9.5px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 0.9px;
+  letter-spacing: 0.4px;
   background: rgba(14, 24, 18, 0.9);
   border: 1px solid rgba(44, 230, 109, 0.55);
   color: #2ce66d;
 }
 .tc-op-tagline {
-  font-size: 11.5px;
+  font-size: 16px;
   font-weight: 500;
   line-height: 1.32;
   color: #cbd5e1;
 }
 .tc-op-meta {
+  margin-left: auto;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 11.5px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 1px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #e8c938;
 }
@@ -3035,7 +3135,8 @@ const HUD_STYLES = `
   cursor: pointer;
 }
 .tc-class-card.compact {
-  min-height: 184px;
+  gap: 6px;
+  padding: 8px 10px;
 }
 .tc-class-card.locker {
   min-height: 312px;
@@ -3096,16 +3197,17 @@ const HUD_STYLES = `
   font-size: 22px;
 }
 .tc-class-merc {
-  font-size: 11px;
+  font-size: 16px;
   font-weight: 700;
-  letter-spacing: 0.9px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #9ca3af;
 }
 .tc-class-role {
-  font-size: 9.5px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 1.1px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #e8c938;
 }
@@ -3116,9 +3218,9 @@ const HUD_STYLES = `
   background: rgba(14, 48, 26, 0.92);
   border: 1px solid #2ce66d;
   color: #2ce66d;
-  font-size: 9.5px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   white-space: nowrap;
 }
@@ -3144,26 +3246,26 @@ const HUD_STYLES = `
 }
 .tc-class-skill-name {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 12.5px;
+  font-size: 16px;
   font-weight: 800;
   text-transform: uppercase;
-  letter-spacing: 0.8px;
+  letter-spacing: 0.4px;
   color: #ffffff;
 }
 .tc-class-skill-cd {
-  font-size: 10px;
+  font-size: 16px;
   font-weight: 800;
   color: #93c5fd;
   white-space: nowrap;
 }
 .tc-class-skill-desc {
-  font-size: 11px;
+  font-size: 16px;
   font-weight: 500;
   line-height: 1.3;
   color: #d1d5db;
 }
 .tc-class-card.locker .tc-class-skill-desc {
-  font-size: 12.5px;
+  font-size: 16px;
   line-height: 1.38;
 }
 .tc-class-stats {
@@ -3176,9 +3278,9 @@ const HUD_STYLES = `
   border-radius: 0;
   background: rgba(8, 9, 12, 0.86);
   border: 1px solid rgba(255, 255, 255, 0.26);
-  font-size: 10px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 0.7px;
+  letter-spacing: 0.4px;
   color: #f5f7fa;
 }
 .tc-barracks-deploy-row {
@@ -3196,35 +3298,67 @@ const HUD_STYLES = `
 }
 .tc-personalization-split {
   display: grid;
-  grid-template-columns: 1.5fr 1fr;
+  grid-template-columns: minmax(0, 1fr) 392px;
   gap: 18px;
   min-height: 0;
   flex: 1;
 }
 .tc-pers-rows {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-auto-rows: 1fr;
   gap: 14px;
+  min-height: 0;
 }
 .tc-pers-preview {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
   gap: 12px;
-  padding: 18px;
-  background: rgba(8, 10, 14, 0.92);
+  padding: 14px 16px;
+  background: linear-gradient(180deg, rgba(24, 28, 36, 0.95) 0%, rgba(9, 10, 14, 0.95) 100%);
   border: 1px solid rgba(255, 255, 255, 0.2);
   border-top: 3px solid #38bdf8;
+  min-height: 0;
 }
 .tc-pers-portrait-frame {
-  width: 96px;
-  height: 96px;
+  position: relative;
+  flex: 1;
+  min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(14, 18, 26, 0.95);
+  background: radial-gradient(ellipse at 50% 40%, rgba(150, 165, 185, 0.36), rgba(9, 10, 14, 0) 74%);
+  border-bottom: 3px solid #38bdf8;
+}
+.tc-pers-portrait-frame canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: 50% 100%;
+}
+.tc-pers-preview-patch {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  padding: 6px;
+  display: flex;
+  background: rgba(8, 10, 14, 0.9);
   border: 2px solid #38bdf8;
+  color: #f5f7fa;
+}
+.tc-pers-patch {
+  display: block;
+  margin-bottom: 8px;
+  color: #f5f7fa;
+}
+.tc-pers-patch svg {
+  display: block;
+}
+.tc-pers-caption {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 .tc-pers-preview-name {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
@@ -3236,19 +3370,19 @@ const HUD_STYLES = `
 }
 .tc-pers-preview-meta {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 12.5px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 1.4px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
-  color: #9ca3af;
-  text-align: center;
+  color: #b6bfcc;
 }
 .tc-pers-swatch {
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  margin-right: 6px;
-  vertical-align: middle;
+  display: block;
+  width: 100%;
+  height: 26px;
+  margin-bottom: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  box-sizing: border-box;
 }
 
 /* ---- Armory // Class Locker Overlay ---- */
@@ -3288,9 +3422,9 @@ const HUD_STYLES = `
 }
 .tc-locker-sub {
   margin-top: 4px;
-  font-size: 11.5px;
+  font-size: 16px;
   font-weight: 700;
-  letter-spacing: 1.4px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #9ca3af;
 }
@@ -3336,9 +3470,9 @@ const HUD_STYLES = `
 }
 .tc-pause-sub {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 13.5px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 1.5px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #9ca3af;
   text-align: right;
@@ -3368,8 +3502,8 @@ const HUD_STYLES = `
   min-width: 0;
   padding: 7px 14px;
   text-align: left;
-  font-size: 14px;
-  letter-spacing: 1.5px;
+  font-size: 16px;
+  letter-spacing: 0.4px;
   border: none;
   border-top: 1px solid rgba(255, 255, 255, 0.16);
   border-bottom: 1px solid rgba(255, 255, 255, 0.16);
@@ -3392,9 +3526,9 @@ const HUD_STYLES = `
   margin-top: 8px;
   padding: 4px 2px 3px;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 11px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 2px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #9ca3af;
   border-bottom: 1px solid rgba(255, 255, 255, 0.16);
@@ -3405,14 +3539,14 @@ const HUD_STYLES = `
   justify-content: space-between;
   gap: 8px;
   padding: 6px 14px;
-  font-size: 13px;
-  letter-spacing: 1.3px;
+  font-size: 16px;
+  letter-spacing: 0.4px;
 }
 .tc-pause-setting-val {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.4px;
+  letter-spacing: 0.4px;
   color: #f5f7fa;
 }
 .tc-pause-setting-val.on {
@@ -3442,9 +3576,9 @@ const HUD_STYLES = `
   align-self: flex-start;
   padding: 4px 12px;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.8px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #ffffff;
   background: linear-gradient(180deg, rgba(125, 16, 22, 0.52) 0%, rgba(125, 16, 22, 0.88) 100%);
@@ -3465,9 +3599,9 @@ const HUD_STYLES = `
   padding-bottom: 3px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.14);
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 11.5px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.6px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #e8c938;
 }
@@ -3483,7 +3617,7 @@ const HUD_STYLES = `
   min-height: 22px;
 }
 .tc-ctrl-action {
-  font-size: 12.5px;
+  font-size: 16px;
   font-weight: 600;
   color: #e5e7eb;
   white-space: nowrap;
@@ -3497,7 +3631,7 @@ const HUD_STYLES = `
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: 16px;
   font-weight: 700;
   color: #9ca3af;
 }
@@ -3515,14 +3649,14 @@ const HUD_STYLES = `
 }
 .tc-tip-title {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.1px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   margin-bottom: 3px;
 }
 .tc-tip-body {
-  font-size: 12px;
+  font-size: 16px;
   font-weight: 500;
   line-height: 1.38;
   color: #d1d5db;
@@ -3534,17 +3668,17 @@ const HUD_STYLES = `
     radial-gradient(ellipse at 0% 50%, rgba(118, 14, 20, 0.26) 0%, rgba(5, 5, 7, 0) 48%),
     rgba(5, 5, 8, 0.94);
   justify-content: space-between;
-  gap: 12px;
-  padding: 24px 36px 20px;
+  gap: 8px;
+  padding: 14px 36px 18px;
 }
 .tc-gameover-card {
   width: 100%;
   max-width: 920px;
   margin: auto 0;
-  padding: 20px 28px;
+  padding: 16px 28px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
   border-radius: 0;
   background: rgba(10, 11, 15, 0.94);
   border: 1px solid rgba(255, 255, 255, 0.2);
@@ -3557,7 +3691,7 @@ const HUD_STYLES = `
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding-bottom: 12px;
+  padding-bottom: 8px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.14);
 }
 .tc-go-title {
@@ -3575,9 +3709,9 @@ const HUD_STYLES = `
 }
 .tc-go-sub {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 13.5px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 1.5px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #9ca3af;
 }
@@ -3585,7 +3719,7 @@ const HUD_STYLES = `
   display: flex;
   align-items: center;
   gap: 32px;
-  padding: 14px 20px;
+  padding: 8px 20px;
   border-radius: 0;
   background: rgba(14, 15, 20, 0.86);
   border: 1px solid rgba(255, 255, 255, 0.14);
@@ -3634,9 +3768,9 @@ const HUD_STYLES = `
   gap: 4px;
 }
 .tc-go-score-lbl {
-  font-size: 11px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 1.8px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #9ca3af;
 }
@@ -3653,9 +3787,9 @@ const HUD_STYLES = `
   align-items: center;
   gap: 10px;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 13.5px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 0.9px;
+  letter-spacing: 0.4px;
   color: #e8c938;
   font-variant-numeric: tabular-nums;
 }
@@ -3666,9 +3800,9 @@ const HUD_STYLES = `
   background: rgba(125, 16, 22, 0.85);
   border: 1px solid #dc2626;
   color: #ffffff;
-  font-size: 10.5px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.2px;
+  letter-spacing: 0.4px;
 }
 .tc-new-best-pill.visible {
   display: inline-block;
@@ -3679,7 +3813,7 @@ const HUD_STYLES = `
   gap: 10px;
 }
 .tc-go-stat-box {
-  padding: 10px 14px;
+  padding: 6px 14px;
   border-radius: 0;
   background: rgba(14, 15, 20, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.14);
@@ -3688,9 +3822,9 @@ const HUD_STYLES = `
   gap: 3px;
 }
 .tc-go-stat-lbl {
-  font-size: 10px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 1.3px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #9ca3af;
 }
@@ -3814,7 +3948,7 @@ const HUD_STYLES = `
   contain: layout style;
 }
 .tc-loading-detail {
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 600;
   letter-spacing: 0.6px;
   color: #9ca3af;
@@ -3857,9 +3991,9 @@ const HUD_STYLES = `
 }
 .tc-sniper-range-tag {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", monospace;
-  font-size: 10.5px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 1.3px;
+  letter-spacing: 0.4px;
   color: rgba(56, 189, 248, 0.86);
   text-shadow: 0 0 6px rgba(56, 189, 248, 0.45);
 }
@@ -3887,7 +4021,7 @@ const HUD_STYLES = `
 .tc-compass-poi-pin {
   position: absolute;
   left: 50%;
-  top: 16px;
+  top: 48px;
   margin-left: -10px;
   width: 20px;
   height: 16px;
@@ -3932,9 +4066,9 @@ const HUD_STYLES = `
 }
 .tc-sludge-eye-label {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.5px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #f59e0b;
   text-shadow: var(--tc-hud-shadow);
@@ -3965,9 +4099,9 @@ const HUD_STYLES = `
   border-left: 2px solid #e8c938;
   border-right: 2px solid #e8c938;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.6px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #fef08a;
   text-shadow: var(--tc-hud-shadow);
@@ -3997,9 +4131,9 @@ const HUD_STYLES = `
   align-items: center;
   gap: 6px;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 12px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.2px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #fef08a;
   text-shadow: var(--tc-hud-shadow);
@@ -4047,9 +4181,9 @@ const HUD_STYLES = `
   background: rgba(6, 10, 16, 0.82);
   border-top: 1px solid rgba(25, 184, 255, 0.55);
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 11.5px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 0.8px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: rgba(245, 247, 250, 0.65);
   text-shadow: var(--tc-hud-shadow);
@@ -4077,9 +4211,9 @@ const HUD_STYLES = `
 
 /* ---- Wave 2/3: Weapon Rarity Pips, Status Chips & Adaptive Vehicle Crew ---- */
 .tc-weapon-rarity-pips {
-  font-size: 11px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 2px;
+  letter-spacing: 0.4px;
   line-height: 1;
   text-shadow: var(--tc-hud-shadow);
   min-height: 12px;
@@ -4093,9 +4227,9 @@ const HUD_STYLES = `
   display: none;
   padding: 1px 6px;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 10.5px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 0.9px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   background: rgba(10, 14, 20, 0.84);
   border: 1px solid rgba(255, 255, 255, 0.35);
@@ -4121,9 +4255,9 @@ const HUD_STYLES = `
 }
 .tc-veh-crew-tag {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 10.5px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 1.1px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #93c5fd;
   text-shadow: var(--tc-hud-shadow);
@@ -4135,9 +4269,9 @@ const HUD_STYLES = `
   border: 1px solid #ef4444;
   color: #fecaca;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 10.5px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
 }
 .tc-veh-clinger-badge.visible {
@@ -4151,9 +4285,9 @@ const HUD_STYLES = `
   border-bottom: 2px solid transparent;
   background: rgba(12, 13, 18, 0.88);
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.6px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #9ca3af;
   cursor: pointer;
@@ -4178,9 +4312,9 @@ const HUD_STYLES = `
   background: rgba(12, 13, 18, 0.92);
   border: 1px solid rgba(255, 255, 255, 0.22);
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 13.5px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -4203,6 +4337,14 @@ const HUD_STYLES = `
 .tc-barracks-panel.visible {
   display: flex;
 }
+/* The two card rows share whatever height the header and the deploy row leave. */
+.tc-barracks-panel .tc-terminal-section {
+  flex: 1;
+}
+.tc-barracks-panel .tc-terminal-section .tc-op-grid,
+.tc-barracks-panel .tc-terminal-section .tc-class-grid {
+  flex: 1;
+}
 .tc-play-bottom-row {
   display: flex;
   align-items: center;
@@ -4218,9 +4360,9 @@ const HUD_STYLES = `
 }
 .tc-mini-selector-lbl {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 10.5px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.4px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #9ca3af;
 }
@@ -4235,9 +4377,9 @@ const HUD_STYLES = `
   background: rgba(14, 15, 20, 0.9);
   color: #cbd5e1;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 11.5px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   cursor: pointer;
 }
@@ -4257,20 +4399,70 @@ const HUD_STYLES = `
   min-height: 0;
 }
 .tc-class-tree-list {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-auto-rows: 1fr;
   gap: 8px;
 }
 .tc-class-tree-item {
+  font-family: inherit;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  justify-content: center;
+  gap: 8px;
   padding: 9px 12px;
   border: 1px solid rgba(255, 255, 255, 0.18);
   background: rgba(13, 14, 19, 0.92);
   color: #f5f7fa;
   text-align: left;
   cursor: pointer;
+}
+.tc-class-tree-name {
+  color: #ffffff;
+}
+.tc-class-hero {
+  display: grid;
+  grid-template-columns: 250px 1fr;
+  gap: 20px;
+  flex: 1;
+  min-height: 0;
+}
+.tc-class-hero-art {
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: radial-gradient(ellipse at 50% 40%, rgba(96, 150, 230, 0.4), rgba(6, 15, 42, 0) 72%);
+  border-bottom: 3px solid #38bdf8;
+}
+.tc-class-hero-art canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: 50% 100%;
+}
+.tc-class-hero-info {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 12px;
+}
+.tc-class-hero-name {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 34px;
+  font-weight: 900;
+  letter-spacing: 1.2px;
+  line-height: 1;
+  text-transform: uppercase;
+  color: #ffffff;
+}
+.tc-class-hero-skill {
+  font-size: 18px;
+  line-height: 1.4;
+  color: #e2e8f0;
 }
 .tc-class-tree-item.selected {
   background: linear-gradient(90deg, rgba(118, 16, 22, 0.78) 0%, rgba(24, 6, 10, 0.92) 100%);
@@ -4281,9 +4473,9 @@ const HUD_STYLES = `
   align-items: center;
   justify-content: space-between;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 11px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 0.9px;
+  letter-spacing: 0.4px;
   color: #93c5fd;
   font-variant-numeric: tabular-nums;
 }
@@ -4304,24 +4496,23 @@ const HUD_STYLES = `
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   padding: 14px 18px;
   background: linear-gradient(180deg, #081b4b 0%, #051130 100%);
   border: 1px solid rgba(59, 130, 246, 0.55);
+  min-height: 0;
 }
 .tc-cobalt-tree-svg-wrap {
   width: 100%;
-  height: 210px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  height: 52px;
 }
 .tc-cobalt-morph-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 10px;
 }
 .tc-morph-card {
+  font-family: inherit;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -4342,28 +4533,29 @@ const HUD_STYLES = `
 }
 .tc-morph-lvl {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 10px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.2px;
+  letter-spacing: 0.4px;
   color: #38bdf8;
 }
 .tc-morph-name {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 0.8px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #ffffff;
 }
 .tc-morph-desc {
-  font-size: 11px;
+  font-size: 16px;
   color: #cbd5e1;
   line-height: 1.28;
 }
 .tc-loadout-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+  display: grid;
+  grid-auto-rows: 1fr;
+  gap: 8px;
+  min-height: 0;
 }
 .tc-loadout-row {
   display: flex;
@@ -4371,22 +4563,25 @@ const HUD_STYLES = `
   gap: 5px;
   padding-left: 10px;
   border-left: 2px solid rgba(255, 255, 255, 0.2);
+  min-width: 0;
 }
 .tc-loadout-row-lbl {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 12px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.6px;
+  letter-spacing: 0.4px;
   color: #9ca3af;
 }
 .tc-loadout-options {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
+  flex: 1;
+  min-height: 0;
 }
 .tc-loadout-card {
-  min-width: 195px;
-  padding: 8px 12px;
+  font-family: inherit;
+  padding: 6px 12px;
   border: 1px solid rgba(255, 255, 255, 0.2);
   background: rgba(13, 14, 19, 0.92);
   color: #f5f7fa;
@@ -4394,7 +4589,9 @@ const HUD_STYLES = `
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
 }
 .tc-loadout-card.selected {
   background: linear-gradient(90deg, rgba(118, 16, 22, 0.78) 0%, rgba(24, 6, 10, 0.92) 100%);
@@ -4402,19 +4599,21 @@ const HUD_STYLES = `
 }
 .tc-loadout-card-name {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 14.5px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 0.8px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
 }
 .tc-loadout-card-sub {
-  font-size: 10.5px;
-  color: #9ca3af;
+  font-size: 16px;
+  line-height: 1.15;
+  color: #b6bfcc;
 }
 .tc-armory-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 10px;
+  grid-auto-rows: 1fr;
+  gap: 8px;
+  min-height: 0;
 }
 .tc-armory-card {
   display: flex;
@@ -4425,6 +4624,117 @@ const HUD_STYLES = `
   background: rgba(13, 14, 19, 0.92);
   border: 1px solid rgba(255, 255, 255, 0.18);
   border-left: 3px solid #e2e8f0;
+}
+.tc-armory-card.focused {
+  background: linear-gradient(90deg, rgba(118, 16, 22, 0.6) 0%, rgba(24, 6, 10, 0.92) 100%);
+}
+.tc-gear-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 392px;
+  gap: 18px;
+  flex: 1;
+  min-height: 0;
+}
+.tc-gear-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  background: linear-gradient(180deg, rgba(24, 28, 36, 0.95) 0%, rgba(9, 10, 14, 0.95) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-top: 3px solid #dc2626;
+  min-height: 0;
+}
+.tc-gear-art {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(ellipse at 50% 55%, rgba(150, 165, 185, 0.34), rgba(9, 10, 14, 0) 70%);
+  color: #cbd5e1;
+}
+.tc-gear-art canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.tc-gear-art svg {
+  width: 74%;
+  height: 46%;
+  opacity: 0.72;
+}
+.tc-gear-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.tc-gear-name {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 24px;
+  font-weight: 900;
+  letter-spacing: 0.6px;
+  line-height: 1.05;
+  text-transform: uppercase;
+  color: #ffffff;
+}
+.tc-gear-tag {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 16px;
+  font-weight: 900;
+  letter-spacing: 0.4px;
+  white-space: nowrap;
+}
+.tc-gear-note {
+  font-size: 16px;
+  line-height: 1.3;
+  color: #cbd5e1;
+}
+.tc-gear-stats {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tc-gear-stat {
+  display: grid;
+  grid-template-columns: 96px 1fr 124px;
+  align-items: center;
+  gap: 10px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+}
+.tc-gear-stat-label {
+  color: #9ca3af;
+}
+.tc-gear-stat-value {
+  text-align: right;
+  white-space: nowrap;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+}
+.tc-gear-stat-value.upgrade {
+  color: #86efac;
+}
+.tc-gear-stat-track {
+  position: relative;
+  height: 8px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+.tc-gear-stat-fill {
+  position: absolute;
+  inset: 0;
+  background: #f5f7fa;
+  transform-origin: left center;
+}
+.tc-gear-stat-fill.next {
+  background: #2ce66d;
 }
 .tc-armory-info {
   display: flex;
@@ -4447,13 +4757,13 @@ const HUD_STYLES = `
 }
 .tc-armory-rarity {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 11.5px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
 }
 .tc-armory-delta {
-  font-size: 11px;
+  font-size: 16px;
   color: #cbd5e1;
   font-variant-numeric: tabular-nums;
 }
@@ -4464,9 +4774,9 @@ const HUD_STYLES = `
   background: rgba(54, 28, 8, 0.88);
   color: #fef08a;
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 12.5px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   cursor: pointer;
   white-space: nowrap;
@@ -4490,9 +4800,9 @@ const HUD_STYLES = `
   background: rgba(10, 14, 22, 0.92);
   border: 1px solid rgba(255, 255, 255, 0.24);
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   font-variant-numeric: tabular-nums;
 }
@@ -4531,16 +4841,16 @@ const HUD_STYLES = `
 }
 .tc-go-debrief-name {
   font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 0.7px;
+  letter-spacing: 0.4px;
   color: #ffffff;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .tc-go-debrief-stats {
-  font-size: 10.5px;
+  font-size: 16px;
   font-weight: 700;
   color: #9ca3af;
   font-variant-numeric: tabular-nums;
@@ -4552,6 +4862,15 @@ export function formatMissionTime(seconds: number): string {
   const mins = Math.floor(safe / 60);
   const secs = safe % 60;
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+/** Hit blood fades in a second; near death some of it has to stay on screen. */
+function getLowHealthBlood(snapshot: ToxicHudSnapshot): number {
+  if (snapshot.downed === true || snapshot.maxHp <= 0) {
+    return 0;
+  }
+  const ratio = snapshot.hp / snapshot.maxHp;
+  return ratio > 0 && ratio < 0.3 ? 0.35 + (1 - ratio / 0.3) * 0.3 : 0;
 }
 
 export function formatBearingLabel(bearingDeg: number): string {
@@ -4751,6 +5070,28 @@ function buildGrenadeSvg(doc: Document): Element {
     "M7 2h4v2h1.5l1.5 2-1.2 1.1-.8-.9V7c1.8.8 3 2.6 3 4.6 0 2.9-2.2 5-6 5s-6-2.1-6-5c0-2 1.2-3.8 3-4.6V4h1V2Zm-1.6 8h7.2M5.4 13h7.2",
   );
   path.setAttribute("fill", "currentColor");
+  svg.appendChild(path);
+  return svg;
+}
+
+function buildThrowableSvg(doc: Document, kind: ThrowableKind): Element {
+  if (kind !== "molotov") {
+    return buildGrenadeSvg(doc);
+  }
+  const svg = createSvgElement(doc, "svg");
+  svg.setAttribute("viewBox", "0 0 18 18");
+  svg.setAttribute("width", "15");
+  svg.setAttribute("height", "15");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("data-throwable-icon", kind);
+  const path = createSvgElement(doc, "path");
+  // Bottle with a burning rag
+  path.setAttribute(
+    "d",
+    "M7.4 6.4h3.200v2.100c1.700.8 2.500 1.900 2.500 3.500v3.600c0 .8-.5 1.300-1.300 1.300H6.200c-.8 0-1.300-.5-1.300-1.300V12c0-1.600.8-2.700 2.500-3.500V6.400ZM9.400.8c.2 1.300 2 1.900 2 3.500 0 .6-.2 1.100-.6 1.500H7.200c-.6-.5-.8-1-.8-1.700 0-1 .8-1.400 1-2.400.5.300.8.700.9 1.200.5-.5.9-1.200 1.100-2.100ZM6.200 12.600v1.200h5.600v-1.200H6.200Z",
+  );
+  path.setAttribute("fill", "currentColor");
+  path.setAttribute("fill-rule", "evenodd");
   svg.appendChild(path);
   return svg;
 }
@@ -5539,83 +5880,88 @@ function buildCompassPoiSvg(doc: Document, kind: CompassPoiMarker["kind"]): Elem
   return svg;
 }
 
+/** Level track above the four skill cards: one node over each card, in the same four columns. */
 function buildCobaltSkillTreeSvg(doc: Document): {
   readonly svg: Element;
   readonly tierNodes: readonly Element[];
 } {
   const svg = createSvgElement(doc, "svg");
-  svg.setAttribute("viewBox", "0 0 560 205");
+  svg.setAttribute("viewBox", "0 0 800 52");
   svg.setAttribute("width", "100%");
-  svg.setAttribute("height", "205");
+  svg.setAttribute("height", "52");
+  svg.setAttribute("preserveAspectRatio", "none");
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("data-barracks-field", "skill-tree-svg");
   svg.dataset["barracksField"] = "skill-tree-svg";
 
-  // Concentric deep-cobalt semicircular arcs for Lvl 1, 5, 10, 15
-  const arcs: readonly { readonly r: number; readonly label: string }[] = [
-    { r: 52, label: "LVL 1" },
-    { r: 96, label: "LVL 5" },
-    { r: 140, label: "LVL 10" },
-    { r: 182, label: "LVL 15" },
-  ];
-  for (const arc of arcs) {
-    const p = createSvgElement(doc, "path");
-    const x0 = 280 - arc.r;
-    const x1 = 280 + arc.r;
-    p.setAttribute(
-      "d",
-      `M ${String(x0)} 192 A ${String(arc.r)} ${String(arc.r)} 0 0 1 ${String(x1)} 192`,
-    );
-    p.setAttribute("fill", "none");
-    p.setAttribute("stroke", "rgba(147, 197, 253, 0.32)");
-    p.setAttribute("stroke-width", "1.5");
-    svg.appendChild(p);
-
-    const lbl = createSvgElement(doc, "text");
-    lbl.setAttribute("x", String(280 + arc.r - 22));
-    lbl.setAttribute("y", "188");
-    lbl.setAttribute("fill", "#93C5FD");
-    lbl.setAttribute("font-size", "10");
-    lbl.setAttribute("font-weight", "800");
-    lbl.textContent = arc.label;
-    svg.appendChild(lbl);
-  }
-
-  // Central diamond spine
   const spine = createSvgElement(doc, "line");
-  spine.setAttribute("x1", "280");
-  spine.setAttribute("y1", "192");
-  spine.setAttribute("x2", "280");
-  spine.setAttribute("y2", "12");
+  spine.setAttribute("x1", "100");
+  spine.setAttribute("y1", "38");
+  spine.setAttribute("x2", "700");
+  spine.setAttribute("y2", "38");
   spine.setAttribute("stroke", "rgba(56, 189, 248, 0.6)");
   spine.setAttribute("stroke-width", "2");
   svg.appendChild(spine);
 
-  const nodeCoords: readonly { readonly cx: number; readonly cy: number }[] = [
-    { cx: 280, cy: 140 }, // Lvl 1 Base
-    { cx: 214, cy: 118 }, // Lvl 5 Morph A
-    { cx: 346, cy: 78 }, // Lvl 10 Morph B
-    { cx: 280, cy: 20 }, // Lvl 15 Mastery
-  ];
+  const levels: readonly number[] = [1, 5, 10, 15];
   const tierNodes: Element[] = [];
-  for (let i = 0; i < nodeCoords.length; i += 1) {
-    const coord = nodeCoords[i];
-    if (!coord) continue;
-    const d = createSvgElement(doc, "polygon");
-    const r = i === 3 ? 11 : 9;
-    d.setAttribute(
+  for (let i = 0; i < levels.length; i += 1) {
+    const cx = 100 + i * 200;
+    const lbl = createSvgElement(doc, "text");
+    lbl.setAttribute("x", String(cx));
+    lbl.setAttribute("y", "18");
+    lbl.setAttribute("text-anchor", "middle");
+    lbl.setAttribute("fill", "#93C5FD");
+    lbl.setAttribute("font-size", "16");
+    lbl.setAttribute("font-weight", "800");
+    lbl.textContent = `LVL ${String(levels[i] ?? 1)}`;
+    svg.appendChild(lbl);
+
+    const node = createSvgElement(doc, "polygon");
+    const r = i === 3 ? 12 : 10;
+    node.setAttribute(
       "points",
-      `${String(coord.cx)},${String(coord.cy - r)} ${String(coord.cx + r)},${String(coord.cy)} ${String(coord.cx)},${String(coord.cy + r)} ${String(coord.cx - r)},${String(coord.cy)}`,
+      `${String(cx)},${String(38 - r)} ${String(cx + r)},38 ${String(cx)},${String(38 + r)} ${String(cx - r)},38`,
     );
-    d.setAttribute("fill", "#0B1E4F");
-    d.setAttribute("stroke", "#38BDF8");
-    d.setAttribute("stroke-width", "2");
-    d.setAttribute("data-tree-node", String(i));
-    svg.appendChild(d);
-    tierNodes.push(d);
+    node.setAttribute("fill", "#0B1E4F");
+    node.setAttribute("stroke", "#38BDF8");
+    node.setAttribute("stroke-width", "2");
+    node.setAttribute("data-tree-node", String(i));
+    svg.appendChild(node);
+    tierNodes.push(node);
   }
 
   return { svg, tierNodes };
+}
+
+const SQUAD_PATCH_PATHS: Readonly<Record<SquadPatchId, string>> = {
+  // Skull over crossed bones
+  "skull-ops":
+    "M16 5c-4.6 0-7.8 3-7.8 7.2 0 2.6 1.3 4.5 3 5.6V21h9.6v-3.2c1.7-1.1 3-3 3-5.6C23.800 8 20.600 5 16 5Zm-3 10a1.900 1.900 0 1 1 0-3.800 1.900 1.900 0 0 1 0 3.800Zm6 0a1.900 1.900 0 1 1 0-3.800 1.900 1.900 0 0 1 0 3.800ZM7 22l3.200.6L16 25l5.800-2.400L25 22l.6 2.200-5.800 2.200 5.800 2.200L25 30l-9-3.200L7 30l-.6-1.400 5.800-2.200-5.800-2.200L7 22Z",
+  // Three blades round a core
+  "hazard-core":
+    "M16 13.200a2.800 2.800 0 1 1 0 5.600 2.800 2.800 0 0 1 0-5.600ZM10.500 6.500 14 12.400a4.300 4.300 0 0 0-2.300 3.600H4.900c0-4.100 2.200-7.600 5.600-9.500Zm11 0c3.400 1.900 5.600 5.400 5.600 9.500h-6.800a4.300 4.300 0 0 0-2.300-3.600l3.500-5.900ZM10.500 25.500 14 19.600a4.300 4.300 0 0 0 4 0l3.500 5.900a11.200 11.200 0 0 1-11 0Z",
+  // Two cylinder banks in a V over a crank
+  "v8-turbo":
+    "M4.500 6.500 9.800 4l6.200 13L22.200 4l5.300 2.500-8.300 17.300h-6.400L4.500 6.500Zm7.300 19h8.400v3h-8.400v-3Z",
+  // Shield with a bar
+  "omega-shield":
+    "M16 3.500 27 7v8.500c0 6.500-4.500 11-11 13.500-6.500-2.500-11-7-11-13.500V7l11-3.500Zm-6 8.300v3.400h12v-3.400H10Zm2.600 6.400c.8 2 2 3.500 3.400 4.700 1.400-1.200 2.600-2.700 3.400-4.700h-6.800Z",
+};
+
+function buildSquadPatchSvg(doc: Document, patch: SquadPatchId, size: number): Element {
+  const svg = createSvgElement(doc, "svg");
+  svg.setAttribute("viewBox", "0 0 32 32");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("data-squad-patch", patch);
+  const path = createSvgElement(doc, "path");
+  path.setAttribute("d", SQUAD_PATCH_PATHS[patch]);
+  path.setAttribute("fill", "currentColor");
+  path.setAttribute("fill-rule", "evenodd");
+  svg.appendChild(path);
+  return svg;
 }
 
 function buildWinchHookSvg(doc: Document): Element {
@@ -5709,393 +6055,16 @@ function buildCircularGauge(
   return { item, val, fgCircle };
 }
 
-interface BloodClusterSpec {
-  readonly paths: readonly {
-    readonly d: string;
-    readonly fill: string;
-    readonly opacity: string;
-  }[];
-  readonly droplets: readonly {
-    readonly cx: number;
-    readonly cy: number;
-    readonly rx: number;
-    readonly ry: number;
-    readonly fill: string;
-    readonly opacity: string;
-    readonly rot?: number;
-  }[];
-}
-
-// 4 irregular dark-crimson splatter & drip clusters hugging ONLY outer screen edges/corners
-// (center 240..1040 x 130..580 stays 100% clear of crosshair and HUD text)
-const BLOOD_CLUSTER_SPECS: readonly BloodClusterSpec[] = [
-  {
-    paths: [
-      {
-        d: "M-8 -8 L168 -8 C154 24 134 22 118 44 C106 60 124 72 98 84 C74 96 62 72 44 92 C28 110 46 138 24 162 C12 174 4 156 -8 170 Z",
-        fill: "#6E050E",
-        opacity: "0.86",
-      },
-      {
-        d: "M12 14 C36 20 56 36 48 64 C42 84 62 94 56 122 C52 138 40 132 36 112 C32 90 14 78 6 54 Z",
-        fill: "#A60C19",
-        opacity: "0.68",
-      },
-      {
-        d: "M82 62 C88 86 91 124 85 156 C83 166 76 164 76 152 C76 122 73 88 76 64 Z",
-        fill: "#580309",
-        opacity: "0.82",
-      },
-      {
-        d: "M1288 728 L1112 728 C1126 694 1148 686 1166 664 C1180 648 1164 630 1192 612 C1214 598 1234 614 1252 586 C1264 566 1274 558 1288 548 Z",
-        fill: "#68040C",
-        opacity: "0.85",
-      },
-      {
-        d: "M1264 686 C1232 674 1208 652 1218 626 C1226 608 1252 600 1272 628 Z",
-        fill: "#9E0B18",
-        opacity: "0.64",
-      },
-    ],
-    droplets: [
-      { cx: 184, cy: 36, rx: 11, ry: 6, fill: "#840813", opacity: "0.82", rot: -24 },
-      { cx: 146, cy: 84, rx: 8, ry: 5, fill: "#9E0B18", opacity: "0.75", rot: 18 },
-      { cx: 64, cy: 182, rx: 5, ry: 13, fill: "#60040B", opacity: "0.84" },
-      { cx: 112, cy: 132, rx: 4, ry: 4, fill: "#B81220", opacity: "0.72" },
-      { cx: 1104, cy: 668, rx: 12, ry: 6, fill: "#820712", opacity: "0.8", rot: 28 },
-      { cx: 1152, cy: 626, rx: 7, ry: 4.5, fill: "#A60C19", opacity: "0.72", rot: -16 },
-      { cx: 1228, cy: 536, rx: 6, ry: 11, fill: "#64040C", opacity: "0.78" },
-    ],
-  },
-  {
-    paths: [
-      {
-        d: "M1288 -8 L1106 -8 C1122 22 1154 28 1168 54 C1180 76 1160 94 1188 112 C1210 126 1226 106 1244 134 C1256 154 1242 182 1262 204 C1272 214 1280 202 1288 210 Z",
-        fill: "#6B040D",
-        opacity: "0.88",
-      },
-      {
-        d: "M1214 66 C1222 108 1225 162 1218 214 C1216 226 1207 224 1208 210 C1210 160 1206 110 1208 68 Z",
-        fill: "#530208",
-        opacity: "0.84",
-      },
-      {
-        d: "M1156 26 C1160 54 1161 92 1157 122 C1155 130 1149 128 1150 118 C1152 88 1150 56 1152 28 Z",
-        fill: "#8A0914",
-        opacity: "0.76",
-      },
-      {
-        d: "M-8 728 L182 728 C166 696 142 692 124 666 C110 646 126 626 98 610 C74 596 58 616 38 592 C22 574 16 544 -8 534 Z",
-        fill: "#6F050E",
-        opacity: "0.86",
-      },
-      {
-        d: "M24 692 C52 678 82 664 72 634 C64 612 36 606 14 636 Z",
-        fill: "#A90E1C",
-        opacity: "0.66",
-      },
-    ],
-    droplets: [
-      { cx: 1082, cy: 38, rx: 10, ry: 5.5, fill: "#880914", opacity: "0.8", rot: 22 },
-      { cx: 1126, cy: 96, rx: 6.5, ry: 4, fill: "#AD101D", opacity: "0.72", rot: -30 },
-      { cx: 1214, cy: 244, rx: 4.5, ry: 9, fill: "#5A0309", opacity: "0.82" },
-      { cx: 198, cy: 678, rx: 11, ry: 5.5, fill: "#860813", opacity: "0.8", rot: -20 },
-      { cx: 144, cy: 632, rx: 7, ry: 4.5, fill: "#B0101E", opacity: "0.72", rot: 14 },
-      { cx: 52, cy: 544, rx: 5.5, ry: 11, fill: "#63040B", opacity: "0.78" },
-    ],
-  },
-  {
-    paths: [
-      {
-        d: "M-8 232 C28 242 54 256 72 276 C86 292 64 312 88 332 C104 346 80 368 56 376 C36 382 48 408 26 426 C12 438 4 422 -8 432 Z",
-        fill: "#73050F",
-        opacity: "0.82",
-      },
-      {
-        d: "M1288 248 C1250 258 1222 272 1204 294 C1190 310 1212 332 1188 352 C1172 366 1196 388 1220 396 C1240 402 1230 430 1254 448 C1268 458 1278 446 1288 456 Z",
-        fill: "#70050E",
-        opacity: "0.82",
-      },
-      {
-        d: "M356 -6 L388 -6 C384 18 386 46 379 68 C376 76 368 74 369 64 C371 42 362 18 356 -6 Z",
-        fill: "#5E030A",
-        opacity: "0.78",
-      },
-      {
-        d: "M898 -6 L928 -6 C922 22 925 54 918 76 C915 84 908 82 909 72 C911 48 903 20 898 -6 Z",
-        fill: "#64040C",
-        opacity: "0.78",
-      },
-    ],
-    droplets: [
-      { cx: 112, cy: 292, rx: 12, ry: 4.5, fill: "#9B0B17", opacity: "0.78", rot: 14 },
-      { cx: 132, cy: 344, rx: 8, ry: 3.5, fill: "#B81220", opacity: "0.7", rot: -10 },
-      { cx: 88, cy: 404, rx: 6, ry: 4, fill: "#7C0611", opacity: "0.74", rot: 26 },
-      { cx: 1166, cy: 308, rx: 12, ry: 4.5, fill: "#9A0B17", opacity: "0.78", rot: -15 },
-      { cx: 1146, cy: 360, rx: 8, ry: 3.5, fill: "#B5111F", opacity: "0.7", rot: 12 },
-      { cx: 1190, cy: 422, rx: 6, ry: 4, fill: "#7C0611", opacity: "0.74", rot: -22 },
-      { cx: 374, cy: 86, rx: 4, ry: 7, fill: "#7A0610", opacity: "0.76" },
-      { cx: 913, cy: 94, rx: 4, ry: 7, fill: "#7A0610", opacity: "0.76" },
-    ],
-  },
-  {
-    paths: [
-      {
-        d: "M-8 112 C22 120 42 138 36 164 C30 186 52 204 42 232 C36 248 16 244 -8 258 Z",
-        fill: "#4E0208",
-        opacity: "0.84",
-      },
-      {
-        d: "M1288 128 C1256 138 1236 156 1244 182 C1250 202 1228 220 1238 248 C1244 264 1266 260 1288 274 Z",
-        fill: "#4E0208",
-        opacity: "0.84",
-      },
-      {
-        d: "M272 728 L334 728 C324 704 306 692 292 696 C278 700 278 714 272 728 Z",
-        fill: "#66040C",
-        opacity: "0.78",
-      },
-      {
-        d: "M942 728 L1008 728 C998 702 982 688 966 694 C952 700 948 712 942 728 Z",
-        fill: "#66040C",
-        opacity: "0.78",
-      },
-    ],
-    droplets: [
-      { cx: 68, cy: 146, rx: 5, ry: 5, fill: "#C41422", opacity: "0.72" },
-      { cx: 94, cy: 212, rx: 4, ry: 9, fill: "#7C0611", opacity: "0.78", rot: 16 },
-      { cx: 1212, cy: 162, rx: 5, ry: 5, fill: "#C41422", opacity: "0.72" },
-      { cx: 1184, cy: 224, rx: 4, ry: 9, fill: "#7C0611", opacity: "0.78", rot: -16 },
-      { cx: 298, cy: 672, rx: 6, ry: 4, fill: "#9E0B18", opacity: "0.72", rot: -18 },
-      { cx: 974, cy: 670, rx: 6, ry: 4, fill: "#9E0B18", opacity: "0.72", rot: 18 },
-      { cx: 44, cy: 486, rx: 9, ry: 4.5, fill: "#8E0915", opacity: "0.76", rot: -28 },
-      { cx: 1236, cy: 492, rx: 9, ry: 4.5, fill: "#8E0915", opacity: "0.76", rot: 28 },
-    ],
-  },
-];
-
-function buildBloodSpatterOverlay(doc: Document): {
-  readonly root: HTMLDivElement;
-  readonly clusters: readonly Element[];
-} {
+function buildScreenGrimeOverlay(
+  doc: Document,
+  kind: ScreenGrimeKind,
+  className: string,
+  hudField: string,
+): HTMLDivElement {
   const root = doc.createElement("div");
-  root.className = "tc-blood-spatter";
-  root.dataset["hudField"] = "blood-spatter";
-
-  const svg = createSvgElement(doc, "svg");
-  svg.setAttribute("viewBox", `0 0 ${String(LOGICAL_W)} ${String(LOGICAL_H)}`);
-  svg.setAttribute("width", String(LOGICAL_W));
-  svg.setAttribute("height", String(LOGICAL_H));
-  svg.setAttribute("aria-hidden", "true");
-
-  const clusters: Element[] = [];
-  for (let i = 0; i < BLOOD_CLUSTER_SPECS.length; i += 1) {
-    const spec = BLOOD_CLUSTER_SPECS[i];
-    if (!spec) continue;
-    const g = createSvgElement(doc, "g");
-    g.setAttribute("class", "tc-blood-cluster");
-    g.setAttribute("data-blood-cluster", String(i));
-
-    for (const pathSpec of spec.paths) {
-      const p = createSvgElement(doc, "path");
-      p.setAttribute("d", pathSpec.d);
-      p.setAttribute("fill", pathSpec.fill);
-      p.setAttribute("fill-opacity", pathSpec.opacity);
-      g.appendChild(p);
-    }
-
-    for (const drop of spec.droplets) {
-      const e = createSvgElement(doc, "ellipse");
-      e.setAttribute("cx", String(drop.cx));
-      e.setAttribute("cy", String(drop.cy));
-      e.setAttribute("rx", String(drop.rx));
-      e.setAttribute("ry", String(drop.ry));
-      e.setAttribute("fill", drop.fill);
-      e.setAttribute("fill-opacity", drop.opacity);
-      if (drop.rot !== undefined) {
-        e.setAttribute(
-          "transform",
-          `rotate(${String(drop.rot)} ${String(drop.cx)} ${String(drop.cy)})`,
-        );
-      }
-      g.appendChild(e);
-    }
-
-    svg.appendChild(g);
-    clusters.push(g);
-  }
-
-  root.appendChild(svg);
-  return { root, clusters };
-}
-
-function buildSludgeVignetteOverlay(doc: Document): HTMLDivElement {
-  const root = doc.createElement("div");
-  root.className = "tc-vignette sludge";
-  root.dataset["hudField"] = "sludge-vignette";
-
-  const svg = createSvgElement(doc, "svg");
-  svg.setAttribute("viewBox", `0 0 ${String(LOGICAL_W)} ${String(LOGICAL_H)}`);
-  svg.setAttribute("width", String(LOGICAL_W));
-  svg.setAttribute("height", String(LOGICAL_H));
-  svg.setAttribute("aria-hidden", "true");
-
-  // Glossy obsidian-black dripping tar masses hugging outer perimeter & corners
-  // (center 210..1070 x 110..600 stays 100% clear of crosshair and HUD elements)
-  const tarMasses: readonly {
-    readonly d: string;
-    readonly fill: string;
-    readonly opacity: string;
-  }[] = [
-    // Top-left dripping obsidian tar curtain + viscous hanging tendrils
-    {
-      d: "M-8 -8 L244 -8 C236 16 218 22 212 46 C208 62 198 58 196 42 C194 26 178 24 166 44 C156 62 162 108 154 138 C150 150 140 148 140 134 C140 104 134 72 118 66 C98 58 88 86 78 122 C74 138 64 136 64 120 C64 94 46 86 28 112 C16 130 22 174 8 196 C2 206 -4 198 -8 208 Z",
-      fill: "#0B0E13",
-      opacity: "0.94",
-    },
-    // Top-right dripping obsidian tar curtain + hanging tendrils
-    {
-      d: "M1288 -8 L1036 -8 C1046 18 1064 24 1070 50 C1074 66 1084 62 1086 44 C1088 26 1106 24 1118 48 C1128 68 1120 116 1130 148 C1134 160 1144 158 1144 142 C1144 110 1152 78 1168 72 C1186 64 1196 92 1206 130 C1210 144 1220 142 1220 126 C1220 98 1238 92 1254 118 C1266 138 1260 182 1274 204 C1280 212 1284 206 1288 214 Z",
-      fill: "#0B0E13",
-      opacity: "0.94",
-    },
-    // Upper-edge secondary weeping tar drips (flanking compass cleanly)
-    {
-      d: "M272 -6 L312 -6 C306 18 308 58 300 88 C297 98 288 96 289 84 C290 56 282 22 272 -6 Z",
-      fill: "#090B0E",
-      opacity: "0.88",
-    },
-    {
-      d: "M966 -6 L1006 -6 C996 22 988 56 989 86 C990 98 981 100 978 88 C970 58 972 18 966 -6 Z",
-      fill: "#090B0E",
-      opacity: "0.88",
-    },
-    // Bottom-left creeping obsidian sludge corner mass
-    {
-      d: "M-8 728 L236 728 C216 704 192 698 174 676 C158 656 170 638 142 628 C116 618 96 638 72 614 C50 592 48 552 24 536 C12 528 4 538 -8 524 Z",
-      fill: "#090B0E",
-      opacity: "0.92",
-    },
-    // Bottom-right creeping obsidian sludge corner mass
-    {
-      d: "M1288 728 L1044 728 C1064 704 1088 698 1106 676 C1122 656 1110 638 1138 628 C1164 618 1184 638 1208 614 C1230 592 1232 552 1256 536 C1268 528 1276 538 1288 524 Z",
-      fill: "#090B0E",
-      opacity: "0.92",
-    },
-    // Left & right mid-rim creeping tar veins
-    {
-      d: "M-8 264 C18 274 38 292 32 322 C26 346 46 364 34 394 C26 414 10 416 -8 432 Z",
-      fill: "#0B0E13",
-      opacity: "0.86",
-    },
-    {
-      d: "M1288 272 C1262 282 1242 300 1248 330 C1254 354 1234 372 1246 402 C1254 422 1270 424 1288 440 Z",
-      fill: "#0B0E13",
-      opacity: "0.86",
-    },
-  ];
-
-  for (const mass of tarMasses) {
-    const p = createSvgElement(doc, "path");
-    p.setAttribute("d", mass.d);
-    p.setAttribute("fill", mass.fill);
-    p.setAttribute("fill-opacity", mass.opacity);
-    svg.appendChild(p);
-  }
-
-  // Arterial crimson rim veins & fibrous pore streaks glowing through obsidian tar (#B81422)
-  const crimsonVeins: readonly {
-    readonly d: string;
-    readonly width: string;
-    readonly opacity: string;
-  }[] = [
-    {
-      d: "M16 10 C42 26 68 38 72 82 M104 14 C126 32 146 58 147 128 M178 12 C192 22 204 34 206 50",
-      width: "2.4",
-      opacity: "0.82",
-    },
-    {
-      d: "M1264 10 C1238 26 1212 40 1210 88 M1176 14 C1154 34 1136 62 1137 136 M1102 12 C1088 22 1076 34 1074 52",
-      width: "2.4",
-      opacity: "0.82",
-    },
-    {
-      d: "M12 696 C46 672 86 658 136 644 M20 622 C44 628 62 642 78 666",
-      width: "2.2",
-      opacity: "0.76",
-    },
-    {
-      d: "M1268 696 C1234 672 1194 658 1144 644 M1260 622 C1236 628 1218 642 1202 666",
-      width: "2.2",
-      opacity: "0.76",
-    },
-    {
-      d: "M294 8 C295 36 296 62 295 82 M984 8 C983 36 982 64 983 84",
-      width: "1.8",
-      opacity: "0.74",
-    },
-    {
-      d: "M6 294 C20 314 24 348 16 388 M1274 302 C1260 322 1256 356 1264 396",
-      width: "2",
-      opacity: "0.72",
-    },
-  ];
-
-  for (const vein of crimsonVeins) {
-    const p = createSvgElement(doc, "path");
-    p.setAttribute("d", vein.d);
-    p.setAttribute("fill", "none");
-    p.setAttribute("stroke", "#B81422");
-    p.setAttribute("stroke-width", vein.width);
-    p.setAttribute("stroke-linecap", "round");
-    p.setAttribute("stroke-opacity", vein.opacity);
-    svg.appendChild(p);
-  }
-
-  // Wet dielectric sky specular sheen ridges + arterial crimson flecks & hanging tar drops
-  const flecks: readonly {
-    readonly cx: number;
-    readonly cy: number;
-    readonly rx: number;
-    readonly ry: number;
-    readonly fill: string;
-    readonly opacity: string;
-  }[] = [
-    // Viscous hanging tar drops below drip tips
-    { cx: 147, cy: 162, rx: 4.5, ry: 8.5, fill: "#0B0E13", opacity: "0.92" },
-    { cx: 69, cy: 152, rx: 4, ry: 7.5, fill: "#0B0E13", opacity: "0.88" },
-    { cx: 295, cy: 112, rx: 3.5, ry: 6.5, fill: "#090B0E", opacity: "0.86" },
-    { cx: 1137, cy: 172, rx: 4.5, ry: 8.5, fill: "#0B0E13", opacity: "0.92" },
-    { cx: 1213, cy: 158, rx: 4, ry: 7.5, fill: "#0B0E13", opacity: "0.88" },
-    { cx: 983, cy: 114, rx: 3.5, ry: 6.5, fill: "#090B0E", opacity: "0.86" },
-    // Glowing arterial crimson pore flecks (#B81422 / #DC2626)
-    { cx: 92, cy: 48, rx: 4.2, ry: 2.4, fill: "#B81422", opacity: "0.86" },
-    { cx: 152, cy: 96, rx: 2.6, ry: 4.5, fill: "#DC2626", opacity: "0.78" },
-    { cx: 34, cy: 124, rx: 3.2, ry: 2.4, fill: "#B81422", opacity: "0.82" },
-    { cx: 1188, cy: 52, rx: 4.2, ry: 2.4, fill: "#B81422", opacity: "0.86" },
-    { cx: 1132, cy: 102, rx: 2.6, ry: 4.5, fill: "#DC2626", opacity: "0.78" },
-    { cx: 1246, cy: 132, rx: 3.2, ry: 2.4, fill: "#B81422", opacity: "0.82" },
-    { cx: 112, cy: 668, rx: 4.5, ry: 2.6, fill: "#B81422", opacity: "0.8" },
-    { cx: 1168, cy: 668, rx: 4.5, ry: 2.6, fill: "#B81422", opacity: "0.8" },
-    // Glossy wet tar rim highlights
-    { cx: 145, cy: 124, rx: 1.8, ry: 12, fill: "#9AC8E8", opacity: "0.24" },
-    { cx: 1139, cy: 132, rx: 1.8, ry: 12, fill: "#9AC8E8", opacity: "0.24" },
-    { cx: 293, cy: 64, rx: 1.5, ry: 9, fill: "#9AC8E8", opacity: "0.22" },
-    { cx: 985, cy: 66, rx: 1.5, ry: 9, fill: "#9AC8E8", opacity: "0.22" },
-  ];
-
-  for (const fleck of flecks) {
-    const e = createSvgElement(doc, "ellipse");
-    e.setAttribute("cx", String(fleck.cx));
-    e.setAttribute("cy", String(fleck.cy));
-    e.setAttribute("rx", String(fleck.rx));
-    e.setAttribute("ry", String(fleck.ry));
-    e.setAttribute("fill", fleck.fill);
-    e.setAttribute("fill-opacity", fleck.opacity);
-    svg.appendChild(e);
-  }
-
-  root.appendChild(svg);
+  root.className = className;
+  root.dataset["hudField"] = hudField;
+  root.appendChild(createScreenGrimeCanvas(doc, kind));
   return root;
 }
 
@@ -6653,6 +6622,36 @@ interface MorphCardSlot {
   unlocked: boolean;
 }
 
+interface ClassHeroView {
+  readonly artEl: HTMLDivElement;
+  readonly nameEl: HTMLDivElement;
+  readonly roleEl: HTMLDivElement;
+  readonly skillEl: HTMLDivElement;
+  readonly hpEl: HTMLSpanElement;
+  readonly passiveEl: HTMLSpanElement;
+  readonly cooldownEl: HTMLSpanElement;
+}
+
+interface GearStatRowView {
+  readonly rowEl: HTMLDivElement;
+  readonly labelEl: HTMLSpanElement;
+  readonly valueEl: HTMLSpanElement;
+  readonly fillEl: HTMLDivElement;
+  readonly nextFillEl: HTMLDivElement;
+}
+
+interface GearPreviewView {
+  readonly rootEl: HTMLDivElement;
+  readonly artEl: HTMLDivElement;
+  readonly nameEl: HTMLSpanElement;
+  readonly tagEl: HTMLSpanElement;
+  readonly noteEl: HTMLDivElement;
+  readonly statRows: readonly GearStatRowView[];
+}
+
+/** Returns a finished picture of the item, or null while there is none; then a silhouette shows. */
+export type BarracksArtSource = (id: BarracksArtId) => HTMLCanvasElement | null;
+
 interface ArmoryWeaponView {
   readonly weaponId: WeaponId;
   readonly cardEl: HTMLDivElement;
@@ -6680,7 +6679,6 @@ export class SludgeSquadHud {
   private readonly sludgeVignetteEl: HTMLDivElement | null = null;
   private readonly healVignetteEl: HTMLDivElement | null = null;
   private readonly bloodSpatterEl: HTMLDivElement | null = null;
-  private readonly bloodClusterEls: readonly Element[] = [];
 
   // Live HUD containers (shared by Playable Outpost Hub + Active Mission)
   private readonly playingHudEl: HTMLDivElement | null = null;
@@ -6750,6 +6748,7 @@ export class SludgeSquadHud {
   private readonly worldReviveSlots: readonly WorldReviveSlot[] = [];
   private readonly downedOverlayEl: HTMLDivElement | null = null;
   private readonly downedRingArcEl: Element | null = null;
+  private readonly downedTitleEl: HTMLDivElement | null = null;
   private readonly downedSecEl: HTMLSpanElement | null = null;
   private readonly downedPromptTextEl: HTMLSpanElement | null = null;
   private readonly downedPromptBadgeEl: HTMLSpanElement | null = null;
@@ -6784,6 +6783,9 @@ export class SludgeSquadHud {
   private readonly fuelCanChipEl: HTMLSpanElement | null = null;
   private readonly vitalsEmblemEl: HTMLDivElement | null = null;
   private readonly classTagEl: HTMLSpanElement | null = null;
+  private readonly classPatchEl: HTMLSpanElement | null = null;
+  private lastAccentId: VisorAccentId | null = null;
+  private lastPatchId: SquadPatchId | null = null;
   private readonly hpReadoutEl: HTMLSpanElement | null = null;
   private readonly hpFillEl: HTMLDivElement | null = null;
   private readonly sludgeRowEl: HTMLDivElement | null = null;
@@ -6812,8 +6814,12 @@ export class SludgeSquadHud {
   private readonly reloadFillEl: HTMLDivElement | null = null;
   private readonly weaponSlotViews: readonly WeaponSlotView[] = [];
   private readonly grenadePillEl: HTMLDivElement | null = null;
+  private readonly compassTapeEl: HTMLDivElement | null = null;
+  private lastCompassTapePx = Number.NaN;
+  private emptyThrowableFlip = false;
   private readonly grenadeIconSlotEl: HTMLSpanElement | null = null;
   private readonly grenadeCountEl: HTMLSpanElement | null = null;
+  private readonly grenadeIconEl: HTMLSpanElement | null = null;
   private readonly meleeHintEl: HTMLDivElement | null = null;
   private readonly meleeSvgSlotEl: HTMLSpanElement | null = null;
   private readonly meleeStaminaEl: HTMLSpanElement | null = null;
@@ -6883,6 +6889,12 @@ export class SludgeSquadHud {
   }[] = [];
   private readonly barracksPersPreviewEl: HTMLDivElement | null = null;
   private readonly barracksPersPortraitEl: HTMLDivElement | null = null;
+  private readonly barracksPersPatchEl: HTMLDivElement | null = null;
+  private readonly barracksMasteryLvlEl: HTMLSpanElement | null = null;
+  private readonly barracksClassHero: ClassHeroView | null = null;
+  private readonly barracksLoadoutPreview: GearPreviewView | null = null;
+  private readonly barracksArmoryPreview: GearPreviewView | null = null;
+  private barracksArtSource: BarracksArtSource | null = null;
   private readonly barracksPersNameEl: HTMLDivElement | null = null;
   private readonly barracksPersMetaEl: HTMLDivElement | null = null;
   private readonly barracksHintsEl: HTMLDivElement | null = null;
@@ -7061,7 +7073,6 @@ export class SludgeSquadHud {
   private lastHealVignetteVisible: boolean | null = null;
   private lastBloodBucket = -1;
   private lastBloodSeed = -1;
-  private lastBloodActiveCount = -1;
 
   private lastPromptVisible: boolean | null = null;
   private lastPromptKind: ContextPrompt["kind"] | null | undefined = undefined;
@@ -7124,7 +7135,7 @@ export class SludgeSquadHud {
 
   private lastPauseMode: GameMode | null = null;
   private lastPauseOpId: OperationId | null = null;
-  private lastPauseInputMode: InputDisplayMode | null = null;
+  private lastPauseGuideKey = "";
   private lastPauseClassId: CommandoClassId | null = null;
   private lastPauseStage: MissionStage | null = null;
   private lastPauseFocus = -1;
@@ -7202,7 +7213,7 @@ export class SludgeSquadHud {
     root.appendChild(damageVig);
     this.damageVignetteEl = damageVig;
 
-    const sludgeVig = buildSludgeVignetteOverlay(doc);
+    const sludgeVig = buildScreenGrimeOverlay(doc, "tar", "tc-vignette sludge", "sludge-vignette");
     root.appendChild(sludgeVig);
     this.sludgeVignetteEl = sludgeVig;
 
@@ -7212,10 +7223,9 @@ export class SludgeSquadHud {
     root.appendChild(healVig);
     this.healVignetteEl = healVig;
 
-    const bloodSpatter = buildBloodSpatterOverlay(doc);
-    root.appendChild(bloodSpatter.root);
-    this.bloodSpatterEl = bloodSpatter.root;
-    this.bloodClusterEls = bloodSpatter.clusters;
+    const bloodSpatter = buildScreenGrimeOverlay(doc, "blood", "tc-blood-spatter", "blood-spatter");
+    root.appendChild(bloodSpatter);
+    this.bloodSpatterEl = bloodSpatter;
 
     // Build Live HUD (shared between Playable Outpost Hub & Active Mission)
     const playing = this.buildPlayingHud(doc);
@@ -7281,6 +7291,7 @@ export class SludgeSquadHud {
     this.worldReviveSlots = playing.worldReviveSlots;
     this.downedOverlayEl = playing.downedOverlay;
     this.downedRingArcEl = playing.downedRingArc;
+    this.downedTitleEl = playing.downedTitle;
     this.downedSecEl = playing.downedSec;
     this.downedPromptTextEl = playing.downedPromptText;
     this.downedPromptBadgeEl = playing.downedPromptBadge;
@@ -7312,6 +7323,7 @@ export class SludgeSquadHud {
     this.fuelCanChipEl = playing.fuelCanChip;
     this.vitalsEmblemEl = playing.vitalsEmblem;
     this.classTagEl = playing.classTag;
+    this.classPatchEl = playing.classPatch;
     this.hpReadoutEl = playing.hpReadout;
     this.hpFillEl = playing.hpFill;
     this.sludgeRowEl = playing.sludgeRow;
@@ -7336,8 +7348,10 @@ export class SludgeSquadHud {
     this.reloadFillEl = playing.reloadFill;
     this.weaponSlotViews = playing.weaponSlotViews;
     this.grenadePillEl = playing.grenadePill;
+    this.compassTapeEl = playing.compassTape;
     this.grenadeIconSlotEl = playing.grenadeIconSlot;
     this.grenadeCountEl = playing.grenadeCount;
+    this.grenadeIconEl = playing.grenadeSvg;
     this.meleeHintEl = playing.meleeHint;
     this.meleeSvgSlotEl = playing.meleeSvgSlot;
     this.meleeStaminaEl = playing.meleeStamina;
@@ -7388,6 +7402,11 @@ export class SludgeSquadHud {
     this.barracksMasteryBadgeEl = barracks.masteryBadgeEl;
     this.barracksPersPreviewEl = barracks.persPreview;
     this.barracksPersPortraitEl = barracks.persPortrait;
+    this.barracksPersPatchEl = barracks.persPatch;
+    this.barracksMasteryLvlEl = barracks.masteryLvlEl;
+    this.barracksClassHero = barracks.classHero;
+    this.barracksLoadoutPreview = barracks.loadoutPreview;
+    this.barracksArmoryPreview = barracks.armoryPreview;
     this.barracksPersNameEl = barracks.persName;
     this.barracksPersMetaEl = barracks.persMeta;
     this.barracksHintsEl = barracks.hints;
@@ -7695,21 +7714,19 @@ export class SludgeSquadHud {
 
     const compassTicks = doc.createElement("div");
     compassTicks.className = "tc-compass-ticks";
-    const tickDefs: readonly { readonly label: string; readonly cardinal?: boolean }[] = [
-      { label: "W", cardinal: true },
-      { label: "300" },
-      { label: "330" },
-      { label: "N", cardinal: true },
-      { label: "030" },
-      { label: "060" },
-      { label: "E", cardinal: true },
-    ];
-    for (const def of tickDefs) {
+    const compassTape = doc.createElement("div");
+    compassTape.className = "tc-compass-tape";
+    compassTape.dataset["hudField"] = "compass-tape";
+    for (let deg = COMPASS_TAPE_FIRST_DEG; deg <= COMPASS_TAPE_LAST_DEG; deg += 30) {
+      const heading = (deg + 360) % 360;
+      const cardinal = COMPASS_CARDINALS[heading];
       const t = doc.createElement("span");
-      t.className = def.cardinal ? "tc-compass-tick cardinal" : "tc-compass-tick";
-      t.textContent = def.label;
-      compassTicks.appendChild(t);
+      t.className = cardinal ? "tc-compass-tick cardinal" : "tc-compass-tick";
+      t.textContent = cardinal ?? String(heading).padStart(3, "0");
+      t.style.left = `${(deg * COMPASS_PX_PER_DEG).toFixed(1)}px`;
+      compassTape.appendChild(t);
     }
+    compassTicks.appendChild(compassTape);
 
     compassStrip.appendChild(compassPinRow);
     compassStrip.appendChild(compassRail);
@@ -7789,7 +7806,7 @@ export class SludgeSquadHud {
     bossTrack.appendChild(bossFill);
     const bossHint = doc.createElement("div");
     bossHint.className = "tc-boss-hint";
-    bossHint.textContent = "WEAK SPOT: SHOOT GLOWING CRIMSON SHOULDER PUSTULES (2.5× CRIT)";
+    bossHint.textContent = "WEAK SPOT: RED SHOULDER PUSTULES";
     bossBar.appendChild(bossHead);
     bossBar.appendChild(bossTrack);
     bossBar.appendChild(bossHint);
@@ -8282,20 +8299,21 @@ export class SludgeSquadHud {
 
     const classTag = doc.createElement("span");
     classTag.className = "tc-class-tag";
+    const classPatch = doc.createElement("span");
+    classPatch.className = "tc-class-patch";
+    classPatch.dataset["hudField"] = "squad-patch";
+    const classTagRow = doc.createElement("div");
+    classTagRow.className = "tc-class-tag-row";
+    classTagRow.appendChild(classPatch);
+    classTagRow.appendChild(classTag);
     const hpTrack = doc.createElement("div");
     hpTrack.className = "tc-hp-track";
     const hpFill = doc.createElement("div");
     hpFill.className = "tc-hp-fill";
     hpTrack.appendChild(hpFill);
-    const staminaTrack = doc.createElement("div");
-    staminaTrack.className = "tc-stamina-track";
-    const staminaFill = doc.createElement("div");
-    staminaFill.className = "tc-stamina-fill";
-    staminaTrack.appendChild(staminaFill);
     vitalsBarsCol.appendChild(heartsRow);
-    vitalsBarsCol.appendChild(classTag);
+    vitalsBarsCol.appendChild(classTagRow);
     vitalsBarsCol.appendChild(hpTrack);
-    vitalsBarsCol.appendChild(staminaTrack);
 
     const hpReadout = doc.createElement("span");
     hpReadout.className = "tc-hp-readout";
@@ -8402,7 +8420,7 @@ export class SludgeSquadHud {
     const sludgeHead = doc.createElement("div");
     sludgeHead.className = "tc-sludge-head";
     const sludgeTitle = doc.createElement("span");
-    sludgeTitle.textContent = "SLUDGE CONTAMINATION";
+    sludgeTitle.textContent = "SLUDGE";
     const sludgeVal = doc.createElement("span");
     sludgeHead.appendChild(sludgeTitle);
     sludgeHead.appendChild(sludgeVal);
@@ -8740,6 +8758,7 @@ export class SludgeSquadHud {
       worldReviveSlots,
       downedOverlay,
       downedRingArc: downedRing.arc,
+      downedTitle,
       downedSec,
       downedPrompt,
       downedPromptText,
@@ -8772,6 +8791,7 @@ export class SludgeSquadHud {
       fuelCanChip,
       vitalsEmblem,
       classTag,
+      classPatch,
       hpReadout,
       hpFill,
       sludgeRow,
@@ -8796,8 +8816,10 @@ export class SludgeSquadHud {
       reloadFill,
       weaponSlotViews,
       grenadePill,
+      compassTape,
       grenadeIconSlot,
       grenadeCount,
+      grenadeSvg,
       meleeHint,
       meleeSvgSlot,
       meleeStamina,
@@ -8929,8 +8951,13 @@ export class SludgeSquadHud {
     roleEl.className = "tc-class-role";
     roleEl.textContent = spec.roleTag;
     names.appendChild(nameEl);
-    names.appendChild(mercEl);
-    names.appendChild(roleEl);
+    if (variant === "locker") {
+      names.appendChild(mercEl);
+      names.appendChild(roleEl);
+    } else {
+      mercEl.textContent = `${spec.mercName} • ${spec.roleTag.split(" / ")[0] ?? spec.roleTag}`;
+      names.appendChild(mercEl);
+    }
     topRow.appendChild(iconBox);
     topRow.appendChild(names);
 
@@ -8956,7 +8983,7 @@ export class SludgeSquadHud {
     skillHead.appendChild(skillCdEl);
     const skillDesc = doc.createElement("div");
     skillDesc.className = "tc-class-skill-desc";
-    skillDesc.textContent = spec.skillSummary;
+    skillDesc.textContent = variant === "locker" ? spec.skillSummary : CLASS_SKILL_BRIEFS[spec.id];
     skillBox.appendChild(skillHead);
     skillBox.appendChild(skillDesc);
 
@@ -8983,6 +9010,104 @@ export class SludgeSquadHud {
     return { card, equippedPill };
   }
 
+  private buildGearPreview(doc: Document, field: string): GearPreviewView {
+    const rootEl = doc.createElement("div");
+    rootEl.className = "tc-gear-preview";
+    rootEl.dataset["barracksField"] = field;
+    const artEl = doc.createElement("div");
+    artEl.className = "tc-gear-art";
+    const head = doc.createElement("div");
+    head.className = "tc-gear-head";
+    const nameEl = doc.createElement("span");
+    nameEl.className = "tc-gear-name";
+    const tagEl = doc.createElement("span");
+    tagEl.className = "tc-gear-tag";
+    head.appendChild(nameEl);
+    head.appendChild(tagEl);
+    const noteEl = doc.createElement("div");
+    noteEl.className = "tc-gear-note";
+    const statsEl = doc.createElement("div");
+    statsEl.className = "tc-gear-stats";
+    const statRows: GearStatRowView[] = [];
+    for (let i = 0; i < GEAR_STAT_ROWS; i += 1) {
+      const rowEl = doc.createElement("div");
+      rowEl.className = "tc-gear-stat";
+      const labelEl = doc.createElement("span");
+      labelEl.className = "tc-gear-stat-label";
+      const trackEl = doc.createElement("div");
+      trackEl.className = "tc-gear-stat-track";
+      const nextFillEl = doc.createElement("div");
+      nextFillEl.className = "tc-gear-stat-fill next";
+      const fillEl = doc.createElement("div");
+      fillEl.className = "tc-gear-stat-fill";
+      trackEl.appendChild(nextFillEl);
+      trackEl.appendChild(fillEl);
+      const valueEl = doc.createElement("span");
+      valueEl.className = "tc-gear-stat-value";
+      rowEl.appendChild(labelEl);
+      rowEl.appendChild(trackEl);
+      rowEl.appendChild(valueEl);
+      statsEl.appendChild(rowEl);
+      statRows.push({ rowEl, labelEl, valueEl, fillEl, nextFillEl });
+    }
+    rootEl.appendChild(artEl);
+    rootEl.appendChild(head);
+    rootEl.appendChild(noteEl);
+    rootEl.appendChild(statsEl);
+    return { rootEl, artEl, nameEl, tagEl, noteEl, statRows };
+  }
+
+  /** Where the Barracks pictures come from. Without one it shows the drawn silhouettes. */
+  setBarracksArtSource(source: BarracksArtSource): void {
+    this.barracksArtSource = source;
+  }
+
+  /** Call when a new picture is ready: the next update shows it. */
+  refreshBarracksArt(): void {
+    this.lastBarracksClassKey = "";
+    this.lastBarracksLoadoutKey = "";
+    this.lastBarracksArmoryKey = "";
+    this.lastBarracksPersKey = "";
+  }
+
+  private showGear(
+    view: GearPreviewView | null,
+    sheet: GearSheet,
+    artId: BarracksArtId | null,
+    drawn: (doc: Document) => Element,
+    tagHex: string,
+  ): void {
+    if (!view) return;
+    view.nameEl.textContent = sheet.title;
+    view.tagEl.textContent = sheet.tag;
+    view.tagEl.style.color = tagHex;
+    view.noteEl.textContent = sheet.note;
+    this.showArt(view.artEl, artId, drawn);
+    for (let i = 0; i < view.statRows.length; i += 1) {
+      const row = view.statRows[i];
+      if (!row) continue;
+      const stat = sheet.stats[i];
+      row.rowEl.style.display = stat ? "" : "none";
+      if (!stat) continue;
+      row.labelEl.textContent = stat.label;
+      row.valueEl.textContent = stat.next ? `${stat.value} → ${stat.next.value}` : stat.value;
+      row.valueEl.classList.toggle("upgrade", stat.next !== undefined);
+      row.fillEl.style.transform = `scaleX(${stat.fraction.toFixed(3)})`;
+      row.nextFillEl.style.transform = `scaleX(${(stat.next?.fraction ?? 0).toFixed(3)})`;
+    }
+  }
+
+  private showArt(
+    slotEl: HTMLDivElement,
+    artId: BarracksArtId | null,
+    drawn: (doc: Document) => Element,
+  ): void {
+    const image = artId ? (this.barracksArtSource?.(artId) ?? null) : null;
+    slotEl.classList.toggle("drawn", image === null);
+    slotEl.textContent = "";
+    slotEl.appendChild(image ?? drawn(slotEl.ownerDocument));
+  }
+
   private buildBarracksOverlay(doc: Document) {
     const overlay = doc.createElement("div");
     overlay.className = "tc-overlay tc-barracks-overlay";
@@ -8997,9 +9122,6 @@ export class SludgeSquadHud {
 
     const titleWrap = doc.createElement("div");
     titleWrap.className = "tc-barracks-title-wrap";
-    const kicker = doc.createElement("div");
-    kicker.className = "tc-barracks-kicker";
-    kicker.textContent = "LEON'S RIDGE OUTPOST • TACTICAL COMMAND";
     const title = doc.createElement("h2");
     title.className = "tc-barracks-title";
     title.textContent = "BARRACKS // OPS MISSION TERMINAL";
@@ -9026,7 +9148,6 @@ export class SludgeSquadHud {
     tabRbEl.dataset["barracksTabHint"] = "rb";
     tabs.appendChild(tabRbEl);
 
-    titleWrap.appendChild(kicker);
     titleWrap.appendChild(title);
     titleWrap.appendChild(tabs);
 
@@ -9114,6 +9235,7 @@ export class SludgeSquadHud {
       opName.textContent = `${spec.code}: ${spec.name}`;
       topRow.appendChild(opName);
 
+      // One line: difficulty, score bonus, parts and the hold time.
       const badges = doc.createElement("div");
       badges.className = "tc-op-badges";
       const diffTag = doc.createElement("span");
@@ -9127,18 +9249,18 @@ export class SludgeSquadHud {
 
       const tagline = doc.createElement("div");
       tagline.className = "tc-op-tagline";
-      tagline.textContent = spec.tagline;
+      tagline.textContent = OPERATION_BRIEFS[opId];
 
-      const meta = doc.createElement("div");
+      const meta = doc.createElement("span");
       meta.className = "tc-op-meta";
       const partsWord = spec.startingSpareParts === 1 ? "PART" : "PARTS";
-      meta.textContent = `${String(spec.startingSpareParts)} SPARE ${partsWord} • ${String(spec.extractionDurationSec)}s EXTRACTION`;
+      meta.textContent = `${String(spec.startingSpareParts)} ${partsWord} • ${String(spec.extractionDurationSec)}s HOLD`;
+      badges.appendChild(meta);
 
       card.appendChild(accentBar);
       card.appendChild(topRow);
       card.appendChild(badges);
       card.appendChild(tagline);
-      card.appendChild(meta);
 
       this.bindClick(card, () => {
         this.actions.onSelectOperation(opId);
@@ -9268,8 +9390,7 @@ export class SludgeSquadHud {
       const head = doc.createElement("div");
       head.className = "tc-class-xp-row";
       const nameLbl = doc.createElement("span");
-      nameLbl.style.color = "#ffffff";
-      nameLbl.style.fontSize = "15px";
+      nameLbl.className = "tc-class-tree-name";
       nameLbl.textContent = `${spec.name.toUpperCase()} • ${spec.mercName.toUpperCase()}`;
       const lvlEl = doc.createElement("span");
       lvlEl.dataset["classTreeLevel"] = classId;
@@ -9300,6 +9421,37 @@ export class SludgeSquadHud {
     const cobaltPanel = doc.createElement("div");
     cobaltPanel.className = "tc-cobalt-tree-panel";
     cobaltPanel.dataset["barracksField"] = "cobalt-skill-tree";
+
+    const classHero = doc.createElement("div");
+    classHero.className = "tc-class-hero";
+    const classArt = doc.createElement("div");
+    classArt.className = "tc-class-hero-art";
+    const classHeroInfo = doc.createElement("div");
+    classHeroInfo.className = "tc-class-hero-info";
+    const classHeroName = doc.createElement("div");
+    classHeroName.className = "tc-class-hero-name";
+    const classHeroRole = doc.createElement("div");
+    classHeroRole.className = "tc-class-role";
+    const classHeroSkill = doc.createElement("div");
+    classHeroSkill.className = "tc-class-hero-skill";
+    const classHeroChips = doc.createElement("div");
+    classHeroChips.className = "tc-class-stats";
+    const classHeroHp = doc.createElement("span");
+    classHeroHp.className = "tc-stat-chip";
+    const classHeroPassive = doc.createElement("span");
+    classHeroPassive.className = "tc-stat-chip";
+    const classHeroCooldown = doc.createElement("span");
+    classHeroCooldown.className = "tc-stat-chip";
+    classHeroChips.appendChild(classHeroHp);
+    classHeroChips.appendChild(classHeroPassive);
+    classHeroChips.appendChild(classHeroCooldown);
+    classHeroInfo.appendChild(classHeroName);
+    classHeroInfo.appendChild(classHeroRole);
+    classHeroInfo.appendChild(classHeroSkill);
+    classHeroInfo.appendChild(classHeroChips);
+    classHero.appendChild(classArt);
+    classHero.appendChild(classHeroInfo);
+
     const treeSvgWrap = doc.createElement("div");
     treeSvgWrap.className = "tc-cobalt-tree-svg-wrap";
     const cobaltSvg = buildCobaltSkillTreeSvg(doc);
@@ -9343,13 +9495,24 @@ export class SludgeSquadHud {
     }
 
     const masteryBadgeEl = doc.createElement("div");
-    masteryBadgeEl.className = "tc-class-xp-row";
+    masteryBadgeEl.className = "tc-morph-card mastery";
     masteryBadgeEl.dataset["barracksField"] = "mastery-badge";
-    masteryBadgeEl.textContent = "LVL 15 MASTERY PASSIVE • UNLOCKS AT CLASS LEVEL 15";
+    const masteryLvlEl = doc.createElement("span");
+    masteryLvlEl.className = "tc-morph-lvl";
+    const masteryNameEl = doc.createElement("span");
+    masteryNameEl.className = "tc-morph-name";
+    masteryNameEl.textContent = "Mastery";
+    const masteryDescEl = doc.createElement("div");
+    masteryDescEl.className = "tc-morph-desc";
+    masteryDescEl.textContent = "Skill recharges 15% faster and lasts or hits 20% harder.";
+    masteryBadgeEl.appendChild(masteryLvlEl);
+    masteryBadgeEl.appendChild(masteryNameEl);
+    masteryBadgeEl.appendChild(masteryDescEl);
+    morphListEl.appendChild(masteryBadgeEl);
 
+    cobaltPanel.appendChild(classHero);
     cobaltPanel.appendChild(treeSvgWrap);
     cobaltPanel.appendChild(morphListEl);
-    cobaltPanel.appendChild(masteryBadgeEl);
 
     classSplit.appendChild(classTreeList);
     classSplit.appendChild(cobaltPanel);
@@ -9393,7 +9556,7 @@ export class SludgeSquadHud {
       },
       {
         slot: "heavy",
-        heading: "HEAVY SPECIAL WEAPON",
+        heading: "HEAVY WEAPON",
         items: HEAVY_WEAPON_ORDER.map((id) => ({
           value: id,
           name: WEAPON_SPECS[id].name,
@@ -9411,21 +9574,11 @@ export class SludgeSquadHud {
       },
       {
         slot: "throwable",
-        heading: "THROWABLE ORDINANCE",
+        heading: "THROWABLE",
         items: THROWABLE_ORDER.map((id) => ({
           value: id,
-          name:
-            id === "frag"
-              ? "M67 Frag Grenade"
-              : id === "molotov"
-                ? "Molotov Cocktail"
-                : "Sludge Bait Grenade",
-          sub:
-            id === "frag"
-              ? "HIGH-EXPLOSIVE BLAST"
-              : id === "molotov"
-                ? "BURNING FIRE POOL"
-                : "LURES HORDE + BLAST",
+          name: THROWABLE_NAMES[id],
+          sub: id === "frag" ? "BIG BLAST" : id === "molotov" ? "POOLS OF FIRE" : "LURES HORDE",
         })),
       },
     ];
@@ -9463,7 +9616,12 @@ export class SludgeSquadHud {
       row.appendChild(opts);
       loadoutRows.appendChild(row);
     }
-    loadoutPanel.appendChild(loadoutRows);
+    const loadoutPreview = this.buildGearPreview(doc, "loadout-preview");
+    const loadoutSplit = doc.createElement("div");
+    loadoutSplit.className = "tc-gear-split";
+    loadoutSplit.appendChild(loadoutRows);
+    loadoutSplit.appendChild(loadoutPreview.rootEl);
+    loadoutPanel.appendChild(loadoutSplit);
     frame.appendChild(loadoutPanel);
 
     // ---- TAB 4: ARMORY (Sludgite 5-Tier Rarity Upgrades for all 7 Firearms) ----
@@ -9514,7 +9672,12 @@ export class SludgeSquadHud {
       armoryGrid.appendChild(cardEl);
       this.barracksArmoryViews.push({ weaponId, cardEl, rarityEl, deltaEl, upgradeBtn });
     }
-    armoryPanel.appendChild(armoryGrid);
+    const armoryPreview = this.buildGearPreview(doc, "armory-preview");
+    const armorySplit = doc.createElement("div");
+    armorySplit.className = "tc-gear-split";
+    armorySplit.appendChild(armoryGrid);
+    armorySplit.appendChild(armoryPreview.rootEl);
+    armoryPanel.appendChild(armorySplit);
     frame.appendChild(armoryPanel);
 
     // ---- TAB 5: PERSONALIZATION (Visor Accent, Squad Patch Emblem & Vehicle Livery Trim) ----
@@ -9540,7 +9703,7 @@ export class SludgeSquadHud {
     }[] = [
       {
         slot: "visorAccent",
-        heading: "01 // VISOR & HUD INSIGNIA ACCENT",
+        heading: "01 // HUD ACCENT COLOR",
         items: VISOR_ACCENT_ORDER.map((id) => ({
           value: id,
           label: VISOR_ACCENT_META[id].label,
@@ -9549,7 +9712,7 @@ export class SludgeSquadHud {
       },
       {
         slot: "squadPatch",
-        heading: "02 // SQUAD CALLSIGN PATCH",
+        heading: "02 // SQUAD PATCH",
         items: SQUAD_PATCH_ORDER.map((id) => ({
           value: id,
           label: SQUAD_PATCH_LABELS[id],
@@ -9557,10 +9720,11 @@ export class SludgeSquadHud {
       },
       {
         slot: "vehicleLivery",
-        heading: "03 // FLEET VEHICLE LIVERY TRIM",
+        heading: "03 // VEHICLE LIVERY",
         items: VEHICLE_LIVERY_ORDER.map((id) => ({
           value: id,
           label: VEHICLE_LIVERY_LABELS[id],
+          swatchHex: VEHICLE_LIVERY_PAINT[id] ?? "#6B7A3A",
         })),
       },
     ];
@@ -9577,11 +9741,17 @@ export class SludgeSquadHud {
         const btn = doc.createElement("button");
         btn.type = "button";
         btn.tabIndex = -1;
-        btn.className = "tc-loadout-card";
+        btn.className = "tc-loadout-card personal";
         btn.dataset["personalizationSlot"] = def.slot;
         btn.dataset["personalizationValue"] = item.value;
         const nameEl = doc.createElement("span");
         nameEl.className = "tc-loadout-card-name";
+        if (def.slot === "squadPatch") {
+          const patchEl = doc.createElement("span");
+          patchEl.className = "tc-pers-patch";
+          patchEl.appendChild(buildSquadPatchSvg(doc, item.value as SquadPatchId, 34));
+          nameEl.appendChild(patchEl);
+        }
         if (item.swatchHex) {
           const swatch = doc.createElement("span");
           swatch.className = "tc-pers-swatch";
@@ -9612,9 +9782,15 @@ export class SludgeSquadHud {
     persName.className = "tc-pers-preview-name";
     const persMeta = doc.createElement("div");
     persMeta.className = "tc-pers-preview-meta";
+    const persPatch = doc.createElement("div");
+    persPatch.className = "tc-pers-preview-patch";
+    persPortrait.appendChild(persPatch);
+    const persCaption = doc.createElement("div");
+    persCaption.className = "tc-pers-caption";
+    persCaption.appendChild(persName);
+    persCaption.appendChild(persMeta);
     persPreview.appendChild(persPortrait);
-    persPreview.appendChild(persName);
-    persPreview.appendChild(persMeta);
+    persPreview.appendChild(persCaption);
 
     persSplit.appendChild(persRows);
     persSplit.appendChild(persPreview);
@@ -9643,8 +9819,21 @@ export class SludgeSquadHud {
       skillTreeNodes: cobaltSvg.tierNodes,
       morphListEl,
       masteryBadgeEl,
+      masteryLvlEl,
+      classHero: {
+        artEl: classArt,
+        nameEl: classHeroName,
+        roleEl: classHeroRole,
+        skillEl: classHeroSkill,
+        hpEl: classHeroHp,
+        passiveEl: classHeroPassive,
+        cooldownEl: classHeroCooldown,
+      },
+      loadoutPreview,
+      armoryPreview,
       persPreview,
       persPortrait,
+      persPatch,
       persName,
       persMeta,
       hints,
@@ -9917,7 +10106,7 @@ export class SludgeSquadHud {
     ctrlCard.dataset["pauseControlsCard"] = "true";
     const ctrlTitle = doc.createElement("div");
     ctrlTitle.className = "tc-guide-title";
-    ctrlTitle.textContent = "CONTROLS • ON-FOOT & MAVERICK 4x4";
+    ctrlTitle.textContent = "CONTROLS";
     const ctrlList = doc.createElement("div");
     ctrlList.className = "tc-ctrl-list";
     ctrlList.dataset["inputMode"] = "keyboard-mouse";
@@ -9929,7 +10118,7 @@ export class SludgeSquadHud {
     tipCard.dataset["pauseTipsCard"] = "true";
     const tipTitle = doc.createElement("div");
     tipTitle.className = "tc-guide-title secondary";
-    tipTitle.textContent = "FIELD BRIEFING & LOADOUT";
+    tipTitle.textContent = "FIELD NOTES";
     const tipList = doc.createElement("div");
     tipList.className = "tc-tip-list";
     tipCard.appendChild(tipTitle);
@@ -10441,12 +10630,6 @@ export class SludgeSquadHud {
         this.bloodSpatterEl.style.display = "none";
       }
     }
-    if (this.lastBloodActiveCount !== 0) {
-      this.lastBloodActiveCount = 0;
-      for (const cluster of this.bloodClusterEls) {
-        cluster.classList.toggle("active", false);
-      }
-    }
     if (this.lastGrenadeHazardVisible !== false) {
       this.lastGrenadeHazardVisible = false;
       this.lastGrenadeHazardDist = -1;
@@ -10579,6 +10762,27 @@ export class SludgeSquadHud {
         slot.rowEl.style.opacity = (opacityBucket / 10).toFixed(1);
       }
     }
+  }
+
+  /** Scrolls the compass tape. `yawRad` 0 faces +Z (north) and grows clockwise. */
+  setHeading(yawRad: number): void {
+    const turn = Math.PI * 2;
+    const safeYaw = Number.isFinite(yawRad) ? ((yawRad % turn) + turn) % turn : 0;
+    const offsetPx = -Math.round(((safeYaw * 180) / Math.PI) * COMPASS_PX_PER_DEG);
+    if (offsetPx !== this.lastCompassTapePx) {
+      this.lastCompassTapePx = offsetPx;
+      if (this.compassTapeEl) {
+        this.compassTapeEl.style.transform = `translateX(${String(offsetPx)}px)`;
+      }
+    }
+  }
+
+  /** Shakes the throwable counter: the player pressed throw with none left. */
+  flashEmptyThrowable(): void {
+    // Two identical animations under different names, so alternating them restarts the shake.
+    this.emptyThrowableFlip = !this.emptyThrowableFlip;
+    this.grenadePillEl?.classList.toggle("dry-a", this.emptyThrowableFlip);
+    this.grenadePillEl?.classList.toggle("dry-b", !this.emptyThrowableFlip);
   }
 
   private updateCompass(bearingDeg: number, distanceM: number): void {
@@ -10778,7 +10982,9 @@ export class SludgeSquadHud {
         row.morphEl.textContent = `ACTIVE: ${(morphSpec?.name ?? CLASS_SPECS[classId].skillName).toUpperCase()}`;
       }
 
-      // Highlight unlocked tier diamonds on cobalt SVG skill tree (Lvl 1, 5, 10, 15)
+      this.updateClassHero(snapshot.classId, activeTab === "class");
+
+      // Highlight unlocked tier diamonds on the level track (Lvl 1, 5, 10, 15)
       const unlockThresholds: readonly number[] = [1, 5, 10, 15];
       for (let i = 0; i < this.barracksSkillTreeNodes.length; i += 1) {
         const node = this.barracksSkillTreeNodes[i];
@@ -10791,7 +10997,6 @@ export class SludgeSquadHud {
 
       // Populate 3 persistent morph cards for currently selected class
       const classMorphs = SKILL_MORPH_SPECS.filter((spec) => spec.classId === snapshot.classId);
-      const focusedMorphIdx = clampIndex(snapshot.focusIndex, classMorphs.length);
       for (let i = 0; i < this.barracksMorphCards.length; i += 1) {
         const slot = this.barracksMorphCards[i];
         const spec = classMorphs[i];
@@ -10804,7 +11009,7 @@ export class SludgeSquadHud {
         slot.btn.dataset["morphId"] = spec.id;
         slot.btn.classList.toggle("selected", selected);
         slot.btn.classList.toggle("locked", !unlocked);
-        slot.btn.classList.toggle("tc-focus-ring", activeTab === "class" && i === focusedMorphIdx);
+        slot.btn.classList.toggle("tc-focus-ring", activeTab === "class" && selected);
         slot.lvlEl.textContent = unlocked
           ? `LVL ${String(spec.unlockLevel)} • ${selected ? "EQUIPPED" : "UNLOCKED"}`
           : `LOCKED • LVL ${String(spec.unlockLevel)}`;
@@ -10812,11 +11017,10 @@ export class SludgeSquadHud {
         slot.descEl.textContent = spec.summary;
       }
 
-      if (this.barracksMasteryBadgeEl) {
-        this.barracksMasteryBadgeEl.textContent =
-          activeClassLevel >= 15
-            ? "LVL 15 MASTERY PASSIVE • ACTIVE (+10% SQUAD DAMAGE & SKILL RECHARGE)"
-            : `LVL 15 MASTERY PASSIVE • UNLOCKS AT LEVEL 15 (${String(Math.max(0, 15 - activeClassLevel))} LVLS REMAINING)`;
+      const mastered = activeClassLevel >= 15;
+      this.barracksMasteryBadgeEl?.classList.toggle("locked", !mastered);
+      if (this.barracksMasteryLvlEl) {
+        this.barracksMasteryLvlEl.textContent = mastered ? "LVL 15 • ACTIVE" : "LOCKED • LVL 15";
       }
     }
 
@@ -10825,13 +11029,22 @@ export class SludgeSquadHud {
     const loadoutKey = `${activeTab}|${loadout.primary}|${loadout.secondary}|${loadout.heavy}|${loadout.melee}|${loadout.throwable}|${String(snapshot.focusIndex)}`;
     if (loadoutKey !== this.lastBarracksLoadoutKey) {
       this.lastBarracksLoadoutKey = loadoutKey;
-      const focusedCardIdx = clampIndex(snapshot.focusIndex, this.barracksLoadoutCards.length);
+      // Up/Down picks a row and Left/Right changes what is equipped in it, so the focused card is
+      // always the equipped card of the focused row.
+      const focusedSlot =
+        LOADOUT_ROW_ORDER[clampIndex(snapshot.focusIndex, LOADOUT_ROW_ORDER.length)] ?? "primary";
       for (let i = 0; i < this.barracksLoadoutCards.length; i += 1) {
         const card = this.barracksLoadoutCards[i];
         if (!card) continue;
         const isSelected = loadout[card.slot] === card.value;
         card.btn.classList.toggle("selected", isSelected);
-        card.btn.classList.toggle("tc-focus-ring", activeTab === "loadout" && i === focusedCardIdx);
+        card.btn.classList.toggle(
+          "tc-focus-ring",
+          activeTab === "loadout" && isSelected && card.slot === focusedSlot,
+        );
+      }
+      if (activeTab === "loadout") {
+        this.showLoadoutGear(focusedSlot, loadout, p);
       }
     }
 
@@ -10874,6 +11087,18 @@ export class SludgeSquadHud {
           "tc-focus-ring",
           activeTab === "armory" && i === focusedArmoryIdx,
         );
+        view.cardEl.classList.toggle("focused", activeTab === "armory" && i === focusedArmoryIdx);
+      }
+      const focusedWeapon = this.barracksArmoryViews[focusedArmoryIdx]?.weaponId;
+      if (activeTab === "armory" && focusedWeapon) {
+        const tier = getWeaponTier(p, focusedWeapon);
+        this.showGear(
+          this.barracksArmoryPreview,
+          getWeaponSheet(focusedWeapon, tier, true),
+          focusedWeapon,
+          (doc) => buildWeaponSilhouetteSvg(doc, focusedWeapon),
+          WEAPON_RARITY_HEX[tier],
+        );
       }
     }
 
@@ -10902,16 +11127,19 @@ export class SludgeSquadHud {
       if (this.barracksPersPreviewEl) {
         this.barracksPersPreviewEl.style.borderTopColor = accentMeta.hex;
       }
-      if (this.barracksPersPortraitEl) {
+      if (this.barracksPersPortraitEl && this.barracksPersPatchEl) {
+        const portraitKey = classIdToPortraitKey(snapshot.classId);
         this.barracksPersPortraitEl.style.borderColor = accentMeta.hex;
-        this.barracksPersPortraitEl.textContent = "";
-        this.barracksPersPortraitEl.appendChild(
-          buildMercPortraitSvg(
-            this.barracksPersPortraitEl.ownerDocument,
-            classIdToPortraitKey(snapshot.classId),
-            72,
-          ),
-        );
+        if (activeTab === "personalization") {
+          this.showArt(this.barracksPersPortraitEl, snapshot.classId, (doc) =>
+            buildMercPortraitSvg(doc, portraitKey, 220),
+          );
+          this.barracksPersPortraitEl.appendChild(this.barracksPersPatchEl);
+        }
+        const doc = this.barracksPersPatchEl.ownerDocument;
+        this.barracksPersPatchEl.textContent = "";
+        this.barracksPersPatchEl.style.borderColor = accentMeta.hex;
+        this.barracksPersPatchEl.appendChild(buildSquadPatchSvg(doc, pers.squadPatch, 52));
       }
       if (this.barracksPersNameEl) {
         this.barracksPersNameEl.textContent = `${spec.mercName.toUpperCase()} • ${spec.name.toUpperCase()}`;
@@ -10926,12 +11154,12 @@ export class SludgeSquadHud {
       if (this.barracksTabLbEl) {
         const doc = this.barracksTabLbEl.ownerDocument;
         this.barracksTabLbEl.textContent = "";
-        appendBindingBadge(doc, this.barracksTabLbEl, useXbox, "LB", "Q", 16);
+        appendBindingBadge(doc, this.barracksTabLbEl, useXbox, "LB", "Shift", 16);
       }
       if (this.barracksTabRbEl) {
         const doc = this.barracksTabRbEl.ownerDocument;
         this.barracksTabRbEl.textContent = "";
-        appendBindingBadge(doc, this.barracksTabRbEl, useXbox, "RB", "E", 16);
+        appendBindingBadge(doc, this.barracksTabRbEl, useXbox, "RB", "F", 16);
       }
       if (this.barracksHintsEl) {
         const doc = this.barracksHintsEl.ownerDocument;
@@ -10958,7 +11186,7 @@ export class SludgeSquadHud {
           );
         } else {
           this.appendKeyboardHintParts(doc, this.barracksHintsEl, [
-            { key: "Q / E" },
+            { key: "Shift / F" },
             " Switch Tab   ",
             { key: "W A S D" },
             " / ",
@@ -10974,6 +11202,71 @@ export class SludgeSquadHud {
         }
       }
     }
+  }
+
+  /** Shows the Barracks accent colour and squad patch on the live HUD. */
+  private updatePersonalization(personalization: PersonalizationSelection): void {
+    if (personalization.visorAccent !== this.lastAccentId) {
+      this.lastAccentId = personalization.visorAccent;
+      if (this.root) {
+        this.root.dataset["accent"] = personalization.visorAccent;
+      }
+    }
+    if (personalization.squadPatch !== this.lastPatchId && this.classPatchEl) {
+      this.lastPatchId = personalization.squadPatch;
+      this.classPatchEl.textContent = "";
+      this.classPatchEl.appendChild(
+        buildSquadPatchSvg(this.classPatchEl.ownerDocument, personalization.squadPatch, 18),
+      );
+    }
+  }
+
+  private updateClassHero(classId: CommandoClassId, tabOpen: boolean): void {
+    const hero = this.barracksClassHero;
+    if (!hero) return;
+    const spec = CLASS_SPECS[classId];
+    hero.nameEl.textContent = `${spec.mercName} • ${spec.name}`;
+    hero.roleEl.textContent = spec.roleTag;
+    hero.skillEl.textContent = spec.skillSummary;
+    hero.hpEl.textContent = `HP ${String(spec.maxHp)}`;
+    hero.passiveEl.textContent = getClassPassiveChip(spec);
+    hero.cooldownEl.textContent = `SKILL ${String(spec.skillCooldownSec)}s`;
+    hero.artEl.style.borderBottomColor = spec.accentHex;
+    if (tabOpen) {
+      const portraitKey = classIdToPortraitKey(classId);
+      this.showArt(hero.artEl, classId, (doc) => buildMercPortraitSvg(doc, portraitKey, 150));
+    }
+  }
+
+  private showLoadoutGear(
+    slot: keyof LoadoutSelection,
+    loadout: LoadoutSelection,
+    progress: ToxicHudSnapshot["progress"],
+  ): void {
+    const view = this.barracksLoadoutPreview;
+    if (slot === "melee") {
+      const melee = loadout.melee;
+      const drawn = (doc: Document): Element => buildMeleeSvg(doc, melee);
+      this.showGear(view, getMeleeSheet(melee), melee, drawn, "#cbd5e1");
+      return;
+    }
+    if (slot === "throwable") {
+      // The bait grenade is the frag body in game too. There is no molotov model to photograph.
+      const kind = loadout.throwable;
+      const artId = kind === "molotov" ? null : "frag";
+      const drawn = (doc: Document): Element => buildThrowableSvg(doc, kind);
+      this.showGear(view, getThrowableSheet(kind), artId, drawn, "#cbd5e1");
+      return;
+    }
+    const weapon = loadout[slot];
+    const tier = getWeaponTier(progress, weapon);
+    this.showGear(
+      view,
+      getWeaponSheet(weapon, tier, false),
+      weapon,
+      (doc) => buildWeaponSilhouetteSvg(doc, weapon),
+      WEAPON_RARITY_HEX[tier],
+    );
   }
 
   private updateLockerOverlay(snapshot: ToxicHudSnapshot, useXbox: boolean): void {
@@ -11243,7 +11536,13 @@ export class SludgeSquadHud {
       snapshot.sludgeCoating !== undefined
         ? snapshot.sludgeCoating
         : snapshot.sludgeContamination / 100;
-    const safeCoating = Number.isFinite(rawCoating) ? Math.max(0, Math.min(1, rawCoating)) : 0;
+    // Inside a cocoon the player sees out through tar, whatever the contamination meter says.
+    const safeCoating =
+      snapshot.cocooned === true
+        ? 1
+        : Number.isFinite(rawCoating)
+          ? Math.max(0, Math.min(1, rawCoating))
+          : 0;
     const sludgeBucket =
       safeCoating <= 0.005 ? 0 : Math.min(20, Math.max(1, Math.round(safeCoating * 20)));
     if (sludgeBucket !== this.lastSludgeBucket) {
@@ -11270,9 +11569,10 @@ export class SludgeSquadHud {
       }
     }
 
-    // Screen-Edge Blood Spatter (opacity decoupled from SVG cluster class toggles to eliminate fade churn)
+    // Screen-Edge Blood: a pre-painted bitmap, so fades only change opacity
     const rawBlood = snapshot.screenBloodIntensity ?? 0;
-    const safeBlood = Number.isFinite(rawBlood) ? Math.max(0, Math.min(1, rawBlood)) : 0;
+    const hitBlood = Number.isFinite(rawBlood) ? Math.max(0, Math.min(1, rawBlood)) : 0;
+    const safeBlood = Math.max(hitBlood, getLowHealthBlood(snapshot));
     const bloodBucket = snapshot.isPaused ? 0 : Math.min(25, Math.round(safeBlood * 25));
     const rawSeed = snapshot.screenBloodSeed ?? 0;
     const bloodSeed = Number.isFinite(rawSeed) ? Math.max(0, Math.floor(rawSeed)) : 0;
@@ -11290,34 +11590,13 @@ export class SludgeSquadHud {
       }
     }
 
-    const activeBloodCount =
-      bloodBucket <= 0
-        ? 0
-        : bloodBucket >= 19
-          ? 4
-          : bloodBucket >= 13
-            ? 3
-            : bloodBucket >= 7
-              ? 2
-              : 1;
-    if (
-      activeBloodCount !== this.lastBloodActiveCount ||
-      (activeBloodCount > 0 && bloodSeed !== this.lastBloodSeed)
-    ) {
-      this.lastBloodActiveCount = activeBloodCount;
-      if (activeBloodCount > 0 && bloodSeed !== this.lastBloodSeed) {
-        this.lastBloodSeed = bloodSeed;
-        if (this.bloodSpatterEl) {
-          this.bloodSpatterEl.dataset["bloodSeed"] = String(bloodSeed);
-        }
-      }
-      const clusterCount = this.bloodClusterEls.length;
-      if (clusterCount > 0) {
-        const baseIdx = Math.max(0, this.lastBloodSeed) % clusterCount;
-        for (let i = 0; i < clusterCount; i += 1) {
-          const offset = (i - baseIdx + clusterCount) % clusterCount;
-          this.bloodClusterEls[i]?.classList.toggle("active", offset < activeBloodCount);
-        }
+    if (bloodBucket > 0 && bloodSeed !== this.lastBloodSeed) {
+      this.lastBloodSeed = bloodSeed;
+      if (this.bloodSpatterEl) {
+        // Mirroring the one bitmap gives four variants without repainting anything.
+        const flipX = bloodSeed % 2 === 1 ? -1 : 1;
+        const flipY = Math.floor(bloodSeed / 2) % 2 === 1 ? -1 : 1;
+        this.bloodSpatterEl.style.transform = `scale(${String(flipX)}, ${String(flipY)})`;
       }
     }
 
@@ -11383,7 +11662,8 @@ export class SludgeSquadHud {
       this.lastSnaredVisible = isSnared;
       this.snaredChipEl?.classList.toggle("visible", isSnared);
     }
-    const isCrouching = snapshot.crouching === true && !snapshot.inVehicle;
+    const isCrouching =
+      snapshot.crouching === true && !snapshot.inVehicle && snapshot.downed !== true;
     if (isCrouching !== this.lastCrouchVisible) {
       this.lastCrouchVisible = isCrouching;
       this.crouchChipEl?.classList.toggle("visible", isCrouching);
@@ -11411,10 +11691,11 @@ export class SludgeSquadHud {
         const isShotgun = !snapshot.inVehicle && snapshot.activeWeapon === "holo-shotgun";
         const isFlamer = !snapshot.inVehicle && snapshot.activeWeapon === "flamethrower";
         const isHoloOpticWeapon =
-          !snapshot.inVehicle &&
-          (snapshot.activeWeapon === "assault-rifle" || snapshot.activeWeapon === "holo-shotgun");
+          !snapshot.inVehicle && WEAPONS_WITH_SIGHT_RETICLE.has(snapshot.activeWeapon);
         const baseScale = snapshot.inVehicle ? 1.15 : isShotgun ? 1.25 : isFlamer ? 1.35 : 1;
-        const scale = Math.max(0.55, baseScale * (1 - (adsBucket / 10) * 0.42));
+        // Only the optics that draw their own reticle need the drawn one to shrink out of the way.
+        const adsShrink = isHoloOpticWeapon ? 0.42 : 0;
+        const scale = Math.max(0.55, baseScale * (1 - (adsBucket / 10) * adsShrink));
         this.crosshairEl.style.transform = `scale(${scale.toFixed(2)})`;
         this.crosshairEl.classList.toggle("ads", !snapshot.inVehicle && adsBucket >= 4);
         this.crosshairEl.classList.toggle("ads-holo", isHoloOpticWeapon && adsBucket >= 6);
@@ -11758,7 +12039,7 @@ export class SludgeSquadHud {
         const hasBossTelegraph = hasBossBar && snapshot.bossTelegraph !== "none";
         const hasExtractBar = snapshot.stage === "extraction";
         if (hasBossBar || hasPhaseBanner || hasExtractBar) {
-          let topCenterBottom = 52;
+          let topCenterBottom = 82;
           if (hasPhaseBanner) topCenterBottom += 66;
           if (hasBossBar) topCenterBottom += 66;
           if (hasBossTelegraph) topCenterBottom += 38;
@@ -11853,6 +12134,7 @@ export class SludgeSquadHud {
     if (showDowned !== this.lastDownedOverlayVisible) {
       this.lastDownedOverlayVisible = showDowned;
       this.downedOverlayEl?.classList.toggle("visible", showDowned);
+      this.crosshairEl?.classList.toggle("downed", showDowned);
     }
     if (!showDowned) {
       return;
@@ -11873,6 +12155,10 @@ export class SludgeSquadHud {
       if (this.downedSecEl) {
         this.downedSecEl.textContent = `${String(secCeil)}s`;
       }
+      if (this.downedTitleEl) {
+        this.downedTitleEl.textContent = isCocooned ? "SLUDGE COCOON" : "DOWNED — BLEEDING OUT";
+      }
+      this.downedOverlayEl?.classList.toggle("cocooned", isCocooned);
     }
 
     const ringStep = Math.round((clampedRemain / Math.max(1, maxWindowSec)) * 100);
@@ -11886,15 +12172,21 @@ export class SludgeSquadHud {
 
     const revPct = Math.round(Math.max(0, Math.min(1, snapshot.reviveProgress ?? 0)) * 100);
     const hasSeed = snapshot.hasSludgeSeed === true;
-    const nextText = isCocooned
-      ? `SLUDGE COCOON — SQUAD RESCUE IN ${String(secCeil)}s`
-      : hasSeed
-        ? revPct > 0
-          ? `SQUAD REVIVING — ${String(revPct)}% • SLUDGE SEED SELF-REVIVE:`
-          : "BOT INCOMING • SLUDGE SEED SELF-REVIVE:"
-        : revPct > 0
-          ? `SQUAD REVIVING — ${String(revPct)}%`
-          : "BOT INCOMING — CRAWL TO COVER";
+    let anyMateUp = false;
+    for (const mate of snapshot.squadmates ?? []) {
+      if (!mate.downed) {
+        anyMateUp = true;
+        break;
+      }
+    }
+    const rescueText = isCocooned
+      ? "SQUAD IS CUTTING YOU FREE"
+      : revPct > 0
+        ? `SQUAD REVIVING — ${String(revPct)}%`
+        : anyMateUp
+          ? "HELP IS COMING — CRAWL TO COVER"
+          : "SQUAD IS DOWN";
+    const nextText = hasSeed ? `${rescueText} • USE SLUDGE SEED` : rescueText;
     if (nextText !== this.lastDownedText) {
       this.lastDownedText = nextText;
       if (this.downedPromptTextEl) {
@@ -12100,6 +12392,8 @@ export class SludgeSquadHud {
       }
     }
 
+    this.updatePersonalization(snapshot.personalization ?? DEFAULT_PERSONALIZATION);
+
     // Class emblem, tag & tactical skill name
     if (snapshot.classId !== this.lastVitalsClassId) {
       this.lastVitalsClassId = snapshot.classId;
@@ -12184,7 +12478,7 @@ export class SludgeSquadHud {
           pill.textContent = "D-PAD →";
           this.medkitKeySlotEl.appendChild(pill);
         } else {
-          this.medkitKeySlotEl.appendChild(createKeycap(doc, snapshot.inVehicle ? "G" : "Shift+G"));
+          this.medkitKeySlotEl.appendChild(createKeycap(doc, snapshot.inVehicle ? "G" : "RMB+G"));
         }
       }
     }
@@ -12269,6 +12563,12 @@ export class SludgeSquadHud {
       snapshot.grenades !== this.lastVitalsGrenades ||
       throwableKind !== this.lastVitalsThrowable
     ) {
+      if (throwableKind !== this.lastVitalsThrowable && this.grenadeIconEl) {
+        this.grenadeIconEl.textContent = "";
+        this.grenadeIconEl.appendChild(
+          buildThrowableSvg(this.grenadeIconEl.ownerDocument, throwableKind),
+        );
+      }
       this.lastVitalsGrenades = snapshot.grenades;
       this.lastVitalsThrowable = throwableKind;
       this.grenadePillEl?.classList.toggle("empty", snapshot.grenades <= 0);
@@ -12620,27 +12920,14 @@ export class SludgeSquadHud {
       this.lastVehStripKey = stripKey;
       const doc = this.vehControlStripEl.ownerDocument;
       this.vehControlStripEl.textContent = "";
-      const weaponLabel =
-        vehicleKind === "thunder"
-          ? "Flame Bed"
-          : vehicleKind === "ambulance"
-            ? "Roof SMG"
-            : "Roof HMG";
-      const specialLabel =
-        vehicleKind === "thunder"
-          ? "Flame Ring"
-          : vehicleKind === "ambulance"
-            ? "Heal Pulse"
-            : "EMP";
       const items: readonly {
         readonly g: XboxGlyphId;
         readonly k: string;
         readonly label: string;
       }[] = [
+        // The winch and the special have their own badges, with keys, beside the gauges.
         { g: "LS", k: "W A S D", label: "Drive" },
-        { g: "RT", k: "LMB", label: weaponLabel },
-        { g: "LT", k: "RMB", label: "Winch" },
-        { g: "RB", k: "F", label: specialLabel },
+        { g: "RT", k: "LMB", label: VEHICLE_WEAPON_NAME[vehicleKind] },
         { g: "X", k: "R", label: "Exit" },
       ];
       for (const item of items) {
@@ -12695,9 +12982,15 @@ export class SludgeSquadHud {
       }
     }
 
-    if (snapshot.inputMode !== this.lastPauseInputMode) {
-      this.lastPauseInputMode = snapshot.inputMode;
-      this.renderPauseGuide(useXbox);
+    const melee: MeleeWeaponId =
+      snapshot.equippedMelee ?? snapshot.progress.selectedLoadout?.melee ?? "wonderboy-bat";
+    const throwable: ThrowableKind =
+      snapshot.equippedThrowable ?? snapshot.progress.selectedLoadout?.throwable ?? "frag";
+    const vehicle: VehicleKind = snapshot.vehicleKind ?? "maverick";
+    const guideKey = `${snapshot.inputMode}|${melee}|${throwable}|${vehicle}|${snapshot.classId}`;
+    if (guideKey !== this.lastPauseGuideKey) {
+      this.lastPauseGuideKey = guideKey;
+      this.renderPauseGuide(useXbox, melee, throwable, vehicle, snapshot.classId);
     }
 
     if (this.lastPauseFocus !== snapshot.focusIndex) {
@@ -12783,7 +13076,13 @@ export class SludgeSquadHud {
     }
   }
 
-  private renderPauseGuide(useXbox: boolean): void {
+  private renderPauseGuide(
+    useXbox: boolean,
+    melee: MeleeWeaponId,
+    throwable: ThrowableKind,
+    vehicle: VehicleKind,
+    classId: CommandoClassId,
+  ): void {
     if (!this.pauseCtrlListEl || !this.pauseTipListEl) {
       return;
     }
@@ -12837,10 +13136,14 @@ export class SludgeSquadHud {
       }
     };
 
-    renderSection("ON-FOOT COMMANDO", ON_FOOT_CONTROL_ROWS, false);
-    renderSection("MAVERICK 4x4 VEHICLE", VEHICLE_CONTROL_ROWS, true);
+    renderSection("ON FOOT", buildOnFootControlRows(melee, throwable, classId), false);
+    renderSection(
+      `DRIVING THE ${VEHICLE_SPECS[vehicle].shortName.toUpperCase()}`,
+      buildVehicleControlRows(vehicle),
+      true,
+    );
 
-    for (const tip of PAUSE_TIPS) {
+    for (const tip of buildPauseTips(melee, vehicle)) {
       const item = doc.createElement("div");
       item.className = "tc-tip-item";
       item.style.borderLeftColor = tip.accentHex;
@@ -13024,9 +13327,8 @@ export class SludgeSquadHud {
             buildMercPortraitSvg(slot.rowEl.ownerDocument, classIdToPortraitKey(entry.classId), 26),
           );
         }
-        const roleTag = CLASS_SPECS[entry.classId].roleTag;
         slot.nameEl.textContent = entry.isPlayer ? `YOU • ${entry.name}` : entry.name;
-        slot.statsEl.textContent = `${roleTag} • ${String(entry.kills)}K • ${String(entry.revives)}R`;
+        slot.statsEl.textContent = `${String(entry.kills)} KILLS • ${String(entry.revives)} REV`;
       }
     }
 

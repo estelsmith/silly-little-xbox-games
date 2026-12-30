@@ -135,7 +135,7 @@ export const WEAPON_SPECS: Readonly<Record<WeaponId, WeaponSpec>> = {
     maxReserve: 180,
     fireIntervalSec: 1 / 9.5,
     reloadSec: 1.55,
-    damage: 26,
+    damage: 25,
     pellets: 1,
     range: 95,
     spreadRad: 0.022,
@@ -167,7 +167,7 @@ export const WEAPON_SPECS: Readonly<Record<WeaponId, WeaponSpec>> = {
     maxReserve: 240,
     fireIntervalSec: 1 / 16.5,
     reloadSec: 1.45,
-    damage: 16,
+    damage: 15,
     pellets: 1,
     range: 58,
     spreadRad: 0.042,
@@ -215,9 +215,9 @@ export const WEAPON_SPECS: Readonly<Record<WeaponId, WeaponSpec>> = {
     maxReserve: 180,
     fireIntervalSec: 1 / 14,
     reloadSec: 2.1,
-    damage: 16,
+    damage: 14,
     pellets: 1,
-    range: 17,
+    range: 15,
     spreadRad: 0.14,
     adsSpreadRad: 0.1,
     knockback: 1.6,
@@ -459,7 +459,7 @@ export const MAX_ZOMBIE_CORPSES = 20;
 export const CORPSE_LIFETIME_SEC = 30;
 export const WINCH_MAX_RANGE = 38;
 export const WINCH_GATE_PULL_SEC = 1.6;
-export const BLAST_GATE_HP = 220;
+export const BLAST_GATE_HP = 900;
 export const EXTRACTION_DURATION_SEC = 35;
 export const PLAYER_EYE_HEIGHT = 1.68;
 export const CRATE_RESPAWN_SEC = 35;
@@ -467,7 +467,11 @@ export const VEHICLE_INTERACT_RADIUS = 5.4;
 export const VEHICLE_AMMO_BOX_INTERACT_RADIUS = 2.9;
 export const VEHICLE_AMMO_BOX_COOLDOWN_SEC = 30;
 export const NEST_MAX_HP = 450;
-export const SLOB_BOSS_MAX_HP = 1800;
+export const SLOB_BOSS_MAX_HP = 2700;
+/** Length of the boss collapse; its body then stays in the world until the mission ends. */
+export const BOSS_DEATH_ANIM_SEC = 3.5;
+/** Solid body of the living boss: nobody walks, drives or looks from inside this circle. */
+export const BOSS_BODY_RADIUS_M = 1.9;
 export const FIXED_DT = 1 / 60;
 export const SHOTGUN_RELOAD_ENTER_SEC = 0.22;
 export const SHOTGUN_RELOAD_SHELL_SEC = 0.42;
@@ -598,7 +602,9 @@ export const PLAYER_COCOON_RESPAWN_SEC = 6.0;
 export const BOT_COCOON_RESPAWN_SEC = 12.0;
 export const BOT_MAX_SPARE_PARTS = 2;
 export const EXTRACTION_BOARDING_RADIUS = 4.2;
-export const EXTRACTION_BOARDING_HOLD_SEC = 0.2;
+export const EXTRACTION_BOARDING_HOLD_SEC = 0.6;
+/** Everyone sees the chopper touch down before the mission can end. */
+export const EXTRACTION_LANDED_BEAT_SEC = 1.8;
 export const PLAYER_DOWNED_EYE_HEIGHT = 0.55;
 export const PLAYER_DOWNED_CRAWL_SPEED = 1.65;
 export const PLAYER_REVIVE_HOLD_SEC = 2.2;
@@ -662,6 +668,31 @@ export const VEHICLE_LIVERY_ORDER: readonly VehicleLiveryId[] = [
   "bio-hazard",
   "crimson-raider",
 ];
+
+/** Body paint per livery, or null for the paint the vehicle left the factory with. */
+export const VEHICLE_LIVERY_PAINT: Readonly<Record<VehicleLiveryId, string | null>> = {
+  "olive-drab": null,
+  "midnight-ops": "#2A3B5C",
+  "bio-hazard": "#C9D42A",
+  "crimson-raider": "#A3202A",
+};
+
+/** Weapons whose model draws its own aiming mark down the sights, so the HUD crosshair steps aside. */
+export const WEAPONS_WITH_SIGHT_RETICLE: ReadonlySet<WeaponId> = new Set<WeaponId>([
+  "assault-rifle",
+  "holo-shotgun",
+  "keris-smg",
+  "casull-revolver",
+  "flamethrower",
+  "thumper-gl",
+]);
+
+/** Length of the throw animation, and how long after the press the throwable leaves the hand. */
+export const GRENADE_THROW_ANIM_SEC = 0.5;
+export const GRENADE_RELEASE_SEC = 0.12;
+
+/** How far the Thunder's bed flamethrower burns. The drawn jet reaches the same distance. */
+export const THUNDER_FLAME_RANGE_M = 18;
 
 export const DEFAULT_PERSONALIZATION: PersonalizationSelection = {
   visorAccent: "sludge-cyan",

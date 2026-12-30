@@ -43,16 +43,18 @@ rejects any audio file not declared in `assets-src/<game-id>/audio.json`.
     `"no voices"`, `"no horns"`, `"no thunder"`, `"no sirens"`, `"cinematic"`, `"horror movie"`,
     or `"action game"` in TangoFlux prompts, or TangoFlux will inject music chords, horns, thunder,
     or voices into your SFX. Describe strictly what you _want_ to hear in pure physical foley terms.
-  - For rapid-fire or frequent SFX (footsteps, gunshots, zombie growls), generate **2–3 variations**
-    sharing a `"group"` (different `seed`s) so `SoundBank.playGroup(...)` cycles naturally.
-  - **Video-Game Rapid-Fire Weapon Rule:** Never use long (`0.6s+`), shrill outdoor rifle cracks OR
-    heavy lowpass filters (`<= 8 kHz`, which turn guns into muffled "knocking on doors" and kill
-    `8–14 kHz` ballistic crack). Match the AAA firearm power curve: **0ms transient onset**, tight
-    **`0.20s–0.28s` decay**, strong `30–85 Hz` chest sub-thump, **scooped boxy `250–750 Hz`**, and
-    **open `1–14 kHz` muzzle crack + metallic bolt bite** across matched round-robin takes, minimal
-    reverb send (`≤0.08`), and **no `duckMusic`** on rapid fire. Use continuous `kind: "loop"`
-    assets for beam/flamethrower weapons, and always audition a simulated rapid-fire burst at the
-    actual in-game fire rate!
+  - For rapid-fire or frequent SFX (footsteps, gunshots, zombie growls), make many takes sharing a
+    `"group"`: 6–8 for automatic fire, 3–4 for slow guns, 6+ footsteps per surface. Create the bank
+    with `variation: "shuffle"` and pass `rateJitter` / `gainJitterDb`.
+  - **Gun Rule (replaces an earlier one that caused "knocking"):** cut guns from CC0 multi-mic
+    recordings, not TangoFlux. Build them as crack (first 30 ms) + **body in `120–500 Hz`** +
+    controlled low thump + short natural tail, through **one** gentle saturator. Keep `120–500 Hz` at
+    `20–45%` of the energy and below `120 Hz` at `<= 30%`. Never scoop `250–750 Hz`, boost `30–85 Hz`,
+    add noise as "air", layer synthetic thumps, or match bands to a reference. Pumps, bolts and
+    magazines are separate events and must peak at least 6 dB below the shot, or they become the
+    knock. Working recipes: `assets-src/sludge-squad/scripts/cut_cc0_sfx.py`.
+  - **Footstep Rule:** a step is 100–200 ms of texture plus weight, not one 10 ms tick. Use recorded
+    CC0 steps per surface and soften the attack.
   - **No Cross-Weapon Cloning or Blanket Muffling (HARD RULE):**
     - **NEVER** clone one weapon's `.wav` into a different weapon class via `playbackRate` (e.g.,
       pitching an AR shot into an HMG, SMG, and Revolver). Distinct weapon classes must have
@@ -166,6 +168,12 @@ Validated strictly by [manifest.ts](../../../scripts/audio/manifest.ts):
 }
 ```
 
+`targetMomentaryLufs` (optional, `-50..-6`) replaces `targetLufs` for short clips: it sets the loudest
+0.4 s as heard (K-weighted), so a sub-heavy clip and a bright one with the same value sound equally
+loud. Use it to write the game's **level plan** in the manifest (loudest first: explosions and slow
+guns, automatic guns, other people's guns, voices, impacts, reloads, footsteps, casings) and keep
+runtime gains near 1. A mono clip played without a panner comes out 3 dB louder than its file.
+
 ### Mastering Defaults by `kind`
 
 | Field             | `sfx`         | `loop`          | `ambience`      | `music`         | `ir`          |
@@ -216,14 +224,17 @@ yarn audio:build --game <game-id>
 
 Audition compiled `src/games/<game-id>/assets/audio/<id>.mp3` files with `read_file` (`<= 3–4`
 clips per turn, side-by-side with reference `.mp3` clips when available) to verify trimming,
-loudness balance, spectral crispness, and loop smoothness. Run the objective forensic audit:
+loudness balance, spectral crispness, and loop smoothness. Then record the **running game** and run the objective audit on
+both the bank and the recording:
 
 ```bash
-python3 .agents/skills/game-reference-bible/scripts/blind_audio_pairs.py audit --game <game-id>
+node scripts/audio/cli.ts record --url http://127.0.0.1:<port>/ --scenario <fight.mjs> --out <dir>
+python3 .agents/skills/game-reference-bible/scripts/blind_audio_pairs.py audit --game <game-id> --combat <dir>/<name>.wav
 ```
 
-Confirm `0` clipped clips, `0` SFX with `> 20 ms` dead-air lead-in, `0` cross-group cloned WAVs,
-and no unintended high-frequency muffling before finalizing `audio.json`.
+It exits 1 on any blocking defect (limits in
+[audio-quality-gate.md](../game-reference-bible/references/audio-quality-gate.md)). If you cannot hear
+audio, never call a sound good: say it is **not verified by ear** and give the user recordings.
 
 ### 4. Wire Into Gameplay via `src/shared/soundAssets.ts`
 
@@ -239,12 +250,18 @@ Import `AUDIO_ASSET_LIST` from `./assets/audio.generated.ts` and instantiate `So
   or round-robin groups with `bank.playGroup("shotgun", { rateJitter: 0.05 })`.
 - Crossfade music with `bank.setMusicTrack("chase-theme", 1.2)` and modulate continuous loops with
   `bank.syncLoop("v8-engine-loop", { active: true, gain: 0.6, playbackRate: 1.25, lowpassHz: 3200 })`.
+- Set `limiter: { ceilingDb: -1.5, thresholdDb: -3.5 }` for a hard output ceiling, then lower the mix
+  until a busy fight records at about `-16..-20 LUFS` with the limiter hardly working. Banks without
+  the option keep their old compressor plus a soft bend above `-3.5 dBFS`.
+- For sounds in the world, fall off `gain`, `lowpassHz` and reverb send with distance, skip inaudible
+  ones, and cap crowds with `maxGroupConcurrent` / `groupCooldownSec`. `resumeMusic: true` continues a
+  track where it stopped instead of restarting it.
 - Forward tab visibility changes via `subscribeVisibilityChange((hidden) => bank.setSuspended(hidden))`.
 - Always call `bank.detachContext()` / `bank.dispose()` in `onDeactivate()` / `onDispose` so idle
   buses and loops never stay connected on the shared audio thread.
 - Because `playClip()` / `playGroup()` / `syncLoop()` return `false` while preloading or if a
-  buffer is unavailable, games can optionally fall back to lightweight procedural Web Audio SFX
-  before preload finishes.
+  buffer is unavailable, preload what a mission needs before it starts. Do not fall back to
+  oscillator beeps in normal play.
 
 ### 5. Verify Before Finishing
 

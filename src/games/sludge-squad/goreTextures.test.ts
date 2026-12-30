@@ -3,7 +3,17 @@ import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTextur
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
 import { Scene } from "@babylonjs/core/scene";
 import { afterEach, describe, expect, it } from "vitest";
-import { createGoreTexturePack, type GoreTexturePack } from "./goreTextures.ts";
+import {
+  createGoreTexturePack,
+  GORE_ATLAS_CELL,
+  GORE_ATLAS_COLS,
+  GORE_ATLAS_ROWS,
+  GORE_FRAME_PUFF,
+  GORE_FRAME_SPLASH,
+  GORE_SPLASH_FRAMES,
+  synthesizeGoreSplashAtlas,
+  type GoreTexturePack,
+} from "./goreTextures.ts";
 
 interface MockImageData {
   readonly width: number;
@@ -155,55 +165,63 @@ function createMockCanvas(returnNullContext = false): MockCanvasElement {
   };
 }
 
-const ALL_GORE_KEYS = [
+const PIXEL_GORE_KEYS = [
   "crimson",
-  "toxic",
-  "molten",
-  "bloodMist",
-  "bloodPoolAtlas",
   "acidPuddle",
-  "mudClod",
   "fireballCloud",
   "smokePlume",
   "sparkStreak",
   "blastScorch",
 ] as const satisfies readonly (keyof Omit<GoreTexturePack, "enabled" | "dispose">)[];
 
-const PIXEL_GORE_KEYS = [
-  "bloodMist",
-  "bloodPoolAtlas",
-  "acidPuddle",
-  "mudClod",
-  "fireballCloud",
-  "smokePlume",
-  "sparkStreak",
-  "blastScorch",
-] as const satisfies readonly (typeof ALL_GORE_KEYS)[number][];
+const ALL_GORE_KEYS = [...PIXEL_GORE_KEYS, "splashAtlas"] as const;
 
-const VECTOR_GORE_KEYS = [
-  "crimson",
-  "toxic",
-  "molten",
-] as const satisfies readonly (typeof ALL_GORE_KEYS)[number][];
-
-function countOpaqueRegion(
-  data: Uint8ClampedArray,
-  width: number,
-  x0: number,
-  y0: number,
-  w: number,
-  h: number,
-): number {
-  let count = 0;
-  for (let y = y0; y < y0 + h; y += 1) {
-    const row = y * width;
-    for (let x = x0; x < x0 + w; x += 1) {
-      if ((data[(row + x) * 4 + 3] ?? 0) > 16) {
-        count += 1;
-      }
+/** Alpha of one atlas cell, as a square array. */
+function atlasCellAlpha(atlas: Uint8Array, frame: number): Uint8Array {
+  const n = GORE_ATLAS_CELL;
+  const stride = n * GORE_ATLAS_COLS;
+  const ox = (frame % GORE_ATLAS_COLS) * n;
+  const oy = Math.floor(frame / GORE_ATLAS_COLS) * n;
+  const out = new Uint8Array(n * n);
+  for (let y = 0; y < n; y += 1) {
+    for (let x = 0; x < n; x += 1) {
+      out[y * n + x] = atlas[((oy + y) * stride + ox + x) * 4 + 3] ?? 0;
     }
   }
-  return count;
+  return out;
+}
+
+/** Number of separate shapes left when the cell is cut at `threshold`. */
+function countIslands(alpha: Uint8Array, threshold: number, minPixels: number): number {
+  const n = GORE_ATLAS_CELL;
+  const seen = new Uint8Array(n * n);
+  const stack: number[] = [];
+  let islands = 0;
+  for (let start = 0; start < alpha.length; start += 1) {
+    if (seen[start] === 1 || (alpha[start] ?? 0) < threshold) {
+      continue;
+    }
+    let pixels = 0;
+    seen[start] = 1;
+    stack.push(start);
+    while (stack.length > 0) {
+      const at = stack.pop() ?? 0;
+      pixels += 1;
+      const x = at % n;
+      for (const next of [x > 0 ? at - 1 : -1, x < n - 1 ? at + 1 : -1, at - n, at + n]) {
+        if (next >= 0 && next < alpha.length && seen[next] === 0) {
+          seen[next] = 1;
+          if ((alpha[next] ?? 0) >= threshold) {
+            stack.push(next);
+          }
+        }
+      }
+    }
+    if (pixels >= minPixels) {
+      islands += 1;
+    }
+  }
+  return islands;
 }
 
 describe("goreTextures PS3 gore & combat VFX texture pack", () => {
@@ -280,14 +298,14 @@ describe("goreTextures PS3 gore & combat VFX texture pack", () => {
     expect(scene.textures).toHaveLength(0);
   });
 
-  it("generates all 11 gore & combat VFX textures with expected sizes, alpha pixels, clean margins, and zero leaks on dispose", () => {
+  it("generates all gore & combat VFX textures with expected sizes, alpha pixels, clean margins, and zero leaks on dispose", () => {
     const { scene } = createBrowserLikeScene();
     const pack = createGoreTexturePack(scene);
 
     expect(pack.enabled).toBe(true);
     expect(scene.textures).toHaveLength(ALL_GORE_KEYS.length);
 
-    for (const key of ALL_GORE_KEYS) {
+    for (const key of PIXEL_GORE_KEYS) {
       const tex = pack[key];
       expect(tex).toBeInstanceOf(DynamicTexture);
       expect(tex?.hasAlpha).toBe(true);
@@ -295,25 +313,18 @@ describe("goreTextures PS3 gore & combat VFX texture pack", () => {
       expect(tex?.wrapV).toBe(Texture.CLAMP_ADDRESSMODE);
       expect(tex?.anisotropicFilteringLevel).toBe(4);
     }
+    expect(pack.splashAtlas?.getSize()).toEqual({
+      width: GORE_ATLAS_COLS * GORE_ATLAS_CELL,
+      height: GORE_ATLAS_ROWS * GORE_ATLAS_CELL,
+    });
 
-    // Verify exact resolutions for all 11 textures
-    expect(pack.crimson?.getSize()).toEqual({ width: 256, height: 256 });
-    expect(pack.toxic?.getSize()).toEqual({ width: 256, height: 256 });
-    expect(pack.molten?.getSize()).toEqual({ width: 256, height: 256 });
-    expect(pack.bloodMist?.getSize()).toEqual({ width: 256, height: 256 });
-    expect(pack.bloodPoolAtlas?.getSize()).toEqual({ width: 512, height: 512 });
-    expect(pack.acidPuddle?.getSize()).toEqual({ width: 256, height: 256 });
-    expect(pack.mudClod?.getSize()).toEqual({ width: 128, height: 128 });
-    expect(pack.fireballCloud?.getSize()).toEqual({ width: 128, height: 128 });
-    expect(pack.smokePlume?.getSize()).toEqual({ width: 128, height: 128 });
-    expect(pack.sparkStreak?.getSize()).toEqual({ width: 64, height: 128 });
-    expect(pack.blastScorch?.getSize()).toEqual({ width: 256, height: 256 });
-
-    // Backwards-compatible vector gore splatters execute draw calls cleanly
-    for (const key of VECTOR_GORE_KEYS) {
-      const ctx = pack[key]?.getContext() as unknown as MockCanvas2DContext;
-      expect(ctx.drawCalls).toBeGreaterThan(40);
+    // The whole pack must stay smaller than the 5.6 MB (with mips) set it replaced.
+    let texels = 0;
+    for (const key of ALL_GORE_KEYS) {
+      const size = pack[key]?.getSize();
+      texels += (size?.width ?? 0) * (size?.height ?? 0);
     }
+    expect((texels * 4 * 4) / 3).toBeLessThan(2.4 * 1024 * 1024);
 
     // Pixel-synthesized PS3 VFX textures have non-empty interior alpha & clean transparent corners
     for (const key of PIXEL_GORE_KEYS) {
@@ -352,29 +363,6 @@ describe("goreTextures PS3 gore & combat VFX texture pack", () => {
       }
     }
 
-    // Verify bloodPoolAtlas has 4 distinct populated 256×256 quadrants with zero bleed on the center seam
-    const atlasCtx = pack.bloodPoolAtlas?.getContext() as unknown as MockCanvas2DContext;
-    const atlasData = atlasCtx.lastPutImageData?.data ?? new Uint8ClampedArray(0);
-    const q0 = countOpaqueRegion(atlasData, 512, 0, 0, 256, 256);
-    const q1 = countOpaqueRegion(atlasData, 512, 256, 0, 256, 256);
-    const q2 = countOpaqueRegion(atlasData, 512, 0, 256, 256, 256);
-    const q3 = countOpaqueRegion(atlasData, 512, 256, 256, 256, 256);
-    expect(q0).toBeGreaterThan(4000);
-    expect(q1).toBeGreaterThan(4000);
-    expect(q2).toBeGreaterThan(4000);
-    expect(q3).toBeGreaterThan(4000);
-    expect(new Set([q0, q1, q2, q3]).size).toBeGreaterThanOrEqual(3);
-
-    // Verify seam rows/columns between quadrants stay transparent (alpha === 0)
-    let seamNonZero = 0;
-    for (let i = 0; i < 512; i += 1) {
-      if ((atlasData[(255 * 512 + i) * 4 + 3] ?? 0) !== 0) seamNonZero += 1;
-      if ((atlasData[(256 * 512 + i) * 4 + 3] ?? 0) !== 0) seamNonZero += 1;
-      if ((atlasData[(i * 512 + 255) * 4 + 3] ?? 0) !== 0) seamNonZero += 1;
-      if ((atlasData[(i * 512 + 256) * 4 + 3] ?? 0) !== 0) seamNonZero += 1;
-    }
-    expect(seamNonZero).toBe(0);
-
     // Verify acidPuddle is predominantly bright toxic green/lime
     const acidCtx = pack.acidPuddle?.getContext() as unknown as MockCanvas2DContext;
     const acidData = acidCtx.lastPutImageData?.data ?? new Uint8ClampedArray(0);
@@ -391,25 +379,22 @@ describe("goreTextures PS3 gore & combat VFX texture pack", () => {
     expect(acidG).toBeGreaterThan(acidR * 1.6);
     expect(acidG).toBeGreaterThan(acidB * 2.2);
 
-    // Verify arterial crimson gore mist & blood pool atlas have saturated red dominance
-    const mistCtx = pack.bloodMist?.getContext() as unknown as MockCanvas2DContext;
-    const mistData = mistCtx.lastPutImageData?.data ?? new Uint8ClampedArray(0);
-    let mistR = 0;
-    let mistG = 0;
-    let mistB = 0;
-    let mistCount = 0;
-    for (let i = 0; i < mistData.length; i += 4) {
-      if ((mistData[i + 3] ?? 0) > 64) {
-        mistR += mistData[i] ?? 0;
-        mistG += mistData[i + 1] ?? 0;
-        mistB += mistData[i + 2] ?? 0;
-        mistCount += 1;
+    // Blood on bodywork is dark red, not the old saturated pink-red.
+    const bloodCtx = pack.crimson?.getContext() as unknown as MockCanvas2DContext;
+    const blood = bloodCtx.lastPutImageData?.data ?? new Uint8ClampedArray(0);
+    let red = 0;
+    let other = 0;
+    let count = 0;
+    for (let i = 0; i < blood.length; i += 4) {
+      if ((blood[i + 3] ?? 0) > 64) {
+        red += blood[i] ?? 0;
+        other += Math.max(blood[i + 1] ?? 0, blood[i + 2] ?? 0);
+        count += 1;
       }
     }
-    expect(mistCount).toBeGreaterThan(500);
-    expect(mistR / mistCount).toBeGreaterThan(150);
-    expect(mistR).toBeGreaterThan(mistG * 6);
-    expect(mistR).toBeGreaterThan(mistB * 5);
+    expect(count).toBeGreaterThan(500);
+    expect(red / count).toBeLessThan(120);
+    expect(red).toBeGreaterThan(other * 6);
 
     // Idempotent disposal leaves zero leaked textures
     pack.dispose();
@@ -447,15 +432,73 @@ describe("goreTextures PS3 gore & combat VFX texture pack", () => {
       expect(mismatches, `${key} differed between runs`).toBe(0);
     }
 
-    for (const key of VECTOR_GORE_KEYS) {
-      const ctxA = packA[key]?.getContext() as unknown as MockCanvas2DContext;
-      const ctxB = packB[key]?.getContext() as unknown as MockCanvas2DContext;
-      expect(ctxA.ops).toEqual(ctxB.ops);
-    }
-
     packA.dispose();
     packB.dispose();
     expect(first.scene.textures).toHaveLength(0);
     expect(second.scene.textures).toHaveLength(0);
+  });
+
+  it("draws every splash as an irregular blot that tears into pieces as it erodes", () => {
+    const atlas = synthesizeGoreSplashAtlas();
+    const n = GORE_ATLAS_CELL;
+    const shapes = new Set<string>();
+    for (let f = 0; f < GORE_SPLASH_FRAMES; f += 1) {
+      const alpha = atlasCellAlpha(atlas, GORE_FRAME_SPLASH + f);
+      // Outline radius over 48 directions: a disc has no spread, a starburst alternates evenly.
+      const radii: number[] = [];
+      for (let a = 0; a < 48; a += 1) {
+        const ang = (a / 48) * Math.PI * 2;
+        let r = 0;
+        for (let d = 0; d < n / 2 - 1; d += 1) {
+          const x = Math.round(n / 2 + Math.cos(ang) * d);
+          const y = Math.round(n / 2 + Math.sin(ang) * d);
+          if ((alpha[y * n + x] ?? 0) > 40) {
+            r = d;
+          }
+        }
+        radii.push(r);
+      }
+      const mean = radii.reduce((sum, r) => sum + r, 0) / radii.length;
+      const spread = Math.sqrt(
+        radii.reduce((sum, r) => sum + (r - mean) * (r - mean), 0) / radii.length,
+      );
+      expect(spread / mean, `splash ${String(f)} outline`).toBeGreaterThan(0.12);
+      shapes.add(radii.join(","));
+
+      const islands = Math.max(
+        ...[60, 100, 140, 170, 200].map((threshold) => countIslands(alpha, threshold, 4)),
+      );
+      expect(islands, `splash ${String(f)} erosion`).toBeGreaterThanOrEqual(3);
+    }
+    expect(shapes.size).toBe(GORE_SPLASH_FRAMES);
+  });
+
+  it("keeps a clear margin round every atlas cell so frames never bleed into each other", () => {
+    const atlas = synthesizeGoreSplashAtlas();
+    const n = GORE_ATLAS_CELL;
+    for (let f = 0; f < GORE_ATLAS_COLS * GORE_ATLAS_ROWS; f += 1) {
+      const alpha = atlasCellAlpha(atlas, f);
+      let covered = 0;
+      let edge = 0;
+      for (let i = 0; i < n; i += 1) {
+        for (let m = 0; m < 2; m += 1) {
+          edge = Math.max(
+            edge,
+            alpha[m * n + i] ?? 0,
+            alpha[(n - 1 - m) * n + i] ?? 0,
+            alpha[i * n + m] ?? 0,
+            alpha[i * n + n - 1 - m] ?? 0,
+          );
+        }
+      }
+      for (const a of alpha) {
+        if (a > 40) {
+          covered += 1;
+        }
+      }
+      expect(edge, `frame ${String(f)} margin`).toBeLessThan(8);
+      expect(covered, `frame ${String(f)} coverage`).toBeGreaterThan(n * n * 0.03);
+    }
+    expect(GORE_FRAME_PUFF).toBeLessThan(GORE_ATLAS_COLS * GORE_ATLAS_ROWS);
   });
 });

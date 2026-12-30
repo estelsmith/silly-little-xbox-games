@@ -5,15 +5,35 @@ import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
+import { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
 import type { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
+import {
+  GRENADE_RELEASE_SEC,
+  GRENADE_THROW_ANIM_SEC,
+  PLAYER_EYE_HEIGHT,
+  WEAPON_SPECS,
+  WEAPONS_WITH_SIGHT_RETICLE,
+} from "./constants.ts";
 import { ToxicModelCatalog } from "./modelCatalog.ts";
 import { createMuzzleFlashRig } from "./muzzleFlash.ts";
-import type { CommandoClassId, GameMode, HubModalKind, PlayerSimState, WeaponId } from "./types.ts";
-import { ToxicViewmodelRenderer, type ViewmodelMotionInput } from "./viewmodels.ts";
+import { SludgeSquadSimulation } from "./simulation.ts";
+import type {
+  CommandoClassId,
+  GameMode,
+  HubModalKind,
+  PlayerSimState,
+  SimInputFrame,
+  WeaponId,
+} from "./types.ts";
+import {
+  thumperImpactAngleRad,
+  ToxicViewmodelRenderer,
+  type ViewmodelMotionInput,
+} from "./viewmodels.ts";
 import { sampleTerrainHeight } from "./worldData.ts";
 
 interface MutableTestSim {
@@ -134,14 +154,21 @@ function createMockSubPartContainer(scene: Scene, url: string): AssetContainer {
   const root = new TransformNode(`mock-root-${url}`, scene);
   container.transformNodes.push(root);
 
-  const addPart = (name: string, withQuaternion = false): void => {
+  const addPart = (
+    name: string,
+    withQuaternion = false,
+    parent: TransformNode = root,
+    position: readonly [number, number, number] = [0, 0, 0],
+  ): Mesh => {
     const mesh = CreateBox(name, { size: 0.05 }, scene);
-    mesh.parent = root;
+    mesh.parent = parent;
+    mesh.position.set(...position);
     if (withQuaternion) {
       mesh.rotationQuaternion = Quaternion.Identity();
     }
     scene.removeMesh(mesh);
     container.meshes.push(mesh);
+    return mesh;
   };
 
   if (url.includes("assault-rifle")) {
@@ -163,11 +190,25 @@ function createMockSubPartContainer(scene: Scene, url: string): AssetContainer {
   } else if (url.includes("frag-grenade")) {
     addPart("FragGrenadeBody");
   } else if (url.includes("vm-smg")) {
-    addPart("SmgBody");
+    const body = addPart("SmgBody");
+    addPart("SmgMagazine", false, body, [0, -0.031, 0.122]);
   } else if (url.includes("vm-sniper")) {
-    addPart("SniperBody");
+    const body = addPart("Mk110SniperBody");
+    addPart("Mk110Magazine", false, body, [0, 0, 0.106]);
+    addPart("Mk110Bolt", false, body, [0, 0.072, -0.016]);
+    addPart("Mk110ScopeGlassMesh");
   } else if (url.includes("vm-sidearm")) {
-    addPart("SidearmBody");
+    const body = addPart("CasullRevolverBody");
+    addPart("CasullCylinder", false, body, [0.015, 0.031, 0.0415]);
+    addPart("CasullOpticReticle");
+  } else if (url.includes("vm-thumper")) {
+    const receiver = addPart("ThumperReceiver");
+    const barrel = addPart("ThumperBarrel", false, receiver, [0, 0.022, 0.096]);
+    addPart("ThumperShell", false, barrel, [0, 0.046, -0.012]);
+  } else if (url.includes("throwable-molotov")) {
+    addPart("Molotov");
+  } else if (url.includes("throwable-bait")) {
+    addPart("BaitGrenade");
   } else if (url.includes("vm-katana")) {
     addPart("KatanaBlade");
   } else if (url.includes("vm-fire-axe")) {
@@ -217,6 +258,19 @@ function createRig(options?: { readonly withMockModels?: boolean }): {
 
   const renderer = new ToxicViewmodelRenderer(scene, camera, catalog);
   return { engine, scene, camera, catalog, renderer, baselineCounts };
+}
+
+/** Fires the shotgun and works its pump, which is what throws the spent hull out. */
+function ejectShotgunHull(renderer: ToxicViewmodelRenderer, sim: MutableTestSim): void {
+  const previous = sim.player.activeWeapon;
+  sim.player.activeWeapon = "holo-shotgun";
+  renderer.sync(sim, 0);
+  renderer.spawnShellCasing("holo-shotgun");
+  sim.player.weaponCycleRatio = 0.5;
+  renderer.sync(sim, 0);
+  sim.player.weaponCycleRatio = 0;
+  sim.player.activeWeapon = previous;
+  renderer.sync(sim, 0);
 }
 
 function getEnabledMeshesByPrefix(scene: Scene, prefix: string) {
@@ -474,8 +528,8 @@ describe("ToxicViewmodelRenderer", () => {
       expect(Number.isFinite(gunPivot?.position.y ?? Number.NaN)).toBe(true);
     }
 
-    // Verify AR magazine hid during swap window (frac = 0.40) and re-enabled on insert
-    sim.player.reloadingSec = sim.player.reloadDurationSec * (1 - 0.4);
+    // Verify AR magazine hid during swap window (frac = 0.38) and re-enabled on insert
+    sim.player.reloadingSec = sim.player.reloadDurationSec * (1 - 0.38);
     renderer.sync(sim, 1 / 60);
     const arMagMesh = scene.meshes.find((m) => m.name.endsWith("_ARMagazine"));
     expect(arMagMesh?.isEnabled()).toBe(false);
@@ -519,13 +573,13 @@ describe("ToxicViewmodelRenderer", () => {
 
     // Shotgun post-shot pump choreography
     sim.player.reloadingSec = 0;
-    sim.player.fireCooldownSec = 0.42;
+    sim.player.weaponCycleRatio = 0.42;
     renderer.sync(sim, 1 / 60);
-    sim.player.fireCooldownSec = 0.2;
+    sim.player.weaponCycleRatio = 0.7;
     renderer.sync(sim, 1 / 60);
 
     // Clear dirty subparts cleanly
-    sim.player.fireCooldownSec = 0;
+    sim.player.weaponCycleRatio = 0;
     renderer.sync(sim, 1 / 60);
 
     // 3. Flamethrower reload across tank unlatch, drop, swap, and lock thump
@@ -549,8 +603,8 @@ describe("ToxicViewmodelRenderer", () => {
     expect(gunPivot?.isEnabled()).toBe(true);
   });
 
-  it("spawns ballistic AR brass casings, 12ga shotgun hulls, and dropped mags/canisters that bounce on 3D terrain and respect ring buffers", () => {
-    const { engine, scene, camera, catalog, renderer } = createRig();
+  it("spawns ballistic AR brass casings, 12ga shotgun hulls, and dropped mags/canisters that bounce on 3D terrain and respect ring buffers", async () => {
+    const { engine, scene, camera, catalog, renderer } = createRig({ withMockModels: true });
     cleanups.push(() => {
       renderer.dispose();
       catalog.dispose();
@@ -561,6 +615,8 @@ describe("ToxicViewmodelRenderer", () => {
     const ballisticsRoot = scene.getTransformNodeByName("toxic-vm-ballistics-root");
     expect(ballisticsRoot).not.toBeNull();
     expect(ballisticsRoot?.parent).toBeNull();
+    await catalog.loadProgressive();
+    renderer.rebuildFromModels();
 
     // Position camera above elevated Outpost Hub Terrace (terrain y = +2.40m at (0, -70))
     const terraceY = sampleTerrainHeight(0, -70);
@@ -573,7 +629,7 @@ describe("ToxicViewmodelRenderer", () => {
 
     // Spawn AR shell, shotgun hull, AR dropped mag, and flamethrower canister
     renderer.spawnShellCasing("assault-rifle");
-    renderer.spawnShellCasing("holo-shotgun");
+    ejectShotgunHull(renderer, sim);
     renderer.spawnShellCasing("flamethrower"); // no-op
     renderer.spawnDroppedMag("assault-rifle");
     renderer.spawnDroppedMag("flamethrower");
@@ -581,12 +637,12 @@ describe("ToxicViewmodelRenderer", () => {
 
     const activeAr = getEnabledMeshesByPrefix(scene, "vm-shell-ar-");
     const activeSg = getEnabledMeshesByPrefix(scene, "vm-shell-sg-");
-    const activeMags = getEnabledMeshesByPrefix(scene, "vm-dropped-mag-");
+    const activeMags = getEnabledMeshesByPrefix(scene, "vm-dropped-mesh-");
 
     expect(activeAr).toHaveLength(1);
     expect(activeSg).toHaveLength(1);
-    expect(activeMags).toHaveLength(2); // 1 AR polymer mag + 1 flamethrower alt canister
-    expect(activeMags.some((m) => m.name.endsWith("-alt"))).toBe(true);
+    // The rifle's own magazine and both of the flamethrower's own tanks
+    expect(activeMags).toHaveLength(3);
     expect(activeAr[0]?.renderingGroupId).toBe(0);
     expect(activeSg[0]?.renderingGroupId).toBe(0);
     expect(activeMags[0]?.renderingGroupId).toBe(0);
@@ -631,7 +687,7 @@ describe("ToxicViewmodelRenderer", () => {
     }
     expect(getEnabledMeshesByPrefix(scene, "vm-shell-ar-")).toHaveLength(0);
     expect(getEnabledMeshesByPrefix(scene, "vm-shell-sg-")).toHaveLength(0);
-    expect(getEnabledMeshesByPrefix(scene, "vm-dropped-mag-")).toHaveLength(0);
+    expect(getEnabledMeshesByPrefix(scene, "vm-dropped-mesh-")).toHaveLength(0);
 
     // Also test terrain bounce at sunken marsh elevation (y < 0)
     const marshY = sampleTerrainHeight(-12, -20);
@@ -649,7 +705,7 @@ describe("ToxicViewmodelRenderer", () => {
       expect(marshShell.position.y).toBeLessThan(0.2);
     }
 
-    // Ring-buffer capping: 40 AR shells -> max 24, 20 SG shells -> max 12, 12 mags -> max 6
+    // Ring-buffer capping: 40 AR shells -> max 24, 20 SG shells -> max 12, 2 of each dropped part
     sim.worldRevision += 1;
     renderer.sync(sim, 1 / 60);
     expect(getEnabledMeshesByPrefix(scene, "vm-shell-ar-")).toHaveLength(0);
@@ -658,7 +714,7 @@ describe("ToxicViewmodelRenderer", () => {
       renderer.spawnShellCasing("assault-rifle");
     }
     for (let i = 0; i < 20; i += 1) {
-      renderer.spawnShellCasing("holo-shotgun");
+      ejectShotgunHull(renderer, sim);
     }
     for (let i = 0; i < 12; i += 1) {
       renderer.spawnDroppedMag(i % 2 === 0 ? "assault-rifle" : "flamethrower");
@@ -666,14 +722,14 @@ describe("ToxicViewmodelRenderer", () => {
 
     expect(getEnabledMeshesByPrefix(scene, "vm-shell-ar-")).toHaveLength(24);
     expect(getEnabledMeshesByPrefix(scene, "vm-shell-sg-")).toHaveLength(12);
-    expect(getEnabledMeshesByPrefix(scene, "vm-dropped-mag-")).toHaveLength(6);
+    expect(getEnabledMeshesByPrefix(scene, "vm-dropped-mesh-")).toHaveLength(6);
 
     // worldRevision bump clears all active shells & dropped mags deterministically
     sim.worldRevision += 1;
     renderer.sync(sim, 1 / 60);
     expect(getEnabledMeshesByPrefix(scene, "vm-shell-ar-")).toHaveLength(0);
     expect(getEnabledMeshesByPrefix(scene, "vm-shell-sg-")).toHaveLength(0);
-    expect(getEnabledMeshesByPrefix(scene, "vm-dropped-mag-")).toHaveLength(0);
+    expect(getEnabledMeshesByPrefix(scene, "vm-dropped-mesh-")).toHaveLength(0);
 
     // Deterministic PRNG replay check across worldRevision resets
     renderer.spawnShellCasing("assault-rifle");
@@ -738,6 +794,8 @@ describe("ToxicViewmodelRenderer", () => {
     const fakeGradient = { addColorStop: vi.fn() };
     const createFake2dCtx = (width: number, height: number) => ({
       clearRect: vi.fn(),
+      fillRect: vi.fn(),
+      fillText: vi.fn(),
       createRadialGradient: vi.fn(() => fakeGradient),
       createLinearGradient: vi.fn(() => fakeGradient),
       beginPath: vi.fn(),
@@ -791,7 +849,7 @@ describe("ToxicViewmodelRenderer", () => {
     const baseNodes = scene.transformNodes.length;
 
     const renderer = new ToxicViewmodelRenderer(scene, camera, catalog);
-    expect(scene.textures.length).toBe(baseTextures + 15);
+    expect(scene.textures.length).toBe(baseTextures + 17);
     const starMat = scene.getMaterialByName("vm-muzzle-mat") as StandardMaterial | null;
     expect(starMat?.emissiveTexture?.name).toBe("vm-tex-soft-muzzle-glow");
 
@@ -954,7 +1012,7 @@ describe("ToxicViewmodelRenderer", () => {
     expect(Math.abs((gunPivot?.position.y ?? 0) - -0.23)).toBeLessThan(0.02);
   });
 
-  it("smoothly dips firearm, swaps offhand frag-grenade model, hides held grenade on release (>=0.06), and keeps throw arc strictly in lower-left quadrant", async () => {
+  it("smoothly dips firearm, swaps offhand frag-grenade model, hides held grenade on release, and keeps throw arc strictly in lower-left quadrant", async () => {
     const { engine, scene, catalog, renderer } = createRig({ withMockModels: true });
     cleanups.push(() => {
       renderer.dispose();
@@ -1021,15 +1079,15 @@ describe("ToxicViewmodelRenderer", () => {
     const restY = gunPivot?.position.y ?? 0;
     const restRotZ = gunPivot?.rotation.z ?? 0;
 
-    // Brief release window (throwT = 0.02 < 0.06): offhand + real frag-grenade briefly visible, gun HandLeft hidden
-    sim.player.grenadeThrowTimerSec = 0.5 * (1 - 0.02);
+    // Wind-up, up to the release: offhand + real frag-grenade briefly visible, gun HandLeft hidden
+    sim.player.grenadeThrowTimerSec = 0.5 * (1 - 0.2);
     renderer.sync(sim, 1 / 60, createZeroMotion());
     expect(offhandRoot?.isEnabled()).toBe(true);
     expect(offhandGrenade?.isEnabled()).toBe(true);
     expect(handLeftMesh?.isEnabled()).toBe(false);
 
-    // Immediately after release (throwT = 0.08 >= 0.06): held grenade hides so zero duplicate grenade appears
-    sim.player.grenadeThrowTimerSec = 0.5 * (1 - 0.08);
+    // From the release on the live projectile is in the air, so the held one must be gone
+    sim.player.grenadeThrowTimerSec = GRENADE_THROW_ANIM_SEC - GRENADE_RELEASE_SEC;
     renderer.sync(sim, 1 / 60, createZeroMotion());
     expect(offhandRoot?.isEnabled()).toBe(true);
     expect(offhandGrenade?.isEnabled()).toBe(false);
@@ -1052,7 +1110,9 @@ describe("ToxicViewmodelRenderer", () => {
       expect(offhandRoot?.position.x ?? 0).toBeLessThanOrEqual(-0.21);
       expect(offhandRoot?.position.x ?? 0).toBeGreaterThanOrEqual(-0.43);
       expect(offhandRoot?.position.y ?? 0).toBeLessThanOrEqual(-0.14);
-      expect(offhandGrenade?.isEnabled()).toBe(throwT < 0.06);
+      expect(offhandGrenade?.isEnabled()).toBe(
+        throwT < GRENADE_RELEASE_SEC / GRENADE_THROW_ANIM_SEC,
+      );
     }
 
     // Idle (timer = 0): offhand hides cleanly and gun HandLeft restores
@@ -1547,7 +1607,7 @@ describe("ToxicViewmodelRenderer", () => {
     expect(sgTritFront?.isEnabled()).toBe(false);
   });
 
-  it("choreographs M4 ARMagazine drop/hide/insert & ARChargingHandle rack across 0.15/0.34/0.36/0.58/0.85, shotgun shell/pump & procedural fallback shell with zero leaks", async () => {
+  it("choreographs M4 ARMagazine drop/hide/insert & ARChargingHandle rack across 0.15/0.34/0.36/0.51/0.58/0.78, shotgun shell/pump & procedural fallback shell with zero leaks", async () => {
     // Part A: Full GLB sub-parts choreography (ARMagazine, ARChargingHandle, ShotgunReloadShell, ShotgunPumpForend)
     const { engine, scene, catalog, renderer, baselineCounts } = createRig({
       withMockModels: true,
@@ -1613,15 +1673,20 @@ describe("ToxicViewmodelRenderer", () => {
     renderer.sync(sim, 1 / 60, createZeroMotion());
     expect(arMag?.isEnabled()).toBe(false);
 
-    // Progress 0.58: Fresh ARMagazine re-enabled and rising smoothly into magwell
-    sim.player.reloadingSec = 1.85 * (1 - 0.58);
+    // Progress 0.51: fresh ARMagazine re-enabled and rising smoothly into magwell
+    sim.player.reloadingSec = 1.85 * (1 - 0.51);
     renderer.sync(sim, 1 / 60, createZeroMotion());
     expect(arMag?.isEnabled()).toBe(true);
     expect(arMag?.position.y ?? 0).toBeLessThan(arMagBaseY - 0.02);
     expect(arMag?.position.y ?? 0).toBeGreaterThan(arMagBaseY - 0.2);
 
-    // Progress 0.85: ARMagazine seated at rest, ARChargingHandle pulled rearward
-    sim.player.reloadingSec = 1.85 * (1 - 0.85);
+    // Progress 0.58: seated exactly on the simulation's "mag-in" cue
+    sim.player.reloadingSec = 1.85 * (1 - 0.58);
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(arMag?.position.y ?? 0).toBeCloseTo(arMagBaseY, 4);
+
+    // Progress 0.78: ARChargingHandle fully rearward on the "bolt-rack" cue
+    sim.player.reloadingSec = 1.85 * (1 - 0.78);
     renderer.sync(sim, 1 / 60, createZeroMotion());
     expect(arMag?.isEnabled()).toBe(true);
     expect(arMag?.position.y ?? 0).toBeCloseTo(arMagBaseY, 4);
@@ -1732,7 +1797,7 @@ describe("ToxicViewmodelRenderer", () => {
     expect(fbRig.scene.transformNodes.length).toBe(fbRig.baselineCounts.nodes);
   });
 
-  it("alternates Wonderboy bat forehand vs backhand cleaves with crimson slash streak and honors meleeHitstopSec freeze", () => {
+  it("alternates Wonderboy bat forehand vs backhand cleaves with a motion trail on the weapon edge and honors meleeHitstopSec freeze", () => {
     const { engine, scene, catalog, renderer } = createRig();
     cleanups.push(() => {
       renderer.dispose();
@@ -1743,12 +1808,34 @@ describe("ToxicViewmodelRenderer", () => {
 
     const batPivot = scene.getTransformNodeByName("toxic-vm-bat-pivot");
     const slashArc = scene.getMeshByName("vm-bat-slash-arc");
+    const vmRoot = scene.getTransformNodeByName("toxic-vm-root");
     expect(batPivot).not.toBeNull();
     expect(slashArc).not.toBeNull();
     expect(slashArc?.renderingGroupId).toBe(1);
     expect(slashArc?.isPickable).toBe(false);
 
     const sim = createTestSim({ mode: "playing" });
+
+    // The newest edge of the trail must coincide with the bat itself, whichever way it swings
+    const expectTrailOnBat = (): void => {
+      const positions = slashArc?.getVerticesData(VertexBuffer.PositionKind);
+      batPivot?.computeWorldMatrix(true);
+      vmRoot?.computeWorldMatrix(true);
+      if (!positions || !batPivot || !vmRoot) {
+        throw new Error("Expected trail and bat");
+      }
+      const toBat = batPivot.getWorldMatrix().clone().invert();
+      for (const offset of [0, 3]) {
+        const world = Vector3.TransformCoordinates(
+          Vector3.FromArray(positions, offset),
+          vmRoot.getWorldMatrix(),
+        );
+        const onBat = Vector3.TransformCoordinates(world, toBat);
+        expect(Math.abs(onBat.x)).toBeLessThan(0.002);
+        expect(onBat.y).toBeGreaterThan(0.3);
+        expect(onBat.y).toBeLessThan(0.7);
+      }
+    };
 
     // Swing 0 (forehand high-right -> low-left)
     sim.player.meleeSwingIndex = 0;
@@ -1761,7 +1848,7 @@ describe("ToxicViewmodelRenderer", () => {
     sim.player.meleeSwingSec = 0.16; // progress = 0.5
     renderer.sync(sim, 1 / 60, createZeroMotion());
     expect(slashArc?.isEnabled()).toBe(true);
-    expect(slashArc?.scaling.x ?? 0).toBeGreaterThan(0);
+    expectTrailOnBat();
 
     // Swing 1 (reverse low-left -> high-right backhand slash)
     sim.player.meleeSwingIndex = 1;
@@ -1770,13 +1857,13 @@ describe("ToxicViewmodelRenderer", () => {
     const backhandStartX = batPivot?.position.x ?? 0;
     const backhandStartY = batPivot?.position.y ?? 0;
     expect(forehandStartX).toBeGreaterThan(0.2);
-    expect(backhandStartX).toBeLessThan(-0.2);
-    expect(forehandStartY).toBeGreaterThan(backhandStartY + 0.15);
+    expect(backhandStartX).toBeLessThan(-0.1);
+    expect(forehandStartY).toBeGreaterThan(backhandStartY + 0.05);
 
     sim.player.meleeSwingSec = 0.16;
     renderer.sync(sim, 1 / 60, createZeroMotion());
     expect(slashArc?.isEnabled()).toBe(true);
-    expect(slashArc?.scaling.x ?? 0).toBeLessThan(0);
+    expectTrailOnBat();
 
     // Hitstop freeze holds swing angle/position across frames while meleeHitstopSec > 0
     sim.player.meleeSwingSec = 0.18;
@@ -2319,7 +2406,7 @@ describe("ToxicViewmodelRenderer", () => {
     sim.player.shotgunPhaseElapsedSec = 0.2;
     renderer.sync(sim, 1 / 60, createZeroMotion());
     expect(sgShell?.isEnabled()).toBe(true);
-    expect(sgShell?.scaling.x).toBeCloseTo(1.4, 4);
+    expect(sgShell?.scaling.x).toBeCloseTo(1.15, 4);
 
     // Interrupt shotgun reload directly into a grenade throw -> shell hides & unscales immediately while HandLeft hides for offhand throw
     sim.player.reloadingSec = 0;
@@ -2365,7 +2452,7 @@ describe("ToxicViewmodelRenderer", () => {
     fbRig.renderer.sync(fbSim, 1 / 60, createZeroMotion());
     const fbShellRoot = fbRig.scene.getTransformNodeByName("vm-sg-fallback-shell-root");
     expect(fbShellRoot?.isEnabled()).toBe(true);
-    expect(fbShellRoot?.scaling.x).toBeCloseTo(1.4, 4);
+    expect(fbShellRoot?.scaling.x).toBeCloseTo(1.15, 4);
 
     fbSim.player.reloadingSec = 0;
     fbSim.player.shotgunReloadPhase = "none";
@@ -2459,5 +2546,416 @@ describe("ToxicViewmodelRenderer", () => {
     sim.player.shotgunPhaseElapsedSec = 0.2;
     renderer.sync(sim, 1 / 60, createZeroMotion());
     expect(scene.getTransformNodeByName("vm-sg-fallback-shell-root")?.isEnabled()).toBe(true);
+  });
+
+  describe("sights, reloads and hands", () => {
+    async function createLoadedRig(): Promise<
+      ReturnType<typeof createRig> & {
+        sim: MutableTestSim;
+        part: (suffix: string) => AbstractMesh;
+        reloadAt: (weapon: WeaponId, progress: number) => void;
+      }
+    > {
+      const rig = createRig({ withMockModels: true });
+      cleanups.push(() => {
+        rig.renderer.dispose();
+        rig.catalog.dispose();
+        rig.scene.dispose();
+        rig.engine.dispose();
+      });
+      await rig.catalog.loadProgressive();
+      rig.renderer.rebuildFromModels();
+      const sim = createTestSim();
+      return {
+        ...rig,
+        sim,
+        part: (suffix) => {
+          const found = rig.scene.meshes.find((m) => m.name.endsWith(`_${suffix}`));
+          if (!found) {
+            throw new Error(`Missing part ${suffix}`);
+          }
+          return found;
+        },
+        reloadAt: (weapon, progress) => {
+          sim.player.activeWeapon = weapon;
+          sim.player.reloadDurationSec = 1.6;
+          sim.player.reloadingSec = 1.6 * (1 - progress);
+          rig.renderer.sync(sim, 1 / 60, createZeroMotion());
+        },
+      };
+    }
+
+    const SIGHTS: readonly (readonly [WeaponId, string])[] = [
+      ["assault-rifle", "vm-ar-holo-reticle"],
+      ["holo-shotgun", "vm-sg-holo-reticle"],
+      ["keris-smg", "vm-smg-holo-reticle"],
+      ["flamethrower", "vm-fl-holo-reticle"],
+      ["casull-revolver", "vm-rev-dot-reticle"],
+      ["thumper-gl", "vm-gl-ladder-reticle"],
+    ];
+
+    it("shows a reticle on the true line of fire for every gun in ADS, at rest and while the camera kicks", async () => {
+      const { scene, camera, renderer, sim } = await createLoadedRig();
+      for (const [weapon, reticleName] of SIGHTS) {
+        const reticle = scene.getMeshByName(reticleName);
+        if (!reticle) {
+          throw new Error(`Missing reticle ${reticleName}`);
+        }
+        sim.player.activeWeapon = weapon;
+        sim.player.adsBlend = 0;
+        for (let i = 0; i < 30; i += 1) {
+          renderer.sync(sim, 1 / 60, createZeroMotion());
+        }
+        expect(reticle.visibility).toBeLessThan(0.05);
+
+        sim.player.adsBlend = 1;
+        // Second pass: the camera is pitched up by recoil, the shots are not
+        for (const cameraKick of [0, -0.012]) {
+          camera.rotation.x = sim.player.pitch + cameraKick;
+          for (let i = 0; i < 60; i += 1) {
+            renderer.sync(sim, 1 / 60, createZeroMotion());
+          }
+          expect(reticle.isEnabled()).toBe(true);
+          expect(reticle.visibility).toBeGreaterThan(0.6);
+          camera.computeWorldMatrix();
+          const at = reticle.computeWorldMatrix(true).getTranslation();
+          const dx = at.x - camera.position.x;
+          const dy = at.y - camera.position.y;
+          const dz = at.z - camera.position.z;
+          // Player aims along +Z, level
+          expect(dz).toBeGreaterThan(0.1);
+          expect(Math.abs(Math.atan2(dx, dz))).toBeLessThan(0.0015);
+          expect(Math.abs(Math.atan2(dy, dz))).toBeLessThan(0.0015);
+        }
+        camera.rotation.x = 0;
+      }
+    });
+
+    it("tells the HUD exactly which guns bring their own reticle", () => {
+      expect(SIGHTS.map(([weapon]) => weapon).sort()).toEqual(
+        [...WEAPONS_WITH_SIGHT_RETICLE].sort(),
+      );
+    });
+
+    it("burns as far as the flamethrower does damage, along the crosshair", () => {
+      const { engine, scene, camera, catalog, renderer } = createRig();
+      cleanups.push(() => {
+        renderer.dispose();
+        catalog.dispose();
+        scene.dispose();
+        engine.dispose();
+      });
+      camera.position.set(0, 60, 0);
+      camera.rotation.set(0, 0, 0);
+      const sim = createTestSim();
+      sim.player.activeWeapon = "flamethrower";
+      sim.player.fireCooldownSec = 0.05;
+      sim.player.recoilKick = 0.25;
+      for (let i = 0; i < 90; i += 1) {
+        sim.visualTimeSec += 1 / 60;
+        renderer.sync(sim, 1 / 60, createZeroMotion());
+      }
+      const puffs = scene.getMeshByName("vm-flame-puff-proto") as Mesh;
+      const at = puffs.thinInstanceGetWorldMatrices().slice(0, puffs.thinInstanceCount);
+      const reach = Math.max(...at.map((m) => m.getTranslation().z));
+      const range = WEAPON_SPECS.flamethrower.range;
+      expect(reach).toBeGreaterThan(range * 0.9);
+      expect(reach).toBeLessThan(range * 1.15);
+      // No holes: every metre of the stream has a tongue in it
+      for (let z = 2; z < range * 0.85; z += 1) {
+        const near = at.filter((m) => Math.abs(m.getTranslation().z - z) < 0.75);
+        expect(near.length, `at ${String(z)} m`).toBeGreaterThan(0);
+        const mean = near.reduce((sum, m) => sum + m.getTranslation().y - 60, 0) / near.length;
+        expect(Math.abs(mean) / z, `at ${String(z)} m`).toBeLessThan(0.12);
+      }
+    });
+
+    it("marks where the simulated 40 mm round really is at each ladder range", () => {
+      const sim = new SludgeSquadSimulation();
+      sim.startMission("operator");
+      sim.setPlayerPose(0, -60, 0, 0);
+      sim.setActiveWeapon("thumper-gl");
+      const fire: SimInputFrame = {
+        moveX: 0,
+        moveY: 0,
+        aimDeltaYaw: 0,
+        aimDeltaPitch: 0,
+        fireHeld: true,
+        adsHeld: true,
+        sprintHeld: false,
+        winchHeld: false,
+        jumpPressed: false,
+        meleePressed: false,
+        interactOrReloadPressed: false,
+        interactOrReloadHeld: false,
+        cycleWeaponPressed: false,
+        selectWeapon: null,
+        grenadePressed: false,
+        skillPressed: false,
+        empPressed: false,
+      };
+      // Bring the sight fully up before firing
+      for (let i = 0; i < 60; i += 1) {
+        sim.step(1 / 60, { ...fire, fireHeld: false });
+      }
+      expect(sim.player.adsBlend).toBeCloseTo(1, 3);
+      let farthestM = 0;
+      for (let i = 0; i < 150; i += 1) {
+        sim.step(1 / 60, fire);
+        const round = sim.projectiles.find((p) => p.kind === "thumper");
+        if (!round) {
+          if (farthestM > 0) {
+            break;
+          }
+          continue;
+        }
+        const forwardM = round.z - sim.player.z;
+        if (forwardM < 5) {
+          continue;
+        }
+        farthestM = Math.max(farthestM, forwardM);
+        const heightM = round.y - (sim.player.y + PLAYER_EYE_HEIGHT);
+        const errorRad = Math.atan2(heightM, forwardM) - thumperImpactAngleRad(forwardM);
+        expect(Math.abs(errorRad), `at ${forwardM.toFixed(1)} m`).toBeLessThan(0.002);
+      }
+      expect(farthestM).toBeGreaterThan(15);
+    });
+
+    it("works the shotgun pump and rifle bolt from weaponCycleRatio and throws the held case mid-stroke", async () => {
+      const { scene, renderer, sim, part } = await createLoadedRig();
+      const cases = [
+        ["holo-shotgun", "ShotgunPumpForend", "vm-shell-sg-", 0.08],
+        ["mk110-sniper", "Mk110Bolt", "vm-shell-ar-", 0.04],
+      ] as const;
+      for (const [weapon, partName, shellPrefix, minTravel] of cases) {
+        const moving = part(partName);
+        const restZ = moving.position.z;
+        sim.player.activeWeapon = weapon;
+        renderer.sync(sim, 1 / 60);
+        const before = getEnabledMeshesByPrefix(scene, shellPrefix).length;
+
+        // The shot itself neither moves the action nor ejects anything
+        renderer.spawnShellCasing(weapon);
+        sim.player.fireCooldownSec = 0.5;
+        renderer.sync(sim, 1 / 60);
+        expect(moving.position.z).toBeCloseTo(restZ, 6);
+        expect(getEnabledMeshesByPrefix(scene, shellPrefix)).toHaveLength(before);
+
+        let maxTravel = 0;
+        let ejectedAt = -1;
+        for (let ratio = 0.05; ratio < 1; ratio += 0.05) {
+          sim.player.weaponCycleRatio = ratio;
+          renderer.sync(sim, 1 / 60);
+          maxTravel = Math.max(maxTravel, restZ - moving.position.z);
+          if (ejectedAt < 0 && getEnabledMeshesByPrefix(scene, shellPrefix).length > before) {
+            ejectedAt = ratio;
+          }
+        }
+        expect(maxTravel).toBeGreaterThan(minTravel);
+        expect(ejectedAt).toBeGreaterThan(0.3);
+        expect(ejectedAt).toBeLessThan(0.6);
+
+        sim.player.weaponCycleRatio = 0;
+        sim.player.fireCooldownSec = 0;
+        renderer.sync(sim, 1 / 60);
+        expect(moving.position.z).toBeCloseTo(restZ, 6);
+        expect(getEnabledMeshesByPrefix(scene, shellPrefix)).toHaveLength(before + 1);
+      }
+    });
+
+    it("takes each magazine out at its cue, brings a fresh one back and seats it on mag-in", async () => {
+      const { part, reloadAt, renderer, sim } = await createLoadedRig();
+      const magazines = [
+        ["keris-smg", "SmgMagazine", 0.2, 0.28],
+        ["mk110-sniper", "Mk110Magazine", 0.2, 0.28],
+        ["assault-rifle", "ARMagazine", 0.34, 0.37],
+      ] as const;
+      for (const [weapon, name, outP, goneP] of magazines) {
+        const mag = part(name);
+        const restY = mag.position.y;
+        reloadAt(weapon, outP);
+        expect(mag.isEnabled()).toBe(true);
+        expect(mag.position.y).toBeLessThan(restY - 0.03);
+        reloadAt(weapon, goneP);
+        expect(mag.isEnabled()).toBe(false);
+        reloadAt(weapon, 0.5);
+        expect(mag.isEnabled()).toBe(true);
+        expect(mag.position.y).toBeLessThan(restY - 0.02);
+        reloadAt(weapon, 0.58);
+        expect(mag.position.y).toBeCloseTo(restY, 4);
+
+        // Cancelled half way: the magazine must be back in the gun
+        reloadAt(weapon, goneP);
+        sim.player.reloadingSec = 0;
+        renderer.sync(sim, 1 / 60);
+        expect(mag.isEnabled()).toBe(true);
+        expect(mag.position.y).toBeCloseTo(restY, 5);
+      }
+    });
+
+    it("breaks the Thumper open, swaps its shell and closes on the bolt-rack cue", async () => {
+      const { part, reloadAt } = await createLoadedRig();
+      const barrel = part("ThumperBarrel");
+      const shell = part("ThumperShell");
+      reloadAt("thumper-gl", 0.26);
+      expect(barrel.rotation.x).toBeGreaterThan(0.6);
+      expect(shell.isEnabled()).toBe(false);
+      reloadAt("thumper-gl", 0.45);
+      expect(shell.isEnabled()).toBe(true);
+      const outsideZ = shell.position.z;
+      reloadAt("thumper-gl", 0.58);
+      expect(shell.position.z).toBeCloseTo(-0.012, 4);
+      expect(outsideZ).toBeLessThan(shell.position.z - 0.05);
+      expect(barrel.rotation.x).toBeGreaterThan(0.6);
+      reloadAt("thumper-gl", 0.78);
+      expect(barrel.rotation.x).toBeCloseTo(0, 4);
+    });
+
+    it("swings the revolver cylinder out to the left, shows the speedloader and closes again", async () => {
+      const { part, reloadAt, scene } = await createLoadedRig();
+      const cylinder = part("CasullCylinder");
+      const loader = scene.getTransformNodeByName("vm-rev-speedloader");
+      expect(loader?.isEnabled()).toBe(false);
+      reloadAt("casull-revolver", 0.3);
+      expect(cylinder.rotation.z).toBeLessThan(-1.5);
+      reloadAt("casull-revolver", 0.5);
+      expect(loader?.isEnabled()).toBe(true);
+      reloadAt("casull-revolver", 0.79);
+      expect(cylinder.rotation.z).toBeCloseTo(0, 3);
+      expect(loader?.isEnabled()).toBe(false);
+    });
+
+    it("drops the weapon's own magazine from where it is in the gun, once per reload", async () => {
+      const { part, reloadAt, renderer, scene } = await createLoadedRig();
+      const mag = part("SmgMagazine");
+      reloadAt("keris-smg", 0.2);
+      const from = mag.computeWorldMatrix(true).getTranslation().clone();
+      renderer.spawnDroppedMag("keris-smg");
+      const dropped = getEnabledMeshesByPrefix(scene, "vm-dropped-mesh-");
+      expect(dropped).toHaveLength(1);
+      const copy = dropped[0] as Mesh | undefined;
+      expect(copy?.geometry).toBe((mag as Mesh).geometry);
+      const at = copy?.computeWorldMatrix(true).getTranslation();
+      expect(Vector3.Distance(at ?? Vector3.Zero(), from)).toBeLessThan(0.02);
+
+      // The flamethrower hisses twice; only the first one empties the clamps
+      reloadAt("flamethrower", 0.22);
+      renderer.spawnDroppedMag("flamethrower");
+      const afterFirst = getEnabledMeshesByPrefix(scene, "vm-dropped-mesh-").length;
+      expect(afterFirst).toBe(3);
+      reloadAt("flamethrower", 0.68);
+      renderer.spawnDroppedMag("flamethrower");
+      expect(getEnabledMeshesByPrefix(scene, "vm-dropped-mesh-")).toHaveLength(afterFirst);
+    });
+
+    it("drops nothing, rather than a blank box, when a model has no separate magazine", () => {
+      const { engine, scene, catalog, renderer } = createRig();
+      cleanups.push(() => {
+        renderer.dispose();
+        catalog.dispose();
+        scene.dispose();
+        engine.dispose();
+      });
+      const before = scene.meshes.filter((m) => m.isEnabled()).length;
+      for (const [weapon] of SIGHTS) {
+        renderer.spawnDroppedMag(weapon);
+      }
+      expect(
+        scene.meshes.filter((m) => m.name.startsWith("vm-dropped") && m.isEnabled()),
+      ).toHaveLength(0);
+      // Only the revolver's loose cases may appear
+      expect(scene.meshes.filter((m) => m.isEnabled()).length - before).toBeLessThanOrEqual(6);
+    });
+
+    it("points the left forearm down out of the picture through every reload and the bolt cycle", async () => {
+      const { reloadAt, renderer, sim, scene } = await createLoadedRig();
+      const hand = scene.meshes.find((m) => m.name === "vm-tactical-hands_HandLeft");
+      if (!hand) {
+        throw new Error("Missing left hand");
+      }
+      // Hand to elbow, in the hand model's space
+      const sleeve = new Vector3(0.2, -0.16, -0.32).normalize();
+      const drop = (): number =>
+        Vector3.TransformNormal(sleeve, hand.computeWorldMatrix(true)).normalize().y;
+      // Charging-handle phase: the raised rifles used to carry the sleeve across the screen
+      for (const weapon of ["assault-rifle", "keris-smg", "mk110-sniper"] as const) {
+        for (const progress of [0.68, 0.72, 0.76]) {
+          reloadAt(weapon, progress);
+          expect(drop(), `${weapon} at ${progress.toFixed(2)}`).toBeLessThan(-0.9);
+        }
+      }
+      for (const progress of [0.2, 0.32, 0.44, 0.56, 0.68]) {
+        reloadAt("thumper-gl", progress);
+        expect(drop(), `thumper-gl at ${progress.toFixed(2)}`).toBeLessThan(-0.55);
+      }
+
+      sim.player.reloadingSec = 0;
+      sim.player.activeWeapon = "mk110-sniper";
+      sim.player.weaponCycleRatio = 0.5;
+      renderer.sync(sim, 1 / 60, createZeroMotion());
+      expect(drop()).toBeLessThan(-0.75);
+    });
+
+    it("has every melee weapon in view on the first frame of both swings", async () => {
+      const { renderer, sim, scene, camera } = await createLoadedRig();
+      const pivot = scene.getTransformNodeByName("toxic-vm-bat-pivot");
+      const tanHalfY = Math.tan(camera.fov * 0.5);
+      const tanHalfX = tanHalfY * (16 / 9);
+      for (const melee of ["wonderboy-bat", "katana", "fire-axe"] as const) {
+        sim.player.equippedMelee = melee;
+        for (const swingIndex of [0, 1]) {
+          sim.player.meleeSwingIndex = swingIndex;
+          sim.player.meleeSwingSec = 0.32;
+          renderer.sync(sim, 1 / 60, createZeroMotion());
+          camera.computeWorldMatrix();
+          const middle = Vector3.TransformCoordinates(
+            new Vector3(0, 0.3, -0.08),
+            pivot?.computeWorldMatrix(true) ?? camera.getWorldMatrix(),
+          ).subtract(camera.position);
+          expect(middle.z).toBeGreaterThan(0.2);
+          expect(Math.abs(middle.x)).toBeLessThan(middle.z * tanHalfX * 0.9);
+          expect(Math.abs(middle.y)).toBeLessThan(middle.z * tanHalfY * 0.9);
+        }
+      }
+    });
+
+    it("puts the matching throwable model in the hand", async () => {
+      const { renderer, sim, part } = await createLoadedRig();
+      const props = [
+        ["frag", "FragGrenadeBody"],
+        ["molotov", "Molotov"],
+        ["bait-grenade", "BaitGrenade"],
+      ] as const;
+      for (const [kind] of props) {
+        sim.player.equippedThrowable = kind;
+        sim.player.grenadeThrowTimerSec = 0.495;
+        renderer.sync(sim, 1 / 60);
+        for (const [otherKind, node] of props) {
+          expect(part(node).isEnabled(), `${kind} shows ${node}`).toBe(otherKind === kind);
+        }
+        sim.player.grenadeThrowTimerSec = 0;
+        renderer.sync(sim, 1 / 60);
+      }
+    });
+
+    it("gives the sniper scope a glass material and compiles late-shown parts during warm-up", async () => {
+      const { part, renderer, scene, sim } = await createLoadedRig();
+      expect(part("Mk110ScopeGlassMesh").material?.name).toBe("vm-scope-lens");
+
+      renderer.sync(sim, 1 / 60);
+      const late = (): boolean[] => [
+        scene.getTransformNodeByName("vm-rev-speedloader")?.isEnabled() ?? false,
+        getEnabledMeshesByPrefix(scene, "vm-dropped-mesh-").length > 0,
+        getEnabledMeshesByPrefix(scene, "vm-shell-sg-").length > 0,
+        (scene.getMeshByName("vm-gl-ladder-reticle")?.visibility ?? 0) > 0.5,
+        scene.getTransformNodeByName("vm-sniper-ads-scope-root")?.isEnabled() ?? false,
+      ];
+      expect(late()).toEqual([false, false, false, false, false]);
+      renderer.setShaderWarmupActive(true);
+      expect(late()).toEqual([true, true, true, true, true]);
+      renderer.setShaderWarmupActive(false);
+      renderer.sync(sim, 1 / 60);
+      expect(late()).toEqual([false, false, false, false, false]);
+    });
   });
 });

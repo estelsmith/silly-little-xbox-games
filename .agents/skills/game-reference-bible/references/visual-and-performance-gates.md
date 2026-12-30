@@ -169,7 +169,11 @@ Reply with ONLY a raw JSON array (no markdown fences or extra prose), using the 
 Run every round on the same build that produced the captures, and again after any later change.
 
 1. Play the heaviest scene for at least 20 seconds after a warm-up, driven by debug actions, at
-   `1280×720` with the `deviceScaleFactor` fixed in `<TARGET_FILE>`.
+   `1280×720` with the `deviceScaleFactor` fixed in `<TARGET_FILE>`. The run must prove its own
+   scene: sample the game state throughout (before each top-up) and look at a screenshot, and discard
+   the run if the game ever left play, the enemy count fell below the planned minimum, or the
+   weapon was not firing. Measure level changes, returns, and other transitions as separate checks
+   against the `33 ms` limit.
 2. Use a **hardware-accelerated** browser and record `UNMASKED_RENDERER_WEBGL`.
    - On macOS Playwright, default headless Chromium falls back to SwiftShader—launch with
      `args: ["--use-gl=angle", "--use-angle=metal"]` to get hardware Metal WebGL.

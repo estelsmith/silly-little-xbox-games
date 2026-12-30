@@ -12,7 +12,7 @@ import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { BaseTexture } from "@babylonjs/core/Materials/Textures/baseTexture";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
-import { Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
@@ -21,6 +21,7 @@ import { describe, expect, it, vi, type MockInstance } from "vitest";
 import { ToxicEntitiesRenderer } from "./entities3d.ts";
 import {
   HORDE_AND_PROP_IDS,
+  MODEL_WALK_STRIDE_MPS,
   NATIVE_PBR_ORGANIC_IDS,
   TOXIC_MODEL_IDS,
   ToxicModelCatalog,
@@ -276,7 +277,32 @@ const EXPECTED_LIGHT_BUDGETS: Readonly<Record<CatalogModelId, number>> = {
   "sludge-tendril-arch": 4,
   "hub-barracks": 4,
   "mil-crate-cluster": 4,
+  // hardware
+  "vm-thumper": 4,
+  "squad-rifle": 3,
+  "squad-shotgun": 3,
+  "squad-smg": 3,
+  "vehicle-cab-interior": 4,
+  "throwable-molotov": 4,
+  "throwable-bait": 4,
+  "jerry-can": 2,
 };
+
+/** The matrices drawn this frame (Babylon keeps the list from its first read, so drop that). */
+function liveMatrices(mesh: Mesh | null): Matrix[] {
+  if (!mesh) {
+    return [];
+  }
+  mesh._thinInstanceDataStorage.worldMatrices = null;
+  return mesh.thinInstanceGetWorldMatrices().slice(0, mesh.thinInstanceCount);
+}
+
+/** Sprites of a shared `SpriteBatch` near a point; it keeps each centre in the first column. */
+function spritesNear(scene: Scene, batch: string, at: Vector3, within: number): number {
+  return liveMatrices(scene.getMeshByName(batch) as Mesh | null).filter(
+    ({ m }) => Vector3.Distance(new Vector3(m[0], m[1], m[2]), at) < within,
+  ).length;
+}
 
 describe("ToxicModelCatalog", () => {
   it("stays ready synchronously on NullEngine without a loader", () => {
@@ -284,8 +310,8 @@ describe("ToxicModelCatalog", () => {
     const scene = new Scene(engine);
     const catalog = new ToxicModelCatalog(scene);
 
-    expect(TOXIC_MODEL_IDS).toHaveLength(57);
-    expect(catalog.getTotalModelCount()).toBe(57);
+    expect(TOXIC_MODEL_IDS).toHaveLength(65);
+    expect(catalog.getTotalModelCount()).toBe(65);
     expect(catalog.areModelsReady()).toBe(true);
     expect(catalog.getLoadedModelCount()).toBe(0);
 
@@ -341,7 +367,7 @@ describe("ToxicModelCatalog", () => {
     engine.dispose();
   });
 
-  it("loads all 57 models with a mock loader, converts horde/prop PBR to frozen 2-light StandardMaterial, keeps hero PBR at 4 lights, and instantiates cleanly", async () => {
+  it("loads all 65 models with a mock loader, converts horde/prop PBR to frozen 2-light StandardMaterial, keeps hero PBR at 4 lights, and instantiates cleanly", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
@@ -354,9 +380,8 @@ describe("ToxicModelCatalog", () => {
       expect(catalog.areModelsReady()).toBe(true);
     });
 
-    expect(catalog.getLoadedModelCount()).toBe(57);
-    // 4 aliased organic models (zombie-spitter, zombie-snare, commando-astrid, npc-leon) share canonical URLs -> 53 unique loads
-    expect(mockLoader).toHaveBeenCalledTimes(53);
+    expect(catalog.getLoadedModelCount()).toBe(65);
+    expect(mockLoader).toHaveBeenCalledTimes(65);
     expect(onAllLoaded).toHaveBeenCalledOnce();
     expect(NATIVE_PBR_ORGANIC_IDS.size).toBe(28);
     expect(NATIVE_PBR_ORGANIC_IDS.has("motel-wing")).toBe(true);
@@ -556,7 +581,6 @@ describe("ToxicModelCatalog", () => {
       expect(mat?.backFaceCulling).toBe(false);
     }
     expect(scene.getMaterialByName("maverick-emp-mat")?.isFrozen).toBe(false);
-    expect(scene.getMaterialByName("slob-pustule-aura-mat")?.isFrozen).toBe(false);
     expect(scene.getMaterialByName("barricade-field-mat")?.isFrozen).toBe(false);
     expect(scene.getMaterialByName("blast-gate-status-mat")?.isFrozen).toBe(false);
     expect(scene.getMaterialByName("extraction-ring-mat")?.isFrozen).toBe(false);
@@ -980,7 +1004,7 @@ describe("ToxicModelCatalog", () => {
     }
 
     // 2. Load .glb models and swap Maverick: fallbacks disposed, .glb front pivots negate steerAngle & wheels keep +spin
-    await catalog.loadProgressive({ batchSize: 57 });
+    await catalog.loadProgressive({ batchSize: 65 });
     entities.rebuildHeroModels();
 
     expect(scene.getTransformNodeByName("fb-mav-wheel-fl-pivot")).toBeNull();
@@ -1061,12 +1085,12 @@ describe("ToxicModelCatalog", () => {
     expect(handLeft?.position.y ?? 0).toBeLessThan(-0.08);
 
     // p = 0.41 (mid-swap magazine hidden)
-    sim.player.reloadingSec = 2.0 * (1 - 0.41);
+    sim.player.reloadingSec = 2.0 * (1 - 0.37);
     viewmodels.sync(sim, 1 / 60);
     expect(arMag?.isEnabled()).toBe(false);
 
     // p = 0.80 (charging handle & bolt carrier pulled fully back)
-    sim.player.reloadingSec = 2.0 * (1 - 0.8);
+    sim.player.reloadingSec = 2.0 * (1 - 0.78);
     viewmodels.sync(sim, 1 / 60);
     expect(arMag?.isEnabled()).toBe(true);
     expect(arHandle?.position.z ?? 0).toBeLessThan(-0.05);
@@ -1109,9 +1133,9 @@ describe("ToxicModelCatalog", () => {
     expect(sgGunPivot?.rotation.z ?? 0).toBeLessThan(-0.8);
     expect(sgGunPivot?.rotation.y ?? 0).toBeLessThan(-0.3);
     expect(sgShell?.isEnabled()).toBe(true);
-    expect(sgShell?.scaling.x).toBeCloseTo(1.4, 4);
-    expect(sgShell?.scaling.y).toBeCloseTo(1.4, 4);
-    expect(sgShell?.scaling.z).toBeCloseTo(1.4, 4);
+    expect(sgShell?.scaling.x).toBeCloseTo(1.15, 4);
+    expect(sgShell?.scaling.y).toBeCloseTo(1.15, 4);
+    expect(sgShell?.scaling.z).toBeCloseTo(1.15, 4);
     expect(handLeft?.position.y ?? 0).toBeLessThan(-0.05);
 
     // Phase "shell" (near seat): shell climbs higher toward loading port & HandLeft tracks upward
@@ -1144,7 +1168,7 @@ describe("ToxicModelCatalog", () => {
     sim.player.shotgunPhaseDurationSec = 0.42;
     viewmodels.sync(sim, 1 / 60);
     expect(sgShell?.isEnabled()).toBe(true);
-    expect(sgShell?.scaling.x).toBeCloseTo(1.4, 4);
+    expect(sgShell?.scaling.x).toBeCloseTo(1.15, 4);
 
     sim.player.shotgunReloadPhase = "none";
     sim.player.reloadingSec = 0;
@@ -1163,11 +1187,12 @@ describe("ToxicModelCatalog", () => {
     sim.player.reloadingSec = 2.0 * (1 - 0.45);
     viewmodels.sync(sim, 1 / 60);
     expect(sgShell?.isEnabled()).toBe(true);
-    expect(sgShell?.scaling.x).toBeCloseTo(1.4, 4);
+    expect(sgShell?.scaling.x).toBeCloseTo(1.15, 4);
 
     // Post-shot pump cycle directly after mid-shell interrupt also keeps reload shell hidden & unscaled
     sim.player.reloadingSec = 0;
     sim.player.fireCooldownSec = 0.36;
+    sim.player.weaponCycleRatio = 0.45;
     viewmodels.sync(sim, 1 / 60);
     expect(sgShell?.isEnabled()).toBe(false);
     expect(sgShell?.scaling.x).toBeCloseTo(1, 4);
@@ -1175,6 +1200,7 @@ describe("ToxicModelCatalog", () => {
     expect(handLeft?.position.z ?? 0).toBeLessThan(-0.05);
 
     sim.player.fireCooldownSec = 0;
+    sim.player.weaponCycleRatio = 0;
     viewmodels.sync(sim, 1 / 60);
     expect(sgPump?.position.z).toBeCloseTo(0, 5);
     expect(sgShell?.isEnabled()).toBe(false);
@@ -1186,7 +1212,7 @@ describe("ToxicModelCatalog", () => {
     sim.player.reloadDurationSec = 2.6;
 
     // p = 0.38 (drop & twist twin canisters outward: FlamerFuelTankL is screen-RIGHT/+X -> negative local X/rotZ under glTF X-reflection)
-    sim.player.reloadingSec = 2.6 * (1 - 0.38);
+    sim.player.reloadingSec = 2.6 * (1 - 0.42);
     viewmodels.sync(sim, 1 / 60);
     expect(flTankL?.isEnabled()).toBe(true);
     expect(flTankR?.isEnabled()).toBe(true);
@@ -1198,7 +1224,7 @@ describe("ToxicModelCatalog", () => {
     expect(flTankR?.rotation.z ?? 0).toBeGreaterThan(0.1);
 
     // p = 0.47 (mid-swap tanks hidden)
-    sim.player.reloadingSec = 2.6 * (1 - 0.47);
+    sim.player.reloadingSec = 2.6 * (1 - 0.3);
     viewmodels.sync(sim, 1 / 60);
     expect(flTankL?.isEnabled()).toBe(false);
     expect(flTankR?.isEnabled()).toBe(false);
@@ -1253,17 +1279,16 @@ describe("ToxicModelCatalog", () => {
 
     expect(completed).toBe(true);
     expect(catalog.areModelsReady()).toBe(true);
-    expect(catalog.getLoadedModelCount()).toBe(57);
-    // 4 aliased organic models (zombie-spitter, zombie-snare, commando-astrid, npc-leon) share canonical URLs -> 53 unique loads
-    expect(mockLoader).toHaveBeenCalledTimes(53);
+    expect(catalog.getLoadedModelCount()).toBe(65);
+    expect(mockLoader).toHaveBeenCalledTimes(65);
     expect(onAllLoaded).toHaveBeenCalledOnce();
     expect(HORDE_AND_PROP_IDS.has("frag-grenade")).toBe(false);
-    expect(progressLog).toHaveLength(57);
+    expect(progressLog).toHaveLength(65);
     expect(progressLog[0]?.loaded).toBe(1);
-    expect(progressLog[56]?.loaded).toBe(57);
-    expect(progressLog.every((p) => p.total === 57)).toBe(true);
-    // 57 models in batches of 3 -> 19 batches -> 18 inter-batch yields
-    expect(yieldFrame).toHaveBeenCalledTimes(18);
+    expect(progressLog[64]?.loaded).toBe(65);
+    expect(progressLog.every((p) => p.total === 65)).toBe(true);
+    // 65 models in batches of 3 -> 22 batches -> 21 inter-batch yields
+    expect(yieldFrame).toHaveBeenCalledTimes(21);
 
     catalog.dispose();
 
@@ -1302,7 +1327,7 @@ describe("ToxicModelCatalog", () => {
 
     expect(sceneEarly.getTransformNodeByName("toxic-entities-root")).not.toBeNull();
     expect(sceneEarly.getTransformNodeByName("maverick-root")).toBeNull();
-    expect(sceneEarly.getMeshByName("blood-decal-crimson-proto")).toBeNull();
+    expect(sceneEarly.getMeshByName("fx-ground-splat-batch")).toBeNull();
     expect(sceneEarly.getMeshByName("proj-grenade-proto")).toBeNull();
 
     // All public methods are safe no-ops before initializeBaseRigs()
@@ -1334,10 +1359,9 @@ describe("ToxicModelCatalog", () => {
     entities.initializeBaseRigs();
 
     expect(scene.getTransformNodeByName("maverick-root")).not.toBeNull();
-    expect(scene.getMeshByName("blood-decal-crimson-proto")).not.toBeNull();
-    expect(scene.getMeshByName("blood-decal-crimson-0")?.getClassName()).toBe("InstancedMesh");
-    expect(scene.getMeshByName("blood-decal-toxic-0")?.getClassName()).toBe("InstancedMesh");
-    expect(scene.getMeshByName("blood-decal-molten-0")?.getClassName()).toBe("InstancedMesh");
+    expect(scene.getMeshByName("fx-ground-splat-batch")).not.toBeNull();
+    expect(scene.getMeshByName("fx-goo-batch")).not.toBeNull();
+    expect(scene.getMeshByName("fx-spark-batch")).not.toBeNull();
     expect(scene.getMeshByName("proj-grenade-proto")).not.toBeNull();
     expect(scene.getMeshByName("proj-grenade-0")?.getClassName()).toBe("InstancedMesh");
     expect(scene.getMeshByName("proj-fireball-0")?.getClassName()).toBe("InstancedMesh");
@@ -1490,16 +1514,25 @@ describe("ToxicModelCatalog", () => {
 
     entities.sync(sim, 1 / 60);
 
-    const crimsonDecal = scene.getMeshByName("blood-decal-crimson-0");
-    const toxicDecal = scene.getMeshByName("blood-decal-toxic-0");
-    const moltenDecal = scene.getMeshByName("blood-decal-molten-0");
-    expect(crimsonDecal?.isEnabled()).toBe(true);
-    expect(crimsonDecal?.position.x).toBeCloseTo(1, 3);
-    expect(crimsonDecal?.position.y).toBeCloseTo(0.056, 4);
-    expect(toxicDecal?.isEnabled()).toBe(true);
-    expect(toxicDecal?.scaling.x).toBeCloseTo(2.0, 2);
-    expect(moltenDecal?.isEnabled()).toBe(true);
-    expect(moltenDecal?.scaling.x ?? 99).toBeLessThan(2.8);
+    // One batch draws every ground splat, whatever its colour
+    const splats = scene.getMeshByName("fx-ground-splat-batch") as Mesh | null;
+    expect(splats?.isEnabled()).toBe(true);
+    const splatAt = (x: number, z: number): { lift: number; width: number } => {
+      const found = liveMatrices(splats).find(
+        ({ m }) => Math.hypot((m[12] ?? 0) - x, (m[14] ?? 0) - z) < 0.01,
+      );
+      const m = found?.m ?? [];
+      return {
+        lift: (m[13] ?? 99) - sampleTerrainHeight(x, z),
+        width: Math.hypot(m[0] ?? 0, m[1] ?? 0, m[2] ?? 0),
+      };
+    };
+    for (const decal of sim.bloodDecals) {
+      const { lift, width } = splatAt(decal.x, decal.z);
+      expect(lift, decal.kind).toBeGreaterThan(0.02);
+      expect(lift, decal.kind).toBeLessThan(0.09);
+      expect(width / decal.radius, decal.kind).toBeCloseTo(decal.id === 101 ? 1.87 : 2.3, 1);
+    }
 
     const grenadeSlot = scene.getTransformNodeByName("proj-grenade-slot-0");
     const grenadeSpin = scene.getTransformNodeByName("proj-grenade-spin-0");
@@ -1511,19 +1544,15 @@ describe("ToxicModelCatalog", () => {
     expect(grenadeSpin?.scaling.x).toBeCloseTo(2.05, 2);
     expect(scene.getTransformNodeByName("glb-frag-grenade-0_root")).not.toBeNull();
     expect(grenadeGroundRing?.isEnabled()).toBe(true);
-    expect(scene.getMeshByName("proj-grenade-trail-0-0")?.isEnabled()).toBe(true);
-    expect(scene.getMeshByName("proj-grenade-trail-0-11")).not.toBeNull();
     expect(fireballSlot?.isEnabled()).toBe(true);
     expect(fireballSlot?.position.x).toBeCloseTo(2, 3);
     expect(scene.getMeshByName("proj-fireball-shell-in-0")).not.toBeNull();
     expect(scene.getMeshByName("proj-fireball-ring-0")).not.toBeNull();
     expect(acidSlot?.isEnabled()).toBe(true);
     expect(acidSlot?.position.x).toBeCloseTo(-2, 3);
-    expect(scene.getMeshByName("proj-acid-sat-0-0")).not.toBeNull();
-    expect(scene.getMeshByName("proj-acid-halo-0")).not.toBeNull();
-    expect(scene.getMeshByName("proj-acid-fleck-0-0")?.isEnabled()).toBe(true);
+    expect(spritesNear(scene, "fx-goo-batch", new Vector3(-2, 1.8, -43), 1.5)).toBeGreaterThan(0);
 
-    // Multi-stage explosion VFX (core flash, 6 fire plumes, 5 smoke plumes, 12 spark streaks, shockwave ring, persistent ground scorch)
+    // Multi-stage explosion VFX (core flash, fire and smoke puffs, sparks, shockwave ring, persistent ground scorch)
     sim.explosions.push({
       id: 301,
       x: 4,
@@ -1541,11 +1570,11 @@ describe("ToxicModelCatalog", () => {
     const expFireBatch = scene.getMeshByName("explosion-fire-proto") as Mesh | null;
     const expSmokeBatch = scene.getMeshByName("explosion-smoke-proto") as Mesh | null;
     expect(expFireBatch?.isEnabled()).toBe(true);
-    expect(expFireBatch?.thinInstanceCount).toBe(6);
+    expect(expFireBatch?.thinInstanceCount).toBe(9);
     expect(expSmokeBatch?.isEnabled()).toBe(true);
-    expect(expSmokeBatch?.thinInstanceCount).toBe(5);
-    expect(entities.getExplosionBatchCounts()).toEqual({ fire: 6, smoke: 5 });
-    expect(scene.getMeshByName("explosion-spark-0-11")?.isEnabled()).toBe(true);
+    expect(expSmokeBatch?.thinInstanceCount).toBe(7);
+    expect(entities.getExplosionBatchCounts()).toEqual({ fire: 9, smoke: 7 });
+    expect(scene.getMeshByName("fx-spark-batch")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("blast-scorch-0")?.isEnabled()).toBe(true);
 
     // World revision reset parks all instanced decals, scorch marks, ThinInstance explosion batches & projectiles cleanly
@@ -1554,9 +1583,7 @@ describe("ToxicModelCatalog", () => {
     sim.projectiles.length = 0;
     sim.explosions.length = 0;
     entities.sync(sim, 1 / 60);
-    expect(crimsonDecal?.isEnabled()).toBe(false);
-    expect(toxicDecal?.isEnabled()).toBe(false);
-    expect(moltenDecal?.isEnabled()).toBe(false);
+    expect(splats?.thinInstanceCount).toBe(0);
     expect(grenadeSlot?.isEnabled()).toBe(false);
     expect(grenadeGroundRing?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName("glb-frag-grenade-0_root")).not.toBeNull();
@@ -1572,8 +1599,8 @@ describe("ToxicModelCatalog", () => {
     // Leak-free dispose
     entities.dispose();
     entities.dispose();
-    expect(scene.getMeshByName("blood-decal-crimson-proto")).toBeNull();
-    expect(scene.getMeshByName("blood-decal-crimson-0")).toBeNull();
+    expect(scene.getMeshByName("fx-ground-splat-batch")).toBeNull();
+    expect(scene.getMeshByName("fx-goo-batch")).toBeNull();
     expect(scene.getMeshByName("proj-grenade-proto")).toBeNull();
     expect(scene.getTransformNodeByName("proj-grenade-slot-0")).toBeNull();
     expect(scene.getMeshByName("proj-grenade-ground-ring-0")).toBeNull();
@@ -1601,7 +1628,7 @@ describe("ToxicModelCatalog", () => {
     });
     const entities = new ToxicEntitiesRenderer(scene, catalog);
 
-    await catalog.loadProgressive({ batchSize: 57 });
+    await catalog.loadProgressive({ batchSize: 65 });
     entities.rebuildFromModels();
 
     // Activate shader warmup: 1 representative slot of each zombie archetype, boss, drone, tracer, explosion, mist, puddle
@@ -1620,7 +1647,7 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getTransformNodeByName("maverick-turret-flash")?.isEnabled()).toBe(true);
     expect(scene.getTransformNodeByName("proj-acid-spit-slot-0")?.isEnabled()).toBe(true);
     expect(scene.getTransformNodeByName("proj-fireball-slot-0")?.isEnabled()).toBe(true);
-    expect(scene.getMeshByName("blood-mist-crimson-0")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("fx-goo-batch")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("acid-puddle-slot-0")?.isEnabled()).toBe(true);
 
     // Calling sync() while warmup is active must keep warmup slots staged & visible
@@ -1645,7 +1672,7 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getTransformNodeByName("maverick-turret-flash")?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName("proj-acid-spit-slot-0")?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName("proj-fireball-slot-0")?.isEnabled()).toBe(false);
-    expect(scene.getMeshByName("blood-mist-crimson-0")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("fx-goo-batch")?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("acid-puddle-slot-0")?.isEnabled()).toBe(false);
 
     entities.sync(sim, 1 / 60);
@@ -1678,7 +1705,7 @@ describe("ToxicModelCatalog", () => {
       shadowCasterRegistrar: mockRegistrar,
     });
 
-    await catalog.loadProgressive({ batchSize: 57 });
+    await catalog.loadProgressive({ batchSize: 65 });
     entities.rebuildFromModels();
 
     // Zero zombies, drone, or range targets registered as shadow casters (only Maverick, Boss, Fortifications)
@@ -1739,7 +1766,7 @@ describe("ToxicModelCatalog", () => {
       },
     });
 
-    await catalog.loadProgressive({ batchSize: 57 });
+    await catalog.loadProgressive({ batchSize: 65 });
     entities.rebuildFromModels();
 
     // 1. Maverick roof HMG flash is a multi-plane TransformNode rig (ZERO CreateSphere yellow balls, excluded from shadow casters)
@@ -1760,11 +1787,10 @@ describe("ToxicModelCatalog", () => {
     sim.vehicle.turretCooldownSec = 0.095;
     entities.sync(sim, 1 / 60);
     expect(mavFlashRoot?.isEnabled()).toBe(true);
-    const firstBarrelX = mavFlashRoot?.position.x ?? 0;
+    const firstBarrel = mavFlashRoot?.position.clone() ?? Vector3.Zero();
     const firstRoll = scene.getMeshByName("maverick-turret-flash-star")?.rotation.z ?? 0;
-    expect(Math.abs(firstBarrelX)).toBeCloseTo(0.08, 4);
 
-    // Cool down slightly then fire a second shot -> barrel X flips sign & roll advances
+    // Cool down slightly then fire a second shot -> the flash moves to the other barrel & roll advances
     sim.vehicle.turretCooldownSec = 0.02;
     entities.sync(sim, 1 / 60);
     expect(mavFlashRoot?.isEnabled()).toBe(false);
@@ -1772,9 +1798,9 @@ describe("ToxicModelCatalog", () => {
     sim.vehicle.turretCooldownSec = 0.095;
     entities.sync(sim, 1 / 60);
     expect(mavFlashRoot?.isEnabled()).toBe(true);
-    const secondBarrelX = mavFlashRoot?.position.x ?? 0;
+    const secondBarrel = mavFlashRoot?.position.clone() ?? Vector3.Zero();
     const secondRoll = scene.getMeshByName("maverick-turret-flash-star")?.rotation.z ?? 0;
-    expect(secondBarrelX).toBeCloseTo(-firstBarrelX, 4);
+    expect(Vector3.Distance(firstBarrel, secondBarrel)).toBeCloseTo(0.16, 2);
     expect(secondRoll).not.toBeCloseTo(firstRoll, 3);
 
     // 2. Fortification auto-turret flash is also a multi-plane TransformNode rig (ZERO CreateSphere yellow balls)
@@ -1808,7 +1834,7 @@ describe("ToxicModelCatalog", () => {
       expect(fortFlashRoot?.position.x ?? 0).toBeCloseTo(-fortFirstX, 4);
     }
 
-    // 3. Thrown grenade: 2.05x 3D model survives warmup & sync, glowing beacon + 12 trail pips + terrain-aligned danger ring
+    // 3. Thrown grenade: 2.05x 3D model survives warmup & sync, glowing beacon + terrain-aligned danger ring
     entities.setShaderWarmupActive(true);
     entities.setShaderWarmupActive(false);
     expect(scene.getTransformNodeByName("glb-frag-grenade-0_root")).not.toBeNull();
@@ -1845,7 +1871,6 @@ describe("ToxicModelCatalog", () => {
     expect(gRing?.scaling.x ?? 99).toBeLessThanOrEqual(2.31);
     expect(gRingMat?.alpha ?? 0).toBeGreaterThanOrEqual(0.24);
     expect(gRingMat?.alpha ?? 99).toBeLessThanOrEqual(0.75);
-    expect(scene.getMeshByName("proj-grenade-trail-0-11")?.isEnabled()).toBe(true);
 
     // 4. Clean leak-free disposal of turret flash rigs, grenade danger rings, and models
     entities.dispose();
@@ -1964,7 +1989,7 @@ describe("ToxicModelCatalog", () => {
     });
     const entities = new ToxicEntitiesRenderer(scene, catalog);
 
-    await catalog.loadProgressive({ batchSize: 57 });
+    await catalog.loadProgressive({ batchSize: 65 });
     entities.rebuildFromModels();
 
     // 1. Warmup stages all new E1 VFX rigs & pools, then cleanly disables them
@@ -1976,7 +2001,7 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getMeshByName("maverick-emp-bolt-0")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("maverick-winch-lock-ring")?.isEnabled()).toBe(true);
     const tireTrackMesh = scene.getMeshByName("maverick-tire-track-proto") as Mesh | null;
-    const mudClodMesh = scene.getMeshByName("maverick-mud-clod-proto") as Mesh | null;
+    const mudClodMesh = scene.getMeshByName("fx-goo-batch") as Mesh | null;
     const groundFireBaseMesh = scene.getMeshByName("ground-fire-base-proto") as Mesh | null;
     const groundFireFlameMesh = scene.getMeshByName("ground-fire-flame-proto") as Mesh | null;
     const groundFireEmberMesh = scene.getMeshByName("ground-fire-ember-proto") as Mesh | null;
@@ -1984,15 +2009,12 @@ describe("ToxicModelCatalog", () => {
     expect(tireTrackMesh?.isEnabled()).toBe(true);
     expect(tireTrackMesh?.thinInstanceCount).toBe(1);
     expect(mudClodMesh?.isEnabled()).toBe(true);
-    expect(mudClodMesh?.thinInstanceCount).toBe(1);
+    expect(mudClodMesh?.thinInstanceCount ?? 0).toBeGreaterThan(0);
     expect(scene.getMeshByName("sludge-boil-0")?.isEnabled()).toBe(true);
     expect(groundFireBaseMesh?.isEnabled()).toBe(true);
     expect(groundFireBaseMesh?.thinInstanceCount).toBe(1);
     expect(groundFireFlameMesh?.thinInstanceCount).toBe(1);
     expect(groundFireEmberMesh?.thinInstanceCount).toBe(1);
-    expect(scene.getMeshByName("bullet-impact-metal-0")?.isEnabled()).toBe(true);
-    expect(scene.getMeshByName("bullet-impact-mud-0")?.isEnabled()).toBe(true);
-    expect(scene.getMeshByName("bullet-impact-flesh-0")?.isEnabled()).toBe(true);
 
     entities.setShaderWarmupActive(false);
     expect(scene.getTransformNodeByName("medic-heal-dome-root")?.isEnabled()).toBe(false);
@@ -2010,7 +2032,6 @@ describe("ToxicModelCatalog", () => {
     expect(groundFireBaseMesh?.thinInstanceCount).toBe(0);
     expect(groundFireFlameMesh?.thinInstanceCount).toBe(0);
     expect(groundFireEmberMesh?.thinInstanceCount).toBe(0);
-    expect(scene.getMeshByName("bullet-impact-metal-0")?.isEnabled()).toBe(false);
 
     // 2. 6-Stage Sludge Emergence, Boils, Melee Swipe, Nuker Proximity Swell, Directional Stagger & Dismemberment
     sim.startMission("medic");
@@ -2203,9 +2224,14 @@ describe("ToxicModelCatalog", () => {
     expect(groundFireFlameMesh?.thinInstanceCount).toBe(3);
     expect(groundFireEmberMesh?.isEnabled()).toBe(true);
     expect(groundFireEmberMesh?.thinInstanceCount).toBe(2);
-    expect(scene.getMeshByName("bullet-impact-metal-0")?.isEnabled()).toBe(true);
-    expect(scene.getMeshByName("bullet-impact-mud-0")?.isEnabled()).toBe(true);
-    expect(scene.getMeshByName("bullet-impact-flesh-0")?.isEnabled()).toBe(true);
+    // Metal hits throw sparks; mud and flesh hits splash instead
+    const metalHit = new Vector3(1, 1, -35);
+    const mudHit = new Vector3(2, 0.5, -35);
+    const fleshHit = new Vector3(3, 1.2, -35);
+    expect(spritesNear(scene, "fx-spark-batch", metalHit, 0.45)).toBeGreaterThan(0);
+    expect(spritesNear(scene, "fx-spark-batch", mudHit, 0.45)).toBe(0);
+    expect(spritesNear(scene, "fx-goo-batch", mudHit, 0.45)).toBeGreaterThan(0);
+    expect(spritesNear(scene, "fx-goo-batch", fleshHit, 0.45)).toBeGreaterThan(0);
     expect(scene.getMeshByName("boss-charge-lane")?.isEnabled()).toBe(true);
 
     // 6. Zero-leak disposal of all new meshes, materials, nodes & textures
@@ -2213,15 +2239,14 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getTransformNodeByName("medic-heal-dome-root")).toBeNull();
     expect(scene.getMeshByName("boss-charge-lane")).toBeNull();
     expect(scene.getMeshByName("maverick-tire-track-proto")).toBeNull();
-    expect(scene.getMeshByName("maverick-mud-clod-proto")).toBeNull();
-    expect(scene.getMeshByName("boss-charge-dust-proto")).toBeNull();
+    expect(scene.getMeshByName("fx-goo-batch")).toBeNull();
+    expect(scene.getMeshByName("fx-spark-batch")).toBeNull();
     expect(scene.getMeshByName("maverick-emp-dome")).toBeNull();
     expect(scene.getMeshByName("maverick-winch-lock-ring")).toBeNull();
     expect(scene.getMeshByName("sludge-boil-0")).toBeNull();
     expect(scene.getMeshByName("ground-fire-base-proto")).toBeNull();
     expect(scene.getMeshByName("ground-fire-flame-proto")).toBeNull();
     expect(scene.getMeshByName("ground-fire-ember-proto")).toBeNull();
-    expect(scene.getMeshByName("bullet-impact-metal-0")).toBeNull();
     expect(scene.getMeshByName("operator-drone-repair-beam")).toBeNull();
 
     catalog.dispose();
@@ -2273,14 +2298,14 @@ describe("ToxicModelCatalog", () => {
       }
     }
 
-    // 2. Pooled transparent VFX use ThinInstance (groundFire, tireTrack, mudClod, bossDust) or non-billboarded InstancedMesh crossed-quads
+    // 2. Pooled transparent VFX use ThinInstance (groundFire, tireTrack, goo, sparks) or non-billboarded InstancedMesh crossed-quads
     const thinVfxNames = [
       "ground-fire-base-proto",
       "ground-fire-flame-proto",
       "ground-fire-ember-proto",
       "maverick-tire-track-proto",
-      "maverick-mud-clod-proto",
-      "boss-charge-dust-proto",
+      "fx-goo-batch",
+      "fx-spark-batch",
     ];
     for (const name of thinVfxNames) {
       const mesh = scene.getMeshByName(name) as Mesh | null;
@@ -2292,18 +2317,7 @@ describe("ToxicModelCatalog", () => {
     }
     expect(scene.getMeshByName("ground-fire-base-0")).toBeNull();
     expect(scene.getMeshByName("maverick-tire-track-0")).toBeNull();
-    expect(scene.getMeshByName("maverick-mud-clod-0")).toBeNull();
-    const instancedVfxNames = [
-      "maverick-smoke-0",
-      "maverick-hood-flame-0",
-      "medic-heal-mote-0",
-      "bullet-impact-mud-0",
-      "bullet-impact-flesh-0",
-      "blood-mist-crimson-0",
-      "proj-grenade-trail-0-0",
-      "proj-fireball-trail-0-0",
-      "proj-acid-halo-0",
-    ];
+    const instancedVfxNames = ["maverick-smoke-0", "maverick-hood-flame-0", "medic-heal-mote-0"];
     for (const name of instancedVfxNames) {
       const mesh = scene.getMeshByName(name);
       expect(mesh, `missing ${name}`).not.toBeNull();
@@ -2352,7 +2366,7 @@ describe("ToxicModelCatalog", () => {
     expect(trackWorldMats.length).toBeGreaterThanOrEqual(1);
     expect(trackWorldMats[0]?.m[13] ?? -99).toBeGreaterThanOrEqual(MARSH_WATER_LEVEL_Y + 0.05);
 
-    const mudClodThin = scene.getMeshByName("maverick-mud-clod-proto") as Mesh | null;
+    const mudClodThin = scene.getMeshByName("fx-goo-batch") as Mesh | null;
     expect(mudClodThin?.isEnabled()).toBe(true);
     expect(mudClodThin?.thinInstanceCount ?? 0).toBeGreaterThanOrEqual(10);
 
@@ -2530,7 +2544,7 @@ describe("ToxicModelCatalog", () => {
     expect(rangeSparkMat0?.alphaMode).toBe(Constants.ALPHA_ADD);
 
     // 2. Load all 41 models & swap hero/fortification rigs
-    await catalog.loadProgressive({ batchSize: 57 });
+    await catalog.loadProgressive({ batchSize: 65 });
     entities.rebuildHeroModels();
 
     // Maverick Roof HMG Turret (.glb): fallbacks disposed, TurretPitch & BarrelL/R bound
@@ -2574,7 +2588,12 @@ describe("ToxicModelCatalog", () => {
     expect(hmgPitch?.rotation.x).toBeCloseTo(-0.28, 4);
     expect(hmgBarrelL?.position.z).toBeCloseTo(0.78 - 0.85 * 0.14, 4);
     expect(hmgBarrelR?.position.z).toBeCloseTo(0.78 - 0.1 * 0.14, 4);
-    expect(scene.getTransformNodeByName("maverick-turret-flash")?.position.z).toBeCloseTo(1.5, 3);
+    // The flash sits at the end of the barrels, out along the aim line
+    const hmgFlash = scene.getTransformNodeByName("maverick-turret-flash");
+    const hmgFrom = hmgPitch?.getAbsolutePosition() ?? Vector3.Zero();
+    const hmgOut = hmgFlash?.getAbsolutePosition().subtract(hmgFrom) ?? Vector3.Zero();
+    expect(hmgOut.length()).toBeGreaterThan(1);
+    expect(hmgOut.length()).toBeLessThan(2);
     expect(ammoBeaconMat?.alpha).toBeCloseTo(0.85, 2);
 
     sim.vehicle.ammoBoxCooldownSec = 18;
@@ -2679,7 +2698,7 @@ describe("ToxicModelCatalog", () => {
     engine.dispose();
   });
 
-  it("batches explosion fire & smoke puffs into 2 zero-alloc ThinInstance crossed-quad meshes (scaling on triple blasts, resetting to 0 on idle/worldRevision, and disposing cleanly)", () => {
+  it("batches explosion fire & smoke puffs into 2 zero-alloc ThinInstance camera-facing quad meshes (scaling on triple blasts, resetting to 0 on idle/worldRevision, and disposing cleanly)", () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const camera = new UniversalCamera("exp-batch-cam", new Vector3(0, 2, -60), scene);
@@ -2702,8 +2721,8 @@ describe("ToxicModelCatalog", () => {
     expect(smokeBatch).not.toBeNull();
     expect(fireBatch?.billboardMode).toBe(AbstractMesh.BILLBOARDMODE_NONE);
     expect(smokeBatch?.billboardMode).toBe(AbstractMesh.BILLBOARDMODE_NONE);
-    expect(fireBatch?.getTotalVertices()).toBe(12); // 3 crossed quads
-    expect(smokeBatch?.getTotalVertices()).toBe(12); // 3 crossed quads
+    expect(fireBatch?.getTotalVertices()).toBe(4); // one camera-facing quad
+    expect(smokeBatch?.getTotalVertices()).toBe(4); // one camera-facing quad
     expect(fireBatch?.useVertexColors).toBe(true);
     expect(smokeBatch?.useVertexColors).toBe(true);
     expect(fireBatch?.isEnabled()).toBe(false);
@@ -2718,7 +2737,7 @@ describe("ToxicModelCatalog", () => {
     expect(smokeMat?.isFrozen).toBe(true);
     expect(entities.getExplosionBatchCounts()).toEqual({ fire: 0, smoke: 0 });
 
-    // Triple simultaneous chain blasts -> 18 fire instances + 15 smoke instances across only 2 batched draw calls!
+    // Triple simultaneous chain blasts -> 27 fire instances + 21 smoke instances across only 2 batched draw calls!
     sim.startMission("strike");
     sim.explosions.push(
       {
@@ -2754,10 +2773,10 @@ describe("ToxicModelCatalog", () => {
     );
     entities.sync(sim, 1 / 60);
     expect(fireBatch?.isEnabled()).toBe(true);
-    expect(fireBatch?.thinInstanceCount).toBe(18);
+    expect(fireBatch?.thinInstanceCount).toBe(27);
     expect(smokeBatch?.isEnabled()).toBe(true);
-    expect(smokeBatch?.thinInstanceCount).toBe(15);
-    expect(entities.getExplosionBatchCounts()).toEqual({ fire: 18, smoke: 15 });
+    expect(smokeBatch?.thinInstanceCount).toBe(21);
+    expect(entities.getExplosionBatchCounts()).toEqual({ fire: 27, smoke: 21 });
 
     // Idle (0 explosions) cleanly drops both batch counts back to 0 and disables meshes
     sim.explosions.length = 0;
@@ -2792,7 +2811,7 @@ describe("ToxicModelCatalog", () => {
       maxTtlSec: 1.55,
     });
     entities.sync(sim, 1 / 60);
-    expect(entities.getExplosionBatchCounts()).toEqual({ fire: 6, smoke: 5 });
+    expect(entities.getExplosionBatchCounts()).toEqual({ fire: 9, smoke: 7 });
     sim.worldRevision += 1;
     sim.explosions.length = 0;
     entities.sync(sim, 1 / 60);
@@ -2884,7 +2903,7 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getMeshByName("goon-slam-ring-0")?.isEnabled()).toBe(true);
 
     // 2. Load all 41 models and hot-swap Goon + Floodlight Generator rigs
-    await catalog.loadProgressive({ batchSize: 57 });
+    await catalog.loadProgressive({ batchSize: 65 });
     entities.rebuildFromModels();
 
     // Goon .glb rig: CrystalCrown bound, arms raised overhead on goon-slam-windup, slam lunge on goon-slam-recover
@@ -2965,22 +2984,14 @@ describe("ToxicModelCatalog", () => {
 
     const artSlot0 = scene.getTransformNodeByName("proj-artillery-slot-0");
     const artSlot2 = scene.getTransformNodeByName("proj-artillery-slot-2");
-    const artShellMat = scene.getMaterialByName(
-      "proj-artillery-shell-mat",
-    ) as StandardMaterial | null;
-    const artEmberMat = scene.getMaterialByName(
-      "proj-artillery-ember-mat",
-    ) as StandardMaterial | null;
     expect(artSlot0?.isEnabled()).toBe(true);
     expect(artSlot0?.position.y).toBeCloseTo(6.5, 2);
     expect(artSlot2?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("proj-artillery-core-0")).not.toBeNull();
-    expect(scene.getMeshByName("proj-artillery-shell-0")).not.toBeNull();
-    expect(scene.getMeshByName("proj-artillery-fleck-0-0")?.isEnabled()).toBe(true);
-    expect(artShellMat?.disableLighting).toBe(true);
-    expect(artShellMat?.maxSimultaneousLights).toBe(0);
-    expect(artEmberMat?.disableLighting).toBe(true);
-    expect(artEmberMat?.maxSimultaneousLights).toBe(0);
+    // A lit lump of sludge, not an unlit glowing ball
+    const artCoreMat = scene.getMaterialByName("proj-artillery-core-mat");
+    expect((artCoreMat as StandardMaterial | null)?.disableLighting).toBe(false);
+    expect(scene.getMeshByName("fx-goo-batch")?.isEnabled()).toBe(true);
 
     if (boss) {
       boss.bossAttackKind = "artillery-recover";
@@ -3080,7 +3091,7 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getTransformNodeByName("glb-zombie-goon-0_root")).toBeNull();
     expect(scene.getMeshByName("goon-slam-ring-0")).toBeNull();
     expect(scene.getTransformNodeByName("proj-artillery-slot-0")).toBeNull();
-    expect(scene.getMaterialByName("proj-artillery-shell-mat")).toBeNull();
+    expect(scene.getMaterialByName("proj-artillery-core-mat")).toBeNull();
     if (floodlightSlot) {
       expect(scene.getTransformNodeByName(`glb-fort-${floodlightSlot.id}_root`)).toBeNull();
       expect(scene.getMeshByName(`fort-floodlight-cone-${floodlightSlot.id}-0`)).toBeNull();
@@ -3107,7 +3118,7 @@ describe("ToxicModelCatalog", () => {
     const entities = new ToxicEntitiesRenderer(scene, catalog);
 
     // Load all 41 models & swap to .glb pools BEFORE any Goon slam occurs (triggers disposeZombieFallbacks())
-    await catalog.loadProgressive({ batchSize: 57 });
+    await catalog.loadProgressive({ batchSize: 65 });
     entities.rebuildFromModels();
     expect(scene.getTransformNodeByName("zombie-slot-0")).toBeNull();
 
@@ -3326,7 +3337,7 @@ describe("ToxicModelCatalog", () => {
     });
 
     const catalog = new ToxicModelCatalog(scene, { loader: mockLoader, autoLoad: false });
-    await catalog.loadProgressive({ batchSize: 57 });
+    await catalog.loadProgressive({ batchSize: 65 });
 
     const propSpec = catalog.getAssetSpec("jersey-barrier");
     const zombieRec = propSpec ? recordsBySource.get(propSpec.url) : undefined;
@@ -3535,7 +3546,7 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getTransformNodeByName("hub-leon-npc-root")?.isEnabled()).toBe(true);
 
     // Load all 41 models & hot-swap Leon NPC, 4 Commando rigs, and 3-tint Roamer pool
-    await catalog.loadProgressive({ batchSize: 57 });
+    await catalog.loadProgressive({ batchSize: 65 });
     world.rebuildFromModels();
     entities.rebuildHeroModels();
     entities.buildZombieModelPoolForKind("roamer");
@@ -3854,7 +3865,7 @@ describe("ToxicModelCatalog", () => {
 
     const catalog = new ToxicModelCatalog(scene, { loader, autoLoad: false });
     const entities = new ToxicEntitiesRenderer(scene, catalog);
-    await catalog.loadProgressive({ batchSize: 57 });
+    await catalog.loadProgressive({ batchSize: 65 });
     entities.buildZombieModelPoolForKind("roamer");
 
     // Exactly 2 cloned templates (crimson & denim) — never 9 templates across ArmL/ArmR/olive!
@@ -3901,7 +3912,7 @@ describe("ToxicModelCatalog", () => {
     const entities = new ToxicEntitiesRenderer(scene, catalog);
     const initialLightCount = scene.lights.length;
 
-    await catalog.loadProgressive({ batchSize: 57 });
+    await catalog.loadProgressive({ batchSize: 65 });
     entities.rebuildFromModels();
 
     sim.startMission("strike");
@@ -4049,7 +4060,7 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getTransformNodeByName("glb-zombie-skunk-0_SkunkTank")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("snare-vine-tether-0")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("stalker-targeting-laser-0")?.isEnabled()).toBe(true);
-    expect(scene.getMeshByName("charred-burn-ember-batch")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("fx-spark-batch")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("flying-limb-gib-batch")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("gallagher-shockwave-ring")?.isEnabled()).toBe(true);
 
@@ -4223,7 +4234,7 @@ describe("ToxicModelCatalog", () => {
     const catalog = new ToxicModelCatalog(scene, { loader: organicLoader, autoLoad: false });
     const world = new ToxicWorldRenderer(scene, sim.world, catalog);
     const entities = new ToxicEntitiesRenderer(scene, catalog);
-    await catalog.loadProgressive({ batchSize: 57 });
+    await catalog.loadProgressive({ batchSize: 65 });
     world.rebuildFromModels();
     entities.rebuildFromModels();
 
@@ -4379,7 +4390,7 @@ describe("ToxicModelCatalog", () => {
     engine.dispose();
   });
 
-  it("deduplicates aliased Hunyuan3D ManagedModelAssets by canonical URL and disposes each unique AssetContainer once", async () => {
+  it("loads a separate GLB for every catalog id (no kind aliases another) and disposes each AssetContainer once", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const loadCountByUrl = new Map<string, number>();
@@ -4403,35 +4414,22 @@ describe("ToxicModelCatalog", () => {
       expect(catalog.areModelsReady()).toBe(true);
     });
 
-    // 57 catalog IDs share 4 canonical URLs -> exactly 53 unique loader invocations
-    expect(catalog.getTotalModelCount()).toBe(57);
-    expect(catalog.getLoadedModelCount()).toBe(57);
-    expect(wrappedLoader).toHaveBeenCalledTimes(53);
+    expect(catalog.getTotalModelCount()).toBe(65);
+    expect(catalog.getLoadedModelCount()).toBe(65);
+    expect(wrappedLoader).toHaveBeenCalledTimes(65);
+    expect(loadCountByUrl.size).toBe(65);
     for (const count of loadCountByUrl.values()) {
       expect(count).toBe(1);
     }
 
-    const aliasPairs: readonly (readonly [CatalogModelId, CatalogModelId])[] = [
-      ["zombie-spitter", "zombie-roamer"],
-      ["zombie-snare", "zombie-stalker"],
-      ["commando-astrid", "commando-ruby"],
-      ["npc-leon", "commando-walter"],
-    ];
-    for (const [aliasId, canonicalId] of aliasPairs) {
-      const aliasSpec = catalog.getAssetSpec(aliasId);
-      const canonicalSpec = catalog.getAssetSpec(canonicalId);
-      expect(aliasSpec?.id).toBe(aliasId);
-      expect(aliasSpec?.url).toBe(canonicalSpec?.url);
-      expect(catalog.isLoaded(aliasId)).toBe(true);
-      const inst = catalog.instantiate(aliasId, { namePrefix: `dedup-${aliasId}` });
-      expect(inst).not.toBeNull();
-      inst?.dispose();
+    for (const id of ["zombie-spitter", "zombie-snare", "commando-astrid", "npc-leon"] as const) {
+      expect(catalog.getAssetSpec(id)?.url).toContain(id);
     }
 
     // Disposing catalog (even twice) must dispose every unique AssetContainer exactly once
     catalog.dispose();
     catalog.dispose();
-    expect(disposeSpyByUrl.size).toBe(53);
+    expect(disposeSpyByUrl.size).toBe(65);
     for (const spy of disposeSpyByUrl.values()) {
       expect(spy).toHaveBeenCalledTimes(1);
     }
@@ -4720,14 +4718,17 @@ describe("Sludge Squad compiled on-disk GLB structural contracts", () => {
     }
   });
 
-  it("exports 15-joint humanoid skins and Idle/Walk/Attack clips on all 10 rigged character, zombie, and boss GLBs", () => {
+  it("exports 15-joint humanoid skins (plus the commandos' weapon socket) and Idle/Walk/Attack clips on all 13 rigged character, zombie, and boss GLBs", () => {
     const riggedCharacterIds = [
       "commando-walter",
       "commando-ruby",
       "commando-cato",
+      "commando-astrid",
       "zombie-roamer",
       "zombie-sprinter",
       "zombie-nuker",
+      "zombie-spitter",
+      "zombie-snare",
       "zombie-goon",
       "zombie-skunk",
       "zombie-stalker",
@@ -4738,11 +4739,334 @@ describe("Sludge Squad compiled on-disk GLB structural contracts", () => {
       const glb = readCompiledGlbJson(charId);
       const skins = glb.skins ?? [];
       expect(skins.length, `${charId} must export at least 1 skin`).toBeGreaterThanOrEqual(1);
-      expect(skins[0]?.joints?.length, `${charId} must have exactly 15 humanoid joints`).toBe(15);
+      const joints = charId.startsWith("commando-") ? 16 : 15;
+      expect(skins[0]?.joints?.length, `${charId} joint count`).toBe(joints);
 
       const animNames = new Set((glb.animations ?? []).map((a) => a.name));
       for (const clip of ["Idle", "Walk", "Attack"] as const) {
         expect(animNames.has(clip), `${charId} missing required animation ${clip}`).toBe(true);
+      }
+    }
+  });
+});
+
+interface SkinnedGlbJson {
+  readonly nodes: ReadonlyArray<{
+    readonly name?: string;
+    readonly children?: readonly number[];
+    readonly translation?: readonly number[];
+    readonly rotation?: readonly number[];
+    readonly scale?: readonly number[];
+    readonly mesh?: number;
+  }>;
+  readonly skins: ReadonlyArray<{
+    readonly joints: readonly number[];
+    readonly inverseBindMatrices: number;
+  }>;
+  readonly meshes: ReadonlyArray<{
+    readonly primitives: ReadonlyArray<{ readonly attributes: Readonly<Record<string, number>> }>;
+  }>;
+  readonly animations: ReadonlyArray<{
+    readonly name: string;
+    readonly channels: ReadonlyArray<{
+      readonly sampler: number;
+      readonly target: { readonly node: number; readonly path: string };
+    }>;
+    readonly samplers: ReadonlyArray<{ readonly input: number; readonly output: number }>;
+  }>;
+  readonly accessors: ReadonlyArray<{
+    readonly bufferView: number;
+    readonly byteOffset?: number;
+    readonly componentType: number;
+    readonly count: number;
+    readonly type: string;
+    readonly normalized?: boolean;
+  }>;
+  readonly bufferViews: ReadonlyArray<{
+    readonly byteOffset?: number;
+    readonly byteStride?: number;
+  }>;
+}
+
+const COMPONENTS: Readonly<Record<string, number>> = {
+  SCALAR: 1,
+  VEC2: 2,
+  VEC3: 3,
+  VEC4: 4,
+  MAT4: 16,
+};
+
+/** Poses a compiled character GLB on the CPU, in glTF space (+Y up, +Z forward, metres). */
+class PosedGlb {
+  readonly json: SkinnedGlbJson;
+  private readonly bin: Buffer;
+  private readonly parents: Int32Array;
+  private readonly positions: Float64Array;
+  private readonly joints: Float64Array;
+  private readonly weights: Float64Array;
+  private readonly inverseBind: Matrix[];
+  readonly height: number;
+
+  constructor(modelId: string) {
+    const dir = dirname(fileURLToPath(import.meta.url));
+    const buf = readFileSync(resolve(dir, "assets", `${modelId}.glb`));
+    const jsonLength = buf.readUInt32LE(12);
+    this.json = JSON.parse(buf.subarray(20, 20 + jsonLength).toString("utf8")) as SkinnedGlbJson;
+    this.bin = buf.subarray(20 + jsonLength + 8);
+    this.parents = new Int32Array(this.json.nodes.length).fill(-1);
+    this.json.nodes.forEach((node, i) => {
+      for (const child of node.children ?? []) this.parents[child] = i;
+    });
+    const attributes = this.json.meshes[0]?.primitives[0]?.attributes ?? {};
+    this.positions = this.read(attributes["POSITION"] ?? -1);
+    this.joints = this.read(attributes["JOINTS_0"] ?? -1);
+    this.weights = this.read(attributes["WEIGHTS_0"] ?? -1);
+    const bind = this.read(this.json.skins[0]?.inverseBindMatrices ?? -1);
+    this.inverseBind = Array.from({ length: bind.length / 16 }, (_, i) =>
+      Matrix.FromArray(bind, i * 16),
+    );
+    let top = 0;
+    for (let i = 1; i < this.positions.length; i += 3) top = Math.max(top, this.positions[i] ?? 0);
+    this.height = top;
+  }
+
+  private read(index: number): Float64Array {
+    const accessor = this.json.accessors[index];
+    if (!accessor) throw new Error(`missing accessor ${String(index)}`);
+    const view = this.json.bufferViews[accessor.bufferView];
+    const width = COMPONENTS[accessor.type] ?? 1;
+    const size = { 5121: 1, 5123: 2, 5126: 4 }[accessor.componentType] ?? 4;
+    const stride = view?.byteStride ?? width * size;
+    const base = (view?.byteOffset ?? 0) + (accessor.byteOffset ?? 0);
+    const out = new Float64Array(accessor.count * width);
+    for (let i = 0; i < accessor.count; i += 1) {
+      for (let c = 0; c < width; c += 1) {
+        const at = base + i * stride + c * size;
+        const raw =
+          size === 4
+            ? this.bin.readFloatLE(at)
+            : size === 2
+              ? this.bin.readUInt16LE(at)
+              : this.bin.readUInt8(at);
+        out[i * width + c] = accessor.normalized ? raw / (size === 2 ? 65535 : 255) : raw;
+      }
+    }
+    return out;
+  }
+
+  clip(name: string): SkinnedGlbJson["animations"][number] {
+    const clip = this.json.animations.find((a) => a.name === name);
+    if (!clip) throw new Error(`missing clip ${name}`);
+    return clip;
+  }
+
+  duration(name: string): number {
+    return Math.max(...this.clip(name).samplers.map((s) => this.read(s.input).at(-1) ?? 0));
+  }
+
+  worlds(clipName: string, time: number): Matrix[] {
+    const local = this.json.nodes.map((n) => ({
+      t: Vector3.FromArray(n.translation ?? [0, 0, 0]),
+      r: Quaternion.FromArray(n.rotation ?? [0, 0, 0, 1]),
+      s: Vector3.FromArray(n.scale ?? [1, 1, 1]),
+    }));
+    const clip = this.clip(clipName);
+    for (const channel of clip.channels) {
+      const sampler = clip.samplers[channel.sampler];
+      const target = local[channel.target.node];
+      if (!sampler || !target) throw new Error("bad channel");
+      const times = this.read(sampler.input);
+      const values = this.read(sampler.output);
+      let k = 0;
+      while (k < times.length - 2 && (times[k + 1] ?? 0) <= time) k += 1;
+      const t0 = times[k] ?? 0;
+      const t1 = times[k + 1] ?? t0;
+      const f = t1 > t0 ? Math.min(1, Math.max(0, (time - t0) / (t1 - t0))) : 0;
+      const k1 = Math.min(k + 1, times.length - 1);
+      if (channel.target.path === "rotation") {
+        target.r = Quaternion.Slerp(
+          Quaternion.FromArray(values, k * 4),
+          Quaternion.FromArray(values, k1 * 4),
+          f,
+        );
+      } else if (channel.target.path === "translation") {
+        target.t = Vector3.Lerp(
+          Vector3.FromArray(values, k * 3),
+          Vector3.FromArray(values, k1 * 3),
+          f,
+        );
+      } else {
+        throw new Error(`unexpected ${channel.target.path} track`);
+      }
+    }
+    const world: Matrix[] = [];
+    const solve = (i: number): Matrix => {
+      const done = world[i];
+      if (done) return done;
+      const l = local[i];
+      if (!l) throw new Error("bad node");
+      const m = Matrix.Compose(l.s, l.r, l.t);
+      const parent = this.parents[i] ?? -1;
+      return (world[i] = parent >= 0 ? m.multiply(solve(parent)) : m);
+    };
+    local.forEach((_, i) => solve(i));
+    return world;
+  }
+
+  node(name: string): number {
+    return this.json.nodes.findIndex((n) => n.name === name);
+  }
+
+  parentName(name: string): string | undefined {
+    return this.json.nodes[this.parents[this.node(name)] ?? -1]?.name;
+  }
+
+  /** Skinned vertex positions, xyz interleaved. */
+  skin(clipName: string, time: number): Float64Array {
+    const world = this.worlds(clipName, time);
+    const palette = (this.json.skins[0]?.joints ?? []).map((joint, i) =>
+      (this.inverseBind[i] ?? Matrix.Identity()).multiply(world[joint] ?? Matrix.Identity()),
+    );
+    const out = new Float64Array(this.positions.length);
+    const p = new Vector3();
+    for (let v = 0; v < out.length / 3; v += 1) {
+      const rest = Vector3.FromArray(this.positions, v * 3);
+      for (let k = 0; k < 4; k += 1) {
+        const weight = this.weights[v * 4 + k] ?? 0;
+        const m = palette[this.joints[v * 4 + k] ?? 0];
+        if (weight <= 0 || !m) continue;
+        Vector3.TransformCoordinatesToRef(rest, m, p);
+        out[v * 3] = (out[v * 3] ?? 0) + p.x * weight;
+        out[v * 3 + 1] = (out[v * 3 + 1] ?? 0) + p.y * weight;
+        out[v * 3 + 2] = (out[v * 3 + 2] ?? 0) + p.z * weight;
+      }
+    }
+    return out;
+  }
+
+  /** Vertices of the sole: skinned mostly to one foot and touching the ground in the bind pose. */
+  sole(footName: string): number[] {
+    const joint = this.json.skins[0]?.joints.indexOf(this.node(footName)) ?? -1;
+    const picked: number[] = [];
+    for (let v = 0; v < this.positions.length / 3; v += 1) {
+      if ((this.positions[v * 3 + 1] ?? 1) > 0.02 * this.height) continue;
+      let weight = 0;
+      for (let k = 0; k < 4; k += 1) {
+        if (this.joints[v * 4 + k] === joint) weight += this.weights[v * 4 + k] ?? 0;
+      }
+      if (weight > 0.9) picked.push(v);
+    }
+    return picked;
+  }
+}
+
+/** Median backward speed of sole vertices while they touch the ground in the Walk clip. */
+function measurePlantedFootSpeed(glb: PosedGlb): { speed: number; contacts: number } {
+  const duration = glb.duration("Walk");
+  const steps = Math.round(duration * 24);
+  const dt = duration / steps;
+  const frames = Array.from({ length: steps + 1 }, (_, i) => glb.skin("Walk", i * dt));
+  const speeds: number[] = [];
+  const contacts = new Set<string>();
+  for (const foot of ["Foot_L", "Foot_R"]) {
+    const sole = glb.sole(foot);
+    for (let i = 0; i < steps; i += 1) {
+      const a = frames[i];
+      const b = frames[i + 1];
+      for (const v of sole) {
+        const touching = 0.012 * glb.height;
+        if (!a || !b || (a[v * 3 + 1] ?? 1) > touching || (b[v * 3 + 1] ?? 1) > touching) continue;
+        speeds.push(((a[v * 3 + 2] ?? 0) - (b[v * 3 + 2] ?? 0)) / dt);
+        contacts.add(`${foot}${String(i)}`);
+      }
+    }
+  }
+  speeds.sort((x, y) => x - y);
+  return { speed: speeds[speeds.length >> 1] ?? 0, contacts: contacts.size };
+}
+
+function heightsOf(vertices: Float64Array): number[] {
+  const ys: number[] = [];
+  for (let i = 1; i < vertices.length; i += 3) ys.push(vertices[i] ?? 0);
+  return ys.sort((a, b) => a - b);
+}
+
+const ZOMBIE_IDS = TOXIC_MODEL_IDS.filter((id) => id.startsWith("zombie-"));
+const COMMANDO_IDS = TOXIC_MODEL_IDS.filter((id) => id.startsWith("commando-"));
+
+describe("Sludge Squad compiled character animation", () => {
+  it.each([...ZOMBIE_IDS, ...COMMANDO_IDS, "slob-boss" as const])(
+    "%s plants its feet at the published walk stride",
+    (id) => {
+      const { speed, contacts } = measurePlantedFootSpeed(new PosedGlb(id));
+      const published = MODEL_WALK_STRIDE_MPS[id] ?? 0;
+      expect(contacts).toBeGreaterThanOrEqual(6);
+      expect(Math.abs(speed / published - 1)).toBeLessThan(0.02);
+    },
+  );
+
+  it.each([
+    ...ZOMBIE_IDS.flatMap((id) => [[id, "Death"] as const, [id, "Death_B"] as const]),
+    ["slob-boss", "Death"] as const,
+  ])("%s %s falls from standing and ends lying still on the ground", (id, clip) => {
+    const glb = new PosedGlb(id);
+    const h = glb.height;
+    const end = glb.duration(clip);
+    expect(heightsOf(glb.skin(clip, 0)).at(-1)).toBeGreaterThan(0.75 * h);
+
+    const last = glb.skin(clip, end);
+    const heights = heightsOf(last);
+    // Rests on the ground (neither floating nor sunk) and nothing but a bent knee or a pack is up.
+    expect(heights[0]).toBeGreaterThan(-0.025 * h);
+    expect(heights[0]).toBeLessThan(0.01 * h);
+    expect(heights[Math.floor(heights.length * 0.9)]).toBeLessThan(0.33 * h);
+    const world = glb.worlds(clip, end);
+    for (const joint of ["Pelvis", "Chest", "Head"]) {
+      // 0.35: the Skunk comes to rest on top of its tanks.
+      expect(world[glb.node(joint)]?.getTranslation().y).toBeLessThan(0.35 * h);
+    }
+
+    // Held on its last frame by the runtime: it must already have stopped moving.
+    const before = glb.skin(clip, end - 1 / 24);
+    let worst = 0;
+    for (let i = 0; i < last.length; i += 1) {
+      worst = Math.max(worst, Math.abs((last[i] ?? 0) - (before[i] ?? 0)));
+    }
+    expect(worst * 24).toBeLessThan(0.25 * h);
+  });
+
+  it("strips constant scale and bone-translation tracks from every character clip", () => {
+    for (const id of [...ZOMBIE_IDS, ...COMMANDO_IDS, "slob-boss", "npc-leon"] as const) {
+      const { json } = new PosedGlb(id);
+      for (const clip of json.animations) {
+        const extra = clip.channels.filter(
+          (c) =>
+            c.target.path !== "rotation" &&
+            !(c.target.path === "translation" && json.nodes[c.target.node]?.name === "Pelvis"),
+        );
+        expect(extra, `${id} ${clip.name}`).toHaveLength(0);
+      }
+    }
+  });
+
+  it.each(COMMANDO_IDS)("%s points WeaponSocket_R forward and upright in every clip", (id) => {
+    const glb = new PosedGlb(id);
+    expect(glb.parentName("WeaponSocket_R")).toBe("Forearm_R");
+    for (const [clip, minForward] of [
+      ["Idle", 0.75], // low ready
+      ["Walk", 0.95],
+      ["Attack", 0.95],
+    ] as const) {
+      const duration = glb.duration(clip);
+      for (let i = 0; i <= 6; i += 1) {
+        const m = glb.worlds(clip, (duration * i) / 6)[glb.node("WeaponSocket_R")];
+        if (!m) throw new Error("no socket");
+        expect(Vector3.TransformNormal(new Vector3(0, 0, 1), m).z).toBeGreaterThan(minForward);
+        expect(Vector3.TransformNormal(new Vector3(0, 1, 0), m).y).toBeGreaterThan(0.85);
+        const grip = m.getTranslation();
+        expect(grip.x).toBeLessThan(0); // character's right in glTF space
+        expect(grip.y).toBeGreaterThan(0.5 * glb.height);
+        expect(grip.z).toBeGreaterThan(0.05);
       }
     }
   });

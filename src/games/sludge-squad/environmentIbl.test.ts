@@ -6,6 +6,7 @@ import {
   InternalTexture,
   InternalTextureSource,
 } from "@babylonjs/core/Materials/Textures/internalTexture";
+import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { RawCubeTexture } from "@babylonjs/core/Materials/Textures/rawCubeTexture";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { Scene } from "@babylonjs/core/scene";
@@ -13,6 +14,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   applyOperationColorGrading,
   buildTwilightCubeFaces,
+  collectGlowMeshes,
   getBiomeEnvironmentIntensity,
   includeMeshInGlow,
   setupPs3Environment,
@@ -390,27 +392,35 @@ describe("environmentIbl PS3 Twilight IBL, ACES grading & GlowLayer", () => {
     expect(typeof registrar.registerShadowCaster).toBe("function");
     expect(typeof registrar.unregisterShadowCaster).toBe("function");
 
-    // Verify biome IBL cubemap switching caches per-biome cubemaps and disposes every single one cleanly
-    const dayTex = bundle.setBiome?.("church-daylight");
-    expect(dayTex).toBeInstanceOf(RawCubeTexture);
-    expect(scene.environmentTexture).toBe(dayTex);
+    // Biome switches refill the one cube texture in place, so no material is marked dirty
+    const envTex = bundle.envTexture;
+    const lit = new StandardMaterial("lit", scene);
+    let dirtyCalls = 0;
+    lit.markAsDirty = () => {
+      dirtyCalls += 1;
+    };
+    const valleySh = envTex?.sphericalPolynomial;
+    let uploads = 0;
+    engine.updateRawCubeTexture = () => {
+      uploads += 1;
+    };
+    expect(bundle.setBiome?.("church-daylight")).toBe(envTex);
+    expect(scene.environmentTexture).toBe(envTex);
     expect(scene.environmentIntensity).toBeCloseTo(0.92, 3);
-    expect(bundle.setBiome?.("church-daylight")).toBe(dayTex);
+    const daylightSh = envTex?.sphericalPolynomial;
+    expect(daylightSh?.y.y).not.toBeCloseTo(valleySh?.y.y ?? 0, 3);
+    expect(uploads).toBe(1);
+    bundle.setBiome?.("church-daylight");
+    expect(uploads).toBe(1);
 
-    const sunriseTex = bundle.setBiome?.("motel-sunrise");
-    expect(sunriseTex).toBeInstanceOf(RawCubeTexture);
-    expect(sunriseTex).not.toBe(dayTex);
-    expect(scene.environmentTexture).toBe(sunriseTex);
-
-    const cataclysmTex = bundle.setBiome?.("cataclysm-crimson");
-    expect(cataclysmTex).toBeInstanceOf(RawCubeTexture);
-    expect(scene.environmentTexture).toBe(cataclysmTex);
-
-    const hubTex = bundle.setBiome?.("hub-sunset");
-    expect(hubTex).toBeInstanceOf(RawCubeTexture);
-    expect(scene.environmentTexture).toBe(hubTex);
-    expect(bundle.envTexture).toBe(hubTex);
-    expect(scene.textures.filter((t) => t instanceof RawCubeTexture)).toHaveLength(5);
+    bundle.setBiome?.("motel-sunrise");
+    bundle.setBiome?.("cataclysm-crimson");
+    bundle.setBiome?.("hub-sunset");
+    expect(uploads).toBe(4);
+    expect(envTex?.sphericalPolynomial).not.toBe(daylightSh);
+    expect(dirtyCalls).toBe(0);
+    expect(scene.textures.filter((t) => t instanceof RawCubeTexture)).toHaveLength(1);
+    lit.dispose();
 
     // Clean, idempotent disposal leaves zero leaked environment textures or effect layers
     bundle.dispose();
@@ -423,5 +433,36 @@ describe("environmentIbl PS3 Twilight IBL, ACES grading & GlowLayer", () => {
       bundle.dispose();
     }).not.toThrow();
     expect(scene.environmentTexture).toBeNull();
+  });
+
+  it("lists only allowlisted meshes, or instances of them, for the glow pass", () => {
+    const scene = new Scene(trackEngine(new NullEngine()));
+    const lamp = CreateBox("lamp", {}, scene);
+    const wall = CreateBox("wall", {}, scene);
+    const proto = CreateBox("proto", {}, scene);
+    const instance = proto.createInstance("instance");
+    const stale = CreateBox("stale", {}, scene);
+    const allowlist = new Set([lamp.uniqueId, proto.uniqueId, stale.uniqueId]);
+    const out = [wall, wall, wall, wall];
+
+    // Only the first `activeLength` entries are live: Babylon keeps old meshes past the end.
+    const result = collectGlowMeshes([wall, lamp, instance, stale], 3, allowlist, out);
+
+    expect(result).toBe(out);
+    expect(result.map((mesh) => mesh.name)).toEqual(["lamp", "instance"]);
+  });
+
+  it("grades the given post-process settings and leaves the scene's own settings alone", () => {
+    const scene = new Scene(trackEngine(new NullEngine()));
+    applyOperationColorGrading(scene, "sludge-valley");
+    let sceneChanges = 0;
+    scene.imageProcessingConfiguration.onUpdateParameters.add(() => {
+      sceneChanges += 1;
+    });
+    const grading = new ImageProcessingConfiguration();
+    applyOperationColorGrading(scene, "red-tide", undefined, grading);
+    expect(sceneChanges).toBe(0);
+    expect(grading.toneMappingEnabled).toBe(true);
+    expect(grading.exposure).not.toBe(1);
   });
 });

@@ -35,9 +35,11 @@ import { mountSludgeSquad } from "./index.ts";
 import { TOXIC_MODEL_IDS, ToxicModelCatalog } from "./modelCatalog.ts";
 import {
   createTransparentSubMeshComparator,
+  estimateTextureBytes,
   supportsGpuPostProcessing,
 } from "./sceneController.ts";
 import { SludgeSquadSimulation } from "./simulation.ts";
+import type { SimEvent } from "./types.ts";
 import { loadProgress } from "./storage.ts";
 import { ToxicViewmodelRenderer } from "./viewmodels.ts";
 import { ToxicWorldRenderer } from "./worldBuilder.ts";
@@ -583,7 +585,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect(initialState?.["mode"]).toBe("hub");
     expect(initialState?.["hubModal"]).toBe("none");
     expect(initialState?.["operationId"]).toBe("sludge-valley");
-    expect(initialState?.["totalModels"]).toBe(57);
+    expect(initialState?.["totalModels"]).toBe(TOXIC_MODEL_IDS.length);
     expect(initialState?.["totalModels"]).toBe(TOXIC_MODEL_IDS.length);
     expect(initialState?.["modelsReady"]).toBe(true);
     expect(Number(initialState?.["activeLights"])).toBeLessThanOrEqual(4);
@@ -853,7 +855,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     await vi.waitFor(() => {
       expect(debug.getState()?.["modelsReady"]).toBe(true);
     });
-    expect(debug.getState()?.["loadedModels"]).toBe(57);
+    expect(debug.getState()?.["loadedModels"]).toBe(TOXIC_MODEL_IDS.length);
     expect(debug.getState()?.["totalModels"]).toBe(TOXIC_MODEL_IDS.length);
 
     const active = debug.getActive();
@@ -1197,6 +1199,8 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
       activeIntervals = Math.max(0, activeIntervals - 1);
     });
 
+    const syncLoops = vi.spyOn(SludgeSquadAudio.prototype, "syncContinuous");
+
     let activeOscillators = 0;
     const makeParam = () => ({
       value: 0,
@@ -1279,11 +1283,14 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
 
       // Enter Maverick so continuous storm/engine audio is active during normal play
       active?.actions?.["enterVehicle"]?.();
-      expect(activeIntervals).toBeGreaterThan(0);
+      const lastLoops = () => syncLoops.mock.calls.at(-1)?.[0];
+      expect(lastLoops()).toMatchObject({ engineActive: true, rainActive: true });
 
       // Opening the Debug Panel pauses audio cleanly
       active?.onPanelOpenChange?.(true);
       expect(debug.getState()?.["debugPanelPaused"]).toBe(true);
+      const silent = { music: "silent", engineActive: false, rainActive: false };
+      expect(lastLoops()).toMatchObject(silent);
       expect(activeIntervals).toBe(0);
       expect(activeOscillators).toBe(0);
 
@@ -1291,6 +1298,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
       debug.invoke("stepFrame");
       active?.actions?.["stepFrame"]?.(0.016);
       expect(debug.getState()?.["debugPanelPaused"]).toBe(true);
+      expect(lastLoops()).toMatchObject(silent);
       expect(activeIntervals).toBe(0);
       expect(activeOscillators).toBe(0);
 
@@ -1339,6 +1347,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     } finally {
       setIntervalSpy.mockRestore();
       clearIntervalSpy.mockRestore();
+      syncLoops.mockRestore();
     }
   });
 
@@ -1500,7 +1509,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect(debug.getState()?.["loading"]).toBe(false);
     expect(debug.getState()?.["loadingProgress"]).toBe(1);
     expect(debug.getState()?.["modelsReady"]).toBe(true);
-    expect(debug.getState()?.["loadedModels"]).toBe(57);
+    expect(debug.getState()?.["loadedModels"]).toBe(TOXIC_MODEL_IDS.length);
     expect(debug.getState()?.["loadedModels"]).toBe(TOXIC_MODEL_IDS.length);
     expect(debug.getState()?.["mode"]).toBe("hub");
     expect(loadingOverlay?.classList.contains("visible")).toBe(false);
@@ -1538,6 +1547,57 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect(steerVeh.wheelSpin).toBeCloseTo(7.25, 2);
 
     handle.dispose();
+  });
+
+  it("keeps the loading screen up until combat audio is in, but not for a download that hangs", async () => {
+    for (const outcome of ["arrives", "hangs"] as const) {
+      const { container } = installDomHarness();
+      const debug = new DebugRegistry();
+      const input = createChannelAwareInput();
+      let pending = true;
+      const pendingSpy = vi
+        .spyOn(SludgeSquadAudio.prototype, "isCombatAudioPending")
+        .mockImplementation(() => pending);
+      let nowMs = 1000;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => nowMs);
+      const frames: (() => void)[] = [];
+      const handle = mountSludgeSquad(
+        container,
+        {
+          input: input.reader,
+          pollInput: () => input.reader.getSnapshot(),
+          returnToLauncher: vi.fn(),
+          debug,
+          getAudioContext: () => null,
+        },
+        {
+          engineFactory: () => new NullEngine(),
+          modelLoader: createMockModelLoader().loader,
+          storage: createMemoryStorage(),
+          progressiveLoading: true,
+          yieldFrame: () => new Promise<void>((resolve) => frames.push(resolve)),
+        },
+      );
+      const loading = () => debug.getState()?.["loading"] === true;
+      const turn = async (count: number) => {
+        for (let i = 0; i < count && loading(); i += 1) {
+          frames.shift()?.();
+          await Promise.resolve();
+          await Promise.resolve();
+        }
+      };
+      await turn(400);
+      expect(pendingSpy).toHaveBeenCalled();
+      expect(loading(), outcome).toBe(true);
+
+      if (outcome === "arrives") pending = false;
+      else nowMs += 60_000;
+      await turn(3);
+      expect(loading(), outcome).toBe(false);
+      handle.dispose();
+      pendingSpy.mockRestore();
+      clock.mockRestore();
+    }
   });
 
   it("allows cancel mid-load to return to launcher and disposes pending progressive startup cleanly", async () => {
@@ -1869,6 +1929,8 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
       justPressed: { bumperLeft: true },
     });
     debug.invoke("stepFrame");
+    inputCtrl.setGamepad({});
+    for (let i = 0; i < 8; i += 1) debug.invoke("stepFrame");
     expect(getPlayer().grenades).toBe(initialGrenades - 1);
 
     // Advance past grenade cooldown (~1s) before throwing via PC G / 4 (kb.dpadLeft)
@@ -1883,6 +1945,8 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
       justPressed: { dpadLeft: true },
     });
     debug.invoke("stepFrame");
+    inputCtrl.setKeyboard({});
+    for (let i = 0; i < 8; i += 1) debug.invoke("stepFrame");
     expect(getPlayer().grenades).toBe(initialGrenades - 2);
 
     handle.dispose();
@@ -2081,6 +2145,8 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     // Fallback gamepad LB throws a grenade
     inputCtrl.setJustPressed({ bumperLeft: true });
     debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    for (let i = 0; i < 8; i += 1) debug.invoke("stepFrame");
     expect(getPlayer().grenades).toBe(initialGrenades - 1);
 
     handle.dispose();
@@ -2893,7 +2959,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     );
 
     const actions1 = debug.getActive()?.actions;
-    expect(debug.getState()?.["totalModels"]).toBe(57);
+    expect(debug.getState()?.["totalModels"]).toBe(TOXIC_MODEL_IDS.length);
     expect(debug.getState()?.["audioMuted"]).toBe(false);
     expect(debug.getState()?.["lookSensitivity"]).toBe("medium");
     expect(debug.getState()?.["invertY"]).toBe(false);
@@ -3015,7 +3081,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
           explosionSmokeInstances: number;
         }
       | undefined;
-    expect(renderStats?.totalModels).toBe(57);
+    expect(renderStats?.totalModels).toBe(TOXIC_MODEL_IDS.length);
     expect(renderStats?.activeLights).toBeLessThanOrEqual(4);
     expect(typeof renderStats?.activeMeshes).toBe("number");
     expect(typeof renderStats?.drawCalls).toBe("number");
@@ -4171,7 +4237,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     }
   });
 
-  it("supports un-chorded non-ADS KBM Crouch/Dodge/Ping/Medkit, Barracks Jukebox keyboard nav, and 5th PERSONALIZATION tab", () => {
+  it("keeps Shift for sprint only and puts dodge/crouch/ping/medkit on the held-aim chord, plus Barracks Jukebox keyboard nav, and 5th PERSONALIZATION tab", () => {
     const { container } = installDomHarness();
     const debug = new DebugRegistry();
     const inputCtrl = createChannelAwareInput();
@@ -4228,108 +4294,113 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     );
     inputCtrl.setKeyboard({});
 
-    // 3. Un-chorded non-ADS KBM Crouch (stationary Shift), Dodge (strafe Shift), Ping (Shift+Q), Medkit (Shift+G)
+    // 3. Shift only sprints. Space, Q and G keep their plain meaning while it is held.
     actions?.["startMission"]?.("strike", "sludge-valley");
     debug.invoke("stepFrame");
+    const player = () =>
+      debug.getState()?.["player"] as {
+        crouching: boolean;
+        dodgeSec: number;
+        grenades: number;
+        hp: number;
+        activeWeapon: string;
+        sprinting: boolean;
+        y: number;
+      };
+    const settle = (frames: number) => {
+      inputCtrl.setKeyboard({});
+      for (let f = 0; f < frames; f += 1) {
+        debug.invoke("stepFrame");
+      }
+    };
+    const shift = { stickLeft: true, bumperLeft: true } as const;
+    const aim = { triggerLeft: true } as const;
 
-    // Stationary Shift tap-release toggles crouch without ADS (holding Shift alone does not misfire)
-    inputCtrl.setKeyboard({
-      held: { stickLeft: true, bumperLeft: true },
-      justPressed: { stickLeft: true, bumperLeft: true },
-    });
+    // A lone Shift tap does nothing
+    inputCtrl.setKeyboard({ held: shift, justPressed: shift });
     debug.invoke("stepFrame");
-    expect((debug.getState()?.["player"] as { crouching: boolean }).crouching).toBe(false);
-    inputCtrl.setKeyboard({});
-    debug.invoke("stepFrame");
-    expect((debug.getState()?.["player"] as { crouching: boolean }).crouching).toBe(true);
+    settle(1);
+    expect(player().crouching).toBe(false);
 
-    // Strafing Shift alone never misfires dodge; Shift+Space while moving triggers directional Dodge
+    // Sprint + Space jumps, never dodges
+    const groundY = player().y;
     inputCtrl.setKeyboard({
-      moveX: 1,
-      held: { stickLeft: true, bumperLeft: true },
-      justPressed: { stickLeft: true, bumperLeft: true },
-    });
-    debug.invoke("stepFrame");
-    expect(
-      (debug.getState()?.["player"] as { crouching: boolean; dodgeSec: number }).dodgeSec,
-    ).toBe(0);
-    expect((debug.getState()?.["player"] as { crouching: boolean }).crouching).toBe(true);
-    inputCtrl.setKeyboard({
-      moveX: 1,
-      held: { stickLeft: true, bumperLeft: true, confirm: true },
+      moveY: -1,
+      held: { ...shift, confirm: true },
       justPressed: { confirm: true },
     });
     debug.invoke("stepFrame");
-    expect(
-      (debug.getState()?.["player"] as { crouching: boolean; dodgeSec: number }).dodgeSec,
-    ).toBeGreaterThan(0);
-    expect((debug.getState()?.["player"] as { crouching: boolean }).crouching).toBe(false);
-    inputCtrl.setKeyboard({});
-    debug.invoke("stepFrame");
+    expect(player().dodgeSec).toBe(0);
+    settle(6);
+    expect(player().y).toBeGreaterThan(groundY + 0.2);
+    settle(80);
 
-    // Multi-frame Shift+Q chord (press Shift -> hold Shift + tap Q -> release Shift) NEVER misfires crouch or dodge
-    for (let f = 0; f < 40; f += 1) {
-      debug.invoke("stepFrame");
-    }
-    expect(
-      (debug.getState()?.["player"] as { crouching: boolean; dodgeSec: number }).crouching,
-    ).toBe(false);
-    expect((debug.getState()?.["player"] as { dodgeSec: number }).dodgeSec).toBe(0);
+    // Sprint + G throws, never spends the medkit
+    const grenadesBefore = player().grenades;
+    actions?.["setPlayerHp"]?.(70);
+    const medkitsBefore = debug.getState()?.["medkits"];
     inputCtrl.setKeyboard({
-      held: { stickLeft: true, bumperLeft: true },
-      justPressed: { stickLeft: true, bumperLeft: true },
+      moveY: -1,
+      held: { ...shift, dpadLeft: true },
+      justPressed: { dpadLeft: true },
     });
     debug.invoke("stepFrame");
-    expect((debug.getState()?.["player"] as { crouching: boolean }).crouching).toBe(false);
+    settle(8);
+    expect(player().grenades).toBe(grenadesBefore - 1);
+    expect(debug.getState()?.["medkits"]).toBe(medkitsBefore);
+
+    // Sprint + Q swaps, never pings
     inputCtrl.setKeyboard({
-      held: { stickLeft: true, bumperLeft: true, actionTertiary: true },
+      moveY: -1,
+      held: { ...shift, actionTertiary: true },
+      justPressed: { actionTertiary: true },
+    });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["activePing"]).toBeNull();
+    expect(player().activeWeapon).not.toBe("assault-rifle");
+    settle(60);
+
+    // Aim + Space: crouch when still, dodge when moving
+    inputCtrl.setKeyboard({ held: { ...aim, confirm: true }, justPressed: { confirm: true } });
+    debug.invoke("stepFrame");
+    expect(player().crouching).toBe(true);
+    expect(player().dodgeSec).toBe(0);
+    settle(2);
+    inputCtrl.setKeyboard({
+      moveX: 1,
+      held: { ...aim, confirm: true },
+      justPressed: { confirm: true },
+    });
+    debug.invoke("stepFrame");
+    expect(player().dodgeSec).toBeGreaterThan(0);
+    settle(60);
+
+    // Aim + Q pings without swapping, aim + G heals without throwing
+    const weaponBefore = player().activeWeapon;
+    inputCtrl.setKeyboard({
+      held: { ...aim, actionTertiary: true },
       justPressed: { actionTertiary: true },
     });
     debug.invoke("stepFrame");
     expect(debug.getState()?.["activePing"]).not.toBeNull();
-    expect((debug.getState()?.["player"] as { activeWeapon: string }).activeWeapon).toBe(
-      "assault-rifle",
-    );
-    expect((debug.getState()?.["player"] as { crouching: boolean }).crouching).toBe(false);
-    expect((debug.getState()?.["player"] as { dodgeSec: number }).dodgeSec).toBe(0);
-    inputCtrl.setKeyboard({});
+    expect(player().activeWeapon).toBe(weaponBefore);
+    const grenadesBeforeHeal = player().grenades;
+    actions?.["setPlayerHp"]?.(60);
+    inputCtrl.setKeyboard({ held: { ...aim, dpadLeft: true }, justPressed: { dpadLeft: true } });
     debug.invoke("stepFrame");
-    expect((debug.getState()?.["player"] as { crouching: boolean }).crouching).toBe(false);
+    expect(player().grenades).toBe(grenadesBeforeHeal);
+    expect(player().hp).toBeGreaterThan(60);
 
-    // Multi-frame Shift+G chord while strafing (press Shift -> hold Shift + tap G -> release Shift) NEVER misfires dodge or crouch
-    actions?.["setPlayerHp"]?.(70);
-    const grenadesBefore = (debug.getState()?.["player"] as { grenades: number }).grenades;
-    inputCtrl.setKeyboard({
-      moveX: -1,
-      held: { stickLeft: true, bumperLeft: true },
-      justPressed: { stickLeft: true, bumperLeft: true },
+    // The same chord on a gamepad is not a chord: LT + Y is still a weapon swap
+    settle(2);
+    const padWeaponBefore = player().activeWeapon;
+    inputCtrl.setGamepad({
+      held: { triggerLeft: true, actionTertiary: true },
+      justPressed: { actionTertiary: true },
     });
     debug.invoke("stepFrame");
-    expect((debug.getState()?.["player"] as { dodgeSec: number }).dodgeSec).toBe(0);
-    expect((debug.getState()?.["player"] as { crouching: boolean }).crouching).toBe(false);
-    inputCtrl.setKeyboard({
-      moveX: -1,
-      held: { stickLeft: true, bumperLeft: true, dpadLeft: true },
-      justPressed: { dpadLeft: true },
-    });
-    debug.invoke("stepFrame");
-    inputCtrl.setKeyboard({});
-    debug.invoke("stepFrame");
-    expect((debug.getState()?.["player"] as { grenades: number }).grenades).toBe(grenadesBefore);
-    expect((debug.getState()?.["player"] as { hp: number }).hp).toBe(150);
-    expect((debug.getState()?.["player"] as { dodgeSec: number }).dodgeSec).toBe(0);
-    expect((debug.getState()?.["player"] as { crouching: boolean }).crouching).toBe(false);
-
-    // Sprinting forward with Shift then releasing Shift while stopping NEVER misfires crouch
-    inputCtrl.setKeyboard({
-      moveY: -1,
-      held: { stickLeft: true, bumperLeft: true },
-      justPressed: { stickLeft: true, bumperLeft: true },
-    });
-    debug.invoke("stepFrame");
-    inputCtrl.setKeyboard({});
-    debug.invoke("stepFrame");
-    expect((debug.getState()?.["player"] as { crouching: boolean }).crouching).toBe(false);
+    inputCtrl.setGamepad({});
+    expect(player().activeWeapon).not.toBe(padWeaponBefore);
 
     handle.dispose();
   });
@@ -4683,7 +4754,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect(diag.activeSkinnedZombies).toBe(0);
     expect(diag.playingZombieClips).toEqual([]);
 
-    // Bots (Squadmates): Idle -> Walk -> Attack (held across burst gap) -> Hub hard-stop
+    // Bots (Squadmates): Idle -> Walk -> shooting on the move -> Attack (held across burst gap) -> Hub hard-stop
     const mate0 = sim.squadmates[0];
     expect(mate0).toBeDefined();
     if (mate0) {
@@ -4709,13 +4780,15 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
 
       mate0.fireFlashSec = 0.08;
       entities.sync(sim, 1 / 60);
-      expect(entities.getRigDiagnostics().playingBotClips[0]).toBe("Attack");
+      expect(entities.getRigDiagnostics().playingBotClips[0]).toBe("WalkAttack");
 
-      // Fire flash ends -> Attack pose smoothly held during 0.35s hold window (sync clamps dt <= 0.1s)
+      // Fire flash ends -> aim held for 0.35s, on standing legs once the steps stop (sync clamps dt <= 0.1s)
       mate0.fireFlashSec = 0;
-      entities.sync(sim, 0.1);
+      for (let f = 0; f < 3; f += 1) {
+        entities.sync(sim, 0.1);
+      }
       expect(entities.getRigDiagnostics().playingBotClips[0]).toBe("Attack");
-      for (let f = 0; f < 4; f += 1) {
+      for (let f = 0; f < 2; f += 1) {
         entities.sync(sim, 0.1);
       }
       expect(entities.getRigDiagnostics().playingBotClips[0]).toBe("Idle");
@@ -5256,5 +5329,315 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     catalog.dispose();
     scene.dispose();
     engine.dispose();
+  });
+
+  describe("controller input and feedback", () => {
+    /** Mounts a mission, then stops the simulation so each frame shows only what the controller did. */
+    function mountFrozenMission(modelLoader?: ModelContainerLoader) {
+      const { container, rawContainer } = installDomHarness();
+      const debug = new DebugRegistry();
+      const inputCtrl = createChannelAwareInput();
+      const stepSpy = vi.spyOn(SludgeSquadSimulation.prototype, "step");
+      const handle = mountSludgeSquad(
+        container,
+        {
+          input: inputCtrl.reader,
+          pollInput: () => inputCtrl.reader.getSnapshot(),
+          returnToLauncher: vi.fn(),
+          debug,
+          getAudioContext: () => null,
+        },
+        {
+          engineFactory: () => new NullEngine(),
+          storage: createMemoryStorage(),
+          startInTitle: false,
+          ...(modelLoader ? { modelLoader } : {}),
+        },
+      );
+      debug.invoke("stepFrame");
+      debug.invoke("stepFrame");
+      const sim = stepSpy.mock.contexts.at(-1) as SludgeSquadSimulation;
+      const frames: Record<string, unknown>[] = [];
+      let nextEvents: SimEvent[] = [];
+      stepSpy.mockImplementation((_dt, input) => {
+        frames.push({ ...input });
+        const events = nextEvents;
+        nextEvents = [];
+        return events;
+      });
+      sim.enemies.length = 0;
+      return {
+        rawContainer,
+        debug,
+        inputCtrl,
+        sim,
+        frames,
+        frame: (count = 1) => {
+          for (let i = 0; i < count; i += 1) {
+            debug.invoke("stepFrame");
+          }
+          return frames.at(-1) ?? {};
+        },
+        emit: (event: SimEvent) => {
+          nextEvents = [event];
+          debug.invoke("stepFrame");
+        },
+        /** Lets the real simulation run again. */
+        thaw: () => {
+          stepSpy.mockRestore();
+        },
+        dispose: () => {
+          handle.dispose();
+          stepSpy.mockRestore();
+        },
+      };
+    }
+
+    it("boards or leaves a vehicle once per hold, however long the button stays down", () => {
+      const rig = mountFrozenMission();
+      rig.thaw();
+      rig.sim.godMode = true;
+      const { vehicle } = rig.sim;
+      const x = { actionSecondary: true } as const;
+      const holdFor2Sec = (): boolean[] => {
+        const seen: boolean[] = [];
+        if (!rig.sim.player.inVehicle) {
+          rig.sim.setPlayerPose(vehicle.x + 2.6, vehicle.z, -Math.PI / 2, 0);
+        }
+        rig.inputCtrl.setGamepad({ held: x, justPressed: x });
+        for (let i = 0; i < 120; i += 1) {
+          rig.frame();
+          rig.inputCtrl.setGamepad({ held: x });
+          if (seen.at(-1) !== rig.sim.player.inVehicle) seen.push(rig.sim.player.inVehicle);
+        }
+        rig.inputCtrl.setGamepad({});
+        rig.frame(3);
+        return seen;
+      };
+      expect(holdFor2Sec()).toEqual([false, true]);
+      expect(holdFor2Sec()).toEqual([true, false]);
+      expect(holdFor2Sec()).toEqual([false, true]);
+      rig.dispose();
+    });
+
+    it("keeps the gun quiet until the trigger that answered a skill check is released", () => {
+      const rig = mountFrozenMission();
+      rig.sim.repairSkillCheck.active = true;
+      const trigger = { triggerRight: true } as const;
+      rig.inputCtrl.setGamepad({ held: trigger, justPressed: trigger });
+      expect(rig.frame()).toMatchObject({ skillCheckTapPressed: true, fireHeld: false });
+
+      rig.sim.repairSkillCheck.active = false;
+      rig.inputCtrl.setGamepad({ held: trigger });
+      expect(rig.frame(3)["fireHeld"]).toBe(false);
+      rig.inputCtrl.setGamepad({});
+      rig.frame();
+      rig.inputCtrl.setGamepad({ held: trigger, justPressed: trigger });
+      expect(rig.frame()["fireHeld"]).toBe(true);
+      rig.dispose();
+    });
+
+    it("gives gamepad Y exactly one job at every distance from a fortification pad", () => {
+      const rig = mountFrozenMission();
+      const pad = rig.sim.fortifications.find((f) => !f.built);
+      expect(pad).toBeDefined();
+      const y = { actionTertiary: true } as const;
+      for (const [distance, cycles] of [
+        [3.4, true],
+        [3.9, false],
+        [4.5, false],
+      ] as const) {
+        rig.sim.fortifications.splice(0, rig.sim.fortifications.length, ...(pad ? [pad] : []));
+        rig.sim.player.x = (pad?.x ?? 0) + distance;
+        rig.sim.player.z = pad?.z ?? 0;
+        rig.inputCtrl.setGamepad({ held: y, justPressed: y });
+        expect(rig.frame()).toMatchObject({
+          cycleFortificationPressed: cycles,
+          cycleWeaponPressed: !cycles,
+          pingPressed: false,
+        });
+        rig.inputCtrl.setGamepad({});
+        rig.frame();
+      }
+      rig.dispose();
+    });
+
+    it("answers a throw with nothing left by clicking and shaking the counter, not by healing", () => {
+      const rig = mountFrozenMission();
+      const events = vi.spyOn(SludgeSquadAudio.prototype, "handleEvents");
+      const pill = rig.rawContainer.findOne((el) => el.dataset["hudField"] === "grenades");
+      const g = { dpadLeft: true } as const;
+
+      rig.sim.player.grenades = 1;
+      rig.inputCtrl.setKeyboard({ held: g, justPressed: g });
+      expect(rig.frame()).toMatchObject({ grenadePressed: true, medkitPressed: false });
+      const shaking = () =>
+        pill?.classList.contains("dry-a") === true || pill?.classList.contains("dry-b") === true;
+      expect(shaking()).toBe(false);
+
+      rig.sim.player.grenades = 0;
+      rig.sim.player.medkits = 1;
+      events.mockClear();
+      expect(rig.frame()["medkitPressed"]).toBe(false);
+      expect(shaking()).toBe(true);
+      expect(events.mock.calls.some(([list]) => list.some((e) => e.type === "dry-fire"))).toBe(
+        true,
+      );
+      events.mockRestore();
+      rig.dispose();
+    });
+
+    it("does not read letting go of interact in the pause menu as a reload", () => {
+      const rig = mountFrozenMission();
+      const x = { actionSecondary: true } as const;
+      rig.inputCtrl.setGamepad({ held: x, justPressed: x });
+      expect(rig.frame()["interactOrReloadHeld"]).toBe(true);
+      const cancelHold = vi.spyOn(rig.sim, "cancelInteract");
+      rig.inputCtrl.setGamepad({ held: { ...x, pause: true }, justPressed: { pause: true } });
+      rig.frame();
+      expect(cancelHold).toHaveBeenCalled();
+      expect(rig.sim.hubModal).toBe("none");
+
+      // Resume with X still down: the old hold must not carry on, and a new press must work
+      rig.inputCtrl.setGamepad({ held: x });
+      rig.frame(2);
+      rig.inputCtrl.setGamepad({ held: { ...x, pause: true }, justPressed: { pause: true } });
+      rig.frame();
+      rig.inputCtrl.setGamepad({ held: x });
+      expect(rig.frame(3)["interactOrReloadHeld"]).toBe(false);
+      rig.inputCtrl.setGamepad({});
+      rig.frame();
+      rig.inputCtrl.setGamepad({ held: x, justPressed: x });
+      expect(rig.frame()).toMatchObject({
+        interactOrReloadPressed: true,
+        interactOrReloadHeld: true,
+      });
+      rig.dispose();
+    });
+
+    it("starts horde music on a real crowd nearby and holds it through short lulls", () => {
+      const rig = mountFrozenMission();
+      const sync = vi.spyOn(SludgeSquadAudio.prototype, "syncContinuous");
+      const template = new SludgeSquadSimulation();
+      template.startMission();
+      template.spawnHordeAround(0, 0, 10, true);
+      const zombie = template.enemies.find((e) => e.kind !== "slob-boss");
+      if (!zombie) {
+        throw new Error("no zombie to clone");
+      }
+      const crowd = (near: number, far = 0) => {
+        rig.sim.enemies.length = 0;
+        for (let i = 0; i < near + far; i += 1) {
+          const gap = i < near ? 20 : 60;
+          rig.sim.enemies.push({
+            ...zombie,
+            id: 9000 + i,
+            alive: true,
+            x: rig.sim.player.x + gap,
+            z: rig.sim.player.z,
+          });
+        }
+      };
+      let music = "explore";
+      const musicAfter = (seconds: number) => {
+        rig.frame(Math.ceil(seconds * 60));
+        music = sync.mock.calls.at(-1)?.[0].music ?? music;
+        return music;
+      };
+      rig.sim.stage = "nests";
+      crowd(7, 12);
+      expect(musicAfter(0.5)).toBe("explore");
+      crowd(8);
+      expect(musicAfter(0.1)).toBe("horde");
+      const starts = sync.mock.calls.length;
+
+      // Thinned out and refilled, as a nest does every few seconds: one unbroken track
+      for (let i = 0; i < 4; i += 1) {
+        crowd(2);
+        expect(musicAfter(8)).toBe("horde");
+        crowd(6);
+        expect(musicAfter(3)).toBe("horde");
+      }
+      expect(sync.mock.calls.length).toBe(starts);
+
+      crowd(2);
+      expect(musicAfter(11)).toBe("horde");
+      expect(musicAfter(2)).toBe("explore");
+      sync.mockRestore();
+      rig.dispose();
+    });
+
+    it("rumbles for a hard landing, a dodge and a cycled action, but not for a small step", () => {
+      const rig = mountFrozenMission();
+      rig.inputCtrl.setGamepad({ held: { confirm: true } });
+      rig.frame();
+      const strengthOf = (event: SimEvent) => {
+        rig.inputCtrl.rumble.mockClear();
+        rig.emit(event);
+        const call = rig.inputCtrl.rumble.mock.calls.at(-1)?.[0] as
+          { weakMagnitude: number; strongMagnitude: number } | undefined;
+        return call ? call.weakMagnitude + call.strongMagnitude : 0;
+      };
+      expect(strengthOf({ type: "player-land", impact: 0.05, surface: "dirt" })).toBe(0);
+      const soft = strengthOf({ type: "player-land", impact: 0.3, surface: "dirt" });
+      const hard = strengthOf({ type: "player-land", impact: 1, surface: "dirt" });
+      expect(soft).toBeGreaterThan(0);
+      expect(hard).toBeGreaterThan(soft);
+      for (const event of [
+        { type: "player-dodge" },
+        { type: "weapon-cycle", weapon: "holo-shotgun" },
+      ] as const) {
+        const strength = strengthOf(event);
+        expect(strength).toBeGreaterThan(0);
+        // Subtle: weaker than the heaviest landing
+        expect(strength).toBeLessThan(hard);
+      }
+      rig.dispose();
+    });
+
+    it("pulls the chase camera out of a wall without moving the aim direction", () => {
+      const rig = mountFrozenMission();
+      rig.debug.getActive()?.actions?.["enterVehicle"]?.();
+      rig.sim.vehicleCameraMode = "chase";
+      const camera = () =>
+        rig.debug.getState()?.["camera"] as { x: number; y: number; z: number; yaw: number };
+      rig.sim.vehicle.x = 0;
+      rig.sim.vehicle.z = 0;
+      rig.sim.vehicle.turretYaw = 0;
+      rig.sim.vehicle.turretPitch = 0;
+      Object.assign(rig.sim.world, { colliders: [] });
+      rig.frame();
+      const free = camera();
+
+      const wall = { minX: -9, maxX: 9, minZ: free.z + 0.5, maxZ: free.z + 1.5 };
+      rig.sim.world = {
+        ...rig.sim.world,
+        colliders: [{ id: "wall", kind: "wall", height: 30, ...wall }],
+      };
+      rig.frame();
+      expect(camera().z).toBeGreaterThan(wall.maxZ);
+      expect(camera().yaw).toBe(free.yaw);
+      rig.dispose();
+    });
+  });
+
+  it("counts compressed textures at their compressed size", () => {
+    const base = {
+      width: 1024,
+      height: 1024,
+      baseWidth: 1024,
+      baseHeight: 1024,
+      type: Constants.TEXTURETYPE_UNSIGNED_BYTE,
+      isCube: false,
+      generateMipMaps: false,
+    };
+    const mb = (format: number, extra = {}) =>
+      estimateTextureBytes({ ...base, format, ...extra }) / (1024 * 1024);
+    expect(mb(Constants.TEXTUREFORMAT_RGBA)).toBe(4);
+    expect(mb(Constants.TEXTUREFORMAT_COMPRESSED_RGBA_BPTC_UNORM)).toBe(1);
+    expect(mb(Constants.TEXTUREFORMAT_COMPRESSED_RGB_S3TC_DXT1)).toBe(0.5);
+    expect(mb(Constants.TEXTUREFORMAT_RGBA, { isCube: true })).toBe(24);
+    expect(mb(Constants.TEXTUREFORMAT_RGBA, { generateMipMaps: true })).toBeCloseTo(5.33, 2);
+    expect(mb(Constants.TEXTUREFORMAT_RGBA, { type: Constants.TEXTURETYPE_HALF_FLOAT })).toBe(8);
   });
 });
