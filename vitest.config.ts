@@ -4,6 +4,7 @@ export default defineConfig({
   assetsInclude: ["**/*.glb"],
   test: {
     testTimeout: 30_000,
+    setupFiles: ["tests/helpers/yieldBetweenTests.ts"],
     include: ["tests/**/*.test.ts", "src/**/*.test.ts"],
     coverage: {
       provider: "v8",
