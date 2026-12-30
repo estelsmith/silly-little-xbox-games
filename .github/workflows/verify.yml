@@ -21,16 +21,19 @@ env:
 jobs:
   checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          # Usually includes the base commit. A sparse checkout downloads less but took longer.
+          fetch-depth: 2
 
       - name: Fetch base commit
         run: &fetch-base |
-          # File names are enough to choose the scope, so skip the contents. If this fails, the
-          # verify step finds no base commit and runs everything.
-          if [[ "$BASE_SHA" =~ [1-9a-f] ]]; then
+          # Only needed when a push has several commits. File names are enough to choose the scope,
+          # so skip the contents. If this fails, the verify step runs everything.
+          if [[ "$BASE_SHA" =~ [1-9a-f] ]] && ! git cat-file -e "$BASE_SHA^{commit}"; then
             git fetch --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" || true
           fi
 
@@ -66,16 +69,12 @@ jobs:
 
   tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          # Source models are over half the repo, and no test reads them.
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /*
-            !/assets-src/**/*.glb
+          fetch-depth: 2
 
       - name: Fetch base commit
         run: *fetch-base
