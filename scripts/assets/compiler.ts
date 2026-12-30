@@ -24,7 +24,8 @@ interface CompiledAssetArtifact {
   readonly entry: ResolvedAssetManifestEntry;
   readonly filename: string;
   readonly relativeImport: string;
-  readonly buffer: Buffer;
+  /** Encoded sheet. Only `build` needs it: `check` compares decoded pixels, and encoding is slow. */
+  readonly buffer?: Buffer;
   readonly sheetRgba: Uint8Array;
   readonly sheetWidth: number;
   readonly sheetHeight: number;
@@ -119,7 +120,7 @@ async function encodeImageBuffer(
 async function compileAssetEntry(
   gameSrcDir: string,
   entry: ResolvedAssetManifestEntry,
-  includeContactSheet: boolean,
+  mode: PipelineRunOptions["mode"],
 ): Promise<{ readonly artifact?: CompiledAssetArtifact; readonly errors: readonly string[] }> {
   const errors: string[] = [];
   const [cellW, cellH] = entry.cellSize;
@@ -273,8 +274,11 @@ async function compileAssetEntry(
     }
   }
 
-  const buffer = await encodeImageBuffer(sheetRgba, sheetWidth, sheetHeight, entry.format);
-  if (buffer.byteLength > entry.maxBytes) {
+  const buffer =
+    mode === "build"
+      ? await encodeImageBuffer(sheetRgba, sheetWidth, sheetHeight, entry.format)
+      : undefined;
+  if (buffer && buffer.byteLength > entry.maxBytes) {
     errors.push(
       `${entry.id}: compiled size ${String(buffer.byteLength)} bytes exceeds maxBytes budget (${String(entry.maxBytes)} bytes)`,
     );
@@ -285,7 +289,7 @@ async function compileAssetEntry(
   }
 
   let contactSheetBuffer: Buffer | undefined;
-  if (includeContactSheet) {
+  if (mode === "build") {
     const contactRgba = renderContactSheetOverlay(
       sheetRgba,
       sheetWidth,
@@ -306,7 +310,7 @@ async function compileAssetEntry(
       entry,
       filename,
       relativeImport: `./${filename}`,
-      buffer,
+      ...(buffer ? { buffer } : {}),
       sheetRgba,
       sheetWidth,
       sheetHeight,
@@ -437,7 +441,7 @@ export async function runAssetPipeline(options: PipelineRunOptions): Promise<Pip
 
     const compiledArtifacts: CompiledAssetArtifact[] = [];
     for (const entry of manifest.assets) {
-      const compiled = await compileAssetEntry(gameSrcDir, entry, mode === "build");
+      const compiled = await compileAssetEntry(gameSrcDir, entry, mode);
       if (compiled.errors.length > 0 || !compiled.artifact) {
         errors.push(...compiled.errors.map((msg) => `[${gameId}] ${msg}`));
       } else {
@@ -475,9 +479,9 @@ export async function runAssetPipeline(options: PipelineRunOptions): Promise<Pip
       declaredFiles.add(path.resolve(outPath));
       declaredPreviewFiles.add(path.resolve(previewPath));
       outputs.push(path.relative(rootDir, outPath));
-      totalBytes += artifact.buffer.byteLength;
 
-      if (mode === "build") {
+      if (artifact.buffer) {
+        totalBytes += artifact.buffer.byteLength;
         fs.writeFileSync(outPath, artifact.buffer);
         if (artifact.contactSheetBuffer) {
           fs.writeFileSync(previewPath, artifact.contactSheetBuffer);
@@ -489,6 +493,7 @@ export async function runAssetPipeline(options: PipelineRunOptions): Promise<Pip
           );
         } else {
           const existing = fs.readFileSync(outPath);
+          totalBytes += existing.byteLength;
           if (existing.byteLength > artifact.entry.maxBytes) {
             errors.push(
               `[${gameId}] Compiled asset ${path.relative(rootDir, outPath)} (${String(existing.byteLength)} bytes) exceeds maxBytes budget (${String(artifact.entry.maxBytes)} bytes)`,

@@ -17,13 +17,21 @@ export interface VerifyPlan {
   readonly prettierTargets: readonly string[] | "all";
   readonly eslintTargets: readonly string[] | "all";
   readonly vitestTargets: readonly string[] | "all";
-  readonly vitestCoverage: boolean;
 }
 
 const ALL_ZEROS_SHA_RE = /^0+$/;
 const GAME_FILE_RE = /^src\/games\/([^/]+)\/(.+)$/;
 const ASSET_SRC_FILE_RE = /^assets-src\/([^/]+)\/(.+)$/;
+const TOP_LEVEL_TEST_FILE_RE = /^tests\/[^/]+\.test\.ts$/;
 const LINTABLE_CODE_EXT_RE = /\.(?:[cm]?[jt]s)$/;
+
+/**
+ * Long simulation tests, named `*.sim.test.ts`. V8 coverage makes their tight loops about three
+ * times slower and they add almost nothing to it, so full mode runs them in their own lane without
+ * coverage. `test:coverage` in package.json does the same.
+ */
+export const SIM_TEST_GLOB = "**/*.sim.test.ts";
+export const SIM_TEST_FILTER = ".sim.test.ts";
 
 export function normalizeRepoPath(rawPath: string): string {
   return rawPath.trim().replace(/\\/g, "/").replace(/^\.\//, "");
@@ -46,7 +54,6 @@ function buildFullVerifyPlan(reason: string): VerifyPlan {
     prettierTargets: "all",
     eslintTargets: "all",
     vitestTargets: "all",
-    vitestCoverage: true,
   };
 }
 
@@ -55,6 +62,8 @@ function isIsolatedDocOrHostPath(filePath: string): boolean {
     filePath === "README.md" ||
     filePath === "AGENTS.md" ||
     filePath.startsWith("docs/") ||
+    filePath.startsWith(".agents/") ||
+    filePath.startsWith(".claude/") ||
     filePath.startsWith("xbox-uwp/")
   );
 }
@@ -65,8 +74,9 @@ function isIsolatedDocOrHostPath(filePath: string): boolean {
  *
  * Uses a strict allowlist backed by ESLint's game-isolation rules: only changes confined to
  * existing `src/games/<id>/` modules, `assets-src/<id>/`, `src/games/registry.ts`, `e2e/`,
- * docs, or `xbox-uwp/` qualify for scoped linting/formatting/testing. Any shared/core/config
- * file or deleted game directory falls back to `"full"` verification.
+ * top-level `tests/*.test.ts` files, docs, agent docs, or `xbox-uwp/` qualify for scoped
+ * linting/formatting/testing. Any shared/core/config file (including `tests/helpers/`) or deleted
+ * game directory falls back to `"full"` verification.
  */
 export function resolveVerifyPlan(input: VerifyScopeInput): VerifyPlan {
   if (input.forceFullReason) {
@@ -89,6 +99,7 @@ export function resolveVerifyPlan(input: VerifyScopeInput): VerifyPlan {
   const changedGames = new Set<string>();
   const prettierFiles = new Set<string>();
   const e2eLintFiles = new Set<string>();
+  const testFiles = new Set<string>();
   const fullTriggerFiles: string[] = [];
   let registryChanged = false;
 
@@ -129,6 +140,13 @@ export function resolveVerifyPlan(input: VerifyScopeInput): VerifyPlan {
       continue;
     }
 
+    // Nothing imports a test file, so changing one can only affect itself.
+    if (TOP_LEVEL_TEST_FILE_RE.test(filePath)) {
+      prettierFiles.add(filePath);
+      testFiles.add(filePath);
+      continue;
+    }
+
     if (isIsolatedDocOrHostPath(filePath)) {
       prettierFiles.add(filePath);
       continue;
@@ -150,14 +168,17 @@ export function resolveVerifyPlan(input: VerifyScopeInput): VerifyPlan {
   if (registryChanged) {
     eslintTargets.push("src/games/registry.ts");
   }
-  eslintTargets.push(...[...e2eLintFiles].sort());
+  eslintTargets.push(...[...e2eLintFiles].sort(), ...[...testFiles].sort());
 
-  const vitestTargets: string[] = sortedGames.map((gameId) => `src/games/${gameId}`);
+  const vitestTargets = new Set(sortedGames.map((gameId) => `src/games/${gameId}`));
   if (sortedGames.length > 0 || registryChanged) {
-    vitestTargets.push("tests/gameContracts.test.ts");
+    vitestTargets.add("tests/gameContracts.test.ts");
   }
   if (registryChanged) {
-    vitestTargets.push("tests/navigation.test.ts");
+    vitestTargets.add("tests/navigation.test.ts");
+  }
+  for (const testFile of [...testFiles].sort()) {
+    vitestTargets.add(testFile);
   }
 
   const reasonParts: string[] = [];
@@ -170,6 +191,9 @@ export function resolveVerifyPlan(input: VerifyScopeInput): VerifyPlan {
   if (e2eLintFiles.size > 0) {
     reasonParts.push("e2e");
   }
+  if (testFiles.size > 0) {
+    reasonParts.push("tests");
+  }
   if (reasonParts.length === 0) {
     reasonParts.push("docs/assets/host only");
   }
@@ -181,8 +205,7 @@ export function resolveVerifyPlan(input: VerifyScopeInput): VerifyPlan {
     registryChanged,
     prettierTargets: [...prettierFiles].sort(),
     eslintTargets,
-    vitestTargets,
-    vitestCoverage: false,
+    vitestTargets: [...vitestTargets],
   };
 }
 
@@ -194,8 +217,15 @@ export interface VerifyCommandSpec {
   readonly args: readonly string[];
 }
 
+export const VERIFY_LANE_IDS = ["static", "typecheck", "lint", "test", "sims"] as const;
+export type VerifyLaneId = (typeof VERIFY_LANE_IDS)[number];
+
+export function isVerifyLaneId(value: string): value is VerifyLaneId {
+  return (VERIFY_LANE_IDS as readonly string[]).includes(value);
+}
+
 export interface VerifyLaneSpec {
-  readonly id: "static" | "typecheck" | "lint" | "test";
+  readonly id: VerifyLaneId;
   readonly commands: readonly VerifyCommandSpec[];
   readonly skipReason?: string;
 }
@@ -270,14 +300,14 @@ export function buildVerifyLanes(
     };
   })();
 
-  const testLane: VerifyLaneSpec = (() => {
-    const workerArgs =
-      options.vitestMaxWorkers !== undefined && options.vitestMaxWorkers > 0
-        ? ["--maxWorkers", String(options.vitestMaxWorkers)]
-        : [];
+  const workerArgs =
+    options.vitestMaxWorkers !== undefined && options.vitestMaxWorkers > 0
+      ? ["--maxWorkers", String(options.vitestMaxWorkers)]
+      : [];
 
+  const testLane: VerifyLaneSpec = (() => {
     if (plan.vitestTargets === "all") {
-      const args = ["run", ...(plan.vitestCoverage ? ["--coverage"] : []), ...workerArgs];
+      const args = ["run", "--coverage", "--exclude", SIM_TEST_GLOB, ...workerArgs];
       return {
         id: "test",
         commands: [{ label: "vitest (full + coverage)", tool: "vitest", args }],
@@ -293,12 +323,7 @@ export function buildVerifyLanes(
       };
     }
 
-    const args = [
-      "run",
-      ...(plan.vitestCoverage ? ["--coverage"] : []),
-      ...workerArgs,
-      ...existingTestTargets,
-    ];
+    const args = ["run", ...workerArgs, ...existingTestTargets];
     return {
       id: "test",
       commands: [
@@ -311,10 +336,25 @@ export function buildVerifyLanes(
     };
   })();
 
+  const simsLane: VerifyLaneSpec =
+    plan.vitestTargets === "all"
+      ? {
+          id: "sims",
+          commands: [
+            {
+              label: "vitest (long simulations)",
+              tool: "vitest",
+              args: ["run", ...workerArgs, SIM_TEST_FILTER],
+            },
+          ],
+        }
+      : { id: "sims", commands: [], skipReason: "Scoped runs include these in the test lane" };
+
   return [
     { id: "static", commands: staticCommands },
     { id: "typecheck", commands: [{ label: "tsc --noEmit", tool: "tsc", args: tscArgs }] },
     lintLane,
     testLane,
+    simsLane,
   ];
 }

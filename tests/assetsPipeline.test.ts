@@ -544,6 +544,8 @@ describe("2D asset pipeline compiler & check mode", () => {
     fs.writeFileSync(sheetPath, reencodedBytes);
     const checkReencoded = await runAssetPipeline({ rootDir: tmpRoot, mode: "check" });
     expect(checkReencoded.ok).toBe(true);
+    // Check mode measures the committed file; it does not encode a fresh copy.
+    expect(checkReencoded.games[0]?.totalBytes).toBe(reencodedBytes.byteLength);
     fs.writeFileSync(sheetPath, originalBytes);
 
     // Bounded 1-LSB comparison helper accepts ±1 channel delta and rejects >= 2 channel drift

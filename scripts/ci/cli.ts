@@ -5,8 +5,11 @@ import process from "node:process";
 import {
   buildVerifyLanes,
   isUsableGitRef,
+  isVerifyLaneId,
   resolveVerifyPlan,
+  VERIFY_LANE_IDS,
   type VerifyCommandSpec,
+  type VerifyLaneId,
   type VerifyLaneSpec,
   type VerifyStepTool,
 } from "./verifyScope.ts";
@@ -18,6 +21,8 @@ interface ParsedCliArgs {
   readonly includeBuild: boolean;
   readonly tscCacheFile?: string;
   readonly vitestMaxWorkers?: number;
+  /** Lanes to run, so CI can spread them over several jobs. */
+  readonly laneIds: readonly VerifyLaneId[];
   readonly dryRun: boolean;
 }
 
@@ -37,6 +42,7 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
   let includeBuild = true;
   let tscCacheFile: string | undefined;
   let vitestMaxWorkers: number | undefined;
+  let laneIds: readonly VerifyLaneId[] = VERIFY_LANE_IDS;
   let dryRun = false;
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -76,6 +82,16 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
       }
       vitestMaxWorkers = parsed;
       i += 1;
+    } else if (arg === "--lanes") {
+      const names = (argv[i + 1] ?? "").split(",");
+      const valid = names.filter(isVerifyLaneId);
+      if (valid.length !== names.length) {
+        throw new Error(
+          `--lanes requires a comma-separated list of: ${VERIFY_LANE_IDS.join(", ")}`,
+        );
+      }
+      laneIds = valid;
+      i += 1;
     } else if (arg === "--dry-run") {
       dryRun = true;
     } else {
@@ -90,6 +106,7 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
     includeBuild,
     ...(tscCacheFile !== undefined ? { tscCacheFile } : {}),
     ...(vitestMaxWorkers !== undefined ? { vitestMaxWorkers } : {}),
+    laneIds,
     dryRun,
   };
 }
@@ -131,7 +148,9 @@ function readChangedFilesFromGit(
   }
 
   try {
-    const raw = execFileSync("git", ["diff", "--name-only", baseRef, headRef], {
+    // Without --no-renames, a file moved out of src/shared/ would only show its new path, and a
+    // shared change could pass as a scoped one.
+    const raw = execFileSync("git", ["diff", "--name-only", "--no-renames", baseRef, headRef], {
       cwd: rootDir,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
@@ -292,7 +311,7 @@ async function main(): Promise<void> {
     ...(parsed.tscCacheFile ? { tscCacheFile: parsed.tscCacheFile } : {}),
     ...(parsed.vitestMaxWorkers !== undefined ? { vitestMaxWorkers: parsed.vitestMaxWorkers } : {}),
     pathExists: (relPath) => fs.existsSync(path.join(rootDir, relPath)),
-  });
+  }).filter((lane) => parsed.laneIds.includes(lane.id));
 
   console.log(`[verify] Mode: ${plan.mode.toUpperCase()} — ${plan.reason}`);
   if (plan.changedGames.length > 0) {

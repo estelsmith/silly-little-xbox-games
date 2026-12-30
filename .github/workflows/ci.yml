@@ -14,32 +14,6 @@ concurrency:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: "22"
-          cache: yarn
-
-      - name: Cache TypeScript incremental build info
-        uses: actions/cache@v4
-        with:
-          path: .cache/tsc.tsbuildinfo
-          key: tsc-${{ runner.os }}-${{ hashFiles('yarn.lock', 'tsconfig.json') }}-${{ github.sha }}
-          restore-keys: |
-            tsc-${{ runner.os }}-${{ hashFiles('yarn.lock', 'tsconfig.json') }}-
-
-      - name: Install dependencies
-        run: yarn install --frozen-lockfile
-
-      - name: Verify
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: yarn verify:ci --base "$BASE_SHA" --head HEAD --build --tsc-cache .cache/tsc.tsbuildinfo --vitest-max-workers 2
+    uses: ./.github/workflows/verify.yml
+    with:
+      base: ${{ github.event.pull_request.base.sha }}

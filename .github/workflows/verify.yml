@@ -1,0 +1,93 @@
+# Shared by ci.yml (pull requests) and deploy.yml (pushes to main).
+# Every lane of scripts/ci/cli.ts must be listed in exactly one job below (checked by
+# tests/ciVerifyScope.test.ts).
+name: Verify
+
+on:
+  workflow_call:
+    inputs:
+      base:
+        description: Commit to diff against when choosing the scope. Empty runs everything.
+        type: string
+        default: ""
+      upload-pages:
+        description: Upload the built site as the Pages artifact.
+        type: boolean
+        default: false
+
+env:
+  BASE_SHA: ${{ inputs.base }}
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Fetch base commit
+        run: &fetch-base |
+          # File names are enough to choose the scope, so skip the contents. If this fails, the
+          # verify step finds no base commit and runs everything.
+          if [[ "$BASE_SHA" =~ [1-9a-f] ]]; then
+            git fetch --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" || true
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: yarn
+
+      - name: Cache TypeScript incremental build info
+        uses: actions/cache@v4
+        with:
+          path: .cache/tsc.tsbuildinfo
+          key: tsc-${{ runner.os }}-${{ hashFiles('yarn.lock', 'tsconfig.json') }}-${{ github.sha }}
+          restore-keys: |
+            tsc-${{ runner.os }}-${{ hashFiles('yarn.lock', 'tsconfig.json') }}-
+
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile
+
+      - name: Verify and build
+        run: yarn verify:ci --base "$BASE_SHA" --lanes static,typecheck,lint,sims --build --tsc-cache .cache/tsc.tsbuildinfo --vitest-max-workers 2
+
+      - name: Configure Pages
+        if: inputs.upload-pages
+        uses: actions/configure-pages@v6
+
+      - name: Upload Pages artifact
+        if: inputs.upload-pages
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # Source models are over half the repo, and no test reads them.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/assets-src/**/*.glb
+
+      - name: Fetch base commit
+        run: *fetch-base
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: yarn
+
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile
+
+      - name: Test
+        run: yarn verify:ci --base "$BASE_SHA" --lanes test --vitest-max-workers 4

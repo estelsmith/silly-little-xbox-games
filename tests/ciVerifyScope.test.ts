@@ -1,5 +1,10 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  SIM_TEST_FILTER,
+  SIM_TEST_GLOB,
+  VERIFY_LANE_IDS,
   buildVerifyLanes,
   isUsableGitRef,
   normalizeRepoPath,
@@ -39,7 +44,6 @@ describe("CI verify scope helpers", () => {
       prettierTargets: "all",
       eslintTargets: "all",
       vitestTargets: "all",
-      vitestCoverage: true,
     });
 
     expect(
@@ -83,7 +87,6 @@ describe("CI verify scope helpers", () => {
       ],
       eslintTargets: ["src/games/paint-the-bar-red"],
       vitestTargets: ["src/games/paint-the-bar-red", "tests/gameContracts.test.ts"],
-      vitestCoverage: false,
     });
   });
 
@@ -132,12 +135,13 @@ describe("CI verify scope helpers", () => {
     expect(plan.prettierTargets).toEqual(["AGENTS.md", "README.md", "xbox-uwp/README.md"]);
   });
 
-  it("falls back to full mode when shared, launcher, tests, scripts, configs, or deleted games change", () => {
+  it("falls back to full mode when shared, launcher, test helpers, scripts, configs, or deleted games change", () => {
     const fullTriggerExamples: readonly (readonly string[])[] = [
       ["src/shared/input.ts", "src/games/hoppers-crossing/index.ts"],
       ["src/launcher/launcherScene.ts"],
       ["src/main.ts"],
-      ["tests/navigation.test.ts"],
+      ["tests/helpers/canvasMock.ts"],
+      ["tests/navigation.test.ts", "tests/helpers/canvasMock.ts"],
       ["scripts/ci/verifyScope.ts"],
       ["package.json"],
       ["vite.config.ts"],
@@ -151,13 +155,76 @@ describe("CI verify scope helpers", () => {
         existingGameIds: GAMES,
       });
       expect(plan.mode, `Expected full mode for ${files.join(", ")}`).toBe("full");
-      expect(plan.vitestCoverage).toBe(true);
     }
   });
 });
 
+describe("agent docs and top-level tests", () => {
+  it("treats agent docs as docs", () => {
+    const plan = resolveVerifyPlan({
+      changedFiles: [".agents/skills/x/SKILL.md", ".agents/rules/y.md", ".claude/rules"],
+      existingGameIds: GAMES,
+    });
+    expect(plan).toMatchObject({ mode: "scoped", eslintTargets: [], vitestTargets: [] });
+    expect(plan.prettierTargets).toContain(".agents/rules/y.md");
+  });
+
+  it("runs and lints only the test files that changed, each once", () => {
+    const plan = resolveVerifyPlan({
+      changedFiles: ["tests/navigation.test.ts", "tests/input.test.ts"],
+      existingGameIds: GAMES,
+    });
+    const files = ["tests/input.test.ts", "tests/navigation.test.ts"];
+    expect(plan).toMatchObject({
+      mode: "scoped",
+      reason: "Scoped verification (tests)",
+      prettierTargets: files,
+      eslintTargets: files,
+      vitestTargets: files,
+    });
+
+    const withGame = resolveVerifyPlan({
+      changedFiles: ["tests/gameContracts.test.ts", "src/games/hoppers-crossing/index.ts"],
+      existingGameIds: GAMES,
+    });
+    expect(withGame.vitestTargets).toEqual([
+      "src/games/hoppers-crossing",
+      "tests/gameContracts.test.ts",
+    ]);
+  });
+
+  it("runs everything when a move takes a file out of shared code", () => {
+    // `git diff --no-renames` lists both ends of the move.
+    const plan = resolveVerifyPlan({
+      changedFiles: ["src/games/hoppers-crossing/x.ts", "src/shared/x.ts"],
+      existingGameIds: GAMES,
+    });
+    expect(plan.mode).toBe("full");
+    const cli = fs.readFileSync(path.resolve("scripts/ci/cli.ts"), "utf8");
+    expect(cli).toContain('"--no-renames"');
+  });
+});
+
+describe("no lane or test is left out", () => {
+  it("runs every lane in exactly one job of the CI workflow", () => {
+    const workflow = fs.readFileSync(path.resolve(".github/workflows/verify.yml"), "utf8");
+    const lanes = [...workflow.matchAll(/--lanes (\S+)/g)].flatMap((m) => (m[1] ?? "").split(","));
+    expect(lanes.sort()).toEqual([...VERIFY_LANE_IDS].sort());
+  });
+
+  it("runs the simulation tests that the coverage pass leaves out", () => {
+    const { scripts } = JSON.parse(fs.readFileSync(path.resolve("package.json"), "utf8")) as {
+      scripts: Record<string, string>;
+    };
+    expect(scripts["test:coverage"]).toBe(
+      `vitest run --coverage --exclude "${SIM_TEST_GLOB}" && vitest run ${SIM_TEST_FILTER}`,
+    );
+    expect(SIM_TEST_GLOB).toBe(`**/*${SIM_TEST_FILTER}`);
+  });
+});
+
 describe("buildVerifyLanes", () => {
-  it("constructs all 4 parallel lanes for full mode with tsc cache and build", () => {
+  it("constructs all 5 parallel lanes for full mode with tsc cache and build", () => {
     const plan = resolveVerifyPlan({
       changedFiles: ["src/shared/ui.ts"],
       existingGameIds: GAMES,
@@ -169,7 +236,7 @@ describe("buildVerifyLanes", () => {
       vitestMaxWorkers: 2,
     });
 
-    expect(lanes.map((lane) => lane.id)).toEqual(["static", "typecheck", "lint", "test"]);
+    expect(lanes.map((lane) => lane.id)).toEqual(["static", "typecheck", "lint", "test", "sims"]);
 
     const staticLane = lanes[0];
     expect(staticLane?.commands.map((cmd) => cmd.tool)).toEqual([
@@ -194,7 +261,17 @@ describe("buildVerifyLanes", () => {
     expect(lintLane?.commands[0]?.args).toEqual([".", "--max-warnings", "0"]);
 
     const testLane = lanes[3];
-    expect(testLane?.commands[0]?.args).toEqual(["run", "--coverage", "--maxWorkers", "2"]);
+    expect(testLane?.commands[0]?.args).toEqual([
+      "run",
+      "--coverage",
+      "--exclude",
+      SIM_TEST_GLOB,
+      "--maxWorkers",
+      "2",
+    ]);
+
+    const simsLane = lanes[4];
+    expect(simsLane?.commands[0]?.args).toEqual(["run", "--maxWorkers", "2", SIM_TEST_FILTER]);
   });
 
   it("filters deleted files from scoped prettier/eslint targets and skips empty lanes", () => {
@@ -265,5 +342,6 @@ describe("buildVerifyLanes", () => {
       "src/games/squirrel-with-a-gun",
       "tests/gameContracts.test.ts",
     ]);
+    expect(lanes[4]?.commands).toEqual([]);
   });
 });
