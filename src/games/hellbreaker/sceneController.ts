@@ -16,6 +16,7 @@ import {
   ZONE_3_BASIN_FLOOR_Y,
 } from "./constants.ts";
 import { HellbreakerHud } from "./hud.ts";
+import { MAX_CONCURRENT_MODEL_LOADS, TIER1_STARTUP_MODEL_IDS } from "./modelCatalog.ts";
 import { EMPTY_FRAME_INPUT, HellbreakerSimulation } from "./simulation.ts";
 import {
   loadDifficultySliders,
@@ -34,6 +35,8 @@ import type {
   HellbreakerDebugState,
   HellbreakerHudActions,
   HellbreakerHudRenderState,
+  HellbreakerLoadingState,
+  HellbreakerModelId,
   HellbreakerRecords,
   HudMenuNavInput,
   InputMode,
@@ -58,7 +61,55 @@ const MAX_MOUSE_DELTA_PX = 160;
 const WHEEL_STICK_DEADZONE = 0.35;
 const WAVE_BANNER_DURATION_SEC = 2.6;
 const TOAST_DURATION_SEC = 2.2;
+const TIER2_PLAYING_FLUSH_BUDGET_MS = 4;
+const TIER2_BACKGROUND_CONCURRENCY = 1;
 const EMPTY_EVENTS: readonly SimEvent[] = [];
+
+const WEAPON_TO_MODEL_ID: Readonly<Record<WeaponId, HellbreakerModelId>> = {
+  "combat-shotgun": "vm-combat-shotgun",
+  "super-shotgun": "vm-super-shotgun",
+  shredder: "vm-shredder",
+  impaler: "vm-impaler",
+  accelerator: "vm-accelerator",
+  cycler: "vm-accelerator",
+  chainshot: "vm-chainshot",
+  bfc: "vm-bfc",
+};
+
+const MELEE_TO_MODEL_ID: Readonly<Record<MeleeWeaponId, HellbreakerModelId>> = {
+  gauntlet: "vm-melee-gauntlet",
+  flail: "vm-melee-flail",
+  dreadmace: "vm-melee-flail",
+};
+
+const ENEMY_TO_MODEL_ID: Readonly<Record<EnemyKind, HellbreakerModelId>> = {
+  "imp-stalker": "enemy-imp-stalker",
+  "shield-soldier-metal": "enemy-shield-soldier",
+  "shield-soldier-energy": "enemy-shield-soldier",
+  "hell-knight": "enemy-hell-knight",
+  mancubus: "enemy-mancubus",
+  "leader-demon": "enemy-hell-knight",
+  "vagary-champion": "enemy-vagary-boss",
+  "hell-titan": "enemy-atlan-titan",
+};
+
+const PICKUP_TO_MODEL_ID: Readonly<Record<PickupKind, HellbreakerModelId>> = {
+  health: "pickup-health",
+  armor: "pickup-armor",
+  shells: "pickup-shells",
+  "universal-ammo": "pickup-ammo",
+  gold: "pickup-gold",
+  ruby: "pickup-ruby",
+  wraithstone: "pickup-wraithstone",
+  "demonic-essence": "pickup-essence",
+  "life-sigil": "pickup-sigil",
+};
+
+function nowPerfMs(): number {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 type NamedDifficultyPresetId = Exclude<DifficultyPresetId, "custom">;
@@ -247,6 +298,7 @@ export class HellbreakerSceneController {
   public readonly hud: HellbreakerHud;
   public readonly audio: HellbreakerAudio;
 
+  private readonly scene: Scene;
   private readonly canvas: HTMLCanvasElement;
   private readonly container: HTMLElement;
   private readonly context: CustomGameContext;
@@ -254,6 +306,16 @@ export class HellbreakerSceneController {
 
   private records: HellbreakerRecords;
   private persistedWorldRevision = -1;
+
+  // Progressive loading, shader warmup & Tier-2 background streaming state
+  private readonly mountStartMs: number;
+  private isLoading = false;
+  private loadingState: HellbreakerLoadingState | null = null;
+  private coldLoadMs: number | null = null;
+  private startupPromise: Promise<void> | null = null;
+  private tier2Promise: Promise<void> | null = null;
+  private readonly pendingTier2UpgradeIds: HellbreakerModelId[] = [];
+  private pendingYieldCancel: (() => void) | null = null;
 
   // Debug & lifecycle state
   private frozen = false;
@@ -307,10 +369,12 @@ export class HellbreakerSceneController {
   private readonly handleDocumentMouseMove: (event: MouseEvent) => void;
 
   constructor(options: HellbreakerSceneControllerOptions) {
+    this.scene = options.scene;
     this.canvas = options.canvas;
     this.container = options.container;
     this.context = options.context;
     this.storage = options.storage;
+    this.mountStartMs = nowPerfMs();
 
     // Bind RMB to triggerLeft (Shield Saw Block / Parry) and restore on dispose
     this.context.input.setMouseRightAsTriggerLeft?.(true);
@@ -329,21 +393,31 @@ export class HellbreakerSceneController {
     this.records = loadHellbreakerRecords(this.storage);
     const initialSliders = loadDifficultySliders(this.storage);
     const startPlaying = options.startInTitle === false;
+    const useProgressiveStartup = Boolean(options.scene.getEngine().getRenderingCanvas());
+
     this.sim = new HellbreakerSimulation(startPlaying, initialSliders);
-    this.worldRenderer = new HellbreakerWorldRenderer(options.scene, this.camera);
+    this.worldRenderer = new HellbreakerWorldRenderer(options.scene, this.camera, {
+      autoPreload: !useProgressiveStartup,
+    });
     this.audio = new HellbreakerAudio(this.context.getAudioContext);
     this.audio.setCombatActive(startPlaying);
     this.audio.setMusicState(startPlaying ? "combat" : "title");
 
-    // Non-blocking 31-model .glb preload (instant no-op in headless NullEngine)
-    void this.worldRenderer
-      .preloadModels()
-      .then((count) => {
-        if (!this.disposed && count > 0) {
-          this.syncPresentation(0, EMPTY_EVENTS);
-        }
-      })
-      .catch(() => {});
+    if (useProgressiveStartup) {
+      this.isLoading = true;
+      this.loadingState = {
+        active: true,
+        progress: 0.04,
+        stageLabel: "FORGING SIEGE ARENA",
+        detailLabel: "Preparing Sentinel Courtyard...",
+      };
+      // Zero hidden 3D mesh/shadow rendering behind opaque loading overlay during Tier-1 streaming
+      this.camera.layerMask = 0;
+      options.scene.shadowsEnabled = false;
+      this.audio.preloadIfUnlocked();
+    } else {
+      this.coldLoadMs = 0;
+    }
 
     this.scratchHudState = {
       snapshot: this.sim.getLiveView(),
@@ -356,6 +430,7 @@ export class HellbreakerSceneController {
       toastText: null,
       weaponWheelHovered: null,
       recentEvents: this.pendingHudEvents,
+      loadingState: this.loadingState,
     };
 
     const hudActions: HellbreakerHudActions = {
@@ -555,7 +630,359 @@ export class HellbreakerSceneController {
     // 5. Initial synchronous presentation sync
     const initEvents = this.sim.consumeEvents();
     this.handleSimEvents(initEvents);
-    this.syncPresentation(0, initEvents);
+    if (this.isLoading) {
+      this.syncHudOnly();
+      this.startupPromise = this.runProgressiveStartup(options.scene);
+    } else {
+      this.syncPresentation(0, initEvents);
+    }
+  }
+
+  private cancelPendingYieldFrame(): void {
+    const cancel = this.pendingYieldCancel;
+    this.pendingYieldCancel = null;
+    cancel?.();
+  }
+
+  private yieldNextFrame(): Promise<void> {
+    if (this.disposed || this.scene.isDisposed) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      let rafId = 0;
+      let timeoutId: ReturnType<typeof setTimeout> | null = null;
+      const finish = (): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (rafId !== 0 && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(rafId);
+        }
+        if (timeoutId !== null) {
+          clearTimeout(timeoutId);
+        }
+        if (this.pendingYieldCancel === finish) {
+          this.pendingYieldCancel = null;
+        }
+        resolve();
+      };
+      this.pendingYieldCancel = finish;
+      if (typeof requestAnimationFrame === "function") {
+        rafId = requestAnimationFrame(finish);
+      } else {
+        timeoutId = setTimeout(finish, 0);
+      }
+    });
+  }
+
+  private isStartupCancelled(scene: Scene): boolean {
+    return this.disposed || scene.isDisposed;
+  }
+
+  private setLoadingProgress(progress: number, stageLabel: string, detailLabel: string): void {
+    if (this.disposed) {
+      return;
+    }
+    this.loadingState = {
+      active: true,
+      progress: clamp(progress, 0, 1),
+      stageLabel,
+      detailLabel,
+    };
+    this.syncHudOnly();
+  }
+
+  private async runProgressiveStartup(scene: Scene): Promise<void> {
+    const yieldFrame = (): Promise<void> => this.yieldNextFrame();
+    const isCancelled = (): boolean => this.isStartupCancelled(scene);
+
+    try {
+      // Frame 0: Let browser composite opaque gothic loading overlay immediately (<16 ms)
+      await yieldFrame();
+      if (isCancelled()) {
+        return;
+      }
+
+      // Stage 1 (0.06 -> 0.68): Stream 15 critical Tier-1 Title + Wave 1 GLB/KTX2 models
+      const tier1Total = TIER1_STARTUP_MODEL_IDS.length;
+      this.setLoadingProgress(
+        0.08,
+        "STREAMING 3D MODELS",
+        `Loading core siege models (0/${String(tier1Total)})...`,
+      );
+      await this.worldRenderer.loadModelsProgressive({
+        ids: TIER1_STARTUP_MODEL_IDS,
+        concurrency: MAX_CONCURRENT_MODEL_LOADS,
+        onModelLoaded: (loaded, total) => {
+          if (isCancelled()) {
+            return;
+          }
+          const ratio = total > 0 ? loaded / total : 1;
+          this.setLoadingProgress(
+            0.08 + 0.6 * ratio,
+            "STREAMING 3D MODELS",
+            `Loading core siege models (${String(loaded)}/${String(total)})...`,
+          );
+        },
+      });
+      if (isCancelled()) {
+        return;
+      }
+
+      await yieldFrame();
+      if (isCancelled()) {
+        return;
+      }
+
+      // Stage 2 (0.70 -> 0.84): Stagger Tier-1 instantiation across 3 frames
+      this.setLoadingProgress(
+        0.72,
+        "STAGING SIEGE ARENA",
+        "Placing Slayer Diorama, Shrine & gothic arches...",
+      );
+      const arenaModels: readonly HellbreakerModelId[] = [
+        "slayer-diorama",
+        "prop-sentinel-shrine",
+        "prop-gothic-arch",
+        "prop-brazier",
+        "prop-war-banner",
+        "enemy-atlan-titan",
+      ];
+      for (let i = 0; i < arenaModels.length; i += 1) {
+        const id = arenaModels[i];
+        if (id) {
+          this.worldRenderer.upgradeLoadedModel(id);
+        }
+      }
+      if (isCancelled()) {
+        return;
+      }
+
+      await yieldFrame();
+      if (isCancelled()) {
+        return;
+      }
+
+      this.setLoadingProgress(
+        0.78,
+        "STAGING SIEGE ARENA",
+        "Arming Shield Saw, Combat Shotgun & pickups...",
+      );
+      const gearAndPickupModels: readonly HellbreakerModelId[] = [
+        "vm-shield-saw",
+        "vm-combat-shotgun",
+        "vm-melee-gauntlet",
+        "pickup-health",
+        "pickup-armor",
+        "pickup-shells",
+        "pickup-gold",
+      ];
+      for (let i = 0; i < gearAndPickupModels.length; i += 1) {
+        const id = gearAndPickupModels[i];
+        if (id) {
+          this.worldRenderer.upgradeLoadedModel(id);
+        }
+      }
+      if (isCancelled()) {
+        return;
+      }
+
+      await yieldFrame();
+      if (isCancelled()) {
+        return;
+      }
+
+      this.setLoadingProgress(0.84, "STAGING SIEGE ARENA", "Pre-warming Wave 1 demon rigs...");
+      this.worldRenderer.upgradeLoadedModel("enemy-imp-stalker");
+      this.worldRenderer.upgradeLoadedModel("enemy-shield-soldier");
+      this.worldRenderer.prewarmWave1EnemyRigs();
+      this.worldRenderer.resyncAllContainerLights();
+      if (isCancelled()) {
+        return;
+      }
+
+      await yieldFrame();
+      if (isCancelled()) {
+        return;
+      }
+
+      // Stage 3 (0.86 -> 0.99): 3-pass multi-light (4/3/2 lights) + skeletal + viewmodel + VFX shader warmup.
+      // Run 2 renders on pass1 & pass2 so KHR_parallel_shader_compile finishes linking each light
+      // permutation before switching light count, eliminating multi-second early-play shader stalls.
+      this.camera.layerMask = 0x0fffffff;
+      scene.shadowsEnabled = true;
+
+      const renderWarmupPasses = async (passes: number): Promise<void> => {
+        for (let i = 0; i < passes; i += 1) {
+          if (isCancelled()) {
+            return;
+          }
+          scene.render();
+          await yieldFrame();
+        }
+      };
+
+      this.setLoadingProgress(
+        0.88,
+        "COMPILING SHADERS",
+        "Warming 4-light courtyard & combat shaders...",
+      );
+      this.worldRenderer.setShaderWarmupMode("pass1-4light");
+      this.worldRenderer.sync(this.sim.getLiveView(), EMPTY_EVENTS, 0);
+      await renderWarmupPasses(2);
+      if (isCancelled()) {
+        this.worldRenderer.setShaderWarmupMode("off");
+        return;
+      }
+
+      this.setLoadingProgress(
+        0.93,
+        "COMPILING SHADERS",
+        "Warming 3-light Viaduct & demon shaders...",
+      );
+      this.worldRenderer.setShaderWarmupMode("pass2-3light");
+      this.worldRenderer.sync(this.sim.getLiveView(), EMPTY_EVENTS, 0);
+      await renderWarmupPasses(2);
+      if (isCancelled()) {
+        this.worldRenderer.setShaderWarmupMode("off");
+        return;
+      }
+
+      this.setLoadingProgress(0.98, "COMPILING SHADERS", "Finalizing Sentinel Courtyard vista...");
+      this.worldRenderer.setShaderWarmupMode("pass3-2light");
+      this.worldRenderer.sync(this.sim.getLiveView(), EMPTY_EVENTS, 0);
+      await renderWarmupPasses(1);
+      if (isCancelled()) {
+        this.worldRenderer.setShaderWarmupMode("off");
+        return;
+      }
+
+      this.worldRenderer.setShaderWarmupMode("off");
+      this.isLoading = false;
+      this.loadingState = null;
+      if (this.coldLoadMs === null) {
+        this.coldLoadMs = Math.max(0, Math.round(nowPerfMs() - this.mountStartMs));
+      }
+      this.postResumeGuardFrames = 2;
+      this.syncPresentation(0, EMPTY_EVENTS);
+
+      // Stage 4 (Non-blocking): Stream remaining 16 Tier-2 models silently in the background
+      this.tier2Promise = this.runBackgroundTier2Streaming(scene);
+    } catch {
+      this.camera.layerMask = 0x0fffffff;
+      scene.shadowsEnabled = true;
+      this.worldRenderer.setShaderWarmupMode("off");
+      if (!this.disposed) {
+        this.isLoading = false;
+        this.loadingState = null;
+        if (this.coldLoadMs === null) {
+          this.coldLoadMs = Math.max(0, Math.round(nowPerfMs() - this.mountStartMs));
+        }
+        this.syncPresentation(0, EMPTY_EVENTS);
+      }
+    }
+  }
+
+  private async runBackgroundTier2Streaming(scene: Scene): Promise<void> {
+    if (this.isStartupCancelled(scene)) {
+      return;
+    }
+    const remaining = this.worldRenderer.getRemainingModelIds();
+    if (remaining.length === 0) {
+      return;
+    }
+    await this.worldRenderer.loadModelsProgressive({
+      ids: remaining,
+      concurrency: TIER2_BACKGROUND_CONCURRENCY,
+      yieldFrame: () => this.yieldNextFrame(),
+      onModelLoaded: (_loaded, _total, id) => {
+        if (!this.isStartupCancelled(scene)) {
+          this.pendingTier2UpgradeIds.push(id);
+        }
+      },
+    });
+  }
+
+  private flushPendingTier2Upgrades(budgetMs: number, maxModels: number): void {
+    if (this.pendingTier2UpgradeIds.length === 0 || this.disposed) {
+      return;
+    }
+    const startMs = nowPerfMs();
+    let processed = 0;
+    while (this.pendingTier2UpgradeIds.length > 0 && processed < maxModels) {
+      const id = this.pendingTier2UpgradeIds.shift();
+      if (id) {
+        this.worldRenderer.upgradeLoadedModel(id);
+        processed += 1;
+      }
+      if (nowPerfMs() - startMs >= budgetMs) {
+        break;
+      }
+    }
+  }
+
+  private prioritizeNeededTier2Models(snap: SimSnapshot): void {
+    const equippedWpnModel = WEAPON_TO_MODEL_ID[snap.player.equippedWeapon];
+    this.worldRenderer.prioritizeModel(equippedWpnModel);
+    const equippedMeleeModel = MELEE_TO_MODEL_ID[snap.player.equippedMelee];
+    this.worldRenderer.prioritizeModel(equippedMeleeModel);
+
+    if (snap.simMode === "atlan" || snap.atlan.active || snap.wave >= 4) {
+      this.worldRenderer.prioritizeModel("vm-atlan-gauntlet");
+    }
+    if (snap.wave >= 2) {
+      this.worldRenderer.prioritizeModel("enemy-hell-knight");
+      this.worldRenderer.prioritizeModel("enemy-mancubus");
+    }
+    if (snap.wave >= 3) {
+      this.worldRenderer.prioritizeModel("enemy-vagary-boss");
+    }
+    for (let i = 0; i < snap.enemies.length; i += 1) {
+      const e = snap.enemies[i];
+      if (e) {
+        this.worldRenderer.prioritizeModel(ENEMY_TO_MODEL_ID[e.kind]);
+      }
+    }
+    for (let i = 0; i < snap.pickups.length; i += 1) {
+      const pk = snap.pickups[i];
+      if (pk) {
+        this.worldRenderer.prioritizeModel(PICKUP_TO_MODEL_ID[pk.kind]);
+      }
+    }
+  }
+
+  private isDisposed(): boolean {
+    return this.disposed;
+  }
+
+  private async ensureAllModelsLoadedAndUpgraded(): Promise<number> {
+    if (this.isDisposed()) {
+      return 0;
+    }
+    if (this.startupPromise) {
+      await this.startupPromise;
+    }
+    if (this.isDisposed()) {
+      return 0;
+    }
+    const remaining = this.worldRenderer.getRemainingModelIds();
+    if (remaining.length > 0) {
+      await this.worldRenderer.loadModelsProgressive({
+        ids: remaining,
+        concurrency: MAX_CONCURRENT_MODEL_LOADS,
+      });
+    } else if (this.tier2Promise) {
+      await this.tier2Promise;
+    }
+    if (this.isDisposed()) {
+      return 0;
+    }
+    this.pendingTier2UpgradeIds.length = 0;
+    this.worldRenderer.upgradeAllLoadedModels();
+    this.syncPresentation(0, EMPTY_EVENTS);
+    return this.worldRenderer.getLoadedModelCount();
   }
 
   private isPointerLocked(): boolean {
@@ -1279,6 +1706,7 @@ export class HellbreakerSceneController {
     state.toastText = this.toastText;
     state.weaponWheelHovered = this.weaponWheelHovered;
     state.recentEvents = this.pendingHudEvents;
+    state.loadingState = this.loadingState;
     return state;
   }
 
@@ -1329,6 +1757,30 @@ export class HellbreakerSceneController {
     }
 
     this.unlockAudioIfInputActive(snap);
+
+    if (this.isLoading) {
+      this.pendingMouseYaw = 0;
+      this.pendingMousePitch = 0;
+      if (snap.justPressed.cancel || snap.justPressed.pause) {
+        this.triggerReturnToLauncher();
+        return;
+      }
+      this.syncHudOnly();
+      return;
+    }
+
+    // Drain background-loaded Tier-2 models within a strict 4 ms / 1-model budget during play
+    // (or immediately while on Title, Paused, Shrine, Victory, or Defeat overlays)
+    if (this.pendingTier2UpgradeIds.length > 0) {
+      const isPlaying = this.sim.getMode() === "playing";
+      this.flushPendingTier2Upgrades(
+        isPlaying ? TIER2_PLAYING_FLUSH_BUDGET_MS : Number.POSITIVE_INFINITY,
+        isPlaying ? 1 : Number.POSITIVE_INFINITY,
+      );
+    }
+    if (!this.worldRenderer.areModelsReady()) {
+      this.prioritizeNeededTier2Models(this.sim.getLiveView());
+    }
 
     if (this.debugPanelPaused) {
       this.pendingMouseYaw = 0;
@@ -1486,6 +1938,14 @@ export class HellbreakerSceneController {
       playerPitch: snap.player.pitch,
       activeLights: telemetry.activeLights,
       modelsLoaded: telemetry.loadedModelCount,
+      totalModels: this.worldRenderer.getTotalModelCount(),
+      loading: this.isLoading,
+      loadingProgress: Number((this.loadingState?.progress ?? 1).toFixed(2)),
+      modelsReady:
+        !this.isLoading &&
+        this.worldRenderer.areModelsReady() &&
+        this.pendingTier2UpgradeIds.length === 0,
+      coldLoadMs: this.coldLoadMs,
       riggedEnemies: this.worldRenderer.getRiggedEnemyCount(),
       dioramaAnimated: this.worldRenderer.isTitleDioramaAnimated(),
       drawCalls: telemetry.drawCalls,
@@ -1730,14 +2190,7 @@ export class HellbreakerSceneController {
       ],
       actions: {
         preloadModels: () => {
-          void this.worldRenderer
-            .preloadModels()
-            .then((count) => {
-              if (!this.disposed && count > 0) {
-                this.syncPresentation(0, EMPTY_EVENTS);
-              }
-            })
-            .catch(() => {});
+          void this.ensureAllModelsLoadedAndUpgraded().catch(() => {});
           return this.worldRenderer.getLoadedModelCount();
         },
         startRun: () => {
@@ -2257,6 +2710,12 @@ export class HellbreakerSceneController {
       return;
     }
     this.disposed = true;
+    this.cancelPendingYieldFrame();
+    this.isLoading = false;
+    this.loadingState = null;
+    this.pendingTier2UpgradeIds.length = 0;
+    this.camera.layerMask = 0x0fffffff;
+    this.scene.shadowsEnabled = true;
     this.debugPanelPaused = false;
     this.frozen = false;
     this.worldRenderer.setAnimationsEnabled(true);

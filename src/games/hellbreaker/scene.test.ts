@@ -1384,4 +1384,63 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     expect(observedEventsByCall.at(-1)).toContain("projectile-impact");
     expect(observedEventsByCall.at(-1)).toContain("enemy-melee-attack");
   });
+
+  it("exposes loading/streaming telemetry in debug state and cleanly handles cancel-to-launcher during progressive startup", async () => {
+    const fx = createControllerFixture();
+    const state = fx.debug.getState();
+    expect(state?.["loading"]).toBe(false);
+    expect(state?.["loadingProgress"]).toBe(1);
+    expect(state?.["totalModels"]).toBe(31);
+    expect(state?.["modelsReady"]).toBe(true);
+    expect(state?.["coldLoadMs"]).toBe(0);
+
+    // Simulate browser progressive startup by providing a rendering canvas on NullEngine
+    const doc = fx.doc;
+    const fakeCanvas = doc.createElement("canvas");
+    const engine = new NullEngine();
+    const getCanvasSpy = vi
+      .spyOn(engine, "getRenderingCanvas")
+      .mockReturnValue(fakeCanvas as unknown as HTMLCanvasElement);
+    const scene = new Scene(engine);
+    const debug = new DebugRegistry();
+    const input = createMockInputHarness();
+    const returnToLauncher = vi.fn();
+    const container = doc.createElement("div");
+    container.appendChild(fakeCanvas);
+
+    const controller = new HellbreakerSceneController({
+      scene,
+      canvas: fakeCanvas as unknown as HTMLCanvasElement,
+      container: container as unknown as HTMLElement,
+      context: {
+        input: input.reader,
+        returnToLauncher,
+        debug,
+        pollInput: vi.fn(),
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      storage: createMemoryStorage(),
+    });
+
+    // Starts in opaque loading overlay with hidden 3D layer mask & disabled shadows
+    expect(debug.getState()?.["loading"]).toBe(true);
+    expect(controller.camera.layerMask).toBe(0);
+    expect(scene.shadowsEnabled).toBe(false);
+    const loadingEl = container.findOne((el) => el.dataset["overlay"] === "loading");
+    expect(loadingEl?.classList.contains("hb-hidden")).toBe(false);
+
+    // Pressing Cancel / Esc during loading exits cleanly back to Launcher
+    input.setState({ justPressed: { cancel: true } });
+    controller.update(1 / 60);
+    expect(returnToLauncher).toHaveBeenCalledTimes(1);
+
+    controller.dispose();
+    expect(controller.camera.layerMask).toBe(0x0fffffff);
+    expect(scene.shadowsEnabled).toBe(true);
+    getCanvasSpy.mockRestore();
+    scene.dispose();
+    engine.dispose();
+    await Promise.resolve();
+  });
 });

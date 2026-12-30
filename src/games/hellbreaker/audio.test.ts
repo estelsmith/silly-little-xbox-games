@@ -1440,4 +1440,22 @@ describe("HellbreakerAudio", () => {
 
     audio.dispose();
   });
+
+  it("preloadIfUnlocked() starts decoding only when the shared AudioContext is already running", async () => {
+    const suspended = createFakeAudioContext("suspended");
+    const loaderSuspended = vi.fn(() => Promise.resolve(createFakeAudioBuffer(0.3)));
+    const audioSusp = new HellbreakerAudio(() => suspended.ctx, { loader: loaderSuspended });
+    audioSusp.preloadIfUnlocked();
+    await flushMicrotasks(10);
+    expect(loaderSuspended).not.toHaveBeenCalled();
+    audioSusp.dispose();
+
+    const running = createFakeAudioContext("running");
+    const loaderRunning = vi.fn(() => Promise.resolve(createFakeAudioBuffer(0.3)));
+    const audioRun = new HellbreakerAudio(() => running.ctx, { loader: loaderRunning });
+    audioRun.preloadIfUnlocked();
+    await flushMicrotasks(20);
+    expect(loaderRunning).toHaveBeenCalled();
+    audioRun.dispose();
+  });
 });

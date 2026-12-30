@@ -253,6 +253,7 @@ export class HellbreakerViewmodels3d {
   private atlanStompAnimTimer = 0;
 
   private readonly swappedModels = new Set<HellbreakerModelId>();
+  private shaderWarmupVisible = false;
   private disposed = false;
 
   constructor(scene: Scene, camera: UniversalCamera, catalog: HellbreakerModelCatalog) {
@@ -404,13 +405,35 @@ export class HellbreakerViewmodels3d {
     return Number.isFinite(out.x) && Number.isFinite(out.y) && Number.isFinite(out.z);
   }
 
-  public onModelsLoaded(): void {
-    if (this.disposed || this.catalog.getLoadedCount() === 0) {
+  /**
+   * Forces the starting infantry viewmodels (Shield Saw + Combat Shotgun) visible behind the
+   * opaque loading screen so their PBR shaders compile before the player enters Wave 1.
+   */
+  public setShaderWarmupVisible(active: boolean): void {
+    if (this.disposed) {
       return;
     }
+    this.shaderWarmupVisible = active;
+    if (active) {
+      this.viewmodelRoot.setEnabled(true);
+      this.infantryRoot.setEnabled(true);
+      this.atlanRoot.setEnabled(false);
+      this.muzzleFlashRoot.setEnabled(true);
+    } else {
+      this.muzzleFlashRoot.setEnabled(false);
+    }
+  }
 
-    // 1. Left Hand: Shield Saw (.glb) — swapped individually as soon as loaded
-    if (!this.swappedModels.has("vm-shield-saw") && this.catalog.isLoaded("vm-shield-saw")) {
+  /**
+   * Incrementally upgrades a single newly-loaded viewmodel `.glb`.
+   * Returns `true` if any viewmodel slot was upgraded.
+   */
+  public upgradeLoadedModel(id: HellbreakerModelId): boolean {
+    if (this.disposed || this.swappedModels.has(id) || !this.catalog.isLoaded(id)) {
+      return false;
+    }
+
+    if (id === "vm-shield-saw") {
       const inst = this.catalog.instantiate("vm-shield-saw", {
         namePrefix: "hb-vm-shield-glb",
         maxSimultaneousLights: MAX_SIMULTANEOUS_LIGHTS,
@@ -427,15 +450,12 @@ export class HellbreakerViewmodels3d {
           sawNode.rotationQuaternion = null;
           this.glbSawTeethNode = sawNode;
         }
+        return true;
       }
+      return false;
     }
 
-    // 2. Right Hand: 8 Firearms (.glb) — tracked per modelId so shared models (vm-accelerator -> accelerator + cycler) swap together
-    for (let m = 0; m < FIREARM_MODEL_IDS.length; m += 1) {
-      const modelId = FIREARM_MODEL_IDS[m];
-      if (!modelId || this.swappedModels.has(modelId) || !this.catalog.isLoaded(modelId)) {
-        continue;
-      }
+    if (FIREARM_MODEL_IDS.includes(id)) {
       let swappedAny = false;
       for (let i = 0; i < ALL_WEAPON_IDS.length; i += 1) {
         const weaponId = ALL_WEAPON_IDS[i];
@@ -443,10 +463,10 @@ export class HellbreakerViewmodels3d {
           continue;
         }
         const slot = this.weaponSlots.get(weaponId);
-        if (!slot || slot.spec.modelId !== modelId) {
+        if (!slot || slot.spec.modelId !== id) {
           continue;
         }
-        const inst = this.catalog.instantiate(modelId, {
+        const inst = this.catalog.instantiate(id, {
           namePrefix: `hb-vm-wpn-${weaponId}`,
           maxSimultaneousLights: MAX_SIMULTANEOUS_LIGHTS,
           parent: slot.root,
@@ -460,7 +480,6 @@ export class HellbreakerViewmodels3d {
         slot.fallbackRoot.setEnabled(false);
         swappedAny = true;
 
-        // Extract exact MuzzlePivot offset from compiled .glb
         const muzzlePivot = this.findNamedChild(inst.root, "MuzzlePivot");
         if (muzzlePivot) {
           muzzlePivot.computeWorldMatrix(true);
@@ -512,15 +531,13 @@ export class HellbreakerViewmodels3d {
         }
       }
       if (swappedAny) {
-        this.swappedModels.add(modelId);
+        this.swappedModels.add(id);
+        return true;
       }
+      return false;
     }
 
-    // 3. Right Hand: 3 Melees (.glb)
-    if (
-      !this.swappedModels.has("vm-melee-gauntlet") &&
-      this.catalog.isLoaded("vm-melee-gauntlet")
-    ) {
+    if (id === "vm-melee-gauntlet") {
       const slot = this.meleeSlots.get("gauntlet");
       if (slot) {
         const inst = this.catalog.instantiate("vm-melee-gauntlet", {
@@ -533,11 +550,13 @@ export class HellbreakerViewmodels3d {
           this.modelInstances.push(inst);
           slot.fallbackRoot.setEnabled(false);
           this.swappedModels.add("vm-melee-gauntlet");
+          return true;
         }
       }
+      return false;
     }
 
-    if (!this.swappedModels.has("vm-melee-flail") && this.catalog.isLoaded("vm-melee-flail")) {
+    if (id === "vm-melee-flail") {
       let swappedFlail = false;
       const flailSlot = this.meleeSlots.get("flail");
       if (flailSlot) {
@@ -571,14 +590,12 @@ export class HellbreakerViewmodels3d {
 
       if (swappedFlail) {
         this.swappedModels.add("vm-melee-flail");
+        return true;
       }
+      return false;
     }
 
-    // 4. Wave 5 Atlan Mech Mirrored Dual Sculpted Hydraulic Gauntlets (vm-atlan-gauntlet .glb)
-    if (
-      !this.swappedModels.has("vm-atlan-gauntlet") &&
-      this.catalog.isLoaded("vm-atlan-gauntlet")
-    ) {
+    if (id === "vm-atlan-gauntlet") {
       let swappedAtlan = false;
       const leftInst = this.catalog.instantiate("vm-atlan-gauntlet", {
         namePrefix: "hb-vm-atlan-glb-l",
@@ -586,7 +603,6 @@ export class HellbreakerViewmodels3d {
         parent: this.atlanLeftFist,
       });
       if (leftInst) {
-        // ThumbGuard sits on +X in Babylon space -> inner right side for left gauntlet!
         leftInst.root.scaling.set(0.92, 0.92, 0.92);
         this.modelInstances.push(leftInst);
         this.atlanLeftFallback.setEnabled(false);
@@ -600,7 +616,6 @@ export class HellbreakerViewmodels3d {
         parent: this.atlanRightFist,
       });
       if (rightInst) {
-        // Mirrored X flips ThumbGuard to -X -> inner left side for right gauntlet!
         rightInst.root.scaling.set(-0.92, 0.92, 0.92);
         this.modelInstances.push(rightInst);
         this.atlanRightFallback.setEnabled(false);
@@ -610,8 +625,28 @@ export class HellbreakerViewmodels3d {
 
       if (swappedAtlan) {
         this.swappedModels.add("vm-atlan-gauntlet");
+        return true;
+      }
+      return false;
+    }
+
+    return false;
+  }
+
+  public onModelsLoaded(): void {
+    if (this.disposed || this.catalog.getLoadedCount() === 0) {
+      return;
+    }
+    this.upgradeLoadedModel("vm-shield-saw");
+    for (let m = 0; m < FIREARM_MODEL_IDS.length; m += 1) {
+      const modelId = FIREARM_MODEL_IDS[m];
+      if (modelId) {
+        this.upgradeLoadedModel(modelId);
       }
     }
+    this.upgradeLoadedModel("vm-melee-gauntlet");
+    this.upgradeLoadedModel("vm-melee-flail");
+    this.upgradeLoadedModel("vm-atlan-gauntlet");
   }
 
   public update(snapshot: SimSnapshot, dtSec: number): void {
@@ -620,7 +655,7 @@ export class HellbreakerViewmodels3d {
     }
 
     const safeDt = Number.isFinite(dtSec) && dtSec > 0 ? Math.min(dtSec, 0.1) : 0;
-    const showVm = snapshot.mode !== "title";
+    const showVm = this.shaderWarmupVisible || snapshot.mode !== "title";
     if (this.viewmodelRoot.isEnabled() !== showVm) {
       this.viewmodelRoot.setEnabled(showVm);
     }

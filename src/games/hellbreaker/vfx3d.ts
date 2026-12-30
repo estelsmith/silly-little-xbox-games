@@ -712,6 +712,72 @@ export class HellbreakerVfx3d {
     this.waypointInner = wp.inner;
   }
 
+  /**
+   * Temporarily activates 1 pooled slot per VFX material (particles, tracers, shockwaves,
+   * gun smoke, brass casings, debris, plasma sphere, and Shield Runes) in front of the
+   * warmup camera behind the opaque loading screen so every combat VFX shader compiles
+   * before Wave 1 starts.
+   */
+  public setShaderWarmupActive(active: boolean, focusX = 0, focusY = 1.2, focusZ = 2): void {
+    if (this.disposed) {
+      return;
+    }
+    if (!active) {
+      this.flush();
+      return;
+    }
+
+    for (const pool of this.particlePools.values()) {
+      const slot = pool.slots[0];
+      if (slot) {
+        slot.mesh.position.set(focusX, focusY, focusZ);
+        slot.mesh.scaling.set(0.15, 0.15, 0.15);
+        slot.mesh.setEnabled(true);
+      }
+    }
+    for (const pool of this.tracerPools.values()) {
+      const slot = pool.slots[0];
+      if (slot) {
+        slot.mesh.position.set(focusX, focusY, focusZ);
+        slot.mesh.scaling.set(0.05, 0.05, 1.0);
+        slot.mesh.setEnabled(true);
+      }
+    }
+    for (const pool of this.shockwavePools.values()) {
+      const slot = pool.slots[0];
+      if (slot) {
+        slot.mesh.position.set(focusX, focusY - 0.5, focusZ);
+        slot.mesh.scaling.set(0.5, 0.5, 0.5);
+        slot.mesh.setEnabled(true);
+      }
+    }
+    const puff = this.smokePuffs[0];
+    if (puff) {
+      puff.mesh.position.set(focusX, focusY, focusZ);
+      puff.mesh.setEnabled(true);
+    }
+    const debrisPools = [this.shellCasings, this.armorShards, this.goreChunks, this.gateDebris];
+    for (let i = 0; i < debrisPools.length; i += 1) {
+      const slot = debrisPools[i]?.[0];
+      if (slot) {
+        slot.mesh.position.set(focusX + (i - 1.5) * 0.25, focusY, focusZ);
+        slot.mesh.setEnabled(true);
+      }
+    }
+    this.plasmaSphere.mesh.position.set(focusX, focusY, focusZ);
+    this.plasmaSphere.mesh.scaling.set(0.4, 0.4, 0.4);
+    this.plasmaSphere.mesh.setEnabled(true);
+    this.groundFissure.root.position.set(focusX, focusY - 1.1, focusZ);
+    this.groundFissure.root.setEnabled(true);
+    this.holySwarm.streaks[0]?.position.set(focusX, focusY, focusZ);
+    this.holySwarm.streaks[0]?.setEnabled(true);
+    this.heavenSplitter.root.position.set(focusX, focusY, focusZ);
+    this.heavenSplitter.root.setEnabled(true);
+    this.heavenSplitter.bolt.setEnabled(true);
+    this.heavenSplitter.aura.setEnabled(true);
+    this.heavenSplitter.halo.setEnabled(true);
+  }
+
   public flush(): void {
     if (this.disposed) {
       return;

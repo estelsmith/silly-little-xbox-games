@@ -1286,6 +1286,8 @@ export class HellbreakerEntities3d {
   private readonly upgradedModelIds = new Set<HellbreakerModelId>();
   private readonly shadowCasterMeshes: AbstractMesh[] = [];
   private shadowCasterCallback: ((mesh: AbstractMesh) => void) | null = null;
+  private managedProgressiveStreaming = false;
+  private shaderWarmupActive = false;
   private disposed = false;
 
   constructor(scene: Scene, catalog: HellbreakerModelCatalog) {
@@ -1660,26 +1662,225 @@ export class HellbreakerEntities3d {
     }
   }
 
-  public onModelsLoaded(): void {
+  public setManagedProgressiveStreaming(enabled: boolean): void {
+    this.managedProgressiveStreaming = enabled;
+  }
+
+  /**
+   * Pre-instantiates Wave 1's 3 Imp Stalker and 2 Shield Soldier `.glb` rigs in the
+   * pre-allocated enemy pool behind the loading overlay so clicking Play never stalls
+   * instantiating skeletal meshes on Wave 1 frame 0.
+   */
+  public prewarmWave1EnemyRigs(): void {
     if (this.disposed) {
       return;
     }
-    if (this.catalog.getLoadedCount() === 0) {
+    const wave1Specs: readonly EnemyKind[] = [
+      "imp-stalker",
+      "imp-stalker",
+      "imp-stalker",
+      "shield-soldier-metal",
+      "shield-soldier-energy",
+    ];
+    for (let i = 0; i < wave1Specs.length; i += 1) {
+      const kind = wave1Specs[i];
+      const rig = this.enemyPool[i];
+      if (!kind || !rig) {
+        continue;
+      }
+      const att = this.ensureGlbForEnemyRig(rig, kind);
+      if (att && !rig.inUse) {
+        att.instance.root.setEnabled(false);
+        this.stopRigAnimations(rig);
+      }
+    }
+  }
+
+  /**
+   * Temporarily places pre-warmed Wave 1 enemy rigs, thrown Shield Saw, and Tier-1 pickups
+   * in front of the warmup camera behind the opaque loading screen so skeletal skinning,
+   * shadow-caster, and PBR shaders compile before the player enters Wave 1.
+   */
+  public setShaderWarmupActive(
+    active: boolean,
+    focusX = 0,
+    focusY = 0,
+    focusZ = 2,
+    includeThrownShield = true,
+  ): void {
+    if (this.disposed || this.shaderWarmupActive === active) {
+      return;
+    }
+    this.shaderWarmupActive = active;
+
+    const warmupSlots: readonly {
+      readonly poolIndex: number;
+      readonly kind: EnemyKind;
+      readonly offsetX: number;
+      readonly offsetZ: number;
+    }[] = [
+      { poolIndex: 0, kind: "imp-stalker", offsetX: -1.8, offsetZ: -4.2 },
+      { poolIndex: 3, kind: "shield-soldier-metal", offsetX: 1.8, offsetZ: -4.2 },
+    ];
+
+    const setRigWarmupOverlays = (rig: EnemyRig, enabled: boolean): void => {
+      rig.telegraphOrbGreen.setEnabled(enabled);
+      rig.telegraphOrbRed.setEnabled(enabled);
+      rig.telegraphRingGreen.setEnabled(enabled);
+      rig.telegraphRingRed.setEnabled(enabled);
+      rig.telegraphFlareGreen.setEnabled(enabled);
+      rig.telegraphFlareRed.setEnabled(enabled);
+      rig.telegraphConvergeGreen.setEnabled(enabled);
+      rig.telegraphConvergeRed.setEnabled(enabled);
+      rig.telegraphGroundGreen.setEnabled(enabled);
+      rig.telegraphGroundRed.setEnabled(enabled);
+      rig.superheatWarmEmbers[0]?.setEnabled(enabled);
+      rig.superheatHotEmbers[0]?.setEnabled(enabled);
+      rig.hitSparks[0]?.setEnabled(enabled);
+      rig.energyShieldDome.setEnabled(enabled);
+      rig.moraleShieldDome.setEnabled(enabled);
+      rig.moraleShieldRing.setEnabled(enabled);
+      rig.dazeHalo.setEnabled(enabled);
+      rig.burnAura.setEnabled(enabled);
+      rig.shockRing.setEnabled(enabled);
+    };
+
+    if (active) {
+      for (let i = 0; i < warmupSlots.length; i += 1) {
+        const slot = warmupSlots[i];
+        if (!slot) {
+          continue;
+        }
+        const rig = this.enemyPool[slot.poolIndex];
+        if (!rig) {
+          continue;
+        }
+        const att = this.ensureGlbForEnemyRig(rig, slot.kind);
+        rig.root.position.set(focusX + slot.offsetX, focusY, focusZ + slot.offsetZ);
+        rig.root.rotation.y = 0;
+        rig.root.setEnabled(true);
+        if (att) {
+          att.instance.root.setEnabled(true);
+        }
+        if (i === 0) {
+          setRigWarmupOverlays(rig, true);
+        }
+      }
+
+      if (includeThrownShield && this.thrownGlbInst) {
+        this.thrownShieldRoot.position.set(focusX, focusY + 1.2, focusZ - 3.2);
+        this.thrownShieldRoot.setEnabled(true);
+      } else {
+        this.thrownShieldRoot.setEnabled(false);
+      }
+
+      // Warm up instanced projectile, pickup aura/beam, and hazard pool shaders behind loading screen
+      const proj0 = this.projectilePool[0];
+      if (proj0 && !proj0.inUse) {
+        proj0.root.position.set(focusX, focusY + 1.3, focusZ - 3.4);
+        proj0.root.setEnabled(true);
+        proj0.halo.material = this.matProjHaloParry;
+        proj0.halo.setEnabled(true);
+      }
+      const proj1 = this.projectilePool[1];
+      if (proj1 && !proj1.inUse) {
+        proj1.root.position.set(focusX - 0.6, focusY + 1.3, focusZ - 3.4);
+        proj1.root.setEnabled(true);
+        proj1.halo.material = this.matProjHaloRed;
+        proj1.halo.setEnabled(true);
+      }
+      const proj2 = this.projectilePool[2];
+      if (proj2 && !proj2.inUse) {
+        proj2.root.position.set(focusX + 0.6, focusY + 1.3, focusZ - 3.4);
+        proj2.root.setEnabled(true);
+        proj2.halo.material = this.matProjHaloEnergy;
+        proj2.halo.setEnabled(true);
+      }
+      const pk0 = this.pickupPool[0];
+      if (pk0 && !pk0.inUse) {
+        pk0.root.position.set(focusX, focusY + 0.5, focusZ - 3.0);
+        pk0.root.setEnabled(true);
+      }
+      const hz0 = this.hazardPool[0];
+      if (hz0 && !hz0.inUse) {
+        hz0.root.position.set(focusX, focusY + 0.04, focusZ - 3.5);
+        hz0.root.setEnabled(true);
+      }
+
+      let pickupIdx = 0;
+      for (const pool of this.pickupGlbPools.values()) {
+        const slot = pool[0];
+        if (slot && !slot.inUse) {
+          slot.instance.root.position.set(
+            focusX - 1.5 + pickupIdx * 0.9,
+            focusY + 0.75,
+            focusZ - 2.8,
+          );
+          slot.instance.root.setEnabled(true);
+          pickupIdx += 1;
+        }
+      }
       return;
     }
 
-    // Track per-archetype .glb upgrades with a Set so async staggered loads never miss an archetype
-    let newlyLoaded = false;
-    for (let i = 0; i < TRACKED_ENTITY_MODEL_IDS.length; i += 1) {
-      const modelId = TRACKED_ENTITY_MODEL_IDS[i];
-      if (modelId && this.catalog.isLoaded(modelId) && !this.upgradedModelIds.has(modelId)) {
-        this.upgradedModelIds.add(modelId);
-        newlyLoaded = true;
+    for (let i = 0; i < warmupSlots.length; i += 1) {
+      const slot = warmupSlots[i];
+      if (!slot) {
+        continue;
+      }
+      const rig = this.enemyPool[slot.poolIndex];
+      if (!rig || rig.inUse) {
+        continue;
+      }
+      setRigWarmupOverlays(rig, false);
+      rig.root.setEnabled(false);
+      for (let j = 0; j < rig.glbList.length; j += 1) {
+        rig.glbList[j]?.instance.root.setEnabled(false);
       }
     }
+    this.thrownShieldRoot.setEnabled(false);
+    for (let i = 0; i < 3; i += 1) {
+      const proj = this.projectilePool[i];
+      if (proj && !proj.inUse) {
+        proj.root.setEnabled(false);
+      }
+    }
+    const pk0 = this.pickupPool[0];
+    if (pk0 && !pk0.inUse) {
+      pk0.root.setEnabled(false);
+    }
+    const hz0 = this.hazardPool[0];
+    if (hz0 && !hz0.inUse) {
+      hz0.root.setEnabled(false);
+    }
+    for (const pool of this.pickupGlbPools.values()) {
+      for (let i = 0; i < pool.length; i += 1) {
+        const slot = pool[i];
+        if (slot && !slot.inUse) {
+          slot.instance.root.setEnabled(false);
+        }
+      }
+    }
+  }
 
-    // 1. Upgrade thrown Shield Saw to vm-shield-saw.glb
-    if (!this.thrownGlbInst && this.catalog.isLoaded("vm-shield-saw")) {
+  /**
+   * Incrementally upgrades a single newly-loaded entity/pickup/shield `.glb` model.
+   * Returns `true` if any live entity or pool was upgraded.
+   */
+  public upgradeLoadedModel(id: HellbreakerModelId): boolean {
+    if (this.disposed || !this.catalog.isLoaded(id)) {
+      return false;
+    }
+    if (!TRACKED_ENTITY_MODEL_IDS.includes(id)) {
+      return false;
+    }
+
+    let upgraded = false;
+    if (!this.upgradedModelIds.has(id)) {
+      this.upgradedModelIds.add(id);
+    }
+
+    if (id === "vm-shield-saw" && !this.thrownGlbInst) {
       const inst = this.catalog.instantiate("vm-shield-saw", {
         namePrefix: "hb-thrown-shield-glb",
         maxSimultaneousLights: MAX_SIMULTANEOUS_LIGHTS,
@@ -1699,23 +1900,20 @@ export class HellbreakerEntities3d {
           }
         }
         this.thrownGlbSawTeethMeshes = sawNodes;
+        upgraded = true;
       }
+      return upgraded;
     }
 
-    // 2. Pre-warm bounded gothic pickup .glb pool once per kind (ZERO sync() allocations!)
     for (let i = 0; i < ALL_PICKUP_KINDS.length; i += 1) {
       const kind = ALL_PICKUP_KINDS[i];
-      if (!kind || this.pickupGlbPoolReady.has(kind)) {
-        continue;
-      }
-      const modelId = PICKUP_MODEL_ID_BY_KIND[kind];
-      if (!this.catalog.isLoaded(modelId)) {
+      if (!kind || PICKUP_MODEL_ID_BY_KIND[kind] !== id || this.pickupGlbPoolReady.has(kind)) {
         continue;
       }
       const style = PICKUP_VISUAL_STYLES[kind];
       const pool: PickupGlbSlot[] = [];
       for (let pIdx = 0; pIdx < style.glbPoolSize; pIdx += 1) {
-        const inst = this.catalog.instantiate(modelId, {
+        const inst = this.catalog.instantiate(id, {
           namePrefix: `hb-pickup-glb-${kind}-${String(pIdx)}`,
           maxSimultaneousLights: MAX_SIMULTANEOUS_LIGHTS,
         });
@@ -1729,16 +1927,36 @@ export class HellbreakerEntities3d {
       }
       this.pickupGlbPools.set(kind, pool);
       this.pickupGlbPoolReady.add(kind);
+      return pool.length > 0;
     }
 
-    // 3. Refresh active enemy rigs whenever any newly-loaded archetype .glb arrives
-    if (newlyLoaded) {
-      for (let i = 0; i < this.enemyPool.length; i += 1) {
-        const rig = this.enemyPool[i];
-        if (!rig || !rig.inUse || rig.activeKind === null) {
-          continue;
-        }
-        this.ensureGlbForEnemyRig(rig, rig.activeKind);
+    for (let i = 0; i < this.enemyPool.length; i += 1) {
+      const rig = this.enemyPool[i];
+      if (!rig || !rig.inUse || rig.activeKind === null) {
+        continue;
+      }
+      if (ENEMY_VISUAL_SPECS[rig.activeKind].modelId !== id) {
+        continue;
+      }
+      if (this.ensureGlbForEnemyRig(rig, rig.activeKind)) {
+        upgraded = true;
+      }
+    }
+    return upgraded;
+  }
+
+  public onModelsLoaded(): void {
+    if (this.disposed) {
+      return;
+    }
+    if (this.catalog.getLoadedCount() === 0) {
+      return;
+    }
+
+    for (let i = 0; i < TRACKED_ENTITY_MODEL_IDS.length; i += 1) {
+      const modelId = TRACKED_ENTITY_MODEL_IDS[i];
+      if (modelId && this.catalog.isLoaded(modelId)) {
+        this.upgradeLoadedModel(modelId);
       }
     }
   }
@@ -1795,10 +2013,19 @@ export class HellbreakerEntities3d {
           const from = activeClip.from;
           const to = Number.isFinite(activeClip.to) ? activeClip.to : from;
           const span = Math.max(0, to - from);
-          // Snap deterministically to a crisp representative pose (stride for Walk, strike for Attack, rest for Idle)
+          // Snap deterministically to a crisp representative pose (stride for Walk, strike for Attack, rest for Idle).
+          // Babylon RuntimeAnimation caches `_enableBlending` at start() time, so stop & restart with
+          // blending disabled before goToFrame() to guarantee zero stale bind/clip pose bleed.
+          const wasLooping = activeClip.loopAnimation;
+          const prevSpeed = activeClip.speedRatio;
+          const prevBlending = activeClip.enableBlending;
+          activeClip.stop();
+          activeClip.enableBlending = false;
+          activeClip.start(wasLooping, prevSpeed);
           const targetFrac =
             att.activeAnimClip === "walk" ? 0.25 : att.activeAnimClip === "attack" ? 0.5 : 0;
           activeClip.goToFrame(from + span * targetFrac);
+          activeClip.enableBlending = prevBlending;
         }
       }
     }
@@ -1858,12 +2085,18 @@ export class HellbreakerEntities3d {
       return;
     }
 
-    // Check per-archetype loaded state so no enemy archetype ever stays stuck on fallback
-    for (let i = 0; i < TRACKED_ENTITY_MODEL_IDS.length; i += 1) {
-      const modelId = TRACKED_ENTITY_MODEL_IDS[i];
-      if (modelId && this.catalog.isLoaded(modelId) && !this.upgradedModelIds.has(modelId)) {
-        this.onModelsLoaded();
-        break;
+    if (this.shaderWarmupActive) {
+      return;
+    }
+
+    // Check per-archetype loaded state so standalone tests never stay stuck on fallback
+    if (!this.managedProgressiveStreaming) {
+      for (let i = 0; i < TRACKED_ENTITY_MODEL_IDS.length; i += 1) {
+        const modelId = TRACKED_ENTITY_MODEL_IDS[i];
+        if (modelId && this.catalog.isLoaded(modelId) && !this.upgradedModelIds.has(modelId)) {
+          this.onModelsLoaded();
+          break;
+        }
       }
     }
 
@@ -3690,6 +3923,12 @@ export class HellbreakerEntities3d {
       }
       const shouldLoop = desired !== "attack";
       targetClip.speedRatio = targetSpeed;
+      // On initial spawn (prevClip === null), start without blending so we snap cleanly onto
+      // the seeded Idle/Walk/Attack pose rather than blending from any stale glTF load pose.
+      const prevBlending = targetClip.enableBlending;
+      if (prevClip === null) {
+        targetClip.enableBlending = false;
+      }
       targetClip.start(shouldLoop, targetSpeed);
 
       // Deterministically stagger initial Idle/Walk frame per enemy ID so demon hordes never step in lockstep
@@ -3702,6 +3941,9 @@ export class HellbreakerEntities3d {
           targetClip.goToFrame(from + span * phaseFrac);
         }
         att.animPhaseSeeded = true;
+      }
+      if (prevClip === null) {
+        targetClip.enableBlending = prevBlending;
       }
       att.activeAnimClip = desired;
     } else {
@@ -5066,13 +5308,20 @@ export class HellbreakerEntities3d {
     }
 
     if (embeddedHost !== null) {
-      // Visibly canted onto host chest (host.radius + 0.14 along host.yaw)
-      const chestForward = embeddedHost.radius + 0.14;
+      // Slice edge-first deep into the host's chest (center at 0.45 * radius so the front half
+      // of the 0.86m saw disc is buried inside the torso and the spinning rear half juts out).
+      const chestForward = embeddedHost.radius * 0.45;
       posX = embeddedHost.x + Math.sin(embeddedHost.yaw) * chestForward;
-      posY = embeddedHost.y + embeddedHost.height * 0.56;
+      posY = embeddedHost.y + embeddedHost.height * 0.58;
       posZ = embeddedHost.z + Math.cos(embeddedHost.yaw) * chestForward;
       this.thrownShieldRoot.position.set(posX, posY, posZ);
-      this.thrownShieldRoot.rotation.set(0.22, embeddedHost.yaw, 0.42);
+      // YXZ Euler order: Rz spins the saw disc in-plane around its local axle, Rx pitches the
+      // disc ~76 deg edge-first into the chest (not flat facing the player), Ry aligns with host.
+      this.thrownShieldRoot.rotation.set(
+        -Math.PI * 0.5 + 0.24,
+        embeddedHost.yaw,
+        thrown.spinAngle * 1.4,
+      );
     } else {
       this.thrownShieldRoot.position.set(posX, posY, posZ);
       this.thrownShieldRoot.rotation.set(Math.PI * 0.5, thrown.spinAngle, 0);
@@ -5094,7 +5343,8 @@ export class HellbreakerEntities3d {
       this.thrownFallbackBladeRing.rotation.z = thrown.spinAngle * 2.2;
     }
 
-    const auraPulse = 1 + Math.sin(clock * 22) * 0.1;
+    const baseAuraScale = embeddedHost !== null ? 0.82 : 1.0;
+    const auraPulse = baseAuraScale * (1 + Math.sin(clock * 22) * 0.08);
     this.thrownAura.scaling.set(auraPulse, auraPulse, 1);
   }
 }

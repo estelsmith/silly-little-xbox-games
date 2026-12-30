@@ -737,10 +737,10 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     expect(acidBubbles.length).toBe(5);
     expect(fissureBubbles.length).toBe(0);
 
-    // Embedded Shield Saw canted onto host chest at host.radius + 0.14 along host.yaw
+    // Embedded Shield Saw slices edge-first deep into host chest (host.radius * 0.45 along host.yaw)
     const thrownNode = scene.getTransformNodeByName("hb-thrown-shield-root");
     expect(thrownNode?.isEnabled()).toBe(true);
-    const expectedFwd = (knightHost?.radius ?? 0.95) + 0.14;
+    const expectedFwd = (knightHost?.radius ?? 0.95) * 0.45;
     expect(thrownNode?.position.x ?? 0).toBeCloseTo(
       (knightHost?.x ?? 6) + Math.sin(0.6) * expectedFwd,
       2,
@@ -750,6 +750,8 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
       2,
     );
     expect(thrownNode?.rotation.y ?? -1).toBeCloseTo(0.6, 3);
+    // Edge-first pitch (~-76 deg) so the saw blade sticks into the enemy rather than facing the player flat-on
+    expect(Math.abs(thrownNode?.rotation.x ?? 0)).toBeGreaterThan(1.0);
 
     // Golden double-diamond world waypoint active
     expect(scene.getTransformNodeByName("hb-vfx-waypoint-root")?.isEnabled()).toBe(true);
@@ -2083,6 +2085,79 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     // Zero runtime mesh allocations across all new event handlers
     expect(scene.meshes.length).toBe(meshCountBefore);
     expect(scene.lights.length).toBe(4);
+
+    renderer.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("supports managed two-tier streaming, incremental upgradeLoadedModel(), Wave 1 rig prewarming, and 3-pass multi-light shader warmup", async () => {
+    const { engine, scene, camera } = createHeadlessHarness();
+    const loader = createMockModelLoader();
+    const renderer = new HellbreakerWorldRenderer(scene, camera, {
+      loader,
+      autoPreload: false,
+    });
+
+    expect(renderer.getTotalModelCount()).toBe(31);
+    expect(renderer.areModelsReady()).toBe(false);
+    expect(renderer.upgradeLoadedModel("slayer-diorama")).toBe(false);
+
+    // Load Tier-1 models progressively and upgrade them individually
+    const tier1Ids = [
+      "slayer-diorama",
+      "prop-gothic-arch",
+      "prop-brazier",
+      "prop-war-banner",
+      "prop-sentinel-shrine",
+      "enemy-atlan-titan",
+      "vm-shield-saw",
+      "vm-combat-shotgun",
+      "vm-melee-gauntlet",
+      "enemy-imp-stalker",
+      "enemy-shield-soldier",
+      "pickup-health",
+      "pickup-armor",
+      "pickup-shells",
+      "pickup-gold",
+    ] as const;
+    const loadedTier1 = await renderer.loadModelsProgressive({ ids: tier1Ids, concurrency: 6 });
+    expect(loadedTier1).toBe(15);
+    expect(renderer.getRemainingModelIds()).toHaveLength(16);
+
+    for (const id of tier1Ids) {
+      renderer.upgradeLoadedModel(id);
+    }
+    renderer.prewarmWave1EnemyRigs();
+    renderer.resyncAllContainerLights();
+
+    // 3-pass multi-light shader warmup exercises 4-light, 3-light, and 2-light permutations cleanly
+    const titleSnap = makeSnapshot({ mode: "title", worldRevision: 1 });
+    renderer.setShaderWarmupMode("pass1-4light");
+    expect(renderer.getActiveLightCount()).toBe(4);
+    expect(scene.meshes.some((m) => m.name.includes("hb-diorama-glb"))).toBe(true);
+    renderer.sync(titleSnap, [], 0);
+
+    renderer.setShaderWarmupMode("pass2-3light");
+    expect(renderer.getActiveLightCount()).toBe(3);
+    renderer.sync(titleSnap, [], 0);
+
+    renderer.setShaderWarmupMode("pass3-2light");
+    expect(renderer.getActiveLightCount()).toBe(2);
+    renderer.sync(titleSnap, [], 0);
+
+    renderer.setShaderWarmupMode("off");
+    expect(renderer.getActiveLightCount()).toBe(2);
+
+    // Remaining Tier-2 models prioritize cleanly and complete via upgradeAllLoadedModels
+    renderer.prioritizeModel("vm-bfc");
+    const loadedAll = await renderer.loadModelsProgressive({
+      ids: renderer.getRemainingModelIds(),
+      concurrency: 4,
+    });
+    expect(loadedAll).toBe(31);
+    expect(renderer.areModelsReady()).toBe(true);
+    renderer.upgradeAllLoadedModels();
 
     renderer.dispose();
     scene.dispose();

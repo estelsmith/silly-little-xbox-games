@@ -327,6 +327,22 @@ export class HellbreakerAudio {
     return this.bank.playGroup(group, options) ? "played" : "throttled";
   }
 
+  /**
+   * Starts non-blocking SoundBank decoding early during the loading screen if the shared
+   * launcher `AudioContext` is already unlocked and running, preventing MP3 decode spikes
+   * when the player clicks Play.
+   */
+  preloadIfUnlocked(): void {
+    if (this.disposed || this.preloadStarted) {
+      return;
+    }
+    const shared = this.getSharedAudioContext?.() ?? null;
+    if (!shared || shared.state !== "running") {
+      return;
+    }
+    this.ensureContext();
+  }
+
   unlock(): void {
     const ctx = this.ensureContext();
     if (!ctx) {

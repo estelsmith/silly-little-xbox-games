@@ -1505,6 +1505,17 @@ export class HellbreakerHudMenus {
     }
   }
 
+  hideAll(): void {
+    if (this.disposed) return;
+    this.lastMode = null;
+    this.lastWheelKey = "";
+    this.titleOverlay.classList.add("hb-hidden");
+    this.pauseOverlay.classList.add("hb-hidden");
+    this.shrineOverlay.classList.add("hb-hidden");
+    this.outcomeOverlay.classList.add("hb-hidden");
+    this.wheelBackdrop.classList.add("hb-hidden");
+  }
+
   sync(state: HellbreakerHudRenderState): void {
     if (this.disposed) return;
     const { snapshot, inputMode, records, muted } = state;

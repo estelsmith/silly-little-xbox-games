@@ -1372,13 +1372,16 @@ export class HellbreakerArenaBuilder {
     }
   }
 
-  public onModelsLoaded(): void {
-    if (this.disposed || this.catalog.getLoadedCount() === 0) {
-      return;
+  /**
+   * Incrementally upgrades a single newly-loaded arena `.glb` model without touching
+   * already-instantiated props. Returns `true` if any live prop was upgraded.
+   */
+  public upgradeLoadedModel(id: HellbreakerModelId): boolean {
+    if (this.disposed || this.swappedModels.has(id) || !this.catalog.isLoaded(id)) {
+      return false;
     }
 
-    // 1. Vaulted Gothic Arches across all 3 zones (parented to per-zone culling roots!)
-    if (!this.swappedModels.has("prop-gothic-arch") && this.catalog.isLoaded("prop-gothic-arch")) {
+    if (id === "prop-gothic-arch") {
       let placed = 0;
       for (let i = 0; i < GOTHIC_ARCH_PLACEMENTS.length; i += 1) {
         const pose = GOTHIC_ARCH_PLACEMENTS[i];
@@ -1405,11 +1408,12 @@ export class HellbreakerArenaBuilder {
         this.archFallbackRoot.setEnabled(false);
         this.zone3ArchFallbackRoot.setEnabled(false);
         this.swappedModels.add("prop-gothic-arch");
+        return true;
       }
+      return false;
     }
 
-    // 2. Flaming Braziers at BRAZIER_PLACEMENTS (grounded to each zone's floorY & parented to zone roots)
-    if (!this.swappedModels.has("prop-brazier") && this.catalog.isLoaded("prop-brazier")) {
+    if (id === "prop-brazier") {
       let placed = 0;
       for (let i = 0; i < BRAZIER_PLACEMENTS.length; i += 1) {
         const b = BRAZIER_PLACEMENTS[i];
@@ -1437,11 +1441,12 @@ export class HellbreakerArenaBuilder {
         this.brazierFallbackRoot.setEnabled(false);
         this.zone3BrazierFallbackRoot.setEnabled(false);
         this.swappedModels.add("prop-brazier");
+        return true;
       }
+      return false;
     }
 
-    // 3. Tattered War Banners across all 3 zones (parented to per-zone culling roots!)
-    if (!this.swappedModels.has("prop-war-banner") && this.catalog.isLoaded("prop-war-banner")) {
+    if (id === "prop-war-banner") {
       let placed = 0;
       for (let i = 0; i < this.banners.length; i += 1) {
         const rig = this.banners[i];
@@ -1465,14 +1470,12 @@ export class HellbreakerArenaBuilder {
       }
       if (placed > 0) {
         this.swappedModels.add("prop-war-banner");
+        return true;
       }
+      return false;
     }
 
-    // 4. Interactive Sentinel Shrine
-    if (
-      !this.swappedModels.has("prop-sentinel-shrine") &&
-      this.catalog.isLoaded("prop-sentinel-shrine")
-    ) {
+    if (id === "prop-sentinel-shrine") {
       const inst = this.catalog.instantiate("prop-sentinel-shrine", {
         namePrefix: "hb-shrine-glb",
         maxSimultaneousLights: MAX_SIMULTANEOUS_LIGHTS,
@@ -1489,11 +1492,12 @@ export class HellbreakerArenaBuilder {
           this.shrineEmblemNode = emblem;
           this.shrineEmblemBaseY = emblem.position.y;
         }
+        return true;
       }
+      return false;
     }
 
-    // 5. Title Screen 3D Slayer Diorama (sculpted olive armor, fur cape, Shield Saw, Flail, skull plinth)
-    if (!this.swappedModels.has("slayer-diorama") && this.catalog.isLoaded("slayer-diorama")) {
+    if (id === "slayer-diorama") {
       const inst = this.catalog.instantiate("slayer-diorama", {
         namePrefix: "hb-diorama-glb",
         maxSimultaneousLights: MAX_SIMULTANEOUS_LIGHTS,
@@ -1527,14 +1531,12 @@ export class HellbreakerArenaBuilder {
             this.dioramaAnimPlaying = true;
           }
         }
+        return true;
       }
+      return false;
     }
 
-    // 6. Colossal Horizon Atlan vs. Hell Titan Silhouette (unlit disableLighting = true)
-    if (
-      !this.swappedModels.has("enemy-atlan-titan") &&
-      this.catalog.isLoaded("enemy-atlan-titan")
-    ) {
+    if (id === "enemy-atlan-titan") {
       const inst = this.catalog.instantiate("enemy-atlan-titan", {
         namePrefix: "hb-horizon-titan-glb",
         doNotInstantiate: true,
@@ -1562,8 +1564,24 @@ export class HellbreakerArenaBuilder {
           this.horizonTitanAnimIdle = titanIdle;
           this.horizonTitanAnimPlaying = false;
         }
+        return true;
       }
+      return false;
     }
+
+    return false;
+  }
+
+  public onModelsLoaded(): void {
+    if (this.disposed || this.catalog.getLoadedCount() === 0) {
+      return;
+    }
+    this.upgradeLoadedModel("prop-gothic-arch");
+    this.upgradeLoadedModel("prop-brazier");
+    this.upgradeLoadedModel("prop-war-banner");
+    this.upgradeLoadedModel("prop-sentinel-shrine");
+    this.upgradeLoadedModel("slayer-diorama");
+    this.upgradeLoadedModel("enemy-atlan-titan");
   }
 
   public update(_dtSec: number, snapshot: SimSnapshot): void {

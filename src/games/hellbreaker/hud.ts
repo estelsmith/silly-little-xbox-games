@@ -1,5 +1,5 @@
 import { appendInlineHintElements, type InlineHintToken } from "../../shared/xboxIcons.ts";
-import { PALETTE, SENTINEL_SHRINE_POS } from "./constants.ts";
+import { GAME_TITLE, PALETTE, SENTINEL_SHRINE_POS } from "./constants.ts";
 import { HellbreakerHudMenus } from "./hudMenus.ts";
 import {
   buildCurrencyIconSvg,
@@ -7,6 +7,7 @@ import {
   buildMeleeSilhouetteSvg,
   buildShieldRuneIconSvg,
   buildSlayerPortraitSvg,
+  buildTitleCrestSvg,
   buildWeaponSilhouetteSvg,
   createSvgElement,
   LOGICAL_H,
@@ -17,6 +18,7 @@ import type {
   GameMode,
   HellbreakerHudActions,
   HellbreakerHudRenderState,
+  HellbreakerLoadingState,
   HudMenuNavInput,
   InputMode,
   MeleeWeaponId,
@@ -176,6 +178,20 @@ export class HellbreakerHud {
   private readonly root: HTMLDivElement | null = null;
   private readonly stage: HTMLDivElement | null = null;
   private readonly menus: HellbreakerHudMenus | null = null;
+
+  // Opaque Gothic Loading Overlay
+  private readonly loadingOverlayEl: HTMLDivElement | null = null;
+  private readonly loadingStageEl: HTMLDivElement | null = null;
+  private readonly loadingPctEl: HTMLSpanElement | null = null;
+  private readonly loadingBarEl: HTMLDivElement | null = null;
+  private readonly loadingDetailEl: HTMLDivElement | null = null;
+  private readonly loadingHintsEl: HTMLDivElement | null = null;
+  private lastLoadingVisible: boolean | null = null;
+  private lastLoadingPct = -1;
+  private lastLoadingScale = "";
+  private lastLoadingStage = "";
+  private lastLoadingDetail = "";
+  private lastLoadingHintInputMode: InputMode | null = null;
 
   // Vignettes
   private readonly damageVignette: HTMLDivElement | null = null;
@@ -1301,6 +1317,78 @@ export class HellbreakerHud {
     // 3. Overlays & Menus (Title, Pause + Controls/Sliders, Sentinel Shrine, Weapon Wheel, Victory/Defeat)
     this.menus = new HellbreakerHudMenus(doc, stage, actions);
 
+    // 4. Opaque Gothic Forged-Iron Loading Overlay (gates Title & Gameplay during Tier-1 streaming + shader warmup)
+    const loadingOverlay = doc.createElement("div");
+    loadingOverlay.className = "hb-overlay hb-overlay-loading hb-hidden";
+    loadingOverlay.dataset["overlay"] = "loading";
+
+    const loadingHeader = doc.createElement("div");
+    loadingHeader.className = "hb-loading-header";
+    const crestHost = doc.createElement("div");
+    crestHost.className = "hb-brand-title";
+    crestHost.appendChild(buildTitleCrestSvg(doc, GAME_TITLE));
+    const subRow = doc.createElement("div");
+    subRow.className = "hb-brand-sub-row";
+    const ruleL = doc.createElement("span");
+    ruleL.className = "hb-brand-rule";
+    const subTxt = doc.createElement("span");
+    subTxt.className = "hb-brand-sub";
+    subTxt.textContent = "SENTINEL COURTYARD SIEGE";
+    const ruleR = doc.createElement("span");
+    ruleR.className = "hb-brand-rule";
+    subRow.appendChild(ruleL);
+    subRow.appendChild(subTxt);
+    subRow.appendChild(ruleR);
+    loadingHeader.appendChild(crestHost);
+    loadingHeader.appendChild(subRow);
+
+    const loadingCard = doc.createElement("div");
+    loadingCard.className = "hb-loading-card";
+    const loadingHead = doc.createElement("div");
+    loadingHead.className = "hb-loading-head";
+    const loadingStage = doc.createElement("div");
+    loadingStage.className = "hb-loading-stage";
+    loadingStage.dataset["loadingField"] = "stage";
+    loadingStage.textContent = "FORGING SIEGE ARENA";
+    const loadingPct = doc.createElement("span");
+    loadingPct.className = "hb-loading-pct";
+    loadingPct.dataset["loadingField"] = "pct";
+    loadingPct.textContent = "0%";
+    loadingHead.appendChild(loadingStage);
+    loadingHead.appendChild(loadingPct);
+
+    const loadingTrack = doc.createElement("div");
+    loadingTrack.className = "hb-loading-track";
+    const loadingBar = doc.createElement("div");
+    loadingBar.className = "hb-loading-bar";
+    loadingBar.dataset["loadingField"] = "bar";
+    loadingTrack.appendChild(loadingBar);
+
+    const loadingDetail = doc.createElement("div");
+    loadingDetail.className = "hb-loading-detail";
+    loadingDetail.dataset["loadingField"] = "detail";
+    loadingDetail.textContent = "Preparing Sentinel Courtyard...";
+
+    loadingCard.appendChild(loadingHead);
+    loadingCard.appendChild(loadingTrack);
+    loadingCard.appendChild(loadingDetail);
+
+    const loadingHints = doc.createElement("div");
+    loadingHints.className = "hb-loading-hints";
+    loadingHints.dataset["loadingField"] = "hints";
+
+    loadingOverlay.appendChild(loadingHeader);
+    loadingOverlay.appendChild(loadingCard);
+    loadingOverlay.appendChild(loadingHints);
+    stage.appendChild(loadingOverlay);
+
+    this.loadingOverlayEl = loadingOverlay;
+    this.loadingStageEl = loadingStage;
+    this.loadingPctEl = loadingPct;
+    this.loadingBarEl = loadingBar;
+    this.loadingDetailEl = loadingDetail;
+    this.loadingHintsEl = loadingHints;
+
     container.appendChild(root);
     this.resize(container.clientWidth || LOGICAL_W, container.clientHeight || LOGICAL_H);
   }
@@ -1466,12 +1554,91 @@ export class HellbreakerHud {
     this.render(state);
   }
 
+  private updateLoadingOverlay(loading: HellbreakerLoadingState, inputMode: InputMode): void {
+    const clamped = Math.max(
+      0,
+      Math.min(1, Number.isFinite(loading.progress) ? loading.progress : 0),
+    );
+    const pct = Math.round(clamped * 100);
+    if (pct !== this.lastLoadingPct) {
+      this.lastLoadingPct = pct;
+      if (this.loadingPctEl) {
+        this.loadingPctEl.textContent = `${String(pct)}%`;
+      }
+    }
+    const scaleStr = clamped.toFixed(4);
+    if (scaleStr !== this.lastLoadingScale) {
+      this.lastLoadingScale = scaleStr;
+      if (this.loadingBarEl) {
+        this.loadingBarEl.style.transform = `scaleX(${scaleStr})`;
+      }
+    }
+    if (loading.stageLabel !== this.lastLoadingStage) {
+      this.lastLoadingStage = loading.stageLabel;
+      if (this.loadingStageEl) {
+        this.loadingStageEl.textContent = loading.stageLabel;
+      }
+    }
+    if (loading.detailLabel !== this.lastLoadingDetail) {
+      this.lastLoadingDetail = loading.detailLabel;
+      if (this.loadingDetailEl) {
+        this.loadingDetailEl.textContent = loading.detailLabel;
+      }
+    }
+    if (this.loadingHintsEl && inputMode !== this.lastLoadingHintInputMode) {
+      this.lastLoadingHintInputMode = inputMode;
+      const doc = this.doc;
+      if (doc) {
+        this.loadingHintsEl.textContent = "";
+        if (inputMode === "gamepad") {
+          appendInlineHintElements(doc, this.loadingHintsEl, [{ glyph: "B" }, "Launcher"], {
+            sizePx: 20,
+            inline: true,
+          });
+        } else {
+          const key = doc.createElement("span");
+          key.className = "hb-keycap";
+          key.textContent = "ESC";
+          const lbl = doc.createElement("span");
+          lbl.textContent = "RETURN TO LAUNCHER";
+          this.loadingHintsEl.appendChild(key);
+          this.loadingHintsEl.appendChild(lbl);
+        }
+      }
+    }
+  }
+
   render(state: HellbreakerHudRenderState): void {
     if (this.disposed || !this.root) return;
 
-    const { snapshot, inputMode, pointerLocked, waveBannerText, waveBannerTimer, toastText } =
-      state;
+    const {
+      snapshot,
+      inputMode,
+      pointerLocked,
+      waveBannerText,
+      waveBannerTimer,
+      toastText,
+      loadingState,
+    } = state;
     const { mode, player, boss, atlan, currencies } = snapshot;
+
+    // 0. Dedicated opaque loading screen overlay (gates all other HUD & modal layers)
+    const isLoading = Boolean(loadingState?.active);
+    if (this.lastLoadingVisible !== isLoading) {
+      this.lastLoadingVisible = isLoading;
+      this.loadingOverlayEl?.classList.toggle("hb-hidden", !isLoading);
+      if (isLoading) {
+        this.lastMode = null;
+        this.playingHud?.classList.add("hb-hidden");
+        this.menus?.hideAll();
+        this.setVignettesZero();
+      }
+    }
+    if (isLoading && loadingState) {
+      this.root.dataset["inputMode"] = inputMode;
+      this.updateLoadingOverlay(loadingState, inputMode);
+      return;
+    }
 
     // Input mode prompts rebuild (only on change)
     if (this.lastInputMode !== inputMode) {

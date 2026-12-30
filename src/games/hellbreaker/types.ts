@@ -702,6 +702,16 @@ export interface HudMenuNavInput {
   readonly tabRight?: boolean;
 }
 
+export interface HellbreakerLoadingState {
+  readonly active: boolean;
+  /** Progress ratio in `[0, 1]`. */
+  readonly progress: number;
+  /** Uppercase stage headline (e.g. `"STREAMING 3D MODELS"`). */
+  readonly stageLabel: string;
+  /** Secondary detail text (e.g. `"Loading core siege models (8/15)..."`). */
+  readonly detailLabel: string;
+}
+
 export interface HellbreakerHudRenderState {
   readonly snapshot: SimSnapshot;
   readonly inputMode: InputMode;
@@ -713,6 +723,7 @@ export interface HellbreakerHudRenderState {
   readonly toastText: string | null;
   readonly weaponWheelHovered: WeaponId | null;
   readonly recentEvents?: readonly SimEvent[];
+  readonly loadingState?: HellbreakerLoadingState | null;
 }
 
 export interface HellbreakerDebugState extends Record<string, unknown> {
@@ -758,6 +769,11 @@ export interface HellbreakerDebugState extends Record<string, unknown> {
   readonly playerPitch: number;
   readonly activeLights: number;
   readonly modelsLoaded: number;
+  readonly totalModels: number;
+  readonly loading: boolean;
+  readonly loadingProgress: number;
+  readonly modelsReady: boolean;
+  readonly coldLoadMs: number | null;
   readonly riggedEnemies: number;
   readonly dioramaAnimated: boolean;
   readonly drawCalls: number;

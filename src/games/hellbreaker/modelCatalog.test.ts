@@ -10,7 +10,11 @@ import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
 import { describe, expect, it, vi } from "vitest";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
-import { HellbreakerModelCatalog } from "./modelCatalog.ts";
+import {
+  HellbreakerModelCatalog,
+  MAX_CONCURRENT_MODEL_LOADS,
+  TIER1_STARTUP_MODEL_IDS,
+} from "./modelCatalog.ts";
 
 function createMockContainerLoader(options?: {
   readonly failIds?: ReadonlySet<string>;
@@ -261,13 +265,130 @@ describe("HellbreakerModelCatalog", () => {
     expect(catalog.isLoaded("slayer-diorama")).toBe(true);
     expect(catalog.isLoaded("prop-sentinel-shrine")).toBe(false);
 
-    for (const release of deferred) {
-      release();
+    // Release deferred loads as the sliding-window worker pool pulls remaining queued models
+    let guard = 0;
+    while (deferred.length > 0 && guard < 100) {
+      guard += 1;
+      const batch = deferred.splice(0, deferred.length);
+      for (const release of batch) {
+        release();
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
     }
     expect(await promise).toBe(31);
     expect(catalog.getLoadedCount()).toBe(31);
     expect(catalog.isLoaded("prop-sentinel-shrine")).toBe(true);
     expect(catalog.isLoaded("pickup-sigil")).toBe(true);
+
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("supports two-tier loadProgressive sliding-window streaming, on-demand prioritize(), getRemainingIds(), and single-model light resync", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const baseLoader = createMockContainerLoader({ usePbr: true });
+    const startedOrder: string[] = [];
+    const deferred: (() => void)[] = [];
+    let gateSecondBatch = false;
+
+    const trackedLoader: ModelContainerLoader = (source, sc) => {
+      const srcText = typeof source === "string" ? source : "binary";
+      startedOrder.push(srcText);
+      if (!gateSecondBatch) {
+        return baseLoader(source, sc);
+      }
+      return new Promise((resolve, reject) => {
+        deferred.push(() => {
+          baseLoader(source, sc).then(resolve, reject);
+        });
+      });
+    };
+
+    const catalog = new HellbreakerModelCatalog(scene, { loader: trackedLoader });
+    expect(TIER1_STARTUP_MODEL_IDS).toHaveLength(15);
+    expect(MAX_CONCURRENT_MODEL_LOADS).toBe(6);
+    expect(catalog.areModelsReady()).toBe(false);
+
+    // Stage 1: Load only the 15 critical Tier-1 models
+    const loadedEvents: string[] = [];
+    const tier1Count = await catalog.loadProgressive({
+      ids: TIER1_STARTUP_MODEL_IDS,
+      concurrency: MAX_CONCURRENT_MODEL_LOADS,
+      onModelLoaded: (_loaded, _total, id) => {
+        loadedEvents.push(id);
+      },
+    });
+    expect(tier1Count).toBe(15);
+    expect(loadedEvents).toHaveLength(15);
+    expect(catalog.isLoaded("slayer-diorama")).toBe(true);
+    expect(catalog.isLoaded("vm-shield-saw")).toBe(true);
+    expect(catalog.isLoaded("enemy-imp-stalker")).toBe(true);
+    expect(catalog.isLoaded("vm-bfc")).toBe(false);
+    expect(catalog.areModelsReady()).toBe(false);
+
+    const remaining = catalog.getRemainingIds();
+    expect(remaining).toHaveLength(16);
+    expect(remaining).toContain("vm-bfc");
+    expect(remaining).toContain("enemy-vagary-boss");
+
+    // Single-model light resync works cleanly without touching unloaded containers
+    expect(() => {
+      catalog.resyncContainerLightsForModel("slayer-diorama");
+      catalog.resyncContainerLightsForModel("vm-bfc");
+    }).not.toThrow();
+
+    // Stage 2: Background stream Tier-2 with concurrency=1 and prioritize("vm-bfc") to front
+    gateSecondBatch = true;
+    startedOrder.length = 0;
+    const tier2Promise = catalog.loadProgressive({
+      ids: remaining,
+      concurrency: 1,
+    });
+    catalog.prioritize("vm-bfc");
+
+    let guard = 0;
+    while (catalog.getLoadedCount() < 31 && guard < 200) {
+      guard += 1;
+      await Promise.resolve();
+      const batch = deferred.splice(0, deferred.length);
+      for (const release of batch) {
+        release();
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    expect(await tier2Promise).toBe(31);
+    expect(catalog.areModelsReady()).toBe(true);
+    expect(catalog.getRemainingIds()).toHaveLength(0);
+    // vm-bfc was bumped ahead of queued models (started as #2 right after the already in-flight #1)
+    expect(startedOrder[1]).toContain("vm-bfc");
+
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("stops template container animationGroups on load so invisible container skeletons never tick in scene._activeAnimatables", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const stopSpy = vi.fn();
+    const baseLoader = createMockContainerLoader();
+
+    const animLoader: ModelContainerLoader = async (source, sc) => {
+      const container = await baseLoader(source, sc);
+      (container as unknown as { animationGroups: unknown[] }).animationGroups = [
+        { name: "Attack", stop: stopSpy, dispose: vi.fn() },
+      ];
+      return container;
+    };
+
+    const catalog = new HellbreakerModelCatalog(scene, { loader: animLoader });
+    await catalog.loadProgressive({ ids: ["enemy-atlan-titan"], concurrency: 1 });
+    expect(stopSpy).toHaveBeenCalledTimes(1);
 
     catalog.dispose();
     scene.dispose();

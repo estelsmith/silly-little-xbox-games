@@ -1240,6 +1240,86 @@ export function buildHellbreakerStyles(): string {
   padding: 40px 64px 36px 64px;
   box-sizing: border-box;
 }
+/* Opaque Forged-Iron Gothic Loading Overlay (zero blur) */
+.hb-overlay-loading {
+  z-index: 90;
+  background: radial-gradient(ellipse at 50% 34%, #1A1311 0%, #0D0B0C 56%, #060708 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+  padding: 48px 64px;
+  box-sizing: border-box;
+}
+.hb-loading-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.hb-loading-card {
+  width: 560px;
+  padding: 20px 26px 22px 26px;
+  background: rgba(14, 21, 24, 0.96);
+  border: 1px solid rgba(196, 132, 74, 0.42);
+  border-top: 3px solid ${PALETTE.focusEmber};
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-sizing: border-box;
+}
+.hb-loading-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+.hb-loading-stage {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: #F4E9D8;
+}
+.hb-loading-pct {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 16px;
+  font-weight: 800;
+  color: ${PALETTE.focusEmber};
+}
+.hb-loading-track {
+  position: relative;
+  width: 100%;
+  height: 10px;
+  background: rgba(6, 10, 12, 0.92);
+  border: 1px solid rgba(182, 124, 72, 0.35);
+  overflow: hidden;
+}
+.hb-loading-bar {
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  transform: scaleX(0);
+  background: linear-gradient(90deg, #A83416 0%, ${PALETTE.focusEmber} 65%, #FFD27D 100%);
+  will-change: transform;
+}
+.hb-loading-detail {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: #9FB7C0;
+}
+.hb-loading-hints {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #8CA5AE;
+}
 .hb-brand-block {
   max-width: 500px;
 }

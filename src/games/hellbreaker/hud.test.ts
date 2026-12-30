@@ -1942,4 +1942,71 @@ describe("HellbreakerHud", () => {
     expect(threatEl?.classList.contains("hb-hidden")).toBe(true);
     expect(container.children.length).toBe(0);
   });
+
+  it("renders the opaque gothic loading overlay with live stage/progress updates, KBM/Xbox exit hints, and cleanly hands off to Title overlay", () => {
+    const doc = new FakeDocument();
+    const container = doc.createElement("div");
+    const hud = new HellbreakerHud(container as unknown as HTMLElement, createActions());
+
+    const loadingOverlay = container.findOne((el) => el.dataset["overlay"] === "loading");
+    const titleOverlay = container.findOne((el) => el.dataset["overlay"] === "title");
+    const stageEl = container.findOne((el) => el.dataset["loadingField"] === "stage");
+    const pctEl = container.findOne((el) => el.dataset["loadingField"] === "pct");
+    const barEl = container.findOne((el) => el.dataset["loadingField"] === "bar");
+    const detailEl = container.findOne((el) => el.dataset["loadingField"] === "detail");
+    const hintsEl = container.findOne((el) => el.dataset["loadingField"] === "hints");
+
+    expect(loadingOverlay?.classList.contains("hb-hidden")).toBe(true);
+
+    // Active loading state shows opaque loading overlay, hides Title overlay, and updates progress
+    hud.render({
+      ...makeRenderState({ mode: "title", inputMode: "keyboard-mouse" }),
+      loadingState: {
+        active: true,
+        progress: 0.45,
+        stageLabel: "STREAMING 3D MODELS",
+        detailLabel: "Loading core siege models (7/15)...",
+      },
+    });
+    expect(loadingOverlay?.classList.contains("hb-hidden")).toBe(false);
+    expect(titleOverlay?.classList.contains("hb-hidden")).toBe(true);
+    expect(stageEl?.textContent).toBe("STREAMING 3D MODELS");
+    expect(pctEl?.textContent).toBe("45%");
+    expect(barEl?.style["transform"]).toBe("scaleX(0.4500)");
+    expect(detailEl?.textContent).toBe("Loading core siege models (7/15)...");
+    expect(hintsEl?.children.map((c) => c.textContent).join(" ")).toContain("ESC");
+
+    // Gamepad mode swaps loading exit hint to Xbox B glyph
+    hud.render({
+      ...makeRenderState({ mode: "title", inputMode: "gamepad" }),
+      loadingState: {
+        active: true,
+        progress: 0.92,
+        stageLabel: "COMPILING SHADERS",
+        detailLabel: "Warming 3-light Viaduct & demon shaders...",
+      },
+    });
+    expect(pctEl?.textContent).toBe("92%");
+    expect(hintsEl?.findAll((el) => el.dataset["xboxGlyph"] === "B").length).toBeGreaterThan(0);
+
+    // Loading completes -> hides loading overlay, reveals Title overlay, AND rebuilds combat/menu prompts
+    // even when inputMode matches the mode rendered during loading (regression guard for lastInputMode).
+    hud.render({
+      ...makeRenderState({ mode: "title", inputMode: "keyboard-mouse" }),
+      loadingState: null,
+    });
+    expect(loadingOverlay?.classList.contains("hb-hidden")).toBe(true);
+    expect(titleOverlay?.classList.contains("hb-hidden")).toBe(false);
+
+    const atlanLeft = container.findOne((el) => el.dataset["atlanControlsLeft"] === "true");
+    const atlanRight = container.findOne((el) => el.dataset["atlanControlsRight"] === "true");
+    expect(
+      atlanLeft?.findAll((el) => el.classList.contains("hb-keycap")).map((el) => el.textContent),
+    ).toEqual(["LMB", "SPACE"]);
+    expect(
+      atlanRight?.findAll((el) => el.classList.contains("hb-keycap")).map((el) => el.textContent),
+    ).toEqual(["SHIFT", "F"]);
+
+    hud.dispose();
+  });
 });

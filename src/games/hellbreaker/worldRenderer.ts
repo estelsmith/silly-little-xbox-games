@@ -17,8 +17,15 @@ import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import { HellbreakerArenaBuilder, type ArenaLightsRig } from "./arenaBuilder.ts";
 import { BASE_FOV_RAD, PLAYER_EYE_HEIGHT } from "./constants.ts";
 import { HellbreakerEntities3d } from "./entities3d.ts";
-import { HellbreakerModelCatalog } from "./modelCatalog.ts";
-import type { BiomeMood, PickupKind, ProjectileKind, SimEvent, SimSnapshot } from "./types.ts";
+import { HellbreakerModelCatalog, type ProgressiveModelLoadOptions } from "./modelCatalog.ts";
+import type {
+  BiomeMood,
+  HellbreakerModelId,
+  PickupKind,
+  ProjectileKind,
+  SimEvent,
+  SimSnapshot,
+} from "./types.ts";
 import { HellbreakerVfx3d } from "./vfx3d.ts";
 import { HellbreakerViewmodels3d } from "./viewmodels3d.ts";
 
@@ -138,6 +145,8 @@ function getProjectileLightColor(kind: ProjectileKind | undefined, isGreen?: boo
   return ENEMY_FIRE_LIGHT;
 }
 
+export type ShaderWarmupMode = "off" | "pass1-4light" | "pass2-3light" | "pass3-2light";
+
 export interface HellbreakerRendererTelemetry {
   readonly activeLights: number;
   readonly totalLights: number;
@@ -256,6 +265,8 @@ export class HellbreakerWorldRenderer {
   private accentLightTimer = 0;
   private lastWorldRevision = -1;
   private modelsNotifiedCount = 0;
+  private readonly managedProgressiveStreaming: boolean;
+  private shaderWarmupMode: ShaderWarmupMode = "off";
   private disposed = false;
 
   // Scratch vectors for zero-alloc camera look target & active barrel muzzle position
@@ -265,10 +276,14 @@ export class HellbreakerWorldRenderer {
   constructor(
     scene: Scene,
     camera: UniversalCamera,
-    catalogOptions?: { readonly loader?: ModelContainerLoader },
+    catalogOptions?: {
+      readonly loader?: ModelContainerLoader;
+      readonly autoPreload?: boolean;
+    },
   ) {
     this.scene = scene;
     this.camera = camera;
+    this.managedProgressiveStreaming = catalogOptions?.autoPreload === false;
 
     // Disable default Babylon camera inputs; camera is driven deterministically from SimSnapshot
     if (typeof camera.inputs.clear === "function") {
@@ -356,6 +371,9 @@ export class HellbreakerWorldRenderer {
     this.applyChiaroscuroLighting("siege-rain");
     this.viewmodels = new HellbreakerViewmodels3d(scene, camera, this.catalog);
     this.entities = new HellbreakerEntities3d(scene, this.catalog);
+    if (this.managedProgressiveStreaming) {
+      this.entities.setManagedProgressiveStreaming(true);
+    }
     this.vfx = new HellbreakerVfx3d(scene);
 
     // Wire floor shadow receivers + single-torso hero enemy/boss/Slayer Diorama shadow casters
@@ -379,8 +397,8 @@ export class HellbreakerWorldRenderer {
       this.lastDrawCalls = counterDraws > 0 ? counterDraws : this.scene.getActiveMeshes().length;
     });
 
-    // Automatically start asynchronous .glb preload in real browser/WebView2 runtimes
-    if (scene.getEngine().getRenderingCanvas()) {
+    // Automatically start asynchronous .glb preload in real browser/WebView2 runtimes unless managed progressively
+    if (catalogOptions?.autoPreload !== false && scene.getEngine().getRenderingCanvas()) {
       void this.preloadModels();
     }
   }
@@ -401,6 +419,168 @@ export class HellbreakerWorldRenderer {
       this.notifyModelsLoaded();
     }
     return loaded;
+  }
+
+  public loadModelsProgressive(options?: ProgressiveModelLoadOptions): Promise<number> {
+    if (this.isInactive()) {
+      return Promise.resolve(0);
+    }
+    return this.catalog.loadProgressive(options);
+  }
+
+  public prioritizeModel(id: HellbreakerModelId): void {
+    this.catalog.prioritize(id);
+  }
+
+  public getRemainingModelIds(): HellbreakerModelId[] {
+    return this.catalog.getRemainingIds();
+  }
+
+  public areModelsReady(): boolean {
+    return this.catalog.areModelsReady();
+  }
+
+  public getTotalModelCount(): number {
+    return this.catalog.getTotalCount();
+  }
+
+  /**
+   * Incrementally upgrades a single newly-loaded `.glb` across arena props, viewmodels,
+   * and entity/pickup pools without disturbing unrelated scene containers.
+   */
+  public upgradeLoadedModel(id: HellbreakerModelId): boolean {
+    if (this.isInactive() || !this.catalog.isLoaded(id)) {
+      return false;
+    }
+    let upgraded = false;
+    if (this.arena.upgradeLoadedModel(id)) {
+      upgraded = true;
+    }
+    if (this.viewmodels.upgradeLoadedModel(id)) {
+      upgraded = true;
+    }
+    if (this.entities.upgradeLoadedModel(id)) {
+      upgraded = true;
+    }
+    if (id === "slayer-diorama") {
+      this.registerTitleDioramaShadowCasters();
+    }
+    this.catalog.resyncContainerLightsForModel(id);
+    this.modelsNotifiedCount = this.catalog.getLoadedCount();
+    return upgraded;
+  }
+
+  public upgradeAllLoadedModels(): void {
+    if (this.isInactive()) {
+      return;
+    }
+    this.notifyModelsLoaded();
+  }
+
+  public prewarmWave1EnemyRigs(): void {
+    if (this.isInactive()) {
+      return;
+    }
+    this.entities.prewarmWave1EnemyRigs();
+  }
+
+  public resyncAllContainerLights(): void {
+    if (this.isInactive()) {
+      return;
+    }
+    this.catalog.resyncContainerLights();
+  }
+
+  /**
+   * Drives multi-pass shader warmup behind the opaque loading screen so 4-light, 3-light,
+   * and 2-light PBR + skeletal skinning + viewmodel + shadow-caster shaders compile before
+   * the player enters Title or Wave 1 combat.
+   */
+  public setShaderWarmupMode(mode: ShaderWarmupMode): void {
+    if (this.isInactive()) {
+      return;
+    }
+    this.shaderWarmupMode = mode;
+
+    if (mode === "off") {
+      this.viewmodels.setShaderWarmupVisible(false);
+      this.entities.setShaderWarmupActive(false);
+      this.vfx.setShaderWarmupActive(false);
+      this.combatLightTimer = 0;
+      this.accentLightTimer = 0;
+      this.combatFlashLight.intensity = 0;
+      this.brazierFocusLight.intensity = 0;
+      this.setPooledLightEnabled(this.combatFlashLight, false);
+      this.setPooledLightEnabled(this.brazierFocusLight, false);
+      this.lastShadowMapActive = null;
+      return;
+    }
+
+    const shadowMap = this.shadowGenerator?.getShadowMap();
+    if (shadowMap) {
+      shadowMap.refreshRate = RenderTargetTexture.REFRESHRATE_RENDER_ONEVERYFRAME;
+    }
+
+    if (mode === "pass1-4light") {
+      this.arena.setTitleDioramaVisible(true);
+      this.viewmodels.setShaderWarmupVisible(true);
+      this.entities.setShaderWarmupActive(false);
+      this.entities.setShaderWarmupActive(true, 3.6, 0, 7.6, true);
+      this.vfx.setShaderWarmupActive(true, 3.6, 1.2, 4.6);
+      this.camera.position.set(4.65, 1.72, 10.85);
+      this.tmpLookTarget.set(3.4, 1.62, -14.0);
+      this.camera.setTarget(this.tmpLookTarget);
+      this.camera.rotation.z = 0;
+      this.camera.fov = BASE_FOV_RAD;
+
+      this.combatFlashLight.position.set(3.6, 2.0, 7.6);
+      this.combatFlashLight.intensity = 0.001;
+      this.brazierFocusLight.position.set(4.6, 2.0, 9.2);
+      this.brazierFocusLight.intensity = 0.001;
+      this.combatFlashLight.setEnabled(true);
+      this.brazierFocusLight.setEnabled(true);
+      this.catalog.resyncContainerLights();
+      return;
+    }
+
+    if (mode === "pass2-3light") {
+      this.arena.setTitleDioramaVisible(false);
+      this.viewmodels.setShaderWarmupVisible(true);
+      this.entities.setShaderWarmupActive(false);
+      // Keep thrown shield disabled in pass2 so single-instance (non-INSTANCES) Shield Saw compiles too
+      this.entities.setShaderWarmupActive(true, 0, 0, 36.0, false);
+      this.vfx.setShaderWarmupActive(true, 0, 1.2, 33.0);
+      this.camera.position.set(0, 1.72, 41.5);
+      this.tmpLookTarget.set(0, 1.45, 22.0);
+      this.camera.setTarget(this.tmpLookTarget);
+      this.camera.rotation.z = 0;
+      this.camera.fov = BASE_FOV_RAD;
+
+      this.combatFlashLight.position.set(0, 2.0, 35.5);
+      this.combatFlashLight.intensity = 0.001;
+      this.combatFlashLight.setEnabled(true);
+      this.brazierFocusLight.intensity = 0;
+      this.brazierFocusLight.setEnabled(false);
+      this.catalog.resyncContainerLights();
+      return;
+    }
+
+    // pass3-2light: restore idle 2-light permutation while caching 2-light viewmodel + courtyard shaders
+    this.arena.setTitleDioramaVisible(true);
+    this.viewmodels.setShaderWarmupVisible(true);
+    this.entities.setShaderWarmupActive(false);
+    this.vfx.setShaderWarmupActive(false);
+    this.camera.position.set(4.65, 1.72, 10.85);
+    this.tmpLookTarget.set(3.4, 1.62, -14.0);
+    this.camera.setTarget(this.tmpLookTarget);
+    this.camera.rotation.z = 0;
+    this.camera.fov = BASE_FOV_RAD;
+
+    this.combatFlashLight.intensity = 0;
+    this.brazierFocusLight.intensity = 0;
+    this.combatFlashLight.setEnabled(false);
+    this.brazierFocusLight.setEnabled(false);
+    this.catalog.resyncContainerLights();
   }
 
   public getActiveLightCount(): number {
@@ -516,9 +696,11 @@ export class HellbreakerWorldRenderer {
       return;
     }
 
-    const loadedNow = this.catalog.getLoadedCount();
-    if (loadedNow > this.modelsNotifiedCount) {
-      this.notifyModelsLoaded();
+    if (!this.managedProgressiveStreaming) {
+      const loadedNow = this.catalog.getLoadedCount();
+      if (loadedNow > this.modelsNotifiedCount) {
+        this.notifyModelsLoaded();
+      }
     }
 
     const safeDt = Number.isFinite(dtSec) && dtSec > 0 ? Math.min(dtSec, 0.1) : 0;
@@ -531,6 +713,11 @@ export class HellbreakerWorldRenderer {
 
     // 1. Dynamic biome lighting mood + dramatic warm-firelight vs cool-storm chiaroscuro contrast
     this.applyChiaroscuroLighting(snapshot.biomeMood);
+    if (this.shaderWarmupMode !== "off") {
+      this.arena.update(safeDt, snapshot);
+      this.viewmodels.update(snapshot, safeDt);
+      return;
+    }
     this.updateShadowFrustumAnchor(snapshot);
     this.updateShadowMapActivity(snapshot);
 
