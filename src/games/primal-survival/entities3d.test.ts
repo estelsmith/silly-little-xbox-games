@@ -214,7 +214,7 @@ describe("PrimalEntities3D", () => {
     entities.sync(sim.getSnapshot(), 0.2, false);
 
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
     entities.rebuildFromModels();
@@ -782,7 +782,7 @@ describe("PrimalEntities3D", () => {
     expect(fallbackMatsBefore.length).toBeGreaterThanOrEqual(10);
 
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
     entities.rebuildFromModels();
@@ -863,7 +863,7 @@ describe("PrimalEntities3D", () => {
     sim.grantStarterKit();
 
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
     const baseSnap = sim.getSnapshot();
@@ -1007,7 +1007,7 @@ describe("PrimalEntities3D", () => {
     sim.startNewRun();
 
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
     const baseSnap = sim.getSnapshot();
@@ -1316,7 +1316,7 @@ describe("PrimalEntities3D", () => {
     sim.startNewRun();
 
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
     const snap = sim.getSnapshot();
@@ -1710,7 +1710,7 @@ describe("PrimalEntities3D", () => {
     entities.sync(sim.getSnapshot(), 0.1, false);
 
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
     entities.rebuildFromModels();
@@ -1885,7 +1885,7 @@ describe("PrimalEntities3D", () => {
     sim.grantStarterKit();
 
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
     const baseSnap = sim.getSnapshot();
@@ -2039,7 +2039,7 @@ describe("PrimalEntities3D", () => {
     sim.grantStarterKit();
 
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
     entities.rebuildFromModels();
@@ -2292,7 +2292,7 @@ describe("PrimalEntities3D", () => {
     sim.grantStarterKit();
 
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
     entities.rebuildFromModels();
@@ -2529,7 +2529,7 @@ describe("PrimalEntities3D", () => {
     // Upgrade to compiled .glb models -> hides TorchFlameOuter/Inner cones & mounts merged 3-quad flame + 6-instance embers
     entities.sync(sim.getSnapshot(), 0.1, false);
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
     entities.rebuildFromModels();
 
@@ -2739,7 +2739,7 @@ describe("PrimalEntities3D", () => {
     sim.startNewRun();
 
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
     const baseSnap = sim.getSnapshot();
@@ -2986,7 +2986,7 @@ describe("PrimalEntities3D", () => {
     expect(entities.getCompiledToolCount()).toBe(0);
 
     expect(entities.upgradeLoadedModel("crossbow")).toBe(false);
-    await catalog.loadProgressive({ batchSize: 12 });
+    await catalog.load({ concurrency: 12 }).promise;
     expect(entities.upgradeLoadedModel("survivor")).toBe(true);
     expect(entities.upgradeLoadedModel("crossbow")).toBe(true);
     expect(entities.getCompiledToolCount()).toBe(1);
@@ -3316,7 +3316,7 @@ describe("PrimalEntities3D", () => {
     expect(scene.getMeshByName(`primal-rider-torso-${raptor.id}`)).not.toBeNull();
 
     // 2. Load all 41 compiled models and upgrade dinos/survivor/rider + 1P hands/tools
-    await catalog.loadProgressive({ batchSize: 12 });
+    await catalog.load({ concurrency: 12 }).promise;
     entities.rebuildFromModels();
 
     // Procedural fallback hand & 3P body meshes disposed; food fallback replaced; pivots & shadow preserved
@@ -3712,7 +3712,7 @@ describe("PrimalEntities3D", () => {
     const sim = new PrimalSimulation(null);
     sim.startNewRun();
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
     const base = sim.getSnapshot();
     const raptor = base.dinos.find((d) => d.species === "raptor") as DinoSnapshot;
@@ -3792,7 +3792,7 @@ describe("PrimalEntities3D", () => {
     expect(entities.getCompiledHandToolCount()).toBe(0);
     expect(scene.getMeshByName("primal-3p-pike-shaft")).not.toBeNull();
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
     entities.rebuildFromModels();
     entities.rebuildToolModelsFromCatalog();

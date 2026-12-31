@@ -47,7 +47,7 @@ The project compiles to static distributable files (`dist/`) that can be hosted 
 │   └── assets3d/          # Headless Blender 3D .glb build, turntable render & pure-Node validation pipeline
 ├── src/
 │   ├── launcher/          # Splash screen, game card grid, preview UI, focus & navigation
-│   ├── shared/            # Game-agnostic core (input, runtime shell, Babylon host, host bridge, UI, pause guide, pooling, storage, sprite assets, audio, build info, debug, Xbox icons)
+│   ├── shared/            # Game-agnostic core (input, runtime shell, Babylon host, host bridge, UI, pause guide, pooling, storage, sprite & model assets, model catalog, pointer lock, audio, build info, debug, Xbox icons)
 │   ├── games/
 │   │   ├── registry.ts    # Central lazy-loaded game module registry
 │   │   └── <game-id>/     # Isolated game module (2D Excalibur scene or 3D Babylon module, logic, assets, preview, colocated tests)

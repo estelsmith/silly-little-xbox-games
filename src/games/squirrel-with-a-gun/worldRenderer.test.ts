@@ -562,7 +562,7 @@ describe("SquirrelWorldRenderer", () => {
     const progressCounts: number[] = [];
     const queue = renderer.startInitialModelLoad({
       concurrency: 6,
-      onProgress: (loaded) => {
+      onModelLoaded: (loaded) => {
         progressCounts.push(loaded);
       },
     });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { createMemoryStorage } from "../../../tests/helpers/memoryStorage.ts";
 import { createEmptyActionMap, type InputAction, type InputSnapshot } from "../../shared/input.ts";
-import type { StorageLike } from "../../shared/storage.ts";
 import {
   BAR_MEZZANINE_Y,
   BERSERK_DAMAGE_MULT,
@@ -81,21 +81,6 @@ function makeInput(overrides?: {
     aimX: overrides?.aimX ?? 0,
     aimY: overrides?.aimY ?? 0,
     gamepadConnected: overrides?.gamepadConnected ?? false,
-  };
-}
-
-function createMemoryStorage(): StorageLike {
-  const data = new Map<string, string>();
-  return {
-    getItem(key: string): string | null {
-      return data.get(key) ?? null;
-    },
-    setItem(key: string, value: string): void {
-      data.set(key, value);
-    },
-    removeItem(key: string): void {
-      data.delete(key);
-    },
   };
 }
 

@@ -1,17 +1,11 @@
-import type { Light } from "@babylonjs/core/Lights/light";
 import type { Material } from "@babylonjs/core/Materials/material";
 import type { Color3 } from "@babylonjs/core/Maths/math.color";
-import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import type { Scene } from "@babylonjs/core/scene";
-import { runConcurrentQueue, type ConcurrentQueueHandle } from "../../shared/babylonLoading.ts";
 import {
-  createManagedModelAsset,
-  type CompiledModelAsset,
-  type ManagedModelAsset,
-  type ModelContainerLoader,
-  type ModelInstance,
-  type ModelInstanceOptions,
-} from "../../shared/modelAssets.ts";
+  ModelCatalog,
+  type ModelCatalogOptions,
+  type ModelCatalogSpec,
+} from "../../shared/modelCatalog.ts";
 import {
   ALIEN_OBELISK_MODEL,
   ANKY_MODEL,
@@ -57,13 +51,7 @@ import {
 } from "./assets/models.generated.ts";
 import type { PrimalModelId } from "./types.ts";
 
-interface CatalogEntrySpec {
-  readonly id: PrimalModelId;
-  readonly asset: CompiledModelAsset;
-  readonly maxSimultaneousLights: number;
-}
-
-const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
+const CATALOG_SPECS: readonly ModelCatalogSpec<PrimalModelId>[] = [
   // 11 Island dinosaurs (4-light budget: sun, hemi, campfire, torch)
   { id: "dodo", asset: DODO_MODEL, maxSimultaneousLights: 4 },
   { id: "dilophosaur", asset: DILOPHOSAUR_MODEL, maxSimultaneousLights: 4 },
@@ -113,7 +101,6 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
 ];
 
 export const PRIMAL_MODEL_IDS: readonly PrimalModelId[] = CATALOG_SPECS.map((spec) => spec.id);
-export const MAX_CONCURRENT_MODEL_LOADS = 6;
 
 /**
  * Critical Tier-1 models visible on the Title Screen and South Beach spawn.
@@ -153,7 +140,6 @@ const PBR_ORGANIC_ENV_INTENSITY = 1.12;
 const PBR_METALLIC_ENV_INTENSITY = 1.22;
 const PURE_EMISSIVE_NAME_PATTERN = /flame|plasma|core|holo|crystal/i;
 const PURE_EMISSIVE_INTENSITY_THRESHOLD = 1.5;
-const EMPTY_ANIMATIONS: readonly string[] = [];
 
 interface PbrLikeMaterial extends Material {
   usePhysicalLightFalloff?: boolean;
@@ -346,379 +332,25 @@ function normalizeMaterialForScene(material: Material, id: PrimalModelId): void 
   }
 }
 
-export interface PrimalModelCatalogOptions {
-  readonly loader?: ModelContainerLoader;
-  readonly onAllLoaded?: () => void;
-  /** Default `true` for backward compatibility; pass `false` when using `loadProgressive()`. */
-  readonly autoLoad?: boolean;
-}
-
-export interface ProgressiveModelLoadOptions {
-  /** Lockstep batch size (used when `concurrency` is omitted). */
-  readonly batchSize?: number;
-  /**
-   * Sliding-window worker pool concurrency. Keeps N fetches/KTX2 transcodes continuously
-   * saturated with zero head-of-line stalls between models.
-   */
-  readonly concurrency?: number;
-  /** Optional subset of model IDs to load in this pass (defaults to all remaining models). */
-  readonly ids?: readonly PrimalModelId[];
-  readonly yieldFrame?: () => Promise<void>;
-  readonly onModelLoaded?: (loaded: number, total: number, id: PrimalModelId) => void;
-}
-
-/**
- * Manages asynchronous loading, light-budget capping, animation metadata, and instancing
- * for all 41 compiled `.glb` models in `primal-survival`.
- */
-export class PrimalModelCatalog {
-  private readonly scene: Scene;
-  private readonly assets = new Map<PrimalModelId, ManagedModelAsset>();
-  private readonly loadedIds = new Set<PrimalModelId>();
-  private readonly onAllLoaded: (() => void) | undefined;
-  private readonly skipNetworkLoad: boolean;
-  private activeLoadPromise: Promise<boolean> | null = null;
-  private activeQueueHandle: ConcurrentQueueHandle<PrimalModelId> | null = null;
-  private allLoadedNotified = false;
-  private disposed = false;
-  private ready = false;
-
-  constructor(scene: Scene, options: PrimalModelCatalogOptions = {}) {
-    this.scene = scene;
-    this.onAllLoaded = options.onAllLoaded;
-
-    if (scene.isDisposed) {
-      this.skipNetworkLoad = false;
-      return;
-    }
-
-    for (const spec of CATALOG_SPECS) {
-      this.assets.set(
-        spec.id,
-        createManagedModelAsset(spec.asset, scene, {
-          maxSimultaneousLights: spec.maxSimultaneousLights,
-          optimizeTexturelessPbr: false,
-          ...(options.loader ? { loader: options.loader } : {}),
-        }),
-      );
-    }
-
-    // In headless NullEngine unit tests without a mock loader, stay synchronous with procedural fallbacks
-    const isHeadless = !scene.getEngine().getRenderingCanvas();
-    this.skipNetworkLoad = isHeadless && !options.loader;
-    if (this.skipNetworkLoad) {
-      if (options.autoLoad !== false) {
-        this.ready = true;
-      }
-      return;
-    }
-
-    if (options.autoLoad !== false) {
-      void this.startTrackedLoad(() => this.loadAll());
-    }
-  }
-
-  areModelsReady(): boolean {
-    return this.ready;
-  }
-
-  getLoadedCount(): number {
-    return this.loadedIds.size;
-  }
-
-  getTotalCount(): number {
-    return this.assets.size;
-  }
-
-  getRemainingIds(): PrimalModelId[] {
-    return PRIMAL_MODEL_IDS.filter((id) => !this.loadedIds.has(id));
-  }
-
-  /**
-   * Bumps a still-queued model ID to the front of the active background streaming queue
-   * so on-demand equips, placements, or camera switches get their compiled model next.
-   */
-  prioritize(id: PrimalModelId): void {
-    if (this.isInactive() || this.loadedIds.has(id)) {
-      return;
-    }
-    this.activeQueueHandle?.prioritize(id);
-  }
-
-  isLoaded(id: PrimalModelId): boolean {
-    return this.assets.get(id)?.isLoaded() ?? false;
-  }
-
-  getAssetSpec(id: PrimalModelId): CompiledModelAsset | undefined {
-    return this.assets.get(id)?.asset;
-  }
-
-  getAnimationNames(id: PrimalModelId): readonly string[] {
-    const managed = this.assets.get(id);
-    if (!managed) {
-      return EMPTY_ANIMATIONS;
-    }
-    return managed.asset.animations;
-  }
-
-  private isInactive(): boolean {
-    return this.disposed || this.scene.isDisposed;
-  }
-
-  instantiate(id: PrimalModelId, options: ModelInstanceOptions = {}): ModelInstance | null {
-    if (this.isInactive()) {
-      return null;
-    }
-    const managed = this.assets.get(id);
-    if (!managed || !managed.isLoaded()) {
-      return null;
-    }
-    const inst = managed.instantiate(options);
-    if (inst) {
-      for (const mesh of inst.root.getChildMeshes(false)) {
-        mesh.isPickable = false;
-      }
-    }
-    return inst;
-  }
-
-  /**
-   * Resynchronizes `_lightSources` on every loaded `AssetContainer` source mesh.
-   * Babylon `InstancedMesh` delegates `lightSources` to its `_sourceMesh`, which lives
-   * inside the `AssetContainer` (outside `scene.meshes`) and is therefore skipped by
-   * `Light._resyncMeshes()` whenever dynamic point lights toggle enabled/disabled.
-   */
-  resyncContainerLights(light?: Light): void {
-    if (this.isInactive()) {
-      return;
-    }
-    const disposeOnDisable = light ? !light.isEnabled() : true;
-    for (const managed of this.assets.values()) {
-      const container = managed.getContainer();
-      if (!container) {
-        continue;
-      }
-      for (const mesh of container.meshes) {
-        if (light) {
-          if (typeof mesh._resyncLightSource === "function") {
-            mesh._resyncLightSource(light);
-          }
-        } else if (typeof mesh._resyncLightSources === "function") {
-          mesh._resyncLightSources();
+/** The 41 compiled `.glb` models, lit for the island's four-light budget. */
+export class PrimalModelCatalog extends ModelCatalog<PrimalModelId> {
+  constructor(
+    scene: Scene,
+    options: Pick<ModelCatalogOptions<PrimalModelId>, "loader" | "autoLoad" | "onAllLoaded"> = {},
+  ) {
+    super(scene, CATALOG_SPECS, {
+      ...options,
+      resolveAssetOptions: () => ({ optimizeTexturelessPbr: false }),
+      prepareContainer: (container, { id }) => {
+        for (const material of container.materials) {
+          normalizeMaterialForScene(material, id);
         }
-        if (mesh instanceof Mesh && mesh.instances.length > 0) {
-          for (let i = 0; i < mesh.instances.length; i += 1) {
-            const inst = mesh.instances[i];
-            if (inst && typeof inst._markSubMeshesAsLightDirty === "function") {
-              inst._markSubMeshesAsLightDirty(disposeOnDisable);
-            }
+        for (const mesh of container.meshes) {
+          if (typeof mesh._resyncLightSources === "function") {
+            mesh._resyncLightSources();
           }
         }
-      }
-    }
-  }
-
-  async loadProgressive(options: ProgressiveModelLoadOptions = {}): Promise<boolean> {
-    if (this.isInactive()) {
-      return false;
-    }
-    if (this.ready) {
-      return true;
-    }
-    if (options.ids === undefined && this.activeLoadPromise) {
-      return this.activeLoadPromise;
-    }
-    return this.startTrackedLoad(() => this.runProgressiveLoad(options));
-  }
-
-  private startTrackedLoad(factory: () => Promise<boolean>): Promise<boolean> {
-    const run = factory().finally(() => {
-      if (this.activeLoadPromise === run) {
-        this.activeLoadPromise = null;
-      }
+      },
     });
-    this.activeLoadPromise = run;
-    return run;
-  }
-
-  private markAllLoadedIfComplete(isFullPass: boolean): void {
-    if (this.isInactive()) {
-      return;
-    }
-    if (isFullPass || this.loadedIds.size >= PRIMAL_MODEL_IDS.length) {
-      this.ready = true;
-      if (!this.allLoadedNotified) {
-        this.allLoadedNotified = true;
-        this.onAllLoaded?.();
-      }
-    }
-  }
-
-  private async runProgressiveLoad(options: ProgressiveModelLoadOptions): Promise<boolean> {
-    if (this.isInactive()) {
-      return false;
-    }
-
-    const isFullPass = options.ids === undefined;
-
-    if (this.skipNetworkLoad) {
-      await options.yieldFrame?.();
-      if (this.isInactive()) {
-        return false;
-      }
-      this.markAllLoadedIfComplete(isFullPass);
-      return true;
-    }
-
-    const requestedIds = options.ids ?? PRIMAL_MODEL_IDS;
-    const seen = new Set<PrimalModelId>();
-    const uniqueTargetIds: PrimalModelId[] = [];
-    for (const id of requestedIds) {
-      if (this.assets.has(id) && !seen.has(id)) {
-        seen.add(id);
-        uniqueTargetIds.push(id);
-      }
-    }
-
-    const total = uniqueTargetIds.length;
-    let completed = 0;
-    const pendingIds: PrimalModelId[] = [];
-    for (const id of uniqueTargetIds) {
-      if (this.loadedIds.has(id)) {
-        completed += 1;
-      } else {
-        pendingIds.push(id);
-      }
-    }
-
-    if (options.concurrency !== undefined) {
-      const handle = runConcurrentQueue(pendingIds, (id) => this.loadSingleModel(id), {
-        concurrency: options.concurrency,
-        alreadyLoaded: completed,
-        totalCount: total,
-        isInactive: () => this.isInactive(),
-        ...(options.yieldFrame ? { yieldFrame: options.yieldFrame } : {}),
-        onItemLoaded: (_loaded, itemTotal, id, ok) => {
-          if (ok) {
-            completed += 1;
-            options.onModelLoaded?.(completed, itemTotal, id);
-          }
-        },
-      });
-      this.activeQueueHandle = handle;
-      const finished = await handle.promise;
-      if (this.activeQueueHandle === handle) {
-        this.activeQueueHandle = null;
-      }
-
-      if (!finished || this.isInactive()) {
-        return false;
-      }
-      this.markAllLoadedIfComplete(isFullPass);
-      return true;
-    }
-
-    const rawBatchSize = options.batchSize ?? 3;
-    const batchSize = Number.isFinite(rawBatchSize) ? Math.max(1, Math.floor(rawBatchSize)) : 3;
-
-    for (let i = 0; i < pendingIds.length; i += batchSize) {
-      if (this.isInactive()) {
-        return false;
-      }
-
-      const batch = pendingIds.slice(i, i + batchSize);
-      await Promise.all(
-        batch.map(async (id) => {
-          const ok = await this.loadSingleModel(id);
-          if (this.isInactive()) {
-            return;
-          }
-          if (ok) {
-            completed += 1;
-            options.onModelLoaded?.(completed, total, id);
-          }
-        }),
-      );
-
-      if (this.isInactive()) {
-        return false;
-      }
-
-      if (i + batchSize < pendingIds.length && options.yieldFrame) {
-        await options.yieldFrame();
-        if (this.isInactive()) {
-          return false;
-        }
-      }
-    }
-
-    if (this.isInactive()) {
-      return false;
-    }
-
-    this.markAllLoadedIfComplete(isFullPass);
-    return true;
-  }
-
-  private async loadSingleModel(id: PrimalModelId): Promise<boolean> {
-    const managed = this.assets.get(id);
-    if (!managed) {
-      return false;
-    }
-    const ok = await managed.ensureLoaded();
-    if (this.isInactive() || !ok) {
-      return false;
-    }
-    const container = managed.getContainer();
-    if (container) {
-      for (const mat of container.materials) {
-        normalizeMaterialForScene(mat, id);
-      }
-      for (const mesh of container.meshes) {
-        mesh.isPickable = false;
-        if (typeof mesh._resyncLightSources === "function") {
-          mesh._resyncLightSources();
-        }
-      }
-    }
-    this.loadedIds.add(id);
-    return true;
-  }
-
-  private async loadAll(): Promise<boolean> {
-    if (this.isInactive()) {
-      return false;
-    }
-
-    const handle = runConcurrentQueue(PRIMAL_MODEL_IDS, (id) => this.loadSingleModel(id), {
-      concurrency: MAX_CONCURRENT_MODEL_LOADS,
-      isInactive: () => this.isInactive(),
-    });
-    this.activeQueueHandle = handle;
-    const finished = await handle.promise;
-    if (this.activeQueueHandle === handle) {
-      this.activeQueueHandle = null;
-    }
-
-    if (!finished || this.isInactive()) {
-      return false;
-    }
-    this.ready = true;
-    this.onAllLoaded?.();
-    return true;
-  }
-
-  dispose(): void {
-    if (this.disposed) {
-      return;
-    }
-    this.disposed = true;
-    this.activeQueueHandle?.cancel();
-    this.activeQueueHandle = null;
-    for (const managed of this.assets.values()) {
-      managed.dispose();
-    }
-    this.assets.clear();
-    this.loadedIds.clear();
   }
 }

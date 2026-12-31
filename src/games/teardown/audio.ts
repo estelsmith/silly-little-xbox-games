@@ -1,9 +1,8 @@
 import {
-  acquireAudioContext,
-  disconnectOnEnded,
-  subscribeVisibilityChange,
-  WebAudioLookaheadScheduler,
-} from "../../shared/audio.ts";
+  ProceduralAudioBus,
+  rampParamSmooth,
+  type EnvelopeShape,
+} from "../../shared/proceduralAudio.ts";
 import { VoxelMaterial, type GameMode, type HeistPhase, type SimEvent } from "./types.ts";
 
 export type TeardownMusicMode = "off" | "planning" | "alarm";
@@ -17,6 +16,11 @@ export interface ContinuousAudioState {
 }
 
 const MASTER_GAIN_LEVEL = 0.56;
+const MUSIC_NOTE_ENVELOPE: EnvelopeShape = {
+  maxAttackSec: 0.014,
+  attackRatio: Number.POSITIVE_INFINITY,
+  stopTailSec: 0.02,
+};
 // 132 BPM driving heist 16th-note grid: 60 / 132 / 4 ≈ 0.1136s
 const HEIST_STEP_SEC = 60 / 132 / 4;
 
@@ -64,31 +68,13 @@ const ALARM_BASS: readonly (number | null)[] = [
   null,
 ];
 
-function rampParamSmooth(
-  param: AudioParam,
-  target: number,
-  now: number,
-  durationSec: number,
-): void {
-  if (typeof param.cancelScheduledValues === "function") {
-    param.cancelScheduledValues(now);
-  }
-  const current = typeof param.value === "number" && Number.isFinite(param.value) ? param.value : 0;
-  const safeTarget = Number.isFinite(target) ? target : 0.0001;
-  param.setValueAtTime(current, now);
-  param.linearRampToValueAtTime(safeTarget, now + durationSec);
-}
-
 /**
  * Procedural Web Audio synthesizer, continuous tool/engine loops, and two-phase heist music
  * for Teardown. Reuses a shared AudioContext when provided (never closes it), gates all
  * audio/AudioParam mutations on `ctx.state === "running"`, and disconnects transient nodes.
  */
 export class TeardownAudio {
-  private ctx: AudioContext | null = null;
-  private ownedContext = false;
-  private masterGain: GainNode | null = null;
-  private noiseBuffer: AudioBuffer | null = null;
+  private readonly bus: ProceduralAudioBus;
 
   // Lazy continuous sound nodes (initialized only while ctx.state === "running")
   private engineOsc: OscillatorNode | null = null;
@@ -97,16 +83,8 @@ export class TeardownAudio {
   private hissFilter: BiquadFilterNode | null = null;
   private hissGain: GainNode | null = null;
 
-  private readonly getSharedContext: (() => AudioContext | null) | undefined;
-  private readonly unsubscribeVisibility: () => void;
-  private readonly scheduler: WebAudioLookaheadScheduler;
-
   private musicMode: TeardownMusicMode = "off";
   private alarmTimeRemaining = 60;
-  private muted = false;
-  private pageHidden = typeof document !== "undefined" ? document.hidden : false;
-  private disposed = false;
-  private lastSyncedGainMuted: boolean | null = null;
   private continuousSilenced = true;
   private lastEngineFreq = 52;
   private lastEngineGain = 0.0001;
@@ -114,102 +92,43 @@ export class TeardownAudio {
   private lastHissGain = 0.0001;
 
   constructor(getSharedContext?: () => AudioContext | null) {
-    this.getSharedContext = getSharedContext;
-    this.scheduler = new WebAudioLookaheadScheduler({
-      tickMs: 40,
-      lookaheadSec: 0.16,
-      stepDurationSec: HEIST_STEP_SEC,
-      loopSteps: 64,
-      canSchedule: () =>
-        this.musicMode !== "off" && !this.muted && !this.pageHidden && !this.disposed,
-      onStep: (ctx, stepTime, stepIndex) => {
-        this.scheduleMusicStep(ctx, stepTime, stepIndex);
+    this.bus = new ProceduralAudioBus({
+      getSharedContext,
+      masterGain: MASTER_GAIN_LEVEL,
+      noise: { durationSec: 0.5, seed: 0x714a29c3 },
+      noteEnvelope: MUSIC_NOTE_ENVELOPE,
+      music: {
+        tickMs: 40,
+        lookaheadSec: 0.16,
+        stepDurationSec: HEIST_STEP_SEC,
+        loopSteps: 64,
+        isActive: () => this.musicMode !== "off",
+        onStep: (ctx, stepTime, stepIndex) => {
+          this.scheduleMusicStep(ctx, stepTime, stepIndex);
+        },
       },
-    });
-
-    this.unsubscribeVisibility = subscribeVisibilityChange((hidden) => {
-      this.pageHidden = hidden;
-      if (hidden) {
-        this.scheduler.stop();
-        this.silenceContinuousNodes();
-        this.syncMasterGain();
-      } else {
-        this.syncMasterGain();
-        if (
-          this.musicMode !== "off" &&
-          this.ctx &&
-          this.ctx.state === "running" &&
-          !this.muted &&
-          !this.disposed
-        ) {
-          this.scheduler.start(this.ctx, false);
+      onSilencedChange: (silenced) => {
+        if (silenced) {
+          this.silenceContinuousNodes();
         }
-      }
+      },
     });
   }
 
   getMusicMode(): TeardownMusicMode {
-    return this.disposed ? "off" : this.musicMode;
+    return this.musicMode;
   }
 
   isMuted(): boolean {
-    return this.muted;
+    return this.bus.isMuted();
   }
 
   setMuted(muted: boolean): void {
-    if (this.muted === muted) {
-      return;
-    }
-    this.muted = muted;
-    this.syncMasterGain();
-    if (muted) {
-      this.scheduler.stop();
-      this.silenceContinuousNodes();
-    } else if (
-      this.musicMode !== "off" &&
-      this.ctx &&
-      this.ctx.state === "running" &&
-      !this.pageHidden &&
-      !this.disposed
-    ) {
-      this.scheduler.start(this.ctx, false);
-    }
+    this.bus.setMuted(muted);
   }
 
   unlock(): void {
-    const ctx = this.ensureContext();
-    if (!ctx) {
-      return;
-    }
-    if (ctx.state === "suspended") {
-      void ctx
-        .resume()
-        .then(() => {
-          if (this.disposed || this.ctx !== ctx || ctx.state !== "running") {
-            return;
-          }
-          this.syncMasterGainIfNeeded();
-          if (
-            this.musicMode !== "off" &&
-            !this.muted &&
-            !this.pageHidden &&
-            !this.scheduler.isRunning
-          ) {
-            this.scheduler.start(ctx, false);
-          }
-        })
-        .catch(() => {});
-    } else if (ctx.state === "running") {
-      this.syncMasterGainIfNeeded();
-      if (
-        this.musicMode !== "off" &&
-        !this.muted &&
-        !this.pageHidden &&
-        !this.scheduler.isRunning
-      ) {
-        this.scheduler.start(ctx, false);
-      }
-    }
+    this.bus.unlock();
   }
 
   updateMusic(
@@ -231,32 +150,18 @@ export class TeardownAudio {
       this.musicMode = "planning";
     }
 
-    if (this.musicMode === "off" || this.muted || this.pageHidden || this.disposed) {
-      this.scheduler.stop();
-      return;
-    }
-
-    const ctx = this.ensureContext();
-    if (!ctx || ctx.state !== "running") {
-      this.scheduler.stop();
-      return;
-    }
-    this.syncMasterGainIfNeeded();
-    if (!this.scheduler.isRunning) {
-      this.scheduler.start(ctx, false);
-    }
+    this.bus.syncMusic();
   }
 
   updateContinuous(state: ContinuousAudioState): void {
-    if (this.disposed || this.muted || this.pageHidden || state.paused) {
+    if (this.bus.isSilenced() || state.paused) {
       this.silenceContinuousNodes();
       return;
     }
-    const ctx = this.ctx;
-    if (!ctx || ctx.state !== "running") {
+    const ctx = this.bus.context?.state === "running" ? this.bus.getRunningContext() : null;
+    if (!ctx) {
       return;
     }
-    this.syncMasterGainIfNeeded();
 
     const wantEngine = state.inVehicle;
     const wantHiss = state.blowtorch || state.extinguisher;
@@ -368,22 +273,22 @@ export class TeardownAudio {
   // ============================================================================
 
   playUiMove(): void {
-    const ctx = this.getRunningContext();
+    const ctx = this.bus.getRunningContext();
     if (!ctx) return;
-    this.scheduleTone(ctx, 440, 520, 0.04, 0.09, "triangle", 0);
+    this.bus.scheduleTone(ctx, 440, 520, 0.04, 0.09, "triangle");
   }
 
   playUiClick(): void {
-    const ctx = this.getRunningContext();
+    const ctx = this.bus.getRunningContext();
     if (!ctx) return;
-    this.scheduleTone(ctx, 560, 740, 0.06, 0.12, "sine", 0);
+    this.bus.scheduleTone(ctx, 560, 740, 0.06, 0.12, "sine");
   }
 
   playSledgeSwing(): void {
-    const ctx = this.getRunningContext();
+    const ctx = this.bus.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now, {
+    this.bus.scheduleNoiseBurst(ctx, now, {
       filterType: "bandpass",
       freqStart: 620,
       freqEnd: 240,
@@ -391,14 +296,14 @@ export class TeardownAudio {
       peak: 0.16,
       dur: 0.12,
     });
-    this.scheduleTone(ctx, 180, 78, 0.11, 0.16, "triangle", 0);
+    this.bus.scheduleTone(ctx, 180, 78, 0.11, 0.16, "triangle");
   }
 
   playBombThrow(): void {
-    const ctx = this.getRunningContext();
+    const ctx = this.bus.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now, {
+    this.bus.scheduleNoiseBurst(ctx, now, {
       filterType: "bandpass",
       freqStart: 950,
       freqEnd: 380,
@@ -406,14 +311,14 @@ export class TeardownAudio {
       peak: 0.12,
       dur: 0.1,
     });
-    this.scheduleTone(ctx, 260, 145, 0.085, 0.1, "triangle", 0);
+    this.bus.scheduleTone(ctx, 260, 145, 0.085, 0.1, "triangle");
   }
 
   playShotgun(): void {
-    const ctx = this.getRunningContext();
+    const ctx = this.bus.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now, {
+    this.bus.scheduleNoiseBurst(ctx, now, {
       filterType: "lowpass",
       freqStart: 3200,
       freqEnd: 280,
@@ -421,21 +326,21 @@ export class TeardownAudio {
       peak: 0.38,
       dur: 0.28,
     });
-    this.scheduleTone(ctx, 165, 42, 0.22, 0.28, "sawtooth", 0);
+    this.bus.scheduleTone(ctx, 165, 42, 0.22, 0.28, "sawtooth");
   }
 
   playPlankSnap(): void {
-    const ctx = this.getRunningContext();
+    const ctx = this.bus.getRunningContext();
     if (!ctx) return;
     // Pneumatic nailgun pop + wooden knock
-    this.scheduleTone(ctx, 420, 170, 0.075, 0.16, "square", 0);
-    this.scheduleTone(ctx, 260, 110, 0.09, 0.14, "triangle", 0.045);
+    this.bus.scheduleTone(ctx, 420, 170, 0.075, 0.16, "square");
+    this.bus.scheduleTone(ctx, 260, 110, 0.09, 0.14, "triangle", 0.045);
   }
 
   playSpray(): void {
-    const ctx = this.getRunningContext();
+    const ctx = this.bus.getRunningContext();
     if (!ctx) return;
-    this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), ctx.currentTime, {
+    this.bus.scheduleNoiseBurst(ctx, ctx.currentTime, {
       filterType: "highpass",
       freqStart: 2800,
       freqEnd: 4600,
@@ -446,14 +351,14 @@ export class TeardownAudio {
   }
 
   playVoxelBreak(material: VoxelMaterial, count = 1): void {
-    const ctx = this.getRunningContext();
+    const ctx = this.bus.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     const gainScale = Math.min(1.4, 0.75 + Math.log2(Math.max(1, count)) * 0.15);
 
     if (material === VoxelMaterial.Glass) {
       // Crystalline glass shatter
-      this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now, {
+      this.bus.scheduleNoiseBurst(ctx, now, {
         filterType: "highpass",
         freqStart: 3800,
         freqEnd: 2200,
@@ -461,21 +366,21 @@ export class TeardownAudio {
         peak: 0.2 * gainScale,
         dur: 0.22,
       });
-      this.scheduleTone(ctx, 2400, 1650, 0.08, 0.08, "sine", 0);
-      this.scheduleTone(ctx, 3100, 2100, 0.09, 0.07, "triangle", 0.035);
+      this.bus.scheduleTone(ctx, 2400, 1650, 0.08, 0.08, "sine");
+      this.bus.scheduleTone(ctx, 3100, 2100, 0.09, 0.07, "triangle", 0.035);
       return;
     }
 
     if (material === VoxelMaterial.Steel) {
       // Metallic ring / melt pop
-      this.scheduleTone(ctx, 880, 620, 0.14, 0.14 * gainScale, "square", 0);
-      this.scheduleTone(ctx, 1340, 1020, 0.11, 0.08 * gainScale, "triangle", 0.02);
+      this.bus.scheduleTone(ctx, 880, 620, 0.14, 0.14 * gainScale, "square");
+      this.bus.scheduleTone(ctx, 1340, 1020, 0.11, 0.08 * gainScale, "triangle", 0.02);
       return;
     }
 
     if (material === VoxelMaterial.Wood || material === VoxelMaterial.Foliage) {
       // Dry timber crack
-      this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now, {
+      this.bus.scheduleNoiseBurst(ctx, now, {
         filterType: "bandpass",
         freqStart: 1200,
         freqEnd: 420,
@@ -483,12 +388,12 @@ export class TeardownAudio {
         peak: 0.19 * gainScale,
         dur: 0.14,
       });
-      this.scheduleTone(ctx, 290, 120, 0.09, 0.12 * gainScale, "triangle", 0);
+      this.bus.scheduleTone(ctx, 290, 120, 0.09, 0.12 * gainScale, "triangle");
       return;
     }
 
     // Brick / Concrete / Trim heavy masonry crumble
-    this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now, {
+    this.bus.scheduleNoiseBurst(ctx, now, {
       filterType: "lowpass",
       freqStart: 1350,
       freqEnd: 220,
@@ -496,18 +401,18 @@ export class TeardownAudio {
       peak: 0.24 * gainScale,
       dur: 0.2,
     });
-    this.scheduleTone(ctx, 145, 58, 0.15, 0.16 * gainScale, "triangle", 0);
+    this.bus.scheduleTone(ctx, 145, 58, 0.15, 0.16 * gainScale, "triangle");
   }
 
   playExplosion(strength = 5): void {
-    const ctx = this.getRunningContext();
+    const ctx = this.bus.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     const scale = Math.max(0.6, Math.min(1.3, strength / 5));
     // Sub-bass shockwave + roaring debris blast
-    this.scheduleTone(ctx, 118, 28, 0.55, 0.34 * scale, "sawtooth", 0);
-    this.scheduleTone(ctx, 76, 22, 0.65, 0.3 * scale, "sine", 0.02);
-    this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now, {
+    this.bus.scheduleTone(ctx, 118, 28, 0.55, 0.34 * scale, "sawtooth");
+    this.bus.scheduleTone(ctx, 76, 22, 0.65, 0.3 * scale, "sine", 0.02);
+    this.bus.scheduleNoiseBurst(ctx, now, {
       filterType: "lowpass",
       freqStart: 1800,
       freqEnd: 140,
@@ -518,12 +423,12 @@ export class TeardownAudio {
   }
 
   playVehicleRam(intensity = 0.7): void {
-    const ctx = this.getRunningContext();
+    const ctx = this.bus.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     const k = Math.max(0.3, Math.min(1, intensity));
-    this.scheduleTone(ctx, 130, 48, 0.22, 0.24 * k, "sawtooth", 0);
-    this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now, {
+    this.bus.scheduleTone(ctx, 130, 48, 0.22, 0.24 * k, "sawtooth");
+    this.bus.scheduleNoiseBurst(ctx, now, {
       filterType: "lowpass",
       freqStart: 1500,
       freqEnd: 240,
@@ -534,23 +439,23 @@ export class TeardownAudio {
   }
 
   playTargetGrab(): void {
-    const ctx = this.getRunningContext();
+    const ctx = this.bus.getRunningContext();
     if (!ctx) return;
-    this.scheduleTone(ctx, 523.25, 659.25, 0.08, 0.16, "triangle", 0);
-    this.scheduleTone(ctx, 783.99, 1046.5, 0.14, 0.16, "sine", 0.065);
+    this.bus.scheduleTone(ctx, 523.25, 659.25, 0.08, 0.16, "triangle");
+    this.bus.scheduleTone(ctx, 783.99, 1046.5, 0.14, 0.16, "sine", 0.065);
   }
 
   playAlarmKlaxon(): void {
-    const ctx = this.getRunningContext();
+    const ctx = this.bus.getRunningContext();
     if (!ctx) return;
-    this.scheduleTone(ctx, 740, 560, 0.22, 0.2, "sawtooth", 0);
-    this.scheduleTone(ctx, 740, 560, 0.22, 0.2, "sawtooth", 0.28);
+    this.bus.scheduleTone(ctx, 740, 560, 0.22, 0.2, "sawtooth");
+    this.bus.scheduleTone(ctx, 740, 560, 0.22, 0.2, "sawtooth", 0.28);
   }
 
   playFireExtinguish(): void {
-    const ctx = this.getRunningContext();
+    const ctx = this.bus.getRunningContext();
     if (!ctx) return;
-    this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), ctx.currentTime, {
+    this.bus.scheduleNoiseBurst(ctx, ctx.currentTime, {
       filterType: "bandpass",
       freqStart: 1800,
       freqEnd: 850,
@@ -561,20 +466,20 @@ export class TeardownAudio {
   }
 
   playVictory(): void {
-    const ctx = this.getRunningContext();
+    const ctx = this.bus.getRunningContext();
     if (!ctx) return;
-    this.scheduleTone(ctx, 440, 440, 0.11, 0.16, "triangle", 0);
-    this.scheduleTone(ctx, 554.37, 554.37, 0.11, 0.16, "triangle", 0.1);
-    this.scheduleTone(ctx, 659.25, 659.25, 0.14, 0.17, "triangle", 0.2);
-    this.scheduleTone(ctx, 880, 880, 0.36, 0.18, "sine", 0.32);
+    this.bus.scheduleTone(ctx, 440, 440, 0.11, 0.16, "triangle");
+    this.bus.scheduleTone(ctx, 554.37, 554.37, 0.11, 0.16, "triangle", 0.1);
+    this.bus.scheduleTone(ctx, 659.25, 659.25, 0.14, 0.17, "triangle", 0.2);
+    this.bus.scheduleTone(ctx, 880, 880, 0.36, 0.18, "sine", 0.32);
   }
 
   playFail(): void {
-    const ctx = this.getRunningContext();
+    const ctx = this.bus.getRunningContext();
     if (!ctx) return;
-    this.scheduleTone(ctx, 329.63, 293.66, 0.18, 0.17, "sawtooth", 0);
-    this.scheduleTone(ctx, 277.18, 220, 0.22, 0.17, "sawtooth", 0.18);
-    this.scheduleTone(ctx, 196, 146.83, 0.38, 0.18, "triangle", 0.38);
+    this.bus.scheduleTone(ctx, 329.63, 293.66, 0.18, 0.17, "sawtooth");
+    this.bus.scheduleTone(ctx, 277.18, 220, 0.22, 0.17, "sawtooth", 0.18);
+    this.bus.scheduleTone(ctx, 196, 146.83, 0.38, 0.18, "triangle", 0.38);
   }
 
   // ============================================================================
@@ -582,18 +487,13 @@ export class TeardownAudio {
   // ============================================================================
 
   private scheduleMusicStep(ctx: AudioContext, stepTime: number, stepIndex: number): void {
-    if (!this.masterGain || ctx.state !== "running") {
-      return;
-    }
-    this.syncMasterGainIfNeeded();
-
     if (this.musicMode === "planning") {
       // Calm Nordic ambient chord every 16 steps (~1.8s)
       if (stepIndex % 16 === 0) {
         const chord = PLANNING_CHORDS[Math.floor(stepIndex / 16) % PLANNING_CHORDS.length];
         if (chord) {
           for (const freq of chord) {
-            this.scheduleMusicNote(ctx, freq, stepTime, 1.55, 0.024, "sine");
+            this.bus.scheduleMusicNote(ctx, freq, stepTime, 1.55, 0.024, "sine");
           }
         }
       }
@@ -604,11 +504,11 @@ export class TeardownAudio {
       // 132 BPM driving heist synth-bassline
       const bass = ALARM_BASS[stepIndex % ALARM_BASS.length];
       if (bass) {
-        this.scheduleMusicNote(ctx, bass, stepTime, 0.1, 0.095, "sawtooth");
+        this.bus.scheduleMusicNote(ctx, bass, stepTime, 0.1, 0.095, "sawtooth");
       }
       // Snare / hi-hat percussion
       if (stepIndex % 8 === 4) {
-        this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), stepTime, {
+        this.bus.scheduleNoiseBurst(ctx, stepTime, {
           filterType: "bandpass",
           freqStart: 2400,
           freqEnd: 900,
@@ -617,7 +517,7 @@ export class TeardownAudio {
           dur: 0.08,
         });
       } else if (stepIndex % 2 === 0) {
-        this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), stepTime, {
+        this.bus.scheduleNoiseBurst(ctx, stepTime, {
           filterType: "highpass",
           freqStart: 6000,
           freqEnd: 7200,
@@ -628,37 +528,12 @@ export class TeardownAudio {
       }
       // Final-15s security chopper rotor thump + high tension tick
       if (this.alarmTimeRemaining <= 15 && stepIndex % 4 === 0) {
-        this.scheduleMusicNote(ctx, 56, stepTime, 0.09, 0.11, "sine");
+        this.bus.scheduleMusicNote(ctx, 56, stepTime, 0.09, 0.11, "sine");
         if (stepIndex % 8 === 0) {
-          this.scheduleMusicNote(ctx, 987.77, stepTime, 0.045, 0.04, "triangle");
+          this.bus.scheduleMusicNote(ctx, 987.77, stepTime, 0.045, 0.04, "triangle");
         }
       }
     }
-  }
-
-  private scheduleMusicNote(
-    ctx: AudioContext,
-    freq: number,
-    startTime: number,
-    durationSec: number,
-    volume: number,
-    type: OscillatorType,
-  ): void {
-    if (!this.masterGain) {
-      return;
-    }
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, startTime);
-    gain.gain.setValueAtTime(0.0001, startTime);
-    gain.gain.linearRampToValueAtTime(volume, startTime + 0.014);
-    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + durationSec);
-    osc.connect(gain);
-    gain.connect(this.masterGain);
-    disconnectOnEnded(osc, [osc, gain]);
-    osc.start(startTime);
-    osc.stop(startTime + durationSec + 0.02);
   }
 
   // ============================================================================
@@ -666,7 +541,8 @@ export class TeardownAudio {
   // ============================================================================
 
   private ensureEngineNode(ctx: AudioContext): void {
-    if (!this.masterGain || ctx.state !== "running" || this.engineOsc) {
+    const { output } = this.bus;
+    if (!output || this.engineOsc) {
       return;
     }
     const now = ctx.currentTime;
@@ -676,7 +552,7 @@ export class TeardownAudio {
     osc.frequency.setValueAtTime(52, now);
     gain.gain.setValueAtTime(0.0001, now);
     osc.connect(gain);
-    gain.connect(this.masterGain);
+    gain.connect(output);
     osc.start(now);
     this.engineOsc = osc;
     this.engineGain = gain;
@@ -685,11 +561,9 @@ export class TeardownAudio {
   }
 
   private ensureHissNode(ctx: AudioContext): void {
-    if (!this.masterGain || ctx.state !== "running" || this.hissSource) {
-      return;
-    }
-    const buf = this.getNoiseBuffer(ctx);
-    if (!buf) {
+    const { output } = this.bus;
+    const buf = this.bus.getNoiseBuffer(ctx);
+    if (!output || !buf || this.hissSource) {
       return;
     }
     const now = ctx.currentTime;
@@ -704,7 +578,7 @@ export class TeardownAudio {
     gain.gain.setValueAtTime(0.0001, now);
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(this.masterGain);
+    gain.connect(output);
     src.start(now);
     this.hissSource = src;
     this.hissFilter = filter;
@@ -717,7 +591,7 @@ export class TeardownAudio {
     if (this.continuousSilenced) {
       return;
     }
-    const ctx = this.ctx;
+    const ctx = this.bus.context;
     if (!ctx || ctx.state !== "running") {
       return;
     }
@@ -733,223 +607,25 @@ export class TeardownAudio {
     this.continuousSilenced = true;
   }
 
-  private syncMasterGain(): void {
-    if (!this.ctx || !this.masterGain || this.ctx.state !== "running") {
-      return;
-    }
-    const effectivelyMuted = this.muted || this.pageHidden;
-    const target = effectivelyMuted ? 0.0001 : MASTER_GAIN_LEVEL;
-    rampParamSmooth(this.masterGain.gain, target, this.ctx.currentTime, 0.03);
-    this.lastSyncedGainMuted = effectivelyMuted;
-  }
-
-  private syncMasterGainIfNeeded(): void {
-    const effectivelyMuted = this.muted || this.pageHidden;
-    if (effectivelyMuted !== this.lastSyncedGainMuted) {
-      this.syncMasterGain();
-    }
-  }
-
-  private ensureContext(): AudioContext | null {
-    if (this.disposed) {
-      return null;
-    }
-    if (this.ctx) {
-      return this.ctx;
-    }
-    const acquired = acquireAudioContext(this.getSharedContext);
-    if (!acquired) {
-      return null;
-    }
-    this.ctx = acquired.context;
-    this.ownedContext = acquired.owned;
-    this.masterGain = this.ctx.createGain();
-    if (this.ctx.state === "running") {
-      const effectivelyMuted = this.muted || this.pageHidden;
-      this.masterGain.gain.setValueAtTime(
-        effectivelyMuted ? 0.0001 : MASTER_GAIN_LEVEL,
-        this.ctx.currentTime,
-      );
-      this.lastSyncedGainMuted = effectivelyMuted;
-    } else {
-      this.lastSyncedGainMuted = null;
-    }
-    this.masterGain.connect(this.ctx.destination);
-    return this.ctx;
-  }
-
-  private getRunningContext(): AudioContext | null {
-    if (this.muted || this.pageHidden || this.disposed) {
-      return null;
-    }
-    const ctx = this.ensureContext();
-    if (!ctx) {
-      return null;
-    }
-    if (ctx.state === "suspended") {
-      void ctx.resume().catch(() => {});
-      return null;
-    }
-    if (ctx.state !== "running") {
-      return null;
-    }
-    this.syncMasterGainIfNeeded();
-    return ctx;
-  }
-
-  private getNoiseBuffer(ctx: AudioContext): AudioBuffer | null {
-    if (this.noiseBuffer) {
-      return this.noiseBuffer;
-    }
-    if (typeof ctx.createBuffer !== "function") {
-      return null;
-    }
-    const sampleRate = ctx.sampleRate || 44100;
-    const length = Math.floor(sampleRate * 0.5);
-    const buffer = ctx.createBuffer(1, length, sampleRate);
-    const data = buffer.getChannelData(0);
-    let seed = 0x714a29c3;
-    for (let i = 0; i < length; i += 1) {
-      seed = (seed * 1664525 + 1013904223) | 0;
-      data[i] = (seed >>> 16) / 32768 - 1;
-    }
-    this.noiseBuffer = buffer;
-    return buffer;
-  }
-
-  private scheduleTone(
-    ctx: AudioContext,
-    startFreq: number,
-    endFreq: number,
-    durationSec: number,
-    volume: number,
-    type: OscillatorType,
-    delaySec: number,
-  ): void {
-    if (!this.masterGain) {
-      return;
-    }
-    const t = ctx.currentTime + delaySec;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(startFreq, t);
-    if (endFreq !== startFreq) {
-      osc.frequency.exponentialRampToValueAtTime(Math.max(1, endFreq), t + durationSec);
-    }
-    gain.gain.setValueAtTime(0.0001, t);
-    gain.gain.linearRampToValueAtTime(
-      Math.max(0.0002, volume),
-      t + Math.min(0.015, durationSec * 0.25),
-    );
-    gain.gain.exponentialRampToValueAtTime(0.0001, t + durationSec);
-    osc.connect(gain);
-    gain.connect(this.masterGain);
-    disconnectOnEnded(osc, [osc, gain]);
-    osc.start(t);
-    osc.stop(t + durationSec + 0.015);
-  }
-
-  private scheduleNoiseBurst(
-    ctx: AudioContext,
-    buffer: AudioBuffer | null,
-    startTime: number,
-    opts: {
-      readonly filterType: BiquadFilterType;
-      readonly freqStart: number;
-      readonly freqEnd: number;
-      readonly q: number;
-      readonly peak: number;
-      readonly dur: number;
-    },
-  ): void {
-    if (!buffer || !this.masterGain) {
-      return;
-    }
-    const noise = ctx.createBufferSource();
-    noise.buffer = buffer;
-    const filter = ctx.createBiquadFilter();
-    filter.type = opts.filterType;
-    filter.Q.setValueAtTime(opts.q, startTime);
-    filter.frequency.setValueAtTime(opts.freqStart, startTime);
-    if (opts.freqEnd !== opts.freqStart) {
-      filter.frequency.exponentialRampToValueAtTime(
-        Math.max(20, opts.freqEnd),
-        startTime + opts.dur,
-      );
-    }
-    const gain = ctx.createGain();
-    const safePeak = Number.isFinite(opts.peak) ? Math.max(0.0002, opts.peak) : 0.0002;
-    gain.gain.setValueAtTime(0.0001, startTime);
-    gain.gain.linearRampToValueAtTime(safePeak, startTime + Math.min(0.012, opts.dur * 0.25));
-    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + opts.dur);
-
-    noise.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.masterGain);
-    disconnectOnEnded(noise, [noise, filter, gain]);
-    noise.start(startTime);
-    noise.stop(startTime + opts.dur + 0.02);
-  }
-
   dispose(): void {
-    if (this.disposed) {
-      return;
-    }
-    this.disposed = true;
     this.musicMode = "off";
-    this.scheduler.stop();
-    this.scheduler.reset();
-    this.unsubscribeVisibility();
-
-    if (this.engineOsc) {
+    for (const source of [this.engineOsc, this.hissSource]) {
       try {
-        this.engineOsc.stop();
+        source?.stop();
       } catch {
         // Ignore already-stopped source
       }
-      this.engineOsc.disconnect();
-      this.engineOsc = null;
+      source?.disconnect();
     }
-    if (this.engineGain) {
-      this.engineGain.disconnect();
-      this.engineGain = null;
-    }
-    if (this.hissSource) {
-      try {
-        this.hissSource.stop();
-      } catch {
-        // Ignore already-stopped source
-      }
-      this.hissSource.disconnect();
-      this.hissSource = null;
-    }
-    if (this.hissFilter) {
-      this.hissFilter.disconnect();
-      this.hissFilter = null;
-    }
-    if (this.hissGain) {
-      this.hissGain.disconnect();
-      this.hissGain = null;
-    }
-
-    if (this.masterGain) {
-      this.masterGain.disconnect();
-      this.masterGain = null;
-    }
+    this.engineGain?.disconnect();
+    this.hissFilter?.disconnect();
+    this.hissGain?.disconnect();
+    this.engineOsc = null;
+    this.engineGain = null;
+    this.hissSource = null;
+    this.hissFilter = null;
+    this.hissGain = null;
     this.continuousSilenced = true;
-    this.lastEngineFreq = 52;
-    this.lastEngineGain = 0.0001;
-    this.lastHissFreq = 2400;
-    this.lastHissGain = 0.0001;
-    this.noiseBuffer = null;
-
-    if (this.ctx) {
-      if (this.ownedContext) {
-        void this.ctx.close().catch(() => {});
-      }
-      this.ctx = null;
-      this.ownedContext = false;
-    }
+    this.bus.dispose();
   }
 }

@@ -145,13 +145,13 @@ describe("TeardownEntities3D", () => {
     entities.sync(sim, camera, [], 0.016, 0);
 
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
     // Upgrade to loaded models cleanly
     entities.rebuildModels();
     entities.sync(sim, camera, [], 0.016, 0.2);
-    expect(catalog.getLoadedModelCount()).toBe(12);
+    expect(catalog.getLoadedCount()).toBe(12);
 
     entities.dispose();
     catalog.dispose();

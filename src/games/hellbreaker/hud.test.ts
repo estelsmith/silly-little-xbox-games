@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { FakeDocument, type FakeElement } from "../../../tests/helpers/fakeDom.ts";
 import { DEFAULT_DIFFICULTY_SLIDERS } from "./constants.ts";
 import { HellbreakerHud } from "./hud.ts";
 import { buildHellbreakerStyles } from "./hudStyles.ts";
@@ -28,153 +29,6 @@ import type {
   WeaponId,
 } from "./types.ts";
 import { WEAPON_ORDER } from "./weapons.ts";
-
-class FakeClassList {
-  private readonly set = new Set<string>();
-
-  setFromString(value: string): void {
-    this.set.clear();
-    for (const part of value.split(/\s+/)) {
-      if (part) this.set.add(part);
-    }
-  }
-
-  toString(): string {
-    return [...this.set].join(" ");
-  }
-
-  contains(cls: string): boolean {
-    return this.set.has(cls);
-  }
-
-  add(cls: string): void {
-    this.set.add(cls);
-  }
-
-  remove(cls: string): void {
-    this.set.delete(cls);
-  }
-
-  toggle(cls: string, force?: boolean): boolean {
-    const next = force ?? !this.set.has(cls);
-    if (next) this.set.add(cls);
-    else this.set.delete(cls);
-    return next;
-  }
-}
-
-class FakeElement {
-  readonly tagName: string;
-  readonly ownerDocument: FakeDocument;
-  readonly classList = new FakeClassList();
-  readonly dataset: Record<string, string> = {};
-  readonly style: Record<string, string> = {};
-  readonly attributes = new Map<string, string>();
-  readonly children: FakeElement[] = [];
-  private readonly listeners = new Map<string, ((ev: unknown) => void)[]>();
-  private _textContent = "";
-  textMutations = 0;
-  attrMutations = 0;
-  parentNode: FakeElement | null = null;
-  type = "";
-  src = "";
-  alt = "";
-  draggable = false;
-  clientWidth = 1280;
-  clientHeight = 720;
-
-  constructor(tagName: string, doc: FakeDocument) {
-    this.tagName = tagName.toUpperCase();
-    this.ownerDocument = doc;
-  }
-
-  get className(): string {
-    return this.classList.toString();
-  }
-
-  set className(val: string) {
-    this.classList.setFromString(val);
-  }
-
-  get textContent(): string {
-    return this._textContent;
-  }
-
-  set textContent(val: string) {
-    this._textContent = val;
-    this.textMutations += 1;
-    if (val === "") {
-      this.children.length = 0;
-    }
-  }
-
-  appendChild(child: FakeElement): FakeElement {
-    child.parentNode = this;
-    this.children.push(child);
-    return child;
-  }
-
-  setAttribute(name: string, value: string): void {
-    this.attrMutations += 1;
-    this.attributes.set(name, value);
-    if (name === "class") {
-      this.classList.setFromString(value);
-    }
-  }
-
-  getAttribute(name: string): string | null {
-    return this.attributes.get(name) ?? null;
-  }
-
-  addEventListener(type: string, fn: (ev: unknown) => void): void {
-    const arr = this.listeners.get(type) ?? [];
-    arr.push(fn);
-    this.listeners.set(type, arr);
-  }
-
-  removeEventListener(type: string, fn: (ev: unknown) => void): void {
-    const arr = this.listeners.get(type);
-    if (!arr) return;
-    const idx = arr.indexOf(fn);
-    if (idx >= 0) arr.splice(idx, 1);
-  }
-
-  dispatch(type: string, ev: unknown = {}): void {
-    const arr = this.listeners.get(type) ?? [];
-    for (const fn of [...arr]) {
-      fn(ev);
-    }
-  }
-
-  remove(): void {
-    if (!this.parentNode) return;
-    const idx = this.parentNode.children.indexOf(this);
-    if (idx >= 0) this.parentNode.children.splice(idx, 1);
-    this.parentNode = null;
-  }
-
-  findAll(predicate: (el: FakeElement) => boolean, out: FakeElement[] = []): FakeElement[] {
-    if (predicate(this)) out.push(this);
-    for (const child of this.children) {
-      child.findAll(predicate, out);
-    }
-    return out;
-  }
-
-  findOne(predicate: (el: FakeElement) => boolean): FakeElement | null {
-    return this.findAll(predicate)[0] ?? null;
-  }
-}
-
-class FakeDocument {
-  createElement(tag: string): FakeElement {
-    return new FakeElement(tag, this);
-  }
-
-  createElementNS(_ns: string, tag: string): FakeElement {
-    return new FakeElement(tag, this);
-  }
-}
 
 function createActions(): HellbreakerHudActions {
   return {
@@ -609,9 +463,9 @@ describe("HellbreakerHud", () => {
     const sigilEl = container.findOne((el) => el.dataset["currency"] === "life-sigil");
     const pointerHint = container.findOne((el) => el.classList.contains("hb-pointer-hint"));
 
-    expect(hpEl?.textContent).toBe("82");
-    expect(armorEl?.textContent).toBe("30");
-    expect(ammoEl?.textContent).toBe("4");
+    expect(hpEl?.ownText).toBe("82");
+    expect(armorEl?.ownText).toBe("30");
+    expect(ammoEl?.ownText).toBe("4");
     expect(ammoEl?.classList.contains("is-low")).toBe(true);
     expect(teethEl?.getAttribute("data-retracted")).toBe("false");
     expect(compassEl?.classList.contains("hb-hidden")).toBe(false);
@@ -619,10 +473,10 @@ describe("HellbreakerHud", () => {
     expect(bossEl?.classList.contains("hb-hidden")).toBe(true);
     expect(gloryEl?.classList.contains("hb-hidden")).toBe(false);
     expect(shrinePrompt?.classList.contains("hb-hidden")).toBe(false);
-    expect(goldEl?.textContent).toBe("120");
-    expect(rubyEl?.textContent).toBe("2");
-    expect(wraithEl?.textContent).toBe("1");
-    expect(sigilEl?.textContent).toBe("2/3");
+    expect(goldEl?.ownText).toBe("120");
+    expect(rubyEl?.ownText).toBe("2");
+    expect(wraithEl?.ownText).toBe("1");
+    expect(sigilEl?.ownText).toBe("2/3");
     expect(pointerHint?.classList.contains("hb-hidden")).toBe(false);
 
     // Identical second render must cause ZERO DOM churn
@@ -691,7 +545,7 @@ describe("HellbreakerHud", () => {
     const atlanMeter = container.findOne((el) => el.dataset["atlanMeter"] === "true");
     expect(atlanMeter?.classList.contains("hb-hidden")).toBe(false);
     expect(atlanMeter?.classList.contains("is-ready")).toBe(true);
-    expect(hpEl?.textContent).toBe("420");
+    expect(hpEl?.ownText).toBe("420");
 
     // Cycle all 8 firearms, 4 reticles, 3 melees, 4 Shield Runes, 8 Shield states & 7 portrait moods
     const reticleEl = container.findOne((el) => el.classList.contains("hb-reticle"));
@@ -1018,7 +872,7 @@ describe("HellbreakerHud", () => {
     hud.handleMenuNav({ ...EMPTY_NAV, confirm: true }, "paused");
     expect(actions.onToggleMute).toHaveBeenCalledTimes(1);
     hud.render(makeRenderState({ mode: "paused", muted: true }));
-    expect(container.findOne((el) => el.textContent === "AUDIO: MUTED")).not.toBeNull();
+    expect(container.findOne((el) => el.ownText === "AUDIO: MUTED")).not.toBeNull();
 
     // Victory overlay
     hud.render(makeRenderState({ mode: "victory", snapshot: { score: 3200, elapsedSec: 128.4 } }));
@@ -1097,20 +951,18 @@ describe("HellbreakerHud", () => {
     const shrinePrompt = container.findOne((el) => el.dataset["shrinePrompt"] === "true");
     expect(shrinePrompt?.classList.contains("hb-hidden")).toBe(false);
     const promptKeycaps =
-      shrinePrompt
-        ?.findAll((el) => el.classList.contains("hb-keycap"))
-        .map((el) => el.textContent) ?? [];
+      shrinePrompt?.findAll((el) => el.classList.contains("hb-keycap")).map((el) => el.ownText) ??
+      [];
     expect(promptKeycaps).toContain("R");
     expect(promptKeycaps).not.toContain("E");
 
     const controlRows = container.findAll((el) => el.classList.contains("hb-control-row"));
     const shrineRow = controlRows.find((row) =>
-      row.children.some((child) => child.textContent === "Sentinel Shrine"),
+      row.children.some((child) => child.ownText === "Sentinel Shrine"),
     );
     expect(shrineRow).toBeDefined();
     const rowKeycaps =
-      shrineRow?.findAll((el) => el.classList.contains("hb-keycap")).map((el) => el.textContent) ??
-      [];
+      shrineRow?.findAll((el) => el.classList.contains("hb-keycap")).map((el) => el.ownText) ?? [];
     expect(rowKeycaps).toEqual(["R", "B"]);
     expect(rowKeycaps).not.toContain("E");
 
@@ -1190,16 +1042,14 @@ describe("HellbreakerHud", () => {
     expect(wheelOverlay?.classList.contains("hb-hidden")).toBe(true);
 
     const kbmLeftKeys =
-      atlanLeft?.findAll((el) => el.classList.contains("hb-keycap")).map((el) => el.textContent) ??
-      [];
+      atlanLeft?.findAll((el) => el.classList.contains("hb-keycap")).map((el) => el.ownText) ?? [];
     const kbmRightKeys =
-      atlanRight?.findAll((el) => el.classList.contains("hb-keycap")).map((el) => el.textContent) ??
-      [];
+      atlanRight?.findAll((el) => el.classList.contains("hb-keycap")).map((el) => el.ownText) ?? [];
     expect(kbmLeftKeys).toEqual(["LMB", "SPACE"]);
     expect(kbmRightKeys).toEqual(["SHIFT", "F"]);
     expect(atlanLeft?.findAll((el) => el.classList.contains("is-active")).length).toBe(2);
-    expect(atlanLeft?.findOne((el) => el.textContent === "EVADE")).not.toBeNull();
-    expect(atlanRight?.findOne((el) => el.textContent === "50%+")).not.toBeNull();
+    expect(atlanLeft?.findOne((el) => el.ownText === "EVADE")).not.toBeNull();
+    expect(atlanRight?.findOne((el) => el.ownText === "50%+")).not.toBeNull();
 
     // Switch to Xbox Gamepad mode: Atlan strips swap cleanly to RT, A, LB, RB glyphs
     hud.render(
@@ -1229,8 +1079,8 @@ describe("HellbreakerHud", () => {
       [];
     expect(leftXbox).toEqual(["RT", "A"]);
     expect(rightXbox).toEqual(["LB", "RB"]);
-    expect(atlanLeft?.findOne((el) => el.textContent === "COOLING")).not.toBeNull();
-    expect(atlanRight?.findOne((el) => el.textContent === "PALM FINISHER")).not.toBeNull();
+    expect(atlanLeft?.findOne((el) => el.ownText === "COOLING")).not.toBeNull();
+    expect(atlanRight?.findOne((el) => el.ownText === "PALM FINISHER")).not.toBeNull();
 
     // Pausing from Atlan mode clears data-atlan-visor on root
     hud.render(
@@ -1242,7 +1092,7 @@ describe("HellbreakerHud", () => {
     );
     expect(root?.dataset["atlanVisor"]).toBe("false");
     const pauseSub = container.findOne((el) => el.classList.contains("hb-modal-sub"));
-    expect(pauseSub?.textContent).toContain("TITAN WARFRONT");
+    expect(pauseSub?.ownText).toContain("TITAN WARFRONT");
 
     hud.dispose();
   });
@@ -1272,7 +1122,7 @@ describe("HellbreakerHud", () => {
         }),
       );
       expect(zoneEl?.dataset["siegeZone"]).toBe(zoneId);
-      expect(zoneEl?.textContent).toBe(expectedLabel);
+      expect(zoneEl?.ownText).toBe(expectedLabel);
     }
 
     // Zone 1 breachable Iron Siege Gate displays ember breach prompt with KBM & Xbox glyphs
@@ -1290,12 +1140,11 @@ describe("HellbreakerHud", () => {
         },
       }),
     );
-    expect(objTitleEl?.textContent).toBe("BREACH IRON SIEGE GATE");
+    expect(objTitleEl?.ownText).toBe("BREACH IRON SIEGE GATE");
     expect(breachPrompt?.classList.contains("hb-hidden")).toBe(false);
     const kbmBreachKeys =
-      breachPrompt
-        ?.findAll((el) => el.classList.contains("hb-keycap"))
-        .map((el) => el.textContent) ?? [];
+      breachPrompt?.findAll((el) => el.classList.contains("hb-keycap")).map((el) => el.ownText) ??
+      [];
     expect(kbmBreachKeys).toEqual(["RMB+LMB"]);
 
     hud.render(
@@ -1334,7 +1183,7 @@ describe("HellbreakerHud", () => {
     );
     expect(breachPrompt?.classList.contains("hb-hidden")).toBe(true);
     expect(toastEl?.classList.contains("hb-hidden")).toBe(false);
-    expect(toastEl?.textContent).toContain("SENTINEL COURTYARD");
+    expect(toastEl?.ownText).toContain("SENTINEL COURTYARD");
 
     // Toast expires after duration elapses
     hud.render(
@@ -1369,7 +1218,7 @@ describe("HellbreakerHud", () => {
       }),
     );
     expect(toastEl?.classList.contains("hb-hidden")).toBe(false);
-    expect(toastEl?.textContent).toContain("HELL CITADEL PIT");
+    expect(toastEl?.ownText).toContain("HELL CITADEL PIT");
 
     // New worldRevision resets gate transition toast without spurious banner
     hud.render(
@@ -1404,7 +1253,7 @@ describe("HellbreakerHud", () => {
     expect(titleCrest).not.toBeNull();
     expect(titleCrest?.tagName).toBe("SVG");
     const titleText = titleCrest?.findOne((el) => el.getAttribute("data-title-text") === "true");
-    expect(titleText?.textContent).toBe("HELLBREAKER");
+    expect(titleText?.ownText).toBe("HELLBREAKER");
     const stopColors = new Set(
       titleCrest?.findAll((el) => el.tagName === "STOP").map((s) => s.getAttribute("stop-color")) ??
         [],
@@ -1487,7 +1336,7 @@ describe("HellbreakerHud", () => {
       }),
     );
     expect(toastEl?.classList.contains("hb-hidden")).toBe(false);
-    expect(toastEl?.textContent).toContain("IRON SIEGE GATE BREACHED");
+    expect(toastEl?.ownText).toContain("IRON SIEGE GATE BREACHED");
     expect(waveBannerEl?.classList.contains("hb-hidden")).toBe(false);
 
     // Opening Weapon Wheel cleanly suppresses both zone-transition toast, explicit toastText, and wave banner
@@ -1631,7 +1480,7 @@ describe("HellbreakerHud", () => {
       expect(pickupVig?.classList.contains(`is-${c.expectedTone}`)).toBe(true);
       expect(Number(pickupVig?.style["opacity"] ?? "0")).toBeGreaterThan(0);
       expect(pickupDelta?.classList.contains("hb-hidden")).toBe(false);
-      expect(pickupDelta?.textContent).toBe(c.expectedText);
+      expect(pickupDelta?.ownText).toBe(c.expectedText);
       expect(pickupDelta?.dataset["pickupTone"]).toBe(c.expectedTone);
       for (const el of c.pulsed) {
         expect(el?.classList.contains("is-pickup-pulse")).toBe(true);
@@ -1649,7 +1498,7 @@ describe("HellbreakerHud", () => {
         ],
       }),
     );
-    expect(pickupDelta?.textContent).toBe("+40 GOLD");
+    expect(pickupDelta?.ownText).toBe("+40 GOLD");
     const deltaMutBefore = pickupDelta?.textMutations ?? 0;
     hud.render(
       makeRenderState({
@@ -1701,7 +1550,7 @@ describe("HellbreakerHud", () => {
         ],
       }),
     );
-    expect(pickupDelta?.textContent).toBe("+2 RUBIES");
+    expect(pickupDelta?.ownText).toBe("+2 RUBIES");
     hud.render(
       makeRenderState({
         mode: "playing",
@@ -1970,11 +1819,11 @@ describe("HellbreakerHud", () => {
     });
     expect(loadingOverlay?.classList.contains("hb-hidden")).toBe(false);
     expect(titleOverlay?.classList.contains("hb-hidden")).toBe(true);
-    expect(stageEl?.textContent).toBe("STREAMING 3D MODELS");
-    expect(pctEl?.textContent).toBe("45%");
+    expect(stageEl?.ownText).toBe("STREAMING 3D MODELS");
+    expect(pctEl?.ownText).toBe("45%");
     expect(barEl?.style["transform"]).toBe("scaleX(0.4500)");
-    expect(detailEl?.textContent).toBe("Loading core siege models (7/15)...");
-    expect(hintsEl?.children.map((c) => c.textContent).join(" ")).toContain("ESC");
+    expect(detailEl?.ownText).toBe("Loading core siege models (7/15)...");
+    expect(hintsEl?.children.map((c) => c.ownText).join(" ")).toContain("ESC");
 
     // Gamepad mode swaps loading exit hint to Xbox B glyph
     hud.render({
@@ -1986,7 +1835,7 @@ describe("HellbreakerHud", () => {
         detailLabel: "Warming 3-light Viaduct & demon shaders...",
       },
     });
-    expect(pctEl?.textContent).toBe("92%");
+    expect(pctEl?.ownText).toBe("92%");
     expect(hintsEl?.findAll((el) => el.dataset["xboxGlyph"] === "B").length).toBeGreaterThan(0);
 
     // Loading completes -> hides loading overlay, reveals Title overlay, AND rebuilds combat/menu prompts
@@ -2001,10 +1850,10 @@ describe("HellbreakerHud", () => {
     const atlanLeft = container.findOne((el) => el.dataset["atlanControlsLeft"] === "true");
     const atlanRight = container.findOne((el) => el.dataset["atlanControlsRight"] === "true");
     expect(
-      atlanLeft?.findAll((el) => el.classList.contains("hb-keycap")).map((el) => el.textContent),
+      atlanLeft?.findAll((el) => el.classList.contains("hb-keycap")).map((el) => el.ownText),
     ).toEqual(["LMB", "SPACE"]);
     expect(
-      atlanRight?.findAll((el) => el.classList.contains("hb-keycap")).map((el) => el.textContent),
+      atlanRight?.findAll((el) => el.classList.contains("hb-keycap")).map((el) => el.ownText),
     ).toEqual(["SHIFT", "F"]);
 
     hud.dispose();

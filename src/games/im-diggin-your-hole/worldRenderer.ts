@@ -21,8 +21,13 @@ import "@babylonjs/core/Meshes/thinInstanceMesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Observer } from "@babylonjs/core/Misc/observable";
 import { Scene } from "@babylonjs/core/scene";
-import { runWideFovShaderWarmup, type WideFovWarmupPose } from "../../shared/babylonLoading.ts";
+import {
+  runWideFovShaderWarmup,
+  type ConcurrentQueueHandle,
+  type WideFovWarmupPose,
+} from "../../shared/babylonLoading.ts";
 import type { ModelContainerLoader, ModelInstance } from "../../shared/modelAssets.ts";
+import type { ModelCatalogLoadOptions } from "../../shared/modelCatalog.ts";
 import {
   CHARGER_PAD_POS,
   DIG_HALF_EXTENT,
@@ -52,7 +57,6 @@ import {
   PIPE_ID_TO_MODEL_ID,
   TOOL_MODEL_IDS,
   type DigModelId,
-  type DigModelWave1LoadOptions,
 } from "./modelCatalog.ts";
 import type { DigSimulation, PlacedLamp, SimEvent } from "./simulation.ts";
 import type { Vec3 } from "./voxelWorld.ts";
@@ -620,12 +624,10 @@ export class WorldRenderer {
     }
   }
 
-  startWave1ModelLoad(options?: DigModelWave1LoadOptions): Promise<boolean> {
+  startWave1ModelLoad(
+    options?: Omit<ModelCatalogLoadOptions<DigModelId>, "ids">,
+  ): ConcurrentQueueHandle<DigModelId> {
     return this.models.loadWave1(options);
-  }
-
-  cancelWave1ModelLoad(): void {
-    this.models.cancelWave1Load();
   }
 
   applyLoadedSurfaceModels(): void {
@@ -652,19 +654,11 @@ export class WorldRenderer {
   }
 
   areModelsReady(): boolean {
-    return this.models.isReady();
-  }
-
-  areAllModelsLoaded(): boolean {
-    return this.models.isAllLoaded();
+    return this.models.isSurfaceReady();
   }
 
   getLoadedModelCount(): number {
-    return this.models.loadedModelCount;
-  }
-
-  preloadAllModels(): Promise<void> {
-    return this.models.preloadAll();
+    return this.models.getLoadedCount();
   }
 
   private handleContextRestored(): void {
@@ -1422,7 +1416,7 @@ export class WorldRenderer {
   }
 
   private upgradeSurfaceModels(): void {
-    if (this.models.loadedModelCount === 0) {
+    if (this.models.getLoadedCount() === 0) {
       return;
     }
 
@@ -1944,7 +1938,7 @@ export class WorldRenderer {
       }
     }
     if (lightsToggled) {
-      this.models.resyncLightSources();
+      this.models.resyncLights();
     }
 
     // Lazily request equipped tool tier & depth-band underground .glb models once gameplay starts

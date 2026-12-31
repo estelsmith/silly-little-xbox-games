@@ -11,6 +11,7 @@ import {
 } from "../../shared/babylonLoading.ts";
 import type { InputSnapshot } from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
+import { PointerLockController } from "../../shared/pointerLock.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import type { CustomGameContext, GameRuntimeHandle } from "../../shared/types.ts";
 import {
@@ -126,19 +127,6 @@ function isMatchedShotId(value: unknown): value is MatchedShotId {
   return typeof value === "string" && (MATCHED_SHOT_IDS as readonly string[]).includes(value);
 }
 
-function exitPointerLockIfOwned(canvas: HTMLCanvasElement): void {
-  if (typeof document === "undefined") {
-    return;
-  }
-  try {
-    if (document.pointerLockElement === canvas && typeof document.exitPointerLock === "function") {
-      document.exitPointerLock();
-    }
-  } catch {
-    // Ignore pointer lock release errors in headless contexts
-  }
-}
-
 export function mountPaintTheBarRed(
   container: HTMLElement,
   context: CustomGameContext,
@@ -180,10 +168,6 @@ export function mountPaintTheBarRed(
       let pauseFocusIndex = 0;
       let pauseLocalGuardFrames = 0;
       let lastObservedMode: GameMode = sim.mode;
-      let wasPointerLocked =
-        typeof document !== "undefined" && document.pointerLockElement === canvas;
-      let intentionalPointerUnlock = false;
-      let pointerLockBlocked = false;
       let lastKillFeedRevision = sim.worldRevision;
       const killFeed: string[] = [];
 
@@ -200,51 +184,14 @@ export function mountPaintTheBarRed(
         }
       });
 
-      const isPointerLocked = (): boolean =>
-        typeof document !== "undefined" && document.pointerLockElement === canvas;
-
       const isXboxControlsActive = (): boolean =>
         resolveLoadingInputMode(context.input, debugInputModeOverride) === "xbox";
 
-      const releasePointerLock = (): void => {
-        if (isPointerLocked()) {
-          intentionalPointerUnlock = true;
-          exitPointerLockIfOwned(canvas);
-        }
-      };
-
-      const requestCanvasPointerLock = (): void => {
-        if (startup.isLoading() || sim.mode !== "playing" || debugPanelOpen) {
-          return;
-        }
-        if (
-          typeof document !== "undefined" &&
-          document.pointerLockElement !== canvas &&
-          typeof canvas.requestPointerLock === "function"
-        ) {
-          if (!pointerLockBlocked) {
-            sim.attackLockUntilRelease = true;
-            sim.isChargingAttack = false;
-            sim.heavyChargeSec = 0;
-          }
-          try {
-            const result: unknown = canvas.requestPointerLock();
-            if (result && typeof (result as Promise<void>).then === "function") {
-              void (result as Promise<void>).then(
-                () => {
-                  pointerLockBlocked = false;
-                },
-                () => {
-                  pointerLockBlocked = true;
-                  sim.attackLockUntilRelease = false;
-                },
-              );
-            }
-          } catch {
-            // Headless, WebView2-blocked, or post-Escape cooldown pointer lock rejection
-            pointerLockBlocked = true;
-            sim.attackLockUntilRelease = false;
-          }
+      const setAttackLatch = (latched: boolean): void => {
+        sim.attackLockUntilRelease = latched;
+        if (latched) {
+          sim.isChargingAttack = false;
+          sim.heavyChargeSec = 0;
         }
       };
 
@@ -254,7 +201,7 @@ export function mountPaintTheBarRed(
         }
         returnedToLauncher = true;
         startup.abort();
-        releasePointerLock();
+        pointerLock.release();
         context.returnToLauncher();
       };
 
@@ -533,14 +480,12 @@ export function mountPaintTheBarRed(
         onPointerLockMouseDown: () => {
           if (startup.isLoading()) return;
           sound.unlock();
-          sim.attackLockUntilRelease = true;
-          sim.isChargingAttack = false;
-          sim.heavyChargeSec = 0;
+          setAttackLatch(true);
         },
         onPointerLockRequest: () => {
           if (startup.isLoading()) return;
           sound.unlock();
-          requestCanvasPointerLock();
+          pointerLock.request();
         },
       });
       hud.resize(fittedWidth, fittedHeight);
@@ -563,7 +508,7 @@ export function mountPaintTheBarRed(
         hudOptions.snapshot = simSnapshot;
         hudOptions.useXboxControls = isXboxControlsActive();
         hudOptions.gamepadConnected = snap.gamepadConnected;
-        hudOptions.pointerLocked = isPointerLocked();
+        hudOptions.pointerLocked = pointerLock.isLocked();
         hudOptions.pauseFocusIndex = pauseFocusIndex;
         hudOptions.audioMuted = sound.isMuted();
         hudOptions.lookSensitivity = sim.lookSensitivity;
@@ -580,7 +525,7 @@ export function mountPaintTheBarRed(
           return;
         }
         if (sim.mode !== "playing") {
-          releasePointerLock();
+          pointerLock.release();
         }
         if (sim.mode === "paused" && lastObservedMode !== "paused") {
           pauseFocusIndex = sim.pauseSelectedIndex;
@@ -689,82 +634,36 @@ export function mountPaintTheBarRed(
         }
       };
 
-      const handleCanvasMouseDown = (event: MouseEvent): void => {
-        if (startup.isLoading() || event.button !== 0 || sim.mode !== "playing" || debugPanelOpen) {
-          return;
-        }
-        sound.unlock();
-        if (
-          !pointerLockBlocked &&
-          typeof document !== "undefined" &&
-          document.pointerLockElement !== canvas &&
-          typeof canvas.requestPointerLock === "function"
-        ) {
-          sim.attackLockUntilRelease = true;
-          sim.isChargingAttack = false;
-          sim.heavyChargeSec = 0;
-        }
-      };
-
-      const handleCanvasClick = (): void => {
-        if (startup.isLoading() || sim.mode !== "playing" || debugPanelOpen) {
-          return;
-        }
-        sound.unlock();
-        requestCanvasPointerLock();
-      };
-
-      const handlePointerLockError = (): void => {
-        pointerLockBlocked = true;
-        sim.attackLockUntilRelease = false;
-      };
-
-      const handlePointerLockChange = (): void => {
-        const locked = isPointerLocked();
-        if (wasPointerLocked && !locked) {
-          const shouldIgnore =
-            intentionalPointerUnlock ||
-            debugPanelOpen ||
-            sim.isSimulationFrozen() ||
-            sim.mode !== "playing";
-          intentionalPointerUnlock = false;
-          if (!shouldIgnore) {
-            sim.setPaused(true, true);
-            pauseFocusIndex = 0;
-            pauseLocalGuardFrames = 2;
-            flushPendingAndSync(0);
-          }
-        } else if (locked) {
-          intentionalPointerUnlock = false;
-          pointerLockBlocked = false;
+      const pointerLock = new PointerLockController({
+        canvas,
+        canAcquire: () => !startup.isLoading() && sim.mode === "playing" && !debugPanelOpen,
+        onLatchChange: setAttackLatch,
+        onBeforeAcquire: () => {
+          sound.unlock();
+        },
+        shouldPauseOnUnlock: () =>
+          !debugPanelOpen && !sim.isSimulationFrozen() && sim.mode === "playing",
+        onUnlockedByPlayer: () => {
+          sim.setPaused(true, true);
+          pauseFocusIndex = 0;
+          pauseLocalGuardFrames = 2;
+          flushPendingAndSync(0);
+        },
+        onLocked: () => {
           updateHudNow();
-        }
-        wasPointerLocked = locked;
-      };
-
-      const handleDocumentMouseMove = (event: MouseEvent): void => {
-        if (
-          startup.isLoading() ||
-          sim.mode !== "playing" ||
-          sim.isSimulationFrozen() ||
-          debugPanelOpen
-        ) {
-          return;
-        }
-        if (isPointerLocked()) {
-          sim.applyMouseLook(event.movementX, event.movementY);
-        }
-      };
-
-      if (typeof canvas.addEventListener === "function") {
-        canvas.addEventListener("mousedown", handleCanvasMouseDown);
-        canvas.addEventListener("click", handleCanvasClick);
-      }
-      if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-        document.addEventListener("pointerlockchange", handlePointerLockChange);
-        document.addEventListener("pointerlockerror", handlePointerLockError);
-        document.addEventListener("mousemove", handleDocumentMouseMove);
-      }
+        },
+        onMouseMove: (event, locked) => {
+          if (
+            locked &&
+            !startup.isLoading() &&
+            sim.mode === "playing" &&
+            !sim.isSimulationFrozen() &&
+            !debugPanelOpen
+          ) {
+            sim.applyMouseLook(event.movementX, event.movementY);
+          }
+        },
+      });
 
       const stepFrame = (dtSeconds: number): void => {
         const t0 = nowPerfMs();
@@ -809,7 +708,7 @@ export function mountPaintTheBarRed(
         debugPanelOpen = paused;
         sim.debugPanelPaused = paused;
         if (paused) {
-          releasePointerLock();
+          pointerLock.release();
         }
         updateHudNow();
       };
@@ -1714,7 +1613,7 @@ export function mountPaintTheBarRed(
           let inModelStage = false;
           const modelQueue = renderer.startInitialModelLoad({
             concurrency: 6,
-            onProgress: (loaded, total) => {
+            onModelLoaded: (loaded, total) => {
               latestLoadedModels = loaded;
               if (inModelStage && !startup.isCancelled()) {
                 const ratio = total > 0 ? loaded / total : 1;
@@ -1874,19 +1773,7 @@ export function mountPaintTheBarRed(
           debugPanelOpen = false;
           scene.onBeforeRenderObservable.remove(beforeRenderObserver);
           scene.onAfterRenderObservable.remove(afterRenderObserver);
-          if (typeof canvas.removeEventListener === "function") {
-            canvas.removeEventListener("mousedown", handleCanvasMouseDown);
-            canvas.removeEventListener("click", handleCanvasClick);
-          }
-          if (
-            typeof document !== "undefined" &&
-            typeof document.removeEventListener === "function"
-          ) {
-            document.removeEventListener("pointerlockchange", handlePointerLockChange);
-            document.removeEventListener("pointerlockerror", handlePointerLockError);
-            document.removeEventListener("mousemove", handleDocumentMouseMove);
-          }
-          releasePointerLock();
+          pointerLock.dispose();
           context.debug?.unregister(GAME_ID);
           sound.dispose();
           hud.dispose();

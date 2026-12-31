@@ -1,9 +1,5 @@
-import {
-  acquireAudioContext,
-  disconnectOnEnded,
-  subscribeVisibilityChange,
-  WebAudioLookaheadScheduler,
-} from "../../shared/audio.ts";
+import { disconnectOnEnded } from "../../shared/audio.ts";
+import { ProceduralAudioBus } from "../../shared/proceduralAudio.ts";
 
 // Original eerie 10-step (5/4 feel) minor-key slasher synth/piano ostinato (frequencies in Hz)
 const OSTINATO_NOTES: readonly number[] = [
@@ -27,115 +23,50 @@ const BASS_DRONE_NOTES: readonly number[] = [
 ];
 
 export class StalkerSoundPlayer {
-  private ctx: AudioContext | null = null;
-  private ownedContext = false;
-  private masterGain: GainNode | null = null;
-  private noiseBuffer: AudioBuffer | null = null;
-  private readonly getSharedContext: (() => AudioContext | null) | undefined;
-  private readonly unsubscribeVisibility: () => void;
-  private readonly scheduler: WebAudioLookaheadScheduler;
+  private readonly bus: ProceduralAudioBus;
 
   private musicActive = false;
   private tension = 0; // 0..1 proximity / chase intensity
   private inChase = false;
-  private pageHidden = typeof document !== "undefined" ? document.hidden : false;
-  private disposed = false;
 
   constructor(getSharedContext?: () => AudioContext | null) {
-    this.getSharedContext = getSharedContext;
-    this.scheduler = new WebAudioLookaheadScheduler({
-      tickMs: 50,
-      lookaheadSec: 0.16,
-      stepDurationSec: 0.21,
-      loopSteps: 40,
-      canSchedule: () => this.musicActive && !this.pageHidden && !this.disposed,
-      onStep: (ctx, stepTime, stepIndex) => {
-        this.scheduleMusicStep(ctx, stepTime, stepIndex);
+    this.bus = new ProceduralAudioBus({
+      getSharedContext,
+      masterGain: 0.62,
+      noise: { durationSec: 0.45, seed: 0x5f3759df },
+      toneEnvelope: {
+        maxAttackSec: 0.04,
+        attackRatio: Number.POSITIVE_INFINITY,
+        stopTailSec: 0.05,
+      },
+      noteEnvelope: {
+        maxAttackSec: 0.06,
+        attackRatio: Number.POSITIVE_INFINITY,
+        stopTailSec: 0.05,
+      },
+      music: {
+        tickMs: 50,
+        lookaheadSec: 0.16,
+        stepDurationSec: 0.21,
+        loopSteps: 40,
+        isActive: () => this.musicActive,
+        onStep: (ctx, stepTime, stepIndex) => {
+          this.scheduleMusicStep(ctx, stepTime, stepIndex);
+        },
       },
     });
-
-    this.unsubscribeVisibility = subscribeVisibilityChange((hidden) => {
-      this.pageHidden = hidden;
-      if (hidden) {
-        this.scheduler.stop();
-      } else if (this.musicActive && this.ctx && !this.disposed) {
-        this.scheduler.start(this.ctx, false);
-      }
-    });
-  }
-
-  private ensureContext(): AudioContext | null {
-    if (this.disposed) {
-      return null;
-    }
-    if (this.ctx) {
-      return this.ctx;
-    }
-    const acquired = acquireAudioContext(this.getSharedContext);
-    if (!acquired) {
-      return null;
-    }
-    this.ctx = acquired.context;
-    this.ownedContext = acquired.owned;
-    this.masterGain = this.ctx.createGain();
-    this.masterGain.gain.setValueAtTime(0.62, this.ctx.currentTime);
-    this.masterGain.connect(this.ctx.destination);
-    return this.ctx;
-  }
-
-  private getRunningContext(): AudioContext | null {
-    const ctx = this.ensureContext();
-    if (!ctx || this.pageHidden) {
-      return null;
-    }
-    if (ctx.state === "suspended") {
-      void ctx.resume().catch(() => {});
-      return null;
-    }
-    return ctx.state === "running" ? ctx : null;
-  }
-
-  private getNoiseBuffer(ctx: AudioContext): AudioBuffer | null {
-    if (this.noiseBuffer) {
-      return this.noiseBuffer;
-    }
-    if (typeof ctx.createBuffer !== "function") {
-      return null;
-    }
-    const sampleRate = ctx.sampleRate || 44100;
-    const length = Math.floor(sampleRate * 0.45);
-    const buffer = ctx.createBuffer(1, length, sampleRate);
-    const data = buffer.getChannelData(0);
-    let seed = 0x5f3759df;
-    for (let i = 0; i < length; i += 1) {
-      seed = (seed * 1664525 + 1013904223) | 0;
-      data[i] = (seed >>> 16) / 32768 - 1;
-    }
-    this.noiseBuffer = buffer;
-    return buffer;
   }
 
   setAtmosphere(active: boolean, tension: number, inChase: boolean): void {
     this.musicActive = active;
     this.tension = Math.max(0, Math.min(1, tension));
     this.inChase = inChase;
-
-    if (!active || this.pageHidden || this.disposed) {
-      this.scheduler.stop();
-      return;
-    }
-
-    const ctx = this.ensureContext();
-    if (!ctx) {
-      return;
-    }
-    if (!this.scheduler.isRunning) {
-      this.scheduler.start(ctx, false);
-    }
+    this.bus.syncMusic();
   }
 
   private scheduleMusicStep(ctx: AudioContext, stepTime: number, stepIndex: number): void {
-    if (!this.masterGain || ctx.state !== "running") {
+    const { output } = this.bus;
+    if (!output) {
       return;
     }
 
@@ -157,7 +88,7 @@ export class StalkerSoundPlayer {
 
     osc.connect(filter);
     filter.connect(gain);
-    gain.connect(this.masterGain);
+    gain.connect(output);
     disconnectOnEnded(osc, [osc, filter, gain]);
     osc.start(stepTime);
     osc.stop(stepTime + 0.2);
@@ -166,32 +97,23 @@ export class StalkerSoundPlayer {
     if (stepIndex % 10 === 0) {
       const bassIdx = Math.floor(stepIndex / 10) % BASS_DRONE_NOTES.length;
       const bassFreq = BASS_DRONE_NOTES[bassIdx] ?? 87.31;
-      const bassOsc = ctx.createOscillator();
-      const bassGain = ctx.createGain();
-      bassOsc.type = "sine";
-      bassOsc.frequency.setValueAtTime(bassFreq, stepTime);
       const bassVol = 0.07 + this.tension * 0.05;
-      bassGain.gain.setValueAtTime(0.0001, stepTime);
-      bassGain.gain.linearRampToValueAtTime(bassVol, stepTime + 0.06);
-      bassGain.gain.exponentialRampToValueAtTime(0.0001, stepTime + 1.55);
-      bassOsc.connect(bassGain);
-      bassGain.connect(this.masterGain);
-      disconnectOnEnded(bassOsc, [bassOsc, bassGain]);
-      bassOsc.start(stepTime);
-      bassOsc.stop(stepTime + 1.6);
+      this.bus.scheduleMusicNote(ctx, bassFreq, stepTime, 1.55, bassVol, "sine");
     }
 
     // DbD-style proximity heartbeat (lub-dub) when near a townsperson or chasing
     const beatPeriod = this.inChase ? 4 : this.tension > 0.5 ? 6 : 8;
     if (this.tension > 0.18 && stepIndex % beatPeriod === 0) {
-      this.scheduleHeartbeat(ctx, stepTime, 0.07 + this.tension * 0.14);
+      this.scheduleHeartbeat(ctx, output, stepTime, 0.07 + this.tension * 0.14);
     }
   }
 
-  private scheduleHeartbeat(ctx: AudioContext, startTime: number, volume: number): void {
-    if (!this.masterGain) {
-      return;
-    }
+  private scheduleHeartbeat(
+    ctx: AudioContext,
+    output: AudioNode,
+    startTime: number,
+    volume: number,
+  ): void {
     for (const [offset, pitch, scale] of [
       [0, 62, 1.0],
       [0.14, 52, 0.72],
@@ -206,7 +128,7 @@ export class StalkerSoundPlayer {
       gain.gain.linearRampToValueAtTime(volume * scale, t + 0.015);
       gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
       osc.connect(gain);
-      gain.connect(this.masterGain);
+      gain.connect(output);
       disconnectOnEnded(osc, [osc, gain]);
       osc.start(t);
       osc.stop(t + 0.13);
@@ -214,14 +136,15 @@ export class StalkerSoundPlayer {
   }
 
   playSlash(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
+    const ctx = this.bus.getRunningContext();
+    const { output } = this.bus;
+    if (!ctx || !output) {
       return;
     }
     const now = ctx.currentTime;
 
     // Metallic knife whoosh (filtered noise sweep)
-    const buffer = this.getNoiseBuffer(ctx);
+    const buffer = this.bus.getNoiseBuffer(ctx);
     if (buffer) {
       const noise = ctx.createBufferSource();
       noise.buffer = buffer;
@@ -236,7 +159,7 @@ export class StalkerSoundPlayer {
       gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.21);
       noise.connect(filter);
       filter.connect(gain);
-      gain.connect(this.masterGain);
+      gain.connect(output);
       disconnectOnEnded(noise, [noise, filter, gain]);
       noise.start(now);
       noise.stop(now + 0.22);
@@ -252,15 +175,16 @@ export class StalkerSoundPlayer {
     g.gain.linearRampToValueAtTime(0.09, now + 0.01);
     g.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
     osc.connect(g);
-    g.connect(this.masterGain);
+    g.connect(output);
     disconnectOnEnded(osc, [osc, g]);
     osc.start(now);
     osc.stop(now + 0.14);
   }
 
   playHit(killed: boolean, stealth: boolean): void {
-    const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
+    const ctx = this.bus.getRunningContext();
+    const { output } = this.bus;
+    if (!ctx || !output) {
       return;
     }
     const now = ctx.currentTime;
@@ -275,7 +199,7 @@ export class StalkerSoundPlayer {
     thudGain.gain.linearRampToValueAtTime(killed ? 0.36 : 0.28, now + 0.01);
     thudGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
     thud.connect(thudGain);
-    thudGain.connect(this.masterGain);
+    thudGain.connect(output);
     disconnectOnEnded(thud, [thud, thudGain]);
     thud.start(now);
     thud.stop(now + 0.25);
@@ -297,7 +221,7 @@ export class StalkerSoundPlayer {
         stingGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.52);
         sting.connect(lp);
         lp.connect(stingGain);
-        stingGain.connect(this.masterGain);
+        stingGain.connect(output);
         disconnectOnEnded(sting, [sting, lp, stingGain]);
         sting.start(now + 0.02);
         sting.stop(now + 0.54);
@@ -306,8 +230,9 @@ export class StalkerSoundPlayer {
   }
 
   playSpotted(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
+    const ctx = this.bus.getRunningContext();
+    const { output } = this.bus;
+    if (!ctx || !output) {
       return;
     }
     const now = ctx.currentTime;
@@ -326,7 +251,7 @@ export class StalkerSoundPlayer {
       gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
       osc.connect(lp);
       lp.connect(gain);
-      gain.connect(this.masterGain);
+      gain.connect(output);
       disconnectOnEnded(osc, [osc, lp, gain]);
       osc.start(now);
       osc.stop(now + 0.3);
@@ -334,8 +259,9 @@ export class StalkerSoundPlayer {
   }
 
   playFootstep(stalking: boolean): void {
-    const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
+    const ctx = this.bus.getRunningContext();
+    const { output } = this.bus;
+    if (!ctx || !output) {
       return;
     }
     const now = ctx.currentTime;
@@ -348,15 +274,16 @@ export class StalkerSoundPlayer {
     gain.gain.linearRampToValueAtTime(stalking ? 0.045 : 0.11, now + 0.008);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.08);
     osc.connect(gain);
-    gain.connect(this.masterGain);
+    gain.connect(output);
     disconnectOnEnded(osc, [osc, gain]);
     osc.start(now);
     osc.stop(now + 0.09);
   }
 
   playEvilTierUp(tier: 2 | 3): void {
-    const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
+    const ctx = this.bus.getRunningContext();
+    const { output } = this.bus;
+    if (!ctx || !output) {
       return;
     }
     const now = ctx.currentTime;
@@ -378,7 +305,7 @@ export class StalkerSoundPlayer {
       gain.gain.exponentialRampToValueAtTime(0.0001, t + (tier === 3 ? 0.95 : 0.55));
       osc.connect(lp);
       lp.connect(gain);
-      gain.connect(this.masterGain);
+      gain.connect(output);
       disconnectOnEnded(osc, [osc, lp, gain]);
       osc.start(t);
       osc.stop(t + 1.0);
@@ -394,7 +321,7 @@ export class StalkerSoundPlayer {
       boomGain.gain.linearRampToValueAtTime(0.24, now + 0.03);
       boomGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.85);
       boom.connect(boomGain);
-      boomGain.connect(this.masterGain);
+      boomGain.connect(output);
       disconnectOnEnded(boom, [boom, boomGain]);
       boom.start(now);
       boom.stop(now + 0.9);
@@ -402,8 +329,9 @@ export class StalkerSoundPlayer {
   }
 
   playEvilTierDown(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
+    const ctx = this.bus.getRunningContext();
+    const { output } = this.bus;
+    if (!ctx || !output) {
       return;
     }
     const now = ctx.currentTime;
@@ -416,21 +344,22 @@ export class StalkerSoundPlayer {
     gain.gain.linearRampToValueAtTime(0.09, now + 0.03);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.55);
     osc.connect(gain);
-    gain.connect(this.masterGain);
+    gain.connect(output);
     disconnectOnEnded(osc, [osc, gain]);
     osc.start(now);
     osc.stop(now + 0.6);
   }
 
   playFuseSabotage(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
+    const ctx = this.bus.getRunningContext();
+    const { output } = this.bus;
+    if (!ctx || !output) {
       return;
     }
     const now = ctx.currentTime;
 
     // Sharp electrical arc crackle
-    const buffer = this.getNoiseBuffer(ctx);
+    const buffer = this.bus.getNoiseBuffer(ctx);
     if (buffer) {
       const noise = ctx.createBufferSource();
       noise.buffer = buffer;
@@ -445,7 +374,7 @@ export class StalkerSoundPlayer {
       gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.26);
       noise.connect(bp);
       bp.connect(gain);
-      gain.connect(this.masterGain);
+      gain.connect(output);
       disconnectOnEnded(noise, [noise, bp, gain]);
       noise.start(now);
       noise.stop(now + 0.28);
@@ -465,56 +394,26 @@ export class StalkerSoundPlayer {
     humGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.58);
     hum.connect(lp);
     lp.connect(humGain);
-    humGain.connect(this.masterGain);
+    humGain.connect(output);
     disconnectOnEnded(hum, [hum, lp, humGain]);
     hum.start(now);
     hum.stop(now + 0.6);
   }
 
   playVictory(): void {
-    const ctx = this.getRunningContext();
-    if (!ctx || !this.masterGain) {
+    const ctx = this.bus.getRunningContext();
+    if (!ctx) {
       return;
     }
-    const now = ctx.currentTime;
     const chord = [174.61, 207.65, 261.63, 349.23]; // Haunting F minor resolution
     for (let i = 0; i < chord.length; i += 1) {
       const freq = chord[i] ?? 174.61;
-      const t = now + i * 0.12;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "triangle";
-      osc.frequency.setValueAtTime(freq, t);
-      gain.gain.setValueAtTime(0.0001, t);
-      gain.gain.linearRampToValueAtTime(0.11, t + 0.04);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t + 1.3);
-      osc.connect(gain);
-      gain.connect(this.masterGain);
-      disconnectOnEnded(osc, [osc, gain]);
-      osc.start(t);
-      osc.stop(t + 1.35);
+      this.bus.scheduleTone(ctx, freq, freq, 1.3, 0.11, "triangle", i * 0.12);
     }
   }
 
   dispose(): void {
-    if (this.disposed) {
-      return;
-    }
-    this.disposed = true;
     this.musicActive = false;
-    this.scheduler.stop();
-    this.unsubscribeVisibility();
-    if (this.masterGain) {
-      this.masterGain.disconnect();
-      this.masterGain = null;
-    }
-    this.noiseBuffer = null;
-    if (this.ctx) {
-      if (this.ownedContext) {
-        void this.ctx.close().catch(() => {});
-      }
-      this.ctx = null;
-      this.ownedContext = false;
-    }
+    this.bus.dispose();
   }
 }

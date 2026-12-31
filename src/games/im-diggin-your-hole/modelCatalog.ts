@@ -1,16 +1,13 @@
-import type { Light } from "@babylonjs/core/Lights/light";
 import type { Material } from "@babylonjs/core/Materials/material";
 import type { Color3 } from "@babylonjs/core/Maths/math.color";
 import type { Scene } from "@babylonjs/core/scene";
-import { runConcurrentQueue, type ConcurrentQueueHandle } from "../../shared/babylonLoading.ts";
+import type { ConcurrentQueueHandle } from "../../shared/babylonLoading.ts";
 import {
-  createManagedModelAsset,
-  type CompiledModelAsset,
-  type ManagedModelAsset,
-  type ModelContainerLoader,
-  type ModelInstance,
-  type ModelInstanceOptions,
-} from "../../shared/modelAssets.ts";
+  ModelCatalog,
+  type ModelCatalogLoadOptions,
+  type ModelCatalogOptions,
+  type ModelCatalogSpec,
+} from "../../shared/modelCatalog.ts";
 import { LAYER_SURFACE } from "./config.ts";
 import {
   BACKYARD_HOUSE_MODEL,
@@ -129,15 +126,12 @@ export const PIPE_ID_TO_MODEL_ID: Readonly<Record<string, DigModelId>> = {
   "mystery-cable": "pipe-trunk",
 };
 
-interface CatalogEntrySpec {
-  readonly id: DigModelId;
-  readonly asset: CompiledModelAsset;
-  readonly maxSimultaneousLights: number;
+interface DigModelSpec extends ModelCatalogSpec<DigModelId> {
   readonly unlit?: boolean;
   readonly layerMask?: number;
 }
 
-const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
+const CATALOG_SPECS: readonly DigModelSpec[] = [
   // First-person tools (underground + surface lighting, capped to 6 lights)
   { id: "tool-rusty-shovel", asset: TOOL_RUSTY_SHOVEL_MODEL, maxSimultaneousLights: 6 },
   { id: "tool-steel-spade", asset: TOOL_STEEL_SPADE_MODEL, maxSimultaneousLights: 6 },
@@ -317,96 +311,99 @@ const DEPTH_BAND_SPECS: readonly DepthBandSpec[] = [
   },
 ];
 
-export interface DigModelCatalogOptions {
-  readonly loader?: ModelContainerLoader;
-  readonly autoLoad?: boolean;
+interface DigModelCatalogOptions extends Pick<
+  ModelCatalogOptions<DigModelId>,
+  "loader" | "autoLoad" | "onAllLoaded"
+> {
+  /** Fires once, when every Wave 1 surface model has loaded or failed. */
   readonly onSurfaceReady?: () => void;
   readonly onModelLoaded?: (id: DigModelId) => void;
-  readonly onAllLoaded?: () => void;
 }
 
-export interface DigModelWave1LoadOptions {
-  readonly concurrency?: number;
-  readonly yieldFrame?: () => Promise<void>;
-  readonly onProgress?: (loaded: number, total: number, id: DigModelId, ok: boolean) => void;
-}
-
-export class DigModelCatalog {
-  private readonly assets = new Map<DigModelId, ManagedModelAsset>();
-  private readonly specs = new Map<DigModelId, CatalogEntrySpec>();
-  private readonly completedIds = new Set<DigModelId>();
-  private readonly pendingLoads = new Map<DigModelId, Promise<boolean>>();
+/** Loads the backyard (Wave 1) up front and everything underground on demand by depth. */
+export class DigModelCatalog extends ModelCatalog<DigModelId, DigModelSpec> {
   private readonly onSurfaceReady: (() => void) | undefined;
   private readonly onModelLoaded: ((id: DigModelId) => void) | undefined;
-  private readonly onAllLoaded: (() => void) | undefined;
-  private readonly synchronousFallback: boolean;
-  private wave1Queue: ConcurrentQueueHandle<DigModelId> | null = null;
-  private wave1Promise: Promise<boolean> | null = null;
+  private readonly requestedIds = new Set<DigModelId>();
   private loadedDepthBandMask = 0;
-  private disposed = false;
   private surfaceReady = false;
-  private allLoaded = false;
 
   constructor(scene: Scene, options: DigModelCatalogOptions = {}) {
-    this.onSurfaceReady = options.onSurfaceReady;
-    this.onModelLoaded = options.onModelLoaded;
-    this.onAllLoaded = options.onAllLoaded;
+    const { onSurfaceReady, onModelLoaded, ...catalogOptions } = options;
+    super(scene, CATALOG_SPECS, {
+      ...catalogOptions,
+      autoLoad: false,
+      prepareContainer: (container, spec) => {
+        for (const mat of container.materials) {
+          normalizeMaterialForScene(mat, Boolean(spec.unlit));
+        }
+        for (const mesh of container.meshes) {
+          if (spec.layerMask !== undefined) {
+            mesh.layerMask = spec.layerMask;
+          }
+          mesh._resyncLightSources();
+        }
+      },
+      prepareInstance: (instance, spec) => {
+        if (spec.layerMask !== undefined) {
+          for (const mesh of instance.root.getChildMeshes(false)) {
+            mesh.layerMask = spec.layerMask;
+          }
+        }
+      },
+    });
+    this.onSurfaceReady = onSurfaceReady;
+    this.onModelLoaded = onModelLoaded;
 
-    for (const spec of CATALOG_SPECS) {
-      this.specs.set(spec.id, spec);
-      this.assets.set(
-        spec.id,
-        createManagedModelAsset(spec.asset, scene, {
-          maxSimultaneousLights: spec.maxSimultaneousLights,
-          ...(options.loader ? { loader: options.loader } : {}),
-        }),
-      );
-    }
-
-    // In headless NullEngine unit tests without an injected mock loader, stay synchronous with fallbacks
-    const engine = scene.getEngine();
-    const isNullEngine = !engine.getRenderingCanvas() || engine.name === "NullEngine";
-    this.synchronousFallback = isNullEngine && !options.loader;
-    if (this.synchronousFallback) {
+    if (this.skipsRemoteLoads) {
       this.surfaceReady = true;
-      this.allLoaded = true;
-      return;
-    }
-
-    if (options.autoLoad !== false) {
-      void this.loadWave1();
+    } else if (options.autoLoad !== false) {
+      this.loadWave1();
     }
   }
 
-  get totalCount(): number {
-    return this.assets.size;
-  }
-
-  get loadedModelCount(): number {
-    return this.completedIds.size;
-  }
-
-  isReady(): boolean {
+  isSurfaceReady(): boolean {
     return this.surfaceReady;
   }
 
-  isAllLoaded(): boolean {
-    return this.allLoaded;
+  loadWave1(
+    options: Omit<ModelCatalogLoadOptions<DigModelId>, "ids"> = {},
+  ): ConcurrentQueueHandle<DigModelId> {
+    const handle = this.load({
+      ...options,
+      ids: WAVE1_MODEL_IDS,
+      onModelLoaded: (loaded, total, id, ok) => {
+        if (ok) {
+          this.onModelLoaded?.(id);
+        }
+        options.onModelLoaded?.(loaded, total, id, ok);
+      },
+    });
+    void handle.promise.then((completed) => {
+      if (completed && !this.surfaceReady) {
+        this.surfaceReady = true;
+        this.onSurfaceReady?.();
+      }
+    });
+    return handle;
   }
 
-  isLoaded(id: DigModelId): boolean {
-    return this.completedIds.has(id) && (this.assets.get(id)?.isLoaded() ?? false);
-  }
-
+  /** Safe to call every frame: a model that is loaded or on its way is not requested again. */
   requestModel(id: DigModelId): void {
-    if (this.disposed || this.synchronousFallback || this.completedIds.has(id)) {
+    if (this.skipsRemoteLoads || this.isLoaded(id) || this.requestedIds.has(id)) {
       return;
     }
-    void this.loadSingle(id);
+    this.requestedIds.add(id);
+    void this.ensureModel(id).then((ok) => {
+      this.requestedIds.delete(id);
+      if (ok && !this.isInactive()) {
+        this.onModelLoaded?.(id);
+      }
+    });
   }
 
   preloadDepthBand(depth: number): void {
-    if (this.disposed || this.synchronousFallback) {
+    if (this.skipsRemoteLoads || this.isInactive()) {
       return;
     }
     const clampedDepth = Math.max(0, depth);
@@ -424,167 +421,5 @@ export class DigModelCatalog {
         this.requestModel(modelId);
       }
     }
-  }
-
-  async preloadAll(): Promise<void> {
-    if (this.disposed || this.synchronousFallback) {
-      return;
-    }
-    const loads: Promise<boolean>[] = [];
-    for (const id of this.assets.keys()) {
-      loads.push(this.loadSingle(id));
-    }
-    await Promise.all(loads);
-  }
-
-  resyncLightSources(light?: Light): void {
-    if (this.disposed) {
-      return;
-    }
-    for (const managed of this.assets.values()) {
-      const container = managed.getContainer();
-      if (!container) {
-        continue;
-      }
-      for (const mesh of container.meshes) {
-        if (light) {
-          mesh._resyncLightSource(light);
-        } else {
-          mesh._resyncLightSources();
-        }
-      }
-    }
-  }
-
-  instantiate(id: DigModelId, options: ModelInstanceOptions = {}): ModelInstance | null {
-    const managed = this.assets.get(id);
-    const spec = this.specs.get(id);
-    if (!managed || !managed.isLoaded()) {
-      return null;
-    }
-    const inst = managed.instantiate(options);
-    if (inst) {
-      for (const mesh of inst.root.getChildMeshes(false)) {
-        mesh.isPickable = false;
-        if (spec?.layerMask !== undefined) {
-          mesh.layerMask = spec.layerMask;
-        }
-      }
-    }
-    return inst;
-  }
-
-  private loadSingle(id: DigModelId): Promise<boolean> {
-    if (this.disposed || this.synchronousFallback) {
-      return Promise.resolve(false);
-    }
-    if (this.completedIds.has(id)) {
-      return Promise.resolve(true);
-    }
-    const inFlight = this.pendingLoads.get(id);
-    if (inFlight) {
-      return inFlight;
-    }
-    const managed = this.assets.get(id);
-    const spec = this.specs.get(id);
-    if (!managed || !spec) {
-      return Promise.resolve(false);
-    }
-
-    const promise = managed
-      .ensureLoaded()
-      .then((ok) => {
-        this.pendingLoads.delete(id);
-        if (!ok || this.disposed) {
-          return false;
-        }
-        const container = managed.getContainer();
-        if (container) {
-          for (const mat of container.materials) {
-            normalizeMaterialForScene(mat, Boolean(spec.unlit));
-          }
-          for (const mesh of container.meshes) {
-            mesh.isPickable = false;
-            if (spec.layerMask !== undefined) {
-              mesh.layerMask = spec.layerMask;
-            }
-            mesh._resyncLightSources();
-          }
-        }
-        this.completedIds.add(id);
-        this.onModelLoaded?.(id);
-        if (!this.allLoaded && this.completedIds.size === this.assets.size) {
-          this.allLoaded = true;
-          this.onAllLoaded?.();
-        }
-        return true;
-      })
-      .catch(() => {
-        this.pendingLoads.delete(id);
-        return false;
-      });
-    this.pendingLoads.set(id, promise);
-    return promise;
-  }
-
-  loadWave1(options?: DigModelWave1LoadOptions): Promise<boolean> {
-    if (this.disposed) {
-      return Promise.resolve(false);
-    }
-    if (this.synchronousFallback || this.surfaceReady) {
-      return Promise.resolve(true);
-    }
-    if (this.wave1Promise) {
-      return this.wave1Promise;
-    }
-    const pendingIds = WAVE1_MODEL_IDS.filter((id) => !this.completedIds.has(id));
-    const alreadyLoaded = WAVE1_MODEL_IDS.length - pendingIds.length;
-    const queue = runConcurrentQueue(pendingIds, (id) => this.loadSingle(id), {
-      concurrency: options?.concurrency ?? 6,
-      alreadyLoaded,
-      totalCount: WAVE1_MODEL_IDS.length,
-      isInactive: () => this.disposed,
-      ...(options?.yieldFrame ? { yieldFrame: options.yieldFrame } : {}),
-      onItemLoaded: (loaded, total, id, ok) => {
-        options?.onProgress?.(loaded, total, id, ok);
-      },
-    });
-    this.wave1Queue = queue;
-    this.wave1Promise = queue.promise.then((completed) => {
-      if (this.wave1Queue === queue) {
-        this.wave1Queue = null;
-      }
-      if (this.disposed || !completed) {
-        return false;
-      }
-      if (!this.surfaceReady) {
-        this.surfaceReady = true;
-        this.onSurfaceReady?.();
-      }
-      return true;
-    });
-    return this.wave1Promise;
-  }
-
-  cancelWave1Load(): void {
-    this.wave1Queue?.cancel();
-    this.wave1Queue = null;
-    this.wave1Promise = null;
-  }
-
-  dispose(): void {
-    if (this.disposed) {
-      return;
-    }
-    this.disposed = true;
-    this.wave1Queue?.cancel();
-    this.wave1Queue = null;
-    this.wave1Promise = null;
-    this.pendingLoads.clear();
-    this.completedIds.clear();
-    for (const [, managed] of this.assets) {
-      managed.dispose();
-    }
-    this.assets.clear();
   }
 }

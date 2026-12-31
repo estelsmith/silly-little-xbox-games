@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createMemoryStorage } from "../../../tests/helpers/memoryStorage.ts";
 import { createEmptyActionMap, type InputSnapshot } from "../../shared/input.ts";
 import {
   BEDROCK_DEPTH,
@@ -23,19 +24,6 @@ import {
   type SaveStorage,
 } from "./saveData.ts";
 import { DigSimulation } from "./simulation.ts";
-
-function createMemoryStorage(): SaveStorage {
-  const map = new Map<string, string>();
-  return {
-    getItem: (key: string) => map.get(key) ?? null,
-    setItem: (key: string, value: string) => {
-      map.set(key, value);
-    },
-    removeItem: (key: string) => {
-      map.delete(key);
-    },
-  };
-}
 
 describe("SaveData RLE & Persistence", () => {
   it("encodes and decodes RLE voxel density bytes losslessly and compactly", () => {

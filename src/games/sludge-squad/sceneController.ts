@@ -26,6 +26,7 @@ import type { GameDebugHandle } from "../../shared/debug.ts";
 import { isXboxHostApp } from "../../shared/hostBridge.ts";
 import type { InputBinding, InputSnapshot } from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
+import { PointerLockController } from "../../shared/pointerLock.ts";
 import { getSafeStorage, type StorageLike } from "../../shared/storage.ts";
 import type { CustomGameContext } from "../../shared/types.ts";
 import { SludgeSquadAudio, type MusicIntensityState } from "./audio.ts";
@@ -830,19 +831,6 @@ function isLookSensitivityPreset(value: unknown): value is LookSensitivityPreset
   return typeof value === "string" && (LOOK_SENSITIVITY_ORDER as readonly string[]).includes(value);
 }
 
-function exitPointerLockIfOwned(canvas: HTMLCanvasElement): void {
-  if (typeof document === "undefined") {
-    return;
-  }
-  try {
-    if (document.pointerLockElement === canvas && typeof document.exitPointerLock === "function") {
-      document.exitPointerLock();
-    }
-  } catch {
-    // Ignore pointer lock exit errors in headless environments
-  }
-}
-
 type MutableSimInputFrame = {
   -readonly [K in keyof SimInputFrame]: SimInputFrame[K];
 };
@@ -1035,9 +1023,7 @@ export class SludgeSquadSceneController {
   private pendingMouseYaw = 0;
   private pendingMousePitch = 0;
 
-  private wasPointerLocked = false;
-  private intentionalPointerUnlock = false;
-  private pointerLockBlocked = false;
+  private readonly pointerLock: PointerLockController;
   private returnedToLauncher = false;
   private disposed = false;
 
@@ -1198,9 +1184,6 @@ export class SludgeSquadSceneController {
   private readonly playingSimInputScratch: MutableSimInputFrame = createEmptySimInput();
 
   private readonly handleCanvasPointerDown: (event: MouseEvent) => void;
-  private readonly handlePointerLockChange: () => void;
-  private readonly handlePointerLockError: () => void;
-  private readonly handleDocumentMouseMove: (event: MouseEvent) => void;
 
   constructor(options: SludgeSquadSceneControllerOptions) {
     this.scene = options.scene;
@@ -1538,83 +1521,36 @@ export class SludgeSquadSceneController {
     );
     this.hud.setBarracksArtSource((id) => this.barracksArt.request(id));
 
-    this.wasPointerLocked = this.isPointerLocked();
+    // 4. Pointer lock & mouse look (removed strictly in dispose())
+    this.pointerLock = new PointerLockController({
+      canvas: this.canvas,
+      bindCanvasClicks: false,
+      canAcquire: () => this.canAcquirePointerLock(),
+      onLatchChange: (latched) => {
+        this.fireLatchActive = latched;
+      },
+      shouldPauseOnUnlock: () => this.isLookActive(),
+      onUnlockedByPlayer: () => {
+        // Guard 1 frame so an Escape keypress that released pointer lock cannot immediately unpause
+        this.pauseInputGuardFrames = 1;
+        this.setPaused(true);
+      },
+      onMouseMove: (event, locked) => {
+        if (locked && this.isLookActive()) {
+          this.addMouseLook(event.movementX, event.movementY);
+        }
+      },
+    });
 
-    // 4. Pointer lock & mouse look handlers (removed strictly in dispose())
     this.handleCanvasPointerDown = (event: MouseEvent): void => {
       if (event.button !== 0 || !this.canAcquirePointerLock()) {
         return;
       }
       this.audio.unlock();
-      if (!this.isPointerLocked()) {
-        this.requestCanvasPointerLock();
-      }
+      this.pointerLock.request();
     };
-
-    this.handlePointerLockError = (): void => {
-      this.pointerLockBlocked = true;
-      this.fireLatchActive = false;
-    };
-
-    this.handlePointerLockChange = (): void => {
-      const locked = this.isPointerLocked();
-      if (this.wasPointerLocked && !locked) {
-        const shouldIgnore =
-          this.intentionalPointerUnlock ||
-          this.debugPanelPaused ||
-          this.frozen ||
-          this.isPaused ||
-          !this.isLiveFirstPersonActive();
-        this.intentionalPointerUnlock = false;
-        if (!shouldIgnore) {
-          // Guard 1 frame so an Escape keypress that released pointer lock cannot immediately unpause
-          this.pauseInputGuardFrames = 1;
-          this.setPaused(true);
-        }
-      } else if (locked) {
-        this.intentionalPointerUnlock = false;
-        this.pointerLockBlocked = false;
-      }
-      this.wasPointerLocked = locked;
-    };
-
-    this.handleDocumentMouseMove = (event: MouseEvent): void => {
-      if (
-        !this.isPointerLocked() ||
-        !this.isLiveFirstPersonActive() ||
-        this.isPaused ||
-        this.debugPanelPaused ||
-        this.frozen
-      ) {
-        return;
-      }
-      const dx = event.movementX;
-      const dy = event.movementY;
-      if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
-        return;
-      }
-      const isSniperScoped =
-        !this.sim.player.inVehicle &&
-        this.sim.player.activeWeapon === "mk110-sniper" &&
-        this.sim.player.adsBlend > 0.72;
-      const adsScale = isSniperScoped
-        ? SNIPER_ADS_LOOK_MULT
-        : !this.sim.player.inVehicle && this.sim.player.adsBlend > 0.35
-          ? ADS_LOOK_MULT
-          : 1;
-      const sensMult = LOOK_SENSITIVITY_MULT[this.lookSensitivity];
-      const invertSign = this.invertY ? -1 : 1;
-      this.pendingMouseYaw += dx * MOUSE_LOOK_SENSITIVITY * adsScale * sensMult;
-      this.pendingMousePitch += dy * MOUSE_LOOK_SENSITIVITY * adsScale * sensMult * invertSign;
-    };
-
     if (typeof this.canvas.addEventListener === "function") {
       this.canvas.addEventListener("pointerdown", this.handleCanvasPointerDown);
-    }
-    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-      document.addEventListener("pointerlockchange", this.handlePointerLockChange);
-      document.addEventListener("pointerlockerror", this.handlePointerLockError);
-      document.addEventListener("mousemove", this.handleDocumentMouseMove);
     }
 
     // 5. Register GameDebugHandle
@@ -1702,8 +1638,7 @@ export class SludgeSquadSceneController {
       if (!id) {
         continue;
       }
-      this.tier2StreamHandle?.prioritize(id);
-      this.tier1StreamHandle?.prioritize(id);
+      this.catalog.prioritize(id);
       const pendingIdx = this.pendingModelUpgrades.indexOf(id);
       if (pendingIdx > 0) {
         this.pendingModelUpgrades.splice(pendingIdx, 1);
@@ -1721,11 +1656,8 @@ export class SludgeSquadSceneController {
     ) {
       return;
     }
-    const remaining = this.catalog.getRemainingModelIds();
+    const remaining = this.catalog.getRemainingIds();
     if (remaining.length === 0) {
-      // Ensure catalog flips ready when all models are already present
-      const doneHandle = this.catalog.startBackgroundStream([]);
-      doneHandle.cancel();
       return;
     }
 
@@ -1743,10 +1675,11 @@ export class SludgeSquadSceneController {
       ordered.push(id);
     }
 
-    const handle = this.catalog.startBackgroundStream(ordered, {
+    const handle = this.catalog.load({
+      ids: ordered,
       concurrency: TIER2_MODEL_CONCURRENCY,
-      onModelLoaded: (_loaded, _total, id) => {
-        if (!this.disposed && !this.scene.isDisposed) {
+      onModelLoaded: (_loaded, _total, id, ok) => {
+        if (ok && !this.disposed && !this.scene.isDisposed) {
           this.enqueueModelUpgrade(id);
         }
       },
@@ -1835,22 +1768,24 @@ export class SludgeSquadSceneController {
     if (this.isStartupCancelled(this.scene)) {
       return false;
     }
-    if (!this.catalog.areModelsReady()) {
+    if (!this.catalog.isReady()) {
       if (!this.tier2StreamHandle) {
         this.startTier2BackgroundStream();
       }
-      const remaining = this.catalog.getRemainingModelIds();
+      const remaining = this.catalog.getRemainingIds();
       this.prioritizeTier2Models(remaining);
       if (this.tier2StreamHandle) {
         await this.tier2StreamHandle.promise;
       } else if (remaining.length > 0) {
-        await this.catalog.loadProgressive({
+        await this.catalog.load({
           ids: remaining,
           concurrency: TIER1_MODEL_CONCURRENCY,
-          onModelLoaded: (_loaded, _total, id) => {
-            this.enqueueModelUpgrade(id);
+          onModelLoaded: (_loaded, _total, id, ok) => {
+            if (ok) {
+              this.enqueueModelUpgrade(id);
+            }
           },
-        });
+        }).promise;
       }
     }
     if (this.isStartupCancelled(this.scene)) {
@@ -1866,7 +1801,7 @@ export class SludgeSquadSceneController {
     if (this.sceneBuilt && !this.isLoading) {
       this.syncVisualsAndHud(0, true);
     }
-    return this.catalog.areModelsReady() && this.pendingModelUpgrades.length === 0;
+    return this.catalog.isReady() && this.pendingModelUpgrades.length === 0;
   }
 
   private setLoadingProgress(progress: number, stageLabel: string, detailLabel: string): void {
@@ -1922,9 +1857,13 @@ export class SludgeSquadSceneController {
       const tier1Total = tier1Ids.length;
       let tier1LoadedCount = 0;
       let tier1ProgressActive = false;
-      const tier1Handle = this.catalog.startBackgroundStream(tier1Ids, {
+      const tier1Handle = this.catalog.load({
+        ids: tier1Ids,
         concurrency: TIER1_MODEL_CONCURRENCY,
-        onModelLoaded: (_loaded, _total, id) => {
+        onModelLoaded: (_loaded, _total, id, ok) => {
+          if (!ok) {
+            return;
+          }
           tier1LoadedCount = Math.min(tier1Total, tier1LoadedCount + 1);
           if (tier1ProgressActive && !this.isStartupCancelled(scene)) {
             const ratio = tier1Total > 0 ? tier1LoadedCount / tier1Total : 1;
@@ -2234,18 +2173,34 @@ export class SludgeSquadSceneController {
     this.vmMotionScratch.landedImpulse = 0;
   }
 
-  private isPointerLocked(): boolean {
-    return typeof document !== "undefined" && document.pointerLockElement === this.canvas;
+  /** The mouse steers the first-person view: on foot, driving or in the hub, with nothing paused. */
+  private isLookActive(): boolean {
+    return (
+      this.isLiveFirstPersonActive() && !this.isPaused && !this.debugPanelPaused && !this.frozen
+    );
   }
 
   private canAcquirePointerLock(): boolean {
-    return (
-      !this.isLoading &&
-      this.isLiveFirstPersonActive() &&
-      !this.isPaused &&
-      !this.debugPanelPaused &&
-      !this.frozen
-    );
+    return !this.isLoading && this.isLookActive();
+  }
+
+  private addMouseLook(dx: number, dy: number): void {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+      return;
+    }
+    const isSniperScoped =
+      !this.sim.player.inVehicle &&
+      this.sim.player.activeWeapon === "mk110-sniper" &&
+      this.sim.player.adsBlend > 0.72;
+    const adsScale = isSniperScoped
+      ? SNIPER_ADS_LOOK_MULT
+      : !this.sim.player.inVehicle && this.sim.player.adsBlend > 0.35
+        ? ADS_LOOK_MULT
+        : 1;
+    const sensMult = LOOK_SENSITIVITY_MULT[this.lookSensitivity];
+    const invertSign = this.invertY ? -1 : 1;
+    this.pendingMouseYaw += dx * MOUSE_LOOK_SENSITIVITY * adsScale * sensMult;
+    this.pendingMousePitch += dy * MOUSE_LOOK_SENSITIVITY * adsScale * sensMult * invertSign;
   }
 
   private getActiveInputMode(): InputDisplayMode {
@@ -2257,55 +2212,6 @@ export class SludgeSquadSceneController {
       return activeBinding.kind === "gamepad" ? "xbox" : "keyboard-mouse";
     }
     return this.context.input.getSnapshot().gamepadConnected ? "xbox" : "keyboard-mouse";
-  }
-
-  private releasePointerLock(): void {
-    if (this.isPointerLocked()) {
-      this.intentionalPointerUnlock = true;
-      exitPointerLockIfOwned(this.canvas);
-    }
-  }
-
-  private requestCanvasPointerLock(): void {
-    if (!this.canAcquirePointerLock()) {
-      return;
-    }
-    if (
-      typeof document !== "undefined" &&
-      document.pointerLockElement !== this.canvas &&
-      typeof this.canvas.requestPointerLock === "function"
-    ) {
-      if (!this.pointerLockBlocked) {
-        // Latch firing until triggerRight / LMB is released so acquiring pointer lock never shoots
-        this.fireLatchActive = true;
-      }
-      try {
-        const result: unknown = this.canvas.requestPointerLock();
-        if (result && typeof (result as Promise<void>).then === "function") {
-          void (result as Promise<void>).then(
-            () => {
-              if (this.disposed || !this.canAcquirePointerLock()) {
-                if (!this.disposed) {
-                  this.intentionalPointerUnlock = true;
-                }
-                exitPointerLockIfOwned(this.canvas);
-                return;
-              }
-              this.pointerLockBlocked = false;
-            },
-            () => {
-              if (!this.disposed) {
-                this.pointerLockBlocked = true;
-                this.fireLatchActive = false;
-              }
-            },
-          );
-        }
-      } catch {
-        this.pointerLockBlocked = true;
-        this.fireLatchActive = false;
-      }
-    }
   }
 
   private hydrateSimFromProgress(): void {
@@ -2787,7 +2693,7 @@ export class SludgeSquadSceneController {
     this.resetVmMotionScratch();
     this.sim.setVehicleCameraMode("chase");
     setEntitiesVehicleCameraMode(this.entitiesRenderer, "chase");
-    this.releasePointerLock();
+    this.pointerLock.release();
     this.sim.enterHub(classId ?? this.sim.classId);
     this.syncAtmosphereIfNeeded(true);
     this.syncVisualsAndHud(0);
@@ -2810,7 +2716,7 @@ export class SludgeSquadSceneController {
       // is not read as a reload tap on resume.
       this.sim.cancelInteract();
       this.resetMovementLatchState();
-      this.releasePointerLock();
+      this.pointerLock.release();
     } else {
       this.postTransitionGuardFrames = 1;
       this.pauseInputGuardFrames = 0;
@@ -2837,7 +2743,7 @@ export class SludgeSquadSceneController {
       this.tier2StreamHandle.cancel();
       this.tier2StreamHandle = null;
     }
-    this.releasePointerLock();
+    this.pointerLock.release();
     this.context.returnToLauncher();
   }
 
@@ -3981,12 +3887,12 @@ export class SludgeSquadSceneController {
             this.focusIndex = Math.max(0, OPERATION_ORDER.indexOf(this.sim.operationId));
             this.resetMovementLatchState();
             this.postTransitionGuardFrames = 1;
-            this.releasePointerLock();
+            this.pointerLock.release();
           } else if (ev.station === "locker") {
             this.focusIndex = Math.max(0, CLASS_ORDER.indexOf(this.sim.classId));
             this.resetMovementLatchState();
             this.postTransitionGuardFrames = 1;
-            this.releasePointerLock();
+            this.pointerLock.release();
           } else {
             this.queueRumble(canRumble, 75, 0.36, 0.16);
           }
@@ -4036,7 +3942,7 @@ export class SludgeSquadSceneController {
           break;
         }
         case "mission-end": {
-          this.releasePointerLock();
+          this.pointerLock.release();
           this.focusIndex = 0;
           if (fromLiveStep) {
             this.gameOverGuardSec = 0.35;
@@ -4804,7 +4710,7 @@ export class SludgeSquadSceneController {
     }
 
     if (!this.isLiveFirstPersonActive() || this.isPaused || this.debugPanelPaused) {
-      this.releasePointerLock();
+      this.pointerLock.release();
     }
 
     this.syncAudioState();
@@ -5129,7 +5035,7 @@ export class SludgeSquadSceneController {
       this.prioritizeTier2Models(BARRACKS_PRIORITY_MODEL_IDS);
       const targetTab: BarracksTabId = isBarracksTabId(tab) ? tab : "play";
       this.setBarracksTab(targetTab, false);
-      this.releasePointerLock();
+      this.pointerLock.release();
       this.syncVisualsAndHud(0);
       return this.sim.barracksTab;
     };
@@ -5247,7 +5153,7 @@ export class SludgeSquadSceneController {
         this.debugPanelPaused = open;
         this.staticVisualsSynced = false;
         if (open) {
-          this.releasePointerLock();
+          this.pointerLock.release();
         }
         this.syncAudioState();
         this.syncHudOnly();
@@ -5652,7 +5558,7 @@ export class SludgeSquadSceneController {
           this.isPaused = false;
           this.sim.setHubModal("locker");
           this.focusIndex = Math.max(0, CLASS_ORDER.indexOf(this.sim.classId));
-          this.releasePointerLock();
+          this.pointerLock.release();
           this.syncVisualsAndHud(0);
         },
         closeHubModal: () => {
@@ -5914,8 +5820,8 @@ export class SludgeSquadSceneController {
           const activeLights = this.getActiveSceneLightCount();
           const batchCounts = this.entitiesRenderer.getExplosionBatchCounts();
           return {
-            totalModels: this.catalog.getTotalModelCount(),
-            loadedModels: this.catalog.getLoadedModelCount(),
+            totalModels: this.catalog.getTotalCount(),
+            loadedModels: this.catalog.getLoadedCount(),
             activeLights,
             activeMeshes,
             activeTriangles,
@@ -6335,11 +6241,9 @@ export class SludgeSquadSceneController {
           loadingProgress: Number((this.loadingState?.progress ?? 1).toFixed(2)),
           tier1Ready: !this.isLoading && this.tier1Ready,
           modelsReady:
-            !this.isLoading &&
-            this.catalog.areModelsReady() &&
-            this.pendingModelUpgrades.length === 0,
-          loadedModels: this.catalog.getLoadedModelCount(),
-          totalModels: this.catalog.getTotalModelCount(),
+            !this.isLoading && this.catalog.isReady() && this.pendingModelUpgrades.length === 0,
+          loadedModels: this.catalog.getLoadedCount(),
+          totalModels: this.catalog.getTotalCount(),
           activeLights: this.getActiveSceneLightCount(),
           drawCalls: this.getDrawCallCount(),
           activeTriangles: this.getActiveTriangleCount(),
@@ -6351,7 +6255,7 @@ export class SludgeSquadSceneController {
           webglRenderer: this.webglRenderer,
           coldLoadMs: this.coldLoadMs,
           blastLightIntensity: Number((this.getFxPointLight()?.intensity ?? 0).toFixed(2)),
-          pointerLocked: this.isPointerLocked(),
+          pointerLocked: this.pointerLock.isLocked(),
           inputMode: this.getActiveInputMode(),
           inVehicle: this.sim.player.inVehicle,
           blastGateOpen: this.sim.blastGateOpen,
@@ -6667,13 +6571,7 @@ export class SludgeSquadSceneController {
     if (typeof this.canvas.removeEventListener === "function") {
       this.canvas.removeEventListener("pointerdown", this.handleCanvasPointerDown);
     }
-    if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
-      document.removeEventListener("pointerlockchange", this.handlePointerLockChange);
-      document.removeEventListener("pointerlockerror", this.handlePointerLockError);
-      document.removeEventListener("mousemove", this.handleDocumentMouseMove);
-    }
-
-    this.releasePointerLock();
+    this.pointerLock.dispose();
     this.context.input.setMouseRightAsTriggerLeft?.(true);
     this.container.style.cursor = "default";
     this.context.debug?.unregister(GAME_ID);

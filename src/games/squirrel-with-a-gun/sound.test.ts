@@ -1,87 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { createFakeAudioContext } from "../../../tests/helpers/fakeAudioContext.ts";
 import { SquirrelSoundPlayer } from "./sound.ts";
-
-interface MockOscillator {
-  type: OscillatorType;
-  frequency: {
-    setValueAtTime: ReturnType<typeof vi.fn>;
-    exponentialRampToValueAtTime: ReturnType<typeof vi.fn>;
-  };
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-  start: ReturnType<typeof vi.fn>;
-  stop: ReturnType<typeof vi.fn>;
-  onended: (() => void) | null;
-}
-
-function createFakeAudioContext(state: AudioContextState = "running") {
-  const oscillators: MockOscillator[] = [];
-  const masterGains: { disconnect: ReturnType<typeof vi.fn> }[] = [];
-  const close = vi.fn().mockResolvedValue(undefined);
-  const resume = vi.fn().mockResolvedValue(undefined);
-  const destination = {} as AudioDestinationNode;
-
-  const ctx = {
-    state,
-    currentTime: 2.0,
-    sampleRate: 44100,
-    destination,
-    close,
-    resume,
-    createGain: () => {
-      const node = {
-        gain: {
-          setValueAtTime: vi.fn(),
-          linearRampToValueAtTime: vi.fn(),
-          exponentialRampToValueAtTime: vi.fn(),
-        },
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-      };
-      masterGains.push(node);
-      return node;
-    },
-    createBiquadFilter: () => ({
-      type: "lowpass",
-      Q: { setValueAtTime: vi.fn() },
-      frequency: {
-        setValueAtTime: vi.fn(),
-        exponentialRampToValueAtTime: vi.fn(),
-      },
-      connect: vi.fn(),
-      disconnect: vi.fn(),
-    }),
-    createBuffer: (_ch: number, len: number) => ({
-      getChannelData: () => new Float32Array(len),
-    }),
-    createBufferSource: () => ({
-      buffer: null,
-      connect: vi.fn(),
-      disconnect: vi.fn(),
-      start: vi.fn(),
-      stop: vi.fn(),
-      onended: null,
-    }),
-    createOscillator: () => {
-      const osc: MockOscillator = {
-        type: "sine",
-        frequency: {
-          setValueAtTime: vi.fn(),
-          exponentialRampToValueAtTime: vi.fn(),
-        },
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-        start: vi.fn(),
-        stop: vi.fn(),
-        onended: null,
-      };
-      oscillators.push(osc);
-      return osc;
-    },
-  } as unknown as AudioContext;
-
-  return { ctx, oscillators, masterGains, close, resume };
-}
 
 describe("SquirrelSoundPlayer", () => {
   it("plays all weapon, combat, pickup, and outcome SFX when running and never closes shared context", () => {
@@ -130,7 +49,7 @@ describe("SquirrelSoundPlayer", () => {
     player.dispose();
     // Idempotent second dispose
     player.dispose();
-    expect(fake.masterGains[0]?.disconnect).toHaveBeenCalledTimes(1);
+    expect(fake.gains[0]?.disconnect).toHaveBeenCalledTimes(1);
     expect(fake.close).not.toHaveBeenCalled();
 
     // No new SFX scheduled after dispose

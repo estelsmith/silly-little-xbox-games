@@ -23,15 +23,15 @@ describe("BarModelCatalog", () => {
     const scene = new Scene(engine);
     const catalog = new BarModelCatalog(scene);
 
-    expect(catalog.totalCount).toBe(28);
+    expect(catalog.getTotalCount()).toBe(28);
     expect(BAR_MODEL_IDS).toHaveLength(28);
     expect(catalog.isReady()).toBe(true);
-    expect(catalog.loadedModelCount).toBe(0);
+    expect(catalog.getLoadedCount()).toBe(0);
 
     for (const id of BAR_MODEL_IDS) {
       expect(catalog.isLoaded(id)).toBe(false);
       expect(catalog.instantiate(id)).toBeNull();
-      const spec = catalog.getAssetSpec(id);
+      const spec = catalog.getSpec(id)?.asset;
       expect(spec?.id).toBe(id);
       expect(spec?.triangles).toBeGreaterThan(0);
     }
@@ -49,7 +49,7 @@ describe("BarModelCatalog", () => {
     ] as const;
     for (const id of newParityModels) {
       expect(BAR_MODEL_IDS).toContain(id);
-      const spec = catalog.getAssetSpec(id);
+      const spec = catalog.getSpec(id)?.asset;
       expect(spec?.bounds.width).toBeGreaterThan(0);
       expect(spec?.bounds.height).toBeGreaterThan(0);
       expect(spec?.bounds.depth).toBeGreaterThan(0);
@@ -115,7 +115,7 @@ describe("BarModelCatalog", () => {
       expect(catalog.isReady()).toBe(true);
     });
 
-    expect(catalog.loadedModelCount).toBe(28);
+    expect(catalog.getLoadedCount()).toBe(28);
     expect(onAllLoaded).toHaveBeenCalledOnce();
     expect(createdBySource.size).toBe(28);
 
@@ -129,7 +129,7 @@ describe("BarModelCatalog", () => {
     ]);
     for (const id of BAR_MODEL_IDS) {
       expect(catalog.isLoaded(id)).toBe(true);
-      const spec = catalog.getAssetSpec(id);
+      const spec = catalog.getSpec(id)?.asset;
       const mat = spec ? createdBySource.get(spec.url) : undefined;
       expect(mat).toBeDefined();
       expect(mat?.usePhysicalLightFalloff).toBe(false);
@@ -231,8 +231,8 @@ describe("BarModelCatalog", () => {
       expect(catalog.isReady()).toBe(true);
     });
 
-    expect(catalog.totalCount).toBe(LEVEL_MODEL_IDS["biker-bar"].length);
-    expect(catalog.loadedModelCount).toBe(LEVEL_MODEL_IDS["biker-bar"].length);
+    expect(catalog.getTotalCount()).toBe(LEVEL_MODEL_IDS["biker-bar"].length);
+    expect(catalog.getLoadedCount()).toBe(LEVEL_MODEL_IDS["biker-bar"].length);
     expect(catalog.isLoaded("moose-head")).toBe(true);
     expect(catalog.isLoaded("jukebox")).toBe(true);
     expect(catalog.isLoaded("shotgun")).toBe(true);
@@ -256,7 +256,7 @@ describe("BarModelCatalog", () => {
     expect(catalog.isLoaded("dj-booth")).toBe(true);
     expect(catalog.isLoaded("pimp-cane")).toBe(true);
     expect(catalog.isLoaded("liquor-rack")).toBe(true);
-    expect(catalog.loadedModelCount).toBe(LEVEL_MODEL_IDS.disco.length);
+    expect(catalog.getLoadedCount()).toBe(LEVEL_MODEL_IDS.disco.length);
     expect(disposedUrls.length).toBeGreaterThanOrEqual(5);
 
     // Switch to Prison -> disposes Disco exclusives & loads Prison exclusives (including shotgun & pistol)
@@ -270,7 +270,7 @@ describe("BarModelCatalog", () => {
     expect(catalog.isLoaded("police-baton")).toBe(true);
     expect(catalog.isLoaded("shotgun")).toBe(true);
     expect(catalog.isLoaded("pistol")).toBe(true);
-    expect(catalog.loadedModelCount).toBe(LEVEL_MODEL_IDS.prison.length);
+    expect(catalog.getLoadedCount()).toBe(LEVEL_MODEL_IDS.prison.length);
 
     catalog.dispose();
     scene.dispose();
@@ -349,7 +349,7 @@ describe("BarModelCatalog", () => {
     });
 
     // Shared model (beer-bottle) was retained across the generation switch AND must be normalized + non-pickable
-    const bottleUrl = catalog.getAssetSpec("beer-bottle")?.url ?? "";
+    const bottleUrl = catalog.getSpec("beer-bottle")?.asset.url ?? "";
     const bottleRec = recordsByUrl.get(bottleUrl);
     expect(bottleRec).toBeDefined();
     expect(bottleRec?.disposed).toBe(false);
@@ -360,7 +360,7 @@ describe("BarModelCatalog", () => {
     expect(catalog.isLoaded("beer-bottle")).toBe(true);
 
     // Biker-bar exclusive (moose-head) must have been disposed cleanly on generation mismatch
-    const mooseUrl = catalog.getAssetSpec("moose-head")?.url ?? "";
+    const mooseUrl = catalog.getSpec("moose-head")?.asset.url ?? "";
     expect(recordsByUrl.get(mooseUrl)?.disposed).toBe(true);
     expect(catalog.isLoaded("moose-head")).toBe(false);
 
@@ -435,7 +435,7 @@ describe("BarModelCatalog", () => {
 
     // Prison spawns 6 shadow-receiving cafeteria tables; all 6 must use hardware instancing (doNotInstantiate: false)
     const prisonEnv = buildLevelEnvironment(PRISON_LEVEL, scene, catalog);
-    const cafeteriaUrl = catalog.getAssetSpec("cafeteria-table")?.url ?? "";
+    const cafeteriaUrl = catalog.getSpec("cafeteria-table")?.asset.url ?? "";
     const cafeteriaCalls = instantiateCalls.filter((c) => c.url === cafeteriaUrl);
     expect(cafeteriaCalls).toHaveLength(6);
     for (const call of cafeteriaCalls) {
@@ -450,8 +450,8 @@ describe("BarModelCatalog", () => {
       expect(catalog.isReady()).toBe(true);
     });
     const barEnv = buildLevelEnvironment(getLevelDefinition("biker-bar"), scene, catalog);
-    const poolUrl = catalog.getAssetSpec("pool-table")?.url ?? "";
-    const rackUrl = catalog.getAssetSpec("liquor-rack")?.url ?? "";
+    const poolUrl = catalog.getSpec("pool-table")?.asset.url ?? "";
+    const rackUrl = catalog.getSpec("liquor-rack")?.asset.url ?? "";
     const poolCalls = instantiateCalls.filter((c) => c.url === poolUrl);
     const rackCalls = instantiateCalls.filter((c) => c.url === rackUrl);
     expect(poolCalls).toHaveLength(2);
@@ -527,8 +527,8 @@ describe("BarModelCatalog", () => {
 
     const floorMat = scene.getMaterialByName("disco-floor-surround");
     const ceilMat = scene.getMaterialByName("disco-ceil-dark");
-    const djMat = pbrByUrl.get(catalog.getAssetSpec("dj-booth")?.url ?? "");
-    const ballMat = pbrByUrl.get(catalog.getAssetSpec("disco-ball")?.url ?? "");
+    const djMat = pbrByUrl.get(catalog.getSpec("dj-booth")?.asset.url ?? "");
+    const ballMat = pbrByUrl.get(catalog.getSpec("disco-ball")?.asset.url ?? "");
     expect(floorMat?.isFrozen).toBe(true);
     expect(ceilMat?.isFrozen).toBe(true);
     expect(djMat?.isFrozen).toBe(true);
@@ -689,13 +689,13 @@ describe("BarModelCatalog", () => {
     });
 
     expect(catalog.isReady()).toBe(false);
-    expect(catalog.loadedModelCount).toBe(0);
+    expect(catalog.getLoadedCount()).toBe(0);
     expect(mockLoader).not.toHaveBeenCalled();
 
     const queue = catalog.startActiveLevelLoad({
       concurrency: 3,
       notifyOnComplete: false,
-      onProgress: (loaded, total) => {
+      onModelLoaded: (loaded, total) => {
         progressSnapshots.push({ loaded, total });
       },
     });
@@ -703,7 +703,7 @@ describe("BarModelCatalog", () => {
 
     expect(completed).toBe(true);
     expect(catalog.isReady()).toBe(true);
-    expect(catalog.loadedModelCount).toBe(LEVEL_MODEL_IDS["biker-bar"].length);
+    expect(catalog.getLoadedCount()).toBe(LEVEL_MODEL_IDS["biker-bar"].length);
     expect(peakInFlight).toBeLessThanOrEqual(3);
     expect(peakInFlight).toBeGreaterThanOrEqual(2);
     expect(progressSnapshots.length).toBe(LEVEL_MODEL_IDS["biker-bar"].length);
@@ -760,6 +760,73 @@ describe("BarModelCatalog", () => {
 
     expect(await queue.promise).toBe(false);
     expect(catalog.isReady()).toBe(false);
+
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("abandons the old level's queue when the level changes mid-load, and is ready only for the new level", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const onAllLoaded = vi.fn();
+    const requestedUrls: string[] = [];
+    const pending: Array<() => void> = [];
+    const disposedUrls: string[] = [];
+    const mockLoader = vi.fn((source: string | ArrayBufferView) => {
+      const url = typeof source === "string" ? source : "buf";
+      requestedUrls.push(url);
+      return new Promise<AssetContainer>((resolve) => {
+        pending.push(() => {
+          resolve({
+            materials: [],
+            meshes: [],
+            dispose: () => disposedUrls.push(url),
+          } as unknown as AssetContainer);
+        });
+      });
+    });
+    const catalog = new BarModelCatalog(scene, {
+      loader: mockLoader,
+      initialLevelId: "biker-bar",
+      autoLoad: false,
+      onAllLoaded,
+    });
+    const urlOf = (id: (typeof BAR_MODEL_IDS)[number]): string =>
+      catalog.getSpec(id)?.asset.url ?? "";
+
+    // The first in-flight model is shared by both levels, the second belongs to the bar only
+    const onModelLoaded = vi.fn();
+    const oldQueue = catalog.startActiveLevelLoad({ concurrency: 12, onModelLoaded });
+    expect(requestedUrls).toContain(urlOf("beer-bottle"));
+    expect(requestedUrls).toContain(urlOf("shotgun"));
+    expect(requestedUrls).not.toContain(urlOf("moose-head"));
+
+    catalog.setActiveLevel("disco");
+    expect(catalog.getTotalCount()).toBe(LEVEL_MODEL_IDS.disco.length);
+    const lateDiscoLoad = pending.pop();
+    for (const resolve of pending) {
+      resolve();
+    }
+    expect(await oldQueue.promise).toBe(false);
+    for (let i = 0; i < 20; i += 1) {
+      await Promise.resolve();
+    }
+
+    // One disco model is still in flight, so nothing may be reported as ready yet
+    expect(catalog.isReady()).toBe(false);
+    expect(onAllLoaded).not.toHaveBeenCalled();
+    expect(onModelLoaded).not.toHaveBeenCalled();
+    expect(requestedUrls).not.toContain(urlOf("moose-head"));
+    expect(catalog.isLoaded("shotgun")).toBe(false);
+    expect(disposedUrls).toEqual([urlOf("shotgun")]);
+
+    lateDiscoLoad?.();
+    await vi.waitFor(() => {
+      expect(catalog.isReady()).toBe(true);
+    });
+    expect(onAllLoaded).toHaveBeenCalledOnce();
+    expect(catalog.getLoadedCount()).toBe(LEVEL_MODEL_IDS.disco.length);
 
     catalog.dispose();
     scene.dispose();

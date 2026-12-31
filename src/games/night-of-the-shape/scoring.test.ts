@@ -1,24 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { StorageLike } from "../../shared/storage.ts";
+import { createMemoryStorage } from "../../../tests/helpers/memoryStorage.ts";
 import {
   computeNightScore,
   loadNightRecords,
   NIGHT_RECORDS_STORAGE_KEY,
   saveNightRecord,
 } from "./scoring.ts";
-
-function createMemoryStorage(): StorageLike {
-  const data = new Map<string, string>();
-  return {
-    getItem: (key: string) => data.get(key) ?? null,
-    setItem: (key: string, value: string) => {
-      data.set(key, value);
-    },
-    removeItem: (key: string) => {
-      data.delete(key);
-    },
-  };
-}
 
 describe("night-of-the-shape scoring & persistence", () => {
   it("awards S rank BOOGEYMAN for spotless stealth, environmental, and sabotage runs", () => {

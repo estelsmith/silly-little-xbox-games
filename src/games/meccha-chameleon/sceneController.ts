@@ -11,6 +11,7 @@ import {
 import type { GameDebugHandle } from "../../shared/debug.ts";
 import type { InputSnapshot } from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
+import { PointerLockController } from "../../shared/pointerLock.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import type { CustomGameContext } from "../../shared/types.ts";
 import { MecchaAudio } from "./audio.ts";
@@ -97,19 +98,6 @@ function isDebugPhase(value: unknown): value is "prep" | "hunt" | "reveal" {
   return value === "prep" || value === "hunt" || value === "reveal";
 }
 
-function exitPointerLockIfOwned(canvas: HTMLCanvasElement): void {
-  if (typeof document === "undefined") {
-    return;
-  }
-  try {
-    if (document.pointerLockElement === canvas && typeof document.exitPointerLock === "function") {
-      document.exitPointerLock();
-    }
-  } catch {
-    // Ignore pointer lock release errors in headless contexts
-  }
-}
-
 export interface MecchaSceneControllerOptions {
   readonly scene: Scene;
   readonly canvas: HTMLCanvasElement;
@@ -142,9 +130,7 @@ export class MecchaSceneController {
   private fittedHeight: number;
   private debugPanelOpen = false;
   private debugInputModeOverride: InputMode | null = null;
-  private wasPointerLocked: boolean;
-  private intentionalPointerUnlock = false;
-  private pointerLockBlocked = false;
+  private readonly pointerLock: PointerLockController;
   private fireLockUntilRelease = false;
   private suppressNextPauseToggle = false;
   private postTransitionGuardFrames = 0;
@@ -179,11 +165,8 @@ export class MecchaSceneController {
   private readonly handleCanvasClick: () => void;
   private readonly handleCanvasContextMenu: (event: MouseEvent) => void;
   private readonly handleDocumentMouseDown: (event: MouseEvent) => void;
-  private readonly handleDocumentMouseMove: (event: MouseEvent) => void;
   private readonly handleDocumentMouseUp: (event: MouseEvent) => void;
   private readonly handleWindowBlur: () => void;
-  private readonly handlePointerLockChange: () => void;
-  private readonly handlePointerLockError: () => void;
 
   constructor(options: MecchaSceneControllerOptions) {
     this.scene = options.scene;
@@ -248,7 +231,7 @@ export class MecchaSceneController {
     });
     this.startup.trackQueue({
       cancel: () => {
-        this.catalog.cancelLoad();
+        this.catalog.cancelLoads();
       },
     });
     this.worldBuilder = new MecchaWorldBuilder(options.scene, this.catalog);
@@ -432,9 +415,26 @@ export class MecchaSceneController {
     this.hud.resize(options.fittedWidth, options.fittedHeight);
 
     this.syncMouseRightMapping();
-    this.wasPointerLocked = this.isPointerLocked();
 
     // 4. DOM event handlers for pointer lock, direct 3D mouse painting & RMB camera orbit
+    this.pointerLock = new PointerLockController({
+      canvas: this.canvas,
+      bindCanvasClicks: false,
+      canAcquire: () => this.canAcquirePointerLock(),
+      onLatchChange: (latched) => {
+        this.fireLockUntilRelease = latched;
+      },
+      shouldPauseOnUnlock: () => this.canAcquirePointerLock(),
+      onUnlockedByPlayer: () => {
+        this.suppressNextPauseToggle = true;
+        this.sim.setPaused(true);
+        this.flushPendingAndSync(0);
+      },
+      onMouseMove: (event, locked) => {
+        this.handleMouseMove(event, locked);
+      },
+    });
+
     this.handleDocumentMouseDown = (event: MouseEvent): void => {
       if (this.disposed || this.startup.isLoading()) {
         return;
@@ -489,13 +489,7 @@ export class MecchaSceneController {
       }
 
       if (event.button === 0 && this.canAcquirePointerLock()) {
-        if (
-          !this.pointerLockBlocked &&
-          !this.isPointerLocked() &&
-          typeof this.canvas.requestPointerLock === "function"
-        ) {
-          this.fireLockUntilRelease = true;
-        }
+        this.pointerLock.latchForClick();
       }
     };
 
@@ -504,75 +498,13 @@ export class MecchaSceneController {
         return;
       }
       this.audio.unlock();
-      this.requestCanvasPointerLock();
+      this.pointerLock.request();
     };
 
     this.handleCanvasContextMenu = (event: MouseEvent): void => {
       if (this.sim.mode === "prep" || this.sim.mode === "hunt") {
         if (typeof event.preventDefault === "function") {
           event.preventDefault();
-        }
-      }
-    };
-
-    this.handleDocumentMouseMove = (event: MouseEvent): void => {
-      if (
-        this.disposed ||
-        this.startup.isLoading() ||
-        this.debugPanelOpen ||
-        this.sim.frozen ||
-        this.sim.debugPanelPaused
-      ) {
-        return;
-      }
-
-      if (this.isPointerLocked() && this.canAcquirePointerLock()) {
-        const dx = event.movementX;
-        const dy = event.movementY;
-        if (Number.isFinite(dx) && Number.isFinite(dy)) {
-          this.pendingMouseDx += dx;
-          this.pendingMouseDy += dy;
-        }
-        return;
-      }
-
-      if (this.isPaintStudioActive()) {
-        const pt = this.clientToCanvasCoords(event.clientX, event.clientY);
-        this.lastMouseCanvasX = pt.x;
-        this.lastMouseCanvasY = pt.y;
-        const { width, height } = this.getCanvasCssSize();
-
-        if (this.rmbOrbiting) {
-          const dx = event.movementX;
-          const dy = event.movementY;
-          if (Number.isFinite(dx) && Number.isFinite(dy)) {
-            this.pendingMouseDx += dx;
-            this.pendingMouseDy += dy;
-          }
-        } else {
-          // Keep visual brush reticle synced to mouse cursor while hovering the 3D viewport
-          const inViewport = this.isPointInPaintViewport(pt.x, pt.y, width, height);
-          if (inViewport) {
-            this.sim.setPaintCursor(pt.x / width, pt.y / height);
-          }
-          if (this.mousePainting && inViewport) {
-            this.queueDragPaintPoint(pt.x, pt.y);
-          }
-        }
-        return;
-      }
-
-      if (
-        this.rmbOrbiting &&
-        this.sim.role === "hider" &&
-        this.isActiveGameplayMode() &&
-        this.sim.activeOverlay === "none"
-      ) {
-        const dx = event.movementX;
-        const dy = event.movementY;
-        if (Number.isFinite(dx) && Number.isFinite(dy)) {
-          this.pendingMouseDx += dx;
-          this.pendingMouseDy += dy;
         }
       }
     };
@@ -605,45 +537,13 @@ export class MecchaSceneController {
       this.pendingPaintCoords.length = 0;
     };
 
-    this.handlePointerLockError = (): void => {
-      this.pointerLockBlocked = true;
-      this.fireLockUntilRelease = false;
-    };
-
-    this.handlePointerLockChange = (): void => {
-      const locked = this.isPointerLocked();
-      if (this.wasPointerLocked && !locked) {
-        const shouldIgnore =
-          this.startup.isLoading() ||
-          this.intentionalPointerUnlock ||
-          this.debugPanelOpen ||
-          this.sim.frozen ||
-          this.sim.debugPanelPaused ||
-          !this.isActiveGameplayMode() ||
-          this.sim.activeOverlay !== "none";
-        this.intentionalPointerUnlock = false;
-        if (!shouldIgnore) {
-          this.suppressNextPauseToggle = true;
-          this.sim.setPaused(true);
-          this.flushPendingAndSync(0);
-        }
-      } else if (locked) {
-        this.intentionalPointerUnlock = false;
-        this.pointerLockBlocked = false;
-      }
-      this.wasPointerLocked = locked;
-    };
-
     if (typeof this.canvas.addEventListener === "function") {
       this.canvas.addEventListener("mousedown", this.handleCanvasMouseDown);
       this.canvas.addEventListener("click", this.handleCanvasClick);
       this.canvas.addEventListener("contextmenu", this.handleCanvasContextMenu);
     }
     if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-      document.addEventListener("pointerlockchange", this.handlePointerLockChange);
-      document.addEventListener("pointerlockerror", this.handlePointerLockError);
       document.addEventListener("mousedown", this.handleDocumentMouseDown);
-      document.addEventListener("mousemove", this.handleDocumentMouseMove);
       document.addEventListener("mouseup", this.handleDocumentMouseUp);
     }
     if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
@@ -678,13 +578,13 @@ export class MecchaSceneController {
       }
 
       // Stage 1 (8% -> 56%): await all 10 GLBs BEFORE syncStage() so compiled props attach directly
-      const totalModels = this.catalog.getTotalModelCount();
+      const totalModels = this.catalog.getTotalCount();
       this.startup.setProgress(
         0.08,
         "LOADING 3D MODELS",
         `Loading compiled 3D props (0/${String(totalModels)})...`,
       );
-      const modelsOk = await this.catalog.loadAll({
+      const modelsOk = await this.catalog.load({
         concurrency: 6,
         onModelLoaded: (loaded, total) => {
           if (this.startup.isCancelled()) {
@@ -697,7 +597,7 @@ export class MecchaSceneController {
             `Loading compiled 3D props (${String(loaded)}/${String(total)})...`,
           );
         },
-      });
+      }).promise;
       if (!modelsOk || this.startup.isCancelled()) {
         return;
       }
@@ -771,10 +671,6 @@ export class MecchaSceneController {
     );
   }
 
-  private isPointerLocked(): boolean {
-    return typeof document !== "undefined" && document.pointerLockElement === this.canvas;
-  }
-
   private canAcquirePointerLock(): boolean {
     return (
       !this.startup.isLoading() &&
@@ -816,47 +712,64 @@ export class MecchaSceneController {
     }
   }
 
-  private releasePointerLock(): void {
-    if (this.isPointerLocked()) {
-      this.intentionalPointerUnlock = true;
-      exitPointerLockIfOwned(this.canvas);
-    }
-  }
-
-  private requestCanvasPointerLock(): void {
-    if (!this.canAcquirePointerLock()) {
+  private handleMouseMove(event: MouseEvent, locked: boolean): void {
+    if (
+      this.disposed ||
+      this.startup.isLoading() ||
+      this.debugPanelOpen ||
+      this.sim.frozen ||
+      this.sim.debugPanelPaused
+    ) {
       return;
     }
-    if (
-      typeof document !== "undefined" &&
-      document.pointerLockElement !== this.canvas &&
-      typeof this.canvas.requestPointerLock === "function"
-    ) {
-      if (!this.pointerLockBlocked) {
-        this.fireLockUntilRelease = true;
+
+    if (locked && this.canAcquirePointerLock()) {
+      const dx = event.movementX;
+      const dy = event.movementY;
+      if (Number.isFinite(dx) && Number.isFinite(dy)) {
+        this.pendingMouseDx += dx;
+        this.pendingMouseDy += dy;
       }
-      try {
-        const result: unknown = this.canvas.requestPointerLock();
-        if (result && typeof (result as Promise<void>).then === "function") {
-          void (result as Promise<void>).then(
-            () => {
-              if (this.disposed) {
-                return;
-              }
-              this.pointerLockBlocked = false;
-            },
-            () => {
-              if (this.disposed) {
-                return;
-              }
-              this.pointerLockBlocked = true;
-              this.fireLockUntilRelease = false;
-            },
-          );
+      return;
+    }
+
+    if (this.isPaintStudioActive()) {
+      const pt = this.clientToCanvasCoords(event.clientX, event.clientY);
+      this.lastMouseCanvasX = pt.x;
+      this.lastMouseCanvasY = pt.y;
+      const { width, height } = this.getCanvasCssSize();
+
+      if (this.rmbOrbiting) {
+        const dx = event.movementX;
+        const dy = event.movementY;
+        if (Number.isFinite(dx) && Number.isFinite(dy)) {
+          this.pendingMouseDx += dx;
+          this.pendingMouseDy += dy;
         }
-      } catch {
-        this.pointerLockBlocked = true;
-        this.fireLockUntilRelease = false;
+      } else {
+        // Keep visual brush reticle synced to mouse cursor while hovering the 3D viewport
+        const inViewport = this.isPointInPaintViewport(pt.x, pt.y, width, height);
+        if (inViewport) {
+          this.sim.setPaintCursor(pt.x / width, pt.y / height);
+        }
+        if (this.mousePainting && inViewport) {
+          this.queueDragPaintPoint(pt.x, pt.y);
+        }
+      }
+      return;
+    }
+
+    if (
+      this.rmbOrbiting &&
+      this.sim.role === "hider" &&
+      this.isActiveGameplayMode() &&
+      this.sim.activeOverlay === "none"
+    ) {
+      const dx = event.movementX;
+      const dy = event.movementY;
+      if (Number.isFinite(dx) && Number.isFinite(dy)) {
+        this.pendingMouseDx += dx;
+        this.pendingMouseDy += dy;
       }
     }
   }
@@ -1149,7 +1062,7 @@ export class MecchaSceneController {
     }
     this.returnedToLauncher = true;
     this.startup.abort();
-    this.releasePointerLock();
+    this.pointerLock.release();
     this.context.returnToLauncher();
   }
 
@@ -1171,7 +1084,7 @@ export class MecchaSceneController {
     const overlayOrMenuOpen =
       (snap.mode !== "prep" && snap.mode !== "hunt") || snap.activeOverlay !== "none";
     if (overlayOrMenuOpen) {
-      this.releasePointerLock();
+      this.pointerLock.release();
     }
     if (snap.activeOverlay !== "paint") {
       this.mousePainting = false;
@@ -1375,7 +1288,7 @@ export class MecchaSceneController {
     this.debugPanelOpen = paused;
     this.sim.setDebugPanelPaused(paused);
     if (paused) {
-      this.releasePointerLock();
+      this.pointerLock.release();
     }
     if (!this.startup.isLoading()) {
       this.flushPendingAndSync(0);
@@ -1712,12 +1625,12 @@ export class MecchaSceneController {
           debugPanelPaused: this.sim.debugPanelPaused,
           loading: this.startup.isLoading(),
           loadingProgress: Number(this.startup.getProgress().toFixed(3)),
-          modelsReady: !this.startup.isLoading() && this.catalog.areModelsReady(),
+          modelsReady: !this.startup.isLoading() && this.catalog.isReady(),
           coldLoadMs: this.startup.progressive ? this.startup.getColdLoadMs() : null,
-          loadedModels: this.catalog.getLoadedModelCount(),
-          totalModels: this.catalog.getTotalModelCount(),
+          loadedModels: this.catalog.getLoadedCount(),
+          totalModels: this.catalog.getTotalCount(),
           activeLights: this.worldBuilder.getActiveLightCount(),
-          pointerLocked: this.isPointerLocked(),
+          pointerLocked: this.pointerLock.isLocked(),
           inputMode: this.getActiveInputMode(),
           paintReticleX: Number(paintTool.cursorU.toFixed(3)),
           paintReticleY: Number(paintTool.cursorV.toFixed(3)),
@@ -1753,17 +1666,14 @@ export class MecchaSceneController {
       this.canvas.removeEventListener("contextmenu", this.handleCanvasContextMenu);
     }
     if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
-      document.removeEventListener("pointerlockchange", this.handlePointerLockChange);
-      document.removeEventListener("pointerlockerror", this.handlePointerLockError);
       document.removeEventListener("mousedown", this.handleDocumentMouseDown);
-      document.removeEventListener("mousemove", this.handleDocumentMouseMove);
       document.removeEventListener("mouseup", this.handleDocumentMouseUp);
     }
     if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
       window.removeEventListener("blur", this.handleWindowBlur);
     }
 
-    this.releasePointerLock();
+    this.pointerLock.dispose();
     this.context.input.setMouseRightAsTriggerLeft?.(true);
     this.context.debug?.unregister(GAME_ID);
 

@@ -81,23 +81,22 @@ describe("HellbreakerModelCatalog", () => {
     const scene = new Scene(engine);
     const catalog = new HellbreakerModelCatalog(scene);
 
-    expect(HellbreakerModelCatalog.MODEL_IDS).toHaveLength(31);
-    expect(HellbreakerModelCatalog.MODEL_IDS).toContain("vm-atlan-gauntlet");
+    expect(catalog.ids).toHaveLength(31);
+    expect(catalog.ids).toContain("vm-atlan-gauntlet");
     for (const pickupId of EXPECTED_PICKUP_MODEL_IDS) {
-      expect(HellbreakerModelCatalog.MODEL_IDS).toContain(pickupId);
+      expect(catalog.ids).toContain(pickupId);
     }
     expect(catalog.getTotalCount()).toBe(31);
     expect(catalog.getLoadedCount()).toBe(0);
 
-    for (const id of HellbreakerModelCatalog.MODEL_IDS) {
+    for (const id of catalog.ids) {
       expect(catalog.isLoaded(id)).toBe(false);
-      expect(catalog.getAssetSpec(id)?.id).toBe(id);
+      expect(catalog.getSpec(id)?.asset.id).toBe(id);
       expect(catalog.instantiate(id)).toBeNull();
     }
 
-    const loaded = await catalog.ensureAllLoaded();
-    expect(loaded).toBe(0);
-    expect(await catalog.preloadAll()).toBe(0);
+    await catalog.load().promise;
+    expect(catalog.getLoadedCount()).toBe(0);
 
     catalog.dispose();
     catalog.dispose();
@@ -111,14 +110,17 @@ describe("HellbreakerModelCatalog", () => {
     const loader = vi.fn(createMockContainerLoader({ usePbr: true }));
     const catalog = new HellbreakerModelCatalog(scene, { loader });
 
-    // Coalesced concurrent preloadAll / ensureAllLoaded calls
-    const [countA, countB] = await Promise.all([catalog.ensureAllLoaded(), catalog.preloadAll()]);
-    expect(countA).toBe(31);
-    expect(countB).toBe(31);
+    // Concurrent full passes share one queue
+    const [completedA, completedB] = await Promise.all([
+      catalog.load().promise,
+      catalog.load().promise,
+    ]);
+    expect(completedA).toBe(true);
+    expect(completedB).toBe(true);
     expect(loader).toHaveBeenCalledTimes(31);
     expect(catalog.getLoadedCount()).toBe(31);
 
-    for (const id of HellbreakerModelCatalog.MODEL_IDS) {
+    for (const id of catalog.ids) {
       expect(catalog.isLoaded(id)).toBe(true);
     }
 
@@ -184,10 +186,10 @@ describe("HellbreakerModelCatalog", () => {
     // Resync container lights for dynamic pooled PointLight toggles
     const dynamicLight = new PointLight("test-pt", new Vector3(0, 2, 0), scene);
     expect(() => {
-      catalog.resyncContainerLights();
-      catalog.resyncContainerLights(dynamicLight);
+      catalog.resyncLights();
+      catalog.resyncLights(dynamicLight);
       dynamicLight.setEnabled(false);
-      catalog.resyncContainerLights(dynamicLight);
+      catalog.resyncLights(dynamicLight);
     }).not.toThrow();
 
     atlanInst?.dispose();
@@ -197,10 +199,11 @@ describe("HellbreakerModelCatalog", () => {
     catalog.dispose();
 
     // Post-dispose safety
-    expect(await catalog.ensureAllLoaded()).toBe(0);
+    expect(await catalog.load().promise).toBe(false);
+    expect(catalog.getLoadedCount()).toBe(0);
     expect(catalog.instantiate("vm-atlan-gauntlet")).toBeNull();
     expect(() => {
-      catalog.resyncContainerLights();
+      catalog.resyncLights();
     }).not.toThrow();
 
     scene.dispose();
@@ -215,8 +218,8 @@ describe("HellbreakerModelCatalog", () => {
       loader: createMockContainerLoader({ failIds }),
     });
 
-    const loaded = await catalog.ensureAllLoaded();
-    expect(loaded).toBe(29);
+    await catalog.load().promise;
+    expect(catalog.getLoadedCount()).toBe(29);
     expect(catalog.isLoaded("vm-bfc")).toBe(false);
     expect(catalog.isLoaded("prop-brazier")).toBe(false);
     expect(catalog.isLoaded("vm-atlan-gauntlet")).toBe(true);
@@ -230,7 +233,8 @@ describe("HellbreakerModelCatalog", () => {
       loader: createMockContainerLoader(),
     });
     expect(disposedCatalog.getTotalCount()).toBe(0);
-    expect(await disposedCatalog.ensureAllLoaded()).toBe(0);
+    expect(await disposedCatalog.load().promise).toBe(false);
+    expect(disposedCatalog.getLoadedCount()).toBe(0);
     expect(disposedCatalog.isLoaded("vm-shield-saw")).toBe(false);
     disposedCatalog.dispose();
 
@@ -256,7 +260,7 @@ describe("HellbreakerModelCatalog", () => {
     };
 
     const catalog = new HellbreakerModelCatalog(scene, { loader: staggeredLoader });
-    const promise = catalog.ensureAllLoaded();
+    const { promise } = catalog.load({ concurrency: catalog.getTotalCount() });
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
@@ -277,7 +281,7 @@ describe("HellbreakerModelCatalog", () => {
       await Promise.resolve();
       await Promise.resolve();
     }
-    expect(await promise).toBe(31);
+    expect(await promise).toBe(true);
     expect(catalog.getLoadedCount()).toBe(31);
     expect(catalog.isLoaded("prop-sentinel-shrine")).toBe(true);
     expect(catalog.isLoaded("pickup-sigil")).toBe(true);
@@ -287,7 +291,7 @@ describe("HellbreakerModelCatalog", () => {
     engine.dispose();
   });
 
-  it("supports two-tier loadProgressive sliding-window streaming, on-demand prioritize(), getRemainingIds(), and single-model light resync", async () => {
+  it("supports two-tier sliding-window streaming, on-demand prioritize(), getRemainingIds(), and single-model light resync", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const baseLoader = createMockContainerLoader({ usePbr: true });
@@ -311,24 +315,24 @@ describe("HellbreakerModelCatalog", () => {
     const catalog = new HellbreakerModelCatalog(scene, { loader: trackedLoader });
     expect(TIER1_STARTUP_MODEL_IDS).toHaveLength(15);
     expect(MAX_CONCURRENT_MODEL_LOADS).toBe(6);
-    expect(catalog.areModelsReady()).toBe(false);
+    expect(catalog.isReady()).toBe(false);
 
     // Stage 1: Load only the 15 critical Tier-1 models
     const loadedEvents: string[] = [];
-    const tier1Count = await catalog.loadProgressive({
+    await catalog.load({
       ids: TIER1_STARTUP_MODEL_IDS,
       concurrency: MAX_CONCURRENT_MODEL_LOADS,
       onModelLoaded: (_loaded, _total, id) => {
         loadedEvents.push(id);
       },
-    });
-    expect(tier1Count).toBe(15);
+    }).promise;
+    expect(catalog.getLoadedCount()).toBe(15);
     expect(loadedEvents).toHaveLength(15);
     expect(catalog.isLoaded("slayer-diorama")).toBe(true);
     expect(catalog.isLoaded("vm-shield-saw")).toBe(true);
     expect(catalog.isLoaded("enemy-imp-stalker")).toBe(true);
     expect(catalog.isLoaded("vm-bfc")).toBe(false);
-    expect(catalog.areModelsReady()).toBe(false);
+    expect(catalog.isReady()).toBe(false);
 
     const remaining = catalog.getRemainingIds();
     expect(remaining).toHaveLength(16);
@@ -337,17 +341,14 @@ describe("HellbreakerModelCatalog", () => {
 
     // Single-model light resync works cleanly without touching unloaded containers
     expect(() => {
-      catalog.resyncContainerLightsForModel("slayer-diorama");
-      catalog.resyncContainerLightsForModel("vm-bfc");
+      catalog.resyncLights(undefined, "slayer-diorama");
+      catalog.resyncLights(undefined, "vm-bfc");
     }).not.toThrow();
 
     // Stage 2: Background stream Tier-2 with concurrency=1 and prioritize("vm-bfc") to front
     gateSecondBatch = true;
     startedOrder.length = 0;
-    const tier2Promise = catalog.loadProgressive({
-      ids: remaining,
-      concurrency: 1,
-    });
+    const { promise: tier2Promise } = catalog.load({ ids: remaining, concurrency: 1 });
     catalog.prioritize("vm-bfc");
 
     let guard = 0;
@@ -361,8 +362,9 @@ describe("HellbreakerModelCatalog", () => {
       await Promise.resolve();
       await Promise.resolve();
     }
-    expect(await tier2Promise).toBe(31);
-    expect(catalog.areModelsReady()).toBe(true);
+    expect(await tier2Promise).toBe(true);
+    expect(catalog.getLoadedCount()).toBe(31);
+    expect(catalog.isReady()).toBe(true);
     expect(catalog.getRemainingIds()).toHaveLength(0);
     // vm-bfc was bumped ahead of queued models (started as #2 right after the already in-flight #1)
     expect(startedOrder[1]).toContain("vm-bfc");
@@ -387,7 +389,7 @@ describe("HellbreakerModelCatalog", () => {
     };
 
     const catalog = new HellbreakerModelCatalog(scene, { loader: animLoader });
-    await catalog.loadProgressive({ ids: ["enemy-atlan-titan"], concurrency: 1 });
+    await catalog.load({ ids: ["enemy-atlan-titan"], concurrency: 1 }).promise;
     expect(stopSpy).toHaveBeenCalledTimes(1);
 
     catalog.dispose();

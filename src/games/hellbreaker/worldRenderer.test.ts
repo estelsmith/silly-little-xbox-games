@@ -1004,7 +1004,7 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     engine.dispose();
   });
 
-  it("smoothly upgrades all 8 enemy archetypes & thrown Shield Saw to .glb models via preloadModels(), toggles Shield Soldier sub-meshes, isolates HellTitan, and disposes idempotently", async () => {
+  it("smoothly upgrades all 8 enemy archetypes & thrown Shield Saw to .glb models via loadModelsProgressive(), toggles Shield Soldier sub-meshes, isolates HellTitan, and disposes idempotently", async () => {
     const { engine, scene, camera } = createHeadlessHarness();
     const renderer = new HellbreakerWorldRenderer(scene, camera, {
       loader: createMockModelLoader(),
@@ -1013,7 +1013,8 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     // Before preload: procedural fallbacks active
     expect(renderer.getLoadedModelCount()).toBe(0);
 
-    const loaded = await renderer.preloadModels();
+    const loaded = await renderer.loadModelsProgressive();
+    renderer.upgradeAllLoadedModels();
     expect(loaded).toBe(31);
     expect(renderer.getLoadedModelCount()).toBe(31);
     expect(renderer.getTelemetry().loadedModelCount).toBe(31);
@@ -1113,7 +1114,7 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     // Idempotent dispose + post-dispose safety
     renderer.dispose();
     renderer.dispose();
-    expect(await renderer.preloadModels()).toBe(0);
+    expect(await renderer.loadModelsProgressive()).toBe(0);
     expect(() => {
       renderer.sync(makeSnapshot({ worldRevision: 3 }), [], 0.016);
     }).not.toThrow();
@@ -1267,7 +1268,8 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     const renderer = new HellbreakerWorldRenderer(scene, camera, {
       loader: gltfMultiPrimitiveLoader,
     });
-    expect(await renderer.preloadModels()).toBe(31);
+    expect(await renderer.loadModelsProgressive()).toBe(31);
+    renderer.upgradeAllLoadedModels();
 
     // 1. Sleek parry shock ring stays translucent (<= 0.55 alpha) and superheat glow stays subtle
     const parryRingMat = scene.getMaterialByName(
@@ -1427,7 +1429,8 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     expect(activeParrySparks.length).toBe(24);
 
     // Load all .glb models and verify asymmetric battle-ready stances at idle t = 0, walkPhase = 0
-    expect(await renderer.preloadModels()).toBe(31);
+    expect(await renderer.loadModelsProgressive()).toBe(31);
+    renderer.upgradeAllLoadedModels();
     const idleEnemies: EnemyState[] = [
       makeEnemy(10, "imp-stalker", { x: -6, z: -8, aiState: "idle", walkPhase: 0 }),
       makeEnemy(11, "hell-knight", { x: -2, z: -8, aiState: "idle", walkPhase: 0 }),
@@ -1514,7 +1517,8 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     expect(casters.length).toBeGreaterThan(0);
 
     // Load all .glb models and verify asymmetric stances at idle t = 0, walkPhase = 0
-    expect(await catalog.ensureAllLoaded()).toBe(31);
+    await catalog.load().promise;
+    expect(catalog.getLoadedCount()).toBe(31);
     entities.onModelsLoaded();
 
     const idleEnemies: EnemyState[] = [
@@ -1668,7 +1672,8 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     // Inject mock ShadowGenerator into renderer to verify live shadow-caster pruning & refreshRate gating
     Reflect.set(renderer, "shadowGenerator", mockShadowGen);
 
-    expect(await renderer.preloadModels()).toBe(31);
+    expect(await renderer.loadModelsProgressive()).toBe(31);
+    renderer.upgradeAllLoadedModels();
 
     // Sync Wave 4 boss pit with 5 enemies (Vagary + 2 Imps + 2 Shield Soldiers)
     const wave4Enemies: EnemyState[] = [
@@ -1794,7 +1799,8 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     };
 
     const renderer = new HellbreakerWorldRenderer(scene, camera, { loader: riggedLoader });
-    await renderer.preloadModels();
+    await renderer.loadModelsProgressive();
+    renderer.upgradeAllLoadedModels();
     expect(renderer.isTitleDioramaAnimated()).toBe(true);
 
     // 1. Advancing Imp Stalker plays looping Walk clip with ZERO rigid bodyPivot Y bob!
@@ -2096,7 +2102,7 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     const loader = createMockModelLoader();
     const renderer = new HellbreakerWorldRenderer(scene, camera, {
       loader,
-      autoPreload: false,
+      managedStreaming: true,
     });
 
     expect(renderer.getTotalModelCount()).toBe(31);

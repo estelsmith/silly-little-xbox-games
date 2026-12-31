@@ -8,6 +8,7 @@ import {
 } from "../../shared/babylonLoading.ts";
 import { createEmptyActionMap, type InputSnapshot } from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
+import { PointerLockController } from "../../shared/pointerLock.ts";
 import type { CustomGameContext, GameRuntimeHandle } from "../../shared/types.ts";
 import { GAME_ID, GAME_TITLE, WEAPON_ORDER, type WeaponId } from "./config.ts";
 import { SquirrelHud } from "./hud.ts";
@@ -40,19 +41,6 @@ export interface SquirrelWithAGunOptions {
   readonly startInMenu?: boolean;
   readonly progressiveLoading?: boolean;
   readonly yieldFrame?: () => Promise<void>;
-}
-
-function exitPointerLockIfOwned(canvas: HTMLCanvasElement): void {
-  if (typeof document === "undefined") {
-    return;
-  }
-  try {
-    if (document.pointerLockElement === canvas && typeof document.exitPointerLock === "function") {
-      document.exitPointerLock();
-    }
-  } catch {
-    // Ignore pointer lock release errors in headless contexts
-  }
 }
 
 function isWeaponId(value: unknown): value is WeaponId {
@@ -115,13 +103,6 @@ export function mountSquirrelWithAGun(
       let prevSimMode = sim.mode;
       let pendingMouseDx = 0;
       let pendingMouseDy = 0;
-      let wasPointerLocked =
-        typeof document !== "undefined" && document.pointerLockElement === canvas;
-      let intentionalPointerUnlock = false;
-      let pointerLockBlocked = false;
-
-      const isPointerLocked = (): boolean =>
-        typeof document !== "undefined" && document.pointerLockElement === canvas;
 
       const isXboxControlsActive = (): boolean => {
         if (debugInputModeOverride !== null) {
@@ -134,20 +115,13 @@ export function mountSquirrelWithAGun(
         return context.input.getSnapshot().gamepadConnected;
       };
 
-      const releasePointerLock = (): void => {
-        if (isPointerLocked()) {
-          intentionalPointerUnlock = true;
-          exitPointerLockIfOwned(canvas);
-        }
-      };
-
       const triggerReturnToLauncher = (): void => {
         if (returnedToLauncher) {
           return;
         }
         returnedToLauncher = true;
         startup.abort();
-        releasePointerLock();
+        pointerLock.release();
         context.returnToLauncher();
       };
 
@@ -409,109 +383,32 @@ export function mountSquirrelWithAGun(
         }
       };
 
-      const handleCanvasMouseDown = (event: MouseEvent): void => {
-        if (event.button !== 0 || startup.isLoading() || sim.mode !== "playing" || debugPanelOpen) {
-          return;
-        }
-        if (
-          !pointerLockBlocked &&
-          typeof document !== "undefined" &&
-          document.pointerLockElement !== canvas &&
-          typeof canvas.requestPointerLock === "function"
-        ) {
-          // Latch firing until mouse button is released so acquiring pointer lock never wastes a shot
-          fireLockUntilRelease = true;
-        }
-      };
+      const isLivePlay = (): boolean =>
+        !startup.isLoading() &&
+        !debugPanelOpen &&
+        !sim.frozen &&
+        !sim.debugPanelPaused &&
+        sim.mode === "playing";
 
-      const handleCanvasClick = (): void => {
-        if (startup.isLoading() || sim.mode !== "playing" || debugPanelOpen) {
-          return;
-        }
-        if (
-          typeof document !== "undefined" &&
-          document.pointerLockElement !== canvas &&
-          typeof canvas.requestPointerLock === "function"
-        ) {
-          if (!pointerLockBlocked) {
-            fireLockUntilRelease = true;
+      const pointerLock = new PointerLockController({
+        canvas,
+        canAcquire: () => !startup.isLoading() && sim.mode === "playing" && !debugPanelOpen,
+        onLatchChange: (latched) => {
+          fireLockUntilRelease = latched;
+        },
+        shouldPauseOnUnlock: isLivePlay,
+        onUnlockedByPlayer: () => {
+          suppressNextPauseToggle = true;
+          sim.setPaused(true);
+          hud.update(isXboxControlsActive(), false);
+        },
+        onMouseMove: (event, locked) => {
+          if (locked && isLivePlay()) {
+            pendingMouseDx += event.movementX;
+            pendingMouseDy += event.movementY;
           }
-          try {
-            const result: unknown = canvas.requestPointerLock();
-            if (result && typeof (result as Promise<void>).then === "function") {
-              void (result as Promise<void>).then(
-                () => {
-                  pointerLockBlocked = false;
-                },
-                () => {
-                  pointerLockBlocked = true;
-                  fireLockUntilRelease = false;
-                },
-              );
-            }
-          } catch {
-            // Headless, WebView2-blocked, or post-Escape cooldown pointer lock rejection
-            pointerLockBlocked = true;
-            fireLockUntilRelease = false;
-          }
-        }
-      };
-
-      const handlePointerLockError = (): void => {
-        pointerLockBlocked = true;
-        fireLockUntilRelease = false;
-      };
-
-      const handlePointerLockChange = (): void => {
-        const locked = isPointerLocked();
-        if (wasPointerLocked && !locked) {
-          const shouldIgnore =
-            startup.isLoading() ||
-            intentionalPointerUnlock ||
-            debugPanelOpen ||
-            sim.frozen ||
-            sim.debugPanelPaused ||
-            sim.mode !== "playing";
-          intentionalPointerUnlock = false;
-          if (!shouldIgnore) {
-            suppressNextPauseToggle = true;
-            sim.setPaused(true);
-            hud.update(isXboxControlsActive(), false);
-          }
-        } else if (locked) {
-          intentionalPointerUnlock = false;
-          pointerLockBlocked = false;
-        }
-        wasPointerLocked = locked;
-      };
-
-      const handleMouseMove = (event: MouseEvent): void => {
-        if (
-          startup.isLoading() ||
-          sim.mode !== "playing" ||
-          sim.frozen ||
-          sim.debugPanelPaused ||
-          debugPanelOpen
-        ) {
-          return;
-        }
-        if (isPointerLocked()) {
-          pendingMouseDx += event.movementX;
-          pendingMouseDy += event.movementY;
-        }
-      };
-
-      if (typeof canvas.addEventListener === "function") {
-        canvas.addEventListener("mousedown", handleCanvasMouseDown);
-        canvas.addEventListener("click", handleCanvasClick);
-      }
-      if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-        document.addEventListener("pointerlockchange", handlePointerLockChange);
-        document.addEventListener("pointerlockerror", handlePointerLockError);
-      }
-      if (typeof window !== "undefined") {
-        window.addEventListener("mousemove", handleMouseMove);
-      }
+        },
+      });
 
       const syncFrameVisuals = (dtSeconds = 0): void => {
         if (startup.isLoading()) {
@@ -519,12 +416,12 @@ export function mountSquirrelWithAGun(
           return;
         }
         renderer.update(dtSeconds);
-        hud.update(isXboxControlsActive(), isPointerLocked());
+        hud.update(isXboxControlsActive(), pointerLock.isLocked());
       };
 
       const finishProgressiveLoading = (): void => {
         startup.finish();
-        hud.update(isXboxControlsActive(), isPointerLocked());
+        hud.update(isXboxControlsActive(), pointerLock.isLocked());
       };
 
       const runProgressiveStartup = async (): Promise<void> => {
@@ -548,7 +445,7 @@ export function mountSquirrelWithAGun(
 
           const modelQueue = renderer.startInitialModelLoad({
             concurrency: 6,
-            onProgress: (loaded, total) => {
+            onModelLoaded: (loaded, total) => {
               if (startup.isCancelled()) {
                 return;
               }
@@ -685,7 +582,7 @@ export function mountSquirrelWithAGun(
         }
 
         if (sim.mode !== "playing") {
-          releasePointerLock();
+          pointerLock.release();
         }
 
         prevSimMode = sim.mode;
@@ -719,7 +616,7 @@ export function mountSquirrelWithAGun(
           debugPanelOpen = open;
           sim.debugPanelPaused = open;
           if (open) {
-            releasePointerLock();
+            pointerLock.release();
           }
         },
         controls: [
@@ -908,12 +805,12 @@ export function mountSquirrelWithAGun(
             if (startup.isLoading()) {
               syncLoadingHints();
             } else {
-              hud.update(isXboxControlsActive(), isPointerLocked());
+              hud.update(isXboxControlsActive(), pointerLock.isLocked());
             }
           },
           clearToast: () => {
             sim.clearToast();
-            hud.update(isXboxControlsActive(), isPointerLocked());
+            hud.update(isXboxControlsActive(), pointerLock.isLocked());
           },
         },
         getState: () => {
@@ -961,21 +858,7 @@ export function mountSquirrelWithAGun(
         onDispose(): void {
           startup.dispose();
           sim.debugPanelPaused = false;
-          if (
-            typeof document !== "undefined" &&
-            typeof document.removeEventListener === "function"
-          ) {
-            document.removeEventListener("pointerlockchange", handlePointerLockChange);
-            document.removeEventListener("pointerlockerror", handlePointerLockError);
-          }
-          releasePointerLock();
-          if (typeof canvas.removeEventListener === "function") {
-            canvas.removeEventListener("mousedown", handleCanvasMouseDown);
-            canvas.removeEventListener("click", handleCanvasClick);
-          }
-          if (typeof window !== "undefined") {
-            window.removeEventListener("mousemove", handleMouseMove);
-          }
+          pointerLock.dispose();
           sound.dispose();
           hud.dispose();
           renderer.dispose();

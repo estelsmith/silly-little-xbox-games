@@ -1,51 +1,25 @@
-import type { AssetContainer } from "@babylonjs/core/assetContainer";
 import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
-import { Mesh } from "@babylonjs/core/Meshes/mesh";
-import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
 import { describe, expect, it, vi } from "vitest";
+import { createMockModelLoader } from "../../../tests/helpers/mockModelLoader.ts";
 import { POSE_ORDER, STAGE_ORDER } from "./constants.ts";
 import { MecchaEntities3D } from "./entities3d.ts";
 import { MecchaModelCatalog } from "./modelCatalog.ts";
 import { MecchaChameleonSimulation } from "./simulation.ts";
 import { MecchaWorldBuilder, readSurfacePickMeta } from "./worldBuilder.ts";
 
-function createMockContainerLoader() {
-  return vi.fn((_source: string | ArrayBufferView, targetScene: Scene) => {
-    const container = {
-      materials: [],
-      meshes: [],
-      instantiateModelsToScene: (nameFn: (n: string) => string) => {
-        const rootNode = new TransformNode(nameFn("Root"), targetScene);
-        const childMesh = new Mesh(nameFn("Mesh"), targetScene);
-        childMesh.parent = rootNode;
-        return {
-          rootNodes: [rootNode],
-          animationGroups: [],
-          dispose: () => {
-            childMesh.dispose();
-            rootNode.dispose();
-          },
-        };
-      },
-      dispose: () => {},
-    } as unknown as AssetContainer;
-    return Promise.resolve(container);
-  });
-}
-
 describe("MecchaWorldBuilder & MecchaEntities3D headless rendering", () => {
   it("builds all 3 stages cleanly under NullEngine with <= 3 active lights and attaches compiled props", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
-    const loader = createMockContainerLoader();
+    const loader = createMockModelLoader().loader;
     const catalog = new MecchaModelCatalog(scene, { loader });
     const world = new MecchaWorldBuilder(scene, catalog);
 
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
     let rev = 1;
@@ -148,7 +122,7 @@ describe("MecchaWorldBuilder & MecchaEntities3D headless rendering", () => {
     const gate = new Promise<void>((resolve) => {
       resolveLoads = resolve;
     });
-    const baseLoader = createMockContainerLoader();
+    const baseLoader = createMockModelLoader().loader;
     const deferredLoader = vi.fn(async (source: string | ArrayBufferView, targetScene: Scene) => {
       await gate;
       return baseLoader(source, targetScene);
@@ -170,7 +144,7 @@ describe("MecchaWorldBuilder & MecchaEntities3D headless rendering", () => {
     // Resolve all model loads and re-sync
     resolveLoads();
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
     world.syncStage("party-mansion", snap.worldRevision);
@@ -193,12 +167,12 @@ describe("MecchaWorldBuilder & MecchaEntities3D headless rendering", () => {
   it("instances repeated static stage meshes, deduplicates identical room materials, and disposes cleanly across stage switches (M2)", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
-    const loader = createMockContainerLoader();
+    const loader = createMockModelLoader().loader;
     const catalog = new MecchaModelCatalog(scene, { loader });
     const world = new MecchaWorldBuilder(scene, catalog);
 
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
     // 1. Party Mansion: sconces, ceiling beams, and bunting flags are instanced

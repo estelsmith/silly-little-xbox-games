@@ -508,7 +508,7 @@ describe("ToxicViewmodelRenderer", () => {
       engine.dispose();
     });
 
-    await catalog.loadProgressive();
+    await catalog.load().promise;
     renderer.rebuildFromModels();
     // Second rebuild is an idempotent no-op
     renderer.rebuildFromModels();
@@ -615,7 +615,7 @@ describe("ToxicViewmodelRenderer", () => {
     const ballisticsRoot = scene.getTransformNodeByName("toxic-vm-ballistics-root");
     expect(ballisticsRoot).not.toBeNull();
     expect(ballisticsRoot?.parent).toBeNull();
-    await catalog.loadProgressive();
+    await catalog.load().promise;
     renderer.rebuildFromModels();
 
     // Position camera above elevated Outpost Hub Terrace (terrain y = +2.40m at (0, -70))
@@ -759,7 +759,7 @@ describe("ToxicViewmodelRenderer", () => {
       engine.dispose();
     });
 
-    await catalog.loadProgressive();
+    await catalog.load().promise;
     renderer.rebuildFromModels();
 
     const sim = createTestSim();
@@ -878,7 +878,7 @@ describe("ToxicViewmodelRenderer", () => {
       engine.dispose();
     });
 
-    await catalog.loadProgressive();
+    await catalog.load().promise;
     renderer.rebuildFromModels();
 
     const vmRoot = scene.getTransformNodeByName("toxic-vm-root");
@@ -1021,7 +1021,7 @@ describe("ToxicViewmodelRenderer", () => {
       engine.dispose();
     });
 
-    await catalog.loadProgressive();
+    await catalog.load().promise;
     renderer.rebuildFromModels();
 
     const gunPivot = scene.getTransformNodeByName("toxic-vm-gun-pivot");
@@ -1402,7 +1402,7 @@ describe("ToxicViewmodelRenderer", () => {
       engine.dispose();
     });
 
-    await catalog.loadProgressive();
+    await catalog.load().promise;
     renderer.rebuildFromModels();
 
     const gunPivot = scene.getTransformNodeByName("toxic-vm-gun-pivot");
@@ -1563,7 +1563,7 @@ describe("ToxicViewmodelRenderer", () => {
     expect(sgTritFront?.visibility ?? 0).toBeGreaterThan(tritHipVis + 0.45);
 
     // Mount GLB models -> legacy floating tritium dots disable cleanly so only hollow EOTech reticle shows
-    await catalog.loadProgressive();
+    await catalog.load().promise;
     renderer.rebuildFromModels();
     expect(sgTritFront?.isEnabled()).toBe(false);
     expect(sgTritRearL?.isEnabled()).toBe(false);
@@ -1618,7 +1618,7 @@ describe("ToxicViewmodelRenderer", () => {
       engine.dispose();
     });
 
-    await catalog.loadProgressive();
+    await catalog.load().promise;
     renderer.rebuildFromModels();
 
     const arMag = scene.meshes.find((m) => m.name.endsWith("_ARMagazine"));
@@ -1912,7 +1912,7 @@ describe("ToxicViewmodelRenderer", () => {
     expect(scene.getMaterialByName("vm-fb-glove")?.isFrozen).toBe(true);
 
     // Load models & swap in sculpted tactical-hands HandRight on batHandAnchor
-    await catalog.loadProgressive();
+    await catalog.load().promise;
     renderer.rebuildFromModels();
 
     // Fallback box and shared glove fallback material are disposed cleanly
@@ -2047,7 +2047,7 @@ describe("ToxicViewmodelRenderer", () => {
       engine.dispose();
     });
 
-    await catalog.loadProgressive();
+    await catalog.load().promise;
     renderer.rebuildFromModels();
 
     const sim = createTestSim({ mode: "playing" });
@@ -2273,7 +2273,7 @@ describe("ToxicViewmodelRenderer", () => {
     expect(scene.getMeshByName("vm-gl-breech")).toBeNull();
     expect(scene.getMeshByName("vm-gl-barrel")).toBeNull();
 
-    await catalog.loadProgressive();
+    await catalog.load().promise;
     renderer.rebuildFromModels();
 
     const sim = createTestSim({ mode: "playing" });
@@ -2355,7 +2355,7 @@ describe("ToxicViewmodelRenderer", () => {
       engine.dispose();
     });
 
-    await catalog.loadProgressive({ batchSize: 55 });
+    await catalog.load().promise;
     renderer.rebuildFromModels();
 
     const gunPivot = scene.getTransformNodeByName("toxic-vm-gun-pivot");
@@ -2389,7 +2389,7 @@ describe("ToxicViewmodelRenderer", () => {
       engine.dispose();
     });
 
-    await catalog.loadProgressive();
+    await catalog.load().promise;
     renderer.rebuildFromModels();
 
     const sgShell = scene.meshes.find((m) => m.name.endsWith("_ShotgunReloadShell"));
@@ -2507,7 +2507,7 @@ describe("ToxicViewmodelRenderer", () => {
       engine.dispose();
     });
 
-    await catalog.loadProgressive({ batchSize: 55 });
+    await catalog.load().promise;
     renderer.rebuildFromModels();
 
     const decoyMag = scene.meshes.find((m) => m.name.endsWith("DecoyARMagazine"));
@@ -2563,7 +2563,7 @@ describe("ToxicViewmodelRenderer", () => {
         rig.scene.dispose();
         rig.engine.dispose();
       });
-      await rig.catalog.loadProgressive();
+      await rig.catalog.load().promise;
       rig.renderer.rebuildFromModels();
       const sim = createTestSim();
       return {

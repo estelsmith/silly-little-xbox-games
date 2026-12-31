@@ -119,14 +119,14 @@ describe("DigModelCatalog & WorldRenderer 3D model integration", () => {
       },
     });
 
-    expect(catalog.totalCount).toBe(38);
+    expect(catalog.getTotalCount()).toBe(38);
     await vi.waitFor(() => {
-      expect(catalog.isReady()).toBe(true);
+      expect(catalog.isSurfaceReady()).toBe(true);
     });
     // Only the 10 Wave 1 models load on Main Menu startup (not all 38!)
     expect(surfaceReadyCalls).toBe(1);
     expect(allLoadedCalls).toBe(0);
-    expect(catalog.loadedModelCount).toBe(WAVE1_MODEL_IDS.length);
+    expect(catalog.getLoadedCount()).toBe(WAVE1_MODEL_IDS.length);
     expect(loader).toHaveBeenCalledTimes(WAVE1_MODEL_IDS.length);
     expect(catalog.isLoaded("tool-rusty-shovel")).toBe(true);
     expect(catalog.isLoaded("loot-diamond")).toBe(false);
@@ -149,8 +149,8 @@ describe("DigModelCatalog & WorldRenderer 3D model integration", () => {
     // Enable dynamic underground lights & resync via DigModelCatalog
     headlamp.setEnabled(true);
     lampLight.setEnabled(true);
-    catalog.resyncLightSources(headlamp);
-    catalog.resyncLightSources(lampLight);
+    catalog.resyncLights(headlamp);
+    catalog.resyncLights(lampLight);
 
     // Underground tool InstancedMesh MUST now include both headlamp and lampLight!
     expect(shovelMesh?.lightSources.includes(headlamp)).toBe(true);
@@ -159,11 +159,11 @@ describe("DigModelCatalog & WorldRenderer 3D model integration", () => {
     expect(houseMesh?.layerMask).toBe(LAYER_SURFACE);
     expect(houseMesh?.lightSources.includes(lampLight)).toBe(false);
 
-    // On-demand preloadAll loads remaining Wave 2 models and respects already-enabled lights
-    await catalog.preloadAll();
-    expect(catalog.isAllLoaded()).toBe(true);
+    // A full load() fetches the remaining Wave 2 models and respects already-enabled lights
+    await catalog.load().promise;
+    expect(catalog.isReady()).toBe(true);
     expect(allLoadedCalls).toBe(1);
-    expect(catalog.loadedModelCount).toBe(38);
+    expect(catalog.getLoadedCount()).toBe(38);
     expect(loader).toHaveBeenCalledTimes(38);
 
     const lampInst = catalog.instantiate("glow-lamp", { namePrefix: "testLamp" });
@@ -294,10 +294,16 @@ describe("DigModelCatalog & WorldRenderer 3D model integration", () => {
     expect(activeScene.getMeshByName("dynamiteProto")).toBeNull();
     expect(activeScene.getMaterialByName("dynamiteMatShared")).toBeNull();
 
-    // Preload all remaining Wave 2 models -> all loot prototypes & fallback materials disposed cleanly
-    await renderer.preloadAllModels();
-    expect(renderer.areAllModelsLoaded()).toBe(true);
-    expect(renderer.getLoadedModelCount()).toBe(38);
+    // Bedrock depth and every shovel tier request all remaining Wave 2 models -> all loot prototypes
+    // & fallback materials disposed cleanly
+    sim.playerY = -28;
+    for (let tier = 0; tier < SHOVEL_TIERS.length; tier += 1) {
+      sim.shovelTierIdx = tier;
+      renderer.update(0.016);
+    }
+    await vi.waitFor(() => {
+      expect(renderer.getLoadedModelCount()).toBe(38);
+    });
     expect(activeScene.getMeshByName("lootProto_gem")).toBeNull();
     expect(activeScene.getMeshByName("lootProto_vault")).toBeNull();
     expect(activeScene.getMaterialByName("lootMatShared")).toBeNull();
@@ -336,19 +342,19 @@ describe("DigModelCatalog & WorldRenderer 3D model integration", () => {
 
     // Nothing loaded until loadWave1() is invoked
     expect(loader).not.toHaveBeenCalled();
-    expect(catalog.isReady()).toBe(false);
-    expect(catalog.loadedModelCount).toBe(0);
+    expect(catalog.isSurfaceReady()).toBe(false);
+    expect(catalog.getLoadedCount()).toBe(0);
 
     const ok = await catalog.loadWave1({
       concurrency: 3,
-      onProgress: (loaded, total) => {
+      onModelLoaded: (loaded, total) => {
         progressEvents.push({ loaded, total });
       },
-    });
+    }).promise;
 
     expect(ok).toBe(true);
-    expect(catalog.isReady()).toBe(true);
-    expect(catalog.loadedModelCount).toBe(WAVE1_MODEL_IDS.length);
+    expect(catalog.isSurfaceReady()).toBe(true);
+    expect(catalog.getLoadedCount()).toBe(WAVE1_MODEL_IDS.length);
     expect(maxInFlight).toBeLessThanOrEqual(3);
     expect(progressEvents).toHaveLength(WAVE1_MODEL_IDS.length);
     expect(progressEvents[progressEvents.length - 1]).toEqual({
@@ -376,13 +382,13 @@ describe("DigModelCatalog & WorldRenderer 3D model integration", () => {
       loader: slowLoader,
       autoLoad: false,
     });
-    const loadPromise = cancelCatalog.loadWave1({ concurrency: 2 });
+    const loadPromise = cancelCatalog.loadWave1({ concurrency: 2 }).promise;
     expect(slowLoader).toHaveBeenCalledTimes(2);
     cancelCatalog.dispose();
     for (const r of resolvers) {
       r();
     }
     expect(await loadPromise).toBe(false);
-    expect(cancelCatalog.isReady()).toBe(false);
+    expect(cancelCatalog.isSurfaceReady()).toBe(false);
   });
 });

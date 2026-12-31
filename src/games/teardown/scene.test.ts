@@ -1,384 +1,30 @@
 import type { AssetContainer } from "@babylonjs/core/assetContainer";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
-import { Mesh } from "@babylonjs/core/Meshes/mesh";
-import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DebugRegistry } from "../../shared/debug.ts";
-import {
-  createEmptyActionMap,
-  type InputAction,
-  type InputReader,
-  type InputSnapshot,
-} from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
-import type { StorageLike } from "../../shared/storage.ts";
+import { createControllableInput } from "../../../tests/helpers/fakeInput.ts";
+import { installFakeDom, type FakeDomHarness } from "../../../tests/helpers/fakeDom.ts";
+import { createMemoryStorage } from "../../../tests/helpers/memoryStorage.ts";
+import { createMockModelLoader } from "../../../tests/helpers/mockModelLoader.ts";
 import { GAME_ID } from "./constants.ts";
 import { mountTeardown } from "./index.ts";
 import { TEARDOWN_MODEL_IDS } from "./modelCatalog.ts";
 import { TeardownSceneController } from "./sceneController.ts";
 import { loadTeardownSave } from "./storage.ts";
 
-class FakeClassList {
-  private readonly classes = new Set<string>();
-
-  setFromString(value: string): void {
-    this.classes.clear();
-    for (const part of value.split(/\s+/)) {
-      if (part) this.classes.add(part);
-    }
-  }
-
-  toString(): string {
-    return Array.from(this.classes).join(" ");
-  }
-
-  contains(name: string): boolean {
-    return this.classes.has(name);
-  }
-
-  add(name: string): void {
-    this.classes.add(name);
-  }
-
-  remove(name: string): void {
-    this.classes.delete(name);
-  }
-
-  toggle(name: string, force?: boolean): boolean {
-    if (force === undefined) {
-      if (this.classes.has(name)) {
-        this.classes.delete(name);
-        return false;
-      }
-      this.classes.add(name);
-      return true;
-    }
-    if (force) {
-      this.classes.add(name);
-      return true;
-    }
-    this.classes.delete(name);
-    return false;
-  }
-}
-
-class FakeElement {
-  readonly tagName: string;
-  readonly ownerDocument: FakeDocument;
-  readonly dataset: Record<string, string | undefined> = {};
-  readonly style: Record<string, string> = {};
-  readonly classList = new FakeClassList();
-  readonly children: FakeElement[] = [];
-  readonly listeners = new Map<string, ((event: Record<string, unknown>) => void)[]>();
-  readonly requestPointerLock = vi.fn();
-  parentNode: FakeElement | null = null;
-  clientWidth = 1280;
-  clientHeight = 720;
-  width = 0;
-  height = 0;
-  type = "";
-  tabIndex = 0;
-  src = "";
-  alt = "";
-  draggable = false;
-  disabled = false;
-  title = "";
-  private _textContent = "";
-
-  constructor(tagName: string, doc: FakeDocument) {
-    this.tagName = tagName.toUpperCase();
-    this.ownerDocument = doc;
-  }
-
-  get className(): string {
-    return this.classList.toString();
-  }
-
-  set className(value: string) {
-    this.classList.setFromString(value);
-  }
-
-  get textContent(): string {
-    if (this.children.length === 0) {
-      return this._textContent;
-    }
-    return this._textContent + this.children.map((c) => c.textContent).join("");
-  }
-
-  set textContent(value: string) {
-    this._textContent = value;
-    for (const child of this.children) {
-      child.parentNode = null;
-    }
-    this.children.length = 0;
-  }
-
-  getContext(): null {
-    return null;
-  }
-
-  setAttribute(name: string, value: string): void {
-    if (name === "class") {
-      this.className = value;
-    } else if (name.startsWith("data-")) {
-      const key = name.slice(5).replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
-      this.dataset[key] = value;
-    }
-  }
-
-  appendChild(child: FakeElement): FakeElement {
-    child.parentNode = this;
-    this.children.push(child);
-    return child;
-  }
-
-  remove(): void {
-    if (!this.parentNode) return;
-    const idx = this.parentNode.children.indexOf(this);
-    if (idx >= 0) {
-      this.parentNode.children.splice(idx, 1);
-    }
-    this.parentNode = null;
-  }
-
-  addEventListener(type: string, fn: (event: Record<string, unknown>) => void): void {
-    const list = this.listeners.get(type) ?? [];
-    list.push(fn);
-    this.listeners.set(type, list);
-  }
-
-  removeEventListener(type: string, fn: (event: Record<string, unknown>) => void): void {
-    const list = this.listeners.get(type);
-    if (!list) return;
-    const idx = list.indexOf(fn);
-    if (idx >= 0) {
-      list.splice(idx, 1);
-    }
-  }
-
-  dispatch(type: string, extra: Record<string, unknown> = {}): { prevented: boolean } {
-    const list = [...(this.listeners.get(type) ?? [])];
-    let prevented = false;
-    const event = {
-      stopPropagation: () => {},
-      preventDefault: () => {
-        prevented = true;
-      },
-      ...extra,
-    };
-    for (const fn of list) {
-      fn(event);
-    }
-    return { prevented };
-  }
-
-  findAll(predicate: (el: FakeElement) => boolean): FakeElement[] {
-    const out: FakeElement[] = [];
-    const visit = (el: FakeElement): void => {
-      if (predicate(el)) out.push(el);
-      for (const child of el.children) {
-        visit(child);
-      }
-    };
-    visit(this);
-    return out;
-  }
-
-  findOne(predicate: (el: FakeElement) => boolean): FakeElement | null {
-    return this.findAll(predicate)[0] ?? null;
-  }
-}
-
-class FakeDocument {
-  readonly head: FakeElement;
-  readonly body: FakeElement;
-  readonly listeners = new Map<string, ((event: Record<string, unknown>) => void)[]>();
-  pointerLockElement: unknown = null;
-  hidden = false;
-  readonly exitPointerLock = vi.fn(() => {
-    this.pointerLockElement = null;
-  });
-
-  constructor() {
-    this.head = new FakeElement("head", this);
-    this.body = new FakeElement("body", this);
-  }
-
-  createElement(tag: string): FakeElement {
-    return new FakeElement(tag, this);
-  }
-
-  createElementNS(_ns: string, tag: string): FakeElement {
-    return new FakeElement(tag, this);
-  }
-
-  createTextNode(text: string): FakeElement {
-    const node = new FakeElement("#text", this);
-    node.textContent = text;
-    return node;
-  }
-
-  addEventListener(type: string, fn: (event: Record<string, unknown>) => void): void {
-    const list = this.listeners.get(type) ?? [];
-    list.push(fn);
-    this.listeners.set(type, list);
-  }
-
-  removeEventListener(type: string, fn: (event: Record<string, unknown>) => void): void {
-    const list = this.listeners.get(type);
-    if (!list) return;
-    const idx = list.indexOf(fn);
-    if (idx >= 0) {
-      list.splice(idx, 1);
-    }
-  }
-
-  dispatch(type: string, extra: Record<string, unknown> = {}): void {
-    const list = [...(this.listeners.get(type) ?? [])];
-    for (const fn of list) {
-      fn(extra);
-    }
-  }
-}
-
-function createMemoryStorage(): StorageLike {
-  const map = new Map<string, string>();
-  return {
-    getItem: (key) => map.get(key) ?? null,
-    setItem: (key, value) => {
-      map.set(key, value);
-    },
-    removeItem: (key) => {
-      map.delete(key);
-    },
-  };
-}
-
-function createControllableInput(): {
-  readonly reader: InputReader;
-  readonly rumble: ReturnType<typeof vi.fn>;
-  readonly setMouseRightAsTriggerLeft: ReturnType<typeof vi.fn>;
-  setHeld(actions: Partial<Record<InputAction, boolean>>): void;
-  setJustPressed(actions: Partial<Record<InputAction, boolean>>): void;
-  setAxes(axes: { moveX?: number; moveY?: number; aimX?: number; aimY?: number }): void;
-  setGamepadConnected(connected: boolean): void;
-  setLastBinding(kind: "keyboard-mouse" | "gamepad"): void;
-} {
-  let held = createEmptyActionMap();
-  let justPressed = createEmptyActionMap();
-  let moveX = 0;
-  let moveY = 0;
-  let aimX = 0;
-  let aimY = 0;
-  let gamepadConnected = false;
-  let lastBindingKind: "keyboard-mouse" | "gamepad" = "keyboard-mouse";
-  const rumble = vi.fn();
-  const setMouseRightAsTriggerLeft = vi.fn();
-
-  const reader: InputReader = {
-    getSnapshot: (): InputSnapshot => ({
-      held: { ...held },
-      justPressed: { ...justPressed },
-      moveX,
-      moveY,
-      aimX,
-      aimY,
-      gamepadConnected,
-    }),
-    isHeld: (action) => held[action],
-    justPressed: (action) => justPressed[action],
-    rumble,
-    setMouseRightAsTriggerLeft,
-    getLastActiveBinding: () =>
-      lastBindingKind === "gamepad" ? { kind: "gamepad", index: 0 } : { kind: "keyboard-mouse" },
-  };
-
-  return {
-    reader,
-    rumble,
-    setMouseRightAsTriggerLeft,
-    setHeld(actions) {
-      held = { ...createEmptyActionMap(), ...actions };
-    },
-    setJustPressed(actions) {
-      justPressed = { ...createEmptyActionMap(), ...actions };
-    },
-    setAxes(axes) {
-      moveX = axes.moveX ?? 0;
-      moveY = axes.moveY ?? 0;
-      aimX = axes.aimX ?? 0;
-      aimY = axes.aimY ?? 0;
-    },
-    setGamepadConnected(connected) {
-      gamepadConnected = connected;
-    },
-    setLastBinding(kind) {
-      lastBindingKind = kind;
-    },
-  };
-}
-
-function createMockModelLoader(): ModelContainerLoader {
-  return (_source: string | ArrayBufferView, targetScene: Scene) => {
-    const mesh = new Mesh("mock-td-mesh", targetScene);
-    const container = {
-      materials: [],
-      meshes: [mesh],
-      instantiateModelsToScene: (nameFn: (n: string) => string) => {
-        const rootNode = new TransformNode(nameFn("Root"), targetScene);
-        const childMesh = new Mesh(nameFn("Child"), targetScene);
-        childMesh.parent = rootNode;
-        return {
-          rootNodes: [rootNode],
-          animationGroups: [],
-          dispose: () => {
-            childMesh.dispose();
-            rootNode.dispose();
-          },
-        };
-      },
-      dispose: () => {
-        mesh.dispose();
-      },
-    } as unknown as AssetContainer;
-    return Promise.resolve(container);
-  };
-}
-
 describe("mountTeardown headless NullEngine integration", () => {
-  const originalDocument = Reflect.get(globalThis, "document") as Document | undefined;
+  let dom: FakeDomHarness | null = null;
 
   afterEach(() => {
-    if (originalDocument === undefined) {
-      Reflect.deleteProperty(globalThis, "document");
-    } else {
-      Object.defineProperty(globalThis, "document", {
-        configurable: true,
-        writable: true,
-        value: originalDocument,
-      });
-    }
+    dom?.restore();
+    dom = null;
   });
 
-  function installDomHarness(): {
-    readonly doc: FakeDocument;
-    readonly container: HTMLElement;
-    readonly rawContainer: FakeElement;
-  } {
-    const doc = new FakeDocument();
-    Object.defineProperty(globalThis, "document", {
-      configurable: true,
-      writable: true,
-      value: doc,
-    });
-    const rawContainer = doc.createElement("div");
-    doc.body.appendChild(rawContainer);
-    return {
-      doc,
-      container: rawContainer as unknown as HTMLElement,
-      rawContainer,
-    };
+  function installDomHarness(): FakeDomHarness {
+    dom = installFakeDom();
+    return dom;
   }
 
   it("mounts cleanly on a minimal bare container compatible with gameContracts.test.ts", () => {
@@ -449,7 +95,7 @@ describe("mountTeardown headless NullEngine integration", () => {
       },
       {
         engineFactory: () => new NullEngine(),
-        modelLoader: createMockModelLoader(),
+        modelLoader: createMockModelLoader().loader,
         storage,
         startInTitle: true,
       },
@@ -1101,7 +747,7 @@ describe("mountTeardown headless NullEngine integration", () => {
       },
       fittedWidth: 1280,
       fittedHeight: 720,
-      modelLoader: createMockModelLoader(),
+      modelLoader: createMockModelLoader().loader,
       storage: createMemoryStorage(),
       startInTitle: true,
       progressiveLoading: true,
@@ -1300,7 +946,7 @@ describe("mountTeardown headless NullEngine integration", () => {
       },
       fittedWidth: 1280,
       fittedHeight: 720,
-      modelLoader: createMockModelLoader(),
+      modelLoader: createMockModelLoader().loader,
       storage: createMemoryStorage(),
       startInTitle: true,
       progressiveLoading: true,
@@ -1358,7 +1004,7 @@ describe("mountTeardown headless NullEngine integration", () => {
       },
       fittedWidth: 1280,
       fittedHeight: 720,
-      modelLoader: createMockModelLoader(),
+      modelLoader: createMockModelLoader().loader,
       storage: createMemoryStorage(),
       startInTitle: true,
       progressiveLoading: true,
@@ -1409,7 +1055,7 @@ describe("mountTeardown headless NullEngine integration", () => {
       },
       fittedWidth: 1280,
       fittedHeight: 720,
-      modelLoader: createMockModelLoader(),
+      modelLoader: createMockModelLoader().loader,
       storage: createMemoryStorage(),
       startInTitle: true,
       progressiveLoading: true,

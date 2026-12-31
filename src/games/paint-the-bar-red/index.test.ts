@@ -3,162 +3,39 @@ import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DebugRegistry } from "../../shared/debug.ts";
 import {
-  createEmptyActionMap,
-  type InputAction,
-  type InputReader,
-  type InputSnapshot,
-} from "../../shared/input.ts";
+  FakeDocument,
+  installFakeDom,
+  type FakeDomHarness,
+  type FakeElement,
+} from "../../../tests/helpers/fakeDom.ts";
+import { createControllableInput } from "../../../tests/helpers/fakeInput.ts";
+import { createMemoryStorage } from "../../../tests/helpers/memoryStorage.ts";
+import { DebugRegistry } from "../../shared/debug.ts";
+import type { InputReader } from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
-import type { StorageLike } from "../../shared/storage.ts";
 import { GAME_ID, PATRON_SPAWNS } from "./config.ts";
 import { MATCHED_SHOT_IDS, mountPaintTheBarRed } from "./index.ts";
 import { LEVEL_MODEL_IDS } from "./modelCatalog.ts";
 import { BarSoundEngine } from "./sound.ts";
 import { BarWorldRenderer } from "./worldRenderer.ts";
 
-interface MockCanvasHandle {
-  readonly canvas: HTMLCanvasElement;
-  readonly listeners: Map<string, ((event: unknown) => void)[]>;
-  readonly requestPointerLock: ReturnType<typeof vi.fn>;
-  dispatch(type: string, event?: unknown): void;
-}
-
-function createFakeContainer(): {
+/** A real element tree the HUD can build into, without a global `document`. */
+function createDomContainer(): {
   readonly container: HTMLElement;
-  readonly getCanvas: () => MockCanvasHandle | null;
+  readonly rawContainer: FakeElement;
 } {
-  let canvasHandle: MockCanvasHandle | null = null;
-  const children: unknown[] = [];
-
-  const createFakeEl = (tag: string): Record<string, unknown> => {
-    const listeners = new Map<string, ((event: unknown) => void)[]>();
-    const requestPointerLock = vi.fn();
-    const el: Record<string, unknown> = {
-      tagName: tag.toUpperCase(),
-      dataset: {},
-      style: { width: "", height: "", display: "", touchAction: "", outline: "", cursor: "" },
-      width: 0,
-      height: 0,
-      tabIndex: 0,
-      getContext: () => null,
-      requestPointerLock,
-      addEventListener: (type: string, fn: (event: unknown) => void) => {
-        const list = listeners.get(type) ?? [];
-        list.push(fn);
-        listeners.set(type, list);
-      },
-      removeEventListener: (type: string, fn: (event: unknown) => void) => {
-        const list = listeners.get(type);
-        if (!list) return;
-        const idx = list.indexOf(fn);
-        if (idx >= 0) list.splice(idx, 1);
-      },
-      remove: () => {},
-    };
-    if (tag.toLowerCase() === "canvas") {
-      canvasHandle = {
-        canvas: el as unknown as HTMLCanvasElement,
-        listeners,
-        requestPointerLock,
-        dispatch(type: string, event: unknown = {}) {
-          for (const fn of [...(listeners.get(type) ?? [])]) {
-            fn(event);
-          }
-        },
-      };
-    }
-    return el;
-  };
-
-  const container = {
-    clientWidth: 1280,
-    clientHeight: 720,
-    style: { cursor: "default" },
-    ownerDocument: {
-      createElement: createFakeEl,
-    },
-    appendChild: (node: unknown) => {
-      children.push(node);
-      return node;
-    },
-  } as unknown as HTMLElement;
-
-  return {
-    container,
-    getCanvas: () => canvasHandle,
-  };
-}
-
-function createMemoryStorage(): StorageLike {
-  const map = new Map<string, string>();
-  return {
-    getItem: (key) => map.get(key) ?? null,
-    setItem: (key, value) => {
-      map.set(key, value);
-    },
-    removeItem: (key) => {
-      map.delete(key);
-    },
-  };
-}
-
-function createControllableInput(): {
-  readonly reader: InputReader;
-  readonly rumble: ReturnType<typeof vi.fn>;
-  setHeld(actions: Partial<Record<InputAction, boolean>>): void;
-  setJustPressed(actions: Partial<Record<InputAction, boolean>>): void;
-  setGamepadConnected(connected: boolean): void;
-} {
-  let held = createEmptyActionMap();
-  let justPressed = createEmptyActionMap();
-  let gamepadConnected = false;
-  const rumble = vi.fn();
-
-  const reader: InputReader = {
-    getSnapshot: (): InputSnapshot => ({
-      held: { ...held },
-      justPressed: { ...justPressed },
-      moveX: 0,
-      moveY: 0,
-      aimX: 0,
-      aimY: 0,
-      gamepadConnected,
-    }),
-    isHeld: (action) => held[action],
-    justPressed: (action) => justPressed[action],
-    rumble,
-  };
-
-  return {
-    reader,
-    rumble,
-    setHeld(actions) {
-      held = { ...createEmptyActionMap(), ...actions };
-    },
-    setJustPressed(actions) {
-      justPressed = { ...createEmptyActionMap(), ...actions };
-    },
-    setGamepadConnected(connected) {
-      gamepadConnected = connected;
-    },
-  };
+  const doc = new FakeDocument();
+  const rawContainer = doc.body.appendChild(doc.createElement("div"));
+  return { container: rawContainer as unknown as HTMLElement, rawContainer };
 }
 
 describe("mountPaintTheBarRed", () => {
-  const originalDocument = Reflect.get(globalThis, "document") as Document | undefined;
+  let dom: FakeDomHarness | null = null;
 
   afterEach(() => {
-    if (originalDocument === undefined) {
-      Reflect.deleteProperty(globalThis, "document");
-    } else {
-      Object.defineProperty(globalThis, "document", {
-        configurable: true,
-        writable: true,
-        value: originalDocument,
-      });
-    }
+    dom?.restore();
+    dom = null;
   });
 
   it("mounts cleanly with NullEngine, runs full debug/combat lifecycle, and disposes cleanly", () => {
@@ -166,7 +43,7 @@ describe("mountPaintTheBarRed", () => {
     const returnToLauncher = vi.fn();
     const inputCtrl = createControllableInput();
     const storage = createMemoryStorage();
-    const { container } = createFakeContainer();
+    const { container } = createDomContainer();
 
     const handle = mountPaintTheBarRed(
       container,
@@ -297,43 +174,10 @@ describe("mountPaintTheBarRed", () => {
   });
 
   it("handles pointer lock click-latch, mouse look, unlock auto-pause, and cleans up document listeners", () => {
-    const docListeners = new Map<string, ((event: unknown) => void)[]>();
-    const exitPointerLock = vi.fn();
-    let pointerLockElement: unknown = null;
-
-    const fakeDoc = {
-      get pointerLockElement() {
-        return pointerLockElement;
-      },
-      exitPointerLock,
-      body: { style: { cursor: "default" } },
-      addEventListener: (type: string, fn: (event: unknown) => void) => {
-        const list = docListeners.get(type) ?? [];
-        list.push(fn);
-        docListeners.set(type, list);
-      },
-      removeEventListener: (type: string, fn: (event: unknown) => void) => {
-        const list = docListeners.get(type);
-        if (!list) return;
-        const idx = list.indexOf(fn);
-        if (idx >= 0) list.splice(idx, 1);
-      },
-    };
-    Object.defineProperty(globalThis, "document", {
-      configurable: true,
-      writable: true,
-      value: fakeDoc,
-    });
-
-    const dispatchDoc = (type: string, event: unknown = {}): void => {
-      for (const fn of [...(docListeners.get(type) ?? [])]) {
-        fn(event);
-      }
-    };
-
+    dom = installFakeDom();
+    const { doc, container, rawContainer } = dom;
     const debug = new DebugRegistry();
     const inputCtrl = createControllableInput();
-    const { container, getCanvas } = createFakeContainer();
 
     const handle = mountPaintTheBarRed(
       container,
@@ -351,19 +195,18 @@ describe("mountPaintTheBarRed", () => {
       },
     );
 
-    const canvasHandle = getCanvas();
-    expect(canvasHandle).not.toBeNull();
-    expect(docListeners.get("pointerlockchange")?.length).toBe(1);
-    expect(docListeners.get("mousemove")?.length).toBe(1);
+    const canvas = rawContainer.getOne((el) => el.tagName === "CANVAS");
+    expect(doc.listeners.get("pointerlockchange")?.length).toBe(1);
+    expect(doc.listeners.get("mousemove")?.length).toBe(1);
 
     // Clear initial actionGuardFrames
     debug.invoke("stepFrame");
     debug.invoke("stepFrame");
 
     // 1. Clicking canvas acquires pointer lock & latches attack until release
-    canvasHandle?.dispatch("mousedown", { button: 0 });
-    canvasHandle?.dispatch("click", {});
-    expect(canvasHandle?.requestPointerLock).toHaveBeenCalledOnce();
+    canvas.dispatch("mousedown", { button: 0 });
+    canvas.dispatch("click");
+    expect(canvas.requestPointerLock).toHaveBeenCalledOnce();
 
     // Holding triggerRight on that acquiring click must NOT start a swing
     inputCtrl.setHeld({ triggerRight: true });
@@ -374,30 +217,30 @@ describe("mountPaintTheBarRed", () => {
     expect(debug.getState()?.["brawlActive"]).toBe(false);
 
     // 2. While pointer-locked, mousemove drives player yaw & pitch
-    pointerLockElement = canvasHandle?.canvas;
-    dispatchDoc("pointerlockchange");
+    doc.pointerLockElement = canvas;
+    doc.dispatch("pointerlockchange");
     const yawBefore = Number(debug.getState()?.["yaw"]);
-    dispatchDoc("mousemove", { movementX: 120, movementY: -40 });
+    doc.dispatch("mousemove", { movementX: 120, movementY: -40 });
     const yawAfter = Number(debug.getState()?.["yaw"]);
     expect(yawAfter).not.toBe(yawBefore);
 
     // 3. Pressing Esc (browser releases pointer lock) auto-pauses cleanly
-    pointerLockElement = null;
-    dispatchDoc("pointerlockchange");
+    doc.pointerLockElement = null;
+    doc.dispatch("pointerlockchange");
     expect(debug.getState()?.["mode"]).toBe("paused");
     expect(debug.getState()?.["isPaused"]).toBe(true);
 
     // Mousemove while paused must be ignored
     const yawPaused = Number(debug.getState()?.["yaw"]);
-    pointerLockElement = canvasHandle?.canvas;
-    dispatchDoc("mousemove", { movementX: 200, movementY: 0 });
+    doc.pointerLockElement = canvas;
+    doc.dispatch("mousemove", { movementX: 200, movementY: 0 });
     expect(debug.getState()?.["yaw"]).toBe(yawPaused);
 
     // 4. Dispose releases pointer lock if owned and removes all document listeners
     handle.dispose();
-    expect(exitPointerLock).toHaveBeenCalledOnce();
-    expect(docListeners.get("pointerlockchange")?.length).toBe(0);
-    expect(docListeners.get("mousemove")?.length).toBe(0);
+    expect(doc.exitPointerLock).toHaveBeenCalledOnce();
+    expect(doc.listeners.get("pointerlockchange")?.length).toBe(0);
+    expect(doc.listeners.get("mousemove")?.length).toBe(0);
   });
 
   it("switches scenarios cleanly via debug selectLevel actions, debug panel controls, and HUD card clicks", () => {
@@ -405,104 +248,15 @@ describe("mountPaintTheBarRed", () => {
     const inputCtrl = createControllableInput();
     const storage = createMemoryStorage();
 
-    // Rich DOM container so BarHud builds clickable level cards
-    const elementsByLevelCard = new Map<string, { dispatchClick: () => void }>();
-    const makeClassList = () => {
-      const set = new Set<string>();
-      return {
-        add: (c: string) => set.add(c),
-        remove: (c: string) => set.delete(c),
-        contains: (c: string) => set.has(c),
-        toggle: (c: string, force?: boolean) => {
-          if (force === undefined) {
-            if (set.has(c)) {
-              set.delete(c);
-              return false;
-            }
-            set.add(c);
-            return true;
-          }
-          if (force) set.add(c);
-          else set.delete(c);
-          return force;
-        },
-        toString: () => Array.from(set).join(" "),
-      };
+    const { container, rawContainer } = createDomContainer();
+    const clickLevelCard = (levelId: string): void => {
+      rawContainer
+        .getOne((el) => el.dataset["levelCard"] === levelId)
+        .dispatch("click", { button: 0 });
     };
-
-    const createDomNode = (tag: string): Record<string, unknown> => {
-      const listeners = new Map<
-        string,
-        ((e: { button: number; stopPropagation: () => void }) => void)[]
-      >();
-      const dataset: Record<string, string | undefined> = {};
-      const children: Record<string, unknown>[] = [];
-      const classList = makeClassList();
-      const node: Record<string, unknown> = {
-        tagName: tag.toUpperCase(),
-        dataset,
-        style: {},
-        classList,
-        children,
-        get className() {
-          return classList.toString();
-        },
-        set className(_v: string) {},
-        textContent: "",
-        width: 0,
-        height: 0,
-        tabIndex: 0,
-        getContext: () => null,
-        appendChild: (child: Record<string, unknown>) => {
-          children.push(child);
-          const cardId = (child["dataset"] as Record<string, string | undefined> | undefined)?.[
-            "levelCard"
-          ];
-          if (cardId) {
-            elementsByLevelCard.set(cardId, {
-              dispatchClick: () => {
-                const fns = child["__dispatch"] as ((t: string) => void) | undefined;
-                fns?.("click");
-              },
-            });
-          }
-          return child;
-        },
-        addEventListener: (
-          type: string,
-          fn: (e: { button: number; stopPropagation: () => void }) => void,
-        ) => {
-          const list = listeners.get(type) ?? [];
-          list.push(fn);
-          listeners.set(type, list);
-        },
-        removeEventListener: () => {},
-        remove: () => {},
-        __dispatch: (type: string) => {
-          for (const fn of listeners.get(type) ?? []) {
-            fn({ button: 0, stopPropagation: () => {} });
-          }
-        },
-      };
-      return node;
-    };
-
-    const head = createDomNode("head");
-    const doc = {
-      head,
-      createElement: (tag: string) => {
-        const node = createDomNode(tag);
-        node["ownerDocument"] = doc;
-        return node;
-      },
-    };
-    const containerNode = createDomNode("div");
-    containerNode["ownerDocument"] = doc;
-    containerNode["clientWidth"] = 1280;
-    containerNode["clientHeight"] = 720;
 
     const handle = mountPaintTheBarRed(
-      containerNode as unknown as HTMLElement,
+      container,
       {
         input: inputCtrl.reader,
         pollInput: () => inputCtrl.reader.getSnapshot(),
@@ -519,17 +273,17 @@ describe("mountPaintTheBarRed", () => {
 
     expect(debug.getState()?.["levelId"]).toBe("biker-bar");
     expect(debug.getState()?.["totalModels"]).toBe(LEVEL_MODEL_IDS["biker-bar"].length);
-    expect(elementsByLevelCard.size).toBe(3);
+    expect(rawContainer.findAll((el) => Boolean(el.dataset["levelCard"]))).toHaveLength(3);
 
     // 1. Clicking Prison scenario card switches level via BarHud onSelectLevel callback
-    elementsByLevelCard.get("prison")?.dispatchClick();
+    clickLevelCard("prison");
     expect(debug.getState()?.["levelId"]).toBe("prison");
     expect(debug.getState()?.["levelTitle"]).toBe("The Prison");
     expect(debug.getState()?.["totalPatrons"]).toBe(24);
     expect(debug.getState()?.["mode"]).toBe("menu");
 
     // Clicking already-selected card is safe and stays on prison
-    elementsByLevelCard.get("prison")?.dispatchClick();
+    clickLevelCard("prison");
     expect(debug.getState()?.["levelId"]).toBe("prison");
 
     // 2. Debug action selectLevel switches to Disco (menu and immediate play) and ignores invalid ids
@@ -579,104 +333,10 @@ describe("mountPaintTheBarRed", () => {
           : { kind: "keyboard-mouse" },
     };
 
-    const byAttr = new Map<string, { dispatch: (type: string) => void }>();
-    const makeClassList = () => {
-      const set = new Set<string>();
-      return {
-        add: (c: string) => set.add(c),
-        remove: (c: string) => set.delete(c),
-        contains: (c: string) => set.has(c),
-        toggle: (c: string, force?: boolean) => {
-          if (force === undefined) {
-            if (set.has(c)) {
-              set.delete(c);
-              return false;
-            }
-            set.add(c);
-            return true;
-          }
-          if (force) set.add(c);
-          else set.delete(c);
-          return force;
-        },
-        toString: () => Array.from(set).join(" "),
-      };
+    const { container, rawContainer } = createDomContainer();
+    const dispatchTo = (datasetKey: string, value: string, type: string): void => {
+      rawContainer.getOne((el) => el.dataset[datasetKey] === value).dispatch(type, { button: 0 });
     };
-
-    const registerDatasetNode = (node: Record<string, unknown>): void => {
-      const ds = node["dataset"] as Record<string, string | undefined>;
-      const dispatch = (type: string): void => {
-        const fn = node["__dispatch"] as ((t: string) => void) | undefined;
-        fn?.(type);
-      };
-      if (ds["menuOption"]) byAttr.set(`menu:${ds["menuOption"]}`, { dispatch });
-      if (ds["pauseOption"]) byAttr.set(`pause:${ds["pauseOption"]}`, { dispatch });
-      if (ds["endOption"]) byAttr.set(`end:${ds["endOption"]}`, { dispatch });
-      if (ds["hudField"] === "pointer-lock-prompt") byAttr.set("pointer-lock", { dispatch });
-    };
-
-    const requestPointerLock = vi.fn();
-    const createDomNode = (tag: string): Record<string, unknown> => {
-      const listeners = new Map<
-        string,
-        ((e: { button: number; stopPropagation: () => void }) => void)[]
-      >();
-      const dataset: Record<string, string | undefined> = {};
-      const children: Record<string, unknown>[] = [];
-      const classList = makeClassList();
-      const node: Record<string, unknown> = {
-        tagName: tag.toUpperCase(),
-        dataset,
-        style: {},
-        classList,
-        children,
-        get className() {
-          return classList.toString();
-        },
-        set className(_v: string) {},
-        textContent: "",
-        width: 0,
-        height: 0,
-        tabIndex: 0,
-        getContext: () => null,
-        requestPointerLock,
-        appendChild: (child: Record<string, unknown>) => {
-          children.push(child);
-          registerDatasetNode(child);
-          return child;
-        },
-        addEventListener: (
-          type: string,
-          fn: (e: { button: number; stopPropagation: () => void }) => void,
-        ) => {
-          const list = listeners.get(type) ?? [];
-          list.push(fn);
-          listeners.set(type, list);
-        },
-        removeEventListener: () => {},
-        remove: () => {},
-        __dispatch: (type: string) => {
-          for (const fn of listeners.get(type) ?? []) {
-            fn({ button: 0, stopPropagation: () => {} });
-          }
-        },
-      };
-      return node;
-    };
-
-    const head = createDomNode("head");
-    const doc = {
-      head,
-      createElement: (tag: string) => {
-        const node = createDomNode(tag);
-        node["ownerDocument"] = doc;
-        return node;
-      },
-    };
-    const containerNode = createDomNode("div");
-    containerNode["ownerDocument"] = doc;
-    containerNode["clientWidth"] = 1280;
-    containerNode["clientHeight"] = 720;
 
     // Install fake window so mountBabylonGame wires resize listener cleanly
     const winListeners = new Map<string, (() => void)[]>();
@@ -702,7 +362,7 @@ describe("mountPaintTheBarRed", () => {
 
     try {
       const handle = mountPaintTheBarRed(
-        containerNode as unknown as HTMLElement,
+        container,
         {
           input: readerWithBinding,
           pollInput: () => readerWithBinding.getSnapshot(),
@@ -723,26 +383,26 @@ describe("mountPaintTheBarRed", () => {
       }
 
       // 2. Exercise HUD menu/pause/end hover, click & pointer-lock callbacks
-      byAttr.get("menu:how-to-play")?.dispatch("mouseenter");
-      byAttr.get("menu:start")?.dispatch("click");
+      dispatchTo("menuOption", "how-to-play", "mouseenter");
+      dispatchTo("menuOption", "start", "click");
       expect(debug.getState()?.["mode"]).toBe("playing");
 
       // Trigger pointer lock prompt click callback
       activeBindingKind = "keyboard";
-      byAttr.get("pointer-lock")?.dispatch("click");
+      dispatchTo("hudField", "pointer-lock-prompt", "click");
 
       // Pause overlay callbacks
       const actions = debug.getActive()?.actions;
       actions?.["setPhase"]?.("paused");
-      byAttr.get("pause:restart")?.dispatch("mouseenter");
-      byAttr.get("pause:resume")?.dispatch("click");
+      dispatchTo("pauseOption", "restart", "mouseenter");
+      dispatchTo("pauseOption", "resume", "click");
       expect(debug.getState()?.["mode"]).toBe("playing");
 
       // End overlay callbacks
       actions?.["setVictory"]?.();
       expect(debug.getState()?.["mode"]).toBe("victory");
-      byAttr.get("end:menu")?.dispatch("mouseenter");
-      byAttr.get("end:menu")?.dispatch("click");
+      dispatchTo("endOption", "menu", "mouseenter");
+      dispatchTo("endOption", "menu", "click");
       expect(debug.getState()?.["mode"]).toBe("menu");
 
       // 3. Exercise ALL debug panel controls (toggle, number, and actions from menu)
@@ -845,8 +505,8 @@ describe("mountPaintTheBarRed", () => {
       // and clears heavy charge without firing a melee swing or igniting the brawl!
       actions?.["resetRun"]?.(false);
       expect(debug.getState()?.["brawlActive"]).toBe(false);
-      byAttr.get("pointer-lock")?.dispatch("mousedown");
-      byAttr.get("pointer-lock")?.dispatch("click");
+      dispatchTo("hudField", "pointer-lock-prompt", "mousedown");
+      dispatchTo("hudField", "pointer-lock-prompt", "click");
       inputCtrl.setHeld({ triggerRight: true });
       debug.invoke("stepFrame");
       inputCtrl.setHeld({});
@@ -891,7 +551,7 @@ describe("mountPaintTheBarRed", () => {
     const debug = new DebugRegistry();
     const inputCtrl = createControllableInput();
     const storage = createMemoryStorage();
-    const { container } = createFakeContainer();
+    const { container } = createDomContainer();
 
     const handle = mountPaintTheBarRed(
       container,
@@ -994,7 +654,7 @@ describe("mountPaintTheBarRed", () => {
     const syncAmbientSpy = vi.spyOn(BarSoundEngine.prototype, "syncAmbient");
     const debug = new DebugRegistry();
     const inputCtrl = createControllableInput();
-    const { container } = createFakeContainer();
+    const { container } = createDomContainer();
 
     try {
       const handle = mountPaintTheBarRed(
@@ -1038,7 +698,7 @@ describe("mountPaintTheBarRed", () => {
     const setMusicStateSpy = vi.spyOn(BarSoundEngine.prototype, "setMusicState");
     const debug = new DebugRegistry();
     const inputCtrl = createControllableInput();
-    const { container } = createFakeContainer();
+    const { container } = createDomContainer();
 
     try {
       const handle = mountPaintTheBarRed(
@@ -1096,116 +756,7 @@ describe("mountPaintTheBarRed", () => {
   });
 
   it("runs progressiveLoading lifecycle with muted scene, overlay updates, post-load input guard, and instant menu level switch", async () => {
-    interface RichFakeNode {
-      tagName: string;
-      className: string;
-      classList: { add(): void; remove(): void; toggle(): void; contains(): boolean };
-      dataset: Record<string, string>;
-      style: Record<string, string>;
-      children: RichFakeNode[];
-      parentNode: RichFakeNode | null;
-      textContent: string;
-      width: number;
-      height: number;
-      tabIndex: number;
-      getContext(): null;
-      requestPointerLock: ReturnType<typeof vi.fn>;
-      addEventListener(type: string, fn: (event: unknown) => void): void;
-      removeEventListener(type: string, fn: (event: unknown) => void): void;
-      appendChild(child: RichFakeNode): RichFakeNode;
-      replaceChildren(...nodes: RichFakeNode[]): void;
-      remove(): void;
-      setAttribute(name: string, value: string): void;
-    }
-
-    const createRichNode = (tag: string): RichFakeNode => {
-      const listeners = new Map<string, ((event: unknown) => void)[]>();
-      const node: RichFakeNode = {
-        tagName: tag.toUpperCase(),
-        className: "",
-        classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
-        dataset: {},
-        style: { width: "", height: "", display: "", touchAction: "", outline: "", cursor: "" },
-        children: [],
-        parentNode: null,
-        textContent: "",
-        width: 0,
-        height: 0,
-        tabIndex: 0,
-        getContext: () => null,
-        requestPointerLock: vi.fn(),
-        addEventListener(type, fn) {
-          const list = listeners.get(type) ?? [];
-          list.push(fn);
-          listeners.set(type, list);
-        },
-        removeEventListener(type, fn) {
-          const list = listeners.get(type);
-          if (!list) return;
-          const idx = list.indexOf(fn);
-          if (idx >= 0) list.splice(idx, 1);
-        },
-        appendChild(child) {
-          child.parentNode = node;
-          node.children.push(child);
-          return child;
-        },
-        replaceChildren(...nodes) {
-          for (const c of node.children) {
-            c.parentNode = null;
-          }
-          node.children.length = 0;
-          for (const next of nodes) {
-            node.appendChild(next);
-          }
-        },
-        remove() {
-          if (!node.parentNode) return;
-          const idx = node.parentNode.children.indexOf(node);
-          if (idx >= 0) {
-            node.parentNode.children.splice(idx, 1);
-          }
-          node.parentNode = null;
-        },
-        setAttribute(name, value) {
-          if (name.startsWith("data-")) {
-            const camel = name.slice(5).replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
-            node.dataset[camel] = value;
-          }
-        },
-      };
-      return node;
-    };
-
-    const findNode = (
-      root: RichFakeNode,
-      pred: (n: RichFakeNode) => boolean,
-    ): RichFakeNode | null => {
-      if (pred(root)) return root;
-      for (const child of root.children) {
-        const hit = findNode(child, pred);
-        if (hit) return hit;
-      }
-      return null;
-    };
-
-    const head = createRichNode("head");
-    const containerNode = createRichNode("div");
-    const ownerDoc = {
-      head,
-      createElement: createRichNode,
-      createTextNode: (text: string) => {
-        const n = createRichNode("#text");
-        n.textContent = text;
-        return n;
-      },
-      getElementById: () => null,
-    };
-    Object.assign(containerNode, {
-      clientWidth: 1280,
-      clientHeight: 720,
-      ownerDocument: ownerDoc,
-    });
+    const { container, rawContainer } = createDomContainer();
 
     const yieldResolvers: Array<() => void> = [];
     const yieldFrame = (): Promise<void> =>
@@ -1230,7 +781,7 @@ describe("mountPaintTheBarRed", () => {
     const inputCtrl = createControllableInput();
 
     const handle = mountPaintTheBarRed(
-      containerNode as unknown as HTMLElement,
+      container,
       {
         input: inputCtrl.reader,
         pollInput: () => inputCtrl.reader.getSnapshot(),
@@ -1264,7 +815,7 @@ describe("mountPaintTheBarRed", () => {
     expect(babylonScene?.shadowsEnabled).toBe(false);
     expect(babylonScene?.activeCamera?.layerMask).toBe(0);
 
-    const overlayEl = findNode(containerNode, (n) => n.dataset["overlay"] === "loading");
+    const overlayEl = rawContainer.findOne((n) => n.dataset["overlay"] === "loading");
     expect(overlayEl).not.toBeNull();
     expect(overlayEl?.style["display"]).not.toBe("none");
 
@@ -1276,11 +827,9 @@ describe("mountPaintTheBarRed", () => {
 
     debug.getActive()?.actions?.["setInputMode"]?.("xbox");
     const hintsEl = overlayEl
-      ? findNode(overlayEl, (n) => n.dataset["loadingField"] === "hints")
+      ? overlayEl.findOne((n) => n.dataset["loadingField"] === "hints")
       : null;
-    expect(
-      hintsEl ? findNode(hintsEl, (n) => n.dataset["xboxGlyph"] === "B") : null,
-    ).not.toBeNull();
+    expect(hintsEl ? hintsEl.findOne((n) => n.dataset["xboxGlyph"] === "B") : null).not.toBeNull();
     debug.getActive()?.actions?.["setInputMode"]?.(null);
 
     // Drain yielded frames until progressive startup completes
@@ -1344,7 +893,7 @@ describe("mountPaintTheBarRed", () => {
     const debug1 = new DebugRegistry();
     const returnToLauncher1 = vi.fn();
     const inputCtrl1 = createControllableInput();
-    const { container: container1 } = createFakeContainer();
+    const { container: container1 } = createDomContainer();
 
     const handle1 = mountPaintTheBarRed(
       container1,
@@ -1384,7 +933,7 @@ describe("mountPaintTheBarRed", () => {
     const debug2 = new DebugRegistry();
     const returnToLauncher2 = vi.fn();
     const inputCtrl2 = createControllableInput();
-    const { container: container2 } = createFakeContainer();
+    const { container: container2 } = createDomContainer();
 
     const handle2 = mountPaintTheBarRed(
       container2,
@@ -1463,7 +1012,7 @@ describe("mountPaintTheBarRed", () => {
     let engine1: NullEngine | null = null;
     const debug1 = new DebugRegistry();
     const inputCtrl1 = createControllableInput();
-    const { container: container1 } = createFakeContainer();
+    const { container: container1 } = createDomContainer();
 
     const handle1 = mountPaintTheBarRed(
       container1,
@@ -1526,7 +1075,7 @@ describe("mountPaintTheBarRed", () => {
     let engine2: NullEngine | null = null;
     const debug2 = new DebugRegistry();
     const inputCtrl2 = createControllableInput();
-    const { container: container2 } = createFakeContainer();
+    const { container: container2 } = createDomContainer();
     const initPostSpy = vi
       .spyOn(BarWorldRenderer.prototype, "initPostProcessAndShadows")
       .mockImplementationOnce(() => {

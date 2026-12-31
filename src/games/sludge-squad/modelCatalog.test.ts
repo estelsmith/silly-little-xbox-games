@@ -312,9 +312,9 @@ describe("ToxicModelCatalog", () => {
     const catalog = new ToxicModelCatalog(scene);
 
     expect(TOXIC_MODEL_IDS).toHaveLength(65);
-    expect(catalog.getTotalModelCount()).toBe(65);
-    expect(catalog.areModelsReady()).toBe(true);
-    expect(catalog.getLoadedModelCount()).toBe(0);
+    expect(catalog.getTotalCount()).toBe(65);
+    expect(catalog.isReady()).toBe(true);
+    expect(catalog.getLoadedCount()).toBe(0);
 
     for (const id of [
       "tactical-hands",
@@ -355,7 +355,7 @@ describe("ToxicModelCatalog", () => {
     for (const id of TOXIC_MODEL_IDS) {
       expect(catalog.isLoaded(id)).toBe(false);
       expect(catalog.instantiate(id)).toBeNull();
-      const spec = catalog.getAssetSpec(id);
+      const spec = catalog.getSpec(id)?.asset;
       expect(spec?.id).toBe(id);
       expect(spec?.triangles).toBeGreaterThan(0);
       expect(spec?.bounds.width).toBeGreaterThan(0);
@@ -378,10 +378,10 @@ describe("ToxicModelCatalog", () => {
 
     const catalog = new ToxicModelCatalog(scene, { loader: mockLoader, onAllLoaded });
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
-    expect(catalog.getLoadedModelCount()).toBe(65);
+    expect(catalog.getLoadedCount()).toBe(65);
     expect(mockLoader).toHaveBeenCalledTimes(65);
     expect(onAllLoaded).toHaveBeenCalledOnce();
     expect(NATIVE_PBR_ORGANIC_IDS.size).toBe(28);
@@ -417,7 +417,7 @@ describe("ToxicModelCatalog", () => {
 
     for (const id of TOXIC_MODEL_IDS) {
       expect(catalog.isLoaded(id)).toBe(true);
-      const spec = catalog.getAssetSpec(id);
+      const spec = catalog.getSpec(id)?.asset;
       const container = spec ? containerBySource.get(spec.url) : undefined;
       const activeMat = container?.materials[0];
       expect(activeMat).toBeDefined();
@@ -467,7 +467,7 @@ describe("ToxicModelCatalog", () => {
     );
 
     const catalog = new ToxicModelCatalog(scene, { loader: mockLoader, onAllLoaded });
-    expect(catalog.areModelsReady()).toBe(false);
+    expect(catalog.isReady()).toBe(false);
 
     catalog.dispose();
     for (const resolve of resolvers) {
@@ -499,7 +499,7 @@ describe("ToxicModelCatalog", () => {
     );
 
     const catalog = new ToxicModelCatalog(scene, { loader: mockLoader, onAllLoaded });
-    expect(catalog.areModelsReady()).toBe(false);
+    expect(catalog.isReady()).toBe(false);
 
     // Dispose scene directly without calling catalog.dispose() first
     scene.dispose();
@@ -516,7 +516,7 @@ describe("ToxicModelCatalog", () => {
 
     await new Promise((r) => setTimeout(r, 0));
     expect(onAllLoaded).not.toHaveBeenCalled();
-    expect(catalog.areModelsReady()).toBe(false);
+    expect(catalog.isReady()).toBe(false);
     expect(catalog.instantiate("maverick-truck")).toBeNull();
     for (const spy of disposeSpies) {
       expect(spy).toHaveBeenCalledOnce();
@@ -550,7 +550,7 @@ describe("ToxicModelCatalog", () => {
 
     // Wait for mock models to finish loading & hot-swap all 18 .glb slots
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
     world.rebuildFromModels();
     entities.rebuildFromModels();
@@ -961,7 +961,7 @@ describe("ToxicModelCatalog", () => {
     const vmB = new ToxicViewmodelRenderer(sceneB, camB, catalogB);
 
     await vi.waitFor(() => {
-      expect(catalogB.areModelsReady()).toBe(true);
+      expect(catalogB.isReady()).toBe(true);
     });
     vmB.rebuildFromModels();
     const firstHandsRoot = sceneB.getTransformNodeByName("vm-tactical-hands_root");
@@ -1005,7 +1005,7 @@ describe("ToxicModelCatalog", () => {
     }
 
     // 2. Load .glb models and swap Maverick: fallbacks disposed, .glb front pivots negate steerAngle & wheels keep +spin
-    await catalog.loadProgressive({ batchSize: 65 });
+    await catalog.load().promise;
     entities.rebuildHeroModels();
 
     expect(scene.getTransformNodeByName("fb-mav-wheel-fl-pivot")).toBeNull();
@@ -1048,7 +1048,7 @@ describe("ToxicModelCatalog", () => {
     const viewmodels = new ToxicViewmodelRenderer(scene, camera, catalog);
 
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
     viewmodels.rebuildFromModels();
 
@@ -1252,7 +1252,7 @@ describe("ToxicModelCatalog", () => {
     engine.dispose();
   });
 
-  it("loads models progressively in batches with callbacks and aborts cleanly on mid-load disposal", async () => {
+  it("loads models progressively with callbacks and aborts cleanly on mid-load disposal", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
@@ -1263,24 +1263,22 @@ describe("ToxicModelCatalog", () => {
       autoLoad: false,
       onAllLoaded,
     });
-    expect(catalog.areModelsReady()).toBe(false);
-    expect(catalog.getLoadedModelCount()).toBe(0);
+    expect(catalog.isReady()).toBe(false);
+    expect(catalog.getLoadedCount()).toBe(0);
     expect(mockLoader).not.toHaveBeenCalled();
 
     const progressLog: Array<{ loaded: number; total: number; id: CatalogModelId }> = [];
-    const yieldFrame = vi.fn(() => Promise.resolve());
 
-    const completed = await catalog.loadProgressive({
-      batchSize: 3,
-      yieldFrame,
+    const completed = await catalog.load({
+      concurrency: 3,
       onModelLoaded: (loaded, total, id) => {
         progressLog.push({ loaded, total, id });
       },
-    });
+    }).promise;
 
     expect(completed).toBe(true);
-    expect(catalog.areModelsReady()).toBe(true);
-    expect(catalog.getLoadedModelCount()).toBe(65);
+    expect(catalog.isReady()).toBe(true);
+    expect(catalog.getLoadedCount()).toBe(65);
     expect(mockLoader).toHaveBeenCalledTimes(65);
     expect(onAllLoaded).toHaveBeenCalledOnce();
     expect(HORDE_AND_PROP_IDS.has("frag-grenade")).toBe(false);
@@ -1288,8 +1286,6 @@ describe("ToxicModelCatalog", () => {
     expect(progressLog[0]?.loaded).toBe(1);
     expect(progressLog[64]?.loaded).toBe(65);
     expect(progressLog.every((p) => p.total === 65)).toBe(true);
-    // 65 models in batches of 3 -> 22 batches -> 21 inter-batch yields
-    expect(yieldFrame).toHaveBeenCalledTimes(21);
 
     catalog.dispose();
 
@@ -1305,12 +1301,12 @@ describe("ToxicModelCatalog", () => {
       return Promise.resolve();
     });
 
-    const abortedResult = await catalogAborted.loadProgressive({
-      batchSize: 3,
+    const abortedResult = await catalogAborted.load({
+      concurrency: 3,
       yieldFrame: abortingYield,
-    });
+    }).promise;
     expect(abortedResult).toBe(false);
-    expect(catalogAborted.areModelsReady()).toBe(false);
+    expect(catalogAborted.isReady()).toBe(false);
     expect(onAllLoadedAborted).not.toHaveBeenCalled();
     expect(abortingYield).toHaveBeenCalledOnce();
 
@@ -1368,7 +1364,7 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getMeshByName("proj-fireball-0")?.getClassName()).toBe("InstancedMesh");
     expect(scene.getMeshByName("proj-acid-spit-0")?.getClassName()).toBe("InstancedMesh");
 
-    await catalog.loadProgressive({ batchSize: 6 });
+    await catalog.load().promise;
 
     // Staggered hero + frag grenade + per-kind zombie pool staging
     entities.rebuildHeroModels();
@@ -1629,7 +1625,7 @@ describe("ToxicModelCatalog", () => {
     });
     const entities = new ToxicEntitiesRenderer(scene, catalog);
 
-    await catalog.loadProgressive({ batchSize: 65 });
+    await catalog.load().promise;
     entities.rebuildFromModels();
 
     // Activate shader warmup: 1 representative slot of each zombie archetype, boss, drone, tracer, explosion, mist, puddle
@@ -1706,7 +1702,7 @@ describe("ToxicModelCatalog", () => {
       shadowCasterRegistrar: mockRegistrar,
     });
 
-    await catalog.loadProgressive({ batchSize: 65 });
+    await catalog.load().promise;
     entities.rebuildFromModels();
 
     // Zero zombies, drone, or range targets registered as shadow casters (only Maverick, Boss, Fortifications)
@@ -1767,7 +1763,7 @@ describe("ToxicModelCatalog", () => {
       },
     });
 
-    await catalog.loadProgressive({ batchSize: 65 });
+    await catalog.load().promise;
     entities.rebuildFromModels();
 
     // 1. Maverick roof HMG flash is a multi-plane TransformNode rig (ZERO CreateSphere yellow balls, excluded from shadow casters)
@@ -1935,10 +1931,10 @@ describe("ToxicModelCatalog", () => {
 
     const catalog = new ToxicModelCatalog(scene, { loader: customLoader });
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
-    const propSpec = catalog.getAssetSpec("jersey-barrier");
+    const propSpec = catalog.getSpec("jersey-barrier")?.asset;
     const propContainer = propSpec ? containerBySource.get(propSpec.url) : undefined;
     const wetStd = propContainer?.materials[0] as StandardMaterial | undefined;
     const skinStd = propContainer?.materials[1] as StandardMaterial | undefined;
@@ -1963,7 +1959,7 @@ describe("ToxicModelCatalog", () => {
     expect(clothStd?.specularColor.r ?? 0).toBeCloseTo(0.04, 2);
 
     // Hunyuan3D organic matte PBR models retain native PBRMaterial and clamp untextured scalar roughness >= 0.45
-    const roamerSpec = catalog.getAssetSpec("zombie-roamer");
+    const roamerSpec = catalog.getSpec("zombie-roamer")?.asset;
     const roamerContainer = roamerSpec ? containerBySource.get(roamerSpec.url) : undefined;
     const roamerMat0 = roamerContainer?.materials[0] as PBRMaterial | undefined;
     const roamerMat1 = roamerContainer?.materials[1] as PBRMaterial | undefined;
@@ -1990,7 +1986,7 @@ describe("ToxicModelCatalog", () => {
     });
     const entities = new ToxicEntitiesRenderer(scene, catalog);
 
-    await catalog.loadProgressive({ batchSize: 65 });
+    await catalog.load().promise;
     entities.rebuildFromModels();
 
     // 1. Warmup stages all new E1 VFX rigs & pools, then cleanly disables them
@@ -2545,7 +2541,7 @@ describe("ToxicModelCatalog", () => {
     expect(rangeSparkMat0?.alphaMode).toBe(Constants.ALPHA_ADD);
 
     // 2. Load all 41 models & swap hero/fortification rigs
-    await catalog.loadProgressive({ batchSize: 65 });
+    await catalog.load().promise;
     entities.rebuildHeroModels();
 
     // Maverick Roof HMG Turret (.glb): fallbacks disposed, TurretPitch & BarrelL/R bound
@@ -2904,7 +2900,7 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getMeshByName("goon-slam-ring-0")?.isEnabled()).toBe(true);
 
     // 2. Load all 41 models and hot-swap Goon + Floodlight Generator rigs
-    await catalog.loadProgressive({ batchSize: 65 });
+    await catalog.load().promise;
     entities.rebuildFromModels();
 
     // Goon .glb rig: CrystalCrown bound, arms raised overhead on goon-slam-windup, slam lunge on goon-slam-recover
@@ -3119,7 +3115,7 @@ describe("ToxicModelCatalog", () => {
     const entities = new ToxicEntitiesRenderer(scene, catalog);
 
     // Load all 41 models & swap to .glb pools BEFORE any Goon slam occurs (triggers disposeZombieFallbacks())
-    await catalog.loadProgressive({ batchSize: 65 });
+    await catalog.load().promise;
     entities.rebuildFromModels();
     expect(scene.getTransformNodeByName("zombie-slot-0")).toBeNull();
 
@@ -3338,9 +3334,9 @@ describe("ToxicModelCatalog", () => {
     });
 
     const catalog = new ToxicModelCatalog(scene, { loader: mockLoader, autoLoad: false });
-    await catalog.loadProgressive({ batchSize: 65 });
+    await catalog.load().promise;
 
-    const propSpec = catalog.getAssetSpec("jersey-barrier");
+    const propSpec = catalog.getSpec("jersey-barrier")?.asset;
     const zombieRec = propSpec ? recordsBySource.get(propSpec.url) : undefined;
     expect(zombieRec).toBeDefined();
     if (zombieRec) {
@@ -3384,7 +3380,7 @@ describe("ToxicModelCatalog", () => {
 
     // All 16 Hunyuan3D organic PBR models keep native PBRMaterial & every texture (albedo/bump/metallic/ambient) with anisotropy=4
     for (const organicId of NATIVE_PBR_ORGANIC_IDS) {
-      const heroSpec = catalog.getAssetSpec(organicId);
+      const heroSpec = catalog.getSpec(organicId)?.asset;
       const heroRec = heroSpec ? recordsBySource.get(heroSpec.url) : undefined;
       expect(heroRec).toBeDefined();
       if (heroRec) {
@@ -3547,7 +3543,7 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getTransformNodeByName("hub-leon-npc-root")?.isEnabled()).toBe(true);
 
     // Load all 41 models & hot-swap Leon NPC, 4 Commando rigs, and 3-tint Roamer pool
-    await catalog.loadProgressive({ batchSize: 65 });
+    await catalog.load().promise;
     world.rebuildFromModels();
     entities.rebuildHeroModels();
     entities.buildZombieModelPoolForKind("roamer");
@@ -3866,7 +3862,7 @@ describe("ToxicModelCatalog", () => {
 
     const catalog = new ToxicModelCatalog(scene, { loader, autoLoad: false });
     const entities = new ToxicEntitiesRenderer(scene, catalog);
-    await catalog.loadProgressive({ batchSize: 65 });
+    await catalog.load().promise;
     entities.buildZombieModelPoolForKind("roamer");
 
     // Exactly 2 cloned templates (crimson & denim) — never 9 templates across ArmL/ArmR/olive!
@@ -3913,7 +3909,7 @@ describe("ToxicModelCatalog", () => {
     const entities = new ToxicEntitiesRenderer(scene, catalog);
     const initialLightCount = scene.lights.length;
 
-    await catalog.loadProgressive({ batchSize: 65 });
+    await catalog.load().promise;
     entities.rebuildFromModels();
 
     sim.startMission("strike");
@@ -4235,7 +4231,7 @@ describe("ToxicModelCatalog", () => {
     const catalog = new ToxicModelCatalog(scene, { loader: organicLoader, autoLoad: false });
     const world = new ToxicWorldRenderer(scene, sim.world, catalog);
     const entities = new ToxicEntitiesRenderer(scene, catalog);
-    await catalog.loadProgressive({ batchSize: 65 });
+    await catalog.load().promise;
     world.rebuildFromModels();
     entities.rebuildFromModels();
 
@@ -4412,11 +4408,11 @@ describe("ToxicModelCatalog", () => {
 
     const catalog = new ToxicModelCatalog(scene, { loader: wrappedLoader });
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
-    expect(catalog.getTotalModelCount()).toBe(65);
-    expect(catalog.getLoadedModelCount()).toBe(65);
+    expect(catalog.getTotalCount()).toBe(65);
+    expect(catalog.getLoadedCount()).toBe(65);
     expect(wrappedLoader).toHaveBeenCalledTimes(65);
     expect(loadCountByUrl.size).toBe(65);
     for (const count of loadCountByUrl.values()) {
@@ -4424,7 +4420,7 @@ describe("ToxicModelCatalog", () => {
     }
 
     for (const id of ["zombie-spitter", "zombie-snare", "commando-astrid", "npc-leon"] as const) {
-      expect(catalog.getAssetSpec(id)?.url).toContain(id);
+      expect(catalog.getSpec(id)?.asset.url).toContain(id);
     }
 
     // Disposing catalog (even twice) must dispose every unique AssetContainer exactly once
@@ -4444,7 +4440,7 @@ describe("ToxicModelCatalog", () => {
     const scene = new Scene(engine);
     const catalog = new ToxicModelCatalog(scene, { loader: createMockAssetLoader() });
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
     const valleyLayout = createToxicWorldLayout();
@@ -4583,7 +4579,7 @@ describe("ToxicModelCatalog", () => {
 
     const catalog = new ToxicModelCatalog(scene, { loader: mockLoader });
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
     // Template container animationGroups must be stopped on load
@@ -5072,7 +5068,7 @@ describe("Sludge Squad compiled character animation", () => {
     }
   });
 
-  it("supports Tier-1 subset loadProgressive and prioritized Tier-2 startBackgroundStream with concurrency cap and clean disposal", async () => {
+  it("supports a Tier-1 subset load and a prioritized Tier-2 load with concurrency cap and clean disposal", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
 
@@ -5092,18 +5088,18 @@ describe("Sludge Squad compiled character animation", () => {
       onAllLoaded,
     });
 
-    // 1. Load only Tier-1 via concurrent queue -> areModelsReady stays false until Tier-2 completes
-    const tier1Ok = await catalog.loadProgressive({
+    // 1. Load only Tier-1 via concurrent queue -> isReady stays false until Tier-2 completes
+    const tier1Ok = await catalog.load({
       ids: TIER1_HUB_MODEL_IDS,
       concurrency: 6,
-    });
+    }).promise;
     expect(tier1Ok).toBe(true);
-    expect(catalog.areIdsLoaded(TIER1_HUB_MODEL_IDS)).toBe(true);
-    expect(catalog.getLoadedModelCount()).toBe(TIER1_HUB_MODEL_IDS.length);
-    expect(catalog.areModelsReady()).toBe(false);
+    expect(TIER1_HUB_MODEL_IDS.every((id) => catalog.isLoaded(id))).toBe(true);
+    expect(catalog.getLoadedCount()).toBe(TIER1_HUB_MODEL_IDS.length);
+    expect(catalog.isReady()).toBe(false);
     expect(onAllLoaded).not.toHaveBeenCalled();
 
-    const remaining = catalog.getRemainingModelIds();
+    const remaining = catalog.getRemainingIds();
     expect(remaining.length).toBe(TOXIC_MODEL_IDS.length - TIER1_HUB_MODEL_IDS.length);
 
     // 2. Stream remaining Tier-2 models with explicit concurrency & prioritize() verification
@@ -5133,10 +5129,10 @@ describe("Sludge Squad compiled character animation", () => {
       autoLoad: false,
     });
 
-    const stream = gatedCatalog.startBackgroundStream(
-      ["zombie-roamer", "zombie-sprinter", "zombie-nuker", "slob-boss", "extraction-chopper"],
-      { concurrency: 2 },
-    );
+    const stream = gatedCatalog.load({
+      ids: ["zombie-roamer", "zombie-sprinter", "zombie-nuker", "slob-boss", "extraction-chopper"],
+      concurrency: 2,
+    });
     expect(maxInFlight).toBe(2);
     expect(startOrder).toEqual(["zombie-roamer", "zombie-sprinter"]);
     // Prioritize extraction-chopper ahead of zombie-nuker and slob-boss
@@ -5158,11 +5154,11 @@ describe("Sludge Squad compiled character animation", () => {
     pendingGate.clear();
     expect(await stream.promise).toBe(false);
 
-    // Finish Tier-2 on main catalog -> flips areModelsReady() & fires onAllLoaded once
-    const tier2Stream = catalog.startBackgroundStream(remaining, { concurrency: 4 });
+    // Finish Tier-2 on main catalog -> flips isReady() & fires onAllLoaded once
+    const tier2Stream = catalog.load({ ids: remaining, concurrency: 4 });
     expect(await tier2Stream.promise).toBe(true);
-    expect(catalog.areModelsReady()).toBe(true);
-    expect(catalog.getLoadedModelCount()).toBe(TOXIC_MODEL_IDS.length);
+    expect(catalog.isReady()).toBe(true);
+    expect(catalog.getLoadedCount()).toBe(TOXIC_MODEL_IDS.length);
     expect(onAllLoaded).toHaveBeenCalledOnce();
 
     deferredCatalog.dispose();

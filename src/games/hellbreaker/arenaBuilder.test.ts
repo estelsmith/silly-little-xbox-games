@@ -523,7 +523,7 @@ describe("HellbreakerArenaBuilder", () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const catalog = new HellbreakerModelCatalog(scene, { loader: createArenaMockLoader() });
-    await catalog.ensureAllLoaded();
+    await catalog.load().promise;
 
     const arena = new HellbreakerArenaBuilder(scene, catalog);
 
@@ -581,7 +581,7 @@ describe("HellbreakerArenaBuilder", () => {
     const arena = new HellbreakerArenaBuilder(scene, catalog);
     arena.setTitleDioramaVisible(true);
 
-    const loadAllPromise = catalog.ensureAllLoaded();
+    const loadAllPromise = catalog.load({ concurrency: catalog.getTotalCount() }).promise;
     // Flush microtasks so prop-brazier resolves while remaining 21 models stay pending
     await Promise.resolve();
     await Promise.resolve();
@@ -907,7 +907,7 @@ describe("HellbreakerArenaBuilder", () => {
     const arena = new HellbreakerArenaBuilder(scene, catalog);
     arena.setTitleDioramaVisible(true);
 
-    await catalog.ensureAllLoaded();
+    await catalog.load().promise;
     arena.onModelsLoaded();
 
     expect(arena.isTitleDioramaAnimated()).toBe(true);

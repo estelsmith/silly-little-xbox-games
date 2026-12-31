@@ -7,6 +7,7 @@ import {
 } from "../../shared/babylonLoading.ts";
 import { createEmptyActionMap, type ActionMap, type InputSnapshot } from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
+import { PointerLockController } from "../../shared/pointerLock.ts";
 import type { CustomGameContext, GameRuntimeHandle } from "../../shared/types.ts";
 import {
   BACKPACK_TIERS,
@@ -58,19 +59,6 @@ export interface ImDigginYourHoleOptions {
   readonly progressiveLoading?: boolean;
   readonly yieldFrame?: () => Promise<void>;
   readonly modelLoader?: ModelContainerLoader;
-}
-
-function exitPointerLockIfOwned(canvas: HTMLCanvasElement): void {
-  if (typeof document === "undefined") {
-    return;
-  }
-  try {
-    if (document.pointerLockElement === canvas && typeof document.exitPointerLock === "function") {
-      document.exitPointerLock();
-    }
-  } catch {
-    // Ignore pointer lock exit failures in restricted contexts
-  }
 }
 
 export function mountImDigginYourHole(
@@ -135,17 +123,6 @@ export function mountImDigginYourHole(
       };
 
       let debugPanelOpen = false;
-      let wasPointerLocked =
-        typeof document !== "undefined" && document.pointerLockElement === canvas;
-      let intentionalPointerUnlock = false;
-      let pointerLockBlocked = false;
-
-      const releasePointerLock = (): void => {
-        if (typeof document !== "undefined" && document.pointerLockElement === canvas) {
-          intentionalPointerUnlock = true;
-          exitPointerLockIfOwned(canvas);
-        }
-      };
 
       const dispatchEvents = (events: readonly SimEvent[]): void => {
         renderer.handleEvents(events);
@@ -221,101 +198,31 @@ export function mountImDigginYourHole(
         }
       };
 
-      const handleCanvasMouseDown = (event: MouseEvent): void => {
-        if (event.button !== 0 || startup.isLoading() || sim.mode !== "playing" || debugPanelOpen) {
-          return;
-        }
-        if (
-          !pointerLockBlocked &&
-          typeof document !== "undefined" &&
-          document.pointerLockElement !== canvas &&
-          typeof canvas.requestPointerLock === "function"
-        ) {
-          sim.digLockUntilRelease = true;
-        }
-      };
-
-      const handleCanvasClick = (): void => {
-        if (startup.isLoading() || sim.mode !== "playing" || debugPanelOpen) {
-          return;
-        }
-        if (
-          typeof document !== "undefined" &&
-          document.pointerLockElement !== canvas &&
-          typeof canvas.requestPointerLock === "function"
-        ) {
-          if (!pointerLockBlocked) {
-            sim.digLockUntilRelease = true;
+      const pointerLock = new PointerLockController({
+        canvas,
+        canAcquire: () => !startup.isLoading() && sim.mode === "playing" && !debugPanelOpen,
+        onLatchChange: (latched) => {
+          sim.digLockUntilRelease = latched;
+        },
+        shouldPauseOnUnlock: () => !debugPanelOpen && !sim.frozen && sim.mode === "playing",
+        onUnlockedByPlayer: () => {
+          sim.setPaused(true);
+          hud.update(context.input.getSnapshot().gamepadConnected);
+        },
+        onMouseMove: (event, locked) => {
+          if (startup.isLoading() || sim.mode !== "playing" || sim.frozen || debugPanelOpen) {
+            return;
           }
-          try {
-            const result: unknown = canvas.requestPointerLock();
-            if (result && typeof (result as Promise<void>).then === "function") {
-              void (result as Promise<void>).then(
-                () => {
-                  pointerLockBlocked = false;
-                },
-                () => {
-                  pointerLockBlocked = true;
-                  sim.digLockUntilRelease = false;
-                },
-              );
-            }
-          } catch {
-            // Headless, WebView2-blocked, or post-Escape cooldown pointer lock rejection
-            pointerLockBlocked = true;
-            sim.digLockUntilRelease = false;
+          const isRightDrag = (event.buttons & 2) !== 0;
+          if (locked || isRightDrag) {
+            const rawX = Number.isFinite(event.movementX) ? event.movementX : 0;
+            const rawY = Number.isFinite(event.movementY) ? event.movementY : 0;
+            const dx = Math.max(-MAX_MOUSE_LOOK_DELTA_PX, Math.min(MAX_MOUSE_LOOK_DELTA_PX, rawX));
+            const dy = Math.max(-MAX_MOUSE_LOOK_DELTA_PX, Math.min(MAX_MOUSE_LOOK_DELTA_PX, rawY));
+            sim.applyMouseLook(dx, dy);
           }
-        }
-      };
-
-      const handlePointerLockError = (): void => {
-        pointerLockBlocked = true;
-        sim.digLockUntilRelease = false;
-      };
-
-      const handlePointerLockChange = (): void => {
-        const isLocked = typeof document !== "undefined" && document.pointerLockElement === canvas;
-        if (wasPointerLocked && !isLocked) {
-          const shouldIgnore =
-            intentionalPointerUnlock || debugPanelOpen || sim.frozen || sim.mode !== "playing";
-          intentionalPointerUnlock = false;
-          if (!shouldIgnore) {
-            sim.setPaused(true);
-            hud.update(context.input.getSnapshot().gamepadConnected);
-          }
-        } else if (isLocked) {
-          intentionalPointerUnlock = false;
-          pointerLockBlocked = false;
-        }
-        wasPointerLocked = isLocked;
-      };
-
-      const handleMouseMove = (event: MouseEvent): void => {
-        if (startup.isLoading() || sim.mode !== "playing" || sim.frozen || debugPanelOpen) {
-          return;
-        }
-        const isLocked = typeof document !== "undefined" && document.pointerLockElement === canvas;
-        const isRightDrag = (event.buttons & 2) !== 0;
-        if (isLocked || isRightDrag) {
-          const rawX = Number.isFinite(event.movementX) ? event.movementX : 0;
-          const rawY = Number.isFinite(event.movementY) ? event.movementY : 0;
-          const dx = Math.max(-MAX_MOUSE_LOOK_DELTA_PX, Math.min(MAX_MOUSE_LOOK_DELTA_PX, rawX));
-          const dy = Math.max(-MAX_MOUSE_LOOK_DELTA_PX, Math.min(MAX_MOUSE_LOOK_DELTA_PX, rawY));
-          sim.applyMouseLook(dx, dy);
-        }
-      };
-
-      if (typeof canvas.addEventListener === "function") {
-        canvas.addEventListener("mousedown", handleCanvasMouseDown);
-        canvas.addEventListener("click", handleCanvasClick);
-      }
-      if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-        document.addEventListener("pointerlockchange", handlePointerLockChange);
-        document.addEventListener("pointerlockerror", handlePointerLockError);
-      }
-      if (typeof window !== "undefined") {
-        window.addEventListener("mousemove", handleMouseMove);
-      }
+        },
+      });
 
       const runProgressiveStartup = async (): Promise<void> => {
         try {
@@ -329,15 +236,9 @@ export function mountImDigginYourHole(
           let wave1Loaded = 0;
           let wave1Total = WAVE1_MODEL_IDS.length;
           let inWave1Stage = false;
-          const wave1Cancelable = {
-            cancel(): void {
-              renderer.cancelWave1ModelLoad();
-            },
-          };
-          startup.trackQueue(wave1Cancelable);
-          const wave1Promise = renderer.startWave1ModelLoad({
+          const wave1 = renderer.startWave1ModelLoad({
             concurrency: 6,
-            onProgress: (loaded, total) => {
+            onModelLoaded: (loaded, total) => {
               wave1Loaded = loaded;
               wave1Total = total;
               if (inWave1Stage && !startup.isCancelled()) {
@@ -350,6 +251,7 @@ export function mountImDigginYourHole(
               }
             },
           });
+          startup.trackQueue(wave1);
 
           // Stage 1 (8% -> 25%): Build backyard environment & signage, yield, then tool fallbacks & VFX pools
           startup.setProgress(0.08, "BUILDING BACKYARD", "Constructing shed, charger & signage...");
@@ -400,8 +302,8 @@ export function mountImDigginYourHole(
             "LOADING 3D MODELS",
             `Streaming backyard props (${String(wave1Loaded)}/${String(wave1Total)})...`,
           );
-          await wave1Promise;
-          startup.untrackQueue(wave1Cancelable);
+          await wave1.promise;
+          startup.untrackQueue(wave1);
           inWave1Stage = false;
           if (startup.isCancelled()) {
             return;
@@ -459,7 +361,7 @@ export function mountImDigginYourHole(
                 return;
               }
               returnedToLauncher = true;
-              releasePointerLock();
+              pointerLock.release();
               context.returnToLauncher();
             },
           })
@@ -477,13 +379,13 @@ export function mountImDigginYourHole(
         sim.update(dtSeconds, activeSnap);
 
         if (sim.returnToLauncherRequested) {
-          releasePointerLock();
+          pointerLock.release();
           context.returnToLauncher();
           return;
         }
 
         if (sim.mode !== "playing") {
-          releasePointerLock();
+          pointerLock.release();
         }
 
         const events = sim.consumeEvents();
@@ -504,7 +406,7 @@ export function mountImDigginYourHole(
         onPanelOpenChange(open: boolean) {
           debugPanelOpen = open;
           if (open) {
-            releasePointerLock();
+            pointerLock.release();
           }
         },
         controls: [
@@ -733,23 +635,8 @@ export function mountImDigginYourHole(
         },
         onDispose(): void {
           startup.dispose();
-          renderer.cancelWave1ModelLoad();
-          if (
-            typeof document !== "undefined" &&
-            typeof document.removeEventListener === "function"
-          ) {
-            document.removeEventListener("pointerlockchange", handlePointerLockChange);
-            document.removeEventListener("pointerlockerror", handlePointerLockError);
-          }
-          releasePointerLock();
+          pointerLock.dispose();
           context.input.setMouseRightAsTriggerLeft?.(true);
-          if (typeof canvas.removeEventListener === "function") {
-            canvas.removeEventListener("mousedown", handleCanvasMouseDown);
-            canvas.removeEventListener("click", handleCanvasClick);
-          }
-          if (typeof window !== "undefined") {
-            window.removeEventListener("mousemove", handleMouseMove);
-          }
           sound.dispose();
           hud.dispose();
           renderer.dispose();

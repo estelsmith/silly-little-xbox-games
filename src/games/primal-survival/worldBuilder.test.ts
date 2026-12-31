@@ -957,7 +957,7 @@ describe("PrimalWorldBuilder", () => {
     const materialCountBeforeUpgrade = scene.materials.length;
 
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
     world.rebuildFromModels();
@@ -2087,7 +2087,7 @@ describe("PrimalWorldBuilder", () => {
 
     // 4. Sync initial nodes + upgrade to compiled .glb -> verify SINGLE-mesh batches (ZERO -q- clones!) & full-capacity buffers
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
     world.rebuildFromModels();
     world.sync(baseSnap, 0.5);
@@ -2440,7 +2440,7 @@ describe("PrimalWorldBuilder", () => {
     // 4. Wait for compiled models -> ZERO ghost primal-grove-* meshes; unified harvestable batches carry ALL grove trees & boulders
     world.sync(baseSnap, 0.5);
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
     world.rebuildFromModels();
     world.sync(baseSnap, 1.0);
@@ -2719,7 +2719,7 @@ describe("PrimalWorldBuilder", () => {
 
       // Staged model upgrades after progressive model streaming (including targeted Tier-2 upgradeLoadedModel)
       expect(world.upgradeLoadedModel("campfire")).toBe(false);
-      await catalog.loadProgressive({ batchSize: 12, yieldFrame: () => Promise.resolve() });
+      await catalog.load({ concurrency: 12, yieldFrame: () => Promise.resolve() }).promise;
       expect(world.upgradeLoadedModel("alien-obelisk")).toBe(true);
       expect(world.upgradeLoadedModel("palm-tree")).toBe(true);
       expect(world.upgradeLoadedModel("campfire")).toBe(true);
@@ -3246,7 +3246,7 @@ describe("PrimalWorldBuilder", () => {
     }
 
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
     const loadsBeforeUpgrade = loadCount.mock.calls.length;
     world.rebuildFromModels();

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { createMemoryStorage } from "./helpers/memoryStorage.ts";
 import {
   createHighScoreStore,
   getSafeStorage,
@@ -7,19 +8,6 @@ import {
   writeStorageJson,
   type StorageLike,
 } from "../src/shared/storage.ts";
-
-function createMemoryStorage(): StorageLike {
-  const store = new Map<string, string>();
-  return {
-    getItem: (key) => store.get(key) ?? null,
-    setItem: (key, value) => {
-      store.set(key, value);
-    },
-    removeItem: (key) => {
-      store.delete(key);
-    },
-  };
-}
 
 describe("shared storage utilities", () => {
   it("reads and writes JSON safely with custom storage", () => {

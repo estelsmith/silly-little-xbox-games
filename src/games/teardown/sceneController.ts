@@ -12,6 +12,7 @@ import {
 import type { GameDebugHandle } from "../../shared/debug.ts";
 import type { InputSnapshot } from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
+import { PointerLockController } from "../../shared/pointerLock.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import type { CustomGameContext } from "../../shared/types.ts";
 import { TeardownAudio } from "./audio.ts";
@@ -184,19 +185,6 @@ function lerpAngle(current: number, target: number, alpha: number): number {
   return current + diff * alpha;
 }
 
-function exitPointerLockIfOwned(canvas: HTMLCanvasElement): void {
-  if (typeof document === "undefined") {
-    return;
-  }
-  try {
-    if (document.pointerLockElement === canvas && typeof document.exitPointerLock === "function") {
-      document.exitPointerLock();
-    }
-  } catch {
-    // Ignore pointer lock errors in headless contexts
-  }
-}
-
 export interface CameraDebugState {
   readonly x: number;
   readonly y: number;
@@ -246,9 +234,7 @@ export class TeardownSceneController {
   private titleOrbitPhase = 0;
 
   // Input guardrails & pointer-lock state
-  private wasPointerLocked = false;
-  private intentionalPointerUnlock = false;
-  private pointerLockBlocked = false;
+  private readonly pointerLock: PointerLockController;
   private interactLockUntilRelease = false;
   private suppressNextPauseToggle = false;
   private postResumeGuardFrames = 0;
@@ -268,13 +254,6 @@ export class TeardownSceneController {
 
   private returnedToLauncher = false;
   private disposed = false;
-
-  // Bound DOM listeners (strictly detached in dispose())
-  private readonly handleCanvasMouseDown: (event: MouseEvent) => void;
-  private readonly handleCanvasClick: () => void;
-  private readonly handlePointerLockChange: () => void;
-  private readonly handlePointerLockError: () => void;
-  private readonly handleDocumentMouseMove: (event: MouseEvent) => void;
 
   constructor(options: TeardownSceneControllerOptions) {
     this.scene = options.scene;
@@ -443,7 +422,7 @@ export class TeardownSceneController {
         this.audio.playUiClick();
         this.isPaused = false;
         this.mapOpen = false;
-        this.releasePointerLock();
+        this.pointerLock.release();
         this.sim.loadMission(this.sim.missionId, {
           sandbox: this.sim.sandbox,
           relaxedTimer: this.sim.relaxedTimer,
@@ -471,96 +450,38 @@ export class TeardownSceneController {
     this.hud = new TeardownHud(options.container, hudActions);
     this.hud.resize(options.fittedWidth, options.fittedHeight);
 
-    this.wasPointerLocked = this.isPointerLocked();
-
-    // 4. DOM event handlers (pointer lock and locked mouse look)
-    this.handleCanvasMouseDown = (event: MouseEvent): void => {
-      if (event.button !== 0 || !this.canAcquirePointerLock()) {
-        return;
-      }
-      this.audio.unlock();
-      if (
-        !this.pointerLockBlocked &&
-        typeof document !== "undefined" &&
-        document.pointerLockElement !== this.canvas &&
-        typeof this.canvas.requestPointerLock === "function"
-      ) {
-        this.interactLockUntilRelease = true;
-      }
-    };
-
-    this.handleCanvasClick = (): void => {
-      if (!this.canAcquirePointerLock()) {
-        return;
-      }
-      this.audio.unlock();
-      this.requestCanvasPointerLock();
-    };
-
-    this.handlePointerLockError = (): void => {
-      this.pointerLockBlocked = true;
-      this.interactLockUntilRelease = false;
-    };
-
-    this.handlePointerLockChange = (): void => {
-      const locked = this.isPointerLocked();
-      if (this.wasPointerLocked && !locked) {
-        const shouldIgnore =
-          this.intentionalPointerUnlock ||
-          this.startup.isLoading() ||
-          this.debugPanelPaused ||
-          this.frozen ||
-          this.sim.mode !== "playing" ||
-          this.isPaused ||
-          this.mapOpen;
-        this.intentionalPointerUnlock = false;
-        if (!shouldIgnore) {
-          this.isPaused = true;
-          this.suppressNextPauseToggle = true;
-          this.pendingMouseYaw = 0;
-          this.pendingMousePitch = 0;
-          this.syncPresentation(0, []);
-        }
-      } else if (locked) {
-        this.intentionalPointerUnlock = false;
-        this.pointerLockBlocked = false;
+    // 4. Pointer lock and locked mouse look
+    this.pointerLock = new PointerLockController({
+      canvas: this.canvas,
+      canAcquire: () =>
+        !this.startup.isLoading() &&
+        this.sim.mode === "playing" &&
+        !this.isPaused &&
+        !this.mapOpen &&
+        !this.debugPanelPaused,
+      onLatchChange: (latched) => {
+        this.interactLockUntilRelease = latched;
+      },
+      onBeforeAcquire: () => {
+        this.audio.unlock();
+      },
+      shouldPauseOnUnlock: () => this.isLivePlay(),
+      onUnlockedByPlayer: () => {
+        this.isPaused = true;
+        this.suppressNextPauseToggle = true;
+        this.pendingMouseYaw = 0;
+        this.pendingMousePitch = 0;
+        this.syncPresentation(0, []);
+      },
+      onLocked: () => {
         this.syncHudOnly();
-      }
-      this.wasPointerLocked = locked;
-    };
-
-    this.handleDocumentMouseMove = (event: MouseEvent): void => {
-      if (
-        !this.isPointerLocked() ||
-        this.startup.isLoading() ||
-        this.debugPanelPaused ||
-        this.frozen ||
-        this.sim.mode !== "playing" ||
-        this.isPaused ||
-        this.mapOpen
-      ) {
-        return;
-      }
-      const dx = event.movementX;
-      const dy = event.movementY;
-      if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
-        return;
-      }
-      this.pendingMouseYaw +=
-        clamp(dx, -MAX_MOUSE_DELTA_PX, MAX_MOUSE_DELTA_PX) * MOUSE_LOOK_SENSITIVITY;
-      this.pendingMousePitch +=
-        clamp(dy, -MAX_MOUSE_DELTA_PX, MAX_MOUSE_DELTA_PX) * MOUSE_LOOK_SENSITIVITY;
-    };
-
-    if (typeof this.canvas.addEventListener === "function") {
-      this.canvas.addEventListener("mousedown", this.handleCanvasMouseDown);
-      this.canvas.addEventListener("click", this.handleCanvasClick);
-    }
-    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-      document.addEventListener("pointerlockchange", this.handlePointerLockChange);
-      document.addEventListener("pointerlockerror", this.handlePointerLockError);
-      document.addEventListener("mousemove", this.handleDocumentMouseMove);
-    }
+      },
+      onMouseMove: (event, locked) => {
+        if (locked && this.isLivePlay()) {
+          this.addMouseLook(event.movementX, event.movementY);
+        }
+      },
+    });
 
     // 5. Register GameDebugHandle synchronously
     this.context.debug?.register(this.createDebugHandle());
@@ -603,7 +524,7 @@ export class TeardownSceneController {
 
   private async runProgressiveStartup(): Promise<void> {
     const { yielder } = this.startup;
-    let modelLoadHandle: ReturnType<TeardownModelCatalog["loadModels"]> | null = null;
+    let modelLoadHandle: ReturnType<TeardownModelCatalog["load"]> | null = null;
 
     try {
       // Stage 0 (0% -> 10%): Paint Frame 0 opaque overlay, then kick off 12-GLB concurrent fetch
@@ -613,10 +534,10 @@ export class TeardownSceneController {
         return;
       }
 
-      const totalModels = this.catalog.getTotalModelCount();
-      let modelsLoaded = this.catalog.getLoadedModelCount();
+      const totalModels = this.catalog.getTotalCount();
+      let modelsLoaded = this.catalog.getLoadedCount();
       let inModelAwaitStage = false;
-      modelLoadHandle = this.catalog.loadModels({
+      modelLoadHandle = this.catalog.load({
         concurrency: 6,
         onModelLoaded: (loaded, total) => {
           modelsLoaded = loaded;
@@ -738,18 +659,26 @@ export class TeardownSceneController {
     return "none";
   }
 
-  private isPointerLocked(): boolean {
-    return typeof document !== "undefined" && document.pointerLockElement === this.canvas;
-  }
-
-  private canAcquirePointerLock(): boolean {
+  /** Gameplay is on screen and running: no loading, pause, map, or debug freeze. */
+  private isLivePlay(): boolean {
     return (
       !this.startup.isLoading() &&
+      !this.debugPanelPaused &&
+      !this.frozen &&
       this.sim.mode === "playing" &&
       !this.isPaused &&
-      !this.mapOpen &&
-      !this.debugPanelPaused
+      !this.mapOpen
     );
+  }
+
+  private addMouseLook(dx: number, dy: number): void {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+      return;
+    }
+    this.pendingMouseYaw +=
+      clamp(dx, -MAX_MOUSE_DELTA_PX, MAX_MOUSE_DELTA_PX) * MOUSE_LOOK_SENSITIVITY;
+    this.pendingMousePitch +=
+      clamp(dy, -MAX_MOUSE_DELTA_PX, MAX_MOUSE_DELTA_PX) * MOUSE_LOOK_SENSITIVITY;
   }
 
   private getActiveInputMode(): InputMode {
@@ -757,51 +686,6 @@ export class TeardownSceneController {
       "keyboard-mouse"
       ? "keyboard-mouse"
       : "xbox";
-  }
-
-  private releasePointerLock(): void {
-    if (this.isPointerLocked()) {
-      this.intentionalPointerUnlock = true;
-      exitPointerLockIfOwned(this.canvas);
-    }
-  }
-
-  private requestCanvasPointerLock(): void {
-    if (!this.canAcquirePointerLock()) {
-      return;
-    }
-    if (
-      typeof document !== "undefined" &&
-      document.pointerLockElement !== this.canvas &&
-      typeof this.canvas.requestPointerLock === "function"
-    ) {
-      if (!this.pointerLockBlocked) {
-        this.interactLockUntilRelease = true;
-      }
-      try {
-        const result: unknown = this.canvas.requestPointerLock();
-        if (result && typeof (result as Promise<void>).then === "function") {
-          void (result as Promise<void>).then(
-            () => {
-              if (this.disposed) {
-                return;
-              }
-              this.pointerLockBlocked = false;
-            },
-            () => {
-              if (this.disposed) {
-                return;
-              }
-              this.pointerLockBlocked = true;
-              this.interactLockUntilRelease = false;
-            },
-          );
-        }
-      } catch {
-        this.pointerLockBlocked = true;
-        this.interactLockUntilRelease = false;
-      }
-    }
   }
 
   private latchIfTriggerHeld(): void {
@@ -845,7 +729,7 @@ export class TeardownSceneController {
     }
     this.returnedToLauncher = true;
     this.startup.abort();
-    this.releasePointerLock();
+    this.pointerLock.release();
     this.context.returnToLauncher();
   }
 
@@ -942,7 +826,7 @@ export class TeardownSceneController {
             );
             saveTeardownSave(this.saveData, this.storage);
           }
-          this.releasePointerLock();
+          this.pointerLock.release();
           break;
         case "mission-failed":
           this.addCameraShake(0.03, 0.24);
@@ -951,7 +835,7 @@ export class TeardownSceneController {
             strongMagnitude: 0.9,
             weakMagnitude: 0.6,
           });
-          this.releasePointerLock();
+          this.pointerLock.release();
           break;
         case "spray-painted":
         case "vehicle-enter":
@@ -1175,7 +1059,7 @@ export class TeardownSceneController {
     const hudSnap = this.sim.getHudSnapshot(
       overlay,
       this.getActiveInputMode(),
-      this.isPointerLocked(),
+      this.pointerLock.isLocked(),
       this.saveData.missions,
     );
     this.hud.update(hudSnap, this.sim);
@@ -1188,7 +1072,7 @@ export class TeardownSceneController {
 
     const overlay = this.getActiveOverlay();
     if (this.sim.mode !== "playing" || overlay !== "none" || this.debugPanelPaused) {
-      this.releasePointerLock();
+      this.pointerLock.release();
     }
 
     if (this.sim.worldRevision !== this.lastWorldRevision) {
@@ -1308,7 +1192,7 @@ export class TeardownSceneController {
             this.postResumeGuardFrames = 1;
             this.latchIfTriggerHeld();
           } else {
-            this.releasePointerLock();
+            this.pointerLock.release();
           }
         }
         this.audio.playUiClick();
@@ -1321,7 +1205,7 @@ export class TeardownSceneController {
       if (!this.isPaused && inputSnap.justPressed.actionTertiary) {
         this.mapOpen = !this.mapOpen;
         if (this.mapOpen) {
-          this.releasePointerLock();
+          this.pointerLock.release();
         } else {
           this.postResumeGuardFrames = 1;
           this.latchIfTriggerHeld();
@@ -1524,7 +1408,7 @@ export class TeardownSceneController {
       onPanelOpenChange: (open: boolean) => {
         this.debugPanelPaused = open;
         if (open) {
-          this.releasePointerLock();
+          this.pointerLock.release();
         }
         if (this.startup.isLoading()) {
           this.syncLoadingHints();
@@ -1642,7 +1526,7 @@ export class TeardownSceneController {
               this.ensurePlayingMode();
               this.isPaused = true;
               this.mapOpen = false;
-              this.releasePointerLock();
+              this.pointerLock.release();
             } else {
               this.isPaused = false;
             }
@@ -1654,7 +1538,7 @@ export class TeardownSceneController {
             this.isPaused = !this.isPaused;
             if (this.isPaused) {
               this.mapOpen = false;
-              this.releasePointerLock();
+              this.pointerLock.release();
             }
             this.syncPresentation(0, []);
           }
@@ -1665,7 +1549,7 @@ export class TeardownSceneController {
               this.ensurePlayingMode();
               this.mapOpen = true;
               this.isPaused = false;
-              this.releasePointerLock();
+              this.pointerLock.release();
             } else {
               this.mapOpen = false;
             }
@@ -1677,7 +1561,7 @@ export class TeardownSceneController {
             this.mapOpen = !this.mapOpen;
             if (this.mapOpen) {
               this.isPaused = false;
-              this.releasePointerLock();
+              this.pointerLock.release();
             }
             this.syncPresentation(0, []);
           }
@@ -1890,11 +1774,11 @@ export class TeardownSceneController {
           mapOpen: this.mapOpen,
           frozen: this.frozen,
           debugPanelPaused: this.debugPanelPaused,
-          modelsReady: !this.startup.isLoading() && this.catalog.areModelsReady(),
-          loadedModels: this.catalog.getLoadedModelCount(),
-          totalModels: this.catalog.getTotalModelCount(),
+          modelsReady: !this.startup.isLoading() && this.catalog.isReady(),
+          loadedModels: this.catalog.getLoadedCount(),
+          totalModels: this.catalog.getTotalCount(),
           activeLights: this.worldRenderer.getActiveLightCount(),
-          pointerLocked: this.isPointerLocked(),
+          pointerLocked: this.pointerLock.isLocked(),
           inputMode: this.getActiveInputMode(),
           camera: this.getCamera(),
         };
@@ -1913,17 +1797,7 @@ export class TeardownSceneController {
 
     this.startup.dispose();
 
-    if (typeof this.canvas.removeEventListener === "function") {
-      this.canvas.removeEventListener("mousedown", this.handleCanvasMouseDown);
-      this.canvas.removeEventListener("click", this.handleCanvasClick);
-    }
-    if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
-      document.removeEventListener("pointerlockchange", this.handlePointerLockChange);
-      document.removeEventListener("pointerlockerror", this.handlePointerLockError);
-      document.removeEventListener("mousemove", this.handleDocumentMouseMove);
-    }
-
-    this.releasePointerLock();
+    this.pointerLock.dispose();
     this.context.input.setMouseRightAsTriggerLeft?.(true);
     this.context.debug?.unregister(GAME_ID);
 

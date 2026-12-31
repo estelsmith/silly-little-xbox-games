@@ -11,6 +11,7 @@ import {
 } from "../../shared/babylonLoading.ts";
 import type { GameDebugHandle } from "../../shared/debug.ts";
 import type { InputSnapshot } from "../../shared/input.ts";
+import { PointerLockController } from "../../shared/pointerLock.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import type { CustomGameContext } from "../../shared/types.ts";
 import { HellbreakerAudio } from "./audio.ts";
@@ -269,19 +270,6 @@ function selectWeaponFromStick(aimX: number, aimY: number): WeaponId | null {
   return WEAPON_ORDER[idx] ?? null;
 }
 
-function exitPointerLockIfOwned(canvas: HTMLCanvasElement): void {
-  if (typeof document === "undefined") {
-    return;
-  }
-  try {
-    if (document.pointerLockElement === canvas && typeof document.exitPointerLock === "function") {
-      document.exitPointerLock();
-    }
-  } catch {
-    // Ignore pointer lock errors in headless contexts
-  }
-}
-
 export interface HellbreakerSceneControllerOptions {
   readonly scene: Scene;
   readonly canvas: HTMLCanvasElement;
@@ -328,9 +316,7 @@ export class HellbreakerSceneController {
   private disposed = false;
 
   // Pointer-lock & input guardrails
-  private wasPointerLocked = false;
-  private intentionalPointerUnlock = false;
-  private pointerLockBlocked = false;
+  private readonly pointerLock: PointerLockController;
   private fireLatchUntilRelease = false;
   private suppressNextPauseToggle = false;
   private postResumeGuardFrames = 0;
@@ -363,13 +349,6 @@ export class HellbreakerSceneController {
   private readonly scratchHudState: Mutable<HellbreakerHudRenderState>;
   private readonly pendingHudEvents: SimEvent[] = [];
 
-  // Bound DOM listeners (strictly detached in dispose())
-  private readonly handleCanvasMouseDown: (event: MouseEvent) => void;
-  private readonly handleCanvasClick: () => void;
-  private readonly handlePointerLockChange: () => void;
-  private readonly handlePointerLockError: () => void;
-  private readonly handleDocumentMouseMove: (event: MouseEvent) => void;
-
   constructor(options: HellbreakerSceneControllerOptions) {
     this.canvas = options.canvas;
     this.container = options.container;
@@ -399,7 +378,7 @@ export class HellbreakerSceneController {
 
     this.sim = new HellbreakerSimulation(startPlaying, initialSliders);
     this.worldRenderer = new HellbreakerWorldRenderer(options.scene, this.camera, {
-      autoPreload: !useProgressiveStartup,
+      managedStreaming: useProgressiveStartup,
     });
     this.audio = new HellbreakerAudio(this.context.getAudioContext);
     this.audio.setCombatActive(startPlaying);
@@ -535,95 +514,36 @@ export class HellbreakerSceneController {
     this.hud = new HellbreakerHud(options.container, hudActions);
     this.hud.resize(options.fittedWidth, options.fittedHeight);
 
-    this.wasPointerLocked = this.isPointerLocked();
-
-    // 3. Pointer lock & locked mouse look listeners
-    this.handleCanvasMouseDown = (event: MouseEvent): void => {
-      if (event.button !== 0 || !this.canAcquirePointerLock()) {
-        return;
-      }
-      this.audio.unlock();
-      if (
-        !this.pointerLockBlocked &&
-        typeof document !== "undefined" &&
-        document.pointerLockElement !== this.canvas &&
-        typeof this.canvas.requestPointerLock === "function"
-      ) {
-        // Latch fire on the lock-acquiring click until LMB is released so clicking to lock never misfires
-        this.fireLatchUntilRelease = true;
-      }
-    };
-
-    this.handleCanvasClick = (): void => {
-      if (!this.canAcquirePointerLock()) {
-        return;
-      }
-      this.audio.unlock();
-      this.requestCanvasPointerLock();
-    };
-
-    this.handlePointerLockError = (): void => {
-      this.pointerLockBlocked = true;
-      this.fireLatchUntilRelease = false;
-    };
-
-    this.handlePointerLockChange = (): void => {
-      const locked = this.isPointerLocked();
-      if (this.wasPointerLocked && !locked) {
-        const shouldIgnore =
-          this.intentionalPointerUnlock ||
-          this.debugPanelPaused ||
-          this.frozen ||
-          this.sim.getMode() !== "playing";
-        this.intentionalPointerUnlock = false;
-        if (!shouldIgnore) {
-          this.sim.setMode("paused");
-          this.audio.setCombatActive(false);
-          this.audio.setMusicState("title");
-          this.suppressNextPauseToggle = true;
-          this.pendingMouseYaw = 0;
-          this.pendingMousePitch = 0;
-          this.resetWeaponWheelHoldState();
-          this.syncPresentation(0, EMPTY_EVENTS);
-        }
-      } else if (locked) {
-        this.intentionalPointerUnlock = false;
-        this.pointerLockBlocked = false;
+    // 3. Pointer lock & locked mouse look
+    this.pointerLock = new PointerLockController({
+      canvas: this.canvas,
+      canAcquire: () => this.isLivePlay() && !this.sim.getLiveView().weaponWheelOpen,
+      onLatchChange: (latched) => {
+        this.fireLatchUntilRelease = latched;
+      },
+      onBeforeAcquire: () => {
+        this.audio.unlock();
+      },
+      shouldPauseOnUnlock: () => this.isLivePlay(),
+      onUnlockedByPlayer: () => {
+        this.sim.setMode("paused");
+        this.audio.setCombatActive(false);
+        this.audio.setMusicState("title");
+        this.suppressNextPauseToggle = true;
+        this.pendingMouseYaw = 0;
+        this.pendingMousePitch = 0;
+        this.resetWeaponWheelHoldState();
+        this.syncPresentation(0, EMPTY_EVENTS);
+      },
+      onLocked: () => {
         this.syncHudOnly();
-      }
-      this.wasPointerLocked = locked;
-    };
-
-    this.handleDocumentMouseMove = (event: MouseEvent): void => {
-      if (
-        !this.isPointerLocked() ||
-        this.debugPanelPaused ||
-        this.frozen ||
-        this.sim.getMode() !== "playing" ||
-        this.sim.getLiveView().weaponWheelOpen
-      ) {
-        return;
-      }
-      const dx = event.movementX;
-      const dy = event.movementY;
-      if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
-        return;
-      }
-      this.pendingMouseYaw +=
-        clamp(dx, -MAX_MOUSE_DELTA_PX, MAX_MOUSE_DELTA_PX) * MOUSE_LOOK_SENSITIVITY;
-      this.pendingMousePitch +=
-        clamp(dy, -MAX_MOUSE_DELTA_PX, MAX_MOUSE_DELTA_PX) * MOUSE_LOOK_SENSITIVITY;
-    };
-
-    if (typeof this.canvas.addEventListener === "function") {
-      this.canvas.addEventListener("mousedown", this.handleCanvasMouseDown);
-      this.canvas.addEventListener("click", this.handleCanvasClick);
-    }
-    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-      document.addEventListener("pointerlockchange", this.handlePointerLockChange);
-      document.addEventListener("pointerlockerror", this.handlePointerLockError);
-      document.addEventListener("mousemove", this.handleDocumentMouseMove);
-    }
+      },
+      onMouseMove: (event, locked) => {
+        if (locked && this.isLivePlay() && !this.sim.getLiveView().weaponWheelOpen) {
+          this.addMouseLook(event.movementX, event.movementY);
+        }
+      },
+    });
 
     // 4. Register GameDebugHandle
     this.context.debug?.register(this.createDebugHandle());
@@ -680,13 +600,18 @@ export class HellbreakerSceneController {
         "STREAMING 3D MODELS",
         `Loading core siege models (0/${String(tier1Total)})...`,
       );
+      let failedModels = 0;
       await this.worldRenderer.loadModelsProgressive({
         ids: TIER1_STARTUP_MODEL_IDS,
         concurrency: MAX_CONCURRENT_MODEL_LOADS,
-        onModelLoaded: (loaded, total) => {
-          if (isCancelled()) {
+        onModelLoaded: (settled, total, _id, ok) => {
+          if (!ok) {
+            failedModels += 1;
+          }
+          if (!ok || isCancelled()) {
             return;
           }
+          const loaded = settled - failedModels;
           const ratio = total > 0 ? loaded / total : 1;
           this.setLoadingProgress(
             0.08 + 0.6 * ratio,
@@ -864,8 +789,8 @@ export class HellbreakerSceneController {
       concurrency: TIER2_BACKGROUND_CONCURRENCY,
       yieldFrame: () =>
         this.isStartupCancelled(scene) ? Promise.resolve() : this.frameYielder.yieldFrame(),
-      onModelLoaded: (_loaded, _total, id) => {
-        if (!this.isStartupCancelled(scene)) {
+      onModelLoaded: (_settled, _total, id, ok) => {
+        if (ok && !this.isStartupCancelled(scene)) {
           this.pendingTier2UpgradeIds.push(id);
         }
       },
@@ -952,17 +877,19 @@ export class HellbreakerSceneController {
     return this.worldRenderer.getLoadedModelCount();
   }
 
-  private isPointerLocked(): boolean {
-    return typeof document !== "undefined" && document.pointerLockElement === this.canvas;
+  /** Combat is running, though the weapon wheel may be open over it. */
+  private isLivePlay(): boolean {
+    return !this.debugPanelPaused && !this.frozen && this.sim.getMode() === "playing";
   }
 
-  private canAcquirePointerLock(): boolean {
-    return (
-      this.sim.getMode() === "playing" &&
-      !this.sim.getLiveView().weaponWheelOpen &&
-      !this.debugPanelPaused &&
-      !this.frozen
-    );
+  private addMouseLook(dx: number, dy: number): void {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+      return;
+    }
+    this.pendingMouseYaw +=
+      clamp(dx, -MAX_MOUSE_DELTA_PX, MAX_MOUSE_DELTA_PX) * MOUSE_LOOK_SENSITIVITY;
+    this.pendingMousePitch +=
+      clamp(dy, -MAX_MOUSE_DELTA_PX, MAX_MOUSE_DELTA_PX) * MOUSE_LOOK_SENSITIVITY;
   }
 
   private getActiveInputMode(): InputMode {
@@ -980,51 +907,6 @@ export class HellbreakerSceneController {
     this.actionTertiaryHoldSec = 0;
     this.actionTertiaryHeldPrev = false;
     this.weaponWheelHovered = null;
-  }
-
-  private releasePointerLock(): void {
-    if (this.isPointerLocked()) {
-      this.intentionalPointerUnlock = true;
-      exitPointerLockIfOwned(this.canvas);
-    }
-  }
-
-  private requestCanvasPointerLock(): void {
-    if (!this.canAcquirePointerLock()) {
-      return;
-    }
-    if (
-      typeof document !== "undefined" &&
-      document.pointerLockElement !== this.canvas &&
-      typeof this.canvas.requestPointerLock === "function"
-    ) {
-      if (!this.pointerLockBlocked) {
-        this.fireLatchUntilRelease = true;
-      }
-      try {
-        const result: unknown = this.canvas.requestPointerLock();
-        if (result && typeof (result as Promise<void>).then === "function") {
-          void (result as Promise<void>).then(
-            () => {
-              if (this.disposed) {
-                return;
-              }
-              this.pointerLockBlocked = false;
-            },
-            () => {
-              if (this.disposed) {
-                return;
-              }
-              this.pointerLockBlocked = true;
-              this.fireLatchUntilRelease = false;
-            },
-          );
-        }
-      } catch {
-        this.pointerLockBlocked = true;
-        this.fireLatchUntilRelease = false;
-      }
-    }
   }
 
   private latchIfTriggerHeld(): void {
@@ -1145,7 +1027,7 @@ export class HellbreakerSceneController {
     this.persistCurrentRun(this.sim.getMode() === "victory");
     this.hud.setControlsGuideOpen(false);
     this.hud.setSlidersPanelOpen(false);
-    this.releasePointerLock();
+    this.pointerLock.release();
     this.waveBannerText = null;
     this.waveBannerTimer = 0;
     this.toastText = null;
@@ -1166,7 +1048,7 @@ export class HellbreakerSceneController {
     }
     this.returnedToLauncher = true;
     this.persistCurrentRun(this.sim.getMode() === "victory");
-    this.releasePointerLock();
+    this.pointerLock.release();
     this.audio.setCombatActive(false);
     this.audio.setMusicState("none");
     this.context.returnToLauncher();
@@ -1383,7 +1265,7 @@ export class HellbreakerSceneController {
         case "run-victory":
           this.rumble(240, 0.5, 0.65);
           this.persistCurrentRun(true);
-          this.releasePointerLock();
+          this.pointerLock.release();
           this.audio.setCombatActive(false);
           this.audio.setMusicState("none");
           break;
@@ -1391,7 +1273,7 @@ export class HellbreakerSceneController {
         case "run-defeat":
           this.rumble(300, 0.92, 0.62);
           this.persistCurrentRun(false);
-          this.releasePointerLock();
+          this.pointerLock.release();
           this.audio.setCombatActive(false);
           this.audio.setMusicState("none");
           break;
@@ -1653,7 +1535,7 @@ export class HellbreakerSceneController {
     const events = this.sim.consumeEvents();
     this.handleSimEvents(events);
     if (modeBefore === "playing" && this.sim.getMode() === "shrine") {
-      this.releasePointerLock();
+      this.pointerLock.release();
       this.resetWeaponWheelHoldState();
       this.audio.playUiConfirm();
       this.syncMusicForLiveState();
@@ -1666,7 +1548,7 @@ export class HellbreakerSceneController {
     state.snapshot = snapshot;
     state.inputMode = this.getActiveInputMode();
     state.records = this.records;
-    state.pointerLocked = this.isPointerLocked();
+    state.pointerLocked = this.pointerLock.isLocked();
     state.muted = this.audio.isMuted();
     state.waveBannerText = this.waveBannerText;
     state.waveBannerTimer = this.waveBannerTimer;
@@ -1792,7 +1674,7 @@ export class HellbreakerSceneController {
         this.audio.setCombatActive(false);
         this.audio.setMusicState("title");
         this.audio.playUiCancel();
-        this.releasePointerLock();
+        this.pointerLock.release();
         this.pendingMouseYaw = 0;
         this.pendingMousePitch = 0;
         this.resetWeaponWheelHoldState();
@@ -1921,7 +1803,7 @@ export class HellbreakerSceneController {
       decodedTextureMB: telemetry.decodedTextureMB,
       controlsGuideOpen: this.hud.isControlsGuideOpen(),
       slidersPanelOpen: this.hud.isSlidersPanelOpen(),
-      pointerLocked: this.isPointerLocked(),
+      pointerLocked: this.pointerLock.isLocked(),
       muted: this.audio.isMuted(),
     };
   }
@@ -1951,7 +1833,7 @@ export class HellbreakerSceneController {
         return;
       }
       if (rawMode !== "playing") {
-        this.releasePointerLock();
+        this.pointerLock.release();
       }
       if (rawMode !== "paused") {
         this.hud.setControlsGuideOpen(false);
@@ -2248,7 +2130,7 @@ export class HellbreakerSceneController {
           );
           const opened = this.sim.openShrine();
           if (opened) {
-            this.releasePointerLock();
+            this.pointerLock.release();
             this.syncMusicForLiveState();
             this.syncPresentation(0, EMPTY_EVENTS);
           }
@@ -2664,7 +2546,7 @@ export class HellbreakerSceneController {
         );
         this.audio.setSuspended(open);
         if (open) {
-          this.releasePointerLock();
+          this.pointerLock.release();
         }
         this.syncHudOnly();
       },
@@ -2686,17 +2568,7 @@ export class HellbreakerSceneController {
     this.frozen = false;
     this.worldRenderer.setAnimationsEnabled(true);
 
-    if (typeof this.canvas.removeEventListener === "function") {
-      this.canvas.removeEventListener("mousedown", this.handleCanvasMouseDown);
-      this.canvas.removeEventListener("click", this.handleCanvasClick);
-    }
-    if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
-      document.removeEventListener("pointerlockchange", this.handlePointerLockChange);
-      document.removeEventListener("pointerlockerror", this.handlePointerLockError);
-      document.removeEventListener("mousemove", this.handleDocumentMouseMove);
-    }
-
-    this.releasePointerLock();
+    this.pointerLock.dispose();
     this.context.input.setMouseRightAsTriggerLeft?.(true);
     this.context.debug?.unregister(GAME_ID);
     this.container.style.cursor = "default";

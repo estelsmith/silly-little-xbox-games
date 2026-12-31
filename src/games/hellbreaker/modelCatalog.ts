@@ -1,18 +1,13 @@
-import type { Light } from "@babylonjs/core/Lights/light";
 import type { Material } from "@babylonjs/core/Materials/material";
 import type { Color3 } from "@babylonjs/core/Maths/math.color";
-import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
-import { runConcurrentQueue, type ConcurrentQueueHandle } from "../../shared/babylonLoading.ts";
+import type { ModelInstance, ModelInstanceOptions } from "../../shared/modelAssets.ts";
 import {
-  createManagedModelAsset,
-  type CompiledModelAsset,
-  type ManagedModelAsset,
-  type ModelContainerLoader,
-  type ModelInstance,
-  type ModelInstanceOptions,
-} from "../../shared/modelAssets.ts";
+  ModelCatalog,
+  type ModelCatalogOptions,
+  type ModelCatalogSpec,
+} from "../../shared/modelCatalog.ts";
 import {
   ENEMY_ATLAN_TITAN_MODEL,
   ENEMY_HELL_KNIGHT_MODEL,
@@ -55,13 +50,7 @@ const PBR_DIRECT_INTENSITY_MIN = 1.48;
 const PBR_ENV_INTENSITY_MIN = 0.92;
 const PBR_SPECULAR_INTENSITY_MIN = 1.05;
 
-interface CatalogEntrySpec {
-  readonly id: HellbreakerModelId;
-  readonly asset: CompiledModelAsset;
-  readonly maxSimultaneousLights: number;
-}
-
-const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
+const CATALOG_SPECS: readonly ModelCatalogSpec<HellbreakerModelId>[] = [
   // Critical Tier-1 Title Vista & Wave 1 models first so default load ordering prioritizes Title & Wave 1
   { id: "slayer-diorama", asset: SLAYER_DIORAMA_MODEL, maxSimultaneousLights: MAX_SCENE_LIGHTS },
   {
@@ -223,360 +212,70 @@ export const TIER1_STARTUP_MODEL_IDS: readonly HellbreakerModelId[] = [
   "pickup-gold",
 ];
 
-export interface ProgressiveModelLoadOptions {
-  /** Sliding-window worker pool concurrency (defaults to `MAX_CONCURRENT_MODEL_LOADS`). */
-  readonly concurrency?: number;
-  /** Optional subset of model IDs to load in this pass (defaults to all remaining models). */
-  readonly ids?: readonly HellbreakerModelId[];
-  readonly yieldFrame?: () => Promise<void>;
-  readonly onModelLoaded?: (loaded: number, total: number, id: HellbreakerModelId) => void;
-}
-
 interface HellbreakerInstanceOptions extends ModelInstanceOptions {
   readonly parent?: TransformNode;
 }
 
 /**
- * Manages two-tier priority sliding-window asynchronous loading, packed PBR material tuning,
- * light-budget capping (<= 4 lights), and instancing for all 31 compiled `.glb` models in `hellbreaker`.
+ * All 31 compiled `.glb` models with packed PBR material tuning and a light budget of at most 4.
+ * Never loads by itself: `HellbreakerSceneController` streams Tier 1 behind the loading screen and
+ * Tier 2 during play.
  */
-export class HellbreakerModelCatalog {
-  static readonly MODEL_IDS: readonly HellbreakerModelId[] = CATALOG_SPECS.map((spec) => spec.id);
-
-  private readonly scene: Scene;
-  private readonly assets = new Map<HellbreakerModelId, ManagedModelAsset>();
-  private readonly maxLightsById = new Map<HellbreakerModelId, number>();
-  private readonly loadedIds = new Set<HellbreakerModelId>();
-  private readonly hasCustomLoader: boolean;
-  private readonly skipNetworkLoad: boolean;
-  private activeLoadPromise: Promise<number> | null = null;
-  private activeQueueHandle: ConcurrentQueueHandle<HellbreakerModelId> | null = null;
-  private disposed = false;
-
-  constructor(scene: Scene, options?: { readonly loader?: ModelContainerLoader }) {
-    this.scene = scene;
-    this.hasCustomLoader = options?.loader !== undefined;
-    const isHeadless = !scene.getEngine().getRenderingCanvas();
-    this.skipNetworkLoad = isHeadless && !this.hasCustomLoader;
-
-    if (scene.isDisposed) {
-      return;
-    }
-
-    for (let i = 0; i < CATALOG_SPECS.length; i += 1) {
-      const spec = CATALOG_SPECS[i];
-      if (!spec) {
-        continue;
-      }
-      this.maxLightsById.set(spec.id, spec.maxSimultaneousLights);
-      this.assets.set(
-        spec.id,
-        createManagedModelAsset(spec.asset, scene, {
-          maxSimultaneousLights: spec.maxSimultaneousLights,
-          optimizeTexturelessPbr: false,
-          ...(options?.loader ? { loader: options.loader } : {}),
-        }),
-      );
-    }
-  }
-
-  private isInactive(): boolean {
-    return this.disposed || this.scene.isDisposed;
-  }
-
-  ensureAllLoaded(): Promise<number> {
-    if (this.isInactive() || this.skipNetworkLoad) {
-      return Promise.resolve(0);
-    }
-    if (this.loadedIds.size >= this.assets.size) {
-      return Promise.resolve(this.loadedIds.size);
-    }
-    const defaultConcurrency = this.hasCustomLoader ? this.assets.size : MAX_CONCURRENT_MODEL_LOADS;
-    if (this.activeLoadPromise !== null) {
-      return this.activeLoadPromise.then(() =>
-        this.isInactive()
-          ? 0
-          : this.loadedIds.size >= this.assets.size
-            ? this.loadedIds.size
-            : this.loadProgressive({ concurrency: defaultConcurrency }),
-      );
-    }
-    return this.loadProgressive({ concurrency: defaultConcurrency });
-  }
-
-  preloadAll(): Promise<number> {
-    return this.ensureAllLoaded();
-  }
-
-  async loadProgressive(options: ProgressiveModelLoadOptions = {}): Promise<number> {
-    if (this.isInactive()) {
-      return 0;
-    }
-    if (this.skipNetworkLoad) {
-      await options.yieldFrame?.();
-      return 0;
-    }
-
-    const requestedIds = options.ids ?? HellbreakerModelCatalog.MODEL_IDS;
-    const seen = new Set<HellbreakerModelId>();
-    const uniqueTargetIds: HellbreakerModelId[] = [];
-    for (let i = 0; i < requestedIds.length; i += 1) {
-      const id = requestedIds[i];
-      if (id && this.assets.has(id) && !seen.has(id)) {
-        seen.add(id);
-        uniqueTargetIds.push(id);
-      }
-    }
-
-    const total = uniqueTargetIds.length;
-    let completed = 0;
-    const pendingIds: HellbreakerModelId[] = [];
-    for (let i = 0; i < uniqueTargetIds.length; i += 1) {
-      const id = uniqueTargetIds[i];
-      if (!id) {
-        continue;
-      }
-      if (this.loadedIds.has(id)) {
-        completed += 1;
-      } else {
-        pendingIds.push(id);
-      }
-    }
-
-    if (pendingIds.length === 0) {
-      return this.loadedIds.size;
-    }
-
-    const handle = runConcurrentQueue(pendingIds, (id) => this.loadSingleModel(id), {
-      concurrency: options.concurrency ?? MAX_CONCURRENT_MODEL_LOADS,
-      alreadyLoaded: completed,
-      totalCount: total,
-      isInactive: () => this.isInactive(),
-      ...(options.yieldFrame ? { yieldFrame: options.yieldFrame } : {}),
-      onItemLoaded: (_loaded, itemTotal, id, ok) => {
-        if (ok) {
-          completed += 1;
-          options.onModelLoaded?.(completed, itemTotal, id);
+export class HellbreakerModelCatalog extends ModelCatalog<HellbreakerModelId> {
+  constructor(scene: Scene, options: Pick<ModelCatalogOptions<HellbreakerModelId>, "loader"> = {}) {
+    super(scene, CATALOG_SPECS, {
+      ...options,
+      autoLoad: false,
+      resolveAssetOptions: () => ({ optimizeTexturelessPbr: false }),
+      prepareContainer: (container, spec) => {
+        for (const material of container.materials) {
+          normalizeMaterialForScene(material, spec.maxSimultaneousLights);
+        }
+        // Template skeletons are invisible, so their clips must not tick every frame
+        if (Array.isArray(container.animationGroups)) {
+          for (const group of container.animationGroups) {
+            group.stop();
+          }
+        }
+        for (const mesh of container.meshes) {
+          if (typeof mesh._resyncLightSources === "function") {
+            mesh._resyncLightSources();
+          }
         }
       },
     });
-    this.activeQueueHandle = handle;
-
-    const run = handle.promise
-      .then((finished) => {
-        if (this.activeQueueHandle === handle) {
-          this.activeQueueHandle = null;
-        }
-        return !finished || this.isInactive() ? 0 : this.loadedIds.size;
-      })
-      .finally(() => {
-        if (this.activeLoadPromise === run) {
-          this.activeLoadPromise = null;
-        }
-      });
-
-    this.activeLoadPromise = run;
-    return run;
-  }
-
-  /**
-   * Bumps a still-queued model ID to the front of the active background streaming queue
-   * so on-demand weapon equips, Wave 2-5 enemies, or pickups get their compiled model next.
-   */
-  prioritize(id: HellbreakerModelId): void {
-    if (this.isInactive() || this.loadedIds.has(id)) {
-      return;
+    if (this.skipsRemoteLoads) {
+      // Nothing will ever load here, so a full pass only marks the catalog ready
+      this.load();
     }
-    this.activeQueueHandle?.prioritize(id);
   }
 
-  areModelsReady(): boolean {
-    return this.skipNetworkLoad || this.loadedIds.size >= this.assets.size;
-  }
-
-  getRemainingIds(): HellbreakerModelId[] {
-    return HellbreakerModelCatalog.MODEL_IDS.filter((id) => !this.loadedIds.has(id));
-  }
-
-  isLoaded(id: HellbreakerModelId): boolean {
-    return this.assets.get(id)?.isLoaded() ?? false;
-  }
-
-  getLoadedCount(): number {
-    return this.loadedIds.size;
-  }
-
-  getTotalCount(): number {
-    return this.assets.size;
-  }
-
-  getAssetSpec(id: HellbreakerModelId): CompiledModelAsset | undefined {
-    return this.assets.get(id)?.asset;
-  }
-
-  instantiate(id: HellbreakerModelId, options?: HellbreakerInstanceOptions): ModelInstance | null {
-    if (this.isInactive()) {
-      return null;
-    }
-    const managed = this.assets.get(id);
-    if (!managed || !managed.isLoaded()) {
-      return null;
-    }
-
-    const defaultMaxLights = this.maxLightsById.get(id) ?? MAX_SCENE_LIGHTS;
-    const clampedLights =
-      options?.maxSimultaneousLights !== undefined
-        ? Math.max(1, Math.min(MAX_SCENE_LIGHTS, Math.floor(options.maxSimultaneousLights)))
-        : undefined;
-
-    const inst = managed.instantiate({
-      ...(options?.namePrefix !== undefined ? { namePrefix: options.namePrefix } : {}),
-      ...(clampedLights !== undefined ? { maxSimultaneousLights: clampedLights } : {}),
-      ...(options?.freezeWorldMatrix !== undefined
-        ? { freezeWorldMatrix: options.freezeWorldMatrix }
-        : {}),
-      ...(options?.doNotInstantiate !== undefined
-        ? { doNotInstantiate: options.doNotInstantiate }
-        : {}),
+  override instantiate(
+    id: HellbreakerModelId,
+    options: HellbreakerInstanceOptions = {},
+  ): ModelInstance | null {
+    const { parent, maxSimultaneousLights, ...rest } = options;
+    const requestedLights =
+      maxSimultaneousLights === undefined
+        ? undefined
+        : Math.max(1, Math.min(MAX_SCENE_LIGHTS, Math.floor(maxSimultaneousLights)));
+    const instance = super.instantiate(id, {
+      ...rest,
+      ...(requestedLights === undefined ? {} : { maxSimultaneousLights: requestedLights }),
     });
-
-    if (!inst) {
+    if (!instance) {
       return null;
     }
-
-    if (options?.parent) {
-      inst.root.parent = options.parent;
+    if (parent) {
+      instance.root.parent = parent;
     }
-
-    const effectiveCap = clampedLights ?? defaultMaxLights;
-    const childMeshes = inst.root.getChildMeshes(false);
-    for (let i = 0; i < childMeshes.length; i += 1) {
-      const mesh = childMeshes[i];
-      if (!mesh) {
-        continue;
-      }
-      mesh.isPickable = false;
+    // A light override gives this instance its own cloned materials, which need the same tuning
+    const lightCap = requestedLights ?? this.getSpec(id)?.maxSimultaneousLights ?? MAX_SCENE_LIGHTS;
+    for (const mesh of instance.root.getChildMeshes(false)) {
       if (mesh.material) {
-        normalizeMaterialForScene(mesh.material, effectiveCap);
+        normalizeMaterialForScene(mesh.material, lightCap);
       }
     }
-
-    return inst;
-  }
-
-  private resyncManagedContainerLights(managed: ManagedModelAsset, light?: Light): void {
-    const container = managed.getContainer();
-    if (!container) {
-      return;
-    }
-    const disposeOnDisable = light ? !light.isEnabled() : true;
-    for (let i = 0; i < container.meshes.length; i += 1) {
-      const mesh = container.meshes[i];
-      if (!mesh) {
-        continue;
-      }
-      if (light) {
-        if (typeof mesh._resyncLightSource === "function") {
-          mesh._resyncLightSource(light);
-        }
-      } else if (typeof mesh._resyncLightSources === "function") {
-        mesh._resyncLightSources();
-      }
-      if (mesh instanceof Mesh && mesh.instances.length > 0) {
-        for (let j = 0; j < mesh.instances.length; j += 1) {
-          const inst = mesh.instances[j];
-          if (inst && typeof inst._markSubMeshesAsLightDirty === "function") {
-            inst._markSubMeshesAsLightDirty(disposeOnDisable);
-          }
-        }
-      }
-    }
-  }
-
-  /**
-   * Resynchronizes `_lightSources` on a single loaded model's `AssetContainer` so
-   * incremental Tier-2 upgrades never dirty unrelated scene instances.
-   */
-  resyncContainerLightsForModel(id: HellbreakerModelId): void {
-    if (this.isInactive()) {
-      return;
-    }
-    const managed = this.assets.get(id);
-    if (managed) {
-      this.resyncManagedContainerLights(managed);
-    }
-  }
-
-  /**
-   * Resynchronizes `_lightSources` on every loaded `AssetContainer` source mesh whenever
-   * dynamic pooled PointLights toggle enabled/disabled so `InstancedMesh` surfaces stay lit.
-   */
-  resyncContainerLights(light?: Light): void {
-    if (this.isInactive()) {
-      return;
-    }
-    for (const managed of this.assets.values()) {
-      this.resyncManagedContainerLights(managed, light);
-    }
-  }
-
-  dispose(): void {
-    if (this.disposed) {
-      return;
-    }
-    this.disposed = true;
-    this.activeQueueHandle?.cancel();
-    this.activeQueueHandle = null;
-    this.activeLoadPromise = null;
-    for (const managed of this.assets.values()) {
-      managed.dispose();
-    }
-    this.assets.clear();
-    this.maxLightsById.clear();
-    this.loadedIds.clear();
-  }
-
-  private async loadSingleModel(id: HellbreakerModelId): Promise<boolean> {
-    if (this.isInactive()) {
-      return false;
-    }
-    if (this.loadedIds.has(id)) {
-      return true;
-    }
-    const managed = this.assets.get(id);
-    if (!managed) {
-      return false;
-    }
-    const ok = await managed.ensureLoaded();
-    if (!ok || this.isInactive()) {
-      return false;
-    }
-    const maxLights = this.maxLightsById.get(id) ?? MAX_SCENE_LIGHTS;
-    const container = managed.getContainer();
-    if (container) {
-      for (let i = 0; i < container.materials.length; i += 1) {
-        const mat = container.materials[i];
-        if (mat) {
-          normalizeMaterialForScene(mat, maxLights);
-        }
-      }
-      if (Array.isArray(container.animationGroups)) {
-        for (let i = 0; i < container.animationGroups.length; i += 1) {
-          container.animationGroups[i]?.stop();
-        }
-      }
-      for (let i = 0; i < container.meshes.length; i += 1) {
-        const mesh = container.meshes[i];
-        if (!mesh) {
-          continue;
-        }
-        mesh.isPickable = false;
-        if (typeof mesh._resyncLightSources === "function") {
-          mesh._resyncLightSources();
-        }
-      }
-    }
-    this.loadedIds.add(id);
-    return true;
+    return instance;
   }
 }

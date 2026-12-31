@@ -7,6 +7,7 @@ import {
   type BabylonLoadingTheme,
 } from "../../shared/babylonLoading.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
+import { PointerLockController } from "../../shared/pointerLock.ts";
 import type { CustomGameContext, GameRuntimeHandle } from "../../shared/types.ts";
 import {
   GAME_ID,
@@ -47,19 +48,6 @@ export interface NightOfTheShapeOptions {
   readonly startInMenu?: boolean;
   readonly progressiveLoading?: boolean;
   readonly yieldFrame?: () => Promise<void>;
-}
-
-function exitPointerLockIfOwned(canvas: HTMLCanvasElement): void {
-  if (typeof document === "undefined") {
-    return;
-  }
-  try {
-    if (document.pointerLockElement === canvas && typeof document.exitPointerLock === "function") {
-      document.exitPointerLock();
-    }
-  } catch {
-    // Ignore pointer lock release errors in headless contexts
-  }
 }
 
 export function mountNightOfTheShape(
@@ -108,10 +96,6 @@ export function mountNightOfTheShape(
 
       let debugPanelOpen = false;
       let debugInputModeOverride: "xbox" | "keyboard-mouse" | null = null;
-      let wasPointerLocked =
-        typeof document !== "undefined" && document.pointerLockElement === canvas;
-      let intentionalPointerUnlock = false;
-      let suppressSlashForPointerLock = true;
 
       const isXboxControlsActive = (): boolean =>
         resolveLoadingInputMode(context.input, debugInputModeOverride) === "xbox";
@@ -127,13 +111,6 @@ export function mountNightOfTheShape(
       if (startup.isLoading()) {
         syncLoadingHints();
       }
-
-      const releasePointerLock = (): void => {
-        if (typeof document !== "undefined" && document.pointerLockElement === canvas) {
-          intentionalPointerUnlock = true;
-          exitPointerLockIfOwned(canvas);
-        }
-      };
 
       const dispatchEvents = (events: readonly SimEvent[]): void => {
         renderer.handleEvents(events);
@@ -233,103 +210,30 @@ export function mountNightOfTheShape(
         }
       };
 
-      const onPointerLockFailed = (): void => {
-        sim.slashLockUntilRelease = false;
-        suppressSlashForPointerLock = false;
-      };
+      const isLivePlay = (): boolean =>
+        !startup.isLoading() &&
+        !debugPanelOpen &&
+        !sim.isSimulationFrozen() &&
+        sim.mode === "playing";
 
-      const handlePointerLockError = (): void => {
-        onPointerLockFailed();
-      };
-
-      const handleCanvasMouseDown = (event: MouseEvent): void => {
-        if (startup.isLoading() || event.button !== 0 || sim.mode !== "playing" || debugPanelOpen) {
-          return;
-        }
-        if (
-          suppressSlashForPointerLock &&
-          typeof document !== "undefined" &&
-          document.pointerLockElement !== canvas &&
-          typeof canvas.requestPointerLock === "function"
-        ) {
-          sim.slashLockUntilRelease = true;
-        }
-      };
-
-      const handleCanvasClick = (): void => {
-        if (startup.isLoading() || sim.mode !== "playing" || debugPanelOpen) {
-          return;
-        }
-        if (
-          typeof document !== "undefined" &&
-          document.pointerLockElement !== canvas &&
-          typeof canvas.requestPointerLock === "function"
-        ) {
-          if (suppressSlashForPointerLock) {
-            sim.slashLockUntilRelease = true;
+      const pointerLock = new PointerLockController({
+        canvas,
+        canAcquire: () => !startup.isLoading() && sim.mode === "playing" && !debugPanelOpen,
+        onLatchChange: (latched) => {
+          sim.slashLockUntilRelease = latched;
+        },
+        shouldPauseOnUnlock: isLivePlay,
+        onUnlockedByPlayer: () => {
+          sim.setPaused(true, true);
+          hud.update(isXboxControlsActive());
+        },
+        onMouseMove: (event, locked) => {
+          const isRightDrag = (event.buttons & 2) !== 0;
+          if ((locked || isRightDrag) && isLivePlay()) {
+            sim.applyMouseLook(event.movementX, event.movementY);
           }
-          try {
-            const result: unknown = canvas.requestPointerLock();
-            if (result && typeof (result as Promise<void>).catch === "function") {
-              void (result as Promise<void>).catch(() => {
-                onPointerLockFailed();
-              });
-            }
-          } catch {
-            // Headless, browser-blocked, or post-Escape cooldown pointer lock: fall back cleanly
-            onPointerLockFailed();
-          }
-        }
-      };
-
-      const handlePointerLockChange = (): void => {
-        const isLocked = typeof document !== "undefined" && document.pointerLockElement === canvas;
-        if (wasPointerLocked && !isLocked) {
-          const shouldIgnore =
-            startup.isLoading() ||
-            intentionalPointerUnlock ||
-            debugPanelOpen ||
-            sim.isSimulationFrozen() ||
-            sim.mode !== "playing";
-          intentionalPointerUnlock = false;
-          if (!shouldIgnore) {
-            sim.setPaused(true, true);
-            hud.update(isXboxControlsActive());
-          }
-        } else if (isLocked) {
-          intentionalPointerUnlock = false;
-          suppressSlashForPointerLock = true;
-        }
-        wasPointerLocked = isLocked;
-      };
-
-      const handleMouseMove = (event: MouseEvent): void => {
-        if (
-          startup.isLoading() ||
-          sim.mode !== "playing" ||
-          sim.isSimulationFrozen() ||
-          debugPanelOpen
-        ) {
-          return;
-        }
-        const isLocked = typeof document !== "undefined" && document.pointerLockElement === canvas;
-        const isRightDrag = (event.buttons & 2) !== 0;
-        if (isLocked || isRightDrag) {
-          sim.applyMouseLook(event.movementX, event.movementY);
-        }
-      };
-
-      if (typeof canvas.addEventListener === "function") {
-        canvas.addEventListener("mousedown", handleCanvasMouseDown);
-        canvas.addEventListener("click", handleCanvasClick);
-      }
-      if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-        document.addEventListener("pointerlockchange", handlePointerLockChange);
-        document.addEventListener("pointerlockerror", handlePointerLockError);
-      }
-      if (typeof window !== "undefined") {
-        window.addEventListener("mousemove", handleMouseMove);
-      }
+        },
+      });
 
       const stepFrame = (dtSeconds: number): void => {
         if (startup.isLoading()) {
@@ -338,7 +242,7 @@ export function mountNightOfTheShape(
             debugPaused: debugPanelOpen,
             debugInputModeOverride,
             onCancel: () => {
-              releasePointerLock();
+              pointerLock.release();
               context.returnToLauncher();
             },
           });
@@ -355,13 +259,13 @@ export function mountNightOfTheShape(
         sim.update(dtSeconds, snap);
 
         if (sim.returnToLauncherRequested) {
-          releasePointerLock();
+          pointerLock.release();
           context.returnToLauncher();
           return;
         }
 
         if (sim.mode !== "playing") {
-          releasePointerLock();
+          pointerLock.release();
         }
 
         const events = sim.consumeEvents();
@@ -393,7 +297,7 @@ export function mountNightOfTheShape(
           sim.debugPanelPaused = open;
           sim.debugKillCamPlayback = false;
           if (open) {
-            releasePointerLock();
+            pointerLock.release();
           }
         },
         controls: [
@@ -787,11 +691,6 @@ export function mountNightOfTheShape(
 
       const runProgressiveStartup = async (): Promise<void> => {
         const { yielder } = startup;
-        const modelLoadCancelable = {
-          cancel: (): void => {
-            renderer.cancelModelLoad();
-          },
-        };
         try {
           // Stage 0 (0% -> 8%): Yield 1 frame to paint opaque themed loading overlay immediately
           startup.setProgress(0.02, "ENTERING HOLLOWBROOK", "Preparing foggy moonlit streets...");
@@ -807,7 +706,7 @@ export function mountNightOfTheShape(
             "SUMMONING MODELS",
             `Loading 3D props & characters (0/${String(totalModels)})...`,
           );
-          const modelsPromise = renderer.loadModels({
+          const modelLoad = renderer.loadModels({
             concurrency: 6,
             onModelLoaded: (loaded, total) => {
               if (startup.isCancelled()) {
@@ -821,12 +720,12 @@ export function mountNightOfTheShape(
               );
             },
           });
-          startup.trackQueue(modelLoadCancelable);
+          startup.trackQueue(modelLoad);
           let modelsOk: boolean;
           try {
-            modelsOk = await modelsPromise;
+            modelsOk = await modelLoad.promise;
           } finally {
-            startup.untrackQueue(modelLoadCancelable);
+            startup.untrackQueue(modelLoad);
           }
           if (!modelsOk || startup.isCancelled()) {
             return;
@@ -904,22 +803,8 @@ export function mountNightOfTheShape(
           startup.dispose();
           sim.debugPanelPaused = false;
           sim.debugKillCamPlayback = false;
-          if (
-            typeof document !== "undefined" &&
-            typeof document.removeEventListener === "function"
-          ) {
-            document.removeEventListener("pointerlockchange", handlePointerLockChange);
-            document.removeEventListener("pointerlockerror", handlePointerLockError);
-          }
-          releasePointerLock();
+          pointerLock.dispose();
           context.input.setMouseRightAsTriggerLeft?.(true);
-          if (typeof canvas.removeEventListener === "function") {
-            canvas.removeEventListener("mousedown", handleCanvasMouseDown);
-            canvas.removeEventListener("click", handleCanvasClick);
-          }
-          if (typeof window !== "undefined") {
-            window.removeEventListener("mousemove", handleMouseMove);
-          }
           sound.dispose();
           hud.dispose();
           renderer.dispose();

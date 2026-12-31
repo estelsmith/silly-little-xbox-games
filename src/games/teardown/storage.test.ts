@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { StorageLike } from "../../shared/storage.ts";
+import { createMemoryStorage } from "../../../tests/helpers/memoryStorage.ts";
 import { STORAGE_KEY } from "./constants.ts";
 import {
   createDefaultTeardownSave,
@@ -7,19 +7,6 @@ import {
   recordMissionCompletion,
   saveTeardownSave,
 } from "./storage.ts";
-
-function createMemoryStorage(): StorageLike {
-  const map = new Map<string, string>();
-  return {
-    getItem: (key) => map.get(key) ?? null,
-    setItem: (key, value) => {
-      map.set(key, value);
-    },
-    removeItem: (key) => {
-      map.delete(key);
-    },
-  };
-}
 
 describe("teardown storage", () => {
   it("returns clean defaults when storage is null, empty, or corrupted", () => {

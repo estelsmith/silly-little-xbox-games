@@ -1,116 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createFakeAudioContext } from "../../../tests/helpers/fakeAudioContext.ts";
 import { ScheduleOneAudio } from "./audio.ts";
 import type { SimEvent } from "./types.ts";
-
-interface MockOscillator {
-  type: OscillatorType;
-  frequency: {
-    setValueAtTime: ReturnType<typeof vi.fn>;
-    exponentialRampToValueAtTime: ReturnType<typeof vi.fn>;
-  };
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-  start: ReturnType<typeof vi.fn>;
-  stop: ReturnType<typeof vi.fn>;
-  onended: (() => void) | null;
-}
-
-interface MockGain {
-  gain: {
-    value: number;
-    cancelScheduledValues: ReturnType<typeof vi.fn>;
-    setValueAtTime: ReturnType<typeof vi.fn>;
-    linearRampToValueAtTime: ReturnType<typeof vi.fn>;
-    exponentialRampToValueAtTime: ReturnType<typeof vi.fn>;
-  };
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-}
-
-interface MockBufferSource {
-  buffer: AudioBuffer | null;
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-  start: ReturnType<typeof vi.fn>;
-  stop: ReturnType<typeof vi.fn>;
-  onended: (() => void) | null;
-}
-
-function createFakeAudioContext(state: AudioContextState = "running") {
-  const oscillators: MockOscillator[] = [];
-  const gains: MockGain[] = [];
-  const bufferSources: MockBufferSource[] = [];
-  const close = vi.fn().mockResolvedValue(undefined);
-  const resume = vi.fn().mockResolvedValue(undefined);
-  const destination = {} as AudioDestinationNode;
-
-  const ctx = {
-    state,
-    currentTime: 1.0,
-    sampleRate: 44100,
-    destination,
-    close,
-    resume,
-    createGain: () => {
-      const node: MockGain = {
-        gain: {
-          value: 0.58,
-          cancelScheduledValues: vi.fn(),
-          setValueAtTime: vi.fn(),
-          linearRampToValueAtTime: vi.fn(),
-          exponentialRampToValueAtTime: vi.fn(),
-        },
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-      };
-      gains.push(node);
-      return node;
-    },
-    createBiquadFilter: () => ({
-      type: "lowpass",
-      Q: { setValueAtTime: vi.fn() },
-      frequency: {
-        setValueAtTime: vi.fn(),
-        exponentialRampToValueAtTime: vi.fn(),
-      },
-      connect: vi.fn(),
-      disconnect: vi.fn(),
-    }),
-    createBuffer: (_ch: number, len: number) => ({
-      getChannelData: () => new Float32Array(len),
-    }),
-    createBufferSource: () => {
-      const src: MockBufferSource = {
-        buffer: null,
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-        start: vi.fn(),
-        stop: vi.fn(),
-        onended: null,
-      };
-      bufferSources.push(src);
-      return src;
-    },
-    createOscillator: () => {
-      const osc: MockOscillator = {
-        type: "sine",
-        frequency: {
-          setValueAtTime: vi.fn(),
-          exponentialRampToValueAtTime: vi.fn(),
-        },
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-        start: vi.fn(),
-        stop: vi.fn(),
-        onended: null,
-      };
-      oscillators.push(osc);
-      return osc;
-    },
-  } as unknown as AudioContext;
-
-  return { ctx, oscillators, gains, bufferSources, close, resume };
-}
 
 afterEach(() => {
   vi.useRealTimers();
@@ -192,7 +83,7 @@ describe("ScheduleOneAudio", () => {
 
     const advanceSteps = (steps: number): void => {
       for (let i = 0; i < steps; i += 1) {
-        (fake.ctx as { currentTime: number }).currentTime += 0.19;
+        fake.setTime(fake.ctx.currentTime + 0.19);
         vi.advanceTimersByTime(55);
       }
     };
@@ -283,7 +174,7 @@ describe("ScheduleOneAudio", () => {
     expect(suspendedFake.oscillators).toHaveLength(0);
 
     // Transition context to running -> setMusicState starts scheduler cleanly
-    (suspendedFake.ctx as { state: AudioContextState }).state = "running";
+    suspendedFake.setState("running");
     audio.setMusicState(true, "morning", 0);
     expect(vi.getTimerCount()).toBe(1);
 
@@ -294,14 +185,14 @@ describe("ScheduleOneAudio", () => {
     expect(masterGain).toBeDefined();
     masterGain?.gain.linearRampToValueAtTime.mockClear();
 
-    (suspendedFake.ctx as { state: AudioContextState }).state = "suspended";
+    suspendedFake.setState("suspended");
     audio.setMuted(false);
     // Still suspended -> no timer started and gain ramp deferred
     expect(vi.getTimerCount()).toBe(0);
     expect(masterGain?.gain.linearRampToValueAtTime).not.toHaveBeenCalled();
 
     // Context resumes -> next SFX call resyncs masterGain back to MASTER_GAIN_LEVEL (0.58)
-    (suspendedFake.ctx as { state: AudioContextState }).state = "running";
+    suspendedFake.setState("running");
     audio.playUiMove();
     expect(masterGain?.gain.linearRampToValueAtTime).toHaveBeenCalledWith(0.58, expect.any(Number));
 

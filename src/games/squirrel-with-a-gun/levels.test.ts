@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { StorageLike } from "../../shared/storage.ts";
+import { createMemoryStorage } from "../../../tests/helpers/memoryStorage.ts";
 import { AGENT_RADIUS, PLAYER_RADIUS, type WorldSolid } from "./config.ts";
 import {
   createEmptyProgressMap,
@@ -11,26 +12,6 @@ import {
   loadLevelProgress,
   recordLevelProgress,
 } from "./levels.ts";
-
-function createMemoryStorage(): StorageLike & { readonly setCalls: number } {
-  const map = new Map<string, string>();
-  let setCalls = 0;
-  return {
-    get setCalls() {
-      return setCalls;
-    },
-    getItem(key: string): string | null {
-      return map.get(key) ?? null;
-    },
-    setItem(key: string, value: string): void {
-      setCalls += 1;
-      map.set(key, value);
-    },
-    removeItem(key: string): void {
-      map.delete(key);
-    },
-  };
-}
 
 function pointStrictlyInsideSolid(
   x: number,
@@ -264,7 +245,7 @@ describe("squirrel-with-a-gun per-stage progress persistence", () => {
     expect(loadLevelProgress(storage)).toEqual(empty);
     storage.removeItem("slxg:squirrel-with-a-gun:progress:v1");
 
-    const writesBefore = storage.setCalls;
+    const writesBefore = storage.writes;
     // Partial progress (3 acorns, uncleared)
     let map = recordLevelProgress("secret-bunker", 3, false, 45.2, null, storage);
     expect(map["secret-bunker"]).toEqual({
@@ -273,12 +254,12 @@ describe("squirrel-with-a-gun per-stage progress persistence", () => {
       bestClearTimeSec: null,
       bestRank: null,
     });
-    expect(storage.setCalls).toBe(writesBefore + 1);
+    expect(storage.writes).toBe(writesBefore + 1);
 
     // Lower acorn count does not regress or trigger redundant write
     map = recordLevelProgress("secret-bunker", 2, false, 30.0, null, storage);
     expect(map["secret-bunker"].bestGoldenAcorns).toBe(3);
-    expect(storage.setCalls).toBe(writesBefore + 1);
+    expect(storage.writes).toBe(writesBefore + 1);
 
     // First clear saves time & rank
     map = recordLevelProgress("secret-bunker", 6, true, 92.46, "B", storage);

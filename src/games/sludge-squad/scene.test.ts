@@ -14,6 +14,14 @@ import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  installFakeDom,
+  type FakeDomHarness,
+  type FakeElement,
+} from "../../../tests/helpers/fakeDom.ts";
+import { createControllableInput } from "../../../tests/helpers/fakeInput.ts";
+import { createMemoryStorage } from "../../../tests/helpers/memoryStorage.ts";
+import { createMockModelLoader } from "../../../tests/helpers/mockModelLoader.ts";
 import { DebugRegistry } from "../../shared/debug.ts";
 import {
   createEmptyActionMap,
@@ -23,7 +31,6 @@ import {
   type InputSnapshot,
 } from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
-import type { StorageLike } from "../../shared/storage.ts";
 import { SludgeSquadAudio } from "./audio.ts";
 import { GAME_ID, PLAYER_EYE_HEIGHT } from "./constants.ts";
 import {
@@ -44,295 +51,6 @@ import { loadProgress } from "./storage.ts";
 import { ToxicViewmodelRenderer } from "./viewmodels.ts";
 import { ToxicWorldRenderer } from "./worldBuilder.ts";
 import { sampleTerrainHeight } from "./worldData.ts";
-
-class FakeClassList {
-  private readonly classes = new Set<string>();
-
-  setFromString(value: string): void {
-    this.classes.clear();
-    for (const part of value.split(/\s+/)) {
-      if (part) this.classes.add(part);
-    }
-  }
-
-  toString(): string {
-    return Array.from(this.classes).join(" ");
-  }
-
-  contains(name: string): boolean {
-    return this.classes.has(name);
-  }
-
-  add(name: string): void {
-    this.classes.add(name);
-  }
-
-  remove(name: string): void {
-    this.classes.delete(name);
-  }
-
-  toggle(name: string, force?: boolean): boolean {
-    if (force === undefined) {
-      if (this.classes.has(name)) {
-        this.classes.delete(name);
-        return false;
-      }
-      this.classes.add(name);
-      return true;
-    }
-    if (force) {
-      this.classes.add(name);
-      return true;
-    }
-    this.classes.delete(name);
-    return false;
-  }
-}
-
-class FakeElement {
-  readonly tagName: string;
-  readonly ownerDocument: FakeDocument;
-  readonly dataset: Record<string, string | undefined> = {};
-  readonly style: Record<string, string> = {};
-  readonly classList = new FakeClassList();
-  readonly children: FakeElement[] = [];
-  readonly listeners = new Map<string, ((event: Record<string, unknown>) => void)[]>();
-  readonly requestPointerLock = vi.fn();
-  parentNode: FakeElement | null = null;
-  clientWidth = 1280;
-  clientHeight = 720;
-  width = 0;
-  height = 0;
-  type = "";
-  tabIndex = 0;
-  src = "";
-  alt = "";
-  draggable = false;
-  disabled = false;
-  title = "";
-  private _textContent = "";
-
-  constructor(tagName: string, doc: FakeDocument) {
-    this.tagName = tagName.toUpperCase();
-    this.ownerDocument = doc;
-  }
-
-  get className(): string {
-    return this.classList.toString();
-  }
-
-  set className(value: string) {
-    this.classList.setFromString(value);
-  }
-
-  get textContent(): string {
-    if (this.children.length === 0) {
-      return this._textContent;
-    }
-    return this._textContent + this.children.map((c) => c.textContent).join("");
-  }
-
-  set textContent(value: string) {
-    this._textContent = value;
-    for (const child of this.children) {
-      child.parentNode = null;
-    }
-    this.children.length = 0;
-  }
-
-  getContext(): null {
-    return null;
-  }
-
-  setAttribute(name: string, value: string): void {
-    if (name === "class") {
-      this.className = value;
-    } else if (name.startsWith("data-")) {
-      const key = name.slice(5).replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
-      this.dataset[key] = value;
-    }
-  }
-
-  appendChild(child: FakeElement): FakeElement {
-    child.parentNode = this;
-    this.children.push(child);
-    return child;
-  }
-
-  remove(): void {
-    if (!this.parentNode) return;
-    const idx = this.parentNode.children.indexOf(this);
-    if (idx >= 0) {
-      this.parentNode.children.splice(idx, 1);
-    }
-    this.parentNode = null;
-  }
-
-  addEventListener(type: string, fn: (event: Record<string, unknown>) => void): void {
-    const list = this.listeners.get(type) ?? [];
-    list.push(fn);
-    this.listeners.set(type, list);
-  }
-
-  removeEventListener(type: string, fn: (event: Record<string, unknown>) => void): void {
-    const list = this.listeners.get(type);
-    if (!list) return;
-    const idx = list.indexOf(fn);
-    if (idx >= 0) {
-      list.splice(idx, 1);
-    }
-  }
-
-  dispatch(type: string, extra: Record<string, unknown> = {}): void {
-    const list = [...(this.listeners.get(type) ?? [])];
-    const event = {
-      stopPropagation: () => {},
-      preventDefault: () => {},
-      ...extra,
-    };
-    for (const fn of list) {
-      fn(event);
-    }
-  }
-
-  findAll(predicate: (el: FakeElement) => boolean): FakeElement[] {
-    const out: FakeElement[] = [];
-    const visit = (el: FakeElement): void => {
-      if (predicate(el)) out.push(el);
-      for (const child of el.children) {
-        visit(child);
-      }
-    };
-    visit(this);
-    return out;
-  }
-
-  findOne(predicate: (el: FakeElement) => boolean): FakeElement | null {
-    return this.findAll(predicate)[0] ?? null;
-  }
-}
-
-class FakeDocument {
-  readonly head: FakeElement;
-  readonly body: FakeElement;
-  readonly listeners = new Map<string, ((event: Record<string, unknown>) => void)[]>();
-  pointerLockElement: unknown = null;
-  hidden = false;
-  readonly exitPointerLock = vi.fn(() => {
-    this.pointerLockElement = null;
-  });
-
-  constructor() {
-    this.head = new FakeElement("head", this);
-    this.body = new FakeElement("body", this);
-  }
-
-  createElement(tag: string): FakeElement {
-    return new FakeElement(tag, this);
-  }
-
-  createElementNS(_ns: string, tag: string): FakeElement {
-    return new FakeElement(tag, this);
-  }
-
-  createTextNode(text: string): FakeElement {
-    const node = new FakeElement("#text", this);
-    node.textContent = text;
-    return node;
-  }
-
-  addEventListener(type: string, fn: (event: Record<string, unknown>) => void): void {
-    const list = this.listeners.get(type) ?? [];
-    list.push(fn);
-    this.listeners.set(type, list);
-  }
-
-  removeEventListener(type: string, fn: (event: Record<string, unknown>) => void): void {
-    const list = this.listeners.get(type);
-    if (!list) return;
-    const idx = list.indexOf(fn);
-    if (idx >= 0) {
-      list.splice(idx, 1);
-    }
-  }
-
-  dispatch(type: string, extra: Record<string, unknown> = {}): void {
-    const list = [...(this.listeners.get(type) ?? [])];
-    for (const fn of list) {
-      fn(extra);
-    }
-  }
-}
-
-function createMemoryStorage(): StorageLike {
-  const map = new Map<string, string>();
-  return {
-    getItem: (key) => map.get(key) ?? null,
-    setItem: (key, value) => {
-      map.set(key, value);
-    },
-    removeItem: (key) => {
-      map.delete(key);
-    },
-  };
-}
-
-function createControllableInput(): {
-  readonly reader: InputReader;
-  readonly rumble: ReturnType<typeof vi.fn>;
-  readonly setMouseRightAsTriggerLeft: ReturnType<typeof vi.fn>;
-  setHeld(actions: Partial<Record<InputAction, boolean>>): void;
-  setJustPressed(actions: Partial<Record<InputAction, boolean>>): void;
-  setAxes(axes: { moveX?: number; moveY?: number; aimX?: number; aimY?: number }): void;
-  setGamepadConnected(connected: boolean): void;
-} {
-  let held = createEmptyActionMap();
-  let justPressed = createEmptyActionMap();
-  let moveX = 0;
-  let moveY = 0;
-  let aimX = 0;
-  let aimY = 0;
-  let gamepadConnected = false;
-  const rumble = vi.fn();
-  const setMouseRightAsTriggerLeft = vi.fn();
-
-  const reader: InputReader = {
-    getSnapshot: (): InputSnapshot => ({
-      held: { ...held },
-      justPressed: { ...justPressed },
-      moveX,
-      moveY,
-      aimX,
-      aimY,
-      gamepadConnected,
-    }),
-    isHeld: (action) => held[action],
-    justPressed: (action) => justPressed[action],
-    rumble,
-    setMouseRightAsTriggerLeft,
-  };
-
-  return {
-    reader,
-    rumble,
-    setMouseRightAsTriggerLeft,
-    setHeld(actions) {
-      held = { ...createEmptyActionMap(), ...actions };
-    },
-    setJustPressed(actions) {
-      justPressed = { ...createEmptyActionMap(), ...actions };
-    },
-    setAxes(axes) {
-      moveX = axes.moveX ?? 0;
-      moveY = axes.moveY ?? 0;
-      aimX = axes.aimX ?? 0;
-      aimY = axes.aimY ?? 0;
-    },
-    setGamepadConnected(connected) {
-      gamepadConnected = connected;
-    },
-  };
-}
 
 function createChannelAwareInput(): {
   readonly reader: InputReader;
@@ -468,81 +186,17 @@ function createChannelAwareInput(): {
   };
 }
 
-function createMockModelLoader(): {
-  readonly loader: ModelContainerLoader;
-  readonly createdMaterials: PBRMaterial[];
-} {
-  const createdMaterials: PBRMaterial[] = [];
-  const loader: ModelContainerLoader = (_source: string | ArrayBufferView, targetScene: Scene) => {
-    const mat = new PBRMaterial("mock-tc-pbr", targetScene);
-    mat.usePhysicalLightFalloff = true;
-    createdMaterials.push(mat);
-
-    const mesh = new Mesh("mock-tc-mesh", targetScene);
-    mesh.material = mat;
-    mesh.isPickable = true;
-
-    const container = {
-      materials: [mat],
-      meshes: [mesh],
-      instantiateModelsToScene: (nameFn: (n: string) => string) => {
-        const rootNode = new TransformNode(nameFn("Root"), targetScene);
-        const childMesh = new Mesh(nameFn("Child"), targetScene);
-        childMesh.parent = rootNode;
-        childMesh.isPickable = true;
-        return {
-          rootNodes: [rootNode],
-          animationGroups: [],
-          dispose: () => {
-            childMesh.dispose();
-            rootNode.dispose();
-          },
-        };
-      },
-      dispose: () => {
-        mesh.dispose();
-        mat.dispose();
-      },
-    } as unknown as AssetContainer;
-
-    return Promise.resolve(container);
-  };
-  return { loader, createdMaterials };
-}
-
 describe("mountSludgeSquad headless NullEngine integration", () => {
-  const originalDocument = Reflect.get(globalThis, "document") as Document | undefined;
+  let dom: FakeDomHarness | null = null;
 
   afterEach(() => {
-    if (originalDocument === undefined) {
-      Reflect.deleteProperty(globalThis, "document");
-    } else {
-      Object.defineProperty(globalThis, "document", {
-        configurable: true,
-        writable: true,
-        value: originalDocument,
-      });
-    }
+    dom?.restore();
+    dom = null;
   });
 
-  function installDomHarness(): {
-    readonly doc: FakeDocument;
-    readonly container: HTMLElement;
-    readonly rawContainer: FakeElement;
-  } {
-    const doc = new FakeDocument();
-    Object.defineProperty(globalThis, "document", {
-      configurable: true,
-      writable: true,
-      value: doc,
-    });
-    const rawContainer = doc.createElement("div");
-    doc.body.appendChild(rawContainer);
-    return {
-      doc,
-      container: rawContainer as unknown as HTMLElement,
-      rawContainer,
-    };
+  function installDomHarness(): FakeDomHarness {
+    dom = installFakeDom();
+    return dom;
   }
 
   it("mounts directly in playable Outpost Hub, navigates Barracks Terminal, plays on foot & in Maverick 4x4, and disposes cleanly", () => {
@@ -664,6 +318,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     actions?.["spawnHorde"]?.(0, -58, 4);
 
     inputCtrl.setGamepadConnected(true);
+    inputCtrl.setLastBinding("gamepad");
     inputCtrl.setAxes({ moveY: -1, aimX: 0.25, aimY: 0.1 });
     inputCtrl.setHeld({ triggerLeft: true, triggerRight: true });
     for (let i = 0; i < 6; i += 1) {
@@ -676,6 +331,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect((afterFire?.["camera"] as { fov: number }).fov).toBeLessThan(0.95);
     expect(inputCtrl.rumble).toHaveBeenCalled();
     inputCtrl.setGamepadConnected(false);
+    inputCtrl.setLastBinding("keyboard-mouse");
 
     // Direct weapon select via D-pad + wheel cycling + Wonderboy bat melee + grenade + skill
     inputCtrl.setHeld({});
@@ -2103,6 +1759,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     const debug = new DebugRegistry();
     const inputCtrl = createControllableInput();
     inputCtrl.setGamepadConnected(true);
+    inputCtrl.setLastBinding("gamepad");
 
     const handle = mountSludgeSquad(
       container,
@@ -2462,6 +2119,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
 
       // 1. KBM firing (gamepadConnected = false) MUST NOT invoke rumble()
       inputCtrl.setGamepadConnected(false);
+      inputCtrl.setLastBinding("keyboard-mouse");
       inputCtrl.rumble.mockClear();
       actions?.["setPlayerPose"]?.(-16, -28, 0, 0.08);
       inputCtrl.setHeld({ triggerRight: true, triggerLeft: true });
@@ -2473,6 +2131,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
       actions?.["resetRun"]?.();
       debug.invoke("stepFrame");
       inputCtrl.setGamepadConnected(true);
+      inputCtrl.setLastBinding("gamepad");
       inputCtrl.rumble.mockClear();
       actions?.["setPlayerPose"]?.(-16, -28, 0, 0.08);
       inputCtrl.setHeld({ triggerRight: true, triggerLeft: true });
@@ -4616,7 +4275,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     }
 
     // 2. Load compiled GLB containers and rebuild hero models for all 3 vehicles
-    await catalog.loadProgressive({ batchSize: 57 });
+    await catalog.load().promise;
     entities.rebuildHeroModels();
 
     const prefixByKind = {
@@ -4676,7 +4335,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     const catalog = new ToxicModelCatalog(scene, { loader, autoLoad: false });
     const entities = new ToxicEntitiesRenderer(scene, catalog);
 
-    await catalog.loadProgressive({ batchSize: 57 });
+    await catalog.load().promise;
     entities.rebuildFromModels();
 
     // Immediately after instantiate, every auto-started clip MUST be stopped and GPU skinning configured!
@@ -4975,7 +4634,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     const { loader } = createRiggedVehicleAndCharacterLoader();
     const catalog = new ToxicModelCatalog(scene, { loader, autoLoad: false });
     const entities = new ToxicEntitiesRenderer(scene, catalog);
-    await catalog.loadProgressive({ batchSize: 57 });
+    await catalog.load().promise;
     entities.rebuildFromModels();
 
     // 1. Zombie walk hysteresis with vx=0, vz=0 across dtSec=0 static frames & short zero-delta ticks
@@ -5166,7 +4825,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     const { loader, createdAnimGroups } = createRiggedVehicleAndCharacterLoader();
     const catalog = new ToxicModelCatalog(scene, { loader, autoLoad: false });
     const entities = new ToxicEntitiesRenderer(scene, catalog);
-    await catalog.loadProgressive({ batchSize: 57 });
+    await catalog.load().promise;
     entities.rebuildFromModels();
 
     const findGroup = (prefix: string, clip: "Idle" | "Walk" | "Attack"): AnimationGroup => {

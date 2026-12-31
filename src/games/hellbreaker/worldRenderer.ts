@@ -14,10 +14,11 @@ import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import type { Observer } from "@babylonjs/core/Misc/observable";
 import type { Scene } from "@babylonjs/core/scene";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
+import type { ModelCatalogLoadOptions } from "../../shared/modelCatalog.ts";
 import { HellbreakerArenaBuilder, type ArenaLightsRig } from "./arenaBuilder.ts";
 import { BASE_FOV_RAD, PLAYER_EYE_HEIGHT } from "./constants.ts";
 import { HellbreakerEntities3d } from "./entities3d.ts";
-import { HellbreakerModelCatalog, type ProgressiveModelLoadOptions } from "./modelCatalog.ts";
+import { HellbreakerModelCatalog } from "./modelCatalog.ts";
 import type {
   BiomeMood,
   HellbreakerModelId,
@@ -276,14 +277,15 @@ export class HellbreakerWorldRenderer {
   constructor(
     scene: Scene,
     camera: UniversalCamera,
-    catalogOptions?: {
+    options: {
       readonly loader?: ModelContainerLoader;
-      readonly autoPreload?: boolean;
-    },
+      /** The caller upgrades each model itself. Otherwise `sync()` swaps in whatever has loaded. */
+      readonly managedStreaming?: boolean;
+    } = {},
   ) {
     this.scene = scene;
     this.camera = camera;
-    this.managedProgressiveStreaming = catalogOptions?.autoPreload === false;
+    this.managedProgressiveStreaming = options.managedStreaming === true;
 
     // Disable default Babylon camera inputs; camera is driven deterministically from SimSnapshot
     if (typeof camera.inputs.clear === "function") {
@@ -366,7 +368,10 @@ export class HellbreakerWorldRenderer {
     };
 
     // 2. Initialize modular 3D subsystems
-    this.catalog = new HellbreakerModelCatalog(scene, catalogOptions);
+    this.catalog = new HellbreakerModelCatalog(
+      scene,
+      options.loader ? { loader: options.loader } : {},
+    );
     this.arena = new HellbreakerArenaBuilder(scene, this.catalog);
     this.applyChiaroscuroLighting("siege-rain");
     this.viewmodels = new HellbreakerViewmodels3d(scene, camera, this.catalog);
@@ -396,36 +401,18 @@ export class HellbreakerWorldRenderer {
       const counterDraws = Math.round(this.instrumentation.drawCallsCounter.current);
       this.lastDrawCalls = counterDraws > 0 ? counterDraws : this.scene.getActiveMeshes().length;
     });
-
-    // Automatically start asynchronous .glb preload in real browser/WebView2 runtimes unless managed progressively
-    if (catalogOptions?.autoPreload !== false && scene.getEngine().getRenderingCanvas()) {
-      void this.preloadModels();
-    }
   }
 
   private isInactive(): boolean {
     return this.disposed || this.scene.isDisposed;
   }
 
-  public async preloadModels(): Promise<number> {
-    if (this.isInactive()) {
-      return 0;
-    }
-    const loaded = await this.catalog.ensureAllLoaded();
-    if (this.isInactive()) {
-      return 0;
-    }
-    if (loaded > 0) {
-      this.notifyModelsLoaded();
-    }
-    return loaded;
-  }
-
-  public loadModelsProgressive(options?: ProgressiveModelLoadOptions): Promise<number> {
-    if (this.isInactive()) {
-      return Promise.resolve(0);
-    }
-    return this.catalog.loadProgressive(options);
+  /** Resolves with the number of models loaded so far, or 0 if the scene went away meanwhile. */
+  public async loadModelsProgressive(
+    options?: ModelCatalogLoadOptions<HellbreakerModelId>,
+  ): Promise<number> {
+    const completed = await this.catalog.load(options).promise;
+    return completed ? this.catalog.getLoadedCount() : 0;
   }
 
   public prioritizeModel(id: HellbreakerModelId): void {
@@ -437,7 +424,7 @@ export class HellbreakerWorldRenderer {
   }
 
   public areModelsReady(): boolean {
-    return this.catalog.areModelsReady();
+    return this.catalog.isReady();
   }
 
   public getTotalModelCount(): number {
@@ -465,7 +452,7 @@ export class HellbreakerWorldRenderer {
     if (id === "slayer-diorama") {
       this.registerTitleDioramaShadowCasters();
     }
-    this.catalog.resyncContainerLightsForModel(id);
+    this.catalog.resyncLights(undefined, id);
     this.modelsNotifiedCount = this.catalog.getLoadedCount();
     return upgraded;
   }
@@ -488,7 +475,7 @@ export class HellbreakerWorldRenderer {
     if (this.isInactive()) {
       return;
     }
-    this.catalog.resyncContainerLights();
+    this.catalog.resyncLights();
   }
 
   /**
@@ -539,7 +526,7 @@ export class HellbreakerWorldRenderer {
       this.brazierFocusLight.intensity = 0.001;
       this.combatFlashLight.setEnabled(true);
       this.brazierFocusLight.setEnabled(true);
-      this.catalog.resyncContainerLights();
+      this.catalog.resyncLights();
       return;
     }
 
@@ -561,7 +548,7 @@ export class HellbreakerWorldRenderer {
       this.combatFlashLight.setEnabled(true);
       this.brazierFocusLight.intensity = 0;
       this.brazierFocusLight.setEnabled(false);
-      this.catalog.resyncContainerLights();
+      this.catalog.resyncLights();
       return;
     }
 
@@ -580,7 +567,7 @@ export class HellbreakerWorldRenderer {
     this.brazierFocusLight.intensity = 0;
     this.combatFlashLight.setEnabled(false);
     this.brazierFocusLight.setEnabled(false);
-    this.catalog.resyncContainerLights();
+    this.catalog.resyncLights();
   }
 
   public getActiveLightCount(): number {
@@ -947,7 +934,7 @@ export class HellbreakerWorldRenderer {
     this.viewmodels.onModelsLoaded();
     this.entities.onModelsLoaded();
     this.registerTitleDioramaShadowCasters();
-    this.catalog.resyncContainerLights();
+    this.catalog.resyncLights();
   }
 
   private flushTransientState(): void {
@@ -970,7 +957,7 @@ export class HellbreakerWorldRenderer {
     }
     light.setEnabled(enabled);
     if (this.catalog.getLoadedCount() > 0) {
-      this.catalog.resyncContainerLights(light);
+      this.catalog.resyncLights(light);
     }
   }
 

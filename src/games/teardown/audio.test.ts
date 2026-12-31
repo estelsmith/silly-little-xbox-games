@@ -1,127 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createFakeAudioContext } from "../../../tests/helpers/fakeAudioContext.ts";
 import { TeardownAudio } from "./audio.ts";
 import { VoxelMaterial, type SimEvent } from "./types.ts";
-
-interface MockOscillator {
-  type: OscillatorType;
-  frequency: {
-    value: number;
-    cancelScheduledValues: ReturnType<typeof vi.fn>;
-    setValueAtTime: ReturnType<typeof vi.fn>;
-    linearRampToValueAtTime: ReturnType<typeof vi.fn>;
-    exponentialRampToValueAtTime: ReturnType<typeof vi.fn>;
-  };
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-  start: ReturnType<typeof vi.fn>;
-  stop: ReturnType<typeof vi.fn>;
-  onended: (() => void) | null;
-}
-
-interface MockGain {
-  gain: {
-    value: number;
-    cancelScheduledValues: ReturnType<typeof vi.fn>;
-    setValueAtTime: ReturnType<typeof vi.fn>;
-    linearRampToValueAtTime: ReturnType<typeof vi.fn>;
-    exponentialRampToValueAtTime: ReturnType<typeof vi.fn>;
-  };
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-}
-
-interface MockBufferSource {
-  buffer: AudioBuffer | null;
-  loop: boolean;
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-  start: ReturnType<typeof vi.fn>;
-  stop: ReturnType<typeof vi.fn>;
-  onended: (() => void) | null;
-}
-
-function createFakeAudioContext(state: AudioContextState = "running") {
-  const oscillators: MockOscillator[] = [];
-  const gains: MockGain[] = [];
-  const bufferSources: MockBufferSource[] = [];
-  const close = vi.fn().mockResolvedValue(undefined);
-  const resume = vi.fn().mockResolvedValue(undefined);
-  const destination = {} as AudioDestinationNode;
-
-  const ctx = {
-    state,
-    currentTime: 2.0,
-    sampleRate: 44100,
-    destination,
-    close,
-    resume,
-    createGain: () => {
-      const node: MockGain = {
-        gain: {
-          value: 0.56,
-          cancelScheduledValues: vi.fn(),
-          setValueAtTime: vi.fn(),
-          linearRampToValueAtTime: vi.fn(),
-          exponentialRampToValueAtTime: vi.fn(),
-        },
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-      };
-      gains.push(node);
-      return node;
-    },
-    createBiquadFilter: () => ({
-      type: "lowpass",
-      Q: { setValueAtTime: vi.fn() },
-      frequency: {
-        value: 2000,
-        cancelScheduledValues: vi.fn(),
-        setValueAtTime: vi.fn(),
-        linearRampToValueAtTime: vi.fn(),
-        exponentialRampToValueAtTime: vi.fn(),
-      },
-      connect: vi.fn(),
-      disconnect: vi.fn(),
-    }),
-    createBuffer: (_ch: number, len: number) => ({
-      getChannelData: () => new Float32Array(len),
-    }),
-    createBufferSource: () => {
-      const src: MockBufferSource = {
-        buffer: null,
-        loop: false,
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-        start: vi.fn(),
-        stop: vi.fn(),
-        onended: null,
-      };
-      bufferSources.push(src);
-      return src;
-    },
-    createOscillator: () => {
-      const osc: MockOscillator = {
-        type: "sine",
-        frequency: {
-          value: 200,
-          cancelScheduledValues: vi.fn(),
-          setValueAtTime: vi.fn(),
-          linearRampToValueAtTime: vi.fn(),
-          exponentialRampToValueAtTime: vi.fn(),
-        },
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-        start: vi.fn(),
-        stop: vi.fn(),
-        onended: null,
-      };
-      oscillators.push(osc);
-      return osc;
-    },
-  } as unknown as AudioContext;
-
-  return { ctx, oscillators, gains, bufferSources, close, resume };
-}
 
 afterEach(() => {
   vi.useRealTimers();
@@ -381,7 +261,9 @@ describe("TeardownAudio", () => {
       vehicleSpeedRatio: 0.5,
       paused: false,
     });
-    expect(masterGain?.gain.linearRampToValueAtTime).toHaveBeenCalledTimes(1);
+    // The first level is set outright: ramping down from the default gain of 1 would be audible
+    expect(masterGain?.gain.setValueAtTime.mock.calls).toEqual([[0.56, 2]]);
+    expect(masterGain?.gain.linearRampToValueAtTime).not.toHaveBeenCalled();
     expect(fake.oscillators.length).toBe(1);
     expect(fake.bufferSources.length).toBe(0);
 

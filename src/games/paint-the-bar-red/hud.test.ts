@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { FakeDocument } from "../../../tests/helpers/fakeDom.ts";
 import {
   BarHud,
   BarHudInputBridge,
@@ -9,178 +10,10 @@ import {
 } from "./hud.ts";
 import { BrawlSimulation } from "./simulation.ts";
 
-class FakeClassList {
-  private readonly classes = new Set<string>();
-
-  setFromString(value: string): void {
-    this.classes.clear();
-    for (const part of value.split(/\s+/)) {
-      if (part) this.classes.add(part);
-    }
-  }
-
-  toString(): string {
-    return Array.from(this.classes).join(" ");
-  }
-
-  contains(name: string): boolean {
-    return this.classes.has(name);
-  }
-
-  add(name: string): void {
-    this.classes.add(name);
-  }
-
-  remove(name: string): void {
-    this.classes.delete(name);
-  }
-
-  toggle(name: string, force?: boolean): boolean {
-    if (force === undefined) {
-      if (this.classes.has(name)) {
-        this.classes.delete(name);
-        return false;
-      }
-      this.classes.add(name);
-      return true;
-    }
-    if (force) {
-      this.classes.add(name);
-      return true;
-    }
-    this.classes.delete(name);
-    return false;
-  }
-}
-
-class FakeElement {
-  readonly tagName: string;
-  readonly ownerDocument: FakeDocument;
-  readonly dataset: Record<string, string | undefined> = {};
-  readonly style: Record<string, string> = {};
-  readonly classList = new FakeClassList();
-  readonly children: FakeElement[] = [];
-  readonly attributes = new Map<string, string>();
-  private readonly listeners = new Map<
-    string,
-    ((event: { button: number; stopPropagation: () => void }) => void)[]
-  >();
-  parentNode: FakeElement | null = null;
-  type = "";
-  tabIndex = 0;
-  src = "";
-  alt = "";
-  draggable = false;
-  private _textContent = "";
-
-  constructor(tagName: string, doc: FakeDocument) {
-    this.tagName = tagName.toUpperCase();
-    this.ownerDocument = doc;
-  }
-
-  get className(): string {
-    return this.classList.toString();
-  }
-
-  set className(value: string) {
-    this.classList.setFromString(value);
-  }
-
-  get textContent(): string {
-    if (this.children.length === 0) {
-      return this._textContent;
-    }
-    return this._textContent + this.children.map((c) => c.textContent).join("");
-  }
-
-  set textContent(value: string) {
-    this._textContent = value;
-    for (const child of this.children) {
-      child.parentNode = null;
-    }
-    this.children.length = 0;
-  }
-
-  appendChild(child: FakeElement): FakeElement {
-    child.parentNode = this;
-    this.children.push(child);
-    return child;
-  }
-
-  remove(): void {
-    if (!this.parentNode) return;
-    const idx = this.parentNode.children.indexOf(this);
-    if (idx >= 0) {
-      this.parentNode.children.splice(idx, 1);
-    }
-    this.parentNode = null;
-  }
-
-  setAttribute(name: string, value: string): void {
-    this.attributes.set(name, value);
-  }
-
-  getAttribute(name: string): string | null {
-    return this.attributes.get(name) ?? null;
-  }
-
-  addEventListener(
-    type: string,
-    fn: (event: { button: number; stopPropagation: () => void }) => void,
-  ): void {
-    const list = this.listeners.get(type) ?? [];
-    list.push(fn);
-    this.listeners.set(type, list);
-  }
-
-  dispatch(type: string, eventInit?: { button?: number }): void {
-    const list = this.listeners.get(type) ?? [];
-    const button = eventInit?.button ?? 0;
-    for (const fn of list) {
-      fn({ button, stopPropagation: () => {} });
-    }
-  }
-
-  findAll(predicate: (el: FakeElement) => boolean): FakeElement[] {
-    const out: FakeElement[] = [];
-    const visit = (el: FakeElement): void => {
-      if (predicate(el)) out.push(el);
-      for (const child of el.children) {
-        visit(child);
-      }
-    };
-    visit(this);
-    return out;
-  }
-
-  findOne(predicate: (el: FakeElement) => boolean): FakeElement | null {
-    return this.findAll(predicate)[0] ?? null;
-  }
-}
-
-class FakeDocument {
-  readonly head: FakeElement;
-  readonly body: FakeElement;
-
-  constructor() {
-    this.head = new FakeElement("head", this);
-    this.body = new FakeElement("body", this);
-  }
-
-  createElement(tag: string): FakeElement {
-    return new FakeElement(tag, this);
-  }
-
-  createElementNS(_namespace: string, tag: string): FakeElement {
-    return new FakeElement(tag, this);
-  }
-}
-
 function createDomHarness() {
   const doc = new FakeDocument();
-  const container = doc.createElement("div");
-  doc.body.appendChild(container);
-  return { doc, container: container as unknown as HTMLElement, rawContainer: container };
+  const rawContainer = doc.body.appendChild(doc.createElement("div"));
+  return { doc, container: rawContainer as unknown as HTMLElement, rawContainer };
 }
 
 describe("formatBarClock", () => {
@@ -247,7 +80,7 @@ describe("BarHud", () => {
 
     const startBtn = rawContainer.findOne((el) => el.dataset["menuOption"] === "start");
     startBtn?.dispatch("mouseenter");
-    startBtn?.dispatch("click");
+    startBtn?.dispatch("click", { button: 0 });
     expect(onHoverMenuOption).toHaveBeenCalledWith(0);
     expect(onSelectMenuOption).toHaveBeenCalledWith("start");
 
@@ -288,7 +121,7 @@ describe("BarHud", () => {
 
     const lockBtn = rawContainer.findOne((el) => el.dataset["hudField"] === "pointer-lock-prompt");
     expect(lockBtn?.classList.contains("visible")).toBe(true);
-    lockBtn?.dispatch("click");
+    lockBtn?.dispatch("click", { button: 0 });
     expect(onPointerLockRequest).toHaveBeenCalledTimes(1);
 
     // Brawl active, Boss active, Moose Machete equipped, 65 Rage (Shockwave ready), pickup targeted, Xbox controls
@@ -424,7 +257,7 @@ describe("BarHud", () => {
     const restartBtn = rawContainer.findOne((el) => el.dataset["pauseOption"] === "restart");
     expect(restartBtn?.classList.contains("selected")).toBe(true);
     restartBtn?.dispatch("mouseenter");
-    restartBtn?.dispatch("click");
+    restartBtn?.dispatch("click", { button: 0 });
     expect(onHoverPauseOption).toHaveBeenCalledWith(1);
     expect(onSelectPauseOption).toHaveBeenCalledWith("restart");
 
@@ -459,7 +292,7 @@ describe("BarHud", () => {
     const launcherBtn = rawContainer.findOne((el) => el.dataset["endOption"] === "launcher");
     expect(launcherBtn?.classList.contains("selected")).toBe(true);
     launcherBtn?.dispatch("mouseenter");
-    launcherBtn?.dispatch("click");
+    launcherBtn?.dispatch("click", { button: 0 });
     expect(onHoverEndOption).toHaveBeenCalledWith(2);
     expect(onSelectEndOption).toHaveBeenCalledWith("launcher");
 
@@ -515,8 +348,8 @@ describe("BarHud", () => {
     expect(switchHint?.findAll((el) => el.classList.contains("bar-keycap")).length).toBe(0);
 
     // Clicking Disco & Prison cards fires onSelectLevel
-    discoCard?.dispatch("click");
-    prisonCard?.dispatch("click");
+    discoCard?.dispatch("click", { button: 0 });
+    prisonCard?.dispatch("click", { button: 0 });
     expect(onSelectLevel).toHaveBeenNthCalledWith(1, "disco");
     expect(onSelectLevel).toHaveBeenNthCalledWith(2, "prison");
 
@@ -678,7 +511,7 @@ describe("BarHud", () => {
 
     // Mousedown on lockPromptBtn triggers onPointerLockMouseDown without bubbling
     const lockBtn = rawContainer.findOne((el) => el.dataset["hudField"] === "pointer-lock-prompt");
-    lockBtn?.dispatch("mousedown");
+    lockBtn?.dispatch("mousedown", { button: 0 });
     expect(onPointerLockMouseDown).toHaveBeenCalledTimes(1);
 
     // Progress bars use transform: scaleX(...) rather than layout-triggering width
@@ -909,15 +742,15 @@ describe("BarHud", () => {
     expect(sensVal?.textContent).toBe("1.00×");
 
     // Click audio mute -> fires onToggleMute
-    muteRow?.dispatch("click");
+    muteRow?.dispatch("click", { button: 0 });
     expect(onToggleMute).toHaveBeenCalledTimes(1);
 
     // Click sensitivity + and - -> steps by 0.25 within [0.5, 2.0]
     const sensUp = rawContainer.findOne((el) => el.dataset["sensitivityStep"] === "up");
     const sensDown = rawContainer.findOne((el) => el.dataset["sensitivityStep"] === "down");
-    sensUp?.dispatch("click");
+    sensUp?.dispatch("click", { button: 0 });
     expect(onChangeSensitivity).toHaveBeenCalledWith(1.25);
-    sensDown?.dispatch("click");
+    sensDown?.dispatch("click", { button: 0 });
     expect(onChangeSensitivity).toHaveBeenCalledWith(0.75);
 
     // Focus sensitivity row (index 4), set muted=true and sensitivity=1.75

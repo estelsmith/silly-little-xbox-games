@@ -2,123 +2,41 @@ import { AssetContainer } from "@babylonjs/core/assetContainer";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type FakeDomHarness, installFakeDom } from "../../../tests/helpers/fakeDom.ts";
+import { createControllableInput } from "../../../tests/helpers/fakeInput.ts";
 import { DebugRegistry } from "../../shared/debug.ts";
-import {
-  createEmptyActionMap,
-  type InputAction,
-  type InputReader,
-  type InputSnapshot,
-} from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import { GAME_ID } from "./config.ts";
 import { mountSquirrelWithAGun } from "./index.ts";
 
-interface FakeCanvasHarness {
-  readonly container: HTMLElement;
-  readonly getCanvas: () => Record<string, unknown> | null;
-  readonly dispatchCanvasEvent: (type: string, event?: Record<string, unknown>) => void;
-}
-
-function createFakeContainer(): FakeCanvasHarness {
-  const children: unknown[] = [];
-  const canvasListeners = new Map<string, ((ev: Record<string, unknown>) => void)[]>();
-  let createdCanvas: Record<string, unknown> | null = null;
-
-  const fakeEl = (tag: string): Record<string, unknown> => {
-    const el: Record<string, unknown> = {
-      tagName: tag.toUpperCase(),
-      dataset: {},
-      style: { width: "", height: "", display: "", touchAction: "", outline: "", cursor: "" },
-      width: 0,
-      height: 0,
-      tabIndex: 0,
-      getContext: () => null,
-      requestPointerLock: vi.fn(),
-      addEventListener: (type: string, fn: (ev: Record<string, unknown>) => void) => {
-        if (tag === "canvas") {
-          const list = canvasListeners.get(type) ?? [];
-          list.push(fn);
-          canvasListeners.set(type, list);
-        }
-      },
-      removeEventListener: (type: string, fn: (ev: Record<string, unknown>) => void) => {
-        if (tag === "canvas") {
-          const list = canvasListeners.get(type) ?? [];
-          canvasListeners.set(
-            type,
-            list.filter((item) => item !== fn),
-          );
-        }
-      },
-      remove: () => {},
-    };
-    if (tag === "canvas") {
-      createdCanvas = el;
-    }
-    return el;
-  };
-
-  const container = {
-    clientWidth: 1280,
-    clientHeight: 720,
-    style: { cursor: "default" },
-    ownerDocument: {
-      createElement: fakeEl,
-    },
-    appendChild: (node: unknown) => {
-      children.push(node);
-      return node;
-    },
-  } as unknown as HTMLElement;
-
-  return {
-    container,
-    getCanvas: () => createdCanvas,
-    dispatchCanvasEvent: (type, event = {}) => {
-      for (const fn of canvasListeners.get(type) ?? []) {
-        fn(event);
-      }
-    },
-  };
-}
-
 describe("mountSquirrelWithAGun", () => {
+  let dom: FakeDomHarness;
+
+  beforeEach(() => {
+    dom = installFakeDom();
+  });
+
+  afterEach(() => {
+    dom.restore();
+  });
+
   it("mounts cleanly with NullEngine, runs debug controls & actions, and disposes cleanly", () => {
     const debug = new DebugRegistry();
     const returnToLauncher = vi.fn();
-    const rumble = vi.fn();
-    const setMouseRightAsTriggerLeft = vi.fn();
     const uiSounds = {
       playMove: vi.fn(),
       playConfirm: vi.fn(),
       playBack: vi.fn(),
     };
 
-    let nextHeld: Partial<Record<InputAction, boolean>> = {};
-    let nextJustPressed: Partial<Record<InputAction, boolean>> = {};
-    const mockInput: InputReader = {
-      getSnapshot: (): InputSnapshot => ({
-        held: { ...createEmptyActionMap(), ...nextHeld },
-        justPressed: { ...createEmptyActionMap(), ...nextJustPressed },
-        moveX: 0,
-        moveY: 0,
-        aimX: 0,
-        aimY: 0,
-        gamepadConnected: false,
-      }),
-      isHeld: (action) => Boolean(nextHeld[action]),
-      justPressed: (action) => Boolean(nextJustPressed[action]),
-      rumble,
-      setMouseRightAsTriggerLeft,
-    };
+    const input = createControllableInput();
 
-    const harness = createFakeContainer();
     const handle = mountSquirrelWithAGun(
-      harness.container,
+      dom.container,
       {
-        input: mockInput,
-        pollInput: () => mockInput.getSnapshot(),
+        input: input.reader,
+        pollInput: () => input.reader.getSnapshot(),
         returnToLauncher,
         debug,
         getAudioContext: () => null,
@@ -130,7 +48,7 @@ describe("mountSquirrelWithAGun", () => {
       },
     );
 
-    expect(setMouseRightAsTriggerLeft).toHaveBeenCalledWith(true);
+    expect(input.setMouseRightAsTriggerLeft).toHaveBeenCalledWith(true);
     expect(debug.getActive()?.gameId).toBe(GAME_ID);
     const initState = debug.getState();
     expect(initState?.["runtime"]).toBe("babylon");
@@ -145,10 +63,10 @@ describe("mountSquirrelWithAGun", () => {
     expect(initState?.["stageNumber"]).toBe(1);
 
     // Title menu navigation emits UI move sound
-    nextJustPressed = { down: true };
+    input.setJustPressed({ down: true });
     debug.invoke("stepFrame");
     expect(uiSounds.playMove).toHaveBeenCalledTimes(1);
-    nextJustPressed = {};
+    input.setJustPressed({});
 
     // Start game via debug action
     debug.getActive()?.actions?.["startGame"]?.();
@@ -158,13 +76,13 @@ describe("mountSquirrelWithAGun", () => {
     // Clear post-resume guard frame, then fire a shot & verify rumble + ammo decrement
     debug.invoke("stepFrame");
     const ammoBefore = Number(debug.getState()?.["ammo"]);
-    nextHeld = { triggerRight: true };
-    nextJustPressed = { triggerRight: true };
+    input.setHeld({ triggerRight: true });
+    input.setJustPressed({ triggerRight: true });
     debug.invoke("stepFrame");
     expect(Number(debug.getState()?.["ammo"])).toBe(ammoBefore - 1);
-    expect(rumble).toHaveBeenCalled();
-    nextHeld = {};
-    nextJustPressed = {};
+    expect(input.rumble).toHaveBeenCalled();
+    input.setHeld({});
+    input.setJustPressed({});
 
     // Exercise debug controls & actions
     debug.invoke("freezeSim", true);
@@ -234,11 +152,11 @@ describe("mountSquirrelWithAGun", () => {
     debug.getActive()?.actions?.["setLevel"]?.("fathers-tank-hangar", false);
     expect(debug.getState()?.["levelId"]).toBe("fathers-tank-hangar");
     expect(debug.getState()?.["stageNumber"]).toBe(5);
-    rumble.mockClear();
+    input.rumble.mockClear();
     debug.getActive()?.actions?.["setBossTankStunned"]?.();
     const bossTankState = debug.getState()?.["bossTank"] as { state?: string } | null;
     expect(bossTankState?.state).toBe("stunned_hatch_open");
-    expect(rumble).toHaveBeenCalled();
+    expect(input.rumble).toHaveBeenCalled();
 
     debug.getActive()?.onPanelOpenChange?.(true);
     debug.getActive()?.onPanelOpenChange?.(false);
@@ -247,7 +165,7 @@ describe("mountSquirrelWithAGun", () => {
     uiSounds.playBack.mockClear();
     debug.getActive()?.actions?.["setLevel"]?.("cookout-cul-de-sac", true);
     expect(debug.getState()?.["mode"]).toBe("menu");
-    nextJustPressed = { cancel: true };
+    input.setJustPressed({ cancel: true });
     debug.invoke("stepFrame");
     expect(returnToLauncher).toHaveBeenCalledOnce();
     expect(uiSounds.playBack).not.toHaveBeenCalled();
@@ -257,184 +175,94 @@ describe("mountSquirrelWithAGun", () => {
   });
 
   it("latches firing on click-to-lock, applies mouse look while locked, and pauses on unexpected pointer unlock", () => {
-    const docListeners = new Map<string, (() => void)[]>();
-    const winListeners = new Map<string, ((ev: Record<string, unknown>) => void)[]>();
-    const exitPointerLock = vi.fn();
+    const debug = new DebugRegistry();
+    const input = createControllableInput();
 
-    const fakeDoc: {
-      pointerLockElement: unknown;
-      exitPointerLock: () => void;
-      body: { style: { cursor: string } };
-      addEventListener: (type: string, fn: () => void) => void;
-      removeEventListener: (type: string, fn: () => void) => void;
-    } = {
-      pointerLockElement: null,
-      exitPointerLock,
-      body: { style: { cursor: "default" } },
-      addEventListener: (type, fn) => {
-        const list = docListeners.get(type) ?? [];
-        list.push(fn);
-        docListeners.set(type, list);
+    const handle = mountSquirrelWithAGun(
+      dom.container,
+      {
+        input: input.reader,
+        pollInput: () => input.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
       },
-      removeEventListener: (type, fn) => {
-        const list = docListeners.get(type) ?? [];
-        docListeners.set(
-          type,
-          list.filter((item) => item !== fn),
-        );
+      {
+        engineFactory: () => new NullEngine(),
+        startInMenu: false,
       },
-    };
+    );
 
-    const fakeWin = {
-      innerWidth: 1280,
-      innerHeight: 720,
-      devicePixelRatio: 1,
-      addEventListener: (type: string, fn: (ev: Record<string, unknown>) => void) => {
-        const list = winListeners.get(type) ?? [];
-        list.push(fn);
-        winListeners.set(type, list);
-      },
-      removeEventListener: (type: string, fn: (ev: Record<string, unknown>) => void) => {
-        const list = winListeners.get(type) ?? [];
-        winListeners.set(
-          type,
-          list.filter((item) => item !== fn),
-        );
-      },
-    };
+    // Clear post-resume guard frame
+    debug.invoke("stepFrame");
 
-    vi.stubGlobal("document", fakeDoc);
-    vi.stubGlobal("window", fakeWin);
+    // Click canvas to acquire pointer lock -> firing must be latched until triggerRight releases
+    const ammoBefore = Number(debug.getState()?.["ammo"]);
+    const canvas = dom.rawContainer.getOne((element) => element.tagName === "CANVAS");
+    canvas.dispatch("mousedown", { button: 0 });
+    canvas.dispatch("click", { button: 0 });
+    input.setHeld({ triggerRight: true });
+    input.setJustPressed({ triggerRight: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["ammo"]).toBe(ammoBefore);
 
-    try {
-      const debug = new DebugRegistry();
-      let nextHeld: Partial<Record<InputAction, boolean>> = {};
-      let nextJustPressed: Partial<Record<InputAction, boolean>> = {};
-      const mockInput: InputReader = {
-        getSnapshot: (): InputSnapshot => ({
-          held: { ...createEmptyActionMap(), ...nextHeld },
-          justPressed: { ...createEmptyActionMap(), ...nextJustPressed },
-          moveX: 0,
-          moveY: 0,
-          aimX: 0,
-          aimY: 0,
-          gamepadConnected: false,
-        }),
-        isHeld: (action) => Boolean(nextHeld[action]),
-        justPressed: (action) => Boolean(nextJustPressed[action]),
-      };
+    // Release trigger -> latch clears -> next press fires
+    input.setHeld({});
+    input.setJustPressed({});
+    debug.invoke("stepFrame");
+    input.setHeld({ triggerRight: true });
+    input.setJustPressed({ triggerRight: true });
+    debug.invoke("stepFrame");
+    expect(Number(debug.getState()?.["ammo"])).toBe(ammoBefore - 1);
+    input.setHeld({});
+    input.setJustPressed({});
 
-      const harness = createFakeContainer();
-      const handle = mountSquirrelWithAGun(
-        harness.container,
-        {
-          input: mockInput,
-          pollInput: () => mockInput.getSnapshot(),
-          returnToLauncher: vi.fn(),
-          debug,
-          getAudioContext: () => null,
-        },
-        {
-          engineFactory: () => new NullEngine(),
-          startInMenu: false,
-        },
-      );
+    // Simulate pointer lock active -> mousemove updates yaw
+    dom.doc.pointerLockElement = canvas;
+    dom.doc.dispatch("pointerlockchange");
+    const yawBefore = Number(debug.getState()?.["yaw"]);
+    dom.doc.dispatch("mousemove", { movementX: 120, movementY: -40 });
+    debug.invoke("stepFrame");
+    expect(Number(debug.getState()?.["yaw"])).not.toBeCloseTo(yawBefore, 3);
 
-      // Clear post-resume guard frame
-      debug.invoke("stepFrame");
+    // Simulate user pressing Escape -> unexpected pointer unlock pauses cleanly
+    // Even if a same-frame Escape keydown arrives with pause+cancel, it must stay paused!
+    dom.doc.pointerLockElement = null;
+    dom.doc.dispatch("pointerlockchange");
+    expect(debug.getState()?.["isPaused"]).toBe(true);
+    input.setJustPressed({ pause: true, cancel: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["isPaused"]).toBe(true);
+    input.setJustPressed({});
 
-      // Click canvas to acquire pointer lock -> firing must be latched until triggerRight releases
-      const ammoBefore = Number(debug.getState()?.["ammo"]);
-      harness.dispatchCanvasEvent("mousedown", { button: 0 });
-      harness.dispatchCanvasEvent("click", { button: 0 });
-      nextHeld = { triggerRight: true };
-      nextJustPressed = { triggerRight: true };
-      debug.invoke("stepFrame");
-      expect(debug.getState()?.["ammo"]).toBe(ammoBefore);
+    // Resuming while LMB is still held (e.g. clicking Resume button) must latch fire until release
+    const ammoBeforeResume = Number(debug.getState()?.["ammo"]);
+    debug.getActive()?.actions?.["setPaused"]?.(false);
+    input.setHeld({ triggerRight: true });
+    input.setJustPressed({ triggerRight: true });
+    debug.invoke("stepFrame");
+    debug.invoke("stepFrame");
+    expect(Number(debug.getState()?.["ammo"])).toBe(ammoBeforeResume);
+    input.setHeld({});
+    input.setJustPressed({});
+    debug.invoke("stepFrame");
 
-      // Release trigger -> latch clears -> next press fires
-      nextHeld = {};
-      nextJustPressed = {};
-      debug.invoke("stepFrame");
-      nextHeld = { triggerRight: true };
-      nextJustPressed = { triggerRight: true };
-      debug.invoke("stepFrame");
-      expect(Number(debug.getState()?.["ammo"])).toBe(ammoBefore - 1);
-      nextHeld = {};
-      nextJustPressed = {};
-
-      // Simulate pointer lock active -> mousemove updates yaw
-      fakeDoc.pointerLockElement = harness.getCanvas();
-      for (const fn of docListeners.get("pointerlockchange") ?? []) {
-        fn();
-      }
-      const yawBefore = Number(debug.getState()?.["yaw"]);
-      for (const fn of winListeners.get("mousemove") ?? []) {
-        fn({ movementX: 120, movementY: -40 });
-      }
-      debug.invoke("stepFrame");
-      expect(Number(debug.getState()?.["yaw"])).not.toBeCloseTo(yawBefore, 3);
-
-      // Simulate user pressing Escape -> unexpected pointer unlock pauses cleanly
-      // Even if a same-frame Escape keydown arrives with pause+cancel, it must stay paused!
-      fakeDoc.pointerLockElement = null;
-      for (const fn of docListeners.get("pointerlockchange") ?? []) {
-        fn();
-      }
-      expect(debug.getState()?.["isPaused"]).toBe(true);
-      nextJustPressed = { pause: true, cancel: true };
-      debug.invoke("stepFrame");
-      expect(debug.getState()?.["isPaused"]).toBe(true);
-      nextJustPressed = {};
-
-      // Resuming while LMB is still held (e.g. clicking Resume button) must latch fire until release
-      const ammoBeforeResume = Number(debug.getState()?.["ammo"]);
-      debug.getActive()?.actions?.["setPaused"]?.(false);
-      nextHeld = { triggerRight: true };
-      nextJustPressed = { triggerRight: true };
-      debug.invoke("stepFrame");
-      debug.invoke("stepFrame");
-      expect(Number(debug.getState()?.["ammo"])).toBe(ammoBeforeResume);
-      nextHeld = {};
-      nextJustPressed = {};
-      debug.invoke("stepFrame");
-
-      // Dispose cleanly removes listeners and exits lock if owned
-      fakeDoc.pointerLockElement = harness.getCanvas();
-      handle.dispose();
-      expect(exitPointerLock).toHaveBeenCalledOnce();
-      expect(docListeners.get("pointerlockchange")).toHaveLength(0);
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    // Dispose cleanly removes listeners and exits lock if owned
+    dom.doc.pointerLockElement = canvas;
+    handle.dispose();
+    expect(dom.doc.exitPointerLock).toHaveBeenCalledOnce();
+    expect(dom.doc.listeners.get("pointerlockchange")).toHaveLength(0);
   });
 
   it("dispatches sound and rumble for multi-biome events (targets, lava, water, slides, void, and Boss Tank)", () => {
     const debug = new DebugRegistry();
-    const rumble = vi.fn();
-    let nextHeld: Partial<Record<InputAction, boolean>> = {};
-    let nextJustPressed: Partial<Record<InputAction, boolean>> = {};
-    const mockInput: InputReader = {
-      getSnapshot: (): InputSnapshot => ({
-        held: { ...createEmptyActionMap(), ...nextHeld },
-        justPressed: { ...createEmptyActionMap(), ...nextJustPressed },
-        moveX: 0,
-        moveY: 0,
-        aimX: 0,
-        aimY: 0,
-        gamepadConnected: false,
-      }),
-      isHeld: (action) => Boolean(nextHeld[action]),
-      justPressed: (action) => Boolean(nextJustPressed[action]),
-      rumble,
-    };
+    const input = createControllableInput();
 
-    const harness = createFakeContainer();
     const handle = mountSquirrelWithAGun(
-      harness.container,
+      dom.container,
       {
-        input: mockInput,
-        pollInput: () => mockInput.getSnapshot(),
+        input: input.reader,
+        pollInput: () => input.reader.getSnapshot(),
         returnToLauncher: vi.fn(),
         debug,
         getAudioContext: () => null,
@@ -450,11 +278,11 @@ describe("mountSquirrelWithAGun", () => {
     };
 
     const fireOnce = (): void => {
-      nextHeld = { triggerRight: true };
-      nextJustPressed = { triggerRight: true };
+      input.setHeld({ triggerRight: true });
+      input.setJustPressed({ triggerRight: true });
       stepDt(0.016);
-      nextHeld = {};
-      nextJustPressed = {};
+      input.setHeld({});
+      input.setJustPressed({});
       stepDt(0.016);
     };
 
@@ -465,18 +293,18 @@ describe("mountSquirrelWithAGun", () => {
     fireOnce();
     expect(Number(debug.getState()?.["targetsLit"])).toBeGreaterThanOrEqual(1);
 
-    rumble.mockClear();
+    input.rumble.mockClear();
     debug.getActive()?.actions?.["setPose"]?.(0, 0.05, -18, 0, 0);
     stepDt(0.016);
-    expect(rumble).toHaveBeenCalled();
+    expect(input.rumble).toHaveBeenCalled();
 
     // 2. Splash Zone: trigger water splash bounce + complete a slide chute
     debug.getActive()?.actions?.["setLevel"]?.("splash-zone", false);
     stepDt(0.016);
-    rumble.mockClear();
+    input.rumble.mockClear();
     debug.getActive()?.actions?.["setPose"]?.(0, 0.05, -18, 0, 0);
     stepDt(0.016);
-    expect(rumble).toHaveBeenCalled();
+    expect(input.rumble).toHaveBeenCalled();
 
     debug.getActive()?.actions?.["setPose"]?.(-22.0, 5.85, 0, Math.PI * 0.5, 0);
     for (let i = 0; i < 35; i += 1) {
@@ -487,20 +315,20 @@ describe("mountSquirrelWithAGun", () => {
     // 3. Platforms in the Sky: trigger void hazard respawn
     debug.getActive()?.actions?.["setLevel"]?.("platforms-in-the-sky", false);
     stepDt(0.016);
-    rumble.mockClear();
+    input.rumble.mockClear();
     debug.getActive()?.actions?.["setPose"]?.(0, -13, 0, 0, 0);
     stepDt(0.016);
-    expect(rumble).toHaveBeenCalled();
+    expect(input.rumble).toHaveBeenCalled();
 
     // 4. Father's Tank Hangar: tank cannon fire + tread hit + stunned + hatch hit!
     debug.getActive()?.actions?.["setLevel"]?.("fathers-tank-hangar", false);
     stepDt(0.016);
     // Advance enough simulated time (> 1.8s cooldown + 0.85s telegraph) for tank cannon fire
-    rumble.mockClear();
+    input.rumble.mockClear();
     for (let i = 0; i < 65; i += 1) {
       stepDt(0.05);
     }
-    expect(rumble).toHaveBeenCalled();
+    expect(input.rumble).toHaveBeenCalled();
 
     // Reset hangar, shoot an intact tread, then stun & clear all 3 phases!
     debug.getActive()?.actions?.["setLevel"]?.("fathers-tank-hangar", false);
@@ -513,13 +341,13 @@ describe("mountSquirrelWithAGun", () => {
       treadsIntact: number;
     };
     // Aim at tank's front-left tread pod from close range with shotgun (multi-pellet hits coalesce into 1 rumble IPC call!)
-    rumble.mockClear();
+    input.rumble.mockClear();
     debug.getActive()?.actions?.["setWeapon"]?.("shotgun");
     debug.getActive()?.actions?.["setPose"]?.(tankInit.x - 1.4, 0.4, tankInit.z - 2.6, 0.1, 0.05);
     fireOnce();
     const afterTread = debug.getState()?.["bossTank"] as { treadsIntact: number };
     expect(afterTread.treadsIntact).toBeLessThan(tankInit.treadsIntact);
-    expect(rumble).toHaveBeenCalledTimes(1);
+    expect(input.rumble).toHaveBeenCalledTimes(1);
 
     // Phase 1: stun -> pistol chip hit -> shotgun phase clear!
     debug.getActive()?.actions?.["setBossTankStunned"]?.();
@@ -559,118 +387,6 @@ describe("mountSquirrelWithAGun", () => {
   });
 
   it("runs progressive loading lifecycle with overlay mounted after HUD, 10 Stage-1 models, post-load input guard, and coldLoadMs", async () => {
-    class RichClassList {
-      private readonly set = new Set<string>();
-      setFromString(val: string): void {
-        this.set.clear();
-        for (const p of val.split(/\s+/)) {
-          if (p) this.set.add(p);
-        }
-      }
-      toString(): string {
-        return [...this.set].join(" ");
-      }
-      contains(cls: string): boolean {
-        return this.set.has(cls);
-      }
-      toggle(cls: string, force?: boolean): boolean {
-        const next = force ?? !this.set.has(cls);
-        if (next) this.set.add(cls);
-        else this.set.delete(cls);
-        return next;
-      }
-    }
-
-    class RichElement {
-      readonly tagName: string;
-      readonly ownerDocument: RichDocument;
-      readonly classList = new RichClassList();
-      readonly dataset: Record<string, string> = {};
-      readonly style: Record<string, string> = {};
-      readonly children: RichElement[] = [];
-      parentNode: RichElement | null = null;
-      clientWidth = 1280;
-      clientHeight = 720;
-      width = 0;
-      height = 0;
-      tabIndex = 0;
-      type = "";
-      src = "";
-      alt = "";
-      draggable = false;
-      private _text = "";
-
-      constructor(tag: string, doc: RichDocument) {
-        this.tagName = tag.toUpperCase();
-        this.ownerDocument = doc;
-      }
-      get className(): string {
-        return this.classList.toString();
-      }
-      set className(val: string) {
-        this.classList.setFromString(val);
-      }
-      get textContent(): string {
-        if (this.children.length === 0) return this._text;
-        return this._text + this.children.map((c) => c.textContent).join("");
-      }
-      set textContent(val: string) {
-        this._text = val;
-        this.children.length = 0;
-      }
-      appendChild<T extends RichElement>(child: T): T {
-        child.parentNode = this;
-        this.children.push(child);
-        return child;
-      }
-      replaceChildren(...nodes: RichElement[]): void {
-        this.children.length = 0;
-        this._text = "";
-        for (const n of nodes) this.appendChild(n);
-      }
-      setAttribute(name: string, value: string): void {
-        if (name === "class") this.className = value;
-      }
-      addEventListener(): void {}
-      removeEventListener(): void {}
-      getContext(): null {
-        return null;
-      }
-      remove(): void {
-        if (!this.parentNode) return;
-        const idx = this.parentNode.children.indexOf(this);
-        if (idx >= 0) this.parentNode.children.splice(idx, 1);
-        this.parentNode = null;
-      }
-      findByDataset(key: string, value: string): RichElement | undefined {
-        if (this.dataset[key] === value) return this;
-        for (const child of this.children) {
-          const found = child.findByDataset(key, value);
-          if (found) return found;
-        }
-        return undefined;
-      }
-    }
-
-    class RichDocument {
-      readonly head: RichElement;
-      readonly body: RichElement;
-      constructor() {
-        this.head = new RichElement("head", this);
-        this.body = new RichElement("body", this);
-      }
-      createElement(tag: string): RichElement {
-        return new RichElement(tag, this);
-      }
-      createElementNS(_ns: string, tag: string): RichElement {
-        return new RichElement(tag, this);
-      }
-    }
-
-    const doc = new RichDocument();
-    const container = doc.createElement("div");
-    doc.body.appendChild(container);
-
     const frameQueue: (() => void)[] = [];
     const yieldFrame = (): Promise<void> =>
       new Promise<void>((resolve) => {
@@ -702,27 +418,14 @@ describe("mountSquirrelWithAGun", () => {
 
     const debug = new DebugRegistry();
     const returnToLauncher = vi.fn();
-    let nextJustPressed: Partial<Record<InputAction, boolean>> = {};
-    const mockInput: InputReader = {
-      getSnapshot: (): InputSnapshot => ({
-        held: createEmptyActionMap(),
-        justPressed: { ...createEmptyActionMap(), ...nextJustPressed },
-        moveX: 0,
-        moveY: 0,
-        aimX: 0,
-        aimY: 0,
-        gamepadConnected: false,
-      }),
-      isHeld: () => false,
-      justPressed: (a) => Boolean(nextJustPressed[a]),
-    };
+    const input = createControllableInput();
 
     let createdEngine: NullEngine | null = null;
     const handle = mountSquirrelWithAGun(
-      container as unknown as HTMLElement,
+      dom.container,
       {
-        input: mockInput,
-        pollInput: () => mockInput.getSnapshot(),
+        input: input.reader,
+        pollInput: () => input.reader.getSnapshot(),
         returnToLauncher,
         debug,
         getAudioContext: () => null,
@@ -747,11 +450,13 @@ describe("mountSquirrelWithAGun", () => {
     expect(loadingInit?.["coldLoadMs"]).toBeNull();
 
     // BabylonLoadingOverlay mounted AFTER SquirrelHud (canvas, HUD root, overlay)
-    const hudIdx = container.children.findIndex((c) => c.classList.contains("sq-hud-root"));
-    const overlayIdx = container.children.findIndex((c) => c.dataset["overlay"] === "loading");
+    const hudIdx = dom.rawContainer.children.findIndex((c) => c.classList.contains("sq-hud-root"));
+    const overlayIdx = dom.rawContainer.children.findIndex(
+      (c) => c.dataset["overlay"] === "loading",
+    );
     expect(hudIdx).toBeGreaterThanOrEqual(0);
     expect(overlayIdx).toBeGreaterThan(hudIdx);
-    const overlayEl = container.children[overlayIdx];
+    const overlayEl = dom.rawContainer.children[overlayIdx];
     expect(overlayEl?.style["display"]).toBe("flex");
 
     // Scene camera & shadows muted while loading
@@ -761,16 +466,16 @@ describe("mountSquirrelWithAGun", () => {
 
     // Switching inputMode while loading updates overlay hint cleanly without throwing
     debug.getActive()?.actions?.["setInputMode"]?.("xbox");
-    expect(overlayEl?.findByDataset("xboxGlyph", "B")).toBeDefined();
+    expect(overlayEl?.findAll((el) => el.dataset["xboxGlyph"] === "B")[0]).toBeDefined();
     debug.getActive()?.actions?.["setInputMode"]?.("keyboard-mouse");
 
     // While loading, cancel when debug panel is open must NOT return to launcher
     debug.getActive()?.onPanelOpenChange?.(true);
-    nextJustPressed = { cancel: true };
+    input.setJustPressed({ cancel: true });
     debug.invoke("stepFrame");
     expect(returnToLauncher).not.toHaveBeenCalled();
     debug.getActive()?.onPanelOpenChange?.(false);
-    nextJustPressed = {};
+    input.setJustPressed({});
 
     // Advance all progressive startup stages to completion
     let guard = 0;
@@ -791,20 +496,22 @@ describe("mountSquirrelWithAGun", () => {
     expect(babylonScene?.activeCamera?.layerMask).not.toBe(0);
 
     // Post-load 2-frame input guard suppresses misfired confirm/cancel keys on frames 1 & 2
-    nextJustPressed = { confirm: true, cancel: true };
+    input.setJustPressed({ confirm: true, cancel: true });
     debug.invoke("stepFrame");
     debug.invoke("stepFrame");
     expect(debug.getState()?.["mode"]).toBe("menu");
     expect(returnToLauncher).not.toHaveBeenCalled();
 
     // Frame 3 accepts input normally
-    nextJustPressed = { confirm: true };
+    input.setJustPressed({ confirm: true });
     debug.invoke("stepFrame");
     expect(debug.getState()?.["mode"]).toBe("playing");
-    nextJustPressed = {};
+    input.setJustPressed({});
 
     handle.dispose();
-    expect(container.children.find((c) => c.dataset["overlay"] === "loading")).toBeUndefined();
+    expect(
+      dom.rawContainer.children.find((c) => c.dataset["overlay"] === "loading"),
+    ).toBeUndefined();
   });
 
   it("allows cancel/pause to return to launcher while loading and handles mid-load dispose & startup errors safely", async () => {
@@ -816,28 +523,14 @@ describe("mountSquirrelWithAGun", () => {
 
     const debug = new DebugRegistry();
     const returnToLauncher = vi.fn();
-    let nextJustPressed: Partial<Record<InputAction, boolean>> = {};
-    const mockInput: InputReader = {
-      getSnapshot: (): InputSnapshot => ({
-        held: createEmptyActionMap(),
-        justPressed: { ...createEmptyActionMap(), ...nextJustPressed },
-        moveX: 0,
-        moveY: 0,
-        aimX: 0,
-        aimY: 0,
-        gamepadConnected: false,
-      }),
-      isHeld: () => false,
-      justPressed: (a) => Boolean(nextJustPressed[a]),
-    };
+    const input = createControllableInput();
 
     let engine1: NullEngine | null = null;
-    const harness1 = createFakeContainer();
     const handle1 = mountSquirrelWithAGun(
-      harness1.container,
+      dom.container,
       {
-        input: mockInput,
-        pollInput: () => mockInput.getSnapshot(),
+        input: input.reader,
+        pollInput: () => input.reader.getSnapshot(),
         returnToLauncher,
         debug,
         getAudioContext: () => null,
@@ -855,10 +548,10 @@ describe("mountSquirrelWithAGun", () => {
     const scene1 = (engine1 as NullEngine | null)?.scenes[0];
     expect(debug.getState()?.["loading"]).toBe(true);
     expect(scene1?.activeCamera?.layerMask).toBe(0);
-    nextJustPressed = { cancel: true };
+    input.setJustPressed({ cancel: true });
     debug.invoke("stepFrame");
     expect(returnToLauncher).toHaveBeenCalledOnce();
-    nextJustPressed = {};
+    input.setJustPressed({});
 
     // Mid-load cancel/dispose restores camera layerMask cleanly and cancels frame yielder
     expect(scene1?.activeCamera?.layerMask).not.toBe(0);
@@ -872,12 +565,11 @@ describe("mountSquirrelWithAGun", () => {
     expect(debug.getActive()).toBeNull();
 
     // Error fallback path: rejecting yieldFrame recovers cleanly and flips loading=false
-    const harness2 = createFakeContainer();
     const handle2 = mountSquirrelWithAGun(
-      harness2.container,
+      dom.container,
       {
-        input: mockInput,
-        pollInput: () => mockInput.getSnapshot(),
+        input: input.reader,
+        pollInput: () => input.reader.getSnapshot(),
         returnToLauncher: vi.fn(),
         debug,
         getAudioContext: () => null,
@@ -927,27 +619,13 @@ describe("mountSquirrelWithAGun", () => {
 
     const debug = new DebugRegistry();
     const returnToLauncher = vi.fn();
-    let nextJustPressed: Partial<Record<InputAction, boolean>> = {};
-    const mockInput: InputReader = {
-      getSnapshot: (): InputSnapshot => ({
-        held: createEmptyActionMap(),
-        justPressed: { ...createEmptyActionMap(), ...nextJustPressed },
-        moveX: 0,
-        moveY: 0,
-        aimX: 0,
-        aimY: 0,
-        gamepadConnected: false,
-      }),
-      isHeld: () => false,
-      justPressed: (a) => Boolean(nextJustPressed[a]),
-    };
+    const input = createControllableInput();
 
-    const harness = createFakeContainer();
     const handle = mountSquirrelWithAGun(
-      harness.container,
+      dom.container,
       {
-        input: mockInput,
-        pollInput: () => mockInput.getSnapshot(),
+        input: input.reader,
+        pollInput: () => input.reader.getSnapshot(),
         returnToLauncher,
         debug,
         getAudioContext: () => null,
@@ -968,11 +646,11 @@ describe("mountSquirrelWithAGun", () => {
     expect(startedSources).toHaveLength(6);
 
     // Mid-load cancel must immediately cancel frameYielder & activeModelQueue even if returnToLauncher does not dispose yet
-    nextJustPressed = { cancel: true };
+    input.setJustPressed({ cancel: true });
     debug.invoke("stepFrame");
     debug.invoke("stepFrame");
     expect(returnToLauncher).toHaveBeenCalledTimes(1);
-    nextJustPressed = {};
+    input.setJustPressed({});
 
     // Resolving in-flight models & flushing any yields must NOT start the remaining 4 queued models or finish startup
     while (pendingModelResolvers.length > 0) {
@@ -1018,27 +696,14 @@ describe("mountSquirrelWithAGun", () => {
     };
 
     const debug = new DebugRegistry();
-    const mockInput: InputReader = {
-      getSnapshot: (): InputSnapshot => ({
-        held: createEmptyActionMap(),
-        justPressed: createEmptyActionMap(),
-        moveX: 0,
-        moveY: 0,
-        aimX: 0,
-        aimY: 0,
-        gamepadConnected: false,
-      }),
-      isHeld: () => false,
-      justPressed: () => false,
-    };
+    const input = createControllableInput();
 
     let createdEngine: NullEngine | null = null;
-    const harness = createFakeContainer();
     const handle = mountSquirrelWithAGun(
-      harness.container,
+      dom.container,
       {
-        input: mockInput,
-        pollInput: () => mockInput.getSnapshot(),
+        input: input.reader,
+        pollInput: () => input.reader.getSnapshot(),
         returnToLauncher: vi.fn(),
         debug,
         getAudioContext: () => null,

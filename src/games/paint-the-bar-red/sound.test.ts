@@ -1,174 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createFakeAudioContext } from "../../../tests/helpers/fakeAudioContext.ts";
 import type { AudioBufferDecoder } from "../../shared/soundAssets.ts";
 import { AUDIO_ASSET_LIST } from "./assets/audio.generated.ts";
 import type { SimEvent } from "./simulation.ts";
 import { BarSoundEngine } from "./sound.ts";
-
-interface MockParam {
-  value: number;
-  cancelScheduledValues: ReturnType<typeof vi.fn>;
-  setValueAtTime: ReturnType<typeof vi.fn>;
-  linearRampToValueAtTime: ReturnType<typeof vi.fn>;
-  exponentialRampToValueAtTime: ReturnType<typeof vi.fn>;
-}
-
-interface MockOscillator {
-  type: OscillatorType;
-  frequency: MockParam;
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-  start: ReturnType<typeof vi.fn>;
-  stop: ReturnType<typeof vi.fn>;
-  onended: ((ev: Event) => void) | null;
-}
-
-interface MockGain {
-  gain: MockParam;
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-}
-
-interface MockPanner {
-  pan: MockParam;
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-}
-
-interface MockBufferSource {
-  buffer: AudioBuffer | null;
-  loop: boolean;
-  playbackRate: MockParam;
-  detune: MockParam;
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-  start: ReturnType<typeof vi.fn>;
-  stop: ReturnType<typeof vi.fn>;
-  onended: ((ev: Event) => void) | null;
-}
-
-function makeParam(initial = 0): MockParam {
-  const param: MockParam = {
-    value: initial,
-    cancelScheduledValues: vi.fn(),
-    setValueAtTime: vi.fn((val: number) => {
-      param.value = val;
-    }),
-    linearRampToValueAtTime: vi.fn((val: number) => {
-      param.value = val;
-    }),
-    exponentialRampToValueAtTime: vi.fn((val: number) => {
-      param.value = val;
-    }),
-  };
-  return param;
-}
-
-function createFakeAudioContext(state: AudioContextState = "running") {
-  const oscillators: MockOscillator[] = [];
-  const gains: MockGain[] = [];
-  const panners: MockPanner[] = [];
-  const bufferSources: MockBufferSource[] = [];
-  const biquadFilters: {
-    type: string;
-    Q: MockParam;
-    frequency: MockParam;
-    connect: ReturnType<typeof vi.fn>;
-    disconnect: ReturnType<typeof vi.fn>;
-  }[] = [];
-  const close = vi.fn().mockResolvedValue(undefined);
-  const resume = vi.fn().mockResolvedValue(undefined);
-  const destination = {} as AudioDestinationNode;
-
-  const ctx = {
-    state,
-    currentTime: 2.0,
-    sampleRate: 44100,
-    destination,
-    close,
-    resume,
-    createGain: () => {
-      const node: MockGain = {
-        gain: makeParam(1),
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-      };
-      gains.push(node);
-      return node;
-    },
-    createStereoPanner: () => {
-      const node: MockPanner = {
-        pan: makeParam(0),
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-      };
-      panners.push(node);
-      return node;
-    },
-    createDynamicsCompressor: () => ({
-      threshold: makeParam(-6),
-      knee: makeParam(12),
-      ratio: makeParam(6),
-      attack: makeParam(0.01),
-      release: makeParam(0.15),
-      connect: vi.fn(),
-      disconnect: vi.fn(),
-    }),
-    createConvolver: () => ({
-      buffer: null as AudioBuffer | null,
-      connect: vi.fn(),
-      disconnect: vi.fn(),
-    }),
-    createBiquadFilter: () => {
-      const filter = {
-        type: "lowpass",
-        Q: makeParam(0.707),
-        frequency: makeParam(20000),
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-      };
-      biquadFilters.push(filter);
-      return filter;
-    },
-    createBuffer: (ch: number, len: number, sr = 44100) =>
-      ({
-        numberOfChannels: ch,
-        length: len,
-        sampleRate: sr,
-        duration: len / sr,
-        getChannelData: () => new Float32Array(len),
-      }) as unknown as AudioBuffer,
-    createBufferSource: () => {
-      const src: MockBufferSource = {
-        buffer: null,
-        loop: false,
-        playbackRate: makeParam(1),
-        detune: makeParam(0),
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-        start: vi.fn(),
-        stop: vi.fn(),
-        onended: null,
-      };
-      bufferSources.push(src);
-      return src;
-    },
-    createOscillator: () => {
-      const osc: MockOscillator = {
-        type: "sine",
-        frequency: makeParam(440),
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-        start: vi.fn(),
-        stop: vi.fn(),
-        onended: null,
-      };
-      oscillators.push(osc);
-      return osc;
-    },
-  } as unknown as AudioContext;
-
-  return { ctx, oscillators, gains, panners, bufferSources, biquadFilters, close, resume };
-}
 
 function createFakeBuffer(tag: string): AudioBuffer {
   return {
@@ -447,7 +282,7 @@ describe("BarSoundEngine", () => {
 
     // Verify disconnectOnEnded disconnects transient SoundBank buffer sources
     const firstSrc = fake.bufferSources[0];
-    firstSrc?.onended?.(new Event("ended"));
+    firstSrc?.onended?.();
     expect(firstSrc?.disconnect).toHaveBeenCalled();
 
     engine.dispose();
@@ -861,13 +696,13 @@ describe("BarSoundEngine", () => {
       // setMusicState with paused=true applies 1600 Hz pause lowpass, paused=false restores 20000 Hz
       engine.setMusicState(false, false, false, "roadhouse", true);
       expect(
-        fake.biquadFilters.some((f) =>
+        fake.filters.some((f) =>
           f.frequency.linearRampToValueAtTime.mock.calls.some((call) => call[0] === 1600),
         ),
       ).toBe(true);
       engine.setMusicState(true, false, false, "roadhouse", false);
       expect(
-        fake.biquadFilters.some((f) =>
+        fake.filters.some((f) =>
           f.frequency.linearRampToValueAtTime.mock.calls.some((call) => call[0] === 20000),
         ),
       ).toBe(true);

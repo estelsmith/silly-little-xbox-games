@@ -1,8 +1,8 @@
 import { Scene, type ExcaliburGraphicsContext } from "excalibur";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createControllableInput } from "../../../tests/helpers/fakeInput.ts";
 import { installCanvasMock } from "../../../tests/helpers/canvasMock.ts";
 import { PoolableComponent, isLiveLabel } from "../../shared/poolable.ts";
-import { createEmptyActionMap, type InputAction, type InputReader } from "../../shared/input.ts";
 import { CrossingAudioEngine } from "./audio/crossingAudio.ts";
 import { FrogComponent } from "./components/frogComponent.ts";
 import { LaneObjectComponent } from "./components/laneObjectComponent.ts";
@@ -85,38 +85,6 @@ import {
   getPlatformSlotLocalX,
 } from "./systems/platformSlots.ts";
 import { VfxSystem } from "./systems/vfxSystem.ts";
-
-function createControllableInput(): {
-  readonly reader: InputReader;
-  setJustPressed(actions: Partial<Record<InputAction, boolean>>): void;
-  clear(): void;
-} {
-  let justPressed = createEmptyActionMap();
-  const reader: InputReader = {
-    getSnapshot: () => ({
-      held: createEmptyActionMap(),
-      justPressed: { ...justPressed },
-      moveX: 0,
-      moveY: 0,
-      aimX: 0,
-      aimY: 0,
-      gamepadConnected: false,
-    }),
-    isHeld: () => false,
-    justPressed: (action) => justPressed[action],
-    rumble: vi.fn(),
-  };
-
-  return {
-    reader,
-    setJustPressed(actions): void {
-      justPressed = { ...createEmptyActionMap(), ...actions };
-    },
-    clear(): void {
-      justPressed = createEmptyActionMap();
-    },
-  };
-}
 
 describe("Hopper's Crossing config, scaling & pure helpers", () => {
   it("computes grid centers, nearest columns, and zone predicates accurately", () => {
@@ -557,7 +525,7 @@ describe("Hopper's Crossing ECS Systems", () => {
     // Buffer a right press while mid-hop; 16ms + 50ms + 50ms = 116ms completes the 110ms hop
     input.setJustPressed({ right: true });
     step(50);
-    input.clear();
+    input.setJustPressed({});
     step(50);
     expect(frog.get(FrogComponent).isHopping).toBe(false);
     expect(frog.get(FrogComponent).row).toBe(11);
@@ -574,7 +542,7 @@ describe("Hopper's Crossing ECS Systems", () => {
     // Stepping down to 12 and back up to 11 does NOT award duplicate forward points
     input.setJustPressed({ down: true });
     step(16);
-    input.clear();
+    input.setJustPressed({});
     step(50);
     step(50);
     step(50);
@@ -582,13 +550,13 @@ describe("Hopper's Crossing ECS Systems", () => {
 
     input.setJustPressed({ up: true });
     step(16);
-    input.clear();
+    input.setJustPressed({});
     // Pause resume guard suppresses new input while letting an in-flight hop finish smoothly
     state.pauseResumeGuardFrames = 1;
     input.setJustPressed({ left: true });
     step(50);
     expect(frog.get(FrogComponent).bufferedDirection).toBeNull();
-    input.clear();
+    input.setJustPressed({});
     step(50);
     step(50);
     expect(frog.get(FrogComponent).row).toBe(11);
@@ -635,7 +603,7 @@ describe("Hopper's Crossing ECS Systems", () => {
     state.lives = 3;
     input.setJustPressed({ up: true });
     step(50);
-    input.clear();
+    input.setJustPressed({});
     step(50);
     step(20);
     expect(state.lastDeathReason).toBe("vehicle");
@@ -680,7 +648,7 @@ describe("Hopper's Crossing ECS Systems", () => {
 
     input.setJustPressed({ up: true });
     step(50);
-    input.clear();
+    input.setJustPressed({});
     step(50);
     step(20);
     expect(state.lastDeathReason).toBe("water");
@@ -738,7 +706,7 @@ describe("Hopper's Crossing ECS Systems", () => {
 
     input.setJustPressed({ up: true });
     step(50);
-    input.clear();
+    input.setJustPressed({});
     step(50);
     step(20);
     expect(state.lastDeathReason).toBe("predator");
@@ -757,7 +725,7 @@ describe("Hopper's Crossing ECS Systems", () => {
 
     input.setJustPressed({ up: true });
     step(50);
-    input.clear();
+    input.setJustPressed({});
     step(50);
     step(20);
     expect(state.score).toBe(EXTRA_LIFE_SCORE);
@@ -1283,7 +1251,7 @@ describe("Hopper's Crossing ECS Systems", () => {
 
     input.setJustPressed({ up: true });
     stepAll(20);
-    input.clear();
+    input.setJustPressed({});
     stepAll(50);
     stepAll(50);
 
@@ -1297,7 +1265,7 @@ describe("Hopper's Crossing ECS Systems", () => {
     //    even while the turtles keep swimming left!
     input.setJustPressed({ left: true });
     stepAll(20);
-    input.clear();
+    input.setJustPressed({});
     stepAll(50);
     stepAll(50);
     expect(frog.pos.x - turtles3.pos.x).toBeCloseTo(getPlatformSlotLocalX(turtles3Comp, 1), 1);
@@ -1305,7 +1273,7 @@ describe("Hopper's Crossing ECS Systems", () => {
     // 3. Hopping left again lands dead-center on leftmost turtle (slot 0)
     input.setJustPressed({ left: true });
     stepAll(20);
-    input.clear();
+    input.setJustPressed({});
     stepAll(50);
     stepAll(50);
     expect(frog.pos.x - turtles3.pos.x).toBeCloseTo(getPlatformSlotLocalX(turtles3Comp, 0), 1);
@@ -1315,7 +1283,7 @@ describe("Hopper's Crossing ECS Systems", () => {
     expect(findPlatformLandingSlot(200, 5, [turtles3], 0)).toBeNull();
     input.setJustPressed({ left: true });
     stepAll(20);
-    input.clear();
+    input.setJustPressed({});
     stepAll(50);
     stepAll(50);
     expect(state.lastDeathReason).toBe("water");
@@ -1500,7 +1468,7 @@ describe("Hopper's Crossing ECS Systems", () => {
 
     input.setJustPressed({ up: true });
     stepAll(20);
-    input.clear();
+    input.setJustPressed({});
     stepAll(50);
     stepAll(50);
 

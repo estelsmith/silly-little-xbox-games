@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { createMemoryStorage } from "../../../tests/helpers/memoryStorage.ts";
 import { DIFFICULTY } from "./config.ts";
 import { STEP_SEC } from "./contracts.ts";
 import type { GameState, RunState } from "./contracts.ts";
@@ -21,20 +22,6 @@ import { applyCommand, createGameState, stepGame } from "./simulation/voyage.ts"
 
 const RUN_KEY = "silly-little-xbox-games:tidewrack-rascals:run:v1";
 const SETTINGS_KEY = "silly-little-xbox-games:tidewrack-rascals:settings:v1";
-
-function createStorage(): StorageLike & { readonly data: Map<string, string> } {
-  const data = new Map<string, string>();
-  return {
-    data,
-    getItem: (key) => data.get(key) ?? null,
-    setItem: (key, value) => {
-      data.set(key, value);
-    },
-    removeItem: (key) => {
-      data.delete(key);
-    },
-  };
-}
 
 const BROKEN: StorageLike = {
   getItem: () => {
@@ -83,10 +70,10 @@ function playOn(run: RunState, seconds: number): GameState {
 }
 
 describe("the saved voyage", () => {
-  let storage = createStorage();
+  let storage = createMemoryStorage();
 
   beforeEach(() => {
-    storage = createStorage();
+    storage = createMemoryStorage();
   });
 
   it("comes back as it was, back on its feet", () => {
@@ -250,7 +237,7 @@ describe("the saved voyage", () => {
 
 describe("settings and records", () => {
   it("default, round-trip and clamp", () => {
-    const storage = createStorage();
+    const storage = createMemoryStorage();
     const defaults = loadSettings(storage);
     expect(defaults).toEqual({
       music: 6,
@@ -270,7 +257,7 @@ describe("settings and records", () => {
   });
 
   it("keep the best of each record", () => {
-    const storage = createStorage();
+    const storage = createMemoryStorage();
     expect(loadRecords(storage)).toEqual({ bestScore: 0, voyagesWon: 0 });
     saveRecords({ bestScore: 400, voyagesWon: 1 }, storage);
     expect(saveRecords({ bestScore: 90, voyagesWon: 2 }, storage)).toEqual({

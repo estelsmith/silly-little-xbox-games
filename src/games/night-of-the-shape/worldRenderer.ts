@@ -19,8 +19,13 @@ import "@babylonjs/core/Meshes/thinInstanceMesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Node as BabylonNode } from "@babylonjs/core/node";
 import { Scene } from "@babylonjs/core/scene";
-import { runWideFovShaderWarmup, type WideFovWarmupPose } from "../../shared/babylonLoading.ts";
+import {
+  runWideFovShaderWarmup,
+  type ConcurrentQueueHandle,
+  type WideFovWarmupPose,
+} from "../../shared/babylonLoading.ts";
 import type { ModelContainerLoader, ModelInstance } from "../../shared/modelAssets.ts";
+import type { ModelCatalogLoadOptions } from "../../shared/modelCatalog.ts";
 import {
   CAMERA_THIRD_PERSON_DISTANCE,
   CAMERA_THIRD_PERSON_HEIGHT,
@@ -42,11 +47,7 @@ import {
   type KillCamCharacterPose,
   type KillCamFramePose,
 } from "./killCams.ts";
-import {
-  ShapeModelCatalog,
-  type ShapeModelCatalogLoadOptions,
-  type ShapeModelId,
-} from "./modelCatalog.ts";
+import { ShapeModelCatalog, type ShapeModelId } from "./modelCatalog.ts";
 import type { SimEvent, StalkerSimulation, TownspersonEntity } from "./simulation.ts";
 import { clampCameraDistance, clampCameraSegment, isPointInsideEnterableHouse } from "./townMap.ts";
 
@@ -725,7 +726,7 @@ export class TownWorldRenderer {
     });
 
     if (!deferBuild) {
-      if (this.catalog.isReady() && this.catalog.loadedModelCount > 0) {
+      if (this.catalog.isReady() && this.catalog.getLoadedCount() > 0) {
         this.populateCompiledModels();
       }
       this.update(0);
@@ -737,15 +738,11 @@ export class TownWorldRenderer {
   }
 
   getTotalModelCount(): number {
-    return this.catalog.totalCount;
+    return this.catalog.getTotalCount();
   }
 
-  loadModels(options?: ShapeModelCatalogLoadOptions): Promise<boolean> {
-    return this.catalog.loadAll(options);
-  }
-
-  cancelModelLoad(): void {
-    this.catalog.cancelLoad();
+  loadModels(options?: ModelCatalogLoadOptions<ShapeModelId>): ConcurrentQueueHandle<ShapeModelId> {
+    return this.catalog.load(options);
   }
 
   buildEnvironment(): void {
@@ -808,7 +805,7 @@ export class TownWorldRenderer {
   }
 
   getLoadedModelCount(): number {
-    return this.catalog.loadedModelCount;
+    return this.catalog.getLoadedCount();
   }
 
   private createMaterial(
@@ -1574,7 +1571,7 @@ export class TownWorldRenderer {
   }
 
   populateCompiledModels(): void {
-    if (this.disposed || this.modelsPopulated || this.catalog.loadedModelCount <= 0) {
+    if (this.disposed || this.modelsPopulated || this.catalog.getLoadedCount() <= 0) {
       return;
     }
     this.modelsPopulated = true;

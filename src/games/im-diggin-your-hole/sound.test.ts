@@ -1,145 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createFakeAudioContext } from "../../../tests/helpers/fakeAudioContext.ts";
 import { DigSoundPlayer } from "./sound.ts";
 
-interface FakeAudioParam {
-  value: number;
-  setValueAtTime: ReturnType<typeof vi.fn>;
-  cancelScheduledValues: ReturnType<typeof vi.fn>;
-  exponentialRampToValueAtTime: ReturnType<typeof vi.fn>;
-  linearRampToValueAtTime: ReturnType<typeof vi.fn>;
-}
-
-function createFakeAudioContext(initialState: AudioContextState = "running"): {
-  ctx: AudioContext;
-  setState: (state: AudioContextState) => void;
-  closeSpy: ReturnType<typeof vi.fn>;
-  resumeSpy: ReturnType<typeof vi.fn>;
-  oscillators: {
-    start: ReturnType<typeof vi.fn>;
-    stop: ReturnType<typeof vi.fn>;
-    disconnect: ReturnType<typeof vi.fn>;
-    onended: (() => void) | null;
-  }[];
-  sources: {
-    start: ReturnType<typeof vi.fn>;
-    stop: ReturnType<typeof vi.fn>;
-    disconnect: ReturnType<typeof vi.fn>;
-    onended: (() => void) | null;
-  }[];
-  filters: {
-    frequency: FakeAudioParam;
-    disconnect: ReturnType<typeof vi.fn>;
-  }[];
-  gains: {
-    gain: FakeAudioParam;
-    disconnect: ReturnType<typeof vi.fn>;
-  }[];
-} {
-  const closeSpy = vi.fn().mockResolvedValue(undefined);
-  const resumeSpy = vi.fn().mockResolvedValue(undefined);
-  const oscillators: {
-    start: ReturnType<typeof vi.fn>;
-    stop: ReturnType<typeof vi.fn>;
-    disconnect: ReturnType<typeof vi.fn>;
-    onended: (() => void) | null;
-  }[] = [];
-  const sources: {
-    start: ReturnType<typeof vi.fn>;
-    stop: ReturnType<typeof vi.fn>;
-    disconnect: ReturnType<typeof vi.fn>;
-    onended: (() => void) | null;
-  }[] = [];
-  const filters: {
-    frequency: FakeAudioParam;
-    disconnect: ReturnType<typeof vi.fn>;
-  }[] = [];
-  const gains: {
-    gain: FakeAudioParam;
-    disconnect: ReturnType<typeof vi.fn>;
-  }[] = [];
-
-  const makeParam = (initialValue = 1): FakeAudioParam => ({
-    value: initialValue,
-    setValueAtTime: vi.fn(),
-    cancelScheduledValues: vi.fn(),
-    exponentialRampToValueAtTime: vi.fn(),
-    linearRampToValueAtTime: vi.fn(),
+/** The music scheduler reads the audio clock, so it has to follow the (fake) timers. */
+function createClockedAudioContext(state: AudioContextState) {
+  const fake = createFakeAudioContext(state);
+  const startMs = Date.now();
+  Object.defineProperty(fake.ctx, "currentTime", {
+    get: () => 1 + (Date.now() - startMs) / 1000,
   });
-
-  const baseMs = Date.now();
-  const ctxObj = {
-    state: initialState,
-    get currentTime() {
-      return 1.0 + (Date.now() - baseMs) / 1000;
-    },
-    sampleRate: 44100,
-    destination: {},
-    resume: resumeSpy,
-    close: closeSpy,
-    createBuffer: (_ch: number, len: number, sr: number) => ({
-      sampleRate: sr,
-      getChannelData: () => new Float32Array(len),
-    }),
-    createBufferSource: () => {
-      const node = {
-        buffer: null as unknown,
-        loop: false,
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-        start: vi.fn(),
-        stop: vi.fn(),
-        onended: null as (() => void) | null,
-      };
-      sources.push(node);
-      return node;
-    },
-    createOscillator: () => {
-      const node = {
-        type: "sine",
-        frequency: makeParam(440),
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-        start: vi.fn(),
-        stop: vi.fn(),
-        onended: null as (() => void) | null,
-      };
-      oscillators.push(node);
-      return node;
-    },
-    createGain: () => {
-      const node = {
-        gain: makeParam(0.55),
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-      };
-      gains.push(node);
-      return node;
-    },
-    createBiquadFilter: () => {
-      const node = {
-        type: "lowpass",
-        frequency: makeParam(1950),
-        Q: makeParam(0.65),
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-      };
-      filters.push(node);
-      return node;
-    },
-  };
-
-  return {
-    ctx: ctxObj as unknown as AudioContext,
-    setState: (state: AudioContextState) => {
-      ctxObj.state = state;
-    },
-    closeSpy,
-    resumeSpy,
-    oscillators,
-    sources,
-    filters,
-    gains,
-  };
+  return fake;
 }
 
 describe("DigSoundPlayer", () => {
@@ -149,7 +19,7 @@ describe("DigSoundPlayer", () => {
   });
 
   it("reuses a shared AudioContext, skips one-shots while suspended, plays when running, and never closes the shared context", async () => {
-    const fake = createFakeAudioContext("suspended");
+    const fake = createClockedAudioContext("suspended");
     const player = new DigSoundPlayer(() => fake.ctx);
 
     // While suspended, one-shot SFX trigger resume once (guarded by resumePending) and schedule zero nodes
@@ -162,9 +32,9 @@ describe("DigSoundPlayer", () => {
     player.playLampClick();
     player.playVictory();
 
-    expect(fake.resumeSpy).toHaveBeenCalledTimes(1);
+    expect(fake.resume).toHaveBeenCalledTimes(1);
     expect(fake.oscillators.length).toBe(0);
-    expect(fake.sources.length).toBe(0);
+    expect(fake.bufferSources.length).toBe(0);
 
     // Let pending resume promise settle, then transition context to running
     await Promise.resolve();
@@ -182,14 +52,14 @@ describe("DigSoundPlayer", () => {
     player.playVictory();
 
     expect(fake.oscillators.length).toBeGreaterThan(10);
-    expect(fake.sources.length).toBeGreaterThanOrEqual(2);
+    expect(fake.bufferSources.length).toBeGreaterThanOrEqual(2);
 
     // Trigger onended callbacks to verify clean disconnection
     for (const osc of fake.oscillators) {
       osc.onended?.();
       expect(osc.disconnect).toHaveBeenCalled();
     }
-    for (const src of fake.sources) {
+    for (const src of fake.bufferSources) {
       src.onended?.();
       expect(src.disconnect).toHaveBeenCalled();
     }
@@ -199,7 +69,7 @@ describe("DigSoundPlayer", () => {
     player.setJetpackLoop(true);
     player.setJetpackLoop(true); // idempotent
     expect(fake.filters.length).toBe(filtersBeforeJet + 1);
-    const jetSrc = fake.sources[fake.sources.length - 1];
+    const jetSrc = fake.bufferSources[fake.bufferSources.length - 1];
     const jetFilter = fake.filters[fake.filters.length - 1];
     expect(jetSrc?.onended).not.toBeNull();
     player.setJetpackLoop(false);
@@ -208,14 +78,14 @@ describe("DigSoundPlayer", () => {
 
     player.dispose();
     // Shared AudioContext MUST NOT be closed!
-    expect(fake.closeSpy).not.toHaveBeenCalled();
+    expect(fake.close).not.toHaveBeenCalled();
   });
 
   it("never switches from ownedCtx to sharedCtx mid-session, ignores closed contexts, and throttles resume()", () => {
     const originalAudioCtx = globalThis.AudioContext;
     try {
-      const ownedFake = createFakeAudioContext("running");
-      const lateSharedFake = createFakeAudioContext("running");
+      const ownedFake = createClockedAudioContext("running");
+      const lateSharedFake = createClockedAudioContext("running");
       let shared: AudioContext | null = null;
 
       Object.defineProperty(globalThis, "AudioContext", {
@@ -241,13 +111,13 @@ describe("DigSoundPlayer", () => {
       expect(ownedFake.oscillators.length).toBe(2);
 
       player.dispose();
-      expect(ownedFake.closeSpy).toHaveBeenCalledTimes(1);
-      expect(lateSharedFake.closeSpy).not.toHaveBeenCalled();
+      expect(ownedFake.close).toHaveBeenCalledTimes(1);
+      expect(lateSharedFake.close).not.toHaveBeenCalled();
 
       // Pending resume promise prevents resume() spam across repeated ticks
       const deferred: { resolve: (() => void) | null } = { resolve: null };
-      const pendingFake = createFakeAudioContext("suspended");
-      pendingFake.resumeSpy.mockImplementation(
+      const pendingFake = createClockedAudioContext("suspended");
+      pendingFake.resume.mockImplementation(
         () =>
           new Promise<void>((resolve) => {
             deferred.resolve = resolve;
@@ -257,7 +127,7 @@ describe("DigSoundPlayer", () => {
       pendingPlayer.playDig(1);
       pendingPlayer.playDig(2);
       pendingPlayer.playHardClink();
-      expect(pendingFake.resumeSpy).toHaveBeenCalledTimes(1);
+      expect(pendingFake.resume).toHaveBeenCalledTimes(1);
       deferred.resolve?.();
       pendingPlayer.dispose();
     } finally {
@@ -270,7 +140,7 @@ describe("DigSoundPlayer", () => {
 
   it("plays soft relaxing gameplay music, adapts low-pass cutoff by depth, and cleans up on pause/dispose", () => {
     vi.useFakeTimers();
-    const fake = createFakeAudioContext("running");
+    const fake = createClockedAudioContext("running");
     const player = new DigSoundPlayer(() => fake.ctx);
 
     // Start music at surface depth -> schedules initial beat-1 chord + bass + melody immediately
@@ -301,14 +171,14 @@ describe("DigSoundPlayer", () => {
     // Disposing disconnects the music filter and never closes the shared context
     player.dispose();
     expect(fake.filters[0]?.disconnect).toHaveBeenCalled();
-    expect(fake.closeSpy).not.toHaveBeenCalled();
+    expect(fake.close).not.toHaveBeenCalled();
   });
 
   it("skips music timer & ramps while AudioContext is suspended, restarts on resume, and skips ramps in dispose()", async () => {
     vi.useFakeTimers();
-    const fake = createFakeAudioContext("suspended");
+    const fake = createClockedAudioContext("suspended");
     let resolveResume: () => void = () => {};
-    fake.resumeSpy.mockImplementation(
+    fake.resume.mockImplementation(
       () =>
         new Promise<void>((resolve) => {
           resolveResume = () => {
@@ -322,7 +192,7 @@ describe("DigSoundPlayer", () => {
     // Initially suspended: calling setMusicState triggers resume() without creating bus/timer synchronously
     player.setMusicState(true, 0);
     vi.advanceTimersByTime(395 * 4);
-    expect(fake.resumeSpy).toHaveBeenCalledTimes(1);
+    expect(fake.resume).toHaveBeenCalledTimes(1);
     expect(fake.gains.length).toBe(0);
     expect(fake.filters.length).toBe(0);
     expect(fake.oscillators.length).toBe(0);
@@ -365,11 +235,11 @@ describe("DigSoundPlayer", () => {
   });
 
   it("gates jetpack loop and music filter cutoff ramps on AudioContext running state", () => {
-    const fake = createFakeAudioContext("suspended");
+    const fake = createClockedAudioContext("suspended");
     const player = new DigSoundPlayer(() => fake.ctx);
 
     player.setJetpackLoop(true);
-    expect(fake.sources.length).toBe(0);
+    expect(fake.bufferSources.length).toBe(0);
 
     // While suspended, setMusicState creates zero nodes and schedules zero ramps
     player.setMusicState(true, 0);
@@ -379,7 +249,7 @@ describe("DigSoundPlayer", () => {
 
     fake.setState("running");
     player.setJetpackLoop(true);
-    expect(fake.sources.length).toBe(1);
+    expect(fake.bufferSources.length).toBe(1);
 
     // Transitioning to running starts music bus and updates filter cutoff cleanly
     player.setMusicState(true, 28);
@@ -402,7 +272,7 @@ describe("DigSoundPlayer", () => {
       silent.setJetpackLoop(true);
       silent.dispose();
 
-      const fake = createFakeAudioContext("running");
+      const fake = createClockedAudioContext("running");
       Object.defineProperty(globalThis, "AudioContext", {
         configurable: true,
         value: function OwnedCtx() {
@@ -412,7 +282,7 @@ describe("DigSoundPlayer", () => {
       const owned = new DigSoundPlayer(() => null);
       owned.playLampClick();
       owned.dispose();
-      expect(fake.closeSpy).toHaveBeenCalledTimes(1);
+      expect(fake.close).toHaveBeenCalledTimes(1);
     } finally {
       Object.defineProperty(globalThis, "AudioContext", {
         configurable: true,

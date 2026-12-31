@@ -1,116 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createFakeAudioContext } from "../../../tests/helpers/fakeAudioContext.ts";
 import { MecchaAudio } from "./audio.ts";
 import type { SimEvent } from "./types.ts";
-
-interface MockOscillator {
-  type: OscillatorType;
-  frequency: {
-    setValueAtTime: ReturnType<typeof vi.fn>;
-    exponentialRampToValueAtTime: ReturnType<typeof vi.fn>;
-  };
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-  start: ReturnType<typeof vi.fn>;
-  stop: ReturnType<typeof vi.fn>;
-  onended: (() => void) | null;
-}
-
-interface MockGain {
-  gain: {
-    value: number;
-    cancelScheduledValues: ReturnType<typeof vi.fn>;
-    setValueAtTime: ReturnType<typeof vi.fn>;
-    linearRampToValueAtTime: ReturnType<typeof vi.fn>;
-    exponentialRampToValueAtTime: ReturnType<typeof vi.fn>;
-  };
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-}
-
-interface MockBufferSource {
-  buffer: AudioBuffer | null;
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-  start: ReturnType<typeof vi.fn>;
-  stop: ReturnType<typeof vi.fn>;
-  onended: (() => void) | null;
-}
-
-function createFakeAudioContext(state: AudioContextState = "running") {
-  const oscillators: MockOscillator[] = [];
-  const gains: MockGain[] = [];
-  const bufferSources: MockBufferSource[] = [];
-  const close = vi.fn().mockResolvedValue(undefined);
-  const resume = vi.fn().mockResolvedValue(undefined);
-  const destination = {} as AudioDestinationNode;
-
-  const ctx = {
-    state,
-    currentTime: 2.0,
-    sampleRate: 44100,
-    destination,
-    close,
-    resume,
-    createGain: () => {
-      const node: MockGain = {
-        gain: {
-          value: 0.56,
-          cancelScheduledValues: vi.fn(),
-          setValueAtTime: vi.fn(),
-          linearRampToValueAtTime: vi.fn(),
-          exponentialRampToValueAtTime: vi.fn(),
-        },
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-      };
-      gains.push(node);
-      return node;
-    },
-    createBiquadFilter: () => ({
-      type: "lowpass",
-      Q: { setValueAtTime: vi.fn() },
-      frequency: {
-        setValueAtTime: vi.fn(),
-        exponentialRampToValueAtTime: vi.fn(),
-      },
-      connect: vi.fn(),
-      disconnect: vi.fn(),
-    }),
-    createBuffer: (_ch: number, len: number) => ({
-      getChannelData: () => new Float32Array(len),
-    }),
-    createBufferSource: () => {
-      const src: MockBufferSource = {
-        buffer: null,
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-        start: vi.fn(),
-        stop: vi.fn(),
-        onended: null,
-      };
-      bufferSources.push(src);
-      return src;
-    },
-    createOscillator: () => {
-      const osc: MockOscillator = {
-        type: "sine",
-        frequency: {
-          setValueAtTime: vi.fn(),
-          exponentialRampToValueAtTime: vi.fn(),
-        },
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-        start: vi.fn(),
-        stop: vi.fn(),
-        onended: null,
-      };
-      oscillators.push(osc);
-      return osc;
-    },
-  } as unknown as AudioContext;
-
-  return { ctx, oscillators, gains, bufferSources, close, resume };
-}
 
 afterEach(() => {
   vi.useRealTimers();
@@ -250,12 +141,12 @@ describe("MecchaAudio", () => {
 
     audio.updateMusic("hunt", 6, 0.85);
     expect(audio.getMusicMode()).toBe("hunt");
-    (fake.ctx as unknown as { currentTime: number }).currentTime += 0.5;
+    fake.setTime(fake.ctx.currentTime + 0.5);
     vi.advanceTimersByTime(100);
 
     audio.updateMusic("reveal", 0, 0);
     expect(audio.getMusicMode()).toBe("reveal");
-    (fake.ctx as unknown as { currentTime: number }).currentTime += 0.5;
+    fake.setTime(fake.ctx.currentTime + 0.5);
     vi.advanceTimersByTime(100);
 
     audio.updateMusic("paused", 20, 0);
@@ -267,7 +158,7 @@ describe("MecchaAudio", () => {
   it("closes an owned fallback AudioContext on dispose and resumes suspended unlock", async () => {
     const fake = createFakeAudioContext("suspended");
     fake.resume.mockImplementation(() => {
-      (fake.ctx as unknown as { state: AudioContextState }).state = "running";
+      fake.setState("running");
       return Promise.resolve();
     });
 

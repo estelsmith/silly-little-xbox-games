@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { createMemoryStorage } from "../../../tests/helpers/memoryStorage.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import {
   ARENA_OBSTACLES,
@@ -24,19 +25,6 @@ import {
   saveHellbreakerRun,
 } from "./storage.ts";
 import type { DifficultySliders, EnemyKind } from "./types.ts";
-
-function createMemoryStorage(initial?: Record<string, string>): StorageLike {
-  const map = new Map<string, string>(Object.entries(initial ?? {}));
-  return {
-    getItem: (key) => map.get(key) ?? null,
-    setItem: (key, value) => {
-      map.set(key, value);
-    },
-    removeItem: (key) => {
-      map.delete(key);
-    },
-  };
-}
 
 describe("hellbreaker records storage", () => {
   it("returns default records when storage is empty or unavailable", () => {

@@ -10,14 +10,11 @@ import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
 import { describe, expect, it, vi } from "vitest";
-import {
-  PRIMAL_MODEL_IDS,
-  PrimalModelCatalog,
-  MAX_CONCURRENT_MODEL_LOADS,
-  TIER1_STARTUP_MODEL_IDS,
-  type ProgressiveModelLoadOptions,
-} from "./modelCatalog.ts";
+import type { ModelCatalogLoadOptions } from "../../shared/modelCatalog.ts";
+import { PRIMAL_MODEL_IDS, PrimalModelCatalog, TIER1_STARTUP_MODEL_IDS } from "./modelCatalog.ts";
 import type { PrimalModelId } from "./types.ts";
+
+const MAX_CONCURRENT_MODEL_LOADS = 6;
 
 const METALLIC_LANDMARKS: ReadonlySet<PrimalModelId> = new Set([
   "alien-obelisk",
@@ -38,13 +35,13 @@ describe("PrimalModelCatalog", () => {
 
     expect(PRIMAL_MODEL_IDS).toHaveLength(41);
     expect(catalog.getTotalCount()).toBe(41);
-    expect(catalog.areModelsReady()).toBe(true);
+    expect(catalog.isReady()).toBe(true);
     expect(catalog.getLoadedCount()).toBe(0);
 
     for (const id of PRIMAL_MODEL_IDS) {
       expect(catalog.isLoaded(id)).toBe(false);
       expect(catalog.instantiate(id)).toBeNull();
-      const spec = catalog.getAssetSpec(id);
+      const spec = catalog.getSpec(id)?.asset;
       expect(spec?.id).toBe(id);
       expect(spec?.triangles).toBeGreaterThan(0);
       expect(spec?.bounds.width).toBeGreaterThan(0);
@@ -53,13 +50,9 @@ describe("PrimalModelCatalog", () => {
     }
 
     // Verify compiled glTF animation metadata stays well-formed (rigged dinos expose Attack/Idle/Walk; static props stay empty)
-    for (const id of PRIMAL_MODEL_IDS) {
-      const spec = catalog.getAssetSpec(id);
-      expect(catalog.getAnimationNames(id)).toEqual(spec?.animations ?? []);
-    }
-    expect(catalog.getAnimationNames("dodo")).toEqual(["Attack", "Idle", "Walk"]);
-    expect(catalog.getAnimationNames("survivor-hands")).toEqual([]);
-    expect(catalog.getAnimationNames("survivor")).toEqual([
+    expect(catalog.getSpec("dodo")?.asset.animations).toEqual(["Attack", "Idle", "Walk"]);
+    expect(catalog.getSpec("survivor-hands")?.asset.animations).toEqual([]);
+    expect(catalog.getSpec("survivor")?.asset.animations).toEqual([
       "Attack",
       "Idle",
       "Ride",
@@ -67,8 +60,8 @@ describe("PrimalModelCatalog", () => {
       "Swim",
       "Walk",
     ]);
-    expect(catalog.getAnimationNames("palm-tree")).toEqual([]);
-    expect(catalog.getAnimationNames("unknown-id" as PrimalModelId)).toEqual([]);
+    expect(catalog.getSpec("palm-tree")?.asset.animations).toEqual([]);
+    expect(catalog.getSpec("unknown-id" as PrimalModelId)).toBeUndefined();
 
     catalog.dispose();
     scene.dispose();
@@ -130,7 +123,7 @@ describe("PrimalModelCatalog", () => {
 
     const catalog = new PrimalModelCatalog(scene, { loader: mockLoader, onAllLoaded });
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
     expect(catalog.getLoadedCount()).toBe(41);
@@ -138,7 +131,7 @@ describe("PrimalModelCatalog", () => {
 
     for (const id of PRIMAL_MODEL_IDS) {
       expect(catalog.isLoaded(id)).toBe(true);
-      const spec = catalog.getAssetSpec(id);
+      const spec = catalog.getSpec(id)?.asset;
       const mat = spec ? materialBySource.get(spec.url) : undefined;
       const emMat = spec ? emissiveBySource.get(spec.url) : undefined;
       expect(mat?.usePhysicalLightFalloff).toBe(false);
@@ -216,7 +209,7 @@ describe("PrimalModelCatalog", () => {
     );
 
     const catalog = new PrimalModelCatalog(scene, { loader: mockLoader, onAllLoaded });
-    expect(catalog.areModelsReady()).toBe(false);
+    expect(catalog.isReady()).toBe(false);
 
     catalog.dispose();
     for (const resolve of resolvers) {
@@ -234,7 +227,7 @@ describe("PrimalModelCatalog", () => {
     engine.dispose();
   });
 
-  it("guards loadAll() and instantiate() against scene.isDisposed during in-flight async loads", async () => {
+  it("guards the full load and instantiate() against scene.isDisposed during in-flight async loads", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
@@ -248,7 +241,7 @@ describe("PrimalModelCatalog", () => {
     );
 
     const catalog = new PrimalModelCatalog(scene, { loader: mockLoader, onAllLoaded });
-    expect(catalog.areModelsReady()).toBe(false);
+    expect(catalog.isReady()).toBe(false);
     expect(resolvers).toHaveLength(MAX_CONCURRENT_MODEL_LOADS);
 
     // Resolve one model before scene disposal, then dispose the scene directly (without catalog.dispose())
@@ -283,7 +276,7 @@ describe("PrimalModelCatalog", () => {
       setTimeout(resolve, 0);
     });
 
-    expect(catalog.areModelsReady()).toBe(false);
+    expect(catalog.isReady()).toBe(false);
     expect(onAllLoaded).not.toHaveBeenCalled();
     expect(catalog.instantiate("trex")).toBeNull();
     expect(mockLoader).toHaveBeenCalledTimes(MAX_CONCURRENT_MODEL_LOADS + 1);
@@ -306,7 +299,7 @@ describe("PrimalModelCatalog", () => {
 
     expect(mockLoader).not.toHaveBeenCalled();
     expect(onAllLoaded).not.toHaveBeenCalled();
-    expect(catalog.areModelsReady()).toBe(false);
+    expect(catalog.isReady()).toBe(false);
     expect(catalog.getLoadedCount()).toBe(0);
 
     catalog.dispose();
@@ -366,11 +359,11 @@ describe("PrimalModelCatalog", () => {
 
     const catalog = new PrimalModelCatalog(scene, { loader: mockLoader });
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
-    const hutSpec = catalog.getAssetSpec("thatch-hut");
-    const boulderSpec = catalog.getAssetSpec("island-boulder");
+    const hutSpec = catalog.getSpec("thatch-hut")?.asset;
+    const boulderSpec = catalog.getSpec("island-boulder")?.asset;
     const hutMat = hutSpec ? matsByUrl.get(hutSpec.url) : undefined;
     const boulderMat = boulderSpec ? matsByUrl.get(boulderSpec.url) : undefined;
     const hutSourceMesh = hutSpec ? sourceMeshesByUrl.get(hutSpec.url) : undefined;
@@ -398,26 +391,26 @@ describe("PrimalModelCatalog", () => {
     expect(hutInst).not.toBeNull();
     expect(hutSourceMesh?.lightSources).not.toContain(campfireLight);
 
-    // Enabling campfireLight alone skips AssetContainer meshes -> resyncContainerLights adds it cleanly
+    // Enabling campfireLight alone skips AssetContainer meshes -> resyncLights adds it cleanly
     campfireLight.setEnabled(true);
     expect(hutSourceMesh?.lightSources).not.toContain(campfireLight);
-    catalog.resyncContainerLights(campfireLight);
+    catalog.resyncLights(campfireLight);
     expect(hutSourceMesh?.lightSources).toContain(campfireLight);
 
-    // Disabling campfireLight + resyncContainerLights removes it cleanly
+    // Disabling campfireLight + resyncLights removes it cleanly
     campfireLight.setEnabled(false);
-    catalog.resyncContainerLights(campfireLight);
+    catalog.resyncLights(campfireLight);
     expect(hutSourceMesh?.lightSources).not.toContain(campfireLight);
 
     // Full resync (no light arg) also picks up enabled lights
     campfireLight.setEnabled(true);
-    catalog.resyncContainerLights();
+    catalog.resyncLights();
     expect(hutSourceMesh?.lightSources).toContain(campfireLight);
 
     hutInst?.dispose();
     catalog.dispose();
     // Post-dispose resync is a safe no-op
-    catalog.resyncContainerLights(campfireLight);
+    catalog.resyncLights(campfireLight);
     campfireLight.dispose();
     scene.dispose();
     engine.dispose();
@@ -477,11 +470,11 @@ describe("PrimalModelCatalog", () => {
 
     const catalog = new PrimalModelCatalog(scene, { loader: mockLoader });
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
     for (const id of PRIMAL_MODEL_IDS) {
-      const spec = catalog.getAssetSpec(id);
+      const spec = catalog.getSpec(id)?.asset;
       const pbr = spec ? matsByUrl.get(spec.url) : undefined;
       expect(pbr).toBeInstanceOf(PBRMaterial);
       expect(pbr?.albedoTexture).not.toBeNull();
@@ -537,13 +530,12 @@ describe("PrimalModelCatalog", () => {
     });
 
     const catalog = new PrimalModelCatalog(scene, { loader: mockLoader, onAllLoaded });
-    expect(MAX_CONCURRENT_MODEL_LOADS).toBe(6);
     expect(activeLoads).toBe(MAX_CONCURRENT_MODEL_LOADS);
     expect(peakActiveLoads).toBe(MAX_CONCURRENT_MODEL_LOADS);
 
     // Drain in-flight loads wave by wave and verify concurrency never exceeds 6
     let safetyTicks = 0;
-    while (!catalog.areModelsReady() && safetyTicks < 100) {
+    while (!catalog.isReady() && safetyTicks < 100) {
       safetyTicks += 1;
       const batch = pendingResolvers.splice(0, pendingResolvers.length);
       for (const finish of batch) {
@@ -555,7 +547,7 @@ describe("PrimalModelCatalog", () => {
       expect(activeLoads).toBeLessThanOrEqual(MAX_CONCURRENT_MODEL_LOADS);
     }
 
-    expect(catalog.areModelsReady()).toBe(true);
+    expect(catalog.isReady()).toBe(true);
     expect(catalog.getLoadedCount()).toBe(41);
     expect(mockLoader).toHaveBeenCalledTimes(41);
     expect(peakActiveLoads).toBeLessThanOrEqual(MAX_CONCURRENT_MODEL_LOADS);
@@ -724,7 +716,7 @@ describe("PrimalModelCatalog", () => {
 
     const catalog = new PrimalModelCatalog(scene, { loader: mockLoader });
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
     // Pure emissive flame/plasma/core/holo/molten PBR materials become unlit & frozen
@@ -840,13 +832,13 @@ describe("PrimalModelCatalog", () => {
 
     const catalog = new PrimalModelCatalog(scene, { loader: hunyuanLoader });
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
     expect(catalog.getLoadedCount()).toBe(41);
 
     for (const id of PRIMAL_MODEL_IDS) {
-      const spec = catalog.getAssetSpec(id);
+      const spec = catalog.getSpec(id)?.asset;
       const pbr = spec ? matsByUrl.get(spec.url) : undefined;
       expect(pbr, id).toBeInstanceOf(PBRMaterial);
       expect(pbr?.albedoTexture, id).not.toBeNull();
@@ -885,7 +877,7 @@ describe("PrimalModelCatalog", () => {
     engine.dispose();
   });
 
-  it("defers loading when autoLoad is false and streams all 41 models in bounded batches with frame yields and monotonic progress", async () => {
+  it("defers loading when autoLoad is false and streams all 41 models with bounded concurrency, frame yields and monotonic progress", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
@@ -929,30 +921,31 @@ describe("PrimalModelCatalog", () => {
       autoLoad: false,
     });
 
-    // Zero loads start until loadProgressive() is explicitly invoked
+    // Zero loads start until load() is explicitly invoked
     expect(mockLoader).not.toHaveBeenCalled();
-    expect(catalog.areModelsReady()).toBe(false);
+    expect(catalog.isReady()).toBe(false);
     expect(catalog.getLoadedCount()).toBe(0);
     expect(onAllLoaded).not.toHaveBeenCalled();
 
     const progressEvents: { loaded: number; total: number; id: PrimalModelId }[] = [];
     const yieldFrame = vi.fn(() => Promise.resolve());
-    const options: ProgressiveModelLoadOptions = {
-      batchSize: 3,
+    const options: ModelCatalogLoadOptions<PrimalModelId> = {
+      concurrency: 3,
       yieldFrame,
       onModelLoaded: (loaded, total, id) => {
         progressEvents.push({ loaded, total, id });
       },
     };
 
-    const ok = await catalog.loadProgressive(options);
+    const ok = await catalog.load(options).promise;
 
     expect(ok).toBe(true);
-    expect(catalog.areModelsReady()).toBe(true);
+    expect(catalog.isReady()).toBe(true);
     expect(catalog.getLoadedCount()).toBe(41);
     expect(mockLoader).toHaveBeenCalledTimes(41);
     expect(peakActiveLoads).toBe(3);
-    expect(yieldFrame).toHaveBeenCalledTimes(Math.ceil(41 / 3) - 1);
+    // Each worker yields after a model unless the queue is already empty
+    expect(yieldFrame).toHaveBeenCalledTimes(39);
     expect(onAllLoaded).toHaveBeenCalledOnce();
 
     expect(progressEvents).toHaveLength(41);
@@ -969,7 +962,7 @@ describe("PrimalModelCatalog", () => {
 
     for (const id of PRIMAL_MODEL_IDS) {
       expect(catalog.isLoaded(id)).toBe(true);
-      const spec = catalog.getAssetSpec(id);
+      const spec = catalog.getSpec(id)?.asset;
       const mat = spec ? matsByUrl.get(spec.url) : undefined;
       const mesh = spec ? meshesByUrl.get(spec.url) : undefined;
       expect(mat?.usePhysicalLightFalloff).toBe(false);
@@ -977,20 +970,20 @@ describe("PrimalModelCatalog", () => {
       expect(mesh?.isPickable).toBe(false);
     }
 
-    // Calling loadProgressive() again once ready is an idempotent no-op
-    const secondOk = await catalog.loadProgressive(options);
+    // Calling load() again once ready is an idempotent no-op
+    const secondOk = await catalog.load(options).promise;
     expect(secondOk).toBe(true);
     expect(mockLoader).toHaveBeenCalledTimes(41);
-    expect(yieldFrame).toHaveBeenCalledTimes(Math.ceil(41 / 3) - 1);
+    expect(yieldFrame).toHaveBeenCalledTimes(39);
     expect(onAllLoaded).toHaveBeenCalledOnce();
 
     catalog.dispose();
-    expect(await catalog.loadProgressive(options)).toBe(false);
+    expect(await catalog.load(options).promise).toBe(false);
     scene.dispose();
     engine.dispose();
   });
 
-  it("deduplicates concurrent loadProgressive() calls into a single in-flight run", async () => {
+  it("deduplicates concurrent load() calls into a single in-flight run", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
@@ -1015,8 +1008,8 @@ describe("PrimalModelCatalog", () => {
       autoLoad: false,
     });
 
-    const p1 = catalog.loadProgressive({ batchSize: 3 });
-    const p2 = catalog.loadProgressive({ batchSize: 3 });
+    const p1 = catalog.load({ concurrency: 3 }).promise;
+    const p2 = catalog.load({ concurrency: 3 }).promise;
 
     expect(mockLoader).toHaveBeenCalledTimes(3);
 
@@ -1035,7 +1028,7 @@ describe("PrimalModelCatalog", () => {
     const results = await Promise.all([p1, p2]);
     expect(results).toEqual([true, true]);
     expect(mockLoader).toHaveBeenCalledTimes(41);
-    expect(catalog.areModelsReady()).toBe(true);
+    expect(catalog.isReady()).toBe(true);
     expect(onAllLoaded).toHaveBeenCalledOnce();
 
     catalog.dispose();
@@ -1043,8 +1036,8 @@ describe("PrimalModelCatalog", () => {
     engine.dispose();
   });
 
-  it("cancels loadProgressive() cleanly and returns false when disposed mid-batch or during yieldFrame", async () => {
-    // Case A: disposed while an in-flight batch is awaiting loader promises
+  it("cancels load() cleanly and returns false when disposed mid-load or during yieldFrame", async () => {
+    // Case A: disposed while in-flight models are awaiting loader promises
     {
       const engine = new NullEngine();
       const scene = new Scene(engine);
@@ -1066,11 +1059,11 @@ describe("PrimalModelCatalog", () => {
         autoLoad: false,
       });
 
-      const loadPromise = catalog.loadProgressive({
-        batchSize: 3,
+      const loadPromise = catalog.load({
+        concurrency: 3,
         yieldFrame,
         onModelLoaded,
-      });
+      }).promise;
       expect(resolvers).toHaveLength(3);
 
       catalog.dispose();
@@ -1087,7 +1080,7 @@ describe("PrimalModelCatalog", () => {
 
       const ok = await loadPromise;
       expect(ok).toBe(false);
-      expect(catalog.areModelsReady()).toBe(false);
+      expect(catalog.isReady()).toBe(false);
       expect(mockLoader).toHaveBeenCalledTimes(3);
       expect(yieldFrame).not.toHaveBeenCalled();
       expect(onModelLoaded).not.toHaveBeenCalled();
@@ -1100,7 +1093,7 @@ describe("PrimalModelCatalog", () => {
       engine.dispose();
     }
 
-    // Case B: disposed inside yieldFrame() between batches
+    // Case B: disposed inside yieldFrame() between models
     {
       const engine = new NullEngine();
       const scene = new Scene(engine);
@@ -1126,16 +1119,16 @@ describe("PrimalModelCatalog", () => {
         return Promise.resolve();
       });
 
-      const ok = await catalog.loadProgressive({
-        batchSize: 3,
+      const ok = await catalog.load({
+        concurrency: 3,
         yieldFrame,
         onModelLoaded,
-      });
+      }).promise;
 
       expect(ok).toBe(false);
-      expect(catalog.areModelsReady()).toBe(false);
+      expect(catalog.isReady()).toBe(false);
       expect(mockLoader).toHaveBeenCalledTimes(3);
-      expect(onModelLoaded).toHaveBeenCalledTimes(3);
+      expect(onModelLoaded).toHaveBeenCalledOnce();
       expect(yieldFrame).toHaveBeenCalledOnce();
       expect(onAllLoaded).not.toHaveBeenCalled();
 
@@ -1144,65 +1137,28 @@ describe("PrimalModelCatalog", () => {
     }
   });
 
-  it("completes loadProgressive() cleanly on headless NullEngine without a mock loader and honors disposal during yieldFrame", async () => {
-    // Normal headless completion
-    {
-      const engine = new NullEngine();
-      const scene = new Scene(engine);
-      const onAllLoaded = vi.fn();
-      const yieldFrame = vi.fn(() => Promise.resolve());
+  it("completes load() once on headless NullEngine without a mock loader", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const onAllLoaded = vi.fn();
+    const catalog = new PrimalModelCatalog(scene, { autoLoad: false, onAllLoaded });
+    expect(catalog.isReady()).toBe(false);
+    expect(onAllLoaded).not.toHaveBeenCalled();
 
-      const catalog = new PrimalModelCatalog(scene, {
-        autoLoad: false,
-        onAllLoaded,
-      });
+    expect(await catalog.load().promise).toBe(true);
+    expect(catalog.isReady()).toBe(true);
+    expect(onAllLoaded).toHaveBeenCalledOnce();
 
-      expect(catalog.areModelsReady()).toBe(false);
-      expect(onAllLoaded).not.toHaveBeenCalled();
+    // Idempotent second call
+    expect(await catalog.load().promise).toBe(true);
+    expect(onAllLoaded).toHaveBeenCalledOnce();
 
-      const ok = await catalog.loadProgressive({ yieldFrame });
-      expect(ok).toBe(true);
-      expect(catalog.areModelsReady()).toBe(true);
-      expect(yieldFrame).toHaveBeenCalledOnce();
-      expect(onAllLoaded).toHaveBeenCalledOnce();
-
-      // Idempotent second call
-      expect(await catalog.loadProgressive({ yieldFrame })).toBe(true);
-      expect(yieldFrame).toHaveBeenCalledOnce();
-      expect(onAllLoaded).toHaveBeenCalledOnce();
-
-      catalog.dispose();
-      scene.dispose();
-      engine.dispose();
-    }
-
-    // Headless disposed during yieldFrame
-    {
-      const engine = new NullEngine();
-      const scene = new Scene(engine);
-      const onAllLoaded = vi.fn();
-
-      const catalog = new PrimalModelCatalog(scene, {
-        autoLoad: false,
-        onAllLoaded,
-      });
-
-      const ok = await catalog.loadProgressive({
-        yieldFrame: () => {
-          catalog.dispose();
-          return Promise.resolve();
-        },
-      });
-      expect(ok).toBe(false);
-      expect(catalog.areModelsReady()).toBe(false);
-      expect(onAllLoaded).not.toHaveBeenCalled();
-
-      scene.dispose();
-      engine.dispose();
-    }
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
   });
 
-  it("clamps invalid batchSize values and completes progressively even if an individual model fails to load", async () => {
+  it("ignores an invalid concurrency and completes progressively even if an individual model fails to load", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
@@ -1227,15 +1183,17 @@ describe("PrimalModelCatalog", () => {
       autoLoad: false,
     });
 
-    const ok = await catalog.loadProgressive({
-      batchSize: Number.NaN,
-      onModelLoaded: (loaded) => {
-        progressLoaded.push(loaded);
+    const ok = await catalog.load({
+      concurrency: Number.NaN,
+      onModelLoaded: (_settled, _total, _id, ok) => {
+        if (ok) {
+          progressLoaded.push(progressLoaded.length + 1);
+        }
       },
-    });
+    }).promise;
 
     expect(ok).toBe(true);
-    expect(catalog.areModelsReady()).toBe(true);
+    expect(catalog.isReady()).toBe(true);
     expect(catalog.getLoadedCount()).toBe(40);
     expect(progressLoaded).toHaveLength(40);
     expect(progressLoaded[0]).toBe(1);
@@ -1297,17 +1255,17 @@ describe("PrimalModelCatalog", () => {
     };
 
     // Tier 1: load only the 12 critical startup models with sliding-window concurrency 6
-    const tier1Promise = catalog.loadProgressive({
+    const tier1Promise = catalog.load({
       ids: TIER1_STARTUP_MODEL_IDS,
       concurrency: 6,
-    });
+    }).promise;
 
     expect(peakActiveLoads).toBe(6);
     await flushAll();
 
     expect(await tier1Promise).toBe(true);
     expect(catalog.getLoadedCount()).toBe(TIER1_STARTUP_MODEL_IDS.length);
-    expect(catalog.areModelsReady()).toBe(false);
+    expect(catalog.isReady()).toBe(false);
     expect(onAllLoaded).not.toHaveBeenCalled();
     expect(catalog.getRemainingIds()).toHaveLength(
       PRIMAL_MODEL_IDS.length - TIER1_STARTUP_MODEL_IDS.length,
@@ -1316,15 +1274,15 @@ describe("PrimalModelCatalog", () => {
     // Tier 2: stream remaining models with concurrency 2 and prioritize "survivor" to the front
     loadOrder.length = 0;
     peakActiveLoads = 0;
-    const survivorUrl = catalog.getAssetSpec("survivor")?.url ?? "";
-    const tier2Promise = catalog.loadProgressive({ concurrency: 2 });
+    const survivorUrl = catalog.getSpec("survivor")?.asset.url ?? "";
+    const tier2Promise = catalog.load({ concurrency: 2 }).promise;
     expect(peakActiveLoads).toBe(2);
     catalog.prioritize("survivor");
 
     await flushAll();
 
     expect(await tier2Promise).toBe(true);
-    expect(catalog.areModelsReady()).toBe(true);
+    expect(catalog.isReady()).toBe(true);
     expect(catalog.getLoadedCount()).toBe(PRIMAL_MODEL_IDS.length);
     expect(onAllLoaded).toHaveBeenCalledOnce();
     // "survivor" is last in PRIMAL_MODEL_IDS, so prioritize() must pull it ahead into the 3rd slot

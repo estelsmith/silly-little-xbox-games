@@ -5182,9 +5182,9 @@ export class PrimalWorldBuilder {
     }
 
     this.disposeUpgradedFallbackResources();
-    this.catalog.resyncContainerLights();
+    this.catalog.resyncLights();
 
-    if (this.catalog.areModelsReady() && this.catalog.getLoadedCount() > 0) {
+    if (this.catalog.isReady() && this.catalog.getLoadedCount() > 0) {
       this.modelsUpgraded = true;
     }
   }
@@ -5388,11 +5388,7 @@ export class PrimalWorldBuilder {
       this.resetDynamicWorld(snapshot.worldRevision);
     }
 
-    if (
-      !this.modelsUpgraded &&
-      this.catalog.areModelsReady() &&
-      this.catalog.getLoadedCount() > 0
-    ) {
+    if (!this.modelsUpgraded && this.catalog.isReady() && this.catalog.getLoadedCount() > 0) {
       this.rebuildFromModels();
     }
 

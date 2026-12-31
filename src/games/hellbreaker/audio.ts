@@ -1,4 +1,5 @@
 import { acquireAudioContext, subscribeVisibilityChange } from "../../shared/audio.ts";
+import { rampParamSmooth } from "../../shared/proceduralAudio.ts";
 import { SoundBank, type SoundBankOptions } from "../../shared/soundAssets.ts";
 import { AUDIO_ASSET_LIST } from "./assets/audio.generated.ts";
 import { HellbreakerAudioFallback } from "./audioFallback.ts";
@@ -98,24 +99,6 @@ function computeDistanceGain(
   const dz = pos.z - playerZ;
   const dist = Math.hypot(dx, dz);
   return clamp(1 - dist / SPATIAL_ATTENUATION_MAX_DIST, minGain, 1);
-}
-
-function rampParam(param: AudioParam, target: number, now: number, durationSec: number): void {
-  const safeDuration = Math.max(0.004, durationSec);
-  if (typeof param.cancelScheduledValues === "function") {
-    param.cancelScheduledValues(now);
-  }
-  const current = Number.isFinite(param.value) ? param.value : target;
-  if (typeof param.setValueAtTime === "function") {
-    param.setValueAtTime(current, now);
-  } else {
-    param.value = current;
-  }
-  if (typeof param.linearRampToValueAtTime === "function") {
-    param.linearRampToValueAtTime(target, now + safeDuration);
-  } else {
-    param.value = target;
-  }
 }
 
 function deriveMusicStateFromSnapshot(snapshot: SimSnapshot): MusicState {
@@ -235,7 +218,12 @@ export class HellbreakerAudio {
     if (this.lastAppliedSilenced !== silenced) {
       this.bank.setSuspended(silenced);
       if (this.fallbackGain) {
-        rampParam(this.fallbackGain.gain, silenced ? 0 : FALLBACK_GAIN, ctx.currentTime, 0.04);
+        rampParamSmooth(
+          this.fallbackGain.gain,
+          silenced ? 0 : FALLBACK_GAIN,
+          ctx.currentTime,
+          0.04,
+        );
       }
       this.lastAppliedSilenced = silenced;
     }

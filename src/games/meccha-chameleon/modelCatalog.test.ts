@@ -1,10 +1,9 @@
 import type { AssetContainer } from "@babylonjs/core/assetContainer";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
-import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
-import { Mesh } from "@babylonjs/core/Meshes/mesh";
-import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
+import type { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import { Scene } from "@babylonjs/core/scene";
 import { describe, expect, it, vi } from "vitest";
+import { createMockModelLoader } from "../../../tests/helpers/mockModelLoader.ts";
 import { MECCHA_MODEL_IDS, MecchaModelCatalog } from "./modelCatalog.ts";
 
 describe("MecchaModelCatalog", () => {
@@ -14,14 +13,14 @@ describe("MecchaModelCatalog", () => {
     const catalog = new MecchaModelCatalog(scene);
 
     expect(MECCHA_MODEL_IDS).toHaveLength(10);
-    expect(catalog.getTotalModelCount()).toBe(10);
-    expect(catalog.areModelsReady()).toBe(true);
-    expect(catalog.getLoadedModelCount()).toBe(0);
+    expect(catalog.getTotalCount()).toBe(10);
+    expect(catalog.isReady()).toBe(true);
+    expect(catalog.getLoadedCount()).toBe(0);
 
     for (const id of MECCHA_MODEL_IDS) {
       expect(catalog.isLoaded(id)).toBe(false);
       expect(catalog.instantiate(id)).toBeNull();
-      const spec = catalog.getAssetSpec(id);
+      const spec = catalog.getSpec(id)?.asset;
       expect(spec?.id).toBe(id);
       expect(spec?.triangles).toBeGreaterThan(0);
       expect(spec?.bounds.width).toBeGreaterThan(0);
@@ -40,52 +39,27 @@ describe("MecchaModelCatalog", () => {
     const onAllLoaded = vi.fn();
     const materialBySource = new Map<string, PBRMaterial>();
 
+    const mock = createMockModelLoader();
     const mockLoader = vi.fn((source: string | ArrayBufferView, targetScene: Scene) => {
-      const mat = new PBRMaterial("mock-pbr", targetScene);
-      mat.usePhysicalLightFalloff = true;
-      const srcStr = typeof source === "string" ? source : "buf";
-      materialBySource.set(srcStr, mat);
-
-      const mesh = new Mesh("mock-mesh", targetScene);
-      mesh.material = mat;
-      mesh.isPickable = true;
-
-      const container = {
-        materials: [mat],
-        meshes: [mesh],
-        instantiateModelsToScene: (nameFn: (n: string) => string) => {
-          const rootNode = new TransformNode(nameFn("Root"), targetScene);
-          const childMesh = new Mesh(nameFn("ChildMesh"), targetScene);
-          childMesh.parent = rootNode;
-          childMesh.isPickable = true;
-          return {
-            rootNodes: [rootNode],
-            animationGroups: [],
-            dispose: () => {
-              childMesh.dispose();
-              rootNode.dispose();
-            },
-          };
-        },
-        dispose: () => {
-          mesh.dispose();
-          mat.dispose();
-        },
-      } as unknown as AssetContainer;
-      return Promise.resolve(container);
+      const container = mock.loader(source, targetScene);
+      const material = mock.createdMaterials.at(-1);
+      if (typeof source === "string" && material) {
+        materialBySource.set(source, material);
+      }
+      return container;
     });
 
     const catalog = new MecchaModelCatalog(scene, { loader: mockLoader, onAllLoaded });
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
-    expect(catalog.getLoadedModelCount()).toBe(10);
+    expect(catalog.getLoadedCount()).toBe(10);
     expect(onAllLoaded).toHaveBeenCalledOnce();
 
     for (const id of MECCHA_MODEL_IDS) {
       expect(catalog.isLoaded(id)).toBe(true);
-      const spec = catalog.getAssetSpec(id);
+      const spec = catalog.getSpec(id)?.asset;
       const mat = spec ? materialBySource.get(spec.url) : undefined;
       expect(mat?.usePhysicalLightFalloff).toBe(false);
       const expectedLights =
@@ -123,7 +97,7 @@ describe("MecchaModelCatalog", () => {
     );
 
     const catalog = new MecchaModelCatalog(scene, { loader: mockLoader, onAllLoaded });
-    expect(catalog.areModelsReady()).toBe(false);
+    expect(catalog.isReady()).toBe(false);
 
     catalog.dispose();
     for (const resolve of resolvers) {
@@ -141,36 +115,20 @@ describe("MecchaModelCatalog", () => {
     engine.dispose();
   });
 
-  it("supports deferred autoLoad: false with concurrent loadAll progress callbacks and idempotent repeat calls", async () => {
+  it("supports deferred autoLoad: false with concurrent load progress callbacks and idempotent repeat calls", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
     let inFlight = 0;
     let peakInFlight = 0;
 
-    const mockLoader = vi.fn(async (_source: string | ArrayBufferView, targetScene: Scene) => {
+    const mock = createMockModelLoader();
+    const mockLoader = vi.fn(async (source: string | ArrayBufferView, targetScene: Scene) => {
       inFlight += 1;
       peakInFlight = Math.max(peakInFlight, inFlight);
       await Promise.resolve();
       inFlight -= 1;
-      const mesh = new Mesh("deferred-mesh", targetScene);
-      return {
-        materials: [],
-        meshes: [mesh],
-        instantiateModelsToScene: (nameFn: (n: string) => string) => {
-          const rootNode = new TransformNode(nameFn("Root"), targetScene);
-          return {
-            rootNodes: [rootNode],
-            animationGroups: [],
-            dispose: () => {
-              rootNode.dispose();
-            },
-          };
-        },
-        dispose: () => {
-          mesh.dispose();
-        },
-      } as unknown as AssetContainer;
+      return mock.loader(source, targetScene);
     });
 
     const catalog = new MecchaModelCatalog(scene, {
@@ -180,47 +138,47 @@ describe("MecchaModelCatalog", () => {
     });
 
     expect(mockLoader).not.toHaveBeenCalled();
-    expect(catalog.areModelsReady()).toBe(false);
+    expect(catalog.isReady()).toBe(false);
 
     const progressEvents: Array<{ loaded: number; total: number; ok: boolean }> = [];
-    const ok = await catalog.loadAll({
+    const ok = await catalog.load({
       concurrency: 3,
       onModelLoaded: (loaded, total, _id, itemOk) => {
         progressEvents.push({ loaded, total, ok: itemOk });
       },
-    });
+    }).promise;
 
     expect(ok).toBe(true);
     expect(peakInFlight).toBeLessThanOrEqual(3);
     expect(progressEvents).toHaveLength(10);
     expect(progressEvents[9]).toEqual({ loaded: 10, total: 10, ok: true });
-    expect(catalog.areModelsReady()).toBe(true);
-    expect(catalog.getLoadedModelCount()).toBe(10);
+    expect(catalog.isReady()).toBe(true);
+    expect(catalog.getLoadedCount()).toBe(10);
     expect(onAllLoaded).toHaveBeenCalledOnce();
 
     // Repeat call resolves true immediately without re-loading
-    expect(await catalog.loadAll()).toBe(true);
+    expect(await catalog.load().promise).toBe(true);
     expect(mockLoader).toHaveBeenCalledTimes(10);
 
     catalog.dispose();
-    expect(await catalog.loadAll()).toBe(false);
+    expect(await catalog.load().promise).toBe(false);
 
     scene.dispose();
     engine.dispose();
   });
 
-  it("completes loadAll synchronously without network fetches on NullEngine when autoLoad is false and no loader is provided", async () => {
+  it("completes load synchronously without network fetches on NullEngine when autoLoad is false and no loader is provided", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
 
     const catalog = new MecchaModelCatalog(scene, { autoLoad: false, onAllLoaded });
-    expect(catalog.areModelsReady()).toBe(false);
+    expect(catalog.isReady()).toBe(false);
 
-    const ok = await catalog.loadAll();
+    const ok = await catalog.load().promise;
     expect(ok).toBe(true);
-    expect(catalog.areModelsReady()).toBe(true);
-    expect(catalog.getLoadedModelCount()).toBe(0);
+    expect(catalog.isReady()).toBe(true);
+    expect(catalog.getLoadedCount()).toBe(0);
     expect(onAllLoaded).toHaveBeenCalledOnce();
 
     catalog.dispose();

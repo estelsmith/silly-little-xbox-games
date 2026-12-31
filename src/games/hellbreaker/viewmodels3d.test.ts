@@ -600,7 +600,7 @@ describe("HellbreakerViewmodels3d", () => {
     const scene = new Scene(engine);
     const camera = new UniversalCamera("hb-vm-cam", new Vector3(0, PLAYER_EYE_HEIGHT, 12), scene);
     const catalog = new HellbreakerModelCatalog(scene, { loader: createViewmodelMockLoader() });
-    await catalog.ensureAllLoaded();
+    await catalog.load().promise;
 
     const vm = new HellbreakerViewmodels3d(scene, camera, catalog);
 
@@ -774,7 +774,7 @@ describe("HellbreakerViewmodels3d", () => {
     const catalog = new HellbreakerModelCatalog(scene, { loader: staggeredLoader });
     const vm = new HellbreakerViewmodels3d(scene, camera, catalog);
 
-    const loadAllPromise = catalog.ensureAllLoaded();
+    const loadAllPromise = catalog.load({ concurrency: catalog.getTotalCount() }).promise;
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();

@@ -1,9 +1,16 @@
 import {
   acquireAudioContext,
-  disconnectOnEnded,
   subscribeVisibilityChange,
   WebAudioLookaheadScheduler,
 } from "../../shared/audio.ts";
+import {
+  createSeededNoiseBuffer,
+  rampParamSmooth,
+  scheduleNoiseBurst,
+  scheduleTone,
+  type EnvelopeShape,
+  type NoiseBurstOptions,
+} from "../../shared/proceduralAudio.ts";
 import { type AudioBufferDecoder, SoundBank } from "../../shared/soundAssets.ts";
 import { AUDIO_ASSET_LIST } from "./assets/audio.generated.ts";
 import type {
@@ -135,6 +142,17 @@ const MOUNTED_STOMP_COOLDOWN_SEC = 0.14;
 
 /** Distance-faded events below this gain are inaudible and must not spend cooldowns or voices. */
 const MIN_AUDIBLE_GAIN_SCALE = 0.015;
+
+const NOTE_ENVELOPE: EnvelopeShape = {
+  maxAttackSec: 0.025,
+  attackRatio: Number.POSITIVE_INFINITY,
+  stopTailSec: 0.02,
+};
+const NOISE_ENVELOPE: EnvelopeShape = {
+  maxAttackSec: 0.015,
+  attackRatio: 0.25,
+  stopTailSec: 0.02,
+};
 
 /** A blunt hit must follow the swing that caused it this closely to use the club impact. */
 const BLUNT_SWING_WINDOW_SEC = 0.4;
@@ -476,20 +494,6 @@ function isHeavyDino(species: DinoSpeciesId): boolean {
     species === "anky" ||
     species === "megalodon"
   );
-}
-
-function rampParamSmooth(
-  param: AudioParam,
-  target: number,
-  now: number,
-  durationSec: number,
-): void {
-  if (typeof param.cancelScheduledValues === "function") {
-    param.cancelScheduledValues(now);
-  }
-  const current = typeof param.value === "number" && Number.isFinite(param.value) ? param.value : 0;
-  param.setValueAtTime(current, now);
-  param.linearRampToValueAtTime(target, now + durationSec);
 }
 
 function createEnvLoopCache(): Record<EnvLoopId, EnvLoopCacheEntry> {
@@ -3012,18 +3016,12 @@ export class PrimalAudioEngine {
     if (!this.masterGain) {
       return;
     }
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, startTime);
-    gain.gain.setValueAtTime(0.0001, startTime);
-    gain.gain.linearRampToValueAtTime(volume, startTime + 0.025);
-    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + durationSec);
-    osc.connect(gain);
-    gain.connect(this.masterGain);
-    disconnectOnEnded(osc, [osc, gain]);
-    osc.start(startTime);
-    osc.stop(startTime + durationSec + 0.02);
+    scheduleTone(
+      ctx,
+      this.masterGain,
+      { startTime, startFreq: freq, endFreq: freq, durationSec, volume, type },
+      NOTE_ENVELOPE,
+    );
   }
 
   private syncMasterGain(): void {
@@ -3134,23 +3132,8 @@ export class PrimalAudioEngine {
   }
 
   private getNoiseBuffer(ctx: AudioContext): AudioBuffer | null {
-    if (this.noiseBuffer) {
-      return this.noiseBuffer;
-    }
-    if (typeof ctx.createBuffer !== "function") {
-      return null;
-    }
-    const sampleRate = ctx.sampleRate || 44100;
-    const length = Math.floor(sampleRate * 0.55);
-    const buffer = ctx.createBuffer(1, length, sampleRate);
-    const data = buffer.getChannelData(0);
-    let seed = 0x41524b99;
-    for (let i = 0; i < length; i += 1) {
-      seed = (seed * 1664525 + 1013904223) | 0;
-      data[i] = (seed >>> 16) / 32768 - 1;
-    }
-    this.noiseBuffer = buffer;
-    return buffer;
+    this.noiseBuffer ??= createSeededNoiseBuffer(ctx, 0.55, 0x41524b99);
+    return this.noiseBuffer;
   }
 
   private scheduleTone(
@@ -3165,65 +3148,26 @@ export class PrimalAudioEngine {
     if (!this.masterGain || !this.canUseProceduralFallback()) {
       return;
     }
-    const t = ctx.currentTime + delaySec;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(startFreq, t);
-    if (endFreq !== startFreq) {
-      osc.frequency.exponentialRampToValueAtTime(Math.max(1, endFreq), t + durationSec);
-    }
-    gain.gain.setValueAtTime(0.0001, t);
-    gain.gain.linearRampToValueAtTime(
-      Math.max(0.0002, volume),
-      t + Math.min(0.015, durationSec * 0.25),
-    );
-    gain.gain.exponentialRampToValueAtTime(0.0001, t + durationSec);
-    osc.connect(gain);
-    gain.connect(this.masterGain);
-    disconnectOnEnded(osc, [osc, gain]);
-    osc.start(t);
-    osc.stop(t + durationSec + 0.015);
+    scheduleTone(ctx, this.masterGain, {
+      startTime: ctx.currentTime + delaySec,
+      startFreq,
+      endFreq,
+      durationSec,
+      volume,
+      type,
+    });
   }
 
   private scheduleNoiseBurst(
     ctx: AudioContext,
     buffer: AudioBuffer | null,
     startTime: number,
-    opts: {
-      readonly filterType: BiquadFilterType;
-      readonly freqStart: number;
-      readonly freqEnd: number;
-      readonly q: number;
-      readonly peak: number;
-      readonly dur: number;
-    },
+    options: NoiseBurstOptions,
   ): void {
     if (!buffer || !this.masterGain || !this.canUseProceduralFallback()) {
       return;
     }
-    const noise = ctx.createBufferSource();
-    noise.buffer = buffer;
-    const filter = ctx.createBiquadFilter();
-    filter.type = opts.filterType;
-    filter.Q.setValueAtTime(opts.q, startTime);
-    filter.frequency.setValueAtTime(opts.freqStart, startTime);
-    if (opts.freqEnd !== opts.freqStart) {
-      filter.frequency.exponentialRampToValueAtTime(
-        Math.max(20, opts.freqEnd),
-        startTime + opts.dur,
-      );
-    }
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.0001, startTime);
-    gain.gain.linearRampToValueAtTime(opts.peak, startTime + Math.min(0.015, opts.dur * 0.25));
-    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + opts.dur);
-    noise.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.masterGain);
-    disconnectOnEnded(noise, [noise, filter, gain]);
-    noise.start(startTime);
-    noise.stop(startTime + opts.dur + 0.02);
+    scheduleNoiseBurst(ctx, this.masterGain, buffer, startTime, options, NOISE_ENVELOPE);
   }
 
   dispose(): void {

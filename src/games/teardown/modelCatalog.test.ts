@@ -14,14 +14,14 @@ describe("TeardownModelCatalog", () => {
     const catalog = new TeardownModelCatalog(scene);
 
     expect(TEARDOWN_MODEL_IDS).toHaveLength(12);
-    expect(catalog.getTotalModelCount()).toBe(12);
-    expect(catalog.areModelsReady()).toBe(true);
-    expect(catalog.getLoadedModelCount()).toBe(0);
+    expect(catalog.getTotalCount()).toBe(12);
+    expect(catalog.isReady()).toBe(true);
+    expect(catalog.getLoadedCount()).toBe(0);
 
     for (const id of TEARDOWN_MODEL_IDS) {
       expect(catalog.isLoaded(id)).toBe(false);
       expect(catalog.instantiate(id)).toBeNull();
-      const spec = catalog.getAssetSpec(id);
+      const spec = catalog.getSpec(id)?.asset;
       expect(spec?.id).toBe(id);
       expect(spec?.triangles).toBeGreaterThan(0);
       expect(spec?.bounds.width).toBeGreaterThan(0);
@@ -77,15 +77,15 @@ describe("TeardownModelCatalog", () => {
 
     const catalog = new TeardownModelCatalog(scene, { loader: mockLoader, onAllLoaded });
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
-    expect(catalog.getLoadedModelCount()).toBe(12);
+    expect(catalog.getLoadedCount()).toBe(12);
     expect(onAllLoaded).toHaveBeenCalledOnce();
 
     for (const id of TEARDOWN_MODEL_IDS) {
       expect(catalog.isLoaded(id)).toBe(true);
-      const spec = catalog.getAssetSpec(id);
+      const spec = catalog.getSpec(id)?.asset;
       const mat = spec ? materialBySource.get(spec.url) : undefined;
       expect(mat?.usePhysicalLightFalloff).toBe(false);
       const expectedLights = id === "propane-tank" || id === "alarm-box" ? 2 : 4;
@@ -122,7 +122,7 @@ describe("TeardownModelCatalog", () => {
     );
 
     const catalog = new TeardownModelCatalog(scene, { loader: mockLoader, onAllLoaded });
-    expect(catalog.areModelsReady()).toBe(false);
+    expect(catalog.isReady()).toBe(false);
 
     catalog.dispose();
     for (const resolve of resolvers) {
@@ -168,34 +168,34 @@ describe("TeardownModelCatalog", () => {
       autoLoad: false,
       onAllLoaded,
     });
-    expect(catalog.areModelsReady()).toBe(false);
+    expect(catalog.isReady()).toBe(false);
     expect(mockLoader).not.toHaveBeenCalled();
 
-    const handle = catalog.loadModels({
+    const handle = catalog.load({
       concurrency: 3,
       onModelLoaded: (loaded, total, _id, ok) => {
         progressEvents.push({ loaded, total, ok });
       },
     });
     // Second call while active returns the same queue handle
-    expect(catalog.loadModels()).toBe(handle);
+    expect(catalog.load()).toBe(handle);
 
     const completed = await handle.promise;
     expect(completed).toBe(true);
-    expect(catalog.areModelsReady()).toBe(true);
-    expect(catalog.getLoadedModelCount()).toBe(12);
+    expect(catalog.isReady()).toBe(true);
+    expect(catalog.getLoadedCount()).toBe(12);
     expect(maxInFlight).toBeLessThanOrEqual(3);
     expect(progressEvents).toHaveLength(12);
     expect(progressEvents[11]).toEqual({ loaded: 12, total: 12, ok: true });
     expect(onAllLoaded).toHaveBeenCalledOnce();
 
     // Already ready short-circuits cleanly
-    const repeat = catalog.loadModels();
+    const repeat = catalog.load();
     expect(await repeat.promise).toBe(true);
 
     catalog.dispose();
     // Disposed catalog returns false cleanly
-    expect(await catalog.loadModels().promise).toBe(false);
+    expect(await catalog.load().promise).toBe(false);
 
     scene.dispose();
     engine.dispose();
@@ -207,11 +207,11 @@ describe("TeardownModelCatalog", () => {
     const onAllLoaded = vi.fn();
 
     const catalog = new TeardownModelCatalog(scene, { autoLoad: false, onAllLoaded });
-    expect(catalog.areModelsReady()).toBe(false);
+    expect(catalog.isReady()).toBe(false);
 
-    const handle = catalog.loadModels();
+    const handle = catalog.load();
     expect(await handle.promise).toBe(true);
-    expect(catalog.areModelsReady()).toBe(true);
+    expect(catalog.isReady()).toBe(true);
     expect(onAllLoaded).toHaveBeenCalledOnce();
 
     catalog.dispose();

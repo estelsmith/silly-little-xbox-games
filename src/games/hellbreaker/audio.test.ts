@@ -1,91 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createFakeAudioContext } from "../../../tests/helpers/fakeAudioContext.ts";
 import { AUDIO_ASSET_LIST } from "./assets/audio.generated.ts";
 import { HellbreakerAudio } from "./audio.ts";
 import { BRAZIER_PLACEMENTS, DEFAULT_DIFFICULTY_SLIDERS } from "./constants.ts";
 import type { PickupKind, ShieldState, SimEvent, SimSnapshot } from "./types.ts";
-
-interface MockAudioParam {
-  value: number;
-  cancelScheduledValues: ReturnType<typeof vi.fn>;
-  setValueAtTime: ReturnType<typeof vi.fn>;
-  linearRampToValueAtTime: ReturnType<typeof vi.fn>;
-  exponentialRampToValueAtTime: ReturnType<typeof vi.fn>;
-}
-
-interface MockOscillator {
-  type: OscillatorType;
-  frequency: MockAudioParam;
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-  start: ReturnType<typeof vi.fn>;
-  stop: ReturnType<typeof vi.fn>;
-  onended: (() => void) | null;
-}
-
-interface MockGain {
-  gain: MockAudioParam;
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-}
-
-interface MockFilter {
-  type: BiquadFilterType;
-  Q: MockAudioParam;
-  frequency: MockAudioParam;
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-}
-
-interface MockCompressor {
-  threshold: MockAudioParam;
-  knee: MockAudioParam;
-  ratio: MockAudioParam;
-  attack: MockAudioParam;
-  release: MockAudioParam;
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-}
-
-interface MockConvolver {
-  buffer: AudioBuffer | null;
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-}
-
-interface MockBufferSource {
-  buffer: AudioBuffer | null;
-  loop: boolean;
-  playbackRate: MockAudioParam;
-  detune: MockAudioParam;
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-  start: ReturnType<typeof vi.fn>;
-  stop: ReturnType<typeof vi.fn>;
-  onended: ((ev: Event) => void) | null;
-}
-
-interface MockPanner {
-  pan: MockAudioParam;
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-}
-
-function makeParam(initial = 0): MockAudioParam {
-  const param: MockAudioParam = {
-    value: initial,
-    cancelScheduledValues: vi.fn(),
-    setValueAtTime: vi.fn((v: number) => {
-      param.value = v;
-    }),
-    linearRampToValueAtTime: vi.fn((v: number) => {
-      param.value = v;
-    }),
-    exponentialRampToValueAtTime: vi.fn((v: number) => {
-      param.value = v;
-    }),
-  };
-  return param;
-}
 
 function createFakeAudioBuffer(duration = 1.0): AudioBuffer {
   const data = new Float32Array(256);
@@ -96,143 +14,6 @@ function createFakeAudioBuffer(duration = 1.0): AudioBuffer {
     sampleRate: 44100,
     getChannelData: () => data,
   } as unknown as AudioBuffer;
-}
-
-function createFakeAudioContext(
-  initialState: AudioContextState = "running",
-  options?: { withStereoPanner?: boolean; rejectResume?: boolean },
-) {
-  const oscillators: MockOscillator[] = [];
-  const gains: MockGain[] = [];
-  const filters: MockFilter[] = [];
-  const compressors: MockCompressor[] = [];
-  const convolvers: MockConvolver[] = [];
-  const bufferSources: MockBufferSource[] = [];
-  const panners: MockPanner[] = [];
-
-  const close = vi.fn().mockResolvedValue(undefined);
-  const resume = options?.rejectResume
-    ? vi.fn().mockRejectedValue(new Error("blocked"))
-    : vi.fn().mockImplementation(() => {
-        ctx.state = "running";
-        return Promise.resolve();
-      });
-
-  const ctx = {
-    state: initialState,
-    currentTime: 2.0,
-    sampleRate: 44100,
-    destination: {} as AudioDestinationNode,
-    close,
-    resume,
-    createGain: () => {
-      const node: MockGain = {
-        gain: makeParam(1),
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-      };
-      gains.push(node);
-      return node;
-    },
-    createOscillator: () => {
-      const node: MockOscillator = {
-        type: "sine",
-        frequency: makeParam(440),
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-        start: vi.fn(),
-        stop: vi.fn(),
-        onended: null,
-      };
-      oscillators.push(node);
-      return node;
-    },
-    createBiquadFilter: () => {
-      const node: MockFilter = {
-        type: "lowpass",
-        Q: makeParam(1),
-        frequency: makeParam(1000),
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-      };
-      filters.push(node);
-      return node;
-    },
-    createDynamicsCompressor: () => {
-      const node: MockCompressor = {
-        threshold: makeParam(-12),
-        knee: makeParam(18),
-        ratio: makeParam(4),
-        attack: makeParam(0.003),
-        release: makeParam(0.18),
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-      };
-      compressors.push(node);
-      return node;
-    },
-    createConvolver: () => {
-      const node: MockConvolver = {
-        buffer: null,
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-      };
-      convolvers.push(node);
-      return node;
-    },
-    createBuffer: (_channels: number, length: number, _rate: number) => {
-      const data = new Float32Array(length);
-      return {
-        duration: length / 44100,
-        length,
-        numberOfChannels: 2,
-        sampleRate: 44100,
-        getChannelData: () => data,
-      } as unknown as AudioBuffer;
-    },
-    createBufferSource: () => {
-      const node: MockBufferSource = {
-        buffer: null,
-        loop: false,
-        playbackRate: makeParam(1),
-        detune: makeParam(0),
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-        start: vi.fn(),
-        stop: vi.fn(),
-        onended: null,
-      };
-      bufferSources.push(node);
-      return node;
-    },
-    ...(options?.withStereoPanner !== false
-      ? {
-          createStereoPanner: () => {
-            const node: MockPanner = {
-              pan: makeParam(0),
-              connect: vi.fn(),
-              disconnect: vi.fn(),
-            };
-            panners.push(node);
-            return node;
-          },
-        }
-      : {}),
-  };
-
-  return {
-    ctx: ctx as unknown as AudioContext,
-    raw: ctx,
-    oscillators,
-    gains,
-    filters,
-    compressors,
-    convolvers,
-    bufferSources,
-    panners,
-    close,
-    resume,
-  };
 }
 
 function makeSnapshot(overrides?: {
@@ -704,11 +485,11 @@ describe("HellbreakerAudio", () => {
     // Play every SimEvent via handleEvents + playSimEvent (advancing time to test all branches)
     const events = buildAllSimEvents();
     for (const ev of events) {
-      fake.raw.currentTime += 0.6;
+      fake.setTime(fake.ctx.currentTime + 0.6);
       audio.playSimEvent(ev);
     }
     // Also exercise non-heavy land, non-sprinting footstep, and non-charged impaler/chainshot
-    fake.raw.currentTime += 0.6;
+    fake.setTime(fake.ctx.currentTime + 0.6);
     audio.handleEvents([
       { kind: "player-land", heavy: false, position: { x: 0, y: 0, z: 0 } },
       { kind: "player-footstep", sprinting: false },
@@ -852,7 +633,7 @@ describe("HellbreakerAudio", () => {
   });
 
   it("uses compact procedural fallback cleanly while buffers are unavailable (headless/preload)", () => {
-    const fake = createFakeAudioContext("running", { withStereoPanner: true });
+    const fake = createFakeAudioContext("running");
     const nullLoader = vi.fn(() => Promise.resolve(null));
     const audio = new HellbreakerAudio(() => fake.ctx, { loader: nullLoader });
 
@@ -870,7 +651,7 @@ describe("HellbreakerAudio", () => {
     // Exercise every SimEvent through the procedural fallback
     const events = buildAllSimEvents();
     for (const ev of events) {
-      fake.raw.currentTime += 0.5;
+      fake.setTime(fake.ctx.currentTime + 0.5);
       audio.playSimEvent(ev);
     }
     expect(fake.oscillators.length).toBeGreaterThan(30);
@@ -905,7 +686,8 @@ describe("HellbreakerAudio", () => {
   });
 
   it("closes an owned fallback window.AudioContext on dispose and handles missing StereoPanner", () => {
-    const fake = createFakeAudioContext("running", { withStereoPanner: false });
+    const fake = createFakeAudioContext("running");
+    Reflect.deleteProperty(fake.ctx, "createStereoPanner");
     function FallbackAudioContext() {
       return fake.ctx;
     }
@@ -926,7 +708,8 @@ describe("HellbreakerAudio", () => {
   });
 
   it("skips all scheduling while AudioContext is suspended and handles rejected resume cleanly", () => {
-    const fake = createFakeAudioContext("suspended", { rejectResume: true });
+    const fake = createFakeAudioContext("suspended");
+    fake.resume.mockRejectedValue(new Error("blocked"));
     const audio = new HellbreakerAudio(() => fake.ctx, { loader: () => Promise.resolve(null) });
 
     audio.playUiMove();
@@ -958,7 +741,7 @@ describe("HellbreakerAudio", () => {
     };
     vi.stubGlobal("document", fakeDoc);
 
-    const fake = createFakeAudioContext("running");
+    const fake = createFakeAudioContext("running", { resumeStarts: true });
     const audio = new HellbreakerAudio(() => fake.ctx, { loader: () => Promise.resolve(null) });
     audio.unlock();
 
@@ -983,11 +766,11 @@ describe("HellbreakerAudio", () => {
     listeners.get("visibilitychange")?.();
     expect(bankMasterGain?.linearRampToValueAtTime).toHaveBeenLastCalledWith(
       0,
-      fake.raw.currentTime + 0.04,
+      fake.ctx.currentTime + 0.04,
     );
 
     // Context suspends while hidden, then tab returns while still suspended -> zero ramps while suspended
-    fake.raw.state = "suspended";
+    fake.setState("suspended");
     const rampsBeforeReturn = bankMasterGain?.linearRampToValueAtTime.mock.calls.length ?? 0;
     fakeDoc.hidden = false;
     fakeDoc.visibilityState = "visible";
@@ -995,15 +778,15 @@ describe("HellbreakerAudio", () => {
     expect(bankMasterGain?.linearRampToValueAtTime.mock.calls.length).toBe(rampsBeforeReturn);
 
     // Context becomes running again; update() reconciles master gain back above 0
-    fake.raw.state = "running";
-    fake.raw.currentTime += 0.25;
+    fake.setState("running");
+    fake.setTime(fake.ctx.currentTime + 0.25);
     audio.update(0.016, makeSnapshot({ mode: "playing" }));
     const lastRampArgs = bankMasterGain?.linearRampToValueAtTime.mock.calls.at(-1);
     expect(lastRampArgs?.[0]).toBeGreaterThan(0);
 
     // Subsequent update does not redundantly re-ramp masterGain
     const rampsAfterReconcile = bankMasterGain?.linearRampToValueAtTime.mock.calls.length ?? 0;
-    fake.raw.currentTime += 0.016;
+    fake.setTime(fake.ctx.currentTime + 0.016);
     audio.update(0.016, makeSnapshot({ mode: "playing" }));
     expect(bankMasterGain?.linearRampToValueAtTime.mock.calls.length).toBe(rampsAfterReconcile);
 
@@ -1011,11 +794,11 @@ describe("HellbreakerAudio", () => {
     fakeDoc.hidden = true;
     fakeDoc.visibilityState = "hidden";
     listeners.get("visibilitychange")?.();
-    fake.raw.state = "suspended";
+    fake.setState("suspended");
     fakeDoc.hidden = false;
     fakeDoc.visibilityState = "visible";
     listeners.get("visibilitychange")?.();
-    fake.raw.currentTime += 0.2;
+    fake.setTime(fake.ctx.currentTime + 0.2);
     audio.unlock();
     await flushMicrotasks(4);
     expect(bankMasterGain?.linearRampToValueAtTime.mock.calls.at(-1)?.[0]).toBeGreaterThan(0);
@@ -1038,7 +821,7 @@ describe("HellbreakerAudio", () => {
       const gainsBefore = fake.gains.length;
       const pannersBefore = fake.panners.length;
       const sourcesBefore = fake.bufferSources.length;
-      fake.raw.currentTime += 1.0;
+      fake.setTime(fake.ctx.currentTime + 1.0);
       audio.playSimEvent(event);
       const voiceGain = fake.gains[gainsBefore];
       const voicePanner = fake.panners[pannersBefore];
@@ -1049,7 +832,7 @@ describe("HellbreakerAudio", () => {
         gain: voiceGain?.gain.value ?? 0,
         pan: voicePanner?.pan.value ?? 0,
       };
-      voiceSource?.onended?.(new Event("ended"));
+      voiceSource?.onended?.();
       return result;
     };
 
@@ -1118,11 +901,11 @@ describe("HellbreakerAudio", () => {
       ducksBefore,
     );
     for (const s of gate1OneShots) {
-      s.onended?.(new Event("ended"));
+      s.onended?.();
     }
 
     // Gate 2 also plays layered combo after cooldown & voice completion
-    fake.raw.currentTime += 1.0;
+    fake.setTime(fake.ctx.currentTime + 1.0);
     const sourcesBeforeG2 = fake.bufferSources.length;
     audio.playSimEvent({ kind: "gate-breached", gate: 2, position: { x: 0, y: 0, z: -22 } });
     expect(fake.bufferSources.slice(sourcesBeforeG2).filter((s) => !s.loop).length).toBe(4);
@@ -1139,7 +922,7 @@ describe("HellbreakerAudio", () => {
     fbAudio.dispose();
 
     // 3. Strictly silent when AudioContext is suspended
-    const suspFake = createFakeAudioContext("suspended");
+    const suspFake = createFakeAudioContext("suspended", { resumeStarts: true });
     const suspAudio = new HellbreakerAudio(() => suspFake.ctx, { loader });
     suspAudio.handleEvents([{ kind: "gate-breached", gate: 1, position: { x: 0, y: 0, z: 18 } }]);
     expect(suspFake.bufferSources.length).toBe(0);
@@ -1218,7 +1001,7 @@ describe("HellbreakerAudio", () => {
     } => {
       const sourcesBefore = fake.bufferSources.length;
       const gainsBefore = fake.gains.length;
-      fake.raw.currentTime += 1.0;
+      fake.setTime(fake.ctx.currentTime + 1.0);
       audio.playSimEvent(event);
       const addedSources = fake.bufferSources.slice(sourcesBefore).filter((s) => !s.loop);
       const addedGains = fake.gains.slice(gainsBefore);
@@ -1226,7 +1009,7 @@ describe("HellbreakerAudio", () => {
       const rates = addedSources.map((s) => s.playbackRate.value);
       const gains = addedSources.map((_, idx) => addedGains[idx * 2]?.gain.value ?? 0);
       for (const src of addedSources) {
-        src.onended?.(new Event("ended"));
+        src.onended?.();
       }
       return { clipIds, gains, rates };
     };
@@ -1416,33 +1199,33 @@ describe("HellbreakerAudio", () => {
     );
     expect(masterLowpass?.frequency.linearRampToValueAtTime).toHaveBeenLastCalledWith(
       8500,
-      fake.raw.currentTime + 0.12,
+      fake.ctx.currentTime + 0.12,
     );
 
     // Weapon wheel dampens focus cleanly to 2400 Hz (even if slowMoTimer is also active)
-    fake.raw.currentTime += 0.2;
+    fake.setTime(fake.ctx.currentTime + 0.2);
     audio.update(
       0.016,
       makeSnapshot({ mode: "playing", slowMoTimer: 0.25, weaponWheelOpen: true }),
     );
     expect(masterLowpass?.frequency.linearRampToValueAtTime).toHaveBeenLastCalledWith(
       2400,
-      fake.raw.currentTime + 0.12,
+      fake.ctx.currentTime + 0.12,
     );
 
     // Returning to normal combat opens filter back to 20000 Hz
-    fake.raw.currentTime += 0.2;
+    fake.setTime(fake.ctx.currentTime + 0.2);
     audio.update(0.016, makeSnapshot({ mode: "playing", slowMoTimer: 0, weaponWheelOpen: false }));
     expect(masterLowpass?.frequency.linearRampToValueAtTime).toHaveBeenLastCalledWith(
       20000,
-      fake.raw.currentTime + 0.12,
+      fake.ctx.currentTime + 0.12,
     );
 
     audio.dispose();
   });
 
   it("preloadIfUnlocked() starts decoding only when the shared AudioContext is already running", async () => {
-    const suspended = createFakeAudioContext("suspended");
+    const suspended = createFakeAudioContext("suspended", { resumeStarts: true });
     const loaderSuspended = vi.fn(() => Promise.resolve(createFakeAudioBuffer(0.3)));
     const audioSusp = new HellbreakerAudio(() => suspended.ctx, { loader: loaderSuspended });
     audioSusp.preloadIfUnlocked();

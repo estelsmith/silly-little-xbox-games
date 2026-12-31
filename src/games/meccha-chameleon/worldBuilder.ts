@@ -163,7 +163,7 @@ export class MecchaWorldBuilder {
       return;
     }
 
-    if (!this.attachedModelsReady && this.catalog.areModelsReady()) {
+    if (!this.attachedModelsReady && this.catalog.isReady()) {
       this.attachCompiledProps(getStageDefinition(stageId));
     }
   }
@@ -1090,7 +1090,7 @@ export class MecchaWorldBuilder {
   private attachCompiledProps(stage: StageDefinition): void {
     this.clearPropsOnly();
 
-    const ready = this.catalog.areModelsReady();
+    const ready = this.catalog.isReady();
     for (const prop of stage.props) {
       const meta: SurfacePickMeta = {
         colorHex: prop.colorHex,
@@ -1127,7 +1127,7 @@ export class MecchaWorldBuilder {
   }
 
   private createFallbackPropMesh(prop: StagePropPlacement, meta: SurfacePickMeta): void {
-    const spec = this.catalog.getAssetSpec(prop.modelId);
+    const spec = this.catalog.getSpec(prop.modelId)?.asset;
     const w = (spec?.bounds.width ?? 0.9) * prop.scale;
     const h = (spec?.bounds.height ?? 1.1) * prop.scale;
     const d = (spec?.bounds.depth ?? 0.9) * prop.scale;

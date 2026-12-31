@@ -12,6 +12,7 @@ import {
 } from "../../shared/babylonLoading.ts";
 import type { GameDebugHandle } from "../../shared/debug.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
+import { PointerLockController } from "../../shared/pointerLock.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import type { CustomGameContext } from "../../shared/types.ts";
 import { ScheduleOneAudio } from "./audio.ts";
@@ -202,19 +203,6 @@ function isEffectId(value: unknown): value is EffectId {
   return typeof value === "string" && (VALID_EFFECT_IDS as readonly string[]).includes(value);
 }
 
-function exitPointerLockIfOwned(canvas: HTMLCanvasElement): void {
-  if (typeof document === "undefined") {
-    return;
-  }
-  try {
-    if (document.pointerLockElement === canvas && typeof document.exitPointerLock === "function") {
-      document.exitPointerLock();
-    }
-  } catch {
-    // Ignore pointer lock release errors in headless contexts
-  }
-}
-
 export interface CameraDebugState {
   readonly x: number;
   readonly y: number;
@@ -254,9 +242,7 @@ export class ScheduleOneSceneController {
 
   private debugPanelOpen = false;
   private debugInputModeOverride: InputMode | null = null;
-  private wasPointerLocked: boolean;
-  private intentionalPointerUnlock = false;
-  private pointerLockBlocked = false;
+  private readonly pointerLock: PointerLockController;
   private returnedToLauncher = false;
   private disposed = false;
 
@@ -268,13 +254,8 @@ export class ScheduleOneSceneController {
   private shakeIntensity = 0;
   private lastWorldRevision: number;
 
-  // Bound DOM listeners (detached strictly in dispose())
-  private readonly handleCanvasMouseDown: (event: MouseEvent) => void;
-  private readonly handleCanvasClick: () => void;
+  // Bound DOM listener (detached strictly in dispose())
   private readonly handleCanvasWheel: (event: WheelEvent) => void;
-  private readonly handlePointerLockChange: () => void;
-  private readonly handlePointerLockError: () => void;
-  private readonly handleDocumentMouseMove: (event: MouseEvent) => void;
 
   constructor(options: ScheduleOneSceneControllerOptions) {
     this.scene = options.scene;
@@ -469,7 +450,7 @@ export class ScheduleOneSceneController {
       onRequestPointerLock: () => {
         runHudAction(() => {
           this.sim.interactLockUntilRelease = true;
-          this.requestCanvasPointerLock();
+          this.pointerLock.request();
         });
       },
     };
@@ -499,31 +480,44 @@ export class ScheduleOneSceneController {
     });
     this.syncLoadingHints();
 
-    this.wasPointerLocked = this.isPointerLocked();
-
-    // 4. DOM event handlers for pointer lock, mouse look & wheel hotbar cycling
-    this.handleCanvasMouseDown = (event: MouseEvent): void => {
-      if (event.button !== 0 || !this.canAcquirePointerLock()) {
-        return;
-      }
-      this.audio.unlock();
-      if (
-        !this.pointerLockBlocked &&
-        typeof document !== "undefined" &&
-        document.pointerLockElement !== this.canvas &&
-        typeof this.canvas.requestPointerLock === "function"
-      ) {
-        this.sim.interactLockUntilRelease = true;
-      }
-    };
-
-    this.handleCanvasClick = (): void => {
-      if (!this.canAcquirePointerLock()) {
-        return;
-      }
-      this.audio.unlock();
-      this.requestCanvasPointerLock();
-    };
+    // 4. Pointer lock, mouse look & wheel hotbar cycling
+    this.pointerLock = new PointerLockController({
+      canvas: this.canvas,
+      canAcquire: () =>
+        !this.startup.isLoading() &&
+        this.sim.getMode() === "playing" &&
+        this.sim.getActiveOverlay() === "none" &&
+        !this.debugPanelOpen,
+      onLatchChange: (latched) => {
+        this.sim.interactLockUntilRelease = latched;
+      },
+      onBeforeAcquire: () => {
+        this.audio.unlock();
+      },
+      shouldPauseOnUnlock: () =>
+        !this.debugPanelOpen &&
+        !this.sim.frozen &&
+        !this.sim.debugPanelPaused &&
+        this.sim.getMode() === "playing" &&
+        this.sim.getActiveOverlay() === "none",
+      onUnlockedByPlayer: () => {
+        this.sim.setPaused(true, true);
+        this.flushPendingAndSync(0);
+      },
+      onLocked: () => {
+        this.syncHudOnly();
+      },
+      onMouseMove: (event, locked) => {
+        if (!locked || this.startup.isLoading() || this.debugPanelOpen || this.sim.frozen) {
+          return;
+        }
+        const dx = event.movementX;
+        const dy = event.movementY;
+        if (Number.isFinite(dx) && Number.isFinite(dy)) {
+          this.sim.applyMouseLook(dx, dy);
+        }
+      },
+    });
 
     this.handleCanvasWheel = (event: WheelEvent): void => {
       if (
@@ -540,60 +534,8 @@ export class ScheduleOneSceneController {
       }
     };
 
-    this.handlePointerLockError = (): void => {
-      this.pointerLockBlocked = true;
-      this.sim.interactLockUntilRelease = false;
-    };
-
-    this.handlePointerLockChange = (): void => {
-      const locked = this.isPointerLocked();
-      if (this.wasPointerLocked && !locked) {
-        const shouldIgnore =
-          this.intentionalPointerUnlock ||
-          this.debugPanelOpen ||
-          this.sim.frozen ||
-          this.sim.debugPanelPaused ||
-          this.sim.getMode() !== "playing" ||
-          this.sim.getActiveOverlay() !== "none";
-        this.intentionalPointerUnlock = false;
-        if (!shouldIgnore) {
-          this.sim.setPaused(true, true);
-          this.flushPendingAndSync(0);
-        }
-      } else if (locked) {
-        this.intentionalPointerUnlock = false;
-        this.pointerLockBlocked = false;
-        this.syncHudOnly();
-      }
-      this.wasPointerLocked = locked;
-    };
-
-    this.handleDocumentMouseMove = (event: MouseEvent): void => {
-      if (
-        this.startup.isLoading() ||
-        !this.isPointerLocked() ||
-        this.debugPanelOpen ||
-        this.sim.frozen
-      ) {
-        return;
-      }
-      const dx = event.movementX;
-      const dy = event.movementY;
-      if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
-        return;
-      }
-      this.sim.applyMouseLook(dx, dy);
-    };
-
     if (typeof this.canvas.addEventListener === "function") {
-      this.canvas.addEventListener("mousedown", this.handleCanvasMouseDown);
-      this.canvas.addEventListener("click", this.handleCanvasClick);
       this.canvas.addEventListener("wheel", this.handleCanvasWheel, { passive: true });
-    }
-    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-      document.addEventListener("pointerlockchange", this.handlePointerLockChange);
-      document.addEventListener("pointerlockerror", this.handlePointerLockError);
-      document.addEventListener("mousemove", this.handleDocumentMouseMove);
     }
 
     // 5. Register rich GameDebugHandle synchronously
@@ -645,7 +587,7 @@ export class ScheduleOneSceneController {
   private async runProgressiveStartup(): Promise<void> {
     const cancelableCatalog = {
       cancel: (): void => {
-        this.catalog.cancelLoad();
+        this.catalog.cancelLoads();
       },
     };
     this.startup.trackQueue(cancelableCatalog);
@@ -657,10 +599,10 @@ export class ScheduleOneSceneController {
         return;
       }
 
-      const totalModels = this.catalog.totalCount;
-      let loadedModelsCount = this.catalog.loadedModelCount;
+      const totalModels = this.catalog.getTotalCount();
+      let loadedModelsCount = this.catalog.getLoadedCount();
       let inModelStage = false;
-      const modelsPromise = this.catalog.loadAll({
+      const modelLoad = this.catalog.load({
         concurrency: 6,
         onModelLoaded: (loaded, total) => {
           loadedModelsCount = loaded;
@@ -698,7 +640,7 @@ export class ScheduleOneSceneController {
       }
 
       // Stage 2 (50% -> 84%): Await remaining GLBs and swap in compiled 3D assets
-      await modelsPromise;
+      await modelLoad.promise;
       inModelStage = false;
       if (this.startup.isCancelled()) {
         return;
@@ -739,19 +681,6 @@ export class ScheduleOneSceneController {
     }
   }
 
-  private isPointerLocked(): boolean {
-    return typeof document !== "undefined" && document.pointerLockElement === this.canvas;
-  }
-
-  private canAcquirePointerLock(): boolean {
-    return (
-      !this.startup.isLoading() &&
-      this.sim.getMode() === "playing" &&
-      this.sim.getActiveOverlay() === "none" &&
-      !this.debugPanelOpen
-    );
-  }
-
   private getActiveInputMode(): InputMode {
     if (this.debugInputModeOverride !== null) {
       return this.debugInputModeOverride;
@@ -763,58 +692,13 @@ export class ScheduleOneSceneController {
     return this.context.input.getSnapshot().gamepadConnected ? "gamepad" : "keyboard";
   }
 
-  private releasePointerLock(): void {
-    if (this.isPointerLocked()) {
-      this.intentionalPointerUnlock = true;
-      exitPointerLockIfOwned(this.canvas);
-    }
-  }
-
-  private requestCanvasPointerLock(): void {
-    if (!this.canAcquirePointerLock()) {
-      return;
-    }
-    if (
-      typeof document !== "undefined" &&
-      document.pointerLockElement !== this.canvas &&
-      typeof this.canvas.requestPointerLock === "function"
-    ) {
-      if (!this.pointerLockBlocked) {
-        this.sim.interactLockUntilRelease = true;
-      }
-      try {
-        const result: unknown = this.canvas.requestPointerLock();
-        if (result && typeof (result as Promise<void>).then === "function") {
-          void (result as Promise<void>).then(
-            () => {
-              if (this.disposed) {
-                return;
-              }
-              this.pointerLockBlocked = false;
-            },
-            () => {
-              if (this.disposed) {
-                return;
-              }
-              this.pointerLockBlocked = true;
-              this.sim.interactLockUntilRelease = false;
-            },
-          );
-        }
-      } catch {
-        this.pointerLockBlocked = true;
-        this.sim.interactLockUntilRelease = false;
-      }
-    }
-  }
-
   private triggerReturnToLauncher(): void {
     if (this.returnedToLauncher) {
       return;
     }
     this.returnedToLauncher = true;
     this.startup.abort();
-    this.releasePointerLock();
+    this.pointerLock.release();
     this.context.returnToLauncher();
   }
 
@@ -1009,7 +893,7 @@ export class ScheduleOneSceneController {
 
   private syncHudOnly(snapshot?: ScheduleOneSnapshot): void {
     const snap = snapshot ?? this.sim.getRenderView();
-    this.hud.sync(snap, this.getActiveInputMode(), this.isPointerLocked());
+    this.hud.sync(snap, this.getActiveInputMode(), this.pointerLock.isLocked());
   }
 
   private flushPendingAndSync(dtSeconds = 0): void {
@@ -1023,7 +907,7 @@ export class ScheduleOneSceneController {
 
     const snap = this.sim.getRenderView();
     if (snap.mode !== "playing" || snap.activeOverlay !== "none") {
-      this.releasePointerLock();
+      this.pointerLock.release();
     }
 
     if (snap.worldRevision !== this.lastWorldRevision) {
@@ -1115,7 +999,7 @@ export class ScheduleOneSceneController {
     this.debugPanelOpen = paused;
     this.sim.debugPanelPaused = paused;
     if (paused) {
-      this.releasePointerLock();
+      this.pointerLock.release();
     }
     this.syncHudOnly();
   }
@@ -1554,11 +1438,11 @@ export class ScheduleOneSceneController {
           loading: this.startup.isLoading(),
           loadingProgress: this.startup.getProgress(),
           coldLoadMs: this.startup.progressive ? this.startup.getColdLoadMs() : null,
-          loadedModels: this.catalog.loadedModelCount,
-          totalModels: this.catalog.totalCount,
+          loadedModels: this.catalog.getLoadedCount(),
+          totalModels: this.catalog.getTotalCount(),
           modelsReady: !this.startup.isLoading() && this.catalog.isReady(),
           activeLights: this.worldBuilder.getActiveLightCount(),
-          pointerLocked: this.isPointerLocked(),
+          pointerLocked: this.pointerLock.isLocked(),
           inputMode: this.getActiveInputMode(),
           entities: entityStats,
         };
@@ -1576,17 +1460,10 @@ export class ScheduleOneSceneController {
     this.debugPanelOpen = false;
 
     if (typeof this.canvas.removeEventListener === "function") {
-      this.canvas.removeEventListener("mousedown", this.handleCanvasMouseDown);
-      this.canvas.removeEventListener("click", this.handleCanvasClick);
       this.canvas.removeEventListener("wheel", this.handleCanvasWheel);
     }
-    if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
-      document.removeEventListener("pointerlockchange", this.handlePointerLockChange);
-      document.removeEventListener("pointerlockerror", this.handlePointerLockError);
-      document.removeEventListener("mousemove", this.handleDocumentMouseMove);
-    }
 
-    this.releasePointerLock();
+    this.pointerLock.dispose();
     this.context.input.setMouseRightAsTriggerLeft?.(true);
     this.context.debug?.unregister(GAME_ID);
 

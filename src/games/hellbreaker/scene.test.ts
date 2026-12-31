@@ -1,328 +1,23 @@
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { Scene } from "@babylonjs/core/scene";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DebugRegistry } from "../../shared/debug.ts";
 import {
-  createEmptyActionMap,
-  type InputAction,
-  type InputBinding,
-  type InputReader,
-  type InputSnapshot,
-  type RumbleOptions,
-} from "../../shared/input.ts";
+  installFakeDom,
+  type FakeDocument,
+  type FakeElement,
+} from "../../../tests/helpers/fakeDom.ts";
+import {
+  createControllableInput,
+  type ControllableInput,
+} from "../../../tests/helpers/fakeInput.ts";
+import { createMemoryStorage } from "../../../tests/helpers/memoryStorage.ts";
+import { DebugRegistry } from "../../shared/debug.ts";
+import type { InputReader, RumbleOptions } from "../../shared/input.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import { GAME_ID, PLAYER_MAX_HP, SENTINEL_SHRINE_POS, ZONE_3_BASIN_FLOOR_Y } from "./constants.ts";
 import { mountHellbreaker } from "./index.ts";
 import { HellbreakerSceneController } from "./sceneController.ts";
 import { loadDifficultySliders, loadHellbreakerRecords, saveDifficultySliders } from "./storage.ts";
-
-class FakeClassList {
-  private readonly classes = new Set<string>();
-
-  setFromString(value: string): void {
-    this.classes.clear();
-    for (const part of value.split(/\s+/)) {
-      if (part) this.classes.add(part);
-    }
-  }
-
-  toString(): string {
-    return Array.from(this.classes).join(" ");
-  }
-
-  contains(name: string): boolean {
-    return this.classes.has(name);
-  }
-
-  add(name: string): void {
-    this.classes.add(name);
-  }
-
-  remove(name: string): void {
-    this.classes.delete(name);
-  }
-
-  toggle(name: string, force?: boolean): boolean {
-    if (force === undefined) {
-      if (this.classes.has(name)) {
-        this.classes.delete(name);
-        return false;
-      }
-      this.classes.add(name);
-      return true;
-    }
-    if (force) {
-      this.classes.add(name);
-      return true;
-    }
-    this.classes.delete(name);
-    return false;
-  }
-}
-
-class FakeElement {
-  readonly tagName: string;
-  readonly ownerDocument: FakeDocument;
-  readonly dataset: Record<string, string | undefined> = {};
-  readonly style: Record<string, string> = {};
-  readonly classList = new FakeClassList();
-  readonly children: FakeElement[] = [];
-  readonly attributes = new Map<string, string>();
-  readonly listeners = new Map<string, ((event: Record<string, unknown>) => void)[]>();
-  requestPointerLock = vi.fn<() => unknown>();
-  parentNode: FakeElement | null = null;
-  clientWidth = 1280;
-  clientHeight = 720;
-  width = 0;
-  height = 0;
-  type = "";
-  tabIndex = 0;
-  src = "";
-  alt = "";
-  draggable = false;
-  private _textContent = "";
-
-  constructor(tagName: string, doc: FakeDocument) {
-    this.tagName = tagName.toUpperCase();
-    this.ownerDocument = doc;
-  }
-
-  get className(): string {
-    return this.classList.toString();
-  }
-
-  set className(value: string) {
-    this.classList.setFromString(value);
-  }
-
-  get textContent(): string {
-    if (this.children.length === 0) {
-      return this._textContent;
-    }
-    return this._textContent + this.children.map((c) => c.textContent).join("");
-  }
-
-  set textContent(value: string) {
-    this._textContent = value;
-    for (const child of this.children) {
-      child.parentNode = null;
-    }
-    this.children.length = 0;
-  }
-
-  getContext(): null {
-    return null;
-  }
-
-  setAttribute(name: string, value: string): void {
-    this.attributes.set(name, value);
-    if (name === "class") {
-      this.className = value;
-    } else if (name.startsWith("data-")) {
-      const key = name.slice(5).replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
-      this.dataset[key] = value;
-    }
-  }
-
-  appendChild(child: FakeElement): FakeElement {
-    child.parentNode = this;
-    this.children.push(child);
-    return child;
-  }
-
-  remove(): void {
-    if (!this.parentNode) return;
-    const idx = this.parentNode.children.indexOf(this);
-    if (idx >= 0) {
-      this.parentNode.children.splice(idx, 1);
-    }
-    this.parentNode = null;
-  }
-
-  addEventListener(type: string, fn: (event: Record<string, unknown>) => void): void {
-    const list = this.listeners.get(type) ?? [];
-    list.push(fn);
-    this.listeners.set(type, list);
-  }
-
-  removeEventListener(type: string, fn: (event: Record<string, unknown>) => void): void {
-    const list = this.listeners.get(type);
-    if (!list) return;
-    const idx = list.indexOf(fn);
-    if (idx >= 0) {
-      list.splice(idx, 1);
-    }
-  }
-
-  dispatch(type: string, extra: Record<string, unknown> = {}): void {
-    const list = [...(this.listeners.get(type) ?? [])];
-    const event = {
-      stopPropagation: () => {},
-      preventDefault: () => {},
-      ...extra,
-    };
-    for (const fn of list) {
-      fn(event);
-    }
-  }
-
-  findAll(predicate: (el: FakeElement) => boolean): FakeElement[] {
-    const out: FakeElement[] = [];
-    const visit = (el: FakeElement): void => {
-      if (predicate(el)) out.push(el);
-      for (const child of el.children) {
-        visit(child);
-      }
-    };
-    visit(this);
-    return out;
-  }
-
-  findOne(predicate: (el: FakeElement) => boolean): FakeElement | null {
-    return this.findAll(predicate)[0] ?? null;
-  }
-}
-
-class FakeDocument {
-  readonly head: FakeElement;
-  readonly body: FakeElement;
-  readonly listeners = new Map<string, ((event: Record<string, unknown>) => void)[]>();
-  pointerLockElement: unknown = null;
-  hidden = false;
-  readonly exitPointerLock = vi.fn(() => {
-    this.pointerLockElement = null;
-  });
-
-  constructor() {
-    this.head = new FakeElement("head", this);
-    this.body = new FakeElement("body", this);
-  }
-
-  createElement(tag: string): FakeElement {
-    return new FakeElement(tag, this);
-  }
-
-  createElementNS(_ns: string, tag: string): FakeElement {
-    return new FakeElement(tag, this);
-  }
-
-  createTextNode(text: string): FakeElement {
-    const node = new FakeElement("#text", this);
-    node.textContent = text;
-    return node;
-  }
-
-  addEventListener(type: string, fn: (event: Record<string, unknown>) => void): void {
-    const list = this.listeners.get(type) ?? [];
-    list.push(fn);
-    this.listeners.set(type, list);
-  }
-
-  removeEventListener(type: string, fn: (event: Record<string, unknown>) => void): void {
-    const list = this.listeners.get(type);
-    if (!list) return;
-    const idx = list.indexOf(fn);
-    if (idx >= 0) {
-      list.splice(idx, 1);
-    }
-  }
-
-  dispatch(type: string, extra: Record<string, unknown> = {}): void {
-    const list = [...(this.listeners.get(type) ?? [])];
-    for (const fn of list) {
-      fn(extra);
-    }
-  }
-}
-
-function createMemoryStorage(): StorageLike {
-  const map = new Map<string, string>();
-  return {
-    getItem: (key) => map.get(key) ?? null,
-    setItem: (key, value) => {
-      map.set(key, value);
-    },
-    removeItem: (key) => {
-      map.delete(key);
-    },
-  };
-}
-
-interface MockInputHarness {
-  readonly reader: InputReader;
-  readonly rumbleCalls: RumbleOptions[];
-  readonly mouseRightCalls: boolean[];
-  setState(partial: {
-    held?: Partial<Record<InputAction, boolean>>;
-    justPressed?: Partial<Record<InputAction, boolean>>;
-    moveX?: number;
-    moveY?: number;
-    aimX?: number;
-    aimY?: number;
-    gamepadConnected?: boolean;
-    lastBinding?: InputBinding | null;
-  }): void;
-  clearEdges(): void;
-}
-
-function createMockInputHarness(): MockInputHarness {
-  let held = createEmptyActionMap();
-  let justPressed = createEmptyActionMap();
-  let moveX = 0;
-  let moveY = 0;
-  let aimX = 0;
-  let aimY = 0;
-  let gamepadConnected = false;
-  let lastBinding: InputBinding | null = { kind: "keyboard-mouse" };
-  const rumbleCalls: RumbleOptions[] = [];
-  const mouseRightCalls: boolean[] = [];
-
-  const getSnapshot = (): InputSnapshot => ({
-    held,
-    justPressed,
-    moveX,
-    moveY,
-    aimX,
-    aimY,
-    gamepadConnected,
-  });
-
-  const reader: InputReader = {
-    getSnapshot,
-    isHeld: (action) => held[action],
-    justPressed: (action) => justPressed[action],
-    getLastActiveBinding: () => lastBinding ?? { kind: "keyboard-mouse" },
-    rumble: (options) => {
-      rumbleCalls.push(options);
-    },
-    setMouseRightAsTriggerLeft: (enabled) => {
-      mouseRightCalls.push(enabled);
-    },
-  };
-
-  return {
-    reader,
-    rumbleCalls,
-    mouseRightCalls,
-    setState(partial) {
-      if (partial.held !== undefined) {
-        held = { ...createEmptyActionMap(), ...partial.held };
-      }
-      if (partial.justPressed !== undefined) {
-        justPressed = { ...createEmptyActionMap(), ...partial.justPressed };
-      }
-      if (partial.moveX !== undefined) moveX = partial.moveX;
-      if (partial.moveY !== undefined) moveY = partial.moveY;
-      if (partial.aimX !== undefined) aimX = partial.aimX;
-      if (partial.aimY !== undefined) aimY = partial.aimY;
-      if (partial.gamepadConnected !== undefined) gamepadConnected = partial.gamepadConnected;
-      if (partial.lastBinding !== undefined) lastBinding = partial.lastBinding;
-    },
-    clearEdges() {
-      justPressed = createEmptyActionMap();
-    },
-  };
-}
 
 interface ControllerFixture {
   readonly doc: FakeDocument;
@@ -331,7 +26,7 @@ interface ControllerFixture {
   readonly engine: NullEngine;
   readonly scene: Scene;
   readonly debug: DebugRegistry;
-  readonly input: MockInputHarness;
+  readonly input: ControllableInput;
   readonly storage: StorageLike;
   readonly returnToLauncher: ReturnType<typeof vi.fn>;
   readonly controller: HellbreakerSceneController;
@@ -343,21 +38,15 @@ function createControllerFixture(options?: {
   readonly omitLastActiveBinding?: boolean;
   readonly storage?: StorageLike;
 }): ControllerFixture {
-  const doc = new FakeDocument();
-  const prevDoc = globalThis.document;
-  Object.defineProperty(globalThis, "document", {
-    configurable: true,
-    value: doc,
-  });
-
-  const container = doc.createElement("div");
+  const dom = installFakeDom();
+  const { doc, container, rawContainer } = dom;
   const canvas = doc.createElement("canvas");
-  container.appendChild(canvas);
+  rawContainer.appendChild(canvas);
 
   const engine = new NullEngine();
   const scene = new Scene(engine);
   const debug = new DebugRegistry();
-  const input = createMockInputHarness();
+  const input = createControllableInput();
   const storage = options?.storage ?? createMemoryStorage();
   const returnToLauncher = vi.fn();
 
@@ -378,7 +67,7 @@ function createControllerFixture(options?: {
   const controller = new HellbreakerSceneController({
     scene,
     canvas: canvas as unknown as HTMLCanvasElement,
-    container: container as unknown as HTMLElement,
+    container,
     context: {
       input: reader,
       pollInput: () => reader.getSnapshot(),
@@ -394,7 +83,7 @@ function createControllerFixture(options?: {
 
   return {
     doc,
-    container,
+    container: rawContainer,
     canvas,
     engine,
     scene,
@@ -407,10 +96,7 @@ function createControllerFixture(options?: {
       controller.dispose();
       scene.dispose();
       engine.dispose();
-      Object.defineProperty(globalThis, "document", {
-        configurable: true,
-        value: prevDoc,
-      });
+      dom.restore();
     },
   };
 }
@@ -425,22 +111,14 @@ afterEach(() => {
 
 describe("mountHellbreaker & HellbreakerSceneController", () => {
   it("mounts via mountBabylonGame, loads persisted sliders, updates, resizes, registers debug handle, and cleans up on dispose", () => {
-    const doc = new FakeDocument();
-    const prevDoc = globalThis.document;
-    Object.defineProperty(globalThis, "document", {
-      configurable: true,
-      value: doc,
-    });
+    const dom = installFakeDom();
     activeCleanups.push(() => {
-      Object.defineProperty(globalThis, "document", {
-        configurable: true,
-        value: prevDoc,
-      });
+      dom.restore();
     });
+    const { container } = dom;
 
-    const container = doc.createElement("div");
     const debug = new DebugRegistry();
-    const input = createMockInputHarness();
+    const input = createControllableInput();
     const storage = createMemoryStorage();
     saveDifficultySliders(
       {
@@ -458,7 +136,7 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
 
     let createdEngine: NullEngine | null = null;
     const handle = mountHellbreaker(
-      container as unknown as HTMLElement,
+      container,
       {
         input: input.reader,
         pollInput: () => input.reader.getSnapshot(),
@@ -480,7 +158,7 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     expect(debug.getState()?.["mode"]).toBe("title");
     expect(debug.getState()?.["activeLights"]).toBeLessThanOrEqual(4);
     expect(debug.getState()?.["modelsLoaded"]).toBe(0);
-    expect(input.mouseRightCalls).toEqual([true]);
+    expect(input.setMouseRightAsTriggerLeft.mock.calls).toEqual([[true]]);
 
     handle.start();
     // Double start is safe no-op
@@ -497,13 +175,13 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     // Dispose cleans up debug handle, restores cursor & RMB binding
     handle.dispose();
     expect(debug.getActive()).toBeNull();
-    expect(container.style["cursor"]).toBe("default");
-    expect(input.mouseRightCalls).toEqual([true, true]);
+    expect(container.style.cursor).toBe("default");
+    expect(input.setMouseRightAsTriggerLeft.mock.calls).toEqual([[true], [true]]);
   });
 
   it("mounts and disposes cleanly with a minimal gameContracts-style fake container", () => {
     const debug = new DebugRegistry();
-    const input = createMockInputHarness();
+    const input = createControllableInput();
     const children: unknown[] = [];
     const minimalContainer = {
       clientWidth: 1280,
@@ -559,48 +237,47 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     expect(fx.debug.getState()?.["mode"]).toBe("title");
 
     // Navigate down to Difficulty preset row (index 1) and step right to cycle preset & persist
-    fx.input.setState({ justPressed: { down: true } });
+    fx.input.setJustPressed({ down: true });
     fx.controller.update(1 / 60);
     expect(fx.controller.hud.getFocusedMenuIndex()).toBe(1);
 
-    fx.input.setState({ justPressed: { right: true } });
+    fx.input.setJustPressed({ right: true });
     fx.controller.update(1 / 60);
     expect(loadDifficultySliders(fx.storage).preset).toBe("ultra-violence");
 
     // Navigate back up to PLAY SIEGE (index 0) and confirm
-    fx.input.setState({ justPressed: { up: true } });
+    fx.input.setJustPressed({ up: true });
     fx.controller.update(1 / 60);
     expect(fx.controller.hud.getFocusedMenuIndex()).toBe(0);
 
-    fx.input.setState({ justPressed: { confirm: true } });
+    fx.input.setJustPressed({ confirm: true });
     fx.controller.update(1 / 60);
     expect(fx.debug.getState()?.["mode"]).toBe("playing");
 
     // 1-frame post-unpause guard: immediate pause or fire on frame 1 must be ignored
     const shellsBefore = fx.controller.sim.getSnapshot().player.shells;
-    fx.input.setState({
-      held: { triggerRight: true },
-      justPressed: { triggerRight: true, pause: true },
-    });
+    fx.input.setHeld({ triggerRight: true });
+    fx.input.setJustPressed({ triggerRight: true, pause: true });
     fx.controller.update(1 / 60);
     expect(fx.debug.getState()?.["mode"]).toBe("playing");
     expect(fx.controller.sim.getSnapshot().player.shells).toBe(shellsBefore);
 
     // Frame 2: pause now works cleanly
-    fx.input.setState({ held: {}, justPressed: { pause: true } });
+    fx.input.setHeld({});
+    fx.input.setJustPressed({ pause: true });
     fx.controller.update(1 / 60);
     expect(fx.debug.getState()?.["mode"]).toBe("paused");
 
     // Open Difficulty Sliders panel via LB/RB tab switch and step a slider live
-    fx.input.setState({ justPressed: { bumperRight: true } });
+    fx.input.setJustPressed({ bumperRight: true });
     fx.controller.update(1 / 60);
     expect(fx.controller.hud.isSlidersPanelOpen()).toBe(true);
 
     // Move down to Game Speed slider (row 1) and step right -> persists custom slider
-    fx.input.setState({ justPressed: { down: true } });
+    fx.input.setJustPressed({ down: true });
     fx.controller.update(1 / 60);
     const speedBefore = fx.controller.sim.getSnapshot().sliders.gameSpeed;
-    fx.input.setState({ justPressed: { right: true } });
+    fx.input.setJustPressed({ right: true });
     fx.controller.update(1 / 60);
     expect(fx.controller.sim.getSnapshot().sliders.gameSpeed).toBeGreaterThan(speedBefore);
     expect(loadDifficultySliders(fx.storage).gameSpeed).toBe(
@@ -608,42 +285,42 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     );
 
     // Tab switch to Controls Guide
-    fx.input.setState({ justPressed: { bumperLeft: true } });
+    fx.input.setJustPressed({ bumperLeft: true });
     fx.controller.update(1 / 60);
     expect(fx.controller.hud.isControlsGuideOpen()).toBe(true);
     expect(fx.controller.hud.isSlidersPanelOpen()).toBe(false);
 
     // Cancel closes Controls Guide before resuming
-    fx.input.setState({ justPressed: { cancel: true } });
+    fx.input.setJustPressed({ cancel: true });
     fx.controller.update(1 / 60);
     expect(fx.controller.hud.isControlsGuideOpen()).toBe(false);
     expect(fx.debug.getState()?.["mode"]).toBe("paused");
 
     // Toggle Audio Mute (index 3)
     fx.controller.hud.setFocusedMenuIndex(3);
-    fx.input.setState({ justPressed: { confirm: true } });
+    fx.input.setJustPressed({ confirm: true });
     fx.controller.update(1 / 60);
     expect(fx.debug.getState()?.["muted"]).toBe(true);
 
     // Toggle back to unmuted
-    fx.input.setState({ justPressed: { confirm: true } });
+    fx.input.setJustPressed({ confirm: true });
     fx.controller.update(1 / 60);
     expect(fx.debug.getState()?.["muted"]).toBe(false);
 
     // Press Esc/pause while paused to resume
-    fx.input.setState({ justPressed: { pause: true } });
+    fx.input.setJustPressed({ pause: true });
     fx.controller.update(1 / 60);
     expect(fx.debug.getState()?.["mode"]).toBe("playing");
 
     // Pause again, then select RETURN TO LAUNCHER (index 5)
-    fx.input.setState({ justPressed: {} });
+    fx.input.setJustPressed({});
     fx.controller.update(1 / 60); // consume post-resume guard
-    fx.input.setState({ justPressed: { pause: true } });
+    fx.input.setJustPressed({ pause: true });
     fx.controller.update(1 / 60);
     expect(fx.debug.getState()?.["mode"]).toBe("paused");
 
     fx.controller.hud.setFocusedMenuIndex(5);
-    fx.input.setState({ justPressed: { confirm: true } });
+    fx.input.setJustPressed({ confirm: true });
     fx.controller.update(1 / 60);
     expect(fx.returnToLauncher).toHaveBeenCalledTimes(1);
   });
@@ -658,49 +335,61 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     fx.debug.getActive()?.actions?.["clearEnemiesAndProjectiles"]?.();
 
     // 1. Variant swap via actionSecondary (X/R): combat-shotgun -> super-shotgun
-    fx.input.setState({ justPressed: { actionSecondary: true } });
+    fx.input.setJustPressed({ actionSecondary: true });
     fx.controller.update(1 / 60);
     expect(fx.controller.sim.getSnapshot().player.equippedWeapon).toBe("super-shotgun");
 
     // 2. Quick-swap tap (< 180ms) via actionTertiary (Y/Q): super-shotgun -> combat-shotgun
-    fx.input.setState({ held: { actionTertiary: true }, justPressed: { actionTertiary: true } });
+    fx.input.setHeld({ actionTertiary: true });
+    fx.input.setJustPressed({ actionTertiary: true });
     fx.controller.update(0.05);
-    fx.input.setState({ held: {}, justPressed: {} });
+    fx.input.setHeld({});
+    fx.input.setJustPressed({});
     fx.controller.update(0.05);
     expect(fx.controller.sim.getSnapshot().player.equippedWeapon).toBe("combat-shotgun");
 
     // 3. Synthetic single-frame tap (justPressed without held) swaps back
-    fx.input.setState({ held: {}, justPressed: { actionTertiary: true } });
+    fx.input.setHeld({});
+    fx.input.setJustPressed({ actionTertiary: true });
     fx.controller.update(1 / 60);
     expect(fx.controller.sim.getSnapshot().player.equippedWeapon).toBe("super-shotgun");
 
     // 4. Direct weapon class slots via D-Pad (Right = Railspike/shredder, Down = Plasma/accelerator, Left = BFC, Up = Shotgun)
-    fx.input.setState({ held: {}, justPressed: { dpadRight: true } });
+    fx.input.setHeld({});
+    fx.input.setJustPressed({ dpadRight: true });
     fx.controller.update(1 / 60);
     expect(fx.controller.sim.getSnapshot().player.equippedWeapon).toBe("shredder");
 
-    fx.input.setState({ held: {}, justPressed: { dpadDown: true } });
+    fx.input.setHeld({});
+    fx.input.setJustPressed({ dpadDown: true });
     fx.controller.update(1 / 60);
     expect(fx.controller.sim.getSnapshot().player.equippedWeapon).toBe("accelerator");
 
-    fx.input.setState({ held: {}, justPressed: { dpadLeft: true } });
+    fx.input.setHeld({});
+    fx.input.setJustPressed({ dpadLeft: true });
     fx.controller.update(1 / 60);
     expect(fx.controller.sim.getSnapshot().player.equippedWeapon).toBe("bfc");
 
-    fx.input.setState({ held: {}, justPressed: { dpadUp: true } });
+    fx.input.setHeld({});
+    fx.input.setJustPressed({ dpadUp: true });
     fx.controller.update(1 / 60);
     expect(fx.controller.sim.getSnapshot().player.equippedWeapon).toBe("combat-shotgun");
 
     // 5. Hold actionTertiary >= 180ms opens 0.15x Weapon Wheel, right-stick aims at bottom slot (accelerator), release equips it
-    fx.input.setState({ held: { actionTertiary: true }, justPressed: { actionTertiary: true } });
+    fx.input.setHeld({ actionTertiary: true });
+    fx.input.setJustPressed({ actionTertiary: true });
     fx.controller.update(0.1);
-    fx.input.setState({ held: { actionTertiary: true }, justPressed: {}, aimX: 0, aimY: 1 });
+    fx.input.setAxes({ aimX: 0, aimY: 1 });
+    fx.input.setHeld({ actionTertiary: true });
+    fx.input.setJustPressed({});
     fx.controller.update(0.1);
     expect(fx.controller.sim.getSnapshot().weaponWheelOpen).toBe(true);
     expect(fx.controller.sim.getSnapshot().timeScale).toBeLessThan(0.5);
 
     // Release actionTertiary -> selects hovered weapon ("accelerator") & closes wheel with 1-frame guard
-    fx.input.setState({ held: {}, justPressed: {}, aimX: 0, aimY: 0 });
+    fx.input.setAxes({ aimX: 0, aimY: 0 });
+    fx.input.setHeld({});
+    fx.input.setJustPressed({});
     fx.controller.update(1 / 60);
     expect(fx.controller.sim.getSnapshot().weaponWheelOpen).toBe(false);
     expect(fx.controller.sim.getSnapshot().player.equippedWeapon).toBe("accelerator");
@@ -709,9 +398,11 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     fx.controller.update(1 / 60);
     fx.debug.getActive()?.actions?.["openWeaponWheel"]?.(true);
     expect(fx.debug.getState()?.["weaponWheelOpen"]).toBe(true);
-    fx.input.setState({ held: {}, justPressed: { dpadRight: true } });
+    fx.input.setHeld({});
+    fx.input.setJustPressed({ dpadRight: true });
     fx.controller.update(1 / 60);
-    fx.input.setState({ held: {}, justPressed: { cancel: true } });
+    fx.input.setHeld({});
+    fx.input.setJustPressed({ cancel: true });
     fx.controller.update(1 / 60);
     expect(fx.debug.getState()?.["weaponWheelOpen"]).toBe(false);
     fx.controller.update(1 / 60);
@@ -727,19 +418,22 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
         Math.PI,
         0,
       );
-    fx.input.setState({ held: {}, justPressed: { actionSecondary: true } });
+    fx.input.setHeld({});
+    fx.input.setJustPressed({ actionSecondary: true });
     fx.controller.update(1 / 60);
     expect(fx.debug.getState()?.["mode"]).toBe("shrine");
 
     // Purchase first Guns upgrade ("shotgun-blast") via confirm -> deducts 50 gold & triggers upgrade rumble
-    const rumbleBeforeUpgrade = fx.input.rumbleCalls.length;
-    fx.input.setState({ held: {}, justPressed: { confirm: true } });
+    const rumbleBeforeUpgrade = fx.input.rumble.mock.calls.length;
+    fx.input.setHeld({});
+    fx.input.setJustPressed({ confirm: true });
     fx.controller.update(1 / 60);
     expect(fx.debug.getState()?.["gold"]).toBe(150);
-    expect(fx.input.rumbleCalls.length).toBeGreaterThan(rumbleBeforeUpgrade);
+    expect(fx.input.rumble.mock.calls.length).toBeGreaterThan(rumbleBeforeUpgrade);
 
     // Switch to SHIELD card via bumperRight and equip rune via click
-    fx.input.setState({ held: {}, justPressed: { bumperRight: true } });
+    fx.input.setHeld({});
+    fx.input.setJustPressed({ bumperRight: true });
     fx.controller.update(1 / 60);
     const runeBtn = fx.container.findOne((el) => el.dataset["equipRune"] === "heaven-splitter");
     expect(runeBtn).not.toBeNull();
@@ -747,7 +441,8 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     expect(fx.debug.getState()?.["equippedRune"]).toBe("heaven-splitter");
 
     // Close Shrine via Esc/pause -> returns to playing with 1-frame guard
-    fx.input.setState({ held: {}, justPressed: { pause: true } });
+    fx.input.setHeld({});
+    fx.input.setJustPressed({ pause: true });
     fx.controller.update(1 / 60);
     expect(fx.debug.getState()?.["mode"]).toBe("playing");
   });
@@ -765,26 +460,24 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
 
     // LT held + RT justPressed triggers Shield Charge (not firearm fire!)
     const shellsBefore = fx.controller.sim.getSnapshot().player.shells;
-    const rumbleBeforeCharge = fx.input.rumbleCalls.length;
-    fx.input.setState({
-      held: { triggerLeft: true, triggerRight: true },
-      justPressed: { triggerRight: true },
-    });
+    const rumbleBeforeCharge = fx.input.rumble.mock.calls.length;
+    fx.input.setHeld({ triggerLeft: true, triggerRight: true });
+    fx.input.setJustPressed({ triggerRight: true });
     fx.controller.update(1 / 60);
     expect(fx.controller.sim.getSnapshot().player.shieldCharge.active).toBe(true);
     expect(fx.controller.sim.getSnapshot().player.shells).toBe(shellsBefore);
-    expect(fx.input.rumbleCalls.length).toBeGreaterThan(rumbleBeforeCharge);
+    expect(fx.input.rumble.mock.calls.length).toBeGreaterThan(rumbleBeforeCharge);
 
     // Glory Strike on a dazed Hell Knight
     actions?.["clearEnemiesAndProjectiles"]?.();
     actions?.["setPlayerPose"]?.(0, 0, 6, Math.PI, 0);
     const knightId = actions?.["spawnEnemy"]?.("hell-knight", 0, 2.5, "advance") as number;
     actions?.["dazeEnemy"]?.(knightId);
-    const rumbleBeforeGlory = fx.input.rumbleCalls.length;
+    const rumbleBeforeGlory = fx.input.rumble.mock.calls.length;
     const executed = actions?.["triggerGloryStrike"]?.();
     expect(executed).toBe(true);
     expect(fx.debug.getState()?.["gloryStrikesCount"]).toBe(1);
-    expect(fx.input.rumbleCalls.length).toBeGreaterThan(rumbleBeforeGlory);
+    expect(fx.input.rumble.mock.calls.length).toBeGreaterThan(rumbleBeforeGlory);
 
     // Superheated showcase & Boss showcase & Atlan climax showcase (verifying pitch sign convention:
     // negative pitch looks up, positive pitch looks down, matching simGeometry.getLookDirection)
@@ -804,7 +497,7 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
       3,
     );
 
-    const rumbleBeforeAtlan = fx.input.rumbleCalls.length;
+    const rumbleBeforeAtlan = fx.input.rumble.mock.calls.length;
     actions?.["startAtlanClimax"]?.();
     expect(fx.debug.getState()?.["atlanActive"]).toBe(true);
     expect(fx.debug.getState()?.["simMode"]).toBe("atlan");
@@ -814,12 +507,14 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
       ZONE_3_BASIN_FLOOR_Y,
       3,
     );
-    expect(fx.input.rumbleCalls.length).toBeGreaterThan(rumbleBeforeAtlan);
+    expect(fx.input.rumble.mock.calls.length).toBeGreaterThan(rumbleBeforeAtlan);
 
     // Atlan Earth Stomp via bumperLeft & Perfect Dodge via actionPrimary
-    fx.input.setState({ held: {}, justPressed: { bumperLeft: true } });
+    fx.input.setHeld({});
+    fx.input.setJustPressed({ bumperLeft: true });
     fx.controller.update(1 / 60);
-    fx.input.setState({ held: {}, justPressed: { actionPrimary: true } });
+    fx.input.setHeld({});
+    fx.input.setJustPressed({ actionPrimary: true });
     fx.controller.update(1 / 60);
     expect(fx.controller.sim.getSnapshot().atlan.stompCooldown).toBeGreaterThan(0);
     expect(fx.controller.sim.getSnapshot().atlan.dodgeCooldown).toBeGreaterThan(0);
@@ -850,25 +545,22 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     expect(fx.canvas.requestPointerLock).toHaveBeenCalledTimes(1);
 
     // Even while triggerRight is held/justPressed, shotgun MUST NOT misfire!
-    fx.input.setState({
-      held: { triggerRight: true },
-      justPressed: { triggerRight: true },
-    });
+    fx.input.setHeld({ triggerRight: true });
+    fx.input.setJustPressed({ triggerRight: true });
     fx.controller.update(1 / 60);
     expect(fx.controller.sim.getSnapshot().player.shells).toBe(shellsStart);
 
     // Releasing LMB clears the latch
-    fx.input.setState({ held: {}, justPressed: {} });
+    fx.input.setHeld({});
+    fx.input.setJustPressed({});
     fx.controller.update(1 / 60);
 
     // Subsequent click now fires shotgun cleanly & triggers rumble
-    fx.input.setState({
-      held: { triggerRight: true },
-      justPressed: { triggerRight: true },
-    });
+    fx.input.setHeld({ triggerRight: true });
+    fx.input.setJustPressed({ triggerRight: true });
     fx.controller.update(1 / 60);
     expect(fx.controller.sim.getSnapshot().player.shells).toBe(shellsStart - 1);
-    expect(fx.input.rumbleCalls.length).toBeGreaterThan(0);
+    expect(fx.input.rumble.mock.calls.length).toBeGreaterThan(0);
 
     // Simulate browser acquiring pointer lock + locked mousemove look
     fx.doc.pointerLockElement = fx.canvas;
@@ -877,7 +569,8 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
 
     const yawBefore = fx.controller.sim.getSnapshot().player.yaw;
     fx.doc.dispatch("mousemove", { movementX: 100, movementY: 40 });
-    fx.input.setState({ held: {}, justPressed: {} });
+    fx.input.setHeld({});
+    fx.input.setJustPressed({});
     fx.controller.update(1 / 60);
     expect(fx.controller.sim.getSnapshot().player.yaw).not.toBeCloseTo(yawBefore, 4);
 
@@ -913,12 +606,12 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     fx.doc.dispatch("pointerlockchange");
     expect(fx.controller.sim.getMode()).toBe("paused");
 
-    fx.input.setState({ justPressed: { pause: true, cancel: true } });
+    fx.input.setJustPressed({ pause: true, cancel: true });
     fx.controller.update(1 / 60);
     expect(fx.controller.sim.getMode()).toBe("paused");
 
     // Next Escape press (pause + cancel) resumes cleanly once suppression is consumed
-    fx.input.setState({ justPressed: { pause: true, cancel: true } });
+    fx.input.setJustPressed({ pause: true, cancel: true });
     fx.controller.update(1 / 60);
     expect(fx.controller.sim.getMode()).toBe("playing");
   });
@@ -934,14 +627,17 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     const hudRenderSpy = vi.spyOn(fx.controller.hud, "render");
 
     // Step several frames in playing mode (including combat input)
-    fx.input.setState({ moveX: 0.5, moveY: -0.5, aimX: 0.2, held: { triggerLeft: true } });
+    fx.input.setAxes({ moveX: 0.5, moveY: -0.5, aimX: 0.2 });
+    fx.input.setHeld({ triggerLeft: true });
     fx.controller.update(1 / 60);
     fx.controller.update(1 / 60);
 
     // Pause and step in non-playing mode
-    fx.input.setState({ held: {}, justPressed: { pause: true } });
+    fx.input.setHeld({});
+    fx.input.setJustPressed({ pause: true });
     fx.controller.update(1 / 60);
-    fx.input.setState({ held: {}, justPressed: { down: true } });
+    fx.input.setHeld({});
+    fx.input.setJustPressed({ down: true });
     fx.controller.update(1 / 60);
 
     expect(getSnapshotSpy).not.toHaveBeenCalled();
@@ -960,63 +656,59 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     });
 
     // Switch binding to gamepad and steer with right stick
-    fx.input.setState({
-      lastBinding: { kind: "gamepad", index: 0 },
-      gamepadConnected: true,
-      aimX: 0.8,
-      aimY: -0.5,
-    });
+    fx.input.setLastBinding("gamepad");
+    fx.input.setGamepadConnected(true);
+    fx.input.setAxes({ aimX: 0.8, aimY: -0.5 });
     const yawBefore = fx.controller.sim.getSnapshot().player.yaw;
     fx.controller.update(0.05);
     expect(fx.debug.getState()?.["inputMode"]).toBe("gamepad");
     expect(fx.controller.sim.getSnapshot().player.yaw).not.toBeCloseTo(yawBefore, 4);
 
     // Trigger parry showcase -> emits shield-parry + shield-rune-proc rumble
-    const rumbleBefore = fx.input.rumbleCalls.length;
+    const rumbleBefore = fx.input.rumble.mock.calls.length;
     fx.debug.getActive()?.actions?.["triggerParryShowcase"]?.();
-    expect(fx.input.rumbleCalls.length).toBeGreaterThan(rumbleBefore);
+    expect(fx.input.rumble.mock.calls.length).toBeGreaterThan(rumbleBefore);
 
     // Shield throw embed into Hell Knight -> emits shield-embed rumble
     fx.debug.getActive()?.actions?.["clearEnemiesAndProjectiles"]?.();
     fx.debug.getActive()?.actions?.["setPlayerPose"]?.(0, 0, 8, Math.PI, 0);
     fx.debug.getActive()?.actions?.["spawnEnemy"]?.("hell-knight", 0, 2, "advance");
-    const rumbleBeforeThrow = fx.input.rumbleCalls.length;
+    const rumbleBeforeThrow = fx.input.rumble.mock.calls.length;
     fx.debug.getActive()?.actions?.["triggerShieldThrow"]?.();
     expect(fx.controller.sim.getSnapshot().thrownShield.active).toBe(true);
-    expect(fx.input.rumbleCalls.length).toBeGreaterThanOrEqual(rumbleBeforeThrow);
+    expect(fx.input.rumble.mock.calls.length).toBeGreaterThanOrEqual(rumbleBeforeThrow);
 
     // Melee hit across gauntlet, flail, and dreadmace -> distinct melee rumbles
     fx.debug.getActive()?.actions?.["clearEnemiesAndProjectiles"]?.();
     fx.debug.getActive()?.actions?.["setPlayerPose"]?.(0, 0, 8, Math.PI, 0);
     fx.debug.getActive()?.actions?.["spawnEnemy"]?.("hell-knight", 0, 6.0, "advance");
-    const rumbleBeforeMelee = fx.input.rumbleCalls.length;
+    const rumbleBeforeMelee = fx.input.rumble.mock.calls.length;
     fx.debug.getActive()?.actions?.["triggerMelee"]?.();
     fx.debug.getActive()?.actions?.["equipMelee"]?.("flail");
     fx.debug.getActive()?.actions?.["triggerMelee"]?.();
     fx.debug.getActive()?.actions?.["equipMelee"]?.("dreadmace");
     fx.debug.getActive()?.actions?.["triggerMelee"]?.();
-    expect(fx.input.rumbleCalls.length).toBeGreaterThan(rumbleBeforeMelee);
+    expect(fx.input.rumble.mock.calls.length).toBeGreaterThan(rumbleBeforeMelee);
 
     // Fire multiple weapon classes (super-shotgun, bfc, impaler, shredder) -> distinct weapon rumbles
-    fx.input.setState({ aimX: 0, aimY: 0 });
+    fx.input.setAxes({ aimX: 0, aimY: 0 });
     for (const weaponId of ["super-shotgun", "bfc", "impaler", "shredder"] as const) {
       fx.debug.getActive()?.actions?.["equipWeapon"]?.(weaponId, true);
-      fx.input.setState({
-        held: { triggerRight: true },
-        justPressed: { triggerRight: true },
-      });
+      fx.input.setHeld({ triggerRight: true });
+      fx.input.setJustPressed({ triggerRight: true });
       fx.controller.update(1 / 60);
-      fx.input.setState({ held: {}, justPressed: {} });
+      fx.input.setHeld({});
+      fx.input.setJustPressed({});
       fx.controller.update(0.05);
     }
 
     // Heavy landing rumble
     fx.debug.getActive()?.actions?.["setPlayerPose"]?.(0, 4.5, 8, Math.PI, 0);
-    const rumbleBeforeFall = fx.input.rumbleCalls.length;
+    const rumbleBeforeFall = fx.input.rumble.mock.calls.length;
     for (let i = 0; i < 45; i += 1) {
       fx.debug.getActive()?.actions?.["stepSim"]?.(1 / 60);
     }
-    expect(fx.input.rumbleCalls.length).toBeGreaterThan(rumbleBeforeFall);
+    expect(fx.input.rumble.mock.calls.length).toBeGreaterThan(rumbleBeforeFall);
 
     // Normal frontal shield block rumble
     fx.debug.getActive()?.actions?.["clearEnemiesAndProjectiles"]?.();
@@ -1024,26 +716,28 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     fx.debug.getActive()?.actions?.["setPlayerVitals"]?.(100, 0, 14, 100);
     fx.debug.getActive()?.actions?.["triggerShieldBlock"]?.();
     fx.debug.getActive()?.actions?.["spawnProjectile"]?.("red-fire", 0, 1.3, 6.9, 0, 0, 14);
-    const rumbleBeforeBlock = fx.input.rumbleCalls.length;
-    fx.input.setState({ held: { triggerLeft: true }, justPressed: {} });
+    const rumbleBeforeBlock = fx.input.rumble.mock.calls.length;
+    fx.input.setHeld({ triggerLeft: true });
+    fx.input.setJustPressed({});
     fx.controller.update(0.05);
-    expect(fx.input.rumbleCalls.length).toBeGreaterThan(rumbleBeforeBlock);
+    expect(fx.input.rumble.mock.calls.length).toBeGreaterThan(rumbleBeforeBlock);
     expect(fx.controller.sim.getSnapshot().player.shieldHp).toBeLessThan(100);
 
     // Guard break rumble when shield HP drops to 0
     fx.debug.getActive()?.actions?.["setPlayerVitals"]?.(100, 0, 14, 10);
     fx.debug.getActive()?.actions?.["spawnProjectile"]?.("red-fire", 0, 1.3, 6.9, 0, 0, 14);
-    const rumbleBeforeBreak = fx.input.rumbleCalls.length;
+    const rumbleBeforeBreak = fx.input.rumble.mock.calls.length;
     fx.controller.update(0.05);
-    expect(fx.input.rumbleCalls.length).toBeGreaterThan(rumbleBeforeBreak);
+    expect(fx.input.rumble.mock.calls.length).toBeGreaterThan(rumbleBeforeBreak);
     expect(fx.controller.sim.getSnapshot().player.shieldState).toBe("guard-broken");
 
     // Direct hit damage rumble
-    fx.input.setState({ held: {}, justPressed: {} });
+    fx.input.setHeld({});
+    fx.input.setJustPressed({});
     fx.debug.getActive()?.actions?.["spawnProjectile"]?.("red-fire", 0, 1.3, 6.9, 0, 0, 14);
-    const rumbleBeforeDmg = fx.input.rumbleCalls.length;
+    const rumbleBeforeDmg = fx.input.rumble.mock.calls.length;
     fx.controller.update(0.05);
-    expect(fx.input.rumbleCalls.length).toBeGreaterThan(rumbleBeforeDmg);
+    expect(fx.input.rumble.mock.calls.length).toBeGreaterThan(rumbleBeforeDmg);
 
     // Resize updates HUD safely
     fx.controller.resize(1920, 1080);
@@ -1055,7 +749,7 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
       fx.cleanup();
     });
 
-    fx.input.setState({ gamepadConnected: true });
+    fx.input.setGamepadConnected(true);
     expect(fx.debug.getState()?.["inputMode"]).toBe("gamepad");
 
     // Earn a parry & force victory -> persists records once
@@ -1070,7 +764,7 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     expect(afterVictory.fastestClearSec).toBeGreaterThan(0);
 
     // Return to title via outcome menu cancel must not double-count parries for same worldRevision
-    fx.input.setState({ justPressed: { cancel: true } });
+    fx.input.setJustPressed({ cancel: true });
     fx.controller.update(1 / 60);
     expect(fx.debug.getState()?.["mode"]).toBe("title");
     expect(loadHellbreakerRecords(fx.storage).totalParries).toBe(1);
@@ -1185,10 +879,10 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     actions?.["goToZone"]?.("viaduct");
     expect(fx.debug.getState()?.["activeZone"]).toBe("viaduct");
     expect(fx.debug.getState()?.["zoneGate1Open"]).toBe(false);
-    const rumbleBeforeBreach = fx.input.rumbleCalls.length;
+    const rumbleBeforeBreach = fx.input.rumble.mock.calls.length;
     expect(actions?.["breachGate1"]?.()).toBe(true);
     expect(fx.debug.getState()?.["zoneGate1Open"]).toBe(true);
-    expect(fx.input.rumbleCalls.length).toBeGreaterThan(rumbleBeforeBreach);
+    expect(fx.input.rumble.mock.calls.length).toBeGreaterThan(rumbleBeforeBreach);
     expect(actions?.["breachGate1"]?.()).toBe(false); // already open
     actions?.["goToZone"]?.("citadel");
     expect(fx.debug.getState()?.["activeZone"]).toBe("citadel");
@@ -1294,10 +988,10 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     actions?.["setPlayerVitals"]?.(60, 10, 10, 150);
 
     // Common pickup (health): light rumble + recentEvents delivery
-    const rumbleBeforeHealth = fx.input.rumbleCalls.length;
+    const rumbleBeforeHealth = fx.input.rumble.mock.calls.length;
     actions?.["spawnPickup"]?.("health", 0, 9.8, 25);
     fx.controller.update(1 / 60);
-    expect(fx.input.rumbleCalls.length).toBeGreaterThan(rumbleBeforeHealth);
+    expect(fx.input.rumble.mock.calls.length).toBeGreaterThan(rumbleBeforeHealth);
     expect(observedEventsByCall.some((kinds) => kinds.includes("pickup-collected"))).toBe(true);
 
     // Subsequent HUD-only render must NOT replay stale recentEvents
@@ -1317,7 +1011,7 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
       { kind: "life-sigil", toast: "LIFE SIGIL ACQUIRED" },
     ];
     for (const rare of rareExpectations) {
-      const rumbleBeforeRare = fx.input.rumbleCalls.length;
+      const rumbleBeforeRare = fx.input.rumble.mock.calls.length;
       fx.controller.sim.emitShowcaseEvent({
         kind: "pickup-collected",
         pickupKind: rare.kind,
@@ -1325,13 +1019,14 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
         position: { x: 0, y: 1, z: 9.8 },
       });
       actions?.["stepSim"]?.(1 / 60);
-      expect(fx.input.rumbleCalls.length).toBeGreaterThan(rumbleBeforeRare);
-      expect(fx.input.rumbleCalls.at(-1)?.durationMs).toBe(110);
+      expect(fx.input.rumble.mock.calls.length).toBeGreaterThan(rumbleBeforeRare);
+      const lastRumble = fx.input.rumble.mock.calls.at(-1)?.[0] as RumbleOptions | undefined;
+      expect(lastRumble?.durationMs).toBe(110);
       expect(fx.container.textContent).toContain(rare.toast);
     }
 
     // 4. Exhaustive enemy-telegraph-red, enemy-melee-attack, and projectile-impact rumble handling
-    const rumbleBeforeAttacks = fx.input.rumbleCalls.length;
+    const rumbleBeforeAttacks = fx.input.rumble.mock.calls.length;
     fx.controller.sim.emitShowcaseEvent({
       kind: "enemy-telegraph-red",
       enemyKind: "mancubus",
@@ -1362,7 +1057,7 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
       pan: 0,
     });
     actions?.["stepSim"]?.(1 / 60);
-    expect(fx.input.rumbleCalls.length).toBeGreaterThanOrEqual(rumbleBeforeAttacks + 3);
+    expect(fx.input.rumble.mock.calls.length).toBeGreaterThanOrEqual(rumbleBeforeAttacks + 3);
     expect(observedEventsByCall.at(-1)).toContain("enemy-telegraph-red");
     expect(observedEventsByCall.at(-1)).toContain("enemy-melee-attack");
     expect(observedEventsByCall.at(-1)).toContain("projectile-impact");
@@ -1403,7 +1098,7 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
       .mockReturnValue(fakeCanvas as unknown as HTMLCanvasElement);
     const scene = new Scene(engine);
     const debug = new DebugRegistry();
-    const input = createMockInputHarness();
+    const input = createControllableInput();
     const returnToLauncher = vi.fn();
     const container = doc.createElement("div");
     container.appendChild(fakeCanvas);
@@ -1431,7 +1126,7 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     expect(loadingEl?.classList.contains("hb-hidden")).toBe(false);
 
     // Pressing Cancel / Esc during loading exits cleanly back to Launcher
-    input.setState({ justPressed: { cancel: true } });
+    input.setJustPressed({ cancel: true });
     controller.update(1 / 60);
     expect(returnToLauncher).toHaveBeenCalledTimes(1);
 
@@ -1442,5 +1137,47 @@ describe("mountHellbreaker & HellbreakerSceneController", () => {
     scene.dispose();
     engine.dispose();
     await Promise.resolve();
+  });
+
+  it("counts only successful models in the loading progress", async () => {
+    const fx = createControllerFixture();
+    const engine = new NullEngine();
+    const canvas = fx.doc.createElement("canvas");
+    vi.spyOn(engine, "getRenderingCanvas").mockReturnValue(canvas as unknown as HTMLCanvasElement);
+    const scene = new Scene(engine);
+    const container = fx.doc.createElement("div");
+    const input = createControllableInput();
+    const controller = new HellbreakerSceneController({
+      scene,
+      canvas: canvas as unknown as HTMLCanvasElement,
+      container: container as unknown as HTMLElement,
+      context: { input: input.reader, returnToLauncher: vi.fn(), pollInput: vi.fn() },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      storage: createMemoryStorage(),
+    });
+    activeCleanups.push(() => {
+      controller.dispose();
+      scene.dispose();
+      engine.dispose();
+      fx.cleanup();
+    });
+
+    // Startup waits one frame before it asks for models, which leaves time to stand in for them
+    const loadSpy = vi
+      .spyOn(controller.worldRenderer, "loadModelsProgressive")
+      .mockReturnValue(new Promise<number>(() => {}));
+    await vi.waitFor(() => {
+      expect(loadSpy).toHaveBeenCalledTimes(1);
+    });
+    const onModelLoaded = loadSpy.mock.calls[0]?.[0]?.onModelLoaded;
+    const detail = container.getOne((el) => el.dataset["loadingField"] === "detail");
+
+    onModelLoaded?.(1, 15, "slayer-diorama", true);
+    expect(detail.ownText).toBe("Loading core siege models (1/15)...");
+    onModelLoaded?.(2, 15, "prop-brazier", false);
+    expect(detail.ownText).toBe("Loading core siege models (1/15)...");
+    onModelLoaded?.(3, 15, "prop-gothic-arch", true);
+    expect(detail.ownText).toBe("Loading core siege models (2/15)...");
   });
 });

@@ -3,6 +3,7 @@ import {
   disconnectOnEnded,
   subscribeVisibilityChange,
 } from "../../shared/audio.ts";
+import { rampParamSmooth } from "../../shared/proceduralAudio.ts";
 
 interface MusicBar {
   readonly bassHz: number;
@@ -527,21 +528,6 @@ export class DigSoundPlayer {
     return filter;
   }
 
-  private rampParam(
-    ctx: AudioContext,
-    param: AudioParam,
-    target: number,
-    durationSec: number,
-  ): void {
-    if (ctx.state !== "running") {
-      return;
-    }
-    const now = ctx.currentTime;
-    param.cancelScheduledValues(now);
-    param.setValueAtTime(param.value, now);
-    param.linearRampToValueAtTime(target, now + durationSec);
-  }
-
   private updateMusicFilterCutoff(): void {
     const ctx = this.sharedCtx ?? this.ownedCtx;
     if (
@@ -560,7 +546,7 @@ export class DigSoundPlayer {
       return;
     }
     this.lastMusicCutoffHz = targetHz;
-    this.rampParam(ctx, this.musicFilter.frequency, targetHz, 0.25);
+    rampParamSmooth(this.musicFilter.frequency, targetHz, ctx.currentTime, 0.25);
   }
 
   private startMusicTimer(): void {
@@ -573,7 +559,7 @@ export class DigSoundPlayer {
     }
     this.ensureMusicBus(ctx);
     if (this.musicBus) {
-      this.rampParam(ctx, this.musicBus.gain, MUSIC_BUS_GAIN, 0.25);
+      rampParamSmooth(this.musicBus.gain, MUSIC_BUS_GAIN, ctx.currentTime, 0.25);
     }
     this.musicScheduler.start(ctx, true);
   }
@@ -585,7 +571,7 @@ export class DigSoundPlayer {
     }
     const ctx = this.sharedCtx ?? this.ownedCtx;
     if (ctx && ctx.state === "running" && this.musicBus) {
-      this.rampParam(ctx, this.musicBus.gain, 0.0001, 0.18);
+      rampParamSmooth(this.musicBus.gain, 0.0001, ctx.currentTime, 0.18);
     }
   }
 

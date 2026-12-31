@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StorageLike } from "../../shared/storage.ts";
+import { createMemoryStorage } from "../../../tests/helpers/memoryStorage.ts";
 import {
   DEATH_BEACON_DURATION_SECONDS,
   DINO_SPECIES_SPECS,
@@ -25,19 +26,6 @@ import {
   PLAYER_RAW_MEAT_SPOIL_SECONDS,
 } from "./survivalSystems.ts";
 import { generateInitialResourceNodes } from "./worldData.ts";
-
-function createMemoryStorage(): StorageLike {
-  const map = new Map<string, string>();
-  return {
-    getItem: (key) => map.get(key) ?? null,
-    setItem: (key, value) => {
-      map.set(key, value);
-    },
-    removeItem: (key) => {
-      map.delete(key);
-    },
-  };
-}
 
 function makeSampleSave(): PrimalSaveData {
   return {

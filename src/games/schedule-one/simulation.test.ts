@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { createMemoryStorage } from "../../../tests/helpers/memoryStorage.ts";
 import { createEmptyActionMap, type InputAction, type InputSnapshot } from "../../shared/input.ts";
-import type { StorageLike } from "../../shared/storage.ts";
 import {
   CURFEW_START_MINUTE,
   DAY_START_MINUTE,
@@ -53,19 +53,6 @@ function makeInput(
     aimX: opts.aimX ?? 0,
     aimY: opts.aimY ?? 0,
     gamepadConnected: false,
-  };
-}
-
-function createMemoryStorage(): StorageLike {
-  const map = new Map<string, string>();
-  return {
-    getItem: (key) => map.get(key) ?? null,
-    setItem: (key, value) => {
-      map.set(key, value);
-    },
-    removeItem: (key) => {
-      map.delete(key);
-    },
   };
 }
 

@@ -5,6 +5,7 @@ import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
 import { describe, expect, it, vi } from "vitest";
+import { createMockModelLoader } from "../../../tests/helpers/mockModelLoader.ts";
 import { ShapeModelCatalog } from "./modelCatalog.ts";
 
 describe("ShapeModelCatalog", () => {
@@ -13,9 +14,9 @@ describe("ShapeModelCatalog", () => {
     const scene = new Scene(engine);
     const catalog = new ShapeModelCatalog(scene);
 
-    expect(catalog.totalCount).toBe(19);
+    expect(catalog.getTotalCount()).toBe(19);
     expect(catalog.isReady()).toBe(true);
-    expect(catalog.loadedModelCount).toBe(0);
+    expect(catalog.getLoadedCount()).toBe(0);
     expect(catalog.isLoaded("the-shape")).toBe(false);
     expect(catalog.instantiate("the-shape")).toBeNull();
 
@@ -29,37 +30,14 @@ describe("ShapeModelCatalog", () => {
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
 
-    const mockLoader = vi.fn((_source: string | ArrayBufferView, targetScene: Scene) => {
-      const mat = new StandardMaterial("mock-mat", targetScene);
-      const mesh = new Mesh("mock-mesh", targetScene);
-      mesh.material = mat;
-      const container = {
-        materials: [mat],
-        meshes: [mesh],
-        instantiateModelsToScene: (nameFn: (n: string) => string) => {
-          const node = new TransformNode(nameFn("Root"), targetScene);
-          return {
-            rootNodes: [node],
-            animationGroups: [],
-            dispose: () => {
-              node.dispose();
-            },
-          };
-        },
-        dispose: () => {
-          mesh.dispose();
-          mat.dispose();
-        },
-      } as unknown as AssetContainer;
-      return Promise.resolve(container);
-    });
+    const { loader } = createMockModelLoader();
 
-    const catalog = new ShapeModelCatalog(scene, { loader: mockLoader, onAllLoaded });
+    const catalog = new ShapeModelCatalog(scene, { loader, onAllLoaded });
     await vi.waitFor(() => {
       expect(catalog.isReady()).toBe(true);
     });
 
-    expect(catalog.loadedModelCount).toBe(19);
+    expect(catalog.getLoadedCount()).toBe(19);
     expect(onAllLoaded).toHaveBeenCalledOnce();
     expect(catalog.isLoaded("the-shape")).toBe(true);
     expect(catalog.isLoaded("jason-slasher")).toBe(true);
@@ -147,7 +125,7 @@ describe("ShapeModelCatalog", () => {
     engine.dispose();
   });
 
-  it("defers loading when autoLoad is false, reports progress via loadAll, and cancels cleanly on dispose", async () => {
+  it("defers loading when autoLoad is false, reports progress via load, and cancels cleanly on dispose", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
@@ -191,15 +169,15 @@ describe("ShapeModelCatalog", () => {
     expect(catalog.isReady()).toBe(false);
     expect(mockLoader).not.toHaveBeenCalled();
 
-    const ok = await catalog.loadAll({
+    const ok = await catalog.load({
       concurrency: 3,
       onModelLoaded: (loaded, total) => {
         progressEvents.push({ loaded, total });
       },
-    });
+    }).promise;
     expect(ok).toBe(true);
     expect(catalog.isReady()).toBe(true);
-    expect(catalog.loadedModelCount).toBe(19);
+    expect(catalog.getLoadedCount()).toBe(19);
     expect(maxInFlight).toBeLessThanOrEqual(3);
     expect(progressEvents).toHaveLength(19);
     expect(progressEvents[18]).toEqual({ loaded: 19, total: 19 });
@@ -228,8 +206,8 @@ describe("ShapeModelCatalog", () => {
       loader: blockingLoader,
       autoLoad: false,
     });
-    const loadPromise = cancelledCatalog.loadAll({ concurrency: 1 });
-    cancelledCatalog.cancelLoad();
+    const loadPromise = cancelledCatalog.load({ concurrency: 1 }).promise;
+    cancelledCatalog.cancelLoads();
     for (const release of pendingResolvers) {
       release();
     }

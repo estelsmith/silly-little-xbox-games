@@ -1725,11 +1725,11 @@ export class BarWorldRenderer {
   }
 
   getTotalModelCount(): number {
-    return this.catalog.totalCount;
+    return this.catalog.getTotalCount();
   }
 
   getLoadedModelCount(): number {
-    return this.catalog.loadedModelCount;
+    return this.catalog.getLoadedCount();
   }
 
   /**
@@ -2001,8 +2001,8 @@ export class BarWorldRenderer {
       activeLevelId: this.activeLevelId,
       activeBloodVoxels: this.activeVoxelCount,
       activeBloodDecals: this.activeDecalCount,
-      loadedModels: this.catalog.loadedModelCount,
-      totalModels: this.catalog.totalCount,
+      loadedModels: this.catalog.getLoadedCount(),
+      totalModels: this.catalog.getTotalCount(),
       modelsReady: this.catalog.isReady(),
       activeLights: this.scene.lights.filter((l) => l.isEnabled()).length,
       fighterCount: this.fighters.size,

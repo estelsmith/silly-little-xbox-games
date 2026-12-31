@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createMemoryStorage } from "../../../tests/helpers/memoryStorage.ts";
 import { createEmptyActionMap, type InputAction, type InputSnapshot } from "../../shared/input.ts";
 import {
   BACKPACK_TIERS,
@@ -263,16 +264,7 @@ describe("DigSimulation", () => {
   });
 
   it("handles Emergency Surface Rescue, Pause Save & Main Menu, and Deep 811 Vault Victory flow", () => {
-    const mem = new Map<string, string>();
-    const storage = {
-      getItem: (k: string) => mem.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        mem.set(k, v);
-      },
-      removeItem: (k: string) => {
-        mem.delete(k);
-      },
-    };
+    const storage = createMemoryStorage();
     const sim = new DigSimulation(8112026, storage, true);
     expect(sim.mode).toBe("menu");
     expect(sim.hasSavedGame()).toBe(false);

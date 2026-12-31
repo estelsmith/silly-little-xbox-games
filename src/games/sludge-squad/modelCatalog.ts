@@ -4,15 +4,11 @@ import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import type { BaseTexture } from "@babylonjs/core/Materials/Textures/baseTexture";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import type { Scene } from "@babylonjs/core/scene";
-import { runConcurrentQueue, type ConcurrentQueueHandle } from "../../shared/babylonLoading.ts";
 import {
-  createManagedModelAsset,
-  type CompiledModelAsset,
-  type ManagedModelAsset,
-  type ModelContainerLoader,
-  type ModelInstance,
-  type ModelInstanceOptions,
-} from "../../shared/modelAssets.ts";
+  ModelCatalog,
+  type ModelCatalogOptions,
+  type ModelCatalogSpec,
+} from "../../shared/modelCatalog.ts";
 import {
   ASSAULT_RIFLE_MODEL,
   BARRACKS_TERMINAL_MODEL,
@@ -91,13 +87,7 @@ export type CatalogModelId =
   | "hub-barracks"
   | "mil-crate-cluster";
 
-interface CatalogEntrySpec {
-  readonly id: CatalogModelId;
-  readonly asset: CompiledModelAsset;
-  readonly maxSimultaneousLights: number;
-}
-
-const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
+const CATALOG_SPECS: readonly ModelCatalogSpec<CatalogModelId>[] = [
   // Hero vehicle, FPS viewmodels, drone, boss, and Sludge Nests (4-light budget)
   { id: "maverick-truck", asset: MAVERICK_TRUCK_MODEL, maxSimultaneousLights: 4 },
   { id: "vehicle-thunder", asset: VEHICLE_THUNDER_MODEL, maxSimultaneousLights: 4 },
@@ -574,348 +564,44 @@ function normalizeMaterialForScene(
   material.freeze();
 }
 
-export interface ToxicModelCatalogOptions {
-  readonly loader?: ModelContainerLoader;
-  readonly onAllLoaded?: () => void;
-  readonly autoLoad?: boolean;
-}
-
-export interface ProgressiveModelLoadOptions {
-  readonly ids?: readonly CatalogModelId[];
-  readonly concurrency?: number;
-  readonly batchSize?: number;
-  readonly yieldFrame?: () => Promise<void>;
-  readonly onModelLoaded?: (loaded: number, total: number, id: CatalogModelId) => void;
-}
-
-export interface BackgroundModelStreamOptions {
-  readonly concurrency?: number;
-  readonly yieldFrame?: () => Promise<void>;
-  readonly onModelLoaded?: (loaded: number, total: number, id: CatalogModelId) => void;
-}
-
-export class ToxicModelCatalog {
-  private readonly scene: Scene;
-  private readonly assets = new Map<CatalogModelId, ManagedModelAsset>();
-  private readonly optimizedContainers = new WeakSet<AssetContainer>();
-  private readonly specById = new Map<CatalogModelId, CatalogEntrySpec>();
+export class ToxicModelCatalog extends ModelCatalog<CatalogModelId> {
   private readonly convertedMaterials: StandardMaterial[] = [];
-  private readonly loadedIds = new Set<CatalogModelId>();
-  private readonly attemptedIds = new Set<CatalogModelId>();
-  private readonly activeQueues = new Set<ConcurrentQueueHandle<CatalogModelId>>();
-  private readonly onAllLoaded: (() => void) | undefined;
-  private readonly skipNetworkLoad: boolean;
-  private disposed = false;
-  private ready = false;
 
-  constructor(scene: Scene, options: ToxicModelCatalogOptions = {}) {
-    this.scene = scene;
-    this.onAllLoaded = options.onAllLoaded;
-
-    for (const spec of CATALOG_SPECS) {
-      this.specById.set(spec.id, spec);
-      this.assets.set(
-        spec.id,
-        createManagedModelAsset(spec.asset, scene, {
-          maxSimultaneousLights: spec.maxSimultaneousLights,
-          freezeMaterials: true,
-          ...(options.loader ? { loader: options.loader } : {}),
-        }),
-      );
-    }
-
-    // In headless NullEngine tests without a mock loader, stay synchronous with procedural fallbacks
-    const isHeadless = !scene.getEngine().getRenderingCanvas();
-    this.skipNetworkLoad = isHeadless && !options.loader;
-    if (this.skipNetworkLoad) {
-      if (options.autoLoad !== false) {
-        this.ready = true;
-      }
-      return;
-    }
-
-    if (this.scene.isDisposed) {
-      return;
-    }
-
-    if (options.autoLoad !== false) {
-      void this.loadAll();
-    }
-  }
-
-  areModelsReady(): boolean {
-    return this.ready;
-  }
-
-  getLoadedModelCount(): number {
-    return this.loadedIds.size;
-  }
-
-  getTotalModelCount(): number {
-    return this.assets.size;
-  }
-
-  isLoaded(id: CatalogModelId): boolean {
-    return this.assets.get(id)?.isLoaded() ?? false;
-  }
-
-  areIdsLoaded(ids: readonly CatalogModelId[]): boolean {
-    if (this.skipNetworkLoad) {
-      return true;
-    }
-    return ids.every((id) => this.loadedIds.has(id));
-  }
-
-  getRemainingModelIds(exclude?: ReadonlySet<CatalogModelId>): CatalogModelId[] {
-    return TOXIC_MODEL_IDS.filter((id) => !this.loadedIds.has(id) && !exclude?.has(id));
-  }
-
-  getAssetSpec(id: CatalogModelId): CompiledModelAsset | undefined {
-    return this.specById.get(id)?.asset;
-  }
-
-  private isAborted(): boolean {
-    return this.disposed || this.scene.isDisposed;
-  }
-
-  private checkAllLoadedAndNotify(): void {
-    if (this.ready || this.isAborted()) {
-      return;
-    }
-    if (this.attemptedIds.size >= this.assets.size) {
-      this.ready = true;
-      this.onAllLoaded?.();
-    }
-  }
-
-  instantiate(id: CatalogModelId, options: ModelInstanceOptions = {}): ModelInstance | null {
-    if (this.isAborted()) {
-      return null;
-    }
-    const managed = this.assets.get(id);
-    if (!managed || !managed.isLoaded()) {
-      return null;
-    }
-    const inst = managed.instantiate(options);
-    if (inst) {
-      const hasSkeletalRig = inst.skeletons.length > 0;
-      for (const mesh of inst.root.getChildMeshes(false)) {
-        mesh.isPickable = false;
-        if (hasSkeletalRig || mesh.skeleton) {
-          mesh.computeBonesUsingShaders = true;
-          mesh.doNotSyncBoundingInfo = true;
-        }
-      }
-    }
-    return inst;
-  }
-
-  startBackgroundStream(
-    ids?: readonly CatalogModelId[],
-    options: BackgroundModelStreamOptions = {},
-  ): ConcurrentQueueHandle<CatalogModelId> {
-    if (this.isAborted()) {
-      return {
-        promise: Promise.resolve(false),
-        prioritize(): boolean {
-          return false;
-        },
-        cancel(): void {
-          // Already aborted
-        },
-        isDone(): boolean {
-          return true;
-        },
-      };
-    }
-
-    if (this.skipNetworkLoad) {
-      if (!this.ready && (!ids || ids.length >= this.assets.size || ids.length === 0)) {
-        this.ready = true;
-        this.onAllLoaded?.();
-      }
-      return {
-        promise: Promise.resolve(true),
-        prioritize(): boolean {
-          return false;
-        },
-        cancel(): void {
-          // No-op in headless skip mode
-        },
-        isDone(): boolean {
-          return true;
-        },
-      };
-    }
-
-    const targetIds = ids ? Array.from(new Set(ids)) : this.getRemainingModelIds();
-    const pendingIds = targetIds.filter((id) => !this.loadedIds.has(id));
-    if (pendingIds.length === 0) {
-      this.checkAllLoadedAndNotify();
-      return {
-        promise: Promise.resolve(!this.isAborted()),
-        prioritize(): boolean {
-          return false;
-        },
-        cancel(): void {
-          // Already complete
-        },
-        isDone(): boolean {
-          return true;
-        },
-      };
-    }
-
-    const total = this.assets.size;
-    let loadedCount = this.loadedIds.size;
-    const rawHandle = runConcurrentQueue(pendingIds, (id) => this.loadSingleModel(id), {
-      concurrency: options.concurrency ?? 4,
-      alreadyLoaded: loadedCount,
-      totalCount: total,
-      isInactive: () => this.isAborted(),
-      ...(options.yieldFrame ? { yieldFrame: options.yieldFrame } : {}),
-      onItemLoaded: (_queueLoaded, queueTotal, id, ok) => {
-        if (ok && !this.isAborted()) {
-          loadedCount += 1;
-          options.onModelLoaded?.(loadedCount, queueTotal, id);
-        }
-      },
-    });
-    this.activeQueues.add(rawHandle);
-
-    const wrappedPromise = rawHandle.promise.then((completed) => {
-      this.activeQueues.delete(rawHandle);
-      if (completed && !this.isAborted()) {
-        this.checkAllLoadedAndNotify();
-      }
-      return completed;
-    });
-
-    return {
-      promise: wrappedPromise,
-      prioritize(id: CatalogModelId): boolean {
-        return rawHandle.prioritize(id);
-      },
-      cancel: (): void => {
-        this.activeQueues.delete(rawHandle);
-        rawHandle.cancel();
-      },
-      isDone(): boolean {
-        return rawHandle.isDone();
-      },
-    };
-  }
-
-  async loadProgressive(options: ProgressiveModelLoadOptions = {}): Promise<boolean> {
-    if (this.isAborted()) {
-      return false;
-    }
-
-    if (this.skipNetworkLoad) {
-      await options.yieldFrame?.();
-      if (this.isAborted()) {
-        return false;
-      }
-      if (!options.ids || options.ids.length >= this.assets.size) {
-        this.ready = true;
-        this.onAllLoaded?.();
-      }
-      return true;
-    }
-
-    const targetIds = options.ids ? Array.from(new Set(options.ids)) : TOXIC_MODEL_IDS;
-    const total = targetIds.length;
-    let completed = 0;
-    const pendingIds: CatalogModelId[] = [];
-    for (const id of targetIds) {
-      if (this.loadedIds.has(id)) {
-        completed += 1;
-      } else {
-        pendingIds.push(id);
-      }
-    }
-
-    // Preserve explicit inter-batch frame yield cadence when callers specify legacy `batchSize` + `yieldFrame`
-    if (
-      options.batchSize !== undefined &&
-      options.concurrency === undefined &&
-      options.yieldFrame !== undefined
-    ) {
-      const batchSize = Number.isFinite(options.batchSize)
-        ? Math.max(1, Math.floor(options.batchSize))
-        : 3;
-
-      for (let i = 0; i < pendingIds.length; i += batchSize) {
-        if (this.isAborted()) {
-          return false;
-        }
-        const batch = pendingIds.slice(i, i + batchSize);
-        const batchHandle = runConcurrentQueue(batch, (id) => this.loadSingleModel(id), {
-          concurrency: batchSize,
-          alreadyLoaded: completed,
-          totalCount: total,
-          isInactive: () => this.isAborted(),
-          onItemLoaded: (_queueLoaded, queueTotal, id, ok) => {
-            if (ok && !this.isAborted()) {
-              completed += 1;
-              options.onModelLoaded?.(completed, queueTotal, id);
-            }
-          },
-        });
-        this.activeQueues.add(batchHandle);
-        let batchOk: boolean;
-        try {
-          batchOk = await batchHandle.promise;
-        } finally {
-          this.activeQueues.delete(batchHandle);
-        }
-        if (!batchOk || this.isAborted()) {
-          return false;
-        }
-
-        if (i + batchSize < pendingIds.length) {
-          await options.yieldFrame();
-          if (this.isAborted()) {
-            return false;
+  constructor(
+    scene: Scene,
+    options: Pick<ModelCatalogOptions<CatalogModelId>, "loader" | "autoLoad" | "onAllLoaded"> = {},
+  ) {
+    super(scene, CATALOG_SPECS, {
+      ...options,
+      resolveAssetOptions: () => ({ freezeMaterials: true }),
+      prepareContainer: (container, spec) => {
+        this.optimizeContainerMaterials(spec.id, container, spec.maxSimultaneousLights);
+        if (Array.isArray(container.animationGroups)) {
+          for (const animGroup of container.animationGroups) {
+            animGroup.stop();
           }
         }
-      }
-
-      if (this.isAborted()) {
-        return false;
-      }
-      this.checkAllLoadedAndNotify();
-      return true;
-    }
-
-    const concurrency = options.concurrency ?? options.batchSize ?? 6;
-    const queueHandle = runConcurrentQueue(pendingIds, (id) => this.loadSingleModel(id), {
-      concurrency,
-      alreadyLoaded: completed,
-      totalCount: total,
-      isInactive: () => this.isAborted(),
-      ...(options.yieldFrame ? { yieldFrame: options.yieldFrame } : {}),
-      onItemLoaded: (_queueLoaded, queueTotal, id, ok) => {
-        if (ok && !this.isAborted()) {
-          completed += 1;
-          options.onModelLoaded?.(completed, queueTotal, id);
+      },
+      prepareInstance: (instance) => {
+        const hasSkeletalRig = instance.skeletons.length > 0;
+        for (const mesh of instance.root.getChildMeshes(false)) {
+          if (hasSkeletalRig || mesh.skeleton) {
+            mesh.computeBonesUsingShaders = true;
+            mesh.doNotSyncBoundingInfo = true;
+          }
         }
       },
     });
-    this.activeQueues.add(queueHandle);
-    let queueOk: boolean;
-    try {
-      queueOk = await queueHandle.promise;
-    } finally {
-      this.activeQueues.delete(queueHandle);
-    }
+  }
 
-    if (!queueOk || this.isAborted()) {
-      return false;
+  override dispose(): void {
+    super.dispose();
+    for (const mat of this.convertedMaterials) {
+      if (!this.scene.isDisposed) {
+        mat.dispose(false, false);
+      }
     }
-
-    this.checkAllLoadedAndNotify();
-    return true;
+    this.convertedMaterials.length = 0;
   }
 
   private optimizeContainerMaterials(
@@ -1030,69 +716,5 @@ export class ToxicModelCatalog {
         tex.dispose();
       }
     }
-  }
-
-  private async loadSingleModel(id: CatalogModelId): Promise<boolean> {
-    const managed = this.assets.get(id);
-    if (!managed) {
-      return false;
-    }
-    const ok = await managed.ensureLoaded();
-    if (this.isAborted()) {
-      return false;
-    }
-    this.attemptedIds.add(id);
-    if (!ok) {
-      return false;
-    }
-    const container = managed.getContainer();
-    const maxLights = this.specById.get(id)?.maxSimultaneousLights ?? 2;
-    if (container && !this.optimizedContainers.has(container)) {
-      this.optimizedContainers.add(container);
-      this.optimizeContainerMaterials(id, container, maxLights);
-      if (Array.isArray(container.animationGroups)) {
-        for (const animGroup of container.animationGroups) {
-          animGroup.stop();
-        }
-      }
-      for (const mesh of container.meshes) {
-        mesh.isPickable = false;
-      }
-    }
-    this.loadedIds.add(id);
-    return true;
-  }
-
-  private async loadAll(): Promise<void> {
-    await Promise.all(TOXIC_MODEL_IDS.map((id) => this.loadSingleModel(id)));
-
-    if (this.isAborted()) {
-      return;
-    }
-    this.ready = true;
-    this.onAllLoaded?.();
-  }
-
-  dispose(): void {
-    if (this.disposed) {
-      return;
-    }
-    this.disposed = true;
-    for (const queue of this.activeQueues) {
-      queue.cancel();
-    }
-    this.activeQueues.clear();
-    for (const managed of this.assets.values()) {
-      managed.dispose();
-    }
-    this.assets.clear();
-    for (const mat of this.convertedMaterials) {
-      if (!this.scene.isDisposed) {
-        mat.dispose(false, false);
-      }
-    }
-    this.convertedMaterials.length = 0;
-    this.loadedIds.clear();
-    this.attemptedIds.clear();
   }
 }

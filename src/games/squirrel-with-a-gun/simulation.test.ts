@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { createMemoryStorage } from "../../../tests/helpers/memoryStorage.ts";
 import { createEmptyActionMap, type InputAction, type InputSnapshot } from "../../shared/input.ts";
-import type { StorageLike } from "../../shared/storage.ts";
 import {
   AGENT_SPAWNS,
   BROWN_ACORN_SPAWNS,
@@ -1044,16 +1044,7 @@ describe("SquirrelSimulation multi-stage mechanics (Stages 2–5 & progression)"
   });
 
   it("supports Title Level Selector cycling, Pause Change Stage, Victory Next Stage, and localStorage persistence", () => {
-    const mem = new Map<string, string>();
-    const storage: StorageLike = {
-      getItem: (k) => mem.get(k) ?? null,
-      setItem: (k, v) => {
-        mem.set(k, v);
-      },
-      removeItem: (k) => {
-        mem.delete(k);
-      },
-    };
+    const storage = createMemoryStorage();
 
     const sim = new SquirrelSimulation(true, "cookout-cul-de-sac", storage);
     expect(sim.levelId).toBe("cookout-cul-de-sac");

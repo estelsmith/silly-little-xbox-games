@@ -14,6 +14,7 @@ import {
 import type { GameDebugHandle } from "../../shared/debug.ts";
 import type { InputSnapshot } from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
+import { PointerLockController } from "../../shared/pointerLock.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import type { CustomGameContext } from "../../shared/types.ts";
 import { PrimalAudioEngine } from "./audio.ts";
@@ -720,19 +721,6 @@ function isModularPlacementKind(kind: string | null): boolean {
   return kind === "foundation" || kind === "wall" || kind === "doorframe" || kind === "roof";
 }
 
-function exitPointerLockIfOwned(canvas: HTMLCanvasElement): void {
-  if (typeof document === "undefined") {
-    return;
-  }
-  try {
-    if (document.pointerLockElement === canvas && typeof document.exitPointerLock === "function") {
-      document.exitPointerLock();
-    }
-  } catch {
-    // Ignore pointer lock errors in headless environments
-  }
-}
-
 export interface CameraDebugState {
   readonly x: number;
   readonly y: number;
@@ -789,10 +777,7 @@ export class PrimalSceneController {
   private lastSnapshot: PrimalSnapshot;
 
   // Pointer-lock, mouse-look, ADS draw, Whistle Wheel & transition-guard state
-  private wasPointerLocked = false;
-  private intentionalPointerUnlock = false;
-  private pointerLockBlocked = false;
-  private pointerLockAttempted = false;
+  private readonly pointerLock: PointerLockController;
   private interactLockUntilRelease = false;
   private aimingDownSights = false;
   private aimDrawProgress = 0;
@@ -876,12 +861,7 @@ export class PrimalSceneController {
   private readonly spatialResolver: (ev: SimEvent) => MutableSpatialAudioScratch | undefined;
 
   // Bound DOM listeners (detached in dispose())
-  private readonly handleCanvasMouseDown: (event: MouseEvent) => void;
-  private readonly handleCanvasClick: () => void;
   private readonly handleCanvasWheel: (event: WheelEvent) => void;
-  private readonly handlePointerLockChange: () => void;
-  private readonly handlePointerLockError: () => void;
-  private readonly handleDocumentMouseMove: (event: MouseEvent) => void;
 
   constructor(options: PrimalSceneControllerOptions) {
     this.scene = options.scene;
@@ -1022,7 +1002,7 @@ export class PrimalSceneController {
         this.menuFocusIndex = 0;
         this.postTransitionGuardFrames = 2;
         this.interactLockUntilRelease = true;
-        this.pointerLockAttempted = false;
+        this.pointerLock.resetAttempt();
         this.pendingMouseYaw = 0;
         this.pendingMousePitch = 0;
         this.flushAndSync(0);
@@ -1036,7 +1016,7 @@ export class PrimalSceneController {
         this.menuFocusIndex = 0;
         this.postTransitionGuardFrames = 2;
         this.interactLockUntilRelease = true;
-        this.pointerLockAttempted = false;
+        this.pointerLock.resetAttempt();
         this.pendingMouseYaw = 0;
         this.pendingMousePitch = 0;
         this.flushAndSync(0);
@@ -1047,7 +1027,7 @@ export class PrimalSceneController {
         this.sim.setPaused(false);
         this.postTransitionGuardFrames = 2;
         this.interactLockUntilRelease = true;
-        this.pointerLockAttempted = false;
+        this.pointerLock.resetAttempt();
         this.pendingMouseYaw = 0;
         this.pendingMousePitch = 0;
         this.flushAndSync(0);
@@ -1063,7 +1043,7 @@ export class PrimalSceneController {
         this.menuFocusIndex = 0;
         this.postTransitionGuardFrames = 2;
         this.interactLockUntilRelease = true;
-        this.pointerLockAttempted = false;
+        this.pointerLock.resetAttempt();
         this.pendingMouseYaw = 0;
         this.pendingMousePitch = 0;
         this.flushAndSync(0);
@@ -1108,7 +1088,7 @@ export class PrimalSceneController {
             this.audio.playUiConfirm();
             this.postTransitionGuardFrames = 2;
             this.interactLockUntilRelease = true;
-            this.pointerLockAttempted = false;
+            this.pointerLock.resetAttempt();
           }
         } else {
           this.audio.playUiBack();
@@ -1128,7 +1108,7 @@ export class PrimalSceneController {
         this.sim.closeCodex();
         this.postTransitionGuardFrames = 2;
         this.interactLockUntilRelease = true;
-        this.pointerLockAttempted = false;
+        this.pointerLock.resetAttempt();
         this.pendingMouseYaw = 0;
         this.pendingMousePitch = 0;
         this.flushAndSync(0);
@@ -1143,7 +1123,7 @@ export class PrimalSceneController {
         this.menuFocusIndex = 0;
         this.postTransitionGuardFrames = 2;
         this.interactLockUntilRelease = true;
-        this.pointerLockAttempted = false;
+        this.pointerLock.resetAttempt();
         this.pendingMouseYaw = 0;
         this.pendingMousePitch = 0;
         this.flushAndSync(0);
@@ -1155,7 +1135,7 @@ export class PrimalSceneController {
         this.menuFocusIndex = 0;
         this.postTransitionGuardFrames = 2;
         this.interactLockUntilRelease = true;
-        this.pointerLockAttempted = false;
+        this.pointerLock.resetAttempt();
         this.pendingMouseYaw = 0;
         this.pendingMousePitch = 0;
         this.flushAndSync(0);
@@ -1238,7 +1218,7 @@ export class PrimalSceneController {
         this.whistleWheelOpenedByHold = false;
         this.postTransitionGuardFrames = 2;
         this.interactLockUntilRelease = true;
-        this.pointerLockAttempted = false;
+        this.pointerLock.resetAttempt();
         this.flushAndSync(0);
       },
       onCloseWhistleWheel: () => {
@@ -1248,7 +1228,7 @@ export class PrimalSceneController {
         this.whistleWheelOpenedByHold = false;
         this.postTransitionGuardFrames = 2;
         this.interactLockUntilRelease = true;
-        this.pointerLockAttempted = false;
+        this.pointerLock.resetAttempt();
         this.flushAndSync(0);
       },
       onRepairActiveTool: () => {
@@ -1296,41 +1276,42 @@ export class PrimalSceneController {
       options.fittedHeight,
     );
     this.hud.setCodexStatFocus(this.codexStatFocusIndex);
-    this.wasPointerLocked = this.isPointerLocked();
 
-    // 4. DOM event handlers for pointer lock, mouse look & wheel hotbar scroll
-    this.handleCanvasMouseDown = (event: MouseEvent): void => {
-      if (event.button !== 0 || !this.canAcquirePointerLock()) {
-        return;
-      }
-      this.audio.unlock();
-      if (
-        !this.pointerLockBlocked &&
-        !this.pointerLockAttempted &&
-        typeof document !== "undefined" &&
-        document.pointerLockElement !== this.canvas &&
-        typeof this.canvas.requestPointerLock === "function"
-      ) {
-        this.interactLockUntilRelease = true;
-      }
-    };
-
-    this.handleCanvasClick = (): void => {
-      if (!this.canAcquirePointerLock()) {
-        return;
-      }
-      this.audio.unlock();
-      this.requestCanvasPointerLock();
-    };
+    // 4. Pointer lock, mouse look & wheel hotbar scroll
+    this.pointerLock = new PointerLockController({
+      canvas: this.canvas,
+      canAcquire: () =>
+        !this.isLoading &&
+        this.sim.getMode() === "playing" &&
+        this.sim.getActiveOverlay() === "none" &&
+        !this.debugPanelPaused,
+      latchOncePerAttempt: true,
+      onLatchChange: (latched) => {
+        this.interactLockUntilRelease = latched;
+      },
+      onBeforeAcquire: () => {
+        this.audio.unlock();
+      },
+      shouldPauseOnUnlock: () => this.isLivePlay(),
+      onUnlockedByPlayer: () => {
+        this.sim.setPaused(true);
+        this.menuFocusIndex = 0;
+        this.postTransitionGuardFrames = 2;
+        this.flushAndSync(0);
+      },
+      onMouseMove: (event, locked) => {
+        const dx = event.movementX;
+        const dy = event.movementY;
+        if (!locked || !this.isLivePlay() || !Number.isFinite(dx) || !Number.isFinite(dy)) {
+          return;
+        }
+        this.pendingMouseYaw += dx * MOUSE_LOOK_SENSITIVITY;
+        this.pendingMousePitch -= dy * MOUSE_LOOK_SENSITIVITY;
+      },
+    });
 
     this.handleCanvasWheel = (event: WheelEvent): void => {
-      if (
-        this.isLoading ||
-        this.sim.getMode() !== "playing" ||
-        this.sim.getActiveOverlay() !== "none" ||
-        this.debugPanelPaused ||
-        this.frozen
-      ) {
+      if (!this.isLivePlay()) {
         return;
       }
       if (event.deltaY !== 0) {
@@ -1346,65 +1327,8 @@ export class PrimalSceneController {
       }
     };
 
-    this.handlePointerLockError = (): void => {
-      this.pointerLockBlocked = true;
-      this.interactLockUntilRelease = false;
-    };
-
-    this.handlePointerLockChange = (): void => {
-      const locked = this.isPointerLocked();
-      if (this.wasPointerLocked && !locked) {
-        const shouldIgnore =
-          this.isLoading ||
-          this.intentionalPointerUnlock ||
-          this.debugPanelPaused ||
-          this.frozen ||
-          this.sim.getMode() !== "playing" ||
-          this.sim.getActiveOverlay() !== "none";
-        this.intentionalPointerUnlock = false;
-        if (!shouldIgnore) {
-          this.sim.setPaused(true);
-          this.menuFocusIndex = 0;
-          this.postTransitionGuardFrames = 2;
-          this.flushAndSync(0);
-        }
-      } else if (locked) {
-        this.intentionalPointerUnlock = false;
-        this.pointerLockBlocked = false;
-        this.pointerLockAttempted = false;
-      }
-      this.wasPointerLocked = locked;
-    };
-
-    this.handleDocumentMouseMove = (event: MouseEvent): void => {
-      if (
-        this.isLoading ||
-        !this.isPointerLocked() ||
-        this.debugPanelPaused ||
-        this.frozen ||
-        this.sim.getMode() !== "playing" ||
-        this.sim.getActiveOverlay() !== "none"
-      ) {
-        return;
-      }
-      const dx = event.movementX;
-      const dy = event.movementY;
-      if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
-        return;
-      }
-      this.pendingMouseYaw += dx * MOUSE_LOOK_SENSITIVITY;
-      this.pendingMousePitch -= dy * MOUSE_LOOK_SENSITIVITY;
-    };
-
     if (typeof this.canvas.addEventListener === "function") {
-      this.canvas.addEventListener("mousedown", this.handleCanvasMouseDown);
-      this.canvas.addEventListener("click", this.handleCanvasClick);
       this.canvas.addEventListener("wheel", this.handleCanvasWheel, { passive: true });
-    }
-    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-      document.addEventListener("pointerlockchange", this.handlePointerLockChange);
-      document.addEventListener("pointerlockerror", this.handlePointerLockError);
-      document.addEventListener("mousemove", this.handleDocumentMouseMove);
     }
 
     // 5. Register GameDebugHandle
@@ -1491,17 +1415,21 @@ export class PrimalSceneController {
       let inModelStreamStage = false;
       let tier1LoadedCount = 0;
       const tier1Total = tier1Ids.length;
-      const tier1Promise = this.catalog.loadProgressive({
+      const { promise: tier1Promise } = this.catalog.load({
         ids: tier1Ids,
         concurrency: 6,
-        onModelLoaded: (loaded, total) => {
-          tier1LoadedCount = loaded;
+        onModelLoaded: (_settled, total, _id, ok) => {
+          // A failed model keeps its procedural fallback, so it does not count as loaded
+          if (!ok) {
+            return;
+          }
+          tier1LoadedCount += 1;
           if (inModelStreamStage && !isCancelled()) {
-            const ratio = total > 0 ? loaded / total : 1;
+            const ratio = total > 0 ? tier1LoadedCount / total : 1;
             this.setLoadingProgress(
               0.34 + 0.44 * ratio,
               "STREAMING 3D MODELS",
-              `Loading core island models (${String(loaded)}/${String(total)})...`,
+              `Loading core island models (${String(tier1LoadedCount)}/${String(total)})...`,
             );
           }
         },
@@ -1674,7 +1602,7 @@ export class PrimalSceneController {
       );
       this.entities3d.rebuildToolModelsFromCatalog();
       this.entities3d.finalizeModelRebuild();
-      this.catalog.resyncContainerLights();
+      this.catalog.resyncLights();
       if (isCancelled()) {
         return;
       }
@@ -1778,15 +1706,15 @@ export class PrimalSceneController {
       return;
     }
     try {
-      const ok = await this.catalog.loadProgressive({
+      const completed = await this.catalog.load({
         concurrency: 6,
-        onModelLoaded: (_loaded, _total, id) => {
-          if (!isCancelled()) {
+        onModelLoaded: (_settled, _total, id, ok) => {
+          if (ok && !isCancelled()) {
             this.pendingTier2UpgradeIds.push(id);
           }
         },
-      });
-      if (!ok || isCancelled()) {
+      }).promise;
+      if (!completed || isCancelled()) {
         return;
       }
 
@@ -1833,9 +1761,9 @@ export class PrimalSceneController {
       }
     }
     if (anyUpgraded) {
-      this.catalog.resyncContainerLights();
+      this.catalog.resyncLights();
     }
-    if (this.catalog.areModelsReady() && this.pendingTier2UpgradeIds.length === 0) {
+    if (this.catalog.isReady() && this.pendingTier2UpgradeIds.length === 0) {
       this.finalizeTier2Streaming();
     }
   }
@@ -1847,11 +1775,11 @@ export class PrimalSceneController {
     this.tier2StreamFinalized = true;
     this.worldBuilder.rebuildStructuresAndFinalizeModels();
     this.entities3d.finalizeModelRebuild();
-    this.catalog.resyncContainerLights();
+    this.catalog.resyncLights();
   }
 
   private prioritizeNeededTier2Models(snap: PrimalSnapshot): void {
-    if (this.catalog.areModelsReady()) {
+    if (this.catalog.isReady()) {
       return;
     }
     const activeTool = this.sim.getActiveTool();
@@ -1872,16 +1800,14 @@ export class PrimalSceneController {
     }
   }
 
-  private isPointerLocked(): boolean {
-    return typeof document !== "undefined" && document.pointerLockElement === this.canvas;
-  }
-
-  private canAcquirePointerLock(): boolean {
+  /** Gameplay is on screen and running: no loading, pause, overlay, or debug freeze. */
+  private isLivePlay(): boolean {
     return (
       !this.isLoading &&
+      !this.debugPanelPaused &&
+      !this.frozen &&
       this.sim.getMode() === "playing" &&
-      this.sim.getActiveOverlay() === "none" &&
-      !this.debugPanelPaused
+      this.sim.getActiveOverlay() === "none"
     );
   }
 
@@ -1896,56 +1822,12 @@ export class PrimalSceneController {
     return this.context.input.getSnapshot().gamepadConnected ? "xbox" : "keyboard-mouse";
   }
 
-  private releasePointerLock(): void {
-    if (this.isPointerLocked()) {
-      this.intentionalPointerUnlock = true;
-      exitPointerLockIfOwned(this.canvas);
-    }
-  }
-
-  private requestCanvasPointerLock(): void {
-    if (!this.canAcquirePointerLock()) {
-      return;
-    }
-    if (
-      typeof document !== "undefined" &&
-      document.pointerLockElement !== this.canvas &&
-      typeof this.canvas.requestPointerLock === "function"
-    ) {
-      if (!this.pointerLockBlocked && !this.pointerLockAttempted) {
-        this.interactLockUntilRelease = true;
-      }
-      this.pointerLockAttempted = true;
-      try {
-        const result: unknown = this.canvas.requestPointerLock();
-        if (result && typeof (result as Promise<void>).then === "function") {
-          void (result as Promise<void>).then(
-            () => {
-              if (!this.disposed) {
-                this.pointerLockBlocked = false;
-              }
-            },
-            () => {
-              if (!this.disposed) {
-                this.pointerLockBlocked = true;
-                this.interactLockUntilRelease = false;
-              }
-            },
-          );
-        }
-      } catch {
-        this.pointerLockBlocked = true;
-        this.interactLockUntilRelease = false;
-      }
-    }
-  }
-
   private triggerReturnToLauncher(): void {
     if (this.returnedToLauncher) {
       return;
     }
     this.returnedToLauncher = true;
-    this.releasePointerLock();
+    this.pointerLock.release();
     this.context.returnToLauncher();
   }
 
@@ -2537,7 +2419,7 @@ export class PrimalSceneController {
         this.sim.startNewRun();
         this.menuFocusIndex = 0;
         this.postTransitionGuardFrames = 2;
-        this.pointerLockAttempted = false;
+        this.pointerLock.resetAttempt();
       } else if (hasSavedRun && idx === 1) {
         this.audio.playUiConfirm();
         if (!this.sim.continueSavedRun()) {
@@ -2545,7 +2427,7 @@ export class PrimalSceneController {
         }
         this.menuFocusIndex = 0;
         this.postTransitionGuardFrames = 2;
-        this.pointerLockAttempted = false;
+        this.pointerLock.resetAttempt();
       } else {
         this.triggerReturnToLauncher();
       }
@@ -2596,7 +2478,7 @@ export class PrimalSceneController {
       this.audio.playUiBack();
       this.sim.setPaused(false);
       this.postTransitionGuardFrames = 2;
-      this.pointerLockAttempted = false;
+      this.pointerLock.resetAttempt();
       return;
     }
 
@@ -2606,7 +2488,7 @@ export class PrimalSceneController {
         this.audio.playUiConfirm();
         this.sim.setPaused(false);
         this.postTransitionGuardFrames = 2;
-        this.pointerLockAttempted = false;
+        this.pointerLock.resetAttempt();
       } else if (idx === 1) {
         if (!this.confirmDestructiveOption("restart", 1)) {
           return;
@@ -2615,7 +2497,7 @@ export class PrimalSceneController {
         this.sim.resetRun();
         this.menuFocusIndex = 0;
         this.postTransitionGuardFrames = 2;
-        this.pointerLockAttempted = false;
+        this.pointerLock.resetAttempt();
       } else {
         this.sim.saveToStorage();
         this.triggerReturnToLauncher();
@@ -2663,7 +2545,7 @@ export class PrimalSceneController {
         this.sim.respawnPlayer();
         this.menuFocusIndex = 0;
         this.postTransitionGuardFrames = 2;
-        this.pointerLockAttempted = false;
+        this.pointerLock.resetAttempt();
       } else {
         this.sim.saveToStorage();
         this.triggerReturnToLauncher();
@@ -2702,7 +2584,7 @@ export class PrimalSceneController {
         this.sim.continueSandbox();
         this.menuFocusIndex = 0;
         this.postTransitionGuardFrames = 2;
-        this.pointerLockAttempted = false;
+        this.pointerLock.resetAttempt();
       } else if (idx === 1) {
         if (!this.confirmNewRun(1)) {
           return;
@@ -2711,7 +2593,7 @@ export class PrimalSceneController {
         this.sim.startNewRun();
         this.menuFocusIndex = 0;
         this.postTransitionGuardFrames = 2;
-        this.pointerLockAttempted = false;
+        this.pointerLock.resetAttempt();
       } else {
         this.sim.saveToStorage();
         this.triggerReturnToLauncher();
@@ -2943,7 +2825,7 @@ export class PrimalSceneController {
             if (isStructurePlacementRecipe(action.recipeId)) {
               this.audio.playUiConfirm();
               this.postTransitionGuardFrames = 2;
-              this.pointerLockAttempted = false;
+              this.pointerLock.resetAttempt();
             }
           } else {
             this.audio.playUiBack();
@@ -3028,7 +2910,7 @@ export class PrimalSceneController {
     this.whistleWheelOpenedByHold = false;
     this.whistleHoldTimer = 0;
     this.postTransitionGuardFrames = 2;
-    this.pointerLockAttempted = false;
+    this.pointerLock.resetAttempt();
   }
 
   private handleWhistleWheelInput(input: InputSnapshot): void {
@@ -3118,7 +3000,7 @@ export class PrimalSceneController {
       this.whistleHoldTimer = 0;
       this.postTransitionGuardFrames = 2;
       this.interactLockUntilRelease = true;
-      this.pointerLockAttempted = false;
+      this.pointerLock.resetAttempt();
     }
   }
 
@@ -3131,7 +3013,7 @@ export class PrimalSceneController {
       }
       this.sim.closeCodex();
       this.postTransitionGuardFrames = 2;
-      this.pointerLockAttempted = false;
+      this.pointerLock.resetAttempt();
       return;
     }
 
@@ -3284,7 +3166,7 @@ export class PrimalSceneController {
             if (isStructurePlacementRecipe(recipe.id)) {
               this.audio.playUiConfirm();
               this.postTransitionGuardFrames = 2;
-              this.pointerLockAttempted = false;
+              this.pointerLock.resetAttempt();
             }
           } else {
             this.audio.playUiBack();
@@ -4186,7 +4068,7 @@ export class PrimalSceneController {
       this.aimingDownSights = false;
       this.aimDrawProgress = 0;
       this.bowDrawSoundPlayed = false;
-      this.releasePointerLock();
+      this.pointerLock.release();
     }
 
     if (snap.worldRevision !== this.lastWorldRevision) {
@@ -4307,7 +4189,7 @@ export class PrimalSceneController {
       const budgetMs = this.lastSnapshot.mode === "playing" ? 4 : Number.POSITIVE_INFINITY;
       this.flushPendingTier2Upgrades(budgetMs);
     }
-    if (!this.catalog.areModelsReady()) {
+    if (!this.catalog.isReady()) {
       this.prioritizeNeededTier2Models(this.lastSnapshot);
     }
 
@@ -4511,7 +4393,7 @@ export class PrimalSceneController {
       onPanelOpenChange: (open: boolean) => {
         this.debugPanelPaused = open;
         if (open) {
-          this.releasePointerLock();
+          this.pointerLock.release();
         }
         this.flushAndSync(0);
       },
@@ -5074,9 +4956,7 @@ export class PrimalSceneController {
           loading: this.isLoading,
           loadingProgress: Number((this.loadingState?.progress ?? 1).toFixed(2)),
           modelsReady:
-            !this.isLoading &&
-            this.catalog.areModelsReady() &&
-            this.pendingTier2UpgradeIds.length === 0,
+            !this.isLoading && this.catalog.isReady() && this.pendingTier2UpgradeIds.length === 0,
           coldLoadMs: this.coldLoadMs,
           loadedModels: this.catalog.getLoadedCount(),
           totalModels: this.catalog.getTotalCount(),
@@ -5096,7 +4976,7 @@ export class PrimalSceneController {
           audioTotalClips: this.audio.getTotalClipCount(),
           bossActive: snap.boss.active,
           bossDefeated: snap.boss.defeated,
-          pointerLocked: this.isPointerLocked(),
+          pointerLocked: this.pointerLock.isLocked(),
           inputMode: this.getActiveInputMode(),
           selectedSlot: snap.player.selectedSlot,
           worldRevision: snap.worldRevision,
@@ -5151,17 +5031,9 @@ export class PrimalSceneController {
     this.activeDispatchSnapshot = null;
 
     if (typeof this.canvas.removeEventListener === "function") {
-      this.canvas.removeEventListener("mousedown", this.handleCanvasMouseDown);
-      this.canvas.removeEventListener("click", this.handleCanvasClick);
       this.canvas.removeEventListener("wheel", this.handleCanvasWheel);
     }
-    if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
-      document.removeEventListener("pointerlockchange", this.handlePointerLockChange);
-      document.removeEventListener("pointerlockerror", this.handlePointerLockError);
-      document.removeEventListener("mousemove", this.handleDocumentMouseMove);
-    }
-
-    this.releasePointerLock();
+    this.pointerLock.dispose();
     this.context.input.setMouseRightAsTriggerLeft?.(true);
     this.canvas.style.cursor = "default";
     this.container.style.cursor = "default";

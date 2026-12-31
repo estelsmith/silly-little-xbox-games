@@ -23,6 +23,7 @@ import {
   type WideFovWarmupPose,
 } from "../../shared/babylonLoading.ts";
 import type { ModelContainerLoader, ModelInstance } from "../../shared/modelAssets.ts";
+import type { ModelCatalogLoadOptions } from "../../shared/modelCatalog.ts";
 import {
   RELOAD_DURATION_SEC,
   WEAPON_ORDER,
@@ -31,12 +32,7 @@ import {
   type WorldSolid,
 } from "./config.ts";
 import type { LevelDefinition, LevelId, LevelTheme } from "./levels.ts";
-import {
-  CORE_MODEL_IDS,
-  SquirrelModelCatalog,
-  type SquirrelModelId,
-  type SquirrelModelLoadOptions,
-} from "./modelCatalog.ts";
+import { CORE_MODEL_IDS, SquirrelModelCatalog, type SquirrelModelId } from "./modelCatalog.ts";
 import {
   clampCameraAgainstSolids,
   computeThirdPersonCamera,
@@ -537,22 +533,12 @@ export class SquirrelWorldRenderer {
     // Load core .glb models + only stage-exclusive models needed for the initial stage
     this.catalog = new SquirrelModelCatalog(scene, {
       ...(options.modelLoader ? { loader: options.modelLoader } : {}),
-      autoLoad: !deferBuild,
-      ...(!deferBuild ? { initialModels: this.getRequiredModelsForLevel(sim.level) } : {}),
-      onModelsLoaded: () => {
-        if (!this.disposed && this.persistentBuilt) {
-          if (!this.sim.level.bossTank && this.catalog.isLoaded("boss-tank")) {
-            this.catalog.unloadModel("boss-tank");
-          }
-          this.populatePersistentModels();
-          if (this.builtLevelId !== null) {
-            this.populateStageModels();
-          }
-        }
-      },
+      autoLoad: false,
     });
 
     if (!deferBuild) {
+      this.loadAndMountModels(this.getRequiredModelsForLevel(sim.level));
+
       // Build persistent hero rig, ThinInstance brown acorn batcher, and instanced VFX pools
       this.buildPersistentSystems();
 
@@ -577,11 +563,26 @@ export class SquirrelWorldRenderer {
   }
 
   startInitialModelLoad(
-    options?: SquirrelModelLoadOptions,
+    options?: Omit<ModelCatalogLoadOptions<SquirrelModelId>, "ids">,
   ): ConcurrentQueueHandle<SquirrelModelId> {
-    return this.catalog.startProgressiveLoad(this.getRequiredModelsForLevel(this.sim.level), {
-      notifyModelsLoaded: false,
+    return this.catalog.load({
+      ids: this.getRequiredModelsForLevel(this.sim.level),
       ...options,
+    });
+  }
+
+  private loadAndMountModels(ids: readonly SquirrelModelId[]): void {
+    void this.catalog.load({ ids }).promise.then((completed) => {
+      if (!completed || this.disposed || !this.persistentBuilt) {
+        return;
+      }
+      if (!this.sim.level.bossTank && this.catalog.isLoaded("boss-tank")) {
+        this.catalog.unload("boss-tank");
+      }
+      this.populatePersistentModels();
+      if (this.builtLevelId !== null) {
+        this.populateStageModels();
+      }
     });
   }
 
@@ -865,7 +866,7 @@ export class SquirrelWorldRenderer {
 
     // Release Stage 5's Boss Tank AssetContainer from VRAM when leaving Stage 5
     if (prevHadBossTank && !level.bossTank) {
-      this.catalog.unloadModel("boss-tank");
+      this.catalog.unload("boss-tank");
     }
 
     this.applyLevelTheme(level.theme);
@@ -890,7 +891,7 @@ export class SquirrelWorldRenderer {
       missingStageModels.push("boss-tank");
     }
     if (missingStageModels.length > 0) {
-      void this.catalog.ensureModelsLoaded(missingStageModels);
+      this.loadAndMountModels(missingStageModels);
     }
   }
 
@@ -3255,7 +3256,7 @@ export class SquirrelWorldRenderer {
     }
     // 1. Hero Squirrel articulated rig
     if (!this.squirrel.modelInstance && this.catalog.isLoaded("squirrel")) {
-      const sqInst = this.catalog.instantiate("squirrel", "hero-squirrel");
+      const sqInst = this.catalog.instantiate("squirrel", { namePrefix: "hero-squirrel" });
       if (sqInst) {
         this.squirrel.fallbackRoot?.dispose(false, false);
         this.squirrel.fallbackRoot = null;
@@ -3280,7 +3281,7 @@ export class SquirrelWorldRenderer {
       if (this.squirrel.weaponInstances[weaponId]) continue;
       const wModelId = WEAPON_MODEL_IDS[weaponId];
       if (!this.catalog.isLoaded(wModelId)) continue;
-      const inst = this.catalog.instantiate(wModelId, `hero-${weaponId}`);
+      const inst = this.catalog.instantiate(wModelId, { namePrefix: `hero-${weaponId}` });
       if (inst) {
         newlyLoadedWeapon = true;
         inst.root.parent = this.squirrel.gunMount;
@@ -3299,7 +3300,10 @@ export class SquirrelWorldRenderer {
 
     // 3. Single ThinInstance master for all Brown Acorns (replaces 96 nodes & disposes fallback sphere)
     if (!this.brownAcornModelInstance && this.catalog.isLoaded("acorn")) {
-      const inst = this.catalog.instantiate("acorn", "acorn-thin-master", false, true);
+      const inst = this.catalog.instantiate("acorn", {
+        namePrefix: "acorn-thin-master",
+        doNotInstantiate: true,
+      });
       if (inst) {
         inst.root.position.set(0, 0, 0);
         inst.root.rotation.set(0, 0, 0);
@@ -3345,7 +3349,7 @@ export class SquirrelWorldRenderer {
 
   private populateSingleAgentModel(agent: AgentEntity, vis: AgentVisual): void {
     if (!vis.modelInstance && this.catalog.isLoaded("agent")) {
-      const inst = this.catalog.instantiate("agent", `agent-${String(agent.id)}`);
+      const inst = this.catalog.instantiate("agent", { namePrefix: `agent-${String(agent.id)}` });
       if (inst) {
         vis.fallbackRoot?.dispose(false, false);
         vis.fallbackRoot = null;
@@ -3368,7 +3372,7 @@ export class SquirrelWorldRenderer {
       if (!this.catalog.isLoaded(wId)) {
         return;
       }
-      const wInst = this.catalog.instantiate(wId, `agent-w-${String(agent.id)}`);
+      const wInst = this.catalog.instantiate(wId, { namePrefix: `agent-w-${String(agent.id)}` });
       if (wInst) {
         vis.fallbackGun?.dispose(false, false);
         vis.fallbackGun = null;
@@ -3394,7 +3398,9 @@ export class SquirrelWorldRenderer {
     if (this.catalog.isLoaded("golden-acorn")) {
       for (const gVis of this.goldenAcornVisuals) {
         if (gVis.modelInstance) continue;
-        const inst = this.catalog.instantiate("golden-acorn", `golden-acorn-${String(gVis.id)}`);
+        const inst = this.catalog.instantiate("golden-acorn", {
+          namePrefix: `golden-acorn-${String(gVis.id)}`,
+        });
         if (inst) {
           gVis.fallbackMesh?.dispose(false, false);
           gVis.fallbackMesh = null;
@@ -3410,7 +3416,7 @@ export class SquirrelWorldRenderer {
       if (wp.modelInstance) continue;
       const wModelId = WEAPON_MODEL_IDS[wp.weaponId];
       if (!this.catalog.isLoaded(wModelId)) continue;
-      const inst = this.catalog.instantiate(wModelId, `pickup-${wp.id}`);
+      const inst = this.catalog.instantiate(wModelId, { namePrefix: `pickup-${wp.id}` });
       if (inst) {
         wp.fallbackMesh?.dispose(false, false);
         wp.fallbackMesh = null;
@@ -3425,7 +3431,9 @@ export class SquirrelWorldRenderer {
     if (this.catalog.isLoaded("trash-bin")) {
       for (const bin of this.trashBinVisuals) {
         if (bin.modelInstance) continue;
-        const inst = this.catalog.instantiate("trash-bin", `trash-bin-${String(bin.id)}`);
+        const inst = this.catalog.instantiate("trash-bin", {
+          namePrefix: `trash-bin-${String(bin.id)}`,
+        });
         if (inst) {
           bin.fallbackMesh?.dispose(false, false);
           bin.fallbackMesh = null;
@@ -3442,7 +3450,7 @@ export class SquirrelWorldRenderer {
         const treeRoot = this.treeRoots[i];
         const fallback = this.treeFallbacks[i];
         if (!treeRoot) continue;
-        const inst = this.catalog.instantiate("oak-tree", `oak-tree-${String(i)}`, false);
+        const inst = this.catalog.instantiate("oak-tree", { namePrefix: `oak-tree-${String(i)}` });
         if (inst) {
           fallback?.dispose(false, false);
           this.treeFallbacks[i] = null;
@@ -3461,7 +3469,7 @@ export class SquirrelWorldRenderer {
       this.catalog.isLoaded("boss-tank")
     ) {
       const tv = this.bossTankVisual;
-      const inst = this.catalog.instantiate("boss-tank", "boss-tank");
+      const inst = this.catalog.instantiate("boss-tank", { namePrefix: "boss-tank" });
       if (inst) {
         tv.fallbackRoot?.dispose(false, false);
         tv.fallbackRoot = null;

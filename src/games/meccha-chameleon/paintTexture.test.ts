@@ -4,6 +4,7 @@ import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { Scene } from "@babylonjs/core/scene";
 import { describe, expect, it, vi } from "vitest";
+import { installFakeDom, type FakeElement } from "../../../tests/helpers/fakeDom.ts";
 import { BODY_ZONE_ORDER, PATTERN_ORDER } from "./constants.ts";
 import { applyPaintOp, createDefaultPaintState } from "./paintMath.ts";
 import {
@@ -282,18 +283,12 @@ describe("paintTexture utilities & ChameleonPaintSurface", () => {
   });
 
   it("memoizes the 2D canvas capability probe per document in canCreateDynamicTexture", () => {
-    const originalDocument = Reflect.get(globalThis, "document") as Document | undefined;
-    const createElementSpy = vi.fn(() => ({
+    const dom = installFakeDom();
+    const createElementSpy = vi.spyOn(dom.doc, "createElement").mockReturnValue({
       width: 0,
       height: 0,
       getContext: vi.fn(() => ({})),
-    }));
-    const fakeDoc = { createElement: createElementSpy } as unknown as Document;
-    Object.defineProperty(globalThis, "document", {
-      configurable: true,
-      writable: true,
-      value: fakeDoc,
-    });
+    } as unknown as FakeElement);
     try {
       const fakeScene = {
         getEngine: () => ({
@@ -306,15 +301,7 @@ describe("paintTexture utilities & ChameleonPaintSurface", () => {
       expect(canCreateDynamicTexture(fakeScene)).toBe(true);
       expect(createElementSpy).toHaveBeenCalledTimes(1);
     } finally {
-      if (originalDocument === undefined) {
-        Reflect.deleteProperty(globalThis, "document");
-      } else {
-        Object.defineProperty(globalThis, "document", {
-          configurable: true,
-          writable: true,
-          value: originalDocument,
-        });
-      }
+      dom.restore();
     }
   });
 });

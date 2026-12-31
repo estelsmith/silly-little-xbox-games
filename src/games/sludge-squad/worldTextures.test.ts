@@ -734,7 +734,7 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(scene.getMeshByName("toxic-fallen-log-proto")).not.toBeNull();
 
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
     // After rebuildFromModels(), all fallback meshes & materials for swapped props are disposed
@@ -2022,7 +2022,7 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     renderer = new ToxicWorldRenderer(scene, sim.world, catalog);
 
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
     // 1. Hub Sunset mode: Hub clutter, sunset puddles, light cones & mountain ridge ring enabled; biome roots disabled; activeLights <= 4
@@ -2326,7 +2326,7 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     };
     const catalog = new ToxicModelCatalog(scene, { loader, autoLoad: false });
     const renderer = new ToxicWorldRenderer(scene, sim.world, catalog);
-    await catalog.loadProgressive({ batchSize: 65 });
+    await catalog.load().promise;
     renderer.rebuildFromModels();
     sim.startMission();
     const camera = new UniversalCamera("cull-cam", new Vector3(0, 3, -40), scene);
@@ -2482,7 +2482,7 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     renderer = new ToxicWorldRenderer(scene, sim.world, catalog);
 
     await vi.waitFor(() => {
-      expect(catalog.areModelsReady()).toBe(true);
+      expect(catalog.isReady()).toBe(true);
     });
 
     expect(leonSkeleton).not.toBeNull();

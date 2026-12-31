@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { StorageLike } from "../../shared/storage.ts";
+import { createMemoryStorage } from "../../../tests/helpers/memoryStorage.ts";
 import { DEFAULT_LOADOUT, STORAGE_KEY } from "./constants.ts";
 import {
   DEFAULT_PROGRESS,
@@ -13,19 +13,6 @@ import {
   upgradeWeaponWithSludgite,
 } from "./storage.ts";
 import type { PersistentProgress } from "./types.ts";
-
-function createMemoryStorage(): StorageLike {
-  const map = new Map<string, string>();
-  return {
-    getItem: (key) => map.get(key) ?? null,
-    setItem: (key, value) => {
-      map.set(key, value);
-    },
-    removeItem: (key) => {
-      map.delete(key);
-    },
-  };
-}
 
 describe("storage", () => {
   it("returns defaults safely when storage is null, empty, malformed, or legacy Wave 1 JSON", () => {

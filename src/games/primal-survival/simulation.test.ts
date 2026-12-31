@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { StorageLike } from "../../shared/storage.ts";
+import { createMemoryStorage } from "../../../tests/helpers/memoryStorage.ts";
 import {
   DINO_SPECIES_SPECS,
   MAX_STRUCTURES,
@@ -17,19 +18,6 @@ import {
   sampleRiverCenterZ,
   sampleTerrainHeight,
 } from "./worldData.ts";
-
-function createMemoryStorage(): StorageLike {
-  const map = new Map<string, string>();
-  return {
-    getItem: (key) => map.get(key) ?? null,
-    setItem: (key, value) => {
-      map.set(key, value);
-    },
-    removeItem: (key) => {
-      map.delete(key);
-    },
-  };
-}
 
 function withInput(overrides: Partial<SimInputFrame>): SimInputFrame {
   return { ...createIdleSimInput(), ...overrides };

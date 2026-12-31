@@ -4,82 +4,44 @@ import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type FakeDomHarness, installFakeDom } from "../../../tests/helpers/fakeDom.ts";
+import { createControllableInput } from "../../../tests/helpers/fakeInput.ts";
 import { DebugRegistry } from "../../shared/debug.ts";
-import {
-  createEmptyActionMap,
-  type InputAction,
-  type InputReader,
-  type InputSnapshot,
-} from "../../shared/input.ts";
+import { createEmptyActionMap } from "../../shared/input.ts";
 import { GAME_ID } from "./config.ts";
 import { formatNightClock } from "./hud.ts";
 import { mountNightOfTheShape } from "./index.ts";
 import { StalkerSimulation } from "./simulation.ts";
 import { computeFpSlashPose, TownWorldRenderer } from "./worldRenderer.ts";
 
-function createFakeContainer(): HTMLElement {
-  const children: unknown[] = [];
-  const fakeEl = (): Record<string, unknown> => ({
-    dataset: {},
-    style: { width: "", height: "", display: "", touchAction: "", outline: "", cursor: "" },
-    width: 0,
-    height: 0,
-    tabIndex: 0,
-    getContext: () => null,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    remove: () => {},
+describe("mountNightOfTheShape", () => {
+  let dom: FakeDomHarness;
+
+  beforeEach(() => {
+    dom = installFakeDom();
   });
 
-  return {
-    clientWidth: 1280,
-    clientHeight: 720,
-    style: { cursor: "default" },
-    ownerDocument: {
-      createElement: fakeEl,
-    },
-    appendChild: (node: unknown) => {
-      children.push(node);
-      return node;
-    },
-  } as unknown as HTMLElement;
-}
+  afterEach(() => {
+    dom.restore();
+  });
 
-describe("mountNightOfTheShape", () => {
   it("mounts cleanly with NullEngine, runs debug actions, and disposes without leaks", () => {
     const debug = new DebugRegistry();
     const returnToLauncher = vi.fn();
-    const rumble = vi.fn();
-    const setMouseRightAsTriggerLeft = vi.fn();
     const uiSounds = {
       playMove: vi.fn(),
       playConfirm: vi.fn(),
       playBack: vi.fn(),
     };
 
-    let nextJustPressed: Partial<Record<InputAction, boolean>> = {};
-    const mockInput: InputReader = {
-      getSnapshot: (): InputSnapshot => ({
-        held: createEmptyActionMap(),
-        justPressed: { ...createEmptyActionMap(), ...nextJustPressed },
-        moveX: 0,
-        moveY: 0,
-        aimX: 0,
-        aimY: 0,
-        gamepadConnected: false,
-      }),
-      isHeld: () => false,
-      justPressed: (action) => Boolean(nextJustPressed[action]),
-      rumble,
-      setMouseRightAsTriggerLeft,
-    };
+    const input = createControllableInput();
 
     const handle = mountNightOfTheShape(
-      createFakeContainer(),
+      dom.container,
       {
-        input: mockInput,
-        pollInput: () => mockInput.getSnapshot(),
+        input: input.reader,
+        pollInput: () => input.reader.getSnapshot(),
         returnToLauncher,
         debug,
         getAudioContext: () => null,
@@ -91,7 +53,7 @@ describe("mountNightOfTheShape", () => {
       },
     );
 
-    expect(setMouseRightAsTriggerLeft).toHaveBeenCalledWith(false);
+    expect(input.setMouseRightAsTriggerLeft).toHaveBeenCalledWith(false);
     expect(debug.getActive()?.gameId).toBe(GAME_ID);
     expect(debug.getState()?.["mode"]).toBe("menu");
     expect(debug.getState()?.["loading"]).toBe(false);
@@ -101,13 +63,13 @@ describe("mountNightOfTheShape", () => {
     expect(debug.getState()?.["coldLoadMs"]).toBeNull();
 
     // Title menu navigation & selection triggers UI move and confirm sounds
-    nextJustPressed = { down: true };
+    input.setJustPressed({ down: true });
     debug.invoke("stepFrame");
     expect(uiSounds.playMove).toHaveBeenCalledTimes(1);
-    nextJustPressed = { up: true };
+    input.setJustPressed({ up: true });
     debug.invoke("stepFrame");
     expect(uiSounds.playMove).toHaveBeenCalledTimes(2);
-    nextJustPressed = {};
+    input.setJustPressed({});
 
     // Open Character Select, switch preview to Jason, confirm & toggle back
     expect(debug.getState()?.["selectedCharacter"]).toBe("the-shape");
@@ -118,9 +80,9 @@ describe("mountNightOfTheShape", () => {
     for (let i = 0; i < 6; i += 1) {
       debug.invoke("stepFrame");
     }
-    nextJustPressed = { confirm: true };
+    input.setJustPressed({ confirm: true });
     debug.invoke("stepFrame");
-    nextJustPressed = {};
+    input.setJustPressed({});
     expect(debug.getState()?.["mode"]).toBe("menu");
     expect(debug.getState()?.["selectedCharacter"]).toBe("jason");
     debug.invoke("toggleCharacter");
@@ -143,17 +105,17 @@ describe("mountNightOfTheShape", () => {
     expect(debug.getState()?.["nightId"]).toBe(1);
 
     // Pause menu navigation emits move & back sounds
-    nextJustPressed = { pause: true };
+    input.setJustPressed({ pause: true });
     debug.invoke("stepFrame");
     expect(debug.getState()?.["isPaused"]).toBe(true);
     expect(uiSounds.playBack).toHaveBeenCalledTimes(1);
-    nextJustPressed = { down: true };
+    input.setJustPressed({ down: true });
     debug.invoke("stepFrame");
     expect(uiSounds.playMove).toHaveBeenCalledTimes(4);
-    nextJustPressed = { pause: true };
+    input.setJustPressed({ pause: true });
     debug.invoke("stepFrame");
     expect(debug.getState()?.["isPaused"]).toBe(false);
-    nextJustPressed = {};
+    input.setJustPressed({});
 
     expect(debug.getState()?.["cameraMode"]).toBe("first-person");
     debug.getActive()?.actions?.["setCameraMode"]?.("third-person");
@@ -209,7 +171,7 @@ describe("mountNightOfTheShape", () => {
       debug.invoke("stepFrame");
     }
     expect(Number(debug.getState()?.["eliminated"])).toBeGreaterThanOrEqual(1);
-    expect(rumble).toHaveBeenCalled();
+    expect(input.rumble).toHaveBeenCalled();
 
     debug.getActive()?.actions?.["setInputMode"]?.("xbox");
     debug.getActive()?.actions?.["setInputMode"]?.("keyboard-mouse");
@@ -224,13 +186,13 @@ describe("mountNightOfTheShape", () => {
 
     // Return to launcher via menu cancel
     debug.getActive()?.actions?.["openMainMenu"]?.();
-    nextJustPressed = { cancel: true };
+    input.setJustPressed({ cancel: true });
     debug.invoke("stepFrame");
     expect(returnToLauncher).toHaveBeenCalledOnce();
 
     handle.dispose();
     expect(debug.getActive()).toBeNull();
-    expect(setMouseRightAsTriggerLeft).toHaveBeenLastCalledWith(true);
+    expect(input.setMouseRightAsTriggerLeft).toHaveBeenLastCalledWith(true);
   });
 
   it("formats night clock cleanly", () => {
@@ -402,69 +364,13 @@ describe("mountNightOfTheShape", () => {
 
   it("clears slashLockUntilRelease and allows LMB slashing when requestPointerLock rejects", async () => {
     const debug = new DebugRegistry();
-    const listeners = new Map<string, ((ev: unknown) => void)[]>();
-    const requestPointerLock = vi.fn(() => Promise.reject(new Error("Pointer lock denied")));
-
-    const fakeCanvas = {
-      dataset: {},
-      style: { width: "", height: "", display: "", touchAction: "", outline: "", cursor: "" },
-      width: 0,
-      height: 0,
-      tabIndex: 0,
-      getContext: () => null,
-      requestPointerLock,
-      addEventListener: (event: string, fn: (ev: unknown) => void) => {
-        const list = listeners.get(event) ?? [];
-        list.push(fn);
-        listeners.set(event, list);
-      },
-      removeEventListener: (event: string, fn: (ev: unknown) => void) => {
-        const list = listeners.get(event);
-        if (list) {
-          const idx = list.indexOf(fn);
-          if (idx >= 0) list.splice(idx, 1);
-        }
-      },
-      remove: () => {},
-    };
-    const fakeContainer = {
-      clientWidth: 1280,
-      clientHeight: 720,
-      style: { cursor: "default" },
-      ownerDocument: {
-        createElement: (tag: string) =>
-          tag === "canvas"
-            ? fakeCanvas
-            : {
-                dataset: {},
-                style: {},
-                remove: () => {},
-              },
-      },
-      appendChild: (node: unknown) => node,
-    } as unknown as HTMLElement;
-
-    let nextJustPressed: Partial<Record<InputAction, boolean>> = {};
-    let nextHeld: Partial<Record<InputAction, boolean>> = {};
-    const mockInput: InputReader = {
-      getSnapshot: (): InputSnapshot => ({
-        held: { ...createEmptyActionMap(), ...nextHeld },
-        justPressed: { ...createEmptyActionMap(), ...nextJustPressed },
-        moveX: 0,
-        moveY: 0,
-        aimX: 0,
-        aimY: 0,
-        gamepadConnected: false,
-      }),
-      isHeld: (a) => Boolean(nextHeld[a]),
-      justPressed: (a) => Boolean(nextJustPressed[a]),
-    };
+    const input = createControllableInput();
 
     const handle = mountNightOfTheShape(
-      fakeContainer,
+      dom.container,
       {
-        input: mockInput,
-        pollInput: () => mockInput.getSnapshot(),
+        input: input.reader,
+        pollInput: () => input.reader.getSnapshot(),
         returnToLauncher: vi.fn(),
         debug,
         getAudioContext: () => null,
@@ -479,128 +385,31 @@ describe("mountNightOfTheShape", () => {
     debug.invoke("stepFrame");
     debug.invoke("stepFrame");
 
-    // Simulate document global for pointerLockElement check in Node environment
-    const prevDocument = globalThis.document;
-    const docListeners = new Map<string, (() => void)[]>();
-    (globalThis as unknown as { document: unknown }).document = {
-      pointerLockElement: null,
-      addEventListener: (ev: string, fn: () => void) => {
-        const list = docListeners.get(ev) ?? [];
-        list.push(fn);
-        docListeners.set(ev, list);
-      },
-      removeEventListener: () => {},
-    };
+    const canvas = dom.rawContainer.getOne((element) => element.tagName === "CANVAS");
+    canvas.requestPointerLock.mockImplementation(() =>
+      Promise.reject(new Error("Pointer lock denied")),
+    );
 
     try {
       // First click attempts pointer lock which rejects asynchronously -> clears lockout!
-      for (const fn of listeners.get("mousedown") ?? []) fn({ button: 0 });
-      for (const fn of listeners.get("click") ?? []) fn({});
-      expect(requestPointerLock).toHaveBeenCalledTimes(1);
+      canvas.dispatch("mousedown", { button: 0 });
+      canvas.dispatch("click");
+      expect(canvas.requestPointerLock).toHaveBeenCalledTimes(1);
       await Promise.resolve();
       await Promise.resolve();
 
       // Next LMB mousedown + triggerRight must NOT be blocked by slashLockUntilRelease
-      for (const fn of listeners.get("mousedown") ?? []) fn({ button: 0 });
-      nextHeld = { triggerRight: true };
-      nextJustPressed = { triggerRight: true };
+      canvas.dispatch("mousedown", { button: 0 });
+      input.setHeld({ triggerRight: true });
+      input.setJustPressed({ triggerRight: true });
       debug.invoke("stepFrame");
       expect(debug.getState()?.["totalSlashes"]).toBe(1);
     } finally {
-      (globalThis as unknown as { document: unknown }).document = prevDocument;
       handle.dispose();
     }
   });
 
   it("runs progressive loading with render mute, 2-pass warmup, lazy killer rigs, and post-load input guard", async () => {
-    interface FakeDomNode {
-      tagName: string;
-      className: string;
-      textContent: string;
-      dataset: Record<string, string>;
-      style: Record<string, string>;
-      children: FakeDomNode[];
-      parent: FakeDomNode | null;
-      classList: {
-        add: (...names: string[]) => void;
-        remove: (...names: string[]) => void;
-        toggle: (name: string, force?: boolean) => boolean;
-      };
-      appendChild: (child: FakeDomNode) => FakeDomNode;
-      replaceChildren: (...nodes: FakeDomNode[]) => void;
-      remove: () => void;
-      setAttribute: (name: string, value: string) => void;
-      addEventListener: () => void;
-      removeEventListener: () => void;
-      querySelector: () => null;
-      querySelectorAll: () => [];
-      getContext: () => null;
-      width: number;
-      height: number;
-      tabIndex: number;
-    }
-
-    const createNode = (tagName: string): FakeDomNode => {
-      const node: FakeDomNode = {
-        tagName: tagName.toUpperCase(),
-        className: "",
-        textContent: "",
-        dataset: {},
-        style: {},
-        children: [],
-        parent: null,
-        classList: {
-          add: () => {},
-          remove: () => {},
-          toggle: () => false,
-        },
-        appendChild(child: FakeDomNode) {
-          child.parent = node;
-          node.children.push(child);
-          return child;
-        },
-        replaceChildren(...nodes: FakeDomNode[]) {
-          node.children.length = 0;
-          for (const n of nodes) {
-            node.appendChild(n);
-          }
-        },
-        remove() {
-          if (node.parent) {
-            const idx = node.parent.children.indexOf(node);
-            if (idx >= 0) {
-              node.parent.children.splice(idx, 1);
-            }
-            node.parent = null;
-          }
-        },
-        setAttribute: () => {},
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        querySelector: () => null,
-        querySelectorAll: () => [],
-        getContext: () => null,
-        width: 0,
-        height: 0,
-        tabIndex: 0,
-      };
-      return node;
-    };
-
-    const containerNode = createNode("div");
-    const richContainer = Object.assign(containerNode, {
-      clientWidth: 1280,
-      clientHeight: 720,
-      ownerDocument: {
-        createElement: (tag: string) => createNode(tag),
-        createTextNode: (text: string) => {
-          const t = createNode("#text");
-          t.textContent = text;
-          return t;
-        },
-      },
-    }) as unknown as HTMLElement;
-
     const debug = new DebugRegistry();
     const returnToLauncher = vi.fn();
 
@@ -646,27 +455,14 @@ describe("mountNightOfTheShape", () => {
       next?.();
     };
 
-    let nextJustPressed: Partial<Record<InputAction, boolean>> = {};
-    const mockInput: InputReader = {
-      getSnapshot: (): InputSnapshot => ({
-        held: createEmptyActionMap(),
-        justPressed: { ...createEmptyActionMap(), ...nextJustPressed },
-        moveX: 0,
-        moveY: 0,
-        aimX: 0,
-        aimY: 0,
-        gamepadConnected: false,
-      }),
-      isHeld: () => false,
-      justPressed: (action) => Boolean(nextJustPressed[action]),
-    };
+    const input = createControllableInput();
 
     let createdEngine: NullEngine | null = null;
     const handle = mountNightOfTheShape(
-      richContainer,
+      dom.container,
       {
-        input: mockInput,
-        pollInput: () => mockInput.getSnapshot(),
+        input: input.reader,
+        pollInput: () => input.reader.getSnapshot(),
         returnToLauncher,
         debug,
         getAudioContext: () => null,
@@ -688,7 +484,7 @@ describe("mountNightOfTheShape", () => {
     expect(debug.getState()?.["loading"]).toBe(true);
     expect(debug.getState()?.["modelsReady"]).toBe(false);
     expect(debug.getState()?.["coldLoadMs"]).toBeNull();
-    const loadingEl = containerNode.children.find((c) => c.dataset["overlay"] === "loading");
+    const loadingEl = dom.rawContainer.children.find((c) => c.dataset["overlay"] === "loading");
     expect(loadingEl).toBeDefined();
     expect(loadingEl?.style["display"]).toBe("flex");
 
@@ -743,20 +539,22 @@ describe("mountNightOfTheShape", () => {
     expect(activeScene?.getTransformNodeByName("player-ghost_root")).toBeNull();
 
     // Post-load input guard blocks confirm/cancel for 2 frames after reveal
-    nextJustPressed = { confirm: true, cancel: true };
+    input.setJustPressed({ confirm: true, cancel: true });
     debug.invoke("stepFrame");
     debug.invoke("stepFrame");
     expect(debug.getState()?.["mode"]).toBe("menu");
     expect(returnToLauncher).not.toHaveBeenCalled();
 
     // Frame 3 accepts input normally
-    nextJustPressed = { confirm: true };
+    input.setJustPressed({ confirm: true });
     debug.invoke("stepFrame");
     expect(debug.getState()?.["mode"]).toBe("playing");
-    nextJustPressed = {};
+    input.setJustPressed({});
 
     handle.dispose();
-    expect(containerNode.children.find((c) => c.dataset["overlay"] === "loading")).toBeUndefined();
+    expect(
+      dom.rawContainer.children.find((c) => c.dataset["overlay"] === "loading"),
+    ).toBeUndefined();
     expect(debug.getActive()).toBeNull();
   });
 
@@ -764,28 +562,15 @@ describe("mountNightOfTheShape", () => {
     const debug = new DebugRegistry();
     const returnToLauncher = vi.fn();
 
-    let nextJustPressed: Partial<Record<InputAction, boolean>> = {};
-    const mockInput: InputReader = {
-      getSnapshot: (): InputSnapshot => ({
-        held: createEmptyActionMap(),
-        justPressed: { ...createEmptyActionMap(), ...nextJustPressed },
-        moveX: 0,
-        moveY: 0,
-        aimX: 0,
-        aimY: 0,
-        gamepadConnected: false,
-      }),
-      isHeld: () => false,
-      justPressed: (action) => Boolean(nextJustPressed[action]),
-    };
+    const input = createControllableInput();
 
     const neverYield = (): Promise<void> => new Promise<void>(() => {});
     let createdEngine: NullEngine | null = null;
     const handle = mountNightOfTheShape(
-      createFakeContainer(),
+      dom.container,
       {
-        input: mockInput,
-        pollInput: () => mockInput.getSnapshot(),
+        input: input.reader,
+        pollInput: () => input.reader.getSnapshot(),
         returnToLauncher,
         debug,
         getAudioContext: () => null,
@@ -806,16 +591,16 @@ describe("mountNightOfTheShape", () => {
 
     // While debug panel is open, cancel/pause during loading must NOT exit to launcher
     debug.getActive()?.onPanelOpenChange?.(true);
-    nextJustPressed = { cancel: true };
+    input.setJustPressed({ cancel: true });
     debug.invoke("stepFrame");
     expect(returnToLauncher).not.toHaveBeenCalled();
 
     // Closing debug panel allows cancel/pause to return to launcher immediately
     debug.getActive()?.onPanelOpenChange?.(false);
-    nextJustPressed = { pause: true };
+    input.setJustPressed({ pause: true });
     debug.invoke("stepFrame");
     expect(returnToLauncher).toHaveBeenCalledOnce();
-    nextJustPressed = {};
+    input.setJustPressed({});
 
     // Mid-load dispose restores camera/shadows and tears down cleanly without throwing
     handle.dispose();
@@ -827,20 +612,7 @@ describe("mountNightOfTheShape", () => {
     const debug = new DebugRegistry();
     const returnToLauncher = vi.fn();
 
-    let nextJustPressed: Partial<Record<InputAction, boolean>> = {};
-    const mockInput: InputReader = {
-      getSnapshot: (): InputSnapshot => ({
-        held: createEmptyActionMap(),
-        justPressed: { ...createEmptyActionMap(), ...nextJustPressed },
-        moveX: 0,
-        moveY: 0,
-        aimX: 0,
-        aimY: 0,
-        gamepadConnected: false,
-      }),
-      isHeld: () => false,
-      justPressed: (action) => Boolean(nextJustPressed[action]),
-    };
+    const input = createControllableInput();
 
     const pendingYields: (() => void)[] = [];
     const pendingModels: (() => void)[] = [];
@@ -869,10 +641,10 @@ describe("mountNightOfTheShape", () => {
     );
 
     const handle = mountNightOfTheShape(
-      createFakeContainer(),
+      dom.container,
       {
-        input: mockInput,
-        pollInput: () => mockInput.getSnapshot(),
+        input: input.reader,
+        pollInput: () => input.reader.getSnapshot(),
         returnToLauncher,
         debug,
         getAudioContext: () => null,
@@ -898,9 +670,9 @@ describe("mountNightOfTheShape", () => {
     });
 
     // Cancel during loading -> startup.abort() cancels tracked model queue immediately
-    nextJustPressed = { cancel: true };
+    input.setJustPressed({ cancel: true });
     debug.invoke("stepFrame");
-    nextJustPressed = {};
+    input.setJustPressed({});
     expect(returnToLauncher).toHaveBeenCalledOnce();
 
     // Settling the 6 in-flight fetches must NOT pull any of the remaining 13 models

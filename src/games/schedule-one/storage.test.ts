@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createMemoryStorage } from "../../../tests/helpers/memoryStorage.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import { DAY_START_MINUTE, HOTBAR_SIZE } from "./constants.ts";
 import {
@@ -10,19 +11,6 @@ import {
   type SaveEmpirePayload,
 } from "./storage.ts";
 import { createStarterStrains } from "./strains.ts";
-
-function createMemoryStorage(): StorageLike {
-  const map = new Map<string, string>();
-  return {
-    getItem: (key) => map.get(key) ?? null,
-    setItem: (key, value) => {
-      map.set(key, value);
-    },
-    removeItem: (key) => {
-      map.delete(key);
-    },
-  };
-}
 
 function createSamplePayload(): SaveEmpirePayload {
   return {

@@ -1437,7 +1437,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     this.fxPointLight.range = 14;
 
     // CRITICAL FREEZE & HEADLESS ORDER: initialize PBR IBL + ACES + GlowLayer + PCF ShadowGenerator
-    // BEFORE buildWithTextures() or catalog.loadProgressive() freezes any materials!
+    // BEFORE buildWithTextures() or catalog.load() freezes any materials!
     this.ps3Env = setupPs3Environment(scene);
     this.setAtmospherePreset("sludge-valley");
 

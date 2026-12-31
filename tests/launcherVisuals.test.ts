@@ -11,6 +11,7 @@ import {
   type SceneActivationContext,
 } from "excalibur";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createControllableInput } from "./helpers/fakeInput.ts";
 import {
   drawInputStatusPill,
   drawXboxBackdrop,
@@ -28,12 +29,6 @@ import {
   getWebBuildInfo,
 } from "../src/shared/buildInfo.ts";
 import type { HostBuildInfo } from "../src/shared/hostBridge.ts";
-import {
-  createEmptyActionMap,
-  type InputAction,
-  type InputReader,
-  type InputSnapshot,
-} from "../src/shared/input.ts";
 import type { GameModule } from "../src/shared/types.ts";
 import { traceRoundedRect } from "../src/shared/ui.ts";
 import { installCanvasMock } from "./helpers/canvasMock.ts";
@@ -59,44 +54,6 @@ function createMockContext2D(): CanvasRenderingContext2D {
       },
     },
   ) as unknown as CanvasRenderingContext2D;
-}
-
-function createControllableInput(
-  initial: Partial<{
-    gamepadConnected: boolean;
-    justPressed: Partial<Record<InputAction, boolean>>;
-  }> = {},
-): {
-  readonly reader: InputReader;
-  setGamepadConnected(connected: boolean): void;
-  setJustPressed(actions: Partial<Record<InputAction, boolean>>): void;
-} {
-  let gamepadConnected = initial.gamepadConnected ?? false;
-  let justPressed = { ...createEmptyActionMap(), ...initial.justPressed };
-
-  const reader: InputReader = {
-    getSnapshot: (): InputSnapshot => ({
-      held: createEmptyActionMap(),
-      justPressed: { ...justPressed },
-      moveX: 0,
-      moveY: 0,
-      aimX: 0,
-      aimY: 0,
-      gamepadConnected,
-    }),
-    isHeld: () => false,
-    justPressed: (action: InputAction) => justPressed[action],
-  };
-
-  return {
-    reader,
-    setGamepadConnected(connected: boolean): void {
-      gamepadConnected = connected;
-    },
-    setJustPressed(actions: Partial<Record<InputAction, boolean>>): void {
-      justPressed = { ...createEmptyActionMap(), ...actions };
-    },
-  };
 }
 
 function createFakeEngine(): {
@@ -233,7 +190,7 @@ describe("SplashScene lifecycle & input handling", () => {
   });
 
   it("initializes Xbox visuals, responds to confirm/pointer, and cleans up pointer listeners", () => {
-    const input = createControllableInput({ gamepadConnected: false });
+    const input = createControllableInput();
     const sounds = new UiSoundPlayer(() => null);
     const onStart = vi.fn();
     const splash = new SplashScene(input.reader, sounds, onStart);
@@ -319,7 +276,7 @@ describe("LauncherScene navigation & selection", () => {
   ];
 
   it("navigates between cards with directional input and launches the focused game on confirm", () => {
-    const input = createControllableInput({ gamepadConnected: false });
+    const input = createControllableInput();
     const sounds = new UiSoundPlayer(() => null);
     const onBeforeLaunch = vi.fn();
     const previewImages = new Map<string, ImageSource>(
@@ -373,7 +330,7 @@ describe("LauncherScene navigation & selection", () => {
   });
 
   it("shows a controller-dismissible error banner and plays back sound when onLaunchGame rejects", async () => {
-    const input = createControllableInput({ gamepadConnected: false });
+    const input = createControllableInput();
     const sounds = new UiSoundPlayer(() => null);
     const playBackSpy = vi.spyOn(sounds, "playBack");
     const previewImages = new Map<string, ImageSource>(
@@ -429,7 +386,7 @@ describe("LauncherScene navigation & selection", () => {
   });
 
   it("recovers launcher selection guard if onLaunchGame rejects", async () => {
-    const input = createControllableInput({ gamepadConnected: false });
+    const input = createControllableInput();
     const sounds = new UiSoundPlayer(() => null);
     const previewImages = new Map<string, ImageSource>(
       testGames.map((game) => [
@@ -469,7 +426,7 @@ describe("LauncherScene navigation & selection", () => {
   });
 
   it("blocks navigation, hover, and clicks while a launch is in-flight, updates selection on card click, and resets lock if launch resolves without deactivating", async () => {
-    const input = createControllableInput({ gamepadConnected: false });
+    const input = createControllableInput();
     const sounds = new UiSoundPlayer(() => null);
     const previewImages = new Map<string, ImageSource>(
       testGames.map((game) => [
@@ -553,7 +510,7 @@ describe("LauncherScene navigation & selection", () => {
   });
 
   it("renders launcher game cards without numbered ARCADE slot labels", () => {
-    const input = createControllableInput({ gamepadConnected: false });
+    const input = createControllableInput();
     const sounds = new UiSoundPlayer(() => null);
     const previewImages = new Map<string, ImageSource>(
       testGames.map((game) => [
@@ -627,7 +584,7 @@ describe("LauncherScene navigation & selection", () => {
         createScene: () => new Scene(),
       },
     ];
-    const input = createControllableInput({ gamepadConnected: false });
+    const input = createControllableInput();
     const sounds = new UiSoundPlayer(() => null);
     const previewImages = new Map<string, ImageSource>(
       fourGames.map((game) => [
@@ -687,7 +644,7 @@ describe("LauncherScene navigation & selection", () => {
       previewImage: "data:image/svg+xml,<svg/>",
       createScene: () => new Scene(),
     }));
-    const input = createControllableInput({ gamepadConnected: false });
+    const input = createControllableInput();
     const sounds = new UiSoundPlayer(() => null);
     const onLaunchGame = vi.fn().mockResolvedValue(undefined);
     const previewImages = new Map<string, ImageSource>(

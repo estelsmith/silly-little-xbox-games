@@ -3237,7 +3237,7 @@ export class PrimalEntities3D {
       return;
     }
     this.purgeUnusedDinoFallbackMaterials();
-    if (this.catalog.areModelsReady() && this.catalog.getLoadedCount() > 0) {
+    if (this.catalog.isReady() && this.catalog.getLoadedCount() > 0) {
       this.modelsUpgraded = true;
     }
   }
@@ -3548,11 +3548,7 @@ export class PrimalEntities3D {
       this.prevThirdPersonZ = snapshot.player.z;
     }
 
-    if (
-      !this.modelsUpgraded &&
-      this.catalog.areModelsReady() &&
-      this.catalog.getLoadedCount() > 0
-    ) {
+    if (!this.modelsUpgraded && this.catalog.isReady() && this.catalog.getLoadedCount() > 0) {
       this.rebuildFromModels();
     }
 

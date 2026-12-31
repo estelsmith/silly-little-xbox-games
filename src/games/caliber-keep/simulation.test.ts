@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { StorageLike } from "../../shared/storage.ts";
+import { createMemoryStorage } from "../../../tests/helpers/memoryStorage.ts";
 import { GungeonAudio } from "./audio.ts";
 import {
   ACTIVE_ITEMS,
@@ -79,23 +79,6 @@ function idleInput(overrides: Partial<SimInput> = {}): SimInput {
     blankJustPressed: false,
     swapWeaponDelta: 0,
     ...overrides,
-  };
-}
-
-function createMemoryStorage(): StorageLike & { writes: number } {
-  const map = new Map<string, string>();
-  return {
-    writes: 0,
-    getItem(key: string): string | null {
-      return map.get(key) ?? null;
-    },
-    setItem(key: string, value: string): void {
-      this.writes += 1;
-      map.set(key, value);
-    },
-    removeItem(key: string): void {
-      map.delete(key);
-    },
   };
 }
 

@@ -18,14 +18,14 @@ describe("SquirrelModelCatalog", () => {
     expect(catalog.getLoadedCount()).toBe(0);
     expect(catalog.isLoaded("squirrel")).toBe(false);
     expect(catalog.isLoaded("boss-tank")).toBe(false);
-    expect(catalog.instantiate("squirrel", "test-sq")).toBeNull();
+    expect(catalog.instantiate("squirrel", { namePrefix: "test-sq" })).toBeNull();
 
-    await catalog.loadAll();
+    await catalog.load().promise;
     expect(catalog.isReady()).toBe(true);
 
     catalog.dispose();
     catalog.dispose();
-    expect(catalog.instantiate("squirrel", "after-dispose")).toBeNull();
+    expect(catalog.instantiate("squirrel", { namePrefix: "after-dispose" })).toBeNull();
 
     scene.dispose();
     engine.dispose();
@@ -53,7 +53,7 @@ describe("SquirrelModelCatalog", () => {
     };
 
     const catalog = new SquirrelModelCatalog(scene, { loader, onAllLoaded });
-    await catalog.loadAll();
+    await catalog.load().promise;
 
     expect(catalog.isReady()).toBe(true);
     expect(catalog.getLoadedCount()).toBe(11);
@@ -62,7 +62,7 @@ describe("SquirrelModelCatalog", () => {
     expect(catalog.isLoaded("boss-tank")).toBe(true);
     expect(onAllLoaded).toHaveBeenCalledOnce();
 
-    const inst = catalog.instantiate("squirrel", "sq-1", true);
+    const inst = catalog.instantiate("squirrel", { namePrefix: "sq-1", freezeWorldMatrix: true });
     expect(inst).not.toBeNull();
     if (inst) {
       for (const mesh of inst.root.getChildMeshes(false)) {
@@ -89,14 +89,14 @@ describe("SquirrelModelCatalog", () => {
 
     const failingLoader: ModelContainerLoader = () => Promise.reject(new Error("network error"));
     const catalog = new SquirrelModelCatalog(scene, { loader: failingLoader, onAllLoaded });
-    await catalog.loadAll();
+    await catalog.load().promise;
 
     expect(catalog.isReady()).toBe(true);
     expect(catalog.getLoadedCount()).toBe(0);
     expect(onAllLoaded).toHaveBeenCalledOnce();
 
     catalog.dispose();
-    await catalog.loadAll();
+    await catalog.load().promise;
 
     scene.dispose();
     engine.dispose();
@@ -124,9 +124,9 @@ describe("SquirrelModelCatalog", () => {
 
     const catalog = new SquirrelModelCatalog(scene, {
       loader,
-      initialModels: ["squirrel", "acorn"],
+      autoLoad: false,
     });
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await catalog.load({ ids: ["squirrel", "acorn"] }).promise;
 
     expect(catalog.isReady()).toBe(true);
     expect(catalog.getLoadedCount()).toBe(2);
@@ -134,7 +134,10 @@ describe("SquirrelModelCatalog", () => {
     expect(catalog.isLoaded("boss-tank")).toBe(false);
 
     // Instantiated materials are normalized and frozen
-    const inst = catalog.instantiate("squirrel", "sq-frozen", false);
+    const inst = catalog.instantiate("squirrel", {
+      namePrefix: "sq-frozen",
+      freezeWorldMatrix: false,
+    });
     expect(inst).not.toBeNull();
     const mat = inst?.root.getChildMeshes(false)[0]?.material as StandardMaterial | undefined;
     expect(mat?.maxSimultaneousLights).toBe(2);
@@ -142,16 +145,16 @@ describe("SquirrelModelCatalog", () => {
     inst?.dispose();
 
     // Lazy-load boss-tank on demand, then unload it cleanly
-    await catalog.ensureModelsLoaded(["boss-tank"]);
+    await catalog.load({ ids: ["boss-tank"] }).promise;
     expect(catalog.isLoaded("boss-tank")).toBe(true);
     expect(catalog.getLoadedCount()).toBe(3);
 
-    catalog.unloadModel("boss-tank");
+    catalog.unload("boss-tank");
     expect(catalog.isLoaded("boss-tank")).toBe(false);
     expect(catalog.getLoadedCount()).toBe(2);
 
     // Reloading after unload works cleanly
-    await catalog.ensureModelsLoaded(["boss-tank"]);
+    await catalog.load({ ids: ["boss-tank"] }).promise;
     expect(catalog.isLoaded("boss-tank")).toBe(true);
     expect(catalog.getLoadedCount()).toBe(3);
 
@@ -160,7 +163,7 @@ describe("SquirrelModelCatalog", () => {
     engine.dispose();
   });
 
-  it("supports autoLoad: false and startProgressiveLoad with concurrency, progress callbacks, and cancellation", async () => {
+  it("supports autoLoad: false and load with concurrency, progress callbacks, and cancellation", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const resolvers: (() => void)[] = [];
@@ -192,10 +195,10 @@ describe("SquirrelModelCatalog", () => {
     expect(resolvers).toHaveLength(0);
 
     const progressEvents: { loaded: number; total: number; id: string; ok: boolean }[] = [];
-    const queue = catalog.startProgressiveLoad(["squirrel", "acorn", "oak-tree", "acorn"], {
+    const queue = catalog.load({
+      ids: ["squirrel", "acorn", "oak-tree", "acorn"],
       concurrency: 2,
-      notifyModelsLoaded: false,
-      onProgress: (loaded, total, id, ok) => {
+      onModelLoaded: (loaded, total, id, ok) => {
         progressEvents.push({ loaded, total, id, ok });
       },
     });
@@ -223,7 +226,8 @@ describe("SquirrelModelCatalog", () => {
     expect(progressEvents[2]?.total).toBe(3);
 
     // Cancellation stops pending items cleanly
-    const cancelQueue = catalog.startProgressiveLoad(["agent", "trash-bin", "golden-acorn"], {
+    const cancelQueue = catalog.load({
+      ids: ["agent", "trash-bin", "golden-acorn"],
       concurrency: 1,
     });
     expect(resolvers).toHaveLength(1);

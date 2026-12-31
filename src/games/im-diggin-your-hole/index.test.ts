@@ -6,128 +6,19 @@ import type { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { MeshBuilder } from "@babylonjs/core/Meshes/meshBuilder";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
-import { describe, expect, it, vi } from "vitest";
-import { DebugRegistry } from "../../shared/debug.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  createEmptyActionMap,
-  type InputAction,
-  type InputReader,
-  type InputSnapshot,
-} from "../../shared/input.ts";
+  type FakeDomHarness,
+  type FakeElement,
+  installFakeDom,
+} from "../../../tests/helpers/fakeDom.ts";
+import { createControllableInput } from "../../../tests/helpers/fakeInput.ts";
+import { createMemoryStorage } from "../../../tests/helpers/memoryStorage.ts";
+import { DebugRegistry } from "../../shared/debug.ts";
 import { CHARGER_PAD_POS, GAME_ID, MAX_ACTIVE_LAMP_LIGHTS } from "./config.ts";
 import { mountImDigginYourHole } from "./index.ts";
 import { DigSimulation } from "./simulation.ts";
 import { WorldRenderer } from "./worldRenderer.ts";
-
-interface FakeDomNode {
-  tagName: string;
-  className: string;
-  classList: {
-    add(...tokens: string[]): void;
-    remove(...tokens: string[]): void;
-    contains(token: string): boolean;
-  };
-  textContent: string;
-  type?: string;
-  dataset: Record<string, string>;
-  attributes: Record<string, string>;
-  style: Record<string, string>;
-  children: FakeDomNode[];
-  listeners: Map<string, ((e: unknown) => void)[]>;
-  width: number;
-  height: number;
-  tabIndex: number;
-  removed: boolean;
-  requestPointerLock?: ReturnType<typeof vi.fn>;
-  setAttribute(name: string, value: string): void;
-  appendChild(child: FakeDomNode): FakeDomNode;
-  replaceChildren(...nodes: FakeDomNode[]): void;
-  addEventListener(type: string, cb: (e: unknown) => void): void;
-  removeEventListener(type: string, cb: (e: unknown) => void): void;
-  getContext(): null;
-  remove(): void;
-}
-
-function createFakeDomElement(tagName: string): FakeDomNode {
-  const classes = new Set<string>();
-  const node: FakeDomNode = {
-    tagName,
-    className: "",
-    classList: {
-      add(...tokens: string[]) {
-        for (const t of tokens) classes.add(t);
-      },
-      remove(...tokens: string[]) {
-        for (const t of tokens) classes.delete(t);
-      },
-      contains(token: string) {
-        return classes.has(token);
-      },
-    },
-    textContent: "",
-    dataset: {},
-    attributes: {},
-    style: {},
-    children: [],
-    listeners: new Map(),
-    width: 0,
-    height: 0,
-    tabIndex: 0,
-    removed: false,
-    setAttribute(name: string, value: string) {
-      this.attributes[name] = value;
-    },
-    appendChild(child: FakeDomNode) {
-      this.children.push(child);
-      return child;
-    },
-    replaceChildren(...nodes: FakeDomNode[]) {
-      this.children = [...nodes];
-    },
-    addEventListener(type: string, cb: (e: unknown) => void) {
-      const list = this.listeners.get(type) ?? [];
-      list.push(cb);
-      this.listeners.set(type, list);
-    },
-    removeEventListener(type: string, cb: (e: unknown) => void) {
-      const list = this.listeners.get(type);
-      if (!list) return;
-      this.listeners.set(
-        type,
-        list.filter((fn) => fn !== cb),
-      );
-    },
-    getContext: () => null,
-    remove() {
-      this.removed = true;
-    },
-  };
-  return node;
-}
-
-function createFakeHostContainer(): {
-  container: HTMLElement;
-  rootNode: FakeDomNode;
-} {
-  const rootNode = createFakeDomElement("div");
-  const container = {
-    clientWidth: 1280,
-    clientHeight: 720,
-    style: { cursor: "default" },
-    ownerDocument: {
-      createElement: (tag: string) => createFakeDomElement(tag),
-      createElementNS: (_ns: string, tag: string) => createFakeDomElement(tag),
-      createTextNode: (text: string) => {
-        const textNode = createFakeDomElement("#text");
-        textNode.textContent = text;
-        return textNode;
-      },
-    },
-    appendChild: (node: FakeDomNode) => rootNode.appendChild(node),
-  } as unknown as HTMLElement;
-
-  return { container, rootNode };
-}
 
 function createMockGlbAssetContainer(scene: Scene, sourceUrl: string): AssetContainer {
   const container = new AssetContainer(scene);
@@ -146,93 +37,31 @@ function createMockGlbAssetContainer(scene: Scene, sourceUrl: string): AssetCont
   return container;
 }
 
-function findNodesByDataset(root: FakeDomNode, key: string): FakeDomNode[] {
-  const results: FakeDomNode[] = [];
-  const visit = (n: FakeDomNode): void => {
-    if (key in n.dataset) {
-      results.push(n);
-    }
-    for (const child of n.children) {
-      visit(child);
-    }
-  };
-  visit(root);
-  return results;
-}
-
-function createMockInput(): {
-  reader: InputReader;
-  rumbleSpy: ReturnType<typeof vi.fn>;
-  setMouseRightAsTriggerLeftSpy: ReturnType<typeof vi.fn>;
-  setSnapshot(
-    overrides: Partial<{
-      held: Partial<Record<InputAction, boolean>>;
-      justPressed: Partial<Record<InputAction, boolean>>;
-      moveX: number;
-      moveY: number;
-      gamepadConnected: boolean;
-    }>,
-  ): void;
-} {
-  let snapshot: InputSnapshot = {
-    held: createEmptyActionMap(),
-    justPressed: createEmptyActionMap(),
-    moveX: 0,
-    moveY: 0,
-    aimX: 0,
-    aimY: 0,
-    gamepadConnected: false,
-  };
-  const rumbleSpy = vi.fn();
-  const setMouseRightAsTriggerLeftSpy = vi.fn();
-
-  const reader: InputReader = {
-    getSnapshot: () => snapshot,
-    isHeld: (a) => snapshot.held[a],
-    justPressed: (a) => snapshot.justPressed[a],
-    rumble: rumbleSpy,
-    setMouseRightAsTriggerLeft: setMouseRightAsTriggerLeftSpy,
-  };
-
-  return {
-    reader,
-    rumbleSpy,
-    setMouseRightAsTriggerLeftSpy,
-    setSnapshot(overrides) {
-      snapshot = {
-        held: { ...createEmptyActionMap(), ...overrides.held },
-        justPressed: { ...createEmptyActionMap(), ...overrides.justPressed },
-        moveX: overrides.moveX ?? 0,
-        moveY: overrides.moveY ?? 0,
-        aimX: 0,
-        aimY: 0,
-        gamepadConnected: overrides.gamepadConnected ?? false,
-      };
-    },
-  };
+function findNodesByDataset(root: FakeElement, key: string): FakeElement[] {
+  return root.findAll((element) => key in element.dataset);
 }
 
 describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", () => {
+  let dom: FakeDomHarness;
+
+  beforeEach(() => {
+    dom = installFakeDom();
+  });
+
+  afterEach(() => {
+    dom.restore();
+  });
+
   it("mounts cleanly, renders frames, drives HUD + debug actions, and disposes with zero leaks", () => {
-    const { container, rootNode } = createFakeHostContainer();
     const debug = new DebugRegistry();
     const returnToLauncher = vi.fn();
     const uiSounds = { playMove: vi.fn(), playConfirm: vi.fn(), playBack: vi.fn() };
-    const input = createMockInput();
+    const input = createControllableInput();
 
-    const mem = new Map<string, string>();
-    const storage = {
-      getItem: (k: string) => mem.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        mem.set(k, v);
-      },
-      removeItem: (k: string) => {
-        mem.delete(k);
-      },
-    };
+    const storage = createMemoryStorage();
 
     const handle = mountImDigginYourHole(
-      container,
+      dom.container,
       {
         input: input.reader,
         pollInput: () => input.reader.getSnapshot(),
@@ -249,7 +78,7 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     );
 
     expect(debug.getActive()?.gameId).toBe(GAME_ID);
-    expect(input.setMouseRightAsTriggerLeftSpy).toHaveBeenCalledWith(false);
+    expect(input.setMouseRightAsTriggerLeft).toHaveBeenCalledWith(false);
     expect(debug.getState()?.["runtime"]).toBe("babylon");
     expect(debug.getState()?.["mode"]).toBe("menu");
     expect(debug.getState()?.["hasSavedGame"]).toBe(false);
@@ -259,26 +88,20 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     expect(debug.getState()?.["coldLoadMs"]).toBeNull();
 
     // Hovering a different Main Menu button triggers uiSounds.playMove (just like Riff & Reload)
-    const menuBtns = findNodesByDataset(rootNode, "menuOption");
+    const menuBtns = findNodesByDataset(dom.rawContainer, "menuOption");
     const launcherHoverBtn = menuBtns.find((b) => b.dataset["menuOption"] === "launcher");
     const moveCallsBefore = uiSounds.playMove.mock.calls.length;
-    launcherHoverBtn?.listeners.get("mouseenter")?.forEach((fn) => {
-      fn({});
-    });
+    launcherHoverBtn?.dispatch("mouseenter");
     debug.invoke("stepFrame");
     expect(uiSounds.playMove.mock.calls.length).toBe(moveCallsBefore + 1);
     // Hovering the same already-selected button does not double-play
-    launcherHoverBtn?.listeners.get("mouseenter")?.forEach((fn) => {
-      fn({});
-    });
+    launcherHoverBtn?.dispatch("mouseenter");
     debug.invoke("stepFrame");
     expect(uiSounds.playMove.mock.calls.length).toBe(moveCallsBefore + 1);
 
     // Start New Game via rendered Main Menu button
     const startBtn = menuBtns.find((b) => b.dataset["menuOption"] === "new");
-    startBtn?.listeners.get("click")?.forEach((fn) => {
-      fn({ stopPropagation: () => {} });
-    });
+    startBtn?.dispatch("click");
     debug.invoke("stepFrame");
     expect(debug.getState()?.["mode"]).toBe("playing");
 
@@ -305,86 +128,74 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     // Open Shop modal via debug control & click a rendered HUD shop button
     debug.invoke("openShop");
     expect(debug.getState()?.["mode"]).toBe("shop");
-    const shopBtns = findNodesByDataset(rootNode, "shopItem");
+    const shopBtns = findNodesByDataset(dom.rawContainer, "shopItem");
     expect(shopBtns.length).toBeGreaterThanOrEqual(6);
     const dynBtn = shopBtns.find((b) => b.dataset["shopItem"] === "dynamite");
-    dynBtn?.listeners.get("click")?.forEach((fn) => {
-      fn({ stopPropagation: () => {} });
-    });
+    dynBtn?.dispatch("click");
     expect(debug.getState()?.["dynamite"]).toBe(2);
 
     // Switch to Victory overlay and verify HUD stats + buttons
     actions?.["triggerVictory"]?.();
     expect(debug.getState()?.["mode"]).toBe("victory");
-    const vicBtns = findNodesByDataset(rootNode, "victoryOption");
+    const vicBtns = findNodesByDataset(dom.rawContainer, "victoryOption");
     expect(vicBtns.length).toBe(3);
-    vicBtns[0]?.listeners.get("click")?.forEach((fn) => {
-      fn({ stopPropagation: () => {} });
-    });
+    vicBtns[0]?.dispatch("click");
     expect(debug.getState()?.["mode"]).toBe("playing");
 
     // Dig with triggerRight -> emits dig event + rumble
     actions?.["setPose"]?.(0, 0, 0, 0, -1.35);
-    input.setSnapshot({ held: { triggerRight: true } });
+    input.setHeld({ triggerRight: true });
     for (let i = 0; i < 4; i += 1) {
       debug.invoke("stepFrame");
     }
-    expect(input.rumbleSpy).toHaveBeenCalled();
+    expect(input.rumble).toHaveBeenCalled();
 
     // Holding B (cancel) displays the center Surface Winch Rescue progress bar and hides on release
-    const winchNodes = findNodesByDataset(rootNode, "winchProgress");
+    const winchNodes = findNodesByDataset(dom.rawContainer, "winchProgress");
     expect(winchNodes.length).toBe(1);
-    input.setSnapshot({});
+    input.setHeld({});
     debug.invoke("stepFrame");
-    input.setSnapshot({ held: { cancel: true } });
+    input.setHeld({ cancel: true });
     for (let i = 0; i < 15; i += 1) {
       debug.invoke("stepFrame");
     }
     expect(winchNodes[0]?.style["display"]).toBe("block");
-    input.setSnapshot({});
+    input.setHeld({});
     debug.invoke("stepFrame");
     expect(winchNodes[0]?.style["display"]).toBe("none");
 
     // Pause -> Save Game -> Return to Main Menu -> Load Saved Game -> Main Menu -> Return to Launcher
-    input.setSnapshot({ justPressed: { pause: true } });
+    input.setJustPressed({ pause: true });
     debug.invoke("stepFrame");
     expect(debug.getState()?.["isPaused"]).toBe(true);
-    const pauseBtns = findNodesByDataset(rootNode, "pauseOption");
-    expect(findNodesByDataset(rootNode, "pauseGuide").length).toBe(1);
+    const pauseBtns = findNodesByDataset(dom.rawContainer, "pauseOption");
+    expect(findNodesByDataset(dom.rawContainer, "pauseGuide").length).toBe(1);
     const saveBtn = pauseBtns.find((b) => b.dataset["pauseOption"] === "save");
     const pauseMoveBefore = uiSounds.playMove.mock.calls.length;
-    saveBtn?.listeners.get("mouseenter")?.forEach((fn) => {
-      fn({});
-    });
-    input.setSnapshot({});
+    saveBtn?.dispatch("mouseenter");
+    input.setJustPressed({});
     debug.invoke("stepFrame");
     expect(uiSounds.playMove.mock.calls.length).toBe(pauseMoveBefore + 1);
 
-    saveBtn?.listeners.get("click")?.forEach((fn) => {
-      fn({ stopPropagation: () => {} });
-    });
+    saveBtn?.dispatch("click");
     expect(debug.getState()?.["hasSavedGame"]).toBe(true);
     // In-place modal reconciliation updates Save Game without replacing button DOM nodes
-    input.setSnapshot({});
+    input.setJustPressed({});
     debug.invoke("stepFrame");
-    const pauseBtnsAfterSave = findNodesByDataset(rootNode, "pauseOption");
+    const pauseBtnsAfterSave = findNodesByDataset(dom.rawContainer, "pauseOption");
     expect(pauseBtnsAfterSave.find((b) => b.dataset["pauseOption"] === "save")).toBe(saveBtn);
 
     const mainMenuBtn = pauseBtns.find((b) => b.dataset["pauseOption"] === "menu");
-    mainMenuBtn?.listeners.get("click")?.forEach((fn) => {
-      fn({ stopPropagation: () => {} });
-    });
-    input.setSnapshot({});
+    mainMenuBtn?.dispatch("click");
+    input.setJustPressed({});
     debug.invoke("stepFrame");
     expect(debug.getState()?.["mode"]).toBe("menu");
 
-    const loadedMenuBtns = findNodesByDataset(rootNode, "menuOption");
+    const loadedMenuBtns = findNodesByDataset(dom.rawContainer, "menuOption");
     const loadBtn = loadedMenuBtns.find((b) => b.dataset["menuOption"] === "load");
     expect(loadBtn).toBeDefined();
     const launcherBtn = loadedMenuBtns.find((b) => b.dataset["menuOption"] === "launcher");
-    launcherBtn?.listeners.get("click")?.forEach((fn) => {
-      fn({ stopPropagation: () => {} });
-    });
+    launcherBtn?.dispatch("click");
     debug.invoke("stepFrame");
     expect(returnToLauncher).toHaveBeenCalledTimes(1);
 
@@ -396,8 +207,8 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     expect(debug.getState()?.["cash"]).toBe(0);
 
     // Clean disposal (verifies HUD root & styleEl removal, no backdrop-filter on .dig-panel, and right-click input restore)
-    const styleEl = rootNode.children.find((c) => c.tagName === "style");
-    const hudRootEl = rootNode.children.find((c) => c.dataset["hud"] === GAME_ID);
+    const styleEl = dom.rawContainer.children.find((c) => c.tagName === "STYLE");
+    const hudRootEl = dom.rawContainer.children.find((c) => c.dataset["hud"] === GAME_ID);
     expect(styleEl).toBeDefined();
     expect(styleEl?.textContent).toContain(".dig-panel");
     expect(styleEl?.textContent).not.toContain("backdrop-filter");
@@ -405,127 +216,76 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
 
     handle.dispose();
     expect(debug.getActive()).toBeNull();
-    expect(input.setMouseRightAsTriggerLeftSpy).toHaveBeenLastCalledWith(true);
-    expect(styleEl?.removed).toBe(true);
-    expect(hudRootEl?.removed).toBe(true);
+    expect(input.setMouseRightAsTriggerLeft).toHaveBeenLastCalledWith(true);
+    expect(styleEl?.parentNode).toBeNull();
+    expect(hudRootEl?.parentNode).toBeNull();
   });
 
   it("suppresses dig swing on pointer-lock click and pauses cleanly on pointerlockchange exit", () => {
-    const { container, rootNode } = createFakeHostContainer();
     const debug = new DebugRegistry();
-    const input = createMockInput();
-    const docListeners = new Map<string, ((e: unknown) => void)[]>();
-    const origDocument = globalThis.document;
+    const input = createControllableInput();
 
-    let lockedEl: unknown = null;
-    const fakeDocument = {
-      get pointerLockElement() {
-        return lockedEl;
+    const handle = mountImDigginYourHole(
+      dom.container,
+      {
+        input: input.reader,
+        pollInput: () => input.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
       },
-      hidden: false,
-      body: { style: { cursor: "default" } },
-      addEventListener(type: string, cb: (e: unknown) => void) {
-        const list = docListeners.get(type) ?? [];
-        list.push(cb);
-        docListeners.set(type, list);
+      {
+        engineFactory: () => new NullEngine(),
+        seed: 8112026,
+        storage: null,
       },
-      removeEventListener(type: string, cb: (e: unknown) => void) {
-        const list = docListeners.get(type) ?? [];
-        docListeners.set(
-          type,
-          list.filter((fn) => fn !== cb),
-        );
-      },
-      exitPointerLock: vi.fn(() => {
-        lockedEl = null;
-      }),
-    };
+    );
 
-    Object.defineProperty(globalThis, "document", {
-      configurable: true,
-      value: fakeDocument,
+    const canvasNode = dom.rawContainer.children.find((c) => c.tagName === "CANVAS");
+    expect(canvasNode).toBeDefined();
+    canvasNode?.requestPointerLock.mockImplementation(() => {
+      dom.doc.pointerLockElement = canvasNode;
     });
 
-    try {
-      const handle = mountImDigginYourHole(
-        container,
-        {
-          input: input.reader,
-          pollInput: () => input.reader.getSnapshot(),
-          returnToLauncher: vi.fn(),
-          debug,
-          getAudioContext: () => null,
-        },
-        {
-          engineFactory: () => new NullEngine(),
-          seed: 8112026,
-          storage: null,
-        },
-      );
+    // Start new game and position looking straight down inside the dig zone
+    const actions = debug.getActive()?.actions;
+    actions?.["startNewGame"]?.();
+    actions?.["setPose"]?.(0, 0, 0, 0, -1.35);
+    debug.invoke("stepFrame");
+    debug.invoke("stepFrame");
 
-      const canvasNode = rootNode.children.find((c) => c.tagName === "canvas");
-      expect(canvasNode).toBeDefined();
-      const requestPointerLock = vi.fn(() => {
-        lockedEl = canvasNode;
-      });
-      if (canvasNode) {
-        canvasNode.requestPointerLock = requestPointerLock;
-      }
+    // Clicking canvas while unlocked requests pointer lock and suppresses digging on that click
+    canvasNode?.dispatch("mousedown", { button: 0 });
+    canvasNode?.dispatch("click");
+    expect(canvasNode?.requestPointerLock).toHaveBeenCalledTimes(1);
 
-      // Start new game and position looking straight down inside the dig zone
-      const actions = debug.getActive()?.actions;
-      actions?.["startNewGame"]?.();
-      actions?.["setPose"]?.(0, 0, 0, 0, -1.35);
+    const dirtBefore = Number(debug.getState()?.["totalDirtDug"] ?? 0);
+    input.setHeld({ triggerRight: true });
+    // digLockUntilRelease holds across >2 frames while triggerRight remains held
+    for (let i = 0; i < 5; i += 1) {
       debug.invoke("stepFrame");
-      debug.invoke("stepFrame");
-
-      // Clicking canvas while unlocked requests pointer lock and suppresses digging on that click
-      canvasNode?.listeners.get("mousedown")?.forEach((fn) => {
-        fn({ button: 0 });
-      });
-      canvasNode?.listeners.get("click")?.forEach((fn) => {
-        fn({});
-      });
-      expect(requestPointerLock).toHaveBeenCalledTimes(1);
-
-      const dirtBefore = Number(debug.getState()?.["totalDirtDug"] ?? 0);
-      input.setSnapshot({ held: { triggerRight: true } });
-      // digLockUntilRelease holds across >2 frames while triggerRight remains held
-      for (let i = 0; i < 5; i += 1) {
-        debug.invoke("stepFrame");
-      }
-      expect(Number(debug.getState()?.["totalDirtDug"] ?? 0)).toBe(dirtBefore);
-
-      // Releasing triggerRight clears the latch so the next press digs normally
-      input.setSnapshot({});
-      debug.invoke("stepFrame");
-      input.setSnapshot({ held: { triggerRight: true } });
-      debug.invoke("stepFrame");
-      expect(Number(debug.getState()?.["totalDirtDug"] ?? 0)).toBeGreaterThan(dirtBefore);
-      input.setSnapshot({});
-
-      // Simulate pointerlockchange acquiring lock -> then losing lock unexpectedly -> pauses game
-      const firePointerLockChange = (): void => {
-        docListeners.get("pointerlockchange")?.forEach((fn) => {
-          fn({});
-        });
-      };
-      lockedEl = canvasNode;
-      firePointerLockChange();
-      expect(debug.getState()?.["mode"]).toBe("playing");
-
-      lockedEl = null;
-      firePointerLockChange();
-      expect(debug.getState()?.["mode"]).toBe("paused");
-
-      handle.dispose();
-      expect(docListeners.get("pointerlockchange")?.length ?? 0).toBe(0);
-    } finally {
-      Object.defineProperty(globalThis, "document", {
-        configurable: true,
-        value: origDocument,
-      });
     }
+    expect(Number(debug.getState()?.["totalDirtDug"] ?? 0)).toBe(dirtBefore);
+
+    // Releasing triggerRight clears the latch so the next press digs normally
+    input.setHeld({});
+    debug.invoke("stepFrame");
+    input.setHeld({ triggerRight: true });
+    debug.invoke("stepFrame");
+    expect(Number(debug.getState()?.["totalDirtDug"] ?? 0)).toBeGreaterThan(dirtBefore);
+    input.setHeld({});
+
+    // Simulate pointerlockchange acquiring lock -> then losing lock unexpectedly -> pauses game
+    dom.doc.pointerLockElement = canvasNode;
+    dom.doc.dispatch("pointerlockchange");
+    expect(debug.getState()?.["mode"]).toBe("playing");
+
+    dom.doc.pointerLockElement = null;
+    dom.doc.dispatch("pointerlockchange");
+    expect(debug.getState()?.["mode"]).toBe("paused");
+
+    handle.dispose();
+    expect(dom.doc.listeners.get("pointerlockchange")?.length ?? 0).toBe(0);
   });
 
   it("freezes WorldRenderer animations when frozen/paused, toggles lights cleanly, and disposes empty chunks", () => {
@@ -755,137 +515,72 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
   });
 
   it("recovers left-click digging when requestPointerLock rejects or pointerlockerror fires, clamps mouse look spikes, and omits CHARGING label at 100%", async () => {
-    const { container, rootNode } = createFakeHostContainer();
     const debug = new DebugRegistry();
-    const input = createMockInput();
-    const docListeners = new Map<string, ((e: unknown) => void)[]>();
-    const winListeners = new Map<string, ((e: unknown) => void)[]>();
-    const origDocument = globalThis.document;
-    const origWindow = globalThis.window;
+    const input = createControllableInput();
 
-    const fakeDocument = {
-      pointerLockElement: null as unknown,
-      hidden: false,
-      body: { style: { cursor: "default" } },
-      addEventListener(type: string, cb: (e: unknown) => void) {
-        const list = docListeners.get(type) ?? [];
-        list.push(cb);
-        docListeners.set(type, list);
+    const handle = mountImDigginYourHole(
+      dom.container,
+      {
+        input: input.reader,
+        pollInput: () => input.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
       },
-      removeEventListener(type: string, cb: (e: unknown) => void) {
-        const list = docListeners.get(type) ?? [];
-        docListeners.set(
-          type,
-          list.filter((fn) => fn !== cb),
-        );
+      {
+        engineFactory: () => new NullEngine(),
+        seed: 8112026,
+        storage: null,
       },
-      exitPointerLock: vi.fn(),
-    };
-    const fakeWindow = {
-      innerWidth: 1280,
-      innerHeight: 720,
-      devicePixelRatio: 1,
-      addEventListener(type: string, cb: (e: unknown) => void) {
-        const list = winListeners.get(type) ?? [];
-        list.push(cb);
-        winListeners.set(type, list);
-      },
-      removeEventListener(type: string, cb: (e: unknown) => void) {
-        const list = winListeners.get(type) ?? [];
-        winListeners.set(
-          type,
-          list.filter((fn) => fn !== cb),
-        );
-      },
-    };
+    );
 
-    Object.defineProperty(globalThis, "document", { configurable: true, value: fakeDocument });
-    Object.defineProperty(globalThis, "window", { configurable: true, value: fakeWindow });
+    const canvasNode = dom.rawContainer.children.find((c) => c.tagName === "CANVAS");
+    expect(canvasNode).toBeDefined();
+    canvasNode?.requestPointerLock.mockImplementation(() => Promise.reject(new Error("cooldown")));
 
-    try {
-      const handle = mountImDigginYourHole(
-        container,
-        {
-          input: input.reader,
-          pollInput: () => input.reader.getSnapshot(),
-          returnToLauncher: vi.fn(),
-          debug,
-          getAudioContext: () => null,
-        },
-        {
-          engineFactory: () => new NullEngine(),
-          seed: 8112026,
-          storage: null,
-        },
-      );
+    const actions = debug.getActive()?.actions;
+    actions?.["startNewGame"]?.();
+    actions?.["setPose"]?.(0, 0, 0, 0, -1.35);
+    debug.invoke("stepFrame");
+    debug.invoke("stepFrame");
 
-      const canvasNode = rootNode.children.find((c) => c.tagName === "canvas");
-      expect(canvasNode).toBeDefined();
-      if (canvasNode) {
-        canvasNode.requestPointerLock = vi.fn(() => Promise.reject(new Error("cooldown")));
-      }
+    // First click hits rejected requestPointerLock -> clears digLockUntilRelease & bypasses future latches
+    canvasNode?.dispatch("mousedown", { button: 0 });
+    canvasNode?.dispatch("click");
+    await Promise.resolve();
+    await Promise.resolve();
 
-      const actions = debug.getActive()?.actions;
-      actions?.["startNewGame"]?.();
-      actions?.["setPose"]?.(0, 0, 0, 0, -1.35);
-      debug.invoke("stepFrame");
-      debug.invoke("stepFrame");
+    const dirtBefore = Number(debug.getState()?.["totalDirtDug"] ?? 0);
+    // Subsequent left-click mousedown + hold digs immediately despite unlocked pointer
+    canvasNode?.dispatch("mousedown", { button: 0 });
+    input.setHeld({ triggerRight: true });
+    debug.invoke("stepFrame");
+    expect(Number(debug.getState()?.["totalDirtDug"] ?? 0)).toBeGreaterThan(dirtBefore);
+    input.setHeld({});
 
-      // First click hits rejected requestPointerLock -> clears digLockUntilRelease & bypasses future latches
-      canvasNode?.listeners.get("mousedown")?.forEach((fn) => {
-        fn({ button: 0 });
-      });
-      canvasNode?.listeners.get("click")?.forEach((fn) => {
-        fn({});
-      });
-      await Promise.resolve();
-      await Promise.resolve();
+    // Mouse look movementX/Y spikes are clamped to +/-120px
+    const yawBefore = Number(debug.getState()?.["yaw"] ?? 0);
+    dom.doc.dispatch("mousemove", { buttons: 2, movementX: 5000, movementY: 0 });
+    const yawAfter = Number(debug.getState()?.["yaw"] ?? 0);
+    expect(yawAfter - yawBefore).toBeCloseTo(120 * 0.0026, 2);
 
-      const dirtBefore = Number(debug.getState()?.["totalDirtDug"] ?? 0);
-      // Subsequent left-click mousedown + hold digs immediately despite unlocked pointer
-      canvasNode?.listeners.get("mousedown")?.forEach((fn) => {
-        fn({ button: 0 });
-      });
-      input.setSnapshot({ held: { triggerRight: true } });
-      debug.invoke("stepFrame");
-      expect(Number(debug.getState()?.["totalDirtDug"] ?? 0)).toBeGreaterThan(dirtBefore);
-      input.setSnapshot({});
+    // On Solar Charger Pad at 100% battery, HUD battery label omits " · CHARGING"
+    actions?.["setPose"]?.(CHARGER_PAD_POS.x, 0, CHARGER_PAD_POS.z, 0, 0);
+    debug.invoke("refillBattery");
+    debug.invoke("stepFrame");
+    const allTexts = dom.rawContainer.findAll(() => true).map((element) => element.ownText);
+    expect(allTexts).toContain("100%");
+    expect(allTexts.some((t) => t.includes("100% · CHARGING"))).toBe(false);
 
-      // Mouse look movementX/Y spikes are clamped to +/-120px
-      const yawBefore = Number(debug.getState()?.["yaw"] ?? 0);
-      winListeners.get("mousemove")?.forEach((fn) => {
-        fn({ buttons: 2, movementX: 5000, movementY: 0 });
-      });
-      const yawAfter = Number(debug.getState()?.["yaw"] ?? 0);
-      expect(yawAfter - yawBefore).toBeCloseTo(120 * 0.0026, 2);
-
-      // On Solar Charger Pad at 100% battery, HUD battery label omits " · CHARGING"
-      actions?.["setPose"]?.(CHARGER_PAD_POS.x, 0, CHARGER_PAD_POS.z, 0, 0);
-      debug.invoke("refillBattery");
-      debug.invoke("stepFrame");
-      const allTexts: string[] = [];
-      const collectText = (n: FakeDomNode): void => {
-        if (n.textContent) allTexts.push(n.textContent);
-        for (const c of n.children) collectText(c);
-      };
-      collectText(rootNode);
-      expect(allTexts).toContain("100%");
-      expect(allTexts.some((t) => t.includes("100% · CHARGING"))).toBe(false);
-
-      handle.dispose();
-      expect(docListeners.get("pointerlockerror")?.length ?? 0).toBe(0);
-      expect(docListeners.get("pointerlockchange")?.length ?? 0).toBe(0);
-    } finally {
-      Object.defineProperty(globalThis, "document", { configurable: true, value: origDocument });
-      Object.defineProperty(globalThis, "window", { configurable: true, value: origWindow });
-    }
+    handle.dispose();
+    expect(dom.doc.listeners.get("pointerlockerror")?.length ?? 0).toBe(0);
+    expect(dom.doc.listeners.get("pointerlockchange")?.length ?? 0).toBe(0);
   });
 
   it("supports staged progressive loading across chunked terrain meshing, Wave-1 GLB streaming, layerMask restoration, and post-load input guard", async () => {
-    const { container, rootNode } = createFakeHostContainer();
     const debug = new DebugRegistry();
     const returnToLauncher = vi.fn();
-    const input = createMockInput();
+    const input = createControllableInput();
 
     let capturedEngine: NullEngine | null = null;
     const yieldResolvers: (() => void)[] = [];
@@ -909,7 +604,7 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     );
 
     const handle = mountImDigginYourHole(
-      container,
+      dom.container,
       {
         input: input.reader,
         pollInput: () => input.reader.getSnapshot(),
@@ -941,18 +636,20 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     expect(activeScene?.activeCamera?.layerMask).toBe(0);
     expect(activeScene?.shadowsEnabled).toBe(false);
 
-    const loadingOverlays = findNodesByDataset(rootNode, "overlay").filter(
+    const loadingOverlays = findNodesByDataset(dom.rawContainer, "overlay").filter(
       (n) => n.dataset["overlay"] === "loading",
     );
     expect(loadingOverlays).toHaveLength(1);
     expect(loadingOverlays[0]?.style["display"]).toBe("flex");
 
     // Switching to gamepad while loading updates cancel hint to Xbox B glyph
-    input.setSnapshot({ gamepadConnected: true });
+    input.setGamepadConnected(true);
+    input.setLastBinding("gamepad");
     debug.invoke("stepFrame");
-    const xboxGlyphs = findNodesByDataset(rootNode, "xboxGlyph");
+    const xboxGlyphs = findNodesByDataset(dom.rawContainer, "xboxGlyph");
     expect(xboxGlyphs.some((n) => n.dataset["xboxGlyph"] === "B")).toBe(true);
-    input.setSnapshot({ gamepadConnected: false });
+    input.setGamepadConnected(false);
+    input.setLastBinding("keyboard-mouse");
 
     // Advance through all progressive stages (Frame 0 -> Backyard -> Tools -> 7 chunk batches -> Wave-1 -> Warmup -> Ready)
     let safetySteps = 0;
@@ -977,7 +674,7 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     expect(activeScene?.shadowsEnabled).toBe(true);
 
     // Post-load 2-frame input guard suppresses confirm misfire on Frames 1 & 2, then accepts confirm on Frame 3
-    input.setSnapshot({ justPressed: { confirm: true } });
+    input.setJustPressed({ confirm: true });
     debug.invoke("stepFrame");
     expect(debug.getState()?.["mode"]).toBe("menu");
     debug.invoke("stepFrame");
@@ -991,21 +688,14 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     });
 
     handle.dispose();
-    expect(loadingOverlays[0]?.removed).toBe(true);
+    expect(loadingOverlays[0]?.parentNode).toBeNull();
     expect(debug.getActive()).toBeNull();
   });
 
   it("allows cancel/pause return-to-launcher while loading, cancels frameYielder & Wave-1 queue immediately, and disposes cleanly", async () => {
-    const { container, rootNode } = createFakeHostContainer();
     const debug = new DebugRegistry();
     const returnToLauncher = vi.fn();
-    const input = createMockInput();
-    let activeBinding:
-      { readonly kind: "keyboard-mouse" } | { readonly kind: "gamepad"; readonly index: number } = {
-      kind: "keyboard-mouse",
-    };
-    input.reader.getLastActiveBinding = () => activeBinding;
-
+    const input = createControllableInput();
     let capturedEngine: NullEngine | null = null;
     const yieldResolvers: (() => void)[] = [];
     const yieldFrame = (): Promise<void> =>
@@ -1026,7 +716,7 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     );
 
     const handle = mountImDigginYourHole(
-      container,
+      dom.container,
       {
         input: input.reader,
         pollInput: () => input.reader.getSnapshot(),
@@ -1052,15 +742,15 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     expect(camera?.layerMask).toBe(0);
 
     // When a gamepad is connected but lastActiveBinding is keyboard-mouse, loading overlay shows KBM Esc (not Xbox B)
-    input.setSnapshot({ gamepadConnected: true });
+    input.setGamepadConnected(true);
     debug.invoke("stepFrame");
-    expect(findNodesByDataset(rootNode, "xboxGlyph")).toHaveLength(0);
-    activeBinding = { kind: "gamepad", index: 0 };
+    expect(findNodesByDataset(dom.rawContainer, "xboxGlyph")).toHaveLength(0);
+    input.setLastBinding("gamepad");
     debug.invoke("stepFrame");
     expect(
-      findNodesByDataset(rootNode, "xboxGlyph").some((n) => n.dataset["xboxGlyph"] === "B"),
+      findNodesByDataset(dom.rawContainer, "xboxGlyph").some((n) => n.dataset["xboxGlyph"] === "B"),
     ).toBe(true);
-    input.setSnapshot({ gamepadConnected: false });
+    input.setGamepadConnected(false);
 
     // Advance Frame 0 so Wave-1 concurrent queue (concurrency = 6 of 10 models) starts in parallel
     yieldResolvers.shift()?.();
@@ -1071,13 +761,13 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
 
     // Pressing pause while debug panel is open does NOT trigger returnToLauncher
     debug.getActive()?.onPanelOpenChange?.(true);
-    input.setSnapshot({ justPressed: { pause: true } });
+    input.setJustPressed({ pause: true });
     debug.invoke("stepFrame");
     expect(returnToLauncher).toHaveBeenCalledTimes(0);
     debug.getActive()?.onPanelOpenChange?.(false);
 
     // Pressing cancel while loading triggers returnToLauncher once and immediately cancels frameYielder & Wave-1 queue
-    input.setSnapshot({ justPressed: { cancel: true } });
+    input.setJustPressed({ cancel: true });
     debug.invoke("stepFrame");
     expect(returnToLauncher).toHaveBeenCalledTimes(1);
 
@@ -1101,14 +791,14 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     expect(debug.getState()?.["modelsReady"]).toBe(false);
 
     // Disposing mid-load restores camera layerMask and removes loading overlay
-    const loadingOverlay = findNodesByDataset(rootNode, "overlay").find(
+    const loadingOverlay = findNodesByDataset(dom.rawContainer, "overlay").find(
       (n) => n.dataset["overlay"] === "loading",
     );
     expect(loadingOverlay).toBeDefined();
 
     handle.dispose();
     expect(camera?.layerMask).toBe(0x0fffffff);
-    expect(loadingOverlay?.removed).toBe(true);
+    expect(loadingOverlay?.parentNode).toBeNull();
     expect(debug.getActive()).toBeNull();
   });
 
@@ -1138,14 +828,13 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     directEngine.dispose();
 
     // 2. Full progressive startup recovering from a throwing warmup pass never leaves camera.fov stuck at 1.55
-    const { container } = createFakeHostContainer();
     const debug = new DebugRegistry();
-    const input = createMockInput();
+    const input = createControllableInput();
     let warmupEngine: NullEngine | null = null;
     let renderCalls = 0;
 
     const handle = mountImDigginYourHole(
-      container,
+      dom.container,
       {
         input: input.reader,
         pollInput: () => input.reader.getSnapshot(),
@@ -1188,16 +877,15 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     handle.dispose();
 
     // 3. Startup catch block restores renderMuteHandle unconditionally even when isStartupCancelled() is already true
-    const { container: catchContainer } = createFakeHostContainer();
     const catchDebug = new DebugRegistry();
-    const catchInput = createMockInput();
+    const catchInput = createControllableInput();
     const catchRef: { engine: NullEngine | null; scene: Scene | null } = {
       engine: null,
       scene: null,
     };
 
     const catchHandle = mountImDigginYourHole(
-      catchContainer,
+      dom.container,
       {
         input: catchInput.reader,
         pollInput: () => catchInput.reader.getSnapshot(),

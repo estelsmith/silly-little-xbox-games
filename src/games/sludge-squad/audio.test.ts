@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createFakeAudioContext } from "../../../tests/helpers/fakeAudioContext.ts";
 import { SoundBank } from "../../shared/soundAssets.ts";
 import {
   computeDistanceMix,
@@ -11,222 +12,10 @@ import {
 import { AUDIO_ASSET_LIST } from "./assets/audio.generated.ts";
 import type { SimEvent } from "./types.ts";
 
-interface MockAudioParam {
-  value: number;
-  cancelScheduledValues: ReturnType<typeof vi.fn>;
-  setValueAtTime: ReturnType<typeof vi.fn>;
-  linearRampToValueAtTime: ReturnType<typeof vi.fn>;
-  exponentialRampToValueAtTime: ReturnType<typeof vi.fn>;
-}
-
-interface MockOscillator {
-  type: OscillatorType;
-  frequency: MockAudioParam;
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-  start: ReturnType<typeof vi.fn>;
-  stop: ReturnType<typeof vi.fn>;
-  onended: (() => void) | null;
-}
-
-interface MockGain {
-  gain: MockAudioParam;
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-}
-
-interface MockFilter {
-  type: BiquadFilterType;
-  Q: MockAudioParam;
-  frequency: MockAudioParam;
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-}
-
-interface MockBufferSource {
-  buffer: AudioBuffer | null;
-  loop: boolean;
-  playbackRate: MockAudioParam;
-  detune: MockAudioParam;
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-  start: ReturnType<typeof vi.fn>;
-  stop: ReturnType<typeof vi.fn>;
-  onended: ((ev: Event) => void) | null;
-}
+type FakeBufferSource = ReturnType<typeof createFakeAudioContext>["bufferSources"][number];
 
 interface MockAudioBuffer extends AudioBuffer {
   readonly __url: string;
-}
-
-interface MockPanner {
-  pan: MockAudioParam;
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-}
-
-function createMockAudioParam(initialValue: number): MockAudioParam {
-  const param: MockAudioParam = {
-    value: initialValue,
-    cancelScheduledValues: vi.fn(),
-    setValueAtTime: vi.fn((val: number) => {
-      param.value = val;
-    }),
-    linearRampToValueAtTime: vi.fn((val: number) => {
-      param.value = val;
-    }),
-    exponentialRampToValueAtTime: vi.fn((val: number) => {
-      param.value = val;
-    }),
-  };
-  return param;
-}
-
-function createFakeAudioContext(state: AudioContextState = "running") {
-  const oscillators: MockOscillator[] = [];
-  const gains: MockGain[] = [];
-  const filters: MockFilter[] = [];
-  const panners: MockPanner[] = [];
-  const bufferSources: MockBufferSource[] = [];
-  const convolvers: Array<{
-    buffer: AudioBuffer | null;
-    connect: ReturnType<typeof vi.fn>;
-    disconnect: ReturnType<typeof vi.fn>;
-  }> = [];
-  const compressors: Array<{
-    threshold: MockAudioParam;
-    knee: MockAudioParam;
-    ratio: MockAudioParam;
-    attack: MockAudioParam;
-    release: MockAudioParam;
-    connect: ReturnType<typeof vi.fn>;
-    disconnect: ReturnType<typeof vi.fn>;
-  }> = [];
-  const shapers: Array<{
-    curve: Float32Array | null;
-    connect: ReturnType<typeof vi.fn>;
-    disconnect: ReturnType<typeof vi.fn>;
-  }> = [];
-  const close = vi.fn().mockResolvedValue(undefined);
-  const resume = vi.fn().mockResolvedValue(undefined);
-  const destination = {} as AudioDestinationNode;
-
-  const ctx = {
-    state,
-    currentTime: 1.5,
-    sampleRate: 44100,
-    destination,
-    close,
-    resume,
-    createGain: () => {
-      const node: MockGain = {
-        gain: createMockAudioParam(1),
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-      };
-      gains.push(node);
-      return node;
-    },
-    createBiquadFilter: () => {
-      const node: MockFilter = {
-        type: "lowpass",
-        Q: createMockAudioParam(1),
-        frequency: createMockAudioParam(1200),
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-      };
-      filters.push(node);
-      return node;
-    },
-    createStereoPanner: () => {
-      const node: MockPanner = {
-        pan: createMockAudioParam(0),
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-      };
-      panners.push(node);
-      return node;
-    },
-    createConvolver: () => {
-      const node = {
-        buffer: null as AudioBuffer | null,
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-      };
-      convolvers.push(node);
-      return node;
-    },
-    createDynamicsCompressor: () => {
-      const node = {
-        threshold: createMockAudioParam(-12),
-        knee: createMockAudioParam(18),
-        ratio: createMockAudioParam(4),
-        attack: createMockAudioParam(0.003),
-        release: createMockAudioParam(0.18),
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-      };
-      compressors.push(node);
-      return node;
-    },
-    createWaveShaper: () => {
-      const node = {
-        curve: null as Float32Array | null,
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-      };
-      shapers.push(node);
-      return node;
-    },
-    createBuffer: (_ch: number, len: number, sampleRate = 44100) => ({
-      length: len,
-      sampleRate,
-      duration: len / sampleRate,
-      getChannelData: () => new Float32Array(len),
-    }),
-    createBufferSource: () => {
-      const src: MockBufferSource = {
-        buffer: null,
-        loop: false,
-        playbackRate: createMockAudioParam(1),
-        detune: createMockAudioParam(0),
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-        start: vi.fn(),
-        stop: vi.fn(),
-        onended: null,
-      };
-      bufferSources.push(src);
-      return src;
-    },
-    createOscillator: () => {
-      const osc: MockOscillator = {
-        type: "sine",
-        frequency: createMockAudioParam(440),
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-        start: vi.fn(),
-        stop: vi.fn(),
-        onended: null,
-      };
-      oscillators.push(osc);
-      return osc;
-    },
-  } as unknown as AudioContext;
-
-  return {
-    ctx,
-    oscillators,
-    gains,
-    filters,
-    panners,
-    bufferSources,
-    convolvers,
-    compressors,
-    shapers,
-    close,
-    resume,
-  };
 }
 
 function createImmediateMockLoader() {
@@ -250,7 +39,7 @@ async function flushMicrotasks(): Promise<void> {
   }
 }
 
-function clipOf(src: MockBufferSource | undefined): string {
+function clipOf(src: FakeBufferSource | undefined): string {
   const url = (src?.buffer as MockAudioBuffer | null | undefined)?.__url ?? "";
   return /([a-z0-9-]+)\.mp3/.exec(url)?.[1] ?? "";
 }
@@ -271,7 +60,7 @@ async function createLoadedAudio() {
   const settle = (): void => {
     for (const src of fake.bufferSources) {
       if (!src.loop) {
-        src.onended?.({} as Event);
+        src.onended?.();
       }
     }
     clock.currentTime += 12;
@@ -310,7 +99,7 @@ describe("SludgeSquadAudio", () => {
   it("resumes each adaptive track where it left off instead of restarting it", async () => {
     vi.useFakeTimers();
     const { fake, clock, audio } = await createLoadedAudio();
-    const started = (): MockBufferSource | undefined =>
+    const started = (): FakeBufferSource | undefined =>
       fake.bufferSources.filter((src) => clipOf(src).startsWith("music-")).at(-1);
 
     audio.setMusicIntensity("explore");
@@ -483,12 +272,12 @@ describe("SludgeSquadAudio", () => {
   it("sustains HMG fire at 660 rpm without dropping a shot", async () => {
     const { clock, fake, audio } = await createLoadedAudio();
     const before = fake.bufferSources.length;
-    const ends: { at: number; src: MockBufferSource }[] = [];
+    const ends: { at: number; src: FakeBufferSource }[] = [];
     for (let i = 0; i < 15; i += 1) {
       clock.currentTime += 60 / 660;
       for (const entry of ends) {
         if (entry.at <= clock.currentTime) {
-          entry.src.onended?.({} as Event);
+          entry.src.onended?.();
           entry.at = Number.POSITIVE_INFINITY;
         }
       }
@@ -777,7 +566,7 @@ describe("SludgeSquadAudio", () => {
       vi.advanceTimersByTime(1000);
       for (const src of fake.bufferSources.slice(seen)) {
         thunder.push({ clip: clipOf(src), at: sec });
-        src.onended?.({} as Event);
+        src.onended?.();
       }
       seen = fake.bufferSources.length;
     }

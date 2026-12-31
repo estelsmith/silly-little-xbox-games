@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createMemoryStorage } from "../../../tests/helpers/memoryStorage.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import { STORAGE_KEY } from "./constants.ts";
 import {
@@ -8,20 +9,6 @@ import {
   recordRoundResult,
   saveHighScores,
 } from "./storage.ts";
-
-function createMemoryStorage(): StorageLike & { readonly store: Map<string, string> } {
-  const store = new Map<string, string>();
-  return {
-    store,
-    getItem: (key) => store.get(key) ?? null,
-    setItem: (key, value) => {
-      store.set(key, value);
-    },
-    removeItem: (key) => {
-      store.delete(key);
-    },
-  };
-}
 
 describe("storage", () => {
   it("returns default record when storage is null, empty, or malformed", () => {
