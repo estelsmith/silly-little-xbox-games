@@ -1,9 +1,9 @@
-import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import {
   attachErrorCollectors,
   enterLauncherFromSplash,
-  launchLauncherCard,
+  getGameCardIndex,
+  launchGameById,
   pressKeyHeld,
   returnToLauncherFromPause,
   waitForAnimationFrames,
@@ -33,15 +33,6 @@ declare global {
     __FAKE_PAD__?: FakePad;
     __CAPTAIN_WAS__?: { at: string; frames: number };
   }
-}
-
-/** Read from the source, so cards added before ours cannot break the test. */
-function cardIndex(): number {
-  const registry = readFileSync(new URL("../src/games/registry.ts", import.meta.url), "utf8");
-  const ids = [...registry.matchAll(/^ {4}id: "([^"]+)"/gm)].map((match) => match[1]);
-  const index = ids.indexOf(GAME_ID);
-  expect(index).toBeGreaterThanOrEqual(0);
-  return index;
 }
 
 async function readState(page: Page): Promise<Record<string, unknown>> {
@@ -207,7 +198,7 @@ test.describe("Tidewrack Rascals Visual Regression", () => {
     const errors = attachErrorCollectors(page);
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
-    await launchLauncherCard(page, cardIndex(), GAME_ID);
+    await launchGameById(page, GAME_ID);
 
     /** Loads a frozen showcase state, dressed for one device. */
     const pose = async (id: string, device = "gamepad"): Promise<Record<string, unknown>> => {
@@ -273,7 +264,7 @@ test.describe("Tidewrack Rascals live input", () => {
     const errors = attachErrorCollectors(page);
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
-    await launchLauncherCard(page, cardIndex(), GAME_ID);
+    await launchGameById(page, GAME_ID);
 
     // Title: New Voyage is focused when nothing is saved.
     await waitForState(page, { phase: "title", device: "keyboardMouse" });
@@ -386,7 +377,7 @@ test.describe("Tidewrack Rascals live input", () => {
     await pressPad(page, PAD.a);
     await waitForScene(page, "launcher");
 
-    const index = cardIndex();
+    const index = getGameCardIndex(GAME_ID);
     for (let row = 0; row < Math.floor(index / 3); row += 1) {
       await pressPad(page, PAD.down);
     }

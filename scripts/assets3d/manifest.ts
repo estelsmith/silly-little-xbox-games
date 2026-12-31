@@ -19,8 +19,11 @@ export interface ResolvedModelManifestEntry {
   readonly maxTriangles: number;
   readonly maxBytes: number;
   readonly maxMaterials: number;
+  readonly maxTextureDimension?: number;
+  readonly maxVramBytes?: number;
   readonly requiredAnimations: readonly string[];
   readonly doubleSidedMaterials: readonly string[];
+  readonly extraHashDeps?: readonly string[];
   readonly params: Readonly<Record<string, unknown>>;
   readonly styleNotes?: string;
 }
@@ -268,6 +271,16 @@ function validateModelEntry(
       ? DEFAULT_MAX_MATERIALS
       : assertPositiveInt(raw["maxMaterials"], `${prefix}.maxMaterials`);
 
+  const maxTextureDimension =
+    raw["maxTextureDimension"] === undefined
+      ? undefined
+      : assertPositiveInt(raw["maxTextureDimension"], `${prefix}.maxTextureDimension`);
+
+  const maxVramBytes =
+    raw["maxVramBytes"] === undefined
+      ? undefined
+      : assertPositiveInt(raw["maxVramBytes"], `${prefix}.maxVramBytes`);
+
   const requiredAnimations: string[] = [];
   if (raw["requiredAnimations"] !== undefined) {
     if (!Array.isArray(raw["requiredAnimations"])) {
@@ -293,6 +306,25 @@ function validateModelEntry(
         throw new Error(`${prefix}.doubleSidedMaterials[${String(i)}] must be a non-empty string`);
       }
       doubleSidedMaterials.push(matName);
+    }
+  }
+
+  const extraHashDeps: string[] = [];
+  if (raw["extraHashDeps"] !== undefined) {
+    if (!Array.isArray(raw["extraHashDeps"])) {
+      throw new Error(`${prefix}.extraHashDeps must be an array of relative file paths`);
+    }
+    for (let i = 0; i < raw["extraHashDeps"].length; i += 1) {
+      const dep = raw["extraHashDeps"][i] as unknown;
+      if (typeof dep !== "string" || dep.trim().length === 0) {
+        throw new Error(`${prefix}.extraHashDeps[${String(i)}] must be a non-empty relative path`);
+      }
+      if (!isContainedRelativePath(dep)) {
+        throw new Error(
+          `${prefix}.extraHashDeps[${String(i)}] ("${dep}") must stay inside the game's assets-src folder`,
+        );
+      }
+      extraHashDeps.push(dep);
     }
   }
 
@@ -328,8 +360,11 @@ function validateModelEntry(
     maxTriangles,
     maxBytes,
     maxMaterials,
+    ...(maxTextureDimension !== undefined ? { maxTextureDimension } : {}),
+    ...(maxVramBytes !== undefined ? { maxVramBytes } : {}),
     requiredAnimations,
     doubleSidedMaterials,
+    ...(extraHashDeps.length > 0 ? { extraHashDeps } : {}),
     params,
     ...(styleNotes !== undefined ? { styleNotes } : {}),
   };

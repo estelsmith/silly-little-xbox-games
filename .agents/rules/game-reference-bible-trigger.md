@@ -37,5 +37,11 @@ sound, and graphical parity of <game>"`), **immediately read and follow**
 - **Mode C — Update / Expand / Re-Score Existing Reference Bible:** Dispatch **only** the domain
   researcher(s)/auditor(s) needed for the missing topics (or only the 2 Codebase Gap Auditors when
   re-scoring after code edits, or full Phase 1–2 on an explicit full refresh), merge new findings &
-  `refs/` non-destructively, re-balance any modified 100-pt rubric(s) in `reference-bible.md`, and
-  stop cleanly with a diff summary of what changed.
+  `refs/` non-destructively, re-balance any modified 100-pt rubric(s) in `reference-bible.md`
+  (updating Section 1 and Section 2 atomically), and stop cleanly with a diff summary of what
+  changed.
+- **Opt-In Cross-Model Independent Reviewer (Opus 5.6 High) — Default OFF:** NEVER invoke
+  automatically. Run ONLY when the user explicitly requests Opus review (e.g., `"have Opus review
+it"`, `"run Opus 5.6 High as an independent reviewer"`, `"cross-model review with Opus"`), via
+  `orchestrator_capabilities` + `delegate_task` targeting `claudeAgent` / `claude-opus-5-6`
+  (`effort: "high"`), with no silent fallback if unavailable.

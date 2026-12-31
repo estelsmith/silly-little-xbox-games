@@ -718,4 +718,102 @@ describe("2D asset pipeline compiler & check mode", () => {
     expect(res.errors.some((e) => e.includes("failed to decode raw source"))).toBe(true);
     expect(res.errors.some((e) => e.includes("Untracked raster asset"))).toBe(false);
   });
+
+  it("ignores audio-only games in assets-src during assets:check", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "slxg-assets-audio-only-"));
+    tempDirs.push(tmpRoot);
+
+    fs.mkdirSync(path.join(tmpRoot, "src", "games", "audio-only-game"), { recursive: true });
+    fs.mkdirSync(path.join(tmpRoot, "assets-src", "audio-only-game"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpRoot, "assets-src", "audio-only-game", "audio.json"),
+      JSON.stringify({ version: 1, gameId: "audio-only-game", clips: [] }),
+      "utf8",
+    );
+
+    const res = await runAssetPipeline({ rootDir: tmpRoot, mode: "check" });
+    expect(res.ok).toBe(true);
+    expect(res.errors).toEqual([]);
+  });
+
+  it("supports --asset filter during build and check without touching sibling assets", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "slxg-assets-filter-"));
+    tempDirs.push(tmpRoot);
+
+    fs.mkdirSync(path.join(tmpRoot, "src", "games", "filter-game"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpRoot, ".prettierrc.json"),
+      JSON.stringify({ semi: true, singleQuote: false, trailingComma: "all", printWidth: 100 }),
+    );
+
+    const frogRaw = path.join(tmpRoot, "assets-src", "filter-game", "frog.raw.png");
+    const logRaw = path.join(tmpRoot, "assets-src", "filter-game", "log.raw.png");
+    await writeTestRawPng(frogRaw, 64, 64, { x: 16, y: 16, w: 32, h: 32 });
+    await writeTestRawPng(logRaw, 64, 64, { x: 12, y: 20, w: 40, h: 24 });
+
+    fs.writeFileSync(
+      path.join(tmpRoot, "assets-src", "filter-game", "manifest.json"),
+      JSON.stringify({
+        version: 1,
+        gameId: "filter-game",
+        assets: [
+          {
+            id: "frog",
+            kind: "sprite",
+            cellSize: [64, 64],
+            chromaKey: { color: "#ff00ff" },
+            frames: [{ name: "idle", source: "frog.raw.png" }],
+          },
+          {
+            id: "log",
+            kind: "sprite",
+            cellSize: [64, 64],
+            chromaKey: { color: "#ff00ff" },
+            frames: [{ name: "idle", source: "log.raw.png" }],
+          },
+        ],
+      }),
+    );
+
+    const fullBuild = await runAssetPipeline({ rootDir: tmpRoot, mode: "build" });
+    expect(fullBuild.ok).toBe(true);
+
+    const outAssetsDir = path.join(tmpRoot, "src", "games", "filter-game", "assets");
+    const frogOut = path.join(outAssetsDir, "frog.png");
+    const logOut = path.join(outAssetsDir, "log.png");
+    const logBytesBefore = fs.readFileSync(logOut);
+
+    // Mutate BOTH raw sources, rebuild ONLY frog with assetFilter
+    await writeTestRawPng(frogRaw, 64, 64, { x: 10, y: 10, w: 44, h: 44 });
+    await writeTestRawPng(logRaw, 64, 64, { x: 8, y: 8, w: 48, h: 48 });
+
+    const filteredBuild = await runAssetPipeline({
+      rootDir: tmpRoot,
+      mode: "build",
+      gameFilter: "filter-game",
+      assetFilter: "frog",
+    });
+    expect(filteredBuild.ok).toBe(true);
+    expect(filteredBuild.games[0]?.assetCount).toBe(1);
+    expect(fs.existsSync(frogOut)).toBe(true);
+    // Sibling log.png must remain untouched
+    expect(fs.readFileSync(logOut).equals(logBytesBefore)).toBe(true);
+
+    // Filtered check on frog passes while unfiltered check catches stale log
+    const checkFrog = await runAssetPipeline({
+      rootDir: tmpRoot,
+      mode: "check",
+      gameFilter: "filter-game",
+      assetFilter: "frog",
+    });
+    expect(checkFrog.ok).toBe(true);
+
+    const checkAll = await runAssetPipeline({
+      rootDir: tmpRoot,
+      mode: "check",
+      gameFilter: "filter-game",
+    });
+    expect(checkAll.ok).toBe(false);
+    expect(checkAll.errors.some((e) => e.includes("log.png"))).toBe(true);
+  });
 });

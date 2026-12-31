@@ -40,29 +40,61 @@ optimize"`, `"review and fix"`, or replies `"fix them all"` / `"fix P0 and P1"` 
    - Run **Phase 1** (if not already done) → **Phase 2 (Parallel Disjoint Fix Fan-Out)** →
      **Phase 3 (Final Verification & Visual Re-Inspection)**.
 
-## Agent Compatibility (Antigravity & Claude Code)
+## Agent Compatibility (Antigravity, Claude Code & Codex)
 
-This skill works identically in both agents. Substitute these placeholders into every template from
+This skill works identically across agents. Substitute these placeholders into every template from
 [references/prompts.md](./references/prompts.md):
 
-| Placeholder / step | Antigravity                                            | Claude Code                                             |
-| ------------------ | ------------------------------------------------------ | ------------------------------------------------------- |
-| Spawn a subagent   | `invoke_subagent` with `TypeName` + `Role`             | `Agent` with `subagent_type` + `description` (the role) |
-| `<AGENT_TYPE>`     | `self` (not the offline, read-only `research` type)    | `general-purpose` (not `fork`, `Explore`, or `Plan`)    |
-| `<READ_TOOL>`      | `read_file`                                            | `Read`                                                  |
-| Live checklist     | `update_steps`                                         | `TaskCreate`/`TaskUpdate` or `TodoWrite`, if available  |
-| `<AUDIT_DIR>`      | `<REPO_ROOT>/.cache/codebase-audits/<slug>-<YYYYMMDD>` | `<REPO_ROOT>/.cache/codebase-audits/<slug>-<YYYYMMDD>`  |
+| Placeholder / step | Antigravity                                            | Claude Code                                             | Codex                                                  |
+| ------------------ | ------------------------------------------------------ | ------------------------------------------------------- | ------------------------------------------------------ |
+| Spawn a subagent   | `invoke_subagent` with `TypeName` + `Role`             | `Agent` with `subagent_type` + `description` (the role) | `spawn_agent`                                          |
+| `<AGENT_TYPE>`     | `self` (not the offline, read-only `research` type)    | `general-purpose` (not `fork`, `Explore`, or `Plan`)    | `default` (worker role)                                |
+| `<READ_TOOL>`      | `read_file`                                            | `Read` _(cannot hear audio)_                            | `read_file` _(cannot hear audio)_                      |
+| Live checklist     | `update_steps`                                         | `TaskCreate`/`TaskUpdate` or `TodoWrite`, if available  | `update_plan`, if available                            |
+| `<AUDIT_DIR>`      | `<REPO_ROOT>/.cache/codebase-audits/<slug>-<YYYYMMDD>` | `<REPO_ROOT>/.cache/codebase-audits/<slug>-<YYYYMMDD>`  | `<REPO_ROOT>/.cache/codebase-audits/<slug>-<YYYYMMDD>` |
 
-**Shared persistence & Claude Code notes:**
+**Shared persistence, Claude Code, Codex & Local-Toolchain notes:**
 
 - Storing reports in `<REPO_ROOT>/.cache/codebase-audits/<slug>-<YYYYMMDD>` keeps them gitignored,
   skipped by Prettier/ESLint, clickable in editors/T3 Code, and reusable if fixes happen in a later
   turn or thread.
-- In Claude Code, launch parallel subagents as multiple `Agent` calls in **one message** with
+- **Claude Code:** Launch parallel subagents as multiple `Agent` calls in **one message** with
   `run_in_background: false`, leaving `model` unset and avoiding `isolation: "worktree"` so disjoint
-  fix shards write into the same working tree.
-- Append to every prompt that runs `yarn verify`, `yarn test:e2e`, or `yarn verify:all`: _"Set the
-  Bash `timeout` to `600000`; the 2-minute default can kill these commands mid-run."_
+  fix shards write into the same working tree. Append to every prompt that runs `yarn verify`,
+  `yarn test:e2e`, `yarn verify:all`, or `yarn perf:gate`: _"Set the Bash `timeout` to `600000`; the
+  2-minute default can kill these commands mid-run."_
+- **Codex & Claude Code audio limitation:** Neither can hear `.mp3`/`.wav` audio directly; rely on
+  `blind_audio_pairs.py audit` / `yarn audio:check` telemetry and report ear-only checks as
+  `NOT VERIFIED BY EAR`.
+- **Missing-Local-Toolchain Escape Hatch:** If optional local tools (`blender`, `ffmpeg`, TangoFlux,
+  ACE-Step MLX) are unavailable, flag asset rebuilds that require them instead of failing silently
+  or fabricating outputs, and keep pure-Node checks (`yarn assets*:check`, `yarn audio:check`)
+  green.
+
+## Opt-In Cross-Model Independent Reviewer (Opus 5.6 High)
+
+> **HARD RULE — Default OFF:** **NEVER invoke automatically** (prevents unintended cross-account
+> token usage). Run this reviewer **ONLY** when the user explicitly requests it (e.g., `"have Opus
+review it"`, `"run Opus 5.6 High as an independent reviewer"`, `"cross-model review with Opus"`).
+
+- **Exact T3 Code Invocation:** Call `orchestrator_capabilities` once per thread, then call
+  `delegate_task` with:
+  ```json
+  {
+    "target": {
+      "providerInstanceId": "claudeAgent",
+      "model": "claude-opus-5-6",
+      "options": { "effort": "high" }
+    }
+  }
+  ```
+- Send a strictly **read-only** review prompt (see `references/prompts.md`) referencing
+  `<AUDIT_DIR>/audit-*.md` and any Phase 2 `git diff`.
+- **No Silent Fallback:** If `claudeAgent` / `claude-opus-5-6` is unavailable, report that clearly
+  to the user—**never** silently switch models or substitute another reviewer.
+- **Audio Honesty:** Opus cannot hear audio directly; supply `blind_audio_pairs.py audit` telemetry
+  and recorded runtime `.wav`/`.mp3` metrics, and accept `VERDICT: NOT VERIFIED BY EAR` for
+  ear-only audio judgment.
 
 ## Coordinator Rules (Non-Negotiable)
 
@@ -86,12 +118,16 @@ This skill works identically in both agents. Substitute these placeholders into 
    - Launch all independent auditors (and later, all independent fixers) in **one parallel turn**
      and wait reactively—never poll.
 4. **Concurrent-Thread Isolation Rule (Critical):**
-   - Before Phase 2 or Phase 3 on a **single-game or scoped audit**, run `git status --short`.
-   - If unrelated games or files have in-progress edits from concurrent threads, **strictly scope**
-     all edits, `yarn prettier --write <OWNED_FILES>`, `yarn eslint <OWNED_FILES>`,
-     `yarn test src/games/<game-id>/`, and `npx playwright test e2e/<game-id>.spec.ts` to the
-     audited scope—NEVER touch or run repo-wide `yarn format` on dirty files belonging to another
-     thread!
+   - **T3 Code worktree-isolated threads** have their own isolated git checkout, so file edits and
+     builds do not collide—still pass unique `PLAYWRIGHT_PORT`, `PLAYWRIGHT_OUT_DIR`,
+     `PLAYWRIGHT_OUTPUT_DIR`, and `PLAYWRIGHT_REPORT_DIR` when running Playwright side-by-side with
+     another thread.
+   - **Shared-checkout threads:** Before Phase 2 or Phase 3 on a **single-game or scoped audit**,
+     run `git status --short`. If unrelated games or files have in-progress edits from concurrent
+     threads, **strictly scope** all edits, `yarn prettier --write <OWNED_FILES>`,
+     `yarn eslint <OWNED_FILES>`, `yarn test src/games/<game-id>/`, and
+     `npx playwright test e2e/<game-id>.spec.ts` to the audited scope—NEVER touch or run repo-wide
+     `yarn format` on dirty files belonging to another thread!
 5. **Live Checklist:** Update the checklist at Phase 1 start and every phase transition:
    - Report-First Mode:
      1. `Discover audit scope and areas`

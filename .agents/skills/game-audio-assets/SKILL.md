@@ -17,13 +17,15 @@ installs; CI-safe pure-Node verification via `yarn audio:check`):
    `yarn audio:setup acestep`) to install isolated Python virtual environments under
    `.cache/audio-tools/` (gitignored).
 2. **Authoring & Generation (local):** Declare clips in `assets-src/<game-id>/audio.json` and place
-   hand-authored `.wav`/`.flac` files—or generate raw `.wav` clips locally via `yarn audio:generate`
-   using **TangoFlux** (SFX, foley, loops, ambience) and **ACE-Step 1.5 MLX** (instrumental music).
+   hand-authored or CC0 `.wav`/`.flac`/`.aiff`/`.ogg`/`.mp3` files—or generate raw `.wav` clips
+   locally via `yarn audio:generate` using **TangoFlux** (SFX, foley, loops, ambience) and
+   **ACE-Step 1.5 MLX** (instrumental music).
 3. **Audition & Mastering (local):** Listen to generated `.wav` / compiled `.mp3` files directly
-   with `read_file`, iterate prompts/seeds/trimming as needed, then run `yarn audio:build` to
-   master with `ffmpeg` (trim, EQ, seamless loop crossfade, fade in/out, EBU R128 loudness or
-   short-transient peak limiting), encode to `src/games/<game-id>/assets/audio/<id>.mp3`, and emit
-   typed `src/games/<game-id>/assets/audio.generated.ts`.
+   with your file-reading tool (`read_file` / `Read`), iterate prompts/seeds/trimming as needed,
+   then run `yarn audio:build` to master with `ffmpeg` (trim, EQ, seamless loop crossfade, fade
+   in/out, EBU R128 loudness or short-transient peak limiting), encode to
+   `src/games/<game-id>/assets/audio/<id>.mp3`, and emit typed
+   `src/games/<game-id>/assets/audio.generated.ts`.
 4. **Verification (CI-safe, enforced in `yarn verify`):** `yarn audio:check` parses compiled `.mp3`
    binaries purely in Node (no `ffmpeg` or Python required in CI), enforces file size & format
    budgets, checks `@source-hash` freshness against `audio.generated.ts`, and blocks untracked
@@ -44,10 +46,11 @@ rejects any audio file not declared in `assets-src/<game-id>/audio.json`.
     or `"action game"` in TangoFlux prompts, or TangoFlux will inject music chords, horns, thunder,
     or voices into your SFX. Describe strictly what you _want_ to hear in pure physical foley terms.
   - For rapid-fire or frequent SFX (footsteps, gunshots, zombie growls), make many takes sharing a
-    `"group"`: 6–8 for automatic fire, 3–4 for slow guns, 6+ footsteps per surface. Create the bank
-    with `variation: "shuffle"` and pass `rateJitter` / `gainJitterDb`.
+    `"group"`: 6–8 for automatic fire, 3–4 for slow guns, 6+ footsteps per surface. `SoundBank` uses
+    `variation: "shuffle"` by default; pass `rateJitter` / `gainJitterDb` when triggering.
   - **Gun Rule (replaces an earlier one that caused "knocking"):** cut guns from CC0 multi-mic
-    recordings, not TangoFlux. Build them as crack (first 30 ms) + **body in `120–500 Hz`** +
+    recordings, not TangoFlux (use `scripts/audio/cc0_helper.py` to slice, trim, and audition CC0
+    takes reproducibly). Build them as crack (first 30 ms) + **body in `120–500 Hz`** +
     controlled low thump + short natural tail, through **one** gentle saturator. Keep `120–500 Hz` at
     `20–45%` of the energy and below `120 Hz` at `<= 30%`. Never scoop `250–750 Hz`, boost `30–85 Hz`,
     add noise as "air", layer synthetic thumps, or match bands to a reference. Pumps, bolts and
@@ -68,7 +71,7 @@ rejects any audio file not declared in `assets-src/<game-id>/audio.json`.
   TangoFlux's VAE works well for ambience, weather, rumbles, and organic textures, but frequently
   produces **band-limited (`< 8 kHz`), blurry, or ringing transients** on crisp firearms, glass,
   reloads, hitmarkers, and punchy melee impacts. Because `audio.json` accepts any `.wav`/`.flac`/
-  `.ogg`/`.mp3` source inside `assets-src/<game-id>/`, choose the right tier instead of settling for
+  `.aiff`/`.ogg`/`.mp3` source inside `assets-src/<game-id>/`, choose the right tier instead of settling for
   one-shot muddy takes:
   1. **Multi-Seed Auditioning (minimum 3 seeds per hero SFX):** Never generate 20+ clips in a single
      blind batch and accept take #1. For hero weapons, hits, vocals, and stingers, test multiple
@@ -79,9 +82,10 @@ rejects any audio file not declared in `assets-src/<game-id>/audio.json`.
      `assets-src/<game-id>/` when used) so attacks stay razor-sharp while tails feel organic.
   3. **Verified CC0 / Public-Domain Dry Studio Foley:** For crisp firearms, mechanical reloads,
      glass, footsteps, and metallic impacts where TangoFlux still sounds band-limited or synthetic,
-     using clean **CC0 / Public-Domain** recorded `.wav` foley (e.g., Kenney, OpenGameArt CC0,
-     Freesound CC0—documenting license/source in `assets-src/<game-id>/README.md`) is explicitly
-     encouraged and compiles identically through `yarn audio:build`.
+     using clean **CC0 / Public-Domain** recorded `.wav`/`.aiff` foley (e.g., Kenney, OpenGameArt CC0,
+     Freesound CC0—slicing cleanly via `scripts/audio/cc0_helper.py` and documenting license/source
+     in `assets-src/<game-id>/README.md`) is explicitly encouraged and compiles identically through
+     `yarn audio:build`.
   - For continuous loops (`kind: "loop"` or `"ambience"`), prompt for steady-state texture without
     sudden starts/stops (e.g., `"steady idling V8 truck engine running smoothly at constant RPM, continuous deep mechanical diesel exhaust rumble"`)
     and generate slightly longer than needed (`6–12s`) so `seamlessLoop: true` has clean material to
@@ -174,6 +178,20 @@ loud. Use it to write the game's **level plan** in the manifest (loudest first: 
 guns, automatic guns, other people's guns, voices, impacts, reloads, footsteps, casings) and keep
 runtime gains near 1. A mono clip played without a panner comes out 3 dB louder than its file.
 
+### Additional Optional Manifest Fields
+
+- **Source formats:** `source` accepts `.wav`, `.flac`, `.aiff`, `.ogg`, or `.mp3` inside
+  `assets-src/<game-id>/`.
+- **Trimming & timing:** `trimStartSec` (non-negative seconds skipped from the start before
+  `trimSilence` / `maxDurationSec`), `playbackRate` (`0.25..4.0` resampling/pitch shift during
+  mastering; remember never to clone distinct weapon classes via `playbackRate`).
+- **EQ & filtering:** `highpassHz` (positive Hz), `lowpassHz` (positive Hz, must be `> highpassHz`;
+  keep omitted or `>= 11000` on crisp SFX), `lowShelfDb` (`-12..12` dB), `highShelfDb`
+  (`-12..12` dB).
+- **Generator tuning (`generator.*`):** `guidanceScale` (positive CFG scale) and `negativePrompt`
+  (string; supported by ACE-Step—remember TangoFlux ignores negative conditioning, so keep TangoFlux
+  prompts strictly positive).
+
 ### Mastering Defaults by `kind`
 
 | Field             | `sfx`         | `loop`          | `ambience`      | `music`         | `ir`          |
@@ -207,8 +225,9 @@ yarn audio:generate --game <game-id>
 
 - Skips clips whose raw `source` file already exists; pass `--force` (and optionally `--asset <id>`)
   to regenerate a specific clip with a refined prompt or seed.
-- **Always audition generated `.wav` clips using `read_file` in small batches (`<= 3–4` audio files
-  per turn)** before mastering—never batch 10–15 clips into a single turn—to verify:
+- **Always audition generated `.wav` clips using your file-reading tool (`read_file` / `Read`) in
+  small batches (`<= 3–4` audio files per turn)** before mastering—never batch 10–15 clips into a
+  single turn—to verify:
   - No unwanted speech, vocal artifacts, clicks, metallic ringing, or abrupt cutoffs.
   - Appropriate energy, crispness (not muffled/under-a-blanket), genre tone, and length for the
     gameplay event.
@@ -222,13 +241,13 @@ yarn audio:build --game <game-id>
 
 (Or scope to one clip during iteration: `yarn audio:build --game <game-id> --asset <id>`.)
 
-Audition compiled `src/games/<game-id>/assets/audio/<id>.mp3` files with `read_file` (`<= 3–4`
-clips per turn, side-by-side with reference `.mp3` clips when available) to verify trimming,
-loudness balance, spectral crispness, and loop smoothness. Then record the **running game** and run the objective audit on
-both the bank and the recording:
+Audition compiled `src/games/<game-id>/assets/audio/<id>.mp3` files with your file-reading tool
+(`read_file` / `Read`, `<= 3–4` clips per turn, side-by-side with reference `.mp3` clips when
+available) to verify trimming, loudness balance, spectral crispness, and loop smoothness. Then
+record the **running game** and run the objective audit on both the bank and the recording:
 
 ```bash
-node scripts/audio/cli.ts record --url http://127.0.0.1:<port>/ --scenario <fight.mjs> --out <dir>
+yarn audio:record --url http://127.0.0.1:<port>/ --scenario <fight.mjs> --out <dir>
 python3 .agents/skills/game-reference-bible/scripts/blind_audio_pairs.py audit --game <game-id> --combat <dir>/<name>.wav
 ```
 
@@ -244,15 +263,21 @@ Import `AUDIO_ASSET_LIST` from `./assets/audio.generated.ts` and instantiate `So
   `bank.attachContext(ctx)` and `void bank.preload(ctx)` (never close a shared `AudioContext`).
 - **Always pass `priorityIds`** to `new SoundBank(AUDIO_ASSET_LIST, { priorityIds: [...] })` for any
   game with `> 15` clips (listing UI focus/confirm, primary weapons, hit feedback, and active hub
-  music first) so core combat cues decode immediately instead of falling back to crude procedural
-  oscillator beeps during initial preload.
-- Play one-shots with `bank.playClip("id", { pan, rateJitter: 0.06, sendToReverb: 0.15, cooldownSec: 0.06 })`
-  or round-robin groups with `bank.playGroup("shotgun", { rateJitter: 0.05 })`.
-- Crossfade music with `bank.setMusicTrack("chase-theme", 1.2)` and modulate continuous loops with
-  `bank.syncLoop("v8-engine-loop", { active: true, gain: 0.6, playbackRate: 1.25, lowpassHz: 3200 })`.
-- Set `limiter: { ceilingDb: -1.5, thresholdDb: -3.5 }` for a hard output ceiling, then lower the mix
-  until a busy fight records at about `-16..-20 LUFS` with the limiter hardly working. Banks without
-  the option keep their old compressor plus a soft bend above `-3.5 dBFS`.
+  music first) so core combat cues decode immediately and are ready as soon as gameplay begins.
+- **Staged Preload & Memory Eviction:** For large banks across multiple biomes/missions, decode only
+  what the active scene needs via `await bank.preload(ctx, { onlyIds: [...] })` and release unused
+  `AudioBuffer`s with `bank.evict(ids)` when transitioning zones so Xbox WebView2 RAM stays lean.
+- **Safe Defaults (`limiter` & `variation: "shuffle"` ON by default):** `SoundBank` enables a hard
+  output ceiling limiter and non-repeating `"shuffle"` take variation by default. Tune the ceiling
+  with `limiter: { ceilingDb: -1.5, thresholdDb: -3.5 }`, and lower the mix until a busy fight
+  records around `-16..-20 LUFS` with the limiter barely engaging. Pass `limiter: false` or
+  `variation: "cycle"` only when you explicitly need to opt out.
+- Play one-shots with `bank.playClip("id", { pan, rateJitter: 0.06, detuneCents: 0, delaySec: 0, sendToReverb: 0.15, cooldownSec: 0.06 })`
+  or round-robin groups with `bank.playGroup("shotgun", { rateJitter: 0.05, gainJitterDb: 1.0 })`.
+- Crossfade music with `bank.setMusicTrack("chase-theme", 1.2)`, modulate continuous loops with
+  `bank.syncLoop("v8-engine-loop", { active: true, gain: 0.6, playbackRate: 1.25, lowpassHz: 3200 })`,
+  and adjust mix buses or pause/underwater muffling with `bank.setBusVolumes({ master, sfx, ambience, music, reverbWet })`,
+  `bank.setAmbienceVolume(gain)`, and `bank.setMasterLowpassHz(hz, rampSeconds)`.
 - For sounds in the world, fall off `gain`, `lowpassHz` and reverb send with distance, skip inaudible
   ones, and cap crowds with `maxGroupConcurrent` / `groupCooldownSec`. `resumeMusic: true` continues a
   track where it stopped instead of restarting it.
@@ -260,8 +285,8 @@ Import `AUDIO_ASSET_LIST` from `./assets/audio.generated.ts` and instantiate `So
 - Always call `bank.detachContext()` / `bank.dispose()` in `onDeactivate()` / `onDispose` so idle
   buses and loops never stay connected on the shared audio thread.
 - Because `playClip()` / `playGroup()` / `syncLoop()` return `false` while preloading or if a
-  buffer is unavailable, preload what a mission needs before it starts. Do not fall back to
-  oscillator beeps in normal play.
+  buffer is unavailable, preload what a mission needs before it starts (prioritizing core cues with
+  `priorityIds` or `onlyIds`). Never fall back to procedural oscillator beeps in normal play.
 
 ### 5. Verify Before Finishing
 

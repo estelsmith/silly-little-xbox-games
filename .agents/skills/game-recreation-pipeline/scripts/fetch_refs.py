@@ -15,8 +15,10 @@ Validates real PNG/JPEG/WebP magic bytes and pixel dimensions for every saved fi
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import re
+import socket
 import struct
 import sys
 import unicodedata
@@ -27,6 +29,10 @@ from pathlib import Path
 
 USER_AGENT = "Mozilla/5.0 (compatible; SillyLittleXboxGames-GameResearcher/1.0)"
 XBOX_MS_CV = "DGU1mcuYo0WMMp+F.1"
+STEAM_NON_BASE_RE = re.compile(
+    r"\b(?:soundtrack|ost|dlc|demo|prologue|artbook|art book|season pass|expansion|"
+    r"bundle|supporter pack|playtest|dedicated server|mod tools|sdk|test server|beta)\b"
+)
 
 
 def fetch_bytes(url: str, timeout: int = 20) -> bytes:
@@ -121,6 +127,26 @@ def normalize_url(uri: str) -> str:
     return uri
 
 
+def pick_best_steam_item(items: list[dict], query: str) -> dict:
+    q_norm = normalize_text(query)
+    q_tokens = set(q_norm.split())
+    query_wants_non_base = bool(STEAM_NON_BASE_RE.search(q_norm))
+
+    def score(pair: tuple[int, dict]) -> tuple[int, int, int, int, int, int, int]:
+        idx, item = pair
+        t_norm = normalize_text(str(item.get("name") or ""))
+        t_tokens = set(t_norm.split())
+        is_non_base = 1 if (not query_wants_non_base and STEAM_NON_BASE_RE.search(t_norm)) else 0
+        is_non_app = 0 if item.get("type", "app") == "app" else 1
+        exact_match = 0 if (q_norm and t_norm == q_norm) else 1
+        substr_match = 0 if (q_norm and (q_norm in t_norm or (q_tokens and q_tokens <= t_tokens))) else 1
+        overlap_penalty = -len(q_tokens & t_tokens)
+        extra_len = abs(len(t_norm) - len(q_norm)) if q_norm else 0
+        return (is_non_base, is_non_app, exact_match, substr_match, overlap_penalty, extra_len, idx)
+
+    return min(enumerate(items), key=score)[1]
+
+
 def resolve_steam_urls(appid: int | None, query: str | None) -> tuple[str, str, list[str]]:
     found_name = query
     if appid is None:
@@ -131,8 +157,9 @@ def resolve_steam_urls(appid: int | None, query: str | None) -> tuple[str, str, 
         items = data.get("items") or []
         if not items:
             raise RuntimeError(f"No Steam Store results found for {query!r}")
-        appid = int(items[0]["id"])
-        found_name = str(items[0].get("name") or query)
+        best = pick_best_steam_item(items, query)
+        appid = int(best["id"])
+        found_name = str(best.get("name") or query)
 
     payload = fetch_json(
         f"https://store.steampowered.com/api/appdetails?appids={appid}&l=english&cc=US"
@@ -153,7 +180,7 @@ def resolve_steam_urls(appid: int | None, query: str | None) -> tuple[str, str, 
     return f"steam:{appid}", name, urls
 
 
-def extract_xbox_screenshots(product: dict) -> tuple[str, list[str]]:
+def extract_xbox_screenshots_with_kind(product: dict) -> tuple[str, list[str], bool]:
     loc = (product.get("LocalizedProperties") or [{}])[0]
     title = str(loc.get("ProductTitle") or product.get("ProductId") or "xbox-game")
     images = loc.get("Images") or []
@@ -177,8 +204,14 @@ def extract_xbox_screenshots(product: dict) -> tuple[str, list[str]]:
         return out
 
     shots = build_urls({"Screenshot"})
-    if not shots:
-        shots = build_urls({"SuperHeroArt", "TitledHeroArt", "FeaturePromotionalSquareArt"})
+    if shots:
+        return title, shots, True
+    fallback = build_urls({"SuperHeroArt", "TitledHeroArt", "FeaturePromotionalSquareArt"})
+    return title, fallback, False
+
+
+def extract_xbox_screenshots(product: dict) -> tuple[str, list[str]]:
+    title, shots, _ = extract_xbox_screenshots_with_kind(product)
     return title, shots
 
 
@@ -191,15 +224,16 @@ def pick_best_xbox_product(payload: dict, query: str | None) -> dict:
     q_tokens = set(q_norm.split())
 
     def score(prod: dict) -> tuple[int, int, int, int, int]:
-        title, shots = extract_xbox_screenshots(prod)
+        title, shots, has_real_shots = extract_xbox_screenshots_with_kind(prod)
         t_norm = normalize_text(title)
         t_tokens = set(t_norm.split())
-        has_shots = 0 if shots else 1
+        # Prefer real Xbox Screenshot entries (0) over fallback key art (1) over no images (2).
+        media_tier = 0 if (shots and has_real_shots) else (1 if shots else 2)
         exact_match = 0 if (q_norm and t_norm == q_norm) else 1
         substr_match = 0 if (q_norm and (q_norm in t_norm or (q_tokens and q_tokens <= t_tokens))) else 1
         extra_len = abs(len(t_norm) - len(q_norm)) if q_norm else 0
         rank = rank_order.get(str(prod.get("ProductId") or "").upper(), 999)
-        return (has_shots, exact_match, substr_match, extra_len, rank)
+        return (media_tier, exact_match, substr_match, extra_len, rank)
 
     return min(products, key=score)
 
@@ -235,35 +269,53 @@ def resolve_xbox_urls(product_id: str | None, query: str | None) -> tuple[str, s
 def download_verified_images(
     urls: list[str], out_dir: Path, slug: str, limit: int, min_width: int = 320
 ) -> list[dict]:
-    selected = pick_even_subset(urls, max(1, limit))
+    target = max(1, limit)
+    deduped = list(dict.fromkeys(urls))
+    primary = pick_even_subset(deduped, target)
+    primary_set = set(primary)
+    ordered = primary + [u for u in deduped if u not in primary_set]
+
     out_dir.mkdir(parents=True, exist_ok=True)
     saved: list[dict] = []
-    for idx, shot_url in enumerate(selected, start=1):
+    for attempt_idx, shot_url in enumerate(ordered, start=1):
+        if len(saved) >= target:
+            break
         try:
             raw = fetch_bytes(shot_url)
-        except urllib.error.URLError as err:
-            print(f"WARN: failed to fetch #{idx} ({shot_url}): {err}", file=sys.stderr)
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            socket.timeout,
+            http.client.HTTPException,
+            ConnectionResetError,
+            OSError,
+        ) as err:
+            print(f"WARN: failed to fetch candidate #{attempt_idx} ({shot_url}): {err}", file=sys.stderr)
             continue
 
         info = detect_image_info(raw)
         if info is None:
-            print(f"WARN: skipped non-image response for #{idx} ({shot_url})", file=sys.stderr)
+            print(
+                f"WARN: skipped non-image response for candidate #{attempt_idx} ({shot_url})",
+                file=sys.stderr,
+            )
             continue
 
         ext, width, height = info
         if width and width < min_width:
             print(
-                f"WARN: skipped tiny image ({width}x{height}) for #{idx} ({shot_url})",
+                f"WARN: skipped tiny image ({width}x{height}) for candidate #{attempt_idx} ({shot_url})",
                 file=sys.stderr,
             )
             continue
 
-        filename = f"{idx:02d}-{slug}-ref.{ext}"
+        save_idx = len(saved) + 1
+        filename = f"{save_idx:02d}-{slug}-ref.{ext}"
         dest = out_dir / filename
         dest.write_bytes(raw)
         saved.append(
             {
-                "index": idx,
+                "index": save_idx,
                 "path": str(dest.resolve()),
                 "width": width,
                 "height": height,
@@ -278,14 +330,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Download verified game reference screenshots from Xbox Store, Steam, or public URLs."
     )
-    group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--auto", type=str, help="Auto-search Steam and Xbox Store by game name")
-    group.add_argument("--steam-appid", type=int, help="Steam App ID (e.g. 3164500)")
-    group.add_argument("--steam-search", type=str, help="Search Steam Store by game name")
-    group.add_argument("--xbox-id", type=str, help="Xbox / Microsoft Store ProductId (e.g. BW9TFFJ50MKV)")
-    group.add_argument("--xbox-search", type=str, help="Search Xbox / Microsoft Store by game name")
-    group.add_argument("--urls", nargs="+", help="One or more public image URLs to download & verify")
-    group.add_argument("--urls-file", type=Path, help="Text file with one public image URL per line")
+    store_group = parser.add_mutually_exclusive_group(required=False)
+    store_group.add_argument("--auto", type=str, help="Auto-search Steam and Xbox Store by game name")
+    store_group.add_argument("--steam-appid", type=int, help="Steam App ID (e.g. 3164500)")
+    store_group.add_argument("--steam-search", type=str, help="Search Steam Store by game name")
+    store_group.add_argument("--xbox-id", type=str, help="Xbox / Microsoft Store ProductId (e.g. BW9TFFJ50MKV)")
+    store_group.add_argument("--xbox-search", type=str, help="Search Xbox / Microsoft Store by game name")
+    parser.add_argument("--urls", nargs="+", help="One or more public image URLs to download & verify")
+    parser.add_argument("--urls-file", type=Path, help="Text file with one public image URL per line")
 
     parser.add_argument(
         "--prefer",
@@ -297,6 +349,21 @@ def main() -> int:
     parser.add_argument("--out", type=Path, required=True, help="Output directory for reference screenshots")
     parser.add_argument("--limit", type=int, default=8, help="Max screenshots to download (default: 8)")
     args = parser.parse_args()
+
+    has_store = any(
+        [
+            bool(args.auto),
+            args.steam_appid is not None,
+            bool(args.steam_search),
+            bool(args.xbox_id),
+            bool(args.xbox_search),
+        ]
+    )
+    has_urls = bool(args.urls or args.urls_file)
+    if has_store and has_urls:
+        parser.error("cannot combine store lookup flags with --urls / --urls-file")
+    if not has_store and not has_urls:
+        parser.error("must specify a store lookup flag (--auto/--steam-*/--xbox-*) or --urls / --urls-file")
 
     try:
         if args.steam_appid is not None or args.steam_search:

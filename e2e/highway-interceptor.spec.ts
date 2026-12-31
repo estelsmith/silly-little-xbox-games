@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import {
   attachErrorCollectors,
   enterLauncherFromSplash,
-  launchLauncherCard,
+  launchGameById,
   pressKeyHeld,
   returnToLauncherFromPause,
   waitForAnimationFrames,
@@ -17,8 +17,7 @@ test.describe("Highway Interceptor Visual Regression", () => {
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
 
-    // Select Card 2 (Highway Interceptor) and launch
-    await launchLauncherCard(page, 1, "highway-interceptor");
+    await launchGameById(page, "highway-interceptor");
 
     // 1. Deterministic Coastal Pursuit Showcase:
     //    Player Interceptor with Roof Rockets, firing twin MGs, oil slick & smoke trail,

@@ -21,6 +21,8 @@ export function mountHellbreaker(
     gameId: GAME_ID,
     // Storm-slate sky (#3A414A)
     clearColor: new Color4(58 / 255, 65 / 255, 74 / 255, 1),
+    // The scene renders into an HDR DefaultRenderingPipeline, so a 4x MSAA default backbuffer is unused.
+    antialias: false,
     engineFactory: options.engineFactory,
     setup({ scene, canvas, fittedWidth, fittedHeight }) {
       const controller = new HellbreakerSceneController({

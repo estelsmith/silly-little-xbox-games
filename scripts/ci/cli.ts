@@ -6,7 +6,10 @@ import {
   buildVerifyLanes,
   isUsableGitRef,
   isVerifyLaneId,
+  normalizeRepoPath,
   resolveVerifyPlan,
+  shouldForceBuild,
+  SIM_TEST_FILTER,
   VERIFY_LANE_IDS,
   type VerifyCommandSpec,
   type VerifyLaneId,
@@ -19,6 +22,7 @@ interface ParsedCliArgs {
   readonly headRef: string;
   readonly forceFull: boolean;
   readonly includeBuild: boolean;
+  readonly explicitBuildFlag: boolean;
   readonly tscCacheFile?: string;
   readonly vitestMaxWorkers?: number;
   /** Lanes to run, so CI can spread them over several jobs. */
@@ -40,6 +44,7 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
   let headRef = "HEAD";
   let forceFull = false;
   let includeBuild = true;
+  let explicitBuildFlag = false;
   let tscCacheFile: string | undefined;
   let vitestMaxWorkers: number | undefined;
   let laneIds: readonly VerifyLaneId[] = VERIFY_LANE_IDS;
@@ -65,8 +70,10 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
       forceFull = true;
     } else if (arg === "--build") {
       includeBuild = true;
+      explicitBuildFlag = true;
     } else if (arg === "--no-build") {
       includeBuild = false;
+      explicitBuildFlag = false;
     } else if (arg === "--tsc-cache") {
       const next = argv[i + 1];
       if (!next) {
@@ -104,6 +111,7 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
     headRef,
     forceFull,
     includeBuild,
+    explicitBuildFlag,
     ...(tscCacheFile !== undefined ? { tscCacheFile } : {}),
     ...(vitestMaxWorkers !== undefined ? { vitestMaxWorkers } : {}),
     laneIds,
@@ -121,6 +129,26 @@ function listExistingGameIds(rootDir: string): string[] {
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
     .sort();
+}
+
+function findSimTestFilesInGame(rootDir: string, gameId: string): string[] {
+  const gameDir = path.join(rootDir, "src", "games", gameId);
+  if (!fs.existsSync(gameDir)) {
+    return [];
+  }
+  const found: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath);
+      } else if (entry.isFile() && entry.name.endsWith(SIM_TEST_FILTER)) {
+        found.push(normalizeRepoPath(path.relative(rootDir, fullPath)));
+      }
+    }
+  };
+  walk(gameDir);
+  return found.sort();
 }
 
 function readChangedFilesFromGit(
@@ -306,16 +334,27 @@ async function main(): Promise<void> {
     fs.mkdirSync(path.dirname(resolvedCachePath), { recursive: true });
   }
 
+  const githubEventName = process.env["GITHUB_EVENT_NAME"];
+  const forceBuild = shouldForceBuild({
+    explicitBuildFlag: parsed.explicitBuildFlag,
+    ...(githubEventName !== undefined ? { githubEventName } : {}),
+  });
+
   const lanes = buildVerifyLanes(plan, {
     includeBuild: parsed.includeBuild,
+    forceBuild,
     ...(parsed.tscCacheFile ? { tscCacheFile: parsed.tscCacheFile } : {}),
     ...(parsed.vitestMaxWorkers !== undefined ? { vitestMaxWorkers: parsed.vitestMaxWorkers } : {}),
     pathExists: (relPath) => fs.existsSync(path.join(rootDir, relPath)),
+    findSimTestFiles: (gameId) => findSimTestFilesInGame(rootDir, gameId),
   }).filter((lane) => parsed.laneIds.includes(lane.id));
 
   console.log(`[verify] Mode: ${plan.mode.toUpperCase()} — ${plan.reason}`);
   if (plan.changedGames.length > 0) {
     console.log(`[verify] Changed game(s): ${plan.changedGames.join(", ")}`);
+  }
+  if (plan.docsOnly && parsed.includeBuild && !forceBuild) {
+    console.log("[verify] Docs-only change: skipping vite build");
   }
 
   if (parsed.dryRun) {

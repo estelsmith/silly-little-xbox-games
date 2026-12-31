@@ -35,9 +35,14 @@ Never commit raw uncompiled PNG/WebP/JPG files directly inside `src/games/<game-
 
 ### 2. Generate or Place Raw Frames in `assets-src/<game-id>/`
 
+- **Procedural / Scripted Sprite Generators:** If you author sprites or pixel art via a procedural
+  generator script (e.g., Node/`sharp`, Python/Pillow, or SVG rasterizer), commit the generator
+  script inside `assets-src/<game-id>/` alongside its raw frames and `manifest.json`—never leave
+  generator scripts stranded in gitignored `.cache/`.
+
 **If you have no image-generation tool (e.g., Claude Code):** use raw frames the user supplies, or draw
 each pose as SVG on the chroma-key backdrop and rasterize it to `<id>-<pose>.raw.png` with the repo's
-`sharp` dependency. If the art needs a painterly look SVG cannot deliver, ask the user to supply
+`sharp` dependency (keeping the script inside `assets-src/<game-id>/`). If the art needs a painterly look SVG cannot deliver, ask the user to supply
 frames instead of settling for weak art. The backdrop, margin, camera, and outline rules below still
 apply.
 
@@ -113,8 +118,10 @@ Run the full verification gate:
 yarn verify:all
 ```
 
-`yarn assets:check` (included in `yarn verify`) enforces manifest validity, byte-for-byte
-determinism, alpha sanity, edge-clipping checks, byte budgets, and zero untracked raster files.
+`yarn assets:check` (included in `yarn verify`) enforces manifest validity, decoded-RGBA pixel
+determinism (`±1` per-channel tolerance in `scripts/assets/compiler.ts` to allow lossless encoder
+variance while catching any visual drift), alpha sanity, edge-clipping checks, sheet dimension and
+VRAM/byte budgets, and zero untracked raster files.
 If visual appearance changed intentionally, update Playwright baselines with
 `yarn playwright test e2e/<game>.spec.ts --update-snapshots=all` (using `=all` ensures small
 sprite changes below `maxDiffPixelRatio` still overwrite the golden PNG) and visually inspect

@@ -1,12 +1,13 @@
 import { expect, test } from "@playwright/test";
 import {
+  assertBabylonDisposed,
   attachErrorCollectors,
   enterLauncherFromSplash,
-  launchLauncherCard,
+  launchGameById,
   pressKeyHeld,
   waitForAnimationFrames,
   waitForAppReady,
-  waitForScene,
+  waitForBabylonCanvas,
 } from "./helpers.ts";
 
 test.describe("Teardown (3D Babylon.js)", () => {
@@ -18,16 +19,8 @@ test.describe("Teardown (3D Babylon.js)", () => {
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
 
-    // Select Card 13 (Teardown, index 12 in 3-column scrollable launcher grid) and launch
-    await launchLauncherCard(page, 12, "teardown", 3);
-
-    const babylonCanvas = page.locator(
-      'canvas[data-game-runtime="babylon"][data-game-id="teardown"]',
-    );
-    await expect(babylonCanvas).toBeVisible();
-    const box = await babylonCanvas.boundingBox();
-    expect(box?.width).toBe(1280);
-    expect(box?.height).toBe(720);
+    await launchGameById(page, "teardown");
+    await waitForBabylonCanvas(page, "teardown");
 
     // Wait for progressive loading overlay and all 12 compiled 3D .glb models to finish loading
     await page.waitForFunction(
@@ -332,11 +325,7 @@ test.describe("Teardown (3D Babylon.js)", () => {
       window.__GAME_DEBUG__?.getActive()?.actions?.["setInputMode"]?.(null);
     });
     await page.locator('[data-victory-action="launcher"]').click();
-    await waitForScene(page, "launcher");
-    await page.waitForFunction(() => window.__GAME_DEBUG__?.getActive() === null, undefined, {
-      timeout: 5_000,
-    });
-    await expect(babylonCanvas).toHaveCount(0);
+    await assertBabylonDisposed(page, "teardown");
 
     // Verify Excalibur Launcher stays responsive after returning
     await pressKeyHeld(page, "ArrowLeft");

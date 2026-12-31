@@ -27,6 +27,8 @@ export function mountPrimalSurvival(
   return mountBabylonGame(container, context, {
     gameId: GAME_ID,
     clearColor: new Color4(0.169, 0.475, 0.82, 1),
+    // The scene renders into an HDR DefaultRenderingPipeline with FXAA, so a 4x MSAA default backbuffer is unused.
+    antialias: false,
     engineFactory: options.engineFactory,
     setup({ scene, canvas, fittedWidth, fittedHeight }) {
       const controller = new PrimalSceneController({

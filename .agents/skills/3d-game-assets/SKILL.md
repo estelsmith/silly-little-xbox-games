@@ -79,6 +79,30 @@ Place source files under `assets-src/<game-id>/models/`:
 - **Existing `.blend` or Raw `.glb`/`.gltf`:** Reference it as `source` in `models.json`, and
   optionally attach an `editScript` (`.py` defining `edit_model(bpy, params)`) to recolor materials,
   swap/remove sub-meshes, merge geometry, or tune shading before export.
+- **Image-to-3D via Hunyuan3D-2.1-mlx (Hero Organic / Complex Props & Creatures):** For organic
+  creatures, characters, or complex sculpted props where procedural `bmesh` alone is too simple,
+  generate clean concept art on a flat neutral backdrop and run **Hunyuan3D-2.1-mlx** locally to
+  produce a raw `.glb` in `assets-src/<game-id>/models/`. Always clean, decimate, re-orient, fix
+  materials/UVs, and normalize scale/pivot via an `editScript` (or wrapper `.py`) using the shared
+  cleanup helpers below, and enable `"textureCompression": "auto"` in `models.json` before
+  compiling with `yarn assets3d:build`.
+- **Skeletal Auto-Rigging Best Practices:** **Avoid `ARMATURE_AUTO`** (`bpy.ops.object.parent_set(type='ARMATURE_AUTO')`)—Blender's
+  heat-bone weighting frequently fails on non-manifold, multi-part, or AI-generated meshes and leaks
+  weights across limbs. Instead, use deterministic capsule/distance skinning via
+  `scripts/assets3d/helpers/auto_rig.py`, author named NLA animation clips (`idle`, `walk`, `run`,
+  `attack`, etc.), and declare `"exportAnimations": true` plus `"requiredAnimations": [...]` in
+  `models.json`.
+- **Shared Blender Python Helpers (`scripts/assets3d/helpers/`):** Import these reusable modules
+  from your `.py` generators and `editScript`s (and list any custom local helper files in
+  `extraHashDeps` when needed so `@source-hash` tracks edits):
+  - `ai_mesh_cleanup.py`: Mesh cleanup, loose-part/degenerate-face removal, decimation, orientation,
+    and material/texture normalization for Hunyuan3D-2.1-mlx and other imported `.glb` meshes.
+  - `pbr_textures.py`: Procedural PBR texture generation, UV unwrapping, and albedo/normal/roughness
+    baking helpers.
+  - `speedtree_foliage.py`: Layered branch clusters, canopy foliage cards, outward vertex-normal
+    smoothing, and `doubleSidedMaterials`-ready leaf meshes.
+  - `auto_rig.py`: Deterministic capsule skinning + NLA clip authoring for rigged characters and
+    creatures without `ARMATURE_AUTO`.
 
 ### 2. Declare the Model in `assets-src/<game-id>/models.json`
 
@@ -144,8 +168,21 @@ Import the generated descriptor from `./assets/models.generated.ts` and wrap it 
 - Importing `src/shared/modelAssets.ts` automatically registers `@babylonjs/loaders/glTF/2.0/glTFLoader`,
   `KHR_materials_emissive_strength`, and `KHR_texture_basisu` (with self-hosted `public/ktx2/`
   transcoders) while keeping `@babylonjs/loaders` lazily code-split out of the launcher and 2D games.
-- Call `await model.ensureLoaded()` once per scene, then `model.instantiate({ namePrefix, maxSimultaneousLights: 4, freezeWorldMatrix })`
-  for cheap repeated instances.
+- **Set `maxSimultaneousLights` on `createManagedModelAsset(...)`, NOT on `model.instantiate(...)`:**
+  Pass `{ maxSimultaneousLights: 4 }` to `createManagedModelAsset(asset, scene, { maxSimultaneousLights: 4 })`,
+  call `await model.ensureLoaded()` once per scene, then call `model.instantiate({ namePrefix, freezeWorldMatrix })`
+  for cheap GPU instancing. **Warning:** passing a differing `maxSimultaneousLights` to
+  `model.instantiate(...)` forces `doNotInstantiate: true` (deep mesh cloning + cloned material
+  variants) because Babylon `InstancedMesh` shares its source mesh's material, silently breaking
+  instancing and inflating draw calls!
+- **Textureless PBR Optimization & Material Freezing (`createManagedModelAsset` options):**
+  - `optimizeTexturelessPbr` (defaults to `true` when using the default glTF loader): automatically
+    converts untextured solid-color glTF `PBRMaterial`s into deduplicated scene-level
+    `StandardMaterial`s to eliminate PBR shader compilation and BRDF LUT overhead. Pass
+    `{ optimizeTexturelessPbr: false }` to opt out on untextured metallic/IBL meshes that need full
+    PBR environment reflections.
+  - `freezeMaterials`: `true` freezes all converted `StandardMaterial`s, `false` freezes none, and
+    `undefined` (default) freezes only pure-emissive unlit materials (`disableLighting = true`).
 - Always call `instance.dispose()` and `model.dispose()` in the Babylon scene's `onDispose` hook.
 
 ### 5. Verify Before Finishing

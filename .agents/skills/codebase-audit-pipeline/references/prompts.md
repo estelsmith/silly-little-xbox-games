@@ -42,10 +42,15 @@ main-thread budget, RDNA 2 GPU at up to `1920×1080`, and locked 60 FPS pacing).
      Web Workers, `GameDebugHandle` registration, pointer lock, `canvas.style.cursor`,
      `setMouseRightAsTriggerLeft`, and `isDebugPanelPaused`.
    - Dual-input (`src/shared/input.ts`) compliance: deadzones, rising-edge latches, pause/unpause
-     confirm bleed, KBM/Xbox glyph accuracy, no forbidden raw input APIs.
-   - Simulation safety: double-processing killed/inactive pooled entities, unchecked mutation return
-     values, `NaN`/`Infinity`/huge-`dt`/divide-by-zero edge cases, arena bounds clamping, softlocks,
-     monotonic `worldRevision` cache invalidation across reset/load, headless `gameContracts.test.ts`
+     confirm bleed, **KBM sprint/modifier chord collisions** (e.g., `Shift` + `WASD`/interact/
+     crouch/aim), KBM/Xbox glyph accuracy, no forbidden raw input APIs.
+   - Simulation, save/load & 3D combat safety: double-processing killed/inactive pooled entities,
+     unchecked mutation return values, `NaN`/`Infinity`/huge-`dt`/divide-by-zero edge cases, arena
+     bounds clamping, softlocks, **save/load round-trip invariants** (empty/zero-count items,
+     airborne reload, stack/count caps, monotonic `worldRevision` cache invalidation across
+     reset/load), **3D wall-occlusion & verticality combat math** (solid wall LOS checks + vertical
+     Y-delta handling so shots/melee/AI never pierce walls or floors), live skeletal/sub-part
+     articulation telemetry when 3D animated models exist, and headless `gameContracts.test.ts`
      safety.
 2. **60 FPS Performance & Frame Pacing:**
    - Per-frame heap allocations inside `update()` / `sync()` / `onPostDraw()` (new `Vector3`,
@@ -53,15 +58,28 @@ main-thread budget, RDNA 2 GPU at up to `1920×1080`, and locked 60 FPS pacing).
    - Redundant DOM `innerHTML` rebuilds, layout thrashing, or style/text mutations when HUD state
      has not changed.
    - **If 3D Babylon.js:**
-     - `StandardMaterial`/`PBRMaterial` `maxSimultaneousLights` set explicitly per mesh (default 4;
+     - **Progressive Cold-Load & Shader Warmup:** Verify `src/shared/babylonLoading.ts`
+       (`createBabylonStartupSession`, `BabylonLoadingOverlay`, `runConcurrentQueue`,
+       `runWideFovShaderWarmup`, `muteSceneForLoading`, `createFrameYielder`) keeps `coldLoadMs <=
+5,000 ms` with `0` post-load shader-compile freezes during the first 5s of gameplay, and that
+       biome/atmosphere/lighting swaps wrap material edits in `scene.blockMaterialDirtyMechanism =
+true` (restored in `finally`).
+     - **Material & Pipeline Hygiene:** Check for **`StandardMaterial` vs `PBRMaterial` gamma
+       crush** (albedo/sRGB darkening when mixing or converting PBR and Standard materials under
+       ACES/imageProcessing), and verify **`antialias: false`** on the WebGL canvas whenever an HDR
+       `DefaultRenderingPipeline` (with `samples` MSAA) handles antialiasing so native canvas MSAA
+       does not waste VRAM/bandwidth.
+     - `StandardMaterial`/`PBRMaterial` `maxSimultaneousLights` set explicitly per mesh (passed in
+       `ManagedModelAsset` constructor options rather than per-instance `instantiate()`; default 4;
        enabled 0-intensity lights still burn shader slots—verify `.setEnabled(false)` on unused
        lights; `includedOnlyMeshes` and Babylon 9 `ClusteredLightContainer` are valid ways to exceed
        4 scene lights without bloating per-mesh forward shaders).
      - `disableLighting = true` on pure emissive VFX; frozen static world matrices & materials
        (without accidentally freezing dynamically lit `.glb` materials!).
      - `ThinInstance` or `createInstance()` for repeated props; unindexed frozen static terrain
-       chunks; shader warmup; tree-shakeable `@babylonjs/core/...` subpath imports; zero
-       `backdrop-filter: blur(...)` on always-visible HUD over live WebGL2.
+       chunks; tree-shakeable `@babylonjs/core/...` subpath imports; zero
+       `backdrop-filter: blur(...)` on always-visible HUD over live WebGL2; texture accounting via
+       `engine.getLoadedTexturesCache()` (never `scene.textures` alone).
    - **If 2D Excalibur:**
      - Object pooling (`PoolableComponent`, offscreen parking) and fixed-capacity particle batches
        instead of `new Actor()`/`.kill()` churn.
@@ -118,10 +136,11 @@ any repository files.
 ### Files to Inspect
 
 1. `src/main.ts`, `src/launcher/**`, `src/games/registry.ts`.
-2. `src/shared/**` (focus on `runtimeShell.ts`, `babylonHost.ts`, `input.ts`, `hostBridge.ts`,
-   `ui.ts`, `pauseGuide.ts`, `poolable.ts`, `vecPool.ts`, `audio.ts`, `storage.ts`, `xboxIcons.ts`,
-   `debug.ts`, `debugPanel.ts`, `buildInfo.ts`; leave `spriteAssets.ts`, `modelAssets.ts`,
-   `soundAssets.ts` to the Asset Pipelines auditor unless cross-cutting).
+2. `src/shared/**` (focus on `runtimeShell.ts`, `babylonHost.ts`, `babylonLoading.ts`, `input.ts`,
+   `hostBridge.ts`, `ui.ts`, `pauseGuide.ts`, `pauseOverlay.ts`, `particleBatch.ts`, `poolable.ts`,
+   `vecPool.ts`, `audio.ts`, `storage.ts`, `xboxIcons.ts`, `debug.ts`, `debugPanel.ts`,
+   `buildInfo.ts`; leave `spriteAssets.ts`, `modelAssets.ts`, `soundAssets.ts` to the Asset
+   Pipelines auditor unless cross-cutting).
 3. `xbox-uwp/SillyLittleXboxGames.Xbox/*.cs` (`MainPage.xaml.cs`, `App.xaml.cs`,
    `NativeGamepadBridge.cs`, etc.).
 4. `vite.config.ts`, `index.html`, `src/style.css`.
@@ -140,8 +159,11 @@ any repository files.
      deactivation, stable 0..3 gamepad slot indices on disconnect/read failure, IPC payload/drift
      churn, `CoreWebView2.TrySuspendAsync()` / `Resume()` PLM compliance, origin allowlisting.
 4. **Static Bundle & Startup (`vite.config.ts`):**
-   - Code-splitting chunk waterfalls, dead WebGPU/WGSL/OpenPBR chunks in `dist/`, launcher bundle
-     bloat (verify `@babylonjs/*` never leaks into launcher chunks).
+   - Code-splitting chunk waterfalls, dead WebGPU/WGSL/OpenPBR chunks in `dist/` (note:
+     `vite.config.ts` already strips Babylon WGSL shaders via `stripBabylonWebGpuShaders()`—verify
+     it stays effective and catch any new OpenPBR/WebGPU/dynamic-loader leaks rather than reporting
+     WGSL stripping as missing), launcher bundle bloat (verify `@babylonjs/*` never leaks into
+     launcher chunks).
 
 ### Output (`<AUDIT_DIR>/audit-global-launcher-and-shared.md`)
 
@@ -283,4 +305,37 @@ You are the **Final Audit Verifier** subagent. Do NOT spawn subagents.
 
 Return a concise final verification report (≤ 25 lines) with exact command results, test counts,
 coverage numbers, E2E status, and any visually inspected screenshots.
+```
+
+---
+
+## Opt-In — `Cross-Model Independent Reviewer (Opus 5.6 High)` _(Default OFF — User-Requested Only)_
+
+- **HARD RULE:** NEVER invoke automatically. Run **ONLY** when the user explicitly requests Opus
+  5.6 High cross-model review.
+- **T3 Code Invocation:** Call `orchestrator_capabilities` once per thread, then `delegate_task`
+  with `target: { providerInstanceId: "claudeAgent", model: "claude-opus-5-6", options: { effort: "high" } }`.
+  Never silently fall back to another model if unavailable—report it to the user.
+
+```markdown
+You are the **Cross-Model Independent Audit Reviewer (Opus 5.6 High)** for **`<AREA_NAME>`**. Do
+NOT spawn subagents. Do NOT edit any repository files—your job is strict read-only review.
+
+### Inputs to Inspect
+
+1. `<AUDIT_DIR>/audit-<AREA_SLUG>.md` and `AGENTS.md`.
+2. Relevant source files and any Phase 2 `git diff` (plus `yarn perf:gate` JSON and
+   `blind_audio_pairs.py audit` telemetry if audio/rendering changed).
+
+### Review Criteria
+
+- Independently verify every P0/P1/P2 audit claim or applied fix for root-cause correctness, Xbox
+  Series X|S WebView2 memory/VRAM/60 FPS safety, cold-load/shader warmup, `StandardMaterial` vs
+  `PBRMaterial` gamma crush, `antialias: false` with HDR pipelines, save/load invariants, 3D
+  wall-occlusion/verticality combat, and KBM sprint/chord collisions.
+- **Audio Note:** You cannot hear `.mp3`/`.wav` files directly. Inspect objective forensic metrics
+  and Web Audio lifecycle code, and emit `VERDICT: NOT VERIFIED BY EAR` for ear-only audio judgment.
+
+Return prioritized `P0 / P1 / P2 / P3` findings with exact `file:line` citations and a final line:
+`VERDICT: PASS`, `VERDICT: NEEDS_FIX`, or `VERDICT: NOT VERIFIED BY EAR` (ear-only audio scope).
 ```

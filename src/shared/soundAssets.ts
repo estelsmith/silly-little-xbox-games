@@ -41,8 +41,8 @@ export interface PlaySfxOptions {
 
 /**
  * Hard output ceiling: a fast 20:1 compressor whose automatic make-up gain is cancelled, then a
- * soft-clip curve that cannot pass `ceilingDb`. Without this option a bank keeps the older gentle
- * compressor and its mix; only samples near full scale are bent by the same curve instead of clipping.
+ * soft-clip curve that cannot pass `ceilingDb`. Enabled by default (`{ ceilingDb: -1.5,
+ * thresholdDb: -3.5 }`); pass `limiter: false` to restore the legacy gentle compressor and bend.
  */
 export interface CeilingLimiterOptions {
   readonly ceilingDb: number;
@@ -70,11 +70,15 @@ export interface SoundBankOptions {
   readonly reverbWet?: number;
   readonly reverbIrClipId?: string;
   readonly enableCompressor?: boolean;
-  readonly limiter?: CeilingLimiterOptions;
   /**
-   * How repeated sounds vary. `"cycle"` (default) plays takes in fixed order with a fixed jitter
-   * table; `"shuffle"` plays every take once in random order, never the same take twice in a row,
-   * with random pitch and level jitter.
+   * Hard output ceiling limiter configuration. Defaults to `{ ceilingDb: -1.5, thresholdDb: -3.5 }`.
+   * Pass `false` to opt out to the legacy gentle compressor + soft-clip bend.
+   */
+  readonly limiter?: CeilingLimiterOptions | false;
+  /**
+   * How repeated sounds vary. `"shuffle"` (default) plays every take once in random order, never
+   * the same take twice in a row, with random pitch and level jitter; pass `"cycle"` to opt out to
+   * fixed round-robin order with a fixed jitter table.
    */
   readonly variation?: "cycle" | "shuffle";
   /** Continue a music track from where it was left instead of from 0:00 when it returns. */
@@ -90,10 +94,14 @@ export interface BusVolumeOptions {
   readonly reverbWet?: number;
 }
 
+export type PreloadProgressCallback = (loaded: number, total: number, id: string) => void;
+
 export interface PreloadOptions {
   readonly concurrency?: number;
   readonly priorityIds?: readonly string[];
-  readonly onClipLoaded?: (loaded: number, total: number, id: string) => void;
+  /** Restrict preload to a subset of asset IDs (useful for per-level streaming). */
+  readonly onlyIds?: readonly string[];
+  readonly onClipLoaded?: PreloadProgressCallback;
 }
 
 interface ActiveMusicTrack {
@@ -132,6 +140,10 @@ const LOOP_GAIN_EPSILON = 0.002;
 const LOOP_RATE_EPSILON = 0.002;
 const LOOP_LOWPASS_EPSILON = 2;
 const DEFAULT_CEILING_DB = -1;
+const DEFAULT_CEILING_LIMITER: CeilingLimiterOptions = {
+  ceilingDb: -1.5,
+  thresholdDb: -3.5,
+};
 const LIMITER_RATIO = 20;
 const SOFT_CLIP_INPUT_RANGE = 4;
 const SOFT_CLIP_KNEE = 0.75;
@@ -331,6 +343,8 @@ export class SoundBank {
   private reverbWetGain: GainNode | null = null;
 
   private readonly buffers = new Map<string, AudioBuffer>();
+  private readonly settledIds = new Set<string>();
+  private readonly inFlightLoads = new Map<string, Promise<AudioBuffer | null>>();
   private readonly lastPlayedAt = new Map<string, number>();
   private readonly activeCountByClip = new Map<string, number>();
   private readonly activeSfxVoices = new Set<ActiveSfxVoice>();
@@ -360,8 +374,9 @@ export class SoundBank {
     this.reverbWetTarget = clamp(options.reverbWet ?? 0.18, 0, 1);
     this.reverbIrClipId = options.reverbIrClipId;
     this.enableCompressor = options.enableCompressor ?? true;
-    this.limiter = options.limiter;
-    this.shuffleVariation = options.variation === "shuffle";
+    this.limiter =
+      options.limiter === false ? undefined : (options.limiter ?? DEFAULT_CEILING_LIMITER);
+    this.shuffleVariation = options.variation !== "cycle";
     this.resumeMusic = options.resumeMusic === true;
     this.defaultPriorityIds = options.priorityIds;
 
@@ -391,10 +406,6 @@ export class SoundBank {
 
     const masterBus = ctx.createGain();
     setParamValue(masterBus.gain, this.suspended ? 0 : this.masterGainTarget, now);
-
-    if (!this.connectLimiter(ctx, masterBus, now)) {
-      masterBus.connect(ctx.destination);
-    }
 
     let masterLowpass: BiquadFilterNode | null = null;
     if (typeof ctx.createBiquadFilter === "function") {
@@ -467,6 +478,10 @@ export class SoundBank {
       }
     }
 
+    if (!this.connectLimiter(ctx, masterBus, now)) {
+      masterBus.connect(ctx.destination);
+    }
+
     this.masterBus = masterBus;
     this.masterLowpass = masterLowpass;
     this.sfxBus = sfxBus;
@@ -535,6 +550,13 @@ export class SoundBank {
     this.limiterTrim = null;
     this.limiterClip = null;
     this.ctx = null;
+
+    this.inFlightLoads.clear();
+    for (const id of this.settledIds) {
+      if (!this.buffers.has(id)) {
+        this.settledIds.delete(id);
+      }
+    }
   }
 
   /** Inserts the compressor or ceiling limiter before the output. False when none was connected. */
@@ -557,21 +579,14 @@ export class SoundBank {
       setParamValue(compressor.release, limiter?.releaseSec ?? 0.15, now);
       let output: AudioNode = compressor;
       clip = typeof ctx.createWaveShaper === "function" ? ctx.createWaveShaper() : null;
-      if (limiter || clip) {
+      if (clip) {
         trim = ctx.createGain();
         const makeupDb = limiter ? computeCompressorMakeupDb(thresholdDb, LIMITER_RATIO) : 0;
-        setParamValue(
-          trim.gain,
-          dbToGain(-makeupDb) / (clip === null ? 1 : SOFT_CLIP_INPUT_RANGE),
-          now,
-        );
+        setParamValue(trim.gain, dbToGain(-makeupDb) / SOFT_CLIP_INPUT_RANGE, now);
         compressor.connect(trim);
-        output = trim;
-        if (clip) {
-          clip.curve = createSoftClipCurve(dbToGain(limiter?.ceilingDb ?? DEFAULT_CEILING_DB));
-          trim.connect(clip);
-          output = clip;
-        }
+        clip.curve = createSoftClipCurve(dbToGain(limiter?.ceilingDb ?? DEFAULT_CEILING_DB));
+        trim.connect(clip);
+        output = clip;
       }
       output.connect(ctx.destination);
       input.connect(compressor);
@@ -587,17 +602,54 @@ export class SoundBank {
     return true;
   }
 
-  async preload(ctx: AudioContext, options: PreloadOptions = {}): Promise<number> {
+  async preload(
+    ctx: AudioContext,
+    optionsOrCallback: PreloadOptions | PreloadProgressCallback = {},
+  ): Promise<number> {
     this.attachContext(ctx);
+    const options: PreloadOptions =
+      typeof optionsOrCallback === "function"
+        ? { onClipLoaded: optionsOrCallback }
+        : optionsOrCallback;
+
     const generation = this.disposalGeneration;
-    const total = this.assets.length;
+    const onlyIdSet = options.onlyIds !== undefined ? new Set(options.onlyIds) : null;
+    const targetAssets =
+      onlyIdSet !== null ? this.assets.filter((asset) => onlyIdSet.has(asset.id)) : this.assets;
+    const total = targetAssets.length;
     if (total === 0) {
       return 0;
     }
 
-    let pending = this.assets.filter((asset) => !this.buffers.has(asset.id));
+    const countBufferedInScope = (): number => {
+      if (onlyIdSet === null) {
+        return this.buffers.size;
+      }
+      let buffered = 0;
+      for (const asset of targetAssets) {
+        if (this.buffers.has(asset.id)) {
+          buffered += 1;
+        }
+      }
+      return buffered;
+    };
+
+    const countSettledInScope = (): number => {
+      if (onlyIdSet === null) {
+        return this.settledIds.size;
+      }
+      let settled = 0;
+      for (const asset of targetAssets) {
+        if (this.settledIds.has(asset.id)) {
+          settled += 1;
+        }
+      }
+      return settled;
+    };
+
+    let pending = targetAssets.filter((asset) => !this.buffers.has(asset.id));
     if (pending.length === 0) {
-      return this.buffers.size;
+      return countBufferedInScope();
     }
 
     const effectivePriorityIds = options.priorityIds ?? this.defaultPriorityIds;
@@ -640,23 +692,43 @@ export class SoundBank {
           return;
         }
 
+        let loadPromise = this.inFlightLoads.get(asset.id);
+        const isOwner = loadPromise === undefined;
+        if (!loadPromise) {
+          try {
+            loadPromise = Promise.resolve(this.loader(asset.url, ctx));
+          } catch {
+            loadPromise = Promise.resolve(null);
+          }
+          this.inFlightLoads.set(asset.id, loadPromise);
+        }
+
         let decoded: AudioBuffer | null;
         try {
-          decoded = await this.loader(asset.url, ctx);
+          decoded = await loadPromise;
         } catch {
           decoded = null;
+        }
+
+        if (isOwner && this.inFlightLoads.get(asset.id) === loadPromise) {
+          this.inFlightLoads.delete(asset.id);
+          if (generation === this.disposalGeneration) {
+            this.settledIds.add(asset.id);
+            if (decoded) {
+              this.buffers.set(asset.id, decoded);
+              if (this.reverbIrClipId === asset.id && this.convolver) {
+                this.convolver.buffer = decoded;
+              }
+            }
+          }
         }
 
         if (generation !== this.disposalGeneration) {
           return;
         }
 
-        if (decoded) {
-          this.buffers.set(asset.id, decoded);
-          if (this.reverbIrClipId === asset.id && this.convolver) {
-            this.convolver.buffer = decoded;
-          }
-          options.onClipLoaded?.(this.buffers.size, total, asset.id);
+        if (this.settledIds.has(asset.id)) {
+          options.onClipLoaded?.(countSettledInScope(), total, asset.id);
         }
       }
     };
@@ -668,7 +740,82 @@ export class SoundBank {
     }
     await Promise.all(workers);
 
-    return generation === this.disposalGeneration ? this.buffers.size : 0;
+    return generation === this.disposalGeneration ? countBufferedInScope() : 0;
+  }
+
+  /**
+   * Releases decoded PCM `AudioBuffer`s for the given clip IDs, stopping any active music, loop,
+   * or one-shot voice referencing them so inactive level audio RAM can be reclaimed cleanly.
+   */
+  evict(ids: readonly string[]): void {
+    if (ids.length === 0) {
+      return;
+    }
+    const idSet = new Set(ids);
+    const affectedGroups = new Set<string>();
+
+    for (const id of idSet) {
+      this.inFlightLoads.delete(id);
+      this.buffers.delete(id);
+      this.settledIds.delete(id);
+      this.lastPlayedAt.delete(id);
+      this.jitterCursors.delete(id);
+      this.musicOffsets.delete(id);
+
+      const asset = this.assetById.get(id);
+      if (asset?.group) {
+        affectedGroups.add(asset.group);
+      }
+
+      const activeLoop = this.activeLoops.get(id);
+      if (activeLoop) {
+        this.activeLoops.delete(id);
+        this.cleanupLoopTrack(activeLoop);
+      }
+
+      if (this.currentMusic?.clipId === id) {
+        this.cleanupMusicTrack(this.currentMusic);
+        this.currentMusic = null;
+      }
+    }
+
+    for (const track of this.fadingMusic) {
+      if (idSet.has(track.clipId)) {
+        this.fadingMusic.delete(track);
+        this.cleanupMusicTrack(track);
+      }
+    }
+
+    for (const voice of this.activeSfxVoices) {
+      if (idSet.has(voice.clipId)) {
+        voice.cleaned = true;
+        this.activeSfxVoices.delete(voice);
+        voice.source.onended = null;
+        safeStopSource(voice.source);
+        for (const node of voice.nodes) {
+          safeDisconnect(node);
+        }
+        const remaining = (this.activeCountByClip.get(voice.clipId) ?? 1) - 1;
+        if (remaining <= 0) {
+          this.activeCountByClip.delete(voice.clipId);
+        } else {
+          this.activeCountByClip.set(voice.clipId, remaining);
+        }
+        const asset = this.assetById.get(voice.clipId);
+        if (asset?.group !== undefined) {
+          const left = (this.activeCountByGroup.get(asset.group) ?? 1) - 1;
+          this.activeCountByGroup.set(asset.group, Math.max(0, left));
+        }
+      }
+    }
+
+    if (this.reverbIrClipId !== undefined && idSet.has(this.reverbIrClipId) && this.convolver) {
+      this.convolver.buffer = null;
+    }
+
+    for (const group of affectedGroups) {
+      this.shuffleBags.delete(group);
+    }
   }
 
   hasBuffer(id: string): boolean {
@@ -683,8 +830,15 @@ export class SoundBank {
     return this.assets.length;
   }
 
+  getPreloadProgress(): number {
+    if (this.assets.length === 0) {
+      return 1;
+    }
+    return Math.min(1, this.settledIds.size / this.assets.length);
+  }
+
   isReady(): boolean {
-    return this.buffers.size >= this.assets.length;
+    return this.settledIds.size >= this.assets.length;
   }
 
   playClip(id: string, options: PlaySfxOptions = {}): boolean {
@@ -1175,6 +1329,8 @@ export class SoundBank {
     this.disposalGeneration += 1;
     this.detachContext();
     this.buffers.clear();
+    this.settledIds.clear();
+    this.inFlightLoads.clear();
     this.lastPlayedAt.clear();
     this.groupCursors.clear();
     this.jitterCursors.clear();

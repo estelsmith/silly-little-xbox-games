@@ -64,16 +64,16 @@ Write `<TARGET_FILE>` with the following.
    here and keep it identical across every round. Start from these **Xbox Series X|S** dev-machine
    proxies:
 
-   | Metric (heaviest scene, production-quality settings)      | Hard vs. Provisional Limit                                                                           | Notes                                                                                                 |
-   | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-   | **p95 frame interval (`rAF` delta)** _(Hard)_             | `<= 18.0 ms`                                                                                         | 60 FPS with vsync/timer jitter margin (empty Metal page ~16.8 ms)                                     |
-   | **p95 main-thread work per frame (dev machine)** _(Hard)_ | `<= 8.0 ms`                                                                                          | Active CPU inside frame callback (`~12.8 ms` projected on Series X\|S Zen 2; **not** raw `rAF` delta) |
-   | **Frames over `33 ms` (in `>= 20 s` run)** _(Hard)_       | `<= 2–3`                                                                                             | Prevents shader/GC hitches                                                                            |
-   | **Draw calls (3D)** _(Provisional proxy)_                 | `<= 450` (start from baseline; tighten if main-thread nears `8.0 ms`)                                | CPU/ANGLE bound; use instancing/`ThinInstance`/merging for repeated props                             |
-   | **Active triangles (3D)** _(Provisional proxy)_           | `<= 600,000` (static/instanced)                                                                      | Series S/X RDNA 2 handles high static geometry easily; use LODs only when GPU/load time needs it      |
-   | **Lighting (3D)** _(Provisional proxy)_                   | `<= 4` forward lights/mesh default (`<= 6` hero) OR `includedOnlyMeshes` / `ClusteredLightContainer` | Always `.setEnabled(false)` unused dynamic lights; never treat 4 scene lights as a hard hardware cap  |
-   | **Decoded GPU texture memory** _(Provisional proxy)_      | `<= 320 MB` RGBA8+mips (or higher effective res via KTX2/BCn)                                        | Count decoded GPU bytes, not `.glb` file size; keep well clear of WebView2 renderer OOM               |
-   | **Cold scene load time** _(Provisional proxy)_            | `<= 5,000 ms`                                                                                        | Progressive/bounded loading without frame-0 decode spikes                                             |
+   | Metric (heaviest scene, production-quality settings)      | Hard vs. Provisional Limit                                                                           | Notes                                                                                                                                                                                                                         |
+   | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | **p95 frame interval (`rAF` delta)** _(Hard)_             | `<= 18.0 ms`                                                                                         | 60 FPS with vsync/timer jitter margin (empty Metal page ~16.8 ms)                                                                                                                                                             |
+   | **p95 main-thread work per frame (dev machine)** _(Hard)_ | `<= 8.0 ms`                                                                                          | Active CPU inside frame callback (`~12.8 ms` projected on Series X\|S Zen 2; **not** raw `rAF` delta)                                                                                                                         |
+   | **Frames over `33 ms` (in `>= 20 s` run)** _(Hard)_       | `<= 2–3`                                                                                             | Prevents shader/GC hitches                                                                                                                                                                                                    |
+   | **Draw calls (3D)** _(Provisional proxy)_                 | `<= 450` (start from baseline; tighten if main-thread nears `8.0 ms`)                                | CPU/ANGLE bound; use instancing/`ThinInstance`/merging for repeated props                                                                                                                                                     |
+   | **Active triangles (3D)** _(Provisional proxy)_           | `<= 600,000` (static/instanced)                                                                      | Series S/X RDNA 2 handles high static geometry easily; use LODs only when GPU/load time needs it                                                                                                                              |
+   | **Lighting (3D)** _(Provisional proxy)_                   | `<= 4` forward lights/mesh default (`<= 6` hero) OR `includedOnlyMeshes` / `ClusteredLightContainer` | Always `.setEnabled(false)` unused dynamic lights; never treat 4 scene lights as a hard hardware cap                                                                                                                          |
+   | **Decoded GPU texture memory** _(Provisional proxy)_      | `<= 320 MB` RGBA8+mips (or higher effective res via KTX2/BCn)                                        | Count decoded GPU bytes, not `.glb` file size; keep well clear of WebView2 renderer OOM                                                                                                                                       |
+   | **Cold scene load time** _(Hard for 3D)_                  | `<= 5,000 ms`, `0` post-load shader freezes (first 5s)                                               | Use `src/shared/babylonLoading.ts` (`createBabylonStartupSession`, `runConcurrentQueue`, `runWideFovShaderWarmup`, `muteSceneForLoading`, `createFrameYielder`) + `blockMaterialDirtyMechanism` around biome/atmosphere swaps |
    - **3D vs 2D metrics:** `draw calls (3D)`, `active triangles`, and `lighting (3D)` apply only to
      3D Babylon.js games. For 2D Excalibur games, record them as `null`
      (`"2D Excalibur (not applicable)"`) and budget active actors/pools, room redraws, and decoded
@@ -101,8 +101,10 @@ rich hero silhouettes inside budget.
 
 ## 2. Look Gate
 
-Run every round, on fresh captures. Keep the Blind Visual Judge **strictly separate** from the
-regular Independent Visual / Parity Judge—never combine them into one subagent.
+Run on the **Hero Slice + Final/Milestone rounds** (not on every minor intermediate fix iteration),
+on fresh captures stored under `<BIBLE_DIR>/rounds/r<N>/` (or `<GATE_DIR>/round-<N>/`). Keep the
+Blind Visual Judge **strictly separate** from the regular Independent Visual / Parity Judge—never
+combine them into one subagent.
 
 1. Write `<GATE_DIR>/shots.json` with absolute paths, using the matched shots:
    `[{ "ref": "/abs/refs/ref-a.jpg", "candidate": "/abs/captures/a.png" }]`
@@ -164,37 +166,77 @@ Reply with ONLY a raw JSON array (no markdown fences or extra prose), using the 
 "differences": ["largest visible difference", "second", "third"] }]
 ```
 
-## 3. Performance Gate
+## 3. Performance, Cold-Load & Shader-Warmup Gate
 
-Run every round on the same build that produced the captures, and again after any later change.
+Run on every Hero Slice, milestone, and final round on the same build that produced the captures,
+and again after any later rendering or asset change. Use the shared measurement harness:
 
-1. Play the heaviest scene for at least 20 seconds after a warm-up, driven by debug actions, at
-   `1280×720` with the `deviceScaleFactor` fixed in `<TARGET_FILE>`. The run must prove its own
-   scene: sample the game state throughout (before each top-up) and look at a screenshot, and discard
-   the run if the game ever left play, the enemy count fell below the planned minimum, or the
-   weapon was not firing. Measure level changes, returns, and other transitions as separate checks
-   against the `33 ms` limit.
-2. Use a **hardware-accelerated** browser and record `UNMASKED_RENDERER_WEBGL`.
-   - On macOS Playwright, default headless Chromium falls back to SwiftShader—launch with
-     `args: ["--use-gl=angle", "--use-angle=metal"]` to get hardware Metal WebGL.
+```bash
+yarn perf:gate --game <GAME_ID> --out <GATE_DIR>/round-<N>-perf.json
+```
+
+(`scripts/perf/measureGate.ts` automates the hardware Metal WebGL launch, asserts
+`mode === "playing"` throughout, records both steady-state p95 and transition/deploy peak frames,
+and measures decoded textures via `engine.getLoadedTexturesCache()` — never `scene.textures` alone.)
+
+1. **Steady-State & Transition Measurement:** Play the heaviest scene for at least 20 seconds after
+   a warm-up, driven by debug actions, at `1280×720` with the `deviceScaleFactor` fixed in
+   `<TARGET_FILE>`. The run must prove its own scene: `yarn perf:gate` asserts `mode === "playing"`
+   throughout, samples state before each top-up, and captures a proof screenshot—discard the run if
+   the game ever left play, the enemy count fell below the planned minimum, or the weapon was not
+   firing. Measure level changes, biome/atmosphere swaps, deploy transitions, and returns as
+   separate peak-frame checks against the `33 ms` limit.
+2. **Cold-Load & Shader-Warmup Gate (3D Babylon.js Mandatory):**
+   - Require `src/shared/babylonLoading.ts` (`createBabylonStartupSession`, `BabylonLoadingOverlay`,
+     `runConcurrentQueue`, `runWideFovShaderWarmup`, `muteSceneForLoading`, `createFrameYielder`).
+   - Enforce **`coldLoadMs <= 5,000 ms`** and **`0` post-load shader-compile freezes (`> 50 ms`
+     frame stall)** during the first 5 seconds of live gameplay.
+   - Wrap biome, lighting, and atmosphere transitions in `scene.blockMaterialDirtyMechanism = true`
+     (always restored in `finally`) to prevent mass shader recompilation spikes.
+3. **Hardware-Accelerated WebGL:** Record `UNMASKED_RENDERER_WEBGL`.
+   - On macOS Playwright, default headless Chromium falls back to SwiftShader—`yarn perf:gate`
+     launches with `args: ["--use-gl=angle", "--use-angle=metal"]` for hardware Metal WebGL.
    - If `UNMASKED_RENDERER_WEBGL` still names SwiftShader, llvmpipe, or another software renderer,
      the frame times are not evidence: fix the launch flags and re-run.
    - Other threads may be building or testing on the same machine: take 3 runs and use the median.
      If the 3 runs disagree by more than 20%, run up to 2 extra runs; if contention persists, take
      the median of all runs and record the variance in the JSON rather than looping indefinitely.
-3. **Measure frame interval vs. main-thread work accurately:**
+4. **Measure Frame Interval, Main-Thread Work & Decoded Textures Accurately:**
    - **Frame interval (`p50`/`p95`/`max`):** `requestAnimationFrame` delta (`now - prev`).
    - **Main-thread work (`p95`):** active CPU time inside the frame callback (e.g., Babylon.js
      `SceneInstrumentation.frameTimeCounter` or `onBeforeRender`→`onAfterRender`, or Excalibur
      `preframe`→`postframe` `performance.now()` delta). **Never** log raw `rAF` delta as
      main-thread work (at 60 Hz vsync it stays `~16.7 ms` even on an idle page).
-4. Record to `<GATE_DIR>/round-<N>-perf.json`: renderer, scene, `deviceScaleFactor`, p50/p95/max
-   frame interval, p95 main-thread work, frames over 33 ms, draw calls, triangles (3D), active
-   lights (3D), decoded texture MB, and load time, each next to its budget and the previous round. A
-   metric that could not be measured (or does not apply to 2D) is `null` with a reason, never an
-   estimate.
-5. **PASS** needs every **budgeted** metric measured (non-`null`) and within its limit. Otherwise it
+   - **Decoded GPU textures (3D):** Always count **`engine.getLoadedTexturesCache()`** (includes IBL
+     prefilters, shadow maps, RTTs, and KTX2/internal textures)—**never** `scene.textures` alone.
+5. Record to `<GATE_DIR>/round-<N>-perf.json`: renderer, scene, `deviceScaleFactor`, p50/p95/max
+   frame interval, p95 main-thread work, frames over 33 ms (steady-state and transition/deploy peak),
+   first-5s shader freeze count, draw calls, triangles (3D), active lights (3D), decoded texture MB
+   (from `engine.getLoadedTexturesCache()`), and `coldLoadMs`, each next to its budget and the
+   previous round. A metric that could not be measured (or does not apply to 2D) is `null` with a
+   reason, never an estimate.
+6. **PASS** needs every **budgeted** metric measured (non-`null`) and within its limit. Otherwise it
    is **NEEDS_FIX**, as a P0.
+
+## 3B. Live-Motion & Real-Input Playtest Gate
+
+Do **not** rely solely on `window.__GAME_DEBUG__` shortcuts and frozen still screenshots. Before
+clearing a milestone or final round, verify live gameplay behavior via Playwright and unit tests:
+
+1. **Real Keyboard + Simulated Standard Gamepad:** Drive core movement, sprint, crouch/dodge,
+   primary/secondary actions, hotbar/inventory, and pause/unpause using real keyboard events and a
+   simulated standard Gamepad (`mapping === "standard"`). Explicitly test **modifier/sprint chord
+   collisions** (e.g., `Shift` + `WASD`, `Shift` + interact/crouch/aim, `LB`/`RB` + triggers).
+2. **Save/Load Round-Trip Invariants:** Exercise save → reload/restore with edge-case payloads
+   (empty/zero-count inventory slots, airborne reload or mid-cooldown state, stack/count caps, and
+   monotonic `worldRevision` cache invalidation).
+3. **3D Wall-Occlusion & Verticality Combat:** Verify rays, melee swings, projectiles, and AI aggro
+   do not shoot or hit through solid walls/floor slabs, and properly account for vertical elevation
+   deltas (stairs, platforms, cliffs).
+4. **3D Live Skeletal Animation & Sub-Part Articulation:** Whenever 3D animated models (characters,
+   dinos, weapons, vehicles) are added or swapped, capture motion frames and assert **live skeletal
+   animation or sub-part articulation** (never rigid-mesh bobbing or baked-solid turrets/optics) and
+   expose animation telemetry (active clip/bone or articulated part state) in `window.__GAME_DEBUG__`.
 
 On failure, first remove cost that players cannot see (batching, instancing, culling, LODs, texture
 compression/deduplication, unused lights). Only then reduce visuals, and re-run the look gate if you
@@ -223,6 +265,11 @@ be out of reach. Finish with exactly one status:
   (such as `4` scene lights, `120k–180k` triangles, `48–180 MB` textures, or "no post-processing")
   as a performance ceiling when hard frame times still have headroom; craft limits are not WebGL
   limits, so do not describe them as such.
+  - **Realistic 3D Blind Look Craft Ceiling:** Photorealistic AAA 3D reference titles (e.g., UE5 /
+    Saber Interactive captures) typically plateau around **`55–65/100`** on blind side-by-side look
+    scoring in WebGL2 even with Hunyuan3D assets, KTX2 textures, CSM shadows, IBL, and ACES tone
+    mapping. Recognize this craft ceiling early once two genuinely different visual approaches fail
+    to gain `>= 5` points instead of burning 5–7 low-yield rounds.
 - **NOT MET:** anything else, including running out of rounds.
 
 Report the blind score next to the original target in all cases. Never lower the target, rescale the

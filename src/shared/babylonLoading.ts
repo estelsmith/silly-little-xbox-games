@@ -111,10 +111,18 @@ interface Vec3MutableLike {
   z: number;
 }
 
+interface QuaternionMutableLike {
+  x: number;
+  y: number;
+  z: number;
+  w: number;
+}
+
 export interface ShaderWarmupCameraLike {
   fov: number;
   readonly position: Vec3MutableLike;
   readonly rotation: Vec3MutableLike;
+  rotationQuaternion?: QuaternionMutableLike | null;
   readonly upVector?: Vec3MutableLike;
 }
 
@@ -967,6 +975,12 @@ export function runWideFovShaderWarmup(
   const origRotX = camera.rotation.x;
   const origRotY = camera.rotation.y;
   const origRotZ = camera.rotation.z;
+  const origQuat = camera.rotationQuaternion;
+  const hasOrigQuat = origQuat !== undefined && origQuat !== null;
+  const origQuatX = hasOrigQuat ? origQuat.x : 0;
+  const origQuatY = hasOrigQuat ? origQuat.y : 0;
+  const origQuatZ = hasOrigQuat ? origQuat.z : 0;
+  const origQuatW = hasOrigQuat ? origQuat.w : 1;
   const origFov = camera.fov;
   const origUp = camera.upVector;
   const origUpX = origUp ? origUp.x : 0;
@@ -980,6 +994,12 @@ export function runWideFovShaderWarmup(
       : DEFAULT_WARMUP_FOV;
 
   try {
+    // Babylon ignores Euler `camera.rotation` whenever `rotationQuaternion` is set; clear it
+    // temporarily so Euler warmup poses and the 180-degree Y hemisphere sweep actually rotate.
+    if (hasOrigQuat) {
+      camera.rotationQuaternion = null;
+    }
+
     const poses = options?.poses;
     if (poses !== undefined) {
       for (const pose of poses) {
@@ -1016,6 +1036,13 @@ export function runWideFovShaderWarmup(
     camera.rotation.x = origRotX;
     camera.rotation.y = origRotY;
     camera.rotation.z = origRotZ;
+    if (hasOrigQuat) {
+      origQuat.x = origQuatX;
+      origQuat.y = origQuatY;
+      origQuat.z = origQuatZ;
+      origQuat.w = origQuatW;
+      camera.rotationQuaternion = origQuat;
+    }
     if (origUp) {
       origUp.x = origUpX;
       origUp.y = origUpY;

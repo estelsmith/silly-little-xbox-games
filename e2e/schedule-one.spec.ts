@@ -1,12 +1,13 @@
 import { expect, test } from "@playwright/test";
 import {
+  assertBabylonDisposed,
   attachErrorCollectors,
   enterLauncherFromSplash,
-  launchLauncherCard,
+  launchGameById,
   pressKeyHeld,
   waitForAnimationFrames,
   waitForAppReady,
-  waitForScene,
+  waitForBabylonCanvas,
 } from "./helpers.ts";
 
 test.describe("Schedule I (3D Babylon.js)", () => {
@@ -18,16 +19,8 @@ test.describe("Schedule I (3D Babylon.js)", () => {
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
 
-    // Select Card 8 (Schedule I, index 7 in 3-column grid) and launch
-    await launchLauncherCard(page, 7, "schedule-one", 3);
-
-    const babylonCanvas = page.locator(
-      'canvas[data-game-runtime="babylon"][data-game-id="schedule-one"]',
-    );
-    await expect(babylonCanvas).toBeVisible();
-    const box = await babylonCanvas.boundingBox();
-    expect(box?.width).toBe(1280);
-    expect(box?.height).toBe(720);
+    await launchGameById(page, "schedule-one");
+    await waitForBabylonCanvas(page, "schedule-one");
 
     // Wait for progressive loading + all 12 compiled 3D .glb models to finish loading into the Babylon scene
     await page.waitForFunction(
@@ -259,11 +252,7 @@ test.describe("Schedule I (3D Babylon.js)", () => {
     });
     await waitForAnimationFrames(page, 3);
     await page.locator('[data-pause-option="2"]').click();
-    await waitForScene(page, "launcher");
-    await page.waitForFunction(() => window.__GAME_DEBUG__?.getActive() === null, undefined, {
-      timeout: 5_000,
-    });
-    await expect(babylonCanvas).toHaveCount(0);
+    await assertBabylonDisposed(page, "schedule-one");
 
     // Verify Excalibur Launcher is responsive after returning
     await pressKeyHeld(page, "ArrowLeft");

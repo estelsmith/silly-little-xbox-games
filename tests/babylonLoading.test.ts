@@ -990,6 +990,65 @@ describe("runWideFovShaderWarmup", () => {
     expect(onAfterRestore).not.toHaveBeenCalled();
     expect(camera.position).toEqual({ x: 1, y: 2, z: 3 });
   });
+
+  it("clears rotationQuaternion during warmup passes and restores it cleanly before onAfterRestore and on errors", () => {
+    const quat = { x: 0.1, y: 0.7, z: -0.2, w: 0.67 };
+    const camera = {
+      ...createCamera(true),
+      rotationQuaternion: quat as { x: number; y: number; z: number; w: number } | null,
+    };
+
+    const recordedQuats: Array<{ x: number; y: number; z: number; w: number } | null> = [];
+    const recordedYaws: number[] = [];
+
+    runWideFovShaderWarmup(
+      {
+        render: () => {
+          recordedQuats.push(camera.rotationQuaternion);
+          recordedYaws.push(camera.rotation.y);
+        },
+      },
+      camera,
+      {
+        onAfterRestore: () => {
+          expect(camera.rotationQuaternion).toBe(quat);
+          expect(camera.rotationQuaternion).toEqual({ x: 0.1, y: 0.7, z: -0.2, w: 0.67 });
+        },
+      },
+    );
+
+    // Passes 1 & 2 clear rotationQuaternion so Euler yaw (+PI) takes effect; restored frame has original quaternion
+    expect(recordedQuats).toEqual([null, null, quat]);
+    expect(recordedYaws[0]).toBeCloseTo(0.25);
+    expect(recordedYaws[1]).toBeCloseTo(0.25 + Math.PI);
+    expect(recordedYaws[2]).toBeCloseTo(0.25);
+    expect(camera.rotationQuaternion).toBe(quat);
+
+    // Custom Euler poses also clear rotationQuaternion and restore even when scene.render throws
+    const poseQuats: Array<{ x: number; y: number; z: number; w: number } | null> = [];
+    expect(() => {
+      runWideFovShaderWarmup(
+        {
+          render: () => {
+            poseQuats.push(camera.rotationQuaternion);
+            if (poseQuats.length === 1) {
+              throw new Error("warmup boom");
+            }
+          },
+        },
+        camera,
+        {
+          poses: [{ x: 4, y: 5, z: 6, yaw: 1.5, pitch: -0.2 }],
+        },
+      );
+    }).toThrow("warmup boom");
+
+    expect(poseQuats).toEqual([null]);
+    expect(camera.rotationQuaternion).toBe(quat);
+    expect(camera.rotationQuaternion).toEqual({ x: 0.1, y: 0.7, z: -0.2, w: 0.67 });
+    expect(camera.rotation).toEqual({ x: 0.1, y: 0.25, z: -0.05 });
+    expect(camera.fov).toBe(0.8);
+  });
 });
 
 describe("resolveLoadingInputMode", () => {

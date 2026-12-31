@@ -1166,11 +1166,11 @@ describe("PrimalAudioEngine", () => {
       expect.objectContaining({ sendToReverb: 0 }),
     );
     expect(playClipSpy).toHaveBeenCalledWith(
-      "step-sand-1",
+      expect.stringMatching(/^step-sand-[1-4]$/),
       expect.objectContaining({ sendToReverb: 0 }),
     );
     expect(playClipSpy).toHaveBeenCalledWith(
-      "harvest-wood-1",
+      expect.stringMatching(/^harvest-wood-[1-2]$/),
       expect.objectContaining({ sendToReverb: 0 }),
     );
     expect(playClipSpy).toHaveBeenCalledWith(
@@ -1186,7 +1186,10 @@ describe("PrimalAudioEngine", () => {
       { type: "harvest-hit", kind: "palm-tree", depleted: false },
     ]);
     expect(playClipSpy).not.toHaveBeenCalledWith("melee-swing", expect.anything());
-    expect(playClipSpy).toHaveBeenCalledWith("harvest-wood-2", expect.anything());
+    expect(playClipSpy).toHaveBeenCalledWith(
+      expect.stringMatching(/^harvest-wood-[1-2]$/),
+      expect.anything(),
+    );
 
     // Air swing (no impact in batch) still plays melee-swing cleanly
     playClipSpy.mockClear();
@@ -1531,7 +1534,8 @@ describe("PrimalAudioEngine", () => {
     for (const entry of surfaceGroups) {
       playClipSpy.mockClear();
       playGroupSpy.mockClear();
-      for (const expectedClip of entry.clips) {
+      const playedClips: string[] = [];
+      for (let i = 0; i < entry.clips.length; i += 1) {
         mockCtx.currentTime += 0.3;
         audio.playFootstep(entry.surface, false);
         expect(playGroupSpy).toHaveBeenLastCalledWith(
@@ -1542,15 +1546,21 @@ describe("PrimalAudioEngine", () => {
             sendToReverb: 0,
           }),
         );
-        expect(playClipSpy).toHaveBeenLastCalledWith(
-          expectedClip,
+        const lastClipCall = playClipSpy.mock.calls.at(-1);
+        expect(lastClipCall).toBeDefined();
+        expect(entry.clips).toContain(lastClipCall?.[0]);
+        expect(lastClipCall?.[1]).toEqual(
           expect.objectContaining({
             rateJitter: 0.04,
             cooldownSec: entry.cooldownSec,
             sendToReverb: 0,
           }),
         );
+        if (typeof lastClipCall?.[0] === "string") {
+          playedClips.push(lastClipCall[0]);
+        }
       }
+      expect(new Set(playedClips)).toEqual(new Set(entry.clips));
     }
 
     // 3. All 4 on-foot gaits via handleEvent() forwarding gait + gainScale

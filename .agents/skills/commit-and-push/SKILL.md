@@ -93,7 +93,8 @@ bash .agents/skills/commit-and-push/scripts/watch-deploy.sh "$(git rev-parse HEA
 - The script automatically:
   1. Resolves `gh` (including `mise` fallbacks) and verifies authentication.
   2. Waits up to 90s for the `deploy.yml` run matching the exact commit SHA to register.
-  3. Watches the run until both `build` and `deploy` jobs complete (`--exit-status --compact`).
+  3. Watches the run until both `verify` (`checks` and `tests`) and `deploy` jobs complete
+     (`--exit-status --compact`).
   4. Prints the Actions run URL and live GitHub Pages URL on success, or the failing job summary and
      tail of `--log-failed` on failure.
 
@@ -102,7 +103,7 @@ bash .agents/skills/commit-and-push/scripts/watch-deploy.sh "$(git rev-parse HEA
 - **On success**: Report concisely:
   - Commit SHA and message (or pushed commit count/range if multiple unpushed commits were pushed)
   - Branch pushed
-  - Confirmation that `Deploy to GitHub Pages` (`build` and `deploy`) succeeded, with the Actions
-    run URL and live GitHub Pages URL
+  - Confirmation that `Deploy to GitHub Pages` (`verify` — `checks` & `tests` — and `deploy`)
+    succeeded, with the Actions run URL and live GitHub Pages URL
 - **On failure**: Report the Actions run URL, which job/step failed, and the root cause from the
   failed logs, then offer to fix it.

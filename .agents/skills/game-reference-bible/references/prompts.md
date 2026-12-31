@@ -45,7 +45,7 @@ _Silly Little Xbox Games_ (`1280×720` 16:9 Xbox TV Gamepad + PC Keyboard/Mouse,
    - **Controls & 10-Foot Xbox TV Adaptation:** Canonical Xbox controller + Keyboard/Mouse bindings
      mapped cleanly to `src/shared/input.ts` semantic actions (`moveX/Y`, `aimX/Y`, `confirm`,
      `cancel`, `pause`, `actionPrimary/Secondary/Tertiary`, `bumperLeft/Right`,
-     `triggerLeft/Right`, `dpad*`, stick clicks).
+     `triggerLeft/Right`, `dpad*`, `stickLeft`).
 2. **Write `<BIBLE_DIR>/ref-gameplay.md`:**
    - Organize cleanly into: Executive Core Identity, Core Loop Breakdown, Complete Mechanics &
      Entities Tables (with concrete numbers, timings, ratios, and formulas where known), Progression
@@ -148,9 +148,10 @@ actionable audio specification in `<BIBLE_DIR>/ref-audio.md`.
    - Read `.agents/skills/game-audio-assets/SKILL.md` briefly to follow exact schema/budgets.
    - Check local availability of `ffmpeg`, TangoFlux (`.cache/audio-tools/tangoflux`), and ACE-Step
      1.5 MLX (`.cache/audio-tools/acestep`).
-   - Draft a concrete `assets-src/<GAME_ID>/audio.json` clip blueprint (music loops via ACE-Step,
-     SFX/ambience/stingers via TangoFlux, round-robin variants, cooldowns, voice caps, `SoundBank`
-     routing).
+   - Draft a concrete `assets-src/<GAME_ID>/audio.json` clip blueprint (music loops via ACE-Step
+     1.5 MLX, realistic firearms & footsteps via verified CC0 dry foley—never single-take TangoFlux
+     clones—and ambiences/creatures/non-gun SFX/stingers via TangoFlux or layered DSP, with
+     round-robin variants, cooldowns, voice caps, `SoundBank` routing, and `priorityIds`).
 4. **Write `<BIBLE_DIR>/ref-audio.md`:**
    - Table of auditioned reference clips (`refs/ref-*.mp3`, size, duration, LUFS, acoustic notes),
      OST/SFX/Ambience/Stinger taxonomy, local toolchain status, and the complete clip blueprint.
@@ -210,8 +211,9 @@ You are the **Render, Asset, HUD & Audio Codebase Auditor** for `src/games/<GAME
    - Compare each screenshot with the closest `<BIBLE_DIR>/refs/` image and describe what looks
      simpler in ours. An asset existing is not evidence that it matches.
    - If `assets-src/<GAME_ID>/audio.json` exists, run
-     `python3 <REPO_ROOT>/.agents/skills/game-reference-bible/scripts/blind_audio_pairs.py audit --game <GAME_ID> --repo-root <REPO_ROOT>`
-     and directly audition 4–6 core compiled `.mp3` clips (`<= 3` per turn) side-by-side against
+     `python3 <REPO_ROOT>/.agents/skills/game-reference-bible/scripts/blind_audio_pairs.py audit --game <GAME_ID> --repo-root <REPO_ROOT> --bank-only`
+     (pass `--bank-only` during Phase 1E before a live runtime recording exists) and directly
+     audition 4–6 core compiled `.mp3` clips (`<= 3` per turn) side-by-side against
      `<BIBLE_DIR>/refs/ref-*.mp3`, reporting any muffled high-end, cross-weapon WAV cloning,
      off-tone clips, clipping, or missing `SoundBank` `priorityIds`. A clip existing is not
      evidence that it sounds good.
@@ -248,10 +250,13 @@ files—write ONLY `<BIBLE_DIR>/reference-bible.md`.
 
 ### Required Sections in `<BIBLE_DIR>/reference-bible.md`
 
-1. **Header Metadata:** Target game path, runtime, platform targets (Xbox UWP WebView2 `1280×720`
+1. **Header Metadata:** Target game path (`src/games/<GAME_ID>/`, verifying `<BIBLE_DIR>` matches
+   `<GAME_ID>` canonically), runtime, platform targets (Xbox UWP WebView2 `1280×720`
    16:9 10-foot TV + Desktop Browser, Xbox Gamepad + KBM), and exact verified reference counts in
    `<BIBLE_DIR>/refs/`.
 2. **Section 1 — Executive Parity Scorecard (4 Weighted Pillars):**
+   _(When re-scoring an existing bible, update Section 1 and Section 2 atomically so pillar totals
+   and itemized rubric rows stay 100% consistent.)_
    Markdown table with exact weights:
    - **Pillar 1 — Gameplay & Simulation Parity (`30%`)**
    - **Pillar 2 — Graphics, Lighting, Models/Sprites & VFX Parity (`30%`)**
@@ -295,4 +300,43 @@ files—write ONLY `<BIBLE_DIR>/reference-bible.md`.
 
 Return a concise summary (≤ 25 lines) with `<BIBLE_DIR>/reference-bible.md`, the 4-pillar Baseline
 vs. Target Parity Scorecard numbers, verified reference counts, and top 5 roadmap priorities.
+```
+
+---
+
+## Opt-In — `Cross-Model Independent Reviewer (Opus 5.6 High)` _(Default OFF — User-Requested Only)_
+
+- **HARD RULE:** NEVER invoke automatically. Run **ONLY** when the user explicitly requests Opus
+  5.6 High cross-model review.
+- **T3 Code Invocation:** Call `orchestrator_capabilities` once per thread, then `delegate_task`
+  with `target: { providerInstanceId: "claudeAgent", model: "claude-opus-5-6", options: { effort: "high" } }`.
+  Never silently fall back to another model if unavailable—report it to the user.
+
+```markdown
+You are the **Cross-Model Independent Parity & Quality Reviewer (Opus 5.6 High)** for
+**`<ORIGINAL_GAME_NAME>`** (`src/games/<GAME_ID>/`, `<RUNTIME>`). Do NOT spawn subagents. Do NOT
+edit any repository files—your job is strict, independent read-only verification.
+
+### Inputs to Inspect
+
+1. `<BIBLE_DIR>/reference-bible.md`, `<BIBLE_DIR>/visual-target.md`, and `<BIBLE_DIR>/audio-target.md`.
+2. Final-round captures & updated E2E goldens in `e2e/__screenshots__/<GAME_ID>.spec.ts/` and
+   `<BIBLE_DIR>/rounds/` (compare visually against `<BIBLE_DIR>/refs/`).
+3. Measured performance JSON (`yarn perf:gate`), cold-load & shader-warmup results, and
+   `blind_audio_pairs.py audit` telemetry + runtime `.wav`/`.mp3` metrics.
+4. Current `git diff` and modified source files under `src/games/<GAME_ID>/`.
+
+### Review Criteria
+
+- Check scorecard honesty (Section 1 vs Section 2 consistency, blind look cap, craft ceiling
+  evidence, no inflated scores), visual & 10-foot TV HUD fidelity, gameplay/input/save-load
+  correctness, 3D skeletal articulation & wall-occlusion combat, and Xbox Series X|S WebView2
+  performance/memory hygiene.
+- **Audio Note:** You cannot hear `.mp3`/`.wav` files directly. Evaluate objective
+  `blind_audio_pairs.py audit` metrics, runtime loudness/peak/restart stats, and Web Audio code
+  hygiene, and emit `VERDICT: NOT VERIFIED BY EAR` for ear-only audio judgment rather than guessing.
+
+Return a prioritized `P0 / P1 / P2 / P3` findings report with exact `file:line` citations and a
+final line: `VERDICT: PASS`, `VERDICT: NEEDS_FIX`, or `VERDICT: NOT VERIFIED BY EAR` (ear-only
+audio scope).
 ```

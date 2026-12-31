@@ -1,12 +1,13 @@
 import { expect, test } from "@playwright/test";
 import {
+  assertBabylonDisposed,
   attachErrorCollectors,
   enterLauncherFromSplash,
-  launchLauncherCard,
+  launchGameById,
   pressKeyHeld,
   waitForAnimationFrames,
   waitForAppReady,
-  waitForScene,
+  waitForBabylonCanvas,
 } from "./helpers.ts";
 
 test.describe("Paint the Bar Red (3D Babylon.js)", () => {
@@ -18,16 +19,8 @@ test.describe("Paint the Bar Red (3D Babylon.js)", () => {
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
 
-    // Select Card 6 (Paint the Bar Red, index 5 in 3-column grid) and launch
-    await launchLauncherCard(page, 5, "paint-the-bar-red");
-
-    const babylonCanvas = page.locator(
-      'canvas[data-game-runtime="babylon"][data-game-id="paint-the-bar-red"]',
-    );
-    await expect(babylonCanvas).toBeVisible();
-    const box = await babylonCanvas.boundingBox();
-    expect(box?.width).toBe(1280);
-    expect(box?.height).toBe(720);
+    await launchGameById(page, "paint-the-bar-red");
+    await waitForBabylonCanvas(page, "paint-the-bar-red");
 
     // Wait for progressive loading overlay to finish and active-level (Biker Bar) compiled 3D .glb models to mount
     await page.waitForFunction(
@@ -302,11 +295,7 @@ test.describe("Paint the Bar Red (3D Babylon.js)", () => {
 
     // 10. Clean exit back to Launcher -> Babylon canvas disposed & Excalibur launcher resumed
     await page.locator('[data-end-option="launcher"]').click();
-    await waitForScene(page, "launcher");
-    await page.waitForFunction(() => window.__GAME_DEBUG__?.getActive() === null, undefined, {
-      timeout: 5_000,
-    });
-    await expect(babylonCanvas).toHaveCount(0);
+    await assertBabylonDisposed(page, "paint-the-bar-red");
 
     errors.assertNoErrors();
   });

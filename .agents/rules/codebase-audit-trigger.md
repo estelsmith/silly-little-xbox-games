@@ -23,3 +23,8 @@ memory leaks, or Xbox WebView2 optimization** (e.g., `"run a codebase audit"`, `
   user can review before mutating code—unless the user explicitly asks to `"audit and fix"` /
   `"audit and optimize"` (or approves fixing in a follow-up), in which case fan out disjoint
   parallel Fix Implementers and run the Final Verifier while respecting concurrent-thread isolation.
+- **Opt-In Cross-Model Independent Reviewer (Opus 5.6 High) — Default OFF:** NEVER invoke
+  automatically. Run ONLY when the user explicitly requests Opus review (e.g., `"have Opus review
+it"`, `"run Opus 5.6 High as an independent reviewer"`, `"cross-model review with Opus"`), via
+  `orchestrator_capabilities` + `delegate_task` targeting `claudeAgent` / `claude-opus-5-6`
+  (`effort: "high"`), with no silent fallback if unavailable.

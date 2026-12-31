@@ -147,6 +147,8 @@ export function mountPaintTheBarRed(
   return mountBabylonGame(container, context, {
     gameId: GAME_ID,
     clearColor: new Color4(0.08, 0.06, 0.06, 1),
+    // The scene renders into an HDR DefaultRenderingPipeline, so a 4x MSAA default backbuffer is unused.
+    antialias: false,
     engineFactory: options.engineFactory,
     setup({ scene, canvas, fittedWidth, fittedHeight }) {
       let returnedToLauncher = false;

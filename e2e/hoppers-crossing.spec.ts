@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import {
   attachErrorCollectors,
   enterLauncherFromSplash,
-  launchLauncherCard,
+  launchGameById,
   pressKeyHeld,
   returnToLauncherFromPause,
   waitForAnimationFrames,
@@ -17,8 +17,7 @@ test.describe("Hopper's Crossing Visual Regression", () => {
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
 
-    // Select Card 3 (Hopper's Crossing) and launch
-    await launchLauncherCard(page, 2, "hoppers-crossing");
+    await launchGameById(page, "hoppers-crossing");
 
     // 1. Deterministic Level 1 Crossing Showcase:
     //    2 filled bays, 1 golden bonus fly bay, diving turtles in surface/warning/submerged states,

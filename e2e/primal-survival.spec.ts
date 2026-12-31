@@ -1,12 +1,13 @@
 import { expect, test } from "@playwright/test";
 import {
+  assertBabylonDisposed,
   attachErrorCollectors,
   enterLauncherFromSplash,
-  launchLauncherCard,
+  launchGameById,
   pressKeyHeld,
   waitForAnimationFrames,
   waitForAppReady,
-  waitForScene,
+  waitForBabylonCanvas,
 } from "./helpers.ts";
 
 // Headless Chromium renders this scene in software: one screenshot takes ~2.6 s and Playwright needs two
@@ -21,16 +22,8 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
 
-    // Select Card 12 (Primal Survival, index 11 in 3-column scrollable grid) and launch
-    await launchLauncherCard(page, 11, "primal-survival", 3);
-
-    const babylonCanvas = page.locator(
-      'canvas[data-game-runtime="babylon"][data-game-id="primal-survival"]',
-    );
-    await expect(babylonCanvas).toBeVisible();
-    const box = await babylonCanvas.boundingBox();
-    expect(box?.width).toBe(1280);
-    expect(box?.height).toBe(720);
+    await launchGameById(page, "primal-survival");
+    await waitForBabylonCanvas(page, "primal-survival");
 
     // Wait for progressive loading + all 41 compiled 3D .glb models + shader warmup to finish
     await page.waitForFunction(
@@ -553,11 +546,7 @@ test.describe("Primal Survival (3D Babylon.js)", () => {
 
     // Clean exit back to Launcher via Ascension button -> verify Babylon runtime disposed & launcher responsive
     await page.locator('[data-ascend-action="launcher"]').click();
-    await waitForScene(page, "launcher");
-    await page.waitForFunction(() => window.__GAME_DEBUG__?.getActive() === null, undefined, {
-      timeout: 5_000,
-    });
-    await expect(babylonCanvas).toHaveCount(0);
+    await assertBabylonDisposed(page, "primal-survival");
 
     // Verify Excalibur Launcher stays responsive after returning
     await pressKeyHeld(page, "ArrowUp");

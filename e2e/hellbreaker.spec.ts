@@ -1,12 +1,13 @@
 import { expect, test } from "@playwright/test";
 import {
+  assertBabylonDisposed,
   attachErrorCollectors,
   enterLauncherFromSplash,
-  launchLauncherCard,
+  launchGameById,
   pressKeyHeld,
   waitForAnimationFrames,
   waitForAppReady,
-  waitForScene,
+  waitForBabylonCanvas,
 } from "./helpers.ts";
 
 test.describe("Hellbreaker (3D Babylon.js)", () => {
@@ -18,16 +19,8 @@ test.describe("Hellbreaker (3D Babylon.js)", () => {
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
 
-    // Select Card 15 (Hellbreaker, index 14 in 3-column scrollable launcher grid) and launch
-    await launchLauncherCard(page, 14, "hellbreaker", 3);
-
-    const babylonCanvas = page.locator(
-      'canvas[data-game-runtime="babylon"][data-game-id="hellbreaker"]',
-    );
-    await expect(babylonCanvas).toBeVisible();
-    const box = await babylonCanvas.boundingBox();
-    expect(box?.width).toBe(1280);
-    expect(box?.height).toBe(720);
+    await launchGameById(page, "hellbreaker");
+    await waitForBabylonCanvas(page, "hellbreaker");
 
     // Wait cleanly for all 31 compiled Blender .glb models to load before capturing screenshots
     await page.evaluate(() => {
@@ -311,11 +304,7 @@ test.describe("Hellbreaker (3D Babylon.js)", () => {
       .locator('[data-overlay="victory"]')
       .getByRole("button", { name: "RETURN TO LAUNCHER" })
       .click();
-    await waitForScene(page, "launcher");
-    await page.waitForFunction(() => window.__GAME_DEBUG__?.getActive() === null, undefined, {
-      timeout: 5_000,
-    });
-    await expect(babylonCanvas).toHaveCount(0);
+    await assertBabylonDisposed(page, "hellbreaker");
 
     // Verify Excalibur Launcher stays responsive after returning
     await pressKeyHeld(page, "ArrowLeft");

@@ -31,7 +31,9 @@ PC Keyboard/Mouse, `<RUNTIME>`).
      - Progression, upgrades, unlocks, win/loss/retry conditions, and scoring or rank systems.
      - Signature quirks, humor, physics, enemy behaviors, or procedural variety that make the game
        instantly recognizable and fun.
-   - Audio, SFX, music mood, and game-feel / juice notes.
+   - Audio, SFX, music mood, and game-feel / juice notes (OST instrumentation/tempo, weapon/action/
+     footstep/impact/creature/UI SFX taxonomy, environmental ambience loops, and iconic stingers
+     ready for `game-audio-assets` / `SoundBank` + CC0 dry foley for realistic firearms & footsteps).
 
 2. **Gather & Visually Inspect 4–8 Reference Screenshots:**
    - Save 4–8 representative high-resolution screenshots into `<SCRATCH_DIR>/refs/` using the
@@ -104,20 +106,25 @@ convention, pattern, and guardrail of this repository.
      tests, and `e2e/<id>.spec.ts`.
    - Shared runtime modules relevant to `<RUNTIME>`:
      - Always: `src/shared/input.ts`, `src/shared/types.ts`, `src/shared/debug.ts`,
-       `src/shared/xboxIcons.ts`, `src/shared/storage.ts`, `src/shared/audio.ts`.
-     - If 3D Babylon.js: `src/shared/babylonHost.ts`, `src/shared/modelAssets.ts`,
-       `.agents/skills/3d-game-assets/SKILL.md`.
-     - If 2D Excalibur: `src/shared/ui.ts`, `src/shared/pauseGuide.ts`, `src/shared/spriteAssets.ts`,
-       `src/shared/poolable.ts`, `src/shared/vecPool.ts`, `.agents/skills/2d-game-assets/SKILL.md`,
-       `tests/helpers/canvasMock.ts`.
+       `src/shared/xboxIcons.ts`, `src/shared/storage.ts`, `src/shared/audio.ts`,
+       `src/shared/soundAssets.ts`, `src/shared/pauseOverlay.ts`,
+       `.agents/skills/game-audio-assets/SKILL.md`.
+     - If 3D Babylon.js: `src/shared/babylonHost.ts`, `src/shared/babylonLoading.ts`,
+       `src/shared/modelAssets.ts`, `.agents/skills/3d-game-assets/SKILL.md`.
+     - If 2D Excalibur: `src/shared/ui.ts`, `src/shared/pauseGuide.ts`, `src/shared/particleBatch.ts`,
+       `src/shared/spriteAssets.ts`, `src/shared/poolable.ts`, `src/shared/vecPool.ts`,
+       `.agents/skills/2d-game-assets/SKILL.md`, `tests/helpers/canvasMock.ts`.
    - Cross-cutting registration & test touchpoints:
      - `tests/navigation.test.ts` (note exact asserted game count!).
      - `tests/gameContracts.test.ts` (note headless fake-container contract!).
      - `e2e/helpers.ts`, `e2e/shell.spec.ts`, `playwright.config.ts`, `vitest.config.ts`.
-   - Local asset toolchain availability:
+   - Local asset & audio toolchain availability:
      - Check `yarn` / `mise` PATH availability.
      - If 3D: check `blender --version` (or `/Applications/Blender.app/Contents/MacOS/Blender`).
      - If 2D: check `yarn assets:check` / `scripts/` sprite compiler availability.
+     - Audio: check `ffmpeg`, TangoFlux (`.cache/audio-tools/tangoflux`), and ACE-Step 1.5 MLX
+       (`.cache/audio-tools/acestep`) for `game-audio-assets` (`yarn audio:generate` / `audio:build`
+       / `audio:check` / `audio:record`).
 
 2. **Write Architectural Brief (`<SCRATCH_DIR>/codebase-brief.md`):**
    Cover:
@@ -131,8 +138,9 @@ convention, pattern, and guardrail of this repository.
    - Asset pipeline contract (`3d-game-assets` or `2d-game-assets`) and `preview.svg` convention.
    - `GameDebugHandle` & Playwright E2E conventions (zero `waitForTimeout`, `freezeSim` /
      `stepFrame`, deterministic poses).
-   - Verification commands (`yarn verify`, `yarn test:e2e`, `yarn verify:all`), coverage thresholds,
-     strict TS/ESLint/Knip pitfalls.
+   - Verification commands (`yarn verify:ci` for fast intermediate checks, `yarn verify`,
+     `yarn test:e2e`, `yarn verify:all`, `yarn perf:gate`, `yarn audio:record`), coverage
+     thresholds, strict TS/ESLint/Knip pitfalls.
 
 Return a concise summary (≤ 25 lines) with the brief path, best reference game(s), current
 registry game count, local asset tooling status, and top constraints.
@@ -161,6 +169,10 @@ guardrail in this repository.
    your visual direction, lighting, proportions, and HUD layout nail the reference game's vibe.
 4. Briefly inspect the primary reference game named in `codebase-brief.md` (`index.ts`, asset
    manifest, and `e2e/<ref>.spec.ts`).
+5. Read `.agents/skills/game-reference-bible/references/visual-and-performance-gates.md` and
+   `.agents/skills/game-reference-bible/references/audio-quality-gate.md`, and write
+   `<SCRATCH_DIR>/visual-target.md` (performance budget + matched shots) and
+   `<SCRATCH_DIR>/audio-target.md` (matched audio blueprint) alongside `<SCRATCH_DIR>/plan.md`.
 
 ### Architecture & Planning Requirements
 
@@ -176,17 +188,26 @@ guardrail in this repository.
 3. **Performance, Memory & Headless Testability:**
    - Decouple pure simulation, data/config, layout/levels, and persistence from rendering/DOM so
      unit tests easily exceed `≥ 85%` lines/functions and `≥ 75%` branches without WebGL.
-   - Specify `GameDebugHandle` (`getState`, controls, and deterministic actions like `startGame`,
+   - Specify `GameDebugHandle` (`getState` including `mode` and live skeletal/sub-part animation
+     telemetry for 3D animated models, controls, and deterministic actions like `startGame`,
      `freezeSim`, `stepFrame`, `setInputMode`, teleport/state triggers, `resetRun`) for Playwright
-     visual E2E screenshots.
-   - Include all runtime-specific guardrails (`maxSimultaneousLights`, instancing, frozen static
-     meshes, zero `backdrop-filter: blur(...)`, `NullEngine` safety for 3D; pooling, `VecPool`,
-     `createCrispCanvas`, `localBounds`, zero per-frame HUD churn for 2D).
+     visual E2E screenshots and `yarn perf:gate`.
+   - Include all runtime-specific guardrails (`src/shared/babylonLoading.ts` progressive startup &
+     shader warmup for `coldLoadMs <= 5,000 ms` and `0` first-5s shader freezes,
+     `blockMaterialDirtyMechanism` around biome/atmosphere swaps, `"textureCompression": "auto"`
+     KTX2 in `models.json`, `maxSimultaneousLights` set on `ManagedModelAsset` constructor options,
+     `antialias: false` with HDR `DefaultRenderingPipeline`, instancing, frozen static meshes, zero
+     `backdrop-filter: blur(...)`, `NullEngine` safety for 3D; pooling, `CircleParticleBatch`,
+     `VecPool`, `createCrispCanvas`, `localBounds`, zero per-frame HUD churn for 2D).
+   - Plan **Live-Motion & Real-Input Playtest** coverage: real KBM + simulated standard gamepad
+     (checking sprint/modifier chord collisions), save/load round-trips (empty/zero-count items,
+     airborne reload, count caps), 3D wall-occlusion/verticality combat, and live skeletal/sub-part
+     articulation for animated 3D models.
 4. **Exact Non-Overlapping Implementation Packages:**
    Write the complete blueprint to `<SCRATCH_DIR>/plan.md` structured into **strictly
    non-overlapping file-ownership packages** so Implementers can execute in parallel with zero
    conflicts or interface drift:
-   - **Package 1 (Assets & Preview Art):**
+   - **Package 1 (Assets, Audio Bank & Preview Art):**
      - For 3D: Exact list of 6–12 Blender `.py` models under `assets-src/<GAME_ID>/models/`, exact
        `models.json` manifest entries (`id`, `kind`, `pivot`, scale, tri/byte/material budgets, and
        `"textureCompression": "auto"` whenever models embed textures), exact exported symbol names
@@ -196,10 +217,17 @@ guardrail in this repository.
        (cell sizes, `hiDpiScale: 2`, chroma-key colors, anchors, exported symbol names in
        `assets.generated.ts`) or procedural `createCrispCanvas` specs, plus
        `src/games/<GAME_ID>/preview.svg` (`viewBox="0 0 640 360"`).
-   - **Package 2 (Pure Simulation, Data, Persistence, Audio & Unit Tests):**
+     - **Audio Assets (`game-audio-assets`):** Exact `assets-src/<GAME_ID>/audio.json` clip
+       manifest (ACE-Step 1.5 MLX music loops, verified CC0 dry foley for realistic firearms &
+       footsteps—never single-take TangoFlux gun clones—and TangoFlux/layered DSP for ambiences,
+       creatures, and non-gun SFX/stingers) compiling to `src/games/<GAME_ID>/assets/audio.generated.ts`
+       via `yarn audio:build && yarn audio:check` (falling back to procedural Web Audio only if
+       local `ffmpeg`/audio binaries are unavailable).
+   - **Package 2 (Pure Simulation, Data, Persistence, SoundBank Audio & Unit Tests):**
      - Exact file paths (`types.ts`, `constants.ts`, domain/layout modules, `storage.ts`,
-       `simulation.ts`, `audio.ts`) with exact exported TypeScript interfaces, event unions, and
-       colocated `*.test.ts` test files.
+       `simulation.ts`, `audio.ts` wrapping `SoundBank` from `src/shared/soundAssets.ts` with
+       `priorityIds`, `limiter`, and `audio.generated.ts` exports) with exact exported TypeScript
+       interfaces, event unions, and colocated `*.test.ts` test files.
    - **Package 3 (Rendering, HUD/UI, Controller, Entry & Repo Wiring):**
      Split cleanly into parallel sub-packages when the game is non-trivial:
      - **Package 3A (World / Entities / Renderer):** e.g., `modelCatalog.ts`, `worldBuilder.ts`,

@@ -30,13 +30,103 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".svg"}
 OPTIMIZE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+
+
+def resolve_ffmpeg() -> str | None:
+    env_bin = os.environ.get("FFMPEG_BIN", "").strip()
+    candidates: list[str] = []
+    if env_bin:
+        candidates.append(env_bin)
+    home = Path.home()
+    mise_dir = home / ".local/share/mise/installs/ffmpeg"
+    if mise_dir.is_dir():
+        for sub in sorted(mise_dir.iterdir(), reverse=True):
+            candidates.append(str(sub / ".mise-bins/ffmpeg"))
+            candidates.append(str(sub / "bin/ffmpeg"))
+            candidates.append(str(sub / "ffmpeg"))
+    candidates.extend(
+        [
+            str(home / ".local/share/mise/shims/ffmpeg"),
+            "/opt/homebrew/bin/ffmpeg",
+            "/usr/local/bin/ffmpeg",
+            "/usr/bin/ffmpeg",
+        ]
+    )
+    for cand in candidates:
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return shutil.which("ffmpeg")
+
+
+def read_image_dimensions(path: Path) -> tuple[int, int] | None:
+    """Return (width, height) for PNG, JPEG, or WebP files using stdlib only."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if len(data) < 24:
+        return None
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
+        w, h = struct.unpack(">II", data[16:24])
+        return (w, h) if w > 0 and h > 0 else None
+    if data[:2] == b"\xff\xd8":
+        i = 2
+        n = len(data)
+        while i + 4 < n:
+            if data[i] != 0xFF:
+                break
+            while i < n and data[i] == 0xFF:
+                i += 1
+            if i >= n:
+                break
+            marker = data[i]
+            i += 1
+            if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
+                continue
+            if i + 2 > n:
+                break
+            seg_len = struct.unpack(">H", data[i : i + 2])[0]
+            if seg_len < 2 or i + seg_len > n:
+                break
+            if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                if i + 7 <= n:
+                    h, w = struct.unpack(">HH", data[i + 3 : i + 7])
+                    return (w, h) if w > 0 and h > 0 else None
+                break
+            i += seg_len
+        return None
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        chunk = data[12:16]
+        if chunk == b"VP8X" and len(data) >= 30:
+            w = 1 + int.from_bytes(data[24:27], "little")
+            h = 1 + int.from_bytes(data[27:30], "little")
+            return (w, h) if w > 0 and h > 0 else None
+        if chunk == b"VP8 " and len(data) >= 30:
+            w, h = struct.unpack("<HH", data[26:30])
+            w &= 0x3FFF
+            h &= 0x3FFF
+            return (w, h) if w > 0 and h > 0 else None
+        if chunk == b"VP8L" and len(data) >= 25:
+            bits = struct.unpack("<I", data[21:25])[0]
+            w = (bits & 0x3FFF) + 1
+            h = ((bits >> 14) & 0x3FFF) + 1
+            return (w, h) if w > 0 and h > 0 else None
+    return None
+
+
+def encode_img_src(path_str: str) -> str:
+    """Percent-encode #, ?, %, spaces, etc. while keeping absolute paths T3 Code compatible."""
+    encoded = urllib.parse.quote(path_str, safe="/:@!$&'()*+,;=-._~")
+    return html.escape(encoded, quote=True)
 
 
 def humanize_stem(path: Path) -> str:
@@ -176,11 +266,12 @@ def optimize_image(src: Path, dst_dir: Path, max_width: int, quality: int) -> Pa
         if res.returncode == 0 and dst.is_file() and dst.stat().st_size > 0:
             return dst
 
-    # Fallback to ffmpeg if available
-    if shutil.which("ffmpeg"):
+    # Fallback to ffmpeg (mise / Homebrew / PATH) if available
+    ffmpeg_bin = resolve_ffmpeg()
+    if ffmpeg_bin:
         qscale = max(2, min(12, round((100 - quality) / 4)))
         cmd = [
-            "ffmpeg",
+            ffmpeg_bin,
             "-y",
             "-loglevel",
             "error",
@@ -222,17 +313,25 @@ def build_html(title: str, slides: list[dict[str, str]]) -> str:
 
     slide_divs = []
     thumb_btns = []
+    initial_ar = "16 / 9"
     for idx, slide in enumerate(slides):
-        src = html.escape(slide["path"])
+        src = encode_img_src(slide["path"])
         alt = html.escape(slide["title"])
         cat = html.escape(slide["category"])
+        dims = read_image_dimensions(Path(slide["path"]))
+        ar_val = (dims[0] / dims[1]) if dims else None
+        if idx == 0 and ar_val is not None:
+            clamped = max(0.45, min(2.5, ar_val))
+            initial_ar = f"{clamped:.4f}"
+        is_tall = ar_val is not None and ar_val < 1.2
         active_cls = " active" if idx == 0 else ""
+        tall_cls = " tall" if is_tall else ""
         slide_divs.append(
             f'        <div class="slide" data-idx="{idx}" data-cat="{cat}">'
             f'<img src="{src}" alt="{alt}" /></div>'
         )
         thumb_btns.append(
-            f'      <button class="thumb{active_cls}" type="button" data-idx="{idx}" data-cat="{cat}" '
+            f'      <button class="thumb{active_cls}{tall_cls}" type="button" data-idx="{idx}" data-cat="{cat}" '
             f'aria-label="Slide {idx + 1}: {alt}"><img src="{src}" alt="" /></button>'
         )
 
@@ -303,13 +402,15 @@ def build_html(title: str, slides: list[dict[str, str]]) -> str:
     .stage-wrap {{
       position: relative;
       width: 100%;
-      aspect-ratio: 16 / 9;
+      aspect-ratio: var(--stage-ar, {initial_ar});
+      max-height: 1500px;
       overflow: hidden;
       border-radius: var(--radius, 8px);
       border: 1px solid var(--border, rgba(255, 255, 255, 0.16));
       background: #0b0e11;
       touch-action: pan-y;
       cursor: grab;
+      transition: aspect-ratio 0.18s ease;
     }}
     .stage-wrap:active {{ cursor: grabbing; }}
     .track {{
@@ -458,6 +559,13 @@ def build_html(title: str, slides: list[dict[str, str]]) -> str:
       object-fit: cover;
       display: block;
     }}
+    .thumb.tall {{
+      flex: 0 0 64px;
+      aspect-ratio: 8 / 9;
+    }}
+    .thumb.tall img {{
+      object-fit: contain;
+    }}
   </style>
 </head>
 <body>
@@ -504,6 +612,38 @@ def build_html(title: str, slides: list[dict[str, str]]) -> str:
       let visibleIndices = slides.map(function (_, i) {{ return i; }});
       let pos = 0;
 
+      function syncStageAspect(slideIdx) {{
+        const el = slideEls[slideIdx];
+        if (!el) return;
+        const img = el.querySelector("img");
+        if (!img) return;
+        if (img.naturalWidth > 0 && img.naturalHeight > 0) {{
+          const ratio = Math.max(0.45, Math.min(2.5, img.naturalWidth / img.naturalHeight));
+          stage.style.setProperty("--stage-ar", ratio.toFixed(4));
+          if (thumbEls[slideIdx]) {{
+            thumbEls[slideIdx].classList.toggle("tall", ratio < 1.2);
+          }}
+        }}
+      }}
+
+      slideEls.forEach(function (el, idx) {{
+        const img = el.querySelector("img");
+        if (!img) return;
+        function onReady() {{
+          if (img.naturalWidth > 0 && img.naturalHeight > 0) {{
+            const ratio = img.naturalWidth / img.naturalHeight;
+            if (thumbEls[idx]) {{
+              thumbEls[idx].classList.toggle("tall", ratio < 1.2);
+            }}
+            if (visibleIndices[pos] === idx) {{
+              syncStageAspect(idx);
+            }}
+          }}
+        }}
+        if (img.complete) onReady();
+        else img.addEventListener("load", onReady);
+      }});
+
       function applyFilter(cat) {{
         activeCat = cat;
         visibleIndices = [];
@@ -528,6 +668,7 @@ def build_html(title: str, slides: list[dict[str, str]]) -> str:
         const meta = slides[slideIdx];
         track.classList.remove("dragging");
         track.style.transform = "translateX(" + (-pos * 100) + "%)";
+        syncStageAspect(slideIdx);
         counter.textContent = (pos + 1) + " / " + count;
         catPill.textContent = meta.category;
         capTitle.textContent = meta.title;

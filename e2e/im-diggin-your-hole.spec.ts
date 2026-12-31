@@ -1,12 +1,13 @@
 import { expect, test } from "@playwright/test";
 import {
+  assertBabylonDisposed,
   attachErrorCollectors,
   enterLauncherFromSplash,
-  launchLauncherCard,
+  launchGameById,
   pressKeyHeld,
   waitForAnimationFrames,
   waitForAppReady,
-  waitForScene,
+  waitForBabylonCanvas,
 } from "./helpers.ts";
 
 test.describe("I'm Diggin' Your Hole (3D Babylon.js)", () => {
@@ -17,16 +18,8 @@ test.describe("I'm Diggin' Your Hole (3D Babylon.js)", () => {
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
 
-    // Select Card 4 (I'm Diggin' Your Hole) and launch
-    await launchLauncherCard(page, 3, "im-diggin-your-hole");
-
-    const babylonCanvas = page.locator(
-      'canvas[data-game-runtime="babylon"][data-game-id="im-diggin-your-hole"]',
-    );
-    await expect(babylonCanvas).toBeVisible();
-    const box = await babylonCanvas.boundingBox();
-    expect(box?.width).toBe(1280);
-    expect(box?.height).toBe(720);
+    await launchGameById(page, "im-diggin-your-hole");
+    await waitForBabylonCanvas(page, "im-diggin-your-hole");
 
     // Wait for progressive loading + all 10 Wave 1 surface & starter compiled 3D .glb models to finish loading
     await page.waitForFunction(
@@ -161,11 +154,7 @@ test.describe("I'm Diggin' Your Hole (3D Babylon.js)", () => {
     await page.locator('[data-victory-option="menu"]').click();
     await waitForAnimationFrames(page, 3);
     await page.locator('[data-menu-option="launcher"]').click();
-    await waitForScene(page, "launcher");
-    await page.waitForFunction(() => window.__GAME_DEBUG__?.getActive() === null, undefined, {
-      timeout: 5_000,
-    });
-    await expect(babylonCanvas).toHaveCount(0);
+    await assertBabylonDisposed(page, "im-diggin-your-hole");
 
     errors.assertNoErrors();
   });

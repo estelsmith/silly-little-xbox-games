@@ -18,6 +18,19 @@ import {
 
 const MODEL_EXTENSIONS = new Set([".glb", ".gltf"]);
 
+const REQUIRED_KTX2_PUBLIC_FILES: readonly string[] = [
+  "babylon.ktx2Decoder.js",
+  "uastc_astc.wasm",
+  "uastc_bc7.wasm",
+  "uastc_rgba8_unorm_v2.wasm",
+  "uastc_rgba8_srgb_v2.wasm",
+  "uastc_r8_unorm.wasm",
+  "uastc_rg8_unorm.wasm",
+  "msc_basis_transcoder.js",
+  "msc_basis_transcoder.wasm",
+  "zstddec.wasm",
+];
+
 const TURNTABLE_VIEWS: readonly { readonly slug: string; readonly label: string }[] = [
   { slug: "hero_front", label: "3/4 FRONT" },
   { slug: "hero_rear", label: "3/4 REAR" },
@@ -30,7 +43,9 @@ export interface ModelPipelineRunOptions {
   readonly mode: "build" | "check";
   readonly gameFilter?: string;
   readonly assetFilter?: string;
+  readonly force?: boolean;
   readonly blenderBin?: string;
+  readonly ktx2PublicDir?: string;
 }
 
 interface ModelPipelineGameSummary {
@@ -69,6 +84,7 @@ export interface StandaloneRenderOptions {
   readonly flatShading?: boolean;
   readonly exportAnimations?: boolean;
   readonly textureCompression?: TextureCompressionMode;
+  readonly doubleSidedMaterials?: readonly string[];
   readonly params?: Readonly<Record<string, unknown>>;
   readonly renderHero?: boolean;
   readonly blenderBin?: string;
@@ -110,20 +126,31 @@ export function resolveBlenderBinary(explicitBin?: string): string | null {
   }
 
   const home = os.homedir();
+  const miseBlenderDir = path.join(home, ".local", "share", "mise", "installs", "blender");
   candidates.push(
-    path.join(
-      home,
-      ".local",
-      "share",
-      "mise",
-      "installs",
-      "blender",
-      "latest",
-      "Blender.app",
-      "Contents",
-      "MacOS",
-      "blender",
-    ),
+    path.join(miseBlenderDir, "latest", "Blender.app", "Contents", "MacOS", "blender"),
+    path.join(miseBlenderDir, "latest", "blender"),
+  );
+  if (fs.existsSync(miseBlenderDir)) {
+    try {
+      const subdirs = fs
+        .readdirSync(miseBlenderDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && d.name !== "latest")
+        .map((d) => d.name)
+        .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+      for (const sub of subdirs) {
+        candidates.push(
+          path.join(miseBlenderDir, sub, "Blender.app", "Contents", "MacOS", "blender"),
+          path.join(miseBlenderDir, sub, "blender"),
+          path.join(miseBlenderDir, sub, "bin", "blender"),
+        );
+      }
+    } catch {
+      // Ignore unreadable mise directory
+    }
+  }
+
+  candidates.push(
     path.join(home, ".local", "share", "mise", "shims", "blender"),
     "/Applications/Blender.app/Contents/MacOS/blender",
     "/Applications/Blender.app/Contents/MacOS/Blender",
@@ -188,6 +215,11 @@ export function computeModelSourceHash(
   runnerScriptPath: string = DEFAULT_BLENDER_RUNNER_PATH,
 ): string {
   const hash = crypto.createHash("sha256");
+  const sortedExtraDeps =
+    entry.extraHashDeps && entry.extraHashDeps.length > 0
+      ? [...new Set(entry.extraHashDeps)].sort()
+      : [];
+
   hash.update(
     JSON.stringify({
       id: entry.id,
@@ -208,6 +240,7 @@ export function computeModelSourceHash(
           }
         : {}),
       doubleSidedMaterials: [...entry.doubleSidedMaterials].sort(),
+      ...(sortedExtraDeps.length > 0 ? { extraHashDeps: sortedExtraDeps } : {}),
       params: canonicalizeJsonValue(entry.params),
     }),
   );
@@ -225,6 +258,12 @@ export function computeModelSourceHash(
     const editPath = path.join(gameSrcDir, entry.editScript);
     hash.update("\0edit\0");
     hash.update(fs.readFileSync(editPath));
+  }
+
+  for (const dep of sortedExtraDeps) {
+    const depPath = path.join(gameSrcDir, dep);
+    hash.update(`\0dep:${dep}\0`);
+    hash.update(fs.readFileSync(depPath));
   }
 
   return hash.digest("hex").slice(0, 16);
@@ -354,7 +393,7 @@ function listModelFilesRecursive(dirPath: string): string[] {
 export async function runModelAssetPipeline(
   options: ModelPipelineRunOptions,
 ): Promise<ModelPipelineRunResult> {
-  const { rootDir, mode, gameFilter, assetFilter } = options;
+  const { rootDir, mode, gameFilter, assetFilter, force } = options;
   const assetsSrcRoot = path.join(rootDir, "assets-src");
   const gamesRoot = path.join(rootDir, "src", "games");
   const errors: string[] = [];
@@ -378,18 +417,40 @@ export async function runModelAssetPipeline(
   manifestGameIds.sort();
 
   let blenderBin: string | null = null;
-  if (mode === "build" && manifestGameIds.length > 0) {
-    blenderBin = resolveBlenderBinary(options.blenderBin);
-    if (!blenderBin) {
-      return {
-        ok: false,
-        games: [],
-        errors: [
-          "Blender executable not found. Install Blender (e.g. via mise or Homebrew) or set BLENDER_BIN.",
-        ],
-      };
+  let blenderResolved = false;
+  const ensureBlenderBin = (): string | null => {
+    if (!blenderResolved) {
+      blenderBin = resolveBlenderBinary(options.blenderBin);
+      blenderResolved = true;
     }
-  }
+    return blenderBin;
+  };
+
+  let ktx2PublicChecked = false;
+  const checkKtx2PublicFiles = (): void => {
+    if (ktx2PublicChecked) {
+      return;
+    }
+    ktx2PublicChecked = true;
+    const defaultKtx2Dir = path.join(rootDir, "public", "ktx2");
+    const shouldCheck =
+      options.ktx2PublicDir !== undefined ||
+      fs.existsSync(defaultKtx2Dir) ||
+      fs.existsSync(path.join(rootDir, "public")) ||
+      fs.existsSync(path.join(rootDir, "package.json"));
+    if (!shouldCheck) {
+      return;
+    }
+    const ktx2Dir = options.ktx2PublicDir ?? defaultKtx2Dir;
+    const missing = REQUIRED_KTX2_PUBLIC_FILES.filter(
+      (file) => !fs.existsSync(path.join(ktx2Dir, file)),
+    );
+    if (missing.length > 0) {
+      errors.push(
+        `Missing required self-hosted KTX2 decoder/WASM file(s) in ${path.relative(rootDir, ktx2Dir) || "public/ktx2"}: ${missing.join(", ")}`,
+      );
+    }
+  };
 
   for (const gameId of manifestGameIds) {
     const gameSrcDir = path.join(assetsSrcRoot, gameId);
@@ -414,12 +475,19 @@ export async function runModelAssetPipeline(
       continue;
     }
 
+    if (
+      manifest.textureCompression !== "none" ||
+      manifest.models.some((model) => model.textureCompression !== "none")
+    ) {
+      checkKtx2PublicFiles();
+    }
+
     const outAssetsDir = path.join(gameTargetDir, "assets");
     const previewDir = path.join(gameSrcDir, ".preview");
     const generatedModulePath = path.join(outAssetsDir, "models.generated.ts");
 
     const existingSourceHashes =
-      mode === "build" && assetFilter !== undefined && fs.existsSync(generatedModulePath)
+      mode === "build" && fs.existsSync(generatedModulePath)
         ? parseExistingSourceHashes(fs.readFileSync(generatedModulePath, "utf8"))
         : null;
 
@@ -448,6 +516,17 @@ export async function runModelAssetPipeline(
           continue;
         }
       }
+      let missingDep = false;
+      for (const dep of entry.extraHashDeps ?? []) {
+        const depPath = path.join(gameSrcDir, dep);
+        if (!fs.existsSync(depPath)) {
+          errors.push(`[${gameId}] ${entry.id}: missing extraHashDeps file "${dep}"`);
+          missingDep = true;
+        }
+      }
+      if (missingDep) {
+        continue;
+      }
 
       const filename = `${entry.id}.glb`;
       const outPath = path.join(outAssetsDir, filename);
@@ -457,18 +536,36 @@ export async function runModelAssetPipeline(
       declaredFiles.add(path.resolve(outPath));
       declaredPreviewFiles.add(path.resolve(previewPath));
 
-      const shouldBuildThisEntry =
-        mode === "build" && (assetFilter === undefined || assetFilter === entry.id);
+      const matchesFilter = assetFilter === undefined || assetFilter === entry.id;
+      const isUpToDate =
+        mode === "build" &&
+        !force &&
+        fs.existsSync(outPath) &&
+        fs.existsSync(previewPath) &&
+        existingSourceHashes?.get(entry.id) === sourceHash;
+      const shouldBuildThisEntry = mode === "build" && matchesFilter && !isUpToDate;
 
-      if (shouldBuildThisEntry && blenderBin) {
+      if (shouldBuildThisEntry) {
+        const resolvedBlender = ensureBlenderBin();
+        if (!resolvedBlender) {
+          return {
+            ok: false,
+            games: [],
+            errors: [
+              "Blender executable not found. Install Blender (e.g. via mise or Homebrew) or set BLENDER_BIN.",
+            ],
+          };
+        }
+
         const tempViewsDir = fs.mkdtempSync(path.join(os.tmpdir(), "slxg-views-"));
+        const tempOutPath = path.join(outAssetsDir, `.${entry.id}.tmp-${String(process.pid)}.glb`);
         try {
-          invokeBlenderRunner(rootDir, blenderBin, {
+          invokeBlenderRunner(rootDir, resolvedBlender, {
             sourcePath,
             ...(entry.editScript
               ? { editScriptPath: path.join(gameSrcDir, entry.editScript) }
               : {}),
-            outGlbPath: outPath,
+            outGlbPath: tempOutPath,
             viewsDir: tempViewsDir,
             pivot: entry.pivot,
             ...(entry.targetHeight !== undefined ? { targetHeight: entry.targetHeight } : {}),
@@ -483,12 +580,12 @@ export async function runModelAssetPipeline(
             params: entry.params,
           });
 
-          let glbBytes: Uint8Array = fs.readFileSync(outPath);
+          let glbBytes: Uint8Array = fs.readFileSync(tempOutPath);
           if (entry.textureCompression !== "none") {
             const compressed = await compressGlbTexturesToKtx2(glbBytes, entry.textureCompression);
             if (compressed.compressedTextures > 0) {
               glbBytes = compressed.glbBytes;
-              fs.writeFileSync(outPath, glbBytes);
+              fs.writeFileSync(tempOutPath, glbBytes);
             }
           }
           const inspection = parseGlbMetadata(glbBytes);
@@ -497,6 +594,10 @@ export async function runModelAssetPipeline(
             maxTriangles: entry.maxTriangles,
             maxBytes: entry.maxBytes,
             maxMaterials: entry.maxMaterials,
+            ...(entry.maxTextureDimension !== undefined
+              ? { maxTextureDimension: entry.maxTextureDimension }
+              : {}),
+            ...(entry.maxVramBytes !== undefined ? { maxVramBytes: entry.maxVramBytes } : {}),
             requiredAnimations: entry.requiredAnimations,
             requireKtx2: entry.textureCompression !== "none",
           });
@@ -506,6 +607,7 @@ export async function runModelAssetPipeline(
           }
 
           const contactSheet = await readTurntableContactSheet(entry.id, tempViewsDir, inspection);
+          fs.renameSync(tempOutPath, outPath);
           fs.writeFileSync(previewPath, contactSheet);
 
           artifacts.push({
@@ -523,6 +625,7 @@ export async function runModelAssetPipeline(
             `[${gameId}] ${entry.id}: ${err instanceof Error ? err.message : String(err)}`,
           );
         } finally {
+          fs.rmSync(tempOutPath, { force: true });
           fs.rmSync(tempViewsDir, { recursive: true, force: true });
         }
       } else {
@@ -540,6 +643,10 @@ export async function runModelAssetPipeline(
             maxTriangles: entry.maxTriangles,
             maxBytes: entry.maxBytes,
             maxMaterials: entry.maxMaterials,
+            ...(entry.maxTextureDimension !== undefined
+              ? { maxTextureDimension: entry.maxTextureDimension }
+              : {}),
+            ...(entry.maxVramBytes !== undefined ? { maxVramBytes: entry.maxVramBytes } : {}),
             requiredAnimations: entry.requiredAnimations,
             requireKtx2: entry.textureCompression !== "none",
           });
@@ -550,7 +657,7 @@ export async function runModelAssetPipeline(
           // When building a single --asset <id>, preserve each skipped sibling's previous
           // @source-hash so `assets3d:check` still catches unrebuilt siblings after shared .py edits.
           const preservedSourceHash =
-            mode === "build" && assetFilter !== undefined
+            mode === "build" && !matchesFilter
               ? (existingSourceHashes?.get(entry.id) ?? "unbuilt")
               : sourceHash;
           artifacts.push({
@@ -705,6 +812,9 @@ export async function renderStandaloneModel(
       decimateRatio: options.decimateRatio ?? 1,
       flatShading: options.flatShading ?? false,
       exportAnimations: options.exportAnimations ?? false,
+      ...(options.doubleSidedMaterials && options.doubleSidedMaterials.length > 0
+        ? { doubleSidedMaterials: options.doubleSidedMaterials }
+        : {}),
       params: options.params ?? {},
     });
 

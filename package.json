@@ -30,6 +30,8 @@
     "audio:generate": "node scripts/audio/cli.ts generate",
     "audio:build": "node scripts/audio/cli.ts build",
     "audio:check": "node scripts/audio/cli.ts check",
+    "audio:record": "node scripts/audio/cli.ts record",
+    "perf:gate": "node scripts/perf/measureGate.ts",
     "verify": "yarn assets:check && yarn assets3d:check && yarn audio:check && yarn format:check && yarn typecheck && yarn lint && yarn lint:unused && yarn test:coverage && vite build",
     "verify:ci": "node scripts/ci/cli.ts",
     "verify:all": "yarn verify && yarn test:e2e"

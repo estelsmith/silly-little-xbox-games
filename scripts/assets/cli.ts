@@ -5,13 +5,17 @@ import { runAssetPipeline } from "./compiler.ts";
 function parseArgs(argv: readonly string[]): {
   readonly mode: "build" | "check";
   readonly gameFilter?: string;
+  readonly assetFilter?: string;
 } {
   const rawMode = argv[0];
   if (rawMode !== "build" && rawMode !== "check") {
-    throw new Error("Usage: node scripts/assets/cli.ts <build|check> [--game <game-id>]");
+    throw new Error(
+      "Usage: node scripts/assets/cli.ts <build|check> [--game <game-id>] [--asset <asset-id>]",
+    );
   }
 
   let gameFilter: string | undefined;
+  let assetFilter: string | undefined;
   for (let i = 1; i < argv.length; i += 1) {
     if (argv[i] === "--game") {
       const next = argv[i + 1];
@@ -19,6 +23,13 @@ function parseArgs(argv: readonly string[]): {
         throw new Error("--game requires a game id argument");
       }
       gameFilter = next;
+      i += 1;
+    } else if (argv[i] === "--asset") {
+      const next = argv[i + 1];
+      if (!next) {
+        throw new Error("--asset requires an asset id argument");
+      }
+      assetFilter = next;
       i += 1;
     } else {
       throw new Error(`Unknown argument: ${String(argv[i])}`);
@@ -28,6 +39,7 @@ function parseArgs(argv: readonly string[]): {
   return {
     mode: rawMode,
     ...(gameFilter !== undefined ? { gameFilter } : {}),
+    ...(assetFilter !== undefined ? { assetFilter } : {}),
   };
 }
 
@@ -38,6 +50,7 @@ async function main(): Promise<void> {
     rootDir,
     mode: parsed.mode,
     ...(parsed.gameFilter !== undefined ? { gameFilter: parsed.gameFilter } : {}),
+    ...(parsed.assetFilter !== undefined ? { assetFilter: parsed.assetFilter } : {}),
   });
 
   if (!result.ok) {

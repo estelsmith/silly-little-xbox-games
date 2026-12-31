@@ -23,7 +23,7 @@ interface TapTake {
 }
 
 interface AudioTap {
-  begin(): void;
+  begin(): Promise<void>;
   end(): TapTake;
 }
 
@@ -65,9 +65,18 @@ function encodeTapWav(samples: Int16Array, rate: number): Buffer {
 function installTap(tapScale: number): void {
   const clipByBuffer = new WeakMap<AudioBuffer, number>();
   const taps = new Map<BaseAudioContext, { blocks: Int16Array[]; node: Promise<AudioNode> }>();
+  const pendingReady = new Set<Promise<unknown>>();
   let starts: { t: number; clip: number }[] = [];
   let recording = false;
   let startedAt = 0;
+
+  const trackPending = <T>(promise: Promise<T>): Promise<T> => {
+    pendingReady.add(promise);
+    void promise.finally(() => {
+      pendingReady.delete(promise);
+    });
+    return promise;
+  };
 
   /* eslint-disable @typescript-eslint/unbound-method -- originals are re-applied with .call(this) */
   const decode = BaseAudioContext.prototype.decodeAudioData;
@@ -113,32 +122,40 @@ function installTap(tapScale: number): void {
     }
     const blocks: Int16Array[] = [];
     const url = URL.createObjectURL(new Blob([processor], { type: "text/javascript" }));
-    const node = ctx.audioWorklet.addModule(url).then(() => {
-      const tap = new AudioWorkletNode(ctx, "tap", {
-        channelCount: 2,
-        channelCountMode: "explicit",
-      });
-      tap.port.onmessage = (event: MessageEvent<Int16Array>) => {
-        if (recording) {
-          blocks.push(event.data);
-        }
-      };
-      connect.call(tap, ctx.destination);
-      return tap;
-    });
+    const node = trackPending(
+      ctx.audioWorklet.addModule(url).then(() => {
+        const tap = new AudioWorkletNode(ctx, "tap", {
+          channelCount: 2,
+          channelCountMode: "explicit",
+        });
+        tap.port.onmessage = (event: MessageEvent<Int16Array>) => {
+          if (recording) {
+            blocks.push(event.data);
+          }
+        };
+        connect.call(tap, ctx.destination);
+        return tap;
+      }),
+    );
     taps.set(ctx, { blocks, node });
     return node;
   };
   AudioNode.prototype.connect = function (this: AudioNode, ...args: unknown[]) {
     if (args[0] instanceof AudioDestinationNode && !(this.context instanceof OfflineAudioContext)) {
-      void tapFor(this.context).then((tap) => connect.call(this, tap));
+      void trackPending(tapFor(this.context).then((tap) => connect.call(this, tap)));
     }
     return connect.apply(this, args);
   };
 
   window.__AUDIO_TAP__ = {
-    begin() {
+    async begin() {
+      // Wait for every audioWorklet.addModule() and tap connection initiated so far to finish
+      // before starting capture so early sounds are never missed.
+      while (pendingReady.size > 0) {
+        await Promise.allSettled([...pendingReady]);
+      }
       for (const tap of taps.values()) {
+        await tap.node;
         tap.blocks.length = 0;
       }
       starts = [];
@@ -187,15 +204,20 @@ export async function recordRuntimeAudio(options: {
   readonly url: string;
   readonly scenario: string;
   readonly outDir: string;
+  readonly noMetal?: boolean;
 }): Promise<void> {
   const loaded = (await import(pathToFileURL(path.resolve(options.scenario)).href)) as {
     readonly default: (tools: ScenarioTools) => Promise<void>;
   };
   const names = readClipNames(options.rootDir);
   fs.mkdirSync(options.outDir, { recursive: true });
+  const launchArgs = ["--autoplay-policy=no-user-gesture-required"];
+  if (process.platform === "darwin" && !options.noMetal) {
+    launchArgs.push("--use-gl=angle", "--use-angle=metal");
+  }
   const browser = await chromium.launch({
     channel: "chromium",
-    args: ["--autoplay-policy=no-user-gesture-required"],
+    args: launchArgs,
   });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });

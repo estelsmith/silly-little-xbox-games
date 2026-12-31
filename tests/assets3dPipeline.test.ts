@@ -842,4 +842,300 @@ for (const slug of ["hero_front", "hero_rear", "side_profile", "top_view"]) {
       expect(hAuto).not.toBe(hEtc1s);
     }
   });
+
+  it("inspects PNG, JPEG, and KTX2 texture dimensions and enforces maxTextureDimension and maxVramBytes", async () => {
+    const pngTex = await sharp({
+      create: {
+        width: 64,
+        height: 32,
+        channels: 4,
+        background: { r: 200, g: 120, b: 60, alpha: 1 },
+      },
+    })
+      .png()
+      .toBuffer();
+    const jpgTex = await sharp({
+      create: { width: 128, height: 64, channels: 3, background: { r: 80, g: 140, b: 220 } },
+    })
+      .jpeg({ quality: 85 })
+      .toBuffer();
+
+    const doc = new Document();
+    const buffer = doc.createBuffer();
+    const pos = doc
+      .createAccessor("pos")
+      .setType("VEC3")
+      .setArray(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]))
+      .setBuffer(buffer);
+    const uv = doc
+      .createAccessor("uv")
+      .setType("VEC2")
+      .setArray(new Float32Array([0, 0, 1, 0, 0, 1]))
+      .setBuffer(buffer);
+    const indices = doc
+      .createAccessor("idx")
+      .setType("SCALAR")
+      .setArray(new Uint16Array([0, 1, 2]))
+      .setBuffer(buffer);
+
+    const t1 = doc.createTexture("t1").setMimeType("image/png").setImage(new Uint8Array(pngTex));
+    const t2 = doc.createTexture("t2").setMimeType("image/jpeg").setImage(new Uint8Array(jpgTex));
+    const mat = doc.createMaterial("M").setBaseColorTexture(t1).setEmissiveTexture(t2);
+    const prim = doc
+      .createPrimitive()
+      .setAttribute("POSITION", pos)
+      .setAttribute("TEXCOORD_0", uv)
+      .setIndices(indices)
+      .setMaterial(mat);
+    doc
+      .createScene("S")
+      .addChild(doc.createNode("N").setMesh(doc.createMesh("Mesh").addPrimitive(prim)));
+
+    const rawGlb = await new NodeIO().writeBinary(doc);
+    const rawInfo = parseGlbMetadata(rawGlb);
+    expect(rawInfo.maxTextureDimension).toBe(128);
+    // Uncompressed RGBA8 + mipmaps: ceil(64*32*4*4/3) + ceil(128*64*4*4/3) = 10923 + 43691 = 54614
+    expect(rawInfo.estimatedTextureVramBytes).toBe(
+      Math.ceil(64 * 32 * 4 * (4 / 3)) + Math.ceil(128 * 64 * 4 * (4 / 3)),
+    );
+
+    const budgetErrs = auditGlbBudgets(rawInfo, {
+      label: "[test] tex-budget",
+      maxTriangles: 100,
+      maxBytes: 256 * 1024,
+      maxMaterials: 4,
+      maxTextureDimension: 64,
+      maxVramBytes: 20_000,
+    });
+    expect(budgetErrs.some((e) => e.includes("maxTextureDimension"))).toBe(true);
+    expect(budgetErrs.some((e) => e.includes("maxVramBytes"))).toBe(true);
+
+    // After KTX2 compression, dimensions are parsed from KTX2 header bytes 20..27 and VRAM drops ~4x
+    const compressed = await compressGlbTexturesToKtx2(rawGlb, "auto");
+    const ktxInfo = parseGlbMetadata(compressed.glbBytes);
+    expect(ktxInfo.maxTextureDimension).toBe(128);
+    expect(ktxInfo.estimatedTextureVramBytes).toBe(
+      Math.ceil(64 * 32 * (4 / 3)) + Math.ceil(128 * 64 * (4 / 3)),
+    );
+    expect(ktxInfo.estimatedTextureVramBytes).toBeLessThan(rawInfo.estimatedTextureVramBytes / 3);
+  });
+
+  it("rolls back failed atomic GLB builds without corrupting existing output and skips unchanged builds unless --force", async () => {
+    const rootDir = createTempWorkspace();
+    const gameSrcDir = path.join(rootDir, "assets-src", "atomic-game");
+    const gameOutAssetsDir = path.join(rootDir, "src", "games", "atomic-game", "assets");
+    fs.mkdirSync(path.join(gameSrcDir, "models"), { recursive: true });
+    fs.mkdirSync(gameOutAssetsDir, { recursive: true });
+    fs.mkdirSync(path.join(rootDir, "scripts", "assets3d"), { recursive: true });
+    fs.writeFileSync(path.join(rootDir, "scripts", "assets3d", "blender_runner.py"), "# dummy\n");
+    fs.writeFileSync(path.join(gameSrcDir, "models", "prop.py"), "# v1\n", "utf8");
+    fs.writeFileSync(path.join(gameSrcDir, "models", "helper.py"), "# helper v1\n", "utf8");
+
+    const rawManifest = {
+      version: 1,
+      gameId: "atomic-game",
+      models: [
+        {
+          id: "crate",
+          kind: "prop",
+          source: "models/prop.py",
+          extraHashDeps: ["models/helper.py"],
+          maxTriangles: 50,
+          maxBytes: 65536,
+          maxMaterials: 4,
+        },
+      ],
+    };
+    fs.writeFileSync(path.join(gameSrcDir, "models.json"), JSON.stringify(rawManifest), "utf8");
+
+    const goodGlb = makeSampleBoxGlb({ triangleCount: 12, materialCount: 1 });
+    const tooDenseGlb = makeSampleBoxGlb({ triangleCount: 200, materialCount: 1 });
+    const viewPng = await sharp({
+      create: { width: 16, height: 16, channels: 4, background: { r: 20, g: 40, b: 60, alpha: 1 } },
+    })
+      .png()
+      .toBuffer();
+
+    const activeTemplatePath = path.join(rootDir, "active.glb");
+    const viewTemplatePath = path.join(rootDir, "view.png");
+    const invokeCountPath = path.join(rootDir, "blender-invocations.txt");
+    fs.writeFileSync(activeTemplatePath, goodGlb);
+    fs.writeFileSync(viewTemplatePath, viewPng);
+    fs.writeFileSync(invokeCountPath, "", "utf8");
+
+    const fakeBlender = path.join(rootDir, "fake-blender-atomic.mjs");
+    fs.writeFileSync(
+      fakeBlender,
+      `#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+fs.appendFileSync(${JSON.stringify(invokeCountPath)}, "run\\n");
+const cfgPath = process.argv[process.argv.indexOf("--") + 1];
+const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+fs.copyFileSync(${JSON.stringify(activeTemplatePath)}, cfg.outGlbPath);
+for (const slug of ["hero_front", "hero_rear", "side_profile", "top_view"]) {
+  fs.copyFileSync(${JSON.stringify(viewTemplatePath)}, path.join(cfg.viewsDir, slug + ".png"));
+}
+`,
+      { mode: 0o755 },
+    );
+
+    // 1. Initial build succeeds and invokes Blender once
+    const first = await runModelAssetPipeline({
+      rootDir,
+      mode: "build",
+      gameFilter: "atomic-game",
+      blenderBin: fakeBlender,
+    });
+    expect(first.ok).toBe(true);
+    const countRuns = () =>
+      fs.readFileSync(invokeCountPath, "utf8").trim().split("\n").filter(Boolean).length;
+    expect(countRuns()).toBe(1);
+
+    // 2. Second build without changes skips Blender (incremental skip)
+    const second = await runModelAssetPipeline({
+      rootDir,
+      mode: "build",
+      gameFilter: "atomic-game",
+      blenderBin: fakeBlender,
+    });
+    expect(second.ok).toBe(true);
+    expect(countRuns()).toBe(1);
+
+    // 3. --force rebuilds even when hashes match
+    const forced = await runModelAssetPipeline({
+      rootDir,
+      mode: "build",
+      gameFilter: "atomic-game",
+      force: true,
+      blenderBin: fakeBlender,
+    });
+    expect(forced.ok).toBe(true);
+    expect(countRuns()).toBe(2);
+
+    // 4. Editing extraHashDeps file invalidates hash and fails check mode
+    fs.writeFileSync(path.join(gameSrcDir, "models", "helper.py"), "# helper v2\n", "utf8");
+    const staleDep = await runModelAssetPipeline({
+      rootDir,
+      mode: "check",
+      gameFilter: "atomic-game",
+    });
+    expect(staleDep.ok).toBe(false);
+    expect(staleDep.errors.some((e) => e.includes("out of sync"))).toBe(true);
+
+    // 5. Failed budget build rolls back atomically: previous good crate.glb is untouched & no .tmp file remains
+    const outGlbPath = path.join(gameOutAssetsDir, "crate.glb");
+    const previousBytes = fs.readFileSync(outGlbPath);
+    fs.writeFileSync(activeTemplatePath, tooDenseGlb);
+    const failedBuild = await runModelAssetPipeline({
+      rootDir,
+      mode: "build",
+      gameFilter: "atomic-game",
+      blenderBin: fakeBlender,
+    });
+    expect(failedBuild.ok).toBe(false);
+    expect(failedBuild.errors.some((e) => e.includes("exceeds maxTriangles"))).toBe(true);
+    expect(fs.readFileSync(outGlbPath).equals(previousBytes)).toBe(true);
+    expect(fs.readdirSync(gameOutAssetsDir).some((f) => f.includes(".tmp-"))).toBe(false);
+  });
+
+  it("keeps computeModelSourceHash backward-compatible without extraHashDeps and validates public/ktx2 files", async () => {
+    const rootDir = createTempWorkspace();
+    const gameSrcDir = path.join(rootDir, "assets-src", "ktx-check");
+    const gameOutAssetsDir = path.join(rootDir, "src", "games", "ktx-check", "assets");
+    fs.mkdirSync(path.join(gameSrcDir, "models"), { recursive: true });
+    fs.mkdirSync(gameOutAssetsDir, { recursive: true });
+    fs.writeFileSync(path.join(gameSrcDir, "models", "m.py"), "# model\n", "utf8");
+    fs.writeFileSync(path.join(gameSrcDir, "models", "dep.py"), "# dep\n", "utf8");
+
+    expect(() =>
+      validateGameModelManifest(
+        {
+          version: 1,
+          gameId: "ktx-check",
+          models: [
+            { id: "m", kind: "prop", source: "models/m.py", extraHashDeps: ["../escape.py"] },
+          ],
+        },
+        "ktx-check",
+      ),
+    ).toThrow(/stay inside/);
+
+    const mOmitted = validateGameModelManifest(
+      {
+        version: 1,
+        gameId: "ktx-check",
+        models: [{ id: "m", kind: "prop", source: "models/m.py" }],
+      },
+      "ktx-check",
+    ).models[0];
+    const mEmpty = validateGameModelManifest(
+      {
+        version: 1,
+        gameId: "ktx-check",
+        models: [{ id: "m", kind: "prop", source: "models/m.py", extraHashDeps: [] }],
+      },
+      "ktx-check",
+    ).models[0];
+    const mWithDep = validateGameModelManifest(
+      {
+        version: 1,
+        gameId: "ktx-check",
+        models: [
+          { id: "m", kind: "prop", source: "models/m.py", extraHashDeps: ["models/dep.py"] },
+        ],
+      },
+      "ktx-check",
+    ).models[0];
+    expect(mOmitted && mEmpty && mWithDep).toBeTruthy();
+    if (mOmitted && mEmpty && mWithDep) {
+      expect(computeModelSourceHash(gameSrcDir, mOmitted)).toBe(
+        computeModelSourceHash(gameSrcDir, mEmpty),
+      );
+      expect(computeModelSourceHash(gameSrcDir, mWithDep)).not.toBe(
+        computeModelSourceHash(gameSrcDir, mOmitted),
+      );
+    }
+
+    // Verify public/ktx2 integrity check catches missing decoder/WASM files
+    const rawManifest = {
+      version: 1,
+      gameId: "ktx-check",
+      textureCompression: "auto",
+      models: [{ id: "m", kind: "prop", source: "models/m.py" }],
+    };
+    fs.writeFileSync(path.join(gameSrcDir, "models.json"), JSON.stringify(rawManifest), "utf8");
+    const glb = makeSampleBoxGlb({ triangleCount: 12, materialCount: 1 });
+    fs.writeFileSync(path.join(gameOutAssetsDir, "m.glb"), glb);
+    const manifest = validateGameModelManifest(rawManifest, "ktx-check");
+    const entry = manifest.models[0];
+    if (!entry) return;
+    const code = await generateModelsModuleCode(
+      manifest,
+      [
+        {
+          entry,
+          filename: "m.glb",
+          relativeImport: "./m.glb",
+          sourceHash: computeModelSourceHash(gameSrcDir, entry),
+          inspection: parseGlbMetadata(glb),
+        },
+      ],
+      rootDir,
+    );
+    fs.writeFileSync(path.join(gameOutAssetsDir, "models.generated.ts"), code, "utf8");
+
+    const emptyKtx2Dir = path.join(rootDir, "public", "ktx2");
+    fs.mkdirSync(emptyKtx2Dir, { recursive: true });
+    const missingKtx2 = await runModelAssetPipeline({
+      rootDir,
+      mode: "check",
+      gameFilter: "ktx-check",
+      ktx2PublicDir: emptyKtx2Dir,
+    });
+    expect(missingKtx2.ok).toBe(false);
+    expect(missingKtx2.errors.some((e) => e.includes("Missing required self-hosted KTX2"))).toBe(
+      true,
+    );
+  });
 });

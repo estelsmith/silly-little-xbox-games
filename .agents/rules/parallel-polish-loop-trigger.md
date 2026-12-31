@@ -21,4 +21,11 @@ in `src/games/` (2D Excalibur or 3D Babylon.js)** or on `src/launcher/` / `src/s
   trivial 1–2 line single-file edits.
 - Enforce **100% disjoint file ownership** across parallel implementers with frozen cross-shard
   TypeScript contracts, and iterate **Implement → Verify & Independent Judge → Targeted Fix** until
-  every judge emits `VERDICT: PASS` (0 P0/P1 defects) and `yarn verify:all` exits 0.
+  every judge emits `VERDICT: PASS` (0 P0/P1 defects) — or an audio-incapable judge emits
+  `VERDICT: NOT VERIFIED BY EAR` while `blind_audio_pairs.py audit` + all other judges emit `PASS` —
+  and `yarn verify:all` exits 0.
+- **Opt-In Cross-Model Independent Reviewer (Opus 5.6 High) — Default OFF:** NEVER invoke
+  automatically. Run ONLY when the user explicitly requests Opus review (e.g., `"have Opus review
+it"`, `"run Opus 5.6 High as an independent reviewer"`, `"cross-model review with Opus"`), via
+  `orchestrator_capabilities` + `delegate_task` targeting `claudeAgent` / `claude-opus-5-6`
+  (`effort: "high"`), with no silent fallback if unavailable.

@@ -65,10 +65,14 @@ build, then record at least one busy fight, one minute of ordinary play, walking
 has them) a boss and a vehicle:
 
 ```bash
-node scripts/audio/cli.ts record --url http://127.0.0.1:<PORT>/ --scenario <GATE_DIR>/fight.mjs --out <GATE_DIR>/runtime
+yarn audio:record --url http://127.0.0.1:<PORT>/ --scenario <GATE_DIR>/fight.mjs --out <GATE_DIR>/runtime
+# (shorthand for: node scripts/audio/cli.ts record ...)
 python3 "<AUDIO_PAIR_SCRIPT>" audit --game "<GAME_ID>" --repo-root "<REPO_ROOT>" \
   --combat <GATE_DIR>/runtime/horde.wav --recording <GATE_DIR>/runtime/walk.wav
 ```
+
+_(Pass `--bank-only` only for early pre-runtime/Phase 1E bank audits before live recordings exist;
+Phase 4 final verification MUST include `--combat`.)_
 
 The scenario's default export gets `{ page, record, wait }` (Playwright page); see
 `scripts/audio/recordRuntime.ts`.
@@ -91,13 +95,15 @@ The scenario's default export gets `{ page, record, wait }` (Playwright page); s
 
 ## 3. Blind Audio Gate
 
-Run every round on fresh compiled `.mp3` clips (and freshly stitched rapid-fire bursts). Keep the
+Run on the **Hero Audio Slice + Final/Milestone rounds** (not on every minor intermediate fix
+iteration), on fresh compiled `.mp3` clips (and freshly stitched rapid-fire bursts). Keep the
 **Blind Audio Judge** strictly separate from the regular Independent Audio Judge—never combine them
 into one subagent.
 
-**The judge must be able to hear.** Most agents, including Claude Code subagents, get no sound from
-`.mp3` files and will invent plausible scores. If no hearing judge is available, do not run this
-gate: hand the user labelled recordings and report audio as **NOT VERIFIED BY EAR**, never as done.
+**The judge must be able to hear.** Most agents—including Claude Code subagents, Codex, and
+Opus 5.6 High—get no sound from `.mp3`/`.wav` files and will invent plausible scores. If no hearing
+judge is available, do not run this gate: hand the user labelled recordings and report audio as
+**NOT VERIFIED BY EAR**, never as done.
 
 1. Write `<GATE_DIR>/audio-clips.json` with absolute paths using the matched audio pairs:
    `[{ "label": "ar-burst", "ref": "/abs/refs/ref-ar-burst.mp3", "candidate": "/abs/bursts/ar-burst.mp3" }]`
@@ -123,7 +129,9 @@ gate: hand the user labelled recordings and report audio as **NOT VERIFIED BY EA
    Never reuse an earlier judge:
    - **Antigravity:** `invoke_subagent` with `TypeName: "self"` and
      `Role: "Blind Audio Judge R<N>"` (never reuse via `send_message`; avoid `research`).
-   - **Claude Code:** not possible today (its `Read` tool returns no sound); use the user's ears.
+   - **Claude Code / Codex / Opus:** not possible today (their file-reading tools return no sound);
+     run the objective forensic audit + hand the user the recordings, and report audio as
+     **NOT VERIFIED BY EAR**.
    - **Batching Limit (Critical):** The Blind Audio Judge reads **at most 3 audio files per turn**
      across consecutive turns so it actually listens closely to every A/B pair instead of
      hallucinating over a 10–15 file batch.

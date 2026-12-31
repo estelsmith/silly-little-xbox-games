@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import {
   attachErrorCollectors,
   enterLauncherFromSplash,
-  launchLauncherCard,
+  launchGameById,
   pressKeyHeld,
   returnToLauncherFromPause,
   waitForAnimationFrames,
@@ -18,8 +18,7 @@ test.describe("Caliber Keep Visual Regression", () => {
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
 
-    // Card index 10 in src/games/registry.ts (row 3, col 1 in 3-column scrollable grid)
-    await launchLauncherCard(page, 10, "caliber-keep", 3);
+    await launchGameById(page, "caliber-keep");
 
     // Wait for all 9 compiled PNG sprite sheets to finish decoding
     await page.waitForFunction(

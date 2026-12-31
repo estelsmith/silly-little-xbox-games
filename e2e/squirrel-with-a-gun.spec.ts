@@ -1,12 +1,13 @@
 import { expect, test } from "@playwright/test";
 import {
+  assertBabylonDisposed,
   attachErrorCollectors,
   enterLauncherFromSplash,
-  launchLauncherCard,
+  launchGameById,
   pressKeyHeld,
   waitForAnimationFrames,
   waitForAppReady,
-  waitForScene,
+  waitForBabylonCanvas,
 } from "./helpers.ts";
 
 test.describe("Squirrel With a Gun (3D Babylon.js)", () => {
@@ -18,16 +19,8 @@ test.describe("Squirrel With a Gun (3D Babylon.js)", () => {
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
 
-    // Select Card 7 (Squirrel With a Gun, index 6 in 3-column grid) and launch
-    await launchLauncherCard(page, 6, "squirrel-with-a-gun", 3);
-
-    const babylonCanvas = page.locator(
-      'canvas[data-game-runtime="babylon"][data-game-id="squirrel-with-a-gun"]',
-    );
-    await expect(babylonCanvas).toBeVisible();
-    const box = await babylonCanvas.boundingBox();
-    expect(box?.width).toBe(1280);
-    expect(box?.height).toBe(720);
+    await launchGameById(page, "squirrel-with-a-gun");
+    await waitForBabylonCanvas(page, "squirrel-with-a-gun");
 
     // Wait for progressive loading + Stage 1 compiled 3D .glb models (9 core + oak-tree; boss-tank lazy-loads on Stage 5)
     await page.waitForFunction(
@@ -316,11 +309,7 @@ test.describe("Squirrel With a Gun (3D Babylon.js)", () => {
     });
     await waitForAnimationFrames(page, 3);
     await page.locator('[data-pause-option="launcher"]').click();
-    await waitForScene(page, "launcher");
-    await page.waitForFunction(() => window.__GAME_DEBUG__?.getActive() === null, undefined, {
-      timeout: 5_000,
-    });
-    await expect(babylonCanvas).toHaveCount(0);
+    await assertBabylonDisposed(page, "squirrel-with-a-gun");
 
     errors.assertNoErrors();
   });

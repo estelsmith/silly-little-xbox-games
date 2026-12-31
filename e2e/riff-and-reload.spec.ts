@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import {
   attachErrorCollectors,
   enterLauncherFromSplash,
-  launchLauncherCard,
+  launchGameById,
   pressKeyHeld,
   returnToLauncherFromPause,
   waitForAnimationFrames,
@@ -17,8 +17,8 @@ test.describe("Riff & Reload Visual Regression", () => {
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
 
-    // Launch Riff & Reload (Card 1 is focused by default) -> opens Join Lobby
-    await launchLauncherCard(page, 0, "riff-and-reload");
+    // Launch Riff & Reload -> opens Join Lobby
+    await launchGameById(page, "riff-and-reload");
 
     const lobbySnapshot = await page.evaluate(() => ({
       state: window.__GAME_DEBUG__?.getState() ?? null,

@@ -7,6 +7,10 @@ TANGOFLUX_DIR="${TOOLS_DIR}/tangoflux"
 ACESTEP_DIR="${TOOLS_DIR}/acestep"
 ACESTEP_REPO_DIR="${ACESTEP_DIR}/repo"
 
+# Env-overridable pinned upstream refs for reproducible installs.
+TANGOFLUX_REF="${TANGOFLUX_REF:-164420faa2b3f8a28bb013ccde7006422a616fc7}"
+ACESTEP_REF="${ACESTEP_REF:-2e59c9d00d62c86ddb3d3b779203a20663f001f7}"
+
 MODE="${1:-all}"
 
 if command -v mise >/dev/null 2>&1; then
@@ -58,17 +62,23 @@ setup_tangoflux() {
     "datasets>=3.0"
 
   # Install TangoFlux package without overriding our clean Apple Silicon deps
+  echo "[audio:setup] Installing TangoFlux @ ${TANGOFLUX_REF}"
   "${UV_BIN}" pip install --python "${VENV_PY}" --no-deps \
-    "git+https://github.com/declare-lab/TangoFlux.git"
+    "git+https://github.com/declare-lab/TangoFlux.git@${TANGOFLUX_REF}"
 
   "${VENV_PY}" -c "import torch, soundfile, tangoflux; print('[audio:setup] TangoFlux OK — torch', torch.__version__, 'mps:', torch.backends.mps.is_available())"
 }
 
 setup_acestep() {
-  echo "[audio:setup] Setting up project-local ACE-Step 1.5 (Music, MLX) in ${ACESTEP_DIR}..."
+  echo "[audio:setup] Setting up project-local ACE-Step 1.5 (Music, MLX) @ ${ACESTEP_REF} in ${ACESTEP_DIR}..."
   mkdir -p "${ACESTEP_DIR}"
   if [ ! -d "${ACESTEP_REPO_DIR}/.git" ]; then
-    git clone --depth 1 https://github.com/ACE-Music/ACE-Step-1.5.git "${ACESTEP_REPO_DIR}"
+    git init "${ACESTEP_REPO_DIR}"
+    git -C "${ACESTEP_REPO_DIR}" remote add origin https://github.com/ACE-Music/ACE-Step-1.5.git
+  fi
+  if [ "$(git -C "${ACESTEP_REPO_DIR}" rev-parse HEAD 2>/dev/null || true)" != "${ACESTEP_REF}" ]; then
+    git -C "${ACESTEP_REPO_DIR}" fetch --depth 1 origin "${ACESTEP_REF}"
+    git -C "${ACESTEP_REPO_DIR}" checkout --detach FETCH_HEAD
   fi
   (
     cd "${ACESTEP_REPO_DIR}"

@@ -9,6 +9,7 @@ type ParsedCliArgs =
       readonly mode: "build" | "check";
       readonly gameFilter?: string;
       readonly assetFilter?: string;
+      readonly force?: boolean;
       readonly blenderBin?: string;
     }
   | {
@@ -23,6 +24,7 @@ type ParsedCliArgs =
       readonly flatShading?: boolean;
       readonly renderHero?: boolean;
       readonly textureCompression?: TextureCompressionMode;
+      readonly doubleSidedMaterials?: readonly string[];
       readonly blenderBin?: string;
     };
 
@@ -39,6 +41,7 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
   if (rawMode === "build" || rawMode === "check") {
     let gameFilter: string | undefined;
     let assetFilter: string | undefined;
+    let force = false;
     let blenderBin: string | undefined;
 
     for (let i = 1; i < argv.length; i += 1) {
@@ -49,6 +52,8 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
       } else if (arg === "--asset") {
         assetFilter = requireArg(argv, i, "--asset");
         i += 1;
+      } else if (arg === "--force" && rawMode === "build") {
+        force = true;
       } else if (arg === "--blender") {
         blenderBin = requireArg(argv, i, "--blender");
         i += 1;
@@ -61,6 +66,7 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
       mode: rawMode,
       ...(gameFilter !== undefined ? { gameFilter } : {}),
       ...(assetFilter !== undefined ? { assetFilter } : {}),
+      ...(force ? { force } : {}),
       ...(blenderBin !== undefined ? { blenderBin } : {}),
     };
   }
@@ -69,7 +75,7 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
     const sourcePath = argv[1];
     if (!sourcePath || sourcePath.startsWith("--")) {
       throw new Error(
-        "Usage: node scripts/assets3d/cli.ts render <source-file> --out <dir> [--name <id>] [--pivot bottom-center|center|preserve] [--height <m>] [--max-extent <m>] [--flat] [--hero]",
+        "Usage: node scripts/assets3d/cli.ts render <source-file> --out <dir> [--name <id>] [--edit <script.py>] [--pivot bottom-center|center|preserve] [--height <m>] [--max-extent <m>] [--flat] [--hero] [--ktx2 none|auto|uastc|etc1s] [--double-sided <mat1,mat2>] [--blender <path>]",
       );
     }
 
@@ -82,6 +88,7 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
     let flatShading = false;
     let renderHero = false;
     let textureCompression: TextureCompressionMode | undefined;
+    let doubleSidedMaterials: string[] | undefined;
     let blenderBin: string | undefined;
 
     for (let i = 2; i < argv.length; i += 1) {
@@ -125,6 +132,17 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
         }
         textureCompression = val;
         i += 1;
+      } else if (arg === "--double-sided") {
+        const rawMats = requireArg(argv, i, "--double-sided");
+        const parsedMats = rawMats
+          .split(",")
+          .map((item) => item.trim())
+          .filter((item) => item.length > 0);
+        if (parsedMats.length === 0) {
+          throw new Error("--double-sided requires one or more comma-separated material names");
+        }
+        doubleSidedMaterials = [...(doubleSidedMaterials ?? []), ...parsedMats];
+        i += 1;
       } else if (arg === "--blender") {
         blenderBin = requireArg(argv, i, "--blender");
         i += 1;
@@ -149,11 +167,14 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
       flatShading,
       renderHero,
       ...(textureCompression !== undefined ? { textureCompression } : {}),
+      ...(doubleSidedMaterials !== undefined ? { doubleSidedMaterials } : {}),
       ...(blenderBin !== undefined ? { blenderBin } : {}),
     };
   }
 
-  throw new Error("Usage: node scripts/assets3d/cli.ts <build|check|render> [options]");
+  throw new Error(
+    "Usage: node scripts/assets3d/cli.ts <build|check|render> [--game <id>] [--asset <id>] [--force] [--blender <path>]",
+  );
 }
 
 async function main(): Promise<void> {
@@ -174,6 +195,9 @@ async function main(): Promise<void> {
       ...(parsed.renderHero !== undefined ? { renderHero: parsed.renderHero } : {}),
       ...(parsed.textureCompression !== undefined
         ? { textureCompression: parsed.textureCompression }
+        : {}),
+      ...(parsed.doubleSidedMaterials !== undefined
+        ? { doubleSidedMaterials: parsed.doubleSidedMaterials }
         : {}),
       ...(parsed.blenderBin !== undefined ? { blenderBin: parsed.blenderBin } : {}),
     });
@@ -200,6 +224,7 @@ async function main(): Promise<void> {
     mode: parsed.mode,
     ...(parsed.gameFilter !== undefined ? { gameFilter: parsed.gameFilter } : {}),
     ...(parsed.assetFilter !== undefined ? { assetFilter: parsed.assetFilter } : {}),
+    ...(parsed.force ? { force: parsed.force } : {}),
     ...(parsed.blenderBin !== undefined ? { blenderBin: parsed.blenderBin } : {}),
   });
 

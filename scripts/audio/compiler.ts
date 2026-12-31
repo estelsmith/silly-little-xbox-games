@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -204,11 +204,66 @@ export function computeAudioSourceHash(
   return hash.digest("hex").slice(0, 16);
 }
 
-function probeDurationWithFfmpeg(ffmpegBin: string, sourcePath: string): number | null {
-  const proc = spawnSync(ffmpegBin, ["-hide_banner", "-i", sourcePath], {
-    encoding: "utf8",
-    maxBuffer: 4 * 1024 * 1024,
+interface ProcessResult {
+  readonly status: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly error?: Error;
+}
+
+function execFileSafe(
+  bin: string,
+  args: readonly string[],
+  maxBuffer: number,
+): Promise<ProcessResult> {
+  return new Promise((resolve) => {
+    execFile(bin, [...args], { encoding: "utf8", maxBuffer }, (err, stdout, stderr) => {
+      if (!err) {
+        resolve({ status: 0, stdout, stderr });
+        return;
+      }
+      const execErr = err as NodeJS.ErrnoException & { readonly code?: string | number };
+      if (typeof execErr.code === "number") {
+        resolve({ status: execErr.code, stdout, stderr });
+        return;
+      }
+      resolve({ status: null, stdout, stderr, error: err });
+    });
   });
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  if (items.length === 0) {
+    return results;
+  }
+  const workerCount = Math.max(1, Math.min(limit, items.length));
+  let nextIndex = 0;
+
+  const runWorker = async (): Promise<void> => {
+    while (nextIndex < items.length) {
+      const idx = nextIndex;
+      nextIndex += 1;
+      const item = items[idx];
+      if (item !== undefined) {
+        results[idx] = await worker(item, idx);
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  return results;
+}
+
+async function probeDurationWithFfmpeg(
+  ffmpegBin: string,
+  sourcePath: string,
+): Promise<number | null> {
+  const proc = await execFileSafe(ffmpegBin, ["-hide_banner", "-i", sourcePath], 4 * 1024 * 1024);
   const output = `${proc.stderr || ""}\n${proc.stdout || ""}`;
   const match = FFMPEG_DURATION_PATTERN.exec(output);
   if (!match) {
@@ -226,6 +281,7 @@ function probeDurationWithFfmpeg(ffmpegBin: string, sourcePath: string): number 
 export function buildPreNormFilterGraph(
   entry: ResolvedAudioManifestEntry,
   effectiveDurationSec: number | null,
+  normFilter: string | null = null,
 ): { readonly filterComplex: string; readonly outputLabel: string } {
   const preStages: string[] = [];
 
@@ -305,7 +361,13 @@ export function buildPreNormFilterGraph(
     currentLabel = "pre";
   }
 
+  // For seamless loops, apply normalization + SAFE_ALIMITER_FILTER strictly BEFORE acrossfade
+  // so alimiter's 2 ms attack lookahead never introduces a silent gap at the t=0 wrap boundary.
   if (canSeamlessLoop) {
+    if (normFilter) {
+      chains.push(`[${currentLabel}]${normFilter}[norm]`);
+      currentLabel = "norm";
+    }
     const xfade = crossfadeSec.toFixed(4);
     chains.push(
       `[${currentLabel}]asplit=2[loop_a][loop_b]`,
@@ -319,6 +381,11 @@ export function buildPreNormFilterGraph(
   if (postStages.length > 0) {
     chains.push(`[${currentLabel}]${postStages.join(",")}[post]`);
     currentLabel = "post";
+  }
+
+  if (!canSeamlessLoop && normFilter) {
+    chains.push(`[${currentLabel}]${normFilter}[norm]`);
+    currentLabel = "norm";
   }
 
   return {
@@ -383,19 +450,19 @@ export function parseMaxMomentaryLufs(output: string): number | null {
   return loudest;
 }
 
-function measureMaxMomentaryLufs(
+async function measureMaxMomentaryLufs(
   ffmpegBin: string,
   sourcePath: string,
   filterComplex: string,
   outputLabel: string,
-): number | null {
+): Promise<number | null> {
   // The window needs 0.4 s of input, so short clips get silence after them.
   const meter = `apad=pad_dur=${String(MOMENTARY_WINDOW_SEC)},ebur128=metadata=1:framelog=quiet,ametadata=mode=print:key=lavfi.r128.M:file=-`;
   const graph = `${filterComplex ? `${filterComplex};` : ""}[${outputLabel}]${meter}[lm]`;
-  const proc = spawnSync(
+  const proc = await execFileSafe(
     ffmpegBin,
     ["-hide_banner", "-i", sourcePath, "-filter_complex", graph, "-map", "[lm]", "-f", "null", "-"],
-    { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 },
+    32 * 1024 * 1024,
   );
   return parseMaxMomentaryLufs(`${proc.stdout || ""}\n${proc.stderr || ""}`);
 }
@@ -458,19 +525,19 @@ export function buildTwoPassLoudnormFilter(
   );
 }
 
-function measureLoudnormPass1(
+async function measureLoudnormPass1(
   ffmpegBin: string,
   sourcePath: string,
   filterComplex: string,
   outputLabel: string,
   targetLufs: number,
-): LoudnormMeasuredStats | null {
+): Promise<LoudnormMeasuredStats | null> {
   const pass1Filter = `loudnorm=I=${String(targetLufs)}:TP=-2.0:LRA=11:print_format=json`;
   const fullGraph = filterComplex
     ? `${filterComplex};[${outputLabel}]${pass1Filter}[ln]`
     : `[${outputLabel}]${pass1Filter}[ln]`;
 
-  const proc = spawnSync(
+  const proc = await execFileSafe(
     ffmpegBin,
     [
       "-hide_banner",
@@ -484,10 +551,7 @@ function measureLoudnormPass1(
       "null",
       "-",
     ],
-    {
-      encoding: "utf8",
-      maxBuffer: 8 * 1024 * 1024,
-    },
+    8 * 1024 * 1024,
   );
 
   if (proc.error || proc.status !== 0) {
@@ -497,17 +561,22 @@ function measureLoudnormPass1(
   return parseLoudnormJson(output);
 }
 
-function detectVolumeStats(
+async function detectVolumeStats(
   ffmpegBin: string,
   sourcePath: string,
   filterComplex: string,
   outputLabel: string,
-): VolumeDetectStats {
+  entry: ResolvedAudioManifestEntry,
+): Promise<VolumeDetectStats> {
+  const channelLayout = entry.channels === 1 ? "mono" : "stereo";
+  // Conform sample rate and channel layout BEFORE volumedetect so n_samples / (sampleRate * channels)
+  // always yields the exact post-trim duration regardless of source WAV rate/channel differences.
+  const conformAndDetect = `aresample=${String(entry.sampleRate)},aformat=channel_layouts=${channelLayout},volumedetect`;
   const fullGraph = filterComplex
-    ? `${filterComplex};[${outputLabel}]volumedetect[vd]`
-    : `[${outputLabel}]volumedetect[vd]`;
+    ? `${filterComplex};[${outputLabel}]${conformAndDetect}[vd]`
+    : `[${outputLabel}]${conformAndDetect}[vd]`;
 
-  const proc = spawnSync(
+  const proc = await execFileSafe(
     ffmpegBin,
     [
       "-hide_banner",
@@ -517,14 +586,15 @@ function detectVolumeStats(
       fullGraph,
       "-map",
       "[vd]",
+      "-ar",
+      String(entry.sampleRate),
+      "-ac",
+      String(entry.channels),
       "-f",
       "null",
       "-",
     ],
-    {
-      encoding: "utf8",
-      maxBuffer: 8 * 1024 * 1024,
-    },
+    8 * 1024 * 1024,
   );
 
   const output = `${proc.stderr || ""}\n${proc.stdout || ""}`;
@@ -548,26 +618,21 @@ function detectVolumeStats(
   return { sampleCount, meanVolumeDb, maxVolumeDb };
 }
 
-function runFfmpegEncode(
+async function runFfmpegEncode(
   ffmpegBin: string,
   sourcePath: string,
   outPath: string,
   entry: ResolvedAudioManifestEntry,
-  filterComplex: string,
-  outputLabel: string,
+  effectiveDurationSec: number | null,
   normFilter: string | null,
-): { readonly ok: boolean; readonly errorOutput: string } {
+): Promise<{ readonly ok: boolean; readonly errorOutput: string }> {
   const args: string[] = ["-hide_banner", "-loglevel", "error", "-y", "-i", sourcePath];
 
-  let finalGraph = filterComplex;
-  let finalLabel = outputLabel;
-
-  if (normFilter) {
-    finalGraph = finalGraph
-      ? `${finalGraph};[${finalLabel}]${normFilter}[norm]`
-      : `[${finalLabel}]${normFilter}[norm]`;
-    finalLabel = "norm";
-  }
+  const { filterComplex: finalGraph, outputLabel: finalLabel } = buildPreNormFilterGraph(
+    entry,
+    effectiveDurationSec,
+    normFilter,
+  );
 
   if (finalGraph) {
     args.push("-filter_complex", finalGraph, "-map", `[${finalLabel}]`);
@@ -588,10 +653,7 @@ function runFfmpegEncode(
     outPath,
   );
 
-  const proc = spawnSync(ffmpegBin, args, {
-    encoding: "utf8",
-    maxBuffer: 16 * 1024 * 1024,
-  });
+  const proc = await execFileSafe(ffmpegBin, args, 16 * 1024 * 1024);
 
   if (proc.error) {
     return {
@@ -609,13 +671,13 @@ function runFfmpegEncode(
   return { ok: true, errorOutput: "" };
 }
 
-function compileClipWithFfmpeg(
+async function compileClipWithFfmpeg(
   ffmpegBin: string,
   sourcePath: string,
   outPath: string,
   entry: ResolvedAudioManifestEntry,
-): void {
-  const rawDuration = probeDurationWithFfmpeg(ffmpegBin, sourcePath);
+): Promise<void> {
+  const rawDuration = await probeDurationWithFfmpeg(ffmpegBin, sourcePath);
   let effectiveDuration = rawDuration;
   if (effectiveDuration !== null) {
     if (entry.playbackRate !== undefined) {
@@ -631,7 +693,13 @@ function compileClipWithFfmpeg(
 
   const { filterComplex, outputLabel } = buildPreNormFilterGraph(entry, effectiveDuration);
 
-  const volumeStats = detectVolumeStats(ffmpegBin, sourcePath, filterComplex, outputLabel);
+  const volumeStats = await detectVolumeStats(
+    ffmpegBin,
+    sourcePath,
+    filterComplex,
+    outputLabel,
+    entry,
+  );
   if (volumeStats.sampleCount === 0) {
     throw new Error(
       `Filtered audio is empty (0 samples after trimming/silenceremove). Check whether "${entry.source}" is silent or adjust trimSilence/trimStartSec.`,
@@ -644,17 +712,21 @@ function compileClipWithFfmpeg(
   }
 
   if (entry.targetMomentaryLufs !== undefined) {
-    const momentary = measureMaxMomentaryLufs(ffmpegBin, sourcePath, filterComplex, outputLabel);
+    const momentary = await measureMaxMomentaryLufs(
+      ffmpegBin,
+      sourcePath,
+      filterComplex,
+      outputLabel,
+    );
     if (momentary === null) {
       throw new Error(`Could not measure the momentary loudness of "${entry.source}"`);
     }
-    const res = runFfmpegEncode(
+    const res = await runFfmpegEncode(
       ffmpegBin,
       sourcePath,
       outPath,
       entry,
-      filterComplex,
-      outputLabel,
+      effectiveDuration,
       buildMomentaryNormFilter(volumeStats.maxVolumeDb, momentary, entry.targetMomentaryLufs),
     );
     if (!res.ok) {
@@ -666,13 +738,12 @@ function compileClipWithFfmpeg(
   const buildPeakNormFilter = (): string => buildShortClipNormFilter(volumeStats, entry.targetLufs);
 
   if (entry.targetLufs === null) {
-    const res = runFfmpegEncode(
+    const res = await runFfmpegEncode(
       ffmpegBin,
       sourcePath,
       outPath,
       entry,
-      filterComplex,
-      outputLabel,
+      effectiveDuration,
       null,
     );
     if (!res.ok) {
@@ -690,13 +761,12 @@ function compileClipWithFfmpeg(
   const useShortTransientNorm =
     postTrimDurationSec !== null && postTrimDurationSec < SHORT_CLIP_NORM_THRESHOLD_SEC;
   if (useShortTransientNorm) {
-    const res = runFfmpegEncode(
+    const res = await runFfmpegEncode(
       ffmpegBin,
       sourcePath,
       outPath,
       entry,
-      filterComplex,
-      outputLabel,
+      effectiveDuration,
       buildPeakNormFilter(),
     );
     if (!res.ok) {
@@ -705,7 +775,7 @@ function compileClipWithFfmpeg(
     return;
   }
 
-  const measuredLoudnorm = measureLoudnormPass1(
+  const measuredLoudnorm = await measureLoudnormPass1(
     ffmpegBin,
     sourcePath,
     filterComplex,
@@ -715,13 +785,12 @@ function compileClipWithFfmpeg(
   const loudnormFilter = measuredLoudnorm
     ? buildTwoPassLoudnormFilter(entry.targetLufs, measuredLoudnorm)
     : `loudnorm=I=${String(entry.targetLufs)}:TP=-2.0:LRA=11,${SAFE_ALIMITER_FILTER}`;
-  const primary = runFfmpegEncode(
+  const primary = await runFfmpegEncode(
     ffmpegBin,
     sourcePath,
     outPath,
     entry,
-    filterComplex,
-    outputLabel,
+    effectiveDuration,
     loudnormFilter,
   );
   if (primary.ok) {
@@ -729,13 +798,12 @@ function compileClipWithFfmpeg(
   }
 
   // Fallback to peak/RMS normalization if loudnorm rejects a post-trimmed clip
-  const fallback = runFfmpegEncode(
+  const fallback = await runFfmpegEncode(
     ffmpegBin,
     sourcePath,
     outPath,
     entry,
-    filterComplex,
-    outputLabel,
+    effectiveDuration,
     buildPeakNormFilter(),
   );
   if (!fallback.ok) {
@@ -987,18 +1055,15 @@ export async function runAudioAssetPipeline(
 
   // Modes: build & check
   let ffmpegBin: string | null = null;
-  if (mode === "build" && manifestGameIds.length > 0) {
-    ffmpegBin = resolveFfmpegBinary(options.ffmpegBin);
-    if (!ffmpegBin) {
-      return {
-        ok: false,
-        games: [],
-        errors: [
-          "ffmpeg executable not found. Install ffmpeg (e.g. via mise or Homebrew) or set FFMPEG_BIN.",
-        ],
-      };
+  let ffmpegResolved = false;
+  const ensureFfmpegBin = (): string | null => {
+    if (!ffmpegResolved) {
+      ffmpegBin = resolveFfmpegBinary(options.ffmpegBin);
+      ffmpegResolved = true;
     }
-  }
+    return ffmpegBin;
+  };
+  const clipConcurrency = Math.max(1, Math.min(4, os.availableParallelism()));
 
   const declaredOutputFilesByGame = new Map<string, Set<string>>();
   const failedGameIds = new Set<string>();
@@ -1031,7 +1096,7 @@ export async function runAudioAssetPipeline(
     const generatedModulePath = path.join(outAssetsDir, "audio.generated.ts");
 
     const existingSourceHashes =
-      mode === "build" && assetFilter !== undefined && fs.existsSync(generatedModulePath)
+      mode === "build" && fs.existsSync(generatedModulePath)
         ? parseExistingAudioSourceHashes(fs.readFileSync(generatedModulePath, "utf8"))
         : null;
 
@@ -1039,69 +1104,131 @@ export async function runAudioAssetPipeline(
       fs.mkdirSync(outAudioDir, { recursive: true });
     }
 
-    const artifacts: CompiledAudioArtifact[] = [];
     const declaredFiles = new Set<string>();
-    const outputs: string[] = [];
-    let totalBytes = 0;
-    let totalDurationSec = 0;
+    for (const entry of manifest.clips) {
+      declaredFiles.add(path.resolve(path.join(outAudioDir, `${entry.id}.mp3`)));
+    }
 
+    interface PreparedClipTask {
+      readonly entry: ResolvedAudioManifestEntry;
+      readonly sourcePath: string;
+      readonly filename: string;
+      readonly outPath: string;
+      readonly sourceHash: string;
+      readonly matchesFilter: boolean;
+      readonly shouldBuild: boolean;
+    }
+
+    const preparedTasks: (PreparedClipTask | { readonly error: string })[] = [];
+    let needsFfmpeg = false;
     for (const entry of manifest.clips) {
       const sourcePath = path.join(gameSrcDir, entry.source);
       if (!fs.existsSync(sourcePath)) {
-        errors.push(`[${gameId}] ${entry.id}: missing source file "${entry.source}"`);
+        preparedTasks.push({
+          error: `[${gameId}] ${entry.id}: missing source file "${entry.source}"`,
+        });
         continue;
       }
 
       const filename = `${entry.id}.mp3`;
       const outPath = path.join(outAudioDir, filename);
       const sourceHash = computeAudioSourceHash(gameSrcDir, entry);
+      const matchesFilter = assetFilter === undefined || assetFilter === entry.id;
+      const isUpToDate =
+        mode === "build" &&
+        !force &&
+        fs.existsSync(outPath) &&
+        existingSourceHashes?.get(entry.id) === sourceHash;
+      const shouldBuild = mode === "build" && matchesFilter && !isUpToDate;
+      if (shouldBuild) {
+        needsFfmpeg = true;
+      }
+      preparedTasks.push({
+        entry,
+        sourcePath,
+        filename,
+        outPath,
+        sourceHash,
+        matchesFilter,
+        shouldBuild,
+      });
+    }
 
-      declaredFiles.add(path.resolve(outPath));
+    let resolvedFfmpeg: string | null = null;
+    if (needsFfmpeg) {
+      resolvedFfmpeg = ensureFfmpegBin();
+      if (!resolvedFfmpeg) {
+        return {
+          ok: false,
+          games: [],
+          errors: [
+            "ffmpeg executable not found. Install ffmpeg (e.g. via mise or Homebrew) or set FFMPEG_BIN.",
+          ],
+        };
+      }
+    }
 
-      const shouldBuildThisEntry =
-        mode === "build" && (assetFilter === undefined || assetFilter === entry.id);
+    interface ClipProcessOutcome {
+      readonly artifact?: CompiledAudioArtifact;
+      readonly output?: string;
+      readonly errors: readonly string[];
+    }
 
-      if (shouldBuildThisEntry && ffmpegBin) {
-        const tempOutPath = path.join(outAudioDir, `.${entry.id}.tmp-${String(process.pid)}.mp3`);
-        try {
-          compileClipWithFfmpeg(ffmpegBin, sourcePath, tempOutPath, entry);
-          const mp3Bytes = fs.readFileSync(tempOutPath);
-          const inspection = parseMp3Metadata(mp3Bytes);
-          const budgetErrors = auditMp3Budgets(inspection, {
-            label: `[${gameId}] ${entry.id}`,
-            maxBytes: entry.maxBytes,
-            expectedChannels: entry.channels,
-            expectedSampleRate: entry.sampleRate,
-          });
-          if (budgetErrors.length > 0) {
-            fs.rmSync(tempOutPath, { force: true });
-            errors.push(...budgetErrors);
-            continue;
-          }
-
-          fs.renameSync(tempOutPath, outPath);
-          artifacts.push({
-            entry,
-            filename,
-            relativeImport: `./audio/${filename}`,
-            sourceHash,
-            inspection,
-          });
-          outputs.push(path.relative(rootDir, outPath));
-          totalBytes += inspection.byteLength;
-          totalDurationSec += inspection.durationSec;
-        } catch (err) {
-          fs.rmSync(tempOutPath, { force: true });
-          errors.push(
-            `[${gameId}] ${entry.id}: ${err instanceof Error ? err.message : String(err)}`,
-          );
+    const clipOutcomes = await mapWithConcurrency(
+      preparedTasks,
+      needsFfmpeg ? clipConcurrency : 1,
+      async (task): Promise<ClipProcessOutcome> => {
+        if ("error" in task) {
+          return { errors: [task.error] };
         }
-      } else {
+        const { entry, sourcePath, filename, outPath, sourceHash, matchesFilter, shouldBuild } =
+          task;
+
+        if (shouldBuild && resolvedFfmpeg) {
+          const tempOutPath = path.join(outAudioDir, `.${entry.id}.tmp-${String(process.pid)}.mp3`);
+          try {
+            await compileClipWithFfmpeg(resolvedFfmpeg, sourcePath, tempOutPath, entry);
+            const mp3Bytes = fs.readFileSync(tempOutPath);
+            const inspection = parseMp3Metadata(mp3Bytes);
+            const budgetErrors = auditMp3Budgets(inspection, {
+              label: `[${gameId}] ${entry.id}`,
+              maxBytes: entry.maxBytes,
+              expectedChannels: entry.channels,
+              expectedSampleRate: entry.sampleRate,
+            });
+            if (budgetErrors.length > 0) {
+              return { errors: budgetErrors };
+            }
+
+            fs.renameSync(tempOutPath, outPath);
+            return {
+              artifact: {
+                entry,
+                filename,
+                relativeImport: `./audio/${filename}`,
+                sourceHash,
+                inspection,
+              },
+              output: path.relative(rootDir, outPath),
+              errors: [],
+            };
+          } catch (err) {
+            return {
+              errors: [
+                `[${gameId}] ${entry.id}: ${err instanceof Error ? err.message : String(err)}`,
+              ],
+            };
+          } finally {
+            fs.rmSync(tempOutPath, { force: true });
+          }
+        }
+
         if (!fs.existsSync(outPath)) {
-          errors.push(
-            `[${gameId}] Missing compiled audio ${path.relative(rootDir, outPath)} — run \`yarn audio:build\``,
-          );
-          continue;
+          return {
+            errors: [
+              `[${gameId}] Missing compiled audio ${path.relative(rootDir, outPath)} — run \`yarn audio:build\``,
+            ],
+          };
         }
         try {
           const mp3Bytes = fs.readFileSync(outPath);
@@ -1113,28 +1240,46 @@ export async function runAudioAssetPipeline(
             expectedSampleRate: entry.sampleRate,
           });
           if (budgetErrors.length > 0) {
-            errors.push(...budgetErrors);
-            continue;
+            return { errors: budgetErrors };
           }
           const preservedSourceHash =
-            mode === "build" && assetFilter !== undefined
+            mode === "build" && !matchesFilter
               ? (existingSourceHashes?.get(entry.id) ?? "unbuilt")
               : sourceHash;
-          artifacts.push({
-            entry,
-            filename,
-            relativeImport: `./audio/${filename}`,
-            sourceHash: preservedSourceHash,
-            inspection,
-          });
-          outputs.push(path.relative(rootDir, outPath));
-          totalBytes += inspection.byteLength;
-          totalDurationSec += inspection.durationSec;
+          return {
+            artifact: {
+              entry,
+              filename,
+              relativeImport: `./audio/${filename}`,
+              sourceHash: preservedSourceHash,
+              inspection,
+            },
+            output: path.relative(rootDir, outPath),
+            errors: [],
+          };
         } catch (err) {
-          errors.push(
-            `[${gameId}] ${entry.id}: invalid MP3 (${err instanceof Error ? err.message : String(err)})`,
-          );
+          return {
+            errors: [
+              `[${gameId}] ${entry.id}: invalid MP3 (${err instanceof Error ? err.message : String(err)})`,
+            ],
+          };
         }
+      },
+    );
+
+    const artifacts: CompiledAudioArtifact[] = [];
+    const outputs: string[] = [];
+    let totalBytes = 0;
+    let totalDurationSec = 0;
+
+    for (const outcome of clipOutcomes) {
+      if (outcome.errors.length > 0) {
+        errors.push(...outcome.errors);
+      } else if (outcome.artifact && outcome.output) {
+        artifacts.push(outcome.artifact);
+        outputs.push(outcome.output);
+        totalBytes += outcome.artifact.inspection.byteLength;
+        totalDurationSec += outcome.artifact.inspection.durationSec;
       }
     }
 

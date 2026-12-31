@@ -2,15 +2,17 @@
 """Build anonymous reference/candidate image pairs for a blind visual judge, then score them.
 
 The key that says which pairs are controls is written outside the pairs directory, so the judge
-only ever sees neutral `pair-N.png` files. Requires ffmpeg.
+only ever sees neutral `pair-N.png` files. Requires ffmpeg (auto-discovers mise/homebrew/PATH).
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -20,10 +22,39 @@ FIT = "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/
 SUBSCORE_KEYS = ("shape", "surface", "lighting", "density")
 
 
-def stack(top: Path, bottom: Path, out: Path) -> None:
+def resolve_ffmpeg() -> str:
+    env_bin = os.environ.get("FFMPEG_BIN", "").strip()
+    candidates: list[str] = []
+    if env_bin:
+        candidates.append(env_bin)
+    home = Path.home()
+    mise_dir = home / ".local/share/mise/installs/ffmpeg"
+    if mise_dir.is_dir():
+        for sub in sorted(mise_dir.iterdir(), reverse=True):
+            candidates.append(str(sub / ".mise-bins/ffmpeg"))
+            candidates.append(str(sub / "bin/ffmpeg"))
+            candidates.append(str(sub / "ffmpeg"))
+    candidates.extend(
+        [
+            str(home / ".local/share/mise/shims/ffmpeg"),
+            "/opt/homebrew/bin/ffmpeg",
+            "/usr/local/bin/ffmpeg",
+            "/usr/bin/ffmpeg",
+        ]
+    )
+    for cand in candidates:
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    raise SystemExit("ffmpeg not found on PATH or in mise/homebrew locations")
+
+
+def stack(ffmpeg_bin: str, top: Path, bottom: Path, out: Path) -> None:
     graph = f"[0]{FIT},format=rgb24[a];[1]{FIT},format=rgb24[b];[a][b]vstack"
     subprocess.run(
-        ["ffmpeg", "-loglevel", "error", "-y", "-i", str(top), "-i", str(bottom)]
+        [ffmpeg_bin, "-loglevel", "error", "-y", "-i", str(top), "-i", str(bottom)]
         + ["-filter_complex", graph, "-frames:v", "1", str(out)],
         check=True,
     )
@@ -42,6 +73,7 @@ def is_valid_score(value: Any) -> bool:
 
 
 def build(args: argparse.Namespace) -> None:
+    ffmpeg_bin = resolve_ffmpeg()
     pairs_dir = Path(args.pairs_dir).resolve()
     key_path = Path(args.key).resolve()
     if key_path.is_relative_to(pairs_dir):
@@ -49,38 +81,54 @@ def build(args: argparse.Namespace) -> None:
     if pairs_dir.exists() and any(pairs_dir.iterdir()):
         raise SystemExit(f"{pairs_dir} is not empty; use a new directory for each round")
 
-    entries = [
-        {"kind": "candidate", "top": shot["ref"], "bottom": shot["candidate"]}
-        for shot in json.loads(Path(args.shots).read_text())
-    ]
+    raw_shots = json.loads(Path(args.shots).read_text())
+    if not isinstance(raw_shots, list):
+        raise SystemExit("--shots must be a JSON array of {ref, candidate} objects")
+    entries: list[dict[str, Any]] = []
+    for shot in raw_shots:
+        if not isinstance(shot, dict) or "ref" not in shot or "candidate" not in shot:
+            raise SystemExit("each --shots entry must include 'ref' and 'candidate'")
+        entries.append({"kind": "candidate", "ref": shot["ref"], "candidate": shot["candidate"]})
     if not entries:
         raise SystemExit("--shots contains no pairs")
     for top, bottom in args.control:
         if Path(top).resolve() == Path(bottom).resolve():
             raise SystemExit("a control needs two different original screenshots")
-        entries.append({"kind": "control", "top": top, "bottom": bottom})
+        entries.append({"kind": "control", "ref": top, "candidate": bottom})
     for entry in entries:
-        for side in ("top", "bottom"):
+        for side in ("ref", "candidate"):
             if not Path(entry[side]).is_file():
                 raise SystemExit(f"missing image: {entry[side]}")
 
     random.shuffle(entries)
     pairs_dir.mkdir(parents=True, exist_ok=True)
     key_path.parent.mkdir(parents=True, exist_ok=True)
-    key: dict[str, dict[str, str]] = {}
+    key: dict[str, dict[str, Any]] = {}
     files: list[str] = []
     for index, entry in enumerate(entries, start=1):
         name = f"pair-{index}"
         out_file = pairs_dir / f"{name}.png"
-        stack(Path(entry["top"]), Path(entry["bottom"]), out_file)
+        swapped = bool(args.shuffle and random.random() < 0.5)
+        actual_top = entry["candidate"] if swapped else entry["ref"]
+        actual_bottom = entry["ref"] if swapped else entry["candidate"]
+        stack(ffmpeg_bin, Path(actual_top), Path(actual_bottom), out_file)
         files.append(str(out_file))
-        key[name] = {**entry, "pairImage": str(out_file)}
+        key[name] = {
+            "kind": entry["kind"],
+            "ref": entry["ref"],
+            "candidate": entry["candidate"],
+            "top": actual_top,
+            "bottom": actual_bottom,
+            "swapped": swapped,
+            "pairImage": str(out_file),
+        }
     key_path.write_text(json.dumps(key, indent=2) + "\n")
     print(
         json.dumps(
             {
                 "pairsDir": str(pairs_dir),
                 "pairs": len(key),
+                "shuffled": bool(args.shuffle),
                 "files": files,
                 "key": str(key_path),
             }
@@ -89,8 +137,24 @@ def build(args: argparse.Namespace) -> None:
 
 
 def score(args: argparse.Namespace) -> None:
-    key = json.loads(Path(args.key).read_text())
-    rows = parse_json_payload(Path(args.scores).read_text())
+    key_path = Path(args.key)
+    scores_path = Path(args.scores)
+    if not key_path.is_file():
+        raise SystemExit(f"missing key file: {key_path}")
+    if not scores_path.is_file():
+        raise SystemExit(f"missing scores file: {scores_path}")
+
+    try:
+        key = json.loads(key_path.read_text())
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"key file is not valid JSON: {exc}") from exc
+    if not isinstance(key, dict) or not key:
+        raise SystemExit("key must be a non-empty JSON object")
+
+    try:
+        rows = parse_json_payload(scores_path.read_text())
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"scores file is not valid JSON: {exc}") from exc
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise SystemExit("scores must be a JSON array of objects")
 
@@ -107,39 +171,61 @@ def score(args: argparse.Namespace) -> None:
         if not is_valid_score(row["overall"]):
             raise SystemExit(f"{name}: overall must be a number between 0 and 100")
 
+    for name, entry in key.items():
+        if not isinstance(entry, dict) or "kind" not in entry:
+            raise SystemExit(f"malformed key entry for {name}: missing 'kind'")
+
     controls = [scores[n]["overall"] for n, e in key.items() if e["kind"] == "control"]
     if not controls:
         raise SystemExit("key contains no control pairs")
+    if len(controls) < 2 and not args.allow_single_control:
+        raise SystemExit(
+            f"key contains only {len(controls)} control pair; at least 2 controls are required "
+            "(pass --allow-single-control to override)"
+        )
 
-    shots = []
+    shots: list[dict[str, Any]] = []
     for name, entry in key.items():
         if entry["kind"] != "candidate":
             continue
         row = scores[name]
+        ref_path = entry.get("ref") or entry.get("top")
+        cand_path = entry.get("candidate") or entry.get("bottom")
+        if not ref_path or not cand_path:
+            raise SystemExit(f"malformed key entry for {name}: missing ref/candidate paths")
         item: dict[str, Any] = {
             "pair": name,
             "pairImage": entry.get("pairImage"),
-            "ref": entry["top"],
-            "candidate": entry["bottom"],
+            "ref": ref_path,
+            "candidate": cand_path,
             "overall": row["overall"],
         }
+        if "swapped" in entry:
+            item["candidatePosition"] = "top" if entry["swapped"] else "bottom"
         for subkey in SUBSCORE_KEYS:
             if subkey in row and is_valid_score(row[subkey]):
                 item[subkey] = row[subkey]
         item["differences"] = row.get("differences", [])
         shots.append(item)
 
+    if not shots:
+        raise SystemExit("key contains no candidate pairs")
+
     shots.sort(key=lambda shot: shot["overall"])
     valid = min(controls) >= MIN_CONTROL_SCORE
-    result = {
+    blind_score = round(sum(s["overall"] for s in shots) / len(shots), 1) if valid else None
+    result: dict[str, Any] = {
         "valid": valid,
         "controls": controls,
-        "blindScore": round(sum(s["overall"] for s in shots) / len(shots), 1) if valid else None,
+        **({"floor": args.floor} if args.floor is not None else {}),
+        "blindScore": blind_score,
         "worstFirst": shots,
     }
     print(json.dumps(result, indent=2))
     if not valid:
         raise SystemExit(f"INVALID ROUND: a control scored below {MIN_CONTROL_SCORE}")
+    if args.floor is not None and (blind_score is None or blind_score < args.floor):
+        raise SystemExit(f"BELOW FLOOR: blindScore {blind_score} < {args.floor}")
 
 
 def main() -> None:
@@ -153,11 +239,27 @@ def main() -> None:
     )
     build_cmd.add_argument("--pairs-dir", required=True)
     build_cmd.add_argument("--key", required=True)
+    build_cmd.add_argument(
+        "--shuffle",
+        action="store_true",
+        help="Randomize TOP vs BOTTOM placement per pair (recorded in key)",
+    )
     build_cmd.set_defaults(run=build)
 
     score_cmd = commands.add_parser("score", help="Combine judge scores with the hidden key")
     score_cmd.add_argument("--key", required=True)
     score_cmd.add_argument("--scores", required=True, help="Judge's JSON array")
+    score_cmd.add_argument(
+        "--floor",
+        type=float,
+        default=None,
+        help="Optional minimum passing blindScore (exits 1 if below floor)",
+    )
+    score_cmd.add_argument(
+        "--allow-single-control",
+        action="store_true",
+        help="Allow scoring a key with only 1 control pair instead of >= 2",
+    )
     score_cmd.set_defaults(run=score)
 
     args = parser.parse_args()

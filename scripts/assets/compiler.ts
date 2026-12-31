@@ -68,6 +68,7 @@ export interface PipelineRunOptions {
   readonly rootDir: string;
   readonly mode: "build" | "check";
   readonly gameFilter?: string;
+  readonly assetFilter?: string;
 }
 
 interface PipelineGameSummary {
@@ -322,7 +323,10 @@ async function compileAssetEntry(
 
 async function generateAssetsModuleCode(
   manifest: ResolvedGameAssetManifest,
-  artifacts: readonly CompiledAssetArtifact[],
+  artifacts: readonly {
+    readonly entry: ResolvedAssetManifestEntry;
+    readonly relativeImport: string;
+  }[],
   rootDir: string,
 ): Promise<string> {
   const lines: string[] = [
@@ -390,7 +394,7 @@ function listRasterFilesRecursive(dirPath: string): string[] {
 }
 
 export async function runAssetPipeline(options: PipelineRunOptions): Promise<PipelineRunResult> {
-  const { rootDir, mode, gameFilter } = options;
+  const { rootDir, mode, gameFilter, assetFilter } = options;
   const assetsSrcRoot = path.join(rootDir, "assets-src");
   const gamesRoot = path.join(rootDir, "src", "games");
   const errors: string[] = [];
@@ -407,9 +411,10 @@ export async function runAssetPipeline(options: PipelineRunOptions): Promise<Pip
       if (gameFilter && entry.name !== gameFilter) continue;
       const manifestPath = path.join(assetsSrcRoot, entry.name, "manifest.json");
       const modelManifestPath = path.join(assetsSrcRoot, entry.name, "models.json");
+      const audioManifestPath = path.join(assetsSrcRoot, entry.name, "audio.json");
       if (fs.existsSync(manifestPath)) {
         manifestGameIds.push(entry.name);
-      } else if (!fs.existsSync(modelManifestPath)) {
+      } else if (!fs.existsSync(modelManifestPath) && !fs.existsSync(audioManifestPath)) {
         errors.push(`assets-src/${entry.name}/ is missing manifest.json`);
       }
     }
@@ -439,34 +444,57 @@ export async function runAssetPipeline(options: PipelineRunOptions): Promise<Pip
       continue;
     }
 
+    const outAssetsDir = path.join(gameTargetDir, "assets");
+    const previewDir = path.join(gameSrcDir, ".preview");
+    const generatedModulePath = path.join(outAssetsDir, "assets.generated.ts");
+
     const compiledArtifacts: CompiledAssetArtifact[] = [];
+    const moduleEntries: {
+      readonly entry: ResolvedAssetManifestEntry;
+      readonly relativeImport: string;
+    }[] = [];
+    const declaredFiles = new Set<string>();
+    const declaredPreviewFiles = new Set<string>();
+    const outputs: string[] = [];
+    let totalBytes = 0;
+    let entryFailed = false;
+
     for (const entry of manifest.assets) {
+      const filename = `${entry.id}.${entry.format}`;
+      const outPath = path.join(outAssetsDir, filename);
+      const previewPath = path.join(previewDir, `${entry.id}.contact.png`);
+      declaredFiles.add(path.resolve(outPath));
+      declaredPreviewFiles.add(path.resolve(previewPath));
+      moduleEntries.push({ entry, relativeImport: `./${filename}` });
+
+      if (assetFilter !== undefined && assetFilter !== entry.id) {
+        if (!fs.existsSync(outPath)) {
+          errors.push(
+            `[${gameId}] Missing compiled asset ${path.relative(rootDir, outPath)} — run \`yarn assets:build\``,
+          );
+          entryFailed = true;
+        } else {
+          totalBytes += fs.statSync(outPath).size;
+          outputs.push(path.relative(rootDir, outPath));
+        }
+        continue;
+      }
+
       const compiled = await compileAssetEntry(gameSrcDir, entry, mode);
       if (compiled.errors.length > 0 || !compiled.artifact) {
         errors.push(...compiled.errors.map((msg) => `[${gameId}] ${msg}`));
+        entryFailed = true;
       } else {
         compiledArtifacts.push(compiled.artifact);
       }
     }
 
-    if (compiledArtifacts.length !== manifest.assets.length) {
+    if (entryFailed) {
       failedGameIds.add(gameId);
       continue;
     }
 
-    const outAssetsDir = path.join(gameTargetDir, "assets");
-    const previewDir = path.join(gameSrcDir, ".preview");
-    const generatedModulePath = path.join(outAssetsDir, "assets.generated.ts");
-    const generatedModuleSource = await generateAssetsModuleCode(
-      manifest,
-      compiledArtifacts,
-      rootDir,
-    );
-
-    const declaredFiles = new Set<string>();
-    const declaredPreviewFiles = new Set<string>();
-    const outputs: string[] = [];
-    let totalBytes = 0;
+    const generatedModuleSource = await generateAssetsModuleCode(manifest, moduleEntries, rootDir);
 
     if (mode === "build") {
       fs.mkdirSync(outAssetsDir, { recursive: true });
@@ -476,8 +504,6 @@ export async function runAssetPipeline(options: PipelineRunOptions): Promise<Pip
     for (const artifact of compiledArtifacts) {
       const outPath = path.join(outAssetsDir, artifact.filename);
       const previewPath = path.join(previewDir, `${artifact.entry.id}.contact.png`);
-      declaredFiles.add(path.resolve(outPath));
-      declaredPreviewFiles.add(path.resolve(previewPath));
       outputs.push(path.relative(rootDir, outPath));
 
       if (artifact.buffer) {
@@ -537,18 +563,20 @@ export async function runAssetPipeline(options: PipelineRunOptions): Promise<Pip
     if (mode === "build") {
       fs.writeFileSync(generatedModulePath, generatedModuleSource, "utf8");
 
-      for (const rasterPath of listRasterFilesRecursive(outAssetsDir)) {
-        if (!declaredFiles.has(path.resolve(rasterPath))) {
-          fs.unlinkSync(rasterPath);
+      if (!assetFilter) {
+        for (const rasterPath of listRasterFilesRecursive(outAssetsDir)) {
+          if (!declaredFiles.has(path.resolve(rasterPath))) {
+            fs.unlinkSync(rasterPath);
+          }
         }
-      }
 
-      if (fs.existsSync(previewDir)) {
-        for (const entry of fs.readdirSync(previewDir, { withFileTypes: true })) {
-          if (entry.isFile() && entry.name.endsWith(".contact.png")) {
-            const fullPath = path.resolve(path.join(previewDir, entry.name));
-            if (!declaredPreviewFiles.has(fullPath)) {
-              fs.unlinkSync(fullPath);
+        if (fs.existsSync(previewDir)) {
+          for (const entry of fs.readdirSync(previewDir, { withFileTypes: true })) {
+            if (entry.isFile() && entry.name.endsWith(".contact.png")) {
+              const fullPath = path.resolve(path.join(previewDir, entry.name));
+              if (!declaredPreviewFiles.has(fullPath)) {
+                fs.unlinkSync(fullPath);
+              }
             }
           }
         }

@@ -299,17 +299,22 @@ describe("SoundBank", () => {
     expect(bank.getLoadedCount()).toBe(3);
     expect(bank.hasBuffer("shot-1")).toBe(true);
     expect(bank.hasBuffer("bad-clip")).toBe(false);
-    expect(bank.isReady()).toBe(false);
-    expect(loadedEvents).toHaveLength(3);
+    // All 4 clips settled (3 decoded + 1 failed decode), so readiness never hangs below 100%
+    expect(bank.isReady()).toBe(true);
+    expect(bank.getPreloadProgress()).toBe(1);
+    expect(loadedEvents).toHaveLength(4);
+    expect(loadedEvents.some((e) => e.endsWith(":bad-clip"))).toBe(true);
     expect(harness.convolvers[0]?.buffer).not.toBeNull();
 
-    // Calling preload again does not re-fetch already cached buffers
+    // Calling preload again does not re-fetch already cached buffers (retries unbuffered failed clip)
     loaderSpy.mockClear();
     await bank.preload(harness.ctx);
     expect(loaderSpy).toHaveBeenCalledTimes(1);
     expect(loaderSpy).toHaveBeenCalledWith("/audio/bad-clip.mp3", harness.ctx);
 
     bank.dispose();
+    expect(bank.isReady()).toBe(false);
+    expect(bank.getPreloadProgress()).toBe(0);
     expect(harness.closeSpy).not.toHaveBeenCalled();
   });
 
@@ -338,6 +343,7 @@ describe("SoundBank", () => {
     ];
 
     const bank = new SoundBank(assets, {
+      variation: "cycle",
       loader: () => Promise.resolve(makeFakeBuffer(0.6)),
     });
     const harness = createMockWebAudioContext();
@@ -649,6 +655,7 @@ describe("SoundBank", () => {
     ];
 
     const bank = new SoundBank(assets, {
+      variation: "cycle",
       loader: (url) => Promise.resolve(buffers.get(url) ?? null),
     });
     const harness = createMockWebAudioContext();
@@ -730,9 +737,9 @@ describe("SoundBank", () => {
 
     await bank.preload(harness.ctx);
 
-    // gains order in attachContext: [0]=masterBus, [1]=ceiling trim, [2]=sfxBus, [3]=ambienceBus, [4]=musicDuckGain, [5]=musicBus
-    const sfxBus = harness.gains[2];
-    const ambienceBus = harness.gains[3];
+    // gains order in attachContext: [0]=masterBus, [1]=sfxBus, [2]=ambienceBus, [3]=musicDuckGain, [4]=musicBus, [5]=reverbSend, [6]=reverbWetGain, [7]=ceiling trim
+    const sfxBus = harness.gains[1];
+    const ambienceBus = harness.gains[2];
     const masterFilter = harness.filters[0];
     expect(ambienceBus?.gain.value).toBeCloseTo(0.42, 4);
     expect(masterFilter?.type).toBe("lowpass");
@@ -832,34 +839,63 @@ describe("SoundBank", () => {
     bank2.dispose();
   });
 
-  it("configures a transient-preserving protective master bus limiter", () => {
-    const bank = new SoundBank([makeAsset("shot", "sfx")]);
-    const harness = createMockWebAudioContext();
-    bank.attachContext(harness.ctx);
+  it("defaults to a hard ceiling limiter and supports limiter: false opt-out to the legacy compressor", () => {
+    const defaultHarness = createMockWebAudioContext();
+    const defaultBank = new SoundBank([makeAsset("shot", "sfx")]);
+    defaultBank.attachContext(defaultHarness.ctx);
 
-    const comp = harness.compressors[0];
-    expect(comp).toBeDefined();
-    expect(comp?.threshold.value).toBe(-6);
-    expect(comp?.knee.value).toBe(12);
-    expect(comp?.ratio.value).toBe(6);
-    expect(comp?.attack.value).toBeCloseTo(0.01, 4);
-    expect(comp?.release.value).toBeCloseTo(0.15, 4);
+    const defaultComp = defaultHarness.compressors[0];
+    expect(defaultComp).toBeDefined();
+    expect(defaultComp?.threshold.value).toBe(-3.5);
+    expect(defaultComp?.knee.value).toBe(0);
+    expect(defaultComp?.ratio.value).toBe(20);
+    expect(defaultComp?.attack.value).toBe(0);
+    expect(defaultComp?.release.value).toBeCloseTo(0.15, 4);
+    defaultBank.dispose();
 
-    bank.dispose();
+    const legacyHarness = createMockWebAudioContext();
+    const legacyBank = new SoundBank([makeAsset("shot", "sfx")], { limiter: false });
+    legacyBank.attachContext(legacyHarness.ctx);
+
+    const legacyComp = legacyHarness.compressors[0];
+    expect(legacyComp).toBeDefined();
+    expect(legacyComp?.threshold.value).toBe(-6);
+    expect(legacyComp?.knee.value).toBe(12);
+    expect(legacyComp?.ratio.value).toBe(6);
+    expect(legacyComp?.attack.value).toBeCloseTo(0.01, 4);
+    expect(legacyComp?.release.value).toBeCloseTo(0.15, 4);
+    legacyBank.dispose();
   });
 
-  it("ends every bank in a unity-gain ceiling, and only the limiter option changes the compressor", () => {
-    const makeups: readonly number[] = [0, computeCompressorMakeupDb(-3.5, 20)];
-    [undefined, { ceilingDb: -1.5, thresholdDb: -3.5 }].forEach((limiter, index) => {
+  it("ends every bank in a unity-gain ceiling across default limiter, custom limiter, and limiter: false", () => {
+    const cases: ReadonlyArray<{
+      readonly limiter: SoundBankOptions["limiter"];
+      readonly expectedMakeupDb: number;
+      readonly isHardLimiter: boolean;
+    }> = [
+      { limiter: false, expectedMakeupDb: 0, isHardLimiter: false },
+      {
+        limiter: undefined,
+        expectedMakeupDb: computeCompressorMakeupDb(-3.5, 20),
+        isHardLimiter: true,
+      },
+      {
+        limiter: { ceilingDb: -1.5, thresholdDb: -3.5 },
+        expectedMakeupDb: computeCompressorMakeupDb(-3.5, 20),
+        isHardLimiter: true,
+      },
+    ];
+
+    for (const testCase of cases) {
       const harness = createMockWebAudioContext();
       const bank = new SoundBank(
         [makeAsset("shot", "sfx")],
-        limiter === undefined ? {} : { limiter },
+        testCase.limiter === undefined ? {} : { limiter: testCase.limiter },
       );
       bank.attachContext(harness.ctx);
       const comp = harness.compressors[0];
-      expect(comp?.attack.value).toBe(limiter ? 0 : 0.01);
-      expect(comp?.ratio.value).toBe(limiter ? 20 : 6);
+      expect(comp?.attack.value).toBe(testCase.isHardLimiter ? 0 : 0.01);
+      expect(comp?.ratio.value).toBe(testCase.isHardLimiter ? 20 : 6);
 
       // Quiet material must leave at the level it came in: make-up x trim x curve slope = 1.
       const shaper = harness.shapers[0];
@@ -867,12 +903,12 @@ describe("SoundBank", () => {
       const curve = shaper?.curve ?? new Float32Array(3);
       const middle = (curve.length - 1) / 2;
       const slope = ((curve[middle + 1] ?? 0) - (curve[middle] ?? 0)) * middle;
-      const makeup = 10 ** ((makeups[index] ?? 0) / 20);
+      const makeup = 10 ** (testCase.expectedMakeupDb / 20);
       expect(makeup * (trim?.gain.value ?? 0) * slope).toBeCloseTo(1, 3);
       expect(Math.max(...curve)).toBeLessThan(0.9);
       expect(shaper?.connect).toHaveBeenCalledWith(harness.ctx.destination);
       bank.dispose();
-    });
+    }
   });
 
   it("soft-clips without ever passing the ceiling and leaves normal levels untouched", () => {
@@ -930,6 +966,7 @@ describe("SoundBank", () => {
         makeAsset("step-2", "sfx", { group: "step" }),
       ],
       {
+        variation: "cycle",
         loader: (url) => {
           const buffer = makeFakeBuffer(0.2);
           buffers.set(buffer, url);
@@ -1023,5 +1060,197 @@ describe("SoundBank", () => {
       bank.dispose();
     }
     vi.useRealTimers();
+  });
+
+  it("deduplicates concurrent preload() calls so each clip URL is fetched and decoded only once", async () => {
+    const resolvers = new Map<string, (buf: AudioBuffer | null) => void>();
+    const loaderSpy = vi.fn<AudioBufferDecoder>(
+      (url) =>
+        new Promise<AudioBuffer | null>((resolve) => {
+          resolvers.set(url, resolve);
+        }),
+    );
+
+    const assets: readonly CompiledAudioAsset[] = [
+      makeAsset("clip-a", "sfx"),
+      makeAsset("clip-b", "sfx"),
+    ];
+    const bank = new SoundBank(assets, { loader: loaderSpy });
+    const harness = createMockWebAudioContext();
+
+    const caller1Events: string[] = [];
+    const caller2Events: string[] = [];
+    const p1 = bank.preload(harness.ctx, (loaded, total, id) => {
+      caller1Events.push(`${String(loaded)}/${String(total)}:${id}`);
+    });
+    const p2 = bank.preload(harness.ctx, {
+      onClipLoaded: (loaded, total, id) => {
+        caller2Events.push(`${String(loaded)}/${String(total)}:${id}`);
+      },
+    });
+
+    // Both concurrent preload() calls share the exact same in-flight promises
+    expect(loaderSpy).toHaveBeenCalledTimes(2);
+
+    resolvers.get("/audio/clip-a.mp3")?.(makeFakeBuffer(0.3));
+    resolvers.get("/audio/clip-b.mp3")?.(makeFakeBuffer(0.4));
+
+    const [count1, count2] = await Promise.all([p1, p2]);
+    expect(count1).toBe(2);
+    expect(count2).toBe(2);
+    expect(loaderSpy).toHaveBeenCalledTimes(2);
+    expect(caller1Events).toHaveLength(2);
+    expect(caller2Events).toHaveLength(2);
+    expect(bank.isReady()).toBe(true);
+    expect(bank.getPreloadProgress()).toBe(1);
+
+    bank.dispose();
+  });
+
+  it("settles onClipLoaded, isReady(), and getPreloadProgress() on decode failure and resets failed IDs on detachContext()", async () => {
+    const loaderSpy = vi.fn<AudioBufferDecoder>((url) => {
+      if (url.includes("throws")) {
+        return Promise.reject(new Error("decode error"));
+      }
+      if (url.includes("null")) {
+        return Promise.resolve(null);
+      }
+      return Promise.resolve(makeFakeBuffer(0.4));
+    });
+
+    const bank = new SoundBank(
+      [makeAsset("ok", "sfx"), makeAsset("throws", "sfx"), makeAsset("null", "sfx")],
+      { loader: loaderSpy },
+    );
+    const harness = createMockWebAudioContext();
+
+    expect(bank.getPreloadProgress()).toBe(0);
+    expect(bank.isReady()).toBe(false);
+
+    const events: string[] = [];
+    const loadedCount = await bank.preload(harness.ctx, (loaded, total, id) => {
+      events.push(`${String(loaded)}/${String(total)}:${id}`);
+    });
+
+    expect(loadedCount).toBe(1);
+    expect(bank.getLoadedCount()).toBe(1);
+    expect(bank.isReady()).toBe(true);
+    expect(bank.getPreloadProgress()).toBe(1);
+    expect(events).toHaveLength(3);
+    expect(events[2]).toMatch(/^3\/3:/);
+
+    // detachContext keeps decoded buffers but clears failed-only settled IDs for clean context retry
+    bank.detachContext();
+    expect(bank.hasBuffer("ok")).toBe(true);
+    expect(bank.isReady()).toBe(false);
+    expect(bank.getPreloadProgress()).toBeCloseTo(1 / 3, 4);
+
+    // Empty SoundBank reports progress 1 and ready true
+    const emptyBank = new SoundBank([]);
+    expect(emptyBank.getPreloadProgress()).toBe(1);
+    expect(emptyBank.isReady()).toBe(true);
+
+    bank.dispose();
+  });
+
+  it("supports selective preload via onlyIds and frees buffers + stops active audio on evict()", async () => {
+    vi.useFakeTimers();
+    try {
+      const loaderSpy = vi.fn<AudioBufferDecoder>(() => Promise.resolve(makeFakeBuffer(1.0)));
+      const assets: readonly CompiledAudioAsset[] = [
+        makeAsset("lvl1-music", "music"),
+        makeAsset("lvl1-loop", "loop"),
+        makeAsset("lvl1-sfx-1", "sfx", { group: "hit" }),
+        makeAsset("lvl1-sfx-2", "sfx", { group: "hit" }),
+        makeAsset("lvl1-ir", "ir"),
+        makeAsset("lvl2-music", "music"),
+      ];
+
+      const bank = new SoundBank(assets, {
+        loader: loaderSpy,
+        reverbIrClipId: "lvl1-ir",
+      });
+      const harness = createMockWebAudioContext();
+
+      // Selective preload loads only requested IDs and reports scoped totals
+      const progressEvents: string[] = [];
+      const loaded = await bank.preload(harness.ctx, {
+        onlyIds: ["lvl1-music", "lvl1-loop", "lvl1-sfx-1", "lvl1-ir"],
+        onClipLoaded: (settled, total, id) => {
+          progressEvents.push(`${String(settled)}/${String(total)}:${id}`);
+        },
+      });
+
+      expect(loaded).toBe(4);
+      expect(loaderSpy).toHaveBeenCalledTimes(4);
+      expect(progressEvents).toHaveLength(4);
+      expect(progressEvents.every((entry) => entry.includes("/4:"))).toBe(true);
+      expect(bank.hasBuffer("lvl1-music")).toBe(true);
+      expect(bank.hasBuffer("lvl2-music")).toBe(false);
+      expect(bank.isReady()).toBe(false);
+      expect(bank.getPreloadProgress()).toBeCloseTo(4 / 6, 4);
+      expect(harness.convolvers[0]?.buffer).not.toBeNull();
+
+      // Start music, continuous loop, and an active SFX voice on level 1 clips
+      expect(bank.setMusicTrack("lvl1-music", 0.4)).toBe(true);
+      const musicSrc = harness.sources[0];
+      expect(bank.syncLoop("lvl1-loop", { active: true, gain: 0.6 })).toBe(true);
+      const loopSrc = harness.sources[1];
+      expect(bank.playGroup("hit", { maxGroupConcurrent: 1 })).toBe(true);
+      const sfxSrc = harness.sources[2];
+
+      // Start fading lvl1-music by loading and switching to lvl2-music
+      expect(await bank.preload(harness.ctx, { onlyIds: ["lvl2-music"] })).toBe(1);
+      expect(bank.setMusicTrack("lvl2-music", 0.5)).toBe(true);
+      const lvl2MusicSrc = harness.sources[3];
+
+      // Evicting level 1 clips stops fading music, active loop, active SFX voice, clears IR & drops buffers
+      bank.evict(["lvl1-music", "lvl1-loop", "lvl1-sfx-1", "lvl1-ir"]);
+      expect(musicSrc?.stop).toHaveBeenCalledOnce();
+      expect(loopSrc?.stop).toHaveBeenCalledOnce();
+      expect(sfxSrc?.stop).toHaveBeenCalledOnce();
+      expect(lvl2MusicSrc?.stop).not.toHaveBeenCalled();
+      expect(harness.convolvers[0]?.buffer).toBeNull();
+      expect(bank.hasBuffer("lvl1-music")).toBe(false);
+      expect(bank.hasBuffer("lvl1-loop")).toBe(false);
+      expect(bank.hasBuffer("lvl1-sfx-1")).toBe(false);
+      expect(bank.hasBuffer("lvl1-ir")).toBe(false);
+      expect(bank.hasBuffer("lvl2-music")).toBe(true);
+      expect(bank.getLoadedCount()).toBe(1);
+
+      // Evicting currently playing music stops it cleanly
+      bank.evict(["lvl2-music"]);
+      expect(lvl2MusicSrc?.stop).toHaveBeenCalledOnce();
+      expect(bank.getLoadedCount()).toBe(0);
+
+      // Preloading a previously evicted clip fetches it cleanly again, and group voice count did not leak
+      loaderSpy.mockClear();
+      expect(await bank.preload(harness.ctx, { onlyIds: ["lvl1-sfx-1", "lvl1-sfx-2"] })).toBe(2);
+      expect(loaderSpy).toHaveBeenCalledTimes(2);
+      expect(bank.playGroup("hit", { maxGroupConcurrent: 1 })).toBe(true);
+
+      // Empty evict is a safe no-op
+      bank.evict([]);
+
+      // Evicting while a clip decode is still in flight prevents stale buffer resurrection
+      const deferred: { resolve?: (buf: AudioBuffer | null) => void } = {};
+      const slowBank = new SoundBank([makeAsset("slow-level", "sfx")], {
+        loader: () =>
+          new Promise<AudioBuffer | null>((resolve) => {
+            deferred.resolve = resolve;
+          }),
+      });
+      const pendingPreload = slowBank.preload(harness.ctx);
+      slowBank.evict(["slow-level"]);
+      deferred.resolve?.(makeFakeBuffer(0.5));
+      expect(await pendingPreload).toBe(0);
+      expect(slowBank.hasBuffer("slow-level")).toBe(false);
+      expect(slowBank.isReady()).toBe(false);
+
+      slowBank.dispose();
+      bank.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -17,3 +17,8 @@ game Balatro"`, `"Recreate the game Schedule 1"`), **immediately read and follow
 Hunter`, Phase 6 `Code & Performance Reviewer`, and Phase 7 fix fan-out + `Final Verifier`).
 - Only stop early if the user explicitly asks for a partial run (e.g., research only, or stop after
   planning for review).
+- **Opt-In Cross-Model Independent Reviewer (Opus 5.6 High) — Default OFF:** NEVER invoke
+  automatically. Run ONLY when the user explicitly requests Opus review (e.g., `"have Opus review
+it"`, `"run Opus 5.6 High as an independent reviewer"`, `"cross-model review with Opus"`), via
+  `orchestrator_capabilities` + `delegate_task` targeting `claudeAgent` / `claude-opus-5-6`
+  (`effort: "high"`), with no silent fallback if unavailable.

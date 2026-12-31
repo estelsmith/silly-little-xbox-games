@@ -97,11 +97,13 @@ spawn subagents. Do NOT edit any files.
    - Runtime-specific guardrails from `AGENTS.md`:
      - **2D Excalibur:** Object pooling, `VecPool`, `createCrispCanvas`, cached graphic names,
        fixed-width scaled HUD bars, `localBounds`, `onDeactivate()` cleanup.
-     - **3D Babylon.js:** Explicit per-mesh `maxSimultaneousLights` (use `includedOnlyMeshes` or
+     - **3D Babylon.js:** `src/shared/babylonLoading.ts` progressive startup & shader warmup
+       (`coldLoadMs <= 5,000 ms`, `0` first-5s shader freezes, `blockMaterialDirtyMechanism` around
+       biome/atmosphere swaps), explicit per-mesh `maxSimultaneousLights` (set on
+       `ManagedModelAsset` constructor options; use `includedOnlyMeshes` or
        `ClusteredLightContainer` if a scene needs >4 dynamic lights; `.setEnabled(false)` idle
        lights), `disableLighting = true` on pure emissive VFX, frozen static geometry / instancing,
-       shader warmup registration, full `dispose()`, zero `backdrop-filter: blur(...)` on
-       always-visible HUD.
+       full `dispose()`, zero `backdrop-filter: blur(...)` on always-visible HUD.
      - **Audio:** Shared `AudioContext` reuse (never `.close()` shared context), `ctx.state ===
 "running"` gating, `yarn audio:build` / `yarn audio:check` compliance.
 3. Write your report to `<SCRATCH_DIR>/<AUDIT_FILENAME>` (e.g., `audit-gameplay.md` or
@@ -253,26 +255,50 @@ spawn subagents.
      `format:check`, `tsc --noEmit`, `lint`, `lint:unused`, `test:coverage`, `vite build`).
    - If a minor integration glue error (e.g., unused import or formatting) occurs, report the exact
      error cleanly (or fix formatting via `yarn format`); do not silently bypass failing assertions.
-2. **Playwright E2E & Diagnostic Captures:**
+2. **Playwright E2E, Live-Motion Playtest, Performance & Runtime Audio Captures:**
    - If `plan.md` specifies new E2E assertions or intentional golden baseline changes, update
      `e2e/<GAME_ID>.spec.ts` as planned and run `yarn test:e2e:update` for affected specs.
+   - **Live-Motion & Real-Input Playtest Gate:** Exercise core gameplay with real keyboard events +
+     simulated standard Gamepad (`mapping === "standard"`), checking modifier/sprint chord
+     collisions, save/load round-trips (empty/zero-count items, airborne reload, count caps), 3D
+     wall-occlusion/verticality combat, and—whenever 3D animated models (characters, dinos, weapons,
+     vehicles) changed—capturing live motion frames and verifying skeletal animation / sub-part
+     articulation telemetry in `window.__GAME_DEBUG__` (not rigid-mesh bobbing or baked-solid
+     turrets/optics).
    - Capture every diagnostic screenshot listed in `plan.md` into `<SCRATCH_DIR>/captures/` using
      deterministic `window.__GAME_DEBUG__` actions (zero `waitForTimeout`), covering both Keyboard/
      Mouse and Xbox Gamepad visual states where applicable.
-   - For **3D Babylon.js** games, log active draw calls, active lights, and mesh/material counts
-     into `<SCRATCH_DIR>/captures/telemetry.json` if exposed by debug state. For **2D Excalibur**
-     games, log active actor/pool counts if exposed.
-   - For visual parity work, capture every matched shot in `<BIBLE_DIR>/visual-target.md` (or
-     `<SCRATCH_DIR>/visual-target.md`) and run section 3 (Performance Gate) of
-     `.agents/skills/game-reference-bible/references/visual-and-performance-gates.md` on the same
-     build (on macOS Playwright, launch Chromium with `args: ["--use-gl=angle", "--use-angle=metal"]`
-     so WebGL uses Metal rather than SwiftShader). Software-rendered frame times are not evidence.
-     Report unmeasured metrics as `null` with a reason, and never claim Xbox frame rates.
+   - For **3D Babylon.js** games, log active draw calls, active lights, decoded texture count from
+     `engine.getLoadedTexturesCache()`, and mesh/material counts into
+     `<SCRATCH_DIR>/captures/telemetry.json` if exposed by debug state. For **2D Excalibur** games,
+     log active actor/pool counts if exposed.
+   - **Performance, Cold-Load & Shader-Warmup Gate (`yarn perf:gate`):** For visual/3D parity or
+     performance work, capture every matched shot in `<BIBLE_DIR>/visual-target.md` (or
+     `<SCRATCH_DIR>/visual-target.md`) and run `yarn perf:gate` (`scripts/perf/measureGate.ts`,
+     section 3 of `.agents/skills/game-reference-bible/references/visual-and-performance-gates.md`)
+     on the same build—asserting `mode === "playing"`, measuring steady-state p95 + transition/deploy
+     peaks, counting `engine.getLoadedTexturesCache()`, and checking `coldLoadMs <= 5,000 ms` with
+     `0` post-load shader-compile freezes in the first 5s (using hardware Metal WebGL on macOS).
+     Software-rendered frame times are not evidence; report unmeasured metrics as `null` with a
+     reason, and never claim Xbox frame rates.
+   - **Runtime Audio Capture & Objective Forensic Audit (Whenever Audio Changed):** Keep Phase 4C
+     strictly read-only by doing all runtime recording, burst stitching, and audit execution here:
+     1. Record live gameplay audio (busy combat, ordinary play, walking, and boss/vehicle if
+        present) into `<SCRATCH_DIR>/captures/audio/` via:
+        `yarn audio:record --url http://127.0.0.1:<PORT>/ --scenario <SCENARIO_MJS> --out <SCRATCH_DIR>/captures/audio`
+        (shorthand for `node scripts/audio/cli.ts record`).
+     2. Stitch fresh rapid-fire weapon bursts directly from compiled
+        `src/games/<GAME_ID>/assets/audio/*.mp3` at actual in-game RPM and runtime gains
+        (`assetGain × callsiteGain`) into `<SCRATCH_DIR>/captures/audio/bursts/`.
+     3. Run the objective forensic sweep and save its JSON output to
+        `<SCRATCH_DIR>/captures/audio/forensic-audit.json`:
+        `python3 "<REPO_ROOT>/.agents/skills/game-reference-bible/scripts/blind_audio_pairs.py" audit --game "<GAME_ID>" --repo-root "<REPO_ROOT>" --combat "<SCRATCH_DIR>/captures/audio/combat.wav" > "<SCRATCH_DIR>/captures/audio/forensic-audit.json"`
+        (Non-zero exit is a blocking P0.)
    - Run a clean **non-update** `yarn test:e2e` across the test suite to verify deterministic parity.
 
 Return a concise summary (≤ 25 lines) with `yarn verify` status, `yarn test:e2e` status, exact
-paths of all captured PNGs in `<SCRATCH_DIR>/captures/`, any updated golden paths in
-`e2e/__screenshots__/`, and telemetry numbers.
+paths of all captured PNGs/audio/forensic JSON in `<SCRATCH_DIR>/captures/`, any updated golden
+paths in `e2e/__screenshots__/`, live-motion check results, and `yarn perf:gate` telemetry numbers.
 ```
 
 ---
@@ -343,44 +369,41 @@ file-mapped must-fix items.
 
 ---
 
-## Phase 4C — `Independent Audio Judge` _(Conditional, Read-Only)_
+## Phase 4C — `Independent Audio Judge` _(Conditional, Strictly Read-Only)_
 
 - **Role:** `Independent Audio Judge`
 - **Agent type:** `<AGENT_TYPE>`
 - **Runs in parallel with:** Visual Judge & Code/Perf/Memory Judge (spawn whenever audio changed)
 
-````markdown
+```markdown
 You are the **Independent Audio Judge** for `<TARGET_SCOPE>`. Do NOT spawn subagents. Do NOT edit
-any repository files—your job is strict, independent ear + pipeline evaluation.
+any repository files or run recording/mutation commands—Phase 4A already recorded runtime audio,
+stitched weapon bursts, and ran `blind_audio_pairs.py audit`. Your job is strict, read-only,
+independent ear + pipeline evaluation.
 
 ### Inputs to Inspect & Audition with `<READ_TOOL>` (Two-Step Order)
 
 Re-audition in every round; confirming earlier defects were fixed is not a full review. Ignore any
 earlier score or target you come across.
 
-**Step 1 — Listen FIRST (BEFORE reading `plan.md`, audit reports, or prompts!):**
+**Step 1 — Listen FIRST (BEFORE reading `plan.md`, forensic JSON, audit reports, or prompts!):**
 
-1. Stitch fresh rapid-fire bursts directly from compiled `src/games/<GAME_ID>/assets/audio/*.mp3`
-   at actual in-game RPM and runtime gains (`assetGain × callsiteGain`) for every automatic weapon.
-2. Audition **every** audio reference in `<BIBLE_DIR>/refs/ref-*.mp3` (or `<SCRATCH_DIR>/refs/`)
-   and **every** freshly stitched burst + new/modified compiled `.mp3` via `<READ_TOOL>` in **small
-   batches of at most 3–4 audio files per turn** (NEVER batch 10+ clips in one turn).
+1. If you cannot actually hear audio files (for example, Claude Code / Codex / Opus file-reading
+   tools return no sound), say so immediately, skip Step 1, review Step 2 objectively, and end with
+   **`VERDICT: NOT VERIFIED BY EAR`** (never `PASS`).
+2. Otherwise, audition **every** audio reference in `<BIBLE_DIR>/refs/ref-*.mp3` (or
+   `<SCRATCH_DIR>/refs/`), **every** Phase 4A runtime recording in `<SCRATCH_DIR>/captures/audio/`
+   and stitched burst in `<SCRATCH_DIR>/captures/audio/bursts/`, plus new/modified compiled `.mp3`
+   clips via `<READ_TOOL>` in **small batches of at most 3–4 audio files per turn** (NEVER batch
+   10+ clips in one turn).
 3. Record honestly what each clip actually sounds like (muffled, synthetic/ringing, off-tone genre,
    thin, clipped, or genuinely crisp and punchy) BEFORE reading any text describing what it is
    _supposed_ to sound like.
 
 **Step 2 — Forensic Audit & Code Review ONLY after Step 1:**
 
-4. Run the objective forensic sweep:
-   ```bash
-   python3 "<REPO_ROOT>/.agents/skills/game-reference-bible/scripts/blind_audio_pairs.py" audit \
-     --game "<GAME_ID>" --repo-root "<REPO_ROOT>" --combat "<recorded fight.wav>"
-   ```
-   Record the running game as described in `audio-quality-gate.md` section 2. A non-zero exit is P0.
-   If you cannot hear audio files, say so, skip Step 1, and end with `VERDICT: NOT VERIFIED BY EAR`
-   (never `PASS`).
-````
-
+4. Read Phase 4A's objective forensic report (`<SCRATCH_DIR>/captures/audio/forensic-audit.json`)
+   and exit status. Any blocking forensic failure or missing `--combat` runtime recording is a P0.
 5. Read `<SCRATCH_DIR>/plan.md`, `<SCRATCH_DIR>/ref-findings.md` (if present),
    `assets-src/<GAME_ID>/audio.json`, and audio controller changes via `git diff`.
 
@@ -391,26 +414,31 @@ earlier score or target you come across.
   synthetic ringing, accurate genre mood, cohesive rapid-fire bursts)?
 - **Zero Forensic / Pipeline Defects:**
   - **P0:** Any clipped clip (`clippedClipCount > 0`), any cross-weapon/cross-group cloned source
-    `.wav` (`crossGroupClonedSources > 0`), or broken/missing required audio.
-  - **P1:** Any SFX lead-in `> 20 ms`, any muffled/band-limited firearm/impact/foley (`muffledSfx`
-    or unjustified `lowpassHz <= 8000` when ref has crisp highs), any off-tone genre mismatch
-    (e.g., chillout pads or whimsical chimes in gritty action), audible loop seam clicks, or
-    missing `SoundBank` `priorityIds` on large banks (`> 15` clips) causing oscillator fallback beeps.
+    `.wav` (`crossGroupClonedSources > 0`), missing/failing runtime `--combat` recording, or
+    broken/missing required audio.
+  - **P1:** Any SFX lead-in `> 20 ms`, hollow guns / clicky footsteps / gun foley as loud as guns,
+    any muffled/band-limited firearm/impact/foley (`muffledSfx` or unjustified `lowpassHz <= 8000`
+    when ref has crisp highs), any off-tone genre mismatch (e.g., chillout pads or whimsical chimes
+    in gritty action), audible loop seam clicks, or missing `SoundBank` `priorityIds` on large banks
+    (`> 15` clips) causing oscillator fallback beeps.
 - **Web Audio Hygiene:** Shared `AudioContext` never closed, `ctx.state === "running"` gated,
   smooth crossfades/ducking, `yarn audio:check` clean.
 
 ### Output (`<SCRATCH_DIR>/judge-audio.md`)
 
-1. Clip-by-clip audition table (honest ear notes from Step 1 + forensic FFT/lead-in/clipping data).
+1. Clip-by-clip audition table (honest ear notes from Step 1 + Phase 4A forensic FFT/lead-in/
+   clipping/runtime metrics).
 2. Prioritized defects table (**P0**, **P1**, **P2**) with exact file/clip IDs and concrete fixes.
-3. End with a standalone final line: `VERDICT: PASS` (0 P0/P1) or `VERDICT: NEEDS_FIX`.
-   _(Note: for parity runs, Pillar 4 is still strictly capped by the separate Blind Audio Judge in
-   `audio-quality-gate.md`.)_
+3. End with a standalone final line:
+   - `VERDICT: PASS` (0 P0/P1, verified by ear),
+   - `VERDICT: NEEDS_FIX` (1+ P0/P1), OR
+   - `VERDICT: NOT VERIFIED BY EAR` (0 P0/P1 in forensic/code review, but judge cannot hear audio).
+     _(Note: for parity runs, Pillar 4 is still strictly capped by the separate Blind Audio Judge in
+     `audio-quality-gate.md`.)_
 
 Return a concise summary (≤ 25 lines) with your verdict, clip audition results, and any P0/P1
 fixes required.
-
-````
+```
 
 ---
 
@@ -432,13 +460,20 @@ NOT spawn subagents. Do NOT edit any repository files.
 ### Judging Rubric
 
 1. **Correctness & Edge Cases:** Logic bugs, race conditions on async load/exit, double-processing
-   inactive/killed entities, softlocks, broken keyboard/gamepad navigation, or stray input bleed.
+   inactive/killed entities, softlocks, broken keyboard/gamepad navigation, KBM sprint/modifier
+   chord collisions, save/load round-trip invariants (empty/zero-count items, airborne reload, count
+   caps, `worldRevision`), 3D wall-occlusion & verticality combat math, or stray input bleed.
 2. **Dual-Input & Module Boundaries:** 100% routing through `src/shared/input.ts`, zero forbidden
    cross-game or raw-input imports, clean dynamic KBM/Xbox glyph switching.
-3. **60 FPS Performance:** Zero per-frame heap allocations in hot `update()`/`sync()`/`onPostDraw()`
-   loops, zero redundant DOM/HUD churn, proper pooling/instancing, and:
-   - _3D Babylon.js:_ `maxSimultaneousLights` capped, unused lights disabled, `disableLighting =
-true` on emissive VFX, frozen static geometry, zero `backdrop-filter: blur(...)` on live HUD.
+3. **60 FPS Performance & Cold-Load Warmup:** Zero per-frame heap allocations in hot
+   `update()`/`sync()`/`onPostDraw()` loops, zero redundant DOM/HUD churn, proper pooling/instancing,
+   and:
+   - _3D Babylon.js:_ `src/shared/babylonLoading.ts` progressive load & shader warmup
+     (`coldLoadMs <= 5,000 ms`, `0` first-5s shader freezes), `blockMaterialDirtyMechanism` around
+     biome/atmosphere swaps, `StandardMaterial` vs `PBRMaterial` gamma crush checks, `antialias:
+false` when using HDR `DefaultRenderingPipeline`, `maxSimultaneousLights` capped (in
+     `ManagedModelAsset` constructor options), unused lights disabled, `disableLighting = true` on
+     emissive VFX, frozen static geometry, zero `backdrop-filter: blur(...)` on live HUD.
    - _2D Excalibur:_ Object pools, `VecPool`, cached graphic names, fixed-width scaled HUD bars.
 4. **Memory & Disposal:** Every new mesh, material, texture, canvas, DOM listener, subscription,
    timer, and audio node/bus disposed cleanly on `dispose()`/`onDeactivate()` and across run resets.
@@ -451,7 +486,7 @@ true` on emissive VFX, frozen static geometry, zero `backdrop-filter: blur(...)`
 
 Return a concise summary (≤ 25 lines) with your verdict, P0/P1/P2 counts, and file-mapped must-fix
 items.
-````
+```
 
 ---
 
@@ -486,4 +521,41 @@ You may edit **ONLY**:
    files before reporting back.
 
 Return a concise summary (≤ 25 lines) of fixes applied, tests added, and targeted check results.
+```
+
+---
+
+## Phase 4F — `Opt-In Cross-Model Independent Reviewer (Opus 5.6 High)` _(Default OFF — User-Requested Only)_
+
+- **HARD RULE:** NEVER invoke automatically. Run **ONLY** when the user explicitly requests Opus
+  5.6 High cross-model review.
+- **T3 Code Invocation:** Call `orchestrator_capabilities` once per thread, then `delegate_task`
+  with `target: { providerInstanceId: "claudeAgent", model: "claude-opus-5-6", options: { effort: "high" } }`.
+  Never silently fall back to another model if unavailable—report it to the user.
+
+```markdown
+You are the **Cross-Model Independent Reviewer (Opus 5.6 High)** for `<TARGET_SCOPE>` (`<RUNTIME>`).
+Do NOT spawn subagents. Do NOT edit any repository files—your job is strict read-only verification.
+
+### Inputs to Review
+
+1. `<SCRATCH_DIR>/plan.md` and `git diff` across the polish batch.
+2. Diagnostic captures in `<SCRATCH_DIR>/captures/`, updated E2E goldens in `e2e/__screenshots__/`,
+   and references in `<BIBLE_DIR>/refs/` or `<SCRATCH_DIR>/refs/`.
+3. Measured `yarn perf:gate` JSON, live-motion playtest results, and Phase 4A's
+   `<SCRATCH_DIR>/captures/audio/forensic-audit.json` + runtime `.wav`/`.mp3` metrics (if audio
+   changed).
+
+### Review Criteria
+
+- Independently audit gameplay correctness, dual-input ergonomics, visual/HUD fidelity, 3D skeletal
+  articulation & wall-occlusion combat, cold-load/shader-warmup, and Xbox Series X|S WebView2
+  performance/memory hygiene.
+- **Audio Note:** You cannot hear `.mp3`/`.wav` files directly. Inspect the objective forensic audit
+  telemetry and Web Audio code hygiene, and emit `VERDICT: NOT VERIFIED BY EAR` for ear-only audio
+  judgment rather than estimating sound quality.
+
+Write findings (`P0`, `P1`, `P2`, `P3`) with exact `file:line` citations to
+`<SCRATCH_DIR>/judge-opus.md` and end with `VERDICT: PASS`, `VERDICT: NEEDS_FIX`, or
+`VERDICT: NOT VERIFIED BY EAR` (ear-only audio scope).
 ```

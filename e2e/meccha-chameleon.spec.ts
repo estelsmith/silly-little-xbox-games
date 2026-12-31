@@ -1,12 +1,13 @@
 import { expect, test } from "@playwright/test";
 import {
+  assertBabylonDisposed,
   attachErrorCollectors,
   enterLauncherFromSplash,
-  launchLauncherCard,
+  launchGameById,
   pressKeyHeld,
   waitForAnimationFrames,
   waitForAppReady,
-  waitForScene,
+  waitForBabylonCanvas,
 } from "./helpers.ts";
 
 test.describe("Meccha Chameleon (3D Babylon.js)", () => {
@@ -18,16 +19,8 @@ test.describe("Meccha Chameleon (3D Babylon.js)", () => {
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
 
-    // Select Card 9 (Meccha Chameleon, index 8 in 3x3 grid) and launch
-    await launchLauncherCard(page, 8, "meccha-chameleon", 3);
-
-    const babylonCanvas = page.locator(
-      'canvas[data-game-runtime="babylon"][data-game-id="meccha-chameleon"]',
-    );
-    await expect(babylonCanvas).toBeVisible();
-    const box = await babylonCanvas.boundingBox();
-    expect(box?.width).toBe(1280);
-    expect(box?.height).toBe(720);
+    await launchGameById(page, "meccha-chameleon");
+    await waitForBabylonCanvas(page, "meccha-chameleon");
 
     // Wait for progressive loading & all 10 compiled 3D .glb models to finish loading into the Babylon scene
     await page.waitForFunction(
@@ -265,11 +258,7 @@ test.describe("Meccha Chameleon (3D Babylon.js)", () => {
       window.__GAME_DEBUG__?.getActive()?.actions?.["setInputMode"]?.(null);
     });
     await page.locator('[data-pause-option="3"]').click();
-    await waitForScene(page, "launcher");
-    await page.waitForFunction(() => window.__GAME_DEBUG__?.getActive() === null, undefined, {
-      timeout: 5_000,
-    });
-    await expect(babylonCanvas).toHaveCount(0);
+    await assertBabylonDisposed(page, "meccha-chameleon");
 
     // Verify Excalibur Launcher stays responsive after returning
     await pressKeyHeld(page, "ArrowLeft");

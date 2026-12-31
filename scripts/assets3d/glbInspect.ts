@@ -4,7 +4,9 @@ const GLB_BIN_CHUNK = 0x004e4942; // "BIN\0"
 const KTX2_MAGIC: readonly number[] = [
   0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a,
 ];
+const PNG_MAGIC: readonly number[] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const RASTER_IMAGE_MIMES: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/webp"]);
+const MIPMAP_VRAM_FACTOR = 4 / 3;
 
 type Vec3 = readonly [number, number, number];
 type Mat4 = readonly [
@@ -118,6 +120,8 @@ export interface GlbInspection {
   readonly ktx2TextureCount: number;
   readonly rasterTextureCount: number;
   readonly usesKhrTextureBasisu: boolean;
+  readonly maxTextureDimension: number;
+  readonly estimatedTextureVramBytes: number;
   readonly nodeCount: number;
   readonly animationNames: readonly string[];
   readonly nodeNames: readonly string[];
@@ -129,6 +133,8 @@ export interface GlbBudgetOptions {
   readonly maxTriangles: number;
   readonly maxBytes: number;
   readonly maxMaterials: number;
+  readonly maxTextureDimension?: number;
+  readonly maxVramBytes?: number;
   readonly requiredAnimations?: readonly string[];
   readonly requireKtx2?: boolean;
 }
@@ -211,6 +217,156 @@ function transformPoint(m: Mat4, x: number, y: number, z: number): Vec3 {
 function roundMetric(value: number): number {
   const rounded = Math.round(value * 1000) / 1000;
   return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+function parseKtx2Dimensions(
+  bytes: Uint8Array,
+): { readonly width: number; readonly height: number } | null {
+  if (bytes.byteLength < 28) {
+    return null;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const width = view.getUint32(20, true);
+  const height = view.getUint32(24, true);
+  if (width === 0 || height === 0) {
+    return null;
+  }
+  return { width, height };
+}
+
+function parsePngDimensions(
+  bytes: Uint8Array,
+): { readonly width: number; readonly height: number } | null {
+  if (bytes.byteLength < 24) {
+    return null;
+  }
+  for (let i = 0; i < PNG_MAGIC.length; i += 1) {
+    if (bytes[i] !== PNG_MAGIC[i]) {
+      return null;
+    }
+  }
+  // Check IHDR chunk type at bytes 12..15
+  if (bytes[12] !== 0x49 || bytes[13] !== 0x48 || bytes[14] !== 0x44 || bytes[15] !== 0x52) {
+    return null;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const width = view.getUint32(16, false);
+  const height = view.getUint32(20, false);
+  if (width === 0 || height === 0) {
+    return null;
+  }
+  return { width, height };
+}
+
+function parseJpegDimensions(
+  bytes: Uint8Array,
+): { readonly width: number; readonly height: number } | null {
+  if (bytes.byteLength < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+    return null;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let offset = 2;
+  while (offset + 1 < bytes.byteLength) {
+    if (bytes[offset] !== 0xff) {
+      offset += 1;
+      continue;
+    }
+    while (offset < bytes.byteLength && bytes[offset] === 0xff) {
+      offset += 1;
+    }
+    if (offset >= bytes.byteLength) {
+      break;
+    }
+    const marker = bytes[offset] ?? 0;
+    offset += 1;
+
+    if (marker === 0xd9 || marker === 0xda) {
+      break;
+    }
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+      continue;
+    }
+    if (offset + 2 > bytes.byteLength) {
+      break;
+    }
+    const segmentLength = view.getUint16(offset, false);
+    if (segmentLength < 2 || offset + segmentLength > bytes.byteLength) {
+      break;
+    }
+
+    const isSof =
+      (marker >= 0xc0 && marker <= 0xc3) ||
+      (marker >= 0xc5 && marker <= 0xc7) ||
+      (marker >= 0xc9 && marker <= 0xcb) ||
+      (marker >= 0xcd && marker <= 0xcf);
+    if (isSof && segmentLength >= 7) {
+      const height = view.getUint16(offset + 3, false);
+      const width = view.getUint16(offset + 5, false);
+      if (width > 0 && height > 0) {
+        return { width, height };
+      }
+      return null;
+    }
+    offset += segmentLength;
+  }
+  return null;
+}
+
+function parseWebpDimensions(
+  bytes: Uint8Array,
+): { readonly width: number; readonly height: number } | null {
+  if (bytes.byteLength < 30) {
+    return null;
+  }
+  if (
+    bytes[0] !== 0x52 ||
+    bytes[1] !== 0x49 ||
+    bytes[2] !== 0x46 ||
+    bytes[3] !== 0x46 ||
+    bytes[8] !== 0x57 ||
+    bytes[9] !== 0x45 ||
+    bytes[10] !== 0x42 ||
+    bytes[11] !== 0x50
+  ) {
+    return null;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const chunk = String.fromCharCode(bytes[12] ?? 0, bytes[13] ?? 0, bytes[14] ?? 0, bytes[15] ?? 0);
+  if (chunk === "VP8X" && bytes.byteLength >= 30) {
+    const width = 1 + ((bytes[24] ?? 0) | ((bytes[25] ?? 0) << 8) | ((bytes[26] ?? 0) << 16));
+    const height = 1 + ((bytes[27] ?? 0) | ((bytes[28] ?? 0) << 8) | ((bytes[29] ?? 0) << 16));
+    return { width, height };
+  }
+  if (chunk === "VP8L" && bytes.byteLength >= 25) {
+    const bits = view.getUint32(21, true);
+    const width = (bits & 0x3fff) + 1;
+    const height = ((bits >> 14) & 0x3fff) + 1;
+    return { width, height };
+  }
+  if (chunk === "VP8 " && bytes.byteLength >= 30) {
+    const width = view.getUint16(26, true) & 0x3fff;
+    const height = view.getUint16(28, true) & 0x3fff;
+    if (width > 0 && height > 0) {
+      return { width, height };
+    }
+  }
+  return null;
+}
+
+function parseRasterImageDimensions(
+  bytes: Uint8Array,
+  mime?: string,
+): { readonly width: number; readonly height: number } | null {
+  if (mime === "image/png") {
+    return parsePngDimensions(bytes);
+  }
+  if (mime === "image/jpeg") {
+    return parseJpegDimensions(bytes);
+  }
+  if (mime === "image/webp") {
+    return parseWebpDimensions(bytes);
+  }
+  return parsePngDimensions(bytes) ?? parseJpegDimensions(bytes) ?? parseWebpDimensions(bytes);
 }
 
 function computePrimitiveTriangles(
@@ -334,6 +490,8 @@ export function parseGlbMetadata(buffer: Uint8Array): GlbInspection {
 
   let ktx2TextureCount = 0;
   let rasterTextureCount = 0;
+  let maxTextureDimension = 0;
+  let estimatedTextureVramBytes = 0;
   for (let i = 0; i < images.length; i += 1) {
     const img = images[i];
     if (!img) continue;
@@ -358,6 +516,12 @@ export function parseGlbMetadata(buffer: Uint8Array): GlbInspection {
             throw new Error(`Invalid GLB: KTX2 image[${String(i)}] missing KTX2 magic header`);
           }
         }
+        const dims = parseKtx2Dimensions(buffer.subarray(sliceOffset, sliceOffset + byteLength));
+        if (dims) {
+          maxTextureDimension = Math.max(maxTextureDimension, dims.width, dims.height);
+          // KTX2/Basis Universal transcodes to block-compressed GPU formats (~1 byte/px for BC7/ASTC 4x4) + mipmaps.
+          estimatedTextureVramBytes += Math.ceil(dims.width * dims.height * MIPMAP_VRAM_FACTOR);
+        }
       }
     } else if (
       (mime !== undefined && RASTER_IMAGE_MIMES.has(mime)) ||
@@ -365,6 +529,25 @@ export function parseGlbMetadata(buffer: Uint8Array): GlbInspection {
       img.bufferView !== undefined
     ) {
       rasterTextureCount += 1;
+      if (img.bufferView !== undefined && binDataOffset !== null) {
+        const bv = bufferViews[img.bufferView];
+        const byteOffset = bv?.byteOffset ?? 0;
+        const byteLength = bv?.byteLength ?? 0;
+        if (bv && byteLength > 0 && byteOffset + byteLength <= binDataLength) {
+          const sliceOffset = binDataOffset + byteOffset;
+          const dims = parseRasterImageDimensions(
+            buffer.subarray(sliceOffset, sliceOffset + byteLength),
+            mime,
+          );
+          if (dims) {
+            maxTextureDimension = Math.max(maxTextureDimension, dims.width, dims.height);
+            // Uncompressed raster uploads to GPU as RGBA8 (4 bytes/px) + mipmaps.
+            estimatedTextureVramBytes += Math.ceil(
+              dims.width * dims.height * 4 * MIPMAP_VRAM_FACTOR,
+            );
+          }
+        }
+      }
     }
   }
 
@@ -526,6 +709,8 @@ export function parseGlbMetadata(buffer: Uint8Array): GlbInspection {
     ktx2TextureCount,
     rasterTextureCount,
     usesKhrTextureBasisu,
+    maxTextureDimension,
+    estimatedTextureVramBytes,
     nodeCount: nodes.length,
     animationNames,
     nodeNames,
@@ -576,6 +761,22 @@ export function auditGlbBudgets(
         `${label}: contains KTX2 textures without declaring the KHR_texture_basisu extension`,
       );
     }
+  }
+  if (
+    options.maxTextureDimension !== undefined &&
+    inspection.maxTextureDimension > options.maxTextureDimension
+  ) {
+    errors.push(
+      `${label}: max texture dimension ${String(inspection.maxTextureDimension)}px exceeds maxTextureDimension budget (${String(options.maxTextureDimension)}px)`,
+    );
+  }
+  if (
+    options.maxVramBytes !== undefined &&
+    inspection.estimatedTextureVramBytes > options.maxVramBytes
+  ) {
+    errors.push(
+      `${label}: estimated texture VRAM ${String(inspection.estimatedTextureVramBytes)} bytes exceeds maxVramBytes budget (${String(options.maxVramBytes)} bytes)`,
+    );
   }
 
   return errors;

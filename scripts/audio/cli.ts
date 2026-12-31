@@ -18,6 +18,7 @@ type ParsedCliArgs =
       readonly mode: "build";
       readonly gameFilter?: string;
       readonly assetFilter?: string;
+      readonly force: boolean;
       readonly ffmpegBin?: string;
     }
   | {
@@ -30,6 +31,7 @@ type ParsedCliArgs =
       readonly url: string;
       readonly scenario: string;
       readonly outDir: string;
+      readonly noMetal: boolean;
     };
 
 function requireArg(argv: readonly string[], index: number, flag: string): string {
@@ -85,6 +87,7 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
   if (rawMode === "build") {
     let gameFilter: string | undefined;
     let assetFilter: string | undefined;
+    let force = false;
     let ffmpegBin: string | undefined;
 
     for (let i = 1; i < argv.length; i += 1) {
@@ -95,6 +98,8 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
       } else if (arg === "--asset") {
         assetFilter = requireArg(argv, i, "--asset");
         i += 1;
+      } else if (arg === "--force") {
+        force = true;
       } else if (arg === "--ffmpeg") {
         ffmpegBin = requireArg(argv, i, "--ffmpeg");
         i += 1;
@@ -107,6 +112,7 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
       mode: "build",
       ...(gameFilter !== undefined ? { gameFilter } : {}),
       ...(assetFilter !== undefined ? { assetFilter } : {}),
+      force,
       ...(ffmpegBin !== undefined ? { ffmpegBin } : {}),
     };
   }
@@ -136,21 +142,33 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
   }
 
   if (rawMode === "record") {
-    const values = new Map<string, string>();
-    for (let i = 1; i < argv.length; i += 2) {
+    let url: string | undefined;
+    let scenario: string | undefined;
+    let outDir: string | undefined;
+    let noMetal = false;
+    for (let i = 1; i < argv.length; i += 1) {
       const flag = argv[i] ?? "";
-      if (!["--url", "--scenario", "--out"].includes(flag)) {
+      if (flag === "--url") {
+        url = requireArg(argv, i, flag);
+        i += 1;
+      } else if (flag === "--scenario") {
+        scenario = requireArg(argv, i, flag);
+        i += 1;
+      } else if (flag === "--out") {
+        outDir = requireArg(argv, i, flag);
+        i += 1;
+      } else if (flag === "--no-metal") {
+        noMetal = true;
+      } else {
         throw new Error(`Unknown argument: ${flag}`);
       }
-      values.set(flag, requireArg(argv, i, flag));
     }
-    const url = values.get("--url");
-    const scenario = values.get("--scenario");
-    const outDir = values.get("--out");
     if (!url || !scenario || !outDir) {
-      throw new Error("Usage: node scripts/audio/cli.ts record --url <u> --scenario <f> --out <d>");
+      throw new Error(
+        "Usage: node scripts/audio/cli.ts record --url <u> --scenario <f> --out <d> [--no-metal]",
+      );
     }
-    return { mode: "record", url, scenario, outDir };
+    return { mode: "record", url, scenario, outDir, noMetal };
   }
 
   throw new Error("Usage: node scripts/audio/cli.ts <setup|generate|build|check|record> [options]");
@@ -189,7 +207,7 @@ async function main(): Promise<void> {
     mode: parsed.mode,
     ...(parsed.gameFilter !== undefined ? { gameFilter: parsed.gameFilter } : {}),
     ...(parsed.assetFilter !== undefined ? { assetFilter: parsed.assetFilter } : {}),
-    ...(parsed.mode === "generate" ? { force: parsed.force } : {}),
+    ...(parsed.mode === "generate" || parsed.mode === "build" ? { force: parsed.force } : {}),
     ...(parsed.mode === "build" && parsed.ffmpegBin !== undefined
       ? { ffmpegBin: parsed.ffmpegBin }
       : {}),

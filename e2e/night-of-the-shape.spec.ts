@@ -1,12 +1,13 @@
 import { expect, test } from "@playwright/test";
 import {
+  assertBabylonDisposed,
   attachErrorCollectors,
   enterLauncherFromSplash,
-  launchLauncherCard,
+  launchGameById,
   pressKeyHeld,
   waitForAnimationFrames,
   waitForAppReady,
-  waitForScene,
+  waitForBabylonCanvas,
 } from "./helpers.ts";
 
 test.describe("Night of the Shape (3D Babylon.js)", () => {
@@ -18,16 +19,8 @@ test.describe("Night of the Shape (3D Babylon.js)", () => {
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
 
-    // Select Card 5 (Night of the Shape) and launch
-    await launchLauncherCard(page, 4, "night-of-the-shape");
-
-    const babylonCanvas = page.locator(
-      'canvas[data-game-runtime="babylon"][data-game-id="night-of-the-shape"]',
-    );
-    await expect(babylonCanvas).toBeVisible();
-    const box = await babylonCanvas.boundingBox();
-    expect(box?.width).toBe(1280);
-    expect(box?.height).toBe(720);
+    await launchGameById(page, "night-of-the-shape");
+    await waitForBabylonCanvas(page, "night-of-the-shape");
 
     // Wait for progressive loading & all 19 compiled 3D .glb models to finish into the Babylon scene
     await page.waitForFunction(
@@ -333,11 +326,7 @@ test.describe("Night of the Shape (3D Babylon.js)", () => {
     await page.locator('[data-victory-option="menu"]').click();
     await waitForAnimationFrames(page, 3);
     await page.locator('[data-menu-option="launcher"]').click();
-    await waitForScene(page, "launcher");
-    await page.waitForFunction(() => window.__GAME_DEBUG__?.getActive() === null, undefined, {
-      timeout: 5_000,
-    });
-    await expect(babylonCanvas).toHaveCount(0);
+    await assertBabylonDisposed(page, "night-of-the-shape");
 
     errors.assertNoErrors();
   });

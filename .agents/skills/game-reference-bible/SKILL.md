@@ -67,13 +67,32 @@ reference bible for <game>"` without asking to immediately implement parity upgr
      **Read [references/visual-and-performance-gates.md](./references/visual-and-performance-gates.md)
      and [references/audio-quality-gate.md](./references/audio-quality-gate.md) first**: write
      `<BIBLE_DIR>/visual-target.md` and `<BIBLE_DIR>/audio-target.md`, and pass a hero visual slice
-     and hero audio slice through their gates before mass-producing assets. Iterate waves (max 3
-     rounds) until:
+     and hero audio slice through their gates before mass-producing assets.
+     - **Gate Cadence & De-Duplication:** Run the **Blind Look Gate** and **Blind Audio Gate** on
+       the **Hero Slice + Final/Milestone rounds** (not on every minor intermediate fix iteration),
+       and store per-round artifacts under `<BIBLE_DIR>/rounds/r<N>/`. Because Stage 3 runs a full
+       `codebase-audit-pipeline` pass, avoid duplicating a full Code/Perf/Mem judge on every
+       intermediate Stage 2 round (use a lightweight diff/guardrail check during intermediate
+       rounds and let Stage 3 run the deep audit).
+     - **Live-Motion & Cold-Load Gates:** Every 3D milestone/final round must pass the **Live-Motion
+       & Real-Input Playtest Gate** (real KBM + simulated standard gamepad including sprint/modifier
+       chords, save/load round-trips, 3D wall-occlusion/verticality combat checks, and skeletal
+       animation / sub-part articulation telemetry for animated 3D models) and the **Cold-Load &
+       Shader-Warmup Gate** (`src/shared/babylonLoading.ts`, `coldLoadMs <= 5,000 ms`, `0`
+       post-load shader-compile freezes in the first 5s, `blockMaterialDirtyMechanism` around
+       biome/atmosphere swaps, measured via `yarn perf:gate`).
+     - **3D Blind Look Craft Ceiling:** Realistic AAA 3D titles typically plateau around
+       **`55–65/100`** blind against UE5/Saber captures even with Hunyuan3D + KTX2 + CSM + ACES.
+       Recognize craft ceilings early (after two genuinely different approaches fail to gain `>= 5`
+       points) instead of burning 5–7 rounds.
+       Iterate waves (max 3 rounds) until:
      - **Overall Weighted Parity ≥ `<TARGET_PARITY>`** (default **`90.0%`**, e.g. **`95.0%`** when
        requested),
      - **Every individual pillar ≥ `max(88.0%, <TARGET_PARITY> - 3.0%)`** (e.g., `≥ 88%` for a
        `90%` target, `≥ 92%` for a `95%` target),
-     - **The performance gate passes** on measured numbers (a hard gate: no visual gain excuses it),
+     - **The performance, cold-load, and live-motion gates pass** on measured numbers (`yarn
+perf:gate`, `coldLoadMs <= 5,000 ms`, `0` first-5s shader freezes — a hard gate: no visual
+       gain excuses it),
      - **The objective audio forensic audit passes** (`0` clipping, `0` cross-group WAV cloning,
        `0` SFX dead-air lead-in `> 20 ms`, no unexplained muffled high-end),
      - **0 P0 / 0 P1 defects** across all active judges (unless stopping with **CEILING REACHED**,
@@ -92,9 +111,12 @@ reference bible for <game>"` without asking to immediately implement parity upgr
      screenshots". Include all updated Playwright golden screenshots in
      `e2e/__screenshots__/<game-id>.spec.ts/`, key newly captured diagnostic screenshots in
      `<SCRATCH_DIR>/captures/` (deduplicated), `src/games/<game-id>/preview.svg` (if present), and
-     **always** the final round's candidate reference-vs-ours pairs (`pairImage` paths from
-     `blind_pairs.py score`, controls automatically excluded) under a `"Reference vs Ours"` filter
-     tab placed first (captioned `Top: Original · Bottom: Ours · Blind score: <X>/100`). Build `<BIBLE_DIR>/review-gallery.html` via
+     — **whenever a visual look gate ran** — the final round's candidate reference-vs-ours pairs
+     (`pairImage` paths from `blind_pairs.py score`, controls automatically excluded) under a
+     `"Reference vs Ours"` filter tab placed first (captioned `Top: Original · Bottom: Ours · Blind
+score: <X>/100`). For non-visual (e.g., audio-only or gameplay-only) runs where no visual look
+     gate ran, omit `"Reference vs Ours"` cleanly instead of requiring `pairImage` files. Build
+     `<BIBLE_DIR>/review-gallery.html` via
      `.agents/skills/game-reference-bible/scripts/build_gallery.py` and render it inline via
      `html_preview` → `html_render` (or embed Markdown images with absolute paths when
      `html_preview`/`html_render` are unavailable).
@@ -110,7 +132,8 @@ reference bible for <game>"` without asking to immediately implement parity upgr
      `reference-bible.md` and re-balance any edited pillar rubric so every pillar still sums to
      **exactly 100 points**.
    - **Scorecard Re-Score (`"re-score <game>'s reference bible"`):** Preserve `refs/` and
-     `ref-*.md`; run only the 2 Codebase Gap Auditors + Synthesizer to update Baseline % scores.
+     `ref-*.md`; run only the 2 Codebase Gap Auditors + Synthesizer to update **Section 1 and
+     Section 2 scorecard tables atomically** so executive totals and itemized rubrics stay in sync.
    - **Full Refresh (`"refresh the reference bible for <game>"`):** Re-run full Phases 1–2 cleanly.
    - Stop cleanly with clickable links and a concise summary of what was added/re-scored.
 
@@ -119,11 +142,21 @@ reference bible for <game>"` without asking to immediately implement parity upgr
 Every Reference Bible lives in `<BIBLE_DIR>` (`<REPO_ROOT>/.cache/reference-bibles/<game-id>/`),
 which is gitignored, skipped by Prettier/ESLint, and **persists across threads**:
 
+- **Bible Canonicalization & Round Hygiene:**
+  - The `<game-id>` bible folder MUST match `src/games/<game-id>/`. If a game is renamed (e.g.,
+    `ark-survival` → `primal-survival`), rename `<BIBLE_DIR>` and update internal paths cleanly.
+  - Store per-round gate outputs, pairs, perf JSONs, and recordings under `<BIBLE_DIR>/rounds/r<N>/`
+    so round history never collides or clutters the root bible folder.
+  - Whenever re-scoring, update **Section 1 (Executive Scorecard)** and **Section 2 (100-pt
+    Rubrics)** in `reference-bible.md` atomically.
+
 ```text
 <REPO_ROOT>/.cache/reference-bibles/<game-id>/
 ├── refs/
 │   ├── ref-*.{png,jpg}         # 6–12 verified high-res original-game screenshots (visually inspected)
 │   └── ref-*.mp3               # 3–6 auditioned original-game audio/trailer clips (> 3 KB, real audio)
+├── rounds/
+│   └── r<N>/                   # Per-round captures, blind pairs/scores, perf JSON, runtime audio
 ├── ref-gameplay.md             # Core loop, mechanics, entities, progression, controls, edge cases
 ├── ref-visuals.md              # Screenshot gallery, exact hex palettes, lighting, silhouettes, VFX, HUD
 ├── ref-audio.md                # OST/composer style, SFX acoustic taxonomy, ambience, local AI blueprint
@@ -135,28 +168,63 @@ which is gitignored, skipped by Prettier/ESLint, and **persists across threads**
 └── review-gallery.html         # [Mode B] Auto-generated swipeable screenshot preview gallery for user review
 ```
 
-## Agent Compatibility (Antigravity & Claude Code)
+## Agent Compatibility (Antigravity, Claude Code & Codex)
 
 Substitute these placeholders into every template from [references/prompts.md](./references/prompts.md):
 
-| Placeholder / step | Antigravity                                                                                                    | Claude Code                                                                                                    |
-| ------------------ | -------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| Spawn a subagent   | `invoke_subagent` with `TypeName` + `Role`                                                                     | `Agent` with `subagent_type` + `description` (the role)                                                        |
-| `<AGENT_TYPE>`     | `self` (not the offline, read-only `research` type)                                                            | `general-purpose` (not `fork`, `Explore`, or `Plan`)                                                           |
-| `<READ_TOOL>`      | `read_file`                                                                                                    | `Read`                                                                                                         |
-| `<SEARCH_TOOL>`    | `search_web`                                                                                                   | `WebSearch`                                                                                                    |
-| Live checklist     | `update_steps`                                                                                                 | `TaskCreate`/`TaskUpdate` or `TodoWrite`, if available                                                         |
-| `<BIBLE_DIR>`      | `<REPO_ROOT>/.cache/reference-bibles/<game-id>`                                                                | `<REPO_ROOT>/.cache/reference-bibles/<game-id>`                                                                |
-| `<SCRATCH_DIR>`    | `<appDataDir>/brain/<conversation-id>/scratch/polish-<game-id>`                                                | `<REPO_ROOT>/.cache/polish-loop/<game-id>`                                                                     |
-| Screenshot gallery | `build_gallery.py` → `html_preview` → `html_render` (T3 Code) or Markdown `![caption](/abs/path.png)` fallback | `build_gallery.py` → `html_preview` → `html_render` (T3 Code) or Markdown `![caption](/abs/path.png)` fallback |
+| Placeholder / step | Antigravity                                                                                                    | Claude Code                                                                                                    | Codex                                                                                                          |
+| ------------------ | -------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Spawn a subagent   | `invoke_subagent` with `TypeName` + `Role`                                                                     | `Agent` with `subagent_type` + `description` (the role)                                                        | `spawn_agent`                                                                                                  |
+| `<AGENT_TYPE>`     | `self` (not the offline, read-only `research` type)                                                            | `general-purpose` (not `fork`, `Explore`, or `Plan`)                                                           | `default` (worker role)                                                                                        |
+| `<READ_TOOL>`      | `read_file`                                                                                                    | `Read` _(cannot hear audio)_                                                                                   | `read_file` _(cannot hear audio)_                                                                              |
+| `<SEARCH_TOOL>`    | `search_web`                                                                                                   | `WebSearch`                                                                                                    | `web_search`                                                                                                   |
+| Live checklist     | `update_steps`                                                                                                 | `TaskCreate`/`TaskUpdate` or `TodoWrite`, if available                                                         | `update_plan`, if available                                                                                    |
+| `<BIBLE_DIR>`      | `<REPO_ROOT>/.cache/reference-bibles/<game-id>`                                                                | `<REPO_ROOT>/.cache/reference-bibles/<game-id>`                                                                | `<REPO_ROOT>/.cache/reference-bibles/<game-id>`                                                                |
+| `<SCRATCH_DIR>`    | `<appDataDir>/brain/<conversation-id>/scratch/polish-<game-id>`                                                | `<REPO_ROOT>/.cache/polish-loop/<game-id>`                                                                     | `<REPO_ROOT>/.cache/polish-loop/<game-id>`                                                                     |
+| Screenshot gallery | `build_gallery.py` → `html_preview` → `html_render` (T3 Code) or Markdown `![caption](/abs/path.png)` fallback | `build_gallery.py` → `html_preview` → `html_render` (T3 Code) or Markdown `![caption](/abs/path.png)` fallback | `build_gallery.py` → `html_preview` → `html_render` (T3 Code) or Markdown `![caption](/abs/path.png)` fallback |
 
-**Claude Code notes:**
+**Claude Code & Codex notes:**
 
-- Launch all Phase 1 researchers as parallel `Agent` calls in **one message** with
-  `run_in_background: false`, leaving `model` unset and avoiding `isolation: "worktree"`.
-- Append to the `Original Gameplay/Visuals/Audio Researcher` prompts: _"If `WebSearch` is listed as
-  deferred, load it with `ToolSearch` first. To read a page, use `WebFetch`; if you do not have it,
-  the `web-fetch` agent is the one subagent you may spawn."_
+- **Claude Code:** Launch all Phase 1 researchers as parallel `Agent` calls in **one message** with
+  `run_in_background: false`, leaving `model` unset and avoiding `isolation: "worktree"`. Append to
+  the `Original Gameplay/Visuals/Audio Researcher` prompts: _"If `WebSearch` is listed as deferred,
+  load it with `ToolSearch` first. To read a page, use `WebFetch`; if you do not have it, the
+  `web-fetch` agent is the one subagent you may spawn."_ Append to every prompt running `yarn verify`,
+  `yarn test:e2e`, `yarn verify:all`, or `yarn perf:gate`: _"Set the Bash `timeout` to `600000`; the
+  2-minute default can kill these commands mid-run."_
+- **Codex & Claude Code audio limitation:** Neither can hear `.mp3`/`.wav` audio directly. Run
+  `blind_audio_pairs.py audit` for objective telemetry, hand the user labelled recordings, and
+  report audio honestly as `NOT VERIFIED BY EAR` (never invent ear scores).
+- **Missing-Local-Toolchain Escape Hatch:** If optional local tools (`blender`, `ffmpeg`, TangoFlux,
+  or ACE-Step 1.5 MLX) are absent on the machine, document the missing binary explicitly in
+  `ref-audio.md` / `audit-render-audio.md`, preserve existing compiled assets or CC0 sources /
+  procedural fallbacks cleanly, keep `yarn assets*:check` and `yarn audio:check` passing, and never
+  fabricate ungenerated asset or audio results.
+
+## Opt-In Cross-Model Independent Reviewer (Opus 5.6 High)
+
+> **HARD RULE — Default OFF:** **NEVER invoke automatically** (prevents unintended cross-account
+> token usage). Run this reviewer **ONLY** when the user explicitly requests it (e.g., `"have Opus
+review it"`, `"run Opus 5.6 High as an independent reviewer"`, `"cross-model review with Opus"`).
+
+- **Exact T3 Code Invocation:** Call `orchestrator_capabilities` once per thread, then call
+  `delegate_task` with:
+  ```json
+  {
+    "target": {
+      "providerInstanceId": "claudeAgent",
+      "model": "claude-opus-5-6",
+      "options": { "effort": "high" }
+    }
+  }
+  ```
+- Send a strictly **read-only** review prompt (see `references/prompts.md`) referencing
+  `<BIBLE_DIR>/reference-bible.md`, captures, perf JSON, and diffs.
+- **No Silent Fallback:** If `claudeAgent` / `claude-opus-5-6` is unavailable, report that clearly
+  to the user—**never** silently switch models or substitute another reviewer.
+- **Audio Honesty:** Opus cannot hear audio directly; supply `blind_audio_pairs.py audit` telemetry
+  and recorded runtime `.wav`/`.mp3` metrics, and accept `VERDICT: NOT VERIFIED BY EAR` for
+  ear-only audio judgment.
 
 ## Coordinator Rules (Non-Negotiable)
 
@@ -180,10 +248,15 @@ Substitute these placeholders into every template from [references/prompts.md](.
      `<READ_TOOL>`**.
    - **Zero Anti-Bot Bypass:** NEVER bypass CAPTCHAs, Cloudflare Turnstile, login walls, or anti-bot
      gates. If a source blocks access, move to another clean public source.
-5. **Concurrent-Thread Isolation:** When running Mode B (Hill-Climb + Final Audit), check
-   `git status --short` and keep all edits, formatting, unit tests, and Playwright runs strictly
-   isolated to `src/games/<game-id>/`, `assets-src/<game-id>/`, `e2e/<game-id>.spec.ts`, and
-   `<BIBLE_DIR>/` whenever other threads have in-progress edits.
+5. **Concurrent-Thread Isolation:**
+   - **T3 Code worktree-isolated threads** already have an isolated git checkout, so normal file
+     edits and builds will not collide—still pass unique `PLAYWRIGHT_PORT`, `PLAYWRIGHT_OUT_DIR`,
+     `PLAYWRIGHT_OUTPUT_DIR`, and `PLAYWRIGHT_REPORT_DIR` whenever Playwright runs side-by-side
+     with another thread, and note shared-GPU contention on `yarn perf:gate`.
+   - **Shared-checkout threads:** Check `git status --short`; whenever other threads have
+     in-progress edits, keep all edits, formatting, unit tests, and Playwright runs strictly
+     isolated to `src/games/<game-id>/`, `assets-src/<game-id>/`, `e2e/<game-id>.spec.ts`, and
+     `<BIBLE_DIR>/`.
 6. **Live Checklist:** Update the live checklist at every transition:
    - Mode A (Bible Only):
      1. `Run parallel original-game and codebase researchers`
@@ -257,8 +330,9 @@ verify key files in `<BIBLE_DIR>/refs/` via `<READ_TOOL>`) into `<BIBLE_DIR>/ref
   - **Pillar 2 — Graphics, Lighting, Models/Sprites & VFX Parity (`30%`)**
   - **Pillar 3 — HUD, UI & Xbox/KBM Ergonomics Parity (`20%`)**
   - **Pillar 4 — Audio, Music & Soundscape Parity (`20%`)**
-  - Shows **Baseline Score %** (when existing game), **Target Score %** (overall `≥ 90%`, every
-    pillar `≥ 88%`), and top gaps driving each score.
+  - Shows **Baseline Score %** (when existing game), **Target Score %** (overall
+    `≥ <TARGET_PARITY>`, every pillar `≥ max(88%, <TARGET_PARITY> - 3%)`), and top gaps driving
+    each score.
 - **Section 2 — Objective 100-Point Judging Rubrics (Per Pillar):**
   - Itemized criteria (`G1..Gn`, `V1..Vn`, `U1..Un`, `A1..An` summing to 100 pts per pillar) with
     **concrete, verifiable pass conditions** so Phase 4 Independent Judges grade objectively instead
@@ -273,7 +347,8 @@ verify key files in `<BIBLE_DIR>/refs/` via `<READ_TOOL>`) into `<BIBLE_DIR>/ref
   - Exact hex palettes, lighting/material rules, 10-foot Xbox TV HUD specs, and auditioned audio
     LUFS/spectral benchmarks mapped to exact files in `<BIBLE_DIR>/refs/`.
 - **Section 4 — Prioritized Parity Roadmap:**
-  - Highest-leverage wave breakdown to reach ≥ 90% parity (or MVP→Polish scope for greenfield).
+  - Highest-leverage wave breakdown to reach `≥ <TARGET_PARITY>` parity (or MVP→Polish scope for
+    greenfield).
 
 ### Phase Gate Checklist
 
@@ -292,10 +367,12 @@ gallery of the upgraded game:
 1. **Gather Slides:** Collect all updated Playwright golden screenshots under
    `e2e/__screenshots__/<GAME_ID>.spec.ts/`, key diagnostic captures from `<SCRATCH_DIR>/captures/`
    that showcase newly upgraded mechanics/HUD/VFX (skipping near-duplicates),
-   `src/games/<GAME_ID>/preview.svg` (if present), and **all** candidate pairs from the final look
-   gate (using the `pairImage` paths in `blind_pairs.py score`'s `worstFirst` output, which
-   automatically excludes controls) under a `"Reference vs Ours"` category, first in the list, each
-   captioned with `Top: Original · Bottom: Ours · Blind score: <X>/100`.
+   `src/games/<GAME_ID>/preview.svg` (if present), and — **when a visual look gate ran** — all
+   candidate pairs from the final look gate (using the `pairImage` paths in `blind_pairs.py score`'s
+   `worstFirst` output, which automatically excludes controls) under a `"Reference vs Ours"`
+   category, first in the list, each captioned with
+   `Top: Original · Bottom: Ours · Blind score: <X>/100`. For non-visual runs where no visual look
+   gate ran, skip `"Reference vs Ours"` cleanly and include the E2E goldens and captures.
 2. **Generate `<BIBLE_DIR>/review-gallery.html`:** Write a concise
    `<BIBLE_DIR>/gallery-slides.json` (`[{ "path", "title", "desc", "category" }]` with clear 1-line
    captions describing what changed) or pass directory flags directly to the reusable script:

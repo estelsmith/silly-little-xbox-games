@@ -1317,12 +1317,13 @@ fs.copyFileSync(isShort ? ${JSON.stringify(monoTemplate)} : ${JSON.stringify(ste
       JSON.stringify({
         "pair-1": pair("candidate", true),
         "pair-2": pair("control", false),
-        "pair-3": pair("trap", false),
+        "pair-3": pair("control", true),
+        "pair-4": pair("trap", false),
       }),
     );
     const judge = (candidate: number, trap: number): string | null => {
       const scores = path.join(dir, "scores.json");
-      const rows = [candidate, 95, trap].map((overall, i) => ({
+      const rows = [candidate, 95, 94, trap].map((overall, i) => ({
         pair: `pair-${String(i + 1)}`,
         overall,
         weaker: "A",
@@ -1342,5 +1343,259 @@ fs.copyFileSync(isShort ? ${JSON.stringify(monoTemplate)} : ${JSON.stringify(ste
     expect(judge(72, 20)).toBe("NOT MET");
     // Calling a heavily muffled copy "the same" means the judge is not hearing the files.
     expect(judge(92, 90)).toBe("INVALID ROUND");
+  });
+
+  it("applies SAFE_ALIMITER_FILTER before acrossfade on seamless loops and conforms volumedetect sample rate/channels", async () => {
+    const manifest = validateGameAudioManifest(
+      {
+        version: 1,
+        gameId: "loop-order",
+        clips: [
+          {
+            id: "wind-loop",
+            kind: "ambience",
+            source: "audio/wind.wav",
+            seamlessLoop: true,
+            loopCrossfadeMs: 250,
+            channels: 2,
+            sampleRate: 44100,
+          },
+          {
+            id: "oneshot-sfx",
+            kind: "sfx",
+            source: "audio/hit.wav",
+            seamlessLoop: false,
+            channels: 1,
+            sampleRate: 44100,
+          },
+        ],
+      },
+      "loop-order",
+    );
+    const loopEntry = manifest.clips[0];
+    const sfxEntry = manifest.clips[1];
+    expect(loopEntry && sfxEntry).toBeTruthy();
+    if (!loopEntry || !sfxEntry) return;
+
+    const norm =
+      "loudnorm=I=-20:TP=-2.0:LRA=11,alimiter=limit=0.84:level=false:attack=2:release=40";
+    const loopGraph = buildPreNormFilterGraph(loopEntry, 4.0, norm);
+    const limiterIdx = loopGraph.filterComplex.indexOf("alimiter=");
+    const xfadeIdx = loopGraph.filterComplex.indexOf("acrossfade=");
+    expect(limiterIdx).toBeGreaterThan(-1);
+    expect(xfadeIdx).toBeGreaterThan(-1);
+    expect(limiterIdx).toBeLessThan(xfadeIdx);
+    expect(loopGraph.outputLabel).toBe("looped");
+
+    // Non-loop clips keep normFilter at the end after postStages
+    const sfxGraph = buildPreNormFilterGraph(sfxEntry, 0.5, norm);
+    expect(sfxGraph.outputLabel).toBe("norm");
+    expect(sfxGraph.filterComplex).not.toContain("acrossfade=");
+
+    // Verify volumedetect receives aresample + aformat + -ar/-ac AND incremental skip + --force work
+    const rootDir = createTempWorkspace();
+    const gameSrcDir = path.join(rootDir, "assets-src", "inc-audio");
+    const gameOutAudioDir = path.join(rootDir, "src", "games", "inc-audio", "assets", "audio");
+    fs.mkdirSync(path.join(gameSrcDir, "audio"), { recursive: true });
+    fs.mkdirSync(gameOutAudioDir, { recursive: true });
+    fs.writeFileSync(path.join(gameSrcDir, "audio", "a.wav"), Buffer.from("wav-a"));
+    fs.writeFileSync(path.join(gameSrcDir, "audio", "b.wav"), Buffer.from("wav-b"));
+    fs.writeFileSync(
+      path.join(gameSrcDir, "audio.json"),
+      JSON.stringify({
+        version: 1,
+        gameId: "inc-audio",
+        clips: [
+          { id: "clip-a", kind: "sfx", source: "audio/a.wav", channels: 1, sampleRate: 44100 },
+          { id: "clip-b", kind: "sfx", source: "audio/b.wav", channels: 1, sampleRate: 44100 },
+        ],
+      }),
+      "utf8",
+    );
+
+    const sampleMp3 = buildSyntheticMp3({
+      channels: 1,
+      sampleRate: 44100,
+      bitrateKbps: 96,
+      frameCount: 10,
+    });
+    const templateMp3 = path.join(rootDir, "tpl.mp3");
+    const logPath = path.join(rootDir, "calls.log");
+    fs.writeFileSync(templateMp3, sampleMp3);
+    fs.writeFileSync(logPath, "", "utf8");
+
+    const fakeFfmpeg = path.join(rootDir, "fake-ffmpeg-inc.mjs");
+    fs.writeFileSync(
+      fakeFfmpeg,
+      `#!/usr/bin/env node
+import fs from "node:fs";
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(args) + "\\n");
+const filterIdx = args.indexOf("-filter_complex");
+const filterArg = filterIdx >= 0 ? args[filterIdx + 1] : "";
+const last = args[args.length - 1];
+if (!last || !last.endsWith(".mp3")) {
+  if (filterArg.includes("volumedetect")) {
+    console.error("[Parsed_volumedetect_0] n_samples: 22050");
+    console.error("[Parsed_volumedetect_0] mean_volume: -14.0 dB");
+    console.error("[Parsed_volumedetect_0] max_volume: -2.0 dB");
+    process.exit(0);
+  }
+  console.error("Duration: 00:00:00.50, start: 0.000000");
+  process.exit(0);
+}
+fs.copyFileSync(${JSON.stringify(templateMp3)}, last);
+`,
+      { mode: 0o755 },
+    );
+
+    const first = await runAudioAssetPipeline({
+      rootDir,
+      mode: "build",
+      gameFilter: "inc-audio",
+      ffmpegBin: fakeFfmpeg,
+    });
+    expect(first.ok).toBe(true);
+
+    const firstCalls = fs
+      .readFileSync(logPath, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as string[]);
+    const vdCall = firstCalls.find((c) => c.join(" ").includes("volumedetect"));
+    expect(vdCall?.join(" ")).toContain(
+      "aresample=44100,aformat=channel_layouts=mono,volumedetect",
+    );
+    expect(vdCall).toContain("-ar");
+    expect(vdCall).toContain("44100");
+    expect(vdCall).toContain("-ac");
+    expect(vdCall).toContain("1");
+
+    // Incremental build skips unchanged clips (0 new ffmpeg invocations)
+    const callsAfterFirst = firstCalls.length;
+    const second = await runAudioAssetPipeline({
+      rootDir,
+      mode: "build",
+      gameFilter: "inc-audio",
+      ffmpegBin: fakeFfmpeg,
+    });
+    expect(second.ok).toBe(true);
+    const callsAfterSecond = fs
+      .readFileSync(logPath, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean).length;
+    expect(callsAfterSecond).toBe(callsAfterFirst);
+
+    // --force rebuilds unchanged clips
+    const forced = await runAudioAssetPipeline({
+      rootDir,
+      mode: "build",
+      gameFilter: "inc-audio",
+      force: true,
+      ffmpegBin: fakeFfmpeg,
+    });
+    expect(forced.ok).toBe(true);
+    const callsAfterForce = fs
+      .readFileSync(logPath, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean).length;
+    expect(callsAfterForce).toBeGreaterThan(callsAfterSecond);
+  });
+
+  it("measures volumedetect post-trim duration accurately on mismatched 48kHz stereo source -> 44.1kHz mono with real ffmpeg", async () => {
+    const ffmpegBin = resolveFfmpegBinary();
+    if (!ffmpegBin) {
+      return;
+    }
+    const rootDir = createTempWorkspace();
+    const gameSrcDir = path.join(rootDir, "assets-src", "rate-check");
+    const gameOutAudioDir = path.join(rootDir, "src", "games", "rate-check", "assets", "audio");
+    fs.mkdirSync(path.join(gameSrcDir, "audio"), { recursive: true });
+    fs.mkdirSync(gameOutAudioDir, { recursive: true });
+
+    // Generate a 0.9s 48kHz stereo WAV (<1.2s real duration, but 48000*2*0.9 = 86400 samples if un-conformed)
+    const wavPath = path.join(gameSrcDir, "audio", "mismatch.wav");
+    const gen = spawnSync(
+      ffmpegBin,
+      [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:sample_rate=48000:duration=0.9",
+        "-ac",
+        "2",
+        wavPath,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(gen.status).toBe(0);
+
+    // Also test a 2.5s seamless loop to verify alimiter-before-acrossfade compiles cleanly
+    const loopWavPath = path.join(gameSrcDir, "audio", "drone.wav");
+    const genLoop = spawnSync(
+      ffmpegBin,
+      [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=180:sample_rate=48000:duration=2.5",
+        "-ac",
+        "2",
+        loopWavPath,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(genLoop.status).toBe(0);
+
+    fs.writeFileSync(
+      path.join(gameSrcDir, "audio.json"),
+      JSON.stringify({
+        version: 1,
+        gameId: "rate-check",
+        clips: [
+          {
+            id: "mismatch-sfx",
+            kind: "sfx",
+            source: "audio/mismatch.wav",
+            trimSilence: false,
+            channels: 1,
+            sampleRate: 44100,
+            targetLufs: -15,
+          },
+          {
+            id: "seamless-drone",
+            kind: "loop",
+            source: "audio/drone.wav",
+            seamlessLoop: true,
+            loopCrossfadeMs: 250,
+            channels: 2,
+            sampleRate: 44100,
+            targetLufs: -18,
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const res = await runAudioAssetPipeline({
+      rootDir,
+      mode: "build",
+      gameFilter: "rate-check",
+      ffmpegBin,
+    });
+    expect(res.ok).toBe(true);
+    expect(fs.existsSync(path.join(gameOutAudioDir, "mismatch-sfx.mp3"))).toBe(true);
+    expect(fs.existsSync(path.join(gameOutAudioDir, "seamless-drone.mp3"))).toBe(true);
   });
 });

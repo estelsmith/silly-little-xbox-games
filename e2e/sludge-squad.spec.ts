@@ -1,12 +1,13 @@
 import { expect, test } from "@playwright/test";
 import {
+  assertBabylonDisposed,
   attachErrorCollectors,
   enterLauncherFromSplash,
-  launchLauncherCard,
+  launchGameById,
   pressKeyHeld,
   waitForAnimationFrames,
   waitForAppReady,
-  waitForScene,
+  waitForBabylonCanvas,
 } from "./helpers.ts";
 
 test.describe("Sludge Squad (3D Babylon.js)", () => {
@@ -18,16 +19,8 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
 
-    // Select Card 10 (Sludge Squad, index 9 in 3-column scrollable grid) and launch
-    await launchLauncherCard(page, 9, "sludge-squad", 3);
-
-    const babylonCanvas = page.locator(
-      'canvas[data-game-runtime="babylon"][data-game-id="sludge-squad"]',
-    );
-    await expect(babylonCanvas).toBeVisible();
-    const box = await babylonCanvas.boundingBox();
-    expect(box?.width).toBe(1280);
-    expect(box?.height).toBe(720);
+    await launchGameById(page, "sludge-squad");
+    await waitForBabylonCanvas(page, "sludge-squad");
 
     // Wait for progressive startup (textures, 3D terrain, 65 PBR .glb models & shader warmup) to finish
     await page.waitForFunction(
@@ -524,11 +517,7 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
 
     // Clean Return to Launcher via Victory overlay button -> verify Babylon runtime disposed
     await page.locator('[data-gameover-action="launcher"]').click();
-    await waitForScene(page, "launcher");
-    await page.waitForFunction(() => window.__GAME_DEBUG__?.getActive() === null, undefined, {
-      timeout: 5_000,
-    });
-    await expect(babylonCanvas).toHaveCount(0);
+    await assertBabylonDisposed(page, "sludge-squad");
 
     // Verify Excalibur Launcher stays responsive after returning
     await pressKeyHeld(page, "ArrowLeft");
@@ -556,7 +545,7 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
     });
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
-    await launchLauncherCard(page, 9, "sludge-squad", 3);
+    await launchGameById(page, "sludge-squad");
     await page.waitForFunction(
       () => {
         const state = window.__GAME_DEBUG__?.getState();

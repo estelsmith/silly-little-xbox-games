@@ -12,6 +12,7 @@ export interface VerifyScopeInput {
 export interface VerifyPlan {
   readonly mode: VerifyMode;
   readonly reason: string;
+  readonly docsOnly: boolean;
   readonly changedGames: readonly string[];
   readonly registryChanged: boolean;
   readonly prettierTargets: readonly string[] | "all";
@@ -49,6 +50,7 @@ function buildFullVerifyPlan(reason: string): VerifyPlan {
   return {
     mode: "full",
     reason,
+    docsOnly: false,
     changedGames: [],
     registryChanged: false,
     prettierTargets: "all",
@@ -102,6 +104,7 @@ export function resolveVerifyPlan(input: VerifyScopeInput): VerifyPlan {
   const testFiles = new Set<string>();
   const fullTriggerFiles: string[] = [];
   let registryChanged = false;
+  let e2eChanged = false;
 
   for (const filePath of normalizedFiles) {
     if (filePath === "src/games/registry.ts") {
@@ -125,14 +128,17 @@ export function resolveVerifyPlan(input: VerifyScopeInput): VerifyPlan {
     const assetSrcMatch = ASSET_SRC_FILE_RE.exec(filePath);
     if (assetSrcMatch) {
       const gameId = assetSrcMatch[1] ?? "";
-      if (existingGames.has(gameId)) {
-        changedGames.add(gameId);
+      if (!existingGames.has(gameId)) {
+        fullTriggerFiles.push(filePath);
+        continue;
       }
+      changedGames.add(gameId);
       prettierFiles.add(filePath);
       continue;
     }
 
     if (filePath.startsWith("e2e/")) {
+      e2eChanged = true;
       prettierFiles.add(filePath);
       if (LINTABLE_CODE_EXT_RE.test(filePath)) {
         e2eLintFiles.add(filePath);
@@ -181,6 +187,9 @@ export function resolveVerifyPlan(input: VerifyScopeInput): VerifyPlan {
     vitestTargets.add(testFile);
   }
 
+  const docsOnly =
+    sortedGames.length === 0 && !registryChanged && !e2eChanged && testFiles.size === 0;
+
   const reasonParts: string[] = [];
   if (sortedGames.length > 0) {
     reasonParts.push(`game(s): ${sortedGames.join(", ")}`);
@@ -188,19 +197,20 @@ export function resolveVerifyPlan(input: VerifyScopeInput): VerifyPlan {
   if (registryChanged) {
     reasonParts.push("registry");
   }
-  if (e2eLintFiles.size > 0) {
+  if (e2eChanged) {
     reasonParts.push("e2e");
   }
   if (testFiles.size > 0) {
     reasonParts.push("tests");
   }
   if (reasonParts.length === 0) {
-    reasonParts.push("docs/assets/host only");
+    reasonParts.push("docs/host only");
   }
 
   return {
     mode: "scoped",
     reason: `Scoped verification (${reasonParts.join("; ")})`,
+    docsOnly,
     changedGames: sortedGames,
     registryChanged,
     prettierTargets: [...prettierFiles].sort(),
@@ -232,9 +242,32 @@ export interface VerifyLaneSpec {
 
 export interface BuildVerifyLanesOptions {
   readonly includeBuild: boolean;
+  /**
+   * When true, always run `vite build` if `includeBuild` is true — even on `docsOnly` changes
+   * (needed by `deploy.yml` so `dist/` is produced for GitHub Pages upload).
+   */
+  readonly forceBuild?: boolean;
   readonly tscCacheFile?: string;
   readonly vitestMaxWorkers?: number;
   readonly pathExists?: (repoRelativePath: string) => boolean;
+  /** Lists repo-relative `*.sim.test.ts` paths inside a game directory for scoped `sims` runs. */
+  readonly findSimTestFiles?: (gameId: string) => readonly string[];
+}
+
+export function shouldForceBuild(options: {
+  readonly explicitBuildFlag: boolean;
+  readonly githubEventName?: string;
+}): boolean {
+  // PR workflows (`ci.yml`) do not upload Pages artifacts, so docs-only PRs can safely skip
+  // `vite build` even though shared `verify.yml` passes `--build`. Deploy workflows (`push`,
+  // `workflow_dispatch`) still build `dist/` for Pages upload.
+  if (
+    options.githubEventName === "pull_request" ||
+    options.githubEventName === "pull_request_target"
+  ) {
+    return false;
+  }
+  return options.explicitBuildFlag;
 }
 
 export function buildVerifyLanes(
@@ -242,12 +275,36 @@ export function buildVerifyLanes(
   options: BuildVerifyLanesOptions,
 ): readonly VerifyLaneSpec[] {
   const pathExists = options.pathExists ?? (() => true);
+  const findSimTestFiles = options.findSimTestFiles ?? (() => []);
 
-  const staticCommands: VerifyCommandSpec[] = [
-    { label: "assets:check", tool: "node", args: ["scripts/assets/cli.ts", "check"] },
-    { label: "assets3d:check", tool: "node", args: ["scripts/assets3d/cli.ts", "check"] },
-    { label: "audio:check", tool: "node", args: ["scripts/audio/cli.ts", "check"] },
-  ];
+  const staticCommands: VerifyCommandSpec[] = [];
+  if (plan.mode === "full") {
+    staticCommands.push(
+      { label: "assets:check", tool: "node", args: ["scripts/assets/cli.ts", "check"] },
+      { label: "assets3d:check", tool: "node", args: ["scripts/assets3d/cli.ts", "check"] },
+      { label: "audio:check", tool: "node", args: ["scripts/audio/cli.ts", "check"] },
+    );
+  } else {
+    for (const gameId of plan.changedGames) {
+      staticCommands.push(
+        {
+          label: `assets:check (${gameId})`,
+          tool: "node",
+          args: ["scripts/assets/cli.ts", "check", "--game", gameId],
+        },
+        {
+          label: `assets3d:check (${gameId})`,
+          tool: "node",
+          args: ["scripts/assets3d/cli.ts", "check", "--game", gameId],
+        },
+        {
+          label: `audio:check (${gameId})`,
+          tool: "node",
+          args: ["scripts/audio/cli.ts", "check", "--game", gameId],
+        },
+      );
+    }
+  }
 
   if (plan.prettierTargets === "all") {
     staticCommands.push({ label: "format:check", tool: "prettier", args: ["--check", "."] });
@@ -264,7 +321,8 @@ export function buildVerifyLanes(
 
   staticCommands.push({ label: "lint:unused", tool: "knip", args: [] });
 
-  if (options.includeBuild) {
+  const shouldRunBuild = options.includeBuild && (!plan.docsOnly || Boolean(options.forceBuild));
+  if (shouldRunBuild) {
     staticCommands.push({ label: "vite build", tool: "vite", args: ["build"] });
   }
 
@@ -305,8 +363,11 @@ export function buildVerifyLanes(
       ? ["--maxWorkers", String(options.vitestMaxWorkers)]
       : [];
 
+  const existingScopedTestTargets =
+    plan.vitestTargets === "all" ? null : plan.vitestTargets.filter(pathExists);
+
   const testLane: VerifyLaneSpec = (() => {
-    if (plan.vitestTargets === "all") {
+    if (existingScopedTestTargets === null) {
       const args = ["run", "--coverage", "--exclude", SIM_TEST_GLOB, ...workerArgs];
       return {
         id: "test",
@@ -314,8 +375,7 @@ export function buildVerifyLanes(
       };
     }
 
-    const existingTestTargets = plan.vitestTargets.filter(pathExists);
-    if (existingTestTargets.length === 0) {
+    if (existingScopedTestTargets.length === 0) {
       return {
         id: "test",
         commands: [],
@@ -323,12 +383,38 @@ export function buildVerifyLanes(
       };
     }
 
-    const args = ["run", ...workerArgs, ...existingTestTargets];
+    if (plan.changedGames.length > 0) {
+      const coverageIncludeArgs = plan.changedGames.flatMap((gameId) => [
+        "--coverage.include",
+        `src/games/${gameId}/**/*.ts`,
+      ]);
+      const args = [
+        "run",
+        "--coverage",
+        ...coverageIncludeArgs,
+        "--exclude",
+        SIM_TEST_GLOB,
+        ...workerArgs,
+        ...existingScopedTestTargets,
+      ];
+      return {
+        id: "test",
+        commands: [
+          {
+            label: `vitest (${String(existingScopedTestTargets.length)} target${existingScopedTestTargets.length === 1 ? "" : "s"} + coverage)`,
+            tool: "vitest",
+            args,
+          },
+        ],
+      };
+    }
+
+    const args = ["run", ...workerArgs, ...existingScopedTestTargets];
     return {
       id: "test",
       commands: [
         {
-          label: `vitest (${String(existingTestTargets.length)} target${existingTestTargets.length === 1 ? "" : "s"})`,
+          label: `vitest (${String(existingScopedTestTargets.length)} target${existingScopedTestTargets.length === 1 ? "" : "s"})`,
           tool: "vitest",
           args,
         },
@@ -336,19 +422,71 @@ export function buildVerifyLanes(
     };
   })();
 
-  const simsLane: VerifyLaneSpec =
-    plan.vitestTargets === "all"
-      ? {
-          id: "sims",
-          commands: [
-            {
-              label: "vitest (long simulations)",
-              tool: "vitest",
-              args: ["run", ...workerArgs, SIM_TEST_FILTER],
-            },
-          ],
+  const simsLane: VerifyLaneSpec = (() => {
+    if (existingScopedTestTargets === null) {
+      return {
+        id: "sims",
+        commands: [
+          {
+            label: "vitest (long simulations)",
+            tool: "vitest",
+            args: ["run", ...workerArgs, SIM_TEST_FILTER],
+          },
+        ],
+      };
+    }
+
+    if (existingScopedTestTargets.length === 0) {
+      return {
+        id: "sims",
+        commands: [],
+        skipReason: "No game or shared code test targets changed",
+      };
+    }
+
+    if (plan.changedGames.length === 0) {
+      return {
+        id: "sims",
+        commands: [],
+        skipReason: "Scoped non-game tests run directly in the test lane",
+      };
+    }
+
+    const simTargets = new Set<string>();
+    for (const gameId of plan.changedGames) {
+      for (const simFile of findSimTestFiles(gameId)) {
+        const normalized = normalizeRepoPath(simFile);
+        if (normalized.length > 0 && pathExists(normalized)) {
+          simTargets.add(normalized);
         }
-      : { id: "sims", commands: [], skipReason: "Scoped runs include these in the test lane" };
+      }
+    }
+    for (const target of existingScopedTestTargets) {
+      if (target.endsWith(SIM_TEST_FILTER)) {
+        simTargets.add(target);
+      }
+    }
+
+    const sortedSimTargets = [...simTargets].sort();
+    if (sortedSimTargets.length === 0) {
+      return {
+        id: "sims",
+        commands: [],
+        skipReason: "No long simulation tests (*.sim.test.ts) in changed game(s)",
+      };
+    }
+
+    return {
+      id: "sims",
+      commands: [
+        {
+          label: `vitest (scoped simulations: ${String(sortedSimTargets.length)} file${sortedSimTargets.length === 1 ? "" : "s"})`,
+          tool: "vitest",
+          args: ["run", ...workerArgs, ...sortedSimTargets],
+        },
+      ],
+    };
+  })();
 
   return [
     { id: "static", commands: staticCommands },
